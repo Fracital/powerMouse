@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Nested frame realm</title>
+	</head>
+	<body>
+		<script type="module">
+			// A search page's own iframe (Google's and DuckDuckGo's results
+			// add one) that reads its place in the frame tree, as their
+			// scripts do. In the protected demo these reads once sent the
+			// host's VM walker into its own hooks without end.
+			const frame = document.createElement('iframe');
+			frame.src = '/pages/nested-frame-realm-child.html';
+			const loaded = new Promise((resolve) => (frame.onload = resolve));
+			document.body.append(frame);
+			await loaded;
+			const child = frame.contentWindow;
+			const reads = [];
+			for (let i = 0; i < 20; i++)
+				reads.push(
+					child.frameElement === frame &&
+						child.parent === window &&
+						child.top === window.top &&
+						window.frameElement !== undefined,
+				);
+			const message = new Promise((resolve) =>
+				addEventListener('message', (event) => resolve(event.source === child)),
+			);
+			child.postMessage('ping', '*');
+			document.body.dataset.tree = String(
+				reads.every(Boolean) && (await message),
+			);
+		</script>
+	</body>
+</html>

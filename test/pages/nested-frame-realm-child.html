@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Nested frame realm child</title>
+	</head>
+	<body>
+		<script>
+			addEventListener('message', (event) => {
+				if (frameElement && parent === event.source)
+					parent.postMessage('pong', '*');
+			});
+		</script>
+	</body>
+</html>
