@@ -60,7 +60,14 @@ for (const [mode, base] of [
 	}
 	ok(`${mode}: the page makes every call`, proxied?.done === true);
 	const p = proxied?.results ?? {};
-	for (const name of ['cookie', 'cookieWrite', 'getItem', 'syncXHR']) {
+	for (const name of [
+		'cookie',
+		'cookieWrite',
+		'getItem',
+		'syncXHR',
+		'appendChild',
+		'setStyle',
+	]) {
 		const outcome = p[name];
 		ok(
 			`${mode}: ${name} through the removed frame settles at once`,
@@ -85,6 +92,16 @@ for (const [mode, base] of [
 		p.cookieWrite?.value,
 	);
 	same('in the end the page cookie reads', native?.cookie, proxied?.cookie);
+	same(
+		"the removed frame's appendChild adds a canvas to the page",
+		n.appendChild?.value,
+		p.appendChild?.value,
+	);
+	same(
+		'a <style> appended through the removed frame resolves its URL against the page',
+		n.setStyle?.value,
+		p.setStyle?.value,
+	);
 	ok(
 		`${mode}: the removed frame storage reads the stored value, or throws as natively`,
 		p.getItem?.value === 'yes' || p.getItem?.threw === n.getItem?.threw,

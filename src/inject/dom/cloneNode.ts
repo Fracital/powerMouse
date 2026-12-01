@@ -268,11 +268,15 @@ export function isScriptElement(node: unknown): node is Element {
  * data).
  */
 export function templateContentDocument(template: Element): Document {
-	return Reflect.apply(
-		nativeOwnerDocument,
-		Reflect.apply(nativeTemplateContent, template, []),
-		[],
-	) as Document;
+	const content = Reflect.apply(nativeTemplateContent, template, []);
+	// Chrome gives a template no content in a document whose window is gone
+	// (a removed frame's: krunker.io appends its game canvas through such a
+	// frame's appendChild, and reading null's owner threw "Illegal
+	// invocation"). That document has no window and so no custom element
+	// registry: it is inert itself.
+	if (content === null)
+		return Reflect.apply(nativeOwnerDocument, template, []) as Document;
+	return Reflect.apply(nativeOwnerDocument, content, []) as Document;
 }
 
 /**

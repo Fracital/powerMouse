@@ -57,6 +57,9 @@ export default class IFrameModule extends Module<DocumentClient> {
 			// (the about:blank is this document's origin, and the browser keeps
 			// its window for a document of the proxy's: DocumentClient keptFor)
 			client.keptFor = moduleClient.originKey;
+			// its base URL is this document's while it is on about:blank, and
+			// a removed frame can no longer reach its parent to ask
+			client.noteCreator(moduleClient);
 
 			addClientModules(client);
 

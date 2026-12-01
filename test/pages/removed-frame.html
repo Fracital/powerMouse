@@ -22,6 +22,8 @@
 	const storage = removed.localStorage;
 	const doc = removed.document;
 	const XHR = removed.XMLHttpRequest;
+	// krunker.io appends its game canvas through a removed frame's appendChild
+	const append = removed.Node.prototype.appendChild;
 	document.head.removeChild(frame);
 	const steps = [
 		['cookie', () => doc.cookie],
@@ -40,6 +42,33 @@
 				xhr.open('GET', new URL('apis.html', location.href).href, false);
 				xhr.send();
 				return xhr.status;
+			},
+		],
+		[
+			'appendChild',
+			() => {
+				const canvas = document.createElement('canvas');
+				const added = append.call(
+					document.body ?? document.documentElement,
+					canvas,
+				);
+				return [added === canvas, canvas.isConnected];
+			},
+		],
+		[
+			// a <style> appended through the removed frame's appendChild (as
+			// krunker.io does): its hooks rewrite the sheet, whose URLs resolve
+			// against the page's address, which that frame's client read from
+			// its parent, gone once the frame is removed ("Outside directory")
+			'setStyle',
+			() => {
+				const style = document.createElement('style');
+				style.textContent = '.rf-box { background-image: url(pixel.png) }';
+				append.call(document.head, style);
+				const image = style.sheet.cssRules[0].style.backgroundImage;
+				return new URL(image.slice(5, -2), location.href).pathname.endsWith(
+					'/pages/pixel.png',
+				);
 			},
 		],
 	];

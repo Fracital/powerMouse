@@ -3729,7 +3729,7 @@ export default class DocumentClient extends Client {
 	 */
 	#creatorClient(): DocumentClient | null {
 		const navigator = this.navigatorOf(this.global);
-		if (navigator && navigator !== this) return navigator;
+		if (navigator && navigator !== this) return (this.#creator = navigator);
 		for (const get of [nativeParentGet, nativeOpenerGet])
 			try {
 				const window = Reflect.apply(get, this.global, []) as Record<
@@ -3738,11 +3738,23 @@ export default class DocumentClient extends Client {
 				> | null;
 				if (!window || window === (this.global as unknown)) continue;
 				const client = window[this.names.client] as DocumentClient | undefined;
-				if (client && client !== this && client.isDOM) return client;
+				if (client && client !== this && client.isDOM)
+					return (this.#creator = client);
 			} catch (error) {
 				// a window of another real origin
 			}
-		return null;
+		return this.#creator;
+	}
+	/**
+	 * The creator #creatorClient last found. A removed frame has no parent,
+	 * and its functions still run: krunker.io appends a <style> through one,
+	 * whose hooks read the base URL to rewrite the sheet, and with no creator
+	 * it threw "Outside directory" on the call page's address
+	 */
+	#creator: DocumentClient | null = null;
+	/** @internal the client that made this one for its child or popup (IFrame injectContext), before anything asks */
+	noteCreator(creator: DocumentClient) {
+		if (creator !== this) this.#creator ??= creator;
 	}
 	/**
 	 * location.href as the browser has it: a Location's members are its own
