@@ -68,6 +68,10 @@ const nativeRequestKeepalive = Reflect.getOwnPropertyDescriptor(
 	Request.prototype,
 	'keepalive',
 )!.get!;
+const nativeRequestMethod = Reflect.getOwnPropertyDescriptor(
+	Request.prototype,
+	'method',
+)!.get!;
 const nativeRequestArrayBuffer = Request.prototype.arrayBuffer;
 /** what of a Request an init carries, but its body (bytesInit) */
 const INIT_MEMBERS = [
@@ -753,13 +757,21 @@ export default class FetchModule extends Module<Client> {
 				// a stream, which a no-cors or keepalive request may not have
 				// (natively its body keeps its bytes, and goes): such a body goes
 				// as its bytes (npr.org's GeoEdge reports, a no-cors POST Request);
-				// a realm with no request streams hands on no stream
+				// a realm with no request streams hands on no stream. Nor does it
+				// read a body off a Request given as the init (Firefox has no
+				// Request.prototype.body), so there every Request that may have
+				// one goes as its bytes: fetch(new Request(url, { method: 'POST',
+				// body })) otherwise went out empty, and Google's sign-in lookup
+				// got 400 and showed "Something went wrong" (since 12bcf25fa)
 				if (
-					nativeRequestBody &&
 					isRequest(init) &&
-					(mode === 'no-cors' ||
-						Reflect.apply(nativeRequestKeepalive, init, [])) &&
-					Reflect.apply(nativeRequestBody, init, []) !== null
+					(nativeRequestBody
+						? (mode === 'no-cors' ||
+								Reflect.apply(nativeRequestKeepalive, init, [])) &&
+							Reflect.apply(nativeRequestBody, init, []) !== null
+						: !/^(?:GET|HEAD)$/.test(
+								Reflect.apply(nativeRequestMethod, init, []) as string,
+							))
 				)
 					init = await bytesInit(init);
 				if (signal && aborted !== null) {

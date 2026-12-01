@@ -53,6 +53,21 @@
 				});
 				return (await posted.json()).bytes;
 			});
+			// a POST Request handed to fetch: the inject passes it on as the
+			// init, which in Firefox has no body member (Google's sign-in
+			// lookup went out empty)
+			await timed('postRequestBody', async () => {
+				const posted = await fetch(
+					new Request('/echo-body', {
+						method: 'POST',
+						headers: {
+							'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+						},
+						body: 'f.req=%5B%22john%22%5D&at=x',
+					}),
+				);
+				return (await posted.json()).bytes;
+			});
 			await timed('localStorage', async () => {
 				localStorage.setItem('ff-smoke', 'kept');
 				sessionStorage.setItem('ff-smoke', 'session');

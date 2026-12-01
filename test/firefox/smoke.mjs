@@ -1166,6 +1166,7 @@ async function offlineVibeOS(tab) {
 			for (const key of [
 				'location',
 				'postBody',
+				'postRequestBody',
 				'localStorage',
 				'syncXhr',
 				'webSocket',

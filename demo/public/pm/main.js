@@ -159,8 +159,14 @@ addEventListener('keydown', (event) => {
 const CFG = window.STOMP_CONFIG || {};
 // The backend keeps both Chrome identities current. Device capability, never
 // the host's UA string, chooses the one every proxied realm and request shares.
-const USER_AGENT =
-	typeof CFG.userAgent === 'string'
+// Only a Chromium engine (the one with User-Agent Client Hints) takes one: a
+// Chrome identity over Gecko's or WebKit's JavaScript is a spoof Google's
+// sign-in sees, and it refused every Firefox sign-in with "This browser or
+// app may not be secure" (Firefox 153, 2026-11-30), where Firefox as itself
+// reaches the account's next step.
+const USER_AGENT = !('userAgentData' in navigator)
+	? undefined
+	: typeof CFG.userAgent === 'string'
 		? CFG.userAgent
 		: TOUCH_ONLY.matches
 			? CFG.userAgent?.mobile
