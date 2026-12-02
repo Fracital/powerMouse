@@ -1300,6 +1300,18 @@ export default class Client {
 		return this.#nearest(routed);
 	}
 	/**
+	 * The nearest client whose document a call page wrote into itself (just
+	 * call stomp, src/inject/dom/calledHooks.ts): this one or an ancestor.
+	 * Its URL is the call page's, so it is no routedClient, and the worker
+	 * knows its origin by the call (src/server/srcdocVouches.ts bindCalled)
+	 */
+	calledClient(): Client | null {
+		return this.#nearest(
+			(client) =>
+				client.controlled && !!(client as { called?: unknown }).called,
+		);
+	}
+	/**
 	 * The fetch a routed request goes through: this realm's own when a service
 	 * worker controls it, else the nearest controlled ancestor's. An object's
 	 * or embed's document is not controlled (Chrome never hands their loads

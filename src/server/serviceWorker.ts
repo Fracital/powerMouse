@@ -117,6 +117,7 @@ import {
 	calledEvent,
 	callPage,
 	isCall,
+	isCallPage,
 	useDialers,
 } from './called';
 import { legacyFileSystemCleared } from './clearSiteData';
@@ -186,7 +187,7 @@ import {
 } from './rewrites';
 import { ApiError, serviceWorkers, type WorkerHost } from './serviceWorkers';
 import { contextArrived, contextDeparture } from './siteContext';
-import { claim, vouch } from './srcdocVouches';
+import { boundClient, claim, vouch } from './srcdocVouches';
 import {
 	rememberVisitedHop,
 	takeVisitedHop,
@@ -1399,9 +1400,9 @@ function handleMessage(event: ExtendableMessageEvent) {
 			})(),
 		);
 	} else if (BLOB_MINTED in data) {
-		// from a routed document of that controller, for a blob: URL of this
-		// origin; the origin recorded is the document's own real one, never
-		// one the message names
+		// from a routed or dialed document of that controller, for a blob: URL
+		// of this origin; the origin recorded is the document's own real one,
+		// never one the message names
 		const message = data[BLOB_MINTED] as BlobMintedMessage;
 		const source =
 			event.source instanceof Client ? event.source.url : undefined;
@@ -1411,11 +1412,36 @@ function handleMessage(event: ExtendableMessageEvent) {
 			typeof message.url !== 'string' ||
 			message.url.length > 512 ||
 			!message.url.startsWith(`blob:${location.origin}/`) ||
-			!source?.startsWith(`${location.origin}${message.directory}`)
+			!source ||
+			!(
+				source.startsWith(`${location.origin}${message.directory}`) ||
+				isCallPage(source)
+			)
 		)
 			return;
 		const ready = controllers.get(message.directory)?.ready;
 		if (!ready) return;
+		if (isCallPage(source)) {
+			// a dialed document (./called.ts): its client's URL is the call
+			// page, which names no origin, and the worker bound the client to
+			// its call's origin. Unrecorded, the worker started from the URL
+			// was of no known origin: every CORS request it made to its own
+			// site was refused (Cloudflare's challenge, whose worker's private
+			// access token probe got a network error instead of its 401)
+			const minter = (event.source as Client).id;
+			event.waitUntil(
+				boundClient(minter, true).then((bound) => {
+					if (bound && bound.client.origin !== 'null')
+						recordBlobOrigin(
+							message.url,
+							bound.client.origin,
+							minter,
+							bound.top,
+						);
+				}),
+			);
+			return;
+		}
 		const real = ready.realURL(source);
 		if (real === source) return;
 		try {

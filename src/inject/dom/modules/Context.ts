@@ -1550,6 +1550,12 @@ export default class ContextModule extends Module<DocumentClient> {
 		// read or write of another origin's window) is done to the frame's
 		// window now, as this realm has it (freshContext.ts)
 		moduleClient.liveWindow = (target) => {
+			// (asked on every member call and every computed access the brand
+			// check cannot rule out: 2 of 18 s of CPU in Cloudflare's challenge,
+			// most of it #holds reading this window's document. A set #holds
+			// replaces is replaced by an empty one, so what the held set lacks
+			// it lacks too)
+			if (!this.held.has(target as Context)) return undefined;
 			if (!this.#holds().has(target as Context)) return undefined;
 			const frame = frameOfHeld(moduleClient, target);
 			if (!frame?.now || (frame.now as unknown) === target) return undefined;

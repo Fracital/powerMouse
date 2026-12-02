@@ -144,7 +144,9 @@ export default class ObjectURLModule extends Module<Client> {
 	}
 	#register(url: string) {
 		this.#answerAsks();
-		const routed = this.client.routedClient();
+		// (or the nearest dialed document, whose client's URL is the call
+		// page's: the worker knows its origin by the call that wrote it)
+		const routed = this.client.routedClient() ?? this.client.calledClient();
 		const routedModule =
 			routed && routed !== this.client
 				? routed.getModule(ObjectURLModule)

@@ -1563,7 +1563,10 @@ export default class AccessModule extends Module<Client> {
 			): ((...args: any[]) => any) => {
 				if (nullish(target)) throw errors.read(target, key);
 				key = keyOf(key);
-				const holder = live(target, key);
+				// (an object the brand check finds no window is nothing `live`
+				// knows, as in call2: this is on the way of every `o[k](...)`)
+				const holder =
+					isObject(target) && noWindow(target) ? target : live(target, key);
 				if (key === 'postMessage') {
 					const method = holder[key];
 					return (...args: any[]) =>

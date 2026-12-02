@@ -27,8 +27,23 @@ const fixture = new URL(FIXTURE);
 // another site: the fixture under localhost (an IP and a name share no site)
 const CROSS = `http://localhost:${fixture.port}`;
 
+// (a dialed tab's frames are all its call page: the one whose page made the
+// worker, found by what the page set)
 const frameOf = (page) =>
-	page.frames().findLast((f) => /\/stomp\/[\w-]+\/html\//.test(f.url()));
+	page.frames().findLast((f) => /\/stomp\/[\w-]+\/html\//.test(f.url())) ??
+	page.dialedFrame;
+async function findDialed(page) {
+	for (let i = 0; i < 120 && !page.dialedFrame; i++) {
+		for (const frame of page.frames())
+			if (
+				await frame
+					.evaluate(() => typeof window.__blobWorker === 'object')
+					.catch(() => false)
+			)
+				page.dialedFrame = frame;
+		if (!page.dialedFrame) await sleep(250);
+	}
+}
 
 /** what each of a round's requests showed: its site, and whether the Strict cookie went */
 async function measure(getFrame, key, tag = 'first') {
@@ -78,9 +93,15 @@ ok(
 	JSON.stringify(native),
 );
 
+// dialing (the demo's default, docs/dialing.md): the page's client is the
+// call page, whose URL names no origin, and the worker knows its origin by
+// the call. Its blob: URLs went unrecorded, so the worker's every request
+// was of no known origin and its CORS requests to its own site were refused
+// (Cloudflare's challenge, whose private access token probe failed)
 for (const [mode, base] of [
 	['same-origin', PROXY],
 	['isolated', HOST],
+	['dialing', `${PROXY}?nopool&mode=just-call-stomp`],
 ]) {
 	const key = `blob-${mode}-${Date.now()}`;
 	const page = await openDemo(browser, base);
@@ -88,6 +109,7 @@ for (const [mode, base] of [
 	await submitLanding(page, `${CROSS}/pages/blob-worker-site.html?setup`);
 	await sleep(1500);
 	await submitLanding(page, pageURL(key));
+	if (mode === 'dialing') await findDialed(page);
 	const proxied = await measure(() => frameOf(page), key);
 	ok(
 		`${mode}: the blob worker ran its requests`,
