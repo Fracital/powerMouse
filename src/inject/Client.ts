@@ -668,24 +668,37 @@ export default class Client {
 			prefix: url.directory,
 		});
 	}
+	/**
+	 * The page URL of the dialed document whose call page `href` is (a child or
+	 * popup whose document a dialed document opened takes that call page's
+	 * address as its own URL, outside this controller's directory), or
+	 * undefined
+	 */
+	protected calledBase(_href: string): string | undefined {
+		return undefined;
+	}
 	#decodeLocation(): StompURL {
-		// a document the page made, or an inline document the worker served:
-		// its shell named the URL it shows (with the live fragment)
-		const named = this.namedBase;
-		if (typeof named === 'string' && this.isDOM) {
-			const url = new URL(named);
-			// an empty fragment too, which `location.hash` reads as ''
-			const hash = fragmentOf(this.global.location.href);
-			if (hash) url.hash = `#${openFragment(this.codec, hash.slice(1))}`;
-			return new StompURL(
-				withoutDirective(url),
-				this.codec,
-				`${this.originOf(this.global.location)}${this.directory}`,
-			);
-		}
 		// this client's own window, not the bundle's: a popup or frame the
 		// opener injected (about:blank) runs the opener's bundle
 		const location = this.global.location;
+		const prefix = `${this.originOf(location)}${this.directory}`;
+		// a document the page made, an inline document the worker served, or a
+		// document opened by a dialed document: its URL is named (with the live
+		// fragment)
+		const named =
+			this.namedBase ??
+			(this.isDOM &&
+			ROUTE_PROTOCOLS.includes(location.protocol) &&
+			!location.href.startsWith(prefix)
+				? this.calledBase(location.href)
+				: undefined);
+		if (typeof named === 'string' && this.isDOM) {
+			const url = new URL(named);
+			// an empty fragment too, which `location.hash` reads as ''
+			const hash = fragmentOf(location.href);
+			if (hash) url.hash = `#${openFragment(this.codec, hash.slice(1))}`;
+			return new StompURL(withoutDirective(url), this.codec, prefix);
+		}
 		// offline.html's worker of a route runs from a blob: URL of its
 		// host's, which names the route instead (demo/offline/host.mjs
 		// pageWorkers): the browser loads no file:// route
@@ -695,11 +708,7 @@ export default class Client {
 			typeof named === 'string' &&
 			named.startsWith('file:')
 		)
-			return parseRoutedURL(
-				named,
-				this.codec,
-				`${this.originOf(location)}${this.directory}`,
-			).url;
+			return parseRoutedURL(named, this.codec, prefix).url;
 		if (ROUTE_PROTOCOLS.includes(location.protocol)) {
 			// a link's route (src/visited.ts) is this document's address only
 			// while its history entry is being made (the History module): the
@@ -711,13 +720,13 @@ export default class Client {
 					return new StompURL(
 						this.isDOM ? withoutDirective(url) : url,
 						this.codec,
-						`${this.originOf(location)}${this.directory}`,
+						prefix,
 					);
 			}
 			const parsed = parseRoutedURL(
 				location.toString(),
 				this.codec,
-				`${this.originOf(location)}${this.directory}`,
+				prefix,
 			).url;
 			if (this.isDOM) parsed.url = withoutDirective(parsed.url);
 			return parsed;
@@ -736,7 +745,7 @@ export default class Client {
 			return new StompURL(
 				typeof base === 'string' ? base : own,
 				this.codec,
-				`${this.originOf(location)}${this.directory}`,
+				prefix,
 			);
 		}
 	}

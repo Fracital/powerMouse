@@ -64,7 +64,10 @@
 			w('</div><p id="afterOpen">after</p>');
 
 			// document.close() with a pending tail in an about:blank child: its
-			// buffer is its own, and the parent's open tag survives it
+			// buffer is its own, and the parent's open tag survives it. In
+			// dialing mode opening the child gives it the parent's call page
+			// address, so its own URL, location and baseURI must still read as
+			// the parent's page URL and not throw "Outside directory".
 			w('<scr');
 			const child = document.createElement('iframe');
 			document.body.append(child);
@@ -74,6 +77,7 @@
 			cd.close();
 			__dw.childTail = cd.getElementById('tail') !== null;
 			__dw.childBody = cd.body.innerHTML;
+			__dw.childURLs = [child.contentWindow.location.href, cd.URL, cd.baseURI];
 			w('ipt>' + seen('inter') + '</scr' + 'ipt>');
 
 			// an end tag for the element the script itself is in (#outer)

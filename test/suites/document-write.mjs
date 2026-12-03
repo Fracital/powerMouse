@@ -118,11 +118,64 @@ ok(
 	dw.childTail === true && dw.childBody === '<p id="tail">x</p>',
 	JSON.stringify([dw.childTail, dw.childBody]),
 );
+ok(
+	'the opened child reads the parent page URL for location.href, document.URL and baseURI',
+	JSON.stringify(dw.childURLs) === JSON.stringify([PAGE, PAGE, PAGE]),
+	JSON.stringify(dw.childURLs),
+);
 const errors = [
 	...(dw.errors || []),
 	...page.errors.filter((e) => !/max cycles/.test(e)),
 ];
 ok('no script errors', errors.length === 0, JSON.stringify(errors));
+
+// dialing mode (docs/dialing.md): opening an about:blank child moves its
+// real address to the parent's call page (outside config.directory). Before
+// the fix, document.write into the child threw "Outside directory" (seen in
+// Roblox's PerimeterX "Press and hold" challenge).
+const dialTab = await openDemo(browser, `${PROXY}?nopool&mode=just-call-stomp`);
+await submitLanding(dialTab, PAGE);
+let dialDw = {};
+for (let i = 0; i < 60; i++) {
+	await sleep(250);
+	for (const frame of dialTab.frames()) {
+		try {
+			const val = await frame.evaluate(() => window.__dw);
+			if (val?.done) {
+				dialDw = val;
+				break;
+			}
+		} catch (error) {
+			// not the page's frame
+		}
+	}
+	if (dialDw.done) break;
+}
+ok(
+	'dialing: the page finished loading',
+	dialDw.done === true,
+	JSON.stringify(dialDw),
+);
+ok(
+	'dialing: document.open and write into an about:blank child work without "Outside directory"',
+	dialDw.childTail === true && dialDw.childBody === '<p id="tail">x</p>',
+	JSON.stringify([dialDw.childTail, dialDw.childBody, dialDw.errors]),
+);
+ok(
+	'dialing: the opened child reads the parent page URL for location.href, document.URL and baseURI',
+	JSON.stringify(dialDw.childURLs) === JSON.stringify([PAGE, PAGE, PAGE]),
+	JSON.stringify(dialDw.childURLs),
+);
+const dialErrors = [
+	...(dialDw.errors || []),
+	...dialTab.errors.filter((e) => !/max cycles/.test(e)),
+];
+ok(
+	'dialing: no script errors',
+	dialErrors.length === 0,
+	JSON.stringify(dialErrors),
+);
+await dialTab.close();
 
 // a page that replaced Set and Map before its first write: the stream the
 // inject parses writes with is made then (a deferred part), and none of

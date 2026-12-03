@@ -3675,8 +3675,13 @@ export default class DocumentClient extends Client {
 		const prefix = `${this.originOf(own)}${this.directory}`;
 		if (typeof named === 'string')
 			return new StompURL(named, this.codec, prefix);
-		if (ROUTE_PROTOCOLS.includes(own.protocol))
+		if (ROUTE_PROTOCOLS.includes(own.protocol)) {
+			if (!location.startsWith(prefix)) {
+				const owner = this.#calledOwner(location);
+				if (owner) return owner.url;
+			}
 			return parseRoutedURL(location, this.codec, prefix).url;
+		}
 		// about:blank, about:srcdoc: of the document that made it. A window
 		// whose document was of one origin never becomes another's this way:
 		// an opener that has gone to another site since is not the maker of
@@ -3755,6 +3760,35 @@ export default class DocumentClient extends Client {
 	/** @internal the client that made this one for its child or popup (IFrame injectContext), before anything asks */
 	noteCreator(creator: DocumentClient) {
 		if (creator !== this) this.#creator ??= creator;
+	}
+	/**
+	 * The dialed document whose call page `href` is (a child or popup whose
+	 * document a dialed document opened takes that call page's address as its
+	 * own URL, outside this controller's directory), or null
+	 */
+	#calledOwner(href: string): DocumentClient | null {
+		const cut = href.indexOf('#');
+		const bare = cut < 0 ? href : href.slice(0, cut);
+		let creator: DocumentClient | null = this.#creatorClient();
+		for (let depth = 0; depth < 16 && creator; depth++) {
+			if (typeof creator.namedBase === 'string') {
+				try {
+					const own = creator.#locationHref(creator.global.location);
+					const ownCut = own.indexOf('#');
+					if ((ownCut < 0 ? own : own.slice(0, ownCut)) === bare)
+						return creator;
+				} catch (error) {
+					// a window of another real origin
+				}
+			}
+			const next: DocumentClient | null = creator.#creatorClient();
+			if (!next || next === creator) return null;
+			creator = next;
+		}
+		return null;
+	}
+	protected override calledBase(href: string): string | undefined {
+		return this.#calledOwner(href)?.namedBase;
 	}
 	/**
 	 * location.href as the browser has it: a Location's members are its own
@@ -3913,13 +3947,16 @@ export default class DocumentClient extends Client {
 			// browser has it, which for a dialed document is its call page
 			// (docs/dialing.md), no route: the creator's base is the page's.
 			// Every URL the frame's hooks route threw on it, and the page's
-			// relative URLs went to the host's server as written
-			if (
-				this.global.location.protocol === 'about:' &&
-				!this.baseURI.href.startsWith(prefix)
-			) {
-				const creator = this.#creatorClient();
-				if (creator) return creator.baseURL;
+			// relative URLs went to the host's server as written. When the
+			// dialed document opens that frame (document.open() / .write()),
+			// the frame's own address becomes that call page too.
+			if (!this.baseURI.href.startsWith(prefix)) {
+				if (this.global.location.protocol === 'about:') {
+					const creator = this.#creatorClient();
+					if (creator) return creator.baseURL;
+				}
+				const owner = this.#calledOwner(this.baseURI.href);
+				if (owner) return owner.url;
 			}
 			return parseRoutedURL(this.baseURI.href, this.codec, prefix).url;
 		} else {
