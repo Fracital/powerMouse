@@ -493,7 +493,7 @@ function transformSelector(
 			}
 		}
 		if (ch === ':') {
-			// :pseudo(...) — recurse into selector-taking functional pseudos
+			// :pseudo(...): recurse into selector-taking functional pseudos
 			let j = i + 1;
 			if (selector[j] === ':') j++;
 			const nameEnd = readCSSIdent(selector, j);
