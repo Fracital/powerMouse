@@ -188,6 +188,8 @@ export interface RemoteControllerInit {
 	adblock?: boolean | AdblockOptions;
 	/** filter lists to start the blocker with in place of the defaults (see StompController.adblockLists) */
 	adblockLists?: (string | AdblockList)[];
+	/** obfuscate DOM identifiers and CSS selectors in the real DOM (see StompController.obfuscateDom) */
+	obfuscateDom?: boolean;
 	/** a host hook threw in a proxied realm, or a hook URL failed (see StompController) */
 	onHookError?: (info: HookErrorInfo) => void;
 	/**
@@ -897,6 +899,7 @@ export class RemoteController extends EventTarget {
 					...(init.assets ? { assets: init.assets } : {}),
 					...(init.adblock !== undefined ? { adblock: init.adblock } : {}),
 					...(init.adblockLists ? { adblockLists: init.adblockLists } : {}),
+					...(init.obfuscateDom ? { obfuscateDom: true } : {}),
 					...(init.names ? { names: init.names } : {}),
 					...(init.hooks ? { hooks: init.hooks } : {}),
 					...(init.errorPage ? { errorPage: init.errorPage } : {}),

@@ -292,6 +292,15 @@ export type {
 	RequestInfo,
 } from '../transport/messages';
 
+function mintObfuscateKey(): string {
+	const bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	let out = '';
+	for (let i = 0; i < bytes.length; i++)
+		out += bytes[i]!.toString(16).padStart(2, '0');
+	return out;
+}
+
 export interface ControllerInit {
 	/**
 	 * The registered STomp service worker, or its registration (from
@@ -615,6 +624,14 @@ export interface ControllerInit {
 	 * default lists, for the editor to show.
 	 */
 	adblockLists?: (string | AdblockList)[];
+	/**
+	 * Obfuscate DOM identifiers (`id`, `name`, `class`, `data-*`) and CSS
+	 * selectors in the real DOM with a per-session deterministic token mapping
+	 * while keeping them transparent to scripts inside proxied documents and
+	 * nested frames (including `about:blank` and `srcdoc` SafeFrames). Off by
+	 * default for normal browsing tabs.
+	 */
+	obfuscateDom?: boolean;
 	/**
 	 * sandbox flags for proxied frames, default `DEFAULT_SANDBOX`. Same-origin
 	 * frames are not a security boundary, but without a sandbox the browser
@@ -1727,6 +1744,7 @@ export class StompController extends EventTarget {
 				: {}),
 			...(init.assets ? { assets: init.assets } : {}),
 			...(init.adblock !== false ? { adblock: true } : {}),
+			...(init.obfuscateDom ? { obfuscateDom: mintObfuscateKey() } : {}),
 			// the client's name is this controller's own unless the host chose
 			// one: a page that could name it would reach the real windows it
 			// holds (see mintClientName). The others are the host origin's own

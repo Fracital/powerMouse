@@ -263,7 +263,11 @@ function start(
 			Reflect.apply(
 				root === document ? natives.documentQuery : natives.elementQuery,
 				root,
-				[selector],
+				[
+					client.obfuscateSelector
+						? client.obfuscateSelector(selector)
+						: selector,
+				],
 			),
 		);
 
@@ -293,11 +297,14 @@ function start(
 			)
 		: null;
 	const sheet = new natives.Sheet();
-	Reflect.apply(natives.replaceSync, sheet, [rules.join('\n')]);
+	const initialCSS = rules.join('\n');
+	Reflect.apply(natives.replaceSync, sheet, [
+		client.obfuscateCSS ? client.obfuscateCSS(initialCSS) : initialCSS,
+	]);
 	const addRule = (rule: string) => {
 		try {
 			Reflect.apply(natives.insertRule, sheet, [
-				rule,
+				client.obfuscateCSS ? client.obfuscateCSS(rule) : rule,
 				natives.rulesLength(sheet),
 			]);
 		} catch (error) {
@@ -361,12 +368,20 @@ function start(
 	let classes: string[] = [];
 	let ids: string[] = [];
 	const note = (element: Element) => {
-		const id = attribute(element, 'id');
+		const rawId = attribute(element, 'id');
+		const id =
+			rawId && client.deobfuscateAttr
+				? client.deobfuscateAttr('id', rawId)
+				: rawId;
 		if (id && !seen.has(`#${id}`)) {
 			seen.add(`#${id}`);
 			ids.push(id);
 		}
-		const names = attribute(element, 'class');
+		const rawNames = attribute(element, 'class');
+		const names =
+			rawNames && client.deobfuscateAttr
+				? client.deobfuscateAttr('class', rawNames)
+				: rawNames;
 		if (!names) return;
 		for (const name of names.split(/\s+/))
 			if (name && !seen.has(`.${name}`)) {

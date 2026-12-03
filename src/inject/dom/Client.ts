@@ -4337,9 +4337,16 @@ export default class DocumentClient extends Client {
 			// unparsable: route what the regex can find
 			output = rewriteCSSValueURLs(text, this.baseURL);
 		}
+		if (this.obfuscateCSS) output = this.obfuscateCSS(output);
 		if (large) this.#rememberStyle(text, output);
 		return output;
 	}
+	/** @internal DOM obfuscation hooks, set only when config.obfuscateDom is enabled */
+	obfuscateElement?: (element: Element, names: string[]) => void;
+	deobfuscateElement?: (element: Element) => void;
+	obfuscateCSS?: (css: string) => string;
+	obfuscateSelector?: (selector: string) => string;
+	deobfuscateAttr?: (name: string, value: string) => string;
 	/** large routed style texts this client made, the oldest out first */
 	readonly #styleOutputs = new LazySet<string>();
 	#styleOutputChars = 0;

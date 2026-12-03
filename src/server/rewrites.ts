@@ -29,6 +29,7 @@ import {
 	type ScriptFacts,
 } from '../csp';
 import { sourcesMatch } from '../cspSources';
+import { obfuscateCSS } from '../domObfuscate';
 import type { DnrOutcome } from '../extensions/dnr';
 import {
 	displayExtensionURL,
@@ -7384,6 +7385,7 @@ export function registerRewrites(
 				// the blocker is on: every document's inject takes its natives
 				// for the cosmetic rules before it hooks anything
 				...(init.adblock ? { adblock: true } : {}),
+				...(init.obfuscateDom ? { obfuscateDom: init.obfuscateDom } : {}),
 				// the deployment's helper names: the shell and every rewritten
 				// script use them, and the inject reads them from this config
 				...(init.names ? { names: init.names } : {}),
@@ -7959,6 +7961,8 @@ export function registerRewrites(
 						} catch (error) {
 							output = rewriteCSSValueURLs(source, url);
 						}
+						if (rewriter.config.obfuscateDom)
+							output = obfuscateCSS(output, rewriter.config.obfuscateDom);
 						return [start, end, packStyle(source, output)];
 					},
 				);
@@ -8327,14 +8331,19 @@ export function registerRewrites(
 					// looked into)
 					await scannerSettled();
 					const told: StyleRewrittenBy = {};
-					const output = modifyCSS(text, url, 'stylesheet', told);
+					let output = modifyCSS(text, url, 'stylesheet', told);
 					if (told.by) note.rewriteBy = told.by;
+					if (rewriter.config.obfuscateDom)
+						output = obfuscateCSS(output, rewriter.config.obfuscateDom);
 					return output;
 				} catch (error) {
 					// a stylesheet the parser rejects still reaches the page, its
 					// url()s routed by the regex (as the CSSOM path does)
 					console.warn(`Stomp could not parse ${url}: ${String(error)}`);
-					return rewriteCSSValueURLs(text, url);
+					const fallback = rewriteCSSValueURLs(text, url);
+					return rewriter.config.obfuscateDom
+						? obfuscateCSS(fallback, rewriter.config.obfuscateDom)
+						: fallback;
 				}
 			},
 			(resource, url) => routeCSS(resource, url),
@@ -8477,6 +8486,8 @@ export function registerRewrites(
 			} catch (error) {
 				output = rewriteCSSValueURLs(text, page);
 			}
+			if (rewriter.config.obfuscateDom)
+				output = obfuscateCSS(output, rewriter.config.obfuscateDom);
 			return new Response(output, { headers });
 		}
 		// a blob of no type runs natively, as a classic script and as a

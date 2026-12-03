@@ -1,0 +1,266 @@
+// ControllerInit.obfuscateDom: opt-in per-session deterministic obfuscation
+// of DOM identifiers (id, name, class, data-*) and CSS selectors in the real
+// DOM, transparent to scripts inside the proxied document and nested frames
+// (about:blank and srcdoc SafeFrames), while keeping STomp's built-in adblock
+// cosmetic rules working.
+import { done, FIXTURE, launch, ok, PROXY, sleep } from '../lib.mjs';
+
+const TARGET = `${FIXTURE}pages/obfuscate-dom.html`;
+const browser = await launch();
+const page = await browser.newPage();
+const pageErrors = [];
+page.on('pageerror', (e) => pageErrors.push(e.stack || e.message));
+
+await page.goto(`${PROXY}?noadblock`);
+await page.waitForFunction(
+	() => window.controller && window.controller.isReady,
+	null,
+	{ timeout: 45000 },
+);
+
+async function runCase(initExtra) {
+	return page.evaluate(
+		async ({ target, initExtra }) => {
+			const ctrl = new window.StompController({
+				serviceworker: window.controller.serviceworker,
+				directory: window.controller.directory.pathname,
+				codec: 'xor',
+				cache: false,
+				transport: window.controller.transport,
+				...initExtra,
+			});
+			await ctrl.wait();
+			const iframe = document.createElement('iframe');
+			iframe.style.width = '800px';
+			iframe.style.height = '600px';
+			document.body.appendChild(iframe);
+			const f = ctrl.createFrame(iframe);
+			await f.go(target);
+
+			let report = null;
+			for (let i = 0; i < 120; i++) {
+				await new Promise((r) => setTimeout(r, 100));
+				try {
+					const win = iframe.contentWindow;
+					if (win?.__obf?.done) {
+						report = win.__obf;
+						break;
+					}
+				} catch {
+					// navigating
+				}
+			}
+			// Inspect the REAL DOM from the host realm (bypassing page hooks!)
+			const doc = iframe.contentDocument;
+			const getAttr = Element.prototype.getAttribute;
+			const getNames = Element.prototype.getAttributeNames;
+			const qsa = Document.prototype.querySelectorAll;
+			const allEls = [...qsa.call(doc, '*')];
+			const realSnapshot = allEls.map((el) => ({
+				tag: el.tagName,
+				id: getAttr.call(el, 'id'),
+				name: getAttr.call(el, 'name'),
+				cls: getAttr.call(el, 'class'),
+				attrs: getNames.call(el),
+			}));
+			const cosmeticHits = {
+				gptPrefix: qsa.call(doc, 'div[id^="div-gpt-"]').length,
+				gptAd: qsa.call(doc, '[id^="div-gpt-ad"]').length,
+				googleAdsName: qsa.call(doc, '[name^="google_ads_iframe"]').length,
+				dataAdStatus: qsa.call(doc, '[data-ad-status]').length,
+				adsbygoogle: qsa.call(doc, '.adsbygoogle').length,
+			};
+
+			// Check real DOM inside nested about:blank and srcdoc frames too
+			const nestedReal = [];
+			for (const childFrame of [...qsa.call(doc, 'iframe')]) {
+				try {
+					const cdoc = childFrame.contentDocument;
+					if (!cdoc) continue;
+					nestedReal.push({
+						cosmeticAdsbygoogle: qsa.call(cdoc, '.adsbygoogle').length,
+						cosmeticBlankId: qsa.call(cdoc, '#blank-ad').length,
+						cosmeticSrcdocId: qsa.call(cdoc, '#srcdoc-ad').length,
+						cosmeticData:
+							qsa.call(cdoc, '[data-ad-blank]').length +
+							qsa.call(cdoc, '[data-ad-safe]').length,
+					});
+				} catch {
+					// ignore
+				}
+			}
+
+			iframe.remove();
+			ctrl.close?.();
+			return {
+				hasConfigKey: typeof ctrl.config.obfuscateDom === 'string',
+				report,
+				realSnapshot,
+				cosmeticHits,
+				nestedReal,
+			};
+		},
+		{ target: TARGET, initExtra },
+	);
+}
+
+// 1. Default (off): real DOM keeps original identifiers
+const off = await runCase({ adblock: false });
+ok('off by default: config.obfuscateDom is absent', !off.hasConfigKey);
+ok(
+	'off by default: real DOM keeps original identifiers',
+	off.cosmeticHits.gptPrefix === 1 &&
+		off.cosmeticHits.googleAdsName === 1 &&
+		off.cosmeticHits.dataAdStatus === 1 &&
+		off.cosmeticHits.adsbygoogle >= 2,
+	JSON.stringify(off.cosmeticHits),
+);
+
+// 2. obfuscateDom: true, adblock: false (dedicated ad controller mode)
+const on = await runCase({ obfuscateDom: true, adblock: false });
+ok('obfuscateDom: config carries per-session key', on.hasConfigKey);
+ok(
+	'obfuscateDom: cosmetic adblocker selectors match 0 elements in real DOM',
+	on.cosmeticHits.gptPrefix === 0 &&
+		on.cosmeticHits.gptAd === 0 &&
+		on.cosmeticHits.googleAdsName === 0 &&
+		on.cosmeticHits.dataAdStatus === 0 &&
+		on.cosmeticHits.adsbygoogle === 0,
+	JSON.stringify(on.cosmeticHits),
+);
+const realText = JSON.stringify(on.realSnapshot);
+ok(
+	'obfuscateDom: no raw ad identifiers appear anywhere in real DOM attributes',
+	!realText.includes('div-gpt-ad') &&
+		!realText.includes('google_ads_iframe') &&
+		!realText.includes('adsbygoogle') &&
+		!realText.includes('data-ad-'),
+	realText.slice(0, 300),
+);
+ok(
+	'obfuscateDom: nested about:blank and srcdoc frames have 0 cosmetic hits in real DOM',
+	on.nestedReal.length >= 2 &&
+		on.nestedReal.every(
+			(n) =>
+				n.cosmeticAdsbygoogle === 0 &&
+				n.cosmeticBlankId === 0 &&
+				n.cosmeticSrcdocId === 0 &&
+				n.cosmeticData === 0,
+		),
+	JSON.stringify(on.nestedReal),
+);
+
+const r = on.report;
+ok('obfuscateDom: page completed', r?.done === true, JSON.stringify(r));
+ok(
+	'obfuscateDom: virtualized id, className, classList, name, dataset, attributes match originals',
+	r?.id === 'div-gpt-ad-12345' &&
+		r?.attrId === 'div-gpt-ad-12345' &&
+		r?.className === 'adsbygoogle ad-slot' &&
+		r?.hasCls === true &&
+		JSON.stringify(r?.clsList) === JSON.stringify(['adsbygoogle', 'ad-slot']) &&
+		r?.dsStatus === 'filled' &&
+		r?.dsClient === 'ca-pub-123' &&
+		r?.dsIn === true &&
+		JSON.stringify(r?.dsKeys) === JSON.stringify(['adClient', 'adStatus']) &&
+		r?.hasData === true &&
+		r?.getData === 'filled' &&
+		r?.attrNodeName === 'data-ad-status' &&
+		r?.attrNodeVal === 'filled' &&
+		r?.attrIdVal === 'div-gpt-ad-12345' &&
+		r?.frameName === 'google_ads_iframe_0',
+	JSON.stringify(r),
+);
+ok(
+	'obfuscateDom: getElementById, getElementsByClassName, getElementsByName, querySelector/All, matches, closest work',
+	r?.byId === true &&
+		r?.byCls >= 2 &&
+		r?.byName === 1 &&
+		r?.qsExact === true &&
+		r?.qsPrefix === true &&
+		r?.qsaNamePrefix === 1 &&
+		r?.matchesPrefix === true &&
+		r?.closest === true,
+	JSON.stringify(r),
+);
+ok(
+	'obfuscateDom: innerHTML readback restores original identifiers',
+	r?.innerHTMLReadback?.includes('id="inner-ad"') &&
+		r?.innerHTMLReadback?.includes('class="adsbygoogle"') &&
+		r?.innerHTMLReadback?.includes('data-ad-inner="ok"') &&
+		r?.innerHTMLReadback?.includes('id="adj-ad"'),
+	JSON.stringify(r?.innerHTMLReadback),
+);
+ok(
+	'obfuscateDom: live classList/dataset/setAttribute mutations and CSSOM insertRule work',
+	r?.dynId === 'dyn-ad' &&
+		JSON.stringify(r?.dynClasses) ===
+			JSON.stringify(['dyn-b', 'dyn-cls', 'toggled-cls']) &&
+		r?.dynData === '1' &&
+		r?.dynExtra === 'yes' &&
+		r?.dynColor === 'rgb(77, 88, 99)',
+	JSON.stringify([
+		r?.dynId,
+		r?.dynClasses,
+		r?.dynData,
+		r?.dynExtra,
+		r?.dynColor,
+	]),
+);
+ok(
+	'obfuscateDom: external <link> stylesheet and inline <style> selectors match obfuscated DOM',
+	r?.extColor === 'rgb(11, 22, 33)' &&
+		r?.extBg === 'rgb(44, 55, 66)' &&
+		r?.extBorder === '7px' &&
+		r?.extPad === '13px' &&
+		r?.frameWidth === '300px' &&
+		r?.inlineColor === 'rgb(101, 102, 103)' &&
+		r?.inlineMargin === '19px',
+	JSON.stringify([
+		r?.extColor,
+		r?.extBg,
+		r?.extBorder,
+		r?.extPad,
+		r?.frameWidth,
+		r?.inlineColor,
+		r?.inlineMargin,
+	]),
+);
+ok(
+	'obfuscateDom: about:blank and srcdoc SafeFrames read original identifiers and match CSS',
+	r?.blank?.id === 'blank-ad' &&
+		r?.blank?.cls === 'adsbygoogle' &&
+		r?.blank?.ds === 'yes' &&
+		r?.blank?.color === 'rgb(111, 112, 113)' &&
+		r?.srcdoc?.id === 'srcdoc-ad' &&
+		r?.srcdoc?.cls === 'adsbygoogle' &&
+		r?.srcdoc?.ds === '1' &&
+		r?.srcdoc?.color === 'rgb(201, 202, 203)',
+	JSON.stringify([r?.blank, r?.srcdoc]),
+);
+
+// 3. obfuscateDom: true WITH built-in STomp adblock enabled
+const withAdblock = await runCase({
+	obfuscateDom: true,
+	adblock: {
+		lists: [
+			{
+				url: 'inline:obf-test',
+				filters: '##.stomp-blocked-ad\n###stomp-blocked-id\n',
+			},
+		],
+	},
+});
+ok(
+	'obfuscateDom + built-in adblock: cosmetic rules still hide matching obfuscated elements',
+	withAdblock.cosmeticHits.adsbygoogle === 0 &&
+		withAdblock.report?.blockedDisplay === 'none',
+	JSON.stringify([
+		withAdblock.cosmeticHits,
+		withAdblock.report?.blockedDisplay,
+	]),
+);
+
+ok('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
+await sleep(50);
+await done(browser);

@@ -285,6 +285,16 @@ export function addClientModules(client: DocumentClient) {
 	// just call stomp: after History and Visited, whose hooks and listener it
 	// wraps and follows
 	if (client.called) client.addModule(CalledModule);
+	// opt-in DOM identifier and CSS selector obfuscation (ControllerInit.obfuscateDom):
+	// added only when enabled, so normal browsing tabs evaluate nothing
+	if (client.config.obfuscateDom) client.addModule(ObfuscateDomStandIn);
+}
+
+class ObfuscateDomStandIn extends Module<DocumentClient> {
+	apply() {
+		const key = this.client.config.obfuscateDom;
+		if (key) deferred('obfuscateDomHooks')(this.client, key);
+	}
 }
 
 const createDOMClient = createClientFactory(DocumentClient, addClientModules);

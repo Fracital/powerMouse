@@ -219,6 +219,11 @@ export interface Config {
 	 */
 	adblock?: boolean;
 	/**
+	 * Per-session hex key for DOM identifier and CSS selector obfuscation
+	 * (ControllerInit.obfuscateDom). Absent when off.
+	 */
+	obfuscateDom?: string;
+	/**
 	 * @internal The fingerprint surfaces STomp protects for this document's host
 	 * (its shields): the FingerprintModule installs a hook for each and the
 	 * Memory module runs when `performanceMemory` is listed

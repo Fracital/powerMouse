@@ -159,6 +159,8 @@ export interface ControllerFrameInit {
 	hooks?: InitHooks;
 	/** the host's error page, a path on the proxy origin (RemoteControllerInit.errorPage) */
 	errorPage?: string;
+	/** obfuscate DOM identifiers and CSS selectors in the real DOM (RemoteControllerInit.obfuscateDom) */
+	obfuscateDom?: boolean;
 	/** the built-in blocker (RemoteControllerInit.adblock) */
 	adblock?: boolean | AdblockOptions;
 	/** filter lists to start the blocker with in place of the defaults (RemoteControllerInit.adblockLists) */

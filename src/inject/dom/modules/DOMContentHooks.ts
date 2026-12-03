@@ -774,6 +774,7 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 						element,
 						[],
 					) as string[];
+					if (client.obfuscateElement) client.obfuscateElement(element, names);
 					// a frame with no allow at all gets its real one now, before
 					// it is in the document (DOMAttributes frameAllow)
 					if (

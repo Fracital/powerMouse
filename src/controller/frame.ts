@@ -348,6 +348,7 @@ else if (window === window.parent) {
 						...(init.assets ? { assets: init.assets } : {}),
 						...(init.adblock !== undefined ? { adblock: init.adblock } : {}),
 						...(init.adblockLists ? { adblockLists: init.adblockLists } : {}),
+						...(init.obfuscateDom ? { obfuscateDom: true } : {}),
 						...(init.names ? { names: init.names } : {}),
 						...(init.hooks ? { hooks: init.hooks } : {}),
 						onHookError: (info: HookErrorInfo) => {

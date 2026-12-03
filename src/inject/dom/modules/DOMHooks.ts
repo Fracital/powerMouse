@@ -2312,6 +2312,8 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 						for (const hidden of ['type', 'allow'])
 							if (isHiddenValue(node.getAttribute(hidden)))
 								node.removeAttribute(hidden);
+						if (moduleClient.deobfuscateElement)
+							moduleClient.deobfuscateElement(node);
 						// an attribute a hook dropped was set again at the end: every
 						// attribute goes back to the order the page wrote them in
 						if (dropped)

@@ -246,6 +246,7 @@ import { emulateServiceWorker } from './modules/serviceWorkerEmulation';
 import { javascriptDocument, navigationNavigate } from './navigateCalls';
 import { mayNavigate, navigateOther, navigationRefused } from './navigateOther';
 import { navigationRefusal, precommitRedirect } from './navigationRefusal';
+import { obfuscateDomHooks } from './obfuscateDomHooks';
 import { objectLoads } from './objectLoads';
 import { openerFacts, opensWithoutOpener } from './openerFacts';
 import { pictureWindows } from './pictureWindows';
@@ -584,6 +585,9 @@ export const parts = {
 	// a called document's hooks, as its client applies (./calledHooks.ts;
 	// modules/Called.ts): only such a document evaluates them
 	calledHooks,
+	// DOM identifier and CSS selector obfuscation hooks (./obfuscateDomHooks.ts;
+	// document.ts): evaluated only when ControllerInit.obfuscateDom is set
+	obfuscateDomHooks,
 };
 
 export type DeferredParts = typeof parts;

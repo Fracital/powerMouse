@@ -263,6 +263,8 @@ export default class Client {
 	assets?: Assets;
 	/** the built-in blocker is on (config.adblock): a document's inject applies the cosmetic rules it is handed */
 	blocking: boolean;
+	/** per-session hex key for DOM identifier and CSS selector obfuscation (config.obfuscateDom) */
+	obfuscateDom?: string;
 	/** the host's page is cross-origin isolated (config.isolated; src/isolation.ts) */
 	hostIsolated: boolean;
 	/**
@@ -1064,6 +1066,7 @@ export default class Client {
 		rewriterLibraryAt(() => rewriterLibJS(this.url, this.config));
 		coreModuleAt(() => coreWasm(this.url, this.config));
 		this.blocking = !!init.adblock;
+		this.obfuscateDom = init.obfuscateDom;
 		this.hostIsolated = !!init.isolated;
 		this.fingerprintOn = init.fingerprintOn ?? [...FP_DEFAULT_ON_SURFACES];
 		this.fingerprintSeed = init.fingerprintSeed ?? 0;
@@ -1175,6 +1178,7 @@ export default class Client {
 			...(this.codecModule ? {} : { codecModule: false }),
 			...(this.assets ? { assets: this.assets } : {}),
 			...(this.blocking ? { adblock: true } : {}),
+			...(this.obfuscateDom ? { obfuscateDom: this.obfuscateDom } : {}),
 			...(this.hostIsolated ? { isolated: true } : {}),
 			...(sameSurfaceSet(this.fingerprintOn, FP_DEFAULT_ON_SURFACES)
 				? {}

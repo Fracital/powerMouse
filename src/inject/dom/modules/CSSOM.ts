@@ -52,12 +52,14 @@ export default class CSSOMModule extends Module<DocumentClient> {
 
 		const rewrite = (text: unknown) => {
 			const source = String(text);
+			let output: string;
 			try {
-				return modifyCSS(source, client.baseURL);
+				output = modifyCSS(source, client.baseURL);
 			} catch (error) {
 				// unparsable: route what the regex can find
-				return rewriteCSSValueURLs(source, client.baseURL);
+				output = rewriteCSSValueURLs(source, client.baseURL);
 			}
+			return client.obfuscateCSS ? client.obfuscateCSS(output) : output;
 		};
 
 		// a FontFace source is a `src` descriptor value, not a sheet: a url()
@@ -194,8 +196,11 @@ export default class CSSOMModule extends Module<DocumentClient> {
 						);
 					// addRule(selector, declarations, index): the declarations are
 					// the page's CSS as much as insertRule's rule is
-					if (method === 'addRule' && args.length > 1)
-						args[1] = rewriteDeclarations(args[1]);
+					if (method === 'addRule') {
+						if (args.length > 0 && client.obfuscateSelector)
+							args[0] = client.obfuscateSelector(String(args[0]));
+						if (args.length > 1) args[1] = rewriteDeclarations(args[1]);
+					}
 					const result = Reflect.apply(target, that, args);
 					copied(that);
 					return result;

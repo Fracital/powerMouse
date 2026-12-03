@@ -1,0 +1,141 @@
+<!doctype html>
+<title>OBFUSCATE DOM</title>
+<link rel="stylesheet" href="/pages/obfuscate-dom.css" />
+<style>
+	#inline-ad {
+		color: rgb(101, 102, 103);
+	}
+	.inline-cls[data-ad-inline='yes'] {
+		margin-left: 19px;
+	}
+</style>
+<body>
+	<div
+		id="div-gpt-ad-12345"
+		class="adsbygoogle ad-slot"
+		data-ad-status="filled"
+		data-ad-client="ca-pub-123"
+	>
+		<span id="ad-child">slot</span>
+	</div>
+	<div id="inline-ad" class="inline-cls" data-ad-inline="yes">inline</div>
+	<div id="stomp-blocked-id" class="stomp-blocked-ad">blocked</div>
+	<iframe name="google_ads_iframe_0" id="ad-frame"></iframe>
+	<iframe
+		id="srcdoc-frame"
+		srcdoc='<!doctype html><style>#srcdoc-ad{color:rgb(201,202,203)}</style><div id="srcdoc-ad" class="adsbygoogle" data-ad-safe="1">safe</div><script>window.__safe={id:document.getElementById("srcdoc-ad").id,cls:document.querySelector(".adsbygoogle").className,ds:document.getElementById("srcdoc-ad").dataset.adSafe,color:getComputedStyle(document.getElementById("srcdoc-ad")).color};</script>'
+	></iframe>
+	<script>
+		window.__obf = {};
+		const el = document.getElementById('div-gpt-ad-12345');
+		const child = document.getElementById('ad-child');
+		const frame = document.getElementById('ad-frame');
+
+		// Dynamic DOM mutations: setAttribute, id, name, className, classList,
+		// dataset, innerHTML, insertAdjacentHTML
+		const dyn = document.createElement('div');
+		dyn.id = 'dyn-ad';
+		dyn.className = 'dyn-a';
+		dyn.classList.add('dyn-cls', 'temp-cls');
+		dyn.classList.replace('dyn-a', 'dyn-b');
+		dyn.classList.remove('temp-cls');
+		dyn.classList.toggle('toggled-cls');
+		dyn.dataset.adDyn = '1';
+		dyn.setAttribute('data-ad-extra', 'yes');
+		document.body.appendChild(dyn);
+
+		const htmlHost = document.createElement('div');
+		htmlHost.innerHTML =
+			'<p id="inner-ad" class="adsbygoogle" data-ad-inner="ok">inner</p>';
+		htmlHost.insertAdjacentHTML(
+			'beforeend',
+			'<p id="adj-ad" class="ad-adj" data-ad-adj="ok">adj</p>',
+		);
+		document.body.appendChild(htmlHost);
+
+		// CSSOM insertRule
+		const dynStyle = document.createElement('style');
+		document.head.appendChild(dynStyle);
+		dynStyle.sheet.insertRule(
+			'#dyn-ad.dyn-cls[data-ad-dyn="1"] { color: rgb(77, 88, 99); }',
+			0,
+		);
+
+		// about:blank nested frame written via document.open / document.write
+		const blank = document.createElement('iframe');
+		blank.id = 'blank-frame';
+		document.body.appendChild(blank);
+		const bd = blank.contentDocument;
+		bd.open();
+		bd.write(
+			'<!doctype html><style>#blank-ad{color:rgb(111,112,113)}</style>' +
+				'<div id="blank-ad" class="adsbygoogle" data-ad-blank="yes">blank</div>',
+		);
+		bd.close();
+		const blankAd = bd.getElementById('blank-ad');
+
+		window.addEventListener('load', () => {
+			setTimeout(() => {
+				const srcdocWin = document.getElementById('srcdoc-frame').contentWindow;
+				const cs = getComputedStyle(el);
+				const inlineEl = document.getElementById('inline-ad');
+				const blockedEl = document.getElementById('stomp-blocked-id');
+				window.__obf = {
+					id: el.id,
+					attrId: el.getAttribute('id'),
+					className: el.className,
+					hasCls: el.classList.contains('adsbygoogle'),
+					clsList: [...el.classList],
+					dsStatus: el.dataset.adStatus,
+					dsClient: el.dataset.adClient,
+					dsIn: 'adStatus' in el.dataset,
+					dsKeys: Object.keys(el.dataset).sort(),
+					hasData: el.hasAttribute('data-ad-status'),
+					getData: el.getAttribute('data-ad-status'),
+					attrNodeName: el.attributes.getNamedItem('data-ad-status')?.name,
+					attrNodeVal: el.attributes.getNamedItem('data-ad-status')?.value,
+					attrIdVal: el.attributes.getNamedItem('id')?.value,
+					frameName: frame.name,
+					byId: document.getElementById('div-gpt-ad-12345') === el,
+					byCls: document.getElementsByClassName('adsbygoogle').length,
+					byName: document.getElementsByName('google_ads_iframe_0').length,
+					qsExact:
+						document.querySelector(
+							'#div-gpt-ad-12345.adsbygoogle[data-ad-status="filled"]',
+						) === el,
+					qsPrefix: document.querySelector('div[id^="div-gpt-"]') === el,
+					qsaNamePrefix: document.querySelectorAll(
+						'iframe[name^="google_ads_iframe"]',
+					).length,
+					matchesPrefix: el.matches(
+						'div[id^="div-gpt-"].adsbygoogle[data-ad-status="filled"]',
+					),
+					closest: child.closest('#div-gpt-ad-12345') === el,
+					innerHTMLReadback: htmlHost.innerHTML,
+					dynId: dyn.id,
+					dynClasses: [...dyn.classList],
+					dynData: dyn.dataset.adDyn,
+					dynExtra: dyn.getAttribute('data-ad-extra'),
+					dynColor: getComputedStyle(dyn).color,
+					ruleSelector: dynStyle.sheet.cssRules[0]?.selectorText,
+					extColor: cs.color,
+					extBg: cs.backgroundColor,
+					extBorder: cs.borderTopWidth,
+					extPad: cs.paddingLeft,
+					frameWidth: getComputedStyle(frame).width,
+					inlineColor: getComputedStyle(inlineEl).color,
+					inlineMargin: getComputedStyle(inlineEl).marginLeft,
+					blank: {
+						id: blankAd?.id,
+						cls: blankAd?.className,
+						ds: blankAd?.dataset.adBlank,
+						color: blankAd ? getComputedStyle(blankAd).color : null,
+					},
+					srcdoc: srcdocWin?.__safe ?? null,
+					blockedDisplay: getComputedStyle(blockedEl).display,
+					done: true,
+				};
+			}, 400);
+		});
+	</script>
+</body>
