@@ -21,6 +21,8 @@ import type {
 	Manifest,
 } from '../../extensions/types';
 import { getPublicSuffix } from '../../suffix';
+import { isCallPage } from '../called';
+import { boundClient } from '../srcdocVouches';
 import type { ExtensionRegistry, Loaded } from './registry';
 import { extensionState } from './store';
 import { isTheme } from './themes';
@@ -651,7 +653,13 @@ export async function storeCall(
 			? webStore.gesture(directory, client).catch(() => null)
 			: Promise.resolve(false);
 	const found = client ? await self.clients.get(client) : undefined;
-	const url = found ? realURL(found.url) : '';
+	let url = found ? realURL(found.url) : '';
+	if (found && !isStoreURL(url) && isCallPage(found.url)) {
+		// a dialed document (../called.ts): its client's URL is the call page,
+		// which names no site; the worker bound the client to its real origin
+		// when its call token was spent
+		url = (await boundClient(found.id, false))?.client.href ?? '';
+	}
 	if (!found || found.type !== 'window' || !isStoreURL(url))
 		return {
 			status: 403,

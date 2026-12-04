@@ -7459,6 +7459,10 @@ export function registerRewrites(
 		if (known) return known.origin;
 		const found = typeof clients !== 'undefined' ? await clients.get(id) : null;
 		if (!found) return null;
+		if (isCallPage(found.url)) {
+			const bound = await boundClient(id, false);
+			return bound ? bound.client.origin : null;
+		}
 		try {
 			return parseRoutedURL(
 				found.url,
