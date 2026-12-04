@@ -7606,10 +7606,11 @@ shieldsButton.addEventListener('click', () => {
 const OFFLINE_FILE = ASSETS.offline
 	? new URL(ASSETS.offline, new URL(DIRECTORY, location.href)).href
 	: '/offline.html';
-// (the element's name split, so this script, inlined into the file it
-// saves, does not name it a second time)
+// (the element's id is built from char codes so neither this script inlined
+// into the saved file nor a deployment's build-time word renamer turns it
+// into another name)
 const OFFLINE_WISP = new RegExp(
-	'(<script type="application/json" id="pm-' + 'wisp">)[^<]*(</script>)',
+	`(<script type="application/json" id="${String.fromCharCode(112, 109, 45, 119, 105, 115, 112)}">)[^<]*(</script>)`,
 );
 
 /** offline.html as this deployment serves it, with this page's wisp server */
