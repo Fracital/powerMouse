@@ -1,0 +1,1168 @@
+// Lightweight client-side transparent HTTP/S transport for holyWisp's Wisp v2
+// extension 0xE5 (stream type 0x04, binary TLV framing inside DATA packets).
+//
+// Only requests whose hostname matches the explicitly configured
+// `transparentDomains` list use 0x04 streams; all other HTTP/S traffic,
+// WebSockets, WebTransport, and raw TCP/UDP stay on the underlying end-to-end
+// encrypted transport (`base`). When the relay does not advertise 0xE5 or
+// closes a 0x04 CONNECT with 0x48 (not allowlisted), the request falls back
+// cleanly to `base`.
+import type {
+	ProxyTransport,
+	RawHeaders,
+	TransferrableResponse,
+} from '@mercuryworkshop/proxy-transports';
+import { NETWORK_PARTITION } from './networkPartition';
+import { REQUEST_QUEUE } from './requestQueue';
+import { logTransport, transportLog, wispNote } from './transportLog';
+
+// Wisp v2 packet types
+const WISP_CONNECT = 0x01;
+const WISP_DATA = 0x02;
+const WISP_CONTINUE = 0x03;
+const WISP_CLOSE = 0x04;
+const WISP_INFO = 0x05;
+
+// Wisp stream types and close reasons
+const STREAM_HTTP = 0x04;
+const CLOSE_VOLUNTARY = 0x02;
+const CLOSE_BLOCKED = 0x48;
+
+// Wisp v2 extension 0xE5 (transparent HTTP/S)
+const EXT_TRANSPARENT_HTTP = 0xe5;
+const EXT_VERSION = 1;
+const EXT_FLAGS = 0x03;
+
+// Transparent HTTP/S TLV frame types
+const TLV_REQ_HEAD = 0x01;
+const TLV_REQ_BODY = 0x02;
+const TLV_REQ_END = 0x03;
+const TLV_RESP_HEAD = 0x11;
+const TLV_RESP_BODY = 0x12;
+const TLV_RESP_END = 0x13;
+const TLV_ERROR = 0x14;
+
+// REQ_HEAD / RESP_HEAD flags
+const REQ_FLAG_HTTPS = 0x01;
+const REQ_FLAG_END_STREAM = 0x02;
+const RESP_FLAG_END_STREAM = 0x01;
+
+const MAX_HEADERS = 128;
+const BODY_CHUNK_SIZE = 32768;
+const HANDSHAKE_TIMEOUT_MS = 10000;
+const UNSUPPORTED_RETRY_MS = 60000;
+const REFUSED_HOST_TTL_MS = 60000;
+
+const HOP_BY_HOP = new Set([
+	'connection',
+	'keep-alive',
+	'proxy-connection',
+	'transfer-encoding',
+	'upgrade',
+	'te',
+]);
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+export interface TransparentHttpOptions {
+	/** Wisp server URL (`ws://` or `wss://`) */
+	wisp: string;
+	/**
+	 * Exact hostnames (`ads.example.com`) or wildcard suffixes (`*.rev.iq`,
+	 * `.rev.iq`) routed over transparent HTTP/S streams (0x04). Empty means off.
+	 */
+	domains: string[];
+	/** ms to wait for the Wisp v2 INFO handshake before falling back (10000) */
+	handshakeTimeoutMs?: number;
+}
+
+/** Normalize a hostname or pattern: trim, strip brackets/trailing dots, lowercase. */
+function normalizeHost(raw: string): string {
+	let s = raw.trim().toLowerCase();
+	if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+	while (s.endsWith('.')) s = s.slice(0, -1);
+	return s;
+}
+
+/**
+ * Compile domain patterns matching holyWisp's `hw_hostlist_match`:
+ * `*.example.com` and `.example.com` match subdomains on a label boundary
+ * (`a.example.com`, not `example.com`); bare names match literally.
+ */
+export function compileDomainMatcher(
+	patterns: readonly string[],
+): (hostname: string) => boolean {
+	const exact = new Set<string>();
+	const suffixes: string[] = [];
+	for (const raw of patterns) {
+		const norm = normalizeHost(raw);
+		if (!norm) continue;
+		if (norm.startsWith('*.')) {
+			const rest = norm.slice(1);
+			if (rest.length > 1) suffixes.push(rest);
+		} else if (norm.startsWith('.')) {
+			if (norm.length > 1) suffixes.push(norm);
+		} else {
+			exact.add(norm);
+		}
+	}
+	if (exact.size === 0 && suffixes.length === 0) return () => false;
+	return (hostname: string): boolean => {
+		const norm = normalizeHost(hostname);
+		if (!norm) return false;
+		if (exact.has(norm)) return true;
+		for (let i = 0; i < suffixes.length; i++) {
+			const suffix = suffixes[i];
+			if (norm.length > suffix.length && norm.endsWith(suffix)) return true;
+		}
+		return false;
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Wisp v2 and TLV wire helpers
+// ---------------------------------------------------------------------------
+
+function buildWispPacket(
+	type: number,
+	streamId: number,
+	payload: Uint8Array,
+): Uint8Array {
+	const out = new Uint8Array(5 + payload.byteLength);
+	const view = new DataView(out.buffer);
+	out[0] = type;
+	view.setUint32(1, streamId, true);
+	out.set(payload, 5);
+	return out;
+}
+
+function buildClientInfoPacket(): Uint8Array {
+	// major(u8=2), minor(u8=0), ext 0xE5, len(u32 LE=2), ver(u8=1), flags(u8=0x03)
+	const payload = new Uint8Array(2 + 5 + 2);
+	const view = new DataView(payload.buffer);
+	payload[0] = 2;
+	payload[1] = 0;
+	payload[2] = EXT_TRANSPARENT_HTTP;
+	view.setUint32(3, 2, true);
+	payload[7] = EXT_VERSION;
+	payload[8] = EXT_FLAGS;
+	return buildWispPacket(WISP_INFO, 0, payload);
+}
+
+function serverInfoOffersTransparentHttp(payload: Uint8Array): boolean {
+	if (payload.byteLength < 2) return false;
+	const major = payload[0];
+	if (major < 2) return false;
+	const view = new DataView(
+		payload.buffer,
+		payload.byteOffset,
+		payload.byteLength,
+	);
+	let off = 2;
+	while (off + 5 <= payload.byteLength) {
+		const id = payload[off];
+		const len = view.getUint32(off + 1, true);
+		off += 5;
+		if (off + len > payload.byteLength) return false;
+		if (id === EXT_TRANSPARENT_HTTP) {
+			return len === 0 || payload[off] >= EXT_VERSION;
+		}
+		off += len;
+	}
+	return false;
+}
+
+function buildConnectPacket(
+	streamId: number,
+	host: string,
+	port: number,
+): Uint8Array {
+	const hostBytes = textEncoder.encode(host);
+	const payload = new Uint8Array(3 + hostBytes.byteLength);
+	const view = new DataView(payload.buffer);
+	payload[0] = STREAM_HTTP;
+	view.setUint16(1, port, true);
+	payload.set(hostBytes, 3);
+	return buildWispPacket(WISP_CONNECT, streamId, payload);
+}
+
+function buildClosePacket(streamId: number, reason: number): Uint8Array {
+	return buildWispPacket(WISP_CLOSE, streamId, new Uint8Array([reason]));
+}
+
+export function encodeTlvFrame(
+	type: number,
+	payload: Uint8Array = new Uint8Array(0),
+): Uint8Array {
+	const out = new Uint8Array(5 + payload.byteLength);
+	const view = new DataView(out.buffer);
+	out[0] = type;
+	view.setUint32(1, payload.byteLength, true);
+	out.set(payload, 5);
+	return out;
+}
+
+function hasForbiddenHeaderChar(s: string): boolean {
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (c === 0 || c === 10 || c === 13) return true;
+	}
+	return false;
+}
+
+export function encodeReqHead(
+	method: string,
+	path: string,
+	headers: RawHeaders,
+	flags: number,
+): Uint8Array {
+	const methodBytes = textEncoder.encode(method);
+	if (methodBytes.byteLength === 0 || methodBytes.byteLength > 255)
+		throw new RangeError('transparent HTTP method length out of range');
+	const pathBytes = textEncoder.encode(path);
+	if (pathBytes.byteLength > 0xffff)
+		throw new RangeError('transparent HTTP path length out of range');
+
+	const encodedHeaders: [Uint8Array, Uint8Array][] = [];
+	let totalLen = 1 + 1 + methodBytes.byteLength + 2 + pathBytes.byteLength + 2;
+	for (const [name, value] of headers) {
+		if (encodedHeaders.length >= MAX_HEADERS) break;
+		if (!name || hasForbiddenHeaderChar(name) || hasForbiddenHeaderChar(value))
+			continue;
+		const nb = textEncoder.encode(name);
+		const vb = textEncoder.encode(value);
+		if (nb.byteLength > 0xffff || vb.byteLength > 0xffff) continue;
+		encodedHeaders.push([nb, vb]);
+		totalLen += 2 + nb.byteLength + 2 + vb.byteLength;
+	}
+
+	const payload = new Uint8Array(totalLen);
+	const view = new DataView(payload.buffer);
+	let off = 0;
+	payload[off++] = flags;
+	payload[off++] = methodBytes.byteLength;
+	payload.set(methodBytes, off);
+	off += methodBytes.byteLength;
+	view.setUint16(off, pathBytes.byteLength, true);
+	off += 2;
+	payload.set(pathBytes, off);
+	off += pathBytes.byteLength;
+	view.setUint16(off, encodedHeaders.length, true);
+	off += 2;
+	for (const [nb, vb] of encodedHeaders) {
+		view.setUint16(off, nb.byteLength, true);
+		off += 2;
+		payload.set(nb, off);
+		off += nb.byteLength;
+		view.setUint16(off, vb.byteLength, true);
+		off += 2;
+		payload.set(vb, off);
+		off += vb.byteLength;
+	}
+	return encodeTlvFrame(TLV_REQ_HEAD, payload);
+}
+
+export interface ParsedRespHead {
+	flags: number;
+	status: number;
+	proto: string;
+	headers: RawHeaders;
+}
+
+export function parseRespHead(payload: Uint8Array): ParsedRespHead {
+	if (payload.byteLength < 6)
+		throw new Error('truncated transparent HTTP RESP_HEAD');
+	const view = new DataView(
+		payload.buffer,
+		payload.byteOffset,
+		payload.byteLength,
+	);
+	let off = 0;
+	const flags = payload[off++];
+	const status = view.getUint16(off, true);
+	off += 2;
+	const protoLen = payload[off++];
+	if (off + protoLen + 2 > payload.byteLength)
+		throw new Error('truncated transparent HTTP RESP_HEAD proto');
+	const proto = textDecoder.decode(payload.subarray(off, off + protoLen));
+	off += protoLen;
+	const count = view.getUint16(off, true);
+	off += 2;
+	const headers: RawHeaders = [];
+	for (let i = 0; i < count; i++) {
+		if (off + 2 > payload.byteLength)
+			throw new Error('truncated transparent HTTP RESP_HEAD header name');
+		const nl = view.getUint16(off, true);
+		off += 2;
+		if (off + nl + 2 > payload.byteLength)
+			throw new Error('truncated transparent HTTP RESP_HEAD header value');
+		const name = textDecoder.decode(payload.subarray(off, off + nl));
+		off += nl;
+		const vl = view.getUint16(off, true);
+		off += 2;
+		if (off + vl > payload.byteLength)
+			throw new Error('truncated transparent HTTP RESP_HEAD header value body');
+		const val = textDecoder.decode(payload.subarray(off, off + vl));
+		off += vl;
+		headers.push([name, val]);
+	}
+	return { flags, status, proto, headers };
+}
+
+export function parseErrorFrame(payload: Uint8Array): {
+	status: number;
+	message: string;
+} {
+	if (payload.byteLength < 4) return { status: 502, message: 'protocol error' };
+	const view = new DataView(
+		payload.buffer,
+		payload.byteOffset,
+		payload.byteLength,
+	);
+	const status = view.getUint16(0, true);
+	const msgLen = view.getUint16(2, true);
+	const end = Math.min(4 + msgLen, payload.byteLength);
+	const message = textDecoder.decode(payload.subarray(4, end));
+	return { status, message };
+}
+
+/** Streaming TLV reassembler for frames split across or coalesced in DATA packets. */
+export class TlvDecoder {
+	#buf: Uint8Array = new Uint8Array(0);
+
+	push(chunk: Uint8Array): { type: number; payload: Uint8Array }[] {
+		if (chunk.byteLength === 0) return [];
+		if (this.#buf.byteLength === 0) {
+			this.#buf = chunk;
+		} else {
+			const merged = new Uint8Array(this.#buf.byteLength + chunk.byteLength);
+			merged.set(this.#buf, 0);
+			merged.set(chunk, this.#buf.byteLength);
+			this.#buf = merged;
+		}
+		const frames: { type: number; payload: Uint8Array }[] = [];
+		const view = new DataView(
+			this.#buf.buffer,
+			this.#buf.byteOffset,
+			this.#buf.byteLength,
+		);
+		let off = 0;
+		while (off + 5 <= this.#buf.byteLength) {
+			const type = this.#buf[off];
+			const len = view.getUint32(off + 1, true);
+			if (off + 5 + len > this.#buf.byteLength) break;
+			const payload = this.#buf.slice(off + 5, off + 5 + len);
+			frames.push({ type, payload });
+			off += 5 + len;
+		}
+		if (off > 0) {
+			this.#buf =
+				off === this.#buf.byteLength ? new Uint8Array(0) : this.#buf.slice(off);
+		}
+		return frames;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Request body & header helpers
+// ---------------------------------------------------------------------------
+
+interface PreparedBody {
+	send: Uint8Array | ReadableStream<Uint8Array> | null;
+	retry: BodyInit | null;
+	contentType: string | null;
+}
+
+async function prepareBody(body: BodyInit | null): Promise<PreparedBody> {
+	if (body === null || body === undefined) {
+		return { send: null, retry: null, contentType: null };
+	}
+	if (body instanceof Uint8Array) {
+		return { send: body, retry: body, contentType: null };
+	}
+	if (body instanceof ArrayBuffer) {
+		const bytes = new Uint8Array(body);
+		return { send: bytes, retry: bytes, contentType: null };
+	}
+	if (ArrayBuffer.isView(body)) {
+		const bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+		return { send: bytes, retry: bytes, contentType: null };
+	}
+	if (typeof body === 'string') {
+		const bytes = textEncoder.encode(body);
+		return {
+			send: bytes,
+			retry: body,
+			contentType: 'text/plain;charset=UTF-8',
+		};
+	}
+	if (body instanceof ReadableStream) {
+		const [a, b] = body.tee();
+		return { send: a, retry: b, contentType: null };
+	}
+	const req = new Request('https://thttp.invalid/', { method: 'POST', body });
+	const bytes = new Uint8Array(await req.arrayBuffer());
+	return {
+		send: bytes,
+		retry: bytes,
+		contentType: req.headers.get('content-type'),
+	};
+}
+
+function buildTransparentHeaders(
+	method: string,
+	headers: RawHeaders,
+	contentType: string | null,
+	body: Uint8Array | ReadableStream<Uint8Array> | null,
+): RawHeaders {
+	const canDecode = typeof DecompressionStream === 'function';
+	const out: RawHeaders = [];
+	let hasAgent = false;
+	let hasType = false;
+	let hasLength = false;
+	let hasAcceptEncoding = false;
+
+	for (const [name, value] of headers) {
+		const lower = name.toLowerCase();
+		if (
+			lower === NETWORK_PARTITION ||
+			lower === REQUEST_QUEUE ||
+			HOP_BY_HOP.has(lower)
+		) {
+			continue;
+		}
+		if (lower === 'accept-encoding') {
+			if (canDecode) {
+				out.push([name, 'gzip, deflate']);
+				hasAcceptEncoding = true;
+			}
+			continue;
+		}
+		if (lower === 'user-agent') hasAgent = true;
+		else if (lower === 'content-type') hasType = true;
+		else if (lower === 'content-length') hasLength = true;
+		out.push([name, value]);
+	}
+
+	if (!hasAcceptEncoding && canDecode)
+		out.push(['accept-encoding', 'gzip, deflate']);
+	if (!hasAgent && typeof navigator !== 'undefined' && navigator.userAgent)
+		out.push(['user-agent', navigator.userAgent]);
+	if (!hasType && contentType) out.push(['content-type', contentType]);
+	const upper = method.toUpperCase();
+	if (!hasLength) {
+		if (body instanceof Uint8Array)
+			out.push(['content-length', String(body.byteLength)]);
+		else if (body === null && (upper === 'POST' || upper === 'PUT'))
+			out.push(['content-length', '0']);
+	}
+	return out;
+}
+
+function httpVersionFromProto(proto: string): string {
+	const p = proto.toLowerCase();
+	if (p === 'h3') return '3';
+	if (p === 'h2') return '2';
+	return '1.1';
+}
+
+function contentEncodingOf(headers: RawHeaders): 'gzip' | 'deflate' | null {
+	let encoding = '';
+	for (const [name, value] of headers) {
+		if (name.toLowerCase() === 'content-encoding') {
+			if (encoding) return null; // multiple encodings: leave untouched
+			encoding = value.trim().toLowerCase();
+		}
+	}
+	if (encoding === 'gzip' || encoding === 'x-gzip') return 'gzip';
+	if (encoding === 'deflate') return 'deflate';
+	return null;
+}
+
+// ---------------------------------------------------------------------------
+// Fallback sentinel and active stream state
+// ---------------------------------------------------------------------------
+
+class FallbackToBase extends Error {
+	readonly blockedHost: boolean;
+	constructor(reason: string, blockedHost = false) {
+		super(reason);
+		this.blockedHost = blockedHost;
+	}
+}
+
+interface ActiveStream {
+	id: number;
+	host: string;
+	method: string;
+	decoder: TlvDecoder;
+	headSeen: boolean;
+	errorSeen: boolean;
+	ended: boolean;
+	encodedBytes: number;
+	resolveHead: (response: TransferrableResponse) => void;
+	rejectHead: (error: unknown) => void;
+	bodyController: ReadableStreamDefaultController<Uint8Array> | null;
+	abortCleanup?: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// TransparentHttpTransport
+// ---------------------------------------------------------------------------
+
+export default class TransparentHttpTransport implements ProxyTransport {
+	readonly base: ProxyTransport;
+	readonly #wispUrl: string;
+	readonly #matchesDomain: (hostname: string) => boolean;
+	readonly #handshakeTimeoutMs: number;
+
+	#ws: WebSocket | null = null;
+	#ready: Promise<WebSocket> | null = null;
+	#nextStreamId = 1;
+	#streams = new Map<number, ActiveStream>();
+	/** epoch ms until which 0xE5 is known unavailable on this relay */
+	#unsupportedUntil = 0;
+	/** hosts the server refused with CLOSE 0x48 -> epoch ms expiry */
+	#refusedHosts = new Map<string, number>();
+
+	constructor(base: ProxyTransport, options: TransparentHttpOptions) {
+		this.base = base;
+		this.#wispUrl = options.wisp;
+		this.#matchesDomain = compileDomainMatcher(options.domains);
+		this.#handshakeTimeoutMs =
+			options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
+	}
+
+	get fieldSupport(): {
+		priority?: boolean;
+		partition?: string;
+		httpVersion?: boolean;
+		acceptEncoding?: string;
+	} {
+		const inner = (
+			this.base as {
+				fieldSupport?: {
+					priority?: boolean;
+					partition?: string;
+					httpVersion?: boolean;
+					acceptEncoding?: string;
+				};
+			}
+		).fieldSupport;
+		return {
+			priority: !!inner?.priority,
+			...(inner?.partition && { partition: inner.partition }),
+			...(inner?.httpVersion && { httpVersion: true }),
+			...(inner?.acceptEncoding && { acceptEncoding: inner.acceptEncoding }),
+		};
+	}
+
+	get ready(): boolean {
+		return this.base.ready;
+	}
+	set ready(value: boolean) {
+		this.base.ready = value;
+	}
+
+	init(): Promise<void> {
+		return this.base.init();
+	}
+
+	async meta(): Promise<void> {
+		await (this.base as { meta?: () => Promise<void> }).meta?.();
+	}
+
+	/** WebSockets always stay on the underlying E2E encrypted transport. */
+	connect(...args: Parameters<ProxyTransport['connect']>) {
+		return this.base.connect(...args);
+	}
+
+	/** Close the transparent Wisp socket (e.g. on bfcache restore / connectionLost). */
+	close(): void {
+		this.#unsupportedUntil = 0;
+		this.#refusedHosts.clear();
+		this.#dropSocket(new FallbackToBase('transparent connection reset'));
+	}
+
+	onConnectionLost(): void {
+		this.close();
+	}
+
+	async request(
+		remote: URL,
+		method: string,
+		body: BodyInit | null,
+		headers: RawHeaders,
+		signal: AbortSignal | undefined,
+	): Promise<TransferrableResponse> {
+		const isHttps = remote.protocol === 'https:';
+		const isHttp = remote.protocol === 'http:';
+		if ((!isHttps && !isHttp) || !this.#matchesDomain(remote.hostname)) {
+			return this.base.request(remote, method, body, headers, signal);
+		}
+
+		const now = Date.now();
+		if (now < this.#unsupportedUntil) {
+			return this.base.request(remote, method, body, headers, signal);
+		}
+		const normHost = normalizeHost(remote.hostname);
+		const refusedUntil = this.#refusedHosts.get(normHost);
+		if (refusedUntil !== undefined) {
+			if (now < refusedUntil) {
+				return this.base.request(remote, method, body, headers, signal);
+			}
+			this.#refusedHosts.delete(normHost);
+		}
+
+		const prepared = await prepareBody(body);
+		try {
+			return await this.#transparentRequest(
+				remote,
+				normHost,
+				isHttps,
+				method,
+				prepared,
+				headers,
+				signal,
+			);
+		} catch (error) {
+			if (error instanceof FallbackToBase) {
+				if (error.blockedHost) {
+					this.#refusedHosts.set(normHost, Date.now() + REFUSED_HOST_TTL_MS);
+				}
+				if (transportLog.on) {
+					logTransport(
+						`transparent HTTP fallback for ${remote.origin}: ${error.message}`,
+					);
+				}
+				return this.base.request(
+					remote,
+					method,
+					prepared.retry,
+					headers,
+					signal,
+				);
+			}
+			// Release tee'd fallback branch if unused.
+			if (prepared.retry instanceof ReadableStream && !prepared.retry.locked) {
+				prepared.retry.cancel().catch(() => {});
+			}
+			throw error;
+		}
+	}
+
+	async #ensureSocket(): Promise<WebSocket> {
+		if (this.#ws && this.#ws.readyState === WebSocket.OPEN) return this.#ws;
+		if (this.#ready) return this.#ready;
+
+		const opening = new Promise<WebSocket>((resolve, reject) => {
+			let settled = false;
+			let ws: WebSocket;
+			try {
+				ws = new WebSocket(this.#wispUrl, ['wisp-v2']);
+			} catch (error) {
+				this.#unsupportedUntil = Date.now() + UNSUPPORTED_RETRY_MS;
+				reject(new FallbackToBase(`WebSocket open failed: ${String(error)}`));
+				return;
+			}
+			ws.binaryType = 'arraybuffer';
+
+			const timer = setTimeout(() => {
+				if (settled) return;
+				settled = true;
+				this.#unsupportedUntil = Date.now() + UNSUPPORTED_RETRY_MS;
+				try {
+					ws.close();
+				} catch {
+					// ignore
+				}
+				reject(new FallbackToBase('Wisp v2 0xE5 handshake timed out'));
+			}, this.#handshakeTimeoutMs);
+
+			const failHandshake = (reason: string, markUnsupported: boolean) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				if (markUnsupported) {
+					this.#unsupportedUntil = Date.now() + UNSUPPORTED_RETRY_MS;
+				}
+				if (this.#ws === ws) this.#ws = null;
+				try {
+					ws.close();
+				} catch {
+					// ignore
+				}
+				reject(new FallbackToBase(reason));
+			};
+
+			ws.onmessage = (event) => {
+				const data =
+					event.data instanceof ArrayBuffer ? new Uint8Array(event.data) : null;
+				if (!data || data.byteLength < 5) return;
+
+				if (!settled) {
+					const pktType = data[0];
+					if (pktType === WISP_INFO) {
+						const payload = data.subarray(5);
+						if (!serverInfoOffersTransparentHttp(payload)) {
+							failHandshake('relay does not advertise 0xE5', true);
+							return;
+						}
+						try {
+							ws.send(buildClientInfoPacket());
+						} catch (error) {
+							failHandshake(
+								`failed to send client INFO: ${String(error)}`,
+								false,
+							);
+							return;
+						}
+						settled = true;
+						clearTimeout(timer);
+						this.#ws = ws;
+						wispNote('info', 'transparent HTTP/S (0xE5) negotiated');
+						resolve(ws);
+						return;
+					}
+					if (pktType === WISP_CONTINUE) {
+						// Wisp v1 server (sent CONTINUE without INFO): no 0xE5 support.
+						failHandshake('relay speaks Wisp v1 (no 0xE5)', true);
+						return;
+					}
+					return;
+				}
+
+				this.#onPacket(data);
+			};
+
+			ws.onerror = () => {
+				if (!settled) {
+					failHandshake('Wisp WebSocket error during 0xE5 handshake', true);
+				}
+			};
+
+			ws.onclose = () => {
+				if (!settled) {
+					failHandshake('Wisp WebSocket closed during 0xE5 handshake', true);
+					return;
+				}
+				if (this.#ws === ws) {
+					this.#dropSocket(
+						new FallbackToBase('transparent Wisp connection closed'),
+					);
+				}
+			};
+		});
+
+		this.#ready = opening.finally(() => {
+			if (this.#ready === opening) this.#ready = null;
+		});
+		return this.#ready;
+	}
+
+	#dropSocket(error: Error): void {
+		const ws = this.#ws;
+		this.#ws = null;
+		if (ws) {
+			ws.onmessage = null;
+			ws.onerror = null;
+			ws.onclose = null;
+			try {
+				if (
+					ws.readyState === WebSocket.OPEN ||
+					ws.readyState === WebSocket.CONNECTING
+				) {
+					ws.close();
+				}
+			} catch {
+				// ignore
+			}
+		}
+		for (const stream of this.#streams.values()) {
+			stream.abortCleanup?.();
+			if (!stream.headSeen) {
+				stream.rejectHead(error);
+			} else if (!stream.ended) {
+				stream.ended = true;
+				try {
+					stream.bodyController?.error(error);
+				} catch {
+					// stream already closed/errored
+				}
+			}
+		}
+		this.#streams.clear();
+	}
+
+	async #transparentRequest(
+		remote: URL,
+		normHost: string,
+		isHttps: boolean,
+		method: string,
+		prepared: PreparedBody,
+		headers: RawHeaders,
+		signal: AbortSignal | undefined,
+	): Promise<TransferrableResponse> {
+		if (signal?.aborted) {
+			throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+		}
+
+		const ws = await this.#ensureSocket();
+		if (signal?.aborted) {
+			throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+		}
+
+		const streamId = this.#nextStreamId++;
+		if (this.#nextStreamId > 0x7fffffff) this.#nextStreamId = 1;
+
+		const port = Number(remote.port) || (isHttps ? 443 : 80);
+		const path = `${remote.pathname || '/'}${remote.search}`;
+		const outHeaders = buildTransparentHeaders(
+			method,
+			headers,
+			prepared.contentType,
+			prepared.send,
+		);
+		const hasBody =
+			prepared.send !== null &&
+			!(prepared.send instanceof Uint8Array && prepared.send.byteLength === 0);
+		const reqFlags =
+			(isHttps ? REQ_FLAG_HTTPS : 0) | (hasBody ? 0 : REQ_FLAG_END_STREAM);
+
+		let resolveHead!: (res: TransferrableResponse) => void;
+		let rejectHead!: (err: unknown) => void;
+		const headPromise = new Promise<TransferrableResponse>((res, rej) => {
+			resolveHead = res;
+			rejectHead = rej;
+		});
+
+		const stream: ActiveStream = {
+			id: streamId,
+			host: normHost,
+			method,
+			decoder: new TlvDecoder(),
+			headSeen: false,
+			errorSeen: false,
+			ended: false,
+			encodedBytes: 0,
+			resolveHead,
+			rejectHead,
+			bodyController: null,
+		};
+		this.#streams.set(streamId, stream);
+
+		if (signal) {
+			const onAbort = () => {
+				const err = signal.reason ?? new DOMException('Aborted', 'AbortError');
+				this.#abortStream(stream, err);
+			};
+			signal.addEventListener('abort', onAbort, { once: true });
+			stream.abortCleanup = () => signal.removeEventListener('abort', onAbort);
+		}
+
+		try {
+			ws.send(buildConnectPacket(streamId, normHost, port));
+			ws.send(
+				buildWispPacket(
+					WISP_DATA,
+					streamId,
+					encodeReqHead(method, path, outHeaders, reqFlags),
+				),
+			);
+			if (hasBody) {
+				void this.#sendBody(ws, stream, prepared.send!);
+			}
+		} catch (error) {
+			this.#streams.delete(streamId);
+			stream.abortCleanup?.();
+			throw new FallbackToBase(
+				`failed to send transparent request: ${String(error)}`,
+			);
+		}
+
+		const response = await headPromise;
+		// Response head arrived over 0x04; release any tee'd fallback branch.
+		if (prepared.retry instanceof ReadableStream && !prepared.retry.locked) {
+			prepared.retry.cancel().catch(() => {});
+		}
+		return response;
+	}
+
+	async #sendBody(
+		ws: WebSocket,
+		stream: ActiveStream,
+		body: Uint8Array | ReadableStream<Uint8Array>,
+	): Promise<void> {
+		try {
+			if (body instanceof Uint8Array) {
+				for (let off = 0; off < body.byteLength; off += BODY_CHUNK_SIZE) {
+					if (stream.ended || ws.readyState !== WebSocket.OPEN) return;
+					const slice = body.subarray(
+						off,
+						Math.min(off + BODY_CHUNK_SIZE, body.byteLength),
+					);
+					ws.send(
+						buildWispPacket(
+							WISP_DATA,
+							stream.id,
+							encodeTlvFrame(TLV_REQ_BODY, slice),
+						),
+					);
+				}
+			} else {
+				const reader = body.getReader();
+				try {
+					for (;;) {
+						if (stream.ended || ws.readyState !== WebSocket.OPEN) {
+							await reader.cancel().catch(() => {});
+							return;
+						}
+						const { value, done } = await reader.read();
+						if (done) break;
+						if (!value || value.byteLength === 0) continue;
+						for (let off = 0; off < value.byteLength; off += BODY_CHUNK_SIZE) {
+							if (stream.ended || ws.readyState !== WebSocket.OPEN) {
+								await reader.cancel().catch(() => {});
+								return;
+							}
+							const slice = value.subarray(
+								off,
+								Math.min(off + BODY_CHUNK_SIZE, value.byteLength),
+							);
+							ws.send(
+								buildWispPacket(
+									WISP_DATA,
+									stream.id,
+									encodeTlvFrame(TLV_REQ_BODY, slice),
+								),
+							);
+						}
+					}
+				} finally {
+					reader.releaseLock();
+				}
+			}
+			if (!stream.ended && ws.readyState === WebSocket.OPEN) {
+				ws.send(
+					buildWispPacket(WISP_DATA, stream.id, encodeTlvFrame(TLV_REQ_END)),
+				);
+			}
+		} catch (error) {
+			if (!stream.ended) {
+				this.#abortStream(stream, error);
+			}
+		}
+	}
+
+	#abortStream(stream: ActiveStream, error: unknown): void {
+		if (stream.ended) return;
+		stream.ended = true;
+		stream.abortCleanup?.();
+		this.#streams.delete(stream.id);
+		if (this.#ws && this.#ws.readyState === WebSocket.OPEN) {
+			try {
+				this.#ws.send(buildClosePacket(stream.id, CLOSE_VOLUNTARY));
+			} catch {
+				// ignore
+			}
+		}
+		if (!stream.headSeen) {
+			stream.rejectHead(error);
+		} else {
+			try {
+				stream.bodyController?.error(error);
+			} catch {
+				// ignore
+			}
+		}
+	}
+
+	#onPacket(data: Uint8Array): void {
+		const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+		const type = data[0];
+		const streamId = view.getUint32(1, true);
+		const payload = data.subarray(5);
+
+		if (type === WISP_CONTINUE) return;
+
+		const stream = this.#streams.get(streamId);
+		if (!stream) return;
+
+		if (type === WISP_DATA) {
+			const frames = stream.decoder.push(payload);
+			for (const frame of frames) {
+				if (stream.ended) break;
+				this.#onTlvFrame(stream, frame.type, frame.payload);
+			}
+			return;
+		}
+
+		if (type === WISP_CLOSE) {
+			const reason = payload.byteLength >= 1 ? payload[0] : 0;
+			stream.abortCleanup?.();
+			this.#streams.delete(streamId);
+
+			if (!stream.headSeen) {
+				stream.ended = true;
+				if (!stream.errorSeen && reason === CLOSE_BLOCKED) {
+					stream.rejectHead(
+						new FallbackToBase(
+							`relay closed 0x04 stream with 0x48 for ${stream.host}`,
+							true,
+						),
+					);
+				} else if (!stream.errorSeen) {
+					stream.rejectHead(
+						new Error(
+							`transparent HTTP stream closed before response head (0x${reason.toString(16)})`,
+						),
+					);
+				}
+				return;
+			}
+
+			if (!stream.ended) {
+				stream.ended = true;
+				try {
+					if (reason === CLOSE_VOLUNTARY) {
+						stream.bodyController?.close();
+					} else {
+						stream.bodyController?.error(
+							new Error(
+								`transparent HTTP stream closed mid-body (0x${reason.toString(16)})`,
+							),
+						);
+					}
+				} catch {
+					// already closed/errored
+				}
+			}
+		}
+	}
+
+	#onTlvFrame(stream: ActiveStream, type: number, payload: Uint8Array): void {
+		if (type === TLV_RESP_HEAD) {
+			if (stream.headSeen) return;
+			let head: ParsedRespHead;
+			try {
+				head = parseRespHead(payload);
+			} catch (error) {
+				this.#abortStream(stream, error);
+				return;
+			}
+			stream.headSeen = true;
+			const endOnHead = (head.flags & RESP_FLAG_END_STREAM) !== 0;
+
+			const rawStream = new ReadableStream<Uint8Array>({
+				start: (controller) => {
+					stream.bodyController = controller;
+					if (endOnHead) {
+						stream.ended = true;
+						stream.abortCleanup?.();
+						this.#streams.delete(stream.id);
+						controller.close();
+					}
+				},
+				cancel: () => {
+					if (!stream.ended) {
+						stream.ended = true;
+						stream.abortCleanup?.();
+						this.#streams.delete(stream.id);
+						if (this.#ws && this.#ws.readyState === WebSocket.OPEN) {
+							try {
+								this.#ws.send(buildClosePacket(stream.id, CLOSE_VOLUNTARY));
+							} catch {
+								// ignore
+							}
+						}
+					}
+				},
+			});
+
+			let responseBody: ReadableStream<Uint8Array> = rawStream;
+			const encoding =
+				!endOnHead &&
+				stream.method.toUpperCase() !== 'HEAD' &&
+				head.status !== 204 &&
+				head.status !== 205 &&
+				head.status !== 304 &&
+				typeof DecompressionStream === 'function'
+					? contentEncodingOf(head.headers)
+					: null;
+			if (encoding) {
+				responseBody = rawStream.pipeThrough(
+					new DecompressionStream(encoding) as unknown as ReadableWritablePair<
+						Uint8Array,
+						Uint8Array
+					>,
+				);
+			}
+
+			const response: TransferrableResponse & {
+				httpVersion?: string;
+				encodedBytes?: () => number | undefined;
+			} = {
+				body: responseBody,
+				headers: head.headers,
+				status: head.status,
+				statusText: '',
+				httpVersion: httpVersionFromProto(head.proto),
+				encodedBytes: () => stream.encodedBytes,
+			};
+
+			if (transportLog.on) {
+				logTransport(
+					`transparent HTTP/S (${head.proto || 'http/1.1'}) ${stream.method} ${stream.host} -> ${head.status}`,
+				);
+			}
+			stream.resolveHead(response);
+			return;
+		}
+
+		if (type === TLV_RESP_BODY) {
+			if (!stream.headSeen || stream.ended) return;
+			stream.encodedBytes += payload.byteLength;
+			if (payload.byteLength > 0) {
+				try {
+					stream.bodyController?.enqueue(payload);
+				} catch {
+					// stream cancelled
+				}
+			}
+			return;
+		}
+
+		if (type === TLV_RESP_END) {
+			if (!stream.headSeen || stream.ended) return;
+			stream.ended = true;
+			stream.abortCleanup?.();
+			this.#streams.delete(stream.id);
+			try {
+				stream.bodyController?.close();
+			} catch {
+				// already closed
+			}
+			return;
+		}
+
+		if (type === TLV_ERROR) {
+			const { status, message } = parseErrorFrame(payload);
+			stream.errorSeen = true;
+			stream.ended = true;
+			stream.abortCleanup?.();
+			const err = new Error(
+				`transparent HTTP error ${status}: ${message || 'upstream error'}`,
+			);
+			if (!stream.headSeen) {
+				stream.rejectHead(err);
+			} else {
+				try {
+					stream.bodyController?.error(err);
+				} catch {
+					// already closed/errored
+				}
+			}
+		}
+	}
+}

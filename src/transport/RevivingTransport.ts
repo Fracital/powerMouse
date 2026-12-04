@@ -461,10 +461,13 @@ export default class RevivingTransport implements ProxyTransport {
 	}
 }
 
-/** `transport` or the RevivingTransport it wraps (Http3Transport) lost its connection */
+/** `transport` or the RevivingTransport it wraps (Http3Transport, TransparentHttpTransport) lost its connection */
 export function connectionLost(transport: ProxyTransport | undefined) {
-	for (let at = transport; at; at = (at as { base?: ProxyTransport }).base)
+	for (let at = transport; at; at = (at as { base?: ProxyTransport }).base) {
+		const hook = (at as { onConnectionLost?: () => void }).onConnectionLost;
+		if (typeof hook === 'function') hook.call(at);
 		if (at instanceof RevivingTransport) return at.lost();
+	}
 }
 
 /** close a probe's stream at once, both ways */

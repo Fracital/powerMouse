@@ -280,6 +280,8 @@ export type {
 	Http3Options,
 	UdpOpener,
 } from '../transport/http3/Http3Transport';
+export { default as TransparentHttpTransport } from '../transport/transparentHttp';
+export type { TransparentHttpOptions } from '../transport/transparentHttp';
 export type { Http3DescriptorOptions } from '../transport/construct';
 export type {
 	CarrierInfo,

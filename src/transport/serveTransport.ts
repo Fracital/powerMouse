@@ -163,10 +163,10 @@ interface RawClient {
 	connect_tls?: (url: string) => Promise<RawStream>;
 }
 
-/** the wisp client under the wrappers (RevivingTransport, Http3Transport expose `client` and `base`) */
+/** the wisp client under the wrappers (RevivingTransport, Http3Transport, TransparentHttpTransport expose `client` and `base`) */
 function rawClient(transport: ProxyTransport): RawClient | null {
 	let current: unknown = transport;
-	for (let depth = 0; depth < 4 && current; depth++) {
+	for (let depth = 0; depth < 6 && current; depth++) {
 		const client = (current as { client?: unknown }).client;
 		if (client && typeof client === 'object') return client as RawClient;
 		current = (current as { base?: unknown }).base;

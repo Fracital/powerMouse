@@ -2067,6 +2067,8 @@ export interface TransportModule {
 	shards?: ShardsOption;
 	/** TransportDescriptor.sharedWorker (its port is in the first option by now) */
 	sharedWorker?: string;
+	/** TransportDescriptor.transparentDomains */
+	transparentDomains?: string[];
 }
 
 /** implemented by the transport worker (src/transport/worker.ts), called by the controller */

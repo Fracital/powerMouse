@@ -104,6 +104,15 @@ export interface TransportDescriptor {
 	 * absent. Each construction gets a port of its own.
 	 */
 	sharedWorker?: string;
+	/**
+	 * Hostnames or wildcard suffixes (`*.example.com`) whose HTTP/S requests
+	 * ride holyWisp's transparent HTTP/S streams (Wisp v2 extension `0xE5`,
+	 * stream type `0x04`) instead of end-to-end encrypted TCP/UDP streams.
+	 * Off by default: normal browsing stays strictly end-to-end encrypted, and
+	 * any host not listed here (or refused by the relay with close `0x48`, or
+	 * when the relay does not advertise `0xE5`) goes over the base transport.
+	 */
+	transparentDomains?: string[];
 }
 
 export interface ControllerFrameInit {

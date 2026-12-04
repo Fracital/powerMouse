@@ -14,6 +14,7 @@ import {
 	type ShardsOption,
 } from './ShardedTransport';
 import { settledSends } from './socketSends';
+import TransparentHttpTransport from './transparentHttp';
 import { useWebTransportModule } from './webTransportHost';
 import {
 	CarrierTransport,
@@ -31,6 +32,8 @@ export interface ConstructibleTransport {
 	webTransport?: boolean | WispWebTransportOptions;
 	/** TransportDescriptor.shards */
 	shards?: ShardsOption;
+	/** TransportDescriptor.transparentDomains */
+	transparentDomains?: string[];
 }
 
 /** the descriptor with `http3.module` resolved against `base` too */
@@ -110,7 +113,14 @@ function shardable(
  * (ShardedTransport.ts): without it the transport runs alone.
  */
 export async function constructTransport(
-	{ module, options, http3, webTransport, shards }: ConstructibleTransport,
+	{
+		module,
+		options,
+		http3,
+		webTransport,
+		shards,
+		transparentDomains,
+	}: ConstructibleTransport,
 	h3Worker?: string,
 ): Promise<ProxyTransport> {
 	const importing = (
@@ -185,13 +195,27 @@ export async function constructTransport(
 		h3.module ?? new URL('h3/stomp_h3.js', module).href,
 		h3.pem,
 	);
-	if (!http3) return transport;
-	return new Http3Transport(
-		transport,
-		h3,
-		new URL('h3/stomp_h3.js', module).href,
-		h3Worker,
-		// epoxy's resolver is asked for the records when it can answer them
-		h3 !== named,
-	);
+	let built: ProxyTransport = http3
+		? new Http3Transport(
+				transport,
+				h3,
+				new URL('h3/stomp_h3.js', module).href,
+				h3Worker,
+				// epoxy's resolver is asked for the records when it can answer them
+				h3 !== named,
+			)
+		: transport;
+	const wispUrl = (args[0] as { wisp?: unknown } | undefined)?.wisp;
+	if (
+		Array.isArray(transparentDomains) &&
+		transparentDomains.length > 0 &&
+		typeof wispUrl === 'string' &&
+		wispUrl
+	) {
+		built = new TransparentHttpTransport(built, {
+			wisp: wispUrl,
+			domains: transparentDomains,
+		});
+	}
+	return built;
 }
