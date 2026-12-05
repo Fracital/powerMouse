@@ -3305,12 +3305,16 @@ export default class DocumentClient extends Client {
 		return deferred('javascriptDocument')(this, markup, documentURL);
 	}
 
-	postToHost(message: object): boolean {
+	postToHost(message: object, transfer?: Transferable[]): boolean {
 		if (!this.topPostMessage) return false;
 		const host = this.#hostWindow();
 		if (!host) return false;
 		try {
-			Reflect.apply(this.topPostMessage, host, [message, '*']);
+			Reflect.apply(
+				this.topPostMessage,
+				host,
+				transfer ? [message, '*', transfer] : [message, '*'],
+			);
 			return true;
 		} catch (error) {
 			return false;

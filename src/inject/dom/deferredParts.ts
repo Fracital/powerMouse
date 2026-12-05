@@ -199,6 +199,7 @@ import { standIn as webTransportStandIn } from '../webTransportStandIn';
 import { windowArrays } from '../windowArrays';
 import { workerStart } from '../workerStart';
 import { checkedHeader, checkedMethod, notOpened } from '../xhrChecks';
+import { createAdReplace } from './adReplace';
 import { ancestorOriginsList } from './ancestorOriginsList';
 import { animatedHref } from './animatedHref';
 import { attributeViewMethods } from './attributeViewMethods';
@@ -588,6 +589,9 @@ export const parts = {
 	// DOM identifier and CSS selector obfuscation hooks (./obfuscateDomHooks.ts;
 	// document.ts): evaluated only when ControllerInit.obfuscateDom is set
 	obfuscateDomHooks,
+	// Ad-slot detection and closed-ShadowRoot replacement overlay manager
+	// (./adReplace.ts; modules/Adblock.ts): evaluated only in 'replace' mode
+	createAdReplace,
 };
 
 export type DeferredParts = typeof parts;

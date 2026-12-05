@@ -105,6 +105,16 @@ export function useProfile(id: string | undefined): string {
 	return profile;
 }
 
+/**
+ * Release this realm's active profile after its controller has been closed so
+ * a replacement controller (e.g. live Tor toggle) can open another profile's
+ * stores in the same page.
+ */
+export function releaseProfile(): void {
+	realm = undefined;
+	used = false;
+}
+
 /** the name of one of STomp's stores in this realm's profile */
 export function storeName(base: string): string {
 	return profileStoreName(base, realmProfile());

@@ -625,6 +625,7 @@ const DEFERRED_FILES = new Set(
 		'src/inject/deviceGrants.ts',
 		'src/inject/dom/activationGates.ts',
 		'src/inject/dom/activationPart.ts',
+		'src/inject/dom/adReplace.ts',
 		'src/inject/dom/ancestorOriginsList.ts',
 		'src/inject/dom/attributeViewMethods.ts',
 		'src/inject/dom/calledHooks.ts',

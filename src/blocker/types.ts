@@ -39,6 +39,55 @@ export interface AdblockApplied {
 	applied: 'live' | 'off';
 }
 
+export type AdblockMode = 'block' | 'replace';
+
+export type AdSlotKind =
+	| 'leaderboard'
+	| 'billboard'
+	| 'mobile-banner'
+	| 'medium-rect'
+	| 'large-rect'
+	| 'half-page'
+	| 'skyscraper';
+
+export interface AdSlotInfo {
+	slotId: string;
+	frameId: string;
+	url: string;
+	kind: AdSlotKind;
+	width: number;
+	height: number;
+	/** 'cosmetic' (matched uBlock hide selector) or 'shim' (marked with data-stomp-ad-slot) */
+	source: 'cosmetic' | 'shim';
+}
+
+export interface AdSlotMountOptions {
+	width?: number;
+	height?: number;
+	sandbox?: string;
+	/**
+	 * When true, keep the slot collapsed (0px height, zero blank hole) after
+	 * mounting until `reveal()` is called. Otherwise reveal as soon as the
+	 * creative iframe fires `load`.
+	 */
+	waitForReady?: boolean;
+}
+
+export interface AdSlotHandle extends AdSlotInfo {
+	/**
+	 * Mount a replacement creative URL inside a closed ShadowRoot iframe next
+	 * to the original collapsed ad container without mutating the page's DOM.
+	 */
+	mount(url: string, options?: AdSlotMountOptions): void;
+	/** Reveal a mounted slot (when mounted with `waitForReady: true`). */
+	reveal(): void;
+	/** Keep the slot collapsed (`display: none !important`) and remove any mounted creative. */
+	collapse(): void;
+}
+
+/** Private postToHost message key carrying a top-level document's adblock MessagePort */
+export const ADBLOCK_PORT = '$stomp$adblock$port';
+
 export interface AdblockOptions {
 	/**
 	 * the lists, fetched through the transport when the controller starts
@@ -67,6 +116,15 @@ export interface AdblockOptions {
 	 * ad containers untouched (e.g. for ad-replacing hosts).
 	 */
 	cosmetic?: boolean;
+	/**
+	 * 'block' (default): standard uBlock Origin network blocking, scriptlets
+	 * and cosmetic hiding. 'replace': keep full network blocking and uBlock
+	 * scriptlets while identifying IAB display ad slots on top-level documents
+	 * for host replacement via `onAdSlot` / `'adslot'` events.
+	 */
+	mode?: AdblockMode;
+	/** maximum replacement ad slots surfaced per top-level page in 'replace' mode; default 4 */
+	maxSlots?: number;
 }
 
 /**
@@ -81,6 +139,8 @@ export interface AdblockInit {
 	refreshMs: number;
 	/** false disables cosmetic hiding, procedural filters and scriptlets while keeping network blocking */
 	cosmetic?: boolean;
+	mode?: AdblockMode;
+	maxSlots?: number;
 	/**
 	 * the directory's engine snapshot of SNAPSHOT_LISTS, by its URL (with the
 	 * hash of its bytes): with the option left out, a worker that has no
@@ -110,6 +170,8 @@ export interface AdblockPage {
 	script: string;
 	/** `$generichide`: the page asks for no generic rules */
 	generichide: boolean;
+	mode?: AdblockMode;
+	maxSlots?: number;
 }
 
 /** the crate's JSON for a procedural or action filter (filters/cosmetic.rs) */
@@ -355,6 +417,7 @@ export function resolveAdblockOptions(
 		typeof list === 'string' ? { url: list } : { ...list },
 	);
 	const hours = Number(options.refresh);
+	const maxSlots = Number(options.maxSlots);
 	return {
 		lists,
 		resources: options.resources ?? resources,
@@ -363,6 +426,10 @@ export function resolveAdblockOptions(
 			(Number.isFinite(hours) && hours > 0 ? hours : DEFAULT_REFRESH_HOURS) *
 			3600_000,
 		...(options.cosmetic === false ? { cosmetic: false } : {}),
+		...(options.mode ? { mode: options.mode } : {}),
+		...(Number.isFinite(maxSlots) && maxSlots >= 0
+			? { maxSlots: Math.floor(maxSlots) }
+			: {}),
 		...(given === undefined || given === null
 			? { byDefault: true, ...(snapshot ? { snapshot } : {}) }
 			: {}),
@@ -391,6 +458,8 @@ export function withAdblockLists(
 		resources: base.resources,
 		refreshMs: base.refreshMs,
 		...(base.cosmetic === false ? { cosmetic: false } : {}),
+		...(base.mode ? { mode: base.mode } : {}),
+		...(base.maxSlots !== undefined ? { maxSlots: base.maxSlots } : {}),
 	};
 }
 

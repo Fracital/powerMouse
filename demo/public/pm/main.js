@@ -82,6 +82,7 @@ for (const option of transportSelect.options)
 	option.textContent = transportShown(option.value);
 const adblockToggle = $('adblock');
 const torToggle = $('tor');
+const upstreamProxyInput = $('upstreamProxy');
 const omni = $('omni');
 const mainForm = $('mainForm');
 // The home screen puts the caret in its address box, as Chrome's new tab
@@ -245,18 +246,18 @@ let ISOLATED = !JUST_CALL && REMOTE_ISOLATION;
 // stores and the page's own data apart from the normal mode's, and gone
 // once no tab is in Tor mode.
 const TOR_KEY = PMProfile.TOR_KEY;
-const TOR_REQUESTED = PMProfile.tor;
-const PROFILE = PMProfile.id;
+let TOR_REQUESTED = PMProfile.tor;
+let PROFILE = PMProfile.id;
 // Tor mode's routes are encrypted (the siv codec, docs/codec.md): a request
 // no service worker answers (a forced reload, a document no worker
 // controls) reaches this page's server at its route, which must tell the
 // server nothing of the site (docs/tor.md). Normal mode keeps xor, and so
 // does offline.html, whose routes reach no server at all (its worker runs
 // in the page) and whose file carries only the light inject bundles.
-const CODEC = TOR_REQUESTED && !OFFLINE ? 'siv' : 'xor';
+let CODEC = TOR_REQUESTED && !OFFLINE ? 'siv' : 'xor';
 // what the page keeps of its own (settings, bookmarks, history): in Tor
 // mode this page's, read through to the normal mode's (pm/profile.js)
-const UI_STORAGE = PMProfile.storage;
+let UI_STORAGE = PMProfile.storage;
 // The in-browser Tor client (docs/tor-over-wisp.md) is Tor mode: its
 // circuits are built in the transport worker and the Wisp server carries
 // only TCP to Tor relays, so neither it nor this server sees where a page
@@ -283,7 +284,7 @@ const TOR_CLIENT_CHANNEL = `stomp-tor-client:${crypto.randomUUID()}`;
 // cookie jar, storage, caches, extensions: src/profile.ts) apart from the
 // normal mode's. A change reloads the host rather than leaving direct
 // requests in flight.
-const DIRECTORY = DIAL
+let DIRECTORY = DIAL
 	? TOR_REQUESTED
 		? DIAL.torDirectory
 		: DIAL.directory
@@ -306,7 +307,7 @@ const SERVICE_WORKER_EVENT_DELAY =
 // HTTP/3 over wisp UDP for origins that offer it (docs/http3.md), on by
 // default as in Chrome; STOMP_HTTP3=0 on the server turns it off, and
 // ?http3=0 (off) or ?http3 (on) on this page decides for one visit
-const HTTP3 =
+let HTTP3 =
 	!TOR_REQUESTED &&
 	(new URLSearchParams(location.search).has('http3')
 		? new URLSearchParams(location.search).get('http3') !== '0'
@@ -320,7 +321,7 @@ const HTTP3 =
 // back to the proxy's own origin by itself where a slot does not answer.
 // A page that dials uses the content slots (CFG.contentSlots) instead; the
 // site pool's are for the classic tabs alone.
-const SITE_POOL = (() => {
+function computeSitePool() {
 	const ports = JUST_CALL ? CFG.contentSlots : CFG.sitePool;
 	if (!Array.isArray(ports) || !ports.length) return null;
 	const query = new URLSearchParams(location.search);
@@ -329,13 +330,14 @@ const SITE_POOL = (() => {
 	if (query.has('nopool') || TOR_REQUESTED) return null;
 	const proxy = ISOLATED ? new URL(PROXY_ORIGIN) : location;
 	return ports.map((port) => `${proxy.protocol}//${proxy.hostname}:${port}`);
-})();
+}
+let SITE_POOL = computeSitePool();
 // the built-in content blocker (docs/adblock.md), on unless something says
 // off. In order: ?noadblock and ?adblock on this page (one load), the toggle
 // in Settings > Proxy (remembered), STOMP_ADBLOCK=0 on the server.
 // On, the controller is given nothing (the blocker is the library's default)
 // or the lists STOMP_ADBLOCK named; off, `adblock: false`
-const ADBLOCK = (() => {
+function computeAdblock() {
 	const query = new URLSearchParams(location.search);
 	let on = CFG.adblock !== false;
 	try {
@@ -346,7 +348,8 @@ const ADBLOCK = (() => {
 	if (query.has('noadblock')) on = false;
 	if (!on) return { adblock: false };
 	return typeof CFG.adblock === 'object' ? { adblock: CFG.adblock } : {};
-})();
+}
+let ADBLOCK = computeAdblock();
 
 // Per-site shields (the content blocker's UI, docs/adblock.md). The state is
 // host-keyed and kept in this page's own localStorage; the controller carries
@@ -375,7 +378,7 @@ function persistShields() {
 // none), so the worker applies none of their layers, and the button and panel
 // read down. What a site was set to is kept as it was, so turning Block ads
 // on again brings every site's shields back as the user left them.
-const SHIELDS_FORCED_DOWN = ADBLOCK.adblock === false;
+let SHIELDS_FORCED_DOWN = ADBLOCK.adblock === false;
 // each host's own `enabled` as stored, while Block ads is off
 const storedEnabled = new Map();
 function keptShields(entry) {
@@ -456,12 +459,49 @@ const SHARDS = new URLSearchParams(location.search).has('shards')
 			}
 		: Number(new URLSearchParams(location.search).get('shards'))
 	: null;
-const WEB_TRANSPORT =
+let WEB_TRANSPORT =
 	!TOR_REQUESTED &&
 	(new URLSearchParams(location.search).has('wt')
 		? new URLSearchParams(location.search).get('wt') !== '0' &&
 			(CFG.webTransport || true)
 		: CFG.webTransport);
+const UPSTREAM_PROXY_KEY = 'stomp-demo:proxy';
+function savedUpstreamProxy() {
+	try {
+		return (UI_STORAGE.getItem(UPSTREAM_PROXY_KEY) || '').trim();
+	} catch {
+		return '';
+	}
+}
+function syncProfileGlobals() {
+	TOR_REQUESTED = PMProfile.tor;
+	PROFILE = PMProfile.id;
+	CODEC = TOR_REQUESTED && !OFFLINE ? 'siv' : 'xor';
+	UI_STORAGE = PMProfile.storage;
+	DIRECTORY = DIAL
+		? TOR_REQUESTED
+			? DIAL.torDirectory
+			: DIAL.directory
+		: TOR_REQUESTED
+			? '/stomp-tor/'
+			: '/stomp/';
+	HTTP3 =
+		!TOR_REQUESTED &&
+		(new URLSearchParams(location.search).has('http3')
+			? new URLSearchParams(location.search).get('http3') !== '0'
+			: CFG.http3 !== false);
+	WEB_TRANSPORT =
+		!TOR_REQUESTED &&
+		(new URLSearchParams(location.search).has('wt')
+			? new URLSearchParams(location.search).get('wt') !== '0' &&
+				(CFG.webTransport || true)
+			: CFG.webTransport);
+	SITE_POOL = computeSitePool();
+	ADBLOCK = computeAdblock();
+	SHIELDS_FORCED_DOWN = ADBLOCK.adblock === false;
+	SESSION_KEY = PMProfile.sessionKey('stomp-demo:session');
+	BAR_KEY = PMProfile.sessionKey('stomp-demo:bar');
+}
 // the transports and the built-in wisp live on the proxy origin
 const proxyBase = () => (ISOLATED ? PROXY_ORIGIN : '');
 // each transport's directory: the server names it by the hash of its files
@@ -510,6 +550,7 @@ const transports = {
 		}),
 		...(WEB_TRANSPORT && { webTransport: WEB_TRANSPORT }),
 		...(SHARDS !== null && { shards: SHARDS }),
+		...(savedUpstreamProxy() && { proxy: savedUpstreamProxy() }),
 		...(OFFLINE && { host: OFFLINE.transportHost }),
 	}),
 	libcurl: () => ({
@@ -517,6 +558,7 @@ const transports = {
 		// libcurl.js 0.7's default pool (50 total, 6 per host) deadlocks once a
 		// page fans out more requests than that; see CHANGELOG known limitations
 		options: [{ wisp: relayURL(), connections: [500, 400, 200] }],
+		...(savedUpstreamProxy() && { proxy: savedUpstreamProxy() }),
 		...(OFFLINE && { host: OFFLINE.transportHost }),
 	}),
 	// Tor mode's transport with the in-browser client, whichever of the
@@ -1869,6 +1911,143 @@ async function boot() {
 	badge('Controller', `ready, codec ${controller.config.codec}`, 'green');
 }
 
+let torSwitching = false;
+async function switchTorMode(enable) {
+	if (torSwitching) return;
+	torSwitching = true;
+	torToggle.disabled = true;
+	try {
+		// Close every open proxied tab and tear down the old controller first so
+		// nothing in flight can cross between normal and Tor profiles.
+		for (const tab of [...tabs]) {
+			tab.frame?.element?.remove?.();
+			tab.element?.remove?.();
+		}
+		tabs.length = 0;
+		activeTab = null;
+		closedTabs.length = 0;
+		if (!browser.classList.contains('hidden')) showLanding();
+		controller?.close?.();
+		if (torSession.release) {
+			torSession.release();
+			torSession.release = null;
+			torSession.lock = null;
+		}
+		PMProfile.setTor(enable);
+		syncProfileGlobals();
+		const url = new URL(location.href);
+		url.searchParams.delete('tor');
+		url.searchParams.delete('notor');
+		history.replaceState(null, '', url.href);
+
+		torToggle.checked = TOR_REQUESTED;
+		torLabel.title = !TOR_CLIENT
+			? 'Tor is not available on this server.'
+			: TOR_REQUESTED
+				? `Tor selected. ${TOR_SCOPE_NOTE}`
+				: `Route proxied TCP traffic through Tor (switches live). ${TOR_SCOPE_NOTE}`;
+		torStatus = TOR_REQUESTED
+			? { state: 'starting', progress: 0, summary: 'Connecting to Tor' }
+			: { state: 'off', progress: 0, summary: '' };
+		if (TOR_REQUESTED) showTorStatus();
+		if (upstreamProxyInput) {
+			upstreamProxyInput.value = savedUpstreamProxy();
+			upstreamProxyInput.disabled = TOR_REQUESTED;
+		}
+		transportSelect.disabled = TOR_REQUESTED;
+		adblockToggle.checked = ADBLOCK.adblock !== false;
+
+		if (TOR_REQUESTED && !TOR_CLIENT) {
+			setStatus(TOR_UNAVAILABLE, true);
+			return;
+		}
+		const name = preferredTransport();
+		rememberTransport(name);
+		if (TOR_REQUESTED) await beginTorSession();
+		else watchTorTabs();
+
+		try {
+			await startController(name);
+		} catch (error) {
+			if (
+				!ISOLATED ||
+				error.name !== 'StorageBlockedError' ||
+				'proxyOrigin' in CFG
+			)
+				throw error;
+			badge('Isolation', error.message, 'orange');
+			controller?.element?.remove?.();
+			ISOLATED = false;
+			await startController(name);
+		}
+		const readyStatus = () =>
+			!controller.stale
+				? TOR_REQUESTED
+					? torReadyStatus()
+					: DIAL_FALLBACK
+						? `Ready (classic tabs: ${DIAL_FALLBACK})`
+						: 'Ready'
+				: controller.stale.newer === 'worker'
+					? 'Ready (STomp was updated: reload the page)'
+					: 'Ready (service worker updating)';
+		const showReady = () => {
+			const text = readyStatus();
+			setStatus(text, TOR_REQUESTED && !/^Ready/.test(text));
+		};
+		controller.addEventListener('stale', showReady);
+		controller.addEventListener('rebind', showReady);
+		torStatusShown = showReady;
+		showReady();
+		badge('Controller', `ready, codec ${controller.config.codec}`, 'green');
+		applyAdblockConfigOnBoot();
+		watchExtensions();
+	} catch (error) {
+		badge('Error', error.message, 'red');
+		console.error(error);
+		setStatus(`Error: ${error.message}`, true);
+	} finally {
+		torSwitching = false;
+		torToggle.disabled = !TOR_CLIENT && !TOR_REQUESTED;
+	}
+}
+
+async function switchAdblock(on) {
+	adblockToggle.disabled = true;
+	try {
+		try {
+			UI_STORAGE.setItem('stomp-demo:adblock', on ? '1' : '0');
+		} catch {}
+		const url = new URL(location.href);
+		url.searchParams.delete('adblock');
+		url.searchParams.delete('noadblock');
+		history.replaceState(null, '', url.href);
+		ADBLOCK = on
+			? typeof CFG.adblock === 'object'
+				? { adblock: CFG.adblock }
+				: {}
+			: { adblock: false };
+		SHIELDS_FORCED_DOWN = !on;
+		if (controller?.setAdblock) {
+			setStatus(
+				on ? 'Enabling content blocker…' : 'Disabling content blocker…',
+			);
+			await controller.setAdblock(
+				on ? (typeof CFG.adblock === 'object' ? CFG.adblock : true) : false,
+			);
+			// Restore or force down per-site shields without touching stored user picks
+			const nextShields = forcedDown(loadShields());
+			for (const entry of nextShields) {
+				await controller.shields.set(entry.host, entry).catch(() => {});
+			}
+			setStatus(TOR_REQUESTED ? torReadyStatus() : 'Ready');
+		}
+	} catch (error) {
+		setStatus(`Adblock failed: ${error.message}`, true);
+	} finally {
+		adblockToggle.disabled = false;
+	}
+}
+
 async function switchTransport(name) {
 	rememberTransport(name);
 	setStatus(`Switching to ${transportShown(name)}…`);
@@ -3175,7 +3354,7 @@ const ADDRESS_FRAGMENT =
 	(CFG.addressFragment ?? (window.parent !== window ? 'sealed' : 'token')) ===
 	'sealed';
 // (in Tor mode the profile's key, pm/profile.js: forgotten with it)
-const SESSION_KEY = PMProfile.sessionKey('stomp-demo:session');
+let SESSION_KEY = PMProfile.sessionKey('stomp-demo:session');
 const TOKENS_KEPT = 256;
 
 /** the query's parts that are no token: the page's flags (nopool, mode=...) */
@@ -3486,7 +3665,7 @@ if (openedToken && !openedRecord)
 // bar from the first paint (index.html), before the controller is up. Kept
 // in sessionStorage with the tokens, the newest BAR_KEPT only; it was once
 // in localStorage, which a page's address never goes to now.
-const BAR_KEY = PMProfile.sessionKey('stomp-demo:bar');
+let BAR_KEY = PMProfile.sessionKey('stomp-demo:bar');
 const BAR_KEPT = 32;
 try {
 	UI_STORAGE.removeItem('stomp-demo:bar');
@@ -4100,11 +4279,13 @@ async function beginTorSession() {
 			sessionKept = '';
 			keepSession();
 		}
-		// held until the page goes
+		// held until the page goes (or Tor mode is turned off live)
 		await new Promise((held) =>
 			navigator.locks.request(name, () => {
 				held();
-				return new Promise(() => {});
+				return new Promise((release) => {
+					torSession.release = release;
+				});
 			}),
 		);
 	});
@@ -4148,39 +4329,44 @@ function watchTorTabs() {
 }
 torToggle.checked = TOR_REQUESTED;
 torToggle.disabled = !TOR_CLIENT && !TOR_REQUESTED;
+transportSelect.disabled = TOR_REQUESTED;
 const torLabel = $('torLabel');
 torLabel.title = !TOR_CLIENT
 	? 'Tor is not available on this server.'
 	: TOR_REQUESTED
 		? `Tor selected. ${TOR_SCOPE_NOTE}`
-		: `Route proxied TCP traffic through Tor. Applies after the page reloads. ${TOR_SCOPE_NOTE}`;
+		: `Route proxied TCP traffic through Tor (switches live). ${TOR_SCOPE_NOTE}`;
 torLabel.toggleAttribute('data-unavailable', !TOR_CLIENT);
 if (TOR_REQUESTED) showTorStatus();
 torToggle.addEventListener('change', () => {
-	try {
-		localStorage.setItem(TOR_KEY, torToggle.checked ? '1' : '0');
-		// (this tab's own Tor mode goes only by its own toggle: pm/profile.js)
-		if (!torToggle.checked) sessionStorage.removeItem(PMProfile.TAB_KEY);
-	} catch {}
-	const url = new URL(location.href);
-	url.searchParams.delete('tor');
-	url.searchParams.delete('notor');
-	torToggle.disabled = true;
-	location.replace(url.href);
+	switchTorMode(torToggle.checked);
 });
 
-// the blocker is an option of the controller: the choice is remembered and
-// the page starts again with it (without a ?adblock that would overrule it)
+// the blocker switches live via controller.setAdblock() without reloading
 adblockToggle.checked = ADBLOCK.adblock !== false;
 adblockToggle.addEventListener('change', () => {
-	try {
-		UI_STORAGE.setItem('stomp-demo:adblock', adblockToggle.checked ? '1' : '0');
-	} catch {}
-	const url = new URL(location.href);
-	url.searchParams.delete('adblock');
-	url.searchParams.delete('noadblock');
-	location.replace(url.href);
+	switchAdblock(adblockToggle.checked);
 });
+
+if (upstreamProxyInput) {
+	upstreamProxyInput.value = savedUpstreamProxy();
+	upstreamProxyInput.disabled = TOR_REQUESTED;
+	const applyUpstreamProxy = async () => {
+		const value = upstreamProxyInput.value.trim();
+		try {
+			if (value) UI_STORAGE.setItem(UPSTREAM_PROXY_KEY, value);
+			else UI_STORAGE.removeItem(UPSTREAM_PROXY_KEY);
+		} catch {}
+		if (!TOR_REQUESTED) await switchTransport(preferredTransport());
+	};
+	upstreamProxyInput.addEventListener('change', applyUpstreamProxy);
+	upstreamProxyInput.addEventListener('keydown', (event) => {
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			applyUpstreamProxy();
+		}
+	});
+}
 
 const homeTiles = [];
 for (const [label, url, color] of QUICK_LINKS) {

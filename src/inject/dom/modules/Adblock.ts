@@ -1,8 +1,13 @@
 import type { CompiledFilter } from '../../../blocker/procedural';
-import type { AdblockPage } from '../../../blocker/types';
+import {
+	ADBLOCK_PORT,
+	type AdblockMode,
+	type AdblockPage,
+} from '../../../blocker/types';
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
 import { LazyWeakMap } from '../../ownCollections';
+import type { AdReplaceCommand, AdReplaceController } from '../adReplace';
 import DocumentClient, { addDocumentOpenListener } from '../Client';
 import { deferred } from '../deferred';
 
@@ -146,6 +151,15 @@ export interface Natives {
 	recordTarget: Getter;
 	recordAdded: Getter;
 	setTimeout: Function;
+	createElement: Function;
+	attachShadow: Function;
+	insertAdjacentElement: Function;
+	appendChild: Function;
+	addEventListener: Function;
+	iframeSrcSet: (value: string) => void;
+	getBoundingClientRect: Function;
+	tagName: Getter;
+	MessageChannel: typeof MessageChannel;
 }
 
 function takeNatives(global: typeof globalThis): Natives {
@@ -219,6 +233,18 @@ function takeNatives(global: typeof globalThis): Natives {
 		recordTarget: getter(record, 'target'),
 		recordAdded: getter(record, 'addedNodes'),
 		setTimeout: global.setTimeout,
+		createElement: document.createElement,
+		attachShadow: element.attachShadow,
+		insertAdjacentElement: element.insertAdjacentElement,
+		appendChild: node.appendChild,
+		addEventListener: global.EventTarget.prototype.addEventListener,
+		iframeSrcSet: Reflect.getOwnPropertyDescriptor(
+			global.HTMLIFrameElement.prototype,
+			'src',
+		)!.set! as (value: string) => void,
+		getBoundingClientRect: element.getBoundingClientRect,
+		tagName: getter(element, 'tagName'),
+		MessageChannel: global.MessageChannel,
 	};
 }
 
@@ -297,11 +323,19 @@ function start(
 			)
 		: null;
 	const sheet = new natives.Sheet();
-	const initialCSS = rules.join('\n');
-	Reflect.apply(natives.replaceSync, sheet, [
-		client.obfuscateCSS ? client.obfuscateCSS(initialCSS) : initialCSS,
-	]);
+	const allSelectors: string[] = [...page.hide];
+	const allRules: string[] = [...rules];
+	let enabled = true;
+	const applySheet = () => {
+		const css = enabled ? allRules.join('\n') : '';
+		Reflect.apply(natives.replaceSync, sheet, [
+			css && client.obfuscateCSS ? client.obfuscateCSS(css) : css,
+		]);
+	};
+	applySheet();
 	const addRule = (rule: string) => {
+		allRules.push(rule);
+		if (!enabled) return;
 		try {
 			Reflect.apply(natives.insertRule, sheet, [
 				client.obfuscateCSS ? client.obfuscateCSS(rule) : rule,
@@ -311,6 +345,63 @@ function start(
 			// not a selector this browser takes
 		}
 	};
+
+	// Direct private channel to StompController on top-level proxied documents
+	// for ad-slot replacement ('replace' mode) and live setAdblock() switching.
+	let replacer: AdReplaceController | null = null;
+	let port: MessagePort | null = null;
+	const startReplacer = (maxSlots: number) => {
+		if (replacer || !port) return;
+		replacer = deferred('createAdReplace')(
+			natives,
+			global,
+			document,
+			maxSlots,
+			allSelectors,
+			queryAll,
+			client.deobfuscateAttr
+				? (name, value) => client.deobfuscateAttr!(name, value)
+				: undefined,
+			(fn) => client.ownCallback(fn),
+			(slot) => port?.postMessage(slot),
+		);
+		replacer.scan();
+	};
+	if (
+		!client.nested &&
+		!foreign &&
+		typeof natives.MessageChannel === 'function'
+	) {
+		const ch = new natives.MessageChannel();
+		port = ch.port1;
+		port.onmessage = (event: MessageEvent) => {
+			const msg = event.data as
+				| AdReplaceCommand
+				| {
+						type: 'mode';
+						enabled: boolean;
+						mode?: AdblockMode;
+						maxSlots?: number;
+				  }
+				| null;
+			if (!msg || typeof msg !== 'object') return;
+			if (msg.type === 'mode') {
+				enabled = msg.enabled;
+				if (!enabled || msg.mode !== 'replace') {
+					replacer?.destroy();
+					replacer = null;
+				}
+				applySheet();
+				if (enabled && msg.mode === 'replace') startReplacer(msg.maxSlots ?? 4);
+				return;
+			}
+			replacer?.command(msg);
+		};
+		client.postToHost({ [ADBLOCK_PORT]: { url: client.url.toString() } }, [
+			ch.port2,
+		]);
+		if (page.mode === 'replace') startReplacer(page.maxSlots ?? 4);
+	}
 
 	// adopted after the page's own sheets, which the page keeps reading and
 	// writing as the whole list (AdblockModule's accessor)
@@ -401,9 +492,14 @@ function start(
 			.then((response) => response.json())
 			.then((selectors: unknown) => {
 				if (!Array.isArray(selectors)) return;
+				const added: string[] = [];
 				for (const selector of selectors)
-					if (typeof selector === 'string')
+					if (typeof selector === 'string') {
+						allSelectors.push(selector);
+						added.push(selector);
 						addRule(`${selector}{display:none!important}`);
+					}
+				if (added.length) replacer?.addSelectors(added);
 			})
 			.catch(() => {});
 	};
@@ -469,6 +565,7 @@ function start(
 		}
 		if (queue.length) arm();
 		if (generic) ask();
+		replacer?.scan();
 		armProcedural();
 	};
 	const arm = () => {

@@ -28,7 +28,7 @@ import type {
 	PasskeyRequest,
 	PasskeysInit,
 } from '../passkeys/types';
-import { checkProfile, useProfile } from '../profile';
+import { checkProfile, releaseProfile, useProfile } from '../profile';
 import type { DnrCommand } from '../server/dnr';
 import type {
 	NavigateInfo,
@@ -1082,6 +1082,13 @@ export class RemoteController extends EventTarget {
 		}
 		await this.#ready;
 		return this.#rpc.call('adblockToggle', adblock);
+	}
+	/** tear down the remote controller iframe and its RPC channel */
+	close() {
+		this.isReady = false;
+		this.#rpc?.abort('Controller closed');
+		this.element.remove();
+		releaseProfile();
 	}
 	/** replace the blocker's filter lists at runtime (see StompController.setAdblockLists) */
 	async setAdblockLists(

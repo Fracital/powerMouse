@@ -1035,6 +1035,10 @@ export class Blocker implements BlockerLike {
 			exceptions: resources.exceptions,
 			script,
 			generichide: resources.generichide,
+			...(this.#init.mode === 'replace' && {
+				mode: 'replace' as const,
+				maxSlots: this.#init.maxSlots ?? 4,
+			}),
 		};
 	}
 	/** the crate's cosmetic resources for a document at `url`, its scriptlets as the lists have them */

@@ -84,14 +84,19 @@ for (const [name, origin] of [
 			state.cache === true,
 		JSON.stringify(state),
 	);
-	await Promise.all([
-		page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-		toggleTor(page),
-	]);
-	state = await until(page, read, (value) => /^Ready/.test(value?.status));
+	await page.evaluate(() => {
+		window.__noReload = 1;
+	});
+	await toggleTor(page);
+	state = await until(
+		page,
+		read,
+		(value) => value?.requested === true && /^Ready/.test(value?.status),
+	);
 	ok(
-		`${name}: Tor takes a separate worker scope and the Tor client's transport`,
-		state.requested === true &&
+		`${name}: Tor switches live without reloading, taking a separate worker scope and transport`,
+		(await page.evaluate(() => window.__noReload === 1)) &&
+			state.requested === true &&
 			state.checked === true &&
 			state.stored === '1' &&
 			state.directory === torScope(state) &&
@@ -128,11 +133,12 @@ for (const [name, origin] of [
 		title,
 	);
 	await page.click('#home');
-	await Promise.all([
-		page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-		toggleTor(page),
-	]);
-	state = await until(page, read, (value) => /^Ready/.test(value?.status));
+	await toggleTor(page);
+	state = await until(
+		page,
+		read,
+		(value) => value?.requested === false && /^Ready/.test(value?.status),
+	);
 	ok(
 		`${name}: turning Tor off returns to the ordinary scope`,
 		state.requested === false &&
@@ -434,11 +440,12 @@ for (const [name, origin] of [
 			state.webTransport === false,
 		JSON.stringify(state),
 	);
-	await Promise.all([
-		page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-		toggleTor(page),
-	]);
-	state = await until(page, read, (value) => /^Ready/.test(value?.status));
+	await toggleTor(page);
+	state = await until(
+		page,
+		read,
+		(value) => value?.requested === false && /^Ready/.test(value?.status),
+	);
 	ok(
 		'the unavailable Tor toggle can be turned off to restore browsing',
 		state.requested === false &&

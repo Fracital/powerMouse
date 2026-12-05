@@ -3382,6 +3382,18 @@ input:focus-visible {
 	font-size: 13px;
 	margin: 0;
 }
+.proxyMenuRow .proxyMenuControl[type='text'] {
+	flex: none;
+	width: 108px;
+	margin: 0;
+	padding: 3px 6px;
+	border: 1px solid rgba(var(--pm-panel-fg-rgb), 0.2);
+	border-radius: 6px;
+	background: rgba(var(--pm-panel-fg-rgb), 0.05);
+	color: inherit;
+	font: inherit;
+	font-size: 12px;
+}
 .proxyMenuRow[data-unavailable] {
 	opacity: 0.55;
 	cursor: not-allowed;

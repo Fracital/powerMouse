@@ -90,7 +90,7 @@ for (const [mode, base, width, height] of [
 			menu.settingsRect.left - menu.themeRect.right <= 2 &&
 			Math.abs(menu.settingsRect.top - menu.themeRect.top) < 2 &&
 			menu.settingsRect.right <= width &&
-			menu.controls.join(',') === 'adblock,tor,transport',
+			menu.controls.join(',') === 'adblock,tor,transport,upstreamProxy',
 		JSON.stringify(menu),
 	);
 	await page.click('#settingsTab');
@@ -175,30 +175,30 @@ for (const [mode, base, width, height] of [
 	await page.click('#settingsTab');
 	await page.click('#menuProxy');
 	const priorBlock = await page.isChecked('#adblock');
-	await Promise.all([
-		page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-		page.click('#adblock'),
-	]);
+	await page.evaluate(() => {
+		window.__noReload = 1;
+	});
+	await page.click('#adblock');
+	await page.waitForFunction(
+		() => !document.getElementById('adblock')?.disabled,
+	);
 	await ready(page);
 	ok(
-		`${mode}: Block ads changes its stored setting and reloads`,
+		`${mode}: Block ads changes its stored setting live without reloading`,
 		(await page.isChecked('#adblock')) !== priorBlock &&
-			(await page.evaluate(() =>
-				localStorage.getItem('stomp-demo:adblock'),
+			(await page.evaluate(
+				() =>
+					window.__noReload === 1 && localStorage.getItem('stomp-demo:adblock'),
 			)) === (priorBlock ? '0' : '1'),
 	);
 
 	// Restore the choice, exercising the same control in the other direction.
-	await page.click('#settingsTab');
-	await page.click('#menuProxy');
-	await Promise.all([
-		page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-		page.click('#adblock'),
-	]);
+	await page.click('#adblock');
+	await page.waitForFunction(
+		() => !document.getElementById('adblock')?.disabled,
+	);
 	await ready(page);
 
-	await page.click('#settingsTab');
-	await page.click('#menuProxy');
 	await page.selectOption('#transport', 'libcurl');
 	await ready(page);
 	const transport = await page.evaluate(() => ({
@@ -226,7 +226,7 @@ for (const [mode, base, width, height] of [
 		menu.submenu &&
 			(await page.locator('#transport').isVisible()) &&
 			(await page.locator('#tor').isVisible()) &&
-			menu.controls.join(',') === 'adblock,tor,transport',
+			menu.controls.join(',') === 'adblock,tor,transport,upstreamProxy',
 		JSON.stringify(menu),
 	);
 	await page.keyboard.press('Escape');

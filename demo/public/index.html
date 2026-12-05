@@ -557,7 +557,7 @@
 			>
 				<label
 					class="proxyMenuRow"
-					title="The built-in content blocker; the page reloads"
+					title="The built-in content blocker (switches live)"
 				>
 					<span>Block ads</span>
 					<input type="checkbox" id="adblock" class="proxyMenuControl" />
@@ -565,7 +565,7 @@
 				<label
 					class="proxyMenuRow"
 					id="torLabel"
-					title="Route proxied sites through Tor"
+					title="Route proxied sites through Tor (switches live)"
 				>
 					<span>Tor</span>
 					<input
@@ -585,6 +585,21 @@
 						<option value="epoxy">epoxy</option>
 						<option value="libcurl">libcurl</option>
 					</select>
+				</label>
+				<label
+					class="proxyMenuRow"
+					title="Optional upstream proxy (socks5://, socks4a://, http://, https://)"
+				>
+					<span>Proxy</span>
+					<input
+						type="text"
+						id="upstreamProxy"
+						class="proxyMenuControl"
+						placeholder="Direct"
+						spellcheck="false"
+						autocomplete="off"
+						aria-label="Upstream proxy URL"
+					/>
 				</label>
 			</div>
 		</div>

@@ -350,10 +350,7 @@ async function askFor(page, name, ms = 6000) {
 	const toggleTor = async (page) => {
 		await page.click('#settingsTab');
 		await page.click('#menuProxy');
-		await Promise.all([
-			page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
-			page.click('#tor'),
-		]);
+		await page.click('#tor');
 	};
 	const { page: torTab } = await torPage(context, '');
 	await toggleTor(torTab);

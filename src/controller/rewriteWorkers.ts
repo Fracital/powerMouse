@@ -94,4 +94,9 @@ export default class RewriteWorkers {
 			return channel.port2;
 		});
 	}
+	/** terminate every rewrite worker in the pool */
+	terminate() {
+		for (const worker of this.#workers) worker.terminate();
+		this.#workers.length = 0;
+	}
 }

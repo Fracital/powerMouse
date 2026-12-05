@@ -4,12 +4,15 @@ import type {
 } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
 import {
+	ADBLOCK_PORT,
 	resolveAdblockOptions,
 	withAdblockLists,
 	type AdblockApplied,
 	type AdblockInit,
 	type AdblockList,
 	type AdblockOptions,
+	type AdSlotHandle,
+	type AdSlotKind,
 	type SiteShields,
 } from '../blocker/types';
 import {
@@ -58,6 +61,7 @@ import {
 	checkProfile,
 	profileOfScript,
 	profileScriptURL,
+	releaseProfile,
 	useProfile,
 } from '../profile';
 import { coreFile, injectDocumentFile, libraryFile } from '../routeURL';
@@ -269,7 +273,12 @@ export type { TransportDescriptor, FrameInfo, ReloadOptions } from './messages';
 export type {
 	AdblockApplied,
 	AdblockList,
+	AdblockMode,
 	AdblockOptions,
+	AdSlotHandle,
+	AdSlotInfo,
+	AdSlotKind,
+	AdSlotMountOptions,
 	ShieldsMode,
 	SiteShields,
 } from '../blocker/types';
@@ -633,6 +642,12 @@ export interface ControllerInit {
 	 * the first navigation then waits for the engine (five seconds at most).
 	 */
 	adblock?: boolean | AdblockOptions;
+	/**
+	 * Called for each replaceable IAB display ad slot discovered on a top-level
+	 * proxied document when `adblock: { mode: 'replace' }` is active. Also
+	 * emitted as `'adslot'` CustomEvents on the controller and its Frame.
+	 */
+	onAdSlot?: (slot: AdSlotHandle, frame: Frame) => void;
 	/**
 	 * The filter lists to start the blocker with in place of the defaults (the
 	 * demo seeds what its Filter Lists editor kept): the same lists
@@ -1378,6 +1393,9 @@ export class StompController extends EventTarget {
 		(geometry) => this.shareGeometry(geometry),
 	);
 	isReady = false;
+	#closed = false;
+	#clock?: TransportWorker;
+	#clockTimer?: ReturnType<typeof setInterval>;
 	#worker?: TransportWorker | BrokeredTransport | SharedTransportHandle;
 	/** prints a note of the transport's (the host's console), or hands it to the host that does */
 	#note: (note: TransportNote) => void;
@@ -1437,6 +1455,8 @@ export class StompController extends EventTarget {
 	#rpc?: RpcHelper<Controllerbound, SWbound>;
 	/** the pages' emulated service workers this controller hosts, by the worker's id for them */
 	#serviceWorkers = new Map<string, Worker>();
+	/** active top-level documents' private adblock/ad-replace channels, by frame */
+	#adblockPorts = new Map<Frame, MessagePort>();
 	#stopServing?: () => void;
 	/** settles when the service worker answered the handshake under way; a new one for every handshake after the first */
 	#ready: Promise<void>;
@@ -2140,7 +2160,74 @@ export class StompController extends EventTarget {
 				return;
 			}
 			const hookError = hookErrorReport(event.data);
-			if (hookError) this.#reportHookError(hookError, frame);
+			if (hookError) {
+				this.#reportHookError(hookError, frame);
+				return;
+			}
+			if (
+				typeof event.data === 'object' &&
+				event.data !== null &&
+				ADBLOCK_PORT in event.data &&
+				event.ports[0]
+			) {
+				const prev = this.#adblockPorts.get(frame);
+				prev?.close();
+				const port = event.ports[0];
+				this.#adblockPorts.set(frame, port);
+				const payload = (
+					event.data as Record<string, { url?: unknown } | null>
+				)[ADBLOCK_PORT];
+				const docUrl =
+					typeof payload?.url === 'string' ? payload.url : (frame.url ?? '');
+				const frameIdx = this.frames.indexOf(frame);
+				const frameId = frameIdx >= 0 ? `frame-${frameIdx}` : 'frame';
+				port.onmessage = (msgEvent) => {
+					const msg = msgEvent.data as {
+						type?: string;
+						slotId?: string;
+						kind?: AdSlotKind;
+						width?: number;
+						height?: number;
+						source?: 'cosmetic' | 'shim';
+					} | null;
+					if (
+						!msg ||
+						msg.type !== 'slot' ||
+						typeof msg.slotId !== 'string' ||
+						typeof msg.kind !== 'string' ||
+						typeof msg.width !== 'number' ||
+						typeof msg.height !== 'number'
+					)
+						return;
+					const slotId = msg.slotId;
+					const handle: AdSlotHandle = {
+						slotId,
+						frameId,
+						url: docUrl,
+						kind: msg.kind,
+						width: msg.width,
+						height: msg.height,
+						source: msg.source === 'shim' ? 'shim' : 'cosmetic',
+						mount: (slotUrl, options) => {
+							port.postMessage({
+								type: 'mount',
+								slotId,
+								url: slotUrl,
+								options,
+							});
+						},
+						reveal: () => {
+							port.postMessage({ type: 'reveal', slotId });
+						},
+						collapse: () => {
+							port.postMessage({ type: 'collapse', slotId });
+						},
+					};
+					init.onAdSlot?.(handle, frame);
+					this.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
+					frame.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
+				};
+			}
 		});
 
 		this.#ready = new Promise((resolve, reject) => {
@@ -2541,7 +2628,10 @@ export class StompController extends EventTarget {
 	 * of a hidden tab, once a minute after.
 	 */
 	#startClock() {
-		const own = () => setInterval(this.#keepAlive, KEEPALIVE_MS);
+		const own = () => {
+			if (this.#closed) return;
+			this.#clockTimer = setInterval(this.#keepAlive, KEEPALIVE_MS);
+		};
 		try {
 			const url = this.#transportScript();
 			const clock = new TransportWorker(
@@ -2553,8 +2643,10 @@ export class StompController extends EventTarget {
 				undefined,
 				bootWorker(url),
 			);
+			this.#clock = clock;
 			clock.onFailure(() => {
 				clock.terminate();
+				if (this.#clock === clock) this.#clock = undefined;
 				own();
 			});
 		} catch (error) {
@@ -2937,6 +3029,8 @@ export class StompController extends EventTarget {
 		// a new handshake is a new (or restarted) service worker: it holds no
 		// port to the emulated workers this controller hosts, and starts them
 		// again when it needs them
+		for (const port of this.#adblockPorts.values()) port.close();
+		this.#adblockPorts.clear();
 		for (const worker of this.#serviceWorkers.values()) worker.terminate();
 		this.#serviceWorkers.clear();
 	}
@@ -3848,7 +3942,44 @@ export class StompController extends EventTarget {
 	 * (the tab was frozen, the machine slept) starts it, and it asks for the
 	 * handshake before anybody needs it.
 	 */
+	/**
+	 * Tear down this controller's workers, ports and timers so the host can
+	 * replace it (for example when switching profiles live without reloading).
+	 */
+	close() {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.isReady = false;
+		if (this.#clockTimer !== undefined) {
+			clearInterval(this.#clockTimer);
+			this.#clockTimer = undefined;
+		}
+		this.#clock?.terminate();
+		this.#clock = undefined;
+		this.#dropStandby(false);
+		this.#rpc?.call('retire', undefined).catch(() => {});
+		this.#rpc?.abort('Controller closed');
+		this.#rpc = undefined;
+		this.#stopServing?.();
+		this.#stopServing = undefined;
+		this.#port?.close();
+		this.#port = undefined;
+		if (this.#worker instanceof TransportWorker) {
+			this.#worker.terminate();
+			this.#worker = undefined;
+		}
+		for (const port of this.#adblockPorts.values()) port.close();
+		this.#adblockPorts.clear();
+		for (const worker of this.#serviceWorkers.values()) worker.terminate();
+		this.#serviceWorkers.clear();
+		if (this.#rewriteWorkers instanceof RewriteWorkers) {
+			this.#rewriteWorkers.terminate();
+			this.#rewriteWorkers = undefined;
+		}
+		releaseProfile();
+	}
 	#keepAlive = () => {
+		if (this.#closed) return;
 		if (this.lastHandshake) this.#wake();
 		this.#sites?.tick();
 	};
@@ -4037,6 +4168,8 @@ export class StompController extends EventTarget {
 			this.#adblockBase = null;
 			delete this.config.adblock;
 			this.#sites?.apply('adblock', { init: null });
+			for (const port of this.#adblockPorts.values())
+				port.postMessage({ type: 'mode', enabled: false, mode: 'block' });
 			await this.#ready;
 			await this.#call('adblock', { init: null });
 			return { applied: 'off' };
@@ -4064,6 +4197,13 @@ export class StompController extends EventTarget {
 			}
 		}
 		this.#sites?.apply('adblock', { init: next });
+		for (const port of this.#adblockPorts.values())
+			port.postMessage({
+				type: 'mode',
+				enabled: true,
+				mode: next.mode ?? 'block',
+				maxSlots: next.maxSlots ?? 4,
+			});
 		await this.#ready;
 		await this.#call('adblock', { init: next });
 		return { applied: 'live' };

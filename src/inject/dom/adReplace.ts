@@ -1,0 +1,443 @@
+// Deferred ad-slot scanner and closed-ShadowRoot replacement manager for
+// AdblockOptions.mode = 'replace' (loaded only on top-level proxied documents
+// when 'replace' mode is active; zero bytes in the base document bundle).
+//
+// Top-level code reads no globals (constants and functions only) so this file
+// can be evaluated lazily after page scripts have run.
+import type { AdSlotKind, AdSlotMountOptions } from '../../blocker/types';
+import type { Natives } from './modules/Adblock';
+
+export interface AdReplaceController {
+	/** notify the scanner of new hide selectors added to the cosmetic sheet */
+	addSelectors(selectors: string[]): void;
+	/** trigger a scan pass (e.g. after DOM mutations settle) */
+	scan(): void;
+	/** handle a host command (`mount`, `reveal`, `collapse`) from the MessagePort */
+	command(msg: AdReplaceCommand): void;
+	/** tear down every replacement overlay and stop scanning */
+	destroy(): void;
+}
+
+export type AdReplaceCommand =
+	| {
+			type: 'mount';
+			slotId: string;
+			url: string;
+			options?: AdSlotMountOptions;
+	  }
+	| { type: 'reveal'; slotId: string }
+	| { type: 'collapse'; slotId: string };
+
+export interface AdSlotDiscovered {
+	type: 'slot';
+	slotId: string;
+	kind: AdSlotKind;
+	width: number;
+	height: number;
+	source: 'cosmetic' | 'shim';
+}
+
+const SKIP_TAGS = new Set([
+	'HTML',
+	'HEAD',
+	'BODY',
+	'MAIN',
+	'ARTICLE',
+	'NAV',
+	'HEADER',
+	'FOOTER',
+	'FORM',
+	'DIALOG',
+	'VIDEO',
+	'AUDIO',
+	'SCRIPT',
+	'STYLE',
+	'LINK',
+	'META',
+	'NOSCRIPT',
+	'TEMPLATE',
+	'TABLE',
+	'THEAD',
+	'TBODY',
+	'TR',
+	'TD',
+	'TH',
+	'UL',
+	'OL',
+	'LI',
+	'P',
+	'H1',
+	'H2',
+	'H3',
+	'H4',
+	'H5',
+	'H6',
+	'SPAN',
+	'A',
+	'IMG',
+	'SVG',
+	'CANVAS',
+	'IFRAME',
+	'BUTTON',
+	'INPUT',
+	'SELECT',
+	'TEXTAREA',
+]);
+
+const JUNK_PATTERN =
+	/\b(?:modal|popup|popunder|overlay|interstitial|paywall|admiral|anti[-_]?adblock|adblock|cookie|consent|gdpr|cmp|video[-_]?ad|ytp[-_]?ad|player[-_]?ad|preroll|midroll|lightbox|backdrop|toast|snackbar|drawer|dialog|alert)\b/i;
+
+const SIZE_ATTR = /^(\d{2,4})x(\d{2,4})$/i;
+const MAX_CONTENT_TEXT = 180;
+const SCAN_DEBOUNCE_MS = 120;
+
+interface IabSlot {
+	kind: AdSlotKind;
+	width: number;
+	height: number;
+}
+
+/** Map declared or inferred container dimensions to a standard IAB display slot. */
+export function matchIabSlot(
+	width: number,
+	height: number,
+	viewportWidth: number,
+): IabSlot | null {
+	if (!Number.isFinite(width) || width < 120) return null;
+	const h = Number.isFinite(height) && height > 0 ? height : 0;
+	if (viewportWidth > 0 && viewportWidth < 500) {
+		if (width >= 300 && h >= 200)
+			return { kind: 'medium-rect', width: 300, height: 250 };
+		if (width >= 300) return { kind: 'mobile-banner', width: 320, height: 50 };
+		return null;
+	}
+	if (width >= 970 && (h === 0 || h >= 200))
+		return { kind: 'billboard', width: 970, height: 250 };
+	if (width >= 728 && (h === 0 || h <= 160))
+		return { kind: 'leaderboard', width: 728, height: 90 };
+	if (width >= 728 && h > 160)
+		return { kind: 'billboard', width: 970, height: 250 };
+	if (width >= 300 && width <= 420 && h >= 500)
+		return { kind: 'half-page', width: 300, height: 600 };
+	if (width >= 336 && width < 728 && (h === 0 || h >= 240))
+		return { kind: 'large-rect', width: 336, height: 280 };
+	if (width >= 300 && width < 728)
+		return { kind: 'medium-rect', width: 300, height: 250 };
+	if (width >= 160 && width < 300 && (h === 0 || h >= 400))
+		return { kind: 'skyscraper', width: 160, height: 600 };
+	return null;
+}
+
+interface SlotRecord {
+	slotId: string;
+	origin: Element;
+	kind: AdSlotKind;
+	width: number;
+	height: number;
+	host: HTMLElement | null;
+	revealed: boolean;
+}
+
+export function createAdReplace(
+	natives: Natives,
+	global: typeof globalThis,
+	document: Document,
+	maxSlots: number,
+	initialSelectors: string[],
+	queryAll: (root: Document | Element, selector: string) => Element[],
+	deobfuscateAttr: ((name: string, value: string) => string) | undefined,
+	ownCallback: (fn: () => void) => () => void,
+	emit: (msg: AdSlotDiscovered) => void,
+): AdReplaceController {
+	let destroyed = false;
+	const selectors = new Set<string>(initialSelectors);
+	const claimed = new WeakSet<Element>();
+	const slots = new Map<string, SlotRecord>();
+	let nextId = 1;
+	let scanTimer: number | null = null;
+
+	const attr = (el: Element, name: string): string | null => {
+		const raw = Reflect.apply(natives.getAttribute, el, [name]) as
+			string | null;
+		return raw && deobfuscateAttr ? deobfuscateAttr(name, raw) : raw;
+	};
+
+	const tagOf = (el: Element): string =>
+		String(Reflect.apply(natives.tagName, el, []) || '').toUpperCase();
+
+	const parentOf = (el: Element): Element | null =>
+		Reflect.apply(natives.parentElement, el, []) as Element | null;
+
+	const rectOf = (el: Element): DOMRect =>
+		Reflect.apply(natives.getBoundingClientRect, el, []) as DOMRect;
+
+	const setStyleProp = (el: Element, prop: string, val: string, imp = '') => {
+		const style = natives.styleOf(el);
+		if (style) Reflect.apply(natives.setProperty, style, [prop, val, imp]);
+	};
+
+	const isJunkOrContent = (el: Element): boolean => {
+		const tag = tagOf(el);
+		if (SKIP_TAGS.has(tag)) return true;
+		const id = attr(el, 'id') || '';
+		const cls = attr(el, 'class') || '';
+		const role = attr(el, 'role') || '';
+		const label = attr(el, 'aria-label') || '';
+		if (
+			JUNK_PATTERN.test(id) ||
+			JUNK_PATTERN.test(cls) ||
+			JUNK_PATTERN.test(role) ||
+			JUNK_PATTERN.test(label)
+		)
+			return true;
+		// Never replace containers holding semantic content or video players
+		if (queryAll(el, 'article,main,video,form').length > 0) return true;
+		const text = String(
+			Reflect.apply(natives.textContent, el, []) || '',
+		).trim();
+		if (text.length > MAX_CONTENT_TEXT) return true;
+		// Check computed style for fixed fullscreen overlays
+		try {
+			const cs = Reflect.apply(natives.getComputedStyle, global, [
+				el,
+			]) as CSSStyleDeclaration;
+			const pos = Reflect.apply(natives.getPropertyValue, cs, ['position']);
+			if (pos === 'fixed') {
+				const r = rectOf(el);
+				if (
+					r.width >= global.innerWidth * 0.4 &&
+					r.height >= global.innerHeight * 0.4
+				)
+					return true;
+			}
+		} catch {
+			// ignore
+		}
+		return false;
+	};
+
+	const hasClaimedAncestorOrDescendant = (el: Element): boolean => {
+		let cur: Element | null = el;
+		while (cur) {
+			if (claimed.has(cur)) return true;
+			cur = parentOf(cur);
+		}
+		for (const rec of slots.values()) {
+			let p = parentOf(rec.origin);
+			while (p) {
+				if (p === el) return true;
+				p = parentOf(p);
+			}
+		}
+		return false;
+	};
+
+	const measureSlot = (el: Element): IabSlot | null => {
+		const vpWidth = global.innerWidth || 1280;
+		const explicit = attr(el, 'data-stomp-ad-size');
+		if (explicit) {
+			const m = SIZE_ATTR.exec(explicit.trim());
+			if (m) {
+				const w = Number(m[1]);
+				const h = Number(m[2]);
+				const matched = matchIabSlot(w, h, vpWidth);
+				if (matched) return { ...matched, width: w, height: h };
+			}
+		}
+		// Inspect inline width/height or current box before falling back to parent width
+		let w = 0;
+		let h = 0;
+		const style = natives.styleOf(el);
+		if (style) {
+			const sw = parseFloat(
+				String(Reflect.apply(natives.getPropertyValue, style, ['width']) || ''),
+			);
+			const sh = parseFloat(
+				String(
+					Reflect.apply(natives.getPropertyValue, style, ['height']) || '',
+				),
+			);
+			if (Number.isFinite(sw) && sw > 0) w = sw;
+			if (Number.isFinite(sh) && sh > 0) h = sh;
+		}
+		if (!w) {
+			const r = rectOf(el);
+			if (r.width >= 120) {
+				w = r.width;
+				h = r.height;
+			}
+		}
+		if (!w) {
+			// Walk up to the first visible parent container to infer slot width
+			let p = parentOf(el);
+			for (let depth = 0; p && depth < 4; depth++, p = parentOf(p)) {
+				const pr = rectOf(p);
+				if (pr.width >= 160) {
+					w = pr.width;
+					break;
+				}
+			}
+		}
+		return matchIabSlot(w, h, vpWidth);
+	};
+
+	const claimCandidate = (el: Element, source: 'cosmetic' | 'shim') => {
+		if (destroyed || slots.size >= maxSlots) return;
+		if (!parentOf(el)) return;
+		if (hasClaimedAncestorOrDescendant(el)) return;
+		if (source === 'cosmetic' && isJunkOrContent(el)) return;
+		const measured = measureSlot(el);
+		if (!measured) return;
+		claimed.add(el);
+		const slotId = `stomp-slot-${nextId++}`;
+		const record: SlotRecord = {
+			slotId,
+			origin: el,
+			kind: measured.kind,
+			width: measured.width,
+			height: measured.height,
+			host: null,
+			revealed: false,
+		};
+		slots.set(slotId, record);
+		emit({
+			type: 'slot',
+			slotId,
+			kind: measured.kind,
+			width: measured.width,
+			height: measured.height,
+			source,
+		});
+	};
+
+	const runScan = () => {
+		scanTimer = null;
+		if (destroyed || slots.size >= maxSlots) return;
+		// 1. Explicit host SDK shim slots take priority
+		for (const el of queryAll(document, '[data-stomp-ad-slot]')) {
+			if (slots.size >= maxSlots) return;
+			claimCandidate(el, 'shim');
+		}
+		// 2. Cosmetic selectors matched by uBlock Origin
+		for (const selector of selectors) {
+			if (slots.size >= maxSlots) return;
+			let matched: Element[];
+			try {
+				matched = queryAll(document, selector);
+			} catch {
+				continue;
+			}
+			for (const el of matched) {
+				if (slots.size >= maxSlots) return;
+				claimCandidate(el, 'cosmetic');
+			}
+		}
+	};
+
+	const scheduleScan = () => {
+		if (destroyed || slots.size >= maxSlots || scanTimer !== null) return;
+		scanTimer = Reflect.apply(natives.setTimeout, global, [
+			ownCallback(runScan),
+			SCAN_DEBOUNCE_MS,
+		]) as number;
+	};
+
+	const revealHost = (record: SlotRecord) => {
+		if (destroyed || !record.host || record.revealed) return;
+		record.revealed = true;
+		setStyleProp(record.host, 'display', 'block', 'important');
+		setStyleProp(record.host, 'width', `${record.width}px`, 'important');
+		setStyleProp(record.host, 'height', `${record.height}px`, 'important');
+		setStyleProp(record.host, 'max-width', '100%', 'important');
+		setStyleProp(record.host, 'margin', '8px auto', 'important');
+	};
+
+	const collapseSlot = (record: SlotRecord) => {
+		record.revealed = false;
+		if (record.host) {
+			try {
+				Reflect.apply(natives.remove, record.host, []);
+			} catch {
+				// already detached
+			}
+			record.host = null;
+		}
+	};
+
+	const mountSlot = (
+		record: SlotRecord,
+		url: string,
+		options?: AdSlotMountOptions,
+	) => {
+		if (destroyed) return;
+		collapseSlot(record);
+		if (options?.width && options.width > 0) record.width = options.width;
+		if (options?.height && options.height > 0) record.height = options.height;
+		// Insert a separate sibling host with a closed ShadowRoot so we never
+		// mutate or delete the page's own ad slot DOM (keeps anti-adblockers asleep).
+		const host = Reflect.apply(natives.createElement, document, [
+			'div',
+		]) as HTMLElement;
+		setStyleProp(host, 'all', 'initial', 'important');
+		// Stay completely collapsed (zero blank hole) until creative loads/signals ready
+		setStyleProp(host, 'display', 'none', 'important');
+		setStyleProp(host, 'box-sizing', 'border-box', 'important');
+		setStyleProp(host, 'overflow', 'hidden', 'important');
+		setStyleProp(host, 'contain', 'layout style', 'important');
+
+		const shadow = Reflect.apply(natives.attachShadow, host, [
+			{ mode: 'closed' },
+		]) as ShadowRoot;
+		const iframe = Reflect.apply(natives.createElement, document, [
+			'iframe',
+		]) as HTMLIFrameElement;
+		setStyleProp(iframe, 'border', '0', 'important');
+		setStyleProp(iframe, 'width', '100%', 'important');
+		setStyleProp(iframe, 'height', '100%', 'important');
+		setStyleProp(iframe, 'display', 'block', 'important');
+		Reflect.apply(natives.setAttribute, iframe, ['scrolling', 'no']);
+		Reflect.apply(natives.setAttribute, iframe, ['loading', 'lazy']);
+		if (options?.sandbox)
+			Reflect.apply(natives.setAttribute, iframe, ['sandbox', options.sandbox]);
+
+		if (!options?.waitForReady) {
+			Reflect.apply(natives.addEventListener, iframe, [
+				'load',
+				ownCallback(() => revealHost(record)),
+				{ once: true },
+			]);
+		}
+		// Set src through the pristine native HTMLIFrameElement.prototype.src
+		// setter so STomp's DOM hooks never rewrite the host's first-party ad URL.
+		Reflect.apply(natives.iframeSrcSet, iframe, [url]);
+		Reflect.apply(natives.appendChild, shadow, [iframe]);
+		Reflect.apply(natives.insertAdjacentElement, record.origin, [
+			'afterend',
+			host,
+		]);
+		record.host = host;
+	};
+
+	return {
+		addSelectors(added: string[]) {
+			if (destroyed) return;
+			for (const s of added) selectors.add(s);
+			scheduleScan();
+		},
+		scan: scheduleScan,
+		command(msg: AdReplaceCommand) {
+			if (destroyed) return;
+			const record = slots.get(msg.slotId);
+			if (!record) return;
+			if (msg.type === 'mount') mountSlot(record, msg.url, msg.options);
+			else if (msg.type === 'reveal') revealHost(record);
+			else if (msg.type === 'collapse') collapseSlot(record);
+		},
+		destroy() {
+			if (destroyed) return;
+			destroyed = true;
+			for (const record of slots.values()) collapseSlot(record);
+			slots.clear();
+		},
+	};
+}

@@ -27,7 +27,7 @@
 	try {
 		tabWasTor = sessionStorage.getItem(TAB_KEY) === '1';
 	} catch {}
-	const tor = query.has('tor')
+	let tor = query.has('tor')
 		? query.get('tor') !== '0'
 		: query.has('notor')
 			? false
@@ -36,7 +36,7 @@
 		if (tor) sessionStorage.setItem(TAB_KEY, '1');
 		else sessionStorage.removeItem(TAB_KEY);
 	} catch {}
-	const id = tor ? 'tor' : '';
+	let id = tor ? 'tor' : '';
 	// the mark every store name of a profile ends with (src/profile.ts)
 	const named = (key) => (id ? `${key}|${id}` : key);
 
@@ -67,8 +67,8 @@
 	// what a Tor-mode page starts without: the pages visited
 	const FRESH = new Set(['omnibox:visits']);
 	/** localStorage in the normal profile; in Tor mode the page's own overlay of it */
-	const storage = (() => {
-		if (!tor) return localStorage;
+	function makeStorage(inTor) {
+		if (!inTor) return localStorage;
 		const written = new Map();
 		const read = (key) => {
 			key = String(key);
@@ -109,15 +109,39 @@
 				return keys().length;
 			},
 		};
-	})();
+	}
+	let storage = makeStorage(tor);
+
+	/** switch this tab's profile live between normal and Tor without reloading */
+	function setTor(nextTor) {
+		tor = !!nextTor;
+		id = tor ? 'tor' : '';
+		continuing = false;
+		storage = makeStorage(tor);
+		try {
+			localStorage.setItem(TOR_KEY, tor ? '1' : '0');
+			if (tor) sessionStorage.setItem(TAB_KEY, '1');
+			else sessionStorage.removeItem(TAB_KEY);
+		} catch {}
+		return tor;
+	}
 
 	globalThis.PMProfile = Object.freeze({
 		/** '' (normal) or 'tor' */
-		id,
-		tor,
+		get id() {
+			return id;
+		},
+		get tor() {
+			return tor;
+		},
 		/** a Tor-mode page that continues this browser tab's session (a reload) */
-		continuing,
-		storage,
+		get continuing() {
+			return continuing;
+		},
+		get storage() {
+			return storage;
+		},
+		setTor,
 		/** this browser tab's sessionStorage key `key` in the profile */
 		sessionKey: named,
 		/** a name of the demo's own store (an IndexedDB database) in the profile */
