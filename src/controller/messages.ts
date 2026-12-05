@@ -29,6 +29,7 @@ import type {
 	RequestInfo,
 	RequestRule,
 } from '../transport/messages';
+import type { UpstreamProxyConfig } from '../transport/proxyTunnel';
 import type { ShardsOption } from '../transport/ShardedTransport';
 import type { TransportNote } from '../transport/transportLog';
 import type {
@@ -113,6 +114,14 @@ export interface TransportDescriptor {
 	 * when the relay does not advertise `0xE5`) goes over the base transport.
 	 */
 	transparentDomains?: string[];
+	/**
+	 * Upstream proxy to tunnel proxied traffic through:
+	 * `socks5://[user:pass@]host:port`, `socks5h://...`,
+	 * `socks4://[user@]host:port`, `socks4a://...`,
+	 * `http://[user:pass@]host:port`, `https://[user:pass@]host:port`
+	 * (TLS-in-TLS), `wireguard://...`, or an `UpstreamProxyConfig` object.
+	 */
+	proxy?: string | UpstreamProxyConfig;
 }
 
 export interface ControllerFrameInit {
@@ -341,6 +350,8 @@ export type FrameBound = {
 	shields: [SiteShields[]];
 	/** replace the blocker's filter lists at runtime (StompController.setAdblockLists) */
 	adblock: [{ lists: (string | AdblockList)[] }, AdblockApplied];
+	/** toggle or reconfigure the built-in blocker at runtime (StompController.setAdblock) */
+	adblockToggle: [boolean | AdblockOptions, AdblockApplied];
 	/** re-fetch and recompile the blocker's current lists (StompController.refreshAdblockLists) */
 	adblockRefresh: [undefined, AdblockApplied];
 	/** which of these service worker clients no longer exist (the host's ClientFrames) */

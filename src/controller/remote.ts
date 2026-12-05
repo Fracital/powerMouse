@@ -1070,6 +1070,19 @@ export class RemoteController extends EventTarget {
 	getAdblockLists(): AdblockList[] {
 		return this.#adblock ? this.#adblock.lists.map((l) => ({ ...l })) : [];
 	}
+	/** toggle or reconfigure the built-in blocker at runtime (see StompController.setAdblock) */
+	async setAdblock(adblock: boolean | AdblockOptions): Promise<AdblockApplied> {
+		if (adblock === false) {
+			this.#adblock = null;
+			this.#adblockBase = null;
+		} else {
+			const next = resolveAdblockOptions(adblock);
+			this.#adblock = next;
+			this.#adblockBase = next;
+		}
+		await this.#ready;
+		return this.#rpc.call('adblockToggle', adblock);
+	}
 	/** replace the blocker's filter lists at runtime (see StompController.setAdblockLists) */
 	async setAdblockLists(
 		lists: (string | AdblockList)[],

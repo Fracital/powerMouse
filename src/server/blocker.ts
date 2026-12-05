@@ -1000,6 +1000,7 @@ export class Blocker implements BlockerLike {
 		url: string,
 		rewrite: (script: string) => string,
 	): AdblockPage | null {
+		if (this.#init.cosmetic === false) return null;
 		const resources = this.cosmeticResources(url);
 		if (resources === null) return null;
 		let script = '';
@@ -1048,6 +1049,7 @@ export class Blocker implements BlockerLike {
 	}
 	/** the generic hide selectors among `classes` and `ids` a page saw, minus its `exceptions` */
 	classIds(classes: string[], ids: string[], exceptions: string[]): string[] {
+		if (this.#init.cosmetic === false) return [];
 		const answer = this.#call(
 			JSON.stringify({ classes, ids, exceptions }),
 			OP.classIds,
@@ -1148,27 +1150,34 @@ export class Blocker implements BlockerLike {
  * exceptions}` in, the selectors to hide out. Under the controller's
  * address, like `whoami`: no page URL corresponds to it.
  */
-export function registerBlocker(router: Router, blocker: BlockerLike) {
+export function registerBlocker(
+	router: Router,
+	blocker: BlockerLike | (() => BlockerLike | undefined),
+) {
 	router.routes.set(/^\/adblock$/, async (request) => {
 		let selectors: string[] = [];
-		try {
-			const asked = (await request.json()) as {
-				classes?: unknown;
-				ids?: unknown;
-				exceptions?: unknown;
-			};
-			const strings = (value: unknown): string[] =>
-				Array.isArray(value)
-					? value.filter((entry): entry is string => typeof entry === 'string')
-					: [];
-			selectors = await blocker.classIds(
-				strings(asked.classes),
-				strings(asked.ids),
-				strings(asked.exceptions),
-			);
-		} catch (error) {
-			// not a question: no rules
-		}
+		const current = typeof blocker === 'function' ? blocker() : blocker;
+		if (current)
+			try {
+				const asked = (await request.json()) as {
+					classes?: unknown;
+					ids?: unknown;
+					exceptions?: unknown;
+				};
+				const strings = (value: unknown): string[] =>
+					Array.isArray(value)
+						? value.filter(
+								(entry): entry is string => typeof entry === 'string',
+							)
+						: [];
+				selectors = await current.classIds(
+					strings(asked.classes),
+					strings(asked.ids),
+					strings(asked.exceptions),
+				);
+			} catch (error) {
+				// not a question: no rules
+			}
 		return new Response(JSON.stringify(selectors), {
 			headers: {
 				'content-type': 'application/json',

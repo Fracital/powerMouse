@@ -577,6 +577,10 @@ else if (window === window.parent) {
 					if (!controller) throw new Error('Controller is not initialised');
 					return [await controller.setAdblockLists(lists), []];
 				},
+				adblockToggle: async (adblock) => {
+					if (!controller) throw new Error('Controller is not initialised');
+					return [await controller.setAdblock(adblock), []];
+				},
 				adblockRefresh: async () => {
 					if (!controller) throw new Error('Controller is not initialised');
 					return [await controller.refreshAdblockLists(), []];

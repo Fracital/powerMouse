@@ -139,7 +139,7 @@ export interface StompServer {
 	 * re-fetches even unchanged lists (the "Update lists" button). A no-op when
 	 * the host turned the blocker off (there is no engine to reload).
 	 */
-	reloadBlocker(init: AdblockInit, force?: boolean): Promise<void>;
+	reloadBlocker(init: AdblockInit | null, force?: boolean): Promise<void>;
 	/** the per-site shields the controller set (src/server/shields.ts) */
 	shields: ShieldsStore;
 	/** the extensions' declarativeNetRequest rules (src/server/dnr.ts, the controller's `dnr` RPC) */
@@ -221,6 +221,7 @@ function blockerKey(scope: string, init: AdblockInit): string {
 		init.engine ?? '',
 		init.refreshMs,
 		init.snapshot ?? '',
+		init.cosmetic !== false,
 	]);
 }
 
@@ -666,7 +667,7 @@ export default async function createServer(
 				headers: { 'content-type': 'text/javascript' },
 			}),
 	);
-	const blocker: BlockerLike | undefined = !adblock
+	let blocker: BlockerLike | undefined = !adblock
 		? undefined
 		: (remoteBlocker ??
 			sharedBlocker(
@@ -685,7 +686,7 @@ export default async function createServer(
 	// a dedicated worker's requests are its document's tab's
 	dnr.ownerOf = dedicatedOwnerOf;
 	extensionRegistry.attachDnr(dnr);
-	const { route, setRules, ...told } = registerRewrites(
+	const { route, setRules, setBlocker, ...told } = registerRewrites(
 		router,
 		init,
 		cookies,
@@ -706,7 +707,7 @@ export default async function createServer(
 		extensionRegistry,
 		remoteExtensions,
 	);
-	if (blocker) registerBlocker(router, blocker);
+	registerBlocker(router, () => blocker);
 	registerStorage(router, stores.storage, init.codec);
 	registerMediaLoads(router);
 	registerKeptLoads(router);
@@ -744,14 +745,34 @@ export default async function createServer(
 	return {
 		router,
 		route,
-		blocker,
+		get blocker() {
+			return blocker;
+		},
 		shields,
 		dnr,
 		setShields: (list, seed) => shields.set(list, seed),
-		reloadBlocker: (next, force = false) =>
-			blocker instanceof Blocker
-				? reconfigureBlocker(init.scope, blocker, next, force)
-				: Promise.resolve(),
+		reloadBlocker: async (next, force = false) => {
+			if (next === null) {
+				blocker = undefined;
+				setBlocker(undefined, false);
+				return;
+			}
+			if (blocker instanceof Blocker) {
+				setBlocker(blocker, !next.byDefault);
+				await reconfigureBlocker(init.scope, blocker, next, force);
+				return;
+			}
+			blocker =
+				remoteBlocker ??
+				sharedBlocker(
+					init.scope,
+					next,
+					new BareCompatibleClient(transport),
+					pool,
+				);
+			setBlocker(blocker, !next.byDefault);
+			await blocker.settled(true);
+		},
 		cookies,
 		forgetStorage: async (origin) => {
 			await forgetSiteStorage(origin, stores.storage);

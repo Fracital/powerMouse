@@ -7,6 +7,14 @@
 import type { ProxyTransport } from '@mercuryworkshop/proxy-transports';
 import { withEchCache } from './echCache';
 import Http3Transport, { type Http3Options } from './http3/Http3Transport';
+import {
+	createHttpsProxyWispPipe,
+	createWireGuardWispPipe,
+	parseProxyConfig,
+	type RawByteStream,
+	type TcpProxyConfig,
+	type UpstreamProxyConfig,
+} from './proxyTunnel';
 import RevivingTransport from './RevivingTransport';
 import {
 	shardCount,
@@ -34,6 +42,8 @@ export interface ConstructibleTransport {
 	shards?: ShardsOption;
 	/** TransportDescriptor.transparentDomains */
 	transparentDomains?: string[];
+	/** TransportDescriptor.proxy */
+	proxy?: string | UpstreamProxyConfig;
 }
 
 /** the descriptor with `http3.module` resolved against `base` too */
@@ -120,9 +130,22 @@ export async function constructTransport(
 		webTransport,
 		shards,
 		transparentDomains,
+		proxy,
 	}: ConstructibleTransport,
 	h3Worker?: string,
 ): Promise<ProxyTransport> {
+	const parsedProxy = proxy ? parseProxyConfig(proxy) : null;
+	// WireGuard with a Wisp bridge URL rides the bridge directly as its Wisp URL
+	const rawOptions =
+		parsedProxy?.type === 'wireguard' && parsedProxy.bridge
+			? [
+					{
+						...((options?.[0] as Record<string, unknown> | undefined) ?? {}),
+						wisp: parsedProxy.bridge,
+					},
+					...(options?.slice(1) ?? []),
+				]
+			: options || [];
 	const importing = (
 		import(/* @vite-ignore */ module) as Promise<{
 			default: new (...args: unknown[]) => ProxyTransport;
@@ -134,22 +157,32 @@ export async function constructTransport(
 		return settledSends(Transport);
 	});
 	// epoxy's `ech_dns` answers are kept across reloads (echCache.ts)
-	const args = withEchCache(options || []);
-	// Wisp over the relay's WebTransport session when it has one (epoxy's
-	// function transport: a `wisp` URL to start from), its WebSocket
-	// otherwise (src/transport/wispWebTransport.ts). Without `webTransport`
-	// a transport given a wisp URL rides its WebSocket, and says so as the
-	// carrier, as the host's console and `carrier` tell it
+	const args = withEchCache(rawOptions);
+	const wispProxy: TcpProxyConfig | null =
+		parsedProxy &&
+		parsedProxy.type !== 'https' &&
+		parsedProxy.type !== 'wireguard'
+			? parsedProxy
+			: null;
+	const needsOuterTransport =
+		parsedProxy?.type === 'https' ||
+		(parsedProxy?.type === 'wireguard' && !parsedProxy.bridge);
+	// Disable HTTP/3 UDP when tunneling through a TCP-only upstream proxy so
+	// QUIC never bypasses the configured proxy
+	const effectiveHttp3 =
+		parsedProxy && parsedProxy.type !== 'wireguard' ? false : http3;
 	const carried =
 		typeof (args[0] as { wisp?: unknown } | undefined)?.wisp === 'string';
-	const label = { transport: transportName(module), http3: !!http3 };
+	const label = { transport: transportName(module), http3: !!effectiveHttp3 };
 	const carrierOptions = !webTransport
 		? null
 		: webTransport === true
 			? {}
 			: webTransport;
-	// its TLS on several threads, over the one wisp connection
-	const { max, start } = shardCount(shards);
+	// its TLS on several threads, over the one wisp connection (disabled when tunneling)
+	const { max, start } = parsedProxy
+		? { max: 1, start: 0 }
+		: shardCount(shards);
 	const carriedClass = carried
 		? importing.then((Transport) =>
 				h3Worker && max > 1 && shardable(Transport, args)
@@ -165,8 +198,14 @@ export async function constructTransport(
 	// with `webTransport`, the first transport's carrier is chosen while the
 	// module loads: the session's handshake does not wait for its fetch
 	let early =
-		carried && carrierOptions
-			? new CarrierTransport(carriedClass, args, carrierOptions, label)
+		carried && carrierOptions && !needsOuterTransport
+			? new CarrierTransport(
+					carriedClass,
+					args,
+					carrierOptions,
+					label,
+					wispProxy,
+				)
 			: null;
 	const Transport = await importing;
 	const Carried = await carriedClass;
@@ -175,8 +214,60 @@ export async function constructTransport(
 		const first = early;
 		early = null;
 		if (first) return first;
+		if (needsOuterTransport && carried && parsedProxy) {
+			const outer = new CarrierTransport(
+				Transport,
+				args,
+				carrierOptions,
+				label,
+			);
+			const [firstOpt, ...restOpts] = args;
+			const openRaw = async (
+				kind: 'tls' | 'udp',
+				host: string,
+				port: number,
+			) => {
+				if (!outer.ready) await outer.init();
+				const client = (
+					outer as {
+						client?: {
+							connect_tls?: (u: string) => Promise<RawByteStream>;
+							connect_udp?: (u: string) => Promise<RawByteStream>;
+						};
+					}
+				).client;
+				const fn = kind === 'tls' ? client?.connect_tls : client?.connect_udp;
+				if (typeof fn !== 'function')
+					throw new Error(
+						`transport has no connect_${kind} for ${parsedProxy.type} proxy`,
+					);
+				const bracket = host.includes(':') ? `[${host}]` : host;
+				return Reflect.apply(fn, client, [`${kind}://${bracket}:${port}`]);
+			};
+			const pipeFactory =
+				parsedProxy.type === 'https'
+					? async () =>
+							createHttpsProxyWispPipe(
+								(h, p) => openRaw('tls', h, p),
+								parsedProxy,
+							)
+					: parsedProxy.type === 'wireguard'
+						? async () =>
+								createWireGuardWispPipe(parsedProxy, (h, p) =>
+									openRaw('udp', h, p),
+								)
+						: undefined;
+			return new Transport(
+				{
+					...(firstOpt as Record<string, unknown>),
+					wisp: pipeFactory,
+					wisp_v2: false,
+				},
+				...restOpts,
+			);
+		}
 		return carried
-			? new CarrierTransport(Carried, args, carrierOptions, label)
+			? new CarrierTransport(Carried, args, carrierOptions, label, wispProxy)
 			: new Transport(...args);
 	});
 	// stomp-h3 ships in epoxy-transport's dist/h3/ (deploy/epoxy/h3); a
@@ -184,7 +275,7 @@ export async function constructTransport(
 	// (src/transport/webTransportHost.ts)
 	// HTTP/3 asks for HTTPS records where epoxy does (its `ech_dns`), unless
 	// `http3.dns` says otherwise (an empty string: never)
-	const named = http3 && http3 !== true ? http3 : {};
+	const named = effectiveHttp3 && effectiveHttp3 !== true ? effectiveHttp3 : {};
 	const resolver = (args[0] as { ech_dns?: unknown } | undefined)?.ech_dns;
 	const h3 =
 		named.dns === undefined && typeof resolver === 'string' && resolver
@@ -195,7 +286,7 @@ export async function constructTransport(
 		h3.module ?? new URL('h3/stomp_h3.js', module).href,
 		h3.pem,
 	);
-	let built: ProxyTransport = http3
+	let built: ProxyTransport = effectiveHttp3
 		? new Http3Transport(
 				transport,
 				h3,

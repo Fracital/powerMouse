@@ -3289,6 +3289,138 @@ function genericForward(
 				return Response.redirect(refusal, 302);
 			}
 		}
+		// the host's rules, on the real request as it would go out: evaluated
+		// before the built-in blocker so a host rule (e.g. a synthetic 200 JS
+		// shim for an ad SDK) wins over EasyList instead of being blocked.
+		const realDestination = serverRequest.destination || 'empty';
+		const rule = rewriter.rules.find(
+			(candidate) =>
+				candidate.matches(
+					url.url,
+					serverRequest.method,
+					realDestination,
+					site,
+				) ||
+				(load !== null &&
+					candidate.action === 'block' &&
+					candidate.matches(
+						url.url,
+						serverRequest.method,
+						load.destination,
+						site,
+					)),
+		);
+		if (rule) {
+			const answer = (
+				status: number,
+				headers?: HeadersInit,
+				error?: string,
+				kind?: RequestErrorKind,
+			) => {
+				rewriter.log?.({
+					url: reportURL(url),
+					method: serverRequest.method,
+					destination: serverRequest.destination || 'fetch',
+					status,
+					ms: Date.now() - started,
+					cached: false,
+					bytes: 0,
+					...(error ? { error } : {}),
+					...(kind ? { kind } : {}),
+					client: context?.clientId,
+					rule: rule.index,
+				});
+				return new Response(null, { status, headers });
+			};
+			if (rule.action === 'block') {
+				const page = DOCUMENT_DESTINATIONS.has(serverRequest.destination)
+					? await hostErrorPage(
+							rewriter,
+							{
+								url: reportURL(url),
+								status: 403,
+								error: 'blocked by a rule',
+								kind: 'blocked',
+							},
+							{ client: context?.clientId },
+						)
+					: null;
+				const built = answer(403, undefined, 'blocked by a rule', 'blocked');
+				return page ?? built;
+			}
+			if (rule.action.body !== undefined) {
+				const status = rule.action.status ?? 200;
+				const contentType =
+					rule.action.contentType ?? 'text/plain; charset=utf-8';
+				const syntheticHeaders = new Headers({
+					'content-type': contentType,
+					'cache-control': 'no-store',
+				});
+				applyHeaderRule(syntheticHeaders, rule.action.responseHeaders);
+				const rawBytes = new TextEncoder().encode(rule.action.body);
+				const stand = new Response(rawBytes, {
+					status,
+					headers: syntheticHeaders,
+				});
+				const output = transformBody
+					? await transformBody(
+							url,
+							stand,
+							syntheticHeaders,
+							referrerInfo,
+							{
+								method: serverRequest.method,
+								headers: requestHeaders,
+								routed: serverRequest.url,
+								clientId: context?.clientId,
+								navigation,
+								upgradeInsecure,
+								partition: null,
+							},
+							{},
+						)
+					: false;
+				rewriter.log?.({
+					url: reportURL(url),
+					method: serverRequest.method,
+					destination: serverRequest.destination || 'fetch',
+					status,
+					ms: Date.now() - started,
+					cached: false,
+					bytes: rawBytes.byteLength,
+					client: context?.clientId,
+					rule: rule.index,
+				});
+				return new Response(output === false ? rawBytes : output, {
+					status,
+					headers: syntheticHeaders,
+				});
+			}
+			if (rule.action.status !== undefined) {
+				const statusHeaders = rule.action.responseHeaders
+					? new Headers()
+					: undefined;
+				if (statusHeaders)
+					applyHeaderRule(statusHeaders, rule.action.responseHeaders);
+				return answer(rule.action.status, statusHeaders, 'answered by a rule');
+			}
+			if (rule.action.redirect !== undefined)
+				return answer(
+					307,
+					{
+						location: routeHTML(
+							new StompURL(new URL(rule.action.redirect, url.toString()), url),
+							url,
+							rewriter.config,
+							false,
+							nestedMarkOf(oURL.pathname, rewriter.directory, rewriter.codec) ??
+								false,
+						),
+					},
+					'redirected by a rule',
+				);
+			applyHeaderRule(requestHeaders, rule.action.requestHeaders);
+		}
 		const blocker = context?.internal ? undefined : rewriter.blocker;
 		// shields down (or the blocker in "allow all") for this site: the
 		// ad/tracker layer does not run, as a content blocker the user turned
@@ -3553,89 +3685,6 @@ function genericForward(
 		if (dnrStep && dnrStep.outcome.type !== 'none')
 			return dnrAnswer(dnrStep.outcome);
 
-		// the host's rules, on the real request as it would go out: the first
-		// match blocks, answers, redirects or edits headers. Before the cache
-		// (a blocked or redirected request never touches it) and logged as such
-		// the rules see the request's real destination. A load the inject
-		// copied for a page (a granted LOAD_HEADER) counts as the load it
-		// names too, for a rule that blocks it; a rule that edits headers,
-		// redirects or answers takes the real destination only, as it did
-		// when the header was the page's to write
-		const realDestination = serverRequest.destination || 'empty';
-		const rule = rewriter.rules.find(
-			(candidate) =>
-				candidate.matches(
-					url.url,
-					serverRequest.method,
-					realDestination,
-					site,
-				) ||
-				(load !== null &&
-					candidate.action === 'block' &&
-					candidate.matches(
-						url.url,
-						serverRequest.method,
-						load.destination,
-						site,
-					)),
-		);
-		if (rule) {
-			const answer = (
-				status: number,
-				headers?: Record<string, string>,
-				error?: string,
-				kind?: RequestErrorKind,
-			) => {
-				rewriter.log?.({
-					url: reportURL(url),
-					method: serverRequest.method,
-					destination: serverRequest.destination || 'fetch',
-					status,
-					ms: Date.now() - started,
-					cached: false,
-					bytes: 0,
-					...(error ? { error } : {}),
-					...(kind ? { kind } : {}),
-					client: context?.clientId,
-					rule: rule.index,
-				});
-				return new Response(null, { status, headers });
-			};
-			if (rule.action === 'block') {
-				const page = DOCUMENT_DESTINATIONS.has(serverRequest.destination)
-					? await hostErrorPage(
-							rewriter,
-							{
-								url: reportURL(url),
-								status: 403,
-								error: 'blocked by a rule',
-								kind: 'blocked',
-							},
-							{ client: context?.clientId },
-						)
-					: null;
-				const built = answer(403, undefined, 'blocked by a rule', 'blocked');
-				return page ?? built;
-			}
-			if (rule.action.status !== undefined)
-				return answer(rule.action.status, undefined, 'answered by a rule');
-			if (rule.action.redirect !== undefined)
-				return answer(
-					307,
-					{
-						location: routeHTML(
-							new StompURL(new URL(rule.action.redirect, url.toString()), url),
-							url,
-							rewriter.config,
-							false,
-							nestedMarkOf(oURL.pathname, rewriter.directory, rewriter.codec) ??
-								false,
-						),
-					},
-					'redirected by a rule',
-				);
-			applyHeaderRule(requestHeaders, rule.action.requestHeaders);
-		}
 		// the webRequest listeners' answer (docs/extensions.md): after the
 		// host's rules, which win, and before the caches, as the blocker's
 		// decision is
@@ -9736,6 +9785,13 @@ export function registerRewrites(
 		extensionsServe,
 		setRules(rules: RequestRule[]) {
 			rewriter.rules = compileRules(rules);
+			forgetRecentOutputs();
+		},
+		setBlocker(next: BlockerLike | undefined, asked = false) {
+			rewriter.blocker = next;
+			rewriter.blockerAsked = asked;
+			if (next) rewriter.config.adblock = true;
+			else delete rewriter.config.adblock;
 			forgetRecentOutputs();
 		},
 		hostReloaded(mode: HostReload) {

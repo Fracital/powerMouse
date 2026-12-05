@@ -61,6 +61,12 @@ export interface AdblockOptions {
 	engine?: string;
 	/** hours between refreshes of the lists; default 24 */
 	refresh?: number;
+	/**
+	 * apply cosmetic hiding, procedural filters and scriptlets to documents;
+	 * default true. Set false to keep network blocking while leaving display
+	 * ad containers untouched (e.g. for ad-replacing hosts).
+	 */
+	cosmetic?: boolean;
 }
 
 /**
@@ -73,6 +79,8 @@ export interface AdblockInit {
 	resources: string;
 	engine?: string;
 	refreshMs: number;
+	/** false disables cosmetic hiding, procedural filters and scriptlets while keeping network blocking */
+	cosmetic?: boolean;
 	/**
 	 * the directory's engine snapshot of SNAPSHOT_LISTS, by its URL (with the
 	 * hash of its bytes): with the option left out, a worker that has no
@@ -354,6 +362,7 @@ export function resolveAdblockOptions(
 		refreshMs:
 			(Number.isFinite(hours) && hours > 0 ? hours : DEFAULT_REFRESH_HOURS) *
 			3600_000,
+		...(options.cosmetic === false ? { cosmetic: false } : {}),
 		...(given === undefined || given === null
 			? { byDefault: true, ...(snapshot ? { snapshot } : {}) }
 			: {}),
@@ -373,14 +382,15 @@ export function withAdblockLists(
 	base: AdblockInit,
 	lists: (string | AdblockList)[],
 ): AdblockInit {
-	// kept: the resources and the refresh interval; dropped: a prebuilt engine
-	// (it is the old lists compiled) and byDefault (the user chose these lists)
+	// kept: the resources, refresh interval and cosmetic setting; dropped: a
+	// prebuilt engine (it is the old lists compiled) and byDefault
 	return {
 		lists: lists.map((list) =>
 			typeof list === 'string' ? { url: list } : { ...list },
 		),
 		resources: base.resources,
 		refreshMs: base.refreshMs,
+		...(base.cosmetic === false ? { cosmetic: false } : {}),
 	};
 }
 

@@ -4,9 +4,12 @@ import {
 	REWRITE_WARM_BLOCKER,
 } from '../transport/messages';
 
-/** rewrite workers when the host does not say: half the cores, one to four */
+/** rewrite workers when the host does not say: 1 on low-spec devices (<= 4 cores or <= 4 GB RAM), else half the cores up to 4 */
 export function defaultRewriteWorkers(): number {
 	const cores = navigator.hardwareConcurrency || 2;
+	const memory = (navigator as Navigator & { deviceMemory?: number })
+		.deviceMemory;
+	if (cores <= 4 || (typeof memory === 'number' && memory <= 4)) return 1;
 	return Math.min(4, Math.max(1, Math.floor(cores / 2)));
 }
 

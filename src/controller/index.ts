@@ -124,7 +124,9 @@ import {
 import RemoteTransport from '../transport/RemoteTransport';
 import { connectionLost } from '../transport/RevivingTransport';
 import { RpcHelper } from '../transport/rpc';
-import serveTransport from '../transport/serveTransport';
+import serveTransport, {
+	type DecorateHandshake,
+} from '../transport/serveTransport';
 import { withSharedWorker } from '../transport/sharedWorker';
 import {
 	transportLog,
@@ -132,6 +134,7 @@ import {
 	type TransportNote,
 } from '../transport/transportLog';
 import TransportWorker from '../transport/TransportWorker';
+import type { AdmitSession } from '../transport/webTransportHost';
 import { watchCarrier, type CarrierInfo } from '../transport/wispWebTransport';
 import { userAgentIdentity } from '../userAgent';
 import { ADBLOCK_SNAPSHOT, BUILD } from '../version';
@@ -282,6 +285,15 @@ export type {
 } from '../transport/http3/Http3Transport';
 export { default as TransparentHttpTransport } from '../transport/transparentHttp';
 export type { TransparentHttpOptions } from '../transport/transparentHttp';
+export {
+	parseProxyConfig,
+	parseWireGuardConfig,
+} from '../transport/proxyTunnel';
+export type {
+	TcpProxyConfig,
+	UpstreamProxyConfig,
+	WireGuardProxyConfig,
+} from '../transport/proxyTunnel';
 export type { Http3DescriptorOptions } from '../transport/construct';
 export type {
 	CarrierInfo,
@@ -325,10 +337,14 @@ export interface ControllerInit {
 	 * (`host: 'page'` keeps it in this page); off the host page's thread, a
 	 * proxied frame's synchronous XHR that needs the network completes
 	 * instead of deadlocking. A ProxyTransport instance (an EpoxyTransport
-	 * the host constructed) is served from this page, as before. See
-	 * `transportHost` and the `transporthost` event.
+	 * the host constructed) is served from this page, as before. Passing an
+	 * existing `StompController` (or a `MessagePort` from
+	 * `parent.shareTransport()`) shares that controller's transport worker
+	 * and Wisp session without spawning a second worker or loading a second
+	 * transport wasm module. See `transportHost` and the `transporthost` event.
 	 */
-	transport: ProxyTransport | TransportDescriptor;
+	transport:
+		ProxyTransport | TransportDescriptor | StompController | MessagePort;
 	codec?: ConfigCodec;
 	/**
 	 * The Chrome user agent proxied sites see, including its full version (for
@@ -1201,15 +1217,31 @@ function defaultDirectory(): URL {
 	return new URL('.', script && script.src ? script.src : location.href);
 }
 
-/** a TransportDescriptor rather than a ProxyTransport instance */
+/** a TransportDescriptor rather than a ProxyTransport, StompController or MessagePort */
 function isTransportDescriptor(
-	transport: ProxyTransport | TransportDescriptor,
+	transport:
+		ProxyTransport | TransportDescriptor | StompController | MessagePort,
 ): transport is TransportDescriptor {
 	return (
 		typeof transport === 'object' &&
 		transport !== null &&
+		!(transport instanceof StompController) &&
+		!(typeof MessagePort === 'function' && transport instanceof MessagePort) &&
 		typeof (transport as TransportDescriptor).module === 'string'
 	);
+}
+
+interface SharedTransportHandle {
+	servePort(
+		port: MessagePort,
+		decorate?: DecorateHandshake,
+		admit?: AdmitSession,
+	): void;
+	serve(): MessagePort;
+	setTransport(
+		descriptor: TransportDescriptor,
+		transfer?: Transferable[],
+	): Promise<void>;
 }
 
 /** the descriptor with its module URL resolved against this page (the worker would resolve it against its own) */
@@ -1346,7 +1378,7 @@ export class StompController extends EventTarget {
 		(geometry) => this.shareGeometry(geometry),
 	);
 	isReady = false;
-	#worker?: TransportWorker | BrokeredTransport;
+	#worker?: TransportWorker | BrokeredTransport | SharedTransportHandle;
 	/** prints a note of the transport's (the host's console), or hands it to the host that does */
 	#note: (note: TransportNote) => void;
 	/** the verbose mode (ControllerInit.debugTransport) */
@@ -1606,13 +1638,43 @@ export class StompController extends EventTarget {
 			init.agent.worker.bind(this.#handshakeHeaders, this.#admitSession);
 			init.agent.keepAlive = this.#keepAlive;
 			this.transport = new RemoteTransport(init.agent.worker.serve());
+		} else if (given instanceof StompController) {
+			// share the parent controller's transport worker and Wisp session
+			// without spawning a second worker or transport wasm instance
+			this.transportHost = given.transportHost;
+			const shared: SharedTransportHandle = {
+				servePort: (port, decorate, admit) =>
+					given.serveSharedPort(
+						port,
+						decorate ?? this.#handshakeHeaders,
+						admit ?? this.#admitSession,
+					),
+				serve: () => {
+					const channel = new MessageChannel();
+					shared.servePort(channel.port2);
+					return channel.port1;
+				},
+				setTransport: () => {
+					throw new Error(
+						'Stomp: this controller shares its transport from another controller; call setTransport() on the parent controller',
+					);
+				},
+			};
+			this.#worker = shared;
+			this.transport = new RemoteTransport(shared.serve());
+		} else if (
+			typeof MessagePort === 'function' &&
+			given instanceof MessagePort
+		) {
+			this.transportHost = 'page';
+			this.transport = new RemoteTransport(given);
 		} else if (isTransportDescriptor(given)) {
 			this.transportHost =
 				(given.host ?? 'worker') === 'page' ? 'page' : 'worker';
 			this.transport = failingTransport('the transport is still loading');
 		} else {
 			this.transportHost = 'page';
-			this.transport = given;
+			this.transport = given as ProxyTransport;
 		}
 		// a transport in this page announces its carrier here, and tells
 		// its notes (the worker's come over its channel)
@@ -3695,6 +3757,41 @@ export class StompController extends EventTarget {
 		);
 	}
 	/**
+	 * Mint a MessagePort served by this controller's transport (and its
+	 * transport worker when worker-hosted). Pass the port or this controller
+	 * directly as `ControllerInit.transport` on another StompController to
+	 * share one transport worker and Wisp session across controllers.
+	 */
+	shareTransport(): MessagePort {
+		const channel = new MessageChannel();
+		this.serveSharedPort(
+			channel.port1,
+			this.#handshakeHeaders,
+			this.#admitSession,
+		);
+		return channel.port2;
+	}
+	/** @internal serve a sibling StompController's port through this controller's transport */
+	serveSharedPort(
+		port: MessagePort,
+		decorate: DecorateHandshake,
+		admit: AdmitSession,
+	): void {
+		const serveNow = () => {
+			const worker = this.#worker;
+			if (worker && 'serveDecorated' in worker) {
+				const asked = new MessageChannel();
+				answerDecorate(asked.port2, decorate, admit);
+				worker.serveDecorated(port, asked.port1);
+			} else if (worker) {
+				worker.servePort(port, decorate, admit);
+			} else {
+				serveTransport(port, () => this.transport, decorate, admit);
+			}
+		};
+		void this.#hostReady.then(serveNow, () => port.close());
+	}
+	/**
 	 * Hot-swap the transport; in-flight requests finish on the old one. The
 	 * argument matches `transportHost`: a TransportDescriptor for a
 	 * worker-hosted transport (the worker imports and constructs it), a
@@ -3927,6 +4024,49 @@ export class StompController extends EventTarget {
 	 */
 	getAdblockLists(): AdblockList[] {
 		return this.#adblock ? this.#adblock.lists.map((l) => ({ ...l })) : [];
+	}
+	/**
+	 * Toggle or reconfigure the built-in blocker at runtime. Passing `false`
+	 * turns the blocker off immediately; passing `true` or an `AdblockOptions`
+	 * object enables or reconfigures it (lazily fetching `blocker.wasm` if the
+	 * controller booted with `adblock: false`) and swaps it in live.
+	 */
+	async setAdblock(adblock: boolean | AdblockOptions): Promise<AdblockApplied> {
+		if (adblock === false) {
+			this.#adblock = null;
+			this.#adblockBase = null;
+			delete this.config.adblock;
+			this.#sites?.apply('adblock', { init: null });
+			await this.#ready;
+			await this.#call('adblock', { init: null });
+			return { applied: 'off' };
+		}
+		const next = resolveAdblockOptions(
+			adblock,
+			new URL(assetName(this.config.assets, 'adblockResources'), this.directory)
+				.href,
+			new URL(
+				`${assetName(this.config.assets, 'adblockSnapshot')}?${ADBLOCK_SNAPSHOT}`,
+				this.directory,
+			).href,
+		);
+		if (!next) return { applied: 'off' };
+		this.#adblock = next;
+		this.#adblockBase = next;
+		this.config.adblock = true;
+		if (!this.#modules?.blocker && !this.#init.agent) {
+			await this.#compileModules(['blocker']);
+			if (!this.#modules?.blocker) {
+				this.#adblock = null;
+				this.#adblockBase = null;
+				delete this.config.adblock;
+				return { applied: 'off' };
+			}
+		}
+		this.#sites?.apply('adblock', { init: next });
+		await this.#ready;
+		await this.#call('adblock', { init: next });
+		return { applied: 'live' };
 	}
 	/**
 	 * Replace the built-in blocker's filter lists at runtime (docs/adblock.md
@@ -4268,9 +4408,10 @@ export class StompController extends EventTarget {
 				this.#shields.replace(args as SiteShields[]);
 				return;
 			case 'adblock': {
-				const change = args as { init: AdblockInit; refresh?: boolean };
-				if (!this.#adblock) return;
+				const change = args as { init: AdblockInit | null; refresh?: boolean };
 				this.#adblock = change.init;
+				if (change.init) this.config.adblock = true;
+				else delete this.config.adblock;
 				await this.#ready;
 				await this.#call('adblock', change);
 				return;

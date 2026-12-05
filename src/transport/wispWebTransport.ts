@@ -70,6 +70,7 @@ import type {
 import { closeOnDelete, storeName } from '../profile';
 import { askCarrierHost, type CarrierGiven } from './carrierClient';
 import { promptSink } from './promptSink';
+import { wrapWispPipeWithProxy, type TcpProxyConfig } from './proxyTunnel';
 import type { Ride } from './riderPace';
 import { watchCredit } from './streamCredit';
 import { wispNote } from './transportLog';
@@ -1841,6 +1842,7 @@ export class CarrierTransport implements ProxyTransport {
 	/** null: off, the transport as given on its own WebSocket */
 	#webTransport: WispWebTransportOptions | null;
 	#label: CarrierLabel | null;
+	#proxy: TcpProxyConfig | null;
 	/** the transport as given, once its class is in; the chosen one after init() */
 	#base: ProxyTransport | null = null;
 	/** settles once the transport's class is in */
@@ -1866,11 +1868,13 @@ export class CarrierTransport implements ProxyTransport {
 		options: unknown[],
 		webTransport: WispWebTransportOptions | null,
 		label: CarrierLabel | null = null,
+		proxy: TcpProxyConfig | null = null,
 	) {
 		this.#options = options;
 		this.#wisp = (options[0] as { wisp: string }).wisp;
 		this.#webTransport = webTransport;
 		this.#label = label;
+		this.#proxy = proxy;
 		this.#chooser = new Chooser(this.#wisp, options[0], webTransport);
 		if (typeof Transport === 'function') {
 			this.#adopt(Transport);
@@ -2230,11 +2234,12 @@ export class CarrierTransport implements ProxyTransport {
 			const { read, write } = mine.hosted
 				? mine.pipe
 				: watchCredit(mine.pipe.read, mine.pipe.write);
-			return {
+			const pipe: WispPipe = {
 				read,
 				write: promptSink(write),
-				...(mine.more && { more: mine.more }),
+				...(mine.more && !this.#proxy && { more: mine.more }),
 			};
+			return this.#proxy ? wrapWispPipeWithProxy(pipe, this.#proxy) : pipe;
 		};
 	}
 

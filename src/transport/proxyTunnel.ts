@@ -1,0 +1,1030 @@
+// Upstream proxy tunneling for STomp's Wisp-backed transports:
+// - SOCKS5 (socks5://, socks5h://): RFC 1928 + RFC 1929 username/password auth
+// - SOCKS4 / SOCKS4a (socks4://, socks4a://): IPv4 and remote-DNS hostnames
+// - HTTP CONNECT (http://): RFC 9110 CONNECT with optional Basic auth
+// - HTTPS CONNECT (https://): TLS-in-TLS via outer rustls TLS stream + CONNECT
+// - WireGuard (wireguard:// or WireGuardProxyConfig): wg-quick config parser
+//   and pluggable WASM/bridge Wisp pipe hook (never leaks traffic unproxied)
+//
+// Sits on the Wisp packet pipe between epoxy and its Wisp carrier: epoxy keeps
+// full end-to-end TLS (including Chrome's fingerprint and ECH), HTTP/1.1,
+// HTTP/2, and WebSockets on top of the tunneled TCP streams. UDP streams are
+// refused with CLOSE 0x48 on TCP-only proxies so QUIC/WebRTC never bypass the
+// configured proxy.
+import type { WispPipe } from './wispWebTransport';
+
+const WISP_CONNECT = 0x01;
+const WISP_DATA = 0x02;
+const WISP_CONTINUE = 0x03;
+const WISP_CLOSE = 0x04;
+const WISP_INFO = 0x05;
+
+const STREAM_TCP = 0x01;
+const STREAM_UDP = 0x02;
+
+const CLOSE_NORMAL = 0x02;
+const CLOSE_NET_ERR = 0x03;
+const CLOSE_UNREACHABLE = 0x42;
+const CLOSE_TIMEOUT = 0x43;
+const CLOSE_REFUSED = 0x44;
+const CLOSE_BLOCKED = 0x48;
+
+const MAX_HTTP_HEADER_BYTES = 16384;
+const INITIAL_BUFFER_SIZE = 128;
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+export interface TcpProxyConfig {
+	type: 'socks5' | 'socks4' | 'socks4a' | 'http' | 'https';
+	host: string;
+	port: number;
+	username?: string;
+	password?: string;
+}
+
+export interface WireGuardProxyConfig {
+	type: 'wireguard';
+	/** base64-encoded 32-byte Curve25519 private key */
+	privateKey: string;
+	/** base64-encoded 32-byte peer Curve25519 public key */
+	peerPublicKey: string;
+	/** peer UDP endpoint (`host:port` or `[ipv6]:port`) */
+	endpoint: string;
+	/** tunnel interface IP/CIDR (e.g. `10.66.66.2/32`) */
+	address: string;
+	/** optional base64-encoded 32-byte preshared key */
+	presharedKey?: string;
+	/** optional DNS server IP inside the tunnel */
+	dns?: string;
+	/** optional tunnel MTU (default 1280) */
+	mtu?: number;
+	/** optional PersistentKeepalive interval in seconds */
+	keepalive?: number;
+	/**
+	 * Optional ES module URL exporting `connect(config, openUdp)` that returns
+	 * a `WispPipe` backed by a userspace WireGuard + TCP/IP stack (e.g.
+	 * boringtun + smoltcp in WASM).
+	 */
+	module?: string;
+	/** Optional Wisp bridge URL (`ws://` / `wss://`) fronting this WireGuard peer */
+	bridge?: string;
+}
+
+export type UpstreamProxyConfig = TcpProxyConfig | WireGuardProxyConfig;
+
+export interface RawByteStream {
+	read: ReadableStream<Uint8Array>;
+	write: WritableStream<Uint8Array>;
+}
+
+const DEFAULT_PORTS: Record<TcpProxyConfig['type'], number> = {
+	socks5: 1080,
+	socks4: 1080,
+	socks4a: 1080,
+	http: 8080,
+	https: 443,
+};
+
+function decodeBase64Len(b64: string): number {
+	const cleaned = b64.trim();
+	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned) || cleaned.length % 4 !== 0)
+		return -1;
+	try {
+		return atob(cleaned).length;
+	} catch {
+		return -1;
+	}
+}
+
+function validateWireGuard(cfg: WireGuardProxyConfig): WireGuardProxyConfig {
+	if (decodeBase64Len(cfg.privateKey) !== 32)
+		throw new TypeError('WireGuard privateKey must be 32-byte base64');
+	if (decodeBase64Len(cfg.peerPublicKey) !== 32)
+		throw new TypeError('WireGuard peerPublicKey must be 32-byte base64');
+	if (cfg.presharedKey && decodeBase64Len(cfg.presharedKey) !== 32)
+		throw new TypeError('WireGuard presharedKey must be 32-byte base64');
+	if (!cfg.endpoint || !cfg.endpoint.includes(':'))
+		throw new TypeError('WireGuard endpoint must be host:port');
+	if (!cfg.address) throw new TypeError('WireGuard address is required');
+	return cfg;
+}
+
+/**
+ * Parse a standard `wg-quick` INI configuration (`[Interface]` / `[Peer]`)
+ * into a validated `WireGuardProxyConfig`.
+ */
+export function parseWireGuardConfig(ini: string): WireGuardProxyConfig {
+	let section = '';
+	const iface: Record<string, string> = {};
+	const peer: Record<string, string> = {};
+	for (const rawLine of ini.split(/\r?\n/)) {
+		const line = rawLine.replace(/[#;].*$/, '').trim();
+		if (!line) continue;
+		if (line.startsWith('[') && line.endsWith(']')) {
+			section = line.slice(1, -1).trim().toLowerCase();
+			continue;
+		}
+		const eq = line.indexOf('=');
+		if (eq <= 0) continue;
+		const key = line.slice(0, eq).trim().toLowerCase();
+		const val = line.slice(eq + 1).trim();
+		if (section === 'interface') iface[key] = val;
+		else if (section === 'peer') peer[key] = val;
+	}
+	const address = (iface.address ?? '').split(',')[0]?.trim() ?? '';
+	const dns = iface.dns ? iface.dns.split(',')[0]?.trim() : undefined;
+	const mtu = iface.mtu ? Number(iface.mtu) : undefined;
+	const keepalive = peer.persistentkeepalive
+		? Number(peer.persistentkeepalive)
+		: undefined;
+	return validateWireGuard({
+		type: 'wireguard',
+		privateKey: iface.privatekey ?? '',
+		peerPublicKey: peer.publickey ?? '',
+		endpoint: peer.endpoint ?? '',
+		address,
+		...(peer.presharedkey ? { presharedKey: peer.presharedkey } : {}),
+		...(dns ? { dns } : {}),
+		...(Number.isFinite(mtu) && mtu! > 0 ? { mtu } : {}),
+		...(Number.isFinite(keepalive) && keepalive! > 0 ? { keepalive } : {}),
+	});
+}
+
+/**
+ * Parse a proxy URL string (`socks5://`, `socks5h://`, `socks4://`,
+ * `socks4a://`, `http://`, `https://`, `wireguard://`) or structured
+ * `UpstreamProxyConfig` into a normalized config object.
+ */
+export function parseProxyConfig(
+	input: string | UpstreamProxyConfig,
+): UpstreamProxyConfig {
+	if (typeof input !== 'string') {
+		if (input.type === 'wireguard') return validateWireGuard({ ...input });
+		const host = input.host.replace(/^\[|\]$/g, '').trim();
+		if (!host) throw new TypeError('Proxy host is required');
+		const port = Number(input.port) || DEFAULT_PORTS[input.type];
+		if (!Number.isInteger(port) || port < 1 || port > 65535)
+			throw new RangeError(`Invalid proxy port: ${input.port}`);
+		return { ...input, host, port };
+	}
+
+	const trimmed = input.trim();
+	if (/^\[interface\]/i.test(trimmed)) return parseWireGuardConfig(trimmed);
+
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new TypeError(`Invalid proxy URL: ${input}`);
+	}
+	const scheme = parsed.protocol.slice(0, -1).toLowerCase();
+	if (scheme === 'wireguard' || scheme === 'wg') {
+		const params = parsed.searchParams;
+		const host = parsed.hostname.replace(/^\[|\]$/g, '');
+		const port = parsed.port || '51820';
+		const endpoint = host.includes(':')
+			? `[${host}]:${port}`
+			: `${host}:${port}`;
+		const mtu = params.get('mtu') ? Number(params.get('mtu')) : undefined;
+		const keepalive = params.get('keepalive')
+			? Number(params.get('keepalive'))
+			: undefined;
+		return validateWireGuard({
+			type: 'wireguard',
+			privateKey:
+				params.get('privateKey') ??
+				params.get('private_key') ??
+				decodeURIComponent(parsed.username || ''),
+			peerPublicKey:
+				params.get('publicKey') ??
+				params.get('peerPublicKey') ??
+				params.get('public_key') ??
+				'',
+			endpoint,
+			address: params.get('address') ?? '10.0.0.2/32',
+			...(params.get('presharedKey') || params.get('psk')
+				? { presharedKey: (params.get('presharedKey') ?? params.get('psk'))! }
+				: {}),
+			...(params.get('dns') ? { dns: params.get('dns')! } : {}),
+			...(Number.isFinite(mtu) && mtu! > 0 ? { mtu } : {}),
+			...(Number.isFinite(keepalive) && keepalive! > 0 ? { keepalive } : {}),
+			...(params.get('module') ? { module: params.get('module')! } : {}),
+			...(params.get('bridge') ? { bridge: params.get('bridge')! } : {}),
+		});
+	}
+
+	const typeMap: Record<string, TcpProxyConfig['type']> = {
+		socks5: 'socks5',
+		socks5h: 'socks5',
+		socks: 'socks5',
+		socks4: 'socks4',
+		socks4a: 'socks4a',
+		http: 'http',
+		https: 'https',
+	};
+	const type = typeMap[scheme];
+	if (!type) throw new TypeError(`Unsupported proxy scheme: ${scheme}`);
+	const host = parsed.hostname.replace(/^\[|\]$/g, '');
+	if (!host) throw new TypeError(`Proxy URL missing hostname: ${input}`);
+	const port = parsed.port ? Number(parsed.port) : DEFAULT_PORTS[type];
+	if (!Number.isInteger(port) || port < 1 || port > 65535)
+		throw new RangeError(`Invalid proxy port in URL: ${input}`);
+	const username = parsed.username
+		? decodeURIComponent(parsed.username)
+		: undefined;
+	const password = parsed.password
+		? decodeURIComponent(parsed.password)
+		: undefined;
+	return {
+		type,
+		host,
+		port,
+		...(username !== undefined ? { username } : {}),
+		...(password !== undefined ? { password } : {}),
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Wire-level packet helpers
+// ---------------------------------------------------------------------------
+
+function makeWispPacket(
+	type: number,
+	streamId: number,
+	payload: Uint8Array,
+): Uint8Array {
+	const out = new Uint8Array(5 + payload.byteLength);
+	const view = new DataView(out.buffer);
+	out[0] = type;
+	view.setUint32(1, streamId, true);
+	out.set(payload, 5);
+	return out;
+}
+
+function makeConnectPacket(
+	streamId: number,
+	streamType: number,
+	host: string,
+	port: number,
+): Uint8Array {
+	const hb = textEncoder.encode(host);
+	const payload = new Uint8Array(3 + hb.byteLength);
+	const view = new DataView(payload.buffer);
+	payload[0] = streamType;
+	view.setUint16(1, port, true);
+	payload.set(hb, 3);
+	return makeWispPacket(WISP_CONNECT, streamId, payload);
+}
+
+function makeClosePacket(streamId: number, reason: number): Uint8Array {
+	return makeWispPacket(WISP_CLOSE, streamId, new Uint8Array([reason]));
+}
+
+function makeContinuePacket(streamId: number, remaining: number): Uint8Array {
+	const payload = new Uint8Array(4);
+	new DataView(payload.buffer).setUint32(0, remaining, true);
+	return makeWispPacket(WISP_CONTINUE, streamId, payload);
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+	if (
+		bytes.byteOffset === 0 &&
+		bytes.byteLength === bytes.buffer.byteLength &&
+		bytes.buffer instanceof ArrayBuffer
+	) {
+		return bytes.buffer;
+	}
+	return bytes.slice().buffer;
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+	if (a.byteLength === 0) return b;
+	if (b.byteLength === 0) return a;
+	const out = new Uint8Array(a.byteLength + b.byteLength);
+	out.set(a, 0);
+	out.set(b, a.byteLength);
+	return out;
+}
+
+function parseIPv4(host: string): Uint8Array | null {
+	const parts = host.split('.');
+	if (parts.length !== 4) return null;
+	const out = new Uint8Array(4);
+	for (let i = 0; i < 4; i++) {
+		if (!/^\d{1,3}$/.test(parts[i])) return null;
+		const n = Number(parts[i]);
+		if (n > 255) return null;
+		out[i] = n;
+	}
+	return out;
+}
+
+function parseIPv6(host: string): Uint8Array | null {
+	const bare =
+		host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+	if (!bare.includes(':')) return null;
+	const halves = bare.split('::');
+	if (halves.length > 2) return null;
+	const left = halves[0] ? halves[0].split(':') : [];
+	const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+	if (halves.length === 1 && left.length !== 8) return null;
+	const missing = 8 - left.length - right.length;
+	if (missing < 0) return null;
+	const groups = [
+		...left,
+		...Array<string>(halves.length === 2 ? missing : 0).fill('0'),
+		...right,
+	];
+	if (groups.length !== 8) return null;
+	const out = new Uint8Array(16);
+	const view = new DataView(out.buffer);
+	for (let i = 0; i < 8; i++) {
+		if (!/^[0-9a-fA-F]{1,4}$/.test(groups[i])) return null;
+		view.setUint16(i * 2, parseInt(groups[i], 16), false);
+	}
+	return out;
+}
+
+function base64Ascii(str: string): string {
+	const bytes = textEncoder.encode(str);
+	let bin = '';
+	for (let i = 0; i < bytes.byteLength; i++)
+		bin += String.fromCharCode(bytes[i]);
+	return btoa(bin);
+}
+
+// ---------------------------------------------------------------------------
+// Per-stream proxy handshake state machines (SOCKS5, SOCKS4/4a, HTTP CONNECT)
+// ---------------------------------------------------------------------------
+
+interface HandshakeResult {
+	/** bytes to send to the proxy server now */
+	send?: Uint8Array[];
+	/** handshake succeeded; trailing bytes (if any) belong to the target stream */
+	ready?: boolean;
+	trailing?: Uint8Array;
+	/** handshake failed with this Wisp close reason */
+	failReason?: number;
+}
+
+interface ProxyHandshake {
+	initial(): Uint8Array;
+	feed(chunk: Uint8Array): HandshakeResult;
+}
+
+function mapSocks5Reply(rep: number): number {
+	switch (rep) {
+		case 0x02:
+			return CLOSE_BLOCKED;
+		case 0x03:
+		case 0x04:
+			return CLOSE_UNREACHABLE;
+		case 0x05:
+			return CLOSE_REFUSED;
+		case 0x06:
+			return CLOSE_TIMEOUT;
+		default:
+			return CLOSE_NET_ERR;
+	}
+}
+
+function createSocks5Handshake(
+	proxy: TcpProxyConfig,
+	targetHost: string,
+	targetPort: number,
+): ProxyHandshake {
+	const hasAuth = proxy.username !== undefined || proxy.password !== undefined;
+	let stage: 'greeting' | 'auth' | 'connect' = 'greeting';
+	let buf: Uint8Array = new Uint8Array(0);
+
+	function buildConnectCmd(): Uint8Array {
+		const ipv4 = parseIPv4(targetHost);
+		const ipv6 = ipv4 ? null : parseIPv6(targetHost);
+		let addr: Uint8Array;
+		let atyp: number;
+		if (ipv4) {
+			atyp = 0x01;
+			addr = ipv4;
+		} else if (ipv6) {
+			atyp = 0x04;
+			addr = ipv6;
+		} else {
+			atyp = 0x03;
+			const hb = textEncoder.encode(targetHost);
+			if (hb.byteLength > 255) throw new RangeError('SOCKS5 hostname too long');
+			addr = new Uint8Array(1 + hb.byteLength);
+			addr[0] = hb.byteLength;
+			addr.set(hb, 1);
+		}
+		const out = new Uint8Array(4 + addr.byteLength + 2);
+		out[0] = 0x05;
+		out[1] = 0x01; // CONNECT
+		out[2] = 0x00;
+		out[3] = atyp;
+		out.set(addr, 4);
+		new DataView(out.buffer).setUint16(4 + addr.byteLength, targetPort, false);
+		return out;
+	}
+
+	function buildAuthMsg(): Uint8Array {
+		const ub = textEncoder.encode(proxy.username ?? '');
+		const pb = textEncoder.encode(proxy.password ?? '');
+		if (ub.byteLength > 255 || pb.byteLength > 255)
+			throw new RangeError('SOCKS5 credentials too long');
+		const out = new Uint8Array(3 + ub.byteLength + pb.byteLength);
+		out[0] = 0x01;
+		out[1] = ub.byteLength;
+		out.set(ub, 2);
+		out[2 + ub.byteLength] = pb.byteLength;
+		out.set(pb, 3 + ub.byteLength);
+		return out;
+	}
+
+	return {
+		initial() {
+			return hasAuth
+				? new Uint8Array([0x05, 0x02, 0x00, 0x02])
+				: new Uint8Array([0x05, 0x01, 0x00]);
+		},
+		feed(chunk: Uint8Array): HandshakeResult {
+			buf = concatBytes(buf, chunk);
+			if (stage === 'greeting') {
+				if (buf.byteLength < 2) return {};
+				if (buf[0] !== 0x05) return { failReason: CLOSE_NET_ERR };
+				const method = buf[1];
+				buf = buf.subarray(2);
+				if (method === 0x00) {
+					stage = 'connect';
+					return { send: [buildConnectCmd()] };
+				}
+				if (method === 0x02 && hasAuth) {
+					stage = 'auth';
+					return { send: [buildAuthMsg()] };
+				}
+				return { failReason: CLOSE_BLOCKED };
+			}
+			if (stage === 'auth') {
+				if (buf.byteLength < 2) return {};
+				if (buf[0] !== 0x01 || buf[1] !== 0x00)
+					return { failReason: CLOSE_BLOCKED };
+				buf = buf.subarray(2);
+				stage = 'connect';
+				return { send: [buildConnectCmd()] };
+			}
+			// stage === 'connect'
+			if (buf.byteLength < 4) return {};
+			if (buf[0] !== 0x05) return { failReason: CLOSE_NET_ERR };
+			const rep = buf[1];
+			const atyp = buf[3];
+			let needed: number;
+			if (atyp === 0x01) needed = 4 + 4 + 2;
+			else if (atyp === 0x04) needed = 4 + 16 + 2;
+			else if (atyp === 0x03) {
+				if (buf.byteLength < 5) return {};
+				needed = 4 + 1 + buf[4] + 2;
+			} else {
+				return { failReason: CLOSE_NET_ERR };
+			}
+			if (buf.byteLength < needed) return {};
+			if (rep !== 0x00) return { failReason: mapSocks5Reply(rep) };
+			const trailing = buf.subarray(needed);
+			buf = new Uint8Array(0);
+			return { ready: true, trailing };
+		},
+	};
+}
+
+function createSocks4Handshake(
+	proxy: TcpProxyConfig,
+	targetHost: string,
+	targetPort: number,
+): ProxyHandshake {
+	let buf: Uint8Array = new Uint8Array(0);
+	return {
+		initial() {
+			const ipv4 = parseIPv4(targetHost);
+			const userBytes = textEncoder.encode(proxy.username ?? '');
+			if (ipv4) {
+				const out = new Uint8Array(8 + userBytes.byteLength + 1);
+				out[0] = 0x04;
+				out[1] = 0x01; // CONNECT
+				new DataView(out.buffer).setUint16(2, targetPort, false);
+				out.set(ipv4, 4);
+				out.set(userBytes, 8);
+				out[8 + userBytes.byteLength] = 0x00;
+				return out;
+			}
+			// SOCKS4a: 0.0.0.1 + NUL-terminated hostname
+			const hostBytes = textEncoder.encode(targetHost);
+			const out = new Uint8Array(
+				8 + userBytes.byteLength + 1 + hostBytes.byteLength + 1,
+			);
+			out[0] = 0x04;
+			out[1] = 0x01;
+			new DataView(out.buffer).setUint16(2, targetPort, false);
+			out[4] = 0;
+			out[5] = 0;
+			out[6] = 0;
+			out[7] = 1;
+			out.set(userBytes, 8);
+			out[8 + userBytes.byteLength] = 0x00;
+			out.set(hostBytes, 9 + userBytes.byteLength);
+			out[9 + userBytes.byteLength + hostBytes.byteLength] = 0x00;
+			return out;
+		},
+		feed(chunk: Uint8Array): HandshakeResult {
+			buf = concatBytes(buf, chunk);
+			if (buf.byteLength < 8) return {};
+			const status = buf[1];
+			if (status !== 0x5a) return { failReason: CLOSE_REFUSED };
+			const trailing = buf.subarray(8);
+			buf = new Uint8Array(0);
+			return { ready: true, trailing };
+		},
+	};
+}
+
+export function buildHttpConnectRequest(
+	proxy: TcpProxyConfig,
+	targetHost: string,
+	targetPort: number,
+): Uint8Array {
+	const authority = targetHost.includes(':')
+		? `[${targetHost}]:${targetPort}`
+		: `${targetHost}:${targetPort}`;
+	let req = `CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n`;
+	if (proxy.username !== undefined || proxy.password !== undefined) {
+		const token = base64Ascii(
+			`${proxy.username ?? ''}:${proxy.password ?? ''}`,
+		);
+		req += `Proxy-Authorization: Basic ${token}\r\n`;
+	}
+	req += '\r\n';
+	return textEncoder.encode(req);
+}
+
+function findHeaderEnd(buf: Uint8Array): number {
+	for (let i = 0; i + 3 < buf.byteLength; i++) {
+		if (
+			buf[i] === 13 &&
+			buf[i + 1] === 10 &&
+			buf[i + 2] === 13 &&
+			buf[i + 3] === 10
+		) {
+			return i + 4;
+		}
+	}
+	return -1;
+}
+
+function createHttpConnectHandshake(
+	proxy: TcpProxyConfig,
+	targetHost: string,
+	targetPort: number,
+): ProxyHandshake {
+	let buf: Uint8Array = new Uint8Array(0);
+	return {
+		initial() {
+			return buildHttpConnectRequest(proxy, targetHost, targetPort);
+		},
+		feed(chunk: Uint8Array): HandshakeResult {
+			buf = concatBytes(buf, chunk);
+			if (buf.byteLength > MAX_HTTP_HEADER_BYTES)
+				return { failReason: CLOSE_NET_ERR };
+			const end = findHeaderEnd(buf);
+			if (end < 0) return {};
+			const headerText = textDecoder.decode(buf.subarray(0, end));
+			const statusLine = headerText.split('\r\n', 1)[0] ?? '';
+			const match = /^HTTP\/1\.[01]\s+(\d{3})\b/.exec(statusLine);
+			if (!match) return { failReason: CLOSE_NET_ERR };
+			const code = Number(match[1]);
+			if (code !== 200) {
+				if (code === 403 || code === 407) return { failReason: CLOSE_BLOCKED };
+				if (code === 502 || code === 504)
+					return { failReason: CLOSE_UNREACHABLE };
+				return { failReason: CLOSE_REFUSED };
+			}
+			const trailing = buf.subarray(end);
+			buf = new Uint8Array(0);
+			return { ready: true, trailing };
+		},
+	};
+}
+
+function makeHandshake(
+	proxy: TcpProxyConfig,
+	targetHost: string,
+	targetPort: number,
+): ProxyHandshake {
+	if (proxy.type === 'socks5')
+		return createSocks5Handshake(proxy, targetHost, targetPort);
+	if (proxy.type === 'socks4' || proxy.type === 'socks4a')
+		return createSocks4Handshake(proxy, targetHost, targetPort);
+	return createHttpConnectHandshake(proxy, targetHost, targetPort);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Wisp pipe wrapper for SOCKS5 / SOCKS4 / SOCKS4a / HTTP CONNECT
+// ---------------------------------------------------------------------------
+
+interface TunnelStreamState {
+	handshake: ProxyHandshake;
+	pendingClientData: Uint8Array[];
+}
+
+/**
+ * Wrap a raw Wisp carrier pipe so every TCP CONNECT from epoxy is tunneled
+ * through a SOCKS5, SOCKS4/4a, or HTTP CONNECT proxy. UDP streams are closed
+ * with 0x48 so traffic never leaks around the proxy.
+ */
+export function wrapWispPipeWithProxy(
+	inner: WispPipe,
+	proxy: TcpProxyConfig,
+): WispPipe {
+	const innerWriter = inner.write.getWriter();
+	const handshaking = new Map<number, TunnelStreamState>();
+	let toClientController!: ReadableStreamDefaultController<ArrayBuffer>;
+
+	const pushToClient = (pkt: Uint8Array) => {
+		try {
+			toClientController.enqueue(toArrayBuffer(pkt));
+		} catch {
+			// client stream closed
+		}
+	};
+
+	const read = new ReadableStream<ArrayBuffer>({
+		start(controller) {
+			toClientController = controller;
+			const reader = inner.read.getReader();
+			(async () => {
+				try {
+					for (;;) {
+						const { value, done } = await reader.read();
+						if (done) {
+							try {
+								controller.close();
+							} catch {
+								// ignore
+							}
+							break;
+						}
+						const pkt = new Uint8Array(value);
+						if (pkt.byteLength < 5) {
+							controller.enqueue(value);
+							continue;
+						}
+						const type = pkt[0];
+						const streamId = new DataView(
+							pkt.buffer,
+							pkt.byteOffset,
+							pkt.byteLength,
+						).getUint32(1, true);
+						const state = handshaking.get(streamId);
+						if (!state) {
+							controller.enqueue(value);
+							continue;
+						}
+
+						if (type === WISP_CLOSE) {
+							handshaking.delete(streamId);
+							controller.enqueue(value);
+							continue;
+						}
+						if (type === WISP_CONTINUE) {
+							controller.enqueue(value);
+							continue;
+						}
+						if (type === WISP_DATA) {
+							const payload = pkt.subarray(5);
+							const res = state.handshake.feed(payload);
+							if (res.send) {
+								for (const msg of res.send) {
+									await innerWriter.write(
+										makeWispPacket(WISP_DATA, streamId, msg),
+									);
+								}
+							}
+							if (res.failReason !== undefined) {
+								handshaking.delete(streamId);
+								await innerWriter
+									.write(makeClosePacket(streamId, CLOSE_NORMAL))
+									.catch(() => {});
+								pushToClient(makeClosePacket(streamId, res.failReason));
+								continue;
+							}
+							if (res.ready) {
+								handshaking.delete(streamId);
+								if (res.trailing && res.trailing.byteLength > 0) {
+									pushToClient(
+										makeWispPacket(WISP_DATA, streamId, res.trailing),
+									);
+								}
+								for (const queued of state.pendingClientData) {
+									await innerWriter.write(
+										makeWispPacket(WISP_DATA, streamId, queued),
+									);
+								}
+							}
+						}
+					}
+				} catch (error) {
+					try {
+						controller.error(error);
+					} catch {
+						// ignore
+					}
+				} finally {
+					handshaking.clear();
+					reader.releaseLock();
+				}
+			})();
+		},
+		cancel(reason) {
+			handshaking.clear();
+			return inner.read.cancel(reason);
+		},
+	});
+
+	const write = new WritableStream<Uint8Array>({
+		async write(chunk) {
+			if (chunk.byteLength < 5) {
+				await innerWriter.write(chunk);
+				return;
+			}
+			const view = new DataView(
+				chunk.buffer,
+				chunk.byteOffset,
+				chunk.byteLength,
+			);
+			const type = chunk[0];
+			const streamId = view.getUint32(1, true);
+
+			if (type === WISP_CONNECT && chunk.byteLength >= 8) {
+				const streamType = chunk[5];
+				const targetPort = view.getUint16(6, true);
+				const targetHost = textDecoder.decode(chunk.subarray(8));
+				if (streamType === STREAM_UDP) {
+					// Never leak UDP around a TCP-only proxy.
+					pushToClient(makeClosePacket(streamId, CLOSE_BLOCKED));
+					return;
+				}
+				if (streamType === STREAM_TCP) {
+					const handshake = makeHandshake(proxy, targetHost, targetPort);
+					handshaking.set(streamId, {
+						handshake,
+						pendingClientData: [],
+					});
+					await innerWriter.write(
+						makeConnectPacket(streamId, STREAM_TCP, proxy.host, proxy.port),
+					);
+					await innerWriter.write(
+						makeWispPacket(WISP_DATA, streamId, handshake.initial()),
+					);
+					return;
+				}
+			}
+
+			if (type === WISP_DATA) {
+				const state = handshaking.get(streamId);
+				if (state) {
+					state.pendingClientData.push(chunk.subarray(5).slice());
+					return;
+				}
+			}
+
+			if (type === WISP_CLOSE) {
+				handshaking.delete(streamId);
+			}
+
+			await innerWriter.write(chunk);
+		},
+		close() {
+			handshaking.clear();
+			return innerWriter.close();
+		},
+		abort(reason) {
+			handshaking.clear();
+			return innerWriter.abort(reason);
+		},
+	});
+
+	return { read, write };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Virtual Wisp pipe for HTTPS CONNECT proxies (TLS-in-TLS)
+// ---------------------------------------------------------------------------
+
+interface HttpsStream {
+	writer: WritableStreamDefaultWriter<Uint8Array> | null;
+	pending: Uint8Array[];
+	closed: boolean;
+}
+
+/**
+ * Create a virtual Wisp v1 pipe for an `https://` proxy: every inner Wisp TCP
+ * CONNECT opens an outer TLS stream to `proxy.host:proxy.port` via `openTls`
+ * (backed by epoxy's rustls `connect_tls`), sends HTTP CONNECT, and bridges
+ * decrypted inner bytes <-> Wisp DATA packets so epoxy performs full
+ * TLS-in-TLS to the destination.
+ */
+export function createHttpsProxyWispPipe(
+	openTls: (host: string, port: number) => Promise<RawByteStream>,
+	proxy: TcpProxyConfig,
+): WispPipe {
+	const streams = new Map<number, HttpsStream>();
+	let toClient!: ReadableStreamDefaultController<ArrayBuffer>;
+
+	const push = (pkt: Uint8Array) => {
+		try {
+			toClient.enqueue(toArrayBuffer(pkt));
+		} catch {
+			// closed
+		}
+	};
+
+	const read = new ReadableStream<ArrayBuffer>({
+		start(controller) {
+			toClient = controller;
+			// Wisp v1 server handshake: initial CONTINUE(0, 128)
+			push(makeContinuePacket(0, INITIAL_BUFFER_SIZE));
+		},
+		cancel() {
+			for (const st of streams.values()) {
+				st.closed = true;
+				st.writer?.close().catch(() => {});
+			}
+			streams.clear();
+		},
+	});
+
+	const write = new WritableStream<Uint8Array>({
+		async write(chunk) {
+			if (chunk.byteLength < 5) return;
+			const view = new DataView(
+				chunk.buffer,
+				chunk.byteOffset,
+				chunk.byteLength,
+			);
+			const type = chunk[0];
+			const streamId = view.getUint32(1, true);
+
+			if (type === WISP_INFO) return;
+
+			if (type === WISP_CONNECT && chunk.byteLength >= 8) {
+				const streamType = chunk[5];
+				const targetPort = view.getUint16(6, true);
+				const targetHost = textDecoder.decode(chunk.subarray(8));
+				if (streamType !== STREAM_TCP) {
+					push(makeClosePacket(streamId, CLOSE_BLOCKED));
+					return;
+				}
+				const state: HttpsStream = {
+					writer: null,
+					pending: [],
+					closed: false,
+				};
+				streams.set(streamId, state);
+				void (async () => {
+					let tls: RawByteStream;
+					try {
+						tls = await openTls(proxy.host, proxy.port);
+					} catch {
+						if (!state.closed) {
+							state.closed = true;
+							streams.delete(streamId);
+							push(makeClosePacket(streamId, CLOSE_UNREACHABLE));
+						}
+						return;
+					}
+					if (state.closed) {
+						tls.write.close().catch(() => {});
+						tls.read.cancel().catch(() => {});
+						return;
+					}
+					const writer = tls.write.getWriter();
+					const reader = tls.read.getReader();
+					const handshake = createHttpConnectHandshake(
+						proxy,
+						targetHost,
+						targetPort,
+					);
+					try {
+						await writer.write(handshake.initial());
+						let established = false;
+						for (;;) {
+							const { value, done } = await reader.read();
+							if (done || state.closed) {
+								if (!established && !state.closed) {
+									state.closed = true;
+									streams.delete(streamId);
+									push(makeClosePacket(streamId, CLOSE_NET_ERR));
+								} else if (!state.closed) {
+									state.closed = true;
+									streams.delete(streamId);
+									push(makeClosePacket(streamId, CLOSE_NORMAL));
+								}
+								break;
+							}
+							if (!established) {
+								const res = handshake.feed(value);
+								if (res.failReason !== undefined) {
+									state.closed = true;
+									streams.delete(streamId);
+									push(makeClosePacket(streamId, res.failReason));
+									break;
+								}
+								if (res.ready) {
+									established = true;
+									state.writer = writer;
+									if (res.trailing && res.trailing.byteLength > 0) {
+										push(makeWispPacket(WISP_DATA, streamId, res.trailing));
+									}
+									for (const queued of state.pending) {
+										await writer.write(queued);
+									}
+									state.pending.length = 0;
+								}
+							} else {
+								push(makeWispPacket(WISP_DATA, streamId, value));
+							}
+						}
+					} catch {
+						if (!state.closed) {
+							state.closed = true;
+							streams.delete(streamId);
+							push(makeClosePacket(streamId, CLOSE_NET_ERR));
+						}
+					} finally {
+						reader.releaseLock();
+						writer.close().catch(() => {});
+					}
+				})();
+				return;
+			}
+
+			if (type === WISP_DATA) {
+				const state = streams.get(streamId);
+				if (!state || state.closed) return;
+				const data = chunk.subarray(5).slice();
+				if (state.writer) {
+					await state.writer.write(data).catch(() => {});
+				} else {
+					state.pending.push(data);
+				}
+				push(makeContinuePacket(streamId, INITIAL_BUFFER_SIZE));
+				return;
+			}
+
+			if (type === WISP_CLOSE) {
+				const state = streams.get(streamId);
+				if (!state) return;
+				state.closed = true;
+				streams.delete(streamId);
+				state.writer?.close().catch(() => {});
+			}
+		},
+		close() {
+			for (const st of streams.values()) {
+				st.closed = true;
+				st.writer?.close().catch(() => {});
+			}
+			streams.clear();
+		},
+	});
+
+	return { read, write };
+}
+
+// ---------------------------------------------------------------------------
+// 3. WireGuard Wisp pipe loader (pluggable WASM module or bridge)
+// ---------------------------------------------------------------------------
+
+/**
+ * Open a Wisp pipe backed by a WireGuard tunnel module (`config.module`) or
+ * bridge. Never falls back to direct unproxied traffic.
+ */
+export async function createWireGuardWispPipe(
+	config: WireGuardProxyConfig,
+	openUdp: (host: string, port: number) => Promise<RawByteStream>,
+): Promise<WispPipe> {
+	if (config.module) {
+		const mod = (await import(/* @vite-ignore */ config.module)) as {
+			connect?: (
+				cfg: WireGuardProxyConfig,
+				udp: (host: string, port: number) => Promise<RawByteStream>,
+			) => Promise<WispPipe>;
+		};
+		if (typeof mod.connect !== 'function') {
+			throw new TypeError(
+				`WireGuard module ${config.module} does not export connect()`,
+			);
+		}
+		return mod.connect(config, openUdp);
+	}
+	throw new Error(
+		'WireGuard proxy requires a WireGuard tunnel `module` (boringtun + smoltcp WASM) or a `bridge` Wisp URL; refusing to send traffic unproxied',
+	);
+}

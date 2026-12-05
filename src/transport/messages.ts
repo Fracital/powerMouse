@@ -20,6 +20,7 @@ import type {
 import type { DnrCommand } from '../server/dnr';
 import type { PortBody } from './bodyPort';
 import type { Http3DescriptorOptions } from './construct';
+import type { UpstreamProxyConfig } from './proxyTunnel';
 import type { ShardsOption } from './ShardedTransport';
 import type { TransportNote } from './transportLog';
 import type { CarrierInfo, WispWebTransportOptions } from './wispWebTransport';
@@ -1494,8 +1495,12 @@ export interface RequestRuleAction {
 	responseHeaders?: Record<string, string | null>;
 	/** answer with a 307 to this real URL (routed) */
 	redirect?: string;
-	/** answer with this status and an empty body, never going upstream */
+	/** answer with this status and an empty body (or `body` when set), never going upstream */
 	status?: number;
+	/** answer directly from the service worker with this body, never going upstream (default status 200) */
+	body?: string;
+	/** Content-Type for a synthetic `body` response (default `text/plain; charset=utf-8`) */
+	contentType?: string;
 }
 export interface RequestRule {
 	match: RequestRuleMatch;
@@ -1657,7 +1662,7 @@ export type SWbound = {
 	 * new ones compile. `refresh` re-fetches even unchanged lists ("Update
 	 * lists"). Travels with every handshake too, as the init's `adblock` does
 	 */
-	adblock: [{ init: AdblockInit; refresh?: boolean }];
+	adblock: [{ init: AdblockInit | null; refresh?: boolean }];
 	/** the site pool: the key of this worker's codec (the host's, for every slot's worker) */
 	codecKey: [undefined, string];
 	/** the site pool: the site of a URL, by this worker's public suffix list */
@@ -2069,6 +2074,8 @@ export interface TransportModule {
 	sharedWorker?: string;
 	/** TransportDescriptor.transparentDomains */
 	transparentDomains?: string[];
+	/** TransportDescriptor.proxy */
+	proxy?: string | UpstreamProxyConfig;
 }
 
 /** implemented by the transport worker (src/transport/worker.ts), called by the controller */
