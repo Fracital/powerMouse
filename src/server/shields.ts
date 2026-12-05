@@ -124,6 +124,9 @@ export class ShieldsStore {
 	 * strict interstitial (allowHttp)
 	 */
 	httpsUpgrade(host: string): boolean {
+		// .onion services are already end-to-end encrypted by Tor v3 and
+		// typically serve plain HTTP on port 80 with no port 443 TLS
+		if (host.toLowerCase().endsWith('.onion')) return false;
 		const entry = this.get(host);
 		if (!entry || shieldsDown(entry) || this.#httpAllowed.has(host))
 			return false;
@@ -139,6 +142,7 @@ export class ShieldsStore {
 	 * loads.
 	 */
 	httpsOnly(host: string): boolean {
+		if (host.toLowerCase().endsWith('.onion')) return false;
 		const entry = this.get(host);
 		return (
 			!!entry &&

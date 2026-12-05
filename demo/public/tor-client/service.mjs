@@ -27,6 +27,7 @@ const TCP = 0x01;
 const CLOSE_VOLUNTARY = 0x02;
 // a DATA packet under the edges' message bound (AGENTS.md "Transports")
 const MAX_DATA = 64 * 1024;
+const textEncoder = new TextEncoder();
 
 function packet(type, id, payload) {
 	const out = new Uint8Array(5 + payload.byteLength);
@@ -194,7 +195,7 @@ class WispConnection {
 		};
 		this.#streams.set(id, stream);
 		this.#linkOpened(target);
-		const name = new TextEncoder().encode(host);
+		const name = textEncoder.encode(host);
 		const head = new Uint8Array(3 + name.byteLength);
 		head[0] = TCP;
 		new DataView(head.buffer).setUint16(1, Number(port), true);

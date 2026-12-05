@@ -7,6 +7,7 @@
 // written to the circuit.
 
 const WINDOW = 32;
+const REFILL_AT = WINDOW >> 1;
 
 const text = (error) => String(error?.message ?? error);
 
@@ -22,6 +23,7 @@ export function serveStream({ readable, writable }, port) {
 	let waiting = null;
 	let closed = false;
 	let writes = Promise.resolve();
+	let pendingAcks = 0;
 	const finish = () => {
 		if (closed) return;
 		closed = true;
@@ -44,7 +46,14 @@ export function serveStream({ readable, writable }, port) {
 		} else if (data?.type === 'data')
 			writes = writes
 				.then(() => writer.write(data.chunk))
-				.then(() => !closed && port.postMessage({ type: 'written' }), fail);
+				.then(() => {
+					if (closed) return;
+					if (++pendingAcks >= REFILL_AT) {
+						const n = pendingAcks;
+						pendingAcks = 0;
+						port.postMessage({ type: 'written', n });
+					}
+				}, fail);
 		else if (data?.type === 'cancel') finish();
 	};
 	(async () => {
@@ -93,6 +102,7 @@ export function streamOverPort(port) {
 			pull: () => {
 				if (closed) return;
 				const want = controller.desiredSize - granted;
+				if (want < REFILL_AT && granted > 0) return;
 				if (want <= 0) return;
 				granted += want;
 				port.postMessage({ type: 'credit', n: want });
@@ -119,7 +129,7 @@ export function streamOverPort(port) {
 			granted--;
 			controller.enqueue(data.chunk);
 		} else if (data?.type === 'written') {
-			unwritten--;
+			unwritten = Math.max(0, unwritten - (data.n ?? 1));
 			written?.();
 			written = null;
 		} else if (data?.type === 'end') {

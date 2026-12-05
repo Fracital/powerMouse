@@ -18,8 +18,14 @@ import { wispServer } from './wispServer.mjs';
 
 const NETWORK_PARTITION = '$stomp$network';
 // sites with an epoxy client kept (and its connections); the least lately
-// used goes beyond that
-const MAX_SITES = 32;
+// used goes beyond that. Capped lower on 2-4 core / <= 4 GB devices so Tor
+// mode does not hold 32 epoxy WASM instances in memory at once.
+const LOW_SPEC =
+	typeof navigator !== 'undefined' &&
+	((navigator.hardwareConcurrency || 4) <= 4 ||
+		(typeof navigator.deviceMemory === 'number' &&
+			navigator.deviceMemory <= 4));
+const MAX_SITES = LOW_SPEC ? 8 : 32;
 
 /** the request's top-level site (its circuits' key) and its other fields */
 function siteOf(headers) {

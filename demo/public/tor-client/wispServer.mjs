@@ -20,6 +20,7 @@ const BUFFER = 128;
 const MAX_DATA = 64 * 1024;
 // packets for epoxy to read before a stream's reading waits
 const QUEUE = 64;
+const textDecoder = new TextDecoder();
 
 function packet(type, id, payload) {
 	const out = new Uint8Array(5 + payload.byteLength);
@@ -115,7 +116,7 @@ export function wispServer(open) {
 				return;
 			}
 			const port = view.getUint16(1, true);
-			const host = new TextDecoder().decode(payload.subarray(3));
+			const host = textDecoder.decode(payload.subarray(3));
 			const stream = {
 				closed: false,
 				pending: [],
