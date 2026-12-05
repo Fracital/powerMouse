@@ -392,13 +392,11 @@ PersistentKeepalive = 25
 
 	await writer.write(connectPkt(5, STREAM_TCP, 'inner.example', 443));
 	await writer.write(wispPkt(WISP_DATA, 5, new TextEncoder().encode('INNER')));
-	// Expect CONTINUE(5) and DATA(5, 'TLS2:INNER')
-	const pkts = await readPackets(reader, 2);
-	const dataPkt = pkts.find((p) => p[0] === WISP_DATA);
+	const [dataPkt] = await readPackets(reader, 1);
 	ok(
 		outerTarget.host === 'tls.proxy' &&
 			outerTarget.port === 443 &&
-			dataPkt &&
+			dataPkt[0] === WISP_DATA &&
 			new TextDecoder().decode(dataPkt.subarray(5)) === 'TLS2:INNER',
 		'HTTPS proxy tunnels inner stream over outer TLS CONNECT',
 	);

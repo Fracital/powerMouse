@@ -352,7 +352,11 @@ export class TlvDecoder {
 			const type = this.#buf[off];
 			const len = view.getUint32(off + 1, true);
 			if (off + 5 + len > this.#buf.byteLength) break;
-			const payload = this.#buf.slice(off + 5, off + 5 + len);
+			// Subarray is zero-copy when the entire packet is consumed on this pass
+			const payload =
+				off + 5 + len === this.#buf.byteLength && frames.length === 0
+					? this.#buf.subarray(off + 5, off + 5 + len)
+					: this.#buf.slice(off + 5, off + 5 + len);
 			frames.push({ type, payload });
 			off += 5 + len;
 		}

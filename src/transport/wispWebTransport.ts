@@ -2042,6 +2042,11 @@ export class CarrierTransport implements ProxyTransport {
 				return;
 			}
 		}
+		if (this.#proxy) {
+			throw new Error(
+				`Stomp: could not open proxied Wisp carrier for ${this.#proxy.type}://${this.#proxy.host}:${this.#proxy.port}; refusing to fall back unproxied`,
+			);
+		}
 		connecting();
 		await this.#base!.init();
 		this.carrier = 'websocket';
@@ -2181,6 +2186,10 @@ export class CarrierTransport implements ProxyTransport {
 			if (open) {
 				piped.give(this.#pipes(open, plan.key));
 				this.#base = piped.transport;
+			} else if (this.#proxy) {
+				throw new Error(
+					`Stomp: could not open proxied Wisp carrier for ${this.#proxy.type}://${this.#proxy.host}:${this.#proxy.port}; refusing to fall back unproxied`,
+				);
 			}
 			this.carrier = open?.carrier ?? 'websocket';
 			// the session's shape: its own, or what the carrier host says of its

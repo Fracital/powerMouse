@@ -31,6 +31,8 @@ const CLOSE_BLOCKED = 0x48;
 
 const MAX_HTTP_HEADER_BYTES = 16384;
 const INITIAL_BUFFER_SIZE = 128;
+const CONTINUE_BATCH = 64;
+const MAX_WISP_DATA_CHUNK = 61440;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -670,6 +672,12 @@ export function wrapWispPipeWithProxy(
 							}
 							break;
 						}
+						// Hot path: when no stream is mid-handshake, pass ArrayBuffer
+						// straight to epoxy with zero view allocation or Map lookup
+						if (handshaking.size === 0) {
+							controller.enqueue(value);
+							continue;
+						}
 						const pkt = new Uint8Array(value);
 						if (pkt.byteLength < 5) {
 							controller.enqueue(value);
@@ -753,12 +761,18 @@ export function wrapWispPipeWithProxy(
 				await innerWriter.write(chunk);
 				return;
 			}
+			const type = chunk[0];
+			// Hot path: once no streams are handshaking, DATA packets pass straight
+			// through with zero DataView allocation or Map lookup
+			if (type === WISP_DATA && handshaking.size === 0) {
+				await innerWriter.write(chunk);
+				return;
+			}
 			const view = new DataView(
 				chunk.buffer,
 				chunk.byteOffset,
 				chunk.byteLength,
 			);
-			const type = chunk[0];
 			const streamId = view.getUint32(1, true);
 
 			if (type === WISP_CONNECT && chunk.byteLength >= 8) {
@@ -776,12 +790,14 @@ export function wrapWispPipeWithProxy(
 						handshake,
 						pendingClientData: [],
 					});
-					await innerWriter.write(
-						makeConnectPacket(streamId, STREAM_TCP, proxy.host, proxy.port),
-					);
-					await innerWriter.write(
-						makeWispPacket(WISP_DATA, streamId, handshake.initial()),
-					);
+					await Promise.all([
+						innerWriter.write(
+							makeConnectPacket(streamId, STREAM_TCP, proxy.host, proxy.port),
+						),
+						innerWriter.write(
+							makeWispPacket(WISP_DATA, streamId, handshake.initial()),
+						),
+					]);
 					return;
 				}
 			}
@@ -820,6 +836,7 @@ export function wrapWispPipeWithProxy(
 interface HttpsStream {
 	writer: WritableStreamDefaultWriter<Uint8Array> | null;
 	pending: Uint8Array[];
+	receivedSinceContinue: number;
 	closed: boolean;
 }
 
@@ -884,6 +901,7 @@ export function createHttpsProxyWispPipe(
 				const state: HttpsStream = {
 					writer: null,
 					pending: [],
+					receivedSinceContinue: 0,
 					closed: false,
 				};
 				streams.set(streamId, state);
@@ -947,8 +965,25 @@ export function createHttpsProxyWispPipe(
 									}
 									state.pending.length = 0;
 								}
-							} else {
+							} else if (value.byteLength <= MAX_WISP_DATA_CHUNK) {
 								push(makeWispPacket(WISP_DATA, streamId, value));
+							} else {
+								for (
+									let off = 0;
+									off < value.byteLength;
+									off += MAX_WISP_DATA_CHUNK
+								) {
+									push(
+										makeWispPacket(
+											WISP_DATA,
+											streamId,
+											value.subarray(
+												off,
+												Math.min(off + MAX_WISP_DATA_CHUNK, value.byteLength),
+											),
+										),
+									);
+								}
 							}
 						}
 					} catch {
@@ -974,7 +1009,10 @@ export function createHttpsProxyWispPipe(
 				} else {
 					state.pending.push(data);
 				}
-				push(makeContinuePacket(streamId, INITIAL_BUFFER_SIZE));
+				if (++state.receivedSinceContinue >= CONTINUE_BATCH) {
+					state.receivedSinceContinue = 0;
+					push(makeContinuePacket(streamId, INITIAL_BUFFER_SIZE));
+				}
 				return;
 			}
 

@@ -222,12 +222,19 @@ export async function constructTransport(
 				label,
 			);
 			const [firstOpt, ...restOpts] = args;
+			// Single-flight outer.init() so parallel streams at boot never race
+			let outerInit: Promise<void> | null = null;
 			const openRaw = async (
 				kind: 'tls' | 'udp',
 				host: string,
 				port: number,
 			) => {
-				if (!outer.ready) await outer.init();
+				if (!outer.ready) {
+					outerInit ??= outer.init().finally(() => {
+						outerInit = null;
+					});
+					await outerInit;
+				}
 				const client = (
 					outer as {
 						client?: {
