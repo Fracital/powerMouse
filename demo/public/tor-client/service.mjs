@@ -346,8 +346,11 @@ function guardsOf(entries) {
 // where tor-js keeps arti's state manager's values, the guards among them
 const STATE_KEYS = 'state:';
 // how long a Tor stream may take to open on one circuit before it is tried
-// on another (tor's stream attach timeouts are 10 and 15 s)
+// on another (tor's stream attach timeouts are 10 and 15 s). Onion services
+// also fetch descriptors, build intro/rendezvous circuits and solve Equi-X
+// proof-of-work in wasm, so they get a longer window.
 const STREAM_OPEN_MS = 20000;
+const ONION_STREAM_OPEN_MS = 90000;
 
 /** whether the site key `site` is the host of `url` or a parent of it */
 export function siteMatches(site, url) {
@@ -1025,17 +1028,22 @@ export class TorService {
 		return Promise.race([
 			opening,
 			new Promise((_, reject) => {
-				timer = setTimeout(() => {
-					reject(new Error('no Tor stream in time'));
-					// one that opens after all is not used
-					opening.then(
-						({ readable, writable }) => {
-							readable.cancel().catch(() => {});
-							writable.abort().catch(() => {});
-						},
-						() => {},
-					);
-				}, STREAM_OPEN_MS);
+				timer = setTimeout(
+					() => {
+						reject(new Error('no Tor stream in time'));
+						// one that opens after all is not used
+						opening.then(
+							({ readable, writable }) => {
+								readable.cancel().catch(() => {});
+								writable.abort().catch(() => {});
+							},
+							() => {},
+						);
+					},
+					host.toLowerCase().endsWith('.onion')
+						? ONION_STREAM_OPEN_MS
+						: STREAM_OPEN_MS,
+				);
 			}),
 		]).finally(() => clearTimeout(timer));
 	}

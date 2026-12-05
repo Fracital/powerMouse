@@ -15,6 +15,7 @@ rest in a container (docker or podman).
 | Patch  | What it does                                                                                                                                                                                                                                                                                                                                   |
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `0001` | `TorClient.connect(host, port, { isolationKey })`: a TCP stream through Tor (the exit resolves `host`) on the circuits of the key's isolation group (the same groups as fetch's `anonOptions.isolationKey`), as `{ readable, writable }` web streams of `Uint8Array` chunks, each write flushed to the circuit. The destination is not logged. |
+| `0002` | Enables `arti-client`'s `hs-pow-full` (Equi-X) feature for v3 onion services that require proof-of-work, and patches `tor-hsclient`'s v1 PoW solver to yield cooperatively on single-threaded `wasm32` instead of calling `std::thread::spawn`.                                                                                                |
 
 ## Build
 
@@ -36,7 +37,7 @@ fixed author and date (`out/COMMIT`): tor-js's `build.rs` embeds the
 commit, and a timestamp when the tree is dirty, so an uncommitted patch
 built a different wasm each time. Committed, two builds from clean give the
 same wasm, `PATCHED_WASM_SHA256` in `upstream.env`
-(`2e435140e9d3ac8b7ddf3304fc1fdb379b7c2c15b0b77b207381a1a1b6981136`), and
+(`56cbe2ec62d40842bdff388f156ffd36f49dad9bdf627e6a20487bc8cc8ead26`), and
 `build.sh` says whether a build matches it.
 
 ## How the demo serves it
@@ -58,7 +59,7 @@ PUSH=0 deploy/tor-js/publish.sh   # the commit in a clone under /tmp, not pushed
 
 It refuses an `out/` whose wasm is not `PATCHED_WASM_SHA256`. The branch
 holds an installable package named `tor-js` (tor-js's manifest with version
-`0.4.4-fracital.1`, no scripts, `files` limited to `dist/`, the licences,
+`0.4.4-fracital.2`, no scripts, `files` limited to `dist/`, the licences,
 `README.md` and `UPSTREAM`), and beside it `build/` (this directory's
 Dockerfile, build.sh, upstream.env, README and patches), so its README can
 say how to reproduce both hashes without this repository. It prints the

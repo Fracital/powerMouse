@@ -27,6 +27,21 @@ const LOW_SPEC =
 			navigator.deviceMemory <= 4));
 const MAX_SITES = LOW_SPEC ? 8 : 32;
 
+// Tor v3 .onion addresses are the service's Ed25519 identity key, so the Tor
+// circuit already authenticates and encrypts the connection end-to-end; most
+// HTTPS onion services (like Dread) present self-signed certificates that no
+// public CA can issue. Used ONLY when the target host itself is .onion.
+class OnionEpoxy extends Epoxy {
+	setopt(options, opt) {
+		super.setopt(options, opt);
+		options.disable_certificate_validation = true;
+	}
+}
+
+function isOnionHost(host) {
+	return typeof host === 'string' && host.toLowerCase().endsWith('.onion');
+}
+
 /** the request's top-level site (its circuits' key) and its other fields */
 function siteOf(headers) {
 	let site = 'opaque';
@@ -163,21 +178,22 @@ export default class TorClientTransport {
 	}
 
 	/** site's epoxy client, made on its first request */
-	#epoxyFor(site) {
-		let entry = this.#sites.get(site);
+	#epoxyFor(site, onion = false) {
+		const key = onion ? `${site}\0onion` : site;
+		let entry = this.#sites.get(key);
 		if (entry) {
 			// the most lately used last
-			this.#sites.delete(site);
-			this.#sites.set(site, entry);
+			this.#sites.delete(key);
+			this.#sites.set(key, entry);
 			return entry;
 		}
 		const wisp = wispServer((host, port) =>
 			this.#service.connect(host, port, site),
 		);
-		const epoxy = new Epoxy({ wisp });
+		const epoxy = onion ? new OnionEpoxy({ wisp }) : new Epoxy({ wisp });
 		entry = { epoxy, wisp, ready: epoxy.init() };
-		entry.ready.catch(() => this.#forget(site, entry));
-		this.#sites.set(site, entry);
+		entry.ready.catch(() => this.#forget(key, entry));
+		this.#sites.set(key, entry);
 		for (const [old, kept] of this.#sites) {
 			if (this.#sites.size <= MAX_SITES) break;
 			this.#forget(old, kept);
@@ -198,8 +214,8 @@ export default class TorClientTransport {
 	 */
 	newCircuitFor(url) {
 		this.#service.newCircuitFor(url);
-		for (const [site, entry] of [...this.#sites])
-			if (siteMatches(site, url)) this.#forget(site, entry);
+		for (const [key, entry] of [...this.#sites])
+			if (siteMatches(key.split('\0')[0], url)) this.#forget(key, entry);
 	}
 
 	/** New Identity: no circuit of before is used again, in any tab */
@@ -211,7 +227,7 @@ export default class TorClientTransport {
 	async request(remote, method, body, headers, signal) {
 		if (!this.ready) await this.init();
 		const { site } = siteOf(headers);
-		const { epoxy, ready } = this.#epoxyFor(site);
+		const { epoxy, ready } = this.#epoxyFor(site, isOnionHost(remote.hostname));
 		await ready;
 		return epoxy
 			.request(remote, method, body, headers, signal)
@@ -226,11 +242,14 @@ export default class TorClientTransport {
 
 	connect(url, protocols, headers, onopen, onmessage, onclose, onerror) {
 		const { site, rest } = siteOf(headers);
+		const onion = isOnionHost(
+			url instanceof URL ? url.hostname : new URL(String(url)).hostname,
+		);
 		// epoxy's connect needs its client made: a socket asked before
 		// sends and closes once it is
 		const opened = (async () => {
 			if (!this.ready) await this.init();
-			const { epoxy, ready } = this.#epoxyFor(site);
+			const { epoxy, ready } = this.#epoxyFor(site, onion);
 			await ready;
 			return epoxy.connect(
 				url,

@@ -20,7 +20,7 @@ got=$(cut -d' ' -f1 out/SHA256)
 	exit 1
 }
 
-REMOTE_PREFIX=${REMOTE_PREFIX:-github2:Fracital}
+REMOTE_PREFIX=${REMOTE_PREFIX:-git@github.com:Fracital}
 push=${PUSH:-1}
 work=$(mktemp -d "${TMPDIR:-/tmp}/tor-js-dist.XXXXXX")
 [[ $push == 0 ]] || trap 'rm -rf "$work"' EXIT
@@ -57,8 +57,8 @@ const [file, version] = process.argv.slice(2);
 const manifest = JSON.parse(readFileSync('out/package.json', 'utf8'));
 if (manifest.version !== version)
 	throw new Error(`out/package.json is ${manifest.version}, upstream.env says ${version}`);
-manifest.version = `${version}-fracital.1`;
-manifest.description += ', with a stream API (Fracital build: deploy/tor-js)';
+manifest.version = `${version}-fracital.2`;
+manifest.description += ', with a stream API and v3 onion PoW (Fracital build: deploy/tor-js)';
 delete manifest.scripts;
 delete manifest.devDependencies;
 manifest.files = ['dist', 'LICENSE-MIT', 'LICENSE-APACHE', 'README.md', 'UPSTREAM'];
@@ -92,13 +92,17 @@ cat > "$repo/README.md" <<EOF
 
 [tor-js](https://github.com/ethereum/tor-js) $TOR_JS_VERSION (arti compiled to
 wasm, MIT OR Apache-2.0: LICENSE-MIT, LICENSE-APACHE) built from its release
-commit \`$TOR_JS_REV\` with one patch, \`build/patches/0001-connect-streams.patch\`:
+commit \`$TOR_JS_REV\` with two patches in \`build/patches/\`:
 
-- \`TorClient.connect(host, port, { isolationKey })\`: a TCP stream through
-  Tor (the exit resolves \`host\`) on the circuits of the key's isolation
-  group (the same groups as fetch's \`anonOptions.isolationKey\`), as
-  \`{ readable, writable }\` web streams of \`Uint8Array\` chunks. The
-  release has only \`fetch\`.
+- \`0001-connect-streams.patch\`: \`TorClient.connect(host, port, { isolationKey })\`:
+  a TCP stream through Tor (the exit resolves \`host\`) on the circuits of the
+  key's isolation group (the same groups as fetch's \`anonOptions.isolationKey\`),
+  as \`{ readable, writable }\` web streams of \`Uint8Array\` chunks. The release
+  has only \`fetch\`.
+- \`0002-hs-pow-full.patch\`: enables \`arti-client\`'s \`hs-pow-full\` (Equi-X)
+  feature for Tor v3 onion services that require proof-of-work, and patches
+  \`tor-hsclient\`'s v1 PoW solver to run cooperatively on single-threaded
+  \`wasm32\` instead of calling \`std::thread::spawn\`.
 
 This branch holds only what the build made (\`dist/\`), the licences and
 how it was built (\`build/\`). Install it as a git dependency:
@@ -111,7 +115,7 @@ how it was built (\`build/\`). Install it as a git dependency:
 
 | Build                              | \`dist/tor_js_bg.wasm\` sha256                                     |
 | ---------------------------------- | ---------------------------------------------------------------- |
-| this one (release + 0001)          | \`$PATCHED_WASM_SHA256\` |
+| this one (release + 0001, 0002)    | \`$PATCHED_WASM_SHA256\` |
 | the release alone (npm \`tor-js@$TOR_JS_VERSION\`) | \`$UPSTREAM_WASM_SHA256\` |
 
 The second is what tor-js's own CI printed for the release (run
