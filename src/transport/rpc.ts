@@ -48,11 +48,27 @@ export class RpcHelper<
 				| ((args: unknown) => Promise<[unknown, Transferable[]] | void>)
 				| undefined;
 
-			Promise.resolve()
-				.then(() => {
-					if (!handler) throw new Error(`Unknown RPC method ${String(method)}`);
-					return handler(dt.$args);
-				})
+			let result:
+				| Promise<[unknown, Transferable[]] | void>
+				| [unknown, Transferable[]]
+				| void;
+			try {
+				if (!handler) throw new Error(`Unknown RPC method ${String(method)}`);
+				result = handler(dt.$args);
+			} catch (err) {
+				this.sendRaw(
+					{
+						[this.id]: {
+							$type: 'response',
+							$token: dt.$token,
+							$error: err instanceof Error ? err.message : String(err),
+						},
+					},
+					[],
+				);
+				return;
+			}
+			Promise.resolve(result)
 				.then((r) => {
 					this.sendRaw(
 						{

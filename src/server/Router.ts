@@ -79,31 +79,45 @@ export default class Router {
 			path.slice(kind.length)
 		);
 	}
-	willRoute(fullURL: string): boolean {
+	match(fullURL: string): {
+		url: string;
+		handler: (
+			request: Request,
+			path: string,
+			context?: RouteContext,
+		) => Promise<Response> | Response;
+	} | null {
 		const url = this.resolveURL(fullURL);
-
-		for (const regex of this.routes.keys()) {
-			if (regex.test(url)) {
-				return true;
-			}
+		for (const [regex, handler] of this.routes) {
+			if (regex.test(url)) return { url, handler };
 		}
-
-		return false;
+		return null;
+	}
+	willRoute(fullURL: string): boolean {
+		return this.match(fullURL) !== null;
 	}
 	async tryRoute(request: Request, context?: RouteContext): Promise<Response> {
-		const url = this.resolveURL(request.url);
-
-		for (const [regex, value] of this.routes) {
-			if (regex.test(url)) {
-				return value(request, url, context);
-			}
-		}
+		const matched = this.match(request.url);
+		if (matched) return matched.handler(request, matched.url, context);
 
 		throw new NotFound(`${request.url} shouldn't have been routed`);
 	}
-	async route(request: Request, context?: RouteContext): Promise<Response> {
+	async route(
+		request: Request,
+		context?: RouteContext,
+		matched?: {
+			url: string;
+			handler: (
+				request: Request,
+				path: string,
+				context?: RouteContext,
+			) => Promise<Response> | Response;
+		},
+	): Promise<Response> {
 		try {
-			return await this.tryRoute(request, context);
+			return await (matched
+				? matched.handler(request, matched.url, context)
+				: this.tryRoute(request, context));
 		} catch (err) {
 			// the transport could not reach the site for a subresource, or the
 			// site answered with a head the transport cannot read (the rewriter

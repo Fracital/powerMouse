@@ -140,12 +140,13 @@ export class RewritePool {
 		wait?: number,
 		transfer?: Transferable[],
 	): Promise<RewriteBound[K][1] | null> {
-		let member = method === 'rewriteBytes' ? this.#pickIdle() : this.#pick();
+		const queued = method === 'rewriteBytes' || method === 'rewriteCSS';
+		let member = queued ? this.#pickIdle() : this.#pick();
 		if (!member) {
-			if (method !== 'rewriteBytes' || !this.#hasAlive()) return null;
-			// Small external scripts (<= 16 KB) take < 1ms in WASM; fall back
-			// to the SW thread immediately instead of waiting ~150-200ms behind
-			// base.js.
+			if (!queued || !this.#hasAlive()) return null;
+			// Small external scripts/styles (<= 16 KB) take < 1 ms in WASM; fall back
+			// to the SW thread immediately instead of waiting ~150-200 ms behind
+			// large bundles.
 			if (size > 0 && size <= 16 * 1024 && wait === undefined) return null;
 			await new Promise<void>((wake) => {
 				this.#queue.push({ size, wake });
@@ -353,6 +354,25 @@ export class RewritePool {
 			{ apart: true, text: null },
 			preamble,
 			told,
+		);
+	}
+	async rewriteCSS(
+		css: string,
+		url: StompURL,
+		config: Config,
+	): Promise<{ output: string; by?: 'wasm' } | null> {
+		return this.#call(
+			'rewriteCSS',
+			{
+				css,
+				url: url.toString(),
+				directory: url.directory,
+				codecKey: url.codec.key,
+				config,
+				scopes: routeScopeList(),
+				...(url.mark ? { mark: url.mark } : {}),
+			},
+			css.length,
 		);
 	}
 	/**

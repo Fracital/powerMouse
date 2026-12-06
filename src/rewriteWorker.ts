@@ -12,7 +12,9 @@
 import { buildEngine } from './blocker/build';
 import { warmBlocker } from './blocker/warm';
 import { parseConfig } from './config';
+import { obfuscateCSS } from './domObfuscate';
 import { packRewrite, scriptPreamble } from './prewrite';
+import { modifyCSS, type StyleRewrittenBy } from './rewriteCSS';
 import { modifyJS, SCRIPT_FILE, type RewrittenBy } from './rewriteJS';
 import {
 	REWRITE_READY,
@@ -20,6 +22,7 @@ import {
 	RewriteAnswer,
 	RewriteBound,
 	RewriteBytesRequest,
+	RewriteCSSRequest,
 	RewriteRequest,
 } from './rewriteMessages';
 import { addRouteScopes } from './routeURL';
@@ -42,7 +45,9 @@ import {
 declare const self: DedicatedWorkerGlobalScope;
 
 /** the script's URL as the service worker's rewrite would have it */
-function scriptURL(request: RewriteRequest | RewriteBytesRequest): StompURL {
+function scriptURL(
+	request: RewriteRequest | RewriteBytesRequest | RewriteCSSRequest,
+): StompURL {
 	addRouteScopes(request.scopes);
 	const { codec } = parseConfig(request.config, request.codecKey);
 	const url = new StompURL(new URL(request.url), codec, request.directory);
@@ -117,11 +122,24 @@ function rewriteBytes(
 	];
 }
 
+function rewriteCSS(request: RewriteCSSRequest): {
+	output: string;
+	by?: 'wasm';
+} {
+	const url = scriptURL(request);
+	const told: StyleRewrittenBy = {};
+	let output = modifyCSS(request.css, url, 'stylesheet', told);
+	if (request.config.obfuscateDom)
+		output = obfuscateCSS(output, request.config.obfuscateDom);
+	return { output, ...(told.by ? { by: told.by } : {}) };
+}
+
 function serve(port: MessagePort) {
 	const rpc = new RpcHelper<RewriteBound, Record<string, never>>(
 		{
 			rewrite: async (request) => [rewrite(request), []],
 			rewriteBytes: async (request) => rewriteBytes(request),
+			rewriteCSS: async (request) => [rewriteCSS(request), []],
 			// the blocker's engine, compiled here for the service worker
 			// (src/blocker/build.ts); the module and the build's memory go
 			// with the call

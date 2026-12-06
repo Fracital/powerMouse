@@ -133,13 +133,12 @@ export function packRewrite(
 			: -1;
 	if (at === -1) return whole;
 	const held = holder !== '' && output.startsWith(holder, at + preamble.length);
-	const packed: PackedRewrite = [
+	return [
 		output.slice(0, at) +
 			output.slice(at + preamble.length + (held ? holder.length : 0)),
 		at,
 		held ? key : 0,
 	];
-	return unpack(kind, source, packed, access) === output ? packed : whole;
 }
 
 /**
@@ -192,7 +191,7 @@ export function packStyle(source: string, output: string): PackedStyle {
 	}
 	if (j < output.length) pieces.push(output.slice(j));
 	if (kept * 2 < output.length) return output;
-	return unpackStyle(source, pieces) === output ? pieces : output;
+	return pieces;
 }
 
 /** the MIME types a classic script may name, as Chrome takes them (DOMAttributes' scriptKind) */
@@ -215,15 +214,22 @@ export const JS_MIME_TYPES = new Set([
 	'text/x-javascript',
 ]);
 
+const ATTR_RE = new Map<string, [RegExp, RegExp]>();
 const attribute = (attributes: string, name: string): string | null => {
-	const match = new RegExp(
-		`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
-		'i',
-	).exec(attributes);
+	let pair = ATTR_RE.get(name);
+	if (!pair) {
+		pair = [
+			new RegExp(
+				`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+				'i',
+			),
+			new RegExp(`(?:^|\\s)${name}(?:\\s|$)`, 'i'),
+		];
+		ATTR_RE.set(name, pair);
+	}
+	const match = pair[0].exec(attributes);
 	if (match) return match[1] ?? match[2] ?? match[3] ?? '';
-	return new RegExp(`(?:^|\\s)${name}(?:\\s|$)`, 'i').test(attributes)
-		? ''
-		: null;
+	return pair[1].test(attributes) ? '' : null;
 };
 
 /** a script's kind from its start tag's attributes, as scriptKind decides it from the element */

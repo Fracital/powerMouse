@@ -59,6 +59,17 @@ export interface RewriteBytesRequest extends Omit<
 	bytes: ArrayBuffer;
 }
 
+/** a stylesheet to rewrite off the service worker thread (modifyCSS) */
+export interface RewriteCSSRequest {
+	css: string;
+	url: string;
+	directory: string;
+	codecKey: string;
+	config: Config;
+	scopes: string[];
+	mark?: string;
+}
+
 /** a content blocker engine to compile (src/blocker/build.ts): the blocker module's bytes and the lists */
 export interface EngineBuild {
 	module: ArrayBuffer;
@@ -70,6 +81,8 @@ export type RewriteBound = {
 	rewrite: [RewriteRequest, string | RewriteAnswer];
 	/** a Blob of the output's UTF-8 bytes, or its text where it was made of the text the bytes decode to */
 	rewriteBytes: [RewriteBytesRequest, Blob | string];
+	/** a stylesheet rewritten by the wasm scanner */
+	rewriteCSS: [RewriteCSSRequest, { output: string; by?: 'wasm' }];
 	/** the serialized engine, null when the module refused the lists */
 	buildEngine: [EngineBuild, ArrayBuffer | null];
 };

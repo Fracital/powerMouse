@@ -183,11 +183,9 @@ const parses = (code) => {
 	const out = shape('a?.b.location.c; a?.b().top.x; (a?.b).location.c');
 	ok(
 		'an optional chain stays optional past an unforgeable link',
-		/get2\(a\?\.b, "location", "\(a\?\.b\.location\)", true\)\?\.c/.test(out) &&
-			/get2\(a\?\.b\(\), "top", "\(a\?\.b\(\)\.top\)", true\)\?\.x/.test(out) &&
-			/get2\(\(a\?\.b\), "location", "\(\(a\?\.b\)\.location\)"\)\.c/.test(
-				out,
-			) &&
+		/get2\(a\?\.b, "location", true\)\?\.c/.test(out) &&
+			/get2\(a\?\.b\(\), "top", true\)\?\.x/.test(out) &&
+			/get2\(\(a\?\.b\), "location"\)\.c/.test(out) &&
 			parses(out),
 		out,
 	);
@@ -366,8 +364,8 @@ const parses = (code) => {
 			/0\.\.\$s\$j\.call3\(w,\s*"postMessage",\s*"apply",\s*\[\s*w2,\s*list\s*\],\s*"/.test(
 				out,
 			) &&
-			/Reflect\.apply\(0\.\.\$s\$j\.get2\(w,\s*"postMessage",\s*"/.test(out) &&
-			/pm\s*=\s*0\.\.\$s\$j\.get2\(w,\s*"postMessage",\s*"/.test(out) &&
+			/Reflect\.apply\(0\.\.\$s\$j\.get2\(w,\s*"postMessage"\)/.test(out) &&
+			/pm\s*=\s*0\.\.\$s\$j\.get2\(w,\s*"postMessage"\)/.test(out) &&
 			/0\.\.\$s\$j\.post\(port,\s*\[\s*m\s*\],\s*1,\s*"/.test(out) &&
 			/x\.postmessage\(m\)/.test(out) &&
 			parses(out),
@@ -466,7 +464,7 @@ const parses = (code) => {
 			) &&
 			members.includes(`a: 0..$s$j.ref2(window, 'location', ${WRITE}).value`) &&
 			members.includes(
-				`for (0..$s$j.ref2(0..$s$j.get2(frames, 0, "(frames[0])"), "location", ${WRITE}).value of a)`,
+				`for (0..$s$j.ref2(0..$s$j.get2(frames, 0), "location", ${WRITE}).value of a)`,
 			) &&
 			kept.every(([code, out]) => shape(code) === out) &&
 			parses(targets) &&
@@ -513,10 +511,9 @@ const parses = (code) => {
 		];
 		ok(
 			'a literal index read goes through the access API, nothing else by index does',
-			routed[0].startsWith('0..$s$j.get2(frames, 0, ') &&
-				routed[1].startsWith("0..$s$j.get2(parent, '1', ") &&
-				routed[2].startsWith('x = 0..$s$j.get2(w, 2, ') &&
-				routed[2].endsWith(').document') &&
+			routed[0] === '0..$s$j.get2(frames, 0)' &&
+				routed[1] === "0..$s$j.get2(parent, '1')" &&
+				routed[2] === 'x = 0..$s$j.get2(w, 2).document' &&
 				kept.every((code) => !shape(code).includes('$s$j')),
 			JSON.stringify([routed, kept.map((code) => shape(code))]),
 		);
@@ -555,9 +552,7 @@ const parses = (code) => {
 		twice.includes(
 			`of 0..$s$j.iter(((s = 0..$s$j.get(top, "top")), 0..$s$j.get(top, "top").list), "of", "(s = top), top.list")`,
 		) &&
-			twice.includes(
-				`of 0..$s$j.iter(0..$s$j.get2(o, k, "(o[k])"), "of", "o[k]")`,
-			) &&
+			twice.includes(`of 0..$s$j.iter(0..$s$j.get2(o, k), "of", "o[k]")`) &&
 			parses(twice),
 		twice,
 	);
@@ -782,10 +777,10 @@ const parses = (code) => {
 		'new location.x()': `0..$s$j.new2(0..$s$j.get(location, "location"), "x", [], "new (location.x)()")`,
 		'new top()': `0..$s$j.fnew(0..$s$j.get(top, "top"), [], "new (top)()")`,
 		'[...location]': `[...0..$s$j.iter(0..$s$j.get(location, "location"), "spread", "location")]`,
-		'f(...o[k])': `f(...0..$s$j.iter(0..$s$j.get2(o, k, "(o[k])"), "args", "o[k]"))`,
+		'f(...o[k])': `f(...0..$s$j.iter(0..$s$j.get2(o, k), "args", "o[k]"))`,
 		'for (x of top);': `for (x of 0..$s$j.iter(0..$s$j.get(top, "top"), "of", "top"));`,
-		'const [a] = o[k];': `const [a] = 0..$s$j.iter(0..$s$j.get2(o, k, "(o[k])"), "array", "o[k]");`,
-		'[a] = o[k];': `[a] = 0..$s$j.iter(0..$s$j.get2(o, k, "(o[k])"), "assign", "o[k]");`,
+		'const [a] = o[k];': `const [a] = 0..$s$j.iter(0..$s$j.get2(o, k), "array", "o[k]");`,
+		'[a] = o[k];': `[a] = 0..$s$j.iter(0..$s$j.get2(o, k), "assign", "o[k]");`,
 		'const { a } = top.x;': `const { a } = 0..$s$j.coerce(0..$s$j.get(top, "top").x, "{ a } = top.x");`,
 		// which links of a chain short-circuit (1 the object's, 2 the call's)
 		'o?.[k]();': `0..$s$j.call2(o, k, [], "o?.[k]()", 1);`,
@@ -1488,7 +1483,7 @@ console.warn = warn;
 	const out = shape('eval(o[k], top)');
 	ok(
 		"a direct eval's arguments are rewritten in both of its branches",
-		(out.match(/0\.\.\$s\$j\.get2\(o, k, /g) || []).length === 2 &&
+		(out.match(/0\.\.\$s\$j\.get2\(o, k\)/g) || []).length === 2 &&
 			(out.match(/0\.\.\$s\$j\.get\(top, "top"\)/g) || []).length === 2 &&
 			parses(out),
 		out,
@@ -1582,18 +1577,16 @@ console.warn = warn;
 	);
 	ok(
 		'the value assigned to a bare location, top or eval is rewritten',
-		assigned.includes('0..$s$j.get(top, "top"), "(location = top)")') &&
+		assigned.includes('0..$s$j.get(top, "top"))') &&
 			// (a compound write whose value does work reads the name first:
 			// the reference form, which the operator itself reads and writes)
 			assigned.includes(
-				'0..$s$j.ref1(location, t$v => location = t$v).value += 0..$s$j.get2(o, k, "(o[k])");',
+				'0..$s$j.ref1(location, t$v => location = t$v).value += 0..$s$j.get2(o, k);',
 			) &&
 			/return 0\.\.\$s\$j\.get\(top, "top"\);/.test(assigned) &&
+			assigned.includes('0..$s$j.get(location, "location"))') &&
 			assigned.includes(
-				'0..$s$j.get(location, "location"), "(eval &&= location)")',
-			) &&
-			assigned.includes(
-				`0..$s$j.isEval(eval) ? eval(0..$s$j.evalScope(x)) : eval(x)), "(location = eval(x))")`,
+				`0..$s$j.isEval(eval) ? eval(0..$s$j.evalScope(x)) : eval(x)))`,
 			) &&
 			parses(assigned),
 		assigned,
@@ -1605,7 +1598,7 @@ console.warn = warn;
 			'0..$s$j.import("https://example.com/a.js", 0..$s$j.get(top, "top"))',
 		) &&
 			imported.includes(
-				'(0..$s$j.get2(o, k, "(o[k])"), { with: 0..$s$j.get(top, "top").x })',
+				'(0..$s$j.get2(o, k), { with: 0..$s$j.get(top, "top").x })',
 			),
 		imported,
 	);
@@ -1616,9 +1609,7 @@ console.warn = warn;
 		'the computed keys and defaults of a pattern whose source is wrapped are rewritten',
 		count(patterns, '0..$s$j.get(top, "top")') === 4 &&
 			count(patterns, '0..$s$j.pattern(') === 2 &&
-			patterns.includes(
-				'0..$s$j.iter(0..$s$j.get2(o, k, "(o[k])"), "array", "o[k]")',
-			) &&
+			patterns.includes('0..$s$j.iter(0..$s$j.get2(o, k), "array", "o[k]")') &&
 			parses(patterns),
 		patterns,
 	);
@@ -1789,13 +1780,13 @@ console.warn = warn;
 			posts,
 		) &&
 			posts.includes(
-				'0..$s$j.method(0..$s$j.get2(x, "postMessage", "(x.postMessage)"), false, false, "x.postMessage.apply(0, 0, 0)")?.("apply")?.(w, [1], g());',
+				'0..$s$j.method(0..$s$j.get2(x, "postMessage"), false, false, "x.postMessage.apply(0, 0, 0)")?.("apply")?.(w, [1], g());',
 			) &&
 			posts.includes(
-				'Reflect.apply(0..$s$j.get2(a.b, "postMessage", "(a.b.postMessage)"), w, [1]);',
+				'Reflect.apply(0..$s$j.get2(a.b, "postMessage"), w, [1]);',
 			) &&
 			posts.includes(
-				'Reflect.apply(0..$s$j.get2(x, "postMessage", "(x.postMessage)"), w, [1], g());',
+				'Reflect.apply(0..$s$j.get2(x, "postMessage"), w, [1], g());',
 			) &&
 			/0\.\.\$s\$j\.call3\(x, "postMessage", "call", \[\s*w,\s*1\s*\]/.test(
 				posts,

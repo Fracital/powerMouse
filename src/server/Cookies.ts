@@ -620,7 +620,12 @@ export function storeCookie(
 function candidateDomains(host: string): string[] {
 	if (isIP(host)) return [host];
 	const labels = host.split('.');
-	return labels.map((_, i) => labels.slice(i).join('.'));
+	if (labels.length <= 1) return [host];
+	const out: string[] = [];
+	// skip the bare TLD (e.g. 'com') which RFC 6265 never stores cookies under
+	for (let i = 0; i < labels.length - 1; i++)
+		out.push(labels.slice(i).join('.'));
+	return out;
 }
 
 export class BrowserCookieArray extends Array<JarCookie> {
@@ -796,7 +801,7 @@ export default class Cookies {
 		url: string | URL,
 		context: CookieRequestContext = {},
 	): Promise<BrowserCookieArray> {
-		url = new URL(url);
+		if (typeof url === 'string') url = new URL(url);
 		await this.#settled();
 		const now = Date.now();
 		const result = new BrowserCookieArray();

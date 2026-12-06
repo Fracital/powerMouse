@@ -585,6 +585,10 @@ export class WebSocketGate {
  * or the host went while it asked)
  */
 class HostedPool {
+	/** origins this realm's transport already confirmed as HTTP/2 or HTTP/3 */
+	#multiplexed = new Set<string>();
+	#early = new Set<string>();
+
 	constructor(
 		readonly local: SocketPool,
 		readonly transport: ProxyTransport,
@@ -595,21 +599,57 @@ class HostedPool {
 		headers: RawHeaders,
 		waits?: (id: string) => void,
 	): Promise<Ticket> {
+		const fields = fieldsOf(url, headers);
+		// A confirmed H2/H3 origin never queues in the shared pool; skip the
+		// cross-worker hold/learn RPC round trips when verbose logging is off.
+		if (!transportLog.on && this.#multiplexed.has(fields.origin)) {
+			if (fields.id && this.#early.delete(fields.id)) throw new QueuedCancel();
+			return {
+				answered: (response) => {
+					const version = versionOf(response);
+					if (version && !MULTIPLEXED.has(version))
+						this.#multiplexed.delete(fields.origin);
+					return response;
+				},
+				failed: () => {},
+			};
+		}
 		const host = poolHost();
 		if (!host) return this.local.take(url, headers, waits);
 		let held: Held | null;
 		try {
-			held = await host.hold(fieldsOf(url, headers), waits);
+			held = await host.hold(fields, waits);
 		} catch (error) {
 			if ((error as Error)?.message === CANCELLED) throw new QueuedCancel();
 			held = null;
 		}
 		if (!held) return this.local.take(url, headers, waits);
-		return heldTicket(held, lineOf(this.transport));
+		const origin = fields.origin;
+		const wrapped: Held = {
+			counted: held.counted,
+			learn: (version, line) => {
+				if (version) {
+					if (MULTIPLEXED.has(version)) {
+						if (this.#multiplexed.size >= GROUPS_KEPT)
+							this.#multiplexed.clear();
+						this.#multiplexed.add(origin);
+					} else {
+						this.#multiplexed.delete(origin);
+					}
+				}
+				return held.learn(version, line);
+			},
+			release: () => held.release(),
+		};
+		return heldTicket(wrapped, lineOf(this.transport));
 	}
 
 	/** (a request is in one of the two, the other keeps the word for a while and drops it) */
 	cancel(id: string) {
+		if (this.#multiplexed.size) {
+			if (this.#early.size >= EARLY_KEPT) this.#early.clear();
+			this.#early.add(id);
+		}
 		poolHost()?.requeue(id, null);
 		this.local.cancel(id);
 	}

@@ -8379,6 +8379,19 @@ export function registerRewrites(
 					),
 				).decode(read);
 				try {
+					// Offload large stylesheets (>= 32 KB) to the rewrite worker pool so
+					// multi-hundred-KB CSS bundles do not block other SW fetch events.
+					if (text.length >= 32 * 1024 && rewriter.pool?.live) {
+						const offloaded = await rewriter.pool.rewriteCSS(
+							text,
+							url,
+							rewriter.config,
+						);
+						if (offloaded) {
+							if (offloaded.by) note.rewriteBy = offloaded.by;
+							return offloaded.output;
+						}
+					}
 					// the wasm scanner rewrites the sheet (waited for when this
 					// worker has only just been handed the module), and the request
 					// log says whether it did (a sheet with nothing to route is not

@@ -13,9 +13,11 @@
 import type { RawHeaders } from '@mercuryworkshop/proxy-transports';
 import {
 	isPortBody,
+	readShort,
 	receiveBody,
 	receiveCounted,
 	sendBody,
+	shortLength,
 	type PortBody,
 } from '../bodyPort';
 import { RpcHelper } from '../rpc';
@@ -54,7 +56,12 @@ type ToWorker = {
 			headers: RawHeaders;
 			body: Uint8Array | PortBody | null;
 		},
-		{ status: number; headers: RawHeaders; body: PortBody | null },
+		{
+			status: number;
+			headers: RawHeaders;
+			body: PortBody | ArrayBuffer | null;
+			encoded?: number;
+		},
 	];
 	close: [number];
 };
@@ -193,8 +200,24 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 				}
 				// (with its count of the bytes the body came as, at its end)
 				const encoded = response.encoded;
-				const out = response.body
-					? sendBody(response.body, true, encoded ? () => encoded.bytes : null)
+				let resBody = response.body;
+				if (resBody && shortLength(response.headers)) {
+					const read = await readShort(resBody);
+					if (read.whole) {
+						return [
+							{
+								status: response.status,
+								headers: response.headers,
+								body: read.whole,
+								...(encoded && { encoded: encoded.bytes }),
+							},
+							[read.whole],
+						];
+					}
+					resBody = read.rest;
+				}
+				const out = resBody
+					? sendBody(resBody, true, encoded ? () => encoded.bytes : null)
 					: null;
 				return [
 					{ status: response.status, headers: response.headers, body: out },
@@ -265,6 +288,22 @@ class RemoteConnection implements H3Connection {
 		);
 		if (!response.body)
 			return { status: response.status, headers: response.headers, body: null };
+		if (response.body instanceof ArrayBuffer) {
+			const bytes = new Uint8Array(response.body);
+			const stream = new ReadableStream<Uint8Array>({
+				start(controller) {
+					if (bytes.byteLength) controller.enqueue(bytes);
+					controller.close();
+				},
+			});
+			const count = response.encoded;
+			return {
+				status: response.status,
+				headers: response.headers,
+				body: stream,
+				...(typeof count === 'number' && { encodedBytes: () => count }),
+			};
+		}
 		return {
 			status: response.status,
 			headers: response.headers,

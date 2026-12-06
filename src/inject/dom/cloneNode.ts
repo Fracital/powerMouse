@@ -69,7 +69,6 @@ export const nativeAttributes = Reflect.getOwnPropertyDescriptor(
 
 export const nativeGetAttributeNames = Element.prototype.getAttributeNames;
 const nativeGetAttributeNS = Element.prototype.getAttributeNS;
-const nativeHasAttributeNS = Element.prototype.hasAttributeNS;
 
 /**
  * A parsed element's attributes as [namespace, qualified name, value], in
@@ -88,12 +87,11 @@ function attributesOf(element: Element): [string | null, string, string][] {
 		const name = names[i];
 		let plain = !name.includes(':');
 		for (let j = 0; plain && j < i; j++) if (names[j] === name) plain = false;
-		if (plain)
-			plain = Reflect.apply(nativeHasAttributeNS, element, [
-				null,
-				name,
-			]) as boolean;
-		if (!plain)
+		const value = plain
+			? (Reflect.apply(nativeGetAttributeNS, element, [null, name]) as
+					string | null)
+			: null;
+		if (value === null)
 			return Array.from(
 				Reflect.apply(nativeAttributes, element, []) as NamedNodeMap,
 				(attribute) => [
@@ -102,11 +100,7 @@ function attributesOf(element: Element): [string | null, string, string][] {
 					attribute.value,
 				],
 			);
-		out.push([
-			null,
-			name,
-			Reflect.apply(nativeGetAttributeNS, element, [null, name]) as string,
-		]);
+		out.push([null, name, value]);
 	}
 	return out;
 }

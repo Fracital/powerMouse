@@ -249,16 +249,17 @@ thread.adoptModule('core', await WebAssembly.compile(bytes));
 	/** what `code` answers and hands the access API, every string by its units; functions read back through `from` */
 	const run = (code, from) => {
 		const partials = [];
-		const reads = (o, k, partial) => {
-			partials.push(partial);
-			return o[k];
-		};
+		const reads = (o, k) => o[k];
 		const access = new Proxy(
 			{
 				src: from.keepEmbedded,
 				get: (value) => value,
 				get2: reads,
 				arg: reads,
+				iter: (value, _kind, partial) => {
+					if (typeof partial === 'string') partials.push(partial);
+					return value;
+				},
 			},
 			{ get: (target, key) => target[key] ?? ((value) => value) },
 		);
@@ -336,7 +337,7 @@ thread.adoptModule('core', await WebAssembly.compile(bytes));
 		'a string in the directive prologue':
 			'"<L>"; "use strict"; return [(function () { return this === undefined })(), top.length];',
 		'the text of an expression the access API is handed':
-			'var o = { "<L>": 5 }, i = 0; return ["<L>x"[i], o["a<L>".slice(1)], o[`<T>${i}`], top.length];',
+			'var o = { "<L>": [5], "<T>0": [6] }, i = 0; return [[..."<L>x"[i]], [...o["a<L>".slice(1)]], [...o[`<T>${i}`]], top.length];',
 		'the functions of a script':
 			'function  f ( a ) { return "<L>" + a } class C { static "<T>" ( ) { return `<L>` } m ( ) { return /<M>/ } } return [f, C, C["<T>"], C.prototype.m, ( a ) =>  "<U>" + a, f(top.length)];',
 		'beside each other and beside a pair':
@@ -388,7 +389,7 @@ thread.adoptModule('core', await WebAssembly.compile(bytes));
 			thread.modifyJS(source, urlOf(thread), config, 'generic'),
 			thread,
 		);
-		const expected = ['("<L>x"[i])', '(o["a<L>".slice(1)])', '(o[`<T>${i}`])']
+		const expected = ['"<L>x"[i]', 'o["a<L>".slice(1)]', 'o[`<T>${i}`]']
 			.map(lone)
 			.map(units);
 		ok(

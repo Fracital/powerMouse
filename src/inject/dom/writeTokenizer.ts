@@ -254,9 +254,17 @@ export function completeLength(text: string): number {
 				// dashes included (`<!-->` and `<!--->` are whole comments)
 				let j = i;
 				for (; j < n; j++) {
-					if (text[j] !== '>') continue;
-					const before = text.slice(anchor + 2, j);
-					if (before.endsWith('--') || before.endsWith('--!')) break;
+					if (text.charCodeAt(j) !== 62) continue;
+					if (
+						(j - anchor >= 4 &&
+							text.charCodeAt(j - 1) === 45 &&
+							text.charCodeAt(j - 2) === 45) ||
+						(j - anchor >= 5 &&
+							text.charCodeAt(j - 1) === 33 &&
+							text.charCodeAt(j - 2) === 45 &&
+							text.charCodeAt(j - 3) === 45)
+					)
+						break;
 				}
 				if (j >= n) return anchor;
 				i = j + 1;

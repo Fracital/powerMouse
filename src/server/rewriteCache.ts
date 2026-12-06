@@ -32,6 +32,8 @@ import { storeName } from '../profile';
 import { fieldList } from './fieldList';
 
 const STORE = 'stomp-rewrite-cache';
+const ENCODER = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array();
 const LIMIT = 3000;
 const ENTRY_LIMIT = 48 * 1024 * 1024;
 const TOTAL_LIMIT = 512 * 1024 * 1024;
@@ -62,6 +64,8 @@ export class RewriteCache {
 	}
 	/** puts not finished yet, by key: a match for one of them waits for it */
 	#pending = new Map<string, Promise<void>>();
+	/** memoized SHA-256 digests of partition strings for putServed() */
+	#partitionKeys = new Map<string, Promise<string>>();
 	/**
 	 * the digest the output for `body` (its bytes as they came) is kept
 	 * under, given everything else it depends on: of the parts and the
@@ -70,7 +74,7 @@ export class RewriteCache {
 	 * miss, for its collector)
 	 */
 	async key(parts: string[], body: Uint8Array<ArrayBuffer>): Promise<string> {
-		const head = new TextEncoder().encode(`${parts.join('\u0000')}\u0000`);
+		const head = ENCODER.encode(`${parts.join('\u0000')}\u0000`);
 		const bodyDigest = new Uint8Array(
 			await crypto.subtle.digest('SHA-256', body),
 		);
@@ -152,7 +156,13 @@ export class RewriteCache {
 			if (size > ENTRY_LIMIT) return;
 			// the entry names its partition by a digest: the response goes to
 			// the page as it is, and need not say a site in so many words
-			const made = await this.key([partition], new Uint8Array());
+			let madePromise = this.#partitionKeys.get(partition);
+			if (!madePromise) {
+				madePromise = this.key([partition], EMPTY_BYTES);
+				if (this.#partitionKeys.size > 256) this.#partitionKeys.clear();
+				this.#partitionKeys.set(partition, madePromise);
+			}
+			const made = await madePromise;
 			// (set on the caller's Headers, which it made for this entry
 			// alone: a copy of it was one more Headers for every script kept)
 			const { headers } = init;

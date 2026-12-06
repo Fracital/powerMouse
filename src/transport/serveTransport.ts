@@ -254,12 +254,16 @@ async function openStream(
 			for (;;) {
 				const { value, done } = await reader.read();
 				if (done || closed) break;
-				const copy = new Uint8Array(value).slice();
-				postToPort(
-					port,
-					{ type: 'data', data: copy.buffer } satisfies StreamMessage,
-					[copy.buffer],
-				);
+				const buf = (
+					value.buffer instanceof ArrayBuffer &&
+					value.byteOffset === 0 &&
+					value.byteLength === value.buffer.byteLength
+						? value.buffer
+						: value.slice().buffer
+				) as ArrayBuffer;
+				postToPort(port, { type: 'data', data: buf } satisfies StreamMessage, [
+					buf,
+				]);
 			}
 			close();
 		} catch (error) {

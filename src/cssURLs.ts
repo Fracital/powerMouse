@@ -118,6 +118,8 @@ export function originalOf(
  * property, or anything css-tree can't parse) through the binary route.
  */
 export function rewriteCSSValueURLs(value: string, url: StompURL): string {
+	if (!value.includes('(')) return value;
+	let base: string | undefined;
 	return value.replace(
 		RAW_URL,
 		(match, quote?: string, quoted?: string, bare?: string) => {
@@ -128,7 +130,10 @@ export function rewriteCSSValueURLs(value: string, url: StompURL): string {
 				);
 				const original = routed?.url ?? target;
 				if (isLocalURL(original)) return match;
-				const resolved = new StompURL(new URL(original, url.toString()), url);
+				const resolved = new StompURL(
+					new URL(original, (base ??= url.toString())),
+					url,
+				);
 				// routed already: the page's token as it was kept, so text routed
 				// twice still reads back as the page wrote it
 				match = routed ? routed.token : keptToken(match);
@@ -163,6 +168,7 @@ export function restoreCSSValueURLs(
 	/** every url() as the page wrote it (a custom property's value) */
 	asWritten = false,
 ): string {
+	if (!value.includes('url(')) return value;
 	return value.replace(
 		QUOTED_URL,
 		(match, double?: string, single?: string, bare?: string) => {

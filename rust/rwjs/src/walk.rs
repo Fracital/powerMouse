@@ -704,7 +704,6 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			self.chain_out = false;
 			return;
 		}
-		let partial = self.partial(span);
 		// `arguments[i]` of a function's own arguments object (src/args.rs)
 		let own = !chained && matches!(m, Mem::Computed(_)) && is_arguments(m.object()) && self.own_arguments();
 		let helper = if own {
@@ -715,8 +714,6 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 		let mut seq = self.seq(span, helper);
 		self.seq_operand(&mut seq, m.object());
 		self.seq_key(&mut seq, m);
-		seq.pending.push_str(", ");
-		seq.pending.push_str(&partial);
 		if chained {
 			seq.pending.push_str(", true");
 		}
@@ -1228,10 +1225,9 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					self.cx = Cx::default();
 					return self.under(true, |walker| walker.visit_expression(&a.right));
 				}
-				let partial = self.partial(a.span);
 				let write = self.setter(|slot, value| format!("{slot} {operator} {value}"));
 				let head = self.set1_head(a.span.start, name, self.slice(id.span), write);
-				self.wrap(a.span, String::new(), format!(", {partial})"));
+				self.wrap(a.span, String::new(), ")".into());
 				self.replace(a.span.start, a.right.span().start, head);
 				// the value is the page's expression (`location = f(() => top)`)
 				self.operand(&a.right);
@@ -1261,14 +1257,13 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 					self.cx = Cx::default();
 					return self.under(true, |walker| walker.visit_expression(&a.right));
 				}
-				let partial = self.partial(a.span);
 				let write = self.setter(|slot, value| format!("{slot} {operator} {value}"));
 				let mut seq = self.seq(a.span, "set2");
 				self.seq_operand(&mut seq, m.object());
 				self.seq_key(&mut seq, m);
 				seq.pending.push_str(&format!(", {write}, "));
 				self.seq_operand(&mut seq, &a.right);
-				seq.pending.push_str(&format!(", {partial})"));
+				seq.pending.push(')');
 				self.seq_end(seq);
 			}
 		}
@@ -1349,9 +1344,8 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				if !self.options.config.routes(name) {
 					return;
 				}
-				let partial = self.partial(u.span);
 				let head = self.set1_head(u.span.start, name, self.slice(id.span), self.setter(write));
-				self.replace(u.span.start, u.span.end, format!("{head}undefined, {partial}){end}"));
+				self.replace(u.span.start, u.span.end, format!("{head}undefined){end}"));
 			}
 			target => {
 				let Some(member) = target.as_member_expression() else {
@@ -1364,12 +1358,11 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				if !self.shapes.routes_member(m, true) {
 					return self.plain_member(m, Cx::default());
 				}
-				let partial = self.partial(u.span);
 				let write = self.setter(write);
 				let mut seq = self.seq(u.span, "set2");
 				self.seq_operand(&mut seq, m.object());
 				self.seq_key(&mut seq, m);
-				seq.pending.push_str(&format!(", {write}, undefined, {partial}){end}"));
+				seq.pending.push_str(&format!(", {write}, undefined){end}"));
 				self.seq_end(seq);
 			}
 		}
@@ -1481,9 +1474,8 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			let renamed = if *shorthand { format!("location: {temp}") } else { temp.clone() };
 			self.replace(span.start, span.end, renamed);
 			assignments.push(format!(
-				"{}{temp}, {})",
+				"{}{temp})",
 				self.set1_head(0, "location", "location", write.clone()),
-				quote(&format!("(location={temp})"))
 			));
 		}
 		assignments

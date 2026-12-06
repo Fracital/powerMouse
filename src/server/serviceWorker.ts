@@ -2155,14 +2155,19 @@ async function serve(event: FetchEvent, ref: ControllerRef): Promise<Response> {
 	// the document this navigation makes is this worker's: its inject's load
 	// channel is the first its client opens (loadGrants.ts)
 	if (request.mode === 'navigate') servedLoadClient(event.resultingClientId);
-	const answer = server.router.willRoute(request.url)
-		? server.router.route(request, {
-				clientId,
-				requestClientId: event.clientId,
-				resultingClientId: event.resultingClientId,
-				isReload: (event as FetchEvent & { isReload?: boolean }).isReload,
-				waitUntil: (promise) => event.waitUntil(promise),
-			})
+	const matched = server.router.match(request.url);
+	const answer = matched
+		? server.router.route(
+				request,
+				{
+					clientId,
+					requestClientId: event.clientId,
+					resultingClientId: event.resultingClientId,
+					isReload: (event as FetchEvent & { isReload?: boolean }).isReload,
+					waitUntil: (promise) => event.waitUntil(promise),
+				},
+				matched,
+			)
 		: sealedFromHost(ref.config.codec)
 			? keptFromHost(request)
 			: fetch(request);
@@ -2953,6 +2958,30 @@ function keepBundle(url: string, hash: string): Promise<void> {
  * documents after the first of a page's process itself, the file being
  * fresh under its hash. False for any other request.
  */
+let cachedScopePath = '';
+let cachedBundleKey = '';
+let cachedBundleMap: Map<string, string> | null = null;
+function bundleMap(): Map<string, string> {
+	if (!cachedScopePath)
+		cachedScopePath = new URL(self.registration.scope).pathname;
+	let key = cachedScopePath;
+	for (const ref of controllers.values()) key += `\0${ref.config.scope}`;
+	if (cachedBundleMap && key === cachedBundleKey) return cachedBundleMap;
+	const scopes = new Set([cachedScopePath]);
+	const names = new Map<string, string>();
+	for (const [k, hash] of OWN_BUNDLES) names.set(assetName(undefined, k), hash);
+	for (const ref of controllers.values()) {
+		scopes.add(ref.config.scope);
+		for (const [k, hash] of OWN_BUNDLES)
+			names.set(assetName(ref.config.assets, k), hash);
+	}
+	const map = new Map<string, string>();
+	for (const scope of scopes)
+		for (const [name, hash] of names) map.set(`${scope}${name}`, hash);
+	cachedBundleKey = key;
+	cachedBundleMap = map;
+	return map;
+}
 function documentBundle(
 	event: FetchEvent,
 	pathname: string,
@@ -2960,24 +2989,8 @@ function documentBundle(
 ): boolean {
 	const { request } = event;
 	if (request.method !== 'GET' || !search) return false;
-	const scopes = new Set([new URL(self.registration.scope).pathname]);
-	const names = new Map<string, string>();
-	for (const [key, hash] of OWN_BUNDLES)
-		names.set(assetName(undefined, key), hash);
-	for (const ref of controllers.values()) {
-		scopes.add(ref.config.scope);
-		for (const [key, hash] of OWN_BUNDLES)
-			names.set(assetName(ref.config.assets, key), hash);
-	}
-	let own: string | undefined;
-	let known = false;
-	for (const scope of scopes)
-		for (const [name, hash] of names)
-			if (pathname === `${scope}${name}`) {
-				known = true;
-				own = hash;
-			}
-	if (!known) return false;
+	const own = bundleMap().get(pathname);
+	if (own === undefined) return false;
 	// its document's head is rewritten once this is answered (streamMarkup)
 	if (event.clientId) bundleRequested(event.clientId);
 	if (keptBundles.has(request.url)) {

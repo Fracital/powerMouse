@@ -1134,10 +1134,15 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 					rewriteAnyScript(script, willConnect);
 			}
 
+			const hasElementChild =
+				queryable !== null &&
+				Reflect.apply(firstElementOf[queryable], insert, []) !== null;
 			const result = insertElement();
 			// a frame that just connected is injected before the page can
-			// reach it by a literal name (IFrame's sweepFrames)
-			if (willConnect) client.sweepFrames?.();
+			// reach it by a literal name (IFrame's sweepFrames); a leaf
+			// non-frame element cannot introduce a frame
+			if (willConnect && (hasElementChild || isHTMLFrame(insert)))
+				client.sweepFrames?.();
 
 			if (name === 'FORM')
 				usePrototype(insert, nativeNode, () =>

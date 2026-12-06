@@ -1900,18 +1900,18 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			const AS_DECLARATION = 'content:';
 			const rewriteValue = (value: unknown) => {
 				if (typeof value !== 'string') return value;
-				if (/url\(|image-set|src\(|\\/i.test(value))
-					try {
-						const routed = modifyCSS(
-							AS_DECLARATION + value,
-							moduleClient.baseURL,
-							'declarationList',
-						);
-						if (routed.startsWith(AS_DECLARATION))
-							return routed.slice(AS_DECLARATION.length);
-					} catch (error) {
-						// not a value the parser takes: the url() tokens it has
-					}
+				if (!/url\(|image-set|src\(|\\/i.test(value)) return value;
+				try {
+					const routed = modifyCSS(
+						AS_DECLARATION + value,
+						moduleClient.baseURL,
+						'declarationList',
+					);
+					if (routed.startsWith(AS_DECLARATION))
+						return routed.slice(AS_DECLARATION.length);
+				} catch (error) {
+					// not a value the parser takes: the url() tokens it has
+				}
 				// a url( in any case or spelled with an escape
 				return /url\(|\\/i.test(value)
 					? rewriteCSSValueURLs(value, moduleClient.baseURL)

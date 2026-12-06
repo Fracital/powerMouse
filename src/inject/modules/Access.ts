@@ -944,12 +944,7 @@ export default class AccessModule extends Module<Client> {
 		// the holders this realm's scripts handed over (`src` below)
 		const holders: Function[] = [];
 		const api = {
-			get2: (
-				target: any,
-				key: any,
-				_partial?: string,
-				optional?: boolean,
-			): unknown => {
+			get2: (target: any, key: any, optional?: boolean): unknown => {
 				// an element of an array, a typed array or a string, by a number:
 				// the loops of a page's own computing, which pay this helper per
 				// element. Such a receiver is no window (see `indexed`), so it is
@@ -988,7 +983,7 @@ export default class AccessModule extends Module<Client> {
 			 * read of it is). Small, so that the engine takes it into the
 			 * page's loop: anything but a number is get2's.
 			 */
-			arg: (target: any, key: any, partial?: string): unknown => {
+			arg: (target: any, key: any): unknown => {
 				if (typeof key === 'number') {
 					const value = target[key];
 					return typeof value !== 'object' ||
@@ -999,7 +994,7 @@ export default class AccessModule extends Module<Client> {
 						? value
 						: api.get(value, key, target);
 				}
-				return api.get2(target, key, partial);
+				return api.get2(target, key);
 			},
 			/**
 			 * What an object spread spreads (`{ ...value }`, the rewriter

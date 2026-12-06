@@ -1920,7 +1920,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 			realm.Element.prototype.getAttribute,
 			(target, that: Element, args) => {
 				// only side effect this getter has is the potential to throw an illegal invocation error
-				Reflect.apply(target, that, args);
+				const nativeValue = Reflect.apply(target, that, args) as string | null;
 
 				const attribute = attributeName(that, String(args[0]));
 				if (isMarker(attribute) || isHidden(that, attribute)) return null;
@@ -1928,15 +1928,18 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				// no hook is working on the element: the DOM is the hooks'
 				// view, read natively without a prototype swap
 				if (!pendingAttributes(that)) {
+					if (
+						!moduleClient.config.obfuscateDom &&
+						attribute !== 'style' &&
+						!this.hooksAttribute(attribute)
+					)
+						return nativeValue;
 					const marker = markerPrefix() + attribute;
 					if (Reflect.apply(nativeElement.hasAttribute, that, [marker]))
 						return Reflect.apply(nativeElement.getAttribute, that, [marker]);
-					const value = Reflect.apply(nativeElement.getAttribute, that, [
-						attribute,
-					]);
-					return attribute === 'style' && typeof value === 'string'
-						? unrouteCSS(moduleClient, value, true)
-						: value;
+					return attribute === 'style' && typeof nativeValue === 'string'
+						? unrouteCSS(moduleClient, nativeValue, true)
+						: nativeValue;
 				}
 
 				return usePrototype(that, CustomElement.prototype, (element) => {
@@ -2429,20 +2432,33 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		const SELECTOR_ATTRIBUTE =
 			/\[\s*([A-Za-z_][\w-]*)\s*(?:([~|^$*]?=)\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\]\s]+)\s*([isIS])?)?\s*\]/g;
 		const marker = markerPrefix().replace(':', '\\:');
-		const rewriteSelector = (selector: unknown): string =>
-			String(selector).replace(
+		const rewriteSelector = (selector: unknown): string => {
+			const text = String(selector);
+			if (!text.includes('[')) return text;
+			return text.replace(
 				SELECTOR_ATTRIBUTE,
 				(match, name, op = '', value = '', flag = '') => {
+					const lower = name.toLowerCase();
+					if (
+						!moduleClient.config.obfuscateDom &&
+						lower !== 'type' &&
+						lower !== 'allow' &&
+						lower !== 'style' &&
+						!this.hooksAttribute(lower)
+					)
+						return match;
 					const rest = op ? `${op}${value}${flag ? ` ${flag}` : ''}` : '';
 					// (and not a type or allow the page has none of, isHidden)
-					const hidden = /^type$/i.test(name)
-						? `:not([${name}$="${hiddenSuffix()}"])`
-						: /^allow$/i.test(name)
-							? `:not([${name}="${hiddenAllow(true)}"],[${name}="${hiddenAllow(false)}"])`
-							: '';
+					const hidden =
+						lower === 'type'
+							? `:not([${name}$="${hiddenSuffix()}"])`
+							: lower === 'allow'
+								? `:not([${name}="${hiddenAllow(true)}"],[${name}="${hiddenAllow(false)}"])`
+								: '';
 					return `:is([${marker}${name}${rest}],[${name}${rest}]:not([${marker}${name}])${hidden})`;
 				},
 			);
+		};
 		const selectorCall = (target: Function, that: unknown, args: unknown[]) => {
 			if (args.length) args[0] = rewriteSelector(args[0]);
 			return Reflect.apply(target, that, args);
@@ -2637,6 +2653,20 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					return;
 				}
 
+				// Plain unhooked attributes (class, id, data-*, aria-*) need no
+				// marker, no MutationObserver drain, no prototype swap, and no
+				// appliedTab Map entry.
+				if (
+					!sink &&
+					typeof attribute === 'string' &&
+					!pendingAttributes(that) &&
+					!this.hooksAttribute(attribute) &&
+					!attribute.includes(':') &&
+					!isMarker(attribute) &&
+					!moduleClient.config.obfuscateDom
+				)
+					return Reflect.apply(target, that, [args[0], value]);
+
 				pageWrite(that, attribute, () => {
 					// an attribute no hook watches (class, aria-*, data-*) is
 					// written as the hooks' view would write it, with no swap
@@ -2683,6 +2713,18 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					typeof args[0] === 'string' ? attributeName(that, args[0]) : args[0];
 				// one the page has none of: nothing to remove
 				if (isHidden(that, attribute)) return;
+
+				// Plain unhooked attributes need no marker, MutationObserver drain,
+				// prototype swap, or appliedTab entry.
+				if (
+					typeof attribute === 'string' &&
+					!pendingAttributes(that) &&
+					!this.hooksAttribute(attribute) &&
+					!attribute.includes(':') &&
+					!isMarker(attribute) &&
+					!moduleClient.config.obfuscateDom
+				)
+					return Reflect.apply(target, that, args);
 
 				pageWrite(that, attribute, () => {
 					if (
