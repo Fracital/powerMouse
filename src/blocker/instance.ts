@@ -36,18 +36,26 @@ export function registrableDomain(host: string): string | null {
 	return getDomain(host, true);
 }
 
+const DOMAIN_CACHE_LIMIT = 512;
+
 export class BlockerInstance {
 	readonly #exports: BufferExports;
+	#domainCache = new Map<string, Uint8Array | null>();
 	constructor(module: WebAssembly.Module) {
 		const instance = new WebAssembly.Instance(module, {
 			e: {
 				r: (kind: number, ptr: number, len: number): number => {
 					if (kind !== 1) return -1;
 					const host = decoder.decode(this.#view(ptr, len));
-					const domain = registrableDomain(host);
-					if (domain === null) return -1;
-					const bytes = encoder.encode(domain);
-					if (bytes.length > len) return -1;
+					let bytes = this.#domainCache.get(host);
+					if (bytes === undefined) {
+						const domain = registrableDomain(host);
+						bytes = domain === null ? null : encoder.encode(domain);
+						if (this.#domainCache.size >= DOMAIN_CACHE_LIMIT)
+							this.#domainCache.clear();
+						this.#domainCache.set(host, bytes);
+					}
+					if (bytes === null || bytes.length > len) return -1;
 					this.#view(this.#exports.b(), bytes.length).set(bytes);
 					return bytes.length;
 				},

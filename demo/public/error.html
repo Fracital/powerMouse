@@ -114,6 +114,35 @@
 			try {
 				torMode ||= top !== self && top.PMProfile?.tor === true;
 			} catch {}
+			let isOnionSite = false;
+			if (info.url) {
+				try {
+					const host = new URL(info.url).hostname.toLowerCase();
+					isOnionSite = host.endsWith('.onion') && host.length > 6;
+				} catch {}
+			}
+			if (!torMode && isOnionSite) {
+				document.title = document.getElementById('title').textContent =
+					'Open .onion site in Tor';
+				document.getElementById('detail').textContent =
+					'This .onion address requires Tor. Click Open in Tor in the address bar or below to switch to Tor mode live.';
+				const retry = document.getElementById('retry');
+				let canOpenInTor = false;
+				try {
+					canOpenInTor =
+						top !== self && typeof top.__pmOpenInTor === 'function';
+				} catch {}
+				if (canOpenInTor) {
+					retry.textContent = 'Open in Tor';
+					retry.onclick = () => {
+						retry.disabled = true;
+						retry.textContent = 'Switching to Tor…';
+						try {
+							top.__pmOpenInTor(info.url);
+						} catch {}
+					};
+				}
+			}
 			if (torMode && (info.kind === 'transport' || info.kind === 'timeout')) {
 				const tell = (status) => {
 					const progress =

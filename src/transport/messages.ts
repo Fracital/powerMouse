@@ -707,6 +707,8 @@ export interface NavigateInfo {
 	 * controller, absent otherwise
 	 */
 	isolation?: 'wanted';
+	/** validated .onion URL advertised via the page's Onion-Location response header */
+	onionLocation?: string;
 }
 /**
  * global set by the bootstrap of a worker started from a blob: URL: the

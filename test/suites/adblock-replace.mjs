@@ -163,16 +163,29 @@ try {
 			slots[1].source === 'shim' ? 'ad-shim-slot' : 'ad-leaderboard';
 
 		const hostBeforeReveal = findHost(firstOriginId);
+		const csBefore = hostBeforeReveal
+			? getComputedStyle(hostBeforeReveal)
+			: null;
 		const beforeReveal = {
 			exists: !!hostBeforeReveal,
 			shadowClosed: hostBeforeReveal?.shadowRoot === null,
+			position: csBefore?.position,
+			opacity: csBefore?.opacity,
+			pointerEvents: csBefore?.pointerEvents,
+			width: hostBeforeReveal?.getBoundingClientRect().width ?? -1,
 			height: hostBeforeReveal?.getBoundingClientRect().height ?? -1,
 		};
 
 		first.reveal();
 		second.mount(`${fix}/creative.html?slot=2`);
 		await new Promise((r) => setTimeout(r, 150));
+		const csAfter = hostBeforeReveal
+			? getComputedStyle(hostBeforeReveal)
+			: null;
 		const afterReveal = {
+			position: csAfter?.position,
+			opacity: csAfter?.opacity,
+			pointerEvents: csAfter?.pointerEvents,
 			height: hostBeforeReveal?.getBoundingClientRect().height ?? -1,
 			width: hostBeforeReveal?.getBoundingClientRect().width ?? -1,
 			originStillConnected: doc.getElementById(firstOriginId).isConnected,
@@ -239,15 +252,22 @@ try {
 		JSON.stringify(result.preState.slots),
 	);
 	ok(
-		'mounted creative uses closed ShadowRoot and stays 0px (zero blank hole) until reveal()',
+		'mounted creative uses closed ShadowRoot offscreen with real WxH (zero flow space) until reveal()',
 		result.beforeReveal.exists &&
 			result.beforeReveal.shadowClosed &&
-			result.beforeReveal.height === 0,
+			result.beforeReveal.position === 'fixed' &&
+			result.beforeReveal.opacity === '0' &&
+			result.beforeReveal.pointerEvents === 'none' &&
+			result.beforeReveal.width >= 300 &&
+			result.beforeReveal.height > 0,
 		JSON.stringify(result.beforeReveal),
 	);
 	ok(
-		'reveal() shows replacement at IAB dimensions without mutating original ad slot',
-		result.afterReveal.height > 0 &&
+		'reveal() restores normal flow at IAB dimensions without mutating original ad slot',
+		result.afterReveal.position === 'static' &&
+			result.afterReveal.opacity === '1' &&
+			result.afterReveal.pointerEvents === 'auto' &&
+			result.afterReveal.height > 0 &&
 			result.afterReveal.width >= 300 &&
 			result.afterReveal.originStillConnected,
 		JSON.stringify(result.afterReveal),

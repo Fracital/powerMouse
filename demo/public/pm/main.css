@@ -3161,6 +3161,49 @@ input:focus-visible {
    slightly lighter navy #1c1c28 Brave uses, to read as a layer over the page.
    ------------------------------------------------------------------------- */
 
+.onionbtn {
+	flex: none;
+	height: 24px;
+	padding: 0 9px 0 7px;
+	margin-right: 4px;
+	border: 1px solid rgba(154, 106, 255, 0.55);
+	border-radius: 999px;
+	background: rgba(125, 70, 152, 0.88);
+	color: #fff;
+	font: inherit;
+	font-size: 11.5px;
+	font-weight: 600;
+	line-height: 1;
+	letter-spacing: 0.01em;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	white-space: nowrap;
+	transition:
+		background-color 0.12s ease,
+		border-color 0.12s ease,
+		opacity 0.12s ease;
+}
+.onionbtn[hidden] {
+	display: none;
+}
+.onionbtn:hover {
+	background: rgba(145, 84, 176, 0.96);
+	border-color: rgba(186, 150, 255, 0.8);
+}
+.onionbtn:active {
+	background: rgba(105, 56, 130, 0.96);
+}
+.onionbtn:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.onionIcon {
+	flex: none;
+	display: block;
+}
+
 .shieldsbtn {
 	position: relative;
 	flex: none;
@@ -3546,6 +3589,7 @@ input:focus-visible {
 	.extActions,
 	.chrome > .toolbtn:not(.menubtn),
 	#chromeStatus,
+	#toolOnion,
 	#toolShields,
 	#toolStar,
 	.cardChrome > .toolbtn,
@@ -5223,6 +5267,166 @@ input:focus-visible {
 	color: var(--pm-panel-bad);
 }
 
+/* ---- ChromeOS-style Connection / Proxy / WireGuard settings --------------- */
+.spConnHead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	margin-bottom: 4px;
+}
+.spConnHead .spSectionTitle {
+	margin: 0;
+}
+.spConnBadge {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 3px 9px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 600;
+	background: var(--pm-panel-sunken);
+	color: var(--pm-panel-text-2);
+	border: 1px solid var(--pm-panel-divider);
+	max-width: 240px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.spConnBadge::before {
+	content: '';
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	background: var(--pm-panel-text-3);
+	flex: none;
+}
+.spConnBadge.active {
+	color: var(--pm-panel-good);
+	border-color: rgba(var(--pm-panel-fg-rgb), 0.14);
+}
+.spConnBadge.active::before {
+	background: var(--pm-panel-good);
+}
+.spConnBadge.warn {
+	color: var(--pm-panel-warn);
+	border-color: rgba(var(--pm-panel-warn-rgb), 0.35);
+}
+.spConnBadge.warn::before {
+	background: var(--pm-panel-warn);
+}
+.spConnCard {
+	margin-top: 10px;
+	padding: 12px 14px;
+	border-radius: 10px;
+	background: var(--pm-panel-sunken);
+	border: 1px solid rgba(var(--pm-panel-fg-rgb), 0.08);
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+.spConnGrid {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 10px;
+}
+.spConnGrid.hostPort {
+	grid-template-columns: minmax(0, 1fr) 108px;
+}
+.spConnField {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+.spConnField label {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--pm-panel-text-2);
+}
+.spConnField .spInput,
+.spConnField .shieldsSelect {
+	width: 100%;
+	box-sizing: border-box;
+}
+.spConnHint {
+	font-size: 11px;
+	color: var(--pm-panel-text-3);
+	line-height: 1.4;
+}
+.spConnSecretRow {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+}
+.spConnSecretRow .spInput {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.spConnSecretBtn {
+	flex: none;
+	padding: 6px 9px;
+	font-size: 11px;
+}
+.spConnTools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+.spConnTextarea {
+	width: 100%;
+	min-height: 132px;
+	box-sizing: border-box;
+	padding: 9px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--pm-panel-divider);
+	background: var(--pm-panel-control);
+	color: var(--pm-panel-text);
+	font:
+		12px/1.45 ui-monospace,
+		SFMono-Regular,
+		Menlo,
+		Consolas,
+		monospace;
+	resize: vertical;
+}
+.spConnTextarea:focus-visible {
+	outline: 2px solid var(--pm-panel-accent);
+	outline-offset: 1px;
+}
+.spConnAdvanced {
+	border-top: 1px solid var(--pm-panel-divider);
+	padding-top: 8px;
+}
+.spConnAdvanced > summary {
+	cursor: pointer;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--pm-panel-text-2);
+	user-select: none;
+	list-style: none;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.spConnAdvanced > summary::before {
+	content: '▸';
+	font-size: 11px;
+	color: var(--pm-panel-text-3);
+	transition: transform 0.15s ease;
+}
+.spConnAdvanced[open] > summary::before {
+	transform: rotate(90deg);
+}
+.spConnAdvancedBody {
+	margin-top: 10px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
 @media (max-width: 560px) {
 	.shieldsPage {
 		width: calc(100vw - 16px);
@@ -5234,6 +5438,10 @@ input:focus-visible {
 	.spSettingRow,
 	.spToggleRow {
 		gap: 10px;
+	}
+	.spConnGrid,
+	.spConnGrid.hostPort {
+		grid-template-columns: minmax(0, 1fr);
 	}
 }
 

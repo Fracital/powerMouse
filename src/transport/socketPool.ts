@@ -227,6 +227,8 @@ export class SocketPool {
 	#transport: ProxyTransport | null;
 	/** by realm, then group */
 	#groups = new Map<string, Group>();
+	/** learned H2/H3 multiplexing by origin, shared across credential modes and realms */
+	#knownMultiplexed = new Map<string, boolean>();
 	/** each group's count across realms */
 	#limits = new Map<string, { active: number }>();
 	/** by urgency, then the order they came in */
@@ -291,7 +293,7 @@ export class SocketPool {
 				this.#limits.set(shared, limit);
 			}
 			group = {
-				multiplexed: false,
+				multiplexed: this.#knownMultiplexed.get(origin) ?? false,
 				active: 0,
 				limit,
 				origin,
@@ -454,6 +456,11 @@ export class SocketPool {
 				if (line) this.#line(group, version, nth, line);
 				if (version) {
 					const multiplexed = MULTIPLEXED.has(version);
+					if (this.#knownMultiplexed.size >= GROUPS_KEPT)
+						this.#knownMultiplexed.delete(
+							this.#knownMultiplexed.keys().next().value!,
+						);
+					this.#knownMultiplexed.set(group.origin, multiplexed);
 					if (multiplexed !== group.multiplexed) {
 						group.multiplexed = multiplexed;
 						// what waits for it goes now, as streams of the connection

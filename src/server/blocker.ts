@@ -230,22 +230,35 @@ export interface Decision {
 }
 
 /** the bytes and type of a `data:` URL as the crate writes a redirect resource (`data:<mime>;base64,<body>`) */
+const dataResourceCache = new Map<
+	string,
+	{ body: Uint8Array<ArrayBuffer>; type: string } | null
+>();
+const DATA_RESOURCE_CACHE_LIMIT = 64;
+
 function dataResource(
 	url: string,
 ): { body: Uint8Array<ArrayBuffer>; type: string } | null {
+	const cached = dataResourceCache.get(url);
+	if (cached !== undefined) return cached;
 	const match = /^data:([^;,]*)((?:;[^;,]*)*),(.*)$/s.exec(url);
 	if (!match) return null;
+	let result: { body: Uint8Array<ArrayBuffer>; type: string } | null;
 	try {
 		const text = /;base64$/i.test(match[2])
 			? atob(match[3])
 			: decodeURIComponent(match[3]);
-		return {
+		result = {
 			body: Uint8Array.from(text, (char) => char.charCodeAt(0)),
 			type: match[1] || 'text/plain',
 		};
 	} catch (error) {
-		return null;
+		result = null;
 	}
+	if (dataResourceCache.size >= DATA_RESOURCE_CACHE_LIMIT)
+		dataResourceCache.clear();
+	dataResourceCache.set(url, result);
+	return result;
 }
 
 /** what the crate answers for a document's cosmetic resources */
@@ -489,6 +502,7 @@ export class Blocker implements BlockerLike {
 		const stored = !force && this.#key ? await this.#stored() : null;
 		if (stored && this.#load(stored.engine, stored.resources)) {
 			this.#scripts.clear();
+			this.#cosmeticCache.clear();
 			if (Date.now() - stored.at > init.refreshMs) void this.#refresh();
 			return;
 		}
@@ -807,6 +821,7 @@ export class Blocker implements BlockerLike {
 		}
 		if (loaded) {
 			this.#scripts.clear();
+			this.#cosmeticCache.clear();
 			if (resources) await this.#store(engine, resources);
 		}
 	}
@@ -1041,15 +1056,32 @@ export class Blocker implements BlockerLike {
 			}),
 		};
 	}
-	/** the crate's cosmetic resources for a document at `url`, its scriptlets as the lists have them */
+	/** the crate's cosmetic resources for a document at `url`, memoized per hostname */
+	#cosmeticCache = new Map<string, CosmeticResources | null>();
 	cosmeticResources(url: string): CosmeticResources | null {
+		let host = '';
+		try {
+			host = new URL(url).hostname;
+		} catch {
+			// invalid URL, skip cache
+		}
+		if (host) {
+			const hit = this.#cosmeticCache.get(host);
+			if (hit !== undefined) return hit;
+		}
 		const answer = this.#call(url, OP.cosmetic);
 		if (answer === null) return null;
+		let parsed: CosmeticResources | null;
 		try {
-			return JSON.parse(answer) as CosmeticResources;
+			parsed = JSON.parse(answer) as CosmeticResources;
 		} catch (error) {
-			return null;
+			parsed = null;
 		}
+		if (host) {
+			if (this.#cosmeticCache.size >= 64) this.#cosmeticCache.clear();
+			this.#cosmeticCache.set(host, parsed);
+		}
+		return parsed;
 	}
 	/** the generic hide selectors among `classes` and `ids` a page saw, minus its `exceptions` */
 	classIds(classes: string[], ids: string[], exceptions: string[]): string[] {

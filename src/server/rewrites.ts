@@ -8089,12 +8089,15 @@ export function registerRewrites(
 				if (
 					!rewrites ||
 					partition === null ||
-					!mayKeep({
-						method: request.method,
-						requestHeaders: request.headers,
-						status: response.status,
-						responseHeaders: response.headers,
-					})
+					!mayKeep(
+						{
+							method: request.method,
+							requestHeaders: request.headers,
+							status: response.status,
+							responseHeaders: response.headers,
+						},
+						true,
+					)
 				) {
 					note.rewriteCache = 'skip';
 					const body = await BodyBytes.read(response);
@@ -9280,6 +9283,32 @@ export function registerRewrites(
 				// the client the navigation makes, which its shell hands over
 				// (DocumentClient.servedClient)
 				const served = request.navigation ? request.clientId : undefined;
+				let onionLocation: string | undefined;
+				if (
+					top &&
+					url.url.protocol === 'https:' &&
+					!url.url.hostname.toLowerCase().endsWith('.onion')
+				) {
+					const rawOnion = response.headers.get('onion-location')?.trim();
+					if (rawOnion) {
+						try {
+							const parsedOnion = new URL(rawOnion);
+							const onionHost = parsedOnion.hostname.toLowerCase();
+							if (
+								(parsedOnion.protocol === 'http:' ||
+									parsedOnion.protocol === 'https:') &&
+								onionHost.endsWith('.onion') &&
+								onionHost.length > 6 &&
+								!parsedOnion.username &&
+								!parsedOnion.password
+							) {
+								onionLocation = parsedOnion.href;
+							}
+						} catch {
+							// invalid Onion-Location header
+						}
+					}
+				}
 				// the rest of the markup is still to come: the shell goes out now,
 				// and the markup to the client as it comes (streamMarkup)
 				if (read?.rest) {
@@ -9316,6 +9345,7 @@ export function registerRewrites(
 						).href,
 						served,
 						extensionShell?.head,
+						onionLocation,
 					);
 					return encodeShell(shell.head + shell.tail(null), encoding);
 				}
@@ -9342,6 +9372,7 @@ export function registerRewrites(
 						true,
 						served,
 						extensionShell?.head,
+						onionLocation,
 					);
 					return encoding === 'utf-8' ? shell : encodeShell(shell, encoding);
 				}
@@ -9372,6 +9403,7 @@ export function registerRewrites(
 					undefined,
 					served,
 					extensionShell?.head,
+					onionLocation,
 				);
 				const first = encodeShell(head, encoding);
 				return new ReadableStream<Uint8Array>({

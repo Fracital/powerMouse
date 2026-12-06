@@ -127,13 +127,18 @@ export function sendBody(
 		// that is not ours is left to the structured clone, which copies it
 		// straight into the receiver's buffer
 		const transfer: ArrayBuffer[] = [];
+		const transferred = new Set<ArrayBuffer>();
 		const data: Uint8Array[] = [];
 		for (let i = 0; i < batch.length; i++) {
 			const chunk = batch[i];
 			const whole =
-				ownsBuffer(chunk) && !transfer.includes(chunk.buffer as ArrayBuffer);
+				ownsBuffer(chunk) && !transferred.has(chunk.buffer as ArrayBuffer);
 			const sent = whole ? chunk : new Uint8Array(chunk);
-			if (owned || !whole) transfer.push(sent.buffer as ArrayBuffer);
+			if (owned || !whole) {
+				const buf = sent.buffer as ArrayBuffer;
+				transferred.add(buf);
+				transfer.push(buf);
+			}
 			data.push(sent);
 		}
 		batch = [];
@@ -160,11 +165,12 @@ export function sendBody(
 			credit -= value.byteLength;
 			batch.push(value);
 			batched += value.byteLength;
-			// the chunks that arrive within one task go out as one message
+			// the chunks that arrive within one microtask turn go out as one message
+			// without waiting for a clamped setTimeout(0) timer tick
 			if (batched >= MESSAGE_MAX) flush();
 			else if (!scheduled) {
 				scheduled = true;
-				setTimeout(flush, 0);
+				queueMicrotask(flush);
 			}
 		}
 		flush();

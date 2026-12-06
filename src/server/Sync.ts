@@ -245,14 +245,17 @@ export function registerXhr(
 		askers.delete(id);
 		for (const wake of waiting) wake();
 		if (waiting.length) return new Response();
-		for (const [name, value] of answer)
-			await cookieStore.set({
-				name,
-				value,
-				expires,
-				path: '/',
-				sameSite: 'none',
-			});
+		await Promise.all(
+			answer.map(([name, value]) =>
+				cookieStore.set({
+					name,
+					value,
+					expires,
+					path: '/',
+					sameSite: 'none',
+				}),
+			),
+		);
 
 		return new Response();
 	});

@@ -406,6 +406,9 @@ export default class NavigateModule extends Module<DocumentClient> {
 				canGoForward: history.canStep(1),
 				icon: icon(),
 				...(client ? { client } : {}),
+				...(moduleClient.onionLocation
+					? { onionLocation: moduleClient.onionLocation }
+					: {}),
 			};
 			// the site pool: where the document is in its slot's stretch of
 			// the frame's history (a step within it changes no URL at times)

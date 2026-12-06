@@ -89,7 +89,8 @@ const JUNK_PATTERN =
 
 const SIZE_ATTR = /^(\d{2,4})x(\d{2,4})$/i;
 const MAX_CONTENT_TEXT = 180;
-const SCAN_DEBOUNCE_MS = 120;
+const SCAN_DEBOUNCE_MS = 100;
+const SELECTOR_BATCH = 48;
 
 interface IabSlot {
 	kind: AdSlotKind;
@@ -152,6 +153,7 @@ export function createAdReplace(
 	let destroyed = false;
 	const selectors = new Set<string>(initialSelectors);
 	const claimed = new WeakSet<Element>();
+	const rejected = new WeakSet<Element>();
 	const slots = new Map<string, SlotRecord>();
 	let nextId = 1;
 	let scanTimer: number | null = null;
@@ -168,15 +170,26 @@ export function createAdReplace(
 	const parentOf = (el: Element): Element | null =>
 		Reflect.apply(natives.parentElement, el, []) as Element | null;
 
-	const rectOf = (el: Element): DOMRect =>
-		Reflect.apply(natives.getBoundingClientRect, el, []) as DOMRect;
+	const connected = (el: Element): boolean =>
+		Boolean(Reflect.apply(natives.isConnected, el, []));
+
+	const contains = (outer: Element, inner: Element): boolean =>
+		Boolean(Reflect.apply(natives.contains, outer, [inner]));
+
+	const hasAny = (el: Element, selector: string): boolean =>
+		Reflect.apply(natives.elementQueryOne, el, [selector]) !== null;
 
 	const setStyleProp = (el: Element, prop: string, val: string, imp = '') => {
 		const style = natives.styleOf(el);
 		if (style) Reflect.apply(natives.setProperty, style, [prop, val, imp]);
 	};
 
-	const isJunkOrContent = (el: Element): boolean => {
+	const isJunkOrContent = (
+		el: Element,
+		vpWidth: number,
+		vpHeight: number,
+		rectOf: (node: Element) => DOMRect,
+	): boolean => {
 		const tag = tagOf(el);
 		if (SKIP_TAGS.has(tag)) return true;
 		const id = attr(el, 'id') || '';
@@ -191,49 +204,45 @@ export function createAdReplace(
 		)
 			return true;
 		// Never replace containers holding semantic content or video players
-		if (queryAll(el, 'article,main,video,form').length > 0) return true;
-		const text = String(
-			Reflect.apply(natives.textContent, el, []) || '',
-		).trim();
-		if (text.length > MAX_CONTENT_TEXT) return true;
-		// Check computed style for fixed fullscreen overlays
+		if (hasAny(el, 'article,main,video,form')) return true;
+		// Check computed style for fixed fullscreen overlays (including display:none)
 		try {
 			const cs = Reflect.apply(natives.getComputedStyle, global, [
 				el,
 			]) as CSSStyleDeclaration;
 			const pos = Reflect.apply(natives.getPropertyValue, cs, ['position']);
 			if (pos === 'fixed') {
-				const r = rectOf(el);
-				if (
-					r.width >= global.innerWidth * 0.4 &&
-					r.height >= global.innerHeight * 0.4
-				)
-					return true;
+				const cw = parseFloat(
+					String(Reflect.apply(natives.getPropertyValue, cs, ['width']) || ''),
+				);
+				const ch = parseFloat(
+					String(Reflect.apply(natives.getPropertyValue, cs, ['height']) || ''),
+				);
+				const r = cw > 0 && ch > 0 ? { width: cw, height: ch } : rectOf(el);
+				if (r.width >= vpWidth * 0.4 && r.height >= vpHeight * 0.4) return true;
 			}
 		} catch {
 			// ignore
 		}
+		const text = String(
+			Reflect.apply(natives.textContent, el, []) || '',
+		).trim();
+		if (text.length > MAX_CONTENT_TEXT) return true;
 		return false;
 	};
 
 	const hasClaimedAncestorOrDescendant = (el: Element): boolean => {
-		let cur: Element | null = el;
-		while (cur) {
-			if (claimed.has(cur)) return true;
-			cur = parentOf(cur);
-		}
-		for (const rec of slots.values()) {
-			let p = parentOf(rec.origin);
-			while (p) {
-				if (p === el) return true;
-				p = parentOf(p);
-			}
-		}
+		if (claimed.has(el)) return true;
+		for (const rec of slots.values())
+			if (contains(rec.origin, el) || contains(el, rec.origin)) return true;
 		return false;
 	};
 
-	const measureSlot = (el: Element): IabSlot | null => {
-		const vpWidth = global.innerWidth || 1280;
+	const measureSlot = (
+		el: Element,
+		vpWidth: number,
+		rectOf: (node: Element) => DOMRect,
+	): IabSlot | null => {
 		const explicit = attr(el, 'data-stomp-ad-size');
 		if (explicit) {
 			const m = SIZE_ATTR.exec(explicit.trim());
@@ -244,7 +253,6 @@ export function createAdReplace(
 				if (matched) return { ...matched, width: w, height: h };
 			}
 		}
-		// Inspect inline width/height or current box before falling back to parent width
 		let w = 0;
 		let h = 0;
 		const style = natives.styleOf(el);
@@ -261,6 +269,25 @@ export function createAdReplace(
 			if (Number.isFinite(sh) && sh > 0) h = sh;
 		}
 		if (!w) {
+			try {
+				const cs = Reflect.apply(natives.getComputedStyle, global, [
+					el,
+				]) as CSSStyleDeclaration;
+				const cw = parseFloat(
+					String(Reflect.apply(natives.getPropertyValue, cs, ['width']) || ''),
+				);
+				const ch = parseFloat(
+					String(Reflect.apply(natives.getPropertyValue, cs, ['height']) || ''),
+				);
+				if (Number.isFinite(cw) && cw >= 120) {
+					w = cw;
+					if (Number.isFinite(ch) && ch > 0) h = ch;
+				}
+			} catch {
+				// ignore
+			}
+		}
+		if (!w) {
 			const r = rectOf(el);
 			if (r.width >= 120) {
 				w = r.width;
@@ -268,7 +295,6 @@ export function createAdReplace(
 			}
 		}
 		if (!w) {
-			// Walk up to the first visible parent container to infer slot width
 			let p = parentOf(el);
 			for (let depth = 0; p && depth < 4; depth++, p = parentOf(p)) {
 				const pr = rectOf(p);
@@ -281,12 +307,37 @@ export function createAdReplace(
 		return matchIabSlot(w, h, vpWidth);
 	};
 
-	const claimCandidate = (el: Element, source: 'cosmetic' | 'shim') => {
+	const collapseSlot = (record: SlotRecord) => {
+		record.revealed = false;
+		if (record.host) {
+			try {
+				Reflect.apply(natives.remove, record.host, []);
+			} catch {
+				// already detached
+			}
+			record.host = null;
+		}
+	};
+
+	const claimCandidate = (
+		el: Element,
+		source: 'cosmetic' | 'shim',
+		vpWidth: number,
+		vpHeight: number,
+		rectOf: (node: Element) => DOMRect,
+	) => {
 		if (destroyed || slots.size >= maxSlots) return;
+		if (claimed.has(el) || rejected.has(el)) return;
 		if (!parentOf(el)) return;
 		if (hasClaimedAncestorOrDescendant(el)) return;
-		if (source === 'cosmetic' && isJunkOrContent(el)) return;
-		const measured = measureSlot(el);
+		if (
+			source === 'cosmetic' &&
+			isJunkOrContent(el, vpWidth, vpHeight, rectOf)
+		) {
+			rejected.add(el);
+			return;
+		}
+		const measured = measureSlot(el, vpWidth, rectOf);
 		if (!measured) return;
 		claimed.add(el);
 		const slotId = `stomp-slot-${nextId++}`;
@@ -310,27 +361,68 @@ export function createAdReplace(
 		});
 	};
 
+	const queryBatched = (list: string[], visit: (el: Element) => void) => {
+		for (
+			let i = 0;
+			i < list.length && slots.size < maxSlots;
+			i += SELECTOR_BATCH
+		) {
+			const chunk = list.slice(i, i + SELECTOR_BATCH);
+			try {
+				const matched = queryAll(document, chunk.join(','));
+				for (const el of matched) {
+					if (slots.size >= maxSlots) return;
+					visit(el);
+				}
+			} catch {
+				// One bad selector in the chunk: fall back per-selector and drop invalid ones
+				for (const sel of chunk) {
+					if (slots.size >= maxSlots) return;
+					try {
+						for (const el of queryAll(document, sel)) {
+							if (slots.size >= maxSlots) return;
+							visit(el);
+						}
+					} catch {
+						selectors.delete(sel);
+					}
+				}
+			}
+		}
+	};
+
 	const runScan = () => {
 		scanTimer = null;
-		if (destroyed || slots.size >= maxSlots) return;
+		if (destroyed) return;
+		// Prune slots whose origin was unmounted by React/Next.js hydration or SPA nav
+		for (const [id, rec] of slots) {
+			if (!connected(rec.origin)) {
+				collapseSlot(rec);
+				slots.delete(id);
+			}
+		}
+		if (slots.size >= maxSlots) return;
+		const vpWidth = global.innerWidth || 1280;
+		const vpHeight = global.innerHeight || 800;
+		const rectCache = new Map<Element, DOMRect>();
+		const rectOf = (node: Element): DOMRect => {
+			let r = rectCache.get(node);
+			if (!r) {
+				r = Reflect.apply(natives.getBoundingClientRect, node, []) as DOMRect;
+				rectCache.set(node, r);
+			}
+			return r;
+		};
 		// 1. Explicit host SDK shim slots take priority
 		for (const el of queryAll(document, '[data-stomp-ad-slot]')) {
 			if (slots.size >= maxSlots) return;
-			claimCandidate(el, 'shim');
+			claimCandidate(el, 'shim', vpWidth, vpHeight, rectOf);
 		}
-		// 2. Cosmetic selectors matched by uBlock Origin
-		for (const selector of selectors) {
-			if (slots.size >= maxSlots) return;
-			let matched: Element[];
-			try {
-				matched = queryAll(document, selector);
-			} catch {
-				continue;
-			}
-			for (const el of matched) {
-				if (slots.size >= maxSlots) return;
-				claimCandidate(el, 'cosmetic');
-			}
+		// 2. Cosmetic selectors matched by uBlock Origin (batched to avoid O(S*DOM))
+		if (selectors.size && slots.size < maxSlots) {
+			queryBatched([...selectors], (el) =>
+				claimCandidate(el, 'cosmetic', vpWidth, vpHeight, rectOf),
+			);
 		}
 	};
 
@@ -345,23 +437,16 @@ export function createAdReplace(
 	const revealHost = (record: SlotRecord) => {
 		if (destroyed || !record.host || record.revealed) return;
 		record.revealed = true;
+		setStyleProp(record.host, 'position', 'static', 'important');
+		setStyleProp(record.host, 'left', 'auto', 'important');
+		setStyleProp(record.host, 'top', 'auto', 'important');
+		setStyleProp(record.host, 'opacity', '1', 'important');
+		setStyleProp(record.host, 'pointer-events', 'auto', 'important');
 		setStyleProp(record.host, 'display', 'block', 'important');
 		setStyleProp(record.host, 'width', `${record.width}px`, 'important');
 		setStyleProp(record.host, 'height', `${record.height}px`, 'important');
 		setStyleProp(record.host, 'max-width', '100%', 'important');
 		setStyleProp(record.host, 'margin', '8px auto', 'important');
-	};
-
-	const collapseSlot = (record: SlotRecord) => {
-		record.revealed = false;
-		if (record.host) {
-			try {
-				Reflect.apply(natives.remove, record.host, []);
-			} catch {
-				// already detached
-			}
-			record.host = null;
-		}
 	};
 
 	const mountSlot = (
@@ -370,17 +455,31 @@ export function createAdReplace(
 		options?: AdSlotMountOptions,
 	) => {
 		if (destroyed) return;
+		if (!connected(record.origin) || !parentOf(record.origin)) {
+			collapseSlot(record);
+			slots.delete(record.slotId);
+			return;
+		}
 		collapseSlot(record);
 		if (options?.width && options.width > 0) record.width = options.width;
 		if (options?.height && options.height > 0) record.height = options.height;
 		// Insert a separate sibling host with a closed ShadowRoot so we never
 		// mutate or delete the page's own ad slot DOM (keeps anti-adblockers asleep).
+		// Keep the host out of normal document flow (zero blank hole!) with its
+		// real WxH dimensions offscreen until load/reveal so Chromium fetches the
+		// iframe immediately and creative scripts inside measure the true WxH.
 		const host = Reflect.apply(natives.createElement, document, [
 			'div',
 		]) as HTMLElement;
 		setStyleProp(host, 'all', 'initial', 'important');
-		// Stay completely collapsed (zero blank hole) until creative loads/signals ready
-		setStyleProp(host, 'display', 'none', 'important');
+		setStyleProp(host, 'display', 'block', 'important');
+		setStyleProp(host, 'position', 'fixed', 'important');
+		setStyleProp(host, 'left', '-9999px', 'important');
+		setStyleProp(host, 'top', '0', 'important');
+		setStyleProp(host, 'width', `${record.width}px`, 'important');
+		setStyleProp(host, 'height', `${record.height}px`, 'important');
+		setStyleProp(host, 'opacity', '0', 'important');
+		setStyleProp(host, 'pointer-events', 'none', 'important');
 		setStyleProp(host, 'box-sizing', 'border-box', 'important');
 		setStyleProp(host, 'overflow', 'hidden', 'important');
 		setStyleProp(host, 'contain', 'layout style', 'important');
@@ -396,7 +495,6 @@ export function createAdReplace(
 		setStyleProp(iframe, 'height', '100%', 'important');
 		setStyleProp(iframe, 'display', 'block', 'important');
 		Reflect.apply(natives.setAttribute, iframe, ['scrolling', 'no']);
-		Reflect.apply(natives.setAttribute, iframe, ['loading', 'lazy']);
 		if (options?.sandbox)
 			Reflect.apply(natives.setAttribute, iframe, ['sandbox', options.sandbox]);
 
@@ -436,6 +534,10 @@ export function createAdReplace(
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
+			if (scanTimer !== null) {
+				Reflect.apply(natives.clearTimeout, global, [scanTimer]);
+				scanTimer = null;
+			}
 			for (const record of slots.values()) collapseSlot(record);
 			slots.clear();
 		},

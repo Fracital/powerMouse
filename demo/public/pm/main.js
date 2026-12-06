@@ -466,12 +466,283 @@ let WEB_TRANSPORT =
 			(CFG.webTransport || true)
 		: CFG.webTransport);
 const UPSTREAM_PROXY_KEY = 'stomp-demo:proxy';
-function savedUpstreamProxy() {
+const DEFAULT_PROXY_PORTS = {
+	socks5: 1080,
+	socks4a: 1080,
+	socks4: 1080,
+	http: 8080,
+	https: 443,
+};
+function decodeBase64ByteLen(value) {
+	const trimmed = String(value || '').trim();
+	if (!trimmed) return -1;
 	try {
-		return (UI_STORAGE.getItem(UPSTREAM_PROXY_KEY) || '').trim();
+		return atob(trimmed).length;
 	} catch {
-		return '';
+		return -1;
 	}
+}
+function parseWgIniClient(text) {
+	let section = '';
+	const out = {
+		privateKey: '',
+		peerPublicKey: '',
+		endpoint: '',
+		address: '',
+		presharedKey: '',
+		dns: '',
+		mtu: '',
+		keepalive: '',
+	};
+	for (const rawLine of String(text || '').split(/\r?\n/)) {
+		const line = rawLine.replace(/[#;].*$/, '').trim();
+		if (!line) continue;
+		const sec = line.match(/^\[(.+)\]$/);
+		if (sec) {
+			section = sec[1].trim().toLowerCase();
+			continue;
+		}
+		const eq = line.indexOf('=');
+		if (eq < 0) continue;
+		const key = line.slice(0, eq).trim().toLowerCase();
+		const val = line.slice(eq + 1).trim();
+		if (section === 'interface') {
+			if (key === 'privatekey') out.privateKey = val;
+			else if (key === 'address') out.address = val.split(',')[0].trim();
+			else if (key === 'dns') out.dns = val.split(',')[0].trim();
+			else if (key === 'mtu') out.mtu = val;
+		} else if (section === 'peer') {
+			if (key === 'publickey') out.peerPublicKey = val;
+			else if (key === 'presharedkey') out.presharedKey = val;
+			else if (key === 'endpoint') out.endpoint = val;
+			else if (key === 'persistentkeepalive') out.keepalive = val;
+		}
+	}
+	return out;
+}
+function formatWgIniClient(wg) {
+	const iface = ['[Interface]'];
+	if (wg.privateKey) iface.push(`PrivateKey = ${wg.privateKey}`);
+	if (wg.address) iface.push(`Address = ${wg.address}`);
+	if (wg.dns) iface.push(`DNS = ${wg.dns}`);
+	if (wg.mtu) iface.push(`MTU = ${wg.mtu}`);
+	const peer = ['[Peer]'];
+	if (wg.peerPublicKey) peer.push(`PublicKey = ${wg.peerPublicKey}`);
+	if (wg.presharedKey) peer.push(`PresharedKey = ${wg.presharedKey}`);
+	if (wg.endpoint) peer.push(`Endpoint = ${wg.endpoint}`);
+	if (wg.keepalive) peer.push(`PersistentKeepalive = ${wg.keepalive}`);
+	return `${iface.join('\n')}\n\n${peer.join('\n')}\n`;
+}
+function parseConnectionString(raw) {
+	const text = String(raw || '').trim();
+	if (!text) return { mode: 'direct' };
+	if (text.startsWith('{')) {
+		try {
+			const parsed = JSON.parse(text);
+			if (parsed && parsed.mode === 'proxy') {
+				return {
+					mode: 'proxy',
+					type: parsed.type || 'socks5',
+					host: String(parsed.host || '').trim(),
+					port:
+						Number(parsed.port) ||
+						DEFAULT_PROXY_PORTS[parsed.type || 'socks5'] ||
+						1080,
+					username: String(parsed.username || ''),
+					password: String(parsed.password || ''),
+				};
+			}
+			if (parsed && parsed.mode === 'wireguard') {
+				return {
+					mode: 'wireguard',
+					privateKey: String(parsed.privateKey || '').trim(),
+					peerPublicKey: String(parsed.peerPublicKey || '').trim(),
+					endpoint: String(parsed.endpoint || '').trim(),
+					address: String(parsed.address || '').trim(),
+					presharedKey: String(parsed.presharedKey || '').trim(),
+					dns: String(parsed.dns || '').trim(),
+					mtu: parsed.mtu ? String(parsed.mtu) : '',
+					keepalive: parsed.keepalive ? String(parsed.keepalive) : '',
+					bridge: String(parsed.bridge || '').trim(),
+					module: String(parsed.module || '').trim(),
+				};
+			}
+			return { mode: 'direct' };
+		} catch {
+			return { mode: 'direct' };
+		}
+	}
+	if (/^\[interface\]/i.test(text)) {
+		return {
+			mode: 'wireguard',
+			...parseWgIniClient(text),
+			bridge: '',
+			module: '',
+		};
+	}
+	try {
+		const url = new URL(text);
+		const proto = url.protocol.replace(/:$/, '').toLowerCase();
+		if (proto === 'wireguard' || proto === 'wg') {
+			const p = url.searchParams;
+			const port = url.port || '51820';
+			const host = url.hostname.includes(':')
+				? `[${url.hostname}]`
+				: url.hostname;
+			return {
+				mode: 'wireguard',
+				privateKey: p.get('privateKey') || p.get('private_key') || '',
+				peerPublicKey:
+					p.get('publicKey') ||
+					p.get('peerPublicKey') ||
+					p.get('public_key') ||
+					'',
+				endpoint: host ? `${host}:${port}` : '',
+				address: p.get('address') || '10.0.0.2/32',
+				presharedKey: p.get('presharedKey') || p.get('psk') || '',
+				dns: p.get('dns') || '',
+				mtu: p.get('mtu') || '',
+				keepalive: p.get('keepalive') || '',
+				bridge: p.get('bridge') || '',
+				module: p.get('module') || '',
+			};
+		}
+		const typeMap = {
+			socks5: 'socks5',
+			socks5h: 'socks5',
+			socks: 'socks5',
+			socks4: 'socks4',
+			socks4a: 'socks4a',
+			http: 'http',
+			https: 'https',
+		};
+		const type = typeMap[proto];
+		if (type) {
+			return {
+				mode: 'proxy',
+				type,
+				host: url.hostname,
+				port: Number(url.port) || DEFAULT_PROXY_PORTS[type],
+				username: decodeURIComponent(url.username || ''),
+				password: decodeURIComponent(url.password || ''),
+			};
+		}
+	} catch {}
+	return { mode: 'direct' };
+}
+function loadConnectionConfig() {
+	try {
+		return parseConnectionString(UI_STORAGE.getItem(UPSTREAM_PROXY_KEY) || '');
+	} catch {
+		return { mode: 'direct' };
+	}
+}
+function formatConnectionSummary(cfg) {
+	if (!cfg || cfg.mode === 'direct') return '';
+	if (cfg.mode === 'proxy') {
+		const auth = cfg.username ? `${encodeURIComponent(cfg.username)}@` : '';
+		const host =
+			cfg.host.includes(':') && !cfg.host.startsWith('[')
+				? `[${cfg.host}]`
+				: cfg.host;
+		return `${cfg.type}://${auth}${host}:${cfg.port}`;
+	}
+	if (cfg.mode === 'wireguard') {
+		return cfg.endpoint ? `wireguard://${cfg.endpoint}` : 'wireguard';
+	}
+	return '';
+}
+function formatConnectionBadge(cfg) {
+	if (TOR_REQUESTED) return { label: 'Tor', tone: 'active' };
+	if (!cfg || cfg.mode === 'direct') return { label: 'Direct', tone: '' };
+	if (cfg.mode === 'proxy') {
+		return {
+			label: `${cfg.type.toUpperCase()} · ${cfg.host}:${cfg.port}`,
+			tone: 'active',
+		};
+	}
+	if (cfg.mode === 'wireguard') {
+		return {
+			label: `WireGuard · ${cfg.endpoint || cfg.bridge || 'configured'}`,
+			tone: 'active',
+		};
+	}
+	return { label: 'Direct', tone: '' };
+}
+function validateConnectionConfig(cfg) {
+	if (!cfg || cfg.mode === 'direct') return null;
+	if (cfg.mode === 'proxy') {
+		if (!cfg.host) return 'Proxy host is required.';
+		const port = Number(cfg.port);
+		if (!Number.isInteger(port) || port < 1 || port > 65535)
+			return 'Proxy port must be an integer between 1 and 65535.';
+		return null;
+	}
+	if (cfg.mode === 'wireguard') {
+		if (decodeBase64ByteLen(cfg.privateKey) !== 32)
+			return 'WireGuard PrivateKey must be 32-byte base64.';
+		if (decodeBase64ByteLen(cfg.peerPublicKey) !== 32)
+			return 'WireGuard Peer PublicKey must be 32-byte base64.';
+		if (cfg.presharedKey && decodeBase64ByteLen(cfg.presharedKey) !== 32)
+			return 'WireGuard PresharedKey must be 32-byte base64.';
+		if (!cfg.endpoint || !cfg.endpoint.includes(':'))
+			return 'WireGuard Endpoint must be host:port.';
+		if (!cfg.address)
+			return 'WireGuard Interface Address (e.g. 10.66.66.2/32) is required.';
+		if (cfg.bridge && !/^wss?:\/\//i.test(cfg.bridge))
+			return 'Wisp bridge URL must start with wss:// or ws://.';
+		if (!cfg.bridge && !cfg.module)
+			return 'Set a Wisp bridge URL (wss://...) or a WireGuard WASM module URL under Advanced.';
+		if (cfg.mtu) {
+			const mtu = Number(cfg.mtu);
+			if (!Number.isInteger(mtu) || mtu < 576 || mtu > 65535)
+				return 'WireGuard MTU must be between 576 and 65535.';
+		}
+		if (cfg.keepalive) {
+			const ka = Number(cfg.keepalive);
+			if (!Number.isInteger(ka) || ka < 0 || ka > 65535)
+				return 'WireGuard PersistentKeepalive must be a non-negative integer.';
+		}
+		return null;
+	}
+	return 'Unknown connection mode.';
+}
+function savedUpstreamProxy() {
+	const cfg = loadConnectionConfig();
+	if (cfg.mode === 'proxy' && cfg.host) {
+		return {
+			type: cfg.type,
+			host: cfg.host,
+			port: Number(cfg.port) || DEFAULT_PROXY_PORTS[cfg.type] || 1080,
+			...(cfg.username && { username: cfg.username }),
+			...(cfg.password && { password: cfg.password }),
+		};
+	}
+	if (cfg.mode === 'wireguard' && cfg.privateKey && cfg.peerPublicKey) {
+		return {
+			type: 'wireguard',
+			privateKey: cfg.privateKey,
+			peerPublicKey: cfg.peerPublicKey,
+			endpoint: cfg.endpoint,
+			address: cfg.address,
+			...(cfg.presharedKey && { presharedKey: cfg.presharedKey }),
+			...(cfg.dns && { dns: cfg.dns }),
+			...(cfg.mtu && { mtu: Number(cfg.mtu) }),
+			...(cfg.keepalive && { keepalive: Number(cfg.keepalive) }),
+			...(cfg.bridge && { bridge: cfg.bridge }),
+			...(cfg.module && { module: cfg.module }),
+		};
+	}
+	return null;
+}
+function persistConnectionConfig(cfg) {
+	try {
+		if (!cfg || cfg.mode === 'direct')
+			UI_STORAGE.removeItem(UPSTREAM_PROXY_KEY);
+		else UI_STORAGE.setItem(UPSTREAM_PROXY_KEY, JSON.stringify(cfg));
+	} catch {}
+	if (upstreamProxyInput)
+		upstreamProxyInput.value = formatConnectionSummary(cfg);
 }
 function syncProfileGlobals() {
 	TOR_REQUESTED = PMProfile.tor;
@@ -1711,7 +1982,10 @@ const controllerCallbacks = {
 		tab.reported = info.url;
 		tab.stayedOn = null;
 		settleGoing(tab);
-		if (!tab.goingTo) tab.url = info.url;
+		if (!tab.goingTo) {
+			tab.url = info.url;
+			tab.onionLocation = info.onionLocation ?? null;
+		}
 		tab.icon = info.icon;
 		recordUrl(tab);
 		// its load ended before its address was known: the page is there
@@ -1951,7 +2225,9 @@ async function switchTorMode(enable) {
 			: { state: 'off', progress: 0, summary: '' };
 		if (TOR_REQUESTED) showTorStatus();
 		if (upstreamProxyInput) {
-			upstreamProxyInput.value = savedUpstreamProxy();
+			upstreamProxyInput.value = formatConnectionSummary(
+				loadConnectionConfig(),
+			);
 			upstreamProxyInput.disabled = TOR_REQUESTED;
 		}
 		transportSelect.disabled = TOR_REQUESTED;
@@ -2008,6 +2284,8 @@ async function switchTorMode(enable) {
 	} finally {
 		torSwitching = false;
 		torToggle.disabled = !TOR_CLIENT && !TOR_REQUESTED;
+		if (shieldsPageOpen() && shieldsPage.dataset.view === 'settings')
+			buildSettingsPage();
 	}
 }
 
@@ -2102,6 +2380,7 @@ function createTab(id = 0, at = tabs.length) {
 		goingTo: null, // { url, from }: a navigation not yet committed (navigate)
 		stayedOn: null, // the URL a stopped navigation left the tab on, until it reports
 		reported: null, // the URL the tab's document last reported
+		onionLocation: null, // validated Onion-Location header advertised by the page
 		icon: null, // the icon the page declared (NavigateInfo.icon)
 		iconPort: null, // its document's port for fetching that icon (ICON_HOOK)
 		tokenPort: null, // a Discord page's port for its login token (TOKEN_HOOK)
@@ -3199,7 +3478,10 @@ async function navigate(input, { newTab = false, at, tab: into = null } = {}) {
 	// (a same-document navigation, which loads nothing)
 	const sameDocument =
 		url.includes('#') && from && url.split('#')[0] === from.split('#')[0];
-	if (!sameDocument) setLoading(tab, true);
+	if (!sameDocument) {
+		setLoading(tab, true);
+		tab.onionLocation = null;
+	}
 	// a fresh navigation: the blocked count starts over for this tab's page
 	blockedCounts.set(tab.frame, 0);
 	if (tab === activeTab) omni.url.value = barUrl(url);
@@ -3737,8 +4019,77 @@ function syncToolbar() {
 	syncReload();
 	syncStar($('toolStar'), tab);
 	syncTokenButton();
+	syncOnionButton();
 	syncShields();
 }
+
+function isOnionUrl(url) {
+	if (!url) return false;
+	try {
+		const host = new URL(url).hostname.toLowerCase();
+		return host.endsWith('.onion') && host.length > 6;
+	} catch {
+		return false;
+	}
+}
+
+function onionTargetForTab(tab) {
+	if (!tab) return null;
+	if (tab.onionLocation) {
+		return {
+			url: tab.onionLocation,
+			label: TOR_REQUESTED ? '.onion' : '.onion available',
+			title: TOR_REQUESTED
+				? `Open ${tab.onionLocation}`
+				: `Open .onion version in Tor (${tab.onionLocation})`,
+		};
+	}
+	const current = tab.goingTo?.url || pageUrl(tab) || tab.url;
+	if (!TOR_REQUESTED && isOnionUrl(current)) {
+		return {
+			url: current,
+			label: 'Open in Tor',
+			title: `Connect to ${current} over Tor`,
+		};
+	}
+	return null;
+}
+
+function syncOnionButton() {
+	const button = $('toolOnion');
+	if (!button) return;
+	const target = onionTargetForTab(activeTab);
+	if (!target) {
+		button.hidden = true;
+		button.dataset.onionUrl = '';
+		return;
+	}
+	button.hidden = false;
+	button.dataset.onionUrl = target.url;
+	button.title = TOR_CLIENT || TOR_REQUESTED ? target.title : TOR_UNAVAILABLE;
+	button.disabled = (!TOR_CLIENT && !TOR_REQUESTED) || torSwitching;
+	const label = $('onionLabel');
+	if (label) label.textContent = target.label;
+}
+
+async function openInTor(targetUrl) {
+	if (!targetUrl) return;
+	if (!TOR_REQUESTED) {
+		if (!TOR_CLIENT) {
+			setStatus(TOR_UNAVAILABLE, true);
+			return;
+		}
+		await switchTorMode(true);
+		if (!TOR_REQUESTED || !controller) return;
+	}
+	await navigate(targetUrl);
+}
+globalThis.__pmOpenInTor = openInTor;
+
+$('toolOnion')?.addEventListener('click', () => {
+	const target = $('toolOnion')?.dataset.onionUrl;
+	if (target) void openInTor(target);
+});
 
 /** whether a URL's real host is Discord: discord.com or a subdomain of it */
 function isDiscordHost(url) {
@@ -4349,14 +4700,21 @@ adblockToggle.addEventListener('change', () => {
 });
 
 if (upstreamProxyInput) {
-	upstreamProxyInput.value = savedUpstreamProxy();
+	upstreamProxyInput.value = formatConnectionSummary(loadConnectionConfig());
 	upstreamProxyInput.disabled = TOR_REQUESTED;
 	const applyUpstreamProxy = async () => {
 		const value = upstreamProxyInput.value.trim();
-		try {
-			if (value) UI_STORAGE.setItem(UPSTREAM_PROXY_KEY, value);
-			else UI_STORAGE.removeItem(UPSTREAM_PROXY_KEY);
-		} catch {}
+		const parsed = parseConnectionString(value);
+		if (value && parsed.mode === 'direct') {
+			setStatus(
+				'Invalid proxy URL (use socks5://, http://, or Settings > Connection)',
+				true,
+			);
+			return;
+		}
+		persistConnectionConfig(parsed);
+		if (shieldsPageOpen() && shieldsPage.dataset.view === 'settings')
+			buildSettingsPage();
 		if (!TOR_REQUESTED) await switchTransport(preferredTransport());
 	};
 	upstreamProxyInput.addEventListener('change', applyUpstreamProxy);
@@ -10189,6 +10547,15 @@ function buildSettingsPage() {
 				<h3 class="spSectionTitle" id="spPageModeTitle">Page appearance</h3>
 				<p class="spSectionNote">Whether websites are shown light or dark, as Chrome's mode sets it: what pages read for prefers-color-scheme and send as Sec-CH-Prefers-Color-Scheme. Open pages change with it.</p>
 				<div class="spThemes" id="spPageModes" role="radiogroup" aria-labelledby="spPageModeTitle"></div>
+			</section>
+			<section class="spSection" id="spConnection">
+				<div class="spConnHead">
+					<h3 class="spSectionTitle" id="spConnTitle">Connection</h3>
+					<span class="spConnBadge" id="spConnBadge"></span>
+				</div>
+				<p class="spSectionNote">Configure how proxied traffic leaves the relay. Changes apply live without reloading your tabs.</p>
+				<div class="spThemes" id="spConnModes" role="radiogroup" aria-labelledby="spConnTitle"></div>
+				<div id="spConnCard"></div>
 			</section>${
 				OFFLINE
 					? `
@@ -10222,8 +10589,411 @@ function buildSettingsPage() {
 	});
 	radioKeys(page('#spThemes'), '.spThemePick');
 	radioKeys(page('#spPageModes'), '.spModePick');
+	radioKeys(page('#spConnModes'), '.spConnPick');
 	renderThemes();
 	renderPageModes();
+	renderConnectionSettings();
+}
+
+function renderConnectionSettings(selectedMode) {
+	const modesEl = shieldsPage.querySelector('#spConnModes');
+	const cardEl = shieldsPage.querySelector('#spConnCard');
+	const badgeEl = shieldsPage.querySelector('#spConnBadge');
+	const statusEl = shieldsPage.querySelector('#spStatus');
+	if (!modesEl || !cardEl || !badgeEl) return;
+
+	const saved = loadConnectionConfig();
+	const activeMode = selectedMode ?? (TOR_REQUESTED ? 'tor' : saved.mode);
+	const badgeInfo = formatConnectionBadge(saved);
+	badgeEl.textContent = badgeInfo.label;
+	badgeEl.className = `spConnBadge${badgeInfo.tone ? ` ${badgeInfo.tone}` : ''}`;
+
+	const setConnStatus = (text, bad = false) => {
+		if (!statusEl) return;
+		statusEl.textContent = text;
+		statusEl.className = `spStatus${text ? ' show' : ''}${bad ? ' bad' : ''}`;
+	};
+
+	const modeOptions = [
+		{ id: 'direct', label: 'Direct', note: 'Wisp relay' },
+		{ id: 'proxy', label: 'Proxy', note: 'SOCKS / HTTP' },
+		{ id: 'wireguard', label: 'WireGuard', note: 'VPN tunnel' },
+		...(TOR_CLIENT ? [{ id: 'tor', label: 'Tor', note: '.onion + exit' }] : []),
+	];
+	modesEl.innerHTML = modeOptions
+		.map(
+			(m) => `
+			<button class="spThemePick spConnPick" type="button" role="radio"
+				aria-checked="${activeMode === m.id ? 'true' : 'false'}"
+				tabindex="${activeMode === m.id ? '0' : '-1'}"
+				data-conn-mode="${m.id}">
+				<span class="spThemeMark" aria-hidden="true"></span>
+				<span class="spThemeName">${escapeHtml(m.label)}</span>
+				<span class="spThemeNote">${escapeHtml(m.note)}</span>
+			</button>`,
+		)
+		.join('');
+	for (const btn of modesEl.querySelectorAll('.spConnPick')) {
+		btn.addEventListener('click', () => {
+			setConnStatus('');
+			renderConnectionSettings(btn.dataset.connMode);
+		});
+	}
+
+	if (activeMode === 'direct') {
+		cardEl.innerHTML = `
+			<div class="spConnCard">
+				<div class="spConnHint">Traffic connects directly through the Wisp relay${TOR_REQUESTED ? ' (Tor is currently active; Apply switches back to Direct).' : '.'}</div>
+				<div class="spRowButtons">
+					<button class="spBtn" id="spConnApply" type="button">Use Direct</button>
+				</div>
+			</div>`;
+		cardEl.querySelector('#spConnApply').addEventListener('click', async () => {
+			setConnStatus('Switching to Direct…');
+			persistConnectionConfig({ mode: 'direct' });
+			if (TOR_REQUESTED) {
+				await switchTorMode(false);
+			} else {
+				await switchTransport(preferredTransport());
+			}
+			setConnStatus('Connected directly through Wisp.');
+			renderConnectionSettings('direct');
+		});
+		return;
+	}
+
+	if (activeMode === 'tor') {
+		cardEl.innerHTML = `
+			<div class="spConnCard">
+				<div class="spConnHint">${
+					TOR_REQUESTED
+						? escapeHtml(torReadyStatus())
+						: 'Routes proxied TCP traffic through the in-browser Tor client and enables .onion addresses.'
+				}</div>
+				<div class="spRowButtons">
+					<button class="spBtn" id="spConnTorToggle" type="button">${
+						TOR_REQUESTED ? 'Disable Tor' : 'Enable Tor'
+					}</button>
+					${
+						TOR_REQUESTED
+							? '<button class="spBtn ghost" id="spConnTorNewId" type="button">New identity</button>'
+							: ''
+					}
+				</div>
+			</div>`;
+		cardEl
+			.querySelector('#spConnTorToggle')
+			.addEventListener('click', async () => {
+				setConnStatus(TOR_REQUESTED ? 'Disabling Tor…' : 'Enabling Tor…');
+				await switchTorMode(!TOR_REQUESTED);
+			});
+		cardEl.querySelector('#spConnTorNewId')?.addEventListener('click', () => {
+			requestTorNewIdentity();
+			setConnStatus('Requested a fresh Tor circuit.');
+		});
+		return;
+	}
+
+	if (activeMode === 'proxy') {
+		const p =
+			saved.mode === 'proxy'
+				? saved
+				: { type: 'socks5', host: '', port: 1080, username: '', password: '' };
+		cardEl.innerHTML = `
+			<div class="spConnCard">
+				${
+					TOR_REQUESTED
+						? '<div class="spCallout warn">Tor mode is currently active. Applying a proxy switches Tor off live.</div>'
+						: ''
+				}
+				<div class="spConnField">
+					<label for="spProxyType">Protocol</label>
+					<select class="shieldsSelect" id="spProxyType">
+						<option value="socks5"${p.type === 'socks5' ? ' selected' : ''}>SOCKS5 (remote DNS)</option>
+						<option value="socks4a"${p.type === 'socks4a' ? ' selected' : ''}>SOCKS4a</option>
+						<option value="socks4"${p.type === 'socks4' ? ' selected' : ''}>SOCKS4</option>
+						<option value="http"${p.type === 'http' ? ' selected' : ''}>HTTP CONNECT</option>
+						<option value="https"${p.type === 'https' ? ' selected' : ''}>HTTPS CONNECT</option>
+					</select>
+				</div>
+				<div class="spConnGrid hostPort">
+					<div class="spConnField">
+						<label for="spProxyHost">Server hostname or IP</label>
+						<input class="spInput" id="spProxyHost" type="text" autocomplete="off" spellcheck="false"
+							placeholder="127.0.0.1 or proxy.example.com" value="${escapeHtml(p.host)}" />
+					</div>
+					<div class="spConnField">
+						<label for="spProxyPort">Port</label>
+						<input class="spInput" id="spProxyPort" type="number" min="1" max="65535"
+							placeholder="${DEFAULT_PROXY_PORTS[p.type] || 1080}" value="${escapeHtml(String(p.port || ''))}" />
+					</div>
+				</div>
+				<div class="spConnGrid">
+					<div class="spConnField">
+						<label for="spProxyUser">Username (optional)</label>
+						<input class="spInput" id="spProxyUser" type="text" autocomplete="off" spellcheck="false"
+							value="${escapeHtml(p.username || '')}" />
+					</div>
+					<div class="spConnField">
+						<label for="spProxyPass">Password (optional)</label>
+						<input class="spInput" id="spProxyPass" type="password" autocomplete="off"
+							value="${escapeHtml(p.password || '')}" />
+					</div>
+				</div>
+				<div class="spRowButtons">
+					<button class="spBtn" id="spConnApply" type="button">Apply proxy</button>
+					<button class="spBtn ghost" id="spConnReset" type="button">Reset to Direct</button>
+				</div>
+			</div>`;
+		const typeEl = cardEl.querySelector('#spProxyType');
+		const hostEl = cardEl.querySelector('#spProxyHost');
+		const portEl = cardEl.querySelector('#spProxyPort');
+		const userEl = cardEl.querySelector('#spProxyUser');
+		const passEl = cardEl.querySelector('#spProxyPass');
+		typeEl.addEventListener('change', () => {
+			portEl.placeholder = String(DEFAULT_PROXY_PORTS[typeEl.value] || 1080);
+		});
+		// Auto-parse if user pastes a full proxy URL into Host
+		hostEl.addEventListener('paste', (event) => {
+			const pasted = (event.clipboardData?.getData('text') || '').trim();
+			if (!/:\/\//.test(pasted)) return;
+			const parsed = parseConnectionString(pasted);
+			if (parsed.mode === 'proxy') {
+				event.preventDefault();
+				typeEl.value = parsed.type;
+				hostEl.value = parsed.host;
+				portEl.value = String(parsed.port);
+				userEl.value = parsed.username || '';
+				passEl.value = parsed.password || '';
+			}
+		});
+		cardEl.querySelector('#spConnApply').addEventListener('click', async () => {
+			const type = typeEl.value;
+			const cfg = {
+				mode: 'proxy',
+				type,
+				host: hostEl.value.trim(),
+				port: Number(portEl.value.trim() || DEFAULT_PROXY_PORTS[type] || 1080),
+				username: userEl.value,
+				password: passEl.value,
+			};
+			const err = validateConnectionConfig(cfg);
+			if (err) {
+				setConnStatus(err, true);
+				return;
+			}
+			setConnStatus(
+				`Connecting via ${cfg.type.toUpperCase()} ${cfg.host}:${cfg.port}…`,
+			);
+			persistConnectionConfig(cfg);
+			if (TOR_REQUESTED) await switchTorMode(false);
+			else await switchTransport(preferredTransport());
+			setConnStatus(
+				`Active: ${cfg.type.toUpperCase()} ${cfg.host}:${cfg.port}`,
+			);
+			renderConnectionSettings('proxy');
+		});
+		cardEl.querySelector('#spConnReset').addEventListener('click', async () => {
+			persistConnectionConfig({ mode: 'direct' });
+			if (TOR_REQUESTED) await switchTorMode(false);
+			else await switchTransport(preferredTransport());
+			setConnStatus('Reset to Direct.');
+			renderConnectionSettings('direct');
+		});
+		return;
+	}
+
+	// WireGuard mode
+	const wg =
+		saved.mode === 'wireguard'
+			? saved
+			: {
+					privateKey: '',
+					peerPublicKey: '',
+					endpoint: '',
+					address: '10.66.66.2/32',
+					presharedKey: '',
+					dns: '',
+					mtu: '',
+					keepalive: '',
+					bridge: '',
+					module: '',
+				};
+	cardEl.innerHTML = `
+		<div class="spConnCard">
+			${
+				TOR_REQUESTED
+					? '<div class="spCallout warn">Tor mode is currently active. Applying WireGuard switches Tor off live.</div>'
+					: ''
+			}
+			<div class="spConnTools">
+				<button class="spBtn ghost" id="spWgImportBtn" type="button">Import .conf</button>
+				<button class="spBtn ghost" id="spWgPasteBtn" type="button">Paste wg0.conf</button>
+				<input id="spWgFile" type="file" accept=".conf,.ini,.txt" hidden />
+			</div>
+			<div class="spConnField" id="spWgIniWrap" hidden>
+				<label for="spWgIni">wg-quick configuration ([Interface] / [Peer])</label>
+				<textarea class="spConnTextarea" id="spWgIni" spellcheck="false" placeholder="[Interface]\nPrivateKey = ...\nAddress = 10.66.66.2/32\n\n[Peer]\nPublicKey = ...\nEndpoint = vpn.example.com:51820"></textarea>
+			</div>
+			<div class="spConnGrid">
+				<div class="spConnField">
+					<label for="spWgPrivateKey">Private key</label>
+					<div class="spConnSecretRow">
+						<input class="spInput" id="spWgPrivateKey" type="password" autocomplete="off" spellcheck="false"
+							placeholder="32-byte base64" value="${escapeHtml(wg.privateKey)}" />
+						<button class="spBtn ghost spConnSecretBtn" id="spWgReveal" type="button">Show</button>
+					</div>
+				</div>
+				<div class="spConnField">
+					<label for="spWgPeerKey">Peer public key</label>
+					<input class="spInput" id="spWgPeerKey" type="text" autocomplete="off" spellcheck="false"
+						placeholder="32-byte base64" value="${escapeHtml(wg.peerPublicKey)}" />
+				</div>
+			</div>
+			<div class="spConnGrid">
+				<div class="spConnField">
+					<label for="spWgEndpoint">Endpoint</label>
+					<input class="spInput" id="spWgEndpoint" type="text" autocomplete="off" spellcheck="false"
+						placeholder="vpn.example.com:51820" value="${escapeHtml(wg.endpoint)}" />
+				</div>
+				<div class="spConnField">
+					<label for="spWgAddress">Interface address</label>
+					<input class="spInput" id="spWgAddress" type="text" autocomplete="off" spellcheck="false"
+						placeholder="10.66.66.2/32" value="${escapeHtml(wg.address)}" />
+				</div>
+			</div>
+			<div class="spConnField">
+				<label for="spWgBridge">Wisp bridge URL</label>
+				<input class="spInput" id="spWgBridge" type="url" autocomplete="off" spellcheck="false"
+					placeholder="wss://wg-bridge.example.com/wisp/" value="${escapeHtml(wg.bridge)}" />
+				<span class="spConnHint">Wisp server fronting your WireGuard peer (or set a WASM module URL under Advanced).</span>
+			</div>
+			<details class="spConnAdvanced">
+				<summary>Advanced</summary>
+				<div class="spConnAdvancedBody">
+					<div class="spConnGrid">
+						<div class="spConnField">
+							<label for="spWgDns">DNS (optional)</label>
+							<input class="spInput" id="spWgDns" type="text" autocomplete="off" spellcheck="false"
+								placeholder="1.1.1.1" value="${escapeHtml(wg.dns)}" />
+						</div>
+						<div class="spConnField">
+							<label for="spWgMtu">MTU (optional)</label>
+							<input class="spInput" id="spWgMtu" type="number" min="576" max="65535"
+								placeholder="1280" value="${escapeHtml(wg.mtu)}" />
+						</div>
+					</div>
+					<div class="spConnGrid">
+						<div class="spConnField">
+							<label for="spWgPsk">Preshared key (optional)</label>
+							<input class="spInput" id="spWgPsk" type="password" autocomplete="off" spellcheck="false"
+								placeholder="32-byte base64" value="${escapeHtml(wg.presharedKey)}" />
+						</div>
+						<div class="spConnField">
+							<label for="spWgKeepalive">Persistent keepalive (s)</label>
+							<input class="spInput" id="spWgKeepalive" type="number" min="0" max="65535"
+								placeholder="25" value="${escapeHtml(wg.keepalive)}" />
+						</div>
+					</div>
+					<div class="spConnField">
+						<label for="spWgModule">WireGuard WASM module URL (optional)</label>
+						<input class="spInput" id="spWgModule" type="url" autocomplete="off" spellcheck="false"
+							placeholder="https://example.com/wg-pipe.mjs" value="${escapeHtml(wg.module)}" />
+					</div>
+				</div>
+			</details>
+			<div class="spRowButtons">
+				<button class="spBtn" id="spConnApply" type="button">Apply WireGuard</button>
+				<button class="spBtn ghost" id="spConnReset" type="button">Reset to Direct</button>
+			</div>
+		</div>`;
+
+	const privEl = cardEl.querySelector('#spWgPrivateKey');
+	const pubEl = cardEl.querySelector('#spWgPeerKey');
+	const epEl = cardEl.querySelector('#spWgEndpoint');
+	const addrEl = cardEl.querySelector('#spWgAddress');
+	const bridgeEl = cardEl.querySelector('#spWgBridge');
+	const dnsEl = cardEl.querySelector('#spWgDns');
+	const mtuEl = cardEl.querySelector('#spWgMtu');
+	const pskEl = cardEl.querySelector('#spWgPsk');
+	const kaEl = cardEl.querySelector('#spWgKeepalive');
+	const modEl = cardEl.querySelector('#spWgModule');
+	const iniWrap = cardEl.querySelector('#spWgIniWrap');
+	const iniEl = cardEl.querySelector('#spWgIni');
+	const fileEl = cardEl.querySelector('#spWgFile');
+	const revealBtn = cardEl.querySelector('#spWgReveal');
+
+	const readWgForm = () => ({
+		mode: 'wireguard',
+		privateKey: privEl.value.trim(),
+		peerPublicKey: pubEl.value.trim(),
+		endpoint: epEl.value.trim(),
+		address: addrEl.value.trim(),
+		presharedKey: pskEl.value.trim(),
+		dns: dnsEl.value.trim(),
+		mtu: mtuEl.value.trim(),
+		keepalive: kaEl.value.trim(),
+		bridge: bridgeEl.value.trim(),
+		module: modEl.value.trim(),
+	});
+	const fillFromIni = (text) => {
+		const parsed = parseWgIniClient(text);
+		if (parsed.privateKey) privEl.value = parsed.privateKey;
+		if (parsed.peerPublicKey) pubEl.value = parsed.peerPublicKey;
+		if (parsed.endpoint) epEl.value = parsed.endpoint;
+		if (parsed.address) addrEl.value = parsed.address;
+		if (parsed.presharedKey) pskEl.value = parsed.presharedKey;
+		if (parsed.dns) dnsEl.value = parsed.dns;
+		if (parsed.mtu) mtuEl.value = parsed.mtu;
+		if (parsed.keepalive) kaEl.value = parsed.keepalive;
+	};
+	revealBtn.addEventListener('click', () => {
+		const showing = privEl.type === 'text';
+		privEl.type = showing ? 'password' : 'text';
+		revealBtn.textContent = showing ? 'Show' : 'Hide';
+	});
+	cardEl.querySelector('#spWgImportBtn').addEventListener('click', () => {
+		fileEl.click();
+	});
+	fileEl.addEventListener('change', async () => {
+		const file = fileEl.files?.[0];
+		if (!file) return;
+		const text = await file.text();
+		fillFromIni(text);
+		iniEl.value = text;
+		setConnStatus(`Imported ${file.name}.`);
+	});
+	cardEl.querySelector('#spWgPasteBtn').addEventListener('click', () => {
+		const willShow = iniWrap.hidden;
+		iniWrap.hidden = !willShow;
+		if (willShow && !iniEl.value.trim())
+			iniEl.value = formatWgIniClient(readWgForm());
+		if (willShow) iniEl.focus();
+	});
+	iniEl.addEventListener('input', () => {
+		fillFromIni(iniEl.value);
+	});
+	cardEl.querySelector('#spConnApply').addEventListener('click', async () => {
+		const cfg = readWgForm();
+		const err = validateConnectionConfig(cfg);
+		if (err) {
+			setConnStatus(err, true);
+			return;
+		}
+		setConnStatus(`Connecting WireGuard (${cfg.endpoint})…`);
+		persistConnectionConfig(cfg);
+		if (TOR_REQUESTED) await switchTorMode(false);
+		else await switchTransport(preferredTransport());
+		setConnStatus(`Active: WireGuard (${cfg.endpoint})`);
+		renderConnectionSettings('wireguard');
+	});
+	cardEl.querySelector('#spConnReset').addEventListener('click', async () => {
+		persistConnectionConfig({ mode: 'direct' });
+		if (TOR_REQUESTED) await switchTorMode(false);
+		else await switchTransport(preferredTransport());
+		setConnStatus('Reset to Direct.');
+		renderConnectionSettings('direct');
+	});
 }
 
 // another window, Follow system or an install changed the theme: the open

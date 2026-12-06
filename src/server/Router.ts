@@ -3,7 +3,7 @@ import { splitIntegrityMark } from '../sri';
 import { RouteContext } from '../transport/messages';
 
 export function json(status: number, data: unknown): Response {
-	return new Response(JSON.stringify(data, null, '\t'), {
+	return new Response(JSON.stringify(data), {
 		status,
 		headers: {
 			'content-type': 'application/json',

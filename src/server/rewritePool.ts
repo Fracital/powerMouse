@@ -78,32 +78,41 @@ export class RewritePool {
 		member.rpc.abort(`rewrite worker ${reason}`);
 		member.port.close();
 	}
+	/** queued jobs when all workers are busy, dispatched Shortest-Job-First */
+	#queue: { size: number; wake: () => void }[] = [];
 	/** let every worker go (the controller was replaced or closed) */
 	close() {
 		for (const member of this.#members) this.#drop(member, 'released');
+		while (this.#queue.length) this.#queue.shift()!.wake();
 	}
-	/**
-	 * The worker with the least script in hand, then the fewest scripts: a
-	 * count alone sent two of a split bundle's 2.5 MB parts to one worker
-	 * while another had two small ones
-	 */
-	#pick(): Member | undefined {
-		let member: Member | undefined;
+	/** an idle worker, or undefined when every alive ready worker is busy */
+	#pickIdle(): Member | undefined {
 		for (const candidate of this.#members)
-			if (
-				candidate.alive &&
-				candidate.ready &&
-				(!member ||
-					candidate.load < member.load ||
-					(candidate.load === member.load && candidate.busy < member.busy))
-			)
-				member = candidate;
-		return member;
+			if (candidate.alive && candidate.ready && candidate.busy === 0)
+				return candidate;
+		return undefined;
+	}
+	/** whether at least one alive, ready worker exists in the pool */
+	#hasAlive(): boolean {
+		for (const candidate of this.#members)
+			if (candidate.alive && candidate.ready) return true;
+		return false;
+	}
+	#wakeNext() {
+		if (!this.#queue.length) return;
+		// Shortest-Job-First so tiny 1 KB scripts never stall behind 2 MB bundles
+		let best = 0;
+		for (let i = 1; i < this.#queue.length; i++)
+			if (this.#queue[i].size < this.#queue[best].size) best = i;
+		const [next] = this.#queue.splice(best, 1);
+		next.wake();
 	}
 	/**
-	 * a call to the worker with the least in hand (`size` characters more),
-	 * null when none answered in time; a worker that took longer than the
-	 * rewrite timeout is let go, unless `wait` gives the call its own
+	 * a call to an idle worker (queued Shortest-Job-First when all workers are
+	 * busy; tiny scripts <= 16 KB fall back immediately to the SW thread rather
+	 * than waiting behind a 2 MB bundle), null when none answered in time; a
+	 * worker that took longer than the rewrite timeout is let go, unless `wait`
+	 * gives the call its own
 	 */
 	async #call<K extends keyof RewriteBound>(
 		method: K,
@@ -112,8 +121,18 @@ export class RewritePool {
 		wait?: number,
 		transfer?: Transferable[],
 	): Promise<RewriteBound[K][1] | null> {
-		const member = this.#pick();
-		if (!member) return null;
+		let member = this.#pickIdle();
+		if (!member) {
+			if (!this.#hasAlive()) return null;
+			// Small scripts (<= 16 KB) take < 1ms in WASM; fall back to the SW
+			// thread immediately instead of waiting ~150-200ms behind base.js.
+			if (size > 0 && size <= 16 * 1024 && wait === undefined) return null;
+			await new Promise<void>((wake) => {
+				this.#queue.push({ size, wake });
+			});
+			member = this.#pickIdle();
+			if (!member) return null;
+		}
 		member.busy++;
 		member.load += size;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -134,6 +153,7 @@ export class RewritePool {
 			clearTimeout(timer);
 			member.busy--;
 			member.load -= size;
+			this.#wakeNext();
 		}
 	}
 	async #rewriteOne(

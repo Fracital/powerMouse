@@ -651,6 +651,37 @@ export class CookiesModule extends Module<DocumentClient> {
 			}
 		});
 
+		// Prime this document's cookie view asynchronously alongside markup
+		// streaming (mirroring StorageModule's primeStore) so the first
+		// document.cookie read hits memory in 0ms instead of spinning the
+		// main thread on a synchronous beacon round trip.
+		client.primeCookies = () => {
+			const view = this.#view;
+			if (view.fresh || client.syncFrozen) return;
+			const version = this.#version();
+			const turn = this.#turn();
+			const seq = this.#seq;
+			return new Promise<void>((resolve) => {
+				global.setTimeout(resolve, 200);
+				this.jarCookies()
+					.then((known) => {
+						if (
+							this.#seq === seq &&
+							this.#version() === version &&
+							this.#turn() === turn &&
+							!view.fresh
+						) {
+							view.known = known;
+							view.fresh = true;
+							view.version = version;
+							view.turn = turn;
+						}
+					})
+					.catch(() => {})
+					.finally(resolve);
+			});
+		};
+
 		Reflect.defineProperty(global.Document.prototype, 'cookie', {
 			configurable: true,
 			enumerable: true,

@@ -1,7 +1,7 @@
 {
 	"views": {
 		"landing": {
-			"digest": "0e2856f24f8d7b053206287c4a3c9393a73417038e74d14ef1d6ddf5b115544f",
+			"digest": "ab5a30362739ce0b0470a03b09a48790b84189e623027b75ad557844fd49286d",
 			"common": {
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
@@ -216,6 +216,13 @@
 				"span#chromeStatus": {
 					"background-color": "rgb(138, 138, 138)"
 				},
+				"button#toolOnion>svg.onionIcon>circle:0": {
+					"fill": "none",
+					"stroke": "rgb(255, 255, 255)"
+				},
+				"button#toolOnion>svg.onionIcon>circle:1": {
+					"fill": "rgb(255, 255, 255)"
+				},
 				"button#toolShields>img": {
 					"::placeholdercolor": "rgb(0, 0, 0)",
 					"border-bottom-color": "rgb(0, 0, 0)",
@@ -429,7 +436,7 @@
 			}
 		},
 		"browser": {
-			"digest": "fa8080353bf0a47b8938837d8eaa67aa64eb2a629b2b4da3be0554842c33ad71",
+			"digest": "c93bdbf80b1004a1c74a2bcdb1baae9927f237a4ca5cd2f03f58e11763269a71",
 			"common": {
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
@@ -666,6 +673,13 @@
 				"span#chromeStatus": {
 					"background-color": "rgb(138, 138, 138)"
 				},
+				"button#toolOnion>svg.onionIcon>circle:0": {
+					"fill": "none",
+					"stroke": "rgb(255, 255, 255)"
+				},
+				"button#toolOnion>svg.onionIcon>circle:1": {
+					"fill": "rgb(255, 255, 255)"
+				},
 				"button#toolStar": {
 					"::placeholdercolor": "rgb(0, 0, 0)",
 					"background-image": "url(\"/pm/icons/star-off.svg\")",
@@ -870,7 +884,7 @@
 			}
 		},
 		"shields": {
-			"digest": "1c45b165da9143eda1f34e7a94944edc19fc542a556db80bad3ddfa2dae1de09",
+			"digest": "e9db9c0c78127609fa2e736eea1c3d63f75ad73f466a1492979f6a9f8c5a9cdf",
 			"common": {
 				"::afterbackground-color": null,
 				"::afterbackground-image": null,
@@ -1169,6 +1183,29 @@
 					"border-top-color": "rgb(255, 255, 255)",
 					"caret-color": "rgb(255, 255, 255)",
 					"color": "rgb(255, 255, 255)",
+					"outline-color": "rgb(255, 255, 255)"
+				},
+				"button#toolOnion>svg.onionIcon>circle:0": {
+					"::placeholdercolor": "rgb(255, 255, 255)",
+					"border-bottom-color": "rgb(255, 255, 255)",
+					"border-left-color": "rgb(255, 255, 255)",
+					"border-right-color": "rgb(255, 255, 255)",
+					"border-top-color": "rgb(255, 255, 255)",
+					"caret-color": "rgb(255, 255, 255)",
+					"color": "rgb(255, 255, 255)",
+					"fill": "none",
+					"outline-color": "rgb(255, 255, 255)",
+					"stroke": "rgb(255, 255, 255)"
+				},
+				"button#toolOnion>svg.onionIcon>circle:1": {
+					"::placeholdercolor": "rgb(255, 255, 255)",
+					"border-bottom-color": "rgb(255, 255, 255)",
+					"border-left-color": "rgb(255, 255, 255)",
+					"border-right-color": "rgb(255, 255, 255)",
+					"border-top-color": "rgb(255, 255, 255)",
+					"caret-color": "rgb(255, 255, 255)",
+					"color": "rgb(255, 255, 255)",
+					"fill": "rgb(255, 255, 255)",
 					"outline-color": "rgb(255, 255, 255)"
 				},
 				"button#toolShields": {

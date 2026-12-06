@@ -41,10 +41,10 @@ export function compileRules(rules: RequestRule[]): CompiledRule[] {
 			index,
 			action: rule.action,
 			matches: (url, method, destination, site) =>
-				(pattern === null || pattern.test(url.href)) &&
 				(methods === undefined || methods.includes(method.toUpperCase())) &&
 				(destinations === undefined || destinations.includes(destination)) &&
-				(sites === undefined || sites.includes(site)),
+				(sites === undefined || sites.includes(site)) &&
+				(pattern === null || pattern.test(url.href)),
 		});
 	}
 	return compiled;

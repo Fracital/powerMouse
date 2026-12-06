@@ -855,9 +855,31 @@ export function navigateReport(data: unknown): NavigateInfo | null {
 	if (typeof data !== 'object' || data === null) return null;
 	const info = (data as Record<string, unknown>)[NAVIGATE];
 	if (typeof info !== 'object' || info === null) return null;
-	const { url, title, canGoBack, canGoForward, icon, client } =
+	const { url, title, canGoBack, canGoForward, icon, client, onionLocation } =
 		info as NavigateInfo;
 	if (typeof url !== 'string' || typeof title !== 'string') return null;
+	let validOnion: string | undefined;
+	if (typeof onionLocation === 'string' && onionLocation) {
+		try {
+			const pageUrl = new URL(url);
+			const parsedOnion = new URL(onionLocation);
+			const onionHost = parsedOnion.hostname.toLowerCase();
+			if (
+				pageUrl.protocol === 'https:' &&
+				!pageUrl.hostname.toLowerCase().endsWith('.onion') &&
+				(parsedOnion.protocol === 'http:' ||
+					parsedOnion.protocol === 'https:') &&
+				onionHost.endsWith('.onion') &&
+				onionHost.length > 6 &&
+				!parsedOnion.username &&
+				!parsedOnion.password
+			) {
+				validOnion = parsedOnion.href;
+			}
+		} catch {
+			// invalid URL
+		}
+	}
 	return {
 		url,
 		title,
@@ -865,6 +887,7 @@ export function navigateReport(data: unknown): NavigateInfo | null {
 		canGoForward: typeof canGoForward === 'boolean' ? canGoForward : null,
 		icon: typeof icon === 'string' ? icon : null,
 		...(typeof client === 'string' ? { client } : {}),
+		...(validOnion ? { onionLocation: validOnion } : {}),
 	};
 }
 
@@ -5418,6 +5441,10 @@ export class Frame extends EventTarget {
 		} catch {
 			return null;
 		}
+	}
+	/** validated .onion URL advertised by the page's Onion-Location header, or null */
+	get onionLocation(): string | null {
+		return this.lastNavigate?.onionLocation ?? null;
 	}
 	/**
 	 * Navigate the frame. Resolves when the new document first reports (url,

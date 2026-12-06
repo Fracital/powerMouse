@@ -222,6 +222,8 @@ export function modifyHTML(
 	clientId?: string,
 	/** what goes before the inject bundle's script (the extensions' runtime and content scripts, docs/extensions.md) */
 	before?: ShellPart,
+	/** validated Onion-Location URL advertised by a top-level HTTPS response */
+	onionLocation?: string,
 ): string {
 	const { head, tail } = shell(
 		script,
@@ -245,6 +247,7 @@ export function modifyHTML(
 		undefined,
 		clientId,
 		before,
+		onionLocation,
 	);
 	return head + tail(prewritten);
 }
@@ -285,6 +288,7 @@ export function modifyHTMLStreamed(
 	/** as modifyHTML's */
 	clientId?: string,
 	before?: ShellPart,
+	onionLocation?: string,
 ): { head: string; tail: (prewritten: Prewritten | null) => string } {
 	return shell(
 		script,
@@ -308,6 +312,7 @@ export function modifyHTMLStreamed(
 		stream,
 		clientId,
 		before,
+		onionLocation,
 	);
 }
 
@@ -335,6 +340,7 @@ function shell(
 	stream?: string,
 	clientId?: string,
 	before?: ShellPart,
+	onionLocation?: string,
 ): { head: string; tail: (prewritten?: Prewritten | null) => string } {
 	// if(fragment) return '<script>document.currentScript.replaceWith(globalstomp.cloneIntoNewNode())
 	// a shell the page realm builds is of a document that inherits the
@@ -398,6 +404,11 @@ ${sited(names.client, sites)}${referred(names.client, referrer)}${policyTexts(na
 			? ''
 			: `
 	${names.client}.agentCluster = ${JSON.stringify(agentCluster)};`
+	}${
+		onionLocation
+			? `
+	${names.client}.onionLocation = ${JSON.stringify(onionLocation).replace(/</g, '\\u003c')};`
+			: ''
 	}
 	if (!${names.client}.applied) try {
 		${names.client}.apply(true);

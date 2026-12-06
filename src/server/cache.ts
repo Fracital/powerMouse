@@ -23,8 +23,8 @@ import { storeName } from '../profile';
 import { fieldList } from './fieldList';
 
 const STORE = 'stomp-http-cache';
-const ENTRY_LIMIT = 5 * 1024 * 1024;
-const BUDGET = 50 * 1024 * 1024;
+const ENTRY_LIMIT = 24 * 1024 * 1024;
+const BUDGET = 256 * 1024 * 1024;
 /** the share of the budget an eviction leaves */
 const EVICT_TO = 0.8;
 const CACHEABLE_STATUS = [200, 203, 204, 300, 301, 404, 410];
@@ -162,21 +162,26 @@ export interface Cacheability {
  * keep, no `no-store` or `private` answer). The rewrite cache keeps its
  * output under the same rules.
  */
-export function mayKeep({
-	method,
-	requestHeaders,
-	status,
-	responseHeaders,
-}: Cacheability): boolean {
+export function mayKeep(
+	{ method, requestHeaders, status, responseHeaders }: Cacheability,
+	allowCookies = false,
+): boolean {
 	if (method !== 'GET' && method !== 'HEAD') return false;
 	if (requestHeaders.has('authorization')) return false;
 	if (!CACHEABLE_STATUS.includes(status)) return false;
 	const control = parseCacheControl(responseHeaders.get('cache-control'));
 	if (control.has('no-store') || control.has('private')) return false;
-	if ((responseHeaders.get('vary') || '').trim() === '*') return false;
-	// a page fetched with cookies is personalised unless the server says not
-	if ((requestHeaders.get('cookie') || '') !== '' && !control.has('public'))
-		return false;
+	const vary = (responseHeaders.get('vary') || '').trim();
+	if (vary === '*') return false;
+	// a page fetched with cookies is personalised unless the server says not.
+	// External scripts (allowCookies) are keyed by SHA-256(body) in
+	// RewriteCache, so cacheable versioned bundles that do not Vary on Cookie
+	// are safe to keep even when same-origin cookies rode on the request.
+	if ((requestHeaders.get('cookie') || '') !== '' && !control.has('public')) {
+		if (!allowCookies) return false;
+		if (/\bcookie\b/i.test(vary)) return false;
+		if ((freshnessLifetime(responseHeaders, status) ?? 0) <= 0) return false;
+	}
 	return true;
 }
 
@@ -776,22 +781,35 @@ export class HttpCache {
 	private list(): Promise<void> {
 		return (listing.walking ??= (async () => {
 			const cache = await this.open();
-			const walked: [string, Listed][] = [];
-			for (const request of await cache.keys()) {
-				const stored = await cache.match(request);
-				if (!stored) continue;
-				walked.push([
-					request.url,
-					{
-						at: Number(stored.headers.get(STORED_AT)) || 0,
-						size: Number(stored.headers.get(SIZE)) || 0,
-					},
-				]);
-			}
-			walked.sort((a, b) => a[1].at - b[1].at);
+			const keys = await cache.keys();
+			const walked: ([string, Listed] | null)[] = new Array(keys.length).fill(
+				null,
+			);
+			let cursor = 0;
+			const workers = Array.from(
+				{ length: Math.min(32, keys.length) },
+				async () => {
+					while (cursor < keys.length) {
+						const idx = cursor++;
+						const request = keys[idx];
+						const stored = await cache.match(request);
+						if (!stored) continue;
+						walked[idx] = [
+							request.url,
+							{
+								at: Number(stored.headers.get(STORED_AT)) || 0,
+								size: Number(stored.headers.get(SIZE)) || 0,
+							},
+						];
+					}
+				},
+			);
+			await Promise.all(workers);
+			const found = walked.filter((item): item is [string, Listed] => !!item);
+			found.sort((a, b) => a[1].at - b[1].at);
 			listing.entries = new Map();
 			listing.bytes = 0;
-			for (const [url, entry] of walked) listed(url, entry);
+			for (const [url, entry] of found) listed(url, entry);
 			// (what was written or deleted since the walk began is as it was left)
 			for (const [url, entry] of listing.during) listed(url, entry);
 		})()

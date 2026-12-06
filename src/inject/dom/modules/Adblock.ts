@@ -151,6 +151,7 @@ export interface Natives {
 	recordTarget: Getter;
 	recordAdded: Getter;
 	setTimeout: Function;
+	clearTimeout: Function;
 	createElement: Function;
 	attachShadow: Function;
 	insertAdjacentElement: Function;
@@ -159,6 +160,9 @@ export interface Natives {
 	iframeSrcSet: (value: string) => void;
 	getBoundingClientRect: Function;
 	tagName: Getter;
+	isConnected: Getter;
+	contains: Function;
+	elementQueryOne: Function;
 	MessageChannel: typeof MessageChannel;
 }
 
@@ -233,6 +237,7 @@ function takeNatives(global: typeof globalThis): Natives {
 		recordTarget: getter(record, 'target'),
 		recordAdded: getter(record, 'addedNodes'),
 		setTimeout: global.setTimeout,
+		clearTimeout: global.clearTimeout,
 		createElement: document.createElement,
 		attachShadow: element.attachShadow,
 		insertAdjacentElement: element.insertAdjacentElement,
@@ -244,6 +249,9 @@ function takeNatives(global: typeof globalThis): Natives {
 		)!.set! as (value: string) => void,
 		getBoundingClientRect: element.getBoundingClientRect,
 		tagName: getter(element, 'tagName'),
+		isConnected: getter(node, 'isConnected'),
+		contains: node.contains,
+		elementQueryOne: element.querySelector,
 		MessageChannel: global.MessageChannel,
 	};
 }
@@ -481,10 +489,12 @@ function start(
 			}
 	};
 	const origin = global.location.origin;
+	let asking = false;
 	const ask = () => {
-		if (!classes.length && !ids.length) return;
+		if (asking || (!classes.length && !ids.length)) return;
 		// about:srcdoc and blob: documents have no proxy-origin URL to ask
 		if (!/^https?:$/.test(global.location.protocol)) return;
+		asking = true;
 		const body = JSON.stringify({ classes, ids, exceptions: page.exceptions });
 		classes = [];
 		ids = [];
@@ -497,11 +507,34 @@ function start(
 					if (typeof selector === 'string') {
 						allSelectors.push(selector);
 						added.push(selector);
-						addRule(`${selector}{display:none!important}`);
 					}
-				if (added.length) replacer?.addSelectors(added);
+				if (added.length) {
+					// Batch selectors into grouped rules to minimize insertRule/obfuscateCSS calls
+					for (let i = 0; i < added.length; i += 32) {
+						const chunk = added.slice(i, i + 32);
+						const grouped = `${chunk.join(',')}{display:none!important}`;
+						const before = allRules.length;
+						allRules.push(grouped);
+						if (!enabled) continue;
+						try {
+							Reflect.apply(natives.insertRule, sheet, [
+								client.obfuscateCSS ? client.obfuscateCSS(grouped) : grouped,
+								natives.rulesLength(sheet),
+							]);
+						} catch {
+							// One invalid selector in chunk: fall back per-selector
+							allRules.length = before;
+							for (const s of chunk) addRule(`${s}{display:none!important}`);
+						}
+					}
+					replacer?.addSelectors(added);
+				}
 			})
-			.catch(() => {});
+			.catch(() => {})
+			.finally(() => {
+				asking = false;
+				if (classes.length || ids.length) ask();
+			});
 	};
 
 	// the procedural filters (./procedural.ts proceduralRunner)
@@ -575,6 +608,7 @@ function start(
 		first = false;
 	};
 	const observer = new natives.Observer((records) => {
+		if (!generic && !filters.length && !replacer) return;
 		if (generic)
 			for (const record of records) {
 				if (Reflect.apply(natives.recordType, record, []) === 'attributes')

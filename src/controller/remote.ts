@@ -1249,6 +1249,8 @@ export class RemoteFrame extends EventTarget {
 	url: string | null = null;
 	/** last known document title */
 	title: string | null = null;
+	/** validated .onion URL advertised by the page's Onion-Location header, or null */
+	onionLocation: string | null = null;
 	/** last known: whether the frame's history (nested frames included) has an entry before/after the current one; null when unknown */
 	canGoBack: boolean | null = null;
 	canGoForward: boolean | null = null;
@@ -1503,6 +1505,7 @@ export class RemoteFrame extends EventTarget {
 	report(info: NavigateInfo) {
 		this.url = info.url;
 		this.title = info.title;
+		this.onionLocation = info.onionLocation ?? null;
 	}
 	/** the last report, with the frame's history state */
 	#last: NavigateInfo | null = null;

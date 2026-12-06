@@ -801,12 +801,16 @@ export default class Cookies {
 		const now = Date.now();
 		const result = new BrowserCookieArray();
 
-		for (const domain of candidateDomains(url.hostname))
-			for (const cookie of (await this.db.getAllFromIndex(
-				STORE,
-				'domain',
-				domain,
-			)) as JarCookie[]) {
+		const groups = await Promise.all(
+			candidateDomains(url.hostname).map(
+				(domain) =>
+					this.db.getAllFromIndex(STORE, 'domain', domain) as Promise<
+						JarCookie[]
+					>,
+			),
+		);
+		for (const cookies of groups)
+			for (const cookie of cookies) {
 				if (expired(cookie, now)) {
 					this.db.delete(STORE, cookie.id);
 				} else if (cookieMatches(cookie, url, context)) {

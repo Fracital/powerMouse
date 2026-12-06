@@ -340,6 +340,43 @@
 							hidden
 						></button>
 						<span id="chromeStatus" class="select">…</span>
+						<!-- Brave-style .onion pill: shown when a clearnet page advertises
+						     an Onion-Location header or when visiting a .onion address with
+						     Tor off. Clicking switches to Tor live and opens the .onion URL. -->
+						<button
+							id="toolOnion"
+							class="onionbtn"
+							type="button"
+							title="Open in Tor"
+							aria-label="Open .onion site in Tor"
+							hidden
+						>
+							<svg
+								class="onionIcon"
+								viewBox="0 0 16 16"
+								width="14"
+								height="14"
+								aria-hidden="true"
+							>
+								<circle
+									cx="8"
+									cy="8"
+									r="6.5"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="1.4"
+								/>
+								<path
+									d="M8 3.5a4.5 4.5 0 0 1 0 9m0-6.75a2.25 2.25 0 0 1 0 4.5"
+									fill="none"
+									stroke="currentColor"
+									stroke-width="1.4"
+									stroke-linecap="round"
+								/>
+								<circle cx="8" cy="8" r="1.2" fill="currentColor" />
+							</svg>
+							<span class="onionLabel" id="onionLabel">Open in Tor</span>
+						</button>
 						<!-- STomp's content blocker for this site (docs/adblock.md):
 						     the powerMouse mark, saturated when shields are up and
 						     grey when down, with the active tab's blocked count on a
