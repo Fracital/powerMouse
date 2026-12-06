@@ -8356,18 +8356,7 @@ for (const item of [menuTorCircuit, menuForgetTorState]) {
 menuTorCircuit.id = 'menuTorCircuit';
 menuForgetTorState.id = 'menuForgetTorState';
 menuNewCircuit.after(menuTorCircuit, menuForgetTorState);
-menuNewIdentity.innerHTML = `${shieldIcon('forget')}<span>New Identity</span>`;
-menuNewCircuit.innerHTML = `${shieldIcon('https')}<span>New Tor circuit for this site</span>`;
-menuTorCircuit.innerHTML = `${shieldIcon('info')}<span>Tor circuit for this site</span>`;
-menuForgetTorState.innerHTML = `${shieldIcon('fingerprint')}<span>Forget Tor state</span>`;
-menuTorCircuit.title =
-	"The relays of this site's Tor circuit, as far as the Tor client tells them";
-menuForgetTorState.title =
-	'Forget the Tor guards and directory this browser keeps across Tor sessions, and connect to Tor again with new guards';
-submenuItem(menuTorCircuit, () => {
-	refreshTorCircuit();
-	return torCircuitRows();
-});
+let torMenuBuilt = false;
 /** the client's answers, by the id of what was asked */
 const torAsked = new Map();
 let torAskedNext = 1;
@@ -8524,6 +8513,21 @@ function syncTorMenuUI() {
 		}
 	}
 	const show = !!torClientChannel;
+	if (show && !torMenuBuilt) {
+		torMenuBuilt = true;
+		menuNewIdentity.innerHTML = `${shieldIcon('forget')}<span>New Identity</span>`;
+		menuNewCircuit.innerHTML = `${shieldIcon('https')}<span>New Tor circuit for this site</span>`;
+		menuTorCircuit.innerHTML = `${shieldIcon('info')}<span>Tor circuit for this site</span>`;
+		menuForgetTorState.innerHTML = `${shieldIcon('fingerprint')}<span>Forget Tor state</span>`;
+		menuTorCircuit.title =
+			"The relays of this site's Tor circuit, as far as the Tor client tells them";
+		menuForgetTorState.title =
+			'Forget the Tor guards and directory this browser keeps across Tor sessions, and connect to Tor again with new guards';
+		submenuItem(menuTorCircuit, () => {
+			refreshTorCircuit();
+			return torCircuitRows();
+		});
+	}
 	menuNewIdentity.hidden = !show;
 	menuNewCircuit.hidden = !show;
 	menuTorCircuit.hidden = !show;

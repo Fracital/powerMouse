@@ -1305,6 +1305,7 @@ body:not(.recents) .frames > .frame.hidden {
 /* an error still shows in the error colour */
 .omniEnd .select.error {
 	color: var(--pm-error);
+	background: #000;
 	border-color: #a33;
 }
 
@@ -3167,7 +3168,7 @@ input:focus-visible {
 	padding: 0 9px 0 7px;
 	margin-right: 4px;
 	border: 1px solid rgba(154, 106, 255, 0.55);
-	border-radius: 999px;
+	border-radius: 0.25rem;
 	background: rgba(125, 70, 152, 0.88);
 	color: #fff;
 	font: inherit;
