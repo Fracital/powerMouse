@@ -2236,7 +2236,9 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 		torStatus = TOR_REQUESTED
 			? { state: 'starting', progress: 0, summary: 'Connecting to Tor' }
 			: { state: 'off', progress: 0, summary: '' };
-		if (TOR_REQUESTED) showTorStatus();
+		showTorStatus();
+		syncTorMenuUI();
+		syncOnionButton();
 		transportSelect.disabled = TOR_REQUESTED;
 		adblockToggle.checked = ADBLOCK.adblock !== false;
 		syncJavascriptToggle();
@@ -4601,10 +4603,11 @@ const torReadyStatus = () =>
 			? 'Ready (Tor route selected)'
 			: torStatusText();
 function showTorStatus() {
-	const state = torStatus?.state ?? '';
+	const state = TOR_REQUESTED ? (torStatus?.state ?? '') : '';
 	// the toggle carries no badge of its own, as no other toggle does: its
 	// state and the bootstrap's progress are its tooltip and the status line
-	torLabel.dataset.torState = state;
+	if (state) torLabel.dataset.torState = state;
+	else delete torLabel.dataset.torState;
 	if (TOR_REQUESTED) torLabel.title = `${torStatusText()}. ${TOR_SCOPE_NOTE}`;
 	torStatusShown?.();
 }
@@ -8337,22 +8340,7 @@ submenuItem(menuProxy, () => [$('proxySettings')]);
 // this site while the page is in Tor mode with the client.
 const menuNewIdentity = $('menuNewIdentity');
 const menuNewCircuit = $('menuNewCircuit');
-const torClientChannel = (() => {
-	// the isolated mode's transport worker is the proxy origin's, which no
-	// channel of this page reaches
-	if (
-		!TOR_REQUESTED ||
-		!TOR_CLIENT ||
-		ISOLATED ||
-		typeof BroadcastChannel !== 'function'
-	)
-		return null;
-	try {
-		return new BroadcastChannel(TOR_CLIENT_CHANNEL);
-	} catch {
-		return null;
-	}
-})();
+let torClientChannel = null;
 // Tor Browser's "Circuit for this site" (docs/tor-over-wisp.md "Circuit
 // display"), a submenu, and Forget Tor state (the client's guards and
 // directory, "Guard persistence"): what the client can tell of the active
@@ -8368,6 +8356,18 @@ for (const item of [menuTorCircuit, menuForgetTorState]) {
 menuTorCircuit.id = 'menuTorCircuit';
 menuForgetTorState.id = 'menuForgetTorState';
 menuNewCircuit.after(menuTorCircuit, menuForgetTorState);
+menuNewIdentity.innerHTML = `${shieldIcon('forget')}<span>New Identity</span>`;
+menuNewCircuit.innerHTML = `${shieldIcon('https')}<span>New Tor circuit for this site</span>`;
+menuTorCircuit.innerHTML = `${shieldIcon('info')}<span>Tor circuit for this site</span>`;
+menuForgetTorState.innerHTML = `${shieldIcon('fingerprint')}<span>Forget Tor state</span>`;
+menuTorCircuit.title =
+	"The relays of this site's Tor circuit, as far as the Tor client tells them";
+menuForgetTorState.title =
+	'Forget the Tor guards and directory this browser keeps across Tor sessions, and connect to Tor again with new guards';
+submenuItem(menuTorCircuit, () => {
+	refreshTorCircuit();
+	return torCircuitRows();
+});
 /** the client's answers, by the id of what was asked */
 const torAsked = new Map();
 let torAskedNext = 1;
@@ -8460,20 +8460,6 @@ async function refreshTorCircuit() {
 	window.__pmTorCircuit = torCircuit;
 	if (subMenuOwner === menuTorCircuit) refreshSubmenu();
 }
-if (torClientChannel) {
-	menuTorCircuit.hidden = false;
-	menuForgetTorState.hidden = false;
-	menuTorCircuit.innerHTML = `${shieldIcon('info')}<span>Tor circuit for this site</span>`;
-	menuForgetTorState.innerHTML = `${shieldIcon('fingerprint')}<span>Forget Tor state</span>`;
-	menuTorCircuit.title =
-		"The relays of this site's Tor circuit, as far as the Tor client tells them";
-	menuForgetTorState.title =
-		'Forget the Tor guards and directory this browser keeps across Tor sessions, and connect to Tor again with new guards';
-	submenuItem(menuTorCircuit, () => {
-		refreshTorCircuit();
-		return torCircuitRows();
-	});
-}
 // Forget Tor state: the guards and the directory the client keeps across
 // sessions and New Identity ("Guard persistence"), gone, and the client
 // started again with new guards. Tor Browser offers no such thing; here the
@@ -8512,7 +8498,38 @@ function torClientHeard(data) {
 	}
 	return false;
 }
-if (torClientChannel) {
+/** sync Tor menu items and the client BroadcastChannel after boot or a live toggle */
+function syncTorMenuUI() {
+	if (torClientChannel) {
+		try {
+			torClientChannel.close();
+		} catch {}
+		torClientChannel = null;
+	}
+	torCircuit = null;
+	if (subMenuOwner === menuTorCircuit) closeSubmenu();
+
+	// the isolated mode's transport worker is the proxy origin's, which no
+	// channel of this page reaches
+	const active =
+		TOR_REQUESTED &&
+		TOR_CLIENT &&
+		!ISOLATED &&
+		typeof BroadcastChannel === 'function';
+	if (active) {
+		try {
+			torClientChannel = new BroadcastChannel(TOR_CLIENT_CHANNEL);
+		} catch {
+			torClientChannel = null;
+		}
+	}
+	const show = !!torClientChannel;
+	menuNewIdentity.hidden = !show;
+	menuNewCircuit.hidden = !show;
+	menuTorCircuit.hidden = !show;
+	menuForgetTorState.hidden = !show;
+	if (!torClientChannel) return;
+
 	let last = '';
 	torClientChannel.onmessage = ({ data }) => {
 		if (torClientHeard(data)) return;
@@ -8542,11 +8559,8 @@ if (torClientChannel) {
 		showTorStatus();
 	};
 	torClientChannel.postMessage({ type: 'ask' });
-	menuNewIdentity.hidden = false;
-	menuNewCircuit.hidden = false;
-	menuNewIdentity.innerHTML = `${shieldIcon('forget')}<span>New Identity</span>`;
-	menuNewCircuit.innerHTML = `${shieldIcon('https')}<span>New Tor circuit for this site</span>`;
 }
+syncTorMenuUI();
 menuNewCircuit.addEventListener('click', () => {
 	menuPopover.close();
 	if (!activeTab?.url) return;
@@ -10160,6 +10174,8 @@ function watchExtensions() {
 		menuExtensions.hidden = true;
 		return;
 	}
+	extButton.hidden = false;
+	menuExtensions.hidden = false;
 	api.onChange((change) => {
 		// an extension opened a tab while the host had none to open it from
 		if (change.type === 'tab' && change.url)
