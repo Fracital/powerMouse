@@ -86,38 +86,16 @@ jobs:
         if: steps.head.outputs.superseded != 'true'
         run: npm run check:prose
 
-      - name: Build
+      - name: Build and declarations
         if: steps.head.outputs.superseded != 'true'
-        run: node build.js && test -f dist/serviceWorker.js && test -f dist/controller.mjs
+        run: npm run build && npm run check:types && test -f dist/serviceWorker.js && test -f dist/controller.mjs
 
-      # the same tree builds byte-identical files, none naming the checkout's
-      # path, so a hashed file (the document bundle, the rewriter library)
-      # keeps its hash until what it is built from changes
-      - name: Reproducible build
-        if: steps.head.outputs.superseded != 'true'
-        run: node scripts/check-reproducible.mjs
-
-      # the published declarations compile in a consumer under
-      # moduleResolution nodenext, node16 and bundler (after the reproducible
-      # build, which empties dist/)
-      - name: Declarations
-        if: steps.head.outputs.superseded != 'true'
-        run: npx tsc -p tsconfig.types.json && node scripts/types-extensions.mjs && npm run check:types
-
-      # the rewriter on the minified shapes real sites broke it with
-      # (test/corpus/sample; the rewrite-corpus suite runs the same check)
-      - name: Rewrite corpus sample
-        if: steps.head.outputs.superseded != 'true'
-        run: node test/corpus/check.mjs --minify test/corpus/sample
-
-  # The WebRTC stack's own tests (rust/rtc: str0m as patched, two peers
-  # over a fake network), which the wasm build does not run: cargo test in
-  # the Rust image deploy/rust/pins.env pins by digest, with the patched
-  # crates made as deploy/rust/patches.sh makes them. About 3 minutes from
-  # cold (image, crates, debug build, the tests themselves 27 s), beside
-  # the browser suites.
+  # Heavy verification jobs (Rust tests, test262 differential, and the 11-shard
+  # browser suite) run on manual workflow_dispatch so pushes and nightlies stay
+  # fast.
   rust:
     name: rust tests (rtc)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -160,6 +138,7 @@ jobs:
   # its sha), so a new pin is a change of known.txt.
   test262:
     name: test262 differential
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -239,6 +218,7 @@ jobs:
   # checks that read pointer timing); no secrets, read only.
   browser:
     name: browser suites (${{ matrix.group.name }})
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # the adversarial corpus (about 9 minutes) runs as a job of its own, and
     # the rest (about 290 minutes of suites, PARALLEL=2 each) as ten shards

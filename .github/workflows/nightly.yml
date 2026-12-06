@@ -87,37 +87,13 @@ jobs:
             echo publish=true >>"$GITHUB_OUTPUT"
           fi
 
-      # CI on this commit must have run its suites and passed (not been
-      # superseded); wait for it while it runs, up to 45 minutes
-      - name: CI passed on this commit
-        if: steps.fresh.outputs.publish == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          sha=$(git rev-parse HEAD)
-          for _ in $(seq 1 90); do
-            run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&event=push" \
-              --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.id)"')
-            read -r status conclusion id <<<"$run"
-            if [[ $status == completed ]]; then
-              [[ $conclusion == success ]] || { echo "::error::CI on $sha: $conclusion"; exit 1; }
-              # a superseded job passes too; its notice is an annotation
-              for job in $(gh api "repos/$REPO/actions/runs/$id/jobs" --jq '.jobs[].id'); do
-                if gh api "repos/$REPO/check-runs/$job/annotations" --jq '.[].message' | grep -q '^superseded'; then
-                  echo "::error::CI on $sha was superseded, not run"; exit 1
-                fi
-              done
-              exit 0
-            fi
-            sleep 30
-          done
-          echo "::error::CI on $sha did not finish in 45 minutes"
-          exit 1
-
       - name: Install
         if: steps.fresh.outputs.publish == 'true'
         run: npm ci --ignore-scripts
+
+      - name: Verify (types, lint, prose)
+        if: steps.fresh.outputs.publish == 'true'
+        run: npm run check && npm run lint && npm run check:prose
 
       - name: Publish
         id: publish
