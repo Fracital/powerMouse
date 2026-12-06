@@ -623,23 +623,28 @@
 						<option value="libcurl">libcurl</option>
 					</select>
 				</label>
-				<label
-					class="proxyMenuRow"
-					title="Optional upstream proxy (socks5://, socks4a://, http://, https://)"
+				<button
+					type="button"
+					id="proxyConnectionBtn"
+					class="proxyMenuRow proxyMenuLink"
 				>
-					<span>Proxy</span>
-					<input
-						type="text"
-						id="upstreamProxy"
-						class="proxyMenuControl"
-						placeholder="Direct"
-						spellcheck="false"
-						autocomplete="off"
-						aria-label="Upstream proxy URL"
-					/>
-				</label>
-				<button type="button" id="proxyConnectionBtn" class="proxyMenuAction">
-					<span>Manage connection settings…</span>
+					<span>Connection settings</span>
+					<svg
+						class="proxyMenuChevron"
+						viewBox="0 0 24 24"
+						width="18"
+						height="18"
+						aria-hidden="true"
+					>
+						<path
+							fill="none"
+							stroke="currentColor"
+							stroke-width="1.7"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+							d="m10 7 5 5-5 5"
+						/>
+					</svg>
 				</button>
 			</div>
 		</div>

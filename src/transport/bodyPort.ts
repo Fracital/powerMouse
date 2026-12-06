@@ -250,7 +250,11 @@ export function receiveBody(
 				const queued = BODY_WINDOW - (controller.desiredSize ?? 0);
 				const taken = received - queued;
 				const step = taken - granted;
-				if (step >= BODY_WINDOW / 8 || (step > 0 && taken === received)) {
+				const inFlight = received - granted;
+				if (
+					step >= BODY_WINDOW / 8 ||
+					(step > 0 && taken === received && inFlight >= BODY_WINDOW / 2)
+				) {
 					granted = taken;
 					postToPort(port, {
 						type: 'credit',

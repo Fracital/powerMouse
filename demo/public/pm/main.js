@@ -689,10 +689,6 @@ function validateConnectionConfig(cfg) {
 			return 'WireGuard Endpoint must be host:port.';
 		if (!cfg.address)
 			return 'WireGuard Interface Address (e.g. 10.66.66.2/32) is required.';
-		if (cfg.bridge && !/^wss?:\/\//i.test(cfg.bridge))
-			return 'Relay bridge URL must start with wss:// or ws://.';
-		if (!cfg.bridge && !cfg.module)
-			return 'Set a Relay bridge URL (wss://...) or a WireGuard WASM module URL under Advanced.';
 		if (cfg.mtu) {
 			const mtu = Number(cfg.mtu);
 			if (!Number.isInteger(mtu) || mtu < 576 || mtu > 65535)
@@ -729,8 +725,12 @@ function savedUpstreamProxy() {
 			...(cfg.dns && { dns: cfg.dns }),
 			...(cfg.mtu && { mtu: Number(cfg.mtu) }),
 			...(cfg.keepalive && { keepalive: Number(cfg.keepalive) }),
-			...(cfg.bridge && { bridge: cfg.bridge }),
-			...(cfg.module && { module: cfg.module }),
+			...((cfg.bridge || CFG.wireguardBridge) && {
+				bridge: cfg.bridge || CFG.wireguardBridge,
+			}),
+			...((cfg.module || CFG.wireguardModule) && {
+				module: cfg.module || CFG.wireguardModule,
+			}),
 		};
 	}
 	return null;
@@ -10620,10 +10620,7 @@ function buildConnectionPage() {
 		</div>
 		<div class="spBody">
 			<section class="spSection" id="spConnection">
-				<div class="spConnHead">
-					<h3 class="spSectionTitle" id="spConnTitle">Connection type</h3>
-					<span class="spConnBadge" id="spConnBadge"></span>
-				</div>
+				<h3 class="spSectionTitle" id="spConnTitle">Connection type</h3>
 				<p class="spSectionNote">Choose how proxied traffic connects. Changes apply live without reloading your tabs.</p>
 				<div class="spThemes" id="spConnModes" role="radiogroup" aria-labelledby="spConnTitle"></div>
 				<div id="spConnCard"></div>
@@ -10640,15 +10637,11 @@ function buildConnectionPage() {
 function renderConnectionSettings(selectedMode) {
 	const modesEl = shieldsPage.querySelector('#spConnModes');
 	const cardEl = shieldsPage.querySelector('#spConnCard');
-	const badgeEl = shieldsPage.querySelector('#spConnBadge');
 	const statusEl = shieldsPage.querySelector('#spStatus');
-	if (!modesEl || !cardEl || !badgeEl) return;
+	if (!modesEl || !cardEl) return;
 
 	const saved = loadConnectionConfig();
 	const activeMode = selectedMode ?? (TOR_REQUESTED ? 'tor' : saved.mode);
-	const badgeInfo = formatConnectionBadge(saved);
-	badgeEl.textContent = badgeInfo.label;
-	badgeEl.className = `spConnBadge${badgeInfo.tone ? ` ${badgeInfo.tone}` : ''}`;
 
 	const setConnStatus = (text, bad = false) => {
 		if (!statusEl) return;
@@ -10908,12 +10901,6 @@ function renderConnectionSettings(selectedMode) {
 						placeholder="10.66.66.2/32" value="${escapeHtml(wg.address)}" />
 				</div>
 			</div>
-			<div class="spConnField">
-				<label for="spWgBridge">Relay bridge URL</label>
-				<input class="spInput" id="spWgBridge" type="url" autocomplete="off" spellcheck="false"
-					placeholder="wss://wg-bridge.example.com/" value="${escapeHtml(wg.bridge)}" />
-				<span class="spConnHint">WebSocket relay bridge fronting your WireGuard peer (or set a WASM module URL under Advanced).</span>
-			</div>
 			<details class="spConnAdvanced">
 				<summary>Advanced</summary>
 				<div class="spConnAdvancedBody">
@@ -10941,11 +10928,6 @@ function renderConnectionSettings(selectedMode) {
 								placeholder="25" value="${escapeHtml(wg.keepalive)}" />
 						</div>
 					</div>
-					<div class="spConnField">
-						<label for="spWgModule">WireGuard WASM module URL (optional)</label>
-						<input class="spInput" id="spWgModule" type="url" autocomplete="off" spellcheck="false"
-							placeholder="https://example.com/wg-pipe.mjs" value="${escapeHtml(wg.module)}" />
-					</div>
 				</div>
 			</details>
 			<div class="spRowButtons">
@@ -10958,12 +10940,10 @@ function renderConnectionSettings(selectedMode) {
 	const pubEl = cardEl.querySelector('#spWgPeerKey');
 	const epEl = cardEl.querySelector('#spWgEndpoint');
 	const addrEl = cardEl.querySelector('#spWgAddress');
-	const bridgeEl = cardEl.querySelector('#spWgBridge');
 	const dnsEl = cardEl.querySelector('#spWgDns');
 	const mtuEl = cardEl.querySelector('#spWgMtu');
 	const pskEl = cardEl.querySelector('#spWgPsk');
 	const kaEl = cardEl.querySelector('#spWgKeepalive');
-	const modEl = cardEl.querySelector('#spWgModule');
 	const iniWrap = cardEl.querySelector('#spWgIniWrap');
 	const iniEl = cardEl.querySelector('#spWgIni');
 	const fileEl = cardEl.querySelector('#spWgFile');
@@ -10979,8 +10959,6 @@ function renderConnectionSettings(selectedMode) {
 		dns: dnsEl.value.trim(),
 		mtu: mtuEl.value.trim(),
 		keepalive: kaEl.value.trim(),
-		bridge: bridgeEl.value.trim(),
-		module: modEl.value.trim(),
 	});
 	const fillFromIni = (text) => {
 		const parsed = parseWgIniClient(text);

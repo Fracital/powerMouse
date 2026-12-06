@@ -401,6 +401,8 @@ export default class Http3Transport implements ProxyTransport {
 	 * origin's QUIC, so a request retried after one does not mark it broken
 	 */
 	#channelEnded = new WeakSet<H3Connection>();
+	/** partition+origin keys already served over base TCP/H2 (avoid stalling subresources on cold QUIC) */
+	#baseUsed = new Set<string>();
 	/** each connection's blackhole watch: a request to watch, and the call that ends its watch */
 	#watches = new WeakMap<H3Connection, () => () => void>();
 	/** when each connection's steps happened, and whether a request has reported them (#connectionTimes) */
@@ -664,6 +666,9 @@ export default class Http3Transport implements ProxyTransport {
 				);
 		}
 		if (usable) {
+			if (this.#baseUsed.size >= 512)
+				this.#baseUsed.delete(this.#baseUsed.values().next().value!);
+			this.#baseUsed.add(key);
 			// the base transport may have answered over a new wisp connection
 			this.#currentRelay();
 			this.#learn(key, remote, response.headers);
@@ -899,6 +904,7 @@ export default class Http3Transport implements ProxyTransport {
 		return (
 			this.#moduleReady &&
 			!this.#late.has(origin) &&
+			!this.#baseUsed.has(origin) &&
 			!this.#moduleError &&
 			relay.offUntil <= Date.now() &&
 			(relay.carried || !relay.missed)
@@ -1337,12 +1343,16 @@ export default class Http3Transport implements ProxyTransport {
 		const answer = this.#dnsAnswer(name, headers);
 		const add = (h3: DnsH3 | null): AltService | null => {
 			if (!h3) return null;
-			this.#cache.add(key, {
-				host: name,
-				port: h3.port,
-				expires: Date.now() + Math.max(h3.ttl, 60) * 1000,
-				source: 'dns',
-			});
+			// Do not overwrite an existing alt-svc entry with source: 'dns',
+			// which would re-arm the 300 ms headStart wait on subresources.
+			if (!this.#cache.lookup(key)) {
+				this.#cache.add(key, {
+					host: name,
+					port: h3.port,
+					expires: Date.now() + Math.max(h3.ttl, 60) * 1000,
+					source: 'dns',
+				});
+			}
 			return this.#lookup(key, remote.origin);
 		};
 		const later = () =>

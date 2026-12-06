@@ -30,6 +30,7 @@ import type {
 	RawHeaders,
 	TransferrableResponse,
 } from '@mercuryworkshop/proxy-transports';
+import { chromeProtocol } from './responseFacts';
 
 const MiB = 1024 * 1024;
 /** what may wait for the reader before the transport lets the body go */
@@ -90,6 +91,12 @@ export function resumableBody(
 	response: TransferrableResponse,
 ): ReadableStream<Uint8Array> {
 	const body = response.body as ReadableStream<Uint8Array>;
+	// HTTP/2 and HTTP/3 have per-stream flow-control windows of their own;
+	// skip the extra JS stream and range-restart wrapper on those transports.
+	const protocol = chromeProtocol(
+		(response as { httpVersion?: unknown }).httpVersion,
+	);
+	if (protocol === 'h2' || protocol === 'h3') return body;
 	const run = resumable(method, response);
 	if (!run || run.to - run.from + 1 <= RESUME_MIN) return body;
 	let reader: ReadableStreamDefaultReader<Uint8Array> | null = body.getReader();

@@ -60,9 +60,16 @@ export function knowSyncFrozen(
 	learnSyncFrozen();
 }
 
+const NON_WEBKIT =
+	typeof navigator !== 'undefined' &&
+	/\b(?:Chrom(?:e|ium)|Firefox)\//i.test(navigator.userAgent);
+
 /**
  * Ask the controller's document (again after it could not tell); what a
- * document's shell waits for, the first time at most `patience`
+ * document's shell waits for, the first time at most `patience`.
+ * Chromium and Firefox never freeze the service worker during a synchronous
+ * wait (this is a WebKit-only quirk), so let the probe settle in the
+ * background there instead of blocking the first HTML shell 80-380 ms.
  */
 export function learnSyncFrozen(): Promise<void> {
 	if (frozen !== undefined || !ask || (!asking && !asks))
@@ -77,7 +84,7 @@ export function learnSyncFrozen(): Promise<void> {
 			frozen = answer;
 			remember?.(answer);
 		});
-	if (!patience) return Promise.resolve();
+	if (!patience || NON_WEBKIT) return Promise.resolve();
 	return Promise.race([
 		asking,
 		sleep(patience).then(() => {

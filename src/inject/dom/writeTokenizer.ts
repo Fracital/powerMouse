@@ -85,13 +85,14 @@ export function completeLength(text: string): number {
 	while (i < n) {
 		const c = text[i];
 		switch (state) {
-			case State.Data:
-				if (c === '<') {
-					anchor = i;
-					state = State.TagOpen;
-				}
-				i++;
+			case State.Data: {
+				const next = text.indexOf('<', i);
+				if (next === -1) return n;
+				anchor = next;
+				state = State.TagOpen;
+				i = next + 1;
 				break;
+			}
 			case State.TagOpen:
 				if (c === '!') {
 					state = State.MarkupDeclarationOpen;
@@ -271,16 +272,23 @@ export function completeLength(text: string): number {
 			}
 			case State.RawText: {
 				if (c !== '<') {
-					if (
-						rawTag === 'script' &&
-						escaped &&
-						c === '-' &&
-						text.startsWith('-->', i)
-					) {
-						escaped = false;
-						doubleEscaped = false;
-						i += 3;
-					} else i++;
+					if (rawTag === 'script' && escaped) {
+						const nextLt = text.indexOf('<', i);
+						const nextEnd = text.indexOf('-->', i);
+						if (nextEnd !== -1 && (nextLt === -1 || nextEnd < nextLt)) {
+							escaped = false;
+							doubleEscaped = false;
+							i = nextEnd + 3;
+						} else if (nextLt !== -1) {
+							i = nextLt;
+						} else {
+							return anchor;
+						}
+					} else {
+						const nextLt = text.indexOf('<', i);
+						if (nextLt === -1) return anchor;
+						i = nextLt;
+					}
 					break;
 				}
 				if (rawTag === 'script') {

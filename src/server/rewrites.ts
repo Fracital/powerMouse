@@ -4555,24 +4555,24 @@ function genericForward(
 				// Accept-CH asks for and the request lacked: Chrome restarts the
 				// navigation once with the hints
 				if (navigation && topLevel && hintsContext.secure) {
-					const accepted = await persistAcceptCH(
-						url.url.origin,
-						upstream.headers.get('accept-ch'),
-					);
-					if (
-						criticalRetry(
-							upstream.headers.get('critical-ch'),
-							accepted,
-							sentHints,
-						)
-					) {
-						await upstream.body?.cancel().catch(() => {});
-						sentHints = await applyClientHints(
-							requestHeaders,
-							hintsContext,
-							rewriter.identity,
+					const acceptCh = upstream.headers.get('accept-ch');
+					const criticalCh = upstream.headers.get('critical-ch');
+					if (criticalCh) {
+						const accepted = await persistAcceptCH(url.url.origin, acceptCh);
+						if (criticalRetry(criticalCh, accepted, sentHints)) {
+							await upstream.body?.cancel().catch(() => {});
+							sentHints = await applyClientHints(
+								requestHeaders,
+								hintsContext,
+								rewriter.identity,
+							);
+							upstream = await fetchUpstream(withValidators(requestHeaders));
+						}
+					} else if (acceptCh) {
+						const persist = persistAcceptCH(url.url.origin, acceptCh).catch(
+							() => {},
 						);
-						upstream = await fetchUpstream(withValidators(requestHeaders));
+						context?.waitUntil?.(persist);
 					}
 				}
 			} catch (error) {
@@ -4743,12 +4743,10 @@ function genericForward(
 		// a secure answer's Strict-Transport-Security, for its host in the
 		// request's network partition (hsts.ts); the browser never gets it
 		// (filterHeaders)
-		if (fromOrigin)
-			await noteHsts(
-				networkPartition,
-				url.url,
-				response.headers.get('strict-transport-security'),
-			);
+		if (fromOrigin) {
+			const hstsHeader = response.headers.get('strict-transport-security');
+			if (hstsHeader) await noteHsts(networkPartition, url.url, hstsHeader);
+		}
 		// what this site's renderer has from here on, fresh or not
 		if (memoryKey !== null && response.status === 200 && !cleared) {
 			rendererHas.delete(memoryKey);
@@ -8554,6 +8552,19 @@ export function registerRewrites(
 			(kind !== 'wjs' && type) || 'text/javascript',
 		);
 		const module = kind === 'module';
+		const scriptType = module ? 'genericModule' : 'generic';
+		// Offload UTF-8 blob scripts (such as multi-MB game/WASM workers) to
+		// the rewrite worker pool + direct WASM byte rewriter instead of
+		// blocking the service worker thread with UTF-16 decode/re-encode.
+		if (scriptEncoding(bytes, type, module) === 'utf-8') {
+			const out = await rewriteScriptBytes(
+				new BodyBytes([bytes as Uint8Array<ArrayBuffer>]),
+				page,
+				scriptType,
+				{},
+			);
+			return new Response(out, { headers });
+		}
 		// (its output carries the map of itself to the page's text, as a
 		// script file's does: a frame of a blob: script, a worker's among
 		// them, reads its place in the page's Blob)
@@ -8562,7 +8573,7 @@ export function registerRewrites(
 				decodeScript(bytes, type, module),
 				page,
 				rewriter.config,
-				module ? 'genericModule' : 'generic',
+				scriptType,
 				'',
 				SCRIPT_FILE,
 			),
@@ -9192,22 +9203,22 @@ export function registerRewrites(
 				const adblockOn =
 					!!rewriter.blocker?.ready &&
 					(!rewriter.shields || rewriter.shields.blocks(shieldsHost));
-				const adblock = adblockOn
-					? await rewriter.blocker!.cosmetic(url.url.href, (script) =>
-							modifyJS(script, url, rewriter.config, 'generic'),
-						)
-					: null;
-				const listCsp = adblockOn
-					? await rewriter.blocker!.documentCsp(
-							url.url.href,
-							nestedTopOf(
-								new URL(request.routed).pathname,
-								rewriter.directory,
-								rewriter.codec,
+				const [adblock, listCsp] = adblockOn
+					? await Promise.all([
+							rewriter.blocker!.cosmetic(url.url.href, (script) =>
+								modifyJS(script, url, rewriter.config, 'generic'),
 							),
-							`${new URL(request.routed).origin}${rewriter.directory}${SEALER_ROUTE}`,
-						)
-					: null;
+							rewriter.blocker!.documentCsp(
+								url.url.href,
+								nestedTopOf(
+									new URL(request.routed).pathname,
+									rewriter.directory,
+									rewriter.codec,
+								),
+								`${new URL(request.routed).origin}${rewriter.directory}${SEALER_ROUTE}`,
+							),
+						])
+					: [null, null];
 				if (listCsp) responseHeaders.append('content-security-policy', listCsp);
 				// the fingerprint surfaces STomp protects for the site (its
 				// shields): the shell tells the inject which to hook
@@ -9384,7 +9395,9 @@ export function registerRewrites(
 				// markup and the table follows when the table is done; a table
 				// that could not be made leaves every script to the client, as
 				// with no worker.
-				await job.dispatched;
+				// Stream the shell's head immediately so HTML TTFB fires right
+				// away and the browser loads injectDocument.js + rewriterLib.js
+				// in parallel with prewrite's SHA-256 + RewriteCache lookups.
 				const { head, tail } = modifyHTMLStreamed(
 					markup,
 					url,
@@ -9409,11 +9422,12 @@ export function registerRewrites(
 				return new ReadableStream<Uint8Array>({
 					start(controller) {
 						controller.enqueue(first);
-						// after the response is on its way: the styles are
-						// rewritten on this thread
+						// after the response is on its way: wait for the rewrite
+						// workers and styles to finish, then enqueue the tail
 						setTimeout(async () => {
 							let table: Prewritten | null = null;
 							try {
+								await job.dispatched;
 								table = await job.finish();
 							} catch (error) {
 								console.warn('Stomp: no prewritten table:', error);

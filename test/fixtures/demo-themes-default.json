@@ -1,11 +1,8 @@
 {
 	"views": {
 		"landing": {
-			"digest": "78dbcba6d4fd1d8b6456c5f2e2e502631859e60ad06e6f964d6845183349af59",
+			"digest": "228b8b67048d294cddfbd9b9a0f796fb876aa969d9608126d838222af0195c8b",
 			"common": {
-				"::afterbackground-color": null,
-				"::afterbackground-image": null,
-				"::aftercolor": null,
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
 				"::placeholdercolor": "rgb(255, 255, 255)",
@@ -372,39 +369,17 @@
 					"color": "rgb(0, 0, 0)",
 					"outline-color": "rgb(0, 0, 0)"
 				},
-				"input#upstreamProxy": {
-					"::placeholdercolor": "rgb(117, 117, 117)",
-					"background-color": "rgba(255, 255, 255, 0.05)",
-					"border-bottom-color": "rgba(255, 255, 255, 0.2)",
-					"border-left-color": "rgba(255, 255, 255, 0.2)",
-					"border-right-color": "rgba(255, 255, 255, 0.2)",
-					"border-top-color": "rgba(255, 255, 255, 0.2)",
+				"button#proxyConnectionBtn>svg.proxyMenuChevron>path": {
+					"::placeholdercolor": "rgb(228, 228, 229)",
+					"border-bottom-color": "rgb(228, 228, 229)",
+					"border-left-color": "rgb(228, 228, 229)",
+					"border-right-color": "rgb(228, 228, 229)",
+					"border-top-color": "rgb(228, 228, 229)",
 					"caret-color": "rgb(228, 228, 229)",
 					"color": "rgb(228, 228, 229)",
-					"outline-color": "rgb(228, 228, 229)"
-				},
-				"button#proxyConnectionBtn": {
-					"::afterbackground-color": "rgba(0, 0, 0, 0)",
-					"::afterbackground-image": "none",
-					"::aftercolor": "rgb(188, 198, 243)",
-					"::placeholdercolor": "rgb(188, 198, 243)",
-					"border-bottom-color": "rgb(188, 198, 243)",
-					"border-left-color": "rgb(188, 198, 243)",
-					"border-right-color": "rgb(188, 198, 243)",
-					"border-top-color": "rgb(48, 48, 50)",
-					"caret-color": "rgb(188, 198, 243)",
-					"color": "rgb(188, 198, 243)",
-					"outline-color": "rgb(188, 198, 243)"
-				},
-				"button#proxyConnectionBtn>span": {
-					"::placeholdercolor": "rgb(188, 198, 243)",
-					"border-bottom-color": "rgb(188, 198, 243)",
-					"border-left-color": "rgb(188, 198, 243)",
-					"border-right-color": "rgb(188, 198, 243)",
-					"border-top-color": "rgb(188, 198, 243)",
-					"caret-color": "rgb(188, 198, 243)",
-					"color": "rgb(188, 198, 243)",
-					"outline-color": "rgb(188, 198, 243)"
+					"fill": "none",
+					"outline-color": "rgb(228, 228, 229)",
+					"stroke": "rgb(228, 228, 229)"
 				},
 				"div#bookmarksScrim": {
 					"background-color": "rgba(0, 0, 0, 0.55)",
@@ -462,11 +437,8 @@
 			}
 		},
 		"browser": {
-			"digest": "e9578478c2596c93956f702d0c44d8f7fb5beb416b5ba9048bdf5aecf6cbaaa3",
+			"digest": "6f89c000bab401588e2e2bb494c914103a52a126e5498bcd96532db948ffb8db",
 			"common": {
-				"::afterbackground-color": null,
-				"::afterbackground-image": null,
-				"::aftercolor": null,
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
 				"::placeholdercolor": "rgb(255, 255, 255)",
@@ -846,39 +818,17 @@
 					"color": "rgb(0, 0, 0)",
 					"outline-color": "rgb(0, 0, 0)"
 				},
-				"input#upstreamProxy": {
-					"::placeholdercolor": "rgb(117, 117, 117)",
-					"background-color": "rgba(255, 255, 255, 0.05)",
-					"border-bottom-color": "rgba(255, 255, 255, 0.2)",
-					"border-left-color": "rgba(255, 255, 255, 0.2)",
-					"border-right-color": "rgba(255, 255, 255, 0.2)",
-					"border-top-color": "rgba(255, 255, 255, 0.2)",
+				"button#proxyConnectionBtn>svg.proxyMenuChevron>path": {
+					"::placeholdercolor": "rgb(228, 228, 229)",
+					"border-bottom-color": "rgb(228, 228, 229)",
+					"border-left-color": "rgb(228, 228, 229)",
+					"border-right-color": "rgb(228, 228, 229)",
+					"border-top-color": "rgb(228, 228, 229)",
 					"caret-color": "rgb(228, 228, 229)",
 					"color": "rgb(228, 228, 229)",
-					"outline-color": "rgb(228, 228, 229)"
-				},
-				"button#proxyConnectionBtn": {
-					"::afterbackground-color": "rgba(0, 0, 0, 0)",
-					"::afterbackground-image": "none",
-					"::aftercolor": "rgb(188, 198, 243)",
-					"::placeholdercolor": "rgb(188, 198, 243)",
-					"border-bottom-color": "rgb(188, 198, 243)",
-					"border-left-color": "rgb(188, 198, 243)",
-					"border-right-color": "rgb(188, 198, 243)",
-					"border-top-color": "rgb(48, 48, 50)",
-					"caret-color": "rgb(188, 198, 243)",
-					"color": "rgb(188, 198, 243)",
-					"outline-color": "rgb(188, 198, 243)"
-				},
-				"button#proxyConnectionBtn>span": {
-					"::placeholdercolor": "rgb(188, 198, 243)",
-					"border-bottom-color": "rgb(188, 198, 243)",
-					"border-left-color": "rgb(188, 198, 243)",
-					"border-right-color": "rgb(188, 198, 243)",
-					"border-top-color": "rgb(188, 198, 243)",
-					"caret-color": "rgb(188, 198, 243)",
-					"color": "rgb(188, 198, 243)",
-					"outline-color": "rgb(188, 198, 243)"
+					"fill": "none",
+					"outline-color": "rgb(228, 228, 229)",
+					"stroke": "rgb(228, 228, 229)"
 				},
 				"div#bookmarksScrim": {
 					"background-color": "rgba(0, 0, 0, 0.55)",
@@ -936,7 +886,7 @@
 			}
 		},
 		"shields": {
-			"digest": "a3d03108501e4693778dfc9023d6a01781753470c5ec92325117fcde49ee76a8",
+			"digest": "16c3e53e77525dd08c9792c47fa9fe133243024320e466d99aadfc01a1feb27b",
 			"common": {
 				"::afterbackground-color": null,
 				"::afterbackground-image": null,
@@ -1583,26 +1533,9 @@
 					"color": "rgb(0, 0, 0)",
 					"outline-color": "rgb(0, 0, 0)"
 				},
-				"input#upstreamProxy": {
-					"::placeholdercolor": "rgb(117, 117, 117)",
-					"background-color": "rgba(255, 255, 255, 0.05)",
-					"border-bottom-color": "rgba(255, 255, 255, 0.2)",
-					"border-left-color": "rgba(255, 255, 255, 0.2)",
-					"border-right-color": "rgba(255, 255, 255, 0.2)",
-					"border-top-color": "rgba(255, 255, 255, 0.2)"
-				},
-				"button#proxyConnectionBtn": {
-					"::afterbackground-color": "rgba(0, 0, 0, 0)",
-					"::afterbackground-image": "none",
-					"::aftercolor": "rgb(188, 198, 243)",
-					"::placeholdercolor": "rgb(188, 198, 243)",
-					"border-bottom-color": "rgb(188, 198, 243)",
-					"border-left-color": "rgb(188, 198, 243)",
-					"border-right-color": "rgb(188, 198, 243)",
-					"border-top-color": "rgb(48, 48, 50)",
-					"caret-color": "rgb(188, 198, 243)",
-					"color": "rgb(188, 198, 243)",
-					"outline-color": "rgb(188, 198, 243)"
+				"button#proxyConnectionBtn>svg.proxyMenuChevron>path": {
+					"fill": "none",
+					"stroke": "rgb(228, 228, 229)"
 				},
 				"div#bookmarksScrim": {
 					"::placeholdercolor": "rgb(255, 255, 255)",

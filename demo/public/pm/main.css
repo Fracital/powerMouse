@@ -3412,34 +3412,22 @@ input:focus-visible {
 .proxyMenuRow:focus-within {
 	background: rgba(var(--pm-panel-fg-rgb), 0.06);
 }
-.proxyMenuAction {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
+.proxyMenuLink {
 	width: 100%;
-	margin-top: 4px;
-	padding: 9px 10px;
 	border: none;
-	border-top: 1px solid var(--pm-panel-divider);
-	border-radius: 0 0 8px 8px;
 	background: none;
-	color: var(--pm-panel-accent);
 	font: inherit;
-	font-size: 12.5px;
-	font-weight: 600;
 	text-align: left;
-	cursor: pointer;
 }
-.proxyMenuAction::after {
-	content: '›';
-	font-size: 16px;
-	line-height: 1;
-	opacity: 0.8;
-}
-.proxyMenuAction:hover,
-.proxyMenuAction:focus-visible {
+.proxyMenuLink:focus-visible {
 	background: rgba(var(--pm-panel-fg-rgb), 0.06);
+	outline-offset: -2px;
+}
+.proxyMenuChevron {
+	flex: none;
+	width: 18px;
+	height: 18px;
+	color: var(--pm-panel-chevron);
 }
 .proxyMenuRow .proxyMenuControl[type='checkbox'] {
 	flex: none;
@@ -5299,54 +5287,6 @@ input:focus-visible {
 /* ---- ChromeOS-style Connection / Proxy / WireGuard settings --------------- */
 .spConnPick {
 	padding: 10px 12px 10px 14px;
-}
-.spConnHead {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 10px;
-	margin-bottom: 4px;
-}
-.spConnHead .spSectionTitle {
-	margin: 0;
-}
-.spConnBadge {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	padding: 3px 9px;
-	border-radius: 999px;
-	font-size: 11px;
-	font-weight: 600;
-	background: var(--pm-panel-sunken);
-	color: var(--pm-panel-text-2);
-	border: 1px solid var(--pm-panel-divider);
-	max-width: 240px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.spConnBadge::before {
-	content: '';
-	width: 7px;
-	height: 7px;
-	border-radius: 50%;
-	background: var(--pm-panel-text-3);
-	flex: none;
-}
-.spConnBadge.active {
-	color: var(--pm-panel-good);
-	border-color: rgba(var(--pm-panel-fg-rgb), 0.14);
-}
-.spConnBadge.active::before {
-	background: var(--pm-panel-good);
-}
-.spConnBadge.warn {
-	color: var(--pm-panel-warn);
-	border-color: rgba(var(--pm-panel-warn-rgb), 0.35);
-}
-.spConnBadge.warn::before {
-	background: var(--pm-panel-warn);
 }
 .spConnCard {
 	margin-top: 10px;
