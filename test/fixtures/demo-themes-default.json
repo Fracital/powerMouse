@@ -1,7 +1,7 @@
 {
 	"views": {
 		"landing": {
-			"digest": "cc9e67ddcb90236c578bdba1d4d0a0e4b249645699b9ac7ad9cfdf652379c0ff",
+			"digest": "0e2856f24f8d7b053206287c4a3c9393a73417038e74d14ef1d6ddf5b115544f",
 			"common": {
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
@@ -362,6 +362,17 @@
 					"color": "rgb(0, 0, 0)",
 					"outline-color": "rgb(0, 0, 0)"
 				},
+				"input#upstreamProxy": {
+					"::placeholdercolor": "rgb(117, 117, 117)",
+					"background-color": "rgba(255, 255, 255, 0.05)",
+					"border-bottom-color": "rgba(255, 255, 255, 0.2)",
+					"border-left-color": "rgba(255, 255, 255, 0.2)",
+					"border-right-color": "rgba(255, 255, 255, 0.2)",
+					"border-top-color": "rgba(255, 255, 255, 0.2)",
+					"caret-color": "rgb(228, 228, 229)",
+					"color": "rgb(228, 228, 229)",
+					"outline-color": "rgb(228, 228, 229)"
+				},
 				"div#bookmarksScrim": {
 					"background-color": "rgba(0, 0, 0, 0.55)",
 					"opacity": "0"
@@ -418,7 +429,7 @@
 			}
 		},
 		"browser": {
-			"digest": "074d0fd2c31ced10165bce4a56db76539eb376c3effc25e8eba559b60468f78d",
+			"digest": "fa8080353bf0a47b8938837d8eaa67aa64eb2a629b2b4da3be0554842c33ad71",
 			"common": {
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
@@ -792,6 +803,17 @@
 					"color": "rgb(0, 0, 0)",
 					"outline-color": "rgb(0, 0, 0)"
 				},
+				"input#upstreamProxy": {
+					"::placeholdercolor": "rgb(117, 117, 117)",
+					"background-color": "rgba(255, 255, 255, 0.05)",
+					"border-bottom-color": "rgba(255, 255, 255, 0.2)",
+					"border-left-color": "rgba(255, 255, 255, 0.2)",
+					"border-right-color": "rgba(255, 255, 255, 0.2)",
+					"border-top-color": "rgba(255, 255, 255, 0.2)",
+					"caret-color": "rgb(228, 228, 229)",
+					"color": "rgb(228, 228, 229)",
+					"outline-color": "rgb(228, 228, 229)"
+				},
 				"div#bookmarksScrim": {
 					"background-color": "rgba(0, 0, 0, 0.55)",
 					"opacity": "0"
@@ -848,7 +870,7 @@
 			}
 		},
 		"shields": {
-			"digest": "fd621e909b9b54ede1f68c70328300186a699c2c9e1ece61c362cc936ebec22f",
+			"digest": "1c45b165da9143eda1f34e7a94944edc19fc542a556db80bad3ddfa2dae1de09",
 			"common": {
 				"::afterbackground-color": null,
 				"::afterbackground-image": null,
@@ -1471,6 +1493,14 @@
 					"caret-color": "rgb(0, 0, 0)",
 					"color": "rgb(0, 0, 0)",
 					"outline-color": "rgb(0, 0, 0)"
+				},
+				"input#upstreamProxy": {
+					"::placeholdercolor": "rgb(117, 117, 117)",
+					"background-color": "rgba(255, 255, 255, 0.05)",
+					"border-bottom-color": "rgba(255, 255, 255, 0.2)",
+					"border-left-color": "rgba(255, 255, 255, 0.2)",
+					"border-right-color": "rgba(255, 255, 255, 0.2)",
+					"border-top-color": "rgba(255, 255, 255, 0.2)"
 				},
 				"div#bookmarksScrim": {
 					"::placeholdercolor": "rgb(255, 255, 255)",
