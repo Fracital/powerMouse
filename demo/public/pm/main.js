@@ -2184,13 +2184,28 @@ async function boot() {
 }
 
 let torSwitching = false;
-async function switchTorMode(enable) {
+async function switchTorMode(enable, { preserveTabs = true } = {}) {
 	if (torSwitching) return;
+	if (enable && !TOR_CLIENT) {
+		torToggle.checked = TOR_REQUESTED;
+		setStatus(TOR_UNAVAILABLE, true);
+		return;
+	}
 	torSwitching = true;
 	torToggle.disabled = true;
+	const wasBrowsing = !browser.classList.contains('hidden');
+	const savedTabs = preserveTabs
+		? tabs
+				.map((tab) => ({
+					url: tab.url || tab.pending || '',
+					active: tab === activeTab,
+				}))
+				.filter((entry) => entry.url)
+		: [];
 	try {
-		// Close every open proxied tab and tear down the old controller first so
-		// nothing in flight can cross between normal and Tor profiles.
+		// Tear down the old frames and controller first so nothing in flight
+		// can cross between normal and Tor profiles, then reopen the saved
+		// tabs on the new controller once it is ready.
 		for (const tab of [...tabs]) {
 			tab.frame?.element?.remove?.();
 			tab.element?.remove?.();
@@ -2198,7 +2213,7 @@ async function switchTorMode(enable) {
 		tabs.length = 0;
 		activeTab = null;
 		closedTabs.length = 0;
-		if (!browser.classList.contains('hidden')) showLanding();
+		if (wasBrowsing && !savedTabs.length) showLanding();
 		controller?.close?.();
 		if (torSession.release) {
 			torSession.release();
@@ -2227,6 +2242,7 @@ async function switchTorMode(enable) {
 		syncJavascriptToggle();
 
 		if (TOR_REQUESTED && !TOR_CLIENT) {
+			if (wasBrowsing) showLanding();
 			setStatus(TOR_UNAVAILABLE, true);
 			return;
 		}
@@ -2270,7 +2286,30 @@ async function switchTorMode(enable) {
 		badge('Controller', `ready, codec ${controller.config.codec}`, 'green');
 		applyAdblockConfigOnBoot();
 		watchExtensions();
+
+		if (savedTabs.length) {
+			let shown = null;
+			let shownUrl = '';
+			for (const entry of savedTabs) {
+				const tab = createTab();
+				if (entry.active && !shown) {
+					shown = tab;
+					shownUrl = entry.url;
+				} else {
+					tab.url = entry.url;
+					tab.frame.go(entry.url).catch(() => {});
+				}
+			}
+			if (!shown) {
+				shown = tabs[0];
+				shownUrl = savedTabs[0].url;
+			}
+			activateTab(shown);
+			if (wasBrowsing) showBrowser();
+			void navigate(shownUrl, { tab: shown });
+		}
 	} catch (error) {
+		if (wasBrowsing && !tabs.length) showLanding();
 		badge('Error', error.message, 'red');
 		console.error(error);
 		setStatus(`Error: ${error.message}`, true);
@@ -2313,6 +2352,7 @@ async function switchAdblock(on) {
 				await controller.shields.set(entry.host, entry).catch(() => {});
 			}
 			setStatus(TOR_REQUESTED ? torReadyStatus() : 'Ready');
+			if (activeTab && !browser.classList.contains('hidden')) reloadActiveTab();
 		}
 	} catch (error) {
 		setStatus(`Adblock failed: ${error.message}`, true);
@@ -2330,6 +2370,7 @@ async function switchTransport(name) {
 		badgeFacts.set('Transport', transportFact(name));
 		await controller.setTransport(transportFor(name));
 		setStatus('Ready');
+		if (activeTab && !browser.classList.contains('hidden')) reloadActiveTab();
 	} catch (error) {
 		setStatus(`Transport failed: ${error.message}`, true);
 	}
@@ -4074,7 +4115,7 @@ async function openInTor(targetUrl) {
 			setStatus(TOR_UNAVAILABLE, true);
 			return;
 		}
-		await switchTorMode(true);
+		await switchTorMode(true, { preserveTabs: false });
 		if (!TOR_REQUESTED || !controller) return;
 	}
 	await navigate(targetUrl);
