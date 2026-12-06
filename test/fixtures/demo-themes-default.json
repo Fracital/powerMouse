@@ -1,7 +1,7 @@
 {
 	"views": {
 		"landing": {
-			"digest": "228b8b67048d294cddfbd9b9a0f796fb876aa969d9608126d838222af0195c8b",
+			"digest": "0066eed5afdb7ae7e98d760b312a0319e6a726e0ab898ac56ad1b4777054b6a6",
 			"common": {
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
@@ -437,7 +437,7 @@
 			}
 		},
 		"browser": {
-			"digest": "6f89c000bab401588e2e2bb494c914103a52a126e5498bcd96532db948ffb8db",
+			"digest": "3cf17e0b0cb23f59c634cb2d6b757ed5dfee224318105ccb73dcad37a32efffa",
 			"common": {
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
@@ -886,7 +886,7 @@
 			}
 		},
 		"shields": {
-			"digest": "16c3e53e77525dd08c9792c47fa9fe133243024320e466d99aadfc01a1feb27b",
+			"digest": "6e4b703dc11576b837a71a545eb31be7b7eb569e0b591fd700d0e8a8db72ace0",
 			"common": {
 				"::afterbackground-color": null,
 				"::afterbackground-image": null,

@@ -90,7 +90,7 @@ for (const [mode, base, width, height] of [
 			menu.settingsRect.left - menu.themeRect.right <= 2 &&
 			Math.abs(menu.settingsRect.top - menu.themeRect.top) < 2 &&
 			menu.settingsRect.right <= width &&
-			menu.controls.join(',') === 'adblock,tor,transport',
+			menu.controls.join(',') === 'adblock,tor,javascript,transport',
 		JSON.stringify(menu),
 	);
 	await page.click('#settingsTab');
@@ -226,7 +226,7 @@ for (const [mode, base, width, height] of [
 		menu.submenu &&
 			(await page.locator('#transport').isVisible()) &&
 			(await page.locator('#tor').isVisible()) &&
-			menu.controls.join(',') === 'adblock,tor,transport',
+			menu.controls.join(',') === 'adblock,tor,javascript,transport',
 		JSON.stringify(menu),
 	);
 	await page.keyboard.press('Escape');

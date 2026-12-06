@@ -82,7 +82,7 @@ for (const option of transportSelect.options)
 	option.textContent = transportShown(option.value);
 const adblockToggle = $('adblock');
 const torToggle = $('tor');
-const upstreamProxyInput = $('upstreamProxy');
+const javascriptToggle = $('javascript');
 const omni = $('omni');
 const mainForm = $('mainForm');
 // The home screen puts the caret in its address box, as Chrome's new tab
@@ -741,8 +741,6 @@ function persistConnectionConfig(cfg) {
 			UI_STORAGE.removeItem(UPSTREAM_PROXY_KEY);
 		else UI_STORAGE.setItem(UPSTREAM_PROXY_KEY, JSON.stringify(cfg));
 	} catch {}
-	if (upstreamProxyInput)
-		upstreamProxyInput.value = formatConnectionSummary(cfg);
 }
 function syncProfileGlobals() {
 	TOR_REQUESTED = PMProfile.tor;
@@ -2224,14 +2222,9 @@ async function switchTorMode(enable) {
 			? { state: 'starting', progress: 0, summary: 'Connecting to Tor' }
 			: { state: 'off', progress: 0, summary: '' };
 		if (TOR_REQUESTED) showTorStatus();
-		if (upstreamProxyInput) {
-			upstreamProxyInput.value = formatConnectionSummary(
-				loadConnectionConfig(),
-			);
-			upstreamProxyInput.disabled = TOR_REQUESTED;
-		}
 		transportSelect.disabled = TOR_REQUESTED;
 		adblockToggle.checked = ADBLOCK.adblock !== false;
+		syncJavascriptToggle();
 
 		if (TOR_REQUESTED && !TOR_CLIENT) {
 			setStatus(TOR_UNAVAILABLE, true);
@@ -4701,34 +4694,19 @@ adblockToggle.addEventListener('change', () => {
 	switchAdblock(adblockToggle.checked);
 });
 
-if (upstreamProxyInput) {
-	upstreamProxyInput.value = formatConnectionSummary(loadConnectionConfig());
-	upstreamProxyInput.disabled = TOR_REQUESTED;
-	const applyUpstreamProxy = async () => {
-		const value = upstreamProxyInput.value.trim();
-		const parsed = parseConnectionString(value);
-		if (value && parsed.mode === 'direct') {
-			setStatus(
-				'Invalid proxy URL (use socks5://, http://, or Settings > Connection)',
-				true,
-			);
-			return;
-		}
-		persistConnectionConfig(parsed);
-		if (shieldsPageOpen()) {
-			if (shieldsPage.dataset.view === 'connection') buildConnectionPage();
-			else if (shieldsPage.dataset.view === 'settings') buildSettingsPage();
-		}
-		if (!TOR_REQUESTED) await switchTransport(preferredTransport());
-	};
-	upstreamProxyInput.addEventListener('change', applyUpstreamProxy);
-	upstreamProxyInput.addEventListener('keydown', (event) => {
-		if (event.key === 'Enter') {
-			event.preventDefault();
-			applyUpstreamProxy();
-		}
-	});
+function syncJavascriptToggle() {
+	if (!javascriptToggle) return;
+	const blocked = controller
+		? !!globalShields()?.blockScripts
+		: !!loadShields().find((entry) => entry.host === '*')?.blockScripts;
+	javascriptToggle.checked = !blocked;
 }
+syncJavascriptToggle();
+javascriptToggle?.addEventListener('change', () => {
+	if (controller?.shields) {
+		setGlobalShield({ blockScripts: !javascriptToggle.checked });
+	}
+});
 $('proxyConnectionBtn')?.addEventListener('click', () => {
 	openShieldsPage('connection');
 });
@@ -7014,6 +6992,7 @@ function globalShields() {
 function setGlobalShield(patch) {
 	controller.shields.set('*', patch);
 	syncShields();
+	syncJavascriptToggle();
 	// the per-layer defaults (mode, HTTPS upgrade, cookies, fingerprint, block
 	// scripts) take effect when a page is served, so reload the active tab so
 	// its site, if it has no entry of its own, re-serves under the new defaults
