@@ -18,6 +18,8 @@ interface WriteState {
 	tail: string;
 	stack: string[];
 	script: Element | null;
+	preludeChunks?: string[];
+	preludeTail?: string;
 }
 
 const STATES = new LazyWeakMap<object, WriteState>();
@@ -28,6 +30,56 @@ const STATES = new LazyWeakMap<object, WriteState>();
 const SENTINEL = 'stomp-write-end';
 const SENTINEL_COMMENT = `<!--${SENTINEL}-->`;
 const ELEMENT_NAME = /^[a-z][a-z0-9-]*$/;
+const CLOSE_HEAD_RE = /<\/head\s*>/i;
+
+/**
+ * Advance past ASCII whitespace and HTML comments starting at `pos`.
+ * Returns -1 when an HTML comment is still unclosed at the end of `text`.
+ */
+function skipIgnorable(text: string, pos: number): number {
+	const len = text.length;
+	while (pos < len) {
+		const ch = text.charCodeAt(pos);
+		if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12) {
+			pos++;
+			continue;
+		}
+		if (text.startsWith('<!--', pos)) {
+			const end = text.indexOf('-->', pos + 4);
+			if (end < 0) return -1;
+			pos = end + 3;
+			continue;
+		}
+		break;
+	}
+	return pos;
+}
+
+/** Match a single start/doctype tag at `pos` without scanning the rest of `text`. */
+function matchTagAt(
+	text: string,
+	pos: number,
+	prefix: string,
+	requireWordBoundary: boolean,
+): { raw: string; end: number } | null {
+	const head = text.slice(pos, pos + prefix.length).toLowerCase();
+	if (head !== prefix) return null;
+	const next = text.charCodeAt(pos + prefix.length);
+	if (
+		requireWordBoundary &&
+		next !== 62 &&
+		next !== 47 &&
+		next !== 32 &&
+		next !== 9 &&
+		next !== 10 &&
+		next !== 13 &&
+		next !== 12
+	)
+		return null;
+	const gt = text.indexOf('>', pos + prefix.length);
+	if (gt < 0) return null;
+	return { raw: text.slice(pos, gt + 1), end: gt + 1 };
+}
 
 /**
  * The document.write stream of a document, rewritten the way the browser's
@@ -60,8 +112,22 @@ export default class WriteStream {
 	 * would see the unfinished tail at the end of its input the same way.
 	 */
 	take(document: object): string {
-		const tail = STATES.get(document)?.tail ?? '';
+		const state = STATES.get(document);
+		const chunks = state?.preludeChunks;
+		const tail = state?.tail ?? '';
 		this.reset(document);
+		if (chunks?.length) {
+			const combined = chunks.join('');
+			const found = this.#prelude(combined, true);
+			if (found && found !== 'more') {
+				const restState: WriteState = { tail: '', stack: [], script: null };
+				return (
+					found.markup +
+					(found.rest ? this.#rewrite(found.rest, restState) : '')
+				);
+			}
+			return combined;
+		}
 		return tail;
 	}
 	/**
@@ -74,14 +140,53 @@ export default class WriteStream {
 		const state = this.#state(document);
 		// a fresh document's doctype and html, head and body tags go first, as
 		// they are; the rest is this document's stream from there on (a tail
-		// the write leaves unfinished waits for the next one)
+		// the write leaves unfinished waits for the next one). If a chunked
+		// write opens <head> without closing it yet (e.g. a multi-MB script
+		// inside <head> followed by <body id="..."> in a later chunk), hold
+		// the chunks until </head> + <body> arrive so #rewrite's <div> parser
+		// never strips <body> and its attributes.
 		let prelude = '';
-		if (opens && !state.tail) {
-			const found = this.#prelude(text);
-			if (found) {
-				prelude = found.markup;
-				text = found.rest;
-				state.stack = [];
+		if ((opens && !state.tail) || state.preludeChunks) {
+			if (state.preludeChunks) {
+				state.preludeChunks.push(text);
+				// fast path while waiting for </head>: only scan the new chunk
+				// plus the last 16 chars of the previous one
+				if (
+					state.preludeTail !== undefined &&
+					!CLOSE_HEAD_RE.test(state.preludeTail + text)
+				) {
+					state.preludeTail = (state.preludeTail + text).slice(-16);
+					return '';
+				}
+				state.preludeTail = undefined;
+				const combined = state.preludeChunks.join('');
+				const found = this.#prelude(combined, false);
+				if (found === 'more') {
+					state.preludeChunks = [combined];
+					return '';
+				}
+				state.preludeChunks = undefined;
+				if (found) {
+					prelude = found.markup;
+					text = found.rest;
+					state.tail = '';
+					state.stack = [];
+				} else {
+					text = combined;
+				}
+			} else {
+				const found = this.#prelude(text, false);
+				if (found === 'more') {
+					state.preludeChunks = [text];
+					if (!CLOSE_HEAD_RE.test(text)) state.preludeTail = text.slice(-16);
+					return '';
+				}
+				if (found) {
+					prelude = found.markup;
+					text = found.rest;
+					state.tail = '';
+					state.stack = [];
+				}
 			}
 		}
 		const script = this.#currentScript(document);
@@ -100,17 +205,66 @@ export default class WriteStream {
 	 * as written, the html, head and body start tags with their attributes
 	 * (routed by the hooks, as any element's) and the head's content
 	 * rewritten as a fragment; `rest` is what follows, for the document's own
-	 * stream (a tail it leaves unfinished waits for the next write). Null
-	 * when the markup does not start with a prelude (a fragment, as any other
-	 * write).
+	 * stream (a tail it leaves unfinished waits for the next write). Returns
+	 * `'more'` when a chunked write opened `<head>` and has not finished the
+	 * prelude yet (unless `final` is set by `document.close()`), or `null`
+	 * when the markup does not start with a prelude.
 	 */
-	#prelude(markup: string): { markup: string; rest: string } | null {
-		const match =
-			/^(\s*(?:<!--[\s\S]*?-->\s*)*)(<!doctype[^>]*>)?(\s*)(<html\b[^>]*>)?(\s*)(?:(<head\b[^>]*>)([\s\S]*?)(<\/head\s*>))?(\s*)(<body\b[^>]*>)?/i.exec(
-				markup,
-			);
-		if (!match || !(match[2] || match[4] || match[6] || match[10])) return null;
-		const [whole, lead, doctype, , html, , head, headContent, , , body] = match;
+	#prelude(
+		markup: string,
+		final: boolean,
+	): { markup: string; rest: string } | 'more' | null {
+		let pos = skipIgnorable(markup, 0);
+		if (pos < 0) return final ? null : 'more';
+		const lead = markup.slice(0, pos);
+
+		const doctype = matchTagAt(markup, pos, '<!doctype', false);
+		if (doctype) {
+			pos = skipIgnorable(markup, doctype.end);
+			if (pos < 0) return final ? null : 'more';
+		}
+
+		const html = matchTagAt(markup, pos, '<html', true);
+		if (html) {
+			pos = skipIgnorable(markup, html.end);
+			if (pos < 0) return final ? null : 'more';
+		}
+
+		const head = matchTagAt(markup, pos, '<head', true);
+		let headContent = '';
+		let headClosed = false;
+		if (head) {
+			const afterHead = markup.slice(head.end);
+			const closeMatch = CLOSE_HEAD_RE.exec(afterHead);
+			if (!closeMatch) {
+				if (!final) return 'more';
+				// document.close() with an unclosed <head>: emit the prelude up
+				// to <head> and leave its content for the document's stream
+				pos = head.end;
+			} else {
+				headClosed = true;
+				headContent = afterHead.slice(0, closeMatch.index);
+				pos = skipIgnorable(
+					markup,
+					head.end + closeMatch.index + closeMatch[0].length,
+				);
+				if (pos < 0) return final ? null : 'more';
+				if (pos === markup.length && !final) return 'more';
+			}
+		}
+
+		const body = matchTagAt(markup, pos, '<body', true);
+		if (body) pos = body.end;
+		else if (
+			head &&
+			!final &&
+			markup.slice(pos, pos + 5).toLowerCase() === '<body' &&
+			markup.indexOf('>', pos) < 0
+		) {
+			return 'more';
+		}
+
+		if (!doctype && !html && !head && !body) return null;
 		const tag = (start: string | undefined, name: string) => {
 			if (!start) return '';
 			// the start tag's attributes on an element of the client's
@@ -133,13 +287,13 @@ export default class WriteStream {
 		return {
 			markup:
 				lead +
-				(doctype ?? '') +
-				tag(html, 'html') +
+				(doctype?.raw ?? '') +
+				tag(html?.raw, 'html') +
 				(head
-					? `${tag(head, 'head')}${headContent ? this.#rewrite(headContent, headState) : ''}</head>`
+					? `${tag(head.raw, 'head')}${headContent ? this.#rewrite(headContent, headState) : ''}${headClosed ? '</head>' : ''}`
 					: '') +
-				tag(body, 'body'),
-			rest: markup.slice(whole.length),
+				tag(body?.raw, 'body'),
+			rest: markup.slice(pos),
 		};
 	}
 	#currentScript(document: object): Element | null {

@@ -382,11 +382,17 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 				*/
 			}
 			#onDone(error: unknown): void;
-			#onDone(error: void, response: Response, buffer: ArrayBuffer): void;
+			#onDone(
+				error: void,
+				response: Response,
+				buffer: ArrayBuffer,
+				reported?: number,
+			): void;
 			#onDone(
 				error: unknown | void,
 				response: Response | void,
 				buffer: ArrayBuffer | void,
+				reported = -1,
 			) {
 				if (error !== undefined) {
 					if (this.#abort.signal.aborted) {
@@ -444,7 +450,7 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 						break;
 				}
 
-				if (!parse) return this.#finish(response!, buffer!);
+				if (!parse) return this.#finish(response!, buffer!, reported);
 				// an abort, a timeout or open() while the browser parses wins
 				const generation = this.#generation;
 				const signal = this.#abort.signal;
@@ -459,22 +465,26 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 						if (document) responseURLs.set(document, this.#responseURL);
 						this.#responseXML = document;
 						if (this.#responseType === 'document') this.#response = document;
-						this.#finish(response!, buffer!);
+						this.#finish(response!, buffer!, reported);
 					},
 				);
 			}
 			/** LOADING with the body, then DONE, load and loadend */
-			#finish(response: Response, buffer: ArrayBuffer) {
+			#finish(response: Response, buffer: ArrayBuffer, reported = -1) {
 				if (buffer.byteLength > 0) {
-					this.#readyState = LOADING;
-					this.#dispatchReadyState();
-					this.dispatchEvent(
-						new ProgressEvent('progress', {
-							lengthComputable: true,
-							loaded: buffer.byteLength,
-							total: buffer.byteLength,
-						}),
-					);
+					if (reported < 0) {
+						this.#readyState = LOADING;
+						this.#dispatchReadyState();
+					}
+					if (reported !== buffer.byteLength) {
+						this.dispatchEvent(
+							new ProgressEvent('progress', {
+								lengthComputable: true,
+								loaded: buffer.byteLength,
+								total: buffer.byteLength,
+							}),
+						);
+					}
 				}
 				this.#readyState = DONE;
 				this.#dispatchReadyState();
@@ -563,9 +573,67 @@ export default class XMLHttpRequestModule extends Module<DocumentClient> {
 								return;
 							}
 							this.#onHeaders(undefined, response, response.url);
-							const buffer = await response.arrayBuffer();
-							if (generation !== this.#generation) return;
-							this.#onDone(undefined, response, buffer);
+							let buffer: ArrayBuffer;
+							let reported = -1;
+							if (response.body) {
+								const parsedLen = parseInt(
+									response.headers.get('content-length') || '',
+									10,
+								);
+								const total =
+									Number.isFinite(parsedLen) && parsedLen > 0 ? parsedLen : 0;
+								const reader = response.body.getReader();
+								const chunks: Uint8Array[] = [];
+								let loaded = 0;
+								let lastProgress = 0;
+								for (;;) {
+									const { done, value } = await reader.read();
+									if (generation !== this.#generation) {
+										reader.cancel().catch(() => {});
+										return;
+									}
+									if (done) break;
+									if (!value || value.byteLength === 0) continue;
+									chunks.push(value);
+									loaded += value.byteLength;
+									const now = Date.now();
+									if (reported < 0 || now - lastProgress >= 50) {
+										if (reported < 0) {
+											this.#readyState = LOADING;
+											this.#dispatchReadyState();
+										}
+										reported = loaded;
+										lastProgress = now;
+										const computable = total > 0 && loaded <= total;
+										this.dispatchEvent(
+											new ProgressEvent('progress', {
+												lengthComputable: computable,
+												loaded,
+												total: computable ? total : 0,
+											}),
+										);
+									}
+								}
+								if (
+									chunks.length === 1 &&
+									chunks[0].byteOffset === 0 &&
+									chunks[0].byteLength === chunks[0].buffer.byteLength
+								) {
+									buffer = chunks[0].buffer as ArrayBuffer;
+								} else {
+									const joined = new Uint8Array(loaded);
+									let offset = 0;
+									for (let i = 0; i < chunks.length; i++) {
+										joined.set(chunks[i], offset);
+										offset += chunks[i].byteLength;
+									}
+									buffer = joined.buffer;
+								}
+							} else {
+								buffer = await response.arrayBuffer();
+								if (generation !== this.#generation) return;
+							}
+							this.#onDone(undefined, response, buffer, reported);
 						})
 						.catch((error) => {
 							if (generation !== this.#generation) return;

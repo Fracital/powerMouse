@@ -3441,6 +3441,7 @@ input:focus-visible {
 	max-width: 108px;
 	font-size: 13px;
 	margin: 0;
+	cursor: pointer;
 }
 .proxyMenuRow .proxyMenuControl[type='text'] {
 	flex: none;

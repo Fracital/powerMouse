@@ -4517,6 +4517,14 @@ addEventListener('keydown', (event) => {
 transportSelect.addEventListener('change', () =>
 	switchTransport(transportSelect.value),
 );
+transportSelect.closest('.proxyMenuRow')?.addEventListener('click', (event) => {
+	if (event.target === transportSelect || transportSelect.disabled) return;
+	try {
+		transportSelect.showPicker?.();
+	} catch {
+		transportSelect.focus();
+	}
+});
 
 // Tor's state is its client's, in this page's transport worker: the
 // transport tells it on TOR_CLIENT_CHANNEL (bootstrapping with Tor
@@ -7920,14 +7928,16 @@ function listenPopovers() {
 		true,
 	);
 	// (the focus going into a frame of this page blurs the window too: an
-	// extension's popup takes it when it shows)
+	// extension's popup takes it when it shows; opening a native <select>
+	// dropdown in a submenu can also blur the window on desktop Chrome)
 	addEventListener('blur', () =>
 		setTimeout(() => {
 			if (document.hasFocus() || !popoverStack.length) return;
 			const active = document.activeElement;
 			if (
-				active?.tagName === 'IFRAME' &&
-				popoverStack.some((open) => open.panel.contains(active))
+				(active?.tagName === 'IFRAME' || active?.tagName === 'SELECT') &&
+				(subMenu.contains(active) ||
+					popoverStack.some((open) => open.panel.contains(active)))
 			)
 				return;
 			closePopovers();
