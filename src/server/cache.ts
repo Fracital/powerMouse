@@ -24,7 +24,7 @@ import { fieldList } from './fieldList';
 
 const STORE = 'stomp-http-cache';
 const ENTRY_LIMIT = 24 * 1024 * 1024;
-const BUDGET = 256 * 1024 * 1024;
+const BUDGET = 100 * 1024 * 1024;
 /** the share of the budget an eviction leaves */
 const EVICT_TO = 0.8;
 const CACHEABLE_STATUS = [200, 203, 204, 300, 301, 404, 410];

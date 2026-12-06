@@ -1331,8 +1331,6 @@ export default class DocumentClient extends Client {
 	declare leaveKept?: () => void;
 	/** @internal its localStorage's first read, asked for now (Storage); what settles once it is in or not coming */
 	declare primeStore?: () => Promise<void> | undefined;
-	/** @internal its document.cookie jar's first read, asked for now (Cookies); what settles once it is in or not coming */
-	declare primeCookies?: () => Promise<void> | undefined;
 	/** validated Onion-Location URL advertised by the document's HTTPS response header */
 	declare onionLocation?: string;
 	/** the mark its shell gave, and the document it was given for */
@@ -4495,12 +4493,7 @@ export default class DocumentClient extends Client {
 	 * origin sends it, each piece with its prewritten table
 	 */
 	loadHTMLStream(url: string) {
-		const primedStore = this.primeStore?.();
-		const primedCookies = this.primeCookies?.();
-		const primed =
-			primedStore && primedCookies
-				? Promise.all([primedStore, primedCookies]).then(() => undefined)
-				: (primedStore ?? primedCookies);
+		const primed = this.primeStore?.();
 		// the read begins once the shell's document is opened for the page,
 		// a microtask after this script (#startPage's load): Firefox's
 		// document.open() of a document still loading cancels every request
