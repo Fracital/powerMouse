@@ -690,9 +690,9 @@ function validateConnectionConfig(cfg) {
 		if (!cfg.address)
 			return 'WireGuard Interface Address (e.g. 10.66.66.2/32) is required.';
 		if (cfg.bridge && !/^wss?:\/\//i.test(cfg.bridge))
-			return 'Wisp bridge URL must start with wss:// or ws://.';
+			return 'Relay bridge URL must start with wss:// or ws://.';
 		if (!cfg.bridge && !cfg.module)
-			return 'Set a Wisp bridge URL (wss://...) or a WireGuard WASM module URL under Advanced.';
+			return 'Set a Relay bridge URL (wss://...) or a WireGuard WASM module URL under Advanced.';
 		if (cfg.mtu) {
 			const mtu = Number(cfg.mtu);
 			if (!Number.isInteger(mtu) || mtu < 576 || mtu > 65535)
@@ -2284,8 +2284,10 @@ async function switchTorMode(enable) {
 	} finally {
 		torSwitching = false;
 		torToggle.disabled = !TOR_CLIENT && !TOR_REQUESTED;
-		if (shieldsPageOpen() && shieldsPage.dataset.view === 'settings')
-			buildSettingsPage();
+		if (shieldsPageOpen()) {
+			if (shieldsPage.dataset.view === 'connection') buildConnectionPage();
+			else if (shieldsPage.dataset.view === 'settings') buildSettingsPage();
+		}
 	}
 }
 
@@ -4713,8 +4715,10 @@ if (upstreamProxyInput) {
 			return;
 		}
 		persistConnectionConfig(parsed);
-		if (shieldsPageOpen() && shieldsPage.dataset.view === 'settings')
-			buildSettingsPage();
+		if (shieldsPageOpen()) {
+			if (shieldsPage.dataset.view === 'connection') buildConnectionPage();
+			else if (shieldsPage.dataset.view === 'settings') buildSettingsPage();
+		}
 		if (!TOR_REQUESTED) await switchTransport(preferredTransport());
 	};
 	upstreamProxyInput.addEventListener('change', applyUpstreamProxy);
@@ -4725,6 +4729,9 @@ if (upstreamProxyInput) {
 		}
 	});
 }
+$('proxyConnectionBtn')?.addEventListener('click', () => {
+	openShieldsPage('connection');
+});
 
 const homeTiles = [];
 for (const [label, url, color] of QUICK_LINKS) {
@@ -7697,6 +7704,7 @@ function openShieldsPage(view, from = null) {
 	else if (view === 'passkeys') buildPasskeysPage();
 	else if (view === 'about') buildAboutPage();
 	else if (view === 'settings') buildSettingsPage();
+	else if (view === 'connection') buildConnectionPage();
 	else if (view === 'extensions') buildExtensionsPage();
 	else buildFilterListsPage();
 	if (!shieldsPageOpen()) {
@@ -10548,14 +10556,16 @@ function buildSettingsPage() {
 				<p class="spSectionNote">Whether websites are shown light or dark, as Chrome's mode sets it: what pages read for prefers-color-scheme and send as Sec-CH-Prefers-Color-Scheme. Open pages change with it.</p>
 				<div class="spThemes" id="spPageModes" role="radiogroup" aria-labelledby="spPageModeTitle"></div>
 			</section>
-			<section class="spSection" id="spConnection">
-				<div class="spConnHead">
-					<h3 class="spSectionTitle" id="spConnTitle">Connection</h3>
-					<span class="spConnBadge" id="spConnBadge"></span>
+			<section class="spSection">
+				<h3 class="spSectionTitle">Network</h3>
+				<div class="spRows">
+					<button class="spSettingRow nav" id="spOpenConnection" type="button">
+						<span class="spRowText">
+							<span class="spRowLabel">Connection settings</span>
+							<span class="spRowSub">${escapeHtml(formatConnectionBadge(loadConnectionConfig()).label)}</span>
+						</span>
+					</button>
 				</div>
-				<p class="spSectionNote">Configure how proxied traffic leaves the relay. Changes apply live without reloading your tabs.</p>
-				<div class="spThemes" id="spConnModes" role="radiogroup" aria-labelledby="spConnTitle"></div>
-				<div id="spConnCard"></div>
 			</section>${
 				OFFLINE
 					? `
@@ -10587,11 +10597,43 @@ function buildSettingsPage() {
 		closeShieldsPage();
 		navigate(THEME_STORE, { newTab: true });
 	});
+	page('#spOpenConnection')?.addEventListener('click', () => {
+		openShieldsPage('connection', 'settings');
+	});
 	radioKeys(page('#spThemes'), '.spThemePick');
 	radioKeys(page('#spPageModes'), '.spModePick');
-	radioKeys(page('#spConnModes'), '.spConnPick');
 	renderThemes();
 	renderPageModes();
+}
+
+function buildConnectionPage() {
+	shieldsPage.dataset.view = 'connection';
+	const backBtn =
+		shieldsPageFrom === 'settings'
+			? '<button class="spBack" id="spBack" type="button" aria-label="Back to Settings">‹</button>'
+			: '';
+	shieldsPage.innerHTML = `
+		<div class="spHead">
+			${backBtn}
+			<h2 class="spTitle" id="shieldsPageTitle">Connection settings</h2>
+			<button class="spClose" id="spClose" type="button" aria-label="Close">×</button>
+		</div>
+		<div class="spBody">
+			<section class="spSection" id="spConnection">
+				<div class="spConnHead">
+					<h3 class="spSectionTitle" id="spConnTitle">Connection type</h3>
+					<span class="spConnBadge" id="spConnBadge"></span>
+				</div>
+				<p class="spSectionNote">Choose how proxied traffic connects. Changes apply live without reloading your tabs.</p>
+				<div class="spThemes" id="spConnModes" role="radiogroup" aria-labelledby="spConnTitle"></div>
+				<div id="spConnCard"></div>
+			</section>
+			<div class="spStatus" id="spStatus" aria-live="polite"></div>
+		</div>`;
+	const page = (selector) => shieldsPage.querySelector(selector);
+	page('#spClose').addEventListener('click', closeShieldsPage);
+	page('#spBack')?.addEventListener('click', () => openShieldsPage('settings'));
+	radioKeys(page('#spConnModes'), '.spConnPick');
 	renderConnectionSettings();
 }
 
@@ -10615,10 +10657,12 @@ function renderConnectionSettings(selectedMode) {
 	};
 
 	const modeOptions = [
-		{ id: 'direct', label: 'Direct', note: 'Wisp relay' },
-		{ id: 'proxy', label: 'Proxy', note: 'SOCKS / HTTP' },
-		{ id: 'wireguard', label: 'WireGuard', note: 'VPN tunnel' },
-		...(TOR_CLIENT ? [{ id: 'tor', label: 'Tor', note: '.onion + exit' }] : []),
+		{ id: 'direct', label: 'Direct', note: 'Default relay connection' },
+		{ id: 'proxy', label: 'Proxy', note: 'SOCKS5, SOCKS4/4a, HTTP, or HTTPS' },
+		{ id: 'wireguard', label: 'WireGuard', note: 'VPN tunnel configuration' },
+		...(TOR_CLIENT
+			? [{ id: 'tor', label: 'Tor', note: '.onion and Tor exit' }]
+			: []),
 	];
 	modesEl.innerHTML = modeOptions
 		.map(
@@ -10627,9 +10671,11 @@ function renderConnectionSettings(selectedMode) {
 				aria-checked="${activeMode === m.id ? 'true' : 'false'}"
 				tabindex="${activeMode === m.id ? '0' : '-1'}"
 				data-conn-mode="${m.id}">
+				<span class="spRowText">
+					<span class="spRowLabel">${escapeHtml(m.label)}</span>
+					<span class="spRowSub">${escapeHtml(m.note)}</span>
+				</span>
 				<span class="spThemeMark" aria-hidden="true"></span>
-				<span class="spThemeName">${escapeHtml(m.label)}</span>
-				<span class="spThemeNote">${escapeHtml(m.note)}</span>
 			</button>`,
 		)
 		.join('');
@@ -10643,7 +10689,7 @@ function renderConnectionSettings(selectedMode) {
 	if (activeMode === 'direct') {
 		cardEl.innerHTML = `
 			<div class="spConnCard">
-				<div class="spConnHint">Traffic connects directly through the Wisp relay${TOR_REQUESTED ? ' (Tor is currently active; Apply switches back to Direct).' : '.'}</div>
+				<div class="spConnHint">Traffic connects directly through the default relay${TOR_REQUESTED ? ' (Tor is currently active; Apply switches back to Direct).' : '.'}</div>
 				<div class="spRowButtons">
 					<button class="spBtn" id="spConnApply" type="button">Use Direct</button>
 				</div>
@@ -10656,7 +10702,7 @@ function renderConnectionSettings(selectedMode) {
 			} else {
 				await switchTransport(preferredTransport());
 			}
-			setConnStatus('Connected directly through Wisp.');
+			setConnStatus('Connected directly.');
 			renderConnectionSettings('direct');
 		});
 		return;
@@ -10863,10 +10909,10 @@ function renderConnectionSettings(selectedMode) {
 				</div>
 			</div>
 			<div class="spConnField">
-				<label for="spWgBridge">Wisp bridge URL</label>
+				<label for="spWgBridge">Relay bridge URL</label>
 				<input class="spInput" id="spWgBridge" type="url" autocomplete="off" spellcheck="false"
-					placeholder="wss://wg-bridge.example.com/wisp/" value="${escapeHtml(wg.bridge)}" />
-				<span class="spConnHint">Wisp server fronting your WireGuard peer (or set a WASM module URL under Advanced).</span>
+					placeholder="wss://wg-bridge.example.com/" value="${escapeHtml(wg.bridge)}" />
+				<span class="spConnHint">WebSocket relay bridge fronting your WireGuard peer (or set a WASM module URL under Advanced).</span>
 			</div>
 			<details class="spConnAdvanced">
 				<summary>Advanced</summary>

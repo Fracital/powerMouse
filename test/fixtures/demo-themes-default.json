@@ -1,8 +1,11 @@
 {
 	"views": {
 		"landing": {
-			"digest": "ab5a30362739ce0b0470a03b09a48790b84189e623027b75ad557844fd49286d",
+			"digest": "78dbcba6d4fd1d8b6456c5f2e2e502631859e60ad06e6f964d6845183349af59",
 			"common": {
+				"::afterbackground-color": null,
+				"::afterbackground-image": null,
+				"::aftercolor": null,
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
 				"::placeholdercolor": "rgb(255, 255, 255)",
@@ -380,6 +383,29 @@
 					"color": "rgb(228, 228, 229)",
 					"outline-color": "rgb(228, 228, 229)"
 				},
+				"button#proxyConnectionBtn": {
+					"::afterbackground-color": "rgba(0, 0, 0, 0)",
+					"::afterbackground-image": "none",
+					"::aftercolor": "rgb(188, 198, 243)",
+					"::placeholdercolor": "rgb(188, 198, 243)",
+					"border-bottom-color": "rgb(188, 198, 243)",
+					"border-left-color": "rgb(188, 198, 243)",
+					"border-right-color": "rgb(188, 198, 243)",
+					"border-top-color": "rgb(48, 48, 50)",
+					"caret-color": "rgb(188, 198, 243)",
+					"color": "rgb(188, 198, 243)",
+					"outline-color": "rgb(188, 198, 243)"
+				},
+				"button#proxyConnectionBtn>span": {
+					"::placeholdercolor": "rgb(188, 198, 243)",
+					"border-bottom-color": "rgb(188, 198, 243)",
+					"border-left-color": "rgb(188, 198, 243)",
+					"border-right-color": "rgb(188, 198, 243)",
+					"border-top-color": "rgb(188, 198, 243)",
+					"caret-color": "rgb(188, 198, 243)",
+					"color": "rgb(188, 198, 243)",
+					"outline-color": "rgb(188, 198, 243)"
+				},
 				"div#bookmarksScrim": {
 					"background-color": "rgba(0, 0, 0, 0.55)",
 					"opacity": "0"
@@ -436,8 +462,11 @@
 			}
 		},
 		"browser": {
-			"digest": "c93bdbf80b1004a1c74a2bcdb1baae9927f237a4ca5cd2f03f58e11763269a71",
+			"digest": "e9578478c2596c93956f702d0c44d8f7fb5beb416b5ba9048bdf5aecf6cbaaa3",
 			"common": {
+				"::afterbackground-color": null,
+				"::afterbackground-image": null,
+				"::aftercolor": null,
 				"::placeholderbackground-color": "rgba(0, 0, 0, 0)",
 				"::placeholderbackground-image": "none",
 				"::placeholdercolor": "rgb(255, 255, 255)",
@@ -828,6 +857,29 @@
 					"color": "rgb(228, 228, 229)",
 					"outline-color": "rgb(228, 228, 229)"
 				},
+				"button#proxyConnectionBtn": {
+					"::afterbackground-color": "rgba(0, 0, 0, 0)",
+					"::afterbackground-image": "none",
+					"::aftercolor": "rgb(188, 198, 243)",
+					"::placeholdercolor": "rgb(188, 198, 243)",
+					"border-bottom-color": "rgb(188, 198, 243)",
+					"border-left-color": "rgb(188, 198, 243)",
+					"border-right-color": "rgb(188, 198, 243)",
+					"border-top-color": "rgb(48, 48, 50)",
+					"caret-color": "rgb(188, 198, 243)",
+					"color": "rgb(188, 198, 243)",
+					"outline-color": "rgb(188, 198, 243)"
+				},
+				"button#proxyConnectionBtn>span": {
+					"::placeholdercolor": "rgb(188, 198, 243)",
+					"border-bottom-color": "rgb(188, 198, 243)",
+					"border-left-color": "rgb(188, 198, 243)",
+					"border-right-color": "rgb(188, 198, 243)",
+					"border-top-color": "rgb(188, 198, 243)",
+					"caret-color": "rgb(188, 198, 243)",
+					"color": "rgb(188, 198, 243)",
+					"outline-color": "rgb(188, 198, 243)"
+				},
 				"div#bookmarksScrim": {
 					"background-color": "rgba(0, 0, 0, 0.55)",
 					"opacity": "0"
@@ -884,7 +936,7 @@
 			}
 		},
 		"shields": {
-			"digest": "e9db9c0c78127609fa2e736eea1c3d63f75ad73f466a1492979f6a9f8c5a9cdf",
+			"digest": "a3d03108501e4693778dfc9023d6a01781753470c5ec92325117fcde49ee76a8",
 			"common": {
 				"::afterbackground-color": null,
 				"::afterbackground-image": null,
@@ -1538,6 +1590,19 @@
 					"border-left-color": "rgba(255, 255, 255, 0.2)",
 					"border-right-color": "rgba(255, 255, 255, 0.2)",
 					"border-top-color": "rgba(255, 255, 255, 0.2)"
+				},
+				"button#proxyConnectionBtn": {
+					"::afterbackground-color": "rgba(0, 0, 0, 0)",
+					"::afterbackground-image": "none",
+					"::aftercolor": "rgb(188, 198, 243)",
+					"::placeholdercolor": "rgb(188, 198, 243)",
+					"border-bottom-color": "rgb(188, 198, 243)",
+					"border-left-color": "rgb(188, 198, 243)",
+					"border-right-color": "rgb(188, 198, 243)",
+					"border-top-color": "rgb(48, 48, 50)",
+					"caret-color": "rgb(188, 198, 243)",
+					"color": "rgb(188, 198, 243)",
+					"outline-color": "rgb(188, 198, 243)"
 				},
 				"div#bookmarksScrim": {
 					"::placeholdercolor": "rgb(255, 255, 255)",
