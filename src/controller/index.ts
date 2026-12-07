@@ -2330,6 +2330,13 @@ export class StompController extends EventTarget {
 						source?: 'cosmetic' | 'shim';
 					} | null;
 					if (!msg) return;
+					if (msg.type === 'close') {
+						port.onmessage = null;
+						port.close();
+						if (this.#adblockPorts.get(frame) === port)
+							this.#adblockPorts.delete(frame);
+						return;
+					}
 					if (msg.type === 'visibility') {
 						const hidden = Boolean(msg.hidden);
 						this.dispatchEvent(

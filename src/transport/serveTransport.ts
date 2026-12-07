@@ -735,7 +735,17 @@ export default function serveTransport(
 		post,
 	);
 
-	port.addEventListener('message', (event) => rpc.receive(event.data));
+	port.addEventListener('message', (event) => {
+		if (
+			typeof event.data === 'object' &&
+			event.data !== null &&
+			TRANSPORT_GONE in event.data
+		) {
+			goodbye();
+			return;
+		}
+		rpc.receive(event.data);
+	});
 	port.addEventListener('messageerror', (event) =>
 		console.error('Transport port messageerror', event),
 	);

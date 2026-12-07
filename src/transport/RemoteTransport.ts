@@ -26,14 +26,21 @@ import { RpcHelper } from './rpc';
  * for as long as the server kept it.
  */
 const openSockets = new Set<() => void>();
+const openTransports = new Set<() => void>();
 let hearsHide = false;
-function closedOnHide(close: () => void) {
-	openSockets.add(close);
+function ensureHideListener() {
 	if (hearsHide || typeof document === 'undefined') return;
 	hearsHide = true;
 	listenOn(globalThis, 'pagehide', (event) => {
-		if (event.isTrusted) for (const close of openSockets) close();
+		if (!event.isTrusted) return;
+		for (const close of openSockets) close();
+		if (!(event as PageTransitionEvent).persisted)
+			for (const close of [...openTransports]) close();
 	});
+}
+function closedOnHide(close: () => void) {
+	openSockets.add(close);
+	ensureHideListener();
 }
 
 /**
@@ -53,6 +60,7 @@ export default class RemoteTransport implements ProxyTransport {
 	private port: Promise<MessagePort>;
 	/** what ends each socket open over this transport, once its serving side is gone */
 	private sockets = new Set<() => void>();
+	private onPageHide: (() => void) | null = null;
 	constructor(port: MessagePort | Promise<MessagePort>) {
 		this.readyPromise = new Promise((resolve) => (this.readyResolve = resolve));
 
@@ -87,6 +95,25 @@ export default class RemoteTransport implements ProxyTransport {
 			onPort(port, 'close', () => this.gone(port));
 			return port;
 		});
+		if (typeof document !== 'undefined') {
+			const hide = () => {
+				openTransports.delete(hide);
+				this.onPageHide = null;
+				this.rpc.abort('Stomp: navigated');
+				this.port.then((p) => {
+					postToPort(p, { [TRANSPORT_GONE]: true });
+					closePort(p);
+				});
+			};
+			this.onPageHide = hide;
+			openTransports.add(hide);
+			ensureHideListener();
+		}
+	}
+	private unhide() {
+		if (!this.onPageHide) return;
+		openTransports.delete(this.onPageHide);
+		this.onPageHide = null;
 	}
 	/**
 	 * The serving side is gone (its tab closed or navigated, its worker
@@ -96,12 +123,14 @@ export default class RemoteTransport implements ProxyTransport {
 	 * socket ends as one whose connection dropped (1006)
 	 */
 	private gone(port: MessagePort) {
+		this.unhide();
 		this.rpc.abort('Stomp: the transport port closed');
 		for (const end of [...this.sockets]) end();
 		closePort(port);
 	}
 	/** fail every pending and later call with `reason` and close the port (the host side replaced it) */
 	close(reason: string) {
+		this.unhide();
 		this.rpc.abort(reason);
 		this.port.then((port) => closePort(port));
 	}

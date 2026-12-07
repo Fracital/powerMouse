@@ -669,6 +669,30 @@ function start(
 		]);
 	observe();
 
+	// Release the MutationObserver, ad replacer, and entangled ADBLOCK_PORT
+	// when the document leaves for good so Gecko's cycle collector can
+	// reclaim the realm instead of pinning navigated-away documents.
+	const onHide = (event: Event) => {
+		if (!event.isTrusted || (event as PageTransitionEvent).persisted) return;
+		replacer?.destroy();
+		replacer = null;
+		const p = port;
+		port = null;
+		try {
+			observer.disconnect();
+			if (p) {
+				p.postMessage({ type: 'close' });
+				p.onmessage = null;
+				p.close();
+			}
+		} catch (error) {
+			// ignore
+		}
+	};
+	const listenHide = () =>
+		Reflect.apply(natives.addEventListener, global, ['pagehide', onHide, true]);
+	listenHide();
+
 	// the scriptlets run in the document the page's markup is written to
 	// (the open drops what a script registered on the window before it),
 	// before the first script of the page; a document the page opens again
@@ -678,6 +702,7 @@ function start(
 		try {
 			adopt();
 			observe();
+			listenHide();
 		} catch (error) {
 			// a document being torn down
 		}

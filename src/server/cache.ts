@@ -1033,9 +1033,11 @@ export const MEMORY_DESTINATIONS = new Set([
 	'track',
 ]);
 
+const IS_FIREFOX =
+	typeof navigator === 'object' && /\bFirefox\//i.test(navigator.userAgent);
 /** what the memory cache keeps in all, and of one response */
-const MEMORY_BUDGET = 96 * 1024 * 1024;
-const MEMORY_ENTRY_LIMIT = 24 * 1024 * 1024;
+const MEMORY_BUDGET = (IS_FIREFOX ? 24 : 96) * 1024 * 1024;
+const MEMORY_ENTRY_LIMIT = (IS_FIREFOX ? 8 : 24) * 1024 * 1024;
 /**
  * how long an entry stays that no document asked for. Chrome's renderer
  * keeps a resource in memory only while something holds it: an image taken

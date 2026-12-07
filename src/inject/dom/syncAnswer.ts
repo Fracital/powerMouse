@@ -41,7 +41,7 @@ export function syncAnswer(
 	client: DocumentClient,
 	id: string,
 	deadline: number,
-): string {
+): string | null {
 	reaches ??= client.syncAnswers;
 	// the snapshot's class, whose prototype no page reaches (the
 	// XMLHttpRequest module stands another class in for the page)
@@ -67,8 +67,10 @@ export function syncAnswer(
 		]);
 		Reflect.apply(methods.send, request, []);
 	} catch (error) {
-		// refused (a policy of the page's, a network error): the cookies yet
-		return '';
+		// On Firefox (client.syncAnswers === true), document.cookie never
+		// updates while spinning; if the sync ask is refused (e.g. CSP
+		// connect-src), bail out immediately instead of freezing for 10-30s.
+		return client.syncAnswers === true ? null : '';
 	}
 	if (
 		Reflect.apply(methods.getResponseHeader, request, [SYNC_ANSWER_HEADER]) !==

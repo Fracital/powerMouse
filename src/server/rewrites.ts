@@ -6363,7 +6363,9 @@ interface RecentOutput {
 const RECENT_MS = 30 * 1000;
 const outputSize = (body: Uint8Array<ArrayBuffer> | Blob) =>
 	body instanceof Blob ? body.size : body.byteLength;
-const RECENT_BYTES = 64 * 1024 * 1024;
+const IS_FIREFOX_SW =
+	typeof navigator === 'object' && /\bFirefox\//i.test(navigator.userAgent);
+const RECENT_BYTES = (IS_FIREFOX_SW ? 16 : 64) * 1024 * 1024;
 const recentOutputs = new Map<string, RecentOutput & { at: number }>();
 let recentBytes = 0;
 
@@ -7319,7 +7321,7 @@ const handedBlobs = new Map<
 	string,
 	{ origin: string; type: string; bytes: ArrayBuffer }
 >();
-const HANDED_BYTES = 64 * 1024 * 1024;
+const HANDED_BYTES = (IS_FIREFOX_SW ? 16 : 64) * 1024 * 1024;
 let handedSize = 0;
 /** the loads waiting for bytes not handed over yet */
 const handedWaits = new Map<string, (() => void)[]>();

@@ -179,7 +179,14 @@ export function openLoadChannel(
 		challenges.delete(client);
 	}
 	channels.set(client, port);
-	port.addEventListener('message', (event) => announce(client, event.data));
+	port.addEventListener('message', (event) => {
+		if (event.data === null) {
+			port.close();
+			if (channels.get(client) === port) channels.delete(client);
+			return;
+		}
+		announce(client, event.data);
+	});
 	port.start();
 	// the inject uses a channel it opened again only once it hears this
 	port.postMessage(true);

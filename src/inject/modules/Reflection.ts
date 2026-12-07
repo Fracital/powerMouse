@@ -574,8 +574,6 @@ export default class ReflectionModule extends Module<Client> {
 				if (typeof this === 'function') {
 					if (len <= 1) return Reflect.apply(this, thisArg, EMPTY);
 					if (len === 2) return Reflect.apply(this, thisArg, [arguments[1]]);
-					if (len === 3)
-						return Reflect.apply(this, thisArg, [arguments[1], arguments[2]]);
 					const args: unknown[] = new Array(len - 1);
 					for (let i = 1; i < len; i++) args[i - 1] = arguments[i];
 					return Reflect.apply(this, thisArg, args);

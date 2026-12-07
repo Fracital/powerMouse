@@ -69,6 +69,7 @@ const taken = (() => {
 			workerPost: globalThis.ServiceWorker.prototype.postMessage as Post,
 			portPost: globalThis.MessagePort.prototype.postMessage as Post,
 			portStart: globalThis.MessagePort.prototype.start,
+			portClose: globalThis.MessagePort.prototype.close,
 			Channel: globalThis.MessageChannel,
 			port1Of: Reflect.getOwnPropertyDescriptor(
 				globalThis.MessageChannel.prototype,
@@ -80,6 +81,7 @@ const taken = (() => {
 			)!.get!,
 			own: Reflect.getOwnPropertyDescriptor,
 			listen: globalThis.EventTarget.prototype.addEventListener,
+			unlisten: globalThis.EventTarget.prototype.removeEventListener,
 			dataOf: Reflect.getOwnPropertyDescriptor(
 				globalThis.MessageEvent.prototype,
 				'data',
@@ -246,28 +248,54 @@ export function initLoads(client: Client) {
 			else delete heard[token];
 		},
 	};
+	const onRevive = (event: MessageEvent) => {
+		// the worker's, not one the page dispatched (isTrusted is the
+		// event's own, and cannot be redefined)
+		if (!event.isTrusted) return;
+		const data = Reflect.apply(taken.dataOf, event, []) as unknown;
+		if (typeof data !== 'object' || data === null) return;
+		// own values only: the message is the worker's, its prototypes
+		// are the page's
+		const revive = taken.own(data, SW_REVIVE)?.value as unknown;
+		if (typeof revive !== 'object' || revive === null) return;
+		const nonce = taken.own(revive, 'load')?.value as unknown;
+		open(client.directory, typeof nonce === 'string' ? nonce : undefined);
+	};
 	try {
 		Reflect.apply(taken.listen, taken.container, [
 			'message',
-			(event: MessageEvent) => {
-				// the worker's, not one the page dispatched (isTrusted is the
-				// event's own, and cannot be redefined)
-				if (!event.isTrusted) return;
-				const data = Reflect.apply(taken.dataOf, event, []) as unknown;
-				if (typeof data !== 'object' || data === null) return;
-				// own values only: the message is the worker's, its prototypes
-				// are the page's
-				const revive = taken.own(data, SW_REVIVE)?.value as unknown;
-				if (typeof revive !== 'object' || revive === null) return;
-				const nonce = taken.own(revive, 'load')?.value as unknown;
-				open(client.directory, typeof nonce === 'string' ? nonce : undefined);
-			},
+			onRevive,
 			// before any listener the page adds, whatever phase it asks for
 			true,
 		]);
 	} catch (error) {
 		// nothing to hear: the channel stays as it is
 	}
+	// Close the entangled MessagePort when the document leaves for good so
+	// Gecko's cycle collector can reclaim this realm and its subframes
+	// instead of pinning every navigated-away document via LOAD_CHANNEL.
+	const onHide = (event: Event) => {
+		if (!event.isTrusted || (event as PageTransitionEvent).persisted) return;
+		const p = port;
+		port = null;
+		try {
+			if (p) {
+				Reflect.apply(taken.portPost, p, [null, []]);
+				Reflect.apply(taken.portClose, p, []);
+			}
+			Reflect.apply(taken.unlisten, taken.container, [
+				'message',
+				onRevive,
+				true,
+			]);
+		} catch (error) {
+			// ignore
+		}
+	};
+	const listenHide = () =>
+		Reflect.apply(taken.listen, globalThis, ['pagehide', onHide, true]);
+	listenHide();
+	addDocumentOpenListener(globalThis, listenHide);
 }
 
 /**

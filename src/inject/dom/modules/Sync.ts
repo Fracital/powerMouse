@@ -479,10 +479,9 @@ export default class SyncModule extends Module<DocumentClient> {
 			// a piece missing would leave a cut answer, whose last escape decodes
 			// to a control character: wait for the whole of it
 			// (or in the answer to an ask for them: syncAnswer.ts)
-			const answer = joinAnswer(
-				readCookies() + (asker?.(client, id, deadline) ?? ''),
-				id,
-			);
+			const asked = asker?.(client, id, deadline);
+			if (asked === null) break;
+			const answer = joinAnswer(readCookies() + (asked ?? ''), id);
 			if (!answer) {
 				if (kickAt && Date.now() >= kickAt) {
 					kickAt = 0;

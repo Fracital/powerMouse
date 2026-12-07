@@ -11,7 +11,9 @@ export const LAZY_SOURCE_MIN_BYTES = 64 * 1024;
 export const SOURCE_ROUTE = 'fsrc/';
 
 const CACHE_NAME = 'fsrc-v1';
-const MAX_MEMORY_BYTES = 64 * 1024 * 1024;
+const IS_FIREFOX =
+	typeof navigator === 'object' && /\bFirefox\//i.test(navigator.userAgent);
+const MAX_MEMORY_BYTES = (IS_FIREFOX ? 16 : 64) * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 200;
 const KEY_PATTERN = /^[0-9a-z]{9}$/;
 
