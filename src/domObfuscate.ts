@@ -7,23 +7,47 @@
 
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const CACHE_LIMIT = 4096;
+const SEL_CACHE_LIMIT = 1024;
+const KEY_CACHE_LIMIT = 8;
 
-// Single-session key + token memoization (lazily allocated so top-level code
-// reads no browser globals per build.js DEFERRED_FILES).
-let cachedKey = '';
-let cachedKeyBytes: number[] | null = null;
-let cachedPrefix = '';
-let obfCache: Map<string, string> | null = null;
-let deobfCache: Map<string, string | null> | null = null;
-let selCache: Map<string, string> | null = null;
-let dynSelCache: Map<
-	string,
-	{ selector: string; filters: DynamicAttrFilter[] }
-> | null = null;
+interface KeyState {
+	bytes: number[];
+	prefix: string;
+	p0: number;
+	p1: number;
+	obfCache: Map<string, string>;
+	deobfCache: Map<string, string | null>;
+	selCache: Map<string, string>;
+	dynSelCache: Map<string, { selector: string; filters: DynamicAttrFilter[] }>;
+}
 
-function keyState(key: string): [number[], string] {
-	if (cachedKey === key && cachedKeyBytes)
-		return [cachedKeyBytes, cachedPrefix];
+// Multi-key LRU cache (lazily allocated so top-level code reads no browser
+// globals per build.js DEFERRED_FILES). Supports multiple concurrent tabs
+// sharing one service worker or rewriteWorker without wiping each other's caches.
+let keyStates: Map<string, KeyState> | null = null;
+let lastKey = '';
+let lastState: KeyState | null = null;
+
+function evictOldest<K, V>(map: Map<K, V>, limit: number): void {
+	if (map.size < limit) return;
+	// Drop oldest ~25% in one sweep to avoid cliff-clearing hot entries.
+	const drop = limit >>> 2;
+	let removed = 0;
+	for (const k of map.keys()) {
+		map.delete(k);
+		if (++removed >= drop) break;
+	}
+}
+
+function keyState(key: string): KeyState {
+	if (lastState && lastKey === key) return lastState;
+	if (!keyStates) keyStates = new Map();
+	const existing = keyStates.get(key);
+	if (existing) {
+		lastKey = key;
+		lastState = existing;
+		return existing;
+	}
 	const out: number[] = [];
 	for (let i = 0; i + 1 < key.length; i += 2) {
 		const byte = parseInt(key.slice(i, i + 2), 16);
@@ -32,14 +56,24 @@ function keyState(key: string): [number[], string] {
 	if (!out.length) out.push(0x5a, 0xa5, 0x3c, 0xc3);
 	const a = 97 + (out[0]! % 26);
 	const b = 97 + ((out[1] ?? 13) % 26);
-	cachedKey = key;
-	cachedKeyBytes = out;
-	cachedPrefix = String.fromCharCode(a, b);
-	obfCache = null;
-	deobfCache = null;
-	selCache = null;
-	dynSelCache = null;
-	return [cachedKeyBytes, cachedPrefix];
+	const state: KeyState = {
+		bytes: out,
+		prefix: String.fromCharCode(a, b),
+		p0: a,
+		p1: b,
+		obfCache: new Map(),
+		deobfCache: new Map(),
+		selCache: new Map(),
+		dynSelCache: new Map(),
+	};
+	if (keyStates.size >= KEY_CACHE_LIMIT) {
+		const oldest = keyStates.keys().next().value;
+		if (oldest !== undefined) keyStates.delete(oldest);
+	}
+	keyStates.set(key, state);
+	lastKey = key;
+	lastState = state;
+	return state;
 }
 
 function utf8Encode(text: string): number[] {
@@ -153,7 +187,7 @@ function cryptBytes(
 	return out;
 }
 
-function base32Encode(bytes: number[]): string {
+function base32Encode(bytes: ArrayLike<number>): string {
 	let out = '';
 	let bits = 0;
 	let value = 0;
@@ -197,28 +231,44 @@ function base32Decode(text: string): number[] | null {
  */
 export function obfuscateToken(value: string, key: string): string {
 	if (!value) return value;
-	const [keyBytes, prefix] = keyState(key);
-	if (obfCache) {
-		const hit = obfCache.get(value);
-		if (hit !== undefined) return hit;
+	const ks = keyState(key);
+	const hit = ks.obfCache.get(value);
+	if (hit !== undefined) return hit;
+	if (
+		value.length >= 7 &&
+		value.charCodeAt(0) === ks.p0 &&
+		value.charCodeAt(1) === ks.p1 &&
+		deobfuscateToken(value, key) !== null
+	) {
+		evictOldest(ks.obfCache, CACHE_LIMIT);
+		ks.obfCache.set(value, value);
+		return value;
 	}
-	if (deobfuscateToken(value, key) !== null) return value;
 	const plain = utf8Encode(value);
-	const tag = hash24(keyBytes, plain);
-	const cipher = cryptBytes(keyBytes, tag, plain);
-	const payload = [
-		(tag >>> 16) & 0xff,
-		(tag >>> 8) & 0xff,
-		tag & 0xff,
-		...cipher,
-	];
-	const result = prefix + base32Encode(payload);
-	if (!obfCache) obfCache = new Map();
-	if (obfCache.size >= CACHE_LIMIT) obfCache.clear();
-	obfCache.set(value, result);
-	if (!deobfCache) deobfCache = new Map();
-	if (deobfCache.size >= CACHE_LIMIT) deobfCache.clear();
-	deobfCache.set(result, value);
+	const tag = hash24(ks.bytes, plain);
+	const payload = new Uint8Array(3 + plain.length);
+	payload[0] = (tag >>> 16) & 0xff;
+	payload[1] = (tag >>> 8) & 0xff;
+	payload[2] = tag & 0xff;
+	let state = tag ^ 0x9e3779b9;
+	for (let i = 0; i < ks.bytes.length; i++) {
+		state ^= ks.bytes[i]! << ((i & 3) * 8);
+		state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d);
+	}
+	for (let i = 0; i < plain.length; i++) {
+		state = (state + 0x9e3779b9) | 0;
+		let z = state;
+		z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
+		z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
+		z = (z ^ (z >>> 16)) >>> 0;
+		payload[3 + i] = plain[i]! ^ (z & 0xff);
+	}
+	const result = ks.prefix + base32Encode(payload);
+	evictOldest(ks.obfCache, CACHE_LIMIT);
+	ks.obfCache.set(value, result);
+	ks.obfCache.set(result, result);
+	evictOldest(ks.deobfCache, CACHE_LIMIT);
+	ks.deobfCache.set(result, value);
 	return result;
 }
 
@@ -228,21 +278,19 @@ export function obfuscateToken(value: string, key: string): string {
  */
 export function deobfuscateToken(token: string, key: string): string | null {
 	if (token.length < 7) return null;
-	const [keyBytes, prefix] = keyState(key);
-	if (token[0] !== prefix[0] || token[1] !== prefix[1]) return null;
-	if (deobfCache) {
-		const hit = deobfCache.get(token);
-		if (hit !== undefined) return hit;
-	}
+	const ks = keyState(key);
+	if (token.charCodeAt(0) !== ks.p0 || token.charCodeAt(1) !== ks.p1)
+		return null;
+	const hit = ks.deobfCache.get(token);
+	if (hit !== undefined) return hit;
 	const raw = base32Decode(token.slice(2));
 	if (!raw || raw.length < 3) return null;
 	const tag = (raw[0]! << 16) | (raw[1]! << 8) | raw[2]!;
 	const cipher = raw.slice(3);
-	const plain = cryptBytes(keyBytes, tag, cipher);
-	const result = hash24(keyBytes, plain) === tag ? utf8Decode(plain) : null;
-	if (!deobfCache) deobfCache = new Map();
-	if (deobfCache.size >= CACHE_LIMIT) deobfCache.clear();
-	deobfCache.set(token, result);
+	const plain = cryptBytes(ks.bytes, tag, cipher);
+	const result = hash24(ks.bytes, plain) === tag ? utf8Decode(plain) : null;
+	evictOldest(ks.deobfCache, CACHE_LIMIT);
+	ks.deobfCache.set(token, result);
 	return result;
 }
 
@@ -593,16 +641,13 @@ export function obfuscateSelector(
 	key: string,
 	markerPrefix = '',
 ): string {
-	keyState(key);
+	const ks = keyState(key);
 	const cacheKey = markerPrefix ? `${markerPrefix}\0${selector}` : selector;
-	if (selCache) {
-		const hit = selCache.get(cacheKey);
-		if (hit !== undefined) return hit;
-	}
+	const hit = ks.selCache.get(cacheKey);
+	if (hit !== undefined) return hit;
 	const result = transformSelector(selector, key, true, markerPrefix);
-	if (!selCache) selCache = new Map();
-	if (selCache.size >= 1024) selCache.clear();
-	selCache.set(cacheKey, result);
+	evictOldest(ks.selCache, SEL_CACHE_LIMIT);
+	ks.selCache.set(cacheKey, result);
 	return result;
 }
 
@@ -642,6 +687,10 @@ function findBlockEnd(css: string, openIdx: number): number {
 	return i;
 }
 
+function isSpaceCode(code: number): boolean {
+	return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
+
 /**
  * Rewrite selectors across a full CSS stylesheet (or rule), leaving
  * declaration values, hex colors, strings, comments, `@keyframes`, and
@@ -654,94 +703,111 @@ export function obfuscateCSS(
 	markerPrefix = '',
 ): string {
 	if (!css) return css;
-	let out = '';
+	const parts: string[] = [];
 	let i = 0;
-	while (i < css.length) {
-		const ch = css[i]!;
-		if (/\s/.test(ch)) {
-			out += ch;
-			i++;
+	const len = css.length;
+	while (i < len) {
+		const code = css.charCodeAt(i);
+		if (isSpaceCode(code)) {
+			const start = i++;
+			while (i < len && isSpaceCode(css.charCodeAt(i))) i++;
+			parts.push(css.slice(start, i));
 			continue;
 		}
-		if (ch === '/' && css[i + 1] === '*') {
+		if (code === 47 && css.charCodeAt(i + 1) === 42) {
 			const end = readCSSComment(css, i);
-			out += css.slice(i, end);
+			parts.push(css.slice(i, end));
 			i = end;
 			continue;
 		}
-		if (ch === '@') {
+		if (code === 64) {
 			const nameEnd = readCSSIdent(css, i + 1);
 			const atName = css.slice(i + 1, nameEnd).toLowerCase();
 			// scan prelude until `{` or `;`
 			let j = nameEnd;
-			while (j < css.length && css[j] !== '{' && css[j] !== ';') {
-				if (css[j] === '"' || css[j] === "'") j = readCSSString(css, j);
-				else if (css[j] === '/' && css[j + 1] === '*')
+			while (j < len) {
+				const c = css.charCodeAt(j);
+				if (c === 123 || c === 59) break;
+				if (c === 34 || c === 39) j = readCSSString(css, j);
+				else if (c === 47 && css.charCodeAt(j + 1) === 42)
 					j = readCSSComment(css, j);
-				else if (css[j] === '\\') j += 2;
+				else if (c === 92) j += 2;
 				else j++;
 			}
-			if (j >= css.length || css[j] === ';') {
-				const end = j < css.length ? j + 1 : j;
-				out += css.slice(i, end);
+			if (j >= len || css.charCodeAt(j) === 59) {
+				const end = j < len ? j + 1 : j;
+				parts.push(css.slice(i, end));
 				i = end;
 				continue;
 			}
 			const blockEnd = findBlockEnd(css, j);
 			const prelude = css.slice(i, j);
 			if (NESTED_AT_RULES.has(atName)) {
-				const body = css.slice(
-					j + 1,
-					blockEnd - (css[blockEnd - 1] === '}' ? 1 : 0),
-				);
+				const hasClose = css.charCodeAt(blockEnd - 1) === 125;
+				const body = css.slice(j + 1, blockEnd - (hasClose ? 1 : 0));
 				const transformedPrelude =
 					atName === 'scope'
 						? prelude.replace(
 								/\(([^)]*)\)/g,
 								(_, inner) =>
-									`(${obfuscateSelector(inner, key, markerPrefix)})`,
+									`(${transformSelector(inner, key, true, markerPrefix)})`,
 							)
 						: prelude;
-				out +=
-					transformedPrelude +
-					'{' +
-					obfuscateCSS(body, key, markerPrefix) +
-					(css[blockEnd - 1] === '}' ? '}' : '');
+				parts.push(
+					transformedPrelude,
+					'{',
+					obfuscateCSS(body, key, markerPrefix),
+					hasClose ? '}' : '',
+				);
 			} else {
-				out += css.slice(i, blockEnd);
+				parts.push(css.slice(i, blockEnd));
 			}
 			i = blockEnd;
 			continue;
 		}
 		// Style rule: prelude up to `{` is a selector list
 		let j = i;
-		while (
-			j < css.length &&
-			css[j] !== '{' &&
-			css[j] !== '}' &&
-			css[j] !== ';'
-		) {
-			if (css[j] === '"' || css[j] === "'") j = readCSSString(css, j);
-			else if (css[j] === '/' && css[j + 1] === '*') j = readCSSComment(css, j);
-			else if (css[j] === '\\') j += 2;
+		while (j < len) {
+			const c = css.charCodeAt(j);
+			if (c === 123 || c === 125 || c === 59) break;
+			if (c === 34 || c === 39) j = readCSSString(css, j);
+			else if (c === 47 && css.charCodeAt(j + 1) === 42)
+				j = readCSSComment(css, j);
+			else if (c === 92) j += 2;
 			else j++;
 		}
-		if (j >= css.length) {
-			out += css.slice(i);
+		if (j >= len) {
+			parts.push(css.slice(i));
 			break;
 		}
-		if (css[j] !== '{') {
-			out += css.slice(i, j + 1);
+		if (css.charCodeAt(j) !== 123) {
+			parts.push(css.slice(i, j + 1));
 			i = j + 1;
 			continue;
 		}
 		const selectorText = css.slice(i, j);
 		const blockEnd = findBlockEnd(css, j);
-		out += obfuscateSelector(selectorText, key, markerPrefix);
-		out += css.slice(j, blockEnd);
+		// Call transformSelector directly so one-shot stylesheet rules do not
+		// thrash selCache used by JS querySelector/matches calls.
+		parts.push(transformSelector(selectorText, key, true, markerPrefix));
+		// Fast-path: 99% of CSS rules have no nested `{` inside their block.
+		// When native CSS Nesting is present (`.card { &.active { ... } }`),
+		// recurse into the block to obfuscate nested selectors and at-rules.
+		const innerClose =
+			css.charCodeAt(blockEnd - 1) === 125 ? blockEnd - 1 : blockEnd;
+		const nestedBrace = css.indexOf('{', j + 1);
+		if (nestedBrace !== -1 && nestedBrace < innerClose) {
+			parts.push(
+				'{',
+				obfuscateCSS(css.slice(j + 1, innerClose), key, markerPrefix),
+				innerClose < blockEnd ? '}' : '',
+			);
+		} else {
+			parts.push(css.slice(j, blockEnd));
+		}
 		i = blockEnd;
 	}
-	return out;
+	return parts.join('');
 }
 
 export interface DynamicAttrFilter {
@@ -763,12 +829,10 @@ export function prepareDynamicSelector(
 	key: string,
 	markerPrefix = '',
 ): { selector: string; filters: DynamicAttrFilter[] } {
-	keyState(key);
+	const ks = keyState(key);
 	const cacheKey = markerPrefix ? `${markerPrefix}\0${selector}` : selector;
-	if (dynSelCache) {
-		const hit = dynSelCache.get(cacheKey);
-		if (hit !== undefined) return hit;
-	}
+	const hit = ks.dynSelCache.get(cacheKey);
+	if (hit !== undefined) return hit;
 	const filters: DynamicAttrFilter[] = [];
 	const rewritten = obfuscateSelector(selector, key, markerPrefix);
 	const relaxed = rewritten.replace(
@@ -791,9 +855,8 @@ export function prepareDynamicSelector(
 		},
 	);
 	const result = { selector: relaxed, filters };
-	if (!dynSelCache) dynSelCache = new Map();
-	if (dynSelCache.size >= 1024) dynSelCache.clear();
-	dynSelCache.set(cacheKey, result);
+	evictOldest(ks.dynSelCache, SEL_CACHE_LIMIT);
+	ks.dynSelCache.set(cacheKey, result);
 	return result;
 }
 

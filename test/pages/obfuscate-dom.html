@@ -8,6 +8,11 @@
 	.inline-cls[data-ad-inline='yes'] {
 		margin-left: 19px;
 	}
+	.nest-card {
+		&.nest-active {
+			color: rgb(12, 34, 56);
+		}
+	}
 </style>
 <body>
 	<div
@@ -19,6 +24,11 @@
 		<span id="ad-child">slot</span>
 	</div>
 	<div id="inline-ad" class="inline-cls" data-ad-inline="yes">inline</div>
+	<div id="nest-box" class="nest-card nest-active">nested</div>
+	<form name="ad-form" id="ad-form-id">
+		<label id="ad-label" for="ad-input">Label</label>
+		<input id="ad-input" name="ad-field" aria-labelledby="ad-label" />
+	</form>
 	<div id="stomp-blocked-id" class="stomp-blocked-ad">blocked</div>
 	<iframe name="google_ads_iframe_0" id="ad-frame"></iframe>
 	<iframe
@@ -76,6 +86,23 @@
 			0,
 		);
 
+		// MutationObserver with attributeFilter on data-* attribute
+		const obsTarget = document.createElement('div');
+		obsTarget.setAttribute('data-ad-obs', 'before');
+		document.body.appendChild(obsTarget);
+		const obsRecords = [];
+		const mo = new MutationObserver((list) => {
+			for (const rec of list) {
+				obsRecords.push({ name: rec.attributeName, old: rec.oldValue });
+			}
+		});
+		mo.observe(obsTarget, {
+			attributes: true,
+			attributeOldValue: true,
+			attributeFilter: ['data-ad-obs'],
+		});
+		obsTarget.setAttribute('data-ad-obs', 'after');
+
 		// about:blank nested frame written via document.open / document.write
 		const blank = document.createElement('iframe');
 		blank.id = 'blank-frame';
@@ -98,6 +125,10 @@
 				const writtenFrame = document.getElementById(
 					'google_ads_iframe_written',
 				);
+				const nestBox = document.getElementById('nest-box');
+				const adLabel = document.getElementById('ad-label');
+				const adInput = document.getElementById('ad-input');
+				const namedForm = document.forms.namedItem('ad-form');
 				const winById = window['div-gpt-ad-12345'] === el;
 				const winByDynId = window['dyn-ad'] === dyn;
 				const winByAttrNodeId = window['div-gpt-ad-attrnode'] === attrNodeEl;
@@ -161,6 +192,13 @@
 					frameWidth: getComputedStyle(frame).width,
 					inlineColor: getComputedStyle(inlineEl).color,
 					inlineMargin: getComputedStyle(inlineEl).marginLeft,
+					nestColor: getComputedStyle(nestBox).color,
+					labelFor: adLabel.htmlFor,
+					labelForAttr: adLabel.getAttribute('for'),
+					labelControlMatch: adLabel.control === adInput,
+					ariaLabelledBy: adInput.getAttribute('aria-labelledby'),
+					namedFormOk: namedForm?.id === 'ad-form-id',
+					obsRecords,
 					blank: {
 						id: blankAd?.id,
 						cls: blankAd?.className,

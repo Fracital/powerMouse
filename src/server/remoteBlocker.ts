@@ -86,7 +86,12 @@ async function answer(engine: Blocker, { op, args }: BlockerCall) {
 				args[3] === true,
 			);
 		case 'cosmetic':
-			return engine.ready ? engine.cosmeticResources(text(0)) : null;
+			return engine.ready
+				? {
+						resources: engine.cosmeticResources(text(0)),
+						replace: engine.replaceOptions,
+					}
+				: null;
 		case 'csp':
 			return engine.documentCsp(
 				text(0),
@@ -123,6 +128,7 @@ export class RemoteBlocker implements BlockerLike {
 	#ready = false;
 	#renewing = false;
 	#scripts = new Map<string, string>();
+	#decideCache = new Map<string, Decision | null>();
 	lastError: string | null = null;
 	readonly failed = false;
 	renew?: () => Promise<MessagePort | null>;
@@ -132,6 +138,7 @@ export class RemoteBlocker implements BlockerLike {
 	bind(port: MessagePort) {
 		this.#port?.close();
 		this.#port = port;
+		this.#decideCache.clear();
 		port.addEventListener('message', (event) => {
 			const reply = event.data as BlockerReply | null;
 			if (typeof reply !== 'object' || reply === null) return;
@@ -178,7 +185,19 @@ export class RemoteBlocker implements BlockerLike {
 		return (await this.#ask('settled', [build, ms], ms + ASK_MS)) === true;
 	}
 	async decide(request: BlockerRequest): Promise<Decision | null> {
-		return ((await this.#ask('decide', [request])) as Decision | null) ?? null;
+		const key = `${request.url}\t${request.source}\t${request.destination}\t${request.method}\t${request.navigation ? '1' : '0'}${request.topLevel ? '1' : '0'}${request.ping ? '1' : '0'}${request.firstParty ? '1' : '0'}`;
+		if (this.#ready && this.#decideCache.has(key))
+			return this.#decideCache.get(key)!;
+		const res =
+			((await this.#ask('decide', [request])) as Decision | null) ?? null;
+		if (this.#ready) {
+			if (this.#decideCache.size >= 512) {
+				const oldest = this.#decideCache.keys().next().value;
+				if (oldest !== undefined) this.#decideCache.delete(oldest);
+			}
+			this.#decideCache.set(key, res);
+		}
+		return res;
 	}
 	async socket(
 		url: string,
@@ -194,9 +213,11 @@ export class RemoteBlocker implements BlockerLike {
 		url: string,
 		rewrite: (script: string) => string,
 	): Promise<AdblockPage | null> {
-		const resources = (await this.#ask('cosmetic', [
-			url,
-		])) as CosmeticResources | null;
+		const payload = (await this.#ask('cosmetic', [url])) as {
+			resources: CosmeticResources | null;
+			replace: { mode: 'replace'; maxSlots: number } | null;
+		} | null;
+		const resources = payload?.resources;
 		if (!resources) return null;
 		let script = '';
 		if (resources.injected_script) {
@@ -205,7 +226,9 @@ export class RemoteBlocker implements BlockerLike {
 			if (memo !== undefined) script = memo;
 			else {
 				try {
-					script = rewrite(resources.injected_script);
+					script = rewrite(
+						`const scriptletGlobals = {};\n${resources.injected_script}`,
+					);
 				} catch (error) {
 					console.warn('Stomp: the scriptlets could not be rewritten', error);
 					script = '';
@@ -221,6 +244,7 @@ export class RemoteBlocker implements BlockerLike {
 			exceptions: resources.exceptions,
 			script,
 			generichide: resources.generichide,
+			...(payload.replace ? payload.replace : {}),
 		};
 	}
 	async documentCsp(

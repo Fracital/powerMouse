@@ -133,6 +133,8 @@ interface ObserverState {
 	ref: WeakRef<MutationObserver>;
 	/** the page's value of an attribute that carries no marker */
 	readback: (name: string, value: string) => string;
+	/** restores an obfuscated attribute name for MutationRecord.attributeName */
+	deobfName?: (name: string) => string;
 	/** runs `callback` in the browser's mutation observer microtask */
 	schedule: (callback: () => void) => void;
 	/** runs `callback` in a microtask queued now */
@@ -269,10 +271,11 @@ function shapeLoose(
 		}
 		const name = recordName(record);
 		if (isMarker(name)) continue;
+		const displayName = name && state.deobfName ? state.deobfName(name) : name;
 		out.push(
 			reshape(
 				record,
-				name,
+				displayName,
 				wantsOldValue(state, recordTarget(record))
 					? pageOldValue(state, records, i)
 					: null,
@@ -696,8 +699,18 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 			flip = !flip;
 			Reflect.apply(setData, carrierNode, [flip ? '.' : '']);
 		};
-		const readback = (name: string, value: string) =>
-			name === 'style' ? unrouteCSS(client, value) : value;
+		const readback = (name: string, value: string) => {
+			let out = name === 'style' ? unrouteCSS(client, value) : value;
+			if (client.deobfuscateAttr) {
+				const logical = client.deobfuscateAttrName
+					? client.deobfuscateAttrName(name)
+					: name;
+				out = client.deobfuscateAttr(logical, out);
+			}
+			return out;
+		};
+		const deobfName = (name: string) =>
+			client.deobfuscateAttrName ? client.deobfuscateAttrName(name) : name;
 
 		global.MutationObserver = proxyModule.wrapFunction(
 			NativeObserver,
@@ -734,6 +747,7 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 					anyOldValue: false,
 					ref: new WeakRef(observer),
 					readback,
+					deobfName,
 					schedule,
 					later: queueMicrotask,
 					created: made++,
@@ -788,10 +802,17 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 					typeof filter[Symbol.iterator] === 'function'
 				) {
 					const names = Array.from(filter, String);
-					copy.attributeFilter = [
+					const expanded = [
 						...names,
 						...names.map((name) => markerPrefix() + name),
 					];
+					if (client.obfuscateAttrName) {
+						for (const name of names) {
+							const obf = client.obfuscateAttrName(name);
+							if (obf !== name) expanded.push(obf);
+						}
+					}
+					copy.attributeFilter = expanded;
 				}
 				const result = Reflect.apply(target, that, [args[0], copy]);
 				observes(state.ref);

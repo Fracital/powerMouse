@@ -4353,6 +4353,8 @@ export default class DocumentClient extends Client {
 	obfuscateCSS?: (css: string) => string;
 	obfuscateSelector?: (selector: string) => string;
 	deobfuscateAttr?: (name: string, value: string) => string;
+	obfuscateAttrName?: (name: string) => string;
+	deobfuscateAttrName?: (name: string) => string;
 	/** large routed style texts this client made, the oldest out first */
 	readonly #styleOutputs = new LazySet<string>();
 	#styleOutputChars = 0;

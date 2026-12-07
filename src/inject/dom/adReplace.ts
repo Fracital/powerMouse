@@ -256,28 +256,62 @@ export function createAdReplace(
 		const style = natives.styleOf(el);
 		if (style) {
 			const sw = parseFloat(
-				String(Reflect.apply(natives.getPropertyValue, style, ['width']) || ''),
+				String(
+					Reflect.apply(natives.getPropertyValue, style, ['width']) ||
+						Reflect.apply(natives.getPropertyValue, style, ['min-width']) ||
+						'',
+				),
 			);
 			const sh = parseFloat(
 				String(
-					Reflect.apply(natives.getPropertyValue, style, ['height']) || '',
+					Reflect.apply(natives.getPropertyValue, style, ['height']) ||
+						Reflect.apply(natives.getPropertyValue, style, ['min-height']) ||
+						'',
 				),
 			);
 			if (Number.isFinite(sw) && sw > 0) w = sw;
 			if (Number.isFinite(sh) && sh > 0) h = sh;
 		}
-		if (!w) {
+		if (!w || !h) {
 			const cs = csOf(el);
 			if (cs) {
-				const cw = parseFloat(
-					String(Reflect.apply(natives.getPropertyValue, cs, ['width']) || ''),
-				);
-				const ch = parseFloat(
-					String(Reflect.apply(natives.getPropertyValue, cs, ['height']) || ''),
-				);
-				if (Number.isFinite(cw) && cw >= 120) {
-					w = cw;
-					if (Number.isFinite(ch) && ch > 0) h = ch;
+				if (!w) {
+					const cw = parseFloat(
+						String(
+							Reflect.apply(natives.getPropertyValue, cs, ['width']) || '',
+						),
+					);
+					const cmw = parseFloat(
+						String(
+							Reflect.apply(natives.getPropertyValue, cs, ['min-width']) || '',
+						),
+					);
+					const pickW =
+						Number.isFinite(cw) && cw >= 120
+							? cw
+							: Number.isFinite(cmw) && cmw >= 120
+								? cmw
+								: 0;
+					if (pickW) w = pickW;
+				}
+				if (!h) {
+					const ch = parseFloat(
+						String(
+							Reflect.apply(natives.getPropertyValue, cs, ['height']) || '',
+						),
+					);
+					const cmh = parseFloat(
+						String(
+							Reflect.apply(natives.getPropertyValue, cs, ['min-height']) || '',
+						),
+					);
+					const pickH =
+						Number.isFinite(ch) && ch > 0
+							? ch
+							: Number.isFinite(cmh) && cmh > 0
+								? cmh
+								: 0;
+					if (pickH) h = pickH;
 				}
 			}
 		}
@@ -285,7 +319,7 @@ export function createAdReplace(
 			const r = rectOf(el);
 			if (r.width >= 120) {
 				w = r.width;
-				h = r.height;
+				if (!h && r.height > 0) h = r.height;
 			}
 		}
 		if (!w) {
@@ -294,11 +328,31 @@ export function createAdReplace(
 				const pr = rectOf(p);
 				if (pr.width >= 160) {
 					w = pr.width;
+					if (!h && pr.height >= 40) h = pr.height;
 					break;
 				}
 			}
 		}
 		return matchIabSlot(w, h, vpWidth);
+	};
+
+	const hasHiddenAncestor = (
+		el: Element,
+		csOf: (node: Element) => CSSStyleDeclaration | null,
+	): boolean => {
+		let p = parentOf(el);
+		for (let depth = 0; p && depth < 5; depth++, p = parentOf(p)) {
+			const cs = csOf(p);
+			if (!cs) continue;
+			const disp = String(
+				Reflect.apply(natives.getPropertyValue, cs, ['display']) || '',
+			);
+			const vis = String(
+				Reflect.apply(natives.getPropertyValue, cs, ['visibility']) || '',
+			);
+			if (disp === 'none' || vis === 'hidden') return true;
+		}
+		return false;
 	};
 
 	const collapseSlot = (record: SlotRecord) => {
@@ -330,18 +384,23 @@ export function createAdReplace(
 		if (claimed.has(el) || rejected.has(el)) return;
 		if (!parentOf(el)) return;
 		if (hasClaimedAncestorOrDescendant(el)) return;
-		if (
-			source === 'cosmetic' &&
-			isJunkOrContent(el, vpWidth, vpHeight, rectOf, csOf)
-		) {
-			rejected.add(el);
-			return;
+		if (source === 'cosmetic') {
+			if (isJunkOrContent(el, vpWidth, vpHeight, rectOf, csOf)) {
+				rejected.add(el);
+				return;
+			}
+			// Skip slots nested inside a hidden ancestor wrapper so we do not
+			// mount an invisible creative that wastes a maxSlots entry.
+			if (hasHiddenAncestor(el, csOf)) return;
 		}
 		const measured = measureSlot(el, vpWidth, rectOf, csOf);
 		if (!measured) {
-			const misses = (measureMisses.get(el) ?? 0) + 1;
-			if (misses >= 2) rejected.add(el);
-			else measureMisses.set(el, misses);
+			// Do not permanently reject while stylesheets are still loading.
+			if (document.readyState !== 'loading') {
+				const misses = (measureMisses.get(el) ?? 0) + 1;
+				if (misses >= 2) rejected.add(el);
+				else measureMisses.set(el, misses);
+			}
 			return;
 		}
 		claimed.add(el);
@@ -366,21 +425,34 @@ export function createAdReplace(
 		});
 	};
 
-	const queryBatched = (list: string[], visit: (el: Element) => void) => {
-		for (
-			let i = 0;
-			i < list.length && slots.size < maxSlots;
-			i += SELECTOR_BATCH
-		) {
-			const chunk = list.slice(i, i + SELECTOR_BATCH);
+	let cachedChunks: string[] | null = null;
+	const getChunks = (): string[] => {
+		if (cachedChunks) return cachedChunks;
+		const list = [...selectors];
+		const out: string[] = [];
+		for (let i = 0; i < list.length; i += SELECTOR_BATCH) {
+			out.push(list.slice(i, i + SELECTOR_BATCH).join(','));
+		}
+		cachedChunks = out;
+		return out;
+	};
+
+	const queryBatched = (visit: (el: Element) => void) => {
+		const chunks = getChunks();
+		for (let i = 0; i < chunks.length && slots.size < maxSlots; i++) {
+			const joined = chunks[i]!;
 			try {
-				const matched = queryAll(document, chunk.join(','));
+				const matched = queryAll(document, joined);
 				for (const el of matched) {
 					if (slots.size >= maxSlots) return;
 					visit(el);
 				}
 			} catch {
 				// One bad selector in the chunk: fall back per-selector and drop invalid ones
+				const list = [...selectors];
+				const start = i * SELECTOR_BATCH;
+				const chunk = list.slice(start, start + SELECTOR_BATCH);
+				let dropped = false;
 				for (const sel of chunk) {
 					if (slots.size >= maxSlots) return;
 					try {
@@ -390,17 +462,27 @@ export function createAdReplace(
 						}
 					} catch {
 						selectors.delete(sel);
+						dropped = true;
 					}
 				}
+				if (dropped) cachedChunks = null;
 			}
 		}
 	};
 
-	const pruneDisconnected = (): boolean => {
+	// Collect detached slots without mutating the DOM immediately when called
+	// before layout reads (prevents write-then-read forced synchronous layout).
+	const pruneDisconnected = (deferRemove?: HTMLElement[]): boolean => {
 		let pruned = false;
 		for (const [id, rec] of slots) {
 			if (!connected(rec.origin) || (rec.host && !connected(rec.host))) {
-				collapseSlot(rec);
+				if (deferRemove && rec.host) {
+					rec.revealed = false;
+					deferRemove.push(rec.host);
+					rec.host = null;
+				} else {
+					collapseSlot(rec);
+				}
 				slots.delete(id);
 				pruned = true;
 			}
@@ -413,44 +495,54 @@ export function createAdReplace(
 		scanTimer = null;
 		if (destroyed) return;
 		scanCount++;
-		// Prune slots whose origin or host was unmounted by React/Next.js hydration
-		pruneDisconnected();
-		if (slots.size >= maxSlots) return;
-		const vpWidth = global.innerWidth || 1280;
-		const vpHeight = global.innerHeight || 800;
-		const rectCache = new Map<Element, DOMRect>();
-		const rectOf = (node: Element): DOMRect => {
-			let r = rectCache.get(node);
-			if (!r) {
-				r = Reflect.apply(natives.getBoundingClientRect, node, []) as DOMRect;
-				rectCache.set(node, r);
+		// Prune slots whose origin or host was unmounted by React/Next.js hydration,
+		// deferring host DOM removal until after layout reads finish.
+		const pendingRemovals: HTMLElement[] = [];
+		pruneDisconnected(pendingRemovals);
+		if (slots.size < maxSlots) {
+			const vpWidth = global.innerWidth || 1280;
+			const vpHeight = global.innerHeight || 800;
+			const rectCache = new Map<Element, DOMRect>();
+			const rectOf = (node: Element): DOMRect => {
+				let r = rectCache.get(node);
+				if (!r) {
+					r = Reflect.apply(natives.getBoundingClientRect, node, []) as DOMRect;
+					rectCache.set(node, r);
+				}
+				return r;
+			};
+			const csCache = new Map<Element, CSSStyleDeclaration | null>();
+			const csOf = (node: Element): CSSStyleDeclaration | null => {
+				if (csCache.has(node)) return csCache.get(node)!;
+				let cs: CSSStyleDeclaration | null = null;
+				try {
+					cs = Reflect.apply(natives.getComputedStyle, global, [
+						node,
+					]) as CSSStyleDeclaration;
+				} catch {
+					// ignore
+				}
+				csCache.set(node, cs);
+				return cs;
+			};
+			// 1. Explicit host SDK shim slots take priority
+			for (const el of queryAll(document, '[data-stomp-ad-slot]')) {
+				if (slots.size >= maxSlots) break;
+				claimCandidate(el, 'shim', vpWidth, vpHeight, rectOf, csOf);
 			}
-			return r;
-		};
-		const csCache = new Map<Element, CSSStyleDeclaration | null>();
-		const csOf = (node: Element): CSSStyleDeclaration | null => {
-			if (csCache.has(node)) return csCache.get(node)!;
-			let cs: CSSStyleDeclaration | null = null;
-			try {
-				cs = Reflect.apply(natives.getComputedStyle, global, [
-					node,
-				]) as CSSStyleDeclaration;
-			} catch {
-				// ignore
+			// 2. Cosmetic selectors matched by uBlock Origin (batched to avoid O(S*DOM))
+			if (selectors.size && slots.size < maxSlots) {
+				queryBatched((el) =>
+					claimCandidate(el, 'cosmetic', vpWidth, vpHeight, rectOf, csOf),
+				);
 			}
-			csCache.set(node, cs);
-			return cs;
-		};
-		// 1. Explicit host SDK shim slots take priority
-		for (const el of queryAll(document, '[data-stomp-ad-slot]')) {
-			if (slots.size >= maxSlots) return;
-			claimCandidate(el, 'shim', vpWidth, vpHeight, rectOf, csOf);
 		}
-		// 2. Cosmetic selectors matched by uBlock Origin (batched to avoid O(S*DOM))
-		if (selectors.size && slots.size < maxSlots) {
-			queryBatched([...selectors], (el) =>
-				claimCandidate(el, 'cosmetic', vpWidth, vpHeight, rectOf, csOf),
-			);
+		for (let i = 0; i < pendingRemovals.length; i++) {
+			try {
+				Reflect.apply(natives.remove, pendingRemovals[i]!, []);
+			} catch {
+				// already detached
+			}
 		}
 	};
 
@@ -557,10 +649,39 @@ export function createAdReplace(
 		record.host = host;
 	};
 
+	// Rescan when stylesheets finish loading so slots that measured 0x0 during
+	// early parse get discovered promptly.
+	const onReady = ownCallback(() => {
+		if (destroyed) return;
+		scanCount = 0;
+		scheduleScan();
+	});
+	if (document.readyState === 'loading') {
+		Reflect.apply(natives.addEventListener, document, [
+			'DOMContentLoaded',
+			onReady,
+			{ once: true },
+		]);
+	}
+	if (document.readyState !== 'complete') {
+		Reflect.apply(natives.addEventListener, global, [
+			'load',
+			onReady,
+			{ once: true },
+		]);
+	}
+
 	return {
 		addSelectors(added: string[]) {
 			if (destroyed) return;
-			for (const s of added) selectors.add(s);
+			let changed = false;
+			for (const s of added) {
+				if (!selectors.has(s)) {
+					selectors.add(s);
+					changed = true;
+				}
+			}
+			if (changed) cachedChunks = null;
 			scheduleScan();
 		},
 		scan: scheduleScan,
@@ -570,7 +691,13 @@ export function createAdReplace(
 			if (!record) return;
 			if (msg.type === 'mount') mountSlot(record, msg.url, msg.options);
 			else if (msg.type === 'reveal') revealHost(record);
-			else if (msg.type === 'collapse') collapseSlot(record);
+			else if (msg.type === 'collapse') {
+				collapseSlot(record);
+				slots.delete(msg.slotId);
+				rejected.add(record.origin);
+				scanCount = 0;
+				scheduleScan();
+			}
 		},
 		destroy() {
 			if (destroyed) return;

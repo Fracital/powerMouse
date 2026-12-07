@@ -59,7 +59,20 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 	const nativeGetAttrNames = nativeElement.getAttributeNames;
 
 	// Preserve HTML named-access on window (window[id] / window[name] / bare id)
-	// when the real DOM id/name has been obfuscated.
+	// when the real DOM id/name has been obfuscated. Only expose `name` for HTML
+	// named-access tags so <meta name="viewport"> or <input name="q"> do not
+	// pollute window.
+	const NAMED_ACCESS_TAGS = new Set([
+		'A',
+		'APPLET',
+		'AREA',
+		'EMBED',
+		'FORM',
+		'FRAMESET',
+		'IFRAME',
+		'IMG',
+		'OBJECT',
+	]);
 	const exposedNames = new Set<string>();
 	const exposeNamed = (orig: string, obf: string) => {
 		if (!orig || orig === obf || exposedNames.has(orig)) return;
@@ -86,24 +99,57 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		}
 	};
 
-	const obfuscateIdAndExpose = (raw: string): string => {
+	const obfuscateIdAndExpose = (
+		raw: string,
+		isId = true,
+		el?: Element | null,
+	): string => {
 		if (!raw) return raw;
 		const obf = obfuscateId(raw, key);
-		if (obf !== raw) exposeNamed(raw, obf);
+		if (
+			obf !== raw &&
+			(isId || !el || NAMED_ACCESS_TAGS.has(el.tagName?.toUpperCase?.() || ''))
+		) {
+			exposeNamed(raw, obf);
+		}
 		return obf;
 	};
 
+	// HTML and ARIA IDREF attributes that reference an element's `id`.
+	const SINGLE_IDREF_ATTRS = new Set([
+		'for',
+		'form',
+		'list',
+		'popovertarget',
+		'commandfor',
+		'aria-activedescendant',
+		'aria-details',
+		'aria-errormessage',
+	]);
+	const LIST_IDREF_ATTRS = new Set([
+		'headers',
+		'aria-labelledby',
+		'aria-describedby',
+		'aria-controls',
+		'aria-owns',
+		'aria-flowto',
+	]);
+
 	const decodeAttrValue = (name: string, value: string): string => {
 		const lower = name.toLowerCase();
-		if (lower === 'id' || lower === 'name') return deobfuscateId(value, key);
-		if (lower === 'class') return deobfuscateClassList(value, key);
+		if (lower === 'id' || lower === 'name' || SINGLE_IDREF_ATTRS.has(lower))
+			return deobfuscateId(value, key);
+		if (lower === 'class' || LIST_IDREF_ATTRS.has(lower))
+			return deobfuscateClassList(value, key);
 		return value;
 	};
 
 	const encodeAttrValue = (name: string, value: string): string => {
 		const lower = name.toLowerCase();
-		if (lower === 'id' || lower === 'name') return obfuscateId(value, key);
-		if (lower === 'class') return obfuscateClassList(value, key);
+		if (lower === 'id' || lower === 'name' || SINGLE_IDREF_ATTRS.has(lower))
+			return obfuscateId(value, key);
+		if (lower === 'class' || LIST_IDREF_ATTRS.has(lower))
+			return obfuscateClassList(value, key);
 		return value;
 	};
 
@@ -114,6 +160,16 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		obfuscateSelector(sel, key, prefix);
 	client.deobfuscateAttr = (name: string, value: string) =>
 		decodeAttrValue(name, value);
+	client.obfuscateAttrName = (name: string) => {
+		const lower = name.toLowerCase();
+		return isDataAttr(lower, prefix)
+			? obfuscateAttrName(lower, key, prefix)
+			: name;
+	};
+	client.deobfuscateAttrName = (name: string) => {
+		const lower = name.toLowerCase();
+		return lower.startsWith('data-') ? deobfuscateAttrName(lower, key) : name;
+	};
 
 	client.obfuscateElement = (element: Element, names: string[]) => {
 		for (let i = 0; i < names.length; i++) {
@@ -124,10 +180,17 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
-					const obf = obfuscateIdAndExpose(raw);
+					const obf = obfuscateIdAndExpose(raw, lower === 'id', element);
 					if (obf !== raw) Reflect.apply(nativeSetAttr, element, [name, obf]);
 				}
-			} else if (lower === 'class') {
+			} else if (SINGLE_IDREF_ATTRS.has(lower)) {
+				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
+					string | null;
+				if (raw) {
+					const obf = obfuscateId(raw, key);
+					if (obf !== raw) Reflect.apply(nativeSetAttr, element, [name, obf]);
+				}
+			} else if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
@@ -154,14 +217,14 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 			const name = names[i]!;
 			if (prefix && name.startsWith(prefix)) continue;
 			const lower = name.toLowerCase();
-			if (lower === 'id' || lower === 'name') {
+			if (lower === 'id' || lower === 'name' || SINGLE_IDREF_ATTRS.has(lower)) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
 					const orig = deobfuscateId(raw, key);
 					if (orig !== raw) Reflect.apply(nativeSetAttr, element, [name, orig]);
 				}
-			} else if (lower === 'class') {
+			} else if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
@@ -193,8 +256,14 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				const name = String(args[0]);
 				const lower = name.toLowerCase();
 				if (lower === 'id' || lower === 'name') {
-					args[1] = obfuscateIdAndExpose(String(args[1]));
-				} else if (lower === 'class') {
+					args[1] = obfuscateIdAndExpose(
+						String(args[1]),
+						lower === 'id',
+						that as Element,
+					);
+				} else if (SINGLE_IDREF_ATTRS.has(lower)) {
+					args[1] = obfuscateId(String(args[1]), key);
+				} else if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
 					args[1] = obfuscateClassList(String(args[1]), key);
 				} else if (isDataAttr(lower, prefix)) {
 					args[0] = obfuscateAttrName(lower, key, prefix);
@@ -564,44 +633,62 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				const list = Reflect.apply(target, that, args) as DOMTokenList;
 				let wrapped = listCache.get(list);
 				if (wrapped) return wrapped;
+				// Memoize bound methods once per DOMTokenList instead of allocating
+				// a fresh closure on every .add/.remove/.contains/.toggle access.
+				const methods: Record<string | symbol, unknown> = {
+					add: (...tokens: string[]) => {
+						if (tokens.length === 1) {
+							list.add(obfuscateToken(String(tokens[0]), key));
+							return;
+						}
+						const obf: string[] = [];
+						for (let i = 0; i < tokens.length; i++)
+							obf.push(obfuscateToken(String(tokens[i]), key));
+						list.add(...obf);
+					},
+					remove: (...tokens: string[]) => {
+						if (tokens.length === 1) {
+							list.remove(obfuscateToken(String(tokens[0]), key));
+							return;
+						}
+						const obf: string[] = [];
+						for (let i = 0; i < tokens.length; i++)
+							obf.push(obfuscateToken(String(tokens[i]), key));
+						list.remove(...obf);
+					},
+					contains: (token: string) =>
+						list.contains(obfuscateToken(String(token), key)),
+					toggle: (token: string, force?: boolean) =>
+						force === undefined
+							? list.toggle(obfuscateToken(String(token), key))
+							: list.toggle(obfuscateToken(String(token), key), force),
+					replace: (oldToken: string, newToken: string) =>
+						list.replace(
+							obfuscateToken(String(oldToken), key),
+							obfuscateToken(String(newToken), key),
+						),
+					item: (index: number) => {
+						const raw = list.item(index);
+						return raw === null ? null : (deobfuscateToken(raw, key) ?? raw);
+					},
+					toString: () => deobfuscateClassList(list.value, key),
+					values: function* () {
+						for (let i = 0; i < list.length; i++) {
+							const raw = list.item(i)!;
+							yield deobfuscateToken(raw, key) ?? raw;
+						}
+					},
+					entries: function* () {
+						for (let i = 0; i < list.length; i++) {
+							const raw = list.item(i)!;
+							yield [i, deobfuscateToken(raw, key) ?? raw];
+						}
+					},
+				};
+				methods[Symbol.iterator] = methods.values;
 				wrapped = new Proxy(list, {
 					get(t, prop) {
-						if (prop === 'add') {
-							return (...tokens: string[]) =>
-								t.add(...tokens.map((s) => obfuscateToken(String(s), key)));
-						}
-						if (prop === 'remove') {
-							return (...tokens: string[]) =>
-								t.remove(...tokens.map((s) => obfuscateToken(String(s), key)));
-						}
-						if (prop === 'contains') {
-							return (token: string) =>
-								t.contains(obfuscateToken(String(token), key));
-						}
-						if (prop === 'toggle') {
-							return (token: string, force?: boolean) =>
-								force === undefined
-									? t.toggle(obfuscateToken(String(token), key))
-									: t.toggle(obfuscateToken(String(token), key), force);
-						}
-						if (prop === 'replace') {
-							return (oldToken: string, newToken: string) =>
-								t.replace(
-									obfuscateToken(String(oldToken), key),
-									obfuscateToken(String(newToken), key),
-								);
-						}
-						if (prop === 'item') {
-							return (index: number) => {
-								const raw = t.item(index);
-								return raw === null
-									? null
-									: (deobfuscateToken(raw, key) ?? raw);
-							};
-						}
 						if (prop === 'value') return deobfuscateClassList(t.value, key);
-						if (prop === 'toString')
-							return () => deobfuscateClassList(t.value, key);
 						if (prop === 'forEach') {
 							return (
 								cb: (v: string, i: number, l: DOMTokenList) => void,
@@ -617,22 +704,8 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 								}
 							};
 						}
-						if (prop === 'values' || prop === Symbol.iterator) {
-							return function* () {
-								for (let i = 0; i < t.length; i++) {
-									const raw = t.item(i)!;
-									yield deobfuscateToken(raw, key) ?? raw;
-								}
-							};
-						}
-						if (prop === 'entries') {
-							return function* () {
-								for (let i = 0; i < t.length; i++) {
-									const raw = t.item(i)!;
-									yield [i, deobfuscateToken(raw, key) ?? raw];
-								}
-							};
-						}
+						const m = methods[prop];
+						if (m !== undefined) return m;
 						if (typeof prop === 'string' && /^\d+$/.test(prop)) {
 							const raw = t.item(Number(prop));
 							return raw === null
@@ -911,14 +984,18 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 
 	// Sweep elements inserted via document.write / document.writeln (e.g. GPT
 	// writing raw <iframe id="google_ads_iframe_..."> tags into the parser).
-	const nativeDocQSAForWrite = docProto.querySelectorAll;
+	// Use nativeDocQSA (not the hooked querySelectorAll) and skip already-swept
+	// elements so repeated document.write calls stay O(new) instead of O(N*M).
+	const swept = new WeakSet<Element>();
 	const sweepDocument = (doc: Document) => {
 		try {
-			const nodes = Reflect.apply(nativeDocQSAForWrite, doc, [
+			const nodes = Reflect.apply(nativeDocQSA, doc, [
 				'[id],[name],[class]',
 			]) as NodeListOf<Element>;
 			for (let i = 0; i < nodes.length; i++) {
 				const el = nodes[i]!;
+				if (swept.has(el)) continue;
+				swept.add(el);
 				const names = Reflect.apply(nativeGetAttrNames, el, []) as string[];
 				client.obfuscateElement!(el, names);
 			}
@@ -936,6 +1013,51 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				return res;
 			},
 		);
+	}
+
+	// --- HTMLCollection / HTMLFormControlsCollection namedItem ---
+
+	for (const ctorName of [
+		'HTMLCollection',
+		'HTMLFormControlsCollection',
+	] as const) {
+		const proto = global[ctorName]?.prototype;
+		if (proto && typeof proto.namedItem === 'function') {
+			proto.namedItem = proxyModule.wrapFunction(
+				proto.namedItem,
+				(target, that, args) => {
+					if (args.length > 0 && args[0] !== null && args[0] !== undefined) {
+						const raw = String(args[0]);
+						const obf = obfuscateId(raw, key);
+						if (obf !== raw) {
+							const hit = Reflect.apply(target, that, [obf]);
+							if (hit !== null && hit !== undefined) return hit;
+						}
+					}
+					return Reflect.apply(target, that, args);
+				},
+			);
+		}
+	}
+
+	// --- Reflected htmlFor on HTMLLabelElement ---
+
+	const labelProto = global.HTMLLabelElement?.prototype;
+	if (labelProto) {
+		const forDesc = Reflect.getOwnPropertyDescriptor(labelProto, 'htmlFor');
+		if (forDesc?.get && forDesc.set) {
+			Reflect.defineProperty(labelProto, 'htmlFor', {
+				...forDesc,
+				get: proxyModule.wrapFunction(forDesc.get, (target, that, args) =>
+					deobfuscateId(String(Reflect.apply(target, that, args)), key),
+				),
+				set: proxyModule.wrapFunction(forDesc.set, (target, that, args) =>
+					Reflect.apply(target, that, [
+						obfuscateId(String(args[0] ?? ''), key),
+					]),
+				),
+			});
+		}
 	}
 
 	// --- CSSStyleRule.selectorText ---

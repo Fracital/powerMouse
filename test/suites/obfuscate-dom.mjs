@@ -250,6 +250,28 @@ ok(
 	]),
 );
 ok(
+	'obfuscateDom: CSS Nesting, IDREF (for/htmlFor/label.control/aria-labelledby), namedItem, and MutationObserver work',
+	r?.nestColor === 'rgb(12, 34, 56)' &&
+		r?.labelFor === 'ad-input' &&
+		r?.labelForAttr === 'ad-input' &&
+		r?.labelControlMatch === true &&
+		r?.ariaLabelledBy === 'ad-label' &&
+		r?.namedFormOk === true &&
+		Array.isArray(r?.obsRecords) &&
+		r.obsRecords.length >= 1 &&
+		r.obsRecords[0]?.name === 'data-ad-obs' &&
+		r.obsRecords[0]?.old === 'before',
+	JSON.stringify({
+		nestColor: r?.nestColor,
+		labelFor: r?.labelFor,
+		labelForAttr: r?.labelForAttr,
+		labelControlMatch: r?.labelControlMatch,
+		ariaLabelledBy: r?.ariaLabelledBy,
+		namedFormOk: r?.namedFormOk,
+		obsRecords: r?.obsRecords,
+	}),
+);
+ok(
 	'obfuscateDom: about:blank and srcdoc SafeFrames read original identifiers and match CSS',
 	r?.blank?.id === 'blank-ad' &&
 		r?.blank?.cls === 'adsbygoogle' &&

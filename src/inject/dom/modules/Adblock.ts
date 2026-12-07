@@ -357,9 +357,16 @@ function start(
 	// Direct private channel to StompController on top-level proxied documents
 	// for ad-slot replacement ('replace' mode) and live setAdblock() switching.
 	let replacer: AdReplaceController | null = null;
+	let replacerMax = 0;
 	let port: MessagePort | null = null;
 	const startReplacer = (maxSlots: number) => {
-		if (replacer || !port) return;
+		if (!port) return;
+		if (replacer) {
+			if (replacerMax === maxSlots) return;
+			replacer.destroy();
+			replacer = null;
+		}
+		replacerMax = maxSlots;
 		replacer = deferred('createAdReplace')(
 			natives,
 			global,
@@ -464,6 +471,7 @@ function start(
 	// the worker once each
 	const generic = !page.generichide && !foreign;
 	const seen = new Set<string>();
+	const seenClassStrings = new Set<string>();
 	let classes: string[] = [];
 	let ids: string[] = [];
 	const note = (element: Element) => {
@@ -477,10 +485,11 @@ function start(
 			ids.push(id);
 		}
 		const rawNames = attribute(element, 'class');
-		const names =
-			rawNames && client.deobfuscateAttr
-				? client.deobfuscateAttr('class', rawNames)
-				: rawNames;
+		if (!rawNames || seenClassStrings.has(rawNames)) return;
+		if (seenClassStrings.size < 4096) seenClassStrings.add(rawNames);
+		const names = client.deobfuscateAttr
+			? client.deobfuscateAttr('class', rawNames)
+			: rawNames;
 		if (!names) return;
 		for (const name of names.split(/\s+/))
 			if (name && !seen.has(`.${name}`)) {
@@ -581,18 +590,24 @@ function start(
 		armed = false;
 		const hadAdded = sawAdded;
 		sawAdded = false;
+		let drainedAny = false;
 		let budget = SLICE_ELEMENTS;
 		while (head < queue.length && budget > 0) {
 			const { element, deep } = queue[head++];
 			const target = element.deref();
 			if (!target) continue;
 			queued.delete(target);
+			drainedAny = true;
 			note(target);
 			budget--;
 			if (!deep) continue;
 			const inside = queryAll(target, '[class],[id]');
-			for (const element of inside) note(element);
-			budget -= inside.length;
+			const limit = inside.length < budget ? inside.length : budget;
+			for (let i = 0; i < limit; i++) note(inside[i]!);
+			budget -= limit;
+			// Re-queue remaining descendants of a huge subtree (e.g. React hydration)
+			// so one mutation cannot stall the main thread past SLICE_ELEMENTS.
+			for (let i = limit; i < inside.length; i++) enqueue(inside[i]!, false);
 		}
 		if (head * 2 >= queue.length) {
 			// (what the slices read goes, once it is half the queue)
@@ -602,7 +617,7 @@ function start(
 		if (queue.length) arm();
 		if (generic) ask();
 		if (hadAdded) replacer?.scan();
-		armProcedural();
+		if (hadAdded || drainedAny) armProcedural();
 	};
 	const arm = () => {
 		if (armed) return;
@@ -612,25 +627,30 @@ function start(
 	};
 	const observer = new natives.Observer((records) => {
 		if (!generic && !filters.length && !replacer) return;
+		let dirty = false;
 		for (const record of records) {
 			if (Reflect.apply(natives.recordType, record, []) === 'attributes') {
-				if (generic)
+				if (generic) {
 					enqueue(
 						Reflect.apply(natives.recordTarget, record, []) as Element,
 						false,
 					);
+					dirty = true;
+				}
 			} else {
-				const addedList = elements(
-					Reflect.apply(natives.recordAdded, record, []),
-				);
-				for (const added of addedList)
+				const addedNodes = Reflect.apply(natives.recordAdded, record, []);
+				const len = Reflect.apply(natives.listLength, addedNodes, []) as number;
+				for (let i = 0; i < len; i++) {
+					const added = Reflect.apply(natives.listItem, addedNodes, [i]);
 					if (Reflect.apply(natives.nodeType, added, []) === 1) {
 						sawAdded = true;
+						dirty = true;
 						if (generic) enqueue(added as Element, true);
 					}
+				}
 			}
 		}
-		arm();
+		if (dirty) arm();
 	});
 	const observe = () =>
 		Reflect.apply(natives.observe, observer, [

@@ -458,6 +458,24 @@ const CACHE_GENERATION = REWRITE_GENERATION || BUILD;
 
 export const statusEmpty = [101, 204, 205, 304];
 
+// Memoize rewritten `$redirect` static shims (noopjs, gpt.js, apstag.js, etc.)
+// so news sites firing 10-30 blocked ad scripts per load do not re-run
+// core.wasm on the exact same static bytes every time.
+const redirectRewriteMemo = new Map<
+	string,
+	{ body: string | Uint8Array<ArrayBuffer>; contentType: string }
+>();
+const REDIRECT_MEMO_LIMIT = 64;
+
+function redirectBodySig(body: Uint8Array): string {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < body.length; i++) {
+		h ^= body[i]!;
+		h = Math.imul(h, 0x01000193);
+	}
+	return `${body.length}:${h >>> 0}`;
+}
+
 /**
  * `bare.fetch(url, { method, body, headers, redirect: 'manual' })`, the
  * forward's one request to the origin, with the Response made from the
@@ -3507,44 +3525,79 @@ function genericForward(
 			// `$redirect`: the lists' stand-in for the resource (an empty
 			// script, a 1x1 image), answered here and rewritten like the
 			// origin's own answer would be
-			const stand = new Response(decision.resource.body, {
-				headers: { 'content-type': decision.resource.type },
-			});
+			const resBody = decision.resource.body;
+			const resType = decision.resource.type;
 			const standHeaders = new Headers({
-				'content-type': decision.resource.type,
+				'content-type': resType,
 				'cache-control': 'no-store',
 			});
-			const output = transformBody
-				? await transformBody(
-						url,
-						stand,
-						standHeaders,
-						referrerInfo,
-						{
-							method: serverRequest.method,
-							headers: requestHeaders,
-							routed: serverRequest.url,
-							clientId: context?.clientId,
-							navigation,
-							upgradeInsecure,
-							// the lists' resource, not the origin's: never kept
-							partition: null,
-						},
-						{},
-					)
-				: false;
+			const isTextRewrite =
+				resBody.length > 0 &&
+				(resType.includes('javascript') ||
+					resType.includes('ecmascript') ||
+					resType.includes('css'));
+			const memoKey =
+				isTextRewrite && transformBody
+					? `${rewriter.config.directory}\0${serverRequest.destination || ''}\0${resType}\0${redirectBodySig(resBody)}`
+					: '';
+			const cached = memoKey ? redirectRewriteMemo.get(memoKey) : undefined;
+			let bodyOut: BodyInit | null;
+			if (cached) {
+				standHeaders.set('content-type', cached.contentType);
+				bodyOut = cached.body;
+			} else if (!resBody.length || !transformBody) {
+				bodyOut = resBody;
+			} else {
+				const stand = new Response(resBody, {
+					headers: { 'content-type': resType },
+				});
+				const output = await transformBody(
+					url,
+					stand,
+					standHeaders,
+					referrerInfo,
+					{
+						method: serverRequest.method,
+						headers: requestHeaders,
+						routed: serverRequest.url,
+						clientId: context?.clientId,
+						navigation,
+						upgradeInsecure,
+						// the lists' resource, not the origin's: never kept
+						partition: null,
+					},
+					{},
+				);
+				bodyOut = output === false ? stand.body : output;
+				if (
+					memoKey &&
+					(typeof output === 'string' || output instanceof Uint8Array)
+				) {
+					if (redirectRewriteMemo.size >= REDIRECT_MEMO_LIMIT) {
+						const oldest = redirectRewriteMemo.keys().next().value;
+						if (oldest !== undefined) redirectRewriteMemo.delete(oldest);
+					}
+					redirectRewriteMemo.set(memoKey, {
+						body:
+							typeof output === 'string'
+								? output
+								: (output as Uint8Array<ArrayBuffer>),
+						contentType: standHeaders.get('content-type') || resType,
+					});
+				}
+			}
 			rewriter.log?.({
 				url: reportURL(url),
 				method: serverRequest.method,
 				destination: serverRequest.destination || 'fetch',
 				status: 200,
 				ms: Date.now() - started,
-				cached: false,
-				bytes: decision.resource.body.length,
+				cached: Boolean(cached),
+				bytes: resBody.length,
 				error: 'redirected by the content blocker',
 				client: context?.clientId,
 			});
-			return new Response(output === false ? stand.body : output, {
+			return new Response(bodyOut, {
 				headers: standHeaders,
 			});
 		}

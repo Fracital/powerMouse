@@ -287,6 +287,7 @@ export function proceduralRunner(
 			]);
 		}
 	};
+	let csPassCache: Map<Element, CSSStyleDeclaration> | null = null;
 	const dom: Dom = {
 		document,
 		path,
@@ -301,12 +302,26 @@ export function proceduralRunner(
 			(Reflect.apply(natives.getAttributeNames, element, []) as string[]).map(
 				(name) => [name, attribute(element, name) ?? ''],
 			),
-		computed: (element, pseudo, property) =>
-			Reflect.apply(
+		computed: (element, pseudo, property) => {
+			if (!pseudo && csPassCache) {
+				let cs = csPassCache.get(element);
+				if (!cs) {
+					cs = Reflect.apply(natives.getComputedStyle, global, [
+						element,
+						null,
+					]) as CSSStyleDeclaration;
+					csPassCache.set(element, cs);
+				}
+				return Reflect.apply(natives.getPropertyValue, cs, [
+					property,
+				]) as string;
+			}
+			return Reflect.apply(
 				natives.getPropertyValue,
 				Reflect.apply(natives.getComputedStyle, global, [element, pseudo]),
 				[property],
-			) as string,
+			) as string;
+		},
 		xpath: (expression, context) => {
 			const result = Reflect.apply(natives.evaluate, document, [
 				expression,
@@ -342,22 +357,35 @@ export function proceduralRunner(
 	};
 	const handled = new LazyWeakSet<Element>();
 	return () => {
-		for (const filter of filters) {
-			let matched: Element[];
-			try {
-				matched = filter.matches(dom);
-			} catch (error) {
-				continue;
-			}
-			for (const element of matched) {
-				if (handled.has(element)) continue;
-				handled.add(element);
+		// Two-phase read-then-write pass: collect all matches with a shared
+		// getComputedStyle cache before applying any DOM/style mutations so
+		// multiple procedural filters do not thrash layout.
+		csPassCache = new Map();
+		const pending: { filter: CompiledFilter; element: Element }[] = [];
+		try {
+			for (const filter of filters) {
+				let matched: Element[];
 				try {
-					if (filter.hides) declare(element, 'display: none !important');
-					else filter.act(element, dom);
+					matched = filter.matches(dom);
 				} catch (error) {
-					// an element the page took away meanwhile
+					continue;
 				}
+				for (const element of matched) {
+					if (handled.has(element)) continue;
+					handled.add(element);
+					pending.push({ filter, element });
+				}
+			}
+		} finally {
+			csPassCache = null;
+		}
+		for (let i = 0; i < pending.length; i++) {
+			const { filter, element } = pending[i]!;
+			try {
+				if (filter.hides) declare(element, 'display: none !important');
+				else filter.act(element, dom);
+			} catch (error) {
+				// an element the page took away meanwhile
 			}
 		}
 	};

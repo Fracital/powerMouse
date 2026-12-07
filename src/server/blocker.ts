@@ -503,6 +503,7 @@ export class Blocker implements BlockerLike {
 		if (stored && this.#load(stored.engine, stored.resources)) {
 			this.#scripts.clear();
 			this.#cosmeticCache.clear();
+			this.#checkCache.clear();
 			if (Date.now() - stored.at > init.refreshMs) void this.#refresh();
 			return;
 		}
@@ -822,6 +823,7 @@ export class Blocker implements BlockerLike {
 		if (loaded) {
 			this.#scripts.clear();
 			this.#cosmeticCache.clear();
+			this.#checkCache.clear();
 			if (resources) await this.#store(engine, resources);
 		}
 	}
@@ -916,6 +918,8 @@ export class Blocker implements BlockerLike {
 		}
 	}
 
+	/** bounded per-SW verdict cache so repeated tracker/ad subresources skip WASM + JSON */
+	#checkCache = new Map<string, Verdict>();
 	/** the lists' verdict on a request, or null while no engine answers */
 	check(
 		url: string,
@@ -926,6 +930,9 @@ export class Blocker implements BlockerLike {
 		own = false,
 	): Verdict | null {
 		const input = `${url}\t${source}\t${type}\t${method.toLowerCase()}`;
+		const cacheKey = `${own ? '1' : '0'}\t${input}`;
+		const cached = this.#checkCache.get(cacheKey);
+		if (cached !== undefined) return cached;
 		const answer = own ? this.#askOwn(input) : this.#call(input, OP.check);
 		if (answer === null) return null;
 		try {
@@ -934,7 +941,13 @@ export class Blocker implements BlockerLike {
 				redirect?: string;
 				url?: string;
 			};
-			return { block: !!parsed.block, ...parsed };
+			const verdict: Verdict = { block: !!parsed.block, ...parsed };
+			if (this.#checkCache.size >= 512) {
+				const oldest = this.#checkCache.keys().next().value;
+				if (oldest !== undefined) this.#checkCache.delete(oldest);
+			}
+			this.#checkCache.set(cacheKey, verdict);
+			return verdict;
 		} catch (error) {
 			return null;
 		}
@@ -1055,6 +1068,12 @@ export class Blocker implements BlockerLike {
 				maxSlots: this.#init.maxSlots ?? 4,
 			}),
 		};
+	}
+	/** replacement mode settings for site-pool RemoteBlocker.cosmetic() */
+	get replaceOptions(): { mode: 'replace'; maxSlots: number } | null {
+		return this.#init.mode === 'replace'
+			? { mode: 'replace', maxSlots: this.#init.maxSlots ?? 4 }
+			: null;
 	}
 	/** the crate's cosmetic resources for a document at `url`, memoized per hostname */
 	#cosmeticCache = new Map<string, CosmeticResources | null>();
