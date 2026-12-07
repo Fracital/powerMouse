@@ -396,20 +396,25 @@ export function createAdReplace(
 		}
 	};
 
-	const runScan = () => {
-		scanTimer = null;
-		if (destroyed) return;
-		scanCount++;
-		// Prune slots whose origin was unmounted by React/Next.js hydration or SPA nav
+	const pruneDisconnected = (): boolean => {
 		let pruned = false;
 		for (const [id, rec] of slots) {
-			if (!connected(rec.origin)) {
+			if (!connected(rec.origin) || (rec.host && !connected(rec.host))) {
 				collapseSlot(rec);
 				slots.delete(id);
 				pruned = true;
 			}
 		}
 		if (pruned) scanCount = 0;
+		return pruned;
+	};
+
+	const runScan = () => {
+		scanTimer = null;
+		if (destroyed) return;
+		scanCount++;
+		// Prune slots whose origin or host was unmounted by React/Next.js hydration
+		pruneDisconnected();
 		if (slots.size >= maxSlots) return;
 		const vpWidth = global.innerWidth || 1280;
 		const vpHeight = global.innerHeight || 800;
@@ -450,7 +455,10 @@ export function createAdReplace(
 	};
 
 	const scheduleScan = () => {
-		if (destroyed || slots.size >= maxSlots || scanTimer !== null) return;
+		if (destroyed || scanTimer !== null) return;
+		// Even when at maxSlots, check if React/SPA hydration detached any
+		// previously claimed origin/host so replacement slots can re-claim.
+		if (slots.size >= maxSlots && !pruneDisconnected()) return;
 		// Progressive backoff after initial page load scans so dynamic SPAs
 		// do not run full-DOM cosmetic queries 6x/sec forever on low-spec devices.
 		const delay =
@@ -489,6 +497,8 @@ export function createAdReplace(
 		if (!connected(record.origin) || !parentOf(record.origin)) {
 			collapseSlot(record);
 			slots.delete(record.slotId);
+			scanCount = 0;
+			scheduleScan();
 			return;
 		}
 		collapseSlot(record);

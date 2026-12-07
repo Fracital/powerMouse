@@ -58,6 +58,41 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 	const nativeRemoveAttr = nativeElement.removeAttribute;
 	const nativeGetAttrNames = nativeElement.getAttributeNames;
 
+	// Preserve HTML named-access on window (window[id] / window[name] / bare id)
+	// when the real DOM id/name has been obfuscated.
+	const exposedNames = new Set<string>();
+	const exposeNamed = (orig: string, obf: string) => {
+		if (!orig || orig === obf || exposedNames.has(orig)) return;
+		if (orig in global) return;
+		exposedNames.add(orig);
+		try {
+			Reflect.defineProperty(global, orig, {
+				configurable: true,
+				enumerable: false,
+				get() {
+					return global[obf];
+				},
+				set(value: unknown) {
+					Reflect.defineProperty(global, orig, {
+						configurable: true,
+						enumerable: true,
+						writable: true,
+						value,
+					});
+				},
+			});
+		} catch {
+			// non-configurable or reserved name
+		}
+	};
+
+	const obfuscateIdAndExpose = (raw: string): string => {
+		if (!raw) return raw;
+		const obf = obfuscateId(raw, key);
+		if (obf !== raw) exposeNamed(raw, obf);
+		return obf;
+	};
+
 	const decodeAttrValue = (name: string, value: string): string => {
 		const lower = name.toLowerCase();
 		if (lower === 'id' || lower === 'name') return deobfuscateId(value, key);
@@ -89,7 +124,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
-					const obf = obfuscateId(raw, key);
+					const obf = obfuscateIdAndExpose(raw);
 					if (obf !== raw) Reflect.apply(nativeSetAttr, element, [name, obf]);
 				}
 			} else if (lower === 'class') {
@@ -158,7 +193,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				const name = String(args[0]);
 				const lower = name.toLowerCase();
 				if (lower === 'id' || lower === 'name') {
-					args[1] = obfuscateId(String(args[1]), key);
+					args[1] = obfuscateIdAndExpose(String(args[1]));
 				} else if (lower === 'class') {
 					args[1] = obfuscateClassList(String(args[1]), key);
 				} else if (isDataAttr(lower, prefix)) {
@@ -176,7 +211,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				const name = String(args[1]);
 				const lower = name.toLowerCase();
 				if (lower === 'id' || lower === 'name') {
-					args[2] = obfuscateId(String(args[2]), key);
+					args[2] = obfuscateIdAndExpose(String(args[2]));
 				} else if (lower === 'class') {
 					args[2] = obfuscateClassList(String(args[2]), key);
 				} else if (isDataAttr(lower, prefix)) {
@@ -348,6 +383,31 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		return wrapped;
 	};
 
+	for (const method of ['setAttributeNode', 'setAttributeNodeNS'] as const) {
+		if (typeof elProto[method] !== 'function') continue;
+		elProto[method] = proxyModule.wrapFunction(
+			elProto[method],
+			(target, that: Element, args) => {
+				const attr = args[0] as Attr | undefined;
+				if (attr && typeof attr.name === 'string') {
+					const lower = attr.name.toLowerCase();
+					if (lower === 'id' || lower === 'name') {
+						attr.value = obfuscateIdAndExpose(String(attr.value));
+					} else if (lower === 'class') {
+						attr.value = obfuscateClassList(String(attr.value), key);
+					} else if (isDataAttr(lower, prefix)) {
+						const obfName = obfuscateAttrName(lower, key, prefix);
+						if (obfName !== lower) {
+							Reflect.apply(nativeSetAttr, that, [obfName, String(attr.value)]);
+							return null;
+						}
+					}
+				}
+				return Reflect.apply(target, that, args);
+			},
+		);
+	}
+
 	elProto.getAttributeNode = proxyModule.wrapFunction(
 		elProto.getAttributeNode,
 		(target, that, args) => {
@@ -439,7 +499,9 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				deobfuscateId(String(Reflect.apply(target, that, args)), key),
 			),
 			set: proxyModule.wrapFunction(idDesc.set, (target, that, args) =>
-				Reflect.apply(target, that, [obfuscateId(String(args[0] ?? ''), key)]),
+				Reflect.apply(target, that, [
+					obfuscateIdAndExpose(String(args[0] ?? '')),
+				]),
 			),
 		});
 	}
@@ -471,7 +533,9 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				deobfuscateId(String(Reflect.apply(target, that, args)), key),
 			),
 			set: proxyModule.wrapFunction(desc.set, (target, that, args) =>
-				Reflect.apply(target, that, [obfuscateId(String(args[0] ?? ''), key)]),
+				Reflect.apply(target, that, [
+					obfuscateIdAndExpose(String(args[0] ?? '')),
+				]),
 			),
 		});
 	}
@@ -841,6 +905,35 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 					cur = cur.parentElement;
 				}
 				return null;
+			},
+		);
+	}
+
+	// Sweep elements inserted via document.write / document.writeln (e.g. GPT
+	// writing raw <iframe id="google_ads_iframe_..."> tags into the parser).
+	const nativeDocQSAForWrite = docProto.querySelectorAll;
+	const sweepDocument = (doc: Document) => {
+		try {
+			const nodes = Reflect.apply(nativeDocQSAForWrite, doc, [
+				'[id],[name],[class]',
+			]) as NodeListOf<Element>;
+			for (let i = 0; i < nodes.length; i++) {
+				const el = nodes[i]!;
+				const names = Reflect.apply(nativeGetAttrNames, el, []) as string[];
+				client.obfuscateElement!(el, names);
+			}
+		} catch {
+			// document detached or inert
+		}
+	};
+	for (const method of ['write', 'writeln'] as const) {
+		if (typeof docProto[method] !== 'function') continue;
+		docProto[method] = proxyModule.wrapFunction(
+			docProto[method],
+			(target, that: Document, args) => {
+				const res = Reflect.apply(target, that, args);
+				if (that && typeof that === 'object') sweepDocument(that);
+				return res;
 			},
 		);
 	}

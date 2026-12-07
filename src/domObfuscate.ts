@@ -15,6 +15,11 @@ let cachedKeyBytes: number[] | null = null;
 let cachedPrefix = '';
 let obfCache: Map<string, string> | null = null;
 let deobfCache: Map<string, string | null> | null = null;
+let selCache: Map<string, string> | null = null;
+let dynSelCache: Map<
+	string,
+	{ selector: string; filters: DynamicAttrFilter[] }
+> | null = null;
 
 function keyState(key: string): [number[], string] {
 	if (cachedKey === key && cachedKeyBytes)
@@ -32,6 +37,8 @@ function keyState(key: string): [number[], string] {
 	cachedPrefix = String.fromCharCode(a, b);
 	obfCache = null;
 	deobfCache = null;
+	selCache = null;
+	dynSelCache = null;
 	return [cachedKeyBytes, cachedPrefix];
 }
 
@@ -586,7 +593,17 @@ export function obfuscateSelector(
 	key: string,
 	markerPrefix = '',
 ): string {
-	return transformSelector(selector, key, true, markerPrefix);
+	keyState(key);
+	const cacheKey = markerPrefix ? `${markerPrefix}\0${selector}` : selector;
+	if (selCache) {
+		const hit = selCache.get(cacheKey);
+		if (hit !== undefined) return hit;
+	}
+	const result = transformSelector(selector, key, true, markerPrefix);
+	if (!selCache) selCache = new Map();
+	if (selCache.size >= 1024) selCache.clear();
+	selCache.set(cacheKey, result);
+	return result;
 }
 
 /** Reverse `obfuscateSelector` back to original selectors. */
@@ -746,6 +763,12 @@ export function prepareDynamicSelector(
 	key: string,
 	markerPrefix = '',
 ): { selector: string; filters: DynamicAttrFilter[] } {
+	keyState(key);
+	const cacheKey = markerPrefix ? `${markerPrefix}\0${selector}` : selector;
+	if (dynSelCache) {
+		const hit = dynSelCache.get(cacheKey);
+		if (hit !== undefined) return hit;
+	}
 	const filters: DynamicAttrFilter[] = [];
 	const rewritten = obfuscateSelector(selector, key, markerPrefix);
 	const relaxed = rewritten.replace(
@@ -767,7 +790,11 @@ export function prepareDynamicSelector(
 			return `[${attr}]`;
 		},
 	);
-	return { selector: relaxed, filters };
+	const result = { selector: relaxed, filters };
+	if (!dynSelCache) dynSelCache = new Map();
+	if (dynSelCache.size >= 1024) dynSelCache.clear();
+	dynSelCache.set(cacheKey, result);
+	return result;
 }
 
 export function matchDynamicFilter(

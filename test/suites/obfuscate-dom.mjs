@@ -109,8 +109,8 @@ const off = await runCase({ adblock: false });
 ok('off by default: config.obfuscateDom is absent', !off.hasConfigKey);
 ok(
 	'off by default: real DOM keeps original identifiers',
-	off.cosmeticHits.gptPrefix === 1 &&
-		off.cosmeticHits.googleAdsName === 1 &&
+	off.cosmeticHits.gptPrefix >= 1 &&
+		off.cosmeticHits.googleAdsName >= 1 &&
 		off.cosmeticHits.dataAdStatus === 1 &&
 		off.cosmeticHits.adsbygoogle >= 2,
 	JSON.stringify(off.cosmeticHits),
@@ -172,13 +172,36 @@ ok(
 	JSON.stringify(r),
 );
 ok(
+	'obfuscateDom: top-level window named accessors return DOM element or iframe contentWindow and yield on write',
+	r?.winById === true &&
+		r?.winByDynId === true &&
+		r?.winByAttrNodeId === true &&
+		r?.winByFrameName === true &&
+		r?.winByWrittenName === true &&
+		r?.winOverrideOk === true &&
+		r?.attrNodeElId === 'div-gpt-ad-attrnode' &&
+		r?.writtenFrameId === 'google_ads_iframe_written' &&
+		r?.writtenFrameName === 'google_ads_iframe_written',
+	JSON.stringify({
+		winById: r?.winById,
+		winByDynId: r?.winByDynId,
+		winByAttrNodeId: r?.winByAttrNodeId,
+		winByFrameName: r?.winByFrameName,
+		winByWrittenName: r?.winByWrittenName,
+		winOverrideOk: r?.winOverrideOk,
+		attrNodeElId: r?.attrNodeElId,
+		writtenFrameId: r?.writtenFrameId,
+		writtenFrameName: r?.writtenFrameName,
+	}),
+);
+ok(
 	'obfuscateDom: getElementById, getElementsByClassName, getElementsByName, querySelector/All, matches, closest work',
 	r?.byId === true &&
 		r?.byCls >= 2 &&
 		r?.byName === 1 &&
 		r?.qsExact === true &&
 		r?.qsPrefix === true &&
-		r?.qsaNamePrefix === 1 &&
+		r?.qsaNamePrefix === 2 &&
 		r?.matchesPrefix === true &&
 		r?.closest === true,
 	JSON.stringify(r),

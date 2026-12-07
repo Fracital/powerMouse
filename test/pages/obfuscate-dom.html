@@ -53,6 +53,21 @@
 		);
 		document.body.appendChild(htmlHost);
 
+		// setAttributeNode mutation path
+		const attrNodeEl = document.createElement('div');
+		const idAttr = document.createAttribute('id');
+		idAttr.value = 'div-gpt-ad-attrnode';
+		attrNodeEl.setAttributeNode(idAttr);
+		const clsAttr = document.createAttribute('class');
+		clsAttr.value = 'adsbygoogle';
+		attrNodeEl.setAttributeNode(clsAttr);
+		document.body.appendChild(attrNodeEl);
+
+		// document.write path (used by GPT to inject google_ads_iframe_* tags)
+		document.write(
+			'<iframe id="google_ads_iframe_written" name="google_ads_iframe_written"></iframe>',
+		);
+
 		// CSSOM insertRule
 		const dynStyle = document.createElement('style');
 		document.head.appendChild(dynStyle);
@@ -80,8 +95,29 @@
 				const cs = getComputedStyle(el);
 				const inlineEl = document.getElementById('inline-ad');
 				const blockedEl = document.getElementById('stomp-blocked-id');
+				const writtenFrame = document.getElementById(
+					'google_ads_iframe_written',
+				);
+				const winById = window['div-gpt-ad-12345'] === el;
+				const winByDynId = window['dyn-ad'] === dyn;
+				const winByAttrNodeId = window['div-gpt-ad-attrnode'] === attrNodeEl;
+				const winByFrameName =
+					window['google_ads_iframe_0'] === frame.contentWindow;
+				const winByWrittenName =
+					window['google_ads_iframe_written'] === writtenFrame?.contentWindow;
+				window['dyn-ad'] = 'overwritten-ok';
+				const winOverrideOk = window['dyn-ad'] === 'overwritten-ok';
 				window.__obf = {
 					id: el.id,
+					winById,
+					winByDynId,
+					winByAttrNodeId,
+					winByFrameName,
+					winByWrittenName,
+					winOverrideOk,
+					attrNodeElId: attrNodeEl.id,
+					writtenFrameId: writtenFrame?.id,
+					writtenFrameName: writtenFrame?.name,
 					attrId: el.getAttribute('id'),
 					className: el.className,
 					hasCls: el.classList.contains('adsbygoogle'),

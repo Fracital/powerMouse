@@ -1928,11 +1928,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				// no hook is working on the element: the DOM is the hooks'
 				// view, read natively without a prototype swap
 				if (!pendingAttributes(that)) {
-					if (
-						!moduleClient.config.obfuscateDom &&
-						attribute !== 'style' &&
-						!this.hooksAttribute(attribute)
-					)
+					if (attribute !== 'style' && !this.hooksAttribute(attribute))
 						return nativeValue;
 					const marker = markerPrefix() + attribute;
 					if (Reflect.apply(nativeElement.hasAttribute, that, [marker]))
@@ -2440,7 +2436,6 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				(match, name, op = '', value = '', flag = '') => {
 					const lower = name.toLowerCase();
 					if (
-						!moduleClient.config.obfuscateDom &&
 						lower !== 'type' &&
 						lower !== 'allow' &&
 						lower !== 'style' &&
@@ -2662,8 +2657,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					!pendingAttributes(that) &&
 					!this.hooksAttribute(attribute) &&
 					!attribute.includes(':') &&
-					!isMarker(attribute) &&
-					!moduleClient.config.obfuscateDom
+					!isMarker(attribute)
 				)
 					return Reflect.apply(target, that, [args[0], value]);
 
@@ -2721,8 +2715,7 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 					!pendingAttributes(that) &&
 					!this.hooksAttribute(attribute) &&
 					!attribute.includes(':') &&
-					!isMarker(attribute) &&
-					!moduleClient.config.obfuscateDom
+					!isMarker(attribute)
 				)
 					return Reflect.apply(target, that, args);
 
