@@ -29,11 +29,18 @@ import ResourceBufferModule from './ResourceBuffer';
  * location's, but where that is opaque (a data: worker's), the origin its
  * bundle came from (WorkerClient.bundleOrigin).
  */
-const proxyOrigin = (client: Client) =>
-	client.isDOM
-		? client.originOf((client as DocumentClient).baseURI)
-		: ((client as { bundleOrigin?: string }).bundleOrigin ??
-			client.originOf(client.global.location));
+const proxyOrigin = (client: Client) => {
+	if (client.isDOM) {
+		const loc = client.global.location.origin;
+		return loc !== 'null'
+			? loc
+			: client.originOf((client as DocumentClient).baseURI);
+	}
+	return (
+		(client as { bundleOrigin?: string }).bundleOrigin ??
+		client.originOf(client.global.location)
+	);
+};
 
 /** the proxy-origin prefix every route of this context starts with */
 export function routedPrefix(client: Client): string {

@@ -524,6 +524,17 @@ function run<T>(write: Write, callback: () => T): T {
  * else keeps it as given.
  */
 export function attributeName(element: unknown, name: string): string {
+	// Fast-path: 99.9% of HTML attribute names are already lowercase, so
+	// skip 3 native DOM getter calls (namespaceURI, ownerDocument, contentType).
+	let hasUpper = false;
+	for (let i = 0; i < name.length; i++) {
+		const c = name.charCodeAt(i);
+		if (c >= 65 && c <= 90) {
+			hasUpper = true;
+			break;
+		}
+	}
+	if (!hasUpper) return name;
 	try {
 		if (
 			Reflect.apply(nativeNamespaceURI, element, []) === HTML_NAMESPACE &&

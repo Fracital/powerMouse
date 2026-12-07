@@ -1843,11 +1843,12 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			// attribute, so what the page wrote as the attribute (its marker)
 			// is no longer what the attribute holds: it goes, and the attribute
 			// reads as the browser serialised it, with the page's url()s
+			const styleMarker = `${markerPrefix()}style`;
 			const dropMarker = (element: Element) => {
 				// most writes: no marker to drop, known without a prototype swap
 				if (
 					!pendingAttributes(element) &&
-					!nativeElement.hasAttribute.call(element, `${markerPrefix()}style`)
+					!nativeElement.hasAttribute.call(element, styleMarker)
 				)
 					return;
 				usePrototype(element, CustomElement.prototype, (element) => {
@@ -1900,6 +1901,8 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			const AS_DECLARATION = 'content:';
 			const rewriteValue = (value: unknown) => {
 				if (typeof value !== 'string') return value;
+				if (value.indexOf('(') === -1 && value.indexOf('\\') === -1)
+					return value;
 				if (!/url\(|image-set|src\(|\\/i.test(value)) return value;
 				try {
 					const routed = modifyCSS(
@@ -1975,7 +1978,9 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 						// there like the named properties do here
 						get: (target, key) => {
 							const value = Reflect.get(target, key);
-							return typeof value === 'string' && value.includes('url(')
+							return typeof value === 'string' &&
+								value.length >= 5 &&
+								value.includes('url(')
 								? restore(target, value)
 								: value;
 						},

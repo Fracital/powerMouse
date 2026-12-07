@@ -3947,8 +3947,9 @@ export default class DocumentClient extends Client {
 				}
 			return new StompURL(named, this.codec, prefix);
 		}
-		if (ROUTE_PROTOCOLS.includes(this.baseURI.protocol)) {
-			const prefix = `${this.baseURI.origin}${this.directory}`;
+		const base = this.baseURI;
+		const prefix = `${base.origin}${this.directory}`;
+		if (ROUTE_PROTOCOLS.includes(base.protocol)) {
 			// an about:blank document's base is its creator's address as the
 			// browser has it, which for a dialed document is its call page
 			// (docs/dialing.md), no route: the creator's base is the page's.
@@ -3956,22 +3957,22 @@ export default class DocumentClient extends Client {
 			// relative URLs went to the host's server as written. When the
 			// dialed document opens that frame (document.open() / .write()),
 			// the frame's own address becomes that call page too.
-			if (!this.baseURI.href.startsWith(prefix)) {
+			if (!base.href.startsWith(prefix)) {
 				if (this.global.location.protocol === 'about:') {
 					const creator = this.#creatorClient();
 					if (creator) return creator.baseURL;
 				}
-				const owner = this.#calledOwner(this.baseURI.href);
+				const owner = this.#calledOwner(base.href);
 				if (owner) return owner.url;
 			}
-			return parseRoutedURL(this.baseURI.href, this.codec, prefix).url;
+			return parseRoutedURL(base.href, this.codec, prefix).url;
 		} else {
 			// a blob: document the page built: its shell named the page URL
-			const base = this.namedBase;
+			const namedBase = this.namedBase;
 			return new StompURL(
-				typeof base === 'string' ? base : this.baseURI.href,
+				typeof namedBase === 'string' ? namedBase : base.href,
 				this.codec,
-				`${this.baseURI.origin}${this.directory}`,
+				prefix,
 			);
 		}
 	}

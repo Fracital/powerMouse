@@ -560,14 +560,31 @@ export default class ReflectionModule extends Module<Client> {
 			bind: Function;
 		};
 		const functionHooks = {
-			call(this: unknown, thisArg: unknown, ...args: unknown[]) {
+			// Avoid rest-parameter array allocation on every Function.prototype.call
+			// in hot loops (0/1-arg calls pass EMPTY with zero allocation).
+			/* eslint-disable prefer-rest-params */
+			call(this: unknown, thisArg?: unknown) {
+				const len = arguments.length;
 				const name = readerOf(this);
-				if (name !== undefined && isWindow(thisArg))
+				if (name !== undefined && isWindow(thisArg)) {
+					const args: unknown[] = len > 1 ? new Array(len - 1) : EMPTY;
+					for (let i = 1; i < len; i++) args[i - 1] = arguments[i];
 					return route(this as Function, name, thisArg as object, args);
-				return typeof this === 'function'
-					? Reflect.apply(this, thisArg, args)
-					: Reflect.apply(call, this, before(thisArg, args));
+				}
+				if (typeof this === 'function') {
+					if (len <= 1) return Reflect.apply(this, thisArg, EMPTY);
+					if (len === 2) return Reflect.apply(this, thisArg, [arguments[1]]);
+					if (len === 3)
+						return Reflect.apply(this, thisArg, [arguments[1], arguments[2]]);
+					const args: unknown[] = new Array(len - 1);
+					for (let i = 1; i < len; i++) args[i - 1] = arguments[i];
+					return Reflect.apply(this, thisArg, args);
+				}
+				const all: unknown[] = new Array(len);
+				for (let i = 0; i < len; i++) all[i] = arguments[i];
+				return Reflect.apply(call, this, all);
 			},
+			/* eslint-enable prefer-rest-params */
 			apply(this: unknown, thisArg: unknown, list: unknown) {
 				const empty = list === undefined || list === null;
 				if (empty || typeof list === 'object') {
