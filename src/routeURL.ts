@@ -383,7 +383,7 @@ export function routeRefused(resource: StompURL, eventSource = false) {
  * scope and whatever preceded it is kept. Without a scope (an old config)
  * the directory is the scope.
  */
-function assetBase(url: StompURL, config?: Config): string {
+export function assetBase(url: StompURL, config?: Config): string {
 	const { directory } = url;
 	if (
 		!config?.scope ||

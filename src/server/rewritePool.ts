@@ -18,6 +18,7 @@ import {
 	REWRITE_RPC,
 	RewriteBound,
 	type EngineBuild,
+	type RewriteBytesLazy,
 } from '../rewriteMessages';
 import { routeScopeList } from '../routeURL';
 import type StompURL from '../StompURL';
@@ -225,7 +226,8 @@ export class RewritePool {
 		type: ScriptType,
 		/** code to run first, after the worker's bootstrap (modifyJS's) */
 		preamble?: string,
-	): Promise<Blob | string | null> {
+		omitHolder = false,
+	): Promise<Blob | string | RewriteBytesLazy | null> {
 		const bytes = body.handOver();
 		return this.#call(
 			'rewriteBytes',
@@ -239,6 +241,7 @@ export class RewritePool {
 				scopes: routeScopeList(),
 				...(url.mark === undefined ? {} : { mark: url.mark }),
 				...(preamble ? { preamble } : {}),
+				...(omitHolder ? { omitHolder: true } : {}),
 			},
 			body.size,
 			undefined,

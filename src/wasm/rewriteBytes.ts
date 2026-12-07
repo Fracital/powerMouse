@@ -23,6 +23,7 @@ import type StompURL from '../StompURL';
 import {
 	counts,
 	FLAG_HOLDER,
+	FLAG_META,
 	FLAG_MODULE,
 	FLAG_PARAMS,
 	FLAG_POSITIONS,
@@ -48,6 +49,8 @@ export function rewriteBytesInWasm(
 	config: Config,
 	type: ScriptType,
 	preamble = '',
+	omitHolder = false,
+	outMeta?: { key?: string },
 ): Blob | null {
 	if (!hasModule(REWRITER) || keepsSourcesHere()) return null;
 	// (the decoder drops one byte order mark)
@@ -65,20 +68,29 @@ export function rewriteBytesInWasm(
 			if (!params.isWellFormed()) return null;
 			instance.configure(rewriterConfig(config, type));
 			if (!('output' in instance.call(params, FLAG_PARAMS))) return null;
-			const result = instance.callBytes(
-				text,
-				(isModuleType(type) ? FLAG_MODULE : 0) | FLAG_HOLDER | FLAG_POSITIONS,
-			);
+			const flags =
+				(isModuleType(type) ? FLAG_MODULE : 0) |
+				(omitHolder ? 0 : FLAG_HOLDER) |
+				FLAG_POSITIONS;
+			const result = instance.callBytes(text, flags);
 			if (!('bytes' in result)) return null;
 			// an output that starts with a byte order mark (a script with two)
 			// is decoded without it where the text's rewrite reads it back
 			// (BufferInstance.call), as a browser decodes the body it is served
 			const out = result.bytes;
-			return new Blob([
+			const blob = new Blob([
 				out[0] === 0xef && out[1] === 0xbb && out[2] === 0xbf
 					? out.subarray(3)
 					: out,
 			]);
+			if (omitHolder && outMeta) {
+				const meta = instance.call('', FLAG_META);
+				if ('output' in meta) {
+					const [marks, key] = meta.output.split('\t');
+					if (Number(marks) > 0 && key) outMeta.key = key;
+				}
+			}
+			return blob;
 		},
 		rewriterRoute(url, config, type),
 	);

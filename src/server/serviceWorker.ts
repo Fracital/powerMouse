@@ -185,6 +185,7 @@ import {
 	siteDeparture,
 	stopNavigation,
 } from './rewrites';
+import { matchScriptSource, SOURCE_ROUTE } from './scriptSources';
 import { ApiError, serviceWorkers, type WorkerHost } from './serviceWorkers';
 import { contextArrived, contextDeparture } from './siteContext';
 import { boundClient, claim, vouch } from './srcdocVouches';
@@ -3163,18 +3164,28 @@ async function answerCall(event: FetchEvent): Promise<Response> {
 	);
 }
 
+let cachedScopePathname: string | null = null;
+function scopePathname(): string {
+	return (cachedScopePathname ??= new URL(self.registration.scope).pathname);
+}
+
+function sourceFetch(event: FetchEvent, pathname: string): boolean {
+	const prefix = `${scopePathname()}${SOURCE_ROUTE}`;
+	if (!pathname.startsWith(prefix)) return false;
+	const key = pathname.slice(prefix.length);
+	if (!/^[0-9a-z]{9}$/.test(key)) return false;
+	event.respondWith(matchScriptSource(key));
+	return true;
+}
+
 function dispatch(event: FetchEvent) {
 	const { pathname, search } = new URL(event.request.url);
 	if (callPage(event, pathname)) return;
 	// the host's own (SYNC_RELAY_ROUTE), which no controller's address is
-	if (
-		pathname.startsWith(
-			`${new URL(self.registration.scope).pathname}${SYNC_RELAY_ROUTE}/`,
-		)
-	)
-		return;
+	if (pathname.startsWith(`${scopePathname()}${SYNC_RELAY_ROUTE}/`)) return;
 	if (documentBundle(event, pathname, search)) return;
 	if (syncProbe(event, pathname)) return;
+	if (sourceFetch(event, pathname)) return;
 	if (srcdocClaim(event, pathname)) return;
 	noteRequest(event.request, event.clientId);
 	const unmarked = unmarkHomed(event.request);

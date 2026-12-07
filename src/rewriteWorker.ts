@@ -21,6 +21,7 @@ import {
 	REWRITE_RPC,
 	RewriteAnswer,
 	RewriteBound,
+	RewriteBytesLazy,
 	RewriteBytesRequest,
 	RewriteCSSRequest,
 	RewriteRequest,
@@ -98,17 +99,30 @@ function rewrite(request: RewriteRequest): string | RewriteAnswer {
  */
 function rewriteBytes(
 	request: RewriteBytesRequest,
-): [Blob | string, Transferable[]] {
+): [Blob | string | RewriteBytesLazy, Transferable[]] {
 	const url = scriptURL(request);
 	const bytes = new Uint8Array(request.bytes);
+	const omitHolder = !!request.omitHolder;
+	const meta: { key?: string } = {};
 	const output = rewriteBytesInWasm(
 		bytes,
 		url,
 		request.config,
 		request.type,
 		request.preamble,
+		omitHolder,
+		omitHolder ? meta : undefined,
 	);
-	if (output) return [output, []];
+	if (output) {
+		if (omitHolder && meta.key) {
+			const text =
+				bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+					? bytes.subarray(3)
+					: bytes;
+			return [{ blob: output, key: meta.key, source: new Blob([text]) }, []];
+		}
+		return [output, []];
+	}
 	return [
 		modifyJS(
 			new TextDecoder().decode(bytes),

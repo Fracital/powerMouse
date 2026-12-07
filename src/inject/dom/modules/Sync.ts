@@ -1,5 +1,6 @@
 import { decodeBase64, encodeBase64 } from '../../../base64';
 import { decodeCookie, joinAnswer } from '../../../encodeCookie';
+import { setSourceLoader } from '../../../functionSource';
 import { queueXHR } from '../../../routeURL';
 import { urlLike } from '../../../StompURL';
 import { ProcessData, SerializableRequestInit, SyncBody } from '../../../sync';
@@ -269,6 +270,20 @@ export default class SyncModule extends Module<DocumentClient> {
 						KEPT_LOADS_LIMIT,
 					),
 				);
+		if (!this.client.syncFrozen)
+			setSourceLoader((key, start, end) => {
+				try {
+					const got = this.jsonAPI(
+						`${this.client.directory}fsrc`,
+						key,
+						start,
+						end,
+					);
+					return typeof got === 'string' ? got : null;
+				} catch {
+					return null;
+				}
+			});
 	}
 	jsonAPI(url: urlLike, ...args: any[]) {
 		return parseAPI(this.fetch(url, apiInit(args), true));

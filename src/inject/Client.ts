@@ -15,6 +15,7 @@ import {
 	type SyncSeed,
 } from '../config';
 import type { ScriptFacts } from '../csp';
+import { setSourceLoader } from '../functionSource';
 import { HelperNames, helperNames } from '../helperNames';
 import type {
 	HookContext,
@@ -27,6 +28,7 @@ import { nativeStoreKey } from '../profile';
 import { routeHTML } from '../rewriteHTML';
 import {
 	addRouteScope,
+	assetBase,
 	coreWasm,
 	linkRouteURL,
 	openFragment,
@@ -1065,6 +1067,46 @@ export default class Client {
 		// both beside the bundle itself
 		rewriterLibraryAt(() => rewriterLibJS(this.url, this.config));
 		coreModuleAt(() => coreWasm(this.url, this.config));
+		// Dedicated/Shared workers have no SyncModule, and synchronous XHR in a
+		// worker goes through the service worker directly (documents override this
+		// loader in SyncModule.apply()).
+		const NativeXHR = global.XMLHttpRequest;
+		if (
+			!init.syncFrozen &&
+			typeof NativeXHR === 'function' &&
+			typeof (global as { document?: unknown }).document === 'undefined'
+		) {
+			const open = NativeXHR.prototype.open;
+			const send = NativeXHR.prototype.send;
+			const statusOf = Reflect.getOwnPropertyDescriptor(
+				NativeXHR.prototype,
+				'status',
+			)?.get;
+			const textOf = Reflect.getOwnPropertyDescriptor(
+				NativeXHR.prototype,
+				'responseText',
+			)?.get;
+			if (statusOf && textOf) {
+				setSourceLoader((key, start, end) => {
+					try {
+						const xhr = new NativeXHR();
+						Reflect.apply(open, xhr, [
+							'GET',
+							`${assetBase(this.url, this.config)}fsrc/${key}`,
+							false,
+						]);
+						Reflect.apply(send, xhr, []);
+						if (Reflect.apply(statusOf, xhr, []) !== 200) return null;
+						const full = Reflect.apply(textOf, xhr, []) as string;
+						return typeof start === 'number' && typeof end === 'number'
+							? full.slice(start, end)
+							: full;
+					} catch {
+						return null;
+					}
+				});
+			}
+		}
 		this.blocking = !!init.adblock;
 		this.obfuscateDom = init.obfuscateDom;
 		this.hostIsolated = !!init.isolated;

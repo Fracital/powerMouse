@@ -107,6 +107,18 @@ let here = false;
 // the rewriter library's (src/rewriterLib.ts): it keeps no text, it tells
 // the realm that asked for the rewrite what to keep under which key
 let report: ((key: string, text: string) => void) | null = null;
+// synchronous loader for large external scripts rewritten without an inline holder
+let sourceLoader:
+	((key: string, start?: number, end?: number) => string | null) | null = null;
+const lazySlices = new LazyMap<string, string>();
+const MAX_LAZY_SLICES = 2048;
+
+/** register a synchronous fallback loader for script sources kept in the service worker */
+export function setSourceLoader(
+	fn: ((key: string, start?: number, end?: number) => string | null) | null,
+) {
+	sourceLoader = fn;
+}
 /**
  * Called by the inject: a script rewritten in this bundle keeps its text in
  * the bundle's table, not in its output (the page's realm runs it, and
@@ -352,13 +364,23 @@ function textOf(key: string, entry: Kept): string | null {
 	return entry.text ?? null;
 }
 
+/** the entry of `key`, fetching lazily from the service worker when absent */
+function findOrLoad(key: string): Kept | undefined {
+	let entry = find(key);
+	if (!entry && sourceLoader) {
+		const loaded = sourceLoader(key);
+		if (loaded !== null) hold(key, (entry = { text: loaded }));
+	}
+	return entry;
+}
+
 /**
  * The text kept by `key`, and what its stand-ins stand for when a holder
  * carried it (the line ends among them: `subs[2]` to `subs[5]` are LF, CR,
  * LS and PS), or null (./inject/positionMaps.ts)
  */
 export function keptText(key: string): [string, string | undefined] | null {
-	const entry = find(key);
+	const entry = findOrLoad(key);
 	const text = entry ? textOf(key, entry) : null;
 	return text === null ? null : [text, entry!.subs];
 }
@@ -423,12 +445,26 @@ export function originalSource(native: string, fn?: Function): string | null {
 			MARK.lastIndex = i;
 			const mark = MARK.exec(native);
 			if (!mark) return null;
-			const entry = find(mark[1]!);
-			const text = entry ? textOf(mark[1]!, entry) : null;
-			if (!entry || text === null) return unmarked(native, mark[1]!);
-			if (fn) pin(fn, entry);
+			const key = mark[1]!;
 			const start = parseInt(mark[2]!, 36);
 			const end = start + parseInt(mark[3]!, 36);
+			const entry = find(key);
+			const text = entry ? textOf(key, entry) : null;
+			if (!entry || text === null) {
+				if (sourceLoader) {
+					const sliceKey = `${key}.${mark[2]!}.${mark[3]!}`;
+					const cached = lazySlices.get(sliceKey);
+					if (cached !== undefined) return cached;
+					const loaded = sourceLoader(key, start, end);
+					if (loaded !== null) {
+						if (lazySlices.size >= MAX_LAZY_SLICES) lazySlices.clear();
+						lazySlices.set(sliceKey, loaded);
+						return loaded;
+					}
+				}
+				return unmarked(native, key);
+			}
+			if (fn) pin(fn, entry);
 			if (end > text.length) return null;
 			return decode(text.slice(start, end), entry.subs);
 		}

@@ -425,6 +425,11 @@ import type { RewriteCache, RewriteCacheOutcome } from './rewriteCache';
 import type { RewritePool } from './rewritePool';
 import Router from './Router';
 import { applyHeaderRule, CompiledRule, compileRules } from './rules';
+import {
+	LAZY_SOURCE_MIN_BYTES,
+	matchScriptSourceSlice,
+	storeScriptSource,
+} from './scriptSources';
 import { nativeServiceWorker, serviceWorkers } from './serviceWorkers';
 import type { ShieldsStore } from './shields';
 import {
@@ -7734,6 +7739,8 @@ export function registerRewrites(
 		note: Note,
 		preamble = '',
 	): Promise<Blob | string> => {
+		const omitHolder =
+			!rewriter.config.syncFrozen && body.size >= LAZY_SOURCE_MIN_BYTES;
 		const pooled = rewriter.pool?.live
 			? await rewriter.pool.rewriteBytes(
 					body,
@@ -7741,22 +7748,50 @@ export function registerRewrites(
 					rewriter.config,
 					type,
 					preamble,
+					omitHolder,
 				)
 			: null;
 		note.rewriteIn = pooled === null ? 'service-worker' : 'pool';
 		note.rewriteBy = 'wasm';
-		if (pooled !== null) return pooled;
+		if (pooled !== null) {
+			if (typeof pooled === 'object' && !(pooled instanceof Blob)) {
+				if (pooled.key && pooled.source)
+					storeScriptSource(pooled.key, pooled.source);
+				return pooled.blob;
+			}
+			return pooled;
+		}
 		const bytes = body.bytes;
-		return (
-			rewriteBytesInWasm(bytes, url, rewriter.config, type, preamble) ??
-			modifyJS(
-				new TextDecoder().decode(bytes),
-				url,
-				rewriter.config,
-				type,
-				preamble,
-				SCRIPT_FILE,
-			)
+		const meta: { key?: string } = {};
+		const wasm = rewriteBytesInWasm(
+			bytes,
+			url,
+			rewriter.config,
+			type,
+			preamble,
+			omitHolder,
+			omitHolder ? meta : undefined,
+		);
+		if (wasm) {
+			if (omitHolder && meta.key) {
+				const text =
+					bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+						? bytes.subarray(3)
+						: bytes;
+				storeScriptSource(
+					meta.key,
+					new Blob([text as Uint8Array<ArrayBuffer>]),
+				);
+			}
+			return wasm;
+		}
+		return modifyJS(
+			new TextDecoder().decode(bytes),
+			url,
+			rewriter.config,
+			type,
+			preamble,
+			SCRIPT_FILE,
 		);
 	};
 	// the config a script's rewrite depends on, for its cache key: all of it
@@ -7776,6 +7811,7 @@ export function registerRewrites(
 		const client = config.names?.client;
 		return JSON.stringify({
 			...config,
+			...(!config.syncFrozen ? { lazySources: true } : {}),
 			...(client !== undefined && !mentions(client)
 				? { names: { ...config.names, client: undefined } }
 				: {}),
@@ -8592,6 +8628,26 @@ export function registerRewrites(
 			),
 			{ headers },
 		);
+	});
+
+	router.routes.set(/^\/fsrc$/, async (request) => {
+		let key = '';
+		let start: number | undefined;
+		let end: number | undefined;
+		try {
+			const args = (await request.json()) as [unknown, unknown?, unknown?];
+			if (typeof args[0] === 'string') key = args[0];
+			if (typeof args[1] === 'number') start = args[1];
+			if (typeof args[2] === 'number') end = args[2];
+		} catch {
+			return new Response('null', {
+				headers: { 'content-type': 'application/json' },
+			});
+		}
+		const slice = await matchScriptSourceSlice(key, start, end);
+		return new Response(JSON.stringify(slice), {
+			headers: { 'content-type': 'application/json' },
+		});
 	});
 
 	// an inline document (src/server/inline.ts): markup the page registered

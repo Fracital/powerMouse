@@ -57,6 +57,15 @@ export interface RewriteBytesRequest extends Omit<
 	'script' | 'source'
 > {
 	bytes: ArrayBuffer;
+	/** omit the inline holder statement and return the source key + original Blob */
+	omitHolder?: boolean;
+}
+
+/** a byte rewrite whose original source is held out-of-band by key */
+export interface RewriteBytesLazy {
+	blob: Blob;
+	key?: string;
+	source?: Blob;
 }
 
 /** a stylesheet to rewrite off the service worker thread (modifyCSS) */
@@ -79,8 +88,8 @@ export interface EngineBuild {
 /** implemented by a rewrite worker (src/rewriteWorker.ts), called by the service worker */
 export type RewriteBound = {
 	rewrite: [RewriteRequest, string | RewriteAnswer];
-	/** a Blob of the output's UTF-8 bytes, or its text where it was made of the text the bytes decode to */
-	rewriteBytes: [RewriteBytesRequest, Blob | string];
+	/** a Blob of the output's UTF-8 bytes, a lazy-source pair, or its text */
+	rewriteBytes: [RewriteBytesRequest, Blob | string | RewriteBytesLazy];
 	/** a stylesheet rewritten by the wasm scanner */
 	rewriteCSS: [RewriteCSSRequest, { output: string; by?: 'wasm' }];
 	/** the serialized engine, null when the module refused the lists */
