@@ -671,7 +671,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 				if (bitmaps.has(value)) return how(value);
 				try {
 					if (isView(value)) continue;
-					try {
+					if (value instanceof global.Map) {
 						Reflect.apply(mapForEach, value, [
 							(entry: unknown, key: unknown) => {
 								push(key);
@@ -679,14 +679,10 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 							},
 						]);
 						continue;
-					} catch (error) {
-						// not a Map
 					}
-					try {
+					if (value instanceof global.Set) {
 						Reflect.apply(setForEach, value, [push]);
 						continue;
-					} catch (error) {
-						// not a Set
 					}
 					// what a clone reads: own enumerable data properties (a getter
 					// is left to the browser, which runs it once)
@@ -735,7 +731,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 				proto.postMessage = proxyModule.wrapFunction(
 					proto.postMessage,
 					(target, that, args) => {
-						if (args.length)
+						if (shared.bitmapCount && args.length)
 							check(iface, 'postMessage', args[0], transferOf(args[1]));
 						return Reflect.apply(target, that, args);
 					},
@@ -744,7 +740,7 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 			global.structuredClone = proxyModule.wrapFunction(
 				global.structuredClone,
 				(target, that, args) => {
-					if (args.length)
+					if (shared.bitmapCount && args.length)
 						check('Window', 'structuredClone', args[0], transferOf(args[1]));
 					return Reflect.apply(target, that, args);
 				},

@@ -7428,10 +7428,23 @@ async function askedBlob(url: string, ...asked: (string | null | undefined)[]) {
 async function handedBlob(uuid: string) {
 	if (!handedBlobs.has(uuid))
 		await new Promise<void>((resolve) => {
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				const list = handedWaits.get(uuid);
+				if (list) {
+					const idx = list.indexOf(done);
+					if (idx >= 0) list.splice(idx, 1);
+					if (!list.length) handedWaits.delete(uuid);
+				}
+				resolve();
+			};
 			const waits = handedWaits.get(uuid) ?? [];
-			waits.push(resolve);
+			waits.push(done);
 			handedWaits.set(uuid, waits);
-			setTimeout(resolve, HANDED_WAIT_MS);
+			const timer = setTimeout(done, HANDED_WAIT_MS);
 		});
 	return handedBlobs.get(uuid);
 }

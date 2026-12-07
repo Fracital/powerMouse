@@ -81,7 +81,6 @@ const taken = (() => {
 			)!.get!,
 			own: Reflect.getOwnPropertyDescriptor,
 			listen: globalThis.EventTarget.prototype.addEventListener,
-			unlisten: globalThis.EventTarget.prototype.removeEventListener,
 			dataOf: Reflect.getOwnPropertyDescriptor(
 				globalThis.MessageEvent.prototype,
 				'data',
@@ -278,16 +277,10 @@ export function initLoads(client: Client) {
 		if (!event.isTrusted || (event as PageTransitionEvent).persisted) return;
 		const p = port;
 		port = null;
+		if (!p) return;
 		try {
-			if (p) {
-				Reflect.apply(taken.portPost, p, [null, []]);
-				Reflect.apply(taken.portClose, p, []);
-			}
-			Reflect.apply(taken.unlisten, taken.container, [
-				'message',
-				onRevive,
-				true,
-			]);
+			Reflect.apply(taken.portPost, p, [null, []]);
+			Reflect.apply(taken.portClose, p, []);
 		} catch (error) {
 			// ignore
 		}

@@ -43,7 +43,9 @@ const STORE = 'stomp-adblock';
 const FORMAT = 'adblock-rust-0.13.5-dat8';
 const STORED_AT = 'x-stomp-stored-at';
 /** linear memory past which the instance is replaced */
-const MEMORY_LIMIT = 160 * 1024 * 1024;
+const IS_FIREFOX_BLOCKER =
+	typeof navigator === 'object' && /\bFirefox\//i.test(navigator.userAgent);
+const MEMORY_LIMIT = (IS_FIREFOX_BLOCKER ? 96 : 160) * 1024 * 1024;
 /**
  * how long a navigation waits for an engine that is being built for the
  * first time (the lists are being fetched): past it the document loads
@@ -816,7 +818,9 @@ export class Blocker implements BlockerLike {
 		// worker compiled that this thread's module cannot load (a module of
 		// another handshake's build) is compiled here instead
 		let loaded = this.#load(engine, resources || '[]');
-		if (!loaded && entries && this.#builtElsewhere === engine) {
+		const wasElsewhere = this.#builtElsewhere === engine;
+		this.#builtElsewhere = null;
+		if (!loaded && entries && wasElsewhere) {
 			const built = this.#buildHere(entries);
 			if (built) loaded = this.#load((engine = built), resources || '[]');
 		}

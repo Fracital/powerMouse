@@ -57,6 +57,14 @@ async function round(
 
 /** whether a waiting page stops its process's workers here; null: it could not tell */
 export async function syncFreezes(): Promise<boolean | null> {
+	// Chromium and Firefox never freeze workers during a synchronous page spin
+	// (matches src/server/syncFrozen.ts). Skip spawning a worker and spinning
+	// the host main thread for 30 ms on every controller boot.
+	if (
+		typeof navigator === 'object' &&
+		/\b(?:Chrom(?:e|ium)|Firefox)\//i.test(navigator.userAgent)
+	)
+		return false;
 	if (typeof Worker !== 'function' || typeof indexedDB === 'undefined')
 		return null;
 	let worker: Worker;

@@ -986,6 +986,8 @@ function forget(ref: ControllerRef, reason: string) {
 	if (controllers.get(ref.directory) === ref) {
 		serviceWorkers.dropHost(ref.directory);
 		controllers.delete(ref.directory);
+		remoteBlockers.delete(ref.directory);
+		remoteExtensions.delete(ref.directory);
 	}
 	ref.rpc.abort(reason);
 	ref.transport.close(reason);

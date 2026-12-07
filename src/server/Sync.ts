@@ -238,8 +238,10 @@ export function registerXhr(
 				),
 			);
 		}
-		answers.set(id, answer);
-		setTimeout(() => answers.delete(id), KEEP_MS);
+		if (reached !== false) {
+			answers.set(id, answer);
+			setTimeout(() => answers.delete(id), KEEP_MS);
+		}
 		// a page that waits in an ask takes it there, and needs no cookies
 		const waiting = [...(askers.get(id) ?? [])];
 		askers.delete(id);

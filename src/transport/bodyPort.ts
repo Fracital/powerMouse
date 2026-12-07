@@ -100,6 +100,13 @@ export function sendBody(
 		resolve?.();
 	};
 
+	const stop = (reason?: unknown) => {
+		if (stopped) return;
+		stopped = true;
+		reader.cancel(reason).catch(() => {});
+		closePort(port);
+		resume();
+	};
 	onPort(port, 'message', (message) => {
 		const data = message as BodyControl;
 		if (data.type === 'credit') {
@@ -107,13 +114,10 @@ export function sendBody(
 			bodiesTaken.bytes += data.bytes;
 			bodiesTaken.at = performance.now();
 			for (const waiter of [...bodiesTaken.waiters]) waiter();
-		} else if (data.type === 'cancel') {
-			stopped = true;
-			reader.cancel(data.reason).catch(() => {});
-			closePort(port);
-		}
-		resume();
+			resume();
+		} else if (data.type === 'cancel') stop(data.reason);
 	});
+	onPort(port, 'close', () => stop());
 
 	let batch: Uint8Array[] = [];
 	let batched = 0;
@@ -185,19 +189,21 @@ export function sendBody(
 			...(typeof count === 'number' && { encoded: count }),
 		} satisfies BodyMessage);
 	};
-	pump().catch((error) => {
-		if (stopped) return;
-		flush();
-		try {
-			postToPort(port, { type: 'error', error } satisfies BodyMessage);
-		} catch {
-			// an error the structured clone cannot carry
-			postToPort(port, {
-				type: 'error',
-				error: new Error(String(error)),
-			} satisfies BodyMessage);
-		}
-	});
+	pump()
+		.catch((error) => {
+			if (stopped) return;
+			flush();
+			try {
+				postToPort(port, { type: 'error', error } satisfies BodyMessage);
+			} catch {
+				// an error the structured clone cannot carry
+				postToPort(port, {
+					type: 'error',
+					error: new Error(String(error)),
+				} satisfies BodyMessage);
+			}
+		})
+		.finally(() => closePort(port));
 
 	return { $stompBodyPort: port2 };
 }

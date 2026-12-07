@@ -86,7 +86,21 @@ export async function matchScriptSourceSlice(
 	if (entry) {
 		memory.delete(key);
 		memory.set(key, entry);
-		text = entry.text ?? (entry.text = await entry.blob.text());
+		if (entry.text === undefined) {
+			const decoded = await entry.blob.text();
+			const extra = decoded.length * 2;
+			entry.text = decoded;
+			entry.size += extra;
+			memoryBytes += extra;
+			while (memoryBytes > MAX_MEMORY_BYTES && memory.size > 1) {
+				const oldestKey = memory.keys().next().value;
+				if (!oldestKey || oldestKey === key) break;
+				const oldest = memory.get(oldestKey)!;
+				memory.delete(oldestKey);
+				memoryBytes -= oldest.size;
+			}
+		}
+		text = entry.text;
 	} else if (typeof caches !== 'undefined') {
 		try {
 			const cache = await caches.open(CACHE_NAME);

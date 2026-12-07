@@ -309,6 +309,7 @@ export class RewriteCache {
 				this.#total += sizes[i];
 			}
 			this.#index = entries;
+			this.#keys = undefined;
 			return entries;
 		})());
 	}
