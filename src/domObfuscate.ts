@@ -6,21 +6,33 @@
 // Top-level code reads no browser globals (build.js DEFERRED_FILES rule).
 
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
+const CACHE_LIMIT = 4096;
 
-function parseKey(key: string): number[] {
+// Single-session key + token memoization (lazily allocated so top-level code
+// reads no browser globals per build.js DEFERRED_FILES).
+let cachedKey = '';
+let cachedKeyBytes: number[] | null = null;
+let cachedPrefix = '';
+let obfCache: Map<string, string> | null = null;
+let deobfCache: Map<string, string | null> | null = null;
+
+function keyState(key: string): [number[], string] {
+	if (cachedKey === key && cachedKeyBytes)
+		return [cachedKeyBytes, cachedPrefix];
 	const out: number[] = [];
 	for (let i = 0; i + 1 < key.length; i += 2) {
 		const byte = parseInt(key.slice(i, i + 2), 16);
 		out.push(Number.isNaN(byte) ? key.charCodeAt(i) & 0xff : byte);
 	}
 	if (!out.length) out.push(0x5a, 0xa5, 0x3c, 0xc3);
-	return out;
-}
-
-function keyPrefix(keyBytes: number[]): string {
-	const a = 97 + (keyBytes[0]! % 26);
-	const b = 97 + ((keyBytes[1] ?? 13) % 26);
-	return String.fromCharCode(a, b);
+	const a = 97 + (out[0]! % 26);
+	const b = 97 + ((out[1] ?? 13) % 26);
+	cachedKey = key;
+	cachedKeyBytes = out;
+	cachedPrefix = String.fromCharCode(a, b);
+	obfCache = null;
+	deobfCache = null;
+	return [cachedKeyBytes, cachedPrefix];
 }
 
 function utf8Encode(text: string): number[] {
@@ -178,8 +190,12 @@ function base32Decode(text: string): number[] | null {
  */
 export function obfuscateToken(value: string, key: string): string {
 	if (!value) return value;
+	const [keyBytes, prefix] = keyState(key);
+	if (obfCache) {
+		const hit = obfCache.get(value);
+		if (hit !== undefined) return hit;
+	}
 	if (deobfuscateToken(value, key) !== null) return value;
-	const keyBytes = parseKey(key);
 	const plain = utf8Encode(value);
 	const tag = hash24(keyBytes, plain);
 	const cipher = cryptBytes(keyBytes, tag, plain);
@@ -189,7 +205,14 @@ export function obfuscateToken(value: string, key: string): string {
 		tag & 0xff,
 		...cipher,
 	];
-	return keyPrefix(keyBytes) + base32Encode(payload);
+	const result = prefix + base32Encode(payload);
+	if (!obfCache) obfCache = new Map();
+	if (obfCache.size >= CACHE_LIMIT) obfCache.clear();
+	obfCache.set(value, result);
+	if (!deobfCache) deobfCache = new Map();
+	if (deobfCache.size >= CACHE_LIMIT) deobfCache.clear();
+	deobfCache.set(result, value);
+	return result;
 }
 
 /**
@@ -198,16 +221,22 @@ export function obfuscateToken(value: string, key: string): string {
  */
 export function deobfuscateToken(token: string, key: string): string | null {
 	if (token.length < 7) return null;
-	const keyBytes = parseKey(key);
-	const prefix = keyPrefix(keyBytes);
+	const [keyBytes, prefix] = keyState(key);
 	if (token[0] !== prefix[0] || token[1] !== prefix[1]) return null;
+	if (deobfCache) {
+		const hit = deobfCache.get(token);
+		if (hit !== undefined) return hit;
+	}
 	const raw = base32Decode(token.slice(2));
 	if (!raw || raw.length < 3) return null;
 	const tag = (raw[0]! << 16) | (raw[1]! << 8) | raw[2]!;
 	const cipher = raw.slice(3);
 	const plain = cryptBytes(keyBytes, tag, cipher);
-	if (hash24(keyBytes, plain) !== tag) return null;
-	return utf8Decode(plain);
+	const result = hash24(keyBytes, plain) === tag ? utf8Decode(plain) : null;
+	if (!deobfCache) deobfCache = new Map();
+	if (deobfCache.size >= CACHE_LIMIT) deobfCache.clear();
+	deobfCache.set(token, result);
+	return result;
 }
 
 export function obfuscateId(value: string, key: string): string {

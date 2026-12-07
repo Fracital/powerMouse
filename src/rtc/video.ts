@@ -147,11 +147,21 @@ export function videoCodec(payload: Payload): string | null {
 			const id = (parameters['profile-level-id'] ?? '42001f').toLowerCase();
 			return /^[0-9a-f]{6}$/.test(id) ? `avc1.${id}` : null;
 		}
+		case 'H265':
+		case 'HEVC': {
+			const profile = Number(parameters['profile-id'] ?? 1);
+			const level = Number(parameters['level-id'] ?? 93);
+			const tier = parameters['tier-flag'] === '1' ? 'H' : 'L';
+			if (!Number.isFinite(profile) || !Number.isFinite(level))
+				return 'hvc1.1.6.L93.B0';
+			return `hvc1.${profile}.6.${tier}${level}.B0`;
+		}
 		case 'AV1': {
 			const profile = Number(parameters.profile ?? 0);
 			const level = Number(parameters['level-idx'] ?? 5);
 			if (profile > 2 || !(level >= 0 && level < 32)) return null;
-			return `av01.${profile}.${String(level).padStart(2, '0')}M.08`;
+			const depth = profile === 2 ? '10' : '08';
+			return `av01.${profile}.${String(level).padStart(2, '0')}M.${depth}`;
 		}
 		default:
 			return null;
@@ -1028,6 +1038,32 @@ export class VideoReceiver {
 		}
 	}
 
+	#width = 0;
+	#height = 0;
+	#fps = 0;
+	#fpsWindowAt = 0;
+	#fpsWindowFrames = 0;
+
+	/** video receive counters for inbound-rtp getStats() */
+	get received() {
+		const now = performance.now();
+		if (this.#fpsWindowAt && now - this.#fpsWindowAt >= 1000) {
+			const elapsed = (now - this.#fpsWindowAt) / 1000;
+			this.#fps = Math.round(this.#fpsWindowFrames / elapsed);
+			this.#fpsWindowAt = now;
+			this.#fpsWindowFrames = 0;
+		}
+		return {
+			decoded: this.#counts.decoded,
+			dropped: this.#counts.dropped,
+			keyframes: this.#counts.keyframes,
+			width: this.#width,
+			height: this.#height,
+			fps: this.#fps,
+			decoder: this.#codec ? `WebCodecs (${this.#codec})` : 'WebCodecs',
+		};
+	}
+
 	#decoded(decoder: VideoDecoder, picture: VideoFrame) {
 		const writer = this.#writer;
 		// a sink that has not taken the last pictures is not given more
@@ -1040,6 +1076,17 @@ export class VideoReceiver {
 			return;
 		}
 		this.#counts.decoded++;
+		this.#width = picture.displayWidth || picture.codedWidth || this.#width;
+		this.#height = picture.displayHeight || picture.codedHeight || this.#height;
+		const now = performance.now();
+		if (!this.#fpsWindowAt) this.#fpsWindowAt = now;
+		this.#fpsWindowFrames++;
+		if (now - this.#fpsWindowAt >= 1000) {
+			const elapsed = (now - this.#fpsWindowAt) / 1000;
+			this.#fps = Math.round(this.#fpsWindowFrames / elapsed);
+			this.#fpsWindowAt = now;
+			this.#fpsWindowFrames = 0;
+		}
 		writer.write(picture).catch(() => picture.close());
 	}
 }

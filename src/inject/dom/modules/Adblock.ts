@@ -576,8 +576,11 @@ function start(
 	};
 	let armed = false;
 	let first = true;
+	let sawAdded = false;
 	const drain = () => {
 		armed = false;
+		const hadAdded = sawAdded;
+		sawAdded = false;
 		let budget = SLICE_ELEMENTS;
 		while (head < queue.length && budget > 0) {
 			const { element, deep } = queue[head++];
@@ -598,7 +601,7 @@ function start(
 		}
 		if (queue.length) arm();
 		if (generic) ask();
-		replacer?.scan();
+		if (hadAdded) replacer?.scan();
 		armProcedural();
 	};
 	const arm = () => {
@@ -609,20 +612,24 @@ function start(
 	};
 	const observer = new natives.Observer((records) => {
 		if (!generic && !filters.length && !replacer) return;
-		if (generic)
-			for (const record of records) {
-				if (Reflect.apply(natives.recordType, record, []) === 'attributes')
+		for (const record of records) {
+			if (Reflect.apply(natives.recordType, record, []) === 'attributes') {
+				if (generic)
 					enqueue(
 						Reflect.apply(natives.recordTarget, record, []) as Element,
 						false,
 					);
-				else
-					for (const added of elements(
-						Reflect.apply(natives.recordAdded, record, []),
-					))
-						if (Reflect.apply(natives.nodeType, added, []) === 1)
-							enqueue(added as Element, true);
+			} else {
+				const addedList = elements(
+					Reflect.apply(natives.recordAdded, record, []),
+				);
+				for (const added of addedList)
+					if (Reflect.apply(natives.nodeType, added, []) === 1) {
+						sawAdded = true;
+						if (generic) enqueue(added as Element, true);
+					}
 			}
+		}
 		arm();
 	});
 	const observe = () =>

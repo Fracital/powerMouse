@@ -87,6 +87,22 @@ export default class NavigatorModule extends Module<DocumentClient> {
 				},
 			);
 		}
+		// navigator.keyboard.lock() also rejects with SecurityError in a proxied
+		// iframe (GeForce NOW calls it in fullscreen to capture Escape/Alt+Tab).
+		const nativeKeyboardLock = Keyboard?.prototype?.lock;
+		if (typeof nativeKeyboardLock === 'function') {
+			Keyboard.prototype.lock = proxyModule.wrapFunction(
+				nativeKeyboardLock,
+				async (target, that, args) => {
+					try {
+						return await Reflect.apply(target, that, args);
+					} catch (error) {
+						if ((error as { name?: string })?.name === 'SecurityError') return;
+						throw error;
+					}
+				},
+			);
+		}
 
 		if (global.Navigator.prototype.sendBeacon)
 			global.Navigator.prototype.sendBeacon = proxyModule.wrapFunction(

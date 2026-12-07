@@ -1043,11 +1043,16 @@ export class Connection {
 	 */
 	#mediaStats(state: MediaState, rtp: ReturnType<TransportStats['rtp']>) {
 		const stats: MediaStats = {};
-		if (state.mid === null || state.stopped || state.kind !== 'audio')
-			return stats;
-		const sender = state.sender as AudioSender | null;
-		const receiver = state.receiver as AudioReceiver | null;
-		const source = sender?.source;
+		if (state.mid === null || state.stopped) return stats;
+		const isAudio = state.kind === 'audio';
+		const audioSender = isAudio ? (state.sender as AudioSender | null) : null;
+		const audioReceiver = isAudio
+			? (state.receiver as AudioReceiver | null)
+			: null;
+		const videoReceiver = !isAudio
+			? (state.receiver as VideoReceiver | null)
+			: null;
+		const source = audioSender?.source;
 		if (source) stats.source = source;
 		// the streams are the stack's once a negotiation has the section
 		const reports = this.#control({ op: 'rtcp', index: state.index });
@@ -1060,7 +1065,7 @@ export class Connection {
 		const seconds = (key: string) =>
 			number(key) === undefined ? undefined : number(key)! / 1e6;
 		const tx = number('tx');
-		const sending = sender?.sending ?? null;
+		const sending = audioSender?.sending ?? null;
 		if (
 			tx !== undefined &&
 			state.direction !== null &&
@@ -1093,7 +1098,8 @@ export class Connection {
 			stats.inbound = {
 				...heard,
 				codec: this.#codecOf(state.kind, heard.pt),
-				played: receiver?.played ?? null,
+				played: audioReceiver?.played ?? null,
+				video: videoReceiver?.received ?? null,
 			};
 			if (number('sr_age') !== undefined)
 				stats.remoteOutbound = {

@@ -189,6 +189,7 @@ export function createAdReplace(
 		vpWidth: number,
 		vpHeight: number,
 		rectOf: (node: Element) => DOMRect,
+		csOf: (node: Element) => CSSStyleDeclaration | null,
 	): boolean => {
 		const tag = tagOf(el);
 		if (SKIP_TAGS.has(tag)) return true;
@@ -206,10 +207,8 @@ export function createAdReplace(
 		// Never replace containers holding semantic content or video players
 		if (hasAny(el, 'article,main,video,form')) return true;
 		// Check computed style for fixed fullscreen overlays (including display:none)
-		try {
-			const cs = Reflect.apply(natives.getComputedStyle, global, [
-				el,
-			]) as CSSStyleDeclaration;
+		const cs = csOf(el);
+		if (cs) {
 			const pos = Reflect.apply(natives.getPropertyValue, cs, ['position']);
 			if (pos === 'fixed') {
 				const cw = parseFloat(
@@ -221,8 +220,6 @@ export function createAdReplace(
 				const r = cw > 0 && ch > 0 ? { width: cw, height: ch } : rectOf(el);
 				if (r.width >= vpWidth * 0.4 && r.height >= vpHeight * 0.4) return true;
 			}
-		} catch {
-			// ignore
 		}
 		const text = String(
 			Reflect.apply(natives.textContent, el, []) || '',
@@ -242,6 +239,7 @@ export function createAdReplace(
 		el: Element,
 		vpWidth: number,
 		rectOf: (node: Element) => DOMRect,
+		csOf: (node: Element) => CSSStyleDeclaration | null,
 	): IabSlot | null => {
 		const explicit = attr(el, 'data-stomp-ad-size');
 		if (explicit) {
@@ -269,10 +267,8 @@ export function createAdReplace(
 			if (Number.isFinite(sh) && sh > 0) h = sh;
 		}
 		if (!w) {
-			try {
-				const cs = Reflect.apply(natives.getComputedStyle, global, [
-					el,
-				]) as CSSStyleDeclaration;
+			const cs = csOf(el);
+			if (cs) {
 				const cw = parseFloat(
 					String(Reflect.apply(natives.getPropertyValue, cs, ['width']) || ''),
 				);
@@ -283,8 +279,6 @@ export function createAdReplace(
 					w = cw;
 					if (Number.isFinite(ch) && ch > 0) h = ch;
 				}
-			} catch {
-				// ignore
 			}
 		}
 		if (!w) {
@@ -319,12 +313,18 @@ export function createAdReplace(
 		}
 	};
 
+	// Cache failed measureSlot() attempts per element so hidden non-slot nodes
+	// are not re-measured with getComputedStyle + getBoundingClientRect forever.
+	const measureMisses = new WeakMap<Element, number>();
+	let scanCount = 0;
+
 	const claimCandidate = (
 		el: Element,
 		source: 'cosmetic' | 'shim',
 		vpWidth: number,
 		vpHeight: number,
 		rectOf: (node: Element) => DOMRect,
+		csOf: (node: Element) => CSSStyleDeclaration | null,
 	) => {
 		if (destroyed || slots.size >= maxSlots) return;
 		if (claimed.has(el) || rejected.has(el)) return;
@@ -332,13 +332,18 @@ export function createAdReplace(
 		if (hasClaimedAncestorOrDescendant(el)) return;
 		if (
 			source === 'cosmetic' &&
-			isJunkOrContent(el, vpWidth, vpHeight, rectOf)
+			isJunkOrContent(el, vpWidth, vpHeight, rectOf, csOf)
 		) {
 			rejected.add(el);
 			return;
 		}
-		const measured = measureSlot(el, vpWidth, rectOf);
-		if (!measured) return;
+		const measured = measureSlot(el, vpWidth, rectOf, csOf);
+		if (!measured) {
+			const misses = (measureMisses.get(el) ?? 0) + 1;
+			if (misses >= 2) rejected.add(el);
+			else measureMisses.set(el, misses);
+			return;
+		}
 		claimed.add(el);
 		const slotId = `stomp-slot-${nextId++}`;
 		const record: SlotRecord = {
@@ -394,13 +399,17 @@ export function createAdReplace(
 	const runScan = () => {
 		scanTimer = null;
 		if (destroyed) return;
+		scanCount++;
 		// Prune slots whose origin was unmounted by React/Next.js hydration or SPA nav
+		let pruned = false;
 		for (const [id, rec] of slots) {
 			if (!connected(rec.origin)) {
 				collapseSlot(rec);
 				slots.delete(id);
+				pruned = true;
 			}
 		}
+		if (pruned) scanCount = 0;
 		if (slots.size >= maxSlots) return;
 		const vpWidth = global.innerWidth || 1280;
 		const vpHeight = global.innerHeight || 800;
@@ -413,24 +422,46 @@ export function createAdReplace(
 			}
 			return r;
 		};
+		const csCache = new Map<Element, CSSStyleDeclaration | null>();
+		const csOf = (node: Element): CSSStyleDeclaration | null => {
+			if (csCache.has(node)) return csCache.get(node)!;
+			let cs: CSSStyleDeclaration | null = null;
+			try {
+				cs = Reflect.apply(natives.getComputedStyle, global, [
+					node,
+				]) as CSSStyleDeclaration;
+			} catch {
+				// ignore
+			}
+			csCache.set(node, cs);
+			return cs;
+		};
 		// 1. Explicit host SDK shim slots take priority
 		for (const el of queryAll(document, '[data-stomp-ad-slot]')) {
 			if (slots.size >= maxSlots) return;
-			claimCandidate(el, 'shim', vpWidth, vpHeight, rectOf);
+			claimCandidate(el, 'shim', vpWidth, vpHeight, rectOf, csOf);
 		}
 		// 2. Cosmetic selectors matched by uBlock Origin (batched to avoid O(S*DOM))
 		if (selectors.size && slots.size < maxSlots) {
 			queryBatched([...selectors], (el) =>
-				claimCandidate(el, 'cosmetic', vpWidth, vpHeight, rectOf),
+				claimCandidate(el, 'cosmetic', vpWidth, vpHeight, rectOf, csOf),
 			);
 		}
 	};
 
 	const scheduleScan = () => {
 		if (destroyed || slots.size >= maxSlots || scanTimer !== null) return;
+		// Progressive backoff after initial page load scans so dynamic SPAs
+		// do not run full-DOM cosmetic queries 6x/sec forever on low-spec devices.
+		const delay =
+			scanCount < 3
+				? SCAN_DEBOUNCE_MS
+				: scanCount < 8
+					? 500
+					: Math.min(3000, 1000 + (scanCount - 8) * 500);
 		scanTimer = Reflect.apply(natives.setTimeout, global, [
 			ownCallback(runScan),
-			SCAN_DEBOUNCE_MS,
+			delay,
 		]) as number;
 	};
 

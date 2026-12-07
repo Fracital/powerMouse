@@ -301,6 +301,17 @@ export interface CodecStats {
 	sdpFmtpLine?: string;
 }
 
+/** video receive counters reported for inbound-rtp getStats() */
+export interface VideoReceivedStats {
+	decoded: number;
+	dropped: number;
+	keyframes: number;
+	width: number;
+	height: number;
+	fps: number;
+	decoder: string;
+}
+
 /** a section's RTP streams for getStats() (connection.ts: #mediaStats); times in ms since 1970 */
 export interface MediaStats {
 	/** what this side sends, once the section is negotiated to send */
@@ -334,6 +345,7 @@ export interface MediaStats {
 					fecPacketsDiscarded: number;
 			  })
 			| null;
+		video?: VideoReceivedStats | null;
 	};
 	/** the peer's last sender report of what it sends */
 	remoteOutbound?: {

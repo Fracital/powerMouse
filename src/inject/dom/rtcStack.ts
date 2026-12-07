@@ -1537,6 +1537,12 @@ export default class WebRTCStack {
 			set jitterBufferTarget(value: any) {
 				slotOf(this).jitter = value;
 			}
+			get playoutDelayHint(): any {
+				return slotOf(this).jitter;
+			}
+			set playoutDelayHint(value: any) {
+				slotOf(this).jitter = value;
+			}
 			getParameters() {
 				slotOf(this);
 				return {
@@ -4155,10 +4161,14 @@ export default class WebRTCStack {
 				}
 				return id;
 			};
-			const stream = (codecId: string | undefined, ssrc: number) => ({
+			const stream = (
+				kind: 'audio' | 'video',
+				codecId: string | undefined,
+				ssrc: number,
+			) => ({
 				codecId,
-				kind: 'audio',
-				mediaType: 'audio',
+				kind,
+				mediaType: kind,
 				ssrc,
 				transportId: 'T01',
 			});
@@ -4171,18 +4181,21 @@ export default class WebRTCStack {
 			};
 			let playing = false;
 			for (const slot of state.slots) {
-				if (slot.kind !== 'audio' || slot.stopped) continue;
+				if (slot.stopped) continue;
+				const isAudio = slot.kind === 'audio';
+				const tag = isAudio ? 'A' : 'V';
 				// Chrome 152 has the playout once a transceiver of sound is
 				// there, 156 once one receives
 				if (
-					isLegacy() ||
-					(slot.current !== null &&
-						slot.current !== 'stopped' &&
-						receives(slot.current))
+					isAudio &&
+					(isLegacy() ||
+						(slot.current !== null &&
+							slot.current !== 'stopped' &&
+							receives(slot.current)))
 				)
 					playing = true;
 				const media = info.media.find((entry) => entry.handle === slot.handle);
-				if (slot.track && slot.source && !slot.stopping)
+				if (isAudio && slot.track && slot.source && !slot.stopping)
 					add(
 						`SA${slot.source}`,
 						'media-source',
@@ -4195,21 +4208,23 @@ export default class WebRTCStack {
 				if (!media) continue;
 				const { outbound, remoteInbound, inbound, remoteOutbound } = media;
 				if (outbound) {
-					const id = `OT01A${outbound.ssrc}`;
+					const id = `OT01${tag}${outbound.ssrc}`;
 					const codecId = codec('O', outbound.codec);
 					add(
 						id,
 						'outbound-rtp',
-						stream(codecId, outbound.ssrc),
+						stream(slot.kind, codecId, outbound.ssrc),
 						{ bytesSent: outbound.bytes, packetsSent: outbound.packets },
 						{
 							active: outbound.active,
 							headerBytesSent: outbound.header,
-							mediaSourceId: `SA${slot.track ? slot.source : 0}`,
+							...(isAudio
+								? { mediaSourceId: `SA${slot.track ? slot.source : 0}` }
+								: {}),
 							mid: slot.mid,
 							nackCount: 0,
 							packetsSentWithEct1: 0,
-							remoteId: remoteInbound ? `RIA${outbound.ssrc}` : undefined,
+							remoteId: remoteInbound ? `RI${tag}${outbound.ssrc}` : undefined,
 							retransmittedBytesSent: 0,
 							retransmittedPacketsSent: 0,
 							targetBitrate: outbound.bitrate,
@@ -4218,12 +4233,13 @@ export default class WebRTCStack {
 					);
 					if (remoteInbound)
 						add(
-							`RIA${outbound.ssrc}`,
+							`RI${tag}${outbound.ssrc}`,
 							'remote-inbound-rtp',
-							stream(codecId, outbound.ssrc),
+							stream(slot.kind, codecId, outbound.ssrc),
 							{
 								jitter:
-									remoteInbound.jitter / (outbound.codec?.clockRate ?? 48000),
+									remoteInbound.jitter /
+									(outbound.codec?.clockRate ?? (isAudio ? 48000 : 90000)),
 								packetsLost: remoteInbound.packetsLost,
 							},
 							{
@@ -4236,7 +4252,7 @@ export default class WebRTCStack {
 						).timestamp = remoteInbound.at;
 				}
 				if (inbound) {
-					const id = `IT01A${inbound.ssrc}`;
+					const id = `IT01${tag}${inbound.ssrc}`;
 					const codecId = codec('I', inbound.codec);
 					const played = inbound.played;
 					if (played) {
@@ -4251,10 +4267,11 @@ export default class WebRTCStack {
 						};
 					}
 					const shown = shared.tracks.get(slot.remote)?.id;
+					const video = inbound.video;
 					add(
 						id,
 						'inbound-rtp',
-						stream(codecId, inbound.ssrc),
+						stream(slot.kind, codecId, inbound.ssrc),
 						{
 							jitter: inbound.jitter,
 							packetsLost: inbound.lost,
@@ -4262,41 +4279,61 @@ export default class WebRTCStack {
 							packetsReceivedWithCe: 0,
 							packetsReceivedWithEct1: 0,
 						},
-						{
-							audioLevel: played?.audioLevel ?? 0,
-							bytesReceived: inbound.bytes,
-							concealedSamples: played?.concealedSamples ?? 0,
-							concealmentEvents: played?.concealmentEvents ?? 0,
-							fecPacketsDiscarded: played?.fecPacketsDiscarded ?? 0,
-							fecPacketsReceived: played?.fecPacketsReceived ?? 0,
-							headerBytesReceived: inbound.header,
-							insertedSamplesForDeceleration:
-								played?.insertedSamplesForDeceleration ?? 0,
-							jitterBufferDelay: played?.jitterBufferDelay ?? 0,
-							jitterBufferEmittedCount: played?.jitterBufferEmittedCount ?? 0,
-							jitterBufferMinimumDelay: played?.jitterBufferMinimumDelay ?? 0,
-							jitterBufferTargetDelay: played?.jitterBufferTargetDelay ?? 0,
-							lastPacketReceivedTimestamp: inbound.last,
-							mid: slot.mid,
-							packetsDiscarded: played?.packetsDiscarded ?? 0,
-							playoutId: 'AP',
-							remoteId: remoteOutbound ? `ROA${inbound.ssrc}` : undefined,
-							removedSamplesForAcceleration:
-								played?.removedSamplesForAcceleration ?? 0,
-							silentConcealedSamples: played?.silentConcealedSamples ?? 0,
-							totalAudioEnergy: played?.totalAudioEnergy ?? 0,
-							totalProcessingDelay: played?.totalProcessingDelay ?? 0,
-							totalSamplesDuration: played?.totalSamplesDuration ?? 0,
-							totalSamplesReceived: played?.totalSamplesReceived ?? 0,
-							trackIdentifier:
-								shown ?? Reflect.apply(trackId!, slot.remote, []),
-						},
+						!isAudio
+							? {
+									bytesReceived: inbound.bytes,
+									decoderImplementation: video?.decoder ?? 'WebCodecs',
+									frameHeight: video?.height ?? 0,
+									frameWidth: video?.width ?? 0,
+									framesDecoded: video?.decoded ?? 0,
+									framesDropped: video?.dropped ?? 0,
+									framesPerSecond: video?.fps ?? 0,
+									framesReceived: (video?.decoded ?? 0) + (video?.dropped ?? 0),
+									headerBytesReceived: inbound.header,
+									keyFramesDecoded: video?.keyframes ?? 0,
+									lastPacketReceivedTimestamp: inbound.last,
+									mid: slot.mid,
+									remoteId: remoteOutbound ? `ROV${inbound.ssrc}` : undefined,
+									trackIdentifier:
+										shown ?? Reflect.apply(trackId!, slot.remote, []),
+								}
+							: {
+									audioLevel: played?.audioLevel ?? 0,
+									bytesReceived: inbound.bytes,
+									concealedSamples: played?.concealedSamples ?? 0,
+									concealmentEvents: played?.concealmentEvents ?? 0,
+									fecPacketsDiscarded: played?.fecPacketsDiscarded ?? 0,
+									fecPacketsReceived: played?.fecPacketsReceived ?? 0,
+									headerBytesReceived: inbound.header,
+									insertedSamplesForDeceleration:
+										played?.insertedSamplesForDeceleration ?? 0,
+									jitterBufferDelay: played?.jitterBufferDelay ?? 0,
+									jitterBufferEmittedCount:
+										played?.jitterBufferEmittedCount ?? 0,
+									jitterBufferMinimumDelay:
+										played?.jitterBufferMinimumDelay ?? 0,
+									jitterBufferTargetDelay: played?.jitterBufferTargetDelay ?? 0,
+									lastPacketReceivedTimestamp: inbound.last,
+									mid: slot.mid,
+									packetsDiscarded: played?.packetsDiscarded ?? 0,
+									playoutId: 'AP',
+									remoteId: remoteOutbound ? `ROA${inbound.ssrc}` : undefined,
+									removedSamplesForAcceleration:
+										played?.removedSamplesForAcceleration ?? 0,
+									silentConcealedSamples: played?.silentConcealedSamples ?? 0,
+									totalAudioEnergy: played?.totalAudioEnergy ?? 0,
+									totalProcessingDelay: played?.totalProcessingDelay ?? 0,
+									totalSamplesDuration: played?.totalSamplesDuration ?? 0,
+									totalSamplesReceived: played?.totalSamplesReceived ?? 0,
+									trackIdentifier:
+										shown ?? Reflect.apply(trackId!, slot.remote, []),
+								},
 					);
 					if (remoteOutbound)
 						add(
-							`ROA${inbound.ssrc}`,
+							`RO${tag}${inbound.ssrc}`,
 							'remote-outbound-rtp',
-							stream(codecId, inbound.ssrc),
+							stream(slot.kind, codecId, inbound.ssrc),
 							{
 								bytesSent: remoteOutbound.bytes,
 								packetsSent: remoteOutbound.packets,
