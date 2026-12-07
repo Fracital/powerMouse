@@ -225,13 +225,13 @@ ok(
 	);
 }
 
-// a script whose output is over the 8 MB an entry could be (eight copies
-// of three.js, 4.9 MB, whose text the output carries beside its code for
-// its functions' sources: about 11 MB) is kept like any other
+// a script whose output is over the 8 MB an entry could be (fourteen copies
+// of three.js, ~8.6 MB, whose rewritten output is over 9 MB even without
+// an inline source holder) is kept like any other
 {
 	const big = [
-		await load('name=big&three=8', { tries: 600 }),
-		await load('name=big&three=8', { tries: 600 }),
+		await load('name=big&three=14', { tries: 600 }),
+		await load('name=big&three=14', { tries: 600 }),
 	];
 	// (a body this large takes a moment to read)
 	const large = () =>

@@ -86,6 +86,34 @@ export class RewriteCache {
 		for (const byte of digest) hex += byte.toString(16).padStart(2, '0');
 		return hex;
 	}
+	/** true when the store has no cached script entries yet (at most __generation) */
+	async isEmpty(): Promise<boolean> {
+		if (this.#pending.size > 0) return false;
+		const marker = this.#request(GENERATION).url;
+		if (this.#index)
+			return (
+				this.#index.size === 0 ||
+				(this.#index.size === 1 && this.#index.has(marker))
+			);
+		if (this.#keys)
+			return (
+				this.#keys.size === 0 ||
+				(this.#keys.size === 1 && this.#keys.has(marker))
+			);
+		try {
+			const store = await this.#open();
+			if (!this.#keys) {
+				const keys = await store.keys();
+				this.#keys = new Set(keys.map((k) => k.url));
+			}
+			return (
+				this.#keys.size === 0 ||
+				(this.#keys.size === 1 && this.#keys.has(marker))
+			);
+		} catch {
+			return false;
+		}
+	}
 	/**
 	 * The output kept under `key`, as the store's Blob: it goes to the page
 	 * as it is, never decoded into a string here

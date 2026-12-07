@@ -1,14 +1,14 @@
-list https://easylist.to/easylist/easylist.txt sha256 7b7853beaacb9b6059f17689cfe1a4ef9025dc1f7c5ffda8c4ab0a1ea4ea61f9
-list https://easylist.to/easylist/easyprivacy.txt sha256 34e8392cd88882e3cdab046ce17e7e0d1ad3c83387ca59d6d2f42348643d3b26
-list https://ublockorigin.github.io/uAssets/filters/filters.min.txt sha256 25a7f2f2610701ac943bc4fa9a151c5440eec60bf82c0b26f1c136c12e1b1c68
-list https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt sha256 807d80ceb515a76cd47741a8f87d8dfa40e46ead10f93c622de65f5fcd36bbf3
-list https://ublockorigin.github.io/uAssets/filters/badware.min.txt sha256 080857ead43c160c7012c52897211838f29a2188daaa2d95dbf841bfc3dbdb07
-list https://ublockorigin.github.io/uAssets/filters/privacy.min.txt sha256 f5cfd434150939124828a4e50fd89f0e8a03388d4b1de3feb9d8f60daec74a1d
+list https://easylist.to/easylist/easylist.txt sha256 a1c8c9032eac13ec5097551201e3cfcf085d595673f6afdce092b620878e66c4
+list https://easylist.to/easylist/easyprivacy.txt sha256 e695341e06a2780883f47502141d3a494237662c7037376aa7be3a78ea45ef3e
+list https://ublockorigin.github.io/uAssets/filters/filters.min.txt sha256 1d4c548c1d4f4b45e5fefd5a204e7729d9787c91a9b8a5be992a57f62417ecc4
+list https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt sha256 958ef8e4f4a2efed1cdfa9a4876b4137e2829488a29e1da3dbfa916c05b76599
+list https://ublockorigin.github.io/uAssets/filters/badware.min.txt sha256 de06e4cce52031a75c8972c8b9254ea1812bf31dd323d1595249b674c62e40e6
+list https://ublockorigin.github.io/uAssets/filters/privacy.min.txt sha256 f8dfc6fe701cae10560167bbdb44b8c2ea6d08c6923c8bd00df692d7a550aebe
 list https://ublockorigin.github.io/uAssets/filters/resource-abuse.txt sha256 0e019a26fb36f94a617f2c6e30e671b5092face67ecc9f575beae4c6cb9cfcb1
-list https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt sha256 b2f9eafc888f5d8503e5b2f7509f6027a8265da088c97c5a07671f21c03bdebc
+list https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt sha256 28137c706cf099c9a5b1f5561f434e6ec5c40ea83049cca8a81d78ee5f340dda
 blocker.wasm sha256 a6d65ffe059205378dc40b7d1f236a7f9ef871f23bc07a9b4e724e7cded5aaec
-bytes 8544269
-gzip 3629676
-sha256 a41f99c6311b89c69318db74de4a3508556d0873bf974e536f15790caa92afd3
-fetched 2026-11-23
+bytes 8699845
+gzip 3704413
+sha256 b2572b98537a43b30f131a8bd33783a882f9bfc0a90b7f91d2824e9d6f324505
+fetched 2026-12-07
 built by scripts/adblock-snapshot.mjs

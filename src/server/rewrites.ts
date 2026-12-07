@@ -8164,30 +8164,54 @@ export function registerRewrites(
 					isModuleType,
 					environment,
 				);
-				const key = await rewrites.key(
-					[
-						CACHE_GENERATION,
-						url.toString(),
-						type,
-						cacheConfig(rewriter.config, type, (name) =>
-							includesASCII(bytes, name),
-						),
-						url.codec.key,
+				const keyParts = [
+					CACHE_GENERATION,
+					url.toString(),
+					type,
+					cacheConfig(rewriter.config, type, (name) =>
+						includesASCII(bytes, name),
+					),
+					url.codec.key,
+					partition,
+					// (the policies are the response's, not the body's)
+					...(preamble ? [preamble] : []),
+					// the same bytes decoded otherwise are another script (UTF-8,
+					// the encoding of every script before, keeps its keys)
+					...(encoding === 'utf-8' ? [] : [encoding]),
+				];
+				// On a cold empty cache, overlap SHA-256 key hashing with the WASM
+				// rewrite instead of serializing a multi-MB digest before rewriting.
+				if (await rewrites.isEmpty()) {
+					const keyPromise = rewrites.key(keyParts, bytes);
+					const output =
+						encoding === 'utf-8'
+							? await rewriteScriptBytes(body, url, type, note, preamble)
+							: await rewriteScript(
+									new TextDecoder(encoding).decode(bytes),
+									url,
+									type,
+									note,
+									preamble,
+								);
+					note.served = {
+						url: request.routed,
+						key: await keyPromise,
 						partition,
-						// (the policies are the response's, not the body's)
-						...(preamble ? [preamble] : []),
-						// the same bytes decoded otherwise are another script (UTF-8,
-						// the encoding of every script before, keeps its keys)
-						...(encoding === 'utf-8' ? [] : [encoding]),
-					],
-					bytes,
-				);
+						stored: null,
+					};
+					note.rewriteCache = 'miss';
+					return output;
+				}
+				const key = await rewrites.key(keyParts, bytes);
 				// kept as the response for this very URL: given as it is (the
 				// forward), so its compiled code comes along; or kept under its
 				// key (another partition's load of this URL took its place); else
 				// rewritten. Whatever the page gets is kept under its URL behind
 				// it (the forward)
-				const served = await rewrites.matchServed(request.routed, key);
+				const [served, kept] = await Promise.all([
+					rewrites.matchServed(request.routed, key),
+					rewrites.match(key),
+				]);
 				note.served = { url: request.routed, key, partition, stored: null };
 				if (served !== null) {
 					note.rewriteCache = 'hit';
@@ -8204,7 +8228,6 @@ export function registerRewrites(
 					// its headers say something else now: its body, as a new response
 					return await served.blob();
 				}
-				const kept = await rewrites.match(key);
 				if (kept !== null) {
 					note.rewriteCache = 'hit';
 					return kept;

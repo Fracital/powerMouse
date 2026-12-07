@@ -228,6 +228,13 @@ export class RewritePool {
 		preamble?: string,
 		omitHolder = false,
 	): Promise<Blob | string | RewriteBytesLazy | null> {
+		// Bail before handOver() detaches the buffer when no worker is ready or
+		// a tiny <= 16 KB script will run inline on the SW thread immediately.
+		if (
+			!this.#hasAlive() ||
+			(!this.#pickIdle() && body.size > 0 && body.size <= 16 * 1024)
+		)
+			return Promise.resolve(null);
 		const bytes = body.handOver();
 		return this.#call(
 			'rewriteBytes',
