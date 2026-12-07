@@ -358,15 +358,17 @@ function start(
 	// for ad-slot replacement ('replace' mode) and live setAdblock() switching.
 	let replacer: AdReplaceController | null = null;
 	let replacerMax = 0;
+	let replacerLazy = false;
 	let port: MessagePort | null = null;
-	const startReplacer = (maxSlots: number) => {
+	const startReplacer = (maxSlots: number, lazyMount = !!page.lazyMount) => {
 		if (!port) return;
 		if (replacer) {
-			if (replacerMax === maxSlots) return;
+			if (replacerMax === maxSlots && replacerLazy === lazyMount) return;
 			replacer.destroy();
 			replacer = null;
 		}
 		replacerMax = maxSlots;
+		replacerLazy = lazyMount;
 		replacer = deferred('createAdReplace')(
 			natives,
 			global,
@@ -379,6 +381,7 @@ function start(
 				: undefined,
 			(fn) => client.ownCallback(fn),
 			(slot) => port?.postMessage(slot),
+			lazyMount,
 		);
 		replacer.scan();
 	};
@@ -397,6 +400,7 @@ function start(
 						enabled: boolean;
 						mode?: AdblockMode;
 						maxSlots?: number;
+						lazyMount?: boolean;
 				  }
 				| null;
 			if (!msg || typeof msg !== 'object') return;
@@ -407,7 +411,8 @@ function start(
 					replacer = null;
 				}
 				applySheet();
-				if (enabled && msg.mode === 'replace') startReplacer(msg.maxSlots ?? 4);
+				if (enabled && msg.mode === 'replace')
+					startReplacer(msg.maxSlots ?? 4, !!msg.lazyMount);
 				return;
 			}
 			replacer?.command(msg);

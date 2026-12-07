@@ -563,8 +563,8 @@ export class Blocker implements BlockerLike {
 	 * engine is, once built
 	 */
 	async #snapshot(): Promise<boolean> {
-		const { snapshot, byDefault, resources } = this.#init;
-		if (!snapshot || !byDefault) return false;
+		const { snapshot, resources } = this.#init;
+		if (!snapshot) return false;
 		const text = this.#fetchText(resources).then((text) => {
 			JSON.parse(text);
 			return text;
@@ -1066,13 +1066,26 @@ export class Blocker implements BlockerLike {
 			...(this.#init.mode === 'replace' && {
 				mode: 'replace' as const,
 				maxSlots: this.#init.maxSlots ?? 4,
+				...(this.#init.lazyMount ? { lazyMount: true } : {}),
 			}),
 		};
 	}
+	/** whether built-in display-ad SDK shims are active for this blocker */
+	get sdkShimsEnabled(): boolean {
+		return this.#init.mode === 'replace' && this.#init.sdkShims !== false;
+	}
 	/** replacement mode settings for site-pool RemoteBlocker.cosmetic() */
-	get replaceOptions(): { mode: 'replace'; maxSlots: number } | null {
+	get replaceOptions(): {
+		mode: 'replace';
+		maxSlots: number;
+		lazyMount?: boolean;
+	} | null {
 		return this.#init.mode === 'replace'
-			? { mode: 'replace', maxSlots: this.#init.maxSlots ?? 4 }
+			? {
+					mode: 'replace',
+					maxSlots: this.#init.maxSlots ?? 4,
+					...(this.#init.lazyMount ? { lazyMount: true } : {}),
+				}
 			: null;
 	}
 	/** the crate's cosmetic resources for a document at `url`, memoized per hostname */

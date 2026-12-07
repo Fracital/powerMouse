@@ -125,6 +125,18 @@ export interface AdblockOptions {
 	mode?: AdblockMode;
 	/** maximum replacement ad slots surfaced per top-level page in 'replace' mode; default 4 */
 	maxSlots?: number;
+	/**
+	 * serve lightweight built-in display-ad SDK shims (gpt.js, adsbygoogle.js,
+	 * apstag.js, prebid.js) in 'replace' mode so publisher scripts do not stall
+	 * before sizing containers; default true in 'replace' mode.
+	 */
+	sdkShims?: boolean;
+	/**
+	 * gate 'adslot' emission in 'replace' mode with an IntersectionObserver
+	 * (rootMargin: 200px) so below-the-fold slots do not boot ad stacks until
+	 * scrolled near; default false.
+	 */
+	lazyMount?: boolean;
 }
 
 /**
@@ -141,6 +153,8 @@ export interface AdblockInit {
 	cosmetic?: boolean;
 	mode?: AdblockMode;
 	maxSlots?: number;
+	sdkShims?: boolean;
+	lazyMount?: boolean;
 	/**
 	 * the directory's engine snapshot of SNAPSHOT_LISTS, by its URL (with the
 	 * hash of its bytes): with the option left out, a worker that has no
@@ -172,6 +186,7 @@ export interface AdblockPage {
 	generichide: boolean;
 	mode?: AdblockMode;
 	maxSlots?: number;
+	lazyMount?: boolean;
 }
 
 /** the crate's JSON for a procedural or action filter (filters/cosmetic.rs) */
@@ -418,6 +433,7 @@ export function resolveAdblockOptions(
 	);
 	const hours = Number(options.refresh);
 	const maxSlots = Number(options.maxSlots);
+	const useDefaultLists = !options.lists && !options.engine;
 	return {
 		lists,
 		resources: options.resources ?? resources,
@@ -430,9 +446,10 @@ export function resolveAdblockOptions(
 		...(Number.isFinite(maxSlots) && maxSlots >= 0
 			? { maxSlots: Math.floor(maxSlots) }
 			: {}),
-		...(given === undefined || given === null
-			? { byDefault: true, ...(snapshot ? { snapshot } : {}) }
-			: {}),
+		...(options.sdkShims === false ? { sdkShims: false } : {}),
+		...(options.lazyMount ? { lazyMount: true } : {}),
+		...(useDefaultLists && snapshot ? { snapshot } : {}),
+		...(given === undefined || given === null ? { byDefault: true } : {}),
 	};
 }
 
@@ -460,6 +477,8 @@ export function withAdblockLists(
 		...(base.cosmetic === false ? { cosmetic: false } : {}),
 		...(base.mode ? { mode: base.mode } : {}),
 		...(base.maxSlots !== undefined ? { maxSlots: base.maxSlots } : {}),
+		...(base.sdkShims === false ? { sdkShims: false } : {}),
+		...(base.lazyMount ? { lazyMount: true } : {}),
 	};
 }
 

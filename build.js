@@ -2005,6 +2005,11 @@ const builds = [
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
 	},
+	{
+		entryPoints: { snapshot: 'src/blocker/snapshotMask.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+	},
 ];
 
 /**

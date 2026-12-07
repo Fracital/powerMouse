@@ -70,7 +70,7 @@ async function answer(engine: Blocker, { op, args }: BlockerCall) {
 	const text = (index: number) => String(args[index] ?? '');
 	switch (op) {
 		case 'state':
-			return engine.ready;
+			return { ready: engine.ready, sdkShims: engine.sdkShimsEnabled };
 		case 'settled':
 			return engine.settled(
 				args[0] !== false,
@@ -126,6 +126,7 @@ export class RemoteBlocker implements BlockerLike {
 	#next = 0;
 	#pending = new Map<number, Pending>();
 	#ready = false;
+	#sdkShims = false;
 	#renewing = false;
 	#scripts = new Map<string, string>();
 	#decideCache = new Map<string, Decision | null>();
@@ -134,6 +135,9 @@ export class RemoteBlocker implements BlockerLike {
 	renew?: () => Promise<MessagePort | null>;
 	get ready(): boolean {
 		return this.#ready;
+	}
+	get sdkShimsEnabled(): boolean {
+		return this.#sdkShims;
 	}
 	bind(port: MessagePort) {
 		this.#port?.close();
@@ -154,7 +158,11 @@ export class RemoteBlocker implements BlockerLike {
 		});
 		port.start();
 		for (const { call } of this.#pending.values()) port.postMessage(call);
-		void this.#ask('state', []);
+		void this.#ask('state', []).then((st) => {
+			if (st && typeof st === 'object' && 'sdkShims' in st) {
+				this.#sdkShims = Boolean((st as { sdkShims?: unknown }).sdkShims);
+			}
+		});
 	}
 	#lost() {
 		this.#ready = false;
@@ -215,7 +223,11 @@ export class RemoteBlocker implements BlockerLike {
 	): Promise<AdblockPage | null> {
 		const payload = (await this.#ask('cosmetic', [url])) as {
 			resources: CosmeticResources | null;
-			replace: { mode: 'replace'; maxSlots: number } | null;
+			replace: {
+				mode: 'replace';
+				maxSlots: number;
+				lazyMount?: boolean;
+			} | null;
 		} | null;
 		const resources = payload?.resources;
 		if (!resources) return null;

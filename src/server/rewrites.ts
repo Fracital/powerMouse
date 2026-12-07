@@ -224,6 +224,7 @@ import { contextText, isLinkRoute, LINK_SEGMENT, linkRoute } from '../visited';
 import { rewriteBytesInWasm } from '../wasm/rewriteBytes';
 import { scanMarkup, scannerSettled } from '../wasm/scanner';
 import { modifyXML, xmlShellEncoding } from '../xmlShell';
+import { matchAdSdkShim } from './adSdkShims';
 import {
 	anyApartClient,
 	APART_AGENT_PATH,
@@ -3472,23 +3473,40 @@ function genericForward(
 				? navigation && topLevel
 				: pageSite.slice(pageSite.indexOf('//') + 2) ===
 					registrableDomain(url.url.hostname, publicSuffix));
-		const decision = blocks
-			? await blocker?.decide({
-					url: reportURL(url),
-					source: blockerSource,
-					destination,
-					navigation,
-					topLevel,
-					firstParty,
-					method: serverRequest.method,
-					ping:
-						serverRequest.headers.has('ping-to') ||
-						(!serverRequest.destination &&
-							serverRequest.keepalive &&
-							serverRequest.mode === 'no-cors' &&
-							serverRequest.method === 'POST'),
-				})
-			: null;
+		const sdkShimBody =
+			blocks &&
+			blocker &&
+			'sdkShimsEnabled' in blocker &&
+			blocker.sdkShimsEnabled &&
+			(destination === 'script' || destination === '')
+				? matchAdSdkShim(url.url)
+				: null;
+		const decision = sdkShimBody
+			? {
+					block: false,
+					resource: {
+						body: sdkShimBody,
+						type: 'application/javascript; charset=utf-8',
+					},
+					url: undefined as string | undefined,
+				}
+			: blocks
+				? await blocker?.decide({
+						url: reportURL(url),
+						source: blockerSource,
+						destination,
+						navigation,
+						topLevel,
+						firstParty,
+						method: serverRequest.method,
+						ping:
+							serverRequest.headers.has('ping-to') ||
+							(!serverRequest.destination &&
+								serverRequest.keepalive &&
+								serverRequest.mode === 'no-cors' &&
+								serverRequest.method === 'POST'),
+					})
+				: null;
 		if (decision?.block) {
 			// as a content blocker's ERR_BLOCKED_BY_CLIENT reaches a page: a
 			// network error, nothing of the proxy's in it. A top-level
@@ -7491,6 +7509,7 @@ export function registerRewrites(
 				// for the cosmetic rules before it hooks anything
 				...(init.adblock ? { adblock: true } : {}),
 				...(init.obfuscateDom ? { obfuscateDom: init.obfuscateDom } : {}),
+				...(init.frameBridge ? { frameBridge: init.frameBridge } : {}),
 				// the deployment's helper names: the shell and every rewritten
 				// script use them, and the inject reads them from this config
 				...(init.names ? { names: init.names } : {}),

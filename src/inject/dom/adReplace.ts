@@ -139,6 +139,13 @@ interface SlotRecord {
 	revealed: boolean;
 }
 
+export interface AdSlotVisibility {
+	type: 'visibility';
+	hidden: boolean;
+}
+
+export type AdReplaceEvent = AdSlotDiscovered | AdSlotVisibility;
+
 export function createAdReplace(
 	natives: Natives,
 	global: typeof globalThis,
@@ -148,7 +155,8 @@ export function createAdReplace(
 	queryAll: (root: Document | Element, selector: string) => Element[],
 	deobfuscateAttr: ((name: string, value: string) => string) | undefined,
 	ownCallback: (fn: () => void) => () => void,
-	emit: (msg: AdSlotDiscovered) => void,
+	emit: (msg: AdReplaceEvent) => void,
+	lazyMount = false,
 ): AdReplaceController {
 	let destroyed = false;
 	const selectors = new Set<string>(initialSelectors);
@@ -157,6 +165,35 @@ export function createAdReplace(
 	const slots = new Map<string, SlotRecord>();
 	let nextId = 1;
 	let scanTimer: number | null = null;
+	// Lazy viewport gating: wait until the slot's visible container scrolls
+	// within 200px of the viewport before emitting 'adslot' to the host.
+	const pendingLazy = new Map<Element, AdSlotDiscovered[]>();
+	let lazyObserver: IntersectionObserver | null = null;
+	if (lazyMount && typeof global.IntersectionObserver === 'function') {
+		try {
+			lazyObserver = new global.IntersectionObserver(
+				(entries) => {
+					if (destroyed) return;
+					for (let i = 0; i < entries.length; i++) {
+						const entry = entries[i]!;
+						if (!entry.isIntersecting) continue;
+						const target = entry.target;
+						const msgs = pendingLazy.get(target);
+						if (!msgs) continue;
+						pendingLazy.delete(target);
+						lazyObserver?.unobserve(target);
+						for (let j = 0; j < msgs.length; j++) {
+							const msg = msgs[j]!;
+							if (slots.has(msg.slotId)) emit(msg);
+						}
+					}
+				},
+				{ rootMargin: '200px' },
+			);
+		} catch {
+			lazyObserver = null;
+		}
+	}
 
 	const attr = (el: Element, name: string): string | null => {
 		const raw = Reflect.apply(natives.getAttribute, el, [name]) as
@@ -415,14 +452,26 @@ export function createAdReplace(
 			revealed: false,
 		};
 		slots.set(slotId, record);
-		emit({
+		const discovered: AdSlotDiscovered = {
 			type: 'slot',
 			slotId,
 			kind: measured.kind,
 			width: measured.width,
 			height: measured.height,
 			source,
-		});
+		};
+		if (lazyObserver) {
+			// Observe the nearest visible parent since `el` itself is display:none.
+			const observeTarget = parentOf(el) ?? el;
+			const list = pendingLazy.get(observeTarget);
+			if (list) list.push(discovered);
+			else {
+				pendingLazy.set(observeTarget, [discovered]);
+				lazyObserver.observe(observeTarget);
+			}
+		} else {
+			emit(discovered);
+		}
 	};
 
 	let cachedChunks: string[] | null = null;
@@ -493,7 +542,7 @@ export function createAdReplace(
 
 	const runScan = () => {
 		scanTimer = null;
-		if (destroyed) return;
+		if (destroyed || document.hidden) return;
 		scanCount++;
 		// Prune slots whose origin or host was unmounted by React/Next.js hydration,
 		// deferring host DOM removal until after layout reads finish.
@@ -644,9 +693,20 @@ export function createAdReplace(
 		]) as HTMLElement;
 		setStyleProp(host, 'all', 'initial', 'important');
 		setStyleProp(host, 'display', 'block', 'important');
-		setStyleProp(host, 'position', 'fixed', 'important');
-		setStyleProp(host, 'left', '-9999px', 'important');
-		setStyleProp(host, 'top', '0', 'important');
+		if (options?.waitForReady) {
+			// Keep waitForReady hosts in normal document flow at real slot dimensions
+			// (opacity: 0; pointer-events: none) so IntersectionObserver inside
+			// Prebid/GPT/RevIQ ad tags reports intersecting and triggers auctions.
+			setStyleProp(host, 'position', 'static', 'important');
+			setStyleProp(host, 'left', 'auto', 'important');
+			setStyleProp(host, 'top', 'auto', 'important');
+			setStyleProp(host, 'max-width', '100%', 'important');
+			setStyleProp(host, 'margin', '8px auto', 'important');
+		} else {
+			setStyleProp(host, 'position', 'fixed', 'important');
+			setStyleProp(host, 'left', '-9999px', 'important');
+			setStyleProp(host, 'top', '0', 'important');
+		}
 		setStyleProp(host, 'width', `${record.width}px`, 'important');
 		setStyleProp(host, 'height', `${record.height}px`, 'important');
 		setStyleProp(host, 'opacity', '0', 'important');
@@ -707,6 +767,35 @@ export function createAdReplace(
 		]);
 	}
 
+	const onVisibility = ownCallback(() => {
+		if (destroyed) return;
+		emit({ type: 'visibility', hidden: Boolean(document.hidden) });
+		if (!document.hidden && slots.size < maxSlots) scheduleScan();
+	});
+	Reflect.apply(natives.addEventListener, document, [
+		'visibilitychange',
+		onVisibility,
+	]);
+
+	const destroy = () => {
+		if (destroyed) return;
+		destroyed = true;
+		if (scanTimer !== null) {
+			Reflect.apply(natives.clearTimeout, global, [scanTimer]);
+			scanTimer = null;
+		}
+		lazyObserver?.disconnect();
+		lazyObserver = null;
+		pendingLazy.clear();
+		for (const record of slots.values()) collapseSlot(record);
+		slots.clear();
+	};
+	Reflect.apply(natives.addEventListener, global, [
+		'pagehide',
+		ownCallback(destroy),
+		{ once: true },
+	]);
+
 	return {
 		addSelectors(added: string[]) {
 			if (destroyed) return;
@@ -757,15 +846,6 @@ export function createAdReplace(
 				scheduleScan();
 			}
 		},
-		destroy() {
-			if (destroyed) return;
-			destroyed = true;
-			if (scanTimer !== null) {
-				Reflect.apply(natives.clearTimeout, global, [scanTimer]);
-				scanTimer = null;
-			}
-			for (const record of slots.values()) collapseSlot(record);
-			slots.clear();
-		},
+		destroy,
 	};
 }

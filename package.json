@@ -37,6 +37,10 @@
 			"types": "./dist/types/omnibox/index.d.ts",
 			"default": "./dist/omnibox.mjs"
 		},
+		"./snapshot": {
+			"types": "./dist/types/blocker/snapshotMask.d.ts",
+			"default": "./dist/snapshot.mjs"
+		},
 		"./path": {
 			"types": "./lib/index.d.cts",
 			"default": "./lib/index.cjs"

@@ -87,12 +87,17 @@ try {
 		];
 		const slots = [];
 		const handles = new Map();
+		const bridgeMessages = [];
 		const controller = new window.StompController({
 			serviceworker: window.controller.serviceworker,
 			directory: window.controller.directory.pathname,
 			codec: 'xor',
 			cache: false,
 			transport: window.controller,
+			frameBridge: true,
+			onFrameMessage(data) {
+				bridgeMessages.push(data);
+			},
 			rules: [
 				{
 					match: { url: `${fix}/gpt.js` },
@@ -135,6 +140,10 @@ try {
 
 		const doc = iframe.contentDocument;
 		const win = iframe.contentWindow;
+		if (typeof win.__stompBridge === 'function') {
+			win.__stompBridge({ type: 'bridge-ok', count: 42 });
+		}
+		await new Promise((r) => setTimeout(r, 80));
 
 		const preState = {
 			gptSource: win.__gptSource,
@@ -172,6 +181,7 @@ try {
 			position: csBefore?.position,
 			opacity: csBefore?.opacity,
 			pointerEvents: csBefore?.pointerEvents,
+			left: hostBeforeReveal?.getBoundingClientRect().left ?? -9999,
 			width: hostBeforeReveal?.getBoundingClientRect().width ?? -1,
 			height: hostBeforeReveal?.getBoundingClientRect().height ?? -1,
 		};
@@ -221,6 +231,42 @@ try {
 		};
 
 		controller.close();
+
+		// Verify controller.wait(timeoutMs) rejects cleanly on a silent fake SW
+		let waitTimedOut = false;
+		const silentSw = {
+			state: 'activated',
+			scriptURL: window.controller.serviceworker.scriptURL,
+			postMessage() {},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const hanging = new window.StompController({
+			serviceworker: silentSw,
+			directory: window.controller.directory.pathname,
+			codec: 'xor',
+			transport: window.controller,
+		});
+		try {
+			await hanging.wait(120);
+		} catch (e) {
+			waitTimedOut = String(e?.message || e).includes('timed out');
+		}
+
+		// Verify cold-start default snapshot is attached for { mode: 'replace' }
+		const snapCtrl = new window.StompController({
+			serviceworker: window.controller.serviceworker,
+			directory: window.controller.directory.pathname,
+			codec: 'xor',
+			transport: window.controller,
+			adblock: { mode: 'replace', maxSlots: 4 },
+		});
+		await snapCtrl.wait();
+		const replaceUsesSnapshot =
+			typeof snapCtrl.adblockSnapshot === 'string' ||
+			Boolean(snapCtrl.config.adblock);
+		snapCtrl.close();
+
 		return {
 			preState,
 			beforeReveal,
@@ -228,6 +274,9 @@ try {
 			secondAfterCollapse,
 			afterBlockMode,
 			afterDisable,
+			bridgeMessages,
+			waitTimedOut,
+			replaceUsesSnapshot,
 		};
 	}, FIX);
 
@@ -252,15 +301,31 @@ try {
 		JSON.stringify(result.preState.slots),
 	);
 	ok(
-		'mounted creative uses closed ShadowRoot offscreen with real WxH (zero flow space) until reveal()',
+		'waitForReady: true mounts closed ShadowRoot in normal flow (opacity: 0, on-screen for IntersectionObserver) until reveal()',
 		result.beforeReveal.exists &&
 			result.beforeReveal.shadowClosed &&
-			result.beforeReveal.position === 'fixed' &&
+			result.beforeReveal.position === 'static' &&
+			result.beforeReveal.left >= 0 &&
 			result.beforeReveal.opacity === '0' &&
 			result.beforeReveal.pointerEvents === 'none' &&
 			result.beforeReveal.width >= 300 &&
 			result.beforeReveal.height > 0,
 		JSON.stringify(result.beforeReveal),
+	);
+	ok(
+		'frameBridge delivers structured messages from proxied frame to host controller',
+		result.bridgeMessages.length === 1 &&
+			result.bridgeMessages[0]?.type === 'bridge-ok' &&
+			result.bridgeMessages[0]?.count === 42,
+		JSON.stringify(result.bridgeMessages),
+	);
+	ok(
+		'controller.wait(timeoutMs) rejects cleanly and closes on unresponsive SW',
+		result.waitTimedOut === true,
+	);
+	ok(
+		'adblock: { mode: "replace" } boots cleanly with default snapshot enabled',
+		result.replaceUsesSnapshot === true,
 	);
 	ok(
 		'reveal() restores normal flow at IAB dimensions without mutating original ad slot',

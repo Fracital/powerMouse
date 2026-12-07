@@ -4,8 +4,10 @@ import {
 	REWRITE_WARM_BLOCKER,
 } from '../transport/messages';
 
-/** rewrite workers when the host does not say: 1 on low-spec devices (<= 4 cores or <= 4 GB RAM), else half the cores up to 6 */
+/** rewrite workers when the host does not say: 1 on Firefox (4 GiB SpiderMonkey WASM guard regions) and on low-spec devices (<= 4 cores or <= 4 GB RAM), else half the cores up to 6 */
 export function defaultRewriteWorkers(): number {
+	const ua = typeof navigator === 'object' ? navigator.userAgent || '' : '';
+	if (/firefox/i.test(ua)) return 1;
 	const cores = navigator.hardwareConcurrency || 2;
 	const memory = (navigator as Navigator & { deviceMemory?: number })
 		.deviceMemory;

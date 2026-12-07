@@ -224,6 +224,12 @@ export interface Config {
 	 */
 	obfuscateDom?: string;
 	/**
+	 * When set, exposes a global host-bridge function `window[frameBridge](payload)`
+	 * inside proxied frames that forwards structured messages to the host controller
+	 * (`ControllerInit.onFrameMessage` / `'framemessage'` event).
+	 */
+	frameBridge?: string;
+	/**
 	 * @internal The fingerprint surfaces STomp protects for this document's host
 	 * (its shields): the FingerprintModule installs a hook for each and the
 	 * Memory module runs when `performanceMemory` is listed
@@ -597,3 +603,6 @@ export function assetFile(
 	const name = assetName(assets, key);
 	return hash ? `${name}?${encodeURIComponent(hash)}` : name;
 }
+
+/** Private postToHost message key for ControllerInit.frameBridge */
+export const FRAME_BRIDGE = '$stomp$frame$bridge';

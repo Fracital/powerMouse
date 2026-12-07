@@ -1,4 +1,5 @@
 import type { FpSurface } from '../../blocker/types';
+import { FRAME_BRIDGE } from '../../config';
 import { setDocumentShells } from '../../rewriteHTML';
 import { codecParts } from '../../wasm/codec';
 import { codecInstanceParts } from '../../wasm/codecInstanceStub';
@@ -288,12 +289,35 @@ export function addClientModules(client: DocumentClient) {
 	// opt-in DOM identifier and CSS selector obfuscation (ControllerInit.obfuscateDom):
 	// added only when enabled, so normal browsing tabs evaluate nothing
 	if (client.config.obfuscateDom) client.addModule(ObfuscateDomStandIn);
+	if (client.config.frameBridge) client.addModule(FrameBridgeModule);
 }
 
 class ObfuscateDomStandIn extends Module<DocumentClient> {
 	apply() {
 		const key = this.client.config.obfuscateDom;
 		if (key) deferred('obfuscateDomHooks')(this.client, key);
+	}
+}
+
+class FrameBridgeModule extends Module<DocumentClient> {
+	apply() {
+		const name = this.client.config.frameBridge;
+		if (!name) return;
+		const client = this.client;
+		try {
+			Reflect.defineProperty(client.global, name, {
+				configurable: true,
+				enumerable: false,
+				writable: false,
+				value: (payload: unknown) => {
+					client.postToHost({
+						[FRAME_BRIDGE]: { directory: client.directory, data: payload },
+					});
+				},
+			});
+		} catch {
+			// non-configurable name
+		}
 	}
 }
 

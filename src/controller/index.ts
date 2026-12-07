@@ -4,6 +4,13 @@ import type {
 } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
 import {
+	maskAdblockSnapshot,
+	maskAdblockSnapshotSync,
+	SNAPSHOT_MASK_PREFIX,
+	SNAPSHOT_MASK_XOR,
+	unmaskAdblockSnapshot,
+} from '../blocker/snapshotMask';
+import {
 	ADBLOCK_PORT,
 	resolveAdblockOptions,
 	withAdblockLists,
@@ -22,6 +29,7 @@ import {
 	Config,
 	ConfigCodec,
 	DEFAULT_ASSETS,
+	FRAME_BRIDGE,
 	WASM_ASSETS,
 	type BundleAsset,
 	type HostGeometry,
@@ -666,6 +674,15 @@ export interface ControllerInit {
 	 */
 	obfuscateDom?: boolean;
 	/**
+	 * Expose a host-bridge function inside proxied frames so embedded frames
+	 * can send structured messages back to the host controller via
+	 * `onFrameMessage` / `'framemessage'` without `hooks.init.pre`. Pass `true`
+	 * for `window.__stompBridge(payload)` or a custom global property name.
+	 */
+	frameBridge?: boolean | string;
+	/** Called when a proxied frame (top-level or nested) sends a message via `frameBridge`. */
+	onFrameMessage?: (data: unknown, frame: Frame | null) => void;
+	/**
 	 * sandbox flags for proxied frames, default `DEFAULT_SANDBOX`. Same-origin
 	 * frames are not a security boundary, but without a sandbox the browser
 	 * lets `<a target="_top">`, `<form target="_parent">` and
@@ -1234,6 +1251,13 @@ export type { StaleInfo };
 export { BUILD } from '../version';
 export type { Assets } from '../config';
 export { DEFAULT_ASSETS } from '../config';
+export {
+	maskAdblockSnapshot,
+	maskAdblockSnapshotSync,
+	SNAPSHOT_MASK_PREFIX,
+	SNAPSHOT_MASK_XOR,
+	unmaskAdblockSnapshot,
+};
 export type { HelperNames } from '../helperNames';
 export type {
 	HookContext,
@@ -1594,6 +1618,8 @@ export class StompController extends EventTarget {
 			updateViaCache?: ServiceWorkerUpdateViaCache;
 			/** the profile whose stores the worker keeps (ControllerInit.profile) */
 			profile?: string;
+			/** how long to wait for the requested script to activate (ms); default REGISTER_WAIT_MS */
+			timeoutMs?: number;
 		} = {},
 	): Promise<ServiceWorkerRegistration> {
 		if (!('serviceWorker' in navigator)) throw noServiceWorkers();
@@ -1602,17 +1628,72 @@ export class StompController extends EventTarget {
 			: defaultDirectory();
 		const profile = checkProfile(options.profile);
 		bootEarly(scope, options.assets, profile);
-		const registration = await navigator.serviceWorker.register(
-			serviceWorkerScript(scope, options.assets, profile),
-			{ scope: scope.href, updateViaCache: options.updateViaCache ?? 'none' },
-		);
+		const scriptPath = serviceWorkerScript(scope, options.assets, profile);
+		const targetScript = new URL(scriptPath, location.href).href;
+		const registration = await navigator.serviceWorker.register(scriptPath, {
+			scope: scope.href,
+			updateViaCache: options.updateViaCache ?? 'none',
+		});
+		const waitMs =
+			typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+				? options.timeoutMs
+				: REGISTER_WAIT_MS;
+		// When upgrading to a new stamped SW (sw.<stamp>.js), registration.active
+		// may still be the old worker while the new one is installing/waiting (or
+		// arriving via updatefound). Wait for the target script to activate
+		// without ever calling unregister() while installing/waiting.
+		const waitTarget = async (): Promise<void> => {
+			if (
+				registration.active?.scriptURL === targetScript &&
+				!registration.installing &&
+				!registration.waiting
+			)
+				return;
+			const pending =
+				(registration.installing?.scriptURL === targetScript
+					? registration.installing
+					: null) ||
+				(registration.waiting?.scriptURL === targetScript
+					? registration.waiting
+					: null) ||
+				registration.installing ||
+				registration.waiting;
+			if (pending) {
+				await activated(pending);
+				return;
+			}
+			if (registration.active?.scriptURL === targetScript) return;
+			// Old worker is still active and updatefound has not fired yet
+			await new Promise<void>((resolve) => {
+				const onFound = () => {
+					const incoming = registration.installing;
+					if (!incoming) return;
+					if (incoming.scriptURL && incoming.scriptURL !== targetScript) return;
+					registration.removeEventListener('updatefound', onFound);
+					activated(incoming).then(
+						() => resolve(),
+						() => resolve(),
+					);
+				};
+				registration.addEventListener('updatefound', onFound);
+				// Re-check in case installing/active flipped before listener attached
+				const now = registration.installing || registration.waiting;
+				if (now) {
+					registration.removeEventListener('updatefound', onFound);
+					activated(now).then(
+						() => resolve(),
+						() => resolve(),
+					);
+				} else if (registration.active?.scriptURL === targetScript) {
+					registration.removeEventListener('updatefound', onFound);
+					resolve();
+				}
+			});
+		};
 		// a worker stuck in installing must not hang the host: the controller
 		// then speaks to what the registration has (never-block, as for a
 		// build mismatch)
-		await Promise.race([
-			activated(registrationWorker(registration)).catch(() => {}),
-			sleep(REGISTER_WAIT_MS),
-		]);
+		await Promise.race([waitTarget().catch(() => {}), sleep(waitMs)]);
 		return registration;
 	}
 	/** the registration the host gave, when it did */
@@ -1852,6 +1933,11 @@ export class StompController extends EventTarget {
 			...(init.assets ? { assets: init.assets } : {}),
 			...(init.adblock !== false ? { adblock: true } : {}),
 			...(init.obfuscateDom ? { obfuscateDom: mintObfuscateKey() } : {}),
+			...(init.frameBridge === true
+				? { frameBridge: '__stompBridge' }
+				: typeof init.frameBridge === 'string' && init.frameBridge
+					? { frameBridge: init.frameBridge }
+					: {}),
 			// the client's name is this controller's own unless the host chose
 			// one: a page that could name it would reach the real windows it
 			// holds (see mintClientName). The others are the host origin's own
@@ -2094,6 +2180,35 @@ export class StompController extends EventTarget {
 			if (event.origin !== location.origin && !this.#sites?.has(event.origin))
 				return;
 			const found = frameOfSource(this.frames, event.source);
+			// Handle frameBridge before the `found` / `nested` guards so nested
+			// iframes (including cross-controller ad frames mounted inside another
+			// controller's slot) still reach their owning controller via directory.
+			if (
+				typeof event.data === 'object' &&
+				event.data !== null &&
+				FRAME_BRIDGE in event.data
+			) {
+				const envelope = (
+					event.data as Record<string, { directory?: unknown; data?: unknown }>
+				)[FRAME_BRIDGE];
+				if (
+					envelope &&
+					typeof envelope === 'object' &&
+					envelope.directory === this.config.directory
+				) {
+					const bridgeFrame = found?.frame ?? null;
+					init.onFrameMessage?.(envelope.data, bridgeFrame);
+					this.dispatchEvent(
+						new CustomEvent('framemessage', {
+							detail: { data: envelope.data, frame: bridgeFrame },
+						}),
+					);
+					bridgeFrame?.dispatchEvent(
+						new CustomEvent('framemessage', { detail: envelope.data }),
+					);
+				}
+				return;
+			}
 			if (!found) return;
 			const { frame, nested } = found;
 			// a document of the frame got a user activation: read it now
@@ -2207,14 +2322,25 @@ export class StompController extends EventTarget {
 				port.onmessage = (msgEvent) => {
 					const msg = msgEvent.data as {
 						type?: string;
+						hidden?: boolean;
 						slotId?: string;
 						kind?: AdSlotKind;
 						width?: number;
 						height?: number;
 						source?: 'cosmetic' | 'shim';
 					} | null;
+					if (!msg) return;
+					if (msg.type === 'visibility') {
+						const hidden = Boolean(msg.hidden);
+						this.dispatchEvent(
+							new CustomEvent('advisibility', { detail: { hidden, frame } }),
+						);
+						frame.dispatchEvent(
+							new CustomEvent('advisibility', { detail: { hidden } }),
+						);
+						return;
+					}
 					if (
-						!msg ||
 						msg.type !== 'slot' ||
 						typeof msg.slotId !== 'string' ||
 						typeof msg.kind !== 'string' ||
@@ -3860,10 +3986,31 @@ export class StompController extends EventTarget {
 		this.dispatchEvent(new CustomEvent('carrier', { detail: info }));
 	};
 	/** resolves once the service worker has created a server for this controller */
-	async wait(): Promise<void> {
+	async wait(timeoutMs = 15000): Promise<void> {
 		// a worker the browser stopped answers once something starts it
 		if (this.lastHandshake && !this.isReady) this.#wake();
-		await this.#ready;
+		if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || this.isReady) {
+			await this.#ready;
+			return;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			await Promise.race([
+				this.#ready,
+				new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						this.close();
+						reject(
+							new Error(
+								`StompController.wait() timed out after ${timeoutMs} ms`,
+							),
+						);
+					}, timeoutMs);
+				}),
+			]);
+		} finally {
+			if (timer !== undefined) clearTimeout(timer);
+		}
 	}
 	/** a hook that threw in a realm, or a hook URL that failed: callback and `hookerror` event */
 	#reportHookError(info: HookErrorInfo, frame: Frame | null) {
@@ -4226,6 +4373,7 @@ export class StompController extends EventTarget {
 				enabled: true,
 				mode: next.mode ?? 'block',
 				maxSlots: next.maxSlots ?? 4,
+				lazyMount: !!next.lazyMount,
 			});
 		await this.#ready;
 		await this.#call('adblock', { init: next });

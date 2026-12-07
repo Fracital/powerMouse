@@ -267,6 +267,8 @@ export default class Client {
 	blocking: boolean;
 	/** per-session hex key for DOM identifier and CSS selector obfuscation (config.obfuscateDom) */
 	obfuscateDom?: string;
+	/** global host-bridge function name exposed in proxied frames (config.frameBridge) */
+	frameBridge?: string;
 	/** the host's page is cross-origin isolated (config.isolated; src/isolation.ts) */
 	hostIsolated: boolean;
 	/**
@@ -1109,6 +1111,7 @@ export default class Client {
 		}
 		this.blocking = !!init.adblock;
 		this.obfuscateDom = init.obfuscateDom;
+		this.frameBridge = init.frameBridge;
 		this.hostIsolated = !!init.isolated;
 		this.fingerprintOn = init.fingerprintOn ?? [...FP_DEFAULT_ON_SURFACES];
 		this.fingerprintSeed = init.fingerprintSeed ?? 0;
@@ -1221,6 +1224,7 @@ export default class Client {
 			...(this.assets ? { assets: this.assets } : {}),
 			...(this.blocking ? { adblock: true } : {}),
 			...(this.obfuscateDom ? { obfuscateDom: this.obfuscateDom } : {}),
+			...(this.frameBridge ? { frameBridge: this.frameBridge } : {}),
 			...(this.hostIsolated ? { isolated: true } : {}),
 			...(sameSurfaceSet(this.fingerprintOn, FP_DEFAULT_ON_SURFACES)
 				? {}
