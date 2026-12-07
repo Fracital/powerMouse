@@ -676,14 +676,13 @@ function start(
 		if (!event.isTrusted || (event as PageTransitionEvent).persisted) return;
 		replacer?.destroy();
 		replacer = null;
-		const p = port;
-		port = null;
 		try {
 			observer.disconnect();
-			if (p) {
-				p.postMessage({ type: 'close' });
-				p.onmessage = null;
-				p.close();
+			if (port) {
+				port.postMessage({ type: 'close' });
+				port.onmessage = null;
+				port.close();
+				port = null;
 			}
 		} catch (error) {
 			// ignore

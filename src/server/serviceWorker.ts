@@ -1570,27 +1570,35 @@ function handleMessage(event: ExtendableMessageEvent) {
 				? controllers.get(message.directory)
 				: undefined;
 		const ready = ref?.ready;
-		if (
-			!reply ||
-			!ref ||
-			!ready ||
-			!source?.url.startsWith(`${location.origin}${ref.directory}`)
-		) {
+		if (!reply || !ref || !ready || !source) {
 			reply?.postMessage(null);
-			return;
-		}
-		const real = ready.realURL(source.url);
-		let site: string;
-		try {
-			site =
-				nestedTopOf(new URL(source.url).pathname, ref.directory, ready.codec) ??
-				new URL(real).origin;
-		} catch (error) {
-			reply.postMessage(null);
 			return;
 		}
 		const name = 'name' in message ? String(message.name) : '';
 		const work = (async () => {
+			let real: string;
+			let site: string;
+			if (source.url.startsWith(`${location.origin}${ref.directory}`)) {
+				real = ready.realURL(source.url);
+				try {
+					site =
+						nestedTopOf(
+							new URL(source.url).pathname,
+							ref.directory,
+							ready.codec,
+						) ?? new URL(real).origin;
+				} catch (error) {
+					return null;
+				}
+			} else {
+				// Dialing-mode call page (just-call-stomp): its URL is the call
+				// page's, not a route under ref.directory; the worker bound its
+				// real origin and top site via bindCalled/srcdocVouches.
+				const bound = await boundClient(source.id, true);
+				if (!bound) return null;
+				real = bound.client.href;
+				site = bound.top ?? bound.client.origin;
+			}
 			if (message.op === 'states')
 				return documentStates(site, hintsDocument(source.id, source.url));
 			// the document's own origin, not its top's: an origin's ids are

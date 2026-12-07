@@ -274,16 +274,15 @@ export function initLoads(client: Client) {
 	// Gecko's cycle collector can reclaim this realm and its subframes
 	// instead of pinning every navigated-away document via LOAD_CHANNEL.
 	const onHide = (event: Event) => {
-		if (!event.isTrusted || (event as PageTransitionEvent).persisted) return;
-		const p = port;
-		port = null;
-		if (!p) return;
+		if (!event.isTrusted || (event as PageTransitionEvent).persisted || !port)
+			return;
 		try {
-			Reflect.apply(taken.portPost, p, [null, []]);
-			Reflect.apply(taken.portClose, p, []);
+			Reflect.apply(taken.portPost, port, [null, []]);
+			Reflect.apply(taken.portClose, port, []);
 		} catch (error) {
 			// ignore
 		}
+		port = null;
 	};
 	const listenHide = () =>
 		Reflect.apply(taken.listen, globalThis, ['pagehide', onHide, true]);

@@ -113,7 +113,8 @@ export default class PermissionsModule extends Module<DocumentClient> {
 		const statusPrototype = global.PermissionStatus?.prototype;
 		if (!permissions || !statusPrototype) return;
 		const proxyModule = client.getModule(ProxyModule)!;
-		const routed = client.routedClient() as DocumentClient | null;
+		const routed = (client.routedClient() ??
+			client.calledClient()) as DocumentClient | null;
 		const nativeQuery = permissions.query;
 		const stateDescriptor = Reflect.getOwnPropertyDescriptor(
 			statusPrototype,
