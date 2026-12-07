@@ -185,6 +185,8 @@
 					dynExtra: dyn.getAttribute('data-ad-extra'),
 					dynColor: getComputedStyle(dyn).color,
 					ruleSelector: dynStyle.sheet.cssRules[0]?.selectorText,
+					ruleCssText: dynStyle.sheet.cssRules[0]?.cssText,
+					styleTextContent: document.querySelector('style')?.textContent,
 					extColor: cs.color,
 					extBg: cs.backgroundColor,
 					extBorder: cs.borderTopWidth,

@@ -5,6 +5,7 @@
 import {
 	deobfuscateAttrName,
 	deobfuscateClassList,
+	deobfuscateCSS,
 	deobfuscateId,
 	deobfuscateSelector,
 	deobfuscateToken,
@@ -156,6 +157,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 	// --- Client hooks used by DOMContentHooks, DOMHooks, CSSOM, Adblock ---
 
 	client.obfuscateCSS = (css: string) => obfuscateCSS(css, key, prefix);
+	client.deobfuscateCSS = (css: string) => deobfuscateCSS(css, key);
 	client.obfuscateSelector = (sel: string) =>
 		obfuscateSelector(sel, key, prefix);
 	client.deobfuscateAttr = (name: string, value: string) =>

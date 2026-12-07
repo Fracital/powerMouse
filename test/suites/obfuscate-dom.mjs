@@ -272,6 +272,16 @@ ok(
 	}),
 );
 ok(
+	'obfuscateDom: CSSRule.cssText and <style>.textContent deobfuscate selectors',
+	r?.ruleCssText?.includes('#dyn-ad') &&
+		r?.ruleCssText?.includes('.dyn-cls') &&
+		r?.styleTextContent?.includes('#inline-ad'),
+	JSON.stringify({
+		ruleCssText: r?.ruleCssText,
+		styleTextContent: r?.styleTextContent?.slice(0, 120),
+	}),
+);
+ok(
 	'obfuscateDom: about:blank and srcdoc SafeFrames read original identifiers and match CSS',
 	r?.blank?.id === 'blank-ad' &&
 		r?.blank?.cls === 'adsbygoogle' &&

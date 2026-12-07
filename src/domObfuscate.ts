@@ -691,16 +691,11 @@ function isSpaceCode(code: number): boolean {
 	return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
 }
 
-/**
- * Rewrite selectors across a full CSS stylesheet (or rule), leaving
- * declaration values, hex colors, strings, comments, `@keyframes`, and
- * `@font-face` untouched while recursing into `@media`/`@supports`/`@layer`/
- * `@container`/`@scope`.
- */
-export function obfuscateCSS(
+function transformCSS(
 	css: string,
 	key: string,
-	markerPrefix = '',
+	encode: boolean,
+	markerPrefix: string,
 ): string {
 	if (!css) return css;
 	const parts: string[] = [];
@@ -750,13 +745,13 @@ export function obfuscateCSS(
 						? prelude.replace(
 								/\(([^)]*)\)/g,
 								(_, inner) =>
-									`(${transformSelector(inner, key, true, markerPrefix)})`,
+									`(${transformSelector(inner, key, encode, markerPrefix)})`,
 							)
 						: prelude;
 				parts.push(
 					transformedPrelude,
 					'{',
-					obfuscateCSS(body, key, markerPrefix),
+					transformCSS(body, key, encode, markerPrefix),
 					hasClose ? '}' : '',
 				);
 			} else {
@@ -789,17 +784,17 @@ export function obfuscateCSS(
 		const blockEnd = findBlockEnd(css, j);
 		// Call transformSelector directly so one-shot stylesheet rules do not
 		// thrash selCache used by JS querySelector/matches calls.
-		parts.push(transformSelector(selectorText, key, true, markerPrefix));
+		parts.push(transformSelector(selectorText, key, encode, markerPrefix));
 		// Fast-path: 99% of CSS rules have no nested `{` inside their block.
 		// When native CSS Nesting is present (`.card { &.active { ... } }`),
-		// recurse into the block to obfuscate nested selectors and at-rules.
+		// recurse into the block to transform nested selectors and at-rules.
 		const innerClose =
 			css.charCodeAt(blockEnd - 1) === 125 ? blockEnd - 1 : blockEnd;
 		const nestedBrace = css.indexOf('{', j + 1);
 		if (nestedBrace !== -1 && nestedBrace < innerClose) {
 			parts.push(
 				'{',
-				obfuscateCSS(css.slice(j + 1, innerClose), key, markerPrefix),
+				transformCSS(css.slice(j + 1, innerClose), key, encode, markerPrefix),
 				innerClose < blockEnd ? '}' : '',
 			);
 		} else {
@@ -808,6 +803,25 @@ export function obfuscateCSS(
 		i = blockEnd;
 	}
 	return parts.join('');
+}
+
+/**
+ * Rewrite selectors across a full CSS stylesheet (or rule), leaving
+ * declaration values, hex colors, strings, comments, `@keyframes`, and
+ * `@font-face` untouched while recursing into `@media`/`@supports`/`@layer`/
+ * `@container`/`@scope` and native CSS Nesting blocks.
+ */
+export function obfuscateCSS(
+	css: string,
+	key: string,
+	markerPrefix = '',
+): string {
+	return transformCSS(css, key, true, markerPrefix);
+}
+
+/** Reverse `obfuscateCSS` back to original selectors for CSSOM / `<style>` readback. */
+export function deobfuscateCSS(css: string, key: string): string {
+	return transformCSS(css, key, false, '');
 }
 
 export interface DynamicAttrFilter {

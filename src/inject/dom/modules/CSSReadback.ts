@@ -42,14 +42,18 @@ export default class CSSReadbackModule extends Module<DocumentClient> {
 				}),
 			});
 		};
-		const css = (value: string) => unrouteCSS(client, value);
+		const css = (value: string) => {
+			const unrouted = unrouteCSS(client, value);
+			return client.deobfuscateCSS ? client.deobfuscateCSS(unrouted) : unrouted;
+		};
 		const url = (value: string) => unrouteURL(client, value) ?? value;
 
 		// rules and sheets: a rule is the browser's serialisation of what it
 		// parsed, whose url() is quoted whatever the page wrote
-		unrouteStringGetter(global.CSSRule?.prototype, 'cssText', (value) =>
-			unrouteCSS(client, value, true),
-		);
+		unrouteStringGetter(global.CSSRule?.prototype, 'cssText', (value) => {
+			const unrouted = unrouteCSS(client, value, true);
+			return client.deobfuscateCSS ? client.deobfuscateCSS(unrouted) : unrouted;
+		});
 		unrouteStringGetter(global.StyleSheet?.prototype, 'href', url);
 		unrouteStringGetter(global.CSSImportRule?.prototype, 'href', url);
 

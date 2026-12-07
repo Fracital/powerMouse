@@ -4351,6 +4351,7 @@ export default class DocumentClient extends Client {
 	obfuscateElement?: (element: Element, names: string[]) => void;
 	deobfuscateElement?: (element: Element) => void;
 	obfuscateCSS?: (css: string) => string;
+	deobfuscateCSS?: (css: string) => string;
 	obfuscateSelector?: (selector: string) => string;
 	deobfuscateAttr?: (name: string, value: string) => string;
 	obfuscateAttrName?: (name: string) => string;

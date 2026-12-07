@@ -565,9 +565,47 @@ export function createAdReplace(
 		]) as number;
 	};
 
+	// Walk up ancestors (up to 4 levels) so if uBlock hides an outer ad wrapper
+	// (e.g. <aside class="ad-wrap"> around <div class="ad-config-wrap">), we
+	// mount our replacement host outside the hidden wrapper instead of inside it.
+	const visibleAnchor = (origin: Element): Element => {
+		let anchor = origin;
+		let p = parentOf(origin);
+		for (let depth = 0; p && depth < 4; depth++, p = parentOf(p)) {
+			const tag = tagOf(p);
+			if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN') break;
+			try {
+				const cs = Reflect.apply(natives.getComputedStyle, global, [
+					p,
+				]) as CSSStyleDeclaration;
+				const disp = String(
+					Reflect.apply(natives.getPropertyValue, cs, ['display']) || '',
+				);
+				if (disp === 'none' && parentOf(p)) anchor = p;
+			} catch {
+				break;
+			}
+		}
+		return anchor;
+	};
+
 	const revealHost = (record: SlotRecord) => {
 		if (destroyed || !record.host || record.revealed) return;
 		record.revealed = true;
+		const anchor = visibleAnchor(record.origin);
+		if (
+			anchor !== record.origin &&
+			parentOf(record.host) !== parentOf(anchor)
+		) {
+			try {
+				Reflect.apply(natives.insertAdjacentElement, anchor, [
+					'afterend',
+					record.host,
+				]);
+			} catch {
+				// ignore
+			}
+		}
 		setStyleProp(record.host, 'position', 'static', 'important');
 		setStyleProp(record.host, 'left', 'auto', 'important');
 		setStyleProp(record.host, 'top', 'auto', 'important');
@@ -642,10 +680,8 @@ export function createAdReplace(
 		// setter so STomp's DOM hooks never rewrite the host's first-party ad URL.
 		Reflect.apply(natives.iframeSrcSet, iframe, [url]);
 		Reflect.apply(natives.appendChild, shadow, [iframe]);
-		Reflect.apply(natives.insertAdjacentElement, record.origin, [
-			'afterend',
-			host,
-		]);
+		const anchor = visibleAnchor(record.origin);
+		Reflect.apply(natives.insertAdjacentElement, anchor, ['afterend', host]);
 		record.host = host;
 	};
 
@@ -681,7 +717,29 @@ export function createAdReplace(
 					changed = true;
 				}
 			}
-			if (changed) cachedChunks = null;
+			if (changed) {
+				cachedChunks = null;
+				// If a newly arrived generic cosmetic rule hid an outer wrapper around
+				// an already-mounted host (e.g. ##.ad-wrap on NPR), promote the host
+				// outside the hidden wrapper so the ad stays visible.
+				for (const rec of slots.values()) {
+					if (!rec.host || !connected(rec.origin)) continue;
+					const anchor = visibleAnchor(rec.origin);
+					if (
+						anchor !== rec.origin &&
+						parentOf(rec.host) !== parentOf(anchor)
+					) {
+						try {
+							Reflect.apply(natives.insertAdjacentElement, anchor, [
+								'afterend',
+								rec.host,
+							]);
+						} catch {
+							// ignore
+						}
+					}
+				}
+			}
 			scheduleScan();
 		},
 		scan: scheduleScan,

@@ -51,8 +51,13 @@ export class BlockerInstance {
 					if (bytes === undefined) {
 						const domain = registrableDomain(host);
 						bytes = domain === null ? null : encoder.encode(domain);
-						if (this.#domainCache.size >= DOMAIN_CACHE_LIMIT)
-							this.#domainCache.clear();
+						if (this.#domainCache.size >= DOMAIN_CACHE_LIMIT) {
+							let drop = DOMAIN_CACHE_LIMIT >>> 2;
+							for (const k of this.#domainCache.keys()) {
+								this.#domainCache.delete(k);
+								if (--drop <= 0) break;
+							}
+						}
 						this.#domainCache.set(host, bytes);
 					}
 					if (bytes === null || bytes.length > len) return -1;
