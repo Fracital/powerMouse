@@ -256,9 +256,11 @@ export default class CanvasTaintModule extends Module<DocumentClient> {
 			else if (media) return mediaCrossed(element, last.real, hasData);
 			return last.taints;
 		};
+		const isView = global.ArrayBuffer.isView;
 		/** whether drawing `source` taints the canvas it is drawn into */
 		const taints = (source: unknown, hasData = false): boolean => {
-			if (source === null || typeof source !== 'object') return false;
+			if (source === null || typeof source !== 'object' || isView(source))
+				return false;
 			if (taintedSources.has(source) || taintedCanvases.has(source))
 				return true;
 			switch (kindOf(source)) {

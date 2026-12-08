@@ -106,11 +106,15 @@ export async function gatedCall(
 	if (!ctx.allowed(name)) return ctx.browserRefuses(name) ? call() : refuse();
 	const answer = await ctx.request([name]);
 	if (!answer.call) return answer.blocked ? call() : refuse();
+	let granted = false;
 	try {
-		return await call();
+		const result = await call();
+		granted = errorName !== '';
+		return result;
 	} finally {
-		// the browser's state says how its prompt ended
-		void answer.settle(false);
+		// granted on success (for APIs that reject on denial); otherwise the
+		// browser's own permission state says how its prompt ended
+		void answer.settle(granted);
 	}
 }
 

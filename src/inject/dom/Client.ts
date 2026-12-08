@@ -4116,7 +4116,12 @@ export default class DocumentClient extends Client {
 				{ tail: named === rewritten ? '' : sourceURL, place },
 				rewritten,
 			);
-			if (parsed && code && named.length >= LARGE_WRITTEN_SCRIPT)
+			if (
+				parsed &&
+				code &&
+				named.length >= LARGE_WRITTEN_SCRIPT &&
+				named.length <= 2 * 1024 * 1024
+			)
 				void hashWritten(code, named);
 			const text = named.replace(/<\/script/gi, '<\\/script');
 			write(text);
@@ -4950,8 +4955,10 @@ export default class DocumentClient extends Client {
 				} catch (error) {
 					// not a table: everything is rewritten here
 				}
-			job.received += markup;
-			this.markupSoFar = job.received;
+			if (job.received.length < 524288) {
+				job.received += markup.slice(0, 524288 - job.received.length);
+				this.markupSoFar = job.received;
+			}
 			const stream = job.stream;
 			if (stream) stream.add(markup, end);
 			else if (end) {

@@ -460,8 +460,12 @@ export default class WebRTCStack {
 			if (shared.made.length >= MAX_CONNECTIONS) {
 				const alive: WeakRef<object>[] = [];
 				for (let i = 0; i < shared.made.length; i++)
-					if (Reflect.apply(weakDeref, shared.made[i], []))
-						alive[alive.length] = shared.made[i];
+					try {
+						if (Reflect.apply(weakDeref, shared.made[i], []))
+							alive[alive.length] = shared.made[i];
+					} catch (error) {
+						// dead WeakRef wrapper
+					}
 				shared.made = alive;
 			}
 			// the refused one counts as well, until it is collected

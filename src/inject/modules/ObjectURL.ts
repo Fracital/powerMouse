@@ -54,7 +54,9 @@ export default class ObjectURLModule extends Module<Client> {
 		// sent by the routed document of its origin, as #register's message:
 		// the worker reads the sender's origin from its URL (an about:blank
 		// child's names none)
-		const routed = own.isDOM ? own.routedClient() : null;
+		const routed = own.isDOM
+			? (own.routedClient() ?? own.calledClient())
+			: null;
 		const client =
 			routed && routed.url.url.origin === own.url.url.origin ? routed : own;
 		if ((!handsBytes && !asked) || (client.isDOM && !client.controlled)) return;
@@ -213,7 +215,9 @@ export default class ObjectURLModule extends Module<Client> {
 				!mintedURLs.has(href)
 			)
 				return `blob:null/${uuid}`;
-			const script = /^js:(generic|genericModule|worker)$/.exec(kind)?.[1];
+			const script = /^js:(generic|genericModule|worker|workletModule)$/.exec(
+				kind,
+			)?.[1];
 			const html = isDocumentKind(kind);
 			if (!script && kind !== 'css' && !html) return null;
 			const blob = blobOf(href);
@@ -253,16 +257,18 @@ export default class ObjectURLModule extends Module<Client> {
 			// worker imports) runs whatever the Blob's type, as natively:
 			// `wjs` is served as JavaScript
 			const kindOf =
-				script === 'genericModule'
-					? 'module'
-					: script === 'worker' ||
-						  (script &&
-								typeof (client.global as { importScripts?: unknown })
-									.importScripts === 'function')
-						? 'wjs'
-						: script
-							? 'js'
-							: 'css';
+				script === 'workletModule'
+					? 'worklet'
+					: script === 'genericModule'
+						? 'module'
+						: script === 'worker' ||
+							  (script &&
+									typeof (client.global as { importScripts?: unknown })
+										.importScripts === 'function')
+							? 'wjs'
+							: script
+								? 'js'
+								: 'css';
 			const routed = `${directory}blob~${kindOf}${at}/${codec.encode(pageBlobURL(href))}`;
 			if (script === 'genericModule' && blob) modules.set(href, routed);
 			return routed;

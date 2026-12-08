@@ -1060,18 +1060,25 @@ export function earlierWindows(
 						groupClient?: {
 							freshRegistry?: {
 								frames: WeakMap<Element, { windows: WeakRef<Window>[] }>;
+								weakRef?: WeakRefConstructor;
 							};
 						};
 				  }
 				| undefined;
-			const record =
-				element && client?.groupClient?.freshRegistry?.frames.get(element);
+			const fresh = client?.groupClient?.freshRegistry;
+			const record = element && fresh?.frames.get(element);
 			if (!record) return [];
-			// held weakly: the ones nothing holds any more are gone
+			// held weakly: the ones nothing holds any more are gone (use the
+			// registry's own WeakRef.prototype.deref for Firefox cross-realm refs)
+			const deref = fresh?.weakRef?.prototype.deref ?? weakDeref;
 			const live: Window[] = [];
 			for (const ref of record.windows) {
-				const held = Reflect.apply(weakDeref, ref, []) as Window | undefined;
-				if (held) live.push(held);
+				try {
+					const held = Reflect.apply(deref, ref, []) as Window | undefined;
+					if (held) live.push(held);
+				} catch (error) {
+					// cross-realm dead object
+				}
 			}
 			return live.reverse();
 		} catch (error) {

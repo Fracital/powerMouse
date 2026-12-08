@@ -68,7 +68,6 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 			navigation?: EventTarget;
 		};
 		const navigation = global.navigation;
-		if (!navigation) return;
 		// as they are now, before the page could replace them
 		const opener = (() => {
 			try {
@@ -212,7 +211,7 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 						? deferred('judgeAcross')(this.client, event, destination, send)
 						: null
 			: null;
-		navigation.addEventListener('navigate', (event) => {
+		navigation?.addEventListener('navigate', (event) => {
 			const navigate = event as Event & {
 				destination?: { url: string; sameDocument: boolean };
 			};

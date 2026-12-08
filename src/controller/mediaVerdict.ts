@@ -57,6 +57,13 @@ async function verdictOf(constraints: unknown): Promise<MediaVerdict | null> {
 		let request: Promise<MediaStream>;
 		try {
 			document.documentElement.appendChild(frame);
+			// Firefox has no document.featurePolicy and ignores iframe allow=
+			// deny for about:blank here, so probing would open mic/camera
+			// hardware or hang for VERDICT_MS instead of returning a policy
+			// refusal immediately
+			const doc = frame.contentDocument as
+				(Document & { featurePolicy?: unknown }) | null;
+			if (!doc?.featurePolicy) return null;
 			const media = frame.contentWindow?.navigator.mediaDevices;
 			if (!media) return null;
 			request = media.getUserMedia(constraints as MediaStreamConstraints);

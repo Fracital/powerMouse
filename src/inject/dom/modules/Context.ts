@@ -21,7 +21,12 @@ import DocumentClient, {
 	type AcrossNavigation,
 } from '../Client';
 import { deferred } from '../deferred';
-import { frameDestination, frameOfHeld, heldBefore } from '../freshContext';
+import {
+	frameDestination,
+	frameOfHeld,
+	heldBefore,
+	safeDeref,
+} from '../freshContext';
 import type { OtherCause, OtherNavigation } from '../navigateOther';
 import { foreignWindow, nativeOrigin, siteWindows } from '../siteWindows';
 
@@ -160,7 +165,7 @@ export function keepStandIn(
 	} as StandInHolder;
 	let last: StandInHolder | null = null;
 	for (let at = entry.holders ?? null; at; at = at.next)
-		if (at.module.deref()) last = at;
+		if (safeDeref(at.module)) last = at;
 		else if (last) last.next = at.next;
 		else entry.holders = at.next;
 	if (last) last.next = holder;
@@ -1103,7 +1108,7 @@ export default class ContextModule extends Module<DocumentClient> {
 		entry?: StandInEntry,
 		keeper: DocumentClient = this.client,
 	): RestrictedContext {
-		let restricted = entry?.standIn?.deref();
+		let restricted = safeDeref(entry?.standIn);
 		const made = restricted ? undefined : this.restrictContext(context, entry);
 		restricted ??= made!;
 		this.restricted.set(context, restricted);
@@ -1124,7 +1129,7 @@ export default class ContextModule extends Module<DocumentClient> {
 	#owner(entry: StandInEntry): ContextModule | null {
 		let previous: StandInHolder | null = null;
 		for (let holder = entry.holders; holder; holder = holder.next) {
-			const module = holder.module.deref();
+			const module = safeDeref(holder.module);
 			if (!module) {
 				if (previous) previous.next = holder.next;
 				else entry.holders = holder.next;

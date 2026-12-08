@@ -414,7 +414,7 @@ export function identityFlow({
 
 	// --- what the browser keeps of the site's sign-ins (src/server/identityStates.ts) ---
 
-	const routed = client.routedClient();
+	const routed = client.routedClient() ?? client.calledClient();
 	/**
 	 * Ask the service worker `message`, the answer handed to `heard` (the
 	 * promise resolves with nothing: what the browser keeps of the user's

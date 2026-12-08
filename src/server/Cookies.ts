@@ -279,11 +279,19 @@ function sameSiteAllows(
 			return true;
 		case 'strict':
 			return false;
-		case 'lax':
+		case 'lax': {
+			if (!context.navigation) return false;
+			const method = (context.method ?? 'GET').toUpperCase();
+			if (SAFE_METHODS.includes(method)) return true;
+			// Lax+POST 2-minute grace (Chromium/Firefox): cookies defaulted to
+			// Lax (no explicit SameSite attribute) still accompany top-level
+			// cross-site POST navigations (Apple Sign In, Microsoft form_post)
 			return (
-				!!context.navigation &&
-				SAFE_METHODS.includes((context.method ?? 'GET').toUpperCase())
+				method === 'POST' &&
+				cookie.sameSiteDefault === true &&
+				Date.now() - cookie.created < 120_000
 			);
+		}
 	}
 }
 

@@ -7299,7 +7299,7 @@ export function bundleRequested(client: string) {
 	bundleWaits.get(client)?.();
 }
 /** a page's blob: script or stylesheet (src/inject/modules/ObjectURL.ts): its kind, and the private URL's uuid */
-const BLOB_ROUTE = /^\/blob~(js|wjs|module|css)(?:~([\da-f-]{36}))?\//;
+const BLOB_ROUTE = /^\/blob~(js|wjs|module|worklet|css)(?:~([\da-f-]{36}))?\//;
 /**
  * the bytes of the Blob behind a blob: URL (its uuid) or an inline
  * document's (its token), which a realm that holds it hands over
@@ -8580,10 +8580,19 @@ export function registerRewrites(
 	// static import of a module the page made): routed the same way, by the
 	// page's URL, as the worker holds no Blob of the page's
 	setBlobRoute((kind, href, given) => {
-		const script = /^js:(generic|genericModule|workerModule)$/.exec(kind)?.[1];
+		const script =
+			/^js:(generic|genericModule|workerModule|workletModule)$/.exec(kind)?.[1];
 		if (!script && kind !== 'css') return null;
 		if (!/^blob:[^/]+\/\/[^/]+\/[\da-f-]{36}$/.test(given)) return null;
-		return `${rewriter.directory}blob~${script === 'generic' ? 'js' : script ? 'module' : 'css'}/${rewriter.codec.encode(given)}`;
+		const blobKind =
+			script === 'workletModule'
+				? 'worklet'
+				: script === 'generic'
+					? 'js'
+					: script
+						? 'module'
+						: 'css';
+		return `${rewriter.directory}blob~${blobKind}/${rewriter.codec.encode(given)}`;
 	}, true);
 
 	// a realm's bytes of a Blob behind a private URL (handedBlobs): kept as
@@ -8617,13 +8626,18 @@ export function registerRewrites(
 				: undefined;
 		let origin: string | undefined;
 		try {
-			origin = found?.url.startsWith('blob:')
-				? (await knownOriginOf(found.url))?.origin
-				: parseRoutedURL(
-						found?.url ?? '',
-						rewriter.codec,
-						`${location.origin}${rewriter.directory}`,
-					).url.url.origin;
+			if (found?.url.startsWith('blob:')) {
+				origin = (await knownOriginOf(found.url))?.origin;
+			} else if (found && isCallPage(found.url)) {
+				const bound = await boundClient(found.id, true);
+				origin = bound?.client.origin;
+			} else {
+				origin = parseRoutedURL(
+					found?.url ?? '',
+					rewriter.codec,
+					`${location.origin}${rewriter.directory}`,
+				).url.url.origin;
+			}
 		} catch (error) {
 			// not a routed document's nor a known blob: worker's
 		}
@@ -8710,8 +8724,13 @@ export function registerRewrites(
 		headers['content-type'] = utf8ContentType(
 			(kind !== 'wjs' && type) || 'text/javascript',
 		);
-		const module = kind === 'module';
-		const scriptType = module ? 'genericModule' : 'generic';
+		const worklet = kind === 'worklet';
+		const module = kind === 'module' || worklet;
+		const scriptType = worklet
+			? 'workletModule'
+			: module
+				? 'genericModule'
+				: 'generic';
 		// Offload UTF-8 blob scripts (such as multi-MB game/WASM workers) to
 		// the rewrite worker pool + direct WASM byte rewriter instead of
 		// blocking the service worker thread with UTF-16 decode/re-encode.

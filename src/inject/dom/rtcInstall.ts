@@ -121,7 +121,13 @@ export function rtcInstall(
 			value: WeakRef<() => void>;
 		};
 		if (step.done) break;
-		const other = Reflect.apply(captures.weakDeref, step.value, []);
+		let other: (() => void) | undefined;
+		try {
+			other = Reflect.apply(shared.weakRef.prototype.deref, step.value, []) as
+				(() => void) | undefined;
+		} catch (error) {
+			// cross-realm or dead WeakRef wrapper
+		}
 		if (other && other !== installNow)
 			try {
 				other();

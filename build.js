@@ -1618,9 +1618,12 @@ const POOLED_NAMES = [
 	'querySelectorAll',
 	'Element',
 	'HTMLFormElement',
+	'HTMLIFrameElement',
 	'postMessage',
 	'DOMException',
 	'HTMLScriptElement',
+	'getAttributeNames',
+	'createElement',
 	'dispatchEvent',
 	'EventTarget',
 ];

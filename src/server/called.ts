@@ -185,8 +185,8 @@ const callPageHTML = (
 	const most = ${MAX_URL};
 	const ancestors = location.ancestorOrigins;
 	const listed = ancestors && ancestors.length ? ancestors[0] : null;
-	// (Firefox lists a file: parent as this, and stamps its messages "null")
-	const above = listed === 'file://UNIVERSAL_FILE_URI_ORIGIN' ? 'null' : listed;
+	// (Firefox lists a file: parent as file://... and stamps its messages "null")
+	const above = listed && listed.startsWith('file:') ? 'null' : listed;
 	const here = ${at === null ? 'location.href' : JSON.stringify(at)};
 	const own = new URL(here).origin;
 	const scope = new URL('.', here).pathname;
@@ -247,7 +247,10 @@ const callPageHTML = (
 		const data = event.data;
 		const ports = event.ports;
 		if (settled || !event.isTrusted || parent === window || event.source !== parent ||
-			!origins.includes(event.origin) || (above !== null && event.origin !== above) ||
+			!origins.includes(event.origin) ||
+			(above !== null &&
+				event.origin !== above &&
+				!(above === 'null' && event.origin === 'file://')) ||
 			!data || typeof data !== 'object' || Object.keys(data).length !== 1 ||
 			typeof data[key] !== 'string' || !shape.test(data[key]) ||
 			!ports || ports.length !== 1 || pending.size >= 8) return;

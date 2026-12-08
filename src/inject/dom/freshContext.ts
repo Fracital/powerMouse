@@ -105,7 +105,6 @@ export function frameWindow(element: Element): Window | null {
 }
 
 const NativeWeakRef = WeakRef;
-const weakDeref = WeakRef.prototype.deref;
 
 /**
  * What the browsing context group keeps of the fresh contexts its frames
@@ -124,11 +123,22 @@ function registry(client: DocumentClient) {
 	});
 }
 
+/** safe cross-realm WeakRef.deref (Firefox rejects another realm's deref) */
+export function safeDeref<T extends object>(
+	ref: WeakRef<T> | undefined,
+): T | undefined {
+	try {
+		return ref?.deref();
+	} catch (error) {
+		return undefined;
+	}
+}
+
 /** the old windows of a frame's record still alive, latest last */
 function liveWindows(record: { windows: WeakRef<object>[] }): object[] {
 	const live: object[] = [];
 	for (const ref of record.windows) {
-		const window = Reflect.apply(weakDeref, ref, []) as object | undefined;
+		const window = safeDeref(ref);
 		if (window) live[live.length] = window;
 	}
 	return live;
@@ -162,8 +172,7 @@ export function recordFresh(
 	// (the refs of windows nothing holds any more go)
 	const kept: WeakRef<object>[] = [];
 	for (const ref of record.windows)
-		if (Reflect.apply(weakDeref, ref, []) !== undefined)
-			kept[kept.length] = ref;
+		if (safeDeref(ref) !== undefined) kept[kept.length] = ref;
 	kept[kept.length] = Reflect.construct(weakRef, [old]) as WeakRef<object>;
 	record.windows = kept;
 	elements.set(old, element);

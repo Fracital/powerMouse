@@ -149,13 +149,22 @@ export function windowOpen(
 			client.sandboxFlags === null ||
 			(client.allows('allow-popups') &&
 				client.allows('allow-popups-to-escape-sandbox'));
+		const features = args[2] === undefined ? '' : String(args[2]);
+		// popups that expect a Window handle and window.opener (OAuth login
+		// flows, named windows, sized dialogs) must stay real browser popups
+		// instead of being diverted to a host tab that returns null
+		const wantsPopup =
+			!/\b(noopener|noreferrer)\b/i.test(features) &&
+			(/\b(width|height|left|top|popup|innerwidth|innerheight|screenx|screeny)\b/i.test(
+				features,
+			) ||
+				(name !== '' && keyword !== '_blank'));
 		if (
 			client.config.openTab &&
 			routable &&
 			escapes &&
-			!['_self', '_top', '_parent', '_unfencedtop'].includes(
-				name.toLowerCase(),
-			) &&
+			!wantsPopup &&
+			!['_self', '_top', '_parent', '_unfencedtop'].includes(keyword) &&
 			// a frame of this page by that name: the browser navigates it,
 			// and a popup the tab opened (DocumentClient namedWindow)
 			!client.hasFrameNamed(name) &&
@@ -183,7 +192,10 @@ export function windowOpen(
 								client.url,
 								client.config,
 								false,
-								client.nestedRoute,
+								// only a navigation targeting an existing frame of this page is
+								// nested; a new popup window is top-level even when opened from
+								// an embedded OAuth button iframe
+								client.hasFrameNamed(name) ? client.nestedRoute : false,
 							);
 
 		// the proxied parent or top navigates from its own realm (see

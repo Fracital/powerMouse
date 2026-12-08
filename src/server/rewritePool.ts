@@ -157,16 +157,21 @@ export class RewritePool {
 		}
 		member.busy++;
 		member.load += size;
+		// Scale timeout with payload size for multi-MB bundles (e.g. TeaVM/Emscripten
+		// builds) so the worker finishes off-thread instead of being killed at 10s
+		// and falling back to blocking the service worker main thread.
+		const limit =
+			wait ??
+			Math.min(120_000, this.#timeout + Math.floor(size / (256 * 1024)) * 1000);
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
 			return await Promise.race([
 				member.rpc.call(method, request, transfer),
 				new Promise<never>((_, reject) => {
 					timer = setTimeout(() => {
-						if (wait === undefined)
-							this.#drop(member, `took over ${this.#timeout} ms`);
+						if (wait === undefined) this.#drop(member, `took over ${limit} ms`);
 						reject(new Error('rewrite worker timed out'));
-					}, wait ?? this.#timeout);
+					}, limit);
 				}),
 			]);
 		} catch (error) {

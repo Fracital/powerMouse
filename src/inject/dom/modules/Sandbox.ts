@@ -160,12 +160,12 @@ export default class SandboxModule extends Module<DocumentClient> {
 				// the proxied top went away
 			}
 			for (const reference of opened ?? []) {
-				const context = reference.deref();
 				try {
+					const context = reference.deref();
 					if (context && !context.closed && nameOf(context) === name)
 						return context;
 				} catch (error) {
-					// a window going away
+					// a window going away or dead cross-realm ref
 				}
 			}
 			return null;

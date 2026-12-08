@@ -78,6 +78,7 @@ export function switchesGroup(
 		policy === ''
 	)
 		return false;
+	if (policy === 'noopener-allow-popups') return true;
 	if (active === policy && activeOrigin === origin) return false;
 	return true;
 }

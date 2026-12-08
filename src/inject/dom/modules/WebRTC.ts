@@ -14,6 +14,7 @@ import {
 } from '../../snapshot';
 import type DocumentClient from '../Client';
 import { deferred } from '../deferred';
+import { safeDeref } from '../freshContext';
 import type {
 	Installed,
 	Members,
@@ -411,19 +412,23 @@ export default class WebRTCModule extends Module<DocumentClient> {
 		// the entries of documents that are gone go first, then this one's,
 		// made by the tables' own realm: one made by this document's WeakRef
 		// would keep this document alive with the tables
-		const entries = Reflect.apply(setValues, shared.installs, []);
-		for (;;) {
-			const step = Reflect.apply(setIteratorNext, entries, []) as {
-				done: boolean;
-				value: WeakRef<() => void>;
-			};
-			if (step.done) break;
-			if (!Reflect.apply(captures.weakDeref, step.value, []))
-				Reflect.apply(setDelete, shared.installs, [step.value]);
+		try {
+			const entries = Reflect.apply(setValues, shared.installs, []);
+			for (;;) {
+				const step = Reflect.apply(setIteratorNext, entries, []) as {
+					done: boolean;
+					value: WeakRef<() => void>;
+				};
+				if (step.done) break;
+				if (!safeDeref(step.value))
+					Reflect.apply(setDelete, shared.installs, [step.value]);
+			}
+			Reflect.apply(setAdd, shared.installs, [
+				Reflect.construct(shared.weakRef, [installNow]),
+			]);
+		} catch (error) {
+			// opener's shared table went away
 		}
-		Reflect.apply(setAdd, shared.installs, [
-			Reflect.construct(shared.weakRef, [installNow]),
-		]);
 
 		const standIns: StandIns = {
 			RTCPeerConnection: standIn(
