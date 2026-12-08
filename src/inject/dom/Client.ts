@@ -4125,7 +4125,7 @@ export default class DocumentClient extends Client {
 				void hashWritten(code, named);
 			const text = named.replace(/<\/script/gi, '<\\/script');
 			write(text);
-			sources?.set(text, source);
+			sources?.set(text.replace(/\r\n?/g, '\n'), source);
 		}
 	}
 	/**
@@ -4864,15 +4864,16 @@ export default class DocumentClient extends Client {
 			this.shellPending = false;
 			Reflect.apply(this.open, this.global.document, []);
 			opened?.();
+			// a script the parser has not run yet reads back as the page wrote
+			// it (Readback), until the page's markup is parsed; set before open
+			// listeners so adblock scriptlets (e.g. rpnt) never see raw rewrites
+			this.pendingScripts = job.sources;
+			if (job.sources) this.#watchParsed(this.global.document, job.sources);
 			runDocumentOpenListeners(this.global);
 			// the host's post hook, on the document the page's markup lands in
 			// (the shell asked apply() to leave it to us), before the first
 			// script of the page
 			this.runHook('post');
-			// a script the parser has not run yet reads back as the page wrote
-			// it (Readback), until the page's markup is parsed
-			this.pendingScripts = job.sources;
-			if (job.sources) this.#watchParsed(this.global.document, job.sources);
 			this.pieces = state;
 			written = true;
 			pass();

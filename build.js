@@ -1624,6 +1624,7 @@ const POOLED_NAMES = [
 	'HTMLScriptElement',
 	'getAttributeNames',
 	'createElement',
+	'stringify',
 	'dispatchEvent',
 	'EventTarget',
 ];

@@ -351,9 +351,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 					[],
 				) as HTMLScriptElement | null;
 				if (parent && sources.has(parent)) return parent;
-				const found =
-					client.pendingScripts &&
-					(pendingScript(that) ?? pendingScript(parent));
+				const found = pendingScript(that) ?? pendingScript(parent);
 				if (found) return found;
 				if (client.speculationMarked)
 					return markedRules(that) ?? markedRules(parent);
@@ -361,12 +359,35 @@ export default class ReadbackModule extends Module<DocumentClient> {
 				// not a node
 			}
 		};
+		const PREAMBLE_HEAD = 'document.currentScript.textContent = "';
 		// a script of the page's markup the parser has not run yet (loadHTML):
 		// it holds the rewrite, and reads back as the page wrote it
 		const pendingScript = (node: unknown): HTMLScriptElement | undefined => {
 			if (!isScriptNode(node)) return;
 			const text = nativeText(node);
-			const written = client.pendingScripts!.get(text);
+			let written = client.pendingScripts?.get(text);
+			if (written === undefined) {
+				// fallback when pendingScripts missed or cleared: extract the
+				// original source from scriptPreamble so scriptlets (e.g. uBO
+				// rpnt on YouTube) never regex-replace inside its string literal
+				const at = text.indexOf(PREAMBLE_HEAD);
+				if (at !== -1 && at < 512) {
+					let end = at + PREAMBLE_HEAD.length;
+					for (; end < text.length; end++) {
+						const ch = text.charCodeAt(end);
+						if (ch === 92) end++;
+						else if (ch === 34) break;
+					}
+					if (end < text.length)
+						try {
+							written = JSON.parse(
+								text.slice(at + PREAMBLE_HEAD.length - 1, end + 1),
+							) as string;
+						} catch (error) {
+							// malformed literal
+						}
+				}
+			}
 			if (written === undefined) return;
 			sources.set(node, { written, rewritten: text });
 			return node;
