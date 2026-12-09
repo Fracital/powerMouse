@@ -100,7 +100,7 @@ pub struct Output {
 /// an older module's text and the glue never drives a module it was not
 /// written for (src/wasm/rewriter.ts holds the same number).
 /// rust/host/parity.mjs --cases holds it to the outputs (cases.revision).
-pub const REVISION: &str = "21";
+pub const REVISION: &str = "22";
 
 /// Why the rewriter hands a script back to the JavaScript one
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1321,5 +1321,61 @@ pub(crate) mod tests {
 		assert_eq!(params.pre, "line one\nline two");
 		assert!(Params::parse("u\n\n\n").unwrap().key.is_none());
 		assert!(Params::parse("u\n\n1\n").is_err());
+	}
+
+	#[test]
+	fn configurable_passes_for_standalone_runtime() {
+		let config = Config::parse(
+			"api\tvibe\nrouted\tprocess,window,Buffer\npass.imports\t1\npass.bareImports\t1\npass.globals\t1\npass.safeGlobals\t1\npass.eval\t1\npass.postMessage\t0\npass.memberAccess\t0\npass.functionMarks\t0\npass.stripDebugger\t0\npass.cjs\t1\npass.importMeta\t1\n",
+		)
+		.unwrap();
+		let params = Params { url: "file:///app/index.js".into(), ..Params::default() };
+		let mut route = |_kind: u32, text: &str| {
+			let (_, spec) = text.split_once(':')?;
+			Some(format!("/vibe/{spec}"))
+		};
+		let out = rewrite(
+			concat!(
+				"import fs from 'node:fs';\n",
+				"const x = require('./a');\n",
+				"const r = require.resolve('./b');\n",
+				"const c = require.cache;\n",
+				"const tReq = typeof require;\n",
+				"function wrapped(require, module, exports) { return require('./inner') + require.resolve('./c'); }\n",
+				"{ const require = createRequire(import.meta.url); require('./scoped'); }\n",
+				"const dir = import.meta.dirname;\n",
+				"const y = process.env;\n",
+				"const tWin = typeof window;\n",
+				"function f() { debugger; return o[k]; }\n",
+				"w.postMessage(1);\n",
+				"eval('1');",
+			),
+			&Options { module: true, holder: false, positions: false, apart: true, config: &config, params: &params },
+			&mut route,
+		)
+		.unwrap();
+		assert!(out.text.contains("from \"/vibe/node:fs\""), "{}", out.text);
+		assert!(out.text.contains("const x = vibe.require('./a');"), "{}", out.text);
+		assert!(out.text.contains("const r = vibe.require.resolve('./b');"), "{}", out.text);
+		assert!(out.text.contains("const c = vibe.require.cache;"), "{}", out.text);
+		assert!(out.text.contains("const tReq = typeof vibe.require;"), "{}", out.text);
+		assert!(
+			out.text.contains("function wrapped(require, module, exports) { return require('./inner') + require.resolve('./c'); }"),
+			"{}",
+			out.text
+		);
+		assert!(
+			out.text.contains("{ const require = createRequire(vibe.meta(\"file:///app/index.js\").url); require('./scoped'); }"),
+			"{}",
+			out.text
+		);
+		assert!(out.text.contains("const dir = vibe.meta(\"file:///app/index.js\").dirname;"), "{}", out.text);
+		assert!(out.text.contains("vibe.get(typeof process < \"u\" ? process : void 0, \"process\").env"), "{}", out.text);
+		assert!(out.text.contains("const tWin = typeof vibe.get(typeof window < \"u\" ? window : void 0, \"window\");"), "{}", out.text);
+		assert!(out.text.contains("function f() { debugger; return o[k]; }"), "{}", out.text);
+		assert!(out.text.contains("w.postMessage(1)"), "{}", out.text);
+		assert!(out.text.contains("vibe.isEval(eval)"), "{}", out.text);
+		assert_eq!(out.marks, 0);
+		assert!(!out.map.is_empty());
 	}
 }

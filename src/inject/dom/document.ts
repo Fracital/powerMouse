@@ -285,12 +285,15 @@ export function addClientModules(client: DocumentClient) {
 	client.addModule(CSSReadbackModule);
 	// last: the Navigate module's own observer keeps the native constructor
 	client.addModule(MutationObserverModule);
-	// just call stomp: after History and Visited, whose hooks and listener it
-	// wraps and follows
-	if (client.called) client.addModule(CalledModule);
 	// DOM identifier and CSS selector obfuscation (ControllerInit.obfuscateDom,
-	// on by default; pass obfuscateDom: false to disable)
+	// on by default; pass obfuscateDom: false to disable). Must run before
+	// CalledModule so CalledModule's attachShadow/shadowRoot hooks wrap on top
+	// of obfuscateDomHooks' re-anchored pristine handles instead of being
+	// overwritten by them (shadow-root iframes in Dialing mode).
 	if (client.config.obfuscateDom) client.addModule(ObfuscateDomStandIn);
+	// just call stomp: after History, Visited and ObfuscateDomStandIn, whose
+	// hooks and listener it wraps and follows
+	if (client.called) client.addModule(CalledModule);
 	if (client.config.frameBridge) client.addModule(FrameBridgeModule);
 }
 

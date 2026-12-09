@@ -58,30 +58,35 @@ export function syncAnswer(
 	}
 	if (!reaches) return '';
 	const wait = Math.min(SYNC_ASK_MS, deadline - Date.now());
-	const request = new XMLHttpRequest();
 	try {
+		const request = new XMLHttpRequest();
 		Reflect.apply(methods.open, request, [
 			'GET',
 			`${route}?a=${id}&w=${Math.max(0, wait)}`,
 			false,
 		]);
 		Reflect.apply(methods.send, request, []);
+		if (
+			Reflect.apply(methods.getResponseHeader, request, [
+				SYNC_ANSWER_HEADER,
+			]) !== '1'
+		) {
+			// not the worker's answer: this realm asks no more
+			reaches = false;
+			return '';
+		}
+		const text = Reflect.getOwnPropertyDescriptor(
+			methods,
+			'responseText',
+		)!.get!;
+		return `; ${Reflect.apply(text, request, []) as string}`;
 	} catch (error) {
 		// On Firefox (client.syncAnswers === true), document.cookie never
 		// updates while spinning; if the sync ask is refused (e.g. CSP
-		// connect-src), bail out immediately instead of freezing for 10-30s.
+		// connect-src or opaque/sandboxed document SecurityError), bail out
+		// immediately instead of freezing or leaking SecurityError.
 		return client.syncAnswers === true ? null : '';
 	}
-	if (
-		Reflect.apply(methods.getResponseHeader, request, [SYNC_ANSWER_HEADER]) !==
-		'1'
-	) {
-		// not the worker's answer: this realm asks no more
-		reaches = false;
-		return '';
-	}
-	const text = Reflect.getOwnPropertyDescriptor(methods, 'responseText')!.get!;
-	return `; ${Reflect.apply(text, request, []) as string}`;
 }
 
 /**
@@ -94,8 +99,8 @@ function probeReaches(
 	client: DocumentClient,
 	methods: typeof XMLHttpRequest.prototype,
 ): boolean | null {
-	const request = new XMLHttpRequest();
 	try {
+		const request = new XMLHttpRequest();
 		Reflect.apply(methods.open, request, [
 			'HEAD',
 			rewriterLibJS(client.url, client.config),
@@ -103,12 +108,13 @@ function probeReaches(
 		]);
 		Reflect.apply(methods.setRequestHeader, request, [SYNC_PROBE_HEADER, '1']);
 		Reflect.apply(methods.send, request, []);
+		return (
+			Reflect.apply(methods.getResponseHeader, request, [
+				SYNC_ANSWER_HEADER,
+			]) === '1'
+		);
 	} catch (error) {
 		// (a policy of the page's, a network error): nothing learned
 		return null;
 	}
-	return (
-		Reflect.apply(methods.getResponseHeader, request, [SYNC_ANSWER_HEADER]) ===
-		'1'
-	);
 }

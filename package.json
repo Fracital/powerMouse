@@ -41,6 +41,11 @@
 			"types": "./dist/types/blocker/snapshotMask.d.ts",
 			"default": "./dist/snapshot.mjs"
 		},
+		"./rewriter": {
+			"types": "./dist/types/rewriter/index.d.ts",
+			"default": "./dist/rewriter.mjs"
+		},
+		"./core.wasm": "./dist/core.wasm",
 		"./path": {
 			"types": "./lib/index.d.cts",
 			"default": "./lib/index.cjs"

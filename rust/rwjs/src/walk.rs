@@ -134,6 +134,106 @@ pub struct Walker<'a, 'c, 'h> {
 	/// arrows), innermost last: the function, None where `arguments` is no
 	/// arguments object of its own
 	own_arguments: Vec<Option<&'a Function<'a>>>,
+	/// depth of lexical scopes that bind `require` (only tracked when `passes.cjs` is true)
+	require_shadowed: u32,
+}
+
+fn binding_pattern_binds(pat: &BindingPattern<'_>, name: &str) -> bool {
+	let mut sites = Vec::new();
+	bindings_named(pat, name, false, &mut sites);
+	!sites.is_empty()
+}
+
+fn params_bind(params: &FormalParameters<'_>, name: &str) -> bool {
+	params.items.iter().any(|item| binding_pattern_binds(&item.pattern, name))
+		|| params
+			.rest
+			.as_ref()
+			.is_some_and(|rest| binding_pattern_binds(&rest.rest.argument, name))
+}
+
+fn var_decl_binds(decl: &VariableDeclaration<'_>, name: &str) -> bool {
+	decl.declarations.iter().any(|d| binding_pattern_binds(&d.id, name))
+}
+
+fn import_decl_binds(decl: &ImportDeclaration<'_>, name: &str) -> bool {
+	decl.specifiers.as_ref().is_some_and(|specs| {
+		specs.iter().any(|spec| match spec {
+			ImportDeclarationSpecifier::ImportSpecifier(s) => s.local.name == name,
+			ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => s.local.name == name,
+			ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => s.local.name == name,
+		})
+	})
+}
+
+fn stmt_binds_lexical(stmt: &Statement<'_>, name: &str) -> bool {
+	match stmt {
+		Statement::VariableDeclaration(d) => var_decl_binds(d, name),
+		Statement::FunctionDeclaration(f) => f.id.as_ref().is_some_and(|id| id.name == name),
+		Statement::ClassDeclaration(c) => c.id.as_ref().is_some_and(|id| id.name == name),
+		Statement::ImportDeclaration(i) => import_decl_binds(i, name),
+		Statement::ExportDeclaration(e) => match &e.declaration {
+			Declaration::VariableDeclaration(d) => var_decl_binds(d, name),
+			Declaration::FunctionDeclaration(f) => f.id.as_ref().is_some_and(|id| id.name == name),
+			Declaration::ClassDeclaration(c) => c.id.as_ref().is_some_and(|id| id.name == name),
+			_ => false,
+		},
+		Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+			ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+				f.id.as_ref().is_some_and(|id| id.name == name)
+			}
+			ExportDefaultDeclarationKind::ClassDeclaration(c) => {
+				c.id.as_ref().is_some_and(|id| id.name == name)
+			}
+			_ => false,
+		},
+		_ => false,
+	}
+}
+
+/// Whether `stmts` contains any hoisted `var` declaration binding `name`
+/// without crossing into nested functions or classes.
+fn stmts_bind_var(stmts: &[Statement<'_>], name: &str) -> bool {
+	fn check_stmt(stmt: &Statement<'_>, name: &str) -> bool {
+		match stmt {
+			Statement::VariableDeclaration(d) if d.kind.is_var() => var_decl_binds(d, name),
+			Statement::BlockStatement(b) => b.body.iter().any(|s| check_stmt(s, name)),
+			Statement::IfStatement(i) => {
+				check_stmt(&i.consequent, name)
+					|| i.alternate.as_ref().is_some_and(|s| check_stmt(s, name))
+			}
+			Statement::WhileStatement(w) => check_stmt(&w.body, name),
+			Statement::DoWhileStatement(d) => check_stmt(&d.body, name),
+			Statement::ForStatement(f) => {
+				matches!(&f.init, Some(ForStatementInit::VariableDeclaration(d)) if d.kind.is_var() && var_decl_binds(d, name))
+					|| check_stmt(&f.body, name)
+			}
+			Statement::ForInStatement(f) => {
+				matches!(&f.left, ForStatementLeft::VariableDeclaration(d) if d.kind.is_var() && var_decl_binds(d, name))
+					|| check_stmt(&f.body, name)
+			}
+			Statement::ForOfStatement(f) => {
+				matches!(&f.left, ForStatementLeft::VariableDeclaration(d) if d.kind.is_var() && var_decl_binds(d, name))
+					|| check_stmt(&f.body, name)
+			}
+			Statement::LabeledStatement(l) => check_stmt(&l.body, name),
+			Statement::WithStatement(w) => check_stmt(&w.body, name),
+			Statement::SwitchStatement(s) => {
+				s.cases.iter().any(|c| c.consequent.iter().any(|st| check_stmt(st, name)))
+			}
+			Statement::TryStatement(t) => {
+				t.block.body.iter().any(|s| check_stmt(s, name))
+					|| t.handler
+						.as_ref()
+						.is_some_and(|h| h.body.body.iter().any(|s| check_stmt(s, name)))
+					|| t.finalizer
+						.as_ref()
+						.is_some_and(|f| f.body.iter().any(|s| check_stmt(s, name)))
+			}
+			_ => false,
+		}
+	}
+	stmts.iter().any(|s| check_stmt(s, name))
 }
 
 fn espan(span: Span) -> EditSpan {
@@ -195,6 +295,7 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			bad_pattern: false,
 			rebound: std::collections::HashMap::new(),
 			own_arguments: Vec::new(),
+			require_shadowed: 0,
 		}
 	}
 
@@ -558,6 +659,9 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 
 	/// the mark of the function at `span`, after the token that ends at `at`
 	fn mark(&mut self, at: Option<u32>, span: Span) {
+		if !self.options.config.passes.function_marks {
+			return;
+		}
 		let Some(at) = at else {
 			return;
 		};
@@ -616,10 +720,27 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 
 	fn identifier_read(&mut self, id: &IdentifierReference<'a>, cx: Cx) {
 		let name = id.name.as_str();
+		if self.options.config.passes.cjs && name == "require" && self.require_shadowed == 0 {
+			self.paren(id.span, cx);
+			let api = self.api();
+			self.replace(id.span.start, id.span.end, format!("{api}.require"));
+			return;
+		}
+		if !self.options.config.passes.globals {
+			return;
+		}
 		if self.options.config.routes(name) {
 			self.paren(id.span, cx);
 			let head = self.head(id.span.start, "get");
-			self.wrap(id.span, head, format!(", {})", quote(name)));
+			if self.options.config.passes.safe_globals {
+				self.replace(
+					id.span.start,
+					id.span.end,
+					format!("{head}typeof {name} < \"u\" ? {name} : void 0, {})", quote(name)),
+				);
+			} else {
+				self.wrap(id.span, head, format!(", {})", quote(name)));
+			}
 		}
 	}
 
@@ -915,13 +1036,16 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 			self.chain_out = false;
 			return;
 		}
-		if let Some(m) = post_message(c) {
-			return self.post(c, m);
+		if self.options.config.passes.post_message {
+			if let Some(m) = post_message(c) {
+				return self.post(c, m);
+			}
 		}
 		let callee = unparen(&c.callee);
 		// (`eval?.(code)` is no direct eval: the name is read like any other.
 		// `eval(...a)` is one in Chrome, with or without other arguments)
-		if matches!(callee, Expression::Identifier(id) if id.name == "eval")
+		if self.options.config.passes.eval
+			&& matches!(callee, Expression::Identifier(id) if id.name == "eval")
 			&& !c.arguments.is_empty()
 			&& !c.optional
 		{
@@ -1377,7 +1501,10 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				self.early.assigned(id.name.as_str());
 				// (and `eval`, whose write the access API stores as the eval
 				// itself: `[eval] = [saved]`)
-				if id.name == "location" || id.name == "eval" {
+				if self.options.config.passes.globals
+					&& (id.name == "location" || id.name == "eval")
+					&& self.options.config.routes(id.name.as_str())
+				{
 					let text = self.ref1(id.span.start, id.name.as_str(), self.slice(id.span));
 					self.replace(id.span.start, id.span.end, text);
 				}
@@ -1396,9 +1523,12 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 				// (so does `eval`, which a write stores as the eval itself, and
 				// a key known only when it runs, which may be either:
 				// `[window[k]] = [url]`)
-				let computed =
-					matches!(m, Mem::Computed(c) if !is_literal(unparen(&c.expression)));
-				if computed || matches!(m.literal_key(), Some("location" | "eval")) {
+				let computed = self.options.config.passes.member_access
+					&& matches!(m, Mem::Computed(c) if !is_literal(unparen(&c.expression)));
+				let routed_key = self.options.config.passes.globals
+					&& m.literal_key()
+						.is_some_and(|k| (k == "location" || k == "eval") && self.options.config.routes(k));
+				if computed || routed_key {
 					self.member_ref(m);
 				} else {
 					self.plain_member(m, Cx::default());
@@ -1436,9 +1566,11 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 	/// assignment routes like `location = v`
 	fn var_location(&mut self, decl: &VariableDeclaration<'a>, place: VarPlace) {
 		let mut sites = Vec::new();
-		for declarator in &decl.declarations {
-			if declarator.init.is_some() || place == VarPlace::Loop {
-				bindings_named(&declarator.id, "location", false, &mut sites);
+		if self.options.config.passes.globals && self.options.config.routes("location") {
+			for declarator in &decl.declarations {
+				if declarator.init.is_some() || place == VarPlace::Loop {
+					bindings_named(&declarator.id, "location", false, &mut sites);
+				}
 			}
 		}
 		if sites.is_empty() {
@@ -1792,14 +1924,14 @@ impl<'a, 'c, 'h> Walker<'a, 'c, 'h> {
 
 	/// a static import's or re-export's source, routed by the host
 	fn route_source(&mut self, source: &StringLiteral<'a>, with: Option<&WithClause<'a>>) {
-		if !self.rewriting {
+		if !self.rewriting || !self.options.config.passes.imports {
 			return;
 		}
 		let Some(specifier) = source.value.as_str() else {
 			return self.decline(Decline::Shape);
 		};
-		// a bare specifier is the import map's to resolve
-		if is_bare_specifier(specifier) {
+		// a bare specifier is the import map's to resolve unless bare_imports is on
+		if !self.options.config.passes.bare_imports && is_bare_specifier(specifier) {
 			return;
 		}
 		let kind = with
@@ -2108,7 +2240,8 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 				// nothing has their names, so the access API answers an `in`
 				// whose key is one or may be one (any key but a literal)
 				let left = unparen(&b.left);
-				let asked = b.operator == BinaryOperator::In
+				let asked = self.options.config.passes.member_access
+					&& b.operator == BinaryOperator::In
 					&& match left {
 						Expression::StringLiteral(s) => {
 							s.value.as_str().is_some_and(|key| self.options.config.is_helper_key(key))
@@ -2138,6 +2271,29 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 					{
 						if let Expression::Identifier(id) = argument {
 							self.early.reference(id.name.as_str());
+							if u.operator == UnaryOperator::Typeof && self.rewriting {
+								let name = id.name.as_str();
+								if self.options.config.passes.cjs
+									&& name == "require"
+									&& self.require_shadowed == 0
+								{
+									let api = self.api();
+									self.replace(id.span.start, id.span.end, format!("{api}.require"));
+								} else if self.options.config.passes.globals
+									&& self.options.config.passes.safe_globals
+									&& self.options.config.routes(name)
+								{
+									let head = self.head(id.span.start, "get");
+									self.replace(
+										id.span.start,
+										id.span.end,
+										format!(
+											"{head}typeof {name} < \"u\" ? {name} : void 0, {})",
+											quote(name)
+										),
+									);
+								}
+							}
 						}
 					}
 					UnaryOperator::Delete if Mem::of(argument).is_some() => {
@@ -2175,6 +2331,13 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 				if i.phase.is_some() {
 					return self.decline(Decline::Shape);
 				}
+				if !self.options.config.passes.imports {
+					self.operand(&i.source);
+					if let Some(options) = &i.options {
+						self.operand(options);
+					}
+					return;
+				}
 				let api = self.api();
 				let base = if self.options.module {
 					"import.meta.url".to_owned()
@@ -2201,6 +2364,13 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 				if let Some(options) = &i.options {
 					self.operand(options);
 				}
+			}
+			Expression::ImportMeta(meta)
+				if self.rewriting && self.options.config.passes.import_meta =>
+			{
+				let api = self.api();
+				let url = quote(&self.options.params.url);
+				self.replace(meta.span.start, meta.span.end, format!("{api}.meta({url})"));
 			}
 			Expression::V8IntrinsicExpression(_) => self.decline(Decline::Invalid),
 			_ => walk::walk_expression(self, e),
@@ -2347,6 +2517,16 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 			.filter(|(span, _)| *span == it.span)
 			.map(|(_, calls_super)| calls_super);
 		let setter = self.setter_value.take() == Some(it.span);
+		let shadow_req = self.options.config.passes.cjs
+			&& (it.id.as_ref().is_some_and(|id| id.name == "require")
+				|| params_bind(&it.params, "require")
+				|| it.body.as_ref().is_some_and(|body| {
+					body.statements.iter().any(|s| stmt_binds_lexical(s, "require"))
+						|| stmts_bind_var(&body.statements, "require")
+				}));
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		self.functions += 1;
 		self.own_arguments.push(Some(self.alloc(it)));
 		let saved = self.early.function_enter(it, method);
@@ -2379,11 +2559,26 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		self.early.function_leave(saved);
 		self.own_arguments.pop();
 		self.functions -= 1;
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
 		let at = self.first_token_end(it.span.start);
 		self.mark(at, it.span);
+		let shadow_req = self.options.config.passes.cjs
+			&& (params_bind(&it.params, "require")
+				|| match &it.body {
+					ArrowFunctionBody::FunctionBody(body) => {
+						body.statements.iter().any(|s| stmt_binds_lexical(s, "require"))
+							|| stmts_bind_var(&body.statements, "require")
+					}
+					_ => false,
+				});
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		self.functions += 1;
 		let saved = self.early.arrow_enter(it);
 		if self.rewriting {
@@ -2420,6 +2615,9 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		}
 		self.early.function_leave(saved);
 		self.functions -= 1;
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_class(&mut self, it: &Class<'a>) {
@@ -2429,6 +2627,11 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 			.then(|| self.first_token_end(it.span.start))
 			.flatten();
 		self.mark(at, it.span);
+		let shadow_req =
+			self.options.config.passes.cjs && it.id.as_ref().is_some_and(|id| id.name == "require");
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		let saved = self.early.class_enter(it);
 		let kind = AstKind::Class(self.alloc(it));
 		self.enter_node(kind);
@@ -2443,6 +2646,9 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		self.visit_class_body(&it.body);
 		self.early.class_leave(body, saved);
 		self.leave_node(kind);
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
@@ -2512,7 +2718,10 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		// nothing when the head is no window of another realm). Only for a
 		// body that says the name.
 		self.early.with(it);
-		if !self.rewriting || !refers_to(&it.body, "postMessage") {
+		if !self.rewriting
+			|| !self.options.config.passes.post_message
+			|| !refers_to(&it.body, "postMessage")
+		{
 			return walk::walk_with_statement(self, it);
 		}
 		let api = self.api();
@@ -2532,7 +2741,7 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 
 	fn visit_debugger_statement(&mut self, it: &DebuggerStatement) {
 		// a proxied site's anti-debugging trap, not the user's breakpoint
-		if self.rewriting {
+		if self.rewriting && self.options.config.passes.strip_debugger {
 			self.replace(it.span.start, it.span.end, ";".into());
 		}
 	}
@@ -2597,39 +2806,79 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 		if matches!(it.init, Some(ForStatementInit::VariableDeclaration(_))) {
 			self.var_place = VarPlace::ForInit;
 		}
+		let shadow_req = self.options.config.passes.cjs
+			&& matches!(&it.init, Some(ForStatementInit::VariableDeclaration(d)) if var_decl_binds(d, "require"));
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		let scoped = self.early.for_enter(it);
 		self.early.loop_enter(&it.body);
 		walk::walk_for_statement(self, it);
 		self.early.loop_leave();
 		self.early.scope_leave(scoped);
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+		let shadow_req = self.options.config.passes.cjs
+			&& matches!(&it.left, ForStatementLeft::VariableDeclaration(d) if var_decl_binds(d, "require"));
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		let scoped = self.early.for_each_enter(&it.left, false, false);
 		self.early.loop_enter(&it.body);
 		self.for_in(it);
 		self.early.loop_leave();
 		self.early.scope_leave(scoped);
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+		let shadow_req = self.options.config.passes.cjs
+			&& matches!(&it.left, ForStatementLeft::VariableDeclaration(d) if var_decl_binds(d, "require"));
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		let scoped = self.early.for_each_enter(&it.left, true, it.r#await);
 		self.early.loop_enter(&it.body);
 		self.for_of(it);
 		self.early.loop_leave();
 		self.early.scope_leave(scoped);
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {
+		let shadow_req = self.options.config.passes.cjs
+			&& it.param.as_ref().is_some_and(|p| binding_pattern_binds(&p.pattern, "require"));
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		self.early.catch_enter(it);
 		self.catch(it);
 		self.early.block_leave();
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_block_statement(&mut self, it: &BlockStatement<'a>) {
+		let shadow_req = self.options.config.passes.cjs
+			&& it.body.iter().any(|s| stmt_binds_lexical(s, "require"));
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		self.early.block_enter();
 		walk::walk_block_statement(self, it);
 		self.early.block_leave();
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_if_statement(&mut self, it: &IfStatement<'a>) {
@@ -2691,9 +2940,18 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 	}
 
 	fn visit_program(&mut self, it: &Program<'a>) {
+		let shadow_req = self.options.config.passes.cjs
+			&& (it.body.iter().any(|s| stmt_binds_lexical(s, "require"))
+				|| stmts_bind_var(&it.body, "require"));
+		if shadow_req {
+			self.require_shadowed += 1;
+		}
 		self.early.program_enter(it);
 		walk::walk_program(self, it);
 		self.early.program_leave();
+		if shadow_req {
+			self.require_shadowed -= 1;
+		}
 	}
 
 	fn visit_directive(&mut self, _it: &Directive<'a>) {
@@ -2807,7 +3065,11 @@ impl<'a> Visit<'a> for Walker<'a, '_, '_> {
 	) {
 		let name = it.binding.name.as_str();
 		self.early.assigned(name);
-		if self.rewriting && (name == "location" || name == "eval") {
+		if self.rewriting
+			&& self.options.config.passes.globals
+			&& (name == "location" || name == "eval")
+			&& self.options.config.routes(name)
+		{
 			// `({ location } = o)`: written out, with the reference
 			let text = format!("{name}: {}", self.ref1(0, name, self.slice(it.binding.span)));
 			self.replace(it.binding.span.start, it.binding.span.end, text);

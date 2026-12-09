@@ -7,5 +7,9 @@
 		"outDir": "dist/types",
 		"rootDir": "src"
 	},
-	"include": ["./src/controller/index.ts", "./src/omnibox/index.ts"]
+	"include": [
+		"./src/controller/index.ts",
+		"./src/omnibox/index.ts",
+		"./src/rewriter/index.ts"
+	]
 }

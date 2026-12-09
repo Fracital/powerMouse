@@ -372,7 +372,7 @@ pub struct Shapes<'c> {
 
 impl Shapes<'_> {
 	fn routed(&self, name: &str) -> bool {
-		self.config.routes(name)
+		self.config.passes.globals && self.config.routes(name)
 	}
 
 	/// a key an object pattern reads through the access API: an
@@ -380,7 +380,7 @@ impl Shapes<'_> {
 	/// reads another window's, see `routes_member`). An index key and a
 	/// rest are read through it only from a window or a document (`Fields`)
 	fn pattern_key(&self, name: &str) -> bool {
-		self.routed(name) || name == "postMessage"
+		self.routed(name) || (self.config.passes.post_message && name == "postMessage")
 	}
 
 	/// Whether a member read goes through the access API: a computed key
@@ -393,19 +393,21 @@ impl Shapes<'_> {
 		if m.on_super() {
 			return false;
 		}
-		if !callee && is_post_message(m) {
+		if !callee && self.config.passes.post_message && is_post_message(m) {
 			return true;
 		}
 		match m {
 			Mem::Static(m) => self.routed(m.property.name.as_str()),
 			Mem::Private(_) => false,
 			Mem::Computed(m) => match unparen(&m.expression) {
-				Expression::StringLiteral(s) => s
-					.value
-					.as_str()
-					.is_some_and(|key| self.routed(key) || (!callee && index_text(key))),
-				Expression::NumericLiteral(n) => !callee && index_number(n.value),
-				key => !is_literal(key),
+				Expression::StringLiteral(s) => s.value.as_str().is_some_and(|key| {
+					self.routed(key)
+						|| (self.config.passes.member_access && !callee && index_text(key))
+				}),
+				Expression::NumericLiteral(n) => {
+					self.config.passes.member_access && !callee && index_number(n.value)
+				}
+				key => self.config.passes.member_access && !is_literal(key),
 			},
 		}
 	}
@@ -421,7 +423,7 @@ impl Shapes<'_> {
 			Expression::Identifier(id) => self.routed(id.name.as_str()),
 			Expression::CallExpression(c) => {
 				let callee = unparen(&c.callee);
-				post_message(c).is_some()
+				(self.config.passes.post_message && post_message(c).is_some())
 					|| Mem::of(callee).is_some_and(|m| self.routes_member(m, true))
 					|| (!matches!(callee, Expression::Identifier(id) if id.name == "eval")
 						&& self.prints_helper(callee))
@@ -429,7 +431,7 @@ impl Shapes<'_> {
 			Expression::ChainExpression(c) => match &c.expression {
 				ChainElement::CallExpression(call) => {
 					let callee = unparen(&call.callee);
-					post_message(call).is_some()
+					(self.config.passes.post_message && post_message(call).is_some())
 						|| Mem::of(callee).is_some_and(|m| self.routes_member(m, true))
 						|| (!matches!(callee, Expression::Identifier(id) if id.name == "eval")
 							&& self.prints_helper(callee))
