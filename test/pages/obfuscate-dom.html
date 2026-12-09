@@ -103,6 +103,13 @@
 		const ytSlotEl = document.getElementById('yt-slot-el');
 		const ogSite = document.getElementById('og-site');
 		const ldJson = document.getElementById('ld-json');
+		// Non-Element Node.prototype.textContent reads/writes (Text, DocumentFragment)
+		const txtNode = document.createTextNode('hello');
+		txtNode.textContent = 'world';
+		const txtNodeVal = txtNode.textContent;
+		const fragNode = document.createDocumentFragment();
+		fragNode.appendChild(document.createTextNode('frag'));
+		const fragTextVal = fragNode.textContent;
 
 		const htmlHost = document.createElement('div');
 		htmlHost.innerHTML =
@@ -285,6 +292,8 @@
 						ogContentProp: ogSite?.content,
 						ogContentAttr: ogSite?.getAttribute('content'),
 						ldText: ldJson?.textContent,
+						txtNodeVal,
+						fragTextVal,
 						msTitle,
 					},
 					done: true,

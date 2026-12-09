@@ -386,8 +386,21 @@ export function obfuscateDomHooks(
 		global.Element.prototype,
 		'tagName',
 	)?.get;
-	const rawTagOf = (el: unknown): string =>
-		nativeTagGet && el ? String(Reflect.apply(nativeTagGet, el, [])) : '';
+	const nativeNodeTypeGet = Reflect.getOwnPropertyDescriptor(
+		global.Node.prototype,
+		'nodeType',
+	)?.get;
+	const rawTagOf = (el: unknown): string => {
+		if (!el || typeof el !== 'object' || !nativeTagGet) return '';
+		try {
+			if (nativeNodeTypeGet && Reflect.apply(nativeNodeTypeGet, el, []) !== 1) {
+				return '';
+			}
+			return String(Reflect.apply(nativeTagGet, el, []));
+		} catch {
+			return '';
+		}
+	};
 	const isSensitiveMeta = (el: unknown): boolean => {
 		if (!el || rawTagOf(el) !== 'META') return false;
 		const k = (

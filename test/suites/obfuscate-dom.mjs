@@ -345,6 +345,8 @@ ok(
 		r?.hardened?.ogContentProp === 'YouTube' &&
 		r?.hardened?.ogContentAttr === 'YouTube' &&
 		r?.hardened?.ldText?.includes('YouTube') &&
+		r?.hardened?.txtNodeVal === 'world' &&
+		r?.hardened?.fragTextVal === 'frag' &&
 		(r?.hardened?.msTitle === 'Secret Video' || r?.hardened?.msTitle === null),
 	JSON.stringify([on.cosmeticHits, r?.hardened]),
 );
