@@ -183,9 +183,10 @@ try {
 	<link rel="preload" as="image" href="https://ads.example.test/preload.png">
 	<link rel="compression-dictionary" href="https://ads.example.test/dict-initial">
 	<link rel="stylesheet" href="https://ads.example.test/main.css">
-	<style id="ad-css">.ad-initial { display: none; }</style>
+	<style id="ad-css">.ad-initial { display: none; } yt-icon { display: none; }</style>
 </head>
 <body>
+	<yt-icon id="direct-yt">yt</yt-icon>
 	<div id="div-gpt-ad-1" class="adsbygoogle ad-feedback" data-ad-status="filled">AdChoices</div>
 	<div class="ad-initial">init</div>
 	<div class="ad-ext-css">ext</div>
@@ -360,7 +361,22 @@ try {
 				await ff.load().catch(() => {});
 			} catch {}
 
-			// 10. document.write trailing inline script order after uncached external script
+			// 10. Custom element randomization (yt-icon)
+			class DirectYtIcon extends HTMLElement {}
+			customElements.define('yt-icon', DirectYtIcon);
+			const ytEl = document.getElementById('direct-yt');
+			const ytDyn = document.createElement('yt-icon');
+			document.body.appendChild(ytDyn);
+			window.__directCustomEl = {
+				instance: ytEl instanceof DirectYtIcon && ytDyn instanceof DirectYtIcon,
+				tagName: ytEl.tagName,
+				localName: ytEl.localName,
+				nodeName: ytEl.nodeName,
+				byTag: document.getElementsByTagName('yt-icon').length,
+				display: getComputedStyle(ytEl).display,
+			};
+
+			// 11. document.write trailing inline script order after uncached external script
 			const dwFrame = document.createElement('iframe');
 			dwFrame.id = 'dw-frame';
 			document.body.appendChild(dwFrame);
@@ -448,11 +464,13 @@ try {
 			scriptTagId: getAttr.call(realScriptTag, 'id'),
 			cosmeticGptHits: qsa.call(doc, '[id^="div-gpt-ad"]').length,
 			cosmeticAdFeedbackHits: qsa.call(doc, '.ad-feedback').length,
+			cosmeticYtIconHits: qsa.call(doc, 'yt-icon').length,
 		};
 
 		const out = {
 			done: !!win.__done,
 			displays,
+			directCustomEl: win.__directCustomEl,
 			selTextRead: win.__selTextRead,
 			cssTextRead: win.__cssTextRead,
 			styleTextRead: win.__styleTextRead,
@@ -550,6 +568,20 @@ try {
 	ok(
 		'real DOM cosmetic filter sees 0 .ad-feedback',
 		result.realDom.cosmeticAdFeedbackHits === 0,
+	);
+	ok(
+		'real DOM cosmetic filter sees 0 <yt-icon>',
+		result.realDom.cosmeticYtIconHits === 0,
+	);
+	ok(
+		'DirectLoader custom element (yt-icon) upgraded, styled, and transparent',
+		result.directCustomEl?.instance === true &&
+			result.directCustomEl?.tagName === 'YT-ICON' &&
+			result.directCustomEl?.localName === 'yt-icon' &&
+			result.directCustomEl?.nodeName === 'YT-ICON' &&
+			result.directCustomEl?.byTag === 2 &&
+			result.directCustomEl?.display === 'none',
+		JSON.stringify(result.directCustomEl),
 	);
 
 	// Dynamic attribute selectors

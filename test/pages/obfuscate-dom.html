@@ -1,5 +1,9 @@
 <!doctype html>
 <title>OBFUSCATE DOM</title>
+<meta id="og-site" property="og:site_name" content="YouTube" />
+<script id="ld-json" type="application/ld+json">
+	{ "@type": "WebSite", "name": "YouTube" }
+</script>
 <link rel="stylesheet" href="/pages/obfuscate-dom.css" />
 <style>
 	#inline-ad {
@@ -12,6 +16,12 @@
 		&.nest-active {
 			color: rgb(12, 34, 56);
 		}
+	}
+	yt-icon {
+		color: rgb(33, 44, 55);
+	}
+	[jsname='ytBtn'] {
+		color: rgb(66, 77, 88);
 	}
 </style>
 <body>
@@ -30,6 +40,17 @@
 		<input id="ad-input" name="ad-field" aria-labelledby="ad-label" />
 	</form>
 	<div id="stomp-blocked-id" class="stomp-blocked-ad">blocked</div>
+	<yt-icon id="yt-parsed">icon</yt-icon>
+	<div
+		id="fw-el"
+		jsname="ytBtn"
+		yt-action="click"
+		part="yt-part"
+		slot="yt-slot"
+	>
+		fw
+	</div>
+	<slot id="yt-slot-el" name="yt-slot"></slot>
 	<iframe name="google_ads_iframe_0" id="ad-frame"></iframe>
 	<iframe
 		id="srcdoc-frame"
@@ -53,6 +74,35 @@
 		dyn.dataset.adDyn = '1';
 		dyn.setAttribute('data-ad-extra', 'yes');
 		document.body.appendChild(dyn);
+
+		// Custom element randomization (yt-icon)
+		class YtIconEl extends HTMLElement {
+			connectedCallback() {
+				this.dataset.upgraded = 'yes';
+			}
+		}
+		customElements.define('yt-icon', YtIconEl);
+		const ytParsed = document.getElementById('yt-parsed');
+		const ytCreated = document.createElement('yt-icon');
+		document.body.appendChild(ytCreated);
+		const ytConstructed = new YtIconEl();
+		document.body.appendChild(ytConstructed);
+		const ytHost = document.createElement('div');
+		ytHost.innerHTML = '<yt-icon class="yt-inner">in</yt-icon>';
+		document.body.appendChild(ytHost);
+
+		// MediaSession metadata neutralization
+		let msTitle = null;
+		if (navigator.mediaSession && typeof MediaMetadata === 'function') {
+			navigator.mediaSession.metadata = new MediaMetadata({
+				title: 'Secret Video',
+			});
+			msTitle = navigator.mediaSession.metadata?.title ?? null;
+		}
+		const fwEl = document.getElementById('fw-el');
+		const ytSlotEl = document.getElementById('yt-slot-el');
+		const ogSite = document.getElementById('og-site');
+		const ldJson = document.getElementById('ld-json');
 
 		const htmlHost = document.createElement('div');
 		htmlHost.innerHTML =
@@ -209,6 +259,34 @@
 					},
 					srcdoc: srcdocWin?.__safe ?? null,
 					blockedDisplay: getComputedStyle(blockedEl).display,
+					customEl: {
+						definedCtor: customElements.get('yt-icon') === YtIconEl,
+						getName: customElements.getName?.(YtIconEl) ?? 'yt-icon',
+						parsedInstance: ytParsed instanceof YtIconEl,
+						parsedUpgraded: ytParsed?.dataset?.upgraded === 'yes',
+						parsedTagName: ytParsed?.tagName,
+						parsedLocalName: ytParsed?.localName,
+						parsedNodeName: ytParsed?.nodeName,
+						parsedColor: ytParsed ? getComputedStyle(ytParsed).color : null,
+						createdInstance: ytCreated instanceof YtIconEl,
+						constructedTagName: ytConstructed.tagName,
+						byTagCount: document.getElementsByTagName('yt-icon').length,
+						qsMatch: document.querySelector('yt-icon') === ytParsed,
+						innerReadback: ytHost.innerHTML,
+					},
+					hardened: {
+						jsname: fwEl?.getAttribute('jsname'),
+						hasJsname: fwEl?.hasAttribute('jsname'),
+						ytAction: fwEl?.getAttribute('yt-action'),
+						fwColor: fwEl ? getComputedStyle(fwEl).color : null,
+						slotProp: fwEl?.slot,
+						slotElName: ytSlotEl?.name,
+						partAttr: fwEl?.getAttribute('part'),
+						ogContentProp: ogSite?.content,
+						ogContentAttr: ogSite?.getAttribute('content'),
+						ldText: ldJson?.textContent,
+						msTitle,
+					},
 					done: true,
 				};
 			}, 400);

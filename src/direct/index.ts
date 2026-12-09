@@ -12,6 +12,7 @@ import {
 	obfuscateAttrName,
 	obfuscateClassList,
 	obfuscateCSS,
+	obfuscateHTMLTags,
 	obfuscateId,
 } from '../domObfuscate';
 import type { JsRewriter, ModuleSource } from '../rewriter/index';
@@ -949,6 +950,7 @@ class DirectLoaderImpl implements DirectLoader {
 	): string {
 		if (!html || !html.includes('<')) return html;
 		const key = this.obfuscateKey;
+		if (key) html = obfuscateHTMLTags(html, key);
 		let sawUncachedScript = false;
 
 		return html.replace(

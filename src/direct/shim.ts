@@ -7,13 +7,16 @@ import {
 	deobfuscateAttrName,
 	deobfuscateClassList,
 	deobfuscateCSS,
+	deobfuscateHTMLTags,
 	deobfuscateId,
 	deobfuscateSelector,
+	deobfuscateTagName,
 	matchDynamicFilter,
 	obfuscateAttrName,
 	obfuscateClassList,
 	obfuscateId,
 	obfuscateSelector,
+	obfuscateTagName,
 	obfuscateToken,
 	prepareDynamicSelector,
 	type DynamicAttrFilter,
@@ -3443,6 +3446,145 @@ export function installDirectShim(
 					Reflect.apply(nativeNamed, this, [raw])
 				);
 			};
+		}
+
+		// Custom element tag randomization (yt-icon, ytd-*, ad-slot, etc.)
+		const ceProto = win.CustomElementRegistry?.prototype as
+			(CustomElementRegistry & Record<string, unknown>) | undefined;
+		if (ceProto) {
+			for (const m of ['define', 'get', 'whenDefined'] as const) {
+				const orig = ceProto[m] as Function | undefined;
+				if (typeof orig !== 'function') continue;
+				ceProto[m] = function (...args: unknown[]) {
+					if (args.length > 0 && typeof args[0] === 'string') {
+						const next = [...args];
+						next[0] = obfuscateTagName(args[0], key);
+						return Reflect.apply(orig, this, next);
+					}
+					return Reflect.apply(orig, this, args);
+				};
+			}
+			const origGetName = ceProto.getName as Function | undefined;
+			if (typeof origGetName === 'function') {
+				ceProto.getName = function (...args: unknown[]) {
+					const res = Reflect.apply(origGetName, this, args);
+					return typeof res === 'string' ? deobfuscateTagName(res, key) : res;
+				};
+			}
+		}
+
+		const rewriteCreateOpts = (opts: unknown): unknown => {
+			if (
+				opts &&
+				typeof opts === 'object' &&
+				typeof (opts as { is?: unknown }).is === 'string'
+			) {
+				const rawIs = (opts as { is: string }).is;
+				const obfIs = obfuscateTagName(rawIs, key);
+				if (obfIs !== rawIs) return { ...opts, is: obfIs };
+			}
+			return opts;
+		};
+
+		const nativeCreateEl = docProto.createElement;
+		if (typeof nativeCreateEl === 'function') {
+			docProto.createElement = function (
+				tagName: string,
+				options?: ElementCreationOptions,
+			) {
+				const raw = String(tagName);
+				const obf = obfuscateTagName(raw, key);
+				const nextOpts =
+					options !== undefined ? rewriteCreateOpts(options) : undefined;
+				return nextOpts !== undefined
+					? Reflect.apply(nativeCreateEl, this, [obf, nextOpts])
+					: Reflect.apply(nativeCreateEl, this, [obf]);
+			};
+		}
+		const nativeCreateElNS = docProto.createElementNS;
+		if (typeof nativeCreateElNS === 'function') {
+			docProto.createElementNS = function (
+				ns: string | null,
+				qname: string,
+				options?: ElementCreationOptions,
+			) {
+				const raw = String(qname);
+				const obf =
+					ns === 'http://www.w3.org/1999/xhtml' || ns === null
+						? obfuscateTagName(raw, key)
+						: raw;
+				const nextOpts =
+					options !== undefined ? rewriteCreateOpts(options) : undefined;
+				return nextOpts !== undefined
+					? Reflect.apply(nativeCreateElNS, this, [ns, obf, nextOpts])
+					: Reflect.apply(nativeCreateElNS, this, [ns, obf]);
+			};
+		}
+
+		for (const proto of [docProto, elProto]) {
+			if (typeof proto.getElementsByTagName === 'function') {
+				const orig = proto.getElementsByTagName;
+				proto.getElementsByTagName = function (tag: string) {
+					return Reflect.apply(orig, this, [
+						obfuscateTagName(String(tag), key),
+					]);
+				};
+			}
+			if (typeof proto.getElementsByTagNameNS === 'function') {
+				const orig = proto.getElementsByTagNameNS;
+				(proto as unknown as Record<string, unknown>).getElementsByTagNameNS =
+					function (ns: string | null, local: string) {
+						return Reflect.apply(orig, this, [
+							ns,
+							obfuscateTagName(String(local), key),
+						]);
+					};
+			}
+		}
+
+		for (const prop of ['tagName', 'localName'] as const) {
+			const desc = Reflect.getOwnPropertyDescriptor(elProto, prop);
+			if (desc?.get) {
+				const origGet = desc.get;
+				Reflect.defineProperty(elProto, prop, {
+					...desc,
+					get() {
+						const res = Reflect.apply(origGet, this, []);
+						return typeof res === 'string' && res.includes('-')
+							? deobfuscateTagName(res, key)
+							: res;
+					},
+				});
+			}
+		}
+		const nnDesc = Reflect.getOwnPropertyDescriptor(nodeProto, 'nodeName');
+		if (nnDesc?.get) {
+			const origNN = nnDesc.get;
+			Reflect.defineProperty(nodeProto, 'nodeName', {
+				...nnDesc,
+				get() {
+					const res = Reflect.apply(origNN, this, []);
+					return typeof res === 'string' && res.includes('-')
+						? deobfuscateTagName(res, key)
+						: res;
+				},
+			});
+		}
+
+		for (const prop of ['innerHTML', 'outerHTML'] as const) {
+			const desc = Reflect.getOwnPropertyDescriptor(elProto, prop);
+			if (desc?.get) {
+				const origGet = desc.get;
+				Reflect.defineProperty(elProto, prop, {
+					...desc,
+					get() {
+						const res = Reflect.apply(origGet, this, []);
+						return typeof res === 'string'
+							? deobfuscateHTMLTags(res, key)
+							: res;
+					},
+				});
+			}
 		}
 	}
 

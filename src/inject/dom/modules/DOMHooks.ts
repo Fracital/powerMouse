@@ -2373,7 +2373,9 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 				);
 				// a copy only to be serialized (see releaseMarkup)
 				releaseMarkup(clone);
-				return html;
+				return moduleClient.deobfuscateHTMLTags
+					? moduleClient.deobfuscateHTMLTags(html)
+					: html;
 			});
 		this.serializeOriginal = serializeOriginal;
 
@@ -2383,7 +2385,10 @@ export default class DOMHooksModule extends Module<DocumentClient> {
 		// same folded copy, serialised as XML (../markupSinks.ts). What the
 		// part reads back is finished by foldMarkup, as the readback modules
 		// rewrap it (CSS), read at the call
-		this.foldMarkup = (html: string): string => html;
+		this.foldMarkup = (html: string): string =>
+			moduleClient.deobfuscateHTMLTags
+				? moduleClient.deobfuscateHTMLTags(html)
+				: html;
 		const elementGetHTML = (realm.Element.prototype as { getHTML?: unknown })
 			.getHTML as Fn | undefined;
 		const sinkContext: SinkContext = {

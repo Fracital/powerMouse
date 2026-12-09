@@ -69,6 +69,22 @@ async function runCase(initExtra) {
 				googleAdsName: qsa.call(doc, '[name^="google_ads_iframe"]').length,
 				dataAdStatus: qsa.call(doc, '[data-ad-status]').length,
 				adsbygoogle: qsa.call(doc, '.adsbygoogle').length,
+				ytIcon: qsa.call(doc, 'yt-icon').length,
+				jsname: qsa.call(doc, '[jsname]').length,
+				ytAction: qsa.call(doc, '[yt-action]').length,
+				rawOgSite: qsa.call(doc, 'meta[content="YouTube"]').length,
+				rawLdJson: [
+					...qsa.call(doc, 'script[type="application/ld+json"]'),
+				].filter((s) =>
+					String(
+						Reflect.getOwnPropertyDescriptor(
+							Node.prototype,
+							'textContent',
+						).get.call(s) || '',
+					).includes('YouTube'),
+				).length,
+				rawSlot: qsa.call(doc, '[slot="yt-slot"]').length,
+				rawPart: qsa.call(doc, '[part="yt-part"]').length,
 			};
 
 			// Check real DOM inside nested about:blank and srcdoc frames too
@@ -292,6 +308,45 @@ ok(
 		r?.srcdoc?.ds === '1' &&
 		r?.srcdoc?.color === 'rgb(201, 202, 203)',
 	JSON.stringify([r?.blank, r?.srcdoc]),
+);
+ok(
+	'obfuscateDom: custom elements (yt-icon) randomized in real DOM and transparent to scripts/CSS',
+	on.cosmeticHits.ytIcon === 0 &&
+		r?.customEl?.definedCtor === true &&
+		r?.customEl?.getName === 'yt-icon' &&
+		r?.customEl?.parsedInstance === true &&
+		r?.customEl?.parsedUpgraded === true &&
+		r?.customEl?.parsedTagName === 'YT-ICON' &&
+		r?.customEl?.parsedLocalName === 'yt-icon' &&
+		r?.customEl?.parsedNodeName === 'YT-ICON' &&
+		r?.customEl?.parsedColor === 'rgb(33, 44, 55)' &&
+		r?.customEl?.createdInstance === true &&
+		r?.customEl?.constructedTagName === 'YT-ICON' &&
+		r?.customEl?.byTagCount === 4 &&
+		r?.customEl?.qsMatch === true &&
+		r?.customEl?.innerReadback?.includes('<yt-icon'),
+	JSON.stringify([on.cosmeticHits.ytIcon, r?.customEl]),
+);
+ok(
+	'obfuscateDom: framework attrs, slot/part, head <meta>/ld+json, and MediaSession hardened',
+	on.cosmeticHits.jsname === 0 &&
+		on.cosmeticHits.ytAction === 0 &&
+		on.cosmeticHits.rawOgSite === 0 &&
+		on.cosmeticHits.rawLdJson === 0 &&
+		on.cosmeticHits.rawSlot === 0 &&
+		on.cosmeticHits.rawPart === 0 &&
+		r?.hardened?.jsname === 'ytBtn' &&
+		r?.hardened?.hasJsname === true &&
+		r?.hardened?.ytAction === 'click' &&
+		r?.hardened?.fwColor === 'rgb(66, 77, 88)' &&
+		r?.hardened?.slotProp === 'yt-slot' &&
+		r?.hardened?.slotElName === 'yt-slot' &&
+		r?.hardened?.partAttr === 'yt-part' &&
+		r?.hardened?.ogContentProp === 'YouTube' &&
+		r?.hardened?.ogContentAttr === 'YouTube' &&
+		r?.hardened?.ldText?.includes('YouTube') &&
+		(r?.hardened?.msTitle === 'Secret Video' || r?.hardened?.msTitle === null),
+	JSON.stringify([on.cosmeticHits, r?.hardened]),
 );
 
 // 3. obfuscateDom: true WITH built-in STomp adblock enabled

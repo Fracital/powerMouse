@@ -44,7 +44,20 @@ export default class TrustedParseModule extends Module<DocumentClient> {
 							() => {},
 						);
 						const next = [...args];
-						next[0] = passed as string;
+						const str = String(passed);
+						next[0] =
+							typeof passed === 'string' && client.obfuscateHTMLTags
+								? client.obfuscateHTMLTags(str)
+								: (passed as string);
+						return Reflect.apply(fn, that, next);
+					}
+					if (
+						args.length > 0 &&
+						typeof args[0] === 'string' &&
+						client.obfuscateHTMLTags
+					) {
+						const next = [...args];
+						next[0] = client.obfuscateHTMLTags(args[0]);
 						return Reflect.apply(fn, that, next);
 					}
 					return Reflect.apply(fn, that, args);

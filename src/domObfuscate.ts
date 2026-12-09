@@ -18,6 +18,8 @@ interface KeyState {
 	p1: number;
 	obfCache: Map<string, string>;
 	deobfCache: Map<string, string | null>;
+	tagObfCache: Map<string, string>;
+	tagDeobfCache: Map<string, string>;
 	selCache: Map<string, string>;
 	dynSelCache: Map<string, { selector: string; filters: DynamicAttrFilter[] }>;
 }
@@ -83,6 +85,8 @@ function keyState(key: string): KeyState {
 		p1: b,
 		obfCache: new Map(),
 		deobfCache: new Map(),
+		tagObfCache: new Map(),
+		tagDeobfCache: new Map(),
 		selCache: new Map(),
 		dynSelCache: new Map(),
 	};
@@ -327,6 +331,284 @@ export function deobfuscateId(value: string, key: string): string {
 	return deobfuscateToken(value, key) ?? value;
 }
 
+// HTML Living Standard 4.13.3: built-in hyphenated SVG/MathML tag names that
+// are never valid custom element names.
+const RESERVED_HYPHEN_TAGS = new Set([
+	'annotation-xml',
+	'color-profile',
+	'font-face',
+	'font-face-src',
+	'font-face-uri',
+	'font-face-format',
+	'font-face-name',
+	'missing-glyph',
+]);
+
+function isAsciiLetter(code: number): boolean {
+	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+/** True when `name` is a valid HTML custom element tag name (contains `-`, starts with ASCII letter, not reserved). */
+export function isCustomElementTag(name: string): boolean {
+	if (name.length < 2 || !name.includes('-')) return false;
+	if (!isAsciiLetter(name.charCodeAt(0))) return false;
+	const lower = name.toLowerCase();
+	if (RESERVED_HYPHEN_TAGS.has(lower)) return false;
+	for (let i = 1; i < lower.length; i++) {
+		const c = lower.charCodeAt(i);
+		if (!(
+			(c >= 97 && c <= 122) ||
+			(c >= 48 && c <= 57) ||
+			c === 45 ||
+			c === 46 ||
+			c === 95 ||
+			c >= 0xb7
+		)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Deterministic, reversible custom element tag name obfuscation.
+ * Output is always `<p0><p1>-<base32>` (valid lowercase custom element name).
+ * Idempotent on already-obfuscated tags of the same key.
+ */
+export function obfuscateTagName(tag: string, key: string): string {
+	if (!tag || !tag.includes('-')) return tag;
+	const ks = keyState(key);
+	const hit = ks.tagObfCache.get(tag);
+	if (hit !== undefined) return hit;
+	if (!isCustomElementTag(tag)) {
+		evictOldest(ks.tagObfCache, CACHE_LIMIT);
+		ks.tagObfCache.set(tag, tag);
+		return tag;
+	}
+	const lower = tag.toLowerCase();
+	if (
+		lower.length >= 8 &&
+		lower.charCodeAt(0) === ks.p0 &&
+		lower.charCodeAt(1) === ks.p1 &&
+		lower.charCodeAt(2) === 45 &&
+		deobfuscateToken(lower.slice(0, 2) + lower.slice(3), key) !== null
+	) {
+		evictOldest(ks.tagObfCache, CACHE_LIMIT);
+		ks.tagObfCache.set(tag, lower);
+		return lower;
+	}
+	const tok = obfuscateToken(lower, key);
+	const out = `${tok.slice(0, 2)}-${tok.slice(2)}`;
+	evictOldest(ks.tagObfCache, CACHE_LIMIT);
+	ks.tagObfCache.set(tag, out);
+	return out;
+}
+
+/**
+ * Reverses `obfuscateTagName`. Preserves all-uppercase input (e.g. `element.tagName`
+ * / `node.nodeName` in HTML documents).
+ */
+export function deobfuscateTagName(tag: string, key: string): string {
+	if (!tag || tag.length < 8 || !tag.includes('-')) return tag;
+	const ks = keyState(key);
+	const hit = ks.tagDeobfCache.get(tag);
+	if (hit !== undefined) return hit;
+	const lower = tag.toLowerCase();
+	let out = tag;
+	if (
+		lower.charCodeAt(0) === ks.p0 &&
+		lower.charCodeAt(1) === ks.p1 &&
+		lower.charCodeAt(2) === 45
+	) {
+		const decoded = deobfuscateToken(lower.slice(0, 2) + lower.slice(3), key);
+		if (decoded !== null) {
+			out = tag === tag.toUpperCase() ? decoded.toUpperCase() : decoded;
+		}
+	}
+	evictOldest(ks.tagDeobfCache, CACHE_LIMIT);
+	ks.tagDeobfCache.set(tag, out);
+	return out;
+}
+
+const RAW_HTML_TAGS = new Set(['script', 'style', 'textarea', 'title', 'xmp']);
+
+function isTagNameChar(code: number): boolean {
+	return (
+		(code >= 97 && code <= 122) ||
+		(code >= 65 && code <= 90) ||
+		(code >= 48 && code <= 57) ||
+		code === 45 ||
+		code === 46 ||
+		code === 95 ||
+		code === 58
+	);
+}
+
+function rewriteHTMLCustomTags(
+	html: string,
+	key: string,
+	obfuscate: boolean,
+	state?: { rawTag: string | null },
+): string {
+	if (!html || (!html.includes('<') && !state?.rawTag)) return html;
+	if (!state?.rawTag && !html.includes('-')) return html;
+	let out = '';
+	let last = 0;
+	let i = 0;
+	const n = html.length;
+	let rawTag = state?.rawTag ?? null;
+
+	while (i < n) {
+		if (rawTag) {
+			const needle = `</${rawTag}`;
+			let found = -1;
+			let pos = i;
+			while (pos < n) {
+				const idx = html.indexOf('</', pos);
+				if (idx < 0) break;
+				const sub = html.slice(idx, idx + needle.length).toLowerCase();
+				if (sub === needle) {
+					const after = idx + needle.length;
+					const ch = after < n ? html.charCodeAt(after) : 62;
+					if (
+						ch === 62 ||
+						ch === 32 ||
+						ch === 9 ||
+						ch === 10 ||
+						ch === 12 ||
+						ch === 13 ||
+						ch === 47
+					) {
+						found = idx;
+						break;
+					}
+				}
+				pos = idx + 2;
+			}
+			if (found < 0) {
+				break;
+			}
+			const closeGt = html.indexOf('>', found + needle.length);
+			rawTag = null;
+			i = closeGt < 0 ? n : closeGt + 1;
+			continue;
+		}
+
+		const lt = html.indexOf('<', i);
+		if (lt < 0) break;
+		if (lt + 1 >= n) break;
+
+		// HTML comment <!-- ... -->
+		if (
+			html.charCodeAt(lt + 1) === 33 &&
+			html.charCodeAt(lt + 2) === 45 &&
+			html.charCodeAt(lt + 3) === 45
+		) {
+			const end = html.indexOf('-->', lt + 4);
+			i = end < 0 ? n : end + 3;
+			continue;
+		}
+		// Other <! ... > or <? ... >
+		if (html.charCodeAt(lt + 1) === 33 || html.charCodeAt(lt + 1) === 63) {
+			const end = html.indexOf('>', lt + 2);
+			i = end < 0 ? n : end + 1;
+			continue;
+		}
+
+		const isClose = html.charCodeAt(lt + 1) === 47;
+		const nameStart = isClose ? lt + 2 : lt + 1;
+		if (nameStart >= n || !isAsciiLetter(html.charCodeAt(nameStart))) {
+			i = lt + 1;
+			continue;
+		}
+		let nameEnd = nameStart + 1;
+		while (nameEnd < n && isTagNameChar(html.charCodeAt(nameEnd))) nameEnd++;
+		const rawName = html.slice(nameStart, nameEnd);
+		const lowerName = rawName.toLowerCase();
+
+		// Scan to the end of the tag, skipping quoted attribute values
+		let j = nameEnd;
+		while (j < n) {
+			const c = html.charCodeAt(j);
+			if (c === 34 || c === 39) {
+				const q = c;
+				j++;
+				while (j < n && html.charCodeAt(j) !== q) j++;
+				if (j < n) j++;
+			} else if (c === 62) {
+				break;
+			} else {
+				j++;
+			}
+		}
+		const tagEnd = j < n ? j + 1 : n;
+
+		if (rawName.includes('-')) {
+			const nextName = obfuscate
+				? obfuscateTagName(rawName, key)
+				: deobfuscateTagName(rawName, key);
+			if (nextName !== rawName) {
+				out += html.slice(last, nameStart) + nextName;
+				last = nameEnd;
+			}
+		} else if (!isClose && RAW_HTML_TAGS.has(lowerName)) {
+			// Self-closing <script/> in HTML still opens script, but only enter
+			// rawTag if there is a closing '>'
+			if (j < n) rawTag = lowerName;
+		}
+
+		// Also rewrite `is="custom-el"` attribute on opening built-in tags
+		if (!isClose && nameEnd < j) {
+			const attrs = html.slice(nameEnd, j);
+			if (/\bis\s*=/i.test(attrs)) {
+				const rewrittenAttrs = attrs.replace(
+					/(\s+is\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi,
+					(
+						m,
+						pre: string,
+						dq: string | undefined,
+						sq: string | undefined,
+						uq: string | undefined,
+					) => {
+						const val = dq ?? sq ?? uq ?? '';
+						if (!val.includes('-')) return m;
+						const nextVal = obfuscate
+							? obfuscateTagName(val, key)
+							: deobfuscateTagName(val, key);
+						if (nextVal === val) return m;
+						const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '';
+						return `${pre}${q}${nextVal}${q}`;
+					},
+				);
+				if (rewrittenAttrs !== attrs) {
+					out += html.slice(last, nameEnd) + rewrittenAttrs;
+					last = j;
+				}
+			}
+		}
+
+		i = tagEnd;
+	}
+
+	if (state) state.rawTag = rawTag;
+	if (last === 0) return html;
+	return out + html.slice(last);
+}
+
+/** Obfuscate custom element open/close tag names (and `is="..."`) in an HTML string or streaming chunk. */
+export function obfuscateHTMLTags(
+	html: string,
+	key: string,
+	state?: { rawTag: string | null },
+): string {
+	return rewriteHTMLCustomTags(html, key, true, state);
+}
+
+/** Reverse `obfuscateHTMLTags` for HTML readback (`innerHTML`, `outerHTML`, `getHTML`, `XMLSerializer`). */
+export function deobfuscateHTMLTags(html: string, key: string): string {
+	return rewriteHTMLCustomTags(html, key, false);
+}
+
 export function obfuscateClassList(value: string, key: string): string {
 	if (!value) return value;
 	if (!/\s/.test(value)) return obfuscateToken(value, key);
@@ -342,6 +624,38 @@ export function deobfuscateClassList(value: string, key: string): string {
 	);
 }
 
+const FRAMEWORK_ATTRS = new Set([
+	'jsname',
+	'jscontroller',
+	'jsaction',
+	'jsmodel',
+	'jsdata',
+	'jslog',
+	'jsshadow',
+	'jsslot',
+	'jsowner',
+	'testid',
+	'test-id',
+	'qa-id',
+	'ad-slot',
+	'ad-unit',
+	'ad-client',
+]);
+
+function isFrameworkAttr(lower: string): boolean {
+	if (FRAMEWORK_ATTRS.has(lower)) return true;
+	return (
+		lower.startsWith('yt-') ||
+		lower.startsWith('ytd-') ||
+		lower.startsWith('tp-yt-') ||
+		lower.startsWith('ng-') ||
+		lower.startsWith('_ngcontent-') ||
+		lower.startsWith('_nghost-') ||
+		lower.startsWith('svelte-') ||
+		lower.startsWith('astro-')
+	);
+}
+
 export function isDataAttr(name: string, markerPrefix = ''): boolean {
 	const lower = name.toLowerCase();
 	if (!lower.startsWith('data-') || lower.length <= 5) return false;
@@ -350,21 +664,76 @@ export function isDataAttr(name: string, markerPrefix = ''): boolean {
 	return true;
 }
 
+/** True when `name` is a `data-*` attribute or a known framework custom attribute to randomize. */
+export function isObfuscatedAttrName(name: string, markerPrefix = ''): boolean {
+	if (isDataAttr(name, markerPrefix)) return true;
+	return isFrameworkAttr(name.toLowerCase());
+}
+
 export function obfuscateAttrName(
 	name: string,
 	key: string,
 	markerPrefix = '',
 ): string {
-	if (!isDataAttr(name, markerPrefix)) return name;
 	const lower = name.toLowerCase();
-	return `data-${obfuscateToken(lower.slice(5), key)}`;
+	if (isDataAttr(lower, markerPrefix)) {
+		return `data-${obfuscateToken(lower.slice(5), key)}`;
+	}
+	if (isFrameworkAttr(lower)) {
+		const ks = keyState(key);
+		if (
+			lower.length >= 8 &&
+			lower.charCodeAt(0) === ks.p0 &&
+			lower.charCodeAt(1) === ks.p1 &&
+			lower.charCodeAt(2) === 45 &&
+			deobfuscateToken(lower.slice(0, 2) + lower.slice(3), key) !== null
+		) {
+			return lower;
+		}
+		const tok = obfuscateToken(lower, key);
+		return `${tok.slice(0, 2)}-${tok.slice(2)}`;
+	}
+	return name;
 }
 
 export function deobfuscateAttrName(name: string, key: string): string {
 	const lower = name.toLowerCase();
-	if (!lower.startsWith('data-') || lower.length <= 5) return name;
-	const decoded = deobfuscateToken(lower.slice(5), key);
-	return decoded !== null ? `data-${decoded}` : name;
+	if (lower.startsWith('data-') && lower.length > 5) {
+		const decoded = deobfuscateToken(lower.slice(5), key);
+		return decoded !== null ? `data-${decoded}` : name;
+	}
+	if (lower.length >= 8 && lower.charCodeAt(2) === 45) {
+		const ks = keyState(key);
+		if (lower.charCodeAt(0) === ks.p0 && lower.charCodeAt(1) === ks.p1) {
+			const decoded = deobfuscateToken(lower.slice(0, 2) + lower.slice(3), key);
+			if (decoded !== null) return decoded;
+		}
+	}
+	return name;
+}
+
+export function obfuscateExportParts(value: string, key: string): string {
+	if (!value) return value;
+	return value
+		.split(',')
+		.map((entry) => {
+			const colon = entry.indexOf(':');
+			if (colon < 0) return obfuscateClassList(entry, key);
+			return `${obfuscateClassList(entry.slice(0, colon), key)}:${obfuscateClassList(entry.slice(colon + 1), key)}`;
+		})
+		.join(',');
+}
+
+export function deobfuscateExportParts(value: string, key: string): string {
+	if (!value) return value;
+	return value
+		.split(',')
+		.map((entry) => {
+			const colon = entry.indexOf(':');
+			if (colon < 0) return deobfuscateClassList(entry, key);
+			return `${deobfuscateClassList(entry.slice(0, colon), key)}:${deobfuscateClassList(entry.slice(colon + 1), key)}`;
+		})
+		.join(',');
 }
 
 /** Unescape a CSS identifier token into its raw string value. */
@@ -506,13 +875,19 @@ function transformAttrSelector(
 	let rest = content.slice(localEnd);
 
 	let newName = rawName;
-	if (obfuscate && isDataAttr(attrName, markerPrefix)) {
+	if (obfuscate && isObfuscatedAttrName(attrName, markerPrefix)) {
 		newName = obfuscateAttrName(attrName, key, markerPrefix);
-	} else if (!obfuscate && attrName.startsWith('data-')) {
+	} else if (!obfuscate) {
 		newName = deobfuscateAttrName(attrName, key);
 	}
 
-	if (attrName === 'id' || attrName === 'name' || attrName === 'class') {
+	if (
+		attrName === 'id' ||
+		attrName === 'name' ||
+		attrName === 'class' ||
+		attrName === 'slot' ||
+		attrName === 'part'
+	) {
 		const match =
 			/^(\s*)([~|^$*]?=)(\s*)(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s\]"'=<>`]+))(.*)$/s.exec(
 				rest,
@@ -526,7 +901,7 @@ function transformAttrSelector(
 						? unescapeCSSString(sq)
 						: unescapeCSSIdent(bare!);
 			let nextVal: string | null = null;
-			if (attrName === 'id') {
+			if (attrName === 'id' || attrName === 'slot') {
 				if (op === '=') {
 					nextVal = obfuscate ? obfuscateId(val, key) : deobfuscateId(val, key);
 				}
@@ -547,7 +922,7 @@ function transformAttrSelector(
 						nextVal = deobfuscateId(val, key);
 					}
 				}
-			} else if (attrName === 'class') {
+			} else if (attrName === 'class' || attrName === 'part') {
 				if (op === '=') {
 					nextVal = obfuscate
 						? obfuscateClassList(val, key)
@@ -659,6 +1034,13 @@ function transformSelector(
 						head +
 						transformSelector(inner, key, obfuscate, markerPrefix) +
 						(depth === 0 ? ')' : '');
+				} else if (pseudoName === 'part') {
+					out +=
+						head +
+						(obfuscate
+							? obfuscateClassList(inner, key)
+							: deobfuscateClassList(inner, key)) +
+						(depth === 0 ? ')' : '');
 				} else if (pseudoName.startsWith('nth-')) {
 					const ofMatch = /^([\s\S]*?\bof\s+)([\s\S]+)$/i.exec(inner);
 					if (ofMatch) {
@@ -678,6 +1060,27 @@ function transformSelector(
 			}
 			out += selector.slice(i, nameEnd);
 			i = nameEnd;
+			continue;
+		}
+		if (isAsciiLetter(ch.charCodeAt(0))) {
+			const end = readCSSIdent(selector, i);
+			// Namespace prefix `ns|tag`: emit `ns|` untouched and let the tag follow
+			if (selector[end] === '|' && selector[end + 1] !== '=') {
+				out += selector.slice(i, end + 1);
+				i = end + 1;
+				continue;
+			}
+			const raw = selector.slice(i, end);
+			if (raw.includes('-')) {
+				const ident = unescapeCSSIdent(raw);
+				const next = obfuscate
+					? obfuscateTagName(ident, key)
+					: deobfuscateTagName(ident, key);
+				out += next;
+			} else {
+				out += raw;
+			}
+			i = end;
 			continue;
 		}
 		out += ch;
