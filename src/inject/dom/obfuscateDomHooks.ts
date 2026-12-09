@@ -382,8 +382,14 @@ export function obfuscateDomHooks(
 	);
 	const nativeTextGet = tcDesc?.get;
 	const nativeTextSet = tcDesc?.set;
+	const nativeTagGet = Reflect.getOwnPropertyDescriptor(
+		global.Element.prototype,
+		'tagName',
+	)?.get;
+	const rawTagOf = (el: unknown): string =>
+		nativeTagGet && el ? String(Reflect.apply(nativeTagGet, el, [])) : '';
 	const isSensitiveMeta = (el: unknown): boolean => {
-		if (!el || (el as Element).tagName !== 'META') return false;
+		if (!el || rawTagOf(el) !== 'META') return false;
 		const k = (
 			(Reflect.apply(nativeGetAttr, el, ['name']) as string | null) ||
 			(Reflect.apply(nativeGetAttr, el, ['property']) as string | null) ||
@@ -394,7 +400,7 @@ export function obfuscateDomHooks(
 		return SENSITIVE_META_KEYS.has(k);
 	};
 	const isJsonLdScript = (el: unknown): boolean => {
-		if (!el || (el as Element).tagName !== 'SCRIPT') return false;
+		if (!el || rawTagOf(el) !== 'SCRIPT') return false;
 		const t = (
 			(Reflect.apply(nativeGetAttr, el, ['type']) as string | null) || ''
 		)
@@ -1622,7 +1628,9 @@ export function obfuscateDomHooks(
 				...desc,
 				get: proxyModule.wrapFunction(desc.get, (target, that, args) => {
 					const res = Reflect.apply(target, that, args);
-					return typeof res === 'string' && res.includes('-')
+					return typeof res === 'string' &&
+						res.length >= 8 &&
+						res.charCodeAt(2) === 45
 						? deobfuscateTagName(res, key)
 						: res;
 				}),
@@ -1638,7 +1646,9 @@ export function obfuscateDomHooks(
 				...nnDesc,
 				get: proxyModule.wrapFunction(nnDesc.get, (target, that, args) => {
 					const res = Reflect.apply(target, that, args);
-					return typeof res === 'string' && res.includes('-')
+					return typeof res === 'string' &&
+						res.length >= 8 &&
+						res.charCodeAt(2) === 45
 						? deobfuscateTagName(res, key)
 						: res;
 				}),

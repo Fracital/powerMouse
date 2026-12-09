@@ -20,6 +20,10 @@ interface KeyState {
 	deobfCache: Map<string, string | null>;
 	tagObfCache: Map<string, string>;
 	tagDeobfCache: Map<string, string>;
+	clsObfCache: Map<string, string>;
+	clsDeobfCache: Map<string, string>;
+	attrObfCache: Map<string, string>;
+	attrDeobfCache: Map<string, string>;
 	selCache: Map<string, string>;
 	dynSelCache: Map<string, { selector: string; filters: DynamicAttrFilter[] }>;
 }
@@ -87,6 +91,10 @@ function keyState(key: string): KeyState {
 		deobfCache: new Map(),
 		tagObfCache: new Map(),
 		tagDeobfCache: new Map(),
+		clsObfCache: new Map(),
+		clsDeobfCache: new Map(),
+		attrObfCache: new Map(),
+		attrDeobfCache: new Map(),
 		selCache: new Map(),
 		dynSelCache: new Map(),
 	};
@@ -611,17 +619,36 @@ export function deobfuscateHTMLTags(html: string, key: string): string {
 
 export function obfuscateClassList(value: string, key: string): string {
 	if (!value) return value;
-	if (!/\s/.test(value)) return obfuscateToken(value, key);
-	return value.replace(/\S+/g, (token) => obfuscateToken(token, key));
+	const ks = keyState(key);
+	const hit = ks.clsObfCache.get(value);
+	if (hit !== undefined) return hit;
+	const out =
+		value.indexOf(' ') < 0 &&
+		value.indexOf('\t') < 0 &&
+		value.indexOf('\n') < 0 &&
+		value.indexOf('\r') < 0
+			? obfuscateToken(value, key)
+			: value.replace(/\S+/g, (token) => obfuscateToken(token, key));
+	evictOldest(ks.clsObfCache, CACHE_LIMIT);
+	ks.clsObfCache.set(value, out);
+	return out;
 }
 
 export function deobfuscateClassList(value: string, key: string): string {
 	if (!value) return value;
-	if (!/\s/.test(value)) return deobfuscateToken(value, key) ?? value;
-	return value.replace(
-		/\S+/g,
-		(token) => deobfuscateToken(token, key) ?? token,
-	);
+	const ks = keyState(key);
+	const hit = ks.clsDeobfCache.get(value);
+	if (hit !== undefined) return hit;
+	const out =
+		value.indexOf(' ') < 0 &&
+		value.indexOf('\t') < 0 &&
+		value.indexOf('\n') < 0 &&
+		value.indexOf('\r') < 0
+			? (deobfuscateToken(value, key) ?? value)
+			: value.replace(/\S+/g, (token) => deobfuscateToken(token, key) ?? token);
+	evictOldest(ks.clsDeobfCache, CACHE_LIMIT);
+	ks.clsDeobfCache.set(value, out);
+	return out;
 }
 
 const FRAMEWORK_ATTRS = new Set([
@@ -643,22 +670,39 @@ const FRAMEWORK_ATTRS = new Set([
 ]);
 
 function isFrameworkAttr(lower: string): boolean {
+	if (lower.length < 3) return false;
+	const c0 = lower.charCodeAt(0);
+	// Fast first-char gate: j(106), y(121), t(116), n(110), _(95), s(115), a(97), q(113)
+	if (
+		c0 !== 106 &&
+		c0 !== 121 &&
+		c0 !== 116 &&
+		c0 !== 110 &&
+		c0 !== 95 &&
+		c0 !== 115 &&
+		c0 !== 97 &&
+		c0 !== 113
+	) {
+		return false;
+	}
 	if (FRAMEWORK_ATTRS.has(lower)) return true;
 	return (
-		lower.startsWith('yt-') ||
-		lower.startsWith('ytd-') ||
-		lower.startsWith('tp-yt-') ||
-		lower.startsWith('ng-') ||
-		lower.startsWith('_ngcontent-') ||
-		lower.startsWith('_nghost-') ||
-		lower.startsWith('svelte-') ||
-		lower.startsWith('astro-')
+		(c0 === 121 && (lower.startsWith('yt-') || lower.startsWith('ytd-'))) ||
+		(c0 === 116 && lower.startsWith('tp-yt-')) ||
+		(c0 === 110 && lower.startsWith('ng-')) ||
+		(c0 === 95 &&
+			(lower.startsWith('_ngcontent-') || lower.startsWith('_nghost-'))) ||
+		(c0 === 115 && lower.startsWith('svelte-')) ||
+		(c0 === 97 && lower.startsWith('astro-'))
 	);
 }
 
 export function isDataAttr(name: string, markerPrefix = ''): boolean {
+	if (name.length <= 5) return false;
+	const c0 = name.charCodeAt(0);
+	if (c0 !== 100 && c0 !== 68) return false;
 	const lower = name.toLowerCase();
-	if (!lower.startsWith('data-') || lower.length <= 5) return false;
+	if (!lower.startsWith('data-')) return false;
 	if (markerPrefix && lower.startsWith(markerPrefix.toLowerCase()))
 		return false;
 	return true;
@@ -666,7 +710,22 @@ export function isDataAttr(name: string, markerPrefix = ''): boolean {
 
 /** True when `name` is a `data-*` attribute or a known framework custom attribute to randomize. */
 export function isObfuscatedAttrName(name: string, markerPrefix = ''): boolean {
-	if (isDataAttr(name, markerPrefix)) return true;
+	if (name.length < 3) return false;
+	const c0 = name.charCodeAt(0) | 32;
+	if (c0 === 100) return isDataAttr(name, markerPrefix);
+	if (
+		c0 !== 106 &&
+		c0 !== 121 &&
+		c0 !== 116 &&
+		c0 !== 110 &&
+		c0 !== 127 &&
+		name.charCodeAt(0) !== 95 &&
+		c0 !== 115 &&
+		c0 !== 97 &&
+		c0 !== 113
+	) {
+		return false;
+	}
 	return isFrameworkAttr(name.toLowerCase());
 }
 
@@ -675,12 +734,15 @@ export function obfuscateAttrName(
 	key: string,
 	markerPrefix = '',
 ): string {
+	const ks = keyState(key);
+	const cacheKey = markerPrefix ? `${markerPrefix}\0${name}` : name;
+	const hit = ks.attrObfCache.get(cacheKey);
+	if (hit !== undefined) return hit;
 	const lower = name.toLowerCase();
+	let out = name;
 	if (isDataAttr(lower, markerPrefix)) {
-		return `data-${obfuscateToken(lower.slice(5), key)}`;
-	}
-	if (isFrameworkAttr(lower)) {
-		const ks = keyState(key);
+		out = `data-${obfuscateToken(lower.slice(5), key)}`;
+	} else if (isFrameworkAttr(lower)) {
 		if (
 			lower.length >= 8 &&
 			lower.charCodeAt(0) === ks.p0 &&
@@ -688,28 +750,42 @@ export function obfuscateAttrName(
 			lower.charCodeAt(2) === 45 &&
 			deobfuscateToken(lower.slice(0, 2) + lower.slice(3), key) !== null
 		) {
-			return lower;
+			out = lower;
+		} else {
+			const tok = obfuscateToken(lower, key);
+			out = `${tok.slice(0, 2)}-${tok.slice(2)}`;
 		}
-		const tok = obfuscateToken(lower, key);
-		return `${tok.slice(0, 2)}-${tok.slice(2)}`;
 	}
-	return name;
+	evictOldest(ks.attrObfCache, CACHE_LIMIT);
+	ks.attrObfCache.set(cacheKey, out);
+	return out;
 }
 
 export function deobfuscateAttrName(name: string, key: string): string {
+	if (name.length < 8) return name;
+	const ks = keyState(key);
+	const hit = ks.attrDeobfCache.get(name);
+	if (hit !== undefined) return hit;
 	const lower = name.toLowerCase();
-	if (lower.startsWith('data-') && lower.length > 5) {
+	let out = name;
+	if (
+		lower.charCodeAt(0) === 100 &&
+		lower.startsWith('data-') &&
+		lower.length > 5
+	) {
 		const decoded = deobfuscateToken(lower.slice(5), key);
-		return decoded !== null ? `data-${decoded}` : name;
+		if (decoded !== null) out = `data-${decoded}`;
+	} else if (
+		lower.charCodeAt(2) === 45 &&
+		lower.charCodeAt(0) === ks.p0 &&
+		lower.charCodeAt(1) === ks.p1
+	) {
+		const decoded = deobfuscateToken(lower.slice(0, 2) + lower.slice(3), key);
+		if (decoded !== null) out = decoded;
 	}
-	if (lower.length >= 8 && lower.charCodeAt(2) === 45) {
-		const ks = keyState(key);
-		if (lower.charCodeAt(0) === ks.p0 && lower.charCodeAt(1) === ks.p1) {
-			const decoded = deobfuscateToken(lower.slice(0, 2) + lower.slice(3), key);
-			if (decoded !== null) return decoded;
-		}
-	}
-	return name;
+	evictOldest(ks.attrDeobfCache, CACHE_LIMIT);
+	ks.attrDeobfCache.set(name, out);
+	return out;
 }
 
 export function obfuscateExportParts(value: string, key: string): string {
@@ -953,27 +1029,25 @@ function transformSelector(
 	markerPrefix: string,
 ): string {
 	let out = '';
+	let last = 0;
 	let i = 0;
-	while (i < selector.length) {
-		const ch = selector[i]!;
-		if (ch === '/' && selector[i + 1] === '*') {
-			const end = readCSSComment(selector, i);
-			out += selector.slice(i, end);
-			i = end;
+	const n = selector.length;
+	while (i < n) {
+		const code = selector.charCodeAt(i);
+		if (code === 47 && selector.charCodeAt(i + 1) === 42) {
+			i = readCSSComment(selector, i);
 			continue;
 		}
-		if (ch === '"' || ch === "'") {
-			const end = readCSSString(selector, i);
-			out += selector.slice(i, end);
-			i = end;
+		if (code === 34 || code === 39) {
+			i = readCSSString(selector, i);
 			continue;
 		}
-		if (ch === '[') {
+		if (code === 91) {
 			let j = i + 1;
-			while (j < selector.length && selector[j] !== ']') {
-				if (selector[j] === '"' || selector[j] === "'")
-					j = readCSSString(selector, j);
-				else if (selector[j] === '\\') j += 2;
+			while (j < n && selector.charCodeAt(j) !== 93) {
+				const c = selector.charCodeAt(j);
+				if (c === 34 || c === 39) j = readCSSString(selector, j);
+				else if (c === 92) j += 2;
 				else j++;
 			}
 			const inner = selector.slice(i + 1, j);
@@ -983,13 +1057,19 @@ function transformSelector(
 				obfuscate,
 				markerPrefix,
 			);
-			out += transformed.startsWith(':is(')
-				? transformed
-				: `[${transformed}${j < selector.length ? ']' : ''}`;
-			i = j < selector.length ? j + 1 : j;
+			const end = j < n ? j + 1 : j;
+			if (transformed !== inner) {
+				out +=
+					selector.slice(last, i) +
+					(transformed.startsWith(':is(')
+						? transformed
+						: `[${transformed}${j < n ? ']' : ''}`);
+				last = end;
+			}
+			i = end;
 			continue;
 		}
-		if (ch === '#' || ch === '.') {
+		if (code === 35 || code === 46) {
 			const end = readCSSIdent(selector, i + 1);
 			if (end > i + 1) {
 				const raw = selector.slice(i + 1, end);
@@ -997,76 +1077,74 @@ function transformSelector(
 				const next = obfuscate
 					? obfuscateToken(ident, key)
 					: (deobfuscateToken(ident, key) ?? raw);
-				out += ch + next;
+				if (next !== raw) {
+					out += selector.slice(last, i + 1) + next;
+					last = end;
+				}
 				i = end;
 				continue;
 			}
 		}
-		if (ch === ':') {
+		if (code === 58) {
 			// :pseudo(...): recurse into selector-taking functional pseudos
 			let j = i + 1;
-			if (selector[j] === ':') j++;
+			if (selector.charCodeAt(j) === 58) j++;
 			const nameEnd = readCSSIdent(selector, j);
-			const pseudoName = selector.slice(j, nameEnd).toLowerCase();
-			if (selector[nameEnd] === '(') {
-				// find matching ')'
+			if (selector.charCodeAt(nameEnd) === 40) {
+				const pseudoName = selector.slice(j, nameEnd).toLowerCase();
 				let depth = 1;
 				let k = nameEnd + 1;
-				while (k < selector.length && depth > 0) {
-					const c = selector[k]!;
-					if (c === '"' || c === "'") k = readCSSString(selector, k);
-					else if (c === '/' && selector[k + 1] === '*')
+				while (k < n && depth > 0) {
+					const c = selector.charCodeAt(k);
+					if (c === 34 || c === 39) k = readCSSString(selector, k);
+					else if (c === 47 && selector.charCodeAt(k + 1) === 42)
 						k = readCSSComment(selector, k);
-					else if (c === '\\') k += 2;
-					else if (c === '(') {
+					else if (c === 92) k += 2;
+					else if (c === 40) {
 						depth++;
 						k++;
-					} else if (c === ')') {
+					} else if (c === 41) {
 						depth--;
 						k++;
 					} else k++;
 				}
 				const argEnd = depth === 0 ? k - 1 : k;
 				const inner = selector.slice(nameEnd + 1, argEnd);
-				const head = selector.slice(i, nameEnd + 1);
+				let nextInner = inner;
 				if (SELECTOR_PSEUDOS.has(pseudoName)) {
-					out +=
-						head +
-						transformSelector(inner, key, obfuscate, markerPrefix) +
-						(depth === 0 ? ')' : '');
+					nextInner = transformSelector(inner, key, obfuscate, markerPrefix);
 				} else if (pseudoName === 'part') {
-					out +=
-						head +
-						(obfuscate
-							? obfuscateClassList(inner, key)
-							: deobfuscateClassList(inner, key)) +
-						(depth === 0 ? ')' : '');
+					nextInner = obfuscate
+						? obfuscateClassList(inner, key)
+						: deobfuscateClassList(inner, key);
 				} else if (pseudoName.startsWith('nth-')) {
 					const ofMatch = /^([\s\S]*?\bof\s+)([\s\S]+)$/i.exec(inner);
 					if (ofMatch) {
-						out +=
-							head +
+						nextInner =
 							ofMatch[1]! +
-							transformSelector(ofMatch[2]!, key, obfuscate, markerPrefix) +
-							(depth === 0 ? ')' : '');
-					} else {
-						out += selector.slice(i, k);
+							transformSelector(ofMatch[2]!, key, obfuscate, markerPrefix);
 					}
-				} else {
-					out += selector.slice(i, k);
+				}
+				if (nextInner !== inner) {
+					out +=
+						selector.slice(last, nameEnd + 1) +
+						nextInner +
+						(depth === 0 ? ')' : '');
+					last = k;
 				}
 				i = k;
 				continue;
 			}
-			out += selector.slice(i, nameEnd);
 			i = nameEnd;
 			continue;
 		}
-		if (isAsciiLetter(ch.charCodeAt(0))) {
+		if (isAsciiLetter(code)) {
 			const end = readCSSIdent(selector, i);
 			// Namespace prefix `ns|tag`: emit `ns|` untouched and let the tag follow
-			if (selector[end] === '|' && selector[end + 1] !== '=') {
-				out += selector.slice(i, end + 1);
+			if (
+				selector.charCodeAt(end) === 124 &&
+				selector.charCodeAt(end + 1) !== 61
+			) {
 				i = end + 1;
 				continue;
 			}
@@ -1076,17 +1154,18 @@ function transformSelector(
 				const next = obfuscate
 					? obfuscateTagName(ident, key)
 					: deobfuscateTagName(ident, key);
-				out += next;
-			} else {
-				out += raw;
+				if (next !== raw) {
+					out += selector.slice(last, i) + next;
+					last = end;
+				}
 			}
 			i = end;
 			continue;
 		}
-		out += ch;
 		i++;
 	}
-	return out;
+	if (last === 0) return selector;
+	return out + selector.slice(last);
 }
 
 /** Rewrite `#id`, `.class`, `[id=...]`, `[name=...]`, `[class=...]`, and `[data-...]` in a CSS selector list. */
@@ -1123,20 +1202,26 @@ const NESTED_AT_RULES = new Set([
 
 /** Find matching closing brace `}` for the `{` at `openIdx`; returns index after `}`. */
 function findBlockEnd(css: string, openIdx: number): number {
+	const len = css.length;
 	let depth = 1;
 	let i = openIdx + 1;
-	while (i < css.length && depth > 0) {
-		const ch = css[i]!;
-		if (ch === '"' || ch === "'") i = readCSSString(css, i);
-		else if (ch === '/' && css[i + 1] === '*') i = readCSSComment(css, i);
-		else if (ch === '\\') i += 2;
-		else if (ch === '{') {
-			depth++;
-			i++;
-		} else if (ch === '}') {
+	while (i < len && depth > 0) {
+		const c = css.charCodeAt(i);
+		if (c === 125) {
 			depth--;
 			i++;
-		} else i++;
+		} else if (c === 123) {
+			depth++;
+			i++;
+		} else if (c === 34 || c === 39) {
+			i = readCSSString(css, i);
+		} else if (c === 47 && css.charCodeAt(i + 1) === 42) {
+			i = readCSSComment(css, i);
+		} else if (c === 92) {
+			i += 2;
+		} else {
+			i++;
+		}
 	}
 	return i;
 }

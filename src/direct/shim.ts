@@ -3550,7 +3550,9 @@ export function installDirectShim(
 					...desc,
 					get() {
 						const res = Reflect.apply(origGet, this, []);
-						return typeof res === 'string' && res.includes('-')
+						return typeof res === 'string' &&
+							res.length >= 8 &&
+							res.charCodeAt(2) === 45
 							? deobfuscateTagName(res, key)
 							: res;
 					},
@@ -3564,7 +3566,9 @@ export function installDirectShim(
 				...nnDesc,
 				get() {
 					const res = Reflect.apply(origNN, this, []);
-					return typeof res === 'string' && res.includes('-')
+					return typeof res === 'string' &&
+						res.length >= 8 &&
+						res.charCodeAt(2) === 45
 						? deobfuscateTagName(res, key)
 						: res;
 				},
