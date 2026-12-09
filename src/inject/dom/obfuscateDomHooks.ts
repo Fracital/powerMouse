@@ -31,21 +31,36 @@ export interface ObfuscateDomEnv {
 	prefix: string;
 }
 
-const NAME_ELEMENTS = [
-	'HTMLIFrameElement',
-	'HTMLFormElement',
-	'HTMLInputElement',
-	'HTMLSelectElement',
-	'HTMLTextAreaElement',
-	'HTMLButtonElement',
-	'HTMLAnchorElement',
-	'HTMLObjectElement',
-	'HTMLMapElement',
-	'HTMLMetaElement',
-	'HTMLFieldSetElement',
-	'HTMLOutputElement',
-	'HTMLParamElement',
-] as const;
+const NAME_ELEMENTS = ['HTMLIFrameElement', 'HTMLFrameElement'] as const;
+
+function isObfuscatedNameEl(el: unknown): boolean {
+	const tag = (el as Element | null)?.tagName;
+	return tag === 'IFRAME' || tag === 'FRAME';
+}
+
+const SVG_URL_ATTRS = new Set([
+	'fill',
+	'stroke',
+	'clip-path',
+	'mask',
+	'filter',
+	'marker-start',
+	'marker-mid',
+	'marker-end',
+]);
+
+function transformSvgUrlAttr(
+	val: string,
+	key: string,
+	encode: boolean,
+): string {
+	if (!val.includes('#')) return val;
+	return val.replace(
+		/url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi,
+		(_m, q: string, id: string) =>
+			`url(${q}#${encode ? obfuscateId(id, key) : deobfuscateId(id, key)}${q})`,
+	);
+}
 
 function camelToKebab(prop: string): string {
 	return prop.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`);
@@ -345,11 +360,28 @@ export function obfuscateDomHooks(
 			const name = names[i]!;
 			if (prefix && name.startsWith(prefix)) continue;
 			const lower = name.toLowerCase();
-			if (lower === 'id' || lower === 'name') {
+			if (lower === 'id' || (lower === 'name' && isObfuscatedNameEl(element))) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
 					const obf = obfuscateIdAndExpose(raw, lower === 'id', element);
+					if (obf !== raw) Reflect.apply(nativeSetAttr, element, [name, obf]);
+				}
+			} else if (
+				(lower === 'href' || lower === 'xlink:href') &&
+				element.namespaceURI === 'http://www.w3.org/2000/svg'
+			) {
+				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
+					string | null;
+				if (raw && raw.length > 1 && raw[0] === '#') {
+					const obf = `#${obfuscateId(raw.slice(1), key)}`;
+					if (obf !== raw) Reflect.apply(nativeSetAttr, element, [name, obf]);
+				}
+			} else if (SVG_URL_ATTRS.has(lower)) {
+				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
+					string | null;
+				if (raw) {
+					const obf = transformSvgUrlAttr(raw, key, true);
 					if (obf !== raw) Reflect.apply(nativeSetAttr, element, [name, obf]);
 				}
 			} else if (SINGLE_IDREF_ATTRS.has(lower)) {
@@ -386,11 +418,32 @@ export function obfuscateDomHooks(
 			const name = names[i]!;
 			if (prefix && name.startsWith(prefix)) continue;
 			const lower = name.toLowerCase();
-			if (lower === 'id' || lower === 'name' || SINGLE_IDREF_ATTRS.has(lower)) {
+			if (
+				lower === 'id' ||
+				(lower === 'name' && isObfuscatedNameEl(element)) ||
+				SINGLE_IDREF_ATTRS.has(lower)
+			) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
 					const orig = deobfuscateId(raw, key);
+					if (orig !== raw) Reflect.apply(nativeSetAttr, element, [name, orig]);
+				}
+			} else if (
+				(lower === 'href' || lower === 'xlink:href') &&
+				element.namespaceURI === 'http://www.w3.org/2000/svg'
+			) {
+				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
+					string | null;
+				if (raw && raw.length > 1 && raw[0] === '#') {
+					const orig = `#${deobfuscateId(raw.slice(1), key)}`;
+					if (orig !== raw) Reflect.apply(nativeSetAttr, element, [name, orig]);
+				}
+			} else if (SVG_URL_ATTRS.has(lower)) {
+				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
+					string | null;
+				if (raw) {
+					const orig = transformSvgUrlAttr(raw, key, false);
 					if (orig !== raw) Reflect.apply(nativeSetAttr, element, [name, orig]);
 				}
 			} else if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
@@ -424,12 +477,22 @@ export function obfuscateDomHooks(
 			if (args.length >= 2) {
 				const name = String(args[0]);
 				const lower = name.toLowerCase();
-				if (lower === 'id' || lower === 'name') {
+				if (lower === 'id' || (lower === 'name' && isObfuscatedNameEl(that))) {
 					args[1] = obfuscateIdAndExpose(
 						String(args[1]),
 						lower === 'id',
 						that as Element,
 					);
+				} else if (
+					(lower === 'href' || lower === 'xlink:href') &&
+					(that as Element)?.namespaceURI === 'http://www.w3.org/2000/svg'
+				) {
+					const s = String(args[1]);
+					if (s.length > 1 && s[0] === '#') {
+						args[1] = `#${obfuscateId(s.slice(1), key)}`;
+					}
+				} else if (SVG_URL_ATTRS.has(lower)) {
+					args[1] = transformSvgUrlAttr(String(args[1]), key, true);
 				} else if (SINGLE_IDREF_ATTRS.has(lower)) {
 					args[1] = obfuscateId(String(args[1]), key);
 				} else if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
@@ -448,9 +511,15 @@ export function obfuscateDomHooks(
 			if (args.length >= 3 && (args[0] === null || args[0] === '')) {
 				const name = String(args[1]);
 				const lower = name.toLowerCase();
-				if (lower === 'id' || lower === 'name') {
-					args[2] = obfuscateIdAndExpose(String(args[2]));
-				} else if (lower === 'class') {
+				if (lower === 'id' || (lower === 'name' && isObfuscatedNameEl(that))) {
+					args[2] = obfuscateIdAndExpose(
+						String(args[2]),
+						lower === 'id',
+						that as Element,
+					);
+				} else if (SINGLE_IDREF_ATTRS.has(lower)) {
+					args[2] = obfuscateId(String(args[2]), key);
+				} else if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
 					args[2] = obfuscateClassList(String(args[2]), key);
 				} else if (isDataAttr(lower, prefix)) {
 					args[1] = obfuscateAttrName(lower, key, prefix);
@@ -1013,7 +1082,12 @@ export function obfuscateDomHooks(
 		docProto.getElementsByName,
 		(target, that, args) => {
 			if (args.length >= 1) {
-				args[0] = obfuscateId(String(args[0]), key);
+				const raw = String(args[0]);
+				const obfList = Reflect.apply(target, that, [
+					obfuscateId(raw, key),
+				]) as NodeList;
+				if (obfList.length > 0) return obfList;
+				return Reflect.apply(target, that, [raw]);
 			}
 			return Reflect.apply(target, that, args);
 		},

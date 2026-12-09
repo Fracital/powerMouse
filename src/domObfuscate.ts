@@ -526,9 +526,26 @@ function transformAttrSelector(
 						? unescapeCSSString(sq)
 						: unescapeCSSIdent(bare!);
 			let nextVal: string | null = null;
-			if (attrName === 'id' || attrName === 'name') {
+			if (attrName === 'id') {
 				if (op === '=') {
 					nextVal = obfuscate ? obfuscateId(val, key) : deobfuscateId(val, key);
+				}
+			} else if (attrName === 'name') {
+				if (op === '=') {
+					if (obfuscate) {
+						const obf = obfuscateId(val, key);
+						if (obf !== val) {
+							const q =
+								dq !== undefined
+									? `"${obf.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+									: sq !== undefined
+										? `'${obf.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+										: `"${obf.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+							return `:is([${prefixPart}${newName}${ws1}=${ws2}${q}${tail}],[${content}])`;
+						}
+					} else {
+						nextVal = deobfuscateId(val, key);
+					}
 				}
 			} else if (attrName === 'class') {
 				if (op === '=') {
@@ -585,7 +602,15 @@ function transformSelector(
 				else j++;
 			}
 			const inner = selector.slice(i + 1, j);
-			out += `[${transformAttrSelector(inner, key, obfuscate, markerPrefix)}${j < selector.length ? ']' : ''}`;
+			const transformed = transformAttrSelector(
+				inner,
+				key,
+				obfuscate,
+				markerPrefix,
+			);
+			out += transformed.startsWith(':is(')
+				? transformed
+				: `[${transformed}${j < selector.length ? ']' : ''}`;
 			i = j < selector.length ? j + 1 : j;
 			continue;
 		}
@@ -824,7 +849,22 @@ function transformCSS(
 				innerClose < blockEnd ? '}' : '',
 			);
 		} else {
-			parts.push(css.slice(j, blockEnd));
+			let block = css.slice(j, blockEnd);
+			if (block.includes('url(') || block.includes('URL(')) {
+				block = block.replace(
+					/url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi,
+					(_m, q: string, id: string) =>
+						`url(${q}#${encode ? obfuscateId(id, key) : deobfuscateId(id, key)}${q})`,
+				);
+			}
+			if (block.includes('attr(') || block.includes('ATTR(')) {
+				block = block.replace(
+					/attr\(\s*(data-[a-z0-9_-]+)/gi,
+					(_m, attr: string) =>
+						`attr(${encode ? obfuscateAttrName(attr, key, markerPrefix) : deobfuscateAttrName(attr, key)}`,
+				);
+			}
+			parts.push(block);
 		}
 		i = blockEnd;
 	}

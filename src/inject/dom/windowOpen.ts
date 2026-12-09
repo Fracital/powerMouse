@@ -154,6 +154,7 @@ export function windowOpen(
 		// flows, named windows, sized dialogs) must stay real browser popups
 		// instead of being diverted to a host tab that returns null
 		const wantsPopup =
+			!(client.called && client.global.location.protocol === 'file:') &&
 			!/\b(noopener|noreferrer)\b/i.test(features) &&
 			(/\b(width|height|left|top|popup|innerwidth|innerheight|screenx|screeny)\b/i.test(
 				features,

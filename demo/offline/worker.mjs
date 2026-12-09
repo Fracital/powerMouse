@@ -106,6 +106,10 @@ self.skipWaiting = never;
 // worker never knew, its documents read their stores through the bridge,
 // and a streamed one's first read (primeStore) failed its markup, so the
 // tab said Loading for good
+// Mark syncFrozen in-memory as well as in IDB: on file:// (opaque origin),
+// indexedDB.open() throws SecurityError, so the in-memory flag ensures
+// createServer never falls back to sync beacon/cookie polling.
+globalThis.__stompSyncFrozen = true;
 const seeded = new Promise((resolve) => {
 	try {
 		const open = indexedDB.open(

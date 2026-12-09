@@ -172,7 +172,8 @@ export default class StorageModule extends Module<DocumentClient> {
 		/** the document's copy of a store, emptied when another document wrote */
 		const current = (directory: string): ReadCache | null => {
 			const cache = caches.get(directory);
-			if (!cache || !stamps || !nativeGetItem) return null;
+			if (!cache) return null;
+			if (!stamps || !nativeGetItem) return frozen ? cache : null;
 			let version: string;
 			try {
 				// on the stamp's list before the copy is filled: a write by

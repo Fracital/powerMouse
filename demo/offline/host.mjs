@@ -156,7 +156,7 @@ async function requestFields(request, extra) {
 }
 
 /** a Response of `realm` made of the worker's answer */
-function responseOf(answer, realm = globalThis) {
+function responseOf(answer, realm = globalThis, url = '', redirected = false) {
 	if (answer.error || answer.status === 0)
 		throw new realm.TypeError('Failed to fetch');
 	const response = new realm.Response(
@@ -168,8 +168,11 @@ function responseOf(answer, realm = globalThis) {
 		},
 	);
 	Object.defineProperties(response, {
-		url: { value: answer.url, configurable: true },
-		redirected: { value: !!answer.redirected, configurable: true },
+		url: { value: answer.url || url, configurable: true },
+		redirected: {
+			value: Boolean(answer.redirected || redirected),
+			configurable: true,
+		},
 	});
 	return response;
 }
@@ -179,31 +182,54 @@ function responseOf(answer, realm = globalThis) {
  * `clientId`, following redirects as the browser follows a worker's
  */
 async function workerFetch(request, clientId, realm = globalThis, load = null) {
+	const signal = request.signal;
+	if (signal?.aborted) {
+		throw new realm.DOMException('The operation was aborted.', 'AbortError');
+	}
 	let fields = await requestFields(request, { clientId, ...load });
+	let redirected = false;
 	for (let hop = 0; hop < 20; hop++) {
 		const answer = await emulated.request(fields);
-		if (
-			fields.redirect !== 'follow' ||
-			!REDIRECTS.has(answer.status) ||
-			answer.error
-		)
-			return responseOf(answer, realm);
-		const location = answer.headers.find(
-			([name]) => name.toLowerCase() === 'location',
-		)?.[1];
-		if (!location) return responseOf(answer, realm);
-		answer.body?.cancel().catch(() => {});
-		const next = new URL(location, fields.url).href;
-		const toGet =
-			answer.status === 303 ||
-			((answer.status === 301 || answer.status === 302) &&
-				fields.method === 'POST');
-		if (localPath(next) === null) return realm.fetch(next);
-		fields = {
-			...fields,
-			url: next,
-			...(toGet ? { method: 'GET', body: null } : {}),
-		};
+		if (signal?.aborted) {
+			answer.body?.cancel().catch(() => {});
+			throw new realm.DOMException('The operation was aborted.', 'AbortError');
+		}
+		if (REDIRECTS.has(answer.status) && !answer.error) {
+			if (fields.redirect === 'error') {
+				answer.body?.cancel().catch(() => {});
+				throw new realm.TypeError('Failed to fetch');
+			}
+			if (fields.redirect === 'follow') {
+				const location = answer.headers.find(
+					([name]) => name.toLowerCase() === 'location',
+				)?.[1];
+				if (location) {
+					answer.body?.cancel().catch(() => {});
+					const next = new URL(location, fields.url).href;
+					const toGet =
+						answer.status === 303 ||
+						((answer.status === 301 || answer.status === 302) &&
+							fields.method === 'POST');
+					if (localPath(next) === null) return realm.fetch(next);
+					redirected = true;
+					const nextHeaders = toGet
+						? fields.headers.filter(
+								([name]) =>
+									name.toLowerCase() !== 'content-type' &&
+									name.toLowerCase() !== 'content-length',
+							)
+						: fields.headers;
+					fields = {
+						...fields,
+						url: next,
+						headers: nextHeaders,
+						...(toGet ? { method: 'GET', body: null } : {}),
+					};
+					continue;
+				}
+			}
+		}
+		return responseOf(answer, realm, fields.url, redirected);
 	}
 	throw new realm.TypeError('Failed to fetch');
 }
@@ -579,6 +605,8 @@ function routeOf(url) {
 function heldScripts(win) {
 	const path = `${scope}sync-relay/held/`;
 	const ATTRIBUTE = 'data-pm-held';
+	const INLINE_ATTR = 'data-pm-held-inline';
+	const INLINE_TYPE = 'application/x-pm-held';
 	const prototype = win.HTMLScriptElement.prototype;
 	const setSrc = Object.getOwnPropertyDescriptor(prototype, 'src').set;
 	const setAsync = Object.getOwnPropertyDescriptor(prototype, 'async').set;
@@ -586,42 +614,104 @@ function heldScripts(win) {
 	const read = win.Element.prototype.getAttribute;
 	const remove = win.Element.prototype.removeAttribute;
 	const copies = new Map();
+	let waiting = false;
 	const failed = () => {
 		const url = URL.createObjectURL(new Blob());
 		URL.revokeObjectURL(url);
 		return url;
 	};
 	const release = () => {
-		for (const script of Reflect.apply(all, win.document, [
-			`script[${ATTRIBUTE}]`,
-		])) {
+		if (waiting) return;
+		const queue = Reflect.apply(all, win.document, [
+			`script[${ATTRIBUTE}],script[${INLINE_ATTR}]`,
+		]);
+		for (const script of queue) {
 			const token = Reflect.apply(read, script, [ATTRIBUTE]);
-			if (!copies.has(token)) return;
-			const url = copies.get(token);
-			copies.delete(token);
-			Reflect.apply(remove, script, [ATTRIBUTE]);
-			Reflect.apply(setAsync, script, [false]);
-			Reflect.apply(setSrc, script, [url || failed()]);
+			if (token !== null) {
+				if (!copies.has(token)) return;
+				const url = copies.get(token);
+				copies.delete(token);
+				Reflect.apply(remove, script, [ATTRIBUTE]);
+				Reflect.apply(setAsync, script, [false]);
+				waiting = true;
+				const next = () => {
+					waiting = false;
+					release();
+				};
+				script.addEventListener('load', next, { once: true });
+				script.addEventListener('error', next, { once: true });
+				Reflect.apply(setSrc, script, [url || failed()]);
+				return;
+			}
+			// Inline classic script deferred behind a parser-blocking external script:
+			// execute it in document order now that preceding scripts have loaded.
+			Reflect.apply(remove, script, [INLINE_ATTR]);
+			Reflect.apply(remove, script, ['type']);
+			const code = script.textContent || '';
+			if (code.trim()) {
+				try {
+					win.eval(code);
+				} catch {
+					// page error reported natively by eval
+				}
+			}
 		}
 	};
 	const named = new RegExp(
 		`(<script\\b[^>]*?)\\ssrc=(["']?)(?:${OWN.replace(/[.]/g, '\\.')})?${path}(\\w+)\\2`,
 		'gi',
 	);
+	const inlineScript = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+	const typeAttr = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+	const isJsType = (attrs) => {
+		const m = typeAttr.exec(attrs);
+		if (!m) return true;
+		const t = (m[1] ?? m[2] ?? m[3] ?? '').trim().toLowerCase();
+		return !t || t === 'text/javascript' || t === 'application/javascript';
+	};
 	for (const name of ['write', 'writeln']) {
 		const write = win.Document.prototype[name];
 		win.Document.prototype[name] = {
 			[name](...markup) {
-				const result = Reflect.apply(
-					write,
-					this,
-					markup.map((text) =>
-						String(text).replace(
-							named,
-							(whole, head, quote, token) => `${head} ${ATTRIBUTE}="${token}"`,
-						),
-					),
-				);
+				let hasPending =
+					waiting ||
+					Reflect.apply(all, win.document, [`script[${ATTRIBUTE}]`]).length > 0;
+				const rewritten = markup.map((chunk) => {
+					let text = String(chunk).replace(
+						named,
+						(whole, head, quote, token) => {
+							hasPending = true;
+							return `${head} ${ATTRIBUTE}="${token}"`;
+						},
+					);
+					if (hasPending) {
+						let seenHeld =
+							waiting ||
+							Reflect.apply(all, win.document, [`script[${ATTRIBUTE}]`])
+								.length > 0;
+						text = text.replace(inlineScript, (full, attrs, body) => {
+							if (attrs.includes(ATTRIBUTE)) {
+								seenHeld = true;
+								return full;
+							}
+							if (
+								!seenHeld ||
+								/\bsrc\s*=/i.test(attrs) ||
+								!body.trim() ||
+								!isJsType(attrs)
+							) {
+								return full;
+							}
+							const clean = attrs.replace(
+								/\s*\btype\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i,
+								'',
+							);
+							return `<script${clean} ${INLINE_ATTR}="1" type="${INLINE_TYPE}">${body}</script>`;
+						});
+					}
+					return text;
+				});
+				const result = Reflect.apply(write, this, rewritten);
 				release();
 				return result;
 			},

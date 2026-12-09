@@ -28,6 +28,7 @@
 // Everything crosses the call's port as messages: the host never reads this
 // window, which may be of another origin (a content slot).
 
+import { formQuery } from '../../routeURL';
 import type { CalledSession } from '../../transport/messages';
 import ProxyModule from '../modules/Proxy';
 import { unrouteURL } from '../modules/Unroute';
@@ -1282,10 +1283,19 @@ export function calledNavigation(
 			if (type === 'traverse') return;
 			const native = of(destinationOfNative) as object;
 			const routed = destinationURL(native) ?? '';
+			const formDataEarly = of(formOf) as FormData | null;
+			const sourceEarly = of(sourceOf) as Element | null;
 			// the host sending the frame to the call page again, for the
 			// document after this one (calledFrames.ts)
-			// (a reload's destination is the call page too: the host's)
-			if (type === 'replace' && unfragmented(routed) === unfragmented(page))
+			// (a reload's destination is the call page too: the host's;
+			// never swallow a form submission or link click whose empty
+			// action/href resolved against about:srcdoc or call.html)
+			if (
+				type === 'replace' &&
+				!formDataEarly &&
+				!sourceEarly &&
+				unfragmented(routed) === unfragmented(page)
+			)
 				return;
 			// the proxy's own pushState or replaceState (the page's are
 			// handled in their hooks): the frame's one entry stays as it is
@@ -1305,10 +1315,28 @@ export function calledNavigation(
 				}
 				if (given !== undefined) api.tracker.navState = { value: given };
 			}
-			let url =
-				type === 'reload'
-					? client.locationHref
-					: (unrouteURL(client, routed) ?? routed);
+			let url: string;
+			if (type === 'reload') {
+				url = client.locationHref;
+			} else if (unfragmented(routed) === unfragmented(page)) {
+				// Empty or omitted <form action=""> / <a href=""> resolved
+				// against about:srcdoc or call.html: resolve against the
+				// document's real virtual URL, preserving query and fragment.
+				const base = new URL(client.locationHref);
+				let q = '';
+				let h = '';
+				const qAt = routed.indexOf('?');
+				const hAt = routed.indexOf('#');
+				if (hAt >= 0) h = routed.slice(hAt);
+				if (qAt >= 0 && (hAt < 0 || qAt < hAt)) {
+					q = routed.slice(qAt, hAt >= 0 ? hAt : undefined);
+				}
+				if (q) base.search = formQuery(client.codec, q);
+				if (h) base.hash = h;
+				url = base.href;
+			} else {
+				url = unrouteURL(client, routed) ?? routed;
+			}
 			try {
 				url = new URL(url).href;
 			} catch (error) {

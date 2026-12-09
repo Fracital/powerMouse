@@ -14,7 +14,7 @@ import { decodeLinkRoute, LINK_SEGMENT } from './visited';
 
 export { openFragment, sealedFragmentText };
 
-export const ROUTE_PROTOCOLS = ['http:', 'https:'];
+export const ROUTE_PROTOCOLS = ['http:', 'https:', 'file:'];
 
 /**
  * blob: URLs name the origin of the realm that made them, which is the

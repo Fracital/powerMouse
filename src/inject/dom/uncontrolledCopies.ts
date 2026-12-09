@@ -246,11 +246,21 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	// a route inside a url(): the worker's rewritten CSS writes them whole,
 	// then the marker that keeps the page's token
 	const routePattern = () => {
-		const escaped = scopePrefix(moduleClient).replace(
-			/[.*+?^${}()|[\]\\]/g,
-			'\\$&',
+		const full = scopePrefix(moduleClient);
+		const escapedFull = full.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		let pathOnly = '';
+		try {
+			const pathname = new URL(full).pathname;
+			if (pathname && pathname.startsWith('/')) {
+				pathOnly = `|${pathname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`;
+			}
+		} catch {
+			// ignore
+		}
+		return new RegExp(
+			`(url\\(\\s*["']?)((?:${escapedFull}${pathOnly})[^"'\\s)#]*)`,
+			'g',
 		);
-		return new RegExp(`(url\\(\\s*["']?)(${escaped}[^"'\\s)#]*)`, 'g');
 	};
 	/**
 	 * What the url() that starts at `index` of `text` names, as the
@@ -883,7 +893,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 				);
 			else {
 				settle(
-					module
+					module || routed.startsWith('file:')
 						? `blob:${new URL(scopePrefix(moduleClient)).origin}/0`
 						: routed,
 				);

@@ -728,12 +728,17 @@ export default async function createServer(
 	);
 	// and whether a waiting page stops this worker, as an earlier one heard
 	if (askSyncFreezes) {
-		let frozenKnown: boolean | undefined;
-		try {
-			const known: unknown = await db.get('consts', 'syncFrozen');
-			if (typeof known === 'boolean') frozenKnown = known;
-		} catch (error) {
-			// not known yet
+		let frozenKnown: boolean | undefined =
+			(globalThis as Record<string, unknown>).__stompSyncFrozen === true
+				? true
+				: undefined;
+		if (frozenKnown === undefined) {
+			try {
+				const known: unknown = await db.get('consts', 'syncFrozen');
+				if (typeof known === 'boolean') frozenKnown = known;
+			} catch (error) {
+				// not known yet
+			}
 		}
 		knowSyncFrozen(frozenKnown, askSyncFreezes, (value) =>
 			openConfigDB()

@@ -177,7 +177,16 @@ export function governing(
 }
 
 /** the directives whose loads the inject copies to blob: URLs in every document (browserSources) */
-export const BLOB_COPIES = ['object-src'];
+export const BLOB_COPIES = [
+	'object-src',
+	'font-src',
+	'img-src',
+	'media-src',
+	'style-src',
+	'script-src',
+	'worker-src',
+	'connect-src',
+];
 
 /** the schemes whose URLs name no host: the browser judges their sources as written */
 export const LOCAL = /^(data|blob|filesystem|mediastream):$/i;

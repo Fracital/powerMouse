@@ -21,7 +21,7 @@
 // ends with this; builds dist/ first when it is not there. Writes nothing
 // into dist/.
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, extname, join, resolve } from 'node:path';
@@ -119,7 +119,21 @@ const FILES = [
 	],
 	['/epoxy/h3/stomp_h3_bg.wasm', join(epoxy, 'h3/stomp_h3_bg.wasm')],
 	['/libcurl/index.mjs', join(libcurl, 'index.mjs')],
-	['/error.html', join(demo, 'error.html')],
+	[
+		'/error.html',
+		join(demo, 'error.html'),
+		(bytes) => {
+			const css = readFileSync(join(demo, 'pm/main.css'), 'utf8');
+			return Buffer.from(
+				bytes
+					.toString('utf8')
+					.replace(
+						/<link\s+rel="stylesheet"\s+href="\/pm\/main\.css"\s*\/?>/i,
+						`<style>${css}</style>`,
+					),
+			);
+		},
+	],
 ];
 
 // Tor mode's client (demo/public/tor-client/, docs/tor-over-wisp.md): the

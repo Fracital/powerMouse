@@ -155,6 +155,17 @@ export default class NavigatorModule extends Module<DocumentClient> {
 							fetch: (url, init) => client.routedFetch(url, init),
 						});
 						if (sent !== null) return sent;
+					} else if (client.called && !via && that === global.navigator) {
+						// In offline/Dialing mode with no controlled SW client,
+						// native sendBeacon cannot reach a routed URL on file://.
+						void client
+							.routedFetch(String(args[0]), {
+								method: 'POST',
+								body: (args[1] as BodyInit | null | undefined) ?? null,
+								keepalive: true,
+							})
+							.catch(() => {});
+						return true;
 					}
 
 					return Reflect.apply(target, that, args);
