@@ -899,7 +899,9 @@ export class RemoteController extends EventTarget {
 					...(init.assets ? { assets: init.assets } : {}),
 					...(init.adblock !== undefined ? { adblock: init.adblock } : {}),
 					...(init.adblockLists ? { adblockLists: init.adblockLists } : {}),
-					...(init.obfuscateDom ? { obfuscateDom: true } : {}),
+					...(init.obfuscateDom !== undefined
+						? { obfuscateDom: init.obfuscateDom }
+						: {}),
 					...(init.names ? { names: init.names } : {}),
 					...(init.hooks ? { hooks: init.hooks } : {}),
 					...(init.errorPage ? { errorPage: init.errorPage } : {}),

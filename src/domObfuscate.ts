@@ -12,6 +12,7 @@ const KEY_CACHE_LIMIT = 8;
 
 interface KeyState {
 	bytes: number[];
+	keyHash: number;
 	prefix: string;
 	p0: number;
 	p1: number;
@@ -19,6 +20,19 @@ interface KeyState {
 	deobfCache: Map<string, string | null>;
 	selCache: Map<string, string>;
 	dynSelCache: Map<string, { selector: string; filters: DynamicAttrFilter[] }>;
+}
+
+// Reusable scratch buffers (lazily allocated so top-level code reads no browser
+// globals per build.js DEFERRED_FILES).
+let scratchPlain: Uint8Array | null = null;
+let scratchPayload: Uint8Array | null = null;
+let scratchRaw: Uint8Array | null = null;
+
+function ensureScratch(current: Uint8Array | null, need: number): Uint8Array {
+	if (current && current.length >= need) return current;
+	let cap = 256;
+	while (cap < need) cap <<= 1;
+	return new Uint8Array(cap);
 }
 
 // Multi-key LRU cache (lazily allocated so top-level code reads no browser
@@ -56,8 +70,14 @@ function keyState(key: string): KeyState {
 	if (!out.length) out.push(0x5a, 0xa5, 0x3c, 0xc3);
 	const a = 97 + (out[0]! % 26);
 	const b = 97 + ((out[1] ?? 13) % 26);
+	let keyHash = 0x811c9dc5;
+	for (let i = 0; i < out.length; i++) {
+		keyHash ^= out[i]!;
+		keyHash = Math.imul(keyHash, 0x01000193);
+	}
 	const state: KeyState = {
 		bytes: out,
+		keyHash,
 		prefix: String.fromCharCode(a, b),
 		p0: a,
 		p1: b,
@@ -76,49 +96,54 @@ function keyState(key: string): KeyState {
 	return state;
 }
 
-function utf8Encode(text: string): number[] {
-	const out: number[] = [];
-	for (let i = 0; i < text.length; i++) {
+function utf8EncodeInto(text: string): { buf: Uint8Array; len: number } {
+	const n = text.length;
+	scratchPlain = ensureScratch(scratchPlain, n * 3);
+	const buf = scratchPlain;
+	let len = 0;
+	for (let i = 0; i < n; i++) {
 		let cp = text.charCodeAt(i);
-		if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+		if (cp < 0x80) {
+			buf[len++] = cp;
+			continue;
+		}
+		if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < n) {
 			const lo = text.charCodeAt(i + 1);
 			if (lo >= 0xdc00 && lo <= 0xdfff) {
 				cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
 				i++;
 			}
 		}
-		if (cp < 0x80) out.push(cp);
-		else if (cp < 0x800) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
-		else if (cp < 0x10000)
-			out.push(
-				0xe0 | (cp >> 12),
-				0x80 | ((cp >> 6) & 0x3f),
-				0x80 | (cp & 0x3f),
-			);
-		else
-			out.push(
-				0xf0 | (cp >> 18),
-				0x80 | ((cp >> 12) & 0x3f),
-				0x80 | ((cp >> 6) & 0x3f),
-				0x80 | (cp & 0x3f),
-			);
+		if (cp < 0x800) {
+			buf[len++] = 0xc0 | (cp >> 6);
+			buf[len++] = 0x80 | (cp & 0x3f);
+		} else if (cp < 0x10000) {
+			buf[len++] = 0xe0 | (cp >> 12);
+			buf[len++] = 0x80 | ((cp >> 6) & 0x3f);
+			buf[len++] = 0x80 | (cp & 0x3f);
+		} else {
+			buf[len++] = 0xf0 | (cp >> 18);
+			buf[len++] = 0x80 | ((cp >> 12) & 0x3f);
+			buf[len++] = 0x80 | ((cp >> 6) & 0x3f);
+			buf[len++] = 0x80 | (cp & 0x3f);
+		}
 	}
-	return out;
+	return { buf, len };
 }
 
-function utf8Decode(bytes: number[]): string | null {
+function utf8DecodeSlice(bytes: Uint8Array, length: number): string | null {
 	let out = '';
-	for (let i = 0; i < bytes.length;) {
+	for (let i = 0; i < length;) {
 		const b0 = bytes[i++]!;
 		if (b0 < 0x80) {
 			out += String.fromCharCode(b0);
 		} else if ((b0 & 0xe0) === 0xc0) {
-			if (i >= bytes.length) return null;
+			if (i >= length) return null;
 			const b1 = bytes[i++]!;
 			if ((b1 & 0xc0) !== 0x80) return null;
 			out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
 		} else if ((b0 & 0xf0) === 0xe0) {
-			if (i + 1 >= bytes.length) return null;
+			if (i + 1 >= length) return null;
 			const b1 = bytes[i++]!;
 			const b2 = bytes[i++]!;
 			if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return null;
@@ -126,7 +151,7 @@ function utf8Decode(bytes: number[]): string | null {
 				((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f),
 			);
 		} else if ((b0 & 0xf8) === 0xf0) {
-			if (i + 2 >= bytes.length) return null;
+			if (i + 2 >= length) return null;
 			const b1 = bytes[i++]!;
 			const b2 = bytes[i++]!;
 			const b3 = bytes[i++]!;
@@ -147,15 +172,11 @@ function utf8Decode(bytes: number[]): string | null {
 	return out;
 }
 
-function hash24(keyBytes: number[], bytes: number[]): number {
-	let h = 0x811c9dc5;
-	for (let i = 0; i < keyBytes.length; i++) {
-		h ^= keyBytes[i]!;
-		h = Math.imul(h, 0x01000193);
-	}
-	h ^= bytes.length & 0xff;
+function hash24(keyHash: number, bytes: Uint8Array, len: number): number {
+	let h = keyHash;
+	h ^= len & 0xff;
 	h = Math.imul(h, 0x01000193);
-	for (let i = 0; i < bytes.length; i++) {
+	for (let i = 0; i < len; i++) {
 		h ^= bytes[i]!;
 		h = Math.imul(h, 0x01000193);
 	}
@@ -165,33 +186,11 @@ function hash24(keyBytes: number[], bytes: number[]): number {
 	return (h >>> 0) & 0xffffff;
 }
 
-function cryptBytes(
-	keyBytes: number[],
-	tag: number,
-	input: number[],
-): number[] {
-	let state = tag ^ 0x9e3779b9;
-	for (let i = 0; i < keyBytes.length; i++) {
-		state ^= keyBytes[i]! << ((i & 3) * 8);
-		state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d);
-	}
-	const out: number[] = [];
-	for (let i = 0; i < input.length; i++) {
-		state = (state + 0x9e3779b9) | 0;
-		let z = state;
-		z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
-		z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
-		z = (z ^ (z >>> 16)) >>> 0;
-		out.push(input[i]! ^ (z & 0xff));
-	}
-	return out;
-}
-
-function base32Encode(bytes: ArrayLike<number>): string {
+function base32EncodeSlice(bytes: Uint8Array, len: number): string {
 	let out = '';
 	let bits = 0;
 	let value = 0;
-	for (let i = 0; i < bytes.length; i++) {
+	for (let i = 0; i < len; i++) {
 		value = (value << 8) | bytes[i]!;
 		bits += 8;
 		while (bits >= 5) {
@@ -203,11 +202,16 @@ function base32Encode(bytes: ArrayLike<number>): string {
 	return out;
 }
 
-function base32Decode(text: string): number[] | null {
-	const out: number[] = [];
+function base32DecodeInto(
+	text: string,
+): { buf: Uint8Array; len: number } | null {
+	const maxBytes = ((text.length * 5) >>> 3) + 1;
+	scratchRaw = ensureScratch(scratchRaw, maxBytes);
+	const out = scratchRaw;
+	let len = 0;
 	let bits = 0;
 	let value = 0;
-	for (let i = 0; i < text.length; i++) {
+	for (let i = 2; i < text.length; i++) {
 		const code = text.charCodeAt(i);
 		let digit: number;
 		if (code >= 97 && code <= 122) digit = code - 97;
@@ -217,10 +221,10 @@ function base32Decode(text: string): number[] | null {
 		bits += 5;
 		if (bits >= 8) {
 			bits -= 8;
-			out.push((value >>> bits) & 0xff);
+			out[len++] = (value >>> bits) & 0xff;
 		}
 	}
-	return out;
+	return { buf: out, len };
 }
 
 /**
@@ -244,9 +248,11 @@ export function obfuscateToken(value: string, key: string): string {
 		ks.obfCache.set(value, value);
 		return value;
 	}
-	const plain = utf8Encode(value);
-	const tag = hash24(ks.bytes, plain);
-	const payload = new Uint8Array(3 + plain.length);
+	const { buf: plain, len: plainLen } = utf8EncodeInto(value);
+	const tag = hash24(ks.keyHash, plain, plainLen);
+	const totalLen = 3 + plainLen;
+	scratchPayload = ensureScratch(scratchPayload, totalLen);
+	const payload = scratchPayload;
 	payload[0] = (tag >>> 16) & 0xff;
 	payload[1] = (tag >>> 8) & 0xff;
 	payload[2] = tag & 0xff;
@@ -255,7 +261,7 @@ export function obfuscateToken(value: string, key: string): string {
 		state ^= ks.bytes[i]! << ((i & 3) * 8);
 		state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d);
 	}
-	for (let i = 0; i < plain.length; i++) {
+	for (let i = 0; i < plainLen; i++) {
 		state = (state + 0x9e3779b9) | 0;
 		let z = state;
 		z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
@@ -263,7 +269,7 @@ export function obfuscateToken(value: string, key: string): string {
 		z = (z ^ (z >>> 16)) >>> 0;
 		payload[3 + i] = plain[i]! ^ (z & 0xff);
 	}
-	const result = ks.prefix + base32Encode(payload);
+	const result = ks.prefix + base32EncodeSlice(payload, totalLen);
 	evictOldest(ks.obfCache, CACHE_LIMIT);
 	ks.obfCache.set(value, result);
 	ks.obfCache.set(result, result);
@@ -283,12 +289,30 @@ export function deobfuscateToken(token: string, key: string): string | null {
 		return null;
 	const hit = ks.deobfCache.get(token);
 	if (hit !== undefined) return hit;
-	const raw = base32Decode(token.slice(2));
-	if (!raw || raw.length < 3) return null;
+	const decoded = base32DecodeInto(token);
+	if (!decoded || decoded.len < 3) return null;
+	const raw = decoded.buf;
 	const tag = (raw[0]! << 16) | (raw[1]! << 8) | raw[2]!;
-	const cipher = raw.slice(3);
-	const plain = cryptBytes(ks.bytes, tag, cipher);
-	const result = hash24(ks.bytes, plain) === tag ? utf8Decode(plain) : null;
+	const cipherLen = decoded.len - 3;
+	scratchPlain = ensureScratch(scratchPlain, cipherLen);
+	const plain = scratchPlain;
+	let state = tag ^ 0x9e3779b9;
+	for (let i = 0; i < ks.bytes.length; i++) {
+		state ^= ks.bytes[i]! << ((i & 3) * 8);
+		state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d);
+	}
+	for (let i = 0; i < cipherLen; i++) {
+		state = (state + 0x9e3779b9) | 0;
+		let z = state;
+		z = Math.imul(z ^ (z >>> 16), 0x85ebca6b);
+		z = Math.imul(z ^ (z >>> 13), 0xc2b2ae35);
+		z = (z ^ (z >>> 16)) >>> 0;
+		plain[i] = raw[3 + i]! ^ (z & 0xff);
+	}
+	const result =
+		hash24(ks.keyHash, plain, cipherLen) === tag
+			? utf8DecodeSlice(plain, cipherLen)
+			: null;
 	evictOldest(ks.deobfCache, CACHE_LIMIT);
 	ks.deobfCache.set(token, result);
 	return result;
@@ -305,11 +329,13 @@ export function deobfuscateId(value: string, key: string): string {
 
 export function obfuscateClassList(value: string, key: string): string {
 	if (!value) return value;
+	if (!/\s/.test(value)) return obfuscateToken(value, key);
 	return value.replace(/\S+/g, (token) => obfuscateToken(token, key));
 }
 
 export function deobfuscateClassList(value: string, key: string): string {
 	if (!value) return value;
+	if (!/\s/.test(value)) return deobfuscateToken(value, key) ?? value;
 	return value.replace(
 		/\S+/g,
 		(token) => deobfuscateToken(token, key) ?? token,

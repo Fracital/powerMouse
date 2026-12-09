@@ -1,7 +1,8 @@
 // Deferred DOM and CSSOM hooks for ControllerInit.obfuscateDom.
-// Evaluated only when `client.config.obfuscateDom` is set (off by default for
-// normal browsing tabs). Top-level code reads no browser globals (build.js
-// DEFERRED_FILES rule).
+// Evaluated once per browsing context group (cached on groupClient) and
+// invoked for each frame with that frame's own ProxyModule and native DOM
+// snapshots so child frames pay zero bytecode compilation cost. Top-level
+// code reads no browser globals (build.js DEFERRED_FILES rule).
 import {
 	deobfuscateAttrName,
 	deobfuscateClassList,
@@ -19,10 +20,16 @@ import {
 	obfuscateToken,
 	prepareDynamicSelector,
 } from '../../domObfuscate';
-import ProxyModule from '../modules/Proxy';
+import type ProxyModule from '../modules/Proxy';
 import type DocumentClient from './Client';
-import { nativeElement } from './modules/DOMHooks';
-import { markerPrefix } from './modules/MutationObserver';
+import type { nativeElement, nativeNode } from './modules/DOMHooks';
+
+export interface ObfuscateDomEnv {
+	proxyModule: ProxyModule;
+	nativeElement: typeof nativeElement;
+	nativeNode: typeof nativeNode;
+	prefix: string;
+}
 
 const NAME_ELEMENTS = [
 	'HTMLIFrameElement',
@@ -48,22 +55,12 @@ function kebabToCamel(attr: string): string {
 	return attr.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
 }
 
-export function obfuscateDomHooks(client: DocumentClient, key: string) {
-	const global = client.global as typeof globalThis & Record<string, any>;
-	const proxyModule = client.getModule(ProxyModule)!;
-	const prefix = markerPrefix();
+let namedAccessTags: Set<string> | null = null;
+let singleIdrefAttrs: Set<string> | null = null;
+let listIdrefAttrs: Set<string> | null = null;
 
-	const nativeGetAttr = nativeElement.getAttribute;
-	const nativeSetAttr = nativeElement.setAttribute;
-	const nativeHasAttr = nativeElement.hasAttribute;
-	const nativeRemoveAttr = nativeElement.removeAttribute;
-	const nativeGetAttrNames = nativeElement.getAttributeNames;
-
-	// Preserve HTML named-access on window (window[id] / window[name] / bare id)
-	// when the real DOM id/name has been obfuscated. Only expose `name` for HTML
-	// named-access tags so <meta name="viewport"> or <input name="q"> do not
-	// pollute window.
-	const NAMED_ACCESS_TAGS = new Set([
+function getAttrSets() {
+	namedAccessTags ??= new Set([
 		'A',
 		'APPLET',
 		'AREA',
@@ -74,11 +71,201 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		'IMG',
 		'OBJECT',
 	]);
-	const exposedNames = new Set<string>();
+	singleIdrefAttrs ??= new Set([
+		'for',
+		'form',
+		'list',
+		'popovertarget',
+		'commandfor',
+		'aria-activedescendant',
+		'aria-details',
+		'aria-errormessage',
+	]);
+	listIdrefAttrs ??= new Set([
+		'headers',
+		'aria-labelledby',
+		'aria-describedby',
+		'aria-controls',
+		'aria-owns',
+		'aria-flowto',
+	]);
+	return { namedAccessTags, singleIdrefAttrs, listIdrefAttrs };
+}
+
+const NATIVE_FN_RE = /^function\s+\w*\s*\(\)\s*\{\s*\[native code\]\s*\}$/;
+
+/**
+ * Grabs pristine, unhooked Element.prototype.attachShadow and shadowRoot
+ * handles from a fresh, immediately removed about:blank iframe realm so
+ * STomp's closed shadow roots bypass any pre-existing attachShadow/shadowRoot
+ * monkey-patch installed on the main realm before STomp initialized.
+ */
+let acquiringShadow = false;
+
+function acquirePristineShadow(
+	global: typeof globalThis & Record<string, any>,
+	nodeNatives: typeof nativeNode,
+) {
+	if (acquiringShadow) return null;
+	acquiringShadow = true;
+	let frame: HTMLIFrameElement | null = null;
+	try {
+		const doc = global.document as Document | undefined;
+		const root = doc?.documentElement;
+		if (!doc || !root) return null;
+		const create = global.Document.prototype.createElement;
+		const append = nodeNatives.appendChild;
+		const remove = nodeNatives.removeChild;
+		const contentWin = Reflect.getOwnPropertyDescriptor(
+			global.HTMLIFrameElement.prototype,
+			'contentWindow',
+		)?.get;
+		if (!create || !append || !remove || !contentWin) return null;
+		frame = Reflect.apply(create, doc, ['iframe']) as HTMLIFrameElement;
+		frame.style.display = 'none';
+		Reflect.apply(append, root, [frame]);
+		const freshWin = Reflect.apply(contentWin, frame, []) as
+			(typeof globalThis & Record<string, any>) | null;
+		if (!freshWin) return null;
+		const freshToString = freshWin.Function?.prototype?.toString as
+			(() => string) | undefined;
+		const freshAttach = freshWin.Element?.prototype?.attachShadow as
+			typeof Element.prototype.attachShadow | undefined;
+		const freshShadowGet = Reflect.getOwnPropertyDescriptor(
+			freshWin.Element?.prototype ?? {},
+			'shadowRoot',
+		)?.get as (() => ShadowRoot | null) | undefined;
+		const isNative = (fn: unknown): fn is Function =>
+			typeof fn === 'function' &&
+			typeof freshToString === 'function' &&
+			NATIVE_FN_RE.test(Reflect.apply(freshToString, fn, []));
+		return {
+			attachShadow: isNative(freshAttach) ? freshAttach : null,
+			shadowRootGet: isNative(freshShadowGet) ? freshShadowGet : null,
+		};
+	} catch {
+		return null;
+	} finally {
+		if (frame && frame.parentNode) {
+			try {
+				Reflect.apply(nodeNatives.removeChild, frame.parentNode, [frame]);
+			} catch {
+				// already detached
+			}
+		}
+		acquiringShadow = false;
+	}
+}
+
+export function obfuscateDomHooks(
+	client: DocumentClient,
+	key: string,
+	env: ObfuscateDomEnv,
+) {
+	const global = client.global as typeof globalThis & Record<string, any>;
+	const {
+		proxyModule,
+		nativeElement: elNatives,
+		nativeNode: nodeNatives,
+		prefix,
+	} = env;
+
+	const nativeGetAttr = elNatives.getAttribute;
+	const nativeSetAttr = elNatives.setAttribute;
+	const nativeHasAttr = elNatives.hasAttribute;
+	const nativeRemoveAttr = elNatives.removeAttribute;
+	const nativeGetAttrNames = elNatives.getAttributeNames;
+
+	// Acquire clean iframe-realm ShadowRoot handles once per browsing context
+	// group (cached on groupClient) so child frames never spawn a detached
+	// about:blank realm (which retains ~500 KB of V8 context per frame).
+	const group = client.groupClient as unknown as Record<string, any>;
+	if (!('__pristineShadow' in group)) {
+		group.__pristineShadow = acquirePristineShadow(global, nodeNatives);
+	}
+	const pristine = group.__pristineShadow as ReturnType<
+		typeof acquirePristineShadow
+	>;
+	if (pristine?.attachShadow) {
+		let sealedHosts: WeakSet<Element> | null = null;
+		const cleanAttach = pristine.attachShadow;
+		const cleanShadowGet = pristine.shadowRootGet;
+		client.pristineAttachShadow = function (
+			this: Element,
+			init: ShadowRootInit,
+		) {
+			if (init && init.mode === 'closed')
+				(sealedHosts ??= new WeakSet()).add(this);
+			return Reflect.apply(cleanAttach, this, [init]) as ShadowRoot;
+		};
+		// Re-anchor Element.prototype.attachShadow on the pristine iframe handle
+		// so pre-existing main-realm patches cannot observe or hijack shadow roots.
+		const attachDesc = Reflect.getOwnPropertyDescriptor(
+			global.Element.prototype,
+			'attachShadow',
+		);
+		if (attachDesc && attachDesc.configurable !== false) {
+			Reflect.defineProperty(global.Element.prototype, 'attachShadow', {
+				...attachDesc,
+				value: proxyModule.wrapFunction(
+					cleanAttach,
+					(target, that: Element, args) => {
+						if (
+							sealedHosts &&
+							that &&
+							typeof that === 'object' &&
+							sealedHosts.has(that)
+						) {
+							throw new global.DOMException(
+								"Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.",
+								'NotSupportedError',
+							);
+						}
+						return Reflect.apply(target, that, args);
+					},
+				),
+			});
+		}
+		if (cleanShadowGet) {
+			const shadowDesc = Reflect.getOwnPropertyDescriptor(
+				global.Element.prototype,
+				'shadowRoot',
+			);
+			if (shadowDesc && shadowDesc.configurable !== false) {
+				Reflect.defineProperty(global.Element.prototype, 'shadowRoot', {
+					...shadowDesc,
+					get: proxyModule.wrapFunction(
+						cleanShadowGet,
+						(target, that: Element, args) => {
+							if (
+								sealedHosts &&
+								that &&
+								typeof that === 'object' &&
+								sealedHosts.has(that)
+							)
+								return null;
+							return Reflect.apply(target, that, args);
+						},
+					),
+				});
+			}
+		}
+	}
+
+	// Preserve HTML named-access on window (window[id] / window[name] / bare id)
+	// when the real DOM id/name has been obfuscated. Only expose `name` for HTML
+	// named-access tags so <meta name="viewport"> or <input name="q"> do not
+	// pollute window.
+	const {
+		namedAccessTags: NAMED_ACCESS_TAGS,
+		singleIdrefAttrs: SINGLE_IDREF_ATTRS,
+		listIdrefAttrs: LIST_IDREF_ATTRS,
+	} = getAttrSets();
+	let exposedNames: Set<string> | null = null;
 	const exposeNamed = (orig: string, obf: string) => {
-		if (!orig || orig === obf || exposedNames.has(orig)) return;
+		if (!orig || orig === obf || exposedNames?.has(orig)) return;
 		if (orig in global) return;
-		exposedNames.add(orig);
+		(exposedNames ??= new Set()).add(orig);
 		try {
 			Reflect.defineProperty(global, orig, {
 				configurable: true,
@@ -115,26 +302,6 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		}
 		return obf;
 	};
-
-	// HTML and ARIA IDREF attributes that reference an element's `id`.
-	const SINGLE_IDREF_ATTRS = new Set([
-		'for',
-		'form',
-		'list',
-		'popovertarget',
-		'commandfor',
-		'aria-activedescendant',
-		'aria-details',
-		'aria-errormessage',
-	]);
-	const LIST_IDREF_ATTRS = new Set([
-		'headers',
-		'aria-labelledby',
-		'aria-describedby',
-		'aria-controls',
-		'aria-owns',
-		'aria-flowto',
-	]);
 
 	const decodeAttrValue = (name: string, value: string): string => {
 		const lower = name.toLowerCase();
@@ -410,10 +577,10 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 
 	// --- Attr / NamedNodeMap virtualization ---
 
-	const attrProxyCache = new WeakMap<Attr, Attr>();
+	let attrProxyCache: WeakMap<Attr, Attr> | null = null;
 	const wrapAttr = (attr: Attr | null): Attr | null => {
 		if (!attr) return null;
-		let wrapped = attrProxyCache.get(attr);
+		let wrapped = attrProxyCache?.get(attr);
 		if (wrapped) return wrapped;
 		wrapped = new Proxy(attr, {
 			get(target, prop) {
@@ -450,32 +617,41 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 				return Reflect.set(target, prop, value);
 			},
 		});
-		attrProxyCache.set(attr, wrapped);
+		(attrProxyCache ??= new WeakMap()).set(attr, wrapped);
 		return wrapped;
 	};
 
+	const setAttrNodeTrap = (
+		target: Function,
+		that: Element,
+		args: unknown[],
+	) => {
+		const attr = args[0] as Attr | undefined;
+		if (attr && typeof attr.name === 'string') {
+			const lower = attr.name.toLowerCase();
+			if (lower === 'id' || lower === 'name') {
+				attr.value = obfuscateIdAndExpose(
+					String(attr.value),
+					lower === 'id',
+					that,
+				);
+			} else if (lower === 'class') {
+				attr.value = obfuscateClassList(String(attr.value), key);
+			} else if (isDataAttr(lower, prefix)) {
+				const obfName = obfuscateAttrName(lower, key, prefix);
+				if (obfName !== lower) {
+					Reflect.apply(nativeSetAttr, that, [obfName, String(attr.value)]);
+					return null;
+				}
+			}
+		}
+		return Reflect.apply(target, that, args);
+	};
 	for (const method of ['setAttributeNode', 'setAttributeNodeNS'] as const) {
 		if (typeof elProto[method] !== 'function') continue;
 		elProto[method] = proxyModule.wrapFunction(
 			elProto[method],
-			(target, that: Element, args) => {
-				const attr = args[0] as Attr | undefined;
-				if (attr && typeof attr.name === 'string') {
-					const lower = attr.name.toLowerCase();
-					if (lower === 'id' || lower === 'name') {
-						attr.value = obfuscateIdAndExpose(String(attr.value));
-					} else if (lower === 'class') {
-						attr.value = obfuscateClassList(String(attr.value), key);
-					} else if (isDataAttr(lower, prefix)) {
-						const obfName = obfuscateAttrName(lower, key, prefix);
-						if (obfName !== lower) {
-							Reflect.apply(nativeSetAttr, that, [obfName, String(attr.value)]);
-							return null;
-						}
-					}
-				}
-				return Reflect.apply(target, that, args);
-			},
+			setAttrNodeTrap,
 		);
 	}
 
@@ -496,12 +672,12 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 
 	const attrsDesc = Reflect.getOwnPropertyDescriptor(elProto, 'attributes');
 	if (attrsDesc?.get) {
-		const mapProxyCache = new WeakMap<NamedNodeMap, NamedNodeMap>();
+		let mapProxyCache: WeakMap<NamedNodeMap, NamedNodeMap> | null = null;
 		Reflect.defineProperty(elProto, 'attributes', {
 			...attrsDesc,
 			get: proxyModule.wrapFunction(attrsDesc.get, (target, that, args) => {
 				const map = Reflect.apply(target, that, args) as NamedNodeMap;
-				let wrapped = mapProxyCache.get(map);
+				let wrapped = mapProxyCache?.get(map);
 				if (wrapped) return wrapped;
 				wrapped = new Proxy(map, {
 					get(t, prop) {
@@ -554,7 +730,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 						return typeof val === 'function' ? val.bind(t) : val;
 					},
 				});
-				mapProxyCache.set(map, wrapped);
+				(mapProxyCache ??= new WeakMap()).set(map, wrapped);
 				return wrapped;
 			}),
 		});
@@ -562,18 +738,23 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 
 	// --- Reflected properties: id, className, name, window.name ---
 
+	const getIdTrap = (target: Function, that: unknown, args: unknown[]) =>
+		deobfuscateId(String(Reflect.apply(target, that, args)), key);
+	const setIdTrap = (target: Function, that: unknown, args: unknown[]) =>
+		Reflect.apply(target, that, [obfuscateIdAndExpose(String(args[0] ?? ''))]);
+	const setNameTrap = (target: Function, that: unknown, args: unknown[]) =>
+		Reflect.apply(target, that, [
+			obfuscateIdAndExpose(String(args[0] ?? ''), false, that as Element),
+		]);
+	const setRawIdTrap = (target: Function, that: unknown, args: unknown[]) =>
+		Reflect.apply(target, that, [obfuscateId(String(args[0] ?? ''), key)]);
+
 	const idDesc = Reflect.getOwnPropertyDescriptor(elProto, 'id');
 	if (idDesc?.get && idDesc.set) {
 		Reflect.defineProperty(elProto, 'id', {
 			...idDesc,
-			get: proxyModule.wrapFunction(idDesc.get, (target, that, args) =>
-				deobfuscateId(String(Reflect.apply(target, that, args)), key),
-			),
-			set: proxyModule.wrapFunction(idDesc.set, (target, that, args) =>
-				Reflect.apply(target, that, [
-					obfuscateIdAndExpose(String(args[0] ?? '')),
-				]),
-			),
+			get: proxyModule.wrapFunction(idDesc.get, getIdTrap),
+			set: proxyModule.wrapFunction(idDesc.set, setIdTrap),
 		});
 	}
 
@@ -600,14 +781,8 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		if (!desc?.get || !desc.set) continue;
 		Reflect.defineProperty(proto, 'name', {
 			...desc,
-			get: proxyModule.wrapFunction(desc.get, (target, that, args) =>
-				deobfuscateId(String(Reflect.apply(target, that, args)), key),
-			),
-			set: proxyModule.wrapFunction(desc.set, (target, that, args) =>
-				Reflect.apply(target, that, [
-					obfuscateIdAndExpose(String(args[0] ?? '')),
-				]),
-			),
+			get: proxyModule.wrapFunction(desc.get, getIdTrap),
+			set: proxyModule.wrapFunction(desc.set, setNameTrap),
 		});
 	}
 
@@ -615,12 +790,8 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 	if (winNameDesc?.get && winNameDesc.set) {
 		Reflect.defineProperty(global, 'name', {
 			...winNameDesc,
-			get: proxyModule.wrapFunction(winNameDesc.get, (target, that, args) =>
-				deobfuscateId(String(Reflect.apply(target, that, args)), key),
-			),
-			set: proxyModule.wrapFunction(winNameDesc.set, (target, that, args) =>
-				Reflect.apply(target, that, [obfuscateId(String(args[0] ?? ''), key)]),
-			),
+			get: proxyModule.wrapFunction(winNameDesc.get, getIdTrap),
+			set: proxyModule.wrapFunction(winNameDesc.set, setRawIdTrap),
 		});
 	}
 
@@ -628,12 +799,12 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 
 	const classListDesc = Reflect.getOwnPropertyDescriptor(elProto, 'classList');
 	if (classListDesc?.get) {
-		const listCache = new WeakMap<DOMTokenList, DOMTokenList>();
+		let listCache: WeakMap<DOMTokenList, DOMTokenList> | null = null;
 		Reflect.defineProperty(elProto, 'classList', {
 			...classListDesc,
 			get: proxyModule.wrapFunction(classListDesc.get, (target, that, args) => {
 				const list = Reflect.apply(target, that, args) as DOMTokenList;
-				let wrapped = listCache.get(list);
+				let wrapped = listCache?.get(list);
 				if (wrapped) return wrapped;
 				// Memoize bound methods once per DOMTokenList instead of allocating
 				// a fresh closure on every .add/.remove/.contains/.toggle access.
@@ -725,7 +896,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 						return Reflect.set(t, prop, value);
 					},
 				});
-				listCache.set(list, wrapped);
+				(listCache ??= new WeakMap()).set(list, wrapped);
 				return wrapped;
 			}),
 		});
@@ -733,92 +904,83 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 
 	// --- dataset ---
 
+	let dsCache: WeakMap<Element, DOMStringMap> | null = null;
+	const datasetGetTrap = (target: Function, that: Element, args: unknown[]) => {
+		const real = Reflect.apply(target, that, args) as DOMStringMap;
+		let wrapped = dsCache?.get(that);
+		if (wrapped) return wrapped;
+		const attrFor = (prop: string) =>
+			obfuscateAttrName(`data-${camelToKebab(prop)}`, key, prefix);
+		const dataKeys = (): string[] => {
+			const names = Reflect.apply(nativeGetAttrNames, that, []) as string[];
+			const out: string[] = new global.Array();
+			for (let i = 0; i < names.length; i++) {
+				const n = names[i]!;
+				if (prefix && n.startsWith(prefix)) continue;
+				const orig = deobfuscateAttrName(n, key);
+				if (orig.startsWith('data-') && orig.length > 5)
+					out.push(kebabToCamel(orig.slice(5)));
+			}
+			return out;
+		};
+		wrapped = new Proxy(real, {
+			get(t, prop) {
+				if (typeof prop === 'symbol') {
+					const v = Reflect.get(t, prop);
+					return typeof v === 'function' ? v.bind(t) : v;
+				}
+				if (prop in global.Object.prototype) {
+					const v: unknown = Reflect.get(t, prop);
+					return typeof v === 'function' ? v.bind(t) : v;
+				}
+				const obfAttr = attrFor(prop);
+				const val = Reflect.apply(nativeGetAttr, that, [obfAttr]) as
+					string | null;
+				return val === null ? undefined : val;
+			},
+			set(_t, prop, value) {
+				if (typeof prop !== 'string') return false;
+				const obfAttr = attrFor(prop);
+				Reflect.apply(nativeSetAttr, that, [obfAttr, String(value)]);
+				return true;
+			},
+			deleteProperty(_t, prop) {
+				if (typeof prop !== 'string') return false;
+				const obfAttr = attrFor(prop);
+				Reflect.apply(nativeRemoveAttr, that, [obfAttr]);
+				return true;
+			},
+			has(_t, prop) {
+				if (typeof prop !== 'string') return false;
+				return Boolean(Reflect.apply(nativeHasAttr, that, [attrFor(prop)]));
+			},
+			ownKeys() {
+				return dataKeys();
+			},
+			getOwnPropertyDescriptor(_t, prop) {
+				if (typeof prop !== 'string') return undefined;
+				const val = Reflect.apply(nativeGetAttr, that, [attrFor(prop)]) as
+					string | null;
+				if (val === null) return undefined;
+				return {
+					configurable: true,
+					enumerable: true,
+					writable: true,
+					value: val,
+				};
+			},
+		});
+		(dsCache ??= new WeakMap()).set(that, wrapped);
+		return wrapped;
+	};
 	for (const ctorName of ['HTMLElement', 'SVGElement', 'MathMLElement']) {
 		const proto = global[ctorName]?.prototype;
 		if (!proto) continue;
 		const dsDesc = Reflect.getOwnPropertyDescriptor(proto, 'dataset');
 		if (!dsDesc?.get) continue;
-		const dsCache = new WeakMap<Element, DOMStringMap>();
 		Reflect.defineProperty(proto, 'dataset', {
 			...dsDesc,
-			get: proxyModule.wrapFunction(
-				dsDesc.get,
-				(target, that: Element, args) => {
-					const real = Reflect.apply(target, that, args) as DOMStringMap;
-					let wrapped = dsCache.get(that);
-					if (wrapped) return wrapped;
-					const attrFor = (prop: string) =>
-						obfuscateAttrName(`data-${camelToKebab(prop)}`, key, prefix);
-					const dataKeys = (): string[] => {
-						const names = Reflect.apply(
-							nativeGetAttrNames,
-							that,
-							[],
-						) as string[];
-						const out: string[] = [];
-						for (let i = 0; i < names.length; i++) {
-							const n = names[i]!;
-							if (prefix && n.startsWith(prefix)) continue;
-							const orig = deobfuscateAttrName(n, key);
-							if (orig.startsWith('data-') && orig.length > 5)
-								out.push(kebabToCamel(orig.slice(5)));
-						}
-						return out;
-					};
-					wrapped = new Proxy(real, {
-						get(t, prop) {
-							if (typeof prop === 'symbol') {
-								const v = Reflect.get(t, prop);
-								return typeof v === 'function' ? v.bind(t) : v;
-							}
-							if (prop in Object.prototype) {
-								const v: unknown = Reflect.get(t, prop);
-								return typeof v === 'function' ? v.bind(t) : v;
-							}
-							const obfAttr = attrFor(prop);
-							const val = Reflect.apply(nativeGetAttr, that, [obfAttr]) as
-								string | null;
-							return val === null ? undefined : val;
-						},
-						set(_t, prop, value) {
-							if (typeof prop !== 'string') return false;
-							const obfAttr = attrFor(prop);
-							Reflect.apply(nativeSetAttr, that, [obfAttr, String(value)]);
-							return true;
-						},
-						deleteProperty(_t, prop) {
-							if (typeof prop !== 'string') return false;
-							const obfAttr = attrFor(prop);
-							Reflect.apply(nativeRemoveAttr, that, [obfAttr]);
-							return true;
-						},
-						has(_t, prop) {
-							if (typeof prop !== 'string') return false;
-							return Boolean(
-								Reflect.apply(nativeHasAttr, that, [attrFor(prop)]),
-							);
-						},
-						ownKeys() {
-							return dataKeys();
-						},
-						getOwnPropertyDescriptor(_t, prop) {
-							if (typeof prop !== 'string') return undefined;
-							const val = Reflect.apply(nativeGetAttr, that, [
-								attrFor(prop),
-							]) as string | null;
-							if (val === null) return undefined;
-							return {
-								configurable: true,
-								enumerable: true,
-								writable: true,
-								value: val,
-							};
-						},
-					});
-					dsCache.set(that, wrapped);
-					return wrapped;
-				},
-			),
+			get: proxyModule.wrapFunction(dsDesc.get, datasetGetTrap),
 		});
 	}
 
@@ -827,18 +989,23 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 	const docProto = global.Document.prototype;
 	const fragProto = global.DocumentFragment.prototype;
 
+	const getElementByIdTrap = (
+		target: Function,
+		that: unknown,
+		args: unknown[],
+	) => {
+		if (args.length >= 1) {
+			const raw = String(args[0]);
+			const found = Reflect.apply(target, that, [obfuscateId(raw, key)]);
+			if (found) return found;
+		}
+		return Reflect.apply(target, that, args);
+	};
 	for (const proto of [docProto, fragProto, global.ShadowRoot?.prototype]) {
 		if (!proto || typeof proto.getElementById !== 'function') continue;
 		proto.getElementById = proxyModule.wrapFunction(
 			proto.getElementById,
-			(target, that, args) => {
-				if (args.length >= 1) {
-					const raw = String(args[0]);
-					const found = Reflect.apply(target, that, [obfuscateId(raw, key)]);
-					if (found) return found;
-				}
-				return Reflect.apply(target, that, args);
-			},
+			getElementByIdTrap,
 		);
 	}
 
@@ -852,15 +1019,20 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		},
 	);
 
+	const getElementsByClassNameTrap = (
+		target: Function,
+		that: unknown,
+		args: unknown[],
+	) => {
+		if (args.length >= 1) {
+			args[0] = obfuscateClassList(String(args[0]), key);
+		}
+		return Reflect.apply(target, that, args);
+	};
 	for (const proto of [docProto, elProto]) {
 		proto.getElementsByClassName = proxyModule.wrapFunction(
 			proto.getElementsByClassName,
-			(target, that, args) => {
-				if (args.length >= 1) {
-					args[0] = obfuscateClassList(String(args[0]), key);
-				}
-				return Reflect.apply(target, that, args);
-			},
+			getElementsByClassNameTrap,
 		);
 	}
 
@@ -922,7 +1094,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 					const list = Reflect.apply(nativeQSA, that, [
 						selector,
 					]) as NodeListOf<Element>;
-					const matched: Element[] = [];
+					const matched: Element[] = new global.Array();
 					for (let i = 0; i < list.length; i++) {
 						const el = list[i]!;
 						if (elementPassesFilters(el, filters)) matched.push(el);
@@ -942,21 +1114,19 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 	wrapQuerySelector(elProto, nativeElQSA);
 	wrapQuerySelector(fragProto, nativeFragQSA);
 
+	const matchesTrap = (target: Function, that: Element, args: unknown[]) => {
+		if (!args.length) return Reflect.apply(target, that, args);
+		const { selector, filters } = prepareDynamicSelector(
+			String(args[0]),
+			key,
+			prefix,
+		);
+		if (!Reflect.apply(target, that, [selector])) return false;
+		return filters.length ? elementPassesFilters(that, filters) : true;
+	};
 	for (const method of ['matches', 'webkitMatchesSelector'] as const) {
 		if (typeof elProto[method] !== 'function') continue;
-		elProto[method] = proxyModule.wrapFunction(
-			elProto[method],
-			(target, that: Element, args) => {
-				if (!args.length) return Reflect.apply(target, that, args);
-				const { selector, filters } = prepareDynamicSelector(
-					String(args[0]),
-					key,
-					prefix,
-				);
-				if (!Reflect.apply(target, that, [selector])) return false;
-				return filters.length ? elementPassesFilters(that, filters) : true;
-			},
-		);
+		elProto[method] = proxyModule.wrapFunction(elProto[method], matchesTrap);
 	}
 
 	if (typeof elProto.closest === 'function') {
@@ -988,16 +1158,18 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 	// writing raw <iframe id="google_ads_iframe_..."> tags into the parser).
 	// Use nativeDocQSA (not the hooked querySelectorAll) and skip already-swept
 	// elements so repeated document.write calls stay O(new) instead of O(N*M).
-	const swept = new WeakSet<Element>();
+	let swept: WeakSet<Element> | null = null;
 	const sweepDocument = (doc: Document) => {
 		try {
 			const nodes = Reflect.apply(nativeDocQSA, doc, [
 				'[id],[name],[class]',
 			]) as NodeListOf<Element>;
+			if (!nodes.length) return;
+			const seen = (swept ??= new WeakSet());
 			for (let i = 0; i < nodes.length; i++) {
 				const el = nodes[i]!;
-				if (swept.has(el)) continue;
-				swept.add(el);
+				if (seen.has(el)) continue;
+				seen.add(el);
 				const names = Reflect.apply(nativeGetAttrNames, el, []) as string[];
 				client.obfuscateElement!(el, names);
 			}
@@ -1005,20 +1177,29 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 			// document detached or inert
 		}
 	};
+	const writeTrap = (target: Function, that: Document, args: unknown[]) => {
+		const res = Reflect.apply(target, that, args);
+		if (that && typeof that === 'object') sweepDocument(that);
+		return res;
+	};
 	for (const method of ['write', 'writeln'] as const) {
 		if (typeof docProto[method] !== 'function') continue;
-		docProto[method] = proxyModule.wrapFunction(
-			docProto[method],
-			(target, that: Document, args) => {
-				const res = Reflect.apply(target, that, args);
-				if (that && typeof that === 'object') sweepDocument(that);
-				return res;
-			},
-		);
+		docProto[method] = proxyModule.wrapFunction(docProto[method], writeTrap);
 	}
 
 	// --- HTMLCollection / HTMLFormControlsCollection namedItem ---
 
+	const namedItemTrap = (target: Function, that: unknown, args: unknown[]) => {
+		if (args.length > 0 && args[0] !== null && args[0] !== undefined) {
+			const raw = String(args[0]);
+			const obf = obfuscateId(raw, key);
+			if (obf !== raw) {
+				const hit = Reflect.apply(target, that, [obf]);
+				if (hit !== null && hit !== undefined) return hit;
+			}
+		}
+		return Reflect.apply(target, that, args);
+	};
 	for (const ctorName of [
 		'HTMLCollection',
 		'HTMLFormControlsCollection',
@@ -1027,17 +1208,7 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		if (proto && typeof proto.namedItem === 'function') {
 			proto.namedItem = proxyModule.wrapFunction(
 				proto.namedItem,
-				(target, that, args) => {
-					if (args.length > 0 && args[0] !== null && args[0] !== undefined) {
-						const raw = String(args[0]);
-						const obf = obfuscateId(raw, key);
-						if (obf !== raw) {
-							const hit = Reflect.apply(target, that, [obf]);
-							if (hit !== null && hit !== undefined) return hit;
-						}
-					}
-					return Reflect.apply(target, that, args);
-				},
+				namedItemTrap,
 			);
 		}
 	}
@@ -1050,14 +1221,8 @@ export function obfuscateDomHooks(client: DocumentClient, key: string) {
 		if (forDesc?.get && forDesc.set) {
 			Reflect.defineProperty(labelProto, 'htmlFor', {
 				...forDesc,
-				get: proxyModule.wrapFunction(forDesc.get, (target, that, args) =>
-					deobfuscateId(String(Reflect.apply(target, that, args)), key),
-				),
-				set: proxyModule.wrapFunction(forDesc.set, (target, that, args) =>
-					Reflect.apply(target, that, [
-						obfuscateId(String(args[0] ?? ''), key),
-					]),
-				),
+				get: proxyModule.wrapFunction(forDesc.get, getIdTrap),
+				set: proxyModule.wrapFunction(forDesc.set, setRawIdTrap),
 			});
 		}
 	}

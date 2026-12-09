@@ -40,7 +40,7 @@ import CSSOMModule from './modules/CSSOM';
 import CSSReadbackModule from './modules/CSSReadback';
 import DOMAttributesModule from './modules/DOMAttributes';
 import DOMContentHooks from './modules/DOMContentHooks';
-import DOMHooksModule from './modules/DOMHooks';
+import DOMHooksModule, { nativeElement, nativeNode } from './modules/DOMHooks';
 import DownloadModule from './modules/Download';
 import EntryTimingModule from './modules/EntryTiming';
 import FormQueryModule from './modules/FormQuery';
@@ -54,7 +54,9 @@ import MediaEncryptedModule from './modules/MediaEncrypted';
 import MediaSessionModule from './modules/MediaSession';
 import MediaTaintModule from './modules/MediaTaint';
 import MemoryModule from './modules/Memory';
-import MutationObserverModule from './modules/MutationObserver';
+import MutationObserverModule, {
+	markerPrefix,
+} from './modules/MutationObserver';
 import NavigateModule from './modules/Navigate';
 import NavigationHintModule from './modules/NavigationHint';
 import NavigationTimingModule from './modules/NavigationTiming';
@@ -286,8 +288,8 @@ export function addClientModules(client: DocumentClient) {
 	// just call stomp: after History and Visited, whose hooks and listener it
 	// wraps and follows
 	if (client.called) client.addModule(CalledModule);
-	// opt-in DOM identifier and CSS selector obfuscation (ControllerInit.obfuscateDom):
-	// added only when enabled, so normal browsing tabs evaluate nothing
+	// DOM identifier and CSS selector obfuscation (ControllerInit.obfuscateDom,
+	// on by default; pass obfuscateDom: false to disable)
 	if (client.config.obfuscateDom) client.addModule(ObfuscateDomStandIn);
 	if (client.config.frameBridge) client.addModule(FrameBridgeModule);
 }
@@ -295,7 +297,17 @@ export function addClientModules(client: DocumentClient) {
 class ObfuscateDomStandIn extends Module<DocumentClient> {
 	apply() {
 		const key = this.client.config.obfuscateDom;
-		if (key) deferred('obfuscateDomHooks')(this.client, key);
+		if (!key) return;
+		const group = this.client.groupClient as unknown as Record<string, any>;
+		const install: DeferredParts['obfuscateDomHooks'] =
+			group.__obfDomInstall ??
+			(group.__obfDomInstall = deferred('obfuscateDomHooks'));
+		install(this.client, key, {
+			proxyModule: this.client.getModule(ProxyModule)!,
+			nativeElement,
+			nativeNode,
+			prefix: markerPrefix(),
+		});
 	}
 }
 

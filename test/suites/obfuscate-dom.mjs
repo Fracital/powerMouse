@@ -104,11 +104,11 @@ async function runCase(initExtra) {
 	);
 }
 
-// 1. Default (off): real DOM keeps original identifiers
-const off = await runCase({ adblock: false });
-ok('off by default: config.obfuscateDom is absent', !off.hasConfigKey);
+// 1. Explicit opt-out (obfuscateDom: false): real DOM keeps original identifiers
+const off = await runCase({ obfuscateDom: false, adblock: false });
+ok('obfuscateDom: false disables config.obfuscateDom', !off.hasConfigKey);
 ok(
-	'off by default: real DOM keeps original identifiers',
+	'obfuscateDom: false keeps original identifiers in real DOM',
 	off.cosmeticHits.gptPrefix >= 1 &&
 		off.cosmeticHits.googleAdsName >= 1 &&
 		off.cosmeticHits.dataAdStatus === 1 &&
@@ -116,8 +116,8 @@ ok(
 	JSON.stringify(off.cosmeticHits),
 );
 
-// 2. obfuscateDom: true, adblock: false (dedicated ad controller mode)
-const on = await runCase({ obfuscateDom: true, adblock: false });
+// 2. Default (on by default), adblock: false
+const on = await runCase({ adblock: false });
 ok('obfuscateDom: config carries per-session key', on.hasConfigKey);
 ok(
 	'obfuscateDom: cosmetic adblocker selectors match 0 elements in real DOM',

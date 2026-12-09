@@ -4362,6 +4362,8 @@ export default class DocumentClient extends Client {
 	deobfuscateAttr?: (name: string, value: string) => string;
 	obfuscateAttrName?: (name: string) => string;
 	deobfuscateAttrName?: (name: string) => string;
+	/** @internal pristine Element.prototype.attachShadow from a fresh about:blank iframe realm */
+	pristineAttachShadow?: typeof Element.prototype.attachShadow;
 	/** large routed style texts this client made, the oldest out first */
 	readonly #styleOutputs = new LazySet<string>();
 	#styleOutputChars = 0;
