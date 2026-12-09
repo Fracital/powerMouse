@@ -18,6 +18,29 @@ import type { JsRewriter, ModuleSource } from '../rewriter/index';
 import { compileModule, compileModuleSync } from '../wasm/module';
 import type { DirectLocation } from './access';
 import {
+	ATTR_FRAME_SRC,
+	ATTR_FRAME_SRCDOC,
+	ATTR_IMG_SRC,
+	ATTR_LINK_HREF,
+	ATTR_MEDIA_SRC,
+	ATTR_POSTER,
+	ATTR_RAW_NAME,
+	ATTR_SCRIPT_INLINE,
+	ATTR_SCRIPT_MODULE,
+	ATTR_SCRIPT_SRC,
+	ATTR_SRCSET,
+	ATTR_SVG_IMAGE,
+	isObfuscatedNameTag,
+	isSafeFramePayload,
+	JS_MIME_TYPES,
+	LIST_IDREF_ATTRS,
+	resolveMaybe,
+	shortSafeFrameToken,
+	SINGLE_IDREF_ATTRS,
+	SVG_URL_ATTRS,
+	transformSvgUrlAttr,
+} from './attrs';
+import {
 	DirectCache,
 	parseCacheControl,
 	type CachedResponse,
@@ -31,17 +54,7 @@ import {
 	type SyncRewriter,
 } from './rewriteWorker';
 import {
-	ATTR_FRAME_SRC,
-	ATTR_FRAME_SRCDOC,
-	ATTR_IMG_SRC,
-	ATTR_LINK_HREF,
-	ATTR_MEDIA_SRC,
-	ATTR_RAW_NAME,
-	ATTR_SCRIPT_MODULE,
-	ATTR_SCRIPT_SRC,
 	installDirectShim,
-	isSafeFramePayload,
-	shortSafeFrameToken,
 	type DirectErrorEvent,
 	type DirectFrameHandle,
 	type DirectFrameInitContext,
@@ -154,17 +167,19 @@ export interface DirectLoader {
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 const MAX_REDIRECTS = 8;
-const MAX_CSS_PREFETCH_URLS = 16;
+const MAX_CSS_PREFETCH_URLS = 24;
+const MAX_IMPORT_DEPTH = 4;
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 const ORIGIN_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MEDIA_TAGS = new Set(['video', 'audio', 'source']);
 
 // Single-pass HTML token alternation: consumes <script>...</script> and
-// <style>...</style> as atomic tokens so inlined JS/CSS is never re-scanned!
+// <style>...</style> as atomic tokens (including whitespace before `>`), and
+// skips `>` inside quoted attribute values (e.g. `<iframe srcdoc="<script>">`).
 const RE_HTML_TOKEN =
-	/<script\b([^>]*)>([\s\S]*?)<\/script>|<style\b([^>]*)>([\s\S]*?)<\/style>|<link\b([^>]*)>|<([a-z][a-z0-9:-]*)(\s[^>]*?)(\/?)>/gi;
+	/<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>|<style\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/style\s*>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<([a-z][a-z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/gi;
 const RE_PRELOAD_TOKEN =
-	/<script\b([^>]*)>|<link\b([^>]*)>|<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+	/<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/style\s*>|\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 const RE_ATTR =
 	/\s+([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
 const RE_SRC = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
@@ -175,7 +190,10 @@ const RE_REL_STYLESHEET =
 	/\brel\s*=\s*(?:"[^"]*stylesheet[^"]*"|'[^']*stylesheet[^']*'|stylesheet)/i;
 const RE_STRIP_SRC = /\s*\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
 const RE_STRIP_HREF = /\s*\bhref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
+const RE_STRIP_TYPE = /\s*\btype\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
 const RE_CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
+const RE_CSS_IMPORT =
+	/@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)|"([^"]*)"|'([^']*)')([^;]*);/gi;
 
 function mintDirectKey(): string {
 	const bytes = new Uint8Array(16);
@@ -282,25 +300,6 @@ function escapeScriptClose(js: string): string {
 	return js.includes('</') ? js.replace(/<\/(script)/gi, '<\\/$1') : js;
 }
 
-function resolveMaybe(raw: string, base: string): string | null {
-	const trimmed = raw.trim();
-	if (
-		!trimmed ||
-		trimmed.startsWith('data:') ||
-		trimmed.startsWith('blob:') ||
-		trimmed.startsWith('about:') ||
-		trimmed.startsWith('javascript:') ||
-		trimmed.startsWith('#')
-	) {
-		return null;
-	}
-	try {
-		return new URL(trimmed, base).href;
-	} catch {
-		return null;
-	}
-}
-
 function collectCssUrls(css: string, baseUrl: string): string[] {
 	if (!css.includes('url(') && !css.includes('URL(')) return [];
 	const urls: string[] = [];
@@ -319,11 +318,12 @@ function collectCssUrls(css: string, baseUrl: string): string[] {
 	return urls;
 }
 
-function replaceCssUrls(
+function replaceCssUrlsSafe(
 	css: string,
 	baseUrl: string,
 	resolvedBlobs?: Map<string, string>,
 	cacheLookup?: (url: string) => string | undefined,
+	missingOut?: string[],
 ): string {
 	if (!css.includes('url(') && !css.includes('URL(')) return css;
 	return css.replace(
@@ -339,7 +339,12 @@ function replaceCssUrls(
 			if (!resolved) return full;
 			const blob = resolvedBlobs?.get(resolved) ?? cacheLookup?.(resolved);
 			if (blob) return `url("${blob}")`;
-			return full;
+			if (missingOut && !missingOut.includes(resolved)) {
+				missingOut.push(resolved);
+			}
+			// Never leak raw external https:// URLs on cache miss: emit inert data:,
+			// so the browser does not bypass Wisp while async blob fetch completes.
+			return 'url("data:,")';
 		},
 	);
 }
@@ -370,6 +375,7 @@ class DirectLoaderImpl implements DirectLoader {
 	private defaultHeaders: Record<string, string>;
 	private windowOrigins = new WeakMap<Window, string>();
 	private windowLocations = new WeakMap<Window, DirectLocation>();
+	private windowEvals = new WeakMap<Window, (code: unknown) => unknown>();
 	private rawIframeNames = new WeakMap<HTMLIFrameElement, string>();
 	private frameGenerations = new WeakMap<HTMLIFrameElement, number>();
 	private bridge: DirectHostBridge;
@@ -412,6 +418,7 @@ class DirectLoaderImpl implements DirectLoader {
 			onError: this.onError,
 			windowOrigins: this.windowOrigins,
 			windowLocations: this.windowLocations,
+			windowEvals: this.windowEvals,
 			rawIframeNames: this.rawIframeNames,
 			fetchRaw: (url, init) => this.fetchRaw(url, init),
 			fetchScript: (url, isModule, signal) =>
@@ -423,8 +430,19 @@ class DirectLoaderImpl implements DirectLoader {
 			rewriteScript: (code, url, isModule) =>
 				this.rewriteScript(code, url, isModule),
 			rewriteCss: (css, baseUrl) => this.rewriteCss(css, baseUrl),
-			rewriteHtmlFragment: (html, baseUrl) =>
-				this.rewriteHtmlSync(html, baseUrl),
+			rewriteCssWithPending: (css, baseUrl) =>
+				this.rewriteCssWithPending(css, baseUrl),
+			rewriteInlineStyle: (val, baseUrl) =>
+				this.rewriteInlineStyle(val, baseUrl),
+			rewriteHtmlFragment: (html, baseUrl, deferTrailingInline) =>
+				this.rewriteHtmlSync(
+					html,
+					baseUrl,
+					undefined,
+					undefined,
+					undefined,
+					deferTrailingInline,
+				),
 			getCookie: (url) => this.cookies.getHeader(url, true),
 			setCookie: (url, value) => this.cookies.setFromHeader(url, value, true),
 			mountChild: async (iframe, url, topWin, parentFrame, signal) => {
@@ -494,8 +512,6 @@ class DirectLoaderImpl implements DirectLoader {
 
 		try {
 			for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
-				// Case-insensitive header dedupe so HTTP/2 and HTTP/3 never see
-				// duplicate headers with differing casing (e.g. User-Agent / user-agent).
 				const headerMap = new Map<string, [string, string]>();
 				for (const k of Object.keys(this.defaultHeaders)) {
 					headerMap.set(k.toLowerCase(), [k, this.defaultHeaders[k]!]);
@@ -665,8 +681,6 @@ class DirectLoaderImpl implements DirectLoader {
 			try {
 				return await this.asyncWorker.rewriteBytes(bytes, isModule);
 			} catch (err) {
-				// If CSP broke all worker slots asynchronously, drop the pool so
-				// subsequent scripts go straight to the sync rewriter.
 				if (err instanceof Error && err.message === 'worker unavailable') {
 					this.asyncWorker.dispose();
 					this.asyncWorker = null;
@@ -727,36 +741,122 @@ class DirectLoaderImpl implements DirectLoader {
 		return blobUrl;
 	}
 
+	private rewriteCssWithPending(
+		css: string,
+		baseUrl: string,
+		resolvedBlobs?: Map<string, string>,
+	): { css: string; missing: string[] } {
+		if (!css) return { css, missing: [] };
+		const missing: string[] = [];
+		// Strip external @import rules from synchronous CSS so they don't bypass Wisp
+		let cleaned = css;
+		if (cleaned.includes('@import') || cleaned.includes('@IMPORT')) {
+			cleaned = cleaned.replace(
+				RE_CSS_IMPORT,
+				(full, u1, u2, u3, s1, s2, _media) => {
+					const raw = u1 ?? u2 ?? u3 ?? s1 ?? s2 ?? '';
+					const resolved = resolveMaybe(raw, baseUrl);
+					if (!resolved) return full;
+					const cachedCss = this.cache.get(resolved)?.rewrittenCss;
+					return cachedCss !== undefined ? cachedCss : '';
+				},
+			);
+		}
+		const withUrls = replaceCssUrlsSafe(
+			cleaned,
+			baseUrl,
+			resolvedBlobs,
+			(u) => this.cache.get(u)?.blobUrl,
+			missing,
+		);
+		const out = this.obfuscateKey
+			? obfuscateCSS(withUrls, this.obfuscateKey, '')
+			: withUrls;
+		return { css: out, missing };
+	}
+
 	private rewriteCss(
 		css: string,
 		baseUrl: string,
 		resolvedBlobs?: Map<string, string>,
 	): string {
-		if (!css) return css;
-		const withUrls = replaceCssUrls(
-			css,
+		return this.rewriteCssWithPending(css, baseUrl, resolvedBlobs).css;
+	}
+
+	private rewriteInlineStyle(
+		val: string,
+		baseUrl: string,
+		resolvedBlobs?: Map<string, string>,
+	): { value: string; missing: string[] } {
+		if (!val) return { value: val, missing: [] };
+		const missing: string[] = [];
+		let out = replaceCssUrlsSafe(
+			val,
 			baseUrl,
 			resolvedBlobs,
 			(u) => this.cache.get(u)?.blobUrl,
+			missing,
 		);
-		return this.obfuscateKey
-			? obfuscateCSS(withUrls, this.obfuscateKey, '')
-			: withUrls;
+		if (this.obfuscateKey && out.includes('#')) {
+			out = transformSvgUrlAttr(out, this.obfuscateKey, true);
+		}
+		return { value: out, missing };
 	}
 
 	private async fetchStylesheet(
 		url: string,
 		signal?: AbortSignal,
+		depth = 0,
+		visited = new Set<string>(),
 	): Promise<string> {
 		const cached = this.cache.get(url);
 		if (cached?.rewrittenCss !== undefined) return cached.rewrittenCss;
+		if (visited.has(url) || depth > MAX_IMPORT_DEPTH) return '';
+		visited.add(url);
+
 		const pending = this.inflightStyles.get(url);
 		if (pending) return pending;
 
 		const task = (async () => {
 			const entry = await this.fetchRaw(url, { method: 'GET', signal });
 			if (entry.rewrittenCss !== undefined) return entry.rewrittenCss;
-			const raw = textDecoder.decode(entry.bytes);
+			let raw = textDecoder.decode(entry.bytes);
+
+			// Resolve nested @import rules recursively over Wisp
+			if (raw.includes('@import') || raw.includes('@IMPORT')) {
+				const imports: { match: string; resolved: string; media: string }[] =
+					[];
+				RE_CSS_IMPORT.lastIndex = 0;
+				let m: RegExpExecArray | null;
+				while ((m = RE_CSS_IMPORT.exec(raw)) !== null) {
+					const u = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '';
+					const resolved = resolveMaybe(u, entry.url);
+					if (resolved) {
+						imports.push({
+							match: m[0],
+							resolved,
+							media: (m[6] ?? '').trim(),
+						});
+					}
+				}
+				if (imports.length) {
+					const imported = await Promise.all(
+						imports.map((imp) =>
+							this.fetchStylesheet(imp.resolved, signal, depth + 1, visited)
+								.then((css) => ({ ...imp, css }))
+								.catch(() => ({ ...imp, css: '' })),
+						),
+					);
+					for (const imp of imported) {
+						const wrapped =
+							imp.css && imp.media
+								? `@media ${imp.media} {${imp.css}}`
+								: imp.css;
+						raw = raw.replace(imp.match, wrapped);
+					}
+				}
+			}
+
 			const cssUrls = collectCssUrls(raw, entry.url);
 			const resolvedBlobs = new Map<string, string>();
 			if (cssUrls.length) {
@@ -794,11 +894,48 @@ class DirectLoaderImpl implements DirectLoader {
 		return entry.blobUrl;
 	}
 
+	private obfuscateSimpleTagAttrs(attrs: string, baseUrl: string): string {
+		const key = this.obfuscateKey;
+		if (!attrs) return attrs;
+		return attrs.replace(
+			RE_ATTR,
+			(
+				attrFull: string,
+				name: string,
+				dq: string | undefined,
+				sq: string | undefined,
+				uq: string | undefined,
+			) => {
+				const lower = name.toLowerCase();
+				const rawVal = dq ?? sq ?? uq ?? '';
+				const val = unescapeAttrVal(rawVal);
+				const q = dq !== undefined ? '"' : sq !== undefined ? "'" : '"';
+				if (lower.startsWith('on') && lower.length > 2) {
+					return ` ${name}=${q}${escapeAttrVal(this.rewriteScript(val, baseUrl, false))}${q}`;
+				}
+				if (!key) return attrFull;
+				if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
+					return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
+				}
+				if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
+					return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
+				}
+				if (
+					lower.charCodeAt(0) === 100 &&
+					lower.startsWith('data-') &&
+					!lower.startsWith('data-d-')
+				) {
+					return ` ${obfuscateAttrName(lower, key, '')}=${q}${rawVal}${q}`;
+				}
+				return attrFull;
+			},
+		);
+	}
+
 	/**
 	 * Single-pass synchronous HTML rewriter (used for initial markup,
-	 * `document.write()`, and `innerHTML`/`insertAdjacentHTML`).
-	 * Consumes `<script>...</script>`, `<style>...</style>`, `<link ...>`, and
-	 * opening tags in one pass so inlined JS/CSS is never re-scanned.
+	 * `document.write()`, `innerHTML`/`insertAdjacentHTML`, `DOMParser`, and
+	 * `Range.createContextualFragment`).
 	 */
 	private rewriteHtmlSync(
 		html: string,
@@ -806,9 +943,11 @@ class DirectLoaderImpl implements DirectLoader {
 		inlinedScripts?: Map<string, string>,
 		inlinedStyles?: Map<string, string>,
 		cssBlobs?: Map<string, string>,
+		deferTrailingInline = false,
 	): string {
 		if (!html || !html.includes('<')) return html;
 		const key = this.obfuscateKey;
+		let sawUncachedScript = false;
 
 		return html.replace(
 			RE_HTML_TOKEN,
@@ -826,69 +965,101 @@ class DirectLoaderImpl implements DirectLoader {
 				// Branch 1: <script ...>...</script>
 				if (scriptAttrs !== undefined) {
 					const typeMatch = RE_TYPE.exec(scriptAttrs);
-					const scriptType = (
+					const rawType = (
 						typeMatch?.[1] ??
 						typeMatch?.[2] ??
 						typeMatch?.[3] ??
 						''
-					).toLowerCase();
-					if (
-						scriptType &&
-						scriptType !== 'text/javascript' &&
-						scriptType !== 'application/javascript' &&
-						scriptType !== 'module'
-					) {
-						return full; // JSON-LD / template / non-JS script
+					)
+						.split(';')[0]!
+						.trim()
+						.toLowerCase();
+					if (!JS_MIME_TYPES.has(rawType)) {
+						return `<script${this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl)}>${scriptBody ?? ''}</script>`;
 					}
-					const isModule = scriptType === 'module';
+					const isModule = rawType === 'module';
 					const srcMatch = RE_SRC.exec(scriptAttrs);
 					if (srcMatch) {
 						const rawSrc = unescapeAttrVal(
 							srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? '',
 						);
 						const resolved = resolveMaybe(rawSrc, baseUrl);
-						if (!resolved) return full;
+						if (!resolved) {
+							return `<script${this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl)}>${scriptBody ?? ''}</script>`;
+						}
 						const cachedJs =
 							inlinedScripts?.get(resolved) ??
 							this.cache.get(resolved)?.rewrittenJs;
+						const cleanAttrs = this.obfuscateSimpleTagAttrs(
+							scriptAttrs.replace(RE_STRIP_SRC, ''),
+							baseUrl,
+						);
 						if (cachedJs !== undefined) {
-							const cleanAttrs = scriptAttrs.replace(RE_STRIP_SRC, '');
 							return `<script${cleanAttrs}>${escapeScriptClose(cachedJs)}</script>`;
 						}
-						const cleanAttrs = scriptAttrs.replace(RE_STRIP_SRC, '');
+						sawUncachedScript = true;
 						const modAttr = isModule ? ` ${ATTR_SCRIPT_MODULE}="1"` : '';
 						return `<script${cleanAttrs} ${ATTR_SCRIPT_SRC}="${escapeAttrVal(resolved)}"${modAttr}></script>`;
 					}
 					const body = scriptBody ?? '';
-					if (!body.trim()) return full;
+					const obfAttrs = this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl);
+					if (!body.trim()) return `<script${obfAttrs}></script>`;
 					const rewritten = escapeScriptClose(
 						this.rewriteScript(body, baseUrl, isModule),
 					);
-					return `<script${scriptAttrs}>${rewritten}</script>`;
+					if (deferTrailingInline && sawUncachedScript && !isModule) {
+						const clean = obfAttrs.replace(RE_STRIP_TYPE, '');
+						return `<script${clean} ${ATTR_SCRIPT_INLINE}="1" type="application/x-d-in">${rewritten}</script>`;
+					}
+					return `<script${obfAttrs}>${rewritten}</script>`;
 				}
 
 				// Branch 2: <style ...>...</style>
 				if (styleAttrs !== undefined) {
-					return `<style${styleAttrs}>${this.rewriteCss(styleBody ?? '', baseUrl, cssBlobs)}</style>`;
+					const obfAttrs = this.obfuscateSimpleTagAttrs(styleAttrs, baseUrl);
+					return `<style${obfAttrs}>${this.rewriteCss(styleBody ?? '', baseUrl, cssBlobs)}</style>`;
 				}
 
 				// Branch 3: <link ...>
 				if (linkAttrs !== undefined) {
-					if (!RE_REL_STYLESHEET.test(linkAttrs)) return full;
 					const hrefMatch = RE_HREF.exec(linkAttrs);
-					if (!hrefMatch) return full;
+					if (!RE_REL_STYLESHEET.test(linkAttrs)) {
+						// Strip external href from preload/prefetch/icon/modulepreload so
+						// browser never issues direct unproxied requests.
+						if (hrefMatch) {
+							const rawHref = unescapeAttrVal(
+								hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '',
+							);
+							if (resolveMaybe(rawHref, baseUrl)) {
+								const clean = this.obfuscateSimpleTagAttrs(
+									linkAttrs.replace(RE_STRIP_HREF, ''),
+									baseUrl,
+								);
+								return `<link${clean}>`;
+							}
+						}
+						return `<link${this.obfuscateSimpleTagAttrs(linkAttrs, baseUrl)}>`;
+					}
+					if (!hrefMatch) {
+						return `<link${this.obfuscateSimpleTagAttrs(linkAttrs, baseUrl)}>`;
+					}
 					const rawHref = unescapeAttrVal(
 						hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '',
 					);
 					const resolved = resolveMaybe(rawHref, baseUrl);
-					if (!resolved) return full;
+					if (!resolved) {
+						return `<link${this.obfuscateSimpleTagAttrs(linkAttrs, baseUrl)}>`;
+					}
 					const cachedCss =
 						inlinedStyles?.get(resolved) ??
 						this.cache.get(resolved)?.rewrittenCss;
 					if (cachedCss !== undefined) {
 						return `<style>${cachedCss}</style>`;
 					}
-					const cleanAttrs = linkAttrs.replace(RE_STRIP_HREF, '');
+					const cleanAttrs = this.obfuscateSimpleTagAttrs(
+						linkAttrs.replace(RE_STRIP_HREF, ''),
+						baseUrl,
+					);
 					return `<link${cleanAttrs} ${ATTR_LINK_HREF}="${escapeAttrVal(resolved)}">`;
 				}
 
@@ -901,10 +1072,8 @@ class DirectLoaderImpl implements DirectLoader {
 					lowerTag === 'link'
 				)
 					return full;
+				if (lowerTag === 'base') return '';
 				const isMedia = MEDIA_TAGS.has(lowerTag);
-				if (!key && lowerTag !== 'img' && lowerTag !== 'iframe' && !isMedia) {
-					return full;
-				}
 				let extraAttrs = '';
 				const rewrittenAttrs = tagAttrs.replace(
 					RE_ATTR,
@@ -928,12 +1097,39 @@ class DirectLoaderImpl implements DirectLoader {
 								return ` ${ATTR_IMG_SRC}="${escapeAttrVal(resolved)}"`;
 							}
 						}
+						if (
+							lower === 'srcset' &&
+							(lowerTag === 'img' || lowerTag === 'source')
+						) {
+							if (val.trim()) {
+								return ` ${ATTR_SRCSET}="${escapeAttrVal(val)}"`;
+							}
+						}
+						if (lower === 'poster' && lowerTag === 'video') {
+							const resolved = resolveMaybe(val, baseUrl);
+							if (resolved) {
+								const blob = this.cache.get(resolved)?.blobUrl;
+								if (blob) return ` poster="${blob}"`;
+								return ` ${ATTR_POSTER}="${escapeAttrVal(resolved)}"`;
+							}
+						}
 						if (lower === 'src' && isMedia) {
 							const resolved = resolveMaybe(val, baseUrl);
 							if (resolved) {
 								const blob = this.cache.get(resolved)?.blobUrl;
 								if (blob) return ` src="${blob}"`;
 								return ` ${ATTR_MEDIA_SRC}="${escapeAttrVal(resolved)}"`;
+							}
+						}
+						if (
+							(lower === 'href' || lower === 'xlink:href') &&
+							(lowerTag === 'image' || lowerTag === 'feimage')
+						) {
+							const resolved = resolveMaybe(val, baseUrl);
+							if (resolved) {
+								const blob = this.cache.get(resolved)?.blobUrl;
+								if (blob) return ` ${name}="${blob}"`;
+								return ` ${ATTR_SVG_IMAGE}="${escapeAttrVal(resolved)}"`;
 							}
 						}
 						if (lower === 'src' && lowerTag === 'iframe') {
@@ -945,7 +1141,17 @@ class DirectLoaderImpl implements DirectLoader {
 						if (lower === 'srcdoc' && lowerTag === 'iframe') {
 							return ` ${ATTR_FRAME_SRCDOC}=${q}${rawVal}${q}`;
 						}
-						if (lower === 'name' && lowerTag === 'iframe' && key) {
+						if (lower === 'style') {
+							const { value } = this.rewriteInlineStyle(val, baseUrl, cssBlobs);
+							if (value !== val)
+								return ` ${name}=${q}${escapeAttrVal(value)}${q}`;
+							return attrFull;
+						}
+						if (lower.startsWith('on') && lower.length > 2) {
+							const rewritten = this.rewriteScript(val, baseUrl, false);
+							return ` ${name}=${q}${escapeAttrVal(rewritten)}${q}`;
+						}
+						if (lower === 'name' && isObfuscatedNameTag(lowerTag) && key) {
 							extraAttrs += ` ${ATTR_RAW_NAME}="${escapeAttrVal(val)}"`;
 							const encoded = isSafeFramePayload(val)
 								? shortSafeFrameToken(val, key)
@@ -953,11 +1159,23 @@ class DirectLoaderImpl implements DirectLoader {
 							return ` ${name}=${q}${encoded}${q}`;
 						}
 						if (key) {
-							if (lower === 'id' || lower === 'name') {
+							if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
 								return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
 							}
-							if (lower === 'class') {
+							if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
 								return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
+							}
+							if (
+								(lower === 'href' || lower === 'xlink:href') &&
+								lowerTag !== 'a' &&
+								lowerTag !== 'area' &&
+								val.length > 1 &&
+								val[0] === '#'
+							) {
+								return ` ${name}=${q}#${obfuscateId(val.slice(1), key)}${q}`;
+							}
+							if (SVG_URL_ATTRS.has(lower) && val.includes('#')) {
+								return ` ${name}=${q}${transformSvgUrlAttr(val, key, true)}${q}`;
 							}
 							if (
 								lower.charCodeAt(0) === 100 &&
@@ -977,8 +1195,8 @@ class DirectLoaderImpl implements DirectLoader {
 
 	/**
 	 * Single-pass scan of initial HTML for external `<script src>`,
-	 * `<link rel="stylesheet">`, and inline `<style>` `url(...)` references,
-	 * fetching and rewriting all of them concurrently before mounting.
+	 * `<link rel="stylesheet">`, inline `<style>` `url(...)`, and `style="..."`
+	 * `url(...)` references, fetching and rewriting all concurrently.
 	 */
 	private async preloadHtmlResources(
 		html: string,
@@ -1003,6 +1221,7 @@ class DirectLoaderImpl implements DirectLoader {
 			const scriptAttrs = m[1];
 			const linkAttrs = m[2];
 			const styleBody = m[3];
+			const inlineStyle = m[4] ?? m[5];
 
 			if (scriptAttrs !== undefined) {
 				const srcMatch = RE_SRC.exec(scriptAttrs);
@@ -1038,8 +1257,9 @@ class DirectLoaderImpl implements DirectLoader {
 						})
 						.catch(() => {}),
 				);
-			} else if (styleBody !== undefined) {
-				const urls = collectCssUrls(styleBody, baseUrl);
+			} else if (styleBody !== undefined || inlineStyle !== undefined) {
+				const cssText = styleBody ?? unescapeAttrVal(inlineStyle!);
+				const urls = collectCssUrls(cssText, baseUrl);
 				for (let i = 0; i < urls.length; i++) {
 					const u = urls[i]!;
 					if (seen.has(`b:${u}`)) continue;
@@ -1152,7 +1372,6 @@ class DirectLoaderImpl implements DirectLoader {
 			signal,
 			options.referrer ?? '',
 		);
-		// Use native writeInitial so already-rewritten markup is NEVER double-rewritten.
 		ctrl.writeInitial(rewritten);
 		doc.close();
 		ctrl.hydrateInitial();

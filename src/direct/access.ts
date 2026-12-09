@@ -30,6 +30,8 @@ export interface DirectAccessContext {
 	apiName: string;
 	/** Shared registry mapping every direct Window to its DirectLocation */
 	windowLocations: WeakMap<Window, DirectLocation>;
+	/** Shared registry mapping every direct Window to its wrapped eval */
+	windowEvals: WeakMap<Window, (code: unknown) => unknown>;
 }
 
 function isNil(v: unknown): v is null | undefined {
@@ -146,9 +148,16 @@ export function createDirectAccess(
 	ctx: DirectAccessContext,
 	vLoc: DirectLocation,
 ): Record<string, unknown> {
-	const { win, rawEval, windowLocations } = ctx;
+	const { win, rawEval, windowLocations, windowEvals } = ctx;
 	const nativeLoc = win.location;
 	const nativeDoc = win.document;
+
+	const wrappedEval = (code: unknown): unknown => {
+		if (typeof code !== 'string') return code;
+		const rewritten = ctx.rewriteScript(code, ctx.virtualUrl.href, false);
+		return Reflect.apply(rawEval, win, [rewritten]);
+	};
+	windowEvals.set(win, wrappedEval);
 
 	const locationForTarget = (target: unknown): DirectLocation | undefined => {
 		if (target === win || target === nativeDoc) return vLoc;
@@ -166,12 +175,15 @@ export function createDirectAccess(
 			const targetLoc = locationForTarget(target);
 			if (targetLoc) return targetLoc;
 		}
+		if (key === 'eval' && target && typeof target === 'object') {
+			const targetEval = windowEvals.get(target as Window);
+			if (targetEval) return targetEval;
+		}
 		if (target === win) {
 			if (key === 'top') return ctx.topWin;
 			if (key === 'parent') {
 				return win === ctx.topWin ? ctx.topWin : win.parent;
 			}
-			if (key === 'eval') return wrappedEval;
 		} else if (
 			(key === 'top' || key === 'parent') &&
 			target &&
@@ -182,12 +194,6 @@ export function createDirectAccess(
 			return target === ctx.topWin ? ctx.topWin : (target as Window).parent;
 		}
 		return (target as Record<PropertyKey, unknown>)[key as PropertyKey];
-	};
-
-	const wrappedEval = (code: unknown): unknown => {
-		if (typeof code !== 'string') return code;
-		const rewritten = ctx.rewriteScript(code, ctx.virtualUrl.href, false);
-		return Reflect.apply(rawEval, win, [rewritten]);
 	};
 
 	const deliverPostMessage = (target: unknown, args: unknown[]): unknown => {

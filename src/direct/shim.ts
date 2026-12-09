@@ -6,18 +6,47 @@
 import {
 	deobfuscateAttrName,
 	deobfuscateClassList,
+	deobfuscateCSS,
 	deobfuscateId,
+	deobfuscateSelector,
+	matchDynamicFilter,
 	obfuscateAttrName,
 	obfuscateClassList,
 	obfuscateId,
 	obfuscateSelector,
 	obfuscateToken,
+	prepareDynamicSelector,
+	type DynamicAttrFilter,
 } from '../domObfuscate';
 import {
 	createDirectAccess,
 	createVirtualLocation,
 	type DirectLocation,
 } from './access';
+import {
+	ATTR_FRAME_SRC,
+	ATTR_FRAME_SRCDOC,
+	ATTR_IMG_SRC,
+	ATTR_LINK_HREF,
+	ATTR_MEDIA_SRC,
+	ATTR_POSTER,
+	ATTR_RAW_NAME,
+	ATTR_SCRIPT_INLINE,
+	ATTR_SCRIPT_MODULE,
+	ATTR_SCRIPT_SRC,
+	ATTR_SRCSET,
+	ATTR_SVG_IMAGE,
+	INTERNAL_ATTRS,
+	isExternalUrl,
+	isObfuscatedNameTag,
+	isSafeFramePayload,
+	LIST_IDREF_ATTRS,
+	parseSrcset,
+	shortSafeFrameToken,
+	SINGLE_IDREF_ATTRS,
+	SVG_URL_ATTRS,
+	transformSvgUrlAttr,
+} from './attrs';
 import type { CachedResponse } from './cache';
 
 export interface DirectFrameHandle {
@@ -50,6 +79,7 @@ export interface DirectHostBridge {
 	onError?: (err: DirectErrorEvent) => void;
 	windowOrigins: WeakMap<Window, string>;
 	windowLocations: WeakMap<Window, DirectLocation>;
+	windowEvals: WeakMap<Window, (code: unknown) => unknown>;
 	rawIframeNames: WeakMap<HTMLIFrameElement, string>;
 	fetchRaw: (
 		url: string,
@@ -76,7 +106,19 @@ export interface DirectHostBridge {
 	fetchBlobUrl: (url: string, signal?: AbortSignal) => Promise<string>;
 	rewriteScript: (code: string, url: string, isModule?: boolean) => string;
 	rewriteCss: (css: string, baseUrl: string) => string;
-	rewriteHtmlFragment: (html: string, baseUrl: string) => string;
+	rewriteCssWithPending: (
+		css: string,
+		baseUrl: string,
+	) => { css: string; missing: string[] };
+	rewriteInlineStyle: (
+		val: string,
+		baseUrl: string,
+	) => { value: string; missing: string[] };
+	rewriteHtmlFragment: (
+		html: string,
+		baseUrl: string,
+		deferTrailingInline?: boolean,
+	) => string;
 	getCookie: (url: URL) => string;
 	setCookie: (url: URL, value: string) => void;
 	mountChild: (
@@ -110,45 +152,16 @@ export interface DirectShimControl {
 
 const textDecoder = new TextDecoder();
 const STATE_KEY = Symbol.for('__d_st');
-
-// Neutral placeholder attributes emitted by rewriteHtmlSync/rewriteHtmlFragment
-// for un-inlined external resources so the browser never bypasses the transport.
-export const ATTR_SCRIPT_SRC = 'data-d-s';
-export const ATTR_IMG_SRC = 'data-d-i';
-export const ATTR_MEDIA_SRC = 'data-d-v';
-export const ATTR_LINK_HREF = 'data-d-l';
-export const ATTR_FRAME_SRC = 'data-d-f';
-export const ATTR_FRAME_SRCDOC = 'data-d-sd';
-export const ATTR_SCRIPT_MODULE = 'data-d-m';
-export const ATTR_RAW_NAME = 'data-d-rn';
-
-const INTERNAL_ATTRS = new Set([
-	ATTR_SCRIPT_SRC,
-	ATTR_IMG_SRC,
-	ATTR_MEDIA_SRC,
-	ATTR_LINK_HREF,
-	ATTR_FRAME_SRC,
-	ATTR_FRAME_SRCDOC,
-	ATTR_SCRIPT_MODULE,
-	ATTR_RAW_NAME,
-]);
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
 
 const HYDRATE_SELECTOR =
-	`script[${ATTR_SCRIPT_SRC}],img[${ATTR_IMG_SRC}],video[${ATTR_MEDIA_SRC}],` +
-	`audio[${ATTR_MEDIA_SRC}],source[${ATTR_MEDIA_SRC}],link[${ATTR_LINK_HREF}],iframe`;
-
-export function isSafeFramePayload(val: string): boolean {
-	return val.length > 128 || val.includes(';') || val.includes('{');
-}
-
-export function shortSafeFrameToken(raw: string, key: string): string {
-	let h = 2166136261;
-	for (let i = 0; i < raw.length; i++) {
-		h ^= raw.charCodeAt(i);
-		h = Math.imul(h, 16777619);
-	}
-	return obfuscateId(`sf_${(h >>> 0).toString(36)}`, key);
-}
+	`script[${ATTR_SCRIPT_SRC}],script[${ATTR_SCRIPT_INLINE}],` +
+	`img[${ATTR_IMG_SRC}],img[${ATTR_SRCSET}],source[${ATTR_SRCSET}],` +
+	`image[${ATTR_SVG_IMAGE}],feimage[${ATTR_SVG_IMAGE}],` +
+	`video[${ATTR_POSTER}],video[${ATTR_MEDIA_SRC}],` +
+	`audio[${ATTR_MEDIA_SRC}],source[${ATTR_MEDIA_SRC}],` +
+	`link[${ATTR_LINK_HREF}],iframe`;
 
 function headersFromInit(
 	init: HeadersInit | undefined,
@@ -173,21 +186,6 @@ function headersFromInit(
 	return out;
 }
 
-function isExternalUrl(raw: string): boolean {
-	if (!raw) return false;
-	const trimmed = raw.trim();
-	if (
-		trimmed.startsWith('blob:') ||
-		trimmed.startsWith('data:') ||
-		trimmed.startsWith('about:') ||
-		trimmed.startsWith('javascript:') ||
-		trimmed.startsWith('#')
-	) {
-		return false;
-	}
-	return true;
-}
-
 function camelToDataAttr(prop: string): string {
 	return `data-${prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`;
 }
@@ -198,19 +196,17 @@ function dataAttrToCamel(attr: string): string {
 		.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
 }
 
-/**
- * Splits a `document.write()` chunk into a complete, rewritable prefix and any
- * incomplete trailing `<script`, `<style`, or open `<tag` fragment to buffer
- * until the next `write()` or `close()`.
- */
 function splitIncompleteWrite(buf: string): [ready: string, hold: string] {
 	const lower = buf.toLowerCase();
 	const lastScriptOpen = lower.lastIndexOf('<script');
-	if (lastScriptOpen >= 0 && lower.indexOf('</script>', lastScriptOpen) < 0) {
+	if (
+		lastScriptOpen >= 0 &&
+		!/<\/script\s*>/i.test(lower.slice(lastScriptOpen))
+	) {
 		return [buf.slice(0, lastScriptOpen), buf.slice(lastScriptOpen)];
 	}
 	const lastStyleOpen = lower.lastIndexOf('<style');
-	if (lastStyleOpen >= 0 && lower.indexOf('</style>', lastStyleOpen) < 0) {
+	if (lastStyleOpen >= 0 && !/<\/style\s*>/i.test(lower.slice(lastStyleOpen))) {
 		return [buf.slice(0, lastStyleOpen), buf.slice(lastStyleOpen)];
 	}
 	const lastLt = buf.lastIndexOf('<');
@@ -218,6 +214,11 @@ function splitIncompleteWrite(buf: string): [ready: string, hold: string] {
 		return [buf.slice(0, lastLt), buf.slice(lastLt)];
 	}
 	return [buf, ''];
+}
+
+function isStylesheetRel(rel: string | null): boolean {
+	if (!rel) return false;
+	return /\bstylesheet\b/i.test(rel);
 }
 
 interface MutableWinState {
@@ -244,8 +245,6 @@ export function installDirectShim(
 ): DirectShimControl {
 	const existing = win[STATE_KEY] as MutableWinState | undefined;
 	if (existing) {
-		// Re-bind mutable per-navigation state (supports frame.navigate(),
-		// installBlankChild -> iframe.src/srcdoc, and doc.open() cleanly).
 		existing.virtualUrl = virtualUrl;
 		existing.topWin = topWin;
 		existing.frame = frame;
@@ -276,20 +275,41 @@ export function installDirectShim(
 	const rawEval = win.eval;
 	const elProto = win.Element.prototype;
 	const docProto = win.Document.prototype;
+	const fragProto = win.DocumentFragment.prototype;
+	const shadowProto = win.ShadowRoot?.prototype;
+	const nodeProto = win.Node.prototype;
+	const charDataProto = win.CharacterData.prototype;
 	const nativeSetAttr = elProto.setAttribute;
+	const nativeSetAttrNS = elProto.setAttributeNS;
 	const nativeGetAttr = elProto.getAttribute;
+	const nativeGetAttrNS = elProto.getAttributeNS;
 	const nativeHasAttr = elProto.hasAttribute;
+	const nativeHasAttrNS = elProto.hasAttributeNS;
 	const nativeRemoveAttr = elProto.removeAttribute;
+	const nativeRemoveAttrNS = elProto.removeAttributeNS;
 	const nativeGetAttrNames = elProto.getAttributeNames;
-	const nativeAppendChild = win.Node.prototype.appendChild;
-	const nativeInsertBefore = win.Node.prototype.insertBefore;
-	const nativeReplaceChild = win.Node.prototype.replaceChild;
+	const nativeAppendChild = nodeProto.appendChild;
+	const nativeInsertBefore = nodeProto.insertBefore;
+	const nativeReplaceChild = nodeProto.replaceChild;
 	const nativeQSA = elProto.querySelectorAll;
 	const nativeDocQSA = docProto.querySelectorAll;
+	const nativeFragQSA = fragProto.querySelectorAll;
 	const nativeWrite = docProto.write;
 	const nativeWriteln = docProto.writeln;
 	const nativeOpen = docProto.open;
 	const nativeClose = docProto.close;
+	const nativeDataDesc = Reflect.getOwnPropertyDescriptor(
+		charDataProto,
+		'data',
+	);
+	const nativeNodeValueDesc = Reflect.getOwnPropertyDescriptor(
+		nodeProto,
+		'nodeValue',
+	);
+	const nativeTextContentDesc = Reflect.getOwnPropertyDescriptor(
+		nodeProto,
+		'textContent',
+	);
 	const key = host.obfuscateKey;
 
 	const state: MutableWinState = {
@@ -308,7 +328,6 @@ export function installDirectShim(
 	};
 	win[STATE_KEY] = state;
 
-	// Register this window's virtual origin for cross-frame MessageEvent.origin
 	host.windowOrigins.set(win, state.virtualUrl.origin);
 
 	// Virtualize configurable `window.parent` so top direct frames see
@@ -355,7 +374,7 @@ export function installDirectShim(
 		});
 	}
 
-	// --- SafeFrame window.name deobfuscation (Chrome + Firefox Window.prototype) ---
+	// --- SafeFrame window.name deobfuscation ---
 	const frameElSelf = win.frameElement as HTMLIFrameElement | null;
 	if (frameElSelf) {
 		const winNameDesc =
@@ -457,13 +476,13 @@ export function installDirectShim(
 		},
 		apiName: host.apiName,
 		windowLocations: host.windowLocations,
+		windowEvals: host.windowEvals,
 	};
 
 	const vLoc = createVirtualLocation(accessCtx);
 	host.windowLocations.set(win, vLoc);
 	const accessApi = createDirectAccess(accessCtx, vLoc);
 
-	// Expose the lightweight access API on the frame's global (non-enumerable).
 	Reflect.defineProperty(win, host.apiName, {
 		value: accessApi,
 		configurable: true,
@@ -503,7 +522,31 @@ export function installDirectShim(
 	});
 	win.Function = WrappedFunction;
 
-	// Optional frameBridge for host <-> ad frame messaging.
+	// --- setTimeout / setInterval string-eval rewriting ---
+	for (const timerName of ['setTimeout', 'setInterval'] as const) {
+		const nativeTimer = win[timerName] as (...a: unknown[]) => number;
+		if (typeof nativeTimer === 'function') {
+			(win as Record<string, unknown>)[timerName] = function (
+				handler: unknown,
+				...rest: unknown[]
+			) {
+				if (
+					typeof handler !== 'function' &&
+					handler !== null &&
+					handler !== undefined
+				) {
+					const rewritten = host.rewriteScript(
+						String(handler),
+						state.virtualUrl.href,
+						false,
+					);
+					return Reflect.apply(nativeTimer, win, [rewritten, ...rest]);
+				}
+				return Reflect.apply(nativeTimer, win, [handler, ...rest]);
+			};
+		}
+	}
+
 	if (host.frameBridge && host.onFrameMessage) {
 		const notify = host.onFrameMessage;
 		Reflect.defineProperty(win, host.frameBridge, {
@@ -532,7 +575,7 @@ export function installDirectShim(
 		return null;
 	}) as typeof window.open;
 
-	// --- <a href> click interception (re-attached on doc.open / re-mount) ---
+	// --- <a href> click interception (including javascript: hrefs) ---
 	const onClick = (ev: Event) => {
 		if (ev.defaultPrevented) return;
 		let cur = ev.target as Element | null;
@@ -540,7 +583,27 @@ export function installDirectShim(
 		if (!cur) return;
 		const rawHref = Reflect.apply(nativeGetAttr, cur, ['href']) as
 			string | null;
-		if (!rawHref || !isExternalUrl(rawHref)) return;
+		if (!rawHref) return;
+		const trimmed = rawHref.trim();
+		if (trimmed.toLowerCase().startsWith('javascript:')) {
+			ev.preventDefault();
+			const expr = trimmed.slice('javascript:'.length).trim();
+			if (expr) {
+				try {
+					Reflect.apply(rawEval, win, [
+						host.rewriteScript(expr, state.virtualUrl.href, false),
+					]);
+				} catch (err) {
+					host.onError?.({
+						url: state.virtualUrl.href,
+						stage: 'script',
+						error: err,
+					});
+				}
+			}
+			return;
+		}
+		if (!isExternalUrl(rawHref)) return;
 		const resolved = resolveUrl(rawHref);
 		const target = (
 			(Reflect.apply(nativeGetAttr, cur, ['target']) as string | null) || ''
@@ -590,9 +653,7 @@ export function installDirectShim(
 	defineDocGetter(
 		'domain',
 		() => state.virtualUrl.hostname,
-		() => {
-			// no-op virtual domain relaxation
-		},
+		() => {},
 	);
 	defineDocGetter('referrer', () => state.referrer);
 	defineDocGetter(
@@ -619,7 +680,7 @@ export function installDirectShim(
 			},
 		});
 	} catch {
-		// ignore if non-configurable
+		// ignore
 	}
 
 	const evalClassicScript = (
@@ -644,7 +705,7 @@ export function installDirectShim(
 		}
 	};
 
-	// --- fetch() over transport (cross-realm safe, zero-copy Response) ---
+	// --- fetch() over transport ---
 	win.fetch = (async (
 		input: RequestInfo | URL,
 		init?: RequestInit,
@@ -697,7 +758,7 @@ export function installDirectShim(
 		});
 	}) as typeof fetch;
 
-	// --- navigator.sendBeacon() over transport ---
+	// --- navigator.sendBeacon() ---
 	if (win.navigator) {
 		try {
 			Reflect.defineProperty(win.navigator, 'sendBeacon', {
@@ -721,7 +782,7 @@ export function installDirectShim(
 		}
 	}
 
-	// --- XMLHttpRequest over transport (supports responseXML for IMA VAST/VMAP) ---
+	// --- XMLHttpRequest over transport ---
 	class DirectXHR extends win.EventTarget {
 		static readonly UNSENT = 0;
 		static readonly OPENED = 1;
@@ -786,9 +847,7 @@ export function installDirectShim(
 			return out;
 		}
 
-		overrideMimeType(): void {
-			// no-op
-		}
+		overrideMimeType(): void {}
 
 		abort(): void {
 			this.clearTimer();
@@ -922,6 +981,365 @@ export function installDirectShim(
 	}
 	win.XMLHttpRequest = DirectXHR as unknown as typeof XMLHttpRequest;
 
+	// --- FontFace over transport ---
+	const NativeFontFace = win.FontFace;
+	if (typeof NativeFontFace === 'function') {
+		const RE_FF_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i;
+		win.FontFace = new Proxy(NativeFontFace, {
+			construct(target, args: unknown[], newTarget) {
+				const family = args[0] as string;
+				const source = args[1];
+				const descriptors = args[2] as FontFaceDescriptors | undefined;
+				if (typeof source === 'string') {
+					const m = RE_FF_URL.exec(source);
+					const rawUrl = m ? (m[1] ?? m[2] ?? m[3] ?? '') : '';
+					if (rawUrl && isExternalUrl(rawUrl)) {
+						const resolved = resolveUrl(rawUrl);
+						const face = Reflect.construct(
+							target,
+							[family, new ArrayBuffer(0), descriptors],
+							newTarget,
+						) as FontFace;
+						const loadOverTransport = async (): Promise<FontFace> => {
+							const res = await host.fetchRaw(resolved, {
+								method: 'GET',
+								referrer: state.virtualUrl.href,
+								signal: state.signal,
+							});
+							const real = new NativeFontFace(
+								family,
+								res.bytes.slice().buffer,
+								descriptors,
+							);
+							await real.load();
+							try {
+								doc.fonts.add(real);
+							} catch {
+								// ignore
+							}
+							return real;
+						};
+						Reflect.defineProperty(face, 'load', {
+							configurable: true,
+							value: loadOverTransport,
+						});
+						return face;
+					}
+				}
+				return Reflect.construct(target, args, newTarget);
+			},
+		});
+	}
+
+	// --- Helper: async CSS blob patching when uncached url(...) appears in <style> ---
+	const patchStyleAsync = (
+		rawCss: string,
+		missing: string[],
+		apply: (updated: string) => void,
+	) => {
+		if (!missing.length || state.signal.aborted) return;
+		void Promise.all(
+			missing.map((u) => host.fetchBlobUrl(u, state.signal).catch(() => '')),
+		).then(() => {
+			if (state.signal.aborted) return;
+			const updated = host.rewriteCss(rawCss, state.virtualUrl.href);
+			apply(updated);
+		});
+	};
+
+	const rewriteStyleCss = (
+		rawCss: string,
+		targetEl?: HTMLStyleElement,
+	): string => {
+		const { css, missing } = host.rewriteCssWithPending(
+			rawCss,
+			state.virtualUrl.href,
+		);
+		if (missing.length && targetEl) {
+			patchStyleAsync(rawCss, missing, (updated) => {
+				if (nativeTextContentDesc?.set) {
+					Reflect.apply(nativeTextContentDesc.set, targetEl, [updated]);
+				}
+			});
+		}
+		return css;
+	};
+
+	// --- CSSOM hooks (CSSStyleSheet, CSSGroupingRule, CSSStyleRule, CSSRule) ---
+	const sheetProto = win.CSSStyleSheet?.prototype;
+	if (sheetProto) {
+		const nativeInsertRule = sheetProto.insertRule;
+		if (nativeInsertRule) {
+			sheetProto.insertRule = function (rule: string, index?: number) {
+				const raw = String(rule);
+				const { css } = host.rewriteCssWithPending(raw, state.virtualUrl.href);
+				return Reflect.apply(nativeInsertRule, this, [css, index]) as number;
+			};
+		}
+		const nativeAddRule = (
+			sheetProto as unknown as {
+				addRule?: (s?: string, st?: string, idx?: number) => number;
+			}
+		).addRule;
+		if (nativeAddRule) {
+			(
+				sheetProto as unknown as {
+					addRule?: (s?: string, st?: string, idx?: number) => number;
+				}
+			).addRule = function (selector = '', style = '', index?: number) {
+				const obfSel = key
+					? obfuscateSelector(String(selector), key, '')
+					: selector;
+				const { value: rwStyle } = host.rewriteInlineStyle(
+					String(style),
+					state.virtualUrl.href,
+				);
+				return Reflect.apply(nativeAddRule, this, [
+					obfSel,
+					rwStyle,
+					index,
+				]) as number;
+			};
+		}
+		const nativeReplace = sheetProto.replace;
+		if (nativeReplace) {
+			sheetProto.replace = function (text: string) {
+				const { css } = host.rewriteCssWithPending(
+					String(text),
+					state.virtualUrl.href,
+				);
+				return Reflect.apply(nativeReplace, this, [
+					css,
+				]) as Promise<CSSStyleSheet>;
+			};
+		}
+		const nativeReplaceSync = sheetProto.replaceSync;
+		if (nativeReplaceSync) {
+			sheetProto.replaceSync = function (text: string) {
+				const raw = String(text);
+				const { css, missing } = host.rewriteCssWithPending(
+					raw,
+					state.virtualUrl.href,
+				);
+				Reflect.apply(nativeReplaceSync, this, [css]);
+				if (missing.length) {
+					patchStyleAsync(raw, missing, (updated) => {
+						try {
+							Reflect.apply(nativeReplaceSync, this, [updated]);
+						} catch {
+							// ignore
+						}
+					});
+				}
+			};
+		}
+	}
+
+	const groupRuleProto = win.CSSGroupingRule?.prototype;
+	if (groupRuleProto?.insertRule) {
+		const nativeGroupInsert = groupRuleProto.insertRule;
+		groupRuleProto.insertRule = function (rule: string, index?: number) {
+			const { css } = host.rewriteCssWithPending(
+				String(rule),
+				state.virtualUrl.href,
+			);
+			return Reflect.apply(nativeGroupInsert, this, [css, index]) as number;
+		};
+	}
+
+	if (key) {
+		const styleRuleProto = win.CSSStyleRule?.prototype;
+		if (styleRuleProto) {
+			const selDesc = Reflect.getOwnPropertyDescriptor(
+				styleRuleProto,
+				'selectorText',
+			);
+			if (selDesc?.get && selDesc.set) {
+				Reflect.defineProperty(styleRuleProto, 'selectorText', {
+					...selDesc,
+					get() {
+						const raw = String(Reflect.apply(selDesc.get!, this, []));
+						return deobfuscateSelector(raw, key);
+					},
+					set(v: string) {
+						Reflect.apply(selDesc.set!, this, [
+							obfuscateSelector(String(v ?? ''), key, ''),
+						]);
+					},
+				});
+			}
+		}
+		const cssRuleProto = win.CSSRule?.prototype;
+		if (cssRuleProto) {
+			const cssTextDesc = Reflect.getOwnPropertyDescriptor(
+				cssRuleProto,
+				'cssText',
+			);
+			if (cssTextDesc?.get) {
+				Reflect.defineProperty(cssRuleProto, 'cssText', {
+					...cssTextDesc,
+					get() {
+						const raw = String(Reflect.apply(cssTextDesc.get!, this, []));
+						return deobfuscateCSS(raw, key);
+					},
+				});
+			}
+		}
+	}
+
+	// --- Inline CSSStyleDeclaration (`el.style.backgroundImage`, `cssText`, `setProperty`) ---
+	const styleDeclProto = win.CSSStyleDeclaration?.prototype;
+	if (styleDeclProto) {
+		const nativeSetProp = styleDeclProto.setProperty;
+		if (nativeSetProp) {
+			styleDeclProto.setProperty = function (
+				prop: string,
+				val: string | null,
+				priority?: string,
+			) {
+				if (
+					typeof val === 'string' &&
+					(val.includes('url(') || val.includes('URL('))
+				) {
+					const { value, missing } = host.rewriteInlineStyle(
+						val,
+						state.virtualUrl.href,
+					);
+					Reflect.apply(nativeSetProp, this, [prop, value, priority]);
+					if (missing.length) {
+						void Promise.all(
+							missing.map((u) =>
+								host.fetchBlobUrl(u, state.signal).catch(() => ''),
+							),
+						).then(() => {
+							if (state.signal.aborted) return;
+							const { value: next } = host.rewriteInlineStyle(
+								val,
+								state.virtualUrl.href,
+							);
+							try {
+								Reflect.apply(nativeSetProp, this, [prop, next, priority]);
+							} catch {
+								// ignore
+							}
+						});
+					}
+					return;
+				}
+				return Reflect.apply(nativeSetProp, this, [prop, val, priority]);
+			};
+		}
+		const declCssTextDesc = Reflect.getOwnPropertyDescriptor(
+			styleDeclProto,
+			'cssText',
+		);
+		if (declCssTextDesc?.set) {
+			const nativeCssTextSet = declCssTextDesc.set;
+			Reflect.defineProperty(styleDeclProto, 'cssText', {
+				...declCssTextDesc,
+				set(v: string) {
+					const raw = String(v ?? '');
+					if (raw.includes('url(') || raw.includes('URL(')) {
+						const { value, missing } = host.rewriteInlineStyle(
+							raw,
+							state.virtualUrl.href,
+						);
+						Reflect.apply(nativeCssTextSet, this, [value]);
+						if (missing.length) {
+							void Promise.all(
+								missing.map((u) =>
+									host.fetchBlobUrl(u, state.signal).catch(() => ''),
+								),
+							).then(() => {
+								if (state.signal.aborted) return;
+								const { value: next } = host.rewriteInlineStyle(
+									raw,
+									state.virtualUrl.href,
+								);
+								try {
+									Reflect.apply(nativeCssTextSet, this, [next]);
+								} catch {
+									// ignore
+								}
+							});
+						}
+						return;
+					}
+					Reflect.apply(nativeCssTextSet, this, [raw]);
+				},
+			});
+		}
+
+		// Wrap `el.style` getter with a cached Proxy so Chrome per-instance
+		// named setters (`el.style.backgroundImage = 'url(...)'`) are intercepted.
+		const styleProxyCache = new WeakMap<
+			CSSStyleDeclaration,
+			CSSStyleDeclaration
+		>();
+		for (const proto of [
+			win.HTMLElement?.prototype,
+			win.SVGElement?.prototype,
+		]) {
+			if (!proto) continue;
+			const stDesc = Reflect.getOwnPropertyDescriptor(proto, 'style');
+			if (!stDesc?.get) continue;
+			const nativeStyleGet = stDesc.get;
+			Reflect.defineProperty(proto, 'style', {
+				...stDesc,
+				get() {
+					const decl = Reflect.apply(
+						nativeStyleGet,
+						this,
+						[],
+					) as CSSStyleDeclaration;
+					const cached = styleProxyCache.get(decl);
+					if (cached) return cached;
+					const proxy = new Proxy(decl, {
+						get(t, p) {
+							const v = Reflect.get(t, p, t);
+							return typeof v === 'function' ? v.bind(t) : v;
+						},
+						set(t, p, v) {
+							if (
+								typeof p === 'string' &&
+								typeof v === 'string' &&
+								(v.includes('url(') || v.includes('URL('))
+							) {
+								const { value, missing } = host.rewriteInlineStyle(
+									v,
+									state.virtualUrl.href,
+								);
+								Reflect.set(t, p, value, t);
+								if (missing.length) {
+									void Promise.all(
+										missing.map((u) =>
+											host.fetchBlobUrl(u, state.signal).catch(() => ''),
+										),
+									).then(() => {
+										if (state.signal.aborted) return;
+										const { value: next } = host.rewriteInlineStyle(
+											v,
+											state.virtualUrl.href,
+										);
+										try {
+											Reflect.set(t, p, next, t);
+										} catch {
+											// ignore
+										}
+									});
+								}
+								return true;
+							}
+							return Reflect.set(t, p, v, t);
+						},
+					});
+					styleProxyCache.set(decl, proxy);
+					return proxy;
+				},
+			});
+		}
+	}
+
 	// --- Dynamic <script>, <img>, <video>/<audio>/<source>, <link>, <iframe> ---
 	const pendingScriptSrc = new WeakMap<HTMLScriptElement, string>();
 	const pendingLinkHref = new WeakMap<HTMLLinkElement, string>();
@@ -931,6 +1349,8 @@ export function installDirectShim(
 	const mountedSrcdoc = new WeakMap<HTMLIFrameElement, string>();
 	const mountedBlank = new WeakSet<HTMLIFrameElement>();
 	const startedScripts = new WeakSet<HTMLScriptElement>();
+	const loadedLinks = new WeakMap<HTMLLinkElement, string>();
+	const rewrittenTextNodes = new WeakSet<Node>();
 
 	const scriptSrcDesc = Reflect.getOwnPropertyDescriptor(
 		win.HTMLScriptElement.prototype,
@@ -947,16 +1367,20 @@ export function installDirectShim(
 			},
 			set(v: string) {
 				const raw = String(v);
+				const el = this as HTMLScriptElement;
 				if (isExternalUrl(raw)) {
-					pendingScriptSrc.set(this as HTMLScriptElement, resolveUrl(raw));
+					const resolved = resolveUrl(raw);
+					pendingScriptSrc.set(el, resolved);
+					if (el.isConnected) {
+						runExternalScript(el, resolved, el.type === 'module');
+					}
 				} else {
-					Reflect.apply(scriptSrcDesc.set!, this, [v]);
+					Reflect.apply(scriptSrcDesc.set!, el, [v]);
 				}
 			},
 		});
 	}
 
-	// Dynamic inline script text rewriting (`script.text = ...`)
 	const scriptTextDesc = Reflect.getOwnPropertyDescriptor(
 		win.HTMLScriptElement.prototype,
 		'text',
@@ -976,15 +1400,26 @@ export function installDirectShim(
 		});
 	}
 
-	// Dynamic `textContent` rewriting on `<script>` and `<style>` elements
-	const textContentDesc = Reflect.getOwnPropertyDescriptor(
-		win.Node.prototype,
-		'textContent',
-	);
-	if (textContentDesc?.set) {
-		const nativeTextSet = textContentDesc.set;
-		Reflect.defineProperty(win.Node.prototype, 'textContent', {
-			...textContentDesc,
+	// `Node.prototype.textContent` (rewrite on set for <script>/<style>, deobfuscate on get for <style>)
+	if (nativeTextContentDesc?.set) {
+		const nativeTextSet = nativeTextContentDesc.set;
+		const nativeTextGet = nativeTextContentDesc.get;
+		Reflect.defineProperty(nodeProto, 'textContent', {
+			...nativeTextContentDesc,
+			get() {
+				const val = nativeTextGet
+					? Reflect.apply(nativeTextGet, this, [])
+					: null;
+				if (
+					key &&
+					typeof val === 'string' &&
+					(this as Node).nodeType === 1 &&
+					(this as Element).tagName === 'STYLE'
+				) {
+					return deobfuscateCSS(val, key);
+				}
+				return val;
+			},
 			set(v: string | null) {
 				if (v !== null && (this as Node).nodeType === 1) {
 					const tag = (this as Element).tagName;
@@ -1000,7 +1435,7 @@ export function installDirectShim(
 					}
 					if (tag === 'STYLE') {
 						Reflect.apply(nativeTextSet, this, [
-							host.rewriteCss(String(v), state.virtualUrl.href),
+							rewriteStyleCss(String(v), this as HTMLStyleElement),
 						]);
 						return;
 					}
@@ -1010,10 +1445,118 @@ export function installDirectShim(
 		});
 	}
 
+	// `HTMLElement.prototype.innerText` setter for <style> and <script>
+	const innerTextDesc = Reflect.getOwnPropertyDescriptor(
+		win.HTMLElement.prototype,
+		'innerText',
+	);
+	if (innerTextDesc?.set) {
+		const nativeInnerTextSet = innerTextDesc.set;
+		Reflect.defineProperty(win.HTMLElement.prototype, 'innerText', {
+			...innerTextDesc,
+			set(v: string) {
+				const tag = (this as Element).tagName;
+				if (tag === 'STYLE') {
+					Reflect.apply(nativeInnerTextSet, this, [
+						rewriteStyleCss(String(v ?? ''), this as HTMLStyleElement),
+					]);
+					return;
+				}
+				if (tag === 'SCRIPT') {
+					const raw = String(v ?? '');
+					const isMod = (this as HTMLScriptElement).type === 'module';
+					Reflect.apply(nativeInnerTextSet, this, [
+						raw.trim()
+							? host.rewriteScript(raw, state.virtualUrl.href, isMod)
+							: raw,
+					]);
+					return;
+				}
+				Reflect.apply(nativeInnerTextSet, this, [v]);
+			},
+		});
+	}
+
+	// `CharacterData.prototype.data` (+ appendData/insertData/replaceData) &
+	// `Node.prototype.nodeValue` when parent is <style> or <script>
+	const rewriteIfTextInStyleOrScript = (
+		node: Node,
+		newText: string,
+	): string => {
+		const parent = node.parentElement;
+		if (!parent) return newText;
+		const tag = parent.tagName;
+		if (tag === 'STYLE') {
+			return rewriteStyleCss(newText, parent as HTMLStyleElement);
+		}
+		if (tag === 'SCRIPT') {
+			const isMod = (parent as HTMLScriptElement).type === 'module';
+			return newText.trim()
+				? host.rewriteScript(newText, state.virtualUrl.href, isMod)
+				: newText;
+		}
+		return newText;
+	};
+
+	if (nativeDataDesc?.set) {
+		const nativeDataSet = nativeDataDesc.set;
+		Reflect.defineProperty(charDataProto, 'data', {
+			...nativeDataDesc,
+			set(v: string) {
+				const raw = String(v ?? '');
+				const out =
+					(this as Node).nodeType === 3
+						? rewriteIfTextInStyleOrScript(this as Node, raw)
+						: raw;
+				rewrittenTextNodes.add(this as Node);
+				Reflect.apply(nativeDataSet, this, [out]);
+			},
+		});
+	}
+
+	if (nativeNodeValueDesc?.set) {
+		const nativeNodeValSet = nativeNodeValueDesc.set;
+		Reflect.defineProperty(nodeProto, 'nodeValue', {
+			...nativeNodeValueDesc,
+			set(v: string | null) {
+				if (v !== null && (this as Node).nodeType === 3) {
+					const out = rewriteIfTextInStyleOrScript(this as Node, String(v));
+					rewrittenTextNodes.add(this as Node);
+					Reflect.apply(nativeNodeValSet, this, [out]);
+					return;
+				}
+				Reflect.apply(nativeNodeValSet, this, [v]);
+			},
+		});
+	}
+
+	for (const cdMethod of ['appendData', 'insertData', 'replaceData'] as const) {
+		const nativeMethod = charDataProto[cdMethod] as Function | undefined;
+		if (!nativeMethod) continue;
+		(charDataProto as unknown as Record<string, unknown>)[cdMethod] = function (
+			this: Node,
+			...args: unknown[]
+		) {
+			Reflect.apply(nativeMethod, this, args);
+			if (this.nodeType === 3 && nativeDataDesc?.get && nativeDataDesc?.set) {
+				const parent = this.parentElement;
+				if (
+					parent &&
+					(parent.tagName === 'STYLE' || parent.tagName === 'SCRIPT')
+				) {
+					const cur = String(Reflect.apply(nativeDataDesc.get, this, []));
+					const next = rewriteIfTextInStyleOrScript(this, cur);
+					if (next !== cur) Reflect.apply(nativeDataDesc.set, this, [next]);
+				}
+			}
+		};
+	}
+
 	const imgSrcDesc = Reflect.getOwnPropertyDescriptor(
 		win.HTMLImageElement.prototype,
 		'src',
 	);
+	const virtualImgSrc = new WeakMap<HTMLImageElement, string>();
 	const loadDirectImg = (
 		img: HTMLImageElement,
 		rawUrl: string,
@@ -1021,6 +1564,7 @@ export function installDirectShim(
 	) => {
 		if (state.signal.aborted) return;
 		const resolved = preResolved ? rawUrl : resolveUrl(rawUrl);
+		virtualImgSrc.set(img, resolved);
 		void host
 			.fetchBlobUrl(resolved, state.signal)
 			.then((blobUrl) => {
@@ -1034,40 +1578,136 @@ export function installDirectShim(
 	if (imgSrcDesc?.get && imgSrcDesc.set) {
 		Reflect.defineProperty(win.HTMLImageElement.prototype, 'src', {
 			...imgSrcDesc,
+			get() {
+				const v = virtualImgSrc.get(this as HTMLImageElement);
+				if (v !== undefined) return v;
+				return Reflect.apply(imgSrcDesc.get!, this, []);
+			},
 			set(v: string) {
 				const raw = String(v);
 				if (isExternalUrl(raw)) loadDirectImg(this as HTMLImageElement, raw);
-				else Reflect.apply(imgSrcDesc.set!, this, [v]);
+				else {
+					virtualImgSrc.delete(this as HTMLImageElement);
+					Reflect.apply(imgSrcDesc.set!, this, [v]);
+				}
 			},
 		});
 	}
 
-	// Media elements (<video>, <audio>, <source>) for IMA video creatives
+	// `srcset` support on <img> and <source>
+	const imgSrcsetDesc = Reflect.getOwnPropertyDescriptor(
+		win.HTMLImageElement.prototype,
+		'srcset',
+	);
+	const srcSrcsetDesc = Reflect.getOwnPropertyDescriptor(
+		win.HTMLSourceElement.prototype,
+		'srcset',
+	);
+	const loadDirectSrcset = (el: Element, rawSrcset: string) => {
+		if (state.signal.aborted || !rawSrcset.trim()) return;
+		const candidates = parseSrcset(rawSrcset, state.virtualUrl.href);
+		const setter =
+			el.tagName === 'SOURCE' ? srcSrcsetDesc?.set : imgSrcsetDesc?.set;
+		void Promise.all(
+			candidates.map(async (c) => {
+				if (!isExternalUrl(c.url)) return c;
+				try {
+					const blob = await host.fetchBlobUrl(c.url, state.signal);
+					return { url: blob, descriptor: c.descriptor };
+				} catch {
+					return { url: 'data:,', descriptor: c.descriptor };
+				}
+			}),
+		).then((resolved) => {
+			if (state.signal.aborted) return;
+			const built = resolved
+				.map((c) => (c.descriptor ? `${c.url} ${c.descriptor}` : c.url))
+				.join(', ');
+			if (setter) Reflect.apply(setter, el, [built]);
+			else Reflect.apply(nativeSetAttr, el, ['srcset', built]);
+		});
+	};
+	if (imgSrcsetDesc?.set) {
+		Reflect.defineProperty(win.HTMLImageElement.prototype, 'srcset', {
+			...imgSrcsetDesc,
+			set(v: string) {
+				loadDirectSrcset(this as Element, String(v ?? ''));
+			},
+		});
+	}
+	if (srcSrcsetDesc?.set) {
+		Reflect.defineProperty(win.HTMLSourceElement.prototype, 'srcset', {
+			...srcSrcsetDesc,
+			set(v: string) {
+				loadDirectSrcset(this as Element, String(v ?? ''));
+			},
+		});
+	}
+
+	// `<video poster>` support
+	const videoPosterDesc = Reflect.getOwnPropertyDescriptor(
+		win.HTMLVideoElement.prototype,
+		'poster',
+	);
+	const loadDirectPoster = (
+		video: HTMLVideoElement,
+		rawUrl: string,
+		preResolved = false,
+	) => {
+		if (state.signal.aborted) return;
+		const resolved = preResolved ? rawUrl : resolveUrl(rawUrl);
+		void host
+			.fetchBlobUrl(resolved, state.signal)
+			.then((blobUrl) => {
+				if (state.signal.aborted) return;
+				if (videoPosterDesc?.set)
+					Reflect.apply(videoPosterDesc.set, video, [blobUrl]);
+			})
+			.catch(() => {});
+	};
+	if (videoPosterDesc?.set) {
+		Reflect.defineProperty(win.HTMLVideoElement.prototype, 'poster', {
+			...videoPosterDesc,
+			set(v: string) {
+				const raw = String(v);
+				if (isExternalUrl(raw)) loadDirectPoster(this as HTMLVideoElement, raw);
+				else Reflect.apply(videoPosterDesc.set!, this, [v]);
+			},
+		});
+	}
+
+	// Media elements (<video>, <audio>, <source>) + `new win.Audio(url)`
 	const mediaSrcSetters = new Map<string, (this: Element, v: string) => void>();
-	for (const [tag, ctor] of [
-		['VIDEO', win.HTMLMediaElement],
-		['AUDIO', win.HTMLMediaElement],
-		['SOURCE', win.HTMLSourceElement],
-	] as const) {
-		if (!ctor?.prototype) continue;
-		const desc = Reflect.getOwnPropertyDescriptor(ctor.prototype, 'src');
-		if (desc?.set && !mediaSrcSetters.has(tag)) {
-			const nativeSetter = desc.set;
-			mediaSrcSetters.set(tag, nativeSetter);
-			if (tag !== 'AUDIO') {
-				Reflect.defineProperty(ctor.prototype, 'src', {
-					...desc,
-					set(v: string) {
-						const raw = String(v);
-						if (isExternalUrl(raw)) {
-							loadDirectMedia(this as Element, raw, false);
-						} else {
-							Reflect.apply(nativeSetter, this, [v]);
-						}
-					},
-				});
-			}
-		}
+	const mediaDesc = win.HTMLMediaElement?.prototype
+		? Reflect.getOwnPropertyDescriptor(win.HTMLMediaElement.prototype, 'src')
+		: undefined;
+	if (mediaDesc?.set) {
+		const nativeMediaSet = mediaDesc.set;
+		mediaSrcSetters.set('VIDEO', nativeMediaSet);
+		mediaSrcSetters.set('AUDIO', nativeMediaSet);
+		Reflect.defineProperty(win.HTMLMediaElement.prototype, 'src', {
+			...mediaDesc,
+			set(v: string) {
+				const raw = String(v);
+				if (isExternalUrl(raw)) loadDirectMedia(this as Element, raw, false);
+				else Reflect.apply(nativeMediaSet, this, [v]);
+			},
+		});
+	}
+	const sourceDesc = win.HTMLSourceElement?.prototype
+		? Reflect.getOwnPropertyDescriptor(win.HTMLSourceElement.prototype, 'src')
+		: undefined;
+	if (sourceDesc?.set) {
+		const nativeSourceSet = sourceDesc.set;
+		mediaSrcSetters.set('SOURCE', nativeSourceSet);
+		Reflect.defineProperty(win.HTMLSourceElement.prototype, 'src', {
+			...sourceDesc,
+			set(v: string) {
+				const raw = String(v);
+				if (isExternalUrl(raw)) loadDirectMedia(this as Element, raw, false);
+				else Reflect.apply(nativeSourceSet, this, [v]);
+			},
+		});
 	}
 
 	const loadDirectMedia = (
@@ -1090,6 +1730,42 @@ export function installDirectShim(
 			});
 	};
 
+	const NativeAudio = win.Audio;
+	if (typeof NativeAudio === 'function') {
+		win.Audio = new Proxy(NativeAudio, {
+			construct(target, args: unknown[], newTarget) {
+				const raw = args[0] !== undefined ? String(args[0]) : '';
+				if (raw && isExternalUrl(raw)) {
+					const el = Reflect.construct(
+						target,
+						[],
+						newTarget,
+					) as HTMLAudioElement;
+					loadDirectMedia(el, raw, false);
+					return el;
+				}
+				return Reflect.construct(target, args, newTarget);
+			},
+		});
+	}
+
+	// `<svg><image href>` support
+	const loadDirectSvgImage = (
+		el: Element,
+		rawUrl: string,
+		preResolved = false,
+	) => {
+		if (state.signal.aborted) return;
+		const resolved = preResolved ? rawUrl : resolveUrl(rawUrl);
+		void host
+			.fetchBlobUrl(resolved, state.signal)
+			.then((blobUrl) => {
+				if (state.signal.aborted) return;
+				Reflect.apply(nativeSetAttr, el, ['href', blobUrl]);
+			})
+			.catch(() => {});
+	};
+
 	const linkHrefDesc = Reflect.getOwnPropertyDescriptor(
 		win.HTMLLinkElement.prototype,
 		'href',
@@ -1105,10 +1781,33 @@ export function installDirectShim(
 			},
 			set(v: string) {
 				const raw = String(v);
+				const el = this as HTMLLinkElement;
 				if (isExternalUrl(raw)) {
-					pendingLinkHref.set(this as HTMLLinkElement, resolveUrl(raw));
+					const resolved = resolveUrl(raw);
+					pendingLinkHref.set(el, resolved);
+					if (el.isConnected && isStylesheetRel(el.rel)) {
+						loadDirectStylesheet(el, resolved);
+					}
 				} else {
-					Reflect.apply(linkHrefDesc.set!, this, [v]);
+					Reflect.apply(linkHrefDesc.set!, el, [v]);
+				}
+			},
+		});
+	}
+
+	const linkRelDesc = Reflect.getOwnPropertyDescriptor(
+		win.HTMLLinkElement.prototype,
+		'rel',
+	);
+	if (linkRelDesc?.set) {
+		Reflect.defineProperty(win.HTMLLinkElement.prototype, 'rel', {
+			...linkRelDesc,
+			set(v: string) {
+				Reflect.apply(linkRelDesc.set!, this, [v]);
+				const el = this as HTMLLinkElement;
+				if (el.isConnected && isStylesheetRel(String(v))) {
+					const href = pendingLinkHref.get(el);
+					if (href) loadDirectStylesheet(el, href);
 				}
 			},
 		});
@@ -1182,7 +1881,6 @@ export function installDirectShim(
 		});
 	}
 
-	// --- HTMLIFrameElement.prototype.srcdoc interception ---
 	const iframeSrcdocDesc = Reflect.getOwnPropertyDescriptor(
 		win.HTMLIFrameElement.prototype,
 		'srcdoc',
@@ -1215,26 +1913,28 @@ export function installDirectShim(
 		});
 	}
 
-	// --- HTMLIFrameElement.prototype.name SafeFrame-safe handling ---
-	const iframeNameDesc = Reflect.getOwnPropertyDescriptor(
-		win.HTMLIFrameElement.prototype,
-		'name',
-	);
-	if (iframeNameDesc?.get && iframeNameDesc.set) {
-		Reflect.defineProperty(win.HTMLIFrameElement.prototype, 'name', {
-			...iframeNameDesc,
+	// SafeFrame-safe `HTMLIFrameElement.prototype.name` & `HTMLFrameElement.prototype.name`
+	for (const frameProto of [
+		win.HTMLIFrameElement?.prototype,
+		win.HTMLFrameElement?.prototype,
+	]) {
+		if (!frameProto) continue;
+		const fNameDesc = Reflect.getOwnPropertyDescriptor(frameProto, 'name');
+		if (!fNameDesc?.get || !fNameDesc.set) continue;
+		Reflect.defineProperty(frameProto, 'name', {
+			...fNameDesc,
 			get() {
 				const el = this as HTMLIFrameElement;
 				const stored = host.rawIframeNames.get(el);
 				if (stored !== undefined) return stored;
-				const raw = String(Reflect.apply(iframeNameDesc.get!, el, []));
+				const raw = String(Reflect.apply(fNameDesc.get!, el, []));
 				return key && raw ? deobfuscateId(raw, key) : raw;
 			},
 			set(v: string) {
 				const el = this as HTMLIFrameElement;
 				const str = String(v ?? '');
 				host.rawIframeNames.set(el, str);
-				Reflect.apply(iframeNameDesc.set!, el, [
+				Reflect.apply(fNameDesc.set!, el, [
 					key
 						? isSafeFramePayload(str)
 							? shortSafeFrameToken(str, key)
@@ -1272,7 +1972,6 @@ export function installDirectShim(
 			return;
 		}
 
-		// Start fetch+rewrite immediately (concurrently across workers)
 		const codePromise = host.fetchScript(resolved, false, state.signal);
 		const execute = async () => {
 			try {
@@ -1298,13 +1997,16 @@ export function installDirectShim(
 	};
 
 	const loadDirectStylesheet = (linkEl: HTMLLinkElement, resolved: string) => {
-		if (state.signal.aborted) return;
+		if (state.signal.aborted || loadedLinks.get(linkEl) === resolved) return;
+		loadedLinks.set(linkEl, resolved);
 		void host
 			.fetchStylesheet(resolved, state.signal)
 			.then((css) => {
 				if (state.signal.aborted) return;
 				const style = doc.createElement('style');
-				style.textContent = css;
+				if (nativeTextContentDesc?.set) {
+					Reflect.apply(nativeTextContentDesc.set, style, [css]);
+				}
 				Reflect.apply(nativeAppendChild, doc.head || doc.documentElement, [
 					style,
 				]);
@@ -1320,6 +2022,20 @@ export function installDirectShim(
 		if (tag === 'SCRIPT') {
 			if (!executeScripts) return;
 			const scriptEl = el as HTMLScriptElement;
+			if (Reflect.apply(nativeHasAttr, scriptEl, [ATTR_SCRIPT_INLINE])) {
+				Reflect.apply(nativeRemoveAttr, scriptEl, [ATTR_SCRIPT_INLINE]);
+				Reflect.apply(nativeRemoveAttr, scriptEl, ['type']);
+				if (!startedScripts.has(scriptEl)) {
+					startedScripts.add(scriptEl);
+					const code = scriptEl.textContent || '';
+					state.scriptQueue = state.scriptQueue.then(() => {
+						if (!state.signal.aborted && code.trim()) {
+							evalClassicScript(scriptEl, code, state.virtualUrl.href);
+						}
+					});
+				}
+				return;
+			}
 			const placeholder = Reflect.apply(nativeGetAttr, scriptEl, [
 				ATTR_SCRIPT_SRC,
 			]) as string | null;
@@ -1346,12 +2062,46 @@ export function installDirectShim(
 				Reflect.apply(nativeRemoveAttr, imgEl, [ATTR_IMG_SRC]);
 				loadDirectImg(imgEl, placeholder, true);
 			}
+			const ss = Reflect.apply(nativeGetAttr, imgEl, [ATTR_SRCSET]) as
+				string | null;
+			if (ss) {
+				Reflect.apply(nativeRemoveAttr, imgEl, [ATTR_SRCSET]);
+				loadDirectSrcset(imgEl, ss);
+			}
 		} else if (tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') {
 			const placeholder = Reflect.apply(nativeGetAttr, el, [ATTR_MEDIA_SRC]) as
 				string | null;
 			if (placeholder) {
 				Reflect.apply(nativeRemoveAttr, el, [ATTR_MEDIA_SRC]);
 				loadDirectMedia(el, placeholder, true);
+			}
+			if (tag === 'VIDEO') {
+				const p = Reflect.apply(nativeGetAttr, el, [ATTR_POSTER]) as
+					string | null;
+				if (p) {
+					Reflect.apply(nativeRemoveAttr, el, [ATTR_POSTER]);
+					loadDirectPoster(el as HTMLVideoElement, p, true);
+				}
+			}
+			if (tag === 'SOURCE') {
+				const ss = Reflect.apply(nativeGetAttr, el, [ATTR_SRCSET]) as
+					string | null;
+				if (ss) {
+					Reflect.apply(nativeRemoveAttr, el, [ATTR_SRCSET]);
+					loadDirectSrcset(el, ss);
+				}
+			}
+		} else if (
+			tag === 'image' ||
+			tag === 'IMAGE' ||
+			tag === 'feImage' ||
+			tag === 'FEIMAGE'
+		) {
+			const si = Reflect.apply(nativeGetAttr, el, [ATTR_SVG_IMAGE]) as
+				string | null;
+			if (si) {
+				Reflect.apply(nativeRemoveAttr, el, [ATTR_SVG_IMAGE]);
+				loadDirectSvgImage(el, si, true);
 			}
 		} else if (tag === 'LINK') {
 			const linkEl = el as HTMLLinkElement;
@@ -1363,13 +2113,12 @@ export function installDirectShim(
 				loadDirectStylesheet(linkEl, placeholder);
 				return;
 			}
-			const rel = (
-				(Reflect.apply(nativeGetAttr, linkEl, ['rel']) as string | null) || ''
-			).toLowerCase();
+			const rel = Reflect.apply(nativeGetAttr, linkEl, ['rel']) as
+				string | null;
 			const href =
 				pendingLinkHref.get(linkEl) ||
 				(Reflect.apply(nativeGetAttr, linkEl, ['href']) as string | null);
-			if (rel === 'stylesheet' && href && isExternalUrl(href)) {
+			if (isStylesheetRel(rel) && href && isExternalUrl(href)) {
 				const resolved = resolveUrl(href);
 				pendingLinkHref.delete(linkEl);
 				loadDirectStylesheet(linkEl, resolved);
@@ -1459,79 +2208,156 @@ export function installDirectShim(
 	};
 
 	const hydrateSubtree = (
-		root: Element | Document,
+		root: Element | Document | ShadowRoot,
 		executeScripts: boolean,
 	) => {
 		if (root.nodeType === 1) {
 			const el = root as Element;
 			if (!el.isConnected) return;
 			hydrateElement(el, executeScripts);
-			// Leaf-node fast path: skip QSA on elements with no element children.
+			if (el.shadowRoot) hydrateSubtree(el.shadowRoot, executeScripts);
 			if (!el.firstElementChild) return;
 		}
-		const nodes = Reflect.apply(
-			root.nodeType === 9 ? nativeDocQSA : nativeQSA,
-			root,
-			[HYDRATE_SELECTOR],
-		) as NodeListOf<Element>;
+		const qsaFn =
+			root.nodeType === 9
+				? nativeDocQSA
+				: root.nodeType === 11
+					? nativeFragQSA
+					: nativeQSA;
+		const nodes = Reflect.apply(qsaFn, root, [
+			HYDRATE_SELECTOR,
+		]) as NodeListOf<Element>;
 		for (let i = 0; i < nodes.length; i++) {
 			hydrateElement(nodes[i]!, executeScripts);
 		}
 	};
 
-	const handleInsertedNode = (node: Node) => {
-		if (node.nodeType === 1) {
+	// Rewrite incoming Text/string children BEFORE inserting into <style> or <script>.
+	const rewriteChildForContainer = (
+		container: Node | null,
+		child: Node | string,
+	): Node | string => {
+		if (!container || container.nodeType !== 1) return child;
+		const tag = (container as Element).tagName;
+		if (tag !== 'STYLE' && tag !== 'SCRIPT') return child;
+		const rewriteText = (raw: string): string => {
+			if (tag === 'STYLE') {
+				return rewriteStyleCss(raw, container as HTMLStyleElement);
+			}
+			const isMod = (container as HTMLScriptElement).type === 'module';
+			return raw.trim()
+				? host.rewriteScript(raw, state.virtualUrl.href, isMod)
+				: raw;
+		};
+		if (typeof child === 'string') return rewriteText(child);
+		if (child.nodeType === 3 && !rewrittenTextNodes.has(child)) {
+			rewrittenTextNodes.add(child);
+			if (nativeDataDesc?.get && nativeDataDesc?.set) {
+				const raw = String(Reflect.apply(nativeDataDesc.get, child, []));
+				const out = rewriteText(raw);
+				if (out !== raw) Reflect.apply(nativeDataDesc.set, child, [out]);
+			}
+		} else if (child.nodeType === 11) {
+			const kids = child.childNodes;
+			for (let i = 0; i < kids.length; i++) {
+				rewriteChildForContainer(container, kids[i]!);
+			}
+		}
+		return child;
+	};
+
+	// Snapshot DocumentFragment element children BEFORE native insertion empties the fragment!
+	const snapshotInserted = (node: Node): Element[] | null => {
+		if (node.nodeType === 11) {
+			return Array.from((node as DocumentFragment).children);
+		}
+		return null;
+	};
+
+	const finishInserted = (node: Node, fragKids: Element[] | null) => {
+		if (fragKids) {
+			for (let i = 0; i < fragKids.length; i++) {
+				hydrateSubtree(fragKids[i]!, true);
+			}
+		} else if (node.nodeType === 1) {
 			hydrateSubtree(node as Element, true);
-		} else if (node.nodeType === 11) {
-			const kids = (node as DocumentFragment).children;
-			for (let i = 0; i < kids.length; i++) hydrateSubtree(kids[i]!, true);
 		}
 	};
 
-	// --- Node & Element DOM insertion hooks ---
-	win.Node.prototype.appendChild = function <T extends Node>(child: T): T {
+	// --- Node & Element & CharacterData DOM insertion hooks ---
+	nodeProto.appendChild = function <T extends Node>(child: T): T {
+		rewriteChildForContainer(this, child);
+		const fragKids = snapshotInserted(child);
 		const res = Reflect.apply(nativeAppendChild, this, [child]) as T;
-		handleInsertedNode(child);
+		finishInserted(child, fragKids);
 		return res;
 	};
 
-	win.Node.prototype.insertBefore = function <T extends Node>(
+	nodeProto.insertBefore = function <T extends Node>(
 		child: T,
 		ref: Node | null,
 	): T {
+		rewriteChildForContainer(this, child);
+		const fragKids = snapshotInserted(child);
 		const res = Reflect.apply(nativeInsertBefore, this, [child, ref]) as T;
-		handleInsertedNode(child);
+		finishInserted(child, fragKids);
 		return res;
 	};
 
-	win.Node.prototype.replaceChild = function <T extends Node>(
-		node: Node,
-		child: T,
-	): T {
+	nodeProto.replaceChild = function <T extends Node>(node: Node, child: T): T {
+		rewriteChildForContainer(this, node);
+		const fragKids = snapshotInserted(node);
 		const res = Reflect.apply(nativeReplaceChild, this, [node, child]) as T;
-		handleInsertedNode(node);
+		finishInserted(node, fragKids);
 		return res;
 	};
 
-	for (const methodName of [
-		'append',
-		'prepend',
-		'after',
-		'before',
-		'replaceWith',
-	] as const) {
+	for (const methodName of ['append', 'prepend', 'replaceChildren'] as const) {
 		const nativeMethod = elProto[methodName] as
 			((...nodes: (Node | string)[]) => void) | undefined;
 		if (!nativeMethod) continue;
 		(elProto as unknown as Record<string, unknown>)[methodName] = function (
+			this: Element,
 			...nodes: (Node | string)[]
 		) {
-			Reflect.apply(nativeMethod, this, nodes);
-			for (let i = 0; i < nodes.length; i++) {
-				const n = nodes[i];
-				if (n && typeof n !== 'string') handleInsertedNode(n);
+			const snapshots: (Element[] | null)[] = [];
+			const mapped = nodes.map((n) => {
+				const rw = rewriteChildForContainer(this, n);
+				snapshots.push(typeof rw === 'string' ? null : snapshotInserted(rw));
+				return rw;
+			});
+			Reflect.apply(nativeMethod, this, mapped);
+			for (let i = 0; i < mapped.length; i++) {
+				const n = mapped[i];
+				if (n && typeof n !== 'string') finishInserted(n, snapshots[i]!);
 			}
 		};
+	}
+
+	for (const proto of [elProto, charDataProto]) {
+		for (const methodName of ['after', 'before', 'replaceWith'] as const) {
+			const nativeMethod = (proto as unknown as Record<string, Function>)[
+				methodName
+			];
+			if (!nativeMethod) continue;
+			(proto as unknown as Record<string, unknown>)[methodName] = function (
+				this: Node,
+				...nodes: (Node | string)[]
+			) {
+				const parent = this.parentNode;
+				const snapshots: (Element[] | null)[] = [];
+				const mapped = nodes.map((n) => {
+					const rw = rewriteChildForContainer(parent, n);
+					snapshots.push(typeof rw === 'string' ? null : snapshotInserted(rw));
+					return rw;
+				});
+				Reflect.apply(nativeMethod, this, mapped);
+				for (let i = 0; i < mapped.length; i++) {
+					const n = mapped[i];
+					if (n && typeof n !== 'string') finishInserted(n, snapshots[i]!);
+				}
+			};
+		}
 	}
 
 	const nativeInsertAdjEl = elProto.insertAdjacentElement;
@@ -1544,15 +2370,67 @@ export function installDirectShim(
 				where,
 				el,
 			]) as Element | null;
-			if (res) handleInsertedNode(res);
+			if (res) hydrateSubtree(res, true);
 			return res;
 		};
 	}
 
-	// --- document.open / write / writeln / close (split-chunk safe) ---
+	const nativeInsertAdjText = elProto.insertAdjacentText;
+	if (nativeInsertAdjText) {
+		elProto.insertAdjacentText = function (
+			where: InsertPosition,
+			data: string,
+		) {
+			const container =
+				where === 'beforebegin' || where === 'afterend'
+					? this.parentNode
+					: this;
+			const rw = rewriteChildForContainer(container, String(data ?? ''));
+			return Reflect.apply(nativeInsertAdjText, this, [where, String(rw)]);
+		};
+	}
+
+	// --- Range.prototype.createContextualFragment & DOMParser.prototype.parseFromString ---
+	const rangeProto = win.Range?.prototype;
+	if (rangeProto?.createContextualFragment) {
+		const nativeCreateFrag = rangeProto.createContextualFragment;
+		rangeProto.createContextualFragment = function (html: string) {
+			const rewritten = host.rewriteHtmlFragment(
+				String(html ?? ''),
+				state.virtualUrl.href,
+			);
+			return Reflect.apply(nativeCreateFrag, this, [
+				rewritten,
+			]) as DocumentFragment;
+		};
+	}
+
+	const domParserProto = win.DOMParser?.prototype;
+	if (domParserProto?.parseFromString) {
+		const nativeParse = domParserProto.parseFromString;
+		domParserProto.parseFromString = function (
+			str: string,
+			type: DOMParserSupportedType,
+		) {
+			if (type === 'text/html' || type === 'image/svg+xml') {
+				const rewritten = host.rewriteHtmlFragment(
+					String(str ?? ''),
+					state.virtualUrl.href,
+				);
+				return Reflect.apply(nativeParse, this, [rewritten, type]) as Document;
+			}
+			return Reflect.apply(nativeParse, this, [str, type]) as Document;
+		};
+	}
+
+	// --- document.open / write / writeln / close (split-chunk & script-order safe) ---
 	const flushWrite = (targetDoc: Document, html: string, ln: boolean) => {
 		if (!html) return;
-		const rewritten = host.rewriteHtmlFragment(html, state.virtualUrl.href);
+		const rewritten = host.rewriteHtmlFragment(
+			html,
+			state.virtualUrl.href,
+			true,
+		);
 		Reflect.apply(ln ? nativeWriteln : nativeWrite, targetDoc, [rewritten]);
 		if (rewritten.includes('data-d-') || /<iframe\b/i.test(rewritten)) {
 			hydrateSubtree(targetDoc, true);
@@ -1589,7 +2467,7 @@ export function installDirectShim(
 		return Reflect.apply(nativeClose, this, []);
 	};
 
-	// --- innerHTML / outerHTML / insertAdjacentHTML (HTML-spec: no script exec) ---
+	// --- innerHTML / outerHTML / insertAdjacentHTML / ShadowRoot.innerHTML ---
 	const innerHtmlDesc = Reflect.getOwnPropertyDescriptor(elProto, 'innerHTML');
 	if (innerHtmlDesc?.set) {
 		const nativeInnerSet = innerHtmlDesc.set;
@@ -1600,7 +2478,7 @@ export function installDirectShim(
 				const tag = (this as Element).tagName;
 				if (tag === 'STYLE') {
 					Reflect.apply(nativeInnerSet, this, [
-						host.rewriteCss(raw, state.virtualUrl.href),
+						rewriteStyleCss(raw, this as HTMLStyleElement),
 					]);
 					return;
 				}
@@ -1622,6 +2500,27 @@ export function installDirectShim(
 				}
 			},
 		});
+	}
+
+	if (shadowProto) {
+		const shInnerDesc = Reflect.getOwnPropertyDescriptor(
+			shadowProto,
+			'innerHTML',
+		);
+		if (shInnerDesc?.set) {
+			const nativeShInnerSet = shInnerDesc.set;
+			Reflect.defineProperty(shadowProto, 'innerHTML', {
+				...shInnerDesc,
+				set(v: string) {
+					Reflect.apply(nativeShInnerSet, this, [
+						host.rewriteHtmlFragment(String(v ?? ''), state.virtualUrl.href),
+					]);
+					if ((this as ShadowRoot).host?.isConnected) {
+						hydrateSubtree(this as ShadowRoot, false);
+					}
+				},
+			});
+		}
 	}
 
 	const outerHtmlDesc = Reflect.getOwnPropertyDescriptor(elProto, 'outerHTML');
@@ -1657,104 +2556,247 @@ export function installDirectShim(
 		};
 	}
 
-	// --- Element.prototype.setAttribute / getAttribute (ALWAYS active) ---
-	elProto.setAttribute = function (name: string, value: string) {
-		const lower = String(name).toLowerCase();
-		const valStr = String(value);
-		const tag = this.tagName;
-		if (lower === 'src') {
-			if (tag === 'IMG' && isExternalUrl(valStr)) {
-				loadDirectImg(this as HTMLImageElement, valStr);
-				return;
-			}
-			if (
-				(tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') &&
-				isExternalUrl(valStr)
-			) {
-				loadDirectMedia(this, valStr);
-				return;
-			}
-			if (tag === 'SCRIPT' && isExternalUrl(valStr)) {
-				pendingScriptSrc.set(this as HTMLScriptElement, resolveUrl(valStr));
-				return;
-			}
-			if (tag === 'IFRAME') {
-				const el = this as HTMLIFrameElement;
-				if (valStr.trim().toLowerCase().startsWith('javascript:')) {
-					pendingFrameSrc.set(el, valStr);
-					if (el.isConnected) mountJsIframeSrc(el, valStr.trim());
-					return;
+	// --- Unified Attribute Encoding / Decoding (setAttribute, *NS, toggleAttribute, Attr) ---
+	const handleSetAttr = (
+		el: Element,
+		ns: string | null,
+		name: string,
+		valStr: string,
+	): { handled: boolean; nextName: string; nextVal: string } => {
+		const lower = name.toLowerCase();
+		const tag = el.tagName;
+		if (ns === null || ns === '') {
+			if (lower === 'src') {
+				if (tag === 'IMG' && isExternalUrl(valStr)) {
+					loadDirectImg(el as HTMLImageElement, valStr);
+					return { handled: true, nextName: name, nextVal: valStr };
 				}
-				if (isExternalUrl(valStr)) {
+				if (
+					(tag === 'VIDEO' || tag === 'AUDIO' || tag === 'SOURCE') &&
+					isExternalUrl(valStr)
+				) {
+					loadDirectMedia(el, valStr);
+					return { handled: true, nextName: name, nextVal: valStr };
+				}
+				if (tag === 'SCRIPT' && isExternalUrl(valStr)) {
 					const resolved = resolveUrl(valStr);
-					pendingFrameSrc.set(el, resolved);
+					pendingScriptSrc.set(el as HTMLScriptElement, resolved);
 					if (el.isConnected) {
-						mountedFrameSrc.set(el, resolved);
-						void host.mountChild(
-							el,
+						runExternalScript(
+							el as HTMLScriptElement,
 							resolved,
-							state.topWin,
-							state.frame,
-							state.signal,
+							(el as HTMLScriptElement).type === 'module',
 						);
 					}
-					return;
+					return { handled: true, nextName: name, nextVal: valStr };
 				}
-			}
-		} else if (lower === 'href' && tag === 'LINK' && isExternalUrl(valStr)) {
-			pendingLinkHref.set(this as HTMLLinkElement, resolveUrl(valStr));
-			return;
-		} else if (lower === 'srcdoc' && tag === 'IFRAME') {
-			const el = this as HTMLIFrameElement;
-			pendingFrameSrcdoc.set(el, valStr);
-			if (el.isConnected) {
-				mountedSrcdoc.set(el, valStr);
-				void host.mountSrcdocChild(
-					el,
+				if (tag === 'IFRAME') {
+					const f = el as HTMLIFrameElement;
+					if (valStr.trim().toLowerCase().startsWith('javascript:')) {
+						pendingFrameSrc.set(f, valStr);
+						if (f.isConnected) mountJsIframeSrc(f, valStr.trim());
+						return { handled: true, nextName: name, nextVal: valStr };
+					}
+					if (isExternalUrl(valStr)) {
+						const resolved = resolveUrl(valStr);
+						pendingFrameSrc.set(f, resolved);
+						if (f.isConnected) {
+							mountedFrameSrc.set(f, resolved);
+							void host.mountChild(
+								f,
+								resolved,
+								state.topWin,
+								state.frame,
+								state.signal,
+							);
+						}
+						return { handled: true, nextName: name, nextVal: valStr };
+					}
+				}
+			} else if (lower === 'srcset' && (tag === 'IMG' || tag === 'SOURCE')) {
+				loadDirectSrcset(el, valStr);
+				return { handled: true, nextName: name, nextVal: valStr };
+			} else if (
+				lower === 'poster' &&
+				tag === 'VIDEO' &&
+				isExternalUrl(valStr)
+			) {
+				loadDirectPoster(el as HTMLVideoElement, valStr);
+				return { handled: true, nextName: name, nextVal: valStr };
+			} else if (lower === 'href' && tag === 'LINK' && isExternalUrl(valStr)) {
+				const resolved = resolveUrl(valStr);
+				pendingLinkHref.set(el as HTMLLinkElement, resolved);
+				if (el.isConnected && isStylesheetRel((el as HTMLLinkElement).rel)) {
+					loadDirectStylesheet(el as HTMLLinkElement, resolved);
+				}
+				return { handled: true, nextName: name, nextVal: valStr };
+			} else if (lower === 'rel' && tag === 'LINK') {
+				if (el.isConnected && isStylesheetRel(valStr)) {
+					const href = pendingLinkHref.get(el as HTMLLinkElement);
+					if (href) loadDirectStylesheet(el as HTMLLinkElement, href);
+				}
+			} else if (lower === 'srcdoc' && tag === 'IFRAME') {
+				const f = el as HTMLIFrameElement;
+				pendingFrameSrcdoc.set(f, valStr);
+				if (f.isConnected) {
+					mountedSrcdoc.set(f, valStr);
+					void host.mountSrcdocChild(
+						f,
+						valStr,
+						state.virtualUrl,
+						state.topWin,
+						state.frame,
+						state.signal,
+					);
+				}
+				return { handled: true, nextName: name, nextVal: valStr };
+			} else if (lower === 'style') {
+				const { value, missing } = host.rewriteInlineStyle(
 					valStr,
-					state.virtualUrl,
-					state.topWin,
-					state.frame,
-					state.signal,
+					state.virtualUrl.href,
 				);
+				if (missing.length) {
+					void Promise.all(
+						missing.map((u) =>
+							host.fetchBlobUrl(u, state.signal).catch(() => ''),
+						),
+					).then(() => {
+						if (state.signal.aborted) return;
+						const { value: next } = host.rewriteInlineStyle(
+							valStr,
+							state.virtualUrl.href,
+						);
+						try {
+							Reflect.apply(nativeSetAttr, el, ['style', next]);
+						} catch {
+							// ignore
+						}
+					});
+				}
+				return { handled: false, nextName: name, nextVal: value };
+			} else if (lower.startsWith('on') && lower.length > 2) {
+				return {
+					handled: false,
+					nextName: name,
+					nextVal: host.rewriteScript(valStr, state.virtualUrl.href, false),
+				};
+			} else if (lower === 'name' && isObfuscatedNameTag(tag)) {
+				host.rawIframeNames.set(el as HTMLIFrameElement, valStr);
+				if (key) {
+					const encoded = isSafeFramePayload(valStr)
+						? shortSafeFrameToken(valStr, key)
+						: obfuscateId(valStr, key);
+					return { handled: false, nextName: name, nextVal: encoded };
+				}
+				return { handled: false, nextName: name, nextVal: valStr };
 			}
-			return;
 		}
-		if (lower === 'name' && tag === 'IFRAME') {
-			host.rawIframeNames.set(this as HTMLIFrameElement, valStr);
-			if (key) {
-				const encoded = isSafeFramePayload(valStr)
-					? shortSafeFrameToken(valStr, key)
-					: obfuscateId(valStr, key);
-				return Reflect.apply(nativeSetAttr, this, [name, encoded]);
+
+		// SVG <image href / xlink:href> external URL or #id
+		if (
+			(lower === 'href' || lower === 'xlink:href' || ns === XLINK_NS) &&
+			el.namespaceURI === SVG_NS
+		) {
+			if ((tag === 'image' || tag === 'feImage') && isExternalUrl(valStr)) {
+				loadDirectSvgImage(el, valStr);
+				return { handled: true, nextName: name, nextVal: valStr };
 			}
-			return Reflect.apply(nativeSetAttr, this, [name, valStr]);
+			if (key && valStr.length > 1 && valStr[0] === '#') {
+				return {
+					handled: false,
+					nextName: name,
+					nextVal: `#${obfuscateId(valStr.slice(1), key)}`,
+				};
+			}
 		}
-		if (key) {
-			if (lower === 'id' || lower === 'name') {
-				return Reflect.apply(nativeSetAttr, this, [
-					name,
-					obfuscateId(valStr, key),
-				]);
+
+		if (key && (ns === null || ns === '')) {
+			if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
+				return {
+					handled: false,
+					nextName: name,
+					nextVal: obfuscateId(valStr, key),
+				};
 			}
-			if (lower === 'class') {
-				return Reflect.apply(nativeSetAttr, this, [
-					name,
-					obfuscateClassList(valStr, key),
-				]);
+			if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
+				return {
+					handled: false,
+					nextName: name,
+					nextVal: obfuscateClassList(valStr, key),
+				};
+			}
+			if (SVG_URL_ATTRS.has(lower) && valStr.includes('#')) {
+				return {
+					handled: false,
+					nextName: name,
+					nextVal: transformSvgUrlAttr(valStr, key, true),
+				};
 			}
 			if (
 				lower.charCodeAt(0) === 100 &&
 				lower.startsWith('data-') &&
 				!INTERNAL_ATTRS.has(lower)
 			) {
-				return Reflect.apply(nativeSetAttr, this, [
-					obfuscateAttrName(lower, key, ''),
-					valStr,
-				]);
+				return {
+					handled: false,
+					nextName: obfuscateAttrName(lower, key, ''),
+					nextVal: valStr,
+				};
 			}
 		}
-		return Reflect.apply(nativeSetAttr, this, [name, valStr]);
+
+		return { handled: false, nextName: name, nextVal: valStr };
+	};
+
+	const decodeAttrValue = (el: Element, lower: string, raw: string): string => {
+		if (!key) return raw;
+		if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
+			return deobfuscateId(raw, key);
+		}
+		if (lower === 'name' && isObfuscatedNameTag(el.tagName)) {
+			return deobfuscateId(raw, key);
+		}
+		if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
+			return deobfuscateClassList(raw, key);
+		}
+		if (
+			(lower === 'href' || lower === 'xlink:href') &&
+			el.namespaceURI === SVG_NS &&
+			raw.length > 1 &&
+			raw[0] === '#'
+		) {
+			return `#${deobfuscateId(raw.slice(1), key)}`;
+		}
+		if (SVG_URL_ATTRS.has(lower) && raw.includes('#')) {
+			return transformSvgUrlAttr(raw, key, false);
+		}
+		return raw;
+	};
+
+	elProto.setAttribute = function (name: string, value: string) {
+		const { handled, nextName, nextVal } = handleSetAttr(
+			this,
+			null,
+			String(name),
+			String(value),
+		);
+		if (handled) return;
+		return Reflect.apply(nativeSetAttr, this, [nextName, nextVal]);
+	};
+
+	elProto.setAttributeNS = function (
+		ns: string | null,
+		name: string,
+		value: string,
+	) {
+		const { handled, nextName, nextVal } = handleSetAttr(
+			this,
+			ns,
+			String(name),
+			String(value),
+		);
+		if (handled) return;
+		return Reflect.apply(nativeSetAttrNS, this, [ns, nextName, nextVal]);
 	};
 
 	elProto.getAttribute = function (name: string) {
@@ -1774,7 +2816,7 @@ export function installDirectShim(
 		} else if (lower === 'srcdoc' && tag === 'IFRAME') {
 			const p = pendingFrameSrcdoc.get(this as HTMLIFrameElement);
 			if (p !== undefined) return p;
-		} else if (lower === 'name' && tag === 'IFRAME') {
+		} else if (lower === 'name' && isObfuscatedNameTag(tag)) {
 			const stored = host.rawIframeNames.get(this as HTMLIFrameElement);
 			if (stored !== undefined) return stored;
 		}
@@ -1789,13 +2831,77 @@ export function installDirectShim(
 				]) as string | null;
 				if (obf !== null) return obf;
 			}
-			const raw = Reflect.apply(nativeGetAttr, this, [name]) as string | null;
-			if (raw === null) return null;
-			if (lower === 'id' || lower === 'name') return deobfuscateId(raw, key);
-			if (lower === 'class') return deobfuscateClassList(raw, key);
-			return raw;
 		}
-		return Reflect.apply(nativeGetAttr, this, [name]) as string | null;
+		const raw = Reflect.apply(nativeGetAttr, this, [name]) as string | null;
+		if (raw === null) return null;
+		return decodeAttrValue(this, lower, raw);
+	};
+
+	elProto.getAttributeNS = function (ns: string | null, localName: string) {
+		const lower = String(localName).toLowerCase();
+		if (key && (ns === null || ns === '')) {
+			if (
+				lower.charCodeAt(0) === 100 &&
+				lower.startsWith('data-') &&
+				!INTERNAL_ATTRS.has(lower)
+			) {
+				const obf = Reflect.apply(nativeGetAttrNS, this, [
+					ns,
+					obfuscateAttrName(lower, key, ''),
+				]) as string | null;
+				if (obf !== null) return obf;
+			}
+		}
+		const raw = Reflect.apply(nativeGetAttrNS, this, [ns, localName]) as
+			string | null;
+		if (raw === null) return null;
+		return decodeAttrValue(this, lower, raw);
+	};
+
+	elProto.removeAttribute = function (name: string) {
+		const lower = String(name).toLowerCase();
+		if (lower === 'name' && isObfuscatedNameTag(this.tagName)) {
+			host.rawIframeNames.delete(this as HTMLIFrameElement);
+		}
+		if (
+			key &&
+			lower.charCodeAt(0) === 100 &&
+			lower.startsWith('data-') &&
+			!INTERNAL_ATTRS.has(lower)
+		) {
+			Reflect.apply(nativeRemoveAttr, this, [
+				obfuscateAttrName(lower, key, ''),
+			]);
+		}
+		return Reflect.apply(nativeRemoveAttr, this, [name]);
+	};
+
+	elProto.removeAttributeNS = function (ns: string | null, localName: string) {
+		const lower = String(localName).toLowerCase();
+		if (
+			key &&
+			(ns === null || ns === '') &&
+			lower.charCodeAt(0) === 100 &&
+			lower.startsWith('data-') &&
+			!INTERNAL_ATTRS.has(lower)
+		) {
+			Reflect.apply(nativeRemoveAttrNS, this, [
+				ns,
+				obfuscateAttrName(lower, key, ''),
+			]);
+		}
+		return Reflect.apply(nativeRemoveAttrNS, this, [ns, localName]);
+	};
+
+	elProto.getAttributeNames = function () {
+		const names = Reflect.apply(nativeGetAttrNames, this, []) as string[];
+		const out: string[] = [];
+		for (let i = 0; i < names.length; i++) {
+			const n = names[i]!;
+			if (INTERNAL_ATTRS.has(n)) continue;
+			out.push(key ? deobfuscateAttrName(n, key) : n);
+		}
+		return out;
 	};
 
 	// --- Full DOM obfuscation hooks (when obfuscateKey is active) ---
@@ -1818,35 +2924,93 @@ export function installDirectShim(
 			return Reflect.apply(nativeHasAttr, this, [name]) as boolean;
 		};
 
-		elProto.removeAttribute = function (name: string) {
-			const lower = String(name).toLowerCase();
-			if (lower === 'name' && this.tagName === 'IFRAME') {
-				host.rawIframeNames.delete(this as HTMLIFrameElement);
-			}
+		elProto.hasAttributeNS = function (ns: string | null, localName: string) {
+			const lower = String(localName).toLowerCase();
 			if (
+				(ns === null || ns === '') &&
 				lower.charCodeAt(0) === 100 &&
 				lower.startsWith('data-') &&
 				!INTERNAL_ATTRS.has(lower)
 			) {
-				Reflect.apply(nativeRemoveAttr, this, [
-					obfuscateAttrName(lower, key, ''),
-				]);
+				if (
+					Reflect.apply(nativeHasAttrNS, this, [
+						ns,
+						obfuscateAttrName(lower, key, ''),
+					])
+				) {
+					return true;
+				}
 			}
-			return Reflect.apply(nativeRemoveAttr, this, [name]);
+			return Reflect.apply(nativeHasAttrNS, this, [ns, localName]) as boolean;
 		};
 
-		elProto.getAttributeNames = function () {
-			const names = Reflect.apply(nativeGetAttrNames, this, []) as string[];
-			const out: string[] = [];
-			for (let i = 0; i < names.length; i++) {
-				const n = names[i]!;
-				if (INTERNAL_ATTRS.has(n)) continue;
-				out.push(deobfuscateAttrName(n, key));
-			}
-			return out;
-		};
+		const nativeToggleAttr = elProto.toggleAttribute;
+		if (nativeToggleAttr) {
+			elProto.toggleAttribute = function (name: string, force?: boolean) {
+				const lower = String(name).toLowerCase();
+				const mapped =
+					lower.charCodeAt(0) === 100 &&
+					lower.startsWith('data-') &&
+					!INTERNAL_ATTRS.has(lower)
+						? obfuscateAttrName(lower, key, '')
+						: name;
+				return force === undefined
+					? (Reflect.apply(nativeToggleAttr, this, [mapped]) as boolean)
+					: (Reflect.apply(nativeToggleAttr, this, [mapped, force]) as boolean);
+			};
+		}
 
-		// id & className properties
+		// Attr.prototype.value & setAttributeNode
+		const attrProto = win.Attr?.prototype;
+		const attrValDesc = attrProto
+			? Reflect.getOwnPropertyDescriptor(attrProto, 'value')
+			: undefined;
+		if (attrProto && attrValDesc?.get && attrValDesc.set) {
+			const nativeAttrGet = attrValDesc.get;
+			const nativeAttrSet = attrValDesc.set;
+			Reflect.defineProperty(attrProto, 'value', {
+				...attrValDesc,
+				get() {
+					const attr = this as Attr;
+					const raw = String(Reflect.apply(nativeAttrGet, attr, []));
+					const owner = attr.ownerElement;
+					if (!owner) return raw;
+					return decodeAttrValue(owner, attr.name.toLowerCase(), raw);
+				},
+				set(v: string) {
+					const attr = this as Attr;
+					const owner = attr.ownerElement;
+					const str = String(v ?? '');
+					if (owner) {
+						const { nextVal } = handleSetAttr(owner, null, attr.name, str);
+						Reflect.apply(nativeAttrSet, attr, [nextVal]);
+						return;
+					}
+					Reflect.apply(nativeAttrSet, attr, [str]);
+				},
+			});
+		}
+
+		const nativeSetAttrNode = elProto.setAttributeNode;
+		if (nativeSetAttrNode) {
+			elProto.setAttributeNode = function (attr: Attr) {
+				const lower = attr.name.toLowerCase();
+				if (
+					lower === 'id' ||
+					lower === 'class' ||
+					(lower === 'name' && isObfuscatedNameTag(this.tagName)) ||
+					SINGLE_IDREF_ATTRS.has(lower) ||
+					LIST_IDREF_ATTRS.has(lower) ||
+					(lower.charCodeAt(0) === 100 && lower.startsWith('data-'))
+				) {
+					this.setAttribute(attr.name, attr.value);
+					return null;
+				}
+				return Reflect.apply(nativeSetAttrNode, this, [attr]) as Attr | null;
+			};
+		}
+
+		// id, className, label.htmlFor properties
 		const idDesc = Reflect.getOwnPropertyDescriptor(elProto, 'id');
 		if (idDesc?.get && idDesc.set) {
 			Reflect.defineProperty(elProto, 'id', {
@@ -1874,6 +3038,29 @@ export function installDirectShim(
 				set(v: string) {
 					Reflect.apply(clsDesc.set!, this, [
 						obfuscateClassList(String(v ?? ''), key),
+					]);
+				},
+			});
+		}
+
+		const htmlForDesc = win.HTMLLabelElement?.prototype
+			? Reflect.getOwnPropertyDescriptor(
+					win.HTMLLabelElement.prototype,
+					'htmlFor',
+				)
+			: undefined;
+		if (htmlForDesc?.get && htmlForDesc.set) {
+			Reflect.defineProperty(win.HTMLLabelElement.prototype, 'htmlFor', {
+				...htmlForDesc,
+				get() {
+					return deobfuscateId(
+						String(Reflect.apply(htmlForDesc.get!, this, [])),
+						key,
+					);
+				},
+				set(v: string) {
+					Reflect.apply(htmlForDesc.set!, this, [
+						obfuscateId(String(v ?? ''), key),
 					]);
 				},
 			});
@@ -1983,7 +3170,7 @@ export function installDirectShim(
 			});
 		}
 
-		// dataset Proxy (HTMLElement + SVGElement)
+		// dataset Proxy (HTMLElement + SVGElement + MathMLElement)
 		const datasetCache = new WeakMap<Element, DOMStringMap>();
 		const makeDatasetProxy = (el: Element): DOMStringMap => {
 			const cached = datasetCache.get(el);
@@ -2064,6 +3251,7 @@ export function installDirectShim(
 		for (const proto of [
 			win.HTMLElement?.prototype,
 			win.SVGElement?.prototype,
+			win.MathMLElement?.prototype,
 		]) {
 			if (!proto) continue;
 			const dsDesc = Reflect.getOwnPropertyDescriptor(proto, 'dataset');
@@ -2078,41 +3266,114 @@ export function installDirectShim(
 			}
 		}
 
-		// Selectors: getElementById, getElementsByClassName, getElementsByName,
-		// querySelector, querySelectorAll, matches, closest
-		const nativeGetById = docProto.getElementById;
-		docProto.getElementById = function (id: string) {
-			return (
-				Reflect.apply(nativeGetById, this, [obfuscateId(String(id), key)]) ??
-				Reflect.apply(nativeGetById, this, [id])
-			);
+		// --- Dynamic attribute selector helpers (`[id^="..."]`, `[class*="..."]`, etc.) ---
+		const elementPassesFilters = (
+			el: Element,
+			filters: DynamicAttrFilter[],
+		): boolean => {
+			for (let i = 0; i < filters.length; i++) {
+				const f = filters[i]!;
+				let val: string | null;
+				if (f.attr === 'name' && isObfuscatedNameTag(el.tagName)) {
+					val =
+						host.rawIframeNames.get(el as HTMLIFrameElement) ??
+						((Reflect.apply(nativeGetAttr, el, ['name']) as string | null) !==
+						null
+							? deobfuscateId(
+									Reflect.apply(nativeGetAttr, el, ['name']) as string,
+									key,
+								)
+							: null);
+				} else {
+					const raw = Reflect.apply(nativeGetAttr, el, [f.attr]) as
+						string | null;
+					if (raw === null) return false;
+					val =
+						f.attr === 'class'
+							? deobfuscateClassList(raw, key)
+							: f.attr === 'id'
+								? deobfuscateId(raw, key)
+								: raw;
+				}
+				if (val === null || !matchDynamicFilter(val, f)) return false;
+			}
+			return true;
 		};
 
-		const nativeGetByName = docProto.getElementsByName;
-		if (nativeGetByName) {
-			docProto.getElementsByName = function (name: string) {
-				return Reflect.apply(nativeGetByName, this, [
-					obfuscateId(String(name), key),
-				]);
+		// getElementById on Document, DocumentFragment, ShadowRoot
+		for (const proto of [docProto, fragProto, shadowProto]) {
+			if (!proto) continue;
+			const nativeById = (
+				proto as { getElementById?: (id: string) => Element | null }
+			).getElementById;
+			if (!nativeById) continue;
+			(
+				proto as { getElementById?: (id: string) => Element | null }
+			).getElementById = function (id: string) {
+				return (
+					Reflect.apply(nativeById, this, [obfuscateId(String(id), key)]) ??
+					Reflect.apply(nativeById, this, [id])
+				);
 			};
 		}
 
-		for (const proto of [docProto, elProto]) {
+		// getElementsByName with fallback for unobfuscated form controls
+		const nativeGetByName = docProto.getElementsByName;
+		if (nativeGetByName) {
+			docProto.getElementsByName = function (name: string) {
+				const raw = String(name);
+				const obfList = Reflect.apply(nativeGetByName, this, [
+					obfuscateId(raw, key),
+				]) as NodeListOf<HTMLElement>;
+				if (obfList.length > 0) return obfList;
+				return Reflect.apply(nativeGetByName, this, [raw]);
+			};
+		}
+
+		// querySelector / querySelectorAll / getElementsByClassName on
+		// Document, Element, DocumentFragment, ShadowRoot
+		for (const proto of [docProto, elProto, fragProto, shadowProto]) {
+			if (!proto) continue;
 			const nativeQS = proto.querySelector;
 			const nativeQSAProto = proto.querySelectorAll;
-			const nativeByCls = proto.getElementsByClassName;
-			proto.querySelector = function (sel: string) {
-				return Reflect.apply(nativeQS, this, [
-					obfuscateSelector(String(sel), key, ''),
-				]);
-			};
-			proto.querySelectorAll = function (sel: string) {
-				return Reflect.apply(nativeQSAProto, this, [
-					obfuscateSelector(String(sel), key, ''),
-				]);
-			};
+			if (nativeQS && nativeQSAProto) {
+				proto.querySelector = function (sel: string) {
+					const prep = prepareDynamicSelector(String(sel), key, '');
+					if (!prep.filters.length) {
+						return Reflect.apply(nativeQS, this, [prep.selector]);
+					}
+					const all = Reflect.apply(nativeQSAProto, this, [
+						prep.selector,
+					]) as NodeListOf<Element>;
+					for (let i = 0; i < all.length; i++) {
+						if (elementPassesFilters(all[i]!, prep.filters)) return all[i]!;
+					}
+					return null;
+				};
+				proto.querySelectorAll = function (sel: string) {
+					const prep = prepareDynamicSelector(String(sel), key, '');
+					if (!prep.filters.length) {
+						return Reflect.apply(nativeQSAProto, this, [prep.selector]);
+					}
+					const all = Reflect.apply(nativeQSAProto, this, [
+						prep.selector,
+					]) as NodeListOf<Element>;
+					const matched: Element[] = [];
+					for (let i = 0; i < all.length; i++) {
+						if (elementPassesFilters(all[i]!, prep.filters)) {
+							matched.push(all[i]!);
+						}
+					}
+					return matched as unknown as NodeListOf<Element>;
+				};
+			}
+			const nativeByCls = (
+				proto as { getElementsByClassName?: (n: string) => HTMLCollection }
+			).getElementsByClassName;
 			if (nativeByCls) {
-				proto.getElementsByClassName = function (names: string) {
+				(
+					proto as { getElementsByClassName?: (n: string) => HTMLCollection }
+				).getElementsByClassName = function (names: string) {
 					return Reflect.apply(nativeByCls, this, [
 						obfuscateClassList(String(names), key),
 					]);
@@ -2122,19 +3383,61 @@ export function installDirectShim(
 
 		const nativeMatches = elProto.matches;
 		if (nativeMatches) {
-			elProto.matches = function (sel: string) {
-				return Reflect.apply(nativeMatches, this, [
-					obfuscateSelector(String(sel), key, ''),
-				]) as boolean;
+			const wrappedMatches = function (this: Element, sel: string): boolean {
+				const prep = prepareDynamicSelector(String(sel), key, '');
+				if (!Reflect.apply(nativeMatches, this, [prep.selector])) return false;
+				return !prep.filters.length || elementPassesFilters(this, prep.filters);
 			};
+			elProto.matches = wrappedMatches;
+			if ('webkitMatchesSelector' in elProto) {
+				(elProto as unknown as Record<string, unknown>).webkitMatchesSelector =
+					wrappedMatches;
+			}
 		}
 
 		const nativeClosest = elProto.closest;
 		if (nativeClosest) {
+			const findClosestDynamic = (
+				start: Element | null,
+				selector: string,
+				filters: ReturnType<typeof prepareDynamicSelector>['filters'],
+			): Element | null => {
+				let cur = start;
+				while (cur) {
+					if (
+						Reflect.apply(nativeMatches, cur, [selector]) &&
+						elementPassesFilters(cur, filters)
+					) {
+						return cur;
+					}
+					cur = cur.parentElement;
+				}
+				return null;
+			};
 			elProto.closest = function (sel: string) {
-				return Reflect.apply(nativeClosest, this, [
-					obfuscateSelector(String(sel), key, ''),
-				]) as Element | null;
+				const prep = prepareDynamicSelector(String(sel), key, '');
+				if (!prep.filters.length) {
+					return Reflect.apply(nativeClosest, this, [
+						prep.selector,
+					]) as Element | null;
+				}
+				return findClosestDynamic(this, prep.selector, prep.filters);
+			};
+		}
+
+		// HTMLCollection.prototype.namedItem & HTMLFormControlsCollection.prototype.namedItem
+		for (const colProto of [
+			win.HTMLCollection?.prototype,
+			win.HTMLFormControlsCollection?.prototype,
+		]) {
+			if (!colProto?.namedItem) continue;
+			const nativeNamed = colProto.namedItem;
+			colProto.namedItem = function (name: string) {
+				const raw = String(name);
+				return (
+					Reflect.apply(nativeNamed, this, [obfuscateId(raw, key)]) ??
+					Reflect.apply(nativeNamed, this, [raw])
+				);
 			};
 		}
 	}
@@ -2143,7 +3446,6 @@ export function installDirectShim(
 		if (!state.signal.aborted) hydrateSubtree(doc, true);
 	};
 
-	// Notify host init hook synchronously before document markup executes.
 	if (host.onFrameInit) {
 		try {
 			host.onFrameInit(win, {
