@@ -2019,6 +2019,11 @@ const builds = [
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
 	},
+	{
+		entryPoints: { direct: 'src/direct/index.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+	},
 ];
 
 /**

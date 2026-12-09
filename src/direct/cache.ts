@@ -1,0 +1,207 @@
+// In-memory LRU cache + in-flight request coalescing for direct frames.
+// Multiple slots loading shared libraries (gpt.js, pubads_impl.js, prebid.js,
+// creative images) coalesce onto one network fetch and one WASM rewrite.
+
+export interface CachedResponse {
+	url: string;
+	status: number;
+	statusText: string;
+	contentType: string;
+	headers: Record<string, string>;
+	bytes: Uint8Array;
+	/** Lazily populated rewritten JS text (for script responses) */
+	rewrittenJs?: string;
+	/** Lazily created object URL for rewritten JS (enables V8 bytecode caching) */
+	scriptBlobUrl?: string;
+	/** Lazily populated rewritten CSS text (for stylesheet responses) */
+	rewrittenCss?: string;
+	/** Lazily created object URL (for images/fonts/blobs) */
+	blobUrl?: string;
+	size: number;
+	expiresAt: number;
+}
+
+export interface DirectCacheStats {
+	hits: number;
+	misses: number;
+	coalesced: number;
+	jsRewrites: number;
+	jsCacheHits: number;
+	bytesCached: number;
+	entries: number;
+}
+
+const DEFAULT_MAX_BYTES = 32 * 1024 * 1024; // 32 MiB
+const DEFAULT_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const MAX_AGE_RE = /max-age\s*=\s*(\d+)/;
+
+function revokeSafe(url: string | undefined): void {
+	if (!url || typeof URL === 'undefined' || !URL.revokeObjectURL) return;
+	try {
+		URL.revokeObjectURL(url);
+	} catch {
+		// ignore
+	}
+}
+
+export class DirectCache {
+	private entries = new Map<string, CachedResponse>();
+	private inflight = new Map<string, Promise<CachedResponse>>();
+	private totalBytes = 0;
+	private maxBytes: number;
+	private defaultTtlMs: number;
+	private statsData: DirectCacheStats = {
+		hits: 0,
+		misses: 0,
+		coalesced: 0,
+		jsRewrites: 0,
+		jsCacheHits: 0,
+		bytesCached: 0,
+		entries: 0,
+	};
+
+	constructor(maxBytes = DEFAULT_MAX_BYTES, defaultTtlMs = DEFAULT_TTL_MS) {
+		this.maxBytes = maxBytes;
+		this.defaultTtlMs = defaultTtlMs;
+	}
+
+	get(url: string): CachedResponse | undefined {
+		const hit = this.entries.get(url);
+		if (!hit) return undefined;
+		if (hit.expiresAt <= Date.now()) {
+			this.delete(url);
+			return undefined;
+		}
+		// Refresh LRU position
+		this.entries.delete(url);
+		this.entries.set(url, hit);
+		this.statsData.hits++;
+		return hit;
+	}
+
+	private evictToBudget(reserve = 0): void {
+		while (this.totalBytes + reserve > this.maxBytes && this.entries.size) {
+			const oldest = this.entries.keys().next().value;
+			if (oldest === undefined) break;
+			this.delete(oldest);
+		}
+	}
+
+	set(url: string, entry: CachedResponse, maxAgeMs?: number): void {
+		if (entry.size > this.maxBytes / 2) return;
+		if (this.entries.has(url)) this.delete(url);
+		const ttl = maxAgeMs ?? this.defaultTtlMs;
+		if (ttl <= 0) return;
+		entry.expiresAt = Date.now() + ttl;
+		this.evictToBudget(entry.size);
+		this.entries.set(url, entry);
+		this.totalBytes += entry.size;
+		this.statsData.bytesCached = this.totalBytes;
+		this.statsData.entries = this.entries.size;
+	}
+
+	/**
+	 * Accounts for lazily derived strings (`rewrittenJs`, `rewrittenCss`) added
+	 * to an existing cached entry so LRU eviction enforces `maxBytes` accurately.
+	 */
+	addBytes(url: string, delta: number): void {
+		if (delta <= 0) return;
+		const entry = this.entries.get(url);
+		if (!entry) return;
+		entry.size += delta;
+		this.totalBytes += delta;
+		this.evictToBudget(0);
+		this.statsData.bytesCached = this.totalBytes;
+		this.statsData.entries = this.entries.size;
+	}
+
+	/**
+	 * Coalesces concurrent GET requests for the same URL onto a single upstream
+	 * fetch so multiple slots requesting `gpt.js` at the same millisecond make
+	 * exactly 1 network request.
+	 */
+	async getOrFetch(
+		url: string,
+		fetcher: () => Promise<{
+			entry: CachedResponse;
+			cacheable: boolean;
+			maxAgeMs?: number;
+		}>,
+	): Promise<CachedResponse> {
+		const cached = this.get(url);
+		if (cached) return cached;
+
+		const pending = this.inflight.get(url);
+		if (pending) {
+			this.statsData.coalesced++;
+			return pending;
+		}
+
+		this.statsData.misses++;
+		const promise = fetcher()
+			.then(({ entry, cacheable, maxAgeMs }) => {
+				if (cacheable) this.set(url, entry, maxAgeMs);
+				return entry;
+			})
+			.finally(() => {
+				this.inflight.delete(url);
+			});
+		this.inflight.set(url, promise);
+		return promise;
+	}
+
+	recordJsRewrite(hit: boolean): void {
+		if (hit) this.statsData.jsCacheHits++;
+		else this.statsData.jsRewrites++;
+	}
+
+	stats(): DirectCacheStats {
+		return {
+			...this.statsData,
+			bytesCached: this.totalBytes,
+			entries: this.entries.size,
+		};
+	}
+
+	delete(url: string): void {
+		const old = this.entries.get(url);
+		if (!old) return;
+		revokeSafe(old.blobUrl);
+		revokeSafe(old.scriptBlobUrl);
+		this.totalBytes -= old.size;
+		this.entries.delete(url);
+		this.statsData.bytesCached = this.totalBytes;
+		this.statsData.entries = this.entries.size;
+	}
+
+	clear(): void {
+		for (const entry of this.entries.values()) {
+			revokeSafe(entry.blobUrl);
+			revokeSafe(entry.scriptBlobUrl);
+		}
+		this.entries.clear();
+		this.inflight.clear();
+		this.totalBytes = 0;
+		this.statsData.bytesCached = 0;
+		this.statsData.entries = 0;
+	}
+}
+
+/** Parse Cache-Control max-age (in ms) or reject no-store / no-cache / max-age=0 */
+export function parseCacheControl(header: string | undefined): {
+	cacheable: boolean;
+	maxAgeMs?: number;
+} {
+	if (!header) return { cacheable: true };
+	const lower = header.toLowerCase();
+	if (lower.includes('no-store') || lower.includes('no-cache')) {
+		return { cacheable: false };
+	}
+	const m = MAX_AGE_RE.exec(lower);
+	if (m) {
+		const secs = Number(m[1]);
+		if (secs <= 0) return { cacheable: false };
+		return { cacheable: true, maxAgeMs: Math.min(secs * 1000, 30 * 60 * 1000) };
+	}
+	return { cacheable: true };
+}

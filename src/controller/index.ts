@@ -4044,6 +4044,23 @@ export class StompController extends EventTarget {
 		);
 		return channel.port2;
 	}
+	/**
+	 * Returns a `ProxyTransport` backed by this controller's transport (and its
+	 * transport worker when worker-hosted), suitable for passing directly into
+	 * `createDirectLoader({ transport: controller.directTransport() })`.
+	 */
+	directTransport(): ProxyTransport {
+		return new RemoteTransport(this.shareTransport());
+	}
+	/**
+	 * Returns this controller's compiled `core.wasm` module once loaded, so a
+	 * `DirectLoader` or `@sysce/stomp/rewriter` can reuse it without
+	 * re-fetching or recompiling WASM.
+	 */
+	async getWasmModule(): Promise<WebAssembly.Module | undefined> {
+		const compiled = await this.#compiledNow();
+		return compiled.core;
+	}
 	/** @internal serve a sibling StompController's port through this controller's transport */
 	serveSharedPort(
 		port: MessagePort,

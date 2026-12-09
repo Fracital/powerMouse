@@ -10,6 +10,7 @@
 	"include": [
 		"./src/controller/index.ts",
 		"./src/omnibox/index.ts",
-		"./src/rewriter/index.ts"
+		"./src/rewriter/index.ts",
+		"./src/direct/index.ts"
 	]
 }

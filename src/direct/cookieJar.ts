@@ -1,0 +1,167 @@
+// Lightweight in-memory RFC-6265 cookie jar for direct frames.
+// Avoids SW IPC, BroadcastChannel, and sync-cookie spinning while keeping
+// per-origin and domain-scoped cookies coherent across ad and embed frames.
+
+interface StoredCookie {
+	name: string;
+	value: string;
+	domain: string;
+	hostOnly: boolean;
+	path: string;
+	secure: boolean;
+	httpOnly: boolean;
+	expires: number; // ms epoch, Infinity for session cookie
+}
+
+const MAX_AGE_RE = /^-?\d+$/;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function isIpHost(host: string): boolean {
+	return host.includes(':') || IPV4_RE.test(host);
+}
+
+function defaultPath(pathname: string): string {
+	if (!pathname || !pathname.startsWith('/')) return '/';
+	const slash = pathname.lastIndexOf('/');
+	return slash <= 0 ? '/' : pathname.slice(0, slash);
+}
+
+function pathMatches(reqPath: string, cookiePath: string): boolean {
+	if (reqPath === cookiePath) return true;
+	if (!reqPath.startsWith(cookiePath)) return false;
+	return cookiePath.endsWith('/') || reqPath[cookiePath.length] === '/';
+}
+
+function domainMatches(host: string, cookie: StoredCookie): boolean {
+	if (cookie.hostOnly) return host === cookie.domain;
+	if (host === cookie.domain) return true;
+	return host.endsWith('.' + cookie.domain);
+}
+
+export class DirectCookieJar {
+	// Keyed by normalized domain -> Map<`${name}\0${path}`, StoredCookie>
+	private domains = new Map<string, Map<string, StoredCookie>>();
+
+	setFromHeader(url: URL, rawHeader: string, fromScript = false): void {
+		const parts = rawHeader.split(';');
+		const first = parts[0]?.trim();
+		if (!first) return;
+		const eq = first.indexOf('=');
+		if (eq <= 0) return;
+
+		const name = first.slice(0, eq).trim();
+		const value = first.slice(eq + 1).trim();
+		if (!name) return;
+
+		const host = url.hostname.toLowerCase();
+		let domain = host;
+		let hostOnly = true;
+		let path = defaultPath(url.pathname);
+		let secure = false;
+		let httpOnly = false;
+		let expires = Number.POSITIVE_INFINITY;
+
+		for (let i = 1; i < parts.length; i++) {
+			const seg = parts[i]?.trim();
+			if (!seg) continue;
+			const sep = seg.indexOf('=');
+			const attr = (sep < 0 ? seg : seg.slice(0, sep)).trim().toLowerCase();
+			const attrVal = sep < 0 ? '' : seg.slice(sep + 1).trim();
+
+			if (attr === 'domain' && attrVal) {
+				const d = attrVal.replace(/^\.+/, '').toLowerCase();
+				if (!d) continue;
+				if (host === d) {
+					domain = d;
+					hostOnly = isIpHost(host);
+				} else if (
+					!isIpHost(host) &&
+					d.includes('.') &&
+					host.endsWith('.' + d)
+				) {
+					domain = d;
+					hostOnly = false;
+				} else {
+					return; // reject invalid domain attribute
+				}
+			} else if (attr === 'path' && attrVal.startsWith('/')) {
+				path = attrVal;
+			} else if (attr === 'secure') {
+				secure = true;
+			} else if (attr === 'httponly') {
+				httpOnly = true;
+			} else if (attr === 'max-age') {
+				if (MAX_AGE_RE.test(attrVal)) {
+					const secs = Number(attrVal);
+					expires = secs <= 0 ? 0 : Date.now() + secs * 1000;
+				}
+			} else if (attr === 'expires' && expires === Number.POSITIVE_INFINITY) {
+				const parsed = Date.parse(attrVal);
+				if (!Number.isNaN(parsed)) expires = parsed;
+			}
+		}
+
+		if (fromScript && httpOnly) return;
+
+		let bucket = this.domains.get(domain);
+		const key = `${name}\0${path}`;
+		// Protect existing HttpOnly cookies from being overwritten or deleted by script.
+		const existing = bucket?.get(key);
+		if (fromScript && existing?.httpOnly) return;
+
+		if (expires <= Date.now()) {
+			bucket?.delete(key);
+			return;
+		}
+		if (!bucket) {
+			bucket = new Map();
+			this.domains.set(domain, bucket);
+		}
+		bucket.set(key, {
+			name,
+			value,
+			domain,
+			hostOnly,
+			path,
+			secure,
+			httpOnly,
+			expires,
+		});
+	}
+
+	getHeader(url: URL, forScript = false): string {
+		const host = url.hostname.toLowerCase();
+		const reqPath = url.pathname || '/';
+		const isSecure = url.protocol === 'https:';
+		const now = Date.now();
+		const out: string[] = [];
+
+		// Walk host and its parent domain suffixes
+		let candidate = host;
+		for (;;) {
+			const bucket = this.domains.get(candidate);
+			if (bucket) {
+				for (const [k, c] of bucket) {
+					if (c.expires <= now) {
+						bucket.delete(k);
+						continue;
+					}
+					if (forScript && c.httpOnly) continue;
+					if (c.secure && !isSecure) continue;
+					if (!domainMatches(host, c)) continue;
+					if (!pathMatches(reqPath, c.path)) continue;
+					out.push(`${c.name}=${c.value}`);
+				}
+			}
+			const dot = candidate.indexOf('.');
+			if (dot < 0) break;
+			candidate = candidate.slice(dot + 1);
+		}
+
+		return out.join('; ');
+	}
+
+	clear(): void {
+		this.domains.clear();
+	}
+}

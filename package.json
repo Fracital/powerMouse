@@ -45,6 +45,10 @@
 			"types": "./dist/types/rewriter/index.d.ts",
 			"default": "./dist/rewriter.mjs"
 		},
+		"./direct": {
+			"types": "./dist/types/direct/index.d.ts",
+			"default": "./dist/direct.mjs"
+		},
 		"./core.wasm": "./dist/core.wasm",
 		"./path": {
 			"types": "./lib/index.d.cts",
