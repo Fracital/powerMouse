@@ -130,6 +130,13 @@ try {
 					'window.__dwOrder = window.__dwOrder || []; window.__dwOrder.push("ext:" + location.hostname);',
 				),
 			},
+			'https://ads.example.test/ext.js?type=1': {
+				status: 200,
+				headers: { 'content-type': 'application/javascript' },
+				body: new TextEncoder().encode(
+					'window.__dwOrder = window.__dwOrder || []; window.__dwOrder.push("ext-q:" + location.hostname);',
+				),
+			},
 		};
 
 		const transport = {
@@ -385,8 +392,38 @@ try {
 			dwDoc.write('<script src="https://ads.example.test/ext.js"></' + 'script><script>window.__dwOrder = window.__dwOrder || []; window.__dwOrder.push("inline-after");</' + 'script>');
 			dwDoc.close();
 
-			await new Promise((r) => setTimeout(r, 250));
+			// 12. Child iframe with src="about:blank" and src="javascript:false" + data-type/data-src/?type=1 script attrs
+			const blankFrame = document.createElement('iframe');
+			blankFrame.src = 'about:blank';
+			document.body.appendChild(blankFrame);
+			const blankDoc = blankFrame.contentDocument;
+			blankDoc.open();
+			blankDoc.write('<script data-type="text/plain" data-src="https://ignore.example.test/bad.js" src="https://ads.example.test/ext.js?type=1"></' + 'script>');
+			blankDoc.close();
+
+			const jsFrame = document.createElement('iframe');
+			jsFrame.setAttribute('src', 'javascript:false');
+			document.body.appendChild(jsFrame);
+			const jsDoc = jsFrame.contentDocument;
+			jsDoc.open();
+			jsDoc.write('<script src="https://ads.example.test/ext.js"></' + 'script>');
+			jsDoc.close();
+
+			// 13. Empty getElementById('') returns null without warning
+			window.__emptyById = document.getElementById('') === null;
+
+			// 14. Detached container holding <script> with .src set via property
+			const detWrap = document.createElement('div');
+			const detSc = document.createElement('script');
+			detSc.src = 'https://ads.example.test/ext.js';
+			detWrap.appendChild(detSc);
+			document.body.appendChild(detWrap);
+
+			await new Promise((r) => setTimeout(r, 300));
 			window.__dwOrderResult = dwFrame.contentWindow.__dwOrder || [];
+			window.__blankFrameRan = (blankFrame.contentWindow.__dwOrder || []).length > 0;
+			window.__jsFrameRan = (jsFrame.contentWindow.__dwOrder || []).length > 0;
+			window.__detScriptRan = (window.__dwOrder || []).length > 0;
 			window.__done = true;
 		})();
 	</script>
@@ -484,6 +521,10 @@ try {
 			sfName: sfWin?.__sfName,
 			parentEval: sfWin?.__parentEval,
 			dwOrder: win.__dwOrderResult,
+			blankFrameRan: !!win.__blankFrameRan,
+			jsFrameRan: !!win.__jsFrameRan,
+			emptyById: !!win.__emptyById,
+			detScriptRan: !!win.__detScriptRan,
 			realDom,
 			fetchedUrls,
 		};
@@ -693,6 +734,19 @@ try {
 		JSON.stringify(result.dwOrder) ===
 			JSON.stringify(['ext:ad.example.test', 'inline-after']),
 		JSON.stringify(result.dwOrder),
+	);
+	ok(
+		'<iframe src="about:blank"> + data-type/data-src/?type=1 script proxied',
+		result.blankFrameRan === true,
+	);
+	ok(
+		'<iframe src="javascript:false"> shimmed and proxied',
+		result.jsFrameRan === true,
+	);
+	ok('document.getElementById("") returns null', result.emptyById === true);
+	ok(
+		'detached container <script>.src executes through transport',
+		result.detScriptRan === true,
 	);
 
 	// Wisp transport received all proxied subresources

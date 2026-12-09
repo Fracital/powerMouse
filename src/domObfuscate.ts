@@ -6,9 +6,10 @@
 // Top-level code reads no browser globals (build.js DEFERRED_FILES rule).
 
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
-const CACHE_LIMIT = 4096;
-const SEL_CACHE_LIMIT = 1024;
+const CACHE_LIMIT = 16384;
+const SEL_CACHE_LIMIT = 4096;
 const KEY_CACHE_LIMIT = 8;
+const EMPTY_FILTERS: DynamicAttrFilter[] = [];
 
 interface KeyState {
 	bytes: number[];
@@ -46,6 +47,7 @@ function ensureScratch(current: Uint8Array | null, need: number): Uint8Array {
 // sharing one service worker or rewriteWorker without wiping each other's caches.
 let keyStates: Map<string, KeyState> | null = null;
 let lastKey = '';
+let lastPrefix = '';
 let lastState: KeyState | null = null;
 
 function evictOldest<K, V>(map: Map<K, V>, limit: number): void {
@@ -59,12 +61,15 @@ function evictOldest<K, V>(map: Map<K, V>, limit: number): void {
 	}
 }
 
-function keyState(key: string): KeyState {
-	if (lastState && lastKey === key) return lastState;
+function keyState(key: string, markerPrefix = ''): KeyState {
+	if (lastState && lastKey === key && lastPrefix === markerPrefix)
+		return lastState;
 	if (!keyStates) keyStates = new Map();
-	const existing = keyStates.get(key);
+	const stateKey = markerPrefix ? `${key}\0${markerPrefix}` : key;
+	const existing = keyStates.get(stateKey);
 	if (existing) {
 		lastKey = key;
+		lastPrefix = markerPrefix;
 		lastState = existing;
 		return existing;
 	}
@@ -102,8 +107,9 @@ function keyState(key: string): KeyState {
 		const oldest = keyStates.keys().next().value;
 		if (oldest !== undefined) keyStates.delete(oldest);
 	}
-	keyStates.set(key, state);
+	keyStates.set(stateKey, state);
 	lastKey = key;
+	lastPrefix = markerPrefix;
 	lastState = state;
 	return state;
 }
@@ -409,6 +415,10 @@ export function obfuscateTagName(tag: string, key: string): string {
 	const out = `${tok.slice(0, 2)}-${tok.slice(2)}`;
 	evictOldest(ks.tagObfCache, CACHE_LIMIT);
 	ks.tagObfCache.set(tag, out);
+	ks.tagObfCache.set(out, out);
+	evictOldest(ks.tagDeobfCache, CACHE_LIMIT);
+	ks.tagDeobfCache.set(out, lower);
+	ks.tagDeobfCache.set(out.toUpperCase(), lower.toUpperCase());
 	return out;
 }
 
@@ -460,6 +470,11 @@ function rewriteHTMLCustomTags(
 ): string {
 	if (!html || (!html.includes('<') && !state?.rawTag)) return html;
 	if (!state?.rawTag && !html.includes('-')) return html;
+	const mayHaveIs =
+		html.includes('is=') ||
+		html.includes('is ') ||
+		html.includes('IS=') ||
+		html.includes('IS ');
 	let out = '';
 	let last = 0;
 	let i = 0;
@@ -566,7 +581,7 @@ function rewriteHTMLCustomTags(
 		}
 
 		// Also rewrite `is="custom-el"` attribute on opening built-in tags
-		if (!isClose && nameEnd < j) {
+		if (mayHaveIs && !isClose && nameEnd < j) {
 			const attrs = html.slice(nameEnd, j);
 			if (/\bis\s*=/i.test(attrs)) {
 				const rewrittenAttrs = attrs.replace(
@@ -631,6 +646,9 @@ export function obfuscateClassList(value: string, key: string): string {
 			: value.replace(/\S+/g, (token) => obfuscateToken(token, key));
 	evictOldest(ks.clsObfCache, CACHE_LIMIT);
 	ks.clsObfCache.set(value, out);
+	ks.clsObfCache.set(out, out);
+	evictOldest(ks.clsDeobfCache, CACHE_LIMIT);
+	ks.clsDeobfCache.set(out, value);
 	return out;
 }
 
@@ -734,9 +752,8 @@ export function obfuscateAttrName(
 	key: string,
 	markerPrefix = '',
 ): string {
-	const ks = keyState(key);
-	const cacheKey = markerPrefix ? `${markerPrefix}\0${name}` : name;
-	const hit = ks.attrObfCache.get(cacheKey);
+	const ks = keyState(key, markerPrefix);
+	const hit = ks.attrObfCache.get(name);
 	if (hit !== undefined) return hit;
 	const lower = name.toLowerCase();
 	let out = name;
@@ -757,7 +774,12 @@ export function obfuscateAttrName(
 		}
 	}
 	evictOldest(ks.attrObfCache, CACHE_LIMIT);
-	ks.attrObfCache.set(cacheKey, out);
+	ks.attrObfCache.set(name, out);
+	if (out !== name) {
+		ks.attrObfCache.set(out, out);
+		evictOldest(ks.attrDeobfCache, CACHE_LIMIT);
+		ks.attrDeobfCache.set(out, lower);
+	}
 	return out;
 }
 
@@ -1174,13 +1196,12 @@ export function obfuscateSelector(
 	key: string,
 	markerPrefix = '',
 ): string {
-	const ks = keyState(key);
-	const cacheKey = markerPrefix ? `${markerPrefix}\0${selector}` : selector;
-	const hit = ks.selCache.get(cacheKey);
+	const ks = keyState(key, markerPrefix);
+	const hit = ks.selCache.get(selector);
 	if (hit !== undefined) return hit;
 	const result = transformSelector(selector, key, true, markerPrefix);
 	evictOldest(ks.selCache, SEL_CACHE_LIMIT);
-	ks.selCache.set(cacheKey, result);
+	ks.selCache.set(selector, result);
 	return result;
 }
 
@@ -1397,34 +1418,41 @@ export function prepareDynamicSelector(
 	key: string,
 	markerPrefix = '',
 ): { selector: string; filters: DynamicAttrFilter[] } {
-	const ks = keyState(key);
-	const cacheKey = markerPrefix ? `${markerPrefix}\0${selector}` : selector;
-	const hit = ks.dynSelCache.get(cacheKey);
+	const ks = keyState(key, markerPrefix);
+	const hit = ks.dynSelCache.get(selector);
 	if (hit !== undefined) return hit;
-	const filters: DynamicAttrFilter[] = [];
 	const rewritten = obfuscateSelector(selector, key, markerPrefix);
-	const relaxed = rewritten.replace(
-		/\[\s*(id|name|class)\s*(\^=|\$=|\*=|\|=)\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s\]"'=<>`]+))(?:\s+([is]))?\s*\]/gi,
-		(_full, attrRaw, op, dq, sq, bare, flag) => {
-			const attr = String(attrRaw).toLowerCase() as 'id' | 'name' | 'class';
-			const value =
-				dq !== undefined
-					? unescapeCSSString(dq)
-					: sq !== undefined
-						? unescapeCSSString(sq)
-						: unescapeCSSIdent(bare!);
-			filters.push({
-				attr,
-				op: op as '^=' | '$=' | '*=' | '|=',
-				value,
-				caseInsensitive: String(flag || '').toLowerCase() === 'i',
-			});
-			return `[${attr}]`;
-		},
-	);
-	const result = { selector: relaxed, filters };
+	let result: { selector: string; filters: DynamicAttrFilter[] };
+	if (!rewritten.includes('[') || !rewritten.includes('=')) {
+		result = { selector: rewritten, filters: EMPTY_FILTERS };
+	} else {
+		const filters: DynamicAttrFilter[] = [];
+		const relaxed = rewritten.replace(
+			/\[\s*(id|name|class)\s*(\^=|\$=|\*=|\|=)\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s\]"'=<>`]+))(?:\s+([is]))?\s*\]/gi,
+			(_full, attrRaw, op, dq, sq, bare, flag) => {
+				const attr = String(attrRaw).toLowerCase() as 'id' | 'name' | 'class';
+				const value =
+					dq !== undefined
+						? unescapeCSSString(dq)
+						: sq !== undefined
+							? unescapeCSSString(sq)
+							: unescapeCSSIdent(bare!);
+				filters.push({
+					attr,
+					op: op as '^=' | '$=' | '*=' | '|=',
+					value,
+					caseInsensitive: String(flag || '').toLowerCase() === 'i',
+				});
+				return `[${attr}]`;
+			},
+		);
+		result = {
+			selector: relaxed,
+			filters: filters.length ? filters : EMPTY_FILTERS,
+		};
+	}
 	evictOldest(ks.dynSelCache, SEL_CACHE_LIMIT);
-	ks.dynSelCache.set(cacheKey, result);
+	ks.dynSelCache.set(selector, result);
 	return result;
 }
 

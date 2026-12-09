@@ -122,12 +122,17 @@ export function transformSvgUrlAttr(
 export function isExternalUrl(raw: string): boolean {
 	if (!raw) return false;
 	const trimmed = raw.trim();
+	if (!trimmed) return false;
+	const lower = trimmed.toLowerCase();
 	if (
-		trimmed.startsWith('blob:') ||
-		trimmed.startsWith('data:') ||
-		trimmed.startsWith('about:') ||
-		trimmed.startsWith('javascript:') ||
-		trimmed.startsWith('#')
+		lower.startsWith('blob:') ||
+		lower.startsWith('data:') ||
+		lower.startsWith('about:') ||
+		lower.startsWith('javascript:') ||
+		lower.startsWith('mailto:') ||
+		lower.startsWith('tel:') ||
+		lower.startsWith('sms:') ||
+		lower.startsWith('#')
 	) {
 		return false;
 	}
@@ -149,19 +154,48 @@ export interface SrcsetCandidate {
 }
 
 /**
- * Parses an HTML `srcset` attribute into `[url, descriptor]` candidates.
- * Handles URLs containing commas inside query strings when followed by
- * non-whitespace (per HTML spec).
+ * Parses an HTML `srcset` attribute into `[url, descriptor]` candidates per
+ * the HTML srcset microsyntax, handling comma-without-space after descriptors
+ * (`a.jpg 1x,b.jpg 2x`) as well as commas inside `data:` URLs.
  */
 export function parseSrcset(raw: string, baseUrl: string): SrcsetCandidate[] {
 	const out: SrcsetCandidate[] = [];
-	const parts = raw.split(/,\s+(?=\S)/);
-	for (let i = 0; i < parts.length; i++) {
-		const part = parts[i]?.trim();
-		if (!part) continue;
-		const sp = part.search(/\s/);
-		const rawUrl = sp < 0 ? part : part.slice(0, sp);
-		const descriptor = sp < 0 ? '' : part.slice(sp).trim();
+	const n = raw.length;
+	let i = 0;
+	while (i < n) {
+		// Skip leading ASCII whitespace and stray commas
+		while (i < n && (raw.charCodeAt(i) <= 32 || raw.charCodeAt(i) === 44)) i++;
+		if (i >= n) break;
+		// Collect URL token
+		const urlStart = i;
+		const isData = raw.slice(i, i + 5).toLowerCase() === 'data:';
+		while (i < n && raw.charCodeAt(i) > 32) {
+			if (!isData && raw.charCodeAt(i) === 44) break;
+			i++;
+		}
+		let rawUrl = raw.slice(urlStart, i);
+		let descriptor = '';
+		if (i < n && raw.charCodeAt(i) === 44) {
+			// Comma terminated the URL with no descriptor
+			i++;
+		} else {
+			// Skip whitespace between URL and descriptor
+			while (i < n && raw.charCodeAt(i) <= 32) i++;
+			// Collect descriptor up to next unparenthesized comma
+			const descStart = i;
+			let inParens = false;
+			while (i < n) {
+				const ch = raw.charCodeAt(i);
+				if (ch === 40) inParens = true;
+				else if (ch === 41) inParens = false;
+				else if (ch === 44 && !inParens) break;
+				i++;
+			}
+			descriptor = raw.slice(descStart, i).trim();
+			if (i < n && raw.charCodeAt(i) === 44) i++;
+		}
+		rawUrl = rawUrl.trim();
+		if (!rawUrl) continue;
 		const resolved = resolveMaybe(rawUrl, baseUrl);
 		out.push({ url: resolved ?? rawUrl, descriptor });
 	}

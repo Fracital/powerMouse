@@ -32,6 +32,8 @@ export interface DirectAccessContext {
 	windowLocations: WeakMap<Window, DirectLocation>;
 	/** Shared registry mapping every direct Window to its wrapped eval */
 	windowEvals: WeakMap<Window, (code: unknown) => unknown>;
+	resolveFrameName?: (targetWin: Window, name: string) => Window | undefined;
+	ensureChildWinShimmed?: (childWin: Window) => void;
 }
 
 function isNil(v: unknown): v is null | undefined {
@@ -164,8 +166,12 @@ export function createDirectAccess(
 		if (target && typeof target === 'object') {
 			const winLoc = windowLocations.get(target as Window);
 			if (winLoc) return winLoc;
-			const dv = (target as Document).defaultView;
-			if (dv) return windowLocations.get(dv);
+			try {
+				const dv = (target as Document).defaultView;
+				if (dv) return windowLocations.get(dv);
+			} catch {
+				// cross-origin Window throws SecurityError on defaultView in Firefox
+			}
 		}
 		return undefined;
 	};
@@ -179,21 +185,50 @@ export function createDirectAccess(
 			const targetEval = windowEvals.get(target as Window);
 			if (targetEval) return targetEval;
 		}
-		if (target === win) {
+		const isDirectWin =
+			target === win ||
+			(target !== null &&
+				typeof target === 'object' &&
+				windowLocations.has(target as Window));
+		if (isDirectWin) {
 			if (key === 'top') return ctx.topWin;
 			if (key === 'parent') {
-				return win === ctx.topWin ? ctx.topWin : win.parent;
+				return target === ctx.topWin ? ctx.topWin : (target as Window).parent;
 			}
-		} else if (
-			(key === 'top' || key === 'parent') &&
-			target &&
-			typeof target === 'object' &&
-			windowLocations.has(target as Window)
-		) {
-			if (key === 'top') return ctx.topWin;
-			return target === ctx.topWin ? ctx.topWin : (target as Window).parent;
+			if (key === 'frameElement' && target === ctx.topWin) {
+				return null;
+			}
 		}
-		return (target as Record<PropertyKey, unknown>)[key as PropertyKey];
+		let val = (target as Record<PropertyKey, unknown>)[key as PropertyKey];
+		if (isDirectWin) {
+			if (
+				val === undefined &&
+				typeof key === 'string' &&
+				ctx.resolveFrameName
+			) {
+				const named = ctx.resolveFrameName(target as Window, key);
+				if (named) val = named;
+			}
+			if (
+				val &&
+				typeof val === 'object' &&
+				val !== target &&
+				ctx.ensureChildWinShimmed
+			) {
+				try {
+					if (
+						'document' in val &&
+						'Window' in val &&
+						!windowLocations.has(val as unknown as Window)
+					) {
+						ctx.ensureChildWinShimmed(val as unknown as Window);
+					}
+				} catch {
+					// cross-origin window
+				}
+			}
+		}
+		return val;
 	};
 
 	const deliverPostMessage = (target: unknown, args: unknown[]): unknown => {
@@ -214,21 +249,31 @@ export function createDirectAccess(
 						  Array.isArray((args[1] as WindowPostMessageOptions).transfer)
 						? (args[1] as WindowPostMessageOptions).transfer
 						: undefined;
+			const isPort = (t: unknown): t is MessagePort =>
+				(typeof win.MessagePort === 'function' &&
+					t instanceof win.MessagePort) ||
+				(typeof targetWin.MessagePort === 'function' &&
+					t instanceof targetWin.MessagePort) ||
+				(typeof MessagePort === 'function' && t instanceof MessagePort);
+			const rawPorts = transfer ? transfer.filter(isPort) : [];
 			let data: unknown = rawData;
+			let ports: MessagePort[] = rawPorts;
 			try {
-				data =
-					typeof structuredClone === 'function'
-						? structuredClone(rawData, transfer ? { transfer } : undefined)
-						: rawData;
+				if (typeof structuredClone === 'function') {
+					if (transfer && transfer.length > 0) {
+						const cloned = structuredClone(
+							{ data: rawData, ports: rawPorts },
+							{ transfer },
+						);
+						data = cloned.data;
+						ports = cloned.ports;
+					} else {
+						data = structuredClone(rawData);
+					}
+				}
 			} catch {
 				// fallback to direct reference if non-cloneable
 			}
-			const ports = transfer
-				? transfer.filter(
-						(t): t is MessagePort =>
-							typeof MessagePort !== 'undefined' && t instanceof MessagePort,
-					)
-				: [];
 			setTimeout(() => {
 				try {
 					targetWin.dispatchEvent(
@@ -425,7 +470,7 @@ export function createDirectAccess(
 			return obj;
 		},
 		pattern(obj: unknown): unknown {
-			if (obj === win || obj === nativeDoc) {
+			if (locationForTarget(obj) !== undefined) {
 				return new Proxy(obj as object, {
 					get(t, p) {
 						return resolveProp(t, p);

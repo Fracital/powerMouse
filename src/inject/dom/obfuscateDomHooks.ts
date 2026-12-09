@@ -43,11 +43,6 @@ const NAME_ELEMENTS = [
 	'HTMLSlotElement',
 ] as const;
 
-function isObfuscatedNameEl(el: unknown): boolean {
-	const tag = (el as Element | null)?.tagName;
-	return tag === 'IFRAME' || tag === 'FRAME' || tag === 'SLOT';
-}
-
 const SENSITIVE_META_KEYS = new Set([
 	'description',
 	'keywords',
@@ -97,6 +92,7 @@ function kebabToCamel(attr: string): string {
 let namedAccessTags: Set<string> | null = null;
 let singleIdrefAttrs: Set<string> | null = null;
 let listIdrefAttrs: Set<string> | null = null;
+let attrValueKinds: Map<string, number> | null = null;
 
 function getAttrSets() {
 	namedAccessTags ??= new Set([
@@ -128,7 +124,18 @@ function getAttrSets() {
 		'aria-owns',
 		'aria-flowto',
 	]);
-	return { namedAccessTags, singleIdrefAttrs, listIdrefAttrs };
+	if (!attrValueKinds) {
+		attrValueKinds = new Map<string, number>();
+		attrValueKinds.set('id', 1);
+		attrValueKinds.set('name', 1);
+		attrValueKinds.set('slot', 1);
+		for (const a of singleIdrefAttrs) attrValueKinds.set(a, 1);
+		attrValueKinds.set('class', 2);
+		attrValueKinds.set('part', 2);
+		for (const a of listIdrefAttrs) attrValueKinds.set(a, 2);
+		attrValueKinds.set('exportparts', 3);
+	}
+	return { namedAccessTags, singleIdrefAttrs, listIdrefAttrs, attrValueKinds };
 }
 
 const NATIVE_FN_RE = /^function\s+\w*\s*\(\)\s*\{\s*\[native code\]\s*\}$/;
@@ -299,10 +306,16 @@ export function obfuscateDomHooks(
 		namedAccessTags: NAMED_ACCESS_TAGS,
 		singleIdrefAttrs: SINGLE_IDREF_ATTRS,
 		listIdrefAttrs: LIST_IDREF_ATTRS,
+		attrValueKinds: ATTR_VALUE_KINDS,
 	} = getAttrSets();
+	const MAX_EXPOSED_NAMES = 256;
 	let exposedNames: Set<string> | null = null;
 	const exposeNamed = (orig: string, obf: string) => {
-		if (!orig || orig === obf || exposedNames?.has(orig)) return;
+		if (!orig || orig === obf || orig.length > 64) return;
+		if (exposedNames) {
+			if (exposedNames.has(orig) || exposedNames.size >= MAX_EXPOSED_NAMES)
+				return;
+		}
 		if (orig in global) return;
 		(exposedNames ??= new Set()).add(orig);
 		try {
@@ -342,34 +355,25 @@ export function obfuscateDomHooks(
 		return obf;
 	};
 
-	const decodeAttrValue = (name: string, value: string): string => {
-		const lower = name.toLowerCase();
-		if (
-			lower === 'id' ||
-			lower === 'name' ||
-			lower === 'slot' ||
-			SINGLE_IDREF_ATTRS.has(lower)
-		)
-			return deobfuscateId(value, key);
-		if (lower === 'class' || lower === 'part' || LIST_IDREF_ATTRS.has(lower))
-			return deobfuscateClassList(value, key);
-		if (lower === 'exportparts') return deobfuscateExportParts(value, key);
-		return value;
+	const decodeAttrValueLower = (lower: string, value: string): string => {
+		if (!value) return value;
+		const kind = ATTR_VALUE_KINDS.get(lower);
+		if (kind === undefined) return value;
+		if (kind === 1) return deobfuscateId(value, key);
+		if (kind === 2) return deobfuscateClassList(value, key);
+		return deobfuscateExportParts(value, key);
 	};
 
+	const decodeAttrValue = (name: string, value: string): string =>
+		decodeAttrValueLower(name.toLowerCase(), value);
+
 	const encodeAttrValue = (name: string, value: string): string => {
-		const lower = name.toLowerCase();
-		if (
-			lower === 'id' ||
-			lower === 'name' ||
-			lower === 'slot' ||
-			SINGLE_IDREF_ATTRS.has(lower)
-		)
-			return obfuscateId(value, key);
-		if (lower === 'class' || lower === 'part' || LIST_IDREF_ATTRS.has(lower))
-			return obfuscateClassList(value, key);
-		if (lower === 'exportparts') return obfuscateExportParts(value, key);
-		return value;
+		if (!value) return value;
+		const kind = ATTR_VALUE_KINDS.get(name.toLowerCase());
+		if (kind === undefined) return value;
+		if (kind === 1) return obfuscateId(value, key);
+		if (kind === 2) return obfuscateClassList(value, key);
+		return obfuscateExportParts(value, key);
 	};
 
 	// Deterministic, reversible encoding for head metadata (<meta> content and
@@ -382,27 +386,29 @@ export function obfuscateDomHooks(
 	);
 	const nativeTextGet = tcDesc?.get;
 	const nativeTextSet = tcDesc?.set;
-	const nativeTagGet = Reflect.getOwnPropertyDescriptor(
-		global.Element.prototype,
-		'tagName',
-	)?.get;
-	const nativeNodeTypeGet = Reflect.getOwnPropertyDescriptor(
-		global.Node.prototype,
-		'nodeType',
-	)?.get;
-	const rawTagOf = (el: unknown): string => {
-		if (!el || typeof el !== 'object' || !nativeTagGet) return '';
-		try {
-			if (nativeNodeTypeGet && Reflect.apply(nativeNodeTypeGet, el, []) !== 1) {
-				return '';
-			}
-			return String(Reflect.apply(nativeTagGet, el, []));
-		} catch {
-			return '';
-		}
+	const metaProto = global.HTMLMetaElement?.prototype ?? null;
+	const scriptProto = global.HTMLScriptElement?.prototype ?? null;
+	const iframeProto = global.HTMLIFrameElement?.prototype ?? null;
+	const frameProto = global.HTMLFrameElement?.prototype ?? null;
+	const slotProto = global.HTMLSlotElement?.prototype ?? null;
+
+	const isFastObfNameEl = (el: unknown): boolean => {
+		if (!el || typeof el !== 'object') return false;
+		const p = Reflect.getPrototypeOf(el);
+		return (
+			(iframeProto !== null && p === iframeProto) ||
+			(frameProto !== null && p === frameProto) ||
+			(slotProto !== null && p === slotProto)
+		);
 	};
 	const isSensitiveMeta = (el: unknown): boolean => {
-		if (!el || rawTagOf(el) !== 'META') return false;
+		if (
+			!el ||
+			typeof el !== 'object' ||
+			!metaProto ||
+			Reflect.getPrototypeOf(el) !== metaProto
+		)
+			return false;
 		const k = (
 			(Reflect.apply(nativeGetAttr, el, ['name']) as string | null) ||
 			(Reflect.apply(nativeGetAttr, el, ['property']) as string | null) ||
@@ -413,7 +419,13 @@ export function obfuscateDomHooks(
 		return SENSITIVE_META_KEYS.has(k);
 	};
 	const isJsonLdScript = (el: unknown): boolean => {
-		if (!el || rawTagOf(el) !== 'SCRIPT') return false;
+		if (
+			!el ||
+			typeof el !== 'object' ||
+			!scriptProto ||
+			Reflect.getPrototypeOf(el) !== scriptProto
+		)
+			return false;
 		const t = (
 			(Reflect.apply(nativeGetAttr, el, ['type']) as string | null) || ''
 		)
@@ -465,8 +477,13 @@ export function obfuscateDomHooks(
 	client.obfuscateTagName = (tag: string) => obfuscateTagName(tag, key);
 	client.deobfuscateTagName = (tag: string) => deobfuscateTagName(tag, key);
 
+	const obfuscatedElements = new WeakSet<Element>();
+
 	client.obfuscateElement = (element: Element, names: string[]) => {
-		if (isSensitiveMeta(element)) {
+		if (!names.length || obfuscatedElements.has(element)) return;
+		obfuscatedElements.add(element);
+		const proto = Reflect.getPrototypeOf(element);
+		if (metaProto && proto === metaProto && isSensitiveMeta(element)) {
 			const rawContent = Reflect.apply(nativeGetAttr, element, ['content']) as
 				string | null;
 			if (rawContent) {
@@ -474,7 +491,13 @@ export function obfuscateDomHooks(
 				if (obf !== rawContent)
 					Reflect.apply(nativeSetAttr, element, ['content', obf]);
 			}
-		} else if (isJsonLdScript(element) && nativeTextGet && nativeTextSet) {
+		} else if (
+			scriptProto &&
+			proto === scriptProto &&
+			isJsonLdScript(element) &&
+			nativeTextGet &&
+			nativeTextSet
+		) {
 			const rawText = Reflect.apply(nativeTextGet, element, []) as string;
 			if (rawText) {
 				const obf = encodeJsonLd(rawText);
@@ -485,7 +508,7 @@ export function obfuscateDomHooks(
 			const name = names[i]!;
 			if (prefix && name.startsWith(prefix)) continue;
 			const lower = name.toLowerCase();
-			if (lower === 'id' || (lower === 'name' && isObfuscatedNameEl(element))) {
+			if (lower === 'id' || (lower === 'name' && isFastObfNameEl(element))) {
 				const raw = Reflect.apply(nativeGetAttr, element, [name]) as
 					string | null;
 				if (raw) {
@@ -549,6 +572,7 @@ export function obfuscateDomHooks(
 	};
 
 	client.deobfuscateElement = (element: Element) => {
+		obfuscatedElements.delete(element);
 		if (isSensitiveMeta(element)) {
 			const rawContent = Reflect.apply(nativeGetAttr, element, ['content']) as
 				string | null;
@@ -571,7 +595,7 @@ export function obfuscateDomHooks(
 			const lower = name.toLowerCase();
 			if (
 				lower === 'id' ||
-				(lower === 'name' && isObfuscatedNameEl(element)) ||
+				(lower === 'name' && isFastObfNameEl(element)) ||
 				lower === 'slot' ||
 				SINGLE_IDREF_ATTRS.has(lower)
 			) {
@@ -644,7 +668,7 @@ export function obfuscateDomHooks(
 					args[1] = obfuscateId(String(args[1]), key);
 				} else if (
 					lower === 'id' ||
-					(lower === 'name' && isObfuscatedNameEl(that))
+					(lower === 'name' && isFastObfNameEl(that))
 				) {
 					args[1] = obfuscateIdAndExpose(
 						String(args[1]),
@@ -689,7 +713,7 @@ export function obfuscateDomHooks(
 					args[2] = obfuscateId(String(args[2]), key);
 				} else if (
 					lower === 'id' ||
-					(lower === 'name' && isObfuscatedNameEl(that))
+					(lower === 'name' && isFastObfNameEl(that))
 				) {
 					args[2] = obfuscateIdAndExpose(
 						String(args[2]),
@@ -718,8 +742,7 @@ export function obfuscateDomHooks(
 		elProto.getAttribute,
 		(target, that, args) => {
 			if (args.length >= 1) {
-				const name = String(args[0]);
-				const lower = name.toLowerCase();
+				const lower = String(args[0]).toLowerCase();
 				if (lower === 'content' && isSensitiveMeta(that)) {
 					const val = Reflect.apply(target, that, args) as string | null;
 					return typeof val === 'string' ? deobfuscateId(val, key) : val;
@@ -730,7 +753,7 @@ export function obfuscateDomHooks(
 					if (val !== null) return val;
 				}
 				const val = Reflect.apply(target, that, args) as string | null;
-				return typeof val === 'string' ? decodeAttrValue(lower, val) : val;
+				return typeof val === 'string' ? decodeAttrValueLower(lower, val) : val;
 			}
 			return Reflect.apply(target, that, args);
 		},
@@ -740,8 +763,7 @@ export function obfuscateDomHooks(
 		elProto.getAttributeNS,
 		(target, that, args) => {
 			if (args.length >= 2 && (args[0] === null || args[0] === '')) {
-				const name = String(args[1]);
-				const lower = name.toLowerCase();
+				const lower = String(args[1]).toLowerCase();
 				if (lower === 'content' && isSensitiveMeta(that)) {
 					const val = Reflect.apply(target, that, args) as string | null;
 					return typeof val === 'string' ? deobfuscateId(val, key) : val;
@@ -753,7 +775,7 @@ export function obfuscateDomHooks(
 					if (val !== null) return val;
 				}
 				const val = Reflect.apply(target, that, args) as string | null;
-				return typeof val === 'string' ? decodeAttrValue(lower, val) : val;
+				return typeof val === 'string' ? decodeAttrValueLower(lower, val) : val;
 			}
 			return Reflect.apply(target, that, args);
 		},
@@ -1057,125 +1079,183 @@ export function obfuscateDomHooks(
 		});
 	}
 
-	// --- classList ---
+	// --- classList (shared Proxy handler + method table: 0 closures per element, no WeakMap ephemeron cycle) ---
 
 	const classListDesc = Reflect.getOwnPropertyDescriptor(elProto, 'classList');
 	if (classListDesc?.get) {
-		let listCache: WeakMap<DOMTokenList, DOMTokenList> | null = null;
+		const listCache = new WeakMap<DOMTokenList, DOMTokenList>();
+		const proxyToList = new WeakMap<DOMTokenList, DOMTokenList>();
+		const unwrapList = (self: DOMTokenList): DOMTokenList =>
+			proxyToList.get(self) ?? self;
+		const clMethods: Record<string | symbol, Function> = {
+			add(this: DOMTokenList, ...tokens: string[]) {
+				const list = unwrapList(this);
+				if (tokens.length === 1) {
+					list.add(obfuscateToken(String(tokens[0]), key));
+					return;
+				}
+				const obf: string[] = [];
+				for (let i = 0; i < tokens.length; i++)
+					obf.push(obfuscateToken(String(tokens[i]), key));
+				list.add(...obf);
+			},
+			remove(this: DOMTokenList, ...tokens: string[]) {
+				const list = unwrapList(this);
+				if (tokens.length === 1) {
+					list.remove(obfuscateToken(String(tokens[0]), key));
+					return;
+				}
+				const obf: string[] = [];
+				for (let i = 0; i < tokens.length; i++)
+					obf.push(obfuscateToken(String(tokens[i]), key));
+				list.remove(...obf);
+			},
+			contains(this: DOMTokenList, token: string) {
+				return unwrapList(this).contains(obfuscateToken(String(token), key));
+			},
+			toggle(this: DOMTokenList, token: string, force?: boolean) {
+				const list = unwrapList(this);
+				const obf = obfuscateToken(String(token), key);
+				return force === undefined ? list.toggle(obf) : list.toggle(obf, force);
+			},
+			replace(this: DOMTokenList, oldToken: string, newToken: string) {
+				return unwrapList(this).replace(
+					obfuscateToken(String(oldToken), key),
+					obfuscateToken(String(newToken), key),
+				);
+			},
+			item(this: DOMTokenList, index: number) {
+				const raw = unwrapList(this).item(index);
+				return raw === null ? null : (deobfuscateToken(raw, key) ?? raw);
+			},
+			toString(this: DOMTokenList) {
+				return deobfuscateClassList(unwrapList(this).value, key);
+			},
+			forEach(
+				this: DOMTokenList,
+				cb: (v: string, i: number, l: DOMTokenList) => void,
+				thisArg?: unknown,
+			) {
+				const list = unwrapList(this);
+				for (let i = 0; i < list.length; i++) {
+					const raw = list.item(i)!;
+					Reflect.apply(cb, thisArg, [
+						deobfuscateToken(raw, key) ?? raw,
+						i,
+						this,
+					]);
+				}
+			},
+			values: function* (this: DOMTokenList) {
+				const list = unwrapList(this);
+				for (let i = 0; i < list.length; i++) {
+					const raw = list.item(i)!;
+					yield deobfuscateToken(raw, key) ?? raw;
+				}
+			},
+			entries: function* (this: DOMTokenList) {
+				const list = unwrapList(this);
+				for (let i = 0; i < list.length; i++) {
+					const raw = list.item(i)!;
+					yield [i, deobfuscateToken(raw, key) ?? raw];
+				}
+			},
+		};
+		clMethods[Symbol.iterator] = clMethods.values!;
+		const classListHandler: ProxyHandler<DOMTokenList> = {
+			get(t, prop) {
+				if (prop === 'length') return t.length;
+				if (prop === 'value') return deobfuscateClassList(t.value, key);
+				const m = clMethods[prop];
+				if (m !== undefined) return m;
+				if (typeof prop === 'string' && prop.length > 0) {
+					const c0 = prop.charCodeAt(0);
+					if (c0 >= 48 && c0 <= 57 && /^\d+$/.test(prop)) {
+						const raw = t.item(Number(prop));
+						return raw === null
+							? undefined
+							: (deobfuscateToken(raw, key) ?? raw);
+					}
+				}
+				const val = Reflect.get(t, prop);
+				return typeof val === 'function' ? val.bind(t) : val;
+			},
+			set(t, prop, value) {
+				if (prop === 'value') {
+					t.value = obfuscateClassList(String(value), key);
+					return true;
+				}
+				return Reflect.set(t, prop, value);
+			},
+		};
 		Reflect.defineProperty(elProto, 'classList', {
 			...classListDesc,
 			get: proxyModule.wrapFunction(classListDesc.get, (target, that, args) => {
 				const list = Reflect.apply(target, that, args) as DOMTokenList;
-				let wrapped = listCache?.get(list);
+				let wrapped = listCache.get(list);
 				if (wrapped) return wrapped;
-				// Memoize bound methods once per DOMTokenList instead of allocating
-				// a fresh closure on every .add/.remove/.contains/.toggle access.
-				const methods: Record<string | symbol, unknown> = {
-					add: (...tokens: string[]) => {
-						if (tokens.length === 1) {
-							list.add(obfuscateToken(String(tokens[0]), key));
-							return;
-						}
-						const obf: string[] = [];
-						for (let i = 0; i < tokens.length; i++)
-							obf.push(obfuscateToken(String(tokens[i]), key));
-						list.add(...obf);
-					},
-					remove: (...tokens: string[]) => {
-						if (tokens.length === 1) {
-							list.remove(obfuscateToken(String(tokens[0]), key));
-							return;
-						}
-						const obf: string[] = [];
-						for (let i = 0; i < tokens.length; i++)
-							obf.push(obfuscateToken(String(tokens[i]), key));
-						list.remove(...obf);
-					},
-					contains: (token: string) =>
-						list.contains(obfuscateToken(String(token), key)),
-					toggle: (token: string, force?: boolean) =>
-						force === undefined
-							? list.toggle(obfuscateToken(String(token), key))
-							: list.toggle(obfuscateToken(String(token), key), force),
-					replace: (oldToken: string, newToken: string) =>
-						list.replace(
-							obfuscateToken(String(oldToken), key),
-							obfuscateToken(String(newToken), key),
-						),
-					item: (index: number) => {
-						const raw = list.item(index);
-						return raw === null ? null : (deobfuscateToken(raw, key) ?? raw);
-					},
-					toString: () => deobfuscateClassList(list.value, key),
-					values: function* () {
-						for (let i = 0; i < list.length; i++) {
-							const raw = list.item(i)!;
-							yield deobfuscateToken(raw, key) ?? raw;
-						}
-					},
-					entries: function* () {
-						for (let i = 0; i < list.length; i++) {
-							const raw = list.item(i)!;
-							yield [i, deobfuscateToken(raw, key) ?? raw];
-						}
-					},
-				};
-				methods[Symbol.iterator] = methods.values;
-				wrapped = new Proxy(list, {
-					get(t, prop) {
-						if (prop === 'value') return deobfuscateClassList(t.value, key);
-						if (prop === 'forEach') {
-							return (
-								cb: (v: string, i: number, l: DOMTokenList) => void,
-								thisArg?: unknown,
-							) => {
-								for (let i = 0; i < t.length; i++) {
-									const raw = t.item(i)!;
-									Reflect.apply(cb, thisArg, [
-										deobfuscateToken(raw, key) ?? raw,
-										i,
-										wrapped,
-									]);
-								}
-							};
-						}
-						const m = methods[prop];
-						if (m !== undefined) return m;
-						if (typeof prop === 'string' && /^\d+$/.test(prop)) {
-							const raw = t.item(Number(prop));
-							return raw === null
-								? undefined
-								: (deobfuscateToken(raw, key) ?? raw);
-						}
-						const val = Reflect.get(t, prop);
-						return typeof val === 'function' ? val.bind(t) : val;
-					},
-					set(t, prop, value) {
-						if (prop === 'value') {
-							t.value = obfuscateClassList(String(value), key);
-							return true;
-						}
-						return Reflect.set(t, prop, value);
-					},
-				});
-				(listCache ??= new WeakMap()).set(list, wrapped);
+				wrapped = new Proxy(list, classListHandler);
+				listCache.set(list, wrapped);
+				proxyToList.set(wrapped, list);
 				return wrapped;
 			}),
 		});
 	}
 
-	// --- dataset ---
+	// --- dataset (shared Proxy handler + memoized prop->attr map: 0 closures per element) ---
 
-	let dsCache: WeakMap<Element, DOMStringMap> | null = null;
-	const datasetGetTrap = (target: Function, that: Element, args: unknown[]) => {
-		const real = Reflect.apply(target, that, args) as DOMStringMap;
-		let wrapped = dsCache?.get(that);
-		if (wrapped) return wrapped;
-		const attrFor = (prop: string) =>
-			obfuscateAttrName(`data-${camelToKebab(prop)}`, key, prefix);
-		const dataKeys = (): string[] => {
-			const names = Reflect.apply(nativeGetAttrNames, that, []) as string[];
+	const dsCache = new WeakMap<Element, DOMStringMap>();
+	const dsToEl = new WeakMap<DOMStringMap, Element>();
+	const dsAttrCache = new Map<string, string>();
+	const dsAttrFor = (prop: string): string => {
+		let obf = dsAttrCache.get(prop);
+		if (obf === undefined) {
+			obf = obfuscateAttrName(`data-${camelToKebab(prop)}`, key, prefix);
+			if (dsAttrCache.size < 2048) dsAttrCache.set(prop, obf);
+		}
+		return obf;
+	};
+	const dsHandler: ProxyHandler<DOMStringMap> = {
+		get(t, prop) {
+			if (typeof prop === 'symbol') {
+				const v = Reflect.get(t, prop);
+				return typeof v === 'function' ? v.bind(t) : v;
+			}
+			if (prop in global.Object.prototype) {
+				const v: unknown = Reflect.get(t, prop);
+				return typeof v === 'function' ? v.bind(t) : v;
+			}
+			const el = dsToEl.get(t);
+			if (!el) return undefined;
+			const val = Reflect.apply(nativeGetAttr, el, [dsAttrFor(prop)]) as
+				string | null;
+			return val === null ? undefined : val;
+		},
+		set(t, prop, value) {
+			if (typeof prop !== 'string') return false;
+			const el = dsToEl.get(t);
+			if (!el) return false;
+			Reflect.apply(nativeSetAttr, el, [dsAttrFor(prop), String(value)]);
+			return true;
+		},
+		deleteProperty(t, prop) {
+			if (typeof prop !== 'string') return false;
+			const el = dsToEl.get(t);
+			if (!el) return false;
+			Reflect.apply(nativeRemoveAttr, el, [dsAttrFor(prop)]);
+			return true;
+		},
+		has(t, prop) {
+			if (typeof prop !== 'string') return false;
+			const el = dsToEl.get(t);
+			if (!el) return false;
+			return Boolean(Reflect.apply(nativeHasAttr, el, [dsAttrFor(prop)]));
+		},
+		ownKeys(t) {
+			const el = dsToEl.get(t);
 			const out: string[] = new global.Array();
+			if (!el) return out;
+			const names = Reflect.apply(nativeGetAttrNames, el, []) as string[];
 			for (let i = 0; i < names.length; i++) {
 				const n = names[i]!;
 				if (prefix && n.startsWith(prefix)) continue;
@@ -1184,55 +1264,29 @@ export function obfuscateDomHooks(
 					out.push(kebabToCamel(orig.slice(5)));
 			}
 			return out;
-		};
-		wrapped = new Proxy(real, {
-			get(t, prop) {
-				if (typeof prop === 'symbol') {
-					const v = Reflect.get(t, prop);
-					return typeof v === 'function' ? v.bind(t) : v;
-				}
-				if (prop in global.Object.prototype) {
-					const v: unknown = Reflect.get(t, prop);
-					return typeof v === 'function' ? v.bind(t) : v;
-				}
-				const obfAttr = attrFor(prop);
-				const val = Reflect.apply(nativeGetAttr, that, [obfAttr]) as
-					string | null;
-				return val === null ? undefined : val;
-			},
-			set(_t, prop, value) {
-				if (typeof prop !== 'string') return false;
-				const obfAttr = attrFor(prop);
-				Reflect.apply(nativeSetAttr, that, [obfAttr, String(value)]);
-				return true;
-			},
-			deleteProperty(_t, prop) {
-				if (typeof prop !== 'string') return false;
-				const obfAttr = attrFor(prop);
-				Reflect.apply(nativeRemoveAttr, that, [obfAttr]);
-				return true;
-			},
-			has(_t, prop) {
-				if (typeof prop !== 'string') return false;
-				return Boolean(Reflect.apply(nativeHasAttr, that, [attrFor(prop)]));
-			},
-			ownKeys() {
-				return dataKeys();
-			},
-			getOwnPropertyDescriptor(_t, prop) {
-				if (typeof prop !== 'string') return undefined;
-				const val = Reflect.apply(nativeGetAttr, that, [attrFor(prop)]) as
-					string | null;
-				if (val === null) return undefined;
-				return {
-					configurable: true,
-					enumerable: true,
-					writable: true,
-					value: val,
-				};
-			},
-		});
-		(dsCache ??= new WeakMap()).set(that, wrapped);
+		},
+		getOwnPropertyDescriptor(t, prop) {
+			if (typeof prop !== 'string') return undefined;
+			const el = dsToEl.get(t);
+			if (!el) return undefined;
+			const val = Reflect.apply(nativeGetAttr, el, [dsAttrFor(prop)]) as
+				string | null;
+			if (val === null) return undefined;
+			return {
+				configurable: true,
+				enumerable: true,
+				writable: true,
+				value: val,
+			};
+		},
+	};
+	const datasetGetTrap = (target: Function, that: Element, args: unknown[]) => {
+		const real = Reflect.apply(target, that, args) as DOMStringMap;
+		let wrapped = dsCache.get(that);
+		if (wrapped) return wrapped;
+		dsToEl.set(real, that);
+		wrapped = new Proxy(real, dsHandler);
+		dsCache.set(that, wrapped);
 		return wrapped;
 	};
 	for (const ctorName of ['HTMLElement', 'SVGElement', 'MathMLElement']) {
@@ -1258,6 +1312,7 @@ export function obfuscateDomHooks(
 	) => {
 		if (args.length >= 1) {
 			const raw = String(args[0]);
+			if (!raw) return null;
 			const found = Reflect.apply(target, that, [obfuscateId(raw, key)]);
 			if (found) return found;
 		}
@@ -1672,7 +1727,13 @@ export function obfuscateDomHooks(
 				...tcDesc,
 				get: proxyModule.wrapFunction(tcDesc.get, (target, that, args) => {
 					const res = Reflect.apply(target, that, args);
-					if (typeof res === 'string' && isJsonLdScript(that)) {
+					if (
+						typeof res === 'string' &&
+						res.length >= 16 &&
+						res.charCodeAt(0) === 123 &&
+						res.charCodeAt(2) === 95 &&
+						isJsonLdScript(that)
+					) {
 						return decodeJsonLd(res);
 					}
 					return res;
@@ -1691,7 +1752,6 @@ export function obfuscateDomHooks(
 
 	// Chrome defines own `textContent` / `innerText` on HTMLScriptElement.prototype
 	// (shadowing Node.prototype.textContent); wrap those plus `text` too.
-	const scriptProto = global.HTMLScriptElement?.prototype;
 	if (scriptProto) {
 		for (const prop of ['textContent', 'text', 'innerText'] as const) {
 			const desc = Reflect.getOwnPropertyDescriptor(scriptProto, prop);
@@ -1700,7 +1760,13 @@ export function obfuscateDomHooks(
 				...desc,
 				get: proxyModule.wrapFunction(desc.get, (target, that, args) => {
 					const res = Reflect.apply(target, that, args);
-					if (typeof res === 'string' && isJsonLdScript(that)) {
+					if (
+						typeof res === 'string' &&
+						res.length >= 16 &&
+						res.charCodeAt(0) === 123 &&
+						res.charCodeAt(2) === 95 &&
+						isJsonLdScript(that)
+					) {
 						return decodeJsonLd(res);
 					}
 					return res;
@@ -1728,7 +1794,6 @@ export function obfuscateDomHooks(
 		});
 	}
 
-	const metaProto = global.HTMLMetaElement?.prototype;
 	if (metaProto) {
 		const contentDesc = Reflect.getOwnPropertyDescriptor(metaProto, 'content');
 		if (contentDesc?.get && contentDesc.set) {

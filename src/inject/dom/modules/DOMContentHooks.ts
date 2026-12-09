@@ -1072,10 +1072,16 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			// nodes the hooks never saw (DOMParser, createContextualFragment,
 			// importNode, another document): route their attributes now. A node
 			// of another document is adopted into this one on the way in, where
-			// its images load at once, connected or not
+			// its images load at once, connected or not. A node already connected
+			// in this same document (e.g. a Polymer/Lit keyed move) was already
+			// seen on initial connection, so skip re-walking its entire subtree.
 			if (queryable !== null) {
 				const foreign = foreignNode(insert, that);
-				if (willConnect || foreign) routeUnseen(insert, queryable, foreign);
+				if (
+					foreign ||
+					(willConnect && !Reflect.apply(nativeIsConnected, insert, []))
+				)
+					routeUnseen(insert, queryable, foreign);
 			}
 
 			// scripts the page's script-src refused before they connected

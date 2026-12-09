@@ -174,27 +174,37 @@ const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 const ORIGIN_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const MEDIA_TAGS = new Set(['video', 'audio', 'source']);
 
-// Single-pass HTML token alternation: consumes <script>...</script> and
-// <style>...</style> as atomic tokens (including whitespace before `>`), and
-// skips `>` inside quoted attribute values (e.g. `<iframe srcdoc="<script>">`).
+// Single-pass HTML token alternation: skips HTML comments first, consumes
+// <script>...</script> and <style>...</style> as atomic tokens (including
+// whitespace before `>`), and skips `>` inside quoted attribute values (e.g.
+// `<iframe srcdoc="<script>">`).
 const RE_HTML_TOKEN =
-	/<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>|<style\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/style\s*>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<([a-z][a-z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/gi;
+	/<!--[\s\S]*?-->|<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/script\s*>|<style\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/style\s*>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<([a-z][a-z0-9:-]*)(\s(?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/gi;
 const RE_PRELOAD_TOKEN =
-	/<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/style\s*>|\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+	/<!--[\s\S]*?-->|<script\b((?:[^>"']|"[^"]*"|'[^']*')*)>[\s\S]*?<\/script\s*>|<link\b((?:[^>"']|"[^"]*"|'[^']*')*)>|<style\b(?:[^>"']|"[^"]*"|'[^']*')*>([\s\S]*?)<\/style\s*>|\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 const RE_ATTR =
 	/\s+([a-zA-Z_:][a-zA-Z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-const RE_SRC = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const RE_HREF = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const RE_TYPE = /\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
-const RE_TYPE_MODULE = /\btype\s*=\s*(?:"module"|'module'|module)/i;
-const RE_REL_STYLESHEET =
-	/\brel\s*=\s*(?:"[^"]*stylesheet[^"]*"|'[^']*stylesheet[^']*'|stylesheet)/i;
-const RE_STRIP_SRC = /\s*\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
-const RE_STRIP_HREF = /\s*\bhref\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
-const RE_STRIP_TYPE = /\s*\btype\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i;
 const RE_CSS_URL = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi;
 const RE_CSS_IMPORT =
 	/@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)|"([^"]*)"|'([^']*)')([^;]*);/gi;
+
+function extractTagAttr(attrs: string, targetLower: string): string | null {
+	RE_ATTR.lastIndex = 0;
+	let m: RegExpExecArray | null;
+	while ((m = RE_ATTR.exec(attrs)) !== null) {
+		if (m[1]!.toLowerCase() === targetLower) {
+			return unescapeAttrVal(m[2] ?? m[3] ?? m[4] ?? '');
+		}
+	}
+	return null;
+}
+
+function stripTagAttr(attrs: string, targetLower: string): string {
+	RE_ATTR.lastIndex = 0;
+	return attrs.replace(RE_ATTR, (full, name: string) =>
+		name.toLowerCase() === targetLower ? '' : full,
+	);
+}
 
 function mintDirectKey(): string {
 	const bytes = new Uint8Array(16);
@@ -207,7 +217,10 @@ function mintDirectKey(): string {
 }
 
 function escapeAttrVal(v: string): string {
-	return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+	return v
+		.replace(/&/g, '&amp;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
 }
 
 function unescapeAttrVal(v: string): string {
@@ -435,7 +448,12 @@ class DirectLoaderImpl implements DirectLoader {
 				this.rewriteCssWithPending(css, baseUrl),
 			rewriteInlineStyle: (val, baseUrl) =>
 				this.rewriteInlineStyle(val, baseUrl),
-			rewriteHtmlFragment: (html, baseUrl, deferTrailingInline) =>
+			rewriteHtmlFragment: (
+				html,
+				baseUrl,
+				deferTrailingInline,
+				deferAllInline,
+			) =>
 				this.rewriteHtmlSync(
 					html,
 					baseUrl,
@@ -443,6 +461,7 @@ class DirectLoaderImpl implements DirectLoader {
 					undefined,
 					undefined,
 					deferTrailingInline,
+					deferAllInline,
 				),
 			getCookie: (url) => this.cookies.getHeader(url, true),
 			setCookie: (url, value) => this.cookies.setFromHeader(url, value, true),
@@ -471,7 +490,15 @@ class DirectLoaderImpl implements DirectLoader {
 			installBlankChild: (iframe, parentUrl, topWin, parentFrame, signal) => {
 				if (signal.aborted) return;
 				try {
-					const win = iframe.contentWindow as
+					// Use the host realm's unhooked contentWindow getter so reading
+					// iframe.contentWindow never re-enters the parent frame's shim hook.
+					const cwGet = Reflect.getOwnPropertyDescriptor(
+						HTMLIFrameElement.prototype,
+						'contentWindow',
+					)?.get;
+					const win = (
+						cwGet ? Reflect.apply(cwGet, iframe, []) : iframe.contentWindow
+					) as
 						| (Window & typeof globalThis & Record<string | symbol, unknown>)
 						| null;
 					if (win) {
@@ -947,11 +974,12 @@ class DirectLoaderImpl implements DirectLoader {
 		inlinedStyles?: Map<string, string>,
 		cssBlobs?: Map<string, string>,
 		deferTrailingInline = false,
+		deferAllInline = false,
 	): string {
 		if (!html || !html.includes('<')) return html;
 		const key = this.obfuscateKey;
 		if (key) html = obfuscateHTMLTags(html, key);
-		let sawUncachedScript = false;
+		let sawUncachedScript = deferAllInline;
 
 		return html.replace(
 			RE_HTML_TOKEN,
@@ -966,15 +994,18 @@ class DirectLoaderImpl implements DirectLoader {
 				tagAttrs: string | undefined,
 				tagClose: string | undefined,
 			) => {
+				// Branch 0: HTML comment <!-- ... -->
+				if (
+					scriptAttrs === undefined &&
+					styleAttrs === undefined &&
+					linkAttrs === undefined &&
+					tag === undefined
+				) {
+					return full;
+				}
 				// Branch 1: <script ...>...</script>
 				if (scriptAttrs !== undefined) {
-					const typeMatch = RE_TYPE.exec(scriptAttrs);
-					const rawType = (
-						typeMatch?.[1] ??
-						typeMatch?.[2] ??
-						typeMatch?.[3] ??
-						''
-					)
+					const rawType = (extractTagAttr(scriptAttrs, 'type') ?? '')
 						.split(';')[0]!
 						.trim()
 						.toLowerCase();
@@ -982,11 +1013,8 @@ class DirectLoaderImpl implements DirectLoader {
 						return `<script${this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl)}>${scriptBody ?? ''}</script>`;
 					}
 					const isModule = rawType === 'module';
-					const srcMatch = RE_SRC.exec(scriptAttrs);
-					if (srcMatch) {
-						const rawSrc = unescapeAttrVal(
-							srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? '',
-						);
+					const rawSrc = extractTagAttr(scriptAttrs, 'src');
+					if (rawSrc !== null) {
 						const resolved = resolveMaybe(rawSrc, baseUrl);
 						if (!resolved) {
 							return `<script${this.obfuscateSimpleTagAttrs(scriptAttrs, baseUrl)}>${scriptBody ?? ''}</script>`;
@@ -995,7 +1023,7 @@ class DirectLoaderImpl implements DirectLoader {
 							inlinedScripts?.get(resolved) ??
 							this.cache.get(resolved)?.rewrittenJs;
 						const cleanAttrs = this.obfuscateSimpleTagAttrs(
-							scriptAttrs.replace(RE_STRIP_SRC, ''),
+							stripTagAttr(scriptAttrs, 'src'),
 							baseUrl,
 						);
 						if (cachedJs !== undefined) {
@@ -1012,7 +1040,7 @@ class DirectLoaderImpl implements DirectLoader {
 						this.rewriteScript(body, baseUrl, isModule),
 					);
 					if (deferTrailingInline && sawUncachedScript && !isModule) {
-						const clean = obfAttrs.replace(RE_STRIP_TYPE, '');
+						const clean = stripTagAttr(obfAttrs, 'type');
 						return `<script${clean} ${ATTR_SCRIPT_INLINE}="1" type="application/x-d-in">${rewritten}</script>`;
 					}
 					return `<script${obfAttrs}>${rewritten}</script>`;
@@ -1026,30 +1054,23 @@ class DirectLoaderImpl implements DirectLoader {
 
 				// Branch 3: <link ...>
 				if (linkAttrs !== undefined) {
-					const hrefMatch = RE_HREF.exec(linkAttrs);
-					if (!RE_REL_STYLESHEET.test(linkAttrs)) {
-						// Strip external href from preload/prefetch/icon/modulepreload so
+					const rawHref = extractTagAttr(linkAttrs, 'href');
+					const rawRel = (extractTagAttr(linkAttrs, 'rel') ?? '').toLowerCase();
+					if (!/\bstylesheet\b/.test(rawRel)) {
+						// Strip external href/imagesrcset from preload/prefetch/icon/modulepreload/compression-dictionary so
 						// browser never issues direct unproxied requests.
-						if (hrefMatch) {
-							const rawHref = unescapeAttrVal(
-								hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '',
-							);
-							if (resolveMaybe(rawHref, baseUrl)) {
-								const clean = this.obfuscateSimpleTagAttrs(
-									linkAttrs.replace(RE_STRIP_HREF, ''),
-									baseUrl,
-								);
-								return `<link${clean}>`;
-							}
+						let cleaned = linkAttrs;
+						if (rawHref !== null && resolveMaybe(rawHref, baseUrl)) {
+							cleaned = stripTagAttr(cleaned, 'href');
 						}
+						if (extractTagAttr(cleaned, 'imagesrcset') !== null) {
+							cleaned = stripTagAttr(cleaned, 'imagesrcset');
+						}
+						return `<link${this.obfuscateSimpleTagAttrs(cleaned, baseUrl)}>`;
+					}
+					if (rawHref === null) {
 						return `<link${this.obfuscateSimpleTagAttrs(linkAttrs, baseUrl)}>`;
 					}
-					if (!hrefMatch) {
-						return `<link${this.obfuscateSimpleTagAttrs(linkAttrs, baseUrl)}>`;
-					}
-					const rawHref = unescapeAttrVal(
-						hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '',
-					);
 					const resolved = resolveMaybe(rawHref, baseUrl);
 					if (!resolved) {
 						return `<link${this.obfuscateSimpleTagAttrs(linkAttrs, baseUrl)}>`;
@@ -1061,7 +1082,7 @@ class DirectLoaderImpl implements DirectLoader {
 						return `<style>${cachedCss}</style>`;
 					}
 					const cleanAttrs = this.obfuscateSimpleTagAttrs(
-						linkAttrs.replace(RE_STRIP_HREF, ''),
+						stripTagAttr(linkAttrs, 'href'),
 						baseUrl,
 					);
 					return `<link${cleanAttrs} ${ATTR_LINK_HREF}="${escapeAttrVal(resolved)}">`;
@@ -1070,13 +1091,36 @@ class DirectLoaderImpl implements DirectLoader {
 				// Branch 4: general opening tag <tag attrs>
 				if (tag === undefined || tagAttrs === undefined) return full;
 				const lowerTag = tag.toLowerCase();
-				if (
-					lowerTag === 'script' ||
-					lowerTag === 'style' ||
-					lowerTag === 'link'
-				)
+				if (lowerTag === 'script') {
+					// Unclosed or self-closing <script src="..."> that missed Branch 1:
+					// never emit a raw external src attribute to the browser.
+					const rawSrc = extractTagAttr(tagAttrs, 'src');
+					if (rawSrc !== null) {
+						const resolved = resolveMaybe(rawSrc, baseUrl);
+						if (resolved) {
+							const rawType = (extractTagAttr(tagAttrs, 'type') ?? '')
+								.split(';')[0]!
+								.trim()
+								.toLowerCase();
+							const cleanAttrs = this.obfuscateSimpleTagAttrs(
+								stripTagAttr(tagAttrs, 'src'),
+								baseUrl,
+							);
+							const modAttr =
+								rawType === 'module' ? ` ${ATTR_SCRIPT_MODULE}="1"` : '';
+							return `<script${cleanAttrs} ${ATTR_SCRIPT_SRC}="${escapeAttrVal(resolved)}"${modAttr}${tagClose ?? ''}>`;
+						}
+					}
 					return full;
+				}
+				if (lowerTag === 'style' || lowerTag === 'link') return full;
 				if (lowerTag === 'base') return '';
+				if (lowerTag === 'meta') {
+					const equiv = (extractTagAttr(tagAttrs, 'http-equiv') ?? '')
+						.trim()
+						.toLowerCase();
+					if (equiv === 'refresh') return '';
+				}
 				const isMedia = MEDIA_TAGS.has(lowerTag);
 				let extraAttrs = '';
 				const rewrittenAttrs = tagAttrs.replace(
@@ -1137,6 +1181,16 @@ class DirectLoaderImpl implements DirectLoader {
 							}
 						}
 						if (lower === 'src' && lowerTag === 'iframe') {
+							const trimmed = val.trim();
+							const lowerVal = trimmed.toLowerCase();
+							if (!trimmed || lowerVal === 'about:blank') {
+								// Strip blank src so Firefox does not queue an async about:blank
+								// navigation that wipes the child frame's shimmed realm.
+								return '';
+							}
+							if (lowerVal.startsWith('javascript:')) {
+								return ` ${ATTR_FRAME_SRC}="${escapeAttrVal(trimmed)}"`;
+							}
 							const resolved = resolveMaybe(val, baseUrl);
 							if (resolved) {
 								return ` ${ATTR_FRAME_SRC}="${escapeAttrVal(resolved)}"`;
@@ -1228,15 +1282,16 @@ class DirectLoaderImpl implements DirectLoader {
 			const inlineStyle = m[4] ?? m[5];
 
 			if (scriptAttrs !== undefined) {
-				const srcMatch = RE_SRC.exec(scriptAttrs);
-				if (!srcMatch) continue;
-				const resolved = resolveMaybe(
-					unescapeAttrVal(srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? ''),
-					baseUrl,
-				);
+				const rawSrc = extractTagAttr(scriptAttrs, 'src');
+				if (rawSrc === null) continue;
+				const resolved = resolveMaybe(rawSrc, baseUrl);
 				if (!resolved || seen.has(`s:${resolved}`)) continue;
 				seen.add(`s:${resolved}`);
-				const isModule = RE_TYPE_MODULE.test(scriptAttrs);
+				const rawType = (extractTagAttr(scriptAttrs, 'type') ?? '')
+					.split(';')[0]!
+					.trim()
+					.toLowerCase();
+				const isModule = rawType === 'module';
 				tasks.push(
 					this.fetchScript(resolved, isModule, signal)
 						.then((code) => {
@@ -1245,13 +1300,11 @@ class DirectLoaderImpl implements DirectLoader {
 						.catch(() => {}),
 				);
 			} else if (linkAttrs !== undefined) {
-				if (!RE_REL_STYLESHEET.test(linkAttrs)) continue;
-				const hrefMatch = RE_HREF.exec(linkAttrs);
-				if (!hrefMatch) continue;
-				const resolved = resolveMaybe(
-					unescapeAttrVal(hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? ''),
-					baseUrl,
-				);
+				const rawRel = (extractTagAttr(linkAttrs, 'rel') ?? '').toLowerCase();
+				if (!/\bstylesheet\b/.test(rawRel)) continue;
+				const rawHref = extractTagAttr(linkAttrs, 'href');
+				if (rawHref === null) continue;
+				const resolved = resolveMaybe(rawHref, baseUrl);
 				if (!resolved || seen.has(`c:${resolved}`)) continue;
 				seen.add(`c:${resolved}`);
 				tasks.push(
@@ -1353,8 +1406,13 @@ class DirectLoaderImpl implements DirectLoader {
 		);
 		const tRewrite = performance.now();
 
-		const win = iframe.contentWindow as
-			(Window & typeof globalThis & Record<string | symbol, unknown>) | null;
+		const cwGet = Reflect.getOwnPropertyDescriptor(
+			HTMLIFrameElement.prototype,
+			'contentWindow',
+		)?.get;
+		const win = (
+			cwGet ? Reflect.apply(cwGet, iframe, []) : iframe.contentWindow
+		) as (Window & typeof globalThis & Record<string | symbol, unknown>) | null;
 		if (!win) {
 			const err = new Error(
 				'direct: iframe must be attached to a document or shadow root before mount()',
