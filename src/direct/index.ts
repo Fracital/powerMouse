@@ -549,6 +549,8 @@ class DirectLoaderImpl implements DirectLoader {
 					init?.signal,
 				);
 				const { headers, setCookies } = normalizeHeaders(resp.headers);
+				delete headers['use-as-dictionary'];
+				delete headers['available-dictionary'];
 				for (let i = 0; i < setCookies.length; i++) {
 					this.cookies.setFromHeader(currentUrl, setCookies[i]!, false);
 				}

@@ -2115,12 +2115,16 @@ export function installDirectShim(
 			}
 			const rel = Reflect.apply(nativeGetAttr, linkEl, ['rel']) as
 				string | null;
-			const href =
-				pendingLinkHref.get(linkEl) ||
-				(Reflect.apply(nativeGetAttr, linkEl, ['href']) as string | null);
+			const rawAttrHref = Reflect.apply(nativeGetAttr, linkEl, ['href']) as
+				string | null;
+			if (rawAttrHref && isExternalUrl(rawAttrHref)) {
+				const resolved = resolveUrl(rawAttrHref);
+				pendingLinkHref.set(linkEl, resolved);
+				Reflect.apply(nativeRemoveAttr, linkEl, ['href']);
+			}
+			const href = pendingLinkHref.get(linkEl) || rawAttrHref;
 			if (isStylesheetRel(rel) && href && isExternalUrl(href)) {
 				const resolved = resolveUrl(href);
-				pendingLinkHref.delete(linkEl);
 				loadDirectStylesheet(linkEl, resolved);
 			}
 		} else if (tag === 'IFRAME') {

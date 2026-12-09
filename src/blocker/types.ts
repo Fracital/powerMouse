@@ -79,6 +79,12 @@ export interface AdSlotHandle extends AdSlotInfo {
 	 * to the original collapsed ad container without mutating the page's DOM.
 	 */
 	mount(url: string, options?: AdSlotMountOptions): void;
+	/**
+	 * Create an empty replacement iframe inside the closed ShadowRoot and hand
+	 * it directly to the host window for zero-SW mounting (e.g. `DirectLoader`).
+	 * Resolves to `null` when the proxied frame is cross-origin or detached.
+	 */
+	ensureFrame(options?: AdSlotMountOptions): Promise<HTMLIFrameElement | null>;
 	/** Reveal a mounted slot (when mounted with `waitForReady: true`). */
 	reveal(): void;
 	/** Keep the slot collapsed (`display: none !important`) and remove any mounted creative. */

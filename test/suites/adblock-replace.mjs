@@ -187,6 +187,16 @@ try {
 		};
 
 		first.reveal();
+		const directEl = await second.ensureFrame({ waitForReady: true });
+		let ensureFrameOk = false;
+		if (directEl && directEl.tagName === 'IFRAME' && directEl.contentDocument) {
+			directEl.contentDocument.open();
+			directEl.contentDocument.write('<div id="direct-ok">direct</div>');
+			directEl.contentDocument.close();
+			ensureFrameOk =
+				directEl.contentDocument.getElementById('direct-ok')?.textContent ===
+				'direct';
+		}
 		second.mount(`${fix}/creative.html?slot=2`);
 		await new Promise((r) => setTimeout(r, 150));
 		const csAfter = hostBeforeReveal
@@ -271,6 +281,7 @@ try {
 			preState,
 			beforeReveal,
 			afterReveal,
+			ensureFrameOk,
 			secondAfterCollapse,
 			afterBlockMode,
 			afterDisable,
@@ -326,6 +337,10 @@ try {
 	ok(
 		'adblock: { mode: "replace" } boots cleanly with default snapshot enabled',
 		result.replaceUsesSnapshot === true,
+	);
+	ok(
+		'AdSlotHandle.ensureFrame() hands same-origin ShadowRoot iframe to host',
+		result.ensureFrameOk === true,
 	);
 	ok(
 		'reveal() restores normal flow at IAB dimensions without mutating original ad slot',

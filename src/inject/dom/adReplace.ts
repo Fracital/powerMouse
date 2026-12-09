@@ -25,6 +25,12 @@ export type AdReplaceCommand =
 			url: string;
 			options?: AdSlotMountOptions;
 	  }
+	| {
+			type: 'ensureFrame';
+			slotId: string;
+			key: string;
+			options?: AdSlotMountOptions;
+	  }
 	| { type: 'reveal'; slotId: string }
 	| { type: 'collapse'; slotId: string };
 
@@ -144,7 +150,15 @@ export interface AdSlotVisibility {
 	hidden: boolean;
 }
 
-export type AdReplaceEvent = AdSlotDiscovered | AdSlotVisibility;
+export interface AdSlotEnsureFrameResult {
+	type: 'ensureFrameResult';
+	slotId: string;
+	key: string;
+	ok: boolean;
+}
+
+export type AdReplaceEvent =
+	AdSlotDiscovered | AdSlotVisibility | AdSlotEnsureFrameResult;
 
 export function createAdReplace(
 	natives: Natives,
@@ -671,14 +685,14 @@ export function createAdReplace(
 		record: SlotRecord,
 		url: string,
 		options?: AdSlotMountOptions,
-	) => {
-		if (destroyed) return;
+	): HTMLIFrameElement | null => {
+		if (destroyed) return null;
 		if (!connected(record.origin) || !parentOf(record.origin)) {
 			collapseSlot(record);
 			slots.delete(record.slotId);
 			scanCount = 0;
 			scheduleScan();
-			return;
+			return null;
 		}
 		collapseSlot(record);
 		if (options?.width && options.width > 0) record.width = options.width;
@@ -729,20 +743,24 @@ export function createAdReplace(
 		if (options?.sandbox)
 			Reflect.apply(natives.setAttribute, iframe, ['sandbox', options.sandbox]);
 
-		if (!options?.waitForReady) {
+		if (url && !options?.waitForReady) {
 			Reflect.apply(natives.addEventListener, iframe, [
 				'load',
 				ownCallback(() => revealHost(record)),
 				{ once: true },
 			]);
 		}
-		// Set src through the pristine native HTMLIFrameElement.prototype.src
-		// setter so STomp's DOM hooks never rewrite the host's first-party ad URL.
-		Reflect.apply(natives.iframeSrcSet, iframe, [url]);
+		if (url) {
+			// Set src through the pristine native HTMLIFrameElement.prototype.src
+			// setter so STomp's DOM hooks never rewrite the host's first-party ad URL.
+			Reflect.apply(natives.iframeSrcSet, iframe, [url]);
+		}
 		Reflect.apply(natives.appendChild, shadow, [iframe]);
 		const anchor = visibleAnchor(record.origin);
 		Reflect.apply(natives.insertAdjacentElement, anchor, ['afterend', host]);
 		record.host = host;
+		if (!url && options?.waitForReady === false) revealHost(record);
+		return iframe;
 	};
 
 	// Rescan when stylesheets finish loading so slots that measured 0x0 during
@@ -833,11 +851,71 @@ export function createAdReplace(
 		},
 		scan: scheduleScan,
 		command(msg: AdReplaceCommand) {
-			if (destroyed) return;
+			if (destroyed) {
+				if (msg.type === 'ensureFrame') {
+					emit({
+						type: 'ensureFrameResult',
+						slotId: msg.slotId,
+						key: msg.key,
+						ok: false,
+					});
+				}
+				return;
+			}
 			const record = slots.get(msg.slotId);
-			if (!record) return;
+			if (!record) {
+				if (msg.type === 'ensureFrame') {
+					emit({
+						type: 'ensureFrameResult',
+						slotId: msg.slotId,
+						key: msg.key,
+						ok: false,
+					});
+				}
+				return;
+			}
 			if (msg.type === 'mount') mountSlot(record, msg.url, msg.options);
-			else if (msg.type === 'reveal') revealHost(record);
+			else if (msg.type === 'ensureFrame') {
+				const iframe = mountSlot(record, '', {
+					waitForReady: true,
+					...msg.options,
+				});
+				let delivered = false;
+				if (iframe) {
+					let cur: Window = global as unknown as Window;
+					const getParent = natives.windowParent;
+					for (let depth = 0; depth < 12; depth++) {
+						let next: Window | null;
+						try {
+							next = getParent
+								? (Reflect.apply(getParent, cur, []) as Window | null)
+								: cur.parent;
+						} catch {
+							break;
+						}
+						if (!next || next === cur) break;
+						cur = next;
+						try {
+							const cb = (cur as unknown as Record<string, unknown>)[msg.key];
+							if (typeof cb === 'function') {
+								Reflect.apply(cb as (el: HTMLIFrameElement) => void, cur, [
+									iframe,
+								]);
+								delivered = true;
+								break;
+							}
+						} catch {
+							// cross-origin parent; keep walking or stop
+						}
+					}
+				}
+				emit({
+					type: 'ensureFrameResult',
+					slotId: msg.slotId,
+					key: msg.key,
+					ok: delivered,
+				});
+			} else if (msg.type === 'reveal') revealHost(record);
 			else if (msg.type === 'collapse') {
 				collapseSlot(record);
 				slots.delete(msg.slotId);

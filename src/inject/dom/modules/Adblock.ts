@@ -164,6 +164,7 @@ export interface Natives {
 	contains: Function;
 	elementQueryOne: Function;
 	MessageChannel: typeof MessageChannel;
+	windowParent: Getter | undefined;
 }
 
 function takeNatives(global: typeof globalThis): Natives {
@@ -253,6 +254,9 @@ function takeNatives(global: typeof globalThis): Natives {
 		contains: node.contains,
 		elementQueryOne: element.querySelector,
 		MessageChannel: global.MessageChannel,
+		windowParent: (Reflect.getOwnPropertyDescriptor(global, 'parent')?.get ??
+			Reflect.getOwnPropertyDescriptor(global.Window?.prototype ?? {}, 'parent')
+				?.get) as Getter | undefined,
 	};
 }
 

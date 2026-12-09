@@ -181,6 +181,7 @@ try {
 <html>
 <head>
 	<link rel="preload" as="image" href="https://ads.example.test/preload.png">
+	<link rel="compression-dictionary" href="https://ads.example.test/dict-initial">
 	<link rel="stylesheet" href="https://ads.example.test/main.css">
 	<style id="ad-css">.ad-initial { display: none; }</style>
 </head>
@@ -347,7 +348,11 @@ try {
 
 			setTimeout('window.__stEval = location.hostname;', 0);
 
-			// 9. JS inline style url() & FontFace
+			// 9. JS inline style url(), FontFace, and dynamic compression-dictionary <link>
+			const dictLink = document.createElement('link');
+			dictLink.rel = 'compression-dictionary';
+			dictLink.href = 'https://ads.example.test/dict-dynamic';
+			document.head.appendChild(dictLink);
 			document.getElementById('js-bg').style.backgroundImage = 'url(https://ads.example.test/bg2.png)';
 			document.getElementById('js-bg-setprop').style.setProperty('background-image', 'url(https://ads.example.test/bg3.png)');
 			try {

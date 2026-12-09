@@ -1246,6 +1246,71 @@ function registrationWorker(
 	return worker;
 }
 
+export interface DirectTransportInit {
+	/** URL of `transportWorker.js` (e.g. `/vendor/rt/tw.<stamp>.js`) */
+	worker: string | URL;
+	/** Transport descriptor (same shape as `StompController` `transport`, including `http3`, `webTransport`, `transparentDomains`) */
+	transport: TransportDescriptor;
+	/** Optional callback for WebTransport / WebSocket carrier updates */
+	onCarrier?: (info: CarrierInfo) => void;
+	/** Optional callback for transport log notes */
+	onNote?: (note: TransportNote) => void;
+	/** Enable verbose transport logging inside the worker */
+	debugTransport?: boolean;
+}
+
+export interface DirectTransport extends ProxyTransport {
+	/** Terminate the dedicated transport worker and close its RPC channel */
+	dispose(): void;
+}
+
+/**
+ * Start a standalone dedicated `transportWorker.js` with zero Service Worker
+ * registration and return a `ProxyTransport` (backed by `RemoteTransport`)
+ * suitable for `createDirectLoader({ transport })`. Supports off-main-thread
+ * Epoxy TLS, WebTransport/HTTP3, and `0xE5` `transparentDomains`.
+ */
+export async function createDirectTransport(
+	init: DirectTransportInit,
+): Promise<DirectTransport> {
+	const workerUrl = new URL(init.worker, location.href);
+	const tw = new TransportWorker(
+		workerUrl,
+		async (_url, headers) => headers,
+		() => {},
+		undefined,
+		init.onCarrier,
+		init.onNote,
+	);
+	if (init.debugTransport) tw.debugTransport(true);
+	const descriptor = resolveHttp3(
+		{
+			...init.transport,
+			module: new URL(init.transport.module, location.href).href,
+		},
+		location.href,
+	);
+	try {
+		await tw.init(descriptor);
+	} catch (err) {
+		tw.terminate();
+		throw err;
+	}
+	const port = tw.serve();
+	const remote = new RemoteTransport(port) as unknown as DirectTransport;
+	await remote.init();
+	remote.dispose = () => {
+		try {
+			tw.goodbye();
+		} catch {
+			// ignore
+		}
+		port.close();
+		tw.terminate();
+	};
+	return remote;
+}
+
 export type { StaleInfo };
 /** the build this controller bundle came from (version plus commit, or the package version); `controller.build` carries it too */
 export { BUILD } from '../version';
@@ -2321,11 +2386,21 @@ export class StompController extends EventTarget {
 					typeof payload?.url === 'string' ? payload.url : (frame.url ?? '');
 				const frameIdx = this.frames.indexOf(frame);
 				const frameId = frameIdx >= 0 ? `frame-${frameIdx}` : 'frame';
+				const pendingEnsureFrames = new Map<
+					string,
+					(el: HTMLIFrameElement | null) => void
+				>();
+				const clearEnsureFrames = () => {
+					for (const resolve of pendingEnsureFrames.values()) resolve(null);
+					pendingEnsureFrames.clear();
+				};
 				port.onmessage = (msgEvent) => {
 					const msg = msgEvent.data as {
 						type?: string;
 						hidden?: boolean;
 						slotId?: string;
+						key?: string;
+						ok?: boolean;
 						kind?: AdSlotKind;
 						width?: number;
 						height?: number;
@@ -2333,10 +2408,19 @@ export class StompController extends EventTarget {
 					} | null;
 					if (!msg) return;
 					if (msg.type === 'close') {
+						clearEnsureFrames();
 						port.onmessage = null;
 						port.close();
 						if (this.#adblockPorts.get(frame) === port)
 							this.#adblockPorts.delete(frame);
+						return;
+					}
+					if (msg.type === 'ensureFrameResult' && typeof msg.key === 'string') {
+						const finish = pendingEnsureFrames.get(msg.key);
+						if (finish && !msg.ok) {
+							pendingEnsureFrames.delete(msg.key);
+							finish(null);
+						}
 						return;
 					}
 					if (msg.type === 'visibility') {
@@ -2374,6 +2458,49 @@ export class StompController extends EventTarget {
 								options,
 							});
 						},
+						ensureFrame: (options) =>
+							new Promise<HTMLIFrameElement | null>((resolve) => {
+								const bytes = new Uint8Array(16);
+								crypto.getRandomValues(bytes);
+								let hex = '';
+								for (let i = 0; i < bytes.length; i++) {
+									hex += bytes[i]!.toString(16).padStart(2, '0');
+								}
+								const key = `__adFrame_${hex}`;
+								let settled = false;
+								const cleanup = () => {
+									pendingEnsureFrames.delete(key);
+									clearTimeout(timer);
+									try {
+										delete (globalThis as Record<string, unknown>)[key];
+									} catch {
+										// ignore
+									}
+								};
+								const finish = (el: HTMLIFrameElement | null) => {
+									if (settled) return;
+									settled = true;
+									cleanup();
+									resolve(el);
+								};
+								const timer = setTimeout(() => finish(null), 5000);
+								pendingEnsureFrames.set(key, finish);
+								Reflect.defineProperty(globalThis, key, {
+									value: (el: HTMLIFrameElement) => finish(el),
+									configurable: true,
+									enumerable: false,
+								});
+								try {
+									port.postMessage({
+										type: 'ensureFrame',
+										slotId,
+										key,
+										options,
+									});
+								} catch {
+									finish(null);
+								}
+							}),
 						reveal: () => {
 							port.postMessage({ type: 'reveal', slotId });
 						},
