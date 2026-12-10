@@ -125,7 +125,18 @@ export function createVirtualLocation(
 			return ctx.virtualUrl.hash;
 		},
 		set hash(v: string) {
+			const oldURL = ctx.virtualUrl.href;
 			ctx.virtualUrl.hash = v;
+			const newURL = ctx.virtualUrl.href;
+			if (newURL !== oldURL) {
+				try {
+					ctx.win.dispatchEvent(
+						new ctx.win.HashChangeEvent('hashchange', { oldURL, newURL }),
+					);
+				} catch {
+					// ignore
+				}
+			}
 		},
 		assign(url: string) {
 			ctx.navigate(String(url), false);

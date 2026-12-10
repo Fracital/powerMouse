@@ -4369,6 +4369,7 @@ export default class DocumentClient extends Client {
 	deobfuscateHTMLTags?: (html: string) => string;
 	obfuscateTagName?: (tag: string) => string;
 	deobfuscateTagName?: (tag: string) => string;
+	obfuscateId?: (id: string) => string;
 	/** @internal pristine Element.prototype.attachShadow from a fresh about:blank iframe realm */
 	pristineAttachShadow?: typeof Element.prototype.attachShadow;
 	/** large routed style texts this client made, the oldest out first */

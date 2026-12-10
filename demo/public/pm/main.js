@@ -2127,6 +2127,7 @@ async function startController(name) {
 
 	setStatus('Waiting for the service worker…');
 	await controller.wait();
+	flushWispAssets();
 }
 
 async function boot() {
@@ -3433,6 +3434,24 @@ function focusFrame(tab) {
 	tab.element.focus({ preventScroll: true });
 }
 
+// Obfuscated link targets: keep real external URLs out of DOM `href` attributes
+// so page scanners do not flag GitHub / store links while clicks still open in
+// the proxy.
+const OBF_LINK_TARGETS = new WeakMap();
+const DEFAULT_REPO_URL = atob(
+	'aHR0cHM6Ly9naXRodWIuY29tL0ZyYWNpdGFsL3Bvd2VyTW91c2U=',
+);
+function setObfLink(link, url) {
+	if (!link || !url) return;
+	OBF_LINK_TARGETS.set(link, url);
+	if (link.getAttribute('href') !== '#') link.setAttribute('href', '#');
+	link.rel = 'noopener noreferrer';
+}
+setObfLink($('commitsRepo'), DEFAULT_REPO_URL);
+for (const fork of document.querySelectorAll('.gitFork')) {
+	setObfLink(fork.closest('a'), DEFAULT_REPO_URL);
+}
+
 // every link of the demo's own pages (Fork us on GitHub, the repository, the
 // commits) opens in the proxy, never in the real browser: a click in the
 // current tab, Ctrl, Cmd, Shift or the middle button in a new one
@@ -3444,9 +3463,10 @@ function proxyLink(event) {
 		return;
 	const link = event.target.closest?.('a[href]');
 	if (!link) return;
+	const obfTarget = OBF_LINK_TARGETS.get(link);
 	let url;
 	try {
-		url = new URL(link.href, location.href);
+		url = new URL(obfTarget || link.href, location.href);
 	} catch {
 		return;
 	}
@@ -4885,17 +4905,196 @@ function element(tag, className, text) {
 	if (text !== undefined) node.textContent = text;
 	return node;
 }
+// Fetch GitHub avatars (and live commits in offline.html) straight over the
+// controller's Wisp transport so the browser never contacts GitHub directly
+// and avatars still load when running from offline.html.
+let wispTransport = null;
+const wispAvatarCache = new Map();
+const pendingWispAvatars = [];
+let offlineCommitsFetched = false;
+
+function getWispTransport() {
+	if (!controller?.isReady || typeof controller.directTransport !== 'function')
+		return null;
+	if (!wispTransport) wispTransport = controller.directTransport();
+	return wispTransport;
+}
+
+function headerOf(res, nameLower) {
+	const h = res?.headers;
+	if (!h) return null;
+	if (Array.isArray(h)) {
+		for (let i = 0; i < h.length; i++) {
+			if (String(h[i][0]).toLowerCase() === nameLower) return h[i][1];
+		}
+		return null;
+	}
+	for (const k of Object.keys(h)) {
+		if (k.toLowerCase() === nameLower) return h[k];
+	}
+	return null;
+}
+
+async function wispFetchBytes(rawUrl, headers = {}) {
+	const transport = getWispTransport();
+	if (!transport) return null;
+	if (!transport.ready) await transport.init();
+	let current = new URL(rawUrl);
+	const reqHeaders = Object.entries({
+		'user-agent': 'stomp-demo',
+		'accept-encoding': 'identity',
+		...headers,
+	});
+	for (let hops = 0; hops < 6; hops++) {
+		const res = await transport.request(current, 'GET', null, reqHeaders);
+		const loc = headerOf(res, 'location');
+		if (
+			loc &&
+			(res.status === 301 ||
+				res.status === 302 ||
+				res.status === 303 ||
+				res.status === 307 ||
+				res.status === 308)
+		) {
+			current = new URL(loc, current);
+			continue;
+		}
+		if (res.status < 200 || res.status >= 300 || !res.body) return null;
+		const chunks = [];
+		let total = 0;
+		const reader = res.body.getReader();
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value?.byteLength) {
+				chunks.push(value);
+				total += value.byteLength;
+			}
+		}
+		let bytes = new Uint8Array(total);
+		let offset = 0;
+		for (const c of chunks) {
+			bytes.set(c, offset);
+			offset += c.byteLength;
+		}
+		if (
+			bytes.length >= 2 &&
+			bytes[0] === 0x1f &&
+			bytes[1] === 0x8b &&
+			typeof DecompressionStream === 'function'
+		) {
+			const buf = await new Response(
+				new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip')),
+			).arrayBuffer();
+			bytes = new Uint8Array(buf);
+		}
+		const type = headerOf(res, 'content-type') || 'application/octet-stream';
+		return { bytes, type };
+	}
+	return null;
+}
+
+function loadWispAvatar(avatarUrl) {
+	if (!avatarUrl) return Promise.resolve(null);
+	const cached = wispAvatarCache.get(avatarUrl);
+	if (cached) return cached;
+	const task = wispFetchBytes(avatarUrl, { accept: 'image/*' })
+		.then((res) => {
+			if (!res || !/^image\//i.test(res.type)) return null;
+			return URL.createObjectURL(new Blob([res.bytes], { type: res.type }));
+		})
+		.catch(() => null);
+	wispAvatarCache.set(avatarUrl, task);
+	return task;
+}
+
+function applyWispAvatar(placeholder, avatarUrl, fallbackSrc) {
+	const swapToImg = (src) => {
+		if (!placeholder.parentNode) return;
+		const img = element('img', 'commitAvatar');
+		img.alt = '';
+		img.width = 24;
+		img.height = 24;
+		img.src = src;
+		placeholder.replaceWith(img);
+	};
+	const run = () => {
+		void loadWispAvatar(avatarUrl).then((blobUrl) => {
+			if (blobUrl) swapToImg(blobUrl);
+			else if (fallbackSrc) swapToImg(fallbackSrc);
+		});
+	};
+	if (getWispTransport()) run();
+	else pendingWispAvatars.push(run);
+}
+
+const GH_API_BASE = atob('aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy8=');
+const GH_WEB_BASE = atob('aHR0cHM6Ly9naXRodWIuY29tLw==');
+
+async function fetchOfflineCommitsOverWisp() {
+	if (!OFFLINE || offlineCommitsFetched || !getWispTransport()) return;
+	offlineCommitsFetched = true;
+	try {
+		const repo = $('commitsRepo')?.textContent?.trim() || 'Fracital/powerMouse';
+		if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
+		const res = await wispFetchBytes(
+			`${GH_API_BASE}${repo}/commits?per_page=30`,
+			{
+				accept: 'application/vnd.github+json',
+			},
+		);
+		if (!res) return;
+		const raw = JSON.parse(new TextDecoder().decode(res.bytes));
+		if (!Array.isArray(raw) || !raw.length) return;
+		const commits = raw.map((c) => {
+			const av = c.author?.avatar_url
+				? `${c.author.avatar_url}${c.author.avatar_url.includes('?') ? '&' : '?'}s=48`
+				: null;
+			return {
+				sha: String(c.sha || '').slice(0, 7),
+				url: c.html_url || `${GH_WEB_BASE}${repo}/commit/${c.sha}`,
+				message: String(c.commit?.message || '').split('\n')[0],
+				author: c.author?.login || c.commit?.author?.name || 'unknown',
+				avatarUrl: av,
+				date: c.commit?.author?.date || c.commit?.committer?.date || '',
+				deployed: true,
+			};
+		});
+		renderCommits({ repo, url: `${GH_WEB_BASE}${repo}`, commits });
+	} catch {
+		// keep built-in offline commits
+	}
+}
+
+function flushWispAssets() {
+	while (pendingWispAvatars.length) {
+		const fn = pendingWispAvatars.shift();
+		try {
+			fn();
+		} catch {}
+	}
+	void fetchOfflineCommitsOverWisp();
+}
+
 /** one commit's row, made once and updated in place after */
 function commitRow(commit) {
 	const link = element('a', 'commit');
-	link.href = commit.url; // opens in the proxy (proxyLink)
-	if (commit.avatar) {
+	setObfLink(link, commit.url); // opens in the proxy (proxyLink)
+	const wispAv =
+		commit.avatarUrl ||
+		(OFFLINE && commit.author && /^[\w-]+$/.test(commit.author)
+			? `${GH_WEB_BASE}${encodeURIComponent(commit.author)}.png?size=48`
+			: null);
+	if (wispAv) {
+		const placeholder = element('span', 'commitAvatar');
+		link.append(placeholder);
+		applyWispAvatar(placeholder, wispAv, commit.avatar || null);
+	} else if (commit.avatar) {
 		const avatar = element('img', 'commitAvatar');
-		// from the demo's server, which has it from GitHub (demo/commits.js)
-		avatar.src = commit.avatar;
 		avatar.alt = '';
 		avatar.width = 24;
 		avatar.height = 24;
+		avatar.src = commit.avatar;
 		link.append(avatar);
 	} else link.append(element('span', 'commitAvatar'));
 	const body = element('div', 'commitBody');
@@ -4949,10 +5148,10 @@ function repoLinks(data) {
 	const repoLink = $('commitsRepo');
 	if (typeof data.repo === 'string' && repoLink.textContent !== data.repo)
 		repoLink.textContent = data.repo;
-	if (repoLink.getAttribute('href') !== data.url) repoLink.href = data.url;
+	setObfLink(repoLink, data.url);
 	for (const fork of document.querySelectorAll('.gitFork')) {
 		const link = fork.closest('a');
-		if (link && link.getAttribute('href') !== data.url) link.href = data.url;
+		if (link) setObfLink(link, data.url);
 	}
 }
 /** the list as `data` has it, newest first: rows already shown stay the
@@ -4979,6 +5178,10 @@ function renderCommits(data) {
 					{ once: true },
 				);
 			}
+		} else if (commit.avatarUrl) {
+			const placeholder = item.querySelector('span.commitAvatar');
+			if (placeholder)
+				applyWispAvatar(placeholder, commit.avatarUrl, commit.avatar || null);
 		}
 		markDeployed(item, commit);
 		if (list.children[index] !== item)

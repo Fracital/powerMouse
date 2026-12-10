@@ -257,27 +257,47 @@ export function createCommits({
 		const committed = new Map();
 		for (const commit of [...theirs, ...(ours ?? [])])
 			committed.set(commit.sha, Date.parse(commit.committed) || 0);
-		for (const commit of theirs)
+		const wispAvatarUrl = (raw) => {
+			if (!raw || avatarHost !== 'https://avatars.githubusercontent.com')
+				return null;
+			try {
+				const u = new URL(raw);
+				if (u.origin !== avatarHost) return null;
+				u.searchParams.set('s', String(AVATAR_SIZE));
+				return u.href;
+			} catch {
+				return null;
+			}
+		};
+		for (const commit of theirs) {
+			const rawAvatar = commit.avatar || avatarOf(commit.email);
+			const avatarUrl = wispAvatarUrl(rawAvatar);
 			rows.set(commit.sha, {
 				sha: commit.sha.slice(0, 7),
 				url: commit.url,
 				message: commit.message,
 				author: commit.author,
-				avatar: avatarPath(commit.avatar || avatarOf(commit.email)),
+				avatar: avatarPath(rawAvatar),
+				...(avatarUrl && { avatarUrl }),
 				date: commit.date,
 				...(known && { deployed: local.history.has(commit.sha) }),
 			});
+		}
 		// this checkout's own rows are the same as with no GitHub at all
-		for (const commit of ours ?? [])
+		for (const commit of ours ?? []) {
+			const rawAvatar = avatarOf(commit.email);
+			const avatarUrl = wispAvatarUrl(rawAvatar);
 			rows.set(commit.sha, {
 				sha: commit.sha.slice(0, 7),
 				url: `https://github.com/${repo}/commit/${commit.sha}`,
 				message: commit.message,
 				author: commit.author,
-				avatar: avatarPath(avatarOf(commit.email)),
+				avatar: avatarPath(rawAvatar),
+				...(avatarUrl && { avatarUrl }),
 				date: commit.date,
 				deployed: true,
 			});
+		}
 		const commits = [...rows]
 			.sort(([a], [b]) => committed.get(b) - committed.get(a))
 			.slice(0, COMMITS)

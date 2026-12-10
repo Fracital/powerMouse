@@ -794,8 +794,18 @@ export default class FetchModule extends Module<Client> {
 				client.notifyResponse(jarChanges(res));
 
 				// the page's URL for the routed one (unrouteURL reads the routed
-				// prefix off the client, not this bundle's free `location`)
-				const routedURL = Reflect.apply(nativeResponseURL, res, []) as string;
+				// prefix off the client, not this bundle's free `location`). In
+				// offline.html, host.mjs constructs `new Response(...)` and defines
+				// the routed URL as an own data property; read and remove it so
+				// Response.prototype.url returns the unrouted page URL.
+				let routedURL = Reflect.apply(nativeResponseURL, res, []) as string;
+				if (!routedURL) {
+					const ownURL = Reflect.getOwnPropertyDescriptor(res, 'url');
+					if (ownURL && typeof ownURL.value === 'string') {
+						routedURL = ownURL.value;
+						Reflect.deleteProperty(res, 'url');
+					}
+				}
 				const pageURL = unrouteURL(client, routedURL) ?? routedURL;
 				responseURLs.set(res, pageURL);
 				// an answer of the page's emulated service worker says its own
@@ -812,17 +822,21 @@ export default class FetchModule extends Module<Client> {
 					// no URL: as another origin's
 				}
 				const type = Reflect.apply(nativeResponseType, res, []);
-				if (type === 'basic' && (finalOrigin !== own || url.origin !== own))
+				const effectiveBasic =
+					type === 'basic' || (type === 'default' && routedURL !== '');
+				if (effectiveBasic && (finalOrigin !== own || url.origin !== own))
 					responseTypes.set(res, mode === 'no-cors' ? 'opaque' : 'cors');
 				// a no-cors chain from this origin through another and back (A
 				// to B to A): its URLs are this origin's, the worker marks it
-				else if (type === 'basic' && mode === 'no-cors' && opaqueMarked(res))
+				else if (effectiveBasic && mode === 'no-cors' && opaqueMarked(res))
 					responseTypes.set(res, 'opaque');
 				// and a cors one through another origin and back is a cors
 				// response, as natively (the worker marks every cors answer of
 				// a chain that left the origin: CORS_MARKER)
-				else if (type === 'basic' && hasMark(res, CORS_MARKER))
+				else if (effectiveBasic && hasMark(res, CORS_MARKER))
 					responseTypes.set(res, 'cors');
+				else if (type === 'default' && routedURL !== '')
+					responseTypes.set(res, 'basic');
 
 				return res;
 			},

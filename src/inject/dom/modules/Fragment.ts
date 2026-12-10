@@ -223,23 +223,26 @@ export default class FragmentModule extends Module<DocumentClient> {
 			const directive = text.indexOf(':~:');
 			const written = directive === -1 ? text : text.slice(0, directive);
 			if (!written) return;
-			const live = `${base}#${written}`;
+			let decoded = written;
+			try {
+				decoded = decodeURIComponent(written);
+			} catch (error) {
+				// as written
+			}
+			const targetId = client.obfuscateId
+				? client.obfuscateId(decoded)
+				: decoded;
+			const live = `${base}#${client.obfuscateId ? targetId : written}`;
 			// what the fragment can scroll: the window and every box around
 			// the element it names
 			const positions: [Element | null, number, number][] = [];
 			if (!scroll) {
 				positions.push([null, global.scrollX, global.scrollY]);
-				let name = written;
-				try {
-					name = decodeURIComponent(written);
-				} catch (error) {
-					// as written
-				}
 				for (
 					let element: Element | null = Reflect.apply(
 						getElementById,
 						global.document,
-						[name],
+						[targetId],
 					);
 					element;
 					element = element.parentElement

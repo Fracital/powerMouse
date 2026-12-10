@@ -17,6 +17,7 @@ export const ATTR_FRAME_SRC = 'data-d-f';
 export const ATTR_FRAME_SRCDOC = 'data-d-sd';
 export const ATTR_SCRIPT_MODULE = 'data-d-m';
 export const ATTR_RAW_NAME = 'data-d-rn';
+export const ATTR_SCRIPT_CURSRC = 'data-d-cs';
 
 export const INTERNAL_ATTRS = new Set([
 	ATTR_SCRIPT_SRC,
@@ -31,6 +32,7 @@ export const INTERNAL_ATTRS = new Set([
 	ATTR_FRAME_SRCDOC,
 	ATTR_SCRIPT_MODULE,
 	ATTR_RAW_NAME,
+	ATTR_SCRIPT_CURSRC,
 ]);
 
 export const SINGLE_IDREF_ATTRS = new Set([
@@ -84,6 +86,11 @@ export const JS_MIME_TYPES = new Set([
 	'text/x-javascript',
 	'module',
 ]);
+
+export function isJsScriptType(type: string | null | undefined): boolean {
+	if (!type) return true;
+	return JS_MIME_TYPES.has(type.split(';')[0]!.trim().toLowerCase());
+}
 
 export function isObfuscatedNameTag(tag: string | undefined): boolean {
 	if (!tag) return false;

@@ -1027,7 +1027,7 @@ class DirectLoaderImpl implements DirectLoader {
 							baseUrl,
 						);
 						if (cachedJs !== undefined) {
-							return `<script${cleanAttrs}>${escapeScriptClose(cachedJs)}</script>`;
+							return `<script${cleanAttrs} data-d-cs="${escapeAttrVal(resolved)}">${escapeScriptClose(cachedJs)}</script>`;
 						}
 						sawUncachedScript = true;
 						const modAttr = isModule ? ` ${ATTR_SCRIPT_MODULE}="1"` : '';
@@ -1057,8 +1057,16 @@ class DirectLoaderImpl implements DirectLoader {
 					const rawHref = extractTagAttr(linkAttrs, 'href');
 					const rawRel = (extractTagAttr(linkAttrs, 'rel') ?? '').toLowerCase();
 					if (!/\bstylesheet\b/.test(rawRel)) {
-						// Strip external href/imagesrcset from preload/prefetch/icon/modulepreload/compression-dictionary so
-						// browser never issues direct unproxied requests.
+						// Drop preload/prefetch/preconnect/dns-prefetch/modulepreload/compression-dictionary
+						// hints completely so the browser neither issues direct unproxied requests
+						// nor logs "<link rel=preload> has an invalid href value".
+						if (
+							/\b(?:preload|prefetch|preconnect|dns-prefetch|modulepreload|compression-dictionary)\b/.test(
+								rawRel,
+							)
+						) {
+							return '';
+						}
 						let cleaned = linkAttrs;
 						if (rawHref !== null && resolveMaybe(rawHref, baseUrl)) {
 							cleaned = stripTagAttr(cleaned, 'href');
@@ -1079,7 +1087,11 @@ class DirectLoaderImpl implements DirectLoader {
 						inlinedStyles?.get(resolved) ??
 						this.cache.get(resolved)?.rewrittenCss;
 					if (cachedCss !== undefined) {
-						return `<style>${cachedCss}</style>`;
+						const mediaVal = extractTagAttr(linkAttrs, 'media');
+						const mediaAttr = mediaVal
+							? ` media="${escapeAttrVal(mediaVal)}"`
+							: '';
+						return `<style${mediaAttr}>${cachedCss}</style>`;
 					}
 					const cleanAttrs = this.obfuscateSimpleTagAttrs(
 						stripTagAttr(linkAttrs, 'href'),
@@ -1094,14 +1106,15 @@ class DirectLoaderImpl implements DirectLoader {
 				if (lowerTag === 'script') {
 					// Unclosed or self-closing <script src="..."> that missed Branch 1:
 					// never emit a raw external src attribute to the browser.
+					const rawType = (extractTagAttr(tagAttrs, 'type') ?? '')
+						.split(';')[0]!
+						.trim()
+						.toLowerCase();
+					if (!JS_MIME_TYPES.has(rawType)) return full;
 					const rawSrc = extractTagAttr(tagAttrs, 'src');
 					if (rawSrc !== null) {
 						const resolved = resolveMaybe(rawSrc, baseUrl);
 						if (resolved) {
-							const rawType = (extractTagAttr(tagAttrs, 'type') ?? '')
-								.split(';')[0]!
-								.trim()
-								.toLowerCase();
 							const cleanAttrs = this.obfuscateSimpleTagAttrs(
 								stripTagAttr(tagAttrs, 'src'),
 								baseUrl,
@@ -1217,10 +1230,21 @@ class DirectLoaderImpl implements DirectLoader {
 							return ` ${name}=${q}${encoded}${q}`;
 						}
 						if (key) {
-							if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
+							if (lower === 'for' && lowerTag === 'output') {
+								return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
+							}
+							if (
+								lower === 'id' ||
+								lower === 'slot' ||
+								SINGLE_IDREF_ATTRS.has(lower)
+							) {
 								return ` ${name}=${q}${obfuscateId(val, key)}${q}`;
 							}
-							if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
+							if (
+								lower === 'class' ||
+								lower === 'part' ||
+								LIST_IDREF_ATTRS.has(lower)
+							) {
 								return ` ${name}=${q}${obfuscateClassList(val, key)}${q}`;
 							}
 							if (
@@ -1282,15 +1306,16 @@ class DirectLoaderImpl implements DirectLoader {
 			const inlineStyle = m[4] ?? m[5];
 
 			if (scriptAttrs !== undefined) {
+				const rawType = (extractTagAttr(scriptAttrs, 'type') ?? '')
+					.split(';')[0]!
+					.trim()
+					.toLowerCase();
+				if (!JS_MIME_TYPES.has(rawType)) continue;
 				const rawSrc = extractTagAttr(scriptAttrs, 'src');
 				if (rawSrc === null) continue;
 				const resolved = resolveMaybe(rawSrc, baseUrl);
 				if (!resolved || seen.has(`s:${resolved}`)) continue;
 				seen.add(`s:${resolved}`);
-				const rawType = (extractTagAttr(scriptAttrs, 'type') ?? '')
-					.split(';')[0]!
-					.trim()
-					.toLowerCase();
 				const isModule = rawType === 'module';
 				tasks.push(
 					this.fetchScript(resolved, isModule, signal)

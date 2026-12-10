@@ -315,6 +315,108 @@ function opensWisp(transport: ProxyTransport): boolean {
 }
 
 /**
+ * Epoxy skips auto-decompression when a 200 response also carries
+ * Content-Range (a Cloudflare quirk seen on compressed SVGs/scripts).
+ * ServiceWorker-synthesized Responses are never decompressed by the browser,
+ * so peek the first 2 bytes of such streams and gunzip when raw gzip magic
+ * bytes (0x1f 0x8b) are still present.
+ */
+function decodeIfUndecodedGzip(
+	status: number,
+	headers: RawHeaders,
+	body: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+	if (status !== 200 || typeof DecompressionStream !== 'function') return body;
+	let isGzip = false;
+	let hasContentRange = false;
+	for (const [k, v] of headers) {
+		const lower = k.toLowerCase();
+		if (lower === 'content-encoding' && v.trim().toLowerCase() === 'gzip') {
+			isGzip = true;
+		} else if (lower === 'content-range') {
+			hasContentRange = true;
+		}
+	}
+	if (!isGzip || !hasContentRange) return body;
+	let reader: ReadableStreamDefaultReader<Uint8Array> | null = body.getReader();
+	let innerReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+	return new ReadableStream<Uint8Array>({
+		async pull(controller) {
+			try {
+				if (innerReader) {
+					const { value, done } = await innerReader.read();
+					if (done) {
+						controller.close();
+						return;
+					}
+					controller.enqueue(value);
+					return;
+				}
+				if (!reader) {
+					controller.close();
+					return;
+				}
+				const buffered: Uint8Array[] = [];
+				let total = 0;
+				while (total < 2) {
+					const { value, done } = await reader.read();
+					if (done) break;
+					if (value && value.byteLength > 0) {
+						buffered.push(value);
+						total += value.byteLength;
+					}
+				}
+				if (total === 0) {
+					controller.close();
+					return;
+				}
+				const b0 = buffered[0]![0];
+				const b1 =
+					buffered[0]!.byteLength >= 2 ? buffered[0]![1] : buffered[1]![0];
+				const srcReader = reader;
+				reader = null;
+				const combined = new ReadableStream<Uint8Array>({
+					start(c) {
+						for (const chunk of buffered) c.enqueue(chunk);
+					},
+					async pull(c) {
+						const { value, done } = await srcReader.read();
+						if (done) {
+							c.close();
+							return;
+						}
+						c.enqueue(value);
+					},
+					cancel(reason) {
+						return srcReader.cancel(reason);
+					},
+				});
+				const stream =
+					b0 === 0x1f && b1 === 0x8b
+						? combined.pipeThrough(
+								new DecompressionStream(
+									'gzip',
+								) as unknown as ReadableWritablePair<Uint8Array, Uint8Array>,
+							)
+						: combined;
+				innerReader = stream.getReader();
+				const { value, done } = await innerReader.read();
+				if (done) {
+					controller.close();
+					return;
+				}
+				controller.enqueue(value);
+			} catch (err) {
+				controller.error(err);
+			}
+		},
+		cancel(reason) {
+			return (innerReader ?? reader)?.cancel(reason);
+		},
+	});
+}
+
+/**
  * Load the transport and open its wisp connection now, before anything asks
  * for them. A transport did both on its first request: the first navigation
  * waited for epoxy's wasm module to load and compile and for the WebSocket
@@ -540,9 +642,13 @@ export default function serveTransport(
 				// connection that does not hold it back, is reset if its
 				// reader stops (boundedBody.ts)
 				if (plain.body instanceof ReadableStream) {
-					let body = boundedBody(
-						response,
-						resumableBody(transport, url, method, sent, response),
+					let body = decodeIfUndecodedGzip(
+						plain.status,
+						plain.headers,
+						boundedBody(
+							response,
+							resumableBody(transport, url, method, sent, response),
+						),
 					);
 					// a short body that is all here at once crosses with the
 					// headers, in one message, instead of on a port of its own

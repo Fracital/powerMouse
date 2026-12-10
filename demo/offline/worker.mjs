@@ -191,7 +191,10 @@ function requestOf(given) {
 	const init = {
 		method: given.method,
 		headers: given.headers,
-		credentials: given.credentials === 'omit' ? 'omit' : 'include',
+		credentials:
+			given.credentials === 'omit' || given.credentials === 'include'
+				? given.credentials
+				: 'same-origin',
 		cache: given.cache || 'default',
 		redirect: navigate ? 'manual' : given.redirect || 'follow',
 		integrity: given.integrity || '',
@@ -202,7 +205,15 @@ function requestOf(given) {
 			? { body: given.body, duplex: 'half' }
 			: {}),
 	};
-	if (!navigate && given.mode && given.mode !== 'same-origin')
+	// Never pass `mode: 'no-cors'` into `new Request(...)`: the Fetch no-cors
+	// guard strips internal `x-stomp-*` headers before serviceWorker.js sees them.
+	// `dress()` below sets `request.mode` to `given.mode`.
+	if (
+		!navigate &&
+		given.mode &&
+		given.mode !== 'same-origin' &&
+		given.mode !== 'no-cors'
+	)
 		init.mode = given.mode;
 	const request = new Request(given.url, init);
 	return dress(

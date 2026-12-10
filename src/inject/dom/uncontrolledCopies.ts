@@ -258,8 +258,8 @@ export function uncontrolledCopies(ctx: CopyContext) {
 			// ignore
 		}
 		return new RegExp(
-			`(url\\(\\s*["']?)((?:${escapedFull}${pathOnly})[^"'\\s)#]*)`,
-			'g',
+			`(url\\(\\s*["']?|@import\\s+["'])((?:${escapedFull}${pathOnly})[^"'\\s)#]*)`,
+			'gi',
 		);
 	};
 	/**
@@ -484,7 +484,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 				return null;
 			}
 			case 'script':
-				return element.getAttribute('type') === 'module'
+				return element.getAttribute('type')?.trim().toLowerCase() === 'module'
 					? 'script cors'
 					: `script ${mode(element)}`;
 			case 'link': {
@@ -521,7 +521,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 	 */
 	const cssLoadKind = (text: string, at: number, target: string): string => {
 		try {
-			const kind = new URL(target).pathname
+			const kind = new URL(target, scopePrefix(moduleClient)).pathname
 				.slice(moduleClient.directory.length)
 				.split('/')[0];
 			if (kind === 'css') return 'style no-cors';
@@ -545,7 +545,7 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		element: Element | null = null,
 	): RequestCredentials => {
 		let owner = element;
-		if (element?.localName === 'source') {
+		if (element?.localName === 'source' || element?.localName === 'track') {
 			const parent = element.parentElement;
 			owner =
 				parent?.localName === 'picture' ? parent.querySelector('img') : parent;
@@ -766,10 +766,12 @@ export function uncontrolledCopies(ctx: CopyContext) {
 		if (retried) state.retried = true;
 		states.set(attribute, state);
 		// a module script's copy is its graph's (./moduleGraph.ts): one that
-		// does not load gets a URL that fails, as its load does natively
+		// does not load gets a URL that fails, as its load does natively.
+		// Check type="module" explicitly so classic <script crossorigin> is
+		// never sent through the ES module graph loader.
 		const module =
 			element.localName === 'script' &&
-			loadKind(element, attribute) === 'script cors';
+			element.getAttribute('type')?.trim().toLowerCase() === 'module';
 		// markup the page writes: the element here is the clone the markup
 		// is rewritten on; the parser makes the real one, which gets its copy
 		// after the write (writtenLoads). A classic script is copied at once
@@ -892,9 +894,11 @@ export function uncontrolledCopies(ctx: CopyContext) {
 					),
 				);
 			else {
+				const prefixBase = scopePrefix(moduleClient);
+				const prefixOrigin = prefixBase.slice(0, -moduleClient.scope.length);
 				settle(
 					module || routed.startsWith('file:')
-						? `blob:${new URL(scopePrefix(moduleClient)).origin}/0`
+						? `blob:${prefixOrigin || 'null'}/0`
 						: routed,
 				);
 				release(state);

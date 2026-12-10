@@ -44,7 +44,10 @@ interface Fetched {
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function graph(client: DocumentClient) {
-	const origin = new URL(scopePrefix(client)).origin;
+	// Derive origin from scopePrefix string directly (not `new URL(...).origin`)
+	// because Firefox returns "null" for unpatched `file://` URLs.
+	const base = scopePrefix(client);
+	const origin = base.slice(0, -client.scope.length);
 	// a static import's route as the rewriter writes it, path-absolute or
 	// absolute, in its quotes
 	const ROUTED = new RegExp(
@@ -88,7 +91,7 @@ function graph(client: DocumentClient) {
 	const importsOf = async (text: string): Promise<Map<string, string>> => {
 		const found: [number, string, string | Promise<string | null>][] = [];
 		for (const { index, 2: route } of text.matchAll(ROUTED))
-			found.push([index, route, new URL(route, origin).href]);
+			found.push([index, route, new URL(route, base).href]);
 		for (const { index, 3: specifier } of text.matchAll(BARE))
 			if (BARE_SPECIFIER.test(specifier))
 				found.push([index, specifier, resolve(specifier)]);
@@ -323,7 +326,7 @@ function graph(client: DocumentClient) {
 				(async () => {
 					const route = BARE_SPECIFIER.test(specifier)
 						? await resolve(specifier)
-						: new URL(specifier, origin).href;
+						: new URL(specifier, base).href;
 					return route?.startsWith(`${origin}${client.directory}`)
 						? importIn(await load(route))
 						: // @ts-ignore

@@ -489,11 +489,13 @@ export function markupSinks(context: SinkContext) {
 			// a document cannot be copied: its children are, one by one,
 			// which is how the serializer writes a document; its
 			// xml-stylesheet PIs as the page wrote them
-			const xml = unrouteCSS(
-				client,
-				node.nodeType === 9
-					? Array.from(node.childNodes, one).join('')
-					: one(node as Node),
+			const xml = hooks.foldMarkup(
+				unrouteCSS(
+					client,
+					node.nodeType === 9
+						? Array.from(node.childNodes, one).join('')
+						: one(node as Node),
+				),
 			);
 			return xml.includes('<?xml-stylesheet')
 				? stylesheetPIs(client).fold(xml)

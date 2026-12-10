@@ -178,31 +178,33 @@ await waitActive(page, () => document.title === 'Example Domain').then(
 	(error) => ok('reload restores proxied page', false, error.message),
 );
 
-// the demo's own links (Fork us on GitHub, the repository, a commit) open
-// in the proxy, never in the real browser
-for (const [name, selector] of [
+// the demo's own links (Fork us on GitHub, the repository, a commit) keep
+// obfuscated `#` hrefs in the DOM and open in the proxy, never in the real browser
+for (const [name, selector, expectedPrefix] of [
+	['Fork us on GitHub', '.gitFork', 'https://github.com/Fracital/powerMouse'],
 	[
-		'Fork us on GitHub',
-		'a[href="https://github.com/Fracital/powerMouse"] .git',
+		'the repository link',
+		'#commitsRepo',
+		'https://github.com/Fracital/powerMouse',
 	],
-	['the repository link', '#commitsRepo'],
-	['a commit', '.commit'],
+	['a commit', '.commit', 'https://github.com/Fracital/powerMouse/commit/'],
 ]) {
 	if (!(await page.$(selector))) continue; // no commits offline
 	await page.click('#home');
 	await sleep(300);
-	const href = await page.$eval(
-		selector,
-		(node) => (node.closest('a') || node).href,
+	const rawHref = await page.$eval(selector, (node) =>
+		(node.closest('a') || node).getAttribute('href'),
 	);
+	ok(`${name} href is obfuscated in the DOM`, rawHref === '#', rawHref);
 	const pages = page.context().pages().length;
 	await page.click(selector);
 	// the address bar ends on the link's URL; the frame may report the page it
 	// is leaving first, so wait for the end, not a fixed time
 	await page
 		.waitForFunction(
-			(url) => document.querySelector('#omni input.omnibox').value === url,
-			href,
+			(prefix) =>
+				document.querySelector('#omni input.omnibox').value.startsWith(prefix),
+			expectedPrefix,
 			{ timeout: 15000 },
 		)
 		.catch(() => {});
@@ -213,9 +215,9 @@ for (const [name, selector] of [
 	ok(
 		`${name} opens in the proxy, not the real browser`,
 		shown.browser &&
-			shown.omni === href &&
+			shown.omni.startsWith(expectedPrefix) &&
 			page.context().pages().length === pages,
-		JSON.stringify({ href, ...shown }),
+		JSON.stringify({ expectedPrefix, ...shown }),
 	);
 }
 

@@ -167,7 +167,7 @@ function buildExtensionsPage() {
 			<nav class="xpSide" id="xpSide" aria-label="Extensions">
 				<button class="xpNav" type="button" data-nav="list">My extensions</button>
 				<button class="xpNav" type="button" data-nav="shortcuts">Keyboard shortcuts</button>
-				<p class="spSectionNote xpStoreNote">Discover more extensions and themes on the <a class="xpLink" id="xpStoreLink" href="${XP_STORE_LINK}" target="_blank">Chrome Web Store</a></p>
+				<p class="spSectionNote xpStoreNote">Discover more extensions and themes on the <a class="xpLink" id="xpStoreLink" href="#">Chrome Web Store</a></p>
 			</nav>
 			<div class="spBody xpMain" id="xpMain">
 				<div id="xpListView">
@@ -198,6 +198,9 @@ function buildExtensionsPage() {
 			</div>
 		</div>`;
 	xpPart('#spClose').addEventListener('click', closeShieldsPage);
+	const storeLink = xpPart('#xpStoreLink');
+	if (storeLink && typeof setObfLink === 'function')
+		setObfLink(storeLink, XP_STORE_LINK);
 	const search = xpPart('#xpSearch');
 	search.value = XP.query;
 	// (typing in the search from another view goes back to the list, as Chrome's)

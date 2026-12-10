@@ -349,7 +349,7 @@ function shapeWrite(
 				out.push(
 					reshape(
 						record,
-						name,
+						state.deobfName ? state.deobfName(name) : name,
 						wantsOldValue(state, target) ? pageBefore() : null,
 					),
 				);
@@ -363,7 +363,7 @@ function shapeWrite(
 		out.push(
 			reshape(
 				record,
-				attribute,
+				state.deobfName ? state.deobfName(attribute) : attribute,
 				wantsOldValue(state, node) ? pageOldValue(state, records, i) : null,
 			),
 		);

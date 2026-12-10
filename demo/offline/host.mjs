@@ -148,7 +148,9 @@ async function requestFields(request, extra) {
 						const path = localPath(referrer);
 						return path === null ? referrer : toWorker(path);
 					})()
-				: '',
+				: referrer === 'about:client'
+					? `${OWN}/`
+					: '',
 		referrerPolicy: request.referrerPolicy,
 		destination: '',
 		...extra,
@@ -183,16 +185,35 @@ function responseOf(answer, realm = globalThis, url = '', redirected = false) {
  */
 async function workerFetch(request, clientId, realm = globalThis, load = null) {
 	const signal = request.signal;
-	if (signal?.aborted) {
-		throw new realm.DOMException('The operation was aborted.', 'AbortError');
-	}
+	const abortError = () =>
+		signal?.reason !== undefined
+			? signal.reason
+			: new realm.DOMException('The operation was aborted.', 'AbortError');
+	if (signal?.aborted) throw abortError();
 	let fields = await requestFields(request, { clientId, ...load });
 	let redirected = false;
 	for (let hop = 0; hop < 20; hop++) {
-		const answer = await emulated.request(fields);
+		const reqFields = fields.body
+			? { ...fields, body: fields.body.slice(0) }
+			: fields;
+		let answer;
+		if (signal) {
+			let onAbort;
+			const aborted = new Promise((_, reject) => {
+				onAbort = () => reject(abortError());
+				signal.addEventListener('abort', onAbort, { once: true });
+			});
+			try {
+				answer = await Promise.race([emulated.request(reqFields), aborted]);
+			} finally {
+				signal.removeEventListener('abort', onAbort);
+			}
+		} else {
+			answer = await emulated.request(reqFields);
+		}
 		if (signal?.aborted) {
 			answer.body?.cancel().catch(() => {});
-			throw new realm.DOMException('The operation was aborted.', 'AbortError');
+			throw abortError();
 		}
 		if (REDIRECTS.has(answer.status) && !answer.error) {
 			if (fields.redirect === 'error') {
@@ -207,7 +228,9 @@ async function workerFetch(request, clientId, realm = globalThis, load = null) {
 					answer.body?.cancel().catch(() => {});
 					const next = new URL(location, fields.url).href;
 					const toGet =
-						answer.status === 303 ||
+						(answer.status === 303 &&
+							fields.method !== 'GET' &&
+							fields.method !== 'HEAD') ||
 						((answer.status === 301 || answer.status === 302) &&
 							fields.method === 'POST');
 					if (localPath(next) === null) return realm.fetch(next);

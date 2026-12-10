@@ -147,16 +147,20 @@ await page
 		timeout: 10000,
 	})
 	.catch(() => {});
-const avatars = await page.evaluate(() => ({
-	rows: document.querySelectorAll('#commitList li').length,
-	images: document.querySelectorAll('#commitList img').length,
-	spans: document.querySelectorAll('#commitList span.commitAvatar').length,
-}));
+const avatars = await page.evaluate(() => {
+	const imgs = [...document.querySelectorAll('#commitList img.commitAvatar')];
+	return {
+		rows: document.querySelectorAll('#commitList li').length,
+		images: imgs.length,
+		directExternal: imgs.filter((img) => !img.src.startsWith('blob:')).length,
+		spans: document.querySelectorAll('#commitList span.commitAvatar').length,
+	};
+});
 ok(
-	'the commit list has no avatars, an empty span in each row, and the file names no avatar host',
+	'the commit list never loads avatars directly from GitHub and the file names no avatar host',
 	avatars.rows > 0 &&
-		avatars.images === 0 &&
-		avatars.spans === avatars.rows &&
+		avatars.directExternal === 0 &&
+		avatars.images + avatars.spans === avatars.rows &&
 		!readFileSync(file, 'utf8').includes('avatars.githubusercontent.com'),
 	JSON.stringify(avatars),
 );

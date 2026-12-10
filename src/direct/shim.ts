@@ -34,6 +34,7 @@ import {
 	ATTR_MEDIA_SRC,
 	ATTR_POSTER,
 	ATTR_RAW_NAME,
+	ATTR_SCRIPT_CURSRC,
 	ATTR_SCRIPT_INLINE,
 	ATTR_SCRIPT_MODULE,
 	ATTR_SCRIPT_SRC,
@@ -41,6 +42,7 @@ import {
 	ATTR_SVG_IMAGE,
 	INTERNAL_ATTRS,
 	isExternalUrl,
+	isJsScriptType,
 	isObfuscatedNameTag,
 	isSafeFramePayload,
 	LIST_IDREF_ATTRS,
@@ -505,7 +507,9 @@ export function installDirectShim(
 				true,
 				state.signal,
 			);
-			return import(/* @vite-ignore */ blobUrl);
+			return Reflect.apply(rawEval, win, [
+				`import(${JSON.stringify(blobUrl)})`,
+			]) as Promise<unknown>;
 		},
 		apiName: host.apiName,
 		windowLocations: host.windowLocations,
@@ -681,9 +685,14 @@ export function installDirectShim(
 			navigate(resolved);
 		}
 	};
+	let onCaptureLoad: ((ev: Event) => void) | null = null;
 	state.attachClick = () => {
 		doc.removeEventListener('click', onClick, false);
 		doc.addEventListener('click', onClick, false);
+		if (onCaptureLoad) {
+			doc.removeEventListener('load', onCaptureLoad, true);
+			doc.addEventListener('load', onCaptureLoad, true);
+		}
 	};
 	state.attachClick();
 
@@ -908,7 +917,20 @@ export function installDirectShim(
 		}
 
 		setRequestHeader(name: string, value: string): void {
-			this.reqHeaders[name] = value;
+			const lower = String(name).toLowerCase();
+			let existingKey: string | undefined;
+			for (const k of Object.keys(this.reqHeaders)) {
+				if (k.toLowerCase() === lower) {
+					existingKey = k;
+					break;
+				}
+			}
+			if (existingKey !== undefined) {
+				this.reqHeaders[existingKey] =
+					`${this.reqHeaders[existingKey]}, ${value}`;
+			} else {
+				this.reqHeaders[name] = value;
+			}
 		}
 
 		getResponseHeader(name: string): string | null {
@@ -964,15 +986,47 @@ export function installDirectShim(
 				}, this.timeout);
 			}
 
-			void host
-				.fetchRaw(this.reqUrl, {
-					method: this.method,
-					headers: this.reqHeaders,
-					body: payload,
-					referrer: state.virtualUrl.href,
-					origin: state.virtualUrl.origin,
-					signal: state.signal,
-				})
+			const reqPromise: Promise<{
+				status: number;
+				statusText: string;
+				url: string;
+				headers: Record<string, string>;
+				contentType: string;
+				bytes: Uint8Array;
+			}> = !isExternalUrl(this.reqUrl)
+				? nativeFetch(this.reqUrl, {
+						method: this.method,
+						headers: this.reqHeaders,
+						body:
+							this.method !== 'GET' && this.method !== 'HEAD'
+								? payload
+								: undefined,
+						signal: state.signal,
+					}).then(async (r) => {
+						const buf = new Uint8Array(await r.arrayBuffer());
+						const hdrs: Record<string, string> = {};
+						r.headers.forEach((v, k) => {
+							hdrs[k.toLowerCase()] = v;
+						});
+						return {
+							status: r.status,
+							statusText: r.statusText,
+							url: r.url || this.reqUrl,
+							headers: hdrs,
+							contentType: hdrs['content-type'] ?? '',
+							bytes: buf,
+						};
+					})
+				: host.fetchRaw(this.reqUrl, {
+						method: this.method,
+						headers: this.reqHeaders,
+						body: payload,
+						referrer: state.virtualUrl.href,
+						origin: state.virtualUrl.origin,
+						signal: state.signal,
+					});
+
+			void reqPromise
 				.then((res) => {
 					this.clearTimer();
 					if (this.aborted || state.signal.aborted) return;
@@ -1185,10 +1239,25 @@ export function installDirectShim(
 		const nativeReplace = sheetProto.replace;
 		if (nativeReplace) {
 			sheetProto.replace = function (text: string) {
-				const { css } = host.rewriteCssWithPending(
-					String(text),
+				const raw = String(text);
+				const { css, missing } = host.rewriteCssWithPending(
+					raw,
 					state.virtualUrl.href,
 				);
+				if (missing.length && !state.signal.aborted) {
+					return Promise.all(
+						missing.map((u) =>
+							host.fetchBlobUrl(u, state.signal).catch(() => ''),
+						),
+					).then(() => {
+						const updated = state.signal.aborted
+							? css
+							: host.rewriteCss(raw, state.virtualUrl.href);
+						return Reflect.apply(nativeReplace, this, [
+							updated,
+						]) as Promise<CSSStyleSheet>;
+					});
+				}
 				return Reflect.apply(nativeReplace, this, [
 					css,
 				]) as Promise<CSSStyleSheet>;
@@ -1224,6 +1293,7 @@ export function installDirectShim(
 				String(rule),
 				state.virtualUrl.href,
 			);
+			if (!css.trim()) return index ?? 0;
 			return Reflect.apply(nativeGroupInsert, this, [css, index]) as number;
 		};
 	}
@@ -1446,6 +1516,8 @@ export function installDirectShim(
 			get() {
 				return (
 					pendingScriptSrc.get(this as HTMLScriptElement) ??
+					(Reflect.apply(nativeGetAttr, this, [ATTR_SCRIPT_CURSRC]) as
+						string | null) ??
 					Reflect.apply(scriptSrcDesc.get!, this, [])
 				);
 			},
@@ -1455,7 +1527,7 @@ export function installDirectShim(
 				if (isExternalUrl(raw)) {
 					const resolved = resolveUrl(raw);
 					pendingScriptSrc.set(el, resolved);
-					if (el.isConnected) {
+					if (el.isConnected && isJsScriptType(el.type)) {
 						runExternalScript(el, resolved, el.type === 'module');
 					}
 				} else {
@@ -1474,9 +1546,10 @@ export function installDirectShim(
 			...scriptTextDesc,
 			set(v: string) {
 				const raw = String(v ?? '');
-				const isMod = (this as HTMLScriptElement).type === 'module';
+				const el = this as HTMLScriptElement;
+				const isMod = el.type === 'module';
 				Reflect.apply(scriptTextDesc.set!, this, [
-					raw.trim()
+					raw.trim() && isJsScriptType(el.type)
 						? host.rewriteScript(raw, state.virtualUrl.href, isMod)
 						: raw,
 				]);
@@ -1509,9 +1582,10 @@ export function installDirectShim(
 					const tag = (this as Element).tagName;
 					if (tag === 'SCRIPT') {
 						const raw = String(v);
-						const isMod = (this as HTMLScriptElement).type === 'module';
+						const el = this as HTMLScriptElement;
+						const isMod = el.type === 'module';
 						Reflect.apply(nativeTextSet, this, [
-							raw.trim()
+							raw.trim() && isJsScriptType(el.type)
 								? host.rewriteScript(raw, state.virtualUrl.href, isMod)
 								: raw,
 						]);
@@ -1548,9 +1622,10 @@ export function installDirectShim(
 				}
 				if (tag === 'SCRIPT') {
 					const raw = String(v ?? '');
-					const isMod = (this as HTMLScriptElement).type === 'module';
+					const el = this as HTMLScriptElement;
+					const isMod = el.type === 'module';
 					Reflect.apply(nativeInnerTextSet, this, [
-						raw.trim()
+						raw.trim() && isJsScriptType(el.type)
 							? host.rewriteScript(raw, state.virtualUrl.href, isMod)
 							: raw,
 					]);
@@ -1574,7 +1649,9 @@ export function installDirectShim(
 			return rewriteStyleCss(newText, parent as HTMLStyleElement);
 		}
 		if (tag === 'SCRIPT') {
-			const isMod = (parent as HTMLScriptElement).type === 'module';
+			const el = parent as HTMLScriptElement;
+			if (!isJsScriptType(el.type)) return newText;
+			const isMod = el.type === 'module';
 			return newText.trim()
 				? host.rewriteScript(newText, state.virtualUrl.href, isMod)
 				: newText;
@@ -1674,6 +1751,21 @@ export function installDirectShim(
 					virtualImgSrc.delete(this as HTMLImageElement);
 					Reflect.apply(imgSrcDesc.set!, this, [v]);
 				}
+			},
+		});
+	}
+
+	const imgCurSrcDesc = Reflect.getOwnPropertyDescriptor(
+		win.HTMLImageElement.prototype,
+		'currentSrc',
+	);
+	if (imgCurSrcDesc?.get) {
+		Reflect.defineProperty(win.HTMLImageElement.prototype, 'currentSrc', {
+			...imgCurSrcDesc,
+			get() {
+				const v = virtualImgSrc.get(this as HTMLImageElement);
+				if (v !== undefined) return v;
+				return Reflect.apply(imgCurSrcDesc.get!, this, []);
 			},
 		});
 	}
@@ -1985,6 +2077,40 @@ export function installDirectShim(
 		});
 	}
 
+	onCaptureLoad = (ev: Event) => {
+		const t = ev.target;
+		if (
+			t &&
+			(t as Node).nodeType === 1 &&
+			(t as Element).tagName === 'IFRAME'
+		) {
+			const f = t as HTMLIFrameElement;
+			if (!mountedFrameSrc.has(f) && !pendingFrameSrcdoc.has(f)) {
+				ensureBlankShim(f);
+			}
+		}
+	};
+	doc.addEventListener('load', onCaptureLoad, true);
+
+	const nativeGetSvgDoc = (
+		iframeProto as unknown as { getSVGDocument?: () => Document | null }
+	).getSVGDocument;
+	if (typeof nativeGetSvgDoc === 'function') {
+		(
+			iframeProto as unknown as { getSVGDocument: () => Document | null }
+		).getSVGDocument = function () {
+			const el = this as HTMLIFrameElement;
+			if (
+				el.isConnected &&
+				!mountedFrameSrc.has(el) &&
+				!pendingFrameSrcdoc.has(el)
+			) {
+				ensureBlankShim(el);
+			}
+			return Reflect.apply(nativeGetSvgDoc, el, []) as Document | null;
+		};
+	}
+
 	const mountJsIframeSrc = (iframeEl: HTMLIFrameElement, jsUrl: string) => {
 		Reflect.apply(nativeRemoveAttr, iframeEl, ['src']);
 		ensureBlankShim(iframeEl);
@@ -2155,8 +2281,38 @@ export function installDirectShim(
 			void blobPromise
 				.then((blobUrl) => {
 					if (state.signal.aborted) return;
-					if (scriptSrcDesc?.set)
+					if (fromParser) {
+						// Setting .src on a parser-created <script> is a no-op; spawn a fresh
+						// module runner and forward load/error events to the original element.
+						const runner = win.document.createElement('script');
+						runner.type = 'module';
+						startedScripts.add(runner);
+						runner.addEventListener('load', () => {
+							if (!state.signal.aborted)
+								scriptEl.dispatchEvent(new win.Event('load'));
+						});
+						runner.addEventListener('error', () => {
+							if (!state.signal.aborted)
+								scriptEl.dispatchEvent(new win.Event('error'));
+						});
+						if (scriptSrcDesc?.set)
+							Reflect.apply(scriptSrcDesc.set, runner, [blobUrl]);
+						const parent = scriptEl.parentNode;
+						if (parent) {
+							Reflect.apply(nativeInsertBefore, parent, [
+								runner,
+								scriptEl.nextSibling,
+							]);
+						} else {
+							Reflect.apply(
+								nativeAppendChild,
+								win.document.head || win.document.documentElement,
+								[runner],
+							);
+						}
+					} else if (scriptSrcDesc?.set) {
 						Reflect.apply(scriptSrcDesc.set, scriptEl, [blobUrl]);
+					}
 				})
 				.catch(() => {
 					if (!state.signal.aborted)
@@ -2260,6 +2416,7 @@ export function installDirectShim(
 				const isModule =
 					scriptEl.type === 'module' ||
 					Reflect.apply(nativeHasAttr, scriptEl, [ATTR_SCRIPT_MODULE]);
+				if (!isModule && !isJsScriptType(scriptEl.type)) return;
 				if (placeholder)
 					Reflect.apply(nativeRemoveAttr, scriptEl, [ATTR_SCRIPT_SRC]);
 				Reflect.apply(nativeRemoveAttr, scriptEl, ['src']);
@@ -2470,7 +2627,9 @@ export function installDirectShim(
 			if (tag === 'STYLE') {
 				return rewriteStyleCss(raw, container as HTMLStyleElement);
 			}
-			const isMod = (container as HTMLScriptElement).type === 'module';
+			const scriptEl = container as HTMLScriptElement;
+			if (!isJsScriptType(scriptEl.type)) return raw;
+			const isMod = scriptEl.type === 'module';
 			return raw.trim()
 				? host.rewriteScript(raw, state.virtualUrl.href, isMod)
 				: raw;
@@ -2769,12 +2928,15 @@ export function installDirectShim(
 					return;
 				}
 				if (tag === 'SCRIPT') {
+					const scriptEl = this as HTMLScriptElement;
 					Reflect.apply(nativeInnerSet, this, [
-						host.rewriteScript(
-							raw,
-							state.virtualUrl.href,
-							(this as HTMLScriptElement).type === 'module',
-						),
+						isJsScriptType(scriptEl.type)
+							? host.rewriteScript(
+									raw,
+									state.virtualUrl.href,
+									scriptEl.type === 'module',
+								)
+							: raw,
 					]);
 					return;
 				}
@@ -2865,14 +3027,11 @@ export function installDirectShim(
 					return { handled: true, nextName: name, nextVal: valStr };
 				}
 				if (tag === 'SCRIPT' && isExternalUrl(valStr)) {
+					const scriptEl = el as HTMLScriptElement;
 					const resolved = resolveUrl(valStr);
-					pendingScriptSrc.set(el as HTMLScriptElement, resolved);
-					if (el.isConnected) {
-						runExternalScript(
-							el as HTMLScriptElement,
-							resolved,
-							(el as HTMLScriptElement).type === 'module',
-						);
+					pendingScriptSrc.set(scriptEl, resolved);
+					if (el.isConnected && isJsScriptType(scriptEl.type)) {
+						runExternalScript(scriptEl, resolved, scriptEl.type === 'module');
 					}
 					return { handled: true, nextName: name, nextVal: valStr };
 				}
@@ -3007,14 +3166,25 @@ export function installDirectShim(
 		}
 
 		if (key && (ns === null || ns === '')) {
-			if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
+			if (lower === 'for' && tag === 'OUTPUT') {
+				return {
+					handled: false,
+					nextName: name,
+					nextVal: obfuscateClassList(valStr, key),
+				};
+			}
+			if (lower === 'id' || lower === 'slot' || SINGLE_IDREF_ATTRS.has(lower)) {
 				return {
 					handled: false,
 					nextName: name,
 					nextVal: obfuscateId(valStr, key),
 				};
 			}
-			if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
+			if (
+				lower === 'class' ||
+				lower === 'part' ||
+				LIST_IDREF_ATTRS.has(lower)
+			) {
 				return {
 					handled: false,
 					nextName: name,
@@ -3046,13 +3216,16 @@ export function installDirectShim(
 
 	const decodeAttrValue = (el: Element, lower: string, raw: string): string => {
 		if (!key) return raw;
-		if (lower === 'id' || SINGLE_IDREF_ATTRS.has(lower)) {
+		if (lower === 'for' && el.tagName === 'OUTPUT') {
+			return deobfuscateClassList(raw, key);
+		}
+		if (lower === 'id' || lower === 'slot' || SINGLE_IDREF_ATTRS.has(lower)) {
 			return deobfuscateId(raw, key);
 		}
 		if (lower === 'name' && isObfuscatedNameTag(el.tagName)) {
 			return deobfuscateId(raw, key);
 		}
-		if (lower === 'class' || LIST_IDREF_ATTRS.has(lower)) {
+		if (lower === 'class' || lower === 'part' || LIST_IDREF_ATTRS.has(lower)) {
 			return deobfuscateClassList(raw, key);
 		}
 		if (
@@ -3102,8 +3275,14 @@ export function installDirectShim(
 			if (tag === 'SCRIPT') {
 				const p = pendingScriptSrc.get(this as HTMLScriptElement);
 				if (p !== undefined) return p;
+				const cs = Reflect.apply(nativeGetAttr, this, [ATTR_SCRIPT_CURSRC]) as
+					string | null;
+				if (cs !== null) return cs;
 			} else if (tag === 'IFRAME') {
 				const p = pendingFrameSrc.get(this as HTMLIFrameElement);
+				if (p !== undefined) return p;
+			} else if (tag === 'IMG') {
+				const p = virtualImgSrc.get(this as HTMLImageElement);
 				if (p !== undefined) return p;
 			}
 		} else if (lower === 'href' && tag === 'LINK') {
@@ -3156,8 +3335,21 @@ export function installDirectShim(
 
 	elProto.removeAttribute = function (name: string) {
 		const lower = String(name).toLowerCase();
-		if (lower === 'name' && isObfuscatedNameTag(this.tagName)) {
+		const tag = this.tagName;
+		if (lower === 'name' && isObfuscatedNameTag(tag)) {
 			host.rawIframeNames.delete(this as HTMLIFrameElement);
+		} else if (lower === 'src') {
+			if (tag === 'IMG') virtualImgSrc.delete(this as HTMLImageElement);
+			else if (tag === 'SCRIPT') {
+				pendingScriptSrc.delete(this as HTMLScriptElement);
+				Reflect.apply(nativeRemoveAttr, this, [ATTR_SCRIPT_CURSRC]);
+			} else if (tag === 'IFRAME') {
+				pendingFrameSrc.delete(this as HTMLIFrameElement);
+			}
+		} else if (lower === 'href' && tag === 'LINK') {
+			pendingLinkHref.delete(this as HTMLLinkElement);
+		} else if (lower === 'srcdoc' && tag === 'IFRAME') {
+			pendingFrameSrcdoc.delete(this as HTMLIFrameElement);
 		}
 		if (
 			key &&
@@ -3174,6 +3366,24 @@ export function installDirectShim(
 
 	elProto.removeAttributeNS = function (ns: string | null, localName: string) {
 		const lower = String(localName).toLowerCase();
+		if (ns === null || ns === '') {
+			const tag = this.tagName;
+			if (lower === 'name' && isObfuscatedNameTag(tag)) {
+				host.rawIframeNames.delete(this as HTMLIFrameElement);
+			} else if (lower === 'src') {
+				if (tag === 'IMG') virtualImgSrc.delete(this as HTMLImageElement);
+				else if (tag === 'SCRIPT') {
+					pendingScriptSrc.delete(this as HTMLScriptElement);
+					Reflect.apply(nativeRemoveAttr, this, [ATTR_SCRIPT_CURSRC]);
+				} else if (tag === 'IFRAME') {
+					pendingFrameSrc.delete(this as HTMLIFrameElement);
+				}
+			} else if (lower === 'href' && tag === 'LINK') {
+				pendingLinkHref.delete(this as HTMLLinkElement);
+			} else if (lower === 'srcdoc' && tag === 'IFRAME') {
+				pendingFrameSrcdoc.delete(this as HTMLIFrameElement);
+			}
+		}
 		if (
 			key &&
 			(ns === null || ns === '') &&
@@ -3369,6 +3579,65 @@ export function installDirectShim(
 			});
 		}
 
+		// SVGElement.prototype.className (SVGAnimatedString)
+		const svgProto = win.SVGElement?.prototype;
+		const svgClsDesc = svgProto
+			? Reflect.getOwnPropertyDescriptor(svgProto, 'className')
+			: undefined;
+		if (svgProto && svgClsDesc?.get) {
+			const nativeSvgClsGet = svgClsDesc.get;
+			const svgClsCache = new WeakMap<SVGAnimatedString, SVGAnimatedString>();
+			Reflect.defineProperty(svgProto, 'className', {
+				...svgClsDesc,
+				get() {
+					const raw = Reflect.apply(
+						nativeSvgClsGet,
+						this,
+						[],
+					) as SVGAnimatedString;
+					if (!raw || typeof raw !== 'object') return raw;
+					const cached = svgClsCache.get(raw);
+					if (cached) return cached;
+					const proxy = new Proxy(raw, {
+						get(target, prop) {
+							if (prop === 'baseVal' || prop === 'animVal') {
+								return deobfuscateClassList(String(target[prop] ?? ''), key);
+							}
+							const v = Reflect.get(target, prop, target);
+							return typeof v === 'function' ? v.bind(target) : v;
+						},
+						set(target, prop, value) {
+							if (prop === 'baseVal') {
+								target.baseVal = obfuscateClassList(String(value ?? ''), key);
+								return true;
+							}
+							return Reflect.set(target, prop, value, target);
+						},
+					});
+					svgClsCache.set(raw, proxy);
+					return proxy;
+				},
+			});
+		}
+
+		const slotDesc = Reflect.getOwnPropertyDescriptor(elProto, 'slot');
+		if (slotDesc?.get && slotDesc.set) {
+			Reflect.defineProperty(elProto, 'slot', {
+				...slotDesc,
+				get() {
+					return deobfuscateId(
+						String(Reflect.apply(slotDesc.get!, this, [])),
+						key,
+					);
+				},
+				set(v: string) {
+					Reflect.apply(slotDesc.set!, this, [
+						obfuscateId(String(v ?? ''), key),
+					]);
+				},
+			});
+		}
+
 		const htmlForDesc = win.HTMLLabelElement?.prototype
 			? Reflect.getOwnPropertyDescriptor(
 					win.HTMLLabelElement.prototype,
@@ -3392,50 +3661,47 @@ export function installDirectShim(
 			});
 		}
 
-		// classList Proxy
-		const classListDesc = Reflect.getOwnPropertyDescriptor(
-			elProto,
-			'classList',
-		);
-		if (classListDesc?.get) {
-			const nativeClassListGet = classListDesc.get;
-			const classListCache = new WeakMap<Element, DOMTokenList>();
-			Reflect.defineProperty(elProto, 'classList', {
-				...classListDesc,
+		const obfTok = (raw: string): string =>
+			!raw || /[\t\n\f\r ]/.test(raw) ? raw : obfuscateToken(raw, key);
+		// DOMTokenList Proxy helper for classList, part, and output.htmlFor
+		const wrapTokenList = (proto: object | undefined, propName: string) => {
+			if (!proto) return;
+			const desc = Reflect.getOwnPropertyDescriptor(proto, propName);
+			if (!desc?.get) return;
+			const nativeGet = desc.get;
+			const cache = new WeakMap<Element, DOMTokenList>();
+			Reflect.defineProperty(proto, propName, {
+				...desc,
 				get() {
 					const el = this as Element;
-					const cached = classListCache.get(el);
+					const cached = cache.get(el);
 					if (cached) return cached;
-					const native = Reflect.apply(
-						nativeClassListGet,
-						el,
-						[],
-					) as DOMTokenList;
+					const native = Reflect.apply(nativeGet, el, []) as DOMTokenList;
 					const proxy = new Proxy(native, {
 						get(target, prop) {
 							if (prop === 'add') {
 								return (...tokens: string[]) =>
-									target.add(...tokens.map((t) => obfuscateToken(t, key)));
+									target.add(...tokens.map((t) => obfTok(String(t))));
 							}
 							if (prop === 'remove') {
 								return (...tokens: string[]) =>
-									target.remove(...tokens.map((t) => obfuscateToken(t, key)));
+									target.remove(...tokens.map((t) => obfTok(String(t))));
 							}
 							if (prop === 'toggle') {
 								return (token: string, force?: boolean) =>
 									force === undefined
-										? target.toggle(obfuscateToken(token, key))
-										: target.toggle(obfuscateToken(token, key), force);
+										? target.toggle(obfTok(String(token)))
+										: target.toggle(obfTok(String(token)), force);
 							}
 							if (prop === 'contains') {
 								return (token: string) =>
-									target.contains(obfuscateToken(token, key));
+									target.contains(obfTok(String(token)));
 							}
 							if (prop === 'replace') {
 								return (oldTok: string, newTok: string) =>
 									target.replace(
-										obfuscateToken(oldTok, key),
-										obfuscateToken(newTok, key),
+										obfTok(String(oldTok)),
+										obfTok(String(newTok)),
 									);
 							}
 							if (prop === 'item') {
@@ -3490,11 +3756,15 @@ export function installDirectShim(
 							return Reflect.set(target, prop, value, target);
 						},
 					});
-					classListCache.set(el, proxy);
+					cache.set(el, proxy);
 					return proxy;
 				},
 			});
-		}
+		};
+
+		wrapTokenList(elProto, 'classList');
+		wrapTokenList(elProto, 'part');
+		wrapTokenList(win.HTMLOutputElement?.prototype, 'htmlFor');
 
 		// dataset Proxy (HTMLElement + SVGElement + MathMLElement)
 		const datasetCache = new WeakMap<Element, DOMStringMap>();
@@ -3777,7 +4047,117 @@ export function installDirectShim(
 		const ceProto = win.CustomElementRegistry?.prototype as
 			(CustomElementRegistry & Record<string, unknown>) | undefined;
 		if (ceProto) {
-			for (const m of ['define', 'get', 'whenDefined'] as const) {
+			const origDefine = ceProto.define as Function | undefined;
+			if (typeof origDefine === 'function') {
+				const wrappedCbs = new WeakSet<Function>();
+				ceProto.define = function (...args: unknown[]) {
+					if (args.length > 0 && typeof args[0] === 'string') {
+						const next = [...args];
+						next[0] = obfuscateTagName(args[0], key);
+						const ctor = next[1] as
+							| (Function & {
+									observedAttributes?: unknown;
+									prototype?: { attributeChangedCallback?: unknown };
+							  })
+							| undefined;
+						if (ctor && typeof ctor === 'function') {
+							const proto = ctor.prototype;
+							const cb = proto?.attributeChangedCallback;
+							if (typeof cb === 'function' && !wrappedCbs.has(cb)) {
+								const wrapped = function (
+									this: Element,
+									name: string,
+									oldVal: string | null,
+									newVal: string | null,
+									...rest: unknown[]
+								) {
+									const rawName = deobfuscateAttrName(String(name), key);
+									const lower = rawName.toLowerCase();
+									const decOld =
+										oldVal !== null
+											? decodeAttrValue(this, lower, oldVal)
+											: null;
+									const decNew =
+										newVal !== null
+											? decodeAttrValue(this, lower, newVal)
+											: null;
+									return Reflect.apply(cb, this, [
+										rawName,
+										decOld,
+										decNew,
+										...rest,
+									]);
+								};
+								wrappedCbs.add(wrapped);
+								try {
+									proto.attributeChangedCallback = wrapped;
+								} catch {
+									// non-writable
+								}
+							}
+							let obsDesc: PropertyDescriptor | undefined;
+							let swappedObs = false;
+							try {
+								const obs = ctor.observedAttributes;
+								if (Array.isArray(obs) && obs.length > 0) {
+									const expanded: string[] = [];
+									for (let i = 0; i < obs.length; i++) {
+										const a = String(obs[i]);
+										expanded.push(a);
+										const lower = a.toLowerCase();
+										if (
+											lower.charCodeAt(0) === 100 &&
+											lower.startsWith('data-') &&
+											!INTERNAL_ATTRS.has(lower)
+										) {
+											const mapped = obfuscateAttrName(lower, key, '');
+											if (mapped !== a) expanded.push(mapped);
+										}
+									}
+									if (expanded.length !== obs.length) {
+										obsDesc = Reflect.getOwnPropertyDescriptor(
+											ctor,
+											'observedAttributes',
+										);
+										if (!obsDesc || obsDesc.configurable) {
+											Reflect.defineProperty(ctor, 'observedAttributes', {
+												configurable: true,
+												enumerable: obsDesc?.enumerable ?? false,
+												get: () => expanded,
+											});
+											swappedObs = true;
+										}
+									}
+								}
+							} catch {
+								// ignore
+							}
+							try {
+								return Reflect.apply(origDefine, this, next);
+							} finally {
+								if (swappedObs) {
+									try {
+										if (obsDesc) {
+											Reflect.defineProperty(
+												ctor,
+												'observedAttributes',
+												obsDesc,
+											);
+										} else {
+											Reflect.deleteProperty(ctor, 'observedAttributes');
+										}
+									} catch {
+										// ignore
+									}
+								}
+							}
+						}
+						return Reflect.apply(origDefine, this, next);
+					}
+					return Reflect.apply(origDefine, this, args);
+				};
+			}
+			for (const m of ['get', 'whenDefined'] as const) {
 				const orig = ceProto[m] as Function | undefined;
 				if (typeof orig !== 'function') continue;
 				ceProto[m] = function (...args: unknown[]) {
@@ -3911,6 +4291,81 @@ export function installDirectShim(
 						return typeof res === 'string'
 							? deobfuscateHTMLTags(res, key)
 							: res;
+					},
+				});
+			}
+		}
+		// MutationObserver: attributeFilter + MutationRecord attributeName/oldValue
+		const moProto = win.MutationObserver?.prototype;
+		if (moProto?.observe) {
+			const nativeObserve = moProto.observe;
+			moProto.observe = function (
+				target: Node,
+				options?: MutationObserverInit,
+			) {
+				if (
+					options?.attributeFilter &&
+					Array.isArray(options.attributeFilter)
+				) {
+					const expanded: string[] = [];
+					for (let i = 0; i < options.attributeFilter.length; i++) {
+						const raw = String(options.attributeFilter[i]);
+						expanded.push(raw);
+						const lower = raw.toLowerCase();
+						if (
+							lower.charCodeAt(0) === 100 &&
+							lower.startsWith('data-') &&
+							!INTERNAL_ATTRS.has(lower)
+						) {
+							const mapped = obfuscateAttrName(lower, key, '');
+							if (mapped !== raw) expanded.push(mapped);
+						}
+					}
+					return Reflect.apply(nativeObserve, this, [
+						target,
+						{ ...options, attributeFilter: expanded },
+					]);
+				}
+				return Reflect.apply(nativeObserve, this, [target, options]);
+			};
+		}
+		const mrProto = win.MutationRecord?.prototype;
+		if (mrProto) {
+			const attrNameDesc = Reflect.getOwnPropertyDescriptor(
+				mrProto,
+				'attributeName',
+			);
+			const origAttrNameGet = attrNameDesc?.get;
+			if (attrNameDesc && origAttrNameGet) {
+				Reflect.defineProperty(mrProto, 'attributeName', {
+					...attrNameDesc,
+					get() {
+						const raw = Reflect.apply(origAttrNameGet, this, []);
+						return typeof raw === 'string'
+							? deobfuscateAttrName(raw, key)
+							: raw;
+					},
+				});
+			}
+			const oldValDesc = Reflect.getOwnPropertyDescriptor(mrProto, 'oldValue');
+			if (oldValDesc?.get) {
+				const origOldValGet = oldValDesc.get;
+				Reflect.defineProperty(mrProto, 'oldValue', {
+					...oldValDesc,
+					get() {
+						const raw = Reflect.apply(origOldValGet, this, []);
+						if (typeof raw !== 'string') return raw;
+						const rec = this as MutationRecord;
+						if (rec.type === 'attributes' && rec.target?.nodeType === 1) {
+							const rawName = origAttrNameGet
+								? Reflect.apply(origAttrNameGet, this, [])
+								: rec.attributeName;
+							if (typeof rawName === 'string') {
+								const decoded = deobfuscateAttrName(rawName, key).toLowerCase();
+								return decodeAttrValue(rec.target as Element, decoded, raw);
+							}
+						}
+						return raw;
 					},
 				});
 			}
