@@ -1971,6 +1971,31 @@ export function installDirectShim(
 		});
 	}
 
+	const metaHttpEquivDesc = win.HTMLMetaElement?.prototype
+		? Reflect.getOwnPropertyDescriptor(
+				win.HTMLMetaElement.prototype,
+				'httpEquiv',
+			)
+		: undefined;
+	if (metaHttpEquivDesc?.set) {
+		Reflect.defineProperty(win.HTMLMetaElement.prototype, 'httpEquiv', {
+			...metaHttpEquivDesc,
+			set(v: string) {
+				const eq = String(v ?? '')
+					.trim()
+					.toLowerCase();
+				if (
+					eq === 'content-security-policy' ||
+					eq === 'content-security-policy-report-only' ||
+					eq === 'refresh'
+				) {
+					return;
+				}
+				Reflect.apply(metaHttpEquivDesc.set!, this, [v]);
+			},
+		});
+	}
+
 	const linkRelDesc = Reflect.getOwnPropertyDescriptor(
 		win.HTMLLinkElement.prototype,
 		'rel',
@@ -3135,6 +3160,15 @@ export function installDirectShim(
 					nextName: name,
 					nextVal: host.rewriteScript(valStr, state.virtualUrl.href, false),
 				};
+			} else if (lower === 'http-equiv' && tag === 'META') {
+				const eq = valStr.trim().toLowerCase();
+				if (
+					eq === 'content-security-policy' ||
+					eq === 'content-security-policy-report-only' ||
+					eq === 'refresh'
+				) {
+					return { handled: true, nextName: name, nextVal: valStr };
+				}
 			} else if (lower === 'name' && isObfuscatedNameTag(tag)) {
 				host.rawIframeNames.set(el as HTMLIFrameElement, valStr);
 				if (key) {

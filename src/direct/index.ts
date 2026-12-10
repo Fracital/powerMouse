@@ -167,7 +167,7 @@ export interface DirectLoader {
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
-const MAX_REDIRECTS = 8;
+const MAX_REDIRECTS = 20;
 const MAX_CSS_PREFETCH_URLS = 24;
 const MAX_IMPORT_DEPTH = 4;
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
@@ -1132,7 +1132,13 @@ class DirectLoaderImpl implements DirectLoader {
 					const equiv = (extractTagAttr(tagAttrs, 'http-equiv') ?? '')
 						.trim()
 						.toLowerCase();
-					if (equiv === 'refresh') return '';
+					if (
+						equiv === 'refresh' ||
+						equiv === 'content-security-policy' ||
+						equiv === 'content-security-policy-report-only'
+					) {
+						return '';
+					}
 				}
 				const isMedia = MEDIA_TAGS.has(lowerTag);
 				let extraAttrs = '';
