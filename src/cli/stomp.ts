@@ -53,12 +53,14 @@ interface NodeFsLike {
 	readFileSync(path: string, encoding?: 'utf8'): string | Uint8Array;
 	writeFileSync(path: string, data: Uint8Array | string): void;
 	statSync(path: string): { isFile(): boolean; mode: number };
+	realpathSync?(path: string): string;
 }
 
 interface NodePathLike {
 	resolve(...segments: string[]): string;
 	join(...segments: string[]): string;
 	basename(p: string): string;
+	dirname(p: string): string;
 }
 
 interface NodeChildProcessLike {
@@ -71,6 +73,7 @@ interface NodeChildProcessLike {
 
 interface NodeUrlLike {
 	pathToFileURL(p: string): { href: string };
+	fileURLToPath?(url: string): string;
 }
 
 interface NodeProcessLike {
@@ -688,23 +691,62 @@ function normalizeAppArgs(args: string[]): string[] {
 	return out;
 }
 
+function resolvePackageRoot(fs: NodeFsLike, path: NodePathLike): string | null {
+	try {
+		const url = getBuiltin<NodeUrlLike>('node:url');
+		if (
+			typeof import.meta?.url === 'string' &&
+			import.meta.url.startsWith('file:') &&
+			typeof url.fileURLToPath === 'function'
+		) {
+			const rawPath = url.fileURLToPath(import.meta.url);
+			const selfPath =
+				typeof fs.realpathSync === 'function'
+					? fs.realpathSync(rawPath)
+					: rawPath;
+			return path.resolve(path.dirname(selfPath), '..');
+		}
+	} catch {
+		// Fall back to cwd-only resolution.
+	}
+	return null;
+}
+
 function handleLaunchApp(args: string[], io: CliIO): number {
 	const fs = getBuiltin<NodeFsLike>('node:fs');
 	const path = getBuiltin<NodePathLike>('node:path');
 	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
 	const cwd = io.cwd();
+	const pkgRoot =
+		io.env.STOMP_NO_PKG_ROOT === '1' ? null : resolvePackageRoot(fs, path);
 
-	const candidates = [
+	const relPaths = [
+		'native/stomp-desktop/target/release/stomp',
+		'native/stomp-desktop/target/release/stomp-desktop',
+		'native/stomp-desktop/target/debug/stomp',
+		'native/stomp-desktop/target/debug/stomp-desktop',
+		'native/stomp-desktop',
+		'native/target/release/stomp-desktop',
+		'native/build/stomp-desktop',
+	];
+
+	const rawCandidates: Array<string | undefined> = [
 		io.env.STOMP_APP_BIN,
 		io.env.STOMP_DESKTOP_BIN,
-		path.resolve(cwd, 'native/stomp-desktop/target/release/stomp'),
-		path.resolve(cwd, 'native/stomp-desktop/target/release/stomp-desktop'),
-		path.resolve(cwd, 'native/stomp-desktop/target/debug/stomp'),
-		path.resolve(cwd, 'native/stomp-desktop/target/debug/stomp-desktop'),
-		path.resolve(cwd, 'native/stomp-desktop'),
-		path.resolve(cwd, 'native/target/release/stomp-desktop'),
-		path.resolve(cwd, 'native/build/stomp-desktop'),
-	].filter((p): p is string => typeof p === 'string' && p.length > 0);
+	];
+	const roots = [cwd, ...(pkgRoot && pkgRoot !== cwd ? [pkgRoot] : [])];
+	for (const root of roots) {
+		for (const rel of relPaths) {
+			rawCandidates.push(path.resolve(root, rel));
+		}
+	}
+	const candidates = Array.from(
+		new Set(
+			rawCandidates.filter(
+				(p): p is string => typeof p === 'string' && p.length > 0,
+			),
+		),
+	);
 
 	const found = candidates.find((candidate) => {
 		try {
@@ -729,9 +771,32 @@ function handleLaunchApp(args: string[], io: CliIO): number {
 		return 1;
 	}
 
-	const result = cp.spawnSync(found, normalizeAppArgs(args), {
+	const normalizedArgs = normalizeAppArgs(args);
+	const hasExplicitSource = normalizedArgs.some(
+		(a) =>
+			a === '--web-root' ||
+			a.startsWith('--web-root=') ||
+			a === '--html' ||
+			a.startsWith('--html=') ||
+			a === '--url' ||
+			a.startsWith('--url='),
+	);
+	let launchCwd = cwd;
+	if (
+		!hasExplicitSource &&
+		pkgRoot &&
+		!fs.existsSync(path.join(cwd, 'demo/public'))
+	) {
+		const pkgWebRoot = path.join(pkgRoot, 'demo/public');
+		if (fs.existsSync(pkgWebRoot)) {
+			normalizedArgs.push('--web-root', pkgWebRoot);
+			launchCwd = pkgRoot;
+		}
+	}
+
+	const result = cp.spawnSync(found, normalizedArgs, {
 		stdio: 'inherit',
-		cwd,
+		cwd: launchCwd,
 	});
 	if (result.error) {
 		io.stderr(`Failed to launch ${found}: ${result.error.message}\n`);

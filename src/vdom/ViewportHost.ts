@@ -122,18 +122,21 @@ export interface HostOverlayOptions {
 	replaceNodeId?: number;
 	/** Optional explicit box geometry for overlay positioning. */
 	rect?: HostOverlayRect;
-	/** Create a trusted host-owned `<iframe>` inside the overlay slot (default `true`). */
-	createIframe?: boolean;
-	/** Optional `sandbox` attribute for the host-owned `<iframe>`. */
-	sandbox?: string;
-	/** Optional `allow` attribute for the host-owned `<iframe>`. */
-	allow?: string;
+	/**
+	 * When true, attach a nested closed ShadowRoot `ViewportHost` on the slot
+	 * immediately. When false (default), return a plain host `<div>` so callers
+	 * such as `DirectLoader.mountShadow()` can attach their own closed ShadowRoot
+	 * directly with zero `<iframe>` elements.
+	 */
+	createViewport?: boolean;
+	/** Optional ViewportHost options when `createViewport` is true. */
+	viewportOptions?: Partial<ViewportHostOptions>;
 }
 
 export interface HostOverlayHandle {
 	readonly slotId: string;
 	readonly element: HostDOMElementLike;
-	readonly iframe: HostDOMElementLike | null;
+	readonly viewport: ViewportHost | null;
 	updateRect(rect: HostOverlayRect): void;
 	dispose(): void;
 }
@@ -1055,9 +1058,9 @@ export class ViewportHost {
 	}
 
 	/**
-	 * Mounts a trusted host-owned overlay slot inside the closed ShadowRoot
-	 * (e.g. for DirectLoader in-page ad replacement) without exposing real
-	 * `<iframe>` creation to untrusted guest DOM mutations.
+	 * Mounts a trusted host-owned ShadowRoot-ready overlay slot inside the
+	 * closed ShadowRoot (e.g. for DirectLoader.mountShadow in-page ad
+	 * replacement) with zero `<iframe>` elements.
 	 */
 	mountHostOverlay(
 		slotId: string,
@@ -1070,23 +1073,25 @@ export class ViewportHost {
 		slotEl.setAttribute('data-stomp-host-overlay', slotId);
 		slotEl.style.setProperty('box-sizing', 'border-box');
 		slotEl.style.setProperty('pointer-events', 'auto');
+		slotEl.style.setProperty('overflow', 'hidden');
 
-		let iframeEl: HostDOMElementLike | null = null;
-		if (options.createIframe !== false) {
-			iframeEl = this.hostDoc.createElement('iframe');
-			iframeEl.setAttribute('data-stomp-host-overlay-frame', slotId);
-			iframeEl.style.setProperty('width', '100%');
-			iframeEl.style.setProperty('height', '100%');
-			iframeEl.style.setProperty('border', '0');
-			iframeEl.style.setProperty('display', 'block');
-			iframeEl.style.setProperty('pointer-events', 'auto');
-			if (typeof options.sandbox === 'string') {
-				iframeEl.setAttribute('sandbox', options.sandbox);
-			}
-			if (typeof options.allow === 'string') {
-				iframeEl.setAttribute('allow', options.allow);
-			}
-			slotEl.appendChild(iframeEl);
+		let nestedViewport: ViewportHost | null = null;
+		if (options.createViewport) {
+			nestedViewport = new ViewportHost(slotEl as unknown as HostElementLike, {
+				instanceId: `${this.instanceId}:overlay:${slotId}`,
+				baseUrl: options.viewportOptions?.baseUrl ?? this.baseUrl,
+				hostDocument: this.hostDoc,
+				resolveUrl: options.viewportOptions?.resolveUrl ?? this.resolveUrl,
+				namespaceCustomProps:
+					options.viewportOptions?.namespaceCustomProps ??
+					this.namespaceCustomProps,
+				scopeViewportUnits:
+					options.viewportOptions?.scopeViewportUnits ??
+					this.scopeViewportUnits,
+				onHostInteract:
+					options.viewportOptions?.onHostInteract ?? this.onHostInteract,
+				...options.viewportOptions,
+			});
 		}
 
 		const applyRect = (rect: HostOverlayRect): void => {
@@ -1138,13 +1143,14 @@ export class ViewportHost {
 		const handle: HostOverlayHandle = {
 			slotId,
 			element: slotEl,
-			iframe: iframeEl,
+			viewport: nestedViewport,
 			updateRect: (rect: HostOverlayRect) => {
 				if (!disposed && !this.disposed) applyRect(rect);
 			},
 			dispose: () => {
 				if (disposed) return;
 				disposed = true;
+				nestedViewport?.dispose();
 				if (slotEl.parentNode) {
 					slotEl.parentNode.removeChild(slotEl);
 				}

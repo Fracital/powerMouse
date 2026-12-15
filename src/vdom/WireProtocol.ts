@@ -1,18 +1,16 @@
-// Lightweight binary + LZ4-block-compressed wire protocol for worker-to-host
-// and worker-to-worker MessagePort / postMessage communication.
+// Lightweight zero-JSON binary wire protocol for worker-to-host and
+// worker-to-worker MessagePort / postMessage communication.
 //
-// Avoids JSON serialization completely: values are encoded into a compact
-// tag-length-value binary buffer with varint lengths, a per-frame string
-// intern table, raw Uint8Array embedding (zero base64), and optional fast
-// synchronous LZ4-style block compression. The resulting ArrayBuffer is
-// transferred zero-copy via postMessage(buf, [buf]).
+// Values are encoded directly into a compact tag-length-value binary
+// ArrayBuffer (varint/zigzag integers, per-frame string interning, raw
+// Uint8Array embedding with zero base64) and transferred zero-copy via
+// postMessage(buf, [buf]).
 
 export const WIRE_MAGIC_0 = 0x53; // 'S'
 export const WIRE_MAGIC_1 = 0x57; // 'W'
 export const WIRE_VERSION = 1;
 export const WIRE_HEADER_BYTES = 12;
 
-export const WIRE_FLAG_COMPRESSED = 1 << 0;
 export const WIRE_FLAG_HAS_PORTS = 1 << 1;
 
 export const WIRE_OP = {
@@ -64,10 +62,6 @@ const TAG = {
 export interface WireEncodeOptions {
 	/** Sequence number (0-65535) for request/response correlation. */
 	seq?: number;
-	/** Whether to compress payloads above compressThreshold (default true). */
-	compress?: boolean;
-	/** Minimum uncompressed payload size in bytes to attempt compression (default 128). */
-	compressThreshold?: number;
 	/** Set WIRE_FLAG_HAS_PORTS in header. */
 	hasPorts?: boolean;
 }
@@ -76,7 +70,6 @@ export interface WireFrame<T = unknown> {
 	opcode: WireOpcode;
 	seq: number;
 	flags: number;
-	compressed: boolean;
 	payload: T;
 	wireBytes: number;
 	rawBytes: number;
@@ -89,410 +82,216 @@ export interface WireMessageTarget {
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-// Reusable LZ hash table (4096 entries = 16 KiB) to avoid per-call allocations.
-const LZ_HASH_BITS = 12;
-const LZ_HASH_SIZE = 1 << LZ_HASH_BITS;
-const LZ_HASH_MASK = LZ_HASH_SIZE - 1;
-const LZ_MIN_MATCH = 4;
-const LZ_MAX_DISTANCE = 0xffff;
-const sharedHashTable = new Int32Array(LZ_HASH_SIZE);
+// Reusable scratch buffer so small/medium encodes avoid per-call allocations.
+let scratchBuf = new Uint8Array(4096);
+let scratchView = new DataView(scratchBuf.buffer);
+const sharedStrings = new Map<string, number>();
 
-// ---------------------------------------------------------------------------
-// Fast synchronous LZ4-style block compression / decompression
-// ---------------------------------------------------------------------------
-
-/**
- * Compresses `src` using a fast LZ4-compatible block format:
- *   token = (litLenNib << 4) | matchLenNib
- *   [extra literal len bytes if litLenNib === 15]
- *   [literal bytes]
- *   [2-byte LE offset]
- *   [extra match len bytes if matchLenNib === 15]
- *
- * Returns a new Uint8Array if compressed output is strictly smaller than `src`,
- * or null when the input is incompressible.
- */
-export function lzCompress(src: Uint8Array): Uint8Array | null {
-	const srcLen = src.length;
-	if (srcLen < 16) return null;
-
-	// Only accept outputs strictly smaller than srcLen.
-	const maxOut = srcLen - 1;
-	const out = new Uint8Array(srcLen + 16);
-	let op = 0;
-
-	sharedHashTable.fill(-1);
-
-	let ip = 0;
-	let anchor = 0;
-	const mflimit = srcLen - 12;
-	const matchLimit = srcLen - 5;
-
-	while (ip <= mflimit) {
-		const v =
-			src[ip] | (src[ip + 1] << 8) | (src[ip + 2] << 16) | (src[ip + 3] << 24);
-		const h = (Math.imul(v, 2654435761) >>> (32 - LZ_HASH_BITS)) & LZ_HASH_MASK;
-		const ref = sharedHashTable[h];
-		sharedHashTable[h] = ip;
-
-		if (
-			ref < 0 ||
-			ip - ref > LZ_MAX_DISTANCE ||
-			src[ref] !== src[ip] ||
-			src[ref + 1] !== src[ip + 1] ||
-			src[ref + 2] !== src[ip + 2] ||
-			src[ref + 3] !== src[ip + 3]
-		) {
-			ip++;
-			continue;
-		}
-
-		// Extend match forward.
-		let matchLen = LZ_MIN_MATCH;
-		while (
-			ip + matchLen < matchLimit &&
-			src[ref + matchLen] === src[ip + matchLen]
-		) {
-			matchLen++;
-		}
-
-		const litLen = ip - anchor;
-		const mlCode = matchLen - LZ_MIN_MATCH;
-
-		// Bail early if output would not beat raw size.
-		if (op + 1 + litLen + 2 + ((litLen + mlCode) >> 8) >= maxOut) {
-			return null;
-		}
-
-		const tokenPos = op++;
-		const litNib = litLen >= 15 ? 15 : litLen;
-		const mlNib = mlCode >= 15 ? 15 : mlCode;
-		out[tokenPos] = (litNib << 4) | mlNib;
-
-		if (litLen >= 15) {
-			let rem = litLen - 15;
-			while (rem >= 255) {
-				out[op++] = 255;
-				rem -= 255;
-			}
-			out[op++] = rem;
-		}
-
-		if (litLen > 0) {
-			out.set(src.subarray(anchor, anchor + litLen), op);
-			op += litLen;
-		}
-
-		const offset = ip - ref;
-		out[op++] = offset & 0xff;
-		out[op++] = (offset >>> 8) & 0xff;
-
-		if (mlCode >= 15) {
-			let rem = mlCode - 15;
-			while (rem >= 255) {
-				out[op++] = 255;
-				rem -= 255;
-			}
-			out[op++] = rem;
-		}
-
-		ip += matchLen;
-		anchor = ip;
-	}
-
-	// Emit trailing literals.
-	const lastLit = srcLen - anchor;
-	if (op + 1 + lastLit + (lastLit >> 8) >= maxOut) {
-		return null;
-	}
-
-	const litNib = lastLit >= 15 ? 15 : lastLit;
-	out[op++] = litNib << 4;
-	if (lastLit >= 15) {
-		let rem = lastLit - 15;
-		while (rem >= 255) {
-			out[op++] = 255;
-			rem -= 255;
-		}
-		out[op++] = rem;
-	}
-	if (lastLit > 0) {
-		out.set(src.subarray(anchor, srcLen), op);
-		op += lastLit;
-	}
-
-	if (op >= srcLen) return null;
-	return out.subarray(0, op);
-}
-
-/**
- * Decompresses an LZ4-style block produced by `lzCompress` into a Uint8Array
- * of exact length `uncompressedLen`.
- */
-export function lzDecompress(
-	src: Uint8Array,
-	uncompressedLen: number,
-): Uint8Array {
-	const out = new Uint8Array(uncompressedLen);
-	const srcLen = src.length;
-	let ip = 0;
-	let op = 0;
-
-	while (ip < srcLen) {
-		const token = src[ip++];
-		let litLen = token >>> 4;
-		if (litLen === 15) {
-			let b = 255;
-			while (b === 255 && ip < srcLen) {
-				b = src[ip++];
-				litLen += b;
-			}
-		}
-
-		if (litLen > 0) {
-			if (ip + litLen > srcLen || op + litLen > uncompressedLen) {
-				throw new RangeError('WireProtocol: corrupt compressed literal length');
-			}
-			out.set(src.subarray(ip, ip + litLen), op);
-			ip += litLen;
-			op += litLen;
-		}
-
-		if (ip >= srcLen) break;
-
-		if (ip + 2 > srcLen) {
-			throw new RangeError('WireProtocol: truncated match offset');
-		}
-		const offset = src[ip] | (src[ip + 1] << 8);
-		ip += 2;
-		if (offset === 0 || offset > op) {
-			throw new RangeError('WireProtocol: invalid match offset');
-		}
-
-		let matchLen = (token & 0x0f) + LZ_MIN_MATCH;
-		if ((token & 0x0f) === 15) {
-			let b = 255;
-			while (b === 255 && ip < srcLen) {
-				b = src[ip++];
-				matchLen += b;
-			}
-		}
-
-		if (op + matchLen > uncompressedLen) {
-			throw new RangeError('WireProtocol: match overflows output buffer');
-		}
-
-		// Byte-by-byte copy handles overlapping RLE-style matches (offset < matchLen).
-		let matchPos = op - offset;
-		for (let i = 0; i < matchLen; i++) {
-			out[op++] = out[matchPos++];
-		}
-	}
-
-	if (op !== uncompressedLen) {
-		throw new RangeError(
-			`WireProtocol: decompressed size mismatch (${op} !== ${uncompressedLen})`,
-		);
-	}
-	return out;
+function ensureScratch(need: number): void {
+	if (need <= scratchBuf.length) return;
+	let next = scratchBuf.length * 2;
+	while (next < need) next *= 2;
+	const grown = new Uint8Array(next);
+	grown.set(scratchBuf, 0);
+	scratchBuf = grown;
+	scratchView = new DataView(scratchBuf.buffer);
 }
 
 // ---------------------------------------------------------------------------
-// Growable binary writer & reader with per-frame string interning
+// Fast scratch-backed binary encoder (writes directly after 12-byte header)
 // ---------------------------------------------------------------------------
 
-class BinaryWriter {
-	buf: Uint8Array;
-	view: DataView;
-	pos = 0;
-	private strings = new Map<string, number>();
+let wPos = WIRE_HEADER_BYTES;
 
-	constructor(initialCapacity = 256) {
-		this.buf = new Uint8Array(initialCapacity);
-		this.view = new DataView(this.buf.buffer);
+function writeU8(v: number): void {
+	ensureScratch(wPos + 1);
+	scratchBuf[wPos++] = v & 0xff;
+}
+
+function writeVarUint(v: number): void {
+	let n = v >>> 0;
+	ensureScratch(wPos + 5);
+	while (n >= 0x80) {
+		scratchBuf[wPos++] = (n & 0x7f) | 0x80;
+		n >>>= 7;
 	}
+	scratchBuf[wPos++] = n;
+}
 
-	private ensure(extra: number): void {
-		const need = this.pos + extra;
-		if (need <= this.buf.length) return;
-		let next = this.buf.length * 2;
-		while (next < need) next *= 2;
-		const grown = new Uint8Array(next);
-		grown.set(this.buf.subarray(0, this.pos), 0);
-		this.buf = grown;
-		this.view = new DataView(this.buf.buffer);
+function writeZigZag(v: number): void {
+	const zz = ((v << 1) ^ (v >> 31)) >>> 0;
+	writeVarUint(zz);
+}
+
+function writeF64(v: number): void {
+	ensureScratch(wPos + 8);
+	scratchView.setFloat64(wPos, v, true);
+	wPos += 8;
+}
+
+function writeBytesRaw(bytes: Uint8Array): void {
+	ensureScratch(wPos + bytes.length);
+	scratchBuf.set(bytes, wPos);
+	wPos += bytes.length;
+}
+
+function writeStringInterned(s: string): void {
+	const existing = sharedStrings.get(s);
+	if (existing !== undefined) {
+		writeU8(TAG.STRING_REF);
+		writeVarUint(existing);
+		return;
 	}
-
-	writeU8(v: number): void {
-		this.ensure(1);
-		this.buf[this.pos++] = v & 0xff;
-	}
-
-	writeVarUint(v: number): void {
-		let n = v >>> 0;
-		this.ensure(5);
-		while (n >= 0x80) {
-			this.buf[this.pos++] = (n & 0x7f) | 0x80;
-			n >>>= 7;
-		}
-		this.buf[this.pos++] = n;
-	}
-
-	writeZigZag(v: number): void {
-		const zz = ((v << 1) ^ (v >> 31)) >>> 0;
-		this.writeVarUint(zz);
-	}
-
-	writeF64(v: number): void {
-		this.ensure(8);
-		this.view.setFloat64(this.pos, v, true);
-		this.pos += 8;
-	}
-
-	writeBytesRaw(bytes: Uint8Array): void {
-		this.ensure(bytes.length);
-		this.buf.set(bytes, this.pos);
-		this.pos += bytes.length;
-	}
-
-	writeStringInterned(s: string): void {
-		const existing = this.strings.get(s);
-		if (existing !== undefined) {
-			this.writeU8(TAG.STRING_REF);
-			this.writeVarUint(existing);
-			return;
-		}
-		const id = this.strings.size;
-		this.strings.set(s, id);
-		const encoded = textEncoder.encode(s);
-		this.writeU8(TAG.STRING);
-		this.writeVarUint(encoded.length);
-		this.writeBytesRaw(encoded);
-	}
-
-	writeValue(val: unknown, depth = 0): void {
-		if (depth > 64) {
-			this.writeU8(TAG.UNDEFINED);
-			return;
-		}
-		if (val === undefined) {
-			this.writeU8(TAG.UNDEFINED);
-			return;
-		}
-		if (val === null) {
-			this.writeU8(TAG.NULL);
-			return;
-		}
-		switch (typeof val) {
-			case 'boolean':
-				this.writeU8(val ? TAG.TRUE : TAG.FALSE);
-				return;
-			case 'number':
-				if ((val | 0) === val && !Object.is(val, -0)) {
-					this.writeU8(TAG.INT32);
-					this.writeZigZag(val);
-				} else {
-					this.writeU8(TAG.FLOAT64);
-					this.writeF64(val);
-				}
-				return;
-			case 'string':
-				this.writeStringInterned(val);
-				return;
-			case 'bigint': {
-				this.writeU8(TAG.BIGINT);
-				const str = textEncoder.encode(val.toString(16));
-				this.writeVarUint(str.length);
-				this.writeBytesRaw(str);
-				return;
-			}
-			case 'function':
-			case 'symbol':
-				this.writeU8(TAG.UNDEFINED);
-				return;
-			case 'object':
+	const id = sharedStrings.size;
+	sharedStrings.set(s, id);
+	const len = s.length;
+	writeU8(TAG.STRING);
+	if (len <= 32) {
+		let ascii = true;
+		for (let i = 0; i < len; i++) {
+			if (s.charCodeAt(i) > 0x7f) {
+				ascii = false;
 				break;
+			}
 		}
-
-		if (val instanceof Uint8Array) {
-			this.writeU8(TAG.BYTES);
-			this.writeVarUint(val.byteLength);
-			this.writeBytesRaw(val);
-			return;
-		}
-		if (val instanceof ArrayBuffer) {
-			const bytes = new Uint8Array(val);
-			this.writeU8(TAG.BYTES);
-			this.writeVarUint(bytes.byteLength);
-			this.writeBytesRaw(bytes);
-			return;
-		}
-		if (ArrayBuffer.isView(val)) {
-			const bytes = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
-			this.writeU8(TAG.BYTES);
-			this.writeVarUint(bytes.byteLength);
-			this.writeBytesRaw(bytes);
-			return;
-		}
-		if (Array.isArray(val)) {
-			this.writeU8(TAG.ARRAY);
-			this.writeVarUint(val.length);
-			for (let i = 0; i < val.length; i++) {
-				this.writeValue(val[i], depth + 1);
+		if (ascii) {
+			writeVarUint(len);
+			ensureScratch(wPos + len);
+			for (let i = 0; i < len; i++) {
+				scratchBuf[wPos++] = s.charCodeAt(i);
 			}
 			return;
-		}
-		if (val instanceof Date) {
-			this.writeU8(TAG.DATE);
-			this.writeF64(val.getTime());
-			return;
-		}
-		if (val instanceof RegExp) {
-			this.writeU8(TAG.REGEXP);
-			this.writeStringInterned(val.source);
-			this.writeStringInterned(val.flags);
-			return;
-		}
-		if (val instanceof Error) {
-			this.writeU8(TAG.ERROR);
-			this.writeStringInterned(val.name || 'Error');
-			this.writeStringInterned(val.message || '');
-			this.writeStringInterned(val.stack || '');
-			return;
-		}
-		if (val instanceof Map) {
-			this.writeU8(TAG.MAP);
-			this.writeVarUint(val.size);
-			for (const [k, v] of val) {
-				this.writeValue(k, depth + 1);
-				this.writeValue(v, depth + 1);
-			}
-			return;
-		}
-		if (val instanceof Set) {
-			this.writeU8(TAG.SET);
-			this.writeVarUint(val.size);
-			for (const v of val) {
-				this.writeValue(v, depth + 1);
-			}
-			return;
-		}
-
-		// Plain object.
-		const keys = Object.keys(val as Record<string, unknown>);
-		this.writeU8(TAG.OBJECT);
-		this.writeVarUint(keys.length);
-		for (let i = 0; i < keys.length; i++) {
-			const k = keys[i];
-			this.writeStringInterned(k);
-			this.writeValue((val as Record<string, unknown>)[k], depth + 1);
 		}
 	}
+	const encoded = textEncoder.encode(s);
+	writeVarUint(encoded.length);
+	writeBytesRaw(encoded);
+}
 
-	finish(): Uint8Array {
-		return this.buf.subarray(0, this.pos);
+function writeValue(val: unknown, depth = 0): void {
+	if (depth > 64) {
+		writeU8(TAG.UNDEFINED);
+		return;
+	}
+	if (val === undefined) {
+		writeU8(TAG.UNDEFINED);
+		return;
+	}
+	if (val === null) {
+		writeU8(TAG.NULL);
+		return;
+	}
+	switch (typeof val) {
+		case 'boolean':
+			writeU8(val ? TAG.TRUE : TAG.FALSE);
+			return;
+		case 'number':
+			if ((val | 0) === val && !Object.is(val, -0)) {
+				writeU8(TAG.INT32);
+				writeZigZag(val);
+			} else {
+				writeU8(TAG.FLOAT64);
+				writeF64(val);
+			}
+			return;
+		case 'string':
+			writeStringInterned(val);
+			return;
+		case 'bigint': {
+			writeU8(TAG.BIGINT);
+			const str = val.toString(16);
+			writeVarUint(str.length);
+			ensureScratch(wPos + str.length);
+			for (let i = 0; i < str.length; i++) {
+				scratchBuf[wPos++] = str.charCodeAt(i);
+			}
+			return;
+		}
+		case 'function':
+		case 'symbol':
+			writeU8(TAG.UNDEFINED);
+			return;
+		case 'object':
+			break;
+	}
+
+	if (val instanceof Uint8Array) {
+		writeU8(TAG.BYTES);
+		writeVarUint(val.byteLength);
+		writeBytesRaw(val);
+		return;
+	}
+	if (val instanceof ArrayBuffer) {
+		const bytes = new Uint8Array(val);
+		writeU8(TAG.BYTES);
+		writeVarUint(bytes.byteLength);
+		writeBytesRaw(bytes);
+		return;
+	}
+	if (ArrayBuffer.isView(val)) {
+		const bytes = new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+		writeU8(TAG.BYTES);
+		writeVarUint(bytes.byteLength);
+		writeBytesRaw(bytes);
+		return;
+	}
+	if (Array.isArray(val)) {
+		writeU8(TAG.ARRAY);
+		writeVarUint(val.length);
+		for (let i = 0; i < val.length; i++) {
+			writeValue(val[i], depth + 1);
+		}
+		return;
+	}
+	if (val instanceof Date) {
+		writeU8(TAG.DATE);
+		writeF64(val.getTime());
+		return;
+	}
+	if (val instanceof RegExp) {
+		writeU8(TAG.REGEXP);
+		writeStringInterned(val.source);
+		writeStringInterned(val.flags);
+		return;
+	}
+	if (val instanceof Error) {
+		writeU8(TAG.ERROR);
+		writeStringInterned(val.name || 'Error');
+		writeStringInterned(val.message || '');
+		writeStringInterned(val.stack || '');
+		return;
+	}
+	if (val instanceof Map) {
+		writeU8(TAG.MAP);
+		writeVarUint(val.size);
+		for (const [k, v] of val) {
+			writeValue(k, depth + 1);
+			writeValue(v, depth + 1);
+		}
+		return;
+	}
+	if (val instanceof Set) {
+		writeU8(TAG.SET);
+		writeVarUint(val.size);
+		for (const v of val) {
+			writeValue(v, depth + 1);
+		}
+		return;
+	}
+
+	const keys = Object.keys(val as Record<string, unknown>);
+	writeU8(TAG.OBJECT);
+	writeVarUint(keys.length);
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		writeStringInterned(k);
+		writeValue((val as Record<string, unknown>)[k], depth + 1);
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Binary reader
+// ---------------------------------------------------------------------------
 
 class BinaryReader {
 	private view: DataView;
@@ -687,9 +486,8 @@ class BinaryReader {
 // ---------------------------------------------------------------------------
 
 /**
- * Encodes an opcode + arbitrary structured payload into a single transferable
- * binary ArrayBuffer (zero JSON). Automatically applies LZ4-style block
- * compression when beneficial.
+ * Encodes an opcode + structured payload into a single transferable binary
+ * ArrayBuffer (zero JSON, zero compression overhead).
  */
 export function encodeWireFrame(
 	opcode: WireOpcode,
@@ -697,42 +495,40 @@ export function encodeWireFrame(
 	opts: WireEncodeOptions = {},
 ): ArrayBuffer {
 	const seq = (opts.seq ?? 0) & 0xffff;
-	const compress = opts.compress !== false;
-	const threshold = opts.compressThreshold ?? 128;
+	const flags = opts.hasPorts ? WIRE_FLAG_HAS_PORTS : 0;
 
-	let rawPayload: Uint8Array;
 	if (opcode === WIRE_OP.MUTATIONS && payload instanceof Uint8Array) {
-		// Fast path: raw MutationRing binary batch skips TLV wrapping completely.
-		rawPayload = payload;
-	} else {
-		const writer = new BinaryWriter();
-		writer.writeValue(payload);
-		rawPayload = writer.finish();
+		const rawLen = payload.byteLength;
+		const frame = new Uint8Array(WIRE_HEADER_BYTES + rawLen);
+		const view = new DataView(frame.buffer);
+		frame[0] = WIRE_MAGIC_0;
+		frame[1] = WIRE_MAGIC_1;
+		frame[2] = WIRE_VERSION;
+		frame[3] = flags;
+		frame[4] = opcode;
+		frame[5] = 0;
+		view.setUint16(6, seq, true);
+		view.setUint32(8, rawLen, true);
+		frame.set(payload, WIRE_HEADER_BYTES);
+		return frame.buffer;
 	}
 
-	let body = rawPayload;
-	let flags = opts.hasPorts ? WIRE_FLAG_HAS_PORTS : 0;
+	sharedStrings.clear();
+	wPos = WIRE_HEADER_BYTES;
+	writeValue(payload);
 
-	if (compress && rawPayload.length >= threshold) {
-		const compressed = lzCompress(rawPayload);
-		if (compressed) {
-			body = compressed;
-			flags |= WIRE_FLAG_COMPRESSED;
-		}
-	}
+	const totalLen = wPos;
+	const rawLen = totalLen - WIRE_HEADER_BYTES;
+	scratchBuf[0] = WIRE_MAGIC_0;
+	scratchBuf[1] = WIRE_MAGIC_1;
+	scratchBuf[2] = WIRE_VERSION;
+	scratchBuf[3] = flags;
+	scratchBuf[4] = opcode;
+	scratchBuf[5] = 0;
+	scratchView.setUint16(6, seq, true);
+	scratchView.setUint32(8, rawLen, true);
 
-	const frame = new Uint8Array(WIRE_HEADER_BYTES + body.length);
-	const view = new DataView(frame.buffer);
-	frame[0] = WIRE_MAGIC_0;
-	frame[1] = WIRE_MAGIC_1;
-	frame[2] = WIRE_VERSION;
-	frame[3] = flags;
-	frame[4] = opcode;
-	frame[5] = 0;
-	view.setUint16(6, seq, true);
-	view.setUint32(8, rawPayload.length, true);
-	frame.set(body, WIRE_HEADER_BYTES);
-	return frame.buffer;
+	return scratchBuf.buffer.slice(0, totalLen);
 }
 
 /**
@@ -780,20 +576,17 @@ export function decodeWireFrame<T = unknown>(
 	const opcode = bytes[4] as WireOpcode;
 	const seq = view.getUint16(6, true);
 	const rawLen = view.getUint32(8, true);
-	const compressed = (flags & WIRE_FLAG_COMPRESSED) !== 0;
 
 	const bodySlice = bytes.subarray(WIRE_HEADER_BYTES);
-	const rawPayload = compressed ? lzDecompress(bodySlice, rawLen) : bodySlice;
-
-	if (!compressed && rawPayload.length !== rawLen) {
+	if (bodySlice.length !== rawLen) {
 		throw new RangeError('WireProtocol: payload length mismatch');
 	}
 
 	let payload: unknown;
 	if (opcode === WIRE_OP.MUTATIONS) {
-		payload = compressed ? rawPayload : rawPayload.slice();
+		payload = bodySlice.slice();
 	} else {
-		const reader = new BinaryReader(rawPayload);
+		const reader = new BinaryReader(bodySlice);
 		payload = reader.readValue();
 	}
 
@@ -801,7 +594,6 @@ export function decodeWireFrame<T = unknown>(
 		opcode,
 		seq,
 		flags,
-		compressed,
 		payload: payload as T,
 		wireBytes: bytes.byteLength,
 		rawBytes: rawLen,

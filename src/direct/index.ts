@@ -20,6 +20,12 @@ import {
 	HolyWispTransport,
 	type HolyWispTransportOptions,
 } from '../transport/holywisp';
+import { createShadowFrame, type ShadowFrame } from '../vdom/ShadowFrame';
+import type {
+	HostDocumentLike,
+	HostElementLike,
+	HostInteractEvent,
+} from '../vdom/ViewportHost';
 import { compileModule, compileModuleSync } from '../wasm/module';
 import type { DirectLocation } from './access';
 import {
@@ -156,6 +162,26 @@ export interface DirectFrame extends DirectFrameHandle {
 	): Promise<DirectMountTiming>;
 }
 
+export interface DirectShadowMountOptions extends DirectMountOptions {
+	/** Optional custom document implementation for headless/Node hosts. */
+	hostDocument?: HostDocumentLike;
+	/** Called when a clamped UI interaction hits the closed ShadowRoot boundary. */
+	onHostInteract?: (event: HostInteractEvent) => void;
+}
+
+export interface DirectShadowFrame {
+	readonly container: HostElementLike;
+	readonly shadowFrame: ShadowFrame;
+	readonly url: string;
+	timing: DirectMountTiming;
+	postMessage(data: unknown, targetOrigin?: string): void;
+	navigate(
+		url: string,
+		options?: DirectShadowMountOptions,
+	): Promise<DirectMountTiming>;
+	destroy(): void;
+}
+
 export interface DirectLoader {
 	/** Mount a remote URL directly into `iframe` with zero Service Worker */
 	mount(
@@ -163,6 +189,17 @@ export interface DirectLoader {
 		url: string,
 		options?: DirectMountOptions,
 	): Promise<DirectFrame>;
+	/**
+	 * Mount a remote URL directly into a closed ShadowRoot on `container`
+	 * with zero Service Worker and zero `<iframe>` elements. Works seamlessly
+	 * on host pages, inside `<stomp-viewport>` overlays, and inside proxied
+	 * ad-replacement slots (`slot.ensureShadowHost()`).
+	 */
+	mountShadow(
+		container: HostElementLike,
+		url: string,
+		options?: DirectShadowMountOptions,
+	): Promise<DirectShadowFrame>;
 	/** Warm the cache by pre-fetching (and rewriting if JS) one or more URLs */
 	prefetch(urls: string[], kind?: 'script' | 'style' | 'raw'): Promise<void>;
 	/** Clear the in-memory response/script/blob cache and cookie jar */
@@ -1575,6 +1612,105 @@ class DirectLoaderImpl implements DirectLoader {
 			options,
 		);
 		return frame;
+	}
+
+	async mountShadow(
+		container: HostElementLike,
+		url: string,
+		options?: DirectShadowMountOptions,
+	): Promise<DirectShadowFrame> {
+		let currentUrl = url;
+		let ac = new AbortController();
+
+		const fetchHtmlText = async (
+			targetUrl: string,
+			signal: AbortSignal,
+			preloadedHtml?: string,
+		): Promise<{ html: string; finalUrl: string }> => {
+			if (typeof preloadedHtml === 'string') {
+				return { html: preloadedHtml, finalUrl: targetUrl };
+			}
+			const { entry } = await this.fetchNetwork(targetUrl, {
+				method: 'GET',
+				headers: {
+					accept: 'text/html,application/xhtml+xml,*/*;q=0.9',
+				},
+				signal,
+			});
+			return {
+				html: textDecoder.decode(entry.bytes),
+				finalUrl: entry.url || targetUrl,
+			};
+		};
+
+		const shadowFrame = createShadowFrame(container, {
+			url: currentUrl,
+			inProcess: true,
+			hostDocument: options?.hostDocument,
+			onHostInteract: options?.onHostInteract,
+			fetchHtml: async (targetUrl: string) => {
+				const loaded = await fetchHtmlText(targetUrl, ac.signal);
+				return loaded.html;
+			},
+		});
+
+		const runLoad = async (
+			targetUrl: string,
+			loadOptions?: DirectShadowMountOptions,
+		): Promise<DirectMountTiming> => {
+			const t0 = performance.now();
+			const loaded = await fetchHtmlText(
+				targetUrl,
+				ac.signal,
+				loadOptions?.html,
+			);
+			const tHtml = performance.now();
+			currentUrl = loaded.finalUrl;
+			shadowFrame.loadHTML(loaded.html, currentUrl);
+			const tMount = performance.now();
+			return {
+				htmlFetchMs: tHtml - t0,
+				preloadMs: 0,
+				rewriteMs: 0,
+				mountMs: tMount - tHtml,
+				totalMs: tMount - t0,
+			};
+		};
+
+		const handle: DirectShadowFrame = {
+			container,
+			shadowFrame,
+			get url() {
+				return currentUrl;
+			},
+			timing: {
+				htmlFetchMs: 0,
+				preloadMs: 0,
+				rewriteMs: 0,
+				mountMs: 0,
+				totalMs: 0,
+			},
+			postMessage: (data: unknown, targetOrigin = '*') => {
+				shadowFrame.postMessage(data, targetOrigin);
+			},
+			navigate: async (
+				nextUrl: string,
+				navOptions?: DirectShadowMountOptions,
+			) => {
+				ac.abort();
+				ac = new AbortController();
+				currentUrl = nextUrl;
+				handle.timing = await runLoad(nextUrl, navOptions);
+				return handle.timing;
+			},
+			destroy: () => {
+				ac.abort();
+				shadowFrame.dispose();
+			},
+		};
+
+		handle.timing = await runLoad(url, options);
+		return handle;
 	}
 
 	async prefetch(

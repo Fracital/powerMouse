@@ -31,6 +31,12 @@ export type AdReplaceCommand =
 			key: string;
 			options?: AdSlotMountOptions;
 	  }
+	| {
+			type: 'ensureShadowHost';
+			slotId: string;
+			key: string;
+			options?: AdSlotMountOptions;
+	  }
 	| { type: 'reveal'; slotId: string }
 	| { type: 'collapse'; slotId: string };
 
@@ -681,6 +687,45 @@ export function createAdReplace(
 		setStyleProp(record.host, 'margin', '8px auto', 'important');
 	};
 
+	const mountShadowHost = (
+		record: SlotRecord,
+		options?: AdSlotMountOptions,
+	): HTMLElement | null => {
+		if (destroyed) return null;
+		if (!connected(record.origin) || !parentOf(record.origin)) {
+			collapseSlot(record);
+			slots.delete(record.slotId);
+			scanCount = 0;
+			scheduleScan();
+			return null;
+		}
+		collapseSlot(record);
+		if (options?.width && options.width > 0) record.width = options.width;
+		if (options?.height && options.height > 0) record.height = options.height;
+		const host = Reflect.apply(natives.createElement, document, [
+			'div',
+		]) as HTMLElement;
+		setStyleProp(host, 'all', 'initial', 'important');
+		setStyleProp(host, 'display', 'block', 'important');
+		setStyleProp(host, 'position', 'static', 'important');
+		setStyleProp(host, 'max-width', '100%', 'important');
+		setStyleProp(host, 'margin', '8px auto', 'important');
+		setStyleProp(host, 'width', `${record.width}px`, 'important');
+		setStyleProp(host, 'height', `${record.height}px`, 'important');
+		setStyleProp(host, 'box-sizing', 'border-box', 'important');
+		setStyleProp(host, 'overflow', 'hidden', 'important');
+		setStyleProp(host, 'contain', 'layout style paint', 'important');
+		if (options?.waitForReady) {
+			setStyleProp(host, 'opacity', '0', 'important');
+			setStyleProp(host, 'pointer-events', 'none', 'important');
+		}
+		const anchor = visibleAnchor(record.origin);
+		Reflect.apply(natives.insertAdjacentElement, anchor, ['afterend', host]);
+		record.host = host;
+		if (!options?.waitForReady) record.revealed = true;
+		return host;
+	};
+
 	const mountSlot = (
 		record: SlotRecord,
 		url: string,
@@ -852,7 +897,7 @@ export function createAdReplace(
 		scan: scheduleScan,
 		command(msg: AdReplaceCommand) {
 			if (destroyed) {
-				if (msg.type === 'ensureFrame') {
+				if (msg.type === 'ensureFrame' || msg.type === 'ensureShadowHost') {
 					emit({
 						type: 'ensureFrameResult',
 						slotId: msg.slotId,
@@ -864,7 +909,7 @@ export function createAdReplace(
 			}
 			const record = slots.get(msg.slotId);
 			if (!record) {
-				if (msg.type === 'ensureFrame') {
+				if (msg.type === 'ensureFrame' || msg.type === 'ensureShadowHost') {
 					emit({
 						type: 'ensureFrameResult',
 						slotId: msg.slotId,
@@ -875,13 +920,19 @@ export function createAdReplace(
 				return;
 			}
 			if (msg.type === 'mount') mountSlot(record, msg.url, msg.options);
-			else if (msg.type === 'ensureFrame') {
-				const iframe = mountSlot(record, '', {
-					waitForReady: true,
-					...msg.options,
-				});
+			else if (msg.type === 'ensureFrame' || msg.type === 'ensureShadowHost') {
+				const targetEl =
+					msg.type === 'ensureShadowHost'
+						? mountShadowHost(record, {
+								waitForReady: true,
+								...msg.options,
+							})
+						: mountSlot(record, '', {
+								waitForReady: true,
+								...msg.options,
+							});
 				let delivered = false;
-				if (iframe) {
+				if (targetEl) {
 					let cur: Window = global as unknown as Window;
 					const getParent = natives.windowParent;
 					for (let depth = 0; depth < 12; depth++) {
@@ -898,9 +949,7 @@ export function createAdReplace(
 						try {
 							const cb = (cur as unknown as Record<string, unknown>)[msg.key];
 							if (typeof cb === 'function') {
-								Reflect.apply(cb as (el: HTMLIFrameElement) => void, cur, [
-									iframe,
-								]);
+								Reflect.apply(cb as (el: HTMLElement) => void, cur, [targetEl]);
 								delivered = true;
 								break;
 							}

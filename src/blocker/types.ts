@@ -85,6 +85,12 @@ export interface AdSlotHandle extends AdSlotInfo {
 	 * Resolves to `null` when the proxied frame is cross-origin or detached.
 	 */
 	ensureFrame(options?: AdSlotMountOptions): Promise<HTMLIFrameElement | null>;
+	/**
+	 * Create an empty ShadowRoot-ready `<div>` host next to the collapsed ad
+	 * slot (zero `<iframe>` elements) and hand it directly to the host window
+	 * for `DirectLoader.mountShadow(host, url)`.
+	 */
+	ensureShadowHost(options?: AdSlotMountOptions): Promise<HTMLElement | null>;
 	/** Reveal a mounted slot (when mounted with `waitForReady: true`). */
 	reveal(): void;
 	/** Keep the slot collapsed (`display: none !important`) and remove any mounted creative. */

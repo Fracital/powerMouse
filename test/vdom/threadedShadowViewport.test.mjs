@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createDirectLoader } from '../../dist/direct.mjs';
 import {
 	createShadowFrame,
 	createVirtualWindowHierarchy,
@@ -434,18 +435,21 @@ test('ScopedCSS & ViewportHost: custom property namespacing, vw/vh -> cqw/cqh sc
 	assert.equal(hostCustomEvents[0].detail.type, 'click');
 	assert.equal(hostCustomEvents[0].detail.instanceId, 'tab-ev');
 
-	// Trusted host-overlay slot API for in-page ad replacement (DirectLoader).
+	// Trusted ShadowRoot host-overlay slot API for in-page ad replacement (zero <iframe> elements!).
 	const overlay = host.mountHostOverlay('ad-slot-1', {
 		rect: { left: 10, top: 20, width: 300, height: 250 },
-		createIframe: true,
-		sandbox: 'allow-scripts allow-same-origin',
+		createViewport: true,
 	});
 	assert.ok(overlay);
 	assert.equal(host.getHostOverlay('ad-slot-1'), overlay);
-	assert.ok(overlay.iframe);
-	assert.equal(overlay.iframe.tagName, 'IFRAME');
+	assert.ok(overlay.viewport);
 	assert.equal(overlay.element.style.getPropertyValue('width'), '300px');
 	assert.equal(overlay.element.style.getPropertyValue('height'), '250px');
+	assert.equal(
+		hostDoc.createdTags.includes('iframe'),
+		false,
+		`expected zero <iframe> elements in host overlay, saw: ${hostDoc.createdTags.join(',')}`,
+	);
 	overlay.updateRect({ width: 728, height: 90 });
 	assert.equal(overlay.element.style.getPropertyValue('width'), '728px');
 	assert.equal(overlay.element.style.getPropertyValue('height'), '90px');
@@ -467,4 +471,67 @@ test('ScopedCSS & ViewportHost: custom property namespacing, vw/vh -> cqw/cqh sc
 
 	hierarchy.dispose();
 	host.dispose();
+});
+
+test('DirectLoader.mountShadow: renders ads directly into closed ShadowRoot host & ViewportHost overlay with zero <iframe> elements', async () => {
+	const hostDoc = createFakeHostDocument();
+	const pageContainer = hostDoc.createElement('div');
+	const viewport = new ViewportHost(pageContainer, {
+		instanceId: 'page-vp',
+		hostDocument: hostDoc,
+	});
+
+	// Mount a ShadowRoot-ready ad slot overlay inside <stomp-viewport> (zero <iframe>!).
+	const slot = viewport.mountHostOverlay('rev-sidebar-1', {
+		rect: { left: 0, top: 0, width: 300, height: 250 },
+	});
+	assert.ok(slot);
+
+	const mockTransport = {
+		ready: true,
+		async init() {},
+		async meta() {},
+		async request() {
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: [['content-type', 'text/html']],
+				body: new TextEncoder().encode(
+					'<!doctype html><html><head><style>.ad{color:red;width:100vw;}</style></head><body><div class="ad">Shadow Ad</div></body></html>',
+				),
+			};
+		},
+		connect() {
+			throw new Error('unused');
+		},
+	};
+
+	const loader = await createDirectLoader({ transport: mockTransport });
+	const adFrame = await loader.mountShadow(
+		slot.element,
+		'https://fracit.al/_/v?slot=sidebar',
+		{
+			html: '<!doctype html><html><head><style>:root{--ad-bg:#111}.banner{background:var(--ad-bg);width:100vw;height:100vh}</style></head><body><div class="banner">Seamless Shadow Ad</div></body></html>',
+			hostDocument: hostDoc,
+		},
+	);
+
+	assert.equal(adFrame.url, 'https://fracit.al/_/v?slot=sidebar');
+	assert.ok(adFrame.shadowFrame);
+	assert.equal(adFrame.shadowFrame.renderMode, 'shadow');
+	// Verify ZERO <iframe> elements were created across both <stomp-viewport> and DirectLoader.mountShadow!
+	assert.equal(
+		hostDoc.createdTags.includes('iframe'),
+		false,
+		`expected zero <iframe> elements across viewport + ad mount, saw: ${hostDoc.createdTags.join(',')}`,
+	);
+
+	// Navigate works over the mock Wisp transport too.
+	await adFrame.navigate('https://fracit.al/_/v?slot=fallback');
+	assert.equal(adFrame.url, 'https://fracit.al/_/v?slot=fallback');
+	assert.equal(hostDoc.createdTags.includes('iframe'), false);
+
+	adFrame.destroy();
+	loader.dispose();
+	viewport.dispose();
 });

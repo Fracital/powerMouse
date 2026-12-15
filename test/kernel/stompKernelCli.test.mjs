@@ -583,7 +583,7 @@ describe('Stomp CLI (app launch, run, bench, fetch, dev)', () => {
 		assert.ok(devIO.stdout.includes('[stomp hmr] reloaded app.js v1'));
 
 		// Bare `stomp` (no args) launches the app directly instead of a separate `desktop` subcommand.
-		const appIO = createMemoryIO(dir, {});
+		const appIO = createMemoryIO(dir, { STOMP_NO_PKG_ROOT: '1' });
 		const appCode = await runCli([], appIO.io);
 		assert.equal(appCode, 1);
 		assert.ok(appIO.stderr.includes('native/stomp-desktop'));

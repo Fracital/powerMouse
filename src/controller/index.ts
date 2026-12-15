@@ -2542,6 +2542,52 @@ export class StompController extends EventTarget {
 									finish(null);
 								}
 							}),
+						ensureShadowHost: (options) =>
+							new Promise<HTMLElement | null>((resolve) => {
+								const bytes = new Uint8Array(16);
+								crypto.getRandomValues(bytes);
+								let hex = '';
+								for (let i = 0; i < bytes.length; i++) {
+									hex += bytes[i]!.toString(16).padStart(2, '0');
+								}
+								const key = `__adShadow_${hex}`;
+								let settled = false;
+								const cleanup = () => {
+									pendingEnsureFrames.delete(key);
+									clearTimeout(timer);
+									try {
+										delete (globalThis as Record<string, unknown>)[key];
+									} catch {
+										// ignore
+									}
+								};
+								const finish = (el: HTMLElement | null) => {
+									if (settled) return;
+									settled = true;
+									cleanup();
+									resolve(el);
+								};
+								const timer = setTimeout(() => finish(null), 5000);
+								pendingEnsureFrames.set(
+									key,
+									finish as (el: HTMLIFrameElement | null) => void,
+								);
+								Reflect.defineProperty(globalThis, key, {
+									value: (el: HTMLElement) => finish(el),
+									configurable: true,
+									enumerable: false,
+								});
+								try {
+									port.postMessage({
+										type: 'ensureShadowHost',
+										slotId,
+										key,
+										options,
+									});
+								} catch {
+									finish(null);
+								}
+							}),
 						reveal: () => {
 							port.postMessage({ type: 'reveal', slotId });
 						},

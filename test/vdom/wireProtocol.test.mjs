@@ -4,10 +4,7 @@ import {
 	decodeWireFrame,
 	encodeWireFrame,
 	isWireFrame,
-	lzCompress,
-	lzDecompress,
 	sendWireFrame,
-	WIRE_FLAG_COMPRESSED,
 	WIRE_FLAG_HAS_PORTS,
 	WIRE_HEADER_BYTES,
 	WIRE_OP,
@@ -32,6 +29,7 @@ test('WireProtocol: round-trips all JS types without JSON', () => {
 		nan: NaN,
 		str: 'https://example.com/path?a=1&b=2',
 		repeatedStr: 'https://example.com/path?a=1&b=2',
+		unicode: 'hello world \u2603 \u{1f680}',
 		bytes: rawBytes,
 		arr: [1, 'two', { three: 3 }, [4, 5]],
 		big: 9007199254740993123456n,
@@ -70,6 +68,7 @@ test('WireProtocol: round-trips all JS types without JSON', () => {
 	assert.equal(Number.isNaN(out.nan), true);
 	assert.equal(out.str, payload.str);
 	assert.equal(out.repeatedStr, payload.repeatedStr);
+	assert.equal(out.unicode, payload.unicode);
 	assert.deepEqual(Array.from(out.bytes), Array.from(rawBytes));
 	assert.deepEqual(out.arr, payload.arr);
 	assert.equal(out.big, payload.big);
@@ -87,58 +86,16 @@ test('WireProtocol: round-trips all JS types without JSON', () => {
 	assert.deepEqual(Array.from(out.set.values()), ['alpha', 'beta']);
 });
 
-test('WireProtocol: LZ4 block compression shrinks repetitive DOM/HTML payloads dramatically', () => {
-	const html =
-		'<div class="card"><span class="title">Item</span><button data-action="open">Open</button></div>'.repeat(
-			60,
-		);
-	const payload = {
-		tabId: 'tab-42',
-		url: 'https://example.com/feed',
-		html,
-	};
-
-	const jsonBytes = new TextEncoder().encode(
-		JSON.stringify(payload),
-	).byteLength;
-	const wireBuf = encodeWireFrame(WIRE_OP.LOAD_HTML, payload, { seq: 1 });
-	const decoded = decodeWireFrame(wireBuf);
-
-	assert.equal(decoded.compressed, true);
-	assert.equal((decoded.flags & WIRE_FLAG_COMPRESSED) !== 0, true);
-	assert.ok(
-		wireBuf.byteLength < jsonBytes / 5,
-		`expected >5x compression vs JSON, got wire=${wireBuf.byteLength} vs json=${jsonBytes}`,
-	);
-	assert.deepEqual(decoded.payload, payload);
-});
-
-test('WireProtocol: incompressible random data skips compression without overhead', () => {
-	const random = new Uint8Array(512);
-	let state = 0x12345678;
-	for (let i = 0; i < random.length; i++) {
-		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-		random[i] = (state >>> 24) & 0xff;
-	}
-	assert.equal(lzCompress(random), null);
-
-	const buf = encodeWireFrame(WIRE_OP.MUTATIONS, random);
-	const decoded = decodeWireFrame(buf);
-	assert.equal(decoded.compressed, false);
-	assert.equal(buf.byteLength, WIRE_HEADER_BYTES + random.length);
-	assert.deepEqual(Array.from(decoded.payload), Array.from(random));
-});
-
-test('WireProtocol: MUTATIONS fast path embeds Uint8Array directly and compresses when repetitive', () => {
+test('WireProtocol: MUTATIONS fast path embeds Uint8Array directly with exact header overhead', () => {
 	const batch = new Uint8Array(1024);
 	for (let i = 0; i < batch.length; i++) {
-		batch[i] = i % 16;
+		batch[i] = i & 0xff;
 	}
 	const buf = encodeWireFrame(WIRE_OP.MUTATIONS, batch, { seq: 9 });
+	assert.equal(buf.byteLength, WIRE_HEADER_BYTES + batch.byteLength);
 	const decoded = decodeWireFrame(buf);
 	assert.equal(decoded.opcode, WIRE_OP.MUTATIONS);
-	assert.equal(decoded.compressed, true);
-	assert.ok(buf.byteLength < 100);
+	assert.equal(decoded.rawBytes, batch.byteLength);
 	assert.deepEqual(Array.from(decoded.payload), Array.from(batch));
 });
 
@@ -181,13 +138,9 @@ test('WireProtocol: sendWireFrame transfers ArrayBuffer + MessagePorts zero-copy
 	assert.deepEqual(decoded.payload, { channelId: 'ch-1', peerId: 'tab-2' });
 });
 
-test('WireProtocol: rejects invalid magic, version, and corrupt compressed blocks', () => {
+test('WireProtocol: rejects invalid magic, version, and truncated frames', () => {
 	assert.equal(isWireFrame(null), false);
 	assert.equal(isWireFrame({ type: 'plain' }), false);
 	assert.equal(isWireFrame(new ArrayBuffer(4)), false);
 	assert.throws(() => decodeWireFrame(new Uint8Array(12)), RangeError);
-	assert.throws(
-		() => lzDecompress(new Uint8Array([0xf0, 0x01]), 64),
-		RangeError,
-	);
 });
