@@ -2,7 +2,7 @@
 
 Generated: 2026-12-15
 Catalog: `@mdn/browser-compat-data` v8.1.13 (1134 interfaces, 7921 members)
-Scanned directories: `src/realm`, `src/vdom`, `src/devtools` (31 source files)
+Scanned directories: `src/realm`, `src/vdom`, `src/devtools` (32 source files)
 Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser baseline (Chrome + Firefox + Safari)
 
 ## Summary
@@ -11,11 +11,11 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | --- | --- |
 | Total MDN BCD catalog | 1134 interfaces / 7921 members |
 | Scoped baseline standard Web APIs | 734 interfaces / 5040 members |
-| Implemented interfaces (full + partial) | 220 / 734 (30%) |
-| Full baseline interfaces | 143 |
-| Partial baseline interfaces | 77 |
-| Missing baseline interfaces | 514 |
-| Implemented baseline members | 1722 / 5040 (34.2%) |
+| Implemented interfaces (full + partial) | 243 / 734 (33.1%) |
+| Full baseline interfaces | 162 |
+| Partial baseline interfaces | 81 |
+| Missing baseline interfaces | 491 |
+| Implemented baseline members | 1852 / 5040 (36.7%) |
 | Realm globals installed (`src/realm/StompRealm.ts`) | 18 (`EventSource`, `WebSocket`, `WebTransport`, `cancelAnimationFrame`, `clearInterval`, `clearTimeout`, `console`, `document`, `fetch`, `localStorage`, `location`, `queueMicrotask`, `requestAnimationFrame`, `self`, `sessionStorage`, `setInterval`, `setTimeout`, `window`) |
 | CDP DevTools domains (`src/devtools/`) | 9 (`CSS`, `DOM`, `Extensions`, `Network`, `Page`, `Runtime`, `ServiceWorker`, `Storage`, `Target`) |
 
@@ -23,9 +23,9 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 
 | Tier | Categories | Interfaces | Interface % | Members | Member % |
 | --- | --- | --- | --- | --- | --- |
-| P0 | DOM, Events, Fetch & Network, URL & Encoding, Storage & Cookies, Window & Timers | 80 / 170 | 47.1% | 575 / 1537 | 37.4% |
-| P1 | CSSOM & Styling, Observers, Streams, WebCrypto, HTML & Forms, Performance & Timing | 50 / 175 | 28.6% | 439 / 1178 | 37.3% |
-| P2 | Canvas & Graphics, WebGL & WebGPU, Audio & Media, Workers & ServiceWorkers, Navigation & History, WebRTC & Sockets, Security & Permissions | 89 / 320 | 27.8% | 707 / 2180 | 32.4% |
+| P0 | DOM, Events, Fetch & Network, URL & Encoding, Storage & Cookies, Window & Timers | 93 / 170 | 54.7% | 663 / 1537 | 43.1% |
+| P1 | CSSOM & Styling, Observers, Streams, WebCrypto, HTML & Forms, Performance & Timing | 53 / 175 | 30.3% | 449 / 1178 | 38.1% |
+| P2 | Canvas & Graphics, WebGL & WebGPU, Audio & Media, Workers & ServiceWorkers, Navigation & History, WebRTC & Sockets, Security & Permissions | 96 / 320 | 30% | 739 / 2180 | 33.9% |
 
 ## Coverage by MDN category
 
@@ -34,17 +34,17 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | Audio & Media | 14 / 66 | 21.2% | 101 / 428 | 23.6% | `SpeechRecognition` (19), `SourceBuffer` (15), `VideoFrame` (15), `MediaSource` (14), `SpeechSynthesisUtterance` (14) |
 | Canvas & Graphics | 34 / 105 | 32.4% | 223 / 639 | 34.9% | `OffscreenCanvasRenderingContext2D` (68), `SVGFEConvolveMatrixElement` (17), `SVGAnimationElement` (13), `SVGFECompositeElement` (12), `SVGFEDropShadowElement` (11) |
 | CSSOM & Styling | 8 / 69 | 11.6% | 34 / 398 | 8.5% | `CSSPositionTryDescriptors` (70), `CSS` (67), `Animation` (25), `FontFace` (16), `FontFaceSet` (16) |
-| DOM | 26 / 59 | 44.1% | 249 / 778 | 32% | `ElementInternals` (58), `Selection` (25), `PannerNode` (15), `TreeWalker` (11), `DOMQuad` (9) |
-| Events | 20 / 44 | 45.5% | 125 / 214 | 58.4% | `SecurityPolicyViolationEvent` (13), `DataTransfer` (10), `AnimationEvent` (5), `DataTransferItem` (5), `TransitionEvent` (5) |
-| Fetch & Network | 9 / 16 | 56.3% | 38 / 152 | 25% | `XMLHttpRequest` (27), `Request` (24), `FileReader` (14), `FormData` (11), `XMLHttpRequestUpload` (7) |
+| DOM | 28 / 59 | 47.5% | 281 / 778 | 36.1% | `ElementInternals` (58), `PannerNode` (15), `TreeWalker` (11), `DOMQuad` (9), `XPathResult` (9) |
+| Events | 30 / 44 | 68.2% | 171 / 214 | 79.9% | `Clipboard` (4), `ClipboardItem` (4), `DeviceMotionEvent` (4), `DeviceOrientationEvent` (4), `ToggleEvent` (4) |
+| Fetch & Network | 10 / 16 | 62.5% | 48 / 152 | 31.6% | `XMLHttpRequest` (27), `Request` (24), `FormData` (11), `XMLHttpRequestUpload` (7), `FileReaderSync` (4) |
 | HTML & Forms | 23 / 69 | 33.3% | 311 / 577 | 53.9% | `HTMLAreaElement` (21), `HTMLObjectElement` (15), `HTMLOutputElement` (13), `HTMLFieldSetElement` (11), `HTMLTrackElement` (8) |
 | Navigation & History | 5 / 11 | 45.5% | 43 / 82 | 52.4% | `History` (8), `NavigationDestination` (6), `NavigationTransition` (5), `NavigationPreloadManager` (4), `NavigationActivation` (3) |
-| Observers | 2 / 10 | 20% | 12 / 51 | 23.5% | `IntersectionObserver` (9), `IntersectionObserverEntry` (7), `PerformanceObserver` (5), `ReportingObserver` (4), `ResizeObserver` (4) |
+| Observers | 3 / 10 | 30% | 16 / 51 | 31.4% | `IntersectionObserver` (9), `IntersectionObserverEntry` (7), `PerformanceObserver` (5), `ResizeObserver` (4), `ResizeObserverEntry` (4) |
 | Other | 1 / 69 | 1.4% | 1 / 145 | 0.7% | `Highlight` (12), `HighlightRegistry` (11), `CustomStateSet` (9), `ImageDecoder` (9), `LargestContentfulPaint` (9) |
 | Performance & Timing | 4 / 9 | 44.4% | 18 / 68 | 26.5% | `PerformanceResourceTiming` (22), `PerformanceNavigationTiming` (11), `PerformanceEventTiming` (6), `PerformanceServerTiming` (4), `PerformancePaintTiming` (2) |
-| Security & Permissions | 4 / 27 | 14.8% | 7 / 99 | 7.1% | `Notification` (14), `PublicKeyCredential` (10), `TrustedTypePolicyFactory` (9), `GeolocationCoordinates` (8), `Gamepad` (7) |
+| Security & Permissions | 11 / 27 | 40.7% | 39 / 99 | 39.4% | `PublicKeyCredential` (10), `TrustedTypePolicyFactory` (9), `Gamepad` (7), `AuthenticatorAttestationResponse` (5), `CredentialsContainer` (4) |
 | Storage & Cookies | 14 / 26 | 53.8% | 96 / 146 | 65.8% | `FileSystemDirectoryHandle` (7), `FileSystemEntry` (6), `FileSystemSyncAccessHandle` (6), `StorageManager` (4), `FileSystemDirectoryEntry` (3) |
-| Streams | 10 / 15 | 66.7% | 45 / 65 | 69.2% | `ReadableByteStreamController` (5), `ReadableStreamBYOBReader` (5), `CompressionStream` (3), `DecompressionStream` (3), `ReadableStreamBYOBRequest` (3) |
+| Streams | 12 / 15 | 80% | 51 / 65 | 78.5% | `ReadableByteStreamController` (5), `ReadableStreamBYOBReader` (5), `ReadableStreamBYOBRequest` (3) |
 | URL & Encoding | 4 / 10 | 40% | 39 / 64 | 60.9% | `URLPattern` (12), `TextDecoderStream` (6), `TextEncoderStream` (4), `atob` (0), `btoa` (0) |
 | WebCrypto | 3 / 3 | 100% | 19 / 19 | 100% | none |
 | WebGL & WebGPU | 16 / 53 | 30.2% | 234 / 576 | 40.6% | `GPUSupportedLimits` (35), `GPUDevice` (25), `GPURenderPassEncoder` (20), `GPUCommandEncoder` (13), `GPURenderBundleEncoder` (13) |
@@ -62,6 +62,7 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | `AudioDestinationNode` | Audio & Media | 1/1 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
 | `AudioNode` | Audio & Media | 8/8 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
 | `AudioParam` | Audio & Media | 10/10 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
+| `BeforeUnloadEvent` | Events | 0/0 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `BiquadFilterNode` | DOM | 7/7 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
 | `Blob` | Fetch & Network | 8/8 (100%) | `src/realm/mdnWebPlatform.ts` | none |
 | `BlobEvent` | Events | 2/2 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
@@ -72,8 +73,10 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | `CanvasPattern` | Canvas & Graphics | 1/1 (100%) | `src/vdom/mdnCanvasGraphics.ts` | none |
 | `clearInterval` | Window & Timers | 0/0 (100%) | `src/realm/StompRealm.ts` | none |
 | `clearTimeout` | Window & Timers | 0/0 (100%) | `src/realm/StompRealm.ts` | none |
+| `ClipboardEvent` | Events | 2/2 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `CloseEvent` | Events | 4/4 (100%) | `src/vdom/mdnEvents.ts` | none |
 | `Comment` | DOM | 1/1 (100%) | `src/vdom/VirtualDOM.ts` | none |
+| `CompressionStream` | Streams | 3/3 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `console` | Window & Timers | 19/19 (100%) | `src/realm/StompRealm.ts`, `src/realm/mdnWebPlatform.ts` | none |
 | `CookieChangeEvent` | Storage & Cookies | 3/3 (100%) | `src/realm/mdnIndexedDbAndWorkers.ts` | none |
 | `CountQueuingStrategy` | Streams | 3/3 (100%) | `src/realm/mdnStreamsCrypto.ts` | none |
@@ -82,19 +85,29 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | `CSSMediaRule` | CSSOM & Styling | 1/1 (100%) | `src/vdom/mdnCssomObservers.ts` | none |
 | `CSSStyleDeclaration` | CSSOM & Styling | 8/8 (100%) | `src/vdom/VirtualDOM.ts`, `src/vdom/mdnCssomObservers.ts` | none |
 | `CSSStyleSheet` | CSSOM & Styling | 7/7 (100%) | `src/vdom/mdnCssomObservers.ts` | none |
+| `CustomElementRegistry` | DOM | 7/7 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `CustomEvent` | Events | 2/2 (100%) | `src/vdom/VirtualDOM.ts` | none |
+| `DataTransfer` | Events | 10/10 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `DataTransferItem` | Events | 5/5 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `DataTransferItemList` | Events | 4/4 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `DecompressionStream` | Streams | 3/3 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `DOMMatrixReadOnly` | DOM | 45/45 (100%) | `src/vdom/mdnCanvasGraphics.ts` | none |
 | `DOMPointReadOnly` | DOM | 8/8 (100%) | `src/vdom/mdnCanvasGraphics.ts` | none |
 | `DOMRectReadOnly` | DOM | 11/11 (100%) | `src/vdom/mdnDomCore.ts` | none |
 | `DOMStringList` | DOM | 3/3 (100%) | `src/realm/mdnIndexedDbAndWorkers.ts` | none |
+| `DragEvent` | Events | 2/2 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `ErrorEvent` | Events | 6/6 (100%) | `src/realm/mdnIndexedDbAndWorkers.ts`, `src/vdom/mdnEvents.ts` | none |
 | `Event` | Events | 15/15 (100%) | `src/realm/mdnIndexedDbAndWorkers.ts`, `src/vdom/VirtualDOM.ts` | none |
 | `EventTarget` | Events | 4/4 (100%) | `src/realm/mdnIndexedDbAndWorkers.ts`, `src/vdom/VirtualDOM.ts` | none |
 | `fetch` | Fetch & Network | 0/0 (100%) | `src/realm/StompRealm.ts` | none |
 | `File` | Fetch & Network | 4/4 (100%) | `src/realm/mdnWebPlatform.ts` | none |
-| `FileList` | Fetch & Network | 2/2 (100%) | `src/vdom/mdnHtmlElements.ts` | none |
+| `FileList` | Fetch & Network | 2/2 (100%) | `src/realm/mdnWave3Platform.ts`, `src/vdom/mdnHtmlElements.ts` | none |
 | `FocusEvent` | Events | 2/2 (100%) | `src/vdom/mdnEvents.ts` | none |
 | `GainNode` | DOM | 2/2 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
+| `Geolocation` | Security & Permissions | 3/3 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `GeolocationCoordinates` | Security & Permissions | 8/8 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `GeolocationPosition` | Security & Permissions | 3/3 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `GeolocationPositionError` | Security & Permissions | 2/2 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `HashChangeEvent` | Events | 3/3 (100%) | `src/vdom/mdnEvents.ts` | none |
 | `HTMLAnchorElement` | HTML & Forms | 21/21 (100%) | `src/vdom/mdnHtmlElements.ts` | none |
 | `HTMLCollection` | DOM | 3/3 (100%) | `src/vdom/mdnDomCore.ts` | none |
@@ -124,6 +137,7 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | `OfflineAudioCompletionEvent` | Audio & Media | 2/2 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
 | `OffscreenCanvas` | Canvas & Graphics | 6/6 (100%) | `src/vdom/mdnCanvasGraphics.ts` | none |
 | `OscillatorNode` | DOM | 5/5 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
+| `PageTransitionEvent` | Events | 2/2 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `Path2D` | Canvas & Graphics | 12/12 (100%) | `src/vdom/mdnCanvasGraphics.ts` | none |
 | `PerformanceEntry` | Performance & Timing | 5/5 (100%) | `src/realm/mdnWebPlatform.ts` | none |
 | `PerformanceMark` | Performance & Timing | 2/2 (100%) | `src/realm/mdnWebPlatform.ts` | none |
@@ -138,10 +152,13 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | `Range` | DOM | 30/30 (100%) | `src/vdom/mdnDomCore.ts` | none |
 | `ReadableStreamDefaultController` | Streams | 4/4 (100%) | `src/realm/mdnStreamsCrypto.ts` | none |
 | `ReadableStreamDefaultReader` | Streams | 5/5 (100%) | `src/realm/mdnStreamsCrypto.ts` | none |
+| `ReportingObserver` | Observers | 4/4 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `RTCDataChannelEvent` | WebRTC & Sockets | 2/2 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
 | `RTCIceCandidate` | WebRTC & Sockets | 16/16 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
 | `RTCPeerConnectionIceEvent` | WebRTC & Sockets | 2/2 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
 | `RTCSessionDescription` | WebRTC & Sockets | 3/3 (100%) | `src/realm/mdnWebAudioRtc.ts` | none |
+| `SecurityPolicyViolationEvent` | Events | 13/13 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `Selection` | DOM | 25/25 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `setInterval` | Window & Timers | 0/0 (100%) | `src/realm/StompRealm.ts` | none |
 | `setTimeout` | Window & Timers | 0/0 (100%) | `src/realm/StompRealm.ts` | none |
 | `Storage` | Storage & Cookies | 6/6 (100%) | `src/realm/environment.ts` | none |
@@ -180,6 +197,8 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | `UIEvent` | Events | 3/3 (100%) | `src/vdom/mdnEvents.ts` | none |
 | `URL` | URL & Encoding | 19/19 (100%) | `src/realm/mdnWebPlatform.ts` | none |
 | `ValidityState` | HTML & Forms | 11/11 (100%) | `src/vdom/mdnHtmlElements.ts` | none |
+| `WakeLock` | Security & Permissions | 1/1 (100%) | `src/realm/mdnWave3Platform.ts` | none |
+| `WakeLockSentinel` | Security & Permissions | 4/4 (100%) | `src/realm/mdnWave3Platform.ts` | none |
 | `WebGLActiveInfo` | WebGL & WebGPU | 3/3 (100%) | `src/vdom/mdnWebGlSvg.ts` | none |
 | `WebGLBuffer` | WebGL & WebGPU | 0/0 (100%) | `src/vdom/mdnWebGlSvg.ts` | none |
 | `WebGLFramebuffer` | WebGL & WebGPU | 0/0 (100%) | `src/vdom/mdnWebGlSvg.ts` | none |
@@ -219,15 +238,19 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 | `MediaStream` | Audio & Media | 10/12 (83.3%) | `src/realm/mdnWebAudioRtc.ts` | `addtrack`, `removetrack` |
 | `Navigation` | Navigation & History | 13/16 (81.3%) | `src/realm/mdnIndexedDbAndWorkers.ts` | `currententrychange`, `navigateerror`, `navigatesuccess` |
 | `HTMLImageElement` | HTML & Forms | 17/21 (81%) | `src/vdom/mdnHtmlElements.ts` | `Image`, `fetchPriority`, `x`, `y` |
+| `AnimationEvent` | Events | 4/5 (80%) | `src/realm/mdnWave3Platform.ts` | `animation` |
 | `CookieStore` | Storage & Cookies | 4/5 (80%) | `src/realm/mdnIndexedDbAndWorkers.ts` | `change` |
 | `HTMLSlotElement` | HTML & Forms | 4/5 (80%) | `src/vdom/mdnHtmlElements.ts` | `slotchange` |
 | `IDBDatabase` | Storage & Cookies | 8/10 (80%) | `src/realm/mdnIndexedDbAndWorkers.ts` | `abort`, `versionchange` |
 | `MediaStreamTrack` | Audio & Media | 12/15 (80%) | `src/realm/mdnWebAudioRtc.ts` | `ended`, `mute`, `unmute` |
 | `OfflineAudioContext` | Audio & Media | 4/5 (80%) | `src/realm/mdnWebAudioRtc.ts` | `complete` |
 | `RTCTrackEvent` | WebRTC & Sockets | 4/5 (80%) | `src/realm/mdnWebAudioRtc.ts` | `transceiver` |
+| `TransitionEvent` | Events | 4/5 (80%) | `src/realm/mdnWave3Platform.ts` | `animation` |
+| `Notification` | Security & Permissions | 11/14 (78.6%) | `src/realm/mdnWave3Platform.ts` | `click`, `error`, `show` |
 | `URLSearchParams` | URL & Encoding | 11/14 (78.6%) | `src/realm/mdnWebPlatform.ts` | `entries`, `keys`, `values` |
 | `HTMLButtonElement` | HTML & Forms | 16/21 (76.2%) | `src/vdom/mdnHtmlElements.ts` | `command`, `commandForElement`, `labels`, `popoverTargetAction`, `popoverTargetElement` |
 | `HTMLStyleElement` | HTML & Forms | 3/4 (75%) | `src/vdom/mdnHtmlElements.ts` | `blocking` |
+| `FileReader` | Fetch & Network | 10/14 (71.4%) | `src/realm/mdnWave3Platform.ts` | `load`, `loadend`, `loadstart`, `progress` |
 | `HTMLScriptElement` | HTML & Forms | 10/14 (71.4%) | `src/vdom/mdnHtmlElements.ts` | `blocking`, `fetchPriority`, `innerText`, `textContent` |
 | `AudioContext` | Audio & Media | 7/10 (70%) | `src/realm/mdnWebAudioRtc.ts` | `createMediaElementSource`, `createMediaStreamDestination`, `createMediaStreamSource` |
 | `HTMLInputElement` | HTML & Forms | 42/60 (70%) | `src/vdom/mdnHtmlElements.ts` | `cancel`, `dirName`, `formEnctype`, `height`, `invalid`, `labels`, `list`, `popoverTargetAction` (+10 more) |
@@ -339,9 +362,8 @@ Baseline scope: standard-track, non-deprecated, non-experimental, cross-browser 
 
 - Categories: Streams
 - Target files: `src/realm/StompRealm.ts`, `src/realm/environment.ts`
-- Focus gap: 2 missing interfaces, 1 partial interfaces, 7 missing baseline members
+- Focus gap: 0 missing interfaces, 1 partial interfaces, 1 missing baseline members
 - Partial interfaces to complete: `ReadableStream` (8/9, 88.9%)
-- Missing interfaces to implement: `CompressionStream` (3), `DecompressionStream` (3)
 - Done criteria: Expose spec-compliant ReadableStream/WritableStream/TransformStream and wire Response.body as a real ReadableStream.
 
 #### P1-WebCrypto: Web Crypto API (Crypto, SubtleCrypto, CryptoKey)

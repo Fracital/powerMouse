@@ -11,6 +11,7 @@ gui = ["dep:winit", "dep:softbuffer"]
 [dependencies]
 fontdue = "0.9"
 png = "0.17"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
 

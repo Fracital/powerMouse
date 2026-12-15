@@ -55,6 +55,28 @@ impl ElementData {
     pub fn has_class(&self, class_name: &str) -> bool {
         self.classes.iter().any(|c| c == class_name)
     }
+
+    pub fn set_attr(&mut self, name: &str, value: String) {
+        let lower = name.to_ascii_lowercase();
+        if lower == "id" {
+            self.id = if value.is_empty() {
+                None
+            } else {
+                Some(value.clone())
+            };
+        } else if lower == "class" {
+            self.classes = value
+                .split_whitespace()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+        }
+        if let Some((_, existing)) = self.attrs.iter_mut().find(|(k, _)| k == &lower) {
+            *existing = value;
+        } else {
+            self.attrs.push((lower, value));
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +166,34 @@ impl DomTree {
         if let NodeData::Element(ref mut el) = self.nodes[node.0].data {
             el.shadow_scope = scope;
         }
+    }
+
+    pub fn set_element_attr(&mut self, node: NodeId, name: &str, value: String) {
+        if let NodeData::Element(ref mut el) = self.nodes[node.0].data {
+            el.set_attr(name, value);
+        }
+    }
+
+    pub fn find_ancestor_tag(&self, node: NodeId, tag: &str) -> Option<NodeId> {
+        let target = tag.to_ascii_lowercase();
+        let mut cur = Some(node);
+        while let Some(id) = cur {
+            if let NodeData::Element(ref el) = self.nodes[id.0].data {
+                if el.tag == target {
+                    return Some(id);
+                }
+            }
+            cur = self.nodes[id.0].parent;
+        }
+        None
+    }
+
+    pub fn base_href(&self) -> Option<String> {
+        let base_node = self.find_first_tag(self.document(), "base")?;
+        self.element(base_node)?
+            .attr("href")
+            .filter(|h| !h.is_empty())
+            .map(|h| h.to_string())
     }
 
     /// Walks up the ancestor chain to find the nearest active Shadow CSS scope.

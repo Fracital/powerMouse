@@ -78,6 +78,8 @@ export type VirtualDocumentMutationEvent =
 export interface VirtualDocumentAdapter {
 	documentURL?: string;
 	baseURL?: string;
+	url?: string;
+	URL?: string;
 	root?: VirtualNodeAdapter;
 	documentElement?: VirtualNodeAdapter | null;
 	nodeType?: number;
@@ -505,8 +507,9 @@ export function registerDomCssDomains(
 			out.attributes = flatAttrs;
 		}
 		if (node.nodeType === 9) {
-			out.documentURL = doc.documentURL ?? 'about:blank';
-			out.baseURL = doc.baseURL ?? doc.documentURL ?? 'about:blank';
+			const docUrl = doc.documentURL ?? doc.url ?? doc.URL ?? 'about:blank';
+			out.documentURL = docUrl;
+			out.baseURL = doc.baseURL ?? docUrl;
 		}
 		if (children.length > 0 || node.nodeType === 9 || node.nodeType === 1) {
 			out.childNodeCount = children.length;
@@ -546,11 +549,22 @@ export function registerDomCssDomains(
 		node: VirtualNodeAdapter,
 	): Record<string, string> => {
 		const inlineAttr = getAttributeValue(node, 'style');
-		const fromAttr = inlineAttr ? parseDeclarations(inlineAttr) : {};
+		const out: Record<string, string> = inlineAttr
+			? parseDeclarations(inlineAttr)
+			: {};
 		if (node.style && typeof node.style === 'object') {
-			return { ...fromAttr, ...node.style };
+			const maybeCssText = (node.style as { cssText?: unknown }).cssText;
+			if (typeof maybeCssText === 'string' && maybeCssText.length > 0) {
+				Object.assign(out, parseDeclarations(maybeCssText));
+			} else {
+				for (const [k, v] of Object.entries(node.style)) {
+					if (typeof v === 'string') {
+						out[k] = v;
+					}
+				}
+			}
 		}
-		return fromAttr;
+		return out;
 	};
 
 	const getMatchedRulesForNode = (

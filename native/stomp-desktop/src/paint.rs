@@ -4,11 +4,13 @@ use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use crate::css::{
-    parse_color, BoxShadow, Color, EdgeSizes, FontWeight, LinearGradient, Position, Visibility,
+    parse_color, BackgroundRepeat, BackgroundSize, BoxShadow, Color, EdgeSizes, FontFamily,
+    FontWeight, LinearGradient, ObjectFit, Position, Visibility,
 };
 use crate::dom::{parse_html, DomTree, NodeData, NodeId};
 use crate::font::global_fonts;
-use crate::layout::{BoxKind, LayoutBox, Rect};
+use crate::layout::{BoxKind, LayoutBox, ListMarker, Rect};
+use crate::net::{decode_base64, fetch_bytes, is_http_url, resolve_url};
 
 #[derive(Debug, Clone)]
 pub struct DecodedImage {
@@ -20,6 +22,7 @@ pub struct DecodedImage {
 #[derive(Debug, Default)]
 pub struct AssetCache {
     pub web_root: Option<PathBuf>,
+    pub base_url: Option<String>,
     images: HashMap<String, Option<DecodedImage>>,
     svgs: HashMap<String, Option<DomTree>>,
 }
@@ -28,12 +31,35 @@ impl AssetCache {
     pub fn new(web_root: Option<PathBuf>) -> Self {
         Self {
             web_root,
+            base_url: None,
             images: HashMap::new(),
             svgs: HashMap::new(),
         }
     }
 
+    pub fn set_base_url(&mut self, url: Option<String>) {
+        self.base_url = url;
+    }
+
+    fn resolve_remote_url(&self, src: &str) -> Option<String> {
+        if is_http_url(src) {
+            return Some(src.to_string());
+        }
+        if let Some(ref base) = self.base_url {
+            if is_http_url(base) {
+                return Some(resolve_url(base, src));
+            }
+        }
+        None
+    }
+
     pub fn resolve_path(&self, src: &str) -> Option<PathBuf> {
+        if let Some(file_path) = src.strip_prefix("file://") {
+            let p = PathBuf::from(file_path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
         let root = self.web_root.as_ref()?;
         let trimmed = src.split('?').next().unwrap_or(src);
         let rel = trimmed.trim_start_matches('/');
@@ -45,29 +71,81 @@ impl AssetCache {
         }
     }
 
-    pub fn load_png(&mut self, src: &str) -> Option<&DecodedImage> {
-        if !self.images.contains_key(src) {
-            let decoded = self
-                .resolve_path(src)
-                .and_then(|p| decode_png_file(&p).ok());
-            self.images.insert(src.to_string(), decoded);
+    pub fn load_image(&mut self, src: &str) -> Option<&DecodedImage> {
+        let cache_key = self
+            .resolve_remote_url(src)
+            .unwrap_or_else(|| src.to_string());
+        if !self.images.contains_key(&cache_key) {
+            let decoded = if let Some(bytes) = decode_data_image_uri(src) {
+                decode_image_bytes(&bytes).ok()
+            } else if let Some(path) = self.resolve_path(src) {
+                fs::read(&path)
+                    .ok()
+                    .and_then(|bytes| decode_image_bytes(&bytes).ok())
+            } else if is_http_url(&cache_key) {
+                fetch_bytes(&cache_key)
+                    .ok()
+                    .and_then(|res| decode_image_bytes(&res.body).ok())
+            } else {
+                None
+            };
+            self.images.insert(cache_key.clone(), decoded);
         }
-        self.images.get(src).and_then(|o| o.as_ref())
+        self.images.get(&cache_key).and_then(|o| o.as_ref())
+    }
+
+    pub fn load_png(&mut self, src: &str) -> Option<&DecodedImage> {
+        self.load_image(src)
     }
 
     pub fn load_svg(&mut self, src: &str) -> Option<&DomTree> {
-        if !self.svgs.contains_key(src) {
+        let cache_key = self
+            .resolve_remote_url(src)
+            .unwrap_or_else(|| src.to_string());
+        if !self.svgs.contains_key(&cache_key) {
             let parsed = if let Some(data_svg) = decode_data_svg_uri(src) {
                 Some(parse_html(&data_svg))
+            } else if let Some(path) = self.resolve_path(src) {
+                fs::read_to_string(path).ok().map(|text| parse_html(&text))
+            } else if is_http_url(&cache_key) {
+                fetch_bytes(&cache_key)
+                    .ok()
+                    .map(|res| parse_html(&String::from_utf8_lossy(&res.body)))
             } else {
-                self.resolve_path(src)
-                    .and_then(|p| fs::read_to_string(p).ok())
-                    .map(|text| parse_html(&text))
+                None
             };
-            self.svgs.insert(src.to_string(), parsed);
+            self.svgs.insert(cache_key.clone(), parsed);
         }
-        self.svgs.get(src).and_then(|o| o.as_ref())
+        self.svgs.get(&cache_key).and_then(|o| o.as_ref())
     }
+}
+
+fn decode_data_image_uri(src: &str) -> Option<Vec<u8>> {
+    let lower = src.to_ascii_lowercase();
+    if !lower.starts_with("data:image/") || lower.starts_with("data:image/svg+xml") {
+        return None;
+    }
+    let comma = src.find(',')?;
+    let header = &lower[..comma];
+    let payload = &src[comma + 1..];
+    if header.contains(";base64") {
+        decode_base64(payload)
+    } else {
+        Some(percent_decode(payload).into_bytes())
+    }
+}
+
+/// Decodes PNG, JPEG, WebP, or GIF bytes into an RGBA8 `DecodedImage`.
+pub fn decode_image_bytes(bytes: &[u8]) -> io::Result<DecodedImage> {
+    let dyn_img = image::load_from_memory(bytes)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    let rgba = dyn_img.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Ok(DecodedImage {
+        width,
+        height,
+        pixels: rgba.into_raw(),
+    })
 }
 
 fn decode_data_svg_uri(src: &str) -> Option<String> {
@@ -169,11 +247,22 @@ pub enum DisplayCommand {
         rect: Rect,
         src: String,
         border_radius: f32,
+        background_size: BackgroundSize,
+        background_repeat: BackgroundRepeat,
     },
     Image {
         rect: Rect,
         src: String,
         current_color: Color,
+        object_fit: ObjectFit,
+        border_radius: f32,
+    },
+    ListMarker {
+        marker: ListMarker,
+        color: Color,
+        font_size: f32,
+        bold: bool,
+        monospace: bool,
     },
     MaskedSvg {
         rect: Rect,
@@ -201,6 +290,7 @@ pub enum DisplayCommand {
         color: Color,
         font_size: f32,
         bold: bool,
+        monospace: bool,
         letter_spacing: f32,
         underline: bool,
     },
@@ -226,30 +316,69 @@ fn apply_opacity(mut c: Color, opacity: f32) -> Color {
     c
 }
 
+fn creates_stacking_context(layout: &LayoutBox) -> bool {
+    let pos = layout.style.position;
+    if pos == Position::Fixed || pos == Position::Sticky {
+        return true;
+    }
+    if pos != Position::Static && layout.style.z_index != 0 {
+        return true;
+    }
+    if layout.style.opacity < 0.999 {
+        return true;
+    }
+    false
+}
+
+fn effective_offset(layout: &LayoutBox, ox: f32, oy: f32) -> (f32, f32) {
+    match layout.style.position {
+        Position::Fixed => (0.0, 0.0),
+        Position::Sticky => {
+            let bbox = layout.dimensions.border_box();
+            let mut eff_oy = oy;
+            if let Some(stick_top) = layout.style.top.to_px(0.0, layout.style.font_size, 0.0, 0.0) {
+                let screen_y = bbox.y + oy;
+                if screen_y < stick_top {
+                    let mut clamped = stick_top;
+                    if let Some(bounds) = layout.sticky_bounds {
+                        let max_screen_y = bounds.y + bounds.height + oy - bbox.height;
+                        if clamped > max_screen_y {
+                            clamped = max_screen_y.max(screen_y);
+                        }
+                    }
+                    eff_oy = clamped - bbox.y;
+                }
+            }
+            (ox, eff_oy)
+        }
+        _ => (ox, oy),
+    }
+}
+
+struct DeferredLayer<'a> {
+    z_index: i32,
+    is_fixed: bool,
+    order: usize,
+    layout: &'a LayoutBox,
+    ox: f32,
+    oy: f32,
+    opacity: f32,
+    clips: Vec<Rect>,
+}
+
 pub fn build_display_list(layout: &LayoutBox, offset_x: f32, offset_y: f32) -> DisplayList {
     let mut list = DisplayList::default();
-    render_layout_box(&mut list, layout, offset_x, offset_y, 1.0);
+    render_stacking_context(&mut list, layout, offset_x, offset_y, 1.0);
     list
 }
 
-fn render_layout_box(
+fn emit_box_self(
     list: &mut DisplayList,
     layout: &LayoutBox,
-    ox: f32,
-    oy: f32,
-    inherited_opacity: f32,
+    eff_ox: f32,
+    eff_oy: f32,
+    eff_opacity: f32,
 ) {
-    let eff_opacity = inherited_opacity * layout.style.opacity;
-    if layout.style.visibility == Visibility::Hidden || eff_opacity <= 0.01 {
-        return;
-    }
-
-    let (eff_ox, eff_oy) = if layout.style.position == Position::Fixed {
-        (0.0, 0.0)
-    } else {
-        (ox, oy)
-    };
-
     let mut border_box = layout.dimensions.border_box();
     border_box.x += eff_ox;
     border_box.y += eff_oy;
@@ -306,6 +435,8 @@ fn render_layout_box(
                     rect: border_box,
                     src: bg_img.clone(),
                     border_radius: layout.style.border_radius,
+                    background_size: layout.style.background_size,
+                    background_repeat: layout.style.background_repeat,
                 });
             }
         }
@@ -351,9 +482,39 @@ fn render_layout_box(
         });
     }
 
-    let pushed_clip = layout.style.overflow_hidden && border_box.width > 0.0 && border_box.height > 0.0;
-    if pushed_clip {
-        list.push(DisplayCommand::PushClip(border_box));
+    let bold = layout.style.font_weight == FontWeight::Bold;
+    let monospace = layout.style.font_family == FontFamily::Monospace;
+
+    if let Some(ref marker) = layout.list_marker {
+        let translated = match marker {
+            ListMarker::Disc { x, y, radius } => ListMarker::Disc {
+                x: x + eff_ox,
+                y: y + eff_oy,
+                radius: *radius,
+            },
+            ListMarker::Circle { x, y, radius } => ListMarker::Circle {
+                x: x + eff_ox,
+                y: y + eff_oy,
+                radius: *radius,
+            },
+            ListMarker::Square { x, y, size } => ListMarker::Square {
+                x: x + eff_ox,
+                y: y + eff_oy,
+                size: *size,
+            },
+            ListMarker::Decimal { x, y, text } => ListMarker::Decimal {
+                x: x + eff_ox,
+                y: y + eff_oy,
+                text: text.clone(),
+            },
+        };
+        list.push(DisplayCommand::ListMarker {
+            marker: translated,
+            color: apply_opacity(layout.style.color, eff_opacity),
+            font_size: layout.style.font_size,
+            bold,
+            monospace,
+        });
     }
 
     match &layout.kind {
@@ -362,6 +523,8 @@ fn render_layout_box(
                 rect: content_box,
                 src: src.clone(),
                 current_color: apply_opacity(layout.style.color, eff_opacity),
+                object_fit: layout.style.object_fit,
+                border_radius: layout.style.border_radius,
             });
         }
         BoxKind::Svg => {
@@ -374,7 +537,6 @@ fn render_layout_box(
         _ => {}
     }
 
-    let bold = layout.style.font_weight == FontWeight::Bold;
     for line in &layout.lines {
         let base_col = if line.is_placeholder {
             Color::rgb(108, 117, 125)
@@ -388,19 +550,229 @@ fn render_layout_box(
             color: apply_opacity(base_col, eff_opacity),
             font_size: layout.style.font_size,
             bold,
+            monospace,
             letter_spacing: layout.style.letter_spacing,
             underline: layout.style.text_underline && !line.is_placeholder,
         });
     }
 
-    let mut child_indices: Vec<usize> = (0..layout.children.len()).collect();
-    child_indices.sort_by_key(|&idx| {
-        let c = &layout.children[idx];
-        (c.style.position == Position::Fixed, c.style.z_index, idx)
-    });
+    // Draw a crisp caret at the end of text inside a focused <input>.
+    if layout.kind == BoxKind::Input && layout.style.is_focused {
+        let caret_x = if let Some(line) = layout.lines.first() {
+            if line.is_placeholder {
+                content_box.x + 1.0
+            } else {
+                line.x + eff_ox + line.width + 1.0
+            }
+        } else {
+            content_box.x + 1.0
+        };
+        let caret_h = (layout.style.font_size * 1.1).min(content_box.height.max(12.0));
+        let caret_y = content_box.y + ((content_box.height - caret_h) * 0.5).max(0.0);
+        list.push(DisplayCommand::SolidRect {
+            rect: Rect {
+                x: caret_x,
+                y: caret_y,
+                width: 1.5,
+                height: caret_h,
+            },
+            color: apply_opacity(layout.style.color, eff_opacity),
+            border_radius: 0.0,
+        });
+    }
+}
 
-    for idx in child_indices {
-        render_layout_box(list, &layout.children[idx], eff_ox, eff_oy, eff_opacity);
+fn collect_stacking_layers<'a>(
+    layout: &'a LayoutBox,
+    ox: f32,
+    oy: f32,
+    opacity: f32,
+    active_clips: &mut Vec<Rect>,
+    order_counter: &mut usize,
+    neg_layers: &mut Vec<DeferredLayer<'a>>,
+    zero_pos_layers: &mut Vec<DeferredLayer<'a>>,
+    pos_layers: &mut Vec<DeferredLayer<'a>>,
+) {
+    for child in &layout.children {
+        let child_opacity = opacity * child.style.opacity;
+        if child.style.visibility == Visibility::Hidden || child_opacity <= 0.01 {
+            continue;
+        }
+        let is_sc = creates_stacking_context(child);
+        let is_positioned = child.style.position != Position::Static;
+
+        if is_sc {
+            let ord = *order_counter;
+            *order_counter += 1;
+            let layer = DeferredLayer {
+                z_index: child.style.z_index,
+                is_fixed: child.style.position == Position::Fixed,
+                order: ord,
+                layout: child,
+                ox,
+                oy,
+                opacity,
+                clips: active_clips.clone(),
+            };
+            if child.style.z_index < 0 {
+                neg_layers.push(layer);
+            } else if child.style.z_index > 0 || child.style.position == Position::Fixed {
+                pos_layers.push(layer);
+            } else {
+                zero_pos_layers.push(layer);
+            }
+        } else if is_positioned {
+            let ord = *order_counter;
+            *order_counter += 1;
+            zero_pos_layers.push(DeferredLayer {
+                z_index: 0,
+                is_fixed: false,
+                order: ord,
+                layout: child,
+                ox,
+                oy,
+                opacity,
+                clips: active_clips.clone(),
+            });
+        } else {
+            let (child_ox, child_oy) = effective_offset(child, ox, oy);
+            let mut bbox = child.dimensions.border_box();
+            bbox.x += child_ox;
+            bbox.y += child_oy;
+            let pushed = child.style.overflow_hidden && bbox.width > 0.0 && bbox.height > 0.0;
+            if pushed {
+                active_clips.push(bbox);
+            }
+            collect_stacking_layers(
+                child,
+                child_ox,
+                child_oy,
+                child_opacity,
+                active_clips,
+                order_counter,
+                neg_layers,
+                zero_pos_layers,
+                pos_layers,
+            );
+            if pushed {
+                active_clips.pop();
+            }
+        }
+    }
+}
+
+fn render_normal_flow_children(
+    list: &mut DisplayList,
+    layout: &LayoutBox,
+    ox: f32,
+    oy: f32,
+    opacity: f32,
+) {
+    for child in &layout.children {
+        let child_opacity = opacity * child.style.opacity;
+        if child.style.visibility == Visibility::Hidden || child_opacity <= 0.01 {
+            continue;
+        }
+        if creates_stacking_context(child) || child.style.position != Position::Static {
+            continue;
+        }
+        let (child_ox, child_oy) = effective_offset(child, ox, oy);
+        let mut bbox = child.dimensions.border_box();
+        bbox.x += child_ox;
+        bbox.y += child_oy;
+
+        emit_box_self(list, child, child_ox, child_oy, child_opacity);
+
+        let pushed_clip = child.style.overflow_hidden && bbox.width > 0.0 && bbox.height > 0.0;
+        if pushed_clip {
+            list.push(DisplayCommand::PushClip(bbox));
+        }
+        render_normal_flow_children(list, child, child_ox, child_oy, child_opacity);
+        if pushed_clip {
+            list.push(DisplayCommand::PopClip);
+        }
+    }
+}
+
+fn render_stacking_context(
+    list: &mut DisplayList,
+    layout: &LayoutBox,
+    ox: f32,
+    oy: f32,
+    inherited_opacity: f32,
+) {
+    let eff_opacity = inherited_opacity * layout.style.opacity;
+    if layout.style.visibility == Visibility::Hidden || eff_opacity <= 0.01 {
+        return;
+    }
+
+    let (eff_ox, eff_oy) = effective_offset(layout, ox, oy);
+    let mut border_box = layout.dimensions.border_box();
+    border_box.x += eff_ox;
+    border_box.y += eff_oy;
+
+    // 1. Background, borders, and own content of stacking context root.
+    emit_box_self(list, layout, eff_ox, eff_oy, eff_opacity);
+
+    let pushed_clip = layout.style.overflow_hidden && border_box.width > 0.0 && border_box.height > 0.0;
+    if pushed_clip {
+        list.push(DisplayCommand::PushClip(border_box));
+    }
+
+    let mut active_clips = Vec::new();
+    let mut order_counter = 0usize;
+    let mut neg_layers = Vec::new();
+    let mut zero_pos_layers = Vec::new();
+    let mut pos_layers = Vec::new();
+
+    collect_stacking_layers(
+        layout,
+        eff_ox,
+        eff_oy,
+        eff_opacity,
+        &mut active_clips,
+        &mut order_counter,
+        &mut neg_layers,
+        &mut zero_pos_layers,
+        &mut pos_layers,
+    );
+
+    // 2. Negative z-index stacking contexts.
+    neg_layers.sort_by_key(|l| (l.z_index, l.order));
+    for layer in neg_layers {
+        for clip in &layer.clips {
+            list.push(DisplayCommand::PushClip(*clip));
+        }
+        render_stacking_context(list, layer.layout, layer.ox, layer.oy, layer.opacity);
+        for _ in &layer.clips {
+            list.push(DisplayCommand::PopClip);
+        }
+    }
+
+    // 3. Normal-flow non-positioned descendants in tree order.
+    render_normal_flow_children(list, layout, eff_ox, eff_oy, eff_opacity);
+
+    // 4. Positioned descendants with z-index 0 / auto.
+    for layer in zero_pos_layers {
+        for clip in &layer.clips {
+            list.push(DisplayCommand::PushClip(*clip));
+        }
+        render_stacking_context(list, layer.layout, layer.ox, layer.oy, layer.opacity);
+        for _ in &layer.clips {
+            list.push(DisplayCommand::PopClip);
+        }
+    }
+
+    // 5. Positive z-index stacking contexts (and fixed layers).
+    pos_layers.sort_by_key(|l| (l.is_fixed, l.z_index, l.order));
+    for layer in pos_layers {
+        for clip in &layer.clips {
+            list.push(DisplayCommand::PushClip(*clip));
+        }
+        render_stacking_context(list, layer.layout, layer.ox, layer.oy, layer.opacity);
+        for _ in &layer.clips {
+            list.push(DisplayCommand::PopClip);
+        }
     }
 
     if pushed_clip {
@@ -535,17 +907,31 @@ impl Canvas {
                     rect,
                     src,
                     border_radius,
+                    background_size,
+                    background_repeat,
                 } => {
-                    if let Some(img) = assets.load_png(src).cloned() {
-                        self.tile_image_in_rect(*rect, &img, *border_radius);
+                    if let Some(img) = assets.load_image(src).cloned() {
+                        self.paint_background_image(
+                            *rect,
+                            &img,
+                            *border_radius,
+                            *background_size,
+                            *background_repeat,
+                        );
                     }
                 }
                 DisplayCommand::Image {
                     rect,
                     src,
                     current_color,
+                    object_fit,
+                    border_radius,
                 } => {
-                    if src.ends_with(".svg") || src.starts_with("data:image/svg+xml") {
+                    let lower = src.to_ascii_lowercase();
+                    if lower.ends_with(".svg")
+                        || lower.contains(".svg?")
+                        || lower.starts_with("data:image/svg+xml")
+                    {
                         if let Some(svg_dom) = assets.load_svg(src).cloned() {
                             if let Some(svg_node) =
                                 svg_dom.find_first_tag(svg_dom.document(), "svg")
@@ -553,10 +939,49 @@ impl Canvas {
                                 self.draw_svg(&svg_dom, svg_node, *rect, *current_color, None);
                             }
                         }
-                    } else if let Some(img) = assets.load_png(src).cloned() {
-                        self.blit_image(*rect, &img);
+                    } else if let Some(img) = assets.load_image(src).cloned() {
+                        self.blit_image_fit(*rect, &img, *object_fit, *border_radius);
                     }
                 }
+                DisplayCommand::ListMarker {
+                    marker,
+                    color,
+                    font_size,
+                    bold,
+                    monospace,
+                } => match marker {
+                    ListMarker::Disc { x, y, radius } => {
+                        self.fill_circle(*x, *y, *radius, *color);
+                    }
+                    ListMarker::Circle { x, y, radius } => {
+                        self.stroke_circle(*x, *y, *radius, 1.25, *color);
+                    }
+                    ListMarker::Square { x, y, size } => {
+                        self.fill_rounded_rect(
+                            Rect {
+                                x: *x,
+                                y: *y,
+                                width: *size,
+                                height: *size,
+                            },
+                            *color,
+                            0.0,
+                        );
+                    }
+                    ListMarker::Decimal { x, y, text } => {
+                        self.draw_text_styled(
+                            *x,
+                            *y,
+                            text,
+                            *color,
+                            *font_size,
+                            *bold,
+                            *monospace,
+                            0.0,
+                            false,
+                        );
+                    }
+                },
                 DisplayCommand::MaskedSvg { rect, src, color } => {
                     if let Some(svg_dom) = assets.load_svg(src).cloned() {
                         if let Some(svg_node) = svg_dom.find_first_tag(svg_dom.document(), "svg") {
@@ -595,15 +1020,17 @@ impl Canvas {
                     color,
                     font_size,
                     bold,
+                    monospace,
                     letter_spacing,
                     underline,
-                } => self.draw_text(
+                } => self.draw_text_styled(
                     *x,
                     *y,
                     text,
                     *color,
                     *font_size,
                     *bold,
+                    *monospace,
                     *letter_spacing,
                     *underline,
                 ),
@@ -776,30 +1203,178 @@ impl Canvas {
         }
     }
 
-    pub fn blit_image(&mut self, rect: Rect, img: &DecodedImage) {
+    pub fn paint_background_image(
+        &mut self,
+        rect: Rect,
+        img: &DecodedImage,
+        radius: f32,
+        bg_size: BackgroundSize,
+        bg_repeat: BackgroundRepeat,
+    ) {
         if img.width == 0 || img.height == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
             return;
         }
+        match bg_size {
+            BackgroundSize::Cover => {
+                self.blit_image_fit(rect, img, ObjectFit::Cover, radius);
+            }
+            BackgroundSize::Contain => {
+                self.blit_image_fit(rect, img, ObjectFit::Contain, radius);
+            }
+            BackgroundSize::Auto => match bg_repeat {
+                BackgroundRepeat::Repeat => {
+                    self.tile_image_in_rect(rect, img, radius);
+                }
+                BackgroundRepeat::NoRepeat => {
+                    self.blit_image_fit(rect, img, ObjectFit::None, radius);
+                }
+                BackgroundRepeat::RepeatX | BackgroundRepeat::RepeatY => {
+                    self.tile_image_in_rect(rect, img, radius);
+                }
+            },
+        }
+    }
+
+    pub fn blit_image(&mut self, rect: Rect, img: &DecodedImage) {
+        self.blit_image_fit(rect, img, ObjectFit::Fill, 0.0);
+    }
+
+    pub fn blit_image_fit(
+        &mut self,
+        rect: Rect,
+        img: &DecodedImage,
+        fit: ObjectFit,
+        radius: f32,
+    ) {
+        if img.width == 0 || img.height == 0 || rect.width <= 0.0 || rect.height <= 0.0 {
+            return;
+        }
+        let iw = img.width as usize;
+        let ih = img.height as usize;
+        let img_w = img.width as f32;
+        let img_h = img.height as f32;
+
+        let effective_fit = match fit {
+            ObjectFit::ScaleDown => {
+                if img_w > rect.width || img_h > rect.height {
+                    ObjectFit::Contain
+                } else {
+                    ObjectFit::None
+                }
+            }
+            other => other,
+        };
+
+        let (draw_x, draw_y, draw_w, draw_h) = match effective_fit {
+            ObjectFit::Fill => (rect.x, rect.y, rect.width, rect.height),
+            ObjectFit::Contain => {
+                let scale = (rect.width / img_w).min(rect.height / img_h);
+                let w = img_w * scale;
+                let h = img_h * scale;
+                (
+                    rect.x + (rect.width - w) * 0.5,
+                    rect.y + (rect.height - h) * 0.5,
+                    w,
+                    h,
+                )
+            }
+            ObjectFit::Cover => {
+                let scale = (rect.width / img_w).max(rect.height / img_h);
+                let w = img_w * scale;
+                let h = img_h * scale;
+                (
+                    rect.x + (rect.width - w) * 0.5,
+                    rect.y + (rect.height - h) * 0.5,
+                    w,
+                    h,
+                )
+            }
+            ObjectFit::None | ObjectFit::ScaleDown => (
+                rect.x + (rect.width - img_w) * 0.5,
+                rect.y + (rect.height - img_h) * 0.5,
+                img_w,
+                img_h,
+            ),
+        };
+
         let (cx0, cy0, cx1, cy1) = self.active_clip();
         let x0 = (rect.x.floor() as i32).max(cx0);
         let y0 = (rect.y.floor() as i32).max(cy0);
         let x1 = ((rect.x + rect.width).ceil() as i32).min(cx1);
         let y1 = ((rect.y + rect.height).ceil() as i32).min(cy1);
+        let r = radius.min(rect.width * 0.5).min(rect.height * 0.5).max(0.0);
 
         for y in y0..y1 {
-            let v = ((y as f32 + 0.5 - rect.y) / rect.height).clamp(0.0, 0.9999);
-            let sy = (v * img.height as f32) as usize;
+            let py = y as f32 + 0.5;
+            if py < draw_y || py >= draw_y + draw_h {
+                continue;
+            }
+            let fy = (((py - draw_y) / draw_h) * img_h - 0.5)
+                .clamp(0.0, (ih.saturating_sub(1)) as f32);
+            let y_lo = fy.floor() as usize;
+            let y_hi = (y_lo + 1).min(ih - 1);
+            let wy = fy - y_lo as f32;
             for x in x0..x1 {
-                let u = ((x as f32 + 0.5 - rect.x) / rect.width).clamp(0.0, 0.9999);
-                let sx = (u * img.width as f32) as usize;
-                let base = (sy * (img.width as usize) + sx) * 4;
-                let col = Color::rgba(
-                    img.pixels[base],
-                    img.pixels[base + 1],
-                    img.pixels[base + 2],
-                    img.pixels[base + 3],
-                );
-                self.blend_pixel(x, y, col);
+                let px = x as f32 + 0.5;
+                if px < draw_x || px >= draw_x + draw_w {
+                    continue;
+                }
+                let cov = if r > 0.5 {
+                    let dist = rounded_rect_sdf(px, py, rect, r);
+                    if dist >= 0.5 {
+                        continue;
+                    }
+                    (0.5 - dist).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let fx = (((px - draw_x) / draw_w) * img_w - 0.5)
+                    .clamp(0.0, (iw.saturating_sub(1)) as f32);
+                let x_lo = fx.floor() as usize;
+                let x_hi = (x_lo + 1).min(iw - 1);
+                let wx = fx - x_lo as f32;
+
+                let p00 = (y_lo * iw + x_lo) * 4;
+                let p10 = (y_lo * iw + x_hi) * 4;
+                let p01 = (y_hi * iw + x_lo) * 4;
+                let p11 = (y_hi * iw + x_hi) * 4;
+                let w00 = (1.0 - wx) * (1.0 - wy);
+                let w10 = wx * (1.0 - wy);
+                let w01 = (1.0 - wx) * wy;
+                let w11 = wx * wy;
+
+                let a00 = img.pixels[p00 + 3] as f32;
+                let a10 = img.pixels[p10 + 3] as f32;
+                let a01 = img.pixels[p01 + 3] as f32;
+                let a11 = img.pixels[p11 + 3] as f32;
+                let a_sum = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                if a_sum <= 0.5 {
+                    continue;
+                }
+                let inv_a = 1.0 / a_sum;
+                let red = ((img.pixels[p00] as f32 * a00 * w00
+                    + img.pixels[p10] as f32 * a10 * w10
+                    + img.pixels[p01] as f32 * a01 * w01
+                    + img.pixels[p11] as f32 * a11 * w11)
+                    * inv_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let green = ((img.pixels[p00 + 1] as f32 * a00 * w00
+                    + img.pixels[p10 + 1] as f32 * a10 * w10
+                    + img.pixels[p01 + 1] as f32 * a01 * w01
+                    + img.pixels[p11 + 1] as f32 * a11 * w11)
+                    * inv_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let blue = ((img.pixels[p00 + 2] as f32 * a00 * w00
+                    + img.pixels[p10 + 2] as f32 * a10 * w10
+                    + img.pixels[p01 + 2] as f32 * a01 * w01
+                    + img.pixels[p11 + 2] as f32 * a11 * w11)
+                    * inv_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let alpha = a_sum.round().clamp(0.0, 255.0) as u8;
+                self.blend_pixel_cov(x, y, Color::rgba(red, green, blue, alpha), cov);
             }
         }
     }
@@ -826,6 +1401,17 @@ impl Canvas {
         let sx = rect.width / vb_w;
         let sy = rect.height / vb_h;
         let stroke_scale = sx.min(sy);
+        let mut gradients: HashMap<String, SvgLinearGradient> = HashMap::new();
+        collect_svg_gradients(dom, svg_node, &mut gradients);
+
+        let inherited = SvgInherit {
+            fill: dom.element(svg_node).and_then(|e| e.attr("fill")).map(str::to_string),
+            stroke: dom.element(svg_node).and_then(|e| e.attr("stroke")).map(str::to_string),
+            stroke_width: dom
+                .element(svg_node)
+                .and_then(|e| e.attr("stroke-width"))
+                .and_then(|v| v.parse::<f32>().ok()),
+        };
 
         self.draw_svg_children(
             dom,
@@ -838,6 +1424,8 @@ impl Canvas {
             stroke_scale,
             current_color,
             mask_override,
+            &gradients,
+            &inherited,
         );
     }
 
@@ -854,13 +1442,18 @@ impl Canvas {
         stroke_scale: f32,
         current_color: Color,
         mask_override: Option<Color>,
+        gradients: &HashMap<String, SvgLinearGradient>,
+        inherited: &SvgInherit,
     ) {
         for &child in &dom.get(parent).children {
             let NodeData::Element(ref el) = dom.get(child).data else {
                 continue;
             };
-            let raw_stroke = el.attr("stroke");
-            let raw_fill = el.attr("fill");
+            if el.tag == "defs" || el.tag == "lineargradient" || el.tag == "stop" {
+                continue;
+            }
+            let raw_stroke = el.attr("stroke").or(inherited.stroke.as_deref());
+            let raw_fill = el.attr("fill").or(inherited.fill.as_deref());
 
             let stroke_col = if let Some(mc) = mask_override {
                 raw_stroke
@@ -869,18 +1462,18 @@ impl Canvas {
             } else {
                 raw_stroke.and_then(|v| resolve_svg_color(v, current_color))
             };
-            // In SVG, omitted `fill` defaults to black (or mask_override for CSS mask-image).
-            let fill_col = if let Some(mc) = mask_override {
+            // In SVG, omitted `fill` defaults to black (or current_color / mask_override).
+            let fill_paint = if let Some(mc) = mask_override {
                 match raw_fill {
                     Some(f) if f.eq_ignore_ascii_case("none") => None,
-                    _ => Some(mc),
+                    _ => Some(SvgPaint::Solid(mc)),
                 }
             } else {
                 match raw_fill {
-                    Some(f) => resolve_svg_color(f, current_color),
+                    Some(f) => resolve_svg_paint(f, current_color, gradients),
                     None => {
                         if raw_stroke.is_none() {
-                            Some(current_color)
+                            Some(SvgPaint::Solid(current_color))
                         } else {
                             None
                         }
@@ -891,7 +1484,8 @@ impl Canvas {
             let stroke_w = el
                 .attr("stroke-width")
                 .and_then(|v| v.parse::<f32>().ok())
-                .unwrap_or(2.0)
+                .or(inherited.stroke_width)
+                .unwrap_or(1.0)
                 * stroke_scale;
 
             match el.tag.as_str() {
@@ -908,11 +1502,11 @@ impl Canvas {
                                     .collect()
                             })
                             .collect();
-                        if let Some(fc) = fill_col {
-                            self.fill_svg_polygons(&screen_paths, fc);
+                        if let Some(ref fp) = fill_paint {
+                            self.fill_svg_polygons_paint(&screen_paths, fp);
                         }
                         if let Some(sc) = stroke_col {
-                            let radius = (stroke_w * 0.5).max(0.8);
+                            let radius = (stroke_w * 0.5).max(0.5);
                             for pts in &screen_paths {
                                 for pair in pts.windows(2) {
                                     self.draw_thick_line(
@@ -934,12 +1528,12 @@ impl Canvas {
                             .map(|(px, py)| (rect.x + (px - vb_x) * sx, rect.y + (py - vb_y) * sy))
                             .collect();
                         if el.tag == "polygon" {
-                            if let Some(fc) = fill_col {
-                                self.fill_svg_polygons(&[screen_pts.clone()], fc);
+                            if let Some(ref fp) = fill_paint {
+                                self.fill_svg_polygons_paint(&[screen_pts.clone()], fp);
                             }
                         }
                         if let Some(sc) = stroke_col {
-                            let radius = (stroke_w * 0.5).max(0.8);
+                            let radius = (stroke_w * 0.5).max(0.5);
                             for pair in screen_pts.windows(2) {
                                 self.draw_thick_line(
                                     pair[0].0, pair[0].1, pair[1].0, pair[1].1, radius, sc,
@@ -961,11 +1555,21 @@ impl Canvas {
                         width: w * sx,
                         height: h * sy,
                     };
-                    if let Some(fc) = fill_col {
-                        self.fill_rounded_rect(r, fc, rx);
+                    if let Some(ref fp) = fill_paint {
+                        match fp {
+                            SvgPaint::Solid(fc) => self.fill_rounded_rect(r, *fc, rx),
+                            SvgPaint::Gradient(g) => {
+                                let grad = LinearGradient {
+                                    angle_deg: 180.0,
+                                    start: g.start,
+                                    end: g.end,
+                                };
+                                self.fill_gradient_rect(r, grad, rx);
+                            }
+                        }
                     }
                     if let Some(sc) = stroke_col {
-                        let bw = stroke_w.max(1.5);
+                        let bw = stroke_w.max(1.0);
                         self.draw_border(
                             r,
                             EdgeSizes {
@@ -989,14 +1593,26 @@ impl Canvas {
                     let px = rect.x + (cx - vb_x) * sx;
                     let py = rect.y + (cy - vb_y) * sy;
                     let pr = cr * stroke_scale;
-                    if let Some(fc) = fill_col {
+                    if let Some(ref fp) = fill_paint {
+                        let fc = match fp {
+                            SvgPaint::Solid(c) => *c,
+                            SvgPaint::Gradient(g) => g.sample(0.5),
+                        };
                         self.fill_circle(px, py, pr, fc);
                     }
                     if let Some(sc) = stroke_col {
-                        self.stroke_circle(px, py, pr, stroke_w.max(1.5), sc);
+                        self.stroke_circle(px, py, pr, stroke_w.max(0.8), sc);
                     }
                 }
                 "g" => {
+                    let next_inherit = SvgInherit {
+                        fill: raw_fill.map(str::to_string),
+                        stroke: raw_stroke.map(str::to_string),
+                        stroke_width: el
+                            .attr("stroke-width")
+                            .and_then(|v| v.parse::<f32>().ok())
+                            .or(inherited.stroke_width),
+                    };
                     self.draw_svg_children(
                         dom,
                         child,
@@ -1008,6 +1624,8 @@ impl Canvas {
                         stroke_scale,
                         current_color,
                         mask_override,
+                        gradients,
+                        &next_inherit,
                     );
                 }
                 _ => {}
@@ -1015,10 +1633,12 @@ impl Canvas {
         }
     }
 
-    /// 4x4 supersampled even-odd scanline polygon filler for anti-aliased SVG fills.
-    fn fill_svg_polygons(&mut self, subpaths: &[Vec<(f32, f32)>], color: Color) {
-        if color.a == 0 {
-            return;
+    /// 4x4 supersampled even-odd scanline polygon filler supporting solid and gradient paints.
+    fn fill_svg_polygons_paint(&mut self, subpaths: &[Vec<(f32, f32)>], paint: &SvgPaint) {
+        if let SvgPaint::Solid(color) = paint {
+            if color.a == 0 {
+                return;
+            }
         }
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
@@ -1057,6 +1677,8 @@ impl Canvas {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        let bbox_h = (max_y - min_y).max(1.0);
+        let bbox_w = (max_x - min_x).max(1.0);
 
         const SUB: usize = 4;
         const OFFSETS: [f32; SUB] = [0.125, 0.375, 0.625, 0.875];
@@ -1094,10 +1716,18 @@ impl Canvas {
                 }
             }
 
+            let ty = ((py as f32 + 0.5 - min_y) / bbox_h).clamp(0.0, 1.0);
             for (i, &hits) in cov_row.iter().enumerate() {
                 if hits > 0 {
                     let cov = hits as f32 / (SUB * SUB) as f32;
-                    self.blend_pixel_cov(x0 + i as i32, py, color, cov);
+                    let col = match paint {
+                        SvgPaint::Solid(c) => *c,
+                        SvgPaint::Gradient(g) => {
+                            let tx = (((x0 + i as i32) as f32 + 0.5 - min_x) / bbox_w).clamp(0.0, 1.0);
+                            g.sample_xy(tx, ty)
+                        }
+                    };
+                    self.blend_pixel_cov(x0 + i as i32, py, col, cov);
                 }
             }
         }
@@ -1308,22 +1938,48 @@ impl Canvas {
         letter_spacing: f32,
         underline: bool,
     ) {
+        self.draw_text_styled(
+            x,
+            y,
+            text,
+            color,
+            font_size,
+            bold,
+            false,
+            letter_spacing,
+            underline,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_styled(
+        &mut self,
+        x: f32,
+        y: f32,
+        text: &str,
+        color: Color,
+        font_size: f32,
+        bold: bool,
+        monospace: bool,
+        letter_spacing: f32,
+        underline: bool,
+    ) {
         if color.a == 0 || text.is_empty() {
             return;
         }
         let fonts = global_fonts();
         if fonts.has_truetype() {
             let (cx0, cy0, cx1, cy1) = self.active_clip();
-            let (ascent, _) = fonts.vertical_metrics(font_size, bold);
+            let (ascent, _) = fonts.vertical_metrics_styled(font_size, bold, monospace);
             let baseline_y = y + ascent;
             let mut pen_x = x;
             let mut prev: Option<char> = None;
 
             for ch in text.chars() {
                 if let Some(p) = prev {
-                    pen_x += fonts.kern(p, ch, font_size, bold);
+                    pen_x += fonts.kern_styled(p, ch, font_size, bold, monospace);
                 }
-                if let Some(glyph) = fonts.rasterize(ch, font_size, bold) {
+                if let Some(glyph) = fonts.rasterize_styled(ch, font_size, bold, monospace) {
                     let gx0 = pen_x.round() as i32 + glyph.xmin;
                     let gy0 = (baseline_y - glyph.ymin as f32 - glyph.height as f32).round() as i32;
 
@@ -1451,7 +2107,9 @@ impl Canvas {
             let r = self.pixels[base] as u32;
             let g = self.pixels[base + 1] as u32;
             let b = self.pixels[base + 2] as u32;
-            dst[i] = (r << 16) | (g << 8) | b;
+            // Set opaque alpha (0xFF) so Wayland/X11 compositors never treat
+            // the window surface as a transparent overlay.
+            dst[i] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
         }
     }
 }
@@ -1481,6 +2139,136 @@ fn parse_viewbox(vb: &str) -> Option<(f32, f32, f32, f32)> {
     } else {
         None
     }
+}
+
+#[derive(Debug, Clone)]
+struct SvgLinearGradient {
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    start: Color,
+    end: Color,
+}
+
+impl SvgLinearGradient {
+    fn sample(&self, t: f32) -> Color {
+        let t = t.clamp(0.0, 1.0);
+        Color::rgba(
+            (self.start.r as f32 * (1.0 - t) + self.end.r as f32 * t).round() as u8,
+            (self.start.g as f32 * (1.0 - t) + self.end.g as f32 * t).round() as u8,
+            (self.start.b as f32 * (1.0 - t) + self.end.b as f32 * t).round() as u8,
+            (self.start.a as f32 * (1.0 - t) + self.end.a as f32 * t).round() as u8,
+        )
+    }
+
+    fn sample_xy(&self, tx: f32, ty: f32) -> Color {
+        let dx = self.x2 - self.x1;
+        let dy = self.y2 - self.y1;
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 1e-6 {
+            ((tx - self.x1) * dx + (ty - self.y1) * dy) / len2
+        } else {
+            ty
+        };
+        self.sample(t)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum SvgPaint {
+    Solid(Color),
+    Gradient(SvgLinearGradient),
+}
+
+#[derive(Debug, Default)]
+struct SvgInherit {
+    fill: Option<String>,
+    stroke: Option<String>,
+    stroke_width: Option<f32>,
+}
+
+fn parse_svg_unit(s: Option<&str>, default: f32) -> f32 {
+    let Some(raw) = s else {
+        return default;
+    };
+    let t = raw.trim();
+    if let Some(pct) = t.strip_suffix('%') {
+        pct.trim().parse::<f32>().map(|v| v / 100.0).unwrap_or(default)
+    } else {
+        t.parse::<f32>().unwrap_or(default)
+    }
+}
+
+fn collect_svg_gradients(
+    dom: &DomTree,
+    node: NodeId,
+    out: &mut HashMap<String, SvgLinearGradient>,
+) {
+    for &child in &dom.get(node).children {
+        let NodeData::Element(ref el) = dom.get(child).data else {
+            continue;
+        };
+        if el.tag == "lineargradient" {
+            if let Some(id) = el.id.as_deref().or_else(|| el.attr("id")) {
+                let x1 = parse_svg_unit(el.attr("x1"), 0.0);
+                let y1 = parse_svg_unit(el.attr("y1"), 0.0);
+                let x2 = parse_svg_unit(el.attr("x2"), 1.0);
+                let y2 = parse_svg_unit(el.attr("y2"), 0.0);
+                let mut stops: Vec<(f32, Color)> = Vec::new();
+                for &sc in &dom.get(child).children {
+                    if let NodeData::Element(ref sel) = dom.get(sc).data {
+                        if sel.tag == "stop" {
+                            let off = parse_svg_unit(sel.attr("offset"), 0.0);
+                            if let Some(col) = sel.attr("stop-color").and_then(parse_color) {
+                                stops.push((off, col));
+                            }
+                        }
+                    }
+                }
+                if let (Some(first), Some(last)) = (stops.first(), stops.last()) {
+                    out.insert(
+                        id.to_string(),
+                        SvgLinearGradient {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            start: first.1,
+                            end: last.1,
+                        },
+                    );
+                }
+            }
+        } else {
+            collect_svg_gradients(dom, child, out);
+        }
+    }
+}
+
+fn resolve_svg_paint(
+    val: &str,
+    current_color: Color,
+    gradients: &HashMap<String, SvgLinearGradient>,
+) -> Option<SvgPaint> {
+    let s = val.trim();
+    if s.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if let Some(rest) = s
+        .strip_prefix("url(")
+        .and_then(|r| r.strip_suffix(')'))
+    {
+        let id = rest
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .trim_start_matches('#');
+        if let Some(g) = gradients.get(id) {
+            return Some(SvgPaint::Gradient(g.clone()));
+        }
+        return None;
+    }
+    resolve_svg_color(s, current_color).map(SvgPaint::Solid)
 }
 
 fn resolve_svg_color(val: &str, current_color: Color) -> Option<Color> {

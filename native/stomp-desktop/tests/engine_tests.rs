@@ -1,11 +1,17 @@
 use std::collections::HashSet;
 
 use stomp_desktop::css::{
-    parse_stylesheet, resolve_styles, resolve_styles_with_viewport, Color, Display, FontWeight,
+    parse_stylesheet, resolve_styles, resolve_styles_with_viewport, BorderCollapse, Color, Display,
+    FontFamily, FontWeight, ObjectFit,
 };
 use stomp_desktop::dom::parse_html;
-use stomp_desktop::layout::{hit_test, layout_tree};
-use stomp_desktop::paint::{build_display_list, encode_png, write_png, AssetCache, Canvas};
+use stomp_desktop::font::global_fonts;
+use stomp_desktop::layout::{hit_test, layout_tree, BoxKind, ListMarker};
+use stomp_desktop::net::{normalize_user_url, resolve_url, rewrite_css_urls};
+use stomp_desktop::paint::{
+    build_display_list, decode_image_bytes, encode_png, write_png, AssetCache, Canvas,
+    DisplayCommand,
+};
 use stomp_desktop::tabs::{discover_default_web_root, TabManager};
 
 #[test]
@@ -281,4 +287,399 @@ fn headless_png_renders_real_powermouse_homepage_with_android_navbar() {
     write_png(&tmp_path, &canvas).expect("write_png should succeed");
     assert!(std::fs::metadata(&tmp_path).unwrap().len() > 100_000);
     let _ = std::fs::remove_file(&tmp_path);
+}
+
+#[test]
+fn table_layout_border_collapse_and_cell_padding() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 0; }
+          table { width: 600px; border-collapse: collapse; }
+          th, td { border: 1px solid #444; padding: 10px 14px; }
+        </style>
+      </head>
+      <body>
+        <table id="t">
+          <thead>
+            <tr><th>Name</th><th>Value</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Alpha</td><td>100</td></tr>
+            <tr><td colspan="2">Summary Row</td></tr>
+          </tbody>
+        </table>
+      </body>
+    </html>"#;
+
+    let dom = parse_html(html);
+    let sheets: Vec<_> = dom
+        .extract_styles()
+        .into_iter()
+        .map(|(s, c)| parse_stylesheet(&c, s))
+        .collect();
+    let styles = resolve_styles_with_viewport(&dom, &sheets, None, 800.0, 600.0);
+
+    let table_node = dom.query_selector("#t").unwrap();
+    assert_eq!(styles[&table_node].display, Display::Table);
+    assert_eq!(styles[&table_node].border_collapse, BorderCollapse::Collapse);
+
+    let root = layout_tree(&dom, &styles, 800.0, 600.0);
+    let table_box = &root.children[0];
+    assert_eq!(table_box.kind, BoxKind::Table);
+    assert!((table_box.dimensions.content.width - 600.0).abs() < 1.0);
+    assert_eq!(table_box.children.len(), 3);
+
+    // Row 0 has two cells side-by-side; interior left border collapsed on col 1.
+    let row0 = &table_box.children[0];
+    assert_eq!(row0.kind, BoxKind::TableRow);
+    assert_eq!(row0.children.len(), 2);
+    let th0 = &row0.children[0];
+    let th1 = &row0.children[1];
+    assert_eq!(th0.kind, BoxKind::TableCell);
+    assert!((th0.dimensions.padding.left - 14.0).abs() < 0.01);
+    assert!((th0.dimensions.padding.top - 10.0).abs() < 0.01);
+    assert!(th1.dimensions.border_box().x > th0.dimensions.border_box().x);
+    assert!((th1.dimensions.border.left - 0.0).abs() < 0.01);
+    assert!((th0.dimensions.border_box().height - th1.dimensions.border_box().height).abs() < 0.5);
+
+    // Row 1 top border collapsed under border-collapse: collapse.
+    let row1 = &table_box.children[1];
+    assert!((row1.children[0].dimensions.border.top - 0.0).abs() < 0.01);
+
+    // Row 2 has colspan=2 spanning the full 600px table width.
+    let row2 = &table_box.children[2];
+    assert_eq!(row2.children.len(), 1);
+    assert!((row2.children[0].dimensions.border_box().width - 600.0).abs() < 1.0);
+}
+
+#[test]
+fn list_markers_ul_ol_and_li() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 12px; background: #fff; color: #111; }
+          ul.plain { list-style: none; }
+        </style>
+      </head>
+      <body>
+        <ul id="bullets">
+          <li>First bullet</li>
+          <li>Second bullet</li>
+        </ul>
+        <ol id="nums" start="3">
+          <li>Third item</li>
+          <li>Fourth item</li>
+        </ol>
+        <ul class="plain">
+          <li>No marker</li>
+        </ul>
+      </body>
+    </html>"#;
+
+    let dom = parse_html(html);
+    let sheets: Vec<_> = dom
+        .extract_styles()
+        .into_iter()
+        .map(|(s, c)| parse_stylesheet(&c, s))
+        .collect();
+    let styles = resolve_styles_with_viewport(&dom, &sheets, None, 800.0, 600.0);
+    let root = layout_tree(&dom, &styles, 800.0, 600.0);
+
+    let ul_box = &root.children[0];
+    assert_eq!(ul_box.children.len(), 2);
+    assert!(matches!(ul_box.children[0].list_marker, Some(ListMarker::Disc { .. })));
+    assert!(matches!(ul_box.children[1].list_marker, Some(ListMarker::Disc { .. })));
+
+    let ol_box = &root.children[1];
+    assert_eq!(ol_box.children.len(), 2);
+    match &ol_box.children[0].list_marker {
+        Some(ListMarker::Decimal { text, .. }) => assert_eq!(text, "3."),
+        other => panic!("expected decimal marker 3., got {:?}", other),
+    }
+    match &ol_box.children[1].list_marker {
+        Some(ListMarker::Decimal { text, .. }) => assert_eq!(text, "4."),
+        other => panic!("expected decimal marker 4., got {:?}", other),
+    }
+
+    let plain_ul = &root.children[2];
+    assert!(plain_ul.children[0].list_marker.is_none());
+
+    let dl = build_display_list(&root, 0.0, 0.0);
+    let marker_cmds = dl
+        .commands
+        .iter()
+        .filter(|c| matches!(c, DisplayCommand::ListMarker { .. }))
+        .count();
+    assert_eq!(marker_cmds, 4);
+
+    let mut canvas = Canvas::new(800, 600, Color::WHITE);
+    canvas.paint_display_list(&dl);
+    let non_white = canvas
+        .pixels
+        .chunks_exact(4)
+        .filter(|px| px[0] < 240 || px[1] < 240 || px[2] < 240)
+        .count();
+    assert!(non_white > 200);
+}
+
+#[test]
+fn monospace_pre_code_hr_blockquote_and_word_break() {
+    assert!(
+        global_fonts().has_monospace(),
+        "expected system monospace TTF font (DejaVuSansMono or LiberationMono)"
+    );
+
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 16px; }
+          .narrow { width: 90px; word-break: break-all; }
+        </style>
+      </head>
+      <body>
+        <pre id="codeblock">line one
+    indented line two
+line three</pre>
+        <p>Inline <code id="inlinecode">fn main()</code></p>
+        <hr id="rule" />
+        <blockquote id="quote">Quoted block</blockquote>
+        <div class="narrow">SupercalifragilisticexpialidociousToken</div>
+      </body>
+    </html>"#;
+
+    let dom = parse_html(html);
+    let sheets: Vec<_> = dom
+        .extract_styles()
+        .into_iter()
+        .map(|(s, c)| parse_stylesheet(&c, s))
+        .collect();
+    let styles = resolve_styles_with_viewport(&dom, &sheets, None, 800.0, 600.0);
+
+    let pre_node = dom.query_selector("#codeblock").unwrap();
+    let code_node = dom.query_selector("#inlinecode").unwrap();
+    let hr_node = dom.query_selector("#rule").unwrap();
+    let quote_node = dom.query_selector("#quote").unwrap();
+
+    assert_eq!(styles[&pre_node].font_family, FontFamily::Monospace);
+    assert_eq!(styles[&code_node].font_family, FontFamily::Monospace);
+    assert!(styles[&hr_node].border_width.top >= 1.0);
+    assert!(styles[&quote_node].border_width.left >= 2.0);
+
+    let root = layout_tree(&dom, &styles, 800.0, 600.0);
+    let pre_box = &root.children[0];
+    assert_eq!(pre_box.children[0].lines.len(), 3);
+    assert!(pre_box.children[0].lines[1].text.starts_with("    indented"));
+
+    let narrow_box = &root.children[4];
+    assert!(
+        narrow_box.children[0].lines.len() >= 3,
+        "expected word-break: break-all to wrap long token into >=3 lines, got {}",
+        narrow_box.children[0].lines.len()
+    );
+
+    let dl = build_display_list(&root, 0.0, 0.0);
+    let has_mono_text = dl.commands.iter().any(|cmd| {
+        matches!(
+            cmd,
+            DisplayCommand::Text {
+                monospace: true,
+                ..
+            }
+        )
+    });
+    assert!(has_mono_text);
+}
+
+#[test]
+fn sticky_positioning_and_z_index_stacking_contexts() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 0; }
+          .section { height: 600px; }
+          .sticky-hdr { position: sticky; top: 10px; height: 40px; background: #112233; }
+          .wrap { position: relative; height: 100px; }
+          .front { position: absolute; top: 0; left: 0; width: 100px; height: 100px; z-index: 10; background: #ff0000; }
+          .back { position: absolute; top: 0; left: 0; width: 100px; height: 100px; z-index: 1; background: #0000ff; }
+        </style>
+      </head>
+      <body>
+        <div class="section">
+          <div class="sticky-hdr">Sticky Header</div>
+        </div>
+        <div class="wrap">
+          <div class="front">Front</div>
+          <div class="back">Back</div>
+        </div>
+      </body>
+    </html>"#;
+
+    let dom = parse_html(html);
+    let sheets: Vec<_> = dom
+        .extract_styles()
+        .into_iter()
+        .map(|(s, c)| parse_stylesheet(&c, s))
+        .collect();
+    let styles = resolve_styles_with_viewport(&dom, &sheets, None, 800.0, 400.0);
+    let root = layout_tree(&dom, &styles, 800.0, 400.0);
+
+    // Scroll down by 200px: sticky header (top: 10px) should clamp at y = 10.0.
+    let dl_scrolled = build_display_list(&root, 0.0, -200.0);
+    let sticky_rect = dl_scrolled
+        .commands
+        .iter()
+        .find_map(|cmd| match cmd {
+            DisplayCommand::SolidRect { rect, color, .. }
+                if *color == Color::rgb(0x11, 0x22, 0x33) =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("expected sticky header SolidRect");
+    assert!(
+        (sticky_rect.y - 10.0).abs() < 1.0,
+        "expected sticky header clamped at y=10, got {}",
+        sticky_rect.y
+    );
+
+    // Paint at scroll_y=0: .front (z-index: 10, red) must paint over .back (z-index: 1, blue).
+    let dl_top = build_display_list(&root, 0.0, 0.0);
+    let mut canvas = Canvas::new(800, 800, Color::WHITE);
+    canvas.paint_display_list(&dl_top);
+    let px_idx = (620 * 800 + 20) * 4;
+    assert_eq!(canvas.pixels[px_idx], 255);
+    assert_eq!(canvas.pixels[px_idx + 1], 0);
+    assert_eq!(canvas.pixels[px_idx + 2], 0);
+}
+
+#[test]
+fn object_fit_background_size_and_image_decoding() {
+    // Build a 4x2 red/blue PNG in memory and verify decode_image_bytes + object-fit.
+    let mut rgba = Vec::with_capacity(4 * 2 * 4);
+    for y in 0..2 {
+        for x in 0..4 {
+            if x < 2 {
+                rgba.extend_from_slice(&[255, 0, 0, 255]);
+            } else {
+                rgba.extend_from_slice(&[0, 0, 255, 255]);
+            }
+            let _ = y;
+        }
+    }
+    let png_bytes = encode_png(4, 2, &rgba);
+    let decoded = decode_image_bytes(&png_bytes).expect("decode_image_bytes should decode PNG");
+    assert_eq!(decoded.width, 4);
+    assert_eq!(decoded.height, 2);
+
+    let mut canvas = Canvas::new(40, 40, Color::WHITE);
+    canvas.blit_image_fit(
+        stomp_desktop::layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 40.0,
+            height: 40.0,
+        },
+        &decoded,
+        ObjectFit::Contain,
+        0.0,
+    );
+    // Top row (y=2) should stay white due to letterboxing in 40x40 contain of 4x2 image.
+    let top_idx = (2 * 40 + 20) * 4;
+    assert_eq!(canvas.pixels[top_idx], 255);
+    assert_eq!(canvas.pixels[top_idx + 1], 255);
+    assert_eq!(canvas.pixels[top_idx + 2], 255);
+    // Middle-left (x=10, y=20) should be red.
+    let mid_left = (20 * 40 + 10) * 4;
+    assert_eq!(canvas.pixels[mid_left], 255);
+    assert_eq!(canvas.pixels[mid_left + 1], 0);
+    assert_eq!(canvas.pixels[mid_left + 2], 0);
+}
+
+#[test]
+fn interactive_input_typing_form_submit_and_hover_state() {
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 16px; }
+          .btn { background: #222222; color: #ffffff; }
+          .btn:hover { background: #00aa44; }
+        </style>
+      </head>
+      <body>
+        <form id="f">
+          <input id="addr" type="text" placeholder="Enter URL" />
+          <button id="go" class="btn" type="submit">Go</button>
+        </form>
+      </body>
+    </html>"#;
+
+    let mut mgr = TabManager::with_web_root(800.0, 600.0, None);
+    mgr.load_html("stomp://test-form", html);
+
+    // Verify :hover changes computed background color dynamically.
+    let btn = mgr.active_tab().dom.query_selector("#go").unwrap();
+    assert_eq!(
+        mgr.active_tab().styles[&btn].background_color,
+        Color::rgb(0x22, 0x22, 0x22)
+    );
+    assert!(mgr.set_hover(Some(btn)));
+    assert_eq!(
+        mgr.active_tab().styles[&btn].background_color,
+        Color::rgb(0x00, 0xAA, 0x44)
+    );
+    assert!(mgr.set_hover(None));
+    assert_eq!(
+        mgr.active_tab().styles[&btn].background_color,
+        Color::rgb(0x22, 0x22, 0x22)
+    );
+
+    // Verify typing into <input>, backspace, and pressing Enter submits to target URL.
+    let input = mgr.active_tab().dom.query_selector("#addr").unwrap();
+    assert!(mgr.focus_input(Some(input)));
+    for ch in "stomp://enginex".chars() {
+        assert!(mgr.handle_input_char(ch));
+    }
+    assert!(mgr.handle_input_backspace());
+    assert_eq!(
+        mgr.active_tab().dom.element(input).unwrap().attr("value"),
+        Some("stomp://engine")
+    );
+
+    let submitted = mgr.submit_focused_form().expect("form submit should navigate");
+    assert_eq!(submitted, "stomp://engine");
+    assert_eq!(mgr.active_tab().url, "stomp://engine");
+}
+
+#[test]
+fn url_resolution_and_css_url_rewriting() {
+    assert_eq!(
+        resolve_url("https://example.com/blog/post/index.html", "../style.css"),
+        "https://example.com/blog/style.css"
+    );
+    assert_eq!(
+        resolve_url("https://example.com/a/b", "/assets/logo.png"),
+        "https://example.com/assets/logo.png"
+    );
+    assert_eq!(
+        resolve_url("https://example.com/a/b", "//cdn.example.net/app.css"),
+        "https://cdn.example.net/app.css"
+    );
+    assert_eq!(normalize_user_url("example.com"), "https://example.com");
+    assert_eq!(
+        normalize_user_url("rust browser"),
+        "https://duckduckgo.com/html/?q=rust+browser"
+    );
+
+    let rewritten = rewrite_css_urls(
+        "body { background: url('../img/bg.png') no-repeat; }",
+        "https://example.com/static/css/main.css",
+    );
+    assert!(rewritten.contains("https://example.com/static/img/bg.png"));
 }

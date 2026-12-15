@@ -1,9 +1,13 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::css::{parse_stylesheet, resolve_styles_with_viewport, StyleMap, Stylesheet};
-use crate::dom::{parse_html, DomTree};
+use crate::css::{
+    parse_stylesheet, resolve_styles_with_state, InteractionState, StyleMap, Stylesheet,
+};
+use crate::dom::{parse_html, DomTree, NodeId};
 use crate::layout::{layout_tree, LayoutBox};
+use crate::net::{fetch_text, is_http_url, normalize_user_url, resolve_url, rewrite_css_urls};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabId(pub usize);
@@ -11,6 +15,7 @@ pub struct TabId(pub usize);
 pub struct Tab {
     pub id: TabId,
     pub url: String,
+    pub base_url: String,
     pub title: String,
     pub html: String,
     pub history: Vec<String>,
@@ -18,8 +23,11 @@ pub struct Tab {
     pub scroll_y: f32,
     pub shadow_scope: String,
     pub dom: DomTree,
+    pub stylesheets: Vec<Stylesheet>,
     pub styles: StyleMap,
     pub layout: Option<LayoutBox>,
+    pub hovered_node: Option<NodeId>,
+    pub focused_input: Option<NodeId>,
 }
 
 impl Tab {
@@ -106,6 +114,7 @@ impl TabManager {
         let tab = Tab {
             id,
             url: target.clone(),
+            base_url: target.clone(),
             title: "powerMouse".to_string(),
             html: String::new(),
             history: vec![target.clone()],
@@ -113,8 +122,11 @@ impl TabManager {
             scroll_y: 0.0,
             shadow_scope: scope,
             dom: DomTree::new(),
+            stylesheets: Vec::new(),
             styles: StyleMap::new(),
             layout: None,
+            hovered_node: None,
+            focused_input: None,
         };
         self.tabs.push(tab);
         self.active_index = self.tabs.len() - 1;
@@ -172,14 +184,27 @@ impl TabManager {
         self.load_url_into_active(&trimmed);
     }
 
+    pub fn navigate_relative(&mut self, href: &str) {
+        let base = self.active_tab().base_url.clone();
+        let target = if is_http_url(&base) {
+            resolve_url(&base, href)
+        } else {
+            href.trim().to_string()
+        };
+        self.navigate(&target);
+    }
+
     pub fn load_html(&mut self, url: &str, html: &str) {
         let vw = self.viewport_width;
         let vh = self.viewport_height;
         let web_root = self.web_root.clone();
         let tab = self.active_tab_mut();
         tab.url = url.to_string();
+        tab.base_url = url.to_string();
         tab.html = html.to_string();
         tab.scroll_y = 0.0;
+        tab.hovered_node = None;
+        tab.focused_input = None;
         if tab.history.get(tab.history_index).map(|s| s.as_str()) != Some(url) {
             tab.history.truncate(tab.history_index + 1);
             tab.history.push(url.to_string());
@@ -228,9 +253,114 @@ impl TabManager {
     pub fn relayout_active(&mut self, width: f32, height: f32) {
         self.viewport_width = width;
         self.viewport_height = height;
-        let web_root = self.web_root.clone();
         let tab = &mut self.tabs[self.active_index];
-        rebuild_tab_render_state(tab, web_root.as_deref(), width, height);
+        restyle_and_relayout_tab(tab, width, height);
+    }
+
+    pub fn set_hover(&mut self, node: Option<NodeId>) -> bool {
+        let vw = self.viewport_width;
+        let vh = self.viewport_height;
+        let tab = self.active_tab_mut();
+        if tab.hovered_node == node {
+            return false;
+        }
+        tab.hovered_node = node;
+        restyle_and_relayout_tab(tab, vw, vh);
+        true
+    }
+
+    pub fn focus_input(&mut self, node: Option<NodeId>) -> bool {
+        let vw = self.viewport_width;
+        let vh = self.viewport_height;
+        let tab = self.active_tab_mut();
+        if tab.focused_input == node {
+            return false;
+        }
+        tab.focused_input = node;
+        restyle_and_relayout_tab(tab, vw, vh);
+        true
+    }
+
+    pub fn handle_input_char(&mut self, ch: char) -> bool {
+        let vw = self.viewport_width;
+        let vh = self.viewport_height;
+        let tab = self.active_tab_mut();
+        let Some(input_id) = tab.focused_input else {
+            return false;
+        };
+        let mut val = tab
+            .dom
+            .element(input_id)
+            .and_then(|el| el.attr("value"))
+            .unwrap_or("")
+            .to_string();
+        val.push(ch);
+        tab.dom.set_element_attr(input_id, "value", val);
+        restyle_and_relayout_tab(tab, vw, vh);
+        true
+    }
+
+    pub fn handle_input_backspace(&mut self) -> bool {
+        let vw = self.viewport_width;
+        let vh = self.viewport_height;
+        let tab = self.active_tab_mut();
+        let Some(input_id) = tab.focused_input else {
+            return false;
+        };
+        let mut val = tab
+            .dom
+            .element(input_id)
+            .and_then(|el| el.attr("value"))
+            .unwrap_or("")
+            .to_string();
+        if val.pop().is_none() {
+            return false;
+        }
+        tab.dom.set_element_attr(input_id, "value", val);
+        restyle_and_relayout_tab(tab, vw, vh);
+        true
+    }
+
+    pub fn submit_focused_form(&mut self) -> Option<String> {
+        let focused = self.active_tab().focused_input?;
+        let val = self
+            .active_tab()
+            .dom
+            .element(focused)
+            .and_then(|el| el.attr("value"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if val.is_empty() {
+            return None;
+        }
+        let target = normalize_user_url(&val);
+        if target.is_empty() {
+            return None;
+        }
+        self.navigate(&target);
+        Some(target)
+    }
+
+    pub fn submit_form_node(&mut self, form_node: NodeId) -> Option<String> {
+        let input_id = self.active_tab().dom.find_first_tag(form_node, "input")?;
+        let val = self
+            .active_tab()
+            .dom
+            .element(input_id)
+            .and_then(|el| el.attr("value"))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if val.is_empty() {
+            return None;
+        }
+        let target = normalize_user_url(&val);
+        if target.is_empty() {
+            return None;
+        }
+        self.navigate(&target);
+        Some(target)
     }
 
     pub fn scroll(&mut self, delta_y: f32) {
@@ -255,14 +385,49 @@ impl TabManager {
             .collect();
         let web_root = self.web_root.clone();
 
-        let html = resolve_page_html(url, web_root.as_deref(), active_idx, &tab_list);
+        let (final_url, html) = resolve_page_html(url, web_root.as_deref(), active_idx, &tab_list);
         let vw = self.viewport_width;
         let vh = self.viewport_height;
         let tab = &mut self.tabs[self.active_index];
-        tab.url = url.to_string();
+        tab.url = final_url.clone();
+        tab.base_url = final_url;
         tab.html = html;
+        tab.hovered_node = None;
+        tab.focused_input = None;
         rebuild_tab_render_state(tab, web_root.as_deref(), vw, vh);
     }
+}
+
+fn build_interaction_state(
+    dom: &DomTree,
+    hovered_node: Option<NodeId>,
+    focused_input: Option<NodeId>,
+) -> InteractionState {
+    let mut hovered = HashSet::new();
+    let mut cur = hovered_node;
+    while let Some(id) = cur {
+        hovered.insert(id);
+        cur = dom.get(id).parent;
+    }
+    InteractionState {
+        hovered,
+        focused: focused_input,
+    }
+}
+
+fn restyle_and_relayout_tab(tab: &mut Tab, viewport_width: f32, viewport_height: f32) {
+    let state = build_interaction_state(&tab.dom, tab.hovered_node, tab.focused_input);
+    let styles = resolve_styles_with_state(
+        &tab.dom,
+        &tab.stylesheets,
+        Some(&tab.shadow_scope),
+        viewport_width,
+        viewport_height,
+        &state,
+    );
+    let layout = layout_tree(&tab.dom, &styles, viewport_width, viewport_height);
+    tab.styles = styles;
+    tab.layout = Some(layout);
 }
 
 fn rebuild_tab_render_state(
@@ -274,10 +439,23 @@ fn rebuild_tab_render_state(
     let dom = parse_html(&tab.html);
     let title = dom.title().unwrap_or_else(|| tab.url.clone());
 
+    if let Some(base_href) = dom.base_href() {
+        tab.base_url = resolve_url(&tab.url, &base_href);
+    } else {
+        tab.base_url = tab.url.clone();
+    }
+
     let mut sheets: Vec<Stylesheet> = Vec::new();
-    // Load external <link rel="stylesheet" href="..."> files resolved against web_root.
-    if let Some(root) = web_root {
-        for href in dom.extract_stylesheet_links() {
+    // Load external <link rel="stylesheet" href="..."> files via HTTP(S) or local web_root.
+    let remote_page = is_http_url(&tab.base_url);
+    for href in dom.extract_stylesheet_links() {
+        if remote_page || is_http_url(&href) {
+            let resolved_href = resolve_url(&tab.base_url, &href);
+            if let Ok((sheet_final_url, css_text)) = fetch_text(&resolved_href) {
+                let rewritten = rewrite_css_urls(&css_text, &sheet_final_url);
+                sheets.push(parse_stylesheet(&rewritten, Some(tab.shadow_scope.clone())));
+            }
+        } else if let Some(root) = web_root {
             let trimmed = href.split('?').next().unwrap_or(&href);
             let rel = trimmed.trim_start_matches('/');
             let css_path = root.join(rel);
@@ -289,22 +467,18 @@ fn rebuild_tab_render_state(
 
     for (scope, css_text) in dom.extract_styles() {
         let effective_scope = scope.or_else(|| Some(tab.shadow_scope.clone()));
-        sheets.push(parse_stylesheet(&css_text, effective_scope));
+        let rewritten = if remote_page {
+            rewrite_css_urls(&css_text, &tab.base_url)
+        } else {
+            css_text
+        };
+        sheets.push(parse_stylesheet(&rewritten, effective_scope));
     }
-
-    let styles = resolve_styles_with_viewport(
-        &dom,
-        &sheets,
-        Some(&tab.shadow_scope),
-        viewport_width,
-        viewport_height,
-    );
-    let layout = layout_tree(&dom, &styles, viewport_width, viewport_height);
 
     tab.title = title;
     tab.dom = dom;
-    tab.styles = styles;
-    tab.layout = Some(layout);
+    tab.stylesheets = sheets;
+    restyle_and_relayout_tab(tab, viewport_width, viewport_height);
 }
 
 fn resolve_page_html(
@@ -312,20 +486,28 @@ fn resolve_page_html(
     web_root: Option<&Path>,
     active_idx: usize,
     tabs: &[(usize, String, String)],
-) -> String {
-    if let Some(path) = url.strip_prefix("file://") {
-        return match fs::read_to_string(path) {
-            Ok(content) => content,
-            Err(err) => error_page_html(url, &format!("Failed to read {}: {}", path, err)),
+) -> (String, String) {
+    if is_http_url(url) {
+        return match fetch_text(url) {
+            Ok((final_url, html)) => (final_url, html),
+            Err(err) => (url.to_string(), error_page_html(url, &err)),
         };
     }
 
-    match url {
+    if let Some(path) = url.strip_prefix("file://") {
+        let html = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(err) => error_page_html(url, &format!("Failed to read {}: {}", path, err)),
+        };
+        return (url.to_string(), html);
+    }
+
+    let html = match url {
         "stomp://home" | "/" | "about:blank" | "" => {
             if let Some(root) = web_root {
                 let index_path = root.join("index.html");
                 if let Ok(html) = fs::read_to_string(&index_path) {
-                    return html;
+                    return (url.to_string(), html);
                 }
             }
             fallback_home_html()
@@ -339,21 +521,22 @@ fn resolve_page_html(
                 let candidate = root.join(rel);
                 if candidate.is_file() {
                     if let Ok(content) = fs::read_to_string(&candidate) {
-                        return content;
+                        return (url.to_string(), content);
                     }
                 }
             }
             if other.ends_with(".html") || other.ends_with(".htm") {
                 if let Ok(content) = fs::read_to_string(other) {
-                    return content;
+                    return (url.to_string(), content);
                 }
             }
             error_page_html(
                 other,
-                "Built-in routes: stomp://home, stomp://recents, stomp://engine, stomp://about, or file:///path/to/page.html",
+                "Built-in routes: stomp://home, stomp://recents, stomp://engine, stomp://about, http(s)://..., or file:///path/to/page.html",
             )
         }
-    }
+    };
+    (url.to_string(), html)
 }
 
 const ANDROID_NAVBAR_HTML: &str = r#"

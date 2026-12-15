@@ -17,7 +17,9 @@ pub struct CachedGlyph {
 pub struct FontEngine {
     regular: Option<Font>,
     bold: Option<Font>,
-    cache: Mutex<HashMap<(char, bool, u32), CachedGlyph>>,
+    mono: Option<Font>,
+    mono_bold: Option<Font>,
+    cache: Mutex<HashMap<(char, bool, bool, u32), CachedGlyph>>,
 }
 
 const REGULAR_CANDIDATES: &[&str] = &[
@@ -43,6 +45,27 @@ const BOLD_CANDIDATES: &[&str] = &[
     "C:\\Windows\\Fonts\\arialbd.ttf",
 ];
 
+const MONO_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoMono-Regular.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+    "/System/Library/Fonts/Supplemental/Courier New.ttf",
+    "C:\\Windows\\Fonts\\consola.ttf",
+    "C:\\Windows\\Fonts\\cour.ttf",
+];
+
+const MONO_BOLD_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansMono-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+    "C:\\Windows\\Fonts\\consolab.ttf",
+    "C:\\Windows\\Fonts\\courbd.ttf",
+];
+
 fn load_first_font(paths: &[&str]) -> Option<Font> {
     for path in paths {
         if let Ok(bytes) = fs::read(path) {
@@ -60,9 +83,13 @@ pub fn global_fonts() -> &'static FontEngine {
     GLOBAL_FONT_ENGINE.get_or_init(|| {
         let regular = load_first_font(REGULAR_CANDIDATES);
         let bold = load_first_font(BOLD_CANDIDATES);
+        let mono = load_first_font(MONO_CANDIDATES);
+        let mono_bold = load_first_font(MONO_BOLD_CANDIDATES);
         FontEngine {
             regular,
             bold,
+            mono,
+            mono_bold,
             cache: Mutex::new(HashMap::with_capacity(512)),
         }
     })
@@ -73,8 +100,22 @@ impl FontEngine {
         self.regular.is_some()
     }
 
-    fn font_for(&self, bold: bool) -> Option<&Font> {
-        if bold {
+    pub fn has_monospace(&self) -> bool {
+        self.mono.is_some()
+    }
+
+    fn font_for(&self, bold: bool, monospace: bool) -> Option<&Font> {
+        if monospace {
+            if bold {
+                self.mono_bold
+                    .as_ref()
+                    .or(self.mono.as_ref())
+                    .or(self.bold.as_ref())
+                    .or(self.regular.as_ref())
+            } else {
+                self.mono.as_ref().or(self.regular.as_ref())
+            }
+        } else if bold {
             self.bold.as_ref().or(self.regular.as_ref())
         } else {
             self.regular.as_ref()
@@ -83,7 +124,16 @@ impl FontEngine {
 
     /// Returns `(ascent, descent)` in pixels for the given font size.
     pub fn vertical_metrics(&self, font_size: f32, bold: bool) -> (f32, f32) {
-        if let Some(font) = self.font_for(bold) {
+        self.vertical_metrics_styled(font_size, bold, false)
+    }
+
+    pub fn vertical_metrics_styled(
+        &self,
+        font_size: f32,
+        bold: bool,
+        monospace: bool,
+    ) -> (f32, f32) {
+        if let Some(font) = self.font_for(bold, monospace) {
             if let Some(lm) = font.horizontal_line_metrics(font_size) {
                 return (lm.ascent, lm.descent.abs());
             }
@@ -92,7 +142,18 @@ impl FontEngine {
     }
 
     pub fn measure_text(&self, text: &str, font_size: f32, bold: bool, letter_spacing: f32) -> f32 {
-        let Some(font) = self.font_for(bold) else {
+        self.measure_text_styled(text, font_size, bold, false, letter_spacing)
+    }
+
+    pub fn measure_text_styled(
+        &self,
+        text: &str,
+        font_size: f32,
+        bold: bool,
+        monospace: bool,
+        letter_spacing: f32,
+    ) -> f32 {
+        let Some(font) = self.font_for(bold, monospace) else {
             return text.chars().count() as f32 * (8.0 * (font_size / 16.0) + letter_spacing);
         };
         let mut width = 0.0f32;
@@ -111,15 +172,36 @@ impl FontEngine {
     }
 
     pub fn kern(&self, prev: char, next: char, font_size: f32, bold: bool) -> f32 {
-        self.font_for(bold)
+        self.kern_styled(prev, next, font_size, bold, false)
+    }
+
+    pub fn kern_styled(
+        &self,
+        prev: char,
+        next: char,
+        font_size: f32,
+        bold: bool,
+        monospace: bool,
+    ) -> f32 {
+        self.font_for(bold, monospace)
             .and_then(|f| f.horizontal_kern(prev, next, font_size))
             .unwrap_or(0.0)
     }
 
     pub fn rasterize(&self, ch: char, font_size: f32, bold: bool) -> Option<CachedGlyph> {
-        let font = self.font_for(bold)?;
+        self.rasterize_styled(ch, font_size, bold, false)
+    }
+
+    pub fn rasterize_styled(
+        &self,
+        ch: char,
+        font_size: f32,
+        bold: bool,
+        monospace: bool,
+    ) -> Option<CachedGlyph> {
+        let font = self.font_for(bold, monospace)?;
         let size_key = (font_size * 10.0).round().clamp(40.0, 2000.0) as u32;
-        let key = (ch, bold, size_key);
+        let key = (ch, bold, monospace, size_key);
 
         if let Ok(guard) = self.cache.lock() {
             if let Some(hit) = guard.get(&key) {

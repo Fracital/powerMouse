@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::dom::{DomTree, ElementData, NodeData, NodeId};
 
@@ -132,6 +132,10 @@ pub enum Display {
     InlineBlock,
     Flex,
     Grid,
+    Table,
+    TableRowGroup,
+    TableRow,
+    TableCell,
     None,
 }
 
@@ -141,6 +145,75 @@ pub enum Position {
     Relative,
     Absolute,
     Fixed,
+    Sticky,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BorderCollapse {
+    Separate,
+    Collapse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListStyleType {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectFit {
+    Fill,
+    Contain,
+    Cover,
+    None,
+    ScaleDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundSize {
+    Auto,
+    Cover,
+    Contain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundRepeat {
+    Repeat,
+    NoRepeat,
+    RepeatX,
+    RepeatY,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordBreak {
+    Normal,
+    BreakAll,
+    KeepAll,
+    BreakWord,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontFamily {
+    Sans,
+    Monospace,
+    Serif,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhiteSpace {
+    Normal,
+    Nowrap,
+    Pre,
+    PreWrap,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct InteractionState {
+    pub hovered: HashSet<NodeId>,
+    pub focused: Option<NodeId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,21 +292,31 @@ pub struct ComputedStyle {
     pub border_bottom_color: Option<Color>,
     pub border_left_color: Option<Color>,
     pub border_radius: f32,
+    pub border_collapse: BorderCollapse,
+    pub border_spacing: f32,
     pub box_shadow: Option<BoxShadow>,
     pub overflow_hidden: bool,
     pub background_color: Color,
     pub background_image: Option<String>,
     pub background_gradient: Option<LinearGradient>,
+    pub background_size: BackgroundSize,
+    pub background_repeat: BackgroundRepeat,
+    pub object_fit: ObjectFit,
     pub mask_image: Option<String>,
+    pub list_style_type: ListStyleType,
     pub color: Color,
     pub font_size: f32,
     pub font_weight: FontWeight,
+    pub font_family: FontFamily,
     pub line_height: f32,
     pub letter_spacing: f32,
     pub text_align: TextAlign,
     pub text_underline: bool,
+    pub white_space: WhiteSpace,
     pub white_space_nowrap: bool,
+    pub word_break: WordBreak,
     pub text_overflow_ellipsis: bool,
+    pub is_focused: bool,
     pub flex_direction: FlexDirection,
     pub flex_wrap: bool,
     pub flex_grow: f32,
@@ -274,21 +357,31 @@ impl Default for ComputedStyle {
             border_bottom_color: None,
             border_left_color: None,
             border_radius: 0.0,
+            border_collapse: BorderCollapse::Separate,
+            border_spacing: 2.0,
             box_shadow: None,
             overflow_hidden: false,
             background_color: Color::TRANSPARENT,
             background_image: None,
             background_gradient: None,
+            background_size: BackgroundSize::Auto,
+            background_repeat: BackgroundRepeat::Repeat,
+            object_fit: ObjectFit::Fill,
             mask_image: None,
-            color: Color::WHITE,
+            list_style_type: ListStyleType::None,
+            color: Color::BLACK,
             font_size: 16.0,
             font_weight: FontWeight::Normal,
+            font_family: FontFamily::Sans,
             line_height: 1.4,
             letter_spacing: 0.0,
             text_align: TextAlign::Left,
             text_underline: false,
+            white_space: WhiteSpace::Normal,
             white_space_nowrap: false,
+            word_break: WordBreak::Normal,
             text_overflow_ellipsis: false,
+            is_focused: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: false,
             flex_grow: 0.0,
@@ -320,6 +413,8 @@ pub struct SimpleSelector {
     pub is_root: bool,
     pub universal: bool,
     pub never_matches: bool,
+    pub require_hover: bool,
+    pub require_focus: bool,
     pub not_classes: Vec<String>,
 }
 
@@ -328,12 +423,36 @@ impl SimpleSelector {
         let id = if self.id.is_some() { 1 } else { 0 };
         let classes = self.classes.len() as u32
             + self.attrs.len() as u32
-            + if self.is_root { 1 } else { 0 };
+            + if self.is_root { 1 } else { 0 }
+            + if self.require_hover { 1 } else { 0 }
+            + if self.require_focus { 1 } else { 0 };
         let tag = if self.tag.is_some() { 1 } else { 0 };
         Specificity(id, classes, tag)
     }
 
     pub fn matches_element(&self, el: &ElementData) -> bool {
+        if self.require_hover || self.require_focus {
+            return false;
+        }
+        self.matches_element_static(el)
+    }
+
+    pub fn matches_element_with_state(
+        &self,
+        el: &ElementData,
+        node: NodeId,
+        state: &InteractionState,
+    ) -> bool {
+        if self.require_hover && !state.hovered.contains(&node) {
+            return false;
+        }
+        if self.require_focus && state.focused != Some(node) {
+            return false;
+        }
+        self.matches_element_static(el)
+    }
+
+    fn matches_element_static(&self, el: &ElementData) -> bool {
         if self.never_matches {
             return false;
         }
@@ -594,6 +713,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
             is_root: false,
             universal: true,
             never_matches: false,
+            require_hover: false,
+            require_focus: false,
             not_classes: Vec::new(),
         });
     }
@@ -604,6 +725,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
     let mut attrs = Vec::new();
     let mut is_root = false;
     let mut never_matches = false;
+    let mut require_hover = false;
+    let mut require_focus = false;
     let mut not_classes = Vec::new();
 
     let bytes = token.as_bytes();
@@ -709,6 +832,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
                 } else {
                     match pseudo {
                         "root" => is_root = true,
+                        "hover" => require_hover = true,
+                        "focus" | "focus-visible" => require_focus = true,
                         "not" => {
                             if let Some(ref inner) = arg {
                                 if let Some(cls) = inner.strip_prefix('.') {
@@ -716,9 +841,9 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
                                 }
                             }
                         }
-                        // Interactive / theme-conditional / structural pseudo-classes do not match static resting state.
-                        "hover" | "active" | "focus" | "focus-visible" | "focus-within"
-                        | "checked" | "disabled" | "is" | "where" | "has" | "empty" => {
+                        // Other interactive / structural pseudo-classes do not match static resting state.
+                        "active" | "focus-within" | "checked" | "disabled" | "is" | "where"
+                        | "has" | "empty" => {
                             never_matches = true;
                         }
                         _ => {}
@@ -751,6 +876,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
         && attrs.is_empty()
         && !is_root
         && !never_matches
+        && !require_hover
+        && !require_focus
     {
         None
     } else {
@@ -762,16 +889,28 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
             is_root,
             universal: false,
             never_matches,
+            require_hover,
+            require_focus,
             not_classes,
         })
     }
 }
 
 pub fn matches_selector(dom: &DomTree, node: NodeId, selector: &Selector) -> bool {
+    let empty_state = InteractionState::default();
+    matches_selector_with_state(dom, node, selector, &empty_state)
+}
+
+pub fn matches_selector_with_state(
+    dom: &DomTree,
+    node: NodeId,
+    selector: &Selector,
+    state: &InteractionState,
+) -> bool {
     if selector.parts.is_empty() {
         return false;
     }
-    matches_selector_at(dom, node, selector, selector.parts.len() - 1)
+    matches_selector_at(dom, node, selector, selector.parts.len() - 1, state)
 }
 
 fn matches_selector_at(
@@ -779,11 +918,12 @@ fn matches_selector_at(
     node: NodeId,
     selector: &Selector,
     part_idx: usize,
+    state: &InteractionState,
 ) -> bool {
     let Some(el) = dom.element(node) else {
         return false;
     };
-    if !selector.parts[part_idx].matches_element(el) {
+    if !selector.parts[part_idx].matches_element_with_state(el, node, state) {
         return false;
     }
     if part_idx == 0 {
@@ -794,7 +934,7 @@ fn matches_selector_at(
     match combinator {
         Combinator::Child => {
             if let Some(parent) = dom.get(node).parent {
-                matches_selector_at(dom, parent, selector, part_idx - 1)
+                matches_selector_at(dom, parent, selector, part_idx - 1, state)
             } else {
                 false
             }
@@ -802,7 +942,7 @@ fn matches_selector_at(
         Combinator::Descendant => {
             let mut ancestor = dom.get(node).parent;
             while let Some(anc_id) = ancestor {
-                if matches_selector_at(dom, anc_id, selector, part_idx - 1) {
+                if matches_selector_at(dom, anc_id, selector, part_idx - 1, state) {
                     return true;
                 }
                 ancestor = dom.get(anc_id).parent;
@@ -1525,12 +1665,25 @@ fn user_agent_defaults(el: &ElementData, style: &mut ComputedStyle) {
         "head" | "style" | "script" | "title" | "meta" | "link" | "template" | "noscript" => {
             style.display = Display::None;
         }
+        "table" => {
+            style.display = Display::Table;
+        }
+        "thead" | "tbody" | "tfoot" => {
+            style.display = Display::TableRowGroup;
+        }
+        "tr" => {
+            style.display = Display::TableRow;
+        }
+        "th" | "td" => {
+            style.display = Display::TableCell;
+        }
         "html" | "body" | "div" | "section" | "article" | "main" | "header" | "footer"
         | "nav" | "aside" | "ul" | "ol" | "li" | "p" | "h1" | "h2" | "h3" | "h4" | "h5"
-        | "h6" | "pre" | "hr" | "form" => {
+        | "h6" | "pre" | "hr" | "form" | "blockquote" | "figure" | "figcaption" => {
             style.display = Display::Block;
         }
-        "a" | "span" | "strong" | "b" | "em" | "i" | "code" | "small" | "label" => {
+        "a" | "span" | "strong" | "b" | "em" | "i" | "code" | "kbd" | "samp" | "tt" | "small"
+        | "label" => {
             style.display = Display::Inline;
         }
         "button" | "input" | "img" | "svg" => {
@@ -1542,6 +1695,16 @@ fn user_agent_defaults(el: &ElementData, style: &mut ComputedStyle) {
     }
 
     match el.tag.as_str() {
+        "body" => {
+            style.background_color = Color::WHITE;
+            style.color = Color::BLACK;
+            style.margin = EdgeLengths {
+                top: Length::Px(8.0),
+                right: Length::Px(8.0),
+                bottom: Length::Px(8.0),
+                left: Length::Px(8.0),
+            };
+        }
         "h1" => {
             style.font_size = 32.0;
             style.font_weight = FontWeight::Bold;
@@ -1563,6 +1726,96 @@ fn user_agent_defaults(el: &ElementData, style: &mut ComputedStyle) {
         "p" => {
             style.margin.top = Length::Px(6.0);
             style.margin.bottom = Length::Px(6.0);
+        }
+        "ul" => {
+            style.margin.top = Length::Px(8.0);
+            style.margin.bottom = Length::Px(8.0);
+            style.padding.left = 28.0;
+            style.list_style_type = ListStyleType::Disc;
+        }
+        "ol" => {
+            style.margin.top = Length::Px(8.0);
+            style.margin.bottom = Length::Px(8.0);
+            style.padding.left = 28.0;
+            style.list_style_type = ListStyleType::Decimal;
+        }
+        "li" => {
+            style.margin.top = Length::Px(2.0);
+            style.margin.bottom = Length::Px(2.0);
+        }
+        "table" => {
+            style.border_collapse = BorderCollapse::Separate;
+            style.border_spacing = 2.0;
+            if let Some(cs) = el.attr("cellspacing").and_then(|v| v.parse::<f32>().ok()) {
+                style.border_spacing = cs.max(0.0);
+            }
+            if let Some(b) = el.attr("border").and_then(|v| v.parse::<f32>().ok()) {
+                if b > 0.0 {
+                    style.border_width = EdgeSizes {
+                        top: b,
+                        right: b,
+                        bottom: b,
+                        left: b,
+                    };
+                    style.border_color = Color::rgb(136, 136, 136);
+                }
+            }
+        }
+        "th" => {
+            style.font_weight = FontWeight::Bold;
+            style.text_align = TextAlign::Center;
+            style.padding = EdgeSizes {
+                top: 6.0,
+                right: 8.0,
+                bottom: 6.0,
+                left: 8.0,
+            };
+        }
+        "td" => {
+            style.padding = EdgeSizes {
+                top: 6.0,
+                right: 8.0,
+                bottom: 6.0,
+                left: 8.0,
+            };
+        }
+        "hr" => {
+            style.height = Length::Px(0.0);
+            style.margin.top = Length::Px(12.0);
+            style.margin.bottom = Length::Px(12.0);
+            style.border_width.top = 1.0;
+            style.border_top_color = Some(Color::rgb(136, 136, 136));
+        }
+        "blockquote" => {
+            style.margin.top = Length::Px(12.0);
+            style.margin.bottom = Length::Px(12.0);
+            style.margin.left = Length::Px(16.0);
+            style.margin.right = Length::Px(16.0);
+            style.padding = EdgeSizes {
+                top: 6.0,
+                right: 12.0,
+                bottom: 6.0,
+                left: 16.0,
+            };
+            style.border_width.left = 3.0;
+            style.border_left_color = Some(Color::rgb(120, 120, 120));
+        }
+        "pre" => {
+            style.font_family = FontFamily::Monospace;
+            style.white_space = WhiteSpace::Pre;
+            style.margin.top = Length::Px(8.0);
+            style.margin.bottom = Length::Px(8.0);
+            style.padding = EdgeSizes {
+                top: 10.0,
+                right: 12.0,
+                bottom: 10.0,
+                left: 12.0,
+            };
+            style.background_color = Color::rgba(128, 128, 128, 36);
+            style.border_radius = 4.0;
+        }
+        "code" | "kbd" | "samp" | "tt" => {
+            style.font_family = FontFamily::Monospace;
         }
         "strong" | "b" => {
             style.font_weight = FontWeight::Bold;
@@ -1591,6 +1844,18 @@ fn user_agent_defaults(el: &ElementData, style: &mut ComputedStyle) {
             style.height = Length::Px(h);
         }
     }
+
+    // Apply HTML bgcolor and width attributes on table elements.
+    if matches!(el.tag.as_str(), "table" | "tr" | "td" | "th" | "body") {
+        if let Some(bg) = el.attr("bgcolor").and_then(parse_color) {
+            style.background_color = bg;
+        }
+    }
+    if matches!(el.tag.as_str(), "table" | "td" | "th") {
+        if let Some(w) = el.attr("width").and_then(parse_length) {
+            style.width = w;
+        }
+    }
 }
 
 fn apply_declaration(
@@ -1614,14 +1879,95 @@ fn apply_declaration(
 
     match decl.name.as_str() {
         "display" => match v.to_ascii_lowercase().as_str() {
-            "block" | "table" | "list-item" => style.display = Display::Block,
+            "block" | "list-item" => style.display = Display::Block,
             "inline" => style.display = Display::Inline,
             "inline-block" => style.display = Display::InlineBlock,
             "flex" | "inline-flex" => style.display = Display::Flex,
             "grid" | "inline-grid" => style.display = Display::Grid,
+            "table" | "inline-table" => style.display = Display::Table,
+            "table-row-group" | "table-header-group" | "table-footer-group" => {
+                style.display = Display::TableRowGroup;
+            }
+            "table-row" => style.display = Display::TableRow,
+            "table-cell" => style.display = Display::TableCell,
             "none" => style.display = Display::None,
             _ => {}
         },
+        "border-collapse" => match v.to_ascii_lowercase().as_str() {
+            "collapse" => style.border_collapse = BorderCollapse::Collapse,
+            "separate" => style.border_collapse = BorderCollapse::Separate,
+            _ => {}
+        },
+        "border-spacing" => {
+            let first = v.split_whitespace().next().unwrap_or(v);
+            if let Some(px) =
+                parse_length(first).and_then(|l| l.to_px(0.0, style.font_size, vp_w, vp_h))
+            {
+                style.border_spacing = px.max(0.0);
+            }
+        }
+        "list-style-type" | "list-style" => {
+            let lower = v.to_ascii_lowercase();
+            for tok in lower.split_whitespace() {
+                match tok {
+                    "none" => style.list_style_type = ListStyleType::None,
+                    "disc" => style.list_style_type = ListStyleType::Disc,
+                    "circle" => style.list_style_type = ListStyleType::Circle,
+                    "square" => style.list_style_type = ListStyleType::Square,
+                    "decimal" => style.list_style_type = ListStyleType::Decimal,
+                    _ => {}
+                }
+            }
+        }
+        "object-fit" => match v.to_ascii_lowercase().as_str() {
+            "fill" => style.object_fit = ObjectFit::Fill,
+            "contain" => style.object_fit = ObjectFit::Contain,
+            "cover" => style.object_fit = ObjectFit::Cover,
+            "none" => style.object_fit = ObjectFit::None,
+            "scale-down" => style.object_fit = ObjectFit::ScaleDown,
+            _ => {}
+        },
+        "background-size" => match v.to_ascii_lowercase().as_str() {
+            "cover" => style.background_size = BackgroundSize::Cover,
+            "contain" => style.background_size = BackgroundSize::Contain,
+            "auto" => style.background_size = BackgroundSize::Auto,
+            _ => {}
+        },
+        "background-repeat" => match v.to_ascii_lowercase().as_str() {
+            "no-repeat" => style.background_repeat = BackgroundRepeat::NoRepeat,
+            "repeat-x" => style.background_repeat = BackgroundRepeat::RepeatX,
+            "repeat-y" => style.background_repeat = BackgroundRepeat::RepeatY,
+            "repeat" => style.background_repeat = BackgroundRepeat::Repeat,
+            _ => {}
+        },
+        "word-break" => match v.to_ascii_lowercase().as_str() {
+            "break-all" => style.word_break = WordBreak::BreakAll,
+            "keep-all" => style.word_break = WordBreak::KeepAll,
+            "break-word" => style.word_break = WordBreak::BreakWord,
+            "normal" => style.word_break = WordBreak::Normal,
+            _ => {}
+        },
+        "overflow-wrap" | "word-wrap" => match v.to_ascii_lowercase().as_str() {
+            "break-word" | "anywhere" => style.word_break = WordBreak::BreakWord,
+            "normal" => style.word_break = WordBreak::Normal,
+            _ => {}
+        },
+        "font-family" => {
+            let lower = v.to_ascii_lowercase();
+            if lower.contains("mono")
+                || lower.contains("courier")
+                || lower.contains("consolas")
+                || lower.contains("menlo")
+                || lower.contains("fira code")
+                || lower.contains("jetbrains")
+            {
+                style.font_family = FontFamily::Monospace;
+            } else if lower.contains("serif") && !lower.contains("sans-serif") {
+                style.font_family = FontFamily::Serif;
+            } else {
+                style.font_family = FontFamily::Sans;
+            }
+        }
         "grid-template-columns" => {
             style.grid_template_columns = parse_grid_template_columns(v);
         }
@@ -1658,9 +2004,24 @@ fn apply_declaration(
                 style.letter_spacing = px;
             }
         }
-        "white-space" => {
-            style.white_space_nowrap = v.eq_ignore_ascii_case("nowrap");
-        }
+        "white-space" => match v.to_ascii_lowercase().as_str() {
+            "nowrap" => {
+                style.white_space = WhiteSpace::Nowrap;
+                style.white_space_nowrap = true;
+            }
+            "pre" => {
+                style.white_space = WhiteSpace::Pre;
+                style.white_space_nowrap = false;
+            }
+            "pre-wrap" | "pre-line" => {
+                style.white_space = WhiteSpace::PreWrap;
+                style.white_space_nowrap = false;
+            }
+            _ => {
+                style.white_space = WhiteSpace::Normal;
+                style.white_space_nowrap = false;
+            }
+        },
         "text-overflow" => {
             style.text_overflow_ellipsis = v.eq_ignore_ascii_case("ellipsis");
         }
@@ -1669,6 +2030,7 @@ fn apply_declaration(
             "relative" => style.position = Position::Relative,
             "absolute" => style.position = Position::Absolute,
             "fixed" => style.position = Position::Fixed,
+            "sticky" => style.position = Position::Sticky,
             _ => {}
         },
         "visibility" => match v.to_ascii_lowercase().as_str() {
@@ -1907,6 +2269,19 @@ fn apply_declaration(
             } else if v.contains("none") {
                 style.background_image = None;
             }
+            let lower = v.to_ascii_lowercase();
+            if lower.contains("no-repeat") {
+                style.background_repeat = BackgroundRepeat::NoRepeat;
+            } else if lower.contains("repeat-x") {
+                style.background_repeat = BackgroundRepeat::RepeatX;
+            } else if lower.contains("repeat-y") {
+                style.background_repeat = BackgroundRepeat::RepeatY;
+            }
+            if lower.contains("cover") {
+                style.background_size = BackgroundSize::Cover;
+            } else if lower.contains("contain") {
+                style.background_size = BackgroundSize::Contain;
+            }
             if let Some(col) = parse_color(v) {
                 style.background_color = col;
             } else {
@@ -2043,6 +2418,19 @@ pub fn resolve_styles_with_viewport(
     vp_w: f32,
     vp_h: f32,
 ) -> StyleMap {
+    let state = InteractionState::default();
+    resolve_styles_with_state(dom, stylesheets, viewport_scope, vp_w, vp_h, &state)
+}
+
+/// Resolves computed styles including live interactive `:hover` and `:focus` state.
+pub fn resolve_styles_with_state(
+    dom: &DomTree,
+    stylesheets: &[Stylesheet],
+    viewport_scope: Option<&str>,
+    vp_w: f32,
+    vp_h: f32,
+    state: &InteractionState,
+) -> StyleMap {
     let mut map = StyleMap::new();
     let root_style = ComputedStyle::default();
     resolve_node(
@@ -2053,6 +2441,7 @@ pub fn resolve_styles_with_viewport(
         viewport_scope,
         vp_w,
         vp_h,
+        state,
         &mut map,
     );
     map
@@ -2078,18 +2467,26 @@ fn resolve_node(
     viewport_scope: Option<&str>,
     vp_w: f32,
     vp_h: f32,
+    state: &InteractionState,
     out: &mut StyleMap,
 ) {
     let mut style = ComputedStyle::default();
     style.color = parent_style.color;
     style.font_size = parent_style.font_size;
     style.font_weight = parent_style.font_weight;
+    style.font_family = parent_style.font_family;
     style.line_height = parent_style.line_height;
     style.letter_spacing = parent_style.letter_spacing;
     style.text_align = parent_style.text_align;
     style.text_underline = parent_style.text_underline;
+    style.white_space = parent_style.white_space;
     style.white_space_nowrap = parent_style.white_space_nowrap;
+    style.word_break = parent_style.word_break;
+    style.list_style_type = parent_style.list_style_type;
+    style.border_collapse = parent_style.border_collapse;
+    style.border_spacing = parent_style.border_spacing;
     style.visibility = parent_style.visibility;
+    style.is_focused = state.focused == Some(node);
     style.custom_props = parent_style.custom_props.clone();
 
     match &dom.get(node).data {
@@ -2120,7 +2517,7 @@ fn resolve_node(
                     }
                     let mut best_spec: Option<Specificity> = None;
                     for sel in &rule.selectors {
-                        if matches_selector(dom, node, sel) {
+                        if matches_selector_with_state(dom, node, sel, state) {
                             let spec = sel.specificity();
                             if best_spec.map(|b| spec > b).unwrap_or(true) {
                                 best_spec = Some(spec);
@@ -2173,6 +2570,7 @@ fn resolve_node(
             viewport_scope,
             vp_w,
             vp_h,
+            state,
             out,
         );
     }

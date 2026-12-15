@@ -1,6 +1,7 @@
 use crate::css::{
-    AlignItems, BoxSizing, ComputedStyle, Display, EdgeSizes, FlexDirection, FontWeight, GridTrack,
-    JustifyContent, Length, Position, StyleMap, TextAlign, Visibility,
+    AlignItems, BorderCollapse, BoxSizing, Color, ComputedStyle, Display, EdgeSizes, FlexDirection,
+    FontFamily, FontWeight, GridTrack, JustifyContent, Length, ListStyleType, Position, StyleMap,
+    TextAlign, Visibility, WhiteSpace, WordBreak,
 };
 use crate::dom::{DomTree, NodeData, NodeId};
 use crate::font::global_fonts;
@@ -64,6 +65,9 @@ pub struct TextLine {
 pub enum BoxKind {
     Block,
     Flex,
+    Table,
+    TableRow,
+    TableCell,
     Inline,
     InlineBlock,
     Text,
@@ -73,12 +77,22 @@ pub enum BoxKind {
 }
 
 #[derive(Debug, Clone)]
+pub enum ListMarker {
+    Disc { x: f32, y: f32, radius: f32 },
+    Circle { x: f32, y: f32, radius: f32 },
+    Square { x: f32, y: f32, size: f32 },
+    Decimal { x: f32, y: f32, text: String },
+}
+
+#[derive(Debug, Clone)]
 pub struct LayoutBox {
     pub node: NodeId,
     pub kind: BoxKind,
     pub dimensions: BoxDimensions,
     pub style: ComputedStyle,
     pub lines: Vec<TextLine>,
+    pub list_marker: Option<ListMarker>,
+    pub sticky_bounds: Option<Rect>,
     pub children: Vec<LayoutBox>,
 }
 
@@ -104,7 +118,8 @@ pub fn measure_text_width(text: &str, font_size: f32) -> f32 {
 
 pub fn measure_styled_text(text: &str, style: &ComputedStyle) -> f32 {
     let bold = style.font_weight == FontWeight::Bold;
-    global_fonts().measure_text(text, style.font_size, bold, style.letter_spacing)
+    let mono = style.font_family == FontFamily::Monospace;
+    global_fonts().measure_text_styled(text, style.font_size, bold, mono, style.letter_spacing)
 }
 
 fn collapse_whitespace(raw: &str) -> String {
@@ -124,6 +139,23 @@ fn collapse_whitespace(raw: &str) -> String {
     out.trim().to_string()
 }
 
+fn break_word_by_chars(word: &str, limit: f32, style: &ComputedStyle, out: &mut Vec<String>) {
+    let mut chunk = String::new();
+    for ch in word.chars() {
+        let mut candidate = chunk.clone();
+        candidate.push(ch);
+        if measure_styled_text(&candidate, style) <= limit || chunk.is_empty() {
+            chunk = candidate;
+        } else {
+            out.push(std::mem::take(&mut chunk));
+            chunk.push(ch);
+        }
+    }
+    if !chunk.is_empty() {
+        out.push(chunk);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn wrap_text(
     text: &str,
@@ -135,42 +167,85 @@ fn wrap_text(
     origin_y: f32,
     is_placeholder: bool,
 ) -> (Vec<TextLine>, f32, f32) {
-    let collapsed = collapse_whitespace(text);
-    if collapsed.is_empty() {
-        return (Vec::new(), 0.0, 0.0);
-    }
-
     let font_size = style.font_size;
     let line_h = (font_size * style.line_height).ceil().max(font_size);
     let limit = max_width.max(char_advance(font_size));
     let mut wrapped: Vec<String> = Vec::new();
 
-    if style.white_space_nowrap {
-        let mut line = collapsed;
-        if style.text_overflow_ellipsis && measure_styled_text(&line, style) > limit {
-            while !line.is_empty() && measure_styled_text(&format!("{}...", line), style) > limit {
-                line.pop();
-            }
-            line.push_str("...");
+    if matches!(style.white_space, WhiteSpace::Pre | WhiteSpace::PreWrap) {
+        let expanded = text.replace('\t', "    ").replace("\r\n", "\n");
+        let raw_lines: Vec<&str> = expanded.split('\n').collect();
+        if raw_lines.iter().all(|l| l.is_empty()) {
+            return (Vec::new(), 0.0, 0.0);
         }
-        wrapped.push(line);
+        for raw_line in raw_lines {
+            if style.white_space == WhiteSpace::PreWrap
+                && !raw_line.is_empty()
+                && measure_styled_text(raw_line, style) > limit
+            {
+                break_word_by_chars(raw_line, limit, style, &mut wrapped);
+            } else {
+                wrapped.push(raw_line.to_string());
+            }
+        }
     } else {
-        let mut current = String::new();
-        for word in collapsed.split(' ') {
-            let candidate = if current.is_empty() {
-                word.to_string()
-            } else {
-                format!("{} {}", current, word)
-            };
-            if measure_styled_text(&candidate, style) <= limit || current.is_empty() {
-                current = candidate;
-            } else {
-                wrapped.push(current);
-                current = word.to_string();
-            }
+        let collapsed = collapse_whitespace(text);
+        if collapsed.is_empty() {
+            return (Vec::new(), 0.0, 0.0);
         }
-        if !current.is_empty() {
-            wrapped.push(current);
+
+        if style.white_space == WhiteSpace::Nowrap || style.white_space_nowrap {
+            let mut line = collapsed;
+            if style.text_overflow_ellipsis && measure_styled_text(&line, style) > limit {
+                while !line.is_empty() && measure_styled_text(&format!("{}...", line), style) > limit
+                {
+                    line.pop();
+                }
+                line.push_str("...");
+            }
+            wrapped.push(line);
+        } else if style.word_break == WordBreak::BreakAll {
+            break_word_by_chars(&collapsed, limit, style, &mut wrapped);
+        } else {
+            let mut current = String::new();
+            for word in collapsed.split(' ') {
+                let candidate = if current.is_empty() {
+                    word.to_string()
+                } else {
+                    format!("{} {}", current, word)
+                };
+                if measure_styled_text(&candidate, style) <= limit {
+                    current = candidate;
+                } else if !current.is_empty() {
+                    wrapped.push(std::mem::take(&mut current));
+                    if style.word_break == WordBreak::BreakWord
+                        && measure_styled_text(word, style) > limit
+                    {
+                        let mut pieces = Vec::new();
+                        break_word_by_chars(word, limit, style, &mut pieces);
+                        if let Some(last) = pieces.pop() {
+                            wrapped.extend(pieces);
+                            current = last;
+                        }
+                    } else {
+                        current = word.to_string();
+                    }
+                } else if style.word_break == WordBreak::BreakWord
+                    && measure_styled_text(word, style) > limit
+                {
+                    let mut pieces = Vec::new();
+                    break_word_by_chars(word, limit, style, &mut pieces);
+                    if let Some(last) = pieces.pop() {
+                        wrapped.extend(pieces);
+                        current = last;
+                    }
+                } else {
+                    current = word.to_string();
+                }
+            }
+            if !current.is_empty() {
+                wrapped.push(current);
+            }
         }
     }
 
@@ -261,6 +336,21 @@ pub fn translate_subtree(b: &mut LayoutBox, dx: f32, dy: f32) {
         line.x += dx;
         line.y += dy;
     }
+    if let Some(ref mut marker) = b.list_marker {
+        match marker {
+            ListMarker::Disc { x, y, .. }
+            | ListMarker::Circle { x, y, .. }
+            | ListMarker::Square { x, y, .. }
+            | ListMarker::Decimal { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+        }
+    }
+    if let Some(ref mut sb) = b.sticky_bounds {
+        sb.x += dx;
+        sb.y += dy;
+    }
     for child in &mut b.children {
         translate_subtree(child, dx, dy);
     }
@@ -303,6 +393,8 @@ pub fn layout_tree(
             },
             style: ComputedStyle::default(),
             lines: Vec::new(),
+            list_marker: None,
+            sticky_bounds: None,
             children: Vec::new(),
         });
 
@@ -358,6 +450,8 @@ fn layout_node(
                 },
                 style,
                 lines,
+                list_marker: None,
+                sticky_bounds: None,
                 children: Vec::new(),
             })
         }
@@ -395,6 +489,8 @@ fn layout_node(
                 },
                 style,
                 lines: Vec::new(),
+                list_marker: None,
+                sticky_bounds: None,
                 children: Vec::new(),
             })
         }
@@ -431,6 +527,8 @@ fn layout_node(
                 },
                 style,
                 lines: Vec::new(),
+                list_marker: None,
+                sticky_bounds: None,
                 children: Vec::new(),
             })
         }
@@ -487,13 +585,23 @@ fn layout_node(
                 },
                 style,
                 lines,
+                list_marker: None,
+                sticky_bounds: None,
                 children: Vec::new(),
             })
         }
         NodeData::Document | NodeData::Element(_) => match style.display {
             Display::Flex => Some(layout_flex(dom, styles, node, style, space, origin_x, origin_y)),
             Display::Grid => Some(layout_grid(dom, styles, node, style, space, origin_x, origin_y)),
-            Display::Block | Display::InlineBlock | Display::Inline => {
+            Display::Table => {
+                Some(layout_table(dom, styles, node, style, space, origin_x, origin_y))
+            }
+            Display::Block
+            | Display::InlineBlock
+            | Display::Inline
+            | Display::TableRowGroup
+            | Display::TableRow
+            | Display::TableCell => {
                 Some(layout_block(dom, styles, node, style, space, origin_x, origin_y))
             }
             Display::None => None,
@@ -729,6 +837,12 @@ fn layout_block(
         shrink_to_fit: space.shrink_to_fit && explicit_w.is_none(),
     };
 
+    let mut list_item_index: i32 = dom
+        .element(node)
+        .and_then(|el| el.attr("start"))
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(1);
+
     for &child_id in &dom.get(node).children {
         let cstyle = styles.get(&child_id).cloned().unwrap_or_default();
         if cstyle.display == Display::None || cstyle.transform_offscreen {
@@ -742,6 +856,50 @@ fn layout_block(
         if let Some(mut child_box) =
             layout_node(dom, styles, child_id, child_space, content_x, cursor_y)
         {
+            let is_li = dom
+                .element(child_id)
+                .map(|e| e.tag == "li")
+                .unwrap_or(false);
+            if is_li && cstyle.list_style_type != ListStyleType::None {
+                let cx = child_box.dimensions.content.x;
+                let cy = child_box.dimensions.content.y;
+                let fs = cstyle.font_size;
+                let line_h = (fs * cstyle.line_height).ceil().max(fs);
+                let glyph_y = cy + ((line_h - fs) * 0.5).max(0.0);
+                let center_y = glyph_y + fs * 0.55;
+                let marker = match cstyle.list_style_type {
+                    ListStyleType::Disc => Some(ListMarker::Disc {
+                        x: cx - 12.0,
+                        y: center_y,
+                        radius: (fs * 0.18).clamp(2.2, 4.5),
+                    }),
+                    ListStyleType::Circle => Some(ListMarker::Circle {
+                        x: cx - 12.0,
+                        y: center_y,
+                        radius: (fs * 0.18).clamp(2.2, 4.5),
+                    }),
+                    ListStyleType::Square => {
+                        let sz = (fs * 0.34).clamp(4.0, 8.0);
+                        Some(ListMarker::Square {
+                            x: cx - 12.0 - sz * 0.5,
+                            y: center_y - sz * 0.5,
+                            size: sz,
+                        })
+                    }
+                    ListStyleType::Decimal => {
+                        let label = format!("{}.", list_item_index);
+                        let lw = measure_styled_text(&label, &cstyle);
+                        Some(ListMarker::Decimal {
+                            x: cx - lw - 7.0,
+                            y: glyph_y,
+                            text: label,
+                        })
+                    }
+                    ListStyleType::None => None,
+                };
+                child_box.list_marker = marker;
+                list_item_index += 1;
+            }
             if cstyle.float_right {
                 let mbox = child_box.dimensions.margin_box();
                 let target_x = content_x + (content_w - mbox.width).max(0.0);
@@ -827,9 +985,22 @@ fn layout_block(
         }
     }
 
+    let container_rect = Rect {
+        x: content_x,
+        y: content_y,
+        width: final_w,
+        height: final_h,
+    };
+    for ch in &mut children {
+        if ch.style.position == Position::Sticky {
+            ch.sticky_bounds = Some(container_rect);
+        }
+    }
+
     let kind = match style.display {
         Display::Inline => BoxKind::Inline,
         Display::InlineBlock => BoxKind::InlineBlock,
+        Display::TableCell => BoxKind::TableCell,
         _ => BoxKind::Block,
     };
 
@@ -849,6 +1020,8 @@ fn layout_block(
         },
         style,
         lines: Vec::new(),
+        list_marker: None,
+        sticky_bounds: None,
         children,
     }
 }
@@ -1180,6 +1353,18 @@ fn layout_flex(
         }
     }
 
+    let flex_container_rect = Rect {
+        x: content_x,
+        y: content_y,
+        width: final_w,
+        height: container_h,
+    };
+    for item in &mut items {
+        if item.style.position == Position::Sticky {
+            item.sticky_bounds = Some(flex_container_rect);
+        }
+    }
+
     LayoutBox {
         node,
         kind: BoxKind::Flex,
@@ -1196,6 +1381,8 @@ fn layout_flex(
         },
         style,
         lines: Vec::new(),
+        list_marker: None,
+        sticky_bounds: None,
         children: items,
     }
 }
@@ -1331,7 +1518,341 @@ fn layout_grid(
         },
         style,
         lines: Vec::new(),
+        list_marker: None,
+        sticky_bounds: None,
         children,
+    }
+}
+
+fn collect_table_rows(dom: &DomTree, styles: &StyleMap, node: NodeId, out: &mut Vec<NodeId>) {
+    for &child_id in &dom.get(node).children {
+        let cstyle = styles.get(&child_id).cloned().unwrap_or_default();
+        if cstyle.display == Display::None || cstyle.transform_offscreen {
+            continue;
+        }
+        match cstyle.display {
+            Display::TableRow => out.push(child_id),
+            Display::TableRowGroup => collect_table_rows(dom, styles, child_id, out),
+            _ => {
+                if let Some(el) = dom.element(child_id) {
+                    if el.tag == "tr" {
+                        out.push(child_id);
+                    } else if matches!(el.tag.as_str(), "thead" | "tbody" | "tfoot") {
+                        collect_table_rows(dom, styles, child_id, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_row_cells(dom: &DomTree, styles: &StyleMap, row_id: NodeId) -> Vec<(NodeId, usize)> {
+    let mut cells = Vec::new();
+    for &child_id in &dom.get(row_id).children {
+        let cstyle = styles.get(&child_id).cloned().unwrap_or_default();
+        if cstyle.display == Display::None || cstyle.transform_offscreen {
+            continue;
+        }
+        let is_cell = cstyle.display == Display::TableCell
+            || dom
+                .element(child_id)
+                .map(|e| e.tag == "td" || e.tag == "th")
+                .unwrap_or(false);
+        if is_cell {
+            let colspan = dom
+                .element(child_id)
+                .and_then(|e| e.attr("colspan"))
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(1)
+                .clamp(1, 32);
+            cells.push((child_id, colspan));
+        }
+    }
+    cells
+}
+
+fn layout_table(
+    dom: &DomTree,
+    styles: &StyleMap,
+    node: NodeId,
+    style: ComputedStyle,
+    space: ConstraintSpace,
+    origin_x: f32,
+    origin_y: f32,
+) -> LayoutBox {
+    let (mut margin, left_auto, right_auto) = resolve_margins(&style, space);
+    let padding = style.padding;
+    let border = style.border_width;
+    let explicit_w = style.width.to_px(
+        space.available_width,
+        style.font_size,
+        space.viewport_width,
+        space.viewport_height,
+    );
+    let max_table_w = compute_block_width(&style, space, &mut margin, left_auto, right_auto);
+    let collapsed = style.border_collapse == BorderCollapse::Collapse;
+    let spacing = if collapsed { 0.0 } else { style.border_spacing };
+    let table_cellpadding = dom
+        .element(node)
+        .and_then(|e| e.attr("cellpadding"))
+        .and_then(|v| v.parse::<f32>().ok());
+    let table_attr_border = dom
+        .element(node)
+        .and_then(|e| e.attr("border"))
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|&b| b > 0.0);
+
+    let mut row_ids = Vec::new();
+    collect_table_rows(dom, styles, node, &mut row_ids);
+    if row_ids.is_empty() {
+        // CSS `display: table` used on a non-table container (no <tr> children) lays out as a block.
+        return layout_block(dom, styles, node, style, space, origin_x, origin_y);
+    }
+
+    let mut row_cells: Vec<Vec<(NodeId, usize)>> = Vec::with_capacity(row_ids.len());
+    let mut num_cols = 0usize;
+    for &row_id in &row_ids {
+        let cells = collect_row_cells(dom, styles, row_id);
+        let cols_in_row: usize = cells.iter().map(|(_, span)| *span).sum();
+        if cols_in_row > num_cols {
+            num_cols = cols_in_row;
+        }
+        row_cells.push(cells);
+    }
+
+    let content_x = origin_x + margin.left + border.left + padding.left;
+    let content_y = origin_y + margin.top + border.top + padding.top;
+
+    if num_cols == 0 {
+        return LayoutBox {
+            node,
+            kind: BoxKind::Table,
+            dimensions: BoxDimensions {
+                content: Rect {
+                    x: content_x,
+                    y: content_y,
+                    width: explicit_w.unwrap_or(0.0),
+                    height: 0.0,
+                },
+                padding,
+                border,
+                margin,
+            },
+            style,
+            lines: Vec::new(),
+            list_marker: None,
+            sticky_bounds: None,
+            children: Vec::new(),
+        };
+    }
+
+    // First pass: measure intrinsic column widths.
+    let mut col_widths = vec![24.0f32; num_cols];
+    for cells in &row_cells {
+        let mut col_idx = 0usize;
+        for &(cell_id, colspan) in cells {
+            let cstyle = styles.get(&cell_id).cloned().unwrap_or_default();
+            let probe_space = ConstraintSpace {
+                available_width: max_table_w,
+                available_height: space.available_height,
+                viewport_width: space.viewport_width,
+                viewport_height: space.viewport_height,
+                abs_containing_block: space.abs_containing_block,
+                shrink_to_fit: true,
+            };
+            let measured_w = if let Some(ew) = cstyle.width.to_px(
+                max_table_w,
+                cstyle.font_size,
+                space.viewport_width,
+                space.viewport_height,
+            ) {
+                ew + if cstyle.box_sizing == BoxSizing::BorderBox {
+                    0.0
+                } else {
+                    cstyle.padding.horizontal() + cstyle.border_width.horizontal()
+                }
+            } else if let Some(probe) = layout_node(dom, styles, cell_id, probe_space, 0.0, 0.0) {
+                probe.dimensions.border_box().width
+            } else {
+                24.0
+            };
+
+            if colspan == 1 {
+                if col_idx < num_cols {
+                    col_widths[col_idx] = col_widths[col_idx].max(measured_w);
+                }
+            } else {
+                let end = (col_idx + colspan).min(num_cols);
+                let span_sum: f32 = col_widths[col_idx..end].iter().sum();
+                if measured_w > span_sum && end > col_idx {
+                    let extra = (measured_w - span_sum) / (end - col_idx) as f32;
+                    for cw in &mut col_widths[col_idx..end] {
+                        *cw += extra;
+                    }
+                }
+            }
+            col_idx += colspan;
+        }
+    }
+
+    let total_h_spacing = spacing * (num_cols as f32 + 1.0);
+    let avail_for_cols = (max_table_w - total_h_spacing).max(num_cols as f32 * 16.0);
+    let intrinsic_sum: f32 = col_widths.iter().sum();
+
+    if intrinsic_sum > 0.0 && (explicit_w.is_some() || intrinsic_sum > avail_for_cols) {
+        let scale = avail_for_cols / intrinsic_sum;
+        for cw in &mut col_widths {
+            *cw = (*cw * scale).max(16.0);
+        }
+    }
+
+    let final_table_w = col_widths.iter().sum::<f32>() + total_h_spacing;
+
+    // Re-center table if margin: auto with auto width.
+    let mut final_content_x = content_x;
+    if explicit_w.is_none() && (left_auto || right_auto) {
+        let horiz_chrome = padding.horizontal() + border.horizontal();
+        let rem = (space.available_width - (final_table_w + horiz_chrome)).max(0.0);
+        if left_auto && right_auto {
+            margin.left = rem * 0.5;
+            margin.right = rem * 0.5;
+        } else if left_auto {
+            margin.left = (rem - margin.right).max(0.0);
+        } else if right_auto {
+            margin.right = (rem - margin.left).max(0.0);
+        }
+        final_content_x = origin_x + margin.left + border.left + padding.left;
+    }
+
+    // Second pass: lay out each row and equalize cell heights.
+    let mut row_boxes = Vec::with_capacity(row_ids.len());
+    let mut cursor_y = content_y + spacing;
+
+    for (row_idx, (&row_id, cells)) in row_ids.iter().zip(row_cells.iter()).enumerate() {
+        let row_style = styles.get(&row_id).cloned().unwrap_or_default();
+        let mut cell_boxes = Vec::with_capacity(cells.len());
+        let mut col_idx = 0usize;
+        let mut cursor_x = final_content_x + spacing;
+        let mut row_h = 0.0f32;
+
+        for &(cell_id, colspan) in cells {
+            let end = (col_idx + colspan).min(num_cols);
+            let span_w: f32 = col_widths[col_idx..end].iter().sum::<f32>()
+                + spacing * (end.saturating_sub(col_idx).saturating_sub(1)) as f32;
+
+            let mut cstyle = styles.get(&cell_id).cloned().unwrap_or_default();
+            if let Some(cp) = table_cellpadding {
+                cstyle.padding = EdgeSizes {
+                    top: cp,
+                    right: cp,
+                    bottom: cp,
+                    left: cp,
+                };
+            }
+            if let Some(tb) = table_attr_border {
+                if cstyle.border_width.top == 0.0
+                    && cstyle.border_width.right == 0.0
+                    && cstyle.border_width.bottom == 0.0
+                    && cstyle.border_width.left == 0.0
+                {
+                    cstyle.border_width = EdgeSizes {
+                        top: tb,
+                        right: tb,
+                        bottom: tb,
+                        left: tb,
+                    };
+                    cstyle.border_color = Color::rgb(136, 136, 136);
+                }
+            }
+            if collapsed {
+                if col_idx > 0 {
+                    cstyle.border_width.left = 0.0;
+                }
+                if row_idx > 0 {
+                    cstyle.border_width.top = 0.0;
+                }
+            }
+            cstyle.width = Length::Px(span_w);
+            cstyle.box_sizing = BoxSizing::BorderBox;
+
+            let cell_space = ConstraintSpace {
+                available_width: span_w,
+                available_height: space.available_height,
+                viewport_width: space.viewport_width,
+                viewport_height: space.viewport_height,
+                abs_containing_block: space.abs_containing_block,
+                shrink_to_fit: false,
+            };
+
+            let mut cell_box =
+                layout_block(dom, styles, cell_id, cstyle, cell_space, cursor_x, cursor_y);
+            cell_box.kind = BoxKind::TableCell;
+            let ch = cell_box.dimensions.border_box().height;
+            if ch > row_h {
+                row_h = ch;
+            }
+            cell_boxes.push(cell_box);
+            cursor_x += span_w + spacing;
+            col_idx = end;
+        }
+
+        for cell in &mut cell_boxes {
+            let chrome_v = cell.dimensions.padding.vertical() + cell.dimensions.border.vertical();
+            cell.dimensions.content.height = (row_h - chrome_v).max(cell.dimensions.content.height);
+        }
+
+        row_boxes.push(LayoutBox {
+            node: row_id,
+            kind: BoxKind::TableRow,
+            dimensions: BoxDimensions {
+                content: Rect {
+                    x: final_content_x + spacing,
+                    y: cursor_y,
+                    width: (final_table_w - spacing * 2.0).max(0.0),
+                    height: row_h,
+                },
+                ..Default::default()
+            },
+            style: row_style,
+            lines: Vec::new(),
+            list_marker: None,
+            sticky_bounds: None,
+            children: cell_boxes,
+        });
+
+        cursor_y += row_h + spacing;
+    }
+
+    let auto_h = (cursor_y - content_y).max(0.0);
+    let final_h = style
+        .height
+        .to_px(
+            space.available_height,
+            style.font_size,
+            space.viewport_width,
+            space.viewport_height,
+        )
+        .unwrap_or(auto_h);
+
+    LayoutBox {
+        node,
+        kind: BoxKind::Table,
+        dimensions: BoxDimensions {
+            content: Rect {
+                x: final_content_x,
+                y: content_y,
+                width: final_table_w,
+                height: final_h,
+            },
+            padding,
+            border,
+            margin,
+        },
+        style,
+        lines: Vec::new(),
+        list_marker: None,
+        sticky_bounds: None,
+        children: row_boxes,
     }
 }
 
