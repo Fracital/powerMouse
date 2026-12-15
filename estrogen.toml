@@ -1,0 +1,49 @@
+# Root estrogen obfuscation spec for powerMouse when prebaked by holyWisp
+# (`holywisp bake` / `npm run build:demo-site`). Mirrors demo/estrogen.toml so
+# both standalone demo-site builds and holyWisp's unified edge baker share one
+# canonical token/store/vendor policy.
+
+[proxy]
+scope = "build"
+names = ["stomp", "epoxy", "libcurl", "wisp", "tor-js", "tor_js", "__pm"]
+vendor = ["transport/**/*.wasm"]
+keep = [
+	"wisp-v2",
+	"wisp-v2-server-stream",
+	"/wisp/",
+	"stomp-demo:",
+	"stomp:debug-transport",
+	"STomp",
+	"epoxy transport",
+	"libcurl transport",
+	"Wisp server</h3>",
+	"Wisp server URL",
+	"wisp server",
+	"Wisp over",
+]
+wasm_names = ["wisp"]
+store_names = [
+	"stompCookies",
+	"stompStorage",
+	"stompConfig",
+	"stompServiceWorkers",
+	"stompClientOrigins",
+	"stompClientHints",
+	"stompMediaLoads",
+	"stompDeviceIds",
+	"stompPermissions",
+	"stompDeviceGrants",
+	"stompPasskeys",
+	"stompHsts",
+	"stomp-wisp-carrier",
+	"stomp-http-cache",
+	"stomp-rewrite-cache",
+	"stomp-adblock",
+	"stomp-document-bundles",
+	"stomp-demo-themes",
+	"stomp-ech",
+]
+
+[proxy.store_tokens]
+stomp = "gdosx"
+wisp = "qhzv"

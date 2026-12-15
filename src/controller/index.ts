@@ -1283,12 +1283,9 @@ export async function createDirectTransport(
 		init.onNote,
 	);
 	if (init.debugTransport) tw.debugTransport(true);
-	const descriptor = resolveHttp3(
-		{
-			...init.transport,
-			module: new URL(init.transport.module, location.href).href,
-		},
-		location.href,
+	const descriptor = resolvedModule(
+		init.transport,
+		new URL('./', workerUrl).href,
 	);
 	try {
 		await tw.init(descriptor);
@@ -1372,11 +1369,21 @@ interface SharedTransportHandle {
 }
 
 /** the descriptor with its module URL resolved against this page (the worker would resolve it against its own) */
-function resolvedModule(descriptor: TransportDescriptor): TransportDescriptor {
+function resolvedModule(
+	descriptor: TransportDescriptor,
+	baseDir?: string,
+): TransportDescriptor {
+	const rawMod =
+		descriptor.module === 'holywisp'
+			? new URL('holywisp.mjs', baseDir ?? location.href).href
+			: new URL(descriptor.module, location.href).href;
 	return resolveHttp3(
 		{
 			...descriptor,
-			module: new URL(descriptor.module, location.href).href,
+			module: rawMod,
+			...(descriptor.fallbackModule && {
+				fallbackModule: new URL(descriptor.fallbackModule, location.href).href,
+			}),
 		},
 		location.href,
 	);
@@ -1385,8 +1392,9 @@ function resolvedModule(descriptor: TransportDescriptor): TransportDescriptor {
 /** import a descriptor's module in this page and construct it */
 function importTransport(
 	descriptor: TransportDescriptor,
+	baseDir?: string,
 ): Promise<ProxyTransport> {
-	return constructTransport(resolvedModule(descriptor));
+	return constructTransport(resolvedModule(descriptor, baseDir));
 }
 
 /**
@@ -2883,7 +2891,7 @@ export class StompController extends EventTarget {
 			const host = this.#carrierHost(descriptor);
 			if (host) worker.carrierHost(host);
 			const shared = withSharedWorker(
-				resolvedModule(descriptor),
+				resolvedModule(descriptor, this.directory.href),
 				location.href,
 			);
 			await worker.init(shared.descriptor, shared.transfer);
@@ -2956,6 +2964,7 @@ export class StompController extends EventTarget {
 		try {
 			this.transport = await importTransport(
 				withSharedWorker(descriptor, location.href).descriptor,
+				this.directory.href,
 			);
 		} catch (error) {
 			console.error('Stomp: the transport module could not be imported', error);
@@ -4224,7 +4233,10 @@ export class StompController extends EventTarget {
 				throw new TypeError(
 					'Stomp: this controller hosts its transport in the page; setTransport() takes a ProxyTransport instance',
 				);
-			const shared = withSharedWorker(resolvedModule(transport), location.href);
+			const shared = withSharedWorker(
+				resolvedModule(transport, this.directory.href),
+				location.href,
+			);
 			await this.#worker.setTransport(shared.descriptor, shared.transfer);
 		} else {
 			if (this.#worker)

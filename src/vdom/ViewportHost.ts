@@ -1,0 +1,716 @@
+// No-iframe <stomp-viewport> host controller: mounts into a closed ShadowRoot,
+// applies adoptedStyleSheets + CSS containment + root style reset, flushes
+// batched MutationRing commands on requestAnimationFrame, forwards user events
+// back to the virtual document, and disposes cleanly with zero side effects on
+// module import.
+
+import {
+	decodeMutationBatch,
+	LayoutGeometryCache,
+	MUTATION_OP,
+	MutationRing,
+	type MutationCommand,
+} from './MutationRing';
+import { buildHostResetCSS, scopeCSS } from './ScopedCSS';
+import {
+	VirtualCustomEvent,
+	VirtualDocument,
+	VirtualEvent,
+	type DocumentMutationEvent,
+} from './VirtualDOM';
+
+export interface ForwardedViewportEvent {
+	type: string;
+	nodeId: number;
+	bubbles: boolean;
+	cancelable: boolean;
+	value?: string;
+	key?: string;
+	clientX?: number;
+	clientY?: number;
+}
+
+export interface HostDOMStyleLike {
+	setProperty(name: string, value: string, priority?: string): void;
+	removeProperty(name: string): void;
+}
+
+export interface HostDOMNodeLike {
+	readonly nodeType: number;
+	textContent: string | null;
+	parentNode: HostDOMNodeLike | null;
+	appendChild<T extends HostDOMNodeLike>(child: T): T;
+	insertBefore<T extends HostDOMNodeLike>(
+		child: T,
+		ref: HostDOMNodeLike | null,
+	): T;
+	removeChild<T extends HostDOMNodeLike>(child: T): T;
+}
+
+export interface HostDOMElementLike extends HostDOMNodeLike {
+	className: string;
+	style: HostDOMStyleLike;
+	setAttribute(name: string, value: string): void;
+	removeAttribute(name: string): void;
+	getAttribute(name: string): string | null;
+	getBoundingClientRect?: () => {
+		x: number;
+		y: number;
+		width: number;
+		height: number;
+	};
+	scrollTop?: number;
+	scrollLeft?: number;
+	value?: string;
+}
+
+export interface HostShadowRootLike {
+	readonly mode: 'closed' | 'open';
+	adoptedStyleSheets?: CSSStyleSheet[];
+	appendChild<T extends HostDOMNodeLike>(child: T): T;
+	removeChild<T extends HostDOMNodeLike>(child: T): T;
+	firstChild: HostDOMNodeLike | null;
+	addEventListener(
+		type: string,
+		listener: (ev: any) => void,
+		options?: boolean | AddEventListenerOptions,
+	): void;
+	removeEventListener(
+		type: string,
+		listener: (ev: any) => void,
+		options?: boolean | EventListenerOptions,
+	): void;
+}
+
+export interface HostDocumentLike {
+	createElement(tagName: string): HostDOMElementLike;
+	createTextNode(data: string): HostDOMNodeLike;
+}
+
+export interface HostElementLike {
+	readonly ownerDocument?: HostDocumentLike | null;
+	attachShadow(init: { mode: 'closed' }): HostShadowRootLike;
+}
+
+export interface ViewportHostOptions {
+	instanceId: string;
+	baseUrl?: string;
+	resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+	hostDocument?: HostDocumentLike;
+	virtualDocument?: VirtualDocument;
+	geometryCache?: LayoutGeometryCache;
+	onEvent?: (event: ForwardedViewportEvent) => void;
+	forwardedEvents?: string[];
+	/** Custom DOM attribute for node IDs (default `'data-stomp-nid'`). */
+	nodeIdAttr?: string;
+	/** Custom class for the shadow root wrapper (default `'stomp-root'`). */
+	rootClass?: string;
+	/** Custom class for remapped `<html>` (default `'stomp-html'`). */
+	htmlClass?: string;
+	/** Custom class for remapped `<body>` (default `'stomp-body'`). */
+	bodyClass?: string;
+	scheduleFrame?: (cb: () => void) => number;
+	cancelFrame?: (id: number) => void;
+}
+
+const DEFAULT_FORWARDED_EVENTS = [
+	'click',
+	'input',
+	'change',
+	'keydown',
+	'keyup',
+	'pointerdown',
+	'pointerup',
+	'submit',
+	'focus',
+	'blur',
+];
+
+const NODE_ID_ATTR = 'data-stomp-nid';
+
+export function bridgeDocumentToRing(
+	doc: VirtualDocument,
+	ring: MutationRing,
+): () => void {
+	const sink = (ev: DocumentMutationEvent): void => {
+		switch (ev.kind) {
+			case 'createElement':
+				ring.push({
+					op: MUTATION_OP.CREATE_EL,
+					nodeId: ev.nodeId,
+					tagName: ev.tagName,
+				});
+				break;
+			case 'createText':
+				ring.push({
+					op: MUTATION_OP.CREATE_TEXT,
+					nodeId: ev.nodeId,
+					text: ev.data,
+				});
+				break;
+			case 'setAttribute':
+				ring.push({
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: ev.nodeId,
+					name: ev.name,
+					value: ev.value,
+				});
+				break;
+			case 'removeAttribute':
+				ring.push({
+					op: MUTATION_OP.REMOVE_ATTR,
+					nodeId: ev.nodeId,
+					name: ev.name,
+				});
+				break;
+			case 'append':
+				ring.push({
+					op: MUTATION_OP.APPEND,
+					parentId: ev.parentId,
+					childId: ev.childId,
+				});
+				break;
+			case 'insertBefore':
+				ring.push({
+					op: MUTATION_OP.INSERT_BEFORE,
+					parentId: ev.parentId,
+					childId: ev.childId,
+					refId: ev.refId,
+				});
+				break;
+			case 'remove':
+				ring.push({
+					op: MUTATION_OP.REMOVE,
+					parentId: ev.parentId,
+					childId: ev.childId,
+				});
+				break;
+			case 'setText':
+				ring.push({
+					op: MUTATION_OP.SET_TEXT,
+					nodeId: ev.nodeId,
+					text: ev.data,
+				});
+				break;
+			case 'setStyle':
+				ring.push({
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: ev.nodeId,
+					name: ev.name,
+					value: ev.value,
+				});
+				break;
+		}
+	};
+	doc.setMutationSink(sink);
+	return () => doc.setMutationSink(null);
+}
+
+export class ViewportHost {
+	readonly instanceId: string;
+	readonly baseUrl?: string;
+
+	private readonly shadowRoot: HostShadowRootLike;
+	private readonly hostDoc: HostDocumentLike;
+	private readonly rootEl: HostDOMElementLike;
+	private readonly nodes = new Map<number, HostDOMNodeLike>();
+	private readonly sheets = new Map<number, string>();
+	private readonly fallbackStyleNodes = new Map<number, HostDOMElementLike>();
+	private readonly boundListeners: Array<{
+		type: string;
+		fn: (ev: any) => void;
+	}> = [];
+	private readonly pending: MutationCommand[] = [];
+	private readonly scheduleFrame: (cb: () => void) => number;
+	private readonly cancelFrame: (id: number) => void;
+	private readonly resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+	private readonly virtualDocument?: VirtualDocument;
+	private readonly geometryCache?: LayoutGeometryCache;
+	private readonly onEvent?: (event: ForwardedViewportEvent) => void;
+	private readonly nodeIdAttr: string;
+	private readonly rootClass: string;
+	private readonly htmlClass: string;
+	private readonly bodyClass: string;
+	private readonly rootRoles = new Map<number, string>();
+	private readonly sharedKeyframes = new Map<string, string>();
+	private readonly sharedFonts = new Map<string, string>();
+
+	private pendingFrameId: number | null = null;
+	private disposed = false;
+
+	constructor(hostElement: HostElementLike, options: ViewportHostOptions) {
+		this.instanceId = options.instanceId;
+		this.baseUrl = options.baseUrl;
+		this.resolveUrl = options.resolveUrl;
+		this.virtualDocument = options.virtualDocument;
+		this.geometryCache = options.geometryCache;
+		this.onEvent = options.onEvent;
+		this.nodeIdAttr = options.nodeIdAttr ?? NODE_ID_ATTR;
+		this.rootClass = options.rootClass ?? 'stomp-root';
+		this.htmlClass = options.htmlClass ?? 'stomp-html';
+		this.bodyClass = options.bodyClass ?? 'stomp-body';
+
+		const doc =
+			options.hostDocument ??
+			hostElement.ownerDocument ??
+			(typeof document !== 'undefined'
+				? (document as unknown as HostDocumentLike)
+				: null);
+		if (!doc) {
+			throw new Error('ViewportHost requires a hostDocument');
+		}
+		this.hostDoc = doc;
+
+		this.scheduleFrame =
+			options.scheduleFrame ??
+			(typeof requestAnimationFrame === 'function'
+				? (cb) => requestAnimationFrame(cb)
+				: (cb) => {
+						let cancelled = false;
+						const id = Math.floor(Math.random() * 0x7fffffff) + 1;
+						queueMicrotask(() => {
+							this.microtaskCancels.delete(id);
+							if (!cancelled) cb();
+						});
+						this.microtaskCancels.set(id, () => {
+							cancelled = true;
+						});
+						return id;
+					});
+
+		this.cancelFrame =
+			options.cancelFrame ??
+			(typeof cancelAnimationFrame === 'function'
+				? (id) => cancelAnimationFrame(id)
+				: (id) => {
+						const cancel = this.microtaskCancels.get(id);
+						if (cancel) {
+							cancel();
+							this.microtaskCancels.delete(id);
+						}
+					});
+
+		// Always attach a closed shadow root to guarantee DOM and CSS encapsulation.
+		this.shadowRoot = hostElement.attachShadow({ mode: 'closed' });
+
+		// Mount isolated inner container with root CSS reset and containment.
+		this.rootEl = this.hostDoc.createElement('div');
+		this.rootEl.className = this.rootClass;
+		this.rootEl.style.setProperty('all', 'initial');
+		this.rootEl.style.setProperty('display', 'block');
+		this.rootEl.style.setProperty('contain', 'layout style paint');
+		this.rootEl.style.setProperty('isolation', 'isolate');
+		this.shadowRoot.appendChild(this.rootEl);
+
+		// Map virtual document root (nodeId 0) to rootEl.
+		this.nodes.set(0, this.rootEl);
+
+		// Apply host reset stylesheet via adoptedStyleSheets when supported.
+		this.sheets.set(
+			0,
+			buildHostResetCSS({
+				rootClass: this.rootClass,
+				htmlClass: this.htmlClass,
+				bodyClass: this.bodyClass,
+			}),
+		);
+		this.syncStyleSheets();
+
+		// Forward user events from the closed shadow root back to the virtual document.
+		const eventTypes = options.forwardedEvents ?? DEFAULT_FORWARDED_EVENTS;
+		for (const type of eventTypes) {
+			const fn = (ev: any): void => this.handleShadowEvent(type, ev);
+			this.shadowRoot.addEventListener(type, fn, true);
+			this.boundListeners.push({ type, fn });
+		}
+	}
+
+	private readonly microtaskCancels = new Map<number, () => void>();
+
+	get isDisposed(): boolean {
+		return this.disposed;
+	}
+
+	get mountedNodeCount(): number {
+		return this.nodes.size;
+	}
+
+	get appliedStyleSheetTexts(): string[] {
+		return Array.from(this.sheets.values());
+	}
+
+	enqueue(commands: readonly MutationCommand[]): void {
+		if (this.disposed || commands.length === 0) return;
+		for (let i = 0; i < commands.length; i++) {
+			this.pending.push(commands[i]);
+		}
+		this.scheduleFlush();
+	}
+
+	enqueueFromRing(ring: MutationRing): void {
+		if (this.disposed) return;
+		const batch = ring.drain();
+		if (batch.length > 0) this.enqueue(batch);
+	}
+
+	enqueueTransferable(buffer: ArrayBuffer): void {
+		if (this.disposed) return;
+		const batch = decodeMutationBatch(buffer);
+		if (batch.length > 0) this.enqueue(batch);
+	}
+
+	private scheduleFlush(): void {
+		if (this.pendingFrameId !== null || this.disposed) return;
+		this.pendingFrameId = this.scheduleFrame(() => {
+			this.pendingFrameId = null;
+			this.flush();
+		});
+	}
+
+	flush(): number {
+		if (this.disposed) return 0;
+		if (this.pendingFrameId !== null) {
+			this.cancelFrame(this.pendingFrameId);
+			this.pendingFrameId = null;
+		}
+		if (this.pending.length === 0) return 0;
+
+		const batch = this.pending.splice(0, this.pending.length);
+		let sheetsChanged = false;
+
+		for (let i = 0; i < batch.length; i++) {
+			const cmd = batch[i];
+			if (this.applyCommand(cmd)) {
+				sheetsChanged = true;
+			}
+		}
+
+		if (sheetsChanged) {
+			this.syncStyleSheets();
+		}
+		this.syncGeometryCache();
+		return batch.length;
+	}
+
+	private applyCommand(cmd: MutationCommand): boolean {
+		switch (cmd.op) {
+			case MUTATION_OP.CREATE_EL: {
+				const tag = cmd.tagName.toLowerCase();
+				// Remap html/body/head and inert executable/embedded tags inside the host ShadowRoot.
+				const isInert =
+					tag === 'script' ||
+					tag === 'iframe' ||
+					tag === 'object' ||
+					tag === 'embed';
+				const hostTag =
+					tag === 'html' || tag === 'body' || tag === 'head'
+						? 'div'
+						: isInert
+							? 'template'
+							: tag;
+				const el = this.hostDoc.createElement(hostTag);
+				el.setAttribute(this.nodeIdAttr, String(cmd.nodeId));
+				if (tag === 'html') {
+					el.className = this.htmlClass;
+					this.rootRoles.set(cmd.nodeId, this.htmlClass);
+				} else if (tag === 'body') {
+					el.className = this.bodyClass;
+					this.rootRoles.set(cmd.nodeId, this.bodyClass);
+				} else if (tag === 'head' || isInert) {
+					el.style.setProperty('display', 'none');
+				}
+				this.nodes.set(cmd.nodeId, el);
+				return false;
+			}
+			case MUTATION_OP.CREATE_TEXT: {
+				const text = this.hostDoc.createTextNode(cmd.text);
+				this.nodes.set(cmd.nodeId, text);
+				return false;
+			}
+			case MUTATION_OP.SET_ATTR: {
+				const node = this.nodes.get(cmd.nodeId) as
+					HostDOMElementLike | undefined;
+				if (!node || node.nodeType !== 1) return false;
+				const attrLower = cmd.name.toLowerCase();
+				// Prevent guest DOM from overwriting node-id routing or executing host inline JS.
+				if (attrLower === this.nodeIdAttr || attrLower.startsWith('on')) {
+					return false;
+				}
+				if (
+					(attrLower === 'href' ||
+						attrLower === 'src' ||
+						attrLower === 'action' ||
+						attrLower === 'formaction') &&
+					/^\s*javascript:/i.test(cmd.value)
+				) {
+					return false;
+				}
+				if (attrLower === 'class') {
+					const roleClass = this.rootRoles.get(cmd.nodeId);
+					const preserve = roleClass ? `${roleClass} ` : '';
+					node.className = `${preserve}${cmd.value}`.trim();
+				} else {
+					node.setAttribute(cmd.name, cmd.value);
+				}
+				return false;
+			}
+			case MUTATION_OP.REMOVE_ATTR: {
+				const node = this.nodes.get(cmd.nodeId) as
+					HostDOMElementLike | undefined;
+				if (node && node.nodeType === 1) {
+					const attrLower = cmd.name.toLowerCase();
+					if (attrLower === this.nodeIdAttr) return false;
+					if (attrLower === 'class') {
+						const roleClass = this.rootRoles.get(cmd.nodeId);
+						if (roleClass) {
+							node.className = roleClass;
+						} else {
+							node.removeAttribute(cmd.name);
+						}
+					} else {
+						node.removeAttribute(cmd.name);
+					}
+				}
+				return false;
+			}
+			case MUTATION_OP.APPEND: {
+				const parent = this.nodes.get(cmd.parentId);
+				const child = this.nodes.get(cmd.childId);
+				if (parent && child) {
+					parent.appendChild(child);
+				}
+				return false;
+			}
+			case MUTATION_OP.INSERT_BEFORE: {
+				const parent = this.nodes.get(cmd.parentId);
+				const child = this.nodes.get(cmd.childId);
+				const ref = this.nodes.get(cmd.refId) ?? null;
+				if (parent && child) {
+					parent.insertBefore(child, ref);
+				}
+				return false;
+			}
+			case MUTATION_OP.REMOVE: {
+				const parent = this.nodes.get(cmd.parentId);
+				const child = this.nodes.get(cmd.childId);
+				if (parent && child && child.parentNode === parent) {
+					parent.removeChild(child);
+				}
+				return false;
+			}
+			case MUTATION_OP.SET_TEXT: {
+				const node = this.nodes.get(cmd.nodeId);
+				if (node) node.textContent = cmd.text;
+				return false;
+			}
+			case MUTATION_OP.SET_STYLE: {
+				const node = this.nodes.get(cmd.nodeId) as
+					HostDOMElementLike | undefined;
+				if (node && node.nodeType === 1) {
+					if (!cmd.value) {
+						node.style.removeProperty(cmd.name);
+					} else {
+						const impMatch = /\s*!\s*important\s*$/i.exec(cmd.value);
+						if (impMatch) {
+							const cleanVal = cmd.value.slice(0, impMatch.index).trim();
+							node.style.setProperty(cmd.name, cleanVal, 'important');
+						} else {
+							node.style.setProperty(cmd.name, cmd.value);
+						}
+					}
+				}
+				return false;
+			}
+			case MUTATION_OP.SET_SHEET: {
+				const scoped = scopeCSS(cmd.cssText, {
+					instanceId: this.instanceId,
+					baseUrl: this.baseUrl,
+					resolveUrl: this.resolveUrl,
+					htmlClass: this.htmlClass,
+					bodyClass: this.bodyClass,
+					sharedKeyframes: this.sharedKeyframes,
+					sharedFonts: this.sharedFonts,
+				});
+				this.sheets.set(cmd.sheetId, scoped.css);
+				return true;
+			}
+		}
+	}
+
+	private syncStyleSheets(): void {
+		const texts = Array.from(this.sheets.values());
+		if (
+			typeof CSSStyleSheet !== 'undefined' &&
+			typeof CSSStyleSheet.prototype.replaceSync === 'function' &&
+			'adoptedStyleSheets' in this.shadowRoot &&
+			Array.isArray(this.shadowRoot.adoptedStyleSheets)
+		) {
+			const constructed: CSSStyleSheet[] = [];
+			for (const css of texts) {
+				const sheet = new CSSStyleSheet();
+				if (typeof sheet.replaceSync === 'function') {
+					sheet.replaceSync(css);
+					constructed.push(sheet);
+				}
+			}
+			this.shadowRoot.adoptedStyleSheets = constructed;
+			return;
+		}
+
+		// Fallback inside the closed shadow root when CSSStyleSheet.replaceSync is
+		// absent (e.g. headless mock environments). Never touches the host document.
+		for (const [id, css] of this.sheets) {
+			let styleEl = this.fallbackStyleNodes.get(id);
+			if (!styleEl) {
+				styleEl = this.hostDoc.createElement('style');
+				this.shadowRoot.appendChild(styleEl);
+				this.fallbackStyleNodes.set(id, styleEl);
+			}
+			styleEl.textContent = css;
+		}
+	}
+
+	private syncGeometryCache(): void {
+		if (!this.geometryCache) return;
+		for (const [nodeId, node] of this.nodes) {
+			if (nodeId === 0 || node.nodeType !== 1) continue;
+			if (!node.parentNode) {
+				this.geometryCache.clearGeometry(nodeId);
+				continue;
+			}
+			const el = node as HostDOMElementLike;
+			if (typeof el.getBoundingClientRect === 'function') {
+				const rect = el.getBoundingClientRect();
+				this.geometryCache.writeGeometry(nodeId, {
+					x: rect.x,
+					y: rect.y,
+					width: rect.width,
+					height: rect.height,
+					scrollTop: el.scrollTop ?? 0,
+					scrollLeft: el.scrollLeft ?? 0,
+				});
+			}
+		}
+	}
+
+	private handleShadowEvent(type: string, rawEvent: any): void {
+		if (this.disposed) return;
+		let target: any = rawEvent?.target ?? null;
+		let nodeId = -1;
+		while (target) {
+			if (typeof target.getAttribute === 'function') {
+				const attr = target.getAttribute(this.nodeIdAttr);
+				if (attr !== null) {
+					nodeId = Number.parseInt(attr, 10);
+					break;
+				}
+			}
+			target = target.parentNode ?? null;
+		}
+		if (nodeId < 0) return;
+
+		const forwarded: ForwardedViewportEvent = {
+			type,
+			nodeId,
+			bubbles: Boolean(rawEvent?.bubbles ?? true),
+			cancelable: Boolean(rawEvent?.cancelable ?? true),
+			value: typeof target?.value === 'string' ? target.value : undefined,
+			key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
+			clientX:
+				typeof rawEvent?.clientX === 'number' ? rawEvent.clientX : undefined,
+			clientY:
+				typeof rawEvent?.clientY === 'number' ? rawEvent.clientY : undefined,
+		};
+
+		if (this.onEvent) {
+			this.onEvent(forwarded);
+		}
+
+		if (this.virtualDocument && !this.virtualDocument.isDisposed) {
+			const vNode = this.virtualDocument.getNodeById(nodeId);
+			if (vNode) {
+				const vEvent =
+					forwarded.key !== undefined ||
+					forwarded.clientX !== undefined ||
+					forwarded.value !== undefined
+						? new VirtualCustomEvent(type, {
+								bubbles: forwarded.bubbles,
+								cancelable: forwarded.cancelable,
+								detail: forwarded,
+							})
+						: new VirtualEvent(type, {
+								bubbles: forwarded.bubbles,
+								cancelable: forwarded.cancelable,
+							});
+				vNode.dispatchEvent(vEvent);
+			}
+		}
+	}
+
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		if (this.pendingFrameId !== null) {
+			this.cancelFrame(this.pendingFrameId);
+			this.pendingFrameId = null;
+		}
+		this.microtaskCancels.clear();
+		this.pending.length = 0;
+
+		for (const { type, fn } of this.boundListeners) {
+			this.shadowRoot.removeEventListener(type, fn, true);
+		}
+		this.boundListeners.length = 0;
+
+		if (
+			'adoptedStyleSheets' in this.shadowRoot &&
+			Array.isArray(this.shadowRoot.adoptedStyleSheets)
+		) {
+			this.shadowRoot.adoptedStyleSheets = [];
+		}
+
+		while (this.shadowRoot.firstChild) {
+			this.shadowRoot.removeChild(this.shadowRoot.firstChild);
+		}
+
+		this.nodes.clear();
+		this.sheets.clear();
+		this.fallbackStyleNodes.clear();
+	}
+}
+
+/**
+ * Registers the `<stomp-viewport>` custom element on demand. Never invoked on
+ * module import so implementors pay zero global side effects.
+ */
+export function registerStompViewportElement(
+	tagName = 'stomp-viewport',
+): boolean {
+	if (
+		typeof customElements === 'undefined' ||
+		typeof HTMLElement === 'undefined'
+	) {
+		return false;
+	}
+	if (customElements.get(tagName)) return true;
+
+	class StompViewportElement extends HTMLElement {
+		private host: ViewportHost | null = null;
+
+		mount(options: ViewportHostOptions): ViewportHost {
+			if (this.host && !this.host.isDisposed) {
+				return this.host;
+			}
+			this.host = new ViewportHost(this as unknown as HostElementLike, options);
+			return this.host;
+		}
+
+		disconnectedCallback(): void {
+			this.host?.dispose();
+			this.host = null;
+		}
+	}
+
+	customElements.define(tagName, StompViewportElement);
+	return true;
+}

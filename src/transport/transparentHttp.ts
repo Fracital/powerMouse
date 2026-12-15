@@ -314,16 +314,15 @@ export function parseErrorFrame(payload: Uint8Array): {
 	status: number;
 	message: string;
 } {
-	if (payload.byteLength < 4) return { status: 502, message: 'protocol error' };
+	// holyWisp HW_THTTP_ERROR (0x14): code(u16 LE) + msg[payload_len - 2]
+	if (payload.byteLength < 2) return { status: 502, message: 'protocol error' };
 	const view = new DataView(
 		payload.buffer,
 		payload.byteOffset,
 		payload.byteLength,
 	);
 	const status = view.getUint16(0, true);
-	const msgLen = view.getUint16(2, true);
-	const end = Math.min(4 + msgLen, payload.byteLength);
-	const message = textDecoder.decode(payload.subarray(4, end));
+	const message = textDecoder.decode(payload.subarray(2));
 	return { status, message };
 }
 

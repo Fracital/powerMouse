@@ -51,6 +51,15 @@ export interface TransportDescriptor {
 	/** constructor arguments */
 	options?: unknown[];
 	/**
+	 * Optional fallback ES module URL (e.g. `/epoxy/index.mjs`) lazily
+	 * constructed when the primary transport delegates an unsupported request
+	 * or WebSocket (such as E2E `wss://` or a host where holyWisp declines
+	 * `0xE5` transparent HTTP/S). Never fetched unless actually needed.
+	 */
+	fallbackModule?: string;
+	/** Constructor arguments for `fallbackModule` (defaults to `options`) */
+	fallbackOptions?: unknown[];
+	/**
 	 * Where the controller runs it: `worker` (default) starts it in a dedicated
 	 * Worker (`transportWorker.js`), off the host page's thread, so a proxied
 	 * frame's synchronous XHR no longer deadlocks on the network; `page`

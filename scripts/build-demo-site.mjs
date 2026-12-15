@@ -48,7 +48,9 @@ const option = (name) => {
 	const at = args.indexOf(name);
 	return at === -1 ? null : args[at + 1];
 };
-const out = resolve(option('--out') ?? join(root, 'build/demo-site'));
+const holywisp = args.includes('--holywisp');
+const finalOut = resolve(option('--out') ?? join(root, 'build/demo-site'));
+const out = holywisp ? `${finalOut}.staged` : finalOut;
 const plant = option('--plant');
 
 const dist = join(root, 'dist');
@@ -107,6 +109,9 @@ const fileNames = new Map(
 		'tor_js.js': 'client.js',
 		'tor_js_bg.wasm': 'client_bg.wasm',
 		'wispServer.mjs': 'relayServer.mjs',
+		'holywisp.mjs': 'relayTransport.mjs',
+		'holywisp_tls.simd.wasm': 'tls_simd.wasm',
+		'holywisp_tls.wasm': 'tls.wasm',
 		'fracital.svg': 'organisation.svg',
 		// (vibeOS's copy of the demo's bookmark icons)
 		'stomp-bookmarks': 'bookmark-icons',
@@ -120,6 +125,9 @@ const pathNames = [
 	['tor_js_bg.wasm', 'client_bg.wasm'],
 	['tor_js.js', 'client.js'],
 	['wispServer.mjs', 'relayServer.mjs'],
+	['holywisp.mjs', 'relayTransport.mjs'],
+	['holywisp_tls.simd.wasm', 'tls_simd.wasm'],
+	['holywisp_tls.wasm', 'tls.wasm'],
 	['fracital.svg', 'organisation.svg'],
 	['/stomp-bookmarks/', '/bookmark-icons/'],
 	['\\/stomp-bookmarks\\/', '\\/bookmark-icons\\/'],
@@ -500,15 +508,64 @@ if (plant) {
 		`build-demo-site: planted ${JSON.stringify(plant)} in ${Object.keys(planted).join(', ')}`,
 	);
 }
-if (args.includes('--skip-gate')) process.exit(built.status === 0 ? 0 : 1);
-const gate = spawnSync(
-	process.execPath,
-	[
-		join(root, 'scripts/demo-leak-gate.mjs'),
-		out,
-		canaries,
-		...outsideVM.flatMap((glob) => ['--outside-vm', glob]),
-	],
-	{ cwd: root, stdio: 'inherit' },
-);
-process.exit(built.status === 0 && gate.status === 0 ? 0 : 1);
+const gateStatus = args.includes('--skip-gate')
+	? 0
+	: spawnSync(
+			process.execPath,
+			[
+				join(root, 'scripts/demo-leak-gate.mjs'),
+				out,
+				canaries,
+				...outsideVM.flatMap((glob) => ['--outside-vm', glob]),
+			],
+			{ cwd: root, stdio: 'inherit' },
+		).status;
+if (holywisp && built.status === 0 && gateStatus === 0) {
+	// Flatten the protected demo roots into a standalone static webroot for
+	// holyWisp (`holywisp-site.toml`), with static /config.js, /api/tor,
+	// /api/status, and /offline.html so zero Node/Express glue is needed.
+	rmSync(finalOut, { recursive: true, force: true });
+	mkdirSync(finalOut, { recursive: true });
+	cpSync(join(out, 'public'), finalOut, { recursive: true });
+	for (const dir of ['runtime', 'transport', 'fallback', 'tor', 'examples']) {
+		const from = join(out, dir);
+		if (existsSync(from)) renameSync(from, join(finalOut, dir));
+	}
+	const staticConfig = {
+		...(process.env.STOMP_WISP_URL && { relay: process.env.STOMP_WISP_URL }),
+		http3: true,
+		webTransport: true,
+		shieldsDefaults: true,
+		transports: { primary: '/transport/', secondary: '/fallback/' },
+	};
+	writeFileSync(
+		join(finalOut, 'config.js'),
+		`window.BROWSER_CONFIG = ${JSON.stringify(staticConfig)};\n`,
+	);
+	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+	let protectedBuild = null;
+	try {
+		protectedBuild = JSON.parse(
+			readFileSync(join(finalOut, 'runtime/build.json'), 'utf8'),
+		);
+	} catch {
+		// build.json absent
+	}
+	mkdirSync(join(finalOut, 'api'), { recursive: true });
+	writeFileSync(join(finalOut, 'api/tor'), '{"state":"client"}\n');
+	writeFileSync(
+		join(finalOut, 'api/status'),
+		`${JSON.stringify({ uptime: 0, version: pkg.version, build: protectedBuild })}\n`,
+	);
+	for (const name of ['offline.html', 'offline.html.sha256']) {
+		const src = join(root, 'build', name);
+		if (existsSync(src)) cpSync(src, join(finalOut, name));
+	}
+	rmSync(out, { recursive: true, force: true });
+	rmSync(native, { recursive: true, force: true });
+	rmSync(`${out}.estrogen.log`, { force: true });
+	console.log(
+		`build-demo-site: staged standalone holyWisp root at ${finalOut}`,
+	);
+}
+process.exit(built.status === 0 && gateStatus === 0 ? 0 : 1);

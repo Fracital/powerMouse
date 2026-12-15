@@ -1,0 +1,493 @@
+// CDP Extensions.* domain for inspecting powerMouse extensions.
+// Uses a structural ExtensionManagerAdapter aligned with src/extensions/types.ts
+// so src/devtools/ has zero hard coupling to src/controller/extensions.ts.
+
+import {
+	CDP_ERROR_CODES,
+	CDPProtocolError,
+	type CDPBridge,
+	type CDPDomainModule,
+} from '../CDPBridge';
+
+export interface ExtensionSummaryAdapter {
+	id: string;
+	name: string;
+	version?: string;
+	manifestVersion?: number;
+	enabled: boolean;
+	type?: 'extension' | 'theme';
+	description?: string;
+	permissions?: string[];
+	optionalPermissions?: string[];
+	hostPermissions?: string[];
+	requestedHosts?: string[];
+	background?: 'none' | 'page' | 'service_worker';
+	hasAction?: boolean;
+	optionsUrl?: string | null;
+	errorCount?: number;
+	warnings?: string[];
+	siteAccess?: Record<string, unknown>;
+}
+
+export interface ExtensionPermissionsInfo {
+	permissions: string[];
+	hostPermissions: string[];
+	optionalPermissions?: string[];
+	requestedHosts?: string[];
+	siteAccess?: Record<string, unknown>;
+}
+
+export interface ExtensionLogEntry {
+	extensionId: string;
+	level: 'log' | 'info' | 'warn' | 'error' | 'debug';
+	source: 'background' | 'popup' | 'content' | 'manifest' | string;
+	message: string;
+	timestamp: number;
+	contextUrl?: string;
+	stackTrace?: Array<{
+		url: string;
+		lineNumber: number;
+		columnNumber: number;
+		functionName: string;
+	}>;
+}
+
+export interface ExtensionPopupInfo {
+	extensionId: string;
+	opened: boolean;
+	popupUrl: string | null;
+	width?: number;
+	height?: number;
+}
+
+export type ExtensionManagerEvent =
+	| { type: 'extensionUpdated'; extension: ExtensionSummaryAdapter }
+	| { type: 'extensionRemoved'; extensionId: string }
+	| { type: 'backgroundLog'; entry: ExtensionLogEntry };
+
+export interface ExtensionManagerAdapter {
+	list(): ExtensionSummaryAdapter[] | Promise<ExtensionSummaryAdapter[]>;
+	get?(
+		extensionId: string,
+	):
+		| ExtensionSummaryAdapter
+		| null
+		| undefined
+		| Promise<ExtensionSummaryAdapter | null | undefined>;
+	setEnabled(
+		extensionId: string,
+		enabled: boolean,
+	): void | boolean | Promise<void | boolean>;
+	getPermissions?(
+		extensionId: string,
+	): ExtensionPermissionsInfo | Promise<ExtensionPermissionsInfo>;
+	reload(
+		extensionId: string,
+	):
+		| { reloaded?: boolean; version?: string }
+		| void
+		| Promise<{ reloaded?: boolean; version?: string } | void>;
+	evaluateInRealm(
+		extensionId: string,
+		expression: string,
+		options?: {
+			context?: 'background' | 'popup' | 'options' | string;
+			awaitPromise?: boolean;
+		},
+	): unknown | Promise<unknown>;
+	openPopup?(
+		extensionId: string,
+		tabId?: number,
+	):
+		| ExtensionPopupInfo
+		| { url?: string | null; width?: number; height?: number }
+		| null
+		| Promise<
+				| ExtensionPopupInfo
+				| { url?: string | null; width?: number; height?: number }
+				| null
+		  >;
+	getBackgroundLogs?(
+		extensionId: string,
+		limit?: number,
+	): ExtensionLogEntry[] | Promise<ExtensionLogEntry[]>;
+	subscribe?(listener: (event: ExtensionManagerEvent) => void): () => void;
+}
+
+export interface ExtensionsDomainOptions {
+	targetId?: string;
+	sessionId?: string;
+	maxLogsPerExtension?: number;
+}
+
+export interface ExtensionsDomainRegistration {
+	extensions: CDPDomainModule;
+	notifyEvent: (event: ExtensionManagerEvent) => void;
+	dispose: () => void;
+}
+
+function serializeEvalResult(value: unknown, returnByValue: boolean) {
+	if (value === undefined) return { type: 'undefined' };
+	if (value === null) return { type: 'object', subtype: 'null', value: null };
+	const t = typeof value;
+	if (t === 'boolean' || t === 'string' || t === 'number') {
+		return { type: t, value, description: String(value) };
+	}
+	if (t === 'bigint') {
+		return {
+			type: 'bigint',
+			unserializableValue: `${value}n`,
+			description: `${value}n`,
+		};
+	}
+	if (t === 'function') {
+		return {
+			type: 'function',
+			description: Function.prototype.toString.call(value),
+		};
+	}
+	if (returnByValue) {
+		try {
+			return {
+				type: 'object',
+				value: JSON.parse(JSON.stringify(value)),
+			};
+		} catch {
+			// Fall back to string description for non-JSON values.
+		}
+	}
+	return {
+		type: 'object',
+		description:
+			value instanceof Error
+				? (value.stack ?? `${value.name}: ${value.message}`)
+				: Object.prototype.toString.call(value),
+	};
+}
+
+function formatExtensionInfo(ext: ExtensionSummaryAdapter) {
+	return {
+		id: ext.id,
+		name: ext.name,
+		version: ext.version ?? '0.0.0',
+		manifestVersion: ext.manifestVersion ?? 3,
+		enabled: ext.enabled,
+		type: ext.type ?? 'extension',
+		description: ext.description ?? '',
+		permissions: ext.permissions ? [...ext.permissions] : [],
+		hostPermissions: ext.hostPermissions ? [...ext.hostPermissions] : [],
+		background: ext.background ?? 'none',
+		hasAction: Boolean(ext.hasAction),
+		optionsUrl: ext.optionsUrl ?? null,
+		errorCount: ext.errorCount ?? 0,
+		warnings: ext.warnings ? [...ext.warnings] : [],
+	};
+}
+
+export function registerExtensionsDomain(
+	bridge: CDPBridge,
+	manager: ExtensionManagerAdapter,
+	options: ExtensionsDomainOptions = {},
+): ExtensionsDomainRegistration {
+	let enabled = false;
+	let disposed = false;
+	const maxLogs = options.maxLogsPerExtension ?? 200;
+	const bufferedLogs = new Map<string, ExtensionLogEntry[]>();
+
+	const recordLog = (entry: ExtensionLogEntry) => {
+		let list = bufferedLogs.get(entry.extensionId);
+		if (!list) {
+			list = [];
+			bufferedLogs.set(entry.extensionId, list);
+		}
+		list.push(entry);
+		if (list.length > maxLogs) {
+			list.splice(0, list.length - maxLogs);
+		}
+	};
+
+	const findExtension = async (
+		extensionId: string,
+	): Promise<ExtensionSummaryAdapter | null> => {
+		if (manager.get) {
+			const direct = await manager.get(extensionId);
+			if (direct) return direct;
+		}
+		const all = await manager.list();
+		return all.find((ext) => ext.id === extensionId) ?? null;
+	};
+
+	const requireExtensionId = (
+		params: Record<string, unknown>,
+		methodName: string,
+	): string => {
+		const id = params.extensionId;
+		if (typeof id !== 'string' || !id) {
+			throw new CDPProtocolError(
+				CDP_ERROR_CODES.INVALID_PARAMS,
+				`${methodName} requires a non-empty string extensionId`,
+			);
+		}
+		return id;
+	};
+
+	const notifyEvent = (event: ExtensionManagerEvent): void => {
+		if (disposed) return;
+		if (event.type === 'backgroundLog') {
+			recordLog(event.entry);
+		}
+		if (!enabled) return;
+
+		switch (event.type) {
+			case 'extensionUpdated':
+				bridge.emitEvent(
+					'Extensions.extensionUpdated',
+					{ extension: formatExtensionInfo(event.extension) },
+					options.sessionId,
+				);
+				break;
+			case 'extensionRemoved':
+				bridge.emitEvent(
+					'Extensions.extensionRemoved',
+					{ extensionId: event.extensionId },
+					options.sessionId,
+				);
+				break;
+			case 'backgroundLog':
+				bridge.emitEvent(
+					'Extensions.backgroundLogAdded',
+					{ entry: { ...event.entry } },
+					options.sessionId,
+				);
+				break;
+		}
+	};
+
+	const unsubscribeManager = manager.subscribe
+		? manager.subscribe(notifyEvent)
+		: undefined;
+
+	const extensions: CDPDomainModule = {
+		name: 'Extensions',
+		methods: {
+			enable: () => {
+				enabled = true;
+				return {};
+			},
+			disable: () => {
+				enabled = false;
+				return {};
+			},
+			listExtensions: async () => {
+				const list = await manager.list();
+				return {
+					extensions: list.map(formatExtensionInfo),
+				};
+			},
+			setEnabled: async (params, ctx) => {
+				const extensionId = requireExtensionId(params, 'Extensions.setEnabled');
+				if (typeof params.enabled !== 'boolean') {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'Extensions.setEnabled requires a boolean enabled flag',
+					);
+				}
+				const ext = await findExtension(extensionId);
+				if (!ext) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						`Extension not found: ${extensionId}`,
+					);
+				}
+				await manager.setEnabled(extensionId, params.enabled);
+				const updated = (await findExtension(extensionId)) ?? {
+					...ext,
+					enabled: params.enabled,
+				};
+				if (enabled && !disposed && !manager.subscribe) {
+					bridge.emitEvent(
+						'Extensions.extensionUpdated',
+						{ extension: formatExtensionInfo(updated) },
+						ctx.sessionId ?? options.sessionId,
+					);
+				}
+				return {
+					extensionId,
+					enabled: updated.enabled,
+				};
+			},
+			getPermissions: async (params) => {
+				const extensionId = requireExtensionId(
+					params,
+					'Extensions.getPermissions',
+				);
+				if (manager.getPermissions) {
+					const perms = await manager.getPermissions(extensionId);
+					return {
+						extensionId,
+						permissions: [...perms.permissions],
+						hostPermissions: [...perms.hostPermissions],
+						...(perms.optionalPermissions
+							? { optionalPermissions: [...perms.optionalPermissions] }
+							: {}),
+						...(perms.requestedHosts
+							? { requestedHosts: [...perms.requestedHosts] }
+							: {}),
+						...(perms.siteAccess
+							? { siteAccess: { ...perms.siteAccess } }
+							: {}),
+					};
+				}
+				const ext = await findExtension(extensionId);
+				if (!ext) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						`Extension not found: ${extensionId}`,
+					);
+				}
+				return {
+					extensionId,
+					permissions: ext.permissions ? [...ext.permissions] : [],
+					hostPermissions: ext.hostPermissions ? [...ext.hostPermissions] : [],
+					...(ext.optionalPermissions
+						? { optionalPermissions: [...ext.optionalPermissions] }
+						: {}),
+					...(ext.requestedHosts
+						? { requestedHosts: [...ext.requestedHosts] }
+						: {}),
+					...(ext.siteAccess ? { siteAccess: { ...ext.siteAccess } } : {}),
+				};
+			},
+			reloadExtension: async (params) => {
+				const extensionId = requireExtensionId(
+					params,
+					'Extensions.reloadExtension',
+				);
+				const ext = await findExtension(extensionId);
+				if (!ext) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						`Extension not found: ${extensionId}`,
+					);
+				}
+				const res = await manager.reload(extensionId);
+				return {
+					extensionId,
+					reloaded: res?.reloaded ?? true,
+					...(res?.version !== undefined
+						? { version: res.version }
+						: ext.version !== undefined
+							? { version: ext.version }
+							: {}),
+				};
+			},
+			evaluateInExtensionRealm: async (params) => {
+				const extensionId = requireExtensionId(
+					params,
+					'Extensions.evaluateInExtensionRealm',
+				);
+				const expression = params.expression;
+				if (typeof expression !== 'string') {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'Extensions.evaluateInExtensionRealm requires a string expression',
+					);
+				}
+				const context =
+					typeof params.context === 'string' ? params.context : 'background';
+				const returnByValue = Boolean(params.returnByValue);
+				const awaitPromise = Boolean(params.awaitPromise);
+				try {
+					let value = manager.evaluateInRealm(extensionId, expression, {
+						context,
+						awaitPromise,
+					});
+					if (
+						awaitPromise &&
+						value !== null &&
+						(typeof value === 'object' || typeof value === 'function') &&
+						typeof (value as PromiseLike<unknown>).then === 'function'
+					) {
+						value = await (value as PromiseLike<unknown>);
+					}
+					return {
+						result: serializeEvalResult(value, returnByValue),
+					};
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err);
+					return {
+						result: serializeEvalResult(err, false),
+						exceptionDetails: {
+							text: `Uncaught ${message}`,
+							extensionId,
+							context,
+						},
+					};
+				}
+			},
+			openPopup: async (params) => {
+				const extensionId = requireExtensionId(params, 'Extensions.openPopup');
+				const tabId =
+					typeof params.tabId === 'number' ? params.tabId : undefined;
+				if (!manager.openPopup) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.METHOD_NOT_FOUND,
+						'Extension manager does not support openPopup',
+					);
+				}
+				const res = await manager.openPopup(extensionId, tabId);
+				if (!res) {
+					return {
+						extensionId,
+						opened: false,
+						popupUrl: null,
+					};
+				}
+				if ('opened' in res) {
+					return { ...res };
+				}
+				return {
+					extensionId,
+					opened: Boolean(res.url),
+					popupUrl: res.url ?? null,
+					...(res.width !== undefined ? { width: res.width } : {}),
+					...(res.height !== undefined ? { height: res.height } : {}),
+				};
+			},
+			getBackgroundLogs: async (params) => {
+				const extensionId = requireExtensionId(
+					params,
+					'Extensions.getBackgroundLogs',
+				);
+				const limit =
+					typeof params.limit === 'number' && params.limit > 0
+						? Math.floor(params.limit)
+						: undefined;
+				if (manager.getBackgroundLogs) {
+					const logs = await manager.getBackgroundLogs(extensionId, limit);
+					return { extensionId, logs };
+				}
+				const list = bufferedLogs.get(extensionId) ?? [];
+				const logs = limit !== undefined ? list.slice(-limit) : [...list];
+				return { extensionId, logs };
+			},
+		},
+	};
+
+	const unregs: Array<() => void> = [];
+	const dispose = () => {
+		if (disposed) return;
+		disposed = true;
+		enabled = false;
+		unsubscribeManager?.();
+		bufferedLogs.clear();
+		for (const u of unregs.splice(0)) u();
+	};
+	extensions.dispose = dispose;
+
+	unregs.push(
+		bridge.registerDomain('Extensions', extensions, options.targetId),
+	);
+
+	return { extensions, notifyEvent, dispose };
+}

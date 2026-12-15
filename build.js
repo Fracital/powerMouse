@@ -1931,21 +1931,25 @@ const builds = [
 	{
 		entryPoints: { Controller: 'src/controller/entry.ts' },
 		format: 'iife',
+		external: ['node:fs/promises', 'node:path', 'node:url'],
 	},
 	{
 		entryPoints: { controllerFrame: 'src/controller/frame.ts' },
 		format: 'iife',
+		external: ['node:fs/promises', 'node:path', 'node:url'],
 	},
 	{
 		// a slot's agent of the site pool (src/controller/sites.ts), loaded by
 		// controllerFrame.html as `?script=siteFrame.js`
 		entryPoints: { siteFrame: 'src/controller/site.ts' },
 		format: 'iife',
+		external: ['node:fs/promises', 'node:path', 'node:url'],
 	},
 	{
 		entryPoints: { controller: 'src/controller/index.ts' },
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
+		external: ['node:fs/promises', 'node:path', 'node:url'],
 	},
 	{
 		// a classic worker script: the transport modules' emscripten glue
@@ -2021,6 +2025,21 @@ const builds = [
 	},
 	{
 		entryPoints: { direct: 'src/direct/index.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+	},
+	{
+		entryPoints: { realm: 'src/realm/index.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+	},
+	{
+		entryPoints: { vdom: 'src/vdom/index.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+	},
+	{
+		entryPoints: { devtools: 'src/devtools/index.ts' },
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
 	},

@@ -1,0 +1,1003 @@
+// CDP Network.*, Runtime.*, Page.*, and Storage.* domains backed by
+// structural adapters for NetworkController, StompRealm/StompVM, Page,
+// and Storage. Zero hard circular coupling to src/realm/ or src/vdom/.
+
+import {
+	CDP_ERROR_CODES,
+	CDPProtocolError,
+	type CDPBridge,
+	type CDPDomainModule,
+} from '../CDPBridge';
+
+export interface HolyWispStreamMetadata {
+	transport: 'holywisp' | 'wisp' | 'webtransport' | 'direct' | string;
+	streamId?: number;
+	wispVersion?: number;
+	muxChannel?: string;
+	remoteAddress?: string;
+	tlsCipher?: string;
+	serverUrl?: string;
+	rttMs?: number;
+}
+
+export interface NetworkResponseBody {
+	body: string;
+	base64Encoded: boolean;
+}
+
+export type NetworkLifecycleEvent =
+	| {
+			type: 'requestWillBeSent';
+			requestId: string;
+			loaderId?: string;
+			documentURL?: string;
+			url: string;
+			method: string;
+			headers?: Record<string, string>;
+			postData?: string;
+			timestamp?: number;
+			wallTime?: number;
+			resourceType?: string;
+			holyWisp?: HolyWispStreamMetadata;
+	  }
+	| {
+			type: 'responseReceived';
+			requestId: string;
+			loaderId?: string;
+			url: string;
+			status: number;
+			statusText?: string;
+			headers?: Record<string, string>;
+			mimeType?: string;
+			protocol?: string;
+			encodedDataLength?: number;
+			timestamp?: number;
+			resourceType?: string;
+			body?: string;
+			base64Encoded?: boolean;
+			holyWisp?: HolyWispStreamMetadata;
+	  }
+	| {
+			type: 'loadingFinished';
+			requestId: string;
+			timestamp?: number;
+			encodedDataLength?: number;
+			body?: string;
+			base64Encoded?: boolean;
+			holyWisp?: HolyWispStreamMetadata;
+	  }
+	| {
+			type: 'loadingFailed';
+			requestId: string;
+			timestamp?: number;
+			resourceType?: string;
+			errorText: string;
+			canceled?: boolean;
+			holyWisp?: HolyWispStreamMetadata;
+	  };
+
+export interface NetworkControllerAdapter {
+	getResponseBody?(
+		requestId: string,
+	):
+		| NetworkResponseBody
+		| null
+		| undefined
+		| Promise<NetworkResponseBody | null | undefined>;
+	subscribe?(listener: (event: NetworkLifecycleEvent) => void): () => void;
+}
+
+export interface RealmConsoleEvent {
+	type:
+		| 'log'
+		| 'debug'
+		| 'info'
+		| 'error'
+		| 'warning'
+		| 'dir'
+		| 'table'
+		| 'trace'
+		| 'clear';
+	args: unknown[];
+	executionContextId?: number;
+	timestamp?: number;
+}
+
+export interface RealmExceptionEvent {
+	text: string;
+	exception?: unknown;
+	lineNumber?: number;
+	columnNumber?: number;
+	url?: string;
+	executionContextId?: number;
+	timestamp?: number;
+}
+
+export interface RealmAdapter {
+	evaluate(
+		expression: string,
+		options?: { contextId?: number; awaitPromise?: boolean },
+	): unknown | Promise<unknown>;
+	getProperties?(
+		target: unknown,
+		options?: { ownProperties?: boolean; accessorPropertiesOnly?: boolean },
+	): Array<{
+		name: string;
+		value: unknown;
+		writable?: boolean;
+		configurable?: boolean;
+		enumerable?: boolean;
+	}>;
+	subscribeConsole?(listener: (event: RealmConsoleEvent) => void): () => void;
+	subscribeException?(
+		listener: (event: RealmExceptionEvent) => void,
+	): () => void;
+}
+
+export interface CDPFrame {
+	id: string;
+	parentId?: string;
+	loaderId?: string;
+	name?: string;
+	url: string;
+	securityOrigin: string;
+	mimeType: string;
+}
+
+export interface CDPFrameTree {
+	frame: CDPFrame;
+	childFrames?: CDPFrameTree[];
+}
+
+export interface PageAdapter {
+	navigate(
+		url: string,
+		options?: { referrer?: string; transitionType?: string },
+	):
+		| { frameId: string; loaderId?: string; errorText?: string }
+		| Promise<{ frameId: string; loaderId?: string; errorText?: string }>;
+	reload(options?: {
+		ignoreCache?: boolean;
+		scriptToEvaluateOnLoad?: string;
+	}): void | Promise<void>;
+	getFrameTree(): CDPFrameTree | Promise<CDPFrameTree>;
+}
+
+export interface CDPStorageCookie {
+	name: string;
+	value: string;
+	domain?: string;
+	path?: string;
+	url?: string;
+	expires?: number;
+	httpOnly?: boolean;
+	secure?: boolean;
+	sameSite?: 'Strict' | 'Lax' | 'None';
+}
+
+export interface StorageAdapter {
+	getCookies(options?: {
+		browserContextId?: string;
+		urls?: string[];
+	}): CDPStorageCookie[] | Promise<CDPStorageCookie[]>;
+	setCookie(cookie: CDPStorageCookie): boolean | void | Promise<boolean | void>;
+	clearDataForOrigin(
+		origin: string,
+		storageTypes: string,
+	): void | Promise<void>;
+}
+
+export interface CDPRemoteObject {
+	type:
+		| 'object'
+		| 'function'
+		| 'undefined'
+		| 'string'
+		| 'number'
+		| 'boolean'
+		| 'symbol'
+		| 'bigint';
+	subtype?:
+		'array' | 'null' | 'regexp' | 'date' | 'map' | 'set' | 'error' | 'promise';
+	className?: string;
+	value?: unknown;
+	unserializableValue?: string;
+	description?: string;
+	objectId?: string;
+}
+
+export interface CDPExceptionDetails {
+	exceptionId: number;
+	text: string;
+	lineNumber: number;
+	columnNumber: number;
+	url?: string;
+	executionContextId?: number;
+	exception?: CDPRemoteObject;
+}
+
+export interface NetworkRuntimeAdapters {
+	network?: NetworkControllerAdapter;
+	realm?: RealmAdapter;
+	page?: PageAdapter;
+	storage?: StorageAdapter;
+}
+
+export interface NetworkRuntimeOptions {
+	targetId?: string;
+	sessionId?: string;
+	maxCachedBodies?: number;
+}
+
+export interface NetworkRuntimeRegistration {
+	network?: CDPDomainModule;
+	runtime?: CDPDomainModule;
+	page?: CDPDomainModule;
+	storage?: CDPDomainModule;
+	emitNetworkEvent: (event: NetworkLifecycleEvent) => void;
+	emitConsoleEvent: (event: RealmConsoleEvent) => void;
+	emitExceptionEvent: (event: RealmExceptionEvent) => void;
+	dispose: () => void;
+}
+
+function nowSeconds(): number {
+	return Date.now() / 1000;
+}
+
+export function registerNetworkRuntimeDomains(
+	bridge: CDPBridge,
+	adapters: NetworkRuntimeAdapters,
+	options: NetworkRuntimeOptions = {},
+): NetworkRuntimeRegistration {
+	let disposed = false;
+	let networkEnabled = false;
+	let runtimeEnabled = false;
+	let pageEnabled = false;
+
+	const maxCachedBodies = options.maxCachedBodies ?? 256;
+	const cachedBodies = new Map<string, NetworkResponseBody>();
+
+	let nextObjectSeq = 1;
+	let nextExceptionSeq = 1;
+	const remoteObjects = new Map<string, { value: unknown; group?: string }>();
+
+	const cacheBody = (requestId: string, body: NetworkResponseBody) => {
+		if (cachedBodies.size >= maxCachedBodies && !cachedBodies.has(requestId)) {
+			const oldest = cachedBodies.keys().next().value;
+			if (oldest !== undefined) cachedBodies.delete(oldest);
+		}
+		cachedBodies.set(requestId, body);
+	};
+
+	const toRemoteObject = (
+		value: unknown,
+		returnByValue = false,
+		objectGroup?: string,
+	): CDPRemoteObject => {
+		if (value === undefined) {
+			return { type: 'undefined' };
+		}
+		if (value === null) {
+			return { type: 'object', subtype: 'null', value: null };
+		}
+		const t = typeof value;
+		if (t === 'boolean' || t === 'string') {
+			return { type: t, value };
+		}
+		if (t === 'number') {
+			if (Number.isNaN(value)) {
+				return {
+					type: 'number',
+					unserializableValue: 'NaN',
+					description: 'NaN',
+				};
+			}
+			if (value === Infinity) {
+				return {
+					type: 'number',
+					unserializableValue: 'Infinity',
+					description: 'Infinity',
+				};
+			}
+			if (value === -Infinity) {
+				return {
+					type: 'number',
+					unserializableValue: '-Infinity',
+					description: '-Infinity',
+				};
+			}
+			if (Object.is(value, -0)) {
+				return { type: 'number', unserializableValue: '-0', description: '-0' };
+			}
+			return { type: 'number', value, description: String(value) };
+		}
+		if (t === 'bigint') {
+			return {
+				type: 'bigint',
+				unserializableValue: `${value}n`,
+				description: `${value}n`,
+			};
+		}
+		if (t === 'symbol') {
+			return { type: 'symbol', description: String(value) };
+		}
+		if (t === 'function') {
+			const objectId = `stomp-obj-${nextObjectSeq++}`;
+			remoteObjects.set(objectId, { value, group: objectGroup });
+			return {
+				type: 'function',
+				className: 'Function',
+				description: Function.prototype.toString.call(value),
+				objectId,
+			};
+		}
+
+		// Object types
+		const obj = value as Record<string, unknown>;
+		let subtype: CDPRemoteObject['subtype'];
+		if (Array.isArray(obj)) subtype = 'array';
+		else if (obj instanceof RegExp) subtype = 'regexp';
+		else if (obj instanceof Date) subtype = 'date';
+		else if (obj instanceof Map) subtype = 'map';
+		else if (obj instanceof Set) subtype = 'set';
+		else if (obj instanceof Error) subtype = 'error';
+		else if (typeof obj.then === 'function') {
+			subtype = 'promise';
+		}
+
+		const className =
+			(obj.constructor && typeof obj.constructor.name === 'string'
+				? obj.constructor.name
+				: 'Object') || 'Object';
+
+		if (returnByValue) {
+			try {
+				const cloned = JSON.parse(JSON.stringify(obj));
+				return {
+					type: 'object',
+					...(subtype ? { subtype } : {}),
+					className,
+					value: cloned,
+				};
+			} catch {
+				// Fall through to remote object handle if value is not JSON-serializable.
+			}
+		}
+
+		const objectId = `stomp-obj-${nextObjectSeq++}`;
+		remoteObjects.set(objectId, { value: obj, group: objectGroup });
+		const description =
+			obj instanceof Error
+				? (obj.stack ?? `${obj.name}: ${obj.message}`)
+				: Array.isArray(obj)
+					? `Array(${obj.length})`
+					: className;
+		return {
+			type: 'object',
+			...(subtype ? { subtype } : {}),
+			className,
+			description,
+			objectId,
+		};
+	};
+
+	const emitNetworkEvent = (event: NetworkLifecycleEvent): void => {
+		if (disposed) return;
+		if (
+			(event.type === 'responseReceived' || event.type === 'loadingFinished') &&
+			typeof event.body === 'string'
+		) {
+			cacheBody(event.requestId, {
+				body: event.body,
+				base64Encoded: Boolean(event.base64Encoded),
+			});
+		}
+		if (!networkEnabled) return;
+
+		const ts = event.timestamp ?? nowSeconds();
+		switch (event.type) {
+			case 'requestWillBeSent':
+				bridge.emitTargetEvent(
+					options.targetId,
+					'Network.requestWillBeSent',
+					{
+						requestId: event.requestId,
+						loaderId: event.loaderId ?? event.requestId,
+						documentURL: event.documentURL ?? event.url,
+						initiator: { type: 'other' },
+						request: {
+							url: event.url,
+							method: event.method,
+							headers: event.headers ?? {},
+							...(event.postData !== undefined
+								? { postData: event.postData, hasPostData: true }
+								: {}),
+						},
+						timestamp: ts,
+						wallTime: event.wallTime ?? ts,
+						type: event.resourceType ?? 'Fetch',
+						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
+					},
+					options.sessionId,
+				);
+				break;
+			case 'responseReceived':
+				bridge.emitEvent(
+					'Network.responseReceived',
+					{
+						requestId: event.requestId,
+						loaderId: event.loaderId ?? event.requestId,
+						timestamp: ts,
+						type: event.resourceType ?? 'Fetch',
+						response: {
+							url: event.url,
+							status: event.status,
+							statusText: event.statusText ?? '',
+							headers: event.headers ?? {},
+							mimeType: event.mimeType ?? 'application/octet-stream',
+							protocol:
+								event.protocol ??
+								(event.holyWisp ? event.holyWisp.transport : 'h2'),
+							encodedDataLength: event.encodedDataLength ?? 0,
+							...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
+						},
+						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
+					},
+					options.sessionId,
+				);
+				break;
+			case 'loadingFinished':
+				bridge.emitEvent(
+					'Network.loadingFinished',
+					{
+						requestId: event.requestId,
+						timestamp: ts,
+						encodedDataLength: event.encodedDataLength ?? 0,
+						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
+					},
+					options.sessionId,
+				);
+				break;
+			case 'loadingFailed':
+				bridge.emitEvent(
+					'Network.loadingFailed',
+					{
+						requestId: event.requestId,
+						timestamp: ts,
+						type: event.resourceType ?? 'Fetch',
+						errorText: event.errorText,
+						canceled: Boolean(event.canceled),
+						...(event.holyWisp ? { holyWisp: event.holyWisp } : {}),
+					},
+					options.sessionId,
+				);
+				break;
+		}
+	};
+
+	const emitConsoleEvent = (event: RealmConsoleEvent): void => {
+		if (disposed || !runtimeEnabled) return;
+		bridge.emitEvent(
+			'Runtime.consoleAPICalled',
+			{
+				type: event.type,
+				args: event.args.map((arg) => toRemoteObject(arg, false)),
+				executionContextId: event.executionContextId ?? 1,
+				timestamp: event.timestamp ?? nowSeconds(),
+			},
+			options.sessionId,
+		);
+	};
+
+	const emitExceptionEvent = (event: RealmExceptionEvent): void => {
+		if (disposed || !runtimeEnabled) return;
+		const details: CDPExceptionDetails = {
+			exceptionId: nextExceptionSeq++,
+			text: event.text,
+			lineNumber: event.lineNumber ?? 0,
+			columnNumber: event.columnNumber ?? 0,
+			...(event.url !== undefined ? { url: event.url } : {}),
+			executionContextId: event.executionContextId ?? 1,
+			...(event.exception !== undefined
+				? { exception: toRemoteObject(event.exception, false) }
+				: {}),
+		};
+		bridge.emitEvent(
+			'Runtime.exceptionThrown',
+			{
+				timestamp: event.timestamp ?? nowSeconds(),
+				exceptionDetails: details,
+			},
+			options.sessionId,
+		);
+	};
+
+	const unsubscribers: Array<() => void> = [];
+	const unregisterCallbacks: Array<() => void> = [];
+
+	let network: CDPDomainModule | undefined;
+	if (adapters.network) {
+		const netAdapter = adapters.network;
+		if (netAdapter.subscribe) {
+			unsubscribers.push(netAdapter.subscribe(emitNetworkEvent));
+		}
+		network = {
+			name: 'Network',
+			methods: {
+				enable: () => {
+					networkEnabled = true;
+					return {};
+				},
+				disable: () => {
+					networkEnabled = false;
+					return {};
+				},
+				getResponseBody: async (params) => {
+					const requestId = params.requestId;
+					if (typeof requestId !== 'string' || !requestId) {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							'Network.getResponseBody requires a string requestId',
+						);
+					}
+					if (netAdapter.getResponseBody) {
+						const direct = await netAdapter.getResponseBody(requestId);
+						if (direct) {
+							return {
+								body: direct.body,
+								base64Encoded: Boolean(direct.base64Encoded),
+							};
+						}
+					}
+					const cached = cachedBodies.get(requestId);
+					if (cached) {
+						return {
+							body: cached.body,
+							base64Encoded: cached.base64Encoded,
+						};
+					}
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						`No response body found for requestId: ${requestId}`,
+					);
+				},
+			},
+		};
+		unregisterCallbacks.push(
+			bridge.registerDomain(
+				'Network',
+				{ ...network, dispose: () => dispose() },
+				options.targetId,
+			),
+		);
+	}
+
+	let runtime: CDPDomainModule | undefined;
+	if (adapters.realm) {
+		const realmAdapter = adapters.realm;
+		if (realmAdapter.subscribeConsole) {
+			unsubscribers.push(realmAdapter.subscribeConsole(emitConsoleEvent));
+		}
+		if (realmAdapter.subscribeException) {
+			unsubscribers.push(realmAdapter.subscribeException(emitExceptionEvent));
+		}
+		runtime = {
+			name: 'Runtime',
+			methods: {
+				enable: () => {
+					runtimeEnabled = true;
+					return {};
+				},
+				disable: () => {
+					runtimeEnabled = false;
+					return {};
+				},
+				evaluate: async (params) => {
+					const expression = params.expression;
+					if (typeof expression !== 'string') {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							'Runtime.evaluate requires a string expression',
+						);
+					}
+					const returnByValue = Boolean(params.returnByValue);
+					const awaitPromise = Boolean(params.awaitPromise);
+					const contextId =
+						typeof params.contextId === 'number' ? params.contextId : undefined;
+					const objectGroup =
+						typeof params.objectGroup === 'string'
+							? params.objectGroup
+							: undefined;
+
+					try {
+						let value = realmAdapter.evaluate(expression, {
+							contextId,
+							awaitPromise,
+						});
+						if (
+							awaitPromise &&
+							value !== null &&
+							(typeof value === 'object' || typeof value === 'function') &&
+							typeof (value as PromiseLike<unknown>).then === 'function'
+						) {
+							value = await (value as PromiseLike<unknown>);
+						}
+						return {
+							result: toRemoteObject(value, returnByValue, objectGroup),
+						};
+					} catch (err) {
+						const message = err instanceof Error ? err.message : String(err);
+						const exceptionObj = toRemoteObject(err, false, objectGroup);
+						const exceptionDetails: CDPExceptionDetails = {
+							exceptionId: nextExceptionSeq++,
+							text: `Uncaught ${message}`,
+							lineNumber: 0,
+							columnNumber: 0,
+							executionContextId: contextId ?? 1,
+							exception: exceptionObj,
+						};
+						if (runtimeEnabled && !disposed) {
+							bridge.emitEvent(
+								'Runtime.exceptionThrown',
+								{
+									timestamp: nowSeconds(),
+									exceptionDetails,
+								},
+								options.sessionId,
+							);
+						}
+						return {
+							result: exceptionObj,
+							exceptionDetails,
+						};
+					}
+				},
+				getProperties: (params) => {
+					const objectId = params.objectId;
+					if (typeof objectId !== 'string' || !objectId) {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							'Runtime.getProperties requires a string objectId',
+						);
+					}
+					const entry = remoteObjects.get(objectId);
+					if (!entry) {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							`Unknown objectId: ${objectId}`,
+						);
+					}
+					const ownProperties = params.ownProperties !== false;
+					const accessorPropertiesOnly = Boolean(params.accessorPropertiesOnly);
+
+					if (realmAdapter.getProperties) {
+						const customProps = realmAdapter.getProperties(entry.value, {
+							ownProperties,
+							accessorPropertiesOnly,
+						});
+						return {
+							result: customProps.map((prop) => ({
+								name: prop.name,
+								value: toRemoteObject(prop.value, false, entry.group),
+								writable: prop.writable ?? true,
+								configurable: prop.configurable ?? true,
+								enumerable: prop.enumerable ?? true,
+								isOwn: true,
+							})),
+						};
+					}
+
+					const target = entry.value;
+					if (
+						target === null ||
+						(typeof target !== 'object' && typeof target !== 'function')
+					) {
+						return { result: [] };
+					}
+
+					const keys = ownProperties
+						? Object.getOwnPropertyNames(target)
+						: (() => {
+								const all = new Set<string>();
+								let cur: object | null = target as object;
+								while (cur && cur !== Object.prototype) {
+									for (const key of Object.getOwnPropertyNames(cur)) {
+										all.add(key);
+									}
+									cur = Object.getPrototypeOf(cur);
+								}
+								return Array.from(all);
+							})();
+
+					const descriptors: Array<Record<string, unknown>> = [];
+					for (const name of keys) {
+						const desc = Object.getOwnPropertyDescriptor(target, name);
+						const isAccessor = Boolean(desc && (desc.get || desc.set));
+						if (accessorPropertiesOnly && !isAccessor) continue;
+						let propVal: unknown;
+						try {
+							propVal = (target as Record<string, unknown>)[name];
+						} catch {
+							propVal = undefined;
+						}
+						descriptors.push({
+							name,
+							value: toRemoteObject(propVal, false, entry.group),
+							writable: desc?.writable ?? true,
+							configurable: desc?.configurable ?? true,
+							enumerable: desc?.enumerable ?? true,
+							isOwn: Object.prototype.hasOwnProperty.call(target, name),
+						});
+					}
+					return { result: descriptors };
+				},
+				releaseObject: (params) => {
+					if (typeof params.objectId === 'string') {
+						remoteObjects.delete(params.objectId);
+					}
+					return {};
+				},
+				releaseObjectGroup: (params) => {
+					if (typeof params.objectGroup === 'string') {
+						for (const [id, entry] of remoteObjects.entries()) {
+							if (entry.group === params.objectGroup) {
+								remoteObjects.delete(id);
+							}
+						}
+					}
+					return {};
+				},
+			},
+		};
+		unregisterCallbacks.push(
+			bridge.registerDomain(
+				'Runtime',
+				{ ...runtime, dispose: () => dispose() },
+				options.targetId,
+			),
+		);
+	}
+
+	let page: CDPDomainModule | undefined;
+	if (adapters.page) {
+		const pageAdapter = adapters.page;
+		page = {
+			name: 'Page',
+			methods: {
+				enable: () => {
+					pageEnabled = true;
+					return {};
+				},
+				disable: () => {
+					pageEnabled = false;
+					return {};
+				},
+				navigate: async (params, ctx) => {
+					const url = params.url;
+					if (typeof url !== 'string' || !url) {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							'Page.navigate requires a non-empty url string',
+						);
+					}
+					const result = await pageAdapter.navigate(url, {
+						referrer:
+							typeof params.referrer === 'string' ? params.referrer : undefined,
+						transitionType:
+							typeof params.transitionType === 'string'
+								? params.transitionType
+								: undefined,
+					});
+					if (pageEnabled && !disposed) {
+						let securityOrigin = '://';
+						try {
+							securityOrigin = new URL(url).origin;
+						} catch {
+							// Keep fallback origin for non-standard URLs.
+						}
+						bridge.emitEvent(
+							'Page.frameNavigated',
+							{
+								frame: {
+									id: result.frameId,
+									loaderId: result.loaderId ?? result.frameId,
+									url,
+									securityOrigin,
+									mimeType: 'text/html',
+								},
+							},
+							ctx.sessionId ?? options.sessionId,
+						);
+					}
+					return result;
+				},
+				reload: async (params) => {
+					await pageAdapter.reload({
+						ignoreCache: Boolean(params.ignoreCache),
+						scriptToEvaluateOnLoad:
+							typeof params.scriptToEvaluateOnLoad === 'string'
+								? params.scriptToEvaluateOnLoad
+								: undefined,
+					});
+					return {};
+				},
+				getFrameTree: async () => {
+					const frameTree = await pageAdapter.getFrameTree();
+					return { frameTree };
+				},
+			},
+		};
+		unregisterCallbacks.push(
+			bridge.registerDomain(
+				'Page',
+				{ ...page, dispose: () => dispose() },
+				options.targetId,
+			),
+		);
+	}
+
+	let storage: CDPDomainModule | undefined;
+	if (adapters.storage) {
+		const storageAdapter = adapters.storage;
+		storage = {
+			name: 'Storage',
+			methods: {
+				getCookies: async (params) => {
+					const cookies = await storageAdapter.getCookies({
+						browserContextId:
+							typeof params.browserContextId === 'string'
+								? params.browserContextId
+								: undefined,
+						urls: Array.isArray(params.urls)
+							? params.urls.filter((u): u is string => typeof u === 'string')
+							: undefined,
+					});
+					return { cookies };
+				},
+				setCookies: async (params) => {
+					const list = Array.isArray(params.cookies) ? params.cookies : [];
+					for (const item of list) {
+						if (!item || typeof item !== 'object') continue;
+						const rawCookie = item as Record<string, unknown>;
+						if (
+							typeof rawCookie.name !== 'string' ||
+							typeof rawCookie.value !== 'string'
+						) {
+							continue;
+						}
+						await storageAdapter.setCookie({
+							name: rawCookie.name,
+							value: rawCookie.value,
+							domain:
+								typeof rawCookie.domain === 'string'
+									? rawCookie.domain
+									: undefined,
+							path:
+								typeof rawCookie.path === 'string' ? rawCookie.path : undefined,
+							url:
+								typeof rawCookie.url === 'string' ? rawCookie.url : undefined,
+							expires:
+								typeof rawCookie.expires === 'number'
+									? rawCookie.expires
+									: undefined,
+							httpOnly:
+								typeof rawCookie.httpOnly === 'boolean'
+									? rawCookie.httpOnly
+									: undefined,
+							secure:
+								typeof rawCookie.secure === 'boolean'
+									? rawCookie.secure
+									: undefined,
+						});
+					}
+					return {};
+				},
+				setCookie: async (params) => {
+					const rawCookie =
+						params.cookie && typeof params.cookie === 'object'
+							? (params.cookie as Record<string, unknown>)
+							: params;
+					if (
+						typeof rawCookie.name !== 'string' ||
+						typeof rawCookie.value !== 'string'
+					) {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							'Storage.setCookie requires cookie name and value strings',
+						);
+					}
+					const res = await storageAdapter.setCookie({
+						name: rawCookie.name,
+						value: rawCookie.value,
+						domain:
+							typeof rawCookie.domain === 'string'
+								? rawCookie.domain
+								: undefined,
+						path:
+							typeof rawCookie.path === 'string' ? rawCookie.path : undefined,
+						url: typeof rawCookie.url === 'string' ? rawCookie.url : undefined,
+						expires:
+							typeof rawCookie.expires === 'number'
+								? rawCookie.expires
+								: undefined,
+						httpOnly:
+							typeof rawCookie.httpOnly === 'boolean'
+								? rawCookie.httpOnly
+								: undefined,
+						secure:
+							typeof rawCookie.secure === 'boolean'
+								? rawCookie.secure
+								: undefined,
+						sameSite:
+							rawCookie.sameSite === 'Strict' ||
+							rawCookie.sameSite === 'Lax' ||
+							rawCookie.sameSite === 'None'
+								? rawCookie.sameSite
+								: undefined,
+					});
+					return { success: res !== false };
+				},
+				clearDataForOrigin: async (params) => {
+					const origin = params.origin;
+					const storageTypes = params.storageTypes;
+					if (typeof origin !== 'string' || !origin) {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							'Storage.clearDataForOrigin requires a non-empty origin',
+						);
+					}
+					await storageAdapter.clearDataForOrigin(
+						origin,
+						typeof storageTypes === 'string' ? storageTypes : 'all',
+					);
+					return {};
+				},
+			},
+		};
+		unregisterCallbacks.push(
+			bridge.registerDomain(
+				'Storage',
+				{ ...storage, dispose: () => dispose() },
+				options.targetId,
+			),
+		);
+	}
+
+	const dispose = () => {
+		if (disposed) return;
+		disposed = true;
+		networkEnabled = false;
+		runtimeEnabled = false;
+		pageEnabled = false;
+		for (const unsub of unsubscribers) {
+			try {
+				unsub();
+			} catch {
+				// Ignore teardown errors.
+			}
+		}
+		unsubscribers.length = 0;
+		cachedBodies.clear();
+		remoteObjects.clear();
+		for (const unreg of unregisterCallbacks) {
+			unreg();
+		}
+		unregisterCallbacks.length = 0;
+	};
+
+	if (network) network.dispose = dispose;
+	if (runtime) runtime.dispose = dispose;
+	if (page) page.dispose = dispose;
+	if (storage) storage.dispose = dispose;
+
+	return {
+		network,
+		runtime,
+		page,
+		storage,
+		emitNetworkEvent,
+		emitConsoleEvent,
+		emitExceptionEvent,
+		dispose,
+	};
+}

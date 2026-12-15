@@ -61,7 +61,7 @@ import {
 	type PoolLine,
 	type SocketPass,
 } from './socketPool';
-import { StreamCreditWatch } from './streamCredit';
+import { serverStreamLimit, StreamCreditWatch } from './streamCredit';
 import {
 	logTransport,
 	transportLog,
@@ -428,6 +428,8 @@ class Relay {
 	 */
 	#opening = new Map<number, Opening>();
 	#held: Opening[] = [];
+	/** stream cap advertised by holyWisp INFO extension 0xE3 (null = unlimited / unknown) */
+	#maxStreams: number | null = null;
 	#lastClose = 0;
 	#retryMs = RETRY_FIRST_MS;
 	#retry: ReturnType<typeof setTimeout> | undefined;
@@ -633,6 +635,7 @@ class Relay {
 		if (id === 0) {
 			if (type === INFO && !this.#serverInfo) {
 				this.#serverInfo = bytes.slice();
+				this.#maxStreams = serverStreamLimit(bytes);
 				this.#streamCredit.fromServer(bytes);
 				for (const rider of this.#riders) this.#greet(rider);
 			} else if (type === CONTINUE) {
@@ -716,6 +719,7 @@ class Relay {
 			const previous = rider.ids.get(id);
 			if (previous !== undefined) this.#forgetStream(previous);
 			const relayId = this.#allocate();
+			const inFlight = this.#routes.size - this.#held.length;
 			rider.ids.set(id, relayId);
 			this.#routes.set(relayId, [rider, id]);
 			if (bytes[5] === UDP) this.#udp.add(relayId);
@@ -725,7 +729,9 @@ class Relay {
 				relayId,
 				packets: [],
 				bytes: 0,
-				sent: !this.#held.length,
+				sent:
+					!this.#held.length &&
+					(this.#maxStreams === null || inFlight < this.#maxStreams),
 				whole: true,
 				since: performance.now(),
 			});
@@ -784,6 +790,11 @@ class Relay {
 
 	/** the first stream held goes to the relay (again), as it went the first time */
 	#sendHeld() {
+		if (
+			this.#maxStreams !== null &&
+			this.#routes.size - this.#held.length >= this.#maxStreams
+		)
+			return;
 		const opening = this.#held.shift();
 		if (!opening) return;
 		opening.sent = true;

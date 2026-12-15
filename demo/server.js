@@ -334,6 +334,14 @@ if (!externalWisp) {
 		// that does not know the option starts no listener, and the page
 		// stays on the WebSocket
 		...(webTransportOn && { webTransport: true }),
+		...(process.env.STOMP_TRANSPARENT_DOMAINS && {
+			transparentDomains: process.env.STOMP_TRANSPARENT_DOMAINS.split(',')
+				.map((s) => s.trim())
+				.filter(Boolean),
+		}),
+		...(process.env.STOMP_TRANSPARENT_INSECURE === '1' && {
+			transparentInsecure: true,
+		}),
 	});
 	// The child does not outlive this process: `holywisp` stops it on exit and
 	// on SIGINT/SIGTERM/SIGHUP, and it stops itself when its stdin pipe from
@@ -1167,6 +1175,25 @@ app.use('/epoxy/', transportFiles('epoxy-transport'));
 app.use('/libcurl/', transportFiles('libcurl-transport'));
 app.use('/transport/', transportFiles('epoxy-transport'));
 app.use('/fallback/', transportFiles('libcurl-transport'));
+app.get(['/holywisp/index.mjs', '/holywisp/transport.js'], (_req, res) => {
+	res.set('Cache-Control', 'no-cache');
+	res.type('application/javascript');
+	res.sendFile(
+		join(stompPath, demoSite ? 'relayTransport.mjs' : 'holywisp.mjs'),
+	);
+});
+app.get('/holywisp/holywisp_tls.wasm', (_req, res) => {
+	res.set('Cache-Control', 'no-cache');
+	res.type('application/wasm');
+	res.sendFile(join(stompPath, demoSite ? 'tls.wasm' : 'holywisp_tls.wasm'));
+});
+app.get('/holywisp/holywisp_tls.simd.wasm', (_req, res) => {
+	res.set('Cache-Control', 'no-cache');
+	res.type('application/wasm');
+	res.sendFile(
+		join(stompPath, demoSite ? 'tls_simd.wasm' : 'holywisp_tls.simd.wasm'),
+	);
+});
 // The in-browser Tor client (docs/tor-over-wisp.md): tor-js's module and
 // arti's wasm, which demo/public/tor-client/service.mjs loads. The package
 // is the Fracital build pinned in package.json (deploy/tor-js: the release

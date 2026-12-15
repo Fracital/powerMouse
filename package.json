@@ -26,6 +26,9 @@
 		"access": "public"
 	},
 	"type": "module",
+	"sideEffects": [
+		"./demo/public/tor-client/shared.mjs"
+	],
 	"main": "./dist/controller.mjs",
 	"types": "./dist/types/controller/index.d.ts",
 	"exports": {
@@ -48,6 +51,18 @@
 		"./direct": {
 			"types": "./dist/types/direct/index.d.ts",
 			"default": "./dist/direct.mjs"
+		},
+		"./realm": {
+			"types": "./dist/types/realm/index.d.ts",
+			"default": "./dist/realm.mjs"
+		},
+		"./vdom": {
+			"types": "./dist/types/vdom/index.d.ts",
+			"default": "./dist/vdom.mjs"
+		},
+		"./devtools": {
+			"types": "./dist/types/devtools/index.d.ts",
+			"default": "./dist/devtools.mjs"
 		},
 		"./core.wasm": "./dist/core.wasm",
 		"./path": {

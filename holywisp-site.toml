@@ -1,0 +1,46 @@
+# holyWisp native site and prebake manifest for powerMouse (stomp.fracit.al).
+# Parsed directly by holyWisp's hw_site_load_file (src/server/site.c) and
+# executed by `holywisp bake` (src/server/bake.c) with zero OpenResty/Nginx glue.
+
+[site]
+name = "powermouse"
+host = "stomp.fracit.al"
+host = "powermouse.fracit.al"
+root = "/var/cache/holywisp/powermouse/current"
+mode = "static"
+
+[routes]
+# Unified Wisp v2 WebTransport (QUIC DATAGRAM + 0xE1 lanes) and WebSocket gateway
+route = "/wisp/ wisp"
+route = "/pipe/ wisp"
+# Protected STomp Service Worker, inject bundles, transports, Tor client, and static API
+route = "/runtime/ static"
+route = "/transport/ static"
+route = "/fallback/ static"
+route = "/tor/ static"
+route = "/examples/ static"
+route = "/api/ static"
+
+[headers]
+# COOP/COEP are left off on the top document so OAuth popups and cross-origin embeds work.
+referrer-policy = "strict-origin-when-cross-origin"
+x-content-type-options = "nosniff"
+header = "Service-Worker-Allowed: /"
+header = "Origin-Agent-Cluster: ?1"
+
+[deny]
+deny-glob = "*.map"
+deny-glob = "*.d.ts"
+deny-glob = "kept.json"
+
+[prebake]
+prebake-src = "/opt/stomp/repo"
+# build:demo-site --holywisp runs @sysce/estrogen with estrogen.toml + demo-leak-gate.mjs
+# and emits a flat, zero-Node webroot with static /config.js, /api/status, and /offline.html.
+prebake-cmd = "npm run build && npm run build:demo-site -- --holywisp --out $HOLYWISP_BAKE_OUT"
+prebake-out = "/var/cache/holywisp/powermouse"
+prebake-lightningcss = true
+# Set to false here because build:demo-site already runs estrogen + the leak gate;
+# set to true if baking raw demo/public + dist directly without build:demo-site.
+prebake-estrogen = false
+prebake-compress = true

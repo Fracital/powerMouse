@@ -1,0 +1,959 @@
+// Virtualized realm environment controller: pluggable network (fetch,
+// WebSocket, WebTransport, EventSource, or holyWisp transport), virtual origin
+// and location, partitioned cookie jar, partitioned localStorage/sessionStorage,
+// tracked timers/microtasks/rAF with deterministic cancellation on dispose,
+// and virtual CSP enforcement.
+
+import { codeAllows, type CodeItem } from '../cspJudge';
+import { sourcesMatch } from '../cspSources';
+
+export interface HolyWispTransportLike {
+	fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface CloseableConnection {
+	close(code?: number, reason?: string): void;
+}
+
+export type NetworkEvent =
+	| {
+			type: 'requestWillBeSent';
+			requestId: string;
+			url: string;
+			method: string;
+			timestamp: number;
+	  }
+	| {
+			type: 'responseReceived';
+			requestId: string;
+			url: string;
+			status: number;
+			timestamp: number;
+	  }
+	| {
+			type: 'loadingFinished';
+			requestId: string;
+			url: string;
+			timestamp: number;
+	  }
+	| {
+			type: 'loadingFailed';
+			requestId: string;
+			url: string;
+			errorText: string;
+			timestamp: number;
+	  };
+
+export interface RealmNetworkConfig {
+	/** Custom fetch implementation for this realm. */
+	fetch?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+	/** Optional holyWisp transport instance used when `fetch` is not provided. */
+	holyWisp?: HolyWispTransportLike;
+	/** Allow falling back to host `globalThis.fetch` when no custom transport is given. Defaults to false. */
+	allowHostNetwork?: boolean;
+	/** Pluggable WebSocket constructor or factory. */
+	WebSocket?: new (
+		url: string | URL,
+		protocols?: string | string[],
+	) => CloseableConnection;
+	/** Pluggable WebTransport constructor or factory. */
+	WebTransport?: new (
+		url: string | URL,
+		options?: Record<string, unknown>,
+	) => CloseableConnection;
+	/** Pluggable EventSource constructor or factory. */
+	EventSource?: new (
+		url: string | URL,
+		init?: EventSourceInit,
+	) => CloseableConnection;
+	/** Optional observer for CDP Network domain events. */
+	onNetworkEvent?: (event: NetworkEvent) => void;
+}
+
+export interface CSPCheckRequest {
+	directive: string;
+	url?: string | null;
+	text?: string | null;
+	nonce?: string | null;
+	integrity?: string | null;
+	wasm?: boolean;
+}
+
+export interface CSPViolationEvent {
+	readonly directive: string;
+	readonly blockedUri: string;
+	readonly origin: string;
+}
+
+export type VirtualCSPChecker = (request: CSPCheckRequest) => boolean;
+
+export type VirtualCSPConfig =
+	string | { directives: Record<string, string[]> } | VirtualCSPChecker;
+
+export interface RealmEnvironmentOptions {
+	origin?: string;
+	url?: string;
+	network?: RealmNetworkConfig;
+	csp?: VirtualCSPConfig;
+	onCSPViolation?: (event: CSPViolationEvent) => void;
+	onNavigate?: (url: string, replace: boolean) => void;
+}
+
+export interface StoredCookie {
+	name: string;
+	value: string;
+	domain: string;
+	path: string;
+	expires: number | null;
+	secure: boolean;
+	httpOnly: boolean;
+	sameSite: 'Strict' | 'Lax' | 'None';
+}
+
+export interface RealmEnvironmentStats {
+	readonly disposed: boolean;
+	readonly origin: string;
+	readonly href: string;
+	readonly activeTimers: number;
+	readonly activeAnimationFrames: number;
+	readonly activeAborts: number;
+	readonly activeConnections: number;
+	readonly cookieCount: number;
+	readonly localStorageKeys: number;
+	readonly sessionStorageKeys: number;
+}
+
+/** Partitioned in-memory Web Storage implementation. */
+export class VirtualStorage {
+	readonly #map = new Map<string, string>();
+
+	get length(): number {
+		return this.#map.size;
+	}
+
+	key(index: number): string | null {
+		if (index < 0 || index >= this.#map.size) return null;
+		let i = 0;
+		for (const k of this.#map.keys()) {
+			if (i === index) return k;
+			i++;
+		}
+		return null;
+	}
+
+	getItem(key: string): string | null {
+		const value = this.#map.get(String(key));
+		return value === undefined ? null : value;
+	}
+
+	setItem(key: string, value: string): void {
+		this.#map.set(String(key), String(value));
+	}
+
+	removeItem(key: string): void {
+		this.#map.delete(String(key));
+	}
+
+	clear(): void {
+		this.#map.clear();
+	}
+
+	/** Returns a plain object copy of all entries for CDP Storage inspection. */
+	snapshot(): Record<string, string> {
+		const out: Record<string, string> = {};
+		for (const [k, v] of this.#map.entries()) {
+			out[k] = v;
+		}
+		return out;
+	}
+}
+
+/** Partitioned per-realm cookie jar with RFC 6265 attribute matching. */
+export class VirtualCookieJar {
+	readonly #cookies = new Map<string, StoredCookie>();
+
+	#cookieKey(name: string, domain: string, path: string): string {
+		return `${domain}\0${path}\0${name}`;
+	}
+
+	#pruneExpired(now = Date.now()): void {
+		for (const [key, cookie] of this.#cookies.entries()) {
+			if (cookie.expires !== null && cookie.expires <= now) {
+				this.#cookies.delete(key);
+			}
+		}
+	}
+
+	#domainMatches(cookieDomain: string, hostname: string): boolean {
+		const normCookie = cookieDomain.toLowerCase().replace(/^\./, '');
+		const normHost = hostname.toLowerCase();
+		return normHost === normCookie || normHost.endsWith(`.${normCookie}`);
+	}
+
+	#pathMatches(cookiePath: string, pathname: string): boolean {
+		if (pathname === cookiePath) return true;
+		if (pathname.startsWith(cookiePath)) {
+			if (cookiePath.endsWith('/')) return true;
+			if (pathname[cookiePath.length] === '/') return true;
+		}
+		return false;
+	}
+
+	setCookie(raw: string, currentUrl: URL, fromHttp = false): void {
+		const parts = raw
+			.split(';')
+			.map((p) => p.trim())
+			.filter(Boolean);
+		if (parts.length === 0) return;
+
+		const first = parts[0];
+		const eqIdx = first.indexOf('=');
+		if (eqIdx <= 0) return;
+		const name = first.slice(0, eqIdx).trim();
+		const value = first.slice(eqIdx + 1).trim();
+		if (!name) return;
+
+		let domain = currentUrl.hostname.toLowerCase();
+		let path = '/';
+		let expires: number | null = null;
+		let hasMaxAge = false;
+		let secure = false;
+		let httpOnly = false;
+		let sameSite: 'Strict' | 'Lax' | 'None' = 'Lax';
+
+		for (let i = 1; i < parts.length; i++) {
+			const attr = parts[i];
+			const aEq = attr.indexOf('=');
+			const attrName = (aEq === -1 ? attr : attr.slice(0, aEq))
+				.trim()
+				.toLowerCase();
+			const attrVal = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
+
+			if (attrName === 'domain' && attrVal) {
+				const candidate = attrVal.toLowerCase().replace(/^\./, '');
+				if (!this.#domainMatches(candidate, currentUrl.hostname)) {
+					return;
+				}
+				domain = candidate;
+			} else if (attrName === 'path' && attrVal.startsWith('/')) {
+				path = attrVal;
+			} else if (attrName === 'max-age') {
+				const secs = Number(attrVal);
+				if (Number.isFinite(secs)) {
+					hasMaxAge = true;
+					expires = Date.now() + secs * 1000;
+				}
+			} else if (attrName === 'expires') {
+				if (!hasMaxAge) {
+					const parsed = Date.parse(attrVal);
+					if (!Number.isNaN(parsed)) {
+						expires = parsed;
+					}
+				}
+			} else if (attrName === 'secure') {
+				secure = true;
+			} else if (attrName === 'httponly') {
+				// Scripts cannot set HttpOnly via document.cookie.
+				if (fromHttp) httpOnly = true;
+			} else if (attrName === 'samesite') {
+				const lower = attrVal.toLowerCase();
+				if (lower === 'strict') sameSite = 'Strict';
+				else if (lower === 'none') sameSite = 'None';
+				else sameSite = 'Lax';
+			}
+		}
+
+		const key = this.#cookieKey(name, domain, path);
+		// Prevent document.cookie from overwriting an existing HttpOnly cookie.
+		const existing = this.#cookies.get(key);
+		if (!fromHttp && existing?.httpOnly) {
+			return;
+		}
+
+		if (expires !== null && expires <= Date.now()) {
+			this.#cookies.delete(key);
+			return;
+		}
+
+		this.#cookies.set(key, {
+			name,
+			value,
+			domain,
+			path,
+			expires,
+			secure,
+			httpOnly,
+			sameSite,
+		});
+	}
+
+	getCookieHeader(targetUrl: URL, includeHttpOnly = true): string {
+		this.#pruneExpired();
+		const isSecure = targetUrl.protocol === 'https:';
+		const pairs: string[] = [];
+		for (const cookie of this.#cookies.values()) {
+			if (!includeHttpOnly && cookie.httpOnly) continue;
+			if (cookie.secure && !isSecure) continue;
+			if (!this.#domainMatches(cookie.domain, targetUrl.hostname)) continue;
+			if (!this.#pathMatches(cookie.path, targetUrl.pathname || '/')) continue;
+			pairs.push(`${cookie.name}=${cookie.value}`);
+		}
+		return pairs.join('; ');
+	}
+
+	list(): StoredCookie[] {
+		this.#pruneExpired();
+		return Array.from(this.#cookies.values(), (c) => ({ ...c }));
+	}
+
+	get size(): number {
+		this.#pruneExpired();
+		return this.#cookies.size;
+	}
+
+	clear(): void {
+		this.#cookies.clear();
+	}
+}
+
+/** Virtualized Location object bound to a RealmEnvironment. */
+export class VirtualLocation {
+	#url: URL;
+	readonly #onNavigate?: (url: string, replace: boolean) => void;
+
+	constructor(
+		initialUrl: URL,
+		onNavigate?: (url: string, replace: boolean) => void,
+	) {
+		this.#url = new URL(initialUrl.href);
+		this.#onNavigate = onNavigate;
+	}
+
+	get href(): string {
+		return this.#url.href;
+	}
+	set href(value: string) {
+		this.assign(value);
+	}
+
+	get origin(): string {
+		return this.#url.origin;
+	}
+	get protocol(): string {
+		return this.#url.protocol;
+	}
+	set protocol(value: string) {
+		this.#url.protocol = String(value);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+	get host(): string {
+		return this.#url.host;
+	}
+	set host(value: string) {
+		this.#url.host = String(value);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+	get hostname(): string {
+		return this.#url.hostname;
+	}
+	set hostname(value: string) {
+		this.#url.hostname = String(value);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+	get port(): string {
+		return this.#url.port;
+	}
+	set port(value: string) {
+		this.#url.port = String(value);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+	get pathname(): string {
+		return this.#url.pathname;
+	}
+	set pathname(value: string) {
+		this.#url.pathname = String(value);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+	get search(): string {
+		return this.#url.search;
+	}
+	set search(value: string) {
+		this.#url.search = String(value);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+	get hash(): string {
+		return this.#url.hash;
+	}
+	set hash(value: string) {
+		this.#url.hash = String(value);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+
+	assign(url: string): void {
+		this.#url = new URL(url, this.#url.href);
+		this.#onNavigate?.(this.#url.href, false);
+	}
+
+	replace(url: string): void {
+		this.#url = new URL(url, this.#url.href);
+		this.#onNavigate?.(this.#url.href, true);
+	}
+
+	reload(): void {
+		this.#onNavigate?.(this.#url.href, true);
+	}
+
+	toString(): string {
+		return this.#url.href;
+	}
+
+	/** Internal snapshot as a URL instance. */
+	toURL(): URL {
+		return new URL(this.#url.href);
+	}
+}
+
+/** Parses a Content-Security-Policy header string into a directive map. */
+export function parseCSPHeader(header: string): Record<string, string[]> {
+	const directives: Record<string, string[]> = {};
+	for (const rawDirective of header.split(';')) {
+		const trimmed = rawDirective.trim();
+		if (!trimmed) continue;
+		const tokens = trimmed.split(/\s+/);
+		const name = tokens[0].toLowerCase();
+		if (!name || Object.prototype.hasOwnProperty.call(directives, name)) {
+			continue;
+		}
+		directives[name] = tokens.slice(1);
+	}
+	return directives;
+}
+
+/**
+ * Owns all virtualized host capabilities for a single StompRealm or StompVM
+ * context and guarantees deterministic teardown via `dispose()`.
+ */
+export class RealmEnvironment {
+	readonly location: VirtualLocation;
+	readonly cookieJar = new VirtualCookieJar();
+	readonly localStorage = new VirtualStorage();
+	readonly sessionStorage = new VirtualStorage();
+
+	readonly #network: RealmNetworkConfig;
+	readonly #cspChecker: VirtualCSPChecker | null;
+	readonly #onCSPViolation?: (event: CSPViolationEvent) => void;
+
+	#disposed = false;
+	#nextTimerId = 1;
+	#nextRafId = 1;
+	#nextRequestSeq = 1;
+
+	readonly #timers = new Map<
+		number,
+		{ kind: 'timeout' | 'interval'; handle: ReturnType<typeof setTimeout> }
+	>();
+	readonly #rafs = new Map<
+		number,
+		{ native: boolean; handle: number | ReturnType<typeof setTimeout> }
+	>();
+	readonly #activeAborts = new Set<AbortController>();
+	readonly #activeConnections = new Set<CloseableConnection>();
+
+	constructor(options: RealmEnvironmentOptions = {}) {
+		const initialHref =
+			options.url ?? options.origin ?? 'https://stomp.invalid/';
+		const parsedUrl = new URL(initialHref);
+		this.location = new VirtualLocation(parsedUrl, options.onNavigate);
+		this.#network = options.network ?? {};
+		this.#onCSPViolation = options.onCSPViolation;
+		this.#cspChecker = this.#buildCSPChecker(options.csp);
+	}
+
+	get origin(): string {
+		return this.location.origin;
+	}
+
+	get disposed(): boolean {
+		return this.#disposed;
+	}
+
+	/** Checks a directive against the configured virtual CSP policy. */
+	checkCSP(request: CSPCheckRequest): boolean {
+		if (!this.#cspChecker) return true;
+		const allowed = this.#cspChecker(request);
+		if (!allowed) {
+			this.#onCSPViolation?.({
+				directive: request.directive,
+				blockedUri: request.url ?? 'inline',
+				origin: this.origin,
+			});
+		}
+		return allowed;
+	}
+
+	/** Gets `document.cookie` string (excluding HttpOnly cookies). */
+	getDocumentCookie(): string {
+		return this.cookieJar.getCookieHeader(this.location.toURL(), false);
+	}
+
+	/** Sets a cookie as `document.cookie` (cannot set or overwrite HttpOnly). */
+	setDocumentCookie(value: string): void {
+		if (this.#disposed) return;
+		this.cookieJar.setCookie(String(value), this.location.toURL(), false);
+	}
+
+	/** Virtualized fetch bound to this realm's network, CSP, cookies, and abort tracker. */
+	async fetch(
+		input: RequestInfo | URL,
+		init?: RequestInit,
+		cspDirective: 'connect-src' | 'script-src-elem' = 'connect-src',
+	): Promise<Response> {
+		if (this.#disposed) {
+			throw new TypeError('StompRealm has been disposed');
+		}
+
+		// Duck-type cross-realm URL objects (which fail `instanceof URL` against host URL).
+		const isUrlLike =
+			typeof input === 'object' &&
+			input !== null &&
+			typeof (input as { href?: unknown }).href === 'string' &&
+			typeof (input as { url?: unknown }).url !== 'string';
+		const isRequestLike =
+			typeof input === 'object' && input !== null && !isUrlLike;
+		const reqObj = isRequestLike ? (input as Request) : null;
+		const rawUrl =
+			typeof input === 'string'
+				? input
+				: isUrlLike
+					? (input as URL).href
+					: reqObj
+						? reqObj.url
+						: String(input);
+		const resolved = new URL(rawUrl, this.location.href);
+		const method = (init?.method ?? reqObj?.method ?? 'GET').toUpperCase();
+
+		if (!this.checkCSP({ directive: cspDirective, url: resolved.href })) {
+			throw new TypeError(
+				`Blocked by virtual CSP (${cspDirective}): ${resolved.href}`,
+			);
+		}
+
+		const transportFetch =
+			this.#network.fetch ??
+			(this.#network.holyWisp
+				? (u: RequestInfo | URL, i?: RequestInit) =>
+						this.#network.holyWisp!.fetch(u, i)
+				: this.#network.allowHostNetwork
+					? globalThis.fetch.bind(globalThis)
+					: null);
+
+		if (!transportFetch) {
+			throw new TypeError(
+				'Network access disabled for this StompRealm (configure options.network)',
+			);
+		}
+
+		const controller = new AbortController();
+		this.#activeAborts.add(controller);
+
+		const externalSignal = init?.signal;
+		const onExternalAbort = () => {
+			controller.abort(externalSignal?.reason);
+		};
+		if (externalSignal) {
+			if (externalSignal.aborted) {
+				this.#activeAborts.delete(controller);
+				controller.abort(externalSignal.reason);
+				throw new DOMException('The operation was aborted.', 'AbortError');
+			}
+			externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+		}
+
+		const credentials = init?.credentials ?? reqObj?.credentials;
+		const headers = new Headers(init?.headers ?? reqObj?.headers);
+		if (credentials !== 'omit' && !headers.has('cookie')) {
+			const cookieHeader = this.cookieJar.getCookieHeader(resolved, true);
+			if (cookieHeader) {
+				headers.set('cookie', cookieHeader);
+			}
+		}
+
+		const requestId = `req-${this.#nextRequestSeq++}`;
+		this.#network.onNetworkEvent?.({
+			type: 'requestWillBeSent',
+			requestId,
+			url: resolved.href,
+			method,
+			timestamp: Date.now(),
+		});
+
+		try {
+			const response = await transportFetch(resolved.href, {
+				...init,
+				...(init?.body === undefined &&
+					reqObj?.body !== undefined &&
+					reqObj?.body !== null && { body: reqObj.body }),
+				...(credentials !== undefined && { credentials }),
+				method,
+				headers,
+				signal: controller.signal,
+			});
+
+			if (this.#disposed) {
+				throw new TypeError('StompRealm has been disposed');
+			}
+
+			// Capture Set-Cookie headers into this realm's partitioned cookie jar.
+			if (credentials !== 'omit') {
+				const setCookies = this.#extractSetCookieHeaders(response.headers);
+				for (const sc of setCookies) {
+					this.cookieJar.setCookie(sc, resolved, true);
+				}
+			}
+
+			this.#network.onNetworkEvent?.({
+				type: 'responseReceived',
+				requestId,
+				url: resolved.href,
+				status: response.status,
+				timestamp: Date.now(),
+			});
+			this.#network.onNetworkEvent?.({
+				type: 'loadingFinished',
+				requestId,
+				url: resolved.href,
+				timestamp: Date.now(),
+			});
+
+			return response;
+		} catch (error) {
+			this.#network.onNetworkEvent?.({
+				type: 'loadingFailed',
+				requestId,
+				url: resolved.href,
+				errorText: error instanceof Error ? error.message : String(error),
+				timestamp: Date.now(),
+			});
+			throw error;
+		} finally {
+			this.#activeAborts.delete(controller);
+			if (externalSignal) {
+				externalSignal.removeEventListener('abort', onExternalAbort);
+			}
+		}
+	}
+
+	#trackConnection(conn: CloseableConnection): CloseableConnection {
+		this.#activeConnections.add(conn);
+		const origClose = conn.close.bind(conn);
+		conn.close = (...args: unknown[]) => {
+			this.#activeConnections.delete(conn);
+			return origClose(...(args as [number?, string?]));
+		};
+		const evTarget = conn as unknown as {
+			addEventListener?: (type: string, fn: () => void, opts?: unknown) => void;
+			closed?: Promise<unknown>;
+		};
+		if (typeof evTarget.addEventListener === 'function') {
+			try {
+				evTarget.addEventListener(
+					'close',
+					() => this.#activeConnections.delete(conn),
+					{ once: true },
+				);
+			} catch {
+				// ignore non-EventTarget connections
+			}
+		}
+		if (evTarget.closed && typeof evTarget.closed.finally === 'function') {
+			evTarget.closed.finally(() => this.#activeConnections.delete(conn));
+		}
+		return conn;
+	}
+
+	/** Creates a tracked WebSocket via the realm's pluggable network config. */
+	createWebSocket(
+		url: string | URL,
+		protocols?: string | string[],
+	): CloseableConnection {
+		if (this.#disposed) throw new TypeError('StompRealm has been disposed');
+		const resolved = new URL(String(url), this.location.href);
+		if (!this.checkCSP({ directive: 'connect-src', url: resolved.href })) {
+			throw new TypeError(
+				`Blocked by virtual CSP (connect-src): ${resolved.href}`,
+			);
+		}
+		if (!this.#network.WebSocket) {
+			throw new TypeError(
+				'WebSocket is not configured for this StompRealm (set options.network.WebSocket)',
+			);
+		}
+		const ws = new this.#network.WebSocket(resolved.href, protocols);
+		return this.#trackConnection(ws);
+	}
+
+	/** Creates a tracked WebTransport via the realm's pluggable network config. */
+	createWebTransport(
+		url: string | URL,
+		options?: Record<string, unknown>,
+	): CloseableConnection {
+		if (this.#disposed) throw new TypeError('StompRealm has been disposed');
+		const resolved = new URL(String(url), this.location.href);
+		if (!this.checkCSP({ directive: 'connect-src', url: resolved.href })) {
+			throw new TypeError(
+				`Blocked by virtual CSP (connect-src): ${resolved.href}`,
+			);
+		}
+		if (!this.#network.WebTransport) {
+			throw new TypeError(
+				'WebTransport is not configured for this StompRealm (set options.network.WebTransport)',
+			);
+		}
+		const wt = new this.#network.WebTransport(resolved.href, options);
+		return this.#trackConnection(wt);
+	}
+
+	/** Creates a tracked EventSource via the realm's pluggable network config. */
+	createEventSource(
+		url: string | URL,
+		init?: EventSourceInit,
+	): CloseableConnection {
+		if (this.#disposed) throw new TypeError('StompRealm has been disposed');
+		const resolved = new URL(String(url), this.location.href);
+		if (!this.checkCSP({ directive: 'connect-src', url: resolved.href })) {
+			throw new TypeError(
+				`Blocked by virtual CSP (connect-src): ${resolved.href}`,
+			);
+		}
+		if (!this.#network.EventSource) {
+			throw new TypeError(
+				'EventSource is not configured for this StompRealm (set options.network.EventSource)',
+			);
+		}
+		const es = new this.#network.EventSource(resolved.href, init);
+		return this.#trackConnection(es);
+	}
+
+	setTimeout(
+		callback: (...args: unknown[]) => void,
+		delay = 0,
+		...args: unknown[]
+	): number {
+		if (typeof callback !== 'function') {
+			throw new TypeError('setTimeout callback must be a function');
+		}
+		if (this.#disposed) return 0;
+		const id = this.#nextTimerId++;
+		const handle = globalThis.setTimeout(() => {
+			this.#timers.delete(id);
+			if (this.#disposed) return;
+			try {
+				callback(...args);
+			} catch {
+				// Isolate guest timer exceptions from the host event loop.
+			}
+		}, delay);
+		this.#timers.set(id, { kind: 'timeout', handle });
+		return id;
+	}
+
+	clearTimeout(id: number): void {
+		const entry = this.#timers.get(id);
+		if (!entry) return;
+		this.#timers.delete(id);
+		if (entry.kind === 'interval') {
+			globalThis.clearInterval(entry.handle);
+		} else {
+			globalThis.clearTimeout(entry.handle);
+		}
+	}
+
+	setInterval(
+		callback: (...args: unknown[]) => void,
+		delay = 0,
+		...args: unknown[]
+	): number {
+		if (typeof callback !== 'function') {
+			throw new TypeError('setInterval callback must be a function');
+		}
+		if (this.#disposed) return 0;
+		const id = this.#nextTimerId++;
+		const handle = globalThis.setInterval(() => {
+			if (this.#disposed) {
+				this.clearInterval(id);
+				return;
+			}
+			try {
+				callback(...args);
+			} catch {
+				// Isolate guest interval exceptions from the host event loop.
+			}
+		}, delay);
+		this.#timers.set(id, { kind: 'interval', handle });
+		return id;
+	}
+
+	clearInterval(id: number): void {
+		this.clearTimeout(id);
+	}
+
+	queueMicrotask(callback: () => void): void {
+		if (this.#disposed) return;
+		globalThis.queueMicrotask(() => {
+			if (this.#disposed) return;
+			callback();
+		});
+	}
+
+	requestAnimationFrame(callback: (timestamp: number) => void): number {
+		if (this.#disposed) return 0;
+		const id = this.#nextRafId++;
+		if (typeof globalThis.requestAnimationFrame === 'function') {
+			const handle = globalThis.requestAnimationFrame((ts) => {
+				this.#rafs.delete(id);
+				if (this.#disposed) return;
+				callback(ts);
+			});
+			this.#rafs.set(id, { native: true, handle });
+		} else {
+			const handle = globalThis.setTimeout(() => {
+				this.#rafs.delete(id);
+				if (this.#disposed) return;
+				callback(
+					typeof performance !== 'undefined' ? performance.now() : Date.now(),
+				);
+			}, 16);
+			this.#rafs.set(id, { native: false, handle });
+		}
+		return id;
+	}
+
+	cancelAnimationFrame(id: number): void {
+		const entry = this.#rafs.get(id);
+		if (!entry) return;
+		this.#rafs.delete(id);
+		if (entry.native && typeof globalThis.cancelAnimationFrame === 'function') {
+			globalThis.cancelAnimationFrame(entry.handle as number);
+		} else {
+			globalThis.clearTimeout(entry.handle as ReturnType<typeof setTimeout>);
+		}
+	}
+
+	/** Returns live environment metrics for CDP inspection and leak tests. */
+	stats(): RealmEnvironmentStats {
+		return {
+			disposed: this.#disposed,
+			origin: this.origin,
+			href: this.location.href,
+			activeTimers: this.#timers.size,
+			activeAnimationFrames: this.#rafs.size,
+			activeAborts: this.#activeAborts.size,
+			activeConnections: this.#activeConnections.size,
+			cookieCount: this.cookieJar.size,
+			localStorageKeys: this.localStorage.length,
+			sessionStorageKeys: this.sessionStorage.length,
+		};
+	}
+
+	/**
+	 * Deterministic teardown: cancels all timers and rAF callbacks, aborts all
+	 * in-flight fetches, closes tracked network sockets, and prevents queued
+	 * microtasks from firing.
+	 */
+	dispose(): void {
+		if (this.#disposed) return;
+		this.#disposed = true;
+
+		for (const entry of this.#timers.values()) {
+			if (entry.kind === 'interval') {
+				globalThis.clearInterval(entry.handle);
+			} else {
+				globalThis.clearTimeout(entry.handle);
+			}
+		}
+		this.#timers.clear();
+
+		for (const entry of this.#rafs.values()) {
+			if (
+				entry.native &&
+				typeof globalThis.cancelAnimationFrame === 'function'
+			) {
+				globalThis.cancelAnimationFrame(entry.handle as number);
+			} else {
+				globalThis.clearTimeout(entry.handle as ReturnType<typeof setTimeout>);
+			}
+		}
+		this.#rafs.clear();
+
+		for (const controller of this.#activeAborts) {
+			try {
+				controller.abort(new DOMException('StompRealm disposed', 'AbortError'));
+			} catch {
+				// Ignore abort listener errors during teardown.
+			}
+		}
+		this.#activeAborts.clear();
+
+		for (const conn of this.#activeConnections) {
+			try {
+				conn.close(1000, 'StompRealm disposed');
+			} catch {
+				// Ignore connection teardown errors.
+			}
+		}
+		this.#activeConnections.clear();
+	}
+
+	#buildCSPChecker(config?: VirtualCSPConfig): VirtualCSPChecker | null {
+		if (!config) return null;
+		if (typeof config === 'function') return config;
+
+		const directives =
+			typeof config === 'string' ? parseCSPHeader(config) : config.directives;
+
+		return (req: CSPCheckRequest): boolean => {
+			const effectiveSources =
+				directives[req.directive] ??
+				(req.directive === 'script-src-elem' ||
+				req.directive === 'script-src-attr'
+					? directives['script-src']
+					: undefined) ??
+				directives['default-src'];
+			if (!effectiveSources) return true;
+
+			const selfUrl = this.location.toURL();
+			if (
+				req.directive === 'script-src' ||
+				req.directive === 'script-src-elem' ||
+				req.directive === 'script-src-attr' ||
+				req.directive === 'style-src' ||
+				req.directive === 'style-src-elem' ||
+				req.directive === 'style-src-attr'
+			) {
+				const item: CodeItem = {
+					url: req.url ? new URL(req.url, selfUrl) : null,
+					text: req.text ?? null,
+					nonce: req.nonce ?? null,
+					integrity: req.integrity ?? null,
+					self: selfUrl,
+					wasm: req.wasm,
+				};
+				return codeAllows(effectiveSources, req.directive, item);
+			}
+
+			if (!req.url) return true;
+			return sourcesMatch(effectiveSources, new URL(req.url, selfUrl), selfUrl);
+		};
+	}
+
+	#extractSetCookieHeaders(headers: Headers): string[] {
+		const withGetSetCookie = headers as Headers & {
+			getSetCookie?: () => string[];
+		};
+		if (typeof withGetSetCookie.getSetCookie === 'function') {
+			return withGetSetCookie.getSetCookie();
+		}
+		const single = headers.get('set-cookie');
+		return single ? [single] : [];
+	}
+}

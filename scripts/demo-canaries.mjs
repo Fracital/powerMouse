@@ -46,6 +46,7 @@ const NAMES = [
 	['ultraviolet', 'a proxy name'],
 	['Ultraviolet', 'a proxy name'],
 	['wss://holywisp.fracit.al/', 'the relay URL'],
+	['wss://wisp.baby/wisp/', 'the unified edge relay URL'],
 	['tor-js', 'Tor client package'],
 	['tor_js', 'Tor client wasm'],
 ];

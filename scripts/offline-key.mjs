@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const OFFLINE_WISP = 'wss://holywisp.fracit.al/';
+export const OFFLINE_WISP = 'wss://wisp.baby/wisp/';
 
 const INPUTS = [
 	'dist/build.json',

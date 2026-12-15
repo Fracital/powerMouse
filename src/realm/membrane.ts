@@ -1,0 +1,312 @@
+// TC39 ShadowRealm callable boundary membrane.
+// Only primitives and wrapped callable functions cross the boundary. Raw
+// objects, prototypes, and cross-realm error instances never leak across.
+
+export type BoundaryPrimitive =
+	string | number | boolean | undefined | null | bigint | symbol;
+
+export type WrappedFunction = (...args: BoundaryValue[]) => BoundaryValue;
+
+export type BoundaryValue = BoundaryPrimitive | WrappedFunction;
+
+export interface MembraneDebugEvent {
+	readonly realmId: string;
+	readonly direction: 'realm-to-host' | 'host-to-realm';
+	readonly message: string;
+	readonly stack?: string;
+}
+
+export type MembraneDebugHook = (event: MembraneDebugEvent) => void;
+
+export interface MembraneRealmAdapter {
+	readonly id: string;
+	readonly TypeErrorCtor: ErrorConstructor;
+	/**
+	 * Creates a non-constructible function inside this realm whose prototype
+	 * is this realm's own Function.prototype, preventing host/realm prototype
+	 * leakage across the callable boundary.
+	 */
+	createWrappedFunction(
+		invoke: (args: unknown[]) => unknown,
+		name: string,
+		length: number,
+	): WrappedFunction;
+}
+
+/** True if `value` is a JS primitive allowed to cross a ShadowRealm boundary directly. */
+export function isBoundaryPrimitive(
+	value: unknown,
+): value is BoundaryPrimitive {
+	return (
+		value === null || (typeof value !== 'object' && typeof value !== 'function')
+	);
+}
+
+/** Extracts a safe primitive string message from an arbitrary thrown value without leaking the object. */
+export function extractSafeErrorMessage(error: unknown): string {
+	if (typeof error === 'string') return error;
+	if (error === null || error === undefined) return String(error);
+	if (typeof error === 'object' || typeof error === 'function') {
+		try {
+			const maybeMessage = (error as { message?: unknown }).message;
+			const maybeName = (error as { name?: unknown }).name;
+			const nameStr =
+				typeof maybeName === 'string' && maybeName ? maybeName : '';
+			const msgStr =
+				typeof maybeMessage === 'string' && maybeMessage ? maybeMessage : '';
+			if (nameStr && msgStr) return `${nameStr}: ${msgStr}`;
+			if (msgStr) return msgStr;
+			if (nameStr) return nameStr;
+		} catch {
+			return 'Cross-realm exception';
+		}
+	}
+	try {
+		return String(error);
+	} catch {
+		return 'Cross-realm exception';
+	}
+}
+
+/** Extracts a safe primitive stack string for optional debug hooks. */
+function extractSafeErrorStack(error: unknown): string | undefined {
+	if (
+		error === null ||
+		(typeof error !== 'object' && typeof error !== 'function')
+	) {
+		return undefined;
+	}
+	try {
+		const stack = (error as { stack?: unknown }).stack;
+		return typeof stack === 'string' ? stack : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Default host realm adapter. Uses an arrow function so wrapped functions on
+ * the host side are non-constructible and inherit the host Function.prototype.
+ */
+export function createHostMembraneAdapter(id = 'host'): MembraneRealmAdapter {
+	return {
+		id,
+		TypeErrorCtor: TypeError,
+		createWrappedFunction(
+			invoke: (args: unknown[]) => unknown,
+			name: string,
+			length: number,
+		): WrappedFunction {
+			const wrapped = (...args: BoundaryValue[]): BoundaryValue =>
+				invoke(args) as BoundaryValue;
+			try {
+				Object.defineProperty(wrapped, 'name', {
+					value: name,
+					configurable: true,
+				});
+				Object.defineProperty(wrapped, 'length', {
+					value: length,
+					configurable: true,
+				});
+			} catch {
+				// Non-critical metadata definition failure.
+			}
+			return wrapped;
+		},
+	};
+}
+
+/**
+ * Bidirectional callable boundary membrane between a host realm and a target
+ * StompRealm.
+ */
+export class CallableMembrane {
+	readonly #host: MembraneRealmAdapter;
+	readonly #realm: MembraneRealmAdapter;
+	readonly #debugHook?: MembraneDebugHook;
+	readonly #realmToHostCache = new WeakMap<Function, WrappedFunction>();
+	readonly #hostToRealmCache = new WeakMap<Function, WrappedFunction>();
+	#disposed = false;
+
+	constructor(
+		host: MembraneRealmAdapter,
+		realm: MembraneRealmAdapter,
+		debugHook?: MembraneDebugHook,
+	) {
+		this.#host = host;
+		this.#realm = realm;
+		this.#debugHook = debugHook;
+	}
+
+	/** Marks the membrane disposed so all previously wrapped functions reject calls. */
+	dispose(): void {
+		this.#disposed = true;
+	}
+
+	/** Wraps a value leaving the realm for consumption by the host. */
+	wrapForHost(value: unknown): BoundaryValue {
+		if (isBoundaryPrimitive(value)) {
+			return value;
+		}
+		if (typeof value === 'function') {
+			return this.#wrapFunction(
+				value,
+				this.#realm,
+				this.#host,
+				this.#realmToHostCache,
+				'realm-to-host',
+			);
+		}
+		throw new this.#host.TypeErrorCtor(
+			'StompRealm boundary violation: non-callable objects cannot cross from realm to host',
+		);
+	}
+
+	/** Wraps a value leaving the host for consumption inside the realm. */
+	wrapForRealm(value: unknown): BoundaryValue {
+		if (isBoundaryPrimitive(value)) {
+			return value;
+		}
+		if (typeof value === 'function') {
+			return this.#wrapFunction(
+				value,
+				this.#host,
+				this.#realm,
+				this.#hostToRealmCache,
+				'host-to-realm',
+			);
+		}
+		throw new this.#realm.TypeErrorCtor(
+			'StompRealm boundary violation: non-callable objects cannot cross from host to realm',
+		);
+	}
+
+	/**
+	 * Converts an arbitrary error thrown in the realm into a host TypeError,
+	 * invoking the optional debug hook first so CDP can inspect the stack.
+	 */
+	toHostError(error: unknown): TypeError {
+		const message = extractSafeErrorMessage(error);
+		if (this.#debugHook) {
+			try {
+				this.#debugHook({
+					realmId: this.#realm.id,
+					direction: 'realm-to-host',
+					message,
+					stack: extractSafeErrorStack(error),
+				});
+			} catch {
+				// Never let a debug hook break membrane error conversion.
+			}
+		}
+		return new this.#host.TypeErrorCtor(
+			`Cross-realm error (${this.#realm.id}): ${message}`,
+		);
+	}
+
+	/** Converts an arbitrary error thrown in the host into a realm TypeError. */
+	toRealmError(error: unknown): TypeError {
+		const message = extractSafeErrorMessage(error);
+		if (this.#debugHook) {
+			try {
+				this.#debugHook({
+					realmId: this.#realm.id,
+					direction: 'host-to-realm',
+					message,
+					stack: extractSafeErrorStack(error),
+				});
+			} catch {
+				// Never let a debug hook break membrane error conversion.
+			}
+		}
+		return new this.#realm.TypeErrorCtor(`Cross-realm error: ${message}`);
+	}
+
+	#wrapFunction(
+		target: Function,
+		source: MembraneRealmAdapter,
+		destination: MembraneRealmAdapter,
+		cache: WeakMap<Function, WrappedFunction>,
+		direction: 'realm-to-host' | 'host-to-realm',
+	): WrappedFunction {
+		const existing = cache.get(target);
+		if (existing) return existing;
+
+		let targetLength = 0;
+		let targetName = '';
+		try {
+			const rawLength = (target as { length?: unknown }).length;
+			if (
+				typeof rawLength === 'number' &&
+				Number.isFinite(rawLength) &&
+				rawLength > 0
+			) {
+				targetLength = Math.floor(rawLength);
+			}
+			const rawName = (target as { name?: unknown }).name;
+			if (typeof rawName === 'string') {
+				targetName = rawName;
+			}
+		} catch {
+			// Per TC39 ShadowRealm CopyNameAndLength, ignore exotic getter failures.
+		}
+
+		const wrappedName = `wrapped ${targetName}`;
+
+		const wrapped = destination.createWrappedFunction(
+			(args: unknown[]): BoundaryValue => {
+				if (this.#disposed) {
+					throw new destination.TypeErrorCtor(
+						`StompRealm "${this.#realm.id}" has been disposed`,
+					);
+				}
+				// Wrap arguments from destination -> source. Reject raw objects with
+				// a destination TypeError before entering the source realm.
+				const wrappedArgs: BoundaryValue[] = new Array(args.length);
+				for (let i = 0; i < args.length; i++) {
+					const arg = args[i];
+					if (isBoundaryPrimitive(arg)) {
+						wrappedArgs[i] = arg;
+					} else if (typeof arg === 'function') {
+						wrappedArgs[i] =
+							direction === 'realm-to-host'
+								? this.wrapForRealm(arg)
+								: this.wrapForHost(arg);
+					} else {
+						throw new destination.TypeErrorCtor(
+							'StompRealm boundary violation: arguments must be primitives or callable functions',
+						);
+					}
+				}
+
+				let result: unknown;
+				try {
+					// Per TC39 ShadowRealm spec, WrappedFunction always invokes the target
+					// with `undefined` as `this` so receiver objects cannot cross realms.
+					result = Reflect.apply(target, undefined, wrappedArgs);
+				} catch (thrown) {
+					throw direction === 'realm-to-host'
+						? this.toHostError(thrown)
+						: this.toRealmError(thrown);
+				}
+
+				if (isBoundaryPrimitive(result)) {
+					return result;
+				}
+				if (typeof result === 'function') {
+					return direction === 'realm-to-host'
+						? this.wrapForHost(result)
+						: this.wrapForRealm(result);
+				}
+				throw new destination.TypeErrorCtor(
+					`StompRealm boundary violation: return value from ${source.id} must be primitive or callable`,
+				);
+			},
+			wrappedName,
+			targetLength,
+		);
+
+		cache.set(target, wrapped);
+		return wrapped;
+	}
+}

@@ -1,0 +1,1013 @@
+// CDP DOM.* and CSS.* domains backed by a structural VirtualDocumentAdapter.
+// Keeps zero hard coupling to src/vdom/ so callers can plug in any virtual
+// DOM implementation or test double.
+
+import {
+	CDP_ERROR_CODES,
+	CDPProtocolError,
+	type CDPBridge,
+	type CDPDomainModule,
+} from '../CDPBridge';
+
+export interface VirtualNodeAdapter {
+	nodeId?: number;
+	nodeType: number;
+	nodeName: string;
+	localName?: string;
+	nodeValue?: string | null;
+	textContent?: string | null;
+	parentNode?: VirtualNodeAdapter | null;
+	childNodes?: Iterable<VirtualNodeAdapter> | ArrayLike<VirtualNodeAdapter>;
+	attributes?:
+		Record<string, string> | Map<string, string> | Iterable<[string, string]>;
+	style?: Record<string, string>;
+	outerHTML?: string;
+	getAttribute?(name: string): string | null | undefined;
+	setAttribute?(name: string, value: string): void;
+	removeAttribute?(name: string): void;
+	remove?(): void;
+	removeChild?(child: VirtualNodeAdapter): unknown;
+	querySelector?(selector: string): VirtualNodeAdapter | null;
+	querySelectorAll?(
+		selector: string,
+	): Iterable<VirtualNodeAdapter> | ArrayLike<VirtualNodeAdapter>;
+}
+
+export interface VirtualCSSRuleAdapter {
+	styleSheetId?: string;
+	selectorText: string;
+	style: Record<string, string>;
+	origin?: 'injected' | 'user-agent' | 'inspector' | 'regular';
+	media?: string;
+}
+
+export interface VirtualStyleSheetAdapter {
+	styleSheetId: string;
+	sourceURL?: string;
+	origin?: 'injected' | 'user-agent' | 'inspector' | 'regular';
+	text: string;
+	setText?(text: string): void;
+	rules?: VirtualCSSRuleAdapter[];
+}
+
+export type VirtualDocumentMutationEvent =
+	| { type: 'documentUpdated' }
+	| {
+			type: 'childNodeInserted';
+			parentNode: VirtualNodeAdapter;
+			previousNode?: VirtualNodeAdapter | null;
+			node: VirtualNodeAdapter;
+	  }
+	| {
+			type: 'childNodeRemoved';
+			parentNode: VirtualNodeAdapter;
+			node: VirtualNodeAdapter;
+	  }
+	| {
+			type: 'attributeModified';
+			node: VirtualNodeAdapter;
+			name: string;
+			value: string;
+	  }
+	| {
+			type: 'attributeRemoved';
+			node: VirtualNodeAdapter;
+			name: string;
+	  };
+
+export interface VirtualDocumentAdapter {
+	documentURL?: string;
+	baseURL?: string;
+	root?: VirtualNodeAdapter;
+	documentElement?: VirtualNodeAdapter | null;
+	nodeType?: number;
+	nodeName?: string;
+	childNodes?: Iterable<VirtualNodeAdapter> | ArrayLike<VirtualNodeAdapter>;
+	querySelector?(
+		selector: string,
+		root?: VirtualNodeAdapter,
+	): VirtualNodeAdapter | null;
+	querySelectorAll?(
+		selector: string,
+		root?: VirtualNodeAdapter,
+	): Iterable<VirtualNodeAdapter> | ArrayLike<VirtualNodeAdapter>;
+	getOuterHTML?(node: VirtualNodeAdapter): string;
+	setAttributeValue?(
+		node: VirtualNodeAdapter,
+		name: string,
+		value: string,
+	): void;
+	removeAttribute?(node: VirtualNodeAdapter, name: string): void;
+	removeNode?(node: VirtualNodeAdapter): void;
+	getComputedStyle?(
+		node: VirtualNodeAdapter,
+	): Record<string, string> | Array<{ name: string; value: string }>;
+	getMatchedRules?(node: VirtualNodeAdapter): VirtualCSSRuleAdapter[];
+	getStyleSheets?(): VirtualStyleSheetAdapter[];
+	getStyleSheetText?(styleSheetId: string): string | null | undefined;
+	setStyleSheetText?(styleSheetId: string, text: string): void;
+	subscribe?(
+		listener: (event: VirtualDocumentMutationEvent) => void,
+	): () => void;
+}
+
+export interface CDPNode {
+	nodeId: number;
+	backendNodeId: number;
+	nodeType: number;
+	nodeName: string;
+	localName: string;
+	nodeValue: string;
+	childNodeCount?: number;
+	children?: CDPNode[];
+	attributes?: string[];
+	documentURL?: string;
+	baseURL?: string;
+}
+
+export interface CDPCSSProperty {
+	name: string;
+	value: string;
+	important?: boolean;
+	text?: string;
+}
+
+export interface CDPCSSStyle {
+	styleSheetId?: string;
+	cssProperties: CDPCSSProperty[];
+	shorthandEntries: Array<{ name: string; value: string }>;
+	cssText: string;
+}
+
+export interface CDPSourceRange {
+	startLine: number;
+	startColumn: number;
+	endLine: number;
+	endColumn: number;
+}
+
+export interface CDPStyleDeclarationEdit {
+	styleSheetId: string;
+	range?: CDPSourceRange;
+	text: string;
+}
+
+export interface DomCssDomainOptions {
+	targetId?: string;
+	sessionId?: string;
+}
+
+export interface DomCssRegistration {
+	dom: CDPDomainModule;
+	css: CDPDomainModule;
+	notifyMutation: (event: VirtualDocumentMutationEvent) => void;
+	dispose: () => void;
+}
+
+function getChildren(node: VirtualNodeAdapter): VirtualNodeAdapter[] {
+	const raw = node.childNodes;
+	if (!raw) return [];
+	return Array.from(raw);
+}
+
+function getAttributeEntries(
+	node: VirtualNodeAdapter,
+): Array<[string, string]> {
+	const attrs = node.attributes;
+	if (!attrs) return [];
+	if (attrs instanceof Map) {
+		return Array.from(attrs.entries());
+	}
+	if (
+		typeof (attrs as Iterable<[string, string]>)[Symbol.iterator] === 'function'
+	) {
+		return Array.from(attrs as Iterable<[string, string]>);
+	}
+	return Object.entries(attrs as Record<string, string>);
+}
+
+function getAttributeValue(
+	node: VirtualNodeAdapter,
+	name: string,
+): string | null {
+	if (typeof node.getAttribute === 'function') {
+		const val = node.getAttribute(name);
+		return val === undefined ? null : val;
+	}
+	const lower = name.toLowerCase();
+	for (const [k, v] of getAttributeEntries(node)) {
+		if (k.toLowerCase() === lower) return v;
+	}
+	return null;
+}
+
+function escapeAttr(value: string): string {
+	return value
+		.replaceAll('&', '&amp;')
+		.replaceAll('"', '&quot;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;');
+}
+
+function escapeText(value: string): string {
+	return value
+		.replaceAll('&', '&amp;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;');
+}
+
+function serializeNodeHTML(node: VirtualNodeAdapter): string {
+	if (typeof node.outerHTML === 'string') {
+		return node.outerHTML;
+	}
+	if (node.nodeType === 3) {
+		return escapeText(node.nodeValue ?? node.textContent ?? '');
+	}
+	if (node.nodeType === 8) {
+		return `<!--${node.nodeValue ?? ''}-->`;
+	}
+	if (node.nodeType === 9 || node.nodeType === 11) {
+		return getChildren(node).map(serializeNodeHTML).join('');
+	}
+	const tag = (node.localName ?? node.nodeName).toLowerCase();
+	const attrs = getAttributeEntries(node)
+		.map(([k, v]) => ` ${k}="${escapeAttr(String(v))}"`)
+		.join('');
+	const childrenHTML = getChildren(node).map(serializeNodeHTML).join('');
+	return `<${tag}${attrs}>${childrenHTML}</${tag}>`;
+}
+
+function parseDeclarations(cssText: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const chunk of cssText.split(';')) {
+		const trimmed = chunk.trim();
+		if (!trimmed) continue;
+		const colon = trimmed.indexOf(':');
+		if (colon <= 0) continue;
+		const name = trimmed.slice(0, colon).trim().toLowerCase();
+		const value = trimmed.slice(colon + 1).trim();
+		if (name) {
+			out[name] = value;
+		}
+	}
+	return out;
+}
+
+function parseStyleSheetRules(
+	styleSheetId: string,
+	cssText: string,
+	origin: VirtualCSSRuleAdapter['origin'] = 'regular',
+): VirtualCSSRuleAdapter[] {
+	const rules: VirtualCSSRuleAdapter[] = [];
+	const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+	const blockRe = /([^{}]+)\{([^{}]*)\}/g;
+	let match: RegExpExecArray | null;
+	while ((match = blockRe.exec(stripped)) !== null) {
+		const selectorText = match[1].trim();
+		const body = match[2].trim();
+		if (!selectorText || selectorText.startsWith('@')) continue;
+		rules.push({
+			styleSheetId,
+			selectorText,
+			style: parseDeclarations(body),
+			origin,
+		});
+	}
+	return rules;
+}
+
+function matchesSimpleSelector(
+	node: VirtualNodeAdapter,
+	selector: string,
+): boolean {
+	if (node.nodeType !== 1) return false;
+	const parts = selector
+		.split(',')
+		.map((s) => s.trim())
+		.filter(Boolean);
+	for (const part of parts) {
+		// Evaluate the rightmost compound selector for fallback matching.
+		const compound = part.split(/\s+/).pop() ?? '';
+		if (!compound) continue;
+		if (compound === '*') return true;
+		if (matchesCompound(node, compound)) return true;
+	}
+	return false;
+}
+
+function matchesCompound(node: VirtualNodeAdapter, compound: string): boolean {
+	let rest = compound;
+	const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+	if (tagMatch) {
+		const expectedTag = tagMatch[0].toLowerCase();
+		const actualTag = (node.localName ?? node.nodeName).toLowerCase();
+		if (actualTag !== expectedTag) return false;
+		rest = rest.slice(tagMatch[0].length);
+	}
+	const tokenRe =
+		/([#.])([a-zA-Z0-9_-]+)|\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+	let match: RegExpExecArray | null;
+	let matchedAny = Boolean(tagMatch);
+	while ((match = tokenRe.exec(rest)) !== null) {
+		matchedAny = true;
+		if (match[1] === '#') {
+			if (getAttributeValue(node, 'id') !== match[2]) return false;
+		} else if (match[1] === '.') {
+			const cls = getAttributeValue(node, 'class') ?? '';
+			const classes = cls.split(/\s+/).filter(Boolean);
+			if (!classes.includes(match[2])) return false;
+		} else if (match[3]) {
+			const attrVal = getAttributeValue(node, match[3].trim());
+			if (attrVal === null) return false;
+			const expected = match[4] ?? match[5] ?? match[6];
+			if (expected !== undefined && attrVal !== expected) return false;
+		}
+	}
+	return matchedAny;
+}
+
+function toCDPStyle(
+	styleMap: Record<string, string>,
+	styleSheetId?: string,
+): CDPCSSStyle {
+	const cssProperties: CDPCSSProperty[] = [];
+	const parts: string[] = [];
+	for (const [name, rawVal] of Object.entries(styleMap)) {
+		const important = /\s*!important\s*$/i.test(rawVal);
+		const value = important
+			? rawVal.replace(/\s*!important\s*$/i, '').trim()
+			: rawVal.trim();
+		const text = `${name}: ${value}${important ? ' !important' : ''};`;
+		cssProperties.push({
+			name,
+			value,
+			...(important ? { important: true } : {}),
+			text,
+		});
+		parts.push(text);
+	}
+	return {
+		...(styleSheetId !== undefined ? { styleSheetId } : {}),
+		cssProperties,
+		shorthandEntries: [],
+		cssText: parts.join(' '),
+	};
+}
+
+function applyTextRangeEdit(
+	source: string,
+	range: CDPSourceRange | undefined,
+	replacement: string,
+): string {
+	if (!range) return replacement;
+	const lines = source.split('\n');
+	const clampLine = (line: number) =>
+		Math.max(0, Math.min(line, lines.length - 1));
+	const startLine = clampLine(range.startLine);
+	const endLine = clampLine(range.endLine);
+	let startOffset = 0;
+	for (let i = 0; i < startLine; i++) {
+		startOffset += lines[i].length + 1;
+	}
+	startOffset += Math.max(
+		0,
+		Math.min(range.startColumn, lines[startLine].length),
+	);
+
+	let endOffset = 0;
+	for (let i = 0; i < endLine; i++) {
+		endOffset += lines[i].length + 1;
+	}
+	endOffset += Math.max(0, Math.min(range.endColumn, lines[endLine].length));
+
+	if (endOffset < startOffset) {
+		return (
+			source.slice(0, startOffset) + replacement + source.slice(startOffset)
+		);
+	}
+	return source.slice(0, startOffset) + replacement + source.slice(endOffset);
+}
+
+function fallbackQueryAll(
+	root: VirtualNodeAdapter,
+	selector: string,
+): VirtualNodeAdapter[] {
+	const matches: VirtualNodeAdapter[] = [];
+	const walk = (node: VirtualNodeAdapter) => {
+		for (const child of getChildren(node)) {
+			if (matchesSimpleSelector(child, selector)) {
+				matches.push(child);
+			}
+			walk(child);
+		}
+	};
+	walk(root);
+	return matches;
+}
+
+export function registerDomCssDomains(
+	bridge: CDPBridge,
+	doc: VirtualDocumentAdapter,
+	options: DomCssDomainOptions = {},
+): DomCssRegistration {
+	let domEnabled = false;
+	let cssEnabled = false;
+	let disposed = false;
+	let nextNodeId = 1;
+
+	const nodeToId = new WeakMap<VirtualNodeAdapter, number>();
+	const idToNode = new Map<number, VirtualNodeAdapter>();
+	const sheetTextOverrides = new Map<string, string>();
+
+	const getRootNode = (): VirtualNodeAdapter => {
+		if (doc.root) return doc.root;
+		if (typeof doc.nodeType === 'number' && typeof doc.nodeName === 'string') {
+			return doc as VirtualNodeAdapter;
+		}
+		if (doc.documentElement) {
+			return {
+				nodeId: 1,
+				nodeType: 9,
+				nodeName: '#document',
+				childNodes: [doc.documentElement],
+			};
+		}
+		return {
+			nodeId: 1,
+			nodeType: 9,
+			nodeName: '#document',
+			childNodes: [],
+		};
+	};
+
+	const ensureNodeId = (node: VirtualNodeAdapter): number => {
+		const existing = nodeToId.get(node);
+		if (existing !== undefined) {
+			idToNode.set(existing, node);
+			return existing;
+		}
+		let assigned =
+			typeof node.nodeId === 'number' &&
+			node.nodeId > 0 &&
+			!idToNode.has(node.nodeId)
+				? node.nodeId
+				: nextNodeId++;
+		while (idToNode.has(assigned)) {
+			assigned = nextNodeId++;
+		}
+		if (assigned >= nextNodeId) {
+			nextNodeId = assigned + 1;
+		}
+		nodeToId.set(node, assigned);
+		idToNode.set(assigned, node);
+		return assigned;
+	};
+
+	const getNodeById = (nodeId: unknown): VirtualNodeAdapter => {
+		if (typeof nodeId !== 'number' || !Number.isInteger(nodeId)) {
+			throw new CDPProtocolError(
+				CDP_ERROR_CODES.INVALID_PARAMS,
+				'nodeId must be an integer',
+			);
+		}
+		const node = idToNode.get(nodeId);
+		if (!node) {
+			throw new CDPProtocolError(
+				CDP_ERROR_CODES.INVALID_PARAMS,
+				`Node not found for nodeId: ${nodeId}`,
+			);
+		}
+		return node;
+	};
+
+	const serializeCDPNode = (
+		node: VirtualNodeAdapter,
+		depth: number,
+	): CDPNode => {
+		const nodeId = ensureNodeId(node);
+		const children = getChildren(node);
+		const attrs = getAttributeEntries(node);
+		const flatAttrs: string[] = [];
+		for (const [k, v] of attrs) {
+			flatAttrs.push(k, String(v));
+		}
+		const out: CDPNode = {
+			nodeId,
+			backendNodeId: nodeId,
+			nodeType: node.nodeType,
+			nodeName: node.nodeName,
+			localName:
+				node.localName ??
+				(node.nodeType === 1 ? node.nodeName.toLowerCase() : ''),
+			nodeValue: node.nodeValue ?? '',
+		};
+		if (node.nodeType === 1 && flatAttrs.length > 0) {
+			out.attributes = flatAttrs;
+		}
+		if (node.nodeType === 9) {
+			out.documentURL = doc.documentURL ?? 'about:blank';
+			out.baseURL = doc.baseURL ?? doc.documentURL ?? 'about:blank';
+		}
+		if (children.length > 0 || node.nodeType === 9 || node.nodeType === 1) {
+			out.childNodeCount = children.length;
+		}
+		if (depth !== 0 && children.length > 0) {
+			const nextDepth = depth < 0 ? -1 : depth - 1;
+			out.children = children.map((child) =>
+				serializeCDPNode(child, nextDepth),
+			);
+		}
+		return out;
+	};
+
+	const getStyleSheets = (): VirtualStyleSheetAdapter[] => {
+		return doc.getStyleSheets ? doc.getStyleSheets() : [];
+	};
+
+	const getSheetText = (styleSheetId: string): string => {
+		if (sheetTextOverrides.has(styleSheetId)) {
+			return sheetTextOverrides.get(styleSheetId)!;
+		}
+		if (doc.getStyleSheetText) {
+			const direct = doc.getStyleSheetText(styleSheetId);
+			if (typeof direct === 'string') return direct;
+		}
+		const found = getStyleSheets().find((s) => s.styleSheetId === styleSheetId);
+		if (!found) {
+			throw new CDPProtocolError(
+				CDP_ERROR_CODES.INVALID_PARAMS,
+				`StyleSheet not found: ${styleSheetId}`,
+			);
+		}
+		return found.text;
+	};
+
+	const getInlineStyleMap = (
+		node: VirtualNodeAdapter,
+	): Record<string, string> => {
+		const inlineAttr = getAttributeValue(node, 'style');
+		const fromAttr = inlineAttr ? parseDeclarations(inlineAttr) : {};
+		if (node.style && typeof node.style === 'object') {
+			return { ...fromAttr, ...node.style };
+		}
+		return fromAttr;
+	};
+
+	const getMatchedRulesForNode = (
+		node: VirtualNodeAdapter,
+	): VirtualCSSRuleAdapter[] => {
+		if (doc.getMatchedRules) {
+			return doc.getMatchedRules(node);
+		}
+		const matched: VirtualCSSRuleAdapter[] = [];
+		for (const sheet of getStyleSheets()) {
+			const text = sheetTextOverrides.get(sheet.styleSheetId) ?? sheet.text;
+			const rules =
+				sheet.rules && !sheetTextOverrides.has(sheet.styleSheetId)
+					? sheet.rules
+					: parseStyleSheetRules(
+							sheet.styleSheetId,
+							text,
+							sheet.origin ?? 'regular',
+						);
+			for (const rule of rules) {
+				if (matchesSimpleSelector(node, rule.selectorText)) {
+					matched.push({
+						...rule,
+						styleSheetId: rule.styleSheetId ?? sheet.styleSheetId,
+					});
+				}
+			}
+		}
+		return matched;
+	};
+
+	const emitDomEvent = (
+		method: string,
+		params: Record<string, unknown>,
+		sessionId?: string,
+	) => {
+		if (disposed || !domEnabled) return;
+		bridge.emitEvent(method, params, sessionId ?? options.sessionId);
+	};
+
+	const notifyMutation = (event: VirtualDocumentMutationEvent): void => {
+		if (disposed) return;
+		switch (event.type) {
+			case 'documentUpdated':
+				emitDomEvent('DOM.documentUpdated', {});
+				break;
+			case 'childNodeInserted': {
+				const parentNodeId = ensureNodeId(event.parentNode);
+				const previousNodeId = event.previousNode
+					? ensureNodeId(event.previousNode)
+					: 0;
+				const serialized = serializeCDPNode(event.node, 1);
+				emitDomEvent('DOM.childNodeInserted', {
+					parentNodeId,
+					previousNodeId,
+					node: serialized,
+				});
+				break;
+			}
+			case 'childNodeRemoved': {
+				const parentNodeId = ensureNodeId(event.parentNode);
+				const nodeId = ensureNodeId(event.node);
+				idToNode.delete(nodeId);
+				emitDomEvent('DOM.childNodeRemoved', {
+					parentNodeId,
+					nodeId,
+				});
+				break;
+			}
+			case 'attributeModified': {
+				const nodeId = ensureNodeId(event.node);
+				emitDomEvent('DOM.attributeModified', {
+					nodeId,
+					name: event.name,
+					value: event.value,
+				});
+				break;
+			}
+			case 'attributeRemoved': {
+				const nodeId = ensureNodeId(event.node);
+				emitDomEvent('DOM.attributeRemoved', {
+					nodeId,
+					name: event.name,
+				});
+				break;
+			}
+		}
+	};
+
+	const unsubscribeDoc = doc.subscribe
+		? doc.subscribe((event) => {
+				notifyMutation(event);
+			})
+		: undefined;
+
+	const dom: CDPDomainModule = {
+		name: 'DOM',
+		methods: {
+			enable: () => {
+				domEnabled = true;
+				return {};
+			},
+			disable: () => {
+				domEnabled = false;
+				return {};
+			},
+			getDocument: (params) => {
+				const depth = typeof params.depth === 'number' ? params.depth : -1;
+				const root = getRootNode();
+				return {
+					root: serializeCDPNode(root, depth),
+				};
+			},
+			querySelector: (params) => {
+				const node = getNodeById(params.nodeId);
+				const selector = params.selector;
+				if (typeof selector !== 'string' || !selector) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'DOM.querySelector requires a non-empty selector string',
+					);
+				}
+				let found: VirtualNodeAdapter | null;
+				if (typeof node.querySelector === 'function') {
+					found = node.querySelector(selector);
+				} else if (typeof doc.querySelector === 'function') {
+					found = doc.querySelector(selector, node);
+				} else {
+					found = fallbackQueryAll(node, selector)[0] ?? null;
+				}
+				return {
+					nodeId: found ? ensureNodeId(found) : 0,
+				};
+			},
+			querySelectorAll: (params) => {
+				const node = getNodeById(params.nodeId);
+				const selector = params.selector;
+				if (typeof selector !== 'string' || !selector) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'DOM.querySelectorAll requires a non-empty selector string',
+					);
+				}
+				let matches: VirtualNodeAdapter[];
+				if (typeof node.querySelectorAll === 'function') {
+					matches = Array.from(node.querySelectorAll(selector));
+				} else if (typeof doc.querySelectorAll === 'function') {
+					matches = Array.from(doc.querySelectorAll(selector, node));
+				} else {
+					matches = fallbackQueryAll(node, selector);
+				}
+				return {
+					nodeIds: matches.map((m) => ensureNodeId(m)),
+				};
+			},
+			getOuterHTML: (params) => {
+				const node = getNodeById(params.nodeId);
+				const outerHTML = doc.getOuterHTML
+					? doc.getOuterHTML(node)
+					: serializeNodeHTML(node);
+				return { outerHTML };
+			},
+			setAttributeValue: (params, ctx) => {
+				const node = getNodeById(params.nodeId);
+				const name = params.name;
+				const value = params.value;
+				if (typeof name !== 'string' || !name) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'DOM.setAttributeValue requires a string name',
+					);
+				}
+				if (typeof value !== 'string') {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'DOM.setAttributeValue requires a string value',
+					);
+				}
+				if (doc.setAttributeValue) {
+					doc.setAttributeValue(node, name, value);
+				} else if (typeof node.setAttribute === 'function') {
+					node.setAttribute(name, value);
+				} else if (
+					node.attributes &&
+					!(node.attributes instanceof Map) &&
+					typeof (node.attributes as Iterable<unknown>)[Symbol.iterator] !==
+						'function'
+				) {
+					(node.attributes as Record<string, string>)[name] = value;
+				} else if (node.attributes instanceof Map) {
+					node.attributes.set(name, value);
+				} else {
+					node.attributes = { [name]: value };
+				}
+				if (!doc.subscribe) {
+					emitDomEvent(
+						'DOM.attributeModified',
+						{ nodeId: ensureNodeId(node), name, value },
+						ctx.sessionId,
+					);
+				}
+				return {};
+			},
+			removeAttribute: (params, ctx) => {
+				const node = getNodeById(params.nodeId);
+				const name = params.name;
+				if (typeof name !== 'string' || !name) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'DOM.removeAttribute requires a string name',
+					);
+				}
+				if (doc.removeAttribute) {
+					doc.removeAttribute(node, name);
+				} else if (typeof node.removeAttribute === 'function') {
+					node.removeAttribute(name);
+				} else if (node.attributes instanceof Map) {
+					node.attributes.delete(name);
+				} else if (
+					node.attributes &&
+					typeof (node.attributes as Iterable<unknown>)[Symbol.iterator] !==
+						'function'
+				) {
+					delete (node.attributes as Record<string, string>)[name];
+				}
+				if (!doc.subscribe) {
+					emitDomEvent(
+						'DOM.attributeRemoved',
+						{ nodeId: ensureNodeId(node), name },
+						ctx.sessionId,
+					);
+				}
+				return {};
+			},
+			removeNode: (params, ctx) => {
+				const node = getNodeById(params.nodeId);
+				const nodeId = ensureNodeId(node);
+				const parent = node.parentNode ?? null;
+				if (doc.removeNode) {
+					doc.removeNode(node);
+				} else if (typeof node.remove === 'function') {
+					node.remove();
+				} else if (parent && typeof parent.removeChild === 'function') {
+					parent.removeChild(node);
+				} else if (parent && Array.isArray(parent.childNodes)) {
+					const idx = parent.childNodes.indexOf(node);
+					if (idx >= 0) {
+						parent.childNodes.splice(idx, 1);
+					}
+					node.parentNode = null;
+				}
+				idToNode.delete(nodeId);
+				if (!doc.subscribe && parent) {
+					emitDomEvent(
+						'DOM.childNodeRemoved',
+						{
+							parentNodeId: ensureNodeId(parent),
+							nodeId,
+						},
+						ctx.sessionId,
+					);
+				}
+				return {};
+			},
+		},
+	};
+
+	const css: CDPDomainModule = {
+		name: 'CSS',
+		methods: {
+			enable: (_params, ctx) => {
+				cssEnabled = true;
+				for (const sheet of getStyleSheets()) {
+					bridge.emitEvent(
+						'CSS.styleSheetAdded',
+						{
+							header: {
+								styleSheetId: sheet.styleSheetId,
+								sourceURL: sheet.sourceURL ?? '',
+								origin: sheet.origin ?? 'regular',
+							},
+						},
+						ctx.sessionId ?? options.sessionId,
+					);
+				}
+				return {};
+			},
+			disable: () => {
+				cssEnabled = false;
+				return {};
+			},
+			getMatchedStylesForNode: (params) => {
+				const node = getNodeById(params.nodeId);
+				const inlineStyle = toCDPStyle(getInlineStyleMap(node));
+				const matchedRules = getMatchedRulesForNode(node);
+				const matchedCSSRules = matchedRules.map((rule) => ({
+					rule: {
+						styleSheetId: rule.styleSheetId,
+						selectorList: {
+							selectors: rule.selectorText
+								.split(',')
+								.map((s) => ({ text: s.trim() }))
+								.filter((s) => s.text.length > 0),
+							text: rule.selectorText,
+						},
+						origin: rule.origin ?? 'regular',
+						style: toCDPStyle(rule.style, rule.styleSheetId),
+					},
+					matchingSelectors: [0],
+				}));
+
+				const inherited: Array<{
+					inlineStyle?: CDPCSSStyle;
+					matchedCSSRules: typeof matchedCSSRules;
+				}> = [];
+				let ancestor = node.parentNode ?? null;
+				while (ancestor && ancestor.nodeType === 1) {
+					const ancInline = getInlineStyleMap(ancestor);
+					const ancMatched = getMatchedRulesForNode(ancestor).map((rule) => ({
+						rule: {
+							styleSheetId: rule.styleSheetId,
+							selectorList: {
+								selectors: rule.selectorText
+									.split(',')
+									.map((s) => ({ text: s.trim() }))
+									.filter((s) => s.text.length > 0),
+								text: rule.selectorText,
+							},
+							origin: rule.origin ?? 'regular',
+							style: toCDPStyle(rule.style, rule.styleSheetId),
+						},
+						matchingSelectors: [0],
+					}));
+					if (Object.keys(ancInline).length > 0 || ancMatched.length > 0) {
+						inherited.push({
+							...(Object.keys(ancInline).length > 0
+								? { inlineStyle: toCDPStyle(ancInline) }
+								: {}),
+							matchedCSSRules: ancMatched,
+						});
+					}
+					ancestor = ancestor.parentNode ?? null;
+				}
+
+				return {
+					inlineStyle,
+					matchedCSSRules,
+					inherited,
+				};
+			},
+			getComputedStyleForNode: (params) => {
+				const node = getNodeById(params.nodeId);
+				if (doc.getComputedStyle) {
+					const raw = doc.getComputedStyle(node);
+					const computedStyle = Array.isArray(raw)
+						? raw
+						: Object.entries(raw).map(([name, value]) => ({ name, value }));
+					return { computedStyle };
+				}
+				const merged: Record<string, string> = {};
+				for (const rule of getMatchedRulesForNode(node)) {
+					for (const [k, v] of Object.entries(rule.style)) {
+						merged[k] = v;
+					}
+				}
+				for (const [k, v] of Object.entries(getInlineStyleMap(node))) {
+					merged[k] = v;
+				}
+				return {
+					computedStyle: Object.entries(merged).map(([name, value]) => ({
+						name,
+						value,
+					})),
+				};
+			},
+			getStyleSheetText: (params) => {
+				const styleSheetId = params.styleSheetId;
+				if (typeof styleSheetId !== 'string' || !styleSheetId) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'CSS.getStyleSheetText requires a string styleSheetId',
+					);
+				}
+				return {
+					text: getSheetText(styleSheetId),
+				};
+			},
+			setStyleTexts: (params, ctx) => {
+				const edits = params.edits;
+				if (!Array.isArray(edits)) {
+					throw new CDPProtocolError(
+						CDP_ERROR_CODES.INVALID_PARAMS,
+						'CSS.setStyleTexts requires an edits array',
+					);
+				}
+				const styles: CDPCSSStyle[] = [];
+				for (const rawEdit of edits) {
+					const edit = rawEdit as CDPStyleDeclarationEdit;
+					if (!edit || typeof edit.styleSheetId !== 'string') {
+						throw new CDPProtocolError(
+							CDP_ERROR_CODES.INVALID_PARAMS,
+							'Each CSS edit requires a styleSheetId',
+						);
+					}
+					const currentText = getSheetText(edit.styleSheetId);
+					const updatedText = applyTextRangeEdit(
+						currentText,
+						edit.range,
+						String(edit.text ?? ''),
+					);
+					sheetTextOverrides.set(edit.styleSheetId, updatedText);
+					if (doc.setStyleSheetText) {
+						doc.setStyleSheetText(edit.styleSheetId, updatedText);
+					} else {
+						const sheet = getStyleSheets().find(
+							(s) => s.styleSheetId === edit.styleSheetId,
+						);
+						if (sheet) {
+							if (typeof sheet.setText === 'function') {
+								sheet.setText(updatedText);
+							} else {
+								sheet.text = updatedText;
+							}
+						}
+					}
+					if (cssEnabled && !disposed) {
+						bridge.emitEvent(
+							'CSS.styleSheetChanged',
+							{ styleSheetId: edit.styleSheetId },
+							ctx.sessionId ?? options.sessionId,
+						);
+					}
+					styles.push(
+						toCDPStyle(parseDeclarations(edit.text ?? ''), edit.styleSheetId),
+					);
+				}
+				return { styles };
+			},
+		},
+	};
+
+	const unregs: Array<() => void> = [];
+	const dispose = () => {
+		if (disposed) return;
+		disposed = true;
+		domEnabled = false;
+		cssEnabled = false;
+		unsubscribeDoc?.();
+		idToNode.clear();
+		sheetTextOverrides.clear();
+		for (const u of unregs.splice(0)) u();
+	};
+	dom.dispose = dispose;
+	css.dispose = dispose;
+
+	unregs.push(bridge.registerDomain('DOM', dom, options.targetId));
+	unregs.push(bridge.registerDomain('CSS', css, options.targetId));
+
+	return { dom, css, notifyMutation, dispose };
+}

@@ -2078,6 +2078,10 @@ export interface TransportModule {
 	transparentDomains?: string[];
 	/** TransportDescriptor.proxy */
 	proxy?: string | UpstreamProxyConfig;
+	/** TransportDescriptor.fallbackModule */
+	fallbackModule?: string;
+	/** TransportDescriptor.fallbackOptions */
+	fallbackOptions?: unknown[];
 }
 
 /** implemented by the transport worker (src/transport/worker.ts), called by the controller */

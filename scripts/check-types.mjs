@@ -54,6 +54,9 @@ import {
 	type Suggestion,
 } from '@sysce/stomp/omnibox';
 import { stompPath } from '@sysce/stomp/path';
+import { StompRealm, createContext } from '@sysce/stomp/realm';
+import { VirtualDocument, ViewportHost, scopeCSS } from '@sysce/stomp/vdom';
+import { CDPBridge, registerDomCssDomains } from '@sysce/stomp/devtools';
 
 export const path: string = stompPath;
 export const sandbox: string = DEFAULT_SANDBOX;
@@ -80,7 +83,16 @@ export function onPermission(request: RemotePermissionRequest): string {
 export function site(shields: Shields, s: SiteShields | null): unknown {
 	return [shields, s];
 }
-export const classes = [StompController, RemoteController, SearchBuilder];
+export const classes = [
+	StompController,
+	RemoteController,
+	SearchBuilder,
+	StompRealm,
+	VirtualDocument,
+	ViewportHost,
+	CDPBridge,
+];
+export const finalStage = [createContext, scopeCSS, registerDomCssDomains];
 export const omnibox: typeof attachOmnibox = attachOmnibox;
 export function row(s: Suggestion, o: OmniboxOptions | null): unknown {
 	return [s, o];

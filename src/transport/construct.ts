@@ -44,6 +44,10 @@ export interface ConstructibleTransport {
 	transparentDomains?: string[];
 	/** TransportDescriptor.proxy */
 	proxy?: string | UpstreamProxyConfig;
+	/** TransportDescriptor.fallbackModule */
+	fallbackModule?: string;
+	/** TransportDescriptor.fallbackOptions */
+	fallbackOptions?: unknown[];
 }
 
 /** the descriptor with `http3.module` resolved against `base` too */
@@ -106,6 +110,7 @@ function shardable(
 		const given = { ...first };
 		delete given.wisp;
 		delete given.ech_cache;
+		delete given.fallback;
 		structuredClone([given, ...rest]);
 		const probe = new Transport(...args) as {
 			fieldSupport?: { httpVersion?: unknown };
@@ -131,12 +136,14 @@ export async function constructTransport(
 		shards,
 		transparentDomains,
 		proxy,
+		fallbackModule,
+		fallbackOptions,
 	}: ConstructibleTransport,
 	h3Worker?: string,
 ): Promise<ProxyTransport> {
 	const parsedProxy = proxy ? parseProxyConfig(proxy) : null;
 	// WireGuard with a Wisp bridge URL rides the bridge directly as its Wisp URL
-	const rawOptions =
+	const baseOptions =
 		parsedProxy?.type === 'wireguard' && parsedProxy.bridge
 			? [
 					{
@@ -146,6 +153,105 @@ export async function constructTransport(
 					...(options?.slice(1) ?? []),
 				]
 			: options || [];
+	// Lazily load and initialize `fallbackModule` (e.g. Epoxy for E2E `wss://`
+	// or hosts where `0xE5` is declined) only on the first delegated call so
+	// pure-JS holyWisp sessions never fetch or instantiate WASM unnecessarily.
+	const lazyFallback: ProxyTransport | null = fallbackModule
+		? (() => {
+				let loading: Promise<ProxyTransport> | null = null;
+				const load = () => {
+					loading ??= constructTransport(
+						{
+							module: fallbackModule,
+							options: fallbackOptions ?? baseOptions,
+							http3: false,
+							webTransport,
+							shards: 1,
+							proxy,
+						},
+						h3Worker,
+					)
+						.then(async (t) => {
+							if (!t.ready) await t.init();
+							return t;
+						})
+						.catch((err) => {
+							loading = null;
+							throw err;
+						});
+					return loading;
+				};
+				return {
+					ready: true,
+					async init() {},
+					meta() {
+						return {};
+					},
+					async request(remote, method, body, headers, signal) {
+						const t = await load();
+						return t.request(remote, method, body, headers, signal);
+					},
+					connect(
+						url,
+						protocols,
+						requestHeaders,
+						onopen,
+						onmessage,
+						onclose,
+						onerror,
+					) {
+						let realSend: ((data: Blob | ArrayBuffer | string) => void) | null =
+							null;
+						let realClose: ((code: number, reason: string) => void) | null =
+							null;
+						const queued: (Blob | ArrayBuffer | string)[] = [];
+						let closedEarly: [number, string] | null = null;
+						load()
+							.then((t) => {
+								const [send, close] = t.connect(
+									url,
+									protocols,
+									requestHeaders,
+									(protocol, extensions) => {
+										for (const item of queued) send(item);
+										queued.length = 0;
+										onopen(protocol, extensions);
+									},
+									onmessage,
+									onclose,
+									onerror,
+								);
+								realSend = send;
+								realClose = close;
+								if (closedEarly) close(closedEarly[0], closedEarly[1]);
+							})
+							.catch((err) => {
+								onerror(String(err));
+								onclose(1006, 'fallback transport failed');
+							});
+						return [
+							(data) => {
+								if (realSend) realSend(data);
+								else if (!closedEarly) queued.push(data);
+							},
+							(code, reason) => {
+								if (realClose) realClose(code, reason);
+								else closedEarly = [code, reason];
+							},
+						];
+					},
+				};
+			})()
+		: null;
+	const rawOptions = lazyFallback
+		? [
+				{
+					...((baseOptions[0] as Record<string, unknown> | undefined) ?? {}),
+					fallback: lazyFallback,
+				},
+				...baseOptions.slice(1),
+			]
+		: baseOptions;
 	const importing = (
 		import(/* @vite-ignore */ module) as Promise<{
 			default: new (...args: unknown[]) => ProxyTransport;
@@ -180,9 +286,8 @@ export async function constructTransport(
 			? {}
 			: webTransport;
 	// its TLS on several threads, over the one wisp connection (disabled when tunneling)
-	const { max, start } = parsedProxy
-		? { max: 1, start: 0 }
-		: shardCount(shards);
+	const { max, start } =
+		parsedProxy || lazyFallback ? { max: 1, start: 0 } : shardCount(shards);
 	const carriedClass = carried
 		? importing.then((Transport) =>
 				h3Worker && max > 1 && shardable(Transport, args)

@@ -529,6 +529,8 @@ function announce(key: string, info: CarrierInfo) {
 
 interface Discovery {
 	url: string;
+	/** true when the document explicitly named a non-empty `url` field */
+	explicitUrl: boolean;
 	hashes: { algorithm: string; value: BufferSource }[];
 	/** the hashes as the document gave them, to tell a rotation */
 	key: string;
@@ -701,15 +703,15 @@ function readDocument(
 	// its own, which `discovery` points at
 	const origin = new URL(url);
 	origin.protocol = 'https:';
-	const session =
-		typeof body.url === 'string' && body.url
-			? new URL(body.url, url).href
-			: `${origin.origin}/`;
+	const explicitUrl = typeof body.url === 'string' && body.url.length > 0;
+	const session = explicitUrl
+		? new URL(body.url as string, url).href
+		: `${origin.origin}/`;
 	if (new URL(session).protocol !== 'https:')
 		throw new Error(
 			`the discovery document names ${session}, not an https: URL`,
 		);
-	return { url: session, hashes, key: JSON.stringify(listed) };
+	return { url: session, explicitUrl, hashes, key: JSON.stringify(listed) };
 }
 
 /**
@@ -818,7 +820,11 @@ async function openSession(
 	trace?: StageTrace | null,
 ): Promise<Opened> {
 	const direct = async (url: string): Promise<Opened> => ({
-		session: await handshake({ url, hashes: [], key: '' }, ms, trace),
+		session: await handshake(
+			{ url, hashes: [], key: '', explicitUrl: true },
+			ms,
+			trace,
+		),
 		url,
 		via: 'direct',
 	});
@@ -834,8 +840,16 @@ async function openSession(
 	}
 	const { found } = await discover(plan.discovery!, ms, false, trace);
 	if (!found) throw first ?? new Error(NO_SESSION);
-	// the document names the session that failed already
-	if (first && found.url === plan.direct && !found.hashes.length) throw first;
+	// the document names the session that failed already (or left `url` empty on
+	// the same WebPKI origin as `plan.direct`, e.g. wisp.baby/wisp/ returning
+	// `{"url":"","hashes":[]}`: dialing `/` would just 404 on a pathed listener)
+	if (
+		first &&
+		!found.hashes.length &&
+		(found.url === plan.direct ||
+			(!found.explicitUrl && originOf(found.url) === originOf(plan.direct!)))
+	)
+		throw first;
 	const by = async (found: Discovery): Promise<Opened> => ({
 		session: await handshake(found, ms, trace),
 		url: found.url,
@@ -1301,7 +1315,12 @@ function pipeOf(
 		if (packet[0] === CLOSE && packet.length >= 5) {
 			const id = streamOf(packet);
 			udp.delete(id);
+			udpOpened.delete(id);
 			closed(id);
+			// Server has already closed this stream, so no later packet on another
+			// lane can race with a client CLOSE; free the entry so long-lived
+			// SharedWorker sessions do not grow laneOf unboundedly.
+			laneOf.delete(id);
 		}
 		stats.received++;
 		reading.enqueue(packet.buffer);
@@ -1362,21 +1381,38 @@ function pipeOf(
 					udp.delete(id);
 					udpOpened.delete(id);
 					closed(id);
+					if (laneOf.size > 4096) {
+						for (const kept of laneOf.keys()) {
+							if (!open.has(kept) && kept !== id) {
+								laneOf.delete(kept);
+								if (laneOf.size <= 2048) break;
+							}
+						}
+					}
 				} else if (
 					type === DATA &&
 					udp.has(id) &&
 					packet.length <= session.datagrams.maxDatagramSize
 				) {
 					// after its CONNECT is the stream's; a datagram the
-					// connection drops is lost, as UDP's is
+					// connection drops is lost, as UDP's is. Do not await inside
+					// WritableStream.write so an unreliable UDP datagram never
+					// head-of-line blocks TCP lanes or aborts the Wisp sink.
 					const after = udpOpened.get(id);
-					if (after) {
-						udpOpened.delete(id);
-						await after.catch(() => {});
-					}
-					await datagramWriter.ready;
-					stats.datagramsSent++;
-					datagramWriter.write(packet).catch(() => {});
+					if (after) udpOpened.delete(id);
+					const copy = packet.slice();
+					const sendDatagram = () => {
+						if (ended) return;
+						void datagramWriter.ready
+							.then(() => {
+								if (ended) return;
+								stats.datagramsSent++;
+								return datagramWriter.write(copy);
+							})
+							.catch(() => {});
+					};
+					if (after) void after.then(sendDatagram, sendDatagram);
+					else sendDatagram();
 					return;
 				}
 			}

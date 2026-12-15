@@ -13,6 +13,10 @@
 
 /** the extension's id in an INFO, and its packet's type */
 export const STREAM_CREDIT = 0xe2;
+/** holyWisp's stream-limit INFO extension (u32 LE max_streams; 0 = unlimited) */
+export const STREAM_LIMIT = 0xe3;
+/** holyWisp's upload-credit INFO extension and packet type (u32 LE initial_window / u64 LE limit) */
+export const UPLOAD_CREDIT = 0xe4;
 const INFO = 0x05;
 
 /** whether `packet` is an INFO on stream 0 whose extensions name stream credit */
@@ -25,16 +29,53 @@ export function namesStreamCredit(packet: Uint8Array): boolean {
 		return false;
 	// the version (2 bytes), then each extension: id u8, length u32 LE, payload
 	for (let at = 7; at + 5 <= packet.length;) {
-		if (packet[at] === STREAM_CREDIT) return true;
+		const id = packet[at];
 		const length =
 			(packet[at + 1] |
 				(packet[at + 2] << 8) |
 				(packet[at + 3] << 16) |
 				(packet[at + 4] << 24)) >>>
 			0;
+		if (at + 5 + length > packet.length) break;
+		if (id === STREAM_CREDIT) return true;
 		at += 5 + length;
 	}
 	return false;
+}
+
+/**
+ * Parse holyWisp's `0xE3` stream-limit extension from a server INFO packet on
+ * stream 0. Returns the positive `max_streams` cap, or `null` when the
+ * extension is absent, malformed, or advertises 0 (unlimited).
+ */
+export function serverStreamLimit(packet: Uint8Array): number | null {
+	if (
+		packet.length < 7 ||
+		packet[0] !== INFO ||
+		packet[1] | packet[2] | packet[3] | packet[4]
+	)
+		return null;
+	for (let at = 7; at + 5 <= packet.length;) {
+		const id = packet[at];
+		const length =
+			(packet[at + 1] |
+				(packet[at + 2] << 8) |
+				(packet[at + 3] << 16) |
+				(packet[at + 4] << 24)) >>>
+			0;
+		if (at + 5 + length > packet.length) break;
+		if (id === STREAM_LIMIT && length >= 4) {
+			const cap =
+				(packet[at + 5] |
+					(packet[at + 6] << 8) |
+					(packet[at + 7] << 16) |
+					(packet[at + 8] << 24)) >>>
+				0;
+			return cap > 0 ? cap : null;
+		}
+		at += 5 + length;
+	}
+	return null;
 }
 
 /**
