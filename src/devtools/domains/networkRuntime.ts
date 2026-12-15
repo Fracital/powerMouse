@@ -257,9 +257,31 @@ export function registerNetworkRuntimeDomains(
 	const maxCachedBodies = options.maxCachedBodies ?? 256;
 	const cachedBodies = new Map<string, NetworkResponseBody>();
 
+	const maxRemoteObjects = 2048;
 	let nextObjectSeq = 1;
 	let nextExceptionSeq = 1;
 	const remoteObjects = new Map<string, { value: unknown; group?: string }>();
+
+	const storeRemoteObject = (value: unknown, group?: string): string => {
+		if (remoteObjects.size >= maxRemoteObjects) {
+			const oldest = remoteObjects.keys().next().value;
+			if (oldest !== undefined) remoteObjects.delete(oldest);
+		}
+		const objectId = `stomp-obj-${nextObjectSeq++}`;
+		remoteObjects.set(objectId, { value, group });
+		return objectId;
+	};
+
+	const safeFormatError = (err: unknown): string => {
+		try {
+			if (err instanceof Error) {
+				return String(err.message);
+			}
+			return String(err);
+		} catch {
+			return 'Unserializable error';
+		}
+	};
 
 	const cacheBody = (requestId: string, body: NetworkResponseBody) => {
 		if (cachedBodies.size >= maxCachedBodies && !cachedBodies.has(requestId)) {
@@ -322,33 +344,59 @@ export function registerNetworkRuntimeDomains(
 			return { type: 'symbol', description: String(value) };
 		}
 		if (t === 'function') {
-			const objectId = `stomp-obj-${nextObjectSeq++}`;
-			remoteObjects.set(objectId, { value, group: objectGroup });
+			const objectId = storeRemoteObject(value, objectGroup);
+			let description = 'function () { [native code] }';
+			try {
+				description = Function.prototype.toString.call(value);
+			} catch {
+				// Revoked proxy or exotic callable.
+			}
 			return {
 				type: 'function',
 				className: 'Function',
-				description: Function.prototype.toString.call(value),
+				description,
 				objectId,
 			};
 		}
 
-		// Object types
+		// Object types (guard all property/prototype reads against Proxy traps and throwing getters).
 		const obj = value as Record<string, unknown>;
 		let subtype: CDPRemoteObject['subtype'];
-		if (Array.isArray(obj)) subtype = 'array';
-		else if (obj instanceof RegExp) subtype = 'regexp';
-		else if (obj instanceof Date) subtype = 'date';
-		else if (obj instanceof Map) subtype = 'map';
-		else if (obj instanceof Set) subtype = 'set';
-		else if (obj instanceof Error) subtype = 'error';
-		else if (typeof obj.then === 'function') {
-			subtype = 'promise';
+		let isArr = false;
+		let isErr = false;
+		try {
+			isArr = Array.isArray(obj);
+			if (isArr) subtype = 'array';
+			else if (obj instanceof RegExp) subtype = 'regexp';
+			else if (obj instanceof Date) subtype = 'date';
+			else if (obj instanceof Map) subtype = 'map';
+			else if (obj instanceof Set) subtype = 'set';
+			else if (obj instanceof Error) {
+				isErr = true;
+				subtype = 'error';
+			}
+		} catch {
+			// Ignore Proxy getPrototypeOf / Symbol.hasInstance traps.
+		}
+		if (!subtype) {
+			try {
+				if (typeof obj.then === 'function') {
+					subtype = 'promise';
+				}
+			} catch {
+				// Ignore throwing `then` getter traps.
+			}
 		}
 
-		const className =
-			(obj.constructor && typeof obj.constructor.name === 'string'
-				? obj.constructor.name
-				: 'Object') || 'Object';
+		let className = 'Object';
+		try {
+			const ctor = obj.constructor as { name?: unknown } | undefined;
+			if (ctor && typeof ctor.name === 'string' && ctor.name) {
+				className = ctor.name;
+			}
+		} catch {
+			// Ignore throwing `constructor` / `name` getter traps.
+		}
 
 		if (returnByValue) {
 			try {
@@ -364,14 +412,21 @@ export function registerNetworkRuntimeDomains(
 			}
 		}
 
-		const objectId = `stomp-obj-${nextObjectSeq++}`;
-		remoteObjects.set(objectId, { value: obj, group: objectGroup });
-		const description =
-			obj instanceof Error
-				? (obj.stack ?? `${obj.name}: ${obj.message}`)
-				: Array.isArray(obj)
-					? `Array(${obj.length})`
-					: className;
+		const objectId = storeRemoteObject(obj, objectGroup);
+		let description = className;
+		try {
+			if (isErr) {
+				const errObj = obj as unknown as Error;
+				description =
+					typeof errObj.stack === 'string'
+						? errObj.stack
+						: `${String(errObj.name)}: ${String(errObj.message)}`;
+			} else if (isArr) {
+				description = `Array(${(obj as unknown as unknown[]).length})`;
+			}
+		} catch {
+			description = className;
+		}
 		return {
 			type: 'object',
 			...(subtype ? { subtype } : {}),
@@ -422,7 +477,8 @@ export function registerNetworkRuntimeDomains(
 				);
 				break;
 			case 'responseReceived':
-				bridge.emitEvent(
+				bridge.emitTargetEvent(
+					options.targetId,
 					'Network.responseReceived',
 					{
 						requestId: event.requestId,
@@ -447,7 +503,8 @@ export function registerNetworkRuntimeDomains(
 				);
 				break;
 			case 'loadingFinished':
-				bridge.emitEvent(
+				bridge.emitTargetEvent(
+					options.targetId,
 					'Network.loadingFinished',
 					{
 						requestId: event.requestId,
@@ -459,7 +516,8 @@ export function registerNetworkRuntimeDomains(
 				);
 				break;
 			case 'loadingFailed':
-				bridge.emitEvent(
+				bridge.emitTargetEvent(
+					options.targetId,
 					'Network.loadingFailed',
 					{
 						requestId: event.requestId,
@@ -477,7 +535,8 @@ export function registerNetworkRuntimeDomains(
 
 	const emitConsoleEvent = (event: RealmConsoleEvent): void => {
 		if (disposed || !runtimeEnabled) return;
-		bridge.emitEvent(
+		bridge.emitTargetEvent(
+			options.targetId,
 			'Runtime.consoleAPICalled',
 			{
 				type: event.type,
@@ -502,7 +561,8 @@ export function registerNetworkRuntimeDomains(
 				? { exception: toRemoteObject(event.exception, false) }
 				: {}),
 		};
-		bridge.emitEvent(
+		bridge.emitTargetEvent(
+			options.targetId,
 			'Runtime.exceptionThrown',
 			{
 				timestamp: event.timestamp ?? nowSeconds(),
@@ -617,16 +677,24 @@ export function registerNetworkRuntimeDomains(
 						if (
 							awaitPromise &&
 							value !== null &&
-							(typeof value === 'object' || typeof value === 'function') &&
-							typeof (value as PromiseLike<unknown>).then === 'function'
+							(typeof value === 'object' || typeof value === 'function')
 						) {
-							value = await (value as PromiseLike<unknown>);
+							let isThenable = false;
+							try {
+								isThenable =
+									typeof (value as PromiseLike<unknown>).then === 'function';
+							} catch {
+								isThenable = false;
+							}
+							if (isThenable) {
+								value = await (value as PromiseLike<unknown>);
+							}
 						}
 						return {
 							result: toRemoteObject(value, returnByValue, objectGroup),
 						};
 					} catch (err) {
-						const message = err instanceof Error ? err.message : String(err);
+						const message = safeFormatError(err);
 						const exceptionObj = toRemoteObject(err, false, objectGroup);
 						const exceptionDetails: CDPExceptionDetails = {
 							exceptionId: nextExceptionSeq++,
@@ -637,7 +705,8 @@ export function registerNetworkRuntimeDomains(
 							exception: exceptionObj,
 						};
 						if (runtimeEnabled && !disposed) {
-							bridge.emitEvent(
+							bridge.emitTargetEvent(
+								options.targetId,
 								'Runtime.exceptionThrown',
 								{
 									timestamp: nowSeconds(),

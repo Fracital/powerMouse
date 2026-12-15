@@ -201,15 +201,35 @@ function normalizeDomain(
 	};
 }
 
+let sharedTextDecoder: TextDecoder | null = null;
+
+function getTextDecoder(): TextDecoder {
+	if (!sharedTextDecoder) {
+		sharedTextDecoder = new TextDecoder();
+	}
+	return sharedTextDecoder;
+}
+
+function safeErrorMessage(err: unknown): string {
+	try {
+		if (err instanceof Error) {
+			return String(err.message);
+		}
+		return String(err);
+	} catch {
+		return 'Unserializable error';
+	}
+}
+
 function decodeRawMessage(raw: unknown): unknown {
 	if (typeof raw === 'string') {
 		return JSON.parse(raw);
 	}
 	if (typeof Uint8Array !== 'undefined' && raw instanceof Uint8Array) {
-		return JSON.parse(new TextDecoder().decode(raw));
+		return JSON.parse(getTextDecoder().decode(raw));
 	}
 	if (typeof ArrayBuffer !== 'undefined' && raw instanceof ArrayBuffer) {
-		return JSON.parse(new TextDecoder().decode(new Uint8Array(raw)));
+		return JSON.parse(getTextDecoder().decode(new Uint8Array(raw)));
 	}
 	return raw;
 }
@@ -540,7 +560,7 @@ export class CDPBridge {
 					request.sessionId,
 				);
 			}
-			const message = err instanceof Error ? err.message : String(err);
+			const message = safeErrorMessage(err);
 			return this.makeErrorResponse(
 				request.id,
 				CDP_ERROR_CODES.INTERNAL_ERROR,
@@ -556,7 +576,7 @@ export class CDPBridge {
 		try {
 			parsed = decodeRawMessage(raw);
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
+			const message = safeErrorMessage(err);
 			return this.makeErrorResponse(
 				0,
 				CDP_ERROR_CODES.PARSE_ERROR,

@@ -1399,8 +1399,11 @@ export default class Client {
 		if (blank && !named)
 			init =
 				init instanceof Request || init instanceof this.global.Request
-					? new Request(init as Request, { referrer: '' })
-					: { ...init, referrer: '' };
+					? new Request(init as Request, {
+							referrer: '',
+							referrerPolicy: 'no-referrer',
+						})
+					: { ...init, referrer: '', referrerPolicy: 'no-referrer' };
 		// the load is this document's, though the ancestor's realm makes it:
 		// the ancestor's resource timing entry of it is told apart by its
 		// URL and by when it started (noteChildLoad)

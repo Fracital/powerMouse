@@ -373,10 +373,18 @@ export function pageRequest(
 	});
 	// and the referrer the browser has (a route), which the prototype's
 	// getter shows the page as its own URL
+	const ref = Reflect.apply(nativeRequestReferrer, copy, []) as string;
 	Reflect.defineProperty(copy, 'referrer', {
-		value: Reflect.apply(nativeRequestReferrer, copy, []),
+		value: ref,
 		configurable: true,
 	});
+	// an explicit referrer: '' suppresses Referer even when the worker
+	// falls back to the client URL for stripped browser referrers
+	if (ref === '')
+		Reflect.defineProperty(copy, 'referrerPolicy', {
+			value: 'no-referrer',
+			configurable: true,
+		});
 	return copy;
 }
 
@@ -748,6 +756,9 @@ export default class FetchModule extends Module<Client> {
 					? pageRequest(init, add)
 					: {
 							...init,
+							...(init?.referrer !== undefined && String(init.referrer) === ''
+								? { referrerPolicy: 'no-referrer' as ReferrerPolicy }
+								: {}),
 							headers: pageHeaderRecord(
 								new Headers(init?.headers ?? undefined),
 								add,

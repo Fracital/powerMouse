@@ -2387,10 +2387,18 @@ function genericForward(
 
 		// the Referer's source: the browser's routed Referer decoded, when it
 		// kept the full URL; when the policy made it send the proxy origin
-		// only (origin, strict-origin) the client stands in, since only its
-		// origin is sent then
+		// only (origin, strict-origin), when a dialing frame's referrer is its
+		// call page, or when the browser/host stripped request.referrer to ""
+		// despite a non-no-referrer policy, the client stands in (refererFor
+		// still enforces the document/request policy below)
 		let refererSource = referrer ? decode(referrer) : null;
-		if (!refererSource && referrer === `${oURL.origin}/`)
+		if (
+			!refererSource &&
+			client &&
+			(referrer === `${oURL.origin}/` ||
+				(referrer && isCallPage(referrer)) ||
+				(!referrer && policy !== 'no-referrer'))
+		)
 			refererSource = client;
 		// A navigation under `origin` or `strict-origin` has no client to
 		// stand in: the document that started it told the worker it did

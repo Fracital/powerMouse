@@ -31,6 +31,7 @@ export type VirtualFetchTransport = (
 export interface VirtualPageOptions {
 	html?: string;
 	fetch?: VirtualFetchTransport;
+	allowHostNetwork?: boolean;
 	loadStylesheets?: boolean;
 	viewport?: Partial<ViewportMediaEnv>;
 	instanceId?: string;
@@ -77,7 +78,7 @@ export async function createVirtualPage(
 	const instanceId = options.instanceId ?? `page-${nextPageCounter++}`;
 	const transport: VirtualFetchTransport | null =
 		options.fetch ??
-		(typeof globalThis.fetch === 'function'
+		(options.allowHostNetwork === true && typeof globalThis.fetch === 'function'
 			? (u, init) => globalThis.fetch(u, init)
 			: null);
 

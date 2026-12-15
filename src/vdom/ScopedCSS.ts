@@ -171,17 +171,101 @@ const CSS_ANIMATION_KEYWORDS = new Set([
 	'step-end',
 ]);
 
+function decodeCssEscapes(input: string, decodeAll = false): string {
+	if (!input.includes('\\')) return input;
+	const parts: string[] = [];
+	const len = input.length;
+	let lastCopy = 0;
+	let i = 0;
+	let quote = '';
+
+	while (i < len) {
+		const ch = input[i];
+		if (!decodeAll) {
+			if (quote) {
+				if (ch === '\\' && i + 1 < len) {
+					i += 2;
+					continue;
+				}
+				if (ch === quote) quote = '';
+				i++;
+				continue;
+			}
+			if (ch === '"' || ch === "'") {
+				quote = ch;
+				i++;
+				continue;
+			}
+		}
+
+		if (ch === '\\' && i + 1 < len) {
+			const next = input[i + 1];
+			if (/[0-9a-fA-F]/.test(next)) {
+				let end = i + 2;
+				while (end < len && end < i + 7 && /[0-9a-fA-F]/.test(input[end])) {
+					end++;
+				}
+				const cp = Number.parseInt(input.slice(i + 1, end), 16);
+				let after = end;
+				if (after < len) {
+					if (input[after] === '\r' && input[after + 1] === '\n') {
+						after += 2;
+					} else if (
+						input[after] === ' ' ||
+						input[after] === '\t' ||
+						input[after] === '\n' ||
+						input[after] === '\r' ||
+						input[after] === '\f'
+					) {
+						after += 1;
+					}
+				}
+				const decoded =
+					cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
+						? '\uFFFD'
+						: String.fromCodePoint(cp);
+				if (decodeAll || /[A-Za-z0-9_:-]/.test(decoded)) {
+					parts.push(input.slice(lastCopy, i), decoded);
+					lastCopy = after;
+				}
+				i = after;
+				continue;
+			}
+			if (next === '\n' || next === '\r' || next === '\f') {
+				const skip = next === '\r' && input[i + 2] === '\n' ? 3 : 2;
+				if (decodeAll) {
+					parts.push(input.slice(lastCopy, i));
+					lastCopy = i + skip;
+				}
+				i += skip;
+				continue;
+			}
+			if (decodeAll || /[A-Za-z0-9_-]/.test(next)) {
+				parts.push(input.slice(lastCopy, i), next);
+				lastCopy = i + 2;
+			}
+			i += 2;
+			continue;
+		}
+		i++;
+	}
+
+	if (parts.length === 0) return input;
+	if (lastCopy < len) parts.push(input.slice(lastCopy));
+	return parts.join('');
+}
+
 function stripComments(css: string): string {
-	let out = '';
+	if (!css.includes('/*')) return css;
+	const parts: string[] = [];
+	let lastCopy = 0;
 	let i = 0;
 	const len = css.length;
 	let quote = '';
 	while (i < len) {
 		const ch = css[i];
 		if (quote) {
-			out += ch;
 			if (ch === '\\' && i + 1 < len) {
-				out += css[i + 1];
 				i += 2;
 				continue;
 			}
@@ -191,19 +275,21 @@ function stripComments(css: string): string {
 		}
 		if (ch === '"' || ch === "'") {
 			quote = ch;
-			out += ch;
 			i++;
 			continue;
 		}
 		if (ch === '/' && css[i + 1] === '*') {
+			if (i > lastCopy) parts.push(css.slice(lastCopy, i));
 			const end = css.indexOf('*/', i + 2);
 			i = end < 0 ? len : end + 2;
+			lastCopy = i;
 			continue;
 		}
-		out += ch;
 		i++;
 	}
-	return out;
+	if (parts.length === 0) return css;
+	if (lastCopy < len) parts.push(css.slice(lastCopy));
+	return parts.join('');
 }
 
 export function parseDeclarations(raw: string): CSSDeclaration[] {
@@ -268,7 +354,7 @@ function findMatchingBrace(input: string, openIdx: number): number {
 }
 
 export function parseStylesheet(css: string): CSSRuleNode[] {
-	const clean = stripComments(css);
+	const clean = decodeCssEscapes(stripComments(css), false);
 	const rules: CSSRuleNode[] = [];
 	const len = clean.length;
 	let pos = 0;
@@ -317,7 +403,13 @@ export function parseStylesheet(css: string): CSSRuleNode[] {
 			const inner = clean.slice(j + 1, closeIdx);
 			pos = closeIdx + 1;
 
-			if (name === 'media' || name === 'supports' || name === 'layer') {
+			if (
+				name === 'media' ||
+				name === 'supports' ||
+				name === 'layer' ||
+				name === 'container' ||
+				name === 'scope'
+			) {
 				rules.push({
 					type: 'at-rule',
 					name,
@@ -382,10 +474,40 @@ export function parseStylesheet(css: string): CSSRuleNode[] {
 	return rules;
 }
 
-function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
-	const trimmed = rawUrl.trim();
+const SAFE_CSS_DATA_RE =
+	/^data:(?:image\/(?:png|jpeg|jpg|gif|webp|bmp|ico|x-icon|avif)|font\/[a-z0-9.+-]+|application\/(?:font-woff2?|vnd\.ms-fontobject|x-font-(?:ttf|woff|opentype)))[;,]/i;
+
+function stripAsciiControlAndSpace(input: string): string {
+	let out = '';
+	for (let i = 0; i < input.length; i++) {
+		if (input.charCodeAt(i) > 0x20) out += input[i];
+	}
+	return out;
+}
+
+function isUnsafeCssUrl(rawUrl: string): boolean {
+	const decoded = decodeCssEscapes(rawUrl, true);
+	const compact = stripAsciiControlAndSpace(decoded).toLowerCase();
+	if (!compact) return false;
 	if (
-		!trimmed ||
+		compact.startsWith('javascript:') ||
+		compact.startsWith('vbscript:') ||
+		compact.startsWith('livescript:') ||
+		compact.startsWith('mocha:')
+	) {
+		return true;
+	}
+	if (compact.startsWith('data:')) {
+		return !SAFE_CSS_DATA_RE.test(compact);
+	}
+	return false;
+}
+
+function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
+	const trimmed = decodeCssEscapes(rawUrl, true).trim();
+	if (!trimmed) return trimmed;
+	if (isUnsafeCssUrl(trimmed)) return 'about:invalid';
+	if (
 		trimmed.startsWith('data:') ||
 		trimmed.startsWith('blob:') ||
 		trimmed.startsWith('#')
@@ -394,7 +516,8 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	}
 	if (!baseUrl) return trimmed;
 	try {
-		return new URL(trimmed, baseUrl).href;
+		const resolved = new URL(trimmed, baseUrl).href;
+		return isUnsafeCssUrl(resolved) ? 'about:invalid' : resolved;
 	} catch {
 		return trimmed;
 	}
@@ -405,45 +528,19 @@ export function rewriteCssUrls(
 	baseUrl?: string,
 	resolveUrl?: (rawUrl: string, baseUrl?: string) => string,
 ): string {
+	const normalized = decodeCssEscapes(value, false);
+	if (!/url\s*\(/i.test(normalized)) return normalized;
 	const resolver = resolveUrl ?? defaultResolveUrl;
-	return value.replace(
-		/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/gi,
-		(
-			_match,
-			dq: string | undefined,
-			sq: string | undefined,
-			bare: string | undefined,
-		) => {
-			const raw = dq ?? sq ?? bare ?? '';
-			const resolved = resolver(raw, baseUrl);
-			return `url("${resolved.replace(/"/g, '\\"')}")`;
-		},
-	);
-}
-
-/**
- * Remaps `:root`, `html`, and `body` selectors to `:host`, `.stomp-html`, and
- * `.stomp-body` without corrupting class names, IDs, or attribute selectors.
- */
-export function remapRootSelector(
-	selectorText: string,
-	htmlClass = 'stomp-html',
-	bodyClass = 'stomp-body',
-): string {
-	const htmlSel = `.${htmlClass}`;
-	const bodySel = `.${bodyClass}`;
-	let out = '';
+	const parts: string[] = [];
+	const len = normalized.length;
+	let lastCopy = 0;
 	let i = 0;
-	const len = selectorText.length;
 	let quote = '';
-	let attrDepth = 0;
 
 	while (i < len) {
-		const ch = selectorText[i];
+		const ch = normalized[i];
 		if (quote) {
-			out += ch;
 			if (ch === '\\' && i + 1 < len) {
-				out += selectorText[i + 1];
 				i += 2;
 				continue;
 			}
@@ -453,76 +550,222 @@ export function remapRootSelector(
 		}
 		if (ch === '"' || ch === "'") {
 			quote = ch;
-			out += ch;
+			i++;
+			continue;
+		}
+		if (
+			(ch === 'u' || ch === 'U') &&
+			(normalized[i + 1] === 'r' || normalized[i + 1] === 'R') &&
+			(normalized[i + 2] === 'l' || normalized[i + 2] === 'L') &&
+			normalized[i + 3] === '(' &&
+			(i === 0 || !/[A-Za-z0-9_-]/.test(normalized[i - 1]))
+		) {
+			let j = i + 4;
+			while (j < len && /\s/.test(normalized[j])) j++;
+			let raw: string;
+			let endIdx = -1;
+			if (j < len && (normalized[j] === '"' || normalized[j] === "'")) {
+				const q = normalized[j];
+				const strStart = j + 1;
+				j++;
+				while (j < len) {
+					if (normalized[j] === '\\' && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (normalized[j] === q) break;
+					j++;
+				}
+				raw = normalized.slice(strStart, j);
+				if (j < len && normalized[j] === q) j++;
+				while (j < len && /\s/.test(normalized[j])) j++;
+				if (j < len && normalized[j] === ')') {
+					endIdx = j + 1;
+				}
+			} else {
+				const rawStart = j;
+				let depth = 0;
+				while (j < len) {
+					const c = normalized[j];
+					if (c === '\\' && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (c === '(') {
+						depth++;
+					} else if (c === ')') {
+						if (depth === 0) {
+							endIdx = j + 1;
+							break;
+						}
+						depth--;
+					}
+					j++;
+				}
+				raw = normalized.slice(rawStart, j).trim();
+			}
+
+			if (endIdx !== -1) {
+				const resolved = isUnsafeCssUrl(raw)
+					? 'about:invalid'
+					: resolver(raw, baseUrl);
+				const safeResolved = isUnsafeCssUrl(resolved)
+					? 'about:invalid'
+					: resolved;
+				parts.push(
+					normalized.slice(lastCopy, i),
+					`url("${safeResolved.replace(/"/g, '\\"')}")`,
+				);
+				lastCopy = endIdx;
+				i = endIdx;
+				continue;
+			}
+		}
+		i++;
+	}
+
+	if (parts.length === 0) return normalized;
+	if (lastCopy < len) parts.push(normalized.slice(lastCopy));
+	return parts.join('');
+}
+
+/**
+ * Remaps `:root`, `html`, and `body` selectors to `:host`, `.stomp-html`, and
+ * `.stomp-body` without corrupting class names, IDs, or attribute selectors,
+ * and neutralizes `:host-context(...)` so guest CSS cannot probe host ancestors.
+ */
+export function remapRootSelector(
+	selectorText: string,
+	htmlClass = 'stomp-html',
+	bodyClass = 'stomp-body',
+): string {
+	const input = decodeCssEscapes(selectorText, false);
+	const htmlSel = `.${htmlClass}`;
+	const bodySel = `.${bodyClass}`;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let i = 0;
+	const len = input.length;
+	let quote = '';
+	let attrDepth = 0;
+
+	while (i < len) {
+		const ch = input[i];
+		if (quote) {
+			if (ch === '\\' && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (ch === quote) quote = '';
+			i++;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
 			i++;
 			continue;
 		}
 		if (ch === '[') {
 			attrDepth++;
-			out += ch;
 			i++;
 			continue;
 		}
 		if (ch === ']') {
 			if (attrDepth > 0) attrDepth--;
-			out += ch;
 			i++;
 			continue;
 		}
 		if (attrDepth > 0) {
-			out += ch;
 			i++;
 			continue;
 		}
 
-		// Match `:root` pseudo-class (not `::root`), mapping compound `:root.dark` to `.stomp-html.dark`.
-		const prevChar = i > 0 ? selectorText[i - 1] : '';
+		const prevChar = i > 0 ? input[i - 1] : '';
+
+		// Neutralize `:host-context(...)` so guest CSS cannot probe host document ancestors.
 		if (
 			ch === ':' &&
 			prevChar !== ':' &&
-			selectorText.slice(i, i + 5).toLowerCase() === ':root' &&
-			!/[A-Za-z0-9_-]/.test(selectorText[i + 5] ?? '')
+			input.slice(i, i + 14).toLowerCase() === ':host-context('
 		) {
-			const next = selectorText[i + 5] ?? '';
+			let j = i + 14;
+			let depth = 1;
+			let innerQuote = '';
+			while (j < len && depth > 0) {
+				const c = input[j];
+				if (innerQuote) {
+					if (c === '\\' && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (c === innerQuote) innerQuote = '';
+				} else if (c === '"' || c === "'") {
+					innerQuote = c;
+				} else if (c === '(') {
+					depth++;
+				} else if (c === ')') {
+					depth--;
+				}
+				j++;
+			}
+			parts.push(input.slice(lastCopy, i), ':not(*)');
+			lastCopy = j;
+			i = j;
+			continue;
+		}
+
+		// Match `:root` pseudo-class (not `::root`), mapping compound `:root.dark` to `.stomp-html.dark`.
+		if (
+			ch === ':' &&
+			prevChar !== ':' &&
+			input.slice(i, i + 5).toLowerCase() === ':root' &&
+			!/[A-Za-z0-9_-]/.test(input[i + 5] ?? '')
+		) {
+			const next = input[i + 5] ?? '';
 			const compounded =
 				next === '.' || next === '#' || next === '[' || next === ':';
-			out += compounded ? htmlSel : ':host';
+			parts.push(input.slice(lastCopy, i), compounded ? htmlSel : ':host');
+			lastCopy = i + 5;
 			i += 5;
 			continue;
 		}
 
 		// Match type selectors `html` and `body` only when not preceded by `.`, `#`, `:`, `-`, or an ident char.
-		const prev = i > 0 ? selectorText[i - 1] : '';
 		const canStartType =
-			!prev ||
-			prev === ' ' ||
-			prev === '\t' ||
-			prev === '\n' ||
-			prev === ',' ||
-			prev === '>' ||
-			prev === '+' ||
-			prev === '~' ||
-			prev === '(';
+			!prevChar ||
+			prevChar === ' ' ||
+			prevChar === '\t' ||
+			prevChar === '\n' ||
+			prevChar === ',' ||
+			prevChar === '>' ||
+			prevChar === '+' ||
+			prevChar === '~' ||
+			prevChar === '(';
 
 		if (canStartType) {
-			const lower4 = selectorText.slice(i, i + 4).toLowerCase();
-			const after4 = selectorText[i + 4] ?? '';
+			const lower4 = input.slice(i, i + 4).toLowerCase();
+			const after4 = input[i + 4] ?? '';
 			if (
 				(lower4 === 'html' || lower4 === 'body') &&
 				after4 !== '|' &&
 				!/[A-Za-z0-9_-]/.test(after4)
 			) {
-				out += lower4 === 'html' ? htmlSel : bodySel;
+				parts.push(
+					input.slice(lastCopy, i),
+					lower4 === 'html' ? htmlSel : bodySel,
+				);
+				lastCopy = i + 4;
 				i += 4;
 				continue;
 			}
 		}
 
-		out += ch;
 		i++;
 	}
 
-	return out;
+	if (parts.length === 0) return input;
+	if (lastCopy < len) parts.push(input.slice(lastCopy));
+	return parts.join('');
 }
 
 function unquoteFontFamily(name: string): string {
@@ -610,7 +853,10 @@ export function scopeCSS(
 			if (rule.type === 'at-rule') {
 				if (rule.name === 'import') {
 					const rawUrl = extractImportUrl(rule.prelude);
-					if (rawUrl) imports.push(resolver(rawUrl, options.baseUrl));
+					if (rawUrl && !isUnsafeCssUrl(rawUrl)) {
+						const resolved = resolver(rawUrl, options.baseUrl);
+						if (!isUnsafeCssUrl(resolved)) imports.push(resolved);
+					}
 				} else if (
 					rule.name === 'keyframes' ||
 					rule.name === '-webkit-keyframes'
@@ -694,7 +940,12 @@ export function scopeCSS(
 					`@${rule.name} ${rule.prelude} { ${emitRules(rule.block)} }`,
 				);
 			} else if (rule.rawBlock !== null) {
-				chunks.push(`@${rule.name} ${rule.prelude} { ${rule.rawBlock} }`);
+				const rawBlock = rewriteCssUrls(
+					rule.rawBlock,
+					options.baseUrl,
+					resolver,
+				);
+				chunks.push(`@${rule.name} ${rule.prelude} { ${rawBlock} }`);
 			} else {
 				chunks.push(`@${rule.name} ${rule.prelude};`);
 			}
@@ -702,8 +953,10 @@ export function scopeCSS(
 		return chunks.join('\n');
 	}
 
+	const escapedCss = emitRules(rules).replace(/<\/style/gi, '<\\/style');
+
 	return {
-		css: emitRules(rules),
+		css: escapedCss,
 		rules,
 		imports,
 		keyframes,

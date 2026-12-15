@@ -451,6 +451,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	/** @internal */
 	_observers: ObserverRegistration[] | null = null;
+	/** @internal */
+	_prevSibling: VirtualNode | null = null;
+	/** @internal */
+	_nextSibling: VirtualNode | null = null;
 
 	protected constructor(ownerDocument: VirtualDocument | null, nodeId: number) {
 		super();
@@ -494,17 +498,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	}
 
 	get previousSibling(): VirtualNode | null {
-		if (!this.parentNode) return null;
-		const idx = this.parentNode.childNodes.indexOf(this);
-		return idx > 0 ? this.parentNode.childNodes[idx - 1] : null;
+		return this._prevSibling;
 	}
 
 	get nextSibling(): VirtualNode | null {
-		if (!this.parentNode) return null;
-		const idx = this.parentNode.childNodes.indexOf(this);
-		return idx >= 0 && idx + 1 < this.parentNode.childNodes.length
-			? this.parentNode.childNodes[idx + 1]
-			: null;
+		return this._nextSibling;
 	}
 
 	get isConnected(): boolean {
@@ -591,10 +589,16 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			const prevSibling = refIndex > 0 ? this.childNodes[refIndex - 1] : null;
 			const nextSibling = referenceNode;
 
-			for (const child of moving) {
-				node.childNodes.splice(node.childNodes.indexOf(child), 1);
+			node.childNodes.length = 0;
+			for (let i = 0; i < moving.length; i++) {
+				const child = moving[i];
 				child.parentNode = this;
+				child._prevSibling = i === 0 ? prevSibling : moving[i - 1];
+				child._nextSibling =
+					i === moving.length - 1 ? nextSibling : moving[i + 1];
 			}
+			if (prevSibling) prevSibling._nextSibling = moving[0];
+			if (nextSibling) nextSibling._prevSibling = moving[moving.length - 1];
 			this.childNodes.splice(refIndex, 0, ...moving);
 
 			if (this.isConnected) {
@@ -643,6 +647,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const nextSibling = referenceNode;
 
 		node.parentNode = this;
+		node._prevSibling = prevSibling;
+		node._nextSibling = nextSibling;
+		if (prevSibling) prevSibling._nextSibling = node;
+		if (nextSibling) nextSibling._prevSibling = node;
 		this.childNodes.splice(refIndex, 0, node);
 
 		if (this.isConnected) {
@@ -682,13 +690,16 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (idx < 0) {
 			throw new Error('NotFoundError: child is not a child of this node');
 		}
-		const prevSibling = idx > 0 ? this.childNodes[idx - 1] : null;
-		const nextSibling =
-			idx + 1 < this.childNodes.length ? this.childNodes[idx + 1] : null;
+		const prevSibling = child._prevSibling;
+		const nextSibling = child._nextSibling;
 		const wasConnected = this.isConnected;
 		const doc = this._getOwningDocument();
 
 		this.childNodes.splice(idx, 1);
+		if (prevSibling) prevSibling._nextSibling = nextSibling;
+		if (nextSibling) nextSibling._prevSibling = prevSibling;
+		child._prevSibling = null;
+		child._nextSibling = null;
 		child.parentNode = null;
 
 		if (wasConnected) {
@@ -1370,25 +1381,19 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	get previousElementSibling(): VirtualElement | null {
-		if (!this.parentNode) return null;
-		const siblings = this.parentNode.childNodes;
-		const idx = siblings.indexOf(this);
-		for (let i = idx - 1; i >= 0; i--) {
-			if (siblings[i] instanceof VirtualElement) {
-				return siblings[i] as VirtualElement;
-			}
+		let cur = this._prevSibling;
+		while (cur) {
+			if (cur instanceof VirtualElement) return cur;
+			cur = cur._prevSibling;
 		}
 		return null;
 	}
 
 	get nextElementSibling(): VirtualElement | null {
-		if (!this.parentNode) return null;
-		const siblings = this.parentNode.childNodes;
-		const idx = siblings.indexOf(this);
-		for (let i = idx + 1; i < siblings.length; i++) {
-			if (siblings[i] instanceof VirtualElement) {
-				return siblings[i] as VirtualElement;
-			}
+		let cur = this._nextSibling;
+		while (cur) {
+			if (cur instanceof VirtualElement) return cur;
+			cur = cur._nextSibling;
 		}
 		return null;
 	}
@@ -1752,6 +1757,8 @@ export class VirtualDocument extends VirtualNode {
 		}
 		for (const child of this.childNodes) {
 			child.parentNode = null;
+			child._prevSibling = null;
+			child._nextSibling = null;
 		}
 		this.childNodes.length = 0;
 		this.idIndex.clear();
@@ -1787,6 +1794,8 @@ function replaceWithText(node: VirtualNode, value: string): void {
 
 	for (const child of removed) {
 		child.parentNode = null;
+		child._prevSibling = null;
+		child._nextSibling = null;
 		if (wasConnected) {
 			doc._onSubtreeDisconnected(child);
 			doc._emitMutation({
@@ -1969,11 +1978,19 @@ function decodeEntities(text: string): string {
 		) => {
 			if (hex) {
 				const cp = Number.parseInt(hex, 16);
-				return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+				if (!Number.isFinite(cp)) return full;
+				if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+					return '\uFFFD';
+				}
+				return String.fromCodePoint(cp);
 			}
 			if (dec) {
 				const cp = Number.parseInt(dec, 10);
-				return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+				if (!Number.isFinite(cp)) return full;
+				if (cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+					return '\uFFFD';
+				}
+				return String.fromCodePoint(cp);
 			}
 			if (
 				named &&
@@ -2004,16 +2021,17 @@ function escapeAttr(value: string): string {
 export function serializeNode(node: VirtualNode): string {
 	if (node instanceof VirtualText) {
 		const parent = node.parentElement;
-		if (
-			parent &&
-			(parent.localName === 'script' || parent.localName === 'style')
-		) {
-			return node.data;
+		if (parent && parent.localName === 'script') {
+			return node.data.replace(/<\/script/gi, '<\\/script');
+		}
+		if (parent && parent.localName === 'style') {
+			return node.data.replace(/<\/style/gi, '<\\/style');
 		}
 		return escapeText(node.data);
 	}
 	if (node instanceof VirtualComment) {
-		return `<!--${node.data}-->`;
+		const safe = node.data.replace(/--!?>/g, '--&gt;');
+		return `<!--${safe}-->`;
 	}
 	if (node instanceof VirtualElement) {
 		let out = `<${node.localName}`;
@@ -2116,6 +2134,7 @@ function parseHTMLInto(
 ): void {
 	const stack: VirtualNode[] = [container];
 	const len = html.length;
+	let lower: string | null = null;
 	let pos = 0;
 
 	while (pos < len) {
@@ -2126,7 +2145,7 @@ function parseHTMLInto(
 			RAW_TEXT_ELEMENTS.has(current.localName)
 		) {
 			const closeTag = `</${current.localName}`;
-			const lower = html.toLowerCase();
+			if (lower === null) lower = html.toLowerCase();
 			let endIdx = lower.indexOf(closeTag, pos);
 			if (endIdx < 0) endIdx = len;
 			if (endIdx > pos) {

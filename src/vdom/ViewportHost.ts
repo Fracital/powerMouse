@@ -11,7 +11,7 @@ import {
 	MutationRing,
 	type MutationCommand,
 } from './MutationRing';
-import { buildHostResetCSS, scopeCSS } from './ScopedCSS';
+import { buildHostResetCSS, rewriteCssUrls, scopeCSS } from './ScopedCSS';
 import {
 	VirtualCustomEvent,
 	VirtualDocument,
@@ -127,6 +127,108 @@ const DEFAULT_FORWARDED_EVENTS = [
 ];
 
 const NODE_ID_ATTR = 'data-stomp-nid';
+
+const INERT_TAGS = new Set([
+	'script',
+	'iframe',
+	'object',
+	'embed',
+	'style',
+	'link',
+	'base',
+	'meta',
+	'noscript',
+	'frame',
+	'frameset',
+	'applet',
+	'portal',
+	'foreignobject',
+	'animate',
+	'set',
+	'use',
+]);
+
+const SINGLE_URL_ATTRS = new Set([
+	'href',
+	'xlink:href',
+	'src',
+	'action',
+	'formaction',
+	'poster',
+	'data',
+]);
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
+
+function stripAsciiControlAndSpace(input: string): string {
+	let out = '';
+	for (let i = 0; i < input.length; i++) {
+		if (input.charCodeAt(i) > 0x20) out += input[i];
+	}
+	return out;
+}
+
+function isAsciiControlOrSpace(ch: string): boolean {
+	return ch.length > 0 && ch.charCodeAt(0) <= 0x20;
+}
+
+function isSafeUrlAttrValue(raw: string): boolean {
+	const compact = stripAsciiControlAndSpace(raw);
+	if (!compact || compact.startsWith('#')) return true;
+	const lower = compact.toLowerCase();
+	if (
+		lower.startsWith('http:') ||
+		lower.startsWith('https:') ||
+		lower.startsWith('mailto:') ||
+		lower.startsWith('tel:')
+	) {
+		return true;
+	}
+	if (lower.startsWith('data:')) {
+		return SAFE_DATA_IMAGE_RE.test(lower);
+	}
+	// Relative URL: no colon before the first '/', '?', or '#'.
+	const colonIdx = lower.indexOf(':');
+	if (colonIdx === -1) return true;
+	const slashIdx = lower.indexOf('/');
+	const queryIdx = lower.indexOf('?');
+	const hashIdx = lower.indexOf('#');
+	let firstDelim = lower.length;
+	if (slashIdx !== -1 && slashIdx < firstDelim) firstDelim = slashIdx;
+	if (queryIdx !== -1 && queryIdx < firstDelim) firstDelim = queryIdx;
+	if (hashIdx !== -1 && hashIdx < firstDelim) firstDelim = hashIdx;
+	return colonIdx > firstDelim;
+}
+
+function isSafeSrcsetAttrValue(raw: string): boolean {
+	// Parse comma-separated image candidates while respecting commas inside data: URLs.
+	const len = raw.length;
+	let i = 0;
+	while (i < len) {
+		while (i < len && (raw[i] === ',' || isAsciiControlOrSpace(raw[i]))) i++;
+		if (i >= len) break;
+		const urlStart = i;
+		while (i < len && !isAsciiControlOrSpace(raw[i])) {
+			if (raw[i] === ',') {
+				const soFar = stripAsciiControlAndSpace(
+					raw.slice(urlStart, i),
+				).toLowerCase();
+				// If this is a data: URL prefix (e.g. data:image/png;base64,), the comma is part of the URL.
+				if (soFar.startsWith('data:') && !soFar.includes(',')) {
+					i++;
+					continue;
+				}
+				break;
+			}
+			i++;
+		}
+		const urlToken = raw.slice(urlStart, i);
+		if (!isSafeUrlAttrValue(urlToken)) return false;
+		// Skip optional descriptor until next comma.
+		while (i < len && raw[i] !== ',') i++;
+	}
+	return true;
+}
 
 export function bridgeDocumentToRing(
 	doc: VirtualDocument,
@@ -395,13 +497,10 @@ export class ViewportHost {
 	private applyCommand(cmd: MutationCommand): boolean {
 		switch (cmd.op) {
 			case MUTATION_OP.CREATE_EL: {
+				if (cmd.nodeId === 0) return false;
 				const tag = cmd.tagName.toLowerCase();
-				// Remap html/body/head and inert executable/embedded tags inside the host ShadowRoot.
-				const isInert =
-					tag === 'script' ||
-					tag === 'iframe' ||
-					tag === 'object' ||
-					tag === 'embed';
+				// Remap html/body/head and inert executable/embedded/style tags inside the host ShadowRoot.
+				const isInert = INERT_TAGS.has(tag);
 				const hostTag =
 					tag === 'html' || tag === 'body' || tag === 'head'
 						? 'div'
@@ -423,6 +522,7 @@ export class ViewportHost {
 				return false;
 			}
 			case MUTATION_OP.CREATE_TEXT: {
+				if (cmd.nodeId === 0) return false;
 				const text = this.hostDoc.createTextNode(cmd.text);
 				this.nodes.set(cmd.nodeId, text);
 				return false;
@@ -432,23 +532,41 @@ export class ViewportHost {
 					HostDOMElementLike | undefined;
 				if (!node || node.nodeType !== 1) return false;
 				const attrLower = cmd.name.toLowerCase();
-				// Prevent guest DOM from overwriting node-id routing or executing host inline JS.
-				if (attrLower === this.nodeIdAttr || attrLower.startsWith('on')) {
-					return false;
-				}
+				// Prevent guest DOM from overwriting node-id routing, srcdoc, or executing host inline JS.
 				if (
-					(attrLower === 'href' ||
-						attrLower === 'src' ||
-						attrLower === 'action' ||
-						attrLower === 'formaction') &&
-					/^\s*javascript:/i.test(cmd.value)
+					attrLower === this.nodeIdAttr ||
+					attrLower === 'srcdoc' ||
+					attrLower.startsWith('on')
 				) {
 					return false;
+				}
+				if (SINGLE_URL_ATTRS.has(attrLower)) {
+					if (!isSafeUrlAttrValue(cmd.value)) return false;
+				} else if (attrLower === 'ping') {
+					let start = 0;
+					const val = cmd.value;
+					for (let j = 0; j <= val.length; j++) {
+						if (j === val.length || isAsciiControlOrSpace(val[j])) {
+							if (j > start && !isSafeUrlAttrValue(val.slice(start, j))) {
+								return false;
+							}
+							start = j + 1;
+						}
+					}
+				} else if (attrLower === 'srcset') {
+					if (!isSafeSrcsetAttrValue(cmd.value)) return false;
 				}
 				if (attrLower === 'class') {
 					const roleClass = this.rootRoles.get(cmd.nodeId);
 					const preserve = roleClass ? `${roleClass} ` : '';
 					node.className = `${preserve}${cmd.value}`.trim();
+				} else if (attrLower === 'style') {
+					const safeStyle = rewriteCssUrls(
+						cmd.value,
+						this.baseUrl,
+						this.resolveUrl,
+					);
+					node.setAttribute(cmd.name, safeStyle);
 				} else {
 					node.setAttribute(cmd.name, cmd.value);
 				}
@@ -510,12 +628,17 @@ export class ViewportHost {
 					if (!cmd.value) {
 						node.style.removeProperty(cmd.name);
 					} else {
-						const impMatch = /\s*!\s*important\s*$/i.exec(cmd.value);
+						const safeValue = rewriteCssUrls(
+							cmd.value,
+							this.baseUrl,
+							this.resolveUrl,
+						);
+						const impMatch = /\s*!\s*important\s*$/i.exec(safeValue);
 						if (impMatch) {
-							const cleanVal = cmd.value.slice(0, impMatch.index).trim();
+							const cleanVal = safeValue.slice(0, impMatch.index).trim();
 							node.style.setProperty(cmd.name, cleanVal, 'important');
 						} else {
-							node.style.setProperty(cmd.name, cmd.value);
+							node.style.setProperty(cmd.name, safeValue);
 						}
 					}
 				}

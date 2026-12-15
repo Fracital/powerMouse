@@ -187,6 +187,7 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 	const defineProperty = Object.defineProperty;
 	const RealmPromise = Promise;
 	const RealmTypeError = TypeError;
+	const RealmUint8Array = Uint8Array;
 	const StringCtor = String;
 	const NumberCtor = Number;
 
@@ -345,7 +346,16 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 						);
 					},
 					arrayBuffer() {
-						return new RealmPromise((res, rej) => readBytes(res, (m) => rej(new RealmTypeError(m))));
+						return new RealmPromise((res, rej) =>
+							readBytes(
+								(len, getByte) => {
+									const out = new RealmUint8Array(len);
+									for (let i = 0; i < len; i++) out[i] = getByte(i);
+									res(out.buffer);
+								},
+								(m) => rej(new RealmTypeError(m)),
+							),
+						);
 					},
 				});
 			},
@@ -474,7 +484,7 @@ function createEnvironmentBridge(
 					errCb: (m: string) => void,
 				) => void,
 				readBytes: (
-					okCb: (b: ArrayBuffer) => void,
+					okCb: (len: number, getByte: (i: number) => number) => void,
 					errCb: (m: string) => void,
 				) => void,
 			) => void,
@@ -498,9 +508,15 @@ function createEnvironmentBridge(
 							});
 						},
 						(okCb, errCb) => {
-							resp.arrayBuffer().then(okCb, (e) => {
-								errCb(e instanceof Error ? e.message : String(e));
-							});
+							resp.arrayBuffer().then(
+								(ab) => {
+									const u8 = new Uint8Array(ab);
+									okCb(u8.length, (i: number) => u8[i]);
+								},
+								(e) => {
+									errCb(e instanceof Error ? e.message : String(e));
+								},
+							);
 						},
 					);
 				},
@@ -696,10 +712,38 @@ export function createRealmBackend(
 	const backing: Record<string, unknown> =
 		initialSandbox ?? Object.create(null);
 
+	let enteringCompartment = false;
+	const runCompartment = (code: string): unknown => {
+		const runner = new Function(
+			'__scope__',
+			`with (__scope__) { return eval(${JSON.stringify(`'use strict';\n${code}`)}); }`,
+		) as (scope: Record<string, unknown>) => unknown;
+		enteringCompartment = true;
+		try {
+			return runner(compartmentGlobal);
+		} finally {
+			enteringCompartment = false;
+		}
+	};
+
+	const compartmentEval = (src: unknown): unknown => {
+		if (typeof src !== 'string') return src;
+		return runCompartment(src);
+	};
+
+	const compartmentFunction = function Function(...fnArgs: unknown[]): unknown {
+		const body = fnArgs.length > 0 ? String(fnArgs[fnArgs.length - 1]) : '';
+		const params = fnArgs
+			.slice(0, -1)
+			.map((p) => String(p))
+			.join(', ');
+		return runCompartment(`(function(${params}) { 'use strict'; ${body} })`);
+	};
+
 	const intrinsics: Record<string, unknown> = {
-		eval,
+		eval: compartmentEval,
 		Object,
-		Function,
+		Function: compartmentFunction,
 		Array,
 		String,
 		Number,
@@ -762,6 +806,10 @@ export function createRealmBackend(
 			return true;
 		},
 		get(target, prop, receiver) {
+			if (prop === 'eval' && enteringCompartment) {
+				enteringCompartment = false;
+				return eval;
+			}
 			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
 				return receiver;
 			}
@@ -798,13 +846,18 @@ export function createRealmBackend(
 			}
 			return new Function(
 				'__scope__',
-				`with (__scope__) { return eval(${JSON.stringify(code)}); }`,
+				`with (__scope__) { return eval(${JSON.stringify(`'use strict';\n${code}`)}); }`,
 			);
 		},
 		runCompiled(compiled: unknown): unknown {
-			return (compiled as (scope: Record<string, unknown>) => unknown)(
-				compartmentGlobal,
-			);
+			enteringCompartment = true;
+			try {
+				return (compiled as (scope: Record<string, unknown>) => unknown)(
+					compartmentGlobal,
+				);
+			} finally {
+				enteringCompartment = false;
+			}
 		},
 		evalRaw(code: string, filename?: string, prelowered?: boolean): unknown {
 			if (prelowered) {
@@ -813,14 +866,10 @@ export function createRealmBackend(
 				) => unknown;
 				return runner(compartmentGlobal);
 			}
-			// Run inside `with (__scope__)` so global reads/writes hit the
-			// compartment proxy and never leak onto host `globalThis`.
-			const runner = new Function(
-				'__scope__',
-				`with (__scope__) { return eval(${JSON.stringify(code)}); }`,
-			) as (scope: Record<string, unknown>) => unknown;
+			// Run inside `with (__scope__)` + strict IIFE so global reads/writes hit
+			// the compartment proxy and sloppy `this` never leaks host `globalThis`.
 			void filename;
-			return runner(compartmentGlobal);
+			return runCompartment(code);
 		},
 		createWrappedFunction(invoke, name, length) {
 			const wrapped = (...args: BoundaryValue[]): BoundaryValue =>
@@ -1017,6 +1066,17 @@ export class StompRealm {
 			);
 		}
 
+		if (
+			!this.environment.checkCSP({
+				directive: 'script-src',
+				text: sourceText,
+			})
+		) {
+			throw new TypeError(
+				`Blocked by virtual CSP (script-src) in StompRealm "${this.id}"`,
+			);
+		}
+
 		// L1 direct-string fast-path for repeated short scripts (<= 4 KiB).
 		if (sourceText.length <= 4096 && this.#backend.runCompiled) {
 			const l1 = this.#l1EvalCache.get(sourceText);
@@ -1031,17 +1091,6 @@ export class StompRealm {
 				}
 				return this.#membrane.wrapForHost(fastRes);
 			}
-		}
-
-		if (
-			!this.environment.checkCSP({
-				directive: 'script-src',
-				text: sourceText,
-			})
-		) {
-			throw new TypeError(
-				`Blocked by virtual CSP (script-src) in StompRealm "${this.id}"`,
-			);
 		}
 
 		this.#evaluations++;
@@ -1095,15 +1144,6 @@ export class StompRealm {
 					entry.prelowered,
 				);
 			} catch (thrown) {
-				if (this.#isRealmSyntaxError(thrown)) {
-					const msg =
-						thrown &&
-						typeof (thrown as { message?: unknown }).message === 'string'
-							? (thrown as { message: string }).message
-							: 'SyntaxError';
-					// eslint-disable-next-line preserve-caught-error -- ShadowRealm boundary forbids leaking cross-realm error objects via cause
-					throw new SyntaxError(msg);
-				}
 				throw this.#membrane.toHostError(thrown);
 			}
 		}
@@ -1272,11 +1312,6 @@ export class StompRealm {
 	#isRealmSyntaxError(error: unknown): boolean {
 		if (!error || typeof error !== 'object') return false;
 		if (error instanceof SyntaxError) return true;
-		if (error instanceof this.#backend.SyntaxErrorCtor) return true;
-		try {
-			return (error as { name?: unknown }).name === 'SyntaxError';
-		} catch {
-			return false;
-		}
+		return error instanceof this.#backend.SyntaxErrorCtor;
 	}
 }

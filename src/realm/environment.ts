@@ -184,6 +184,33 @@ export class VirtualCookieJar {
 		}
 	}
 
+	#isPublicSuffix(domain: string): boolean {
+		if (!domain.includes('.')) return true;
+		const commonMultiLabel = new Set([
+			'co.uk',
+			'org.uk',
+			'gov.uk',
+			'ac.uk',
+			'com.au',
+			'net.au',
+			'org.au',
+			'edu.au',
+			'co.jp',
+			'ne.jp',
+			'or.jp',
+			'com.br',
+			'co.nz',
+			'co.in',
+			'com.cn',
+			'co.za',
+			'com.mx',
+			'com.sg',
+			'com.hk',
+			'com.tw',
+		]);
+		return commonMultiLabel.has(domain);
+	}
+
 	#domainMatches(cookieDomain: string, hostname: string): boolean {
 		const normCookie = cookieDomain.toLowerCase().replace(/^\./, '');
 		const normHost = hostname.toLowerCase();
@@ -231,7 +258,10 @@ export class VirtualCookieJar {
 
 			if (attrName === 'domain' && attrVal) {
 				const candidate = attrVal.toLowerCase().replace(/^\./, '');
-				if (!this.#domainMatches(candidate, currentUrl.hostname)) {
+				if (
+					this.#isPublicSuffix(candidate) ||
+					!this.#domainMatches(candidate, currentUrl.hostname)
+				) {
 					return;
 				}
 				domain = candidate;
@@ -263,10 +293,20 @@ export class VirtualCookieJar {
 			}
 		}
 
+		const isSecureOrigin = currentUrl.protocol === 'https:';
+		// Non-HTTPS origins cannot set Secure cookies.
+		if (secure && !isSecureOrigin) {
+			return;
+		}
+
 		const key = this.#cookieKey(name, domain, path);
-		// Prevent document.cookie from overwriting an existing HttpOnly cookie.
+		// Prevent document.cookie from overwriting an existing HttpOnly cookie,
+		// and prevent non-HTTPS origins from overwriting existing Secure cookies.
 		const existing = this.#cookies.get(key);
 		if (!fromHttp && existing?.httpOnly) {
+			return;
+		}
+		if (existing?.secure && !isSecureOrigin) {
 			return;
 		}
 
@@ -801,7 +841,11 @@ export class RealmEnvironment {
 		if (this.#disposed) return;
 		globalThis.queueMicrotask(() => {
 			if (this.#disposed) return;
-			callback();
+			try {
+				callback();
+			} catch {
+				// Isolate guest microtask exceptions from host event loop.
+			}
 		});
 	}
 
@@ -812,16 +856,24 @@ export class RealmEnvironment {
 			const handle = globalThis.requestAnimationFrame((ts) => {
 				this.#rafs.delete(id);
 				if (this.#disposed) return;
-				callback(ts);
+				try {
+					callback(ts);
+				} catch {
+					// Isolate guest rAF exceptions from host event loop.
+				}
 			});
 			this.#rafs.set(id, { native: true, handle });
 		} else {
 			const handle = globalThis.setTimeout(() => {
 				this.#rafs.delete(id);
 				if (this.#disposed) return;
-				callback(
-					typeof performance !== 'undefined' ? performance.now() : Date.now(),
-				);
+				try {
+					callback(
+						typeof performance !== 'undefined' ? performance.now() : Date.now(),
+					);
+				} catch {
+					// Isolate guest rAF exceptions from host event loop.
+				}
 			}, 16);
 			this.#rafs.set(id, { native: false, handle });
 		}

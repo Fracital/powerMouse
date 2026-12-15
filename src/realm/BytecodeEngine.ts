@@ -59,6 +59,7 @@ export const OP = {
 	STORE_UPVALUE: 0x13,
 	LOAD_GLOBAL: 0x14,
 	STORE_GLOBAL: 0x15,
+	LOAD_THIS: 0x16,
 
 	GET_PROP_IC: 0x20,
 	SET_PROP: 0x21,
@@ -102,6 +103,7 @@ export const OP = {
 	JUMP_IF_FALSE: 0x61,
 	JUMP_IF_TRUE: 0x62,
 	LOOP_BACKEDGE: 0x63,
+	JUMP_IF_NOT_NULLISH: 0x64,
 
 	CALL: 0x70,
 	CALL_METHOD: 0x71,
@@ -110,6 +112,9 @@ export const OP = {
 	THROW: 0x74,
 	TRY_ENTER: 0x75,
 	TRY_EXIT: 0x76,
+	FINALLY_ENTER: 0x77,
+	FINALLY_EXIT: 0x78,
+	FINALLY_END: 0x79,
 	HALT: 0x7f,
 } as const;
 
@@ -1524,11 +1529,23 @@ function optimizeExpr(expr: Expr, c: AOTCounters): Expr {
 				c.foldedConstants++;
 				return left;
 			}
-			if (expr.op === '*' && right.type === 'Literal' && right.value === 1) {
+			if (
+				expr.op === '*' &&
+				right.type === 'Literal' &&
+				right.value === 1 &&
+				left.type === 'Literal' &&
+				typeof left.value === 'number'
+			) {
 				c.foldedConstants++;
 				return left;
 			}
-			if (expr.op === '*' && left.type === 'Literal' && left.value === 1) {
+			if (
+				expr.op === '*' &&
+				left.type === 'Literal' &&
+				left.value === 1 &&
+				right.type === 'Literal' &&
+				typeof right.value === 'number'
+			) {
 				c.foldedConstants++;
 				return right;
 			}
@@ -1715,11 +1732,20 @@ function optimizeStmtList(list: Stmt[], c: AOTCounters): Stmt[] {
 
 function emitJitExpr(expr: Expr, locals: Set<string>): string {
 	switch (expr.type) {
-		case 'Literal':
-			return expr.value === undefined
-				? 'undefined'
-				: JSON.stringify(expr.value);
+		case 'Literal': {
+			const v = expr.value;
+			if (v === undefined) return 'undefined';
+			if (typeof v === 'number') {
+				if (Object.is(v, -0)) return '(-0)';
+				if (Number.isNaN(v)) return 'NaN';
+				if (v === Infinity) return 'Infinity';
+				if (v === -Infinity) return '(-Infinity)';
+				return String(v);
+			}
+			return JSON.stringify(v);
+		}
 		case 'Ident':
+			if (expr.name === 'this') return 'this';
 			return locals.has(expr.name)
 				? expr.name
 				: `__stomp_env__[${JSON.stringify(expr.name)}]`;
@@ -1784,29 +1810,41 @@ function collectDeclaredLocals(stmts: Stmt[], out: Set<string>): void {
 	}
 }
 
-function emitJitStmt(stmt: Stmt, locals: Set<string>): string {
+function emitJitStmt(
+	stmt: Stmt,
+	locals: Set<string>,
+	isTopLevel = false,
+): string {
 	switch (stmt.type) {
 		case 'Empty':
 			return ';';
 		case 'ExprStmt':
 			return `${emitJitExpr(stmt.expr, locals)};`;
 		case 'VarDecl':
+			if (isTopLevel && stmt.kind === 'var') {
+				return stmt.decls
+					.map(
+						(d) =>
+							`__stomp_env__[${JSON.stringify(d.name)}] = ${d.init ? emitJitExpr(d.init, locals) : 'undefined'};`,
+					)
+					.join(' ');
+			}
 			return `${stmt.kind} ${stmt.decls.map((d) => (d.init ? `${d.name} = ${emitJitExpr(d.init, locals)}` : d.name)).join(', ')};`;
 		case 'Block':
-			return `{ ${stmt.body.map((s) => emitJitStmt(s, locals)).join(' ')} }`;
+			return `{ ${stmt.body.map((s) => emitJitStmt(s, locals, isTopLevel)).join(' ')} }`;
 		case 'If':
-			return `if (${emitJitExpr(stmt.test, locals)}) ${emitJitStmt(stmt.cons, locals)}${stmt.alt ? ` else ${emitJitStmt(stmt.alt, locals)}` : ''}`;
+			return `if (${emitJitExpr(stmt.test, locals)}) ${emitJitStmt(stmt.cons, locals, isTopLevel)}${stmt.alt ? ` else ${emitJitStmt(stmt.alt, locals, isTopLevel)}` : ''}`;
 		case 'While':
-			return `while (${emitJitExpr(stmt.test, locals)}) ${emitJitStmt(stmt.body, locals)}`;
+			return `while (${emitJitExpr(stmt.test, locals)}) ${emitJitStmt(stmt.body, locals, isTopLevel)}`;
 		case 'For': {
 			const init = stmt.init
 				? stmt.init.type === 'VarDecl'
-					? emitJitStmt(stmt.init, locals).slice(0, -1)
+					? emitJitStmt(stmt.init, locals, isTopLevel).slice(0, -1)
 					: emitJitExpr(stmt.init as Expr, locals)
 				: '';
 			const test = stmt.test ? emitJitExpr(stmt.test, locals) : '';
 			const update = stmt.update ? emitJitExpr(stmt.update, locals) : '';
-			return `for (${init}; ${test}; ${update}) ${emitJitStmt(stmt.body, locals)}`;
+			return `for (${init}; ${test}; ${update}) ${emitJitStmt(stmt.body, locals, isTopLevel)}`;
 		}
 		case 'Return':
 			return stmt.arg ? `return ${emitJitExpr(stmt.arg, locals)};` : 'return;';
@@ -1831,6 +1869,9 @@ function emitJitStmt(stmt: Stmt, locals: Set<string>): string {
 			inner.add(stmt.name);
 			for (const p of stmt.params) inner.add(p);
 			collectDeclaredLocals(stmt.body, inner);
+			if (isTopLevel) {
+				return `__stomp_env__[${JSON.stringify(stmt.name)}] = function ${stmt.name}(${stmt.params.join(', ')}) { ${stmt.body.map((s) => emitJitStmt(s, inner)).join(' ')} };`;
+			}
 			return `function ${stmt.name}(${stmt.params.join(', ')}) { ${stmt.body.map((s) => emitJitStmt(s, inner)).join(' ')} }`;
 		}
 	}
@@ -1866,6 +1907,7 @@ export interface CompiledBytecodeModule {
 	readonly functions: FunctionBytecode[];
 	readonly aot: AOTOptimizationStats;
 	readonly v8CachedData?: Uint8Array;
+	readonly trustedSource?: string;
 }
 
 interface LoopContext {
@@ -2139,14 +2181,19 @@ class FnCompiler {
 				this.emit(OP.THROW, stmt.line, stmt.col);
 				return;
 			case 'Try': {
-				this.emit(OP.TRY_ENTER, stmt.line, stmt.col);
-				const catchPatch = this.emitI32Placeholder();
-				for (const s of stmt.block) this.compileStmt(s);
-				this.emit(OP.TRY_EXIT);
-				this.emit(OP.JUMP);
-				const afterCatch = this.emitI32Placeholder();
-				this.patchI32(catchPatch, this.bytes.length);
+				let finallyPatch = -1;
+				if (stmt.finalizer) {
+					this.emit(OP.FINALLY_ENTER, stmt.line, stmt.col);
+					finallyPatch = this.emitI32Placeholder();
+				}
 				if (stmt.handlerBody) {
+					this.emit(OP.TRY_ENTER, stmt.line, stmt.col);
+					const catchPatch = this.emitI32Placeholder();
+					for (const s of stmt.block) this.compileStmt(s);
+					this.emit(OP.TRY_EXIT);
+					this.emit(OP.JUMP);
+					const afterCatch = this.emitI32Placeholder();
+					this.patchI32(catchPatch, this.bytes.length);
 					if (stmt.handlerParam) {
 						const lIdx = this.declareLocal(stmt.handlerParam);
 						this.emit(OP.STORE_LOCAL);
@@ -2154,12 +2201,15 @@ class FnCompiler {
 					}
 					this.emit(OP.POP);
 					for (const s of stmt.handlerBody) this.compileStmt(s);
+					this.patchI32(afterCatch, this.bytes.length);
 				} else {
-					this.emit(OP.POP);
+					for (const s of stmt.block) this.compileStmt(s);
 				}
-				this.patchI32(afterCatch, this.bytes.length);
 				if (stmt.finalizer) {
+					this.emit(OP.FINALLY_EXIT);
+					this.patchI32(finallyPatch, this.bytes.length);
 					for (const s of stmt.finalizer) this.compileStmt(s);
+					this.emit(OP.FINALLY_END);
 				}
 				return;
 			}
@@ -2222,6 +2272,10 @@ class FnCompiler {
 				}
 				return;
 			case 'Ident': {
+				if (expr.name === 'this') {
+					this.emit(OP.LOAD_THIS, expr.line, expr.col);
+					return;
+				}
 				const lIdx = this.resolveLocal(expr.name);
 				if (lIdx !== -1) {
 					this.emit(OP.LOAD_LOCAL, expr.line, expr.col);
@@ -2287,6 +2341,8 @@ class FnCompiler {
 				this.emit(OP.DUP);
 				if (expr.op === '&&') {
 					this.emit(OP.JUMP_IF_FALSE, expr.line, expr.col);
+				} else if (expr.op === '??') {
+					this.emit(OP.JUMP_IF_NOT_NULLISH, expr.line, expr.col);
 				} else {
 					this.emit(OP.JUMP_IF_TRUE, expr.line, expr.col);
 				}
@@ -2624,11 +2680,11 @@ export function compileToBytecode(
 	if (last && last.type === 'ExprStmt') {
 		const prefix = optAst
 			.slice(0, -1)
-			.map((s) => emitJitStmt(s, topLocals))
+			.map((s) => emitJitStmt(s, topLocals, true))
 			.join(' ');
 		jitSource = `${prefix} return (${emitJitExpr(last.expr, topLocals)});`;
 	} else {
-		jitSource = optAst.map((s) => emitJitStmt(s, topLocals)).join(' ');
+		jitSource = optAst.map((s) => emitJitStmt(s, topLocals, true)).join(' ');
 	}
 
 	functions[0] = {
@@ -2888,24 +2944,30 @@ export function deserializeEstg(
 		const deadBranchesEliminated = r.u32();
 		const peepholeEliminated = r.u32();
 		const fnCount = r.u32();
+		if (fnCount < 1 || fnCount > 65536) return null;
 		const functions: FunctionBytecode[] = [];
 		for (let f = 0; f < fnCount; f++) {
 			const name = r.str();
 			const paramCount = r.u32();
+			if (paramCount > 4096) return null;
 			const params: string[] = [];
 			for (let i = 0; i < paramCount; i++) params.push(r.str());
 			const localCount = r.u32();
+			if (localCount > 65536 || localCount < paramCount) return null;
 			const locals: string[] = [];
 			for (let i = 0; i < localCount; i++) locals.push(r.str());
 			const upCount = r.u32();
+			if (upCount > 65536) return null;
 			const upvalues: UpvalueDescriptor[] = [];
 			for (let i = 0; i < upCount; i++) {
 				upvalues.push({ isLocal: r.u8() === 1, index: r.u32() });
 			}
 			const gCount = r.u32();
+			if (gCount > 65536) return null;
 			const freeGlobals: string[] = [];
 			for (let i = 0; i < gCount; i++) freeGlobals.push(r.str());
 			const cCount = r.u32();
+			if (cCount > 65536) return null;
 			const constants: ConstantValue[] = [];
 			for (let i = 0; i < cCount; i++) {
 				const tag = r.u8();
@@ -2914,17 +2976,37 @@ export function deserializeEstg(
 				else if (tag === 2) constants.push(r.u8() === 1);
 				else if (tag === 3) constants.push(r.f64());
 				else if (tag === 4) constants.push(r.str());
-				else if (tag === 5) constants.push({ funcIndex: r.u32() });
-				else return null;
+				else if (tag === 5) {
+					const fi = r.u32();
+					if (fi >= fnCount) return null;
+					constants.push({ funcIndex: fi });
+				} else return null;
 			}
 			const code = r.bytes();
+			if (code.length > 4 * 1024 * 1024) return null;
 			const icSiteCount = r.u32();
+			if (icSiteCount > code.length || icSiteCount > 65536) return null;
 			const smCount = r.u32();
+			if (smCount > 262144) return null;
 			const sourceMap: Array<[number, number, number]> = [];
 			for (let i = 0; i < smCount; i++) {
 				sourceMap.push([r.u32(), r.u32(), r.u32()]);
 			}
-			const jitSource = r.str();
+			// Never execute untrusted jitSource from deserialized cachedData.
+			// Discard the serialized string; Tier 2 regenerates from expectedSource.
+			r.str();
+			if (
+				!validateBytecodeStream(
+					code,
+					locals.length,
+					upvalues.length,
+					freeGlobals.length,
+					constants.length,
+					icSiteCount,
+				)
+			) {
+				return null;
+			}
 			functions.push({
 				name,
 				params,
@@ -2935,7 +3017,7 @@ export function deserializeEstg(
 				code,
 				icSiteCount,
 				sourceMap,
-				jitSource,
+				jitSource: '',
 			});
 		}
 		let v8CachedData: Uint8Array | undefined;
@@ -2945,6 +3027,7 @@ export function deserializeEstg(
 		return {
 			filename,
 			sourceHash: expectedHash,
+			sourceByteLen: expectedBytes.length,
 			functions,
 			aot: {
 				originalOps,
@@ -2954,10 +3037,159 @@ export function deserializeEstg(
 				peepholeEliminated,
 			},
 			v8CachedData,
+			trustedSource: expectedSource,
 		};
 	} catch {
 		return null;
 	}
+}
+
+function validateBytecodeStream(
+	code: Uint8Array,
+	localCount: number,
+	upvalueCount: number,
+	globalCount: number,
+	constCount: number,
+	icSiteCount: number,
+): boolean {
+	let pc = 0;
+	const len = code.length;
+	const readU16 = (): number => {
+		if (pc + 2 > len) return -1;
+		const v = code[pc] | (code[pc + 1] << 8);
+		pc += 2;
+		return v;
+	};
+	const readI32 = (): number => {
+		if (pc + 4 > len) return -1;
+		const v =
+			code[pc] |
+			(code[pc + 1] << 8) |
+			(code[pc + 2] << 16) |
+			(code[pc + 3] << 24);
+		pc += 4;
+		return v;
+	};
+	while (pc < len) {
+		const op = code[pc++];
+		switch (op) {
+			case OP.PUSH_CONST: {
+				const idx = readU16();
+				if (idx < 0 || idx >= constCount) return false;
+				break;
+			}
+			case OP.LOAD_LOCAL:
+			case OP.STORE_LOCAL: {
+				const idx = readU16();
+				if (idx < 0 || idx >= localCount) return false;
+				break;
+			}
+			case OP.LOAD_UPVALUE:
+			case OP.STORE_UPVALUE: {
+				const idx = readU16();
+				if (idx < 0 || idx >= upvalueCount) return false;
+				break;
+			}
+			case OP.LOAD_GLOBAL:
+			case OP.STORE_GLOBAL: {
+				const idx = readU16();
+				if (idx < 0 || idx >= globalCount) return false;
+				break;
+			}
+			case OP.GET_PROP_IC: {
+				const c = readU16();
+				const ic = readU16();
+				if (c < 0 || c >= constCount || ic < 0 || ic >= icSiteCount)
+					return false;
+				break;
+			}
+			case OP.SET_PROP:
+			case OP.MAKE_CLOSURE: {
+				const c = readU16();
+				if (c < 0 || c >= constCount) return false;
+				break;
+			}
+			case OP.MAKE_ARRAY:
+			case OP.MAKE_OBJECT:
+			case OP.CALL:
+			case OP.CONSTRUCT: {
+				if (readU16() < 0) return false;
+				break;
+			}
+			case OP.CALL_METHOD: {
+				const c = readU16();
+				const ic = readU16();
+				const argc = readU16();
+				if (
+					c < 0 ||
+					c >= constCount ||
+					ic < 0 ||
+					ic >= icSiteCount ||
+					argc < 0
+				) {
+					return false;
+				}
+				break;
+			}
+			case OP.JUMP:
+			case OP.JUMP_IF_FALSE:
+			case OP.JUMP_IF_TRUE:
+			case OP.JUMP_IF_NOT_NULLISH:
+			case OP.LOOP_BACKEDGE:
+			case OP.TRY_ENTER:
+			case OP.FINALLY_ENTER: {
+				const target = readI32();
+				if (target < 0 || target > len) return false;
+				break;
+			}
+			case OP.PUSH_UNDEF:
+			case OP.PUSH_NULL:
+			case OP.PUSH_TRUE:
+			case OP.PUSH_FALSE:
+			case OP.POP:
+			case OP.DUP:
+			case OP.LOAD_THIS:
+			case OP.GET_ELEM:
+			case OP.SET_ELEM:
+			case OP.ADD:
+			case OP.SUB:
+			case OP.MUL:
+			case OP.DIV:
+			case OP.MOD:
+			case OP.POW:
+			case OP.BIT_AND:
+			case OP.BIT_OR:
+			case OP.BIT_XOR:
+			case OP.SHL:
+			case OP.SHR:
+			case OP.USHR:
+			case OP.EQ:
+			case OP.NEQ:
+			case OP.STRICT_EQ:
+			case OP.STRICT_NEQ:
+			case OP.LT:
+			case OP.LTE:
+			case OP.GT:
+			case OP.GTE:
+			case OP.IN:
+			case OP.INSTANCEOF:
+			case OP.NEG:
+			case OP.POS:
+			case OP.NOT:
+			case OP.BIT_NOT:
+			case OP.TYPEOF:
+			case OP.RETURN:
+			case OP.THROW:
+			case OP.TRY_EXIT:
+			case OP.FINALLY_EXIT:
+			case OP.FINALLY_END:
+			case OP.HALT:
+				break;
+			default:
+				return false;
+		}
+	}
+	return true;
 }
 
 // ---- Tier 1 Bytecode VM (with Per-Site Inline Caches) + Tier 2 JIT -----------
@@ -2972,23 +3204,80 @@ interface UpvalueCell {
 	value: unknown;
 }
 
+type JitInvoker = (
+	env: Record<string, unknown>,
+	thisArg: unknown,
+	args: unknown[],
+) => unknown;
+
 interface CompiledFnRuntime {
 	readonly fn: FunctionBytecode;
 	readonly icSites: Array<ICSite | null>;
 	hotness: number;
-	jitFn: ((env: Record<string, unknown>, ...args: unknown[]) => unknown) | null;
+	jitCache: WeakMap<object, JitInvoker>;
+	jitSource: string;
 	jitFailed: boolean;
+}
+
+interface ExecBudget {
+	steps: number;
+	maxSteps: number;
+	deadlineMs: number;
+}
+
+type PendingCompletion =
+	| { kind: 'normal' }
+	| { kind: 'return'; value: unknown }
+	| { kind: 'throw'; value: unknown };
+
+interface FinallyFrame {
+	readonly pc: number;
+	readonly tryDepth: number;
+}
+
+const REALM_TRAMPOLINE_CACHE = new WeakMap<
+	object,
+	(invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function
+>();
+
+function getRealmClosureWrapper(
+	env: Record<string, unknown>,
+):
+	| ((invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function)
+	| null {
+	const cached = REALM_TRAMPOLINE_CACHE.get(env);
+	if (cached) return cached;
+	const EnvFn = env.Function;
+	if (typeof EnvFn !== 'function') return null;
+	try {
+		const wrapper = (EnvFn as FunctionConstructor)(
+			'__inv__',
+			'return function() { var a = new Array(arguments.length); for (var i = 0; i < arguments.length; i++) a[i] = arguments[i]; return __inv__(this, a); };',
+		) as (invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function;
+		REALM_TRAMPOLINE_CACHE.set(env, wrapper);
+		return wrapper;
+	} catch {
+		return null;
+	}
 }
 
 export interface BytecodeEngineOptions {
 	hotThreshold?: number;
 	executionMode?: ExecutionMode;
+	maxInstructions?: number;
+}
+
+export interface BytecodeExecuteOptions {
+	timeoutMs?: number;
+	maxInstructions?: number;
+	compileJit?: (source: string) => (env: Record<string, unknown>) => unknown;
 }
 
 export class BytecodeEngine {
 	readonly module: CompiledBytecodeModule;
 	readonly hotThreshold: number;
 	readonly executionMode: ExecutionMode;
+	readonly maxInstructions: number;
 	readonly #runtimes: CompiledFnRuntime[];
 
 	#tier: ExecutionTier = 'bytecode';
@@ -2997,23 +3286,36 @@ export class BytecodeEngine {
 	#icMisses = 0;
 	#cachedDataHits = 0;
 	#cachedDataRejected = 0;
+	#derivedJitSources: string[] | null = null;
 
 	constructor(
 		module: CompiledBytecodeModule,
 		options: BytecodeEngineOptions = {},
 		fromCache = false,
 	) {
+		if (
+			!module ||
+			!Array.isArray(module.functions) ||
+			module.functions.length === 0
+		) {
+			throw new TypeError('Invalid compiled bytecode module: no functions');
+		}
 		this.module = module;
 		this.hotThreshold = Math.max(1, options.hotThreshold ?? 20);
 		this.executionMode = options.executionMode ?? 'tiered';
+		this.maxInstructions = options.maxInstructions ?? 50_000_000;
 		if (fromCache) this.#cachedDataHits = 1;
-		this.#runtimes = module.functions.map((fn) => ({
-			fn,
-			icSites: new Array<ICSite | null>(fn.icSiteCount).fill(null),
-			hotness: 0,
-			jitFn: null,
-			jitFailed: false,
-		}));
+		this.#runtimes = module.functions.map((fn) => {
+			const safeIc = Math.min(fn.icSiteCount, fn.code.length, 65536);
+			return {
+				fn,
+				icSites: new Array<ICSite | null>(safeIc).fill(null),
+				hotness: 0,
+				jitCache: new WeakMap(),
+				jitSource: fn.jitSource,
+				jitFailed: false,
+			};
+		});
 	}
 
 	markCachedDataRejected(): void {
@@ -3040,34 +3342,105 @@ export class BytecodeEngine {
 		};
 	}
 
-	execute(env: Record<string, unknown>): unknown {
-		return this.#invokeRuntime(0, env, [], []);
+	execute(
+		env: Record<string, unknown>,
+		options?: BytecodeExecuteOptions,
+	): unknown {
+		const budget: ExecBudget = {
+			steps: 0,
+			maxSteps: options?.maxInstructions ?? this.maxInstructions,
+			deadlineMs:
+				options?.timeoutMs !== undefined && options.timeoutMs > 0
+					? Date.now() + options.timeoutMs
+					: 0,
+		};
+		return this.#invokeRuntime(
+			0,
+			env,
+			[],
+			[],
+			env,
+			budget,
+			options?.compileJit,
+		);
 	}
 
-	#tryPromoteJit(rt: CompiledFnRuntime, isClosure: boolean): boolean {
-		if (this.executionMode === 'bytecode' || rt.jitFn || rt.jitFailed) {
-			return false;
+	#resolveTrustedJitSource(fnIndex: number, rt: CompiledFnRuntime): string {
+		if (rt.jitSource) return rt.jitSource;
+		// For deserialized ESTG cachedData, never trust binary jitSource:
+		// lazily regenerate from the SHA-256-verified expectedSource.
+		if (!this.#derivedJitSources && this.module.trustedSource) {
+			const fresh = compileToBytecode(
+				this.module.trustedSource,
+				this.module.filename,
+			);
+			this.#derivedJitSources = fresh
+				? fresh.functions.map((f) => f.jitSource)
+				: [];
+		}
+		const derived = this.#derivedJitSources?.[fnIndex] ?? '';
+		rt.jitSource = derived;
+		return derived;
+	}
+
+	#tryPromoteJit(
+		fnIndex: number,
+		rt: CompiledFnRuntime,
+		isClosure: boolean,
+		env: Record<string, unknown>,
+		compileJit?: (source: string) => (env: Record<string, unknown>) => unknown,
+	): JitInvoker | null {
+		if (this.executionMode === 'bytecode' || rt.jitFailed) {
+			return null;
+		}
+		const existing = rt.jitCache.get(env);
+		if (existing) return existing;
+		const src = this.#resolveTrustedJitSource(fnIndex, rt);
+		if (!src) {
+			rt.jitFailed = true;
+			return null;
 		}
 		try {
-			if (isClosure) {
-				const factory = new Function('__stomp_env__', rt.fn.jitSource) as (
-					env: Record<string, unknown>,
-				) => (...args: unknown[]) => unknown;
-				rt.jitFn = (env, ...args) => factory(env)(...args);
+			let compiled: (env: Record<string, unknown>) => unknown;
+			if (compileJit) {
+				compiled = compileJit(src);
+			} else if (typeof env.Function === 'function') {
+				compiled = (env.Function as FunctionConstructor)(
+					'__stomp_env__',
+					src,
+				) as (env: Record<string, unknown>) => unknown;
 			} else {
-				const fn = new Function('__stomp_env__', rt.fn.jitSource) as (
+				compiled = new Function('__stomp_env__', src) as (
 					env: Record<string, unknown>,
 				) => unknown;
-				rt.jitFn = (env) => fn(env);
 			}
+			let invoker: JitInvoker;
+			if (isClosure) {
+				invoker = (callEnv, thisArg, callArgs) => {
+					const fn = compiled(callEnv) as (...a: unknown[]) => unknown;
+					return Reflect.apply(fn, thisArg, callArgs);
+				};
+			} else {
+				invoker = (callEnv, thisArg) =>
+					Reflect.apply(compiled, thisArg, [callEnv]);
+			}
+			rt.jitCache.set(env, invoker);
 			this.#jitPromotions++;
 			this.#tier = 'jit';
-			return true;
+			return invoker;
 		} catch {
 			// Strict CSP (no unsafe-eval): stay on Tier 1 bytecode cleanly.
 			rt.jitFailed = true;
-			return false;
+			return null;
 		}
+	}
+
+	#makeTypeError(env: Record<string, unknown>, msg: string): Error {
+		const RealmTE = env.TypeError;
+		if (typeof RealmTE === 'function') {
+			return new (RealmTE as TypeErrorConstructor)(msg);
+		}
+		return new TypeError(msg);
 	}
 
 	#getPropWithIC(
@@ -3075,9 +3448,11 @@ export class BytecodeEngine {
 		icSlot: number,
 		obj: unknown,
 		prop: string,
+		env: Record<string, unknown>,
 	): unknown {
 		if (obj === null || obj === undefined) {
-			throw new TypeError(
+			throw this.#makeTypeError(
+				env,
 				`Cannot read properties of ${String(obj)} (reading '${prop}')`,
 			);
 		}
@@ -3097,27 +3472,66 @@ export class BytecodeEngine {
 		return target[prop];
 	}
 
+	#checkBudget(budget: ExecBudget, env: Record<string, unknown>): void {
+		budget.steps++;
+		if (budget.steps > budget.maxSteps) {
+			const RealmErr = env.RangeError;
+			if (typeof RealmErr === 'function') {
+				throw new (RealmErr as RangeErrorConstructor)(
+					'Script execution exceeded instruction budget',
+				);
+			}
+			throw new RangeError('Script execution exceeded instruction budget');
+		}
+		if (budget.deadlineMs > 0 && (budget.steps & 0x3ff) === 0) {
+			if (Date.now() > budget.deadlineMs) {
+				const RealmErr = env.Error;
+				if (typeof RealmErr === 'function') {
+					throw new (RealmErr as ErrorConstructor)(
+						'Script execution timed out.',
+					);
+				}
+				throw new Error('Script execution timed out.');
+			}
+		}
+	}
+
 	#invokeRuntime(
 		fnIndex: number,
 		env: Record<string, unknown>,
 		args: unknown[],
 		upvalues: UpvalueCell[],
+		thisArg: unknown,
+		budget: ExecBudget,
+		compileJit?: (source: string) => (env: Record<string, unknown>) => unknown,
 	): unknown {
 		const rt = this.#runtimes[fnIndex];
+		if (!rt) {
+			throw this.#makeTypeError(env, `Invalid function index ${fnIndex}`);
+		}
 		const fn = rt.fn;
 
-		// Fast path: already promoted to Tier 2 JIT (for closures without captured upvalues or top-level).
-		if (rt.jitFn && upvalues.length === 0) {
-			return rt.jitFn(env, ...args);
-		}
-
-		rt.hotness++;
-		if (
-			upvalues.length === 0 &&
-			rt.hotness >= this.hotThreshold &&
-			this.#tryPromoteJit(rt, fnIndex !== 0)
-		) {
-			return rt.jitFn!(env, ...args);
+		// Fast path: already promoted to Tier 2 JIT for this env (when no timeout budget requires step checks).
+		if (upvalues.length === 0 && budget.deadlineMs === 0) {
+			const cachedJit = rt.jitCache.get(env);
+			if (cachedJit) {
+				return cachedJit(env, thisArg, args);
+			}
+			rt.hotness++;
+			if (rt.hotness >= this.hotThreshold) {
+				const promoted = this.#tryPromoteJit(
+					fnIndex,
+					rt,
+					fnIndex !== 0,
+					env,
+					compileJit,
+				);
+				if (promoted) {
+					return promoted(env, thisArg, args);
+				}
+			}
+		} else {
+			rt.hotness++;
 		}
 
 		const locals: UpvalueCell[] = new Array(fn.locals.length);
@@ -3128,6 +3542,8 @@ export class BytecodeEngine {
 		const code = fn.code;
 		const stack: unknown[] = [];
 		const tryStack: number[] = [];
+		const finallyStack: FinallyFrame[] = [];
+		const pendingStack: PendingCompletion[] = [];
 		let pc = 0;
 
 		const readU16 = (): number => {
@@ -3144,6 +3560,14 @@ export class BytecodeEngine {
 			pc += 4;
 			return v;
 		};
+
+		const EnvObject =
+			typeof env.Object === 'function'
+				? (env.Object as ObjectConstructor)
+				: null;
+		const EnvArray =
+			typeof env.Array === 'function' ? (env.Array as ArrayConstructor) : null;
+		const closureWrapper = getRealmClosureWrapper(env);
 
 		while (pc < code.length) {
 			const op = code[pc++];
@@ -3192,11 +3616,14 @@ export class BytecodeEngine {
 						env[name] = stack[stack.length - 1];
 						break;
 					}
+					case OP.LOAD_THIS:
+						stack.push(thisArg);
+						break;
 					case OP.GET_PROP_IC: {
 						const prop = fn.constants[readU16()] as string;
 						const icSlot = readU16();
 						const obj = stack.pop();
-						stack.push(this.#getPropWithIC(rt, icSlot, obj, prop));
+						stack.push(this.#getPropWithIC(rt, icSlot, obj, prop, env));
 						break;
 					}
 					case OP.SET_PROP: {
@@ -3223,14 +3650,18 @@ export class BytecodeEngine {
 					}
 					case OP.MAKE_ARRAY: {
 						const len = readU16();
-						const arr = new Array<unknown>(len);
+						const arr: unknown[] = EnvArray
+							? new EnvArray(len)
+							: new Array<unknown>(len);
 						for (let i = len - 1; i >= 0; i--) arr[i] = stack.pop();
 						stack.push(arr);
 						break;
 					}
 					case OP.MAKE_OBJECT: {
 						const count = readU16();
-						const obj: Record<string, unknown> = {};
+						const obj: Record<string, unknown> = EnvObject
+							? (new EnvObject() as Record<string, unknown>)
+							: Object.create(null);
 						const pairs: Array<[string, unknown]> = new Array(count);
 						for (let i = count - 1; i >= 0; i--) {
 							const v = stack.pop();
@@ -3248,8 +3679,21 @@ export class BytecodeEngine {
 							u.isLocal ? locals[u.index] : upvalues[u.index],
 						);
 						const fnIdx = c.funcIndex;
-						const closure = (...callArgs: unknown[]): unknown =>
-							this.#invokeRuntime(fnIdx, env, callArgs, captured);
+						const inv = (callThis: unknown, callArgs: unknown[]): unknown =>
+							this.#invokeRuntime(
+								fnIdx,
+								env,
+								callArgs,
+								captured,
+								callThis,
+								budget,
+								compileJit,
+							);
+						const closure = closureWrapper
+							? closureWrapper(inv)
+							: function (this: unknown, ...callArgs: unknown[]): unknown {
+									return inv(this, callArgs);
+								};
 						stack.push(closure);
 						break;
 					}
@@ -3415,41 +3859,95 @@ export class BytecodeEngine {
 						if (stack.pop()) pc = target;
 						break;
 					}
+					case OP.JUMP_IF_NOT_NULLISH: {
+						const target = readI32();
+						const v = stack.pop();
+						if (v !== null && v !== undefined) pc = target;
+						break;
+					}
 					case OP.LOOP_BACKEDGE: {
 						const target = readI32();
+						this.#checkBudget(budget, env);
 						rt.hotness++;
-						if (upvalues.length === 0 && rt.hotness === this.hotThreshold) {
-							this.#tryPromoteJit(rt, fnIndex !== 0);
+						if (
+							upvalues.length === 0 &&
+							budget.deadlineMs === 0 &&
+							rt.hotness === this.hotThreshold
+						) {
+							this.#tryPromoteJit(fnIndex, rt, fnIndex !== 0, env, compileJit);
 						}
 						pc = target;
 						break;
 					}
 					case OP.CALL: {
+						this.#checkBudget(budget, env);
 						const argc = readU16();
-						const callArgs = new Array<unknown>(argc);
-						for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
-						const callee = stack.pop() as (...a: unknown[]) => unknown;
-						if (typeof callee !== 'function') {
-							throw new TypeError('Callee is not a function');
+						if (argc === 0) {
+							const callee = stack.pop() as () => unknown;
+							if (typeof callee !== 'function') {
+								throw this.#makeTypeError(env, 'Callee is not a function');
+							}
+							stack.push(callee.call(undefined));
+						} else if (argc === 1) {
+							const a0 = stack.pop();
+							const callee = stack.pop() as (x: unknown) => unknown;
+							if (typeof callee !== 'function') {
+								throw this.#makeTypeError(env, 'Callee is not a function');
+							}
+							stack.push(callee.call(undefined, a0));
+						} else if (argc === 2) {
+							const a1 = stack.pop();
+							const a0 = stack.pop();
+							const callee = stack.pop() as (x: unknown, y: unknown) => unknown;
+							if (typeof callee !== 'function') {
+								throw this.#makeTypeError(env, 'Callee is not a function');
+							}
+							stack.push(callee.call(undefined, a0, a1));
+						} else {
+							const callArgs = new Array<unknown>(argc);
+							for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
+							const callee = stack.pop() as (...a: unknown[]) => unknown;
+							if (typeof callee !== 'function') {
+								throw this.#makeTypeError(env, 'Callee is not a function');
+							}
+							stack.push(Reflect.apply(callee, undefined, callArgs));
 						}
-						stack.push(Reflect.apply(callee, undefined, callArgs));
 						break;
 					}
 					case OP.CALL_METHOD: {
+						this.#checkBudget(budget, env);
 						const prop = fn.constants[readU16()] as string;
 						const icSlot = readU16();
 						const argc = readU16();
-						const callArgs = new Array<unknown>(argc);
-						for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
-						const obj = stack.pop();
-						const method = this.#getPropWithIC(rt, icSlot, obj, prop);
-						if (typeof method !== 'function') {
-							throw new TypeError(`${prop} is not a function`);
+						if (argc === 0) {
+							const obj = stack.pop();
+							const method = this.#getPropWithIC(rt, icSlot, obj, prop, env);
+							if (typeof method !== 'function') {
+								throw this.#makeTypeError(env, `${prop} is not a function`);
+							}
+							stack.push((method as () => unknown).call(obj));
+						} else if (argc === 1) {
+							const a0 = stack.pop();
+							const obj = stack.pop();
+							const method = this.#getPropWithIC(rt, icSlot, obj, prop, env);
+							if (typeof method !== 'function') {
+								throw this.#makeTypeError(env, `${prop} is not a function`);
+							}
+							stack.push((method as (x: unknown) => unknown).call(obj, a0));
+						} else {
+							const callArgs = new Array<unknown>(argc);
+							for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
+							const obj = stack.pop();
+							const method = this.#getPropWithIC(rt, icSlot, obj, prop, env);
+							if (typeof method !== 'function') {
+								throw this.#makeTypeError(env, `${prop} is not a function`);
+							}
+							stack.push(Reflect.apply(method, obj, callArgs));
 						}
-						stack.push(Reflect.apply(method, obj, callArgs));
 						break;
 					}
 					case OP.CONSTRUCT: {
+						this.#checkBudget(budget, env);
 						const argc = readU16();
 						const callArgs = new Array<unknown>(argc);
 						for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
@@ -3457,8 +3955,17 @@ export class BytecodeEngine {
 						stack.push(Reflect.construct(ctor, callArgs));
 						break;
 					}
-					case OP.RETURN:
-						return stack.pop();
+					case OP.RETURN: {
+						const retVal = stack.pop();
+						if (finallyStack.length > 0) {
+							const ff = finallyStack.pop()!;
+							while (tryStack.length > ff.tryDepth) tryStack.pop();
+							pendingStack.push({ kind: 'return', value: retVal });
+							pc = ff.pc;
+							break;
+						}
+						return retVal;
+					}
 					case OP.THROW:
 						throw stack.pop();
 					case OP.TRY_ENTER:
@@ -3467,15 +3974,51 @@ export class BytecodeEngine {
 					case OP.TRY_EXIT:
 						tryStack.pop();
 						break;
+					case OP.FINALLY_ENTER:
+						finallyStack.push({ pc: readI32(), tryDepth: tryStack.length });
+						break;
+					case OP.FINALLY_EXIT:
+						finallyStack.pop();
+						pendingStack.push({ kind: 'normal' });
+						break;
+					case OP.FINALLY_END: {
+						const pending = pendingStack.pop();
+						if (pending) {
+							if (pending.kind === 'return') {
+								if (finallyStack.length > 0) {
+									const ff = finallyStack.pop()!;
+									while (tryStack.length > ff.tryDepth) tryStack.pop();
+									pendingStack.push(pending);
+									pc = ff.pc;
+								} else {
+									return pending.value;
+								}
+							} else if (pending.kind === 'throw') {
+								throw pending.value;
+							}
+						}
+						break;
+					}
 					case OP.HALT:
 						return stack.pop();
 					default:
 						throw new Error(`Unknown ESTG opcode 0x${op.toString(16)}`);
 				}
 			} catch (err) {
-				if (tryStack.length > 0) {
+				const topFinally =
+					finallyStack.length > 0
+						? finallyStack[finallyStack.length - 1]
+						: null;
+				if (
+					tryStack.length > 0 &&
+					(!topFinally || tryStack.length > topFinally.tryDepth)
+				) {
 					pc = tryStack.pop()!;
 					stack.push(err);
+				} else if (topFinally) {
+					finallyStack.pop();
+					pendingStack.push({ kind: 'throw', value: err });
+					pc = topFinally.pc;
 				} else {
 					throw err;
 				}

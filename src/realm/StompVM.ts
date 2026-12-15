@@ -99,7 +99,7 @@ export function isContext(obj: unknown): obj is StompVMContext {
  * a virtualized `RealmEnvironment`.
  */
 export function createContext(
-	sandbox: Record<string, unknown> = {},
+	sandbox: Record<string, unknown> = Object.create(null),
 	options: StompVMContextOptions = {},
 ): StompVMContext {
 	if (typeof sandbox !== 'object' || sandbox === null) {
@@ -107,6 +107,11 @@ export function createContext(
 	}
 	if (CONTEXT_REGISTRY.has(sandbox)) {
 		return sandbox;
+	}
+	// Strip host Object.prototype so vm.createContext(sandbox) never exposes
+	// host Object.prototype / host Function via `this.constructor.constructor`.
+	if (Object.getPrototypeOf(sandbox) === Object.prototype) {
+		Object.setPrototypeOf(sandbox, null);
 	}
 
 	const environment = new RealmEnvironment(options);
@@ -179,7 +184,7 @@ export class Script {
 		this.filename = options.filename ?? 'stomp-vm.js';
 		this.executionMode = options.executionMode ?? 'tiered';
 		const originalHash = hashContent(code);
-		const cacheKey = `${this.filename}\0${getRewriterId(options.rewriter)}\0${originalHash}`;
+		const cacheKey = `${this.filename}\0${this.executionMode}\0${getRewriterId(options.rewriter)}\0${originalHash}`;
 		this.contentHash = hashContent(cacheKey);
 
 		const existing = SCRIPT_COMPILE_CACHE.get(this.contentHash);
@@ -373,6 +378,9 @@ export class Script {
 			(this.executionMode === 'bytecode' || this.executionMode === 'tiered')
 		) {
 			let env = record.backend.globalObject;
+			let compileJit:
+				| ((source: string) => (e: Record<string, unknown>) => unknown)
+				| undefined;
 			if (record.backend.mode === 'vm') {
 				if (!record.vmGlobalThis) {
 					record.vmGlobalThis = record.backend.evalRaw(
@@ -381,8 +389,16 @@ export class Script {
 					) as Record<string, unknown>;
 				}
 				env = record.vmGlobalThis;
+				compileJit = (src: string) =>
+					record.backend.evalRaw(
+						`(function(__stomp_env__) { ${src} })`,
+						`${this.filename}:jit`,
+					) as (e: Record<string, unknown>) => unknown;
 			}
-			return this.#bytecodeEngine.execute(env);
+			return this.#bytecodeEngine.execute(env, {
+				timeoutMs: options?.timeout,
+				compileJit,
+			});
 		}
 
 		if (record.backend.mode === 'vm' && this.#entry.vmScript) {
@@ -402,7 +418,7 @@ export class Script {
 
 	/** Creates a fresh context from `sandbox` and runs the compiled script in it. */
 	runInNewContext(
-		sandbox: Record<string, unknown> = {},
+		sandbox: Record<string, unknown> = Object.create(null),
 		options?: StompVMRunOptions & StompVMContextOptions,
 	): unknown {
 		const ctx = createContext(sandbox, options);
@@ -432,7 +448,7 @@ export function runInContext(
 /** Compiles and runs `code` inside a new StompVM context. */
 export function runInNewContext(
 	code: string,
-	sandbox: Record<string, unknown> = {},
+	sandbox: Record<string, unknown> = Object.create(null),
 	options?: StompVMRunOptions & StompVMScriptOptions & StompVMContextOptions,
 ): unknown {
 	return new Script(code, options).runInNewContext(sandbox, options);

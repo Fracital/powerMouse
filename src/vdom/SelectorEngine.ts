@@ -97,11 +97,16 @@ function isWhitespace(ch: string): boolean {
 	return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
+const MAX_SELECTOR_NESTING_DEPTH = 32;
+
 class SelectorParser {
 	private pos = 0;
 	private readonly len: number;
 
-	constructor(private readonly input: string) {
+	constructor(
+		private readonly input: string,
+		private readonly depth = 0,
+	) {
 		this.len = input.length;
 	}
 
@@ -279,14 +284,23 @@ class SelectorParser {
 			if (name === 'nth-last-child') {
 				return { kind: 'nth-last-child', expr: parseNthExpr(arg) };
 			}
-			if (name === 'not') {
-				return { kind: 'not', selectors: parseSelectorList(arg) };
-			}
-			if (name === 'is') {
-				return { kind: 'is', selectors: parseSelectorList(arg) };
-			}
-			if (name === 'where') {
-				return { kind: 'where', selectors: parseSelectorList(arg) };
+			if (
+				name === 'not' ||
+				name === 'is' ||
+				name === 'where' ||
+				name === 'has'
+			) {
+				if (this.depth >= MAX_SELECTOR_NESTING_DEPTH) {
+					throw new SyntaxError('Selector nesting depth exceeded');
+				}
+				if (name === 'has') {
+					parseSelectorListInternal(arg, this.depth + 1);
+					return { kind: 'unknown', name };
+				}
+				return {
+					kind: name,
+					selectors: parseSelectorListInternal(arg, this.depth + 1),
+				};
 			}
 			return { kind: 'unknown', name };
 		}
@@ -472,25 +486,39 @@ export function matchesNth(index1Based: number, expr: NthExpr): boolean {
 	return diff < 0 && diff % a === 0;
 }
 
-export function parseSelectorList(selector: string): ComplexSelector[] {
+function parseSelectorListInternal(
+	selector: string,
+	depth: number,
+): ComplexSelector[] {
+	if (depth > MAX_SELECTOR_NESTING_DEPTH) {
+		throw new SyntaxError('Selector nesting depth exceeded');
+	}
 	const key = selector.trim();
 	if (!key) {
 		throw new SyntaxError('Empty selector');
 	}
-	if (selectorCache) {
-		const cached = selectorCache.get(key);
-		if (cached) return cached;
-	} else {
-		selectorCache = new Map();
+	if (depth === 0) {
+		if (selectorCache) {
+			const cached = selectorCache.get(key);
+			if (cached) return cached;
+		} else {
+			selectorCache = new Map();
+		}
 	}
 
-	const parsed = new SelectorParser(key).parseList();
-	if (selectorCache.size >= MAX_CACHE_SIZE) {
-		const firstKey = selectorCache.keys().next().value;
-		if (firstKey !== undefined) selectorCache.delete(firstKey);
+	const parsed = new SelectorParser(key, depth).parseList();
+	if (depth === 0 && selectorCache) {
+		if (selectorCache.size >= MAX_CACHE_SIZE) {
+			const firstKey = selectorCache.keys().next().value;
+			if (firstKey !== undefined) selectorCache.delete(firstKey);
+		}
+		selectorCache.set(key, parsed);
 	}
-	selectorCache.set(key, parsed);
 	return parsed;
+}
+
+export function parseSelectorList(selector: string): ComplexSelector[] {
+	return parseSelectorListInternal(selector, 0);
 }
 
 function compareSpecificity(a: Specificity, b: Specificity): number {
@@ -692,12 +720,31 @@ export function matchCompound(
 	return true;
 }
 
+function recordFailedMatch(
+	failed: Map<SelectorElement, Set<number>> | null,
+	el: SelectorElement,
+	index: number,
+): void {
+	if (!failed) return;
+	let set = failed.get(el);
+	if (!set) {
+		set = new Set();
+		failed.set(el, set);
+	}
+	set.add(index);
+}
+
 function matchComplexFrom(
 	el: SelectorElement,
 	selector: ComplexSelector,
 	index: number,
+	failed: Map<SelectorElement, Set<number>> | null,
 ): boolean {
+	if (failed?.get(el)?.has(index)) {
+		return false;
+	}
 	if (!matchCompound(el, selector.compounds[index])) {
+		recordFailedMatch(failed, el, index);
 		return false;
 	}
 	if (index === selector.compounds.length - 1) {
@@ -710,26 +757,46 @@ function matchComplexFrom(
 	switch (combinator) {
 		case '>': {
 			const parent = el.parentElement;
-			return parent !== null && matchComplexFrom(parent, selector, nextIndex);
+			if (
+				parent !== null &&
+				matchComplexFrom(parent, selector, nextIndex, failed)
+			) {
+				return true;
+			}
+			recordFailedMatch(failed, el, index);
+			return false;
 		}
 		case ' ': {
 			let ancestor = el.parentElement;
 			while (ancestor) {
-				if (matchComplexFrom(ancestor, selector, nextIndex)) return true;
+				if (matchComplexFrom(ancestor, selector, nextIndex, failed)) {
+					return true;
+				}
 				ancestor = ancestor.parentElement;
 			}
+			recordFailedMatch(failed, el, index);
 			return false;
 		}
 		case '+': {
 			const prev = el.previousElementSibling;
-			return prev !== null && matchComplexFrom(prev, selector, nextIndex);
+			if (
+				prev !== null &&
+				matchComplexFrom(prev, selector, nextIndex, failed)
+			) {
+				return true;
+			}
+			recordFailedMatch(failed, el, index);
+			return false;
 		}
 		case '~': {
 			let prev = el.previousElementSibling;
 			while (prev) {
-				if (matchComplexFrom(prev, selector, nextIndex)) return true;
+				if (matchComplexFrom(prev, selector, nextIndex, failed)) {
+					return true;
+				}
 				prev = prev.previousElementSibling;
 			}
+			recordFailedMatch(failed, el, index);
 			return false;
 		}
 	}
@@ -739,7 +806,11 @@ export function matchesComplex(
 	el: SelectorElement,
 	selector: ComplexSelector,
 ): boolean {
-	return matchComplexFrom(el, selector, 0);
+	const failed =
+		selector.compounds.length > 2
+			? new Map<SelectorElement, Set<number>>()
+			: null;
+	return matchComplexFrom(el, selector, 0, failed);
 }
 
 export function matchesParsedList(

@@ -141,79 +141,115 @@ export function encodeMutationCommand(cmd: MutationCommand): Uint8Array {
 	}
 }
 
+function assertPayloadBounds(
+	byteLength: number,
+	offset: number,
+	size: number,
+): void {
+	if (
+		size < 0 ||
+		offset < 0 ||
+		size > byteLength ||
+		offset > byteLength - size
+	) {
+		throw new RangeError('Truncated or out-of-bounds mutation payload');
+	}
+}
+
 export function decodeMutationCommand(payload: Uint8Array): MutationCommand {
-	const view = new DataView(
-		payload.buffer,
-		payload.byteOffset,
-		payload.byteLength,
-	);
+	const total = payload.byteLength;
+	if (total < 1) {
+		throw new RangeError('Empty mutation payload');
+	}
+	const view = new DataView(payload.buffer, payload.byteOffset, total);
 	const op = payload[0];
 	switch (op) {
 		case MUTATION_OP.CREATE_EL: {
+			assertPayloadBounds(total, 0, 9);
 			const nodeId = view.getUint32(1, true);
 			const len = view.getUint32(5, true);
+			assertPayloadBounds(total, 9, len);
 			const tagName = decodeUtf8(payload.subarray(9, 9 + len));
 			return { op, nodeId, tagName };
 		}
 		case MUTATION_OP.CREATE_TEXT: {
+			assertPayloadBounds(total, 0, 9);
 			const nodeId = view.getUint32(1, true);
 			const len = view.getUint32(5, true);
+			assertPayloadBounds(total, 9, len);
 			const text = decodeUtf8(payload.subarray(9, 9 + len));
 			return { op, nodeId, text };
 		}
 		case MUTATION_OP.SET_TEXT: {
+			assertPayloadBounds(total, 0, 9);
 			const nodeId = view.getUint32(1, true);
 			const len = view.getUint32(5, true);
+			assertPayloadBounds(total, 9, len);
 			const text = decodeUtf8(payload.subarray(9, 9 + len));
 			return { op, nodeId, text };
 		}
 		case MUTATION_OP.SET_ATTR: {
+			assertPayloadBounds(total, 0, 9);
 			const nodeId = view.getUint32(1, true);
 			const nameLen = view.getUint32(5, true);
+			assertPayloadBounds(total, 9, nameLen);
 			const name = decodeUtf8(payload.subarray(9, 9 + nameLen));
 			const valOff = 9 + nameLen;
+			assertPayloadBounds(total, valOff, 4);
 			const valLen = view.getUint32(valOff, true);
+			assertPayloadBounds(total, valOff + 4, valLen);
 			const value = decodeUtf8(
 				payload.subarray(valOff + 4, valOff + 4 + valLen),
 			);
 			return { op, nodeId, name, value };
 		}
 		case MUTATION_OP.SET_STYLE: {
+			assertPayloadBounds(total, 0, 9);
 			const nodeId = view.getUint32(1, true);
 			const nameLen = view.getUint32(5, true);
+			assertPayloadBounds(total, 9, nameLen);
 			const name = decodeUtf8(payload.subarray(9, 9 + nameLen));
 			const valOff = 9 + nameLen;
+			assertPayloadBounds(total, valOff, 4);
 			const valLen = view.getUint32(valOff, true);
+			assertPayloadBounds(total, valOff + 4, valLen);
 			const value = decodeUtf8(
 				payload.subarray(valOff + 4, valOff + 4 + valLen),
 			);
 			return { op, nodeId, name, value };
 		}
 		case MUTATION_OP.REMOVE_ATTR: {
+			assertPayloadBounds(total, 0, 9);
 			const nodeId = view.getUint32(1, true);
 			const len = view.getUint32(5, true);
+			assertPayloadBounds(total, 9, len);
 			const name = decodeUtf8(payload.subarray(9, 9 + len));
 			return { op, nodeId, name };
 		}
 		case MUTATION_OP.APPEND: {
+			assertPayloadBounds(total, 0, 9);
 			const parentId = view.getUint32(1, true);
 			const childId = view.getUint32(5, true);
 			return { op, parentId, childId };
 		}
 		case MUTATION_OP.REMOVE: {
+			assertPayloadBounds(total, 0, 9);
 			const parentId = view.getUint32(1, true);
 			const childId = view.getUint32(5, true);
 			return { op, parentId, childId };
 		}
 		case MUTATION_OP.INSERT_BEFORE: {
+			assertPayloadBounds(total, 0, 13);
 			const parentId = view.getUint32(1, true);
 			const childId = view.getUint32(5, true);
 			const refId = view.getUint32(9, true);
 			return { op, parentId, childId, refId };
 		}
 		case MUTATION_OP.SET_SHEET: {
+			assertPayloadBounds(total, 0, 9);
 			const sheetId = view.getUint32(1, true);
 			const len = view.getUint32(5, true);
+			assertPayloadBounds(total, 9, len);
 			const cssText = decodeUtf8(payload.subarray(9, 9 + len));
 			return { op, sheetId, cssText };
 		}
@@ -293,14 +329,25 @@ export class MutationRing {
 
 	constructor(options: MutationRingOptions = {}) {
 		if (options.sharedBuffer) {
+			if (options.sharedBuffer.byteLength <= HEADER_BYTES) {
+				throw new RangeError('SharedArrayBuffer too small for MutationRing');
+			}
 			this.mode = 'sab';
 			this.sharedBuffer = options.sharedBuffer;
 			this.header = new Int32Array(this.sharedBuffer, 0, HEADER_INTS);
 			this.ring = new Uint8Array(this.sharedBuffer, HEADER_BYTES);
+			const maxCap = this.ring.byteLength;
 			const existingCap = Atomics.load(this.header, IDX_CAPACITY);
-			this.capacity = existingCap > 0 ? existingCap : this.ring.byteLength;
-			if (existingCap === 0) {
+			this.capacity =
+				existingCap > 0 && existingCap <= maxCap ? existingCap : maxCap;
+			if (existingCap !== this.capacity) {
 				Atomics.store(this.header, IDX_CAPACITY, this.capacity);
+			}
+			const r = Atomics.load(this.header, IDX_READ);
+			const w = Atomics.load(this.header, IDX_WRITE);
+			if (r < 0 || r >= this.capacity || w < 0 || w >= this.capacity) {
+				Atomics.store(this.header, IDX_READ, 0);
+				Atomics.store(this.header, IDX_WRITE, 0);
 			}
 			return;
 		}
@@ -402,37 +449,46 @@ export class MutationRing {
 		const cap = this.capacity;
 		let read = Atomics.load(header, IDX_READ);
 		const write = Atomics.load(header, IDX_WRITE);
+		if (read < 0 || read >= cap || write < 0 || write >= cap) {
+			Atomics.store(header, IDX_READ, 0);
+			Atomics.store(header, IDX_WRITE, 0);
+			return [];
+		}
 		const out: MutationCommand[] = [];
 		const lenBuf = new Uint8Array(4);
 		const lenView = new DataView(lenBuf.buffer);
 
-		while (read !== write) {
-			const avail = (write - read + cap) % cap;
-			if (avail < 4) break;
-			const frameStart = read;
-			for (let i = 0; i < 4; i++) {
-				lenBuf[i] = ring[read];
-				read = (read + 1) % cap;
+		try {
+			while (read !== write) {
+				const avail = (write - read + cap) % cap;
+				if (avail < 4) {
+					read = write;
+					break;
+				}
+				for (let i = 0; i < 4; i++) {
+					lenBuf[i] = ring[read];
+					read = (read + 1) % cap;
+				}
+				const payloadLen = lenView.getUint32(0, true);
+				if (payloadLen === 0 || payloadLen > avail - 4) {
+					read = write;
+					break;
+				}
+				const payload = new Uint8Array(payloadLen);
+				const tailSpace = cap - read;
+				if (payloadLen <= tailSpace) {
+					payload.set(ring.subarray(read, read + payloadLen), 0);
+					read = (read + payloadLen) % cap;
+				} else {
+					payload.set(ring.subarray(read, cap), 0);
+					payload.set(ring.subarray(0, payloadLen - tailSpace), tailSpace);
+					read = payloadLen - tailSpace;
+				}
+				out.push(decodeMutationCommand(payload));
 			}
-			const payloadLen = lenView.getUint32(0, true);
-			if (payloadLen === 0 || payloadLen > avail - 4) {
-				read = frameStart;
-				break;
-			}
-			const payload = new Uint8Array(payloadLen);
-			const tailSpace = cap - read;
-			if (payloadLen <= tailSpace) {
-				payload.set(ring.subarray(read, read + payloadLen), 0);
-				read = (read + payloadLen) % cap;
-			} else {
-				payload.set(ring.subarray(read, cap), 0);
-				payload.set(ring.subarray(0, payloadLen - tailSpace), tailSpace);
-				read = payloadLen - tailSpace;
-			}
-			out.push(decodeMutationCommand(payload));
+		} finally {
+			Atomics.store(header, IDX_READ, read);
 		}
-
-		Atomics.store(header, IDX_READ, read);
 		return out;
 	}
 

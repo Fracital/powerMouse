@@ -12,6 +12,7 @@ export interface PoolWorkerLike {
 export interface WorkerPoolOptions {
 	maxActiveWorkers?: number;
 	freezeAfterMs?: number;
+	strictSiteIsolation?: boolean;
 	workerFactory?: (siteKey: string) => PoolWorkerLike;
 	onStateChange?: (
 		tabId: string,
@@ -47,6 +48,7 @@ export interface WorkerPoolStats {
 interface WorkerSlot {
 	id: number;
 	siteKey: string;
+	siteKeys: Set<string>;
 	worker: PoolWorkerLike;
 	tabs: Set<string>;
 }
@@ -90,6 +92,7 @@ function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
 export class WorkerPool {
 	readonly maxActiveWorkers: number;
 	readonly freezeAfterMs: number;
+	readonly strictSiteIsolation: boolean;
 
 	private readonly workerFactory: (siteKey: string) => PoolWorkerLike;
 	private readonly onStateChange?: (
@@ -114,6 +117,7 @@ export class WorkerPool {
 			options.maxActiveWorkers ?? defaultMaxWorkers(),
 		);
 		this.freezeAfterMs = Math.max(0, options.freezeAfterMs ?? 30_000);
+		this.strictSiteIsolation = options.strictSiteIsolation === true;
 		this.workerFactory = options.workerFactory ?? defaultWorkerFactory;
 		this.onStateChange = options.onStateChange;
 	}
@@ -310,9 +314,14 @@ export class WorkerPool {
 			this.evictBackgroundSlot();
 		}
 
-		// If still at capacity (all workers have ACTIVE tabs), multiplex onto the
-		// least-loaded existing worker instead of exceeding maxActiveWorkers.
+		// If still at capacity (all workers have ACTIVE tabs): under strictSiteIsolation
+		// refuse cross-origin multiplexing; otherwise multiplex onto the least-loaded worker.
 		if (this.slots.size >= this.maxActiveWorkers) {
+			if (this.strictSiteIsolation) {
+				throw new Error(
+					`WorkerPool capacity (${this.maxActiveWorkers}) reached under strictSiteIsolation for site '${record.siteKey}'`,
+				);
+			}
 			let leastLoaded: WorkerSlot | null = null;
 			for (const slot of this.slots.values()) {
 				if (!leastLoaded || slot.tabs.size < leastLoaded.tabs.size) {
@@ -321,6 +330,7 @@ export class WorkerPool {
 			}
 			if (leastLoaded) {
 				leastLoaded.tabs.add(record.tabId);
+				leastLoaded.siteKeys.add(record.siteKey);
 				record.slotId = leastLoaded.id;
 				this.siteToSlot.set(record.siteKey, leastLoaded.id);
 				return;
@@ -333,6 +343,7 @@ export class WorkerPool {
 		const slot: WorkerSlot = {
 			id,
 			siteKey: record.siteKey,
+			siteKeys: new Set([record.siteKey]),
 			worker,
 			tabs: new Set([record.tabId]),
 		};
@@ -381,8 +392,25 @@ export class WorkerPool {
 			slot.worker.terminate();
 			this.terminatedWorkerCount++;
 			this.slots.delete(slot.id);
-			if (this.siteToSlot.get(slot.siteKey) === slot.id) {
-				this.siteToSlot.delete(slot.siteKey);
+			for (const key of slot.siteKeys) {
+				if (this.siteToSlot.get(key) === slot.id) {
+					this.siteToSlot.delete(key);
+				}
+			}
+			slot.siteKeys.clear();
+		} else {
+			let hasOtherTabForSite = false;
+			for (const otherTabId of slot.tabs) {
+				if (this.tabs.get(otherTabId)?.siteKey === record.siteKey) {
+					hasOtherTabForSite = true;
+					break;
+				}
+			}
+			if (!hasOtherTabForSite) {
+				slot.siteKeys.delete(record.siteKey);
+				if (this.siteToSlot.get(record.siteKey) === slot.id) {
+					this.siteToSlot.delete(record.siteKey);
+				}
 			}
 		}
 	}
