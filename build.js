@@ -2027,6 +2027,13 @@ const builds = [
 		entryPoints: { direct: 'src/direct/index.ts' },
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
+		external: ['node:fs/promises', 'node:path', 'node:url'],
+	},
+	{
+		entryPoints: { holywisp: 'src/transport/holywisp.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+		external: ['node:fs/promises', 'node:path', 'node:url'],
 	},
 	{
 		entryPoints: { realm: 'src/realm/index.ts' },
@@ -2338,6 +2345,10 @@ if (dev) {
 			)
 			.map(run),
 	);
+	for (const wasmName of ['holywisp_tls.wasm', 'holywisp_tls.simd.wasm']) {
+		const srcWasm = resolve('node_modules/holywisp/wasm', wasmName);
+		if (existsSync(srcWasm)) await copyFile(srcWasm, `dist/${wasmName}`);
+	}
 	checkInputs();
 	await checkMemberNames();
 }

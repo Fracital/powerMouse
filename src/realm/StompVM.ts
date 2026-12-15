@@ -1,6 +1,15 @@
 // node:vm-compatible execution API backed by StompRealm's isolated realm
 // backends, virtualized RealmEnvironment, and content-hash compilation cache.
 
+import {
+	BytecodeEngine,
+	compileToBytecode,
+	deserializeEstg,
+	serializeEstg,
+	type BytecodeRuntimeStats,
+	type CompiledBytecodeModule,
+	type ExecutionMode,
+} from './BytecodeEngine';
 import { RealmEnvironment, type RealmEnvironmentOptions } from './environment';
 import {
 	createRealmBackend,
@@ -30,6 +39,14 @@ export interface StompVMContextOptions extends RealmEnvironmentOptions {
 export interface StompVMScriptOptions {
 	filename?: string;
 	rewriter?: StompRewriter;
+	/** Optional ESTG v1 binary cachedData buffer produced by `createCachedData()`. */
+	cachedData?: Uint8Array | ArrayBuffer;
+	/** When true, eagerly builds and caches an ESTG v1 binary buffer (plus V8 cachedData in Node). */
+	produceCachedData?: boolean;
+	/** Call + loop-backedge threshold before Tier 2 JIT promotion (default 20). */
+	hotThreshold?: number;
+	/** Execution engine mode: `'tiered'` (default), `'bytecode'` (zero eval/CSP safe), or `'native'`. */
+	executionMode?: ExecutionMode;
 }
 
 export interface StompVMRunOptions {
@@ -42,6 +59,7 @@ export type StompVMContext = Record<string, unknown>;
 interface ContextRecord {
 	readonly backend: RealmBackend;
 	readonly environment: RealmEnvironment;
+	vmGlobalThis?: Record<string, unknown>;
 	disposed: boolean;
 }
 
@@ -146,66 +164,185 @@ export class Script {
 	readonly filename: string;
 	readonly contentHash: string;
 	readonly cacheHit: boolean;
+	readonly cachedDataProduced: boolean;
+	readonly cachedDataRejected: boolean;
+	readonly executionMode: ExecutionMode;
 	readonly #entry: CompiledEntry;
+	readonly #bytecodeModule: CompiledBytecodeModule | null;
+	readonly #bytecodeEngine: BytecodeEngine | null;
+	#cachedDataBuffer: Uint8Array | null = null;
 
 	constructor(code: string, options: StompVMScriptOptions = {}) {
 		if (typeof code !== 'string') {
 			throw new TypeError('Script code must be a string');
 		}
 		this.filename = options.filename ?? 'stomp-vm.js';
+		this.executionMode = options.executionMode ?? 'tiered';
 		const originalHash = hashContent(code);
 		const cacheKey = `${this.filename}\0${getRewriterId(options.rewriter)}\0${originalHash}`;
 		this.contentHash = hashContent(cacheKey);
 
 		const existing = SCRIPT_COMPILE_CACHE.get(this.contentHash);
-		if (existing && existing.originalSource === code) {
+		const hasInputCachedData = options.cachedData !== undefined;
+
+		let entry: CompiledEntry;
+		if (existing && existing.originalSource === code && !hasInputCachedData) {
 			this.cacheHit = true;
-			this.#entry = existing;
-			return;
+			entry = existing;
+		} else {
+			const rewrittenOut = options.rewriter
+				? normalizeRewriterResult(
+						options.rewriter(code, {
+							type: 'script',
+							specifier: this.filename,
+						}),
+					)
+				: { code };
+			const rewritten = rewrittenOut.code;
+			const prelowered = rewrittenOut.prelowered === true;
+
+			this.cacheHit = Boolean(existing && existing.originalSource === code);
+			const vm = tryGetNodeVM();
+			let vmScript: InstanceType<NodeVMLike['Script']> | null = null;
+			let compiledFn: ((scope: Record<string, unknown>) => unknown) | null =
+				null;
+
+			// Validate/compile native handle when not in strict bytecode-only mode.
+			if (this.executionMode !== 'bytecode') {
+				if (vm) {
+					vmScript = new vm.Script(rewritten, { filename: this.filename });
+				} else {
+					compiledFn = prelowered
+						? (new Function('__stomp_env__', rewritten) as (
+								scope: Record<string, unknown>,
+							) => unknown)
+						: (new Function(
+								'__scope__',
+								`with (__scope__) { return eval(${JSON.stringify(rewritten)}); }`,
+							) as (scope: Record<string, unknown>) => unknown);
+				}
+			}
+
+			entry = {
+				source: rewritten,
+				originalSource: code,
+				originalHash,
+				prelowered,
+				vmScript,
+				compiledFn,
+			};
+			if (SCRIPT_COMPILE_CACHE.size >= MAX_SCRIPT_CACHE) {
+				const oldest = SCRIPT_COMPILE_CACHE.keys().next().value;
+				if (oldest !== undefined) {
+					SCRIPT_COMPILE_CACHE.delete(oldest);
+				}
+			}
+			SCRIPT_COMPILE_CACHE.set(this.contentHash, entry);
 		}
+		this.#entry = entry;
 
-		const rewrittenOut = options.rewriter
-			? normalizeRewriterResult(
-					options.rewriter(code, { type: 'script', specifier: this.filename }),
-				)
-			: { code };
-		const rewritten = rewrittenOut.code;
-		const prelowered = rewrittenOut.prelowered === true;
-
-		this.cacheHit = false;
-		const vm = tryGetNodeVM();
-		const vmScript = vm
-			? new vm.Script(rewritten, { filename: this.filename })
-			: null;
-
-		let compiledFn: ((scope: Record<string, unknown>) => unknown) | null = null;
-		if (!vmScript) {
-			compiledFn = prelowered
-				? (new Function('__stomp_env__', rewritten) as (
-						scope: Record<string, unknown>,
-					) => unknown)
-				: (new Function(
-						'__scope__',
-						`with (__scope__) { return eval(${JSON.stringify(rewritten)}); }`,
-					) as (scope: Record<string, unknown>) => unknown);
-		}
-
-		const entry: CompiledEntry = {
-			source: rewritten,
-			originalSource: code,
-			originalHash,
-			prelowered,
-			vmScript,
-			compiledFn,
-		};
-		if (SCRIPT_COMPILE_CACHE.size >= MAX_SCRIPT_CACHE) {
-			const oldest = SCRIPT_COMPILE_CACHE.keys().next().value;
-			if (oldest !== undefined) {
-				SCRIPT_COMPILE_CACHE.delete(oldest);
+		// Handle ESTG v1 cachedData deserialization or fresh AOT bytecode compilation.
+		let bcMod: CompiledBytecodeModule | null = null;
+		let rejected = false;
+		let fromCache = false;
+		if (options.cachedData !== undefined) {
+			bcMod = deserializeEstg(options.cachedData, entry.source);
+			if (bcMod) {
+				fromCache = true;
+			} else {
+				rejected = true;
 			}
 		}
-		SCRIPT_COMPILE_CACHE.set(this.contentHash, entry);
-		this.#entry = entry;
+
+		if (!bcMod && this.executionMode !== 'native') {
+			let v8Buf: Uint8Array | undefined;
+			if (
+				options.produceCachedData &&
+				entry.vmScript &&
+				typeof entry.vmScript.createCachedData === 'function'
+			) {
+				try {
+					const raw = entry.vmScript.createCachedData();
+					v8Buf = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+				} catch {
+					// Non-fatal if V8 cachedData unavailable.
+				}
+			}
+			bcMod = compileToBytecode(entry.source, this.filename, v8Buf);
+		}
+
+		this.cachedDataRejected = rejected;
+		this.#bytecodeModule = bcMod;
+		if (bcMod) {
+			const engine = new BytecodeEngine(
+				bcMod,
+				{
+					hotThreshold: options.hotThreshold,
+					executionMode: this.executionMode,
+				},
+				fromCache,
+			);
+			if (rejected) engine.markCachedDataRejected();
+			this.#bytecodeEngine = engine;
+		} else {
+			this.#bytecodeEngine = null;
+		}
+
+		if (options.produceCachedData && bcMod) {
+			this.#cachedDataBuffer = serializeEstg(bcMod);
+			this.cachedDataProduced = true;
+		} else {
+			this.cachedDataProduced = false;
+		}
+	}
+
+	/** Produces a portable ESTG v1 binary cachedData buffer (embedding V8 cachedData in Node). */
+	createCachedData(): Uint8Array {
+		if (this.#cachedDataBuffer) {
+			return new Uint8Array(this.#cachedDataBuffer);
+		}
+		let mod = this.#bytecodeModule;
+		if (!mod) {
+			let v8Buf: Uint8Array | undefined;
+			if (
+				this.#entry.vmScript &&
+				typeof this.#entry.vmScript.createCachedData === 'function'
+			) {
+				try {
+					const raw = this.#entry.vmScript.createCachedData();
+					v8Buf = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+				} catch {
+					// ignore
+				}
+			}
+			mod = compileToBytecode(this.#entry.source, this.filename, v8Buf);
+		}
+		if (!mod) {
+			throw new TypeError(
+				'Cannot produce ESTG cachedData for syntax outside the bytecode subset',
+			);
+		}
+		this.#cachedDataBuffer = serializeEstg(mod);
+		return new Uint8Array(this.#cachedDataBuffer);
+	}
+
+	/** Execution telemetry for AOT passes, Tier 1 IC hits, Tier 2 JIT promotions, and cachedData. */
+	stats(): BytecodeRuntimeStats {
+		if (this.#bytecodeEngine) {
+			return this.#bytecodeEngine.stats();
+		}
+		return {
+			tier: 'native',
+			aotOptimizedOps: 0,
+			jitPromotions: 0,
+			icHits: 0,
+			icMisses: 0,
+			cachedDataHits: 0,
+			cachedDataRejected: this.cachedDataRejected ? 1 : 0,
+			bytecodeSize: 0,
+			originalOps: 0,
+			optimizedOps: 0,
+		};
 	}
 
 	/** Runs the compiled script inside an existing StompVM context. */
@@ -229,6 +366,23 @@ export class Script {
 			})
 		) {
 			throw new TypeError('Blocked by virtual CSP (script-src)');
+		}
+
+		if (
+			this.#bytecodeEngine &&
+			(this.executionMode === 'bytecode' || this.executionMode === 'tiered')
+		) {
+			let env = record.backend.globalObject;
+			if (record.backend.mode === 'vm') {
+				if (!record.vmGlobalThis) {
+					record.vmGlobalThis = record.backend.evalRaw(
+						'globalThis',
+						'stomp-vm-global.js',
+					) as Record<string, unknown>;
+				}
+				env = record.vmGlobalThis;
+			}
+			return this.#bytecodeEngine.execute(env);
 		}
 
 		if (record.backend.mode === 'vm' && this.#entry.vmScript) {

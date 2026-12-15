@@ -57,6 +57,7 @@ import { stompPath } from '@sysce/stomp/path';
 import { StompRealm, createContext } from '@sysce/stomp/realm';
 import { VirtualDocument, ViewportHost, scopeCSS } from '@sysce/stomp/vdom';
 import { CDPBridge, registerDomCssDomains } from '@sysce/stomp/devtools';
+import { HolyWispTransport } from '@sysce/stomp/holywisp';
 
 export const path: string = stompPath;
 export const sandbox: string = DEFAULT_SANDBOX;
@@ -91,6 +92,7 @@ export const classes = [
 	VirtualDocument,
 	ViewportHost,
 	CDPBridge,
+	HolyWispTransport,
 ];
 export const finalStage = [createContext, scopeCSS, registerDomCssDomains];
 export const omnibox: typeof attachOmnibox = attachOmnibox;

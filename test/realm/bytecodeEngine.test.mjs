@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+const realmMod = await import('../../dist/realm.mjs');
+const {
+	BytecodeEngine,
+	compileToBytecode,
+	createContext,
+	deserializeEstg,
+	disposeContext,
+	ESTG_MAGIC,
+	ESTG_VERSION,
+	Script,
+	serializeEstg,
+} = realmMod;
+
+describe('StompVM cachedData (ESTG v1) and BytecodeEngine AOT + Tiered JIT', () => {
+	it('produces valid ESTG v1 cachedData, reloads with zero re-parse, and rejects tampered/mismatched data', () => {
+		const source = `
+			var total = 0;
+			for (var i = 1; i <= 10; i++) {
+				total += i;
+			}
+			total;
+		`;
+		const s1 = new Script(source, {
+			filename: 'sum.js',
+			produceCachedData: true,
+			executionMode: 'bytecode',
+		});
+		assert.equal(s1.cachedDataProduced, true);
+		assert.equal(s1.cachedDataRejected, false);
+
+		const cached = s1.createCachedData();
+		assert.ok(cached instanceof Uint8Array);
+		assert.equal(cached[0], ESTG_MAGIC[0]);
+		assert.equal(cached[1], ESTG_MAGIC[1]);
+		assert.equal(cached[2], ESTG_MAGIC[2]);
+		assert.equal(cached[3], ESTG_MAGIC[3]);
+		const view = new DataView(
+			cached.buffer,
+			cached.byteOffset,
+			cached.byteLength,
+		);
+		assert.equal(view.getUint32(4, true), ESTG_VERSION);
+
+		// Reload from valid cachedData
+		const s2 = new Script(source, {
+			filename: 'sum.js',
+			cachedData: cached,
+			executionMode: 'bytecode',
+		});
+		assert.equal(s2.cachedDataRejected, false);
+		assert.equal(s2.stats().cachedDataHits, 1);
+
+		const ctx = createContext({});
+		assert.equal(s2.runInContext(ctx), 55);
+		disposeContext(ctx);
+
+		// Tampered byte in payload must be rejected
+		const tampered = new Uint8Array(cached);
+		tampered[tampered.length - 1] ^= 0xff;
+		const sTampered = new Script(source, {
+			filename: 'sum.js',
+			cachedData: tampered,
+			executionMode: 'bytecode',
+		});
+		assert.equal(sTampered.cachedDataRejected, true);
+		assert.equal(sTampered.stats().cachedDataRejected, 1);
+
+		// Source mismatch (different SHA-256) must be rejected
+		const sMismatch = new Script(`${source}\n/* changed */`, {
+			filename: 'sum.js',
+			cachedData: cached,
+			executionMode: 'bytecode',
+		});
+		assert.equal(sMismatch.cachedDataRejected, true);
+
+		// Direct serialize/deserialize round-trip check
+		const mod = compileToBytecode(source, 'sum.js');
+		assert.ok(mod !== null);
+		const bin = serializeEstg(mod);
+		assert.ok(deserializeEstg(bin, source) !== null);
+		assert.equal(deserializeEstg(bin, 'other'), null);
+	});
+
+	it('applies real AOT constant folding and dead-branch elimination that reduce op count', () => {
+		const source = `
+			var x = 10 + 20 * 3 + (4 << 2);
+			if (false) {
+				var dead1 = 1 + 2 + 3 + 4 + 5;
+				var dead2 = dead1 * 99;
+			} else {
+				var live = true ? (100 - 14) : 9999;
+			}
+			while (false) {
+				x = x + 1;
+			}
+			x + live;
+		`;
+		const mod = compileToBytecode(source, 'aot.js');
+		assert.ok(mod !== null);
+		assert.ok(
+			mod.aot.foldedConstants >= 4,
+			`expected >=4 folded constants, got ${mod.aot.foldedConstants}`,
+		);
+		assert.ok(
+			mod.aot.deadBranchesEliminated >= 3,
+			`expected >=3 dead branches eliminated, got ${mod.aot.deadBranchesEliminated}`,
+		);
+		assert.ok(
+			mod.aot.optimizedOps < mod.aot.originalOps,
+			`expected optimizedOps (${mod.aot.optimizedOps}) < originalOps (${mod.aot.originalOps})`,
+		);
+
+		const engine = new BytecodeEngine(mod, { executionMode: 'bytecode' });
+		const env = {};
+		assert.equal(engine.execute(env), 172);
+		assert.ok(engine.stats().aotOptimizedOps > 0);
+	});
+
+	it('executes Tier 1 bytecode VM accurately for closures, objects, arrays, ICs, loops, try/catch, and virtualized globals', () => {
+		const source = `
+			function makeCounter(start) {
+				var count = start;
+				return function(step) {
+					count += step;
+					return count;
+				};
+			}
+			var inc = makeCounter(10);
+			var a = inc(5);
+			var b = inc(7);
+
+			var items = [{ v: 3 }, { v: 7 }, { v: 11 }, { v: 19 }];
+			var sum = 0;
+			for (var i = 0; i < items.length; i++) {
+				if (i === 1) continue;
+				sum += items[i].v;
+			}
+
+			var caught = '';
+			try {
+				throw 'boom-err';
+			} catch (e) {
+				caught = e;
+			}
+
+			hostMultiplier * (a + b + sum) + ':' + caught;
+		`;
+		const script = new Script(source, { executionMode: 'bytecode' });
+		const ctx = createContext({ hostMultiplier: 2 });
+		const out = script.runInContext(ctx);
+		// a=15, b=22, sum=3+11+19=33 => 2 * (15 + 22 + 33) = 140
+		assert.equal(out, '140:boom-err');
+		const st = script.stats();
+		assert.equal(st.tier, 'bytecode');
+		assert.equal(st.jitPromotions, 0);
+		assert.ok(st.icHits > 0, `expected IC hits > 0, got ${st.icHits}`);
+		disposeContext(ctx);
+	});
+
+	it('promotes hot bytecode functions to Tier 2 JIT at hotThreshold with identical results', () => {
+		const source = `
+			function fibIter(n) {
+				var a = 0;
+				var b = 1;
+				for (var i = 0; i < n; i++) {
+					var t = a + b;
+					a = b;
+					b = t;
+				}
+				return a;
+			}
+			var acc = 0;
+			for (var k = 0; k < 25; k++) {
+				acc += fibIter(20);
+			}
+			acc;
+		`;
+		const bcOnly = new Script(source, { executionMode: 'bytecode' });
+		const tiered = new Script(source, {
+			executionMode: 'tiered',
+			hotThreshold: 5,
+		});
+
+		const ctx1 = createContext({});
+		const ctx2 = createContext({});
+		const bcRes = bcOnly.runInContext(ctx1);
+		const jitRes = tiered.runInContext(ctx2);
+
+		assert.equal(bcRes, 25 * 6765);
+		assert.equal(jitRes, bcRes);
+		assert.equal(tiered.stats().tier, 'jit');
+		assert.ok(tiered.stats().jitPromotions >= 1);
+
+		// Second call runs on promoted Tier 2 JIT path
+		assert.equal(tiered.runInContext(ctx2), bcRes);
+		disposeContext(ctx1);
+		disposeContext(ctx2);
+	});
+});

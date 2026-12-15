@@ -260,34 +260,81 @@ export class CallableMembrane {
 						`StompRealm "${this.#realm.id}" has been disposed`,
 					);
 				}
-				// Wrap arguments from destination -> source. Reject raw objects with
-				// a destination TypeError before entering the source realm.
-				const wrappedArgs: BoundaryValue[] = new Array(args.length);
-				for (let i = 0; i < args.length; i++) {
-					const arg = args[i];
-					if (isBoundaryPrimitive(arg)) {
-						wrappedArgs[i] = arg;
-					} else if (typeof arg === 'function') {
-						wrappedArgs[i] =
-							direction === 'realm-to-host'
-								? this.wrapForRealm(arg)
-								: this.wrapForHost(arg);
-					} else {
-						throw new destination.TypeErrorCtor(
-							'StompRealm boundary violation: arguments must be primitives or callable functions',
-						);
-					}
-				}
-
+				// Zero-allocation fast paths for 0/1/2/3 primitive arguments.
+				const argc = args.length;
 				let result: unknown;
-				try {
-					// Per TC39 ShadowRealm spec, WrappedFunction always invokes the target
-					// with `undefined` as `this` so receiver objects cannot cross realms.
-					result = Reflect.apply(target, undefined, wrappedArgs);
-				} catch (thrown) {
-					throw direction === 'realm-to-host'
-						? this.toHostError(thrown)
-						: this.toRealmError(thrown);
+				if (argc === 0) {
+					try {
+						result = (target as () => unknown)();
+					} catch (thrown) {
+						throw direction === 'realm-to-host'
+							? this.toHostError(thrown)
+							: this.toRealmError(thrown);
+					}
+				} else if (argc === 1 && isBoundaryPrimitive(args[0])) {
+					try {
+						result = (target as (a: unknown) => unknown)(args[0]);
+					} catch (thrown) {
+						throw direction === 'realm-to-host'
+							? this.toHostError(thrown)
+							: this.toRealmError(thrown);
+					}
+				} else if (
+					argc === 2 &&
+					isBoundaryPrimitive(args[0]) &&
+					isBoundaryPrimitive(args[1])
+				) {
+					try {
+						result = (target as (a: unknown, b: unknown) => unknown)(
+							args[0],
+							args[1],
+						);
+					} catch (thrown) {
+						throw direction === 'realm-to-host'
+							? this.toHostError(thrown)
+							: this.toRealmError(thrown);
+					}
+				} else if (
+					argc === 3 &&
+					isBoundaryPrimitive(args[0]) &&
+					isBoundaryPrimitive(args[1]) &&
+					isBoundaryPrimitive(args[2])
+				) {
+					try {
+						result = (
+							target as (a: unknown, b: unknown, c: unknown) => unknown
+						)(args[0], args[1], args[2]);
+					} catch (thrown) {
+						throw direction === 'realm-to-host'
+							? this.toHostError(thrown)
+							: this.toRealmError(thrown);
+					}
+				} else {
+					// General path: wrap arguments from destination -> source. Reject raw
+					// objects with a destination TypeError before entering the source realm.
+					const wrappedArgs: BoundaryValue[] = new Array(argc);
+					for (let i = 0; i < argc; i++) {
+						const arg = args[i];
+						if (isBoundaryPrimitive(arg)) {
+							wrappedArgs[i] = arg;
+						} else if (typeof arg === 'function') {
+							wrappedArgs[i] =
+								direction === 'realm-to-host'
+									? this.wrapForRealm(arg)
+									: this.wrapForHost(arg);
+						} else {
+							throw new destination.TypeErrorCtor(
+								'StompRealm boundary violation: arguments must be primitives or callable functions',
+							);
+						}
+					}
+					try {
+						result = Reflect.apply(target, undefined, wrappedArgs);
+					} catch (thrown) {
+						throw direction === 'realm-to-host'
+							? this.toHostError(thrown)
+							: this.toRealmError(thrown);
+					}
 				}
 
 				if (isBoundaryPrimitive(result)) {

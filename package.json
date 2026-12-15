@@ -27,7 +27,9 @@
 	},
 	"type": "module",
 	"sideEffects": [
-		"./demo/public/tor-client/shared.mjs"
+		"./demo/public/tor-client/shared.mjs",
+		"./src/inject/dom/closeGap.ts",
+		"./src/inject/dom/longEntryNatives.ts"
 	],
 	"main": "./dist/controller.mjs",
 	"types": "./dist/types/controller/index.d.ts",
@@ -52,6 +54,10 @@
 			"types": "./dist/types/direct/index.d.ts",
 			"default": "./dist/direct.mjs"
 		},
+		"./holywisp": {
+			"types": "./dist/types/transport/holywisp.d.ts",
+			"default": "./dist/holywisp.mjs"
+		},
 		"./realm": {
 			"types": "./dist/types/realm/index.d.ts",
 			"default": "./dist/realm.mjs"
@@ -64,6 +70,8 @@
 			"types": "./dist/types/devtools/index.d.ts",
 			"default": "./dist/devtools.mjs"
 		},
+		"./holywisp_tls.wasm": "./dist/holywisp_tls.wasm",
+		"./holywisp_tls.simd.wasm": "./dist/holywisp_tls.simd.wasm",
 		"./core.wasm": "./dist/core.wasm",
 		"./path": {
 			"types": "./lib/index.d.cts",
@@ -121,7 +129,7 @@
 		"eslint-config-prettier": "^10.1.0",
 		"express": "^5.1.0",
 		"globals": "^17.14.0",
-		"holywisp": "0.5.3",
+		"holywisp": "0.5.6-nightly.202612150315.g6dc6058",
 		"playwright-core": "1.65.1",
 		"prettier": "^3.10.1",
 		"rimraf": "^6.0.1",

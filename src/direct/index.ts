@@ -16,6 +16,10 @@ import {
 	obfuscateId,
 } from '../domObfuscate';
 import type { JsRewriter, ModuleSource } from '../rewriter/index';
+import {
+	HolyWispTransport,
+	type HolyWispTransportOptions,
+} from '../transport/holywisp';
 import { compileModule, compileModuleSync } from '../wasm/module';
 import type { DirectLocation } from './access';
 import {
@@ -78,8 +82,12 @@ export interface DirectRequestInfo {
 }
 
 export interface DirectLoaderOptions {
-	/** Active ProxyTransport (Epoxy / Libcurl / RemoteTransport) */
-	transport: ProxyTransport;
+	/** Active ProxyTransport (Epoxy / Libcurl / HolyWisp / RemoteTransport). Omit when passing `wisp`. */
+	transport?: ProxyTransport;
+	/** Built-in Wisp endpoint URL; creates a managed HolyWispTransport when `transport` is omitted. */
+	wisp?: string;
+	/** Additional options forwarded to HolyWispTransport when `wisp` is used. */
+	wispOptions?: Omit<HolyWispTransportOptions, 'wisp'>;
 	/** Optional core.wasm source (Module, BufferSource, URL, Response) for JS rewriting */
 	wasm?: ModuleSource;
 	/** Optional pre-created JsRewriter instance (overrides `wasm`) */
@@ -392,6 +400,7 @@ class DirectLoaderImpl implements DirectLoader {
 	private windowEvals = new WeakMap<Window, (code: unknown) => unknown>();
 	private rawIframeNames = new WeakMap<HTMLIFrameElement, string>();
 	private frameGenerations = new WeakMap<HTMLIFrameElement, number>();
+	private ownedTransport: HolyWispTransport | null = null;
 	private bridge: DirectHostBridge;
 
 	constructor(
@@ -400,7 +409,18 @@ class DirectLoaderImpl implements DirectLoader {
 		syncRewriter: SyncRewriter | null,
 		asyncWorker: AsyncRewriter | null,
 	) {
-		this.transport = options.transport;
+		if (options.transport) {
+			this.transport = options.transport;
+		} else if (options.wisp) {
+			const managed = new HolyWispTransport({
+				...(options.wispOptions ?? {}),
+				wisp: options.wisp,
+			});
+			this.ownedTransport = managed;
+			this.transport = managed;
+		} else {
+			throw new TypeError('DirectLoader requires either `transport` or `wisp`');
+		}
 		this.externalRewriter = externalRewriter;
 		this.syncRewriter = syncRewriter;
 		this.asyncWorker = asyncWorker;
@@ -1582,6 +1602,10 @@ class DirectLoaderImpl implements DirectLoader {
 	dispose(): void {
 		this.cache.clear();
 		this.cookies.clear();
+		if (this.ownedTransport) {
+			this.ownedTransport.close();
+			this.ownedTransport = null;
+		}
 		if (this.asyncWorker) {
 			this.asyncWorker.dispose();
 			this.asyncWorker = null;

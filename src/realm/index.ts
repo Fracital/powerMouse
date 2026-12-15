@@ -3,6 +3,26 @@
 // zero workers, zero DOM writes, and zero global mutations.
 
 export {
+	BytecodeEngine,
+	compileToBytecode,
+	deserializeEstg,
+	ESTG_MAGIC,
+	ESTG_VERSION,
+	OP,
+	serializeEstg,
+	sha256Bytes,
+	type AOTOptimizationStats,
+	type BytecodeEngineOptions,
+	type BytecodeRuntimeStats,
+	type CompiledBytecodeModule,
+	type ConstantValue,
+	type ExecutionMode,
+	type ExecutionTier,
+	type FunctionBytecode,
+	type UpvalueDescriptor,
+} from './BytecodeEngine';
+
+export {
 	CallableMembrane,
 	createHostMembraneAdapter,
 	extractSafeErrorMessage,

@@ -57,11 +57,21 @@ Location: `src/realm/` (`index.ts`, `StompRealm.ts`, `StompVM.ts`, `membrane.ts`
    - `options.rewriter`: optional JS/module rewriter hook (default: Estrogen / `rust/rwjs` when network-loaded, direct fast path when trusted/local).
    - `dispose()`: deterministic teardown that cancels all realm timers, aborts in-flight fetches, and releases references for immediate GC.
 
-2. **`StompVM` (`node:vm` and V8 context semantics):**
+2. **`StompVM` (`node:vm` and V8 `cachedData` semantics):**
    - `createContext(sandbox?, options?)`: creates a virtualized realm-backed context with isolated intrinsics (`Object`, `Array`, `Promise`, `Uint8Array`, etc.).
    - `isContext(obj)`: checks whether an object is a StompVM context.
-   - `new Script(code, options?)`: parses/compiles once (caching rewritten output or Estrogen IR keyed by content hash) and supports `runInContext(ctx)`, `runInNewContext(sandbox)`, `runInThisContext()`.
+   - `new Script(code, options?)`: parses/compiles once (caching rewritten output + compiled handles keyed by pre-rewrite content hash) and supports `runInContext(ctx)`, `runInNewContext(sandbox)`, `runInThisContext()`, `createCachedData(): Uint8Array`, `cachedDataProduced`, `cachedDataRejected`, and `stats()`.
+   - Options: `{ filename, rewriter, cachedData, produceCachedData, hotThreshold, executionMode }` where `executionMode` is `'tiered'` (default), `'bytecode'` (zero `eval` / strict CSP safe), or `'native'`.
    - `runInNewContext(code, sandbox?, options?)` / `runInContext(code, ctx, options?)`.
+
+3. **Bytecode engine (`src/realm/BytecodeEngine.ts`): `ESTG` v1 `cachedData`, AOT optimizer, Tier 1 IC VM, and Tier 2 JIT:**
+   - **`ESTG` v1 binary envelope (`56`-byte O(1) header + binary payload, aligned with `estrogen` `9c3cf47`):**
+     - Bytes `0..4`: ASCII magic `"ESTG"` (`0x45 0x53 0x54 0x47`), bytes `4..8`: `u32 LE` version (`1`), bytes `8..12`: `u32 LE` flags (`HAS_V8_CACHE`, `HAS_BYTECODE`, `HAS_AOT_HEADER`), bytes `12..16`: `u32 LE` payload length, bytes `16..24`: `u64 LE` source byte length, bytes `24..56`: raw 32-byte SHA-256 of source, bytes `56..`: payload + 4-byte FNV-1a trailer.
+     - Payload holds AOT optimization counters, function table (params, locals, upvalues, free-global slots, tagged constant pool, compact opcode stream, IC site count, source map, AOT-lowered JIT source), and optional embedded Node V8 `vm.Script.createCachedData()` bytes.
+     - Any magic, version, length, checksum, or SHA-256 mismatch rejects the buffer (`cachedDataRejected === true`) and falls back cleanly to a fresh compile.
+   - **AOT optimization passes (`compileToBytecode`):** constant folding, algebraic/boolean simplification, dead-branch and unreachable-code elimination, and lexical local/upvalue/free-global slot resolution.
+   - **Tier 1 bytecode VM (`BytecodeEngine`):** stack-based interpreter executing `ESTG` v1 opcodes with zero `eval`/`new Function` requirement, per-site Inline Cache (`GET_PROP_IC` / `CALL_METHOD`) tracking `icHits` and `icMisses`, and per-function call + `LOOP_BACKEDGE` hotness counters.
+   - **Tier 2 JIT promotion:** once a function crosses `hotThreshold` calls or loop backedges (default `20`), `BytecodeEngine` promotes it just-in-time from its AOT-optimized, `with`-free IR (`__stomp_env__.<name>`) into a specialized native function compiled by host V8 Maglev/TurboFan, tracking `jitPromotions` and `tier: 'jit'`. Under strict CSP where `new Function` is blocked, it stays on Tier 1 bytecode without throwing.
 
 ### Execution speed rule (in-browser vs offline)
 

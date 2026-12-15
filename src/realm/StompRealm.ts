@@ -86,6 +86,7 @@ export interface StompRealmStats {
 	readonly cacheHits: number;
 	readonly cacheMisses: number;
 	readonly cacheSize: number;
+	readonly l1CacheSize: number;
 	readonly environment: RealmEnvironmentStats;
 }
 
@@ -98,13 +99,14 @@ export interface NodeVMLike {
 	isContext(obj: unknown): boolean;
 	Script: new (
 		code: string,
-		options?: { filename?: string },
+		options?: { filename?: string; cachedData?: Uint8Array | ArrayBuffer },
 	) => {
 		runInContext(
 			context: Record<string, unknown>,
 			options?: { timeout?: number },
 		): unknown;
 		runInThisContext(options?: { timeout?: number }): unknown;
+		createCachedData?: () => Uint8Array;
 	};
 }
 
@@ -258,17 +260,50 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 		}
 	};
 
+	const defineLazyGlobal = (key, factory) => {
+		try {
+			defineProperty(g, key, {
+				configurable: true,
+				enumerable: true,
+				get() {
+					const val = factory();
+					try {
+						defineProperty(g, key, {
+							value: val,
+							writable: true,
+							configurable: true,
+							enumerable: true,
+						});
+					} catch {}
+					return val;
+				},
+				set(val) {
+					try {
+						defineProperty(g, key, {
+							value: val,
+							writable: true,
+							configurable: true,
+							enumerable: true,
+						});
+					} catch {}
+				},
+			});
+		} catch {
+			// Skip unforgeable host Window properties (e.g. location/document in iframe mode).
+		}
+	};
+
 	if (!('window' in g)) defineGlobal('window', g);
 	if (!('self' in g)) defineGlobal('self', g);
-	defineGlobal('location', locationObj);
-	defineGlobal('document', documentObj);
-	defineGlobal('localStorage', makeStorage('local'));
-	defineGlobal('sessionStorage', makeStorage('session'));
-	defineGlobal('console', consoleObj);
+	defineLazyGlobal('location', () => locationObj);
+	defineLazyGlobal('document', () => documentObj);
+	defineLazyGlobal('localStorage', () => makeStorage('local'));
+	defineLazyGlobal('sessionStorage', () => makeStorage('session'));
+	defineLazyGlobal('console', () => consoleObj);
 
 	// Wrap fetch in a realm-native Promise + realm-native Response facade so no
 	// host Promise or host Response prototype can cross into guest code.
-	defineGlobal('fetch', (input, init) => new RealmPromise((resolve, reject) => {
+	defineLazyGlobal('fetch', () => (input, init) => new RealmPromise((resolve, reject) => {
 		const urlStr = typeof input === 'string'
 			? input
 			: (input && typeof input === 'object' && typeof input.href === 'string')
@@ -318,26 +353,26 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 		);
 	}));
 
-	defineGlobal('setTimeout', (fn, delay, ...args) => safeCall(bridge.setTimeout, fn, NumberCtor(delay || 0), args));
-	defineGlobal('clearTimeout', (id) => safeCall(bridge.clearTimeout, NumberCtor(id)));
-	defineGlobal('setInterval', (fn, delay, ...args) => safeCall(bridge.setInterval, fn, NumberCtor(delay || 0), args));
-	defineGlobal('clearInterval', (id) => safeCall(bridge.clearInterval, NumberCtor(id)));
-	defineGlobal('queueMicrotask', (fn) => safeCall(bridge.queueMicrotask, fn));
-	defineGlobal('requestAnimationFrame', (fn) => safeCall(bridge.requestAnimationFrame, fn));
-	defineGlobal('cancelAnimationFrame', (id) => safeCall(bridge.cancelAnimationFrame, NumberCtor(id)));
-	defineGlobal('WebSocket', function WebSocket(url, protocols) {
+	defineLazyGlobal('setTimeout', () => (fn, delay, ...args) => safeCall(bridge.setTimeout, fn, NumberCtor(delay || 0), args));
+	defineLazyGlobal('clearTimeout', () => (id) => safeCall(bridge.clearTimeout, NumberCtor(id)));
+	defineLazyGlobal('setInterval', () => (fn, delay, ...args) => safeCall(bridge.setInterval, fn, NumberCtor(delay || 0), args));
+	defineLazyGlobal('clearInterval', () => (id) => safeCall(bridge.clearInterval, NumberCtor(id)));
+	defineLazyGlobal('queueMicrotask', () => (fn) => safeCall(bridge.queueMicrotask, fn));
+	defineLazyGlobal('requestAnimationFrame', () => (fn) => safeCall(bridge.requestAnimationFrame, fn));
+	defineLazyGlobal('cancelAnimationFrame', () => (id) => safeCall(bridge.cancelAnimationFrame, NumberCtor(id)));
+	defineLazyGlobal('WebSocket', () => function WebSocket(url, protocols) {
 		const id = safeCall(bridge.createWebSocket, StringCtor(url), protocols);
 		return {
 			close(code, reason) { safeCall(bridge.closeConn, id, code, reason); },
 		};
 	});
-	defineGlobal('WebTransport', function WebTransport(url, options) {
+	defineLazyGlobal('WebTransport', () => function WebTransport(url, options) {
 		const id = safeCall(bridge.createWebTransport, StringCtor(url), options);
 		return {
 			close(info) { safeCall(bridge.closeConn, id, info); },
 		};
 	});
-	defineGlobal('EventSource', function EventSource(url, init) {
+	defineLazyGlobal('EventSource', () => function EventSource(url, init) {
 		const id = safeCall(bridge.createEventSource, StringCtor(url), init);
 		return {
 			close() { safeCall(bridge.closeConn, id); },
@@ -507,6 +542,30 @@ function createEnvironmentBridge(
 	};
 }
 
+// Lazily compiled shared vm.Script handles (zero import-time overhead) so
+// creating a new StompRealm reuses pre-compiled V8 bytecode instead of
+// re-parsing the wrapper/env scripts on every realm instantiation.
+let sharedVmBootstrap: {
+	readonly typeErrorScript: InstanceType<NodeVMLike['Script']>;
+	readonly syntaxErrorScript: InstanceType<NodeVMLike['Script']>;
+	readonly wrapperScript: InstanceType<NodeVMLike['Script']>;
+	readonly envInstallerScript: InstanceType<NodeVMLike['Script']>;
+	readonly freezeScript: InstanceType<NodeVMLike['Script']>;
+} | null = null;
+
+function getSharedVmBootstrap(vm: NodeVMLike) {
+	if (!sharedVmBootstrap) {
+		sharedVmBootstrap = {
+			typeErrorScript: new vm.Script('TypeError'),
+			syntaxErrorScript: new vm.Script('SyntaxError'),
+			wrapperScript: new vm.Script(REALM_WRAPPER_FACTORY_SOURCE),
+			envInstallerScript: new vm.Script(REALM_ENV_INSTALLER_SOURCE),
+			freezeScript: new vm.Script(FREEZE_INTRINSICS_SOURCE),
+		};
+	}
+	return sharedVmBootstrap;
+}
+
 /** Creates an isolated execution backend for a StompRealm or StompVM context. */
 export function createRealmBackend(
 	mode: IsolationMode = 'auto',
@@ -530,17 +589,16 @@ export function createRealmBackend(
 				'isolationMode "vm" requested, but node:vm is unavailable in this runtime',
 			);
 		}
+		const boot = getSharedVmBootstrap(vm);
 		const sandbox = initialSandbox ?? Object.create(null);
 		const ctx = vm.createContext(sandbox);
-		const TypeErrorCtor = new vm.Script('TypeError').runInContext(
+		const TypeErrorCtor = boot.typeErrorScript.runInContext(
 			ctx,
 		) as ErrorConstructor;
-		const SyntaxErrorCtor = new vm.Script('SyntaxError').runInContext(
+		const SyntaxErrorCtor = boot.syntaxErrorScript.runInContext(
 			ctx,
 		) as ErrorConstructor;
-		const wrapperFactory = new vm.Script(
-			REALM_WRAPPER_FACTORY_SOURCE,
-		).runInContext(ctx) as (
+		const wrapperFactory = boot.wrapperScript.runInContext(ctx) as (
 			invoke: (args: unknown[]) => unknown,
 			name: string,
 			length: number,
@@ -567,13 +625,13 @@ export function createRealmBackend(
 				return wrapperFactory(invoke, name, length);
 			},
 			installEnvironment(env, consoleHook) {
-				const installer = new vm.Script(
-					REALM_ENV_INSTALLER_SOURCE,
-				).runInContext(ctx) as (bridge: Record<string, unknown>) => void;
+				const installer = boot.envInstallerScript.runInContext(ctx) as (
+					bridge: Record<string, unknown>,
+				) => void;
 				installer(createEnvironmentBridge(env, consoleHook));
 			},
 			freezeIntrinsics() {
-				new vm.Script(FREEZE_INTRINSICS_SOURCE).runInContext(ctx);
+				boot.freezeScript.runInContext(ctx);
 			},
 			dispose() {
 				// Release references on the sandbox object if possible.
@@ -895,6 +953,12 @@ export class StompRealm {
 		string,
 		{ code: string; prelowered: boolean; compiled?: unknown }
 	>();
+	// L1 direct-string fast-path cache for short scripts (<= 4 KiB): skips
+	// hashContent() and CSP object allocation on repeat evaluate() calls.
+	readonly #l1EvalCache = new Map<
+		string,
+		{ compiled: unknown; cspApproved: boolean }
+	>();
 	readonly #moduleCache = new Map<string, Record<string, unknown>>();
 
 	#disposed = false;
@@ -953,6 +1017,22 @@ export class StompRealm {
 			);
 		}
 
+		// L1 direct-string fast-path for repeated short scripts (<= 4 KiB).
+		if (sourceText.length <= 4096 && this.#backend.runCompiled) {
+			const l1 = this.#l1EvalCache.get(sourceText);
+			if (l1 !== undefined && l1.cspApproved) {
+				this.#evaluations++;
+				this.#cacheHits++;
+				let fastRes: unknown;
+				try {
+					fastRes = this.#backend.runCompiled(l1.compiled);
+				} catch (thrown) {
+					throw this.#membrane.toHostError(thrown);
+				}
+				return this.#membrane.wrapForHost(fastRes);
+			}
+		}
+
 		if (
 			!this.environment.checkCSP({
 				directive: 'script-src',
@@ -991,6 +1071,16 @@ export class StompRealm {
 					}
 					throw this.#membrane.toHostError(thrown);
 				}
+			}
+			if (sourceText.length <= 4096) {
+				if (this.#l1EvalCache.size >= this.#maxCacheEntries) {
+					const oldest = this.#l1EvalCache.keys().next().value;
+					if (oldest !== undefined) this.#l1EvalCache.delete(oldest);
+				}
+				this.#l1EvalCache.set(sourceText, {
+					compiled: entry.compiled,
+					cspApproved: true,
+				});
 			}
 			try {
 				rawResult = this.#backend.runCompiled(entry.compiled);
@@ -1066,6 +1156,7 @@ export class StompRealm {
 			cacheHits: this.#cacheHits,
 			cacheMisses: this.#cacheMisses,
 			cacheSize: this.#compileCache.size,
+			l1CacheSize: this.#l1EvalCache.size,
 			environment: this.environment.stats(),
 		};
 	}
@@ -1077,6 +1168,7 @@ export class StompRealm {
 		this.#membrane.dispose();
 		this.environment.dispose();
 		this.#compileCache.clear();
+		this.#l1EvalCache.clear();
 		this.#moduleCache.clear();
 		this.#backend.dispose();
 	}

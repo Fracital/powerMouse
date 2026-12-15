@@ -277,6 +277,15 @@ export type {
 	PasskeyInfo,
 	PasskeyManager,
 } from '../passkeys/types';
+export {
+	HolyWispTransport,
+	WispClient,
+	type HolyWispTransportOptions,
+	type WispCapabilities,
+	type WispCarrierFactory,
+	type WispClientOptions,
+	type WispPipe,
+} from '../transport/holywisp';
 export type { TransportDescriptor, FrameInfo, ReloadOptions } from './messages';
 export type {
 	AdblockApplied,
