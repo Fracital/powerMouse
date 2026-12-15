@@ -2050,6 +2050,18 @@ const builds = [
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },
 	},
+	{
+		entryPoints: { kernel: 'src/kernel/index.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+	},
+	{
+		entryPoints: { 'stomp-cli': 'src/cli/stomp.ts' },
+		format: 'esm',
+		platform: 'node',
+		outExtension: { '.js': '.mjs' },
+		banner: { js: '#!/usr/bin/env node' },
+	},
 ];
 
 /**

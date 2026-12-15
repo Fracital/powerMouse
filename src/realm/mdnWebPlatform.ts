@@ -1,0 +1,3564 @@
+// Spec-faithful virtual Web Platform APIs for isolated realms (P0 Fetch, URL,
+// Encoding, Storage, Navigator, Screen, History, Console, Performance, and
+// Window helpers). Zero side effects on import and no host global mutations.
+
+// ---------------------------------------------------------------------------
+// 1. VirtualDOMException and internal helpers
+// ---------------------------------------------------------------------------
+
+const LEGACY_DOM_EXCEPTION_CODES: Readonly<Record<string, number>> = {
+	IndexSizeError: 1,
+	HierarchyRequestError: 3,
+	WrongDocumentError: 4,
+	InvalidCharacterError: 5,
+	NoModificationAllowedError: 7,
+	NotFoundError: 8,
+	NotSupportedError: 9,
+	InvalidStateError: 11,
+	SyntaxError: 12,
+	InvalidModificationError: 13,
+	NamespaceError: 14,
+	InvalidAccessError: 15,
+	TypeMismatchError: 17,
+	SecurityError: 18,
+	NetworkError: 19,
+	AbortError: 20,
+	URLMismatchError: 21,
+	QuotaExceededError: 22,
+	TimeoutError: 23,
+	InvalidNodeTypeError: 24,
+	DataCloneError: 25,
+};
+
+export class VirtualDOMException extends Error {
+	readonly code: number;
+
+	constructor(message = '', name = 'Error') {
+		super(message);
+		this.name = name;
+		this.code = LEGACY_DOM_EXCEPTION_CODES[name] ?? 0;
+	}
+}
+
+export interface VirtualEventLike {
+	readonly type: string;
+	target: unknown;
+	currentTarget: unknown;
+	readonly timeStamp: number;
+	readonly lengthComputable?: boolean;
+	readonly loaded?: number;
+	readonly total?: number;
+}
+
+export type VirtualEventListener =
+	| ((event: VirtualEventLike) => void)
+	| { handleEvent(event: VirtualEventLike): void };
+
+function toUint8ArrayCopy(data: ArrayBuffer | ArrayBufferView): Uint8Array {
+	if (data instanceof ArrayBuffer) {
+		return new Uint8Array(data.slice(0));
+	}
+	return new Uint8Array(
+		data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+	);
+}
+
+function concatUint8Arrays(chunks: readonly Uint8Array[]): Uint8Array {
+	let total = 0;
+	for (const chunk of chunks) {
+		total += chunk.byteLength;
+	}
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return out;
+}
+
+function createByteStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+	const copy = new Uint8Array(bytes);
+	return new ReadableStream<Uint8Array>({
+		start(controller) {
+			if (copy.byteLength > 0) {
+				controller.enqueue(copy);
+			}
+			controller.close();
+		},
+	});
+}
+
+function normalizeMimeType(raw: string): string {
+	const lower = String(raw).toLowerCase();
+	for (let i = 0; i < lower.length; i++) {
+		const code = lower.charCodeAt(i);
+		if (code < 0x20 || code > 0x7e) {
+			return '';
+		}
+	}
+	return lower;
+}
+
+// ---------------------------------------------------------------------------
+// 2. VirtualTextEncoder and VirtualTextDecoder
+// ---------------------------------------------------------------------------
+
+export interface VirtualTextEncoderEncodeIntoResult {
+	read: number;
+	written: number;
+}
+
+function encodeUtf8(input: string): Uint8Array {
+	const out: number[] = [];
+	for (let i = 0; i < input.length; i++) {
+		let codePoint = input.charCodeAt(i);
+		if (codePoint >= 0xd800 && codePoint <= 0xdbff) {
+			if (i + 1 < input.length) {
+				const low = input.charCodeAt(i + 1);
+				if (low >= 0xdc00 && low <= 0xdfff) {
+					codePoint = 0x10000 + ((codePoint - 0xd800) << 10) + (low - 0xdc00);
+					i++;
+				} else {
+					codePoint = 0xfffd;
+				}
+			} else {
+				codePoint = 0xfffd;
+			}
+		} else if (codePoint >= 0xdc00 && codePoint <= 0xdfff) {
+			codePoint = 0xfffd;
+		}
+
+		if (codePoint <= 0x7f) {
+			out.push(codePoint);
+		} else if (codePoint <= 0x7ff) {
+			out.push(0xc0 | (codePoint >> 6), 0x80 | (codePoint & 0x3f));
+		} else if (codePoint <= 0xffff) {
+			out.push(
+				0xe0 | (codePoint >> 12),
+				0x80 | ((codePoint >> 6) & 0x3f),
+				0x80 | (codePoint & 0x3f),
+			);
+		} else {
+			out.push(
+				0xf0 | (codePoint >> 18),
+				0x80 | ((codePoint >> 12) & 0x3f),
+				0x80 | ((codePoint >> 6) & 0x3f),
+				0x80 | (codePoint & 0x3f),
+			);
+		}
+	}
+	return new Uint8Array(out);
+}
+
+export class VirtualTextEncoder {
+	readonly encoding = 'utf-8';
+
+	encode(input = ''): Uint8Array {
+		return encodeUtf8(String(input));
+	}
+
+	encodeInto(
+		source: string,
+		destination: Uint8Array,
+	): VirtualTextEncoderEncodeIntoResult {
+		const str = String(source);
+		let read = 0;
+		let written = 0;
+		const limit = destination.byteLength;
+
+		for (let i = 0; i < str.length; i++) {
+			let codePoint = str.charCodeAt(i);
+			let units = 1;
+			if (codePoint >= 0xd800 && codePoint <= 0xdbff) {
+				if (i + 1 < str.length) {
+					const low = str.charCodeAt(i + 1);
+					if (low >= 0xdc00 && low <= 0xdfff) {
+						codePoint = 0x10000 + ((codePoint - 0xd800) << 10) + (low - 0xdc00);
+						units = 2;
+					} else {
+						codePoint = 0xfffd;
+					}
+				} else {
+					codePoint = 0xfffd;
+				}
+			} else if (codePoint >= 0xdc00 && codePoint <= 0xdfff) {
+				codePoint = 0xfffd;
+			}
+
+			const needed =
+				codePoint <= 0x7f
+					? 1
+					: codePoint <= 0x7ff
+						? 2
+						: codePoint <= 0xffff
+							? 3
+							: 4;
+			if (written + needed > limit) {
+				break;
+			}
+
+			if (needed === 1) {
+				destination[written++] = codePoint;
+			} else if (needed === 2) {
+				destination[written++] = 0xc0 | (codePoint >> 6);
+				destination[written++] = 0x80 | (codePoint & 0x3f);
+			} else if (needed === 3) {
+				destination[written++] = 0xe0 | (codePoint >> 12);
+				destination[written++] = 0x80 | ((codePoint >> 6) & 0x3f);
+				destination[written++] = 0x80 | (codePoint & 0x3f);
+			} else {
+				destination[written++] = 0xf0 | (codePoint >> 18);
+				destination[written++] = 0x80 | ((codePoint >> 12) & 0x3f);
+				destination[written++] = 0x80 | ((codePoint >> 6) & 0x3f);
+				destination[written++] = 0x80 | (codePoint & 0x3f);
+			}
+
+			read += units;
+			if (units === 2) {
+				i++;
+			}
+		}
+
+		return { read, written };
+	}
+}
+
+export interface VirtualTextDecoderOptions {
+	fatal?: boolean;
+	ignoreBOM?: boolean;
+}
+
+export interface VirtualTextDecodeOptions {
+	stream?: boolean;
+}
+
+const DECODER_LABEL_MAP: Readonly<Record<string, string>> = {
+	'unicode-1-1-utf-8': 'utf-8',
+	unicode11utf8: 'utf-8',
+	unicode20utf8: 'utf-8',
+	'utf-8': 'utf-8',
+	utf8: 'utf-8',
+	'x-unicode20utf8': 'utf-8',
+	'ansi_x3.4-1968': 'windows-1252',
+	ascii: 'windows-1252',
+	cp1252: 'windows-1252',
+	cp819: 'windows-1252',
+	csisolatin1: 'windows-1252',
+	ibm819: 'windows-1252',
+	'iso-8859-1': 'windows-1252',
+	'iso-ir-100': 'windows-1252',
+	'iso8859-1': 'windows-1252',
+	iso88591: 'windows-1252',
+	'iso_8859-1': 'windows-1252',
+	'iso_8859-1:1987': 'windows-1252',
+	l1: 'windows-1252',
+	latin1: 'windows-1252',
+	'us-ascii': 'windows-1252',
+	'windows-1252': 'windows-1252',
+	'x-cp1252': 'windows-1252',
+	'utf-16': 'utf-16le',
+	'utf-16le': 'utf-16le',
+	'utf-16be': 'utf-16be',
+};
+
+// Windows-1252 0x80..0x9F mappings per WHATWG Encoding Standard.
+const WINDOWS_1252_EXTRA: readonly number[] = [
+	0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6,
+	0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f, 0x0090, 0x2018,
+	0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161,
+	0x203a, 0x0153, 0x009d, 0x017e, 0x0178,
+];
+
+export class VirtualTextDecoder {
+	readonly encoding: string;
+	readonly fatal: boolean;
+	readonly ignoreBOM: boolean;
+	#bomSeen = false;
+	#pending: number[] = [];
+
+	constructor(label = 'utf-8', options: VirtualTextDecoderOptions = {}) {
+		const normalized = String(label).trim().toLowerCase();
+		const canonical = DECODER_LABEL_MAP[normalized];
+		if (!canonical) {
+			throw new RangeError(
+				`The encoding label provided ('${label}') is invalid.`,
+			);
+		}
+		this.encoding = canonical;
+		this.fatal = Boolean(options.fatal);
+		this.ignoreBOM = Boolean(options.ignoreBOM);
+	}
+
+	decode(
+		input?: ArrayBuffer | ArrayBufferView,
+		options: VirtualTextDecodeOptions = {},
+	): string {
+		const stream = Boolean(options.stream);
+		let bytes: Uint8Array;
+		if (input === undefined) {
+			bytes = new Uint8Array(0);
+		} else if (input instanceof ArrayBuffer) {
+			bytes = new Uint8Array(input);
+		} else if (ArrayBuffer.isView(input)) {
+			bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+		} else {
+			throw new TypeError(
+				'Failed to execute decode: input must be an ArrayBuffer or ArrayBufferView.',
+			);
+		}
+
+		let combined: Uint8Array;
+		if (this.#pending.length > 0) {
+			combined = new Uint8Array(this.#pending.length + bytes.byteLength);
+			combined.set(this.#pending, 0);
+			combined.set(bytes, this.#pending.length);
+			this.#pending = [];
+		} else {
+			combined = bytes;
+		}
+
+		let result: string;
+		if (this.encoding === 'utf-8') {
+			result = this.#decodeUtf8(combined, stream);
+		} else if (this.encoding === 'windows-1252') {
+			result = this.#decodeWindows1252(combined);
+		} else {
+			result = this.#decodeUtf16(
+				combined,
+				this.encoding === 'utf-16be',
+				stream,
+			);
+		}
+
+		if (!stream) {
+			this.#bomSeen = false;
+			this.#pending = [];
+		}
+		return result;
+	}
+
+	#decodeWindows1252(bytes: Uint8Array): string {
+		let out = '';
+		for (let i = 0; i < bytes.byteLength; i++) {
+			const b = bytes[i];
+			if (b >= 0x80 && b <= 0x9f) {
+				out += String.fromCharCode(WINDOWS_1252_EXTRA[b - 0x80]);
+			} else {
+				out += String.fromCharCode(b);
+			}
+		}
+		return out;
+	}
+
+	#decodeUtf16(bytes: Uint8Array, bigEndian: boolean, stream: boolean): string {
+		let len = bytes.byteLength;
+		if (len % 2 === 1) {
+			if (stream) {
+				this.#pending = [bytes[len - 1]];
+				len -= 1;
+			} else if (this.fatal) {
+				throw new TypeError(
+					'The encoded data was not valid for encoding utf-16.',
+				);
+			} else {
+				len -= 1;
+			}
+		}
+
+		let out = '';
+		let i = 0;
+		if (!this.#bomSeen && len >= 2) {
+			const first = bigEndian
+				? (bytes[0] << 8) | bytes[1]
+				: bytes[0] | (bytes[1] << 8);
+			this.#bomSeen = true;
+			if (!this.ignoreBOM && first === 0xfeff) {
+				i = 2;
+			}
+		}
+
+		for (; i < len; i += 2) {
+			const unit = bigEndian
+				? (bytes[i] << 8) | bytes[i + 1]
+				: bytes[i] | (bytes[i + 1] << 8);
+			out += String.fromCharCode(unit);
+		}
+		if (!stream && bytes.byteLength % 2 === 1) {
+			out += '\uFFFD';
+		}
+		return out;
+	}
+
+	#decodeUtf8(bytes: Uint8Array, stream: boolean): string {
+		let out = '';
+		let i = 0;
+		const len = bytes.byteLength;
+
+		if (!this.#bomSeen) {
+			if (stream && len > 0 && len < 3) {
+				const matchesPrefix =
+					(len === 1 && bytes[0] === 0xef) ||
+					(len === 2 && bytes[0] === 0xef && bytes[1] === 0xbb);
+				if (matchesPrefix) {
+					this.#pending = Array.from(bytes);
+					return '';
+				}
+			}
+			if (
+				len >= 3 &&
+				bytes[0] === 0xef &&
+				bytes[1] === 0xbb &&
+				bytes[2] === 0xbf
+			) {
+				this.#bomSeen = true;
+				if (!this.ignoreBOM) {
+					i = 3;
+				}
+			} else if (len > 0) {
+				this.#bomSeen = true;
+			}
+		}
+
+		while (i < len) {
+			const b0 = bytes[i];
+			if (b0 <= 0x7f) {
+				out += String.fromCharCode(b0);
+				i++;
+				continue;
+			}
+
+			let expected: number;
+			let minCp: number;
+			let cp: number;
+			if (b0 >= 0xc2 && b0 <= 0xdf) {
+				expected = 2;
+				minCp = 0x80;
+				cp = b0 & 0x1f;
+			} else if (b0 >= 0xe0 && b0 <= 0xef) {
+				expected = 3;
+				minCp = 0x800;
+				cp = b0 & 0x0f;
+			} else if (b0 >= 0xf0 && b0 <= 0xf4) {
+				expected = 4;
+				minCp = 0x10000;
+				cp = b0 & 0x07;
+			} else {
+				if (this.fatal) {
+					throw new TypeError(
+						'The encoded data was not valid for encoding utf-8.',
+					);
+				}
+				out += '\uFFFD';
+				i++;
+				continue;
+			}
+
+			if (i + expected > len) {
+				// Validate already-available continuation bytes before buffering.
+				let validPrefix = true;
+				for (let k = 1; i + k < len; k++) {
+					const bk = bytes[i + k];
+					if ((bk & 0xc0) !== 0x80) {
+						validPrefix = false;
+						break;
+					}
+					if (k === 1) {
+						if (b0 === 0xe0 && bk < 0xa0) validPrefix = false;
+						if (b0 === 0xed && bk > 0x9f) validPrefix = false;
+						if (b0 === 0xf0 && bk < 0x90) validPrefix = false;
+						if (b0 === 0xf4 && bk > 0x8f) validPrefix = false;
+					}
+				}
+				if (stream && validPrefix) {
+					this.#pending = Array.from(bytes.subarray(i));
+					break;
+				}
+				if (this.fatal) {
+					throw new TypeError(
+						'The encoded data was not valid for encoding utf-8.',
+					);
+				}
+				out += '\uFFFD';
+				i++;
+				continue;
+			}
+
+			let valid = true;
+			let consumed = 1;
+			for (let k = 1; k < expected; k++) {
+				const bk = bytes[i + k];
+				if ((bk & 0xc0) !== 0x80) {
+					valid = false;
+					break;
+				}
+				if (k === 1) {
+					if (b0 === 0xe0 && bk < 0xa0) {
+						valid = false;
+						break;
+					}
+					if (b0 === 0xed && bk > 0x9f) {
+						valid = false;
+						break;
+					}
+					if (b0 === 0xf0 && bk < 0x90) {
+						valid = false;
+						break;
+					}
+					if (b0 === 0xf4 && bk > 0x8f) {
+						valid = false;
+						break;
+					}
+				}
+				cp = (cp << 6) | (bk & 0x3f);
+				consumed++;
+			}
+
+			if (
+				!valid ||
+				cp < minCp ||
+				cp > 0x10ffff ||
+				(cp >= 0xd800 && cp <= 0xdfff)
+			) {
+				if (this.fatal) {
+					throw new TypeError(
+						'The encoded data was not valid for encoding utf-8.',
+					);
+				}
+				out += '\uFFFD';
+				i += consumed;
+				continue;
+			}
+
+			if (cp <= 0xffff) {
+				out += String.fromCharCode(cp);
+			} else {
+				const adj = cp - 0x10000;
+				out += String.fromCharCode(
+					0xd800 + (adj >> 10),
+					0xdc00 + (adj & 0x3ff),
+				);
+			}
+			i += expected;
+		}
+
+		return out;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 3. virtualAtob, virtualBtoa, virtualStructuredClone
+// ---------------------------------------------------------------------------
+
+const BASE64_ALPHABET =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+const BASE64_LOOKUP = (() => {
+	const table = new Int16Array(128).fill(-1);
+	for (let i = 0; i < BASE64_ALPHABET.length; i++) {
+		table[BASE64_ALPHABET.charCodeAt(i)] = i;
+	}
+	return table;
+})();
+
+export function virtualBtoa(data: string): string {
+	const str = String(data);
+	for (let i = 0; i < str.length; i++) {
+		if (str.charCodeAt(i) > 0xff) {
+			throw new VirtualDOMException(
+				'The string to be encoded contains characters outside of the Latin1 range.',
+				'InvalidCharacterError',
+			);
+		}
+	}
+
+	let out = '';
+	let i = 0;
+	for (; i + 2 < str.length; i += 3) {
+		const n =
+			(str.charCodeAt(i) << 16) |
+			(str.charCodeAt(i + 1) << 8) |
+			str.charCodeAt(i + 2);
+		out +=
+			BASE64_ALPHABET[(n >> 18) & 63] +
+			BASE64_ALPHABET[(n >> 12) & 63] +
+			BASE64_ALPHABET[(n >> 6) & 63] +
+			BASE64_ALPHABET[n & 63];
+	}
+	const rem = str.length - i;
+	if (rem === 1) {
+		const n = str.charCodeAt(i) << 16;
+		out +=
+			BASE64_ALPHABET[(n >> 18) & 63] + BASE64_ALPHABET[(n >> 12) & 63] + '==';
+	} else if (rem === 2) {
+		const n = (str.charCodeAt(i) << 16) | (str.charCodeAt(i + 1) << 8);
+		out +=
+			BASE64_ALPHABET[(n >> 18) & 63] +
+			BASE64_ALPHABET[(n >> 12) & 63] +
+			BASE64_ALPHABET[(n >> 6) & 63] +
+			'=';
+	}
+	return out;
+}
+
+export function virtualAtob(data: string): string {
+	const cleaned = String(data).replace(/[\t\n\f\r ]+/g, '');
+	if (cleaned.length % 4 === 1) {
+		throw new VirtualDOMException(
+			'The string to be decoded is not correctly encoded.',
+			'InvalidCharacterError',
+		);
+	}
+
+	let padded = cleaned;
+	if (padded.length % 4 === 2) padded += '==';
+	else if (padded.length % 4 === 3) padded += '=';
+
+	let out = '';
+	for (let i = 0; i < padded.length; i += 4) {
+		const c0 = padded.charCodeAt(i);
+		const c1 = padded.charCodeAt(i + 1);
+		const c2 = padded.charCodeAt(i + 2);
+		const c3 = padded.charCodeAt(i + 3);
+
+		const v0 = c0 < 128 ? BASE64_LOOKUP[c0] : -1;
+		const v1 = c1 < 128 ? BASE64_LOOKUP[c1] : -1;
+		const pad2 = c2 === 61;
+		const pad3 = c3 === 61;
+		const v2 = pad2 ? 0 : c2 < 128 ? BASE64_LOOKUP[c2] : -1;
+		const v3 = pad3 ? 0 : c3 < 128 ? BASE64_LOOKUP[c3] : -1;
+
+		if (
+			v0 < 0 ||
+			v1 < 0 ||
+			v2 < 0 ||
+			v3 < 0 ||
+			(pad2 && !pad3) ||
+			((pad2 || pad3) && i + 4 !== padded.length)
+		) {
+			throw new VirtualDOMException(
+				'The string to be decoded is not correctly encoded.',
+				'InvalidCharacterError',
+			);
+		}
+
+		const n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+		out += String.fromCharCode((n >> 16) & 0xff);
+		if (!pad2) {
+			out += String.fromCharCode((n >> 8) & 0xff);
+		}
+		if (!pad3) {
+			out += String.fromCharCode(n & 0xff);
+		}
+	}
+	return out;
+}
+
+export interface VirtualStructuredCloneOptions {
+	transfer?: Iterable<ArrayBuffer>;
+}
+
+function cloneArrayBuffer(
+	buf: ArrayBuffer,
+	memo: Map<unknown, unknown>,
+	transferred: Set<ArrayBuffer>,
+): ArrayBuffer {
+	if (memo.has(buf)) {
+		return memo.get(buf) as ArrayBuffer;
+	}
+	const copy = buf.slice(0);
+	memo.set(buf, copy);
+	if (transferred.has(buf)) {
+		// Transfer marks the source buffer as transferred in the clone table.
+		transferred.delete(buf);
+	}
+	return copy;
+}
+
+function cloneValueInternal(
+	value: unknown,
+	memo: Map<unknown, unknown>,
+	transferred: Set<ArrayBuffer>,
+): unknown {
+	if (
+		value === null ||
+		value === undefined ||
+		typeof value === 'boolean' ||
+		typeof value === 'number' ||
+		typeof value === 'bigint' ||
+		typeof value === 'string'
+	) {
+		return value;
+	}
+
+	if (typeof value === 'symbol' || typeof value === 'function') {
+		throw new VirtualDOMException(
+			`Value of type ${typeof value} could not be cloned.`,
+			'DataCloneError',
+		);
+	}
+
+	if (memo.has(value)) {
+		return memo.get(value);
+	}
+
+	if (value instanceof Date) {
+		const d = new Date(value.getTime());
+		memo.set(value, d);
+		return d;
+	}
+
+	if (value instanceof RegExp) {
+		const r = new RegExp(value.source, value.flags);
+		memo.set(value, r);
+		return r;
+	}
+
+	if (value instanceof ArrayBuffer) {
+		return cloneArrayBuffer(value, memo, transferred);
+	}
+
+	if (ArrayBuffer.isView(value)) {
+		const clonedBuf = cloneArrayBuffer(
+			value.buffer as ArrayBuffer,
+			memo,
+			transferred,
+		);
+		let view: ArrayBufferView;
+		if (value instanceof DataView) {
+			view = new DataView(clonedBuf, value.byteOffset, value.byteLength);
+		} else {
+			const Ctor = value.constructor as new (
+				buffer: ArrayBuffer,
+				byteOffset: number,
+				length: number,
+			) => ArrayBufferView;
+			const length = (value as Uint8Array).length;
+			view = new Ctor(clonedBuf, value.byteOffset, length);
+		}
+		memo.set(value, view);
+		return view;
+	}
+
+	if (value instanceof VirtualFile) {
+		const cloned = new VirtualFile([value._rawBytes().slice(0)], value.name, {
+			type: value.type,
+			lastModified: value.lastModified,
+			webkitRelativePath: value.webkitRelativePath,
+		});
+		memo.set(value, cloned);
+		return cloned;
+	}
+
+	if (value instanceof VirtualBlob) {
+		const cloned = new VirtualBlob([value._rawBytes().slice(0)], {
+			type: value.type,
+		});
+		memo.set(value, cloned);
+		return cloned;
+	}
+
+	if (value instanceof VirtualDOMException) {
+		const err = new VirtualDOMException(value.message, value.name);
+		if (value.stack !== undefined) err.stack = value.stack;
+		memo.set(value, err);
+		return err;
+	}
+
+	if (value instanceof Error) {
+		let err: Error;
+		switch (value.name) {
+			case 'TypeError':
+				err = new TypeError(value.message);
+				break;
+			case 'RangeError':
+				err = new RangeError(value.message);
+				break;
+			case 'SyntaxError':
+				err = new SyntaxError(value.message);
+				break;
+			case 'ReferenceError':
+				err = new ReferenceError(value.message);
+				break;
+			case 'URIError':
+				err = new URIError(value.message);
+				break;
+			case 'EvalError':
+				err = new EvalError(value.message);
+				break;
+			default:
+				err = new Error(value.message);
+				if (value.name !== 'Error') err.name = value.name;
+		}
+		if (value.stack !== undefined) err.stack = value.stack;
+		memo.set(value, err);
+		if (
+			'cause' in value &&
+			(value as Error & { cause?: unknown }).cause !== undefined
+		) {
+			(err as Error & { cause?: unknown }).cause = cloneValueInternal(
+				(value as Error & { cause?: unknown }).cause,
+				memo,
+				transferred,
+			);
+		}
+		return err;
+	}
+
+	if (value instanceof Map) {
+		const map = new Map();
+		memo.set(value, map);
+		for (const [k, v] of value.entries()) {
+			map.set(
+				cloneValueInternal(k, memo, transferred),
+				cloneValueInternal(v, memo, transferred),
+			);
+		}
+		return map;
+	}
+
+	if (value instanceof Set) {
+		const set = new Set();
+		memo.set(value, set);
+		for (const v of value.values()) {
+			set.add(cloneValueInternal(v, memo, transferred));
+		}
+		return set;
+	}
+
+	if (Array.isArray(value)) {
+		const arr = new Array(value.length);
+		memo.set(value, arr);
+		for (const key of Object.keys(value)) {
+			const idx = Number(key);
+			if (Number.isInteger(idx) && idx >= 0) {
+				arr[idx] = cloneValueInternal(value[idx], memo, transferred);
+			} else {
+				(arr as unknown as Record<string, unknown>)[key] = cloneValueInternal(
+					(value as unknown as Record<string, unknown>)[key],
+					memo,
+					transferred,
+				);
+			}
+		}
+		return arr;
+	}
+
+	const proto = Object.getPrototypeOf(value);
+	if (proto !== Object.prototype && proto !== null) {
+		// Boxed primitives are cloneable per HTML structured clone spec.
+		if (value instanceof Boolean) {
+			const b = new Boolean(value.valueOf());
+			memo.set(value, b);
+			return b;
+		}
+		if (value instanceof Number) {
+			const n = new Number(value.valueOf());
+			memo.set(value, n);
+			return n;
+		}
+		if (value instanceof String) {
+			const s = new String(value.valueOf());
+			memo.set(value, s);
+			return s;
+		}
+	}
+
+	const obj: Record<string, unknown> =
+		proto === null ? Object.create(null) : {};
+	memo.set(value, obj);
+	for (const key of Object.keys(value as Record<string, unknown>)) {
+		obj[key] = cloneValueInternal(
+			(value as Record<string, unknown>)[key],
+			memo,
+			transferred,
+		);
+	}
+	return obj;
+}
+
+export function virtualStructuredClone<T>(
+	value: T,
+	options?: VirtualStructuredCloneOptions,
+): T {
+	const transferred = new Set<ArrayBuffer>();
+	if (options?.transfer) {
+		for (const item of options.transfer) {
+			if (!(item instanceof ArrayBuffer)) {
+				throw new VirtualDOMException(
+					'Transfer list contains a non-transferable object.',
+					'DataCloneError',
+				);
+			}
+			if (transferred.has(item)) {
+				throw new VirtualDOMException(
+					'Transfer list contains duplicate ArrayBuffer.',
+					'DataCloneError',
+				);
+			}
+			transferred.add(item);
+		}
+	}
+	const memo = new Map<unknown, unknown>();
+	return cloneValueInternal(value, memo, transferred) as T;
+}
+
+// ---------------------------------------------------------------------------
+// 4. VirtualURLSearchParams and VirtualURL
+// ---------------------------------------------------------------------------
+
+function decodeFormUrlEncodedComponent(raw: string): string {
+	const plusAsSpace = raw.replace(/\+/g, ' ');
+	const bytes: number[] = [];
+	for (let i = 0; i < plusAsSpace.length; i++) {
+		if (plusAsSpace[i] === '%' && i + 2 < plusAsSpace.length) {
+			const hex = plusAsSpace.slice(i + 1, i + 3);
+			if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+				bytes.push(parseInt(hex, 16));
+				i += 2;
+				continue;
+			}
+		}
+		const encoded = encodeUtf8(plusAsSpace[i]);
+		for (let j = 0; j < encoded.length; j++) {
+			bytes.push(encoded[j]);
+		}
+	}
+	return new VirtualTextDecoder('utf-8').decode(new Uint8Array(bytes));
+}
+
+function encodeFormUrlEncodedComponent(str: string): string {
+	const bytes = encodeUtf8(str);
+	let out = '';
+	for (let i = 0; i < bytes.byteLength; i++) {
+		const b = bytes[i];
+		if (b === 0x20) {
+			out += '+';
+		} else if (
+			b === 0x2a ||
+			b === 0x2d ||
+			b === 0x2e ||
+			(b >= 0x30 && b <= 0x39) ||
+			(b >= 0x41 && b <= 0x5a) ||
+			b === 0x5f ||
+			(b >= 0x61 && b <= 0x7a)
+		) {
+			out += String.fromCharCode(b);
+		} else {
+			out += '%' + b.toString(16).toUpperCase().padStart(2, '0');
+		}
+	}
+	return out;
+}
+
+export type VirtualURLSearchParamsInit =
+	| string
+	| string[][]
+	| Record<string, string>
+	| VirtualURLSearchParams
+	| Iterable<[string, string]>;
+
+export class VirtualURLSearchParams {
+	#entries: Array<[string, string]> = [];
+	#onChange: (() => void) | null = null;
+
+	constructor(init?: VirtualURLSearchParamsInit) {
+		if (init === undefined || init === '') {
+			return;
+		}
+		if (typeof init === 'string') {
+			this.#parseString(init);
+		} else if (init instanceof VirtualURLSearchParams) {
+			for (const [k, v] of init.#entries) {
+				this.#entries.push([k, v]);
+			}
+		} else if (Symbol.iterator in Object(init)) {
+			for (const pair of init as Iterable<string[]>) {
+				const arr = Array.from(pair);
+				if (arr.length !== 2) {
+					throw new TypeError(
+						'Failed to construct URLSearchParams: Sequence initializer must only contain pair elements.',
+					);
+				}
+				this.#entries.push([String(arr[0]), String(arr[1])]);
+			}
+		} else if (typeof init === 'object' && init !== null) {
+			for (const key of Object.keys(init)) {
+				this.#entries.push([
+					key,
+					String((init as Record<string, string>)[key]),
+				]);
+			}
+		} else {
+			this.#parseString(String(init));
+		}
+	}
+
+	/** @internal */
+	_bind(onChange: () => void): void {
+		this.#onChange = onChange;
+	}
+
+	/** @internal */
+	_resetFromQuery(query: string): void {
+		this.#entries = [];
+		this.#parseString(query);
+	}
+
+	#parseString(raw: string): void {
+		const cleaned = raw.startsWith('?') ? raw.slice(1) : raw;
+		if (!cleaned) return;
+		for (const part of cleaned.split('&')) {
+			if (part === '') continue;
+			const eq = part.indexOf('=');
+			if (eq === -1) {
+				this.#entries.push([decodeFormUrlEncodedComponent(part), '']);
+			} else {
+				this.#entries.push([
+					decodeFormUrlEncodedComponent(part.slice(0, eq)),
+					decodeFormUrlEncodedComponent(part.slice(eq + 1)),
+				]);
+			}
+		}
+	}
+
+	#notify(): void {
+		if (this.#onChange) {
+			this.#onChange();
+		}
+	}
+
+	get size(): number {
+		return this.#entries.length;
+	}
+
+	append(name: string, value: string): void {
+		this.#entries.push([String(name), String(value)]);
+		this.#notify();
+	}
+
+	delete(name: string, value?: string): void {
+		const targetName = String(name);
+		const hasValue = value !== undefined;
+		const targetValue = hasValue ? String(value) : '';
+		this.#entries = this.#entries.filter(([k, v]) => {
+			if (k !== targetName) return true;
+			return hasValue ? v !== targetValue : false;
+		});
+		this.#notify();
+	}
+
+	get(name: string): string | null {
+		const targetName = String(name);
+		for (const [k, v] of this.#entries) {
+			if (k === targetName) return v;
+		}
+		return null;
+	}
+
+	getAll(name: string): string[] {
+		const targetName = String(name);
+		const result: string[] = [];
+		for (const [k, v] of this.#entries) {
+			if (k === targetName) result.push(v);
+		}
+		return result;
+	}
+
+	has(name: string, value?: string): boolean {
+		const targetName = String(name);
+		const hasValue = value !== undefined;
+		const targetValue = hasValue ? String(value) : '';
+		for (const [k, v] of this.#entries) {
+			if (k === targetName && (!hasValue || v === targetValue)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	set(name: string, value: string): void {
+		const targetName = String(name);
+		const targetValue = String(value);
+		let found = false;
+		const next: Array<[string, string]> = [];
+		for (const [k, v] of this.#entries) {
+			if (k === targetName) {
+				if (!found) {
+					next.push([targetName, targetValue]);
+					found = true;
+				}
+			} else {
+				next.push([k, v]);
+			}
+		}
+		if (!found) {
+			next.push([targetName, targetValue]);
+		}
+		this.#entries = next;
+		this.#notify();
+	}
+
+	sort(): void {
+		this.#entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+		this.#notify();
+	}
+
+	toString(): string {
+		return this.#entries
+			.map(
+				([k, v]) =>
+					`${encodeFormUrlEncodedComponent(k)}=${encodeFormUrlEncodedComponent(v)}`,
+			)
+			.join('&');
+	}
+
+	*entries(): IterableIterator<[string, string]> {
+		for (const [k, v] of this.#entries) {
+			yield [k, v];
+		}
+	}
+
+	*keys(): IterableIterator<string> {
+		for (const [k] of this.#entries) {
+			yield k;
+		}
+	}
+
+	*values(): IterableIterator<string> {
+		for (const [, v] of this.#entries) {
+			yield v;
+		}
+	}
+
+	forEach(
+		callback: (
+			value: string,
+			key: string,
+			parent: VirtualURLSearchParams,
+		) => void,
+		thisArg?: unknown,
+	): void {
+		for (const [k, v] of this.#entries) {
+			callback.call(thisArg, v, k, this);
+		}
+	}
+
+	[Symbol.iterator](): IterableIterator<[string, string]> {
+		return this.entries();
+	}
+}
+
+export class VirtualObjectURLRegistry {
+	readonly #origin: string;
+	readonly #blobs = new Map<string, VirtualBlob>();
+	#counter = 0;
+
+	constructor(origin = 'null') {
+		this.#origin = origin;
+	}
+
+	createObjectURL(blob: VirtualBlob): string {
+		if (!(blob instanceof VirtualBlob)) {
+			throw new TypeError(
+				'Failed to execute createObjectURL: argument must be a VirtualBlob.',
+			);
+		}
+		this.#counter++;
+		const id = `00000000-0000-4000-8000-${this.#counter.toString(16).padStart(12, '0')}`;
+		const url = `blob:${this.#origin}/${id}`;
+		this.#blobs.set(url, blob);
+		return url;
+	}
+
+	revokeObjectURL(url: string): void {
+		this.#blobs.delete(String(url));
+	}
+
+	resolve(url: string): VirtualBlob | null {
+		return this.#blobs.get(String(url)) ?? null;
+	}
+
+	clear(): void {
+		this.#blobs.clear();
+	}
+
+	get size(): number {
+		return this.#blobs.size;
+	}
+}
+
+const HostURL = globalThis.URL;
+
+export class VirtualURL {
+	static #defaultObjectURLRegistry = new VirtualObjectURLRegistry('null');
+
+	#url: URL;
+	#searchParams: VirtualURLSearchParams;
+	#syncing = false;
+
+	constructor(
+		url: string | VirtualURL | URL,
+		base?: string | VirtualURL | URL,
+	) {
+		const urlStr = url instanceof VirtualURL ? url.href : String(url);
+		const baseStr =
+			base === undefined
+				? undefined
+				: base instanceof VirtualURL
+					? base.href
+					: String(base);
+		this.#url =
+			baseStr === undefined
+				? new HostURL(urlStr)
+				: new HostURL(urlStr, baseStr);
+		this.#searchParams = new VirtualURLSearchParams(this.#url.search);
+		this.#searchParams._bind(() => {
+			if (this.#syncing) return;
+			this.#syncing = true;
+			const serialized = this.#searchParams.toString();
+			this.#url.search = serialized ? `?${serialized}` : '';
+			this.#syncing = false;
+		});
+	}
+
+	static canParse(
+		url: string | VirtualURL | URL,
+		base?: string | VirtualURL | URL,
+	): boolean {
+		try {
+			new VirtualURL(url, base);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	static parse(
+		url: string | VirtualURL | URL,
+		base?: string | VirtualURL | URL,
+	): VirtualURL | null {
+		try {
+			return new VirtualURL(url, base);
+		} catch {
+			return null;
+		}
+	}
+
+	static createObjectURL(blob: VirtualBlob): string {
+		return VirtualURL.#defaultObjectURLRegistry.createObjectURL(blob);
+	}
+
+	static revokeObjectURL(url: string): void {
+		VirtualURL.#defaultObjectURLRegistry.revokeObjectURL(url);
+	}
+
+	static resolveObjectURL(url: string): VirtualBlob | null {
+		return VirtualURL.#defaultObjectURLRegistry.resolve(url);
+	}
+
+	get href(): string {
+		return this.#url.href;
+	}
+	set href(value: string) {
+		this.#url.href = String(value);
+		this.#syncing = true;
+		this.#searchParams._resetFromQuery(this.#url.search);
+		this.#syncing = false;
+	}
+
+	get origin(): string {
+		return this.#url.origin;
+	}
+
+	get protocol(): string {
+		return this.#url.protocol;
+	}
+	set protocol(value: string) {
+		this.#url.protocol = String(value);
+	}
+
+	get username(): string {
+		return this.#url.username;
+	}
+	set username(value: string) {
+		this.#url.username = String(value);
+	}
+
+	get password(): string {
+		return this.#url.password;
+	}
+	set password(value: string) {
+		this.#url.password = String(value);
+	}
+
+	get host(): string {
+		return this.#url.host;
+	}
+	set host(value: string) {
+		this.#url.host = String(value);
+	}
+
+	get hostname(): string {
+		return this.#url.hostname;
+	}
+	set hostname(value: string) {
+		this.#url.hostname = String(value);
+	}
+
+	get port(): string {
+		return this.#url.port;
+	}
+	set port(value: string) {
+		this.#url.port = String(value);
+	}
+
+	get pathname(): string {
+		return this.#url.pathname;
+	}
+	set pathname(value: string) {
+		this.#url.pathname = String(value);
+	}
+
+	get search(): string {
+		return this.#url.search;
+	}
+	set search(value: string) {
+		this.#url.search = String(value);
+		this.#syncing = true;
+		this.#searchParams._resetFromQuery(this.#url.search);
+		this.#syncing = false;
+	}
+
+	get searchParams(): VirtualURLSearchParams {
+		return this.#searchParams;
+	}
+
+	get hash(): string {
+		return this.#url.hash;
+	}
+	set hash(value: string) {
+		this.#url.hash = String(value);
+	}
+
+	toString(): string {
+		return this.#url.href;
+	}
+
+	toJSON(): string {
+		return this.#url.href;
+	}
+}
+
+/** Creates a realm-scoped VirtualURL constructor with its own object URL registry. */
+export function createVirtualURLClass(origin = 'null'): {
+	URL: typeof VirtualURL;
+	registry: VirtualObjectURLRegistry;
+} {
+	const registry = new VirtualObjectURLRegistry(origin);
+	class ScopedVirtualURL extends VirtualURL {
+		static override createObjectURL(blob: VirtualBlob): string {
+			return registry.createObjectURL(blob);
+		}
+		static override revokeObjectURL(url: string): void {
+			registry.revokeObjectURL(url);
+		}
+		static override resolveObjectURL(url: string): VirtualBlob | null {
+			return registry.resolve(url);
+		}
+	}
+	return { URL: ScopedVirtualURL, registry };
+}
+
+// ---------------------------------------------------------------------------
+// 5. VirtualBlob and VirtualFile
+// ---------------------------------------------------------------------------
+
+export type VirtualBlobPart =
+	string | ArrayBuffer | ArrayBufferView | VirtualBlob;
+
+export interface VirtualBlobPropertyBag {
+	type?: string;
+	endings?: 'transparent' | 'native';
+}
+
+export class VirtualBlob {
+	readonly #bytes: Uint8Array;
+	readonly #type: string;
+
+	constructor(
+		blobParts: Iterable<VirtualBlobPart> = [],
+		options: VirtualBlobPropertyBag = {},
+	) {
+		const endings = options.endings ?? 'transparent';
+		if (endings !== 'transparent' && endings !== 'native') {
+			throw new TypeError(
+				`Invalid endings value '${String(endings)}'. Must be 'transparent' or 'native'.`,
+			);
+		}
+
+		const chunks: Uint8Array[] = [];
+		for (const part of blobParts) {
+			if (part instanceof VirtualBlob) {
+				chunks.push(part.#bytes);
+			} else if (part instanceof ArrayBuffer || ArrayBuffer.isView(part)) {
+				chunks.push(toUint8ArrayCopy(part));
+			} else {
+				let str = String(part);
+				if (endings === 'native') {
+					str = str.replace(/\r\n|\r/g, '\n');
+				}
+				chunks.push(encodeUtf8(str));
+			}
+		}
+
+		this.#bytes = concatUint8Arrays(chunks);
+		this.#type =
+			options.type !== undefined ? normalizeMimeType(options.type) : '';
+	}
+
+	/** @internal */
+	_rawBytes(): Uint8Array {
+		return this.#bytes;
+	}
+
+	get size(): number {
+		return this.#bytes.byteLength;
+	}
+
+	get type(): string {
+		return this.#type;
+	}
+
+	slice(
+		start = 0,
+		end = this.#bytes.byteLength,
+		contentType = '',
+	): VirtualBlob {
+		const size = this.#bytes.byteLength;
+		const relStart =
+			start < 0 ? Math.max(size + start, 0) : Math.min(start, size);
+		const relEnd = end < 0 ? Math.max(size + end, 0) : Math.min(end, size);
+		const span = Math.max(relEnd - relStart, 0);
+		const sliced = this.#bytes.slice(relStart, relStart + span);
+		return new VirtualBlob([sliced], { type: contentType });
+	}
+
+	async arrayBuffer(): Promise<ArrayBuffer> {
+		const copy = new Uint8Array(this.#bytes.byteLength);
+		copy.set(this.#bytes);
+		return copy.buffer;
+	}
+
+	async bytes(): Promise<Uint8Array> {
+		return new Uint8Array(this.#bytes);
+	}
+
+	async text(): Promise<string> {
+		return new VirtualTextDecoder('utf-8').decode(this.#bytes);
+	}
+
+	stream(): ReadableStream<Uint8Array> {
+		return createByteStream(this.#bytes);
+	}
+}
+
+export interface VirtualFilePropertyBag extends VirtualBlobPropertyBag {
+	lastModified?: number;
+	webkitRelativePath?: string;
+}
+
+export class VirtualFile extends VirtualBlob {
+	readonly name: string;
+	readonly lastModified: number;
+	readonly webkitRelativePath: string;
+
+	constructor(
+		fileBits: Iterable<VirtualBlobPart>,
+		fileName: string,
+		options: VirtualFilePropertyBag = {},
+	) {
+		super(fileBits, options);
+		this.name = String(fileName);
+		this.lastModified =
+			options.lastModified !== undefined
+				? Number(options.lastModified)
+				: Date.now();
+		this.webkitRelativePath =
+			options.webkitRelativePath !== undefined
+				? String(options.webkitRelativePath)
+				: '';
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 6. VirtualHeaders
+// ---------------------------------------------------------------------------
+
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+function normalizeHeaderName(name: string): string {
+	const str = String(name);
+	if (!HEADER_NAME_RE.test(str)) {
+		throw new TypeError(`Invalid header name: '${str}'`);
+	}
+	return str.toLowerCase();
+}
+
+function normalizeHeaderValue(value: string): string {
+	const str = String(value);
+	if (/[\0\r\n]/.test(str)) {
+		throw new TypeError(`Invalid header value: '${str}'`);
+	}
+	return str.replace(/^[\t ]+|[\t ]+$/g, '');
+}
+
+export type VirtualHeadersInit =
+	| VirtualHeaders
+	| Headers
+	| Iterable<[string, string]>
+	| Record<string, string>;
+
+export class VirtualHeaders {
+	readonly #map = new Map<string, string>();
+	#setCookies: string[] = [];
+
+	constructor(init?: VirtualHeadersInit) {
+		if (init === undefined) return;
+		if (init instanceof VirtualHeaders) {
+			for (const [k, v] of init.entries()) {
+				this.append(k, v);
+			}
+		} else if (Symbol.iterator in Object(init)) {
+			for (const pair of init as Iterable<string[]>) {
+				const arr = Array.from(pair);
+				if (arr.length !== 2) {
+					throw new TypeError(
+						'Failed to construct Headers: Sequence initializer must contain [name, value] pairs.',
+					);
+				}
+				this.append(arr[0], arr[1]);
+			}
+		} else if (typeof init === 'object' && init !== null) {
+			for (const key of Object.keys(init)) {
+				this.append(key, (init as Record<string, string>)[key]);
+			}
+		}
+	}
+
+	append(name: string, value: string): void {
+		const key = normalizeHeaderName(name);
+		const val = normalizeHeaderValue(value);
+		if (key === 'set-cookie') {
+			this.#setCookies.push(val);
+			return;
+		}
+		const existing = this.#map.get(key);
+		this.#map.set(key, existing === undefined ? val : `${existing}, ${val}`);
+	}
+
+	delete(name: string): void {
+		const key = normalizeHeaderName(name);
+		if (key === 'set-cookie') {
+			this.#setCookies = [];
+		} else {
+			this.#map.delete(key);
+		}
+	}
+
+	get(name: string): string | null {
+		const key = normalizeHeaderName(name);
+		if (key === 'set-cookie') {
+			return this.#setCookies.length > 0 ? this.#setCookies.join(', ') : null;
+		}
+		const val = this.#map.get(key);
+		return val === undefined ? null : val;
+	}
+
+	getSetCookie(): string[] {
+		return [...this.#setCookies];
+	}
+
+	has(name: string): boolean {
+		const key = normalizeHeaderName(name);
+		if (key === 'set-cookie') {
+			return this.#setCookies.length > 0;
+		}
+		return this.#map.has(key);
+	}
+
+	set(name: string, value: string): void {
+		const key = normalizeHeaderName(name);
+		const val = normalizeHeaderValue(value);
+		if (key === 'set-cookie') {
+			this.#setCookies = [val];
+		} else {
+			this.#map.set(key, val);
+		}
+	}
+
+	#sortedPairs(): Array<[string, string]> {
+		const keys = Array.from(this.#map.keys());
+		if (this.#setCookies.length > 0) {
+			keys.push('set-cookie');
+		}
+		keys.sort();
+		const pairs: Array<[string, string]> = [];
+		for (const key of keys) {
+			if (key === 'set-cookie') {
+				for (const cookie of this.#setCookies) {
+					pairs.push(['set-cookie', cookie]);
+				}
+			} else {
+				pairs.push([key, this.#map.get(key)!]);
+			}
+		}
+		return pairs;
+	}
+
+	*entries(): IterableIterator<[string, string]> {
+		for (const pair of this.#sortedPairs()) {
+			yield pair;
+		}
+	}
+
+	*keys(): IterableIterator<string> {
+		for (const [k] of this.#sortedPairs()) {
+			yield k;
+		}
+	}
+
+	*values(): IterableIterator<string> {
+		for (const [, v] of this.#sortedPairs()) {
+			yield v;
+		}
+	}
+
+	forEach(
+		callback: (value: string, key: string, parent: VirtualHeaders) => void,
+		thisArg?: unknown,
+	): void {
+		for (const [k, v] of this.#sortedPairs()) {
+			callback.call(thisArg, v, k, this);
+		}
+	}
+
+	[Symbol.iterator](): IterableIterator<[string, string]> {
+		return this.entries();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 7. VirtualFormData
+// ---------------------------------------------------------------------------
+
+export type VirtualFormDataEntryValue = string | VirtualFile;
+
+function normalizeFormDataValue(
+	value: string | VirtualBlob,
+	filename?: string,
+): VirtualFormDataEntryValue {
+	if (value instanceof VirtualFile) {
+		if (filename !== undefined) {
+			return new VirtualFile([value], String(filename), {
+				type: value.type,
+				lastModified: value.lastModified,
+			});
+		}
+		return value;
+	}
+	if (value instanceof VirtualBlob) {
+		return new VirtualFile(
+			[value],
+			filename !== undefined ? String(filename) : 'blob',
+			{
+				type: value.type,
+			},
+		);
+	}
+	if (filename !== undefined) {
+		throw new TypeError(
+			'Failed to execute FormData entry: filename argument is only allowed for Blob values.',
+		);
+	}
+	return String(value);
+}
+
+export class VirtualFormData {
+	#entries: Array<[string, VirtualFormDataEntryValue]> = [];
+
+	append(name: string, value: string | VirtualBlob, filename?: string): void {
+		this.#entries.push([String(name), normalizeFormDataValue(value, filename)]);
+	}
+
+	delete(name: string): void {
+		const target = String(name);
+		this.#entries = this.#entries.filter(([k]) => k !== target);
+	}
+
+	get(name: string): VirtualFormDataEntryValue | null {
+		const target = String(name);
+		for (const [k, v] of this.#entries) {
+			if (k === target) return v;
+		}
+		return null;
+	}
+
+	getAll(name: string): VirtualFormDataEntryValue[] {
+		const target = String(name);
+		const result: VirtualFormDataEntryValue[] = [];
+		for (const [k, v] of this.#entries) {
+			if (k === target) result.push(v);
+		}
+		return result;
+	}
+
+	has(name: string): boolean {
+		const target = String(name);
+		return this.#entries.some(([k]) => k === target);
+	}
+
+	set(name: string, value: string | VirtualBlob, filename?: string): void {
+		const target = String(name);
+		const normalized = normalizeFormDataValue(value, filename);
+		let replaced = false;
+		const next: Array<[string, VirtualFormDataEntryValue]> = [];
+		for (const [k, v] of this.#entries) {
+			if (k === target) {
+				if (!replaced) {
+					next.push([target, normalized]);
+					replaced = true;
+				}
+			} else {
+				next.push([k, v]);
+			}
+		}
+		if (!replaced) {
+			next.push([target, normalized]);
+		}
+		this.#entries = next;
+	}
+
+	*entries(): IterableIterator<[string, VirtualFormDataEntryValue]> {
+		for (const [k, v] of this.#entries) {
+			yield [k, v];
+		}
+	}
+
+	*keys(): IterableIterator<string> {
+		for (const [k] of this.#entries) {
+			yield k;
+		}
+	}
+
+	*values(): IterableIterator<VirtualFormDataEntryValue> {
+		for (const [, v] of this.#entries) {
+			yield v;
+		}
+	}
+
+	forEach(
+		callback: (
+			value: VirtualFormDataEntryValue,
+			key: string,
+			parent: VirtualFormData,
+		) => void,
+		thisArg?: unknown,
+	): void {
+		for (const [k, v] of this.#entries) {
+			callback.call(thisArg, v, k, this);
+		}
+	}
+
+	[Symbol.iterator](): IterableIterator<[string, VirtualFormDataEntryValue]> {
+		return this.entries();
+	}
+}
+
+function escapeMultipartParam(value: string): string {
+	return value.replace(/\r/g, '%0D').replace(/\n/g, '%0A').replace(/"/g, '%22');
+}
+
+function serializeFormData(formData: VirtualFormData): {
+	bytes: Uint8Array;
+	contentType: string;
+} {
+	const boundary = '----VirtualFormDataBoundary7MA4YWxkTrZu0gW';
+	const chunks: Uint8Array[] = [];
+	for (const [name, value] of formData.entries()) {
+		if (value instanceof VirtualFile) {
+			const header =
+				`--${boundary}\r\n` +
+				`Content-Disposition: form-data; name="${escapeMultipartParam(name)}"; filename="${escapeMultipartParam(value.name)}"\r\n` +
+				`Content-Type: ${value.type || 'application/octet-stream'}\r\n\r\n`;
+			chunks.push(encodeUtf8(header), value._rawBytes(), encodeUtf8('\r\n'));
+		} else {
+			const header =
+				`--${boundary}\r\n` +
+				`Content-Disposition: form-data; name="${escapeMultipartParam(name)}"\r\n\r\n`;
+			chunks.push(encodeUtf8(header), encodeUtf8(value), encodeUtf8('\r\n'));
+		}
+	}
+	chunks.push(encodeUtf8(`--${boundary}--\r\n`));
+	return {
+		bytes: concatUint8Arrays(chunks),
+		contentType: `multipart/form-data; boundary=${boundary}`,
+	};
+}
+
+function parseMultipartFormData(
+	bytes: Uint8Array,
+	boundary: string,
+): VirtualFormData {
+	const decoder = new VirtualTextDecoder('utf-8');
+	const raw = decoder.decode(bytes);
+	const delimiter = `--${boundary}`;
+	const parts = raw.split(delimiter);
+	const form = new VirtualFormData();
+
+	for (let i = 1; i < parts.length; i++) {
+		let part = parts[i];
+		if (part.startsWith('--')) break;
+		if (part.startsWith('\r\n')) part = part.slice(2);
+		if (part.endsWith('\r\n')) part = part.slice(0, -2);
+		const sep = part.indexOf('\r\n\r\n');
+		if (sep === -1) continue;
+		const headerBlock = part.slice(0, sep);
+		const bodyText = part.slice(sep + 4);
+
+		let name: string | null = null;
+		let filename: string | null = null;
+		let partContentType = 'text/plain';
+		for (const line of headerBlock.split('\r\n')) {
+			const colon = line.indexOf(':');
+			if (colon === -1) continue;
+			const hName = line.slice(0, colon).trim().toLowerCase();
+			const hVal = line.slice(colon + 1).trim();
+			if (hName === 'content-disposition') {
+				const nameMatch = /;\s*name="([^"]*)"/i.exec(hVal);
+				if (nameMatch) name = nameMatch[1];
+				const fileMatch = /;\s*filename="([^"]*)"/i.exec(hVal);
+				if (fileMatch) filename = fileMatch[1];
+			} else if (hName === 'content-type') {
+				partContentType = hVal;
+			}
+		}
+		if (name === null) continue;
+		if (filename !== null) {
+			form.append(
+				name,
+				new VirtualFile([bodyText], filename, { type: partContentType }),
+			);
+		} else {
+			form.append(name, bodyText);
+		}
+	}
+	return form;
+}
+
+// ---------------------------------------------------------------------------
+// 8. VirtualRequest and VirtualResponse
+// ---------------------------------------------------------------------------
+
+export type VirtualBodyInit =
+	| string
+	| ArrayBuffer
+	| ArrayBufferView
+	| VirtualBlob
+	| VirtualFormData
+	| VirtualURLSearchParams
+	| null;
+
+const STANDARD_HTTP_METHODS = new Set([
+	'DELETE',
+	'GET',
+	'HEAD',
+	'OPTIONS',
+	'POST',
+	'PUT',
+]);
+
+function normalizeHttpMethod(method: string): string {
+	const str = String(method);
+	if (!HEADER_NAME_RE.test(str)) {
+		throw new TypeError(`Invalid HTTP method: '${str}'`);
+	}
+	const upper = str.toUpperCase();
+	return STANDARD_HTTP_METHODS.has(upper) ? upper : str;
+}
+
+function extractBody(body: VirtualBodyInit | undefined): {
+	bytes: Uint8Array | null;
+	contentType: string | null;
+} {
+	if (body === undefined || body === null) {
+		return { bytes: null, contentType: null };
+	}
+	if (typeof body === 'string') {
+		return {
+			bytes: encodeUtf8(body),
+			contentType: 'text/plain;charset=UTF-8',
+		};
+	}
+	if (body instanceof VirtualURLSearchParams) {
+		return {
+			bytes: encodeUtf8(body.toString()),
+			contentType: 'application/x-www-form-urlencoded;charset=UTF-8',
+		};
+	}
+	if (body instanceof VirtualFormData) {
+		return serializeFormData(body);
+	}
+	if (body instanceof VirtualBlob) {
+		return {
+			bytes: new Uint8Array(body._rawBytes()),
+			contentType: body.type || null,
+		};
+	}
+	if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+		return {
+			bytes: toUint8ArrayCopy(body),
+			contentType: null,
+		};
+	}
+	return {
+		bytes: encodeUtf8(String(body)),
+		contentType: 'text/plain;charset=UTF-8',
+	};
+}
+
+class VirtualBodyMixin {
+	#bytes: Uint8Array | null;
+	#bodyUsed = false;
+	#stream: ReadableStream<Uint8Array> | null = null;
+	readonly #getContentType: () => string;
+
+	constructor(bytes: Uint8Array | null, getContentType: () => string) {
+		this.#bytes = bytes;
+		this.#getContentType = getContentType;
+	}
+
+	/** @internal */
+	_rawBodyBytes(): Uint8Array | null {
+		return this.#bytes;
+	}
+
+	get body(): ReadableStream<Uint8Array> | null {
+		if (this.#bytes === null) return null;
+		if (!this.#stream) {
+			this.#stream = createByteStream(this.#bytes);
+		}
+		return this.#stream;
+	}
+
+	get bodyUsed(): boolean {
+		return this.#bodyUsed;
+	}
+
+	#consume(): Uint8Array {
+		if (this.#bodyUsed) {
+			throw new TypeError('Body has already been consumed.');
+		}
+		if (this.#bytes !== null) {
+			this.#bodyUsed = true;
+			return this.#bytes;
+		}
+		return new Uint8Array(0);
+	}
+
+	async arrayBuffer(): Promise<ArrayBuffer> {
+		const bytes = this.#consume();
+		const copy = new Uint8Array(bytes.byteLength);
+		copy.set(bytes);
+		return copy.buffer;
+	}
+
+	async bytes(): Promise<Uint8Array> {
+		const bytes = this.#consume();
+		return new Uint8Array(bytes);
+	}
+
+	async text(): Promise<string> {
+		const bytes = this.#consume();
+		return new VirtualTextDecoder('utf-8').decode(bytes);
+	}
+
+	async json(): Promise<unknown> {
+		const text = await this.text();
+		return JSON.parse(text);
+	}
+
+	async blob(): Promise<VirtualBlob> {
+		const bytes = this.#consume();
+		return new VirtualBlob([bytes], { type: this.#getContentType() });
+	}
+
+	async formData(): Promise<VirtualFormData> {
+		const bytes = this.#consume();
+		const contentType = this.#getContentType().toLowerCase();
+		if (contentType.includes('application/x-www-form-urlencoded')) {
+			const params = new VirtualURLSearchParams(
+				new VirtualTextDecoder('utf-8').decode(bytes),
+			);
+			const form = new VirtualFormData();
+			for (const [k, v] of params.entries()) {
+				form.append(k, v);
+			}
+			return form;
+		}
+		const boundaryMatch = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(
+			this.#getContentType(),
+		);
+		if (contentType.includes('multipart/form-data') && boundaryMatch) {
+			return parseMultipartFormData(
+				bytes,
+				boundaryMatch[1] || boundaryMatch[2],
+			);
+		}
+		throw new TypeError(
+			`Could not parse content as FormData (Content-Type: '${this.#getContentType()}').`,
+		);
+	}
+}
+
+export interface VirtualRequestInit {
+	method?: string;
+	headers?: VirtualHeadersInit;
+	body?: VirtualBodyInit;
+	cache?: RequestCache;
+	credentials?: RequestCredentials;
+	destination?: RequestDestination;
+	duplex?: 'half';
+	integrity?: string;
+	isHistoryNavigation?: boolean;
+	keepalive?: boolean;
+	mode?: RequestMode;
+	redirect?: RequestRedirect;
+	referrer?: string;
+	referrerPolicy?: ReferrerPolicy;
+	signal?: AbortSignal | null;
+}
+
+export class VirtualRequest extends VirtualBodyMixin {
+	readonly url: string;
+	readonly method: string;
+	readonly headers: VirtualHeaders;
+	readonly cache: RequestCache;
+	readonly credentials: RequestCredentials;
+	readonly destination: RequestDestination;
+	readonly duplex: 'half';
+	readonly integrity: string;
+	readonly isHistoryNavigation: boolean;
+	readonly keepalive: boolean;
+	readonly mode: RequestMode;
+	readonly redirect: RequestRedirect;
+	readonly referrer: string;
+	readonly referrerPolicy: ReferrerPolicy;
+	readonly signal: AbortSignal | null;
+
+	constructor(
+		input: string | VirtualURL | URL | VirtualRequest,
+		init: VirtualRequestInit = {},
+	) {
+		const baseReq = input instanceof VirtualRequest ? input : null;
+		const url = baseReq
+			? baseReq.url
+			: input instanceof VirtualURL
+				? input.href
+				: String(input);
+
+		const method = normalizeHttpMethod(init.method ?? baseReq?.method ?? 'GET');
+		const headers = new VirtualHeaders(
+			init.headers !== undefined
+				? init.headers
+				: baseReq
+					? baseReq.headers
+					: undefined,
+		);
+
+		let rawBytes: Uint8Array | null = null;
+		let defaultContentType: string | null = null;
+		if (init.body !== undefined) {
+			const extracted = extractBody(init.body);
+			rawBytes = extracted.bytes;
+			defaultContentType = extracted.contentType;
+		} else if (baseReq) {
+			const prev = baseReq._rawBodyBytes();
+			rawBytes = prev ? new Uint8Array(prev) : null;
+		}
+
+		if (rawBytes !== null && (method === 'GET' || method === 'HEAD')) {
+			throw new TypeError('Request with GET/HEAD method cannot have body.');
+		}
+		if (defaultContentType && !headers.has('content-type')) {
+			headers.set('content-type', defaultContentType);
+		}
+
+		super(rawBytes, () => headers.get('content-type') ?? '');
+
+		this.url = url;
+		this.method = method;
+		this.headers = headers;
+		this.cache = init.cache ?? baseReq?.cache ?? 'default';
+		this.credentials =
+			init.credentials ?? baseReq?.credentials ?? 'same-origin';
+		this.destination = init.destination ?? baseReq?.destination ?? '';
+		this.duplex = init.duplex ?? baseReq?.duplex ?? 'half';
+		this.integrity = init.integrity ?? baseReq?.integrity ?? '';
+		this.isHistoryNavigation =
+			init.isHistoryNavigation ?? baseReq?.isHistoryNavigation ?? false;
+		this.keepalive = init.keepalive ?? baseReq?.keepalive ?? false;
+		this.mode = init.mode ?? baseReq?.mode ?? 'cors';
+		this.redirect = init.redirect ?? baseReq?.redirect ?? 'follow';
+		this.referrer = init.referrer ?? baseReq?.referrer ?? 'about:client';
+		this.referrerPolicy = init.referrerPolicy ?? baseReq?.referrerPolicy ?? '';
+		this.signal =
+			init.signal !== undefined ? init.signal : (baseReq?.signal ?? null);
+	}
+
+	clone(): VirtualRequest {
+		if (this.bodyUsed) {
+			throw new TypeError('Request body is already used.');
+		}
+		return new VirtualRequest(this);
+	}
+}
+
+export interface VirtualResponseInit {
+	status?: number;
+	statusText?: string;
+	headers?: VirtualHeadersInit;
+	url?: string;
+	redirected?: boolean;
+	type?: ResponseType;
+}
+
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+export class VirtualResponse extends VirtualBodyMixin {
+	readonly url: string;
+	readonly type: ResponseType;
+	readonly status: number;
+	readonly statusText: string;
+	readonly ok: boolean;
+	readonly redirected: boolean;
+	readonly headers: VirtualHeaders;
+
+	constructor(body?: VirtualBodyInit, init: VirtualResponseInit = {}) {
+		const isErrorResponse = init.type === 'error';
+		const status = isErrorResponse ? 0 : (init.status ?? 200);
+		if (!isErrorResponse && (status < 200 || status > 599)) {
+			throw new RangeError(
+				`The status provided (${status}) is outside the range [200, 599].`,
+			);
+		}
+
+		const extracted = extractBody(body);
+		if (extracted.bytes !== null && NULL_BODY_STATUSES.has(status)) {
+			throw new TypeError(
+				`Response with null body status (${status}) cannot have body.`,
+			);
+		}
+
+		const headers = new VirtualHeaders(init.headers);
+		if (extracted.contentType && !headers.has('content-type')) {
+			headers.set('content-type', extracted.contentType);
+		}
+
+		super(extracted.bytes, () => headers.get('content-type') ?? '');
+
+		this.url = init.url ?? '';
+		this.type = init.type ?? 'default';
+		this.status = status;
+		this.statusText = init.statusText ?? '';
+		this.ok = status >= 200 && status <= 299;
+		this.redirected = Boolean(init.redirected);
+		this.headers = headers;
+	}
+
+	clone(): VirtualResponse {
+		if (this.bodyUsed) {
+			throw new TypeError('Response body is already used.');
+		}
+		const raw = this._rawBodyBytes();
+		return new VirtualResponse(raw ? new Uint8Array(raw) : null, {
+			status: this.status,
+			statusText: this.statusText,
+			headers: new VirtualHeaders(this.headers),
+			url: this.url,
+			redirected: this.redirected,
+			type: this.type,
+		});
+	}
+
+	static error(): VirtualResponse {
+		return new VirtualResponse(null, {
+			type: 'error',
+			status: 0,
+			statusText: '',
+		});
+	}
+
+	static redirect(
+		url: string | VirtualURL | URL,
+		status = 302,
+	): VirtualResponse {
+		if (!REDIRECT_STATUSES.has(status)) {
+			throw new RangeError(`Invalid redirect status code: ${status}`);
+		}
+		const target = url instanceof VirtualURL ? url.href : String(url);
+		return new VirtualResponse(null, {
+			status,
+			headers: { location: target },
+		});
+	}
+
+	static json(data: unknown, init: VirtualResponseInit = {}): VirtualResponse {
+		const serialized = JSON.stringify(data);
+		if (serialized === undefined) {
+			throw new TypeError('Value is not JSON serializable.');
+		}
+		const headers = new VirtualHeaders(init.headers);
+		if (!headers.has('content-type')) {
+			headers.set('content-type', 'application/json');
+		}
+		return new VirtualResponse(serialized, {
+			...init,
+			headers,
+		});
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 9. VirtualXMLHttpRequest
+// ---------------------------------------------------------------------------
+
+export type VirtualXHRResponseType =
+	'' | 'arraybuffer' | 'blob' | 'document' | 'json' | 'text';
+
+export type VirtualXHRTransport = (
+	request: VirtualRequest,
+) => Promise<VirtualResponse> | VirtualResponse;
+
+export interface VirtualXMLHttpRequestOptions {
+	transport?: VirtualXHRTransport;
+	baseURL?: string;
+}
+
+class VirtualEventEmitter {
+	readonly #listeners = new Map<string, Set<VirtualEventListener>>();
+
+	addEventListener(type: string, listener: VirtualEventListener | null): void {
+		if (!listener) return;
+		let set = this.#listeners.get(type);
+		if (!set) {
+			set = new Set();
+			this.#listeners.set(type, set);
+		}
+		set.add(listener);
+	}
+
+	removeEventListener(
+		type: string,
+		listener: VirtualEventListener | null,
+	): void {
+		if (!listener) return;
+		this.#listeners.get(type)?.delete(listener);
+	}
+
+	dispatchEvent(event: VirtualEventLike): boolean {
+		event.target = event.target ?? this;
+		event.currentTarget = this;
+		const propHandler = (this as unknown as Record<string, unknown>)[
+			`on${event.type}`
+		];
+		if (typeof propHandler === 'function') {
+			propHandler.call(this, event);
+		}
+		const set = this.#listeners.get(event.type);
+		if (set) {
+			for (const listener of [...set]) {
+				if (typeof listener === 'function') {
+					listener.call(this, event);
+				} else {
+					listener.handleEvent(event);
+				}
+			}
+		}
+		return true;
+	}
+}
+
+export class VirtualXMLHttpRequestUpload extends VirtualEventEmitter {
+	onloadstart: ((event: VirtualEventLike) => void) | null = null;
+	onprogress: ((event: VirtualEventLike) => void) | null = null;
+	onabort: ((event: VirtualEventLike) => void) | null = null;
+	onerror: ((event: VirtualEventLike) => void) | null = null;
+	onload: ((event: VirtualEventLike) => void) | null = null;
+	ontimeout: ((event: VirtualEventLike) => void) | null = null;
+	onloadend: ((event: VirtualEventLike) => void) | null = null;
+}
+
+const VALID_XHR_RESPONSE_TYPES = new Set<VirtualXHRResponseType>([
+	'',
+	'arraybuffer',
+	'blob',
+	'document',
+	'json',
+	'text',
+]);
+
+export class VirtualXMLHttpRequest extends VirtualEventEmitter {
+	static readonly UNSENT = 0;
+	static readonly OPENED = 1;
+	static readonly HEADERS_RECEIVED = 2;
+	static readonly LOADING = 3;
+	static readonly DONE = 4;
+
+	readonly UNSENT = 0;
+	readonly OPENED = 1;
+	readonly HEADERS_RECEIVED = 2;
+	readonly LOADING = 3;
+	readonly DONE = 4;
+
+	readonly upload = new VirtualXMLHttpRequestUpload();
+
+	onreadystatechange: ((event: VirtualEventLike) => void) | null = null;
+	onloadstart: ((event: VirtualEventLike) => void) | null = null;
+	onprogress: ((event: VirtualEventLike) => void) | null = null;
+	onabort: ((event: VirtualEventLike) => void) | null = null;
+	onerror: ((event: VirtualEventLike) => void) | null = null;
+	onload: ((event: VirtualEventLike) => void) | null = null;
+	ontimeout: ((event: VirtualEventLike) => void) | null = null;
+	onloadend: ((event: VirtualEventLike) => void) | null = null;
+
+	timeout = 0;
+	withCredentials = false;
+
+	#transport: VirtualXHRTransport | null;
+	#baseURL: string | undefined;
+	#readyState = 0;
+	#status = 0;
+	#statusText = '';
+	#responseURL = '';
+	#responseType: VirtualXHRResponseType = '';
+	#responseHeaders = new VirtualHeaders();
+	#responseBytes: Uint8Array | null = null;
+	#responseTextCache: string | null = null;
+	#responseCache: unknown = null;
+	#responseParsed = false;
+	#method = '';
+	#url = '';
+	#requestHeaders = new VirtualHeaders();
+	#overrideMime: string | null = null;
+	#sendFlag = false;
+	#aborted = false;
+	#timedOut = false;
+	#timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+	constructor(options: VirtualXMLHttpRequestOptions = {}) {
+		super();
+		this.#transport = options.transport ?? null;
+		this.#baseURL = options.baseURL;
+	}
+
+	get readyState(): number {
+		return this.#readyState;
+	}
+
+	get status(): number {
+		return this.#status;
+	}
+
+	get statusText(): string {
+		return this.#statusText;
+	}
+
+	get responseURL(): string {
+		return this.#responseURL;
+	}
+
+	get responseType(): VirtualXHRResponseType {
+		return this.#responseType;
+	}
+	set responseType(value: VirtualXHRResponseType) {
+		if (this.#readyState === 3 || this.#readyState === 4) {
+			throw new VirtualDOMException(
+				'Cannot set responseType while loading or done.',
+				'InvalidStateError',
+			);
+		}
+		if (VALID_XHR_RESPONSE_TYPES.has(value)) {
+			this.#responseType = value;
+		}
+	}
+
+	get responseText(): string {
+		if (this.#responseType !== '' && this.#responseType !== 'text') {
+			throw new VirtualDOMException(
+				`Failed to read responseText when responseType is '${this.#responseType}'.`,
+				'InvalidStateError',
+			);
+		}
+		if (this.#readyState !== 3 && this.#readyState !== 4) {
+			return '';
+		}
+		if (this.#responseTextCache === null) {
+			this.#responseTextCache = this.#responseBytes
+				? new VirtualTextDecoder('utf-8').decode(this.#responseBytes)
+				: '';
+		}
+		return this.#responseTextCache;
+	}
+
+	get responseXML(): null {
+		if (this.#responseType !== '' && this.#responseType !== 'document') {
+			throw new VirtualDOMException(
+				`Failed to read responseXML when responseType is '${this.#responseType}'.`,
+				'InvalidStateError',
+			);
+		}
+		return null;
+	}
+
+	get response(): unknown {
+		if (this.#responseType === '' || this.#responseType === 'text') {
+			return this.responseText;
+		}
+		if (this.#readyState !== 4) {
+			return null;
+		}
+		if (this.#responseParsed) {
+			return this.#responseCache;
+		}
+		this.#responseParsed = true;
+		const bytes = this.#responseBytes ?? new Uint8Array(0);
+		switch (this.#responseType) {
+			case 'arraybuffer': {
+				const copy = new Uint8Array(bytes.byteLength);
+				copy.set(bytes);
+				this.#responseCache = copy.buffer;
+				break;
+			}
+			case 'blob': {
+				const mime =
+					this.#overrideMime ?? this.#responseHeaders.get('content-type') ?? '';
+				this.#responseCache = new VirtualBlob([bytes], { type: mime });
+				break;
+			}
+			case 'json': {
+				try {
+					this.#responseCache = JSON.parse(
+						new VirtualTextDecoder('utf-8').decode(bytes),
+					);
+				} catch {
+					this.#responseCache = null;
+				}
+				break;
+			}
+			case 'document':
+				this.#responseCache = null;
+				break;
+		}
+		return this.#responseCache;
+	}
+
+	open(
+		method: string,
+		url: string | VirtualURL | URL,
+		_async = true,
+		user?: string | null,
+		password?: string | null,
+	): void {
+		this.#clearTimer();
+		this.#method = normalizeHttpMethod(method);
+		const resolved = this.#baseURL
+			? new VirtualURL(url, this.#baseURL).href
+			: url instanceof VirtualURL
+				? url.href
+				: String(url);
+		this.#url = resolved;
+		this.#requestHeaders = new VirtualHeaders();
+		if (user !== undefined && user !== null) {
+			const creds = `${user}:${password ?? ''}`;
+			this.#requestHeaders.set('authorization', `Basic ${virtualBtoa(creds)}`);
+		}
+		this.#sendFlag = false;
+		this.#aborted = false;
+		this.#timedOut = false;
+		this.#resetResponse();
+		this.#setReadyState(1);
+	}
+
+	setRequestHeader(name: string, value: string): void {
+		if (this.#readyState !== 1 || this.#sendFlag) {
+			throw new VirtualDOMException(
+				'The object state must be OPENED before send() to set request headers.',
+				'InvalidStateError',
+			);
+		}
+		this.#requestHeaders.append(name, value);
+	}
+
+	overrideMimeType(mime: string): void {
+		if (this.#readyState === 3 || this.#readyState === 4) {
+			throw new VirtualDOMException(
+				'Cannot override MIME type when state is LOADING or DONE.',
+				'InvalidStateError',
+			);
+		}
+		this.#overrideMime = String(mime);
+	}
+
+	getResponseHeader(name: string): string | null {
+		if (this.#readyState < 2) return null;
+		const lower = String(name).toLowerCase();
+		if (lower === 'set-cookie' || lower === 'set-cookie2') {
+			return null;
+		}
+		try {
+			return this.#responseHeaders.get(name);
+		} catch {
+			return null;
+		}
+	}
+
+	getAllResponseHeaders(): string {
+		if (this.#readyState < 2) return '';
+		const lines: string[] = [];
+		for (const [k, v] of this.#responseHeaders.entries()) {
+			if (k === 'set-cookie' || k === 'set-cookie2') continue;
+			lines.push(`${k}: ${v}`);
+		}
+		return lines.length > 0 ? `${lines.join('\r\n')}\r\n` : '';
+	}
+
+	send(body?: VirtualBodyInit): void {
+		if (this.#readyState !== 1 || this.#sendFlag) {
+			throw new VirtualDOMException(
+				'XMLHttpRequest must be OPENED and not already sent.',
+				'InvalidStateError',
+			);
+		}
+		this.#sendFlag = true;
+		this.#aborted = false;
+		this.#timedOut = false;
+		this.#resetResponse();
+
+		const requestBody =
+			this.#method === 'GET' || this.#method === 'HEAD' ? null : (body ?? null);
+		const request = new VirtualRequest(this.#url, {
+			method: this.#method,
+			headers: this.#requestHeaders,
+			body: requestBody,
+			credentials: this.withCredentials ? 'include' : 'same-origin',
+		});
+
+		this.#fire('loadstart', 0, 0);
+
+		if (!this.#transport) {
+			queueMicrotask(() => {
+				if (this.#aborted || this.#timedOut) return;
+				this.#failWith('error');
+			});
+			return;
+		}
+
+		if (this.timeout > 0) {
+			this.#timeoutId = setTimeout(() => {
+				if (this.#readyState === 4 || this.#aborted) return;
+				this.#timedOut = true;
+				this.#failWith('timeout');
+			}, this.timeout);
+		}
+
+		const transport = this.#transport;
+		Promise.resolve()
+			.then(() => transport(request))
+			.then(async (res) => {
+				if (this.#aborted || this.#timedOut) return;
+				if (res.type === 'error') {
+					this.#failWith('error');
+					return;
+				}
+				this.#status = res.status;
+				this.#statusText = res.statusText;
+				this.#responseURL = res.url || this.#url;
+				this.#responseHeaders = new VirtualHeaders(res.headers);
+				this.#setReadyState(2);
+
+				if (this.#aborted || this.#timedOut) return;
+				const bytes = await res.bytes();
+				if (this.#aborted || this.#timedOut) return;
+
+				this.#responseBytes = bytes;
+				this.#setReadyState(3);
+				this.#fire('progress', bytes.byteLength, bytes.byteLength);
+
+				if (this.#aborted || this.#timedOut) return;
+				this.#clearTimer();
+				this.#setReadyState(4);
+				this.#fire('load', bytes.byteLength, bytes.byteLength);
+				this.#fire('loadend', bytes.byteLength, bytes.byteLength);
+			})
+			.catch(() => {
+				if (this.#aborted || this.#timedOut) return;
+				this.#failWith('error');
+			});
+	}
+
+	abort(): void {
+		this.#clearTimer();
+		const wasActive =
+			this.#sendFlag && this.#readyState >= 1 && this.#readyState < 4;
+		this.#aborted = true;
+		this.#sendFlag = false;
+		this.#resetResponse();
+		if (wasActive) {
+			this.#setReadyState(4);
+			this.#fire('abort', 0, 0);
+			this.#fire('loadend', 0, 0);
+		}
+		this.#readyState = 0;
+	}
+
+	#resetResponse(): void {
+		this.#status = 0;
+		this.#statusText = '';
+		this.#responseURL = '';
+		this.#responseHeaders = new VirtualHeaders();
+		this.#responseBytes = null;
+		this.#responseTextCache = null;
+		this.#responseCache = null;
+		this.#responseParsed = false;
+	}
+
+	#clearTimer(): void {
+		if (this.#timeoutId !== null) {
+			clearTimeout(this.#timeoutId);
+			this.#timeoutId = null;
+		}
+	}
+
+	#failWith(eventType: 'error' | 'timeout'): void {
+		this.#clearTimer();
+		this.#sendFlag = false;
+		this.#resetResponse();
+		this.#setReadyState(4);
+		this.#fire(eventType, 0, 0);
+		this.#fire('loadend', 0, 0);
+	}
+
+	#setReadyState(state: number): void {
+		this.#readyState = state;
+		this.dispatchEvent({
+			type: 'readystatechange',
+			target: this,
+			currentTarget: this,
+			timeStamp: Date.now(),
+		});
+	}
+
+	#fire(type: string, loaded: number, total: number): void {
+		this.dispatchEvent({
+			type,
+			target: this,
+			currentTarget: this,
+			timeStamp: Date.now(),
+			lengthComputable: total > 0,
+			loaded,
+			total,
+		});
+	}
+}
+
+/** Creates a realm-scoped VirtualXMLHttpRequest constructor bound to a default transport. */
+export function createVirtualXMLHttpRequestClass(
+	defaultOptions: VirtualXMLHttpRequestOptions = {},
+): typeof VirtualXMLHttpRequest {
+	return class BoundVirtualXMLHttpRequest extends VirtualXMLHttpRequest {
+		constructor(options: VirtualXMLHttpRequestOptions = {}) {
+			super({
+				transport: options.transport ?? defaultOptions.transport,
+				baseURL: options.baseURL ?? defaultOptions.baseURL,
+			});
+		}
+	};
+}
+
+// ---------------------------------------------------------------------------
+// 10. VirtualStorageManager, VirtualClipboard, VirtualNavigator
+// ---------------------------------------------------------------------------
+
+export interface VirtualStorageEstimate {
+	quota: number;
+	usage: number;
+	usageDetails?: Record<string, number>;
+}
+
+export interface VirtualStorageManagerOptions {
+	quota?: number;
+	usage?: number | (() => number);
+	persisted?: boolean;
+	allowPersist?: boolean;
+}
+
+export class VirtualStorageManager {
+	readonly #quota: number;
+	readonly #usage: number | (() => number);
+	#persisted: boolean;
+	readonly #allowPersist: boolean;
+
+	constructor(options: VirtualStorageManagerOptions = {}) {
+		this.#quota = options.quota ?? 50 * 1024 * 1024;
+		this.#usage = options.usage ?? 0;
+		this.#persisted = Boolean(options.persisted);
+		this.#allowPersist = options.allowPersist ?? false;
+	}
+
+	async estimate(): Promise<VirtualStorageEstimate> {
+		const usage =
+			typeof this.#usage === 'function' ? this.#usage() : this.#usage;
+		return {
+			quota: this.#quota,
+			usage,
+		};
+	}
+
+	async persisted(): Promise<boolean> {
+		return this.#persisted;
+	}
+
+	async persist(): Promise<boolean> {
+		if (this.#allowPersist) {
+			this.#persisted = true;
+		}
+		return this.#persisted;
+	}
+}
+
+export class VirtualClipboard {
+	#text = '';
+
+	async readText(): Promise<string> {
+		return this.#text;
+	}
+
+	async writeText(data: string): Promise<void> {
+		this.#text = String(data);
+	}
+
+	async read(): Promise<VirtualBlob[]> {
+		return this.#text
+			? [new VirtualBlob([this.#text], { type: 'text/plain' })]
+			: [];
+	}
+
+	async write(items: Iterable<VirtualBlob | string>): Promise<void> {
+		const parts: string[] = [];
+		for (const item of items) {
+			if (item instanceof VirtualBlob) {
+				parts.push(await item.text());
+			} else {
+				parts.push(String(item));
+			}
+		}
+		this.#text = parts.join('');
+	}
+}
+
+export interface VirtualNavigatorOptions {
+	userAgent?: string;
+	language?: string;
+	languages?: readonly string[];
+	platform?: string;
+	hardwareConcurrency?: number;
+	onLine?: boolean;
+	cookieEnabled?: boolean;
+	maxTouchPoints?: number;
+	vendor?: string;
+	webdriver?: boolean;
+	pdfViewerEnabled?: boolean;
+	storage?: VirtualStorageManager;
+	clipboard?: VirtualClipboard;
+	onSendBeacon?: (url: string, data?: VirtualBodyInit) => boolean;
+}
+
+export class VirtualNavigator {
+	readonly userAgent: string;
+	readonly appCodeName = 'Mozilla';
+	readonly appName = 'Netscape';
+	readonly appVersion: string;
+	readonly product = 'Gecko';
+	readonly productSub = '20030107';
+	readonly vendor: string;
+	readonly vendorSub = '';
+	readonly language: string;
+	readonly languages: readonly string[];
+	readonly platform: string;
+	readonly hardwareConcurrency: number;
+	readonly onLine: boolean;
+	readonly cookieEnabled: boolean;
+	readonly maxTouchPoints: number;
+	readonly webdriver: boolean;
+	readonly pdfViewerEnabled: boolean;
+	readonly clipboard: VirtualClipboard;
+	readonly storage: VirtualStorageManager;
+	readonly #onSendBeacon:
+		((url: string, data?: VirtualBodyInit) => boolean) | null;
+
+	constructor(options: VirtualNavigatorOptions = {}) {
+		this.userAgent =
+			options.userAgent ??
+			'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+		this.appVersion = this.userAgent.startsWith('Mozilla/')
+			? this.userAgent.slice('Mozilla/'.length)
+			: this.userAgent;
+		this.language = options.language ?? 'en-US';
+		this.languages = Object.freeze(
+			options.languages ? [...options.languages] : [this.language, 'en'],
+		);
+		this.platform = options.platform ?? 'Linux x86_64';
+		this.hardwareConcurrency = options.hardwareConcurrency ?? 4;
+		this.onLine = options.onLine ?? true;
+		this.cookieEnabled = options.cookieEnabled ?? true;
+		this.maxTouchPoints = options.maxTouchPoints ?? 0;
+		this.vendor = options.vendor ?? 'Google Inc.';
+		this.webdriver = options.webdriver ?? false;
+		this.pdfViewerEnabled = options.pdfViewerEnabled ?? true;
+		this.clipboard = options.clipboard ?? new VirtualClipboard();
+		this.storage = options.storage ?? new VirtualStorageManager();
+		this.#onSendBeacon = options.onSendBeacon ?? null;
+	}
+
+	sendBeacon(url: string | VirtualURL | URL, data?: VirtualBodyInit): boolean {
+		const target = url instanceof VirtualURL ? url.href : String(url);
+		if (this.#onSendBeacon) {
+			return this.#onSendBeacon(target, data);
+		}
+		return true;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 11. VirtualScreenOrientation and VirtualScreen
+// ---------------------------------------------------------------------------
+
+export type VirtualOrientationType =
+	| 'landscape-primary'
+	| 'landscape-secondary'
+	| 'portrait-primary'
+	| 'portrait-secondary';
+
+export class VirtualScreenOrientation extends VirtualEventEmitter {
+	#type: VirtualOrientationType;
+	#angle: number;
+	onchange: ((event: VirtualEventLike) => void) | null = null;
+
+	constructor(type: VirtualOrientationType = 'landscape-primary', angle = 0) {
+		super();
+		this.#type = type;
+		this.#angle = angle;
+	}
+
+	get type(): VirtualOrientationType {
+		return this.#type;
+	}
+
+	get angle(): number {
+		return this.#angle;
+	}
+
+	async lock(orientation: string): Promise<void> {
+		if (
+			orientation === 'landscape-primary' ||
+			orientation === 'landscape-secondary' ||
+			orientation === 'portrait-primary' ||
+			orientation === 'portrait-secondary'
+		) {
+			this.#type = orientation;
+			this.#angle =
+				orientation === 'landscape-primary'
+					? 0
+					: orientation === 'portrait-primary'
+						? 90
+						: orientation === 'landscape-secondary'
+							? 180
+							: 270;
+			this.dispatchEvent({
+				type: 'change',
+				target: this,
+				currentTarget: this,
+				timeStamp: Date.now(),
+			});
+			return;
+		}
+		if (
+			orientation === 'landscape' ||
+			orientation === 'portrait' ||
+			orientation === 'any' ||
+			orientation === 'natural'
+		) {
+			return;
+		}
+		throw new VirtualDOMException(
+			`Unsupported orientation lock '${orientation}'.`,
+			'NotSupportedError',
+		);
+	}
+
+	unlock(): void {
+		// No-op in virtual screen.
+	}
+}
+
+export interface VirtualScreenOptions {
+	width?: number;
+	height?: number;
+	availWidth?: number;
+	availHeight?: number;
+	availLeft?: number;
+	availTop?: number;
+	left?: number;
+	top?: number;
+	colorDepth?: number;
+	pixelDepth?: number;
+	orientationType?: VirtualOrientationType;
+	orientationAngle?: number;
+}
+
+export class VirtualScreen {
+	readonly width: number;
+	readonly height: number;
+	readonly availWidth: number;
+	readonly availHeight: number;
+	readonly availLeft: number;
+	readonly availTop: number;
+	readonly left: number;
+	readonly top: number;
+	readonly colorDepth: number;
+	readonly pixelDepth: number;
+	readonly orientation: VirtualScreenOrientation;
+
+	constructor(options: VirtualScreenOptions = {}) {
+		this.width = options.width ?? 1920;
+		this.height = options.height ?? 1080;
+		this.availWidth = options.availWidth ?? this.width;
+		this.availHeight = options.availHeight ?? Math.max(0, this.height - 40);
+		this.availLeft = options.availLeft ?? 0;
+		this.availTop = options.availTop ?? 0;
+		this.left = options.left ?? 0;
+		this.top = options.top ?? 0;
+		this.colorDepth = options.colorDepth ?? 24;
+		this.pixelDepth = options.pixelDepth ?? this.colorDepth;
+		this.orientation = new VirtualScreenOrientation(
+			options.orientationType ??
+				(this.width >= this.height ? 'landscape-primary' : 'portrait-primary'),
+			options.orientationAngle ?? 0,
+		);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 12. VirtualHistory
+// ---------------------------------------------------------------------------
+
+export type VirtualScrollRestoration = 'auto' | 'manual';
+
+export interface VirtualHistoryOptions {
+	url?: string;
+	onNavigate?: (url: string, state: unknown) => void;
+	onPopState?: (state: unknown, url: string) => void;
+}
+
+interface HistoryEntry {
+	url: string;
+	state: unknown;
+}
+
+export class VirtualHistory {
+	#entries: HistoryEntry[];
+	#index = 0;
+	#scrollRestoration: VirtualScrollRestoration = 'auto';
+	readonly #onNavigate: ((url: string, state: unknown) => void) | null;
+	readonly #onPopState: ((state: unknown, url: string) => void) | null;
+
+	constructor(options: VirtualHistoryOptions = {}) {
+		const initialUrl = options.url ?? 'https://example.invalid/';
+		this.#entries = [{ url: initialUrl, state: null }];
+		this.#onNavigate = options.onNavigate ?? null;
+		this.#onPopState = options.onPopState ?? null;
+	}
+
+	get length(): number {
+		return this.#entries.length;
+	}
+
+	get scrollRestoration(): VirtualScrollRestoration {
+		return this.#scrollRestoration;
+	}
+	set scrollRestoration(value: VirtualScrollRestoration) {
+		if (value === 'auto' || value === 'manual') {
+			this.#scrollRestoration = value;
+		}
+	}
+
+	get state(): unknown {
+		return this.#entries[this.#index].state;
+	}
+
+	get currentUrl(): string {
+		return this.#entries[this.#index].url;
+	}
+
+	pushState(
+		data: unknown,
+		_unused: string,
+		url?: string | VirtualURL | URL | null,
+	): void {
+		const clonedState = virtualStructuredClone(data);
+		const nextUrl = this.#resolveSameOriginUrl(url);
+		this.#entries = this.#entries.slice(0, this.#index + 1);
+		this.#entries.push({ url: nextUrl, state: clonedState });
+		this.#index = this.#entries.length - 1;
+		this.#onNavigate?.(nextUrl, clonedState);
+	}
+
+	replaceState(
+		data: unknown,
+		_unused: string,
+		url?: string | VirtualURL | URL | null,
+	): void {
+		const clonedState = virtualStructuredClone(data);
+		const nextUrl = this.#resolveSameOriginUrl(url);
+		this.#entries[this.#index] = { url: nextUrl, state: clonedState };
+		this.#onNavigate?.(nextUrl, clonedState);
+	}
+
+	go(delta = 0): void {
+		const step = Math.trunc(Number(delta) || 0);
+		if (step === 0) {
+			const entry = this.#entries[this.#index];
+			this.#onNavigate?.(entry.url, entry.state);
+			return;
+		}
+		const target = this.#index + step;
+		if (target < 0 || target >= this.#entries.length) {
+			return;
+		}
+		this.#index = target;
+		const entry = this.#entries[this.#index];
+		this.#onNavigate?.(entry.url, entry.state);
+		this.#onPopState?.(entry.state, entry.url);
+	}
+
+	back(): void {
+		this.go(-1);
+	}
+
+	forward(): void {
+		this.go(1);
+	}
+
+	#resolveSameOriginUrl(url?: string | VirtualURL | URL | null): string {
+		const currentUrl = this.#entries[this.#index].url;
+		if (url === undefined || url === null || url === '') {
+			return currentUrl;
+		}
+		const currentParsed = new VirtualURL(currentUrl);
+		const nextParsed = new VirtualURL(url, currentParsed);
+		if (currentParsed.origin !== nextParsed.origin) {
+			throw new VirtualDOMException(
+				`A history state object with URL '${nextParsed.href}' cannot be created in a document with origin '${currentParsed.origin}'.`,
+				'SecurityError',
+			);
+		}
+		return nextParsed.href;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 13. VirtualConsole (all 19 MDN methods)
+// ---------------------------------------------------------------------------
+
+export type VirtualConsoleMethod =
+	| 'log'
+	| 'info'
+	| 'warn'
+	| 'error'
+	| 'debug'
+	| 'trace'
+	| 'dir'
+	| 'dirxml'
+	| 'table'
+	| 'group'
+	| 'groupCollapsed'
+	| 'groupEnd'
+	| 'time'
+	| 'timeLog'
+	| 'timeEnd'
+	| 'count'
+	| 'countReset'
+	| 'assert'
+	| 'clear';
+
+export interface VirtualConsoleEntry {
+	readonly method: VirtualConsoleMethod;
+	readonly args: readonly unknown[];
+	readonly timestamp: number;
+	readonly groupDepth: number;
+	readonly label?: string;
+	readonly durationMs?: number;
+	readonly count?: number;
+	readonly stack?: string;
+}
+
+export interface VirtualConsoleOptions {
+	onEntry?: (entry: VirtualConsoleEntry) => void;
+	now?: () => number;
+}
+
+export class VirtualConsole {
+	readonly #onEntry: ((entry: VirtualConsoleEntry) => void) | null;
+	readonly #now: () => number;
+	readonly #timers = new Map<string, number>();
+	readonly #counts = new Map<string, number>();
+	#groupDepth = 0;
+
+	constructor(options: VirtualConsoleOptions = {}) {
+		this.#onEntry = options.onEntry ?? null;
+		this.#now = options.now ?? (() => Date.now());
+	}
+
+	#emit(
+		method: VirtualConsoleMethod,
+		args: unknown[],
+		extra: Partial<
+			Pick<VirtualConsoleEntry, 'label' | 'durationMs' | 'count' | 'stack'>
+		> = {},
+	): void {
+		if (!this.#onEntry) return;
+		this.#onEntry({
+			method,
+			args,
+			timestamp: this.#now(),
+			groupDepth: this.#groupDepth,
+			...extra,
+		});
+	}
+
+	log(...args: unknown[]): void {
+		this.#emit('log', args);
+	}
+
+	info(...args: unknown[]): void {
+		this.#emit('info', args);
+	}
+
+	warn(...args: unknown[]): void {
+		this.#emit('warn', args);
+	}
+
+	error(...args: unknown[]): void {
+		this.#emit('error', args);
+	}
+
+	debug(...args: unknown[]): void {
+		this.#emit('debug', args);
+	}
+
+	trace(...args: unknown[]): void {
+		const stack = new Error().stack ?? '';
+		this.#emit('trace', args, { stack });
+	}
+
+	dir(item?: unknown, options?: unknown): void {
+		this.#emit('dir', options === undefined ? [item] : [item, options]);
+	}
+
+	dirxml(...args: unknown[]): void {
+		this.#emit('dirxml', args);
+	}
+
+	table(tabularData?: unknown, properties?: readonly string[]): void {
+		this.#emit(
+			'table',
+			properties === undefined ? [tabularData] : [tabularData, properties],
+		);
+	}
+
+	group(...label: unknown[]): void {
+		this.#emit('group', label);
+		this.#groupDepth++;
+	}
+
+	groupCollapsed(...label: unknown[]): void {
+		this.#emit('groupCollapsed', label);
+		this.#groupDepth++;
+	}
+
+	groupEnd(): void {
+		if (this.#groupDepth > 0) {
+			this.#groupDepth--;
+		}
+		this.#emit('groupEnd', []);
+	}
+
+	time(label = 'default'): void {
+		const key = String(label);
+		if (this.#timers.has(key)) {
+			this.#emit('warn', [`Timer '${key}' already exists`], { label: key });
+			return;
+		}
+		this.#timers.set(key, this.#now());
+		this.#emit('time', [], { label: key });
+	}
+
+	timeLog(label = 'default', ...data: unknown[]): void {
+		const key = String(label);
+		const start = this.#timers.get(key);
+		if (start === undefined) {
+			this.#emit('warn', [`Timer '${key}' does not exist`], { label: key });
+			return;
+		}
+		const durationMs = this.#now() - start;
+		this.#emit('timeLog', data, { label: key, durationMs });
+	}
+
+	timeEnd(label = 'default'): void {
+		const key = String(label);
+		const start = this.#timers.get(key);
+		if (start === undefined) {
+			this.#emit('warn', [`Timer '${key}' does not exist`], { label: key });
+			return;
+		}
+		const durationMs = this.#now() - start;
+		this.#timers.delete(key);
+		this.#emit('timeEnd', [], { label: key, durationMs });
+	}
+
+	count(label = 'default'): void {
+		const key = String(label);
+		const next = (this.#counts.get(key) ?? 0) + 1;
+		this.#counts.set(key, next);
+		this.#emit('count', [`${key}: ${next}`], { label: key, count: next });
+	}
+
+	countReset(label = 'default'): void {
+		const key = String(label);
+		if (!this.#counts.has(key)) {
+			this.#emit('warn', [`Count for '${key}' does not exist`], { label: key });
+			return;
+		}
+		this.#counts.delete(key);
+		this.#emit('countReset', [], { label: key, count: 0 });
+	}
+
+	assert(condition?: boolean, ...data: unknown[]): void {
+		if (condition) return;
+		const payload =
+			data.length === 0
+				? ['Assertion failed']
+				: typeof data[0] === 'string'
+					? [`Assertion failed: ${data[0]}`, ...data.slice(1)]
+					: ['Assertion failed:', ...data];
+		this.#emit('assert', payload);
+	}
+
+	clear(): void {
+		this.#emit('clear', []);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 14. VirtualPerformance
+// ---------------------------------------------------------------------------
+
+export class VirtualPerformanceEntry {
+	readonly name: string;
+	readonly entryType: string;
+	readonly startTime: number;
+	readonly duration: number;
+
+	constructor(
+		name: string,
+		entryType: string,
+		startTime: number,
+		duration: number,
+	) {
+		this.name = name;
+		this.entryType = entryType;
+		this.startTime = startTime;
+		this.duration = duration;
+	}
+
+	toJSON(): Record<string, unknown> {
+		return {
+			name: this.name,
+			entryType: this.entryType,
+			startTime: this.startTime,
+			duration: this.duration,
+		};
+	}
+}
+
+export interface VirtualPerformanceMarkOptions {
+	detail?: unknown;
+	startTime?: number;
+}
+
+export class VirtualPerformanceMark extends VirtualPerformanceEntry {
+	readonly detail: unknown;
+
+	constructor(
+		markName: string,
+		markOptions: VirtualPerformanceMarkOptions = {},
+	) {
+		const startTime =
+			markOptions.startTime !== undefined ? Number(markOptions.startTime) : 0;
+		super(String(markName), 'mark', startTime, 0);
+		this.detail =
+			markOptions.detail !== undefined
+				? virtualStructuredClone(markOptions.detail)
+				: null;
+	}
+
+	override toJSON(): Record<string, unknown> {
+		return {
+			...super.toJSON(),
+			detail: this.detail,
+		};
+	}
+}
+
+export interface VirtualPerformanceMeasureOptions {
+	detail?: unknown;
+	start?: string | number;
+	duration?: number;
+	end?: string | number;
+}
+
+export class VirtualPerformanceMeasure extends VirtualPerformanceEntry {
+	readonly detail: unknown;
+
+	constructor(
+		measureName: string,
+		startTime: number,
+		duration: number,
+		detail: unknown = null,
+	) {
+		super(String(measureName), 'measure', startTime, duration);
+		this.detail = detail !== undefined ? virtualStructuredClone(detail) : null;
+	}
+
+	override toJSON(): Record<string, unknown> {
+		return {
+			...super.toJSON(),
+			detail: this.detail,
+		};
+	}
+}
+
+export interface VirtualPerformanceOptions {
+	timeOrigin?: number;
+	now?: () => number;
+}
+
+export class VirtualPerformance {
+	readonly timeOrigin: number;
+	readonly #clock: () => number;
+	readonly #baseTick: number;
+	#entries: VirtualPerformanceEntry[] = [];
+
+	constructor(options: VirtualPerformanceOptions = {}) {
+		this.timeOrigin = options.timeOrigin ?? Date.now();
+		if (options.now) {
+			this.#clock = options.now;
+			this.#baseTick = 0;
+		} else {
+			const hostPerfNow =
+				typeof globalThis.performance?.now === 'function'
+					? () => globalThis.performance.now()
+					: () => Date.now();
+			this.#baseTick = hostPerfNow();
+			this.#clock = () => hostPerfNow() - this.#baseTick;
+		}
+	}
+
+	now(): number {
+		return this.#clock();
+	}
+
+	mark(
+		markName: string,
+		markOptions: VirtualPerformanceMarkOptions = {},
+	): VirtualPerformanceMark {
+		const startTime =
+			markOptions.startTime !== undefined
+				? Number(markOptions.startTime)
+				: this.now();
+		if (startTime < 0) {
+			throw new TypeError('PerformanceMark startTime must not be negative.');
+		}
+		const entry = new VirtualPerformanceMark(markName, {
+			detail: markOptions.detail,
+			startTime,
+		});
+		this.#entries.push(entry);
+		return entry;
+	}
+
+	measure(
+		measureName: string,
+		startOrMeasureOptions?: string | VirtualPerformanceMeasureOptions,
+		endMark?: string,
+	): VirtualPerformanceMeasure {
+		let startTime: number;
+		let endTime: number;
+		let detail: unknown = null;
+
+		if (
+			typeof startOrMeasureOptions === 'object' &&
+			startOrMeasureOptions !== null
+		) {
+			if (endMark !== undefined) {
+				throw new TypeError(
+					'Cannot specify both measureOptions and endMark in performance.measure().',
+				);
+			}
+			const { start, duration, end } = startOrMeasureOptions;
+			detail = startOrMeasureOptions.detail ?? null;
+			if (start === undefined && end === undefined) {
+				throw new TypeError(
+					'At least one of start or end must be provided in measureOptions.',
+				);
+			}
+			if (start !== undefined && duration !== undefined && end !== undefined) {
+				throw new TypeError(
+					'Cannot specify start, duration, and end simultaneously.',
+				);
+			}
+
+			if (end !== undefined) {
+				endTime = this.#resolveTimestamp(end);
+			} else if (start !== undefined && duration !== undefined) {
+				endTime = this.#resolveTimestamp(start) + Number(duration);
+			} else {
+				endTime = this.now();
+			}
+
+			if (start !== undefined) {
+				startTime = this.#resolveTimestamp(start);
+			} else if (duration !== undefined) {
+				startTime = endTime - Number(duration);
+			} else {
+				startTime = 0;
+			}
+		} else {
+			startTime =
+				startOrMeasureOptions !== undefined
+					? this.#resolveTimestamp(startOrMeasureOptions)
+					: 0;
+			endTime =
+				endMark !== undefined ? this.#resolveTimestamp(endMark) : this.now();
+		}
+
+		const entry = new VirtualPerformanceMeasure(
+			measureName,
+			startTime,
+			endTime - startTime,
+			detail,
+		);
+		this.#entries.push(entry);
+		return entry;
+	}
+
+	getEntries(): VirtualPerformanceEntry[] {
+		return [...this.#entries].sort((a, b) => a.startTime - b.startTime);
+	}
+
+	getEntriesByName(name: string, type?: string): VirtualPerformanceEntry[] {
+		const targetName = String(name);
+		return this.getEntries().filter(
+			(e) =>
+				e.name === targetName && (type === undefined || e.entryType === type),
+		);
+	}
+
+	getEntriesByType(type: string): VirtualPerformanceEntry[] {
+		const targetType = String(type);
+		return this.getEntries().filter((e) => e.entryType === targetType);
+	}
+
+	clearMarks(markName?: string): void {
+		if (markName === undefined) {
+			this.#entries = this.#entries.filter((e) => e.entryType !== 'mark');
+		} else {
+			const target = String(markName);
+			this.#entries = this.#entries.filter(
+				(e) => !(e.entryType === 'mark' && e.name === target),
+			);
+		}
+	}
+
+	clearMeasures(measureName?: string): void {
+		if (measureName === undefined) {
+			this.#entries = this.#entries.filter((e) => e.entryType !== 'measure');
+		} else {
+			const target = String(measureName);
+			this.#entries = this.#entries.filter(
+				(e) => !(e.entryType === 'measure' && e.name === target),
+			);
+		}
+	}
+
+	toJSON(): Record<string, unknown> {
+		return {
+			timeOrigin: this.timeOrigin,
+		};
+	}
+
+	#resolveTimestamp(ref: string | number): number {
+		if (typeof ref === 'number') {
+			if (ref < 0) {
+				throw new TypeError('Timestamp must not be negative.');
+			}
+			return ref;
+		}
+		const target = String(ref);
+		for (let i = this.#entries.length - 1; i >= 0; i--) {
+			const entry = this.#entries[i];
+			if (entry.entryType === 'mark' && entry.name === target) {
+				return entry.startTime;
+			}
+		}
+		throw new VirtualDOMException(
+			`The mark '${target}' does not exist.`,
+			'SyntaxError',
+		);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 15. virtualReportError
+// ---------------------------------------------------------------------------
+
+export type VirtualErrorSink = (error: unknown) => void;
+
+export function virtualReportError(
+	error: unknown,
+	sink?: VirtualErrorSink,
+): void {
+	if (typeof sink === 'function') {
+		sink(error);
+	}
+}
+
+export function createVirtualReportError(
+	sink: VirtualErrorSink,
+): (error: unknown) => void {
+	return (error: unknown) => {
+		virtualReportError(error, sink);
+	};
+}

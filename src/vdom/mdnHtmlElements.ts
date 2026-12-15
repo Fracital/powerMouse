@@ -1,0 +1,3847 @@
+// Spec-faithful virtual HTML and SVG element subclasses extending VirtualElement.
+// Zero side effects on import; all per-document state uses WeakMaps for strict isolation.
+
+import {
+	parseHTMLFragment,
+	serializeChildren,
+	VirtualDocument,
+	VirtualDocumentFragment,
+	VirtualElement,
+	VirtualEvent,
+	VirtualNode,
+} from './VirtualDOM';
+
+const docNodeIdCounters = new WeakMap<VirtualDocument, number>();
+const docActiveElements = new WeakMap<VirtualDocument, VirtualElement | null>();
+
+function allocateSubclassedNodeId(doc: VirtualDocument): number {
+	let next = docNodeIdCounters.get(doc) ?? 1_000_000;
+	while (doc.getNodeById(next) !== null) {
+		next++;
+	}
+	docNodeIdCounters.set(doc, next + 1);
+	return next;
+}
+
+export function getActiveVirtualElement(
+	doc: VirtualDocument,
+): VirtualElement | null {
+	return docActiveElements.get(doc) ?? null;
+}
+
+function resolveDocumentUrl(
+	doc: VirtualDocument | null,
+	raw: string | null,
+): string {
+	if (raw === null) return '';
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		if (doc && doc.url && doc.url !== 'about:blank') {
+			return doc.url;
+		}
+		return '';
+	}
+	try {
+		return new URL(trimmed).href;
+	} catch {
+		// Try resolving against the document URL when it is hierarchical.
+	}
+	if (doc && doc.url && doc.url !== 'about:blank') {
+		try {
+			return new URL(trimmed, doc.url).href;
+		} catch {
+			return raw;
+		}
+	}
+	return raw;
+}
+
+function parseUrlOrNull(
+	doc: VirtualDocument | null,
+	raw: string | null,
+): URL | null {
+	if (raw === null) return null;
+	const resolved = resolveDocumentUrl(doc, raw);
+	if (!resolved) return null;
+	try {
+		return new URL(resolved);
+	} catch {
+		return null;
+	}
+}
+
+function parseNonNegativeInt(raw: string | null, fallback: number): number {
+	if (raw === null) return fallback;
+	const parsed = Number.parseInt(raw.trim(), 10);
+	if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+	return parsed;
+}
+
+function parsePositiveInt(raw: string | null, fallback: number): number {
+	if (raw === null) return fallback;
+	const parsed = Number.parseInt(raw.trim(), 10);
+	if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+	return parsed;
+}
+
+function normalizeCrossOrigin(raw: string | null): string | null {
+	if (raw === null) return null;
+	const lower = raw.trim().toLowerCase();
+	if (lower === 'use-credentials') return 'use-credentials';
+	return 'anonymous';
+}
+
+function setBooleanAttribute(
+	el: VirtualElement,
+	name: string,
+	value: boolean,
+): void {
+	if (value) {
+		el.setAttribute(name, '');
+	} else {
+		el.removeAttribute(name);
+	}
+}
+
+function walkElements(
+	root: VirtualNode,
+	out: VirtualElement[] = [],
+): VirtualElement[] {
+	for (const child of root.childNodes) {
+		if (child instanceof VirtualElement) {
+			out.push(child);
+			walkElements(child, out);
+		}
+	}
+	return out;
+}
+
+function getTreeRoot(node: VirtualNode): VirtualNode {
+	let cur: VirtualNode = node;
+	while (cur.parentNode) {
+		cur = cur.parentNode;
+	}
+	return cur;
+}
+
+function resolveFormOwner(el: VirtualElement): VirtualHTMLFormElement | null {
+	const formId = el.getAttribute('form');
+	if (formId && el.ownerDocument) {
+		const target = el.ownerDocument.getElementById(formId);
+		if (target instanceof VirtualHTMLFormElement) return target;
+		// Fallback tree search when disconnected from the document ID index.
+		const all = walkElements(getTreeRoot(el));
+		for (const candidate of all) {
+			if (
+				candidate instanceof VirtualHTMLFormElement &&
+				candidate.id === formId
+			) {
+				return candidate;
+			}
+		}
+		return null;
+	}
+	let cur: VirtualElement | null = el.parentElement;
+	while (cur) {
+		if (cur instanceof VirtualHTMLFormElement) return cur;
+		cur = cur.parentElement;
+	}
+	return null;
+}
+
+const SANDBOX_TOKENS = new Set([
+	'allow-downloads',
+	'allow-forms',
+	'allow-modals',
+	'allow-orientation-lock',
+	'allow-pointer-lock',
+	'allow-popups',
+	'allow-popups-to-escape-sandbox',
+	'allow-presentation',
+	'allow-same-origin',
+	'allow-scripts',
+	'allow-storage-access-by-user-activation',
+	'allow-top-navigation',
+	'allow-top-navigation-by-user-activation',
+	'allow-top-navigation-to-custom-protocols',
+]);
+
+export class VirtualAttributeTokenList implements Iterable<string> {
+	constructor(
+		private readonly element: VirtualElement,
+		private readonly attributeName: string,
+		private readonly supportedTokens?: ReadonlySet<string>,
+	) {}
+
+	private getTokens(): string[] {
+		const raw = this.element.getAttribute(this.attributeName);
+		if (!raw) return [];
+		const trimmed = raw.trim();
+		if (!trimmed) return [];
+		return trimmed.split(/\s+/);
+	}
+
+	private setTokens(tokens: string[]): void {
+		if (tokens.length === 0) {
+			this.element.removeAttribute(this.attributeName);
+		} else {
+			this.element.setAttribute(this.attributeName, tokens.join(' '));
+		}
+	}
+
+	get length(): number {
+		return this.getTokens().length;
+	}
+
+	get value(): string {
+		return this.element.getAttribute(this.attributeName) ?? '';
+	}
+
+	set value(v: string) {
+		this.element.setAttribute(this.attributeName, String(v));
+	}
+
+	item(index: number): string | null {
+		const tokens = this.getTokens();
+		return index >= 0 && index < tokens.length ? tokens[index] : null;
+	}
+
+	contains(token: string): boolean {
+		return this.getTokens().includes(String(token));
+	}
+
+	add(...tokens: string[]): void {
+		const current = this.getTokens();
+		let changed = false;
+		for (const raw of tokens) {
+			const token = String(raw);
+			if (!token || /\s/.test(token)) {
+				throw new DOMException(
+					`Invalid token '${token}' for ${this.attributeName}`,
+					'InvalidCharacterError',
+				);
+			}
+			if (!current.includes(token)) {
+				current.push(token);
+				changed = true;
+			}
+		}
+		if (changed) this.setTokens(current);
+	}
+
+	remove(...tokens: string[]): void {
+		const current = this.getTokens();
+		const removeSet = new Set(tokens.map(String));
+		for (const token of removeSet) {
+			if (!token || /\s/.test(token)) {
+				throw new DOMException(
+					`Invalid token '${token}' for ${this.attributeName}`,
+					'InvalidCharacterError',
+				);
+			}
+		}
+		const next = current.filter((t) => !removeSet.has(t));
+		if (next.length !== current.length) this.setTokens(next);
+	}
+
+	toggle(token: string, force?: boolean): boolean {
+		const has = this.contains(token);
+		if (force === true) {
+			if (!has) this.add(token);
+			return true;
+		}
+		if (force === false) {
+			if (has) this.remove(token);
+			return false;
+		}
+		if (has) {
+			this.remove(token);
+			return false;
+		}
+		this.add(token);
+		return true;
+	}
+
+	replace(oldToken: string, newToken: string): boolean {
+		if (!oldToken || /\s/.test(oldToken) || !newToken || /\s/.test(newToken)) {
+			throw new DOMException('Invalid token', 'InvalidCharacterError');
+		}
+		const current = this.getTokens();
+		const idx = current.indexOf(oldToken);
+		if (idx < 0) return false;
+		current[idx] = newToken;
+		this.setTokens(Array.from(new Set(current)));
+		return true;
+	}
+
+	supports(token: string): boolean {
+		if (!this.supportedTokens) {
+			throw new TypeError(
+				`${this.attributeName} does not define supported tokens`,
+			);
+		}
+		return this.supportedTokens.has(String(token).toLowerCase());
+	}
+
+	forEach(
+		callback: (value: string, index: number, list: this) => void,
+		thisArg?: unknown,
+	): void {
+		const tokens = this.getTokens();
+		for (let i = 0; i < tokens.length; i++) {
+			callback.call(thisArg, tokens[i], i, this);
+		}
+	}
+
+	entries(): IterableIterator<[number, string]> {
+		return this.getTokens().entries();
+	}
+
+	keys(): IterableIterator<number> {
+		return this.getTokens().keys();
+	}
+
+	values(): IterableIterator<string> {
+		return this.getTokens().values();
+	}
+
+	toString(): string {
+		return this.value;
+	}
+
+	[Symbol.iterator](): Iterator<string> {
+		return this.getTokens()[Symbol.iterator]();
+	}
+}
+
+export interface ValidityFlags {
+	badInput: boolean;
+	customError: boolean;
+	patternMismatch: boolean;
+	rangeOverflow: boolean;
+	rangeUnderflow: boolean;
+	stepMismatch: boolean;
+	tooLong: boolean;
+	tooShort: boolean;
+	typeMismatch: boolean;
+	valueMissing: boolean;
+}
+
+export class VirtualValidityState {
+	constructor(private readonly evaluate: () => ValidityFlags) {}
+
+	get badInput(): boolean {
+		return this.evaluate().badInput;
+	}
+
+	get customError(): boolean {
+		return this.evaluate().customError;
+	}
+
+	get patternMismatch(): boolean {
+		return this.evaluate().patternMismatch;
+	}
+
+	get rangeOverflow(): boolean {
+		return this.evaluate().rangeOverflow;
+	}
+
+	get rangeUnderflow(): boolean {
+		return this.evaluate().rangeUnderflow;
+	}
+
+	get stepMismatch(): boolean {
+		return this.evaluate().stepMismatch;
+	}
+
+	get tooLong(): boolean {
+		return this.evaluate().tooLong;
+	}
+
+	get tooShort(): boolean {
+		return this.evaluate().tooShort;
+	}
+
+	get typeMismatch(): boolean {
+		return this.evaluate().typeMismatch;
+	}
+
+	get valueMissing(): boolean {
+		return this.evaluate().valueMissing;
+	}
+
+	get valid(): boolean {
+		const f = this.evaluate();
+		return !(
+			f.badInput ||
+			f.customError ||
+			f.patternMismatch ||
+			f.rangeOverflow ||
+			f.rangeUnderflow ||
+			f.stepMismatch ||
+			f.tooLong ||
+			f.tooShort ||
+			f.typeMismatch ||
+			f.valueMissing
+		);
+	}
+}
+
+function emptyValidityFlags(): ValidityFlags {
+	return {
+		badInput: false,
+		customError: false,
+		patternMismatch: false,
+		rangeOverflow: false,
+		rangeUnderflow: false,
+		stepMismatch: false,
+		tooLong: false,
+		tooShort: false,
+		typeMismatch: false,
+		valueMissing: false,
+	};
+}
+
+function formatValidationMessage(
+	flags: ValidityFlags,
+	customMessage: string,
+): string {
+	if (flags.customError) return customMessage;
+	if (flags.valueMissing) return 'Please fill out this field.';
+	if (flags.typeMismatch) return 'Please enter a valid value.';
+	if (flags.patternMismatch) return 'Please match the requested format.';
+	if (flags.tooShort) return 'Value is too short.';
+	if (flags.tooLong) return 'Value is too long.';
+	if (flags.rangeUnderflow) return 'Value is below the minimum.';
+	if (flags.rangeOverflow) return 'Value is above the maximum.';
+	if (flags.stepMismatch) return 'Please enter a valid step value.';
+	if (flags.badInput) return 'Please enter a valid input.';
+	return '';
+}
+
+export interface VirtualFileLike {
+	readonly name: string;
+	readonly size: number;
+	readonly type: string;
+	readonly lastModified: number;
+}
+
+export class VirtualFileList implements Iterable<VirtualFileLike> {
+	private readonly items: VirtualFileLike[];
+
+	constructor(files: Iterable<VirtualFileLike> = []) {
+		this.items = Array.from(files);
+	}
+
+	get length(): number {
+		return this.items.length;
+	}
+
+	item(index: number): VirtualFileLike | null {
+		return index >= 0 && index < this.items.length ? this.items[index] : null;
+	}
+
+	[Symbol.iterator](): Iterator<VirtualFileLike> {
+		return this.items[Symbol.iterator]();
+	}
+}
+
+export interface VirtualStyleSheet {
+	readonly type: string;
+	readonly href: string | null;
+	readonly ownerNode: VirtualElement;
+	readonly title: string | null;
+	readonly media: string;
+	readonly cssRules: readonly string[];
+	disabled: boolean;
+}
+
+const NATURALLY_FOCUSABLE_TAGS = new Set([
+	'button',
+	'input',
+	'select',
+	'textarea',
+	'iframe',
+	'summary',
+]);
+
+const VALID_DIR_VALUES = new Set(['ltr', 'rtl', 'auto']);
+
+export class VirtualHTMLElement extends VirtualElement {
+	get title(): string {
+		return this.getAttribute('title') ?? '';
+	}
+
+	set title(value: string) {
+		this.setAttribute('title', String(value));
+	}
+
+	get lang(): string {
+		return this.getAttribute('lang') ?? '';
+	}
+
+	set lang(value: string) {
+		this.setAttribute('lang', String(value));
+	}
+
+	get dir(): string {
+		const raw = (this.getAttribute('dir') ?? '').toLowerCase();
+		return VALID_DIR_VALUES.has(raw) ? raw : '';
+	}
+
+	set dir(value: string) {
+		this.setAttribute('dir', String(value));
+	}
+
+	get hidden(): boolean {
+		return this.hasAttribute('hidden');
+	}
+
+	set hidden(value: boolean) {
+		setBooleanAttribute(this, 'hidden', Boolean(value));
+	}
+
+	get tabIndex(): number {
+		const raw = this.getAttribute('tabindex');
+		if (raw !== null) {
+			const parsed = Number.parseInt(raw.trim(), 10);
+			if (Number.isFinite(parsed)) return parsed;
+		}
+		if (NATURALLY_FOCUSABLE_TAGS.has(this.localName)) return 0;
+		if (this.localName === 'a' && this.hasAttribute('href')) return 0;
+		return -1;
+	}
+
+	set tabIndex(value: number) {
+		const n = Number(value);
+		this.setAttribute(
+			'tabindex',
+			String(Number.isFinite(n) ? Math.trunc(n) : 0),
+		);
+	}
+
+	get accessKey(): string {
+		return this.getAttribute('accesskey') ?? '';
+	}
+
+	set accessKey(value: string) {
+		this.setAttribute('accesskey', String(value));
+	}
+
+	get draggable(): boolean {
+		const raw = this.getAttribute('draggable');
+		if (raw !== null) {
+			const lower = raw.toLowerCase();
+			if (lower === 'true') return true;
+			if (lower === 'false') return false;
+		}
+		if (this.localName === 'img') return true;
+		if (this.localName === 'a' && this.hasAttribute('href')) return true;
+		return false;
+	}
+
+	set draggable(value: boolean) {
+		this.setAttribute('draggable', value ? 'true' : 'false');
+	}
+
+	get contentEditable(): string {
+		const raw = this.getAttribute('contenteditable');
+		if (raw === null) return 'inherit';
+		const lower = raw.toLowerCase();
+		if (lower === '' || lower === 'true') return 'true';
+		if (lower === 'false') return 'false';
+		if (lower === 'plaintext-only') return 'plaintext-only';
+		return 'inherit';
+	}
+
+	set contentEditable(value: string) {
+		const lower = String(value).toLowerCase();
+		if (lower === 'inherit') {
+			this.removeAttribute('contenteditable');
+			return;
+		}
+		if (lower === 'true' || lower === 'false' || lower === 'plaintext-only') {
+			this.setAttribute('contenteditable', lower);
+			return;
+		}
+		throw new DOMException(
+			`Invalid contentEditable value '${value}'`,
+			'SyntaxError',
+		);
+	}
+
+	get isContentEditable(): boolean {
+		const ce = this.contentEditable;
+		if (ce === 'true' || ce === 'plaintext-only') return true;
+		if (ce === 'false') return false;
+		const parent = this.parentElement;
+		return parent instanceof VirtualHTMLElement
+			? parent.isContentEditable
+			: false;
+	}
+
+	get inert(): boolean {
+		return this.hasAttribute('inert');
+	}
+
+	set inert(value: boolean) {
+		setBooleanAttribute(this, 'inert', Boolean(value));
+	}
+
+	get nonce(): string {
+		return this.getAttribute('nonce') ?? '';
+	}
+
+	set nonce(value: string) {
+		this.setAttribute('nonce', String(value));
+	}
+
+	get autofocus(): boolean {
+		return this.hasAttribute('autofocus');
+	}
+
+	set autofocus(value: boolean) {
+		setBooleanAttribute(this, 'autofocus', Boolean(value));
+	}
+
+	get spellcheck(): boolean {
+		const raw = this.getAttribute('spellcheck');
+		if (raw !== null && raw.toLowerCase() === 'false') return false;
+		return true;
+	}
+
+	set spellcheck(value: boolean) {
+		this.setAttribute('spellcheck', value ? 'true' : 'false');
+	}
+
+	get innerText(): string {
+		return this.textContent;
+	}
+
+	set innerText(value: string) {
+		this.textContent = String(value);
+	}
+
+	get offsetWidth(): number {
+		return Math.round(this.getBoundingClientRect().width);
+	}
+
+	get offsetHeight(): number {
+		return Math.round(this.getBoundingClientRect().height);
+	}
+
+	get offsetTop(): number {
+		return Math.round(this.getBoundingClientRect().top);
+	}
+
+	get offsetLeft(): number {
+		return Math.round(this.getBoundingClientRect().left);
+	}
+
+	get offsetParent(): VirtualElement | null {
+		if (!this.isConnected || this.hidden) return null;
+		return this.parentElement;
+	}
+
+	click(): void {
+		if (this.inert) return;
+		this.dispatchEvent(
+			new VirtualEvent('click', {
+				bubbles: true,
+				cancelable: true,
+				composed: true,
+			}),
+		);
+	}
+
+	focus(): void {
+		if (this.inert) return;
+		const doc = this.ownerDocument;
+		if (doc) {
+			const prev = docActiveElements.get(doc) ?? null;
+			if (prev === this) return;
+			if (
+				prev instanceof VirtualHTMLElement ||
+				prev instanceof VirtualSVGElement
+			) {
+				prev.blur();
+			}
+			docActiveElements.set(doc, this);
+		}
+		this.dispatchEvent(
+			new VirtualEvent('focus', {
+				bubbles: false,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+		this.dispatchEvent(
+			new VirtualEvent('focusin', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+	}
+
+	blur(): void {
+		const doc = this.ownerDocument;
+		if (doc) {
+			const prev = docActiveElements.get(doc) ?? null;
+			if (prev !== this) return;
+			docActiveElements.set(doc, null);
+		}
+		this.dispatchEvent(
+			new VirtualEvent('blur', {
+				bubbles: false,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+		this.dispatchEvent(
+			new VirtualEvent('focusout', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+	}
+
+	override cloneNode(deep = false): VirtualElement {
+		const clone = createHtmlElementForTag(this.ownerDocument!, this.localName);
+		for (const [k, v] of this.attributes) {
+			clone.setAttribute(k, v);
+		}
+		if (deep) {
+			for (const child of this.childNodes) {
+				clone.appendChild(child.cloneNode(true));
+			}
+		}
+		return clone;
+	}
+}
+
+export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
+	private _relList: VirtualAttributeTokenList | null = null;
+
+	get href(): string {
+		const raw = this.getAttribute('href');
+		if (raw === null) return '';
+		return resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set href(value: string) {
+		this.setAttribute('href', String(value));
+	}
+
+	private getParsedUrl(): URL | null {
+		return parseUrlOrNull(this.ownerDocument, this.getAttribute('href'));
+	}
+
+	private mutateUrl(mutator: (url: URL) => void): void {
+		const url = this.getParsedUrl();
+		if (!url) return;
+		try {
+			mutator(url);
+			this.setAttribute('href', url.href);
+		} catch {
+			// Invalid URL part assignments are ignored per HTMLHyperlinkElementUtils.
+		}
+	}
+
+	get protocol(): string {
+		return this.getParsedUrl()?.protocol ?? '';
+	}
+
+	set protocol(value: string) {
+		this.mutateUrl((u) => {
+			u.protocol = String(value);
+		});
+	}
+
+	get host(): string {
+		return this.getParsedUrl()?.host ?? '';
+	}
+
+	set host(value: string) {
+		this.mutateUrl((u) => {
+			u.host = String(value);
+		});
+	}
+
+	get hostname(): string {
+		return this.getParsedUrl()?.hostname ?? '';
+	}
+
+	set hostname(value: string) {
+		this.mutateUrl((u) => {
+			u.hostname = String(value);
+		});
+	}
+
+	get port(): string {
+		return this.getParsedUrl()?.port ?? '';
+	}
+
+	set port(value: string) {
+		this.mutateUrl((u) => {
+			u.port = String(value);
+		});
+	}
+
+	get pathname(): string {
+		return this.getParsedUrl()?.pathname ?? '';
+	}
+
+	set pathname(value: string) {
+		this.mutateUrl((u) => {
+			u.pathname = String(value);
+		});
+	}
+
+	get search(): string {
+		return this.getParsedUrl()?.search ?? '';
+	}
+
+	set search(value: string) {
+		this.mutateUrl((u) => {
+			u.search = String(value);
+		});
+	}
+
+	get hash(): string {
+		return this.getParsedUrl()?.hash ?? '';
+	}
+
+	set hash(value: string) {
+		this.mutateUrl((u) => {
+			u.hash = String(value);
+		});
+	}
+
+	get origin(): string {
+		return this.getParsedUrl()?.origin ?? '';
+	}
+
+	get username(): string {
+		return this.getParsedUrl()?.username ?? '';
+	}
+
+	set username(value: string) {
+		this.mutateUrl((u) => {
+			u.username = String(value);
+		});
+	}
+
+	get password(): string {
+		return this.getParsedUrl()?.password ?? '';
+	}
+
+	set password(value: string) {
+		this.mutateUrl((u) => {
+			u.password = String(value);
+		});
+	}
+
+	get target(): string {
+		return this.getAttribute('target') ?? '';
+	}
+
+	set target(value: string) {
+		this.setAttribute('target', String(value));
+	}
+
+	get download(): string {
+		return this.getAttribute('download') ?? '';
+	}
+
+	set download(value: string) {
+		this.setAttribute('download', String(value));
+	}
+
+	get rel(): string {
+		return this.getAttribute('rel') ?? '';
+	}
+
+	set rel(value: string) {
+		this.setAttribute('rel', String(value));
+	}
+
+	get relList(): VirtualAttributeTokenList {
+		if (!this._relList) {
+			this._relList = new VirtualAttributeTokenList(this, 'rel');
+		}
+		return this._relList;
+	}
+
+	get referrerPolicy(): string {
+		return this.getAttribute('referrerpolicy') ?? '';
+	}
+
+	set referrerPolicy(value: string) {
+		this.setAttribute('referrerpolicy', String(value));
+	}
+
+	get type(): string {
+		return this.getAttribute('type') ?? '';
+	}
+
+	set type(value: string) {
+		this.setAttribute('type', String(value));
+	}
+
+	get hreflang(): string {
+		return this.getAttribute('hreflang') ?? '';
+	}
+
+	set hreflang(value: string) {
+		this.setAttribute('hreflang', String(value));
+	}
+
+	get ping(): string {
+		return this.getAttribute('ping') ?? '';
+	}
+
+	set ping(value: string) {
+		this.setAttribute('ping', String(value));
+	}
+
+	get text(): string {
+		return this.textContent;
+	}
+
+	set text(value: string) {
+		this.textContent = String(value);
+	}
+
+	toString(): string {
+		return this.href;
+	}
+}
+
+const KNOWN_INPUT_TYPES = new Set([
+	'hidden',
+	'text',
+	'search',
+	'tel',
+	'url',
+	'email',
+	'password',
+	'date',
+	'month',
+	'week',
+	'time',
+	'datetime-local',
+	'number',
+	'range',
+	'color',
+	'checkbox',
+	'radio',
+	'file',
+	'submit',
+	'image',
+	'reset',
+	'button',
+]);
+
+const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export class VirtualHTMLInputElement extends VirtualHTMLElement {
+	private _dirtyValue = false;
+	private _value = '';
+	private _dirtyChecked = false;
+	private _checked = false;
+	private _customValidity = '';
+	private _files: VirtualFileList = new VirtualFileList();
+	private _selectionStart = 0;
+	private _selectionEnd = 0;
+	private _selectionDirection: 'forward' | 'backward' | 'none' = 'none';
+	private _validity: VirtualValidityState | null = null;
+	indeterminate = false;
+
+	get type(): string {
+		const raw = (this.getAttribute('type') ?? 'text').toLowerCase();
+		return KNOWN_INPUT_TYPES.has(raw) ? raw : 'text';
+	}
+
+	set type(value: string) {
+		this.setAttribute('type', String(value));
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get defaultValue(): string {
+		return this.getAttribute('value') ?? '';
+	}
+
+	set defaultValue(value: string) {
+		this.setAttribute('value', String(value));
+	}
+
+	get value(): string {
+		if (this._dirtyValue) return this._value;
+		const attr = this.getAttribute('value');
+		if (attr !== null) return attr;
+		const t = this.type;
+		if (t === 'checkbox' || t === 'radio') return 'on';
+		return '';
+	}
+
+	set value(val: string) {
+		const next = String(val);
+		this._dirtyValue = true;
+		this._value = next;
+		const len = next.length;
+		if (this._selectionStart > len) this._selectionStart = len;
+		if (this._selectionEnd > len) this._selectionEnd = len;
+	}
+
+	get valueAsNumber(): number {
+		const t = this.type;
+		if (t !== 'number' && t !== 'range') return Number.NaN;
+		const raw = this.value.trim();
+		if (!raw) return Number.NaN;
+		return Number(raw);
+	}
+
+	set valueAsNumber(val: number) {
+		if (!Number.isFinite(val)) {
+			this.value = '';
+		} else {
+			this.value = String(val);
+		}
+	}
+
+	get defaultChecked(): boolean {
+		return this.hasAttribute('checked');
+	}
+
+	set defaultChecked(value: boolean) {
+		setBooleanAttribute(this, 'checked', Boolean(value));
+	}
+
+	get checked(): boolean {
+		return this._dirtyChecked ? this._checked : this.defaultChecked;
+	}
+
+	set checked(value: boolean) {
+		const next = Boolean(value);
+		this._dirtyChecked = true;
+		this._checked = next;
+		if (next && this.type === 'radio' && this.name) {
+			this.uncheckSiblingRadios();
+		}
+	}
+
+	private getRadioGroup(): VirtualHTMLInputElement[] {
+		if (!this.name) return [this];
+		const ownerForm = this.form;
+		const scopeRoot = ownerForm ?? getTreeRoot(this);
+		const radios: VirtualHTMLInputElement[] = [];
+		for (const el of walkElements(scopeRoot)) {
+			if (
+				el instanceof VirtualHTMLInputElement &&
+				el.type === 'radio' &&
+				el.name === this.name &&
+				el.form === ownerForm
+			) {
+				radios.push(el);
+			}
+		}
+		if (!radios.includes(this)) radios.push(this);
+		return radios;
+	}
+
+	private uncheckSiblingRadios(): void {
+		for (const radio of this.getRadioGroup()) {
+			if (radio !== this) {
+				radio._dirtyChecked = true;
+				radio._checked = false;
+			}
+		}
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(value: boolean) {
+		setBooleanAttribute(this, 'disabled', Boolean(value));
+	}
+
+	get readOnly(): boolean {
+		return this.hasAttribute('readonly');
+	}
+
+	set readOnly(value: boolean) {
+		setBooleanAttribute(this, 'readonly', Boolean(value));
+	}
+
+	get required(): boolean {
+		return this.hasAttribute('required');
+	}
+
+	set required(value: boolean) {
+		setBooleanAttribute(this, 'required', Boolean(value));
+	}
+
+	get placeholder(): string {
+		return this.getAttribute('placeholder') ?? '';
+	}
+
+	set placeholder(value: string) {
+		this.setAttribute('placeholder', String(value));
+	}
+
+	get min(): string {
+		return this.getAttribute('min') ?? '';
+	}
+
+	set min(value: string) {
+		this.setAttribute('min', String(value));
+	}
+
+	get max(): string {
+		return this.getAttribute('max') ?? '';
+	}
+
+	set max(value: string) {
+		this.setAttribute('max', String(value));
+	}
+
+	get step(): string {
+		return this.getAttribute('step') ?? '';
+	}
+
+	set step(value: string) {
+		this.setAttribute('step', String(value));
+	}
+
+	get maxLength(): number {
+		return parseNonNegativeInt(this.getAttribute('maxlength'), -1);
+	}
+
+	set maxLength(value: number) {
+		const n = Math.trunc(Number(value));
+		if (n < 0) {
+			throw new DOMException(
+				'maxLength must be non-negative',
+				'IndexSizeError',
+			);
+		}
+		this.setAttribute('maxlength', String(n));
+	}
+
+	get minLength(): number {
+		return parseNonNegativeInt(this.getAttribute('minlength'), -1);
+	}
+
+	set minLength(value: number) {
+		const n = Math.trunc(Number(value));
+		if (n < 0) {
+			throw new DOMException(
+				'minLength must be non-negative',
+				'IndexSizeError',
+			);
+		}
+		this.setAttribute('minlength', String(n));
+	}
+
+	get pattern(): string {
+		return this.getAttribute('pattern') ?? '';
+	}
+
+	set pattern(value: string) {
+		this.setAttribute('pattern', String(value));
+	}
+
+	get multiple(): boolean {
+		return this.hasAttribute('multiple');
+	}
+
+	set multiple(value: boolean) {
+		setBooleanAttribute(this, 'multiple', Boolean(value));
+	}
+
+	get accept(): string {
+		return this.getAttribute('accept') ?? '';
+	}
+
+	set accept(value: string) {
+		this.setAttribute('accept', String(value));
+	}
+
+	get alt(): string {
+		return this.getAttribute('alt') ?? '';
+	}
+
+	set alt(value: string) {
+		this.setAttribute('alt', String(value));
+	}
+
+	get autocomplete(): string {
+		return this.getAttribute('autocomplete') ?? '';
+	}
+
+	set autocomplete(value: string) {
+		this.setAttribute('autocomplete', String(value));
+	}
+
+	get src(): string {
+		const raw = this.getAttribute('src');
+		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set src(value: string) {
+		this.setAttribute('src', String(value));
+	}
+
+	get size(): number {
+		return parsePositiveInt(this.getAttribute('size'), 20);
+	}
+
+	set size(value: number) {
+		const n = Math.trunc(Number(value));
+		if (n <= 0) {
+			throw new DOMException('size must be positive', 'IndexSizeError');
+		}
+		this.setAttribute('size', String(n));
+	}
+
+	get formAction(): string {
+		const raw = this.getAttribute('formaction');
+		if (raw === null) return this.ownerDocument?.url ?? '';
+		return resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set formAction(value: string) {
+		this.setAttribute('formaction', String(value));
+	}
+
+	get formMethod(): string {
+		const raw = (this.getAttribute('formmethod') ?? '').toLowerCase();
+		if (raw === 'get' || raw === 'post' || raw === 'dialog') return raw;
+		return '';
+	}
+
+	set formMethod(value: string) {
+		this.setAttribute('formmethod', String(value));
+	}
+
+	get formNoValidate(): boolean {
+		return this.hasAttribute('formnovalidate');
+	}
+
+	set formNoValidate(value: boolean) {
+		setBooleanAttribute(this, 'formnovalidate', Boolean(value));
+	}
+
+	get formTarget(): string {
+		return this.getAttribute('formtarget') ?? '';
+	}
+
+	set formTarget(value: string) {
+		this.setAttribute('formtarget', String(value));
+	}
+
+	get files(): VirtualFileList | null {
+		return this.type === 'file' ? this._files : null;
+	}
+
+	set files(list: VirtualFileList | null) {
+		if (this.type === 'file' && list) {
+			this._files = list;
+		}
+	}
+
+	get form(): VirtualHTMLFormElement | null {
+		return resolveFormOwner(this);
+	}
+
+	get willValidate(): boolean {
+		if (this.disabled || this.readOnly) return false;
+		const t = this.type;
+		return t !== 'hidden' && t !== 'reset' && t !== 'button';
+	}
+
+	private computeValidity(): ValidityFlags {
+		const flags = emptyValidityFlags();
+		if (!this.willValidate) return flags;
+
+		if (this._customValidity.length > 0) {
+			flags.customError = true;
+		}
+
+		const t = this.type;
+		const val = this.value;
+
+		if (this.required) {
+			if (t === 'checkbox') {
+				if (!this.checked) flags.valueMissing = true;
+			} else if (t === 'radio') {
+				if (!this.getRadioGroup().some((r) => r.checked)) {
+					flags.valueMissing = true;
+				}
+			} else if (t === 'file') {
+				if (this._files.length === 0) flags.valueMissing = true;
+			} else if (val.length === 0) {
+				flags.valueMissing = true;
+			}
+		}
+
+		if (t === 'email' && val.length > 0) {
+			const parts = this.multiple ? val.split(',').map((s) => s.trim()) : [val];
+			if (parts.some((p) => !SIMPLE_EMAIL_RE.test(p))) {
+				flags.typeMismatch = true;
+			}
+		}
+
+		if (t === 'url' && val.length > 0) {
+			try {
+				new URL(val);
+			} catch {
+				flags.typeMismatch = true;
+			}
+		}
+
+		if (this.pattern && val.length > 0) {
+			try {
+				const re = new RegExp(`^(?:${this.pattern})$`);
+				if (!re.test(val)) flags.patternMismatch = true;
+			} catch {
+				// Invalid regex patterns are ignored per HTML specification.
+			}
+		}
+
+		const minLen = this.minLength;
+		if (minLen >= 0 && val.length > 0 && val.length < minLen) {
+			flags.tooShort = true;
+		}
+
+		const maxLen = this.maxLength;
+		if (maxLen >= 0 && val.length > maxLen) {
+			flags.tooLong = true;
+		}
+
+		if (t === 'number' || t === 'range') {
+			if (val.length > 0) {
+				const num = Number(val);
+				if (Number.isNaN(num)) {
+					flags.badInput = true;
+				} else {
+					const minVal = this.min !== '' ? Number(this.min) : Number.NaN;
+					const maxVal = this.max !== '' ? Number(this.max) : Number.NaN;
+					if (!Number.isNaN(minVal) && num < minVal) {
+						flags.rangeUnderflow = true;
+					}
+					if (!Number.isNaN(maxVal) && num > maxVal) {
+						flags.rangeOverflow = true;
+					}
+					const stepAttr = this.step.trim().toLowerCase();
+					if (stepAttr && stepAttr !== 'any') {
+						const stepNum = Number(stepAttr);
+						if (Number.isFinite(stepNum) && stepNum > 0) {
+							const base = !Number.isNaN(minVal) ? minVal : 0;
+							const rem = Math.abs((num - base) % stepNum);
+							const eps = 1e-9;
+							if (rem > eps && Math.abs(rem - stepNum) > eps) {
+								flags.stepMismatch = true;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		return flags;
+	}
+
+	get validity(): VirtualValidityState {
+		if (!this._validity) {
+			this._validity = new VirtualValidityState(() => this.computeValidity());
+		}
+		return this._validity;
+	}
+
+	get validationMessage(): string {
+		return formatValidationMessage(
+			this.computeValidity(),
+			this._customValidity,
+		);
+	}
+
+	setCustomValidity(message: string): void {
+		this._customValidity = String(message);
+	}
+
+	checkValidity(): boolean {
+		if (this.validity.valid) return true;
+		this.dispatchEvent(
+			new VirtualEvent('invalid', { bubbles: false, cancelable: true }),
+		);
+		return false;
+	}
+
+	reportValidity(): boolean {
+		return this.checkValidity();
+	}
+
+	get selectionStart(): number | null {
+		return this._selectionStart;
+	}
+
+	set selectionStart(pos: number | null) {
+		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos ?? 0)));
+		this._selectionStart = n;
+		if (this._selectionEnd < n) this._selectionEnd = n;
+	}
+
+	get selectionEnd(): number | null {
+		return this._selectionEnd;
+	}
+
+	set selectionEnd(pos: number | null) {
+		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos ?? 0)));
+		this._selectionEnd = n;
+		if (this._selectionStart > n) this._selectionStart = n;
+	}
+
+	get selectionDirection(): 'forward' | 'backward' | 'none' | null {
+		return this._selectionDirection;
+	}
+
+	set selectionDirection(dir: 'forward' | 'backward' | 'none' | null) {
+		if (dir === 'forward' || dir === 'backward' || dir === 'none') {
+			this._selectionDirection = dir;
+		}
+	}
+
+	select(): void {
+		this._selectionStart = 0;
+		this._selectionEnd = this.value.length;
+		this._selectionDirection = 'none';
+		this.dispatchEvent(
+			new VirtualEvent('select', { bubbles: true, cancelable: false }),
+		);
+	}
+
+	setSelectionRange(
+		start: number | null,
+		end: number | null,
+		direction: 'forward' | 'backward' | 'none' = 'none',
+	): void {
+		const len = this.value.length;
+		const s = Math.max(0, Math.min(len, Math.trunc(start ?? 0)));
+		const e = Math.max(s, Math.min(len, Math.trunc(end ?? len)));
+		this._selectionStart = s;
+		this._selectionEnd = e;
+		this._selectionDirection =
+			direction === 'forward' || direction === 'backward' ? direction : 'none';
+	}
+
+	override click(): void {
+		if (this.disabled || this.inert) return;
+		const t = this.type;
+		const prevChecked = this.checked;
+		const prevDirty = this._dirtyChecked;
+
+		if (t === 'checkbox') {
+			this.checked = !prevChecked;
+		} else if (t === 'radio') {
+			this.checked = true;
+		}
+
+		const ev = new VirtualEvent('click', {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+		});
+		const notCanceled = this.dispatchEvent(ev);
+
+		if (!notCanceled) {
+			if (t === 'checkbox' || t === 'radio') {
+				this._dirtyChecked = prevDirty;
+				this._checked = prevChecked;
+			}
+			return;
+		}
+
+		if (t === 'submit') {
+			this.form?.requestSubmit(this);
+		} else if (t === 'reset') {
+			this.form?.reset();
+		}
+	}
+
+	/** @internal */
+	_reset(): void {
+		this._dirtyValue = false;
+		this._value = '';
+		this._dirtyChecked = false;
+		this._checked = false;
+		this.indeterminate = false;
+	}
+
+	override cloneNode(deep = false): VirtualElement {
+		const clone = super.cloneNode(deep) as VirtualHTMLInputElement;
+		clone._dirtyValue = this._dirtyValue;
+		clone._value = this._value;
+		clone._dirtyChecked = this._dirtyChecked;
+		clone._checked = this._checked;
+		return clone;
+	}
+}
+
+export class VirtualHTMLButtonElement extends VirtualHTMLElement {
+	private _customValidity = '';
+	private _validity: VirtualValidityState | null = null;
+
+	get type(): string {
+		const raw = (this.getAttribute('type') ?? 'submit').toLowerCase();
+		if (raw === 'reset' || raw === 'button' || raw === 'submit') return raw;
+		return 'submit';
+	}
+
+	set type(value: string) {
+		this.setAttribute('type', String(value));
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get value(): string {
+		return this.getAttribute('value') ?? '';
+	}
+
+	set value(value: string) {
+		this.setAttribute('value', String(value));
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(value: boolean) {
+		setBooleanAttribute(this, 'disabled', Boolean(value));
+	}
+
+	get form(): VirtualHTMLFormElement | null {
+		return resolveFormOwner(this);
+	}
+
+	get formAction(): string {
+		const raw = this.getAttribute('formaction');
+		if (raw === null) return this.ownerDocument?.url ?? '';
+		return resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set formAction(value: string) {
+		this.setAttribute('formaction', String(value));
+	}
+
+	get formEnctype(): string {
+		const raw = (this.getAttribute('formenctype') ?? '').toLowerCase();
+		if (
+			raw === 'application/x-www-form-urlencoded' ||
+			raw === 'multipart/form-data' ||
+			raw === 'text/plain'
+		) {
+			return raw;
+		}
+		return '';
+	}
+
+	set formEnctype(value: string) {
+		this.setAttribute('formenctype', String(value));
+	}
+
+	get formMethod(): string {
+		const raw = (this.getAttribute('formmethod') ?? '').toLowerCase();
+		if (raw === 'get' || raw === 'post' || raw === 'dialog') return raw;
+		return '';
+	}
+
+	set formMethod(value: string) {
+		this.setAttribute('formmethod', String(value));
+	}
+
+	get formNoValidate(): boolean {
+		return this.hasAttribute('formnovalidate');
+	}
+
+	set formNoValidate(value: boolean) {
+		setBooleanAttribute(this, 'formnovalidate', Boolean(value));
+	}
+
+	get formTarget(): string {
+		return this.getAttribute('formtarget') ?? '';
+	}
+
+	set formTarget(value: string) {
+		this.setAttribute('formtarget', String(value));
+	}
+
+	get willValidate(): boolean {
+		return !this.disabled && this.type === 'submit';
+	}
+
+	private computeValidity(): ValidityFlags {
+		const flags = emptyValidityFlags();
+		if (!this.willValidate) return flags;
+		if (this._customValidity.length > 0) flags.customError = true;
+		return flags;
+	}
+
+	get validity(): VirtualValidityState {
+		if (!this._validity) {
+			this._validity = new VirtualValidityState(() => this.computeValidity());
+		}
+		return this._validity;
+	}
+
+	get validationMessage(): string {
+		return formatValidationMessage(
+			this.computeValidity(),
+			this._customValidity,
+		);
+	}
+
+	setCustomValidity(message: string): void {
+		this._customValidity = String(message);
+	}
+
+	checkValidity(): boolean {
+		if (this.validity.valid) return true;
+		this.dispatchEvent(
+			new VirtualEvent('invalid', { bubbles: false, cancelable: true }),
+		);
+		return false;
+	}
+
+	reportValidity(): boolean {
+		return this.checkValidity();
+	}
+
+	override click(): void {
+		if (this.disabled || this.inert) return;
+		const ev = new VirtualEvent('click', {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+		});
+		if (!this.dispatchEvent(ev)) return;
+		if (this.type === 'submit') {
+			this.form?.requestSubmit(this);
+		} else if (this.type === 'reset') {
+			this.form?.reset();
+		}
+	}
+}
+
+const FORM_LISTED_TAGS = new Set([
+	'button',
+	'fieldset',
+	'input',
+	'object',
+	'output',
+	'select',
+	'textarea',
+]);
+
+type ValidatableControl =
+	| VirtualHTMLInputElement
+	| VirtualHTMLButtonElement
+	| VirtualHTMLSelectElement
+	| VirtualHTMLTextAreaElement;
+
+function isValidatableControl(el: VirtualElement): el is ValidatableControl {
+	return (
+		el instanceof VirtualHTMLInputElement ||
+		el instanceof VirtualHTMLButtonElement ||
+		el instanceof VirtualHTMLSelectElement ||
+		el instanceof VirtualHTMLTextAreaElement
+	);
+}
+
+export class VirtualHTMLFormElement extends VirtualHTMLElement {
+	private _relList: VirtualAttributeTokenList | null = null;
+	private _submitCount = 0;
+
+	get action(): string {
+		const raw = this.getAttribute('action');
+		if (raw === null) return this.ownerDocument?.url ?? '';
+		return resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set action(value: string) {
+		this.setAttribute('action', String(value));
+	}
+
+	get method(): string {
+		const raw = (this.getAttribute('method') ?? 'get').toLowerCase();
+		if (raw === 'post' || raw === 'dialog' || raw === 'get') return raw;
+		return 'get';
+	}
+
+	set method(value: string) {
+		this.setAttribute('method', String(value));
+	}
+
+	get enctype(): string {
+		const raw = (
+			this.getAttribute('enctype') ?? 'application/x-www-form-urlencoded'
+		).toLowerCase();
+		if (
+			raw === 'multipart/form-data' ||
+			raw === 'text/plain' ||
+			raw === 'application/x-www-form-urlencoded'
+		) {
+			return raw;
+		}
+		return 'application/x-www-form-urlencoded';
+	}
+
+	set enctype(value: string) {
+		this.setAttribute('enctype', String(value));
+	}
+
+	get encoding(): string {
+		return this.enctype;
+	}
+
+	set encoding(value: string) {
+		this.enctype = value;
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get target(): string {
+		return this.getAttribute('target') ?? '';
+	}
+
+	set target(value: string) {
+		this.setAttribute('target', String(value));
+	}
+
+	get noValidate(): boolean {
+		return this.hasAttribute('novalidate');
+	}
+
+	set noValidate(value: boolean) {
+		setBooleanAttribute(this, 'novalidate', Boolean(value));
+	}
+
+	get autocomplete(): string {
+		const raw = (this.getAttribute('autocomplete') ?? 'on').toLowerCase();
+		return raw === 'off' ? 'off' : 'on';
+	}
+
+	set autocomplete(value: string) {
+		this.setAttribute('autocomplete', String(value));
+	}
+
+	get acceptCharset(): string {
+		return this.getAttribute('accept-charset') ?? '';
+	}
+
+	set acceptCharset(value: string) {
+		this.setAttribute('accept-charset', String(value));
+	}
+
+	get rel(): string {
+		return this.getAttribute('rel') ?? '';
+	}
+
+	set rel(value: string) {
+		this.setAttribute('rel', String(value));
+	}
+
+	get relList(): VirtualAttributeTokenList {
+		if (!this._relList) {
+			this._relList = new VirtualAttributeTokenList(this, 'rel');
+		}
+		return this._relList;
+	}
+
+	get elements(): VirtualElement[] {
+		const root = getTreeRoot(this);
+		const result: VirtualElement[] = [];
+		for (const el of walkElements(root)) {
+			if (!FORM_LISTED_TAGS.has(el.localName)) continue;
+			if (el instanceof VirtualHTMLInputElement && el.type === 'image') {
+				continue;
+			}
+			if (resolveFormOwner(el) === this) {
+				result.push(el);
+			}
+		}
+		return result;
+	}
+
+	get length(): number {
+		return this.elements.length;
+	}
+
+	/** @internal */
+	get _submissionCount(): number {
+		return this._submitCount;
+	}
+
+	submit(): void {
+		this._submitCount++;
+	}
+
+	requestSubmit(submitter?: VirtualHTMLElement | null): void {
+		let skipValidation = this.noValidate;
+		if (submitter !== undefined && submitter !== null) {
+			const isSubmitButton =
+				(submitter instanceof VirtualHTMLButtonElement &&
+					submitter.type === 'submit') ||
+				(submitter instanceof VirtualHTMLInputElement &&
+					(submitter.type === 'submit' || submitter.type === 'image'));
+			if (!isSubmitButton) {
+				throw new TypeError('The specified element is not a submit button.');
+			}
+			if (submitter.form !== this) {
+				throw new DOMException(
+					'The specified element is not owned by this form element.',
+					'NotFoundError',
+				);
+			}
+			if (submitter.formNoValidate) {
+				skipValidation = true;
+			}
+		}
+
+		if (!skipValidation && !this.reportValidity()) {
+			return;
+		}
+
+		const ev = new VirtualEvent('submit', {
+			bubbles: true,
+			cancelable: true,
+		});
+		(ev as VirtualEvent & { submitter: VirtualHTMLElement | null }).submitter =
+			submitter ?? null;
+
+		if (this.dispatchEvent(ev)) {
+			this.submit();
+		}
+	}
+
+	reset(): void {
+		const ev = new VirtualEvent('reset', {
+			bubbles: true,
+			cancelable: true,
+		});
+		if (!this.dispatchEvent(ev)) return;
+
+		for (const el of this.elements) {
+			if (
+				el instanceof VirtualHTMLInputElement ||
+				el instanceof VirtualHTMLTextAreaElement ||
+				el instanceof VirtualHTMLSelectElement
+			) {
+				el._reset();
+			}
+		}
+	}
+
+	checkValidity(): boolean {
+		let allValid = true;
+		for (const el of this.elements) {
+			if (isValidatableControl(el) && !el.checkValidity()) {
+				allValid = false;
+			}
+		}
+		return allValid;
+	}
+
+	reportValidity(): boolean {
+		let allValid = true;
+		for (const el of this.elements) {
+			if (isValidatableControl(el) && !el.reportValidity()) {
+				allValid = false;
+			}
+		}
+		return allValid;
+	}
+}
+
+export class VirtualHTMLImageElement extends VirtualHTMLElement {
+	private _naturalWidth = 0;
+	private _naturalHeight = 0;
+
+	get src(): string {
+		const raw = this.getAttribute('src');
+		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set src(value: string) {
+		this.setAttribute('src', String(value));
+	}
+
+	get currentSrc(): string {
+		return this.src;
+	}
+
+	get srcset(): string {
+		return this.getAttribute('srcset') ?? '';
+	}
+
+	set srcset(value: string) {
+		this.setAttribute('srcset', String(value));
+	}
+
+	get sizes(): string {
+		return this.getAttribute('sizes') ?? '';
+	}
+
+	set sizes(value: string) {
+		this.setAttribute('sizes', String(value));
+	}
+
+	get alt(): string {
+		return this.getAttribute('alt') ?? '';
+	}
+
+	set alt(value: string) {
+		this.setAttribute('alt', String(value));
+	}
+
+	get crossOrigin(): string | null {
+		return normalizeCrossOrigin(this.getAttribute('crossorigin'));
+	}
+
+	set crossOrigin(value: string | null) {
+		if (value === null) {
+			this.removeAttribute('crossorigin');
+		} else {
+			this.setAttribute('crossorigin', String(value));
+		}
+	}
+
+	get width(): number {
+		return parseNonNegativeInt(this.getAttribute('width'), this._naturalWidth);
+	}
+
+	set width(value: number) {
+		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		this.setAttribute('width', String(n));
+	}
+
+	get height(): number {
+		return parseNonNegativeInt(
+			this.getAttribute('height'),
+			this._naturalHeight,
+		);
+	}
+
+	set height(value: number) {
+		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		this.setAttribute('height', String(n));
+	}
+
+	get naturalWidth(): number {
+		return this._naturalWidth;
+	}
+
+	get naturalHeight(): number {
+		return this._naturalHeight;
+	}
+
+	get complete(): boolean {
+		const hasSource =
+			(this.getAttribute('src') ?? '').length > 0 ||
+			(this.getAttribute('srcset') ?? '').length > 0;
+		if (!hasSource) return true;
+		return this._naturalWidth > 0 && this._naturalHeight > 0;
+	}
+
+	get loading(): string {
+		const raw = (this.getAttribute('loading') ?? 'eager').toLowerCase();
+		return raw === 'lazy' ? 'lazy' : 'eager';
+	}
+
+	set loading(value: string) {
+		this.setAttribute('loading', String(value));
+	}
+
+	get decoding(): string {
+		const raw = (this.getAttribute('decoding') ?? 'auto').toLowerCase();
+		if (raw === 'sync' || raw === 'async' || raw === 'auto') return raw;
+		return 'auto';
+	}
+
+	set decoding(value: string) {
+		this.setAttribute('decoding', String(value));
+	}
+
+	get referrerPolicy(): string {
+		return this.getAttribute('referrerpolicy') ?? '';
+	}
+
+	set referrerPolicy(value: string) {
+		this.setAttribute('referrerpolicy', String(value));
+	}
+
+	get isMap(): boolean {
+		return this.hasAttribute('ismap');
+	}
+
+	set isMap(value: boolean) {
+		setBooleanAttribute(this, 'ismap', Boolean(value));
+	}
+
+	get useMap(): string {
+		return this.getAttribute('usemap') ?? '';
+	}
+
+	set useMap(value: string) {
+		this.setAttribute('usemap', String(value));
+	}
+
+	decode(): Promise<void> {
+		return Promise.resolve();
+	}
+}
+
+const SUPPORTED_SCRIPT_TYPES = new Set([
+	'classic',
+	'module',
+	'importmap',
+	'speculationrules',
+]);
+
+export class VirtualHTMLScriptElement extends VirtualHTMLElement {
+	private _forceAsync = true;
+
+	static supports(type: string): boolean {
+		return SUPPORTED_SCRIPT_TYPES.has(String(type));
+	}
+
+	get src(): string {
+		const raw = this.getAttribute('src');
+		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set src(value: string) {
+		this.setAttribute('src', String(value));
+	}
+
+	get type(): string {
+		return this.getAttribute('type') ?? '';
+	}
+
+	set type(value: string) {
+		this.setAttribute('type', String(value));
+	}
+
+	get noModule(): boolean {
+		return this.hasAttribute('nomodule');
+	}
+
+	set noModule(value: boolean) {
+		setBooleanAttribute(this, 'nomodule', Boolean(value));
+	}
+
+	get async(): boolean {
+		return this._forceAsync || this.hasAttribute('async');
+	}
+
+	set async(value: boolean) {
+		this._forceAsync = false;
+		setBooleanAttribute(this, 'async', Boolean(value));
+	}
+
+	get defer(): boolean {
+		return this.hasAttribute('defer');
+	}
+
+	set defer(value: boolean) {
+		setBooleanAttribute(this, 'defer', Boolean(value));
+	}
+
+	get crossOrigin(): string | null {
+		return normalizeCrossOrigin(this.getAttribute('crossorigin'));
+	}
+
+	set crossOrigin(value: string | null) {
+		if (value === null) {
+			this.removeAttribute('crossorigin');
+		} else {
+			this.setAttribute('crossorigin', String(value));
+		}
+	}
+
+	get text(): string {
+		return this.textContent;
+	}
+
+	set text(value: string) {
+		this.textContent = String(value);
+	}
+
+	get integrity(): string {
+		return this.getAttribute('integrity') ?? '';
+	}
+
+	set integrity(value: string) {
+		this.setAttribute('integrity', String(value));
+	}
+
+	get referrerPolicy(): string {
+		return this.getAttribute('referrerpolicy') ?? '';
+	}
+
+	set referrerPolicy(value: string) {
+		this.setAttribute('referrerpolicy', String(value));
+	}
+}
+
+export class VirtualHTMLLinkElement extends VirtualHTMLElement {
+	private _relList: VirtualAttributeTokenList | null = null;
+	private _sheet: VirtualStyleSheet | null = null;
+
+	get href(): string {
+		const raw = this.getAttribute('href');
+		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set href(value: string) {
+		this.setAttribute('href', String(value));
+	}
+
+	get rel(): string {
+		return this.getAttribute('rel') ?? '';
+	}
+
+	set rel(value: string) {
+		this.setAttribute('rel', String(value));
+	}
+
+	get relList(): VirtualAttributeTokenList {
+		if (!this._relList) {
+			this._relList = new VirtualAttributeTokenList(this, 'rel');
+		}
+		return this._relList;
+	}
+
+	get as(): string {
+		return this.getAttribute('as') ?? '';
+	}
+
+	set as(value: string) {
+		this.setAttribute('as', String(value));
+	}
+
+	get media(): string {
+		return this.getAttribute('media') ?? '';
+	}
+
+	set media(value: string) {
+		this.setAttribute('media', String(value));
+	}
+
+	get type(): string {
+		return this.getAttribute('type') ?? '';
+	}
+
+	set type(value: string) {
+		this.setAttribute('type', String(value));
+	}
+
+	get crossOrigin(): string | null {
+		return normalizeCrossOrigin(this.getAttribute('crossorigin'));
+	}
+
+	set crossOrigin(value: string | null) {
+		if (value === null) {
+			this.removeAttribute('crossorigin');
+		} else {
+			this.setAttribute('crossorigin', String(value));
+		}
+	}
+
+	get integrity(): string {
+		return this.getAttribute('integrity') ?? '';
+	}
+
+	set integrity(value: string) {
+		this.setAttribute('integrity', String(value));
+	}
+
+	get referrerPolicy(): string {
+		return this.getAttribute('referrerpolicy') ?? '';
+	}
+
+	set referrerPolicy(value: string) {
+		this.setAttribute('referrerpolicy', String(value));
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(value: boolean) {
+		setBooleanAttribute(this, 'disabled', Boolean(value));
+		if (this._sheet) {
+			this._sheet.disabled = Boolean(value);
+		}
+	}
+
+	get sheet(): VirtualStyleSheet | null {
+		const isStylesheet = this.rel
+			.toLowerCase()
+			.split(/\s+/)
+			.includes('stylesheet');
+		if (!isStylesheet || !this.href) {
+			this._sheet = null;
+			return null;
+		}
+		if (!this._sheet) {
+			this._sheet = {
+				type: 'text/css',
+				href: this.href,
+				ownerNode: this,
+				title: this.title || null,
+				media: this.media,
+				cssRules: [],
+				disabled: this.disabled,
+			};
+		}
+		return this._sheet;
+	}
+}
+
+export class VirtualHTMLStyleElement extends VirtualHTMLElement {
+	private _disabled = false;
+	private _sheet: VirtualStyleSheet | null = null;
+
+	get media(): string {
+		return this.getAttribute('media') ?? '';
+	}
+
+	set media(value: string) {
+		this.setAttribute('media', String(value));
+	}
+
+	get disabled(): boolean {
+		return this._disabled;
+	}
+
+	set disabled(value: boolean) {
+		this._disabled = Boolean(value);
+		if (this._sheet) {
+			this._sheet.disabled = this._disabled;
+		}
+	}
+
+	get sheet(): VirtualStyleSheet | null {
+		if (!this._sheet) {
+			this._sheet = {
+				type: 'text/css',
+				href: null,
+				ownerNode: this,
+				title: this.title || null,
+				media: this.media,
+				cssRules: [],
+				disabled: this._disabled,
+			};
+		}
+		return this._sheet;
+	}
+}
+
+export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
+	readonly content: VirtualDocumentFragment;
+
+	constructor(ownerDocument: VirtualDocument, nodeId: number, tagName: string) {
+		super(ownerDocument, nodeId, tagName);
+		this.content = ownerDocument.createDocumentFragment();
+	}
+
+	override get innerHTML(): string {
+		return serializeChildren(this.content);
+	}
+
+	override set innerHTML(html: string) {
+		while (this.content.childNodes.length > 0) {
+			this.content.removeChild(this.content.childNodes[0]);
+		}
+		const frag = parseHTMLFragment(html, this.ownerDocument!);
+		this.content.appendChild(frag);
+	}
+
+	override cloneNode(deep = false): VirtualElement {
+		const clone = createHtmlElementForTag(
+			this.ownerDocument!,
+			this.localName,
+		) as VirtualHTMLTemplateElement;
+		for (const [k, v] of this.attributes) {
+			clone.setAttribute(k, v);
+		}
+		if (deep) {
+			for (const child of this.content.childNodes) {
+				clone.content.appendChild(child.cloneNode(true));
+			}
+		}
+		return clone;
+	}
+}
+
+export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
+	private _sandbox: VirtualAttributeTokenList | null = null;
+
+	get src(): string {
+		const raw = this.getAttribute('src');
+		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set src(value: string) {
+		this.setAttribute('src', String(value));
+	}
+
+	get srcdoc(): string {
+		return this.getAttribute('srcdoc') ?? '';
+	}
+
+	set srcdoc(value: string) {
+		this.setAttribute('srcdoc', String(value));
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get sandbox(): VirtualAttributeTokenList {
+		if (!this._sandbox) {
+			this._sandbox = new VirtualAttributeTokenList(
+				this,
+				'sandbox',
+				SANDBOX_TOKENS,
+			);
+		}
+		return this._sandbox;
+	}
+
+	get allow(): string {
+		return this.getAttribute('allow') ?? '';
+	}
+
+	set allow(value: string) {
+		this.setAttribute('allow', String(value));
+	}
+
+	get width(): string {
+		return this.getAttribute('width') ?? '';
+	}
+
+	set width(value: string) {
+		this.setAttribute('width', String(value));
+	}
+
+	get height(): string {
+		return this.getAttribute('height') ?? '';
+	}
+
+	set height(value: string) {
+		this.setAttribute('height', String(value));
+	}
+
+	get loading(): string {
+		const raw = (this.getAttribute('loading') ?? 'eager').toLowerCase();
+		return raw === 'lazy' ? 'lazy' : 'eager';
+	}
+
+	set loading(value: string) {
+		this.setAttribute('loading', String(value));
+	}
+
+	get referrerPolicy(): string {
+		return this.getAttribute('referrerpolicy') ?? '';
+	}
+
+	set referrerPolicy(value: string) {
+		this.setAttribute('referrerpolicy', String(value));
+	}
+
+	get allowFullscreen(): boolean {
+		return this.hasAttribute('allowfullscreen');
+	}
+
+	set allowFullscreen(value: boolean) {
+		setBooleanAttribute(this, 'allowfullscreen', Boolean(value));
+	}
+
+	get contentDocument(): VirtualDocument | null {
+		return null;
+	}
+
+	get contentWindow(): null {
+		return null;
+	}
+}
+
+export class VirtualHTMLOptionElement extends VirtualHTMLElement {
+	private _dirtySelected = false;
+	private _selected = false;
+
+	get defaultSelected(): boolean {
+		return this.hasAttribute('selected');
+	}
+
+	set defaultSelected(value: boolean) {
+		setBooleanAttribute(this, 'selected', Boolean(value));
+	}
+
+	get selected(): boolean {
+		return this._dirtySelected ? this._selected : this.defaultSelected;
+	}
+
+	set selected(value: boolean) {
+		const next = Boolean(value);
+		this._dirtySelected = true;
+		this._selected = next;
+		if (next) {
+			const select = this.getParentSelect();
+			if (select && !select.multiple) {
+				for (const opt of select.options) {
+					if (opt !== this) {
+						opt._dirtySelected = true;
+						opt._selected = false;
+					}
+				}
+			}
+		}
+	}
+
+	private getParentSelect(): VirtualHTMLSelectElement | null {
+		let cur: VirtualElement | null = this.parentElement;
+		while (cur) {
+			if (cur instanceof VirtualHTMLSelectElement) return cur;
+			cur = cur.parentElement;
+		}
+		return null;
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(value: boolean) {
+		setBooleanAttribute(this, 'disabled', Boolean(value));
+	}
+
+	get text(): string {
+		return this.textContent.trim().replace(/\s+/g, ' ');
+	}
+
+	set text(value: string) {
+		this.textContent = String(value);
+	}
+
+	get label(): string {
+		const attr = this.getAttribute('label');
+		return attr !== null && attr.length > 0 ? attr : this.text;
+	}
+
+	set label(value: string) {
+		this.setAttribute('label', String(value));
+	}
+
+	get value(): string {
+		const attr = this.getAttribute('value');
+		return attr !== null ? attr : this.text;
+	}
+
+	set value(value: string) {
+		this.setAttribute('value', String(value));
+	}
+
+	get form(): VirtualHTMLFormElement | null {
+		return this.getParentSelect()?.form ?? null;
+	}
+
+	get index(): number {
+		const select = this.getParentSelect();
+		if (!select) return 0;
+		const idx = select.options.indexOf(this);
+		return idx >= 0 ? idx : 0;
+	}
+
+	/** @internal */
+	_setSelectedInternal(selected: boolean): void {
+		this._dirtySelected = true;
+		this._selected = selected;
+	}
+
+	/** @internal */
+	_reset(): void {
+		this._dirtySelected = false;
+		this._selected = false;
+	}
+}
+
+export class VirtualHTMLSelectElement extends VirtualHTMLElement {
+	private _customValidity = '';
+	private _validity: VirtualValidityState | null = null;
+	private _explicitNoneSelected = false;
+
+	get type(): 'select-one' | 'select-multiple' {
+		return this.multiple ? 'select-multiple' : 'select-one';
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(value: boolean) {
+		setBooleanAttribute(this, 'disabled', Boolean(value));
+	}
+
+	get multiple(): boolean {
+		return this.hasAttribute('multiple');
+	}
+
+	set multiple(value: boolean) {
+		setBooleanAttribute(this, 'multiple', Boolean(value));
+	}
+
+	get required(): boolean {
+		return this.hasAttribute('required');
+	}
+
+	set required(value: boolean) {
+		setBooleanAttribute(this, 'required', Boolean(value));
+	}
+
+	get size(): number {
+		return parseNonNegativeInt(this.getAttribute('size'), 0);
+	}
+
+	set size(value: number) {
+		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		this.setAttribute('size', String(n));
+	}
+
+	get autocomplete(): string {
+		return this.getAttribute('autocomplete') ?? '';
+	}
+
+	set autocomplete(value: string) {
+		this.setAttribute('autocomplete', String(value));
+	}
+
+	get form(): VirtualHTMLFormElement | null {
+		return resolveFormOwner(this);
+	}
+
+	get options(): VirtualHTMLOptionElement[] {
+		const opts: VirtualHTMLOptionElement[] = [];
+		for (const el of walkElements(this)) {
+			if (el instanceof VirtualHTMLOptionElement) {
+				opts.push(el);
+			}
+		}
+		return opts;
+	}
+
+	get length(): number {
+		return this.options.length;
+	}
+
+	set length(nextLen: number) {
+		const target = Math.max(0, Math.trunc(Number(nextLen) || 0));
+		const opts = this.options;
+		if (target < opts.length) {
+			for (let i = opts.length - 1; i >= target; i--) {
+				opts[i].parentNode?.removeChild(opts[i]);
+			}
+		} else if (target > opts.length) {
+			for (let i = opts.length; i < target; i++) {
+				this.appendChild(
+					createHtmlElementForTag(this.ownerDocument!, 'option'),
+				);
+			}
+		}
+	}
+
+	get selectedOptions(): VirtualHTMLOptionElement[] {
+		const opts = this.options;
+		if (this.multiple) {
+			return opts.filter((o) => o.selected);
+		}
+		const idx = this.selectedIndex;
+		return idx >= 0 && idx < opts.length ? [opts[idx]] : [];
+	}
+
+	get selectedIndex(): number {
+		const opts = this.options;
+		if (opts.length === 0) return -1;
+		for (let i = 0; i < opts.length; i++) {
+			if (opts[i].selected) return i;
+		}
+		if (!this.multiple && !this._explicitNoneSelected) {
+			for (let i = 0; i < opts.length; i++) {
+				if (!opts[i].disabled) return i;
+			}
+		}
+		return -1;
+	}
+
+	set selectedIndex(index: number) {
+		const idx = Math.trunc(Number(index));
+		const opts = this.options;
+		for (let i = 0; i < opts.length; i++) {
+			opts[i]._setSelectedInternal(i === idx);
+		}
+		this._explicitNoneSelected = idx < 0 || idx >= opts.length;
+	}
+
+	get value(): string {
+		const opts = this.options;
+		const idx = this.selectedIndex;
+		return idx >= 0 && idx < opts.length ? opts[idx].value : '';
+	}
+
+	set value(val: string) {
+		const target = String(val);
+		const opts = this.options;
+		let matched = false;
+		for (const opt of opts) {
+			if (!matched && opt.value === target) {
+				opt._setSelectedInternal(true);
+				matched = true;
+			} else {
+				opt._setSelectedInternal(false);
+			}
+		}
+		this._explicitNoneSelected = !matched;
+	}
+
+	item(index: number): VirtualHTMLOptionElement | null {
+		const opts = this.options;
+		return index >= 0 && index < opts.length ? opts[index] : null;
+	}
+
+	namedItem(name: string): VirtualHTMLOptionElement | null {
+		for (const opt of this.options) {
+			if (opt.id === name || opt.getAttribute('name') === name) {
+				return opt;
+			}
+		}
+		return null;
+	}
+
+	add(
+		element: VirtualHTMLElement,
+		before?: VirtualHTMLElement | number | null,
+	): void {
+		if (typeof before === 'number') {
+			const ref = this.item(before);
+			if (ref && ref.parentNode === this) {
+				this.insertBefore(element, ref);
+			} else {
+				this.appendChild(element);
+			}
+			return;
+		}
+		if (before && before.parentNode === this) {
+			this.insertBefore(element, before);
+		} else {
+			this.appendChild(element);
+		}
+	}
+
+	override remove(index?: number): void {
+		if (typeof index === 'number') {
+			const opt = this.item(Math.trunc(index));
+			if (opt) opt.parentNode?.removeChild(opt);
+			return;
+		}
+		super.remove();
+	}
+
+	get willValidate(): boolean {
+		return !this.disabled;
+	}
+
+	private computeValidity(): ValidityFlags {
+		const flags = emptyValidityFlags();
+		if (!this.willValidate) return flags;
+		if (this._customValidity.length > 0) flags.customError = true;
+		if (this.required) {
+			const selected = this.selectedOptions;
+			if (
+				selected.length === 0 ||
+				(!this.multiple && selected[0].value === '')
+			) {
+				flags.valueMissing = true;
+			}
+		}
+		return flags;
+	}
+
+	get validity(): VirtualValidityState {
+		if (!this._validity) {
+			this._validity = new VirtualValidityState(() => this.computeValidity());
+		}
+		return this._validity;
+	}
+
+	get validationMessage(): string {
+		return formatValidationMessage(
+			this.computeValidity(),
+			this._customValidity,
+		);
+	}
+
+	setCustomValidity(message: string): void {
+		this._customValidity = String(message);
+	}
+
+	checkValidity(): boolean {
+		if (this.validity.valid) return true;
+		this.dispatchEvent(
+			new VirtualEvent('invalid', { bubbles: false, cancelable: true }),
+		);
+		return false;
+	}
+
+	reportValidity(): boolean {
+		return this.checkValidity();
+	}
+
+	/** @internal */
+	_reset(): void {
+		this._explicitNoneSelected = false;
+		for (const opt of this.options) {
+			opt._reset();
+		}
+	}
+}
+
+export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
+	private _dirtyValue = false;
+	private _value = '';
+	private _customValidity = '';
+	private _selectionStart = 0;
+	private _selectionEnd = 0;
+	private _selectionDirection: 'forward' | 'backward' | 'none' = 'none';
+	private _validity: VirtualValidityState | null = null;
+
+	get type(): 'textarea' {
+		return 'textarea';
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	get defaultValue(): string {
+		return this.textContent;
+	}
+
+	set defaultValue(value: string) {
+		this.textContent = String(value);
+	}
+
+	get value(): string {
+		return this._dirtyValue ? this._value : this.defaultValue;
+	}
+
+	set value(val: string) {
+		const next = String(val);
+		this._dirtyValue = true;
+		this._value = next;
+		const len = next.length;
+		if (this._selectionStart > len) this._selectionStart = len;
+		if (this._selectionEnd > len) this._selectionEnd = len;
+	}
+
+	get textLength(): number {
+		return this.value.length;
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(value: boolean) {
+		setBooleanAttribute(this, 'disabled', Boolean(value));
+	}
+
+	get readOnly(): boolean {
+		return this.hasAttribute('readonly');
+	}
+
+	set readOnly(value: boolean) {
+		setBooleanAttribute(this, 'readonly', Boolean(value));
+	}
+
+	get required(): boolean {
+		return this.hasAttribute('required');
+	}
+
+	set required(value: boolean) {
+		setBooleanAttribute(this, 'required', Boolean(value));
+	}
+
+	get placeholder(): string {
+		return this.getAttribute('placeholder') ?? '';
+	}
+
+	set placeholder(value: string) {
+		this.setAttribute('placeholder', String(value));
+	}
+
+	get rows(): number {
+		return parsePositiveInt(this.getAttribute('rows'), 2);
+	}
+
+	set rows(value: number) {
+		const n = Math.trunc(Number(value));
+		this.setAttribute('rows', String(n > 0 ? n : 2));
+	}
+
+	get cols(): number {
+		return parsePositiveInt(this.getAttribute('cols'), 20);
+	}
+
+	set cols(value: number) {
+		const n = Math.trunc(Number(value));
+		this.setAttribute('cols', String(n > 0 ? n : 20));
+	}
+
+	get wrap(): string {
+		return this.getAttribute('wrap') ?? 'soft';
+	}
+
+	set wrap(value: string) {
+		this.setAttribute('wrap', String(value));
+	}
+
+	get maxLength(): number {
+		return parseNonNegativeInt(this.getAttribute('maxlength'), -1);
+	}
+
+	set maxLength(value: number) {
+		const n = Math.trunc(Number(value));
+		if (n < 0) {
+			throw new DOMException(
+				'maxLength must be non-negative',
+				'IndexSizeError',
+			);
+		}
+		this.setAttribute('maxlength', String(n));
+	}
+
+	get minLength(): number {
+		return parseNonNegativeInt(this.getAttribute('minlength'), -1);
+	}
+
+	set minLength(value: number) {
+		const n = Math.trunc(Number(value));
+		if (n < 0) {
+			throw new DOMException(
+				'minLength must be non-negative',
+				'IndexSizeError',
+			);
+		}
+		this.setAttribute('minlength', String(n));
+	}
+
+	get autocomplete(): string {
+		return this.getAttribute('autocomplete') ?? '';
+	}
+
+	set autocomplete(value: string) {
+		this.setAttribute('autocomplete', String(value));
+	}
+
+	get form(): VirtualHTMLFormElement | null {
+		return resolveFormOwner(this);
+	}
+
+	get willValidate(): boolean {
+		return !this.disabled && !this.readOnly;
+	}
+
+	private computeValidity(): ValidityFlags {
+		const flags = emptyValidityFlags();
+		if (!this.willValidate) return flags;
+		if (this._customValidity.length > 0) flags.customError = true;
+		const val = this.value;
+		if (this.required && val.length === 0) flags.valueMissing = true;
+		const minLen = this.minLength;
+		if (minLen >= 0 && val.length > 0 && val.length < minLen) {
+			flags.tooShort = true;
+		}
+		const maxLen = this.maxLength;
+		if (maxLen >= 0 && val.length > maxLen) {
+			flags.tooLong = true;
+		}
+		return flags;
+	}
+
+	get validity(): VirtualValidityState {
+		if (!this._validity) {
+			this._validity = new VirtualValidityState(() => this.computeValidity());
+		}
+		return this._validity;
+	}
+
+	get validationMessage(): string {
+		return formatValidationMessage(
+			this.computeValidity(),
+			this._customValidity,
+		);
+	}
+
+	setCustomValidity(message: string): void {
+		this._customValidity = String(message);
+	}
+
+	checkValidity(): boolean {
+		if (this.validity.valid) return true;
+		this.dispatchEvent(
+			new VirtualEvent('invalid', { bubbles: false, cancelable: true }),
+		);
+		return false;
+	}
+
+	reportValidity(): boolean {
+		return this.checkValidity();
+	}
+
+	get selectionStart(): number {
+		return this._selectionStart;
+	}
+
+	set selectionStart(pos: number) {
+		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos)));
+		this._selectionStart = n;
+		if (this._selectionEnd < n) this._selectionEnd = n;
+	}
+
+	get selectionEnd(): number {
+		return this._selectionEnd;
+	}
+
+	set selectionEnd(pos: number) {
+		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos)));
+		this._selectionEnd = n;
+		if (this._selectionStart > n) this._selectionStart = n;
+	}
+
+	get selectionDirection(): 'forward' | 'backward' | 'none' {
+		return this._selectionDirection;
+	}
+
+	set selectionDirection(dir: 'forward' | 'backward' | 'none') {
+		if (dir === 'forward' || dir === 'backward' || dir === 'none') {
+			this._selectionDirection = dir;
+		}
+	}
+
+	select(): void {
+		this._selectionStart = 0;
+		this._selectionEnd = this.value.length;
+		this._selectionDirection = 'none';
+		this.dispatchEvent(
+			new VirtualEvent('select', { bubbles: true, cancelable: false }),
+		);
+	}
+
+	setSelectionRange(
+		start: number | null,
+		end: number | null,
+		direction: 'forward' | 'backward' | 'none' = 'none',
+	): void {
+		const len = this.value.length;
+		const s = Math.max(0, Math.min(len, Math.trunc(start ?? 0)));
+		const e = Math.max(s, Math.min(len, Math.trunc(end ?? len)));
+		this._selectionStart = s;
+		this._selectionEnd = e;
+		this._selectionDirection =
+			direction === 'forward' || direction === 'backward' ? direction : 'none';
+	}
+
+	/** @internal */
+	_reset(): void {
+		this._dirtyValue = false;
+		this._value = '';
+	}
+}
+
+const PLAYABLE_VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/ogg']);
+
+const PLAYABLE_AUDIO_MIMES = new Set([
+	'audio/mpeg',
+	'audio/mp3',
+	'audio/mp4',
+	'audio/ogg',
+	'audio/webm',
+	'audio/wav',
+	'audio/wave',
+	'audio/aac',
+	'audio/flac',
+]);
+
+export class VirtualHTMLMediaElement extends VirtualHTMLElement {
+	static readonly NETWORK_EMPTY = 0;
+	static readonly NETWORK_IDLE = 1;
+	static readonly NETWORK_LOADING = 2;
+	static readonly NETWORK_NO_SOURCE = 3;
+
+	static readonly HAVE_NOTHING = 0;
+	static readonly HAVE_METADATA = 1;
+	static readonly HAVE_CURRENT_DATA = 2;
+	static readonly HAVE_FUTURE_DATA = 3;
+	static readonly HAVE_ENOUGH_DATA = 4;
+
+	readonly NETWORK_EMPTY = 0;
+	readonly NETWORK_IDLE = 1;
+	readonly NETWORK_LOADING = 2;
+	readonly NETWORK_NO_SOURCE = 3;
+
+	readonly HAVE_NOTHING = 0;
+	readonly HAVE_METADATA = 1;
+	readonly HAVE_CURRENT_DATA = 2;
+	readonly HAVE_FUTURE_DATA = 3;
+	readonly HAVE_ENOUGH_DATA = 4;
+
+	private _currentTime = 0;
+	private _duration = Number.NaN;
+	private _paused = true;
+	private _ended = false;
+	private _muted: boolean | null = null;
+	private _volume = 1;
+	private _readyState = 0;
+	private _networkState = 0;
+	private _playbackRate = 1;
+	private _defaultPlaybackRate = 1;
+
+	get src(): string {
+		const raw = this.getAttribute('src');
+		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set src(value: string) {
+		this.setAttribute('src', String(value));
+	}
+
+	get currentSrc(): string {
+		return this.src;
+	}
+
+	get currentTime(): number {
+		return this._currentTime;
+	}
+
+	set currentTime(value: number) {
+		const n = Number(value);
+		if (!Number.isFinite(n)) return;
+		this._currentTime = Math.max(0, n);
+	}
+
+	get duration(): number {
+		return this._duration;
+	}
+
+	get paused(): boolean {
+		return this._paused;
+	}
+
+	get ended(): boolean {
+		return this._ended;
+	}
+
+	get defaultMuted(): boolean {
+		return this.hasAttribute('muted');
+	}
+
+	set defaultMuted(value: boolean) {
+		setBooleanAttribute(this, 'muted', Boolean(value));
+	}
+
+	get muted(): boolean {
+		return this._muted !== null ? this._muted : this.defaultMuted;
+	}
+
+	set muted(value: boolean) {
+		const next = Boolean(value);
+		if (this.muted !== next) {
+			this._muted = next;
+			this.dispatchEvent(
+				new VirtualEvent('volumechange', { bubbles: false, cancelable: false }),
+			);
+		}
+	}
+
+	get volume(): number {
+		return this._volume;
+	}
+
+	set volume(value: number) {
+		const n = Number(value);
+		if (!Number.isFinite(n) || n < 0 || n > 1) {
+			throw new DOMException(
+				'volume must be between 0.0 and 1.0',
+				'IndexSizeError',
+			);
+		}
+		if (this._volume !== n) {
+			this._volume = n;
+			this.dispatchEvent(
+				new VirtualEvent('volumechange', { bubbles: false, cancelable: false }),
+			);
+		}
+	}
+
+	get playbackRate(): number {
+		return this._playbackRate;
+	}
+
+	set playbackRate(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n)) this._playbackRate = n;
+	}
+
+	get defaultPlaybackRate(): number {
+		return this._defaultPlaybackRate;
+	}
+
+	set defaultPlaybackRate(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n)) this._defaultPlaybackRate = n;
+	}
+
+	get loop(): boolean {
+		return this.hasAttribute('loop');
+	}
+
+	set loop(value: boolean) {
+		setBooleanAttribute(this, 'loop', Boolean(value));
+	}
+
+	get autoplay(): boolean {
+		return this.hasAttribute('autoplay');
+	}
+
+	set autoplay(value: boolean) {
+		setBooleanAttribute(this, 'autoplay', Boolean(value));
+	}
+
+	get controls(): boolean {
+		return this.hasAttribute('controls');
+	}
+
+	set controls(value: boolean) {
+		setBooleanAttribute(this, 'controls', Boolean(value));
+	}
+
+	get preload(): string {
+		const raw = (this.getAttribute('preload') ?? '').toLowerCase();
+		if (raw === 'none' || raw === 'metadata' || raw === 'auto') return raw;
+		return '';
+	}
+
+	set preload(value: string) {
+		this.setAttribute('preload', String(value));
+	}
+
+	get crossOrigin(): string | null {
+		return normalizeCrossOrigin(this.getAttribute('crossorigin'));
+	}
+
+	set crossOrigin(value: string | null) {
+		if (value === null) {
+			this.removeAttribute('crossorigin');
+		} else {
+			this.setAttribute('crossorigin', String(value));
+		}
+	}
+
+	get readyState(): number {
+		return this._readyState;
+	}
+
+	get networkState(): number {
+		return this._networkState;
+	}
+
+	get seeking(): boolean {
+		return false;
+	}
+
+	play(): Promise<void> {
+		if (this._paused) {
+			this._paused = false;
+			this._ended = false;
+			this.dispatchEvent(
+				new VirtualEvent('play', { bubbles: false, cancelable: false }),
+			);
+		}
+		return Promise.resolve();
+	}
+
+	pause(): void {
+		if (!this._paused) {
+			this._paused = true;
+			this.dispatchEvent(
+				new VirtualEvent('pause', { bubbles: false, cancelable: false }),
+			);
+		}
+	}
+
+	load(): void {
+		const wasLoaded =
+			this._networkState !== VirtualHTMLMediaElement.NETWORK_EMPTY;
+		this._paused = true;
+		this._ended = false;
+		this._currentTime = 0;
+		this._readyState = VirtualHTMLMediaElement.HAVE_NOTHING;
+		this._networkState = this.src
+			? VirtualHTMLMediaElement.NETWORK_IDLE
+			: VirtualHTMLMediaElement.NETWORK_EMPTY;
+		if (wasLoaded) {
+			this.dispatchEvent(
+				new VirtualEvent('emptied', { bubbles: false, cancelable: false }),
+			);
+		}
+	}
+
+	canPlayType(type: string): '' | 'maybe' | 'probably' {
+		const raw = String(type).trim().toLowerCase();
+		if (!raw) return '';
+		const [essence, ...params] = raw.split(';').map((s) => s.trim());
+		const isSupported =
+			PLAYABLE_AUDIO_MIMES.has(essence) ||
+			(this.localName !== 'audio' && PLAYABLE_VIDEO_MIMES.has(essence));
+		if (!isSupported) return '';
+		const hasCodecs = params.some((p) => p.startsWith('codecs='));
+		if (hasCodecs || essence === 'audio/mpeg' || essence === 'audio/wav') {
+			return 'probably';
+		}
+		return 'maybe';
+	}
+}
+
+export class VirtualHTMLVideoElement extends VirtualHTMLMediaElement {
+	get width(): number {
+		return parseNonNegativeInt(this.getAttribute('width'), 0);
+	}
+
+	set width(value: number) {
+		this.setAttribute(
+			'width',
+			String(Math.max(0, Math.trunc(Number(value) || 0))),
+		);
+	}
+
+	get height(): number {
+		return parseNonNegativeInt(this.getAttribute('height'), 0);
+	}
+
+	set height(value: number) {
+		this.setAttribute(
+			'height',
+			String(Math.max(0, Math.trunc(Number(value) || 0))),
+		);
+	}
+
+	get videoWidth(): number {
+		return 0;
+	}
+
+	get videoHeight(): number {
+		return 0;
+	}
+
+	get poster(): string {
+		const raw = this.getAttribute('poster');
+		return raw === null ? '' : resolveDocumentUrl(this.ownerDocument, raw);
+	}
+
+	set poster(value: string) {
+		this.setAttribute('poster', String(value));
+	}
+
+	get playsInline(): boolean {
+		return this.hasAttribute('playsinline');
+	}
+
+	set playsInline(value: boolean) {
+		setBooleanAttribute(this, 'playsinline', Boolean(value));
+	}
+
+	get disablePictureInPicture(): boolean {
+		return this.hasAttribute('disablepictureinpicture');
+	}
+
+	set disablePictureInPicture(value: boolean) {
+		setBooleanAttribute(this, 'disablepictureinpicture', Boolean(value));
+	}
+}
+
+export class VirtualHTMLAudioElement extends VirtualHTMLMediaElement {}
+
+export class VirtualHTMLTableElement extends VirtualHTMLElement {
+	private firstChildByTag(tag: string): VirtualHTMLElement | null {
+		for (const child of this.children) {
+			if (child.localName === tag) return child as VirtualHTMLElement;
+		}
+		return null;
+	}
+
+	get caption(): VirtualHTMLElement | null {
+		return this.firstChildByTag('caption');
+	}
+
+	set caption(el: VirtualHTMLElement | null) {
+		if (el !== null && el.localName !== 'caption') {
+			throw new DOMException(
+				'caption must be a caption element',
+				'HierarchyRequestError',
+			);
+		}
+		this.deleteCaption();
+		if (el) {
+			this.insertBefore(el, this.firstChild);
+		}
+	}
+
+	get tHead(): VirtualHTMLElement | null {
+		return this.firstChildByTag('thead');
+	}
+
+	set tHead(el: VirtualHTMLElement | null) {
+		if (el !== null && el.localName !== 'thead') {
+			throw new DOMException(
+				'tHead must be a thead element',
+				'HierarchyRequestError',
+			);
+		}
+		this.deleteTHead();
+		if (el) {
+			const cap = this.caption;
+			this.insertBefore(el, cap ? cap.nextSibling : this.firstChild);
+		}
+	}
+
+	get tFoot(): VirtualHTMLElement | null {
+		return this.firstChildByTag('tfoot');
+	}
+
+	set tFoot(el: VirtualHTMLElement | null) {
+		if (el !== null && el.localName !== 'tfoot') {
+			throw new DOMException(
+				'tFoot must be a tfoot element',
+				'HierarchyRequestError',
+			);
+		}
+		this.deleteTFoot();
+		if (el) {
+			this.appendChild(el);
+		}
+	}
+
+	get tBodies(): VirtualHTMLElement[] {
+		return this.children.filter(
+			(c) => c.localName === 'tbody',
+		) as VirtualHTMLElement[];
+	}
+
+	get rows(): VirtualHTMLElement[] {
+		const headRows: VirtualHTMLElement[] = [];
+		const bodyRows: VirtualHTMLElement[] = [];
+		const footRows: VirtualHTMLElement[] = [];
+
+		for (const child of this.children) {
+			if (child.localName === 'thead') {
+				for (const tr of child.children) {
+					if (tr.localName === 'tr') headRows.push(tr as VirtualHTMLElement);
+				}
+			} else if (child.localName === 'tbody') {
+				for (const tr of child.children) {
+					if (tr.localName === 'tr') bodyRows.push(tr as VirtualHTMLElement);
+				}
+			} else if (child.localName === 'tr') {
+				bodyRows.push(child as VirtualHTMLElement);
+			} else if (child.localName === 'tfoot') {
+				for (const tr of child.children) {
+					if (tr.localName === 'tr') footRows.push(tr as VirtualHTMLElement);
+				}
+			}
+		}
+
+		return [...headRows, ...bodyRows, ...footRows];
+	}
+
+	createCaption(): VirtualHTMLElement {
+		const existing = this.caption;
+		if (existing) return existing;
+		const cap = createHtmlElementForTag(
+			this.ownerDocument!,
+			'caption',
+		) as VirtualHTMLElement;
+		this.insertBefore(cap, this.firstChild);
+		return cap;
+	}
+
+	deleteCaption(): void {
+		const existing = this.caption;
+		if (existing) this.removeChild(existing);
+	}
+
+	createTHead(): VirtualHTMLElement {
+		const existing = this.tHead;
+		if (existing) return existing;
+		const thead = createHtmlElementForTag(
+			this.ownerDocument!,
+			'thead',
+		) as VirtualHTMLElement;
+		const cap = this.caption;
+		this.insertBefore(thead, cap ? cap.nextSibling : this.firstChild);
+		return thead;
+	}
+
+	deleteTHead(): void {
+		const existing = this.tHead;
+		if (existing) this.removeChild(existing);
+	}
+
+	createTFoot(): VirtualHTMLElement {
+		const existing = this.tFoot;
+		if (existing) return existing;
+		const tfoot = createHtmlElementForTag(
+			this.ownerDocument!,
+			'tfoot',
+		) as VirtualHTMLElement;
+		this.appendChild(tfoot);
+		return tfoot;
+	}
+
+	deleteTFoot(): void {
+		const existing = this.tFoot;
+		if (existing) this.removeChild(existing);
+	}
+
+	createTBody(): VirtualHTMLElement {
+		const tbody = createHtmlElementForTag(
+			this.ownerDocument!,
+			'tbody',
+		) as VirtualHTMLElement;
+		this.appendChild(tbody);
+		return tbody;
+	}
+
+	insertRow(index = -1): VirtualHTMLElement {
+		const allRows = this.rows;
+		if (index < -1 || index > allRows.length) {
+			throw new DOMException(
+				`Row index ${index} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		const tr = createHtmlElementForTag(
+			this.ownerDocument!,
+			'tr',
+		) as VirtualHTMLElement;
+		if (allRows.length === 0) {
+			const bodies = this.tBodies;
+			const targetBody =
+				bodies.length > 0 ? bodies[bodies.length - 1] : this.createTBody();
+			targetBody.appendChild(tr);
+			return tr;
+		}
+		if (index === -1 || index === allRows.length) {
+			const last = allRows[allRows.length - 1];
+			last.parentNode!.appendChild(tr);
+			return tr;
+		}
+		const ref = allRows[index];
+		ref.parentNode!.insertBefore(tr, ref);
+		return tr;
+	}
+
+	deleteRow(index: number): void {
+		const allRows = this.rows;
+		const resolved = index === -1 ? allRows.length - 1 : index;
+		if (resolved < 0 || resolved >= allRows.length) {
+			throw new DOMException(
+				`Row index ${index} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		const target = allRows[resolved];
+		target.parentNode?.removeChild(target);
+	}
+}
+
+export class VirtualHTMLDialogElement extends VirtualHTMLElement {
+	private _isModal = false;
+	returnValue = '';
+
+	get open(): boolean {
+		return this.hasAttribute('open');
+	}
+
+	set open(value: boolean) {
+		setBooleanAttribute(this, 'open', Boolean(value));
+		if (!value) {
+			this._isModal = false;
+		}
+	}
+
+	show(): void {
+		if (this.open) return;
+		this._isModal = false;
+		this.setAttribute('open', '');
+	}
+
+	showModal(): void {
+		if (this.open) {
+			if (this._isModal) return;
+			throw new DOMException(
+				'The element already has an open attribute, and therefore cannot be opened modally.',
+				'InvalidStateError',
+			);
+		}
+		this._isModal = true;
+		this.setAttribute('open', '');
+	}
+
+	close(returnValue?: string): void {
+		if (!this.open) return;
+		this.removeAttribute('open');
+		this._isModal = false;
+		if (returnValue !== undefined) {
+			this.returnValue = String(returnValue);
+		}
+		this.dispatchEvent(
+			new VirtualEvent('close', { bubbles: false, cancelable: false }),
+		);
+	}
+}
+
+export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
+	get open(): boolean {
+		return this.hasAttribute('open');
+	}
+
+	set open(value: boolean) {
+		const next = Boolean(value);
+		const prev = this.open;
+		setBooleanAttribute(this, 'open', next);
+		if (prev !== next) {
+			this.dispatchEvent(
+				new VirtualEvent('toggle', { bubbles: false, cancelable: false }),
+			);
+		}
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+}
+
+export interface VirtualAssignedNodesOptions {
+	flatten?: boolean;
+}
+
+export class VirtualHTMLSlotElement extends VirtualHTMLElement {
+	private _manualNodes: VirtualNode[] | null = null;
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(value: string) {
+		this.setAttribute('name', String(value));
+	}
+
+	assign(...nodes: VirtualNode[]): void {
+		this._manualNodes = Array.from(new Set(nodes));
+	}
+
+	private findMatchingSlottables(): VirtualNode[] {
+		if (this._manualNodes !== null) {
+			return this._manualNodes.slice();
+		}
+		// Look at sibling nodes under a host/container element (excluding slot elements themselves).
+		const host = this.parentElement;
+		if (!host) return [];
+		const slotName = this.name;
+		const matched: VirtualNode[] = [];
+		for (const child of host.childNodes) {
+			if (child === this) continue;
+			if (child instanceof VirtualElement) {
+				const attr = child.getAttribute('slot') ?? '';
+				if (attr === slotName && !(child instanceof VirtualHTMLSlotElement)) {
+					matched.push(child);
+				}
+			} else if (slotName === '' && child.nodeType === 3) {
+				matched.push(child);
+			}
+		}
+		return matched;
+	}
+
+	assignedNodes(options?: VirtualAssignedNodesOptions): VirtualNode[] {
+		const direct = this.findMatchingSlottables();
+		const flatten = Boolean(options?.flatten);
+		if (!flatten) return direct;
+
+		const source = direct.length > 0 ? direct : this.childNodes;
+		const out: VirtualNode[] = [];
+		for (const node of source) {
+			if (node instanceof VirtualHTMLSlotElement) {
+				out.push(...node.assignedNodes({ flatten: true }));
+			} else {
+				out.push(node);
+			}
+		}
+		return out;
+	}
+
+	assignedElements(options?: VirtualAssignedNodesOptions): VirtualElement[] {
+		return this.assignedNodes(options).filter(
+			(n): n is VirtualElement => n instanceof VirtualElement,
+		);
+	}
+}
+
+export class VirtualSVGElement extends VirtualElement {
+	get tabIndex(): number {
+		const raw = this.getAttribute('tabindex');
+		if (raw !== null) {
+			const parsed = Number.parseInt(raw.trim(), 10);
+			if (Number.isFinite(parsed)) return parsed;
+		}
+		return -1;
+	}
+
+	set tabIndex(value: number) {
+		const n = Number(value);
+		this.setAttribute(
+			'tabindex',
+			String(Number.isFinite(n) ? Math.trunc(n) : 0),
+		);
+	}
+
+	get nonce(): string {
+		return this.getAttribute('nonce') ?? '';
+	}
+
+	set nonce(value: string) {
+		this.setAttribute('nonce', String(value));
+	}
+
+	get autofocus(): boolean {
+		return this.hasAttribute('autofocus');
+	}
+
+	set autofocus(value: boolean) {
+		setBooleanAttribute(this, 'autofocus', Boolean(value));
+	}
+
+	get ownerSVGElement(): VirtualSVGElement | null {
+		let cur: VirtualElement | null = this.parentElement;
+		while (cur) {
+			if (cur instanceof VirtualSVGElement && cur.localName === 'svg') {
+				return cur;
+			}
+			cur = cur.parentElement;
+		}
+		return null;
+	}
+
+	get viewportElement(): VirtualSVGElement | null {
+		return this.ownerSVGElement;
+	}
+
+	focus(): void {
+		const doc = this.ownerDocument;
+		if (doc) {
+			const prev = docActiveElements.get(doc) ?? null;
+			if (prev === this) return;
+			if (
+				prev instanceof VirtualHTMLElement ||
+				prev instanceof VirtualSVGElement
+			) {
+				prev.blur();
+			}
+			docActiveElements.set(doc, this);
+		}
+		this.dispatchEvent(
+			new VirtualEvent('focus', {
+				bubbles: false,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+		this.dispatchEvent(
+			new VirtualEvent('focusin', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+	}
+
+	blur(): void {
+		const doc = this.ownerDocument;
+		if (doc) {
+			const prev = docActiveElements.get(doc) ?? null;
+			if (prev !== this) return;
+			docActiveElements.set(doc, null);
+		}
+		this.dispatchEvent(
+			new VirtualEvent('blur', {
+				bubbles: false,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+		this.dispatchEvent(
+			new VirtualEvent('focusout', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+	}
+
+	override cloneNode(deep = false): VirtualElement {
+		const clone = createHtmlElementForTag(this.ownerDocument!, this.localName);
+		for (const [k, v] of this.attributes) {
+			clone.setAttribute(k, v);
+		}
+		if (deep) {
+			for (const child of this.childNodes) {
+				clone.appendChild(child.cloneNode(true));
+			}
+		}
+		return clone;
+	}
+}
+
+const SVG_TAGS = new Set([
+	'svg',
+	'path',
+	'circle',
+	'rect',
+	'line',
+	'polyline',
+	'polygon',
+	'ellipse',
+	'g',
+	'defs',
+	'use',
+	'symbol',
+	'text',
+	'tspan',
+	'lineargradient',
+	'radialgradient',
+	'stop',
+	'clippath',
+	'mask',
+	'pattern',
+	'filter',
+	'foreignobject',
+]);
+
+export function createHtmlElementForTag(
+	doc: VirtualDocument,
+	tagName: string,
+	nodeId?: number,
+): VirtualHTMLElement | VirtualSVGElement {
+	const id = nodeId ?? allocateSubclassedNodeId(doc);
+	const lower = tagName.toLowerCase();
+
+	switch (lower) {
+		case 'a':
+			return new VirtualHTMLAnchorElement(doc, id, lower);
+		case 'input':
+			return new VirtualHTMLInputElement(doc, id, lower);
+		case 'button':
+			return new VirtualHTMLButtonElement(doc, id, lower);
+		case 'form':
+			return new VirtualHTMLFormElement(doc, id, lower);
+		case 'img':
+			return new VirtualHTMLImageElement(doc, id, lower);
+		case 'script':
+			return new VirtualHTMLScriptElement(doc, id, lower);
+		case 'link':
+			return new VirtualHTMLLinkElement(doc, id, lower);
+		case 'style':
+			return new VirtualHTMLStyleElement(doc, id, lower);
+		case 'template':
+			return new VirtualHTMLTemplateElement(doc, id, lower);
+		case 'iframe':
+			return new VirtualHTMLIFrameElement(doc, id, lower);
+		case 'select':
+			return new VirtualHTMLSelectElement(doc, id, lower);
+		case 'option':
+			return new VirtualHTMLOptionElement(doc, id, lower);
+		case 'textarea':
+			return new VirtualHTMLTextAreaElement(doc, id, lower);
+		case 'video':
+			return new VirtualHTMLVideoElement(doc, id, lower);
+		case 'audio':
+			return new VirtualHTMLAudioElement(doc, id, lower);
+		case 'table':
+			return new VirtualHTMLTableElement(doc, id, lower);
+		case 'dialog':
+			return new VirtualHTMLDialogElement(doc, id, lower);
+		case 'details':
+			return new VirtualHTMLDetailsElement(doc, id, lower);
+		case 'slot':
+			return new VirtualHTMLSlotElement(doc, id, lower);
+		default:
+			if (SVG_TAGS.has(lower)) {
+				return new VirtualSVGElement(doc, id, lower);
+			}
+			return new VirtualHTMLElement(doc, id, lower);
+	}
+}

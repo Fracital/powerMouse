@@ -1,0 +1,2298 @@
+// Spec-faithful virtual DOM Core APIs matching MDN BCD member lists.
+// Pure TypeScript, zero side effects on import, strict per-document isolation.
+
+import {
+	parseHTMLDocument,
+	parseHTMLFragment,
+	serializeChildren,
+	VirtualComment,
+	VirtualDocument,
+	VirtualDocumentFragment,
+	VirtualElement,
+	VirtualEvent,
+	VirtualEventTarget,
+	VirtualNode,
+	VirtualText,
+} from './VirtualDOM';
+
+// ---------------------------------------------------------------------------
+// VirtualDOMException
+// ---------------------------------------------------------------------------
+
+const DOM_EXCEPTION_CODES: Record<string, number> = {
+	IndexSizeError: 1,
+	DOMStringSizeError: 2,
+	HierarchyRequestError: 3,
+	WrongDocumentError: 4,
+	InvalidCharacterError: 5,
+	NoDataAllowedError: 6,
+	NoModificationAllowedError: 7,
+	NotFoundError: 8,
+	NotSupportedError: 9,
+	InUseAttributeError: 10,
+	InvalidStateError: 11,
+	SyntaxError: 12,
+	InvalidModificationError: 13,
+	NamespaceError: 14,
+	InvalidAccessError: 15,
+	ValidationError: 16,
+	TypeMismatchError: 17,
+	SecurityError: 18,
+	NetworkError: 19,
+	AbortError: 20,
+	URLMismatchError: 21,
+	QuotaExceededError: 22,
+	TimeoutError: 23,
+	InvalidNodeTypeError: 24,
+	DataCloneError: 25,
+};
+
+export class VirtualDOMException extends Error {
+	static readonly INDEX_SIZE_ERR = 1;
+	static readonly DOMSTRING_SIZE_ERR = 2;
+	static readonly HIERARCHY_REQUEST_ERR = 3;
+	static readonly WRONG_DOCUMENT_ERR = 4;
+	static readonly INVALID_CHARACTER_ERR = 5;
+	static readonly NO_DATA_ALLOWED_ERR = 6;
+	static readonly NO_MODIFICATION_ALLOWED_ERR = 7;
+	static readonly NOT_FOUND_ERR = 8;
+	static readonly NOT_SUPPORTED_ERR = 9;
+	static readonly INUSE_ATTRIBUTE_ERR = 10;
+	static readonly INVALID_STATE_ERR = 11;
+	static readonly SYNTAX_ERR = 12;
+	static readonly INVALID_MODIFICATION_ERR = 13;
+	static readonly NAMESPACE_ERR = 14;
+	static readonly INVALID_ACCESS_ERR = 15;
+	static readonly VALIDATION_ERR = 16;
+	static readonly TYPE_MISMATCH_ERR = 17;
+	static readonly SECURITY_ERR = 18;
+	static readonly NETWORK_ERR = 19;
+	static readonly ABORT_ERR = 20;
+	static readonly URL_MISMATCH_ERR = 21;
+	static readonly QUOTA_EXCEEDED_ERR = 22;
+	static readonly TIMEOUT_ERR = 23;
+	static readonly INVALID_NODE_TYPE_ERR = 24;
+	static readonly DATA_CLONE_ERR = 25;
+
+	readonly INDEX_SIZE_ERR = 1;
+	readonly DOMSTRING_SIZE_ERR = 2;
+	readonly HIERARCHY_REQUEST_ERR = 3;
+	readonly WRONG_DOCUMENT_ERR = 4;
+	readonly INVALID_CHARACTER_ERR = 5;
+	readonly NO_DATA_ALLOWED_ERR = 6;
+	readonly NO_MODIFICATION_ALLOWED_ERR = 7;
+	readonly NOT_FOUND_ERR = 8;
+	readonly NOT_SUPPORTED_ERR = 9;
+	readonly INUSE_ATTRIBUTE_ERR = 10;
+	readonly INVALID_STATE_ERR = 11;
+	readonly SYNTAX_ERR = 12;
+	readonly INVALID_MODIFICATION_ERR = 13;
+	readonly NAMESPACE_ERR = 14;
+	readonly INVALID_ACCESS_ERR = 15;
+	readonly VALIDATION_ERR = 16;
+	readonly TYPE_MISMATCH_ERR = 17;
+	readonly SECURITY_ERR = 18;
+	readonly NETWORK_ERR = 19;
+	readonly ABORT_ERR = 20;
+	readonly URL_MISMATCH_ERR = 21;
+	readonly QUOTA_EXCEEDED_ERR = 22;
+	readonly TIMEOUT_ERR = 23;
+	readonly INVALID_NODE_TYPE_ERR = 24;
+	readonly DATA_CLONE_ERR = 25;
+
+	readonly code: number;
+
+	constructor(message = '', name = 'Error') {
+		super(String(message));
+		this.name = String(name);
+		this.code = Object.prototype.hasOwnProperty.call(
+			DOM_EXCEPTION_CODES,
+			this.name,
+		)
+			? DOM_EXCEPTION_CODES[this.name]
+			: 0;
+		Object.setPrototypeOf(this, new.target.prototype);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualDOMRectReadOnly & VirtualDOMRect
+// ---------------------------------------------------------------------------
+
+export interface VirtualDOMRectInit {
+	x?: number;
+	y?: number;
+	width?: number;
+	height?: number;
+}
+
+export interface VirtualDOMRectJSON {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	top: number;
+	right: number;
+	bottom: number;
+	left: number;
+}
+
+export class VirtualDOMRectReadOnly {
+	protected _x: number;
+	protected _y: number;
+	protected _width: number;
+	protected _height: number;
+
+	constructor(x = 0, y = 0, width = 0, height = 0) {
+		this._x = Number(x);
+		this._y = Number(y);
+		this._width = Number(width);
+		this._height = Number(height);
+	}
+
+	get x(): number {
+		return this._x;
+	}
+
+	get y(): number {
+		return this._y;
+	}
+
+	get width(): number {
+		return this._width;
+	}
+
+	get height(): number {
+		return this._height;
+	}
+
+	get top(): number {
+		return Math.min(this._y, this._y + this._height);
+	}
+
+	get right(): number {
+		return Math.max(this._x, this._x + this._width);
+	}
+
+	get bottom(): number {
+		return Math.max(this._y, this._y + this._height);
+	}
+
+	get left(): number {
+		return Math.min(this._x, this._x + this._width);
+	}
+
+	static fromRect(other: VirtualDOMRectInit = {}): VirtualDOMRectReadOnly {
+		return new VirtualDOMRectReadOnly(
+			other.x ?? 0,
+			other.y ?? 0,
+			other.width ?? 0,
+			other.height ?? 0,
+		);
+	}
+
+	toJSON(): VirtualDOMRectJSON {
+		return {
+			x: this.x,
+			y: this.y,
+			width: this.width,
+			height: this.height,
+			top: this.top,
+			right: this.right,
+			bottom: this.bottom,
+			left: this.left,
+		};
+	}
+}
+
+export class VirtualDOMRect extends VirtualDOMRectReadOnly {
+	constructor(x = 0, y = 0, width = 0, height = 0) {
+		super(x, y, width, height);
+	}
+
+	override get x(): number {
+		return this._x;
+	}
+
+	override set x(value: number) {
+		this._x = Number(value);
+	}
+
+	override get y(): number {
+		return this._y;
+	}
+
+	override set y(value: number) {
+		this._y = Number(value);
+	}
+
+	override get width(): number {
+		return this._width;
+	}
+
+	override set width(value: number) {
+		this._width = Number(value);
+	}
+
+	override get height(): number {
+		return this._height;
+	}
+
+	override set height(value: number) {
+		this._height = Number(value);
+	}
+
+	static override fromRect(other: VirtualDOMRectInit = {}): VirtualDOMRect {
+		return new VirtualDOMRect(
+			other.x ?? 0,
+			other.y ?? 0,
+			other.width ?? 0,
+			other.height ?? 0,
+		);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualNodeList & VirtualHTMLCollection
+// ---------------------------------------------------------------------------
+
+function parseArrayIndex(prop: string | symbol): number {
+	if (typeof prop !== 'string') return -1;
+	if (!/^(0|[1-9]\d*)$/.test(prop)) return -1;
+	const n = Number(prop);
+	return Number.isSafeInteger(n) ? n : -1;
+}
+
+export class VirtualNodeList<
+	T extends VirtualNode = VirtualNode,
+> implements Iterable<T> {
+	private readonly _getItems: () => readonly T[];
+	[index: number]: T;
+
+	constructor(source: readonly T[] | (() => readonly T[])) {
+		this._getItems =
+			typeof source === 'function' ? source : () => source.slice();
+
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					const items = target._getItems();
+					return idx < items.length ? items[idx] : undefined;
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					return idx < target._getItems().length;
+				}
+				return Reflect.has(target, prop);
+			},
+			ownKeys(target) {
+				const len = target._getItems().length;
+				const keys: (string | symbol)[] = [];
+				for (let i = 0; i < len; i++) keys.push(String(i));
+				return keys;
+			},
+			getOwnPropertyDescriptor(target, prop) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					const items = target._getItems();
+					if (idx < items.length) {
+						return {
+							value: items[idx],
+							writable: false,
+							enumerable: true,
+							configurable: true,
+						};
+					}
+				}
+				return Reflect.getOwnPropertyDescriptor(target, prop);
+			},
+		});
+	}
+
+	get length(): number {
+		return this._getItems().length;
+	}
+
+	item(index: number): T | null {
+		const idx = Math.trunc(Number(index));
+		if (!Number.isFinite(idx) || idx < 0) return null;
+		const items = this._getItems();
+		return idx < items.length ? items[idx] : null;
+	}
+
+	*entries(): IterableIterator<[number, T]> {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			yield [i, items[i]];
+		}
+	}
+
+	*keys(): IterableIterator<number> {
+		const len = this._getItems().length;
+		for (let i = 0; i < len; i++) {
+			yield i;
+		}
+	}
+
+	*values(): IterableIterator<T> {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			yield items[i];
+		}
+	}
+
+	forEach(
+		callback: (value: T, key: number, parent: VirtualNodeList<T>) => void,
+		thisArg?: unknown,
+	): void {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			callback.call(thisArg, items[i], i, this);
+		}
+	}
+
+	[Symbol.iterator](): IterableIterator<T> {
+		return this.values();
+	}
+}
+
+export class VirtualHTMLCollection<
+	T extends VirtualElement = VirtualElement,
+> implements Iterable<T> {
+	private readonly _getItems: () => readonly T[];
+	[index: number]: T;
+
+	constructor(source: readonly T[] | (() => readonly T[])) {
+		this._getItems =
+			typeof source === 'function' ? source : () => source.slice();
+
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					const items = target._getItems();
+					return idx < items.length ? items[idx] : undefined;
+				}
+				if (typeof prop === 'string' && !(prop in target)) {
+					const named = target.namedItem(prop);
+					if (named !== null) return named;
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					return idx < target._getItems().length;
+				}
+				if (typeof prop === 'string' && !(prop in target)) {
+					return target.namedItem(prop) !== null;
+				}
+				return Reflect.has(target, prop);
+			},
+		});
+	}
+
+	get length(): number {
+		return this._getItems().length;
+	}
+
+	item(index: number): T | null {
+		const idx = Math.trunc(Number(index));
+		if (!Number.isFinite(idx) || idx < 0) return null;
+		const items = this._getItems();
+		return idx < items.length ? items[idx] : null;
+	}
+
+	namedItem(name: string): T | null {
+		if (!name) return null;
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			const el = items[i];
+			if (el.getAttribute('id') === name || el.getAttribute('name') === name) {
+				return el;
+			}
+		}
+		return null;
+	}
+
+	*[Symbol.iterator](): IterableIterator<T> {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			yield items[i];
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualAttr & VirtualNamedNodeMap
+// ---------------------------------------------------------------------------
+
+export class VirtualAttr {
+	readonly nodeType = 2;
+	readonly name: string;
+	readonly localName: string;
+	readonly nodeName: string;
+	readonly prefix: string | null;
+	readonly namespaceURI: string | null;
+	readonly specified = true;
+	ownerElement: VirtualElement | null;
+	private _value: string;
+
+	constructor(
+		name: string,
+		value = '',
+		ownerElement: VirtualElement | null = null,
+		namespaceURI: string | null = null,
+	) {
+		const strName = String(name);
+		const colon = strName.indexOf(':');
+		this.name = strName;
+		this.nodeName = strName;
+		if (colon > 0) {
+			this.prefix = strName.slice(0, colon);
+			this.localName = strName.slice(colon + 1);
+		} else {
+			this.prefix = null;
+			this.localName = strName;
+		}
+		this.namespaceURI = namespaceURI;
+		this.ownerElement = ownerElement;
+		this._value = String(value);
+	}
+
+	get value(): string {
+		if (this.ownerElement) {
+			const current = this.ownerElement.getAttribute(this.name);
+			if (current !== null) return current;
+		}
+		return this._value;
+	}
+
+	set value(next: string) {
+		const str = String(next);
+		this._value = str;
+		if (this.ownerElement) {
+			this.ownerElement.setAttribute(this.name, str);
+		}
+	}
+
+	get nodeValue(): string {
+		return this.value;
+	}
+
+	set nodeValue(next: string) {
+		this.value = next;
+	}
+
+	get textContent(): string {
+		return this.value;
+	}
+
+	set textContent(next: string) {
+		this.value = next;
+	}
+}
+
+export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
+	private readonly _element: VirtualElement | null;
+	private readonly _attrs = new Map<string, VirtualAttr>();
+	[index: number]: VirtualAttr;
+
+	constructor(element: VirtualElement | null = null) {
+		this._element = element;
+		if (element) {
+			this._syncFromElement();
+		}
+
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					return target.item(idx) ?? undefined;
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+		});
+	}
+
+	private _syncFromElement(): void {
+		if (!this._element) return;
+		const liveKeys = new Set<string>();
+		for (const [k, v] of this._element.attributes) {
+			liveKeys.add(k);
+			const existing = this._attrs.get(k);
+			if (!existing) {
+				this._attrs.set(k, new VirtualAttr(k, v, this._element));
+			}
+		}
+		for (const key of this._attrs.keys()) {
+			if (!liveKeys.has(key)) {
+				const removed = this._attrs.get(key)!;
+				removed.ownerElement = null;
+				this._attrs.delete(key);
+			}
+		}
+	}
+
+	get length(): number {
+		this._syncFromElement();
+		return this._attrs.size;
+	}
+
+	item(index: number): VirtualAttr | null {
+		this._syncFromElement();
+		const idx = Math.trunc(Number(index));
+		if (!Number.isFinite(idx) || idx < 0 || idx >= this._attrs.size) {
+			return null;
+		}
+		let i = 0;
+		for (const attr of this._attrs.values()) {
+			if (i === idx) return attr;
+			i++;
+		}
+		return null;
+	}
+
+	getNamedItem(qualifiedName: string): VirtualAttr | null {
+		this._syncFromElement();
+		const key = this._element
+			? String(qualifiedName).toLowerCase()
+			: String(qualifiedName);
+		return this._attrs.get(key) ?? null;
+	}
+
+	getNamedItemNS(
+		namespace: string | null,
+		localName: string,
+	): VirtualAttr | null {
+		this._syncFromElement();
+		const ns = namespace || null;
+		for (const attr of this._attrs.values()) {
+			if (attr.namespaceURI === ns && attr.localName === localName) {
+				return attr;
+			}
+		}
+		return null;
+	}
+
+	setNamedItem(attr: VirtualAttr): VirtualAttr | null {
+		this._syncFromElement();
+		if (
+			this._element &&
+			attr.ownerElement !== null &&
+			attr.ownerElement !== this._element
+		) {
+			throw new VirtualDOMException(
+				'The attribute is already in use by another element.',
+				'InUseAttributeError',
+			);
+		}
+		const key = this._element ? attr.name.toLowerCase() : attr.name;
+		const existing = this._attrs.get(key) ?? null;
+		if (existing === attr) return attr;
+		const val = attr.value;
+		if (existing) {
+			existing.ownerElement = null;
+		}
+		attr.ownerElement = this._element;
+		this._attrs.set(key, attr);
+		if (this._element) {
+			this._element.setAttribute(key, val);
+		}
+		return existing;
+	}
+
+	setNamedItemNS(attr: VirtualAttr): VirtualAttr | null {
+		this._syncFromElement();
+		if (
+			this._element &&
+			attr.ownerElement !== null &&
+			attr.ownerElement !== this._element
+		) {
+			throw new VirtualDOMException(
+				'The attribute is already in use by another element.',
+				'InUseAttributeError',
+			);
+		}
+		const existing = this.getNamedItemNS(attr.namespaceURI, attr.localName);
+		if (existing === attr) return attr;
+		const val = attr.value;
+		if (existing) {
+			existing.ownerElement = null;
+			const oldKey = this._element
+				? existing.name.toLowerCase()
+				: existing.name;
+			this._attrs.delete(oldKey);
+		}
+		const key = this._element ? attr.name.toLowerCase() : attr.name;
+		attr.ownerElement = this._element;
+		this._attrs.set(key, attr);
+		if (this._element) {
+			this._element.setAttribute(key, val);
+		}
+		return existing;
+	}
+
+	removeNamedItem(qualifiedName: string): VirtualAttr {
+		this._syncFromElement();
+		const key = this._element
+			? String(qualifiedName).toLowerCase()
+			: String(qualifiedName);
+		const existing = this._attrs.get(key);
+		if (!existing) {
+			throw new VirtualDOMException(
+				`Attribute '${qualifiedName}' not found.`,
+				'NotFoundError',
+			);
+		}
+		const savedVal = existing.value;
+		this._attrs.delete(key);
+		existing.ownerElement = null;
+		existing.value = savedVal;
+		if (this._element) {
+			this._element.removeAttribute(key);
+		}
+		return existing;
+	}
+
+	removeNamedItemNS(namespace: string | null, localName: string): VirtualAttr {
+		this._syncFromElement();
+		const existing = this.getNamedItemNS(namespace, localName);
+		if (!existing) {
+			throw new VirtualDOMException(
+				`Attribute '${localName}' not found.`,
+				'NotFoundError',
+			);
+		}
+		return this.removeNamedItem(existing.name);
+	}
+
+	*[Symbol.iterator](): IterableIterator<VirtualAttr> {
+		this._syncFromElement();
+		for (const attr of this._attrs.values()) {
+			yield attr;
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualShadowRoot
+// ---------------------------------------------------------------------------
+
+export interface VirtualShadowRootInit {
+	mode: 'open' | 'closed';
+	delegatesFocus?: boolean;
+	slotAssignment?: 'named' | 'manual';
+	clonable?: boolean;
+	serializable?: boolean;
+}
+
+export class VirtualShadowRoot extends VirtualDocumentFragment {
+	readonly mode: 'open' | 'closed';
+	readonly delegatesFocus: boolean;
+	readonly slotAssignment: 'named' | 'manual';
+	readonly clonable: boolean;
+	readonly serializable: boolean;
+	readonly host: VirtualElement;
+
+	activeElement: VirtualElement | null = null;
+	adoptedStyleSheets: unknown[] = [];
+	readonly styleSheets: unknown[] = [];
+	readonly fullscreenElement: VirtualElement | null = null;
+	readonly pictureInPictureElement: VirtualElement | null = null;
+	readonly pointerLockElement: VirtualElement | null = null;
+
+	constructor(host: VirtualElement, init: VirtualShadowRootInit) {
+		if (init.mode !== 'open' && init.mode !== 'closed') {
+			throw new TypeError(
+				`Failed to construct 'ShadowRoot': invalid mode '${String(init.mode)}'`,
+			);
+		}
+		const doc = host.ownerDocument ?? new VirtualDocument();
+		const allocId = doc.createDocumentFragment().nodeId;
+		super(doc, allocId);
+		this.host = host;
+		this.mode = init.mode;
+		this.delegatesFocus = Boolean(init.delegatesFocus);
+		this.slotAssignment = init.slotAssignment === 'manual' ? 'manual' : 'named';
+		this.clonable = Boolean(init.clonable);
+		this.serializable = Boolean(init.serializable);
+	}
+
+	get innerHTML(): string {
+		return serializeChildren(this);
+	}
+
+	set innerHTML(html: string) {
+		while (this.childNodes.length > 0) {
+			this.removeChild(this.childNodes[0]);
+		}
+		const fragment = parseHTMLFragment(String(html), this.ownerDocument!);
+		this.appendChild(fragment);
+	}
+
+	getHTML(): string {
+		return this.innerHTML;
+	}
+
+	setHTMLUnsafe(html: string): void {
+		this.innerHTML = html;
+	}
+
+	getElementById(id: string): VirtualElement | null {
+		const target = String(id);
+		const stack: VirtualNode[] = [];
+		for (let i = this.childNodes.length - 1; i >= 0; i--) {
+			stack.push(this.childNodes[i]);
+		}
+		while (stack.length > 0) {
+			const node = stack.pop()!;
+			if (node instanceof VirtualElement) {
+				if (node.id === target) return node;
+				for (let i = node.childNodes.length - 1; i >= 0; i--) {
+					stack.push(node.childNodes[i]);
+				}
+			}
+		}
+		return null;
+	}
+
+	getAnimations(): unknown[] {
+		return [];
+	}
+
+	elementFromPoint(_x: number, _y: number): VirtualElement | null {
+		return null;
+	}
+
+	elementsFromPoint(_x: number, _y: number): VirtualElement[] {
+		return [];
+	}
+
+	getSelection(): null {
+		return null;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualRange
+// ---------------------------------------------------------------------------
+
+function nodeLength(node: VirtualNode): number {
+	if (node instanceof VirtualText || node instanceof VirtualComment) {
+		return node.data.length;
+	}
+	return node.childNodes.length;
+}
+
+function getRoot(node: VirtualNode): VirtualNode {
+	let cur = node;
+	while (cur.parentNode) {
+		cur = cur.parentNode;
+	}
+	return cur;
+}
+
+function getAncestors(node: VirtualNode): VirtualNode[] {
+	const chain: VirtualNode[] = [];
+	let cur: VirtualNode | null = node;
+	while (cur) {
+		chain.push(cur);
+		cur = cur.parentNode;
+	}
+	return chain;
+}
+
+function childIndex(node: VirtualNode): number {
+	if (!node.parentNode) return -1;
+	return node.parentNode.childNodes.indexOf(node);
+}
+
+/**
+ * Compares two boundary points (nodeA, offsetA) and (nodeB, offsetB) within
+ * the same tree. Returns -1 if A < B, 0 if A === B, 1 if A > B.
+ */
+function comparePoints(
+	nodeA: VirtualNode,
+	offsetA: number,
+	nodeB: VirtualNode,
+	offsetB: number,
+): number {
+	if (nodeA === nodeB) {
+		if (offsetA === offsetB) return 0;
+		return offsetA < offsetB ? -1 : 1;
+	}
+
+	const chainA = getAncestors(nodeA).reverse();
+	const chainB = getAncestors(nodeB).reverse();
+
+	// Find first divergence point from the root.
+	let i = 0;
+	const minLen = Math.min(chainA.length, chainB.length);
+	while (i < minLen && chainA[i] === chainB[i]) {
+		i++;
+	}
+
+	// One node is an ancestor of the other.
+	if (i === chainA.length) {
+		// nodeA is an ancestor of nodeB; compare offsetA with child index of chainB[i] in nodeA.
+		const childIdx = childIndex(chainB[i]);
+		return offsetA <= childIdx ? -1 : 1;
+	}
+	if (i === chainB.length) {
+		// nodeB is an ancestor of nodeA; compare child index of chainA[i] in nodeB with offsetB.
+		const childIdx = childIndex(chainA[i]);
+		return childIdx < offsetB ? -1 : 1;
+	}
+
+	// Divergent branches under common parent chainA[i - 1].
+	const idxA = childIndex(chainA[i]);
+	const idxB = childIndex(chainB[i]);
+	return idxA < idxB ? -1 : 1;
+}
+
+function getOwningDoc(node: VirtualNode): VirtualDocument {
+	if (node instanceof VirtualDocument) return node;
+	return node.ownerDocument ?? new VirtualDocument();
+}
+
+function splitTextNode(text: VirtualText, offset: number): VirtualText {
+	const doc = getOwningDoc(text);
+	const tail = text.data.slice(offset);
+	text.data = text.data.slice(0, offset);
+	const newText = doc.createTextNode(tail);
+	if (text.parentNode) {
+		text.parentNode.insertBefore(newText, text.nextSibling);
+	}
+	return newText;
+}
+
+export class VirtualRange {
+	static readonly START_TO_START = 0;
+	static readonly START_TO_END = 1;
+	static readonly END_TO_END = 2;
+	static readonly END_TO_START = 3;
+
+	readonly START_TO_START = 0;
+	readonly START_TO_END = 1;
+	readonly END_TO_END = 2;
+	readonly END_TO_START = 3;
+
+	private _startContainer: VirtualNode;
+	private _startOffset: number;
+	private _endContainer: VirtualNode;
+	private _endOffset: number;
+
+	constructor(doc?: VirtualDocument) {
+		const initial = doc ?? new VirtualDocument();
+		this._startContainer = initial;
+		this._startOffset = 0;
+		this._endContainer = initial;
+		this._endOffset = 0;
+	}
+
+	get startContainer(): VirtualNode {
+		return this._startContainer;
+	}
+
+	get startOffset(): number {
+		return this._startOffset;
+	}
+
+	get endContainer(): VirtualNode {
+		return this._endContainer;
+	}
+
+	get endOffset(): number {
+		return this._endOffset;
+	}
+
+	get collapsed(): boolean {
+		return (
+			this._startContainer === this._endContainer &&
+			this._startOffset === this._endOffset
+		);
+	}
+
+	get commonAncestorContainer(): VirtualNode {
+		const ancestorsA = new Set(getAncestors(this._startContainer));
+		let cur: VirtualNode | null = this._endContainer;
+		while (cur) {
+			if (ancestorsA.has(cur)) return cur;
+			cur = cur.parentNode;
+		}
+		return this._startContainer;
+	}
+
+	private _checkOffset(node: VirtualNode, offset: number): number {
+		const n = Math.trunc(Number(offset));
+		if (!Number.isFinite(n) || n < 0 || n > nodeLength(node)) {
+			throw new VirtualDOMException(
+				`Offset ${offset} is out of bounds for node length ${nodeLength(node)}.`,
+				'IndexSizeError',
+			);
+		}
+		return n;
+	}
+
+	setStart(node: VirtualNode, offset: number): void {
+		const off = this._checkOffset(node, offset);
+		const sameRoot = getRoot(node) === getRoot(this._endContainer);
+		this._startContainer = node;
+		this._startOffset = off;
+		if (
+			!sameRoot ||
+			comparePoints(node, off, this._endContainer, this._endOffset) > 0
+		) {
+			this._endContainer = node;
+			this._endOffset = off;
+		}
+	}
+
+	setEnd(node: VirtualNode, offset: number): void {
+		const off = this._checkOffset(node, offset);
+		const sameRoot = getRoot(node) === getRoot(this._startContainer);
+		this._endContainer = node;
+		this._endOffset = off;
+		if (
+			!sameRoot ||
+			comparePoints(this._startContainer, this._startOffset, node, off) > 0
+		) {
+			this._startContainer = node;
+			this._startOffset = off;
+		}
+	}
+
+	setStartBefore(node: VirtualNode): void {
+		if (!node.parentNode) {
+			throw new VirtualDOMException(
+				'The given Node has no parent.',
+				'InvalidNodeTypeError',
+			);
+		}
+		this.setStart(node.parentNode, childIndex(node));
+	}
+
+	setStartAfter(node: VirtualNode): void {
+		if (!node.parentNode) {
+			throw new VirtualDOMException(
+				'The given Node has no parent.',
+				'InvalidNodeTypeError',
+			);
+		}
+		this.setStart(node.parentNode, childIndex(node) + 1);
+	}
+
+	setEndBefore(node: VirtualNode): void {
+		if (!node.parentNode) {
+			throw new VirtualDOMException(
+				'The given Node has no parent.',
+				'InvalidNodeTypeError',
+			);
+		}
+		this.setEnd(node.parentNode, childIndex(node));
+	}
+
+	setEndAfter(node: VirtualNode): void {
+		if (!node.parentNode) {
+			throw new VirtualDOMException(
+				'The given Node has no parent.',
+				'InvalidNodeTypeError',
+			);
+		}
+		this.setEnd(node.parentNode, childIndex(node) + 1);
+	}
+
+	collapse(toStart = false): void {
+		if (toStart) {
+			this._endContainer = this._startContainer;
+			this._endOffset = this._startOffset;
+		} else {
+			this._startContainer = this._endContainer;
+			this._startOffset = this._endOffset;
+		}
+	}
+
+	selectNode(node: VirtualNode): void {
+		if (!node.parentNode) {
+			throw new VirtualDOMException(
+				'The given Node has no parent.',
+				'InvalidNodeTypeError',
+			);
+		}
+		const idx = childIndex(node);
+		this._startContainer = node.parentNode;
+		this._startOffset = idx;
+		this._endContainer = node.parentNode;
+		this._endOffset = idx + 1;
+	}
+
+	selectNodeContents(node: VirtualNode): void {
+		this._startContainer = node;
+		this._startOffset = 0;
+		this._endContainer = node;
+		this._endOffset = nodeLength(node);
+	}
+
+	compareBoundaryPoints(how: number, sourceRange: VirtualRange): number {
+		if (
+			how !== VirtualRange.START_TO_START &&
+			how !== VirtualRange.START_TO_END &&
+			how !== VirtualRange.END_TO_END &&
+			how !== VirtualRange.END_TO_START
+		) {
+			throw new VirtualDOMException(
+				`Invalid comparison constant ${how}.`,
+				'NotSupportedError',
+			);
+		}
+		if (getRoot(this._startContainer) !== getRoot(sourceRange.startContainer)) {
+			throw new VirtualDOMException(
+				'The two ranges are not in the same tree.',
+				'WrongDocumentError',
+			);
+		}
+
+		let thisNode: VirtualNode;
+		let thisOffset: number;
+		let srcNode: VirtualNode;
+		let srcOffset: number;
+
+		switch (how) {
+			case VirtualRange.START_TO_START:
+				thisNode = this._startContainer;
+				thisOffset = this._startOffset;
+				srcNode = sourceRange.startContainer;
+				srcOffset = sourceRange.startOffset;
+				break;
+			case VirtualRange.START_TO_END:
+				thisNode = this._endContainer;
+				thisOffset = this._endOffset;
+				srcNode = sourceRange.startContainer;
+				srcOffset = sourceRange.startOffset;
+				break;
+			case VirtualRange.END_TO_END:
+				thisNode = this._endContainer;
+				thisOffset = this._endOffset;
+				srcNode = sourceRange.endContainer;
+				srcOffset = sourceRange.endOffset;
+				break;
+			default:
+				thisNode = this._startContainer;
+				thisOffset = this._startOffset;
+				srcNode = sourceRange.endContainer;
+				srcOffset = sourceRange.endOffset;
+				break;
+		}
+		return comparePoints(thisNode, thisOffset, srcNode, srcOffset);
+	}
+
+	comparePoint(node: VirtualNode, offset: number): number {
+		if (getRoot(node) !== getRoot(this._startContainer)) {
+			throw new VirtualDOMException(
+				'The given node is not in the same tree as this range.',
+				'WrongDocumentError',
+			);
+		}
+		const off = this._checkOffset(node, offset);
+		if (comparePoints(node, off, this._startContainer, this._startOffset) < 0) {
+			return -1;
+		}
+		if (comparePoints(node, off, this._endContainer, this._endOffset) > 0) {
+			return 1;
+		}
+		return 0;
+	}
+
+	isPointInRange(node: VirtualNode, offset: number): boolean {
+		if (getRoot(node) !== getRoot(this._startContainer)) {
+			return false;
+		}
+		const off = this._checkOffset(node, offset);
+		return (
+			comparePoints(node, off, this._startContainer, this._startOffset) >= 0 &&
+			comparePoints(node, off, this._endContainer, this._endOffset) <= 0
+		);
+	}
+
+	intersectsNode(node: VirtualNode): boolean {
+		if (getRoot(node) !== getRoot(this._startContainer)) {
+			return false;
+		}
+		const parent = node.parentNode;
+		if (!parent) return true;
+		const idx = childIndex(node);
+		const afterStart =
+			comparePoints(parent, idx + 1, this._startContainer, this._startOffset) >
+			0;
+		const beforeEnd =
+			comparePoints(parent, idx, this._endContainer, this._endOffset) < 0;
+		return afterStart && beforeEnd;
+	}
+
+	deleteContents(): void {
+		if (this.collapsed) return;
+
+		const startNode = this._startContainer;
+		const startOffset = this._startOffset;
+		const endNode = this._endContainer;
+		const endOffset = this._endOffset;
+
+		if (
+			startNode === endNode &&
+			(startNode instanceof VirtualText || startNode instanceof VirtualComment)
+		) {
+			startNode.data =
+				startNode.data.slice(0, startOffset) + startNode.data.slice(endOffset);
+			this._endOffset = startOffset;
+			return;
+		}
+
+		if (startNode === endNode) {
+			const toRemove = startNode.childNodes.slice(startOffset, endOffset);
+			for (const child of toRemove) {
+				startNode.removeChild(child);
+			}
+			this._endOffset = startOffset;
+			return;
+		}
+
+		// Cross-node deletion: extract and discard.
+		this.extractContents();
+	}
+
+	extractContents(): VirtualDocumentFragment {
+		const doc = getOwningDoc(this._startContainer);
+		const fragment = doc.createDocumentFragment();
+		if (this.collapsed) return fragment;
+
+		const startNode = this._startContainer;
+		const startOffset = this._startOffset;
+		const endNode = this._endContainer;
+		const endOffset = this._endOffset;
+
+		if (
+			startNode === endNode &&
+			(startNode instanceof VirtualText || startNode instanceof VirtualComment)
+		) {
+			const slice = startNode.data.slice(startOffset, endOffset);
+			const cloned =
+				startNode instanceof VirtualText
+					? doc.createTextNode(slice)
+					: doc.createComment(slice);
+			fragment.appendChild(cloned);
+			startNode.data =
+				startNode.data.slice(0, startOffset) + startNode.data.slice(endOffset);
+			this._endOffset = startOffset;
+			return fragment;
+		}
+
+		if (startNode === endNode) {
+			const moving = startNode.childNodes.slice(startOffset, endOffset);
+			for (const child of moving) {
+				fragment.appendChild(child);
+			}
+			this._endOffset = startOffset;
+			return fragment;
+		}
+
+		const common = this.commonAncestorContainer;
+
+		// Determine new collapse position in common ancestor.
+		let newNode: VirtualNode;
+		let newOffset: number;
+		if (startNode.contains(endNode)) {
+			newNode = startNode;
+			newOffset = startOffset;
+		} else {
+			let ref = startNode;
+			while (ref.parentNode && ref.parentNode !== common) {
+				ref = ref.parentNode;
+			}
+			newNode = ref.parentNode ?? common;
+			newOffset = childIndex(ref) + 1;
+		}
+
+		const startAncestors = new Set(getAncestors(startNode));
+		const endAncestors = new Set(getAncestors(endNode));
+
+		let firstPartiallyContained: VirtualNode | null = null;
+		let lastPartiallyContained: VirtualNode | null = null;
+		const containedChildren: VirtualNode[] = [];
+
+		for (const child of common.childNodes.slice()) {
+			const inStart = startAncestors.has(child);
+			const inEnd = endAncestors.has(child);
+			if (inStart && !inEnd) {
+				firstPartiallyContained = child;
+			} else if (!inStart && inEnd) {
+				lastPartiallyContained = child;
+			} else if (!inStart && !inEnd) {
+				const idx = childIndex(child);
+				const cmpStart = comparePoints(common, idx, startNode, startOffset);
+				const cmpEnd = comparePoints(common, idx + 1, endNode, endOffset);
+				if (cmpStart >= 0 && cmpEnd <= 0) {
+					containedChildren.push(child);
+				}
+			}
+		}
+
+		if (firstPartiallyContained) {
+			if (
+				firstPartiallyContained instanceof VirtualText ||
+				firstPartiallyContained instanceof VirtualComment
+			) {
+				const slice = firstPartiallyContained.data.slice(startOffset);
+				fragment.appendChild(
+					firstPartiallyContained instanceof VirtualText
+						? doc.createTextNode(slice)
+						: doc.createComment(slice),
+				);
+				firstPartiallyContained.data = firstPartiallyContained.data.slice(
+					0,
+					startOffset,
+				);
+			} else {
+				const clone = firstPartiallyContained.cloneNode(false);
+				const subRange = new VirtualRange(doc);
+				subRange.setStart(startNode, startOffset);
+				subRange.setEnd(
+					firstPartiallyContained,
+					nodeLength(firstPartiallyContained),
+				);
+				clone.appendChild(subRange.extractContents());
+				fragment.appendChild(clone);
+			}
+		}
+
+		for (const child of containedChildren) {
+			fragment.appendChild(child);
+		}
+
+		if (lastPartiallyContained) {
+			if (
+				lastPartiallyContained instanceof VirtualText ||
+				lastPartiallyContained instanceof VirtualComment
+			) {
+				const slice = lastPartiallyContained.data.slice(0, endOffset);
+				fragment.appendChild(
+					lastPartiallyContained instanceof VirtualText
+						? doc.createTextNode(slice)
+						: doc.createComment(slice),
+				);
+				lastPartiallyContained.data =
+					lastPartiallyContained.data.slice(endOffset);
+			} else {
+				const clone = lastPartiallyContained.cloneNode(false);
+				const subRange = new VirtualRange(doc);
+				subRange.setStart(lastPartiallyContained, 0);
+				subRange.setEnd(endNode, endOffset);
+				clone.appendChild(subRange.extractContents());
+				fragment.appendChild(clone);
+			}
+		}
+
+		this._startContainer = newNode;
+		this._startOffset = Math.min(newOffset, nodeLength(newNode));
+		this._endContainer = this._startContainer;
+		this._endOffset = this._startOffset;
+		return fragment;
+	}
+
+	cloneContents(): VirtualDocumentFragment {
+		const doc = getOwningDoc(this._startContainer);
+		const fragment = doc.createDocumentFragment();
+		if (this.collapsed) return fragment;
+
+		const startNode = this._startContainer;
+		const startOffset = this._startOffset;
+		const endNode = this._endContainer;
+		const endOffset = this._endOffset;
+
+		if (
+			startNode === endNode &&
+			(startNode instanceof VirtualText || startNode instanceof VirtualComment)
+		) {
+			const slice = startNode.data.slice(startOffset, endOffset);
+			fragment.appendChild(
+				startNode instanceof VirtualText
+					? doc.createTextNode(slice)
+					: doc.createComment(slice),
+			);
+			return fragment;
+		}
+
+		if (startNode === endNode) {
+			for (let i = startOffset; i < endOffset; i++) {
+				fragment.appendChild(startNode.childNodes[i].cloneNode(true));
+			}
+			return fragment;
+		}
+
+		const common = this.commonAncestorContainer;
+		const startAncestors = new Set(getAncestors(startNode));
+		const endAncestors = new Set(getAncestors(endNode));
+
+		let firstPartiallyContained: VirtualNode | null = null;
+		let lastPartiallyContained: VirtualNode | null = null;
+		const containedChildren: VirtualNode[] = [];
+
+		for (let i = 0; i < common.childNodes.length; i++) {
+			const child = common.childNodes[i];
+			const inStart = startAncestors.has(child);
+			const inEnd = endAncestors.has(child);
+			if (inStart && !inEnd) {
+				firstPartiallyContained = child;
+			} else if (!inStart && inEnd) {
+				lastPartiallyContained = child;
+			} else if (!inStart && !inEnd) {
+				const cmpStart = comparePoints(common, i, startNode, startOffset);
+				const cmpEnd = comparePoints(common, i + 1, endNode, endOffset);
+				if (cmpStart >= 0 && cmpEnd <= 0) {
+					containedChildren.push(child);
+				}
+			}
+		}
+
+		if (firstPartiallyContained) {
+			if (
+				firstPartiallyContained instanceof VirtualText ||
+				firstPartiallyContained instanceof VirtualComment
+			) {
+				const slice = firstPartiallyContained.data.slice(startOffset);
+				fragment.appendChild(
+					firstPartiallyContained instanceof VirtualText
+						? doc.createTextNode(slice)
+						: doc.createComment(slice),
+				);
+			} else {
+				const clone = firstPartiallyContained.cloneNode(false);
+				const subRange = new VirtualRange(doc);
+				subRange.setStart(startNode, startOffset);
+				subRange.setEnd(
+					firstPartiallyContained,
+					nodeLength(firstPartiallyContained),
+				);
+				clone.appendChild(subRange.cloneContents());
+				fragment.appendChild(clone);
+			}
+		}
+
+		for (const child of containedChildren) {
+			fragment.appendChild(child.cloneNode(true));
+		}
+
+		if (lastPartiallyContained) {
+			if (
+				lastPartiallyContained instanceof VirtualText ||
+				lastPartiallyContained instanceof VirtualComment
+			) {
+				const slice = lastPartiallyContained.data.slice(0, endOffset);
+				fragment.appendChild(
+					lastPartiallyContained instanceof VirtualText
+						? doc.createTextNode(slice)
+						: doc.createComment(slice),
+				);
+			} else {
+				const clone = lastPartiallyContained.cloneNode(false);
+				const subRange = new VirtualRange(doc);
+				subRange.setStart(lastPartiallyContained, 0);
+				subRange.setEnd(endNode, endOffset);
+				clone.appendChild(subRange.cloneContents());
+				fragment.appendChild(clone);
+			}
+		}
+
+		return fragment;
+	}
+
+	insertNode(node: VirtualNode): void {
+		if (
+			this._startContainer instanceof VirtualComment ||
+			(this._startContainer instanceof VirtualText &&
+				!this._startContainer.parentNode)
+		) {
+			throw new VirtualDOMException(
+				'Cannot insert a node at this range start container.',
+				'HierarchyRequestError',
+			);
+		}
+		if (node === this._startContainer || node.contains(this._startContainer)) {
+			throw new VirtualDOMException(
+				'Cannot insert an ancestor of the range start container.',
+				'HierarchyRequestError',
+			);
+		}
+
+		const wasCollapsed = this.collapsed;
+		let parent: VirtualNode;
+		let refNode: VirtualNode | null;
+
+		if (this._startContainer instanceof VirtualText) {
+			const textNode = this._startContainer;
+			parent = textNode.parentNode!;
+			const newText = splitTextNode(textNode, this._startOffset);
+			refNode = newText;
+			if (this._endContainer === textNode) {
+				this._endContainer = newText;
+				this._endOffset = Math.max(0, this._endOffset - this._startOffset);
+			}
+		} else {
+			parent = this._startContainer;
+			refNode = parent.childNodes[this._startOffset] ?? null;
+		}
+
+		const insertedCount =
+			node instanceof VirtualDocumentFragment ? node.childNodes.length : 1;
+		parent.insertBefore(node, refNode);
+
+		if (wasCollapsed) {
+			const endIdx = refNode ? childIndex(refNode) : parent.childNodes.length;
+			this._startContainer = parent;
+			this._startOffset = Math.max(0, endIdx - insertedCount);
+			this._endContainer = parent;
+			this._endOffset = endIdx;
+		}
+	}
+
+	surroundContents(newParent: VirtualNode): void {
+		if (
+			newParent instanceof VirtualDocument ||
+			newParent instanceof VirtualDocumentFragment ||
+			newParent instanceof VirtualText ||
+			newParent instanceof VirtualComment
+		) {
+			throw new VirtualDOMException(
+				'newParent cannot be a Document, DocumentFragment, Text, or Comment node.',
+				'InvalidNodeTypeError',
+			);
+		}
+
+		// Per spec, throw InvalidStateError if any non-Text node is partially selected.
+		const common = this.commonAncestorContainer;
+		if (this._startContainer !== this._endContainer) {
+			let cur: VirtualNode | null = this._startContainer;
+			while (cur && cur !== common) {
+				if (!(cur instanceof VirtualText)) {
+					throw new VirtualDOMException(
+						'The Range has partially selected a non-Text node.',
+						'InvalidStateError',
+					);
+				}
+				cur = cur.parentNode;
+			}
+			cur = this._endContainer;
+			while (cur && cur !== common) {
+				if (!(cur instanceof VirtualText)) {
+					throw new VirtualDOMException(
+						'The Range has partially selected a non-Text node.',
+						'InvalidStateError',
+					);
+				}
+				cur = cur.parentNode;
+			}
+		}
+
+		const extracted = this.extractContents();
+		while (newParent.childNodes.length > 0) {
+			newParent.removeChild(newParent.childNodes[0]);
+		}
+		this.insertNode(newParent);
+		newParent.appendChild(extracted);
+		this.selectNode(newParent);
+	}
+
+	createContextualFragment(html: string): VirtualDocumentFragment {
+		const doc = getOwningDoc(this._startContainer);
+		return parseHTMLFragment(String(html), doc);
+	}
+
+	cloneRange(): VirtualRange {
+		const clone = new VirtualRange(getOwningDoc(this._startContainer));
+		clone._startContainer = this._startContainer;
+		clone._startOffset = this._startOffset;
+		clone._endContainer = this._endContainer;
+		clone._endOffset = this._endOffset;
+		return clone;
+	}
+
+	detach(): void {
+		// Per WHATWG DOM standard, detach() is a no-op kept for compatibility.
+	}
+
+	toString(): string {
+		if (this.collapsed) return '';
+		const startNode = this._startContainer;
+		const startOffset = this._startOffset;
+		const endNode = this._endContainer;
+		const endOffset = this._endOffset;
+
+		if (startNode === endNode && startNode instanceof VirtualText) {
+			return startNode.data.slice(startOffset, endOffset);
+		}
+
+		let result = '';
+		const common = this.commonAncestorContainer;
+
+		const walk = (node: VirtualNode): void => {
+			if (node instanceof VirtualText) {
+				const parent: VirtualNode | null = node.parentNode;
+				const idx = parent ? childIndex(node) : 0;
+				const nodeStartBefore =
+					node === startNode
+						? 0
+						: parent
+							? comparePoints(parent, idx, startNode, startOffset)
+							: 0;
+				const nodeEndAfter =
+					node === endNode
+						? 0
+						: parent
+							? comparePoints(parent, idx + 1, endNode, endOffset)
+							: 0;
+
+				if (node === startNode && node === endNode) {
+					result += node.data.slice(startOffset, endOffset);
+				} else if (node === startNode) {
+					result += node.data.slice(startOffset);
+				} else if (node === endNode) {
+					result += node.data.slice(0, endOffset);
+				} else if (nodeStartBefore >= 0 && nodeEndAfter <= 0) {
+					result += node.data;
+				}
+				return;
+			}
+			for (let i = 0; i < node.childNodes.length; i++) {
+				walk(node.childNodes[i]);
+			}
+		};
+
+		walk(common);
+		return result;
+	}
+
+	getClientRects(): VirtualDOMRect[] {
+		const rects: VirtualDOMRect[] = [];
+		const seen = new Set<VirtualElement>();
+
+		const collect = (node: VirtualNode): void => {
+			if (node instanceof VirtualElement && this.intersectsNode(node)) {
+				if (!seen.has(node)) {
+					seen.add(node);
+					const r = node.getBoundingClientRect();
+					if (r.width > 0 || r.height > 0 || r.x !== 0 || r.y !== 0) {
+						rects.push(new VirtualDOMRect(r.x, r.y, r.width, r.height));
+					}
+				}
+			}
+			for (const child of node.childNodes) {
+				collect(child);
+			}
+		};
+
+		collect(this.commonAncestorContainer);
+		if (rects.length === 0) {
+			const fallbackEl =
+				this._startContainer instanceof VirtualElement
+					? this._startContainer
+					: this._startContainer.parentElement;
+			if (fallbackEl) {
+				const r = fallbackEl.getBoundingClientRect();
+				rects.push(new VirtualDOMRect(r.x, r.y, r.width, r.height));
+			}
+		}
+		return rects;
+	}
+
+	getBoundingClientRect(): VirtualDOMRect {
+		const rects = this.getClientRects();
+		if (rects.length === 0) {
+			return new VirtualDOMRect(0, 0, 0, 0);
+		}
+		let minLeft = Infinity;
+		let minTop = Infinity;
+		let maxRight = -Infinity;
+		let maxBottom = -Infinity;
+		for (const r of rects) {
+			if (r.left < minLeft) minLeft = r.left;
+			if (r.top < minTop) minTop = r.top;
+			if (r.right > maxRight) maxRight = r.right;
+			if (r.bottom > maxBottom) maxBottom = r.bottom;
+		}
+		return new VirtualDOMRect(
+			minLeft,
+			minTop,
+			maxRight - minLeft,
+			maxBottom - minTop,
+		);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualDOMParser & VirtualXMLSerializer
+// ---------------------------------------------------------------------------
+
+const XML_ENTITIES: Record<string, string> = {
+	amp: '&',
+	lt: '<',
+	gt: '>',
+	quot: '"',
+	apos: "'",
+};
+
+function decodeXmlEntities(text: string): string {
+	if (!text.includes('&')) return text;
+	return text.replace(
+		/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/g,
+		(
+			full,
+			hex: string | undefined,
+			dec: string | undefined,
+			named: string | undefined,
+		) => {
+			if (hex) {
+				const cp = Number.parseInt(hex, 16);
+				return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff
+					? String.fromCodePoint(cp)
+					: full;
+			}
+			if (dec) {
+				const cp = Number.parseInt(dec, 10);
+				return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff
+					? String.fromCodePoint(cp)
+					: full;
+			}
+			if (named && Object.prototype.hasOwnProperty.call(XML_ENTITIES, named)) {
+				return XML_ENTITIES[named];
+			}
+			return full;
+		},
+	);
+}
+
+function escapeXmlText(text: string): string {
+	return text
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;');
+}
+
+function escapeXmlAttr(value: string): string {
+	return value
+		.replace(/&/g, '&amp;')
+		.replace(/"/g, '&quot;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;');
+}
+
+function createParserErrorDocument(message: string): VirtualDocument {
+	const doc = new VirtualDocument();
+	const err = doc.createElement('parsererror');
+	err.appendChild(doc.createTextNode(message));
+	doc.appendChild(err);
+	return doc;
+}
+
+function parseXMLDocument(xml: string): VirtualDocument {
+	const doc = new VirtualDocument();
+	const stack: VirtualNode[] = [doc];
+	const len = xml.length;
+	let pos = 0;
+	let rootCount = 0;
+
+	while (pos < len) {
+		const lt = xml.indexOf('<', pos);
+		if (lt < 0) {
+			const text = decodeXmlEntities(xml.slice(pos));
+			if (text) {
+				if (stack.length === 1) {
+					if (text.trim().length > 0) {
+						return createParserErrorDocument(
+							'XML parsing error: unexpected text outside root element',
+						);
+					}
+				} else {
+					stack[stack.length - 1].appendChild(doc.createTextNode(text));
+				}
+			}
+			break;
+		}
+
+		if (lt > pos) {
+			const text = decodeXmlEntities(xml.slice(pos, lt));
+			if (text) {
+				if (stack.length === 1) {
+					if (text.trim().length > 0) {
+						return createParserErrorDocument(
+							'XML parsing error: unexpected text outside root element',
+						);
+					}
+				} else {
+					stack[stack.length - 1].appendChild(doc.createTextNode(text));
+				}
+			}
+			pos = lt;
+		}
+
+		// CDATA section: <![CDATA[ ... ]]>
+		if (xml.startsWith('<![CDATA[', pos)) {
+			const end = xml.indexOf(']]>', pos + 9);
+			if (end < 0) {
+				return createParserErrorDocument(
+					'XML parsing error: unterminated CDATA section',
+				);
+			}
+			if (stack.length > 1) {
+				stack[stack.length - 1].appendChild(
+					doc.createTextNode(xml.slice(pos + 9, end)),
+				);
+			}
+			pos = end + 3;
+			continue;
+		}
+
+		// Comment: <!-- ... -->
+		if (xml.startsWith('<!--', pos)) {
+			const end = xml.indexOf('-->', pos + 4);
+			if (end < 0) {
+				return createParserErrorDocument(
+					'XML parsing error: unterminated comment',
+				);
+			}
+			stack[stack.length - 1].appendChild(
+				doc.createComment(xml.slice(pos + 4, end)),
+			);
+			pos = end + 3;
+			continue;
+		}
+
+		// Processing instruction: <? ... ?>
+		if (xml.startsWith('<?', pos)) {
+			const end = xml.indexOf('?>', pos + 2);
+			if (end < 0) {
+				return createParserErrorDocument(
+					'XML parsing error: unterminated processing instruction',
+				);
+			}
+			pos = end + 2;
+			continue;
+		}
+
+		// DOCTYPE: <! ... >
+		if (xml.startsWith('<!', pos)) {
+			const end = xml.indexOf('>', pos + 2);
+			if (end < 0) {
+				return createParserErrorDocument(
+					'XML parsing error: unterminated declaration',
+				);
+			}
+			pos = end + 1;
+			continue;
+		}
+
+		// Closing tag: </name>
+		if (xml[pos + 1] === '/') {
+			const gt = xml.indexOf('>', pos + 2);
+			if (gt < 0) {
+				return createParserErrorDocument(
+					'XML parsing error: unterminated closing tag',
+				);
+			}
+			const closeName = xml.slice(pos + 2, gt).trim();
+			const top = stack[stack.length - 1];
+			if (
+				!(top instanceof VirtualElement) ||
+				top.localName !== closeName.toLowerCase()
+			) {
+				return createParserErrorDocument(
+					`XML parsing error: mismatched closing tag </${closeName}>`,
+				);
+			}
+			stack.pop();
+			pos = gt + 1;
+			continue;
+		}
+
+		// Opening tag: <name attr="val" ... /?>
+		let p = pos + 1;
+		while (p < len && /[A-Za-z0-9_.:-]/.test(xml[p])) {
+			p++;
+		}
+		if (p === pos + 1) {
+			return createParserErrorDocument(
+				'XML parsing error: invalid opening tag',
+			);
+		}
+		const tagName = xml.slice(pos + 1, p);
+		const el = doc.createElement(tagName);
+		let selfClosing = false;
+		let closed = false;
+
+		while (p < len) {
+			while (p < len && /\s/.test(xml[p])) p++;
+			if (p >= len) break;
+			if (xml[p] === '>') {
+				p++;
+				closed = true;
+				break;
+			}
+			if (xml[p] === '/' && xml[p + 1] === '>') {
+				selfClosing = true;
+				closed = true;
+				p += 2;
+				break;
+			}
+			const nameStart = p;
+			while (p < len && !/[\s=/>]/.test(xml[p])) p++;
+			const attrName = xml.slice(nameStart, p);
+			if (!attrName) {
+				return createParserErrorDocument(
+					'XML parsing error: invalid attribute name',
+				);
+			}
+			while (p < len && /\s/.test(xml[p])) p++;
+			if (xml[p] !== '=') {
+				return createParserErrorDocument(
+					`XML parsing error: expected '=' after attribute '${attrName}'`,
+				);
+			}
+			p++;
+			while (p < len && /\s/.test(xml[p])) p++;
+			const quote = xml[p];
+			if (quote !== '"' && quote !== "'") {
+				return createParserErrorDocument(
+					`XML parsing error: expected quote for attribute '${attrName}'`,
+				);
+			}
+			p++;
+			const valStart = p;
+			const endQ = xml.indexOf(quote, p);
+			if (endQ < 0) {
+				return createParserErrorDocument(
+					`XML parsing error: unterminated attribute '${attrName}'`,
+				);
+			}
+			const attrVal = decodeXmlEntities(xml.slice(valStart, endQ));
+			el.setAttribute(attrName, attrVal);
+			p = endQ + 1;
+		}
+
+		if (!closed) {
+			return createParserErrorDocument(
+				`XML parsing error: unterminated tag <${tagName}>`,
+			);
+		}
+
+		if (stack.length === 1) {
+			rootCount++;
+			if (rootCount > 1) {
+				return createParserErrorDocument(
+					'XML parsing error: multiple root elements',
+				);
+			}
+		}
+
+		stack[stack.length - 1].appendChild(el);
+		if (!selfClosing) {
+			stack.push(el);
+		}
+		pos = p;
+	}
+
+	if (stack.length !== 1 || rootCount === 0) {
+		return createParserErrorDocument(
+			'XML parsing error: unclosed element or empty document',
+		);
+	}
+	return doc;
+}
+
+export type DOMParserSupportedType =
+	| 'text/html'
+	| 'text/xml'
+	| 'application/xml'
+	| 'application/xhtml+xml'
+	| 'image/svg+xml';
+
+export class VirtualDOMParser {
+	parseFromString(str: string, type: DOMParserSupportedType): VirtualDocument {
+		const input = String(str);
+		switch (type) {
+			case 'text/html':
+				return parseHTMLDocument(input);
+			case 'text/xml':
+			case 'application/xml':
+			case 'application/xhtml+xml':
+			case 'image/svg+xml':
+				return parseXMLDocument(input);
+			default:
+				throw new TypeError(
+					`Failed to execute 'parseFromString' on 'DOMParser': unsupported MIME type '${String(type)}'`,
+				);
+		}
+	}
+}
+
+export class VirtualXMLSerializer {
+	serializeToString(root: VirtualNode): string {
+		if (root instanceof VirtualText) {
+			return escapeXmlText(root.data);
+		}
+		if (root instanceof VirtualComment) {
+			return `<!--${root.data}-->`;
+		}
+		if (root instanceof VirtualElement) {
+			let out = `<${root.localName}`;
+			for (const [k, v] of root.attributes) {
+				out += ` ${k}="${escapeXmlAttr(v)}"`;
+			}
+			if (root.childNodes.length === 0) {
+				return `${out}/>`;
+			}
+			out += '>';
+			for (const child of root.childNodes) {
+				out += this.serializeToString(child);
+			}
+			out += `</${root.localName}>`;
+			return out;
+		}
+		let out = '';
+		for (const child of root.childNodes) {
+			out += this.serializeToString(child);
+		}
+		return out;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualAbortSignal & VirtualAbortController
+// ---------------------------------------------------------------------------
+
+export class VirtualAbortSignal extends VirtualEventTarget {
+	private _aborted = false;
+	private _reason: unknown = undefined;
+	onabort: ((event: VirtualEvent) => void) | null = null;
+
+	get aborted(): boolean {
+		return this._aborted;
+	}
+
+	get reason(): unknown {
+		return this._reason;
+	}
+
+	throwIfAborted(): void {
+		if (this._aborted) {
+			throw this._reason;
+		}
+	}
+
+	/** @internal */
+	_abort(reason?: unknown): void {
+		if (this._aborted) return;
+		this._aborted = true;
+		this._reason =
+			reason !== undefined
+				? reason
+				: new VirtualDOMException(
+						'signal is aborted without reason',
+						'AbortError',
+					);
+		const event = new VirtualEvent('abort');
+		if (typeof this.onabort === 'function') {
+			event.target = this;
+			event.currentTarget = this;
+			this.onabort.call(this, event);
+		}
+		this.dispatchEvent(event);
+	}
+
+	static abort(reason?: unknown): VirtualAbortSignal {
+		const signal = new VirtualAbortSignal();
+		signal._abort(reason);
+		return signal;
+	}
+
+	static timeout(milliseconds: number): VirtualAbortSignal {
+		const ms = Number(milliseconds);
+		if (!Number.isFinite(ms) || ms < 0) {
+			throw new TypeError(
+				`Failed to execute 'timeout' on 'AbortSignal': invalid timeout ${milliseconds}`,
+			);
+		}
+		const signal = new VirtualAbortSignal();
+		setTimeout(() => {
+			signal._abort(
+				new VirtualDOMException('signal timed out', 'TimeoutError'),
+			);
+		}, ms);
+		return signal;
+	}
+
+	static any(signals: Iterable<VirtualAbortSignal>): VirtualAbortSignal {
+		const list = Array.from(signals);
+		const composite = new VirtualAbortSignal();
+
+		for (const sig of list) {
+			if (sig.aborted) {
+				composite._abort(sig.reason);
+				return composite;
+			}
+		}
+
+		const cleanups: (() => void)[] = [];
+		const onSourceAbort = (source: VirtualAbortSignal): void => {
+			for (const off of cleanups) off();
+			cleanups.length = 0;
+			composite._abort(source.reason);
+		};
+
+		for (const sig of list) {
+			const handler = (): void => onSourceAbort(sig);
+			sig.addEventListener('abort', handler);
+			cleanups.push(() => sig.removeEventListener('abort', handler));
+		}
+
+		return composite;
+	}
+}
+
+export class VirtualAbortController {
+	readonly signal: VirtualAbortSignal;
+
+	constructor() {
+		this.signal = new VirtualAbortSignal();
+	}
+
+	abort(reason?: unknown): void {
+		this.signal._abort(reason);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualNodeFilter & VirtualTreeWalker
+// ---------------------------------------------------------------------------
+
+export const VirtualNodeFilter = {
+	FILTER_ACCEPT: 1,
+	FILTER_REJECT: 2,
+	FILTER_SKIP: 3,
+	SHOW_ALL: 0xffffffff,
+	SHOW_ELEMENT: 0x1,
+	SHOW_ATTRIBUTE: 0x2,
+	SHOW_TEXT: 0x4,
+	SHOW_CDATA_SECTION: 0x8,
+	SHOW_ENTITY_REFERENCE: 0x10,
+	SHOW_ENTITY: 0x20,
+	SHOW_PROCESSING_INSTRUCTION: 0x40,
+	SHOW_COMMENT: 0x80,
+	SHOW_DOCUMENT: 0x100,
+	SHOW_DOCUMENT_TYPE: 0x200,
+	SHOW_DOCUMENT_FRAGMENT: 0x400,
+	SHOW_NOTATION: 0x800,
+} as const;
+
+export type VirtualNodeFilterCallback =
+	| ((node: VirtualNode) => number)
+	| { acceptNode(node: VirtualNode): number }
+	| null;
+
+export class VirtualTreeWalker {
+	readonly root: VirtualNode;
+	readonly whatToShow: number;
+	readonly filter: VirtualNodeFilterCallback;
+	currentNode: VirtualNode;
+	private _active = false;
+
+	constructor(
+		root: VirtualNode,
+		whatToShow: number = VirtualNodeFilter.SHOW_ALL,
+		filter: VirtualNodeFilterCallback = null,
+	) {
+		this.root = root;
+		this.whatToShow = whatToShow >>> 0;
+		this.filter = filter;
+		this.currentNode = root;
+	}
+
+	private _filterNode(node: VirtualNode): number {
+		if (this._active) {
+			throw new VirtualDOMException(
+				'TreeWalker filter is already active.',
+				'InvalidStateError',
+			);
+		}
+		const n = node.nodeType - 1;
+		if (((1 << n) & this.whatToShow) === 0) {
+			return VirtualNodeFilter.FILTER_SKIP;
+		}
+		if (!this.filter) {
+			return VirtualNodeFilter.FILTER_ACCEPT;
+		}
+		this._active = true;
+		try {
+			const res =
+				typeof this.filter === 'function'
+					? this.filter(node)
+					: this.filter.acceptNode(node);
+			return Number(res);
+		} finally {
+			this._active = false;
+		}
+	}
+
+	parentNode(): VirtualNode | null {
+		let node: VirtualNode | null = this.currentNode;
+		while (node && node !== this.root) {
+			node = node.parentNode;
+			if (node && this._filterNode(node) === VirtualNodeFilter.FILTER_ACCEPT) {
+				this.currentNode = node;
+				return node;
+			}
+		}
+		return null;
+	}
+
+	private _traverseChildren(first: boolean): VirtualNode | null {
+		let node: VirtualNode | null = first
+			? this.currentNode.firstChild
+			: this.currentNode.lastChild;
+		while (node) {
+			const result = this._filterNode(node);
+			if (result === VirtualNodeFilter.FILTER_ACCEPT) {
+				this.currentNode = node;
+				return node;
+			}
+			if (result === VirtualNodeFilter.FILTER_SKIP) {
+				const child = first ? node.firstChild : node.lastChild;
+				if (child) {
+					node = child;
+					continue;
+				}
+			}
+			while (node) {
+				const sibling = first ? node.nextSibling : node.previousSibling;
+				if (sibling) {
+					node = sibling;
+					break;
+				}
+				const parent: VirtualNode | null = node.parentNode;
+				if (!parent || parent === this.root || parent === this.currentNode) {
+					return null;
+				}
+				node = parent;
+			}
+		}
+		return null;
+	}
+
+	firstChild(): VirtualNode | null {
+		return this._traverseChildren(true);
+	}
+
+	lastChild(): VirtualNode | null {
+		return this._traverseChildren(false);
+	}
+
+	private _traverseSiblings(next: boolean): VirtualNode | null {
+		let node: VirtualNode | null = this.currentNode;
+		if (node === this.root) return null;
+
+		while (node) {
+			let sibling: VirtualNode | null = next
+				? node.nextSibling
+				: node.previousSibling;
+			while (sibling) {
+				node = sibling;
+				const result = this._filterNode(node);
+				if (result === VirtualNodeFilter.FILTER_ACCEPT) {
+					this.currentNode = node;
+					return node;
+				}
+				sibling = next ? node.firstChild : node.lastChild;
+				if (result === VirtualNodeFilter.FILTER_REJECT || !sibling) {
+					sibling = next ? node.nextSibling : node.previousSibling;
+				}
+			}
+			node = node.parentNode;
+			if (!node || node === this.root) return null;
+			if (this._filterNode(node) === VirtualNodeFilter.FILTER_ACCEPT) {
+				return null;
+			}
+		}
+		return null;
+	}
+
+	previousSibling(): VirtualNode | null {
+		return this._traverseSiblings(false);
+	}
+
+	nextSibling(): VirtualNode | null {
+		return this._traverseSiblings(true);
+	}
+
+	previousNode(): VirtualNode | null {
+		let node: VirtualNode = this.currentNode;
+		while (node !== this.root) {
+			let sibling: VirtualNode | null = node.previousSibling;
+			while (sibling) {
+				node = sibling;
+				let result = this._filterNode(node);
+				while (result !== VirtualNodeFilter.FILTER_REJECT && node.lastChild) {
+					node = node.lastChild;
+					result = this._filterNode(node);
+				}
+				if (result === VirtualNodeFilter.FILTER_ACCEPT) {
+					this.currentNode = node;
+					return node;
+				}
+				sibling = node.previousSibling;
+			}
+			const parent: VirtualNode | null = node.parentNode;
+			if (node === this.root || !parent) return null;
+			node = parent;
+			if (this._filterNode(node) === VirtualNodeFilter.FILTER_ACCEPT) {
+				this.currentNode = node;
+				return node;
+			}
+		}
+		return null;
+	}
+
+	nextNode(): VirtualNode | null {
+		let node: VirtualNode = this.currentNode;
+		let result: number = VirtualNodeFilter.FILTER_ACCEPT;
+
+		while (true) {
+			while (result !== VirtualNodeFilter.FILTER_REJECT && node.firstChild) {
+				node = node.firstChild;
+				result = this._filterNode(node);
+				if (result === VirtualNodeFilter.FILTER_ACCEPT) {
+					this.currentNode = node;
+					return node;
+				}
+			}
+			let sibling: VirtualNode | null = null;
+			let temp: VirtualNode | null = node;
+			while (temp) {
+				if (temp === this.root) return null;
+				sibling = temp.nextSibling;
+				if (sibling) {
+					node = sibling;
+					break;
+				}
+				temp = temp.parentNode;
+			}
+			if (!sibling) return null;
+			result = this._filterNode(node);
+			if (result === VirtualNodeFilter.FILTER_ACCEPT) {
+				this.currentNode = node;
+				return node;
+			}
+		}
+	}
+}

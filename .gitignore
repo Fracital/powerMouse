@@ -17,3 +17,5 @@ test/out/
 /bench/results/
 /bench/.contenders/
 __pycache__/
+
+native/stomp-desktop/target/

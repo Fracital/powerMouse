@@ -1,0 +1,692 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+
+let tempDir;
+let mod;
+
+before(async () => {
+	tempDir = mkdtempSync(join(tmpdir(), 'stomp-mdn-idb-workers-'));
+	const outFile = join(tempDir, 'mdnIndexedDbAndWorkers.mjs');
+	await esbuild.build({
+		entryPoints: [resolve('src/realm/mdnIndexedDbAndWorkers.ts')],
+		outfile: outFile,
+		bundle: true,
+		format: 'esm',
+		platform: 'neutral',
+		mainFields: ['module', 'main'],
+		target: 'es2022',
+	});
+	mod = await import(pathToFileURL(outFile).href);
+});
+
+after(() => {
+	if (tempDir) {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
+
+function reqToPromise(req) {
+	return new Promise((resolveReq, rejectReq) => {
+		req.onsuccess = () => resolveReq(req.result);
+		req.onerror = () => rejectReq(req.error);
+	});
+}
+
+function txToPromise(tx) {
+	return new Promise((resolveTx, rejectTx) => {
+		tx.oncomplete = () => resolveTx();
+		tx.onabort = () => rejectTx(tx.error ?? new Error('Transaction aborted'));
+		tx.onerror = () => rejectTx(tx.error ?? new Error('Transaction error'));
+	});
+}
+
+describe('Zero side effects on import', () => {
+	test('exports expected classes without mutating host globals', () => {
+		assert.equal(typeof mod.VirtualIDBFactory, 'function');
+		assert.equal(typeof mod.VirtualIDBKeyRange, 'function');
+		assert.equal(typeof mod.VirtualCacheStorage, 'function');
+		assert.equal(typeof mod.VirtualCookieStore, 'function');
+		assert.equal(typeof mod.VirtualPermissions, 'function');
+		assert.equal(typeof mod.VirtualLockManager, 'function');
+		assert.equal(typeof mod.VirtualNavigation, 'function');
+		assert.equal(typeof mod.VirtualWorker, 'function');
+		assert.equal(typeof mod.VirtualSharedWorker, 'function');
+		assert.equal('__stomp_sw_api__' in globalThis, false);
+	});
+});
+
+describe('IndexedDB: KeyRange, ordering, upgrade, transactions, indexes, cursors, and origin isolation', () => {
+	test('VirtualIDBKeyRange and key comparison follow IndexedDB spec ordering', () => {
+		const { VirtualIDBKeyRange, compareIDBKeys } = mod;
+
+		// number < Date < string < binary < Array
+		assert.equal(compareIDBKeys(1, 2), -1);
+		assert.equal(compareIDBKeys(100, new Date(0)), -1);
+		assert.equal(compareIDBKeys(new Date(1000), 'a'), -1);
+		assert.equal(compareIDBKeys('z', new Uint8Array([0])), -1);
+		assert.equal(compareIDBKeys(new Uint8Array([255]), [1]), -1);
+		assert.equal(compareIDBKeys([1, 'a'], [1, 'b']), -1);
+		assert.equal(compareIDBKeys([1, 'a'], [1, 'a']), 0);
+
+		const only = VirtualIDBKeyRange.only(42);
+		assert.equal(only.lower, 42);
+		assert.equal(only.upper, 42);
+		assert.equal(only.lowerOpen, false);
+		assert.equal(only.upperOpen, false);
+		assert.equal(only.includes(42), true);
+		assert.equal(only.includes(41), false);
+
+		const lb = VirtualIDBKeyRange.lowerBound(10, true);
+		assert.equal(lb.includes(10), false);
+		assert.equal(lb.includes(11), true);
+
+		const ub = VirtualIDBKeyRange.upperBound(20, false);
+		assert.equal(ub.includes(20), true);
+		assert.equal(ub.includes(21), false);
+
+		const bound = VirtualIDBKeyRange.bound(5, 10, false, true);
+		assert.equal(bound.includes(5), true);
+		assert.equal(bound.includes(9), true);
+		assert.equal(bound.includes(10), false);
+
+		assert.throws(() => VirtualIDBKeyRange.bound(10, 5), { name: 'DataError' });
+		assert.throws(() => VirtualIDBKeyRange.bound(5, 5, true, false), {
+			name: 'DataError',
+		});
+		assert.throws(() => compareIDBKeys(NaN, 1), { name: 'DataError' });
+	});
+
+	test('upgrade, object stores, indexes, multiEntry, unique constraints, and cursors', async () => {
+		const idb = new mod.VirtualIDBFactory('https://app.example');
+
+		const openReq = idb.open('notes-db', 1);
+		let upgradeOldVersion = -1;
+		let upgradeNewVersion = -1;
+		openReq.onupgradeneeded = (ev) => {
+			upgradeOldVersion = ev.oldVersion;
+			upgradeNewVersion = ev.newVersion;
+			const db = openReq.result;
+			const store = db.createObjectStore('notes', {
+				keyPath: 'id',
+				autoIncrement: true,
+			});
+			store.createIndex('by_slug', 'slug', { unique: true });
+			store.createIndex('by_tag', 'tags', { multiEntry: true });
+		};
+
+		const db = await reqToPromise(openReq);
+		assert.equal(upgradeOldVersion, 0);
+		assert.equal(upgradeNewVersion, 1);
+		assert.equal(db.name, 'notes-db');
+		assert.equal(db.version, 1);
+		assert.equal(db.objectStoreNames.contains('notes'), true);
+
+		// Write records in a readwrite transaction.
+		const writeTx = db.transaction('notes', 'readwrite');
+		const store = writeTx.objectStore('notes');
+		const k1 = await reqToPromise(
+			store.add({ slug: 'first', title: 'Alpha', tags: ['js', 'web'] }),
+		);
+		const k2 = await reqToPromise(
+			store.add({ slug: 'second', title: 'Beta', tags: ['web', 'idb'] }),
+		);
+		const k3 = await reqToPromise(
+			store.put({ slug: 'third', title: 'Gamma', tags: ['rust'] }),
+		);
+		await txToPromise(writeTx);
+		assert.deepEqual([k1, k2, k3], [1, 2, 3]);
+
+		// Verify reads, index lookups, keyRange queries, and multiEntry index.
+		const readTx = db.transaction('notes', 'readonly');
+		const rStore = readTx.objectStore('notes');
+		assert.equal(await reqToPromise(rStore.count()), 3);
+		const rec2 = await reqToPromise(rStore.get(2));
+		assert.equal(rec2.title, 'Beta');
+		assert.deepEqual(
+			await reqToPromise(rStore.getAllKeys(mod.VirtualIDBKeyRange.bound(1, 2))),
+			[1, 2],
+		);
+
+		const slugIdx = rStore.index('by_slug');
+		assert.equal((await reqToPromise(slugIdx.get('second'))).id, 2);
+		assert.equal(await reqToPromise(slugIdx.getKey('third')), 3);
+
+		const tagIdx = rStore.index('by_tag');
+		const webNotes = await reqToPromise(tagIdx.getAll('web'));
+		assert.equal(webNotes.length, 2);
+		assert.deepEqual(await reqToPromise(tagIdx.getAllKeys('web')), [1, 2]);
+		assert.equal(await reqToPromise(tagIdx.count('web')), 2);
+
+		// Iterate in reverse using openCursor.
+		const cursorTitles = [];
+		await new Promise((resolveCursor, rejectCursor) => {
+			const cursorReq = rStore.openCursor(undefined, 'prev');
+			cursorReq.onsuccess = () => {
+				const cursor = cursorReq.result;
+				if (!cursor) {
+					resolveCursor();
+					return;
+				}
+				cursorTitles.push(cursor.value.title);
+				cursor.continue();
+			};
+			cursorReq.onerror = () => rejectCursor(cursorReq.error);
+		});
+		assert.deepEqual(cursorTitles, ['Gamma', 'Beta', 'Alpha']);
+		await txToPromise(readTx);
+
+		// Enforce unique index constraint.
+		const dupTx = db.transaction('notes', 'readwrite');
+		const dupStore = dupTx.objectStore('notes');
+		const dupReq = dupStore.add({
+			slug: 'first',
+			title: 'Duplicate',
+			tags: [],
+		});
+		await assert.rejects(() => reqToPromise(dupReq), {
+			name: 'ConstraintError',
+		});
+
+		// Verify readonly write throws ReadOnlyError synchronously.
+		const roTx = db.transaction('notes', 'readonly');
+		assert.throws(() => roTx.objectStore('notes').delete(1), {
+			name: 'ReadOnlyError',
+		});
+
+		// Verify abort() rolls back mutations.
+		const abortTx = db.transaction('notes', 'readwrite');
+		const abortStore = abortTx.objectStore('notes');
+		await reqToPromise(
+			abortStore.put({ id: 99, slug: 'temp', title: 'Rollback', tags: [] }),
+		);
+		abortTx.abort();
+		await assert.rejects(() => txToPromise(abortTx));
+
+		const checkTx = db.transaction('notes', 'readonly');
+		assert.equal(
+			await reqToPromise(checkTx.objectStore('notes').get(99)),
+			undefined,
+		);
+		await txToPromise(checkTx);
+
+		// Verify databases() and deleteDatabase().
+		const dbs = await idb.databases();
+		assert.deepEqual(dbs, [{ name: 'notes-db', version: 1 }]);
+
+		let versionChangeSeen = false;
+		db.onversionchange = () => {
+			versionChangeSeen = true;
+			db.close();
+		};
+		await reqToPromise(idb.deleteDatabase('notes-db'));
+		assert.equal(versionChangeSeen, true);
+		assert.deepEqual(await idb.databases(), []);
+	});
+
+	test('strictly partitions IndexedDB by virtual origin', async () => {
+		const registry = new mod.IDBOriginRegistry();
+		const idbA = new mod.VirtualIDBFactory('https://a.example', registry);
+		const idbASame = new mod.VirtualIDBFactory(
+			'https://a.example:443',
+			registry,
+		);
+		const idbB = new mod.VirtualIDBFactory('https://b.example', registry);
+
+		const openA = idbA.open('shared-name', 1);
+		openA.onupgradeneeded = () => {
+			openA.result.createObjectStore('kv');
+		};
+		const dbA = await reqToPromise(openA);
+		const txA = dbA.transaction('kv', 'readwrite');
+		await reqToPromise(txA.objectStore('kv').put('secret-a', 'token'));
+		await txToPromise(txA);
+
+		// Same origin shares the database.
+		const dbASame = await reqToPromise(idbASame.open('shared-name', 1));
+		const txSame = dbASame.transaction('kv', 'readonly');
+		assert.equal(
+			await reqToPromise(txSame.objectStore('kv').get('token')),
+			'secret-a',
+		);
+		await txToPromise(txSame);
+
+		// Different origin sees no database and cannot read origin A's data.
+		assert.deepEqual(await idbB.databases(), []);
+		const openB = idbB.open('shared-name', 1);
+		openB.onupgradeneeded = () => {
+			openB.result.createObjectStore('kv');
+		};
+		const dbB = await reqToPromise(openB);
+		const txB = dbB.transaction('kv', 'readonly');
+		assert.equal(
+			await reqToPromise(txB.objectStore('kv').get('token')),
+			undefined,
+		);
+		await txToPromise(txB);
+
+		dbA.close();
+		dbASame.close();
+		dbB.close();
+	});
+});
+
+describe('CacheStorage & Cache (origin-partitioned)', () => {
+	test('supports open, put, match, matchAll, ignoreSearch, Vary, addAll, delete, and origin isolation', async () => {
+		const registry = new mod.CacheOriginRegistry();
+		const fakeFetch = async (req) => {
+			const url = typeof req === 'string' ? req : req.url;
+			if (url.endsWith('/missing')) {
+				return new Response('nope', { status: 404 });
+			}
+			return new Response(`body:${url}`, {
+				status: 200,
+				headers: { 'content-type': 'text/plain' },
+			});
+		};
+
+		const cachesA = new mod.VirtualCacheStorage('https://site-a.example', {
+			registry,
+			fetch: fakeFetch,
+		});
+		const cachesB = new mod.VirtualCacheStorage('https://site-b.example', {
+			registry,
+			fetch: fakeFetch,
+		});
+
+		assert.equal(await cachesA.has('v1'), false);
+		const cache = await cachesA.open('v1');
+		assert.equal(await cachesA.has('v1'), true);
+		assert.deepEqual(await cachesA.keys(), ['v1']);
+
+		await cache.put(
+			'https://site-a.example/api?v=1',
+			new Response('hello-v1', { headers: { vary: 'accept-language' } }),
+		);
+		const hit = await cache.match('https://site-a.example/api?v=1');
+		assert.equal(await hit.text(), 'hello-v1');
+
+		const ignoreSearchHit = await cache.match(
+			'https://site-a.example/api?v=2',
+			{
+				ignoreSearch: true,
+			},
+		);
+		assert.equal(await ignoreSearchHit.text(), 'hello-v1');
+
+		// Vary header mismatch should miss unless ignoreVary is set.
+		const varyMiss = await cache.match(
+			new Request('https://site-a.example/api?v=1', {
+				headers: { 'accept-language': 'fr' },
+			}),
+		);
+		assert.equal(varyMiss, undefined);
+		const varyIgnored = await cache.match(
+			new Request('https://site-a.example/api?v=1', {
+				headers: { 'accept-language': 'fr' },
+			}),
+			{ ignoreVary: true },
+		);
+		assert.equal(await varyIgnored.text(), 'hello-v1');
+
+		// add & addAll via fetch hook.
+		await cache.addAll(['/a.txt', '/b.txt']);
+		assert.equal((await cache.keys()).length, 3);
+		const topMatch = await cachesA.match('/a.txt');
+		assert.equal(await topMatch.text(), 'body:https://site-a.example/a.txt');
+
+		await assert.rejects(() => cache.add('/missing'), TypeError);
+
+		// Strict origin isolation.
+		assert.equal(await cachesB.has('v1'), false);
+		assert.equal(
+			await cachesB.match('https://site-a.example/api?v=1'),
+			undefined,
+		);
+
+		assert.equal(await cache.delete('/a.txt'), true);
+		assert.equal(await cache.delete('/a.txt'), false);
+		assert.equal(await cachesA.delete('v1'), true);
+		assert.deepEqual(await cachesA.keys(), []);
+	});
+});
+
+describe('CookieStore (backed by VirtualCookieJar)', () => {
+	test('sets, gets, deletes cookies, fires change events, and hides HttpOnly cookies', async () => {
+		const { VirtualCookieStore } = mod;
+		const store = new VirtualCookieStore('https://cookies.example/app/page');
+
+		const events = [];
+		store.onchange = (ev) => {
+			events.push({
+				changed: ev.changed.map((c) => `${c.name}=${c.value}`),
+				deleted: ev.deleted.map((c) => c.name),
+			});
+		};
+
+		await store.set('theme', 'dark');
+		await store.set({
+			name: 'session',
+			value: 'abc123',
+			path: '/app',
+			sameSite: 'strict',
+		});
+
+		const theme = await store.get('theme');
+		assert.equal(theme.value, 'dark');
+		assert.equal(theme.secure, true);
+
+		const all = await store.getAll();
+		assert.equal(all.length, 2);
+
+		await store.delete('theme');
+		assert.equal(await store.get('theme'), null);
+
+		assert.deepEqual(events, [
+			{ changed: ['theme=dark'], deleted: [] },
+			{ changed: ['session=abc123'], deleted: [] },
+			{ changed: [], deleted: ['theme'] },
+		]);
+
+		// Cross-origin URL query throws TypeError.
+		await assert.rejects(
+			() => store.get({ name: 'session', url: 'https://other.example/' }),
+			TypeError,
+		);
+	});
+});
+
+describe('Permissions & PermissionStatus', () => {
+	test('queries permission states and emits onchange on live updates', async () => {
+		const perms = new mod.VirtualPermissions('https://perms.example', {
+			initialStates: { geolocation: 'granted', camera: 'denied' },
+		});
+
+		const geo = await perms.query({ name: 'geolocation' });
+		const cam = await perms.query({ name: 'camera' });
+		const notif = await perms.query({ name: 'notifications' });
+
+		assert.equal(geo.state, 'granted');
+		assert.equal(cam.state, 'denied');
+		assert.equal(notif.state, 'prompt');
+
+		let changes = 0;
+		notif.onchange = () => {
+			changes += 1;
+		};
+		perms.setPermission('notifications', 'granted');
+		assert.equal(notif.state, 'granted');
+		assert.equal(changes, 1);
+
+		// Setting same state does not emit duplicate change event.
+		perms.setPermission('notifications', 'granted');
+		assert.equal(changes, 1);
+	});
+});
+
+describe('LockManager (exclusive/shared FIFO queuing and origin isolation)', () => {
+	test('serializes exclusive locks, allows concurrent shared locks, and supports ifAvailable/abort/query', async () => {
+		const registry = new mod.LockOriginRegistry();
+		const locksA = new mod.VirtualLockManager('https://locks-a.example', {
+			registry,
+			clientId: 'client-a',
+		});
+		const locksB = new mod.VirtualLockManager('https://locks-b.example', {
+			registry,
+			clientId: 'client-b',
+		});
+
+		const timeline = [];
+		let releaseFirst;
+		const firstHeld = new Promise((r) => {
+			releaseFirst = r;
+		});
+
+		const p1 = locksA.request('res', async (lock) => {
+			assert.equal(lock.name, 'res');
+			assert.equal(lock.mode, 'exclusive');
+			timeline.push('ex1-start');
+			await firstHeld;
+			timeline.push('ex1-end');
+			return 'r1';
+		});
+
+		// While ex1 is held, ifAvailable returns null immediately.
+		const availResult = await locksA.request(
+			'res',
+			{ ifAvailable: true },
+			(lock) => lock,
+		);
+		assert.equal(availResult, null);
+
+		// Different origin is completely independent and acquires 'res' immediately.
+		const otherOriginVal = await locksB.request('res', (lock) => {
+			assert.equal(lock.name, 'res');
+			return 'origin-b-ok';
+		});
+		assert.equal(otherOriginVal, 'origin-b-ok');
+
+		// Queue two shared locks followed by another exclusive lock.
+		let releaseShared1;
+		let releaseShared2;
+		const s1Wait = new Promise((r) => {
+			releaseShared1 = r;
+		});
+		const s2Wait = new Promise((r) => {
+			releaseShared2 = r;
+		});
+
+		const pShared1 = locksA.request('res', { mode: 'shared' }, async () => {
+			timeline.push('s1-start');
+			await s1Wait;
+			timeline.push('s1-end');
+		});
+		const pShared2 = locksA.request('res', { mode: 'shared' }, async () => {
+			timeline.push('s2-start');
+			await s2Wait;
+			timeline.push('s2-end');
+		});
+
+		// Queue an aborted pending request.
+		const ac = new AbortController();
+		const pAborted = locksA.request('res', { signal: ac.signal }, () => 'nope');
+
+		const pEx2 = locksA.request('res', async () => {
+			timeline.push('ex2-run');
+			return 'r2';
+		});
+
+		const snap = await locksA.query();
+		assert.equal(snap.held.length, 1);
+		assert.equal(snap.pending.length, 4);
+
+		ac.abort(new Error('cancelled'));
+		await assert.rejects(() => pAborted, /cancelled/);
+
+		// Release ex1 -> both shared locks run concurrently, ex2 still waits.
+		releaseFirst();
+		assert.equal(await p1, 'r1');
+		await new Promise((r) => setTimeout(r, 10));
+		assert.deepEqual(timeline, [
+			'ex1-start',
+			'ex1-end',
+			's1-start',
+			's2-start',
+		]);
+
+		releaseShared1();
+		releaseShared2();
+		await Promise.all([pShared1, pShared2]);
+		assert.equal(await pEx2, 'r2');
+		assert.equal(timeline[timeline.length - 1], 'ex2-run');
+	});
+});
+
+describe('Navigation API & NavigationHistoryEntry', () => {
+	test('manages history stack, state cloning, dispose events, interceptors, and traversal', async () => {
+		const nav = new mod.VirtualNavigation('https://nav.example/home');
+		assert.equal(nav.entries().length, 1);
+		assert.equal(nav.currentEntry.url, 'https://nav.example/home');
+		assert.equal(nav.canGoBack, false);
+		assert.equal(nav.canGoForward, false);
+
+		const stateObj = { step: 1 };
+		const r1 = nav.navigate('/page-1', { state: stateObj });
+		const entry1 = await r1.finished;
+		stateObj.step = 999; // Mutating original must not mutate stored state.
+		assert.equal(entry1.getState().step, 1);
+		assert.equal(nav.canGoBack, true);
+		assert.equal(nav.canGoForward, false);
+
+		const entry2 = await nav.navigate('/page-2', { state: { step: 2 } })
+			.finished;
+		assert.equal(nav.entries().length, 3);
+		assert.equal(nav.currentEntry.index, 2);
+
+		let disposed = false;
+		entry2.ondispose = () => {
+			disposed = true;
+		};
+
+		// Go back to /page-1, then push /page-3 -> /page-2 is disposed.
+		await nav.back().finished;
+		assert.equal(nav.currentEntry.url, 'https://nav.example/page-1');
+		assert.equal(nav.canGoForward, true);
+
+		await nav.navigate('/page-3').finished;
+		assert.equal(disposed, true);
+		assert.equal(nav.entries().length, 3);
+		assert.equal(nav.canGoForward, false);
+
+		// Replace current entry keeps key and length.
+		const prevKey = nav.currentEntry.key;
+		await nav.navigate('/page-3-replaced', { history: 'replace' }).finished;
+		assert.equal(nav.currentEntry.key, prevKey);
+		assert.equal(nav.entries().length, 3);
+
+		// Traverse to first entry by key, then forward, then reload with new state.
+		const homeKey = nav.entries()[0].key;
+		await nav.traverseTo(homeKey).finished;
+		assert.equal(nav.currentEntry.url, 'https://nav.example/home');
+		await nav.forward().finished;
+		assert.equal(nav.currentEntry.url, 'https://nav.example/page-1');
+
+		await nav.reload({ state: { reloaded: true } }).finished;
+		assert.deepEqual(nav.currentEntry.getState(), { reloaded: true });
+
+		// Cross-origin navigation rejects with SecurityError.
+		await assert.rejects(() => nav.navigate('https://evil.example/').finished, {
+			name: 'SecurityError',
+		});
+	});
+});
+
+describe('Worker & SharedWorker isolation', () => {
+	test('VirtualWorker runs in an isolated StompRealm, exchanges messages, and terminates cleanly', async () => {
+		const worker = new mod.VirtualWorker('https://worker.example/calc.js', {
+			origin: 'https://worker.example',
+			name: 'calc-worker',
+			scriptSource: `
+				globalThis.__worker_secret__ = 'isolated';
+				self.onmessage = (ev) => {
+					self.postMessage({
+						echo: ev.data.value * 2,
+						workerName: self.name,
+						secret: globalThis.__worker_secret__,
+					});
+				};
+			`,
+		});
+
+		const reply = await new Promise((resolveMsg, rejectMsg) => {
+			worker.onmessage = (ev) => resolveMsg(ev.data);
+			worker.onerror = (ev) => rejectMsg(new Error(ev.message));
+			worker.postMessage({ value: 21 });
+		});
+
+		assert.deepEqual(reply, {
+			echo: 42,
+			workerName: 'calc-worker',
+			secret: 'isolated',
+		});
+		// Worker global did not leak to host.
+		assert.equal('__worker_secret__' in globalThis, false);
+
+		// After terminate(), further messages produce no reply.
+		worker.terminate();
+		assert.equal(worker.terminated, true);
+		let extraReceived = false;
+		worker.onmessage = () => {
+			extraReceived = true;
+		};
+		worker.postMessage({ value: 99 });
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(extraReceived, false);
+
+		// Cross-origin worker script throws SecurityError.
+		assert.throws(
+			() =>
+				new mod.VirtualWorker('https://other.example/w.js', {
+					origin: 'https://worker.example',
+					scriptSource: '',
+				}),
+			{ name: 'SecurityError' },
+		);
+	});
+
+	test('VirtualSharedWorker shares state within same origin and isolates across origins', async () => {
+		const registry = new mod.SharedWorkerRegistry();
+		const source = `
+			let counter = 0;
+			self.onconnect = (ev) => {
+				const port = ev.ports[0];
+				port.onmessage = (msgEv) => {
+					counter += msgEv.data.inc;
+					port.postMessage({ count: counter });
+				};
+			};
+		`;
+
+		try {
+			const sw1 = new mod.VirtualSharedWorker('https://sw.example/hub.js', {
+				origin: 'https://sw.example',
+				name: 'hub',
+				registry,
+				scriptSource: source,
+			});
+			const sw2 = new mod.VirtualSharedWorker('https://sw.example/hub.js', {
+				origin: 'https://sw.example',
+				name: 'hub',
+				registry,
+				scriptSource: source,
+			});
+			const swOtherOrigin = new mod.VirtualSharedWorker(
+				'https://other.example/hub.js',
+				{
+					origin: 'https://other.example',
+					name: 'hub',
+					registry,
+					scriptSource: source,
+				},
+			);
+
+			const sendAndRecv = (port, payload) =>
+				new Promise((resolveMsg) => {
+					port.onmessage = (ev) => resolveMsg(ev.data);
+					port.postMessage(payload);
+				});
+
+			assert.deepEqual(await sendAndRecv(sw1.port, { inc: 3 }), { count: 3 });
+			assert.deepEqual(await sendAndRecv(sw2.port, { inc: 4 }), { count: 7 });
+			assert.deepEqual(await sendAndRecv(swOtherOrigin.port, { inc: 10 }), {
+				count: 10,
+			});
+		} finally {
+			registry.terminateAll();
+		}
+	});
+});

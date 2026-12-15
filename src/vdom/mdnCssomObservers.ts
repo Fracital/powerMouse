@@ -1,0 +1,2169 @@
+// Virtual CSSOM (CSSStyleDeclaration, CSSRule, CSSStyleRule, CSSMediaRule,
+// CSSStyleSheet, CSS namespace, MediaQueryList, FontFace, FontFaceSet) and
+// Observers (IntersectionObserver, ResizeObserver, PerformanceObserver) for
+// isolated Stomp VirtualDOM execution. Zero side effects on import.
+
+import {
+	parseDeclarations,
+	parseStylesheet,
+	type CSSAtRuleNode,
+	type CSSRuleNode,
+	type CSSStyleRuleNode,
+	type ViewportMediaEnv,
+} from './ScopedCSS';
+import {
+	VirtualEvent,
+	VirtualEventTarget,
+	type VirtualDOMRect,
+	type VirtualElement,
+} from './VirtualDOM';
+
+// ---------------------------------------------------------------------------
+// Helpers: CSS property name normalization and rect math
+// ---------------------------------------------------------------------------
+
+const VENDOR_PREFIX_RE = /^(webkit|moz|ms|o)-/;
+
+export function camelToKebabCSS(name: string): string {
+	if (name.startsWith('--')) return name;
+	if (name === 'cssFloat') return 'float';
+	const kebab = name
+		.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)
+		.toLowerCase();
+	if (
+		!name.startsWith('-') &&
+		!name.includes('-') &&
+		VENDOR_PREFIX_RE.test(kebab)
+	) {
+		return `-${kebab}`;
+	}
+	return kebab;
+}
+
+export function kebabToCamelCSS(name: string): string {
+	if (name.startsWith('--')) return name;
+	if (name === 'float') return 'cssFloat';
+	const trimmed = name.startsWith('-ms-') ? name.slice(1) : name;
+	return trimmed.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+}
+
+function makeRect(
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+): VirtualDOMRect {
+	const w = Math.max(0, width);
+	const h = Math.max(0, height);
+	return Object.freeze({
+		x,
+		y,
+		width: w,
+		height: h,
+		top: y,
+		left: x,
+		right: x + w,
+		bottom: y + h,
+	});
+}
+
+function zeroRect(): VirtualDOMRect {
+	return makeRect(0, 0, 0, 0);
+}
+
+function intersectRects(a: VirtualDOMRect, b: VirtualDOMRect): VirtualDOMRect {
+	const left = Math.max(a.left, b.left);
+	const top = Math.max(a.top, b.top);
+	const right = Math.min(a.right, b.right);
+	const bottom = Math.min(a.bottom, b.bottom);
+	if (right < left || bottom < top) {
+		return zeroRect();
+	}
+	return makeRect(left, top, right - left, bottom - top);
+}
+
+function rectsOverlapOrTouch(a: VirtualDOMRect, b: VirtualDOMRect): boolean {
+	return (
+		a.left <= b.right &&
+		a.right >= b.left &&
+		a.top <= b.bottom &&
+		a.bottom >= b.top
+	);
+}
+
+function nowMs(): number {
+	return typeof performance !== 'undefined' &&
+		typeof performance.now === 'function'
+		? performance.now()
+		: Date.now();
+}
+
+// ---------------------------------------------------------------------------
+// VirtualCSSStyleDeclaration (with camelCase / kebab-case Proxy support)
+// ---------------------------------------------------------------------------
+
+interface StoredCSSProperty {
+	value: string;
+	priority: string;
+}
+
+const STYLE_DECL_METHODS_AND_PROPS = new Set<string | symbol>([
+	'cssText',
+	'length',
+	'parentRule',
+	'cssFloat',
+	'item',
+	'getPropertyValue',
+	'getPropertyPriority',
+	'setProperty',
+	'removeProperty',
+	'constructor',
+	Symbol.iterator,
+	Symbol.toStringTag,
+]);
+
+export class VirtualCSSStyleDeclaration {
+	private _props = new Map<string, StoredCSSProperty>();
+	private _parentRule: VirtualCSSRule | null;
+	private _onChange: (() => void) | null;
+
+	[index: number]: string;
+	[property: string]: unknown;
+
+	constructor(
+		parentRule: VirtualCSSRule | null = null,
+		initialCssText = '',
+		onChange: (() => void) | null = null,
+	) {
+		this._parentRule = parentRule;
+		this._onChange = onChange;
+		if (initialCssText) {
+			this._applyCssText(initialCssText, false);
+		}
+
+		return new Proxy(this, {
+			get(target, prop, _receiver) {
+				if (typeof prop === 'symbol') {
+					const val = Reflect.get(target, prop, target);
+					return typeof val === 'function' ? val.bind(target) : val;
+				}
+				if (prop.startsWith('_') || STYLE_DECL_METHODS_AND_PROPS.has(prop)) {
+					const val = Reflect.get(target, prop, target);
+					return typeof val === 'function' ? val.bind(target) : val;
+				}
+				if (/^(0|[1-9]\d*)$/.test(prop)) {
+					const idx = Number(prop);
+					return idx < target.length ? target.item(idx) : undefined;
+				}
+				const kebab = camelToKebabCSS(prop);
+				return target.getPropertyValue(kebab);
+			},
+			set(target, prop, value, _receiver) {
+				if (typeof prop === 'symbol') {
+					return Reflect.set(target, prop, value, target);
+				}
+				if (prop.startsWith('_') || prop === 'cssText' || prop === 'cssFloat') {
+					return Reflect.set(target, prop, value, target);
+				}
+				if (prop === 'length' || prop === 'parentRule') {
+					return false;
+				}
+				const kebab = camelToKebabCSS(prop);
+				if (value === null || value === undefined || value === '') {
+					target.removeProperty(kebab);
+				} else {
+					const raw = String(value).trim();
+					if (raw.toLowerCase().endsWith('!important')) {
+						const val = raw.slice(0, -10).trim();
+						target.setProperty(kebab, val, 'important');
+					} else {
+						target.setProperty(kebab, raw);
+					}
+				}
+				return true;
+			},
+			has(target, prop) {
+				if (typeof prop === 'symbol') return Reflect.has(target, prop);
+				if (STYLE_DECL_METHODS_AND_PROPS.has(prop)) return true;
+				if (/^(0|[1-9]\d*)$/.test(prop)) {
+					return Number(prop) < target.length;
+				}
+				return target._props.has(camelToKebabCSS(prop));
+			},
+			ownKeys(target) {
+				const keys: string[] = [];
+				for (let i = 0; i < target._props.size; i++) {
+					keys.push(String(i));
+				}
+				for (const name of target._props.keys()) {
+					keys.push(kebabToCamelCSS(name));
+				}
+				return keys;
+			},
+		});
+	}
+
+	get [Symbol.toStringTag](): string {
+		return 'CSSStyleDeclaration';
+	}
+
+	get parentRule(): VirtualCSSRule | null {
+		return this._parentRule;
+	}
+
+	get length(): number {
+		return this._props.size;
+	}
+
+	get cssFloat(): string {
+		return this.getPropertyValue('float');
+	}
+
+	set cssFloat(value: string) {
+		if (!value) {
+			this.removeProperty('float');
+		} else {
+			this.setProperty('float', String(value));
+		}
+	}
+
+	get cssText(): string {
+		const parts: string[] = [];
+		for (const [prop, entry] of this._props) {
+			const suffix = entry.priority === 'important' ? ' !important' : '';
+			parts.push(`${prop}: ${entry.value}${suffix};`);
+		}
+		return parts.join(' ');
+	}
+
+	set cssText(value: string) {
+		this._applyCssText(String(value ?? ''), true);
+	}
+
+	private _applyCssText(text: string, notify: boolean): void {
+		this._props.clear();
+		const decls = parseDeclarations(text);
+		for (const decl of decls) {
+			if (!decl.property || !decl.value) continue;
+			const key = decl.property.startsWith('--')
+				? decl.property
+				: decl.property.toLowerCase();
+			this._props.set(key, {
+				value: decl.value,
+				priority: decl.important ? 'important' : '',
+			});
+		}
+		if (notify && this._onChange) this._onChange();
+	}
+
+	item(index: number): string {
+		const idx = Math.trunc(Number(index));
+		if (idx < 0 || idx >= this._props.size) return '';
+		let i = 0;
+		for (const key of this._props.keys()) {
+			if (i === idx) return key;
+			i++;
+		}
+		return '';
+	}
+
+	getPropertyValue(property: string): string {
+		const key = camelToKebabCSS(String(property));
+		return this._props.get(key)?.value ?? '';
+	}
+
+	getPropertyPriority(property: string): string {
+		const key = camelToKebabCSS(String(property));
+		return this._props.get(key)?.priority ?? '';
+	}
+
+	setProperty(property: string, value: string | null, priority = ''): void {
+		const key = camelToKebabCSS(String(property));
+		if (!key) return;
+		if (value === null || value === undefined || String(value).trim() === '') {
+			this.removeProperty(key);
+			return;
+		}
+		const normPriority =
+			String(priority).trim().toLowerCase() === 'important' ? 'important' : '';
+		this._props.set(key, {
+			value: String(value).trim(),
+			priority: normPriority,
+		});
+		if (this._onChange) this._onChange();
+	}
+
+	removeProperty(property: string): string {
+		const key = camelToKebabCSS(String(property));
+		const existing = this._props.get(key);
+		if (!existing) return '';
+		this._props.delete(key);
+		if (this._onChange) this._onChange();
+		return existing.value;
+	}
+
+	*[Symbol.iterator](): IterableIterator<string> {
+		for (const key of this._props.keys()) {
+			yield key;
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualMediaList
+// ---------------------------------------------------------------------------
+
+export class VirtualMediaList {
+	private _items: string[] = [];
+
+	constructor(mediaText = '') {
+		this.mediaText = mediaText;
+	}
+
+	get length(): number {
+		return this._items.length;
+	}
+
+	get mediaText(): string {
+		return this._items.join(', ');
+	}
+
+	set mediaText(value: string) {
+		this._items = String(value ?? '')
+			.split(',')
+			.map((s) => s.trim())
+			.filter((s) => s.length > 0);
+	}
+
+	item(index: number): string | null {
+		const idx = Math.trunc(Number(index));
+		return idx >= 0 && idx < this._items.length ? this._items[idx] : null;
+	}
+
+	appendMedium(medium: string): void {
+		const clean = String(medium).trim();
+		if (!clean) return;
+		if (!this._items.includes(clean)) {
+			this._items.push(clean);
+		}
+	}
+
+	deleteMedium(medium: string): void {
+		const clean = String(medium).trim();
+		const idx = this._items.indexOf(clean);
+		if (idx !== -1) {
+			this._items.splice(idx, 1);
+		}
+	}
+
+	toString(): string {
+		return this.mediaText;
+	}
+
+	*[Symbol.iterator](): IterableIterator<string> {
+		for (const item of this._items) {
+			yield item;
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualCSSRule, VirtualCSSStyleRule, VirtualCSSMediaRule, VirtualCSSStyleSheet
+// ---------------------------------------------------------------------------
+
+export abstract class VirtualCSSRule {
+	static readonly STYLE_RULE = 1;
+	static readonly CHARSET_RULE = 2;
+	static readonly IMPORT_RULE = 3;
+	static readonly MEDIA_RULE = 4;
+	static readonly FONT_FACE_RULE = 5;
+	static readonly PAGE_RULE = 6;
+	static readonly KEYFRAMES_RULE = 7;
+	static readonly KEYFRAME_RULE = 8;
+	static readonly NAMESPACE_RULE = 10;
+	static readonly SUPPORTS_RULE = 12;
+
+	abstract readonly type: number;
+	parentRule: VirtualCSSRule | null = null;
+	parentStyleSheet: VirtualCSSStyleSheet | null = null;
+
+	abstract get cssText(): string;
+}
+
+export class VirtualCSSStyleRule extends VirtualCSSRule {
+	readonly type = VirtualCSSRule.STYLE_RULE;
+	selectorText: string;
+	readonly style: VirtualCSSStyleDeclaration;
+	readonly cssRules: VirtualCSSRule[] = [];
+
+	constructor(selectorText = '', styleText = '') {
+		super();
+		this.selectorText = selectorText.trim();
+		this.style = new VirtualCSSStyleDeclaration(this, styleText);
+	}
+
+	get cssText(): string {
+		const declText = this.style.cssText;
+		const nestedText = this.cssRules.map((r) => r.cssText).join(' ');
+		const body = [declText, nestedText].filter(Boolean).join(' ');
+		return body
+			? `${this.selectorText} { ${body} }`
+			: `${this.selectorText} {}`;
+	}
+
+	insertRule(rule: string, index = 0): number {
+		if (index < 0 || index > this.cssRules.length) {
+			throw new RangeError(
+				`Index ${index} out of bounds (0..${this.cssRules.length})`,
+			);
+		}
+		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
+		this.cssRules.splice(index, 0, parsed);
+		return index;
+	}
+
+	deleteRule(index: number): void {
+		if (index < 0 || index >= this.cssRules.length) {
+			throw new RangeError(
+				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
+			);
+		}
+		const [removed] = this.cssRules.splice(index, 1);
+		removed.parentRule = null;
+		removed.parentStyleSheet = null;
+	}
+}
+
+export class VirtualCSSMediaRule extends VirtualCSSRule {
+	readonly type = VirtualCSSRule.MEDIA_RULE;
+	readonly media: VirtualMediaList;
+	readonly cssRules: VirtualCSSRule[] = [];
+
+	constructor(conditionText = '', rules: VirtualCSSRule[] = []) {
+		super();
+		this.media = new VirtualMediaList(conditionText);
+		for (const r of rules) {
+			r.parentRule = this;
+			this.cssRules.push(r);
+		}
+	}
+
+	get conditionText(): string {
+		return this.media.mediaText;
+	}
+
+	set conditionText(value: string) {
+		this.media.mediaText = String(value ?? '');
+	}
+
+	get cssText(): string {
+		const inner = this.cssRules.map((r) => r.cssText).join(' ');
+		return inner
+			? `@media ${this.conditionText} { ${inner} }`
+			: `@media ${this.conditionText} {}`;
+	}
+
+	insertRule(rule: string, index = 0): number {
+		if (index < 0 || index > this.cssRules.length) {
+			throw new RangeError(
+				`Index ${index} out of bounds (0..${this.cssRules.length})`,
+			);
+		}
+		const parsed = parseSingleRule(rule, this.parentStyleSheet, this);
+		this.cssRules.splice(index, 0, parsed);
+		return index;
+	}
+
+	deleteRule(index: number): void {
+		if (index < 0 || index >= this.cssRules.length) {
+			throw new RangeError(
+				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
+			);
+		}
+		const [removed] = this.cssRules.splice(index, 1);
+		removed.parentRule = null;
+		removed.parentStyleSheet = null;
+	}
+}
+
+export class VirtualCSSGenericRule extends VirtualCSSRule {
+	readonly type: number;
+	private _cssText: string;
+
+	constructor(type: number, cssText: string) {
+		super();
+		this.type = type;
+		this._cssText = cssText;
+	}
+
+	get cssText(): string {
+		return this._cssText;
+	}
+}
+
+function astNodeToVirtualRule(
+	node: CSSRuleNode,
+	sheet: VirtualCSSStyleSheet | null,
+	parentRule: VirtualCSSRule | null,
+): VirtualCSSRule {
+	if (node.type === 'style') {
+		const styleNode = node as CSSStyleRuleNode;
+		const rule = new VirtualCSSStyleRule(styleNode.selectorText);
+		for (const decl of styleNode.declarations) {
+			rule.style.setProperty(
+				decl.property,
+				decl.value,
+				decl.important ? 'important' : '',
+			);
+		}
+		rule.parentStyleSheet = sheet;
+		rule.parentRule = parentRule;
+		return rule;
+	}
+
+	const atNode = node as CSSAtRuleNode;
+	const lowerName = atNode.name.toLowerCase();
+	if (lowerName === 'media') {
+		const mediaRule = new VirtualCSSMediaRule(atNode.prelude);
+		mediaRule.parentStyleSheet = sheet;
+		mediaRule.parentRule = parentRule;
+		if (atNode.block) {
+			for (const child of atNode.block) {
+				mediaRule.cssRules.push(astNodeToVirtualRule(child, sheet, mediaRule));
+			}
+		}
+		return mediaRule;
+	}
+
+	let typeCode: number = VirtualCSSRule.SUPPORTS_RULE;
+	if (lowerName === 'import') typeCode = VirtualCSSRule.IMPORT_RULE;
+	else if (lowerName === 'font-face') typeCode = VirtualCSSRule.FONT_FACE_RULE;
+	else if (lowerName === 'keyframes') typeCode = VirtualCSSRule.KEYFRAMES_RULE;
+	else if (lowerName === 'page') typeCode = VirtualCSSRule.PAGE_RULE;
+	else if (lowerName === 'namespace') typeCode = VirtualCSSRule.NAMESPACE_RULE;
+	else if (lowerName === 'charset') typeCode = VirtualCSSRule.CHARSET_RULE;
+
+	let text = `@${atNode.name}`;
+	if (atNode.prelude) text += ` ${atNode.prelude}`;
+	if (atNode.rawBlock !== null) {
+		text += ` { ${atNode.rawBlock.trim()} }`;
+	} else if (atNode.declarations !== null) {
+		const declStr = atNode.declarations
+			.map(
+				(d) => `${d.property}: ${d.value}${d.important ? ' !important' : ''};`,
+			)
+			.join(' ');
+		text += ` { ${declStr} }`;
+	} else if (atNode.block !== null) {
+		const inner = atNode.block
+			.map((child) => astNodeToVirtualRule(child, sheet, parentRule).cssText)
+			.join(' ');
+		text += ` { ${inner} }`;
+	} else {
+		text += ';';
+	}
+
+	const generic = new VirtualCSSGenericRule(typeCode, text);
+	generic.parentStyleSheet = sheet;
+	generic.parentRule = parentRule;
+	return generic;
+}
+
+function parseSingleRule(
+	ruleText: string,
+	sheet: VirtualCSSStyleSheet | null,
+	parentRule: VirtualCSSRule | null,
+): VirtualCSSRule {
+	const ast = parseStylesheet(String(ruleText));
+	if (ast.length === 0) {
+		throw new SyntaxError(`Failed to parse CSS rule: ${ruleText}`);
+	}
+	return astNodeToVirtualRule(ast[0], sheet, parentRule);
+}
+
+export interface VirtualCSSStyleSheetInit {
+	baseURL?: string | null;
+	media?: string | VirtualMediaList;
+	disabled?: boolean;
+	title?: string | null;
+	href?: string | null;
+	ownerRule?: VirtualCSSRule | null;
+}
+
+export class VirtualCSSStyleSheet {
+	readonly type = 'text/css';
+	readonly cssRules: VirtualCSSRule[] = [];
+	disabled: boolean;
+	readonly href: string | null;
+	readonly media: VirtualMediaList;
+	readonly title: string | null;
+	readonly ownerRule: VirtualCSSRule | null;
+	readonly baseURL: string | null;
+
+	constructor(options: VirtualCSSStyleSheetInit = {}) {
+		this.disabled = Boolean(options.disabled);
+		this.href = options.href ?? null;
+		this.title = options.title ?? null;
+		this.ownerRule = options.ownerRule ?? null;
+		this.baseURL = options.baseURL ?? null;
+		if (options.media instanceof VirtualMediaList) {
+			this.media = options.media;
+		} else {
+			this.media = new VirtualMediaList(options.media ?? '');
+		}
+	}
+
+	get rules(): VirtualCSSRule[] {
+		return this.cssRules;
+	}
+
+	insertRule(rule: string, index = 0): number {
+		if (index < 0 || index > this.cssRules.length) {
+			throw new RangeError(
+				`Index ${index} out of bounds (0..${this.cssRules.length})`,
+			);
+		}
+		const parsed = parseSingleRule(rule, this, null);
+		this.cssRules.splice(index, 0, parsed);
+		return index;
+	}
+
+	deleteRule(index: number): void {
+		if (index < 0 || index >= this.cssRules.length) {
+			throw new RangeError(
+				`Index ${index} out of bounds (0..${this.cssRules.length - 1})`,
+			);
+		}
+		const [removed] = this.cssRules.splice(index, 1);
+		removed.parentStyleSheet = null;
+		removed.parentRule = null;
+	}
+
+	addRule(selector = '', style = '', index = this.cssRules.length): number {
+		this.insertRule(`${selector} { ${style} }`, index);
+		return -1;
+	}
+
+	removeRule(index = 0): void {
+		this.deleteRule(index);
+	}
+
+	replaceSync(text: string): void {
+		for (const existing of this.cssRules) {
+			existing.parentStyleSheet = null;
+			existing.parentRule = null;
+		}
+		this.cssRules.length = 0;
+		const ast = parseStylesheet(String(text ?? ''));
+		for (const node of ast) {
+			this.cssRules.push(astNodeToVirtualRule(node, this, null));
+		}
+	}
+
+	replace(text: string): Promise<VirtualCSSStyleSheet> {
+		try {
+			this.replaceSync(text);
+			return Promise.resolve(this);
+		} catch (err) {
+			return Promise.reject(err);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualCSS namespace (escape, supports)
+// ---------------------------------------------------------------------------
+
+const KNOWN_CSS_PROPERTIES = new Set([
+	'accent-color',
+	'align-content',
+	'align-items',
+	'align-self',
+	'all',
+	'animation',
+	'animation-delay',
+	'animation-direction',
+	'animation-duration',
+	'animation-fill-mode',
+	'animation-iteration-count',
+	'animation-name',
+	'animation-play-state',
+	'animation-timing-function',
+	'appearance',
+	'aspect-ratio',
+	'backdrop-filter',
+	'backface-visibility',
+	'background',
+	'background-attachment',
+	'background-blend-mode',
+	'background-clip',
+	'background-color',
+	'background-image',
+	'background-origin',
+	'background-position',
+	'background-repeat',
+	'background-size',
+	'block-size',
+	'border',
+	'border-block',
+	'border-bottom',
+	'border-collapse',
+	'border-color',
+	'border-inline',
+	'border-left',
+	'border-radius',
+	'border-right',
+	'border-spacing',
+	'border-style',
+	'border-top',
+	'border-width',
+	'bottom',
+	'box-shadow',
+	'box-sizing',
+	'caret-color',
+	'clear',
+	'clip',
+	'clip-path',
+	'color',
+	'color-scheme',
+	'column-gap',
+	'columns',
+	'contain',
+	'container',
+	'container-name',
+	'container-type',
+	'content',
+	'cursor',
+	'direction',
+	'display',
+	'fill',
+	'filter',
+	'flex',
+	'flex-basis',
+	'flex-direction',
+	'flex-flow',
+	'flex-grow',
+	'flex-shrink',
+	'flex-wrap',
+	'float',
+	'font',
+	'font-family',
+	'font-feature-settings',
+	'font-size',
+	'font-stretch',
+	'font-style',
+	'font-variant',
+	'font-variation-settings',
+	'font-weight',
+	'gap',
+	'grid',
+	'grid-area',
+	'grid-auto-columns',
+	'grid-auto-flow',
+	'grid-auto-rows',
+	'grid-column',
+	'grid-row',
+	'grid-template',
+	'grid-template-areas',
+	'grid-template-columns',
+	'grid-template-rows',
+	'height',
+	'inline-size',
+	'inset',
+	'isolation',
+	'justify-content',
+	'justify-items',
+	'justify-self',
+	'left',
+	'letter-spacing',
+	'line-height',
+	'list-style',
+	'list-style-type',
+	'margin',
+	'margin-block',
+	'margin-bottom',
+	'margin-inline',
+	'margin-left',
+	'margin-right',
+	'margin-top',
+	'mask',
+	'max-block-size',
+	'max-height',
+	'max-inline-size',
+	'max-width',
+	'min-block-size',
+	'min-height',
+	'min-inline-size',
+	'min-width',
+	'mix-blend-mode',
+	'object-fit',
+	'object-position',
+	'opacity',
+	'order',
+	'outline',
+	'outline-color',
+	'outline-offset',
+	'outline-style',
+	'outline-width',
+	'overflow',
+	'overflow-wrap',
+	'overflow-x',
+	'overflow-y',
+	'overscroll-behavior',
+	'padding',
+	'padding-block',
+	'padding-bottom',
+	'padding-inline',
+	'padding-left',
+	'padding-right',
+	'padding-top',
+	'perspective',
+	'place-content',
+	'place-items',
+	'place-self',
+	'pointer-events',
+	'position',
+	'resize',
+	'right',
+	'rotate',
+	'row-gap',
+	'scale',
+	'scroll-behavior',
+	'scroll-margin',
+	'scroll-padding',
+	'scroll-snap-align',
+	'scroll-snap-type',
+	'stroke',
+	'stroke-width',
+	'tab-size',
+	'table-layout',
+	'text-align',
+	'text-decoration',
+	'text-indent',
+	'text-overflow',
+	'text-shadow',
+	'text-transform',
+	'top',
+	'touch-action',
+	'transform',
+	'transform-origin',
+	'transition',
+	'transition-delay',
+	'transition-duration',
+	'transition-property',
+	'transition-timing-function',
+	'translate',
+	'unicode-bidi',
+	'user-select',
+	'vertical-align',
+	'visibility',
+	'white-space',
+	'width',
+	'will-change',
+	'word-break',
+	'word-spacing',
+	'writing-mode',
+	'z-index',
+	'zoom',
+]);
+
+const DISPLAY_VALUES = new Set([
+	'block',
+	'inline',
+	'inline-block',
+	'flex',
+	'inline-flex',
+	'grid',
+	'inline-grid',
+	'flow-root',
+	'none',
+	'contents',
+	'table',
+	'table-row',
+	'table-cell',
+	'list-item',
+]);
+
+function hasBalancedDelimiters(input: string): boolean {
+	let parens = 0;
+	let brackets = 0;
+	let quote: string | null = null;
+	for (let i = 0; i < input.length; i++) {
+		const ch = input[i];
+		if (quote) {
+			if (ch === '\\') {
+				i++;
+			} else if (ch === quote) {
+				quote = null;
+			}
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+		} else if (ch === '(') {
+			parens++;
+		} else if (ch === ')') {
+			parens--;
+			if (parens < 0) return false;
+		} else if (ch === '[') {
+			brackets++;
+		} else if (ch === ']') {
+			brackets--;
+			if (brackets < 0) return false;
+		} else if (ch === '{' || ch === '}' || ch === ';') {
+			return false;
+		}
+	}
+	return quote === null && parens === 0 && brackets === 0;
+}
+
+function supportsPropertyValue(property: string, value: string): boolean {
+	const prop = String(property).trim();
+	const val = String(value).trim();
+	if (!prop || !val) return false;
+	if (!hasBalancedDelimiters(val)) return false;
+
+	if (prop.startsWith('--')) {
+		return prop.length > 2 && !/\s/.test(prop);
+	}
+
+	const lowerProp = prop.toLowerCase();
+	const unprefixed = lowerProp.replace(/^-(webkit|moz|ms|o)-/, '');
+	if (
+		!KNOWN_CSS_PROPERTIES.has(lowerProp) &&
+		!KNOWN_CSS_PROPERTIES.has(unprefixed)
+	) {
+		return false;
+	}
+
+	const lowerVal = val.toLowerCase().replace(/\s*!important\s*$/, '');
+	if (!lowerVal) return false;
+	if (
+		lowerVal === 'initial' ||
+		lowerVal === 'inherit' ||
+		lowerVal === 'unset' ||
+		lowerVal === 'revert' ||
+		lowerVal.includes('var(')
+	) {
+		return true;
+	}
+
+	if (lowerProp === 'display') {
+		return DISPLAY_VALUES.has(lowerVal);
+	}
+	return true;
+}
+
+function splitTopLevelKeyword(input: string, keyword: 'and' | 'or'): string[] {
+	const parts: string[] = [];
+	let depth = 0;
+	let start = 0;
+	const kw = ` ${keyword} `;
+	const lower = input.toLowerCase();
+	for (let i = 0; i < input.length; i++) {
+		const ch = input[i];
+		if (ch === '(') depth++;
+		else if (ch === ')') depth = Math.max(0, depth - 1);
+		else if (depth === 0 && lower.startsWith(kw, i)) {
+			parts.push(input.slice(start, i).trim());
+			i += kw.length - 1;
+			start = i + 1;
+		}
+	}
+	if (parts.length > 0) {
+		parts.push(input.slice(start).trim());
+	}
+	return parts;
+}
+
+function evaluateSupportsCondition(raw: string): boolean {
+	const expr = raw.trim();
+	if (!expr) return false;
+
+	const orParts = splitTopLevelKeyword(expr, 'or');
+	if (orParts.length > 1) {
+		return orParts.some((part) => evaluateSupportsCondition(part));
+	}
+
+	const andParts = splitTopLevelKeyword(expr, 'and');
+	if (andParts.length > 1) {
+		return andParts.every((part) => evaluateSupportsCondition(part));
+	}
+
+	if (/^not\s+/i.test(expr)) {
+		return !evaluateSupportsCondition(expr.replace(/^not\s+/i, ''));
+	}
+
+	if (/^selector\s*\(/i.test(expr) && expr.endsWith(')')) {
+		const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();
+		return inner.length > 0 && hasBalancedDelimiters(inner);
+	}
+
+	if (expr.startsWith('(') && expr.endsWith(')')) {
+		const inner = expr.slice(1, -1).trim();
+		if (
+			inner.startsWith('(') ||
+			/^not\s+/i.test(inner) ||
+			splitTopLevelKeyword(inner, 'and').length > 1 ||
+			splitTopLevelKeyword(inner, 'or').length > 1
+		) {
+			return evaluateSupportsCondition(inner);
+		}
+		const colonIdx = inner.indexOf(':');
+		if (colonIdx === -1) return false;
+		return supportsPropertyValue(
+			inner.slice(0, colonIdx),
+			inner.slice(colonIdx + 1),
+		);
+	}
+
+	const colonIdx = expr.indexOf(':');
+	if (colonIdx !== -1) {
+		return supportsPropertyValue(
+			expr.slice(0, colonIdx),
+			expr.slice(colonIdx + 1),
+		);
+	}
+
+	return false;
+}
+
+export const VirtualCSS = {
+	escape(value: string): string {
+		const str = String(value);
+		const length = str.length;
+		let result = '';
+		const firstCodeUnit = length > 0 ? str.charCodeAt(0) : -1;
+
+		for (let i = 0; i < length; i++) {
+			const codeUnit = str.charCodeAt(i);
+			if (codeUnit === 0x0000) {
+				result += '\uFFFD';
+				continue;
+			}
+			if (
+				(codeUnit >= 0x0001 && codeUnit <= 0x001f) ||
+				codeUnit === 0x007f ||
+				(i === 0 && codeUnit >= 0x0030 && codeUnit <= 0x0039) ||
+				(i === 1 &&
+					codeUnit >= 0x0030 &&
+					codeUnit <= 0x0039 &&
+					firstCodeUnit === 0x002d)
+			) {
+				result += `\\${codeUnit.toString(16)} `;
+				continue;
+			}
+			if (i === 0 && length === 1 && codeUnit === 0x002d) {
+				result += '\\-';
+				continue;
+			}
+			if (
+				codeUnit >= 0x0080 ||
+				codeUnit === 0x002d ||
+				codeUnit === 0x005f ||
+				(codeUnit >= 0x0030 && codeUnit <= 0x0039) ||
+				(codeUnit >= 0x0041 && codeUnit <= 0x005a) ||
+				(codeUnit >= 0x0061 && codeUnit <= 0x007a)
+			) {
+				result += str.charAt(i);
+				continue;
+			}
+			result += `\\${str.charAt(i)}`;
+		}
+		return result;
+	},
+
+	supports(conditionOrProperty: string, value?: string): boolean {
+		if (arguments.length >= 2 && value !== undefined) {
+			return supportsPropertyValue(conditionOrProperty, value);
+		}
+		return evaluateSupportsCondition(String(conditionOrProperty));
+	},
+};
+
+// ---------------------------------------------------------------------------
+// VirtualMediaQueryList & Media Query Evaluator
+// ---------------------------------------------------------------------------
+
+export interface VirtualViewportMediaEnv extends ViewportMediaEnv {
+	reducedMotion?: 'reduce' | 'no-preference';
+	devicePixelRatio?: number;
+	pointer?: 'none' | 'coarse' | 'fine';
+	hover?: 'none' | 'hover';
+}
+
+const DEFAULT_MQ_ENV: Required<VirtualViewportMediaEnv> = {
+	width: 1280,
+	height: 720,
+	colorScheme: 'light',
+	mediaType: 'screen',
+	reducedMotion: 'no-preference',
+	devicePixelRatio: 1,
+	pointer: 'fine',
+	hover: 'hover',
+};
+
+function parseCssLengthPx(raw: string): number | null {
+	const match = raw.trim().match(/^(-?\d+(?:\.\d+)?)(px|em|rem)?$/i);
+	if (!match) return null;
+	const num = Number(match[1]);
+	const unit = (match[2] ?? 'px').toLowerCase();
+	if (unit === 'em' || unit === 'rem') return num * 16;
+	return num;
+}
+
+function evaluateMediaFeature(
+	expr: string,
+	env: Required<VirtualViewportMediaEnv>,
+): boolean {
+	const clean = expr.trim().toLowerCase();
+
+	// Modern range syntax: e.g. "width >= 600px" or "width < 800px"
+	const rangeMatch = clean.match(
+		/^(width|height)\s*(<=|>=|<|>|=)\s*(-?\d+(?:\.\d+)?(?:px|em|rem)?)$/,
+	);
+	if (rangeMatch) {
+		const actual = rangeMatch[1] === 'width' ? env.width : env.height;
+		const op = rangeMatch[2];
+		const target = parseCssLengthPx(rangeMatch[3]);
+		if (target === null) return false;
+		if (op === '<=') return actual <= target;
+		if (op === '>=') return actual >= target;
+		if (op === '<') return actual < target;
+		if (op === '>') return actual > target;
+		return actual === target;
+	}
+
+	const colonIdx = clean.indexOf(':');
+	if (colonIdx === -1) {
+		// Boolean feature query, e.g. "(color)" or "(hover)"
+		if (clean === 'color') return true;
+		if (clean === 'hover') return env.hover === 'hover';
+		if (clean === 'pointer') return env.pointer !== 'none';
+		return false;
+	}
+
+	const feature = clean.slice(0, colonIdx).trim();
+	const val = clean.slice(colonIdx + 1).trim();
+
+	switch (feature) {
+		case 'min-width': {
+			const px = parseCssLengthPx(val);
+			return px !== null && env.width >= px;
+		}
+		case 'max-width': {
+			const px = parseCssLengthPx(val);
+			return px !== null && env.width <= px;
+		}
+		case 'width': {
+			const px = parseCssLengthPx(val);
+			return px !== null && env.width === px;
+		}
+		case 'min-height': {
+			const px = parseCssLengthPx(val);
+			return px !== null && env.height >= px;
+		}
+		case 'max-height': {
+			const px = parseCssLengthPx(val);
+			return px !== null && env.height <= px;
+		}
+		case 'height': {
+			const px = parseCssLengthPx(val);
+			return px !== null && env.height === px;
+		}
+		case 'orientation':
+			if (val === 'portrait') return env.height >= env.width;
+			if (val === 'landscape') return env.width > env.height;
+			return false;
+		case 'prefers-color-scheme':
+			return val === env.colorScheme;
+		case 'prefers-reduced-motion':
+			return val === env.reducedMotion;
+		case 'pointer':
+			return val === env.pointer;
+		case 'hover':
+			return val === env.hover;
+		case 'min-resolution': {
+			const m = val.match(/^(\d+(?:\.\d+)?)(dppx|x|dpi)$/);
+			if (!m) return false;
+			const num = Number(m[1]);
+			const dppx = m[2] === 'dpi' ? num / 96 : num;
+			return env.devicePixelRatio >= dppx;
+		}
+		case 'max-resolution': {
+			const m = val.match(/^(\d+(?:\.\d+)?)(dppx|x|dpi)$/);
+			if (!m) return false;
+			const num = Number(m[1]);
+			const dppx = m[2] === 'dpi' ? num / 96 : num;
+			return env.devicePixelRatio <= dppx;
+		}
+		default:
+			return false;
+	}
+}
+
+export function evaluateMediaQueryString(
+	query: string,
+	viewport: Partial<VirtualViewportMediaEnv> = {},
+): boolean {
+	const env: Required<VirtualViewportMediaEnv> = {
+		...DEFAULT_MQ_ENV,
+		...viewport,
+	};
+	const trimmed = String(query ?? '').trim();
+	if (!trimmed) return true;
+
+	const branches = trimmed.split(',');
+	for (const rawBranch of branches) {
+		let branch = rawBranch.trim();
+		if (!branch) continue;
+
+		let negate = false;
+		if (/^not\s+/i.test(branch)) {
+			negate = true;
+			branch = branch.replace(/^not\s+/i, '').trim();
+		} else if (/^only\s+/i.test(branch)) {
+			branch = branch.replace(/^only\s+/i, '').trim();
+		}
+
+		const parts = branch.split(/\s+and\s+/i);
+		let ok = true;
+		for (const part of parts) {
+			const p = part.trim();
+			if (!p) continue;
+			if (p.startsWith('(') && p.endsWith(')')) {
+				if (!evaluateMediaFeature(p.slice(1, -1), env)) {
+					ok = false;
+					break;
+				}
+			} else {
+				const lower = p.toLowerCase();
+				if (lower === 'all') {
+					continue;
+				} else if (lower === 'screen' || lower === 'print') {
+					if (env.mediaType !== lower) {
+						ok = false;
+						break;
+					}
+				} else {
+					ok = false;
+					break;
+				}
+			}
+		}
+
+		if (negate) ok = !ok;
+		if (ok) return true;
+	}
+
+	return false;
+}
+
+export class VirtualMediaQueryListEvent extends VirtualEvent {
+	readonly media: string;
+	readonly matches: boolean;
+
+	constructor(type: string, init: { media?: string; matches?: boolean } = {}) {
+		super(type);
+		this.media = init.media ?? '';
+		this.matches = Boolean(init.matches);
+	}
+}
+
+export type VirtualMediaQueryListListener = (
+	event: VirtualMediaQueryListEvent,
+) => void;
+
+export class VirtualMediaQueryList extends VirtualEventTarget {
+	readonly media: string;
+	private _matches: boolean;
+	onchange: VirtualMediaQueryListListener | null = null;
+
+	constructor(
+		media: string,
+		initialViewport?: Partial<VirtualViewportMediaEnv>,
+	) {
+		super();
+		this.media = String(media);
+		this._matches = evaluateMediaQueryString(this.media, initialViewport);
+	}
+
+	get matches(): boolean {
+		return this._matches;
+	}
+
+	addListener(callback: VirtualMediaQueryListListener | null): void {
+		if (!callback) return;
+		this.addEventListener('change', callback as (e: VirtualEvent) => void);
+	}
+
+	removeListener(callback: VirtualMediaQueryListListener | null): void {
+		if (!callback) return;
+		this.removeEventListener('change', callback as (e: VirtualEvent) => void);
+	}
+
+	evaluate(viewport: Partial<VirtualViewportMediaEnv>): boolean {
+		const nextMatches = evaluateMediaQueryString(this.media, viewport);
+		if (nextMatches !== this._matches) {
+			this._matches = nextMatches;
+			const ev = new VirtualMediaQueryListEvent('change', {
+				media: this.media,
+				matches: nextMatches,
+			});
+			if (typeof this.onchange === 'function') {
+				this.onchange.call(this, ev);
+			}
+			this.dispatchEvent(ev);
+		}
+		return this._matches;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualFontFace & VirtualFontFaceSet
+// ---------------------------------------------------------------------------
+
+export type VirtualFontFaceLoadStatus =
+	'unloaded' | 'loading' | 'loaded' | 'error';
+
+export interface VirtualFontFaceDescriptors {
+	style?: string;
+	weight?: string;
+	stretch?: string;
+	unicodeRange?: string;
+	variant?: string;
+	featureSettings?: string;
+	variationSettings?: string;
+	display?: string;
+	ascentOverride?: string;
+	descentOverride?: string;
+	lineGapOverride?: string;
+	sizeAdjust?: string;
+}
+
+function normalizeFontFamily(family: string): string {
+	return family
+		.trim()
+		.replace(/^['"]|['"]$/g, '')
+		.toLowerCase();
+}
+
+export class VirtualFontFace {
+	family: string;
+	readonly source: string | ArrayBuffer | ArrayBufferView;
+	style: string;
+	weight: string;
+	stretch: string;
+	unicodeRange: string;
+	variant: string;
+	featureSettings: string;
+	variationSettings: string;
+	display: string;
+	ascentOverride: string;
+	descentOverride: string;
+	lineGapOverride: string;
+	sizeAdjust: string;
+
+	private _status: VirtualFontFaceLoadStatus = 'unloaded';
+	private _resolveLoaded!: (face: VirtualFontFace) => void;
+	private _rejectLoaded!: (reason: unknown) => void;
+	readonly loaded: Promise<VirtualFontFace>;
+
+	constructor(
+		family: string,
+		source: string | ArrayBuffer | ArrayBufferView,
+		descriptors: VirtualFontFaceDescriptors = {},
+	) {
+		this.family = String(family);
+		this.source = source;
+		this.style = descriptors.style ?? 'normal';
+		this.weight = descriptors.weight ?? 'normal';
+		this.stretch = descriptors.stretch ?? 'normal';
+		this.unicodeRange = descriptors.unicodeRange ?? 'U+0-10FFFF';
+		this.variant = descriptors.variant ?? 'normal';
+		this.featureSettings = descriptors.featureSettings ?? 'normal';
+		this.variationSettings = descriptors.variationSettings ?? 'normal';
+		this.display = descriptors.display ?? 'auto';
+		this.ascentOverride = descriptors.ascentOverride ?? 'normal';
+		this.descentOverride = descriptors.descentOverride ?? 'normal';
+		this.lineGapOverride = descriptors.lineGapOverride ?? 'normal';
+		this.sizeAdjust = descriptors.sizeAdjust ?? '100%';
+
+		this.loaded = new Promise<VirtualFontFace>((resolve, reject) => {
+			this._resolveLoaded = resolve;
+			this._rejectLoaded = reject;
+		});
+		// Prevent unhandled rejection when a caller inspects status without awaiting .loaded
+		this.loaded.catch(() => {});
+	}
+
+	get status(): VirtualFontFaceLoadStatus {
+		return this._status;
+	}
+
+	load(): Promise<VirtualFontFace> {
+		if (this._status === 'loaded' || this._status === 'error') {
+			return this.loaded;
+		}
+		this._status = 'loading';
+
+		const isInvalidString =
+			typeof this.source === 'string' && this.source.trim().length === 0;
+		const isInvalidBuffer =
+			this.source instanceof ArrayBuffer && this.source.byteLength === 0;
+		const isInvalidView =
+			ArrayBuffer.isView(this.source) && this.source.byteLength === 0;
+
+		if (isInvalidString || isInvalidBuffer || isInvalidView) {
+			this._status = 'error';
+			this._rejectLoaded(
+				new Error(`NetworkError: Failed to load font "${this.family}"`),
+			);
+			return this.loaded;
+		}
+
+		this._status = 'loaded';
+		this._resolveLoaded(this);
+		return this.loaded;
+	}
+}
+
+const GENERIC_FONT_FAMILIES = new Set([
+	'serif',
+	'sans-serif',
+	'monospace',
+	'cursive',
+	'fantasy',
+	'system-ui',
+	'ui-serif',
+	'ui-sans-serif',
+	'ui-monospace',
+	'ui-rounded',
+]);
+
+function extractFontFamiliesFromShorthand(fontSpec: string): string[] {
+	// Parse CSS font shorthand such as 'italic bold 16px/1.4 "Inter", sans-serif'
+	const cleaned = String(fontSpec).trim();
+	if (!cleaned) return [];
+	// Locate font-size token (e.g. 16px, 1.2rem, 12pt, medium) and take everything after it
+	const sizeMatch = cleaned.match(
+		/\b(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|ex|ch|cm|mm|in)|xx-small|x-small|small|medium|large|x-large|xx-large)(?:\/\S+)?\s+(.+)$/i,
+	);
+	const familyPart = sizeMatch ? sizeMatch[1] : cleaned;
+	return familyPart
+		.split(',')
+		.map((f) => normalizeFontFamily(f))
+		.filter((f) => f.length > 0);
+}
+
+export class VirtualFontFaceSet extends VirtualEventTarget {
+	private _faces = new Set<VirtualFontFace>();
+	private _status: 'loading' | 'loaded' = 'loaded';
+	private _readyPromise: Promise<VirtualFontFaceSet>;
+
+	onloading: ((event: VirtualEvent) => void) | null = null;
+	onloadingdone: ((event: VirtualEvent) => void) | null = null;
+	onloadingerror: ((event: VirtualEvent) => void) | null = null;
+
+	constructor(initialFaces?: Iterable<VirtualFontFace>) {
+		super();
+		if (initialFaces) {
+			for (const face of initialFaces) {
+				this._faces.add(face);
+			}
+		}
+		this._readyPromise = Promise.resolve(this);
+	}
+
+	get size(): number {
+		return this._faces.size;
+	}
+
+	get status(): 'loading' | 'loaded' {
+		return this._status;
+	}
+
+	get ready(): Promise<VirtualFontFaceSet> {
+		return this._readyPromise;
+	}
+
+	add(font: VirtualFontFace): this {
+		this._faces.add(font);
+		return this;
+	}
+
+	delete(font: VirtualFontFace): boolean {
+		return this._faces.delete(font);
+	}
+
+	clear(): void {
+		this._faces.clear();
+	}
+
+	has(font: VirtualFontFace): boolean {
+		return this._faces.has(font);
+	}
+
+	values(): IterableIterator<VirtualFontFace> {
+		return this._faces.values();
+	}
+
+	keys(): IterableIterator<VirtualFontFace> {
+		return this._faces.keys();
+	}
+
+	entries(): IterableIterator<[VirtualFontFace, VirtualFontFace]> {
+		return this._faces.entries();
+	}
+
+	forEach(
+		callback: (
+			value: VirtualFontFace,
+			key: VirtualFontFace,
+			set: VirtualFontFaceSet,
+		) => void,
+		thisArg?: unknown,
+	): void {
+		for (const face of this._faces) {
+			callback.call(thisArg, face, face, this);
+		}
+	}
+
+	[Symbol.iterator](): IterableIterator<VirtualFontFace> {
+		return this._faces[Symbol.iterator]();
+	}
+
+	private _findMatching(font: string): {
+		families: string[];
+		matches: VirtualFontFace[];
+	} {
+		const families = extractFontFamiliesFromShorthand(font);
+		const familySet = new Set(families);
+		const matches: VirtualFontFace[] = [];
+		for (const face of this._faces) {
+			if (familySet.has(normalizeFontFamily(face.family))) {
+				matches.push(face);
+			}
+		}
+		return { families, matches };
+	}
+
+	check(font: string, _text = ' '): boolean {
+		const { families, matches } = this._findMatching(font);
+		if (families.length === 0) return false;
+		if (matches.length === 0) {
+			return families.every((f) => GENERIC_FONT_FAMILIES.has(f));
+		}
+		return matches.every((face) => face.status === 'loaded');
+	}
+
+	async load(font: string, _text = ' '): Promise<VirtualFontFace[]> {
+		const { matches } = this._findMatching(font);
+		if (matches.length === 0) {
+			return [];
+		}
+
+		this._status = 'loading';
+		const loadingEv = new VirtualEvent('loading');
+		if (typeof this.onloading === 'function') this.onloading(loadingEv);
+		this.dispatchEvent(loadingEv);
+
+		let hadError = false;
+		const loadedFaces: VirtualFontFace[] = [];
+
+		const runPromise = (async () => {
+			for (const face of matches) {
+				try {
+					const loaded = await face.load();
+					loadedFaces.push(loaded);
+				} catch {
+					hadError = true;
+				}
+			}
+			this._status = 'loaded';
+			if (hadError) {
+				const errEv = new VirtualEvent('loadingerror');
+				if (typeof this.onloadingerror === 'function')
+					this.onloadingerror(errEv);
+				this.dispatchEvent(errEv);
+			} else {
+				const doneEv = new VirtualEvent('loadingdone');
+				if (typeof this.onloadingdone === 'function')
+					this.onloadingdone(doneEv);
+				this.dispatchEvent(doneEv);
+			}
+			return this;
+		})();
+
+		this._readyPromise = runPromise;
+		await runPromise;
+		return loadedFaces;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualIntersectionObserver & VirtualIntersectionObserverEntry
+// ---------------------------------------------------------------------------
+
+export interface VirtualIntersectionObserverInit {
+	root?: VirtualElement | null;
+	rootMargin?: string;
+	scrollMargin?: string;
+	threshold?: number | number[];
+	delay?: number;
+}
+
+export class VirtualIntersectionObserverEntry {
+	readonly time: number;
+	readonly rootBounds: VirtualDOMRect | null;
+	readonly boundingClientRect: VirtualDOMRect;
+	readonly intersectionRect: VirtualDOMRect;
+	readonly isIntersecting: boolean;
+	readonly intersectionRatio: number;
+	readonly target: VirtualElement;
+
+	constructor(init: {
+		time: number;
+		rootBounds: VirtualDOMRect | null;
+		boundingClientRect: VirtualDOMRect;
+		intersectionRect: VirtualDOMRect;
+		isIntersecting: boolean;
+		intersectionRatio: number;
+		target: VirtualElement;
+	}) {
+		this.time = init.time;
+		this.rootBounds = init.rootBounds;
+		this.boundingClientRect = init.boundingClientRect;
+		this.intersectionRect = init.intersectionRect;
+		this.isIntersecting = init.isIntersecting;
+		this.intersectionRatio = init.intersectionRatio;
+		this.target = init.target;
+	}
+}
+
+export type VirtualIntersectionObserverCallback = (
+	entries: VirtualIntersectionObserverEntry[],
+	observer: VirtualIntersectionObserver,
+) => void;
+
+interface MarginSpec {
+	value: number;
+	unit: 'px' | '%';
+}
+
+function parseRootMargin(
+	raw = '0px',
+): [MarginSpec, MarginSpec, MarginSpec, MarginSpec] {
+	const tokens = raw.trim().split(/\s+/).filter(Boolean);
+	if (tokens.length === 0 || tokens.length > 4) {
+		throw new SyntaxError(`Invalid rootMargin: "${raw}"`);
+	}
+	const parsed: MarginSpec[] = tokens.map((tok) => {
+		const m = tok.match(/^(-?\d+(?:\.\d+)?)(px|%)$/);
+		if (!m) {
+			throw new SyntaxError(`Invalid rootMargin token: "${tok}"`);
+		}
+		return { value: Number(m[1]), unit: m[2] as 'px' | '%' };
+	});
+	if (parsed.length === 1) {
+		return [parsed[0], parsed[0], parsed[0], parsed[0]];
+	}
+	if (parsed.length === 2) {
+		return [parsed[0], parsed[1], parsed[0], parsed[1]];
+	}
+	if (parsed.length === 3) {
+		return [parsed[0], parsed[1], parsed[2], parsed[1]];
+	}
+	return [parsed[0], parsed[1], parsed[2], parsed[3]];
+}
+
+function formatRootMargin(
+	margins: [MarginSpec, MarginSpec, MarginSpec, MarginSpec],
+): string {
+	return margins.map((m) => `${m.value}${m.unit}`).join(' ');
+}
+
+function expandRectByMargin(
+	rect: VirtualDOMRect,
+	margins: [MarginSpec, MarginSpec, MarginSpec, MarginSpec],
+): VirtualDOMRect {
+	const [topM, rightM, bottomM, leftM] = margins;
+	const top = topM.unit === '%' ? (rect.height * topM.value) / 100 : topM.value;
+	const right =
+		rightM.unit === '%' ? (rect.width * rightM.value) / 100 : rightM.value;
+	const bottom =
+		bottomM.unit === '%' ? (rect.height * bottomM.value) / 100 : bottomM.value;
+	const left =
+		leftM.unit === '%' ? (rect.width * leftM.value) / 100 : leftM.value;
+
+	const newLeft = rect.left - left;
+	const newTop = rect.top - top;
+	const newRight = rect.right + right;
+	const newBottom = rect.bottom + bottom;
+	return makeRect(newLeft, newTop, newRight - newLeft, newBottom - newTop);
+}
+
+interface ObservedIntersectionState {
+	previousThresholdIndex: number;
+	previousIsIntersecting: boolean;
+	hasReported: boolean;
+}
+
+export class VirtualIntersectionObserver {
+	readonly root: VirtualElement | null;
+	readonly rootMargin: string;
+	readonly scrollMargin: string;
+	readonly thresholds: readonly number[];
+	readonly delay: number;
+
+	private _callback: VirtualIntersectionObserverCallback;
+	private _margins: [MarginSpec, MarginSpec, MarginSpec, MarginSpec];
+	private _targets = new Map<VirtualElement, ObservedIntersectionState>();
+	private _records: VirtualIntersectionObserverEntry[] = [];
+
+	constructor(
+		callback: VirtualIntersectionObserverCallback,
+		options: VirtualIntersectionObserverInit = {},
+	) {
+		if (typeof callback !== 'function') {
+			throw new TypeError('IntersectionObserver callback must be a function');
+		}
+		this._callback = callback;
+		this.root = options.root ?? null;
+		this._margins = parseRootMargin(options.rootMargin ?? '0px');
+		this.rootMargin = formatRootMargin(this._margins);
+		this.scrollMargin = formatRootMargin(
+			parseRootMargin(options.scrollMargin ?? '0px'),
+		);
+		this.delay = options.delay ?? 0;
+
+		const rawThresholds = options.threshold ?? 0;
+		const list = Array.isArray(rawThresholds)
+			? rawThresholds.slice()
+			: [rawThresholds];
+		if (list.length === 0) list.push(0);
+		for (const t of list) {
+			if (typeof t !== 'number' || Number.isNaN(t) || t < 0 || t > 1) {
+				throw new RangeError(
+					`IntersectionObserver threshold must be between 0 and 1, got ${t}`,
+				);
+			}
+		}
+		list.sort((a, b) => a - b);
+		this.thresholds = Object.freeze(list);
+	}
+
+	observe(target: VirtualElement): void {
+		if (this._targets.has(target)) return;
+		this._targets.set(target, {
+			previousThresholdIndex: -1,
+			previousIsIntersecting: false,
+			hasReported: false,
+		});
+	}
+
+	unobserve(target: VirtualElement): void {
+		this._targets.delete(target);
+	}
+
+	disconnect(): void {
+		this._targets.clear();
+		this._records.length = 0;
+	}
+
+	takeRecords(): VirtualIntersectionObserverEntry[] {
+		const out = this._records.slice();
+		this._records.length = 0;
+		return out;
+	}
+
+	notifyLayout(
+		rects?:
+			| Map<VirtualElement, VirtualDOMRect>
+			| ((el: VirtualElement) => VirtualDOMRect),
+		rootRect?: VirtualDOMRect | null,
+		options?: { defer?: boolean },
+	): void {
+		if (this._targets.size === 0) return;
+
+		const baseRoot =
+			rootRect !== undefined
+				? rootRect
+				: this.root
+					? this.root.getBoundingClientRect()
+					: makeRect(0, 0, 1280, 720);
+		const expandedRoot = baseRoot
+			? expandRectByMargin(baseRoot, this._margins)
+			: null;
+		const time = nowMs();
+
+		const entries: VirtualIntersectionObserverEntry[] = [];
+
+		for (const [target, state] of this._targets) {
+			const targetRect =
+				typeof rects === 'function'
+					? rects(target)
+					: rects instanceof Map && rects.has(target)
+						? rects.get(target)!
+						: target.getBoundingClientRect();
+
+			let intersectionRect = zeroRect();
+			let isIntersecting = false;
+			let intersectionRatio = 0;
+
+			if (expandedRoot && rectsOverlapOrTouch(targetRect, expandedRoot)) {
+				intersectionRect = intersectRects(targetRect, expandedRoot);
+				const targetArea = targetRect.width * targetRect.height;
+				const intersectionArea =
+					intersectionRect.width * intersectionRect.height;
+				if (targetArea > 0) {
+					intersectionRatio = Math.min(
+						1,
+						Math.max(0, intersectionArea / targetArea),
+					);
+					isIntersecting = intersectionArea > 0;
+				} else {
+					intersectionRatio = 1;
+					isIntersecting = true;
+				}
+			}
+
+			let thresholdIndex = 0;
+			if (!isIntersecting) {
+				thresholdIndex = 0;
+			} else {
+				for (let i = 0; i < this.thresholds.length; i++) {
+					const t = this.thresholds[i];
+					if (t === 1 ? intersectionRatio >= 1 : intersectionRatio >= t) {
+						thresholdIndex = i + 1;
+					}
+				}
+			}
+
+			const changed =
+				!state.hasReported ||
+				thresholdIndex !== state.previousThresholdIndex ||
+				isIntersecting !== state.previousIsIntersecting;
+
+			if (changed) {
+				state.hasReported = true;
+				state.previousThresholdIndex = thresholdIndex;
+				state.previousIsIntersecting = isIntersecting;
+				entries.push(
+					new VirtualIntersectionObserverEntry({
+						time,
+						rootBounds: expandedRoot,
+						boundingClientRect: targetRect,
+						intersectionRect,
+						isIntersecting,
+						intersectionRatio,
+						target,
+					}),
+				);
+			}
+		}
+
+		if (entries.length === 0) return;
+		this._records.push(...entries);
+
+		if (!options?.defer) {
+			const batch = this.takeRecords();
+			if (batch.length > 0) {
+				this._callback(batch, this);
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualResizeObserver & VirtualResizeObserverEntry
+// ---------------------------------------------------------------------------
+
+export interface VirtualResizeObserverSize {
+	readonly inlineSize: number;
+	readonly blockSize: number;
+}
+
+export interface VirtualResizeObserverOptions {
+	box?: 'content-box' | 'border-box' | 'device-pixel-content-box';
+}
+
+export class VirtualResizeObserverEntry {
+	readonly target: VirtualElement;
+	readonly contentRect: VirtualDOMRect;
+	readonly borderBoxSize: readonly VirtualResizeObserverSize[];
+	readonly contentBoxSize: readonly VirtualResizeObserverSize[];
+	readonly devicePixelContentBoxSize: readonly VirtualResizeObserverSize[];
+
+	constructor(
+		target: VirtualElement,
+		contentRect: VirtualDOMRect,
+		devicePixelRatio = 1,
+	) {
+		this.target = target;
+		this.contentRect = contentRect;
+		const boxSize: VirtualResizeObserverSize = Object.freeze({
+			inlineSize: contentRect.width,
+			blockSize: contentRect.height,
+		});
+		const dprBoxSize: VirtualResizeObserverSize = Object.freeze({
+			inlineSize: Math.round(contentRect.width * devicePixelRatio),
+			blockSize: Math.round(contentRect.height * devicePixelRatio),
+		});
+		this.contentBoxSize = Object.freeze([boxSize]);
+		this.borderBoxSize = Object.freeze([boxSize]);
+		this.devicePixelContentBoxSize = Object.freeze([dprBoxSize]);
+	}
+}
+
+export type VirtualResizeObserverCallback = (
+	entries: VirtualResizeObserverEntry[],
+	observer: VirtualResizeObserver,
+) => void;
+
+interface ObservedResizeState {
+	box: 'content-box' | 'border-box' | 'device-pixel-content-box';
+	lastWidth: number;
+	lastHeight: number;
+}
+
+export class VirtualResizeObserver {
+	private _callback: VirtualResizeObserverCallback;
+	private _targets = new Map<VirtualElement, ObservedResizeState>();
+
+	constructor(callback: VirtualResizeObserverCallback) {
+		if (typeof callback !== 'function') {
+			throw new TypeError('ResizeObserver callback must be a function');
+		}
+		this._callback = callback;
+	}
+
+	observe(
+		target: VirtualElement,
+		options: VirtualResizeObserverOptions = {},
+	): void {
+		this._targets.set(target, {
+			box: options.box ?? 'content-box',
+			lastWidth: -1,
+			lastHeight: -1,
+		});
+	}
+
+	unobserve(target: VirtualElement): void {
+		this._targets.delete(target);
+	}
+
+	disconnect(): void {
+		this._targets.clear();
+	}
+
+	notifyResize(
+		targetOrMap: VirtualElement | Map<VirtualElement, Partial<VirtualDOMRect>>,
+		rect?: Partial<VirtualDOMRect>,
+		devicePixelRatio = 1,
+	): void {
+		const entries: VirtualResizeObserverEntry[] = [];
+
+		const processOne = (
+			el: VirtualElement,
+			partial: Partial<VirtualDOMRect>,
+		): void => {
+			const state = this._targets.get(el);
+			if (!state) return;
+			const full = makeRect(
+				partial.x ?? partial.left ?? 0,
+				partial.y ?? partial.top ?? 0,
+				partial.width ?? 0,
+				partial.height ?? 0,
+			);
+			if (full.width !== state.lastWidth || full.height !== state.lastHeight) {
+				state.lastWidth = full.width;
+				state.lastHeight = full.height;
+				entries.push(
+					new VirtualResizeObserverEntry(el, full, devicePixelRatio),
+				);
+			}
+		};
+
+		if (targetOrMap instanceof Map) {
+			for (const [el, partial] of targetOrMap) {
+				processOne(el, partial);
+			}
+		} else {
+			processOne(targetOrMap, rect ?? targetOrMap.getBoundingClientRect());
+		}
+
+		if (entries.length > 0) {
+			this._callback(entries, this);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// VirtualPerformanceObserver & VirtualPerformanceObserverEntryList
+// ---------------------------------------------------------------------------
+
+export interface VirtualPerformanceEntry {
+	readonly name: string;
+	readonly entryType: string;
+	readonly startTime: number;
+	readonly duration: number;
+	toJSON?(): Record<string, unknown>;
+}
+
+export function createVirtualPerformanceEntry(
+	name: string,
+	entryType: string,
+	startTime: number,
+	duration = 0,
+): VirtualPerformanceEntry {
+	const entry: VirtualPerformanceEntry = {
+		name,
+		entryType,
+		startTime,
+		duration,
+		toJSON() {
+			return {
+				name: this.name,
+				entryType: this.entryType,
+				startTime: this.startTime,
+				duration: this.duration,
+			};
+		},
+	};
+	return Object.freeze(entry);
+}
+
+export class VirtualPerformanceObserverEntryList {
+	private _entries: VirtualPerformanceEntry[];
+
+	constructor(entries: VirtualPerformanceEntry[]) {
+		this._entries = entries.slice();
+	}
+
+	getEntries(): VirtualPerformanceEntry[] {
+		return this._entries.slice();
+	}
+
+	getEntriesByType(type: string): VirtualPerformanceEntry[] {
+		return this._entries.filter((e) => e.entryType === type);
+	}
+
+	getEntriesByName(name: string, type?: string): VirtualPerformanceEntry[] {
+		return this._entries.filter(
+			(e) => e.name === name && (type === undefined || e.entryType === type),
+		);
+	}
+}
+
+export interface VirtualPerformanceObserverInit {
+	entryTypes?: string[];
+	type?: string;
+	buffered?: boolean;
+}
+
+export type VirtualPerformanceObserverCallback = (
+	list: VirtualPerformanceObserverEntryList,
+	observer: VirtualPerformanceObserver,
+) => void;
+
+const SUPPORTED_PERFORMANCE_ENTRY_TYPES: readonly string[] = Object.freeze([
+	'element',
+	'event',
+	'first-input',
+	'largest-contentful-paint',
+	'layout-shift',
+	'longtask',
+	'mark',
+	'measure',
+	'navigation',
+	'paint',
+	'resource',
+]);
+
+export class VirtualPerformanceObserver {
+	static readonly supportedEntryTypes: readonly string[] =
+		SUPPORTED_PERFORMANCE_ENTRY_TYPES;
+
+	private _callback: VirtualPerformanceObserverCallback;
+	private _observedTypes = new Set<string>();
+	private _records: VirtualPerformanceEntry[] = [];
+	private _mode: 'none' | 'single' | 'multiple' = 'none';
+
+	constructor(callback: VirtualPerformanceObserverCallback) {
+		if (typeof callback !== 'function') {
+			throw new TypeError('PerformanceObserver callback must be a function');
+		}
+		this._callback = callback;
+	}
+
+	observe(options: VirtualPerformanceObserverInit): void {
+		if (
+			!options ||
+			(options.entryTypes === undefined && options.type === undefined)
+		) {
+			throw new TypeError(
+				'PerformanceObserver.observe requires either "entryTypes" or "type"',
+			);
+		}
+		if (options.entryTypes !== undefined && options.type !== undefined) {
+			throw new TypeError(
+				'PerformanceObserver.observe cannot specify both "entryTypes" and "type"',
+			);
+		}
+
+		if (options.entryTypes !== undefined) {
+			if (this._mode === 'single') {
+				throw new TypeError(
+					'Cannot switch PerformanceObserver from single "type" to "entryTypes"',
+				);
+			}
+			this._mode = 'multiple';
+			this._observedTypes.clear();
+			for (const t of options.entryTypes) {
+				if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(t)) {
+					this._observedTypes.add(t);
+				}
+			}
+		} else if (options.type !== undefined) {
+			if (this._mode === 'multiple') {
+				throw new TypeError(
+					'Cannot switch PerformanceObserver from "entryTypes" to single "type"',
+				);
+			}
+			this._mode = 'single';
+			if (SUPPORTED_PERFORMANCE_ENTRY_TYPES.includes(options.type)) {
+				this._observedTypes.add(options.type);
+			}
+		}
+	}
+
+	disconnect(): void {
+		this._observedTypes.clear();
+		this._records.length = 0;
+		this._mode = 'none';
+	}
+
+	takeRecords(): VirtualPerformanceEntry[] {
+		const out = this._records.slice();
+		this._records.length = 0;
+		return out;
+	}
+
+	notifyEntries(
+		entries: VirtualPerformanceEntry[],
+		options?: { defer?: boolean },
+	): void {
+		if (this._observedTypes.size === 0) return;
+		const matched = entries.filter((e) => this._observedTypes.has(e.entryType));
+		if (matched.length === 0) return;
+
+		this._records.push(...matched);
+		if (!options?.defer) {
+			const batch = this.takeRecords();
+			if (batch.length > 0) {
+				this._callback(new VirtualPerformanceObserverEntryList(batch), this);
+			}
+		}
+	}
+}

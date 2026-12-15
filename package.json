@@ -33,6 +33,9 @@
 	],
 	"main": "./dist/controller.mjs",
 	"types": "./dist/types/controller/index.d.ts",
+	"bin": {
+		"stomp": "./dist/stomp-cli.mjs"
+	},
 	"exports": {
 		".": {
 			"types": "./dist/types/controller/index.d.ts",
@@ -69,6 +72,10 @@
 		"./devtools": {
 			"types": "./dist/types/devtools/index.d.ts",
 			"default": "./dist/devtools.mjs"
+		},
+		"./kernel": {
+			"types": "./dist/types/kernel/index.d.ts",
+			"default": "./dist/kernel.mjs"
 		},
 		"./holywisp_tls.wasm": "./dist/holywisp_tls.wasm",
 		"./holywisp_tls.simd.wasm": "./dist/holywisp_tls.simd.wasm",

@@ -1,0 +1,4193 @@
+/**
+ * MDN Canvas 2D Graphics and Geometry APIs for virtual DOM execution.
+ * Implements DOMPointReadOnly, DOMPoint, DOMMatrixReadOnly, DOMMatrix,
+ * ImageData, Path2D, CanvasGradient, CanvasPattern, TextMetrics, ImageBitmap,
+ * CanvasRenderingContext2D (with real RGBA pixel rasterization),
+ * HTMLCanvasElement, and OffscreenCanvas.
+ *
+ * Pure TypeScript with zero side effects on import and no Node-only imports.
+ */
+
+export interface VirtualDOMPointInit {
+	x?: number;
+	y?: number;
+	z?: number;
+	w?: number;
+}
+
+export interface VirtualDOMMatrix2DInit {
+	a?: number;
+	b?: number;
+	c?: number;
+	d?: number;
+	e?: number;
+	f?: number;
+	m11?: number;
+	m12?: number;
+	m21?: number;
+	m22?: number;
+	m41?: number;
+	m42?: number;
+}
+
+export interface VirtualDOMMatrixInit extends VirtualDOMMatrix2DInit {
+	m13?: number;
+	m14?: number;
+	m23?: number;
+	m24?: number;
+	m31?: number;
+	m32?: number;
+	m33?: number;
+	m34?: number;
+	m43?: number;
+	m44?: number;
+	is2D?: boolean;
+}
+
+export type VirtualColorSpace = 'srgb' | 'display-p3';
+
+export interface VirtualImageDataSettings {
+	colorSpace?: VirtualColorSpace;
+}
+
+export interface VirtualContext2DAttributes {
+	alpha: boolean;
+	colorSpace: VirtualColorSpace;
+	desynchronized: boolean;
+	willReadFrequently: boolean;
+}
+
+export type VirtualCanvasFillRule = 'nonzero' | 'evenodd';
+export type VirtualCanvasLineCap = 'butt' | 'round' | 'square';
+export type VirtualCanvasLineJoin = 'miter' | 'round' | 'bevel';
+export type VirtualCanvasTextAlign =
+	'start' | 'end' | 'left' | 'right' | 'center';
+export type VirtualCanvasTextBaseline =
+	'top' | 'hanging' | 'middle' | 'alphabetic' | 'ideographic' | 'bottom';
+export type VirtualCanvasDirection = 'ltr' | 'rtl' | 'inherit';
+export type VirtualImageSmoothingQuality = 'low' | 'medium' | 'high';
+
+export type VirtualCanvasStyle =
+	string | VirtualCanvasGradient | VirtualCanvasPattern;
+
+export interface VirtualCanvasPixelSource {
+	readonly width: number;
+	readonly height: number;
+	getPixelBuffer(): Uint8ClampedArray;
+}
+
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+
+function normalizeZero(v: number): number {
+	return v === 0 ? 0 : v;
+}
+
+// ---------------------------------------------------------------------------
+// DOMPointReadOnly & DOMPoint
+// ---------------------------------------------------------------------------
+
+export class VirtualDOMPointReadOnly {
+	protected _x: number;
+	protected _y: number;
+	protected _z: number;
+	protected _w: number;
+
+	constructor(x = 0, y = 0, z = 0, w = 1) {
+		this._x = Number(x);
+		this._y = Number(y);
+		this._z = Number(z);
+		this._w = Number(w);
+	}
+
+	get x(): number {
+		return this._x;
+	}
+
+	get y(): number {
+		return this._y;
+	}
+
+	get z(): number {
+		return this._z;
+	}
+
+	get w(): number {
+		return this._w;
+	}
+
+	static fromPoint(other: VirtualDOMPointInit = {}): VirtualDOMPointReadOnly {
+		return new VirtualDOMPointReadOnly(
+			other.x ?? 0,
+			other.y ?? 0,
+			other.z ?? 0,
+			other.w ?? 1,
+		);
+	}
+
+	matrixTransform(
+		matrix?: VirtualDOMMatrixInit | VirtualDOMMatrixReadOnly,
+	): VirtualDOMPoint {
+		const m =
+			matrix instanceof VirtualDOMMatrixReadOnly
+				? matrix
+				: VirtualDOMMatrixReadOnly.fromMatrix(matrix);
+		return m.transformPoint(this);
+	}
+
+	toJSON(): { x: number; y: number; z: number; w: number } {
+		return {
+			x: this._x,
+			y: this._y,
+			z: this._z,
+			w: this._w,
+		};
+	}
+}
+
+export class VirtualDOMPoint extends VirtualDOMPointReadOnly {
+	constructor(x = 0, y = 0, z = 0, w = 1) {
+		super(x, y, z, w);
+	}
+
+	override get x(): number {
+		return this._x;
+	}
+
+	override set x(value: number) {
+		this._x = Number(value);
+	}
+
+	override get y(): number {
+		return this._y;
+	}
+
+	override set y(value: number) {
+		this._y = Number(value);
+	}
+
+	override get z(): number {
+		return this._z;
+	}
+
+	override set z(value: number) {
+		this._z = Number(value);
+	}
+
+	override get w(): number {
+		return this._w;
+	}
+
+	override set w(value: number) {
+		this._w = Number(value);
+	}
+
+	static override fromPoint(other: VirtualDOMPointInit = {}): VirtualDOMPoint {
+		return new VirtualDOMPoint(
+			other.x ?? 0,
+			other.y ?? 0,
+			other.z ?? 0,
+			other.w ?? 1,
+		);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// DOMMatrixReadOnly & DOMMatrix
+// ---------------------------------------------------------------------------
+
+// Column-major 4x4 storage:
+// index 0..3:  m11, m12, m13, m14
+// index 4..7:  m21, m22, m23, m24
+// index 8..11: m31, m32, m33, m34
+// index 12..15: m41, m42, m43, m44
+
+function createIdentityArray(): Float64Array {
+	const m = new Float64Array(16);
+	m[0] = 1;
+	m[5] = 1;
+	m[10] = 1;
+	m[15] = 1;
+	return m;
+}
+
+function multiply4x4(a: Float64Array, b: Float64Array): Float64Array {
+	const out = new Float64Array(16);
+	for (let col = 0; col < 4; col++) {
+		const c4 = col * 4;
+		for (let row = 0; row < 4; row++) {
+			out[c4 + row] =
+				a[row] * b[c4] +
+				a[4 + row] * b[c4 + 1] +
+				a[8 + row] * b[c4 + 2] +
+				a[12 + row] * b[c4 + 3];
+		}
+	}
+	return out;
+}
+
+function invert4x4(m: Float64Array): Float64Array {
+	const inv = new Float64Array(16);
+	const m00 = m[0],
+		m01 = m[1],
+		m02 = m[2],
+		m03 = m[3];
+	const m10 = m[4],
+		m11 = m[5],
+		m12 = m[6],
+		m13 = m[7];
+	const m20 = m[8],
+		m21 = m[9],
+		m22 = m[10],
+		m23 = m[11];
+	const m30 = m[12],
+		m31 = m[13],
+		m32 = m[14],
+		m33 = m[15];
+
+	const b00 = m00 * m11 - m01 * m10;
+	const b01 = m00 * m12 - m02 * m10;
+	const b02 = m00 * m13 - m03 * m10;
+	const b03 = m01 * m12 - m02 * m11;
+	const b04 = m01 * m13 - m03 * m11;
+	const b05 = m02 * m13 - m03 * m12;
+	const b06 = m20 * m31 - m21 * m30;
+	const b07 = m20 * m32 - m22 * m30;
+	const b08 = m20 * m33 - m23 * m30;
+	const b09 = m21 * m32 - m22 * m31;
+	const b10 = m21 * m33 - m23 * m31;
+	const b11 = m22 * m33 - m23 * m32;
+
+	const det =
+		b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+
+	if (!det || !Number.isFinite(det)) {
+		inv.fill(Number.NaN);
+		return inv;
+	}
+
+	const invDet = 1 / det;
+	inv[0] = (m11 * b11 - m12 * b10 + m13 * b09) * invDet;
+	inv[1] = (m02 * b10 - m01 * b11 - m03 * b09) * invDet;
+	inv[2] = (m31 * b05 - m32 * b04 + m33 * b03) * invDet;
+	inv[3] = (m22 * b04 - m21 * b05 - m23 * b03) * invDet;
+	inv[4] = (m12 * b08 - m10 * b11 - m13 * b07) * invDet;
+	inv[5] = (m00 * b11 - m02 * b08 + m03 * b07) * invDet;
+	inv[6] = (m32 * b02 - m30 * b05 - m33 * b01) * invDet;
+	inv[7] = (m20 * b05 - m22 * b02 + m23 * b01) * invDet;
+	inv[8] = (m10 * b10 - m11 * b08 + m13 * b06) * invDet;
+	inv[9] = (m01 * b08 - m00 * b10 - m03 * b06) * invDet;
+	inv[10] = (m30 * b04 - m31 * b02 + m33 * b00) * invDet;
+	inv[11] = (m21 * b02 - m20 * b04 - m23 * b00) * invDet;
+	inv[12] = (m11 * b07 - m10 * b09 - m12 * b06) * invDet;
+	inv[13] = (m00 * b09 - m01 * b07 + m02 * b06) * invDet;
+	inv[14] = (m31 * b01 - m30 * b03 - m32 * b00) * invDet;
+	inv[15] = (m20 * b03 - m21 * b01 + m22 * b00) * invDet;
+	return inv;
+}
+
+function parseMatrixString(str: string): { m: Float64Array; is2D: boolean } {
+	const trimmed = str.trim();
+	if (!trimmed || trimmed.toLowerCase() === 'none') {
+		return { m: createIdentityArray(), is2D: true };
+	}
+	const match2d = /^matrix\(([^)]+)\)$/i.exec(trimmed);
+	if (match2d) {
+		const parts = match2d[1].split(',').map((s) => Number(s.trim()));
+		if (parts.length !== 6 || parts.some((n) => !Number.isFinite(n))) {
+			throw new SyntaxError(`Invalid matrix string: ${str}`);
+		}
+		const m = createIdentityArray();
+		m[0] = parts[0];
+		m[1] = parts[1];
+		m[4] = parts[2];
+		m[5] = parts[3];
+		m[12] = parts[4];
+		m[13] = parts[5];
+		return { m, is2D: true };
+	}
+	const match3d = /^matrix3d\(([^)]+)\)$/i.exec(trimmed);
+	if (match3d) {
+		const parts = match3d[1].split(',').map((s) => Number(s.trim()));
+		if (parts.length !== 16 || parts.some((n) => !Number.isFinite(n))) {
+			throw new SyntaxError(`Invalid matrix3d string: ${str}`);
+		}
+		return { m: new Float64Array(parts), is2D: false };
+	}
+	throw new SyntaxError(`Unsupported matrix string: ${str}`);
+}
+
+function matrixFromInit(init?: VirtualDOMMatrixInit): {
+	m: Float64Array;
+	is2D: boolean;
+} {
+	if (!init) {
+		return { m: createIdentityArray(), is2D: true };
+	}
+	const m = createIdentityArray();
+	const a = init.m11 ?? init.a ?? 1;
+	const b = init.m12 ?? init.b ?? 0;
+	const c = init.m21 ?? init.c ?? 0;
+	const d = init.m22 ?? init.d ?? 1;
+	const e = init.m41 ?? init.e ?? 0;
+	const f = init.m42 ?? init.f ?? 0;
+
+	m[0] = a;
+	m[1] = b;
+	m[2] = init.m13 ?? 0;
+	m[3] = init.m14 ?? 0;
+	m[4] = c;
+	m[5] = d;
+	m[6] = init.m23 ?? 0;
+	m[7] = init.m24 ?? 0;
+	m[8] = init.m31 ?? 0;
+	m[9] = init.m32 ?? 0;
+	m[10] = init.m33 ?? 1;
+	m[11] = init.m34 ?? 0;
+	m[12] = e;
+	m[13] = f;
+	m[14] = init.m43 ?? 0;
+	m[15] = init.m44 ?? 1;
+
+	const has3DValues =
+		m[2] !== 0 ||
+		m[3] !== 0 ||
+		m[6] !== 0 ||
+		m[7] !== 0 ||
+		m[8] !== 0 ||
+		m[9] !== 0 ||
+		m[10] !== 1 ||
+		m[11] !== 0 ||
+		m[14] !== 0 ||
+		m[15] !== 1;
+
+	let is2D = !has3DValues;
+	if (typeof init.is2D === 'boolean') {
+		if (init.is2D && has3DValues) {
+			throw new TypeError(
+				'DOMMatrixInit has is2D=true with non-2D matrix components',
+			);
+		}
+		is2D = init.is2D;
+	}
+	return { m, is2D };
+}
+
+export class VirtualDOMMatrixReadOnly {
+	protected _m: Float64Array;
+	protected _is2D: boolean;
+
+	constructor(init?: string | number[] | VirtualDOMMatrixInit) {
+		if (init === undefined) {
+			this._m = createIdentityArray();
+			this._is2D = true;
+		} else if (typeof init === 'string') {
+			const parsed = parseMatrixString(init);
+			this._m = parsed.m;
+			this._is2D = parsed.is2D;
+		} else if (Array.isArray(init)) {
+			if (init.length === 6) {
+				this._m = createIdentityArray();
+				this._m[0] = Number(init[0]);
+				this._m[1] = Number(init[1]);
+				this._m[4] = Number(init[2]);
+				this._m[5] = Number(init[3]);
+				this._m[12] = Number(init[4]);
+				this._m[13] = Number(init[5]);
+				this._is2D = true;
+			} else if (init.length === 16) {
+				this._m = new Float64Array(16);
+				for (let i = 0; i < 16; i++) {
+					this._m[i] = Number(init[i]);
+				}
+				this._is2D = false;
+			} else {
+				throw new TypeError(
+					`DOMMatrix sequence must have 6 or 16 elements, got ${init.length}`,
+				);
+			}
+		} else {
+			const parsed = matrixFromInit(init);
+			this._m = parsed.m;
+			this._is2D = parsed.is2D;
+		}
+	}
+
+	get a(): number {
+		return this._m[0];
+	}
+	get b(): number {
+		return this._m[1];
+	}
+	get c(): number {
+		return this._m[4];
+	}
+	get d(): number {
+		return this._m[5];
+	}
+	get e(): number {
+		return this._m[12];
+	}
+	get f(): number {
+		return this._m[13];
+	}
+
+	get m11(): number {
+		return this._m[0];
+	}
+	get m12(): number {
+		return this._m[1];
+	}
+	get m13(): number {
+		return this._m[2];
+	}
+	get m14(): number {
+		return this._m[3];
+	}
+	get m21(): number {
+		return this._m[4];
+	}
+	get m22(): number {
+		return this._m[5];
+	}
+	get m23(): number {
+		return this._m[6];
+	}
+	get m24(): number {
+		return this._m[7];
+	}
+	get m31(): number {
+		return this._m[8];
+	}
+	get m32(): number {
+		return this._m[9];
+	}
+	get m33(): number {
+		return this._m[10];
+	}
+	get m34(): number {
+		return this._m[11];
+	}
+	get m41(): number {
+		return this._m[12];
+	}
+	get m42(): number {
+		return this._m[13];
+	}
+	get m43(): number {
+		return this._m[14];
+	}
+	get m44(): number {
+		return this._m[15];
+	}
+
+	get is2D(): boolean {
+		return this._is2D;
+	}
+
+	get isIdentity(): boolean {
+		const m = this._m;
+		return (
+			m[0] === 1 &&
+			m[1] === 0 &&
+			m[2] === 0 &&
+			m[3] === 0 &&
+			m[4] === 0 &&
+			m[5] === 1 &&
+			m[6] === 0 &&
+			m[7] === 0 &&
+			m[8] === 0 &&
+			m[9] === 0 &&
+			m[10] === 1 &&
+			m[11] === 0 &&
+			m[12] === 0 &&
+			m[13] === 0 &&
+			m[14] === 0 &&
+			m[15] === 1
+		);
+	}
+
+	static fromMatrix(other?: VirtualDOMMatrixInit): VirtualDOMMatrixReadOnly {
+		return new VirtualDOMMatrixReadOnly(other);
+	}
+
+	static fromFloat32Array(array32: Float32Array): VirtualDOMMatrixReadOnly {
+		if (array32.length !== 16) {
+			throw new TypeError(
+				`Expected Float32Array of length 16, got ${array32.length}`,
+			);
+		}
+		return new VirtualDOMMatrixReadOnly(Array.from(array32));
+	}
+
+	static fromFloat64Array(array64: Float64Array): VirtualDOMMatrixReadOnly {
+		if (array64.length !== 16) {
+			throw new TypeError(
+				`Expected Float64Array of length 16, got ${array64.length}`,
+			);
+		}
+		return new VirtualDOMMatrixReadOnly(Array.from(array64));
+	}
+
+	protected _cloneMutable(): VirtualDOMMatrix {
+		const clone = new VirtualDOMMatrix();
+		clone._m = new Float64Array(this._m);
+		clone._is2D = this._is2D;
+		return clone;
+	}
+
+	translate(tx = 0, ty = 0, tz = 0): VirtualDOMMatrix {
+		return this._cloneMutable().translateSelf(tx, ty, tz);
+	}
+
+	scale(
+		scaleX = 1,
+		scaleY?: number,
+		scaleZ = 1,
+		originX = 0,
+		originY = 0,
+		originZ = 0,
+	): VirtualDOMMatrix {
+		return this._cloneMutable().scaleSelf(
+			scaleX,
+			scaleY,
+			scaleZ,
+			originX,
+			originY,
+			originZ,
+		);
+	}
+
+	scale3d(scale = 1, originX = 0, originY = 0, originZ = 0): VirtualDOMMatrix {
+		return this._cloneMutable().scale3dSelf(scale, originX, originY, originZ);
+	}
+
+	rotate(rotX = 0, rotY?: number, rotZ?: number): VirtualDOMMatrix {
+		return this._cloneMutable().rotateSelf(rotX, rotY, rotZ);
+	}
+
+	rotateFromVector(x = 0, y = 0): VirtualDOMMatrix {
+		return this._cloneMutable().rotateFromVectorSelf(x, y);
+	}
+
+	rotateAxisAngle(x = 0, y = 0, z = 0, angle = 0): VirtualDOMMatrix {
+		return this._cloneMutable().rotateAxisAngleSelf(x, y, z, angle);
+	}
+
+	skewX(sx = 0): VirtualDOMMatrix {
+		return this._cloneMutable().skewXSelf(sx);
+	}
+
+	skewY(sy = 0): VirtualDOMMatrix {
+		return this._cloneMutable().skewYSelf(sy);
+	}
+
+	multiply(other?: VirtualDOMMatrixInit): VirtualDOMMatrix {
+		return this._cloneMutable().multiplySelf(other);
+	}
+
+	flipX(): VirtualDOMMatrix {
+		return this._cloneMutable().multiplySelf(
+			new VirtualDOMMatrix([-1, 0, 0, 1, 0, 0]),
+		);
+	}
+
+	flipY(): VirtualDOMMatrix {
+		return this._cloneMutable().multiplySelf(
+			new VirtualDOMMatrix([1, 0, 0, -1, 0, 0]),
+		);
+	}
+
+	inverse(): VirtualDOMMatrix {
+		return this._cloneMutable().invertSelf();
+	}
+
+	transformPoint(point: VirtualDOMPointInit = {}): VirtualDOMPoint {
+		const x = point.x ?? 0;
+		const y = point.y ?? 0;
+		const z = point.z ?? 0;
+		const w = point.w ?? 1;
+		const m = this._m;
+		return new VirtualDOMPoint(
+			x * m[0] + y * m[4] + z * m[8] + w * m[12],
+			x * m[1] + y * m[5] + z * m[9] + w * m[13],
+			x * m[2] + y * m[6] + z * m[10] + w * m[14],
+			x * m[3] + y * m[7] + z * m[11] + w * m[15],
+		);
+	}
+
+	toFloat32Array(): Float32Array {
+		return new Float32Array(this._m);
+	}
+
+	toFloat64Array(): Float64Array {
+		return new Float64Array(this._m);
+	}
+
+	toJSON(): {
+		a: number;
+		b: number;
+		c: number;
+		d: number;
+		e: number;
+		f: number;
+		m11: number;
+		m12: number;
+		m13: number;
+		m14: number;
+		m21: number;
+		m22: number;
+		m23: number;
+		m24: number;
+		m31: number;
+		m32: number;
+		m33: number;
+		m34: number;
+		m41: number;
+		m42: number;
+		m43: number;
+		m44: number;
+		is2D: boolean;
+		isIdentity: boolean;
+	} {
+		return {
+			a: this.a,
+			b: this.b,
+			c: this.c,
+			d: this.d,
+			e: this.e,
+			f: this.f,
+			m11: this.m11,
+			m12: this.m12,
+			m13: this.m13,
+			m14: this.m14,
+			m21: this.m21,
+			m22: this.m22,
+			m23: this.m23,
+			m24: this.m24,
+			m31: this.m31,
+			m32: this.m32,
+			m33: this.m33,
+			m34: this.m34,
+			m41: this.m41,
+			m42: this.m42,
+			m43: this.m43,
+			m44: this.m44,
+			is2D: this.is2D,
+			isIdentity: this.isIdentity,
+		};
+	}
+
+	toString(): string {
+		if (this._is2D) {
+			return `matrix(${normalizeZero(this.a)}, ${normalizeZero(this.b)}, ${normalizeZero(this.c)}, ${normalizeZero(this.d)}, ${normalizeZero(this.e)}, ${normalizeZero(this.f)})`;
+		}
+		const vals = Array.from(this._m, (v) => normalizeZero(v));
+		return `matrix3d(${vals.join(', ')})`;
+	}
+}
+
+export class VirtualDOMMatrix extends VirtualDOMMatrixReadOnly {
+	constructor(init?: string | number[] | VirtualDOMMatrixInit) {
+		super(init);
+	}
+
+	override get a(): number {
+		return this._m[0];
+	}
+	override set a(v: number) {
+		this._m[0] = Number(v);
+	}
+	override get b(): number {
+		return this._m[1];
+	}
+	override set b(v: number) {
+		this._m[1] = Number(v);
+	}
+	override get c(): number {
+		return this._m[4];
+	}
+	override set c(v: number) {
+		this._m[4] = Number(v);
+	}
+	override get d(): number {
+		return this._m[5];
+	}
+	override set d(v: number) {
+		this._m[5] = Number(v);
+	}
+	override get e(): number {
+		return this._m[12];
+	}
+	override set e(v: number) {
+		this._m[12] = Number(v);
+	}
+	override get f(): number {
+		return this._m[13];
+	}
+	override set f(v: number) {
+		this._m[13] = Number(v);
+	}
+
+	override get m11(): number {
+		return this._m[0];
+	}
+	override set m11(v: number) {
+		this._m[0] = Number(v);
+	}
+	override get m12(): number {
+		return this._m[1];
+	}
+	override set m12(v: number) {
+		this._m[1] = Number(v);
+	}
+	override get m13(): number {
+		return this._m[2];
+	}
+	override set m13(v: number) {
+		const n = Number(v);
+		this._m[2] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m14(): number {
+		return this._m[3];
+	}
+	override set m14(v: number) {
+		const n = Number(v);
+		this._m[3] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m21(): number {
+		return this._m[4];
+	}
+	override set m21(v: number) {
+		this._m[4] = Number(v);
+	}
+	override get m22(): number {
+		return this._m[5];
+	}
+	override set m22(v: number) {
+		this._m[5] = Number(v);
+	}
+	override get m23(): number {
+		return this._m[6];
+	}
+	override set m23(v: number) {
+		const n = Number(v);
+		this._m[6] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m24(): number {
+		return this._m[7];
+	}
+	override set m24(v: number) {
+		const n = Number(v);
+		this._m[7] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m31(): number {
+		return this._m[8];
+	}
+	override set m31(v: number) {
+		const n = Number(v);
+		this._m[8] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m32(): number {
+		return this._m[9];
+	}
+	override set m32(v: number) {
+		const n = Number(v);
+		this._m[9] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m33(): number {
+		return this._m[10];
+	}
+	override set m33(v: number) {
+		const n = Number(v);
+		this._m[10] = n;
+		if (n !== 1) this._is2D = false;
+	}
+	override get m34(): number {
+		return this._m[11];
+	}
+	override set m34(v: number) {
+		const n = Number(v);
+		this._m[11] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m41(): number {
+		return this._m[12];
+	}
+	override set m41(v: number) {
+		this._m[12] = Number(v);
+	}
+	override get m42(): number {
+		return this._m[13];
+	}
+	override set m42(v: number) {
+		this._m[13] = Number(v);
+	}
+	override get m43(): number {
+		return this._m[14];
+	}
+	override set m43(v: number) {
+		const n = Number(v);
+		this._m[14] = n;
+		if (n !== 0) this._is2D = false;
+	}
+	override get m44(): number {
+		return this._m[15];
+	}
+	override set m44(v: number) {
+		const n = Number(v);
+		this._m[15] = n;
+		if (n !== 1) this._is2D = false;
+	}
+
+	static override fromMatrix(other?: VirtualDOMMatrixInit): VirtualDOMMatrix {
+		return new VirtualDOMMatrix(other);
+	}
+
+	static override fromFloat32Array(array32: Float32Array): VirtualDOMMatrix {
+		if (array32.length !== 16) {
+			throw new TypeError(
+				`Expected Float32Array of length 16, got ${array32.length}`,
+			);
+		}
+		return new VirtualDOMMatrix(Array.from(array32));
+	}
+
+	static override fromFloat64Array(array64: Float64Array): VirtualDOMMatrix {
+		if (array64.length !== 16) {
+			throw new TypeError(
+				`Expected Float64Array of length 16, got ${array64.length}`,
+			);
+		}
+		return new VirtualDOMMatrix(Array.from(array64));
+	}
+
+	multiplySelf(other?: VirtualDOMMatrixInit): this {
+		const rhs =
+			other instanceof VirtualDOMMatrixReadOnly
+				? other
+				: new VirtualDOMMatrixReadOnly(other);
+		this._m = multiply4x4(this._m, rhs.toFloat64Array());
+		if (!rhs.is2D) {
+			this._is2D = false;
+		}
+		return this;
+	}
+
+	preMultiplySelf(other?: VirtualDOMMatrixInit): this {
+		const lhs =
+			other instanceof VirtualDOMMatrixReadOnly
+				? other
+				: new VirtualDOMMatrixReadOnly(other);
+		this._m = multiply4x4(lhs.toFloat64Array(), this._m);
+		if (!lhs.is2D) {
+			this._is2D = false;
+		}
+		return this;
+	}
+
+	translateSelf(tx = 0, ty = 0, tz = 0): this {
+		const t = createIdentityArray();
+		t[12] = tx;
+		t[13] = ty;
+		t[14] = tz;
+		this._m = multiply4x4(this._m, t);
+		if (tz !== 0) {
+			this._is2D = false;
+		}
+		return this;
+	}
+
+	scaleSelf(
+		scaleX = 1,
+		scaleY?: number,
+		scaleZ = 1,
+		originX = 0,
+		originY = 0,
+		originZ = 0,
+	): this {
+		const sy = scaleY === undefined ? scaleX : scaleY;
+		const hasOrigin = originX !== 0 || originY !== 0 || originZ !== 0;
+		if (hasOrigin) {
+			this.translateSelf(originX, originY, originZ);
+		}
+		const s = createIdentityArray();
+		s[0] = scaleX;
+		s[5] = sy;
+		s[10] = scaleZ;
+		this._m = multiply4x4(this._m, s);
+		if (scaleZ !== 1 || originZ !== 0) {
+			this._is2D = false;
+		}
+		if (hasOrigin) {
+			this.translateSelf(-originX, -originY, -originZ);
+		}
+		return this;
+	}
+
+	scale3dSelf(scale = 1, originX = 0, originY = 0, originZ = 0): this {
+		return this.scaleSelf(scale, scale, scale, originX, originY, originZ);
+	}
+
+	rotateSelf(rotX = 0, rotY?: number, rotZ?: number): this {
+		if (rotY === undefined && rotZ === undefined) {
+			rotZ = rotX;
+			rotX = 0;
+			rotY = 0;
+		}
+		const rx = rotX || 0;
+		const ry = rotY || 0;
+		const rz = rotZ || 0;
+		if (rz !== 0) {
+			this.rotateAxisAngleSelf(0, 0, 1, rz);
+		}
+		if (ry !== 0) {
+			this.rotateAxisAngleSelf(0, 1, 0, ry);
+			this._is2D = false;
+		}
+		if (rx !== 0) {
+			this.rotateAxisAngleSelf(1, 0, 0, rx);
+			this._is2D = false;
+		}
+		return this;
+	}
+
+	rotateFromVectorSelf(x = 0, y = 0): this {
+		if (x === 0 && y === 0) return this;
+		const angleDeg = Math.atan2(y, x) * RAD_TO_DEG;
+		return this.rotateSelf(angleDeg);
+	}
+
+	rotateAxisAngleSelf(x = 0, y = 0, z = 0, angle = 0): this {
+		const len = Math.hypot(x, y, z);
+		if (len === 0) return this;
+		const nx = x / len;
+		const ny = y / len;
+		const nz = z / len;
+		const rad = angle * DEG_TO_RAD;
+		const cos = Math.cos(rad);
+		const sin = Math.sin(rad);
+		const t = 1 - cos;
+
+		const r = createIdentityArray();
+		r[0] = t * nx * nx + cos;
+		r[1] = t * nx * ny + sin * nz;
+		r[2] = t * nx * nz - sin * ny;
+		r[4] = t * nx * ny - sin * nz;
+		r[5] = t * ny * ny + cos;
+		r[6] = t * ny * nz + sin * nx;
+		r[8] = t * nx * nz + sin * ny;
+		r[9] = t * ny * nz - sin * nx;
+		r[10] = t * nz * nz + cos;
+
+		this._m = multiply4x4(this._m, r);
+		if (nx !== 0 || ny !== 0) {
+			this._is2D = false;
+		}
+		return this;
+	}
+
+	skewXSelf(sx = 0): this {
+		const s = createIdentityArray();
+		s[4] = Math.tan(sx * DEG_TO_RAD);
+		this._m = multiply4x4(this._m, s);
+		return this;
+	}
+
+	skewYSelf(sy = 0): this {
+		const s = createIdentityArray();
+		s[1] = Math.tan(sy * DEG_TO_RAD);
+		this._m = multiply4x4(this._m, s);
+		return this;
+	}
+
+	invertSelf(): this {
+		if (this._is2D) {
+			const a = this._m[0];
+			const b = this._m[1];
+			const c = this._m[4];
+			const d = this._m[5];
+			const e = this._m[12];
+			const f = this._m[13];
+			const det = a * d - b * c;
+			if (!det || !Number.isFinite(det)) {
+				this._m.fill(Number.NaN);
+				this._is2D = false;
+				return this;
+			}
+			const invDet = 1 / det;
+			this._m[0] = d * invDet;
+			this._m[1] = -b * invDet;
+			this._m[4] = -c * invDet;
+			this._m[5] = a * invDet;
+			this._m[12] = (c * f - d * e) * invDet;
+			this._m[13] = (b * e - a * f) * invDet;
+			return this;
+		}
+		this._m = invert4x4(this._m);
+		return this;
+	}
+
+	setMatrixValue(transformList: string): this {
+		const parsed = parseMatrixString(transformList);
+		this._m = parsed.m;
+		this._is2D = parsed.is2D;
+		return this;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// ImageData & ImageBitmap
+// ---------------------------------------------------------------------------
+
+export class VirtualImageData {
+	readonly width: number;
+	readonly height: number;
+	readonly data: Uint8ClampedArray;
+	readonly colorSpace: VirtualColorSpace;
+
+	constructor(
+		swOrData: number | Uint8ClampedArray,
+		shOrSw: number,
+		shOrSettings?: number | VirtualImageDataSettings,
+		settings?: VirtualImageDataSettings,
+	) {
+		if (swOrData instanceof Uint8ClampedArray) {
+			const sw = Math.floor(shOrSw);
+			if (!Number.isFinite(sw) || sw <= 0) {
+				throw new RangeError('ImageData width must be a positive integer');
+			}
+			if (swOrData.length === 0 || swOrData.length % 4 !== 0) {
+				throw new RangeError(
+					'ImageData byte length must be a positive multiple of 4',
+				);
+			}
+			const totalPixels = swOrData.length / 4;
+			if (totalPixels % sw !== 0) {
+				throw new RangeError('ImageData length is not a multiple of 4 * width');
+			}
+			const computedSh = totalPixels / sw;
+			let sh = computedSh;
+			let opts = settings;
+			if (typeof shOrSettings === 'number') {
+				sh = Math.floor(shOrSettings);
+				if (sh !== computedSh) {
+					throw new RangeError(
+						`ImageData height ${sh} does not match data length for width ${sw}`,
+					);
+				}
+			} else if (shOrSettings && typeof shOrSettings === 'object') {
+				opts = shOrSettings;
+			}
+			this.width = sw;
+			this.height = sh;
+			this.data = swOrData;
+			this.colorSpace = opts?.colorSpace ?? 'srgb';
+		} else {
+			const sw = Math.floor(swOrData);
+			const sh = Math.floor(shOrSw);
+			if (!Number.isFinite(sw) || sw <= 0 || !Number.isFinite(sh) || sh <= 0) {
+				throw new RangeError(
+					'ImageData width and height must be positive integers',
+				);
+			}
+			const opts =
+				shOrSettings && typeof shOrSettings === 'object'
+					? shOrSettings
+					: settings;
+			this.width = sw;
+			this.height = sh;
+			this.data = new Uint8ClampedArray(sw * sh * 4);
+			this.colorSpace = opts?.colorSpace ?? 'srgb';
+		}
+	}
+}
+
+export class VirtualImageBitmap implements VirtualCanvasPixelSource {
+	private _width: number;
+	private _height: number;
+	private _data: Uint8ClampedArray;
+	private _closed = false;
+
+	constructor(width: number, height: number, data: Uint8ClampedArray) {
+		this._width = width;
+		this._height = height;
+		this._data = new Uint8ClampedArray(data);
+	}
+
+	get width(): number {
+		return this._closed ? 0 : this._width;
+	}
+
+	get height(): number {
+		return this._closed ? 0 : this._height;
+	}
+
+	getPixelBuffer(): Uint8ClampedArray {
+		return this._closed ? new Uint8ClampedArray(0) : this._data;
+	}
+
+	close(): void {
+		this._closed = true;
+		this._data = new Uint8ClampedArray(0);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Path2D
+// ---------------------------------------------------------------------------
+
+interface Point2D {
+	x: number;
+	y: number;
+}
+
+interface Subpath {
+	points: Point2D[];
+	closed: boolean;
+}
+
+interface RoundRectRadii {
+	tlx: number;
+	tly: number;
+	trx: number;
+	try_: number;
+	brx: number;
+	bry: number;
+	blx: number;
+	bly: number;
+}
+
+type RadiusInput =
+	number | VirtualDOMPointInit | Array<number | VirtualDOMPointInit>;
+
+function normalizeRadiusItem(item: number | VirtualDOMPointInit): {
+	x: number;
+	y: number;
+} {
+	if (typeof item === 'number') {
+		const r = Math.max(0, item);
+		return { x: r, y: r };
+	}
+	return {
+		x: Math.max(0, item.x ?? 0),
+		y: Math.max(0, item.y ?? 0),
+	};
+}
+
+function normalizeRoundRectRadii(
+	radii: RadiusInput | undefined,
+	w: number,
+	h: number,
+): RoundRectRadii {
+	const list = Array.isArray(radii)
+		? radii
+		: radii === undefined
+			? [0]
+			: [radii];
+	let tl: { x: number; y: number };
+	let tr: { x: number; y: number };
+	let br: { x: number; y: number };
+	let bl: { x: number; y: number };
+
+	if (list.length === 0) {
+		tl = tr = br = bl = { x: 0, y: 0 };
+	} else if (list.length === 1) {
+		const r = normalizeRadiusItem(list[0]);
+		tl = tr = br = bl = r;
+	} else if (list.length === 2) {
+		tl = br = normalizeRadiusItem(list[0]);
+		tr = bl = normalizeRadiusItem(list[1]);
+	} else if (list.length === 3) {
+		tl = normalizeRadiusItem(list[0]);
+		tr = bl = normalizeRadiusItem(list[1]);
+		br = normalizeRadiusItem(list[2]);
+	} else {
+		tl = normalizeRadiusItem(list[0]);
+		tr = normalizeRadiusItem(list[1]);
+		br = normalizeRadiusItem(list[2]);
+		bl = normalizeRadiusItem(list[3]);
+	}
+
+	const aw = Math.abs(w);
+	const ah = Math.abs(h);
+	// Scale down overlapping corner radii per CSS Backgrounds & Borders Level 3.
+	const scale = Math.min(
+		1,
+		tl.x + tr.x > 0 ? aw / (tl.x + tr.x) : 1,
+		bl.x + br.x > 0 ? aw / (bl.x + br.x) : 1,
+		tl.y + bl.y > 0 ? ah / (tl.y + bl.y) : 1,
+		tr.y + br.y > 0 ? ah / (tr.y + br.y) : 1,
+	);
+
+	return {
+		tlx: tl.x * scale,
+		tly: tl.y * scale,
+		trx: tr.x * scale,
+		try_: tr.y * scale,
+		brx: br.x * scale,
+		bry: br.y * scale,
+		blx: bl.x * scale,
+		bly: bl.y * scale,
+	};
+}
+
+function appendEllipsePoints(
+	target: Point2D[],
+	cx: number,
+	cy: number,
+	rx: number,
+	ry: number,
+	rotation: number,
+	startAngle: number,
+	endAngle: number,
+	counterclockwise: boolean,
+): void {
+	let delta = endAngle - startAngle;
+	if (!counterclockwise) {
+		if (delta >= Math.PI * 2) {
+			delta = Math.PI * 2;
+		} else {
+			while (delta < 0) delta += Math.PI * 2;
+		}
+	} else {
+		if (delta <= -Math.PI * 2) {
+			delta = -Math.PI * 2;
+		} else {
+			while (delta > 0) delta -= Math.PI * 2;
+		}
+	}
+
+	const maxR = Math.max(rx, ry, 1);
+	const arcLen = Math.abs(delta) * maxR;
+	const steps = Math.max(12, Math.min(256, Math.ceil(arcLen / 1.5)));
+	const cosRot = Math.cos(rotation);
+	const sinRot = Math.sin(rotation);
+
+	for (let i = 0; i <= steps; i++) {
+		const angle = startAngle + (delta * i) / steps;
+		const lx = Math.cos(angle) * rx;
+		const ly = Math.sin(angle) * ry;
+		target.push({
+			x: cx + lx * cosRot - ly * sinRot,
+			y: cy + lx * sinRot + ly * cosRot,
+		});
+	}
+}
+
+export class VirtualPath2D {
+	private _subpaths: Subpath[] = [];
+
+	constructor(path?: VirtualPath2D | string) {
+		if (path instanceof VirtualPath2D) {
+			this.addPath(path);
+		} else if (typeof path === 'string' && path.trim().length > 0) {
+			this._parseSvgPath(path);
+		}
+	}
+
+	/** Internal helper for the 2D context rasterizer. */
+	getSubpaths(): Subpath[] {
+		return this._subpaths;
+	}
+
+	private _currentSubpath(): Subpath | null {
+		return this._subpaths.length > 0
+			? this._subpaths[this._subpaths.length - 1]
+			: null;
+	}
+
+	private _lastPoint(): Point2D | null {
+		const sp = this._currentSubpath();
+		if (!sp || sp.points.length === 0) return null;
+		return sp.points[sp.points.length - 1];
+	}
+
+	addPath(path: VirtualPath2D, transform?: VirtualDOMMatrixInit): void {
+		const m = transform
+			? transform instanceof VirtualDOMMatrixReadOnly
+				? transform
+				: new VirtualDOMMatrixReadOnly(transform)
+			: null;
+		for (const sp of path._subpaths) {
+			const pts: Point2D[] = sp.points.map((pt) => {
+				if (!m) return { x: pt.x, y: pt.y };
+				return {
+					x: pt.x * m.a + pt.y * m.c + m.e,
+					y: pt.x * m.b + pt.y * m.d + m.f,
+				};
+			});
+			this._subpaths.push({ points: pts, closed: sp.closed });
+		}
+	}
+
+	closePath(): void {
+		const sp = this._currentSubpath();
+		if (!sp || sp.points.length === 0) return;
+		sp.closed = true;
+		const first = sp.points[0];
+		this._subpaths.push({
+			points: [{ x: first.x, y: first.y }],
+			closed: false,
+		});
+	}
+
+	moveTo(x: number, y: number): void {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		this._subpaths.push({
+			points: [{ x, y }],
+			closed: false,
+		});
+	}
+
+	lineTo(x: number, y: number): void {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		const sp = this._currentSubpath();
+		if (!sp) {
+			this.moveTo(x, y);
+			return;
+		}
+		sp.points.push({ x, y });
+	}
+
+	bezierCurveTo(
+		cp1x: number,
+		cp1y: number,
+		cp2x: number,
+		cp2y: number,
+		x: number,
+		y: number,
+	): void {
+		if (
+			!Number.isFinite(cp1x) ||
+			!Number.isFinite(cp1y) ||
+			!Number.isFinite(cp2x) ||
+			!Number.isFinite(cp2y) ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y)
+		) {
+			return;
+		}
+		let start = this._lastPoint();
+		if (!start) {
+			this.moveTo(cp1x, cp1y);
+			start = { x: cp1x, y: cp1y };
+		}
+		const sp = this._currentSubpath()!;
+		const approxLen =
+			Math.hypot(cp1x - start.x, cp1y - start.y) +
+			Math.hypot(cp2x - cp1x, cp2y - cp1y) +
+			Math.hypot(x - cp2x, y - cp2y);
+		const steps = Math.max(12, Math.min(128, Math.ceil(approxLen / 2)));
+		for (let i = 1; i <= steps; i++) {
+			const t = i / steps;
+			const mt = 1 - t;
+			const mt2 = mt * mt;
+			const t2 = t * t;
+			const px =
+				mt2 * mt * start.x +
+				3 * mt2 * t * cp1x +
+				3 * mt * t2 * cp2x +
+				t2 * t * x;
+			const py =
+				mt2 * mt * start.y +
+				3 * mt2 * t * cp1y +
+				3 * mt * t2 * cp2y +
+				t2 * t * y;
+			sp.points.push({ x: px, y: py });
+		}
+	}
+
+	quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+		if (
+			!Number.isFinite(cpx) ||
+			!Number.isFinite(cpy) ||
+			!Number.isFinite(x) ||
+			!Number.isFinite(y)
+		) {
+			return;
+		}
+		let start = this._lastPoint();
+		if (!start) {
+			this.moveTo(cpx, cpy);
+			start = { x: cpx, y: cpy };
+		}
+		const sp = this._currentSubpath()!;
+		const approxLen =
+			Math.hypot(cpx - start.x, cpy - start.y) + Math.hypot(x - cpx, y - cpy);
+		const steps = Math.max(10, Math.min(128, Math.ceil(approxLen / 2)));
+		for (let i = 1; i <= steps; i++) {
+			const t = i / steps;
+			const mt = 1 - t;
+			const px = mt * mt * start.x + 2 * mt * t * cpx + t * t * x;
+			const py = mt * mt * start.y + 2 * mt * t * cpy + t * t * y;
+			sp.points.push({ x: px, y: py });
+		}
+	}
+
+	arc(
+		x: number,
+		y: number,
+		radius: number,
+		startAngle: number,
+		endAngle: number,
+		counterclockwise = false,
+	): void {
+		if (radius < 0) {
+			throw new RangeError('Arc radius must be non-negative');
+		}
+		this.ellipse(
+			x,
+			y,
+			radius,
+			radius,
+			0,
+			startAngle,
+			endAngle,
+			counterclockwise,
+		);
+	}
+
+	arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
+		if (radius < 0) {
+			throw new RangeError('arcTo radius must be non-negative');
+		}
+		const p0 = this._lastPoint();
+		if (!p0) {
+			this.moveTo(x1, y1);
+			return;
+		}
+		const dx0 = p0.x - x1;
+		const dy0 = p0.y - y1;
+		const dx1 = x2 - x1;
+		const dy1 = y2 - y1;
+		const len0 = Math.hypot(dx0, dy0);
+		const len1 = Math.hypot(dx1, dy1);
+		if (radius === 0 || len0 === 0 || len1 === 0) {
+			this.lineTo(x1, y1);
+			return;
+		}
+		const u0x = dx0 / len0;
+		const u0y = dy0 / len0;
+		const u1x = dx1 / len1;
+		const u1y = dy1 / len1;
+		const cross = u0x * u1y - u0y * u1x;
+		if (Math.abs(cross) < 1e-9) {
+			this.lineTo(x1, y1);
+			return;
+		}
+		const dot = Math.max(-1, Math.min(1, u0x * u1x + u0y * u1y));
+		const halfAngle = Math.acos(dot) / 2;
+		const dist = radius / Math.tan(halfAngle);
+		const t0x = x1 + u0x * dist;
+		const t0y = y1 + u0y * dist;
+		const t1x = x1 + u1x * dist;
+		const t1y = y1 + u1y * dist;
+		const bisX = u0x + u1x;
+		const bisY = u0y + u1y;
+		const bisLen = Math.hypot(bisX, bisY);
+		const centerDist = radius / Math.sin(halfAngle);
+		const cx = x1 + (bisX / bisLen) * centerDist;
+		const cy = y1 + (bisY / bisLen) * centerDist;
+		const startAngle = Math.atan2(t0y - cy, t0x - cx);
+		const endAngle = Math.atan2(t1y - cy, t1x - cx);
+		const ccw = cross > 0;
+		this.lineTo(t0x, t0y);
+		this.arc(cx, cy, radius, startAngle, endAngle, ccw);
+	}
+
+	ellipse(
+		x: number,
+		y: number,
+		radiusX: number,
+		radiusY: number,
+		rotation: number,
+		startAngle: number,
+		endAngle: number,
+		counterclockwise = false,
+	): void {
+		if (radiusX < 0 || radiusY < 0) {
+			throw new RangeError('Ellipse radii must be non-negative');
+		}
+		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			!Number.isFinite(radiusX) ||
+			!Number.isFinite(radiusY) ||
+			!Number.isFinite(rotation) ||
+			!Number.isFinite(startAngle) ||
+			!Number.isFinite(endAngle)
+		) {
+			return;
+		}
+		const pts: Point2D[] = [];
+		appendEllipsePoints(
+			pts,
+			x,
+			y,
+			radiusX,
+			radiusY,
+			rotation,
+			startAngle,
+			endAngle,
+			counterclockwise,
+		);
+		if (pts.length === 0) return;
+		const sp = this._currentSubpath();
+		if (!sp) {
+			this._subpaths.push({ points: pts, closed: false });
+		} else {
+			for (const pt of pts) {
+				sp.points.push(pt);
+			}
+		}
+	}
+
+	rect(x: number, y: number, w: number, h: number): void {
+		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			!Number.isFinite(w) ||
+			!Number.isFinite(h)
+		) {
+			return;
+		}
+		this._subpaths.push({
+			points: [
+				{ x, y },
+				{ x: x + w, y },
+				{ x: x + w, y: y + h },
+				{ x, y: y + h },
+			],
+			closed: true,
+		});
+		this._subpaths.push({ points: [{ x, y }], closed: false });
+	}
+
+	roundRect(
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		radii: RadiusInput = 0,
+	): void {
+		if (
+			!Number.isFinite(x) ||
+			!Number.isFinite(y) ||
+			!Number.isFinite(w) ||
+			!Number.isFinite(h)
+		) {
+			return;
+		}
+		const x0 = w >= 0 ? x : x + w;
+		const y0 = h >= 0 ? y : y + h;
+		const aw = Math.abs(w);
+		const ah = Math.abs(h);
+		const r = normalizeRoundRectRadii(radii, aw, ah);
+
+		const pts: Point2D[] = [];
+		// Top-right corner
+		if (r.trx > 0 || r.try_ > 0) {
+			appendEllipsePoints(
+				pts,
+				x0 + aw - r.trx,
+				y0 + r.try_,
+				r.trx,
+				r.try_,
+				0,
+				-Math.PI / 2,
+				0,
+				false,
+			);
+		} else {
+			pts.push({ x: x0 + aw, y: y0 });
+		}
+		// Bottom-right corner
+		if (r.brx > 0 || r.bry > 0) {
+			appendEllipsePoints(
+				pts,
+				x0 + aw - r.brx,
+				y0 + ah - r.bry,
+				r.brx,
+				r.bry,
+				0,
+				0,
+				Math.PI / 2,
+				false,
+			);
+		} else {
+			pts.push({ x: x0 + aw, y: y0 + ah });
+		}
+		// Bottom-left corner
+		if (r.blx > 0 || r.bly > 0) {
+			appendEllipsePoints(
+				pts,
+				x0 + r.blx,
+				y0 + ah - r.bly,
+				r.blx,
+				r.bly,
+				0,
+				Math.PI / 2,
+				Math.PI,
+				false,
+			);
+		} else {
+			pts.push({ x: x0, y: y0 + ah });
+		}
+		// Top-left corner
+		if (r.tlx > 0 || r.tly > 0) {
+			appendEllipsePoints(
+				pts,
+				x0 + r.tlx,
+				y0 + r.tly,
+				r.tlx,
+				r.tly,
+				0,
+				Math.PI,
+				(Math.PI * 3) / 2,
+				false,
+			);
+		} else {
+			pts.push({ x: x0, y: y0 });
+		}
+
+		this._subpaths.push({ points: pts, closed: true });
+		this._subpaths.push({ points: [{ x: x0, y: y0 }], closed: false });
+	}
+
+	private _parseSvgPath(d: string): void {
+		const tokens = d.match(
+			/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g,
+		);
+		if (!tokens) return;
+		let i = 0;
+		let cmd = '';
+		let cx = 0;
+		let cy = 0;
+		let startX = 0;
+		let startY = 0;
+
+		const nextNum = (): number => Number(tokens[i++]);
+		const hasNum = (): boolean =>
+			i < tokens.length && !/^[a-zA-Z]$/.test(tokens[i]);
+
+		while (i < tokens.length) {
+			if (/^[a-zA-Z]$/.test(tokens[i])) {
+				cmd = tokens[i++];
+			}
+			switch (cmd) {
+				case 'M': {
+					cx = nextNum();
+					cy = nextNum();
+					startX = cx;
+					startY = cy;
+					this.moveTo(cx, cy);
+					cmd = 'L';
+					break;
+				}
+				case 'm': {
+					cx += nextNum();
+					cy += nextNum();
+					startX = cx;
+					startY = cy;
+					this.moveTo(cx, cy);
+					cmd = 'l';
+					break;
+				}
+				case 'L': {
+					cx = nextNum();
+					cy = nextNum();
+					this.lineTo(cx, cy);
+					break;
+				}
+				case 'l': {
+					cx += nextNum();
+					cy += nextNum();
+					this.lineTo(cx, cy);
+					break;
+				}
+				case 'H': {
+					cx = nextNum();
+					this.lineTo(cx, cy);
+					break;
+				}
+				case 'h': {
+					cx += nextNum();
+					this.lineTo(cx, cy);
+					break;
+				}
+				case 'V': {
+					cy = nextNum();
+					this.lineTo(cx, cy);
+					break;
+				}
+				case 'v': {
+					cy += nextNum();
+					this.lineTo(cx, cy);
+					break;
+				}
+				case 'C': {
+					const x1 = nextNum();
+					const y1 = nextNum();
+					const x2 = nextNum();
+					const y2 = nextNum();
+					cx = nextNum();
+					cy = nextNum();
+					this.bezierCurveTo(x1, y1, x2, y2, cx, cy);
+					break;
+				}
+				case 'c': {
+					const x1 = cx + nextNum();
+					const y1 = cy + nextNum();
+					const x2 = cx + nextNum();
+					const y2 = cy + nextNum();
+					cx += nextNum();
+					cy += nextNum();
+					this.bezierCurveTo(x1, y1, x2, y2, cx, cy);
+					break;
+				}
+				case 'Q': {
+					const x1 = nextNum();
+					const y1 = nextNum();
+					cx = nextNum();
+					cy = nextNum();
+					this.quadraticCurveTo(x1, y1, cx, cy);
+					break;
+				}
+				case 'q': {
+					const x1 = cx + nextNum();
+					const y1 = cy + nextNum();
+					cx += nextNum();
+					cy += nextNum();
+					this.quadraticCurveTo(x1, y1, cx, cy);
+					break;
+				}
+				case 'Z':
+				case 'z': {
+					this.closePath();
+					cx = startX;
+					cy = startY;
+					cmd = '';
+					break;
+				}
+				default: {
+					if (hasNum()) i++;
+					break;
+				}
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Color Parsing & Gradient / Pattern / TextMetrics
+// ---------------------------------------------------------------------------
+
+interface RGBA {
+	r: number;
+	g: number;
+	b: number;
+	a: number; // 0..1
+}
+
+const NAMED_COLORS: Record<string, [number, number, number, number]> = {
+	transparent: [0, 0, 0, 0],
+	black: [0, 0, 0, 1],
+	white: [255, 255, 255, 1],
+	red: [255, 0, 0, 1],
+	green: [0, 128, 0, 1],
+	lime: [0, 255, 0, 1],
+	blue: [0, 0, 255, 1],
+	yellow: [255, 255, 0, 1],
+	cyan: [0, 255, 255, 1],
+	aqua: [0, 255, 255, 1],
+	magenta: [255, 0, 255, 1],
+	fuchsia: [255, 0, 255, 1],
+	gray: [128, 128, 128, 1],
+	grey: [128, 128, 128, 1],
+	silver: [192, 192, 192, 1],
+	maroon: [128, 0, 0, 1],
+	olive: [128, 128, 0, 1],
+	purple: [128, 0, 128, 1],
+	teal: [0, 128, 128, 1],
+	navy: [0, 0, 128, 1],
+	orange: [255, 165, 0, 1],
+	pink: [255, 192, 203, 1],
+	brown: [165, 42, 42, 1],
+	gold: [255, 215, 0, 1],
+	indigo: [75, 0, 130, 1],
+	violet: [238, 130, 238, 1],
+	coral: [255, 127, 80, 1],
+	salmon: [250, 128, 114, 1],
+	crimson: [220, 20, 60, 1],
+	tomato: [255, 99, 71, 1],
+	rebeccapurple: [102, 51, 153, 1],
+	skyblue: [135, 206, 235, 1],
+	steelblue: [70, 130, 180, 1],
+	royalblue: [65, 105, 225, 1],
+	dodgerblue: [30, 144, 255, 1],
+	cornflowerblue: [100, 149, 237, 1],
+	darkblue: [0, 0, 139, 1],
+	lightblue: [173, 216, 230, 1],
+	darkred: [139, 0, 0, 1],
+	darkgreen: [0, 100, 0, 1],
+	lightgreen: [144, 238, 144, 1],
+	darkgray: [169, 169, 169, 1],
+	darkgrey: [169, 169, 169, 1],
+	lightgray: [211, 211, 211, 1],
+	lightgrey: [211, 211, 211, 1],
+};
+
+function clampByte(v: number): number {
+	return Math.max(0, Math.min(255, Math.round(v)));
+}
+
+function clampUnit(v: number): number {
+	return Math.max(0, Math.min(1, v));
+}
+
+function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+	const hue = (((h % 360) + 360) % 360) / 360;
+	if (s === 0) {
+		const v = clampByte(l * 255);
+		return [v, v, v];
+	}
+	const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+	const p = 2 * l - q;
+	const hue2rgb = (t: number): number => {
+		let tt = t;
+		if (tt < 0) tt += 1;
+		if (tt > 1) tt -= 1;
+		if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+		if (tt < 1 / 2) return q;
+		if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+		return p;
+	};
+	return [
+		clampByte(hue2rgb(hue + 1 / 3) * 255),
+		clampByte(hue2rgb(hue) * 255),
+		clampByte(hue2rgb(hue - 1 / 3) * 255),
+	];
+}
+
+function parseColorChannel(raw: string): number {
+	const s = raw.trim();
+	if (s.endsWith('%')) {
+		return clampByte((parseFloat(s) / 100) * 255);
+	}
+	return clampByte(parseFloat(s));
+}
+
+function parseAlphaChannel(raw: string): number {
+	const s = raw.trim();
+	if (s.endsWith('%')) {
+		return clampUnit(parseFloat(s) / 100);
+	}
+	return clampUnit(parseFloat(s));
+}
+
+export function parseCssColor(input: string): RGBA | null {
+	const s = input.trim().toLowerCase();
+	if (!s) return null;
+
+	const named = NAMED_COLORS[s];
+	if (named) {
+		return { r: named[0], g: named[1], b: named[2], a: named[3] };
+	}
+
+	if (s[0] === '#') {
+		const hex = s.slice(1);
+		if (!/^[0-9a-f]+$/.test(hex)) return null;
+		if (hex.length === 3) {
+			return {
+				r: parseInt(hex[0] + hex[0], 16),
+				g: parseInt(hex[1] + hex[1], 16),
+				b: parseInt(hex[2] + hex[2], 16),
+				a: 1,
+			};
+		}
+		if (hex.length === 4) {
+			return {
+				r: parseInt(hex[0] + hex[0], 16),
+				g: parseInt(hex[1] + hex[1], 16),
+				b: parseInt(hex[2] + hex[2], 16),
+				a: parseInt(hex[3] + hex[3], 16) / 255,
+			};
+		}
+		if (hex.length === 6) {
+			return {
+				r: parseInt(hex.slice(0, 2), 16),
+				g: parseInt(hex.slice(2, 4), 16),
+				b: parseInt(hex.slice(4, 6), 16),
+				a: 1,
+			};
+		}
+		if (hex.length === 8) {
+			return {
+				r: parseInt(hex.slice(0, 2), 16),
+				g: parseInt(hex.slice(2, 4), 16),
+				b: parseInt(hex.slice(4, 6), 16),
+				a: parseInt(hex.slice(6, 8), 16) / 255,
+			};
+		}
+		return null;
+	}
+
+	const rgbMatch = /^rgba?\(([^)]+)\)$/.exec(s);
+	if (rgbMatch) {
+		const body = rgbMatch[1].trim();
+		const parts = body.includes(',')
+			? body.split(',')
+			: body.replace(/\s*\/\s*/, ' ').split(/\s+/);
+		if (parts.length !== 3 && parts.length !== 4) return null;
+		const r = parseColorChannel(parts[0]);
+		const g = parseColorChannel(parts[1]);
+		const b = parseColorChannel(parts[2]);
+		const a = parts.length === 4 ? parseAlphaChannel(parts[3]) : 1;
+		if (
+			Number.isNaN(r) ||
+			Number.isNaN(g) ||
+			Number.isNaN(b) ||
+			Number.isNaN(a)
+		) {
+			return null;
+		}
+		return { r, g, b, a };
+	}
+
+	const hslMatch = /^hsla?\(([^)]+)\)$/.exec(s);
+	if (hslMatch) {
+		const body = hslMatch[1].trim();
+		const parts = body.includes(',')
+			? body.split(',')
+			: body.replace(/\s*\/\s*/, ' ').split(/\s+/);
+		if (parts.length !== 3 && parts.length !== 4) return null;
+		const h = parseFloat(parts[0]);
+		const sat = clampUnit(parseFloat(parts[1]) / 100);
+		const lit = clampUnit(parseFloat(parts[2]) / 100);
+		const a = parts.length === 4 ? parseAlphaChannel(parts[3]) : 1;
+		if (
+			Number.isNaN(h) ||
+			Number.isNaN(sat) ||
+			Number.isNaN(lit) ||
+			Number.isNaN(a)
+		) {
+			return null;
+		}
+		const [r, g, b] = hslToRgb(h, sat, lit);
+		return { r, g, b, a };
+	}
+
+	return null;
+}
+
+function serializeColor(c: RGBA): string {
+	if (c.a === 1) {
+		const hex = (n: number) => n.toString(16).padStart(2, '0');
+		return `#${hex(c.r)}${hex(c.g)}${hex(c.b)}`;
+	}
+	return `rgba(${c.r}, ${c.g}, ${c.b}, ${Number(c.a.toFixed(4))})`;
+}
+
+export class VirtualCanvasGradient {
+	readonly kind: 'linear' | 'radial' | 'conic';
+	readonly params: number[];
+	private _stops: Array<{ offset: number; color: RGBA }> = [];
+
+	constructor(kind: 'linear' | 'radial' | 'conic', params: number[]) {
+		this.kind = kind;
+		this.params = params;
+	}
+
+	addColorStop(offset: number, color: string): void {
+		if (!Number.isFinite(offset) || offset < 0 || offset > 1) {
+			throw new RangeError('Color stop offset must be in [0, 1]');
+		}
+		const parsed = parseCssColor(color);
+		if (!parsed) {
+			throw new SyntaxError(`Invalid color stop: ${color}`);
+		}
+		this._stops.push({ offset, color: parsed });
+		this._stops.sort((a, b) => a.offset - b.offset);
+	}
+
+	sample(x: number, y: number): RGBA {
+		if (this._stops.length === 0) {
+			return { r: 0, g: 0, b: 0, a: 0 };
+		}
+		let t: number;
+		if (this.kind === 'linear') {
+			const [x0, y0, x1, y1] = this.params;
+			const dx = x1 - x0;
+			const dy = y1 - y0;
+			const lenSq = dx * dx + dy * dy;
+			t = lenSq > 0 ? ((x - x0) * dx + (y - y0) * dy) / lenSq : 0;
+		} else if (this.kind === 'radial') {
+			const [x0, y0, r0, x1, y1, r1] = this.params;
+			const dist = Math.hypot(x - x1, y - y1);
+			const dr = r1 - r0;
+			t = dr !== 0 ? (dist - r0) / dr : dist <= r1 ? 0 : 1;
+			void x0;
+			void y0;
+		} else {
+			const [startAngle, cx, cy] = this.params;
+			let angle = Math.atan2(y - cy, x - cx) - startAngle;
+			while (angle < 0) angle += Math.PI * 2;
+			t = (angle % (Math.PI * 2)) / (Math.PI * 2);
+		}
+		t = clampUnit(t);
+
+		if (t <= this._stops[0].offset) return this._stops[0].color;
+		const last = this._stops[this._stops.length - 1];
+		if (t >= last.offset) return last.color;
+
+		for (let i = 0; i < this._stops.length - 1; i++) {
+			const a = this._stops[i];
+			const b = this._stops[i + 1];
+			if (t >= a.offset && t <= b.offset) {
+				const span = b.offset - a.offset;
+				const f = span > 0 ? (t - a.offset) / span : 0;
+				return {
+					r: Math.round(a.color.r + (b.color.r - a.color.r) * f),
+					g: Math.round(a.color.g + (b.color.g - a.color.g) * f),
+					b: Math.round(a.color.b + (b.color.b - a.color.b) * f),
+					a: a.color.a + (b.color.a - a.color.a) * f,
+				};
+			}
+		}
+		return last.color;
+	}
+}
+
+export class VirtualCanvasPattern {
+	readonly source: VirtualCanvasPixelSource;
+	readonly repetition: string;
+	private _transform: VirtualDOMMatrix = new VirtualDOMMatrix();
+
+	constructor(source: VirtualCanvasPixelSource, repetition: string) {
+		this.source = source;
+		this.repetition = repetition || 'repeat';
+	}
+
+	setTransform(matrix?: VirtualDOMMatrixInit): void {
+		this._transform = new VirtualDOMMatrix(matrix);
+	}
+
+	sample(x: number, y: number): RGBA {
+		const w = this.source.width;
+		const h = this.source.height;
+		if (w <= 0 || h <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+		const inv = this._transform.inverse();
+		const pt = inv.transformPoint({ x, y });
+		let sx = Math.floor(pt.x);
+		let sy = Math.floor(pt.y);
+
+		if (this.repetition === 'repeat' || this.repetition === 'repeat-x') {
+			sx = ((sx % w) + w) % w;
+		} else if (sx < 0 || sx >= w) {
+			return { r: 0, g: 0, b: 0, a: 0 };
+		}
+		if (this.repetition === 'repeat' || this.repetition === 'repeat-y') {
+			sy = ((sy % h) + h) % h;
+		} else if (sy < 0 || sy >= h) {
+			return { r: 0, g: 0, b: 0, a: 0 };
+		}
+
+		const buf = this.source.getPixelBuffer();
+		const idx = (sy * w + sx) * 4;
+		return {
+			r: buf[idx],
+			g: buf[idx + 1],
+			b: buf[idx + 2],
+			a: buf[idx + 3] / 255,
+		};
+	}
+}
+
+export class VirtualTextMetrics {
+	readonly width: number;
+	readonly actualBoundingBoxLeft: number;
+	readonly actualBoundingBoxRight: number;
+	readonly fontBoundingBoxAscent: number;
+	readonly fontBoundingBoxDescent: number;
+	readonly actualBoundingBoxAscent: number;
+	readonly actualBoundingBoxDescent: number;
+	readonly emHeightAscent: number;
+	readonly emHeightDescent: number;
+	readonly hangingBaseline: number;
+	readonly alphabeticBaseline: number;
+	readonly ideographicBaseline: number;
+
+	constructor(width: number, fontSize: number) {
+		const ascent = fontSize * 0.8;
+		const descent = fontSize * 0.2;
+		this.width = width;
+		this.actualBoundingBoxLeft = 0;
+		this.actualBoundingBoxRight = width;
+		this.fontBoundingBoxAscent = ascent;
+		this.fontBoundingBoxDescent = descent;
+		this.actualBoundingBoxAscent = ascent;
+		this.actualBoundingBoxDescent = descent;
+		this.emHeightAscent = ascent;
+		this.emHeightDescent = descent;
+		this.hangingBaseline = fontSize * 0.65;
+		this.alphabeticBaseline = 0;
+		this.ideographicBaseline = -descent;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Compact 5x7 Bitmap Font (for real pixel fillText / strokeText)
+// ---------------------------------------------------------------------------
+
+// Each glyph is 7 rows of 5 bits (MSB on the left, 0b10000 = column 0).
+const BITMAP_FONT_5X7: Record<string, number[]> = {
+	' ': [0, 0, 0, 0, 0, 0, 0],
+	'!': [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+	'-': [0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00],
+	'.': [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04],
+	':': [0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00],
+	'0': [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e],
+	'1': [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e],
+	'2': [0x0e, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1f],
+	'3': [0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e],
+	'4': [0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02],
+	'5': [0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e],
+	'6': [0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e],
+	'7': [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+	'8': [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e],
+	'9': [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c],
+	A: [0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11],
+	B: [0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e],
+	C: [0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e],
+	D: [0x1e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1e],
+	E: [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f],
+	F: [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10],
+	G: [0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f],
+	H: [0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11],
+	I: [0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e],
+	J: [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0c],
+	K: [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+	L: [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f],
+	M: [0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11],
+	N: [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+	O: [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
+	P: [0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10],
+	Q: [0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d],
+	R: [0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11],
+	S: [0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e],
+	T: [0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+	U: [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
+	V: [0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04],
+	W: [0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11],
+	X: [0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11],
+	Y: [0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04],
+	Z: [0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f],
+};
+
+const FALLBACK_GLYPH = [0x1f, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1f];
+
+function parseFontSize(font: string): number {
+	const m = /(\d+(?:\.\d+)?)\s*(px|pt|em|rem)\b/i.exec(font);
+	if (!m) return 10;
+	const n = parseFloat(m[1]);
+	const unit = m[2].toLowerCase();
+	if (unit === 'pt') return n * (96 / 72);
+	if (unit === 'em' || unit === 'rem') return n * 16;
+	return Math.max(1, n);
+}
+
+// ---------------------------------------------------------------------------
+// CanvasRenderingContext2D
+// ---------------------------------------------------------------------------
+
+interface Context2DState {
+	matrix: Float64Array; // 2D affine [a, b, c, d, e, f]
+	fillStyle: VirtualCanvasStyle;
+	fillColor: RGBA;
+	strokeStyle: VirtualCanvasStyle;
+	strokeColor: RGBA;
+	lineWidth: number;
+	lineCap: VirtualCanvasLineCap;
+	lineJoin: VirtualCanvasLineJoin;
+	miterLimit: number;
+	lineDash: number[];
+	lineDashOffset: number;
+	globalAlpha: number;
+	globalCompositeOperation: string;
+	font: string;
+	textAlign: VirtualCanvasTextAlign;
+	textBaseline: VirtualCanvasTextBaseline;
+	direction: VirtualCanvasDirection;
+	shadowBlur: number;
+	shadowColor: string;
+	shadowColorRgba: RGBA;
+	shadowOffsetX: number;
+	shadowOffsetY: number;
+	imageSmoothingEnabled: boolean;
+	imageSmoothingQuality: VirtualImageSmoothingQuality;
+	filter: string;
+	letterSpacing: string;
+	wordSpacing: string;
+	fontKerning: string;
+	fontStretch: string;
+	fontVariantCaps: string;
+	textRendering: string;
+	lang: string;
+	clipMask: Uint8Array | null;
+}
+
+function createDefaultState(): Context2DState {
+	return {
+		matrix: new Float64Array([1, 0, 0, 1, 0, 0]),
+		fillStyle: '#000000',
+		fillColor: { r: 0, g: 0, b: 0, a: 1 },
+		strokeStyle: '#000000',
+		strokeColor: { r: 0, g: 0, b: 0, a: 1 },
+		lineWidth: 1,
+		lineCap: 'butt',
+		lineJoin: 'miter',
+		miterLimit: 10,
+		lineDash: [],
+		lineDashOffset: 0,
+		globalAlpha: 1,
+		globalCompositeOperation: 'source-over',
+		font: '10px sans-serif',
+		textAlign: 'start',
+		textBaseline: 'alphabetic',
+		direction: 'inherit',
+		shadowBlur: 0,
+		shadowColor: 'rgba(0, 0, 0, 0)',
+		shadowColorRgba: { r: 0, g: 0, b: 0, a: 0 },
+		shadowOffsetX: 0,
+		shadowOffsetY: 0,
+		imageSmoothingEnabled: true,
+		imageSmoothingQuality: 'low',
+		filter: 'none',
+		letterSpacing: '0px',
+		wordSpacing: '0px',
+		fontKerning: 'auto',
+		fontStretch: 'normal',
+		fontVariantCaps: 'normal',
+		textRendering: 'auto',
+		lang: 'inherit',
+		clipMask: null,
+	};
+}
+
+function cloneState(s: Context2DState): Context2DState {
+	return {
+		...s,
+		matrix: new Float64Array(s.matrix),
+		fillColor: { ...s.fillColor },
+		strokeColor: { ...s.strokeColor },
+		shadowColorRgba: { ...s.shadowColorRgba },
+		lineDash: s.lineDash.slice(),
+		clipMask: s.clipMask ? new Uint8Array(s.clipMask) : null,
+	};
+}
+
+interface CanvasOwner extends VirtualCanvasPixelSource {
+	width: number;
+	height: number;
+}
+
+export class VirtualCanvasRenderingContext2D {
+	readonly canvas: CanvasOwner;
+	private _attributes: VirtualContext2DAttributes;
+	private _state: Context2DState;
+	private _stack: Context2DState[] = [];
+	private _path: VirtualPath2D = new VirtualPath2D();
+
+	constructor(
+		canvas: CanvasOwner,
+		options?: Partial<VirtualContext2DAttributes>,
+	) {
+		this.canvas = canvas;
+		this._attributes = {
+			alpha: options?.alpha ?? true,
+			colorSpace: options?.colorSpace ?? 'srgb',
+			desynchronized: options?.desynchronized ?? false,
+			willReadFrequently: options?.willReadFrequently ?? false,
+		};
+		this._state = createDefaultState();
+	}
+
+	/** Called by owning canvas when width or height is resized. */
+	_resetOnResize(): void {
+		this._state = createDefaultState();
+		this._stack = [];
+		this._path = new VirtualPath2D();
+	}
+
+	// -- State properties --
+
+	get fillStyle(): VirtualCanvasStyle {
+		return this._state.fillStyle;
+	}
+
+	set fillStyle(value: VirtualCanvasStyle) {
+		if (
+			value instanceof VirtualCanvasGradient ||
+			value instanceof VirtualCanvasPattern
+		) {
+			this._state.fillStyle = value;
+			return;
+		}
+		if (typeof value === 'string') {
+			const parsed = parseCssColor(value);
+			if (parsed) {
+				this._state.fillColor = parsed;
+				this._state.fillStyle = serializeColor(parsed);
+			}
+		}
+	}
+
+	get strokeStyle(): VirtualCanvasStyle {
+		return this._state.strokeStyle;
+	}
+
+	set strokeStyle(value: VirtualCanvasStyle) {
+		if (
+			value instanceof VirtualCanvasGradient ||
+			value instanceof VirtualCanvasPattern
+		) {
+			this._state.strokeStyle = value;
+			return;
+		}
+		if (typeof value === 'string') {
+			const parsed = parseCssColor(value);
+			if (parsed) {
+				this._state.strokeColor = parsed;
+				this._state.strokeStyle = serializeColor(parsed);
+			}
+		}
+	}
+
+	get lineWidth(): number {
+		return this._state.lineWidth;
+	}
+
+	set lineWidth(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n) && n > 0) {
+			this._state.lineWidth = n;
+		}
+	}
+
+	get lineCap(): VirtualCanvasLineCap {
+		return this._state.lineCap;
+	}
+
+	set lineCap(value: VirtualCanvasLineCap) {
+		if (value === 'butt' || value === 'round' || value === 'square') {
+			this._state.lineCap = value;
+		}
+	}
+
+	get lineJoin(): VirtualCanvasLineJoin {
+		return this._state.lineJoin;
+	}
+
+	set lineJoin(value: VirtualCanvasLineJoin) {
+		if (value === 'miter' || value === 'round' || value === 'bevel') {
+			this._state.lineJoin = value;
+		}
+	}
+
+	get miterLimit(): number {
+		return this._state.miterLimit;
+	}
+
+	set miterLimit(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n) && n > 0) {
+			this._state.miterLimit = n;
+		}
+	}
+
+	get lineDashOffset(): number {
+		return this._state.lineDashOffset;
+	}
+
+	set lineDashOffset(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n)) {
+			this._state.lineDashOffset = n;
+		}
+	}
+
+	get globalAlpha(): number {
+		return this._state.globalAlpha;
+	}
+
+	set globalAlpha(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n) && n >= 0 && n <= 1) {
+			this._state.globalAlpha = n;
+		}
+	}
+
+	get globalCompositeOperation(): string {
+		return this._state.globalCompositeOperation;
+	}
+
+	set globalCompositeOperation(value: string) {
+		const valid = new Set([
+			'source-over',
+			'source-in',
+			'source-out',
+			'source-atop',
+			'destination-over',
+			'destination-in',
+			'destination-out',
+			'destination-atop',
+			'lighter',
+			'copy',
+			'xor',
+			'multiply',
+			'screen',
+		]);
+		if (valid.has(value)) {
+			this._state.globalCompositeOperation = value;
+		}
+	}
+
+	get font(): string {
+		return this._state.font;
+	}
+
+	set font(value: string) {
+		if (typeof value === 'string' && value.trim().length > 0) {
+			this._state.font = value.trim();
+		}
+	}
+
+	get textAlign(): VirtualCanvasTextAlign {
+		return this._state.textAlign;
+	}
+
+	set textAlign(value: VirtualCanvasTextAlign) {
+		if (
+			value === 'start' ||
+			value === 'end' ||
+			value === 'left' ||
+			value === 'right' ||
+			value === 'center'
+		) {
+			this._state.textAlign = value;
+		}
+	}
+
+	get textBaseline(): VirtualCanvasTextBaseline {
+		return this._state.textBaseline;
+	}
+
+	set textBaseline(value: VirtualCanvasTextBaseline) {
+		if (
+			value === 'top' ||
+			value === 'hanging' ||
+			value === 'middle' ||
+			value === 'alphabetic' ||
+			value === 'ideographic' ||
+			value === 'bottom'
+		) {
+			this._state.textBaseline = value;
+		}
+	}
+
+	get direction(): VirtualCanvasDirection {
+		return this._state.direction;
+	}
+
+	set direction(value: VirtualCanvasDirection) {
+		if (value === 'ltr' || value === 'rtl' || value === 'inherit') {
+			this._state.direction = value;
+		}
+	}
+
+	get shadowBlur(): number {
+		return this._state.shadowBlur;
+	}
+
+	set shadowBlur(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n) && n >= 0) {
+			this._state.shadowBlur = n;
+		}
+	}
+
+	get shadowColor(): string {
+		return this._state.shadowColor;
+	}
+
+	set shadowColor(value: string) {
+		if (typeof value === 'string') {
+			const parsed = parseCssColor(value);
+			if (parsed) {
+				this._state.shadowColorRgba = parsed;
+				this._state.shadowColor = serializeColor(parsed);
+			}
+		}
+	}
+
+	get shadowOffsetX(): number {
+		return this._state.shadowOffsetX;
+	}
+
+	set shadowOffsetX(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n)) {
+			this._state.shadowOffsetX = n;
+		}
+	}
+
+	get shadowOffsetY(): number {
+		return this._state.shadowOffsetY;
+	}
+
+	set shadowOffsetY(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n)) {
+			this._state.shadowOffsetY = n;
+		}
+	}
+
+	get imageSmoothingEnabled(): boolean {
+		return this._state.imageSmoothingEnabled;
+	}
+
+	set imageSmoothingEnabled(value: boolean) {
+		this._state.imageSmoothingEnabled = Boolean(value);
+	}
+
+	get imageSmoothingQuality(): VirtualImageSmoothingQuality {
+		return this._state.imageSmoothingQuality;
+	}
+
+	set imageSmoothingQuality(value: VirtualImageSmoothingQuality) {
+		if (value === 'low' || value === 'medium' || value === 'high') {
+			this._state.imageSmoothingQuality = value;
+		}
+	}
+
+	get filter(): string {
+		return this._state.filter;
+	}
+
+	set filter(value: string) {
+		if (typeof value === 'string') {
+			this._state.filter = value;
+		}
+	}
+
+	get letterSpacing(): string {
+		return this._state.letterSpacing;
+	}
+	set letterSpacing(value: string) {
+		this._state.letterSpacing = String(value);
+	}
+	get wordSpacing(): string {
+		return this._state.wordSpacing;
+	}
+	set wordSpacing(value: string) {
+		this._state.wordSpacing = String(value);
+	}
+	get fontKerning(): string {
+		return this._state.fontKerning;
+	}
+	set fontKerning(value: string) {
+		this._state.fontKerning = String(value);
+	}
+	get fontStretch(): string {
+		return this._state.fontStretch;
+	}
+	set fontStretch(value: string) {
+		this._state.fontStretch = String(value);
+	}
+	get fontVariantCaps(): string {
+		return this._state.fontVariantCaps;
+	}
+	set fontVariantCaps(value: string) {
+		this._state.fontVariantCaps = String(value);
+	}
+	get textRendering(): string {
+		return this._state.textRendering;
+	}
+	set textRendering(value: string) {
+		this._state.textRendering = String(value);
+	}
+	get lang(): string {
+		return this._state.lang;
+	}
+	set lang(value: string) {
+		this._state.lang = String(value);
+	}
+
+	// -- State stack --
+
+	save(): void {
+		this._stack.push(cloneState(this._state));
+	}
+
+	restore(): void {
+		const prev = this._stack.pop();
+		if (prev) {
+			this._state = prev;
+		}
+	}
+
+	reset(): void {
+		this.canvas.getPixelBuffer().fill(0);
+		this._state = createDefaultState();
+		this._stack = [];
+		this._path = new VirtualPath2D();
+	}
+
+	isContextLost(): boolean {
+		return false;
+	}
+
+	getContextAttributes(): VirtualContext2DAttributes {
+		return { ...this._attributes };
+	}
+
+	// -- Transforms --
+
+	private _transformPoint(x: number, y: number): Point2D {
+		const m = this._state.matrix;
+		return {
+			x: x * m[0] + y * m[2] + m[4],
+			y: x * m[1] + y * m[3] + m[5],
+		};
+	}
+
+	private _ctmMatrix(): VirtualDOMMatrix {
+		const m = this._state.matrix;
+		return new VirtualDOMMatrix([m[0], m[1], m[2], m[3], m[4], m[5]]);
+	}
+
+	scale(x: number, y: number): void {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		this.transform(x, 0, 0, y, 0, 0);
+	}
+
+	rotate(angle: number): void {
+		if (!Number.isFinite(angle)) return;
+		const c = Math.cos(angle);
+		const s = Math.sin(angle);
+		this.transform(c, s, -s, c, 0, 0);
+	}
+
+	translate(x: number, y: number): void {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+		this.transform(1, 0, 0, 1, x, y);
+	}
+
+	transform(
+		a: number,
+		b: number,
+		c: number,
+		d: number,
+		e: number,
+		f: number,
+	): void {
+		if (
+			!Number.isFinite(a) ||
+			!Number.isFinite(b) ||
+			!Number.isFinite(c) ||
+			!Number.isFinite(d) ||
+			!Number.isFinite(e) ||
+			!Number.isFinite(f)
+		) {
+			return;
+		}
+		const m = this._state.matrix;
+		const ma = m[0],
+			mb = m[1],
+			mc = m[2],
+			md = m[3],
+			me = m[4],
+			mf = m[5];
+		m[0] = ma * a + mc * b;
+		m[1] = mb * a + md * b;
+		m[2] = ma * c + mc * d;
+		m[3] = mb * c + md * d;
+		m[4] = ma * e + mc * f + me;
+		m[5] = mb * e + md * f + mf;
+	}
+
+	setTransform(
+		aOrMatrix?: number | VirtualDOMMatrixInit,
+		b?: number,
+		c?: number,
+		d?: number,
+		e?: number,
+		f?: number,
+	): void {
+		if (aOrMatrix === undefined) {
+			this.resetTransform();
+			return;
+		}
+		if (typeof aOrMatrix === 'object') {
+			const mat = new VirtualDOMMatrix(aOrMatrix);
+			this._state.matrix.set([mat.a, mat.b, mat.c, mat.d, mat.e, mat.f]);
+			return;
+		}
+		const vals = [aOrMatrix, b ?? 0, c ?? 0, d ?? 1, e ?? 0, f ?? 0];
+		if (vals.some((v) => !Number.isFinite(v))) return;
+		this._state.matrix.set(vals);
+	}
+
+	getTransform(): VirtualDOMMatrix {
+		return this._ctmMatrix();
+	}
+
+	resetTransform(): void {
+		this._state.matrix.set([1, 0, 0, 1, 0, 0]);
+	}
+
+	// -- Line dash --
+
+	setLineDash(segments: number[]): void {
+		if (!Array.isArray(segments)) return;
+		const clean: number[] = [];
+		for (const v of segments) {
+			const n = Number(v);
+			if (!Number.isFinite(n) || n < 0) return;
+			clean.push(n);
+		}
+		this._state.lineDash = clean.length % 2 === 1 ? clean.concat(clean) : clean;
+	}
+
+	getLineDash(): number[] {
+		return this._state.lineDash.slice();
+	}
+
+	// -- Path building (stored in device space per HTML Canvas 2D spec) --
+
+	beginPath(): void {
+		this._path = new VirtualPath2D();
+	}
+
+	closePath(): void {
+		this._path.closePath();
+	}
+
+	moveTo(x: number, y: number): void {
+		const pt = this._transformPoint(x, y);
+		this._path.moveTo(pt.x, pt.y);
+	}
+
+	lineTo(x: number, y: number): void {
+		const pt = this._transformPoint(x, y);
+		this._path.lineTo(pt.x, pt.y);
+	}
+
+	bezierCurveTo(
+		cp1x: number,
+		cp1y: number,
+		cp2x: number,
+		cp2y: number,
+		x: number,
+		y: number,
+	): void {
+		const p1 = this._transformPoint(cp1x, cp1y);
+		const p2 = this._transformPoint(cp2x, cp2y);
+		const p3 = this._transformPoint(x, y);
+		this._path.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+	}
+
+	quadraticCurveTo(cpx: number, cpy: number, x: number, y: number): void {
+		const p1 = this._transformPoint(cpx, cpy);
+		const p2 = this._transformPoint(x, y);
+		this._path.quadraticCurveTo(p1.x, p1.y, p2.x, p2.y);
+	}
+
+	arc(
+		x: number,
+		y: number,
+		radius: number,
+		startAngle: number,
+		endAngle: number,
+		counterclockwise = false,
+	): void {
+		const local = new VirtualPath2D();
+		local.arc(x, y, radius, startAngle, endAngle, counterclockwise);
+		this._appendLocalPath(local);
+	}
+
+	arcTo(x1: number, y1: number, x2: number, y2: number, radius: number): void {
+		const p1 = this._transformPoint(x1, y1);
+		const p2 = this._transformPoint(x2, y2);
+		const scale = this._averageScale();
+		this._path.arcTo(p1.x, p1.y, p2.x, p2.y, radius * scale);
+	}
+
+	ellipse(
+		x: number,
+		y: number,
+		radiusX: number,
+		radiusY: number,
+		rotation: number,
+		startAngle: number,
+		endAngle: number,
+		counterclockwise = false,
+	): void {
+		const local = new VirtualPath2D();
+		local.ellipse(
+			x,
+			y,
+			radiusX,
+			radiusY,
+			rotation,
+			startAngle,
+			endAngle,
+			counterclockwise,
+		);
+		this._appendLocalPath(local);
+	}
+
+	rect(x: number, y: number, w: number, h: number): void {
+		const local = new VirtualPath2D();
+		local.rect(x, y, w, h);
+		this._path.addPath(local, this._ctmMatrix());
+	}
+
+	roundRect(
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		radii: RadiusInput = 0,
+	): void {
+		const local = new VirtualPath2D();
+		local.roundRect(x, y, w, h, radii);
+		this._path.addPath(local, this._ctmMatrix());
+	}
+
+	private _appendLocalPath(local: VirtualPath2D): void {
+		const ctm = this._ctmMatrix();
+		const subpaths = local.getSubpaths();
+		if (subpaths.length === 0) return;
+		const existing = this._path.getSubpaths();
+		const cur = existing.length > 0 ? existing[existing.length - 1] : null;
+		const first = subpaths[0];
+		if (cur && !cur.closed && first.points.length > 0) {
+			for (const pt of first.points) {
+				cur.points.push({
+					x: pt.x * ctm.a + pt.y * ctm.c + ctm.e,
+					y: pt.x * ctm.b + pt.y * ctm.d + ctm.f,
+				});
+			}
+			for (let i = 1; i < subpaths.length; i++) {
+				const sp = subpaths[i];
+				existing.push({
+					points: sp.points.map((pt) => ({
+						x: pt.x * ctm.a + pt.y * ctm.c + ctm.e,
+						y: pt.x * ctm.b + pt.y * ctm.d + ctm.f,
+					})),
+					closed: sp.closed,
+				});
+			}
+		} else {
+			this._path.addPath(local, ctm);
+		}
+	}
+
+	// -- Rectangles --
+
+	clearRect(x: number, y: number, w: number, h: number): void {
+		if (w === 0 || h === 0) return;
+		const p = new VirtualPath2D();
+		p.rect(x, y, w, h);
+		const transformed = new VirtualPath2D();
+		transformed.addPath(p, this._ctmMatrix());
+		this._rasterizeFillSubpaths(transformed.getSubpaths(), 'nonzero', (idx) => {
+			const buf = this.canvas.getPixelBuffer();
+			buf[idx] = 0;
+			buf[idx + 1] = 0;
+			buf[idx + 2] = 0;
+			buf[idx + 3] = 0;
+		});
+	}
+
+	fillRect(x: number, y: number, w: number, h: number): void {
+		if (w === 0 || h === 0) return;
+		const p = new VirtualPath2D();
+		p.rect(x, y, w, h);
+		this.fill(p);
+	}
+
+	strokeRect(x: number, y: number, w: number, h: number): void {
+		if (w === 0 && h === 0) return;
+		const p = new VirtualPath2D();
+		p.rect(x, y, w, h);
+		this.stroke(p);
+	}
+
+	// -- Fill, Stroke, Clip, Hit-testing --
+
+	private _resolveSubpaths(path?: VirtualPath2D): Subpath[] {
+		if (!path) return this._path.getSubpaths();
+		const transformed = new VirtualPath2D();
+		transformed.addPath(path, this._ctmMatrix());
+		return transformed.getSubpaths();
+	}
+
+	fill(
+		pathOrRule?: VirtualPath2D | VirtualCanvasFillRule,
+		maybeRule?: VirtualCanvasFillRule,
+	): void {
+		let path: VirtualPath2D | undefined;
+		let rule: VirtualCanvasFillRule = 'nonzero';
+		if (pathOrRule instanceof VirtualPath2D) {
+			path = pathOrRule;
+			if (maybeRule === 'evenodd') rule = 'evenodd';
+		} else if (pathOrRule === 'evenodd') {
+			rule = 'evenodd';
+		}
+
+		const subpaths = this._resolveSubpaths(path);
+		this._rasterizeFillSubpaths(subpaths, rule, (idx, px, py) => {
+			const c = this._sampleStyle(
+				this._state.fillStyle,
+				this._state.fillColor,
+				px,
+				py,
+			);
+			this._blendPixel(idx, c.r, c.g, c.b, c.a * this._state.globalAlpha);
+		});
+	}
+
+	stroke(path?: VirtualPath2D): void {
+		const subpaths = this._resolveSubpaths(path);
+		const halfW = (this._state.lineWidth * this._averageScale()) / 2;
+		if (halfW <= 0) return;
+		const dash = this._state.lineDash;
+		const dashOffset = this._state.lineDashOffset;
+
+		for (const sp of subpaths) {
+			const pts = sp.points;
+			if (pts.length < 2) continue;
+			const segs: Array<[Point2D, Point2D]> = [];
+			for (let i = 0; i < pts.length - 1; i++) {
+				segs.push([pts[i], pts[i + 1]]);
+			}
+			if (sp.closed) {
+				segs.push([pts[pts.length - 1], pts[0]]);
+			}
+			const dashedSegs =
+				dash.length > 0 ? this._applyLineDash(segs, dash, dashOffset) : segs;
+			for (const [p0, p1] of dashedSegs) {
+				this._rasterizeStrokeSegment(p0, p1, halfW);
+			}
+		}
+	}
+
+	clip(
+		pathOrRule?: VirtualPath2D | VirtualCanvasFillRule,
+		maybeRule?: VirtualCanvasFillRule,
+	): void {
+		let path: VirtualPath2D | undefined;
+		let rule: VirtualCanvasFillRule = 'nonzero';
+		if (pathOrRule instanceof VirtualPath2D) {
+			path = pathOrRule;
+			if (maybeRule === 'evenodd') rule = 'evenodd';
+		} else if (pathOrRule === 'evenodd') {
+			rule = 'evenodd';
+		}
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		const nextMask = new Uint8Array(w * h);
+		const subpaths = this._resolveSubpaths(path);
+		this._rasterizeFillSubpaths(
+			subpaths,
+			rule,
+			(_idx, px, py) => {
+				nextMask[py * w + px] = 1;
+			},
+			true,
+		);
+		if (this._state.clipMask) {
+			const prev = this._state.clipMask;
+			for (let i = 0; i < nextMask.length; i++) {
+				nextMask[i] = nextMask[i] & prev[i];
+			}
+		}
+		this._state.clipMask = nextMask;
+	}
+
+	isPointInPath(
+		xOrPath: number | VirtualPath2D,
+		yOrX: number,
+		ruleOrY?: VirtualCanvasFillRule | number,
+		maybeRule?: VirtualCanvasFillRule,
+	): boolean {
+		let subpaths: Subpath[];
+		let px: number;
+		let py: number;
+		let rule: VirtualCanvasFillRule = 'nonzero';
+
+		if (xOrPath instanceof VirtualPath2D) {
+			subpaths = this._resolveSubpaths(xOrPath);
+			px = yOrX;
+			py = typeof ruleOrY === 'number' ? ruleOrY : 0;
+			if (maybeRule === 'evenodd') rule = 'evenodd';
+		} else {
+			subpaths = this._path.getSubpaths();
+			px = xOrPath;
+			py = yOrX;
+			if (ruleOrY === 'evenodd') rule = 'evenodd';
+		}
+
+		return pointInSubpaths(subpaths, px, py, rule);
+	}
+
+	isPointInStroke(
+		xOrPath: number | VirtualPath2D,
+		yOrX: number,
+		maybeY?: number,
+	): boolean {
+		let subpaths: Subpath[];
+		let px: number;
+		let py: number;
+		if (xOrPath instanceof VirtualPath2D) {
+			subpaths = this._resolveSubpaths(xOrPath);
+			px = yOrX;
+			py = maybeY ?? 0;
+		} else {
+			subpaths = this._path.getSubpaths();
+			px = xOrPath;
+			py = yOrX;
+		}
+		const halfW = (this._state.lineWidth * this._averageScale()) / 2;
+		for (const sp of subpaths) {
+			const pts = sp.points;
+			if (pts.length < 2) continue;
+			const count = sp.closed ? pts.length : pts.length - 1;
+			for (let i = 0; i < count; i++) {
+				const a = pts[i];
+				const b = pts[(i + 1) % pts.length];
+				if (pointToSegmentDistance(px, py, a.x, a.y, b.x, b.y) <= halfW) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	// -- Text --
+
+	measureText(text: string): VirtualTextMetrics {
+		const fontSize = parseFontSize(this._state.font);
+		const charAdvance = fontSize * 0.6;
+		return new VirtualTextMetrics(String(text).length * charAdvance, fontSize);
+	}
+
+	fillText(text: string, x: number, y: number, maxWidth?: number): void {
+		this._renderText(String(text), x, y, maxWidth, false);
+	}
+
+	strokeText(text: string, x: number, y: number, maxWidth?: number): void {
+		this._renderText(String(text), x, y, maxWidth, true);
+	}
+
+	private _renderText(
+		text: string,
+		x: number,
+		y: number,
+		maxWidth: number | undefined,
+		strokeOnly: boolean,
+	): void {
+		if (!text) return;
+		const fontSize = parseFontSize(this._state.font);
+		const metrics = this.measureText(text);
+		const scaleX =
+			maxWidth !== undefined && maxWidth > 0 && metrics.width > maxWidth
+				? maxWidth / metrics.width
+				: 1;
+		const totalWidth = metrics.width * scaleX;
+
+		let offsetX = 0;
+		if (this._state.textAlign === 'center') {
+			offsetX = -totalWidth / 2;
+		} else if (
+			this._state.textAlign === 'right' ||
+			this._state.textAlign === 'end'
+		) {
+			offsetX = -totalWidth;
+		}
+
+		let offsetY = -fontSize * 0.8;
+		if (
+			this._state.textBaseline === 'top' ||
+			this._state.textBaseline === 'hanging'
+		) {
+			offsetY = 0;
+		} else if (this._state.textBaseline === 'middle') {
+			offsetY = -fontSize * 0.5;
+		} else if (
+			this._state.textBaseline === 'bottom' ||
+			this._state.textBaseline === 'ideographic'
+		) {
+			offsetY = -fontSize;
+		}
+
+		const cellW = (fontSize * 0.6 * scaleX) / 6;
+		const cellH = fontSize / 7;
+		const style = strokeOnly ? this._state.strokeStyle : this._state.fillStyle;
+		const fallbackColor = strokeOnly
+			? this._state.strokeColor
+			: this._state.fillColor;
+
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		const clipMask = this._state.clipMask;
+
+		for (let ci = 0; ci < text.length; ci++) {
+			const ch = text[ci].toUpperCase();
+			const glyph = BITMAP_FONT_5X7[ch] ?? FALLBACK_GLYPH;
+			const gx0 = x + offsetX + ci * fontSize * 0.6 * scaleX;
+			const gy0 = y + offsetY;
+
+			for (let row = 0; row < 7; row++) {
+				const bits = glyph[row];
+				for (let col = 0; col < 5; col++) {
+					if ((bits & (1 << (4 - col))) === 0) continue;
+					if (strokeOnly) {
+						const up = row > 0 && (glyph[row - 1] & (1 << (4 - col))) !== 0;
+						const dn = row < 6 && (glyph[row + 1] & (1 << (4 - col))) !== 0;
+						const lf = col > 0 && (bits & (1 << (5 - col))) !== 0;
+						const rt = col < 4 && (bits & (1 << (3 - col))) !== 0;
+						if (up && dn && lf && rt) continue;
+					}
+					const lx = gx0 + col * cellW;
+					const ly = gy0 + row * cellH;
+					const p0 = this._transformPoint(lx, ly);
+					const p1 = this._transformPoint(lx + cellW, ly + cellH);
+					const minPx = Math.max(0, Math.floor(Math.min(p0.x, p1.x)));
+					const maxPx = Math.min(w - 1, Math.floor(Math.max(p0.x, p1.x)));
+					const minPy = Math.max(0, Math.floor(Math.min(p0.y, p1.y)));
+					const maxPy = Math.min(h - 1, Math.floor(Math.max(p0.y, p1.y)));
+					for (let py = minPy; py <= maxPy; py++) {
+						for (let px = minPx; px <= maxPx; px++) {
+							const pIdx = py * w + px;
+							if (clipMask && clipMask[pIdx] === 0) continue;
+							const c = this._sampleStyle(style, fallbackColor, px, py);
+							this._blendPixel(
+								pIdx * 4,
+								c.r,
+								c.g,
+								c.b,
+								c.a * this._state.globalAlpha,
+							);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// -- ImageData --
+
+	createImageData(
+		swOrImageData: number | VirtualImageData,
+		sh?: number,
+		settings?: VirtualImageDataSettings,
+	): VirtualImageData {
+		if (swOrImageData instanceof VirtualImageData) {
+			return new VirtualImageData(swOrImageData.width, swOrImageData.height, {
+				colorSpace: swOrImageData.colorSpace,
+			});
+		}
+		return new VirtualImageData(
+			Math.abs(swOrImageData),
+			Math.abs(sh ?? 0),
+			settings ?? { colorSpace: this._attributes.colorSpace },
+		);
+	}
+
+	getImageData(
+		sx: number,
+		sy: number,
+		sw: number,
+		sh: number,
+		settings?: VirtualImageDataSettings,
+	): VirtualImageData {
+		let x = Math.trunc(sx);
+		let y = Math.trunc(sy);
+		let w = Math.trunc(sw);
+		let h = Math.trunc(sh);
+		if (w < 0) {
+			x += w;
+			w = -w;
+		}
+		if (h < 0) {
+			y += h;
+			h = -h;
+		}
+		const out = new VirtualImageData(
+			w,
+			h,
+			settings ?? { colorSpace: this._attributes.colorSpace },
+		);
+		const src = this.canvas.getPixelBuffer();
+		const cw = this.canvas.width;
+		const ch = this.canvas.height;
+
+		for (let row = 0; row < h; row++) {
+			const syPos = y + row;
+			if (syPos < 0 || syPos >= ch) continue;
+			for (let col = 0; col < w; col++) {
+				const sxPos = x + col;
+				if (sxPos < 0 || sxPos >= cw) continue;
+				const sIdx = (syPos * cw + sxPos) * 4;
+				const dIdx = (row * w + col) * 4;
+				out.data[dIdx] = src[sIdx];
+				out.data[dIdx + 1] = src[sIdx + 1];
+				out.data[dIdx + 2] = src[sIdx + 2];
+				out.data[dIdx + 3] = src[sIdx + 3];
+			}
+		}
+		return out;
+	}
+
+	putImageData(
+		imageData: VirtualImageData,
+		dx: number,
+		dy: number,
+		dirtyX?: number,
+		dirtyY?: number,
+		dirtyWidth?: number,
+		dirtyHeight?: number,
+	): void {
+		const dst = this.canvas.getPixelBuffer();
+		const cw = this.canvas.width;
+		const ch = this.canvas.height;
+		const ix = Math.trunc(dx);
+		const iy = Math.trunc(dy);
+
+		let sx0 = dirtyX !== undefined ? Math.trunc(dirtyX) : 0;
+		let sy0 = dirtyY !== undefined ? Math.trunc(dirtyY) : 0;
+		let dw =
+			dirtyWidth !== undefined ? Math.trunc(dirtyWidth) : imageData.width;
+		let dh =
+			dirtyHeight !== undefined ? Math.trunc(dirtyHeight) : imageData.height;
+
+		if (dw < 0) {
+			sx0 += dw;
+			dw = -dw;
+		}
+		if (dh < 0) {
+			sy0 += dh;
+			dh = -dh;
+		}
+		const sx1 = Math.min(imageData.width, sx0 + dw);
+		const sy1 = Math.min(imageData.height, sy0 + dh);
+		sx0 = Math.max(0, sx0);
+		sy0 = Math.max(0, sy0);
+
+		for (let sy = sy0; sy < sy1; sy++) {
+			const ty = iy + sy;
+			if (ty < 0 || ty >= ch) continue;
+			for (let sx = sx0; sx < sx1; sx++) {
+				const tx = ix + sx;
+				if (tx < 0 || tx >= cw) continue;
+				const sIdx = (sy * imageData.width + sx) * 4;
+				const dIdx = (ty * cw + tx) * 4;
+				dst[dIdx] = imageData.data[sIdx];
+				dst[dIdx + 1] = imageData.data[sIdx + 1];
+				dst[dIdx + 2] = imageData.data[sIdx + 2];
+				dst[dIdx + 3] = imageData.data[sIdx + 3];
+			}
+		}
+	}
+
+	// -- Gradients, Patterns, drawImage --
+
+	createLinearGradient(
+		x0: number,
+		y0: number,
+		x1: number,
+		y1: number,
+	): VirtualCanvasGradient {
+		return new VirtualCanvasGradient('linear', [x0, y0, x1, y1]);
+	}
+
+	createRadialGradient(
+		x0: number,
+		y0: number,
+		r0: number,
+		x1: number,
+		y1: number,
+		r1: number,
+	): VirtualCanvasGradient {
+		if (r0 < 0 || r1 < 0) {
+			throw new RangeError('Radial gradient radii must be non-negative');
+		}
+		return new VirtualCanvasGradient('radial', [x0, y0, r0, x1, y1, r1]);
+	}
+
+	createConicGradient(
+		startAngle: number,
+		x: number,
+		y: number,
+	): VirtualCanvasGradient {
+		return new VirtualCanvasGradient('conic', [startAngle, x, y]);
+	}
+
+	createPattern(
+		image: VirtualCanvasPixelSource,
+		repetition: string | null,
+	): VirtualCanvasPattern | null {
+		if (!image || image.width === 0 || image.height === 0) return null;
+		return new VirtualCanvasPattern(image, repetition ?? 'repeat');
+	}
+
+	drawImage(
+		image: VirtualCanvasPixelSource,
+		a: number,
+		b: number,
+		c?: number,
+		d?: number,
+		e?: number,
+		f?: number,
+		g?: number,
+		h?: number,
+	): void {
+		if (!image || image.width <= 0 || image.height <= 0) return;
+		let sx = 0,
+			sy = 0,
+			sw = image.width,
+			sh = image.height;
+		let dx = a,
+			dy = b,
+			dw = image.width,
+			dh = image.height;
+		if (
+			e !== undefined &&
+			f !== undefined &&
+			g !== undefined &&
+			h !== undefined
+		) {
+			sx = a;
+			sy = b;
+			sw = c!;
+			sh = d!;
+			dx = e;
+			dy = f;
+			dw = g;
+			dh = h;
+		} else if (c !== undefined && d !== undefined) {
+			dw = c;
+			dh = d;
+		}
+		if (dw === 0 || dh === 0 || sw === 0 || sh === 0) return;
+
+		const srcBuf = image.getPixelBuffer();
+		const inv = this._ctmMatrix().inverse();
+		const corners = [
+			this._transformPoint(dx, dy),
+			this._transformPoint(dx + dw, dy),
+			this._transformPoint(dx + dw, dy + dh),
+			this._transformPoint(dx, dy + dh),
+		];
+		const minX = Math.max(
+			0,
+			Math.floor(Math.min(...corners.map((pt) => pt.x))),
+		);
+		const maxX = Math.min(
+			this.canvas.width - 1,
+			Math.ceil(Math.max(...corners.map((pt) => pt.x))),
+		);
+		const minY = Math.max(
+			0,
+			Math.floor(Math.min(...corners.map((pt) => pt.y))),
+		);
+		const maxY = Math.min(
+			this.canvas.height - 1,
+			Math.ceil(Math.max(...corners.map((pt) => pt.y))),
+		);
+		const cw = this.canvas.width;
+		const clipMask = this._state.clipMask;
+
+		for (let py = minY; py <= maxY; py++) {
+			for (let px = minX; px <= maxX; px++) {
+				const pIdx = py * cw + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const local = inv.transformPoint({ x: px + 0.5, y: py + 0.5 });
+				const u = (local.x - dx) / dw;
+				const v = (local.y - dy) / dh;
+				if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+				const ix = Math.floor(sx + u * sw);
+				const iy = Math.floor(sy + v * sh);
+				if (ix < 0 || ix >= image.width || iy < 0 || iy >= image.height) {
+					continue;
+				}
+				const sIdx = (iy * image.width + ix) * 4;
+				this._blendPixel(
+					pIdx * 4,
+					srcBuf[sIdx],
+					srcBuf[sIdx + 1],
+					srcBuf[sIdx + 2],
+					(srcBuf[sIdx + 3] / 255) * this._state.globalAlpha,
+				);
+			}
+		}
+	}
+
+	// -- Internal Rasterization Helpers --
+
+	private _averageScale(): number {
+		const m = this._state.matrix;
+		const sx = Math.hypot(m[0], m[1]);
+		const sy = Math.hypot(m[2], m[3]);
+		return (sx + sy) / 2;
+	}
+
+	private _sampleStyle(
+		style: VirtualCanvasStyle,
+		solidColor: RGBA,
+		px: number,
+		py: number,
+	): RGBA {
+		if (style instanceof VirtualCanvasGradient) {
+			return style.sample(px + 0.5, py + 0.5);
+		}
+		if (style instanceof VirtualCanvasPattern) {
+			return style.sample(px + 0.5, py + 0.5);
+		}
+		return solidColor;
+	}
+
+	private _blendPixel(
+		idx: number,
+		sr: number,
+		sg: number,
+		sb: number,
+		sa: number,
+	): void {
+		const buf = this.canvas.getPixelBuffer();
+		const op = this._state.globalCompositeOperation;
+		const srcA = clampUnit(sa);
+
+		if (op === 'copy') {
+			buf[idx] = sr;
+			buf[idx + 1] = sg;
+			buf[idx + 2] = sb;
+			buf[idx + 3] = clampByte(srcA * 255);
+			return;
+		}
+
+		if (srcA === 0 && op === 'source-over') return;
+
+		const dr = buf[idx];
+		const dg = buf[idx + 1];
+		const db = buf[idx + 2];
+		const dstA = buf[idx + 3] / 255;
+
+		if (op === 'source-over') {
+			if (srcA === 1 || dstA === 0) {
+				buf[idx] = sr;
+				buf[idx + 1] = sg;
+				buf[idx + 2] = sb;
+				buf[idx + 3] = clampByte(srcA * 255);
+				return;
+			}
+			const outA = srcA + dstA * (1 - srcA);
+			const invA = 1 / outA;
+			buf[idx] = clampByte((sr * srcA + dr * dstA * (1 - srcA)) * invA);
+			buf[idx + 1] = clampByte((sg * srcA + dg * dstA * (1 - srcA)) * invA);
+			buf[idx + 2] = clampByte((sb * srcA + db * dstA * (1 - srcA)) * invA);
+			buf[idx + 3] = clampByte(outA * 255);
+			return;
+		}
+
+		let fa: number;
+		let fb: number;
+		switch (op) {
+			case 'source-in':
+				fa = dstA;
+				fb = 0;
+				break;
+			case 'source-out':
+				fa = 1 - dstA;
+				fb = 0;
+				break;
+			case 'source-atop':
+				fa = dstA;
+				fb = 1 - srcA;
+				break;
+			case 'destination-over':
+				fa = 1 - dstA;
+				fb = 1;
+				break;
+			case 'destination-in':
+				fa = 0;
+				fb = srcA;
+				break;
+			case 'destination-out':
+				fa = 0;
+				fb = 1 - srcA;
+				break;
+			case 'destination-atop':
+				fa = 1 - dstA;
+				fb = srcA;
+				break;
+			case 'lighter':
+				fa = 1;
+				fb = 1;
+				break;
+			case 'xor':
+				fa = 1 - dstA;
+				fb = 1 - srcA;
+				break;
+			case 'multiply': {
+				const mr = (sr * dr) / 255;
+				const mg = (sg * dg) / 255;
+				const mb = (sb * db) / 255;
+				const outA = srcA + dstA - srcA * dstA;
+				if (outA <= 0) {
+					buf[idx] = buf[idx + 1] = buf[idx + 2] = buf[idx + 3] = 0;
+					return;
+				}
+				buf[idx] = clampByte(
+					(srcA * (1 - dstA) * sr + dstA * (1 - srcA) * dr + srcA * dstA * mr) /
+						outA,
+				);
+				buf[idx + 1] = clampByte(
+					(srcA * (1 - dstA) * sg + dstA * (1 - srcA) * dg + srcA * dstA * mg) /
+						outA,
+				);
+				buf[idx + 2] = clampByte(
+					(srcA * (1 - dstA) * sb + dstA * (1 - srcA) * db + srcA * dstA * mb) /
+						outA,
+				);
+				buf[idx + 3] = clampByte(outA * 255);
+				return;
+			}
+			case 'screen': {
+				const scR = 255 - ((255 - sr) * (255 - dr)) / 255;
+				const scG = 255 - ((255 - sg) * (255 - dg)) / 255;
+				const scB = 255 - ((255 - sb) * (255 - db)) / 255;
+				const outA = srcA + dstA - srcA * dstA;
+				if (outA <= 0) {
+					buf[idx] = buf[idx + 1] = buf[idx + 2] = buf[idx + 3] = 0;
+					return;
+				}
+				buf[idx] = clampByte(
+					(srcA * (1 - dstA) * sr +
+						dstA * (1 - srcA) * dr +
+						srcA * dstA * scR) /
+						outA,
+				);
+				buf[idx + 1] = clampByte(
+					(srcA * (1 - dstA) * sg +
+						dstA * (1 - srcA) * dg +
+						srcA * dstA * scG) /
+						outA,
+				);
+				buf[idx + 2] = clampByte(
+					(srcA * (1 - dstA) * sb +
+						dstA * (1 - srcA) * db +
+						srcA * dstA * scB) /
+						outA,
+				);
+				buf[idx + 3] = clampByte(outA * 255);
+				return;
+			}
+			default:
+				fa = 1;
+				fb = 1 - srcA;
+				break;
+		}
+
+		const outA = clampUnit(srcA * fa + dstA * fb);
+		if (outA <= 0) {
+			buf[idx] = buf[idx + 1] = buf[idx + 2] = buf[idx + 3] = 0;
+			return;
+		}
+		buf[idx] = clampByte((sr * srcA * fa + dr * dstA * fb) / outA);
+		buf[idx + 1] = clampByte((sg * srcA * fa + dg * dstA * fb) / outA);
+		buf[idx + 2] = clampByte((sb * srcA * fa + db * dstA * fb) / outA);
+		buf[idx + 3] = clampByte(outA * 255);
+	}
+
+	private _rasterizeFillSubpaths(
+		subpaths: Subpath[],
+		rule: VirtualCanvasFillRule,
+		plot: (idx: number, px: number, py: number) => void,
+		ignoreClip = false,
+	): void {
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		if (w <= 0 || h <= 0) return;
+
+		interface Edge {
+			x0: number;
+			y0: number;
+			x1: number;
+			y1: number;
+			dir: number;
+		}
+
+		const edges: Edge[] = [];
+		let minY = h;
+		let maxY = -1;
+
+		for (const sp of subpaths) {
+			const pts = sp.points;
+			if (pts.length < 2) continue;
+			for (let i = 0; i < pts.length; i++) {
+				const a = pts[i];
+				const b = pts[(i + 1) % pts.length];
+				if (a.y === b.y) continue;
+				const dir = b.y > a.y ? 1 : -1;
+				const y0 = dir === 1 ? a.y : b.y;
+				const x0 = dir === 1 ? a.x : b.x;
+				const y1 = dir === 1 ? b.y : a.y;
+				const x1 = dir === 1 ? b.x : a.x;
+				edges.push({ x0, y0, x1, y1, dir });
+				if (y0 < minY) minY = y0;
+				if (y1 > maxY) maxY = y1;
+			}
+		}
+
+		if (edges.length === 0) return;
+		const yStart = Math.max(0, Math.floor(minY));
+		const yEnd = Math.min(h - 1, Math.ceil(maxY));
+		const clipMask = ignoreClip ? null : this._state.clipMask;
+
+		for (let y = yStart; y <= yEnd; y++) {
+			const sy = y + 0.5;
+			const crossings: Array<{ x: number; dir: number }> = [];
+			for (const e of edges) {
+				if (sy >= e.y0 && sy < e.y1) {
+					const t = (sy - e.y0) / (e.y1 - e.y0);
+					crossings.push({ x: e.x0 + t * (e.x1 - e.x0), dir: e.dir });
+				}
+			}
+			if (crossings.length === 0) continue;
+			crossings.sort((a, b) => a.x - b.x);
+
+			let winding = 0;
+			let parity = 0;
+			for (let i = 0; i < crossings.length - 1; i++) {
+				winding += crossings[i].dir;
+				parity ^= 1;
+				const inside = rule === 'evenodd' ? parity === 1 : winding !== 0;
+				if (!inside) continue;
+				const xStart = Math.max(0, Math.ceil(crossings[i].x - 0.5));
+				const xEnd = Math.min(w - 1, Math.floor(crossings[i + 1].x - 0.5));
+				for (let x = xStart; x <= xEnd; x++) {
+					const pIdx = y * w + x;
+					if (clipMask && clipMask[pIdx] === 0) continue;
+					plot(pIdx * 4, x, y);
+				}
+			}
+		}
+	}
+
+	private _rasterizeStrokeSegment(
+		p0: Point2D,
+		p1: Point2D,
+		halfW: number,
+	): void {
+		const w = this.canvas.width;
+		const h = this.canvas.height;
+		if (w <= 0 || h <= 0) return;
+
+		const dx = p1.x - p0.x;
+		const dy = p1.y - p0.y;
+		const len = Math.hypot(dx, dy);
+		const pad = halfW + 1;
+		const minX = Math.max(0, Math.floor(Math.min(p0.x, p1.x) - pad));
+		const maxX = Math.min(w - 1, Math.ceil(Math.max(p0.x, p1.x) + pad));
+		const minY = Math.max(0, Math.floor(Math.min(p0.y, p1.y) - pad));
+		const maxY = Math.min(h - 1, Math.ceil(Math.max(p0.y, p1.y) + pad));
+
+		const ux = len > 0 ? dx / len : 1;
+		const uy = len > 0 ? dy / len : 0;
+		const cap = this._state.lineCap;
+		const clipMask = this._state.clipMask;
+		const alpha = this._state.globalAlpha;
+
+		for (let py = minY; py <= maxY; py++) {
+			const cy = py + 0.5;
+			for (let px = minX; px <= maxX; px++) {
+				const pIdx = py * w + px;
+				if (clipMask && clipMask[pIdx] === 0) continue;
+				const cx = px + 0.5;
+				let hit: boolean;
+				if (len === 0) {
+					hit = Math.hypot(cx - p0.x, cy - p0.y) <= halfW;
+				} else {
+					const rx = cx - p0.x;
+					const ry = cy - p0.y;
+					const along = rx * ux + ry * uy;
+					const perp = Math.abs(-rx * uy + ry * ux);
+					if (cap === 'round') {
+						hit =
+							pointToSegmentDistance(cx, cy, p0.x, p0.y, p1.x, p1.y) <= halfW;
+					} else if (cap === 'square') {
+						hit = along >= -halfW && along <= len + halfW && perp <= halfW;
+					} else {
+						hit = along >= 0 && along <= len && perp <= halfW;
+					}
+				}
+				if (!hit) continue;
+				const c = this._sampleStyle(
+					this._state.strokeStyle,
+					this._state.strokeColor,
+					px,
+					py,
+				);
+				this._blendPixel(pIdx * 4, c.r, c.g, c.b, c.a * alpha);
+			}
+		}
+	}
+
+	private _applyLineDash(
+		segs: Array<[Point2D, Point2D]>,
+		dash: number[],
+		offset: number,
+	): Array<[Point2D, Point2D]> {
+		const patternLen = dash.reduce((acc, v) => acc + v, 0);
+		if (patternLen <= 0) return segs;
+
+		let pos = ((offset % patternLen) + patternLen) % patternLen;
+		let dashIdx = 0;
+		while (pos >= dash[dashIdx]) {
+			pos -= dash[dashIdx];
+			dashIdx = (dashIdx + 1) % dash.length;
+		}
+		let draw = dashIdx % 2 === 0;
+		let rem = dash[dashIdx] - pos;
+
+		const out: Array<[Point2D, Point2D]> = [];
+		for (const [a, b] of segs) {
+			const dx = b.x - a.x;
+			const dy = b.y - a.y;
+			const segLen = Math.hypot(dx, dy);
+			if (segLen === 0) continue;
+			let walked = 0;
+			while (walked < segLen) {
+				const step = Math.min(rem, segLen - walked);
+				const t0 = walked / segLen;
+				const t1 = (walked + step) / segLen;
+				if (draw) {
+					out.push([
+						{ x: a.x + dx * t0, y: a.y + dy * t0 },
+						{ x: a.x + dx * t1, y: a.y + dy * t1 },
+					]);
+				}
+				walked += step;
+				rem -= step;
+				if (rem <= 1e-9) {
+					dashIdx = (dashIdx + 1) % dash.length;
+					draw = dashIdx % 2 === 0;
+					rem = dash[dashIdx];
+				}
+			}
+		}
+		return out;
+	}
+}
+
+function pointToSegmentDistance(
+	px: number,
+	py: number,
+	x0: number,
+	y0: number,
+	x1: number,
+	y1: number,
+): number {
+	const dx = x1 - x0;
+	const dy = y1 - y0;
+	const lenSq = dx * dx + dy * dy;
+	if (lenSq === 0) return Math.hypot(px - x0, py - y0);
+	const t = Math.max(0, Math.min(1, ((px - x0) * dx + (py - y0) * dy) / lenSq));
+	return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+}
+
+function pointInSubpaths(
+	subpaths: Subpath[],
+	px: number,
+	py: number,
+	rule: VirtualCanvasFillRule,
+): boolean {
+	let winding = 0;
+	let parity = 0;
+	for (const sp of subpaths) {
+		const pts = sp.points;
+		if (pts.length < 2) continue;
+		for (let i = 0; i < pts.length; i++) {
+			const a = pts[i];
+			const b = pts[(i + 1) % pts.length];
+			if (a.y === b.y) continue;
+			const dir = b.y > a.y ? 1 : -1;
+			const y0 = dir === 1 ? a.y : b.y;
+			const x0 = dir === 1 ? a.x : b.x;
+			const y1 = dir === 1 ? b.y : a.y;
+			const x1 = dir === 1 ? b.x : a.x;
+			if (py >= y0 && py < y1) {
+				const crossX = x0 + ((py - y0) / (y1 - y0)) * (x1 - x0);
+				if (crossX > px) {
+					winding += dir;
+					parity ^= 1;
+				}
+			}
+		}
+	}
+	return rule === 'evenodd' ? parity === 1 : winding !== 0;
+}
+
+// ---------------------------------------------------------------------------
+// Pure TypeScript PNG Encoder + Base64
+// ---------------------------------------------------------------------------
+
+const CRC32_TABLE = (() => {
+	const table = new Uint32Array(256);
+	for (let n = 0; n < 256; n++) {
+		let c = n;
+		for (let k = 0; k < 8; k++) {
+			c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+		}
+		table[n] = c >>> 0;
+	}
+	return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+	let c = 0xffffffff;
+	for (let i = 0; i < bytes.length; i++) {
+		c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+	}
+	return (c ^ 0xffffffff) >>> 0;
+}
+
+function adler32(bytes: Uint8Array): number {
+	let a = 1;
+	let b = 0;
+	for (let i = 0; i < bytes.length; i++) {
+		a = (a + bytes[i]) % 65521;
+		b = (b + a) % 65521;
+	}
+	return ((b << 16) | a) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Uint8Array {
+	const chunk = new Uint8Array(12 + data.length);
+	const view = new DataView(chunk.buffer);
+	view.setUint32(0, data.length, false);
+	for (let i = 0; i < 4; i++) {
+		chunk[4 + i] = type.charCodeAt(i);
+	}
+	chunk.set(data, 8);
+	const crc = crc32(chunk.subarray(4, 8 + data.length));
+	view.setUint32(8 + data.length, crc, false);
+	return chunk;
+}
+
+function zlibStore(raw: Uint8Array): Uint8Array {
+	const maxBlock = 65535;
+	const blockCount = Math.max(1, Math.ceil(raw.length / maxBlock));
+	const totalLen = 2 + raw.length + blockCount * 5 + 4;
+	const out = new Uint8Array(totalLen);
+	let offset = 0;
+
+	// Zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (no dict, FCHECK).
+	out[offset++] = 0x78;
+	out[offset++] = 0x01;
+
+	let srcPos = 0;
+	for (let b = 0; b < blockCount; b++) {
+		const isFinal = b === blockCount - 1 ? 1 : 0;
+		const len = Math.min(maxBlock, raw.length - srcPos);
+		const nlen = ~len & 0xffff;
+		out[offset++] = isFinal; // BFINAL | BTYPE=00 (stored)
+		out[offset++] = len & 0xff;
+		out[offset++] = (len >>> 8) & 0xff;
+		out[offset++] = nlen & 0xff;
+		out[offset++] = (nlen >>> 8) & 0xff;
+		out.set(raw.subarray(srcPos, srcPos + len), offset);
+		offset += len;
+		srcPos += len;
+	}
+
+	const checksum = adler32(raw);
+	out[offset++] = (checksum >>> 24) & 0xff;
+	out[offset++] = (checksum >>> 16) & 0xff;
+	out[offset++] = (checksum >>> 8) & 0xff;
+	out[offset] = checksum & 0xff;
+	return out;
+}
+
+export function encodeRgbaToPng(
+	width: number,
+	height: number,
+	rgba: Uint8ClampedArray,
+): Uint8Array {
+	const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+	const ihdrData = new Uint8Array(13);
+	const ihdrView = new DataView(ihdrData.buffer);
+	ihdrView.setUint32(0, width, false);
+	ihdrView.setUint32(4, height, false);
+	ihdrData[8] = 8; // bit depth
+	ihdrData[9] = 6; // color type RGBA
+	ihdrData[10] = 0; // compression
+	ihdrData[11] = 0; // filter
+	ihdrData[12] = 0; // interlace
+	const ihdr = makePngChunk('IHDR', ihdrData);
+
+	const rowBytes = width * 4;
+	const rawScanlines = new Uint8Array(height * (rowBytes + 1));
+	for (let y = 0; y < height; y++) {
+		const dstRow = y * (rowBytes + 1);
+		rawScanlines[dstRow] = 0; // filter type None
+		const srcRow = y * rowBytes;
+		rawScanlines.set(rgba.subarray(srcRow, srcRow + rowBytes), dstRow + 1);
+	}
+	const idat = makePngChunk('IDAT', zlibStore(rawScanlines));
+	const iend = makePngChunk('IEND', new Uint8Array(0));
+
+	const png = new Uint8Array(
+		signature.length + ihdr.length + idat.length + iend.length,
+	);
+	let pos = 0;
+	png.set(signature, pos);
+	pos += signature.length;
+	png.set(ihdr, pos);
+	pos += ihdr.length;
+	png.set(idat, pos);
+	pos += idat.length;
+	png.set(iend, pos);
+	return png;
+}
+
+const BASE64_CHARS =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let out = '';
+	for (let i = 0; i < bytes.length; i += 3) {
+		const b0 = bytes[i];
+		const has1 = i + 1 < bytes.length;
+		const has2 = i + 2 < bytes.length;
+		const b1 = has1 ? bytes[i + 1] : 0;
+		const b2 = has2 ? bytes[i + 2] : 0;
+		const triple = (b0 << 16) | (b1 << 8) | b2;
+		out += BASE64_CHARS[(triple >>> 18) & 63];
+		out += BASE64_CHARS[(triple >>> 12) & 63];
+		out += has1 ? BASE64_CHARS[(triple >>> 6) & 63] : '=';
+		out += has2 ? BASE64_CHARS[triple & 63] : '=';
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------
+// HTMLCanvasElement & OffscreenCanvas
+// ---------------------------------------------------------------------------
+
+export class VirtualOffscreenCanvas implements VirtualCanvasPixelSource {
+	private _width: number;
+	private _height: number;
+	private _pixels: Uint8ClampedArray;
+	private _ctx2d: VirtualCanvasRenderingContext2D | null = null;
+
+	constructor(width: number, height: number) {
+		this._width = Math.max(0, Math.trunc(width));
+		this._height = Math.max(0, Math.trunc(height));
+		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+	}
+
+	get width(): number {
+		return this._width;
+	}
+
+	set width(value: number) {
+		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		this._width = n;
+		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		this._ctx2d?._resetOnResize();
+	}
+
+	get height(): number {
+		return this._height;
+	}
+
+	set height(value: number) {
+		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		this._height = n;
+		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		this._ctx2d?._resetOnResize();
+	}
+
+	getPixelBuffer(): Uint8ClampedArray {
+		return this._pixels;
+	}
+
+	getContext(
+		contextId: '2d',
+		options?: Partial<VirtualContext2DAttributes>,
+	): VirtualCanvasRenderingContext2D;
+	getContext(
+		contextId: string,
+		options?: Partial<VirtualContext2DAttributes>,
+	): VirtualCanvasRenderingContext2D | null;
+	getContext(
+		contextId: string,
+		options?: Partial<VirtualContext2DAttributes>,
+	): VirtualCanvasRenderingContext2D | null {
+		if (contextId !== '2d') return null;
+		if (!this._ctx2d) {
+			this._ctx2d = new VirtualCanvasRenderingContext2D(this, options);
+		}
+		return this._ctx2d;
+	}
+
+	toDataURL(type = 'image/png', _quality?: number): string {
+		if (this._width === 0 || this._height === 0) {
+			return 'data:,';
+		}
+		const mime = type === 'image/png' ? 'image/png' : 'image/png';
+		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
+		return `data:${mime};base64,${bytesToBase64(png)}`;
+	}
+
+	async convertToBlob(options?: {
+		type?: string;
+		quality?: number;
+	}): Promise<Blob> {
+		const mime = options?.type === 'image/png' ? 'image/png' : 'image/png';
+		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
+		const copy = new Uint8Array(png.byteLength);
+		copy.set(png);
+		return new Blob([copy.buffer], { type: mime });
+	}
+
+	transferToImageBitmap(): VirtualImageBitmap {
+		const bitmap = new VirtualImageBitmap(
+			this._width,
+			this._height,
+			this._pixels,
+		);
+		this._pixels.fill(0);
+		return bitmap;
+	}
+}
+
+export class VirtualHTMLCanvasElement implements VirtualCanvasPixelSource {
+	readonly tagName = 'CANVAS';
+	private _width: number;
+	private _height: number;
+	private _pixels: Uint8ClampedArray;
+	private _ctx2d: VirtualCanvasRenderingContext2D | null = null;
+	private _transferred = false;
+
+	constructor(width = 300, height = 150) {
+		this._width = Math.max(0, Math.trunc(width));
+		this._height = Math.max(0, Math.trunc(height));
+		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+	}
+
+	get width(): number {
+		return this._width;
+	}
+
+	set width(value: number) {
+		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		this._width = n;
+		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		this._ctx2d?._resetOnResize();
+	}
+
+	get height(): number {
+		return this._height;
+	}
+
+	set height(value: number) {
+		const n = Math.max(0, Math.trunc(Number(value) || 0));
+		this._height = n;
+		this._pixels = new Uint8ClampedArray(this._width * this._height * 4);
+		this._ctx2d?._resetOnResize();
+	}
+
+	getPixelBuffer(): Uint8ClampedArray {
+		return this._pixels;
+	}
+
+	getContext(
+		contextId: '2d',
+		options?: Partial<VirtualContext2DAttributes>,
+	): VirtualCanvasRenderingContext2D;
+	getContext(
+		contextId: string,
+		options?: Partial<VirtualContext2DAttributes>,
+	): VirtualCanvasRenderingContext2D | null;
+	getContext(
+		contextId: string,
+		options?: Partial<VirtualContext2DAttributes>,
+	): VirtualCanvasRenderingContext2D | null {
+		if (contextId !== '2d') return null;
+		if (!this._ctx2d) {
+			this._ctx2d = new VirtualCanvasRenderingContext2D(this, options);
+		}
+		return this._ctx2d;
+	}
+
+	toDataURL(type = 'image/png', _quality?: number): string {
+		if (this._width === 0 || this._height === 0) {
+			return 'data:,';
+		}
+		const mime = type === 'image/png' ? 'image/png' : 'image/png';
+		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
+		return `data:${mime};base64,${bytesToBase64(png)}`;
+	}
+
+	toBlob(
+		callback: (blob: Blob | null) => void,
+		type = 'image/png',
+		_quality?: number,
+	): void {
+		if (this._width === 0 || this._height === 0) {
+			callback(null);
+			return;
+		}
+		const mime = type === 'image/png' ? 'image/png' : 'image/png';
+		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
+		const copy = new Uint8Array(png.byteLength);
+		copy.set(png);
+		callback(new Blob([copy.buffer], { type: mime }));
+	}
+
+	convertToBlob(options?: { type?: string; quality?: number }): Promise<Blob> {
+		const mime = options?.type === 'image/png' ? 'image/png' : 'image/png';
+		const png = encodeRgbaToPng(this._width, this._height, this._pixels);
+		const copy = new Uint8Array(png.byteLength);
+		copy.set(png);
+		return Promise.resolve(new Blob([copy.buffer], { type: mime }));
+	}
+
+	transferToImageBitmap(): VirtualImageBitmap {
+		return new VirtualImageBitmap(this._width, this._height, this._pixels);
+	}
+
+	transferControlToOffscreen(): VirtualOffscreenCanvas {
+		if (this._transferred || this._ctx2d) {
+			throw new Error(
+				'Cannot transfer control from a canvas that already has a context or was transferred',
+			);
+		}
+		this._transferred = true;
+		return new VirtualOffscreenCanvas(this._width, this._height);
+	}
+}

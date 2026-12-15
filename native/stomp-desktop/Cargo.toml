@@ -1,0 +1,19 @@
+[package]
+name = "stomp-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "Native desktop browser shell and rendering engine for Stomp"
+
+[features]
+default = ["gui"]
+gui = ["dep:winit", "dep:softbuffer"]
+
+[dependencies]
+fontdue = "0.9"
+png = "0.17"
+winit = { version = "0.30", optional = true }
+softbuffer = { version = "0.4", optional = true }
+
+[profile.dev]
+opt-level = 1
+debug = 1

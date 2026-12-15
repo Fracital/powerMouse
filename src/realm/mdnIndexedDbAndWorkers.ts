@@ -1,0 +1,4160 @@
+// Origin-partitioned in-memory Web Platform APIs for StompRealm:
+// - IndexedDB (IDBFactory, IDBDatabase, IDBObjectStore, IDBIndex,
+//   IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBKeyRange, IDBCursor,
+//   IDBCursorWithValue, IDBVersionChangeEvent)
+// - CacheStorage & Cache
+// - CookieStore & CookieChangeEvent (backed by VirtualCookieJar)
+// - Permissions & PermissionStatus
+// - LockManager & Lock (exclusive/shared FIFO queuing)
+// - Navigation & NavigationHistoryEntry
+// - Worker & SharedWorker (backed by StompRealm or custom isolated executor)
+//
+// Zero side effects on module import.
+
+import { VirtualCookieJar, type StoredCookie } from './environment';
+import { StompRealm, type StompRealmOptions } from './StompRealm';
+
+// ---------------------------------------------------------------------------
+// Shared helpers: DOMException, cloning, origin normalization, EventTarget
+// ---------------------------------------------------------------------------
+
+function createDOMException(message: string, name: string): Error {
+	if (typeof DOMException === 'function') {
+		return new DOMException(message, name);
+	}
+	const err = new Error(message);
+	err.name = name;
+	return err;
+}
+
+function normalizeOrigin(originOrUrl: string): string {
+	const raw = String(originOrUrl || '').trim();
+	if (!raw) return 'null';
+	try {
+		const parsed = new URL(raw);
+		return parsed.origin;
+	} catch {
+		return raw.toLowerCase();
+	}
+}
+
+function cloneValue<T>(value: T): T {
+	if (value === null || value === undefined || typeof value !== 'object') {
+		return value;
+	}
+	if (typeof structuredClone === 'function') {
+		try {
+			return structuredClone(value);
+		} catch {
+			// Fall through to manual clone for values containing unsupported internals.
+		}
+	}
+	if (value instanceof Date) {
+		return new Date(value.getTime()) as unknown as T;
+	}
+	if (value instanceof ArrayBuffer) {
+		return value.slice(0) as unknown as T;
+	}
+	if (ArrayBuffer.isView(value)) {
+		const buf = new ArrayBuffer(value.byteLength);
+		new Uint8Array(buf).set(
+			new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+		);
+		const Ctor = value.constructor as new (
+			buf: ArrayBuffer,
+			byteOffset?: number,
+			length?: number,
+		) => ArrayBufferView;
+		if (value instanceof DataView) {
+			return new DataView(buf) as unknown as T;
+		}
+		return new Ctor(buf) as unknown as T;
+	}
+	if (Array.isArray(value)) {
+		return value.map((item) => cloneValue(item)) as unknown as T;
+	}
+	if (value instanceof Map) {
+		const out = new Map();
+		for (const [k, v] of value.entries()) {
+			out.set(cloneValue(k), cloneValue(v));
+		}
+		return out as unknown as T;
+	}
+	if (value instanceof Set) {
+		const out = new Set();
+		for (const v of value.values()) {
+			out.add(cloneValue(v));
+		}
+		return out as unknown as T;
+	}
+	const out: Record<string, unknown> = {};
+	for (const key of Object.keys(value as Record<string, unknown>)) {
+		out[key] = cloneValue((value as Record<string, unknown>)[key]);
+	}
+	return out as T;
+}
+
+export interface VirtualEventInit {
+	bubbles?: boolean;
+	cancelable?: boolean;
+}
+
+export class VirtualEvent {
+	readonly type: string;
+	readonly bubbles: boolean;
+	readonly cancelable: boolean;
+	target: unknown = null;
+	currentTarget: unknown = null;
+	defaultPrevented = false;
+	readonly timeStamp: number;
+
+	constructor(type: string, init?: VirtualEventInit) {
+		this.type = String(type);
+		this.bubbles = Boolean(init?.bubbles);
+		this.cancelable = Boolean(init?.cancelable);
+		this.timeStamp = Date.now();
+	}
+
+	preventDefault(): void {
+		if (this.cancelable) {
+			this.defaultPrevented = true;
+		}
+	}
+
+	stopPropagation(): void {
+		// No DOM tree propagation in standalone virtual targets.
+	}
+
+	stopImmediatePropagation(): void {
+		// Handled at listener level if needed.
+	}
+}
+
+export type VirtualEventListener =
+	((event: any) => void) | { handleEvent(event: any): void };
+
+interface StoredListener {
+	listener: VirtualEventListener;
+	once: boolean;
+}
+
+export class VirtualEventTarget {
+	readonly #listeners = new Map<string, StoredListener[]>();
+
+	addEventListener(
+		type: string,
+		listener: VirtualEventListener | null,
+		options?: boolean | { once?: boolean; capture?: boolean },
+	): void {
+		if (!listener) return;
+		const key = String(type);
+		const list = this.#listeners.get(key) ?? [];
+		if (list.some((item) => item.listener === listener)) return;
+		const once =
+			typeof options === 'object' && options !== null
+				? Boolean(options.once)
+				: false;
+		list.push({ listener, once });
+		this.#listeners.set(key, list);
+	}
+
+	removeEventListener(
+		type: string,
+		listener: VirtualEventListener | null,
+	): void {
+		if (!listener) return;
+		const key = String(type);
+		const list = this.#listeners.get(key);
+		if (!list) return;
+		const next = list.filter((item) => item.listener !== listener);
+		if (next.length === 0) {
+			this.#listeners.delete(key);
+		} else {
+			this.#listeners.set(key, next);
+		}
+	}
+
+	dispatchEvent(event: VirtualEvent): boolean {
+		event.target = this;
+		event.currentTarget = this;
+
+		const handlerProp = `on${event.type}`;
+		const propHandler = (this as Record<string, unknown>)[handlerProp];
+		if (typeof propHandler === 'function') {
+			(propHandler as (ev: VirtualEvent) => void).call(this, event);
+		}
+
+		const list = this.#listeners.get(event.type);
+		if (list && list.length > 0) {
+			const snapshot = list.slice();
+			for (const entry of snapshot) {
+				if (entry.once) {
+					this.removeEventListener(event.type, entry.listener);
+				}
+				if (typeof entry.listener === 'function') {
+					entry.listener.call(this, event);
+				} else if (typeof entry.listener.handleEvent === 'function') {
+					entry.listener.handleEvent(event);
+				}
+			}
+		}
+
+		return !event.defaultPrevented;
+	}
+}
+
+export class VirtualDOMStringList implements Iterable<string> {
+	readonly #items: string[];
+
+	constructor(items: Iterable<string>) {
+		this.#items = Array.from(items).sort();
+	}
+
+	get length(): number {
+		return this.#items.length;
+	}
+
+	item(index: number): string | null {
+		if (index < 0 || index >= this.#items.length) return null;
+		return this.#items[index];
+	}
+
+	contains(value: string): boolean {
+		return this.#items.includes(String(value));
+	}
+
+	[Symbol.iterator](): Iterator<string> {
+		return this.#items[Symbol.iterator]();
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 1. IndexedDB (origin-partitioned in-memory implementation)
+// ---------------------------------------------------------------------------
+
+const IDB_KEY_TYPE_NUMBER = 1;
+const IDB_KEY_TYPE_DATE = 2;
+const IDB_KEY_TYPE_STRING = 3;
+const IDB_KEY_TYPE_BINARY = 4;
+const IDB_KEY_TYPE_ARRAY = 5;
+
+function getBinaryBytes(value: ArrayBuffer | ArrayBufferView): Uint8Array {
+	if (value instanceof ArrayBuffer) {
+		return new Uint8Array(value);
+	}
+	return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+}
+
+function getIDBKeyType(key: unknown, seen?: Set<unknown>): number {
+	if (typeof key === 'number') {
+		if (Number.isNaN(key)) {
+			throw createDOMException(
+				'NaN is not a valid IndexedDB key.',
+				'DataError',
+			);
+		}
+		return IDB_KEY_TYPE_NUMBER;
+	}
+	if (key instanceof Date) {
+		if (Number.isNaN(key.getTime())) {
+			throw createDOMException(
+				'Invalid Date is not a valid IndexedDB key.',
+				'DataError',
+			);
+		}
+		return IDB_KEY_TYPE_DATE;
+	}
+	if (typeof key === 'string') {
+		return IDB_KEY_TYPE_STRING;
+	}
+	if (key instanceof ArrayBuffer || ArrayBuffer.isView(key)) {
+		return IDB_KEY_TYPE_BINARY;
+	}
+	if (Array.isArray(key)) {
+		const visited = seen ?? new Set<unknown>();
+		if (visited.has(key)) {
+			throw createDOMException(
+				'Cyclic array is not a valid IndexedDB key.',
+				'DataError',
+			);
+		}
+		visited.add(key);
+		for (let i = 0; i < key.length; i++) {
+			if (!(i in key)) {
+				throw createDOMException(
+					'Sparse array is not a valid IndexedDB key.',
+					'DataError',
+				);
+			}
+			getIDBKeyType(key[i], visited);
+		}
+		visited.delete(key);
+		return IDB_KEY_TYPE_ARRAY;
+	}
+	throw createDOMException('The parameter is not a valid key.', 'DataError');
+}
+
+function isValidIDBKey(key: unknown): boolean {
+	try {
+		getIDBKeyType(key);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function compareIDBKeys(first: unknown, second: unknown): -1 | 0 | 1 {
+	const t1 = getIDBKeyType(first);
+	const t2 = getIDBKeyType(second);
+	if (t1 !== t2) {
+		return t1 < t2 ? -1 : 1;
+	}
+	if (t1 === IDB_KEY_TYPE_NUMBER) {
+		const a = first as number;
+		const b = second as number;
+		return a < b ? -1 : a > b ? 1 : 0;
+	}
+	if (t1 === IDB_KEY_TYPE_DATE) {
+		const a = (first as Date).getTime();
+		const b = (second as Date).getTime();
+		return a < b ? -1 : a > b ? 1 : 0;
+	}
+	if (t1 === IDB_KEY_TYPE_STRING) {
+		const a = first as string;
+		const b = second as string;
+		return a < b ? -1 : a > b ? 1 : 0;
+	}
+	if (t1 === IDB_KEY_TYPE_BINARY) {
+		const a = getBinaryBytes(first as ArrayBuffer | ArrayBufferView);
+		const b = getBinaryBytes(second as ArrayBuffer | ArrayBufferView);
+		const len = Math.min(a.length, b.length);
+		for (let i = 0; i < len; i++) {
+			if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1;
+		}
+		return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
+	}
+	const a = first as unknown[];
+	const b = second as unknown[];
+	const len = Math.min(a.length, b.length);
+	for (let i = 0; i < len; i++) {
+		const cmp = compareIDBKeys(a[i], b[i]);
+		if (cmp !== 0) return cmp;
+	}
+	return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
+}
+
+function extractSingleKeyPath(value: unknown, path: string): unknown {
+	if (path === '') return value;
+	const segments = path.split('.');
+	let current: unknown = value;
+	for (const seg of segments) {
+		if (current === null || current === undefined) return undefined;
+		if (typeof current === 'string' && seg === 'length') {
+			current = current.length;
+			continue;
+		}
+		if (typeof current !== 'object') return undefined;
+		current = (current as Record<string, unknown>)[seg];
+	}
+	return current;
+}
+
+function extractKeyByPath(
+	value: unknown,
+	keyPath: string | string[],
+): { found: boolean; key: unknown } {
+	if (Array.isArray(keyPath)) {
+		const result: unknown[] = [];
+		for (const p of keyPath) {
+			const v = extractSingleKeyPath(value, p);
+			if (v === undefined) return { found: false, key: undefined };
+			result.push(v);
+		}
+		return { found: true, key: result };
+	}
+	const v = extractSingleKeyPath(value, keyPath);
+	if (v === undefined) return { found: false, key: undefined };
+	return { found: true, key: v };
+}
+
+function assignKeyToPath(value: unknown, keyPath: string, key: unknown): void {
+	if (value === null || typeof value !== 'object') {
+		throw createDOMException(
+			'Cannot assign generated key to non-object value.',
+			'DataError',
+		);
+	}
+	const segments = keyPath.split('.');
+	let current = value as Record<string, unknown>;
+	for (let i = 0; i < segments.length - 1; i++) {
+		const seg = segments[i];
+		const next = current[seg];
+		if (next === null || next === undefined || typeof next !== 'object') {
+			current[seg] = {};
+		}
+		current = current[seg] as Record<string, unknown>;
+	}
+	current[segments[segments.length - 1]] = key;
+}
+
+export class VirtualIDBKeyRange {
+	readonly lower: unknown;
+	readonly upper: unknown;
+	readonly lowerOpen: boolean;
+	readonly upperOpen: boolean;
+
+	constructor(
+		lower: unknown,
+		upper: unknown,
+		lowerOpen: boolean,
+		upperOpen: boolean,
+	) {
+		this.lower = lower;
+		this.upper = upper;
+		this.lowerOpen = lowerOpen;
+		this.upperOpen = upperOpen;
+	}
+
+	static only(value: unknown): VirtualIDBKeyRange {
+		getIDBKeyType(value);
+		return new VirtualIDBKeyRange(
+			cloneValue(value),
+			cloneValue(value),
+			false,
+			false,
+		);
+	}
+
+	static lowerBound(lower: unknown, open = false): VirtualIDBKeyRange {
+		getIDBKeyType(lower);
+		return new VirtualIDBKeyRange(
+			cloneValue(lower),
+			undefined,
+			Boolean(open),
+			true,
+		);
+	}
+
+	static upperBound(upper: unknown, open = false): VirtualIDBKeyRange {
+		getIDBKeyType(upper);
+		return new VirtualIDBKeyRange(
+			undefined,
+			cloneValue(upper),
+			true,
+			Boolean(open),
+		);
+	}
+
+	static bound(
+		lower: unknown,
+		upper: unknown,
+		lowerOpen = false,
+		upperOpen = false,
+	): VirtualIDBKeyRange {
+		const cmp = compareIDBKeys(lower, upper);
+		if (cmp > 0 || (cmp === 0 && (lowerOpen || upperOpen))) {
+			throw createDOMException(
+				'The lower key is greater than the upper key.',
+				'DataError',
+			);
+		}
+		return new VirtualIDBKeyRange(
+			cloneValue(lower),
+			cloneValue(upper),
+			Boolean(lowerOpen),
+			Boolean(upperOpen),
+		);
+	}
+
+	includes(key: unknown): boolean {
+		getIDBKeyType(key);
+		if (this.lower !== undefined) {
+			const cmp = compareIDBKeys(key, this.lower);
+			if (cmp < 0 || (cmp === 0 && this.lowerOpen)) return false;
+		}
+		if (this.upper !== undefined) {
+			const cmp = compareIDBKeys(key, this.upper);
+			if (cmp > 0 || (cmp === 0 && this.upperOpen)) return false;
+		}
+		return true;
+	}
+}
+
+function normalizeQueryRange(query: unknown): VirtualIDBKeyRange | null {
+	if (query === undefined || query === null) return null;
+	if (query instanceof VirtualIDBKeyRange) return query;
+	return VirtualIDBKeyRange.only(query);
+}
+
+export class VirtualIDBVersionChangeEvent extends VirtualEvent {
+	readonly oldVersion: number;
+	readonly newVersion: number | null;
+
+	constructor(
+		type: string,
+		init?: { oldVersion?: number; newVersion?: number | null },
+	) {
+		super(type);
+		this.oldVersion = init?.oldVersion ?? 0;
+		this.newVersion = init?.newVersion === undefined ? null : init.newVersion;
+	}
+}
+
+export type VirtualIDBCursorDirection =
+	'next' | 'nextunique' | 'prev' | 'prevunique';
+
+export type VirtualIDBTransactionMode =
+	'readonly' | 'readwrite' | 'versionchange';
+
+export type VirtualIDBTransactionDurability = 'default' | 'strict' | 'relaxed';
+
+interface StoredRecord {
+	key: unknown;
+	value: unknown;
+}
+
+interface StoredIndexDef {
+	name: string;
+	keyPath: string | string[];
+	unique: boolean;
+	multiEntry: boolean;
+}
+
+interface StoredObjectStoreData {
+	name: string;
+	keyPath: string | string[] | null;
+	autoIncrement: boolean;
+	keyGenerator: number;
+	records: StoredRecord[];
+	indexes: Map<string, StoredIndexDef>;
+}
+
+interface StoredDatabaseData {
+	name: string;
+	version: number;
+	stores: Map<string, StoredObjectStoreData>;
+	connections: Set<VirtualIDBDatabase>;
+}
+
+function snapshotStoreData(
+	store: StoredObjectStoreData,
+): StoredObjectStoreData {
+	const indexes = new Map<string, StoredIndexDef>();
+	for (const [k, idx] of store.indexes.entries()) {
+		indexes.set(k, {
+			name: idx.name,
+			keyPath: Array.isArray(idx.keyPath) ? idx.keyPath.slice() : idx.keyPath,
+			unique: idx.unique,
+			multiEntry: idx.multiEntry,
+		});
+	}
+	return {
+		name: store.name,
+		keyPath: Array.isArray(store.keyPath)
+			? store.keyPath.slice()
+			: store.keyPath,
+		autoIncrement: store.autoIncrement,
+		keyGenerator: store.keyGenerator,
+		records: store.records.map((r) => ({
+			key: cloneValue(r.key),
+			value: cloneValue(r.value),
+		})),
+		indexes,
+	};
+}
+
+function extractIndexKeys(value: unknown, indexDef: StoredIndexDef): unknown[] {
+	const extracted = extractKeyByPath(value, indexDef.keyPath);
+	if (!extracted.found) return [];
+	if (indexDef.multiEntry && Array.isArray(extracted.key)) {
+		const valid: unknown[] = [];
+		for (const item of extracted.key) {
+			if (!isValidIDBKey(item)) continue;
+			if (!valid.some((existing) => compareIDBKeys(existing, item) === 0)) {
+				valid.push(item);
+			}
+		}
+		return valid;
+	}
+	if (!isValidIDBKey(extracted.key)) return [];
+	return [extracted.key];
+}
+
+export class VirtualIDBRequest<T = unknown> extends VirtualEventTarget {
+	#readyState: 'pending' | 'done' = 'pending';
+	#result: T | undefined = undefined;
+	#error: Error | null = null;
+	source: VirtualIDBObjectStore | VirtualIDBIndex | VirtualIDBCursor | null;
+	transaction: VirtualIDBTransaction | null;
+	onsuccess: ((ev: VirtualEvent) => void) | null = null;
+	onerror: ((ev: VirtualEvent) => void) | null = null;
+
+	constructor(
+		source:
+			VirtualIDBObjectStore | VirtualIDBIndex | VirtualIDBCursor | null = null,
+		transaction: VirtualIDBTransaction | null = null,
+	) {
+		super();
+		this.source = source;
+		this.transaction = transaction;
+	}
+
+	get readyState(): 'pending' | 'done' {
+		return this.#readyState;
+	}
+
+	get result(): T {
+		if (this.#readyState !== 'done') {
+			throw createDOMException(
+				'The request has not finished.',
+				'InvalidStateError',
+			);
+		}
+		return this.#result as T;
+	}
+
+	get error(): Error | null {
+		if (this.#readyState !== 'done') {
+			throw createDOMException(
+				'The request has not finished.',
+				'InvalidStateError',
+			);
+		}
+		return this.#error;
+	}
+
+	/** @internal */
+	_resetToPending(): void {
+		this.#readyState = 'pending';
+		this.#result = undefined;
+		this.#error = null;
+	}
+
+	/** @internal */
+	_resolve(value: T): void {
+		this.#readyState = 'done';
+		this.#result = value;
+		this.#error = null;
+		this.dispatchEvent(new VirtualEvent('success'));
+	}
+
+	/** @internal */
+	_reject(error: Error): void {
+		this.#readyState = 'done';
+		this.#result = undefined;
+		this.#error = error;
+		this.dispatchEvent(new VirtualEvent('error', { cancelable: true }));
+	}
+}
+
+export class VirtualIDBOpenDBRequest extends VirtualIDBRequest<
+	VirtualIDBDatabase | undefined
+> {
+	onupgradeneeded: ((ev: VirtualIDBVersionChangeEvent) => void) | null = null;
+	onblocked: ((ev: VirtualIDBVersionChangeEvent) => void) | null = null;
+}
+
+interface CursorEntry {
+	key: unknown;
+	primaryKey: unknown;
+	value: unknown;
+}
+
+export class VirtualIDBCursor {
+	readonly source: VirtualIDBObjectStore | VirtualIDBIndex;
+	readonly direction: VirtualIDBCursorDirection;
+	readonly request: VirtualIDBRequest<any>;
+	#entries: CursorEntry[];
+	#index: number;
+	#gotValue = true;
+	readonly #keyOnly: boolean;
+	readonly #store: VirtualIDBObjectStore;
+
+	constructor(
+		source: VirtualIDBObjectStore | VirtualIDBIndex,
+		store: VirtualIDBObjectStore,
+		direction: VirtualIDBCursorDirection,
+		request: VirtualIDBRequest<any>,
+		entries: CursorEntry[],
+		index: number,
+		keyOnly: boolean,
+	) {
+		this.source = source;
+		this.#store = store;
+		this.direction = direction;
+		this.request = request;
+		this.#entries = entries;
+		this.#index = index;
+		this.#keyOnly = keyOnly;
+	}
+
+	get key(): unknown {
+		return cloneValue(this.#entries[this.#index]?.key);
+	}
+
+	get primaryKey(): unknown {
+		return cloneValue(this.#entries[this.#index]?.primaryKey);
+	}
+
+	/** @internal */
+	_currentValue(): unknown {
+		return cloneValue(this.#entries[this.#index]?.value);
+	}
+
+	advance(count: number): void {
+		if (!Number.isInteger(count) || count <= 0) {
+			throw new TypeError('Cursor advance count must be a positive integer.');
+		}
+		if (!this.#gotValue) {
+			throw createDOMException(
+				'The cursor is currently iterating.',
+				'InvalidStateError',
+			);
+		}
+		this.#gotValue = false;
+		const nextIdx = this.#index + count;
+		this.#scheduleStep(nextIdx);
+	}
+
+	continue(key?: unknown): void {
+		if (!this.#gotValue) {
+			throw createDOMException(
+				'The cursor is currently iterating.',
+				'InvalidStateError',
+			);
+		}
+		if (key !== undefined) {
+			const cmp = compareIDBKeys(key, this.#entries[this.#index].key);
+			const isPrev =
+				this.direction === 'prev' || this.direction === 'prevunique';
+			if ((!isPrev && cmp <= 0) || (isPrev && cmp >= 0)) {
+				throw createDOMException(
+					'The parameter is less than or equal to this cursor position.',
+					'DataError',
+				);
+			}
+		}
+		this.#gotValue = false;
+		let nextIdx = this.#index + 1;
+		if (key !== undefined) {
+			const isPrev =
+				this.direction === 'prev' || this.direction === 'prevunique';
+			while (nextIdx < this.#entries.length) {
+				const cmp = compareIDBKeys(this.#entries[nextIdx].key, key);
+				if ((!isPrev && cmp >= 0) || (isPrev && cmp <= 0)) break;
+				nextIdx++;
+			}
+		}
+		this.#scheduleStep(nextIdx);
+	}
+
+	continuePrimaryKey(key: unknown, primaryKey: unknown): void {
+		if (!this.#gotValue) {
+			throw createDOMException(
+				'The cursor is currently iterating.',
+				'InvalidStateError',
+			);
+		}
+		getIDBKeyType(key);
+		getIDBKeyType(primaryKey);
+		const isPrev = this.direction === 'prev' || this.direction === 'prevunique';
+		this.#gotValue = false;
+		let nextIdx = this.#index + 1;
+		while (nextIdx < this.#entries.length) {
+			const kCmp = compareIDBKeys(this.#entries[nextIdx].key, key);
+			const pkCmp = compareIDBKeys(
+				this.#entries[nextIdx].primaryKey,
+				primaryKey,
+			);
+			if (!isPrev) {
+				if (kCmp > 0 || (kCmp === 0 && pkCmp >= 0)) break;
+			} else {
+				if (kCmp < 0 || (kCmp === 0 && pkCmp <= 0)) break;
+			}
+			nextIdx++;
+		}
+		this.#scheduleStep(nextIdx);
+	}
+
+	update(value: unknown): VirtualIDBRequest {
+		if (this.#keyOnly) {
+			throw createDOMException(
+				'Cannot update via a key cursor.',
+				'InvalidStateError',
+			);
+		}
+		const pk = this.#entries[this.#index].primaryKey;
+		if (this.#store.keyPath !== null) {
+			return this.#store.put(value);
+		}
+		return this.#store.put(value, pk);
+	}
+
+	delete(): VirtualIDBRequest<undefined> {
+		if (this.#keyOnly) {
+			throw createDOMException(
+				'Cannot delete via a key cursor.',
+				'InvalidStateError',
+			);
+		}
+		const pk = this.#entries[this.#index].primaryKey;
+		return this.#store.delete(pk);
+	}
+
+	#scheduleStep(nextIdx: number): void {
+		this.request._resetToPending();
+		this.#store.transaction._enqueueRequest(this.request, () => {
+			if (nextIdx >= this.#entries.length) {
+				return null;
+			}
+			this.#index = nextIdx;
+			this.#gotValue = true;
+			return this;
+		});
+	}
+}
+
+export class VirtualIDBCursorWithValue extends VirtualIDBCursor {
+	get value(): unknown {
+		return this._currentValue();
+	}
+}
+
+function buildCursorEntries(
+	entries: CursorEntry[],
+	range: VirtualIDBKeyRange | null,
+	direction: VirtualIDBCursorDirection,
+): CursorEntry[] {
+	const filtered = range
+		? entries.filter((e) => range.includes(e.key))
+		: entries.slice();
+	filtered.sort((a, b) => {
+		const kCmp = compareIDBKeys(a.key, b.key);
+		if (kCmp !== 0) return kCmp;
+		return compareIDBKeys(a.primaryKey, b.primaryKey);
+	});
+	const isPrev = direction === 'prev' || direction === 'prevunique';
+	if (isPrev) {
+		filtered.reverse();
+	}
+	const isUnique = direction === 'nextunique' || direction === 'prevunique';
+	if (!isUnique) return filtered;
+	const deduped: CursorEntry[] = [];
+	for (const entry of filtered) {
+		if (
+			deduped.length === 0 ||
+			compareIDBKeys(deduped[deduped.length - 1].key, entry.key) !== 0
+		) {
+			deduped.push(entry);
+		}
+	}
+	return deduped;
+}
+
+export class VirtualIDBIndex {
+	readonly name: string;
+	readonly objectStore: VirtualIDBObjectStore;
+	readonly keyPath: string | string[];
+	readonly multiEntry: boolean;
+	readonly unique: boolean;
+	readonly #def: StoredIndexDef;
+
+	constructor(objectStore: VirtualIDBObjectStore, def: StoredIndexDef) {
+		this.objectStore = objectStore;
+		this.#def = def;
+		this.name = def.name;
+		this.keyPath = Array.isArray(def.keyPath)
+			? def.keyPath.slice()
+			: def.keyPath;
+		this.multiEntry = def.multiEntry;
+		this.unique = def.unique;
+	}
+
+	#collectEntries(
+		query?: unknown,
+		direction: VirtualIDBCursorDirection = 'next',
+	): CursorEntry[] {
+		const range = normalizeQueryRange(query);
+		const raw: CursorEntry[] = [];
+		for (const rec of this.objectStore._getRecords()) {
+			const keys = extractIndexKeys(rec.value, this.#def);
+			for (const idxKey of keys) {
+				raw.push({ key: idxKey, primaryKey: rec.key, value: rec.value });
+			}
+		}
+		return buildCursorEntries(raw, range, direction);
+	}
+
+	get(query: unknown): VirtualIDBRequest {
+		const range = normalizeQueryRange(query);
+		if (!range) {
+			throw createDOMException('A key or key range is required.', 'DataError');
+		}
+		const req = new VirtualIDBRequest(this, this.objectStore.transaction);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			const entries = this.#collectEntries(range, 'next');
+			return entries.length > 0 ? cloneValue(entries[0].value) : undefined;
+		});
+		return req;
+	}
+
+	getKey(query: unknown): VirtualIDBRequest {
+		const range = normalizeQueryRange(query);
+		if (!range) {
+			throw createDOMException('A key or key range is required.', 'DataError');
+		}
+		const req = new VirtualIDBRequest(this, this.objectStore.transaction);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			const entries = this.#collectEntries(range, 'next');
+			return entries.length > 0 ? cloneValue(entries[0].primaryKey) : undefined;
+		});
+		return req;
+	}
+
+	getAll(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<unknown[]>(
+			this,
+			this.objectStore.transaction,
+		);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			const entries = this.#collectEntries(range, 'next');
+			const limited =
+				count !== undefined && count > 0 ? entries.slice(0, count) : entries;
+			return limited.map((e) => cloneValue(e.value));
+		});
+		return req;
+	}
+
+	getAllKeys(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<unknown[]>(
+			this,
+			this.objectStore.transaction,
+		);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			const entries = this.#collectEntries(range, 'next');
+			const limited =
+				count !== undefined && count > 0 ? entries.slice(0, count) : entries;
+			return limited.map((e) => cloneValue(e.primaryKey));
+		});
+		return req;
+	}
+
+	getAllRecords(options?: {
+		query?: unknown;
+		count?: number;
+		direction?: VirtualIDBCursorDirection;
+	}): VirtualIDBRequest<
+		Array<{ key: unknown; primaryKey: unknown; value: unknown }>
+	> {
+		const range = normalizeQueryRange(options?.query);
+		const dir = options?.direction ?? 'next';
+		const req = new VirtualIDBRequest<
+			Array<{ key: unknown; primaryKey: unknown; value: unknown }>
+		>(this, this.objectStore.transaction);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			const entries = this.#collectEntries(range, dir);
+			const limited =
+				options?.count !== undefined && options.count > 0
+					? entries.slice(0, options.count)
+					: entries;
+			return limited.map((e) => ({
+				key: cloneValue(e.key),
+				primaryKey: cloneValue(e.primaryKey),
+				value: cloneValue(e.value),
+			}));
+		});
+		return req;
+	}
+
+	count(query?: unknown): VirtualIDBRequest<number> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<number>(
+			this,
+			this.objectStore.transaction,
+		);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			return this.#collectEntries(range, 'next').length;
+		});
+		return req;
+	}
+
+	openCursor(
+		query?: unknown,
+		direction: VirtualIDBCursorDirection = 'next',
+	): VirtualIDBRequest<VirtualIDBCursorWithValue | null> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<VirtualIDBCursorWithValue | null>(
+			this,
+			this.objectStore.transaction,
+		);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			const entries = this.#collectEntries(range, direction);
+			if (entries.length === 0) return null;
+			return new VirtualIDBCursorWithValue(
+				this,
+				this.objectStore,
+				direction,
+				req,
+				entries,
+				0,
+				false,
+			);
+		});
+		return req;
+	}
+
+	openKeyCursor(
+		query?: unknown,
+		direction: VirtualIDBCursorDirection = 'next',
+	): VirtualIDBRequest<VirtualIDBCursor | null> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<VirtualIDBCursor | null>(
+			this,
+			this.objectStore.transaction,
+		);
+		this.objectStore.transaction._enqueueRequest(req, () => {
+			const entries = this.#collectEntries(range, direction);
+			if (entries.length === 0) return null;
+			return new VirtualIDBCursor(
+				this,
+				this.objectStore,
+				direction,
+				req,
+				entries,
+				0,
+				true,
+			);
+		});
+		return req;
+	}
+}
+
+export class VirtualIDBObjectStore {
+	readonly transaction: VirtualIDBTransaction;
+	readonly #data: StoredObjectStoreData;
+
+	constructor(transaction: VirtualIDBTransaction, data: StoredObjectStoreData) {
+		this.transaction = transaction;
+		this.#data = data;
+	}
+
+	get name(): string {
+		return this.#data.name;
+	}
+
+	get keyPath(): string | string[] | null {
+		if (Array.isArray(this.#data.keyPath)) {
+			return this.#data.keyPath.slice();
+		}
+		return this.#data.keyPath;
+	}
+
+	get autoIncrement(): boolean {
+		return this.#data.autoIncrement;
+	}
+
+	get indexNames(): VirtualDOMStringList {
+		return new VirtualDOMStringList(this.#data.indexes.keys());
+	}
+
+	/** @internal */
+	_getRecords(): StoredRecord[] {
+		return this.#data.records;
+	}
+
+	#assertWritable(): void {
+		if (this.transaction.mode === 'readonly') {
+			throw createDOMException(
+				'The transaction is read-only.',
+				'ReadOnlyError',
+			);
+		}
+	}
+
+	#resolveRecordKey(clonedValue: unknown, explicitKey?: unknown): unknown {
+		const hasKeyPath = this.#data.keyPath !== null;
+		if (hasKeyPath && explicitKey !== undefined) {
+			throw createDOMException(
+				'The object store uses in-line keys and the key parameter was provided.',
+				'DataError',
+			);
+		}
+		if (!hasKeyPath && explicitKey === undefined && !this.#data.autoIncrement) {
+			throw createDOMException(
+				'The object store uses out-of-line keys and has no key generator.',
+				'DataError',
+			);
+		}
+
+		let resolvedKey: unknown = explicitKey;
+		if (hasKeyPath) {
+			const extracted = extractKeyByPath(
+				clonedValue,
+				this.#data.keyPath as string | string[],
+			);
+			if (extracted.found) {
+				resolvedKey = extracted.key;
+			} else if (this.#data.autoIncrement) {
+				if (typeof this.#data.keyPath !== 'string') {
+					throw createDOMException(
+						'Cannot generate key for array keyPath.',
+						'DataError',
+					);
+				}
+				resolvedKey = this.#data.keyGenerator;
+				this.#data.keyGenerator += 1;
+				assignKeyToPath(clonedValue, this.#data.keyPath, resolvedKey);
+			} else {
+				throw createDOMException(
+					'Evaluating the object store key path did not yield a value.',
+					'DataError',
+				);
+			}
+		} else if (resolvedKey === undefined) {
+			resolvedKey = this.#data.keyGenerator;
+			this.#data.keyGenerator += 1;
+		}
+
+		getIDBKeyType(resolvedKey);
+		if (
+			this.#data.autoIncrement &&
+			typeof resolvedKey === 'number' &&
+			Number.isFinite(resolvedKey) &&
+			resolvedKey >= this.#data.keyGenerator
+		) {
+			this.#data.keyGenerator = Math.floor(resolvedKey) + 1;
+		}
+		return cloneValue(resolvedKey);
+	}
+
+	#writeRecord(
+		value: unknown,
+		key: unknown | undefined,
+		noOverwrite: boolean,
+	): VirtualIDBRequest {
+		this.#assertWritable();
+		const req = new VirtualIDBRequest(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			const cloned = cloneValue(value);
+			const recordKey = this.#resolveRecordKey(cloned, key);
+			const existingIdx = this.#data.records.findIndex(
+				(r) => compareIDBKeys(r.key, recordKey) === 0,
+			);
+			if (noOverwrite && existingIdx !== -1) {
+				throw createDOMException(
+					'Key already exists in the object store.',
+					'ConstraintError',
+				);
+			}
+
+			// Enforce unique index constraints before mutating.
+			for (const indexDef of this.#data.indexes.values()) {
+				if (!indexDef.unique) continue;
+				const newKeys = extractIndexKeys(cloned, indexDef);
+				for (const newIdxKey of newKeys) {
+					for (let i = 0; i < this.#data.records.length; i++) {
+						if (i === existingIdx) continue;
+						const existingKeys = extractIndexKeys(
+							this.#data.records[i].value,
+							indexDef,
+						);
+						if (
+							existingKeys.some((ek) => compareIDBKeys(ek, newIdxKey) === 0)
+						) {
+							throw createDOMException(
+								`Unique index "${indexDef.name}" constraint violated.`,
+								'ConstraintError',
+							);
+						}
+					}
+				}
+			}
+
+			if (existingIdx !== -1) {
+				this.#data.records[existingIdx] = { key: recordKey, value: cloned };
+			} else {
+				this.#data.records.push({ key: recordKey, value: cloned });
+				this.#data.records.sort((a, b) => compareIDBKeys(a.key, b.key));
+			}
+			return cloneValue(recordKey);
+		});
+		return req;
+	}
+
+	add(value: unknown, key?: unknown): VirtualIDBRequest {
+		return this.#writeRecord(value, key, true);
+	}
+
+	put(value: unknown, key?: unknown): VirtualIDBRequest {
+		return this.#writeRecord(value, key, false);
+	}
+
+	get(query: unknown): VirtualIDBRequest {
+		const range = normalizeQueryRange(query);
+		if (!range) {
+			throw createDOMException('A key or key range is required.', 'DataError');
+		}
+		const req = new VirtualIDBRequest(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			const match = this.#data.records.find((r) => range.includes(r.key));
+			return match ? cloneValue(match.value) : undefined;
+		});
+		return req;
+	}
+
+	getKey(query: unknown): VirtualIDBRequest {
+		const range = normalizeQueryRange(query);
+		if (!range) {
+			throw createDOMException('A key or key range is required.', 'DataError');
+		}
+		const req = new VirtualIDBRequest(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			const match = this.#data.records.find((r) => range.includes(r.key));
+			return match ? cloneValue(match.key) : undefined;
+		});
+		return req;
+	}
+
+	getAll(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			const matched = range
+				? this.#data.records.filter((r) => range.includes(r.key))
+				: this.#data.records;
+			const limited =
+				count !== undefined && count > 0 ? matched.slice(0, count) : matched;
+			return limited.map((r) => cloneValue(r.value));
+		});
+		return req;
+	}
+
+	getAllKeys(query?: unknown, count?: number): VirtualIDBRequest<unknown[]> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<unknown[]>(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			const matched = range
+				? this.#data.records.filter((r) => range.includes(r.key))
+				: this.#data.records;
+			const limited =
+				count !== undefined && count > 0 ? matched.slice(0, count) : matched;
+			return limited.map((r) => cloneValue(r.key));
+		});
+		return req;
+	}
+
+	getAllRecords(options?: {
+		query?: unknown;
+		count?: number;
+		direction?: VirtualIDBCursorDirection;
+	}): VirtualIDBRequest<
+		Array<{ key: unknown; primaryKey: unknown; value: unknown }>
+	> {
+		const range = normalizeQueryRange(options?.query);
+		const dir = options?.direction ?? 'next';
+		const req = new VirtualIDBRequest<
+			Array<{ key: unknown; primaryKey: unknown; value: unknown }>
+		>(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			const raw: CursorEntry[] = this.#data.records.map((r) => ({
+				key: r.key,
+				primaryKey: r.key,
+				value: r.value,
+			}));
+			const entries = buildCursorEntries(raw, range, dir);
+			const limited =
+				options?.count !== undefined && options.count > 0
+					? entries.slice(0, options.count)
+					: entries;
+			return limited.map((e) => ({
+				key: cloneValue(e.key),
+				primaryKey: cloneValue(e.primaryKey),
+				value: cloneValue(e.value),
+			}));
+		});
+		return req;
+	}
+
+	delete(query: unknown): VirtualIDBRequest<undefined> {
+		this.#assertWritable();
+		const range = normalizeQueryRange(query);
+		if (!range) {
+			throw createDOMException('A key or key range is required.', 'DataError');
+		}
+		const req = new VirtualIDBRequest<undefined>(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			this.#data.records = this.#data.records.filter(
+				(r) => !range.includes(r.key),
+			);
+			return undefined;
+		});
+		return req;
+	}
+
+	clear(): VirtualIDBRequest<undefined> {
+		this.#assertWritable();
+		const req = new VirtualIDBRequest<undefined>(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			this.#data.records = [];
+			return undefined;
+		});
+		return req;
+	}
+
+	count(query?: unknown): VirtualIDBRequest<number> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<number>(this, this.transaction);
+		this.transaction._enqueueRequest(req, () => {
+			if (!range) return this.#data.records.length;
+			return this.#data.records.filter((r) => range.includes(r.key)).length;
+		});
+		return req;
+	}
+
+	createIndex(
+		name: string,
+		keyPath: string | string[],
+		options?: { unique?: boolean; multiEntry?: boolean },
+	): VirtualIDBIndex {
+		if (this.transaction.mode !== 'versionchange') {
+			throw createDOMException(
+				'createIndex can only be called during a versionchange transaction.',
+				'InvalidStateError',
+			);
+		}
+		const indexName = String(name);
+		if (this.#data.indexes.has(indexName)) {
+			throw createDOMException(
+				`An index with the name "${indexName}" already exists.`,
+				'ConstraintError',
+			);
+		}
+		const multiEntry = Boolean(options?.multiEntry);
+		if (multiEntry && Array.isArray(keyPath)) {
+			throw createDOMException(
+				'The multiEntry flag cannot be true when keyPath is an array.',
+				'InvalidAccessError',
+			);
+		}
+		const def: StoredIndexDef = {
+			name: indexName,
+			keyPath: Array.isArray(keyPath) ? keyPath.slice() : String(keyPath),
+			unique: Boolean(options?.unique),
+			multiEntry,
+		};
+
+		if (def.unique) {
+			const seen: unknown[] = [];
+			for (const rec of this.#data.records) {
+				const keys = extractIndexKeys(rec.value, def);
+				for (const k of keys) {
+					if (seen.some((s) => compareIDBKeys(s, k) === 0)) {
+						throw createDOMException(
+							`Unique index "${indexName}" cannot be created over duplicate keys.`,
+							'ConstraintError',
+						);
+					}
+					seen.push(k);
+				}
+			}
+		}
+
+		this.#data.indexes.set(indexName, def);
+		return new VirtualIDBIndex(this, def);
+	}
+
+	deleteIndex(name: string): void {
+		if (this.transaction.mode !== 'versionchange') {
+			throw createDOMException(
+				'deleteIndex can only be called during a versionchange transaction.',
+				'InvalidStateError',
+			);
+		}
+		const indexName = String(name);
+		if (!this.#data.indexes.has(indexName)) {
+			throw createDOMException(
+				`The specified index "${indexName}" was not found.`,
+				'NotFoundError',
+			);
+		}
+		this.#data.indexes.delete(indexName);
+	}
+
+	index(name: string): VirtualIDBIndex {
+		const indexName = String(name);
+		const def = this.#data.indexes.get(indexName);
+		if (!def) {
+			throw createDOMException(
+				`The specified index "${indexName}" was not found.`,
+				'NotFoundError',
+			);
+		}
+		return new VirtualIDBIndex(this, def);
+	}
+
+	openCursor(
+		query?: unknown,
+		direction: VirtualIDBCursorDirection = 'next',
+	): VirtualIDBRequest<VirtualIDBCursorWithValue | null> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<VirtualIDBCursorWithValue | null>(
+			this,
+			this.transaction,
+		);
+		this.transaction._enqueueRequest(req, () => {
+			const raw: CursorEntry[] = this.#data.records.map((r) => ({
+				key: r.key,
+				primaryKey: r.key,
+				value: r.value,
+			}));
+			const entries = buildCursorEntries(raw, range, direction);
+			if (entries.length === 0) return null;
+			return new VirtualIDBCursorWithValue(
+				this,
+				this,
+				direction,
+				req,
+				entries,
+				0,
+				false,
+			);
+		});
+		return req;
+	}
+
+	openKeyCursor(
+		query?: unknown,
+		direction: VirtualIDBCursorDirection = 'next',
+	): VirtualIDBRequest<VirtualIDBCursor | null> {
+		const range = normalizeQueryRange(query);
+		const req = new VirtualIDBRequest<VirtualIDBCursor | null>(
+			this,
+			this.transaction,
+		);
+		this.transaction._enqueueRequest(req, () => {
+			const raw: CursorEntry[] = this.#data.records.map((r) => ({
+				key: r.key,
+				primaryKey: r.key,
+				value: r.value,
+			}));
+			const entries = buildCursorEntries(raw, range, direction);
+			if (entries.length === 0) return null;
+			return new VirtualIDBCursor(this, this, direction, req, entries, 0, true);
+		});
+		return req;
+	}
+}
+
+export class VirtualIDBTransaction extends VirtualEventTarget {
+	readonly db: VirtualIDBDatabase;
+	readonly mode: VirtualIDBTransactionMode;
+	readonly durability: VirtualIDBTransactionDurability;
+	readonly #storeScope: Set<string>;
+	readonly #dbData: StoredDatabaseData;
+	readonly #rollbackStores: Map<string, StoredObjectStoreData> | null;
+	readonly #rollbackVersion: number;
+	#state: 'active' | 'committing' | 'finished' | 'aborted' = 'active';
+	#pendingCount = 0;
+	#commitScheduled = false;
+	#error: Error | null = null;
+	oncomplete: ((ev: VirtualEvent) => void) | null = null;
+	onerror: ((ev: VirtualEvent) => void) | null = null;
+	onabort: ((ev: VirtualEvent) => void) | null = null;
+
+	constructor(
+		db: VirtualIDBDatabase,
+		dbData: StoredDatabaseData,
+		storeNames: Iterable<string>,
+		mode: VirtualIDBTransactionMode,
+		durability: VirtualIDBTransactionDurability = 'default',
+	) {
+		super();
+		this.db = db;
+		this.#dbData = dbData;
+		this.mode = mode;
+		this.durability = durability;
+		this.#storeScope = new Set(storeNames);
+		this.#rollbackVersion = dbData.version;
+
+		if (mode === 'readwrite' || mode === 'versionchange') {
+			this.#rollbackStores = new Map();
+			for (const [name, store] of dbData.stores.entries()) {
+				this.#rollbackStores.set(name, snapshotStoreData(store));
+			}
+		} else {
+			this.#rollbackStores = null;
+		}
+
+		this.#scheduleAutoCommit();
+	}
+
+	get objectStoreNames(): VirtualDOMStringList {
+		if (this.mode === 'versionchange') {
+			return new VirtualDOMStringList(this.#dbData.stores.keys());
+		}
+		return new VirtualDOMStringList(this.#storeScope);
+	}
+
+	get error(): Error | null {
+		return this.#error;
+	}
+
+	objectStore(name: string): VirtualIDBObjectStore {
+		const storeName = String(name);
+		if (this.#state === 'finished' || this.#state === 'aborted') {
+			throw createDOMException(
+				'The transaction has finished.',
+				'InvalidStateError',
+			);
+		}
+		if (this.mode !== 'versionchange' && !this.#storeScope.has(storeName)) {
+			throw createDOMException(
+				`The object store "${storeName}" is not in this transaction's scope.`,
+				'NotFoundError',
+			);
+		}
+		const storeData = this.#dbData.stores.get(storeName);
+		if (!storeData) {
+			throw createDOMException(
+				`The object store "${storeName}" was not found.`,
+				'NotFoundError',
+			);
+		}
+		return new VirtualIDBObjectStore(this, storeData);
+	}
+
+	/** @internal */
+	_enqueueRequest<T>(request: VirtualIDBRequest<T>, task: () => T): void {
+		if (this.#state === 'aborted' || this.#state === 'finished') {
+			throw createDOMException(
+				'The transaction is no longer active.',
+				'TransactionInactiveError',
+			);
+		}
+		this.#pendingCount += 1;
+		queueMicrotask(() => {
+			this.#pendingCount -= 1;
+			if (this.#state === 'aborted') {
+				const abortErr = createDOMException(
+					'The transaction was aborted.',
+					'AbortError',
+				);
+				request._reject(abortErr);
+				return;
+			}
+			try {
+				const result = task();
+				request._resolve(result);
+			} catch (err) {
+				const error =
+					err instanceof Error
+						? err
+						: createDOMException(String(err), 'UnknownError');
+				request._reject(error);
+				this.#error = error;
+				const txErrEvent = new VirtualEvent('error', { cancelable: true });
+				this.dispatchEvent(txErrEvent);
+				if (!txErrEvent.defaultPrevented && !this.#isTerminal()) {
+					this.#abortInternal(error);
+					return;
+				}
+			}
+			this.#scheduleAutoCommit();
+		});
+	}
+
+	#isTerminal(): boolean {
+		return this.#state === 'aborted' || this.#state === 'finished';
+	}
+
+	#scheduleAutoCommit(): void {
+		if (this.#commitScheduled || this.#state !== 'active') return;
+		this.#commitScheduled = true;
+		setTimeout(() => {
+			this.#commitScheduled = false;
+			if (this.#state !== 'active') return;
+			if (this.#pendingCount > 0) return;
+			this.#completeInternal();
+		}, 0);
+	}
+
+	commit(): void {
+		if (this.#state !== 'active') {
+			throw createDOMException(
+				'The transaction is not active.',
+				'InvalidStateError',
+			);
+		}
+		this.#state = 'committing';
+		queueMicrotask(() => {
+			if (this.#state === 'aborted' || this.#state === 'finished') return;
+			if (this.#pendingCount > 0) {
+				this.#state = 'active';
+				this.#scheduleAutoCommit();
+				return;
+			}
+			this.#completeInternal();
+		});
+	}
+
+	abort(): void {
+		if (this.#state === 'finished' || this.#state === 'aborted') {
+			throw createDOMException(
+				'The transaction has already finished.',
+				'InvalidStateError',
+			);
+		}
+		this.#abortInternal(
+			createDOMException('The transaction was aborted.', 'AbortError'),
+		);
+	}
+
+	#completeInternal(): void {
+		if (this.#state === 'finished' || this.#state === 'aborted') return;
+		this.#state = 'finished';
+		this.dispatchEvent(new VirtualEvent('complete'));
+	}
+
+	#abortInternal(error: Error): void {
+		if (this.#state === 'aborted' || this.#state === 'finished') return;
+		this.#state = 'aborted';
+		this.#error = error;
+		if (this.#rollbackStores !== null) {
+			this.#dbData.stores.clear();
+			for (const [k, v] of this.#rollbackStores.entries()) {
+				this.#dbData.stores.set(k, v);
+			}
+			this.#dbData.version = this.#rollbackVersion;
+		}
+		queueMicrotask(() => {
+			this.dispatchEvent(new VirtualEvent('abort'));
+		});
+	}
+}
+
+export class VirtualIDBDatabase extends VirtualEventTarget {
+	readonly #dbData: StoredDatabaseData;
+	#closed = false;
+	#versionChangeTx: VirtualIDBTransaction | null = null;
+	onabort: ((ev: VirtualEvent) => void) | null = null;
+	onclose: ((ev: VirtualEvent) => void) | null = null;
+	onerror: ((ev: VirtualEvent) => void) | null = null;
+	onversionchange: ((ev: VirtualIDBVersionChangeEvent) => void) | null = null;
+
+	constructor(dbData: StoredDatabaseData) {
+		super();
+		this.#dbData = dbData;
+		this.#dbData.connections.add(this);
+	}
+
+	get name(): string {
+		return this.#dbData.name;
+	}
+
+	get version(): number {
+		return this.#dbData.version;
+	}
+
+	get objectStoreNames(): VirtualDOMStringList {
+		return new VirtualDOMStringList(this.#dbData.stores.keys());
+	}
+
+	/** @internal */
+	get _isClosed(): boolean {
+		return this.#closed;
+	}
+
+	/** @internal */
+	_setVersionChangeTransaction(tx: VirtualIDBTransaction | null): void {
+		this.#versionChangeTx = tx;
+	}
+
+	createObjectStore(
+		name: string,
+		options?: { keyPath?: string | string[] | null; autoIncrement?: boolean },
+	): VirtualIDBObjectStore {
+		if (!this.#versionChangeTx) {
+			throw createDOMException(
+				'createObjectStore can only be called during a versionchange transaction.',
+				'InvalidStateError',
+			);
+		}
+		const storeName = String(name);
+		if (this.#dbData.stores.has(storeName)) {
+			throw createDOMException(
+				`An object store with the name "${storeName}" already exists.`,
+				'ConstraintError',
+			);
+		}
+		const keyPath =
+			options?.keyPath === undefined || options.keyPath === null
+				? null
+				: Array.isArray(options.keyPath)
+					? options.keyPath.slice()
+					: String(options.keyPath);
+		const autoIncrement = Boolean(options?.autoIncrement);
+		if (autoIncrement && (keyPath === '' || Array.isArray(keyPath))) {
+			throw createDOMException(
+				'autoIncrement cannot be combined with an empty or array keyPath.',
+				'InvalidAccessError',
+			);
+		}
+		const storeData: StoredObjectStoreData = {
+			name: storeName,
+			keyPath,
+			autoIncrement,
+			keyGenerator: 1,
+			records: [],
+			indexes: new Map(),
+		};
+		this.#dbData.stores.set(storeName, storeData);
+		return new VirtualIDBObjectStore(this.#versionChangeTx, storeData);
+	}
+
+	deleteObjectStore(name: string): void {
+		if (!this.#versionChangeTx) {
+			throw createDOMException(
+				'deleteObjectStore can only be called during a versionchange transaction.',
+				'InvalidStateError',
+			);
+		}
+		const storeName = String(name);
+		if (!this.#dbData.stores.has(storeName)) {
+			throw createDOMException(
+				`The object store "${storeName}" was not found.`,
+				'NotFoundError',
+			);
+		}
+		this.#dbData.stores.delete(storeName);
+	}
+
+	transaction(
+		storeNames: string | Iterable<string>,
+		mode: 'readonly' | 'readwrite' = 'readonly',
+		options?: { durability?: VirtualIDBTransactionDurability },
+	): VirtualIDBTransaction {
+		if (this.#closed) {
+			throw createDOMException(
+				'The database connection is closing.',
+				'InvalidStateError',
+			);
+		}
+		if (this.#versionChangeTx) {
+			throw createDOMException(
+				'A versionchange transaction is running.',
+				'InvalidStateError',
+			);
+		}
+		if (mode !== 'readonly' && mode !== 'readwrite') {
+			throw new TypeError(`Invalid transaction mode: ${String(mode)}`);
+		}
+		const names =
+			typeof storeNames === 'string' ? [storeNames] : Array.from(storeNames);
+		if (names.length === 0) {
+			throw createDOMException(
+				'Transaction storeNames must not be empty.',
+				'InvalidAccessError',
+			);
+		}
+		for (const n of names) {
+			if (!this.#dbData.stores.has(n)) {
+				throw createDOMException(
+					`One of the specified object stores ("${n}") was not found.`,
+					'NotFoundError',
+				);
+			}
+		}
+		return new VirtualIDBTransaction(
+			this,
+			this.#dbData,
+			names,
+			mode,
+			options?.durability ?? 'default',
+		);
+	}
+
+	close(): void {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.#dbData.connections.delete(this);
+	}
+}
+
+/** Shared origin-keyed storage registry for VirtualIDBFactory instances. */
+export class IDBOriginRegistry {
+	readonly #origins = new Map<string, Map<string, StoredDatabaseData>>();
+
+	getOriginMap(origin: string): Map<string, StoredDatabaseData> {
+		const norm = normalizeOrigin(origin);
+		let map = this.#origins.get(norm);
+		if (!map) {
+			map = new Map();
+			this.#origins.set(norm, map);
+		}
+		return map;
+	}
+
+	clearOrigin(origin: string): void {
+		this.#origins.delete(normalizeOrigin(origin));
+	}
+}
+
+export class VirtualIDBFactory {
+	readonly origin: string;
+	readonly #registry: IDBOriginRegistry;
+
+	constructor(
+		origin = 'https://example.invalid',
+		registry?: IDBOriginRegistry,
+	) {
+		this.origin = normalizeOrigin(origin);
+		this.#registry = registry ?? new IDBOriginRegistry();
+	}
+
+	open(name: string, version?: number): VirtualIDBOpenDBRequest {
+		const dbName = String(name);
+		if (version !== undefined) {
+			if (
+				typeof version !== 'number' ||
+				!Number.isFinite(version) ||
+				!Number.isInteger(version) ||
+				version < 1
+			) {
+				throw new TypeError('Database version must be a positive integer.');
+			}
+		}
+
+		const req = new VirtualIDBOpenDBRequest();
+		queueMicrotask(() => {
+			const originMap = this.#registry.getOriginMap(this.origin);
+			const existing = originMap.get(dbName);
+			const oldVersion = existing ? existing.version : 0;
+			const targetVersion =
+				version !== undefined ? version : existing ? existing.version : 1;
+
+			if (existing && targetVersion < existing.version) {
+				req._reject(
+					createDOMException(
+						`The requested version (${targetVersion}) is less than the existing version (${existing.version}).`,
+						'VersionError',
+					),
+				);
+				return;
+			}
+
+			let dbData = existing;
+			let created = false;
+			if (!dbData) {
+				dbData = {
+					name: dbName,
+					version: 0,
+					stores: new Map(),
+					connections: new Set(),
+				};
+				originMap.set(dbName, dbData);
+				created = true;
+			}
+
+			const needsUpgrade = targetVersion > oldVersion;
+			if (needsUpgrade && dbData.connections.size > 0) {
+				for (const conn of Array.from(dbData.connections)) {
+					conn.dispatchEvent(
+						new VirtualIDBVersionChangeEvent('versionchange', {
+							oldVersion,
+							newVersion: targetVersion,
+						}),
+					);
+				}
+				if (dbData.connections.size > 0) {
+					req.dispatchEvent(
+						new VirtualIDBVersionChangeEvent('blocked', {
+							oldVersion,
+							newVersion: targetVersion,
+						}),
+					);
+				}
+			}
+
+			const db = new VirtualIDBDatabase(dbData);
+
+			if (!needsUpgrade) {
+				req._resolve(db);
+				return;
+			}
+
+			dbData.version = targetVersion;
+			const tx = new VirtualIDBTransaction(
+				db,
+				dbData,
+				dbData.stores.keys(),
+				'versionchange',
+			);
+			db._setVersionChangeTransaction(tx);
+			req.transaction = tx;
+
+			tx.addEventListener('complete', () => {
+				db._setVersionChangeTransaction(null);
+				req.transaction = null;
+				req._resolve(db);
+			});
+
+			tx.addEventListener('abort', () => {
+				db._setVersionChangeTransaction(null);
+				req.transaction = null;
+				db.close();
+				if (created) {
+					originMap.delete(dbName);
+				} else {
+					dbData.version = oldVersion;
+				}
+				req._reject(
+					tx.error ??
+						createDOMException(
+							'The upgrade transaction was aborted.',
+							'AbortError',
+						),
+				);
+			});
+
+			// Expose the database connection as req.result during upgradeneeded.
+			Object.defineProperty(req, 'result', {
+				configurable: true,
+				get: () => db,
+			});
+			req.dispatchEvent(
+				new VirtualIDBVersionChangeEvent('upgradeneeded', {
+					oldVersion,
+					newVersion: targetVersion,
+				}),
+			);
+			delete (req as unknown as Record<string, unknown>).result;
+		});
+
+		return req;
+	}
+
+	deleteDatabase(name: string): VirtualIDBOpenDBRequest {
+		const dbName = String(name);
+		const req = new VirtualIDBOpenDBRequest();
+		queueMicrotask(() => {
+			const originMap = this.#registry.getOriginMap(this.origin);
+			const existing = originMap.get(dbName);
+			const oldVersion = existing ? existing.version : 0;
+			if (existing) {
+				for (const conn of Array.from(existing.connections)) {
+					conn.dispatchEvent(
+						new VirtualIDBVersionChangeEvent('versionchange', {
+							oldVersion,
+							newVersion: null,
+						}),
+					);
+				}
+				if (existing.connections.size > 0) {
+					req.dispatchEvent(
+						new VirtualIDBVersionChangeEvent('blocked', {
+							oldVersion,
+							newVersion: null,
+						}),
+					);
+				}
+				originMap.delete(dbName);
+			}
+			req._resolve(undefined);
+		});
+		return req;
+	}
+
+	async databases(): Promise<Array<{ name: string; version: number }>> {
+		const originMap = this.#registry.getOriginMap(this.origin);
+		const list: Array<{ name: string; version: number }> = [];
+		for (const db of originMap.values()) {
+			list.push({ name: db.name, version: db.version });
+		}
+		return list;
+	}
+
+	cmp(first: unknown, second: unknown): -1 | 0 | 1 {
+		return compareIDBKeys(first, second);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 2. CacheStorage & Cache (strictly origin-partitioned)
+// ---------------------------------------------------------------------------
+
+export interface VirtualCacheQueryOptions {
+	ignoreSearch?: boolean;
+	ignoreMethod?: boolean;
+	ignoreVary?: boolean;
+	cacheName?: string;
+}
+
+export type VirtualCacheFetch = (
+	input: RequestInfo | URL,
+	init?: RequestInit,
+) => Promise<Response>;
+
+interface StoredCacheEntry {
+	request: Request;
+	response: Response;
+}
+
+function toVirtualRequest(
+	input: RequestInfo | URL,
+	baseOrigin: string,
+): Request {
+	if (input instanceof Request) {
+		return input.clone();
+	}
+	const raw = input instanceof URL ? input.href : String(input);
+	let resolved = raw;
+	try {
+		resolved = new URL(raw, baseOrigin).href;
+	} catch {
+		// Leave as-is for Request constructor to validate.
+	}
+	return new Request(resolved);
+}
+
+function normalizeCacheUrl(url: string, ignoreSearch: boolean): string {
+	const parsed = new URL(url);
+	if (ignoreSearch) {
+		parsed.search = '';
+	}
+	return parsed.href;
+}
+
+function varyMatches(
+	cachedReq: Request,
+	cachedRes: Response,
+	incomingReq: Request,
+): boolean {
+	const vary = cachedRes.headers.get('vary');
+	if (!vary) return true;
+	const fields = vary
+		.split(',')
+		.map((f) => f.trim().toLowerCase())
+		.filter(Boolean);
+	for (const field of fields) {
+		if (field === '*') return false;
+		if (cachedReq.headers.get(field) !== incomingReq.headers.get(field)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+export class VirtualCache {
+	readonly #origin: string;
+	readonly #entries: StoredCacheEntry[];
+	readonly #fetchFn?: VirtualCacheFetch;
+
+	constructor(
+		origin: string,
+		entries: StoredCacheEntry[],
+		fetchFn?: VirtualCacheFetch,
+	) {
+		this.#origin = normalizeOrigin(origin);
+		this.#entries = entries;
+		this.#fetchFn = fetchFn;
+	}
+
+	#matches(
+		entry: StoredCacheEntry,
+		queryReq: Request,
+		options?: VirtualCacheQueryOptions,
+	): boolean {
+		const ignoreMethod = Boolean(options?.ignoreMethod);
+		if (!ignoreMethod && queryReq.method !== 'GET') {
+			return false;
+		}
+		if (!ignoreMethod && entry.request.method !== queryReq.method) {
+			return false;
+		}
+		const ignoreSearch = Boolean(options?.ignoreSearch);
+		if (
+			normalizeCacheUrl(entry.request.url, ignoreSearch) !==
+			normalizeCacheUrl(queryReq.url, ignoreSearch)
+		) {
+			return false;
+		}
+		if (!options?.ignoreVary) {
+			if (!varyMatches(entry.request, entry.response, queryReq)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	async match(
+		request: RequestInfo | URL,
+		options?: VirtualCacheQueryOptions,
+	): Promise<Response | undefined> {
+		const matches = await this.matchAll(request, options);
+		return matches[0];
+	}
+
+	async matchAll(
+		request?: RequestInfo | URL,
+		options?: VirtualCacheQueryOptions,
+	): Promise<Response[]> {
+		if (request === undefined) {
+			return this.#entries.map((e) => e.response.clone());
+		}
+		const queryReq = toVirtualRequest(request, this.#origin);
+		const results: Response[] = [];
+		for (const entry of this.#entries) {
+			if (this.#matches(entry, queryReq, options)) {
+				results.push(entry.response.clone());
+			}
+		}
+		return results;
+	}
+
+	async add(request: RequestInfo | URL): Promise<void> {
+		await this.addAll([request]);
+	}
+
+	async addAll(requests: Iterable<RequestInfo | URL>): Promise<void> {
+		if (!this.#fetchFn) {
+			throw new TypeError(
+				'VirtualCache.add/addAll requires a fetch implementation.',
+			);
+		}
+		const reqList = Array.from(requests, (r) =>
+			toVirtualRequest(r, this.#origin),
+		);
+		const responses = await Promise.all(
+			reqList.map(async (req) => {
+				const res = await this.#fetchFn!(req.clone());
+				if (!res.ok) {
+					throw new TypeError(
+						`Cache.addAll failed for ${req.url} with status ${res.status}.`,
+					);
+				}
+				return { req, res };
+			}),
+		);
+		for (const { req, res } of responses) {
+			await this.put(req, res);
+		}
+	}
+
+	async put(request: RequestInfo | URL, response: Response): Promise<void> {
+		const req = toVirtualRequest(request, this.#origin);
+		const parsedUrl = new URL(req.url);
+		if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+			throw new TypeError(
+				`Cache.put does not support scheme: ${parsedUrl.protocol}`,
+			);
+		}
+		if (req.method !== 'GET') {
+			throw new TypeError(`Cache.put does not support method: ${req.method}`);
+		}
+		if (response.status === 206) {
+			throw new TypeError('Cache.put does not support 206 Partial Content.');
+		}
+		if (response.headers.get('vary')?.trim() === '*') {
+			throw new TypeError('Cache.put does not support Vary: * responses.');
+		}
+		const clonedResponse = response.clone();
+		const idx = this.#entries.findIndex(
+			(e) =>
+				e.request.url === req.url &&
+				e.request.method === req.method &&
+				varyMatches(e.request, e.response, req),
+		);
+		const entry: StoredCacheEntry = { request: req, response: clonedResponse };
+		if (idx !== -1) {
+			this.#entries[idx] = entry;
+		} else {
+			this.#entries.push(entry);
+		}
+	}
+
+	async delete(
+		request: RequestInfo | URL,
+		options?: VirtualCacheQueryOptions,
+	): Promise<boolean> {
+		const queryReq = toVirtualRequest(request, this.#origin);
+		let deleted = false;
+		for (let i = this.#entries.length - 1; i >= 0; i--) {
+			if (this.#matches(this.#entries[i], queryReq, options)) {
+				this.#entries.splice(i, 1);
+				deleted = true;
+			}
+		}
+		return deleted;
+	}
+
+	async keys(
+		request?: RequestInfo | URL,
+		options?: VirtualCacheQueryOptions,
+	): Promise<Request[]> {
+		if (request === undefined) {
+			return this.#entries.map((e) => e.request.clone());
+		}
+		const queryReq = toVirtualRequest(request, this.#origin);
+		return this.#entries
+			.filter((e) => this.#matches(e, queryReq, options))
+			.map((e) => e.request.clone());
+	}
+}
+
+/** Shared origin-keyed storage registry for VirtualCacheStorage instances. */
+export class CacheOriginRegistry {
+	readonly #origins = new Map<string, Map<string, StoredCacheEntry[]>>();
+
+	getOriginMap(origin: string): Map<string, StoredCacheEntry[]> {
+		const norm = normalizeOrigin(origin);
+		let map = this.#origins.get(norm);
+		if (!map) {
+			map = new Map();
+			this.#origins.set(norm, map);
+		}
+		return map;
+	}
+
+	clearOrigin(origin: string): void {
+		this.#origins.delete(normalizeOrigin(origin));
+	}
+}
+
+export class VirtualCacheStorage {
+	readonly origin: string;
+	readonly #registry: CacheOriginRegistry;
+	readonly #fetchFn?: VirtualCacheFetch;
+
+	constructor(
+		origin = 'https://example.invalid',
+		options?: { registry?: CacheOriginRegistry; fetch?: VirtualCacheFetch },
+	) {
+		this.origin = normalizeOrigin(origin);
+		this.#registry = options?.registry ?? new CacheOriginRegistry();
+		this.#fetchFn = options?.fetch;
+	}
+
+	async match(
+		request: RequestInfo | URL,
+		options?: VirtualCacheQueryOptions,
+	): Promise<Response | undefined> {
+		const originMap = this.#registry.getOriginMap(this.origin);
+		if (options?.cacheName !== undefined) {
+			const entries = originMap.get(options.cacheName);
+			if (!entries) return undefined;
+			const cache = new VirtualCache(this.origin, entries, this.#fetchFn);
+			return cache.match(request, options);
+		}
+		for (const entries of originMap.values()) {
+			const cache = new VirtualCache(this.origin, entries, this.#fetchFn);
+			const hit = await cache.match(request, options);
+			if (hit) return hit;
+		}
+		return undefined;
+	}
+
+	async has(cacheName: string): Promise<boolean> {
+		return this.#registry.getOriginMap(this.origin).has(String(cacheName));
+	}
+
+	async open(cacheName: string): Promise<VirtualCache> {
+		const name = String(cacheName);
+		const originMap = this.#registry.getOriginMap(this.origin);
+		let entries = originMap.get(name);
+		if (!entries) {
+			entries = [];
+			originMap.set(name, entries);
+		}
+		return new VirtualCache(this.origin, entries, this.#fetchFn);
+	}
+
+	async delete(cacheName: string): Promise<boolean> {
+		return this.#registry.getOriginMap(this.origin).delete(String(cacheName));
+	}
+
+	async keys(): Promise<string[]> {
+		return Array.from(this.#registry.getOriginMap(this.origin).keys());
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 3. CookieStore & CookieChangeEvent (backed by VirtualCookieJar)
+// ---------------------------------------------------------------------------
+
+export interface VirtualCookieListItem {
+	name: string;
+	value: string;
+	domain: string | null;
+	path: string;
+	expires: number | null;
+	secure: boolean;
+	sameSite: 'strict' | 'lax' | 'none';
+}
+
+export interface VirtualCookieInit {
+	name: string;
+	value: string;
+	domain?: string | null;
+	path?: string;
+	expires?: number | Date | null;
+	sameSite?: 'strict' | 'lax' | 'none';
+}
+
+export class VirtualCookieChangeEvent extends VirtualEvent {
+	readonly changed: ReadonlyArray<VirtualCookieListItem>;
+	readonly deleted: ReadonlyArray<VirtualCookieListItem>;
+
+	constructor(
+		type: string,
+		init?: {
+			changed?: VirtualCookieListItem[];
+			deleted?: VirtualCookieListItem[];
+		},
+	) {
+		super(type);
+		this.changed = Object.freeze((init?.changed ?? []).slice());
+		this.deleted = Object.freeze((init?.deleted ?? []).slice());
+	}
+}
+
+function toCookieListItem(cookie: StoredCookie): VirtualCookieListItem {
+	return {
+		name: cookie.name,
+		value: cookie.value,
+		domain: cookie.domain || null,
+		path: cookie.path || '/',
+		expires: cookie.expires,
+		secure: cookie.secure,
+		sameSite: cookie.sameSite.toLowerCase() as 'strict' | 'lax' | 'none',
+	};
+}
+
+function cookieMatchesUrl(cookie: StoredCookie, url: URL): boolean {
+	if (cookie.httpOnly) return false;
+	if (cookie.secure && url.protocol !== 'https:') return false;
+	const host = url.hostname.toLowerCase();
+	const domain = cookie.domain.toLowerCase().replace(/^\./, '');
+	if (host !== domain && !host.endsWith(`.${domain}`)) return false;
+	const pathname = url.pathname || '/';
+	if (pathname === cookie.path) return true;
+	if (pathname.startsWith(cookie.path)) {
+		if (cookie.path.endsWith('/')) return true;
+		if (pathname[cookie.path.length] === '/') return true;
+	}
+	return false;
+}
+
+export class VirtualCookieStore extends VirtualEventTarget {
+	readonly #url: URL;
+	readonly #jar: VirtualCookieJar;
+	onchange: ((ev: VirtualCookieChangeEvent) => void) | null = null;
+
+	constructor(url = 'https://example.invalid/', jar?: VirtualCookieJar) {
+		super();
+		this.#url = new URL(url);
+		this.#jar = jar ?? new VirtualCookieJar();
+	}
+
+	#resolveQueryUrl(urlOption?: string): URL {
+		if (!urlOption) return this.#url;
+		const resolved = new URL(urlOption, this.#url.href);
+		if (resolved.origin !== this.#url.origin) {
+			throw new TypeError(
+				'CookieStore query URL must match the document origin.',
+			);
+		}
+		return resolved;
+	}
+
+	async get(
+		nameOrOptions?: string | { name?: string; url?: string },
+	): Promise<VirtualCookieListItem | null> {
+		const list = await this.getAll(nameOrOptions);
+		return list[0] ?? null;
+	}
+
+	async getAll(
+		nameOrOptions?: string | { name?: string; url?: string },
+	): Promise<VirtualCookieListItem[]> {
+		const opts =
+			typeof nameOrOptions === 'string'
+				? { name: nameOrOptions }
+				: (nameOrOptions ?? {});
+		const targetUrl = this.#resolveQueryUrl(opts.url);
+		const all = this.#jar.list();
+		const matched = all.filter((cookie) => {
+			if (!cookieMatchesUrl(cookie, targetUrl)) return false;
+			if (opts.name !== undefined && cookie.name !== opts.name) return false;
+			return true;
+		});
+		return matched.map(toCookieListItem);
+	}
+
+	async set(
+		nameOrOptions: string | VirtualCookieInit,
+		value?: string,
+	): Promise<void> {
+		const opts: VirtualCookieInit =
+			typeof nameOrOptions === 'string'
+				? { name: nameOrOptions, value: value ?? '' }
+				: nameOrOptions;
+		if (!opts.name) {
+			throw new TypeError('Cookie name must not be empty.');
+		}
+		const parts = [`${opts.name}=${opts.value}`];
+		const path = opts.path ?? '/';
+		parts.push(`Path=${path}`);
+		if (opts.domain) {
+			parts.push(`Domain=${opts.domain}`);
+		}
+		if (opts.expires !== undefined && opts.expires !== null) {
+			const ts =
+				opts.expires instanceof Date ? opts.expires.getTime() : opts.expires;
+			parts.push(`Expires=${new Date(ts).toUTCString()}`);
+		}
+		if (opts.sameSite) {
+			const cap =
+				opts.sameSite.charAt(0).toUpperCase() +
+				opts.sameSite.slice(1).toLowerCase();
+			parts.push(`SameSite=${cap}`);
+		}
+		if (this.#url.protocol === 'https:') {
+			parts.push('Secure');
+		}
+
+		this.#jar.setCookie(parts.join('; '), this.#url, false);
+
+		const updated = await this.get(opts.name);
+		if (updated) {
+			this.dispatchEvent(
+				new VirtualCookieChangeEvent('change', { changed: [updated] }),
+			);
+		}
+	}
+
+	async delete(
+		nameOrOptions:
+			string | { name: string; domain?: string | null; path?: string },
+	): Promise<void> {
+		const opts =
+			typeof nameOrOptions === 'string'
+				? { name: nameOrOptions }
+				: nameOrOptions;
+		const existing = await this.get(opts.name);
+		const parts = [`${opts.name}=`, 'Max-Age=0'];
+		parts.push(`Path=${opts.path ?? existing?.path ?? '/'}`);
+		const dom = opts.domain ?? existing?.domain;
+		if (dom) {
+			parts.push(`Domain=${dom}`);
+		}
+		this.#jar.setCookie(parts.join('; '), this.#url, false);
+
+		if (existing) {
+			this.dispatchEvent(
+				new VirtualCookieChangeEvent('change', { deleted: [existing] }),
+			);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 4. Permissions & PermissionStatus
+// ---------------------------------------------------------------------------
+
+export type VirtualPermissionState = 'granted' | 'denied' | 'prompt';
+
+export interface VirtualPermissionDescriptor {
+	name: string;
+	[key: string]: unknown;
+}
+
+export class VirtualPermissionStatus extends VirtualEventTarget {
+	readonly name: string;
+	#state: VirtualPermissionState;
+	onchange: ((ev: VirtualEvent) => void) | null = null;
+
+	constructor(name: string, state: VirtualPermissionState) {
+		super();
+		this.name = name;
+		this.#state = state;
+	}
+
+	get state(): VirtualPermissionState {
+		return this.#state;
+	}
+
+	/** @internal */
+	_updateState(next: VirtualPermissionState): void {
+		if (this.#state === next) return;
+		this.#state = next;
+		this.dispatchEvent(new VirtualEvent('change'));
+	}
+}
+
+export class VirtualPermissions {
+	readonly origin: string;
+	readonly #states = new Map<string, VirtualPermissionState>();
+	readonly #statuses = new Map<string, Set<VirtualPermissionStatus>>();
+	readonly #defaultState: VirtualPermissionState;
+
+	constructor(
+		origin = 'https://example.invalid',
+		options?: {
+			initialStates?: Record<string, VirtualPermissionState>;
+			defaultState?: VirtualPermissionState;
+		},
+	) {
+		this.origin = normalizeOrigin(origin);
+		this.#defaultState = options?.defaultState ?? 'prompt';
+		if (options?.initialStates) {
+			for (const [k, v] of Object.entries(options.initialStates)) {
+				this.#states.set(k, v);
+			}
+		}
+	}
+
+	async query(
+		descriptor: VirtualPermissionDescriptor,
+	): Promise<VirtualPermissionStatus> {
+		if (
+			!descriptor ||
+			typeof descriptor.name !== 'string' ||
+			!descriptor.name
+		) {
+			throw new TypeError('PermissionDescriptor.name is required.');
+		}
+		const name = descriptor.name;
+		const state = this.#states.get(name) ?? this.#defaultState;
+		const status = new VirtualPermissionStatus(name, state);
+		let set = this.#statuses.get(name);
+		if (!set) {
+			set = new Set();
+			this.#statuses.set(name, set);
+		}
+		set.add(status);
+		return status;
+	}
+
+	async request(
+		descriptor: VirtualPermissionDescriptor,
+	): Promise<VirtualPermissionStatus> {
+		return this.query(descriptor);
+	}
+
+	async requestAll(
+		descriptors: Iterable<VirtualPermissionDescriptor>,
+	): Promise<VirtualPermissionStatus[]> {
+		const results: VirtualPermissionStatus[] = [];
+		for (const desc of descriptors) {
+			results.push(await this.query(desc));
+		}
+		return results;
+	}
+
+	/** Updates a permission state for this origin and notifies live PermissionStatus instances. */
+	setPermission(name: string, state: VirtualPermissionState): void {
+		this.#states.set(name, state);
+		const set = this.#statuses.get(name);
+		if (set) {
+			for (const status of set) {
+				status._updateState(state);
+			}
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 5. LockManager & Lock (origin-partitioned exclusive/shared FIFO queuing)
+// ---------------------------------------------------------------------------
+
+export type VirtualLockMode = 'exclusive' | 'shared';
+
+export interface VirtualLockOptions {
+	mode?: VirtualLockMode;
+	ifAvailable?: boolean;
+	steal?: boolean;
+	signal?: AbortSignal;
+}
+
+export interface VirtualLockInfo {
+	name: string;
+	mode: VirtualLockMode;
+	clientId: string;
+}
+
+export interface VirtualLockManagerSnapshot {
+	held: VirtualLockInfo[];
+	pending: VirtualLockInfo[];
+}
+
+export class VirtualLock {
+	readonly name: string;
+	readonly mode: VirtualLockMode;
+
+	constructor(name: string, mode: VirtualLockMode) {
+		this.name = name;
+		this.mode = mode;
+	}
+}
+
+interface HeldLockEntry {
+	id: number;
+	name: string;
+	mode: VirtualLockMode;
+	clientId: string;
+}
+
+interface PendingLockEntry {
+	id: number;
+	name: string;
+	mode: VirtualLockMode;
+	clientId: string;
+	grant: () => void;
+	abort: (reason: unknown) => void;
+	signal?: AbortSignal;
+	onAbort?: () => void;
+}
+
+interface OriginLockState {
+	nextId: number;
+	held: HeldLockEntry[];
+	pending: PendingLockEntry[];
+}
+
+/** Shared origin-keyed registry for VirtualLockManager instances. */
+export class LockOriginRegistry {
+	readonly #origins = new Map<string, OriginLockState>();
+
+	getOriginState(origin: string): OriginLockState {
+		const norm = normalizeOrigin(origin);
+		let state = this.#origins.get(norm);
+		if (!state) {
+			state = { nextId: 1, held: [], pending: [] };
+			this.#origins.set(norm, state);
+		}
+		return state;
+	}
+}
+
+export class VirtualLockManager {
+	readonly origin: string;
+	readonly clientId: string;
+	readonly #registry: LockOriginRegistry;
+
+	constructor(
+		origin = 'https://example.invalid',
+		options?: { registry?: LockOriginRegistry; clientId?: string },
+	) {
+		this.origin = normalizeOrigin(origin);
+		this.#registry = options?.registry ?? new LockOriginRegistry();
+		this.clientId =
+			options?.clientId ?? `client-${Math.random().toString(36).slice(2, 10)}`;
+	}
+
+	#canGrant(
+		state: OriginLockState,
+		name: string,
+		mode: VirtualLockMode,
+		ignorePending: boolean,
+	): boolean {
+		const heldForName = state.held.filter((h) => h.name === name);
+		if (mode === 'exclusive') {
+			if (heldForName.length > 0) return false;
+		} else {
+			if (heldForName.some((h) => h.mode === 'exclusive')) return false;
+		}
+		if (!ignorePending) {
+			const pendingForName = state.pending.some((p) => p.name === name);
+			if (pendingForName) return false;
+		}
+		return true;
+	}
+
+	#processQueue(state: OriginLockState, name: string): void {
+		let idx = 0;
+		while (idx < state.pending.length) {
+			const req = state.pending[idx];
+			if (req.name !== name) {
+				idx++;
+				continue;
+			}
+			// Check compatibility with currently held locks on this resource.
+			const heldForName = state.held.filter((h) => h.name === name);
+			const compatible =
+				req.mode === 'exclusive'
+					? heldForName.length === 0
+					: !heldForName.some((h) => h.mode === 'exclusive');
+			if (!compatible) {
+				// FIFO: do not let later requests for the same name jump ahead.
+				break;
+			}
+			state.pending.splice(idx, 1);
+			if (req.signal && req.onAbort) {
+				req.signal.removeEventListener('abort', req.onAbort);
+			}
+			req.grant();
+		}
+	}
+
+	request<T>(
+		name: string,
+		callback: (lock: VirtualLock | null) => Promise<T> | T,
+	): Promise<T>;
+	request<T>(
+		name: string,
+		options: VirtualLockOptions,
+		callback: (lock: VirtualLock | null) => Promise<T> | T,
+	): Promise<T>;
+	request<T>(
+		name: string,
+		optionsOrCallback:
+			VirtualLockOptions | ((lock: VirtualLock | null) => Promise<T> | T),
+		maybeCallback?: (lock: VirtualLock | null) => Promise<T> | T,
+	): Promise<T> {
+		const lockName = String(name);
+		const options: VirtualLockOptions =
+			typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
+		const callback =
+			typeof optionsOrCallback === 'function'
+				? optionsOrCallback
+				: maybeCallback;
+
+		if (typeof callback !== 'function') {
+			return Promise.reject(new TypeError('Lock callback must be a function.'));
+		}
+		if (lockName.startsWith('-')) {
+			return Promise.reject(
+				createDOMException(
+					'Lock names starting with "-" are reserved.',
+					'NotSupportedError',
+				),
+			);
+		}
+		const mode: VirtualLockMode = options.mode ?? 'exclusive';
+		if (mode !== 'exclusive' && mode !== 'shared') {
+			return Promise.reject(
+				new TypeError(`Invalid lock mode: ${String(mode)}`),
+			);
+		}
+		const ifAvailable = Boolean(options.ifAvailable);
+		const steal = Boolean(options.steal);
+		const signal = options.signal;
+
+		if (steal && ifAvailable) {
+			return Promise.reject(
+				createDOMException(
+					'The steal and ifAvailable options cannot be used together.',
+					'NotSupportedError',
+				),
+			);
+		}
+		if (steal && mode !== 'exclusive') {
+			return Promise.reject(
+				createDOMException(
+					'The steal option may only be used with exclusive locks.',
+					'NotSupportedError',
+				),
+			);
+		}
+		if (signal && (steal || ifAvailable)) {
+			return Promise.reject(
+				createDOMException(
+					'The signal option cannot be combined with steal or ifAvailable.',
+					'NotSupportedError',
+				),
+			);
+		}
+		if (signal?.aborted) {
+			return Promise.reject(
+				signal.reason ??
+					createDOMException('The lock request was aborted.', 'AbortError'),
+			);
+		}
+
+		const state = this.#registry.getOriginState(this.origin);
+
+		if (steal) {
+			state.held = state.held.filter((h) => h.name !== lockName);
+		}
+
+		const runWithLock = (heldEntry: HeldLockEntry): Promise<T> => {
+			const lock = new VirtualLock(heldEntry.name, heldEntry.mode);
+			return Promise.resolve()
+				.then(() => callback(lock))
+				.finally(() => {
+					const pos = state.held.findIndex((h) => h.id === heldEntry.id);
+					if (pos !== -1) {
+						state.held.splice(pos, 1);
+					}
+					this.#processQueue(state, lockName);
+				});
+		};
+
+		if (this.#canGrant(state, lockName, mode, steal)) {
+			const entry: HeldLockEntry = {
+				id: state.nextId++,
+				name: lockName,
+				mode,
+				clientId: this.clientId,
+			};
+			state.held.push(entry);
+			return runWithLock(entry);
+		}
+
+		if (ifAvailable) {
+			return Promise.resolve().then(() => callback(null));
+		}
+
+		return new Promise<T>((resolve, reject) => {
+			const entryId = state.nextId++;
+			const pendingEntry: PendingLockEntry = {
+				id: entryId,
+				name: lockName,
+				mode,
+				clientId: this.clientId,
+				signal,
+				grant: () => {
+					const heldEntry: HeldLockEntry = {
+						id: entryId,
+						name: lockName,
+						mode,
+						clientId: this.clientId,
+					};
+					state.held.push(heldEntry);
+					runWithLock(heldEntry).then(resolve, reject);
+				},
+				abort: (reason: unknown) => {
+					reject(reason);
+				},
+			};
+
+			if (signal) {
+				const onAbort = () => {
+					const idx = state.pending.findIndex((p) => p.id === entryId);
+					if (idx !== -1) {
+						state.pending.splice(idx, 1);
+						signal.removeEventListener('abort', onAbort);
+						pendingEntry.abort(
+							signal.reason ??
+								createDOMException(
+									'The lock request was aborted.',
+									'AbortError',
+								),
+						);
+						this.#processQueue(state, lockName);
+					}
+				};
+				pendingEntry.onAbort = onAbort;
+				signal.addEventListener('abort', onAbort, { once: true });
+			}
+
+			state.pending.push(pendingEntry);
+		});
+	}
+
+	async query(): Promise<VirtualLockManagerSnapshot> {
+		const state = this.#registry.getOriginState(this.origin);
+		return {
+			held: state.held.map((h) => ({
+				name: h.name,
+				mode: h.mode,
+				clientId: h.clientId,
+			})),
+			pending: state.pending.map((p) => ({
+				name: p.name,
+				mode: p.mode,
+				clientId: p.clientId,
+			})),
+		};
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 6. Navigation & NavigationHistoryEntry
+// ---------------------------------------------------------------------------
+
+export type VirtualNavigationType = 'push' | 'replace' | 'reload' | 'traverse';
+
+export interface VirtualNavigationResult {
+	committed: Promise<VirtualNavigationHistoryEntry>;
+	finished: Promise<VirtualNavigationHistoryEntry>;
+}
+
+export interface VirtualNavigationTransition {
+	readonly navigationType: VirtualNavigationType;
+	readonly from: VirtualNavigationHistoryEntry;
+	readonly finished: Promise<void>;
+}
+
+export interface VirtualNavigationActivation {
+	readonly from: VirtualNavigationHistoryEntry | null;
+	readonly entry: VirtualNavigationHistoryEntry;
+	readonly navigationType: VirtualNavigationType;
+}
+
+export class VirtualNavigationHistoryEntry extends VirtualEventTarget {
+	readonly id: string;
+	readonly key: string;
+	readonly url: string | null;
+	readonly sameDocument: boolean;
+	#index: number;
+	#state: unknown;
+	ondispose: ((ev: VirtualEvent) => void) | null = null;
+
+	constructor(init: {
+		id: string;
+		key: string;
+		url: string | null;
+		index: number;
+		sameDocument: boolean;
+		state: unknown;
+	}) {
+		super();
+		this.id = init.id;
+		this.key = init.key;
+		this.url = init.url;
+		this.#index = init.index;
+		this.sameDocument = init.sameDocument;
+		this.#state = cloneValue(init.state);
+	}
+
+	get index(): number {
+		return this.#index;
+	}
+
+	getState(): unknown {
+		return cloneValue(this.#state);
+	}
+
+	/** @internal */
+	_setIndex(nextIndex: number): void {
+		this.#index = nextIndex;
+	}
+
+	/** @internal */
+	_setState(nextState: unknown): void {
+		this.#state = cloneValue(nextState);
+	}
+
+	/** @internal */
+	_dispose(): void {
+		this.#index = -1;
+		this.dispatchEvent(new VirtualEvent('dispose'));
+	}
+}
+
+export class VirtualNavigationCurrentEntryChangeEvent extends VirtualEvent {
+	readonly navigationType: VirtualNavigationType | null;
+	readonly from: VirtualNavigationHistoryEntry;
+
+	constructor(
+		type: string,
+		init: {
+			navigationType: VirtualNavigationType | null;
+			from: VirtualNavigationHistoryEntry;
+		},
+	) {
+		super(type);
+		this.navigationType = init.navigationType;
+		this.from = init.from;
+	}
+}
+
+export class VirtualNavigateEvent extends VirtualEvent {
+	readonly navigationType: VirtualNavigationType;
+	readonly destination: {
+		url: string;
+		key: string | null;
+		id: string | null;
+		index: number;
+		sameDocument: boolean;
+		getState(): unknown;
+	};
+	readonly info: unknown;
+	readonly canIntercept: boolean;
+	readonly userInitiated: boolean;
+	readonly hashChange: boolean;
+	#interceptHandlers: Array<() => Promise<void> | void> = [];
+
+	constructor(init: {
+		navigationType: VirtualNavigationType;
+		destination: {
+			url: string;
+			key: string | null;
+			id: string | null;
+			index: number;
+			sameDocument: boolean;
+			getState(): unknown;
+		};
+		info?: unknown;
+		canIntercept?: boolean;
+		hashChange?: boolean;
+	}) {
+		super('navigate', { cancelable: true });
+		this.navigationType = init.navigationType;
+		this.destination = init.destination;
+		this.info = init.info;
+		this.canIntercept = init.canIntercept ?? true;
+		this.userInitiated = false;
+		this.hashChange = Boolean(init.hashChange);
+	}
+
+	intercept(options?: { handler?: () => Promise<void> | void }): void {
+		if (!this.canIntercept) {
+			throw createDOMException(
+				'Cannot intercept this navigation.',
+				'SecurityError',
+			);
+		}
+		if (options?.handler) {
+			this.#interceptHandlers.push(options.handler);
+		}
+	}
+
+	/** @internal */
+	_getHandlers(): Array<() => Promise<void> | void> {
+		return this.#interceptHandlers;
+	}
+}
+
+let navCounter = 0;
+function nextNavUuid(): string {
+	navCounter += 1;
+	return `nav-${navCounter}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export class VirtualNavigation extends VirtualEventTarget {
+	readonly origin: string;
+	readonly #entries: VirtualNavigationHistoryEntry[] = [];
+	#currentIndex = 0;
+	#transition: VirtualNavigationTransition | null = null;
+	#activation: VirtualNavigationActivation | null = null;
+	onnavigate: ((ev: VirtualNavigateEvent) => void) | null = null;
+	onnavigatesuccess: ((ev: VirtualEvent) => void) | null = null;
+	onnavigateerror: ((ev: VirtualEvent) => void) | null = null;
+	oncurrententrychange:
+		((ev: VirtualNavigationCurrentEntryChangeEvent) => void) | null = null;
+
+	constructor(initialUrl = 'https://example.invalid/') {
+		super();
+		const parsed = new URL(initialUrl);
+		this.origin = parsed.origin;
+		const initialEntry = new VirtualNavigationHistoryEntry({
+			id: nextNavUuid(),
+			key: nextNavUuid(),
+			url: parsed.href,
+			index: 0,
+			sameDocument: true,
+			state: undefined,
+		});
+		this.#entries.push(initialEntry);
+		this.#activation = {
+			from: null,
+			entry: initialEntry,
+			navigationType: 'push',
+		};
+	}
+
+	entries(): VirtualNavigationHistoryEntry[] {
+		return this.#entries.slice();
+	}
+
+	get currentEntry(): VirtualNavigationHistoryEntry | null {
+		return this.#entries[this.#currentIndex] ?? null;
+	}
+
+	get canGoBack(): boolean {
+		return this.#currentIndex > 0;
+	}
+
+	get canGoForward(): boolean {
+		return this.#currentIndex < this.#entries.length - 1;
+	}
+
+	get transition(): VirtualNavigationTransition | null {
+		return this.#transition;
+	}
+
+	get activation(): VirtualNavigationActivation | null {
+		return this.#activation;
+	}
+
+	updateCurrentEntry(options: { state: unknown }): void {
+		const current = this.currentEntry;
+		if (!current) {
+			throw createDOMException(
+				'No current navigation entry.',
+				'InvalidStateError',
+			);
+		}
+		current._setState(options?.state);
+		this.dispatchEvent(
+			new VirtualNavigationCurrentEntryChangeEvent('currententrychange', {
+				navigationType: null,
+				from: current,
+			}),
+		);
+	}
+
+	navigate(
+		url: string,
+		options?: {
+			state?: unknown;
+			history?: 'auto' | 'push' | 'replace';
+			info?: unknown;
+		},
+	): VirtualNavigationResult {
+		const current = this.currentEntry!;
+		const baseUrl = current.url ?? `${this.origin}/`;
+		const resolved = new URL(url, baseUrl);
+		const sameOrigin = resolved.origin === this.origin;
+		const historyMode = options?.history ?? 'auto';
+		const navType: VirtualNavigationType =
+			historyMode === 'replace' ? 'replace' : 'push';
+		const stateClone = cloneValue(options?.state);
+
+		const navEvent = new VirtualNavigateEvent({
+			navigationType: navType,
+			destination: {
+				url: resolved.href,
+				key: navType === 'replace' ? current.key : null,
+				id: null,
+				index: navType === 'replace' ? this.#currentIndex : -1,
+				sameDocument: sameOrigin,
+				getState: () => cloneValue(stateClone),
+			},
+			info: options?.info,
+			canIntercept: sameOrigin,
+			hashChange:
+				resolved.origin === this.origin &&
+				resolved.pathname === new URL(baseUrl).pathname &&
+				resolved.search === new URL(baseUrl).search &&
+				resolved.hash !== new URL(baseUrl).hash,
+		});
+
+		const allowed = this.dispatchEvent(navEvent);
+		if (!allowed) {
+			const abortErr = createDOMException(
+				'Navigation was aborted.',
+				'AbortError',
+			);
+			const rejected = Promise.reject(abortErr);
+			rejected.catch(() => {});
+			return { committed: rejected, finished: rejected };
+		}
+
+		if (!sameOrigin) {
+			const secErr = createDOMException(
+				'Cross-origin navigation is not permitted in VirtualNavigation.',
+				'SecurityError',
+			);
+			this.dispatchEvent(new VirtualEvent('navigateerror'));
+			const rejected = Promise.reject(secErr);
+			rejected.catch(() => {});
+			return { committed: rejected, finished: rejected };
+		}
+
+		const from = current;
+		let nextEntry: VirtualNavigationHistoryEntry;
+
+		if (navType === 'replace') {
+			nextEntry = new VirtualNavigationHistoryEntry({
+				id: nextNavUuid(),
+				key: current.key,
+				url: resolved.href,
+				index: this.#currentIndex,
+				sameDocument: true,
+				state: stateClone,
+			});
+			this.#entries[this.#currentIndex] = nextEntry;
+			from._dispose();
+		} else {
+			// Dispose any forward entries when pushing a new entry.
+			const removed = this.#entries.splice(this.#currentIndex + 1);
+			for (const entry of removed) {
+				entry._dispose();
+			}
+			this.#currentIndex = this.#entries.length;
+			nextEntry = new VirtualNavigationHistoryEntry({
+				id: nextNavUuid(),
+				key: nextNavUuid(),
+				url: resolved.href,
+				index: this.#currentIndex,
+				sameDocument: true,
+				state: stateClone,
+			});
+			this.#entries.push(nextEntry);
+		}
+
+		return this.#finalizeNavigation(navType, from, nextEntry, navEvent);
+	}
+
+	reload(options?: {
+		state?: unknown;
+		info?: unknown;
+	}): VirtualNavigationResult {
+		const current = this.currentEntry!;
+		const nextState =
+			options && 'state' in options ? options.state : current.getState();
+
+		const navEvent = new VirtualNavigateEvent({
+			navigationType: 'reload',
+			destination: {
+				url: current.url ?? `${this.origin}/`,
+				key: current.key,
+				id: current.id,
+				index: current.index,
+				sameDocument: true,
+				getState: () => cloneValue(nextState),
+			},
+			info: options?.info,
+			canIntercept: true,
+		});
+
+		const allowed = this.dispatchEvent(navEvent);
+		if (!allowed) {
+			const abortErr = createDOMException(
+				'Reload navigation was aborted.',
+				'AbortError',
+			);
+			const rejected = Promise.reject(abortErr);
+			rejected.catch(() => {});
+			return { committed: rejected, finished: rejected };
+		}
+
+		current._setState(nextState);
+		return this.#finalizeNavigation('reload', current, current, navEvent);
+	}
+
+	traverseTo(
+		key: string,
+		options?: { info?: unknown },
+	): VirtualNavigationResult {
+		const targetIdx = this.#entries.findIndex((e) => e.key === key);
+		if (targetIdx === -1) {
+			const err = createDOMException(
+				`No navigation history entry found for key "${key}".`,
+				'InvalidStateError',
+			);
+			const rejected = Promise.reject(err);
+			rejected.catch(() => {});
+			return { committed: rejected, finished: rejected };
+		}
+		const from = this.currentEntry!;
+		const target = this.#entries[targetIdx];
+		if (targetIdx === this.#currentIndex) {
+			const resolved = Promise.resolve(target);
+			return { committed: resolved, finished: resolved };
+		}
+
+		const navEvent = new VirtualNavigateEvent({
+			navigationType: 'traverse',
+			destination: {
+				url: target.url ?? `${this.origin}/`,
+				key: target.key,
+				id: target.id,
+				index: target.index,
+				sameDocument: true,
+				getState: () => target.getState(),
+			},
+			info: options?.info,
+			canIntercept: true,
+		});
+
+		const allowed = this.dispatchEvent(navEvent);
+		if (!allowed) {
+			const abortErr = createDOMException(
+				'Traverse navigation was aborted.',
+				'AbortError',
+			);
+			const rejected = Promise.reject(abortErr);
+			rejected.catch(() => {});
+			return { committed: rejected, finished: rejected };
+		}
+
+		this.#currentIndex = targetIdx;
+		return this.#finalizeNavigation('traverse', from, target, navEvent);
+	}
+
+	back(options?: { info?: unknown }): VirtualNavigationResult {
+		if (!this.canGoBack) {
+			const err = createDOMException(
+				'Cannot navigate back: already at the first entry.',
+				'InvalidStateError',
+			);
+			const rejected = Promise.reject(err);
+			rejected.catch(() => {});
+			return { committed: rejected, finished: rejected };
+		}
+		return this.traverseTo(this.#entries[this.#currentIndex - 1].key, options);
+	}
+
+	forward(options?: { info?: unknown }): VirtualNavigationResult {
+		if (!this.canGoForward) {
+			const err = createDOMException(
+				'Cannot navigate forward: already at the last entry.',
+				'InvalidStateError',
+			);
+			const rejected = Promise.reject(err);
+			rejected.catch(() => {});
+			return { committed: rejected, finished: rejected };
+		}
+		return this.traverseTo(this.#entries[this.#currentIndex + 1].key, options);
+	}
+
+	#finalizeNavigation(
+		navigationType: VirtualNavigationType,
+		from: VirtualNavigationHistoryEntry,
+		target: VirtualNavigationHistoryEntry,
+		navEvent: VirtualNavigateEvent,
+	): VirtualNavigationResult {
+		this.#activation = {
+			from,
+			entry: target,
+			navigationType,
+		};
+		this.dispatchEvent(
+			new VirtualNavigationCurrentEntryChangeEvent('currententrychange', {
+				navigationType,
+				from,
+			}),
+		);
+
+		const committed = Promise.resolve(target);
+		const handlers = navEvent._getHandlers();
+
+		const finished = (async () => {
+			try {
+				for (const handler of handlers) {
+					await handler();
+				}
+				this.dispatchEvent(new VirtualEvent('navigatesuccess'));
+				return target;
+			} catch (err) {
+				this.dispatchEvent(new VirtualEvent('navigateerror'));
+				throw err;
+			} finally {
+				this.#transition = null;
+			}
+		})();
+
+		this.#transition = {
+			navigationType,
+			from,
+			finished: finished.then(
+				() => undefined,
+				() => undefined,
+			),
+		};
+
+		return { committed, finished };
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 7. Worker & SharedWorker (backed by StompRealm or custom isolated hook)
+// ---------------------------------------------------------------------------
+
+export class VirtualMessageEvent extends VirtualEvent {
+	readonly data: unknown;
+	readonly origin: string;
+	readonly ports: ReadonlyArray<VirtualMessagePort>;
+
+	constructor(
+		type: string,
+		init?: {
+			data?: unknown;
+			origin?: string;
+			ports?: VirtualMessagePort[];
+		},
+	) {
+		super(type);
+		this.data = init?.data;
+		this.origin = init?.origin ?? '';
+		this.ports = Object.freeze((init?.ports ?? []).slice());
+	}
+}
+
+export class VirtualErrorEvent extends VirtualEvent {
+	readonly message: string;
+	readonly filename: string;
+	readonly error: unknown;
+
+	constructor(
+		type: string,
+		init?: { message?: string; filename?: string; error?: unknown },
+	) {
+		super(type);
+		this.message = init?.message ?? '';
+		this.filename = init?.filename ?? '';
+		this.error = init?.error ?? null;
+	}
+}
+
+export class VirtualMessagePort extends VirtualEventTarget {
+	#peer: VirtualMessagePort | null = null;
+	#closed = false;
+	#started = false;
+	#queue: VirtualMessageEvent[] = [];
+	#onmessage: ((ev: VirtualMessageEvent) => void) | null = null;
+	onmessageerror: ((ev: VirtualMessageEvent) => void) | null = null;
+
+	get onmessage(): ((ev: VirtualMessageEvent) => void) | null {
+		return this.#onmessage;
+	}
+
+	set onmessage(handler: ((ev: VirtualMessageEvent) => void) | null) {
+		this.#onmessage = handler;
+		if (handler) {
+			this.start();
+		}
+	}
+
+	/** @internal */
+	_entangle(peer: VirtualMessagePort): void {
+		this.#peer = peer;
+	}
+
+	/** @internal */
+	_receive(event: VirtualMessageEvent): void {
+		if (this.#closed) return;
+		if (!this.#started) {
+			this.#queue.push(event);
+			return;
+		}
+		this.dispatchEvent(event);
+	}
+
+	postMessage(data: unknown): void {
+		if (this.#closed || !this.#peer) return;
+		const cloned = cloneValue(data);
+		const target = this.#peer;
+		queueMicrotask(() => {
+			if (this.#closed) return;
+			target._receive(new VirtualMessageEvent('message', { data: cloned }));
+		});
+	}
+
+	start(): void {
+		if (this.#started) return;
+		this.#started = true;
+		const pending = this.#queue.splice(0);
+		for (const ev of pending) {
+			this.dispatchEvent(ev);
+		}
+	}
+
+	close(): void {
+		this.#closed = true;
+		this.#queue = [];
+		this.#peer = null;
+	}
+}
+
+export function createVirtualMessageChannel(): {
+	port1: VirtualMessagePort;
+	port2: VirtualMessagePort;
+} {
+	const port1 = new VirtualMessagePort();
+	const port2 = new VirtualMessagePort();
+	port1._entangle(port2);
+	port2._entangle(port1);
+	return { port1, port2 };
+}
+
+export interface VirtualWorkerExecutorContext {
+	readonly scriptURL: string;
+	readonly origin: string;
+	readonly name: string;
+	postMessage(data: unknown): void;
+	onMessage(handler: (data: unknown) => void): void;
+	close(): void;
+}
+
+export interface VirtualWorkerExecutorHandle {
+	terminate(): void;
+}
+
+export type VirtualWorkerExecutor = (
+	context: VirtualWorkerExecutorContext,
+) =>
+	| VirtualWorkerExecutorHandle
+	| void
+	| Promise<VirtualWorkerExecutorHandle | void>;
+
+export interface VirtualWorkerOptions {
+	name?: string;
+	type?: 'classic' | 'module';
+	/** Virtual origin of the creator document/worker. */
+	origin?: string;
+	/** Inline worker source code (bypasses scriptLoader/fetch when provided). */
+	scriptSource?: string;
+	/** Custom loader returning worker source text for a resolved script URL. */
+	scriptLoader?: (url: string) => string | Promise<string>;
+	/** Custom isolated execution hook instead of the default StompRealm backend. */
+	executor?: VirtualWorkerExecutor;
+	/** Extra options forwarded to the backing StompRealm. */
+	realmOptions?: Omit<StompRealmOptions, 'origin' | 'url'>;
+}
+
+const WORKER_REALM_BOOTSTRAP = `
+(function initWorkerRealm(onPostMessage, onClose, onError, workerName) {
+	const listeners = new Map();
+	self.name = workerName;
+	self.onmessage = null;
+	self.onerror = null;
+	self.postMessage = function postMessage(data) {
+		onPostMessage(JSON.stringify(data));
+	};
+	self.close = function close() {
+		onClose();
+	};
+	self.addEventListener = function addEventListener(type, fn) {
+		if (typeof fn !== 'function') return;
+		const list = listeners.get(type) || [];
+		if (!list.includes(fn)) list.push(fn);
+		listeners.set(type, list);
+	};
+	self.removeEventListener = function removeEventListener(type, fn) {
+		const list = listeners.get(type);
+		if (!list) return;
+		const idx = list.indexOf(fn);
+		if (idx !== -1) list.splice(idx, 1);
+	};
+	return function deliverMessage(serialized) {
+		try {
+			const data = JSON.parse(serialized);
+			const ev = { type: 'message', data };
+			if (typeof self.onmessage === 'function') {
+				self.onmessage(ev);
+			}
+			const list = listeners.get('message');
+			if (list) {
+				for (const fn of list.slice()) {
+					fn(ev);
+				}
+			}
+		} catch (err) {
+			onError(err instanceof Error ? err.message : String(err));
+		}
+	};
+})
+`;
+
+export class VirtualWorker extends VirtualEventTarget {
+	readonly scriptURL: string;
+	readonly origin: string;
+	readonly name: string;
+	onmessage: ((ev: VirtualMessageEvent) => void) | null = null;
+	onerror: ((ev: VirtualErrorEvent) => void) | null = null;
+	onmessageerror: ((ev: VirtualMessageEvent) => void) | null = null;
+
+	#terminated = false;
+	#ready = false;
+	#pendingMessages: unknown[] = [];
+	#realm: StompRealm | null = null;
+	#deliverToRealm: ((serialized: string) => void) | null = null;
+	#executorHandler: ((data: unknown) => void) | null = null;
+	#executorHandle: VirtualWorkerExecutorHandle | null = null;
+
+	constructor(scriptURL: string | URL, options?: VirtualWorkerOptions) {
+		super();
+		const creatorOrigin = normalizeOrigin(
+			options?.origin ?? 'https://example.invalid',
+		);
+		this.origin = creatorOrigin;
+		this.name = options?.name ?? '';
+
+		const rawUrl =
+			scriptURL instanceof URL ? scriptURL.href : String(scriptURL);
+		const resolved = new URL(rawUrl, `${creatorOrigin}/`);
+		if (
+			resolved.protocol !== 'blob:' &&
+			resolved.protocol !== 'data:' &&
+			resolved.origin !== creatorOrigin
+		) {
+			throw createDOMException(
+				`Failed to construct 'Worker': Script at '${resolved.href}' cannot be accessed from origin '${creatorOrigin}'.`,
+				'SecurityError',
+			);
+		}
+		this.scriptURL = resolved.href;
+
+		if (options?.executor) {
+			this.#startWithExecutor(options.executor);
+		} else {
+			this.#startWithStompRealm(options);
+		}
+	}
+
+	get terminated(): boolean {
+		return this.#terminated;
+	}
+
+	postMessage(data: unknown): void {
+		if (this.#terminated) return;
+		const cloned = cloneValue(data);
+		if (!this.#ready) {
+			this.#pendingMessages.push(cloned);
+			return;
+		}
+		this.#deliver(cloned);
+	}
+
+	terminate(): void {
+		if (this.#terminated) return;
+		this.#terminated = true;
+		this.#pendingMessages = [];
+		this.#deliverToRealm = null;
+		this.#executorHandler = null;
+		if (this.#executorHandle) {
+			try {
+				this.#executorHandle.terminate();
+			} finally {
+				this.#executorHandle = null;
+			}
+		}
+		if (this.#realm) {
+			try {
+				this.#realm.dispose();
+			} finally {
+				this.#realm = null;
+			}
+		}
+	}
+
+	#deliver(data: unknown): void {
+		if (this.#terminated) return;
+		queueMicrotask(() => {
+			if (this.#terminated) return;
+			if (this.#deliverToRealm) {
+				try {
+					this.#deliverToRealm(JSON.stringify(data));
+				} catch (err) {
+					this.#emitError(err);
+				}
+				return;
+			}
+			if (this.#executorHandler) {
+				try {
+					this.#executorHandler(data);
+				} catch (err) {
+					this.#emitError(err);
+				}
+			}
+		});
+	}
+
+	#flushPending(): void {
+		this.#ready = true;
+		const queued = this.#pendingMessages.splice(0);
+		for (const msg of queued) {
+			this.#deliver(msg);
+		}
+	}
+
+	#emitError(err: unknown): void {
+		if (this.#terminated) return;
+		const message = err instanceof Error ? err.message : String(err);
+		this.dispatchEvent(
+			new VirtualErrorEvent('error', {
+				message,
+				filename: this.scriptURL,
+				error: err,
+			}),
+		);
+	}
+
+	#startWithExecutor(executor: VirtualWorkerExecutor): void {
+		const ctx: VirtualWorkerExecutorContext = {
+			scriptURL: this.scriptURL,
+			origin: this.origin,
+			name: this.name,
+			postMessage: (data: unknown) => {
+				if (this.#terminated) return;
+				const cloned = cloneValue(data);
+				queueMicrotask(() => {
+					if (this.#terminated) return;
+					this.dispatchEvent(
+						new VirtualMessageEvent('message', {
+							data: cloned,
+							origin: this.origin,
+						}),
+					);
+				});
+			},
+			onMessage: (handler: (data: unknown) => void) => {
+				this.#executorHandler = handler;
+			},
+			close: () => {
+				this.terminate();
+			},
+		};
+
+		Promise.resolve()
+			.then(() => executor(ctx))
+			.then((handle) => {
+				if (this.#terminated) {
+					handle?.terminate();
+					return;
+				}
+				this.#executorHandle = handle ?? null;
+				this.#flushPending();
+			})
+			.catch((err) => {
+				this.#emitError(err);
+			});
+	}
+
+	#startWithStompRealm(options?: VirtualWorkerOptions): void {
+		const loadSource = async (): Promise<string> => {
+			if (options?.scriptSource !== undefined) {
+				return options.scriptSource;
+			}
+			if (options?.scriptLoader) {
+				return await options.scriptLoader(this.scriptURL);
+			}
+			throw createDOMException(
+				`No scriptSource or scriptLoader provided for worker ${this.scriptURL}.`,
+				'NetworkError',
+			);
+		};
+
+		Promise.resolve()
+			.then(() => loadSource())
+			.then((source) => {
+				if (this.#terminated) return;
+				const realm = new StompRealm({
+					...options?.realmOptions,
+					origin: this.origin,
+					url: this.scriptURL,
+				});
+				this.#realm = realm;
+
+				const initFn = realm.evaluate(WORKER_REALM_BOOTSTRAP) as (
+					onPost: (serialized: string) => void,
+					onClose: () => void,
+					onError: (msg: string) => void,
+					name: string,
+				) => (serialized: string) => void;
+
+				const deliver = initFn(
+					(serialized: string) => {
+						if (this.#terminated) return;
+						let parsed: unknown;
+						try {
+							parsed = JSON.parse(serialized);
+						} catch {
+							parsed = serialized;
+						}
+						queueMicrotask(() => {
+							if (this.#terminated) return;
+							this.dispatchEvent(
+								new VirtualMessageEvent('message', {
+									data: parsed,
+									origin: this.origin,
+								}),
+							);
+						});
+					},
+					() => {
+						this.terminate();
+					},
+					(msg: string) => {
+						this.#emitError(new Error(msg));
+					},
+					this.name,
+				);
+
+				this.#deliverToRealm = deliver;
+				realm.evaluate(source);
+				this.#flushPending();
+			})
+			.catch((err) => {
+				this.#emitError(err);
+			});
+	}
+}
+
+export interface VirtualSharedWorkerExecutorContext {
+	readonly scriptURL: string;
+	readonly origin: string;
+	readonly name: string;
+	onConnect(handler: (port: VirtualMessagePort) => void): void;
+}
+
+export type VirtualSharedWorkerExecutor = (
+	context: VirtualSharedWorkerExecutorContext,
+) =>
+	| VirtualWorkerExecutorHandle
+	| void
+	| Promise<VirtualWorkerExecutorHandle | void>;
+
+interface SharedWorkerInstance {
+	readonly key: string;
+	readonly realm: StompRealm | null;
+	readonly handle: VirtualWorkerExecutorHandle | null;
+	connectHandlers: Array<(port: VirtualMessagePort) => void>;
+	pendingPorts: VirtualMessagePort[];
+	ready: boolean;
+	terminated: boolean;
+	terminate(): void;
+}
+
+/** Origin-partitioned registry for VirtualSharedWorker instances. */
+export class SharedWorkerRegistry {
+	readonly #instances = new Map<string, SharedWorkerInstance>();
+
+	getKey(origin: string, scriptURL: string, name: string): string {
+		return `${normalizeOrigin(origin)}\0${scriptURL}\0${name}`;
+	}
+
+	get(key: string): SharedWorkerInstance | undefined {
+		return this.#instances.get(key);
+	}
+
+	set(key: string, instance: SharedWorkerInstance): void {
+		this.#instances.set(key, instance);
+	}
+
+	terminateAll(): void {
+		for (const inst of this.#instances.values()) {
+			inst.terminate();
+		}
+		this.#instances.clear();
+	}
+}
+
+export interface VirtualSharedWorkerOptions {
+	name?: string;
+	type?: 'classic' | 'module';
+	origin?: string;
+	registry?: SharedWorkerRegistry;
+	scriptSource?: string;
+	scriptLoader?: (url: string) => string | Promise<string>;
+	executor?: VirtualSharedWorkerExecutor;
+	realmOptions?: Omit<StompRealmOptions, 'origin' | 'url'>;
+}
+
+const SHARED_WORKER_REALM_BOOTSTRAP = `
+(function initSharedWorkerRealm(onPortPost, onError, workerName) {
+	self.name = workerName;
+	self.onconnect = null;
+	const ports = new Map();
+	return {
+		connect: function connect(portId) {
+			const listeners = [];
+			const port = {
+				onmessage: null,
+				postMessage(data) {
+					onPortPost(portId, JSON.stringify(data));
+				},
+				start() {},
+				close() {
+					ports.delete(portId);
+				},
+				addEventListener(type, fn) {
+					if (type === 'message' && typeof fn === 'function') {
+						listeners.push(fn);
+					}
+				},
+			};
+			ports.set(portId, { port, listeners });
+			try {
+				if (typeof self.onconnect === 'function') {
+					self.onconnect({ type: 'connect', ports: [port] });
+				}
+			} catch (err) {
+				onError(err instanceof Error ? err.message : String(err));
+			}
+		},
+		deliver: function deliver(portId, serialized) {
+			const entry = ports.get(portId);
+			if (!entry) return;
+			try {
+				const data = JSON.parse(serialized);
+				const ev = { type: 'message', data };
+				if (typeof entry.port.onmessage === 'function') {
+					entry.port.onmessage(ev);
+				}
+				for (const fn of entry.listeners.slice()) {
+					fn(ev);
+				}
+			} catch (err) {
+				onError(err instanceof Error ? err.message : String(err));
+			}
+		},
+	};
+})
+`;
+
+export class VirtualSharedWorker extends VirtualEventTarget {
+	readonly port: VirtualMessagePort;
+	readonly scriptURL: string;
+	readonly origin: string;
+	readonly name: string;
+	onerror: ((ev: VirtualErrorEvent) => void) | null = null;
+
+	constructor(scriptURL: string | URL, options?: VirtualSharedWorkerOptions) {
+		super();
+		const creatorOrigin = normalizeOrigin(
+			options?.origin ?? 'https://example.invalid',
+		);
+		this.origin = creatorOrigin;
+		this.name = options?.name ?? '';
+
+		const rawUrl =
+			scriptURL instanceof URL ? scriptURL.href : String(scriptURL);
+		const resolved = new URL(rawUrl, `${creatorOrigin}/`);
+		if (
+			resolved.protocol !== 'blob:' &&
+			resolved.protocol !== 'data:' &&
+			resolved.origin !== creatorOrigin
+		) {
+			throw createDOMException(
+				`Failed to construct 'SharedWorker': Script at '${resolved.href}' cannot be accessed from origin '${creatorOrigin}'.`,
+				'SecurityError',
+			);
+		}
+		this.scriptURL = resolved.href;
+
+		const { port1, port2 } = createVirtualMessageChannel();
+		this.port = port1;
+
+		const registry = options?.registry ?? new SharedWorkerRegistry();
+		const key = registry.getKey(this.origin, this.scriptURL, this.name);
+		let instance = registry.get(key);
+
+		if (!instance) {
+			instance = this.#createInstance(key, options);
+			registry.set(key, instance);
+		}
+
+		if (instance.ready) {
+			queueMicrotask(() => {
+				for (const fn of instance!.connectHandlers) {
+					fn(port2);
+				}
+			});
+		} else {
+			instance.pendingPorts.push(port2);
+		}
+	}
+
+	#createInstance(
+		key: string,
+		options?: VirtualSharedWorkerOptions,
+	): SharedWorkerInstance {
+		let realm: StompRealm | null = null;
+		let handle: VirtualWorkerExecutorHandle | null = null;
+
+		const instance: SharedWorkerInstance = {
+			key,
+			get realm() {
+				return realm;
+			},
+			get handle() {
+				return handle;
+			},
+			connectHandlers: [],
+			pendingPorts: [],
+			ready: false,
+			terminated: false,
+			terminate() {
+				if (this.terminated) return;
+				this.terminated = true;
+				this.pendingPorts = [];
+				this.connectHandlers = [];
+				handle?.terminate();
+				handle = null;
+				realm?.dispose();
+				realm = null;
+			},
+		};
+
+		const markReady = () => {
+			if (instance.terminated) return;
+			instance.ready = true;
+			const queued = instance.pendingPorts.splice(0);
+			for (const p of queued) {
+				for (const fn of instance.connectHandlers) {
+					fn(p);
+				}
+			}
+		};
+
+		if (options?.executor) {
+			const ctx: VirtualSharedWorkerExecutorContext = {
+				scriptURL: this.scriptURL,
+				origin: this.origin,
+				name: this.name,
+				onConnect: (fn) => {
+					instance.connectHandlers.push(fn);
+				},
+			};
+			Promise.resolve()
+				.then(() => options.executor!(ctx))
+				.then((h) => {
+					handle = h ?? null;
+					markReady();
+				})
+				.catch((err) => {
+					this.dispatchEvent(
+						new VirtualErrorEvent('error', {
+							message: err instanceof Error ? err.message : String(err),
+							filename: this.scriptURL,
+							error: err,
+						}),
+					);
+				});
+			return instance;
+		}
+
+		const loadSource = async (): Promise<string> => {
+			if (options?.scriptSource !== undefined) {
+				return options.scriptSource;
+			}
+			if (options?.scriptLoader) {
+				return await options.scriptLoader(this.scriptURL);
+			}
+			throw createDOMException(
+				`No scriptSource or scriptLoader provided for shared worker ${this.scriptURL}.`,
+				'NetworkError',
+			);
+		};
+
+		Promise.resolve()
+			.then(() => loadSource())
+			.then((source) => {
+				if (instance.terminated) return;
+				realm = new StompRealm({
+					...options?.realmOptions,
+					origin: this.origin,
+					url: this.scriptURL,
+				});
+
+				// Because StompRealm enforces primitive-only return values across
+				// wrapped functions, register connect/deliver bridges via two wrapped
+				// functions stored on the realm global.
+				let nextPortId = 1;
+				const workerPorts = new Map<number, VirtualMessagePort>();
+
+				const registerBridge = realm.evaluate(`
+					(function(onPortPost, onError, workerName) {
+						const api = (${SHARED_WORKER_REALM_BOOTSTRAP})(onPortPost, onError, workerName);
+						globalThis.__stomp_sw_api__ = api;
+					})
+				`) as (
+					onPortPost: (portId: number, serialized: string) => void,
+					onError: (msg: string) => void,
+					workerName: string,
+				) => void;
+
+				registerBridge(
+					(portId: number, serialized: string) => {
+						const workerPort = workerPorts.get(portId);
+						if (!workerPort) return;
+						let parsed: unknown;
+						try {
+							parsed = JSON.parse(serialized);
+						} catch {
+							parsed = serialized;
+						}
+						workerPort.postMessage(parsed);
+					},
+					(msg: string) => {
+						this.dispatchEvent(
+							new VirtualErrorEvent('error', {
+								message: msg,
+								filename: this.scriptURL,
+								error: new Error(msg),
+							}),
+						);
+					},
+					this.name,
+				);
+
+				const connectInRealm = realm.evaluate(
+					'(portId) => globalThis.__stomp_sw_api__.connect(portId)',
+				) as (portId: number) => void;
+
+				const deliverInRealm = realm.evaluate(
+					'(portId, serialized) => globalThis.__stomp_sw_api__.deliver(portId, serialized)',
+				) as (portId: number, serialized: string) => void;
+
+				realm.evaluate(source);
+
+				instance.connectHandlers.push((workerPort: VirtualMessagePort) => {
+					const portId = nextPortId++;
+					workerPorts.set(portId, workerPort);
+					connectInRealm(portId);
+					workerPort.onmessage = (ev: VirtualMessageEvent) => {
+						if (instance.terminated) return;
+						deliverInRealm(portId, JSON.stringify(ev.data));
+					};
+				});
+
+				markReady();
+			})
+			.catch((err) => {
+				this.dispatchEvent(
+					new VirtualErrorEvent('error', {
+						message: err instanceof Error ? err.message : String(err),
+						filename: this.scriptURL,
+						error: err,
+					}),
+				);
+			});
+
+		return instance;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Convenience origin-scoped bundle factory
+// ---------------------------------------------------------------------------
+
+export interface OriginWebPlatformOptions {
+	url: string;
+	idbRegistry?: IDBOriginRegistry;
+	cacheRegistry?: CacheOriginRegistry;
+	lockRegistry?: LockOriginRegistry;
+	sharedWorkerRegistry?: SharedWorkerRegistry;
+	cookieJar?: VirtualCookieJar;
+	fetch?: VirtualCacheFetch;
+	initialPermissions?: Record<string, VirtualPermissionState>;
+}
+
+export function createOriginWebPlatformAPIs(options: OriginWebPlatformOptions) {
+	const parsed = new URL(options.url);
+	const origin = parsed.origin;
+	return {
+		origin,
+		indexedDB: new VirtualIDBFactory(origin, options.idbRegistry),
+		caches: new VirtualCacheStorage(origin, {
+			registry: options.cacheRegistry,
+			fetch: options.fetch,
+		}),
+		cookieStore: new VirtualCookieStore(parsed.href, options.cookieJar),
+		permissions: new VirtualPermissions(origin, {
+			initialStates: options.initialPermissions,
+		}),
+		locks: new VirtualLockManager(origin, { registry: options.lockRegistry }),
+		navigation: new VirtualNavigation(parsed.href),
+		createWorker: (
+			scriptURL: string | URL,
+			workerOpts?: Omit<VirtualWorkerOptions, 'origin'>,
+		) => new VirtualWorker(scriptURL, { ...workerOpts, origin }),
+		createSharedWorker: (
+			scriptURL: string | URL,
+			workerOpts?: Omit<VirtualSharedWorkerOptions, 'origin' | 'registry'>,
+		) =>
+			new VirtualSharedWorker(scriptURL, {
+				...workerOpts,
+				origin,
+				registry: options.sharedWorkerRegistry,
+			}),
+	};
+}

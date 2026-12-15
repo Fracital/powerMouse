@@ -14,6 +14,7 @@
 		"./src/direct/index.ts",
 		"./src/realm/index.ts",
 		"./src/vdom/index.ts",
-		"./src/devtools/index.ts"
+		"./src/devtools/index.ts",
+		"./src/kernel/index.ts"
 	]
 }

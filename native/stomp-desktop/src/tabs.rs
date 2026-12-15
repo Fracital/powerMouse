@@ -1,0 +1,562 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::css::{parse_stylesheet, resolve_styles_with_viewport, StyleMap, Stylesheet};
+use crate::dom::{parse_html, DomTree};
+use crate::layout::{layout_tree, LayoutBox};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(pub usize);
+
+pub struct Tab {
+    pub id: TabId,
+    pub url: String,
+    pub title: String,
+    pub html: String,
+    pub history: Vec<String>,
+    pub history_index: usize,
+    pub scroll_y: f32,
+    pub shadow_scope: String,
+    pub dom: DomTree,
+    pub styles: StyleMap,
+    pub layout: Option<LayoutBox>,
+}
+
+impl Tab {
+    pub fn can_go_back(&self) -> bool {
+        self.history_index > 0
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.history_index + 1 < self.history.len()
+    }
+}
+
+/// Resolves the default `demo/public` web root relative to cwd, binary, or crate manifest.
+pub fn discover_default_web_root() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = vec![
+        PathBuf::from("demo/public"),
+        PathBuf::from("../../demo/public"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/public"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("../../../../demo/public"));
+            candidates.push(dir.join("../../demo/public"));
+            candidates.push(dir.join("demo/public"));
+        }
+    }
+    for cand in candidates {
+        if cand.join("index.html").is_file() {
+            return fs::canonicalize(&cand).ok().or(Some(cand));
+        }
+    }
+    None
+}
+
+/// Internal headless session/page-switcher state (no desktop tab-bar UI).
+pub struct TabManager {
+    pub tabs: Vec<Tab>,
+    pub active_index: usize,
+    next_id: usize,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub web_root: Option<PathBuf>,
+}
+
+impl TabManager {
+    pub fn new(viewport_width: f32, viewport_height: f32) -> Self {
+        Self::with_web_root(viewport_width, viewport_height, discover_default_web_root())
+    }
+
+    pub fn with_web_root(
+        viewport_width: f32,
+        viewport_height: f32,
+        web_root: Option<PathBuf>,
+    ) -> Self {
+        let mut mgr = Self {
+            tabs: Vec::new(),
+            active_index: 0,
+            next_id: 1,
+            viewport_width,
+            viewport_height,
+            web_root,
+        };
+        mgr.new_tab(Some("stomp://home"));
+        mgr
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn active_tab(&self) -> &Tab {
+        &self.tabs[self.active_index]
+    }
+
+    pub fn active_tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active_index]
+    }
+
+    pub fn new_tab(&mut self, url: Option<&str>) -> TabId {
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        let target = url.unwrap_or("stomp://home").to_string();
+        let scope = format!("viewport-{}", id.0);
+        let tab = Tab {
+            id,
+            url: target.clone(),
+            title: "powerMouse".to_string(),
+            html: String::new(),
+            history: vec![target.clone()],
+            history_index: 0,
+            scroll_y: 0.0,
+            shadow_scope: scope,
+            dom: DomTree::new(),
+            styles: StyleMap::new(),
+            layout: None,
+        };
+        self.tabs.push(tab);
+        self.active_index = self.tabs.len() - 1;
+        self.load_url_into_active(&target);
+        id
+    }
+
+    pub fn close_tab(&mut self, index: usize) -> bool {
+        if index >= self.tabs.len() {
+            return false;
+        }
+        if self.tabs.len() == 1 {
+            self.navigate("stomp://home");
+            return true;
+        }
+        self.tabs.remove(index);
+        if self.active_index >= self.tabs.len() {
+            self.active_index = self.tabs.len() - 1;
+        } else if index < self.active_index {
+            self.active_index -= 1;
+        }
+        self.relayout_active(self.viewport_width, self.viewport_height);
+        true
+    }
+
+    pub fn switch_tab(&mut self, index: usize) -> bool {
+        if index >= self.tabs.len() {
+            return false;
+        }
+        self.active_index = index;
+        let url = self.tabs[index].url.clone();
+        if url == "stomp://recents" {
+            self.load_url_into_active(&url);
+        } else {
+            self.relayout_active(self.viewport_width, self.viewport_height);
+        }
+        true
+    }
+
+    pub fn navigate(&mut self, url: &str) {
+        let trimmed = url.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        {
+            let tab = self.active_tab_mut();
+            if tab.history.get(tab.history_index).map(|s| s.as_str()) != Some(trimmed.as_str()) {
+                tab.history.truncate(tab.history_index + 1);
+                tab.history.push(trimmed.clone());
+                tab.history_index = tab.history.len() - 1;
+            }
+            tab.url = trimmed.clone();
+            tab.scroll_y = 0.0;
+        }
+        self.load_url_into_active(&trimmed);
+    }
+
+    pub fn load_html(&mut self, url: &str, html: &str) {
+        let vw = self.viewport_width;
+        let vh = self.viewport_height;
+        let web_root = self.web_root.clone();
+        let tab = self.active_tab_mut();
+        tab.url = url.to_string();
+        tab.html = html.to_string();
+        tab.scroll_y = 0.0;
+        if tab.history.get(tab.history_index).map(|s| s.as_str()) != Some(url) {
+            tab.history.truncate(tab.history_index + 1);
+            tab.history.push(url.to_string());
+            tab.history_index = tab.history.len() - 1;
+        }
+        rebuild_tab_render_state(tab, web_root.as_deref(), vw, vh);
+    }
+
+    pub fn back(&mut self) -> bool {
+        let target = {
+            let tab = self.active_tab_mut();
+            if !tab.can_go_back() {
+                return false;
+            }
+            tab.history_index -= 1;
+            tab.scroll_y = 0.0;
+            let url = tab.history[tab.history_index].clone();
+            tab.url = url.clone();
+            url
+        };
+        self.load_url_into_active(&target);
+        true
+    }
+
+    pub fn forward(&mut self) -> bool {
+        let target = {
+            let tab = self.active_tab_mut();
+            if !tab.can_go_forward() {
+                return false;
+            }
+            tab.history_index += 1;
+            tab.scroll_y = 0.0;
+            let url = tab.history[tab.history_index].clone();
+            tab.url = url.clone();
+            url
+        };
+        self.load_url_into_active(&target);
+        true
+    }
+
+    pub fn reload(&mut self) {
+        let url = self.active_tab().url.clone();
+        self.load_url_into_active(&url);
+    }
+
+    pub fn relayout_active(&mut self, width: f32, height: f32) {
+        self.viewport_width = width;
+        self.viewport_height = height;
+        let web_root = self.web_root.clone();
+        let tab = &mut self.tabs[self.active_index];
+        rebuild_tab_render_state(tab, web_root.as_deref(), width, height);
+    }
+
+    pub fn scroll(&mut self, delta_y: f32) {
+        let vh = self.viewport_height;
+        let tab = self.active_tab_mut();
+        let content_h = tab
+            .layout
+            .as_ref()
+            .map(|l| l.dimensions.margin_box().height)
+            .unwrap_or(vh);
+        let max_scroll = (content_h - vh).max(0.0);
+        tab.scroll_y = (tab.scroll_y + delta_y).clamp(0.0, max_scroll);
+    }
+
+    fn load_url_into_active(&mut self, url: &str) {
+        let active_idx = self.active_index;
+        let tab_list: Vec<(usize, String, String)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, t.title.clone(), t.url.clone()))
+            .collect();
+        let web_root = self.web_root.clone();
+
+        let html = resolve_page_html(url, web_root.as_deref(), active_idx, &tab_list);
+        let vw = self.viewport_width;
+        let vh = self.viewport_height;
+        let tab = &mut self.tabs[self.active_index];
+        tab.url = url.to_string();
+        tab.html = html;
+        rebuild_tab_render_state(tab, web_root.as_deref(), vw, vh);
+    }
+}
+
+fn rebuild_tab_render_state(
+    tab: &mut Tab,
+    web_root: Option<&Path>,
+    viewport_width: f32,
+    viewport_height: f32,
+) {
+    let dom = parse_html(&tab.html);
+    let title = dom.title().unwrap_or_else(|| tab.url.clone());
+
+    let mut sheets: Vec<Stylesheet> = Vec::new();
+    // Load external <link rel="stylesheet" href="..."> files resolved against web_root.
+    if let Some(root) = web_root {
+        for href in dom.extract_stylesheet_links() {
+            let trimmed = href.split('?').next().unwrap_or(&href);
+            let rel = trimmed.trim_start_matches('/');
+            let css_path = root.join(rel);
+            if let Ok(css_text) = fs::read_to_string(&css_path) {
+                sheets.push(parse_stylesheet(&css_text, Some(tab.shadow_scope.clone())));
+            }
+        }
+    }
+
+    for (scope, css_text) in dom.extract_styles() {
+        let effective_scope = scope.or_else(|| Some(tab.shadow_scope.clone()));
+        sheets.push(parse_stylesheet(&css_text, effective_scope));
+    }
+
+    let styles = resolve_styles_with_viewport(
+        &dom,
+        &sheets,
+        Some(&tab.shadow_scope),
+        viewport_width,
+        viewport_height,
+    );
+    let layout = layout_tree(&dom, &styles, viewport_width, viewport_height);
+
+    tab.title = title;
+    tab.dom = dom;
+    tab.styles = styles;
+    tab.layout = Some(layout);
+}
+
+fn resolve_page_html(
+    url: &str,
+    web_root: Option<&Path>,
+    active_idx: usize,
+    tabs: &[(usize, String, String)],
+) -> String {
+    if let Some(path) = url.strip_prefix("file://") {
+        return match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(err) => error_page_html(url, &format!("Failed to read {}: {}", path, err)),
+        };
+    }
+
+    match url {
+        "stomp://home" | "/" | "about:blank" | "" => {
+            if let Some(root) = web_root {
+                let index_path = root.join("index.html");
+                if let Ok(html) = fs::read_to_string(&index_path) {
+                    return html;
+                }
+            }
+            fallback_home_html()
+        }
+        "stomp://recents" => recents_overview_html(tabs, active_idx),
+        "stomp://engine" => engine_status_html(),
+        "stomp://about" => about_page_html(),
+        other => {
+            if let Some(root) = web_root {
+                let rel = other.trim_start_matches('/');
+                let candidate = root.join(rel);
+                if candidate.is_file() {
+                    if let Ok(content) = fs::read_to_string(&candidate) {
+                        return content;
+                    }
+                }
+            }
+            if other.ends_with(".html") || other.ends_with(".htm") {
+                if let Ok(content) = fs::read_to_string(other) {
+                    return content;
+                }
+            }
+            error_page_html(
+                other,
+                "Built-in routes: stomp://home, stomp://recents, stomp://engine, stomp://about, or file:///path/to/page.html",
+            )
+        }
+    }
+}
+
+const ANDROID_NAVBAR_HTML: &str = r#"
+<nav class="navbar" aria-label="Navigation">
+  <button id="back" class="navbtn" title="Back" aria-label="Back">
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <path d="M30 10 L14 24 L30 38" fill="none" stroke="currentColor" stroke-width="4"/>
+    </svg>
+  </button>
+  <button id="home" class="navbtn" title="Home" aria-label="Home">
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <path d="M8 24 L24 10 L40 24 M12 21 V38 H21 V29 H27 V38 H36 V21" fill="none" stroke="currentColor" stroke-width="4"/>
+    </svg>
+  </button>
+  <button id="recents" class="navbtn" title="Tabs" aria-label="Tabs">
+    <svg viewBox="0 0 48 48" aria-hidden="true">
+      <rect x="10" y="14" width="24" height="22" rx="2" fill="none" stroke="currentColor" stroke-width="4"/>
+      <path d="M18 10 H38 V30" fill="none" stroke="currentColor" stroke-width="4"/>
+    </svg>
+  </button>
+</nav>
+"#;
+
+const ANDROID_NAVBAR_CSS: &str = r#"
+.navbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 48px;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  gap: 56px;
+  background: #000;
+}
+.navbtn {
+  width: 72px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: #ddd;
+}
+.navbtn svg {
+  width: 28px;
+  height: 28px;
+  display: block;
+  margin: auto;
+}
+"#;
+
+fn fallback_home_html() -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+  <title>powerMouse</title>
+  <style>
+    body {{ background: #000; color: #fff; margin: 0; padding: 16px 24px; }}
+    .head {{ border: 1px solid #b6b6b6; border-radius: 5px; padding: 14px 20px; margin-bottom: 16px; }}
+    .listing {{ border: 1px solid #b6b6b6; border-radius: 5px; padding: 24px; height: calc(100vh - 180px); }}
+    {nav_css}
+  </style>
+</head>
+<body>
+  <div class="head"><h1>powerMouse</h1></div>
+  <div class="listing"><p>Pass --web-root /path/to/demo/public to load the full powerMouse site.</p></div>
+  {nav_html}
+</body>
+</html>"#,
+        nav_css = ANDROID_NAVBAR_CSS,
+        nav_html = ANDROID_NAVBAR_HTML,
+    )
+}
+
+fn recents_overview_html(tabs: &[(usize, String, String)], active_idx: usize) -> String {
+    let mut cards = String::new();
+    for (idx, title, url) in tabs {
+        let badge = if *idx == active_idx { "ACTIVE" } else { "SESSION" };
+        cards.push_str(&format!(
+            r#"<a class="card" href="{url}"><div class="card-top"><span class="card-title">{title}</span><span class="card-badge">{badge}</span></div><div class="card-url">{url}</div></a>"#,
+            title = title,
+            url = url,
+            badge = badge,
+        ));
+    }
+    format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+  <title>Recents - powerMouse</title>
+  <style>
+    body {{ background: #120d1a; color: #fff; margin: 0; padding: 28px 36px 72px 36px; }}
+    .wrap {{ max-width: 960px; margin: 0 auto; }}
+    h1 {{ font-size: 24px; margin-bottom: 18px; }}
+    .cards {{ display: flex; flex-direction: row; gap: 16px; }}
+    .card {{ flex-grow: 1; display: block; background: #1c1528; border: 1px solid #4a3f66; border-radius: 10px; padding: 18px; color: #fff; }}
+    .card-top {{ display: flex; justify-content: space-between; margin-bottom: 8px; }}
+    .card-title {{ font-weight: bold; font-size: 16px; }}
+    .card-badge {{ color: #9ad1f5; font-size: 13px; font-weight: bold; }}
+    .card-url {{ color: #9a9a9a; font-size: 13px; }}
+    {nav_css}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Recent Pages ({count})</h1>
+    <div class="cards">{cards}</div>
+  </div>
+  {nav_html}
+</body>
+</html>"#,
+        count = tabs.len(),
+        cards = cards,
+        nav_css = ANDROID_NAVBAR_CSS,
+        nav_html = ANDROID_NAVBAR_HTML,
+    )
+}
+
+fn engine_status_html() -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+  <title>Stomp Engine Status</title>
+  <style>
+    body {{ background: #000; color: #fff; margin: 0; padding: 28px 36px 72px 36px; }}
+    .panel {{ max-width: 920px; margin: 0 auto; border: 1px solid #b6b6b6; border-radius: 5px; padding: 24px; }}
+    .row {{ display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #2b2b2b; }}
+    .k {{ color: #9a9a9a; font-weight: bold; }}
+    .v {{ color: #7ed38a; font-weight: bold; }}
+    {nav_css}
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>Stomp Rendering Engine Diagnostics</h1>
+    <div class="row"><div class="k">Shell Chrome</div><div class="v">0px (100% Web Viewport + Android Holo Navbar)</div></div>
+    <div class="row"><div class="k">CSS Engine</div><div class="v">Custom Properties + var() + calc() + @media + Shadow Scoping</div></div>
+    <div class="row"><div class="k">Layout Engine</div><div class="v">ConstraintSpace + Block/Flex/Absolute/Fixed Positioning</div></div>
+    <div class="row"><div class="k">Rasterizer</div><div class="v">PNG Assets + Inline SVG + Linear Gradients + 8x16 Font</div></div>
+  </div>
+  {nav_html}
+</body>
+</html>"#,
+        nav_css = ANDROID_NAVBAR_CSS,
+        nav_html = ANDROID_NAVBAR_HTML,
+    )
+}
+
+fn about_page_html() -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+  <title>About powerMouse</title>
+  <style>
+    body {{ background: #000; color: #fff; margin: 0; padding: 28px 36px 72px 36px; }}
+    .panel {{ max-width: 820px; margin: 0 auto; border: 1px solid #b6b6b6; border-radius: 5px; padding: 24px; }}
+    p {{ color: #d0d0d0; line-height: 1.6; }}
+    {nav_css}
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <h1>powerMouse Desktop</h1>
+    <p>Renders the powerMouse web interface directly at full viewport with the early-Android Holo navigation bar in the DOM.</p>
+  </div>
+  {nav_html}
+</body>
+</html>"#,
+        nav_css = ANDROID_NAVBAR_CSS,
+        nav_html = ANDROID_NAVBAR_HTML,
+    )
+}
+
+fn error_page_html(url: &str, message: &str) -> String {
+    format!(
+        r#"<!DOCTYPE html>
+<html>
+<head>
+  <title>Navigation Notice</title>
+  <style>
+    body {{ background: #000; color: #fff; margin: 0; padding: 36px 36px 72px 36px; }}
+    .box {{ max-width: 760px; margin: 0 auto; border: 1px solid #cc0000; border-radius: 5px; padding: 24px; }}
+    h1 {{ color: #ff6677; margin-top: 0; }}
+    p {{ color: #d0d0d0; }}
+    {nav_css}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Cannot open {url}</h1>
+    <p>{message}</p>
+  </div>
+  {nav_html}
+</body>
+</html>"#,
+        url = url,
+        message = message,
+        nav_css = ANDROID_NAVBAR_CSS,
+        nav_html = ANDROID_NAVBAR_HTML,
+    )
+}

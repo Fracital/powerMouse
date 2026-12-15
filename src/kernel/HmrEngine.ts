@@ -1,0 +1,639 @@
+// Built-in Hot Module Reloading (HMR) engine for Stomp interfaces and user code.
+// Tracks module dependency graphs, performs incremental AOT recompilation via
+// StompVM/BytecodeEngine, runs state-preserving live hot-swap callbacks,
+// automatically rolls back on compile/runtime error, and disposes cleanly.
+
+import type {
+	BytecodeRuntimeStats,
+	ExecutionMode,
+} from '../realm/BytecodeEngine';
+import {
+	createContext,
+	disposeContext,
+	Script,
+	type StompVMContext,
+} from '../realm/StompVM';
+import type { KernelSubsystem, SubsystemContext } from './Kernel';
+
+export interface HmrHotApi {
+	readonly id: string;
+	readonly data: Record<string, unknown>;
+	accept(cb?: (nextExports: Record<string, unknown>) => void): void;
+	dispose(cb: (data: Record<string, unknown>) => void): void;
+}
+
+export interface HmrSwapEvent {
+	readonly id: string;
+	readonly version: number;
+	readonly previousExports: Record<string, unknown> | null;
+	readonly exports: Record<string, unknown>;
+	readonly state: Record<string, unknown>;
+	readonly affectedModules: string[];
+	readonly stats: BytecodeRuntimeStats;
+	readonly cachedDataBytes: number;
+}
+
+export interface HmrRollbackEvent {
+	readonly id: string;
+	readonly version: number;
+	readonly phase: 'compile' | 'runtime' | 'swap';
+	readonly error: unknown;
+	readonly rolledBack: boolean;
+}
+
+export interface HmrUpdateResult {
+	readonly ok: boolean;
+	readonly id: string;
+	readonly version: number;
+	readonly rolledBack: boolean;
+	readonly affectedModules: string[];
+	readonly exports?: Record<string, unknown>;
+	readonly state?: Record<string, unknown>;
+	readonly stats?: BytecodeRuntimeStats;
+	readonly cachedDataBytes?: number;
+	readonly error?: unknown;
+}
+
+export interface HmrLoadOptions {
+	dependencies?: readonly string[];
+	initialState?: Record<string, unknown>;
+	globals?: Record<string, unknown>;
+}
+
+export interface HmrEngineOptions {
+	executionMode?: ExecutionMode;
+	hotThreshold?: number;
+	produceCachedData?: boolean;
+	debounceMs?: number;
+	globals?: Record<string, unknown>;
+	onHotSwap?: (event: HmrSwapEvent) => void;
+	onRollback?: (event: HmrRollbackEvent) => void;
+}
+
+export interface HmrModuleSnapshot {
+	readonly id: string;
+	readonly version: number;
+	readonly source: string;
+	readonly dependencies: string[];
+	readonly dependents: string[];
+	readonly exports: Record<string, unknown>;
+	readonly state: Record<string, unknown>;
+	readonly stats: BytecodeRuntimeStats;
+	readonly cachedDataBytes: number;
+	readonly updatedAt: number;
+}
+
+interface ModuleRecord {
+	id: string;
+	source: string;
+	version: number;
+	dependencies: Set<string>;
+	script: Script;
+	cachedData: Uint8Array | null;
+	context: StompVMContext;
+	exports: Record<string, unknown>;
+	state: Record<string, unknown>;
+	acceptCallbacks: Array<(nextExports: Record<string, unknown>) => void>;
+	disposeCallbacks: Array<(data: Record<string, unknown>) => void>;
+	updatedAt: number;
+}
+
+interface NodeFsWatcherLike {
+	close(): void;
+}
+
+interface NodeFsLike {
+	readFileSync(path: string, encoding: 'utf8'): string;
+	watch(
+		filename: string,
+		listener: (eventType: string, filename: string | null) => void,
+	): NodeFsWatcherLike;
+}
+
+function tryGetNodeFs(): NodeFsLike | null {
+	try {
+		const proc = (
+			globalThis as {
+				process?: { getBuiltinModule?: (id: string) => unknown };
+			}
+		).process;
+		if (proc && typeof proc.getBuiltinModule === 'function') {
+			const fsMod = proc.getBuiltinModule('node:fs') as NodeFsLike | undefined;
+			if (fsMod && typeof fsMod.readFileSync === 'function') {
+				return fsMod;
+			}
+		}
+	} catch {
+		// Not running in Node.
+	}
+	return null;
+}
+
+/** Extracts static require() and import specifiers from JS source. */
+export function extractModuleDependencies(source: string): string[] {
+	const found = new Set<string>();
+	const requireRe = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+	const importRe =
+		/\b(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g;
+
+	let match: RegExpExecArray | null;
+	while ((match = requireRe.exec(source)) !== null) {
+		found.add(match[1]);
+	}
+	while ((match = importRe.exec(source)) !== null) {
+		found.add(match[1]);
+	}
+	return Array.from(found);
+}
+
+function cloneStateSafe(
+	state: Record<string, unknown>,
+): Record<string, unknown> {
+	try {
+		return structuredClone(state);
+	} catch {
+		return { ...state };
+	}
+}
+
+export class HmrEngine implements KernelSubsystem {
+	readonly name = 'hmr';
+	readonly version = '1.0.0';
+
+	readonly #executionMode: ExecutionMode;
+	readonly #hotThreshold: number;
+	readonly #produceCachedData: boolean;
+	readonly #debounceMs: number;
+	readonly #baseGlobals: Record<string, unknown>;
+
+	#modules = new Map<string, ModuleRecord>();
+	#dependents = new Map<string, Set<string>>();
+	#swapListeners = new Set<(event: HmrSwapEvent) => void>();
+	#rollbackListeners = new Set<(event: HmrRollbackEvent) => void>();
+	#watchers = new Map<string, NodeFsWatcherLike>();
+	#debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	#disposed = false;
+
+	constructor(options: HmrEngineOptions = {}) {
+		this.#executionMode = options.executionMode ?? 'tiered';
+		this.#hotThreshold = options.hotThreshold ?? 20;
+		this.#produceCachedData = options.produceCachedData ?? true;
+		this.#debounceMs = options.debounceMs ?? 30;
+		this.#baseGlobals = options.globals ? { ...options.globals } : {};
+
+		if (options.onHotSwap) {
+			this.#swapListeners.add(options.onHotSwap);
+		}
+		if (options.onRollback) {
+			this.#rollbackListeners.add(options.onRollback);
+		}
+	}
+
+	get isDisposed(): boolean {
+		return this.#disposed;
+	}
+
+	init(_ctx: SubsystemContext): void {
+		// Zero-overhead init; modules load lazily on demand.
+	}
+
+	stop(_ctx: SubsystemContext): void {
+		this.#stopWatchers();
+	}
+
+	/** Subscribes to live hot-swap notifications. Returns an unsubscribe function. */
+	onHotSwap(listener: (event: HmrSwapEvent) => void): () => void {
+		this.#assertAlive();
+		this.#swapListeners.add(listener);
+		return () => {
+			this.#swapListeners.delete(listener);
+		};
+	}
+
+	/** Subscribes to compile/runtime rollback notifications. Returns an unsubscribe function. */
+	onRollback(listener: (event: HmrRollbackEvent) => void): () => void {
+		this.#assertAlive();
+		this.#rollbackListeners.add(listener);
+		return () => {
+			this.#rollbackListeners.delete(listener);
+		};
+	}
+
+	/** Loads a module for the first time or updates it if already registered. */
+	loadModule(
+		id: string,
+		source: string,
+		options: HmrLoadOptions = {},
+	): HmrUpdateResult {
+		this.#assertAlive();
+		if (this.#modules.has(id)) {
+			return this.updateModule(id, source, options);
+		}
+		return this.#compileAndApply(id, source, null, options);
+	}
+
+	/** Incrementally recompiles and hot-swaps an existing module with rollback on error. */
+	updateModule(
+		id: string,
+		nextSource: string,
+		options: HmrLoadOptions = {},
+	): HmrUpdateResult {
+		this.#assertAlive();
+		const prev = this.#modules.get(id) ?? null;
+		return this.#compileAndApply(id, nextSource, prev, options);
+	}
+
+	/** Returns direct dependencies of a module. */
+	getDependencies(id: string): string[] {
+		const mod = this.#modules.get(id);
+		return mod ? Array.from(mod.dependencies) : [];
+	}
+
+	/** Returns direct dependents of a module. */
+	getDependents(id: string): string[] {
+		const deps = this.#dependents.get(id);
+		return deps ? Array.from(deps) : [];
+	}
+
+	/** Computes transitive affected modules (BFS starting at `id`). */
+	getAffectedModules(id: string): string[] {
+		const visited = new Set<string>();
+		const queue: string[] = [id];
+		while (queue.length > 0) {
+			const current = queue.shift()!;
+			if (visited.has(current)) continue;
+			visited.add(current);
+			const deps = this.#dependents.get(current);
+			if (deps) {
+				for (const d of deps) {
+					if (!visited.has(d)) {
+						queue.push(d);
+					}
+				}
+			}
+		}
+		return Array.from(visited);
+	}
+
+	/** Returns a read-only snapshot of a loaded module. */
+	getModule(id: string): HmrModuleSnapshot | undefined {
+		const mod = this.#modules.get(id);
+		if (!mod) return undefined;
+		return {
+			id: mod.id,
+			version: mod.version,
+			source: mod.source,
+			dependencies: Array.from(mod.dependencies),
+			dependents: this.getDependents(id),
+			exports: mod.exports,
+			state: mod.state,
+			stats: mod.script.stats(),
+			cachedDataBytes: mod.cachedData ? mod.cachedData.byteLength : 0,
+			updatedAt: mod.updatedAt,
+		};
+	}
+
+	/** Returns all registered module IDs. */
+	listModules(): string[] {
+		return Array.from(this.#modules.keys());
+	}
+
+	/**
+	 * Watches a file on disk (Node only) and triggers `updateModule` on change.
+	 * Returns an unwatch function.
+	 */
+	watchFile(
+		filePath: string,
+		onResult?: (result: HmrUpdateResult) => void,
+	): () => void {
+		this.#assertAlive();
+		const fsMod = tryGetNodeFs();
+		if (!fsMod) {
+			throw new Error('watchFile requires Node.js fs support');
+		}
+
+		// Perform initial load if not already loaded.
+		if (!this.#modules.has(filePath)) {
+			const initialSource = fsMod.readFileSync(filePath, 'utf8');
+			const initialResult = this.loadModule(filePath, initialSource);
+			onResult?.(initialResult);
+		}
+
+		if (this.#watchers.has(filePath)) {
+			return () => this.unwatchFile(filePath);
+		}
+
+		const watcher = fsMod.watch(filePath, () => {
+			if (this.#disposed) return;
+			const existingTimer = this.#debounceTimers.get(filePath);
+			if (existingTimer) {
+				clearTimeout(existingTimer);
+			}
+			const timer = setTimeout(() => {
+				this.#debounceTimers.delete(filePath);
+				if (this.#disposed) return;
+				try {
+					const nextSource = fsMod.readFileSync(filePath, 'utf8');
+					const result = this.updateModule(filePath, nextSource);
+					onResult?.(result);
+				} catch (err) {
+					const prev = this.#modules.get(filePath);
+					const fallback: HmrUpdateResult = {
+						ok: false,
+						id: filePath,
+						version: prev?.version ?? 0,
+						rolledBack: Boolean(prev),
+						affectedModules: [],
+						error: err,
+					};
+					onResult?.(fallback);
+				}
+			}, this.#debounceMs);
+			this.#debounceTimers.set(filePath, timer);
+		});
+
+		this.#watchers.set(filePath, watcher);
+		return () => this.unwatchFile(filePath);
+	}
+
+	/** Stops watching a specific file. */
+	unwatchFile(filePath: string): void {
+		const timer = this.#debounceTimers.get(filePath);
+		if (timer) {
+			clearTimeout(timer);
+			this.#debounceTimers.delete(filePath);
+		}
+		const watcher = this.#watchers.get(filePath);
+		if (watcher) {
+			watcher.close();
+			this.#watchers.delete(filePath);
+		}
+	}
+
+	/** Deterministically disposes watchers, timers, VM contexts, and graph state. */
+	dispose(): void {
+		if (this.#disposed) return;
+		this.#disposed = true;
+		this.#stopWatchers();
+		for (const mod of this.#modules.values()) {
+			disposeContext(mod.context);
+		}
+		this.#modules.clear();
+		this.#dependents.clear();
+		this.#swapListeners.clear();
+		this.#rollbackListeners.clear();
+	}
+
+	#compileAndApply(
+		id: string,
+		source: string,
+		prev: ModuleRecord | null,
+		options: HmrLoadOptions,
+	): HmrUpdateResult {
+		const nextVersion = prev ? prev.version + 1 : 1;
+
+		// 1. Incremental AOT compile via StompVM.Script + BytecodeEngine.
+		let script: Script;
+		let cachedData: Uint8Array | null = null;
+		try {
+			script = new Script(source, {
+				filename: id,
+				executionMode: this.#executionMode,
+				hotThreshold: this.#hotThreshold,
+				produceCachedData: this.#produceCachedData,
+			});
+			if (script.cachedDataProduced) {
+				cachedData = script.createCachedData();
+			}
+		} catch (err) {
+			this.#emitRollback({
+				id,
+				version: prev?.version ?? 0,
+				phase: 'compile',
+				error: err,
+				rolledBack: Boolean(prev),
+			});
+			return {
+				ok: false,
+				id,
+				version: prev?.version ?? 0,
+				rolledBack: Boolean(prev),
+				affectedModules: [],
+				error: err,
+			};
+		}
+
+		// 2. Snapshot state so runtime or swap errors can roll back cleanly.
+		const prevStateSnapshot = prev ? cloneStateSafe(prev.state) : null;
+		const nextState: Record<string, unknown> = prev
+			? cloneStateSafe(prev.state)
+			: options.initialState
+				? cloneStateSafe(options.initialState)
+				: {};
+
+		const nextExports: Record<string, unknown> = {};
+		const moduleObj = { exports: nextExports };
+		const nextAcceptCallbacks: Array<
+			(nextExports: Record<string, unknown>) => void
+		> = [];
+		const nextDisposeCallbacks: Array<(data: Record<string, unknown>) => void> =
+			[];
+
+		// Run previous dispose hooks against nextState so the module can persist state.
+		if (prev) {
+			for (const disposeCb of prev.disposeCallbacks) {
+				try {
+					disposeCb(nextState);
+				} catch {
+					// Keep going; rollback snapshot protects previous state.
+				}
+			}
+		}
+
+		const hotApi: HmrHotApi = {
+			id,
+			data: nextState,
+			accept(cb) {
+				if (cb) nextAcceptCallbacks.push(cb);
+			},
+			dispose(cb) {
+				nextDisposeCallbacks.push(cb);
+			},
+		};
+
+		const requireFn = (specifier: string): Record<string, unknown> => {
+			const dep = this.#modules.get(specifier);
+			if (!dep) {
+				throw new Error(`HMR module '${specifier}' is not loaded`);
+			}
+			return dep.exports;
+		};
+
+		const sandbox: Record<string, unknown> = {
+			...this.#baseGlobals,
+			...(options.globals ?? {}),
+			exports: nextExports,
+			module: moduleObj,
+			hot: hotApi,
+			require: requireFn,
+		};
+		const nextCtx = createContext(sandbox, {
+			name: `hmr:${id}@${nextVersion}`,
+		});
+
+		// 3. Execute compiled script in isolated StompVM context.
+		try {
+			script.runInContext(nextCtx);
+		} catch (err) {
+			disposeContext(nextCtx);
+			if (prev && prevStateSnapshot) {
+				prev.state = prevStateSnapshot;
+			}
+			this.#emitRollback({
+				id,
+				version: prev?.version ?? 0,
+				phase: 'runtime',
+				error: err,
+				rolledBack: Boolean(prev),
+			});
+			return {
+				ok: false,
+				id,
+				version: prev?.version ?? 0,
+				rolledBack: Boolean(prev),
+				affectedModules: [],
+				error: err,
+			};
+		}
+
+		const resolvedExports =
+			typeof moduleObj.exports === 'object' && moduleObj.exports !== null
+				? (moduleObj.exports as Record<string, unknown>)
+				: { default: moduleObj.exports };
+
+		// 4. Compute dependency edges and affected dependents.
+		const nextDeps = new Set<string>(extractModuleDependencies(source));
+		if (options.dependencies) {
+			for (const dep of options.dependencies) {
+				nextDeps.add(dep);
+			}
+		}
+		const affectedModules = this.getAffectedModules(id);
+		const stats = script.stats();
+		const cachedDataBytes = cachedData ? cachedData.byteLength : 0;
+
+		const swapEvent: HmrSwapEvent = {
+			id,
+			version: nextVersion,
+			previousExports: prev ? prev.exports : null,
+			exports: resolvedExports,
+			state: nextState,
+			affectedModules,
+			stats,
+			cachedDataBytes,
+		};
+
+		// 5. Run live hot-swap callbacks; roll back if any callback throws.
+		try {
+			if (prev) {
+				for (const acceptCb of prev.acceptCallbacks) {
+					acceptCb(resolvedExports);
+				}
+			}
+			for (const listener of this.#swapListeners) {
+				listener(swapEvent);
+			}
+		} catch (err) {
+			disposeContext(nextCtx);
+			if (prev && prevStateSnapshot) {
+				prev.state = prevStateSnapshot;
+			}
+			this.#emitRollback({
+				id,
+				version: prev?.version ?? 0,
+				phase: 'swap',
+				error: err,
+				rolledBack: Boolean(prev),
+			});
+			return {
+				ok: false,
+				id,
+				version: prev?.version ?? 0,
+				rolledBack: Boolean(prev),
+				affectedModules: [],
+				error: err,
+			};
+		}
+
+		// 6. Commit the new module record and update dependency graph edges.
+		if (prev) {
+			for (const oldDep of prev.dependencies) {
+				this.#dependents.get(oldDep)?.delete(id);
+			}
+			disposeContext(prev.context);
+		}
+		for (const dep of nextDeps) {
+			let set = this.#dependents.get(dep);
+			if (!set) {
+				set = new Set<string>();
+				this.#dependents.set(dep, set);
+			}
+			set.add(id);
+		}
+
+		const nextRecord: ModuleRecord = {
+			id,
+			source,
+			version: nextVersion,
+			dependencies: nextDeps,
+			script,
+			cachedData,
+			context: nextCtx,
+			exports: resolvedExports,
+			state: nextState,
+			acceptCallbacks: nextAcceptCallbacks,
+			disposeCallbacks: nextDisposeCallbacks,
+			updatedAt: Date.now(),
+		};
+		this.#modules.set(id, nextRecord);
+
+		return {
+			ok: true,
+			id,
+			version: nextVersion,
+			rolledBack: false,
+			affectedModules,
+			exports: resolvedExports,
+			state: nextState,
+			stats,
+			cachedDataBytes,
+		};
+	}
+
+	#stopWatchers(): void {
+		for (const timer of this.#debounceTimers.values()) {
+			clearTimeout(timer);
+		}
+		this.#debounceTimers.clear();
+		for (const watcher of this.#watchers.values()) {
+			try {
+				watcher.close();
+			} catch {
+				// Ignore watcher close errors.
+			}
+		}
+		this.#watchers.clear();
+	}
+
+	#emitRollback(event: HmrRollbackEvent): void {
+		for (const listener of this.#rollbackListeners) {
+			listener(event);
+		}
+	}
+
+	#assertAlive(): void {
+		if (this.#disposed) {
+			throw new Error('HmrEngine has been disposed');
+		}
+	}
+}
