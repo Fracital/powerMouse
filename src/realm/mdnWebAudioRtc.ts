@@ -1,0 +1,3738 @@
+// Spec-faithful virtual WebAudio and WebRTC/Media APIs for isolated realms.
+// Zero side effects on import, pure TypeScript, no host global mutations.
+
+// ---------------------------------------------------------------------------
+// 1. Internal DOMException, Event, EventTarget, and ID helpers
+// ---------------------------------------------------------------------------
+
+const DOM_EXCEPTION_CODES: Readonly<Record<string, number>> = {
+	IndexSizeError: 1,
+	NotFoundError: 8,
+	NotSupportedError: 9,
+	InvalidStateError: 11,
+	SyntaxError: 12,
+	InvalidModificationError: 13,
+	InvalidAccessError: 15,
+	SecurityError: 18,
+	NetworkError: 19,
+	AbortError: 20,
+	DataCloneError: 25,
+	OperationError: 0,
+};
+
+export class VirtualAudioRtcDOMException extends Error {
+	readonly code: number;
+
+	constructor(message = '', name = 'Error') {
+		super(message);
+		this.name = name;
+		this.code = DOM_EXCEPTION_CODES[name] ?? 0;
+	}
+}
+
+export interface VirtualAudioRtcEventInit {
+	bubbles?: boolean;
+	cancelable?: boolean;
+}
+
+export class VirtualAudioRtcEvent {
+	readonly type: string;
+	readonly bubbles: boolean;
+	readonly cancelable: boolean;
+	readonly timeStamp: number;
+	target: unknown = null;
+	currentTarget: unknown = null;
+	defaultPrevented = false;
+
+	constructor(type: string, init: VirtualAudioRtcEventInit = {}) {
+		this.type = String(type);
+		this.bubbles = Boolean(init.bubbles);
+		this.cancelable = Boolean(init.cancelable);
+		this.timeStamp = Date.now();
+	}
+
+	preventDefault(): void {
+		if (this.cancelable) {
+			this.defaultPrevented = true;
+		}
+	}
+
+	stopPropagation(): void {
+		// No DOM tree propagation in virtual media/audio targets.
+	}
+
+	stopImmediatePropagation(): void {
+		// Handled by VirtualAudioRtcEventTarget when needed.
+	}
+}
+
+export type VirtualEventListenerCallback =
+	| ((event: VirtualAudioRtcEvent) => void)
+	| { handleEvent(event: VirtualAudioRtcEvent): void };
+
+interface ListenerEntry {
+	callback: VirtualEventListenerCallback;
+	once: boolean;
+}
+
+export class VirtualAudioRtcEventTarget {
+	readonly #listeners = new Map<string, ListenerEntry[]>();
+
+	addEventListener(
+		type: string,
+		callback: VirtualEventListenerCallback | null | undefined,
+		options?: boolean | { once?: boolean; capture?: boolean },
+	): void {
+		if (!callback) return;
+		const key = String(type);
+		const once =
+			typeof options === 'object' && options !== null
+				? Boolean(options.once)
+				: false;
+		let list = this.#listeners.get(key);
+		if (!list) {
+			list = [];
+			this.#listeners.set(key, list);
+		}
+		if (list.some((entry) => entry.callback === callback)) {
+			return;
+		}
+		list.push({ callback, once });
+	}
+
+	removeEventListener(
+		type: string,
+		callback: VirtualEventListenerCallback | null | undefined,
+	): void {
+		if (!callback) return;
+		const key = String(type);
+		const list = this.#listeners.get(key);
+		if (!list) return;
+		const idx = list.findIndex((entry) => entry.callback === callback);
+		if (idx !== -1) {
+			list.splice(idx, 1);
+		}
+	}
+
+	dispatchEvent(event: VirtualAudioRtcEvent): boolean {
+		event.target = this;
+		event.currentTarget = this;
+
+		const handlerKey = `on${event.type}`;
+		const propHandler = (this as unknown as Record<string, unknown>)[
+			handlerKey
+		];
+		if (typeof propHandler === 'function') {
+			(propHandler as (ev: VirtualAudioRtcEvent) => void).call(this, event);
+		}
+
+		const list = this.#listeners.get(event.type);
+		if (list && list.length > 0) {
+			const snapshot = [...list];
+			for (const entry of snapshot) {
+				if (entry.once) {
+					this.removeEventListener(event.type, entry.callback);
+				}
+				if (typeof entry.callback === 'function') {
+					entry.callback.call(this, event);
+				} else if (typeof entry.callback.handleEvent === 'function') {
+					entry.callback.handleEvent(event);
+				}
+			}
+		}
+
+		return !event.defaultPrevented;
+	}
+}
+
+let virtualIdCounter = 0;
+
+function generateVirtualUuid(): string {
+	virtualIdCounter += 1;
+	const n = virtualIdCounter;
+	const r1 = Math.floor(Math.random() * 0xffffffff)
+		.toString(16)
+		.padStart(8, '0');
+	const r2 = Math.floor(Math.random() * 0xffff)
+		.toString(16)
+		.padStart(4, '0');
+	const r3 = (0x4000 | (Math.floor(Math.random() * 0x0fff) & 0x0fff))
+		.toString(16)
+		.padStart(4, '0');
+	const r4 = (0x8000 | (Math.floor(Math.random() * 0x3fff) & 0x3fff))
+		.toString(16)
+		.padStart(4, '0');
+	const r5 = (
+		n.toString(16).padStart(6, '0') +
+		Math.floor(Math.random() * 0xffffff)
+			.toString(16)
+			.padStart(6, '0')
+	).slice(-12);
+	return `${r1}-${r2}-${r3}-${r4}-${r5}`;
+}
+
+function cloneBytes(data: ArrayBuffer | ArrayBufferView): Uint8Array {
+	if (data instanceof ArrayBuffer) {
+		return new Uint8Array(data.slice(0));
+	}
+	return new Uint8Array(
+		data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength),
+	);
+}
+
+function encodeUtf8Bytes(text: string): Uint8Array {
+	const out: number[] = [];
+	for (let i = 0; i < text.length; i++) {
+		let cp = text.charCodeAt(i);
+		if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+			const low = text.charCodeAt(i + 1);
+			if (low >= 0xdc00 && low <= 0xdfff) {
+				cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+				i += 1;
+			}
+		}
+		if (cp <= 0x7f) {
+			out.push(cp);
+		} else if (cp <= 0x7ff) {
+			out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+		} else if (cp <= 0xffff) {
+			out.push(
+				0xe0 | (cp >> 12),
+				0x80 | ((cp >> 6) & 0x3f),
+				0x80 | (cp & 0x3f),
+			);
+		} else {
+			out.push(
+				0xf0 | (cp >> 18),
+				0x80 | ((cp >> 12) & 0x3f),
+				0x80 | ((cp >> 6) & 0x3f),
+				0x80 | (cp & 0x3f),
+			);
+		}
+	}
+	return new Uint8Array(out);
+}
+
+function decodeUtf8Bytes(bytes: Uint8Array): string {
+	let out = '';
+	let i = 0;
+	while (i < bytes.length) {
+		const b0 = bytes[i++];
+		if (b0 < 0x80) {
+			out += String.fromCharCode(b0);
+		} else if ((b0 & 0xe0) === 0xc0 && i < bytes.length) {
+			const b1 = bytes[i++];
+			out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
+		} else if ((b0 & 0xf0) === 0xe0 && i + 1 < bytes.length) {
+			const b1 = bytes[i++];
+			const b2 = bytes[i++];
+			out += String.fromCharCode(
+				((b0 & 0x0f) << 12) | ((b1 & 0x3f) << 6) | (b2 & 0x3f),
+			);
+		} else if ((b0 & 0xf8) === 0xf0 && i + 2 < bytes.length) {
+			const b1 = bytes[i++];
+			const b2 = bytes[i++];
+			const b3 = bytes[i++];
+			const cp =
+				((b0 & 0x07) << 18) |
+				((b1 & 0x3f) << 12) |
+				((b2 & 0x3f) << 6) |
+				(b3 & 0x3f);
+			const offset = cp - 0x10000;
+			out += String.fromCharCode(
+				0xd800 + (offset >> 10),
+				0xdc00 + (offset & 0x3ff),
+			);
+		} else {
+			out += '\ufffd';
+		}
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------
+// 2. WebAudio: VirtualAudioParam
+// ---------------------------------------------------------------------------
+
+export type VirtualAutomationRate = 'a-rate' | 'k-rate';
+
+type ParamEventKind =
+	'setValue' | 'linearRamp' | 'exponentialRamp' | 'setTarget' | 'setValueCurve';
+
+interface ParamAutomationEvent {
+	kind: ParamEventKind;
+	time: number;
+	value: number;
+	timeConstant?: number;
+	duration?: number;
+	values?: Float32Array;
+}
+
+const FLOAT32_MAX = 3.4028234663852886e38;
+
+export class VirtualAudioParam {
+	readonly defaultValue: number;
+	readonly minValue: number;
+	readonly maxValue: number;
+	#automationRate: VirtualAutomationRate;
+	#value: number;
+	#events: ParamAutomationEvent[] = [];
+
+	constructor(
+		defaultValue: number,
+		minValue = -FLOAT32_MAX,
+		maxValue = FLOAT32_MAX,
+		automationRate: VirtualAutomationRate = 'a-rate',
+	) {
+		this.defaultValue = defaultValue;
+		this.minValue = minValue;
+		this.maxValue = maxValue;
+		this.#automationRate = automationRate;
+		this.#value = this.#clamp(defaultValue);
+	}
+
+	get automationRate(): VirtualAutomationRate {
+		return this.#automationRate;
+	}
+
+	set automationRate(rate: VirtualAutomationRate) {
+		if (rate !== 'a-rate' && rate !== 'k-rate') {
+			throw new TypeError(`Invalid automationRate: ${String(rate)}`);
+		}
+		this.#automationRate = rate;
+	}
+
+	get value(): number {
+		return this.#value;
+	}
+
+	set value(next: number) {
+		const num = Number(next);
+		if (!Number.isFinite(num)) return;
+		this.#value = this.#clamp(num);
+	}
+
+	setValueAtTime(value: number, startTime: number): this {
+		this.#assertNonNegativeTime(startTime, 'startTime');
+		this.#insertEvent({
+			kind: 'setValue',
+			time: startTime,
+			value: this.#clamp(Number(value)),
+		});
+		return this;
+	}
+
+	linearRampToValueAtTime(value: number, endTime: number): this {
+		this.#assertNonNegativeTime(endTime, 'endTime');
+		this.#insertEvent({
+			kind: 'linearRamp',
+			time: endTime,
+			value: this.#clamp(Number(value)),
+		});
+		return this;
+	}
+
+	exponentialRampToValueAtTime(value: number, endTime: number): this {
+		this.#assertNonNegativeTime(endTime, 'endTime');
+		const num = Number(value);
+		if (!Number.isFinite(num) || num === 0) {
+			throw new RangeError(
+				'exponentialRampToValueAtTime value must be finite and non-zero',
+			);
+		}
+		this.#insertEvent({
+			kind: 'exponentialRamp',
+			time: endTime,
+			value: this.#clamp(num),
+		});
+		return this;
+	}
+
+	setTargetAtTime(
+		target: number,
+		startTime: number,
+		timeConstant: number,
+	): this {
+		this.#assertNonNegativeTime(startTime, 'startTime');
+		if (!Number.isFinite(timeConstant) || timeConstant < 0) {
+			throw new RangeError('timeConstant must be non-negative');
+		}
+		this.#insertEvent({
+			kind: 'setTarget',
+			time: startTime,
+			value: this.#clamp(Number(target)),
+			timeConstant,
+		});
+		return this;
+	}
+
+	setValueCurveAtTime(
+		values: Float32Array | readonly number[],
+		startTime: number,
+		duration: number,
+	): this {
+		this.#assertNonNegativeTime(startTime, 'startTime');
+		if (!Number.isFinite(duration) || duration <= 0) {
+			throw new RangeError('duration must be positive');
+		}
+		if (!values || values.length < 2) {
+			throw new VirtualAudioRtcDOMException(
+				'values array must contain at least 2 elements',
+				'InvalidStateError',
+			);
+		}
+		this.#insertEvent({
+			kind: 'setValueCurve',
+			time: startTime,
+			value: this.#clamp(values[values.length - 1]),
+			duration,
+			values: Float32Array.from(values),
+		});
+		return this;
+	}
+
+	cancelScheduledValues(cancelTime: number): this {
+		this.#assertNonNegativeTime(cancelTime, 'cancelTime');
+		this.#events = this.#events.filter((ev) => ev.time < cancelTime);
+		return this;
+	}
+
+	cancelAndHoldAtTime(cancelTime: number): this {
+		this.#assertNonNegativeTime(cancelTime, 'cancelTime');
+		const heldValue = this._getValueAtTime(cancelTime);
+		const kept: ParamAutomationEvent[] = [];
+		for (const ev of this.#events) {
+			if (ev.time >= cancelTime) continue;
+			if (
+				ev.kind === 'setValueCurve' &&
+				ev.duration !== undefined &&
+				ev.values &&
+				ev.time + ev.duration > cancelTime
+			) {
+				const clippedDuration = cancelTime - ev.time;
+				if (clippedDuration > 0) {
+					const fraction = clippedDuration / ev.duration;
+					const newLen = Math.max(2, Math.round(ev.values.length * fraction));
+					const clipped = new Float32Array(newLen);
+					for (let i = 0; i < newLen; i++) {
+						const t = ev.time + (i / (newLen - 1)) * clippedDuration;
+						const norm = (t - ev.time) / ev.duration;
+						const scaled = norm * (ev.values.length - 1);
+						const lo = Math.floor(scaled);
+						const hi = Math.min(ev.values.length - 1, lo + 1);
+						const frac = scaled - lo;
+						clipped[i] = ev.values[lo] + (ev.values[hi] - ev.values[lo]) * frac;
+					}
+					clipped[newLen - 1] = heldValue;
+					kept.push({
+						...ev,
+						duration: clippedDuration,
+						values: clipped,
+						value: heldValue,
+					});
+				}
+				continue;
+			}
+			kept.push(ev);
+		}
+		this.#events = kept;
+		this.#insertEvent({
+			kind: 'setValue',
+			time: cancelTime,
+			value: heldValue,
+		});
+		return this;
+	}
+
+	/** @internal */
+	_getValueAtTime(time: number): number {
+		if (this.#events.length === 0) {
+			return this.#value;
+		}
+		let current = this.#value;
+		let currentTime = 0;
+
+		for (let i = 0; i < this.#events.length; i++) {
+			const ev = this.#events[i];
+			if (ev.kind === 'linearRamp') {
+				if (time <= ev.time) {
+					const span = ev.time - currentTime;
+					if (span <= 0) return ev.value;
+					const ratio = Math.max(0, Math.min(1, (time - currentTime) / span));
+					return this.#clamp(current + (ev.value - current) * ratio);
+				}
+				current = ev.value;
+				currentTime = ev.time;
+				continue;
+			}
+
+			if (ev.kind === 'exponentialRamp') {
+				if (time <= ev.time) {
+					const span = ev.time - currentTime;
+					if (span <= 0 || current === 0 || current * ev.value <= 0) {
+						return ev.value;
+					}
+					const ratio = Math.max(0, Math.min(1, (time - currentTime) / span));
+					return this.#clamp(current * Math.pow(ev.value / current, ratio));
+				}
+				current = ev.value;
+				currentTime = ev.time;
+				continue;
+			}
+
+			if (time < ev.time) {
+				break;
+			}
+
+			if (ev.kind === 'setValue') {
+				current = ev.value;
+				currentTime = ev.time;
+			} else if (ev.kind === 'setTarget') {
+				const nextEv = this.#events[i + 1];
+				const endT =
+					nextEv && nextEv.time < time ? nextEv.time : Math.max(time, ev.time);
+				const tc = ev.timeConstant ?? 0;
+				if (tc === 0) {
+					current = ev.value;
+				} else {
+					current =
+						ev.value + (current - ev.value) * Math.exp(-(endT - ev.time) / tc);
+				}
+				currentTime = endT;
+				if (time <= endT && (!nextEv || time < nextEv.time)) {
+					return this.#clamp(current);
+				}
+			} else if (ev.kind === 'setValueCurve' && ev.values && ev.duration) {
+				const endT = ev.time + ev.duration;
+				if (time <= endT) {
+					const norm = (time - ev.time) / ev.duration;
+					const scaled = norm * (ev.values.length - 1);
+					const lo = Math.floor(scaled);
+					const hi = Math.min(ev.values.length - 1, lo + 1);
+					const frac = scaled - lo;
+					return this.#clamp(
+						ev.values[lo] + (ev.values[hi] - ev.values[lo]) * frac,
+					);
+				}
+				current = ev.values[ev.values.length - 1];
+				currentTime = endT;
+			}
+		}
+
+		return this.#clamp(current);
+	}
+
+	#clamp(v: number): number {
+		if (v < this.minValue) return this.minValue;
+		if (v > this.maxValue) return this.maxValue;
+		return v;
+	}
+
+	#assertNonNegativeTime(t: number, label: string): void {
+		if (!Number.isFinite(t) || t < 0) {
+			throw new RangeError(`${label} must be a non-negative finite number`);
+		}
+	}
+
+	#insertEvent(event: ParamAutomationEvent): void {
+		let idx = this.#events.length;
+		while (idx > 0 && this.#events[idx - 1].time > event.time) {
+			idx -= 1;
+		}
+		this.#events.splice(idx, 0, event);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 3. WebAudio: AudioBuffer, PeriodicWave, and AudioNode graph
+// ---------------------------------------------------------------------------
+
+export type VirtualChannelCountMode = 'max' | 'clamped-max' | 'explicit';
+export type VirtualChannelInterpretation = 'speakers' | 'discrete';
+
+export interface VirtualAudioBufferOptions {
+	numberOfChannels?: number;
+	length: number;
+	sampleRate: number;
+}
+
+export class VirtualAudioBuffer {
+	readonly sampleRate: number;
+	readonly length: number;
+	readonly duration: number;
+	readonly numberOfChannels: number;
+	readonly #channels: Float32Array[];
+
+	constructor(options: VirtualAudioBufferOptions) {
+		const numberOfChannels = options.numberOfChannels ?? 1;
+		const length = Math.floor(options.length);
+		const sampleRate = Number(options.sampleRate);
+		if (
+			!Number.isInteger(numberOfChannels) ||
+			numberOfChannels < 1 ||
+			numberOfChannels > 32
+		) {
+			throw new VirtualAudioRtcDOMException(
+				'numberOfChannels must be between 1 and 32',
+				'NotSupportedError',
+			);
+		}
+		if (!Number.isFinite(length) || length < 1) {
+			throw new VirtualAudioRtcDOMException(
+				'length must be at least 1',
+				'NotSupportedError',
+			);
+		}
+		if (
+			!Number.isFinite(sampleRate) ||
+			sampleRate < 3000 ||
+			sampleRate > 768000
+		) {
+			throw new VirtualAudioRtcDOMException(
+				'sampleRate out of supported range',
+				'NotSupportedError',
+			);
+		}
+		this.numberOfChannels = numberOfChannels;
+		this.length = length;
+		this.sampleRate = sampleRate;
+		this.duration = length / sampleRate;
+		this.#channels = [];
+		for (let ch = 0; ch < numberOfChannels; ch++) {
+			this.#channels.push(new Float32Array(length));
+		}
+	}
+
+	getChannelData(channel: number): Float32Array {
+		if (channel < 0 || channel >= this.numberOfChannels) {
+			throw new VirtualAudioRtcDOMException(
+				`Channel index ${channel} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		return this.#channels[channel];
+	}
+
+	copyFromChannel(
+		destination: Float32Array,
+		channelNumber: number,
+		bufferOffset = 0,
+	): void {
+		const src = this.getChannelData(channelNumber);
+		const offset = Math.max(0, Math.floor(bufferOffset));
+		const count = Math.min(
+			destination.length,
+			Math.max(0, src.length - offset),
+		);
+		for (let i = 0; i < count; i++) {
+			destination[i] = src[offset + i];
+		}
+	}
+
+	copyToChannel(
+		source: Float32Array,
+		channelNumber: number,
+		bufferOffset = 0,
+	): void {
+		const dst = this.getChannelData(channelNumber);
+		const offset = Math.max(0, Math.floor(bufferOffset));
+		const count = Math.min(source.length, Math.max(0, dst.length - offset));
+		for (let i = 0; i < count; i++) {
+			dst[offset + i] = source[i];
+		}
+	}
+}
+
+export interface VirtualPeriodicWaveOptions {
+	real?: Float32Array | readonly number[];
+	imag?: Float32Array | readonly number[];
+	disableNormalization?: boolean;
+}
+
+export class VirtualPeriodicWave {
+	readonly _real: Float32Array;
+	readonly _imag: Float32Array;
+	readonly _disableNormalization: boolean;
+
+	constructor(
+		_context: VirtualBaseAudioContext,
+		options: VirtualPeriodicWaveOptions = {},
+	) {
+		const real = options.real
+			? Float32Array.from(options.real)
+			: new Float32Array([0, 0]);
+		const imag = options.imag
+			? Float32Array.from(options.imag)
+			: new Float32Array([0, 1]);
+		if (real.length !== imag.length || real.length < 2) {
+			throw new VirtualAudioRtcDOMException(
+				'PeriodicWave real and imag arrays must have the same length >= 2',
+				'IndexSizeError',
+			);
+		}
+		this._real = real;
+		this._imag = imag;
+		this._disableNormalization = Boolean(options.disableNormalization);
+	}
+}
+
+export interface VirtualAudioNodeOptions {
+	channelCount?: number;
+	channelCountMode?: VirtualChannelCountMode;
+	channelInterpretation?: VirtualChannelInterpretation;
+}
+
+export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
+	readonly context: VirtualBaseAudioContext;
+	readonly numberOfInputs: number;
+	readonly numberOfOutputs: number;
+	#channelCount = 2;
+	#channelCountMode: VirtualChannelCountMode = 'max';
+	#channelInterpretation: VirtualChannelInterpretation = 'speakers';
+
+	/** @internal */
+	readonly _inputNodes = new Set<VirtualAudioNode>();
+	/** @internal */
+	readonly _outputNodes = new Set<VirtualAudioNode>();
+	/** @internal */
+	readonly _outputParams = new Set<VirtualAudioParam>();
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		numberOfInputs: number,
+		numberOfOutputs: number,
+		options: VirtualAudioNodeOptions = {},
+	) {
+		super();
+		this.context = context;
+		this.numberOfInputs = numberOfInputs;
+		this.numberOfOutputs = numberOfOutputs;
+		if (options.channelCount !== undefined) {
+			this.channelCount = options.channelCount;
+		}
+		if (options.channelCountMode !== undefined) {
+			this.channelCountMode = options.channelCountMode;
+		}
+		if (options.channelInterpretation !== undefined) {
+			this.channelInterpretation = options.channelInterpretation;
+		}
+	}
+
+	get channelCount(): number {
+		return this.#channelCount;
+	}
+
+	set channelCount(value: number) {
+		const n = Math.floor(value);
+		if (!Number.isFinite(n) || n < 1 || n > 32) {
+			throw new VirtualAudioRtcDOMException(
+				'channelCount must be between 1 and 32',
+				'NotSupportedError',
+			);
+		}
+		this.#channelCount = n;
+	}
+
+	get channelCountMode(): VirtualChannelCountMode {
+		return this.#channelCountMode;
+	}
+
+	set channelCountMode(mode: VirtualChannelCountMode) {
+		if (mode !== 'max' && mode !== 'clamped-max' && mode !== 'explicit') {
+			throw new TypeError(`Invalid channelCountMode: ${String(mode)}`);
+		}
+		this.#channelCountMode = mode;
+	}
+
+	get channelInterpretation(): VirtualChannelInterpretation {
+		return this.#channelInterpretation;
+	}
+
+	set channelInterpretation(interp: VirtualChannelInterpretation) {
+		if (interp !== 'speakers' && interp !== 'discrete') {
+			throw new TypeError(`Invalid channelInterpretation: ${String(interp)}`);
+		}
+		this.#channelInterpretation = interp;
+	}
+
+	connect(
+		destinationNode: VirtualAudioNode,
+		output?: number,
+		input?: number,
+	): VirtualAudioNode;
+	connect(destinationParam: VirtualAudioParam, output?: number): void;
+	connect(
+		destination: VirtualAudioNode | VirtualAudioParam,
+		output = 0,
+		input = 0,
+	): VirtualAudioNode | void {
+		if (output < 0 || output >= this.numberOfOutputs) {
+			throw new VirtualAudioRtcDOMException(
+				`Output index ${output} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		if (destination instanceof VirtualAudioParam) {
+			this._outputParams.add(destination);
+			return;
+		}
+		if (destination.context !== this.context) {
+			throw new VirtualAudioRtcDOMException(
+				'Cannot connect AudioNodes from different AudioContexts',
+				'InvalidAccessError',
+			);
+		}
+		if (input < 0 || input >= destination.numberOfInputs) {
+			throw new VirtualAudioRtcDOMException(
+				`Input index ${input} out of bounds`,
+				'IndexSizeError',
+			);
+		}
+		this._outputNodes.add(destination);
+		destination._inputNodes.add(this);
+		return destination;
+	}
+
+	disconnect(): void;
+	disconnect(output: number): void;
+	disconnect(
+		destinationNode: VirtualAudioNode,
+		output?: number,
+		input?: number,
+	): void;
+	disconnect(destinationParam: VirtualAudioParam, output?: number): void;
+	disconnect(
+		destinationOrOutput?: VirtualAudioNode | VirtualAudioParam | number,
+	): void {
+		if (
+			destinationOrOutput === undefined ||
+			typeof destinationOrOutput === 'number'
+		) {
+			if (
+				typeof destinationOrOutput === 'number' &&
+				(destinationOrOutput < 0 || destinationOrOutput >= this.numberOfOutputs)
+			) {
+				throw new VirtualAudioRtcDOMException(
+					`Output index ${destinationOrOutput} out of bounds`,
+					'IndexSizeError',
+				);
+			}
+			for (const target of this._outputNodes) {
+				target._inputNodes.delete(this);
+			}
+			this._outputNodes.clear();
+			this._outputParams.clear();
+			return;
+		}
+		if (destinationOrOutput instanceof VirtualAudioParam) {
+			if (!this._outputParams.delete(destinationOrOutput)) {
+				throw new VirtualAudioRtcDOMException(
+					'Target AudioParam is not connected',
+					'InvalidAccessError',
+				);
+			}
+			return;
+		}
+		if (!this._outputNodes.delete(destinationOrOutput)) {
+			throw new VirtualAudioRtcDOMException(
+				'Target AudioNode is not connected',
+				'InvalidAccessError',
+			);
+		}
+		destinationOrOutput._inputNodes.delete(this);
+	}
+
+	/** @internal */
+	_renderInputs(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		const mix: Float32Array[] = [];
+		for (let ch = 0; ch < numChannels; ch++) {
+			mix.push(new Float32Array(length));
+		}
+		for (const inputNode of this._inputNodes) {
+			const rendered = inputNode._render(
+				numChannels,
+				length,
+				sampleRate,
+				startTime,
+				cache,
+				visiting,
+			);
+			const srcCount = rendered.length;
+			if (srcCount === 0) continue;
+			for (let ch = 0; ch < numChannels; ch++) {
+				const src = rendered[Math.min(ch, srcCount - 1)];
+				const dst = mix[ch];
+				for (let i = 0; i < length; i++) {
+					dst[i] += src[i];
+				}
+			}
+		}
+		return mix;
+	}
+
+	/** @internal */
+	_render(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		const cached = cache.get(this);
+		if (cached) return cached;
+		if (visiting.has(this)) {
+			const zeros: Float32Array[] = [];
+			for (let ch = 0; ch < numChannels; ch++) {
+				zeros.push(new Float32Array(length));
+			}
+			return zeros;
+		}
+		visiting.add(this);
+		const out = this._process(
+			numChannels,
+			length,
+			sampleRate,
+			startTime,
+			cache,
+			visiting,
+		);
+		visiting.delete(this);
+		cache.set(this, out);
+		return out;
+	}
+
+	/** @internal */
+	protected _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		return this._renderInputs(
+			numChannels,
+			length,
+			sampleRate,
+			startTime,
+			cache,
+			visiting,
+		);
+	}
+}
+
+export class VirtualAudioDestinationNode extends VirtualAudioNode {
+	readonly maxChannelCount: number;
+
+	constructor(context: VirtualBaseAudioContext, maxChannelCount = 2) {
+		super(context, 1, 0, {
+			channelCount: maxChannelCount,
+			channelCountMode: 'explicit',
+		});
+		this.maxChannelCount = maxChannelCount;
+	}
+}
+
+export interface VirtualGainOptions extends VirtualAudioNodeOptions {
+	gain?: number;
+}
+
+export class VirtualGainNode extends VirtualAudioNode {
+	readonly gain: VirtualAudioParam;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualGainOptions = {},
+	) {
+		super(context, 1, 1, options);
+		this.gain = new VirtualAudioParam(
+			options.gain ?? 1,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+		);
+	}
+
+	protected override _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		const inputs = this._renderInputs(
+			numChannels,
+			length,
+			sampleRate,
+			startTime,
+			cache,
+			visiting,
+		);
+		for (let i = 0; i < length; i++) {
+			const g = this.gain._getValueAtTime(startTime + i / sampleRate);
+			for (let ch = 0; ch < numChannels; ch++) {
+				inputs[ch][i] *= g;
+			}
+		}
+		return inputs;
+	}
+}
+
+export class VirtualAudioScheduledSourceNode extends VirtualAudioNode {
+	onended: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	protected _started = false;
+	protected _startTime = 0;
+	protected _stopTime = Infinity;
+	protected _endedDispatched = false;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualAudioNodeOptions = {},
+	) {
+		super(context, 0, 1, options);
+	}
+
+	start(when = 0): void {
+		if (this._started) {
+			throw new VirtualAudioRtcDOMException(
+				'Cannot call start more than once',
+				'InvalidStateError',
+			);
+		}
+		if (!Number.isFinite(when) || when < 0) {
+			throw new RangeError('start time must be non-negative');
+		}
+		this._started = true;
+		this._startTime = when;
+		this.context._registerSource(this);
+	}
+
+	stop(when = 0): void {
+		if (!this._started) {
+			throw new VirtualAudioRtcDOMException(
+				'Cannot call stop without calling start first',
+				'InvalidStateError',
+			);
+		}
+		if (!Number.isFinite(when) || when < 0) {
+			throw new RangeError('stop time must be non-negative');
+		}
+		this._stopTime = when;
+	}
+
+	/** @internal */
+	_notifyRenderEnd(endTime: number): void {
+		if (this._started && !this._endedDispatched && this._stopTime <= endTime) {
+			this._endedDispatched = true;
+			this.dispatchEvent(new VirtualAudioRtcEvent('ended'));
+		}
+	}
+}
+
+export type VirtualOscillatorType =
+	'sine' | 'square' | 'sawtooth' | 'triangle' | 'custom';
+
+export interface VirtualOscillatorOptions extends VirtualAudioNodeOptions {
+	type?: VirtualOscillatorType;
+	frequency?: number;
+	detune?: number;
+	periodicWave?: VirtualPeriodicWave;
+}
+
+export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
+	#type: VirtualOscillatorType = 'sine';
+	#periodicWave: VirtualPeriodicWave | null = null;
+	readonly frequency: VirtualAudioParam;
+	readonly detune: VirtualAudioParam;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualOscillatorOptions = {},
+	) {
+		super(context, options);
+		const nyquist = context.sampleRate / 2;
+		this.frequency = new VirtualAudioParam(
+			options.frequency ?? 440,
+			-nyquist,
+			nyquist,
+		);
+		this.detune = new VirtualAudioParam(options.detune ?? 0, -153600, 153600);
+		if (options.periodicWave) {
+			this.setPeriodicWave(options.periodicWave);
+		} else if (options.type) {
+			this.type = options.type;
+		}
+	}
+
+	get type(): VirtualOscillatorType {
+		return this.#type;
+	}
+
+	set type(value: VirtualOscillatorType) {
+		if (value === 'custom') {
+			throw new VirtualAudioRtcDOMException(
+				'Use setPeriodicWave to set custom oscillator type',
+				'InvalidStateError',
+			);
+		}
+		if (
+			value !== 'sine' &&
+			value !== 'square' &&
+			value !== 'sawtooth' &&
+			value !== 'triangle'
+		) {
+			throw new TypeError(`Invalid oscillator type: ${String(value)}`);
+		}
+		this.#type = value;
+		this.#periodicWave = null;
+	}
+
+	setPeriodicWave(periodicWave: VirtualPeriodicWave): void {
+		this.#periodicWave = periodicWave;
+		this.#type = 'custom';
+	}
+
+	protected override _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+	): Float32Array[] {
+		const out: Float32Array[] = [];
+		for (let ch = 0; ch < numChannels; ch++) {
+			out.push(new Float32Array(length));
+		}
+		if (!this._started) {
+			return out;
+		}
+
+		const twoPi = 2 * Math.PI;
+		let phase = 0;
+		const mono = out[0];
+
+		for (let i = 0; i < length; i++) {
+			const t = startTime + i / sampleRate;
+			if (t < this._startTime || t >= this._stopTime) {
+				continue;
+			}
+			const freq =
+				this.frequency._getValueAtTime(t) *
+				Math.pow(2, this.detune._getValueAtTime(t) / 1200);
+			let sample = 0;
+
+			switch (this.#type) {
+				case 'sine':
+					sample = Math.sin(phase);
+					break;
+				case 'square':
+					sample = Math.sin(phase) >= 0 ? 1 : -1;
+					break;
+				case 'sawtooth': {
+					const cyc = (phase / twoPi) % 1;
+					const norm = cyc < 0 ? cyc + 1 : cyc;
+					sample = 2 * norm - 1;
+					break;
+				}
+				case 'triangle': {
+					const cyc = (phase / twoPi) % 1;
+					const norm = cyc < 0 ? cyc + 1 : cyc;
+					sample =
+						norm < 0.25 ? 4 * norm : norm < 0.75 ? 2 - 4 * norm : 4 * norm - 4;
+					break;
+				}
+				case 'custom': {
+					if (this.#periodicWave) {
+						const real = this.#periodicWave._real;
+						const imag = this.#periodicWave._imag;
+						let sum = 0;
+						for (let k = 1; k < real.length; k++) {
+							sum +=
+								real[k] * Math.cos(k * phase) + imag[k] * Math.sin(k * phase);
+						}
+						sample = sum;
+					}
+					break;
+				}
+			}
+
+			mono[i] = sample;
+			phase += (twoPi * freq) / sampleRate;
+		}
+
+		for (let ch = 1; ch < numChannels; ch++) {
+			out[ch].set(mono);
+		}
+		return out;
+	}
+}
+
+export interface VirtualAudioBufferSourceOptions extends VirtualAudioNodeOptions {
+	buffer?: VirtualAudioBuffer | null;
+	detune?: number;
+	loop?: boolean;
+	loopEnd?: number;
+	loopStart?: number;
+	playbackRate?: number;
+}
+
+export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNode {
+	buffer: VirtualAudioBuffer | null = null;
+	readonly playbackRate: VirtualAudioParam;
+	readonly detune: VirtualAudioParam;
+	loop = false;
+	loopStart = 0;
+	loopEnd = 0;
+
+	#offset = 0;
+	#duration: number | undefined = undefined;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualAudioBufferSourceOptions = {},
+	) {
+		super(context, options);
+		this.buffer = options.buffer ?? null;
+		this.playbackRate = new VirtualAudioParam(
+			options.playbackRate ?? 1,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+		);
+		this.detune = new VirtualAudioParam(options.detune ?? 0, -153600, 153600);
+		this.loop = Boolean(options.loop);
+		this.loopStart = options.loopStart ?? 0;
+		this.loopEnd = options.loopEnd ?? 0;
+	}
+
+	override start(when = 0, offset = 0, duration?: number): void {
+		if (!Number.isFinite(offset) || offset < 0) {
+			throw new RangeError('offset must be non-negative');
+		}
+		if (
+			duration !== undefined &&
+			(!Number.isFinite(duration) || duration < 0)
+		) {
+			throw new RangeError('duration must be non-negative');
+		}
+		super.start(when);
+		this.#offset = offset;
+		this.#duration = duration;
+	}
+
+	protected override _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+	): Float32Array[] {
+		const out: Float32Array[] = [];
+		for (let ch = 0; ch < numChannels; ch++) {
+			out.push(new Float32Array(length));
+		}
+		if (!this._started || !this.buffer) {
+			return out;
+		}
+
+		const buf = this.buffer;
+		const bufLen = buf.length;
+		const rateScale = buf.sampleRate / sampleRate;
+		const maxStop =
+			this.#duration !== undefined
+				? Math.min(this._stopTime, this._startTime + this.#duration)
+				: this._stopTime;
+
+		const loopStartIdx = Math.max(
+			0,
+			Math.min(bufLen, this.loopStart * buf.sampleRate),
+		);
+		const loopEndIdx =
+			this.loopEnd > this.loopStart && this.loopEnd <= buf.duration
+				? this.loopEnd * buf.sampleRate
+				: bufLen;
+		const loopSpan = loopEndIdx - loopStartIdx;
+
+		let readPos = this.#offset * buf.sampleRate;
+
+		for (let i = 0; i < length; i++) {
+			const t = startTime + i / sampleRate;
+			if (t < this._startTime || t >= maxStop) {
+				continue;
+			}
+			if (readPos >= bufLen) {
+				if (this.loop && loopSpan > 0) {
+					readPos = loopStartIdx + ((readPos - loopStartIdx) % loopSpan);
+				} else {
+					break;
+				}
+			}
+
+			const idx0 = Math.floor(readPos);
+			const frac = readPos - idx0;
+			const idx1 =
+				idx0 + 1 < bufLen
+					? idx0 + 1
+					: this.loop && loopSpan > 0
+						? Math.floor(loopStartIdx)
+						: idx0;
+
+			for (let ch = 0; ch < numChannels; ch++) {
+				const srcCh = buf.getChannelData(
+					Math.min(ch, buf.numberOfChannels - 1),
+				);
+				const s0 = srcCh[idx0] ?? 0;
+				const s1 = srcCh[idx1] ?? 0;
+				out[ch][i] = s0 + (s1 - s0) * frac;
+			}
+
+			const step =
+				this.playbackRate._getValueAtTime(t) *
+				Math.pow(2, this.detune._getValueAtTime(t) / 1200) *
+				rateScale;
+			readPos += step;
+			if (this.loop && loopSpan > 0 && readPos >= loopEndIdx) {
+				readPos = loopStartIdx + ((readPos - loopStartIdx) % loopSpan);
+			}
+		}
+
+		return out;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 4. WebAudio: VirtualAnalyserNode (real radix-2 FFT + Blackman window)
+// ---------------------------------------------------------------------------
+
+function isPowerOfTwo(n: number): boolean {
+	return n >= 32 && n <= 32768 && (n & (n - 1)) === 0;
+}
+
+function computeFftMagnitudes(timeDomain: Float32Array): Float32Array {
+	const n = timeDomain.length;
+	const real = new Float64Array(n);
+	const imag = new Float64Array(n);
+
+	// Blackman window (alpha = 0.16 per WebAudio spec)
+	const a0 = 0.42;
+	const a1 = 0.5;
+	const a2 = 0.08;
+	const denom = Math.max(1, n - 1);
+	for (let i = 0; i < n; i++) {
+		const w =
+			a0 -
+			a1 * Math.cos((2 * Math.PI * i) / denom) +
+			a2 * Math.cos((4 * Math.PI * i) / denom);
+		real[i] = timeDomain[i] * w;
+	}
+
+	// Bit-reversal permutation
+	let j = 0;
+	for (let i = 0; i < n; i++) {
+		if (i < j) {
+			const tr = real[i];
+			real[i] = real[j];
+			real[j] = tr;
+		}
+		let bit = n >> 1;
+		while (j >= bit && bit > 0) {
+			j -= bit;
+			bit >>= 1;
+		}
+		j += bit;
+	}
+
+	// Cooley-Tukey radix-2 DIT FFT
+	for (let size = 2; size <= n; size <<= 1) {
+		const half = size >> 1;
+		const angleStep = (-2 * Math.PI) / size;
+		for (let start = 0; start < n; start += size) {
+			for (let k = 0; k < half; k++) {
+				const angle = angleStep * k;
+				const wr = Math.cos(angle);
+				const wi = Math.sin(angle);
+				const evenIdx = start + k;
+				const oddIdx = evenIdx + half;
+				const tr = wr * real[oddIdx] - wi * imag[oddIdx];
+				const ti = wr * imag[oddIdx] + wi * real[oddIdx];
+				real[oddIdx] = real[evenIdx] - tr;
+				imag[oddIdx] = imag[evenIdx] - ti;
+				real[evenIdx] += tr;
+				imag[evenIdx] += ti;
+			}
+		}
+	}
+
+	const bins = n >> 1;
+	const mags = new Float32Array(bins);
+	for (let i = 0; i < bins; i++) {
+		mags[i] = Math.hypot(real[i], imag[i]) / n;
+	}
+	return mags;
+}
+
+export interface VirtualAnalyserOptions extends VirtualAudioNodeOptions {
+	fftSize?: number;
+	maxDecibels?: number;
+	minDecibels?: number;
+	smoothingTimeConstant?: number;
+}
+
+export class VirtualAnalyserNode extends VirtualAudioNode {
+	#fftSize = 2048;
+	#minDecibels = -100;
+	#maxDecibels = -30;
+	#smoothingTimeConstant = 0.8;
+	#ringBuffer = new Float32Array(2048);
+	#hasCaptured = false;
+	#prevMagnitudes: Float32Array | null = null;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualAnalyserOptions = {},
+	) {
+		super(context, 1, 1, options);
+		if (options.fftSize !== undefined) {
+			this.fftSize = options.fftSize;
+		}
+		if (
+			options.minDecibels !== undefined &&
+			options.maxDecibels !== undefined
+		) {
+			if (options.minDecibels >= options.maxDecibels) {
+				throw new VirtualAudioRtcDOMException(
+					'minDecibels must be less than maxDecibels',
+					'IndexSizeError',
+				);
+			}
+			this.#minDecibels = options.minDecibels;
+			this.#maxDecibels = options.maxDecibels;
+		} else {
+			if (options.minDecibels !== undefined) {
+				this.minDecibels = options.minDecibels;
+			}
+			if (options.maxDecibels !== undefined) {
+				this.maxDecibels = options.maxDecibels;
+			}
+		}
+		if (options.smoothingTimeConstant !== undefined) {
+			this.smoothingTimeConstant = options.smoothingTimeConstant;
+		}
+	}
+
+	get fftSize(): number {
+		return this.#fftSize;
+	}
+
+	set fftSize(value: number) {
+		const n = Math.floor(value);
+		if (!isPowerOfTwo(n)) {
+			throw new VirtualAudioRtcDOMException(
+				'fftSize must be a power of 2 between 32 and 32768',
+				'IndexSizeError',
+			);
+		}
+		if (n !== this.#fftSize) {
+			this.#fftSize = n;
+			this.#ringBuffer = new Float32Array(n);
+			this.#hasCaptured = false;
+			this.#prevMagnitudes = null;
+		}
+	}
+
+	get frequencyBinCount(): number {
+		return this.#fftSize >> 1;
+	}
+
+	get minDecibels(): number {
+		return this.#minDecibels;
+	}
+
+	set minDecibels(value: number) {
+		if (!Number.isFinite(value) || value >= this.#maxDecibels) {
+			throw new VirtualAudioRtcDOMException(
+				'minDecibels must be less than maxDecibels',
+				'IndexSizeError',
+			);
+		}
+		this.#minDecibels = value;
+	}
+
+	get maxDecibels(): number {
+		return this.#maxDecibels;
+	}
+
+	set maxDecibels(value: number) {
+		if (!Number.isFinite(value) || value <= this.#minDecibels) {
+			throw new VirtualAudioRtcDOMException(
+				'maxDecibels must be greater than minDecibels',
+				'IndexSizeError',
+			);
+		}
+		this.#maxDecibels = value;
+	}
+
+	get smoothingTimeConstant(): number {
+		return this.#smoothingTimeConstant;
+	}
+
+	set smoothingTimeConstant(value: number) {
+		if (!Number.isFinite(value) || value < 0 || value > 1) {
+			throw new VirtualAudioRtcDOMException(
+				'smoothingTimeConstant must be in [0, 1]',
+				'IndexSizeError',
+			);
+		}
+		this.#smoothingTimeConstant = value;
+	}
+
+	getFloatTimeDomainData(array: Float32Array): void {
+		this.#ensureSamples();
+		const count = Math.min(array.length, this.#fftSize);
+		for (let i = 0; i < count; i++) {
+			array[i] = this.#ringBuffer[i];
+		}
+	}
+
+	getByteTimeDomainData(array: Uint8Array): void {
+		this.#ensureSamples();
+		const count = Math.min(array.length, this.#fftSize);
+		for (let i = 0; i < count; i++) {
+			const scaled = Math.floor(128 * (this.#ringBuffer[i] + 1));
+			array[i] = Math.max(0, Math.min(255, scaled));
+		}
+	}
+
+	getFloatFrequencyData(array: Float32Array): void {
+		const mags = this.#computeSmoothedMagnitudes();
+		const count = Math.min(array.length, mags.length);
+		for (let i = 0; i < count; i++) {
+			const mag = mags[i];
+			array[i] = mag > 0 ? 20 * Math.log10(mag) : -Infinity;
+		}
+	}
+
+	getByteFrequencyData(array: Uint8Array): void {
+		const mags = this.#computeSmoothedMagnitudes();
+		const count = Math.min(array.length, mags.length);
+		const range = this.#maxDecibels - this.#minDecibels;
+		for (let i = 0; i < count; i++) {
+			const mag = mags[i];
+			const db = mag > 0 ? 20 * Math.log10(mag) : -Infinity;
+			if (db <= this.#minDecibels || !Number.isFinite(db)) {
+				array[i] = 0;
+			} else if (db >= this.#maxDecibels) {
+				array[i] = 255;
+			} else {
+				array[i] = Math.floor((255 * (db - this.#minDecibels)) / range);
+			}
+		}
+	}
+
+	protected override _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		const inputs = this._renderInputs(
+			numChannels,
+			length,
+			sampleRate,
+			startTime,
+			cache,
+			visiting,
+		);
+		this.#captureFromChannels(inputs, length);
+		return inputs;
+	}
+
+	#captureFromChannels(channels: Float32Array[], length: number): void {
+		const n = this.#fftSize;
+		const numCh = channels.length;
+		if (numCh === 0 || length === 0) return;
+
+		if (length >= n) {
+			const offset = length - n;
+			for (let i = 0; i < n; i++) {
+				let sum = 0;
+				for (let ch = 0; ch < numCh; ch++) {
+					sum += channels[ch][offset + i];
+				}
+				this.#ringBuffer[i] = sum / numCh;
+			}
+		} else {
+			this.#ringBuffer.copyWithin(0, length);
+			const dstStart = n - length;
+			for (let i = 0; i < length; i++) {
+				let sum = 0;
+				for (let ch = 0; ch < numCh; ch++) {
+					sum += channels[ch][i];
+				}
+				this.#ringBuffer[dstStart + i] = sum / numCh;
+			}
+		}
+		this.#hasCaptured = true;
+	}
+
+	#ensureSamples(): void {
+		if (!this.#hasCaptured && this._inputNodes.size > 0) {
+			const cache = new Map<VirtualAudioNode, Float32Array[]>();
+			const visiting = new Set<VirtualAudioNode>();
+			const channels = this._renderInputs(
+				1,
+				this.#fftSize,
+				this.context.sampleRate,
+				this.context.currentTime,
+				cache,
+				visiting,
+			);
+			this.#captureFromChannels(channels, this.#fftSize);
+		}
+	}
+
+	#computeSmoothedMagnitudes(): Float32Array {
+		this.#ensureSamples();
+		const current = computeFftMagnitudes(this.#ringBuffer);
+		if (
+			!this.#prevMagnitudes ||
+			this.#prevMagnitudes.length !== current.length
+		) {
+			this.#prevMagnitudes = current;
+			return current;
+		}
+		const alpha = this.#smoothingTimeConstant;
+		const out = new Float32Array(current.length);
+		for (let i = 0; i < current.length; i++) {
+			out[i] = alpha * this.#prevMagnitudes[i] + (1 - alpha) * current[i];
+		}
+		this.#prevMagnitudes = out;
+		return out;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 5. WebAudio: VirtualBiquadFilterNode
+// ---------------------------------------------------------------------------
+
+export type VirtualBiquadFilterType =
+	| 'lowpass'
+	| 'highpass'
+	| 'bandpass'
+	| 'lowshelf'
+	| 'highshelf'
+	| 'peaking'
+	| 'notch'
+	| 'allpass';
+
+export interface VirtualBiquadFilterOptions extends VirtualAudioNodeOptions {
+	type?: VirtualBiquadFilterType;
+	Q?: number;
+	detune?: number;
+	frequency?: number;
+	gain?: number;
+}
+
+interface BiquadCoeffs {
+	b0: number;
+	b1: number;
+	b2: number;
+	a1: number;
+	a2: number;
+}
+
+function computeBiquadCoeffs(
+	type: VirtualBiquadFilterType,
+	freqHz: number,
+	sampleRate: number,
+	q: number,
+	gainDb: number,
+): BiquadCoeffs {
+	const nyquist = sampleRate / 2;
+	const clampedFreq = Math.max(1e-3, Math.min(nyquist - 1e-3, freqHz));
+	const w0 = (2 * Math.PI * clampedFreq) / sampleRate;
+	const cosW0 = Math.cos(w0);
+	const sinW0 = Math.sin(w0);
+	const safeQ = Math.max(1e-4, q);
+	const alpha = sinW0 / (2 * safeQ);
+	const a = Math.pow(10, gainDb / 40);
+
+	let b0 = 1;
+	let b1 = 0;
+	let b2 = 0;
+	let a0 = 1;
+	let a1 = 0;
+	let a2 = 0;
+
+	switch (type) {
+		case 'lowpass':
+			b0 = (1 - cosW0) / 2;
+			b1 = 1 - cosW0;
+			b2 = (1 - cosW0) / 2;
+			a0 = 1 + alpha;
+			a1 = -2 * cosW0;
+			a2 = 1 - alpha;
+			break;
+		case 'highpass':
+			b0 = (1 + cosW0) / 2;
+			b1 = -(1 + cosW0);
+			b2 = (1 + cosW0) / 2;
+			a0 = 1 + alpha;
+			a1 = -2 * cosW0;
+			a2 = 1 - alpha;
+			break;
+		case 'bandpass':
+			b0 = alpha;
+			b1 = 0;
+			b2 = -alpha;
+			a0 = 1 + alpha;
+			a1 = -2 * cosW0;
+			a2 = 1 - alpha;
+			break;
+		case 'notch':
+			b0 = 1;
+			b1 = -2 * cosW0;
+			b2 = 1;
+			a0 = 1 + alpha;
+			a1 = -2 * cosW0;
+			a2 = 1 - alpha;
+			break;
+		case 'allpass':
+			b0 = 1 - alpha;
+			b1 = -2 * cosW0;
+			b2 = 1 + alpha;
+			a0 = 1 + alpha;
+			a1 = -2 * cosW0;
+			a2 = 1 - alpha;
+			break;
+		case 'peaking':
+			b0 = 1 + alpha * a;
+			b1 = -2 * cosW0;
+			b2 = 1 - alpha * a;
+			a0 = 1 + alpha / a;
+			a1 = -2 * cosW0;
+			a2 = 1 - alpha / a;
+			break;
+		case 'lowshelf': {
+			const shelfAlpha = (sinW0 / 2) * Math.sqrt(2);
+			const twoSqrtA = 2 * Math.sqrt(a) * shelfAlpha;
+			b0 = a * (a + 1 - (a - 1) * cosW0 + twoSqrtA);
+			b1 = 2 * a * (a - 1 - (a + 1) * cosW0);
+			b2 = a * (a + 1 - (a - 1) * cosW0 - twoSqrtA);
+			a0 = a + 1 + (a - 1) * cosW0 + twoSqrtA;
+			a1 = -2 * (a - 1 + (a + 1) * cosW0);
+			a2 = a + 1 + (a - 1) * cosW0 - twoSqrtA;
+			break;
+		}
+		case 'highshelf': {
+			const shelfAlpha = (sinW0 / 2) * Math.sqrt(2);
+			const twoSqrtA = 2 * Math.sqrt(a) * shelfAlpha;
+			b0 = a * (a + 1 + (a - 1) * cosW0 + twoSqrtA);
+			b1 = -2 * a * (a - 1 + (a + 1) * cosW0);
+			b2 = a * (a + 1 + (a - 1) * cosW0 - twoSqrtA);
+			a0 = a + 1 - (a - 1) * cosW0 + twoSqrtA;
+			a1 = 2 * (a - 1 - (a + 1) * cosW0);
+			a2 = a + 1 - (a - 1) * cosW0 - twoSqrtA;
+			break;
+		}
+	}
+
+	return {
+		b0: b0 / a0,
+		b1: b1 / a0,
+		b2: b2 / a0,
+		a1: a1 / a0,
+		a2: a2 / a0,
+	};
+}
+
+export class VirtualBiquadFilterNode extends VirtualAudioNode {
+	#type: VirtualBiquadFilterType = 'lowpass';
+	readonly frequency: VirtualAudioParam;
+	readonly detune: VirtualAudioParam;
+	readonly Q: VirtualAudioParam;
+	readonly gain: VirtualAudioParam;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualBiquadFilterOptions = {},
+	) {
+		super(context, 1, 1, options);
+		if (options.type) {
+			this.type = options.type;
+		}
+		this.frequency = new VirtualAudioParam(
+			options.frequency ?? 350,
+			10,
+			context.sampleRate / 2,
+		);
+		this.detune = new VirtualAudioParam(options.detune ?? 0, -153600, 153600);
+		this.Q = new VirtualAudioParam(options.Q ?? 1, -FLOAT32_MAX, FLOAT32_MAX);
+		this.gain = new VirtualAudioParam(options.gain ?? 0, -40, 40);
+	}
+
+	get type(): VirtualBiquadFilterType {
+		return this.#type;
+	}
+
+	set type(value: VirtualBiquadFilterType) {
+		const valid: VirtualBiquadFilterType[] = [
+			'lowpass',
+			'highpass',
+			'bandpass',
+			'lowshelf',
+			'highshelf',
+			'peaking',
+			'notch',
+			'allpass',
+		];
+		if (!valid.includes(value)) {
+			throw new TypeError(`Invalid BiquadFilterType: ${String(value)}`);
+		}
+		this.#type = value;
+	}
+
+	getFrequencyResponse(
+		frequencyHz: Float32Array,
+		magResponse: Float32Array,
+		phaseResponse: Float32Array,
+	): void {
+		if (
+			frequencyHz.length !== magResponse.length ||
+			frequencyHz.length !== phaseResponse.length
+		) {
+			throw new VirtualAudioRtcDOMException(
+				'frequencyHz, magResponse, and phaseResponse must have equal length',
+				'InvalidAccessError',
+			);
+		}
+		const effectiveFreq =
+			this.frequency.value * Math.pow(2, this.detune.value / 1200);
+		const coeffs = computeBiquadCoeffs(
+			this.#type,
+			effectiveFreq,
+			this.context.sampleRate,
+			this.Q.value,
+			this.gain.value,
+		);
+
+		for (let i = 0; i < frequencyHz.length; i++) {
+			const f = frequencyHz[i];
+			const w = (2 * Math.PI * f) / this.context.sampleRate;
+			const cos1 = Math.cos(-w);
+			const sin1 = Math.sin(-w);
+			const cos2 = Math.cos(-2 * w);
+			const sin2 = Math.sin(-2 * w);
+
+			const numR = coeffs.b0 + coeffs.b1 * cos1 + coeffs.b2 * cos2;
+			const numI = coeffs.b1 * sin1 + coeffs.b2 * sin2;
+			const denR = 1 + coeffs.a1 * cos1 + coeffs.a2 * cos2;
+			const denI = coeffs.a1 * sin1 + coeffs.a2 * sin2;
+
+			const denMagSq = denR * denR + denI * denI;
+			if (denMagSq === 0) {
+				magResponse[i] = 0;
+				phaseResponse[i] = 0;
+				continue;
+			}
+			const hr = (numR * denR + numI * denI) / denMagSq;
+			const hi = (numI * denR - numR * denI) / denMagSq;
+			magResponse[i] = Math.hypot(hr, hi);
+			phaseResponse[i] = Math.atan2(hi, hr);
+		}
+	}
+
+	protected override _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		const inputs = this._renderInputs(
+			numChannels,
+			length,
+			sampleRate,
+			startTime,
+			cache,
+			visiting,
+		);
+		const out: Float32Array[] = [];
+		for (let ch = 0; ch < numChannels; ch++) {
+			const src = inputs[ch];
+			const dst = new Float32Array(length);
+			let x1 = 0;
+			let x2 = 0;
+			let y1 = 0;
+			let y2 = 0;
+			for (let i = 0; i < length; i++) {
+				const t = startTime + i / sampleRate;
+				const f =
+					this.frequency._getValueAtTime(t) *
+					Math.pow(2, this.detune._getValueAtTime(t) / 1200);
+				const c = computeBiquadCoeffs(
+					this.#type,
+					f,
+					sampleRate,
+					this.Q._getValueAtTime(t),
+					this.gain._getValueAtTime(t),
+				);
+				const x0 = src[i];
+				const y0 = c.b0 * x0 + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+				dst[i] = y0;
+				x2 = x1;
+				x1 = x0;
+				y2 = y1;
+				y1 = y0;
+			}
+			out.push(dst);
+		}
+		return out;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 6. WebAudio: BaseAudioContext, AudioContext, OfflineAudioContext
+// ---------------------------------------------------------------------------
+
+export type VirtualAudioContextState = 'suspended' | 'running' | 'closed';
+
+export class VirtualOfflineAudioCompletionEvent extends VirtualAudioRtcEvent {
+	readonly renderedBuffer: VirtualAudioBuffer;
+
+	constructor(renderedBuffer: VirtualAudioBuffer) {
+		super('complete');
+		this.renderedBuffer = renderedBuffer;
+	}
+}
+
+function tryDecodePcmWav(arrayBuffer: ArrayBuffer): VirtualAudioBuffer | null {
+	if (arrayBuffer.byteLength < 44) return null;
+	const view = new DataView(arrayBuffer);
+	const riff =
+		String.fromCharCode(
+			view.getUint8(0),
+			view.getUint8(1),
+			view.getUint8(2),
+			view.getUint8(3),
+		) === 'RIFF';
+	const wave =
+		String.fromCharCode(
+			view.getUint8(8),
+			view.getUint8(9),
+			view.getUint8(10),
+			view.getUint8(11),
+		) === 'WAVE';
+	if (!riff || !wave) return null;
+
+	let offset = 12;
+	let numChannels = 1;
+	let sampleRate = 44100;
+	let bitsPerSample = 16;
+	let dataOffset = -1;
+	let dataSize = 0;
+
+	while (offset + 8 <= arrayBuffer.byteLength) {
+		const chunkId = String.fromCharCode(
+			view.getUint8(offset),
+			view.getUint8(offset + 1),
+			view.getUint8(offset + 2),
+			view.getUint8(offset + 3),
+		);
+		const chunkSize = view.getUint32(offset + 4, true);
+		const bodyStart = offset + 8;
+		if (chunkId === 'fmt ' && chunkSize >= 16) {
+			numChannels = view.getUint16(bodyStart + 2, true);
+			sampleRate = view.getUint32(bodyStart + 4, true);
+			bitsPerSample = view.getUint16(bodyStart + 14, true);
+		} else if (chunkId === 'data') {
+			dataOffset = bodyStart;
+			dataSize = Math.min(chunkSize, arrayBuffer.byteLength - bodyStart);
+			break;
+		}
+		offset = bodyStart + chunkSize + (chunkSize % 2);
+	}
+
+	if (dataOffset < 0 || numChannels < 1 || bitsPerSample < 8) return null;
+	const bytesPerSample = bitsPerSample / 8;
+	const totalFrames = Math.floor(dataSize / (numChannels * bytesPerSample));
+	if (totalFrames < 1) return null;
+
+	const buffer = new VirtualAudioBuffer({
+		numberOfChannels: numChannels,
+		length: totalFrames,
+		sampleRate,
+	});
+	let pos = dataOffset;
+	for (let frame = 0; frame < totalFrames; frame++) {
+		for (let ch = 0; ch < numChannels; ch++) {
+			let sample = 0;
+			if (bitsPerSample === 8) {
+				sample = (view.getUint8(pos) - 128) / 128;
+				pos += 1;
+			} else if (bitsPerSample === 16) {
+				sample = view.getInt16(pos, true) / 32768;
+				pos += 2;
+			} else if (bitsPerSample === 32) {
+				sample = view.getFloat32(pos, true);
+				pos += 4;
+			}
+			buffer.getChannelData(ch)[frame] = sample;
+		}
+	}
+	return buffer;
+}
+
+export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
+	readonly destination: VirtualAudioDestinationNode;
+	readonly sampleRate: number;
+	onstatechange: ((event: VirtualAudioRtcEvent) => void) | null = null;
+
+	protected _state: VirtualAudioContextState = 'suspended';
+	protected _currentTime = 0;
+	readonly #sources = new Set<VirtualAudioScheduledSourceNode>();
+
+	constructor(sampleRate = 44100, maxChannelCount = 2) {
+		super();
+		if (
+			!Number.isFinite(sampleRate) ||
+			sampleRate < 3000 ||
+			sampleRate > 768000
+		) {
+			throw new VirtualAudioRtcDOMException(
+				'sampleRate out of supported range',
+				'NotSupportedError',
+			);
+		}
+		this.sampleRate = sampleRate;
+		this.destination = new VirtualAudioDestinationNode(this, maxChannelCount);
+	}
+
+	get state(): VirtualAudioContextState {
+		return this._state;
+	}
+
+	get currentTime(): number {
+		return this._currentTime;
+	}
+
+	createBuffer(
+		numberOfChannels: number,
+		length: number,
+		sampleRate: number,
+	): VirtualAudioBuffer {
+		return new VirtualAudioBuffer({ numberOfChannels, length, sampleRate });
+	}
+
+	createBufferSource(): VirtualAudioBufferSourceNode {
+		return new VirtualAudioBufferSourceNode(this);
+	}
+
+	createGain(): VirtualGainNode {
+		return new VirtualGainNode(this);
+	}
+
+	createOscillator(): VirtualOscillatorNode {
+		return new VirtualOscillatorNode(this);
+	}
+
+	createAnalyser(): VirtualAnalyserNode {
+		return new VirtualAnalyserNode(this);
+	}
+
+	createBiquadFilter(): VirtualBiquadFilterNode {
+		return new VirtualBiquadFilterNode(this);
+	}
+
+	createPeriodicWave(
+		real: Float32Array | readonly number[],
+		imag: Float32Array | readonly number[],
+		constraints?: { disableNormalization?: boolean },
+	): VirtualPeriodicWave {
+		return new VirtualPeriodicWave(this, {
+			real,
+			imag,
+			disableNormalization: constraints?.disableNormalization,
+		});
+	}
+
+	async decodeAudioData(
+		audioData: ArrayBuffer,
+		successCallback?: (decodedData: VirtualAudioBuffer) => void,
+		errorCallback?: (error: Error) => void,
+	): Promise<VirtualAudioBuffer> {
+		if (!(audioData instanceof ArrayBuffer) || audioData.byteLength === 0) {
+			const err = new VirtualAudioRtcDOMException(
+				'Unable to decode empty audio data',
+				'EncodingError',
+			);
+			errorCallback?.(err);
+			throw err;
+		}
+		const wav = tryDecodePcmWav(audioData);
+		const decoded =
+			wav ??
+			new VirtualAudioBuffer({
+				numberOfChannels: 1,
+				length: Math.max(1, Math.min(this.sampleRate, audioData.byteLength)),
+				sampleRate: this.sampleRate,
+			});
+		successCallback?.(decoded);
+		return decoded;
+	}
+
+	/** @internal */
+	_registerSource(source: VirtualAudioScheduledSourceNode): void {
+		this.#sources.add(source);
+	}
+
+	/** @internal */
+	protected _setState(next: VirtualAudioContextState): void {
+		if (this._state === next) return;
+		this._state = next;
+		this.dispatchEvent(new VirtualAudioRtcEvent('statechange'));
+	}
+
+	/** @internal */
+	protected _notifySourcesEnd(endTime: number): void {
+		for (const src of this.#sources) {
+			src._notifyRenderEnd(endTime);
+		}
+	}
+}
+
+export interface VirtualAudioContextOptions {
+	sampleRate?: number;
+	latencyHint?: 'balanced' | 'interactive' | 'playback' | number;
+}
+
+export class VirtualAudioContext extends VirtualBaseAudioContext {
+	readonly baseLatency: number;
+	readonly outputLatency: number;
+
+	constructor(options: VirtualAudioContextOptions = {}) {
+		const sampleRate = options.sampleRate ?? 44100;
+		super(sampleRate, 2);
+		this._state = 'running';
+		this.baseLatency = 128 / sampleRate;
+		this.outputLatency = 0;
+	}
+
+	async resume(): Promise<void> {
+		if (this._state === 'closed') {
+			throw new VirtualAudioRtcDOMException(
+				'Cannot resume a closed AudioContext',
+				'InvalidStateError',
+			);
+		}
+		this._setState('running');
+	}
+
+	async suspend(): Promise<void> {
+		if (this._state === 'closed') {
+			throw new VirtualAudioRtcDOMException(
+				'Cannot suspend a closed AudioContext',
+				'InvalidStateError',
+			);
+		}
+		this._setState('suspended');
+	}
+
+	async close(): Promise<void> {
+		this._setState('closed');
+	}
+
+	getOutputTimestamp(): { contextTime: number; performanceTime: number } {
+		return {
+			contextTime: this._currentTime,
+			performanceTime: this._currentTime * 1000,
+		};
+	}
+
+	advanceTime(seconds: number): void {
+		if (this._state !== 'running' || !Number.isFinite(seconds) || seconds < 0) {
+			return;
+		}
+		this._currentTime += seconds;
+		this._notifySourcesEnd(this._currentTime);
+	}
+}
+
+export interface VirtualOfflineAudioContextOptions {
+	numberOfChannels?: number;
+	length: number;
+	sampleRate: number;
+}
+
+export class VirtualOfflineAudioContext extends VirtualBaseAudioContext {
+	readonly length: number;
+	readonly #numberOfChannels: number;
+	#renderingStarted = false;
+	oncomplete: ((event: VirtualOfflineAudioCompletionEvent) => void) | null =
+		null;
+
+	constructor(options: VirtualOfflineAudioContextOptions);
+	constructor(numberOfChannels: number, length: number, sampleRate: number);
+	constructor(
+		arg1: number | VirtualOfflineAudioContextOptions,
+		arg2?: number,
+		arg3?: number,
+	) {
+		let numberOfChannels: number;
+		let length: number;
+		let sampleRate: number;
+		if (typeof arg1 === 'object' && arg1 !== null) {
+			numberOfChannels = arg1.numberOfChannels ?? 1;
+			length = Math.floor(arg1.length);
+			sampleRate = Number(arg1.sampleRate);
+		} else {
+			numberOfChannels = Math.floor(arg1);
+			length = Math.floor(arg2 ?? 0);
+			sampleRate = Number(arg3 ?? 0);
+		}
+		if (
+			!Number.isInteger(numberOfChannels) ||
+			numberOfChannels < 1 ||
+			numberOfChannels > 32
+		) {
+			throw new VirtualAudioRtcDOMException(
+				'numberOfChannels must be between 1 and 32',
+				'NotSupportedError',
+			);
+		}
+		if (!Number.isFinite(length) || length < 1) {
+			throw new VirtualAudioRtcDOMException(
+				'length must be at least 1',
+				'NotSupportedError',
+			);
+		}
+		super(sampleRate, numberOfChannels);
+		this.#numberOfChannels = numberOfChannels;
+		this.length = length;
+	}
+
+	async startRendering(): Promise<VirtualAudioBuffer> {
+		if (this.#renderingStarted) {
+			throw new VirtualAudioRtcDOMException(
+				'startRendering has already been called',
+				'InvalidStateError',
+			);
+		}
+		this.#renderingStarted = true;
+		this._setState('running');
+
+		const cache = new Map<VirtualAudioNode, Float32Array[]>();
+		const visiting = new Set<VirtualAudioNode>();
+		const renderedChannels = this.destination._render(
+			this.#numberOfChannels,
+			this.length,
+			this.sampleRate,
+			0,
+			cache,
+			visiting,
+		);
+
+		const outputBuffer = new VirtualAudioBuffer({
+			numberOfChannels: this.#numberOfChannels,
+			length: this.length,
+			sampleRate: this.sampleRate,
+		});
+		for (let ch = 0; ch < this.#numberOfChannels; ch++) {
+			outputBuffer.getChannelData(ch).set(renderedChannels[ch]);
+		}
+
+		this._currentTime = this.length / this.sampleRate;
+		this._notifySourcesEnd(this._currentTime);
+		this._setState('closed');
+		this.dispatchEvent(new VirtualOfflineAudioCompletionEvent(outputBuffer));
+		return outputBuffer;
+	}
+
+	async suspend(suspendTime: number): Promise<void> {
+		if (!Number.isFinite(suspendTime) || suspendTime < 0) {
+			throw new VirtualAudioRtcDOMException(
+				'suspendTime must be non-negative',
+				'InvalidStateError',
+			);
+		}
+		this._setState('suspended');
+	}
+
+	async resume(): Promise<void> {
+		if (this._state === 'closed') {
+			throw new VirtualAudioRtcDOMException(
+				'Cannot resume a closed OfflineAudioContext',
+				'InvalidStateError',
+			);
+		}
+		this._setState('running');
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 7. Media Capture: VirtualMediaStreamTrack and VirtualMediaStream
+// ---------------------------------------------------------------------------
+
+export type VirtualMediaStreamTrackKind = 'audio' | 'video';
+export type VirtualMediaStreamTrackState = 'live' | 'ended';
+
+export interface VirtualMediaStreamTrackInit {
+	id?: string;
+	kind?: VirtualMediaStreamTrackKind;
+	label?: string;
+	enabled?: boolean;
+	muted?: boolean;
+	contentHint?: string;
+	settings?: Record<string, unknown>;
+	constraints?: Record<string, unknown>;
+}
+
+export class VirtualMediaStreamTrack extends VirtualAudioRtcEventTarget {
+	readonly id: string;
+	readonly kind: VirtualMediaStreamTrackKind;
+	readonly label: string;
+	enabled: boolean;
+	contentHint: string;
+
+	#muted: boolean;
+	#readyState: VirtualMediaStreamTrackState = 'live';
+	#settings: Record<string, unknown>;
+	#constraints: Record<string, unknown>;
+
+	onended: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onmute: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onunmute: ((event: VirtualAudioRtcEvent) => void) | null = null;
+
+	constructor(init: VirtualMediaStreamTrackInit = {}) {
+		super();
+		this.id = init.id ?? generateVirtualUuid();
+		this.kind = init.kind ?? 'audio';
+		this.label =
+			init.label ??
+			(this.kind === 'video' ? 'Virtual Video Track' : 'Virtual Audio Track');
+		this.enabled = init.enabled ?? true;
+		this.#muted = init.muted ?? false;
+		this.contentHint = init.contentHint ?? '';
+		this.#constraints = { ...(init.constraints ?? {}) };
+		this.#settings = {
+			deviceId: `virtual-${this.kind}-device`,
+			...(this.kind === 'video'
+				? { width: 1280, height: 720, frameRate: 30 }
+				: { sampleRate: 48000, channelCount: 1 }),
+			...(init.settings ?? {}),
+		};
+	}
+
+	get muted(): boolean {
+		return this.#muted;
+	}
+
+	get readyState(): VirtualMediaStreamTrackState {
+		return this.#readyState;
+	}
+
+	stop(): void {
+		if (this.#readyState === 'ended') return;
+		this.#readyState = 'ended';
+	}
+
+	clone(): VirtualMediaStreamTrack {
+		const copy = new VirtualMediaStreamTrack({
+			kind: this.kind,
+			label: this.label,
+			enabled: this.enabled,
+			muted: this.#muted,
+			contentHint: this.contentHint,
+			settings: { ...this.#settings },
+			constraints: { ...this.#constraints },
+		});
+		if (this.#readyState === 'ended') {
+			copy.stop();
+		}
+		return copy;
+	}
+
+	getCapabilities(): Record<string, unknown> {
+		if (this.kind === 'video') {
+			return {
+				deviceId: this.#settings.deviceId,
+				width: { min: 1, max: 3840 },
+				height: { min: 1, max: 2160 },
+				frameRate: { min: 1, max: 60 },
+			};
+		}
+		return {
+			deviceId: this.#settings.deviceId,
+			sampleRate: { min: 8000, max: 96000 },
+			channelCount: { min: 1, max: 2 },
+		};
+	}
+
+	getConstraints(): Record<string, unknown> {
+		return { ...this.#constraints };
+	}
+
+	getSettings(): Record<string, unknown> {
+		return { ...this.#settings };
+	}
+
+	async applyConstraints(
+		constraints: Record<string, unknown> = {},
+	): Promise<void> {
+		this.#constraints = { ...constraints };
+		for (const [k, v] of Object.entries(constraints)) {
+			if (
+				typeof v === 'number' ||
+				typeof v === 'string' ||
+				typeof v === 'boolean'
+			) {
+				this.#settings[k] = v;
+			}
+		}
+	}
+
+	/** @internal */
+	_setMuted(muted: boolean): void {
+		if (this.#muted === muted) return;
+		this.#muted = muted;
+		this.dispatchEvent(new VirtualAudioRtcEvent(muted ? 'mute' : 'unmute'));
+	}
+
+	/** @internal */
+	_endFromSource(): void {
+		if (this.#readyState === 'ended') return;
+		this.#readyState = 'ended';
+		this.dispatchEvent(new VirtualAudioRtcEvent('ended'));
+	}
+}
+
+export class VirtualMediaStreamTrackEvent extends VirtualAudioRtcEvent {
+	readonly track: VirtualMediaStreamTrack;
+
+	constructor(type: string, init: { track: VirtualMediaStreamTrack }) {
+		super(type);
+		this.track = init.track;
+	}
+}
+
+export class VirtualMediaStream extends VirtualAudioRtcEventTarget {
+	readonly id: string;
+	readonly #tracks: VirtualMediaStreamTrack[] = [];
+
+	onaddtrack: ((event: VirtualMediaStreamTrackEvent) => void) | null = null;
+	onremovetrack: ((event: VirtualMediaStreamTrackEvent) => void) | null = null;
+	onactive: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	oninactive: ((event: VirtualAudioRtcEvent) => void) | null = null;
+
+	constructor(
+		streamOrTracks?: VirtualMediaStream | readonly VirtualMediaStreamTrack[],
+	) {
+		super();
+		this.id = generateVirtualUuid();
+		if (streamOrTracks instanceof VirtualMediaStream) {
+			for (const t of streamOrTracks.getTracks()) {
+				this.#tracks.push(t);
+			}
+		} else if (Array.isArray(streamOrTracks)) {
+			for (const t of streamOrTracks) {
+				if (!this.#tracks.includes(t)) {
+					this.#tracks.push(t);
+				}
+			}
+		}
+	}
+
+	get active(): boolean {
+		return this.#tracks.some((t) => t.readyState === 'live');
+	}
+
+	getTracks(): VirtualMediaStreamTrack[] {
+		return [...this.#tracks];
+	}
+
+	getAudioTracks(): VirtualMediaStreamTrack[] {
+		return this.#tracks.filter((t) => t.kind === 'audio');
+	}
+
+	getVideoTracks(): VirtualMediaStreamTrack[] {
+		return this.#tracks.filter((t) => t.kind === 'video');
+	}
+
+	getTrackById(trackId: string): VirtualMediaStreamTrack | null {
+		const id = String(trackId);
+		return this.#tracks.find((t) => t.id === id) ?? null;
+	}
+
+	addTrack(track: VirtualMediaStreamTrack): void {
+		if (this.#tracks.includes(track)) return;
+		const wasActive = this.active;
+		this.#tracks.push(track);
+		this.dispatchEvent(new VirtualMediaStreamTrackEvent('addtrack', { track }));
+		if (!wasActive && this.active) {
+			this.dispatchEvent(new VirtualAudioRtcEvent('active'));
+		}
+	}
+
+	removeTrack(track: VirtualMediaStreamTrack): void {
+		const idx = this.#tracks.indexOf(track);
+		if (idx === -1) return;
+		const wasActive = this.active;
+		this.#tracks.splice(idx, 1);
+		this.dispatchEvent(
+			new VirtualMediaStreamTrackEvent('removetrack', { track }),
+		);
+		if (wasActive && !this.active) {
+			this.dispatchEvent(new VirtualAudioRtcEvent('inactive'));
+		}
+	}
+
+	clone(): VirtualMediaStream {
+		const clonedTracks = this.#tracks.map((t) => t.clone());
+		return new VirtualMediaStream(clonedTracks);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 8. WebRTC: SessionDescription, IceCandidate, DataChannel, PeerConnection
+// ---------------------------------------------------------------------------
+
+export type VirtualRTCSdpType = 'offer' | 'pranswer' | 'answer' | 'rollback';
+
+export interface VirtualRTCSessionDescriptionInit {
+	type: VirtualRTCSdpType;
+	sdp?: string;
+}
+
+export class VirtualRTCSessionDescription {
+	readonly type: VirtualRTCSdpType;
+	readonly sdp: string;
+
+	constructor(init: VirtualRTCSessionDescriptionInit) {
+		if (
+			!init ||
+			(init.type !== 'offer' &&
+				init.type !== 'pranswer' &&
+				init.type !== 'answer' &&
+				init.type !== 'rollback')
+		) {
+			throw new TypeError(`Invalid RTCSdpType: ${String(init?.type)}`);
+		}
+		this.type = init.type;
+		this.sdp = init.sdp !== undefined ? String(init.sdp) : '';
+	}
+
+	toJSON(): { type: VirtualRTCSdpType; sdp: string } {
+		return {
+			type: this.type,
+			sdp: this.sdp,
+		};
+	}
+}
+
+export interface VirtualRTCIceCandidateInit {
+	candidate?: string;
+	sdpMid?: string | null;
+	sdpMLineIndex?: number | null;
+	usernameFragment?: string | null;
+}
+
+export class VirtualRTCIceCandidate {
+	readonly candidate: string;
+	readonly sdpMid: string | null;
+	readonly sdpMLineIndex: number | null;
+	readonly usernameFragment: string | null;
+	readonly foundation: string | null;
+	readonly component: 'rtp' | 'rtcp' | null;
+	readonly priority: number | null;
+	readonly address: string | null;
+	readonly protocol: 'udp' | 'tcp' | null;
+	readonly port: number | null;
+	readonly type: 'host' | 'srflx' | 'prflx' | 'relay' | null;
+	readonly tcpType: 'active' | 'passive' | 'so' | null;
+	readonly relatedAddress: string | null;
+	readonly relatedPort: number | null;
+
+	constructor(init: VirtualRTCIceCandidateInit = {}) {
+		if (
+			init.sdpMid === undefined &&
+			init.sdpMLineIndex === undefined &&
+			init.candidate === undefined
+		) {
+			this.candidate = '';
+			this.sdpMid = null;
+			this.sdpMLineIndex = null;
+		} else {
+			if (init.sdpMid === null && init.sdpMLineIndex === null) {
+				throw new TypeError('sdpMid and sdpMLineIndex cannot both be null');
+			}
+			this.candidate =
+				init.candidate !== undefined ? String(init.candidate) : '';
+			this.sdpMid = init.sdpMid ?? null;
+			this.sdpMLineIndex = init.sdpMLineIndex ?? null;
+		}
+		this.usernameFragment = init.usernameFragment ?? null;
+
+		let foundation: string | null = null;
+		let component: 'rtp' | 'rtcp' | null = null;
+		let protocol: 'udp' | 'tcp' | null = null;
+		let priority: number | null = null;
+		let address: string | null = null;
+		let port: number | null = null;
+		let type: 'host' | 'srflx' | 'prflx' | 'relay' | null = null;
+		let tcpType: 'active' | 'passive' | 'so' | null = null;
+		let relatedAddress: string | null = null;
+		let relatedPort: number | null = null;
+
+		const trimmed = this.candidate.trim();
+		if (trimmed.startsWith('candidate:')) {
+			const parts = trimmed.slice('candidate:'.length).split(/\s+/);
+			if (parts.length >= 8) {
+				foundation = parts[0] || null;
+				component = parts[1] === '1' ? 'rtp' : parts[1] === '2' ? 'rtcp' : null;
+				const proto = parts[2]?.toLowerCase();
+				protocol = proto === 'udp' || proto === 'tcp' ? proto : null;
+				const prio = Number(parts[3]);
+				priority = Number.isFinite(prio) ? prio : null;
+				address = parts[4] || null;
+				const portNum = Number(parts[5]);
+				port = Number.isFinite(portNum) ? portNum : null;
+				if (parts[6] === 'typ') {
+					const t = parts[7];
+					if (t === 'host' || t === 'srflx' || t === 'prflx' || t === 'relay') {
+						type = t;
+					}
+				}
+				for (let i = 8; i + 1 < parts.length; i += 2) {
+					if (parts[i] === 'raddr') relatedAddress = parts[i + 1];
+					else if (parts[i] === 'rport') {
+						const rp = Number(parts[i + 1]);
+						relatedPort = Number.isFinite(rp) ? rp : null;
+					} else if (parts[i] === 'tcptype') {
+						const tt = parts[i + 1];
+						if (tt === 'active' || tt === 'passive' || tt === 'so') {
+							tcpType = tt;
+						}
+					}
+				}
+			}
+		}
+
+		this.foundation = foundation;
+		this.component = component;
+		this.priority = priority;
+		this.address = address;
+		this.protocol = protocol;
+		this.port = port;
+		this.type = type;
+		this.tcpType = tcpType;
+		this.relatedAddress = relatedAddress;
+		this.relatedPort = relatedPort;
+	}
+
+	toJSON(): VirtualRTCIceCandidateInit {
+		return {
+			candidate: this.candidate,
+			sdpMid: this.sdpMid,
+			sdpMLineIndex: this.sdpMLineIndex,
+			usernameFragment: this.usernameFragment,
+		};
+	}
+}
+
+export type VirtualRTCDataChannelState =
+	'connecting' | 'open' | 'closing' | 'closed';
+
+export interface VirtualRTCDataChannelInit {
+	ordered?: boolean;
+	maxPacketLifeTime?: number | null;
+	maxRetransmits?: number | null;
+	protocol?: string;
+	negotiated?: boolean;
+	id?: number | null;
+}
+
+export class VirtualRTCMessageEvent extends VirtualAudioRtcEvent {
+	readonly data: string | ArrayBuffer;
+
+	constructor(data: string | ArrayBuffer) {
+		super('message');
+		this.data = data;
+	}
+}
+
+export class VirtualRTCDataChannel extends VirtualAudioRtcEventTarget {
+	readonly label: string;
+	readonly ordered: boolean;
+	readonly maxPacketLifeTime: number | null;
+	readonly maxRetransmits: number | null;
+	readonly protocol: string;
+	readonly negotiated: boolean;
+	readonly id: number | null;
+
+	binaryType: 'blob' | 'arraybuffer' = 'arraybuffer';
+	bufferedAmountLowThreshold = 0;
+
+	#readyState: VirtualRTCDataChannelState = 'connecting';
+	#bufferedAmount = 0;
+	#peerChannel: VirtualRTCDataChannel | null = null;
+	#bytesSent = 0;
+	#messagesSent = 0;
+
+	onopen: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onclosing: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onclose: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onmessage: ((event: VirtualRTCMessageEvent) => void) | null = null;
+	onerror: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onbufferedamountlow: ((event: VirtualAudioRtcEvent) => void) | null = null;
+
+	constructor(label: string, init: VirtualRTCDataChannelInit = {}) {
+		super();
+		this.label = String(label);
+		this.ordered = init.ordered ?? true;
+		this.maxPacketLifeTime = init.maxPacketLifeTime ?? null;
+		this.maxRetransmits = init.maxRetransmits ?? null;
+		this.protocol = init.protocol ?? '';
+		this.negotiated = Boolean(init.negotiated);
+		this.id = init.id ?? null;
+	}
+
+	get readyState(): VirtualRTCDataChannelState {
+		return this.#readyState;
+	}
+
+	get bufferedAmount(): number {
+		return this.#bufferedAmount;
+	}
+
+	send(data: string | ArrayBuffer | ArrayBufferView): void {
+		if (this.#readyState !== 'open') {
+			throw new VirtualAudioRtcDOMException(
+				'RTCDataChannel.readyState is not "open"',
+				'InvalidStateError',
+			);
+		}
+		let payload: string | ArrayBuffer;
+		let byteLen: number;
+		if (typeof data === 'string') {
+			payload = data;
+			byteLen = encodeUtf8Bytes(data).byteLength;
+		} else {
+			const copied = cloneBytes(data);
+			payload = copied.buffer.slice(0) as ArrayBuffer;
+			byteLen = copied.byteLength;
+		}
+
+		const prevBuffered = this.#bufferedAmount;
+		this.#bufferedAmount += byteLen;
+		this.#bytesSent += byteLen;
+		this.#messagesSent += 1;
+
+		const peer = this.#peerChannel;
+		queueMicrotask(() => {
+			this.#bufferedAmount = Math.max(0, this.#bufferedAmount - byteLen);
+			if (
+				prevBuffered > this.bufferedAmountLowThreshold &&
+				this.#bufferedAmount <= this.bufferedAmountLowThreshold
+			) {
+				this.dispatchEvent(new VirtualAudioRtcEvent('bufferedamountlow'));
+			}
+			if (peer && peer.#readyState === 'open') {
+				peer.dispatchEvent(new VirtualRTCMessageEvent(payload));
+			}
+		});
+	}
+
+	close(): void {
+		if (this.#readyState === 'closed' || this.#readyState === 'closing') {
+			return;
+		}
+		const peer = this.#peerChannel;
+		this.#readyState = 'closing';
+		this.dispatchEvent(new VirtualAudioRtcEvent('closing'));
+		this.#readyState = 'closed';
+		this.#peerChannel = null;
+		this.dispatchEvent(new VirtualAudioRtcEvent('close'));
+
+		if (peer && peer.#readyState !== 'closed') {
+			peer.#peerChannel = null;
+			peer.close();
+		}
+	}
+
+	/** @internal */
+	_linkPeer(peer: VirtualRTCDataChannel): void {
+		this.#peerChannel = peer;
+		if (this.#readyState === 'connecting') {
+			this.#readyState = 'open';
+			this.dispatchEvent(new VirtualAudioRtcEvent('open'));
+		}
+	}
+
+	/** @internal */
+	_getStatsSummary(): Record<string, unknown> {
+		return {
+			type: 'data-channel',
+			id: `dc-${this.id ?? this.label}`,
+			label: this.label,
+			state: this.#readyState,
+			messagesSent: this.#messagesSent,
+			bytesSent: this.#bytesSent,
+		};
+	}
+}
+
+export class VirtualRTCDataChannelEvent extends VirtualAudioRtcEvent {
+	readonly channel: VirtualRTCDataChannel;
+
+	constructor(type: string, init: { channel: VirtualRTCDataChannel }) {
+		super(type);
+		this.channel = init.channel;
+	}
+}
+
+export class VirtualRTCPeerConnectionIceEvent extends VirtualAudioRtcEvent {
+	readonly candidate: VirtualRTCIceCandidate | null;
+
+	constructor(
+		type: string,
+		init: { candidate?: VirtualRTCIceCandidate | null } = {},
+	) {
+		super(type);
+		this.candidate = init.candidate ?? null;
+	}
+}
+
+export class VirtualRTCRtpSender {
+	track: VirtualMediaStreamTrack | null;
+	#streams: VirtualMediaStream[];
+	#parameters: Record<string, unknown> = {
+		encodings: [{}],
+		headerExtensions: [],
+		codecs: [],
+		rtcp: { cname: 'virtual-cname', reducedSize: true },
+	};
+
+	constructor(
+		track: VirtualMediaStreamTrack | null,
+		streams: VirtualMediaStream[] = [],
+	) {
+		this.track = track;
+		this.#streams = [...streams];
+	}
+
+	async replaceTrack(withTrack: VirtualMediaStreamTrack | null): Promise<void> {
+		if (
+			withTrack !== null &&
+			this.track !== null &&
+			withTrack.kind !== this.track.kind
+		) {
+			throw new TypeError('Replacement track kind must match existing track');
+		}
+		this.track = withTrack;
+	}
+
+	getParameters(): Record<string, unknown> {
+		return { ...this.#parameters };
+	}
+
+	async setParameters(parameters: Record<string, unknown>): Promise<void> {
+		this.#parameters = { ...this.#parameters, ...parameters };
+	}
+
+	setStreams(...streams: VirtualMediaStream[]): void {
+		this.#streams = [...streams];
+	}
+
+	/** @internal */
+	_getStreams(): VirtualMediaStream[] {
+		return [...this.#streams];
+	}
+
+	async getStats(): Promise<Map<string, Record<string, unknown>>> {
+		const stats = new Map<string, Record<string, unknown>>();
+		if (this.track) {
+			stats.set(`outbound-rtp-${this.track.id}`, {
+				type: 'outbound-rtp',
+				id: `outbound-rtp-${this.track.id}`,
+				kind: this.track.kind,
+				packetsSent: 0,
+				bytesSent: 0,
+			});
+		}
+		return stats;
+	}
+}
+
+export class VirtualRTCRtpReceiver {
+	readonly track: VirtualMediaStreamTrack;
+	#parameters: Record<string, unknown> = {
+		headerExtensions: [],
+		codecs: [],
+		rtcp: { cname: 'virtual-remote-cname', reducedSize: true },
+	};
+
+	constructor(track: VirtualMediaStreamTrack) {
+		this.track = track;
+	}
+
+	getParameters(): Record<string, unknown> {
+		return { ...this.#parameters };
+	}
+
+	getContributingSources(): unknown[] {
+		return [];
+	}
+
+	getSynchronizationSources(): unknown[] {
+		return [];
+	}
+
+	async getStats(): Promise<Map<string, Record<string, unknown>>> {
+		const stats = new Map<string, Record<string, unknown>>();
+		stats.set(`inbound-rtp-${this.track.id}`, {
+			type: 'inbound-rtp',
+			id: `inbound-rtp-${this.track.id}`,
+			kind: this.track.kind,
+			packetsReceived: 0,
+			bytesReceived: 0,
+		});
+		return stats;
+	}
+}
+
+export class VirtualRTCTrackEvent extends VirtualAudioRtcEvent {
+	readonly receiver: VirtualRTCRtpReceiver;
+	readonly track: VirtualMediaStreamTrack;
+	readonly streams: readonly VirtualMediaStream[];
+
+	constructor(
+		type: string,
+		init: {
+			receiver: VirtualRTCRtpReceiver;
+			track: VirtualMediaStreamTrack;
+			streams?: readonly VirtualMediaStream[];
+		},
+	) {
+		super(type);
+		this.receiver = init.receiver;
+		this.track = init.track;
+		this.streams = init.streams ? [...init.streams] : [];
+	}
+}
+
+export type VirtualRTCSignalingState =
+	| 'stable'
+	| 'have-local-offer'
+	| 'have-remote-offer'
+	| 'have-local-pranswer'
+	| 'have-remote-pranswer'
+	| 'closed';
+
+export type VirtualRTCIceGatheringState = 'new' | 'gathering' | 'complete';
+
+export type VirtualRTCIceConnectionState =
+	| 'new'
+	| 'checking'
+	| 'connected'
+	| 'completed'
+	| 'failed'
+	| 'disconnected'
+	| 'closed';
+
+export type VirtualRTCPeerConnectionState =
+	'new' | 'connecting' | 'connected' | 'disconnected' | 'failed' | 'closed';
+
+export class VirtualRTCSignalingContext {
+	readonly #peers = new Map<string, WeakRef<VirtualRTCPeerConnection>>();
+
+	register(token: string, pc: VirtualRTCPeerConnection): void {
+		this.#peers.set(token, new WeakRef(pc));
+	}
+
+	lookup(token: string): VirtualRTCPeerConnection | null {
+		const ref = this.#peers.get(token);
+		if (!ref) return null;
+		const pc = ref.deref() ?? null;
+		if (!pc) {
+			this.#peers.delete(token);
+		}
+		return pc;
+	}
+
+	unregister(token: string): void {
+		this.#peers.delete(token);
+	}
+}
+
+const defaultSignalingContext = new VirtualRTCSignalingContext();
+
+export interface VirtualRTCConfiguration {
+	iceServers?: Array<{
+		urls: string | string[];
+		username?: string;
+		credential?: string;
+	}>;
+	iceTransportPolicy?: 'all' | 'relay';
+	bundlePolicy?: 'balanced' | 'max-compat' | 'max-bundle';
+	rtcpMuxPolicy?: 'require';
+	signalingContext?: VirtualRTCSignalingContext;
+}
+
+export class VirtualRTCPeerConnection extends VirtualAudioRtcEventTarget {
+	#configuration: VirtualRTCConfiguration;
+	#signalingContext: VirtualRTCSignalingContext;
+	#peerToken: string;
+	#remotePeer: VirtualRTCPeerConnection | null = null;
+
+	#signalingState: VirtualRTCSignalingState = 'stable';
+	#iceGatheringState: VirtualRTCIceGatheringState = 'new';
+	#iceConnectionState: VirtualRTCIceConnectionState = 'new';
+	#connectionState: VirtualRTCPeerConnectionState = 'new';
+
+	#currentLocalDescription: VirtualRTCSessionDescription | null = null;
+	#pendingLocalDescription: VirtualRTCSessionDescription | null = null;
+	#currentRemoteDescription: VirtualRTCSessionDescription | null = null;
+	#pendingRemoteDescription: VirtualRTCSessionDescription | null = null;
+
+	readonly #senders: VirtualRTCRtpSender[] = [];
+	readonly #receivers: VirtualRTCRtpReceiver[] = [];
+	readonly #dataChannels: VirtualRTCDataChannel[] = [];
+	readonly #remoteIceCandidates: VirtualRTCIceCandidate[] = [];
+	readonly #linkedChannelIds = new Set<number>();
+	readonly #deliveredTrackIds = new Set<string>();
+	#nextChannelId = 0;
+
+	onconnectionstatechange: ((event: VirtualAudioRtcEvent) => void) | null =
+		null;
+	ondatachannel: ((event: VirtualRTCDataChannelEvent) => void) | null = null;
+	onicecandidate: ((event: VirtualRTCPeerConnectionIceEvent) => void) | null =
+		null;
+	onicecandidateerror: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	oniceconnectionstatechange: ((event: VirtualAudioRtcEvent) => void) | null =
+		null;
+	onicegatheringstatechange: ((event: VirtualAudioRtcEvent) => void) | null =
+		null;
+	onnegotiationneeded: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onsignalingstatechange: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	ontrack: ((event: VirtualRTCTrackEvent) => void) | null = null;
+
+	constructor(configuration: VirtualRTCConfiguration = {}) {
+		super();
+		this.#configuration = { ...configuration };
+		this.#signalingContext =
+			configuration.signalingContext ?? defaultSignalingContext;
+		this.#peerToken = generateVirtualUuid().replace(/-/g, '');
+		this.#signalingContext.register(this.#peerToken, this);
+	}
+
+	get signalingState(): VirtualRTCSignalingState {
+		return this.#signalingState;
+	}
+
+	get iceGatheringState(): VirtualRTCIceGatheringState {
+		return this.#iceGatheringState;
+	}
+
+	get iceConnectionState(): VirtualRTCIceConnectionState {
+		return this.#iceConnectionState;
+	}
+
+	get connectionState(): VirtualRTCPeerConnectionState {
+		return this.#connectionState;
+	}
+
+	get canTrickleIceCandidates(): boolean | null {
+		return this.remoteDescription ? true : null;
+	}
+
+	get currentLocalDescription(): VirtualRTCSessionDescription | null {
+		return this.#currentLocalDescription;
+	}
+
+	get pendingLocalDescription(): VirtualRTCSessionDescription | null {
+		return this.#pendingLocalDescription;
+	}
+
+	get localDescription(): VirtualRTCSessionDescription | null {
+		return this.#pendingLocalDescription ?? this.#currentLocalDescription;
+	}
+
+	get currentRemoteDescription(): VirtualRTCSessionDescription | null {
+		return this.#currentRemoteDescription;
+	}
+
+	get pendingRemoteDescription(): VirtualRTCSessionDescription | null {
+		return this.#pendingRemoteDescription;
+	}
+
+	get remoteDescription(): VirtualRTCSessionDescription | null {
+		return this.#pendingRemoteDescription ?? this.#currentRemoteDescription;
+	}
+
+	getConfiguration(): VirtualRTCConfiguration {
+		return { ...this.#configuration };
+	}
+
+	setConfiguration(configuration: VirtualRTCConfiguration = {}): void {
+		this.#assertNotClosed();
+		this.#configuration = { ...this.#configuration, ...configuration };
+	}
+
+	async createOffer(): Promise<VirtualRTCSessionDescription> {
+		this.#assertNotClosed();
+		return new VirtualRTCSessionDescription({
+			type: 'offer',
+			sdp: this.#buildSdp('offer'),
+		});
+	}
+
+	async createAnswer(): Promise<VirtualRTCSessionDescription> {
+		this.#assertNotClosed();
+		if (
+			this.#signalingState !== 'have-remote-offer' &&
+			this.#signalingState !== 'have-local-pranswer'
+		) {
+			throw new VirtualAudioRtcDOMException(
+				`Cannot createAnswer in signalingState "${this.#signalingState}"`,
+				'InvalidStateError',
+			);
+		}
+		return new VirtualRTCSessionDescription({
+			type: 'answer',
+			sdp: this.#buildSdp('answer'),
+		});
+	}
+
+	async setLocalDescription(
+		description?: VirtualRTCSessionDescriptionInit,
+	): Promise<void> {
+		this.#assertNotClosed();
+		const desc = description
+			? new VirtualRTCSessionDescription(description)
+			: this.#signalingState === 'have-remote-offer'
+				? await this.createAnswer()
+				: await this.createOffer();
+
+		if (desc.type === 'offer') {
+			this.#pendingLocalDescription = desc;
+			this.#setSignalingState('have-local-offer');
+		} else if (desc.type === 'answer') {
+			this.#currentLocalDescription = desc;
+			this.#pendingLocalDescription = null;
+			this.#currentRemoteDescription =
+				this.#pendingRemoteDescription ?? this.#currentRemoteDescription;
+			this.#pendingRemoteDescription = null;
+			this.#setSignalingState('stable');
+		} else if (desc.type === 'pranswer') {
+			this.#pendingLocalDescription = desc;
+			this.#setSignalingState('have-local-pranswer');
+		} else if (desc.type === 'rollback') {
+			this.#pendingLocalDescription = null;
+			this.#setSignalingState('stable');
+			return;
+		}
+
+		this.#startIceGathering();
+		this.#tryEstablishPeerLink();
+	}
+
+	async setRemoteDescription(
+		description: VirtualRTCSessionDescriptionInit,
+	): Promise<void> {
+		this.#assertNotClosed();
+		const desc = new VirtualRTCSessionDescription(description);
+
+		const remoteToken = this.#extractPeerToken(desc.sdp);
+		if (remoteToken && remoteToken !== this.#peerToken) {
+			const peer = this.#signalingContext.lookup(remoteToken);
+			if (peer) {
+				this.#remotePeer = peer;
+			}
+		}
+
+		if (desc.type === 'offer') {
+			this.#pendingRemoteDescription = desc;
+			this.#setSignalingState('have-remote-offer');
+		} else if (desc.type === 'answer') {
+			this.#currentRemoteDescription = desc;
+			this.#pendingRemoteDescription = null;
+			this.#currentLocalDescription =
+				this.#pendingLocalDescription ?? this.#currentLocalDescription;
+			this.#pendingLocalDescription = null;
+			this.#setSignalingState('stable');
+		} else if (desc.type === 'pranswer') {
+			this.#pendingRemoteDescription = desc;
+			this.#setSignalingState('have-remote-pranswer');
+		} else if (desc.type === 'rollback') {
+			this.#pendingRemoteDescription = null;
+			this.#setSignalingState('stable');
+			return;
+		}
+
+		this.#tryEstablishPeerLink();
+	}
+
+	async addIceCandidate(
+		candidate?: VirtualRTCIceCandidate | VirtualRTCIceCandidateInit | null,
+	): Promise<void> {
+		this.#assertNotClosed();
+		if (!this.remoteDescription) {
+			throw new VirtualAudioRtcDOMException(
+				'Cannot addIceCandidate before remoteDescription is set',
+				'InvalidStateError',
+			);
+		}
+		if (!candidate || candidate.candidate === '') {
+			return;
+		}
+		const ice =
+			candidate instanceof VirtualRTCIceCandidate
+				? candidate
+				: new VirtualRTCIceCandidate(candidate);
+		this.#remoteIceCandidates.push(ice);
+	}
+
+	createDataChannel(
+		label: string,
+		options: VirtualRTCDataChannelInit = {},
+	): VirtualRTCDataChannel {
+		this.#assertNotClosed();
+		const id = options.id ?? this.#nextChannelId++;
+		const channel = new VirtualRTCDataChannel(label, { ...options, id });
+		this.#dataChannels.push(channel);
+
+		if (this.#connectionState === 'connected' && this.#remotePeer) {
+			this.#linkDataChannelWithPeer(channel, this.#remotePeer);
+		} else {
+			queueMicrotask(() => {
+				if (this.#signalingState !== 'closed') {
+					this.dispatchEvent(new VirtualAudioRtcEvent('negotiationneeded'));
+				}
+			});
+		}
+
+		return channel;
+	}
+
+	addTrack(
+		track: VirtualMediaStreamTrack,
+		...streams: VirtualMediaStream[]
+	): VirtualRTCRtpSender {
+		this.#assertNotClosed();
+		if (this.#senders.some((s) => s.track === track)) {
+			throw new VirtualAudioRtcDOMException(
+				'Track has already been added to this RTCPeerConnection',
+				'InvalidAccessError',
+			);
+		}
+		const sender = new VirtualRTCRtpSender(track, streams);
+		this.#senders.push(sender);
+		queueMicrotask(() => {
+			if (this.#signalingState !== 'closed') {
+				this.dispatchEvent(new VirtualAudioRtcEvent('negotiationneeded'));
+			}
+		});
+		return sender;
+	}
+
+	removeTrack(sender: VirtualRTCRtpSender): void {
+		this.#assertNotClosed();
+		if (!this.#senders.includes(sender)) {
+			throw new VirtualAudioRtcDOMException(
+				'Sender does not belong to this RTCPeerConnection',
+				'InvalidAccessError',
+			);
+		}
+		sender.track = null;
+	}
+
+	getSenders(): VirtualRTCRtpSender[] {
+		return [...this.#senders];
+	}
+
+	getReceivers(): VirtualRTCRtpReceiver[] {
+		return [...this.#receivers];
+	}
+
+	restartIce(): void {
+		if (this.#signalingState === 'closed') return;
+		this.#setIceGatheringState('new');
+		this.#startIceGathering();
+	}
+
+	async getStats(
+		selector?: VirtualMediaStreamTrack | null,
+	): Promise<Map<string, Record<string, unknown>>> {
+		const report = new Map<string, Record<string, unknown>>();
+		report.set('peer-connection', {
+			type: 'peer-connection',
+			id: 'peer-connection',
+			timestamp: Date.now(),
+			dataChannelsOpened: this.#dataChannels.filter(
+				(c) => c.readyState === 'open',
+			).length,
+			dataChannelsClosed: this.#dataChannels.filter(
+				(c) => c.readyState === 'closed',
+			).length,
+		});
+		for (const dc of this.#dataChannels) {
+			const summary = dc._getStatsSummary();
+			report.set(String(summary.id), summary);
+		}
+		for (const sender of this.#senders) {
+			if (selector && sender.track !== selector) continue;
+			const sStats = await sender.getStats();
+			for (const [k, v] of sStats) {
+				report.set(k, v);
+			}
+		}
+		for (const receiver of this.#receivers) {
+			if (selector && receiver.track !== selector) continue;
+			const rStats = await receiver.getStats();
+			for (const [k, v] of rStats) {
+				report.set(k, v);
+			}
+		}
+		return report;
+	}
+
+	close(): void {
+		if (this.#signalingState === 'closed') return;
+		this.#signalingContext.unregister(this.#peerToken);
+		for (const dc of this.#dataChannels) {
+			dc.close();
+		}
+		this.#setSignalingState('closed');
+		this.#setIceConnectionState('closed');
+		this.#setConnectionState('closed');
+		this.#remotePeer = null;
+	}
+
+	#assertNotClosed(): void {
+		if (this.#signalingState === 'closed') {
+			throw new VirtualAudioRtcDOMException(
+				'RTCPeerConnection is closed',
+				'InvalidStateError',
+			);
+		}
+	}
+
+	#setSignalingState(state: VirtualRTCSignalingState): void {
+		if (this.#signalingState === state) return;
+		this.#signalingState = state;
+		this.dispatchEvent(new VirtualAudioRtcEvent('signalingstatechange'));
+	}
+
+	#setIceGatheringState(state: VirtualRTCIceGatheringState): void {
+		if (this.#iceGatheringState === state) return;
+		this.#iceGatheringState = state;
+		this.dispatchEvent(new VirtualAudioRtcEvent('icegatheringstatechange'));
+	}
+
+	#setIceConnectionState(state: VirtualRTCIceConnectionState): void {
+		if (this.#iceConnectionState === state) return;
+		this.#iceConnectionState = state;
+		this.dispatchEvent(new VirtualAudioRtcEvent('iceconnectionstatechange'));
+	}
+
+	#setConnectionState(state: VirtualRTCPeerConnectionState): void {
+		if (this.#connectionState === state) return;
+		this.#connectionState = state;
+		this.dispatchEvent(new VirtualAudioRtcEvent('connectionstatechange'));
+	}
+
+	#buildSdp(kind: 'offer' | 'answer'): string {
+		const lines = [
+			'v=0',
+			`o=stomp-virtual ${this.#peerToken} 2 IN IP4 127.0.0.1`,
+			's=-',
+			't=0 0',
+			`a=msid-semantic: WMS`,
+		];
+		if (this.#dataChannels.length > 0 || kind === 'answer') {
+			lines.push(
+				'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+				'c=IN IP4 0.0.0.0',
+				'a=mid:0',
+				'a=sctp-port:5000',
+			);
+		}
+		for (let i = 0; i < this.#senders.length; i++) {
+			const track = this.#senders[i].track;
+			if (!track) continue;
+			lines.push(
+				`m=${track.kind} 9 UDP/TLS/RTP/SAVPF 111`,
+				'c=IN IP4 0.0.0.0',
+				`a=mid:${i + 1}`,
+				`a=msid:- ${track.id}`,
+			);
+		}
+		return `${lines.join('\r\n')}\r\n`;
+	}
+
+	#extractPeerToken(sdp: string): string | null {
+		const match = /^o=stomp-virtual\s+([a-f0-9]+)\s+/m.exec(sdp);
+		return match ? match[1] : null;
+	}
+
+	#startIceGathering(): void {
+		if (this.#iceGatheringState === 'complete') return;
+		this.#setIceGatheringState('gathering');
+		const ufrag = this.#peerToken.slice(0, 8);
+		const candidate = new VirtualRTCIceCandidate({
+			candidate: `candidate:1 1 udp 2122260223 127.0.0.1 54400 typ host`,
+			sdpMid: '0',
+			sdpMLineIndex: 0,
+			usernameFragment: ufrag,
+		});
+		queueMicrotask(() => {
+			if (this.#signalingState === 'closed') return;
+			this.dispatchEvent(
+				new VirtualRTCPeerConnectionIceEvent('icecandidate', { candidate }),
+			);
+			this.#setIceGatheringState('complete');
+			this.dispatchEvent(
+				new VirtualRTCPeerConnectionIceEvent('icecandidate', {
+					candidate: null,
+				}),
+			);
+		});
+	}
+
+	#tryEstablishPeerLink(): void {
+		if (
+			this.#signalingState !== 'stable' ||
+			!this.#currentLocalDescription ||
+			!this.#currentRemoteDescription
+		) {
+			return;
+		}
+		const peer = this.#remotePeer;
+		if (!peer || peer.#signalingState === 'closed') return;
+
+		if (this.#connectionState !== 'connected') {
+			this.#setIceConnectionState('connected');
+			this.#setConnectionState('connected');
+		}
+		if (peer.#connectionState !== 'connected') {
+			peer.#setIceConnectionState('connected');
+			peer.#setConnectionState('connected');
+		}
+
+		// Pair all local data channels to the remote peer and vice versa.
+		for (const dc of this.#dataChannels) {
+			this.#linkDataChannelWithPeer(dc, peer);
+		}
+		for (const dc of peer.#dataChannels) {
+			peer.#linkDataChannelWithPeer(dc, this);
+		}
+
+		// Deliver remote tracks to each peer.
+		this.#deliverTracksToPeer(peer);
+		peer.#deliverTracksToPeer(this);
+	}
+
+	#linkDataChannelWithPeer(
+		localChannel: VirtualRTCDataChannel,
+		peer: VirtualRTCPeerConnection,
+	): void {
+		const cid = localChannel.id ?? 0;
+		if (this.#linkedChannelIds.has(cid)) return;
+		this.#linkedChannelIds.add(cid);
+
+		const remoteChannel = new VirtualRTCDataChannel(localChannel.label, {
+			ordered: localChannel.ordered,
+			maxPacketLifeTime: localChannel.maxPacketLifeTime,
+			maxRetransmits: localChannel.maxRetransmits,
+			protocol: localChannel.protocol,
+			negotiated: localChannel.negotiated,
+			id: localChannel.id,
+		});
+		peer.#dataChannels.push(remoteChannel);
+		peer.#linkedChannelIds.add(cid);
+
+		queueMicrotask(() => {
+			if (
+				this.#signalingState === 'closed' ||
+				peer.#signalingState === 'closed'
+			) {
+				return;
+			}
+			localChannel._linkPeer(remoteChannel);
+			remoteChannel._linkPeer(localChannel);
+			peer.dispatchEvent(
+				new VirtualRTCDataChannelEvent('datachannel', {
+					channel: remoteChannel,
+				}),
+			);
+		});
+	}
+
+	#deliverTracksToPeer(peer: VirtualRTCPeerConnection): void {
+		for (const sender of this.#senders) {
+			const track = sender.track;
+			if (!track || peer.#deliveredTrackIds.has(track.id)) continue;
+			peer.#deliveredTrackIds.add(track.id);
+			const remoteTrack = track.clone();
+			const receiver = new VirtualRTCRtpReceiver(remoteTrack);
+			peer.#receivers.push(receiver);
+			const streams = sender._getStreams();
+			queueMicrotask(() => {
+				if (peer.#signalingState === 'closed') return;
+				peer.dispatchEvent(
+					new VirtualRTCTrackEvent('track', {
+						receiver,
+						track: remoteTrack,
+						streams,
+					}),
+				);
+			});
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 9. MediaStream Recording: VirtualMediaBlob, VirtualBlobEvent, VirtualMediaRecorder
+// ---------------------------------------------------------------------------
+
+export class VirtualMediaBlob {
+	readonly size: number;
+	readonly type: string;
+	readonly #bytes: Uint8Array;
+
+	constructor(parts: Array<Uint8Array | string> = [], type = '') {
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		for (const part of parts) {
+			const bytes =
+				typeof part === 'string' ? encodeUtf8Bytes(part) : new Uint8Array(part);
+			chunks.push(bytes);
+			total += bytes.byteLength;
+		}
+		const merged = new Uint8Array(total);
+		let offset = 0;
+		for (const c of chunks) {
+			merged.set(c, offset);
+			offset += c.byteLength;
+		}
+		this.#bytes = merged;
+		this.size = merged.byteLength;
+		this.type = String(type).toLowerCase();
+	}
+
+	async arrayBuffer(): Promise<ArrayBuffer> {
+		return this.#bytes.buffer.slice(0) as ArrayBuffer;
+	}
+
+	async bytes(): Promise<Uint8Array> {
+		return new Uint8Array(this.#bytes);
+	}
+
+	async text(): Promise<string> {
+		return decodeUtf8Bytes(this.#bytes);
+	}
+
+	slice(start = 0, end = this.size, contentType = ''): VirtualMediaBlob {
+		const s =
+			start < 0 ? Math.max(this.size + start, 0) : Math.min(start, this.size);
+		const e = end < 0 ? Math.max(this.size + end, 0) : Math.min(end, this.size);
+		const sliced = this.#bytes.slice(s, Math.max(s, e));
+		return new VirtualMediaBlob([sliced], contentType);
+	}
+}
+
+export class VirtualBlobEvent extends VirtualAudioRtcEvent {
+	readonly data: VirtualMediaBlob;
+	readonly timecode: number;
+
+	constructor(
+		type: string,
+		init: { data: VirtualMediaBlob; timecode?: number },
+	) {
+		super(type);
+		this.data = init.data;
+		this.timecode = init.timecode ?? Date.now();
+	}
+}
+
+export type VirtualRecordingState = 'inactive' | 'recording' | 'paused';
+
+export interface VirtualMediaRecorderOptions {
+	mimeType?: string;
+	audioBitsPerSecond?: number;
+	videoBitsPerSecond?: number;
+	bitsPerSecond?: number;
+}
+
+const SUPPORTED_MEDIA_RECORDER_MIME_TYPES = new Set([
+	'',
+	'audio/webm',
+	'audio/webm;codecs=opus',
+	'audio/ogg',
+	'audio/ogg;codecs=opus',
+	'audio/mp4',
+	'video/webm',
+	'video/webm;codecs=vp8',
+	'video/webm;codecs=vp9',
+	'video/webm;codecs=vp8,opus',
+	'video/webm;codecs=vp9,opus',
+	'video/mp4',
+]);
+
+function normalizeMimeForCheck(mimeType: string): string {
+	return String(mimeType)
+		.trim()
+		.toLowerCase()
+		.replace(/\s*;\s*/g, ';')
+		.replace(/\s*=\s*/g, '=');
+}
+
+export class VirtualMediaRecorder extends VirtualAudioRtcEventTarget {
+	readonly stream: VirtualMediaStream;
+	readonly mimeType: string;
+	readonly videoBitsPerSecond: number;
+	readonly audioBitsPerSecond: number;
+
+	#state: VirtualRecordingState = 'inactive';
+	#chunkSeq = 0;
+	#timerId: ReturnType<typeof setInterval> | null = null;
+
+	ondataavailable: ((event: VirtualBlobEvent) => void) | null = null;
+	onerror: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onpause: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onresume: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onstart: ((event: VirtualAudioRtcEvent) => void) | null = null;
+	onstop: ((event: VirtualAudioRtcEvent) => void) | null = null;
+
+	static isTypeSupported(mimeType: string): boolean {
+		return SUPPORTED_MEDIA_RECORDER_MIME_TYPES.has(
+			normalizeMimeForCheck(mimeType),
+		);
+	}
+
+	constructor(
+		stream: VirtualMediaStream,
+		options: VirtualMediaRecorderOptions = {},
+	) {
+		super();
+		const requestedMime = options.mimeType ?? '';
+		if (requestedMime && !VirtualMediaRecorder.isTypeSupported(requestedMime)) {
+			throw new VirtualAudioRtcDOMException(
+				`Unsupported MediaRecorder mimeType: ${requestedMime}`,
+				'NotSupportedError',
+			);
+		}
+		this.stream = stream;
+		this.mimeType =
+			requestedMime ||
+			(stream.getVideoTracks().length > 0 ? 'video/webm' : 'audio/webm');
+		this.audioBitsPerSecond =
+			options.audioBitsPerSecond ?? options.bitsPerSecond ?? 128000;
+		this.videoBitsPerSecond =
+			options.videoBitsPerSecond ?? options.bitsPerSecond ?? 2500000;
+	}
+
+	get state(): VirtualRecordingState {
+		return this.#state;
+	}
+
+	start(timeslice?: number): void {
+		if (this.#state !== 'inactive') {
+			throw new VirtualAudioRtcDOMException(
+				'MediaRecorder is already recording or paused',
+				'InvalidStateError',
+			);
+		}
+		this.#state = 'recording';
+		this.#chunkSeq = 0;
+		this.dispatchEvent(new VirtualAudioRtcEvent('start'));
+
+		if (
+			timeslice !== undefined &&
+			Number.isFinite(timeslice) &&
+			timeslice > 0
+		) {
+			this.#timerId = setInterval(
+				() => {
+					if (this.#state === 'recording') {
+						this.#emitChunk();
+					}
+				},
+				Math.max(1, Math.floor(timeslice)),
+			);
+		}
+	}
+
+	pause(): void {
+		if (this.#state === 'inactive') {
+			throw new VirtualAudioRtcDOMException(
+				'MediaRecorder is inactive',
+				'InvalidStateError',
+			);
+		}
+		if (this.#state === 'paused') return;
+		this.#state = 'paused';
+		this.dispatchEvent(new VirtualAudioRtcEvent('pause'));
+	}
+
+	resume(): void {
+		if (this.#state === 'inactive') {
+			throw new VirtualAudioRtcDOMException(
+				'MediaRecorder is inactive',
+				'InvalidStateError',
+			);
+		}
+		if (this.#state === 'recording') return;
+		this.#state = 'recording';
+		this.dispatchEvent(new VirtualAudioRtcEvent('resume'));
+	}
+
+	requestData(): void {
+		if (this.#state === 'inactive') {
+			throw new VirtualAudioRtcDOMException(
+				'MediaRecorder is inactive',
+				'InvalidStateError',
+			);
+		}
+		this.#emitChunk();
+	}
+
+	stop(): void {
+		if (this.#state === 'inactive') {
+			throw new VirtualAudioRtcDOMException(
+				'MediaRecorder is inactive',
+				'InvalidStateError',
+			);
+		}
+		if (this.#timerId !== null) {
+			clearInterval(this.#timerId);
+			this.#timerId = null;
+		}
+		this.#state = 'inactive';
+		this.#emitChunk();
+		this.dispatchEvent(new VirtualAudioRtcEvent('stop'));
+	}
+
+	#emitChunk(): void {
+		this.#chunkSeq += 1;
+		const trackCount = this.stream.getTracks().length;
+		const payload = encodeUtf8Bytes(
+			`stomp-media-chunk:${this.#chunkSeq}:${this.mimeType}:${trackCount}`,
+		);
+		const blob = new VirtualMediaBlob([payload], this.mimeType);
+		this.dispatchEvent(
+			new VirtualBlobEvent('dataavailable', {
+				data: blob,
+				timecode: Date.now(),
+			}),
+		);
+	}
+}
