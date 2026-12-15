@@ -754,7 +754,16 @@ function isDirectEntrypoint(): boolean {
 		const entry = proc?.argv?.[1];
 		if (!entry) return false;
 		const urlMod = getBuiltin<NodeUrlLike>('node:url');
-		return urlMod.pathToFileURL(entry).href === import.meta.url;
+		if (urlMod.pathToFileURL(entry).href === import.meta.url) return true;
+		const fsMod = getBuiltin<{ realpathSync?: (p: string) => string }>(
+			'node:fs',
+		);
+		if (typeof fsMod.realpathSync === 'function') {
+			return (
+				urlMod.pathToFileURL(fsMod.realpathSync(entry)).href === import.meta.url
+			);
+		}
+		return false;
 	} catch {
 		return false;
 	}
