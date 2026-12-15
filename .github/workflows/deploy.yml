@@ -26,6 +26,8 @@ name: Deploy
 on:
   push:
     branches: [master]
+  repository_dispatch:
+    types: [holywisp-client-updated]
   workflow_dispatch: {}
 
 # No concurrency group: a cancelled run shows as a failed check on its
