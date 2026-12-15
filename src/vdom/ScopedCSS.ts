@@ -1216,8 +1216,8 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const htmlClass = options.htmlClass ?? 'stomp-html';
 	const bodyClass = options.bodyClass ?? 'stomp-body';
 	return [
-		':host { display: block; contain: layout style paint; isolation: isolate; }',
-		`.${rootClass} { all: initial; display: block; contain: layout style paint; isolation: isolate; container-type: size; }`,
+		':host { display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; }',
+		`.${rootClass} { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		`.${htmlClass} { display: block; }`,
 		`.${bodyClass} { display: block; }`,
 	].join('\n');

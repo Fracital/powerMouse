@@ -15,6 +15,7 @@ import {
 	type ForwardedViewportEvent,
 	type HostDocumentLike,
 	type HostElementLike,
+	type HostInteractEvent,
 } from './ViewportHost';
 import {
 	decodeWireFrame,
@@ -79,6 +80,8 @@ export interface ShadowFrameOptions {
 	onError?: (error: Error) => void;
 	/** Called when a virtualized child frame is mounted as a nested ShadowRoot. */
 	onChildFrame?: (child: ShadowFrameChildRecord) => void;
+	/** Called when a clamped UI interaction hits the closed ShadowRoot boundary. */
+	onHostInteract?: (event: HostInteractEvent) => void;
 }
 
 let shadowFrameSeq = 0;
@@ -159,6 +162,7 @@ export class ShadowFrame {
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
 			onEvent: (ev) => this.forwardEventToWorker(ev),
+			onHostInteract: options.onHostInteract,
 		});
 
 		const useRealWorker =

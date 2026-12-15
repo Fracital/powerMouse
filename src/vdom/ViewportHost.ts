@@ -101,6 +101,41 @@ export interface HostDocumentLike {
 export interface HostElementLike {
 	readonly ownerDocument?: HostDocumentLike | null;
 	attachShadow(init: { mode: 'closed' }): HostShadowRootLike;
+	dispatchEvent?: (event: unknown) => boolean;
+}
+
+export interface HostInteractEvent {
+	type: string;
+	instanceId: string;
+	timestamp: number;
+}
+
+export interface HostOverlayRect {
+	left?: number;
+	top?: number;
+	width?: number;
+	height?: number;
+}
+
+export interface HostOverlayOptions {
+	/** Optional virtual node id whose inert placeholder should be replaced inline. */
+	replaceNodeId?: number;
+	/** Optional explicit box geometry for overlay positioning. */
+	rect?: HostOverlayRect;
+	/** Create a trusted host-owned `<iframe>` inside the overlay slot (default `true`). */
+	createIframe?: boolean;
+	/** Optional `sandbox` attribute for the host-owned `<iframe>`. */
+	sandbox?: string;
+	/** Optional `allow` attribute for the host-owned `<iframe>`. */
+	allow?: string;
+}
+
+export interface HostOverlayHandle {
+	readonly slotId: string;
+	readonly element: HostDOMElementLike;
+	readonly iframe: HostDOMElementLike | null;
+	updateRect(rect: HostOverlayRect): void;
+	dispose(): void;
 }
 
 export interface ViewportHostOptions {
@@ -111,6 +146,13 @@ export interface ViewportHostOptions {
 	virtualDocument?: VirtualDocument;
 	geometryCache?: LayoutGeometryCache;
 	onEvent?: (event: ForwardedViewportEvent) => void;
+	/**
+	 * Invoked when a clamped UI interaction (`pointerdown`, `mousedown`,
+	 * `click`, `focusin`) hits the closed ShadowRoot boundary, allowing host
+	 * shells to update split-pane focus and dismiss menus without leaking guest
+	 * DOM targets.
+	 */
+	onHostInteract?: (event: HostInteractEvent) => void;
 	forwardedEvents?: string[];
 	/** Custom DOM attribute for node IDs (default `'data-stomp-nid'`). */
 	nodeIdAttr?: string;
@@ -143,6 +185,13 @@ const STOP_PROPAGATION_EVENTS = new Set([
 	'submit',
 	'focusin',
 	'focusout',
+]);
+
+const HOST_INTERACT_EVENTS = new Set([
+	'pointerdown',
+	'mousedown',
+	'click',
+	'focusin',
 ]);
 
 const DEFAULT_FORWARDED_EVENTS = [
@@ -350,6 +399,7 @@ export class ViewportHost {
 	readonly instanceId: string;
 	readonly baseUrl?: string;
 
+	private readonly hostEl: HostElementLike;
 	private readonly shadowRoot: HostShadowRootLike;
 	private readonly hostDoc: HostDocumentLike;
 	private readonly rootEl: HostDOMElementLike;
@@ -368,6 +418,7 @@ export class ViewportHost {
 	private readonly virtualDocument?: VirtualDocument;
 	private readonly geometryCache?: LayoutGeometryCache;
 	private readonly onEvent?: (event: ForwardedViewportEvent) => void;
+	private readonly onHostInteract?: (event: HostInteractEvent) => void;
 	private readonly nodeIdAttr: string;
 	private readonly rootClass: string;
 	private readonly htmlClass: string;
@@ -379,6 +430,8 @@ export class ViewportHost {
 	private readonly inertNodeIds = new Set<number>();
 	private readonly childViewports = new Map<number, ViewportHost>();
 	private readonly childContainers = new Map<number, HostDOMElementLike>();
+	private readonly hostOverlays = new Map<string, HostOverlayHandle>();
+	private hostOverlayLayer: HostDOMElementLike | null = null;
 	private readonly sharedKeyframes = new Map<string, string>();
 	private readonly sharedFonts = new Map<string, string>();
 
@@ -386,12 +439,14 @@ export class ViewportHost {
 	private disposed = false;
 
 	constructor(hostElement: HostElementLike, options: ViewportHostOptions) {
+		this.hostEl = hostElement;
 		this.instanceId = options.instanceId;
 		this.baseUrl = options.baseUrl;
 		this.resolveUrl = options.resolveUrl;
 		this.virtualDocument = options.virtualDocument;
 		this.geometryCache = options.geometryCache;
 		this.onEvent = options.onEvent;
+		this.onHostInteract = options.onHostInteract;
 		this.nodeIdAttr = options.nodeIdAttr ?? NODE_ID_ATTR;
 		this.rootClass = options.rootClass ?? 'stomp-root';
 		this.htmlClass = options.htmlClass ?? 'stomp-html';
@@ -443,11 +498,17 @@ export class ViewportHost {
 		// Always attach a closed shadow root to guarantee DOM and CSS encapsulation.
 		this.shadowRoot = hostElement.attachShadow({ mode: 'closed' });
 
-		// Mount isolated inner container with root CSS reset and containment.
+		// Mount isolated inner container with root CSS reset, explicit 100%
+		// viewport sizing (preventing 0px collapse under container-type: size),
+		// scrolling, and containment.
 		this.rootEl = this.hostDoc.createElement('div');
 		this.rootEl.className = this.rootClass;
 		this.rootEl.style.setProperty('all', 'initial');
 		this.rootEl.style.setProperty('display', 'block');
+		this.rootEl.style.setProperty('width', '100%');
+		this.rootEl.style.setProperty('height', '100%');
+		this.rootEl.style.setProperty('box-sizing', 'border-box');
+		this.rootEl.style.setProperty('overflow', 'auto');
 		this.rootEl.style.setProperty('contain', 'layout style paint');
 		this.rootEl.style.setProperty('isolation', 'isolate');
 		this.rootEl.style.setProperty('container-type', 'size');
@@ -482,8 +543,12 @@ export class ViewportHost {
 		for (const type of STOP_PROPAGATION_EVENTS) {
 			if (attached.has(type)) continue;
 			const fn = (ev: any): void => {
-				if (!this.disposed && typeof ev?.stopPropagation === 'function') {
+				if (this.disposed) return;
+				if (typeof ev?.stopPropagation === 'function') {
 					ev.stopPropagation();
+				}
+				if (HOST_INTERACT_EVENTS.has(type)) {
+					this.notifyHostInteract(type);
 				}
 			};
 			this.shadowRoot.addEventListener(type, fn, false);
@@ -956,6 +1021,149 @@ export class ViewportHost {
 		) {
 			rawEvent.stopPropagation();
 		}
+		if (HOST_INTERACT_EVENTS.has(type)) {
+			this.notifyHostInteract(type);
+		}
+	}
+
+	private notifyHostInteract(type: string): void {
+		if (this.disposed) return;
+		const detail: HostInteractEvent = {
+			type,
+			instanceId: this.instanceId,
+			timestamp: Date.now(),
+		};
+		if (this.onHostInteract) {
+			this.onHostInteract(detail);
+		}
+		if (
+			typeof this.hostEl.dispatchEvent === 'function' &&
+			typeof CustomEvent === 'function'
+		) {
+			try {
+				this.hostEl.dispatchEvent(
+					new CustomEvent('stomp-viewport-interact', {
+						bubbles: true,
+						composed: false,
+						detail,
+					}),
+				);
+			} catch {
+				// Ignore environments with non-standard CustomEvent/dispatchEvent.
+			}
+		}
+	}
+
+	/**
+	 * Mounts a trusted host-owned overlay slot inside the closed ShadowRoot
+	 * (e.g. for DirectLoader in-page ad replacement) without exposing real
+	 * `<iframe>` creation to untrusted guest DOM mutations.
+	 */
+	mountHostOverlay(
+		slotId: string,
+		options: HostOverlayOptions = {},
+	): HostOverlayHandle | null {
+		if (this.disposed || !slotId) return null;
+		this.unmountHostOverlay(slotId);
+
+		const slotEl = this.hostDoc.createElement('div');
+		slotEl.setAttribute('data-stomp-host-overlay', slotId);
+		slotEl.style.setProperty('box-sizing', 'border-box');
+		slotEl.style.setProperty('pointer-events', 'auto');
+
+		let iframeEl: HostDOMElementLike | null = null;
+		if (options.createIframe !== false) {
+			iframeEl = this.hostDoc.createElement('iframe');
+			iframeEl.setAttribute('data-stomp-host-overlay-frame', slotId);
+			iframeEl.style.setProperty('width', '100%');
+			iframeEl.style.setProperty('height', '100%');
+			iframeEl.style.setProperty('border', '0');
+			iframeEl.style.setProperty('display', 'block');
+			iframeEl.style.setProperty('pointer-events', 'auto');
+			if (typeof options.sandbox === 'string') {
+				iframeEl.setAttribute('sandbox', options.sandbox);
+			}
+			if (typeof options.allow === 'string') {
+				iframeEl.setAttribute('allow', options.allow);
+			}
+			slotEl.appendChild(iframeEl);
+		}
+
+		const applyRect = (rect: HostOverlayRect): void => {
+			if (rect.left !== undefined) {
+				slotEl.style.setProperty('left', `${rect.left}px`);
+			}
+			if (rect.top !== undefined) {
+				slotEl.style.setProperty('top', `${rect.top}px`);
+			}
+			if (rect.width !== undefined) {
+				slotEl.style.setProperty('width', `${rect.width}px`);
+			}
+			if (rect.height !== undefined) {
+				slotEl.style.setProperty('height', `${rect.height}px`);
+			}
+		};
+
+		let mountedInline = false;
+		if (options.replaceNodeId !== undefined) {
+			const existing = this.nodes.get(options.replaceNodeId);
+			if (existing && existing.parentNode) {
+				slotEl.style.setProperty('display', 'block');
+				existing.parentNode.insertBefore(slotEl, existing);
+				existing.parentNode.removeChild(existing);
+				mountedInline = true;
+			}
+		}
+
+		if (!mountedInline) {
+			if (!this.hostOverlayLayer) {
+				const layer = this.hostDoc.createElement('div');
+				layer.setAttribute('data-stomp-host-overlay-layer', '1');
+				layer.style.setProperty('position', 'absolute');
+				layer.style.setProperty('inset', '0');
+				layer.style.setProperty('pointer-events', 'none');
+				layer.style.setProperty('z-index', '2147483647');
+				this.shadowRoot.appendChild(layer);
+				this.hostOverlayLayer = layer;
+			}
+			slotEl.style.setProperty('position', 'absolute');
+			this.hostOverlayLayer.appendChild(slotEl);
+		}
+
+		if (options.rect) {
+			applyRect(options.rect);
+		}
+
+		let disposed = false;
+		const handle: HostOverlayHandle = {
+			slotId,
+			element: slotEl,
+			iframe: iframeEl,
+			updateRect: (rect: HostOverlayRect) => {
+				if (!disposed && !this.disposed) applyRect(rect);
+			},
+			dispose: () => {
+				if (disposed) return;
+				disposed = true;
+				if (slotEl.parentNode) {
+					slotEl.parentNode.removeChild(slotEl);
+				}
+				this.hostOverlays.delete(slotId);
+			},
+		};
+		this.hostOverlays.set(slotId, handle);
+		return handle;
+	}
+
+	getHostOverlay(slotId: string): HostOverlayHandle | null {
+		return this.hostOverlays.get(slotId) ?? null;
+	}
+
+	unmountHostOverlay(slotId: string): boolean {
+		const existing = this.hostOverlays.get(slotId);
+		if (!existing) return false;
+		existing.dispose();
+		return true;
 	}
 
 	dispose(): void {
@@ -967,6 +1175,12 @@ export class ViewportHost {
 		}
 		this.microtaskCancels.clear();
 		this.pending.length = 0;
+
+		for (const overlay of Array.from(this.hostOverlays.values())) {
+			overlay.dispose();
+		}
+		this.hostOverlays.clear();
+		this.hostOverlayLayer = null;
 
 		for (const child of this.childViewports.values()) {
 			child.dispose();

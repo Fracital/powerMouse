@@ -2214,18 +2214,24 @@ export class CarrierTransport implements ProxyTransport {
 			const choosing = this.#choice ?? this.#chooseTimed();
 			this.#choice = null;
 			const piped = this.#unchosen();
-			// epoxy's module loads while the carrier is chosen
-			const [{ plan, open, why, ms, shared }] = await Promise.all([
-				choosing,
-				piped.transport.init().catch(() => {}),
-			]);
+			// Start transport init (wasm compilation) in parallel with carrier
+			// selection, without awaiting init before giving it the pipe: transports
+			// like HolyWispTransport call options.wisp() inside init(), which would
+			// deadlock if we waited on init() before calling piped.give().
+			const initPromise = piped.transport.init().catch(() => {});
+			const { plan, open, why, ms, shared } = await choosing;
 			if (open) {
 				piped.give(this.#pipes(open, plan.key));
 				this.#base = piped.transport;
-			} else if (this.#proxy) {
-				throw new Error(
-					`Stomp: could not open proxied Wisp carrier for ${this.#proxy.type}://${this.#proxy.host}:${this.#proxy.port}; refusing to fall back unproxied`,
-				);
+				await initPromise;
+			} else {
+				piped.give(() => Promise.reject(new Error('carrier unavailable')));
+				await initPromise;
+				if (this.#proxy) {
+					throw new Error(
+						`Stomp: could not open proxied Wisp carrier for ${this.#proxy.type}://${this.#proxy.host}:${this.#proxy.port}; refusing to fall back unproxied`,
+					);
+				}
 			}
 			this.carrier = open?.carrier ?? 'websocket';
 			// the session's shape: its own, or what the carrier host says of its

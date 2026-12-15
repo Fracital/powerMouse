@@ -373,20 +373,41 @@ test('ScopedCSS & ViewportHost: custom property namespacing, vw/vh -> cqw/cqh sc
 
 	const hostDoc = createFakeHostDocument();
 	const container = hostDoc.createElement('div');
+	const hostCustomEvents = [];
+	container.dispatchEvent = (ev) => {
+		hostCustomEvents.push(ev);
+		return true;
+	};
 	const forwarded = [];
+	const hostInteractions = [];
 	const host = new ViewportHost(container, {
 		instanceId: 'tab-ev',
 		hostDocument: hostDoc,
 		onEvent: (ev) => forwarded.push(ev),
+		onHostInteract: (ev) => hostInteractions.push(ev),
 	});
 
-	// ShadowRoot inner root must set container-type: size so cqw/cqh resolve against viewport.
+	// ShadowRoot inner root must set explicit 100% sizing + overflow: auto + container-type: size
+	// so it never collapses to 0px height under contain: layout style paint.
 	const shadowRoot = container._closedShadow;
 	const rootDiv = shadowRoot.childNodes.find((n) => n.tagName === 'DIV');
 	assert.ok(rootDiv);
 	assert.equal(rootDiv.style.getPropertyValue('container-type'), 'size');
+	assert.equal(rootDiv.style.getPropertyValue('width'), '100%');
+	assert.equal(rootDiv.style.getPropertyValue('height'), '100%');
+	assert.equal(rootDiv.style.getPropertyValue('overflow'), 'auto');
+	assert.equal(rootDiv.style.getPropertyValue('box-sizing'), 'border-box');
 
-	// Composed click event must call stopPropagation() at ShadowRoot boundary.
+	// Reset stylesheet must size :host and .stomp-root to 100% width/height too.
+	const resetSheet = host.appliedStyleSheetTexts[0] ?? '';
+	assert.match(resetSheet, /:host\s*\{[^}]*width:\s*100%[^}]*height:\s*100%/);
+	assert.match(
+		resetSheet,
+		/\.stomp-root\s*\{[^}]*width:\s*100%[^}]*height:\s*100%[^}]*overflow:\s*auto/,
+	);
+
+	// Composed click event must call stopPropagation() at ShadowRoot boundary
+	// AND notify onHostInteract + dispatch non-leaking stomp-viewport-interact CustomEvent.
 	let stopped = false;
 	const targetNode = hostDoc.createElement('button');
 	targetNode.setAttribute('data-stomp-nid', '7');
@@ -405,6 +426,31 @@ test('ScopedCSS & ViewportHost: custom property namespacing, vw/vh -> cqw/cqh sc
 	assert.equal(stopped, true);
 	assert.equal(forwarded.length, 1);
 	assert.equal(forwarded[0].type, 'click');
+	assert.equal(hostInteractions.length, 1);
+	assert.equal(hostInteractions[0].type, 'click');
+	assert.equal(hostInteractions[0].instanceId, 'tab-ev');
+	assert.equal(hostCustomEvents.length, 1);
+	assert.equal(hostCustomEvents[0].type, 'stomp-viewport-interact');
+	assert.equal(hostCustomEvents[0].detail.type, 'click');
+	assert.equal(hostCustomEvents[0].detail.instanceId, 'tab-ev');
+
+	// Trusted host-overlay slot API for in-page ad replacement (DirectLoader).
+	const overlay = host.mountHostOverlay('ad-slot-1', {
+		rect: { left: 10, top: 20, width: 300, height: 250 },
+		createIframe: true,
+		sandbox: 'allow-scripts allow-same-origin',
+	});
+	assert.ok(overlay);
+	assert.equal(host.getHostOverlay('ad-slot-1'), overlay);
+	assert.ok(overlay.iframe);
+	assert.equal(overlay.iframe.tagName, 'IFRAME');
+	assert.equal(overlay.element.style.getPropertyValue('width'), '300px');
+	assert.equal(overlay.element.style.getPropertyValue('height'), '250px');
+	overlay.updateRect({ width: 728, height: 90 });
+	assert.equal(overlay.element.style.getPropertyValue('width'), '728px');
+	assert.equal(overlay.element.style.getPropertyValue('height'), '90px');
+	assert.equal(host.unmountHostOverlay('ad-slot-1'), true);
+	assert.equal(host.getHostOverlay('ad-slot-1'), null);
 
 	// Virtual window hierarchy sanity check.
 	const hierarchy = createVirtualWindowHierarchy({

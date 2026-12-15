@@ -116,6 +116,10 @@ export type {
 	HostDOMNodeLike,
 	HostDOMStyleLike,
 	HostElementLike,
+	HostInteractEvent,
+	HostOverlayHandle,
+	HostOverlayOptions,
+	HostOverlayRect,
 	HostShadowRootLike,
 	ViewportHostOptions,
 } from './ViewportHost';
