@@ -471,7 +471,7 @@ describe('TabManager lifecycle, homepage, background freezing, and dispose', () 
 	});
 });
 
-describe('Stomp CLI (run, bench, fetch, dev, desktop)', () => {
+describe('Stomp CLI (app launch, run, bench, fetch, dev)', () => {
 	test('stomp run persists ESTG v1 cachedData in .stomp-cache/ and hits cache on 2nd run', async () => {
 		const dir = makeTempDir('stomp-cli-run-');
 		const scriptFile = path.join(dir, 'sum.js');
@@ -572,7 +572,7 @@ describe('Stomp CLI (run, bench, fetch, dev, desktop)', () => {
 		}
 	});
 
-	test('stomp dev --once and stomp desktop handle normal and missing-binary paths cleanly', async () => {
+	test('stomp dev --once and bare stomp app launch handle normal and missing-binary paths cleanly', async () => {
 		const dir = makeTempDir('stomp-cli-misc-');
 		const devFile = path.join(dir, 'app.js');
 		writeFileSync(devFile, 'exports.ready = true;\n');
@@ -582,11 +582,19 @@ describe('Stomp CLI (run, bench, fetch, dev, desktop)', () => {
 		assert.equal(devCode, 0, devIO.stderr);
 		assert.ok(devIO.stdout.includes('[stomp hmr] reloaded app.js v1'));
 
-		const desktopIO = createMemoryIO(dir, {});
-		const desktopCode = await runCli(['desktop'], desktopIO.io);
-		assert.equal(desktopCode, 1);
-		assert.ok(desktopIO.stderr.includes('native/stomp-desktop'));
-		assert.ok(desktopIO.stderr.includes('cargo build --release'));
+		// Bare `stomp` (no args) launches the app directly instead of a separate `desktop` subcommand.
+		const appIO = createMemoryIO(dir, {});
+		const appCode = await runCli([], appIO.io);
+		assert.equal(appCode, 1);
+		assert.ok(appIO.stderr.includes('native/stomp-desktop'));
+		assert.ok(appIO.stderr.includes('cargo build --release'));
+
+		// Separate `desktop` subcommand is removed; `--help` prints unified usage.
+		const helpIO = createMemoryIO(dir, {});
+		const helpCode = await runCli(['--help'], helpIO.io);
+		assert.equal(helpCode, 0);
+		assert.equal(helpIO.stdout.includes('stomp desktop'), false);
+		assert.ok(helpIO.stdout.includes('stomp [url]'));
 
 		// Direct subprocess execution check on bundled CLI.
 		const versionOut = execFileSync(

@@ -69,6 +69,7 @@
 			"types": "./dist/types/vdom/index.d.ts",
 			"default": "./dist/vdom.mjs"
 		},
+		"./vdomWorker.js": "./dist/vdomWorker.js",
 		"./devtools": {
 			"types": "./dist/types/devtools/index.d.ts",
 			"default": "./dist/devtools.mjs"
@@ -136,7 +137,7 @@
 		"eslint-config-prettier": "^10.1.0",
 		"express": "^5.1.0",
 		"globals": "^17.14.0",
-		"holywisp": "0.5.6-nightly.202612150315.g6dc6058",
+		"holywisp": "0.5.6-nightly.202612150524.g0a7c1f2",
 		"playwright-core": "1.65.1",
 		"prettier": "^3.10.1",
 		"rimraf": "^6.0.1",

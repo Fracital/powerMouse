@@ -64,12 +64,16 @@ export type {
 
 export {
 	buildHostResetCSS,
+	makeSafeCssPrefix,
+	namespaceCustomPropertiesInValue,
+	namespaceCustomPropertyName,
 	parseDeclarations,
 	parseStylesheet,
 	remapRootSelector,
 	rewriteCssUrls,
 	scopeCSS,
 	ScopedStyleEngine,
+	scopeViewportUnitsInValue,
 } from './ScopedCSS';
 export type {
 	ComputedStyleResult,
@@ -77,6 +81,7 @@ export type {
 	CSSDeclaration,
 	CSSRuleNode,
 	CSSStyleRuleNode,
+	HostResetCSSOptions,
 	MatchedRule,
 	ScopeCSSOptions,
 	ScopedCSSResult,
@@ -117,12 +122,82 @@ export type {
 
 export { WorkerPool } from './WorkerPool';
 export type {
+	MessagePortEventLike,
+	MessagePortLike,
 	PoolWorkerLike,
+	PoolWorkerMessageEvent,
+	SpawnChildFrameOptions,
+	ThreadedFrameHandle,
+	WorkerChannelLink,
 	WorkerPoolOptions,
 	WorkerPoolStats,
 	WorkerTabHandle,
 	WorkerTabState,
 } from './WorkerPool';
+
+export {
+	decodeWireFrame,
+	encodeWireFrame,
+	isWireFrame,
+	lzCompress,
+	lzDecompress,
+	sendWireFrame,
+	WIRE_FLAG_COMPRESSED,
+	WIRE_FLAG_HAS_PORTS,
+	WIRE_HEADER_BYTES,
+	WIRE_MAGIC_0,
+	WIRE_MAGIC_1,
+	WIRE_OP,
+	WIRE_VERSION,
+} from './WireProtocol';
+export type {
+	WireEncodeOptions,
+	WireFrame,
+	WireMessageTarget,
+	WireOpcode,
+} from './WireProtocol';
+
+export {
+	createVirtualWindowHierarchy,
+	FrameMessageRouter,
+	VirtualFrameProxy,
+} from './FrameBridge';
+export type {
+	FrameMessageListener,
+	FrameMessageRouterOptions,
+	FramePortEventLike,
+	FramePortLike,
+	FramePostMessageEvent,
+	VirtualFrameProxyOptions,
+	VirtualWindowHierarchy,
+	VirtualWindowNodeSpec,
+} from './FrameBridge';
+
+export { VdomWorkerRuntime } from './vdomWorker';
+export type {
+	VdomPeerPayload,
+	VdomWorkerDisposeMessage,
+	VdomWorkerEvalMessage,
+	VdomWorkerEventMessage,
+	VdomWorkerInboundMessage,
+	VdomWorkerInitMessage,
+	VdomWorkerLoadHtmlMessage,
+	VdomWorkerPortConnectMessage,
+	VdomWorkerPostFn,
+	VdomWorkerRuntimeOptions,
+} from './vdomWorker';
+
+export {
+	createShadowFrame,
+	DEFAULT_RENDER_MODE,
+	ShadowFrame,
+} from './ShadowFrame';
+export type {
+	RenderMode,
+	ShadowFrameChildRecord,
+	ShadowFrameOptions,
+	ShadowFrameWireStats,
+} from './ShadowFrame';
 
 export { createVirtualPage } from './OfflineBrowser';
 export type {

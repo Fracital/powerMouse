@@ -11,7 +11,16 @@ import {
 	MutationRing,
 	type MutationCommand,
 } from './MutationRing';
-import { buildHostResetCSS, rewriteCssUrls, scopeCSS } from './ScopedCSS';
+import {
+	buildHostResetCSS,
+	makeSafeCssPrefix,
+	namespaceCustomPropertiesInValue,
+	namespaceCustomPropertyName,
+	parseDeclarations,
+	rewriteCssUrls,
+	scopeCSS,
+	scopeViewportUnitsInValue,
+} from './ScopedCSS';
 import {
 	VirtualCustomEvent,
 	VirtualDocument,
@@ -62,6 +71,8 @@ export interface HostDOMElementLike extends HostDOMNodeLike {
 	scrollTop?: number;
 	scrollLeft?: number;
 	value?: string;
+	readonly ownerDocument?: HostDocumentLike | null;
+	attachShadow?: (init: { mode: 'closed' }) => HostShadowRootLike;
 }
 
 export interface HostShadowRootLike {
@@ -109,19 +120,46 @@ export interface ViewportHostOptions {
 	htmlClass?: string;
 	/** Custom class for remapped `<body>` (default `'stomp-body'`). */
 	bodyClass?: string;
+	/** Namespace `--foo` custom properties per viewport (default `true`). */
+	namespaceCustomProps?: boolean;
+	/** Remap CSS viewport units to container query units (default `true`). */
+	scopeViewportUnits?: boolean;
 	scheduleFrame?: (cb: () => void) => number;
 	cancelFrame?: (id: number) => void;
 }
 
-const DEFAULT_FORWARDED_EVENTS = [
+const STOP_PROPAGATION_EVENTS = new Set([
 	'click',
-	'input',
-	'change',
-	'keydown',
-	'keyup',
+	'dblclick',
+	'mousedown',
+	'mouseup',
 	'pointerdown',
 	'pointerup',
+	'keydown',
+	'keyup',
+	'keypress',
+	'input',
+	'change',
 	'submit',
+	'focusin',
+	'focusout',
+]);
+
+const DEFAULT_FORWARDED_EVENTS = [
+	'click',
+	'dblclick',
+	'mousedown',
+	'mouseup',
+	'pointerdown',
+	'pointerup',
+	'keydown',
+	'keyup',
+	'keypress',
+	'input',
+	'change',
+	'submit',
+	'focusin',
+	'focusout',
 	'focus',
 	'blur',
 ];
@@ -321,6 +359,7 @@ export class ViewportHost {
 	private readonly boundListeners: Array<{
 		type: string;
 		fn: (ev: any) => void;
+		capture: boolean;
 	}> = [];
 	private readonly pending: MutationCommand[] = [];
 	private readonly scheduleFrame: (cb: () => void) => number;
@@ -333,7 +372,13 @@ export class ViewportHost {
 	private readonly rootClass: string;
 	private readonly htmlClass: string;
 	private readonly bodyClass: string;
+	private readonly namespaceCustomProps: boolean;
+	private readonly scopeViewportUnits: boolean;
+	private readonly cssPrefix: string;
 	private readonly rootRoles = new Map<number, string>();
+	private readonly inertNodeIds = new Set<number>();
+	private readonly childViewports = new Map<number, ViewportHost>();
+	private readonly childContainers = new Map<number, HostDOMElementLike>();
 	private readonly sharedKeyframes = new Map<string, string>();
 	private readonly sharedFonts = new Map<string, string>();
 
@@ -351,6 +396,9 @@ export class ViewportHost {
 		this.rootClass = options.rootClass ?? 'stomp-root';
 		this.htmlClass = options.htmlClass ?? 'stomp-html';
 		this.bodyClass = options.bodyClass ?? 'stomp-body';
+		this.namespaceCustomProps = options.namespaceCustomProps !== false;
+		this.scopeViewportUnits = options.scopeViewportUnits !== false;
+		this.cssPrefix = makeSafeCssPrefix(this.instanceId);
 
 		const doc =
 			options.hostDocument ??
@@ -402,6 +450,7 @@ export class ViewportHost {
 		this.rootEl.style.setProperty('display', 'block');
 		this.rootEl.style.setProperty('contain', 'layout style paint');
 		this.rootEl.style.setProperty('isolation', 'isolate');
+		this.rootEl.style.setProperty('container-type', 'size');
 		this.shadowRoot.appendChild(this.rootEl);
 
 		// Map virtual document root (nodeId 0) to rootEl.
@@ -419,11 +468,26 @@ export class ViewportHost {
 		this.syncStyleSheets();
 
 		// Forward user events from the closed shadow root back to the virtual document.
+		// Composed UI events listen in bubble phase so targets and nested child
+		// ShadowRoots handle them first, then stopPropagation() blocks leakage to host.
 		const eventTypes = options.forwardedEvents ?? DEFAULT_FORWARDED_EVENTS;
+		const attached = new Set<string>();
 		for (const type of eventTypes) {
+			const capture = !STOP_PROPAGATION_EVENTS.has(type);
 			const fn = (ev: any): void => this.handleShadowEvent(type, ev);
-			this.shadowRoot.addEventListener(type, fn, true);
-			this.boundListeners.push({ type, fn });
+			this.shadowRoot.addEventListener(type, fn, capture);
+			this.boundListeners.push({ type, fn, capture });
+			attached.add(type);
+		}
+		for (const type of STOP_PROPAGATION_EVENTS) {
+			if (attached.has(type)) continue;
+			const fn = (ev: any): void => {
+				if (!this.disposed && typeof ev?.stopPropagation === 'function') {
+					ev.stopPropagation();
+				}
+			};
+			this.shadowRoot.addEventListener(type, fn, false);
+			this.boundListeners.push({ type, fn, capture: false });
 		}
 	}
 
@@ -475,23 +539,108 @@ export class ViewportHost {
 			this.cancelFrame(this.pendingFrameId);
 			this.pendingFrameId = null;
 		}
-		if (this.pending.length === 0) return 0;
 
-		const batch = this.pending.splice(0, this.pending.length);
-		let sheetsChanged = false;
+		let applied = 0;
+		if (this.pending.length > 0) {
+			const batch = this.pending.splice(0, this.pending.length);
+			let sheetsChanged = false;
 
-		for (let i = 0; i < batch.length; i++) {
-			const cmd = batch[i];
-			if (this.applyCommand(cmd)) {
-				sheetsChanged = true;
+			for (let i = 0; i < batch.length; i++) {
+				const cmd = batch[i];
+				if (this.applyCommand(cmd)) {
+					sheetsChanged = true;
+				}
 			}
+
+			if (sheetsChanged) {
+				this.syncStyleSheets();
+			}
+			this.syncGeometryCache();
+			applied = batch.length;
 		}
 
-		if (sheetsChanged) {
-			this.syncStyleSheets();
+		for (const child of this.childViewports.values()) {
+			applied += child.flush();
 		}
-		this.syncGeometryCache();
-		return batch.length;
+		return applied;
+	}
+
+	mountChildViewport(
+		nodeId: number,
+		options?: Partial<ViewportHostOptions>,
+	): ViewportHost | null {
+		if (this.disposed) return null;
+		const existingChild = this.childViewports.get(nodeId);
+		if (existingChild && !existingChild.isDisposed) {
+			return existingChild;
+		}
+		const targetNode = this.nodes.get(nodeId) as HostDOMElementLike | undefined;
+		if (!targetNode || targetNode.nodeType !== 1) {
+			return null;
+		}
+
+		const childInstanceId =
+			options?.instanceId ?? `${this.instanceId}-child-${nodeId}`;
+		const container = this.hostDoc.createElement('div');
+		container.setAttribute('data-stomp-child-viewport', childInstanceId);
+		container.style.setProperty('display', 'block');
+
+		const hostEl = container as unknown as HostElementLike;
+		if (typeof hostEl.attachShadow !== 'function') {
+			return null;
+		}
+
+		const isInertReplacement =
+			this.inertNodeIds.has(nodeId) ||
+			(targetNode as { tagName?: string }).tagName?.toLowerCase() ===
+				'template';
+
+		if (isInertReplacement) {
+			container.setAttribute(this.nodeIdAttr, String(nodeId));
+			if (targetNode.parentNode) {
+				targetNode.parentNode.insertBefore(container, targetNode);
+				targetNode.parentNode.removeChild(targetNode);
+			}
+			this.nodes.set(nodeId, container);
+			this.inertNodeIds.delete(nodeId);
+		} else {
+			targetNode.appendChild(container);
+		}
+
+		const childHost = new ViewportHost(hostEl, {
+			baseUrl: this.baseUrl,
+			resolveUrl: this.resolveUrl,
+			hostDocument: this.hostDoc,
+			scheduleFrame: this.scheduleFrame,
+			cancelFrame: this.cancelFrame,
+			namespaceCustomProps: this.namespaceCustomProps,
+			scopeViewportUnits: this.scopeViewportUnits,
+			...options,
+			instanceId: childInstanceId,
+		});
+
+		this.childViewports.set(nodeId, childHost);
+		this.childContainers.set(nodeId, container);
+		return childHost;
+	}
+
+	unmountChildViewport(nodeId: number): void {
+		const child = this.childViewports.get(nodeId);
+		if (child) {
+			child.dispose();
+			this.childViewports.delete(nodeId);
+		}
+		const container = this.childContainers.get(nodeId);
+		if (container) {
+			if (container.parentNode && this.nodes.get(nodeId) !== container) {
+				container.parentNode.removeChild(container);
+			}
+			this.childContainers.delete(nodeId);
+		}
+	}
+
+	getChildViewport(nodeId: number): ViewportHost | undefined {
+		return this.childViewports.get(nodeId);
 	}
 
 	private applyCommand(cmd: MutationCommand): boolean {
@@ -517,6 +666,9 @@ export class ViewportHost {
 					this.rootRoles.set(cmd.nodeId, this.bodyClass);
 				} else if (tag === 'head' || isInert) {
 					el.style.setProperty('display', 'none');
+					if (isInert) {
+						this.inertNodeIds.add(cmd.nodeId);
+					}
 				}
 				this.nodes.set(cmd.nodeId, el);
 				return false;
@@ -561,11 +713,7 @@ export class ViewportHost {
 					const preserve = roleClass ? `${roleClass} ` : '';
 					node.className = `${preserve}${cmd.value}`.trim();
 				} else if (attrLower === 'style') {
-					const safeStyle = rewriteCssUrls(
-						cmd.value,
-						this.baseUrl,
-						this.resolveUrl,
-					);
+					const safeStyle = this.rewriteInlineStyleAttr(cmd.value);
 					node.setAttribute(cmd.name, safeStyle);
 				} else {
 					node.setAttribute(cmd.name, cmd.value);
@@ -625,20 +773,19 @@ export class ViewportHost {
 				const node = this.nodes.get(cmd.nodeId) as
 					HostDOMElementLike | undefined;
 				if (node && node.nodeType === 1) {
+					const propName = this.namespaceCustomProps
+						? namespaceCustomPropertyName(cmd.name, this.cssPrefix)
+						: cmd.name;
 					if (!cmd.value) {
-						node.style.removeProperty(cmd.name);
+						node.style.removeProperty(propName);
 					} else {
-						const safeValue = rewriteCssUrls(
-							cmd.value,
-							this.baseUrl,
-							this.resolveUrl,
-						);
+						const safeValue = this.rewriteInlineStyleValue(cmd.value);
 						const impMatch = /\s*!\s*important\s*$/i.exec(safeValue);
 						if (impMatch) {
 							const cleanVal = safeValue.slice(0, impMatch.index).trim();
-							node.style.setProperty(cmd.name, cleanVal, 'important');
+							node.style.setProperty(propName, cleanVal, 'important');
 						} else {
-							node.style.setProperty(cmd.name, safeValue);
+							node.style.setProperty(propName, safeValue);
 						}
 					}
 				}
@@ -653,11 +800,43 @@ export class ViewportHost {
 					bodyClass: this.bodyClass,
 					sharedKeyframes: this.sharedKeyframes,
 					sharedFonts: this.sharedFonts,
+					namespaceCustomProps: this.namespaceCustomProps,
+					scopeViewportUnits: this.scopeViewportUnits,
 				});
 				this.sheets.set(cmd.sheetId, scoped.css);
 				return true;
 			}
 		}
+	}
+
+	private rewriteInlineStyleValue(rawValue: string): string {
+		let value = rewriteCssUrls(rawValue, this.baseUrl, this.resolveUrl);
+		if (this.namespaceCustomProps) {
+			value = namespaceCustomPropertiesInValue(value, this.cssPrefix);
+		}
+		if (this.scopeViewportUnits) {
+			value = scopeViewportUnitsInValue(value);
+		}
+		return value;
+	}
+
+	private rewriteInlineStyleAttr(rawStyle: string): string {
+		if (!this.namespaceCustomProps && !this.scopeViewportUnits) {
+			return rewriteCssUrls(rawStyle, this.baseUrl, this.resolveUrl);
+		}
+		const decls = parseDeclarations(rawStyle);
+		if (decls.length === 0) {
+			return rewriteCssUrls(rawStyle, this.baseUrl, this.resolveUrl);
+		}
+		return decls
+			.map((d) => {
+				const prop = this.namespaceCustomProps
+					? namespaceCustomPropertyName(d.property, this.cssPrefix)
+					: d.property;
+				const val = this.rewriteInlineStyleValue(d.value);
+				return `${prop}: ${val}${d.important ? ' !important' : ''};`;
+			})
+			.join(' ');
 	}
 
 	private syncStyleSheets(): void {
@@ -730,43 +909,52 @@ export class ViewportHost {
 			}
 			target = target.parentNode ?? null;
 		}
-		if (nodeId < 0) return;
+		if (nodeId >= 0) {
+			const forwarded: ForwardedViewportEvent = {
+				type,
+				nodeId,
+				bubbles: Boolean(rawEvent?.bubbles ?? true),
+				cancelable: Boolean(rawEvent?.cancelable ?? true),
+				value: typeof target?.value === 'string' ? target.value : undefined,
+				key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
+				clientX:
+					typeof rawEvent?.clientX === 'number' ? rawEvent.clientX : undefined,
+				clientY:
+					typeof rawEvent?.clientY === 'number' ? rawEvent.clientY : undefined,
+			};
 
-		const forwarded: ForwardedViewportEvent = {
-			type,
-			nodeId,
-			bubbles: Boolean(rawEvent?.bubbles ?? true),
-			cancelable: Boolean(rawEvent?.cancelable ?? true),
-			value: typeof target?.value === 'string' ? target.value : undefined,
-			key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
-			clientX:
-				typeof rawEvent?.clientX === 'number' ? rawEvent.clientX : undefined,
-			clientY:
-				typeof rawEvent?.clientY === 'number' ? rawEvent.clientY : undefined,
-		};
+			if (this.onEvent) {
+				this.onEvent(forwarded);
+			}
 
-		if (this.onEvent) {
-			this.onEvent(forwarded);
+			if (this.virtualDocument && !this.virtualDocument.isDisposed) {
+				const vNode = this.virtualDocument.getNodeById(nodeId);
+				if (vNode) {
+					const vEvent =
+						forwarded.key !== undefined ||
+						forwarded.clientX !== undefined ||
+						forwarded.value !== undefined
+							? new VirtualCustomEvent(type, {
+									bubbles: forwarded.bubbles,
+									cancelable: forwarded.cancelable,
+									detail: forwarded,
+								})
+							: new VirtualEvent(type, {
+									bubbles: forwarded.bubbles,
+									cancelable: forwarded.cancelable,
+								});
+					vNode.dispatchEvent(vEvent);
+				}
+			}
 		}
 
-		if (this.virtualDocument && !this.virtualDocument.isDisposed) {
-			const vNode = this.virtualDocument.getNodeById(nodeId);
-			if (vNode) {
-				const vEvent =
-					forwarded.key !== undefined ||
-					forwarded.clientX !== undefined ||
-					forwarded.value !== undefined
-						? new VirtualCustomEvent(type, {
-								bubbles: forwarded.bubbles,
-								cancelable: forwarded.cancelable,
-								detail: forwarded,
-							})
-						: new VirtualEvent(type, {
-								bubbles: forwarded.bubbles,
-								cancelable: forwarded.cancelable,
-							});
-				vNode.dispatchEvent(vEvent);
-			}
+		// Stop composed UI events at the closed ShadowRoot boundary so they never
+		// leak out to host or parent document listeners.
+		if (
+			STOP_PROPAGATION_EVENTS.has(type) &&
+			typeof rawEvent?.stopPropagation === 'function'
+		) {
+			rawEvent.stopPropagation();
 		}
 	}
 
@@ -780,8 +968,15 @@ export class ViewportHost {
 		this.microtaskCancels.clear();
 		this.pending.length = 0;
 
-		for (const { type, fn } of this.boundListeners) {
-			this.shadowRoot.removeEventListener(type, fn, true);
+		for (const child of this.childViewports.values()) {
+			child.dispose();
+		}
+		this.childViewports.clear();
+		this.childContainers.clear();
+		this.inertNodeIds.clear();
+
+		for (const { type, fn, capture } of this.boundListeners) {
+			this.shadowRoot.removeEventListener(type, fn, capture);
 		}
 		this.boundListeners.length = 0;
 

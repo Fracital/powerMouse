@@ -2046,6 +2046,10 @@ const builds = [
 		outExtension: { '.js': '.mjs' },
 	},
 	{
+		entryPoints: { vdomWorker: 'src/vdom/vdomWorker.ts' },
+		format: 'iife',
+	},
+	{
 		entryPoints: { devtools: 'src/devtools/index.ts' },
 		format: 'esm',
 		outExtension: { '.js': '.mjs' },

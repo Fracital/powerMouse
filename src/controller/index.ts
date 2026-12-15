@@ -149,6 +149,15 @@ import TransportWorker from '../transport/TransportWorker';
 import type { AdmitSession } from '../transport/webTransportHost';
 import { watchCarrier, type CarrierInfo } from '../transport/wispWebTransport';
 import { userAgentIdentity } from '../userAgent';
+import {
+	createShadowFrame,
+	DEFAULT_RENDER_MODE,
+	ShadowFrame,
+	type RenderMode,
+	type ShadowFrameOptions,
+} from '../vdom/ShadowFrame';
+import type { HostElementLike } from '../vdom/ViewportHost';
+import { WorkerPool } from '../vdom/WorkerPool';
 import { ADBLOCK_SNAPSHOT, BUILD } from '../version';
 import { compileModule } from '../wasm/module';
 import { drawAccountChooser } from './accountChooser';
@@ -415,6 +424,13 @@ export interface ControllerInit {
 	id?: string;
 	/** origins allowed to frame proxied documents (CSP frame-ancestors) */
 	frameAncestors?: string[];
+	/**
+	 * Default rendering backend for viewports: `'shadow'` (default) renders
+	 * proxied documents inside closed ShadowRoots backed by threaded VDOM
+	 * workers with zero real `<iframe>` elements; `'iframe'` selects legacy
+	 * iframe rendering.
+	 */
+	renderMode?: RenderMode;
 	/**
 	 * Just call stomp (`justCallStomp()`, experimental): the host may dial
 	 * frames, writing each document into a constant call page
@@ -1467,6 +1483,13 @@ export class StompController extends EventTarget {
 	id: string;
 	/** the build this controller bundle came from (STOMP_BUILD: version plus commit, or the package version); the worker's build is `config.build`, and `stale` says when the two differ */
 	readonly build: string = BUILD;
+	/** Default viewport rendering mode (`'shadow'` by default, or `'iframe'`). */
+	readonly renderMode: RenderMode;
+	#shadowPool: WorkerPool | null = null;
+	#shadowFrames: ShadowFrame[] = [];
+	get shadowFrames(): ShadowFrame[] {
+		return this.#shadowFrames;
+	}
 	/** the service worker; unset until a registration given as a promise comes (ControllerInit.serviceworker) */
 	serviceworker!: ServiceWorker;
 	/**
@@ -1783,6 +1806,7 @@ export class StompController extends EventTarget {
 	constructor(init: ControllerInit) {
 		super();
 		this.#init = init;
+		this.renderMode = init.renderMode ?? DEFAULT_RENDER_MODE;
 		// before any store is named: every one of this page's is the profile's
 		this.profile = useProfile(init.profile);
 		this.#fpSeed = fingerprintSeed();
@@ -4998,6 +5022,62 @@ export class StompController extends EventTarget {
 		this.frames.push(frame);
 		this.#geometry.observe(element);
 		return frame;
+	}
+	/**
+	 * Creates a ShadowRoot-first virtualized viewport (`renderMode: 'shadow'`)
+	 * backed by this controller's shared `WorkerPool` and transport, with zero
+	 * real `<iframe>` elements and binary `WireProtocol` worker messaging.
+	 */
+	createShadowFrame(
+		container: HostElementLike = document.createElement(
+			'div',
+		) as unknown as HostElementLike,
+		options: ShadowFrameOptions = {},
+	): ShadowFrame {
+		const workerUrl =
+			options.workerUrl ?? new URL('vdomWorker.js', this.directory).href;
+		if (!this.#shadowPool && !options.pool) {
+			const useRealWorker = !options.inProcess && typeof Worker === 'function';
+			this.#shadowPool = new WorkerPool({
+				workerFactory: useRealWorker
+					? () => new Worker(workerUrl) as never
+					: undefined,
+			});
+		}
+		const fetchHtml =
+			options.fetchHtml ??
+			(async (targetUrl: string) => {
+				const res = await this.transport.request(
+					new URL(targetUrl),
+					'GET',
+					null,
+					[['accept', 'text/html,application/xhtml+xml,*/*;q=0.8']],
+					undefined,
+				);
+				if (res.body instanceof ReadableStream) {
+					return await new Response(res.body).text();
+				}
+				if (typeof res.body === 'string') return res.body;
+				if (res.body instanceof ArrayBuffer || ArrayBuffer.isView(res.body)) {
+					return new TextDecoder().decode(res.body);
+				}
+				return '';
+			});
+		const shadow = createShadowFrame(container, {
+			...options,
+			pool: options.pool ?? this.#shadowPool ?? undefined,
+			workerUrl,
+			fetchHtml,
+		});
+		this.#shadowFrames.push(shadow);
+		return shadow;
+	}
+	/** Alias for `createShadowFrame()` using the controller's default ShadowRoot renderer. */
+	createViewport(
+		container?: HostElementLike,
+		options?: ShadowFrameOptions,
+	): ShadowFrame {
+		return this.createShadowFrame(container, options);
 	}
 	/** @internal measure the frames' geometry now (a frame about to navigate); settles once it was kept */
 	measureGeometry(): Promise<void> {

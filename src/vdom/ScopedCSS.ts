@@ -45,6 +45,10 @@ export interface ScopeCSSOptions {
 	sharedKeyframes?: Map<string, string>;
 	/** Shared per-viewport `@font-face` map across stylesheets. */
 	sharedFonts?: Map<string, string>;
+	/** Namespace `--foo` custom properties to `--stomp-<safeId>-foo` (default `false`). */
+	namespaceCustomProps?: boolean;
+	/** Remap viewport units (`vw`/`vh`/`vmin`/`vmax`/`dvw`/`dvh`) to container query units (default `false`). */
+	scopeViewportUnits?: boolean;
 }
 
 export interface ScopedCSSResult {
@@ -834,11 +838,225 @@ function serializeDeclarations(decls: CSSDeclaration[]): string {
 		.join(' ');
 }
 
+const VIEWPORT_UNIT_MAP: Record<string, string> = {
+	vw: 'cqw',
+	vh: 'cqh',
+	vmin: 'cqmin',
+	vmax: 'cqmax',
+	dvw: 'cqw',
+	dvh: 'cqh',
+	svw: 'cqw',
+	svh: 'cqh',
+	lvw: 'cqw',
+	lvh: 'cqh',
+	dvmin: 'cqmin',
+	dvmax: 'cqmax',
+	svmin: 'cqmin',
+	svmax: 'cqmax',
+	lvmin: 'cqmin',
+	lvmax: 'cqmax',
+};
+
+export function makeSafeCssPrefix(instanceId: string): string {
+	return `stomp-${instanceId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
+
+export function namespaceCustomPropertyName(
+	property: string,
+	prefix: string,
+): string {
+	if (!property.startsWith('--')) return property;
+	const fullPrefix = `--${prefix}-`;
+	if (property.startsWith(fullPrefix)) return property;
+	return `${fullPrefix}${property.slice(2)}`;
+}
+
+export function namespaceCustomPropertiesInValue(
+	value: string,
+	prefix: string,
+): string {
+	if (!value.includes('--')) return value;
+	const fullPrefix = `--${prefix}-`;
+	const parts: string[] = [];
+	const len = value.length;
+	let lastCopy = 0;
+	let i = 0;
+	let quote = '';
+
+	while (i < len) {
+		const ch = value[i];
+		if (quote) {
+			if (ch === '\\' && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (ch === quote) quote = '';
+			i++;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			i++;
+			continue;
+		}
+		if (
+			(ch === 'v' || ch === 'V') &&
+			(value[i + 1] === 'a' || value[i + 1] === 'A') &&
+			(value[i + 2] === 'r' || value[i + 2] === 'R') &&
+			value[i + 3] === '(' &&
+			(i === 0 || !/[A-Za-z0-9_-]/.test(value[i - 1]))
+		) {
+			let j = i + 4;
+			while (j < len && /\s/.test(value[j])) j++;
+			if (value[j] === '-' && value[j + 1] === '-') {
+				const nameStart = j;
+				j += 2;
+				while (j < len && /[A-Za-z0-9_-]/.test(value[j])) j++;
+				const propName = value.slice(nameStart, j);
+				if (propName.length > 2 && !propName.startsWith(fullPrefix)) {
+					parts.push(
+						value.slice(lastCopy, nameStart),
+						`${fullPrefix}${propName.slice(2)}`,
+					);
+					lastCopy = j;
+				}
+				i = j;
+				continue;
+			}
+		}
+		i++;
+	}
+
+	if (parts.length === 0) return value;
+	if (lastCopy < len) parts.push(value.slice(lastCopy));
+	return parts.join('');
+}
+
+export function scopeViewportUnitsInValue(value: string): string {
+	if (!/[vV][wWhHmM]/.test(value)) return value;
+	const parts: string[] = [];
+	const len = value.length;
+	let lastCopy = 0;
+	let i = 0;
+	let quote = '';
+
+	while (i < len) {
+		const ch = value[i];
+		if (quote) {
+			if (ch === '\\' && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (ch === quote) quote = '';
+			i++;
+			continue;
+		}
+		if (ch === '"' || ch === "'") {
+			quote = ch;
+			i++;
+			continue;
+		}
+		// Skip url(...) contents completely so URLs containing "100vw" are never rewritten.
+		if (
+			(ch === 'u' || ch === 'U') &&
+			(value[i + 1] === 'r' || value[i + 1] === 'R') &&
+			(value[i + 2] === 'l' || value[i + 2] === 'L') &&
+			value[i + 3] === '(' &&
+			(i === 0 || !/[A-Za-z0-9_-]/.test(value[i - 1]))
+		) {
+			let j = i + 4;
+			let urlQuote = '';
+			let depth = 1;
+			while (j < len && depth > 0) {
+				const c = value[j];
+				if (urlQuote) {
+					if (c === '\\' && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (c === urlQuote) urlQuote = '';
+				} else if (c === '"' || c === "'") {
+					urlQuote = c;
+				} else if (c === '(') {
+					depth++;
+				} else if (c === ')') {
+					depth--;
+				}
+				j++;
+			}
+			i = j;
+			continue;
+		}
+
+		// Match a CSS numeric dimension followed by a viewport unit.
+		const isDigit = ch >= '0' && ch <= '9';
+		const isLeadingDot =
+			ch === '.' && i + 1 < len && value[i + 1] >= '0' && value[i + 1] <= '9';
+		if (isDigit || isLeadingDot) {
+			const prev = i > 0 ? value[i - 1] : '';
+			const prevPrev = i > 1 ? value[i - 2] : '';
+			const partOfIdent =
+				/[A-Za-z0-9_]/.test(prev) ||
+				(prev === '-' && /[A-Za-z0-9_-]/.test(prevPrev));
+			if (!partOfIdent) {
+				let j = i;
+				if (isDigit) {
+					while (j < len && value[j] >= '0' && value[j] <= '9') j++;
+					if (
+						j < len &&
+						value[j] === '.' &&
+						j + 1 < len &&
+						value[j + 1] >= '0' &&
+						value[j + 1] <= '9'
+					) {
+						j++;
+						while (j < len && value[j] >= '0' && value[j] <= '9') j++;
+					}
+				} else {
+					j++;
+					while (j < len && value[j] >= '0' && value[j] <= '9') j++;
+				}
+				// Optional scientific notation exponent.
+				if (j < len && (value[j] === 'e' || value[j] === 'E')) {
+					let k = j + 1;
+					if (k < len && (value[k] === '+' || value[k] === '-')) k++;
+					if (k < len && value[k] >= '0' && value[k] <= '9') {
+						while (k < len && value[k] >= '0' && value[k] <= '9') k++;
+						j = k;
+					}
+				}
+				const unitStart = j;
+				while (j < len && /[A-Za-z]/.test(value[j])) j++;
+				if (j > unitStart && (j >= len || !/[A-Za-z0-9_-]/.test(value[j]))) {
+					const unit = value.slice(unitStart, j).toLowerCase();
+					const mapped = VIEWPORT_UNIT_MAP[unit];
+					if (mapped) {
+						parts.push(value.slice(lastCopy, unitStart), mapped);
+						lastCopy = j;
+						i = j;
+						continue;
+					}
+				}
+				i = j;
+				continue;
+			}
+		}
+
+		i++;
+	}
+
+	if (parts.length === 0) return value;
+	if (lastCopy < len) parts.push(value.slice(lastCopy));
+	return parts.join('');
+}
+
 export function scopeCSS(
 	css: string,
 	options: ScopeCSSOptions,
 ): ScopedCSSResult {
-	const prefix = `stomp-${options.instanceId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+	const prefix = makeSafeCssPrefix(options.instanceId);
+	const namespaceCustomProps = options.namespaceCustomProps === true;
+	const scopeViewportUnits = options.scopeViewportUnits === true;
 	const rules = parseStylesheet(css);
 	const imports: string[] = [];
 	const keyframes = options.sharedKeyframes ?? new Map<string, string>();
@@ -893,7 +1111,16 @@ export function scopeCSS(
 					bodyClass,
 				);
 				const scopedDecls = rule.declarations.map((d) => {
+					const property = namespaceCustomProps
+						? namespaceCustomPropertyName(d.property, prefix)
+						: d.property;
 					let value = rewriteCssUrls(d.value, options.baseUrl, resolver);
+					if (namespaceCustomProps) {
+						value = namespaceCustomPropertiesInValue(value, prefix);
+					}
+					if (scopeViewportUnits) {
+						value = scopeViewportUnitsInValue(value);
+					}
 					if (
 						d.property === 'animation' ||
 						d.property === 'animation-name' ||
@@ -904,7 +1131,7 @@ export function scopeCSS(
 					} else if (d.property === 'font-family') {
 						value = rewriteFontFamilyValue(value, fonts);
 					}
-					return { ...d, value };
+					return { ...d, property, value };
 				});
 				chunks.push(
 					`${scopedSelector} { ${serializeDeclarations(scopedDecls)} }`,
@@ -918,11 +1145,17 @@ export function scopeCSS(
 			) {
 				const mapped =
 					keyframes.get(rule.prelude.trim()) ?? rule.prelude.trim();
-				const rawBlock = rewriteCssUrls(
+				let rawBlock = rewriteCssUrls(
 					rule.rawBlock ?? '',
 					options.baseUrl,
 					resolver,
 				);
+				if (namespaceCustomProps) {
+					rawBlock = namespaceCustomPropertiesInValue(rawBlock, prefix);
+				}
+				if (scopeViewportUnits) {
+					rawBlock = scopeViewportUnitsInValue(rawBlock);
+				}
 				chunks.push(`@${rule.name} ${mapped} { ${rawBlock} }`);
 			} else if (rule.name === 'font-face' && rule.declarations) {
 				const scopedDecls = rule.declarations.map((d) => {
@@ -940,12 +1173,20 @@ export function scopeCSS(
 					`@${rule.name} ${rule.prelude} { ${emitRules(rule.block)} }`,
 				);
 			} else if (rule.rawBlock !== null) {
-				const rawBlock = rewriteCssUrls(
-					rule.rawBlock,
-					options.baseUrl,
-					resolver,
-				);
-				chunks.push(`@${rule.name} ${rule.prelude} { ${rawBlock} }`);
+				const prelude =
+					namespaceCustomProps &&
+					rule.name === 'property' &&
+					rule.prelude.trim().startsWith('--')
+						? namespaceCustomPropertyName(rule.prelude.trim(), prefix)
+						: rule.prelude;
+				let rawBlock = rewriteCssUrls(rule.rawBlock, options.baseUrl, resolver);
+				if (namespaceCustomProps) {
+					rawBlock = namespaceCustomPropertiesInValue(rawBlock, prefix);
+				}
+				if (scopeViewportUnits) {
+					rawBlock = scopeViewportUnitsInValue(rawBlock);
+				}
+				chunks.push(`@${rule.name} ${prelude} { ${rawBlock} }`);
 			} else {
 				chunks.push(`@${rule.name} ${rule.prelude};`);
 			}
@@ -976,7 +1217,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const bodyClass = options.bodyClass ?? 'stomp-body';
 	return [
 		':host { display: block; contain: layout style paint; isolation: isolate; }',
-		`.${rootClass} { all: initial; display: block; contain: layout style paint; isolation: isolate; }`,
+		`.${rootClass} { all: initial; display: block; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		`.${htmlClass} { display: block; }`,
 		`.${bodyClass} { display: block; }`,
 	].join('\n');
@@ -1097,6 +1338,8 @@ export class ScopedStyleEngine {
 		options: {
 			baseUrl?: string;
 			resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+			namespaceCustomProps?: boolean;
+			scopeViewportUnits?: boolean;
 		} = {},
 	): { sheetId: number; scoped: ScopedCSSResult } {
 		const sheetId = this.nextSheetId++;
@@ -1104,6 +1347,8 @@ export class ScopedStyleEngine {
 			instanceId: this.instanceId,
 			baseUrl: options.baseUrl,
 			resolveUrl: options.resolveUrl,
+			namespaceCustomProps: options.namespaceCustomProps,
+			scopeViewportUnits: options.scopeViewportUnits,
 		});
 
 		const compiled: CompiledRule[] = [];

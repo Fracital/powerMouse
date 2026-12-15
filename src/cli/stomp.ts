@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Stomp CLI entrypoint: run, dev (HMR), fetch (OfflineBrowser), bench, desktop.
+// Stomp unified CLI & app entrypoint: launching `stomp` directly starts the
+// app; subcommands cover run, dev (HMR), fetch (OfflineBrowser), and bench.
 // Uses dynamic Node builtin loading via process.getBuiltinModule so TypeScript
 // checks cleanly without @types/node and importing as a module has zero side effects.
 import { HmrEngine } from '../kernel/HmrEngine';
@@ -182,14 +183,16 @@ function parseFlags(args: string[]): {
 function printHelp(io: CliIO): void {
 	io.stdout(
 		[
-			`stomp v${STOMP_CLI_VERSION} - Stomp runtime CLI`,
+			`stomp v${STOMP_CLI_VERSION} - Stomp browser & runtime`,
 			'',
 			'Usage:',
+			'  stomp [url] [--width W] [--height H] [--web-root DIR] [--html FILE] [--headless-screenshot PATH.png]',
 			'  stomp run <file.js> [--mode=tiered|bytecode|native] [--cache-dir=.stomp-cache] [--no-cache] [--json]',
 			'  stomp dev <file.js> [--mode=tiered|bytecode|native]',
 			'  stomp fetch <url> [selector] [--all] [--html] [--attr=<name>]',
 			'  stomp bench [--iterations=200] [--json]',
-			'  stomp desktop [args...]',
+			'',
+			'Running `stomp` with no arguments (or with a URL / window flags) launches the Stomp app.',
 			'',
 			'Options:',
 			'  -h, --help       Show this help message',
@@ -657,14 +660,47 @@ async function handleBench(
 	return 0;
 }
 
-function handleDesktop(args: string[], io: CliIO): number {
+const APP_FLAGS = new Set([
+	'--web-root',
+	'--headless-screenshot',
+	'--width',
+	'--height',
+	'--html',
+	'--url',
+]);
+
+function isAppLaunchArg(arg: string): boolean {
+	if (/^https?:\/\//i.test(arg) || arg.startsWith('about:')) return true;
+	const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
+	return APP_FLAGS.has(flagName);
+}
+
+function normalizeAppArgs(args: string[]): string[] {
+	const out: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const a = args[i];
+		if (i === 0 && (/^https?:\/\//i.test(a) || a.startsWith('about:'))) {
+			out.push('--url', a);
+		} else {
+			out.push(a);
+		}
+	}
+	return out;
+}
+
+function handleLaunchApp(args: string[], io: CliIO): number {
 	const fs = getBuiltin<NodeFsLike>('node:fs');
 	const path = getBuiltin<NodePathLike>('node:path');
 	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
 	const cwd = io.cwd();
 
 	const candidates = [
+		io.env.STOMP_APP_BIN,
 		io.env.STOMP_DESKTOP_BIN,
+		path.resolve(cwd, 'native/stomp-desktop/target/release/stomp'),
+		path.resolve(cwd, 'native/stomp-desktop/target/release/stomp-desktop'),
+		path.resolve(cwd, 'native/stomp-desktop/target/debug/stomp'),
+		path.resolve(cwd, 'native/stomp-desktop/target/debug/stomp-desktop'),
 		path.resolve(cwd, 'native/stomp-desktop'),
 		path.resolve(cwd, 'native/target/release/stomp-desktop'),
 		path.resolve(cwd, 'native/build/stomp-desktop'),
@@ -681,20 +717,22 @@ function handleDesktop(args: string[], io: CliIO): number {
 	if (!found) {
 		io.stderr(
 			[
-				'Stomp native desktop binary not found.',
+				'Stomp native app binary not found.',
 				'Checked paths:',
 				...candidates.map((c) => `  - ${c}`),
 				'',
-				'Build the native desktop shell first (or set STOMP_DESKTOP_BIN):',
-				'  cd native && cargo build --release',
-				'  # or copy the built binary to native/stomp-desktop',
+				'Build the Stomp native app first (or set STOMP_APP_BIN):',
+				'  cd native/stomp-desktop && cargo build --release',
 				'',
 			].join('\n'),
 		);
 		return 1;
 	}
 
-	const result = cp.spawnSync(found, args, { stdio: 'inherit', cwd });
+	const result = cp.spawnSync(found, normalizeAppArgs(args), {
+		stdio: 'inherit',
+		cwd,
+	});
 	if (result.error) {
 		io.stderr(`Failed to launch ${found}: ${result.error.message}\n`);
 		return 1;
@@ -708,13 +746,19 @@ export async function runCli(
 	io: CliIO = defaultCliIO(),
 ): Promise<number> {
 	const cmd = argv[0];
-	if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+	if (!cmd) {
+		return handleLaunchApp([], io);
+	}
+	if (cmd === '-h' || cmd === '--help' || cmd === 'help') {
 		printHelp(io);
 		return 0;
 	}
 	if (cmd === '-v' || cmd === '--version' || cmd === 'version') {
 		io.stdout(`${STOMP_CLI_VERSION}\n`);
 		return 0;
+	}
+	if (isAppLaunchArg(cmd)) {
+		return handleLaunchApp(argv, io);
 	}
 
 	const rest = argv.slice(1);
@@ -734,8 +778,6 @@ export async function runCli(
 				return await handleFetch(positional, flags, io);
 			case 'bench':
 				return await handleBench(flags, io);
-			case 'desktop':
-				return handleDesktop(rest, io);
 			default:
 				io.stderr(`Unknown command: ${cmd}\n`);
 				printHelp(io);
