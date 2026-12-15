@@ -2060,7 +2060,6 @@ const builds = [
 		format: 'esm',
 		platform: 'node',
 		outExtension: { '.js': '.mjs' },
-		banner: { js: '#!/usr/bin/env node' },
 	},
 ];
 
