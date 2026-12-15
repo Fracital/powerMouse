@@ -15,6 +15,7 @@ import { extensionOfURL } from '../extensions/origin';
 import { isolationResponseHeaders, SERVED_EMBEDDER_POLICY } from '../isolation';
 import {
 	kindPartition,
+	partitionOf,
 	partitionSite,
 	registrableDomain,
 	siteOf as schemefulSite,
@@ -1063,27 +1064,37 @@ function drainController(ref: ControllerRef) {
 const RETIRE_GRACE_MS = 5000;
 
 /** a page API call's sender: a document routed under `ref`'s address, by its real URL */
-function serviceWorkerSender(
+async function serviceWorkerSender(
 	source: Client,
 	ref: ControllerRef | undefined,
-): { url: string; origin: string; partition: string } | null {
-	if (
-		!ref?.ready ||
-		!source.url.startsWith(`${location.origin}${ref.directory}`)
-	)
-		return null;
-	const route = ref.ready.routeOf(source.url);
-	if (!route || !route.resource.startsWith('html')) return null;
-	try {
-		const origin = new URL(route.url).origin;
-		return {
-			url: route.url,
-			origin,
-			partition: routePartition(route.resource, origin, route.codec),
-		};
-	} catch (error) {
-		return null;
+): Promise<{ url: string; origin: string; partition: string } | null> {
+	if (!ref?.ready) return null;
+	if (source.url.startsWith(`${location.origin}${ref.directory}`)) {
+		const route = ref.ready.routeOf(source.url);
+		if (!route || !route.resource.startsWith('html')) return null;
+		try {
+			const origin = new URL(route.url).origin;
+			return {
+				url: route.url,
+				origin,
+				partition: routePartition(route.resource, origin, route.codec),
+			};
+		} catch (error) {
+			return null;
+		}
 	}
+	// Dialing-mode call page (just-call-stomp), srcdoc, or empty client URL:
+	// resolve its real URL and top site from bindCalled/srcdocVouches.
+	const bound = await boundClient(source.id, true);
+	if (!bound) return null;
+	const origin = bound.client.origin;
+	return {
+		url: bound.client.href,
+		origin,
+		partition: partitionOf(origin, bound.top ?? origin, (host) =>
+			getPublicSuffix(host, true),
+		),
+	};
 }
 
 /**
@@ -1838,8 +1849,7 @@ function handleMessage(event: ExtendableMessageEvent) {
 			message && typeof message.directory === 'string'
 				? controllers.get(message.directory)
 				: undefined;
-		const described = source ? serviceWorkerSender(source, ref) : null;
-		if (!reply || !ref?.host || !described || !source) {
+		if (!reply || !ref?.host || !source) {
 			answer({
 				error: {
 					name: 'InvalidStateError',
@@ -1849,25 +1859,37 @@ function handleMessage(event: ExtendableMessageEvent) {
 			return;
 		}
 		event.waitUntil(
-			serviceWorkers
-				.api(
-					{ clientId: source.id, ...described, directory: ref.directory },
-					String(message.method),
-					(message.args ?? {}) as Record<string, unknown>,
-					ports,
-					(promise) => event.waitUntil(promise),
-				)
-				.then(
-					(value) => answer({ value }),
-					(error) =>
-						answer({
-							error:
-								error instanceof ApiError
-									? error.info
-									: { name: 'TypeError', message: String(error) },
-						}),
-				)
-				.finally(() => serviceWorkers.sweep()),
+			(async () => {
+				const described = await serviceWorkerSender(source, ref);
+				if (!described) {
+					answer({
+						error: {
+							name: 'InvalidStateError',
+							message: 'The document is in an invalid state.',
+						},
+					});
+					return;
+				}
+				await serviceWorkers
+					.api(
+						{ clientId: source.id, ...described, directory: ref.directory },
+						String(message.method),
+						(message.args ?? {}) as Record<string, unknown>,
+						ports,
+						(promise) => event.waitUntil(promise),
+					)
+					.then(
+						(value) => answer({ value }),
+						(error) =>
+							answer({
+								error:
+									error instanceof ApiError
+										? error.info
+										: { name: 'TypeError', message: String(error) },
+							}),
+					)
+					.finally(() => serviceWorkers.sweep());
+			})(),
 		);
 	} else if (LEGACY_FS_CLEARED in data) {
 		legacyFileSystemCleared(data[LEGACY_FS_CLEARED]);
