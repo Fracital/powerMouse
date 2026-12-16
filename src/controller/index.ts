@@ -81,6 +81,27 @@ import { isUrlLike, urlLike } from '../StompURL';
 import { startCarrierHost, useCarrierHost } from '../transport/carrierClient';
 import { constructTransport, resolveHttp3 } from '../transport/construct';
 import { jarChanged, serveJar } from '../transport/jarServer';
+import {
+	HolyWispControlClient,
+	isLoopbackHost,
+	LoopbackRouter,
+	normalizeHostname,
+	parseHostsFile,
+	UnifiedHostsTable,
+	type HolyWispControlClientOptions,
+	type HolyWispHostEntry,
+	type HolyWispInfo,
+	type HolyWispListenerEntry,
+	type HostSource,
+	type LoopbackBinding,
+	type LoopbackBindIp,
+	type LoopbackBindOptions,
+	type LoopbackHttpHandler,
+	type LoopbackHttpRequest,
+	type LoopbackListenerInfo,
+	type LoopbackProto,
+	type UnifiedHostRecord,
+} from '../transport/localNetwork';
 import type {
 	HostReload,
 	IdentityChooserRequest,
@@ -231,6 +252,13 @@ import { probeIsolation } from './isolationProbe';
 import { justCallStomp, type CalledFrame } from './justCallStomp';
 import { mediaVerdict } from './mediaVerdict';
 import type { ReloadOptions, StaleInfo, TransportDescriptor } from './messages';
+import {
+	decodeNativeBody,
+	getNativeStats,
+	hasNativeBridge,
+	nativeFetch,
+	type NativePoolStats,
+} from './nativeBridge';
 import { forgetProfile, profileWorker, serviceWorkerScript } from './profiles';
 import { allowWithFocus, DEFAULT_SANDBOX } from './remote';
 import RewriteWorkers, {
@@ -267,6 +295,20 @@ export type { Config, ConfigCodec } from '../config';
 export { RemoteController, RemoteFrame, DEFAULT_SANDBOX } from './remote';
 export { justCallStomp, CalledFrame } from './justCallStomp';
 export type { CalledEntry, JustCallStompOptions } from './justCallStomp';
+export {
+	decodeNativeBody,
+	getNativeHolyWispRuntime,
+	getNativeStats,
+	hasNativeBridge,
+	nativeBatchFetch,
+	nativeFetch,
+	type NativeFetchInit,
+	type NativeFetchRequest,
+	type NativeFetchResult,
+	type NativeFetchWireRequest,
+	type NativePoolStats,
+	type StompNativeBridge,
+} from './nativeBridge';
 export { Extensions } from './extensions';
 export { ExtensionError } from '../extensions/types';
 export type {
@@ -788,6 +830,36 @@ export interface ControllerInit {
 	 * RemoteController's controller frame tells the host
 	 */
 	onIsolationWanted?: (client: string) => void;
+	/**
+	 * Unified hosts overrides (`hostname -> ip`) or a `UnifiedHostsTable`
+	 * shared with `vibeOS` / `holyWisp` for local virtual-host resolution in
+	 * `ShadowFrame` fetches.
+	 */
+	hosts?: Record<string, string> | UnifiedHostsTable;
+	/** Alias for `hosts`. */
+	localHosts?: Record<string, string> | UnifiedHostsTable;
+	/**
+	 * Optional in-process HTTP handler for loopback (`127.0.0.1`, `localhost`,
+	 * `[::1]`) and unified-hosts targets in `ShadowFrame` fetches. Return a
+	 * `Response` to handle the request locally, or `null` to fall through.
+	 */
+	loopbackHandler?: LoopbackHttpHandler;
+	/**
+	 * Optional `LoopbackRouter` (or handler function) shared with `vibeOS` or a
+	 * host app for routing loopback HTTP requests without leaving the browser.
+	 */
+	loopbackBridge?: LoopbackRouter | LoopbackHttpHandler;
+	/**
+	 * Optional `holyWisp` `/_hw/` control API client (or `{ baseUrl, authToken }`
+	 * config) used by `syncLocalHosts()` to pull unified hosts entries.
+	 */
+	holyWispControl?: HolyWispControlClient | HolyWispControlClientOptions;
+	/**
+	 * When `true` and running inside `stomp-webview` (where `globalThis.__stompNative`
+	 * is available), offload `ShadowFrame` HTTP fetches onto the native OS
+	 * `pthread` pool via `nativeFetch()`. Defaults to `false` for public web.
+	 */
+	useNativeBridge?: boolean;
 }
 
 /**
@@ -1505,6 +1577,16 @@ export class StompController extends EventTarget {
 	readonly build: string = BUILD;
 	/** Default viewport rendering mode (`'shadow'` by default, or `'iframe'`). */
 	readonly renderMode: RenderMode;
+	/** Whether `ShadowFrame` fetches may offload onto `globalThis.__stompNative`. */
+	readonly useNativeBridge: boolean;
+	/** Unified hosts table for local virtual-host and loopback resolution. */
+	readonly localHosts: UnifiedHostsTable;
+	/** Optional loopback HTTP request handler for local listeners. */
+	loopbackHandler: LoopbackHttpHandler | null = null;
+	/** Optional shared LoopbackRouter registry. */
+	loopbackRouter: LoopbackRouter | null = null;
+	/** Optional holyWisp `/_hw/` control API client. */
+	holyWispControl: HolyWispControlClient | null = null;
 	#shadowPool: WorkerPool | null = null;
 	#shadowFrames: ShadowFrame[] = [];
 	#codec: GenericCodec | null = null;
@@ -1830,6 +1912,36 @@ export class StompController extends EventTarget {
 		super();
 		this.#init = init;
 		this.renderMode = init.renderMode ?? DEFAULT_RENDER_MODE;
+		this.useNativeBridge = Boolean(init.useNativeBridge);
+		const hostsInput = init.localHosts ?? init.hosts;
+		if (hostsInput instanceof UnifiedHostsTable) {
+			this.localHosts = hostsInput;
+		} else {
+			this.localHosts = new UnifiedHostsTable();
+			if (hostsInput && typeof hostsInput === 'object') {
+				this.localHosts.replaceSource('vibeos', hostsInput);
+			}
+		}
+		if (init.loopbackHandler) {
+			this.loopbackHandler = init.loopbackHandler;
+		}
+		if (init.loopbackBridge instanceof LoopbackRouter) {
+			this.loopbackRouter = init.loopbackBridge;
+		} else if (
+			typeof init.loopbackBridge === 'function' &&
+			!this.loopbackHandler
+		) {
+			this.loopbackHandler = init.loopbackBridge;
+		}
+		if (init.holyWispControl instanceof HolyWispControlClient) {
+			this.holyWispControl = init.holyWispControl;
+		} else if (
+			init.holyWispControl &&
+			typeof init.holyWispControl === 'object' &&
+			typeof init.holyWispControl.baseUrl === 'string'
+		) {
+			this.holyWispControl = new HolyWispControlClient(init.holyWispControl);
+		}
 		// before any store is named: every one of this page's is the profile's
 		this.profile = useProfile(init.profile);
 		this.#fpSeed = fingerprintSeed();
@@ -5181,6 +5293,17 @@ export class StompController extends EventTarget {
 		};
 	}
 
+	/** Pulls unified hosts entries from the configured holyWisp control client. */
+	async syncLocalHosts(): Promise<number> {
+		if (!this.holyWispControl) return 0;
+		return await this.localHosts.syncFromControlClient(this.holyWispControl);
+	}
+
+	/** Returns native OS pthread pool stats inside `stomp-webview`, or `null` otherwise. */
+	async nativeStats(): Promise<NativePoolStats | null> {
+		return await getNativeStats();
+	}
+
 	async #shadowFetchRaw(
 		targetUrl: string,
 		reqInit?: {
@@ -5193,6 +5316,7 @@ export class StompController extends EventTarget {
 			fetchDest?: string;
 			fetchMode?: string;
 			transport?: ProxyTransport;
+			useNativeBridge?: boolean;
 			onRedirect?: (nextUrl: string) => void;
 		},
 	): Promise<WorkerBinaryFetchResult> {
@@ -5213,14 +5337,19 @@ export class StompController extends EventTarget {
 			);
 		}
 		const activeTransport = reqInit?.transport ?? this.transport;
-		if (activeTransport === this.transport) {
-			await this.#transportUp;
-		} else {
-			await this.#transportUp;
-			if (!activeTransport.ready) {
-				await activeTransport.init().catch(() => {});
+		let transportReady = false;
+		const ensureTransportReady = async (): Promise<void> => {
+			if (transportReady) return;
+			if (activeTransport === this.transport) {
+				await this.#transportUp;
+			} else {
+				await this.#transportUp;
+				if (!activeTransport.ready) {
+					await activeTransport.init().catch(() => {});
+				}
 			}
-		}
+			transportReady = true;
+		};
 		let method = (reqInit?.method ?? 'GET').toUpperCase();
 		let body: BodyInit | null = null;
 		if (reqInit?.body !== undefined && reqInit?.body !== null) {
@@ -5364,13 +5493,178 @@ export class StompController extends EventTarget {
 				if (cookieVal) headers.push(['cookie', cookieVal]);
 			}
 
-			const res = await activeTransport.request(
-				currentUrl,
-				method,
-				body,
-				headers,
-				undefined,
-			);
+			const origHostname = normalizeHostname(currentUrl.hostname);
+			const mappedIp = this.localHosts.resolve(origHostname);
+			const effectiveHost = mappedIp ?? origHostname;
+			const isLocalTarget = isLoopbackHost(effectiveHost);
+
+			let res: {
+				status: number;
+				statusText?: string;
+				headers: RawHeaders | Record<string, string | string[]>;
+				body: unknown;
+			} | null = null;
+
+			if (
+				(isLocalTarget || mappedIp !== null) &&
+				(this.loopbackHandler || this.loopbackRouter)
+			) {
+				const loopbackHeaders: Record<string, string> = {};
+				let hasHostHeader = false;
+				for (const [k, v] of headers) {
+					if (k.toLowerCase() === 'host') hasHostHeader = true;
+					loopbackHeaders[k] = v;
+				}
+				// Always preserve the original Host header when routing through loopback.
+				if (!hasHostHeader) {
+					loopbackHeaders.Host = currentUrl.host;
+				}
+				let bodyBytes: Uint8Array | undefined;
+				if (typeof body === 'string') {
+					bodyBytes = new TextEncoder().encode(body);
+				} else if (body instanceof Uint8Array) {
+					bodyBytes = body;
+				}
+				const loopbackReq: LoopbackHttpRequest = {
+					url: currentUrl.href,
+					method,
+					headers: loopbackHeaders,
+					body: bodyBytes,
+				};
+				let localResp: Response | null = null;
+				if (this.loopbackHandler) {
+					localResp = await this.loopbackHandler(loopbackReq);
+				}
+				if (!localResp && this.loopbackRouter) {
+					localResp = await this.loopbackRouter.dispatchHttp(
+						loopbackReq,
+						this.localHosts,
+					);
+				}
+				if (localResp) {
+					const rawLocalHeaders: RawHeaders = [];
+					localResp.headers.forEach((v, k) => {
+						rawLocalHeaders.push([k, v]);
+					});
+					const localBody = new Uint8Array(await localResp.arrayBuffer());
+					res = {
+						status: localResp.status,
+						statusText: localResp.statusText,
+						headers: rawLocalHeaders,
+						body: localBody,
+					};
+				}
+			}
+
+			if (
+				!res &&
+				(reqInit?.useNativeBridge ?? this.useNativeBridge) &&
+				!reqInit?.transport &&
+				hasNativeBridge()
+			) {
+				let nativeUrl = currentUrl;
+				const nativeHeaders: Record<string, string> = {};
+				for (const [k, v] of headers) {
+					const existing = nativeHeaders[k];
+					if (existing === undefined) {
+						nativeHeaders[k] = v;
+					} else if (k.toLowerCase() === 'cookie') {
+						nativeHeaders[k] = `${existing}; ${v}`;
+					} else {
+						nativeHeaders[k] = `${existing}, ${v}`;
+					}
+				}
+				if (mappedIp !== null) {
+					const rewritten = new URL(currentUrl.href);
+					rewritten.hostname =
+						mappedIp.includes(':') && !mappedIp.startsWith('[')
+							? `[${mappedIp}]`
+							: mappedIp;
+					nativeUrl = rewritten;
+					const hasHost = Object.keys(nativeHeaders).some(
+						(k) => k.toLowerCase() === 'host',
+					);
+					if (!hasHost) {
+						nativeHeaders.Host = currentUrl.host;
+					}
+				}
+				const nativeBody =
+					typeof body === 'string' || body instanceof Uint8Array
+						? body
+						: undefined;
+				try {
+					const nativeRes = await nativeFetch(nativeUrl.href, {
+						method,
+						headers: nativeHeaders,
+						body: nativeBody,
+					});
+					if (nativeRes && !nativeRes.error && nativeRes.status > 0) {
+						if (nativeRes.finalUrl && nativeRes.finalUrl !== currentUrl.href) {
+							try {
+								const resolved = new URL(nativeRes.finalUrl);
+								if (
+									resolved.protocol === 'http:' ||
+									resolved.protocol === 'https:'
+								) {
+									currentUrl = resolved;
+									reqInit?.onRedirect?.(currentUrl.href);
+								}
+							} catch {
+								// keep currentUrl if finalUrl cannot be parsed
+							}
+						}
+						const nativeRespHeaders: RawHeaders = [];
+						if (nativeRes.headers && typeof nativeRes.headers === 'object') {
+							for (const [k, v] of Object.entries(nativeRes.headers)) {
+								if (v !== undefined) nativeRespHeaders.push([k, String(v)]);
+							}
+						}
+						if (
+							nativeRes.contentType &&
+							!nativeRespHeaders.some(
+								([k]) => k.toLowerCase() === 'content-type',
+							)
+						) {
+							nativeRespHeaders.push(['content-type', nativeRes.contentType]);
+						}
+						res = {
+							status: nativeRes.status,
+							statusText: '',
+							headers: nativeRespHeaders,
+							body: decodeNativeBody(nativeRes.bodyBase64),
+						};
+					}
+				} catch {
+					// fall back to activeTransport on native bridge failure
+				}
+			}
+
+			if (!res) {
+				await ensureTransportReady();
+				let transportUrl = currentUrl;
+				const transportHeaders = headers;
+				if (mappedIp !== null) {
+					const rewritten = new URL(currentUrl.href);
+					rewritten.hostname =
+						mappedIp.includes(':') && !mappedIp.startsWith('[')
+							? `[${mappedIp}]`
+							: mappedIp;
+					transportUrl = rewritten;
+					const hasHost = transportHeaders.some(
+						([k]) => k.toLowerCase() === 'host',
+					);
+					if (!hasHost) {
+						transportHeaders.push(['Host', currentUrl.host]);
+					}
+				}
+				res = await activeTransport.request(
+					transportUrl,
+					method,
+					body,
+					transportHeaders,
+					undefined,
+				);
+			}
 
 			let locationHeader: string | undefined;
 			const setCookies: string[] = [];
@@ -5608,26 +5902,34 @@ export class StompController extends EventTarget {
 						adSession.recordPageNavigation(targetUrl);
 					}
 				}
+				const isChildFrame = Boolean(reqInit?.childFrame);
 				const referer =
-					!reqInit?.userInitiated && currentPageUrl !== 'about:blank'
-						? currentPageUrl
+					isChildFrame ||
+					(!reqInit?.userInitiated && currentPageUrl !== 'about:blank')
+						? currentPageUrl !== 'about:blank'
+							? currentPageUrl
+							: undefined
 						: undefined;
 				const res = await this.#shadowFetch(targetUrl, {
 					...reqInit,
 					acceptDefault:
 						'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
 					referer,
-					fetchDest: 'document',
+					fetchDest: isChildFrame ? 'iframe' : 'document',
 					fetchMode: 'navigate',
 					transport: activeFrameTransport(),
 					onRedirect: (nextUrl) => {
-						currentPageUrl = nextUrl;
-						adSession?.recordRedirect(nextUrl);
+						if (!isChildFrame) {
+							currentPageUrl = nextUrl;
+							adSession?.recordRedirect(nextUrl);
+						}
 					},
 				});
-				currentPageUrl = res.finalUrl;
-				if (res.finalUrl && res.finalUrl !== targetUrl) {
-					options.onUrlChange?.(res.finalUrl);
+				if (!isChildFrame) {
+					currentPageUrl = res.finalUrl;
+					if (res.finalUrl && res.finalUrl !== targetUrl) {
+						options.onUrlChange?.(res.finalUrl);
+					}
 				}
 				const cookies = await readDocumentCookies(res.finalUrl);
 				return { html: res.text, url: res.finalUrl, cookies };
@@ -5651,7 +5953,11 @@ export class StompController extends EventTarget {
 					headers: init?.headers,
 					acceptDefault,
 					referer:
-						currentPageUrl !== 'about:blank' ? currentPageUrl : undefined,
+						shadowRef?.url && shadowRef.url !== 'about:blank'
+							? shadowRef.url
+							: currentPageUrl !== 'about:blank'
+								? currentPageUrl
+								: undefined,
 					fetchDest,
 					fetchMode: fetchDest === 'empty' ? 'cors' : 'no-cors',
 					transport: activeFrameTransport(),
@@ -5670,7 +5976,11 @@ export class StompController extends EventTarget {
 					body: init?.body,
 					acceptDefault: '*/*',
 					referer:
-						currentPageUrl !== 'about:blank' ? currentPageUrl : undefined,
+						shadowRef?.url && shadowRef.url !== 'about:blank'
+							? shadowRef.url
+							: currentPageUrl !== 'about:blank'
+								? currentPageUrl
+								: undefined,
 					fetchDest: 'empty',
 					fetchMode: 'cors',
 					transport: activeFrameTransport(),
@@ -7113,5 +7423,26 @@ export class Frame extends EventTarget {
 		}
 	}
 }
+
+export {
+	HolyWispControlClient,
+	isLoopbackHost,
+	LoopbackRouter,
+	parseHostsFile,
+	UnifiedHostsTable,
+	type HolyWispControlClientOptions,
+	type HolyWispHostEntry,
+	type HolyWispInfo,
+	type HolyWispListenerEntry,
+	type HostSource,
+	type LoopbackBindIp,
+	type LoopbackBinding,
+	type LoopbackBindOptions,
+	type LoopbackHttpHandler,
+	type LoopbackHttpRequest,
+	type LoopbackListenerInfo,
+	type LoopbackProto,
+	type UnifiedHostRecord,
+};
 
 export default StompController;

@@ -74,6 +74,8 @@ pub enum BoxKind {
     Image(String),
     Svg,
     Input,
+    Checkbox { checked: bool },
+    Radio { checked: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -533,11 +535,80 @@ fn layout_node(
             })
         }
         NodeData::Element(el) if el.tag == "input" => {
+            let ty = el.attr("type").unwrap_or("text").to_ascii_lowercase();
+            if ty == "hidden" {
+                return None;
+            }
             let (mut margin, left_auto, right_auto) = resolve_margins(&style, space);
-            let content_w = compute_block_width(&style, space, &mut margin, left_auto, right_auto);
+
+            if ty == "checkbox" || ty == "radio" {
+                let w = style
+                    .width
+                    .to_px(
+                        space.available_width,
+                        style.font_size,
+                        space.viewport_width,
+                        space.viewport_height,
+                    )
+                    .unwrap_or(16.0);
+                let h = style
+                    .height
+                    .to_px(
+                        space.available_height,
+                        style.font_size,
+                        space.viewport_width,
+                        space.viewport_height,
+                    )
+                    .unwrap_or(16.0);
+                let cx = origin_x + margin.left + style.border_width.left + style.padding.left;
+                let cy = origin_y + margin.top + style.border_width.top + style.padding.top;
+                let checked = el.has_attr("checked");
+                let kind = if ty == "radio" {
+                    BoxKind::Radio { checked }
+                } else {
+                    BoxKind::Checkbox { checked }
+                };
+                return Some(LayoutBox {
+                    node,
+                    kind,
+                    dimensions: BoxDimensions {
+                        content: Rect {
+                            x: cx,
+                            y: cy,
+                            width: w,
+                            height: h,
+                        },
+                        padding: style.padding,
+                        border: style.border_width,
+                        margin,
+                    },
+                    style,
+                    lines: Vec::new(),
+                    list_marker: None,
+                    sticky_bounds: None,
+                    children: Vec::new(),
+                });
+            }
+
+            let is_button_input = matches!(ty.as_str(), "submit" | "button" | "reset");
+            let content_w = if is_button_input && matches!(style.width, Length::Auto) {
+                let label = el.attr("value").unwrap_or(if ty == "reset" {
+                    "Reset"
+                } else {
+                    "Submit"
+                });
+                (measure_styled_text(label, &style) + 16.0).min(space.available_width)
+            } else {
+                compute_block_width(&style, space, &mut margin, left_auto, right_auto)
+            };
             let explicit_h = style
                 .height
-                .to_px(space.available_height, style.font_size, space.viewport_width, space.viewport_height)
+                .to_px(
+                    space.available_height,
+                    style.font_size,
+                    space.viewport_width,
+                    space.viewport_height,
+                )
                 .unwrap_or(32.0);
             let content_h = if style.box_sizing == BoxSizing::BorderBox {
                 (explicit_h - style.padding.vertical() - style.border_width.vertical()).max(16.0)
@@ -549,20 +620,41 @@ fn layout_node(
 
             let value = el.attr("value").unwrap_or("");
             let placeholder = el.attr("placeholder").unwrap_or("");
-            let (shown, is_placeholder) = if !value.is_empty() {
-                (value, false)
+            let masked_value: String;
+            let (shown, is_placeholder) = if is_button_input {
+                let label = if !value.is_empty() {
+                    value
+                } else if ty == "reset" {
+                    "Reset"
+                } else {
+                    "Submit"
+                };
+                (label, false)
+            } else if !value.is_empty() {
+                if ty == "password" {
+                    masked_value = "*".repeat(value.chars().count());
+                    (masked_value.as_str(), false)
+                } else {
+                    (value, false)
+                }
             } else {
                 (placeholder, true)
             };
 
+            let text_w = measure_styled_text(shown, &style);
+            let text_x = if is_button_input {
+                cx + ((content_w - text_w) * 0.5).max(0.0)
+            } else {
+                cx
+            };
             let text_y = cy + ((content_h - style.font_size) * 0.5).max(0.0);
             let lines = if shown.is_empty() {
                 Vec::new()
             } else {
                 vec![TextLine {
-                    x: cx,
+                    x: text_x,
                     y: text_y,
-                    width: measure_text_width(shown, style.font_size),
+                    width: text_w,
                     height: style.font_size,
                     text: shown.to_string(),
                     is_placeholder,
@@ -585,6 +677,150 @@ fn layout_node(
                 },
                 style,
                 lines,
+                list_marker: None,
+                sticky_bounds: None,
+                children: Vec::new(),
+            })
+        }
+        NodeData::Element(el) if el.tag == "textarea" => {
+            let (mut margin, left_auto, right_auto) = resolve_margins(&style, space);
+            let content_w = compute_block_width(&style, space, &mut margin, left_auto, right_auto);
+            let explicit_h = style
+                .height
+                .to_px(
+                    space.available_height,
+                    style.font_size,
+                    space.viewport_width,
+                    space.viewport_height,
+                )
+                .unwrap_or(64.0);
+            let content_h = if style.box_sizing == BoxSizing::BorderBox {
+                (explicit_h - style.padding.vertical() - style.border_width.vertical()).max(24.0)
+            } else {
+                explicit_h
+            };
+            let cx = origin_x + margin.left + style.border_width.left + style.padding.left;
+            let cy = origin_y + margin.top + style.border_width.top + style.padding.top;
+
+            let attr_val = el.attr("value").unwrap_or("");
+            let dom_text = dom.text_content(node);
+            let placeholder = el.attr("placeholder").unwrap_or("");
+            let (shown, is_placeholder) = if !attr_val.is_empty() {
+                (attr_val, false)
+            } else if !dom_text.trim().is_empty() {
+                (dom_text.as_str(), false)
+            } else {
+                (placeholder, true)
+            };
+
+            let (lines, _, _) = if shown.is_empty() {
+                (Vec::new(), 0.0, 0.0)
+            } else {
+                wrap_text(
+                    shown,
+                    content_w,
+                    &style,
+                    false,
+                    content_w,
+                    cx,
+                    cy,
+                    is_placeholder,
+                )
+            };
+
+            Some(LayoutBox {
+                node,
+                kind: BoxKind::Input,
+                dimensions: BoxDimensions {
+                    content: Rect {
+                        x: cx,
+                        y: cy,
+                        width: content_w,
+                        height: content_h,
+                    },
+                    padding: style.padding,
+                    border: style.border_width,
+                    margin,
+                },
+                style,
+                lines,
+                list_marker: None,
+                sticky_bounds: None,
+                children: Vec::new(),
+            })
+        }
+        NodeData::Element(el) if el.tag == "select" => {
+            let (mut margin, left_auto, right_auto) = resolve_margins(&style, space);
+            let mut selected_label = String::new();
+            let mut first_label = String::new();
+            for &child_id in &dom.get(node).children {
+                if let Some(opt) = dom.element(child_id) {
+                    if opt.tag == "option" {
+                        let txt = dom.text_content(child_id).trim().to_string();
+                        if first_label.is_empty() {
+                            first_label = txt.clone();
+                        }
+                        if opt.has_attr("selected") {
+                            selected_label = txt;
+                            break;
+                        }
+                    }
+                }
+            }
+            let display_text = if !selected_label.is_empty() {
+                format!("{} v", selected_label)
+            } else if !first_label.is_empty() {
+                format!("{} v", first_label)
+            } else {
+                "v".to_string()
+            };
+            let content_w = if matches!(style.width, Length::Auto) {
+                (measure_styled_text(&display_text, &style) + 12.0).min(space.available_width)
+            } else {
+                compute_block_width(&style, space, &mut margin, left_auto, right_auto)
+            };
+            let explicit_h = style
+                .height
+                .to_px(
+                    space.available_height,
+                    style.font_size,
+                    space.viewport_width,
+                    space.viewport_height,
+                )
+                .unwrap_or(28.0);
+            let content_h = if style.box_sizing == BoxSizing::BorderBox {
+                (explicit_h - style.padding.vertical() - style.border_width.vertical()).max(16.0)
+            } else {
+                explicit_h
+            };
+            let cx = origin_x + margin.left + style.border_width.left + style.padding.left;
+            let cy = origin_y + margin.top + style.border_width.top + style.padding.top;
+            let font_size = style.font_size;
+            let text_y = cy + ((content_h - font_size) * 0.5).max(0.0);
+            let tw = measure_styled_text(&display_text, &style);
+            Some(LayoutBox {
+                node,
+                kind: BoxKind::InlineBlock,
+                dimensions: BoxDimensions {
+                    content: Rect {
+                        x: cx,
+                        y: cy,
+                        width: content_w,
+                        height: content_h,
+                    },
+                    padding: style.padding,
+                    border: style.border_width,
+                    margin,
+                },
+                style,
+                lines: vec![TextLine {
+                    x: cx,
+                    y: text_y,
+                    width: tw,
+                    height: font_size,
+                    text: display_text,
+                    is_placeholder: false,
+                }],
                 list_marker: None,
                 sticky_bounds: None,
                 children: Vec::new(),
@@ -714,11 +950,13 @@ fn layout_positioned_child(
 
     let mut b = layout_node(dom, styles, child_id, child_space, 0.0, 0.0)?;
 
-    // If both top and bottom are specified and height is auto, stretch content height to fill.
+    // If both top and bottom are specified and height is auto, constrain content height
+    // to the containing block inset box per CSS 2.1 section 10.6.4.
     if top_px.is_some() && bottom_px.is_some() && matches!(cstyle.height, Length::Auto) {
-        let chrome_v = b.dimensions.padding.vertical() + b.dimensions.border.vertical();
-        let target_h = (avail_h - chrome_v).max(b.dimensions.content.height);
-        b.dimensions.content.height = target_h;
+        let chrome_v = b.dimensions.padding.vertical()
+            + b.dimensions.border.vertical()
+            + b.dimensions.margin.vertical();
+        b.dimensions.content.height = (avail_h - chrome_v).max(0.0);
     }
 
     let bbox = b.dimensions.border_box();
@@ -944,6 +1182,19 @@ fn layout_block(
     {
         if final_h < min_h {
             final_h = min_h;
+        }
+    }
+    if let Some(max_h) = style
+        .max_height
+        .to_px(space.available_height, style.font_size, space.viewport_width, space.viewport_height)
+    {
+        let clamped_max = if style.box_sizing == BoxSizing::BorderBox {
+            (max_h - padding.vertical() - border.vertical()).max(0.0)
+        } else {
+            max_h.max(0.0)
+        };
+        if final_h > clamped_max {
+            final_h = clamped_max;
         }
     }
 
@@ -1858,16 +2109,62 @@ fn layout_table(
 
 /// Finds the deepest visible DOM `NodeId` whose border box contains `(x, y)`.
 pub fn hit_test(root: &LayoutBox, x: f32, y: f32) -> Option<NodeId> {
-    if root.style.visibility == Visibility::Hidden || root.style.opacity <= 0.01 {
+    hit_test_scrolled(root, x, y, 0.0)
+}
+
+/// Viewport-aware hit testing that respects `position: fixed`, `z-index` stacking order,
+/// `overflow: hidden` clipping, and document `scroll_y`.
+pub fn hit_test_scrolled(root: &LayoutBox, x: f32, y: f32, scroll_y: f32) -> Option<NodeId> {
+    hit_test_in_context(root, x, y, scroll_y, false)
+}
+
+fn hit_test_in_context(
+    node: &LayoutBox,
+    x: f32,
+    y: f32,
+    scroll_y: f32,
+    in_fixed: bool,
+) -> Option<NodeId> {
+    if node.style.visibility == Visibility::Hidden || node.style.opacity <= 0.01 {
         return None;
     }
-    for child in root.children.iter().rev() {
-        if let Some(hit) = hit_test(child, x, y) {
-            return Some(hit);
+
+    let eff_fixed = in_fixed || node.style.position == Position::Fixed;
+    let test_y = if eff_fixed { y } else { y + scroll_y };
+    let bbox = node.dimensions.border_box();
+
+    // Clipped containers prevent hits outside their border box.
+    if node.style.overflow_hidden && !bbox.contains(x, test_y) {
+        return None;
+    }
+
+    // Check children in reverse paint order: highest (is_fixed, z_index, tree_order) first.
+    if !node.children.is_empty() {
+        let mut order: Vec<(bool, i32, usize)> = node
+            .children
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let is_fix = eff_fixed || c.style.position == Position::Fixed;
+                let z = if c.style.position != Position::Static {
+                    c.style.z_index
+                } else {
+                    0
+                };
+                (is_fix, z, i)
+            })
+            .collect();
+        order.sort_by(|a, b| b.cmp(a));
+
+        for (_, _, idx) in order {
+            if let Some(hit) = hit_test_in_context(&node.children[idx], x, y, scroll_y, eff_fixed) {
+                return Some(hit);
+            }
         }
     }
-    if root.dimensions.border_box().contains(x, y) {
-        Some(root.node)
+
+    if bbox.contains(x, test_y) {
+        Some(node.node)
     } else {
         None
     }

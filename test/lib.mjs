@@ -9,7 +9,7 @@
 //            host page in origin-isolation mode (proxy on 127.0.0.1);
 //            http://127.0.0.1:PORT/ opens the same-origin controller.
 //   FIXTURE  base URL of test/fixture.mjs (default http://127.0.0.1:8084/)
-//   CHROME   Chrome binary (default /usr/bin/google-chrome)
+//   CHROME   optional browser binary override (default: stomp-webview)
 //   SHOTS    when set, suites write screenshots to test/out/
 import { execFileSync } from 'node:child_process';
 import {
@@ -24,7 +24,7 @@ import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../dist/stomp-driver.mjs';
 
 export const PORT = process.env.PORT || '8090';
 export const HOST = `http://localhost:${PORT}/`;
@@ -54,7 +54,7 @@ export function proxyOwned(url) {
 	}
 }
 export const FIXTURE = process.env.FIXTURE || 'http://127.0.0.1:8084/';
-export const CHROME = process.env.CHROME || '/usr/bin/google-chrome';
+export const CHROME = process.env.CHROME || '';
 export const OUT = fileURLToPath(new URL('./out/', import.meta.url));
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -194,7 +194,7 @@ export async function launch(
 		...(backForwardCache ? ['--disable-back-forward-cache'] : []),
 	];
 	return chromium.launch({
-		executablePath: CHROME,
+		...(CHROME ? { executablePath: CHROME } : {}),
 		headless: true,
 		...(env ? { env: { ...process.env, ...env } } : {}),
 		args: [...CHROME_ARGS, ...args],
@@ -211,6 +211,7 @@ export async function launch(
  * moment later, and every suite on it with it; detached first, none does.
  */
 function detachingOnClose(browser) {
+	if (typeof browser.newBrowserCDPSession !== 'function') return browser;
 	const sessions = new Set();
 	const detach = () =>
 		Promise.all(
@@ -252,7 +253,7 @@ const CHROME_ARGS = [
  */
 export function launchServer() {
 	return chromium.launchServer({
-		executablePath: CHROME,
+		...(CHROME ? { executablePath: CHROME } : {}),
 		headless: true,
 		args: CHROME_ARGS,
 	});
@@ -322,7 +323,7 @@ export async function launchPrivateSound(args = []) {
 			env: {
 				...process.env,
 				STOMP_SOUND_DIR: where,
-				STOMP_SOUND_CHROME: CHROME,
+				...(CHROME ? { STOMP_SOUND_CHROME: CHROME } : {}),
 			},
 			args: [
 				'--no-sandbox',

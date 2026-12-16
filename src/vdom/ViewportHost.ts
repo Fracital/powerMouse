@@ -2733,6 +2733,22 @@ export class ViewportHost {
 				const { baseUrl: sheetBaseUrl, css: cleanCss } = parseSheetBaseHeader(
 					cmd.cssText,
 				);
+				if (!cleanCss.trim() && cmd.sheetId !== 0) {
+					this.rawSheets.delete(cmd.sheetId);
+					this.sheetBaseUrls.delete(cmd.sheetId);
+					this.sheets.delete(cmd.sheetId);
+					this.sheetFontFaces.delete(cmd.sheetId);
+					this.constructedSheets.delete(cmd.sheetId);
+					this.dirtySheetIds.delete(cmd.sheetId);
+					const fallbackEl = this.fallbackStyleNodes.get(cmd.sheetId);
+					if (fallbackEl) {
+						fallbackEl.parentNode?.removeChild(fallbackEl);
+						this.fallbackStyleNodes.delete(cmd.sheetId);
+					}
+					this.lastAdoptedSheets = null;
+					this.sheetsDirty = true;
+					return;
+				}
 				this.rawSheets.set(cmd.sheetId, cleanCss);
 				if (sheetBaseUrl) {
 					this.sheetBaseUrls.set(cmd.sheetId, sheetBaseUrl);

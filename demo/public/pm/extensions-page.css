@@ -77,6 +77,7 @@
 	padding: 10px 8px;
 	border-right: 1px solid rgba(var(--pm-panel-fg-rgb), 0.07);
 	overflow-y: auto;
+	contain: layout style paint;
 }
 .xpSide .xpNav {
 	display: flex;
@@ -107,6 +108,7 @@
 .xpMain {
 	flex: 1 1 auto;
 	min-width: 0;
+	contain: layout style paint;
 }
 
 /* Chrome's uninstall question from this page: a dialog over the page, in
@@ -161,6 +163,9 @@
 	flex-direction: column;
 	gap: 8px;
 	min-height: 150px;
+	contain: layout style paint;
+	content-visibility: auto;
+	contain-intrinsic-size: auto 160px;
 }
 .xpItem .extCardHead {
 	flex: 1 1 auto;
@@ -307,6 +312,9 @@
 	align-items: center;
 	padding: 2px 6px 2px 12px;
 	cursor: default;
+	contain: layout style paint;
+	content-visibility: auto;
+	contain-intrinsic-size: auto 44px;
 }
 .xpErrorPick {
 	flex: 1 1 0;
@@ -375,6 +383,9 @@
 /* keyboard shortcuts */
 .xpShortcutCard {
 	margin-bottom: 12px;
+	contain: layout style paint;
+	content-visibility: auto;
+	contain-intrinsic-size: auto 100px;
 }
 .xpShortcutCard .extCardHead {
 	align-items: center;
@@ -480,8 +491,8 @@
 	.shieldsPage.xpSideOpen .xpSide {
 		visibility: visible;
 		transform: none;
-		box-shadow: 0 0 40px
-			rgba(var(--pm-shadow-rgb), calc(0.5 * var(--pm-shadow-k)));
+		box-shadow: 4px 0 16px
+			rgba(var(--pm-shadow-rgb), calc(0.45 * var(--pm-shadow-k)));
 	}
 	.xpGrid {
 		grid-template-columns: 1fr;

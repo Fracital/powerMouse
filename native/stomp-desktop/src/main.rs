@@ -5,7 +5,9 @@ use std::process;
 
 use stomp_desktop::css::Color;
 #[cfg(feature = "gui")]
-use stomp_desktop::layout::hit_test;
+use stomp_desktop::dom::NodeId;
+#[cfg(feature = "gui")]
+use stomp_desktop::layout::hit_test_scrolled;
 use stomp_desktop::paint::{build_display_list, write_png, AssetCache, Canvas};
 use stomp_desktop::tabs::{discover_default_web_root, TabManager};
 
@@ -58,7 +60,43 @@ fn parse_cli_args() -> CliOptions {
     let args: Vec<String> = env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--headless-screenshot=") {
+            opts.headless_screenshot = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--width=") {
+            if let Ok(v) = val.parse::<u32>() {
+                opts.width = v.clamp(320, 4096);
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--height=") {
+            if let Ok(v) = val.parse::<u32>() {
+                opts.height = v.clamp(240, 4096);
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--web-root=") {
+            opts.web_root = Some(PathBuf::from(val));
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--html=") {
+            opts.html_file = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--url=") {
+            opts.url = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+
+        match arg {
             "--headless-screenshot" => {
                 if let Some(val) = args.get(i + 1) {
                     opts.headless_screenshot = Some(val.clone());
@@ -143,17 +181,70 @@ enum WebClickAction {
     Back,
     Home,
     Recents,
-    FocusInput(stomp_desktop::dom::NodeId),
-    SubmitForm(stomp_desktop::dom::NodeId),
+    UiAction(String),
+    FocusInput(NodeId),
+    SubmitForm(NodeId),
     Navigate(String),
 }
 
 #[cfg(feature = "gui")]
-fn hit_test_viewport(tabs: &TabManager, x: f32, y: f32) -> Option<stomp_desktop::dom::NodeId> {
+fn is_known_pm_control_id(id: &str) -> bool {
+    matches!(
+        id,
+        "bookmarksTab"
+            | "extensionsTab"
+            | "customizeTab"
+            | "settingsTab"
+            | "bookmarksClose"
+            | "bookmarksScrim"
+            | "menuScrim"
+            | "shieldsScrim"
+            | "shieldsPageScrim"
+            | "menuProxy"
+            | "proxyConnectionBtn"
+            | "menuSettings"
+            | "menuExtensions"
+            | "menuAbout"
+            | "shieldsPageClose"
+            | "toolForward"
+            | "toolReload"
+            | "toolSaved"
+            | "toolShields"
+            | "toolStar"
+            | "toolExtensions"
+            | "toolMenu"
+            | "newTab"
+            | "closeAll"
+            | "adblock"
+            | "workerMode"
+            | "tor"
+            | "javascript"
+    )
+}
+
+#[cfg(feature = "gui")]
+fn hit_test_viewport(tabs: &TabManager, x: f32, y: f32) -> Option<NodeId> {
     let tab = tabs.active_tab();
     let layout = tab.layout.as_ref()?;
-    // Try fixed viewport coordinates first (for bottom Android navbar), then scrolled coordinates.
-    hit_test(layout, x, y).or_else(|| hit_test(layout, x, y + tab.scroll_y))
+    hit_test_scrolled(layout, x, y, tab.scroll_y)
+}
+
+#[cfg(feature = "gui")]
+fn resolve_hover_target(tabs: &TabManager, hit: Option<NodeId>) -> Option<String> {
+    let tab = tabs.active_tab();
+    let mut cur = hit;
+    while let Some(node_id) = cur {
+        if let Some(el) = tab.dom.element(node_id) {
+            if let Some(id) = el.id.as_deref() {
+                return Some(id.to_string());
+            }
+            if let Some(act) = el.pm_action() {
+                return Some(act.to_string());
+            }
+        }
+        cur = tab.dom.get(node_id).parent;
+    }
+    None
 }
 
 #[cfg(feature = "gui")]
@@ -163,15 +254,35 @@ fn resolve_web_click(tabs: &TabManager, x: f32, y: f32) -> Option<WebClickAction
     let mut cur = hit;
     while let Some(node_id) = cur {
         if let Some(el) = tab.dom.element(node_id) {
+            if let Some(act) = el.pm_action() {
+                return Some(WebClickAction::UiAction(act.to_string()));
+            }
             if let Some(id) = el.id.as_deref() {
                 match id {
                     "back" | "toolBack" => return Some(WebClickAction::Back),
                     "home" => return Some(WebClickAction::Home),
                     "recents" => return Some(WebClickAction::Recents),
+                    _ if is_known_pm_control_id(id) => {
+                        return Some(WebClickAction::UiAction(id.to_string()));
+                    }
                     _ => {}
                 }
             }
             if el.tag == "input" {
+                let ty = el.attr("type").unwrap_or("text").to_ascii_lowercase();
+                if ty == "submit" {
+                    if let Some(form_id) = tab.dom.find_ancestor_tag(node_id, "form") {
+                        return Some(WebClickAction::SubmitForm(form_id));
+                    }
+                } else if ty == "checkbox" || ty == "radio" {
+                    if let Some(id) = el.id.as_deref() {
+                        return Some(WebClickAction::UiAction(id.to_string()));
+                    }
+                } else if ty != "button" && ty != "reset" {
+                    return Some(WebClickAction::FocusInput(node_id));
+                }
+            }
+            if el.tag == "textarea" {
                 return Some(WebClickAction::FocusInput(node_id));
             }
             if el.tag == "button" {
@@ -202,6 +313,7 @@ fn resolve_web_click(tabs: &TabManager, x: f32, y: f32) -> Option<WebClickAction
 mod gui {
     use std::num::NonZeroU32;
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     use softbuffer::{Context, Surface};
     use winit::application::ApplicationHandler;
@@ -211,9 +323,14 @@ mod gui {
     use winit::keyboard::{Key, ModifiersState, NamedKey};
     use winit::window::{Window, WindowId};
 
-    use super::{hit_test_viewport, render_web_viewport, resolve_web_click, WebClickAction};
+    use super::{
+        hit_test_viewport, render_web_viewport, resolve_hover_target, resolve_web_click,
+        WebClickAction,
+    };
     use stomp_desktop::paint::AssetCache;
     use stomp_desktop::tabs::TabManager;
+
+    const UPTIME_TICK_INTERVAL: Duration = Duration::from_secs(5);
 
     struct WebViewportApp {
         tabs: TabManager,
@@ -222,6 +339,7 @@ mod gui {
         height: u32,
         cursor_pos: (f32, f32),
         modifiers: ModifiersState,
+        next_uptime_tick: Instant,
         window: Option<Rc<Window>>,
         surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     }
@@ -235,6 +353,7 @@ mod gui {
                 height,
                 cursor_pos: (0.0, 0.0),
                 modifiers: ModifiersState::empty(),
+                next_uptime_tick: Instant::now() + UPTIME_TICK_INTERVAL,
                 window: None,
                 surface: None,
             }
@@ -245,6 +364,44 @@ mod gui {
                 w.request_redraw();
             }
         }
+
+        fn sync_title(&self) {
+            if let Some(ref w) = self.window {
+                w.set_title(self.tabs.active_title());
+            }
+        }
+
+        fn focus_omnibox(&mut self) -> bool {
+            let target = {
+                let dom = &self.tabs.active_tab().dom;
+                dom.find_by_id("pm-omnibox")
+                    .or_else(|| dom.query_selector("input[name=\"url\"]"))
+                    .or_else(|| dom.find_first_tag(dom.document(), "input"))
+            };
+            if let Some(input_id) = target {
+                self.tabs.focus_input(Some(input_id))
+            } else {
+                false
+            }
+        }
+
+        fn submit_focused(&mut self) -> bool {
+            let focused = match self.tabs.active_tab().focused_input {
+                Some(id) => id,
+                None => return false,
+            };
+            let form_id = self
+                .tabs
+                .active_tab()
+                .dom
+                .find_ancestor_tag(focused, "form");
+            let submitted = if let Some(fid) = form_id {
+                self.tabs.submit_form_with_action(fid)
+            } else {
+                self.tabs.submit_focused_form()
+            };
+            submitted.is_some()
+        }
     }
 
     impl ApplicationHandler for WebViewportApp {
@@ -252,7 +409,7 @@ mod gui {
             if self.window.is_some() {
                 return;
             }
-            let title = self.tabs.active_tab().title.clone();
+            let title = self.tabs.active_title().to_string();
             let attrs = Window::default_attributes()
                 .with_title(title)
                 .with_transparent(false)
@@ -275,6 +432,18 @@ mod gui {
             self.request_redraw();
         }
 
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            let now = Instant::now();
+            if now >= self.next_uptime_tick {
+                self.next_uptime_tick = now + UPTIME_TICK_INTERVAL;
+                if self.tabs.tick_uptime() {
+                    self.sync_title();
+                    self.request_redraw();
+                }
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_uptime_tick));
+        }
+
         fn window_event(
             &mut self,
             event_loop: &ActiveEventLoop,
@@ -294,7 +463,32 @@ mod gui {
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor_pos = (position.x as f32, position.y as f32);
                     let hit = hit_test_viewport(&self.tabs, self.cursor_pos.0, self.cursor_pos.1);
-                    if self.tabs.set_hover(hit) {
+                    let hover_target = resolve_hover_target(&self.tabs, hit);
+                    let mut changed = self.tabs.set_hover(hit);
+                    if self.tabs.handle_hover_action(hover_target.as_deref()) {
+                        changed = true;
+                    }
+                    if changed {
+                        self.request_redraw();
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Back | MouseButton::Other(8),
+                    ..
+                } => {
+                    if self.tabs.back() {
+                        self.sync_title();
+                        self.request_redraw();
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Forward | MouseButton::Other(9),
+                    ..
+                } => {
+                    if self.tabs.forward() {
+                        self.sync_title();
                         self.request_redraw();
                     }
                 }
@@ -319,19 +513,20 @@ mod gui {
                                     self.tabs.navigate("stomp://recents");
                                 }
                             }
+                            WebClickAction::UiAction(act) => {
+                                self.tabs.handle_ui_action(&act);
+                            }
                             WebClickAction::FocusInput(input_id) => {
                                 self.tabs.focus_input(Some(input_id));
                             }
                             WebClickAction::SubmitForm(form_id) => {
-                                self.tabs.submit_form_node(form_id);
+                                self.tabs.submit_form_with_action(form_id);
                             }
                             WebClickAction::Navigate(href) => {
                                 self.tabs.navigate_relative(&href);
                             }
                         }
-                        if let Some(ref w) = self.window {
-                            w.set_title(&self.tabs.active_tab().title);
-                        }
+                        self.sync_title();
                         self.request_redraw();
                     } else if self.tabs.focus_input(None) {
                         self.request_redraw();
@@ -339,11 +534,16 @@ mod gui {
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
                     let dy = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => -y * 36.0,
+                        MouseScrollDelta::LineDelta(_, y) => -y * 48.0,
                         MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
                     };
-                    self.tabs.scroll(dy);
-                    self.request_redraw();
+                    if dy.abs() > 0.0 {
+                        let prev = self.tabs.active_tab().scroll_y;
+                        self.tabs.scroll(dy);
+                        if (self.tabs.active_tab().scroll_y - prev).abs() > 0.01 {
+                            self.request_redraw();
+                        }
+                    }
                 }
                 WindowEvent::KeyboardInput { event, .. }
                     if event.state == ElementState::Pressed =>
@@ -351,71 +551,58 @@ mod gui {
                     let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
                     let alt = self.modifiers.alt_key();
 
-                    if ctrl {
+                    if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                        let closed = self.tabs.handle_ui_action("pm:close-panels");
+                        let blurred = self.tabs.focus_input(None);
+                        if closed || blurred {
+                            self.sync_title();
+                            self.request_redraw();
+                        }
+                        return;
+                    }
+
+                    if ctrl && !alt {
                         if let Key::Character(c) = &event.logical_key {
+                            if c.eq_ignore_ascii_case("l") {
+                                if self.focus_omnibox() {
+                                    self.request_redraw();
+                                }
+                                return;
+                            }
+                            if c.eq_ignore_ascii_case("t") {
+                                self.tabs.new_tab(Some("stomp://home"));
+                                self.sync_title();
+                                self.request_redraw();
+                                return;
+                            }
+                            if c.eq_ignore_ascii_case("w") {
+                                let idx = self.tabs.active_index;
+                                self.tabs.close_tab(idx);
+                                self.sync_title();
+                                self.request_redraw();
+                                return;
+                            }
                             if c.eq_ignore_ascii_case("r") {
                                 self.tabs.reload();
+                                self.sync_title();
                                 self.request_redraw();
                                 return;
                             }
                         }
                     }
 
-                    if alt {
-                        if self.tabs.active_tab().focused_input.is_some() && !ctrl && !alt {
-                        match &event.logical_key {
-                            Key::Named(NamedKey::Enter) => {
-                                if self.tabs.submit_focused_form().is_some() {
-                                    if let Some(ref w) = self.window {
-                                        w.set_title(&self.tabs.active_tab().title);
-                                    }
-                                    self.request_redraw();
-                                }
-                                return;
-                            }
-                            Key::Named(NamedKey::Backspace) => {
-                                if self.tabs.handle_input_backspace() {
-                                    self.request_redraw();
-                                }
-                                return;
-                            }
-                            Key::Named(NamedKey::Escape) => {
-                                if self.tabs.focus_input(None) {
-                                    self.request_redraw();
-                                }
-                                return;
-                            }
-                            Key::Named(NamedKey::Space) => {
-                                if self.tabs.handle_input_char(' ') {
-                                    self.request_redraw();
-                                }
-                                return;
-                            }
-                            Key::Character(text) => {
-                                let mut changed = false;
-                                for ch in text.chars() {
-                                    if !ch.is_control() && self.tabs.handle_input_char(ch) {
-                                        changed = true;
-                                    }
-                                }
-                                if changed {
-                                    self.request_redraw();
-                                }
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
-
-                    match event.logical_key {
+                    if alt && !ctrl {
+                        match event.logical_key {
                             Key::Named(NamedKey::ArrowLeft) => {
                                 if self.tabs.back() {
+                                    self.sync_title();
                                     self.request_redraw();
                                 }
                                 return;
                             }
                             Key::Named(NamedKey::ArrowRight) => {
                                 if self.tabs.forward() {
+                                    self.sync_title();
                                     self.request_redraw();
                                 }
                                 return;
@@ -427,22 +614,14 @@ mod gui {
                     if self.tabs.active_tab().focused_input.is_some() && !ctrl && !alt {
                         match &event.logical_key {
                             Key::Named(NamedKey::Enter) => {
-                                if self.tabs.submit_focused_form().is_some() {
-                                    if let Some(ref w) = self.window {
-                                        w.set_title(&self.tabs.active_tab().title);
-                                    }
+                                if self.submit_focused() {
+                                    self.sync_title();
                                     self.request_redraw();
                                 }
                                 return;
                             }
                             Key::Named(NamedKey::Backspace) => {
                                 if self.tabs.handle_input_backspace() {
-                                    self.request_redraw();
-                                }
-                                return;
-                            }
-                            Key::Named(NamedKey::Escape) => {
-                                if self.tabs.focus_input(None) {
                                     self.request_redraw();
                                 }
                                 return;
@@ -469,28 +648,36 @@ mod gui {
                         }
                     }
 
-                    match event.logical_key {
-                        Key::Named(NamedKey::ArrowDown) => {
-                            self.tabs.scroll(48.0);
-                            self.request_redraw();
+                    if self.tabs.active_tab().focused_input.is_none() {
+                        match event.logical_key {
+                            Key::Named(NamedKey::ArrowDown) => {
+                                self.tabs.scroll(48.0);
+                                self.request_redraw();
+                                return;
+                            }
+                            Key::Named(NamedKey::ArrowUp) => {
+                                self.tabs.scroll(-48.0);
+                                self.request_redraw();
+                                return;
+                            }
+                            Key::Named(NamedKey::PageDown) => {
+                                self.tabs.scroll(240.0);
+                                self.request_redraw();
+                                return;
+                            }
+                            Key::Named(NamedKey::PageUp) => {
+                                self.tabs.scroll(-240.0);
+                                self.request_redraw();
+                                return;
+                            }
+                            _ => {}
                         }
-                        Key::Named(NamedKey::ArrowUp) => {
-                            self.tabs.scroll(-48.0);
-                            self.request_redraw();
-                        }
-                        Key::Named(NamedKey::PageDown) => {
-                            self.tabs.scroll(240.0);
-                            self.request_redraw();
-                        }
-                        Key::Named(NamedKey::PageUp) => {
-                            self.tabs.scroll(-240.0);
-                            self.request_redraw();
-                        }
-                        Key::Named(NamedKey::F5) => {
-                            self.tabs.reload();
-                            self.request_redraw();
-                        }
-                        _ => {}
+                    }
+
+                    if matches!(event.logical_key, Key::Named(NamedKey::F5)) {
+                        self.tabs.reload();
+                        self.sync_title();
+                        self.request_redraw();
                     }
                 }
                 WindowEvent::RedrawRequested => {
@@ -519,8 +706,8 @@ mod gui {
 
     pub fn run_window(tabs: TabManager, assets: AssetCache, width: u32, height: u32) {
         let event_loop = EventLoop::new().expect("failed to create event loop");
-        event_loop.set_control_flow(ControlFlow::Wait);
         let mut app = WebViewportApp::new(tabs, assets, width, height);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(app.next_uptime_tick));
         event_loop.run_app(&mut app).expect("event loop error");
     }
 }
@@ -539,7 +726,7 @@ fn main() {
             "Rendered {}x{} pure web viewport (title={}, url={}, web_root={:?}) -> {}",
             opts.width,
             opts.height,
-            tabs.active_tab().title,
+            tabs.active_title(),
             tabs.active_tab().url,
             tabs.web_root,
             out_path

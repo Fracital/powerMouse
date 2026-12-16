@@ -2,7 +2,7 @@
 // isolated world (probe.js), the same way for the native row and for every
 // proxy.
 import { readFileSync } from 'node:fs';
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../../dist/stomp-driver.mjs';
 import { sleep } from './net.mjs';
 
 const PROBE = readFileSync(new URL('./probe.js', import.meta.url), 'utf8');
@@ -49,7 +49,7 @@ export async function launch({
 	if (!headful && chromeVersion)
 		args.push(`--user-agent=${regularUserAgent(chromeVersion)}`);
 	const browser = await chromium.launch({
-		executablePath: chrome,
+		...(chrome ? { executablePath: chrome } : {}),
 		headless: !headful,
 		args,
 		env: {

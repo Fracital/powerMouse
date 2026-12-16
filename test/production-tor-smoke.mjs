@@ -1,7 +1,7 @@
 // A read-only smoke of the deployed Tor client against the Tor network.
 // Unlike test/suites/demo-tor.mjs, this does not use the local stand-in.
 // Usage: node test/production-tor-smoke.mjs
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../dist/stomp-driver.mjs';
 
 const SITE = process.env.STOMP_BASE ?? 'https://stomp.fracit.al/';
 const TARGET = 'https://check.torproject.org/api/ip';
@@ -26,7 +26,7 @@ const state = () => ({
 });
 
 const browser = await chromium.launch({
-	executablePath: process.env.CHROME ?? '/usr/bin/google-chrome',
+	...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}),
 	headless: true,
 	args: ['--no-sandbox', '--disable-dev-shm-usage'],
 });

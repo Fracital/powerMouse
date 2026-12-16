@@ -4,4 +4,6 @@ pub mod font;
 pub mod layout;
 pub mod net;
 pub mod paint;
+pub mod pm_app;
+pub mod settings;
 pub mod tabs;

@@ -274,6 +274,18 @@ pub enum DisplayCommand {
         node: NodeId,
         current_color: Color,
     },
+    Checkbox {
+        rect: Rect,
+        checked: bool,
+        accent: Color,
+        border: Color,
+    },
+    Radio {
+        rect: Rect,
+        checked: bool,
+        accent: Color,
+        border: Color,
+    },
     Border {
         rect: Rect,
         widths: EdgeSizes,
@@ -534,6 +546,40 @@ fn emit_box_self(
                 current_color: apply_opacity(layout.style.color, eff_opacity),
             });
         }
+        BoxKind::Checkbox { checked } => {
+            let accent = apply_opacity(Color::rgb(76, 169, 251), eff_opacity);
+            let border = apply_opacity(
+                if layout.style.border_color.a > 0 {
+                    layout.style.border_color
+                } else {
+                    Color::rgb(144, 144, 152)
+                },
+                eff_opacity,
+            );
+            list.push(DisplayCommand::Checkbox {
+                rect: content_box,
+                checked: *checked,
+                accent,
+                border,
+            });
+        }
+        BoxKind::Radio { checked } => {
+            let accent = apply_opacity(Color::rgb(76, 169, 251), eff_opacity);
+            let border = apply_opacity(
+                if layout.style.border_color.a > 0 {
+                    layout.style.border_color
+                } else {
+                    Color::rgb(144, 144, 152)
+                },
+                eff_opacity,
+            );
+            list.push(DisplayCommand::Radio {
+                rect: content_box,
+                checked: *checked,
+                accent,
+                border,
+            });
+        }
         _ => {}
     }
 
@@ -556,19 +602,20 @@ fn emit_box_self(
         });
     }
 
-    // Draw a crisp caret at the end of text inside a focused <input>.
+    // Draw a crisp caret at the end of text inside a focused <input> or <textarea>.
     if layout.kind == BoxKind::Input && layout.style.is_focused {
-        let caret_x = if let Some(line) = layout.lines.first() {
+        let (caret_x, caret_y) = if let Some(line) = layout.lines.last() {
             if line.is_placeholder {
-                content_box.x + 1.0
+                let ch = (layout.style.font_size * 1.1).min(content_box.height.max(12.0));
+                (content_box.x + 1.0, content_box.y + ((content_box.height - ch) * 0.5).max(0.0))
             } else {
-                line.x + eff_ox + line.width + 1.0
+                (line.x + eff_ox + line.width + 1.0, line.y + eff_oy)
             }
         } else {
-            content_box.x + 1.0
+            let ch = (layout.style.font_size * 1.1).min(content_box.height.max(12.0));
+            (content_box.x + 1.0, content_box.y + ((content_box.height - ch) * 0.5).max(0.0))
         };
         let caret_h = (layout.style.font_size * 1.1).min(content_box.height.max(12.0));
-        let caret_y = content_box.y + ((content_box.height - caret_h) * 0.5).max(0.0);
         list.push(DisplayCommand::SolidRect {
             rect: Rect {
                 x: caret_x,
@@ -995,6 +1042,63 @@ impl Canvas {
                     current_color,
                 } => {
                     self.draw_svg(dom, *node, *rect, *current_color, None);
+                }
+                DisplayCommand::Checkbox {
+                    rect,
+                    checked,
+                    accent,
+                    border,
+                } => {
+                    let radius = (rect.width.min(rect.height) * 0.2).clamp(2.0, 4.0);
+                    if *checked {
+                        self.fill_rounded_rect(*rect, *accent, radius);
+                        let x0 = rect.x + rect.width * 0.22;
+                        let y0 = rect.y + rect.height * 0.54;
+                        let x1 = rect.x + rect.width * 0.44;
+                        let y1 = rect.y + rect.height * 0.74;
+                        let x2 = rect.x + rect.width * 0.78;
+                        let y2 = rect.y + rect.height * 0.28;
+                        let stroke = (rect.width.min(rect.height) * 0.09).clamp(1.0, 2.0);
+                        self.draw_thick_line(x0, y0, x1, y1, stroke, Color::WHITE);
+                        self.draw_thick_line(x1, y1, x2, y2, stroke, Color::WHITE);
+                    } else {
+                        self.fill_rounded_rect(*rect, Color::rgba(28, 28, 30, 235), radius);
+                        self.draw_border(
+                            *rect,
+                            EdgeSizes {
+                                top: 1.5,
+                                right: 1.5,
+                                bottom: 1.5,
+                                left: 1.5,
+                            },
+                            *border,
+                            *border,
+                            *border,
+                            *border,
+                            radius,
+                        );
+                    }
+                }
+                DisplayCommand::Radio {
+                    rect,
+                    checked,
+                    accent,
+                    border,
+                } => {
+                    let cx = rect.x + rect.width * 0.5;
+                    let cy = rect.y + rect.height * 0.5;
+                    let r = (rect.width.min(rect.height) * 0.5).max(4.0);
+                    self.fill_circle(cx, cy, r, Color::rgba(28, 28, 30, 235));
+                    self.stroke_circle(
+                        cx,
+                        cy,
+                        r - 0.75,
+                        1.5,
+                        if *checked { *accent } else { *border },
+                    );
+                    if *checked {
+                        self.fill_circle(cx, cy, (r * 0.48).max(2.5), *accent);
+                    }
                 }
                 DisplayCommand::Border {
                     rect,

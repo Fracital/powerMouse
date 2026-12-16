@@ -1,0 +1,1009 @@
+// Shared local network stack for STomp, holyWisp, and vibeOS:
+// - Runtime manifest discovery (runtime.json across OS paths + liveness checks)
+// - holyWisp /_hw/ control API client (Bearer auth)
+// - UnifiedHostsTable (precedence: vibeos > holywisp > os) + hosts file parser
+// - LoopbackRouter for shared IPv4/IPv6 loopback listener dispatch
+
+export interface HolyWispRuntimeManifest {
+	v: 1;
+	pid: number;
+	version: string;
+	ws_url?: string;
+	wt_url?: string;
+	http_url?: string;
+	control_url?: string;
+	auth_token?: string;
+	capabilities?: string[];
+}
+
+export interface DiscoveredHolyWispRuntime {
+	manifest: HolyWispRuntimeManifest;
+	source: 'env-url' | 'env-file' | 'runtime-file';
+	manifestPath: string | null;
+	wsUrl: string | null;
+	wtUrl: string | null;
+	httpUrl: string | null;
+	controlUrl: string | null;
+	authToken: string | null;
+	healthy: boolean;
+}
+
+export interface DiscoverHolyWispOptions {
+	env?: Record<string, string | undefined>;
+	platform?: string;
+	homeDir?: string;
+	timeoutMs?: number;
+	fetch?: typeof globalThis.fetch;
+	isPidAlive?: (pid: number) => boolean;
+	readFile?: (filePath: string) => string | null;
+	checkHealth?: boolean;
+	checkPid?: boolean;
+}
+
+export interface HolyWispInfo {
+	version?: string;
+	pid?: number;
+	ws_url?: string;
+	wt_url?: string;
+	http_url?: string;
+	control_url?: string;
+	capabilities?: string[];
+	[key: string]: unknown;
+}
+
+export interface HolyWispHostEntry {
+	host: string;
+	ip: string;
+	source?: string;
+}
+
+export interface HolyWispListenerEntry {
+	id?: string;
+	proto: string;
+	ip: string;
+	port: number;
+	owner?: string;
+	[key: string]: unknown;
+}
+
+export type HostSource = 'vibeos' | 'holywisp' | 'os';
+
+export interface UnifiedHostRecord {
+	host: string;
+	ip: string;
+	source: HostSource;
+}
+
+export type LoopbackProto = 'tcp' | 'udp' | 'http';
+export type LoopbackBindIp = '127.0.0.1' | '::1' | '0.0.0.0' | '::';
+
+export interface LoopbackHttpRequest {
+	url: string;
+	method: string;
+	headers: Record<string, string>;
+	body?: Uint8Array;
+}
+
+export type LoopbackHttpHandler = (
+	req: LoopbackHttpRequest,
+) => Promise<Response | null> | Response | null;
+
+export interface LoopbackBindOptions {
+	proto: LoopbackProto;
+	ip: LoopbackBindIp;
+	port: number;
+	reuseAddr?: boolean;
+	exclusiveAddrUse?: boolean;
+	owner?: string;
+	httpHandler?: LoopbackHttpHandler;
+	onConnect?: (conn: unknown) => void;
+}
+
+export interface LoopbackBinding {
+	id: string;
+	proto: LoopbackProto;
+	ip: LoopbackBindIp;
+	port: number;
+	reuseAddr: boolean;
+	exclusiveAddrUse: boolean;
+	owner?: string;
+	httpHandler?: LoopbackHttpHandler;
+	onConnect?: (conn: unknown) => void;
+}
+
+export interface LoopbackListenerInfo {
+	id: string;
+	proto: LoopbackProto;
+	ip: LoopbackBindIp;
+	port: number;
+	reuseAddr: boolean;
+	exclusiveAddrUse: boolean;
+	owner?: string;
+}
+
+interface NodeProcessLike {
+	env: Record<string, string | undefined>;
+	platform?: string;
+	kill?(pid: number, signal?: number | string): boolean;
+	getBuiltinModule?(id: string): unknown;
+}
+
+interface NodeFsLike {
+	existsSync(path: string): boolean;
+	readFileSync(path: string, encoding: 'utf8'): string;
+}
+
+interface NodeOsLike {
+	platform(): string;
+	homedir(): string;
+}
+
+function getNodeProcess(): NodeProcessLike | null {
+	const proc = (globalThis as { process?: NodeProcessLike }).process;
+	return proc ?? null;
+}
+
+function tryGetBuiltin<T>(id: string): T | null {
+	try {
+		const proc = getNodeProcess();
+		if (!proc || typeof proc.getBuiltinModule !== 'function') return null;
+		const mod = proc.getBuiltinModule(id) as T | undefined;
+		return mod ?? null;
+	} catch {
+		return null;
+	}
+}
+
+function defaultEnv(): Record<string, string | undefined> {
+	return getNodeProcess()?.env ?? {};
+}
+
+function defaultPlatform(): string {
+	const osMod = tryGetBuiltin<NodeOsLike>('node:os');
+	if (osMod) return osMod.platform();
+	return getNodeProcess()?.platform ?? 'linux';
+}
+
+function defaultHomeDir(env: Record<string, string | undefined>): string {
+	const osMod = tryGetBuiltin<NodeOsLike>('node:os');
+	if (osMod) {
+		try {
+			return osMod.homedir();
+		} catch {
+			// Fall back to env vars.
+		}
+	}
+	return env.HOME || env.USERPROFILE || '';
+}
+
+function joinPath(platform: string, ...parts: string[]): string {
+	const sep = platform === 'win32' ? '\\' : '/';
+	const cleaned: string[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i];
+		if (!part) continue;
+		if (cleaned.length === 0) {
+			cleaned.push(part.replace(/[\\/]+$/, ''));
+		} else {
+			cleaned.push(part.replace(/^[\\/]+|[\\/]+$/g, ''));
+		}
+	}
+	return cleaned.join(sep);
+}
+
+/**
+ * Returns candidate paths for `holywisp/runtime.json` in priority order
+ * for the given platform and environment.
+ */
+export function getHolyWispRuntimeCandidates(
+	options: {
+		env?: Record<string, string | undefined>;
+		platform?: string;
+		homeDir?: string;
+	} = {},
+): string[] {
+	const env = options.env ?? defaultEnv();
+	const platform = options.platform ?? defaultPlatform();
+	const home = options.homeDir ?? defaultHomeDir(env);
+	const out: string[] = [];
+
+	const envFile = env.HOLYWISP_RUNTIME_FILE?.trim();
+	if (envFile) {
+		out.push(envFile);
+	}
+
+	if (platform === 'darwin') {
+		if (home) {
+			out.push(
+				joinPath(
+					platform,
+					home,
+					'Library',
+					'Application Support',
+					'holywisp',
+					'runtime.json',
+				),
+			);
+		}
+	} else if (platform === 'win32') {
+		const localAppData =
+			env.LOCALAPPDATA?.trim() ||
+			(home ? joinPath(platform, home, 'AppData', 'Local') : '');
+		if (localAppData) {
+			out.push(joinPath(platform, localAppData, 'holywisp', 'runtime.json'));
+		}
+	} else {
+		// Linux / POSIX / vibeOS
+		const xdgRuntime = env.XDG_RUNTIME_DIR?.trim();
+		if (xdgRuntime) {
+			out.push(joinPath(platform, xdgRuntime, 'holywisp', 'runtime.json'));
+		}
+		out.push('/run/holywisp/runtime.json');
+		if (home) {
+			out.push(
+				joinPath(platform, home, '.local', 'state', 'holywisp', 'runtime.json'),
+			);
+		}
+	}
+
+	return Array.from(new Set(out));
+}
+
+function defaultReadFile(filePath: string): string | null {
+	const fsMod = tryGetBuiltin<NodeFsLike>('node:fs');
+	if (!fsMod) return null;
+	try {
+		if (!fsMod.existsSync(filePath)) return null;
+		return fsMod.readFileSync(filePath, 'utf8');
+	} catch {
+		return null;
+	}
+}
+
+export function defaultIsPidAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	const proc = getNodeProcess();
+	if (!proc || typeof proc.kill !== 'function') return true;
+	try {
+		proc.kill(pid, 0);
+		return true;
+	} catch (err) {
+		const code = (err as { code?: string } | null)?.code;
+		// EPERM means the process exists but belongs to another user.
+		return code === 'EPERM';
+	}
+}
+
+function deriveHttpUrlFromWispUrl(rawUrl: string): string | null {
+	try {
+		const u = new URL(rawUrl);
+		if (u.protocol === 'ws:') {
+			u.protocol = 'http:';
+			u.pathname = '/';
+			u.search = '';
+			u.hash = '';
+			return u.origin;
+		}
+		if (u.protocol === 'wss:') {
+			u.protocol = 'https:';
+			u.pathname = '/';
+			u.search = '';
+			u.hash = '';
+			return u.origin;
+		}
+		if (u.protocol === 'http:' || u.protocol === 'https:') {
+			return u.origin;
+		}
+	} catch {
+		// Invalid URL.
+	}
+	return null;
+}
+
+function deriveWsUrlFromHttpUrl(rawUrl: string): string | null {
+	try {
+		const u = new URL(rawUrl);
+		if (u.protocol === 'http:') {
+			return `ws://${u.host}/wisp/`;
+		}
+		if (u.protocol === 'https:') {
+			return `wss://${u.host}/wisp/`;
+		}
+		if (u.protocol === 'ws:' || u.protocol === 'wss:') {
+			return rawUrl;
+		}
+	} catch {
+		// Invalid URL.
+	}
+	return null;
+}
+
+async function probeHealth(
+	httpUrl: string,
+	timeoutMs: number,
+	fetchFn: typeof globalThis.fetch,
+): Promise<boolean> {
+	const base = httpUrl.replace(/\/+$/, '');
+	const controller =
+		typeof AbortController === 'function' ? new AbortController() : null;
+	const timer = controller
+		? setTimeout(() => controller.abort(), timeoutMs)
+		: null;
+	try {
+		const res = await fetchFn(`${base}/health`, {
+			method: 'GET',
+			signal: controller?.signal,
+		});
+		return res.ok;
+	} catch {
+		return false;
+	} finally {
+		if (timer !== null) clearTimeout(timer);
+	}
+}
+
+function parseRuntimeManifest(raw: string): HolyWispRuntimeManifest | null {
+	try {
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		if (!parsed || typeof parsed !== 'object') return null;
+		if (parsed.v !== 1) return null;
+		if (typeof parsed.pid !== 'number' || !Number.isFinite(parsed.pid)) {
+			return null;
+		}
+		if (typeof parsed.version !== 'string' || parsed.version.length === 0) {
+			return null;
+		}
+		return {
+			v: 1,
+			pid: parsed.pid,
+			version: parsed.version,
+			ws_url: typeof parsed.ws_url === 'string' ? parsed.ws_url : undefined,
+			wt_url: typeof parsed.wt_url === 'string' ? parsed.wt_url : undefined,
+			http_url:
+				typeof parsed.http_url === 'string' ? parsed.http_url : undefined,
+			control_url:
+				typeof parsed.control_url === 'string' ? parsed.control_url : undefined,
+			auth_token:
+				typeof parsed.auth_token === 'string' ? parsed.auth_token : undefined,
+			capabilities: Array.isArray(parsed.capabilities)
+				? parsed.capabilities.filter((c): c is string => typeof c === 'string')
+				: undefined,
+		};
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Discovers a running local `holyWisp` runtime via `HOLYWISP_URL`,
+ * `HOLYWISP_RUNTIME_FILE`, or OS-standard `runtime.json` locations.
+ * Verifies PID liveness and `GET <http_url>/health` so stale manifests
+ * are ignored cleanly.
+ */
+export async function discoverHolyWispRuntime(
+	options: DiscoverHolyWispOptions = {},
+): Promise<DiscoveredHolyWispRuntime | null> {
+	const env = options.env ?? defaultEnv();
+	const timeoutMs = options.timeoutMs ?? 800;
+	const fetchFn = options.fetch ?? globalThis.fetch;
+	const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
+	const readFile = options.readFile ?? defaultReadFile;
+	const checkHealth = options.checkHealth !== false;
+	const checkPid = options.checkPid !== false;
+
+	const envUrl = env.HOLYWISP_URL?.trim();
+	if (envUrl) {
+		const httpUrl = deriveHttpUrlFromWispUrl(envUrl);
+		const wsUrl = deriveWsUrlFromHttpUrl(envUrl);
+		const authToken = env.HOLYWISP_AUTH_TOKEN?.trim() || null;
+		const healthy =
+			!checkHealth || !httpUrl || typeof fetchFn !== 'function'
+				? true
+				: await probeHealth(httpUrl, timeoutMs, fetchFn);
+		if (!healthy) {
+			return null;
+		}
+		const manifest: HolyWispRuntimeManifest = {
+			v: 1,
+			pid: 0,
+			version: 'env',
+			ws_url: wsUrl ?? undefined,
+			http_url: httpUrl ?? undefined,
+			control_url: httpUrl ?? undefined,
+			auth_token: authToken ?? undefined,
+		};
+		return {
+			manifest,
+			source: 'env-url',
+			manifestPath: null,
+			wsUrl,
+			wtUrl: null,
+			httpUrl,
+			controlUrl: httpUrl,
+			authToken,
+			healthy,
+		};
+	}
+
+	const envFile = env.HOLYWISP_RUNTIME_FILE?.trim();
+	const candidates = getHolyWispRuntimeCandidates({
+		env,
+		platform: options.platform,
+		homeDir: options.homeDir,
+	});
+
+	for (const candidate of candidates) {
+		const raw = readFile(candidate);
+		if (!raw) continue;
+		const manifest = parseRuntimeManifest(raw);
+		if (!manifest) continue;
+
+		if (checkPid && manifest.pid > 0 && !isPidAlive(manifest.pid)) {
+			continue;
+		}
+
+		const httpUrl =
+			manifest.http_url ??
+			(manifest.control_url
+				? deriveHttpUrlFromWispUrl(manifest.control_url)
+				: null) ??
+			(manifest.ws_url ? deriveHttpUrlFromWispUrl(manifest.ws_url) : null);
+
+		const healthy =
+			!checkHealth || !httpUrl || typeof fetchFn !== 'function'
+				? true
+				: await probeHealth(httpUrl, timeoutMs, fetchFn);
+		if (!healthy) {
+			continue;
+		}
+
+		const controlUrl = manifest.control_url ?? httpUrl;
+		const wsUrl =
+			manifest.ws_url ?? (httpUrl ? deriveWsUrlFromHttpUrl(httpUrl) : null);
+
+		return {
+			manifest,
+			source: envFile && candidate === envFile ? 'env-file' : 'runtime-file',
+			manifestPath: candidate,
+			wsUrl,
+			wtUrl: manifest.wt_url ?? null,
+			httpUrl,
+			controlUrl,
+			authToken: manifest.auth_token ?? null,
+			healthy,
+		};
+	}
+
+	return null;
+}
+
+export interface HolyWispControlClientOptions {
+	baseUrl: string;
+	authToken?: string | null;
+	fetch?: typeof globalThis.fetch;
+	timeoutMs?: number;
+}
+
+/**
+ * Client for the holyWisp `/_hw/` control API with Bearer token authentication.
+ */
+export class HolyWispControlClient {
+	readonly baseUrl: string;
+	readonly authToken: string | null;
+	readonly timeoutMs: number;
+	readonly #fetch: typeof globalThis.fetch;
+
+	constructor(options: HolyWispControlClientOptions) {
+		this.baseUrl = options.baseUrl.replace(/\/+$/, '').replace(/\/_hw$/, '');
+		this.authToken = options.authToken?.trim() || null;
+		this.timeoutMs = options.timeoutMs ?? 5000;
+		const f = options.fetch ?? globalThis.fetch;
+		if (typeof f !== 'function') {
+			throw new Error('fetch is required for HolyWispControlClient');
+		}
+		this.#fetch = f;
+	}
+
+	async #request<T>(
+		path: string,
+		init: { method: string; body?: unknown },
+	): Promise<T> {
+		const headers: Record<string, string> = {
+			accept: 'application/json',
+		};
+		if (this.authToken) {
+			headers.authorization = `Bearer ${this.authToken}`;
+		}
+		let serializedBody: string | undefined;
+		if (init.body !== undefined) {
+			headers['content-type'] = 'application/json';
+			serializedBody = JSON.stringify(init.body);
+		}
+		const controller =
+			typeof AbortController === 'function' ? new AbortController() : null;
+		const timer = controller
+			? setTimeout(() => controller.abort(), this.timeoutMs)
+			: null;
+		try {
+			const res = await this.#fetch(`${this.baseUrl}${path}`, {
+				method: init.method,
+				headers,
+				body: serializedBody,
+				signal: controller?.signal,
+			});
+			if (!res.ok) {
+				const errText = await res.text().catch(() => '');
+				throw new Error(
+					`holyWisp control API ${init.method} ${path} failed (${res.status}): ${errText || res.statusText}`,
+				);
+			}
+			const text = await res.text();
+			if (!text.trim()) return {} as T;
+			return JSON.parse(text) as T;
+		} finally {
+			if (timer !== null) clearTimeout(timer);
+		}
+	}
+
+	async getInfo(): Promise<HolyWispInfo> {
+		return await this.#request<HolyWispInfo>('/_hw/info', { method: 'GET' });
+	}
+
+	async listHosts(): Promise<HolyWispHostEntry[]> {
+		const data = await this.#request<
+			HolyWispHostEntry[] | { hosts?: HolyWispHostEntry[] }
+		>('/_hw/hosts', { method: 'GET' });
+		if (Array.isArray(data)) return data;
+		return Array.isArray(data.hosts) ? data.hosts : [];
+	}
+
+	async upsertHost(
+		host: string,
+		ip: string,
+		source?: string,
+	): Promise<HolyWispHostEntry | { ok: boolean }> {
+		const body: Record<string, string> = { host, ip };
+		if (source) body.source = source;
+		return await this.#request<HolyWispHostEntry | { ok: boolean }>(
+			'/_hw/hosts',
+			{ method: 'POST', body },
+		);
+	}
+
+	async deleteHost(host: string): Promise<{ ok: boolean; deleted?: boolean }> {
+		return await this.#request<{ ok: boolean; deleted?: boolean }>(
+			`/_hw/hosts/${encodeURIComponent(host)}`,
+			{ method: 'DELETE' },
+		);
+	}
+
+	async listListeners(): Promise<HolyWispListenerEntry[]> {
+		const data = await this.#request<
+			HolyWispListenerEntry[] | { listeners?: HolyWispListenerEntry[] }
+		>('/_hw/listeners', { method: 'GET' });
+		if (Array.isArray(data)) return data;
+		return Array.isArray(data.listeners) ? data.listeners : [];
+	}
+}
+
+export function normalizeHostname(host: string): string {
+	let h = host.trim().toLowerCase();
+	if (h.startsWith('[') && h.endsWith(']')) {
+		h = h.slice(1, -1);
+	}
+	if (h.endsWith('.')) {
+		h = h.slice(0, -1);
+	}
+	return h;
+}
+
+function isIpv4Loopback(ip: string): boolean {
+	const parts = ip.split('.');
+	if (parts.length !== 4) return false;
+	for (let i = 0; i < 4; i++) {
+		if (!/^\d{1,3}$/.test(parts[i])) return false;
+		const n = Number(parts[i]);
+		if (n < 0 || n > 255) return false;
+		if (i === 0 && n !== 127) return false;
+	}
+	return true;
+}
+
+/**
+ * Classifies whether a hostname or IP literal refers to loopback
+ * (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/8`).
+ */
+export function isLoopbackHost(host: string): boolean {
+	const h = normalizeHostname(host);
+	if (!h) return false;
+	if (h === 'localhost' || h.endsWith('.localhost')) return true;
+	if (isIpv4Loopback(h)) return true;
+	if (h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+	if (h.startsWith('::ffff:')) {
+		return isIpv4Loopback(h.slice('::ffff:'.length));
+	}
+	return false;
+}
+
+/**
+ * Parses an `/etc/hosts` or Windows hosts file into `{ host, ip }` pairs.
+ */
+export function parseHostsFile(
+	text: string,
+): Array<{ host: string; ip: string }> {
+	const results: Array<{ host: string; ip: string }> = [];
+	const lines = text.split(/\r?\n/);
+	for (const rawLine of lines) {
+		const hashIdx = rawLine.indexOf('#');
+		const line = (hashIdx === -1 ? rawLine : rawLine.slice(0, hashIdx)).trim();
+		if (!line) continue;
+		const tokens = line.split(/\s+/);
+		if (tokens.length < 2) continue;
+		const ip = tokens[0].trim();
+		if (!ip) continue;
+		for (let i = 1; i < tokens.length; i++) {
+			const host = normalizeHostname(tokens[i]);
+			if (!host) continue;
+			results.push({ host, ip });
+		}
+	}
+	return results;
+}
+
+export function getSystemHostsPath(
+	platform: string = defaultPlatform(),
+	env: Record<string, string | undefined> = defaultEnv(),
+): string {
+	if (platform === 'win32') {
+		const sysRoot = env.SystemRoot?.trim() || 'C:\\Windows';
+		return `${sysRoot.replace(/[\\/]+$/, '')}\\System32\\drivers\\etc\\hosts`;
+	}
+	return '/etc/hosts';
+}
+
+export function readSystemHostsFile(
+	options: {
+		platform?: string;
+		env?: Record<string, string | undefined>;
+		path?: string;
+	} = {},
+): Array<{ host: string; ip: string }> {
+	const filePath =
+		options.path ?? getSystemHostsPath(options.platform, options.env);
+	const text = defaultReadFile(filePath);
+	if (!text) return [];
+	return parseHostsFile(text);
+}
+
+const HOST_SOURCE_PRECEDENCE: readonly HostSource[] = [
+	'vibeos',
+	'holywisp',
+	'os',
+];
+
+/**
+ * Unified hosts table merging `vibeos`, `holywisp`, and `os` entries with
+ * deterministic precedence: `vibeos` > `holywisp` > `os`.
+ * Tracks a monotonically increasing `version` counter on every mutation.
+ */
+export class UnifiedHostsTable {
+	readonly #layers: Record<HostSource, Map<string, string>> = {
+		vibeos: new Map(),
+		holywisp: new Map(),
+		os: new Map(),
+	};
+	#version = 0;
+
+	get version(): number {
+		return this.#version;
+	}
+
+	set(host: string, ip: string, source: HostSource = 'vibeos'): void {
+		const normHost = normalizeHostname(host);
+		const normIp = ip.trim();
+		if (!normHost || !normIp) return;
+		this.#layers[source].set(normHost, normIp);
+		this.#version++;
+	}
+
+	delete(host: string, source?: HostSource): boolean {
+		const normHost = normalizeHostname(host);
+		if (!normHost) return false;
+		let removed = false;
+		if (source) {
+			removed = this.#layers[source].delete(normHost);
+		} else {
+			for (const layer of HOST_SOURCE_PRECEDENCE) {
+				if (this.#layers[layer].delete(normHost)) removed = true;
+			}
+		}
+		if (removed) this.#version++;
+		return removed;
+	}
+
+	replaceSource(
+		source: HostSource,
+		entries: Iterable<{ host: string; ip: string }> | Record<string, string>,
+	): number {
+		const target = this.#layers[source];
+		target.clear();
+		if (
+			typeof (entries as Iterable<{ host: string; ip: string }>)[
+				Symbol.iterator
+			] === 'function'
+		) {
+			for (const item of entries as Iterable<{ host: string; ip: string }>) {
+				const h = normalizeHostname(item.host);
+				const ip = item.ip.trim();
+				if (h && ip) target.set(h, ip);
+			}
+		} else {
+			for (const [host, ip] of Object.entries(
+				entries as Record<string, string>,
+			)) {
+				const h = normalizeHostname(host);
+				const trimmed = ip.trim();
+				if (h && trimmed) target.set(h, trimmed);
+			}
+		}
+		this.#version++;
+		return target.size;
+	}
+
+	loadHostsFileText(text: string, source: HostSource = 'os'): number {
+		const parsed = parseHostsFile(text);
+		return this.replaceSource(source, parsed);
+	}
+
+	async syncFromControlClient(client: HolyWispControlClient): Promise<number> {
+		const list = await client.listHosts();
+		return this.replaceSource('holywisp', list);
+	}
+
+	clear(source?: HostSource): void {
+		if (source) {
+			this.#layers[source].clear();
+		} else {
+			for (const layer of HOST_SOURCE_PRECEDENCE) {
+				this.#layers[layer].clear();
+			}
+		}
+		this.#version++;
+	}
+
+	resolve(host: string): string | null {
+		const normHost = normalizeHostname(host);
+		if (!normHost) return null;
+		for (const source of HOST_SOURCE_PRECEDENCE) {
+			const ip = this.#layers[source].get(normHost);
+			if (ip !== undefined) return ip;
+		}
+		return null;
+	}
+
+	resolveDetailed(host: string): UnifiedHostRecord | null {
+		const normHost = normalizeHostname(host);
+		if (!normHost) return null;
+		for (const source of HOST_SOURCE_PRECEDENCE) {
+			const ip = this.#layers[source].get(normHost);
+			if (ip !== undefined) {
+				return { host: normHost, ip, source };
+			}
+		}
+		return null;
+	}
+
+	entries(): UnifiedHostRecord[] {
+		const seen = new Map<string, UnifiedHostRecord>();
+		for (const source of HOST_SOURCE_PRECEDENCE) {
+			for (const [host, ip] of this.#layers[source]) {
+				if (!seen.has(host)) {
+					seen.set(host, { host, ip, source });
+				}
+			}
+		}
+		return Array.from(seen.values()).sort((a, b) =>
+			a.host.localeCompare(b.host),
+		);
+	}
+
+	toRecord(): Record<string, string> {
+		const out: Record<string, string> = {};
+		for (const entry of this.entries()) {
+			out[entry.host] = entry.ip;
+		}
+		return out;
+	}
+}
+
+function makeAddrInUseError(
+	proto: LoopbackProto,
+	ip: LoopbackBindIp,
+	port: number,
+): Error & { code: string } {
+	const err = new Error(
+		`EADDRINUSE: ${proto} ${ip}:${port} is already bound`,
+	) as Error & { code: string };
+	err.code = 'EADDRINUSE';
+	return err;
+}
+
+function ipFamiliesOverlap(a: LoopbackBindIp, b: LoopbackBindIp): boolean {
+	if (a === b) return true;
+	if (a === '::' || b === '::') return true;
+	if (
+		(a === '0.0.0.0' && b === '127.0.0.1') ||
+		(b === '0.0.0.0' && a === '127.0.0.1')
+	) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Lightweight shared loopback listener registry keyed by
+ * `(proto, ip, port)` supporting `SO_REUSEADDR` / `SO_EXCLUSIVEADDRUSE`,
+ * IPv4 `127.0.0.1` + IPv6 `::1` matching, and HTTP dispatch.
+ */
+export class LoopbackRouter {
+	#bindings: LoopbackBinding[] = [];
+	#nextId = 1;
+
+	bind(options: LoopbackBindOptions): LoopbackBinding {
+		const { proto, ip, port } = options;
+		if (!Number.isInteger(port) || port < 1 || port > 65535) {
+			throw new RangeError(`Invalid loopback port: ${port}`);
+		}
+		const reuseAddr = options.reuseAddr === true;
+		const exclusiveAddrUse = options.exclusiveAddrUse === true;
+
+		const sameProtoPort = this.#bindings.filter(
+			(b) => b.proto === proto && b.port === port,
+		);
+
+		for (const existing of sameProtoPort) {
+			if (!ipFamiliesOverlap(existing.ip, ip)) continue;
+			if (existing.exclusiveAddrUse || exclusiveAddrUse) {
+				throw makeAddrInUseError(proto, ip, port);
+			}
+			if (existing.ip === ip && !(reuseAddr && existing.reuseAddr)) {
+				throw makeAddrInUseError(proto, ip, port);
+			}
+		}
+
+		const binding: LoopbackBinding = {
+			id: `lb-${this.#nextId++}`,
+			proto,
+			ip,
+			port,
+			reuseAddr,
+			exclusiveAddrUse,
+			owner: options.owner,
+			httpHandler: options.httpHandler,
+			onConnect: options.onConnect,
+		};
+		this.#bindings.push(binding);
+		return binding;
+	}
+
+	unlisten(
+		idOrKey:
+			string | { proto: LoopbackProto; ip: LoopbackBindIp; port: number },
+	): boolean {
+		const before = this.#bindings.length;
+		if (typeof idOrKey === 'string') {
+			this.#bindings = this.#bindings.filter((b) => b.id !== idOrKey);
+		} else {
+			this.#bindings = this.#bindings.filter(
+				(b) =>
+					!(
+						b.proto === idOrKey.proto &&
+						b.ip === idOrKey.ip &&
+						b.port === idOrKey.port
+					),
+			);
+		}
+		return this.#bindings.length < before;
+	}
+
+	listListeners(): LoopbackListenerInfo[] {
+		return this.#bindings.map((b) => ({
+			id: b.id,
+			proto: b.proto,
+			ip: b.ip,
+			port: b.port,
+			reuseAddr: b.reuseAddr,
+			exclusiveAddrUse: b.exclusiveAddrUse,
+			...(b.owner !== undefined ? { owner: b.owner } : {}),
+		}));
+	}
+
+	match(
+		proto: LoopbackProto,
+		targetIp: string,
+		port: number,
+	): LoopbackBinding | null {
+		const norm = normalizeHostname(targetIp);
+		const candidates = this.#bindings.filter(
+			(b) => b.proto === proto && b.port === port,
+		);
+		if (candidates.length === 0) return null;
+
+		const findLatest = (ip: LoopbackBindIp): LoopbackBinding | null => {
+			for (let i = candidates.length - 1; i >= 0; i--) {
+				if (candidates[i].ip === ip) return candidates[i];
+			}
+			return null;
+		};
+
+		if (norm === 'localhost' || norm.endsWith('.localhost')) {
+			return (
+				findLatest('127.0.0.1') ??
+				findLatest('::1') ??
+				findLatest('0.0.0.0') ??
+				findLatest('::')
+			);
+		}
+		if (norm === '::1' || norm === '0:0:0:0:0:0:0:1') {
+			return findLatest('::1') ?? findLatest('::');
+		}
+		if (
+			isIpv4Loopback(norm) ||
+			(norm.startsWith('::ffff:') &&
+				isIpv4Loopback(norm.slice('::ffff:'.length)))
+		) {
+			return (
+				findLatest('127.0.0.1') ?? findLatest('0.0.0.0') ?? findLatest('::')
+			);
+		}
+		return null;
+	}
+
+	async dispatchHttp(
+		req: LoopbackHttpRequest,
+		hostsTable?: UnifiedHostsTable,
+	): Promise<Response | null> {
+		let parsed: URL;
+		try {
+			parsed = new URL(req.url);
+		} catch {
+			return null;
+		}
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+			return null;
+		}
+		const port = parsed.port
+			? Number(parsed.port)
+			: parsed.protocol === 'https:'
+				? 443
+				: 80;
+		const hostname = normalizeHostname(parsed.hostname);
+		const resolvedIp = hostsTable?.resolve(hostname) ?? hostname;
+		if (!isLoopbackHost(resolvedIp)) {
+			return null;
+		}
+
+		const binding =
+			this.match('http', resolvedIp, port) ??
+			this.match('tcp', resolvedIp, port);
+		if (!binding || !binding.httpHandler) {
+			return null;
+		}
+
+		// Always preserve the original Host header.
+		const headers: Record<string, string> = { ...req.headers };
+		const hasHost = Object.keys(headers).some(
+			(k) => k.toLowerCase() === 'host',
+		);
+		if (!hasHost) {
+			headers.Host = parsed.host;
+		}
+
+		return await binding.httpHandler({
+			url: req.url,
+			method: req.method,
+			headers,
+			body: req.body,
+		});
+	}
+}

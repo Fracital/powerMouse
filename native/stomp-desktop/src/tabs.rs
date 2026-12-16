@@ -1,13 +1,21 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::css::{
-    parse_stylesheet, resolve_styles_with_state, InteractionState, StyleMap, Stylesheet,
+    parse_stylesheet, resolve_styles_with_state, InteractionState, Position, StyleMap, Stylesheet,
 };
-use crate::dom::{parse_html, DomTree, NodeId};
+use crate::dom::{parse_html, DomTree, NodeData, NodeId};
 use crate::layout::{layout_tree, LayoutBox};
-use crate::net::{fetch_text, is_http_url, normalize_user_url, resolve_url, rewrite_css_urls};
+use crate::net::{
+    build_get_form_url, cleanup_cookie_jar, fetch_text_with_options, is_blocked_by_shields,
+    is_http_url, normalize_user_url_with_engine, resolve_url, rewrite_css_urls,
+};
+use crate::pm_app::{OpenPanel, PmUiState};
+use crate::settings::StompDesktopSettings;
+
+static LIVE_TAB_MANAGERS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TabId(pub usize);
@@ -17,6 +25,7 @@ pub struct Tab {
     pub url: String,
     pub base_url: String,
     pub title: String,
+    pub raw_html: String,
     pub html: String,
     pub history: Vec<String>,
     pub history_index: usize,
@@ -62,7 +71,7 @@ pub fn discover_default_web_root() -> Option<PathBuf> {
     None
 }
 
-/// Internal headless session/page-switcher state (no desktop tab-bar UI).
+/// Manages browser tabs, navigation history, PowerMouse interactive UI state, and layout.
 pub struct TabManager {
     pub tabs: Vec<Tab>,
     pub active_index: usize,
@@ -70,6 +79,15 @@ pub struct TabManager {
     pub viewport_width: f32,
     pub viewport_height: f32,
     pub web_root: Option<PathBuf>,
+    pub pm_ui: PmUiState,
+}
+
+impl Drop for TabManager {
+    fn drop(&mut self) {
+        if LIVE_TAB_MANAGERS.fetch_sub(1, Ordering::SeqCst) == 1 {
+            cleanup_cookie_jar();
+        }
+    }
 }
 
 impl TabManager {
@@ -82,6 +100,21 @@ impl TabManager {
         viewport_height: f32,
         web_root: Option<PathBuf>,
     ) -> Self {
+        Self::with_settings(
+            viewport_width,
+            viewport_height,
+            web_root,
+            StompDesktopSettings::load(),
+        )
+    }
+
+    pub fn with_settings(
+        viewport_width: f32,
+        viewport_height: f32,
+        web_root: Option<PathBuf>,
+        settings: StompDesktopSettings,
+    ) -> Self {
+        LIVE_TAB_MANAGERS.fetch_add(1, Ordering::SeqCst);
         let mut mgr = Self {
             tabs: Vec::new(),
             active_index: 0,
@@ -89,6 +122,7 @@ impl TabManager {
             viewport_width,
             viewport_height,
             web_root,
+            pm_ui: PmUiState::with_settings(settings),
         };
         mgr.new_tab(Some("stomp://home"));
         mgr
@@ -106,6 +140,10 @@ impl TabManager {
         &mut self.tabs[self.active_index]
     }
 
+    pub fn active_title(&self) -> &str {
+        &self.active_tab().title
+    }
+
     pub fn new_tab(&mut self, url: Option<&str>) -> TabId {
         let id = TabId(self.next_id);
         self.next_id += 1;
@@ -116,6 +154,7 @@ impl TabManager {
             url: target.clone(),
             base_url: target.clone(),
             title: "powerMouse".to_string(),
+            raw_html: String::new(),
             html: String::new(),
             history: vec![target.clone()],
             history_index: 0,
@@ -139,6 +178,7 @@ impl TabManager {
             return false;
         }
         if self.tabs.len() == 1 {
+            self.pm_ui.open_panel = OpenPanel::None;
             self.navigate("stomp://home");
             return true;
         }
@@ -148,7 +188,7 @@ impl TabManager {
         } else if index < self.active_index {
             self.active_index -= 1;
         }
-        self.relayout_active(self.viewport_width, self.viewport_height);
+        self.rehydrate_active_tab();
         true
     }
 
@@ -161,7 +201,7 @@ impl TabManager {
         if url == "stomp://recents" {
             self.load_url_into_active(&url);
         } else {
-            self.relayout_active(self.viewport_width, self.viewport_height);
+            self.rehydrate_active_tab();
         }
         true
     }
@@ -195,22 +235,21 @@ impl TabManager {
     }
 
     pub fn load_html(&mut self, url: &str, html: &str) {
-        let vw = self.viewport_width;
-        let vh = self.viewport_height;
-        let web_root = self.web_root.clone();
-        let tab = self.active_tab_mut();
-        tab.url = url.to_string();
-        tab.base_url = url.to_string();
-        tab.html = html.to_string();
-        tab.scroll_y = 0.0;
-        tab.hovered_node = None;
-        tab.focused_input = None;
-        if tab.history.get(tab.history_index).map(|s| s.as_str()) != Some(url) {
-            tab.history.truncate(tab.history_index + 1);
-            tab.history.push(url.to_string());
-            tab.history_index = tab.history.len() - 1;
+        {
+            let tab = self.active_tab_mut();
+            tab.url = url.to_string();
+            tab.base_url = url.to_string();
+            tab.raw_html = html.to_string();
+            tab.scroll_y = 0.0;
+            tab.hovered_node = None;
+            tab.focused_input = None;
+            if tab.history.get(tab.history_index).map(|s| s.as_str()) != Some(url) {
+                tab.history.truncate(tab.history_index + 1);
+                tab.history.push(url.to_string());
+                tab.history_index = tab.history.len() - 1;
+            }
         }
-        rebuild_tab_render_state(tab, web_root.as_deref(), vw, vh);
+        self.rehydrate_active_tab();
     }
 
     pub fn back(&mut self) -> bool {
@@ -323,6 +362,9 @@ impl TabManager {
 
     pub fn submit_focused_form(&mut self) -> Option<String> {
         let focused = self.active_tab().focused_input?;
+        if let Some(form_id) = self.active_tab().dom.find_ancestor_tag(focused, "form") {
+            return self.submit_form_with_action(form_id);
+        }
         let val = self
             .active_tab()
             .dom
@@ -334,67 +376,436 @@ impl TabManager {
         if val.is_empty() {
             return None;
         }
-        let target = normalize_user_url(&val);
+        let target = normalize_user_url_with_engine(&val, &self.pm_ui.settings);
         if target.is_empty() {
             return None;
         }
+        self.pm_ui.open_panel = OpenPanel::None;
         self.navigate(&target);
         Some(target)
     }
 
     pub fn submit_form_node(&mut self, form_node: NodeId) -> Option<String> {
-        let input_id = self.active_tab().dom.find_first_tag(form_node, "input")?;
-        let val = self
-            .active_tab()
-            .dom
-            .element(input_id)
-            .and_then(|el| el.attr("value"))
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if val.is_empty() {
-            return None;
-        }
-        let target = normalize_user_url(&val);
+        self.submit_form_with_action(form_node)
+    }
+
+    /// Submits a `<form>`: uses real GET query building for `<form action="...">`
+    /// on websites, and falls back to omnibox URL/search normalization for `#mainForm` / `#pm-omnibox`.
+    pub fn submit_form_with_action(&mut self, form_node: NodeId) -> Option<String> {
+        let (is_omnibox_form, action, base_url, fields, first_input_val) = {
+            let tab = self.active_tab();
+            let form_el = tab.dom.element(form_node)?;
+            let form_id = form_el.id.as_deref().unwrap_or("");
+            let action = form_el.attr("action").unwrap_or("").trim().to_string();
+            let has_pm_omnibox = form_id == "mainForm"
+                || form_id == "pm-omnibox-form"
+                || form_id == "omni"
+                || (action.is_empty()
+                    && !is_http_url(&tab.base_url));
+
+            let mut fields: Vec<(String, String)> = Vec::new();
+            let mut first_input_val = String::new();
+            collect_form_fields(&tab.dom, form_node, &mut fields, &mut first_input_val);
+            (
+                has_pm_omnibox,
+                action,
+                tab.base_url.clone(),
+                fields,
+                first_input_val,
+            )
+        };
+
+        let target = if is_omnibox_form {
+            let raw = fields
+                .iter()
+                .find(|(k, _)| k == "url")
+                .map(|(_, v)| v.as_str())
+                .unwrap_or(first_input_val.as_str())
+                .trim();
+            if raw.is_empty() {
+                return None;
+            }
+            normalize_user_url_with_engine(raw, &self.pm_ui.settings)
+        } else {
+            build_get_form_url(&base_url, &action, &fields)
+        };
+
         if target.is_empty() {
             return None;
         }
+        self.pm_ui.open_panel = OpenPanel::None;
         self.navigate(&target);
         Some(target)
     }
 
-    pub fn scroll(&mut self, delta_y: f32) {
+    /// Handles clicks on PowerMouse UI actions (`pm:*`) and raw `demo/public/index.html` element IDs.
+    pub fn handle_ui_action(&mut self, action_id: &str) -> bool {
+        let act = action_id.trim();
+        if act.is_empty() {
+            return false;
+        }
+
+        if let Some(rest) = act.strip_prefix("pm:switch-tab:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.pm_ui.open_panel = OpenPanel::None;
+                return self.switch_tab(idx);
+            }
+            return false;
+        }
+        if let Some(rest) = act.strip_prefix("pm:close-tab:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                return self.close_tab(idx);
+            }
+            return false;
+        }
+        if let Some(val) = act.strip_prefix("pm:set-codec:") {
+            if self.pm_ui.settings.set_codec(val) {
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+            }
+            return true;
+        }
+        if let Some(val) = act.strip_prefix("pm:set-transport:") {
+            if self.pm_ui.settings.set_transport(val) {
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+            }
+            return true;
+        }
+        if let Some(val) = act.strip_prefix("pm:set-carrier:") {
+            if self.pm_ui.settings.set_carrier(val) {
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+            }
+            return true;
+        }
+        if let Some(val) = act.strip_prefix("pm:set-engine:") {
+            if self.pm_ui.settings.set_render_engine(val) {
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+            }
+            return true;
+        }
+        if let Some(val) = act.strip_prefix("pm:set-search:") {
+            if self.pm_ui.settings.set_search_engine(val) {
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+            }
+            return true;
+        }
+        if let Some(val) = act.strip_prefix("pm:set-theme:") {
+            if self.pm_ui.settings.set_theme(val) {
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+            }
+            return true;
+        }
+        if let Some(url) = act.strip_prefix("pm:open-url:") {
+            self.pm_ui.open_panel = OpenPanel::None;
+            self.navigate(url);
+            return true;
+        }
+        if let Some(url) = act.strip_prefix("pm:remove-bookmark:") {
+            if self.pm_ui.settings.remove_bookmark(url) {
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+            }
+            return true;
+        }
+
+        match act {
+            "pm:bookmarks" | "bookmarksTab" | "toolSaved" => {
+                self.pm_ui.open_panel = if self.pm_ui.open_panel == OpenPanel::Bookmarks {
+                    OpenPanel::None
+                } else {
+                    OpenPanel::Bookmarks
+                };
+                self.rehydrate_active_tab();
+                true
+            }
+            "pm:settings" | "settingsTab" | "toolMenu" | "menuSettings" => {
+                self.pm_ui.open_panel = match self.pm_ui.open_panel {
+                    OpenPanel::Settings | OpenPanel::ProxySettings => OpenPanel::None,
+                    _ => OpenPanel::Settings,
+                };
+                self.rehydrate_active_tab();
+                true
+            }
+            "pm:proxy-settings" | "menuProxy" | "proxyConnectionBtn" => {
+                self.pm_ui.open_panel = if self.pm_ui.open_panel == OpenPanel::ProxySettings {
+                    OpenPanel::Settings
+                } else {
+                    OpenPanel::ProxySettings
+                };
+                self.rehydrate_active_tab();
+                true
+            }
+            "pm:shields" | "extensionsTab" | "toolShields" | "menuExtensions"
+            | "toolExtensions" => {
+                self.pm_ui.open_panel = if self.pm_ui.open_panel == OpenPanel::Shields {
+                    OpenPanel::None
+                } else {
+                    OpenPanel::Shields
+                };
+                self.rehydrate_active_tab();
+                true
+            }
+            "pm:customize" | "customizeTab" => {
+                self.pm_ui.open_panel = if self.pm_ui.open_panel == OpenPanel::Customize {
+                    OpenPanel::None
+                } else {
+                    OpenPanel::Customize
+                };
+                self.rehydrate_active_tab();
+                true
+            }
+            "pm:close-panels" | "bookmarksClose" | "shieldsPageClose" => {
+                if self.pm_ui.open_panel != OpenPanel::None {
+                    self.pm_ui.open_panel = OpenPanel::None;
+                    self.rehydrate_active_tab();
+                    true
+                } else {
+                    false
+                }
+            }
+            "pm:back" | "back" | "toolBack" => {
+                self.pm_ui.open_panel = OpenPanel::None;
+                self.back()
+            }
+            "pm:forward" | "forward" | "toolForward" => {
+                self.pm_ui.open_panel = OpenPanel::None;
+                self.forward()
+            }
+            "pm:reload" | "toolReload" => {
+                self.pm_ui.open_panel = OpenPanel::None;
+                self.reload();
+                true
+            }
+            "pm:home" | "home" => {
+                self.pm_ui.open_panel = OpenPanel::None;
+                self.navigate("stomp://home");
+                true
+            }
+            "pm:recents" | "recents" => {
+                self.pm_ui.open_panel = OpenPanel::None;
+                if self.active_tab().url == "stomp://recents" {
+                    self.back();
+                } else {
+                    self.navigate("stomp://recents");
+                }
+                true
+            }
+            "pm:new-tab" | "newTab" => {
+                self.pm_ui.open_panel = OpenPanel::None;
+                self.new_tab(Some("stomp://home"));
+                true
+            }
+            "pm:toggle-bookmark" | "toolStar" => {
+                let (title, url) = {
+                    let tab = self.active_tab();
+                    (tab.title.clone(), tab.url.clone())
+                };
+                self.pm_ui.settings.toggle_bookmark(&title, &url);
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+                true
+            }
+            "pm:toggle-shields" | "adblock" => {
+                self.pm_ui.settings.shields_enabled = !self.pm_ui.settings.shields_enabled;
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+                true
+            }
+            "pm:toggle-worker-mode" | "workerMode" => {
+                let next = if self.pm_ui.settings.render_engine == "worker" {
+                    "iframe"
+                } else {
+                    "worker"
+                };
+                self.pm_ui.settings.set_render_engine(next);
+                let _ = self.pm_ui.save_settings();
+                self.rehydrate_active_tab();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Expands the ProxySettings submenu when hovering its trigger inside Settings.
+    pub fn handle_hover_action(&mut self, element_id: Option<&str>) -> bool {
+        let Some(id) = element_id else {
+            return false;
+        };
+        if self.pm_ui.open_panel == OpenPanel::Settings
+            && matches!(id, "menuProxy" | "pm-proxy-trigger" | "proxySettings")
+        {
+            self.pm_ui.open_panel = OpenPanel::ProxySettings;
+            self.rehydrate_active_tab();
+            return true;
+        }
+        false
+    }
+
+    /// Refreshes the uptime display if the formatted uptime string has changed.
+    pub fn tick_uptime(&mut self) -> bool {
+        if self.pm_ui.check_uptime_changed() {
+            self.rehydrate_active_tab();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn max_scroll_y(&self) -> f32 {
         let vh = self.viewport_height;
-        let tab = self.active_tab_mut();
-        let content_h = tab
+        let content_h = self
+            .active_tab()
             .layout
             .as_ref()
-            .map(|l| l.dimensions.margin_box().height)
+            .map(compute_content_height)
             .unwrap_or(vh);
-        let max_scroll = (content_h - vh).max(0.0);
+        (content_h - vh).max(0.0)
+    }
+
+    pub fn scroll(&mut self, delta_y: f32) {
+        let max_scroll = self.max_scroll_y();
+        let tab = self.active_tab_mut();
         tab.scroll_y = (tab.scroll_y + delta_y).clamp(0.0, max_scroll);
+    }
+
+    fn tab_summaries(&self) -> Vec<(usize, String, String)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (i, t.title.clone(), t.url.clone()))
+            .collect()
+    }
+
+    fn rehydrate_active_tab(&mut self) {
+        let active_idx = self.active_index;
+        let tab_list = self.tab_summaries();
+        let web_root = self.web_root.clone();
+        let vw = self.viewport_width;
+        let vh = self.viewport_height;
+        let shields_enabled = self.pm_ui.settings.shields_enabled;
+
+        let (url, title, raw_html, can_back, can_forward) = {
+            let tab = &self.tabs[active_idx];
+            (
+                tab.url.clone(),
+                tab.title.clone(),
+                tab.raw_html.clone(),
+                tab.can_go_back(),
+                tab.can_go_forward(),
+            )
+        };
+
+        let hydrated = if is_home_url(&url) {
+            self.pm_ui
+                .hydrate_home_html(&raw_html, web_root.as_deref(), &url, &title)
+        } else {
+            self.pm_ui.inject_browser_chrome(
+                &raw_html,
+                &tab_list,
+                active_idx,
+                &url,
+                &title,
+                can_back,
+                can_forward,
+            )
+        };
+
+        let tab = &mut self.tabs[active_idx];
+        tab.html = hydrated;
+        tab.hovered_node = None;
+        tab.focused_input = None;
+        let blocked = rebuild_tab_render_state(tab, web_root.as_deref(), vw, vh, shields_enabled);
+        self.pm_ui.blocked_count += blocked;
     }
 
     fn load_url_into_active(&mut self, url: &str) {
         let active_idx = self.active_index;
-        let tab_list: Vec<(usize, String, String)> = self
-            .tabs
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (i, t.title.clone(), t.url.clone()))
-            .collect();
+        let tab_list = self.tab_summaries();
         let web_root = self.web_root.clone();
+        let shields_enabled = self.pm_ui.settings.shields_enabled;
 
-        let (final_url, html) = resolve_page_html(url, web_root.as_deref(), active_idx, &tab_list);
-        let vw = self.viewport_width;
-        let vh = self.viewport_height;
-        let tab = &mut self.tabs[self.active_index];
-        tab.url = final_url.clone();
-        tab.base_url = final_url;
-        tab.html = html;
-        tab.hovered_node = None;
-        tab.focused_input = None;
-        rebuild_tab_render_state(tab, web_root.as_deref(), vw, vh);
+        if shields_enabled && is_http_url(url) && is_blocked_by_shields(url) {
+            self.pm_ui.blocked_count += 1;
+        }
+
+        let (final_url, raw_html) = resolve_page_html(
+            url,
+            web_root.as_deref(),
+            active_idx,
+            &tab_list,
+            shields_enabled,
+        );
+
+        {
+            let tab = &mut self.tabs[active_idx];
+            tab.url = final_url.clone();
+            tab.base_url = final_url.clone();
+            tab.raw_html = raw_html;
+        }
+
+        self.rehydrate_active_tab();
+
+        let title = self.tabs[active_idx].title.clone();
+        if is_http_url(&final_url) {
+            self.pm_ui.settings.record_history(&title, &final_url);
+            let _ = self.pm_ui.save_settings();
+        }
+    }
+}
+
+fn is_home_url(url: &str) -> bool {
+    matches!(url, "stomp://home" | "/" | "about:blank" | "")
+}
+
+fn collect_form_fields(
+    dom: &DomTree,
+    node: NodeId,
+    fields: &mut Vec<(String, String)>,
+    first_input_val: &mut String,
+) {
+    if let NodeData::Element(ref el) = dom.get(node).data {
+        if el.tag == "input" {
+            let input_type = el.attr("type").unwrap_or("text").to_ascii_lowercase();
+            let skip = matches!(
+                input_type.as_str(),
+                "submit" | "button" | "reset" | "image" | "file"
+            );
+            if !skip {
+                let checked_ok = if matches!(input_type.as_str(), "checkbox" | "radio") {
+                    el.attr("checked").is_some()
+                } else {
+                    true
+                };
+                if checked_ok {
+                    let val = el.attr("value").unwrap_or("").to_string();
+                    if first_input_val.is_empty() && !val.trim().is_empty() {
+                        *first_input_val = val.clone();
+                    }
+                    if let Some(name) = el.attr("name").filter(|n| !n.is_empty()) {
+                        fields.push((name.to_string(), val));
+                    }
+                }
+            }
+        } else if el.tag == "textarea" {
+            let val = el
+                .attr("value")
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| dom.text_content(node));
+            if first_input_val.is_empty() && !val.trim().is_empty() {
+                *first_input_val = val.clone();
+            }
+            if let Some(name) = el.attr("name").filter(|n| !n.is_empty()) {
+                fields.push((name.to_string(), val));
+            }
+        }
+    }
+    for &child in &dom.get(node).children {
+        collect_form_fields(dom, child, fields, first_input_val);
     }
 }
 
@@ -435,7 +846,9 @@ fn rebuild_tab_render_state(
     web_root: Option<&Path>,
     viewport_width: f32,
     viewport_height: f32,
-) {
+    shields_enabled: bool,
+) -> usize {
+    let mut blocked_count = 0usize;
     let dom = parse_html(&tab.html);
     let title = dom.title().unwrap_or_else(|| tab.url.clone());
 
@@ -451,7 +864,13 @@ fn rebuild_tab_render_state(
     for href in dom.extract_stylesheet_links() {
         if remote_page || is_http_url(&href) {
             let resolved_href = resolve_url(&tab.base_url, &href);
-            if let Ok((sheet_final_url, css_text)) = fetch_text(&resolved_href) {
+            if shields_enabled && is_blocked_by_shields(&resolved_href) {
+                blocked_count += 1;
+                continue;
+            }
+            if let Ok((sheet_final_url, css_text)) =
+                fetch_text_with_options(&resolved_href, shields_enabled)
+            {
                 let rewritten = rewrite_css_urls(&css_text, &sheet_final_url);
                 sheets.push(parse_stylesheet(&rewritten, Some(tab.shadow_scope.clone())));
             }
@@ -479,6 +898,7 @@ fn rebuild_tab_render_state(
     tab.dom = dom;
     tab.stylesheets = sheets;
     restyle_and_relayout_tab(tab, viewport_width, viewport_height);
+    blocked_count
 }
 
 fn resolve_page_html(
@@ -486,9 +906,10 @@ fn resolve_page_html(
     web_root: Option<&Path>,
     active_idx: usize,
     tabs: &[(usize, String, String)],
+    shields_enabled: bool,
 ) -> (String, String) {
     if is_http_url(url) {
-        return match fetch_text(url) {
+        return match fetch_text_with_options(url, shields_enabled) {
             Ok((final_url, html)) => (final_url, html),
             Err(err) => (url.to_string(), error_page_html(url, &err)),
         };
@@ -605,7 +1026,14 @@ fn fallback_home_html() -> String {
 </head>
 <body>
   <div class="head"><h1>powerMouse</h1></div>
-  <div class="listing"><p>Pass --web-root /path/to/demo/public to load the full powerMouse site.</p></div>
+  <div class="listing">
+    <form id="mainForm"><input name="url" type="text" placeholder="Search or enter a web address" /><button type="submit">Go</button></form>
+    <div id="button-container"></div>
+    <p id="logMsg">Starting...</p>
+    <ol class="commitList" id="commitList"></ol>
+    <p class="commitsNote" id="commitsNote"></p>
+    <div class="lbottom">Uptime: <span id="uptime">...</span><span id="version"></span></div>
+  </div>
   {nav_html}
 </body>
 </html>"#,
@@ -619,7 +1047,8 @@ fn recents_overview_html(tabs: &[(usize, String, String)], active_idx: usize) ->
     for (idx, title, url) in tabs {
         let badge = if *idx == active_idx { "ACTIVE" } else { "SESSION" };
         cards.push_str(&format!(
-            r#"<a class="card" href="{url}"><div class="card-top"><span class="card-title">{title}</span><span class="card-badge">{badge}</span></div><div class="card-url">{url}</div></a>"#,
+            r#"<a class="card" href="{url}" data-pm-action="pm:switch-tab:{idx}"><div class="card-top"><span class="card-title">{title}</span><span class="card-badge">{badge}</span></div><div class="card-url">{url}</div></a>"#,
+            idx = idx,
             title = title,
             url = url,
             badge = badge,
@@ -742,4 +1171,121 @@ fn error_page_html(url: &str, message: &str) -> String {
         nav_css = ANDROID_NAVBAR_CSS,
         nav_html = ANDROID_NAVBAR_HTML,
     )
+}
+
+fn compute_content_height(layout: &LayoutBox) -> f32 {
+    if layout.style.position == Position::Fixed {
+        return 0.0;
+    }
+    let mbox = layout.dimensions.margin_box();
+    let mut max_bottom = (mbox.y + mbox.height).max(0.0);
+    if layout.style.overflow_hidden {
+        return max_bottom;
+    }
+    for child in &layout.children {
+        max_bottom = max_bottom.max(compute_content_height(child));
+    }
+    max_bottom
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{build_get_form_url, is_blocked_by_shields};
+    use crate::pm_app::format_uptime;
+
+    #[test]
+    fn uptime_formatting_and_shields_blocking() {
+        assert_eq!(format_uptime(0), "up 0m");
+        assert_eq!(format_uptime(720), "up 12m");
+        assert_eq!(format_uptime(2 * 3600 + 14 * 60), "up 2h 14m");
+
+        assert!(is_blocked_by_shields("https://doubleclick.net/ad.js"));
+        assert!(is_blocked_by_shields("https://ads.doubleclick.net/pixel"));
+        assert!(!is_blocked_by_shields("https://example.com/index.html"));
+
+        let built = build_get_form_url(
+            "https://en.wikipedia.org/wiki/Main_Page",
+            "/w/index.php",
+            &[("search".to_string(), "Rust language".to_string())],
+        );
+        assert_eq!(
+            built,
+            "https://en.wikipedia.org/w/index.php?search=Rust+language"
+        );
+    }
+
+    #[test]
+    fn home_hydration_panels_hover_and_browser_chrome() {
+        let web_root = discover_default_web_root();
+        let tmp_settings = std::env::temp_dir().join(format!(
+            "stomp-desktop-tabs-test-{}.json",
+            std::process::id()
+        ));
+        let mut mgr = TabManager::with_settings(
+            1280.0,
+            800.0,
+            web_root,
+            StompDesktopSettings::default(),
+        );
+        mgr.pm_ui.settings_path = Some(tmp_settings.clone());
+
+        // Home page hydrates live status and real commits.
+        let log_node = mgr.active_tab().dom.query_selector("#logMsg").expect("#logMsg");
+        let log_text = mgr.active_tab().dom.text_content(log_node);
+        assert!(log_text.contains("STomp 4.2.0"), "log_text={}", log_text);
+        assert!(log_text.contains("up 0m"), "log_text={}", log_text);
+        assert!(log_text.contains("Shields ON"), "log_text={}", log_text);
+
+        let commits = mgr.active_tab().dom.query_selector_all("#commitList li");
+        assert!(!commits.is_empty(), "expected live commits in #commitList");
+
+        // Open Settings, hover menuProxy to expand ProxySettings, toggle codec/transport/shields.
+        assert!(mgr.handle_ui_action("settingsTab"));
+        assert_eq!(mgr.pm_ui.open_panel, OpenPanel::Settings);
+        assert!(mgr.active_tab().dom.query_selector("#settingsMenu").is_some());
+
+        assert!(mgr.handle_hover_action(Some("menuProxy")));
+        assert_eq!(mgr.pm_ui.open_panel, OpenPanel::ProxySettings);
+        assert!(mgr.active_tab().dom.query_selector("#proxySettings").is_some());
+
+        assert!(mgr.handle_ui_action("pm:set-codec:aes"));
+        assert_eq!(mgr.pm_ui.settings.codec, "aes");
+        assert!(mgr.handle_ui_action("pm:set-transport:libcurl"));
+        assert_eq!(mgr.pm_ui.settings.transport, "libcurl");
+        assert!(mgr.handle_ui_action("pm:toggle-shields"));
+        assert!(!mgr.pm_ui.settings.shields_enabled);
+
+        // Close panels and navigate to a non-home page to verify browser toolbar injection.
+        assert!(mgr.handle_ui_action("pm:close-panels"));
+        assert_eq!(mgr.pm_ui.open_panel, OpenPanel::None);
+
+        mgr.load_html(
+            "https://example.com/search",
+            r#"<!doctype html><html><head><title>Example</title></head><body><form id="f" action="/results"><input name="q" value="hello world" /></form></body></html>"#,
+        );
+        assert_eq!(mgr.active_title(), "Example");
+        assert!(mgr.active_tab().dom.query_selector("#pm-browser-chrome").is_some());
+        assert!(mgr.active_tab().dom.query_selector("#pm-omnibox").is_some());
+        assert!(mgr.active_tab().dom.query_selector("#pm-uptime-badge").is_some());
+
+        // Test GET form submission query building on non-home page.
+        let form_id = mgr.active_tab().dom.query_selector("#f").unwrap();
+        let (action, base_url, fields) = {
+            let tab = mgr.active_tab();
+            let mut fields = Vec::new();
+            let mut first = String::new();
+            collect_form_fields(&tab.dom, form_id, &mut fields, &mut first);
+            (
+                tab.dom.element(form_id).unwrap().attr("action").unwrap().to_string(),
+                tab.base_url.clone(),
+                fields,
+            )
+        };
+        assert_eq!(
+            build_get_form_url(&base_url, &action, &fields),
+            "https://example.com/results?q=hello+world"
+        );
+        let _ = fs::remove_file(&tmp_settings);
+    }
 }

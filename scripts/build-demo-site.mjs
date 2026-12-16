@@ -79,7 +79,9 @@ const served = (name) => (path) => {
 	if (/(^|\/)stomp-bookmarks\/SOURCE$/.test(inside)) return false;
 	return (
 		name !== 'runtime' ||
-		(!/^types(\/|$)/.test(inside) && inside !== 'stomp-cli.mjs')
+		(!/^types(\/|$)/.test(inside) &&
+			inside !== 'stomp-cli.mjs' &&
+			inside !== 'stomp-driver.mjs')
 	);
 };
 

@@ -10,7 +10,40 @@ import {
 	type ExecutionMode,
 } from '../realm/BytecodeEngine';
 import { createContext, disposeContext, Script } from '../realm/StompVM';
+import {
+	discoverHolyWispRuntime,
+	getHolyWispRuntimeCandidates,
+	getSystemHostsPath,
+	HolyWispControlClient,
+	isLoopbackHost,
+	LoopbackRouter,
+	parseHostsFile,
+	readSystemHostsFile,
+	UnifiedHostsTable,
+	type DiscoveredHolyWispRuntime,
+	type HolyWispHostEntry,
+	type HolyWispInfo,
+	type HolyWispListenerEntry,
+	type HolyWispRuntimeManifest,
+} from '../transport/localNetwork';
 import { createVirtualPage } from '../vdom/OfflineBrowser';
+
+export {
+	discoverHolyWispRuntime,
+	getHolyWispRuntimeCandidates,
+	getSystemHostsPath,
+	HolyWispControlClient,
+	isLoopbackHost,
+	LoopbackRouter,
+	parseHostsFile,
+	readSystemHostsFile,
+	UnifiedHostsTable,
+	type DiscoveredHolyWispRuntime,
+	type HolyWispHostEntry,
+	type HolyWispInfo,
+	type HolyWispListenerEntry,
+	type HolyWispRuntimeManifest,
+};
 
 export const STOMP_CLI_VERSION = '4.2.0';
 
@@ -52,8 +85,14 @@ interface NodeFsLike {
 	mkdirSync(path: string, options?: { recursive?: boolean }): void;
 	readFileSync(path: string, encoding?: 'utf8'): string | Uint8Array;
 	writeFileSync(path: string, data: Uint8Array | string): void;
-	statSync(path: string): { isFile(): boolean; mode: number };
+	statSync(path: string): { isFile(): boolean; mode: number; mtimeMs: number };
+	readdirSync?(path: string): string[];
 	realpathSync?(path: string): string;
+	copyFileSync?(src: string, dest: string): void;
+	chmodSync?(path: string, mode: number): void;
+	symlinkSync?(target: string, path: string): void;
+	unlinkSync?(path: string): void;
+	lstatSync?(path: string): { isSymbolicLink?(): boolean };
 }
 
 interface NodePathLike {
@@ -63,12 +102,63 @@ interface NodePathLike {
 	dirname(p: string): string;
 }
 
+interface NodeStreamLike {
+	on(event: string, listener: (chunk: Uint8Array | string) => void): void;
+}
+
+interface NodeChildProcessHandle {
+	pid?: number;
+	stdout?: NodeStreamLike | null;
+	stderr?: NodeStreamLike | null;
+	exitCode: number | null;
+	killed: boolean;
+	kill(signal?: string): boolean;
+	on(event: string, listener: (...args: unknown[]) => void): void;
+	once(event: string, listener: (...args: unknown[]) => void): void;
+}
+
 interface NodeChildProcessLike {
 	spawnSync(
 		command: string,
 		args: string[],
-		options?: { stdio?: 'inherit' | 'pipe'; cwd?: string },
-	): { status: number | null; error?: Error };
+		options?: {
+			stdio?: 'inherit' | 'pipe' | 'ignore';
+			cwd?: string;
+			env?: Record<string, string | undefined>;
+			encoding?: 'utf8';
+		},
+	): {
+		status: number | null;
+		stdout?: string | Uint8Array | null;
+		stderr?: string | Uint8Array | null;
+		error?: Error;
+	};
+	spawn(
+		command: string,
+		args: string[],
+		options?: {
+			stdio?:
+				'inherit' | 'pipe' | 'ignore' | Array<'inherit' | 'pipe' | 'ignore'>;
+			cwd?: string;
+			env?: Record<string, string | undefined>;
+		},
+	): NodeChildProcessHandle;
+}
+
+interface NodeNetServerLike {
+	once(event: string, listener: (...args: unknown[]) => void): void;
+	listen(port: number, host: string, cb: () => void): void;
+	address(): { port: number } | string | null;
+	close(cb: (err?: Error) => void): void;
+}
+
+interface NodeNetLike {
+	createServer(): NodeNetServerLike;
+}
+
+interface NodeOsLike {
+	platform(): string;
+	homedir?(): string;
 }
 
 interface NodeUrlLike {
@@ -78,6 +168,7 @@ interface NodeUrlLike {
 
 interface NodeProcessLike {
 	argv: string[];
+	execPath?: string;
 	env: Record<string, string | undefined>;
 	cwd(): string;
 	exitCode?: number;
@@ -137,7 +228,33 @@ function toHex(bytes: Uint8Array): string {
 	return out;
 }
 
-function parseFlags(args: string[]): {
+const VALUE_FLAGS = new Set([
+	'cache-dir',
+	'mode',
+	'hot-threshold',
+	'iterations',
+	'attr',
+	'out',
+	'js',
+	'width',
+	'height',
+	'wait-ms',
+	'wait-selector',
+	'timeout-ms',
+	'server',
+	'rounds',
+	'engine',
+	'filter',
+	'title',
+	'profile',
+	'url',
+	'web-root',
+	'html',
+	'headless-screenshot',
+	'prefix',
+]);
+
+export function parseFlags(args: string[]): {
 	positional: string[];
 	flags: Map<string, string | boolean>;
 } {
@@ -159,12 +276,8 @@ function parseFlags(args: string[]): {
 				const next = args[i + 1];
 				if (
 					next !== undefined &&
-					!next.startsWith('-') &&
-					(key === 'cache-dir' ||
-						key === 'mode' ||
-						key === 'hot-threshold' ||
-						key === 'iterations' ||
-						key === 'attr')
+					VALUE_FLAGS.has(key) &&
+					(key === 'js' || !next.startsWith('--'))
 				) {
 					flags.set(key, next);
 					i++;
@@ -186,20 +299,31 @@ function parseFlags(args: string[]): {
 function printHelp(io: CliIO): void {
 	io.stdout(
 		[
-			`stomp v${STOMP_CLI_VERSION} - Stomp browser & runtime`,
+			`stomp v${STOMP_CLI_VERSION} - Stomp browser, WebView automation & runtime`,
 			'',
 			'Usage:',
-			'  stomp [url] [--width W] [--height H] [--web-root DIR] [--html FILE] [--headless-screenshot PATH.png]',
+			'  stomp [open] [url] [--worker] [--attach] [--server URL] [--width W] [--height H] [--title STR] [--profile DIR] [--ephemeral] [--devtools] [--dump-console] [--engine webview|rust]',
+			'  stomp screenshot [url-or-home] --out <path.png> [--width W] [--height H] [--wait-ms MS] [--wait-selector CSS] [--timeout-ms MS] [--server URL] [--headful]',
+			'  stomp eval [url-or-home] --js "<expr>" [--wait-ms MS] [--wait-selector CSS] [--timeout-ms MS] [--server URL] [--headful]',
+			'  stomp bench [--rounds N] [--engine shadow|iframe|both] [--json] [--vm] [--headful]',
+			'  stomp runtime [--json]',
+			'  stomp hosts [list | add <host> <ip> | remove <host>] [--json]',
+			'  stomp listeners [--json]',
+			'  stomp install [--prefix <dir>] [--json]',
+			'  stomp test [--filter <pattern>] [--webview] [--headful]',
+			'  stomp suite <name> [--server URL]',
+			'  stomp driver [--ephemeral | --profile DIR] [--width W] [--height H] [--headful]',
+			'  stomp check [--webview]',
 			'  stomp run <file.js> [--mode=tiered|bytecode|native] [--cache-dir=.stomp-cache] [--no-cache] [--json]',
 			'  stomp dev <file.js> [--mode=tiered|bytecode|native]',
 			'  stomp fetch <url> [selector] [--all] [--html] [--attr=<name>]',
-			'  stomp bench [--iterations=200] [--json]',
 			'',
-			'Running `stomp` with no arguments (or with a URL / window flags) launches the Stomp app.',
+			'Running `stomp` with no arguments (or `stomp open [url]`) starts a local PowerMouse',
+			'server and opens the native WebView (use `--engine rust` for native/stomp-desktop).',
 			'',
 			'Options:',
-			'  -h, --help       Show this help message',
-			'  -v, --version    Show CLI version',
+			'  -h, --help            Show this help message',
+			'  -v, --version [--json] Show CLI version (or machine-readable JSON)',
 			'',
 		].join('\n'),
 	);
@@ -622,16 +746,942 @@ async function handleFetch(
 	}
 }
 
-async function handleBench(
+export interface WebviewBinaryResolution {
+	binaryPath: string | null;
+	checked: string[];
+	rebuilt: boolean;
+	buildError?: string;
+}
+
+export interface WebviewCommandSpec {
+	command: string;
+	args: string[];
+}
+
+export interface EphemeralServerHandle {
+	url: string;
+	port: number;
+	stop(): Promise<void>;
+}
+
+export interface WebviewBenchRound {
+	engine: 'iframe' | 'shadow';
+	round: number;
+	wallMs: number;
+	bootMs: number;
+	domContentLoadedMs: number;
+	loadEventMs: number;
+	uptimeHydratedMs: number | null;
+	uptimeText: string;
+	commitsLoadMs: number | null;
+	commitCount: number;
+	domNodes: number;
+	hasSettingsMenu: boolean;
+	title: string;
+}
+
+export interface WebviewBenchEngineSummary {
+	engine: 'iframe' | 'shadow';
+	rounds: number;
+	medianWallMs: number;
+	meanWallMs: number;
+	medianBootMs: number;
+	medianUptimeMs: number | null;
+	medianCommitsMs: number | null;
+	medianCommitCount: number;
+	medianDomNodes: number;
+}
+
+export interface WebviewBenchReport {
+	mode: 'webview';
+	rounds: number;
+	engines: Array<'iframe' | 'shadow'>;
+	summary: WebviewBenchEngineSummary[];
+	samples: WebviewBenchRound[];
+}
+
+function getStringFlag(
+	flags: Map<string, string | boolean>,
+	name: string,
+): string | undefined {
+	const value = flags.get(name);
+	return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function getPositiveIntFlag(
+	flags: Map<string, string | boolean>,
+	name: string,
+	fallback: number,
+): number {
+	const raw = flags.get(name);
+	if (typeof raw === 'string' && Number.isFinite(Number(raw))) {
+		return Math.max(1, Math.floor(Number(raw)));
+	}
+	return fallback;
+}
+
+function isAbsoluteUrl(value: string): boolean {
+	return (
+		/^https?:\/\//i.test(value) ||
+		value.startsWith('data:') ||
+		value.startsWith('about:') ||
+		value.startsWith('file:') ||
+		value.startsWith('stomp://')
+	);
+}
+
+/** Resolves the repository root via fs.realpathSync so `stomp` works from any cwd. */
+export function resolveRepoRoot(
+	cwd?: string,
+	env: Record<string, string | undefined> = {},
+): string | null {
+	const fs = getBuiltin<NodeFsLike>('node:fs');
+	const path = getBuiltin<NodePathLike>('node:path');
+	if (env.STOMP_NO_PKG_ROOT !== '1') {
+		try {
+			const url = getBuiltin<NodeUrlLike>('node:url');
+			if (
+				typeof import.meta?.url === 'string' &&
+				import.meta.url.startsWith('file:') &&
+				typeof url.fileURLToPath === 'function'
+			) {
+				const rawPath = url.fileURLToPath(import.meta.url);
+				const selfPath =
+					typeof fs.realpathSync === 'function'
+						? fs.realpathSync(rawPath)
+						: rawPath;
+				let dir = path.dirname(selfPath);
+				for (let depth = 0; depth < 5; depth++) {
+					if (fs.existsSync(path.join(dir, 'package.json'))) {
+						return dir;
+					}
+					const parent = path.dirname(dir);
+					if (parent === dir) break;
+					dir = parent;
+				}
+				return path.resolve(path.dirname(selfPath), '..');
+			}
+		} catch {
+			// Fall back to cwd-based search.
+		}
+	}
+	if (cwd) {
+		let dir = path.resolve(cwd);
+		for (let depth = 0; depth < 5; depth++) {
+			if (
+				fs.existsSync(path.join(dir, 'package.json')) &&
+				fs.existsSync(path.join(dir, 'demo/server.js'))
+			) {
+				return dir;
+			}
+			const parent = path.dirname(dir);
+			if (parent === dir) break;
+			dir = parent;
+		}
+	}
+	return null;
+}
+
+function canBuildLinuxWebview(cp: NodeChildProcessLike): boolean {
+	const makeRes = cp.spawnSync('make', ['--version'], { stdio: 'ignore' });
+	if (makeRes.error || makeRes.status !== 0) return false;
+	const pkgRes = cp.spawnSync('pkg-config', ['--exists', 'webkit2gtk-4.1'], {
+		stdio: 'ignore',
+	});
+	return !pkgRes.error && pkgRes.status === 0;
+}
+
+/**
+ * Resolves `native/stomp-webview/stomp-webview`, rebuilding automatically via
+ * `make -C native/stomp-webview` when missing or stale relative to `stomp_webview.c`.
+ */
+export function resolveWebviewBinary(
+	options: {
+		cwd?: string;
+		env?: Record<string, string | undefined>;
+		autoBuild?: boolean;
+		io?: CliIO;
+	} = {},
+): WebviewBinaryResolution {
+	const fs = getBuiltin<NodeFsLike>('node:fs');
+	const path = getBuiltin<NodePathLike>('node:path');
+	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
+	const os = getBuiltin<NodeOsLike>('node:os');
+	const env = options.env ?? defaultCliIO().env;
+	const cwd = options.cwd ?? defaultCliIO().cwd();
+	const checked: string[] = [];
+
+	const envBin = env.STOMP_WEBVIEW_BIN;
+	if (envBin) {
+		checked.push(envBin);
+		try {
+			if (fs.existsSync(envBin) && fs.statSync(envBin).isFile()) {
+				return { binaryPath: envBin, checked, rebuilt: false };
+			}
+		} catch {
+			// Continue to default search.
+		}
+	}
+
+	const repoRoot = resolveRepoRoot(cwd, env);
+	const roots = Array.from(
+		new Set([cwd, ...(repoRoot && repoRoot !== cwd ? [repoRoot] : [])]),
+	);
+	const binName =
+		os.platform() === 'win32' ? 'stomp-webview.exe' : 'stomp-webview';
+
+	let buildDir: string | null = null;
+	let candidateBin: string | null = null;
+
+	for (const root of roots) {
+		const dir = path.resolve(root, 'native/stomp-webview');
+		const bin = path.join(dir, binName);
+		checked.push(bin);
+		const hasBin = (() => {
+			try {
+				return fs.existsSync(bin) && fs.statSync(bin).isFile();
+			} catch {
+				return false;
+			}
+		})();
+		const srcPath = path.join(dir, 'stomp_webview.c');
+		const makefilePath = path.join(dir, 'Makefile');
+		const hasSrc = fs.existsSync(srcPath);
+
+		if (hasBin && !hasSrc) {
+			return { binaryPath: bin, checked, rebuilt: false };
+		}
+
+		if (hasBin && hasSrc) {
+			let stale = false;
+			try {
+				const binMtime = fs.statSync(bin).mtimeMs;
+				const srcMtime = fs.statSync(srcPath).mtimeMs;
+				const mkMtime = fs.existsSync(makefilePath)
+					? fs.statSync(makefilePath).mtimeMs
+					: 0;
+				stale = srcMtime > binMtime || mkMtime > binMtime;
+			} catch {
+				// Leave stale as false if stat fails.
+			}
+			if (!stale || options.autoBuild === false) {
+				return { binaryPath: bin, checked, rebuilt: false };
+			}
+			buildDir = dir;
+			candidateBin = bin;
+			break;
+		}
+
+		if (!hasBin && hasSrc && !buildDir) {
+			buildDir = dir;
+			candidateBin = bin;
+		}
+	}
+
+	if (buildDir && candidateBin && options.autoBuild !== false) {
+		if (canBuildLinuxWebview(cp)) {
+			const buildRes = cp.spawnSync('make', ['-C', buildDir], {
+				stdio: 'pipe',
+				encoding: 'utf8',
+			});
+			if (!buildRes.error && buildRes.status === 0) {
+				try {
+					if (
+						fs.existsSync(candidateBin) &&
+						fs.statSync(candidateBin).isFile()
+					) {
+						return { binaryPath: candidateBin, checked, rebuilt: true };
+					}
+				} catch {
+					// Fall through to error return.
+				}
+			}
+			const stderrText =
+				typeof buildRes.stderr === 'string' ? buildRes.stderr.trim() : '';
+			const errMsg = buildRes.error
+				? buildRes.error.message
+				: stderrText || `make exited with status ${buildRes.status ?? 1}`;
+			// If an older binary already existed, still return it with buildError noted.
+			try {
+				if (fs.existsSync(candidateBin) && fs.statSync(candidateBin).isFile()) {
+					return {
+						binaryPath: candidateBin,
+						checked,
+						rebuilt: false,
+						buildError: errMsg,
+					};
+				}
+			} catch {
+				// No existing binary.
+			}
+			return {
+				binaryPath: null,
+				checked,
+				rebuilt: false,
+				buildError: errMsg,
+			};
+		}
+		// Build tools missing; if an existing binary is present, use it.
+		try {
+			if (fs.existsSync(candidateBin) && fs.statSync(candidateBin).isFile()) {
+				return { binaryPath: candidateBin, checked, rebuilt: false };
+			}
+		} catch {
+			// No existing binary.
+		}
+	}
+
+	// Check standard installed libexec locations as fallback.
+	const homeDir =
+		(typeof os.homedir === 'function' ? os.homedir() : '') || env.HOME || '';
+	const installedCandidates = [
+		...(homeDir ? [path.join(homeDir, '.local', 'libexec', binName)] : []),
+		path.join('/usr/local/libexec', binName),
+	];
+	for (const inst of installedCandidates) {
+		checked.push(inst);
+		try {
+			if (fs.existsSync(inst) && fs.statSync(inst).isFile()) {
+				return { binaryPath: inst, checked, rebuilt: false };
+			}
+		} catch {
+			// Continue.
+		}
+	}
+
+	return { binaryPath: null, checked, rebuilt: false };
+}
+
+/**
+ * Wraps `stomp-webview` with `xvfb-run -a` on Linux when running headless
+ * automation commands without DISPLAY / WAYLAND_DISPLAY.
+ */
+export function buildWebviewCommand(
+	binaryPath: string,
+	args: string[],
+	options: {
+		headless: boolean;
+		env: Record<string, string | undefined>;
+		platform?: string;
+	},
+): WebviewCommandSpec {
+	const platform =
+		options.platform ?? getBuiltin<NodeOsLike>('node:os').platform();
+	const hasDisplay = Boolean(
+		options.env.DISPLAY || options.env.WAYLAND_DISPLAY,
+	);
+	if (options.headless && !hasDisplay && platform === 'linux') {
+		return {
+			command: 'xvfb-run',
+			args: ['-a', binaryPath, ...args],
+		};
+	}
+	return { command: binaryPath, args };
+}
+
+async function findFreePort(): Promise<number> {
+	const net = getBuiltin<NodeNetLike>('node:net');
+	return await new Promise<number>((resolve, reject) => {
+		const srv = net.createServer();
+		srv.once('error', (err) => reject(err));
+		srv.listen(0, '127.0.0.1', () => {
+			const addr = srv.address();
+			const port = typeof addr === 'object' && addr ? addr.port : 0;
+			srv.close((err) => {
+				if (err) reject(err);
+				else resolve(port);
+			});
+		});
+	});
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function probePowerMouseServer(
+	httpUrl: string,
+	timeoutMs = 800,
+): Promise<boolean> {
+	if (typeof globalThis.fetch !== 'function') return false;
+	const base = httpUrl.replace(/\/+$/, '');
+	const controller =
+		typeof AbortController === 'function' ? new AbortController() : null;
+	const timer = controller
+		? setTimeout(() => controller.abort(), timeoutMs)
+		: null;
+	try {
+		const res = await globalThis.fetch(`${base}/api/status`, {
+			method: 'GET',
+			signal: controller?.signal,
+		});
+		return res.status === 200;
+	} catch {
+		return false;
+	} finally {
+		if (timer !== null) clearTimeout(timer);
+	}
+}
+
+async function resolveHolyWispSession(
+	io: CliIO,
+	explicitServer: string | undefined,
+	attach: boolean,
+): Promise<{
+	runtime: DiscoveredHolyWispRuntime | null;
+	serverUrl: string | undefined;
+}> {
+	const runtime = await discoverHolyWispRuntime({ env: io.env }).catch(
+		() => null,
+	);
+	if (attach && !explicitServer && runtime?.httpUrl) {
+		const servesPm = await probePowerMouseServer(runtime.httpUrl);
+		if (servesPm) {
+			return { runtime, serverUrl: runtime.httpUrl };
+		}
+	}
+	return { runtime, serverUrl: explicitServer };
+}
+
+async function startEphemeralServer(options: {
+	repoRoot: string;
+	env: Record<string, string | undefined>;
+	testMode?: boolean;
+	timeoutMs?: number;
+	holyWispRuntime?: DiscoveredHolyWispRuntime | null;
+}): Promise<EphemeralServerHandle> {
+	const path = getBuiltin<NodePathLike>('node:path');
+	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
+	const proc = getNodeProcess();
+	const port = await findFreePort();
+	const serverScript = path.join(options.repoRoot, 'demo/server.js');
+	const nodeBin = proc?.execPath || 'node';
+	const childEnv: Record<string, string | undefined> = {
+		...options.env,
+		PORT: String(port),
+	};
+	if (options.holyWispRuntime) {
+		if (!childEnv.STOMP_WISP_URL && options.holyWispRuntime.wsUrl) {
+			childEnv.STOMP_WISP_URL = options.holyWispRuntime.wsUrl;
+		}
+		if (!childEnv.HOLYWISP_CONTROL_URL && options.holyWispRuntime.controlUrl) {
+			childEnv.HOLYWISP_CONTROL_URL = options.holyWispRuntime.controlUrl;
+		}
+		if (!childEnv.HOLYWISP_AUTH_TOKEN && options.holyWispRuntime.authToken) {
+			childEnv.HOLYWISP_AUTH_TOKEN = options.holyWispRuntime.authToken;
+		}
+	}
+	if (options.testMode) {
+		childEnv.STOMP_LIVE_USER_AGENT = '0';
+	}
+
+	const child = cp.spawn(nodeBin, [serverScript], {
+		cwd: options.repoRoot,
+		env: childEnv,
+		stdio: ['ignore', 'pipe', 'pipe'],
+	});
+
+	let stderrTail = '';
+	let exited = false;
+	let exitCode: number | null = null;
+
+	const decoder = new TextDecoder();
+	const appendLog = (chunk: Uint8Array | string): void => {
+		const text =
+			typeof chunk === 'string'
+				? chunk
+				: decoder.decode(chunk, { stream: true });
+		stderrTail = (stderrTail + text).slice(-2000);
+	};
+	child.stdout?.on('data', () => {
+		// Drain stdout so the child never blocks on a full pipe buffer.
+	});
+	child.stderr?.on('data', appendLog);
+	child.once('exit', (code) => {
+		exited = true;
+		exitCode = typeof code === 'number' ? code : null;
+	});
+
+	const stop = async (): Promise<void> => {
+		if (exited) return;
+		await new Promise<void>((resolve) => {
+			const done = (): void => {
+				clearTimeout(killTimer);
+				resolve();
+			};
+			child.once('exit', done);
+			try {
+				child.kill('SIGTERM');
+			} catch {
+				done();
+				return;
+			}
+			const killTimer = setTimeout(() => {
+				if (!exited) {
+					try {
+						child.kill('SIGKILL');
+					} catch {
+						// Ignore if already exited.
+					}
+				}
+				resolve();
+			}, 1500);
+		});
+	};
+
+	const baseUrl = `http://127.0.0.1:${port}`;
+	const deadline = Date.now() + (options.timeoutMs ?? 15000);
+	while (Date.now() < deadline) {
+		if (exited) {
+			throw new Error(
+				`Local PowerMouse server exited early (code ${exitCode ?? 'unknown'}): ${stderrTail.trim()}`,
+			);
+		}
+		try {
+			const res = await globalThis.fetch(`${baseUrl}/api/status`);
+			if (res.status === 200) {
+				return { url: baseUrl, port, stop };
+			}
+		} catch {
+			// Server still starting.
+		}
+		await sleep(100);
+	}
+
+	await stop();
+	throw new Error(
+		`Timed out waiting for local PowerMouse server on ${baseUrl}/api/status`,
+	);
+}
+
+function resolveTargetSpec(
+	rawTarget: string | undefined,
+	options: {
+		serverUrl?: string;
+		worker?: boolean;
+		proxy?: boolean;
+	},
+): {
+	needsEphemeralServer: boolean;
+	buildUrl(serverOrigin: string | null): string;
+} {
+	const normalizedServer = options.serverUrl
+		? options.serverUrl.replace(/\/+$/, '')
+		: null;
+	const suffix = options.worker ? '?engine=shadow' : '';
+
+	if (!rawTarget || rawTarget === 'home') {
+		return {
+			needsEphemeralServer: !normalizedServer,
+			buildUrl(origin) {
+				const base = normalizedServer ?? origin;
+				if (!base) throw new Error('PowerMouse server URL is unavailable');
+				return `${base}/${suffix}`;
+			},
+		};
+	}
+
+	if (
+		rawTarget.startsWith('/') ||
+		rawTarget.startsWith('?') ||
+		rawTarget.startsWith('#')
+	) {
+		return {
+			needsEphemeralServer: !normalizedServer,
+			buildUrl(origin) {
+				const base = normalizedServer ?? origin;
+				if (!base) throw new Error('PowerMouse server URL is unavailable');
+				return `${base}${rawTarget}`;
+			},
+		};
+	}
+
+	const fullUrl = isAbsoluteUrl(rawTarget) ? rawTarget : `https://${rawTarget}`;
+	if (options.worker || options.proxy || normalizedServer) {
+		return {
+			needsEphemeralServer: !normalizedServer,
+			buildUrl(origin) {
+				const base = normalizedServer ?? origin;
+				if (!base) throw new Error('PowerMouse server URL is unavailable');
+				return `${base}/${suffix}#${fullUrl}`;
+			},
+		};
+	}
+
+	return {
+		needsEphemeralServer: false,
+		buildUrl() {
+			return fullUrl;
+		},
+	};
+}
+
+function requireWebviewBinary(io: CliIO): string | null {
+	const resolved = resolveWebviewBinary({ cwd: io.cwd(), env: io.env, io });
+	if (!resolved.binaryPath) {
+		io.stderr(
+			[
+				'Stomp native WebView binary not found.',
+				'Checked paths:',
+				...resolved.checked.map((c) => `  - ${c}`),
+				...(resolved.buildError
+					? ['', `Auto-build failed: ${resolved.buildError}`]
+					: []),
+				'',
+				'Build it with:',
+				'  npm run build:webview',
+				'',
+			].join('\n'),
+		);
+		return null;
+	}
+	return resolved.binaryPath;
+}
+
+async function runWebviewProcess(
+	binaryPath: string,
+	webviewArgs: string[],
+	options: {
+		headless: boolean;
+		capture: boolean;
+		cwd: string;
+		env: Record<string, string | undefined>;
+	},
+): Promise<{ status: number; stdout: string; stderr: string }> {
+	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
+	const cmdSpec = buildWebviewCommand(binaryPath, webviewArgs, {
+		headless: options.headless,
+		env: options.env,
+	});
+
+	if (options.capture) {
+		const res = cp.spawnSync(cmdSpec.command, cmdSpec.args, {
+			cwd: options.cwd,
+			env: options.env,
+			stdio: 'pipe',
+			encoding: 'utf8',
+		});
+		if (res.error) {
+			return {
+				status: 1,
+				stdout: '',
+				stderr: `Failed to launch ${cmdSpec.command}: ${res.error.message}\n`,
+			};
+		}
+		return {
+			status: res.status ?? 0,
+			stdout: typeof res.stdout === 'string' ? res.stdout : '',
+			stderr: typeof res.stderr === 'string' ? res.stderr : '',
+		};
+	}
+
+	return await new Promise<{ status: number; stdout: string; stderr: string }>(
+		(resolve) => {
+			const child = cp.spawn(cmdSpec.command, cmdSpec.args, {
+				cwd: options.cwd,
+				env: options.env,
+				stdio: 'inherit',
+			});
+			const proc = getNodeProcess();
+			const onSignal = (): void => {
+				try {
+					child.kill('SIGTERM');
+				} catch {
+					// Ignore.
+				}
+			};
+			proc?.on?.('SIGINT', onSignal);
+			proc?.on?.('SIGTERM', onSignal);
+			child.once('error', (err) => {
+				proc?.off?.('SIGINT', onSignal);
+				proc?.off?.('SIGTERM', onSignal);
+				const msg = err instanceof Error ? err.message : String(err);
+				resolve({
+					status: 1,
+					stdout: '',
+					stderr: `Failed to launch ${cmdSpec.command}: ${msg}\n`,
+				});
+			});
+			child.once('exit', (code) => {
+				proc?.off?.('SIGINT', onSignal);
+				proc?.off?.('SIGTERM', onSignal);
+				resolve({
+					status: typeof code === 'number' ? code : 0,
+					stdout: '',
+					stderr: '',
+				});
+			});
+		},
+	);
+}
+
+function parseEvalOutput(stdout: string): unknown {
+	const trimmed = stdout.trim();
+	if (!trimmed) {
+		throw new Error('stomp-webview --eval returned empty stdout');
+	}
+	try {
+		return JSON.parse(trimmed);
+	} catch {
+		const lines = trimmed
+			.split(/\r?\n/)
+			.map((l) => l.trim())
+			.filter(Boolean);
+		for (let i = lines.length - 1; i >= 0; i--) {
+			try {
+				return JSON.parse(lines[i]);
+			} catch {
+				// Try previous line.
+			}
+		}
+		throw new Error(
+			`stomp-webview --eval returned non-JSON output: ${trimmed.slice(0, 300)}`,
+		);
+	}
+}
+
+function median(values: number[]): number {
+	if (values.length === 0) return 0;
+	const sorted = [...values].sort((a, b) => a - b);
+	const mid = Math.floor(sorted.length / 2);
+	return sorted.length % 2 === 0
+		? (sorted[mid - 1] + sorted[mid]) / 2
+		: sorted[mid];
+}
+
+function mean(values: number[]): number {
+	if (values.length === 0) return 0;
+	let sum = 0;
+	for (const v of values) sum += v;
+	return sum / values.length;
+}
+
+const POWERMOUSE_BENCH_JS = `(async () => {
+	const tStart = performance.now();
+	const nav = performance.getEntriesByType('navigation')[0];
+	const bootMs = nav ? (nav.loadEventEnd || nav.domContentLoadedEventEnd || performance.now()) : performance.now();
+	const domContentLoadedMs = nav ? (nav.domContentLoadedEventEnd || 0) : 0;
+	const loadEventMs = nav ? (nav.loadEventEnd || 0) : 0;
+
+	const waitUntil = async (fn, maxMs) => {
+		const deadline = performance.now() + maxMs;
+		while (performance.now() < deadline) {
+			if (fn()) return performance.now();
+			await new Promise((r) => setTimeout(r, 25));
+		}
+		return null;
+	};
+
+	const isUptimeReady = () => {
+		const el = document.getElementById('uptime');
+		if (!el) return false;
+		const text = (el.textContent || '').trim();
+		return text.length > 0 && text !== '\\u2026' && text !== '...' && text !== 'unavailable';
+	};
+
+	const uptimeDone = await waitUntil(isUptimeReady, 5000);
+	const commitsDone = await waitUntil(() => {
+		const list = document.getElementById('commitList');
+		if (list && list.querySelectorAll('li').length > 0) return true;
+		const note = document.getElementById('commitsNote');
+		const text = (note && note.textContent ? note.textContent : '').trim();
+		return text.length > 0 && !/loading commits/i.test(text);
+	}, 5000);
+
+	const uptimeEl = document.getElementById('uptime');
+	const listEl = document.getElementById('commitList');
+	return {
+		bootMs: Number(bootMs.toFixed(2)),
+		domContentLoadedMs: Number(domContentLoadedMs.toFixed(2)),
+		loadEventMs: Number(loadEventMs.toFixed(2)),
+		uptimeHydratedMs: uptimeDone === null ? null : Number(uptimeDone.toFixed(2)),
+		uptimeText: uptimeEl ? (uptimeEl.textContent || '').trim() : '',
+		commitsLoadMs: commitsDone === null ? null : Number(commitsDone.toFixed(2)),
+		commitCount: listEl ? listEl.querySelectorAll('li').length : 0,
+		domNodes: document.querySelectorAll('*').length,
+		hasSettingsMenu: Boolean(document.querySelector('#pmMenu, #settingsMenu')),
+		title: document.title || '',
+		evalElapsedMs: Number((performance.now() - tStart).toFixed(2)),
+	};
+})()`;
+
+async function handleScreenshot(
+	positional: string[],
 	flags: Map<string, string | boolean>,
 	io: CliIO,
 ): Promise<number> {
-	const iterFlag = flags.get('iterations');
-	const iterations =
-		typeof iterFlag === 'string' && Number.isFinite(Number(iterFlag))
-			? Math.max(1, Math.floor(Number(iterFlag)))
-			: 200;
+	const outFlag = getStringFlag(flags, 'out');
+	if (!outFlag) {
+		io.stderr(
+			'Usage: stomp screenshot [url-or-home] --out <path.png> [--width W] [--height H] [--wait-ms MS] [--wait-selector CSS] [--timeout-ms MS] [--server URL]\n',
+		);
+		return 1;
+	}
 
+	const binaryPath = requireWebviewBinary(io);
+	if (!binaryPath) return 1;
+
+	const fs = getBuiltin<NodeFsLike>('node:fs');
+	const path = getBuiltin<NodePathLike>('node:path');
+	const outPath = path.resolve(io.cwd(), outFlag);
+	const outDir = path.dirname(outPath);
+	if (!fs.existsSync(outDir)) {
+		fs.mkdirSync(outDir, { recursive: true });
+	}
+
+	const rawTarget = positional[0] ?? getStringFlag(flags, 'url');
+	const session = await resolveHolyWispSession(
+		io,
+		getStringFlag(flags, 'server'),
+		flags.get('attach') === true,
+	);
+	const targetSpec = resolveTargetSpec(rawTarget, {
+		serverUrl: session.serverUrl,
+		worker: flags.get('worker') === true,
+		proxy: flags.get('proxy') === true,
+	});
+
+	let server: EphemeralServerHandle | null = null;
+	if (targetSpec.needsEphemeralServer) {
+		const repoRoot = resolveRepoRoot(io.cwd(), io.env);
+		if (!repoRoot) {
+			io.stderr(
+				'Could not locate PowerMouse repository root for demo/server.js\n',
+			);
+			return 1;
+		}
+		server = await startEphemeralServer({
+			repoRoot,
+			env: io.env,
+			testMode: true,
+			holyWispRuntime: session.runtime,
+		});
+	}
+
+	try {
+		const targetUrl = targetSpec.buildUrl(server ? server.url : null);
+		const headless = flags.get('headful') !== true;
+		const webviewArgs = [
+			'--ephemeral',
+			headless ? '--headless' : '--headful',
+			'--url',
+			targetUrl,
+			'--screenshot',
+			outPath,
+		];
+		const width = getStringFlag(flags, 'width');
+		const height = getStringFlag(flags, 'height');
+		const waitMs = getStringFlag(flags, 'wait-ms');
+		const waitSelector = getStringFlag(flags, 'wait-selector');
+		const timeoutMs = getStringFlag(flags, 'timeout-ms');
+		if (width) webviewArgs.push('--width', width);
+		if (height) webviewArgs.push('--height', height);
+		if (waitMs) webviewArgs.push('--wait-ms', waitMs);
+		if (waitSelector) webviewArgs.push('--wait-selector', waitSelector);
+		if (timeoutMs) webviewArgs.push('--timeout-ms', timeoutMs);
+		if (flags.get('dump-console') === true) webviewArgs.push('--dump-console');
+
+		const res = await runWebviewProcess(binaryPath, webviewArgs, {
+			headless,
+			capture: true,
+			cwd: io.cwd(),
+			env: io.env,
+		});
+		if (res.stdout) io.stdout(res.stdout);
+		if (res.stderr) io.stderr(res.stderr);
+		return res.status;
+	} finally {
+		if (server) await server.stop();
+	}
+}
+
+async function handleEval(
+	positional: string[],
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const jsExpr = getStringFlag(flags, 'js');
+	if (!jsExpr) {
+		io.stderr(
+			'Usage: stomp eval [url-or-home] --js "<expr>" [--wait-ms MS] [--wait-selector CSS] [--timeout-ms MS] [--server URL]\n',
+		);
+		return 1;
+	}
+
+	const binaryPath = requireWebviewBinary(io);
+	if (!binaryPath) return 1;
+
+	const rawTarget = positional[0] ?? getStringFlag(flags, 'url');
+	const session = await resolveHolyWispSession(
+		io,
+		getStringFlag(flags, 'server'),
+		flags.get('attach') === true,
+	);
+	const targetSpec = resolveTargetSpec(rawTarget, {
+		serverUrl: session.serverUrl,
+		worker: flags.get('worker') === true,
+		proxy: flags.get('proxy') === true,
+	});
+
+	let server: EphemeralServerHandle | null = null;
+	if (targetSpec.needsEphemeralServer) {
+		const repoRoot = resolveRepoRoot(io.cwd(), io.env);
+		if (!repoRoot) {
+			io.stderr(
+				'Could not locate PowerMouse repository root for demo/server.js\n',
+			);
+			return 1;
+		}
+		server = await startEphemeralServer({
+			repoRoot,
+			env: io.env,
+			testMode: true,
+			holyWispRuntime: session.runtime,
+		});
+	}
+
+	try {
+		const targetUrl = targetSpec.buildUrl(server ? server.url : null);
+		const headless = flags.get('headful') !== true;
+		const webviewArgs = [
+			'--ephemeral',
+			headless ? '--headless' : '--headful',
+			'--url',
+			targetUrl,
+			'--eval',
+			jsExpr,
+		];
+		const width = getStringFlag(flags, 'width');
+		const height = getStringFlag(flags, 'height');
+		const waitMs = getStringFlag(flags, 'wait-ms');
+		const waitSelector = getStringFlag(flags, 'wait-selector');
+		const timeoutMs = getStringFlag(flags, 'timeout-ms');
+		if (width) webviewArgs.push('--width', width);
+		if (height) webviewArgs.push('--height', height);
+		if (waitMs) webviewArgs.push('--wait-ms', waitMs);
+		if (waitSelector) webviewArgs.push('--wait-selector', waitSelector);
+		if (timeoutMs) webviewArgs.push('--timeout-ms', timeoutMs);
+		if (flags.get('dump-console') === true) webviewArgs.push('--dump-console');
+
+		const res = await runWebviewProcess(binaryPath, webviewArgs, {
+			headless,
+			capture: true,
+			cwd: io.cwd(),
+			env: io.env,
+		});
+		if (res.stdout) io.stdout(res.stdout);
+		if (res.stderr) io.stderr(res.stderr);
+		return res.status;
+	} finally {
+		if (server) await server.stop();
+	}
+}
+
+async function handleVmBench(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const iterations = getPositiveIntFlag(flags, 'iterations', 200);
 	const report = runBenchmark(iterations);
 	if (flags.get('json') === true) {
 		io.stdout(`${JSON.stringify(report, null, 2)}\n`);
@@ -663,6 +1713,437 @@ async function handleBench(
 	return 0;
 }
 
+async function handleBench(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	if (flags.get('vm') === true) {
+		return handleVmBench(flags, io);
+	}
+
+	const binaryPath = requireWebviewBinary(io);
+	if (!binaryPath) return 1;
+
+	const rounds = getPositiveIntFlag(flags, 'rounds', 3);
+	const engineArg = (getStringFlag(flags, 'engine') ?? 'both').toLowerCase();
+	if (
+		engineArg !== 'shadow' &&
+		engineArg !== 'iframe' &&
+		engineArg !== 'both'
+	) {
+		io.stderr(
+			`Invalid --engine value "${engineArg}". Expected shadow, iframe, or both.\n`,
+		);
+		return 1;
+	}
+	const engines: Array<'iframe' | 'shadow'> =
+		engineArg === 'both' ? ['iframe', 'shadow'] : [engineArg];
+
+	const session = await resolveHolyWispSession(
+		io,
+		getStringFlag(flags, 'server'),
+		flags.get('attach') === true,
+	);
+	const serverFlag = session.serverUrl;
+	let server: EphemeralServerHandle | null = null;
+	if (!serverFlag) {
+		const repoRoot = resolveRepoRoot(io.cwd(), io.env);
+		if (!repoRoot) {
+			io.stderr(
+				'Could not locate PowerMouse repository root for demo/server.js\n',
+			);
+			return 1;
+		}
+		server = await startEphemeralServer({
+			repoRoot,
+			env: io.env,
+			testMode: true,
+			holyWispRuntime: session.runtime,
+		});
+	}
+
+	const baseOrigin = (serverFlag ?? server?.url ?? '').replace(/\/+$/, '');
+	const headless = flags.get('headful') !== true;
+	const samples: WebviewBenchRound[] = [];
+
+	try {
+		for (let round = 1; round <= rounds; round++) {
+			for (const engine of engines) {
+				const url =
+					engine === 'shadow'
+						? `${baseOrigin}/?engine=shadow`
+						: `${baseOrigin}/`;
+				const t0 = performance.now();
+				const res = await runWebviewProcess(
+					binaryPath,
+					[
+						'--ephemeral',
+						headless ? '--headless' : '--headful',
+						'--url',
+						url,
+						'--wait-selector',
+						'#uptime',
+						'--wait-ms',
+						'150',
+						'--timeout-ms',
+						'20000',
+						'--eval',
+						POWERMOUSE_BENCH_JS,
+					],
+					{
+						headless,
+						capture: true,
+						cwd: io.cwd(),
+						env: io.env,
+					},
+				);
+				const wallMs = Number((performance.now() - t0).toFixed(2));
+				if (res.status !== 0) {
+					io.stderr(
+						`Bench failed (engine=${engine}, round=${round}, status=${res.status}): ${res.stderr.trim()}\n`,
+					);
+					return res.status || 1;
+				}
+				const data = parseEvalOutput(res.stdout) as Record<string, unknown>;
+				samples.push({
+					engine,
+					round,
+					wallMs,
+					bootMs: Number(data.bootMs ?? 0),
+					domContentLoadedMs: Number(data.domContentLoadedMs ?? 0),
+					loadEventMs: Number(data.loadEventMs ?? 0),
+					uptimeHydratedMs:
+						typeof data.uptimeHydratedMs === 'number'
+							? data.uptimeHydratedMs
+							: null,
+					uptimeText: String(data.uptimeText ?? ''),
+					commitsLoadMs:
+						typeof data.commitsLoadMs === 'number' ? data.commitsLoadMs : null,
+					commitCount: Number(data.commitCount ?? 0),
+					domNodes: Number(data.domNodes ?? 0),
+					hasSettingsMenu: Boolean(data.hasSettingsMenu),
+					title: String(data.title ?? ''),
+				});
+			}
+		}
+	} finally {
+		if (server) await server.stop();
+	}
+
+	const summary: WebviewBenchEngineSummary[] = engines.map((engine) => {
+		const group = samples.filter((s) => s.engine === engine);
+		const uptimeVals = group
+			.map((s) => s.uptimeHydratedMs)
+			.filter((v): v is number => v !== null);
+		const commitVals = group
+			.map((s) => s.commitsLoadMs)
+			.filter((v): v is number => v !== null);
+		return {
+			engine,
+			rounds: group.length,
+			medianWallMs: Number(median(group.map((s) => s.wallMs)).toFixed(2)),
+			meanWallMs: Number(mean(group.map((s) => s.wallMs)).toFixed(2)),
+			medianBootMs: Number(median(group.map((s) => s.bootMs)).toFixed(2)),
+			medianUptimeMs:
+				uptimeVals.length > 0 ? Number(median(uptimeVals).toFixed(2)) : null,
+			medianCommitsMs:
+				commitVals.length > 0 ? Number(median(commitVals).toFixed(2)) : null,
+			medianCommitCount: Math.round(median(group.map((s) => s.commitCount))),
+			medianDomNodes: Math.round(median(group.map((s) => s.domNodes))),
+		};
+	});
+
+	const report: WebviewBenchReport = {
+		mode: 'webview',
+		rounds,
+		engines,
+		summary,
+		samples,
+	};
+
+	if (flags.get('json') === true) {
+		io.stdout(`${JSON.stringify(report, null, 2)}\n`);
+		return 0;
+	}
+
+	io.stdout(
+		`PowerMouse WebView Benchmark (${rounds} round${rounds === 1 ? '' : 's'}, engines: ${engines.join(', ')})\n`,
+	);
+	io.stdout(
+		'  Engine    Wall(med)   Boot(med)   Uptime(med)  Commits(med)  Commits  DOM Nodes\n',
+	);
+	io.stdout(
+		'  --------  ----------  ----------  -----------  ------------  -------  ---------\n',
+	);
+	for (const row of summary) {
+		const fmtMs = (v: number | null): string =>
+			v === null ? 'n/a' : `${v.toFixed(1)} ms`;
+		io.stdout(
+			`  ${row.engine.padEnd(8)}  ${fmtMs(row.medianWallMs).padStart(10)}  ${fmtMs(row.medianBootMs).padStart(10)}  ${fmtMs(row.medianUptimeMs).padStart(11)}  ${fmtMs(row.medianCommitsMs).padStart(12)}  ${String(row.medianCommitCount).padStart(7)}  ${String(row.medianDomNodes).padStart(9)}\n`,
+		);
+	}
+	return 0;
+}
+
+function collectUnitTestFiles(repoRoot: string): string[] {
+	const fs = getBuiltin<NodeFsLike>('node:fs');
+	const path = getBuiltin<NodePathLike>('node:path');
+	const files: string[] = [];
+
+	const storeNames = path.join(repoRoot, 'test/store-names.mjs');
+	if (fs.existsSync(storeNames)) {
+		files.push('test/store-names.mjs');
+	}
+
+	const dirs = ['test/vdom', 'test/realm', 'test/adversarial'];
+	for (const relDir of dirs) {
+		const fullDir = path.join(repoRoot, relDir);
+		if (!fs.existsSync(fullDir) || typeof fs.readdirSync !== 'function') {
+			continue;
+		}
+		const entries = fs
+			.readdirSync(fullDir)
+			.filter((name) => name.endsWith('.test.mjs'))
+			.sort();
+		for (const entry of entries) {
+			files.push(`${relDir}/${entry}`);
+		}
+	}
+	return files;
+}
+
+async function runWebviewSmokeCheck(
+	repoRoot: string,
+	serverFlag: string | undefined,
+	io: CliIO,
+	headless = true,
+): Promise<number> {
+	const binaryPath = requireWebviewBinary(io);
+	if (!binaryPath) return 1;
+
+	let server: EphemeralServerHandle | null = null;
+	if (!serverFlag) {
+		server = await startEphemeralServer({
+			repoRoot,
+			env: io.env,
+			testMode: true,
+		});
+	}
+
+	const targetUrl = `${(serverFlag ?? server?.url ?? '').replace(/\/+$/, '')}/`;
+	const smokeJs = `(async () => {
+		const waitUntil = async (fn, maxMs) => {
+			const deadline = performance.now() + maxMs;
+			while (performance.now() < deadline) {
+				if (fn()) return true;
+				await new Promise((r) => setTimeout(r, 40));
+			}
+			return false;
+		};
+		const uptimeReady = await waitUntil(() => {
+			const el = document.getElementById('uptime');
+			const t = el ? (el.textContent || '').trim() : '';
+			return t.length > 0 && t !== '\\u2026' && t !== '...' && t !== 'unavailable';
+		}, 6000);
+		const commitsReady = await waitUntil(() => {
+			const list = document.getElementById('commitList');
+			return Boolean(list && list.querySelectorAll('li').length > 0);
+		}, 6000);
+		const uptimeText = (document.getElementById('uptime')?.textContent || '').trim();
+		const commitCount = document.querySelectorAll('#commitList li').length;
+		const hasSettingsMenu = Boolean(
+			document.querySelector('#settingsMenu, #pmMenu'),
+		);
+		const hasSettingsButton = Boolean(document.querySelector('#settingsTab'));
+		return {
+			title: document.title || '',
+			uptimeReady,
+			uptimeText,
+			commitsReady,
+			commitCount,
+			hasSettingsMenu,
+			hasSettingsButton,
+		};
+	})()`;
+
+	try {
+		const res = await runWebviewProcess(
+			binaryPath,
+			[
+				'--ephemeral',
+				headless ? '--headless' : '--headful',
+				'--dump-console',
+				'--url',
+				targetUrl,
+				'--wait-selector',
+				'#uptime',
+				'--wait-ms',
+				'200',
+				'--timeout-ms',
+				'20000',
+				'--eval',
+				smokeJs,
+			],
+			{
+				headless,
+				capture: true,
+				cwd: repoRoot,
+				env: io.env,
+			},
+		);
+
+		if (res.status !== 0) {
+			io.stderr(
+				`[stomp test --webview] WebView exited with status ${res.status}\n${res.stderr}`,
+			);
+			return res.status || 1;
+		}
+
+		const data = parseEvalOutput(res.stdout) as {
+			title: string;
+			uptimeReady: boolean;
+			uptimeText: string;
+			commitsReady: boolean;
+			commitCount: number;
+			hasSettingsMenu: boolean;
+			hasSettingsButton: boolean;
+		};
+
+		const pageErrors = res.stderr
+			.split(/\r?\n/)
+			.filter((line) =>
+				/\[(error|onerror|unhandledrejection)\]|Uncaught |ReferenceError|TypeError|SyntaxError/i.test(
+					line,
+				),
+			);
+
+		const failures: string[] = [];
+		if (!data.uptimeReady) {
+			failures.push(`uptime did not hydrate (text="${data.uptimeText}")`);
+		}
+		if (!data.commitsReady || data.commitCount === 0) {
+			failures.push(`commits did not load (count=${data.commitCount})`);
+		}
+		if (!data.hasSettingsMenu) {
+			failures.push('settings menu (#pmMenu / #settingsMenu) not found');
+		}
+		if (pageErrors.length > 0) {
+			failures.push(
+				`page reported ${pageErrors.length} error(s): ${pageErrors[0]}`,
+			);
+		}
+
+		if (failures.length > 0) {
+			io.stderr(`[stomp test --webview] FAIL:\n`);
+			for (const f of failures) io.stderr(`  - ${f}\n`);
+			return 1;
+		}
+
+		io.stdout(
+			`[stomp test --webview] PASS: title="${data.title}", uptime="${data.uptimeText}", commits=${data.commitCount}, settingsMenu=ok, errors=0\n`,
+		);
+		return 0;
+	} finally {
+		if (server) await server.stop();
+	}
+}
+
+async function handleTest(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
+	const proc = getNodeProcess();
+	const repoRoot = resolveRepoRoot(io.cwd(), io.env);
+	if (!repoRoot) {
+		io.stderr('Could not locate PowerMouse repository root.\n');
+		return 1;
+	}
+
+	const allFiles = collectUnitTestFiles(repoRoot);
+	if (allFiles.length === 0) {
+		io.stderr('No unit test files found.\n');
+		return 1;
+	}
+
+	const filter = getStringFlag(flags, 'filter');
+	let selectedFiles = allFiles;
+	const nodeArgs = ['--test'];
+
+	if (filter) {
+		const lower = filter.toLowerCase();
+		const byPath = allFiles.filter((f) => f.toLowerCase().includes(lower));
+		if (byPath.length > 0) {
+			selectedFiles = byPath;
+		} else {
+			nodeArgs.push('--test-name-pattern', filter);
+		}
+	}
+
+	nodeArgs.push(...selectedFiles);
+	const nodeBin = proc?.execPath || 'node';
+	const unitRes = cp.spawnSync(nodeBin, nodeArgs, {
+		cwd: repoRoot,
+		env: io.env,
+		stdio: 'inherit',
+	});
+	if (unitRes.error) {
+		io.stderr(`Failed to run node --test: ${unitRes.error.message}\n`);
+		return 1;
+	}
+	if ((unitRes.status ?? 0) !== 0) {
+		return unitRes.status ?? 1;
+	}
+
+	if (flags.get('webview') === true) {
+		return await runWebviewSmokeCheck(
+			repoRoot,
+			getStringFlag(flags, 'server'),
+			io,
+			flags.get('headful') !== true,
+		);
+	}
+	return 0;
+}
+
+async function handleCheck(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
+	const repoRoot = resolveRepoRoot(io.cwd(), io.env);
+	if (!repoRoot) {
+		io.stderr('Could not locate PowerMouse repository root.\n');
+		return 1;
+	}
+
+	const steps: Array<{ label: string; command: string; args: string[] }> = [
+		{ label: 'prettier', command: 'npx', args: ['prettier', '--check', '.'] },
+		{ label: 'build', command: 'npm', args: ['run', 'build'] },
+		{ label: 'lint', command: 'npm', args: ['run', 'lint'] },
+		{ label: 'check:prose', command: 'npm', args: ['run', 'check:prose'] },
+	];
+
+	for (const step of steps) {
+		io.stdout(`[stomp check] ${step.label}...\n`);
+		const res = cp.spawnSync(step.command, step.args, {
+			cwd: repoRoot,
+			env: io.env,
+			stdio: 'inherit',
+		});
+		if (res.error) {
+			io.stderr(`[stomp check] ${step.label} failed: ${res.error.message}\n`);
+			return 1;
+		}
+		if ((res.status ?? 0) !== 0) {
+			return res.status ?? 1;
+		}
+	}
+
+	io.stdout('[stomp check] test...\n');
+	return await handleTest(flags, io);
+}
+
 const APP_FLAGS = new Set([
 	'--web-root',
 	'--headless-screenshot',
@@ -670,19 +2151,39 @@ const APP_FLAGS = new Set([
 	'--height',
 	'--html',
 	'--url',
+	'--title',
+	'--profile',
+	'--ephemeral',
+	'--devtools',
+	'--dump-console',
+	'--timeout-ms',
+	'--server',
+	'--worker',
+	'--engine',
+	'--proxy',
+	'--attach',
 ]);
 
 function isAppLaunchArg(arg: string): boolean {
-	if (/^https?:\/\//i.test(arg) || arg.startsWith('about:')) return true;
+	if (isAbsoluteUrl(arg) || arg.startsWith('/')) {
+		return true;
+	}
 	const flagName = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg;
 	return APP_FLAGS.has(flagName);
 }
 
-function normalizeAppArgs(args: string[]): string[] {
+function normalizeRustAppArgs(args: string[]): string[] {
 	const out: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const a = args[i];
-		if (i === 0 && (/^https?:\/\//i.test(a) || a.startsWith('about:'))) {
+		if (a === '--engine') {
+			i++;
+			continue;
+		}
+		if (a.startsWith('--engine=')) {
+			continue;
+		}
+		if (i === 0 && isAbsoluteUrl(a)) {
 			out.push('--url', a);
 		} else {
 			out.push(a);
@@ -691,34 +2192,12 @@ function normalizeAppArgs(args: string[]): string[] {
 	return out;
 }
 
-function resolvePackageRoot(fs: NodeFsLike, path: NodePathLike): string | null {
-	try {
-		const url = getBuiltin<NodeUrlLike>('node:url');
-		if (
-			typeof import.meta?.url === 'string' &&
-			import.meta.url.startsWith('file:') &&
-			typeof url.fileURLToPath === 'function'
-		) {
-			const rawPath = url.fileURLToPath(import.meta.url);
-			const selfPath =
-				typeof fs.realpathSync === 'function'
-					? fs.realpathSync(rawPath)
-					: rawPath;
-			return path.resolve(path.dirname(selfPath), '..');
-		}
-	} catch {
-		// Fall back to cwd-only resolution.
-	}
-	return null;
-}
-
-function handleLaunchApp(args: string[], io: CliIO): number {
+function handleLaunchRustApp(args: string[], io: CliIO): number {
 	const fs = getBuiltin<NodeFsLike>('node:fs');
 	const path = getBuiltin<NodePathLike>('node:path');
 	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
 	const cwd = io.cwd();
-	const pkgRoot =
-		io.env.STOMP_NO_PKG_ROOT === '1' ? null : resolvePackageRoot(fs, path);
+	const pkgRoot = resolveRepoRoot(cwd, io.env);
 
 	const relPaths = [
 		'native/stomp-desktop/target/release/stomp',
@@ -759,11 +2238,11 @@ function handleLaunchApp(args: string[], io: CliIO): number {
 	if (!found) {
 		io.stderr(
 			[
-				'Stomp native app binary not found.',
+				'Stomp Rust desktop binary not found.',
 				'Checked paths:',
 				...candidates.map((c) => `  - ${c}`),
 				'',
-				'Build the Stomp native app first (or set STOMP_APP_BIN):',
+				'Build the Rust desktop app first (or set STOMP_APP_BIN):',
 				'  cd native/stomp-desktop && cargo build --release',
 				'',
 			].join('\n'),
@@ -771,38 +2250,563 @@ function handleLaunchApp(args: string[], io: CliIO): number {
 		return 1;
 	}
 
-	const normalizedArgs = normalizeAppArgs(args);
-	const hasExplicitSource = normalizedArgs.some(
-		(a) =>
-			a === '--web-root' ||
-			a.startsWith('--web-root=') ||
-			a === '--html' ||
-			a.startsWith('--html=') ||
-			a === '--url' ||
-			a.startsWith('--url='),
+	const normalizedArgs = normalizeRustAppArgs(args);
+	const hasWebRoot = normalizedArgs.some(
+		(a) => a === '--web-root' || a.startsWith('--web-root='),
 	);
-	let launchCwd = cwd;
-	if (
-		!hasExplicitSource &&
-		pkgRoot &&
-		!fs.existsSync(path.join(cwd, 'demo/public'))
-	) {
-		const pkgWebRoot = path.join(pkgRoot, 'demo/public');
-		if (fs.existsSync(pkgWebRoot)) {
+	if (!hasWebRoot) {
+		const cwdWebRoot = path.join(cwd, 'demo/public');
+		const pkgWebRoot = pkgRoot ? path.join(pkgRoot, 'demo/public') : null;
+		if (fs.existsSync(cwdWebRoot)) {
+			normalizedArgs.push('--web-root', cwdWebRoot);
+		} else if (pkgWebRoot && fs.existsSync(pkgWebRoot)) {
 			normalizedArgs.push('--web-root', pkgWebRoot);
-			launchCwd = pkgRoot;
 		}
 	}
 
 	const result = cp.spawnSync(found, normalizedArgs, {
 		stdio: 'inherit',
-		cwd: launchCwd,
+		cwd,
 	});
 	if (result.error) {
 		io.stderr(`Failed to launch ${found}: ${result.error.message}\n`);
 		return 1;
 	}
 	return result.status ?? 0;
+}
+
+async function handleLaunchApp(args: string[], io: CliIO): Promise<number> {
+	const { positional, flags } = parseFlags(args);
+	if (flags.get('help') === true) {
+		printHelp(io);
+		return 0;
+	}
+	const engine = (getStringFlag(flags, 'engine') ?? 'webview').toLowerCase();
+	if (engine === 'rust') {
+		return handleLaunchRustApp(args, io);
+	}
+	if (engine !== 'webview') {
+		io.stderr(`Unknown --engine "${engine}". Expected webview or rust.\n`);
+		return 1;
+	}
+
+	const binaryPath = requireWebviewBinary(io);
+	if (!binaryPath) return 1;
+
+	const rawTarget = positional[0] ?? getStringFlag(flags, 'url');
+	const session = await resolveHolyWispSession(
+		io,
+		getStringFlag(flags, 'server'),
+		flags.get('attach') === true,
+	);
+	const targetSpec = resolveTargetSpec(rawTarget, {
+		serverUrl: session.serverUrl,
+		worker: flags.get('worker') === true,
+		proxy: flags.get('proxy') === true,
+	});
+
+	let server: EphemeralServerHandle | null = null;
+	if (targetSpec.needsEphemeralServer) {
+		const repoRoot = resolveRepoRoot(io.cwd(), io.env);
+		if (!repoRoot) {
+			io.stderr(
+				'Could not locate PowerMouse repository root for demo/server.js\n',
+			);
+			return 1;
+		}
+		server = await startEphemeralServer({
+			repoRoot,
+			env: io.env,
+			testMode: false,
+			holyWispRuntime: session.runtime,
+		});
+	}
+
+	try {
+		const targetUrl = targetSpec.buildUrl(server ? server.url : null);
+		const webviewArgs = ['--url', targetUrl];
+		const width = getStringFlag(flags, 'width');
+		const height = getStringFlag(flags, 'height');
+		const title = getStringFlag(flags, 'title');
+		const profile = getStringFlag(flags, 'profile');
+		const timeoutMs = getStringFlag(flags, 'timeout-ms');
+		if (width) webviewArgs.push('--width', width);
+		if (height) webviewArgs.push('--height', height);
+		if (title) webviewArgs.push('--title', title);
+		if (profile) webviewArgs.push('--profile', profile);
+		if (timeoutMs) webviewArgs.push('--timeout-ms', timeoutMs);
+		if (flags.get('ephemeral') === true) webviewArgs.push('--ephemeral');
+		if (flags.get('devtools') === true) webviewArgs.push('--devtools');
+		if (flags.get('dump-console') === true) webviewArgs.push('--dump-console');
+
+		const res = await runWebviewProcess(binaryPath, webviewArgs, {
+			headless: false,
+			capture: false,
+			cwd: io.cwd(),
+			env: io.env,
+		});
+		if (res.stderr) io.stderr(res.stderr);
+		return res.status;
+	} finally {
+		if (server) await server.stop();
+	}
+}
+
+const STOMP_CLI_CAPABILITIES = [
+	'webview',
+	'driver',
+	'screenshot',
+	'eval',
+	'bench',
+	'test',
+	'suite',
+	'runtime-attach',
+	'loopback',
+	'hosts',
+] as const;
+
+async function handleDriver(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
+	const { binaryPath, buildError } = resolveWebviewBinary({
+		cwd: io.cwd(),
+		env: io.env,
+		autoBuild: true,
+		io,
+	});
+	if (!binaryPath) {
+		io.stderr(
+			`stomp-webview binary is unavailable${buildError ? `: ${buildError}` : ''}\n`,
+		);
+		return 1;
+	}
+
+	const headless = flags.get('headful') !== true;
+	const driverArgs = ['--driver', headless ? '--headless' : '--headful'];
+	const width = getStringFlag(flags, 'width');
+	const height = getStringFlag(flags, 'height');
+	const profile = getStringFlag(flags, 'profile');
+	if (width) driverArgs.push('--width', width);
+	if (height) driverArgs.push('--height', height);
+	if (profile) {
+		driverArgs.push('--profile', profile);
+	} else if (flags.get('ephemeral') === true) {
+		driverArgs.push('--ephemeral');
+	}
+
+	const spec = buildWebviewCommand(binaryPath, driverArgs, {
+		headless,
+		env: io.env,
+	});
+	const res = cp.spawnSync(spec.command, spec.args, {
+		cwd: io.cwd(),
+		env: io.env,
+		stdio: 'inherit',
+	});
+	if (res.error) {
+		io.stderr(`Failed to run stomp-webview --driver: ${res.error.message}\n`);
+		return 1;
+	}
+	return res.status ?? 0;
+}
+
+async function handleSuite(
+	positional: string[],
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const rawName = positional[0];
+	if (!rawName) {
+		io.stderr('Usage: stomp suite <name> [--server URL]\n');
+		return 1;
+	}
+	const fs = getBuiltin<NodeFsLike>('node:fs');
+	const path = getBuiltin<NodePathLike>('node:path');
+	const cp = getBuiltin<NodeChildProcessLike>('node:child_process');
+	const proc = getNodeProcess();
+	const repoRoot = resolveRepoRoot(io.cwd(), io.env);
+	if (!repoRoot) {
+		io.stderr('Could not locate PowerMouse repository root.\n');
+		return 1;
+	}
+
+	const fileName = rawName.endsWith('.mjs') ? rawName : `${rawName}.mjs`;
+	const suitePath = path.join(repoRoot, 'test', 'suites', fileName);
+	if (!fs.existsSync(suitePath)) {
+		io.stderr(`Suite not found: ${suitePath}\n`);
+		return 1;
+	}
+
+	const driverBundle = path.join(repoRoot, 'dist', 'stomp-driver.mjs');
+	if (!fs.existsSync(driverBundle)) {
+		io.stderr(
+			'dist/stomp-driver.mjs is missing; run `npm run build` before `stomp suite`.\n',
+		);
+		return 1;
+	}
+
+	const env: Record<string, string | undefined> = {
+		...io.env,
+		STOMP_DRIVER: '1',
+	};
+	const serverUrl = getStringFlag(flags, 'server');
+	if (serverUrl) {
+		try {
+			const parsed = new URL(serverUrl);
+			if (parsed.port) env.PORT = parsed.port;
+		} catch {
+			// Leave PORT unchanged if server URL cannot be parsed.
+		}
+	}
+
+	const nodeBin = proc?.execPath || 'node';
+	const res = cp.spawnSync(nodeBin, [suitePath, ...positional.slice(1)], {
+		cwd: repoRoot,
+		env,
+		stdio: 'inherit',
+	});
+	if (res.error) {
+		io.stderr(`Failed to run suite ${rawName}: ${res.error.message}\n`);
+		return 1;
+	}
+	return res.status ?? 0;
+}
+
+function resolveSelfBinPath(): string {
+	try {
+		const urlMod = getBuiltin<NodeUrlLike>('node:url');
+		if (
+			typeof import.meta?.url === 'string' &&
+			import.meta.url.startsWith('file:') &&
+			typeof urlMod.fileURLToPath === 'function'
+		) {
+			return urlMod.fileURLToPath(import.meta.url);
+		}
+	} catch {
+		// Fall back to process.argv[1].
+	}
+	return getNodeProcess()?.argv?.[1] ?? 'stomp';
+}
+
+function buildVersionJson(io: CliIO): {
+	name: string;
+	version: string;
+	bin: string;
+	webview: string | null;
+	webview_available: boolean;
+	capabilities: string[];
+} {
+	const webviewRes = resolveWebviewBinary({
+		cwd: io.cwd(),
+		env: io.env,
+		autoBuild: false,
+	});
+	return {
+		name: 'stomp',
+		version: STOMP_CLI_VERSION,
+		bin: resolveSelfBinPath(),
+		webview: webviewRes.binaryPath,
+		webview_available: Boolean(webviewRes.binaryPath),
+		capabilities: [...STOMP_CLI_CAPABILITIES],
+	};
+}
+
+async function handleRuntime(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const runtime = await discoverHolyWispRuntime({ env: io.env });
+	const asJson = flags.get('json') === true;
+
+	if (!runtime) {
+		if (asJson) {
+			io.stdout(`${JSON.stringify({ running: false }, null, 2)}\n`);
+		} else {
+			io.stdout('holyWisp runtime: not running\n');
+		}
+		return 0;
+	}
+
+	const payload = {
+		running: true,
+		source: runtime.source,
+		manifest_path: runtime.manifestPath,
+		pid: runtime.manifest.pid,
+		version: runtime.manifest.version,
+		ws_url: runtime.wsUrl,
+		wt_url: runtime.wtUrl,
+		http_url: runtime.httpUrl,
+		control_url: runtime.controlUrl,
+		capabilities: runtime.manifest.capabilities ?? [],
+	};
+	if (asJson) {
+		io.stdout(`${JSON.stringify(payload, null, 2)}\n`);
+		return 0;
+	}
+
+	io.stdout(`holyWisp runtime: running (${runtime.source})\n`);
+	if (runtime.manifestPath)
+		io.stdout(`  manifest:     ${runtime.manifestPath}\n`);
+	io.stdout(`  pid:          ${runtime.manifest.pid}\n`);
+	io.stdout(`  version:      ${runtime.manifest.version}\n`);
+	if (runtime.wsUrl) io.stdout(`  ws_url:       ${runtime.wsUrl}\n`);
+	if (runtime.wtUrl) io.stdout(`  wt_url:       ${runtime.wtUrl}\n`);
+	if (runtime.httpUrl) io.stdout(`  http_url:     ${runtime.httpUrl}\n`);
+	if (runtime.controlUrl) io.stdout(`  control_url:  ${runtime.controlUrl}\n`);
+	if (runtime.manifest.capabilities?.length) {
+		io.stdout(`  capabilities: ${runtime.manifest.capabilities.join(', ')}\n`);
+	}
+	return 0;
+}
+
+async function handleHosts(
+	positional: string[],
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const action = (positional[0] ?? 'list').toLowerCase();
+	const asJson = flags.get('json') === true;
+	const runtime = await discoverHolyWispRuntime({ env: io.env });
+	const client = runtime?.controlUrl
+		? new HolyWispControlClient({
+				baseUrl: runtime.controlUrl,
+				authToken: runtime.authToken,
+			})
+		: null;
+
+	if (action === 'list' || action === 'ls') {
+		const table = new UnifiedHostsTable();
+		const osEntries = readSystemHostsFile({ env: io.env });
+		table.replaceSource('os', osEntries);
+		let live = false;
+		if (client) {
+			await table.syncFromControlClient(client);
+			live = true;
+		}
+		const entries = table.entries();
+		if (asJson) {
+			io.stdout(
+				`${JSON.stringify(
+					{
+						source: live ? 'unified' : 'os',
+						readonly: !live,
+						hosts: entries,
+					},
+					null,
+					2,
+				)}\n`,
+			);
+			return 0;
+		}
+		if (entries.length === 0) {
+			io.stdout('No host entries found.\n');
+			return 0;
+		}
+		for (const entry of entries) {
+			io.stdout(
+				`${entry.ip.padEnd(18)} ${entry.host.padEnd(32)} (${entry.source})\n`,
+			);
+		}
+		return 0;
+	}
+
+	if (action === 'add' || action === 'set') {
+		const host = positional[1];
+		const ip = positional[2];
+		if (!host || !ip) {
+			io.stderr('Usage: stomp hosts add <host> <ip> [--json]\n');
+			return 1;
+		}
+		if (!client) {
+			io.stderr(
+				'holyWisp runtime is not running; cannot add host entry without /_hw/ control API.\n',
+			);
+			return 1;
+		}
+		const result = await client.upsertHost(host, ip, 'stomp');
+		if (asJson) {
+			io.stdout(`${JSON.stringify({ ok: true, host, ip, result }, null, 2)}\n`);
+		} else {
+			io.stdout(`Added host ${host} -> ${ip}\n`);
+		}
+		return 0;
+	}
+
+	if (action === 'remove' || action === 'rm' || action === 'delete') {
+		const host = positional[1];
+		if (!host) {
+			io.stderr('Usage: stomp hosts remove <host> [--json]\n');
+			return 1;
+		}
+		if (!client) {
+			io.stderr(
+				'holyWisp runtime is not running; cannot remove host entry without /_hw/ control API.\n',
+			);
+			return 1;
+		}
+		const result = await client.deleteHost(host);
+		if (asJson) {
+			io.stdout(`${JSON.stringify({ ok: true, host, result }, null, 2)}\n`);
+		} else {
+			io.stdout(`Removed host ${host}\n`);
+		}
+		return 0;
+	}
+
+	io.stderr(
+		`Unknown hosts action "${action}". Expected list, add, or remove.\n`,
+	);
+	return 1;
+}
+
+async function handleListeners(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const asJson = flags.get('json') === true;
+	const runtime = await discoverHolyWispRuntime({ env: io.env });
+	if (!runtime?.controlUrl) {
+		if (asJson) {
+			io.stdout(
+				`${JSON.stringify({ running: false, listeners: [] }, null, 2)}\n`,
+			);
+		} else {
+			io.stdout('holyWisp runtime: not running (no active listeners)\n');
+		}
+		return 0;
+	}
+
+	const client = new HolyWispControlClient({
+		baseUrl: runtime.controlUrl,
+		authToken: runtime.authToken,
+	});
+	const listeners = await client.listListeners();
+	if (asJson) {
+		io.stdout(`${JSON.stringify({ running: true, listeners }, null, 2)}\n`);
+		return 0;
+	}
+	if (listeners.length === 0) {
+		io.stdout('No active loopback/VLAN listeners.\n');
+		return 0;
+	}
+	for (const l of listeners) {
+		const owner = l.owner ? ` (${l.owner})` : '';
+		io.stdout(`${String(l.proto).padEnd(6)} ${l.ip}:${l.port}${owner}\n`);
+	}
+	return 0;
+}
+
+async function handleInstall(
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const fs = getBuiltin<NodeFsLike>('node:fs');
+	const path = getBuiltin<NodePathLike>('node:path');
+	const os = getBuiltin<NodeOsLike>('node:os');
+	const asJson = flags.get('json') === true;
+
+	const homeDir =
+		(typeof os.homedir === 'function' ? os.homedir() : '') ||
+		io.env.HOME ||
+		io.env.USERPROFILE ||
+		io.cwd();
+	const prefix = path.resolve(
+		io.cwd(),
+		getStringFlag(flags, 'prefix') ?? path.join(homeDir, '.local'),
+	);
+	const binDir = path.join(prefix, 'bin');
+	const libexecDir = path.join(prefix, 'libexec');
+	fs.mkdirSync(binDir, { recursive: true });
+	fs.mkdirSync(libexecDir, { recursive: true });
+
+	const cliSource = resolveSelfBinPath();
+	const isWin = os.platform() === 'win32';
+	const installedBin = path.join(binDir, isWin ? 'stomp.cmd' : 'stomp');
+
+	if (isWin) {
+		const cmdBody = `@echo off\r\nnode "${cliSource}" %*\r\n`;
+		fs.writeFileSync(installedBin, cmdBody);
+	} else {
+		try {
+			if (fs.existsSync(installedBin) || fs.lstatSync?.(installedBin)) {
+				fs.unlinkSync?.(installedBin);
+			}
+		} catch {
+			// Ignore if not present.
+		}
+		if (typeof fs.symlinkSync === 'function') {
+			fs.symlinkSync(cliSource, installedBin);
+		} else {
+			fs.writeFileSync(
+				installedBin,
+				`#!/bin/sh\nexec node "${cliSource}" "$@"\n`,
+			);
+		}
+		try {
+			fs.chmodSync?.(cliSource, 0o755);
+			fs.chmodSync?.(installedBin, 0o755);
+		} catch {
+			// Best-effort chmod.
+		}
+	}
+
+	const webviewRes = resolveWebviewBinary({
+		cwd: io.cwd(),
+		env: io.env,
+		autoBuild: true,
+		io,
+	});
+	let installedWebview: string | null = null;
+	if (webviewRes.binaryPath) {
+		const destWebview = path.join(
+			libexecDir,
+			isWin ? 'stomp-webview.exe' : 'stomp-webview',
+		);
+		if (path.resolve(webviewRes.binaryPath) !== path.resolve(destWebview)) {
+			if (typeof fs.copyFileSync === 'function') {
+				fs.copyFileSync(webviewRes.binaryPath, destWebview);
+			} else {
+				const bytes = fs.readFileSync(webviewRes.binaryPath);
+				fs.writeFileSync(destWebview, bytes);
+			}
+			try {
+				fs.chmodSync?.(destWebview, 0o755);
+			} catch {
+				// Best-effort chmod.
+			}
+		}
+		installedWebview = destWebview;
+	}
+
+	const summary = {
+		ok: true,
+		prefix,
+		bin: installedBin,
+		cli_target: cliSource,
+		webview: installedWebview,
+		webview_rebuilt: webviewRes.rebuilt,
+		...(webviewRes.buildError ? { webview_note: webviewRes.buildError } : {}),
+	};
+
+	if (asJson) {
+		io.stdout(`${JSON.stringify(summary, null, 2)}\n`);
+		return 0;
+	}
+
+	io.stdout(`Installed stomp into ${prefix}\n`);
+	io.stdout(`  bin:     ${installedBin} -> ${cliSource}\n`);
+	if (installedWebview) {
+		io.stdout(
+			`  webview: ${installedWebview}${webviewRes.rebuilt ? ' (built)' : ''}\n`,
+		);
+	} else {
+		io.stdout(
+			`  webview: not installed (${webviewRes.buildError ?? 'binary unavailable'})\n`,
+		);
+	}
+	return 0;
 }
 
 /** Main Stomp CLI dispatcher. Returns a POSIX exit code. */
@@ -812,18 +2816,23 @@ export async function runCli(
 ): Promise<number> {
 	const cmd = argv[0];
 	if (!cmd) {
-		return handleLaunchApp([], io);
+		return await handleLaunchApp([], io);
 	}
 	if (cmd === '-h' || cmd === '--help' || cmd === 'help') {
 		printHelp(io);
 		return 0;
 	}
 	if (cmd === '-v' || cmd === '--version' || cmd === 'version') {
-		io.stdout(`${STOMP_CLI_VERSION}\n`);
+		const { flags: verFlags } = parseFlags(argv.slice(1));
+		if (verFlags.get('json') === true) {
+			io.stdout(`${JSON.stringify(buildVersionJson(io), null, 2)}\n`);
+		} else {
+			io.stdout(`${STOMP_CLI_VERSION}\n`);
+		}
 		return 0;
 	}
 	if (isAppLaunchArg(cmd)) {
-		return handleLaunchApp(argv, io);
+		return await handleLaunchApp(argv, io);
 	}
 
 	const rest = argv.slice(1);
@@ -835,14 +2844,36 @@ export async function runCli(
 
 	try {
 		switch (cmd) {
+			case 'open':
+				return await handleLaunchApp(rest, io);
+			case 'screenshot':
+				return await handleScreenshot(positional, flags, io);
+			case 'eval':
+				return await handleEval(positional, flags, io);
+			case 'bench':
+				return await handleBench(flags, io);
+			case 'runtime':
+				return await handleRuntime(flags, io);
+			case 'hosts':
+				return await handleHosts(positional, flags, io);
+			case 'listeners':
+				return await handleListeners(flags, io);
+			case 'install':
+				return await handleInstall(flags, io);
+			case 'test':
+				return await handleTest(flags, io);
+			case 'suite':
+				return await handleSuite(positional, flags, io);
+			case 'driver':
+				return await handleDriver(flags, io);
+			case 'check':
+				return await handleCheck(flags, io);
 			case 'run':
 				return await handleRun(positional, flags, io);
 			case 'dev':
 				return await handleDev(positional, flags, io);
 			case 'fetch':
 				return await handleFetch(positional, flags, io);
-			case 'bench':
-				return await handleBench(flags, io);
 			default:
 				io.stderr(`Unknown command: ${cmd}\n`);
 				printHelp(io);

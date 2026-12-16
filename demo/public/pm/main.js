@@ -3558,8 +3558,13 @@ function toggleRecents() {
 	else showRecents();
 }
 
+let recentsResizeRaf = 0;
 addEventListener('resize', () => {
-	if (document.body.classList.contains('recents')) layoutRecents();
+	if (!document.body.classList.contains('recents') || recentsResizeRaf) return;
+	recentsResizeRaf = requestAnimationFrame(() => {
+		recentsResizeRaf = 0;
+		if (document.body.classList.contains('recents')) layoutRecents();
+	});
 });
 
 // Gestures on the stage: a horizontal swipe scrolls through the cards, a
@@ -3648,6 +3653,7 @@ let recentsSwiped = false;
 			? [...labelFor.entries()].find(([, l]) => l === label)?.[0] || null
 			: null;
 	});
+	let recentsMoveRaf = 0;
 	recentsLabels.addEventListener('pointermove', (event) => {
 		if (event.pointerId !== pointer) return;
 		const dx = event.clientX - startX;
@@ -3670,11 +3676,20 @@ let recentsSwiped = false;
 			// only upward; pulling down just resists
 			recentsLift = { index: tabs.indexOf(liftTab), dy: dy < 0 ? dy : dy / 4 };
 		}
-		layoutRecents();
+		if (!recentsMoveRaf) {
+			recentsMoveRaf = requestAnimationFrame(() => {
+				recentsMoveRaf = 0;
+				if (pointer !== null) layoutRecents();
+			});
+		}
 	});
 	const finish = (event) => {
 		if (event.pointerId !== pointer) return;
 		pointer = null;
+		if (recentsMoveRaf) {
+			cancelAnimationFrame(recentsMoveRaf);
+			recentsMoveRaf = 0;
+		}
 		document.body.classList.remove('swiping');
 		if (!recentsSwiped) {
 			liftTab = null;
@@ -4506,7 +4521,9 @@ function syncTokenButton() {
 }
 
 // pages report navigation through onNavigate; this is only a safety net
-setInterval(() => syncOmnibox(), 5000);
+setInterval(() => {
+	if (!document.hidden && !browser.classList.contains('hidden')) syncOmnibox();
+}, 5000);
 
 // The address bars' suggestions (dist's omnibox module, src/omnibox/, loaded
 // by the name the host serves it under): the open tabs to switch to, the
@@ -5199,13 +5216,28 @@ function serverFact() {
 	const up = uptimeText();
 	return `Node ${node}${up ? `, up ${up}` : ''}`;
 }
+let lastUptimeText = '';
+let lastServerFact = '';
 function renderUptime() {
-	if (uptimeAt) $('uptime').textContent = uptimeText();
+	if (document.hidden) return;
+	if (uptimeAt && browser.classList.contains('hidden')) {
+		const next = uptimeText();
+		if (next && next !== lastUptimeText) {
+			lastUptimeText = next;
+			$('uptime').textContent = next;
+		}
+	}
 	// an open About page's Server line moves every second too
 	const server = shieldsPageOpen()
 		? shieldsPage.querySelector('#aboutSession [data-fact="server"] dd')
 		: null;
-	if (server) server.textContent = serverFact();
+	if (server) {
+		const nextFact = serverFact();
+		if (nextFact && nextFact !== lastServerFact) {
+			lastServerFact = nextFact;
+			server.textContent = nextFact;
+		}
+	}
 }
 async function pollStatus() {
 	try {
@@ -5213,19 +5245,29 @@ async function pollStatus() {
 		const { uptime, version } = serverStatus;
 		uptimeAt = [uptime, Date.now()];
 		renderUptime();
-		$('version').textContent = `STomp ${version}`;
+		const nextVersion = `STomp ${version}`;
+		if ($('version').textContent !== nextVersion)
+			$('version').textContent = nextVersion;
 		if (!loggedVersion) {
 			loggedVersion = true;
 			badge('STomp', `${version}, up ${Math.floor(uptime / 3600)}h`);
 		}
 	} catch {
 		uptimeAt = null;
-		$('uptime').textContent = 'unavailable';
+		if (lastUptimeText !== 'unavailable') {
+			lastUptimeText = 'unavailable';
+			$('uptime').textContent = 'unavailable';
+		}
 	}
 }
 pollStatus();
-setInterval(pollStatus, 10000);
+setInterval(() => {
+	if (!document.hidden) pollStatus();
+}, 10000);
 setInterval(renderUptime, 1000);
+document.addEventListener('visibilitychange', () => {
+	if (!document.hidden) renderUptime();
+});
 
 // the repository's latest commits (/api/commits, the server's merge of
 // GitHub's answer and its own checkout, kept current over
@@ -5550,29 +5592,37 @@ function renderCommits(data) {
 		[...list.children].map((item) => [item.dataset.sha, item]),
 	);
 	const live = list.children.length > 0;
-	data.commits.forEach((commit, index) => {
-		let item = shown.get(commit.sha);
-		shown.delete(commit.sha);
-		if (!item) {
-			item = commitRow(commit);
-			if (live) {
+	if (!live) {
+		const fragment = document.createDocumentFragment();
+		for (const commit of data.commits) {
+			const item = commitRow(commit);
+			markDeployed(item, commit);
+			fragment.append(item);
+		}
+		list.append(fragment);
+	} else {
+		data.commits.forEach((commit, index) => {
+			let item = shown.get(commit.sha);
+			shown.delete(commit.sha);
+			if (!item) {
+				item = commitRow(commit);
 				item.classList.add('arrived');
 				item.addEventListener(
 					'animationend',
 					() => item.classList.remove('arrived'),
 					{ once: true },
 				);
+			} else if (commit.avatarUrl) {
+				const placeholder = item.querySelector('span.commitAvatar');
+				if (placeholder)
+					applyWispAvatar(placeholder, commit.avatarUrl, commit.avatar || null);
 			}
-		} else if (commit.avatarUrl) {
-			const placeholder = item.querySelector('span.commitAvatar');
-			if (placeholder)
-				applyWispAvatar(placeholder, commit.avatarUrl, commit.avatar || null);
-		}
-		markDeployed(item, commit);
-		if (list.children[index] !== item)
-			list.insertBefore(item, list.children[index] ?? null);
-	});
-	for (const item of shown.values()) item.remove();
+			markDeployed(item, commit);
+			if (list.children[index] !== item)
+				list.insertBefore(item, list.children[index] ?? null);
+		});
+		for (const item of shown.values()) item.remove();
+	}
 	$('commitsNote').textContent = data.commits.length ? '' : 'No commits yet';
 	fitCommits();
 	tickCommitTimes();
@@ -5688,22 +5738,32 @@ function fitCommits() {
 	for (const item of items) item.classList.remove('hidden', 'last');
 	const room = list.clientHeight;
 	if (!room) return; // the home page is not showing: fitted when it is
-	let used = 0;
-	let last = null;
-	for (const item of items) {
-		used += item.offsetHeight;
-		if (used > room) item.classList.add('hidden');
-		else last = item;
+	// All commit rows share a uniform single-line height; read once instead of per row
+	const rowHeight = items[0].offsetHeight;
+	const fitCount = rowHeight > 0 ? Math.floor(room / rowHeight) : 0;
+	const lastIndex = Math.min(fitCount, items.length) - 1;
+	for (let i = 0; i < items.length; i++) {
+		if (i > lastIndex) items[i].classList.add('hidden');
 	}
-	if (last) last.classList.add('last');
-	list.closest('.commits').classList.toggle('none', !last);
+	if (lastIndex >= 0) items[lastIndex].classList.add('last');
+	list.closest('.commits').classList.toggle('none', lastIndex < 0);
+}
+let fitCommitsRaf = 0;
+function scheduleFitCommits() {
+	if (fitCommitsRaf) return;
+	fitCommitsRaf = requestAnimationFrame(() => {
+		fitCommitsRaf = 0;
+		fitCommits();
+	});
 }
 // Re-fit on any change to the room. Observe the .commits box, not the list:
 // it is anchored to the viewport (top/bottom), so it grows and shrinks with
 // the window and comes back from nothing when the home page returns. The list
 // itself cannot be observed for growth, because trimmed rows are display:none,
 // so a fitted list keeps its short box when the window grows and never fires.
-new ResizeObserver(fitCommits).observe($('commitList').closest('.commits'));
+new ResizeObserver(scheduleFitCommits).observe(
+	$('commitList').closest('.commits'),
+);
 
 // ---- request viewer ---------------------------------------------------------
 // The controller reports every proxied request (onRequest). Closed, the viewer
@@ -6544,6 +6604,7 @@ let dragEnded = false;
 	let press = null; // { pointer, row, x, y, touch, timer }
 	let drag = null; // { row, rows, from, to, startY, startScroll, height, y }
 	let scrolling = 0;
+	let dragPlaceRaf = 0;
 
 	const place = () => {
 		const { row, rows, from, startY, startScroll, height } = drag;
@@ -6602,6 +6663,8 @@ let dragEnded = false;
 		press = null;
 		cancelAnimationFrame(scrolling);
 		scrolling = 0;
+		cancelAnimationFrame(dragPlaceRaf);
+		dragPlaceRaf = 0;
 		if (!drag) return;
 		const { row, rows, to } = drag;
 		const url = row.dataset.url;
@@ -6651,7 +6714,12 @@ let dragEnded = false;
 			begin();
 		}
 		drag.y = event.clientY;
-		place();
+		if (!dragPlaceRaf) {
+			dragPlaceRaf = requestAnimationFrame(() => {
+				dragPlaceRaf = 0;
+				if (drag) place();
+			});
+		}
 		if (!scrolling) scrolling = requestAnimationFrame(autoscroll);
 	});
 	bookmarksList.addEventListener('pointerup', (event) => {
@@ -6697,7 +6765,9 @@ function renderBookmarks() {
 				.closest('.bookmark')
 				?.querySelector('.bookmarkOpen')?.title
 		: null;
-	bookmarksList.replaceChildren(...bookmarks.map(bookmarkRow));
+	const fragment = document.createDocumentFragment();
+	for (const entry of bookmarks) fragment.append(bookmarkRow(entry));
+	bookmarksList.replaceChildren(fragment);
 	if (focused)
 		[...bookmarksList.querySelectorAll('.bookmarkOpen')]
 			.find((button) => button.title === focused)
@@ -7724,10 +7794,17 @@ function buildFilterEditor(initial) {
 		for (let i = 1; i <= lines; i++) nums += `${i}\n`;
 		gutter.textContent = nums;
 	};
+	let scrollRaf = 0;
 	const scroll = () => {
-		pre.scrollTop = input.scrollTop;
-		pre.scrollLeft = input.scrollLeft;
-		gutter.scrollTop = input.scrollTop;
+		if (scrollRaf) return;
+		scrollRaf = requestAnimationFrame(() => {
+			scrollRaf = 0;
+			const top = input.scrollTop;
+			const left = input.scrollLeft;
+			pre.scrollTop = top;
+			pre.scrollLeft = left;
+			gutter.scrollTop = top;
+		});
 	};
 	input.addEventListener('input', sync);
 	input.addEventListener('scroll', scroll);
@@ -8454,13 +8531,16 @@ function popover(
 	{ onClose = null, onOutside = null, place = null } = {},
 ) {
 	let anchor = null;
+	let resizeRaf = 0;
 	const isOpen = () => !panel.classList.contains('hidden');
-	const position = () => {
-		const rect = anchor.getBoundingClientRect();
+	const position = (preReadRect = null) => {
+		const rect = preReadRect || anchor.getBoundingClientRect();
 		if (place) return place(rect);
-		panel.style.top = `${Math.round(rect.bottom + 4)}px`;
-		panel.style.left = 'auto';
-		panel.style.right = `${Math.max(8, Math.round(innerWidth - rect.right))}px`;
+		const nextTop = `${Math.round(rect.bottom + 4)}px`;
+		const nextRight = `${Math.max(8, Math.round(innerWidth - rect.right))}px`;
+		if (panel.style.top !== nextTop) panel.style.top = nextTop;
+		if (panel.style.left !== 'auto') panel.style.left = 'auto';
+		if (panel.style.right !== nextRight) panel.style.right = nextRight;
 	};
 	const self = { panel, scrim, onOutside, isOpen };
 	self.open = (button) => {
@@ -8471,18 +8551,22 @@ function popover(
 		const at = popoverStack.indexOf(self);
 		if (at >= 0) popoverStack.splice(at, 1);
 		popoverStack.push(self);
+		// Read anchor geometry before mutating panel/scrim styles to avoid forced reflows
+		const rect = button.getBoundingClientRect();
 		// over a settings dialog open under it too (an extension's shortcut
 		// or action.openPopup() while the Extensions page shows), which made
 		// everything else inert
 		const z =
 			(shieldsPageOpen() ? POPOVER_OVER_DIALOG_Z : POPOVER_Z) +
 			3 * (popoverStack.length - 1);
-		scrim.style.zIndex = String(z);
-		panel.style.zIndex = String(z + 1);
+		const zStr = String(z);
+		const zPanelStr = String(z + 1);
+		if (scrim.style.zIndex !== zStr) scrim.style.zIndex = zStr;
+		if (panel.style.zIndex !== zPanelStr) panel.style.zIndex = zPanelStr;
 		scrim.inert = false;
 		panel.inert = false;
 		panel.classList.remove('hidden');
-		position();
+		position(rect);
 		panel.setAttribute('aria-hidden', 'false');
 		scrim.classList.remove('hidden');
 		button.setAttribute('aria-expanded', 'true');
@@ -8511,7 +8595,11 @@ function popover(
 		under.dispatchEvent(new MouseEvent('contextmenu', event));
 	});
 	addEventListener('resize', () => {
-		if (isOpen()) position();
+		if (!isOpen() || resizeRaf) return;
+		resizeRaf = requestAnimationFrame(() => {
+			resizeRaf = 0;
+			if (isOpen()) position();
+		});
 	});
 	if (!popoversHeard) {
 		// (made with the first popover, after the submenus' keys: Escape
@@ -8701,16 +8789,19 @@ function openSubmenu(owner) {
 	closeSubmenu();
 	const build = submenuBuilders.get(owner);
 	if (!build || owner.disabled) return;
+	const parent = owner.closest('.popover');
+	// Read owner rect before mutating submenu DOM to avoid extra forced reflow
+	const ownerBox = owner.getBoundingClientRect();
 	subMenuOwner = owner;
 	owner.setAttribute('aria-expanded', 'true');
 	subMenu.replaceChildren(...build());
-	const parent = owner.closest('.popover');
 	// in front of its menu, under a popover in front of that one
-	subMenu.style.zIndex = String((Number(parent?.style.zIndex) || 61) + 1);
+	const nextZ = String((Number(parent?.style.zIndex) || 61) + 1);
+	if (subMenu.style.zIndex !== nextZ) subMenu.style.zIndex = nextZ;
 	subMenu.inert = false;
 	subMenu.classList.remove('hidden');
 	subMenu.setAttribute('aria-hidden', 'false');
-	placeSubmenu();
+	placeSubmenu(ownerBox);
 	if (parent) {
 		watchSubmenuParent(parent);
 		subMenuParent.observe(parent, {
@@ -8720,11 +8811,24 @@ function openSubmenu(owner) {
 	}
 }
 
+const subMenuSizeCache = new WeakMap();
+addEventListener('resize', () => {
+	// Clear cached submenu sizes on viewport resize
+	if (subMenuOwner) subMenuSizeCache.delete(subMenuOwner);
+});
+
 /** beside its item, on the side with room; under it where neither side has room (a phone) */
-function placeSubmenu() {
-	const box = subMenuOwner.getBoundingClientRect();
-	const width = subMenu.offsetWidth;
-	const height = subMenu.offsetHeight;
+function placeSubmenu(preReadBox = null, forceMeasure = false) {
+	const box = preReadBox || subMenuOwner.getBoundingClientRect();
+	let size =
+		!forceMeasure && subMenuOwner ? subMenuSizeCache.get(subMenuOwner) : null;
+	if (!size) {
+		const subRect = subMenu.getBoundingClientRect();
+		size = { width: subRect.width, height: subRect.height };
+		if (subMenuOwner && size.width > 0 && size.height > 0)
+			subMenuSizeCache.set(subMenuOwner, size);
+	}
+	const { width, height } = size;
 	let left = box.right;
 	let top = box.top - 6;
 	if (box.right + width + 8 > innerWidth) left = box.left - width;
@@ -8732,9 +8836,11 @@ function placeSubmenu() {
 		left = Math.min(innerWidth - width - 8, box.right - width);
 		top = box.bottom + 2;
 	}
-	subMenu.style.right = 'auto';
-	subMenu.style.left = `${Math.round(Math.max(8, left))}px`;
-	subMenu.style.top = `${Math.round(Math.max(8, Math.min(innerHeight - height - 8, top)))}px`;
+	const nextLeft = `${Math.round(Math.max(8, left))}px`;
+	const nextTop = `${Math.round(Math.max(8, Math.min(innerHeight - height - 8, top)))}px`;
+	if (subMenu.style.right !== 'auto') subMenu.style.right = 'auto';
+	if (subMenu.style.left !== nextLeft) subMenu.style.left = nextLeft;
+	if (subMenu.style.top !== nextTop) subMenu.style.top = nextTop;
 }
 
 /** its rows made again (what they show changed), the focus kept on the same row */
@@ -8743,7 +8849,7 @@ function refreshSubmenu() {
 	const rows = submenuRows();
 	const at = rows.indexOf(document.activeElement);
 	subMenu.replaceChildren(...submenuBuilders.get(subMenuOwner)());
-	placeSubmenu();
+	placeSubmenu(null, true);
 	if (at >= 0) submenuRows()[Math.min(at, submenuRows().length - 1)]?.focus();
 }
 
@@ -8933,13 +9039,27 @@ async function offlineWithRelay() {
 // has the theme picker, and About shows the proxy's build. The home Settings
 // tab opens the same menu beside the home Customize tab.
 const menuPanel = $('pmMenu');
+let cachedMenuSig = '';
+let cachedMenuHeight = 0;
+addEventListener('resize', () => {
+	cachedMenuSig = '';
+	cachedMenuHeight = 0;
+});
 const menuPopover = popover(menuPanel, $('menuScrim'), {
 	onClose: () => closeSubmenu(),
 	// The homepage Settings button is near the bottom on short phones. Open
 	// above it if the menu cannot fit below, without changing the browser's
 	// hamburger, which opens downward from its top bar.
 	place(rect) {
-		const height = menuPanel.offsetHeight;
+		let sig = '';
+		for (const child of menuPanel.children)
+			sig += child.hidden || child.classList.contains('hidden') ? '0' : '1';
+		let height = cachedMenuHeight;
+		if (!height || sig !== cachedMenuSig) {
+			height = menuPanel.offsetHeight;
+			cachedMenuSig = sig;
+			cachedMenuHeight = height;
+		}
 		const below = rect.bottom + 4;
 		const top =
 			below + height <= innerHeight - 8
@@ -8948,9 +9068,11 @@ const menuPopover = popover(menuPanel, $('menuScrim'), {
 						8,
 						Math.min(rect.top - height - 4, innerHeight - height - 8),
 					);
-		menuPanel.style.top = `${Math.round(top)}px`;
-		menuPanel.style.left = 'auto';
-		menuPanel.style.right = `${Math.max(8, Math.round(innerWidth - rect.right))}px`;
+		const nextTop = `${Math.round(top)}px`;
+		const nextRight = `${Math.max(8, Math.round(innerWidth - rect.right))}px`;
+		if (menuPanel.style.top !== nextTop) menuPanel.style.top = nextTop;
+		if (menuPanel.style.left !== 'auto') menuPanel.style.left = 'auto';
+		if (menuPanel.style.right !== nextRight) menuPanel.style.right = nextRight;
 	},
 });
 const menuFullscreen = $('menuFullscreen');

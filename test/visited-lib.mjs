@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../dist/stomp-driver.mjs';
 import { CHROME, sleep } from './lib.mjs';
 
 /** the pixels of a PNG screenshot (8 bit RGB or RGBA, not interlaced) */

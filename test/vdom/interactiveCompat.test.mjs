@@ -359,6 +359,7 @@ test('PowerMouse UI: hover-expanding submenus, diagonal-path grace, CSS highligh
 		'clearTimeout',
 		'innerWidth',
 		'innerHeight',
+		'addEventListener',
 		`${submenuCode}
 		return { subMenu, submenuItem, openSubmenu, closeSubmenu, getOwner: () => subMenuOwner, isOpen: () => subMenuOpen() };`,
 	);
@@ -382,6 +383,7 @@ test('PowerMouse UI: hover-expanding submenus, diagonal-path grace, CSS highligh
 		},
 		1280,
 		720,
+		() => {},
 	);
 
 	api.submenuItem(ownerProxy, () => [proxySettings]);

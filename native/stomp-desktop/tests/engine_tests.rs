@@ -683,3 +683,74 @@ fn url_resolution_and_css_url_rewriting() {
     );
     assert!(rewritten.contains("https://example.com/static/img/bg.png"));
 }
+
+#[test]
+fn forms_hidden_checkbox_textarea_and_scrolled_hit_test() {
+    use stomp_desktop::layout::hit_test_scrolled;
+
+    let html = r#"<!DOCTYPE html>
+    <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 0; height: 1400px; }
+          .menu { display: flex; width: 200px; height: 100px; }
+          .spacer { height: 600px; }
+          .target { width: 200px; height: 50px; background: #336699; }
+          .bar { position: fixed; top: 0; left: 0; right: 0; height: 40px; z-index: 50; background: #111; }
+        </style>
+      </head>
+      <body>
+        <div id="hidden-menu" class="menu" hidden>Hidden Menu</div>
+        <div id="bar" class="bar" data-pm-action="pm:toolbar">Bar</div>
+        <div class="spacer">
+          <input id="cb" type="checkbox" checked data-pm-action="pm:toggle-shields" />
+          <input id="rb" type="radio" checked />
+          <textarea id="ta" style="width: 180px; height: 70px;">Hello multi-line textarea content for PowerMouse</textarea>
+        </div>
+        <div id="below" class="target">Scrolled Target</div>
+      </body>
+    </html>"#;
+
+    let dom = parse_html(html);
+    let hidden_id = dom.find_by_id("hidden-menu").unwrap();
+    let cb_id = dom.find_by_id("cb").unwrap();
+    let bar_id = dom.find_by_id("bar").unwrap();
+    assert_eq!(dom.element(cb_id).unwrap().pm_action(), Some("pm:toggle-shields"));
+    assert_eq!(dom.element(bar_id).unwrap().pm_action(), Some("pm:toolbar"));
+
+    let sheets: Vec<_> = dom
+        .extract_styles()
+        .into_iter()
+        .map(|(s, c)| parse_stylesheet(&c, s))
+        .collect();
+    let styles = resolve_styles_with_viewport(&dom, &sheets, None, 800.0, 600.0);
+
+    // hidden attribute must keep Display::None even when .menu sets display: flex.
+    assert_eq!(styles[&hidden_id].display, Display::None);
+
+    let root = layout_tree(&dom, &styles, 800.0, 600.0);
+    let dl = build_display_list(&root, 0.0, 0.0);
+
+    let has_checkbox = dl
+        .commands
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::Checkbox { checked: true, .. }));
+    let has_radio = dl
+        .commands
+        .iter()
+        .any(|c| matches!(c, DisplayCommand::Radio { checked: true, .. }));
+    assert!(has_checkbox, "expected Checkbox display command");
+    assert!(has_radio, "expected Radio display command");
+
+    let mut canvas = Canvas::new(800, 600, Color::WHITE);
+    canvas.paint_display_list(&dl);
+
+    // Fixed bar at y=20 wins even when scrolled by 500px.
+    let hit_bar = hit_test_scrolled(&root, 50.0, 20.0, 500.0).expect("hit bar");
+    assert!(hit_bar == bar_id || dom.get(hit_bar).parent == Some(bar_id));
+
+    // Scrolled target at document y=620 is at viewport y=120 when scroll_y=500.
+    let below_id = dom.find_by_id("below").unwrap();
+    let hit_below = hit_test_scrolled(&root, 50.0, 120.0, 500.0).expect("hit below");
+    assert!(hit_below == below_id || dom.get(hit_below).parent == Some(below_id));
+}

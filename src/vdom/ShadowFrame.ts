@@ -122,6 +122,7 @@ export interface ShadowNavigateInit {
 	body?: string;
 	headers?: Record<string, string>;
 	userInitiated?: boolean;
+	childFrame?: boolean;
 }
 
 export interface ShadowHistoryStack {
@@ -2742,7 +2743,12 @@ export class ShadowFrame {
 					const headers = contentType
 						? { 'content-type': contentType }
 						: undefined;
-					void this.fetchHtml(navUrl, { method, body, headers }).then((raw) => {
+					void this.fetchHtml(navUrl, {
+						method,
+						body,
+						headers,
+						childFrame: true,
+					}).then((raw) => {
 						if (this.disposed || !this.children.has(nodeId)) return;
 						const html =
 							typeof raw === 'string' ? raw : String(raw?.html ?? '');
@@ -2855,6 +2861,18 @@ export class ShadowFrame {
 				this.handleFetchBinaryResourceRequest(decoded.payload, (reply) =>
 					sendToChild(WIRE_OP.CUSTOM, reply),
 				);
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				(decoded.payload?.type === 'LOAD_STATE' ||
+					decoded.payload?.kind === 'LOAD_STATE') &&
+				decoded.payload?.loading === false
+			) {
+				this.sendToWorker(WIRE_OP.CUSTOM, {
+					kind: 'CHILD_FRAME_LOAD',
+					type: 'CHILD_FRAME_LOAD',
+					tabId: this.tabId,
+					nodeId,
+				});
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
 				decoded.payload?.kind === 'WINDOW_OPEN'
@@ -3042,7 +3060,7 @@ export class ShadowFrame {
 			return;
 		}
 		if (/^https?:/i.test(trimmed) && this.fetchHtml) {
-			void this.fetchHtml(trimmed)
+			void this.fetchHtml(trimmed, { childFrame: true })
 				.then((raw) => {
 					if (this.disposed || !this.children.has(nodeId)) return;
 					const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');

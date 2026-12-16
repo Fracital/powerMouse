@@ -913,24 +913,36 @@
 	// Chrome paints the installed app's title bar with the theme color.
 	// Use the toolbar color in the browser, and the page color at home.
 	const titleBar = document.querySelector('meta[name="theme-color"]');
-	function paintTitleBar() {
+	let lastTitleBarKey = '';
+	let titleBarRaf = 0;
+	function paintTitleBar(force = false) {
 		if (!titleBar) return;
 		const browser = document.getElementById('browser');
 		const bar =
 			root.classList.contains('opening') ||
 			(browser && !browser.classList.contains('hidden'));
+		const key = `${bar ? 1 : 0}:${applying}:${root.dataset.pmTheme ?? ''}:${root.hasAttribute('data-pm-custom') ? 1 : 0}`;
+		if (!force && key === lastTitleBarKey) return;
+		lastTitleBarKey = key;
 		const color = getComputedStyle(root)
 			.getPropertyValue(bar ? '--pm-toolbar' : '--pm-page')
 			.trim();
 		if (color && titleBar.content !== color) titleBar.content = color;
 	}
+	function schedulePaintTitleBar() {
+		if (titleBarRaf) return;
+		titleBarRaf = requestAnimationFrame(() => {
+			titleBarRaf = 0;
+			paintTitleBar();
+		});
+	}
 	addEventListener('DOMContentLoaded', () => {
 		const browser = document.getElementById('browser');
 		if (browser)
-			new MutationObserver(paintTitleBar).observe(browser, {
+			new MutationObserver(schedulePaintTitleBar).observe(browser, {
 				attributeFilter: ['class'],
 			});
-		paintTitleBar();
+		paintTitleBar(true);
 	});
 
 	// ---- the pages' mode ---------------------------------------------------

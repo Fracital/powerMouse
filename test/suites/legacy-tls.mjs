@@ -73,7 +73,7 @@ import { createServer as createHttps } from 'node:https';
 import { createServer as createNet, connect as netConnect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../../dist/stomp-driver.mjs';
 import { CHROME, done, launch, ok, OUT, PROXY } from '../lib.mjs';
 
 const NATIVE_MS = 10000;

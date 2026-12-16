@@ -2065,6 +2065,12 @@ const builds = [
 		platform: 'node',
 		outExtension: { '.js': '.mjs' },
 	},
+	{
+		entryPoints: { 'stomp-driver': 'src/cli/stompDriver.ts' },
+		format: 'esm',
+		platform: 'node',
+		outExtension: { '.js': '.mjs' },
+	},
 ];
 
 /**

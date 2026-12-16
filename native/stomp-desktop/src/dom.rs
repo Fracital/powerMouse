@@ -52,8 +52,27 @@ impl ElementData {
             .map(|(_, v)| v.as_str())
     }
 
+    pub fn has_attr(&self, name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        self.attrs.iter().any(|(k, _)| k == &lower)
+    }
+
+    pub fn pm_action(&self) -> Option<&str> {
+        self.attr("data-pm-action").filter(|s| !s.is_empty())
+    }
+
     pub fn has_class(&self, class_name: &str) -> bool {
         self.classes.iter().any(|c| c == class_name)
+    }
+
+    pub fn remove_attr(&mut self, name: &str) {
+        let lower = name.to_ascii_lowercase();
+        if lower == "id" {
+            self.id = None;
+        } else if lower == "class" {
+            self.classes.clear();
+        }
+        self.attrs.retain(|(k, _)| k != &lower);
     }
 
     pub fn set_attr(&mut self, name: &str, value: String) {
@@ -311,6 +330,17 @@ impl DomTree {
         self.find_first_tag(self.document(), "body")
     }
 
+    pub fn find_by_id(&self, id: &str) -> Option<NodeId> {
+        for node in &self.nodes {
+            if let NodeData::Element(ref el) = node.data {
+                if el.id.as_deref() == Some(id) {
+                    return Some(node.id);
+                }
+            }
+        }
+        None
+    }
+
     pub fn query_selector(&self, selector_list: &str) -> Option<NodeId> {
         self.query_selector_all(selector_list).into_iter().next()
     }
@@ -395,6 +425,13 @@ fn decode_entities(input: &str) -> String {
                     "larr" => Some("<-"),
                     "copy" => Some("(c)"),
                     "bull" => Some("*"),
+                    "hellip" => Some("..."),
+                    "middot" => Some("."),
+                    "lsquo" | "rsquo" => Some("'"),
+                    "ldquo" | "rdquo" => Some("\""),
+                    "ndash" | "mdash" => Some("-"),
+                    "laquo" => Some("<<"),
+                    "raquo" => Some(">>"),
                     _ => None,
                 };
                 if let Some(rep) = replacement {

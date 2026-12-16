@@ -2143,6 +2143,12 @@ function sanitizeEvalResult(val: unknown): unknown {
 const dialogDecoder = new TextDecoder();
 let cachedCanAtomicsWait: boolean | null = null;
 
+function isSharedArrayBuffer(val: unknown): val is SharedArrayBuffer {
+	return (
+		typeof SharedArrayBuffer === 'function' && val instanceof SharedArrayBuffer
+	);
+}
+
 function canAtomicsWait(): boolean {
 	if (cachedCanAtomicsWait !== null) return cachedCanAtomicsWait;
 	if (
@@ -2648,15 +2654,15 @@ export class VdomWorkerRuntime {
 				this.handleInit(msg);
 				break;
 			case 'SYNC_DIALOG_INIT':
-				if (msg.dialogBuffer instanceof SharedArrayBuffer) {
+				if (isSharedArrayBuffer(msg.dialogBuffer)) {
 					this.dialogBuffer = msg.dialogBuffer;
 				}
-				if (msg.syncLayoutBuffer instanceof SharedArrayBuffer) {
+				if (isSharedArrayBuffer(msg.syncLayoutBuffer)) {
 					this.syncLayoutBuffer = msg.syncLayoutBuffer;
 				}
 				break;
 			case 'SYNC_LAYOUT_INIT':
-				if (msg.syncLayoutBuffer instanceof SharedArrayBuffer) {
+				if (isSharedArrayBuffer(msg.syncLayoutBuffer)) {
 					this.syncLayoutBuffer = msg.syncLayoutBuffer;
 				}
 				break;
@@ -2696,10 +2702,9 @@ export class VdomWorkerRuntime {
 					url: typeof data.url === 'string' ? data.url : undefined,
 					instanceId:
 						typeof data.instanceId === 'string' ? data.instanceId : undefined,
-					syncLayoutBuffer:
-						data.syncLayoutBuffer instanceof SharedArrayBuffer
-							? data.syncLayoutBuffer
-							: undefined,
+					syncLayoutBuffer: isSharedArrayBuffer(data.syncLayoutBuffer)
+						? data.syncLayoutBuffer
+						: undefined,
 					html: typeof data.html === 'string' ? data.html : undefined,
 					origin: typeof data.origin === 'string' ? data.origin : undefined,
 					initialCookies:
@@ -3064,6 +3069,18 @@ export class VdomWorkerRuntime {
 			const navUrl = typeof data.url === 'string' ? data.url : '';
 			if (popupId && navUrl) {
 				this.domBridge?.notifyPopupNavigated?.(popupId, navUrl);
+			}
+			return;
+		}
+		if (customKind === 'CHILD_FRAME_LOAD') {
+			const nodeId = Number(data.nodeId);
+			if (Number.isFinite(nodeId) && this.doc) {
+				const iframeNode = this.doc.getNodeById(nodeId);
+				if (iframeNode instanceof VirtualElement) {
+					iframeNode.dispatchEvent(
+						new VirtualEvent('load', { bubbles: false, cancelable: false }),
+					);
+				}
 			}
 			return;
 		}
@@ -3868,10 +3885,10 @@ export class VdomWorkerRuntime {
 				: {}),
 			...(msg.screen !== undefined ? { screen: msg.screen } : {}),
 		};
-		if (msg.dialogBuffer instanceof SharedArrayBuffer) {
+		if (isSharedArrayBuffer(msg.dialogBuffer)) {
 			this.dialogBuffer = msg.dialogBuffer;
 		}
-		if (msg.syncLayoutBuffer instanceof SharedArrayBuffer) {
+		if (isSharedArrayBuffer(msg.syncLayoutBuffer)) {
 			this.syncLayoutBuffer = msg.syncLayoutBuffer;
 		}
 
@@ -4898,6 +4915,11 @@ export class VdomWorkerRuntime {
 				const prevSheetId = this.styleSheetIds.get(linkEl.nodeId);
 				if (prevSheetId !== undefined) {
 					this.styleEngine.removeStylesheet(prevSheetId);
+					this.pushMutation({
+						op: MUTATION_OP.SET_SHEET,
+						sheetId: prevSheetId,
+						cssText: '',
+					});
 				}
 				const { sheetId } = this.styleEngine.addStylesheet(cssText, {
 					baseUrl: resolvedUrl,
@@ -5606,6 +5628,11 @@ export class VdomWorkerRuntime {
 				if (removedSheetId !== undefined) {
 					this.styleEngine?.removeStylesheet(removedSheetId);
 					this.styleSheetIds.delete(ev.childId);
+					this.pushMutation({
+						op: MUTATION_OP.SET_SHEET,
+						sheetId: removedSheetId,
+						cssText: '',
+					});
 				}
 				this.loadedLinkUrls.delete(ev.childId);
 				this.transferredCanvases.delete(ev.childId);
@@ -5719,12 +5746,40 @@ export class VdomWorkerRuntime {
 
 	private syncStyleElement(styleEl: VirtualElement): void {
 		if (!this.styleEngine || !this.mutationRing) return;
-		const css = styleEl.textContent;
-		if (!css.trim()) return;
-
+		let ancestor: VirtualNode | null = styleEl.parentNode;
+		let inert = false;
+		while (ancestor) {
+			if (
+				ancestor instanceof VirtualElement &&
+				(ancestor.localName === 'noscript' || ancestor.localName === 'template')
+			) {
+				inert = true;
+				break;
+			}
+			ancestor = ancestor.parentNode;
+		}
+		const css = inert ? '' : styleEl.textContent;
 		const prevSheetId = this.styleSheetIds.get(styleEl.nodeId);
+		if (!css.trim()) {
+			if (prevSheetId !== undefined) {
+				this.styleEngine.removeStylesheet(prevSheetId);
+				this.styleSheetIds.delete(styleEl.nodeId);
+				this.pushMutation({
+					op: MUTATION_OP.SET_SHEET,
+					sheetId: prevSheetId,
+					cssText: '',
+				});
+			}
+			return;
+		}
+
 		if (prevSheetId !== undefined) {
 			this.styleEngine.removeStylesheet(prevSheetId);
+			this.pushMutation({
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: prevSheetId,
+				cssText: '',
+			});
 		}
 		const { sheetId } = this.styleEngine.addStylesheet(css, {
 			baseUrl: this.url,

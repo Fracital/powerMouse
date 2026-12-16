@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../dist/stomp-driver.mjs';
 import {
 	activeFrame,
 	CHROME,

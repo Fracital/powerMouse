@@ -25,7 +25,7 @@ import { createHash, verify } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../../dist/stomp-driver.mjs';
 import {
 	CHROME,
 	done,

@@ -283,6 +283,7 @@ pub struct ComputedStyle {
     pub min_width: Length,
     pub min_height: Length,
     pub max_width: Length,
+    pub max_height: Length,
     pub margin: EdgeLengths,
     pub padding: EdgeSizes,
     pub border_width: EdgeSizes,
@@ -348,6 +349,7 @@ impl Default for ComputedStyle {
             min_width: Length::Px(0.0),
             min_height: Length::Px(0.0),
             max_width: Length::Auto,
+            max_height: Length::Auto,
             margin: EdgeLengths::zero(),
             padding: EdgeSizes::default(),
             border_width: EdgeSizes::default(),
@@ -415,6 +417,8 @@ pub struct SimpleSelector {
     pub never_matches: bool,
     pub require_hover: bool,
     pub require_focus: bool,
+    pub require_checked: bool,
+    pub require_disabled: bool,
     pub not_classes: Vec<String>,
 }
 
@@ -425,7 +429,9 @@ impl SimpleSelector {
             + self.attrs.len() as u32
             + if self.is_root { 1 } else { 0 }
             + if self.require_hover { 1 } else { 0 }
-            + if self.require_focus { 1 } else { 0 };
+            + if self.require_focus { 1 } else { 0 }
+            + if self.require_checked { 1 } else { 0 }
+            + if self.require_disabled { 1 } else { 0 };
         let tag = if self.tag.is_some() { 1 } else { 0 };
         Specificity(id, classes, tag)
     }
@@ -454,6 +460,12 @@ impl SimpleSelector {
 
     fn matches_element_static(&self, el: &ElementData) -> bool {
         if self.never_matches {
+            return false;
+        }
+        if self.require_checked && !el.has_attr("checked") {
+            return false;
+        }
+        if self.require_disabled && !el.has_attr("disabled") {
             return false;
         }
         if self.is_root && el.tag != "html" {
@@ -715,6 +727,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
             never_matches: false,
             require_hover: false,
             require_focus: false,
+            require_checked: false,
+            require_disabled: false,
             not_classes: Vec::new(),
         });
     }
@@ -727,6 +741,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
     let mut never_matches = false;
     let mut require_hover = false;
     let mut require_focus = false;
+    let mut require_checked = false;
+    let mut require_disabled = false;
     let mut not_classes = Vec::new();
 
     let bytes = token.as_bytes();
@@ -834,6 +850,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
                         "root" => is_root = true,
                         "hover" => require_hover = true,
                         "focus" | "focus-visible" => require_focus = true,
+                        "checked" => require_checked = true,
+                        "disabled" => require_disabled = true,
                         "not" => {
                             if let Some(ref inner) = arg {
                                 if let Some(cls) = inner.strip_prefix('.') {
@@ -842,8 +860,7 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
                             }
                         }
                         // Other interactive / structural pseudo-classes do not match static resting state.
-                        "active" | "focus-within" | "checked" | "disabled" | "is" | "where"
-                        | "has" | "empty" => {
+                        "active" | "focus-within" | "is" | "where" | "has" | "empty" => {
                             never_matches = true;
                         }
                         _ => {}
@@ -878,6 +895,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
         && !never_matches
         && !require_hover
         && !require_focus
+        && !require_checked
+        && !require_disabled
     {
         None
     } else {
@@ -891,6 +910,8 @@ fn parse_simple_selector(token: &str) -> Option<SimpleSelector> {
             never_matches,
             require_hover,
             require_focus,
+            require_checked,
+            require_disabled,
             not_classes,
         })
     }
@@ -1686,7 +1707,7 @@ fn user_agent_defaults(el: &ElementData, style: &mut ComputedStyle) {
         | "label" => {
             style.display = Display::Inline;
         }
-        "button" | "input" | "img" | "svg" => {
+        "button" | "input" | "textarea" | "select" | "img" | "svg" => {
             style.display = Display::InlineBlock;
         }
         _ => {
@@ -1824,9 +1845,57 @@ fn user_agent_defaults(el: &ElementData, style: &mut ComputedStyle) {
             style.color = Color::rgb(76, 169, 251);
         }
         "input" => {
+            let ty = el.attr("type").unwrap_or("text").to_ascii_lowercase();
+            if ty == "hidden" {
+                style.display = Display::None;
+            } else if ty == "checkbox" || ty == "radio" {
+                style.box_sizing = BoxSizing::BorderBox;
+                style.width = Length::Px(16.0);
+                style.height = Length::Px(16.0);
+                style.background_color = Color::TRANSPARENT;
+            } else {
+                style.box_sizing = BoxSizing::BorderBox;
+                style.background_color = Color::WHITE;
+                style.color = Color::rgb(73, 80, 87);
+            }
+        }
+        "textarea" => {
             style.box_sizing = BoxSizing::BorderBox;
             style.background_color = Color::WHITE;
             style.color = Color::rgb(73, 80, 87);
+            style.border_width = EdgeSizes {
+                top: 1.0,
+                right: 1.0,
+                bottom: 1.0,
+                left: 1.0,
+            };
+            style.border_color = Color::rgb(136, 136, 136);
+            style.padding = EdgeSizes {
+                top: 6.0,
+                right: 8.0,
+                bottom: 6.0,
+                left: 8.0,
+            };
+            style.border_radius = 4.0;
+        }
+        "select" => {
+            style.box_sizing = BoxSizing::BorderBox;
+            style.background_color = Color::rgb(37, 37, 39);
+            style.color = Color::WHITE;
+            style.border_width = EdgeSizes {
+                top: 1.0,
+                right: 1.0,
+                bottom: 1.0,
+                left: 1.0,
+            };
+            style.border_color = Color::rgb(70, 70, 73);
+            style.padding = EdgeSizes {
+                top: 4.0,
+                right: 8.0,
+                bottom: 4.0,
+                left: 8.0,
+            };
+            style.border_radius = 4.0;
         }
         "button" => {
             style.box_sizing = BoxSizing::BorderBox;
@@ -1973,7 +2042,8 @@ fn apply_declaration(
         }
         "overflow" | "overflow-x" | "overflow-y" => {
             let lower = v.to_ascii_lowercase();
-            style.overflow_hidden = lower == "hidden" || lower == "clip";
+            style.overflow_hidden =
+                matches!(lower.as_str(), "hidden" | "clip" | "auto" | "scroll");
         }
         "box-shadow" => {
             style.box_shadow = parse_box_shadow(v, style.font_size, vp_w, vp_h);
@@ -2114,6 +2184,11 @@ fn apply_declaration(
                 style.max_width = l;
             }
         }
+        "max-height" => {
+            if let Some(l) = parse_length(v) {
+                style.max_height = l;
+            }
+        }
         "margin" => {
             if let Some(m) = parse_edge_lengths(v) {
                 style.margin = m;
@@ -2250,7 +2325,9 @@ fn apply_declaration(
             }
         }
         "border-color" => {
-            if let Some(col) = parse_color(v) {
+            if v.eq_ignore_ascii_case("currentcolor") {
+                style.border_color = style.color;
+            } else if let Some(col) = parse_color(v) {
                 style.border_color = col;
             }
         }
@@ -2554,6 +2631,9 @@ fn resolve_node(
                 if !decl.name.starts_with("--") {
                     apply_declaration(&mut style, parent_style, decl, vp_w, vp_h);
                 }
+            }
+            if el.has_attr("hidden") && !inline_decls.iter().any(|d| d.name == "display") {
+                style.display = Display::None;
             }
         }
     }

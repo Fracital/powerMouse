@@ -73,6 +73,117 @@ const nativeRequestMethod = Reflect.getOwnPropertyDescriptor(
 	'method',
 )!.get!;
 const nativeRequestArrayBuffer = Request.prototype.arrayBuffer;
+const nativeResponseArrayBuffer = Response.prototype.arrayBuffer;
+const NativeReadableStream =
+	typeof globalThis.ReadableStream === 'function'
+		? globalThis.ReadableStream
+		: null;
+let requestStreamsSupported: boolean | null = null;
+
+/**
+ * Whether `value` is a ReadableStream (same-realm or cross-realm).
+ */
+export function isReadableStream(value: unknown): value is ReadableStream {
+	if (typeof value !== 'object' || value === null) return false;
+	if (NativeReadableStream && value instanceof NativeReadableStream)
+		return true;
+	return (
+		typeof (value as { getReader?: unknown }).getReader === 'function' &&
+		typeof (value as { locked?: unknown }).locked === 'boolean'
+	);
+}
+
+/**
+ * Feature-detect whether this engine supports uploading a ReadableStream body
+ * in Request/fetch. WebKit (Safari / WebKitGTK) rejects ReadableStream uploads
+ * with NotSupportedError; Firefox either lacks Request.prototype.body or does
+ * not read duplex.
+ */
+function supportsRequestStreams(): boolean {
+	if (requestStreamsSupported !== null) return requestStreamsSupported;
+	if (!NativeReadableStream || !nativeRequestBody) {
+		requestStreamsSupported = false;
+		return false;
+	}
+	try {
+		let duplexAccessed = false;
+		const hasContentType = new Request('https://a.invalid', {
+			method: 'POST',
+			body: new NativeReadableStream(),
+			get duplex() {
+				duplexAccessed = true;
+				return 'half';
+			},
+		} as RequestInit).headers.has('Content-Type');
+		requestStreamsSupported = duplexAccessed && !hasContentType;
+	} catch {
+		requestStreamsSupported = false;
+	}
+	return requestStreamsSupported;
+}
+
+/**
+ * Buffer a ReadableStream into a contiguous Uint8Array so engines without
+ * stream-upload support (WebKit / Safari) can send the payload bytes.
+ */
+export async function materializeReadableStream(
+	stream: ReadableStream,
+): Promise<Uint8Array<ArrayBuffer>> {
+	if (NativeReadableStream && stream instanceof NativeReadableStream) {
+		const buf = (await Reflect.apply(
+			nativeResponseArrayBuffer,
+			new Response(stream),
+			[],
+		)) as ArrayBuffer;
+		return new Uint8Array(buf);
+	}
+	const reader = stream.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		if (value instanceof Uint8Array) {
+			chunks.push(value);
+			total += value.byteLength;
+		} else if (value instanceof ArrayBuffer) {
+			const u8 = new Uint8Array(value);
+			chunks.push(u8);
+			total += u8.byteLength;
+		} else if (ArrayBuffer.isView(value)) {
+			const u8 = new Uint8Array(
+				value.buffer,
+				value.byteOffset,
+				value.byteLength,
+			);
+			chunks.push(u8);
+			total += u8.byteLength;
+		} else if (typeof value === 'string') {
+			const u8 = new TextEncoder().encode(value);
+			chunks.push(u8);
+			total += u8.byteLength;
+		}
+	}
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return out;
+}
+
+/** Whether `error` is a WebKit/engine ReadableStream upload rejection. */
+export function isReadableStreamUploadError(error: unknown): boolean {
+	if (!error || typeof error !== 'object') return false;
+	const name = (error as { name?: unknown }).name;
+	const message = String((error as { message?: unknown }).message ?? '');
+	return (
+		(name === 'NotSupportedError' && /ReadableStream/i.test(message)) ||
+		/ReadableStream uploading is not supported/i.test(message)
+	);
+}
+
 /** what of a Request an init carries, but its body (bytesInit) */
 const INIT_MEMBERS = [
 	'method',
@@ -95,6 +206,21 @@ async function bytesInit(request: Request): Promise<RequestInit> {
 	};
 	for (const key of INIT_MEMBERS)
 		init[key] = (request as unknown as Record<string, unknown>)[key];
+	return init;
+}
+
+/** Materialize a Request or RequestInit with a ReadableStream body into bytes. */
+export async function materializeRequestInit(
+	init: Request | RequestInit | undefined,
+): Promise<RequestInit | undefined> {
+	if (!init) return init;
+	if (isRequest(init)) return await bytesInit(init);
+	if (isReadableStream(init.body)) {
+		return {
+			...init,
+			body: await materializeReadableStream(init.body),
+		};
+	}
 	return init;
 }
 /**
@@ -695,8 +821,22 @@ export default class FetchModule extends Module<Client> {
 				// fetch(request, init) is a fetch of `new Request(request, init)`:
 				// what the init names replaces the request's (its method, body,
 				// headers, signal), which reading the request alone would drop
-				if (request && args[1] !== undefined && args[1] !== null)
-					request = new PageRequest(request, args[1]);
+				if (request && args[1] !== undefined && args[1] !== null) {
+					let overrideInit = args[1];
+					if (
+						!supportsRequestStreams() &&
+						typeof overrideInit === 'object' &&
+						isReadableStream((overrideInit as RequestInit).body)
+					) {
+						overrideInit = {
+							...overrideInit,
+							body: await materializeReadableStream(
+								(overrideInit as RequestInit).body as ReadableStream,
+							),
+						};
+					}
+					request = new PageRequest(request, overrideInit);
+				}
 				if (request) {
 					url = new URL(Reflect.apply(nativeRequestURL, request, []) as string);
 					init = request;
@@ -768,16 +908,17 @@ export default class FetchModule extends Module<Client> {
 				// a stream, which a no-cors or keepalive request may not have
 				// (natively its body keeps its bytes, and goes): such a body goes
 				// as its bytes (npr.org's GeoEdge reports, a no-cors POST Request);
-				// a realm with no request streams hands on no stream. Nor does it
-				// read a body off a Request given as the init (Firefox has no
-				// Request.prototype.body), so there every Request that may have
-				// one goes as its bytes: fetch(new Request(url, { method: 'POST',
-				// body })) otherwise went out empty, and Google's sign-in lookup
-				// got 400 and showed "Something went wrong" (since 12bcf25fa)
+				// WebKit (Safari / WebKitGTK) rejects all ReadableStream uploads
+				// with NotSupportedError (e.g. Google's POST batchexecute), and
+				// Firefox lacks Request.prototype.body, so on engines without
+				// stream-upload support every Request with a body or init with a
+				// ReadableStream body is materialized to bytes first.
+				const streamUploadUnsupported = !supportsRequestStreams();
 				if (
 					isRequest(init) &&
 					(nativeRequestBody
-						? (mode === 'no-cors' ||
+						? (streamUploadUnsupported ||
+								mode === 'no-cors' ||
 								Reflect.apply(nativeRequestKeepalive, init, [])) &&
 							Reflect.apply(nativeRequestBody, init, []) !== null
 						: !/^(?:GET|HEAD)$/.test(
@@ -785,6 +926,11 @@ export default class FetchModule extends Module<Client> {
 							))
 				)
 					init = await bytesInit(init);
+				else if (streamUploadUnsupported && init && isReadableStream(init.body))
+					init = {
+						...init,
+						body: await materializeReadableStream(init.body),
+					};
 				if (signal && aborted !== null) {
 					const id = aborted;
 					if (signal.aborted) client.abortRequest(id);
@@ -796,10 +942,20 @@ export default class FetchModule extends Module<Client> {
 				// [input, init]
 				// through a controlled realm (this one, or an ancestor when this
 				// document is one no service worker controls)
-				const res = await client.routedFetch(
-					routeXHR(new StompURL(url, client.url)),
-					init,
-				);
+				const routedUrl = routeXHR(new StompURL(url, client.url));
+				let res: Response;
+				try {
+					res = await client.routedFetch(routedUrl, init);
+				} catch (error) {
+					if (
+						!isReadableStreamUploadError(error) ||
+						(!isRequest(init) && !isReadableStream(init?.body))
+					)
+						throw error;
+					requestStreamsSupported = false;
+					init = (await materializeRequestInit(init)) as RequestInit;
+					res = await client.routedFetch(routedUrl, init);
+				}
 				// the response may have set cookies: document.cookie reads fresh,
 				// here and, for the sites it set them for, in every document
 				client.notifyResponse(jarChanges(res));

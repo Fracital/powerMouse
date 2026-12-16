@@ -26,7 +26,7 @@
 //
 // The popup blocker is on (Playwright turns it off by default), so a popup
 // with no activation is refused as for a user.
-import { chromium } from 'playwright-core';
+import { stompChromium as chromium } from '../../dist/stomp-driver.mjs';
 import {
 	CHROME,
 	done,

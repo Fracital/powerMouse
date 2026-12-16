@@ -3730,6 +3730,73 @@ export function installWorkerDomGlobals(
 			}
 			const policy = computeIFramePolicy(el);
 			const childTarget: Record<string, unknown> = {};
+			const builtinGlobalNames = [
+				'Object',
+				'Function',
+				'Array',
+				'String',
+				'Number',
+				'Boolean',
+				'Symbol',
+				'BigInt',
+				'Math',
+				'Date',
+				'RegExp',
+				'Error',
+				'TypeError',
+				'RangeError',
+				'SyntaxError',
+				'ReferenceError',
+				'URIError',
+				'EvalError',
+				'AggregateError',
+				'Promise',
+				'Proxy',
+				'Reflect',
+				'JSON',
+				'Intl',
+				'Map',
+				'Set',
+				'WeakMap',
+				'WeakSet',
+				'ArrayBuffer',
+				'DataView',
+				'Int8Array',
+				'Uint8Array',
+				'Uint8ClampedArray',
+				'Int16Array',
+				'Uint16Array',
+				'Int32Array',
+				'Uint32Array',
+				'Float32Array',
+				'Float64Array',
+				'BigInt64Array',
+				'BigUint64Array',
+				'WebAssembly',
+				'eval',
+				'isNaN',
+				'isFinite',
+				'parseInt',
+				'parseFloat',
+				'decodeURI',
+				'decodeURIComponent',
+				'encodeURI',
+				'encodeURIComponent',
+				'escape',
+				'unescape',
+				'Infinity',
+				'NaN',
+				'undefined',
+			] as const;
+			for (const gName of builtinGlobalNames) {
+				if (gName in target) {
+					childTarget[gName] = target[gName];
+				} else if (gName in globalThis) {
+					childTarget[gName] = (
+						globalThis as unknown as Record<string, unknown>
+					)[gName];
+				}
+			}
 			const childDoc = new VirtualDocument({ url: policy.effectiveUrl });
 			if (policy.hasSrcdoc) {
 				childDoc.parseHTML(policy.srcdoc);
