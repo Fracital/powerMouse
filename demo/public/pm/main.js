@@ -83,6 +83,7 @@ for (const option of transportSelect.options)
 const adblockToggle = $('adblock');
 const torToggle = $('tor');
 const javascriptToggle = $('javascript');
+const workerModeToggle = $('workerMode');
 const omni = $('omni');
 const mainForm = $('mainForm');
 // The home screen puts the caret in its address box, as Chrome's new tab
@@ -237,16 +238,28 @@ const JUST_CALL = DIALING_WANTED && !DIAL_FALLBACK;
 // the server's neutral scope for the mode and its call page's name
 // (STOMP_DIAL_DIRECTORY), unless the host named a call page itself
 const ENGINE_PARAM = new URLSearchParams(location.search).get('engine');
-const isShadowEngine = () =>
-	ENGINE_PARAM === 'shadow' ||
-	(ENGINE_PARAM !== 'iframe' &&
-		(CFG.renderMode === 'shadow' || controller?.renderMode === 'shadow'));
+const WORKER_MODE_KEY = 'pm:workerMode';
+function savedWorkerMode() {
+	try {
+		const raw = localStorage.getItem(WORKER_MODE_KEY);
+		if (raw === '1') return true;
+		if (raw === '0') return false;
+	} catch {}
+	return null;
+}
+const isShadowEngine = () => {
+	if (ENGINE_PARAM === 'shadow') return true;
+	if (ENGINE_PARAM === 'iframe') return false;
+	const saved = savedWorkerMode();
+	if (saved !== null) return saved;
+	return CFG.renderMode === 'shadow' || controller?.renderMode === 'shadow';
+};
 const DIAL = JUST_CALL && CFG.dial ? CFG.dial : null;
 if (DIAL && !ASSETS.callPage) ASSETS.callPage = DIAL.page;
 let ISOLATED =
 	!JUST_CALL &&
 	REMOTE_ISOLATION &&
-	!(ENGINE_PARAM === 'shadow' && !('proxyOrigin' in CFG));
+	!(isShadowEngine() && !('proxyOrigin' in CFG));
 // The Tor choice is for STomp's proxied traffic, not the host page. A
 // separate Wisp relay must route TCP through Tor; with no relay, a saved Tor
 // choice is an error rather than a silent direct connection. Tor mode is a
@@ -2120,9 +2133,9 @@ async function startController(name) {
 			// dialing's call page and calls exist for this
 			// controller only (justCallStomp)
 			...(JUST_CALL && { dialing: true }),
-			...(ENGINE_PARAM === 'shadow'
+			...(isShadowEngine()
 				? { renderMode: 'shadow' }
-				: ENGINE_PARAM === 'iframe'
+				: ENGINE_PARAM === 'iframe' || savedWorkerMode() === false
 					? { renderMode: 'iframe' }
 					: CFG.renderMode
 						? { renderMode: CFG.renderMode }
@@ -2548,6 +2561,11 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				void navigate(req.url, {
 					newTab: true,
 					...(transparent && { fromAd: true }),
+					...(req.popupId &&
+						adapter.shadow && {
+							openerFrame: adapter.shadow,
+							popupId: req.popupId,
+						}),
 				});
 			}
 		},
@@ -3717,6 +3735,8 @@ async function navigate(
 		tab: into = null,
 		fromAd = false,
 		userInitiated = false,
+		openerFrame = null,
+		popupId = '',
 	} = {},
 ) {
 	const typed = input.trim();
@@ -3760,6 +3780,18 @@ async function navigate(
 		} else showBrowser();
 	}
 	const tab = into ?? activeTab;
+	if (
+		openerFrame &&
+		popupId &&
+		typeof tab?.shadow?.attachOpener === 'function'
+	) {
+		tab.shadow.attachOpener(openerFrame, popupId, {
+			onClose: () => closeTab(tab),
+			onFocus: () => {
+				if (tabs.includes(tab)) activateTab(tab);
+			},
+		});
+	}
 	// the page the tab is on: what the bar shows once this navigation is
 	// over without committing (a navigation still on its way never committed)
 	const from = tab.goingTo ? tab.goingTo.from : normalizeUrl(shownUrl(tab));
@@ -5022,6 +5054,58 @@ javascriptToggle?.addEventListener('change', () => {
 		setGlobalShield({ blockScripts: !javascriptToggle.checked });
 	}
 });
+function switchWorkerMode(enable) {
+	if (workerModeToggle) {
+		workerModeToggle.disabled = true;
+		workerModeToggle.checked = !!enable;
+	}
+	try {
+		localStorage.setItem(WORKER_MODE_KEY, enable ? '1' : '0');
+	} catch {}
+	const fallbackTok =
+		!browser.classList.contains('hidden') && activeTab && !addressToken()
+			? entryToken(activeTab)
+			: '';
+	keepTabs();
+	closeSubmenu();
+	closePopovers();
+	for (const tab of [...tabs]) {
+		try {
+			tab.frame?.dispose?.();
+		} catch {}
+		try {
+			tab.frame?.element?.remove?.();
+		} catch {}
+		try {
+			tab.element?.remove?.();
+		} catch {}
+	}
+	tabs.length = 0;
+	activeTab = null;
+	closedTabs.length = 0;
+	try {
+		controller?.close?.();
+	} catch {}
+	if (torSession.release) {
+		torSession.release();
+		torSession.release = null;
+		torSession.lock = null;
+	}
+	const nextUrl = new URL(location.href);
+	if (enable) nextUrl.searchParams.set('engine', 'shadow');
+	else nextUrl.searchParams.delete('engine');
+	if (fallbackTok) {
+		const rawSearch = nextUrl.search.slice(1);
+		nextUrl.search = rawSearch ? `${rawSearch}&${fallbackTok}` : fallbackTok;
+	}
+	location.replace(nextUrl.href);
+}
+if (workerModeToggle) {
+	workerModeToggle.checked = isShadowEngine();
+	workerModeToggle.addEventListener('change', () => {
+		switchWorkerMode(workerModeToggle.checked);
+	});
+}
 $('proxyConnectionBtn')?.addEventListener('click', () => {
 	openShieldsPage('connection');
 });
@@ -8440,30 +8524,79 @@ function listenPopovers() {
 
 // A menu item's submenu (the menu's Proxy, Extensions and Themes, an
 // extension's site access and its own items' children): beside its item,
-// over the menu. A click on its item opens it and a second one closes it,
-// and the right arrow opens it; Escape and the left arrow close it (the
-// focus back on its item), as do another submenu's opening and its menu's
-// closing. The pointer passing over the menu's rows opens and closes
-// nothing, so the way from an item to its submenu may cross other rows.
-// Its keys come before the popovers' (registered first), so Escape closes
-// it alone.
+// over the menu. Hovering a submenu trigger (non-touch) opens its submenu
+// automatically, with ~220ms hover-intent / diagonal-path grace when moving
+// onto non-submenu sibling rows; moving into the submenu or another submenu
+// trigger cancels the close timer immediately. Click, touch, and keyboard
+// navigation (ArrowRight, ArrowLeft, Escape) are preserved.
 const subMenu = element('div', 'popover pmMenu extSubmenu hidden');
 subMenu.setAttribute('role', 'menu');
 subMenu.setAttribute('aria-hidden', 'true');
 document.body.append(subMenu);
 /** each submenu item's rows, made when it opens */
 const submenuBuilders = new WeakMap();
+const watchedSubmenuParents = new WeakSet();
+const SUBMENU_CLOSE_DELAY_MS = 220;
 let subMenuOwner = null;
+let subMenuCloseTimer = 0;
+let subMenuHoverPendingClick = null;
+let subMenuHoverOpenedAt = 0;
 const subMenuOpen = () => !subMenu.classList.contains('hidden');
 const submenuRows = () =>
 	[...subMenu.querySelectorAll('.pmMenuItem, .proxyMenuControl')].filter(
 		(item) => !item.disabled && !item.hidden,
 	);
+function cancelSubmenuClose() {
+	if (subMenuCloseTimer) {
+		clearTimeout(subMenuCloseTimer);
+		subMenuCloseTimer = 0;
+	}
+}
+function scheduleSubmenuClose() {
+	cancelSubmenuClose();
+	if (!subMenuOpen()) return;
+	subMenuCloseTimer = setTimeout(() => {
+		subMenuCloseTimer = 0;
+		if (!subMenuOpen()) return;
+		if (subMenu.contains(document.activeElement)) return;
+		try {
+			if (subMenu.matches(':hover') || subMenuOwner?.matches(':hover')) return;
+		} catch {}
+		closeSubmenu();
+	}, SUBMENU_CLOSE_DELAY_MS);
+}
+subMenu.addEventListener('pointerenter', (event) => {
+	if (event.pointerType === 'touch') return;
+	cancelSubmenuClose();
+});
+subMenu.addEventListener('pointerleave', (event) => {
+	if (event.pointerType === 'touch') return;
+	if (!subMenu.contains(document.activeElement)) scheduleSubmenuClose();
+});
 // its menu closing (a choice, Tab, a click outside) closes it too
 const subMenuParent = new MutationObserver(() => {
 	if (subMenuOwner?.closest('.popover')?.classList.contains('hidden'))
 		closeSubmenu();
 });
+
+function watchSubmenuParent(parent) {
+	if (!parent || watchedSubmenuParents.has(parent)) return;
+	watchedSubmenuParents.add(parent);
+	parent.addEventListener('pointerover', (event) => {
+		if (event.pointerType === 'touch' || !subMenuOpen()) return;
+		const row = event.target?.closest?.('.pmMenuItem, [role="menuitem"]');
+		if (!row || !parent.contains(row)) return;
+		if (submenuBuilders.has(row) || row === subMenuOwner) {
+			cancelSubmenuClose();
+			return;
+		}
+		if (!subMenu.contains(document.activeElement)) scheduleSubmenuClose();
+	});
+	parent.addEventListener('pointerleave', (event) => {
+		if (event.pointerType === 'touch' || !subMenuOpen()) return;
+		if (!subMenu.contains(document.activeElement)) scheduleSubmenuClose();
+	});
+}
 
 /** make `owner` a submenu's item: `build` gives the submenu's rows */
 function submenuItem(owner, build) {
@@ -8474,13 +8607,38 @@ function submenuItem(owner, build) {
 		'beforeend',
 		shieldIcon('submenuArrow', 'shieldsIcon pmSubmenuArrow'),
 	);
+	owner.addEventListener('pointerenter', (event) => {
+		if (event.pointerType === 'touch') return;
+		cancelSubmenuClose();
+		if (subMenuOwner !== owner || !subMenuOpen()) {
+			openSubmenu(owner);
+			subMenuHoverPendingClick = owner;
+			subMenuHoverOpenedAt = Date.now();
+		}
+	});
+	owner.addEventListener('pointerleave', (event) => {
+		if (event.pointerType === 'touch') return;
+		if (subMenuOwner === owner && subMenuOpen()) {
+			if (!subMenu.contains(document.activeElement)) scheduleSubmenuClose();
+		}
+	});
 	owner.addEventListener('click', () => {
+		if (
+			subMenuHoverPendingClick === owner &&
+			Date.now() - subMenuHoverOpenedAt < 600
+		) {
+			subMenuHoverPendingClick = null;
+			if (!subMenuOpen()) openSubmenu(owner);
+			return;
+		}
+		subMenuHoverPendingClick = null;
 		if (subMenuOwner === owner && subMenuOpen()) closeSubmenu();
 		else openSubmenu(owner);
 	});
 }
 
 function openSubmenu(owner) {
+	cancelSubmenuClose();
 	if (subMenuOwner === owner && subMenuOpen()) return;
 	closeSubmenu();
 	const build = submenuBuilders.get(owner);
@@ -8495,11 +8653,13 @@ function openSubmenu(owner) {
 	subMenu.classList.remove('hidden');
 	subMenu.setAttribute('aria-hidden', 'false');
 	placeSubmenu();
-	if (parent)
+	if (parent) {
+		watchSubmenuParent(parent);
 		subMenuParent.observe(parent, {
 			attributes: true,
 			attributeFilter: ['class'],
 		});
+	}
 }
 
 /** beside its item, on the side with room; under it where neither side has room (a phone) */
@@ -8530,6 +8690,9 @@ function refreshSubmenu() {
 }
 
 function closeSubmenu() {
+	cancelSubmenuClose();
+	subMenuHoverPendingClick = null;
+	subMenuHoverOpenedAt = 0;
 	if (!subMenuOpen()) return;
 	subMenuParent.disconnect();
 	const inside = subMenu.contains(document.activeElement);

@@ -3,6 +3,7 @@
 // Proxy compartment in Workers), content-hash compilation caching, virtualized
 // environment hooks, and zero side effects on module import.
 
+import { lowerCompartmentScript } from './compartmentLowerer';
 import {
 	RealmEnvironment,
 	type RealmEnvironmentOptions,
@@ -76,6 +77,8 @@ export interface StompRealmOptions extends RealmEnvironmentOptions {
 	maxCacheEntries?: number;
 	/** Allow classic compartment scripts and Function() bodies to run sloppy unless they opt into 'use strict'. Defaults to false. */
 	allowSloppyScripts?: boolean;
+	/** Enable static lexical pre-lowering in compartment mode to avoid `with(Proxy)` deopts. Defaults to true. */
+	prelowerCompartment?: boolean;
 }
 
 export interface StompRealmStats {
@@ -745,6 +748,7 @@ export function registerCompartmentStackSanitizer(
 }
 
 const PRELOWERED_COMPARTMENT_FNS = new WeakSet<object>();
+const PRELOWERED_COMPARTMENT_3ARG_FNS = new WeakSet<object>();
 
 const COMPARTMENT_FALLBACK_META = new WeakMap<
 	object,
@@ -2007,6 +2011,7 @@ export function createRealmBackend(
 	mode: IsolationMode = 'auto',
 	initialSandbox?: Record<string, unknown>,
 	allowSloppyScripts = false,
+	prelowerCompartment = true,
 ): RealmBackend {
 	const vm = tryGetNodeVM();
 	const resolvedMode: Exclude<IsolationMode, 'auto'> =
@@ -2213,10 +2218,54 @@ export function createRealmBackend(
 			}
 		});
 
+	const tryCompilePrelowered = (
+		code: string,
+		sloppy: boolean,
+	): object | null => {
+		if (!prelowerCompartment) return null;
+		const lowered = lowerCompartmentScript(code, { allowSloppy: sloppy });
+		if (!lowered.prelowered) return null;
+		try {
+			const fn = new Function(
+				'__stomp_env__',
+				'__stomp_this__',
+				'__stomp_lex__',
+				lowered.code,
+			);
+			PRELOWERED_COMPARTMENT_3ARG_FNS.add(fn);
+			return fn;
+		} catch (err) {
+			if (!sloppy && isStrictOnlySyntaxError(err)) {
+				return null;
+			}
+			throw err;
+		}
+	};
+
+	const runPrelowered3Arg = (fn: object): unknown =>
+		runWithSanitizer(() =>
+			(
+				fn as (
+					env: Record<string, unknown>,
+					normThis: (v: unknown) => unknown,
+					lex: Record<string, unknown>,
+				) => unknown
+			).call(
+				compartmentGlobal,
+				compartmentGlobal,
+				resolveCompartmentThis,
+				lexicalEnv,
+			),
+		);
+
 	const runCompartment = (
 		code: string,
 		forceStrict = !allowSloppyScripts,
 	): unknown => {
+		const preloweredFn = tryCompilePrelowered(code, !forceStrict);
+		if (preloweredFn) {
+			return runPrelowered3Arg(preloweredFn);
+		}
 		const transformed = transformClassicCompartmentScript(code, !forceStrict);
 		const runner = buildCompartmentRunner(transformed, forceStrict);
 		try {
@@ -2485,6 +2534,10 @@ export function createRealmBackend(
 				return fn;
 			}
 			const strict = !allowSloppyScripts;
+			const preloweredFn = tryCompilePrelowered(code, !strict);
+			if (preloweredFn) {
+				return preloweredFn;
+			}
 			const transformed = transformClassicCompartmentScript(code, !strict);
 			const runner = buildCompartmentRunner(transformed, strict);
 			if (strict) {
@@ -2493,6 +2546,9 @@ export function createRealmBackend(
 			return runner;
 		},
 		runCompiled(compiled: unknown): unknown {
+			if (PRELOWERED_COMPARTMENT_3ARG_FNS.has(compiled as object)) {
+				return runPrelowered3Arg(compiled as object);
+			}
 			if (PRELOWERED_COMPARTMENT_FNS.has(compiled as object)) {
 				return runWithSanitizer(() =>
 					(compiled as (s: Record<string, unknown>) => unknown).call(
@@ -2711,6 +2767,7 @@ export class StompRealm {
 			options.isolationMode ?? 'auto',
 			undefined,
 			options.allowSloppyScripts === true,
+			options.prelowerCompartment ?? true,
 		);
 		this.#compileRaw = this.#backend.compileRaw;
 		this.#runCompiled = this.#backend.runCompiled;

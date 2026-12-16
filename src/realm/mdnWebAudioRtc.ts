@@ -270,6 +270,17 @@ interface ParamAutomationEvent {
 
 const FLOAT32_MAX = 3.4028234663852886e38;
 
+let nextAudioContextId = 1;
+let nextAudioNodeId = 1;
+let nextAudioBufferId = 1;
+
+export interface VirtualAudioParamMutation {
+	value: number;
+	method: string;
+	time?: number;
+	timeConstant?: number;
+}
+
 export class VirtualAudioParam {
 	readonly defaultValue: number;
 	readonly minValue: number;
@@ -277,18 +288,26 @@ export class VirtualAudioParam {
 	#automationRate: VirtualAutomationRate;
 	#value: number;
 	#events: ParamAutomationEvent[] = [];
+	#onMutate?: (info: VirtualAudioParamMutation) => void;
 
 	constructor(
 		defaultValue: number,
 		minValue = -FLOAT32_MAX,
 		maxValue = FLOAT32_MAX,
 		automationRate: VirtualAutomationRate = 'a-rate',
+		onMutate?: (info: VirtualAudioParamMutation) => void,
 	) {
 		this.defaultValue = defaultValue;
 		this.minValue = minValue;
 		this.maxValue = maxValue;
 		this.#automationRate = automationRate;
 		this.#value = this.#clamp(defaultValue);
+		this.#onMutate = onMutate;
+	}
+
+	/** @internal */
+	_setOnMutate(onMutate?: (info: VirtualAudioParamMutation) => void): void {
+		this.#onMutate = onMutate;
 	}
 
 	get automationRate(): VirtualAutomationRate {
@@ -310,24 +329,37 @@ export class VirtualAudioParam {
 		const num = Number(next);
 		if (!Number.isFinite(num)) return;
 		this.#value = this.#clamp(num);
+		this.#onMutate?.({ value: this.#value, method: 'value' });
 	}
 
 	setValueAtTime(value: number, startTime: number): this {
 		this.#assertNonNegativeTime(startTime, 'startTime');
+		const clamped = this.#clamp(Number(value));
 		this.#insertEvent({
 			kind: 'setValue',
 			time: startTime,
-			value: this.#clamp(Number(value)),
+			value: clamped,
+		});
+		this.#onMutate?.({
+			value: clamped,
+			method: 'setValueAtTime',
+			time: startTime,
 		});
 		return this;
 	}
 
 	linearRampToValueAtTime(value: number, endTime: number): this {
 		this.#assertNonNegativeTime(endTime, 'endTime');
+		const clamped = this.#clamp(Number(value));
 		this.#insertEvent({
 			kind: 'linearRamp',
 			time: endTime,
-			value: this.#clamp(Number(value)),
+			value: clamped,
+		});
+		this.#onMutate?.({
+			value: clamped,
+			method: 'linearRampToValueAtTime',
+			time: endTime,
 		});
 		return this;
 	}
@@ -340,10 +372,16 @@ export class VirtualAudioParam {
 				'exponentialRampToValueAtTime value must be finite and non-zero',
 			);
 		}
+		const clamped = this.#clamp(num);
 		this.#insertEvent({
 			kind: 'exponentialRamp',
 			time: endTime,
-			value: this.#clamp(num),
+			value: clamped,
+		});
+		this.#onMutate?.({
+			value: clamped,
+			method: 'exponentialRampToValueAtTime',
+			time: endTime,
 		});
 		return this;
 	}
@@ -357,10 +395,17 @@ export class VirtualAudioParam {
 		if (!Number.isFinite(timeConstant) || timeConstant < 0) {
 			throw new RangeError('timeConstant must be non-negative');
 		}
+		const clamped = this.#clamp(Number(target));
 		this.#insertEvent({
 			kind: 'setTarget',
 			time: startTime,
-			value: this.#clamp(Number(target)),
+			value: clamped,
+			timeConstant,
+		});
+		this.#onMutate?.({
+			value: clamped,
+			method: 'setTargetAtTime',
+			time: startTime,
 			timeConstant,
 		});
 		return this;
@@ -394,6 +439,11 @@ export class VirtualAudioParam {
 	cancelScheduledValues(cancelTime: number): this {
 		this.#assertNonNegativeTime(cancelTime, 'cancelTime');
 		this.#events = this.#events.filter((ev) => ev.time < cancelTime);
+		this.#onMutate?.({
+			value: this.#value,
+			method: 'cancelScheduledValues',
+			time: cancelTime,
+		});
 		return this;
 	}
 
@@ -561,9 +611,16 @@ export class VirtualAudioBuffer {
 	readonly length: number;
 	readonly duration: number;
 	readonly numberOfChannels: number;
+	readonly _audioBufferId: number;
+	/** @internal */
+	_hostDecoded: boolean;
 	readonly #channels: Float32Array[];
 
-	constructor(options: VirtualAudioBufferOptions) {
+	constructor(
+		options: VirtualAudioBufferOptions,
+		bufferId?: number,
+		hostDecoded = false,
+	) {
 		const numberOfChannels = options.numberOfChannels ?? 1;
 		const length = Math.floor(options.length);
 		const sampleRate = Number(options.sampleRate);
@@ -593,6 +650,11 @@ export class VirtualAudioBuffer {
 				'NotSupportedError',
 			);
 		}
+		this._audioBufferId =
+			typeof bufferId === 'number' && Number.isFinite(bufferId)
+				? bufferId
+				: nextAudioBufferId++;
+		this._hostDecoded = Boolean(hostDecoded);
 		this.numberOfChannels = numberOfChannels;
 		this.length = length;
 		this.sampleRate = sampleRate;
@@ -686,6 +748,7 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 	readonly context: VirtualBaseAudioContext;
 	readonly numberOfInputs: number;
 	readonly numberOfOutputs: number;
+	readonly _audioNodeId: number;
 	#channelCount = 2;
 	#channelCountMode: VirtualChannelCountMode = 'max';
 	#channelInterpretation: VirtualChannelInterpretation = 'speakers';
@@ -707,6 +770,7 @@ export class VirtualAudioNode extends VirtualAudioRtcEventTarget {
 		this.context = context;
 		this.numberOfInputs = numberOfInputs;
 		this.numberOfOutputs = numberOfOutputs;
+		this._audioNodeId = nextAudioNodeId++;
 		if (options.channelCount !== undefined) {
 			this.channelCount = options.channelCount;
 		}
@@ -957,7 +1021,28 @@ export class VirtualGainNode extends VirtualAudioNode {
 			options.gain ?? 1,
 			-FLOAT32_MAX,
 			FLOAT32_MAX,
+			'a-rate',
+			(info) => {
+				this.context._emitHostCommand({
+					type: 'audio_gain_set',
+					ctxId: this.context._audioCtxId,
+					nodeId: this._audioNodeId,
+					value: info.value,
+					method: info.method,
+					time: info.time,
+					timeConstant: info.timeConstant,
+				});
+			},
 		);
+		if (options.gain !== undefined) {
+			this.context._emitHostCommand({
+				type: 'audio_gain_set',
+				ctxId: this.context._audioCtxId,
+				nodeId: this._audioNodeId,
+				value: this.gain.value,
+				method: 'value',
+			});
+		}
 	}
 
 	protected override _process(
@@ -983,6 +1068,308 @@ export class VirtualGainNode extends VirtualAudioNode {
 			}
 		}
 		return inputs;
+	}
+}
+
+export interface VirtualStereoPannerOptions extends VirtualAudioNodeOptions {
+	pan?: number;
+}
+
+export class VirtualStereoPannerNode extends VirtualAudioNode {
+	readonly pan: VirtualAudioParam;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualStereoPannerOptions = {},
+	) {
+		super(context, 1, 1, options);
+		this.pan = new VirtualAudioParam(
+			options.pan ?? 0,
+			-1,
+			1,
+			'a-rate',
+			(info) => {
+				this.context._emitHostCommand({
+					type: 'audio_panner_set',
+					ctxId: this.context._audioCtxId,
+					nodeId: this._audioNodeId,
+					kind: 'stereo',
+					pan: info.value,
+					method: info.method,
+					time: info.time,
+					timeConstant: info.timeConstant,
+				});
+			},
+		);
+		if (options.pan !== undefined) {
+			this.context._emitHostCommand({
+				type: 'audio_panner_set',
+				ctxId: this.context._audioCtxId,
+				nodeId: this._audioNodeId,
+				kind: 'stereo',
+				pan: this.pan.value,
+				method: 'value',
+			});
+		}
+	}
+
+	protected override _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		const inputs = this._renderInputs(
+			Math.max(2, numChannels),
+			length,
+			sampleRate,
+			startTime,
+			cache,
+			visiting,
+		);
+		const left = inputs[0];
+		const right = inputs[1] ?? inputs[0];
+		for (let i = 0; i < length; i++) {
+			const pan = Math.max(
+				-1,
+				Math.min(1, this.pan._getValueAtTime(startTime + i / sampleRate)),
+			);
+			const x = (pan + 1) * 0.5;
+			const gainL = Math.cos((x * Math.PI) / 2);
+			const gainR = Math.sin((x * Math.PI) / 2);
+			const mono = (left[i] + right[i]) * 0.5;
+			left[i] = mono * gainL;
+			if (right !== left) {
+				right[i] = mono * gainR;
+			}
+		}
+		return inputs.slice(0, numChannels);
+	}
+}
+
+export type VirtualPanningModelType = 'equalpower' | 'HRTF';
+export type VirtualDistanceModelType = 'linear' | 'inverse' | 'exponential';
+
+export interface VirtualPannerOptions extends VirtualAudioNodeOptions {
+	panningModel?: VirtualPanningModelType;
+	distanceModel?: VirtualDistanceModelType;
+	positionX?: number;
+	positionY?: number;
+	positionZ?: number;
+	orientationX?: number;
+	orientationY?: number;
+	orientationZ?: number;
+	refDistance?: number;
+	maxDistance?: number;
+	rolloffFactor?: number;
+	coneInnerAngle?: number;
+	coneOuterAngle?: number;
+	coneOuterGain?: number;
+}
+
+export class VirtualPannerNode extends VirtualAudioNode {
+	readonly positionX: VirtualAudioParam;
+	readonly positionY: VirtualAudioParam;
+	readonly positionZ: VirtualAudioParam;
+	readonly orientationX: VirtualAudioParam;
+	readonly orientationY: VirtualAudioParam;
+	readonly orientationZ: VirtualAudioParam;
+
+	#panningModel: VirtualPanningModelType = 'equalpower';
+	#distanceModel: VirtualDistanceModelType = 'inverse';
+	#refDistance = 1;
+	#maxDistance = 10000;
+	#rolloffFactor = 1;
+	#coneInnerAngle = 360;
+	#coneOuterAngle = 360;
+	#coneOuterGain = 0;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		options: VirtualPannerOptions = {},
+	) {
+		super(context, 1, 1, options);
+		if (options.panningModel) this.#panningModel = options.panningModel;
+		if (options.distanceModel) this.#distanceModel = options.distanceModel;
+		if (options.refDistance !== undefined)
+			this.#refDistance = options.refDistance;
+		if (options.maxDistance !== undefined)
+			this.#maxDistance = options.maxDistance;
+		if (options.rolloffFactor !== undefined)
+			this.#rolloffFactor = options.rolloffFactor;
+		if (options.coneInnerAngle !== undefined)
+			this.#coneInnerAngle = options.coneInnerAngle;
+		if (options.coneOuterAngle !== undefined)
+			this.#coneOuterAngle = options.coneOuterAngle;
+		if (options.coneOuterGain !== undefined)
+			this.#coneOuterGain = options.coneOuterGain;
+
+		const emitSpatial = (): void => {
+			this.context._emitHostCommand({
+				type: 'audio_panner_set',
+				ctxId: this.context._audioCtxId,
+				nodeId: this._audioNodeId,
+				kind: 'spatial',
+				positionX: this.positionX.value,
+				positionY: this.positionY.value,
+				positionZ: this.positionZ.value,
+				orientationX: this.orientationX.value,
+				orientationY: this.orientationY.value,
+				orientationZ: this.orientationZ.value,
+				panningModel: this.#panningModel,
+				distanceModel: this.#distanceModel,
+				refDistance: this.#refDistance,
+				maxDistance: this.#maxDistance,
+				rolloffFactor: this.#rolloffFactor,
+				coneInnerAngle: this.#coneInnerAngle,
+				coneOuterAngle: this.#coneOuterAngle,
+				coneOuterGain: this.#coneOuterGain,
+			});
+		};
+
+		this.positionX = new VirtualAudioParam(
+			options.positionX ?? 0,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+			'a-rate',
+			emitSpatial,
+		);
+		this.positionY = new VirtualAudioParam(
+			options.positionY ?? 0,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+			'a-rate',
+			emitSpatial,
+		);
+		this.positionZ = new VirtualAudioParam(
+			options.positionZ ?? 0,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+			'a-rate',
+			emitSpatial,
+		);
+		this.orientationX = new VirtualAudioParam(
+			options.orientationX ?? 1,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+			'a-rate',
+			emitSpatial,
+		);
+		this.orientationY = new VirtualAudioParam(
+			options.orientationY ?? 0,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+			'a-rate',
+			emitSpatial,
+		);
+		this.orientationZ = new VirtualAudioParam(
+			options.orientationZ ?? 0,
+			-FLOAT32_MAX,
+			FLOAT32_MAX,
+			'a-rate',
+			emitSpatial,
+		);
+	}
+
+	get panningModel(): VirtualPanningModelType {
+		return this.#panningModel;
+	}
+	set panningModel(v: VirtualPanningModelType) {
+		this.#panningModel = v;
+		this.#emitState();
+	}
+
+	get distanceModel(): VirtualDistanceModelType {
+		return this.#distanceModel;
+	}
+	set distanceModel(v: VirtualDistanceModelType) {
+		this.#distanceModel = v;
+		this.#emitState();
+	}
+
+	get refDistance(): number {
+		return this.#refDistance;
+	}
+	set refDistance(v: number) {
+		this.#refDistance = Number(v);
+		this.#emitState();
+	}
+
+	get maxDistance(): number {
+		return this.#maxDistance;
+	}
+	set maxDistance(v: number) {
+		this.#maxDistance = Number(v);
+		this.#emitState();
+	}
+
+	get rolloffFactor(): number {
+		return this.#rolloffFactor;
+	}
+	set rolloffFactor(v: number) {
+		this.#rolloffFactor = Number(v);
+		this.#emitState();
+	}
+
+	get coneInnerAngle(): number {
+		return this.#coneInnerAngle;
+	}
+	set coneInnerAngle(v: number) {
+		this.#coneInnerAngle = Number(v);
+		this.#emitState();
+	}
+
+	get coneOuterAngle(): number {
+		return this.#coneOuterAngle;
+	}
+	set coneOuterAngle(v: number) {
+		this.#coneOuterAngle = Number(v);
+		this.#emitState();
+	}
+
+	get coneOuterGain(): number {
+		return this.#coneOuterGain;
+	}
+	set coneOuterGain(v: number) {
+		this.#coneOuterGain = Number(v);
+		this.#emitState();
+	}
+
+	setPosition(x: number, y: number, z: number): void {
+		this.positionX.value = x;
+		this.positionY.value = y;
+		this.positionZ.value = z;
+	}
+
+	setOrientation(x: number, y: number, z: number): void {
+		this.orientationX.value = x;
+		this.orientationY.value = y;
+		this.orientationZ.value = z;
+	}
+
+	#emitState(): void {
+		this.context._emitHostCommand({
+			type: 'audio_panner_set',
+			ctxId: this.context._audioCtxId,
+			nodeId: this._audioNodeId,
+			kind: 'spatial',
+			positionX: this.positionX.value,
+			positionY: this.positionY.value,
+			positionZ: this.positionZ.value,
+			orientationX: this.orientationX.value,
+			orientationY: this.orientationY.value,
+			orientationZ: this.orientationZ.value,
+			panningModel: this.#panningModel,
+			distanceModel: this.#distanceModel,
+			refDistance: this.#refDistance,
+			maxDistance: this.#maxDistance,
+			rolloffFactor: this.#rolloffFactor,
+			coneInnerAngle: this.#coneInnerAngle,
+			coneOuterAngle: this.#coneOuterAngle,
+			coneOuterGain: this.#coneOuterGain,
+		});
 	}
 }
 
@@ -1098,6 +1485,31 @@ export class VirtualOscillatorNode extends VirtualAudioScheduledSourceNode {
 	setPeriodicWave(periodicWave: VirtualPeriodicWave): void {
 		this.#periodicWave = periodicWave;
 		this.#type = 'custom';
+	}
+
+	override start(when = 0): void {
+		super.start(when);
+		const chain = this.context._collectOutputChain(this);
+		this.context._emitHostCommand({
+			type: 'audio_osc_start',
+			ctxId: this.context._audioCtxId,
+			nodeId: this._audioNodeId,
+			oscType: this.#type,
+			frequency: this.frequency.value,
+			detune: this.detune.value,
+			when,
+			...chain,
+		});
+	}
+
+	override stop(when = 0): void {
+		super.stop(when);
+		this.context._emitHostCommand({
+			type: 'audio_osc_stop',
+			ctxId: this.context._audioCtxId,
+			nodeId: this._audioNodeId,
+			when,
+		});
 	}
 
 	protected override _process(
@@ -1224,6 +1636,50 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 		super.start(when);
 		this.#offset = offset;
 		this.#duration = duration;
+		if (this.buffer) {
+			const chain = this.context._collectOutputChain(this);
+			const cmd: Record<string, unknown> = {
+				type: 'audio_play_buffer',
+				ctxId: this.context._audioCtxId,
+				nodeId: this._audioNodeId,
+				bufferId: this.buffer._audioBufferId,
+				when,
+				offset,
+				duration,
+				loop: this.loop,
+				loopStart: this.loopStart,
+				loopEnd: this.loopEnd,
+				playbackRate: this.playbackRate.value,
+				detune: this.detune.value,
+				...chain,
+			};
+			if (!this.buffer._hostDecoded) {
+				const channels: Uint8Array[] = [];
+				for (let ch = 0; ch < this.buffer.numberOfChannels; ch++) {
+					const f32 = this.buffer.getChannelData(ch);
+					channels.push(
+						new Uint8Array(
+							f32.buffer.slice(f32.byteOffset, f32.byteOffset + f32.byteLength),
+						),
+					);
+				}
+				cmd.sampleRate = this.buffer.sampleRate;
+				cmd.length = this.buffer.length;
+				cmd.channels = channels;
+				this.buffer._hostDecoded = true;
+			}
+			this.context._emitHostCommand(cmd);
+		}
+	}
+
+	override stop(when = 0): void {
+		super.stop(when);
+		this.context._emitHostCommand({
+			type: 'audio_buffer_stop',
+			ctxId: this.context._audioCtxId,
+			nodeId: this._audioNodeId,
+			when,
+		});
 	}
 
 	protected override _process(
@@ -1301,6 +1757,172 @@ export class VirtualAudioBufferSourceNode extends VirtualAudioScheduledSourceNod
 			}
 		}
 
+		return out;
+	}
+}
+
+const VALID_SCRIPT_PROCESSOR_BUFFER_SIZES = new Set([
+	256, 512, 1024, 2048, 4096, 8192, 16384,
+]);
+
+export interface VirtualAudioProcessingEventInit extends VirtualAudioRtcEventInit {
+	playbackTime: number;
+	inputBuffer: VirtualAudioBuffer;
+	outputBuffer: VirtualAudioBuffer;
+}
+
+export class VirtualAudioProcessingEvent extends VirtualAudioRtcEvent {
+	readonly playbackTime: number;
+	readonly inputBuffer: VirtualAudioBuffer;
+	readonly outputBuffer: VirtualAudioBuffer;
+
+	constructor(type: string, init: VirtualAudioProcessingEventInit) {
+		super(type, init);
+		this.playbackTime = Number(init.playbackTime) || 0;
+		this.inputBuffer = init.inputBuffer;
+		this.outputBuffer = init.outputBuffer;
+	}
+}
+
+export class VirtualScriptProcessorNode extends VirtualAudioNode {
+	readonly bufferSize: number;
+	readonly #inputChannelCount: number;
+	readonly #outputChannelCount: number;
+	onaudioprocess: ((event: VirtualAudioProcessingEvent) => void) | null = null;
+
+	constructor(
+		context: VirtualBaseAudioContext,
+		bufferSize = 4096,
+		numberOfInputChannels = 2,
+		numberOfOutputChannels = 2,
+	) {
+		const rawSize =
+			bufferSize === undefined ? 4096 : Math.floor(Number(bufferSize));
+		const resolvedSize = rawSize === 0 ? 4096 : rawSize;
+		if (!VALID_SCRIPT_PROCESSOR_BUFFER_SIZES.has(resolvedSize)) {
+			throw new VirtualAudioRtcDOMException(
+				'bufferSize must be 0 or a power of two between 256 and 16384',
+				'IndexSizeError',
+			);
+		}
+		const inCh =
+			numberOfInputChannels === undefined
+				? 2
+				: Math.floor(Number(numberOfInputChannels));
+		const outCh =
+			numberOfOutputChannels === undefined
+				? 2
+				: Math.floor(Number(numberOfOutputChannels));
+		if (
+			!Number.isFinite(inCh) ||
+			inCh < 0 ||
+			inCh > 32 ||
+			!Number.isFinite(outCh) ||
+			outCh < 0 ||
+			outCh > 32
+		) {
+			throw new VirtualAudioRtcDOMException(
+				'Channel count must be between 0 and 32',
+				'IndexSizeError',
+			);
+		}
+		if (inCh === 0 && outCh === 0) {
+			throw new VirtualAudioRtcDOMException(
+				'numberOfInputChannels and numberOfOutputChannels cannot both be 0',
+				'NotSupportedError',
+			);
+		}
+		super(context, 1, 1, {
+			channelCount: Math.max(1, inCh),
+			channelCountMode: 'explicit',
+		});
+		this.bufferSize = resolvedSize;
+		this.#inputChannelCount = inCh;
+		this.#outputChannelCount = outCh;
+	}
+
+	/** @internal */
+	_stepVirtualAudioProcess(playbackTime: number): void {
+		const inputBuffer = new VirtualAudioBuffer({
+			numberOfChannels: Math.max(1, this.#inputChannelCount),
+			length: this.bufferSize,
+			sampleRate: this.context.sampleRate,
+		});
+		const outputBuffer = new VirtualAudioBuffer({
+			numberOfChannels: Math.max(1, this.#outputChannelCount),
+			length: this.bufferSize,
+			sampleRate: this.context.sampleRate,
+		});
+		this.dispatchEvent(
+			new VirtualAudioProcessingEvent('audioprocess', {
+				playbackTime,
+				inputBuffer,
+				outputBuffer,
+			}),
+		);
+	}
+
+	protected override _process(
+		numChannels: number,
+		length: number,
+		sampleRate: number,
+		startTime: number,
+		cache: Map<VirtualAudioNode, Float32Array[]>,
+		visiting: Set<VirtualAudioNode>,
+	): Float32Array[] {
+		const inCount = this.#inputChannelCount;
+		const outCount = this.#outputChannelCount;
+		const renderedInputs =
+			inCount > 0
+				? this._renderInputs(
+						inCount,
+						length,
+						sampleRate,
+						startTime,
+						cache,
+						visiting,
+					)
+				: [];
+		const out: Float32Array[] = [];
+		for (let ch = 0; ch < numChannels; ch++) {
+			out.push(new Float32Array(length));
+		}
+		const bufSize = this.bufferSize;
+		for (let offset = 0; offset < length; offset += bufSize) {
+			const chunkLen = Math.min(bufSize, length - offset);
+			const inputBuffer = new VirtualAudioBuffer({
+				numberOfChannels: Math.max(1, inCount),
+				length: bufSize,
+				sampleRate,
+			});
+			for (let ch = 0; ch < inCount; ch++) {
+				const src = renderedInputs[ch];
+				if (src) {
+					inputBuffer
+						.getChannelData(ch)
+						.set(src.subarray(offset, offset + chunkLen));
+				}
+			}
+			const outputBuffer = new VirtualAudioBuffer({
+				numberOfChannels: Math.max(1, outCount),
+				length: bufSize,
+				sampleRate,
+			});
+			this.dispatchEvent(
+				new VirtualAudioProcessingEvent('audioprocess', {
+					playbackTime: startTime + offset / sampleRate,
+					inputBuffer,
+					outputBuffer,
+				}),
+			);
+			if (outCount > 0) {
+				for (let ch = 0; ch < numChannels; ch++) {
+					const srcCh = Math.min(ch, outCount - 1);
+					const srcData = outputBuffer.getChannelData(srcCh);
+					out[ch].set(srcData.subarray(0, chunkLen), offset);
+				}
+			}
+		}
 		return out;
 	}
 }
@@ -1994,11 +2616,13 @@ function tryDecodePcmWav(arrayBuffer: ArrayBuffer): VirtualAudioBuffer | null {
 export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
 	readonly destination: VirtualAudioDestinationNode;
 	readonly sampleRate: number;
+	readonly _audioCtxId: number = 0;
 	onstatechange: ((event: VirtualAudioRtcEvent) => void) | null = null;
 
 	protected _state: VirtualAudioContextState = 'suspended';
 	protected _currentTime = 0;
 	readonly #sources = new Set<VirtualAudioScheduledSourceNode>();
+	readonly #scriptProcessors = new Set<VirtualScriptProcessorNode>();
 
 	constructor(sampleRate = 44100, maxChannelCount = 2) {
 		super();
@@ -2040,6 +2664,14 @@ export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
 		return new VirtualGainNode(this);
 	}
 
+	createStereoPanner(): VirtualStereoPannerNode {
+		return new VirtualStereoPannerNode(this);
+	}
+
+	createPanner(): VirtualPannerNode {
+		return new VirtualPannerNode(this);
+	}
+
 	createOscillator(): VirtualOscillatorNode {
 		return new VirtualOscillatorNode(this);
 	}
@@ -2050,6 +2682,21 @@ export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
 
 	createBiquadFilter(): VirtualBiquadFilterNode {
 		return new VirtualBiquadFilterNode(this);
+	}
+
+	createScriptProcessor(
+		bufferSize = 4096,
+		numberOfInputChannels = 2,
+		numberOfOutputChannels = 2,
+	): VirtualScriptProcessorNode {
+		const node = new VirtualScriptProcessorNode(
+			this,
+			bufferSize,
+			numberOfInputChannels,
+			numberOfOutputChannels,
+		);
+		this.#scriptProcessors.add(node);
+		return node;
 	}
 
 	createPeriodicWave(
@@ -2095,6 +2742,48 @@ export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
 	}
 
 	/** @internal */
+	_emitHostCommand(
+		_cmd: Record<string, unknown>,
+		_transfer?: Transferable[],
+	): void {
+		// Implemented by VirtualAudioContext when a host audio hook is attached.
+	}
+
+	/** @internal */
+	_collectOutputChain(startNode: VirtualAudioNode): {
+		gainId?: number;
+		pannerId?: number;
+		chainNodeIds: number[];
+	} {
+		const chainNodeIds: number[] = [];
+		let gainId: number | undefined;
+		let pannerId: number | undefined;
+		const visited = new Set<VirtualAudioNode>([startNode]);
+		const queue: VirtualAudioNode[] = Array.from(startNode._outputNodes);
+		while (queue.length > 0) {
+			const cur = queue.shift()!;
+			if (visited.has(cur)) continue;
+			visited.add(cur);
+			if (cur instanceof VirtualGainNode) {
+				if (gainId === undefined) gainId = cur._audioNodeId;
+				chainNodeIds.push(cur._audioNodeId);
+			} else if (
+				cur instanceof VirtualStereoPannerNode ||
+				cur instanceof VirtualPannerNode
+			) {
+				if (pannerId === undefined) pannerId = cur._audioNodeId;
+				chainNodeIds.push(cur._audioNodeId);
+			}
+			for (const next of cur._outputNodes) {
+				if (!visited.has(next)) {
+					queue.push(next);
+				}
+			}
+		}
+		return { gainId, pannerId, chainNodeIds };
+	}
+
+	/** @internal */
 	protected _setState(next: VirtualAudioContextState): void {
 		if (this._state === next) return;
 		this._state = next;
@@ -2107,23 +2796,143 @@ export class VirtualBaseAudioContext extends VirtualAudioRtcEventTarget {
 			src._notifyRenderEnd(endTime);
 		}
 	}
+
+	/** @internal */
+	protected _stepScriptProcessors(playbackTime: number): void {
+		for (const sp of this.#scriptProcessors) {
+			if (sp._outputNodes.size > 0 || sp._inputNodes.size > 0) {
+				sp._stepVirtualAudioProcess(playbackTime);
+			}
+		}
+	}
 }
 
 export interface VirtualAudioContextOptions {
 	sampleRate?: number;
 	latencyHint?: 'balanced' | 'interactive' | 'playback' | number;
+	onHostCommand?: (
+		cmd: Record<string, unknown>,
+		transfer?: Transferable[],
+	) => void;
+	onHostDecode?: (
+		ctxId: number,
+		bufferId: number,
+		data: ArrayBuffer,
+	) => Promise<VirtualAudioBuffer | null>;
 }
 
 export class VirtualAudioContext extends VirtualBaseAudioContext {
 	readonly baseLatency: number;
 	readonly outputLatency: number;
+	override readonly _audioCtxId: number;
+	readonly #onHostCommand?: (
+		cmd: Record<string, unknown>,
+		transfer?: Transferable[],
+	) => void;
+	readonly #onHostDecode?: (
+		ctxId: number,
+		bufferId: number,
+		data: ArrayBuffer,
+	) => Promise<VirtualAudioBuffer | null>;
 
 	constructor(options: VirtualAudioContextOptions = {}) {
 		const sampleRate = options.sampleRate ?? 44100;
 		super(sampleRate, 2);
+		this._audioCtxId = nextAudioContextId++;
 		this._state = 'running';
 		this.baseLatency = 128 / sampleRate;
 		this.outputLatency = 0;
+		this.#onHostCommand = options.onHostCommand;
+		this.#onHostDecode = options.onHostDecode;
+		if (this.#onHostCommand) {
+			this.#onHostCommand({
+				type: 'audio_ctx_create',
+				ctxId: this._audioCtxId,
+				sampleRate: this.sampleRate,
+				latencyHint: options.latencyHint,
+			});
+		}
+	}
+
+	/** @internal */
+	override _emitHostCommand(
+		cmd: Record<string, unknown>,
+		transfer?: Transferable[],
+	): void {
+		this.#onHostCommand?.(cmd, transfer);
+	}
+
+	override async decodeAudioData(
+		audioData: ArrayBuffer,
+		successCallback?: (decodedData: VirtualAudioBuffer) => void,
+		errorCallback?: (error: Error) => void,
+	): Promise<VirtualAudioBuffer> {
+		if (!this.#onHostCommand) {
+			return super.decodeAudioData(audioData, successCallback, errorCallback);
+		}
+		if (!(audioData instanceof ArrayBuffer) || audioData.byteLength === 0) {
+			const err = new VirtualAudioRtcDOMException(
+				'Unable to decode empty audio data',
+				'EncodingError',
+			);
+			errorCallback?.(err);
+			throw err;
+		}
+		const bufferId = nextAudioBufferId++;
+		const copy = audioData.slice(0);
+		this.#onHostCommand(
+			{
+				type: 'audio_decode',
+				ctxId: this._audioCtxId,
+				bufferId,
+				data: copy,
+			},
+			[copy],
+		);
+		let decoded: VirtualAudioBuffer | null = null;
+		if (this.#onHostDecode) {
+			try {
+				decoded = await this.#onHostDecode(
+					this._audioCtxId,
+					bufferId,
+					audioData,
+				);
+			} catch {
+				decoded = null;
+			}
+		}
+		if (!decoded) {
+			const wav = tryDecodePcmWav(audioData);
+			if (wav) {
+				decoded = new VirtualAudioBuffer(
+					{
+						numberOfChannels: wav.numberOfChannels,
+						length: wav.length,
+						sampleRate: wav.sampleRate,
+					},
+					bufferId,
+					false,
+				);
+				for (let ch = 0; ch < wav.numberOfChannels; ch++) {
+					decoded.getChannelData(ch).set(wav.getChannelData(ch));
+				}
+			} else {
+				decoded = new VirtualAudioBuffer(
+					{
+						numberOfChannels: 1,
+						length: Math.max(
+							1,
+							Math.min(this.sampleRate, audioData.byteLength),
+						),
+						sampleRate: this.sampleRate,
+					},
+					bufferId,
+					false,
+				);
+			}
+		}
+		successCallback?.(decoded);
+		return decoded;
 	}
 
 	async resume(): Promise<void> {
@@ -2134,6 +2943,10 @@ export class VirtualAudioContext extends VirtualBaseAudioContext {
 			);
 		}
 		this._setState('running');
+		this._emitHostCommand({
+			type: 'audio_ctx_resume',
+			ctxId: this._audioCtxId,
+		});
 	}
 
 	async suspend(): Promise<void> {
@@ -2144,10 +2957,18 @@ export class VirtualAudioContext extends VirtualBaseAudioContext {
 			);
 		}
 		this._setState('suspended');
+		this._emitHostCommand({
+			type: 'audio_ctx_suspend',
+			ctxId: this._audioCtxId,
+		});
 	}
 
 	async close(): Promise<void> {
 		this._setState('closed');
+		this._emitHostCommand({
+			type: 'audio_ctx_close',
+			ctxId: this._audioCtxId,
+		});
 	}
 
 	getOutputTimestamp(): { contextTime: number; performanceTime: number } {
@@ -2161,7 +2982,9 @@ export class VirtualAudioContext extends VirtualBaseAudioContext {
 		if (this._state !== 'running' || !Number.isFinite(seconds) || seconds < 0) {
 			return;
 		}
+		const prevTime = this._currentTime;
 		this._currentTime += seconds;
+		this._stepScriptProcessors(prevTime);
 		this._notifySourcesEnd(this._currentTime);
 	}
 }

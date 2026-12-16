@@ -15,6 +15,18 @@ import {
 	VirtualSelection,
 	VirtualWakeLock,
 } from '../realm/mdnWave3Platform';
+import {
+	VirtualAudioBuffer,
+	VirtualAudioBufferSourceNode,
+	VirtualAudioContext,
+	VirtualAudioProcessingEvent,
+	VirtualGainNode,
+	VirtualOscillatorNode,
+	VirtualPannerNode,
+	VirtualScriptProcessorNode,
+	VirtualStereoPannerNode,
+	type VirtualAudioContextOptions,
+} from '../realm/mdnWebAudioRtc';
 import { VirtualStorageManager } from '../realm/mdnWebPlatform';
 import {
 	VirtualCanvasRenderingContext2D,
@@ -87,17 +99,21 @@ export interface WorkerMediaBridge {
 		height: number,
 		pixels: Uint8Array,
 	): void;
+	presentBitmap?(nodeId: number, bitmap: ImageBitmap): void;
 	onCanvasTransfer?(
 		cb: (nodeId: number, offscreen: OffscreenCanvas) => void,
 	): () => void;
 	getTransferredCanvas?(nodeId: number): OffscreenCanvas | null;
 }
 
+export type WorkerCanvasBridge = WorkerMediaBridge;
+
 export interface WorkerGraphicsMediaApisOptions {
 	url: string;
 	origin: string;
 	fetchFn?: typeof fetch;
 	mediaBridge?: WorkerMediaBridge;
+	canvasBridge?: WorkerCanvasBridge;
 }
 
 export interface WorkerGraphicsMediaApisHandle {
@@ -161,12 +177,79 @@ type AnyCanvasContext =
 	| VirtualWebGLRenderingContext
 	| VirtualWebGL2RenderingContext;
 
+const NATIVE_CANVAS_DRAW_METHODS = [
+	'clearRect',
+	'fillRect',
+	'strokeRect',
+	'fill',
+	'stroke',
+	'fillText',
+	'strokeText',
+	'putImageData',
+	'drawImage',
+	'reset',
+	'clear',
+	'drawArrays',
+	'drawElements',
+	'drawArraysInstanced',
+	'drawElementsInstanced',
+	'drawRangeElements',
+	'blitFramebuffer',
+	'clearBufferfv',
+	'clearBufferiv',
+	'clearBufferuiv',
+	'clearBufferfi',
+	'finish',
+	'flush',
+	'commit',
+] as const;
+
+const workerOffscreenCtors = new WeakSet<object>();
+const capturedOffscreenCtorMap = new WeakMap<
+	object,
+	typeof OffscreenCanvas | null
+>();
+
+function resolveCapturedOffscreenCtor(
+	ctor: unknown,
+): typeof OffscreenCanvas | null {
+	let cur: unknown = ctor;
+	while (typeof cur === 'function') {
+		if (capturedOffscreenCtorMap.has(cur)) {
+			return capturedOffscreenCtorMap.get(cur) ?? null;
+		}
+		cur = Object.getPrototypeOf(cur);
+	}
+	return null;
+}
+
+function getNativeOffscreenCanvasCtor(
+	captured?: typeof OffscreenCanvas | null,
+): typeof OffscreenCanvas | null {
+	const g = (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas;
+	if (
+		g === (WorkerOffscreenCanvas as unknown) ||
+		g === (VirtualOffscreenCanvas as unknown) ||
+		(typeof g === 'function' && workerOffscreenCtors.has(g))
+	) {
+		return typeof captured === 'function' ? captured : null;
+	}
+	if (typeof g === 'function') {
+		return g as typeof OffscreenCanvas;
+	}
+	return null;
+}
+
 class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _glCtx:
 		VirtualWebGLRenderingContext | VirtualWebGL2RenderingContext | null = null;
 	private _ctxType: string | null = null;
 	private _nativeOffscreen: OffscreenCanvas | null = null;
 	private _nativeCtx: unknown = null;
+	private _isWorkerNativeOffscreen = false;
+	private _presentDirty = false;
+	private _presentRafId: number | null = null;
+	private _presentRafCancel: (() => void) | null = null;
 
 	private _getTransferredOffscreen(): OffscreenCanvas | null {
 		const entry = canvasBridgeMap.get(this);
@@ -186,6 +269,111 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		return entry.getLocalTransferredCanvas?.(rawNodeId) ?? null;
 	}
 
+	private _scheduleBitmapPresent(): void {
+		if (!this._isWorkerNativeOffscreen) return;
+		this._presentDirty = true;
+		if (this._presentRafId !== null) return;
+		const entry = canvasBridgeMap.get(this);
+		if (!entry || entry.isDisposed()) return;
+		const targetBridge = entry.canvasBridge ?? entry.bridge;
+		if (typeof targetBridge.presentBitmap !== 'function') return;
+
+		const flush = (): void => {
+			this._presentRafId = null;
+			this._presentRafCancel = null;
+			if (!this._presentDirty || !this._isWorkerNativeOffscreen) return;
+			const currentEntry = canvasBridgeMap.get(this);
+			if (!currentEntry || currentEntry.isDisposed()) return;
+			const presenterBridge = currentEntry.canvasBridge ?? currentEntry.bridge;
+			if (typeof presenterBridge.presentBitmap !== 'function') return;
+			const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+			if (
+				typeof rawNodeId !== 'number' ||
+				!Number.isFinite(rawNodeId) ||
+				rawNodeId <= 0
+			) {
+				return;
+			}
+			const offscreen = this._nativeOffscreen;
+			if (
+				!offscreen ||
+				typeof offscreen.transferToImageBitmap !== 'function' ||
+				offscreen.width <= 0 ||
+				offscreen.height <= 0
+			) {
+				return;
+			}
+			this._presentDirty = false;
+			try {
+				const bitmap = offscreen.transferToImageBitmap();
+				if (bitmap) {
+					if (currentEntry.isDisposed()) {
+						try {
+							bitmap.close?.();
+						} catch {
+							// Ignore close errors on disposed bitmap.
+						}
+						return;
+					}
+					presenterBridge.presentBitmap(rawNodeId, bitmap);
+				}
+			} catch {
+				// Ignore transferToImageBitmap failures on detached/zero-sized surfaces.
+			}
+		};
+
+		if (typeof globalThis.requestAnimationFrame === 'function') {
+			const id = globalThis.requestAnimationFrame(() => flush());
+			this._presentRafId = id;
+			this._presentRafCancel = () => {
+				if (typeof globalThis.cancelAnimationFrame === 'function') {
+					globalThis.cancelAnimationFrame(id);
+				}
+			};
+		} else {
+			const timer = setTimeout(() => flush(), 0);
+			this._presentRafId = timer as unknown as number;
+			this._presentRafCancel = () => clearTimeout(timer);
+		}
+		entry.registerCancel?.(() => {
+			this._presentDirty = false;
+			this._presentRafCancel?.();
+			this._presentRafId = null;
+			this._presentRafCancel = null;
+		});
+	}
+
+	private _attachDirtyFramePresenter(nativeCtx: unknown): void {
+		if (!nativeCtx || typeof nativeCtx !== 'object') return;
+		const ctxObj = nativeCtx as Record<string, unknown>;
+		const schedulePresent = (): void => {
+			this._scheduleBitmapPresent();
+		};
+		for (const method of NATIVE_CANVAS_DRAW_METHODS) {
+			const orig = ctxObj[method];
+			if (typeof orig !== 'function') continue;
+			try {
+				Object.defineProperty(ctxObj, method, {
+					configurable: true,
+					writable: true,
+					value: function wrappedPresentDraw(
+						this: unknown,
+						...args: unknown[]
+					): unknown {
+						const res = (orig as (...a: unknown[]) => unknown).apply(
+							this,
+							args,
+						);
+						schedulePresent();
+						return res;
+					},
+				});
+			} catch {
+				// Ignore non-configurable properties on native context objects.
+			}
+		}
+	}
+
 	override get width(): number {
 		return super.width;
 	}
@@ -198,6 +386,9 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 				offscreen.width = super.width;
 			} catch {
 				// Ignore if offscreen cannot be resized.
+			}
+			if (this._isWorkerNativeOffscreen) {
+				this._scheduleBitmapPresent();
 			}
 		}
 	}
@@ -214,6 +405,9 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 				offscreen.height = super.height;
 			} catch {
 				// Ignore if offscreen cannot be resized.
+			}
+			if (this._isWorkerNativeOffscreen) {
+				this._scheduleBitmapPresent();
 			}
 		}
 	}
@@ -242,30 +436,72 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			return this._nativeCtx as AnyCanvasContext;
 		}
 
-		const offscreen = this._getTransferredOffscreen();
-		if (offscreen && typeof offscreen.getContext === 'function') {
+		const transferred = this._getTransferredOffscreen();
+		if (transferred && typeof transferred.getContext === 'function') {
 			try {
-				if (offscreen.width !== this.width) {
-					offscreen.width = this.width;
+				if (transferred.width !== this.width) {
+					transferred.width = this.width;
 				}
-				if (offscreen.height !== this.height) {
-					offscreen.height = this.height;
+				if (transferred.height !== this.height) {
+					transferred.height = this.height;
 				}
-				let nativeCtx: unknown = offscreen.getContext(
+				let nativeCtx: unknown = transferred.getContext(
 					contextId as '2d',
 					options as never,
 				);
 				if (!nativeCtx && contextId === 'experimental-webgl') {
-					nativeCtx = offscreen.getContext('webgl', options as never);
+					nativeCtx = transferred.getContext('webgl', options as never);
 				}
 				if (nativeCtx) {
 					this._ctxType = normalizedType;
-					this._nativeOffscreen = offscreen;
+					this._nativeOffscreen = transferred;
 					this._nativeCtx = nativeCtx;
+					this._isWorkerNativeOffscreen = false;
 					return nativeCtx as unknown as AnyCanvasContext;
 				}
 			} catch {
-				// Fall back to virtual context if native OffscreenCanvas context creation fails.
+				// Fall back to Worker-native or virtual context if transferred OffscreenCanvas fails.
+			}
+		}
+
+		if (
+			normalizedType === '2d' ||
+			normalizedType === 'webgl' ||
+			normalizedType === 'webgl2'
+		) {
+			const entry = canvasBridgeMap.get(this);
+			const NativeOffscreenCtor = getNativeOffscreenCanvasCtor(
+				entry?.nativeOffscreenCtor,
+			);
+			if (NativeOffscreenCtor) {
+				try {
+					const workerOffscreen = new NativeOffscreenCtor(
+						Math.max(0, Math.trunc(this.width)),
+						Math.max(0, Math.trunc(this.height)),
+					);
+					if (
+						workerOffscreen &&
+						typeof workerOffscreen.getContext === 'function'
+					) {
+						let nativeCtx: unknown = workerOffscreen.getContext(
+							contextId as '2d',
+							options as never,
+						);
+						if (!nativeCtx && contextId === 'experimental-webgl') {
+							nativeCtx = workerOffscreen.getContext('webgl', options as never);
+						}
+						if (nativeCtx) {
+							this._ctxType = normalizedType;
+							this._nativeOffscreen = workerOffscreen;
+							this._nativeCtx = nativeCtx;
+							this._isWorkerNativeOffscreen = true;
+							this._attachDirtyFramePresenter(nativeCtx);
+							return nativeCtx as unknown as AnyCanvasContext;
+						}
+					}
+				} catch {
+					// Fall back to virtual context if Worker-native OffscreenCanvas fails.
+				}
 			}
 		}
 
@@ -295,10 +531,86 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	}
 }
 
+const virtualOffscreenWidthDesc = Object.getOwnPropertyDescriptor(
+	VirtualOffscreenCanvas.prototype,
+	'width',
+);
+const virtualOffscreenHeightDesc = Object.getOwnPropertyDescriptor(
+	VirtualOffscreenCanvas.prototype,
+	'height',
+);
+
 class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 	private _glCtx:
 		VirtualWebGLRenderingContext | VirtualWebGL2RenderingContext | null = null;
 	private _ctxType: string | null = null;
+	private _nativeOffscreen: OffscreenCanvas | null = null;
+	private _nativeCtx: unknown = null;
+	private _usedVirtualFallback = false;
+
+	constructor(width = 0, height = 0) {
+		const w = Math.max(0, Math.trunc(Number(width) || 0));
+		const h = Math.max(0, Math.trunc(Number(height) || 0));
+		super(w, h);
+		const captured = resolveCapturedOffscreenCtor(new.target);
+		const NativeOffscreenCtor = getNativeOffscreenCanvasCtor(captured);
+		if (NativeOffscreenCtor) {
+			try {
+				const native = new NativeOffscreenCtor(w, h);
+				if (native && typeof native === 'object') {
+					this._nativeOffscreen = native;
+				}
+			} catch {
+				this._nativeOffscreen = null;
+			}
+		}
+	}
+
+	override get width(): number {
+		if (this._nativeOffscreen) {
+			return this._nativeOffscreen.width;
+		}
+		return Number(virtualOffscreenWidthDesc?.get?.call(this) ?? 0);
+	}
+
+	override set width(value: number) {
+		virtualOffscreenWidthDesc?.set?.call(this, value);
+		if (this._nativeOffscreen) {
+			try {
+				this._nativeOffscreen.width = Number(
+					virtualOffscreenWidthDesc?.get?.call(this) ??
+						Math.max(0, Math.trunc(Number(value) || 0)),
+				);
+			} catch {
+				// Ignore if backing native OffscreenCanvas cannot be resized.
+			}
+		}
+	}
+
+	override get height(): number {
+		if (this._nativeOffscreen) {
+			return this._nativeOffscreen.height;
+		}
+		return Number(virtualOffscreenHeightDesc?.get?.call(this) ?? 0);
+	}
+
+	override set height(value: number) {
+		virtualOffscreenHeightDesc?.set?.call(this, value);
+		if (this._nativeOffscreen) {
+			try {
+				this._nativeOffscreen.height = Number(
+					virtualOffscreenHeightDesc?.get?.call(this) ??
+						Math.max(0, Math.trunc(Number(value) || 0)),
+				);
+			} catch {
+				// Ignore if backing native OffscreenCanvas cannot be resized.
+			}
+		}
+	}
+
+	override getPixelBuffer(): Uint8ClampedArray {
+		return VirtualOffscreenCanvas.prototype.getPixelBuffer.call(this);
+	}
 
 	override getContext(
 		contextId: '2d',
@@ -316,9 +628,43 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 			VirtualContext2DAttributes & VirtualWebGLContextAttributes
 		>,
 	): AnyCanvasContext | null {
+		const normalizedType =
+			contextId === 'experimental-webgl' ? 'webgl' : contextId;
+		if (this._ctxType && this._ctxType !== normalizedType) return null;
+
+		if (this._nativeCtx && this._ctxType === normalizedType) {
+			return this._nativeCtx as AnyCanvasContext;
+		}
+
+		if (
+			this._nativeOffscreen &&
+			typeof this._nativeOffscreen.getContext === 'function'
+		) {
+			try {
+				let nativeCtx: unknown = this._nativeOffscreen.getContext(
+					contextId as '2d',
+					options as never,
+				);
+				if (!nativeCtx && contextId === 'experimental-webgl') {
+					nativeCtx = this._nativeOffscreen.getContext(
+						'webgl',
+						options as never,
+					);
+				}
+				if (nativeCtx) {
+					this._ctxType = normalizedType;
+					this._nativeCtx = nativeCtx;
+					this._usedVirtualFallback = false;
+					return nativeCtx as unknown as AnyCanvasContext;
+				}
+			} catch {
+				// Fall back to VirtualOffscreenCanvas when native getContext fails.
+			}
+		}
+
 		if (contextId === '2d') {
-			if (this._ctxType && this._ctxType !== '2d') return null;
 			this._ctxType = '2d';
+			this._usedVirtualFallback = true;
 			return VirtualOffscreenCanvas.prototype.getContext.call(
 				this,
 				'2d',
@@ -326,16 +672,16 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 			);
 		}
 		if (contextId === 'webgl' || contextId === 'experimental-webgl') {
-			if (this._ctxType && this._ctxType !== 'webgl') return null;
 			this._ctxType = 'webgl';
+			this._usedVirtualFallback = true;
 			if (!this._glCtx) {
 				this._glCtx = new VirtualWebGLRenderingContext(this, options);
 			}
 			return this._glCtx;
 		}
 		if (contextId === 'webgl2') {
-			if (this._ctxType && this._ctxType !== 'webgl2') return null;
 			this._ctxType = 'webgl2';
+			this._usedVirtualFallback = true;
 			if (!this._glCtx) {
 				this._glCtx = new VirtualWebGL2RenderingContext(this, options);
 			}
@@ -343,7 +689,37 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		}
 		return null;
 	}
+
+	override transferToImageBitmap(): VirtualImageBitmap {
+		if (
+			this._nativeOffscreen &&
+			!this._usedVirtualFallback &&
+			typeof this._nativeOffscreen.transferToImageBitmap === 'function'
+		) {
+			return this._nativeOffscreen.transferToImageBitmap() as unknown as VirtualImageBitmap;
+		}
+		return VirtualOffscreenCanvas.prototype.transferToImageBitmap.call(this);
+	}
+
+	override async convertToBlob(options?: {
+		type?: string;
+		quality?: number;
+	}): Promise<Blob> {
+		if (
+			this._nativeOffscreen &&
+			!this._usedVirtualFallback &&
+			typeof this._nativeOffscreen.convertToBlob === 'function'
+		) {
+			return this._nativeOffscreen.convertToBlob(options);
+		}
+		return VirtualOffscreenCanvas.prototype.convertToBlob.call(this, options);
+	}
+
+	override toDataURL(type = 'image/png', quality?: number): string {
+		return VirtualOffscreenCanvas.prototype.toDataURL.call(this, type, quality);
+	}
 }
+workerOffscreenCtors.add(WorkerOffscreenCanvas);
 
 // ---------------------------------------------------------------------------
 // createImageBitmap shim
@@ -693,10 +1069,21 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 	}
 
 	changeType(type: string): void {
-		if (!type) {
-			throw new TypeError('MIME type must not be empty.');
+		if (!type || !VirtualMediaSource.isTypeSupported(type)) {
+			throw new VirtualDOMException(
+				`The type provided ('${String(type)}') is unsupported.`,
+				'NotSupportedError',
+			);
 		}
 		this._mimeType = type;
+		if (this._bridge) {
+			this._bridge.sendMediaCommand({
+				type: 'ms_change_type',
+				msId: this._msId,
+				sbId: this._sbId,
+				mimeType: type,
+			});
+		}
 	}
 }
 
@@ -745,15 +1132,88 @@ export class VirtualSourceBufferList
 	}
 }
 
-const SUPPORTED_MSE_MIME_RE =
-	/^(video|audio)\/(mp4|webm|ogg|mpeg|aac|flac|wav)(\s*;.*)?$/i;
+const MSE_CONTAINER_MIME_RE =
+	/^(video|audio)\/(mp4|webm|ogg|mpeg|aac|flac|wav)$/i;
+const MSE_VIDEO_CODECS_MP4_RE =
+	/^(avc[13]\.[0-9a-f]{4,6}|h264|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*|hev1\.[0-9A-Za-z.]+|hvc1\.[0-9A-Za-z.]+|mp4v\.[0-9A-Za-z.]+)$/i;
+const MSE_AUDIO_CODECS_MP4_RE =
+	/^(mp4a(?:\.[0-9a-f]+)*|aac|opus|flac|ac-3|ec-3|alac|mp3)$/i;
+const MSE_VIDEO_CODECS_WEBM_RE =
+	/^(vp8(?:\.[0-9]+)*|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*)$/i;
+const MSE_AUDIO_CODECS_WEBM_RE = /^(opus|vorbis)$/i;
+const MSE_VIDEO_CODECS_OGG_RE = /^(theora|vp8)$/i;
+const MSE_AUDIO_CODECS_OGG_RE = /^(vorbis|opus|flac)$/i;
+const MSE_AUDIO_CODECS_STANDALONE_RE =
+	/^(mp4a(?:\.[0-9a-f]+)*|aac|mp3|mpeg|flac|opus|pcm)$/i;
+
+function isSupportedMseMime(mimeType: string): boolean {
+	if (typeof mimeType !== 'string') return false;
+	const trimmed = mimeType.trim();
+	if (!trimmed) return false;
+	const semiIdx = trimmed.indexOf(';');
+	const essence = (semiIdx === -1 ? trimmed : trimmed.slice(0, semiIdx)).trim();
+	const containerMatch = MSE_CONTAINER_MIME_RE.exec(essence);
+	if (!containerMatch) return false;
+	if (semiIdx === -1) return true;
+
+	const kind = containerMatch[1].toLowerCase();
+	const subtype = containerMatch[2].toLowerCase();
+	const rawParams = trimmed.slice(semiIdx + 1).trim();
+	if (!rawParams) return false;
+
+	const parts = rawParams.split(';');
+	for (const part of parts) {
+		const eqIdx = part.indexOf('=');
+		if (eqIdx === -1) return false;
+		const key = part.slice(0, eqIdx).trim().toLowerCase();
+		let val = part.slice(eqIdx + 1).trim();
+		if (
+			(val.startsWith('"') && val.endsWith('"')) ||
+			(val.startsWith("'") && val.endsWith("'"))
+		) {
+			val = val.slice(1, -1).trim();
+		}
+		if (key !== 'codecs') continue;
+		if (!val) return false;
+		const codecs = val.split(',').map((c) => c.trim());
+		if (codecs.some((c) => !c)) return false;
+		for (const codec of codecs) {
+			if (subtype === 'mp4') {
+				const ok =
+					kind === 'video'
+						? MSE_VIDEO_CODECS_MP4_RE.test(codec) ||
+							MSE_AUDIO_CODECS_MP4_RE.test(codec)
+						: MSE_AUDIO_CODECS_MP4_RE.test(codec);
+				if (!ok) return false;
+			} else if (subtype === 'webm') {
+				const ok =
+					kind === 'video'
+						? MSE_VIDEO_CODECS_WEBM_RE.test(codec) ||
+							MSE_AUDIO_CODECS_WEBM_RE.test(codec)
+						: MSE_AUDIO_CODECS_WEBM_RE.test(codec);
+				if (!ok) return false;
+			} else if (subtype === 'ogg') {
+				const ok =
+					kind === 'video'
+						? MSE_VIDEO_CODECS_OGG_RE.test(codec) ||
+							MSE_AUDIO_CODECS_OGG_RE.test(codec)
+						: MSE_AUDIO_CODECS_OGG_RE.test(codec);
+				if (!ok) return false;
+			} else {
+				if (kind !== 'audio' || !MSE_AUDIO_CODECS_STANDALONE_RE.test(codec)) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
 
 export class VirtualMediaSource extends VirtualEventTarget {
 	static readonly canConstructInDedicatedWorker = true;
 
 	static isTypeSupported(mimeType: string): boolean {
-		if (typeof mimeType !== 'string') return false;
-		return SUPPORTED_MSE_MIME_RE.test(mimeType.trim());
+		return isSupportedMseMime(mimeType);
 	}
 
 	readonly _msId: number;
@@ -865,6 +1325,13 @@ export class VirtualMediaSource extends VirtualEventTarget {
 				'The SourceBuffer provided is not in sourceBuffers.',
 				'NotFoundError',
 			);
+		}
+		if (this._bridge) {
+			this._bridge.sendMediaCommand({
+				type: 'ms_remove_sb',
+				msId: this._msId,
+				sbId: sourceBuffer._sbId,
+			});
 		}
 		sourceBuffer._disposeBridge();
 	}
@@ -1013,6 +1480,7 @@ function ensureMediaProtoHooksInstalled(): void {
 	const origPause = proto.pause;
 	const origLoad = proto.load;
 	const origSetAttr = VirtualElement.prototype.setAttribute;
+	const origRemoveAttr = VirtualElement.prototype.removeAttribute;
 
 	let insideSrcSetter = false;
 
@@ -1022,6 +1490,13 @@ function ensureMediaProtoHooksInstalled(): void {
 	): void => {
 		const session = getMediaSessionForEl(el);
 		if (!session || el.nodeId <= 0) return;
+		const state = syncedMediaStateByEl.get(el);
+		if (state) {
+			state.currentTime = 0;
+			state.ended = false;
+			state.readyState = 0;
+			state.buffered = [];
+		}
 		const ms = resolveMediaSourceByUrl(rawValue);
 		if (ms) {
 			session.bridge.sendMediaCommand({
@@ -1030,7 +1505,7 @@ function ensureMediaProtoHooksInstalled(): void {
 				msId: ms._msId,
 			});
 		} else {
-			const resolved = srcDesc.get!.call(el) || rawValue;
+			const resolved = rawValue === '' ? '' : srcDesc.get!.call(el) || rawValue;
 			session.bridge.sendMediaCommand({
 				type: 'media_set_prop',
 				nodeId: el.nodeId,
@@ -1064,6 +1539,16 @@ function ensureMediaProtoHooksInstalled(): void {
 		origSetAttr.call(this, name, value);
 		if (!insideSrcSetter && String(name).toLowerCase() === 'src') {
 			dispatchSrcUpdate(this, String(value));
+		}
+	};
+
+	proto.removeAttribute = function removeAttribute(
+		this: VirtualHTMLMediaElement,
+		name: string,
+	): void {
+		origRemoveAttr.call(this, name);
+		if (!insideSrcSetter && String(name).toLowerCase() === 'src') {
+			dispatchSrcUpdate(this, '');
 		}
 	};
 
@@ -1312,8 +1797,11 @@ const canvasBridgeMap = new WeakMap<
 	object,
 	{
 		bridge: WorkerMediaBridge;
+		canvasBridge?: WorkerCanvasBridge;
+		nativeOffscreenCtor?: typeof OffscreenCanvas | null;
 		isDisposed: () => boolean;
 		getLocalTransferredCanvas?: (nodeId: number) => OffscreenCanvas | null;
+		registerCancel?: (cancel: () => void) => void;
 	}
 >();
 const canvasFlushPending = new WeakSet<object>();
@@ -2066,6 +2554,8 @@ export function installWorkerGraphicsMediaApis(
 	mediaBridge?: WorkerMediaBridge,
 ): WorkerGraphicsMediaApisHandle {
 	const bridge = mediaBridge ?? options.mediaBridge;
+	const canvasBridge = options.canvasBridge ?? bridge;
+	const capturedNativeOffscreenCtor = getNativeOffscreenCanvasCtor();
 	let disposed = false;
 	let fallbackDoc: VirtualDocument | null = null;
 	let rawTargetDoc: VirtualDocument | null = null;
@@ -2075,6 +2565,16 @@ export function installWorkerGraphicsMediaApis(
 	let batteryInstance: VirtualBatteryManager | null = null;
 	const activeEventSources = new Set<VirtualEventSource>();
 	const activeMediaSources = new Set<VirtualMediaSource>();
+	const activeAudioContexts = new Set<VirtualAudioContext>();
+	const activeCanvasPresenterCancels = new Set<() => void>();
+	const pendingAudioDecodes = new Map<
+		number,
+		{
+			resolve: (buf: VirtualAudioBuffer | null) => void;
+			timer: ReturnType<typeof setTimeout>;
+		}
+	>();
+	const revokedObjectUrls = new Set<string>();
 
 	let mediaSession: MediaBridgeSession | null = null;
 	let mediaEventUnsub: (() => void) | null = null;
@@ -2082,6 +2582,27 @@ export function installWorkerGraphicsMediaApis(
 	let canvasTransferUnsub: (() => void) | null = null;
 	const getLocalTransferredCanvas = (nodeId: number): OffscreenCanvas | null =>
 		transferredCanvases.get(nodeId) ?? null;
+	const registerCanvasPresenterCancel = (cancel: () => void): void => {
+		activeCanvasPresenterCancels.add(cancel);
+	};
+
+	const emitMediaCommand = (
+		cmd: Record<string, unknown>,
+		transfer?: Transferable[],
+	): void => {
+		if (disposed || !bridge) return;
+		const sendFn =
+			bridge.sendMediaCommand ??
+			(
+				bridge as unknown as {
+					sendCommand?: (
+						c: Record<string, unknown>,
+						t?: Transferable[],
+					) => void;
+				}
+			).sendCommand;
+		sendFn?.call(bridge, cmd, transfer);
+	};
 
 	const bindDocToMediaSession = (doc: VirtualDocument): void => {
 		if (!mediaSession) return;
@@ -2122,7 +2643,49 @@ export function installWorkerGraphicsMediaApis(
 			bindDocToMediaSession(target.document);
 		}
 		mediaEventUnsub = bridge.onMediaEvent((ev) => {
-			if (disposed || !mediaSession || ev.kind !== 'media') return;
+			if (disposed || !mediaSession) return;
+			if (ev.kind === 'audio') {
+				const bufferId = Number(ev.bufferId);
+				const pending = Number.isFinite(bufferId)
+					? pendingAudioDecodes.get(bufferId)
+					: undefined;
+				if (pending) {
+					clearTimeout(pending.timer);
+					pendingAudioDecodes.delete(bufferId);
+					if (
+						ev.type === 'audio_decoded' &&
+						!ev.fallback &&
+						typeof ev.length === 'number' &&
+						typeof ev.sampleRate === 'number' &&
+						typeof ev.numberOfChannels === 'number'
+					) {
+						try {
+							const buf = new VirtualAudioBuffer(
+								{
+									numberOfChannels: Math.max(
+										1,
+										Math.min(32, Math.floor(ev.numberOfChannels)),
+									),
+									length: Math.max(1, Math.floor(ev.length)),
+									sampleRate: Math.max(
+										3000,
+										Math.min(768000, Number(ev.sampleRate)),
+									),
+								},
+								bufferId,
+								true,
+							);
+							pending.resolve(buf);
+							return;
+						} catch {
+							// Fall back to local buffer construction.
+						}
+					}
+					pending.resolve(null);
+				}
+				return;
+			}
+			if (ev.kind !== 'media') return;
 			const nodeId = Number(ev.nodeId);
 			if (!Number.isFinite(nodeId) || nodeId <= 0) return;
 			let el = mediaSession.elementsByNodeId.get(nodeId);
@@ -2251,9 +2814,14 @@ export function installWorkerGraphicsMediaApis(
 								? crypto.randomUUID()
 								: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 						const blobUrl = `blob:${originPart}/${uuid}`;
+						revokedObjectUrls.delete(blobUrl);
 						return registerMediaSourceObjectUrl(obj, blobUrl);
 					}
-					return origCreate.call(targetUrl, obj);
+					const outUrl = origCreate.call(targetUrl, obj);
+					if (typeof outUrl === 'string') {
+						revokedObjectUrls.delete(outUrl);
+					}
+					return outUrl;
 				},
 				'createObjectURL',
 				1,
@@ -2266,7 +2834,14 @@ export function installWorkerGraphicsMediaApis(
 			if (typeof origRevoke === 'function') {
 				targetUrl.revokeObjectURL = markNative(
 					function revokeObjectURL(url: string): void {
-						mediaSourceUrlMap.delete(String(url));
+						const key = String(url);
+						if (revokedObjectUrls.has(key)) return;
+						if (revokedObjectUrls.size >= 2048) {
+							revokedObjectUrls.clear();
+						}
+						revokedObjectUrls.add(key);
+						const hadMs = mediaSourceUrlMap.delete(key);
+						if (hadMs) return;
 						origRevoke.call(targetUrl, url);
 					},
 					'revokeObjectURL',
@@ -2287,8 +2862,14 @@ export function installWorkerGraphicsMediaApis(
 		return VirtualCanvasRenderingContext2D;
 	});
 	defineLazyProperty(target, 'OffscreenCanvas', () => {
-		markNativePrototype(WorkerOffscreenCanvas, 'OffscreenCanvas');
-		return WorkerOffscreenCanvas;
+		class ScopedOffscreenCanvas extends WorkerOffscreenCanvas {}
+		workerOffscreenCtors.add(ScopedOffscreenCanvas);
+		capturedOffscreenCtorMap.set(
+			ScopedOffscreenCanvas,
+			capturedNativeOffscreenCtor,
+		);
+		markNativePrototype(ScopedOffscreenCanvas, 'OffscreenCanvas');
+		return ScopedOffscreenCanvas;
 	});
 	defineLazyProperty(target, 'ImageData', () => {
 		markNativePrototype(VirtualImageData, 'ImageData');
@@ -2322,15 +2903,18 @@ export function installWorkerGraphicsMediaApis(
 		return VirtualWebGL2RenderingContext;
 	});
 	defineLazyProperty(target, 'HTMLCanvasElement', () => {
-		if (bridge) {
-			const activeBridge = bridge;
+		if (bridge || canvasBridge) {
+			const activeBridge = bridge ?? canvasBridge!;
 			class BridgedHTMLCanvasElement extends WorkerHTMLCanvasElement {
 				constructor(width?: number, height?: number) {
 					super(width, height);
 					canvasBridgeMap.set(this, {
 						bridge: activeBridge,
+						canvasBridge,
+						nativeOffscreenCtor: capturedNativeOffscreenCtor,
 						isDisposed: () => disposed,
 						getLocalTransferredCanvas,
+						registerCancel: registerCanvasPresenterCancel,
 					});
 				}
 			}
@@ -2435,6 +3019,102 @@ export function installWorkerGraphicsMediaApis(
 	defineLazyProperty(target, 'SourceBuffer', () => {
 		markNativePrototype(VirtualSourceBuffer, 'SourceBuffer');
 		return VirtualSourceBuffer;
+	});
+
+	// --- Host-bridged Web Audio ---
+	const createHostDecodeFn = bridge
+		? (
+				_ctxId: number,
+				bufferId: number,
+				_data: ArrayBuffer,
+			): Promise<VirtualAudioBuffer | null> =>
+				new Promise((resolve) => {
+					if (disposed) {
+						resolve(null);
+						return;
+					}
+					const timer = setTimeout(() => {
+						pendingAudioDecodes.delete(bufferId);
+						resolve(null);
+					}, 250);
+					if (
+						typeof (timer as unknown as { unref?: () => void }).unref ===
+						'function'
+					) {
+						(timer as unknown as { unref: () => void }).unref();
+					}
+					pendingAudioDecodes.set(bufferId, { resolve, timer });
+				})
+		: undefined;
+
+	const getBridgedAudioContextCtor = (): new (
+		ctxOptions?: VirtualAudioContextOptions,
+	) => VirtualAudioContext => {
+		class BridgedAudioContext extends VirtualAudioContext {
+			constructor(ctxOptions?: VirtualAudioContextOptions) {
+				super({
+					...ctxOptions,
+					onHostCommand:
+						ctxOptions?.onHostCommand ??
+						(bridge ? emitMediaCommand : undefined),
+					onHostDecode: ctxOptions?.onHostDecode ?? createHostDecodeFn,
+				});
+				activeAudioContexts.add(this);
+			}
+
+			override async close(): Promise<void> {
+				activeAudioContexts.delete(this);
+				return VirtualAudioContext.prototype.close.call(this);
+			}
+		}
+		markNativePrototype(BridgedAudioContext, 'AudioContext');
+		return BridgedAudioContext;
+	};
+
+	if (bridge || !('AudioContext' in target)) {
+		let cachedAudioContextCtor:
+			| (new (ctxOptions?: VirtualAudioContextOptions) => VirtualAudioContext)
+			| null = null;
+		const resolveAudioCtxCtor = () => {
+			if (!cachedAudioContextCtor) {
+				cachedAudioContextCtor = getBridgedAudioContextCtor();
+			}
+			return cachedAudioContextCtor;
+		};
+		defineLazyProperty(target, 'AudioContext', resolveAudioCtxCtor);
+		defineLazyProperty(target, 'webkitAudioContext', resolveAudioCtxCtor);
+	}
+	defineLazyProperty(target, 'AudioBuffer', () => {
+		markNativePrototype(VirtualAudioBuffer, 'AudioBuffer');
+		return VirtualAudioBuffer;
+	});
+	defineLazyProperty(target, 'GainNode', () => {
+		markNativePrototype(VirtualGainNode, 'GainNode');
+		return VirtualGainNode;
+	});
+	defineLazyProperty(target, 'OscillatorNode', () => {
+		markNativePrototype(VirtualOscillatorNode, 'OscillatorNode');
+		return VirtualOscillatorNode;
+	});
+	defineLazyProperty(target, 'AudioBufferSourceNode', () => {
+		markNativePrototype(VirtualAudioBufferSourceNode, 'AudioBufferSourceNode');
+		return VirtualAudioBufferSourceNode;
+	});
+	defineLazyProperty(target, 'StereoPannerNode', () => {
+		markNativePrototype(VirtualStereoPannerNode, 'StereoPannerNode');
+		return VirtualStereoPannerNode;
+	});
+	defineLazyProperty(target, 'PannerNode', () => {
+		markNativePrototype(VirtualPannerNode, 'PannerNode');
+		return VirtualPannerNode;
+	});
+	defineLazyProperty(target, 'ScriptProcessorNode', () => {
+		markNativePrototype(VirtualScriptProcessorNode, 'ScriptProcessorNode');
+		return VirtualScriptProcessorNode;
+	});
+	defineLazyProperty(target, 'AudioProcessingEvent', () => {
+		markNativePrototype(VirtualAudioProcessingEvent, 'AudioProcessingEvent');
+		return VirtualAudioProcessingEvent;
 	});
 
 	defineLazyProperty(target, 'EventSource', () => {
@@ -2649,6 +3329,23 @@ export function installWorkerGraphicsMediaApis(
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;
+			for (const cancel of activeCanvasPresenterCancels) {
+				try {
+					cancel();
+				} catch {
+					// Ignore cancel errors during teardown.
+				}
+			}
+			activeCanvasPresenterCancels.clear();
+			for (const pending of pendingAudioDecodes.values()) {
+				clearTimeout(pending.timer);
+				pending.resolve(null);
+			}
+			pendingAudioDecodes.clear();
+			for (const ctx of Array.from(activeAudioContexts)) {
+				ctx.close().catch(() => {});
+			}
+			activeAudioContexts.clear();
 			if (mediaSession) {
 				mediaSession.disposed = true;
 				mediaSession.elementsByNodeId.clear();
@@ -2658,6 +3355,7 @@ export function installWorkerGraphicsMediaApis(
 			canvasTransferUnsub?.();
 			canvasTransferUnsub = null;
 			transferredCanvases.clear();
+			revokedObjectUrls.clear();
 			for (const ms of activeMediaSources) {
 				ms._disposeBridge();
 			}

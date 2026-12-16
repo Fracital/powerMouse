@@ -1691,3 +1691,247 @@ test('ShadowFrame mounts <iframe src="about:blank"> locally without invoking fet
 		frame.dispose();
 	}
 });
+
+test('ShadowFrame.navigate short-circuits about:blank, about:srcdoc, about:*, and empty URLs locally without fetchHtml', async () => {
+	const hostDoc = createFakeHostDocument();
+	const hostEl = hostDoc.createElement('div');
+	const fetchedUrls = [];
+	const loadStates = [];
+	const frame = createShadowFrame(hostEl, {
+		tabId: 'about-blank-nav',
+		url: 'https://krunk.io/',
+		hostDocument: hostDoc,
+		inProcess: true,
+		fetchHtml: async (url) => {
+			fetchedUrls.push(url);
+			throw new Error(`Unexpected fetchHtml for ${url}`);
+		},
+		onLoadStateChange: (loading) => loadStates.push(loading),
+	});
+
+	const noFetcherEl = hostDoc.createElement('div');
+	const noFetcherFrame = createShadowFrame(noFetcherEl, {
+		tabId: 'about-blank-no-fetcher',
+		url: 'https://krunk.io/',
+		hostDocument: hostDoc,
+		inProcess: true,
+	});
+
+	try {
+		frame.loadHTML(
+			'<!doctype html><html><body><p id="before">Krunk</p></body></html>',
+			'https://krunk.io/',
+		);
+		assert.equal(await frame.eval('location.href'), 'https://krunk.io/');
+
+		await frame.navigate('about:blank');
+		assert.deepEqual(fetchedUrls, []);
+		assert.equal(frame.url, 'about:blank');
+		assert.equal(frame.loading, false);
+		assert.equal(await frame.eval('location.href'), 'about:blank');
+		assert.equal(await frame.eval('document.getElementById("before")'), null);
+
+		await frame.navigate('about:srcdoc');
+		assert.equal(frame.url, 'about:srcdoc');
+		assert.equal(frame.loading, false);
+
+		await frame.navigate('about:blank#hash');
+		assert.equal(frame.url, 'about:blank#hash');
+		assert.equal(frame.loading, false);
+
+		await frame.navigate('');
+		assert.equal(frame.url, 'about:blank');
+		assert.equal(frame.loading, false);
+		assert.deepEqual(fetchedUrls, []);
+		assert.equal(loadStates.at(-1), false);
+
+		await noFetcherFrame.navigate('about:blank');
+		assert.equal(noFetcherFrame.url, 'about:blank');
+		assert.equal(noFetcherFrame.loading, false);
+	} finally {
+		frame.dispose();
+		noFetcherFrame.dispose();
+	}
+});
+
+test('ShadowFrame: bidirectional OAuth popup bridge (window.open <-> attachOpener <-> postMessage/close)', async () => {
+	const hostDoc = createFakeHostDocument();
+	const openerHost = hostDoc.createElement('div');
+	const openRequests = [];
+	const opener = createShadowFrame(openerHost, {
+		tabId: 'threaded-oauth-opener',
+		url: 'https://app.example/auth',
+		hostDocument: hostDoc,
+		inProcess: true,
+		onOpen: (req) => openRequests.push(req),
+	});
+
+	try {
+		opener.loadHTML(
+			'<!doctype html><html><body><button id="go">Go</button></body></html>',
+			'https://app.example/auth',
+		);
+		await opener.eval(`(() => {
+			window.__msgs = [];
+			window.addEventListener('message', (e) => {
+				window.__msgs.push({
+					data: e.data,
+					origin: e.origin,
+					sameSource: e.source === window.__popup,
+				});
+			});
+			window.__popup = window.open('https://idp.example/login', 'idp');
+			return Boolean(window.__popup);
+		})()`);
+
+		assert.equal(openRequests.length, 1);
+		assert.ok(openRequests[0].popupId);
+
+		const popupHost = hostDoc.createElement('div');
+		let closedHook = false;
+		const popup = createShadowFrame(popupHost, {
+			tabId: 'threaded-oauth-popup',
+			url: openRequests[0].url,
+			hostDocument: hostDoc,
+			inProcess: true,
+		});
+		popup.attachOpener(opener, openRequests[0].popupId, {
+			onClose: () => {
+				closedHook = true;
+			},
+		});
+		popup.loadHTML(
+			'<!doctype html><html><body>Login</body></html>',
+			openRequests[0].url,
+		);
+
+		const sent = await popup.eval(`(() => {
+			window.__fromOpener = [];
+			window.addEventListener('message', (e) => {
+				window.__fromOpener.push({ data: e.data, origin: e.origin });
+			});
+			window.opener.postMessage({ token: 'tok-9' }, 'https://app.example');
+			return Boolean(window.opener);
+		})()`);
+		assert.equal(sent, true);
+
+		await new Promise((r) => setTimeout(r, 20));
+		const msgs = JSON.parse(await opener.eval('JSON.stringify(window.__msgs)'));
+		assert.deepEqual(msgs, [
+			{
+				data: { token: 'tok-9' },
+				origin: 'https://idp.example',
+				sameSource: true,
+			},
+		]);
+
+		await opener.eval(
+			"window.__popup.postMessage({ ok: true }, 'https://idp.example'); true;",
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		const fromOpener = JSON.parse(
+			await popup.eval('JSON.stringify(window.__fromOpener)'),
+		);
+		assert.deepEqual(fromOpener, [
+			{ data: { ok: true }, origin: 'https://app.example' },
+		]);
+
+		await popup.eval('window.close()');
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(closedHook, true);
+		assert.equal(await opener.eval('window.__popup.closed'), true);
+		popup.dispose();
+	} finally {
+		opener.dispose();
+	}
+});
+
+test('ShadowFrame: same-tick inline style geometry, hostEnv WIRE_OP.INIT forwarding, and ImageBitmap CANVAS_FRAME handling', async () => {
+	const hostDoc = createFakeHostDocument();
+	const hostEl = hostDoc.createElement('div');
+	const frame = createShadowFrame(hostEl, {
+		tabId: 'threaded-fidelity',
+		url: 'https://check.example/',
+		hostDocument: hostDoc,
+		inProcess: true,
+		hostEnv: {
+			userAgent: 'Mozilla/5.0 TestHost/1.0',
+			languages: ['fr-FR', 'en'],
+			platform: 'MacIntel',
+			hardwareConcurrency: 8,
+			deviceMemory: 8,
+			maxTouchPoints: 0,
+			devicePixelRatio: 2,
+			screen: {
+				width: 1440,
+				height: 900,
+				availWidth: 1440,
+				availHeight: 875,
+				colorDepth: 24,
+				pixelDepth: 24,
+			},
+		},
+	});
+
+	try {
+		frame.loadHTML(
+			'<!doctype html><html><body><div id="el"></div></body></html>',
+			'https://check.example/',
+		);
+		const snap = JSON.parse(
+			await frame.eval(`(() => {
+				const el = document.getElementById('el');
+				el.style.width = '180px';
+				el.style.height = '90px';
+				const r = el.getBoundingClientRect();
+				const ow = el.offsetWidth;
+				const ch = el.clientHeight;
+				el.style.display = 'none';
+				const hiddenW = el.offsetWidth;
+				return JSON.stringify({
+					w: r.width,
+					h: r.height,
+					ow,
+					ch,
+					hiddenW,
+					ua: navigator.userAgent,
+					dm: navigator.deviceMemory,
+					hc: navigator.hardwareConcurrency,
+					webdriver: navigator.webdriver,
+					vis: document.visibilityState,
+					focus: document.hasFocus(),
+					sw: window.screen.width,
+					dpr: window.devicePixelRatio,
+				});
+			})()`),
+		);
+		assert.equal(snap.w, 180);
+		assert.equal(snap.h, 90);
+		assert.equal(snap.ow, 180);
+		assert.equal(snap.ch, 90);
+		assert.equal(snap.hiddenW, 0);
+		assert.equal(snap.ua, 'Mozilla/5.0 TestHost/1.0');
+		assert.equal(snap.dm, 8);
+		assert.equal(snap.hc, 8);
+		assert.equal(snap.webdriver, false);
+		assert.equal(snap.vis, 'visible');
+		assert.equal(snap.focus, true);
+		assert.equal(snap.sw, 1440);
+		assert.equal(snap.dpr, 2);
+
+		let gotBitmap = null;
+		frame.viewport.applyCanvasBitmap = (nodeId, bmp) => {
+			gotBitmap = { nodeId, bmp };
+		};
+		const bmp = { close() {} };
+		frame.handleWorkerInbound({
+			opcode: WIRE_OP.CANVAS_FRAME,
+			tabId: 'threaded-fidelity',
+			nodeId: 9,
+			bitmap: bmp,
+		});
+		assert.deepEqual(gotBitmap, { nodeId: 9, bmp });
+	} finally {
+		frame.dispose();
+	}
+});

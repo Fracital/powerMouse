@@ -1,0 +1,492 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+
+let tempDir;
+let realmMod;
+
+before(async () => {
+	tempDir = mkdtempSync(join(tmpdir(), 'stomp-lowerer-test-'));
+	const outFile = join(tempDir, 'realm.mjs');
+	await esbuild.build({
+		entryPoints: [resolve('src/realm/index.ts')],
+		outfile: outFile,
+		bundle: true,
+		format: 'esm',
+		platform: 'neutral',
+		mainFields: ['module', 'main'],
+		target: 'es2022',
+	});
+	realmMod = await import(pathToFileURL(outFile).href);
+});
+
+after(() => {
+	if (tempDir) {
+		rmSync(tempDir, { recursive: true, force: true });
+	}
+});
+
+function runLowered(code, opts = {}, state = {}) {
+	const env =
+		state.env ??
+		Object.assign(Object.create(null), {
+			Math,
+			Array,
+			Object,
+			JSON,
+			Number,
+			String,
+			Boolean,
+			RegExp,
+			Error,
+			TypeError,
+		});
+	if (!('globalThis' in env)) env.globalThis = env;
+	if (!('self' in env)) env.self = env;
+	if (!('window' in env)) env.window = env;
+	const lex = state.lex ?? Object.create(null);
+	const normThis = (v) => (v === globalThis ? env : v);
+
+	const res = realmMod.lowerCompartmentScript(code, opts);
+	assert.equal(res.prelowered, true, `expected prelowered=true: ${res.reason}`);
+	const fn = new Function(
+		'__stomp_env__',
+		'__stomp_this__',
+		'__stomp_lex__',
+		res.code,
+	);
+	return {
+		result: fn.call(env, env, normThis, lex),
+		code: res.code,
+		env,
+		lex,
+	};
+}
+
+describe('compartmentLowerer static lexical pre-lowering', () => {
+	test('rewrites free global reads/writes, typeof, shorthand properties, calls, and new', () => {
+		const env = Object.assign(Object.create(null), {
+			Math,
+			Object,
+			JSON,
+			counter: 10,
+			tag: (strings, ...vals) => strings.join('|') + ':' + vals.join(','),
+			Box: class Box {
+				constructor(v) {
+					this.v = v;
+				}
+			},
+		});
+		env.globalThis = env;
+
+		const { result } = runLowered(
+			`
+			counter += 5;
+			var obj = { counter, fixed: 1, [missingKey]: 2 };
+			var t = typeof neverDeclaredGlobal;
+			var b = new Box(counter);
+			var tagged = tag\`a-\${counter}-b\`;
+			JSON.stringify({ objCounter: obj.counter, t, box: b.v, tagged, sameGlobal: globalThis === window });
+		`,
+			{},
+			{ env: Object.assign(env, { missingKey: 'dyn', window: env }) },
+		);
+
+		assert.deepEqual(JSON.parse(result), {
+			objCounter: 15,
+			t: 'undefined',
+			box: 15,
+			tagged: 'a-|-b:15',
+			sameGlobal: true,
+		});
+	});
+
+	test('tracks local scopes: var hoisting, let/const/class blocks, params, destructuring, arrow, catch, for', () => {
+		const env = Object.assign(Object.create(null), {
+			globalVal: 100,
+			Object,
+			JSON,
+		});
+
+		const { result, lex } = runLowered(
+			`
+			function outer(p, { a, b: [c, d = globalVal] }, ...rest) {
+				hoisted = 7;
+				var hoisted;
+				let blkOut = 'outer';
+				{
+					let blkOut = 'inner';
+					const blkConst = 3;
+					if (blkOut !== 'inner' || blkConst !== 3) throw new Error('block');
+				}
+				const arrFn = (x) => x + p + a + c + d + rest[0];
+				const single = y => y * 2;
+				const asyncSingle = async z => z + 1;
+				const asyncMulti = async (u, v = globalVal) => u + v;
+				let caught = 0;
+				try {
+					throw { msg: 11 };
+				} catch ({ msg }) {
+					caught = msg;
+				}
+				let sum = 0;
+				for (let i = 0; i < 4; i++) sum += i;
+				for (const item of [1, 2]) sum += item;
+				const named = function selfFn(n) { return n <= 1 ? 1 : n * selfFn(n - 1); };
+				const ClsExpr = class InnerCls { static val() { return InnerCls.name; } };
+				return JSON.stringify({
+					hoisted,
+					blkOut,
+					arr: arrFn(1),
+					single: single(5),
+					caught,
+					sum,
+					fact: named(4),
+					clsName: ClsExpr.val(),
+					hasAsync: typeof asyncSingle === 'function' && typeof asyncMulti === 'function',
+				});
+			}
+			outer(2, { a: 3, b: [4] }, 5);
+		`,
+			{},
+			{ env },
+		);
+
+		assert.deepEqual(JSON.parse(result), {
+			hoisted: 7,
+			blkOut: 'outer',
+			arr: 115,
+			single: 10,
+			caught: 11,
+			sum: 9,
+			fact: 24,
+			clsName: 'InnerCls',
+			hasAsync: true,
+		});
+		// Block-scoped `let loopIdx` inside top-level `for` must not leak to __stomp_lex__
+		runLowered(
+			'for (let loopIdx = 0; loopIdx < 2; loopIdx++) {}\n;undefined;',
+			{},
+			{ env, lex },
+		);
+		assert.equal('loopIdx' in lex, false);
+	});
+
+	test('hoists top-level var/function onto __stomp_env__ and class/let/const onto __stomp_lex__', () => {
+		const env = Object.assign(Object.create(null), { JSON });
+		env.globalThis = env;
+		const lex = Object.create(null);
+
+		// Script 1: declarations + pre-call hoisting + destructuring var/const + strict prologue
+		const r1 = runLowered(
+			`
+			'use strict';
+			var earlyCall = greet('world');
+			var uninitTop;
+			var { x: topX, y = 20 } = { x: 10 };
+			var [arrA, ...arrRest] = [1, 2, 3];
+			function greet(who) { return 'hi ' + who; }
+			async function asyncGreet(who) { return 'async ' + who; }
+			function* gen() { yield 1; yield 2; }
+			let topLet = 5;
+			const topConst = 7;
+			class TopClass { m() { return topLet + topConst; } }
+			JSON.stringify({ earlyCall, topX, y, arrA, arrRest, genFirst: gen().next().value, hasAsync: typeof asyncGreet });
+		`,
+			{ allowSloppy: false },
+			{ env, lex },
+		);
+		assert.deepEqual(JSON.parse(r1.result), {
+			earlyCall: 'hi world',
+			topX: 10,
+			y: 20,
+			arrA: 1,
+			arrRest: [2, 3],
+			genFirst: 1,
+			hasAsync: 'function',
+		});
+		assert.equal('uninitTop' in env, true);
+		assert.equal(env.uninitTop, undefined);
+		assert.equal('topLet' in env, false);
+		assert.equal('topConst' in env, false);
+		assert.equal('TopClass' in env, false);
+		assert.equal(lex.topLet, 5);
+		assert.equal(lex.topConst, 7);
+
+		// Script 2: cross-script persistence + non-clobbering uninitialized var
+		const r2 = runLowered(
+			`
+			var topX;
+			topLet += 3;
+			for (var fk in { a: 1 }) {}
+			for (var { fv } of [{ fv: 9 }]) {}
+			JSON.stringify({ topX, topLet, topConst, cls: new TopClass().m(), fk, fv });
+		`,
+			{ allowSloppy: false },
+			{ env, lex },
+		);
+		assert.deepEqual(JSON.parse(r2.result), {
+			topX: 10,
+			topLet: 8,
+			topConst: 7,
+			cls: 15,
+			fk: 'a',
+			fv: 9,
+		});
+	});
+
+	test('handles tokenizer edge cases: nested templates, regex vs division, numbers, labels, private fields, ASI', () => {
+		const env = Object.assign(Object.create(null), {
+			Math,
+			JSON,
+			String,
+			a: 10,
+			b: 2,
+			c: 1,
+			s: 'target=1',
+			fn: () => 42,
+			fn2: () => 99,
+		});
+
+		const { result } = runLowered(
+			`
+			var nested = \`x-\${\`y-\${a + b}-\${{ a }.a}\`}-z\`;
+			var re1 = /[,;}"']/, re2 = /[/\\\\]target=/i;
+			var div1 = (a + b) / 2;
+			var div2 = ({ v: 8 }).v / 2;
+			var tern = c ? .5 : 0;
+			var optTern = c?.5:0;
+			var num = 0xff + 0b10 + 0o10 + 1_000 + 1e2 + (1..toString() === '1' ? 1 : 0);
+			var big = 10n + 2n;
+			function testCondRegex(x) {
+				if (x) /abc/.test('abc');
+				while (false) /def/.test('def');
+				{ let z = 1; } /ghi/.test('ghi');
+				return true;
+			}
+			var lblSum = 0;
+			outer: for (let i = 0; i < 3; i++) {
+				if (i === 1) continue outer;
+				lblSum += i;
+			}
+			class WithPriv {
+				#secret = 7;
+				static { /* static block */ }
+				read() { return this.#secret; }
+			}
+			// ASI hazards: newline before bare call and destructuring var
+			var prev = fn()
+			fn2()
+			var prev2 = 123
+			var { d } = { d: 88 }
+			var objKw = { with: 1, eval: 2, export: 3, import: 4, this: 5, get: 6, set: 7, async: 8 };
+			JSON.stringify({
+				nested,
+				reOk: re1.test(',') && re2.test('/target='),
+				div1,
+				div2,
+				tern,
+				optTern,
+				num,
+				big: String(big),
+				condRe: testCondRegex(true),
+				lblSum,
+				priv: new WithPriv().read(),
+				d,
+				objKwSum: objKw.with + objKw.eval + objKw.export + objKw.import + objKw.this + objKw.get + objKw.set + objKw.async,
+			});
+		`,
+			{},
+			{ env },
+		);
+
+		assert.deepEqual(JSON.parse(result), {
+			nested: 'x-y-12-10-z',
+			reOk: true,
+			div1: 6,
+			div2: 4,
+			tern: 0.5,
+			optTern: 0.5,
+			num: 1366,
+			big: '12',
+			condRe: true,
+			lblSum: 2,
+			priv: 7,
+			d: 88,
+			objKwSum: 36,
+		});
+	});
+
+	test('normalizes sloppy bare this while preserving strict scopes, .this, { this: ... }, and class bodies', () => {
+		const env = Object.assign(Object.create(null), { JSON });
+		env.globalThis = env;
+
+		const { result } = runLowered(
+			`
+			function sloppyFn() { return this === globalThis; }
+			function sloppyArrow() { return (() => this === globalThis)(); }
+			function strictFn() { 'use strict'; return this === undefined; }
+			function strictArrow() { 'use strict'; return (() => this === undefined)(); }
+			var obj = { this: 7, m() { return this.this; } };
+			var holder = { this: function() { this.ok = true; } };
+			var inst = new holder.this();
+			class StrictCls { m() { return (() => this instanceof StrictCls)(); } }
+			JSON.stringify({
+				top: this === globalThis,
+				sloppy: sloppyFn(),
+				sloppyArr: sloppyArrow(),
+				strict: strictFn(),
+				strictArr: strictArrow(),
+				propThis: obj.m(),
+				instOk: inst.ok,
+				clsArr: new StrictCls().m(),
+			});
+		`,
+			{ allowSloppy: true },
+			{ env },
+		);
+
+		assert.deepEqual(JSON.parse(result), {
+			top: true,
+			sloppy: true,
+			sloppyArr: true,
+			strict: true,
+			strictArr: true,
+			propThis: 7,
+			instOk: true,
+			clsArr: true,
+		});
+	});
+
+	test('bails out safely on direct eval, with statements, unlowered ESM, unterminated literals, and reserved internal bindings', () => {
+		const bailCases = [
+			['eval("1 + 1")', 'direct-eval'],
+			['(eval)("1 + 1")', 'direct-eval'],
+			['with (obj) { a + b; }', 'with-statement'],
+			['import x from "mod";', 'esm-syntax'],
+			['export const a = 1;', 'esm-syntax'],
+			['export default 42;', 'esm-syntax'],
+			['const __stomp_env__ = 1;', 'reserved-internal-name'],
+			[
+				'function f(__stomp_lex__) { return __stomp_lex__; }',
+				'reserved-internal-name',
+			],
+			['const s = "unterminated', 'unterminated-string'],
+			['const t = `unterminated', 'unterminated-template'],
+			['const r = /unterminated', 'unterminated-regex'],
+			['function (', 'unclosed-delimiter'],
+		];
+
+		for (const [src, expectedReason] of bailCases) {
+			const res = realmMod.lowerCompartmentScript(src);
+			assert.equal(res.prelowered, false, `expected bailout for: ${src}`);
+			assert.equal(res.code, src);
+			assert.equal(res.reason, expectedReason);
+		}
+
+		// Indirect eval, dynamic import, import.meta, and keyword property keys do NOT bail out.
+		for (const okSrc of [
+			'(0, eval)("1 + 1")',
+			'obj.eval("1")',
+			'eval?.("1")',
+			'const m = import("./mod.js");',
+			'const u = import.meta.url;',
+			'const o = { eval: 1, with: 2, export: 3, import: 4 };',
+			'obj.with + obj.export + obj.import',
+		]) {
+			const res = realmMod.lowerCompartmentScript(okSrc);
+			assert.equal(
+				res.prelowered,
+				true,
+				`unexpected bailout for ${okSrc}: ${res.reason}`,
+			);
+		}
+	});
+
+	test('prevents top-level arguments and internal wrapper parameter leakage', () => {
+		const env = Object.assign(Object.create(null), { JSON });
+		env.globalThis = env;
+
+		// Top-level `arguments` and `__stomp_env__` / `__stomp_lex__` / `__stomp_this__`
+		// must resolve against the compartment environment (undefined), never the host wrapper args!
+		const { result } = runLowered(
+			`
+			JSON.stringify({
+				topArgs: typeof arguments,
+				arrowArgs: typeof (() => arguments)(),
+				fnArgs: (function(a) { return arguments[0]; })(77),
+				envLeak: typeof __stomp_env__,
+				lexLeak: typeof __stomp_lex__,
+				thisLeak: typeof __stomp_this__,
+			});
+		`,
+			{},
+			{ env },
+		);
+
+		assert.deepEqual(JSON.parse(result), {
+			topArgs: 'undefined',
+			arrowArgs: 'undefined',
+			fnArgs: 77,
+			envLeak: 'undefined',
+			lexLeak: 'undefined',
+			thisLeak: 'undefined',
+		});
+	});
+
+	test('recognizes regex literals after all multi-char REGEX_PRECEDERS', () => {
+		const { result } = runLowered(`
+			function checkAll(s, o) {
+				let v = s && /a/;
+				v = s || /b/;
+				v = s ?? /c/;
+				let cmp = (1 <= /a/.source.length) && (2 >= /a/.source.length) && (1 == /a/.source.length) && (1 === /a/.source.length) && (2 != /a/.source.length) && (2 !== /a/.source.length);
+				let arrow = () => /arrow/i;
+				let ret = (function() { return /ret/; })();
+				let th = false;
+				try { throw /err/; } catch (e) { th = e.test('err'); }
+				let sw = false;
+				switch ('x') { case /x/.source: sw = true; }
+				let ops = [
+					typeof /a/,
+					void /a/,
+					delete o.k,
+					'a' in { a: 1 },
+					(/a/ instanceof RegExp),
+					new RegExp(/a/),
+				];
+				let n = 1;
+				n += /a/.source.length;
+				n -= /a/.source.length;
+				n *= /a/.source.length;
+				n **= /a/.source.length;
+				n /= /a/.source.length;
+				n %= 2;
+				n &= 1;
+				n |= 1;
+				n ^= 0;
+				n <<= 1;
+				n >>= 1;
+				n >>>= 0;
+				n &&= /a/.source.length;
+				n ||= /a/.source.length;
+				n ??= /a/.source.length;
+				let sh = (1 << /a/.source.length) + (4 >> /a/.source.length) + (4 >>> /a/.source.length) + (2 ** /a/.source.length);
+				let cond = false ? 0 : /else/.test('else');
+				if (false) ; else /elseRe/.test('elseRe');
+				do /doRe/.test('doRe'); while (false);
+				for (const item of /ofRe/.exec('ofRe')) { if (!item) break; }
+				function* g() { yield /yieldRe/; }
+				async function af() { return await /awaitRe/; }
+				class Base extends (/ext/.constructor) {}
+				return Boolean(v && cmp && arrow().test('ARROW') && ret.test('ret') && th && sw && ops.length === 6 && n >= 0 && sh > 0 && cond && g().next().value.test('yieldRe') && typeof af === 'function' && Base);
+			}
+			checkAll('s', { k: 1 });
+		`);
+		assert.equal(result, true);
+	});
+});

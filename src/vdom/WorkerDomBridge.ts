@@ -179,6 +179,41 @@ export interface WorkerOpenRequest {
 	features: string;
 	noopener: boolean;
 	noreferrer: boolean;
+	popupId?: string;
+}
+
+export interface HostScreenMetadata {
+	width?: number;
+	height?: number;
+	availWidth?: number;
+	availHeight?: number;
+	colorDepth?: number;
+	pixelDepth?: number;
+}
+
+export interface PopupWindowProxy {
+	readonly window: PopupWindowProxy;
+	readonly self: PopupWindowProxy;
+	readonly frames: PopupWindowProxy;
+	readonly parent: PopupWindowProxy;
+	readonly top: PopupWindowProxy;
+	readonly opener: unknown;
+	readonly length: number;
+	readonly closed: boolean;
+	location: {
+		href: string;
+		replace(url: string): void;
+	};
+	postMessage(
+		message: unknown,
+		targetOriginOrOptions?:
+			string | { targetOrigin?: string; transfer?: unknown[] },
+		transfer?: unknown[],
+	): void;
+	close(): void;
+	focus(): void;
+	blur(): void;
+	[key: string]: unknown;
 }
 
 export interface WorkerBinaryFetchResult {
@@ -224,6 +259,16 @@ export interface WorkerDomBridgeOptions {
 	onAdSlot?: (slot: WorkerAdSlotInfo) => void;
 	onOpen?: (req: WorkerOpenRequest) => void;
 	onClose?: () => void;
+	hasOpener?: boolean;
+	onOpenerPostMessage?: (data: unknown, targetOrigin: string) => void;
+	onPopupPostMessage?: (
+		popupId: string,
+		data: unknown,
+		targetOrigin: string,
+	) => void;
+	onPopupClose?: (popupId: string) => void;
+	onPopupFocus?: (popupId: string) => void;
+	onPopupNavigate?: (popupId: string, url: string) => void;
 	onPostMessage?: (data: unknown, targetOrigin: string) => void;
 	onBroadcast?: (channel: string, data: unknown) => void;
 	onDialog?: WorkerDialogHandler;
@@ -241,7 +286,9 @@ export interface WorkerDomBridgeOptions {
 	languages?: readonly string[];
 	platform?: string;
 	hardwareConcurrency?: number;
+	deviceMemory?: number;
 	maxTouchPoints?: number;
+	screen?: HostScreenMetadata;
 }
 
 export interface WorkerDomBridgeHandle {
@@ -250,6 +297,15 @@ export interface WorkerDomBridgeHandle {
 	setCurrentScript(script: VirtualElement | null): void;
 	setViewport(width: number, height: number, dpr?: number): void;
 	setUrl(url: string): void;
+	setHasOpener?(hasOpener: boolean): void;
+	notifyPopupClosed?(popupId: string): void;
+	notifyPopupNavigated?(popupId: string, url: string): void;
+	dispatchPopupMessage?(
+		popupId: string,
+		data: unknown,
+		sourceOrigin?: string,
+	): void;
+	dispatchOpenerMessage?(data: unknown, sourceOrigin?: string): void;
 	resolveBlobUrl?(url: string): Blob | undefined;
 	dispatchBroadcast(channel: string, data: unknown): void;
 	dispatchMessage(data: unknown, sourceOrigin?: string, source?: unknown): void;
@@ -3068,6 +3124,7 @@ export function installWorkerDomGlobals(
 			if (!fromCache || !cached || cached.version !== version) {
 				const live = syncLayout(nodeId);
 				if (live) {
+					doc._onHostLayoutSync(nodeId);
 					syncCache!.set(nodeId, { version, metrics: live });
 					cache?.writeGeometry(nodeId, {
 						x: live.x,
@@ -3104,6 +3161,22 @@ export function installWorkerDomGlobals(
 	let currentScript: VirtualElement | null = null;
 	let windowClosed = false;
 	let disposed = false;
+	let docVisibilityState: 'visible' | 'hidden' = 'visible';
+	let docHasFocus = true;
+	let hasOpener = Boolean(options.hasOpener);
+	let openerClosed = false;
+	let openerProxy: Record<string, unknown> | null = null;
+	let openerOverrideSet = false;
+	let openerOverrideValue: unknown = null;
+	let nextPopupSeq = 1;
+	const popupsById = new Map<
+		string,
+		{
+			proxy: Record<string, unknown>;
+			setClosed: (closed: boolean) => void;
+			setUrl: (url: string) => void;
+		}
+	>();
 
 	const windowEvents = new VirtualEventTarget();
 	const openBroadcastChannels = new Set<BridgeBroadcastChannel>();
@@ -4271,6 +4344,29 @@ export function installWorkerDomGlobals(
 			);
 			return true;
 		}
+		if (type === 'visibilitychange') {
+			docVisibilityState = ev.hidden ? 'hidden' : 'visible';
+			const visEv = new VirtualEvent('visibilitychange', {
+				bubbles: true,
+				cancelable: false,
+			});
+			doc.dispatchEvent(visEv);
+			return true;
+		}
+		if (type === 'windowfocus') {
+			docHasFocus = true;
+			windowEvents.dispatchEvent(
+				new VirtualEvent('focus', { bubbles: false, cancelable: false }),
+			);
+			return true;
+		}
+		if (type === 'windowblur') {
+			docHasFocus = false;
+			windowEvents.dispatchEvent(
+				new VirtualEvent('blur', { bubbles: false, cancelable: false }),
+			);
+			return true;
+		}
 
 		const nodeId = typeof ev.nodeId === 'number' ? ev.nodeId : 0;
 		const eventTarget = nodeId > 0 ? (doc.getNodeById(nodeId) ?? doc) : doc;
@@ -4461,15 +4557,19 @@ export function installWorkerDomGlobals(
 		webkitExitPointerLock: () => doc.exitPointerLock(),
 		exitFullscreen: () => doc.exitFullscreen(),
 		fullscreenEnabled: true,
-		hasFocus: () => true,
+		hasFocus: () => !disposed && docHasFocus,
 		compatMode: 'CSS1Compat',
 		characterSet: 'UTF-8',
 		charset: 'UTF-8',
 		inputEncoding: 'UTF-8',
 		contentType: 'text/html',
 		referrer: '',
-		visibilityState: 'visible',
-		hidden: false,
+		get visibilityState(): 'visible' | 'hidden' {
+			return docVisibilityState;
+		},
+		get hidden(): boolean {
+			return docVisibilityState === 'hidden';
+		},
 	};
 	for (const [k, v] of Object.entries(docOverrides)) {
 		if (typeof v === 'function') {
@@ -4770,6 +4870,7 @@ export function installWorkerDomGlobals(
 		languages,
 		platform: navPlatform,
 		hardwareConcurrency: options.hardwareConcurrency ?? 4,
+		deviceMemory: options.deviceMemory ?? 8,
 		cookieEnabled: true,
 		onLine: true,
 		vendor: 'Google Inc.',
@@ -6338,21 +6439,34 @@ export function installWorkerDomGlobals(
 	const screenOrientation = new BridgeScreenOrientation(() =>
 		viewportWidth >= viewportHeight ? 'landscape-primary' : 'portrait-primary',
 	);
+	const hostScreen = options.screen;
 	const screenObj = {
 		get width() {
-			return viewportWidth;
+			return hostScreen?.width && hostScreen.width > 0
+				? hostScreen.width
+				: viewportWidth;
 		},
 		get height() {
-			return viewportHeight;
+			return hostScreen?.height && hostScreen.height > 0
+				? hostScreen.height
+				: viewportHeight;
 		},
 		get availWidth() {
-			return viewportWidth;
+			return hostScreen?.availWidth && hostScreen.availWidth > 0
+				? hostScreen.availWidth
+				: hostScreen?.width && hostScreen.width > 0
+					? hostScreen.width
+					: viewportWidth;
 		},
 		get availHeight() {
-			return viewportHeight;
+			return hostScreen?.availHeight && hostScreen.availHeight > 0
+				? hostScreen.availHeight
+				: hostScreen?.height && hostScreen.height > 0
+					? hostScreen.height
+					: viewportHeight;
 		},
-		colorDepth: 24,
-		pixelDepth: 24,
+		colorDepth: hostScreen?.colorDepth ?? 24,
+		pixelDepth: hostScreen?.pixelDepth ?? 24,
 		orientation: screenOrientation,
 	};
 	markNativeObject(screenObj, 'Screen');
@@ -6406,6 +6520,47 @@ export function installWorkerDomGlobals(
 		}
 	}
 
+	const getOpenerProxy = (): Record<string, unknown> => {
+		if (openerProxy) return openerProxy;
+		openerProxy = createRestrictedWindowProxy({
+			getCallerOrigin: () => currentOrigin,
+			getTargetOrigin: () => 'null',
+			isSameOrigin: () => false,
+			getParent: () => openerProxy,
+			getTop: () => openerProxy,
+			getOpener: () => null,
+			getLength: () => 0,
+			isClosed: () => openerClosed,
+			navigateFn: () => {},
+			postMessageFn: (message, targetOriginOrOptions) => {
+				const targetOriginArg =
+					typeof targetOriginOrOptions === 'string'
+						? targetOriginOrOptions
+						: (targetOriginOrOptions?.targetOrigin ?? '*');
+				if (
+					typeof targetOriginArg !== 'string' ||
+					targetOriginArg.length === 0
+				) {
+					throw new SyntaxError(
+						`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
+					);
+				}
+				const resolvedTarget =
+					targetOriginArg === '/'
+						? currentOrigin
+						: targetOriginArg === '*'
+							? '*'
+							: parseUrlSafe(targetOriginArg).origin;
+				if (resolvedTarget !== '*' && resolvedTarget === 'null') {
+					return;
+				}
+				const cloned = safeClone(message);
+				options.onOpenerPostMessage?.(cloned, resolvedTarget);
+			},
+		});
+		return openerProxy;
+	};
+
 	const openWindow = markNative(
 		function open(
 			url: string | URL = '',
@@ -6440,14 +6595,26 @@ export function installWorkerDomGlobals(
 				});
 			const noreferrer = hasFeatureToken('noreferrer');
 			const noopener = noreferrer || hasFeatureToken('noopener');
+			const popupId =
+				noopener || noreferrer
+					? undefined
+					: `popup-${nextPopupSeq++}-${Math.random().toString(36).slice(2, 8)}`;
 
-			options.onOpen?.({
+			const openReq: WorkerOpenRequest = {
 				url: resolvedUrl,
 				target: targetStr,
 				features: featuresStr,
 				noopener,
 				noreferrer,
-			});
+			};
+			if (popupId) {
+				Object.defineProperty(openReq, 'popupId', {
+					value: popupId,
+					enumerable: false,
+					configurable: true,
+				});
+			}
+			options.onOpen?.(openReq);
 
 			if (noopener || noreferrer) {
 				return null;
@@ -6504,9 +6671,11 @@ export function installWorkerDomGlobals(
 					onNavigate: (nextUrl) => {
 						popupUrl = parseUrlSafe(nextUrl, popupUrl).href;
 						popupHandle?.setUrl(popupUrl);
+						if (popupId) options.onPopupNavigate?.(popupId, popupUrl);
 					},
 					onClose: () => {
 						popupClosed = true;
+						if (popupId) options.onPopupClose?.(popupId);
 					},
 				});
 				openedPopups.add(popupHandle);
@@ -6532,12 +6701,17 @@ export function installWorkerDomGlobals(
 				navigateFn: (nextUrl) => {
 					popupUrl = parseUrlSafe(nextUrl, popupUrl).href;
 					popupHandle?.setUrl(popupUrl);
+					if (popupId) options.onPopupNavigate?.(popupId, popupUrl);
 				},
 				closeFn: () => {
 					popupClosed = true;
 					if (popupTarget && typeof popupTarget.close === 'function') {
 						(popupTarget.close as () => void)();
 					}
+					if (popupId) options.onPopupClose?.(popupId);
+				},
+				focusFn: () => {
+					if (popupId) options.onPopupFocus?.(popupId);
 				},
 				postMessageFn: (message, targetOriginOrOptions) => {
 					const targetOriginArg =
@@ -6552,13 +6726,20 @@ export function installWorkerDomGlobals(
 							`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
 						);
 					}
-					const popupOrig = getPopupOrigin();
 					const resolvedTarget =
 						targetOriginArg === '/'
 							? currentOrigin
 							: targetOriginArg === '*'
 								? '*'
 								: parseUrlSafe(targetOriginArg).origin;
+					const cloned = safeClone(message);
+					if (popupId && options.onPopupPostMessage) {
+						if (!disposed && !popupClosed) {
+							options.onPopupPostMessage(popupId, cloned, resolvedTarget);
+						}
+						return;
+					}
+					const popupOrig = getPopupOrigin();
 					if (
 						resolvedTarget !== '*' &&
 						(resolvedTarget === 'null' ||
@@ -6567,7 +6748,6 @@ export function installWorkerDomGlobals(
 					) {
 						return;
 					}
-					const cloned = safeClone(message);
 					const { handle } = ensurePopupBridge();
 					queueMicrotask(() => {
 						if (!disposed && !popupClosed) {
@@ -6577,7 +6757,20 @@ export function installWorkerDomGlobals(
 				},
 			});
 
-			if (isPopupSameOrigin()) {
+			if (popupId) {
+				popupsById.set(popupId, {
+					proxy: popupProxy,
+					setClosed: (closed) => {
+						popupClosed = closed;
+					},
+					setUrl: (nextUrl) => {
+						popupUrl = nextUrl;
+						popupHandle?.setUrl(nextUrl);
+					},
+				});
+			}
+
+			if (isPopupSameOrigin() && !options.onPopupPostMessage) {
 				ensurePopupBridge();
 			}
 
@@ -6714,7 +6907,19 @@ export function installWorkerDomGlobals(
 	defineGlobal(target, 'globalThis', windowProxy);
 	defineGlobal(target, 'parent', parentWindowProxy);
 	defineGlobal(target, 'top', topWindowProxy);
-	defineGlobal(target, 'opener', options.opener ?? null);
+	defineAccessor(
+		target,
+		'opener',
+		() => {
+			if (openerOverrideSet) return openerOverrideValue;
+			if (options.opener !== undefined) return options.opener;
+			return hasOpener ? getOpenerProxy() : null;
+		},
+		(val) => {
+			openerOverrideSet = true;
+			openerOverrideValue = val;
+		},
+	);
 	defineGlobal(target, 'frameElement', options.frameElement ?? null);
 	defineGlobal(target, 'frames', windowProxy);
 	defineAccessor(target, 'length', () => getConnectedIframes().length);
@@ -7771,6 +7976,18 @@ export function installWorkerDomGlobals(
 		fetchFn: boundFetch ?? options.fetchFn,
 		mediaBridge: options.mediaBridge,
 	});
+	if (typeof options.deviceMemory === 'number' && options.deviceMemory > 0) {
+		try {
+			Object.defineProperty(navigatorObj, 'deviceMemory', {
+				value: options.deviceMemory,
+				writable: false,
+				enumerable: true,
+				configurable: true,
+			});
+		} catch {
+			// Ignore if non-configurable.
+		}
+	}
 
 	// Bridge HTMLCanvasElement onto target.HTMLCanvasElement while keeping the
 	// lazy WorkerHTMLCanvasElement 2D/WebGL/WebGL2 backing from graphicsMediaApis.
@@ -7997,6 +8214,62 @@ export function installWorkerDomGlobals(
 		setUrl(url: string): void {
 			updateUrlState(url);
 		},
+		setHasOpener(nextHasOpener: boolean): void {
+			hasOpener = Boolean(nextHasOpener);
+			if (!hasOpener) {
+				openerClosed = true;
+			}
+		},
+		notifyPopupClosed(popupId: string): void {
+			const entry = popupsById.get(popupId);
+			if (entry) {
+				entry.setClosed(true);
+			}
+		},
+		notifyPopupNavigated(popupId: string, url: string): void {
+			const entry = popupsById.get(popupId);
+			if (entry) {
+				entry.setUrl(url);
+			}
+		},
+		dispatchPopupMessage(
+			popupId: string,
+			data: unknown,
+			sourceOrigin = currentOrigin,
+		): void {
+			if (disposed) return;
+			const entry = popupsById.get(popupId);
+			const ev = createMessageEvent(
+				'message',
+				safeClone(data),
+				sourceOrigin,
+				entry?.proxy ?? null,
+			);
+			const onmsg = (
+				target as { onmessage?: ((e: VirtualEvent) => void) | null }
+			).onmessage;
+			if (typeof onmsg === 'function') {
+				onmsg.call(windowProxy, ev);
+			}
+			windowEvents.dispatchEvent(ev);
+		},
+		dispatchOpenerMessage(data: unknown, sourceOrigin = currentOrigin): void {
+			if (disposed) return;
+			const source = options.opener ?? (hasOpener ? getOpenerProxy() : null);
+			const ev = createMessageEvent(
+				'message',
+				safeClone(data),
+				sourceOrigin,
+				source,
+			);
+			const onmsg = (
+				target as { onmessage?: ((e: VirtualEvent) => void) | null }
+			).onmessage;
+			if (typeof onmsg === 'function') {
+				onmsg.call(windowProxy, ev);
+			}
+			windowEvents.dispatchEvent(ev);
+		},
 		resolveBlobUrl(url: string): Blob | undefined {
 			return objectUrlBlobs.get(url);
 		},
@@ -8066,6 +8339,8 @@ export function installWorkerDomGlobals(
 				popup.dispose();
 			}
 			openedPopups.clear();
+			popupsById.clear();
+			openerProxy = null;
 			for (const key of ownedFrameWindowKeys) {
 				try {
 					Reflect.deleteProperty(target, key);

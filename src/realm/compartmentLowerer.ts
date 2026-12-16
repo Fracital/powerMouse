@@ -1,0 +1,2889 @@
+// Fast static lexical analyzer and pre-lowerer for StompRealm compartment
+// scripts. Rewrites free global reads/writes, hoists top-level declarations,
+// and normalizes sloppy `this` so scripts execute via `new Function(...)` with
+// zero `with(Proxy)` overhead while preserving full JS semantics and CRIT-5
+// isolation.
+
+export interface CompartmentLowerOptions {
+	allowSloppy?: boolean;
+}
+
+export interface CompartmentLowerResult {
+	readonly code: string;
+	readonly prelowered: boolean;
+	readonly reason?: string;
+}
+
+const CLASSIC_TRAILER = '\n;undefined;';
+
+const enum TokKind {
+	Ident,
+	PrivateIdent,
+	Number,
+	String,
+	TemplateNoSub,
+	TemplateHead,
+	TemplateMid,
+	TemplateTail,
+	Regex,
+	Punct,
+	EOF,
+}
+
+interface Token {
+	readonly kind: TokKind;
+	readonly start: number;
+	readonly end: number;
+	readonly value: string;
+	readonly line: number;
+	readonly hasNewlineBefore: boolean;
+	readonly afterDot: boolean;
+	readonly isStmtCondCloseParen: boolean;
+	readonly isStmtBlockCloseBrace: boolean;
+}
+
+interface DelimEntry {
+	readonly type: 'paren' | 'brace' | 'bracket' | 'tplBrace';
+	readonly isStmtCond: boolean;
+	readonly isStmtBlock: boolean;
+}
+
+const REGEX_PRECEDER_PUNCT = new Set([
+	'(',
+	'[',
+	'{',
+	',',
+	';',
+	':',
+	'?',
+	'!',
+	'~',
+	'&',
+	'&&',
+	'|',
+	'||',
+	'??',
+	'^',
+	'+',
+	'-',
+	'*',
+	'**',
+	'/',
+	'%',
+	'<',
+	'<=',
+	'<<',
+	'>',
+	'>=',
+	'>>',
+	'>>>',
+	'=',
+	'==',
+	'===',
+	'!=',
+	'!==',
+	'+=',
+	'-=',
+	'*=',
+	'**=',
+	'/=',
+	'%=',
+	'&=',
+	'&&=',
+	'|=',
+	'||=',
+	'??=',
+	'^=',
+	'<<=',
+	'>>=',
+	'>>>=',
+	'=>',
+]);
+
+const REGEX_PRECEDER_KEYWORDS = new Set([
+	'return',
+	'throw',
+	'case',
+	'delete',
+	'void',
+	'typeof',
+	'yield',
+	'await',
+	'in',
+	'instanceof',
+	'new',
+	'else',
+	'do',
+	'of',
+	'export',
+	'default',
+	'extends',
+]);
+
+const NON_STMT_BLOCK_KEYWORDS = new Set([
+	'return',
+	'throw',
+	'case',
+	'delete',
+	'void',
+	'typeof',
+	'yield',
+	'await',
+	'in',
+	'instanceof',
+	'new',
+	'of',
+	'export',
+	'default',
+	'extends',
+]);
+
+const JS_KEYWORDS = new Set([
+	'await',
+	'break',
+	'case',
+	'catch',
+	'class',
+	'const',
+	'continue',
+	'debugger',
+	'default',
+	'delete',
+	'do',
+	'else',
+	'enum',
+	'export',
+	'extends',
+	'false',
+	'finally',
+	'for',
+	'function',
+	'if',
+	'import',
+	'in',
+	'instanceof',
+	'new',
+	'null',
+	'return',
+	'super',
+	'switch',
+	'this',
+	'throw',
+	'true',
+	'try',
+	'typeof',
+	'var',
+	'void',
+	'while',
+	'with',
+	'yield',
+]);
+
+const RESERVED_INTERNAL_NAMES = new Set([
+	'__stomp_env__',
+	'__stomp_this__',
+	'__stomp_lex__',
+]);
+
+const BINARY_OPS = new Set([
+	'+',
+	'-',
+	'*',
+	'/',
+	'%',
+	'**',
+	'<<',
+	'>>',
+	'>>>',
+	'<',
+	'<=',
+	'>',
+	'>=',
+	'==',
+	'!=',
+	'===',
+	'!==',
+	'&',
+	'^',
+	'|',
+	'&&',
+	'||',
+	'??',
+	'in',
+	'instanceof',
+	'=',
+	'+=',
+	'-=',
+	'*=',
+	'/=',
+	'%=',
+	'**=',
+	'<<=',
+	'>>=',
+	'>>>=',
+	'&=',
+	'^=',
+	'|=',
+	'&&=',
+	'||=',
+	'??=',
+]);
+
+function isLineTerminator(ch: number): boolean {
+	return ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029;
+}
+
+function isWhitespace(ch: number): boolean {
+	return (
+		ch === 32 ||
+		ch === 9 ||
+		ch === 11 ||
+		ch === 12 ||
+		ch === 0xa0 ||
+		ch === 0xfeff ||
+		ch === 0x1680 ||
+		(ch >= 0x2000 && ch <= 0x200a) ||
+		ch === 0x202f ||
+		ch === 0x205f ||
+		ch === 0x3000
+	);
+}
+
+function isAsciiDigit(ch: number): boolean {
+	return ch >= 48 && ch <= 57;
+}
+
+function isHexDigit(ch: number): boolean {
+	return (
+		(ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
+	);
+}
+
+function isIdentStart(ch: number): boolean {
+	if (
+		(ch >= 65 && ch <= 90) ||
+		(ch >= 97 && ch <= 122) ||
+		ch === 95 ||
+		ch === 36
+	) {
+		return true;
+	}
+	return ch >= 128 && /[\p{ID_Start}]/u.test(String.fromCharCode(ch));
+}
+
+function isIdentPart(ch: number): boolean {
+	if (
+		(ch >= 65 && ch <= 90) ||
+		(ch >= 97 && ch <= 122) ||
+		(ch >= 48 && ch <= 57) ||
+		ch === 95 ||
+		ch === 36
+	) {
+		return true;
+	}
+	return (
+		ch >= 128 && /[\p{ID_Continue}\u200c\u200d]/u.test(String.fromCharCode(ch))
+	);
+}
+
+function tokenize(src: string): { tokens: Token[]; error?: string } {
+	const n = src.length;
+	const tokens: Token[] = [];
+	const delimStack: DelimEntry[] = [];
+	let i = 0;
+	let line = 1;
+	let pendingNewline = false;
+
+	const prev = {
+		kind: TokKind.EOF as TokKind,
+		val: '',
+		afterDot: false,
+		parenStmtCond: false,
+		braceStmtBlock: false,
+	};
+	// Tracks whether a `{` at this point can be a block/declaration body vs
+	// an object literal or function expression body.
+	let atStmtBoundary = true;
+	// Tracks `function` / `async function` / `class` declaration context so its
+	// body `{` is classified as a statement block.
+	let pendingDeclHeader = false;
+	let pendingCondHeader = false;
+	let pendingCatchHeader = false;
+
+	const pushToken = (
+		kind: TokKind,
+		start: number,
+		end: number,
+		value: string,
+		tokLine: number,
+		isStmtCondCloseParen = false,
+		isStmtBlockCloseBrace = false,
+	): void => {
+		const afterDot =
+			prev.kind === TokKind.Punct && (prev.val === '.' || prev.val === '?.');
+		tokens.push({
+			kind,
+			start,
+			end,
+			value,
+			line: tokLine,
+			hasNewlineBefore: pendingNewline,
+			afterDot,
+			isStmtCondCloseParen,
+			isStmtBlockCloseBrace,
+		});
+		prev.kind = kind;
+		prev.val = value;
+		prev.afterDot = afterDot;
+		prev.parenStmtCond = isStmtCondCloseParen;
+		prev.braceStmtBlock = isStmtBlockCloseBrace;
+		pendingNewline = false;
+	};
+
+	const scanTemplateSegment = (
+		segStart: number,
+		isStartQuote: boolean,
+	): string | null => {
+		let p = segStart;
+		const startLine = line;
+		while (p < n) {
+			const c = src.charCodeAt(p);
+			if (c === 92) {
+				// '\\'
+				p++;
+				if (p < n) {
+					const esc = src.charCodeAt(p);
+					if (esc === 13 && src.charCodeAt(p + 1) === 10) {
+						line++;
+						p += 2;
+					} else if (isLineTerminator(esc)) {
+						line++;
+						p++;
+					} else {
+						p++;
+					}
+				}
+				continue;
+			}
+			if (c === 96) {
+				// '`'
+				const end = p + 1;
+				pushToken(
+					isStartQuote ? TokKind.TemplateNoSub : TokKind.TemplateTail,
+					isStartQuote ? segStart - 1 : segStart - 1,
+					end,
+					src.slice(isStartQuote ? segStart - 1 : segStart - 1, end),
+					startLine,
+				);
+				atStmtBoundary = false;
+				i = end;
+				return null;
+			}
+			if (c === 36 && src.charCodeAt(p + 1) === 123) {
+				// '${'
+				const end = p + 2;
+				pushToken(
+					isStartQuote ? TokKind.TemplateHead : TokKind.TemplateMid,
+					segStart - 1,
+					end,
+					src.slice(segStart - 1, end),
+					startLine,
+				);
+				delimStack.push({
+					type: 'tplBrace',
+					isStmtCond: false,
+					isStmtBlock: false,
+				});
+				atStmtBoundary = false;
+				pendingDeclHeader = false;
+				pendingCondHeader = false;
+				pendingCatchHeader = false;
+				i = end;
+				return null;
+			}
+			if (c === 13 && src.charCodeAt(p + 1) === 10) {
+				line++;
+				p += 2;
+				continue;
+			}
+			if (isLineTerminator(c)) {
+				line++;
+			}
+			p++;
+		}
+		return 'unterminated-template';
+	};
+
+	while (i < n) {
+		const ch = src.charCodeAt(i);
+		if (isLineTerminator(ch)) {
+			if (ch === 13 && src.charCodeAt(i + 1) === 10) i++;
+			line++;
+			i++;
+			pendingNewline = true;
+			continue;
+		}
+		if (isWhitespace(ch)) {
+			i++;
+			continue;
+		}
+
+		// Comments
+		if (ch === 47 && i + 1 < n) {
+			const nxt = src.charCodeAt(i + 1);
+			if (nxt === 47) {
+				i += 2;
+				while (i < n && !isLineTerminator(src.charCodeAt(i))) i++;
+				continue;
+			}
+			if (nxt === 42) {
+				i += 2;
+				let closed = false;
+				while (i < n) {
+					const c = src.charCodeAt(i);
+					if (c === 42 && src.charCodeAt(i + 1) === 47) {
+						i += 2;
+						closed = true;
+						break;
+					}
+					if (c === 13 && src.charCodeAt(i + 1) === 10) {
+						line++;
+						pendingNewline = true;
+						i += 2;
+						continue;
+					}
+					if (isLineTerminator(c)) {
+						line++;
+						pendingNewline = true;
+					}
+					i++;
+				}
+				if (!closed) {
+					return { tokens, error: 'unterminated-comment' };
+				}
+				continue;
+			}
+		}
+
+		// HTML-like classic comments: `<!--` and line-leading `-->`
+		if (
+			ch === 60 &&
+			src.charCodeAt(i + 1) === 33 &&
+			src.charCodeAt(i + 2) === 45 &&
+			src.charCodeAt(i + 3) === 45
+		) {
+			i += 4;
+			while (i < n && !isLineTerminator(src.charCodeAt(i))) i++;
+			continue;
+		}
+		if (
+			(pendingNewline || prev.kind === TokKind.EOF) &&
+			ch === 45 &&
+			src.charCodeAt(i + 1) === 45 &&
+			src.charCodeAt(i + 2) === 62
+		) {
+			i += 3;
+			while (i < n && !isLineTerminator(src.charCodeAt(i))) i++;
+			continue;
+		}
+
+		// String literals
+		if (ch === 39 || ch === 34) {
+			const quote = ch;
+			const start = i;
+			const startLine = line;
+			i++;
+			let closed = false;
+			while (i < n) {
+				const c = src.charCodeAt(i);
+				if (c === 92) {
+					i++;
+					if (i < n) {
+						const esc = src.charCodeAt(i);
+						if (esc === 13 && src.charCodeAt(i + 1) === 10) {
+							line++;
+							i += 2;
+						} else if (isLineTerminator(esc)) {
+							line++;
+							i++;
+						} else {
+							i++;
+						}
+					}
+					continue;
+				}
+				if (c === quote) {
+					i++;
+					closed = true;
+					break;
+				}
+				if (isLineTerminator(c)) {
+					return { tokens, error: 'unterminated-string' };
+				}
+				i++;
+			}
+			if (!closed) return { tokens, error: 'unterminated-string' };
+			pushToken(TokKind.String, start, i, src.slice(start, i), startLine);
+			atStmtBoundary = false;
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			continue;
+		}
+
+		// Template literals
+		if (ch === 96) {
+			i++;
+			const err = scanTemplateSegment(i, true);
+			if (err) return { tokens, error: err };
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			continue;
+		}
+
+		// Regex vs division
+		if (ch === 47) {
+			const canBeRegex =
+				prev.kind === TokKind.EOF ||
+				(prev.kind === TokKind.Punct &&
+					(prev.val === ')'
+						? prev.parenStmtCond
+						: prev.val === '}'
+							? prev.braceStmtBlock
+							: REGEX_PRECEDER_PUNCT.has(prev.val))) ||
+				(prev.kind === TokKind.Ident &&
+					!prev.afterDot &&
+					REGEX_PRECEDER_KEYWORDS.has(prev.val));
+			if (canBeRegex) {
+				const start = i;
+				const startLine = line;
+				i++;
+				let inClass = false;
+				let closed = false;
+				while (i < n) {
+					const c = src.charCodeAt(i);
+					if (c === 92) {
+						i++;
+						if (i < n && !isLineTerminator(src.charCodeAt(i))) {
+							i++;
+						} else {
+							return { tokens, error: 'unterminated-regex' };
+						}
+						continue;
+					}
+					if (isLineTerminator(c)) {
+						return { tokens, error: 'unterminated-regex' };
+					}
+					if (c === 91) {
+						inClass = true;
+					} else if (c === 93 && inClass) {
+						inClass = false;
+					} else if (c === 47 && !inClass) {
+						i++;
+						while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+						closed = true;
+						break;
+					}
+					i++;
+				}
+				if (!closed) return { tokens, error: 'unterminated-regex' };
+				pushToken(TokKind.Regex, start, i, src.slice(start, i), startLine);
+				atStmtBoundary = false;
+				pendingDeclHeader = false;
+				pendingCondHeader = false;
+				pendingCatchHeader = false;
+				continue;
+			}
+		}
+
+		// Numbers (including `.5`)
+		if (
+			isAsciiDigit(ch) ||
+			(ch === 46 && i + 1 < n && isAsciiDigit(src.charCodeAt(i + 1)))
+		) {
+			const start = i;
+			const startLine = line;
+			if (ch === 48 && i + 1 < n) {
+				const next = src.charCodeAt(i + 1);
+				if (next === 120 || next === 88) {
+					// 0x
+					i += 2;
+					while (
+						i < n &&
+						(isHexDigit(src.charCodeAt(i)) || src.charCodeAt(i) === 95)
+					) {
+						i++;
+					}
+				} else if (next === 98 || next === 66) {
+					// 0b
+					i += 2;
+					while (
+						i < n &&
+						(src.charCodeAt(i) === 48 ||
+							src.charCodeAt(i) === 49 ||
+							src.charCodeAt(i) === 95)
+					) {
+						i++;
+					}
+				} else if (next === 111 || next === 79) {
+					// 0o
+					i += 2;
+					while (
+						i < n &&
+						((src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 55) ||
+							src.charCodeAt(i) === 95)
+					) {
+						i++;
+					}
+				} else {
+					while (
+						i < n &&
+						(isAsciiDigit(src.charCodeAt(i)) || src.charCodeAt(i) === 95)
+					) {
+						i++;
+					}
+				}
+			} else {
+				while (
+					i < n &&
+					(isAsciiDigit(src.charCodeAt(i)) || src.charCodeAt(i) === 95)
+				) {
+					i++;
+				}
+			}
+			// Fractional part (only if `.` is not followed by `.` like `1..toString()`)
+			if (i < n && src.charCodeAt(i) === 46 && src.charCodeAt(i + 1) !== 46) {
+				i++;
+				while (
+					i < n &&
+					(isAsciiDigit(src.charCodeAt(i)) || src.charCodeAt(i) === 95)
+				) {
+					i++;
+				}
+			}
+			// Exponent
+			if (i < n && (src.charCodeAt(i) === 101 || src.charCodeAt(i) === 69)) {
+				const expSign = src.charCodeAt(i + 1);
+				const expDigit =
+					expSign === 43 || expSign === 45 ? src.charCodeAt(i + 2) : expSign;
+				if (isAsciiDigit(expDigit)) {
+					i++;
+					if (expSign === 43 || expSign === 45) i++;
+					while (
+						i < n &&
+						(isAsciiDigit(src.charCodeAt(i)) || src.charCodeAt(i) === 95)
+					) {
+						i++;
+					}
+				}
+			}
+			// BigInt suffix
+			if (i < n && src.charCodeAt(i) === 110) {
+				i++;
+			}
+			pushToken(TokKind.Number, start, i, src.slice(start, i), startLine);
+			atStmtBoundary = false;
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			continue;
+		}
+
+		// Private identifiers `#name`
+		if (ch === 35) {
+			const start = i;
+			const startLine = line;
+			i++;
+			if (i >= n || !isIdentStart(src.charCodeAt(i))) {
+				return { tokens, error: 'unexpected-hash' };
+			}
+			while (i < n && isIdentPart(src.charCodeAt(i))) i++;
+			pushToken(TokKind.PrivateIdent, start, i, src.slice(start, i), startLine);
+			atStmtBoundary = false;
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			continue;
+		}
+
+		// Identifiers (bail on unicode escape `\u` in identifier to keep lowering exact)
+		if (ch === 92) {
+			return { tokens, error: 'unicode-escape-ident' };
+		}
+		if (isIdentStart(ch)) {
+			const start = i;
+			const startLine = line;
+			i++;
+			while (i < n) {
+				const c = src.charCodeAt(i);
+				if (c === 92) return { tokens, error: 'unicode-escape-ident' };
+				if (!isIdentPart(c)) break;
+				i++;
+			}
+			const word = src.slice(start, i);
+			const wasAfterDot =
+				prev.kind === TokKind.Punct && (prev.val === '.' || prev.val === '?.');
+			const wasAtStmtBoundary = atStmtBoundary;
+			pushToken(TokKind.Ident, start, i, word, startLine);
+
+			if (!wasAfterDot) {
+				if (
+					word === 'if' ||
+					word === 'while' ||
+					word === 'for' ||
+					word === 'with' ||
+					word === 'catch'
+				) {
+					pendingCondHeader = true;
+					pendingDeclHeader = false;
+					pendingCatchHeader = word === 'catch';
+					atStmtBoundary = false;
+				} else if (
+					(word === 'function' || word === 'class') &&
+					wasAtStmtBoundary
+				) {
+					pendingDeclHeader = true;
+					pendingCondHeader = false;
+					pendingCatchHeader = false;
+					atStmtBoundary = false;
+				} else if (word === 'async' && wasAtStmtBoundary) {
+					pendingDeclHeader = true;
+					pendingCondHeader = false;
+					pendingCatchHeader = false;
+					atStmtBoundary = false;
+				} else if (
+					word === 'else' ||
+					word === 'do' ||
+					word === 'try' ||
+					word === 'finally'
+				) {
+					atStmtBoundary = true;
+					pendingDeclHeader = false;
+					pendingCondHeader = false;
+					pendingCatchHeader = false;
+				} else if (word === 'await' && pendingCondHeader) {
+					// `for await (...)` preserves pendingCondHeader
+					atStmtBoundary = false;
+				} else if (pendingDeclHeader) {
+					// `function name` or `class Name` preserves pendingDeclHeader
+					atStmtBoundary = false;
+				} else {
+					atStmtBoundary = false;
+					pendingCondHeader = false;
+					pendingCatchHeader = false;
+				}
+			} else {
+				atStmtBoundary = false;
+				pendingDeclHeader = false;
+				pendingCondHeader = false;
+				pendingCatchHeader = false;
+			}
+			continue;
+		}
+
+		// Delimiters and punctuators
+		const start = i;
+		const startLine = line;
+		if (ch === 40) {
+			// '('
+			i++;
+			delimStack.push({
+				type: 'paren',
+				isStmtCond: pendingCondHeader,
+				isStmtBlock: pendingDeclHeader,
+			});
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			atStmtBoundary = false;
+			pushToken(TokKind.Punct, start, i, '(', startLine);
+			continue;
+		}
+		if (ch === 41) {
+			// ')'
+			i++;
+			const popped = delimStack.pop();
+			if (!popped || popped.type !== 'paren') {
+				return { tokens, error: 'unbalanced-paren' };
+			}
+			pendingDeclHeader = popped.isStmtBlock;
+			atStmtBoundary = false;
+			pushToken(TokKind.Punct, start, i, ')', startLine, popped.isStmtCond);
+			continue;
+		}
+		if (ch === 91) {
+			// '['
+			i++;
+			delimStack.push({
+				type: 'bracket',
+				isStmtCond: false,
+				isStmtBlock: false,
+			});
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			atStmtBoundary = false;
+			pushToken(TokKind.Punct, start, i, '[', startLine);
+			continue;
+		}
+		if (ch === 93) {
+			// ']'
+			i++;
+			const popped = delimStack.pop();
+			if (!popped || popped.type !== 'bracket') {
+				return { tokens, error: 'unbalanced-bracket' };
+			}
+			atStmtBoundary = false;
+			pushToken(TokKind.Punct, start, i, ']', startLine);
+			continue;
+		}
+		if (ch === 123) {
+			// '{'
+			i++;
+			const isBlock: boolean =
+				atStmtBoundary ||
+				pendingDeclHeader ||
+				pendingCatchHeader ||
+				(prev.kind === TokKind.Punct &&
+					((prev.val === ')' && prev.parenStmtCond) || prev.val === '=>')) ||
+				(prev.kind === TokKind.Ident &&
+					!prev.afterDot &&
+					(prev.val === 'else' ||
+						prev.val === 'do' ||
+						prev.val === 'try' ||
+						prev.val === 'finally'));
+			// Wait: an expression object literal after `(` or `=` or `return` or `:` or `,` is NOT a block.
+			const blockFlag: boolean =
+				isBlock &&
+				!(
+					prev.kind === TokKind.Ident &&
+					!prev.afterDot &&
+					NON_STMT_BLOCK_KEYWORDS.has(prev.val)
+				);
+			delimStack.push({
+				type: 'brace',
+				isStmtCond: false,
+				isStmtBlock: blockFlag,
+			});
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			atStmtBoundary = blockFlag;
+			pushToken(TokKind.Punct, start, i, '{', startLine);
+			continue;
+		}
+		if (ch === 125) {
+			// '}'
+			i++;
+			const top = delimStack.pop();
+			if (!top) {
+				return { tokens, error: 'unbalanced-brace' };
+			}
+			if (top.type === 'tplBrace') {
+				const err = scanTemplateSegment(i, false);
+				if (err) return { tokens, error: err };
+				pendingDeclHeader = false;
+				pendingCondHeader = false;
+				pendingCatchHeader = false;
+				continue;
+			}
+			if (top.type !== 'brace') {
+				return { tokens, error: 'unbalanced-brace' };
+			}
+			atStmtBoundary = top.isStmtBlock;
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+			pushToken(
+				TokKind.Punct,
+				start,
+				i,
+				'}',
+				startLine,
+				false,
+				top.isStmtBlock,
+			);
+			continue;
+		}
+
+		// Multi-char punctuators
+		let puncLen = 1;
+		const c1 = src.charCodeAt(i + 1);
+		const c2 = src.charCodeAt(i + 2);
+		const c3 = src.charCodeAt(i + 3);
+
+		if (ch === 63) {
+			// '?'
+			if (c1 === 46 && !isAsciiDigit(c2))
+				puncLen = 2; // '?.'
+			else if (c1 === 63) puncLen = c2 === 61 ? 3 : 2; // '??=', '??'
+		} else if (ch === 46) {
+			// '.'
+			if (c1 === 46 && c2 === 46) puncLen = 3; // '...'
+		} else if (ch === 61) {
+			// '='
+			if (c1 === 61)
+				puncLen = c2 === 61 ? 3 : 2; // '===', '=='
+			else if (c1 === 62) puncLen = 2; // '=>'
+		} else if (ch === 33) {
+			// '!'
+			if (c1 === 61) puncLen = c2 === 61 ? 3 : 2; // '!==', '!='
+		} else if (ch === 60) {
+			// '<'
+			if (c1 === 60)
+				puncLen = c2 === 61 ? 3 : 2; // '<<=', '<<'
+			else if (c1 === 61) puncLen = 2; // '<='
+		} else if (ch === 62) {
+			// '>'
+			if (c1 === 62) {
+				if (c2 === 62)
+					puncLen = c3 === 61 ? 4 : 3; // '>>>=', '>>>'
+				else puncLen = c2 === 61 ? 3 : 2; // '>>=', '>>'
+			} else if (c1 === 61) puncLen = 2; // '>='
+		} else if (ch === 43) {
+			// '+'
+			if (c1 === 43 || c1 === 61) puncLen = 2; // '++', '+='
+		} else if (ch === 45) {
+			// '-'
+			if (c1 === 45 || c1 === 61) puncLen = 2; // '--', '-='
+		} else if (ch === 42) {
+			// '*'
+			if (c1 === 42)
+				puncLen = c2 === 61 ? 3 : 2; // '**=', '**'
+			else if (c1 === 61) puncLen = 2; // '*='
+		} else if (ch === 47 || ch === 37 || ch === 94) {
+			// '/', '%', '^'
+			if (c1 === 61) puncLen = 2; // '/=', '%=', '^='
+		} else if (ch === 38) {
+			// '&'
+			if (c1 === 38)
+				puncLen = c2 === 61 ? 3 : 2; // '&&=', '&&'
+			else if (c1 === 61) puncLen = 2; // '&='
+		} else if (ch === 124) {
+			// '|'
+			if (c1 === 124)
+				puncLen = c2 === 61 ? 3 : 2; // '||=', '||'
+			else if (c1 === 61) puncLen = 2; // '|='
+		}
+
+		i += puncLen;
+		const punc = src.slice(start, i);
+		if (punc === ';') {
+			atStmtBoundary = true;
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+		} else if (punc === '*' && pendingDeclHeader) {
+			// `function*` keeps pendingDeclHeader
+			atStmtBoundary = false;
+		} else {
+			atStmtBoundary = false;
+			pendingDeclHeader = false;
+			pendingCondHeader = false;
+			pendingCatchHeader = false;
+		}
+		pushToken(TokKind.Punct, start, i, punc, startLine);
+	}
+
+	if (delimStack.length > 0) {
+		return { tokens, error: 'unclosed-delimiter' };
+	}
+
+	tokens.push({
+		kind: TokKind.EOF,
+		start: n,
+		end: n,
+		value: '',
+		line,
+		hasNewlineBefore: pendingNewline,
+		afterDot: false,
+		isStmtCondCloseParen: false,
+		isStmtBlockCloseBrace: false,
+	});
+	return { tokens };
+}
+
+type BindingStorage = 'local' | 'var' | 'lex';
+
+interface Scope {
+	readonly kind:
+		| 'script'
+		| 'function'
+		| 'method'
+		| 'arrow'
+		| 'block'
+		| 'for'
+		| 'catch'
+		| 'class';
+	readonly parent: Scope | null;
+	readonly bindings: Map<string, BindingStorage>;
+	isStrict: boolean;
+	isThisStrict: boolean;
+	readonly hasArgumentsBinding: boolean;
+}
+
+type IdentRole =
+	| 'ref'
+	| 'call-callee'
+	| 'shorthand-prop'
+	| 'delete-target'
+	| 'top-var-target'
+	| 'top-var-shorthand'
+	| 'top-lex-target'
+	| 'top-lex-shorthand';
+
+interface IdentOccurrence {
+	readonly token: Token;
+	readonly scope: Scope;
+	readonly role: IdentRole;
+	readonly needsLeadingSemi: boolean;
+}
+
+interface ThisOccurrence {
+	readonly token: Token;
+	readonly scope: Scope;
+	readonly afterNew: boolean;
+}
+
+interface HoistedFunction {
+	readonly name: string;
+	readonly start: number;
+	readonly end: number;
+	readonly isAsync: boolean;
+}
+
+interface TextEdit {
+	readonly start: number;
+	readonly end: number;
+	readonly text: string;
+}
+
+type TailKind =
+	'empty' | 'decl' | 'expr' | 'block' | 'if' | 'try' | 'loop' | 'complex';
+
+interface TopStatement {
+	readonly kind: TailKind;
+	readonly start: number;
+	readonly end: number;
+	readonly exprStart?: number;
+	readonly exprEnd?: number;
+	readonly hasSemi?: boolean;
+	readonly hoisted?: boolean;
+}
+
+function canAttachCallBefore(prevTok: Token | null): boolean {
+	return (
+		prevTok !== null &&
+		(prevTok.kind === TokKind.Number ||
+			prevTok.kind === TokKind.String ||
+			prevTok.kind === TokKind.Regex ||
+			prevTok.kind === TokKind.TemplateNoSub ||
+			prevTok.kind === TokKind.TemplateTail ||
+			(prevTok.kind === TokKind.Ident &&
+				!REGEX_PRECEDER_KEYWORDS.has(prevTok.value)) ||
+			(prevTok.kind === TokKind.Punct &&
+				((prevTok.value === ')' && !prevTok.isStmtCondCloseParen) ||
+					prevTok.value === ']' ||
+					prevTok.value === '++' ||
+					prevTok.value === '--' ||
+					(prevTok.value === '}' && !prevTok.isStmtBlockCloseBrace))))
+	);
+}
+
+export function lowerCompartmentScript(
+	code: string,
+	options: CompartmentLowerOptions = {},
+): CompartmentLowerResult {
+	const allowSloppy = options.allowSloppy === true;
+	const hasTrailer = code.endsWith(CLASSIC_TRAILER);
+	const body = hasTrailer ? code.slice(0, -CLASSIC_TRAILER.length) : code;
+
+	const { tokens, error: tokError } = tokenize(body);
+	if (tokError) {
+		return { code, prelowered: false, reason: tokError };
+	}
+
+	const scriptScope: Scope = {
+		kind: 'script',
+		parent: null,
+		bindings: new Map(),
+		isStrict: !allowSloppy,
+		isThisStrict: !allowSloppy,
+		hasArgumentsBinding: false,
+	};
+
+	const identOccurrences: IdentOccurrence[] = [];
+	const thisOccurrences: ThisOccurrence[] = [];
+	const hoistedFunctions: HoistedFunction[] = [];
+	const topVarNames: string[] = [];
+	const seenTopVarNames = new Set<string>();
+	const structuralEdits: TextEdit[] = [];
+
+	let pos = 0;
+	let bailoutReason: string | null = null;
+	let hasReservedInternalDecl = false;
+	const seenNames = new Set<string>();
+
+	const cur = (): Token => tokens[pos];
+	const peek = (offset = 1): Token =>
+		tokens[Math.min(pos + offset, tokens.length - 1)];
+	const atEOF = (): boolean => tokens[pos].kind === TokKind.EOF;
+
+	const bail = (reason: string): void => {
+		if (!bailoutReason) bailoutReason = reason;
+	};
+
+	const createScope = (
+		kind: Scope['kind'],
+		parent: Scope,
+		isStrictOverride?: boolean,
+	): Scope => {
+		const isStrict =
+			isStrictOverride !== undefined
+				? parent.isStrict || isStrictOverride
+				: kind === 'class'
+					? true
+					: parent.isStrict;
+		const isThisStrict =
+			kind === 'arrow' || kind === 'block' || kind === 'for' || kind === 'catch'
+				? parent.isThisStrict
+				: isStrict;
+		return {
+			kind,
+			parent,
+			bindings: new Map(),
+			isStrict,
+			isThisStrict,
+			hasArgumentsBinding: kind === 'function' || kind === 'method',
+		};
+	};
+
+	const nearestVarScope = (scope: Scope): Scope => {
+		let s: Scope | null = scope;
+		while (s) {
+			if (
+				s.kind === 'script' ||
+				s.kind === 'function' ||
+				s.kind === 'method' ||
+				s.kind === 'arrow'
+			) {
+				return s;
+			}
+			s = s.parent;
+		}
+		return scriptScope;
+	};
+
+	const bindName = (
+		scope: Scope,
+		name: string,
+		storage: BindingStorage,
+	): void => {
+		if (RESERVED_INTERNAL_NAMES.has(name)) {
+			hasReservedInternalDecl = true;
+		}
+		seenNames.add(name);
+		if (!scope.bindings.has(name)) {
+			scope.bindings.set(name, storage);
+		}
+		if (storage === 'var' && !seenTopVarNames.has(name)) {
+			seenTopVarNames.add(name);
+			topVarNames.push(name);
+		}
+	};
+
+	const recordIdent = (
+		token: Token,
+		scope: Scope,
+		role: IdentRole,
+		needsLeadingSemi = false,
+	): void => {
+		seenNames.add(token.value);
+		identOccurrences.push({ token, scope, role, needsLeadingSemi });
+	};
+
+	const findMatchingParen = (openIdx: number): number => {
+		let depth = 0;
+		for (let idx = openIdx; idx < tokens.length - 1; idx++) {
+			const v = tokens[idx].value;
+			if (tokens[idx].kind === TokKind.Punct) {
+				if (v === '(') depth++;
+				else if (v === ')') {
+					depth--;
+					if (depth === 0) return idx;
+				}
+			}
+		}
+		return -1;
+	};
+
+	const isArrowParenAt = (openIdx: number): boolean => {
+		const closeIdx = findMatchingParen(openIdx);
+		if (closeIdx === -1) return false;
+		const after = tokens[closeIdx + 1];
+		return (
+			after.kind === TokKind.Punct &&
+			after.value === '=>' &&
+			!after.hasNewlineBefore
+		);
+	};
+
+	const isPropertyNameToken = (t: Token): boolean =>
+		t.kind === TokKind.Ident ||
+		t.kind === TokKind.PrivateIdent ||
+		t.kind === TokKind.String ||
+		t.kind === TokKind.Number ||
+		(t.kind === TokKind.Punct && t.value === '[');
+
+	const checkDirectivePrologue = (
+		startIdx: number,
+	): { endIdx: number; hasUseStrict: boolean } => {
+		let idx = startIdx;
+		let hasUseStrict = false;
+		while (idx < tokens.length - 1) {
+			const t = tokens[idx];
+			if (t.kind !== TokKind.String) break;
+			const after = tokens[idx + 1];
+			// A directive statement must end at `;`, `}`, EOF, or newline ASI.
+			if (
+				after.kind !== TokKind.EOF &&
+				!(
+					after.kind === TokKind.Punct &&
+					(after.value === ';' || after.value === '}')
+				) &&
+				!after.hasNewlineBefore
+			) {
+				break;
+			}
+			const rawLit = body.slice(t.start, t.end);
+			if (rawLit === "'use strict'" || rawLit === '"use strict"') {
+				hasUseStrict = true;
+			}
+			idx++;
+			if (tokens[idx].kind === TokKind.Punct && tokens[idx].value === ';') {
+				idx++;
+			}
+		}
+		return { endIdx: idx, hasUseStrict };
+	};
+
+	// Scan leading directive prologue at top level
+	const topPrologue = checkDirectivePrologue(0);
+	if (topPrologue.hasUseStrict) {
+		scriptScope.isStrict = true;
+		scriptScope.isThisStrict = true;
+	}
+	const directiveEndOffset =
+		topPrologue.endIdx > 0 ? tokens[topPrologue.endIdx - 1].end : 0;
+
+	const parseBindingPattern = (
+		targetScope: Scope,
+		storage: BindingStorage,
+		exprScope: Scope,
+		topTargetRole?: 'top-var' | 'top-lex',
+	): void => {
+		if (bailoutReason || atEOF()) return;
+		const t = cur();
+		if (t.kind === TokKind.Ident) {
+			bindName(targetScope, t.value, storage);
+			if (topTargetRole) {
+				recordIdent(
+					t,
+					targetScope,
+					topTargetRole === 'top-var' ? 'top-var-target' : 'top-lex-target',
+				);
+			}
+			pos++;
+			return;
+		}
+		if (t.kind === TokKind.Punct && t.value === '[') {
+			pos++;
+			while (
+				!atEOF() &&
+				!(cur().kind === TokKind.Punct && cur().value === ']')
+			) {
+				if (cur().kind === TokKind.Punct && cur().value === ',') {
+					pos++;
+					continue;
+				}
+				if (cur().kind === TokKind.Punct && cur().value === '...') {
+					pos++;
+					parseBindingPattern(targetScope, storage, exprScope, topTargetRole);
+					continue;
+				}
+				parseBindingPattern(targetScope, storage, exprScope, topTargetRole);
+				if (cur().kind === TokKind.Punct && cur().value === '=') {
+					pos++;
+					parseAssignExpr(exprScope);
+				}
+			}
+			if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+			return;
+		}
+		if (t.kind === TokKind.Punct && t.value === '{') {
+			pos++;
+			while (
+				!atEOF() &&
+				!(cur().kind === TokKind.Punct && cur().value === '}')
+			) {
+				if (cur().kind === TokKind.Punct && cur().value === ',') {
+					pos++;
+					continue;
+				}
+				if (cur().kind === TokKind.Punct && cur().value === '...') {
+					pos++;
+					parseBindingPattern(targetScope, storage, exprScope, topTargetRole);
+					continue;
+				}
+				const k = cur();
+				if (k.kind === TokKind.Punct && k.value === '[') {
+					pos++;
+					parseExpr(exprScope);
+					if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+					if (cur().kind === TokKind.Punct && cur().value === ':') pos++;
+					parseBindingPattern(targetScope, storage, exprScope, topTargetRole);
+					if (cur().kind === TokKind.Punct && cur().value === '=') {
+						pos++;
+						parseAssignExpr(exprScope);
+					}
+					continue;
+				}
+				if (k.kind === TokKind.String || k.kind === TokKind.Number) {
+					pos++;
+					if (cur().kind === TokKind.Punct && cur().value === ':') pos++;
+					parseBindingPattern(targetScope, storage, exprScope, topTargetRole);
+					if (cur().kind === TokKind.Punct && cur().value === '=') {
+						pos++;
+						parseAssignExpr(exprScope);
+					}
+					continue;
+				}
+				if (k.kind === TokKind.Ident) {
+					pos++;
+					if (cur().kind === TokKind.Punct && cur().value === ':') {
+						pos++;
+						parseBindingPattern(targetScope, storage, exprScope, topTargetRole);
+						if (cur().kind === TokKind.Punct && cur().value === '=') {
+							pos++;
+							parseAssignExpr(exprScope);
+						}
+					} else {
+						bindName(targetScope, k.value, storage);
+						if (topTargetRole) {
+							recordIdent(
+								k,
+								targetScope,
+								topTargetRole === 'top-var'
+									? 'top-var-shorthand'
+									: 'top-lex-shorthand',
+							);
+						}
+						if (cur().kind === TokKind.Punct && cur().value === '=') {
+							pos++;
+							parseAssignExpr(exprScope);
+						}
+					}
+					continue;
+				}
+				// Unexpected token inside binding pattern
+				bail('unsupported-pattern');
+				return;
+			}
+			if (cur().kind === TokKind.Punct && cur().value === '}') pos++;
+			return;
+		}
+		bail('unsupported-pattern');
+	};
+
+	const parseParamList = (fnScope: Scope): void => {
+		if (cur().kind === TokKind.Punct && cur().value === '(') pos++;
+		while (!atEOF() && !(cur().kind === TokKind.Punct && cur().value === ')')) {
+			if (cur().kind === TokKind.Punct && cur().value === ',') {
+				pos++;
+				continue;
+			}
+			if (cur().kind === TokKind.Punct && cur().value === '...') {
+				pos++;
+				parseBindingPattern(fnScope, 'local', fnScope);
+				continue;
+			}
+			parseBindingPattern(fnScope, 'local', fnScope);
+			if (cur().kind === TokKind.Punct && cur().value === '=') {
+				pos++;
+				parseAssignExpr(fnScope);
+			}
+		}
+		if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+	};
+
+	const parseFunctionBody = (fnScope: Scope): void => {
+		if (cur().kind === TokKind.Punct && cur().value === '{') pos++;
+		const prologue = checkDirectivePrologue(pos);
+		if (prologue.hasUseStrict) {
+			fnScope.isStrict = true;
+			if (fnScope.kind !== 'arrow') {
+				fnScope.isThisStrict = true;
+			}
+		}
+		while (
+			!bailoutReason &&
+			!atEOF() &&
+			!(cur().kind === TokKind.Punct && cur().value === '}')
+		) {
+			parseStatement(fnScope, false);
+		}
+		if (cur().kind === TokKind.Punct && cur().value === '}') pos++;
+	};
+
+	const parseMethodRest = (parentScope: Scope): void => {
+		const methodScope = createScope('method', parentScope);
+		parseParamList(methodScope);
+		parseFunctionBody(methodScope);
+	};
+
+	const parseFunction = (
+		scope: Scope,
+		isDecl: boolean,
+		isTopLevel: boolean,
+	): void => {
+		const declStart = cur().start;
+		let isAsync = false;
+		if (cur().kind === TokKind.Ident && cur().value === 'async') {
+			isAsync = true;
+			pos++;
+		}
+		if (cur().kind === TokKind.Ident && cur().value === 'function') {
+			pos++;
+		}
+		if (cur().kind === TokKind.Punct && cur().value === '*') {
+			pos++;
+		}
+
+		let fnNameTok: Token | null = null;
+		if (cur().kind === TokKind.Ident) {
+			fnNameTok = cur();
+			pos++;
+		}
+
+		const fnScope = createScope('function', scope);
+		if (isDecl && fnNameTok) {
+			if (isTopLevel) {
+				bindName(scriptScope, fnNameTok.value, 'var');
+			} else {
+				bindName(scope, fnNameTok.value, 'local');
+			}
+		} else if (!isDecl && fnNameTok) {
+			bindName(fnScope, fnNameTok.value, 'local');
+		}
+
+		parseParamList(fnScope);
+		const bodyStartTok = cur();
+		parseFunctionBody(fnScope);
+		const declEnd = tokens[Math.max(0, pos - 1)].end;
+
+		if (
+			isDecl &&
+			isTopLevel &&
+			fnNameTok &&
+			bodyStartTok.kind === TokKind.Punct
+		) {
+			hoistedFunctions.push({
+				name: fnNameTok.value,
+				start: declStart,
+				end: declEnd,
+				isAsync,
+			});
+			structuralEdits.push({ start: declStart, end: declEnd, text: ';' });
+		}
+	};
+
+	const parseClass = (
+		scope: Scope,
+		isDecl: boolean,
+		isTopLevel: boolean,
+	): void => {
+		const classStartTok = cur();
+		pos++; // 'class'
+		let classNameTok: Token | null = null;
+		if (cur().kind === TokKind.Ident && cur().value !== 'extends') {
+			classNameTok = cur();
+			pos++;
+		}
+
+		if (isDecl && classNameTok) {
+			bindName(scope, classNameTok.value, isTopLevel ? 'lex' : 'local');
+		}
+
+		// `extends` heritage expression is evaluated in the outer scope
+		if (cur().kind === TokKind.Ident && cur().value === 'extends') {
+			pos++;
+			// Parse heritage expression up to '{'
+			parseHeritageExpr(scope);
+		}
+
+		const classScope = createScope('class', scope, true);
+		if (!isDecl && classNameTok) {
+			bindName(classScope, classNameTok.value, 'local');
+		}
+
+		if (cur().kind === TokKind.Punct && cur().value === '{') pos++;
+		while (
+			!bailoutReason &&
+			!atEOF() &&
+			!(cur().kind === TokKind.Punct && cur().value === '}')
+		) {
+			if (cur().kind === TokKind.Punct && cur().value === ';') {
+				pos++;
+				continue;
+			}
+			// `static { ... }`
+			if (
+				cur().kind === TokKind.Ident &&
+				cur().value === 'static' &&
+				peek().kind === TokKind.Punct &&
+				peek().value === '{'
+			) {
+				pos++; // 'static'
+				const staticBlockScope = createScope('block', classScope, true);
+				parseBlock(staticBlockScope);
+				continue;
+			}
+			// Optional `static`
+			if (
+				cur().kind === TokKind.Ident &&
+				cur().value === 'static' &&
+				!(
+					peek().kind === TokKind.Punct &&
+					(peek().value === '=' || peek().value === ';' || peek().value === '(')
+				)
+			) {
+				pos++;
+			}
+			// Optional `async` / `get` / `set` / `*`
+			if (
+				cur().kind === TokKind.Ident &&
+				(cur().value === 'async' ||
+					cur().value === 'get' ||
+					cur().value === 'set') &&
+				((cur().value === 'async' &&
+					peek().kind === TokKind.Punct &&
+					peek().value === '*') ||
+					isPropertyNameToken(peek()))
+			) {
+				pos++;
+			}
+			if (cur().kind === TokKind.Punct && cur().value === '*') {
+				pos++;
+			}
+			// Member property key
+			if (cur().kind === TokKind.Punct && cur().value === '[') {
+				pos++;
+				parseExpr(classScope);
+				if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+			} else if (
+				cur().kind === TokKind.Ident ||
+				cur().kind === TokKind.PrivateIdent ||
+				cur().kind === TokKind.String ||
+				cur().kind === TokKind.Number
+			) {
+				pos++;
+			} else {
+				bail('unsupported-class-element');
+				return;
+			}
+
+			if (cur().kind === TokKind.Punct && cur().value === '(') {
+				parseMethodRest(classScope);
+			} else if (cur().kind === TokKind.Punct && cur().value === '=') {
+				pos++;
+				parseAssignExpr(classScope);
+				if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+			} else if (cur().kind === TokKind.Punct && cur().value === ';') {
+				pos++;
+			}
+		}
+		if (cur().kind === TokKind.Punct && cur().value === '}') pos++;
+		const classEnd = tokens[Math.max(0, pos - 1)].end;
+
+		if (isDecl && isTopLevel && classNameTok) {
+			structuralEdits.push({
+				start: classStartTok.start,
+				end: classStartTok.start,
+				text: `__stomp_lex__.${classNameTok.value}=`,
+			});
+			const nextTok = cur();
+			if (!(nextTok.kind === TokKind.Punct && nextTok.value === ';')) {
+				structuralEdits.push({ start: classEnd, end: classEnd, text: ';' });
+			}
+		}
+	};
+
+	const parseHeritageExpr = (scope: Scope): void => {
+		// Heritage expression is a LeftHandSideExpression (ends before '{')
+		parsePrimary(scope, false, true);
+		parsePostfix(scope, true);
+	};
+
+	const parseObjectLiteral = (scope: Scope): void => {
+		pos++; // '{'
+		while (
+			!bailoutReason &&
+			!atEOF() &&
+			!(cur().kind === TokKind.Punct && cur().value === '}')
+		) {
+			if (cur().kind === TokKind.Punct && cur().value === ',') {
+				pos++;
+				continue;
+			}
+			if (cur().kind === TokKind.Punct && cur().value === '...') {
+				pos++;
+				parseAssignExpr(scope);
+				continue;
+			}
+			// Generator method: `*name(...) {}`
+			if (cur().kind === TokKind.Punct && cur().value === '*') {
+				pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '[') {
+					pos++;
+					parseExpr(scope);
+					if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+				} else {
+					pos++;
+				}
+				parseMethodRest(scope);
+				continue;
+			}
+			// `async` method / `async *` method or `get`/`set` accessor
+			if (
+				cur().kind === TokKind.Ident &&
+				((cur().value === 'async' &&
+					!peek().hasNewlineBefore &&
+					((peek().kind === TokKind.Punct && peek().value === '*') ||
+						isPropertyNameToken(peek()))) ||
+					((cur().value === 'get' || cur().value === 'set') &&
+						isPropertyNameToken(peek())))
+			) {
+				pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '*') pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '[') {
+					pos++;
+					parseExpr(scope);
+					if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+				} else {
+					pos++;
+				}
+				parseMethodRest(scope);
+				continue;
+			}
+
+			// Normal property / shorthand / method
+			const keyTok = cur();
+			if (keyTok.kind === TokKind.Punct && keyTok.value === '[') {
+				pos++;
+				parseExpr(scope);
+				if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+				if (cur().kind === TokKind.Punct && cur().value === ':') {
+					pos++;
+					parseAssignExpr(scope);
+				} else if (cur().kind === TokKind.Punct && cur().value === '(') {
+					parseMethodRest(scope);
+				}
+			} else if (
+				keyTok.kind === TokKind.String ||
+				keyTok.kind === TokKind.Number
+			) {
+				pos++;
+				if (cur().kind === TokKind.Punct && cur().value === ':') {
+					pos++;
+					parseAssignExpr(scope);
+				} else if (cur().kind === TokKind.Punct && cur().value === '(') {
+					parseMethodRest(scope);
+				}
+			} else if (keyTok.kind === TokKind.Ident) {
+				pos++;
+				if (cur().kind === TokKind.Punct && cur().value === ':') {
+					pos++;
+					parseAssignExpr(scope);
+				} else if (cur().kind === TokKind.Punct && cur().value === '(') {
+					parseMethodRest(scope);
+				} else if (cur().kind === TokKind.Punct && cur().value === '=') {
+					// Object destructuring assignment default: `({ a = 1 } = obj)`
+					recordIdent(keyTok, scope, 'shorthand-prop');
+					pos++;
+					parseAssignExpr(scope);
+				} else {
+					// Shorthand property `{ foo }`
+					recordIdent(keyTok, scope, 'shorthand-prop');
+				}
+			} else {
+				bail('unsupported-object-prop');
+				return;
+			}
+		}
+		if (cur().kind === TokKind.Punct && cur().value === '}') pos++;
+	};
+
+	const parseCallArgs = (scope: Scope): void => {
+		pos++; // '('
+		while (
+			!bailoutReason &&
+			!atEOF() &&
+			!(cur().kind === TokKind.Punct && cur().value === ')')
+		) {
+			if (cur().kind === TokKind.Punct && cur().value === ',') {
+				pos++;
+				continue;
+			}
+			if (cur().kind === TokKind.Punct && cur().value === '...') {
+				pos++;
+				parseAssignExpr(scope);
+				continue;
+			}
+			parseAssignExpr(scope);
+		}
+		if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+	};
+
+	const parseTemplate = (scope: Scope): void => {
+		const t = cur();
+		if (t.kind === TokKind.TemplateNoSub) {
+			pos++;
+			return;
+		}
+		if (t.kind === TokKind.TemplateHead) {
+			pos++;
+			while (!bailoutReason && !atEOF()) {
+				parseExpr(scope);
+				if (cur().kind === TokKind.TemplateMid) {
+					pos++;
+					continue;
+				}
+				if (cur().kind === TokKind.TemplateTail) {
+					pos++;
+					break;
+				}
+				break;
+			}
+		}
+	};
+
+	const parsePostfix = (scope: Scope, stopOnOpenBrace = false): void => {
+		while (!bailoutReason && !atEOF()) {
+			const t = cur();
+			if (t.kind === TokKind.Punct) {
+				if (t.value === '.' || t.value === '?.') {
+					pos++;
+					const nxt = cur();
+					if (nxt.kind === TokKind.Ident || nxt.kind === TokKind.PrivateIdent) {
+						pos++;
+					} else if (
+						t.value === '?.' &&
+						nxt.kind === TokKind.Punct &&
+						nxt.value === '['
+					) {
+						pos++;
+						parseExpr(scope);
+						if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+					} else if (
+						t.value === '?.' &&
+						nxt.kind === TokKind.Punct &&
+						nxt.value === '('
+					) {
+						parseCallArgs(scope);
+					}
+					continue;
+				}
+				if (t.value === '[') {
+					pos++;
+					parseExpr(scope);
+					if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+					continue;
+				}
+				if (t.value === '(') {
+					parseCallArgs(scope);
+					continue;
+				}
+				if ((t.value === '++' || t.value === '--') && !t.hasNewlineBefore) {
+					pos++;
+					continue;
+				}
+			}
+			if (
+				!stopOnOpenBrace &&
+				(t.kind === TokKind.TemplateNoSub || t.kind === TokKind.TemplateHead)
+			) {
+				parseTemplate(scope);
+				continue;
+			}
+			break;
+		}
+	};
+
+	const parsePrimary = (
+		scope: Scope,
+		afterNew = false,
+		stopOnOpenBrace = false,
+	): void => {
+		if (bailoutReason || atEOF()) return;
+		const t = cur();
+
+		if (
+			t.kind === TokKind.Number ||
+			t.kind === TokKind.String ||
+			t.kind === TokKind.Regex
+		) {
+			pos++;
+			return;
+		}
+		if (t.kind === TokKind.TemplateNoSub || t.kind === TokKind.TemplateHead) {
+			parseTemplate(scope);
+			return;
+		}
+		if (t.kind === TokKind.PrivateIdent) {
+			pos++;
+			return;
+		}
+		if (t.kind === TokKind.Punct && t.value === '[') {
+			pos++;
+			while (
+				!bailoutReason &&
+				!atEOF() &&
+				!(cur().kind === TokKind.Punct && cur().value === ']')
+			) {
+				if (cur().kind === TokKind.Punct && cur().value === ',') {
+					pos++;
+					continue;
+				}
+				if (cur().kind === TokKind.Punct && cur().value === '...') {
+					pos++;
+					parseAssignExpr(scope);
+					continue;
+				}
+				parseAssignExpr(scope);
+			}
+			if (cur().kind === TokKind.Punct && cur().value === ']') pos++;
+			return;
+		}
+		if (t.kind === TokKind.Punct && t.value === '{' && !stopOnOpenBrace) {
+			parseObjectLiteral(scope);
+			return;
+		}
+		if (t.kind === TokKind.Punct && t.value === '(') {
+			if (!afterNew && isArrowParenAt(pos)) {
+				const arrowScope = createScope('arrow', scope);
+				parseParamList(arrowScope);
+				pos++; // '=>'
+				if (cur().kind === TokKind.Punct && cur().value === '{') {
+					parseFunctionBody(arrowScope);
+				} else {
+					parseAssignExpr(arrowScope);
+				}
+				return;
+			}
+			const openIdx = pos;
+			const closeIdx = findMatchingParen(openIdx);
+			// Detect `(eval)(...)` direct eval
+			if (
+				closeIdx === openIdx + 2 &&
+				tokens[openIdx + 1].kind === TokKind.Ident &&
+				tokens[openIdx + 1].value === 'eval' &&
+				tokens[closeIdx + 1]?.kind === TokKind.Punct &&
+				tokens[closeIdx + 1]?.value === '('
+			) {
+				bail('direct-eval');
+				return;
+			}
+			pos++;
+			if (!(cur().kind === TokKind.Punct && cur().value === ')')) {
+				parseExpr(scope);
+			}
+			if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+			return;
+		}
+
+		if (t.kind === TokKind.Ident) {
+			if (t.value === 'this') {
+				thisOccurrences.push({ token: t, scope, afterNew });
+				pos++;
+				return;
+			}
+			if (
+				t.value === 'super' ||
+				t.value === 'null' ||
+				t.value === 'true' ||
+				t.value === 'false'
+			) {
+				pos++;
+				return;
+			}
+			if (t.value === 'function') {
+				parseFunction(scope, false, false);
+				return;
+			}
+			if (t.value === 'class') {
+				parseClass(scope, false, false);
+				return;
+			}
+			if (t.value === 'import') {
+				if (peek().kind === TokKind.Punct && peek().value === '(') {
+					pos++;
+					parseCallArgs(scope);
+					return;
+				}
+				if (peek().kind === TokKind.Punct && peek().value === '.') {
+					pos += 2;
+					if (cur().kind === TokKind.Ident) pos++;
+					return;
+				}
+				bail('esm-syntax');
+				return;
+			}
+			if (t.value === 'new') {
+				pos++;
+				if (
+					cur().kind === TokKind.Punct &&
+					cur().value === '.' &&
+					peek().kind === TokKind.Ident &&
+					peek().value === 'target'
+				) {
+					pos += 2;
+					return;
+				}
+				parsePrimary(scope, true, stopOnOpenBrace);
+				parsePostfix(scope, stopOnOpenBrace);
+				return;
+			}
+			if (t.value === 'async' && !peek().hasNewlineBefore) {
+				const nxt = peek();
+				if (nxt.kind === TokKind.Ident && nxt.value === 'function') {
+					parseFunction(scope, false, false);
+					return;
+				}
+				if (
+					nxt.kind === TokKind.Punct &&
+					nxt.value === '(' &&
+					isArrowParenAt(pos + 1)
+				) {
+					pos++; // 'async'
+					const arrowScope = createScope('arrow', scope);
+					parseParamList(arrowScope);
+					pos++; // '=>'
+					if (cur().kind === TokKind.Punct && cur().value === '{') {
+						parseFunctionBody(arrowScope);
+					} else {
+						parseAssignExpr(arrowScope);
+					}
+					return;
+				}
+				if (
+					nxt.kind === TokKind.Ident &&
+					peek(2).kind === TokKind.Punct &&
+					peek(2).value === '=>' &&
+					!peek(2).hasNewlineBefore
+				) {
+					pos++; // 'async'
+					const paramTok = cur();
+					pos++; // param
+					pos++; // '=>'
+					const arrowScope = createScope('arrow', scope);
+					bindName(arrowScope, paramTok.value, 'local');
+					if (cur().kind === TokKind.Punct && cur().value === '{') {
+						parseFunctionBody(arrowScope);
+					} else {
+						parseAssignExpr(arrowScope);
+					}
+					return;
+				}
+			}
+			// Single-param arrow: `x => ...`
+			if (
+				!afterNew &&
+				peek().kind === TokKind.Punct &&
+				peek().value === '=>' &&
+				!peek().hasNewlineBefore
+			) {
+				const paramTok = t;
+				pos += 2; // ident, '=>'
+				const arrowScope = createScope('arrow', scope);
+				bindName(arrowScope, paramTok.value, 'local');
+				if (cur().kind === TokKind.Punct && cur().value === '{') {
+					parseFunctionBody(arrowScope);
+				} else {
+					parseAssignExpr(arrowScope);
+				}
+				return;
+			}
+			// Direct `eval(...)` check
+			if (
+				t.value === 'eval' &&
+				peek().kind === TokKind.Punct &&
+				peek().value === '('
+			) {
+				bail('direct-eval');
+				return;
+			}
+
+			// Normal identifier reference
+			const nxt = peek();
+			const isBareCall =
+				!afterNew &&
+				((nxt.kind === TokKind.Punct &&
+					(nxt.value === '(' ||
+						(nxt.value === '?.' &&
+							peek(2).kind === TokKind.Punct &&
+							peek(2).value === '('))) ||
+					nxt.kind === TokKind.TemplateNoSub ||
+					nxt.kind === TokKind.TemplateHead);
+			const prevTok = pos > 0 ? tokens[pos - 1] : null;
+			const needsLeadingSemi = Boolean(
+				isBareCall && t.hasNewlineBefore && canAttachCallBefore(prevTok),
+			);
+			recordIdent(
+				t,
+				scope,
+				isBareCall ? 'call-callee' : 'ref',
+				needsLeadingSemi,
+			);
+			pos++;
+			return;
+		}
+
+		// Unary prefix punctuators (if we land here due to malformed code)
+		pos++;
+	};
+
+	const parseUnary = (scope: Scope): void => {
+		if (bailoutReason || atEOF()) return;
+		const t = cur();
+		if (
+			(t.kind === TokKind.Ident &&
+				(t.value === 'typeof' ||
+					t.value === 'void' ||
+					t.value === 'delete' ||
+					t.value === 'await')) ||
+			(t.kind === TokKind.Punct &&
+				(t.value === '!' ||
+					t.value === '~' ||
+					t.value === '+' ||
+					t.value === '-' ||
+					t.value === '++' ||
+					t.value === '--'))
+		) {
+			const op = t.value;
+			pos++;
+			if (
+				op === 'delete' &&
+				cur().kind === TokKind.Ident &&
+				!JS_KEYWORDS.has(cur().value) &&
+				!(
+					peek().kind === TokKind.Punct &&
+					(peek().value === '.' ||
+						peek().value === '?.' ||
+						peek().value === '[' ||
+						peek().value === '(')
+				)
+			) {
+				recordIdent(cur(), scope, 'delete-target');
+				pos++;
+				return;
+			}
+			parseUnary(scope);
+			return;
+		}
+		if (t.kind === TokKind.Ident && t.value === 'yield') {
+			pos++;
+			if (cur().kind === TokKind.Punct && cur().value === '*') pos++;
+			if (
+				!atEOF() &&
+				!cur().hasNewlineBefore &&
+				!(
+					cur().kind === TokKind.Punct &&
+					(cur().value === ';' ||
+						cur().value === ',' ||
+						cur().value === ')' ||
+						cur().value === ']' ||
+						cur().value === '}' ||
+						cur().value === ':')
+				)
+			) {
+				parseAssignExpr(scope);
+			}
+			return;
+		}
+		parsePrimary(scope, false, false);
+		parsePostfix(scope, false);
+	};
+
+	const parseAssignExpr = (scope: Scope, stopOnIn = false): void => {
+		parseUnary(scope);
+		while (!bailoutReason && !atEOF()) {
+			const t = cur();
+			if (t.kind === TokKind.Punct && t.value === '?') {
+				pos++;
+				parseAssignExpr(scope, false);
+				if (cur().kind === TokKind.Punct && cur().value === ':') {
+					pos++;
+					parseAssignExpr(scope, stopOnIn);
+				}
+				break;
+			}
+			const isBinOp =
+				(t.kind === TokKind.Punct && BINARY_OPS.has(t.value)) ||
+				(t.kind === TokKind.Ident &&
+					(t.value === 'instanceof' || (t.value === 'in' && !stopOnIn)));
+			if (!isBinOp) break;
+			pos++;
+			parseUnary(scope);
+		}
+	};
+
+	const parseExpr = (scope: Scope, stopOnIn = false): void => {
+		parseAssignExpr(scope, stopOnIn);
+		while (
+			!bailoutReason &&
+			!atEOF() &&
+			cur().kind === TokKind.Punct &&
+			cur().value === ','
+		) {
+			pos++;
+			parseAssignExpr(scope, stopOnIn);
+		}
+	};
+
+	const parseVarDecl = (
+		scope: Scope,
+		declKind: 'var' | 'let' | 'const',
+		isTopLevel: boolean,
+		inForHeader: boolean,
+	): { hasAnyInit: boolean; needsOuterParens: boolean } => {
+		const kwTokIdx = pos;
+		const kwTok = cur();
+		pos++; // 'var' | 'let' | 'const'
+		const targetScope = declKind === 'var' ? nearestVarScope(scope) : scope;
+		const storage: BindingStorage =
+			declKind === 'var'
+				? targetScope.kind === 'script'
+					? 'var'
+					: 'local'
+				: isTopLevel && targetScope.kind === 'script'
+					? 'lex'
+					: 'local';
+
+		const topTargetRole: 'top-var' | 'top-lex' | undefined =
+			storage === 'var' ? 'top-var' : storage === 'lex' ? 'top-lex' : undefined;
+
+		let hasAnyInit = false;
+		let needsOuterParens = false;
+		let count = 0;
+
+		interface TopDeclPiece {
+			readonly start: number;
+			readonly end: number;
+			readonly isPattern: boolean;
+			readonly hasInit: boolean;
+			readonly startsWithBrace: boolean;
+		}
+		const pieces: TopDeclPiece[] = [];
+
+		while (!bailoutReason && !atEOF()) {
+			const patStartTok = cur();
+			const startsWithBrace =
+				patStartTok.kind === TokKind.Punct && patStartTok.value === '{';
+			const isPattern =
+				startsWithBrace ||
+				(patStartTok.kind === TokKind.Punct && patStartTok.value === '[');
+			parseBindingPattern(targetScope, storage, scope, topTargetRole);
+			const patEnd = tokens[Math.max(0, pos - 1)].end;
+
+			let hasInit = false;
+			if (cur().kind === TokKind.Punct && cur().value === '=') {
+				hasInit = true;
+				hasAnyInit = true;
+				pos++;
+				parseAssignExpr(scope, inForHeader);
+			}
+			const pieceEnd = tokens[Math.max(0, pos - 1)].end;
+			pieces.push({
+				start: patStartTok.start,
+				end: pieceEnd,
+				isPattern,
+				hasInit,
+				startsWithBrace,
+			});
+			count++;
+
+			const isForInOrOfLhs =
+				inForHeader &&
+				count === 1 &&
+				cur().kind === TokKind.Ident &&
+				(cur().value === 'in' || cur().value === 'of');
+
+			if (topTargetRole) {
+				if (!hasInit && !isForInOrOfLhs) {
+					if (topTargetRole === 'top-var') {
+						// Uninitialized top-level `var x` is already hoisted at top; remove
+						// from expression list or replace with `void 0`.
+						structuralEdits.push({
+							start: patStartTok.start,
+							end: patEnd,
+							text: 'void 0',
+						});
+					} else {
+						// Uninitialized top-level `let x;`
+						structuralEdits.push({
+							start: patEnd,
+							end: patEnd,
+							text: '=void 0',
+						});
+					}
+				} else if (hasInit && startsWithBrace && !inForHeader) {
+					needsOuterParens = true;
+				}
+			}
+
+			if (cur().kind === TokKind.Punct && cur().value === ',') {
+				pos++;
+				continue;
+			}
+			break;
+		}
+
+		if (topTargetRole) {
+			if (!hasAnyInit && topTargetRole === 'top-var' && !inForHeader) {
+				// Replace entire `var a, b` with nothing (`;` handled by caller)
+				const stmtEnd = tokens[Math.max(0, pos - 1)].end;
+				structuralEdits.push({ start: kwTok.start, end: stmtEnd, text: '' });
+			} else {
+				// Strip `var`/`let`/`const` keyword
+				const afterKw = pieces[0]?.start ?? kwTok.end;
+				structuralEdits.push({ start: kwTok.start, end: afterKw, text: '' });
+				if (!inForHeader && (count > 1 || needsOuterParens)) {
+					const firstStart = pieces[0].start;
+					const lastEnd = pieces[pieces.length - 1].end;
+					// Wrap multi-declarator or `{...}=...` in parens so `,` and `{` parse cleanly
+					const prevTokIdx = kwTokIdx - 1;
+					const prevTok = prevTokIdx >= 0 ? tokens[prevTokIdx] : null;
+					const leadSemi =
+						kwTok.hasNewlineBefore && canAttachCallBefore(prevTok) ? ';(' : '(';
+					structuralEdits.push({
+						start: firstStart,
+						end: firstStart,
+						text: leadSemi,
+					});
+					structuralEdits.push({ start: lastEnd, end: lastEnd, text: ')' });
+				}
+			}
+		}
+
+		return { hasAnyInit, needsOuterParens };
+	};
+
+	const parseBlock = (blockScope: Scope): void => {
+		pos++; // '{'
+		while (
+			!bailoutReason &&
+			!atEOF() &&
+			!(cur().kind === TokKind.Punct && cur().value === '}')
+		) {
+			parseStatement(blockScope, false);
+		}
+		if (cur().kind === TokKind.Punct && cur().value === '}') pos++;
+	};
+
+	const parseStatement = (scope: Scope, isTopLevel: boolean): TopStatement => {
+		const startTok = cur();
+		if (bailoutReason || atEOF()) {
+			return { kind: 'empty', start: startTok.start, end: startTok.end };
+		}
+
+		// Empty statement `;`
+		if (startTok.kind === TokKind.Punct && startTok.value === ';') {
+			pos++;
+			return {
+				kind: 'empty',
+				start: startTok.start,
+				end: startTok.end,
+				hasSemi: true,
+			};
+		}
+
+		// Block `{ ... }`
+		if (startTok.kind === TokKind.Punct && startTok.value === '{') {
+			const blockScope = createScope('block', scope);
+			parseBlock(blockScope);
+			const end = tokens[Math.max(0, pos - 1)].end;
+			return { kind: 'block', start: startTok.start, end };
+		}
+
+		if (startTok.kind === TokKind.Ident) {
+			const kw = startTok.value;
+
+			// Bailout on ESM syntax
+			if (kw === 'export') {
+				bail('esm-syntax');
+				return { kind: 'complex', start: startTok.start, end: startTok.end };
+			}
+			if (kw === 'import') {
+				const nxt = peek();
+				if (!(
+					nxt.kind === TokKind.Punct &&
+					(nxt.value === '(' || nxt.value === '.')
+				)) {
+					bail('esm-syntax');
+					return { kind: 'complex', start: startTok.start, end: startTok.end };
+				}
+			}
+
+			// Bailout on `with (...)`
+			if (kw === 'with') {
+				bail('with-statement');
+				return { kind: 'complex', start: startTok.start, end: startTok.end };
+			}
+
+			// Labeled statement `label: stmt`
+			if (
+				!JS_KEYWORDS.has(kw) &&
+				peek().kind === TokKind.Punct &&
+				peek().value === ':'
+			) {
+				pos += 2;
+				parseStatement(scope, false);
+				return {
+					kind: 'complex',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `function` / `async function` declaration
+			if (
+				kw === 'function' ||
+				(kw === 'async' &&
+					!peek().hasNewlineBefore &&
+					peek().kind === TokKind.Ident &&
+					peek().value === 'function')
+			) {
+				parseFunction(scope, true, isTopLevel);
+				return {
+					kind: 'decl',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+					hoisted: isTopLevel,
+				};
+			}
+
+			// `class` declaration
+			if (kw === 'class') {
+				parseClass(scope, true, isTopLevel);
+				const hasSemi = cur().kind === TokKind.Punct && cur().value === ';';
+				if (hasSemi) pos++;
+				return {
+					kind: 'decl',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+					hasSemi,
+				};
+			}
+
+			// `var` / `const` / `let` declaration
+			const isLetDecl =
+				kw === 'let' &&
+				(peek().kind === TokKind.Ident ||
+					(peek().kind === TokKind.Punct &&
+						(peek().value === '{' || peek().value === '[')));
+			if (kw === 'var' || kw === 'const' || isLetDecl) {
+				const declKind = kw as 'var' | 'let' | 'const';
+				const res = parseVarDecl(scope, declKind, isTopLevel, false);
+				const hasSemi = cur().kind === TokKind.Punct && cur().value === ';';
+				if (hasSemi) {
+					pos++;
+				} else if (isTopLevel) {
+					const endPos = tokens[Math.max(0, pos - 1)].end;
+					structuralEdits.push({ start: endPos, end: endPos, text: ';' });
+				}
+				return {
+					kind: 'decl',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+					hasSemi,
+					hoisted: isTopLevel && declKind === 'var' && !res.hasAnyInit,
+				};
+			}
+
+			// `if`
+			if (kw === 'if') {
+				pos++; // 'if'
+				if (cur().kind === TokKind.Punct && cur().value === '(') pos++;
+				parseExpr(scope);
+				if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+				parseStatement(scope, false);
+				if (cur().kind === TokKind.Ident && cur().value === 'else') {
+					pos++;
+					parseStatement(scope, false);
+				}
+				return {
+					kind: 'if',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `while`
+			if (kw === 'while') {
+				pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '(') pos++;
+				parseExpr(scope);
+				if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+				parseStatement(scope, false);
+				return {
+					kind: 'loop',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `do ... while (...)`
+			if (kw === 'do') {
+				pos++;
+				parseStatement(scope, false);
+				if (cur().kind === TokKind.Ident && cur().value === 'while') pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '(') pos++;
+				parseExpr(scope);
+				if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+				if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+				return {
+					kind: 'loop',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `for` / `for await`
+			if (kw === 'for') {
+				pos++;
+				if (cur().kind === TokKind.Ident && cur().value === 'await') pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '(') pos++;
+				const forScope = createScope('for', scope);
+
+				if (cur().kind === TokKind.Punct && cur().value === ';') {
+					pos++;
+					if (!(cur().kind === TokKind.Punct && cur().value === ';')) {
+						parseExpr(forScope);
+					}
+					if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+					if (!(cur().kind === TokKind.Punct && cur().value === ')')) {
+						parseExpr(forScope);
+					}
+				} else {
+					const initTok = cur();
+					const initIsLet =
+						initTok.kind === TokKind.Ident &&
+						initTok.value === 'let' &&
+						(peek().kind === TokKind.Ident ||
+							(peek().kind === TokKind.Punct &&
+								(peek().value === '{' || peek().value === '[')));
+					if (
+						initTok.kind === TokKind.Ident &&
+						(initTok.value === 'var' || initTok.value === 'const' || initIsLet)
+					) {
+						parseVarDecl(
+							forScope,
+							initTok.value as 'var' | 'let' | 'const',
+							false,
+							true,
+						);
+					} else {
+						parseExpr(forScope, true);
+					}
+
+					if (
+						cur().kind === TokKind.Ident &&
+						(cur().value === 'in' || cur().value === 'of')
+					) {
+						pos++;
+						parseExpr(forScope);
+					} else {
+						if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+						if (!(cur().kind === TokKind.Punct && cur().value === ';')) {
+							parseExpr(forScope);
+						}
+						if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+						if (!(cur().kind === TokKind.Punct && cur().value === ')')) {
+							parseExpr(forScope);
+						}
+					}
+				}
+
+				if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+				parseStatement(forScope, false);
+				return {
+					kind: 'loop',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `switch`
+			if (kw === 'switch') {
+				pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '(') pos++;
+				parseExpr(scope);
+				if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+				if (cur().kind === TokKind.Punct && cur().value === '{') pos++;
+				const switchScope = createScope('block', scope);
+				while (
+					!bailoutReason &&
+					!atEOF() &&
+					!(cur().kind === TokKind.Punct && cur().value === '}')
+				) {
+					if (cur().kind === TokKind.Ident && cur().value === 'case') {
+						pos++;
+						parseExpr(switchScope);
+						if (cur().kind === TokKind.Punct && cur().value === ':') pos++;
+					} else if (
+						cur().kind === TokKind.Ident &&
+						cur().value === 'default'
+					) {
+						pos++;
+						if (cur().kind === TokKind.Punct && cur().value === ':') pos++;
+					} else {
+						parseStatement(switchScope, false);
+					}
+				}
+				if (cur().kind === TokKind.Punct && cur().value === '}') pos++;
+				return {
+					kind: 'complex',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `try`
+			if (kw === 'try') {
+				pos++;
+				parseBlock(createScope('block', scope));
+				if (cur().kind === TokKind.Ident && cur().value === 'catch') {
+					pos++;
+					const catchScope = createScope('catch', scope);
+					if (cur().kind === TokKind.Punct && cur().value === '(') {
+						pos++;
+						parseBindingPattern(catchScope, 'local', catchScope);
+						if (cur().kind === TokKind.Punct && cur().value === ')') pos++;
+					}
+					parseBlock(catchScope);
+				}
+				if (cur().kind === TokKind.Ident && cur().value === 'finally') {
+					pos++;
+					parseBlock(createScope('block', scope));
+				}
+				return {
+					kind: 'try',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `return` / `throw`
+			if (kw === 'return' || kw === 'throw') {
+				pos++;
+				if (
+					!atEOF() &&
+					!cur().hasNewlineBefore &&
+					!(
+						cur().kind === TokKind.Punct &&
+						(cur().value === ';' || cur().value === '}')
+					)
+				) {
+					parseExpr(scope);
+				}
+				if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+				return {
+					kind: 'complex',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `break` / `continue`
+			if (kw === 'break' || kw === 'continue') {
+				pos++;
+				if (
+					!atEOF() &&
+					!cur().hasNewlineBefore &&
+					cur().kind === TokKind.Ident
+				) {
+					pos++; // label name
+				}
+				if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+				return {
+					kind: 'complex',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+
+			// `debugger`
+			if (kw === 'debugger') {
+				pos++;
+				if (cur().kind === TokKind.Punct && cur().value === ';') pos++;
+				return {
+					kind: 'empty',
+					start: startTok.start,
+					end: tokens[Math.max(0, pos - 1)].end,
+				};
+			}
+		}
+
+		// ExpressionStatement
+		const exprStart = startTok.start;
+		parseExpr(scope);
+		const exprEnd = tokens[Math.max(0, pos - 1)].end;
+		const hasSemi = cur().kind === TokKind.Punct && cur().value === ';';
+		if (hasSemi) pos++;
+		const stmtEnd = tokens[Math.max(0, pos - 1)].end;
+		return {
+			kind: 'expr',
+			start: exprStart,
+			end: stmtEnd,
+			exprStart,
+			exprEnd,
+			hasSemi,
+		};
+	};
+
+	// Pass 1: parse top-level statements after prologue
+	pos = topPrologue.endIdx;
+	const topStatements: TopStatement[] = [];
+	while (!bailoutReason && !atEOF()) {
+		topStatements.push(parseStatement(scriptScope, true));
+	}
+
+	if (bailoutReason) {
+		return { code, prelowered: false, reason: bailoutReason };
+	}
+	if (hasReservedInternalDecl) {
+		return { code, prelowered: false, reason: 'reserved-internal-name' };
+	}
+
+	// If there is no CLASSIC_TRAILER, determine whether we can cleanly return
+	// the script's completion value.
+	let returnTail: TopStatement | null = null;
+	if (!hasTrailer) {
+		// Find the last non-empty, non-decl statement.
+		let lastExprIdx = -1;
+		for (let idx = topStatements.length - 1; idx >= 0; idx--) {
+			const st = topStatements[idx];
+			if (st.kind === 'empty' || st.kind === 'decl') continue;
+			if (st.kind === 'block') {
+				// Empty `{}` has empty completion value in JS; skip if literally `{}`.
+				const slice = body.slice(st.start, st.end).trim();
+				if (slice === '{}') continue;
+			}
+			lastExprIdx = idx;
+			break;
+		}
+		if (lastExprIdx !== -1) {
+			const tail = topStatements[lastExprIdx];
+			if (tail.kind === 'expr') {
+				// Check if any declarations after `tail` execute side effects (`var x = 1`, `let y = 2`, `class C {}`).
+				let hasPostDeclWork = false;
+				for (let j = lastExprIdx + 1; j < topStatements.length; j++) {
+					const later = topStatements[j];
+					if (later.kind === 'decl' && !later.hoisted) {
+						hasPostDeclWork = true;
+						break;
+					}
+				}
+				if (!hasPostDeclWork) {
+					returnTail = tail;
+				} else {
+					// Rare pattern like `1; var x = 2;`: bail out to `with(Proxy)` or
+					// use temp var.
+					return { code, prelowered: false, reason: 'post-expr-declaration' };
+				}
+			} else {
+				// Complex trailing control flow (`if`, `try`, `for`, `switch`, `{...}`)
+				// without `;undefined;` trailer: bail out so exact ES completion value
+				// rules are preserved by `eval(...)`.
+				return { code, prelowered: false, reason: 'complex-completion-tail' };
+			}
+		}
+	}
+
+	// Pass 2: Resolve all identifier and `this` occurrences against scopes.
+	const resolveNameTarget = (name: string, scope: Scope): string | null => {
+		let s: Scope | null = scope;
+		while (s) {
+			if (name === 'arguments' && s.hasArgumentsBinding) {
+				return null;
+			}
+			const binding = s.bindings.get(name);
+			if (binding !== undefined) {
+				if (binding === 'local') return null;
+				if (binding === 'var') return `__stomp_env__.${name}`;
+				return `__stomp_lex__.${name}`;
+			}
+			s = s.parent;
+		}
+		if (name === 'globalThis' || name === 'self' || name === 'window') {
+			return `__stomp_env__.${name}`;
+		}
+		return `('${name}' in __stomp_lex__?__stomp_lex__:__stomp_env__).${name}`;
+	};
+
+	const allEdits: TextEdit[] = [...structuralEdits];
+
+	for (const occ of identOccurrences) {
+		const { token, scope, role, needsLeadingSemi } = occ;
+		if (role === 'top-var-target') {
+			allEdits.push({
+				start: token.start,
+				end: token.end,
+				text: `__stomp_env__.${token.value}`,
+			});
+			continue;
+		}
+		if (role === 'top-var-shorthand') {
+			allEdits.push({
+				start: token.start,
+				end: token.end,
+				text: `${token.value}:__stomp_env__.${token.value}`,
+			});
+			continue;
+		}
+		if (role === 'top-lex-target') {
+			allEdits.push({
+				start: token.start,
+				end: token.end,
+				text: `__stomp_lex__.${token.value}`,
+			});
+			continue;
+		}
+		if (role === 'top-lex-shorthand') {
+			allEdits.push({
+				start: token.start,
+				end: token.end,
+				text: `${token.value}:__stomp_lex__.${token.value}`,
+			});
+			continue;
+		}
+
+		const target = resolveNameTarget(token.value, scope);
+		if (target === null) continue;
+
+		if (role === 'delete-target' && !allowSloppy && !scope.isStrict) {
+			// Cannot happen when scriptScope.isStrict is true, and when strict,
+			// leave `delete bareIdent` untouched or bail so strict SyntaxError triggers.
+			return { code, prelowered: false, reason: 'delete-unqualified' };
+		}
+		if (role === 'delete-target' && scope.isStrict) {
+			return { code, prelowered: false, reason: 'delete-unqualified' };
+		}
+
+		if (role === 'shorthand-prop') {
+			allEdits.push({
+				start: token.start,
+				end: token.end,
+				text: `${token.value}:${target}`,
+			});
+		} else if (role === 'call-callee') {
+			const emitLeadingSemi =
+				needsLeadingSemi && token.start !== returnTail?.exprStart;
+			const prefix = emitLeadingSemi ? ';(0,' : '(0,';
+			allEdits.push({
+				start: token.start,
+				end: token.end,
+				text: `${prefix}${target})`,
+			});
+		} else {
+			allEdits.push({
+				start: token.start,
+				end: token.end,
+				text: target,
+			});
+		}
+	}
+
+	for (const th of thisOccurrences) {
+		if (th.scope.isThisStrict) continue;
+		allEdits.push({
+			start: th.token.start,
+			end: th.token.end,
+			text: th.afterNew ? '(__stomp_this__(this))' : '__stomp_this__(this)',
+		});
+	}
+
+	if (
+		returnTail &&
+		returnTail.exprStart !== undefined &&
+		returnTail.exprEnd !== undefined
+	) {
+		allEdits.push({
+			start: returnTail.exprStart,
+			end: returnTail.exprStart,
+			text: 'return (',
+		});
+		allEdits.push({
+			start: returnTail.exprEnd,
+			end: returnTail.exprEnd,
+			text: ')',
+		});
+	}
+
+	// Render helper for arbitrary slice [rangeStart, rangeEnd] using edits inside it.
+	// Note: for hoisted functions, structuralEdits contains the outer removal
+	// `{start: fn.start, end: fn.end, text: ';'}` which we skip when rendering
+	// the hoisted function body itself.
+	const renderRange = (
+		rangeStart: number,
+		rangeEnd: number,
+		edits: TextEdit[],
+		skipOuterRemoval = false,
+	): string => {
+		const relevant = edits
+			.filter((e) => {
+				if (e.start < rangeStart || e.end > rangeEnd) return false;
+				if (
+					skipOuterRemoval &&
+					e.start === rangeStart &&
+					e.end === rangeEnd &&
+					e.text === ';'
+				) {
+					return false;
+				}
+				return true;
+			})
+			.sort((a, b) => a.start - b.start || a.end - b.end);
+
+		let out = '';
+		let cursor = rangeStart;
+		for (const edit of relevant) {
+			if (edit.start < cursor) continue;
+			out += body.slice(cursor, edit.start) + edit.text;
+			cursor = edit.end;
+		}
+		out += body.slice(cursor, rangeEnd);
+		return out;
+	};
+
+	const hoistedPrefixParts: string[] = [];
+	for (const fn of hoistedFunctions) {
+		const renderedFn = renderRange(fn.start, fn.end, allEdits, true);
+		hoistedPrefixParts.push(`__stomp_env__.${fn.name}=${renderedFn};`);
+	}
+	for (const varName of topVarNames) {
+		hoistedPrefixParts.push(
+			`(${JSON.stringify(varName)} in __stomp_env__||(__stomp_env__.${varName}=void 0));`,
+		);
+	}
+
+	const directivePrefix = body.slice(0, directiveEndOffset);
+	const strictInject =
+		!allowSloppy && !topPrologue.hasUseStrict ? "'use strict';\n" : '';
+	const hoistPrefix =
+		hoistedPrefixParts.length > 0 ? `${hoistedPrefixParts.join('')}\n` : '';
+	const renderedBody = renderRange(directiveEndOffset, body.length, allEdits);
+
+	const finalCode = `${strictInject}${directivePrefix}${hoistPrefix}${renderedBody}`;
+	return { code: finalCode, prelowered: true };
+}

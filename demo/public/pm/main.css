@@ -3815,8 +3815,9 @@ input:focus-visible {
 	height: 16px;
 	margin-right: -4px;
 }
-.pmMenuItem[aria-haspopup='menu'][aria-expanded='true'] {
-	background: rgba(255, 255, 255, 0.06);
+.pmMenuItem[aria-haspopup='menu'][aria-expanded='true'],
+.pmMenuItem[aria-haspopup='menu'][aria-expanded='true']:hover {
+	background: rgba(var(--pm-panel-fg-rgb), 0.08);
 }
 .extSubmenu {
 	z-index: 62;

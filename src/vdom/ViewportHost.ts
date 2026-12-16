@@ -271,6 +271,27 @@ const HOST_INTERACT_EVENTS = new Set([
 	'focusin',
 ]);
 
+const AUDIO_GESTURE_EVENTS = new Set([
+	'pointerdown',
+	'mousedown',
+	'pointerup',
+	'click',
+	'keydown',
+	'keyup',
+	'keypress',
+	'touchstart',
+]);
+
+interface HostAudioContextEntry {
+	ctx: AudioContext;
+	explicitlySuspended: boolean;
+	buffers: Map<number, AudioBuffer>;
+	gains: Map<number, GainNode>;
+	panners: Map<number, StereoPannerNode | PannerNode>;
+	sources: Map<number, AudioScheduledSourceNode>;
+	nodes: Map<number, AudioNode>;
+}
+
 const DEFAULT_FORWARDED_EVENTS = [
 	'click',
 	'dblclick',
@@ -784,6 +805,10 @@ export class ViewportHost {
 	private readonly mediaSources = new Map<number, MediaSource>();
 	private readonly mediaSourceCleanups = new Map<number, Array<() => void>>();
 	private readonly mediaSourceBlobUrls = new Map<number, string>();
+	private readonly revokedBlobUrls = new Set<string>();
+	private readonly nodeAttachedMs = new Map<number, number>();
+	private readonly audioContexts = new Map<number, HostAudioContextEntry>();
+	private hasUserGesture = false;
 	private readonly sourceBuffers = new Map<
 		number,
 		{
@@ -958,6 +983,9 @@ export class ViewportHost {
 				}
 				if (HOST_INTERACT_EVENTS.has(type)) {
 					this.notifyHostInteract(type);
+				}
+				if (AUDIO_GESTURE_EVENTS.has(type)) {
+					this.notifyAudioUserGesture();
 				}
 			};
 			const listenerOpts = PASSIVE_EVENTS.has(type)
@@ -1192,20 +1220,13 @@ export class ViewportHost {
 		}
 		this.mediaSourceCleanups.clear();
 
-		if (
-			typeof URL !== 'undefined' &&
-			typeof URL.revokeObjectURL === 'function'
-		) {
-			for (const blobUrl of this.mediaSourceBlobUrls.values()) {
-				try {
-					URL.revokeObjectURL(blobUrl);
-				} catch {
-					// Ignore revoke errors during navigation reset.
-				}
-			}
+		for (const blobUrl of this.mediaSourceBlobUrls.values()) {
+			this.revokeBlobUrlSafe(blobUrl);
 		}
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
+		this.nodeAttachedMs.clear();
+		this.cleanupAudioContexts();
 
 		const rootAny = this.rootEl as unknown as {
 			firstChild?: HostDOMNodeLike | null;
@@ -2684,6 +2705,201 @@ export class ViewportHost {
 		if (HOST_INTERACT_EVENTS.has(type)) {
 			this.notifyHostInteract(type);
 		}
+		if (AUDIO_GESTURE_EVENTS.has(type)) {
+			this.notifyAudioUserGesture();
+		}
+	}
+
+	private notifyAudioUserGesture(): void {
+		this.hasUserGesture = true;
+		if (this.disposed || this.audioContexts.size === 0) return;
+		for (const entry of this.audioContexts.values()) {
+			if (
+				!entry.explicitlySuspended &&
+				entry.ctx.state === 'suspended' &&
+				typeof entry.ctx.resume === 'function'
+			) {
+				try {
+					const res = entry.ctx.resume();
+					if (res && typeof (res as Promise<unknown>).catch === 'function') {
+						void (res as Promise<unknown>).catch(() => {});
+					}
+				} catch {
+					// Ignore resume errors if user gesture policy still rejects.
+				}
+			}
+		}
+	}
+
+	private revokeBlobUrlSafe(blobUrl: string | undefined): void {
+		if (!blobUrl || this.revokedBlobUrls.has(blobUrl)) return;
+		if (this.revokedBlobUrls.size >= 4096) {
+			this.revokedBlobUrls.clear();
+		}
+		this.revokedBlobUrls.add(blobUrl);
+		if (
+			typeof URL !== 'undefined' &&
+			typeof URL.revokeObjectURL === 'function'
+		) {
+			try {
+				URL.revokeObjectURL(blobUrl);
+			} catch {
+				// Ignore revoke errors during teardown or rapid src changes.
+			}
+		}
+	}
+
+	private cleanupHostAudioContext(ctxId: number): void {
+		const entry = this.audioContexts.get(ctxId);
+		if (!entry) return;
+		this.audioContexts.delete(ctxId);
+		for (const src of entry.sources.values()) {
+			try {
+				src.onended = null;
+				src.stop?.();
+			} catch {
+				// Ignore already-stopped source errors.
+			}
+			try {
+				src.disconnect?.();
+			} catch {
+				// Ignore disconnect errors.
+			}
+		}
+		entry.sources.clear();
+		for (const node of entry.nodes.values()) {
+			try {
+				node.disconnect?.();
+			} catch {
+				// Ignore disconnect errors.
+			}
+		}
+		entry.nodes.clear();
+		entry.gains.clear();
+		entry.panners.clear();
+		entry.buffers.clear();
+		try {
+			if (
+				typeof entry.ctx.close === 'function' &&
+				entry.ctx.state !== 'closed'
+			) {
+				const res = entry.ctx.close();
+				if (res && typeof (res as Promise<unknown>).catch === 'function') {
+					void (res as Promise<unknown>).catch(() => {});
+				}
+			}
+		} catch {
+			// Ignore close errors.
+		}
+	}
+
+	private cleanupAudioContexts(): void {
+		for (const ctxId of Array.from(this.audioContexts.keys())) {
+			this.cleanupHostAudioContext(ctxId);
+		}
+		this.audioContexts.clear();
+	}
+
+	private applyHostAudioParam(
+		param: AudioParam | undefined,
+		rawValue: unknown,
+		cmd: Record<string, unknown>,
+	): void {
+		if (!param) return;
+		const val = Number(rawValue);
+		const method = typeof cmd.method === 'string' ? cmd.method : 'value';
+		const time = typeof cmd.time === 'number' ? cmd.time : 0;
+		const tc = typeof cmd.timeConstant === 'number' ? cmd.timeConstant : 0;
+		try {
+			switch (method) {
+				case 'setValueAtTime':
+					if (Number.isFinite(val) && Number.isFinite(time)) {
+						param.setValueAtTime(val, time);
+					}
+					break;
+				case 'linearRampToValueAtTime':
+					if (Number.isFinite(val) && Number.isFinite(time)) {
+						param.linearRampToValueAtTime(val, time);
+					}
+					break;
+				case 'exponentialRampToValueAtTime':
+					if (Number.isFinite(val) && val !== 0 && Number.isFinite(time)) {
+						param.exponentialRampToValueAtTime(val, time);
+					}
+					break;
+				case 'setTargetAtTime':
+					if (
+						Number.isFinite(val) &&
+						Number.isFinite(time) &&
+						Number.isFinite(tc)
+					) {
+						param.setTargetAtTime(val, time, tc);
+					}
+					break;
+				case 'cancelScheduledValues':
+					if (Number.isFinite(time)) {
+						param.cancelScheduledValues(time);
+					}
+					break;
+				default:
+					if (Number.isFinite(val)) {
+						param.value = val;
+					}
+					break;
+			}
+		} catch {
+			if (Number.isFinite(val)) {
+				try {
+					param.value = val;
+				} catch {
+					// Ignore invalid AudioParam writes.
+				}
+			}
+		}
+	}
+
+	private connectAudioSourceChain(
+		entry: HostAudioContextEntry,
+		source: AudioNode,
+		cmd: Record<string, unknown>,
+	): void {
+		const chainIds: number[] = [];
+		if (Array.isArray(cmd.chainNodeIds)) {
+			for (const rawId of cmd.chainNodeIds) {
+				const nid = Number(rawId);
+				if (Number.isFinite(nid) && !chainIds.includes(nid)) {
+					chainIds.push(nid);
+				}
+			}
+		} else {
+			if (typeof cmd.gainId === 'number' && Number.isFinite(cmd.gainId)) {
+				chainIds.push(cmd.gainId);
+			}
+			if (typeof cmd.pannerId === 'number' && Number.isFinite(cmd.pannerId)) {
+				chainIds.push(cmd.pannerId);
+			}
+		}
+		let current: AudioNode = source;
+		for (const nid of chainIds) {
+			const nextNode = entry.nodes.get(nid);
+			if (nextNode) {
+				try {
+					current.connect(nextNode);
+					current = nextNode;
+				} catch {
+					// Ignore invalid node connection.
+				}
+			}
+		}
+		try {
+			current.connect(entry.ctx.destination);
+		} catch {
+			try {
+				source.connect(entry.ctx.destination);
+			} catch {
+				// Ignore destination connect error.
+			}
+		}
 	}
 
 	private notifyHostInteract(type: string): void {
@@ -2898,6 +3114,9 @@ export class ViewportHost {
 			'volumechange',
 			'ratechange',
 			'durationchange',
+			'emptied',
+			'stalled',
+			'suspend',
 			'error',
 		];
 		const bound: Array<{ type: string; fn: () => void }> = [];
@@ -2987,6 +3206,16 @@ export class ViewportHost {
 				}
 				const msId = Number(cmd.msId);
 				if (!Number.isFinite(msId)) return;
+				const prevBlob = this.mediaSourceBlobUrls.get(msId);
+				if (prevBlob) {
+					this.mediaSourceBlobUrls.delete(msId);
+					this.revokeBlobUrlSafe(prevBlob);
+				}
+				const prevCleanups = this.mediaSourceCleanups.get(msId);
+				if (prevCleanups) {
+					for (const unbind of prevCleanups) unbind();
+					this.mediaSourceCleanups.delete(msId);
+				}
 				const ms = new MediaSource();
 				this.mediaSources.set(msId, ms);
 				const blobUrl = URL.createObjectURL(ms);
@@ -3188,12 +3417,51 @@ export class ViewportHost {
 				}
 				return;
 			}
+			case 'ms_remove_sb': {
+				const msId = Number(cmd.msId);
+				const sbId = Number(cmd.sbId);
+				const entry = this.sourceBuffers.get(sbId);
+				const ms = this.mediaSources.get(msId);
+				if (entry) {
+					entry.queue.length = 0;
+					for (const unbind of entry.cleanup) unbind();
+					this.sourceBuffers.delete(sbId);
+					if (ms && typeof ms.removeSourceBuffer === 'function') {
+						try {
+							ms.removeSourceBuffer(entry.sb);
+						} catch {
+							// Ignore if MediaSource is closed or buffer already removed.
+						}
+					}
+				}
+				return;
+			}
+			case 'ms_change_type': {
+				const sbId = Number(cmd.sbId);
+				const mimeType = String(cmd.mimeType ?? '');
+				const entry = this.sourceBuffers.get(sbId);
+				if (!entry || !mimeType) return;
+				const sbAny = entry.sb as SourceBuffer & {
+					changeType?: (t: string) => void;
+				};
+				if (typeof sbAny.changeType === 'function') {
+					try {
+						sbAny.changeType(mimeType);
+					} catch {
+						// Ignore unsupported changeType error.
+					}
+				}
+				return;
+			}
 			case 'media_attach_ms': {
 				const nodeId = Number(cmd.nodeId);
 				const msId = Number(cmd.msId);
 				const blobUrl = this.mediaSourceBlobUrls.get(msId);
 				const el = this.resolveMediaElement(nodeId);
 				if (!el || !blobUrl) return;
+				this.bumpAttrGen(nodeId, 'media_src');
+				this.bumpAttrGen(nodeId, 'src');
+				this.nodeAttachedMs.set(nodeId, msId);
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
 				(el as unknown as { src: string }).src = blobUrl;
@@ -3275,6 +3543,9 @@ export class ViewportHost {
 					case 'src': {
 						const rawSrc = val === null || val === undefined ? '' : String(val);
 						if (!isSafeUrlAttrValue(rawSrc)) return;
+						this.bumpAttrGen(nodeId, 'media_src');
+						this.bumpAttrGen(nodeId, 'src');
+						this.nodeAttachedMs.delete(nodeId);
 						let resolvedSrc = rawSrc;
 						if (rawSrc) {
 							const compactLower =
@@ -3342,6 +3613,13 @@ export class ViewportHost {
 						this.mediaNodeIds.add(nodeId);
 						this.bindMediaElementListeners(nodeId, el);
 						mediaEl.src = resolvedSrc;
+						if (resolvedSrc === '') {
+							try {
+								el.removeAttribute('src');
+							} catch {
+								// Ignore if host element lacks removeAttribute.
+							}
+						}
 						break;
 					}
 				}
@@ -3416,6 +3694,673 @@ export class ViewportHost {
 				}
 				return;
 			}
+			case 'audio_ctx_create': {
+				const ctxId = Number(cmd.ctxId);
+				if (!Number.isFinite(ctxId)) return;
+				this.cleanupHostAudioContext(ctxId);
+				const hostGlobal = globalThis as {
+					AudioContext?: typeof AudioContext;
+					webkitAudioContext?: typeof AudioContext;
+				};
+				const AudioCtxCtor =
+					hostGlobal.AudioContext ?? hostGlobal.webkitAudioContext;
+				if (typeof AudioCtxCtor !== 'function') return;
+				let ctx: AudioContext | null;
+				const opts: AudioContextOptions = {};
+				if (
+					typeof cmd.sampleRate === 'number' &&
+					Number.isFinite(cmd.sampleRate) &&
+					cmd.sampleRate > 0
+				) {
+					opts.sampleRate = cmd.sampleRate;
+				}
+				if (cmd.latencyHint !== undefined) {
+					opts.latencyHint = cmd.latencyHint as AudioContextLatencyCategory;
+				}
+				try {
+					ctx =
+						Object.keys(opts).length > 0
+							? new AudioCtxCtor(opts)
+							: new AudioCtxCtor();
+				} catch {
+					try {
+						ctx = new AudioCtxCtor();
+					} catch {
+						return;
+					}
+				}
+				const entry: HostAudioContextEntry = {
+					ctx,
+					explicitlySuspended: false,
+					buffers: new Map(),
+					gains: new Map(),
+					panners: new Map(),
+					sources: new Map(),
+					nodes: new Map(),
+				};
+				this.audioContexts.set(ctxId, entry);
+				if (
+					this.hasUserGesture &&
+					ctx.state === 'suspended' &&
+					typeof ctx.resume === 'function'
+				) {
+					try {
+						const res = ctx.resume();
+						if (res && typeof (res as Promise<unknown>).catch === 'function') {
+							void (res as Promise<unknown>).catch(() => {});
+						}
+					} catch {
+						// Ignore auto-resume errors.
+					}
+				}
+				return;
+			}
+			case 'audio_ctx_resume': {
+				const ctxId = Number(cmd.ctxId);
+				const entry = this.audioContexts.get(ctxId);
+				if (!entry || entry.ctx.state === 'closed') return;
+				entry.explicitlySuspended = false;
+				if (typeof entry.ctx.resume === 'function') {
+					try {
+						const res = entry.ctx.resume();
+						if (res && typeof (res as Promise<unknown>).catch === 'function') {
+							void (res as Promise<unknown>).catch(() => {});
+						}
+					} catch {
+						// Ignore resume errors.
+					}
+				}
+				return;
+			}
+			case 'audio_ctx_suspend': {
+				const ctxId = Number(cmd.ctxId);
+				const entry = this.audioContexts.get(ctxId);
+				if (!entry || entry.ctx.state === 'closed') return;
+				entry.explicitlySuspended = true;
+				if (typeof entry.ctx.suspend === 'function') {
+					try {
+						const res = entry.ctx.suspend();
+						if (res && typeof (res as Promise<unknown>).catch === 'function') {
+							void (res as Promise<unknown>).catch(() => {});
+						}
+					} catch {
+						// Ignore suspend errors.
+					}
+				}
+				return;
+			}
+			case 'audio_ctx_close': {
+				const ctxId = Number(cmd.ctxId);
+				this.cleanupHostAudioContext(ctxId);
+				return;
+			}
+			case 'audio_decode': {
+				const ctxId = Number(cmd.ctxId);
+				const bufferId = Number(cmd.bufferId);
+				const entry = this.audioContexts.get(ctxId);
+				if (!entry || !Number.isFinite(bufferId)) return;
+				const raw = cmd.data;
+				let ab: ArrayBuffer | null = null;
+				if (raw instanceof ArrayBuffer) {
+					ab = raw;
+				} else if (raw instanceof Uint8Array) {
+					ab = raw.buffer.slice(
+						raw.byteOffset,
+						raw.byteOffset + raw.byteLength,
+					) as ArrayBuffer;
+				} else if (ArrayBuffer.isView(raw)) {
+					ab = raw.buffer.slice(
+						raw.byteOffset,
+						raw.byteOffset + raw.byteLength,
+					) as ArrayBuffer;
+				}
+				if (!ab || typeof entry.ctx.decodeAudioData !== 'function') return;
+				try {
+					void Promise.resolve(entry.ctx.decodeAudioData(ab))
+						.then((decoded) => {
+							if (
+								this.disposed ||
+								this.audioContexts.get(ctxId) !== entry ||
+								!decoded
+							) {
+								return;
+							}
+							entry.buffers.set(bufferId, decoded);
+							this.onMediaEvent?.({
+								kind: 'audio',
+								type: 'audio_decoded',
+								ctxId,
+								bufferId,
+								duration: decoded.duration,
+								length: decoded.length,
+								numberOfChannels: decoded.numberOfChannels,
+								sampleRate: decoded.sampleRate,
+							});
+						})
+						.catch((err) => {
+							if (this.disposed || this.audioContexts.get(ctxId) !== entry) {
+								return;
+							}
+							this.onMediaEvent?.({
+								kind: 'audio',
+								type: 'audio_decode_error',
+								ctxId,
+								bufferId,
+								message: err instanceof Error ? err.message : String(err),
+							});
+						});
+				} catch (err) {
+					this.onMediaEvent?.({
+						kind: 'audio',
+						type: 'audio_decode_error',
+						ctxId,
+						bufferId,
+						message: err instanceof Error ? err.message : String(err),
+					});
+				}
+				return;
+			}
+			case 'audio_play_buffer': {
+				const ctxId = Number(cmd.ctxId);
+				const nodeId = Number(cmd.nodeId);
+				const bufferId = Number(cmd.bufferId);
+				const entry = this.audioContexts.get(ctxId);
+				if (!entry || entry.ctx.state === 'closed') return;
+				let hostBuf = entry.buffers.get(bufferId);
+				if (
+					!hostBuf &&
+					Array.isArray(cmd.channels) &&
+					cmd.channels.length > 0 &&
+					typeof cmd.length === 'number' &&
+					typeof cmd.sampleRate === 'number' &&
+					typeof entry.ctx.createBuffer === 'function'
+				) {
+					try {
+						const chCount = cmd.channels.length;
+						const len = Math.max(1, Math.floor(cmd.length));
+						const sr = cmd.sampleRate;
+						const created = entry.ctx.createBuffer(chCount, len, sr);
+						for (let ch = 0; ch < chCount; ch++) {
+							const rawCh = cmd.channels[ch];
+							let f32: Float32Array | null = null;
+							if (rawCh instanceof Float32Array) {
+								f32 = rawCh;
+							} else if (rawCh instanceof Uint8Array) {
+								const aligned =
+									rawCh.byteOffset % 4 === 0
+										? rawCh.buffer
+										: rawCh.slice().buffer;
+								const off = rawCh.byteOffset % 4 === 0 ? rawCh.byteOffset : 0;
+								f32 = new Float32Array(
+									aligned,
+									off,
+									Math.floor(rawCh.byteLength / 4),
+								);
+							} else if (ArrayBuffer.isView(rawCh)) {
+								const u8 = new Uint8Array(
+									rawCh.buffer.slice(
+										rawCh.byteOffset,
+										rawCh.byteOffset + rawCh.byteLength,
+									),
+								);
+								f32 = new Float32Array(
+									u8.buffer,
+									0,
+									Math.floor(u8.byteLength / 4),
+								);
+							}
+							if (f32 && typeof created.copyToChannel === 'function') {
+								created.copyToChannel(f32 as Float32Array<ArrayBuffer>, ch);
+							} else if (f32 && typeof created.getChannelData === 'function') {
+								created.getChannelData(ch).set(f32);
+							}
+						}
+						hostBuf = created;
+						entry.buffers.set(bufferId, created);
+					} catch {
+						hostBuf = undefined;
+					}
+				}
+				if (!hostBuf || typeof entry.ctx.createBufferSource !== 'function') {
+					return;
+				}
+				const src = entry.ctx.createBufferSource();
+				src.buffer = hostBuf;
+				if (typeof cmd.loop === 'boolean') src.loop = cmd.loop;
+				if (
+					typeof cmd.loopStart === 'number' &&
+					Number.isFinite(cmd.loopStart)
+				) {
+					src.loopStart = cmd.loopStart;
+				}
+				if (typeof cmd.loopEnd === 'number' && Number.isFinite(cmd.loopEnd)) {
+					src.loopEnd = cmd.loopEnd;
+				}
+				if (
+					typeof cmd.playbackRate === 'number' &&
+					Number.isFinite(cmd.playbackRate) &&
+					src.playbackRate
+				) {
+					src.playbackRate.value = cmd.playbackRate;
+				}
+				if (
+					typeof cmd.detune === 'number' &&
+					Number.isFinite(cmd.detune) &&
+					src.detune
+				) {
+					src.detune.value = cmd.detune;
+				}
+				this.connectAudioSourceChain(entry, src, cmd);
+				if (Number.isFinite(nodeId)) {
+					const prev = entry.sources.get(nodeId);
+					if (prev) {
+						try {
+							prev.stop?.();
+							prev.disconnect?.();
+						} catch {
+							// Ignore prior source cleanup errors.
+						}
+					}
+					entry.sources.set(nodeId, src);
+					src.onended = () => {
+						if (entry.sources.get(nodeId) === src) {
+							entry.sources.delete(nodeId);
+						}
+						try {
+							src.disconnect?.();
+						} catch {
+							// Ignore disconnect errors.
+						}
+					};
+				}
+				const when =
+					typeof cmd.when === 'number' && Number.isFinite(cmd.when)
+						? Math.max(0, cmd.when)
+						: 0;
+				const offset =
+					typeof cmd.offset === 'number' && Number.isFinite(cmd.offset)
+						? Math.max(0, cmd.offset)
+						: 0;
+				try {
+					if (
+						typeof cmd.duration === 'number' &&
+						Number.isFinite(cmd.duration)
+					) {
+						src.start(when, offset, Math.max(0, cmd.duration));
+					} else {
+						src.start(when, offset);
+					}
+				} catch {
+					// Ignore invalid start errors.
+				}
+				return;
+			}
+			case 'audio_osc_start': {
+				const ctxId = Number(cmd.ctxId);
+				const nodeId = Number(cmd.nodeId);
+				const entry = this.audioContexts.get(ctxId);
+				if (
+					!entry ||
+					entry.ctx.state === 'closed' ||
+					typeof entry.ctx.createOscillator !== 'function'
+				) {
+					return;
+				}
+				const osc = entry.ctx.createOscillator();
+				if (
+					cmd.oscType === 'sine' ||
+					cmd.oscType === 'square' ||
+					cmd.oscType === 'sawtooth' ||
+					cmd.oscType === 'triangle'
+				) {
+					osc.type = cmd.oscType;
+				}
+				if (
+					typeof cmd.frequency === 'number' &&
+					Number.isFinite(cmd.frequency) &&
+					osc.frequency
+				) {
+					osc.frequency.value = cmd.frequency;
+				}
+				if (
+					typeof cmd.detune === 'number' &&
+					Number.isFinite(cmd.detune) &&
+					osc.detune
+				) {
+					osc.detune.value = cmd.detune;
+				}
+				this.connectAudioSourceChain(entry, osc, cmd);
+				if (Number.isFinite(nodeId)) {
+					const prev = entry.sources.get(nodeId);
+					if (prev) {
+						try {
+							prev.stop?.();
+							prev.disconnect?.();
+						} catch {
+							// Ignore prior source cleanup errors.
+						}
+					}
+					entry.sources.set(nodeId, osc);
+					osc.onended = () => {
+						if (entry.sources.get(nodeId) === osc) {
+							entry.sources.delete(nodeId);
+						}
+						try {
+							osc.disconnect?.();
+						} catch {
+							// Ignore disconnect errors.
+						}
+					};
+				}
+				const when =
+					typeof cmd.when === 'number' && Number.isFinite(cmd.when)
+						? Math.max(0, cmd.when)
+						: 0;
+				try {
+					osc.start(when);
+				} catch {
+					// Ignore start errors.
+				}
+				return;
+			}
+			case 'audio_osc_stop':
+			case 'audio_buffer_stop': {
+				const ctxId = Number(cmd.ctxId);
+				const nodeId = Number(cmd.nodeId);
+				const entry = this.audioContexts.get(ctxId);
+				if (!entry) return;
+				const src = entry.sources.get(nodeId);
+				if (!src) return;
+				const when =
+					typeof cmd.when === 'number' && Number.isFinite(cmd.when)
+						? Math.max(0, cmd.when)
+						: 0;
+				try {
+					src.stop(when);
+				} catch {
+					// Ignore if source already stopped.
+				}
+				if (when === 0) {
+					entry.sources.delete(nodeId);
+					try {
+						src.disconnect?.();
+					} catch {
+						// Ignore disconnect errors.
+					}
+				}
+				return;
+			}
+			case 'audio_gain_set': {
+				const ctxId = Number(cmd.ctxId);
+				const nodeId = Number(cmd.nodeId);
+				const entry = this.audioContexts.get(ctxId);
+				if (
+					!entry ||
+					entry.ctx.state === 'closed' ||
+					!Number.isFinite(nodeId) ||
+					typeof entry.ctx.createGain !== 'function'
+				) {
+					return;
+				}
+				let gainNode = entry.gains.get(nodeId);
+				if (!gainNode) {
+					gainNode = entry.ctx.createGain();
+					entry.gains.set(nodeId, gainNode);
+					entry.nodes.set(nodeId, gainNode);
+				}
+				this.applyHostAudioParam(gainNode.gain, cmd.value ?? cmd.gain, cmd);
+				return;
+			}
+			case 'audio_panner_set': {
+				const ctxId = Number(cmd.ctxId);
+				const nodeId = Number(cmd.nodeId);
+				const entry = this.audioContexts.get(ctxId);
+				if (
+					!entry ||
+					entry.ctx.state === 'closed' ||
+					!Number.isFinite(nodeId)
+				) {
+					return;
+				}
+				const isSpatial =
+					cmd.kind === 'spatial' ||
+					cmd.positionX !== undefined ||
+					cmd.panningModel !== undefined;
+				let panner = entry.panners.get(nodeId);
+				if (!panner) {
+					if (isSpatial && typeof entry.ctx.createPanner === 'function') {
+						panner = entry.ctx.createPanner();
+					} else if (
+						!isSpatial &&
+						typeof entry.ctx.createStereoPanner === 'function'
+					) {
+						panner = entry.ctx.createStereoPanner();
+					} else {
+						return;
+					}
+					entry.panners.set(nodeId, panner);
+					entry.nodes.set(nodeId, panner);
+				}
+				if ('pan' in panner && !isSpatial) {
+					this.applyHostAudioParam(panner.pan, cmd.pan ?? cmd.value, cmd);
+				} else if ('positionX' in panner) {
+					const spatial = panner;
+					if (
+						cmd.panningModel === 'equalpower' ||
+						cmd.panningModel === 'HRTF'
+					) {
+						spatial.panningModel = cmd.panningModel;
+					}
+					if (
+						cmd.distanceModel === 'linear' ||
+						cmd.distanceModel === 'inverse' ||
+						cmd.distanceModel === 'exponential'
+					) {
+						spatial.distanceModel = cmd.distanceModel;
+					}
+					if (
+						typeof cmd.refDistance === 'number' &&
+						Number.isFinite(cmd.refDistance)
+					) {
+						spatial.refDistance = cmd.refDistance;
+					}
+					if (
+						typeof cmd.maxDistance === 'number' &&
+						Number.isFinite(cmd.maxDistance)
+					) {
+						spatial.maxDistance = cmd.maxDistance;
+					}
+					if (
+						typeof cmd.rolloffFactor === 'number' &&
+						Number.isFinite(cmd.rolloffFactor)
+					) {
+						spatial.rolloffFactor = cmd.rolloffFactor;
+					}
+					if (
+						typeof cmd.coneInnerAngle === 'number' &&
+						Number.isFinite(cmd.coneInnerAngle)
+					) {
+						spatial.coneInnerAngle = cmd.coneInnerAngle;
+					}
+					if (
+						typeof cmd.coneOuterAngle === 'number' &&
+						Number.isFinite(cmd.coneOuterAngle)
+					) {
+						spatial.coneOuterAngle = cmd.coneOuterAngle;
+					}
+					if (
+						typeof cmd.coneOuterGain === 'number' &&
+						Number.isFinite(cmd.coneOuterGain)
+					) {
+						spatial.coneOuterGain = cmd.coneOuterGain;
+					}
+					if (
+						typeof cmd.positionX === 'number' &&
+						typeof cmd.positionY === 'number' &&
+						typeof cmd.positionZ === 'number'
+					) {
+						if (spatial.positionX && spatial.positionY && spatial.positionZ) {
+							spatial.positionX.value = cmd.positionX;
+							spatial.positionY.value = cmd.positionY;
+							spatial.positionZ.value = cmd.positionZ;
+						} else if (typeof spatial.setPosition === 'function') {
+							spatial.setPosition(cmd.positionX, cmd.positionY, cmd.positionZ);
+						}
+					}
+					if (
+						typeof cmd.orientationX === 'number' &&
+						typeof cmd.orientationY === 'number' &&
+						typeof cmd.orientationZ === 'number'
+					) {
+						if (
+							spatial.orientationX &&
+							spatial.orientationY &&
+							spatial.orientationZ
+						) {
+							spatial.orientationX.value = cmd.orientationX;
+							spatial.orientationY.value = cmd.orientationY;
+							spatial.orientationZ.value = cmd.orientationZ;
+						} else if (typeof spatial.setOrientation === 'function') {
+							spatial.setOrientation(
+								cmd.orientationX,
+								cmd.orientationY,
+								cmd.orientationZ,
+							);
+						}
+					}
+				}
+				return;
+			}
+		}
+	}
+
+	private replaceTransferredCanvas(
+		nodeId: number,
+		prevCanvas: HostDOMElementLike,
+	): HostDOMElementLike {
+		const fresh = this.hostDoc.createElement('canvas');
+		const idAttr = prevCanvas.getAttribute('id');
+		if (idAttr !== null) fresh.setAttribute('id', idAttr);
+		if (prevCanvas.className) {
+			setElementClassName(fresh, prevCanvas.className);
+		} else {
+			const clsAttr = prevCanvas.getAttribute('class');
+			if (clsAttr !== null) fresh.setAttribute('class', clsAttr);
+		}
+		const styleAttr = prevCanvas.getAttribute('style');
+		if (styleAttr !== null) fresh.setAttribute('style', styleAttr);
+		const prevStyle = prevCanvas.style as HostDOMStyleLike & {
+			cssText?: string;
+		};
+		const freshStyle = fresh.style as HostDOMStyleLike & { cssText?: string };
+		if (typeof prevStyle.cssText === 'string' && prevStyle.cssText) {
+			try {
+				freshStyle.cssText = prevStyle.cssText;
+			} catch {
+				// Ignore read-only cssText on mock styles.
+			}
+		}
+		if (this.writeNodeIdAttr) {
+			fresh.setAttribute(this.nodeIdAttr, String(nodeId));
+		}
+		if (prevCanvas.parentNode) {
+			prevCanvas.parentNode.insertBefore(fresh, prevCanvas);
+			prevCanvas.parentNode.removeChild(prevCanvas);
+		}
+		this.nodeIds.delete(prevCanvas);
+		this.setNode(nodeId, fresh, true);
+		this.transferredCanvases.delete(nodeId);
+		return fresh;
+	}
+
+	applyCanvasBitmap(nodeId: number, bitmap: ImageBitmap): void {
+		const closeBitmap = (): void => {
+			try {
+				bitmap?.close?.();
+			} catch {
+				// Ignore close errors on already-closed ImageBitmap.
+			}
+		};
+		if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0 || !bitmap) {
+			closeBitmap();
+			return;
+		}
+		const w = Math.trunc(bitmap.width);
+		const h = Math.trunc(bitmap.height);
+		if (w <= 0 || h <= 0) {
+			closeBitmap();
+			return;
+		}
+		let node = this.getNode(nodeId);
+		if (!node && this.pending.length > 0) {
+			this.flush();
+			node = this.getNode(nodeId);
+		}
+		if (!node || node.nodeType !== 1) {
+			closeBitmap();
+			return;
+		}
+		if (this.transferredCanvases.has(nodeId)) {
+			node = this.replaceTransferredCanvas(nodeId, node as HostDOMElementLike);
+		}
+		let canvas = node as unknown as {
+			width?: number;
+			height?: number;
+			getContext?: (id: string) => unknown;
+		};
+		if (typeof canvas.getContext !== 'function') {
+			closeBitmap();
+			return;
+		}
+
+		const tryPresent = (
+			target: typeof canvas,
+		): 'presented' | 'transferred' | 'unsupported' => {
+			if (target.width !== w) target.width = w;
+			if (target.height !== h) target.height = h;
+			let brCtx: unknown;
+			try {
+				brCtx = target.getContext?.('bitmaprenderer') ?? null;
+			} catch {
+				return 'transferred';
+			}
+			const brTyped = brCtx as {
+				transferFromImageBitmap?: (bmp: ImageBitmap) => void;
+			} | null;
+			if (brTyped && typeof brTyped.transferFromImageBitmap === 'function') {
+				brTyped.transferFromImageBitmap(bitmap);
+				return 'presented';
+			}
+			let ctx2d: unknown;
+			try {
+				ctx2d = target.getContext?.('2d') ?? null;
+			} catch {
+				return 'transferred';
+			}
+			const ctx2dTyped = ctx2d as {
+				drawImage?: (img: ImageBitmap, dx: number, dy: number) => void;
+			} | null;
+			if (ctx2dTyped && typeof ctx2dTyped.drawImage === 'function') {
+				ctx2dTyped.drawImage(bitmap, 0, 0);
+				closeBitmap();
+				return 'presented';
+			}
+			return 'unsupported';
+		};
+
+		const status = tryPresent(canvas);
+		if (status === 'transferred') {
+			node = this.replaceTransferredCanvas(nodeId, node as HostDOMElementLike);
+			canvas = node as unknown as typeof canvas;
+			if (typeof canvas.getContext !== 'function') {
+				closeBitmap();
+				return;
+			}
+			if (tryPresent(canvas) !== 'presented') {
+				closeBitmap();
+			}
+		} else if (status === 'unsupported') {
+			closeBitmap();
 		}
 	}
 
@@ -3592,20 +4537,14 @@ export class ViewportHost {
 		}
 		this.mediaSourceCleanups.clear();
 
-		if (
-			typeof URL !== 'undefined' &&
-			typeof URL.revokeObjectURL === 'function'
-		) {
-			for (const blobUrl of this.mediaSourceBlobUrls.values()) {
-				try {
-					URL.revokeObjectURL(blobUrl);
-				} catch {
-					// Ignore revoke errors during teardown.
-				}
-			}
+		for (const blobUrl of this.mediaSourceBlobUrls.values()) {
+			this.revokeBlobUrlSafe(blobUrl);
 		}
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
+		this.nodeAttachedMs.clear();
+		this.cleanupAudioContexts();
+		this.revokedBlobUrls.clear();
 
 		for (const { type, fn, capture, target } of this.boundListeners) {
 			if (target === 'doc') {

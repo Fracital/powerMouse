@@ -48,6 +48,7 @@ import {
 } from './WireProtocol';
 import {
 	bindWorkerDomToRealm,
+	type HostScreenMetadata,
 	type WorkerBinaryFetchFn,
 	type WorkerBinaryFetchResult,
 	type WorkerDialogHandler,
@@ -77,6 +78,16 @@ export interface VdomWorkerInitMessage {
 	html?: string;
 	origin?: string;
 	initialCookies?: string;
+	hasOpener?: boolean;
+	userAgent?: string;
+	language?: string;
+	languages?: readonly string[];
+	platform?: string;
+	hardwareConcurrency?: number;
+	deviceMemory?: number;
+	maxTouchPoints?: number;
+	devicePixelRatio?: number;
+	screen?: HostScreenMetadata;
 }
 
 export interface VdomWorkerSyncDialogInitMessage {
@@ -2135,6 +2146,18 @@ export class VdomWorkerRuntime {
 	private lastEmittedTitle = '';
 	private initialized = false;
 	private disposed = false;
+	private hasOpener = false;
+	private hostMeta: {
+		userAgent?: string;
+		language?: string;
+		languages?: readonly string[];
+		platform?: string;
+		hardwareConcurrency?: number;
+		deviceMemory?: number;
+		maxTouchPoints?: number;
+		devicePixelRatio?: number;
+		screen?: HostScreenMetadata;
+	} = {};
 
 	private realm: StompRealm | null = null;
 	private domBridge: WorkerDomBridgeHandle | null = null;
@@ -2384,6 +2407,37 @@ export class VdomWorkerRuntime {
 					initialCookies:
 						typeof data.initialCookies === 'string'
 							? data.initialCookies
+							: undefined,
+					hasOpener:
+						typeof data.hasOpener === 'boolean' ? data.hasOpener : undefined,
+					userAgent:
+						typeof data.userAgent === 'string' ? data.userAgent : undefined,
+					language:
+						typeof data.language === 'string' ? data.language : undefined,
+					languages: Array.isArray(data.languages)
+						? data.languages.map((l) => String(l))
+						: undefined,
+					platform:
+						typeof data.platform === 'string' ? data.platform : undefined,
+					hardwareConcurrency:
+						typeof data.hardwareConcurrency === 'number'
+							? data.hardwareConcurrency
+							: undefined,
+					deviceMemory:
+						typeof data.deviceMemory === 'number'
+							? data.deviceMemory
+							: undefined,
+					maxTouchPoints:
+						typeof data.maxTouchPoints === 'number'
+							? data.maxTouchPoints
+							: undefined,
+					devicePixelRatio:
+						typeof data.devicePixelRatio === 'number'
+							? data.devicePixelRatio
+							: undefined,
+					screen:
+						data.screen && typeof data.screen === 'object'
+							? (data.screen as HostScreenMetadata)
 							: undefined,
 				});
 				break;
@@ -2653,6 +2707,59 @@ export class VdomWorkerRuntime {
 				headers: rawHeaders,
 				body,
 			});
+			return;
+		}
+		if (customKind === 'OPENER_POST_MESSAGE') {
+			const popupId = typeof data.popupId === 'string' ? data.popupId : '';
+			const targetOrigin =
+				typeof data.targetOrigin === 'string' ? data.targetOrigin : '*';
+			const sourceOrigin =
+				typeof data.sourceOrigin === 'string' ? data.sourceOrigin : 'null';
+			if (
+				targetOrigin === '*' ||
+				targetOrigin === '/' ||
+				targetOrigin === this.origin
+			) {
+				this.domBridge?.dispatchPopupMessage?.(
+					popupId,
+					data.data,
+					sourceOrigin,
+				);
+			}
+			return;
+		}
+		if (customKind === 'POPUP_POST_MESSAGE') {
+			const targetOrigin =
+				typeof data.targetOrigin === 'string' ? data.targetOrigin : '*';
+			const sourceOrigin =
+				typeof data.sourceOrigin === 'string' ? data.sourceOrigin : 'null';
+			if (
+				targetOrigin === '*' ||
+				(targetOrigin === '/' && sourceOrigin === this.origin) ||
+				targetOrigin === this.origin
+			) {
+				this.domBridge?.dispatchOpenerMessage?.(data.data, sourceOrigin);
+			}
+			return;
+		}
+		if (customKind === 'POPUP_CLOSE') {
+			const popupId = typeof data.popupId === 'string' ? data.popupId : '';
+			if (popupId) {
+				this.domBridge?.notifyPopupClosed?.(popupId);
+			}
+			return;
+		}
+		if (customKind === 'POPUP_NAVIGATE') {
+			const popupId = typeof data.popupId === 'string' ? data.popupId : '';
+			const navUrl = typeof data.url === 'string' ? data.url : '';
+			if (popupId && navUrl) {
+				this.domBridge?.notifyPopupNavigated?.(popupId, navUrl);
+			}
+			return;
+		}
+		if (customKind === 'SET_OPENER') {
+			this.hasOpener = Boolean(data.hasOpener);
+			this.domBridge?.setHasOpener?.(this.hasOpener);
 		}
 	}
 
@@ -2885,6 +2992,8 @@ export class VdomWorkerRuntime {
 
 	private emitOpen(req: WorkerOpenRequest): void {
 		if (this.disposed) return;
+		const popupId =
+			typeof req.popupId === 'string' && req.popupId ? req.popupId : undefined;
 		this.send(
 			WIRE_OP.CUSTOM,
 			{
@@ -2895,6 +3004,7 @@ export class VdomWorkerRuntime {
 				features: req.features,
 				noopener: req.noopener,
 				noreferrer: req.noreferrer,
+				...(popupId ? { popupId } : {}),
 			},
 			'STOMP_WINDOW_OPEN',
 		);
@@ -3044,7 +3154,9 @@ export class VdomWorkerRuntime {
 				}
 			: undefined;
 
-		const mediaBridge: WorkerMediaBridge = {
+		const mediaBridge: WorkerMediaBridge & {
+			presentBitmap(nodeId: number, bitmap: ImageBitmap): void;
+		} = {
 			sendMediaCommand: (cmd, transfer) => {
 				if (this.disposed) return;
 				this.flushMutations();
@@ -3059,6 +3171,26 @@ export class VdomWorkerRuntime {
 						...cmd,
 					},
 					transfer,
+				);
+			},
+			presentBitmap: (nodeId, bitmap) => {
+				if (this.disposed) {
+					try {
+						(bitmap as { close?: () => void })?.close?.();
+					} catch {
+						// Ignore closed bitmap errors.
+					}
+					return;
+				}
+				this.flushMutations();
+				this.wireTarget.postMessage(
+					{
+						opcode: WIRE_OP.CANVAS_FRAME,
+						tabId: this.tabId,
+						nodeId,
+						bitmap,
+					},
+					[bitmap],
 				);
 			},
 			sendCanvasFrame: (nodeId, width, height, pixels) => {
@@ -3259,6 +3391,90 @@ export class VdomWorkerRuntime {
 				);
 			},
 			onOpen: (req) => this.emitOpen(req),
+			hasOpener: this.hasOpener,
+			onOpenerPostMessage: (data, targetOrigin) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'OPENER_POST_MESSAGE',
+						type: 'OPENER_POST_MESSAGE',
+						tabId: this.tabId,
+						data,
+						targetOrigin,
+						sourceOrigin: this.origin,
+					},
+					'STOMP_OPENER_POST_MESSAGE',
+				);
+			},
+			onPopupPostMessage: (popupId, data, targetOrigin) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'POPUP_POST_MESSAGE',
+						type: 'POPUP_POST_MESSAGE',
+						tabId: this.tabId,
+						popupId,
+						data,
+						targetOrigin,
+						sourceOrigin: this.origin,
+					},
+					'STOMP_POPUP_POST_MESSAGE',
+				);
+			},
+			onPopupClose: (popupId) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'POPUP_CLOSE',
+						type: 'POPUP_CLOSE',
+						tabId: this.tabId,
+						popupId,
+					},
+					'STOMP_POPUP_CLOSE',
+				);
+			},
+			onPopupFocus: (popupId) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'POPUP_FOCUS',
+						type: 'POPUP_FOCUS',
+						tabId: this.tabId,
+						popupId,
+					},
+					'STOMP_POPUP_FOCUS',
+				);
+			},
+			onPopupNavigate: (popupId, navUrl) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'POPUP_NAVIGATE',
+						type: 'POPUP_NAVIGATE',
+						tabId: this.tabId,
+						popupId,
+						url: navUrl,
+					},
+					'STOMP_POPUP_NAVIGATE',
+				);
+			},
+			onClose: () => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'POPUP_CLOSE',
+						type: 'POPUP_CLOSE',
+						tabId: this.tabId,
+					},
+					'STOMP_POPUP_CLOSE',
+				);
+			},
 			onPostMessage: (data, targetOrigin) => {
 				const sent = this.postToPeer('host', data, targetOrigin || '*');
 				if (!sent && this.domBridge) {
@@ -3266,6 +3482,33 @@ export class VdomWorkerRuntime {
 				}
 			},
 			onDialog: handleSyncDialog,
+			...(this.hostMeta.userAgent !== undefined
+				? { userAgent: this.hostMeta.userAgent }
+				: {}),
+			...(this.hostMeta.language !== undefined
+				? { language: this.hostMeta.language }
+				: {}),
+			...(this.hostMeta.languages !== undefined
+				? { languages: this.hostMeta.languages }
+				: {}),
+			...(this.hostMeta.platform !== undefined
+				? { platform: this.hostMeta.platform }
+				: {}),
+			...(this.hostMeta.hardwareConcurrency !== undefined
+				? { hardwareConcurrency: this.hostMeta.hardwareConcurrency }
+				: {}),
+			...(this.hostMeta.deviceMemory !== undefined
+				? { deviceMemory: this.hostMeta.deviceMemory }
+				: {}),
+			...(this.hostMeta.maxTouchPoints !== undefined
+				? { maxTouchPoints: this.hostMeta.maxTouchPoints }
+				: {}),
+			...(this.hostMeta.devicePixelRatio !== undefined
+				? { devicePixelRatio: this.hostMeta.devicePixelRatio }
+				: {}),
+			...(this.hostMeta.screen !== undefined
+				? { screen: this.hostMeta.screen }
+				: {}),
 		});
 
 		this.realm.installGlobals((g) => {
@@ -3290,6 +3533,28 @@ export class VdomWorkerRuntime {
 		this.initialCookies =
 			typeof msg.initialCookies === 'string' ? msg.initialCookies : '';
 		this.lastEmittedTitle = '';
+		if (typeof msg.hasOpener === 'boolean') {
+			this.hasOpener = msg.hasOpener;
+		}
+		this.hostMeta = {
+			...(msg.userAgent !== undefined ? { userAgent: msg.userAgent } : {}),
+			...(msg.language !== undefined ? { language: msg.language } : {}),
+			...(msg.languages !== undefined ? { languages: msg.languages } : {}),
+			...(msg.platform !== undefined ? { platform: msg.platform } : {}),
+			...(msg.hardwareConcurrency !== undefined
+				? { hardwareConcurrency: msg.hardwareConcurrency }
+				: {}),
+			...(msg.deviceMemory !== undefined
+				? { deviceMemory: msg.deviceMemory }
+				: {}),
+			...(msg.maxTouchPoints !== undefined
+				? { maxTouchPoints: msg.maxTouchPoints }
+				: {}),
+			...(msg.devicePixelRatio !== undefined
+				? { devicePixelRatio: msg.devicePixelRatio }
+				: {}),
+			...(msg.screen !== undefined ? { screen: msg.screen } : {}),
+		};
 		if (msg.dialogBuffer instanceof SharedArrayBuffer) {
 			this.dialogBuffer = msg.dialogBuffer;
 		}
@@ -4335,6 +4600,7 @@ export class VdomWorkerRuntime {
 				scrollTop: Number(item.scrollTop) || 0,
 				scrollLeft: Number(item.scrollLeft) || 0,
 			});
+			this.doc?._onHostLayoutSync(nodeId);
 		}
 	}
 
@@ -4389,7 +4655,10 @@ export class VdomWorkerRuntime {
 			ev.type === 'pointerlockchange' ||
 			ev.type === 'pointerlockerror' ||
 			ev.type === 'fullscreenchange' ||
-			ev.type === 'fullscreenerror'
+			ev.type === 'fullscreenerror' ||
+			ev.type === 'visibilitychange' ||
+			ev.type === 'windowfocus' ||
+			ev.type === 'windowblur'
 		) {
 			if (this.domBridge?.handleForwardedEvent?.(ev)) {
 				this.flushMutations();

@@ -43,7 +43,7 @@ export interface CallSiteLike {
 }
 
 const INTERNAL_STACK_PATTERN =
-	/(?:vdomWorker|vdomWorkerOnMessage|VdomWorkerRuntime|WorkerDomBridge|WorkerPlatformApis|WorkerGraphicsMediaApis|StompRealm|VirtualDOM|VirtualEventTarget|ShadowFrame|node:vm|node:internal|node_modules|ProxyCompartment|new Function|_invokeListeners|handleEventMessage|handleEval|handleMessage|handleLoadHtml|dispatchWireOpcode|runCompartment|runCompiled|compileRaw|evalRaw|compartmentEval|compartmentFunction|sanitizeGuestStackTrace|withScopedStackSanitizer|nativeSpoof|realm\.mjs|vdom\.mjs|\[eval\]-wrapper|\bdispatchEvent\b)/;
+	/(?:vdomWorker(?:\.js)?|vdomWorkerOnMessage|VdomWorkerRuntime|WorkerDomBridge|WorkerPlatformApis|WorkerGraphicsMediaApis|StompRealm|VirtualDOM|VirtualEventTarget|ShadowFrame|__stomp_env__|__stomp_this__|__stomp_lex__|node:vm|node:internal|node_modules|ProxyCompartment|new Function|_invokeListeners|handleEventMessage|handleEval|handleMessage|handleLoadHtml|dispatchWireOpcode|runCompartment|runCompiled|compileRaw|evalRaw|compartmentEval|compartmentFunction|sanitizeGuestStackTrace|withScopedStackSanitizer|nativeSpoof|realm\.mjs|vdom\.mjs|\[eval\]-wrapper|\bdispatchEvent\b)/;
 
 /** @internal */
 export function isInternalStackFrame(line: string): boolean {
@@ -1984,6 +1984,48 @@ export interface StylePropertyEntry {
 	important: boolean;
 }
 
+interface InlineGeometryState {
+	width?: number;
+	height?: number;
+	left?: number;
+	top?: number;
+	displayNone?: boolean;
+	attrWidth?: number;
+	attrHeight?: number;
+	pendingWidth?: boolean;
+	pendingHeight?: boolean;
+	pendingLeft?: boolean;
+	pendingTop?: boolean;
+	pendingAttrWidth?: boolean;
+	pendingAttrHeight?: boolean;
+}
+
+function parseCssLengthPx(
+	raw: string | null | undefined,
+	nonNegative = false,
+): number | undefined {
+	if (!raw) return undefined;
+	const trimmed = raw.trim().toLowerCase();
+	if (!trimmed) return undefined;
+	if (trimmed === '0') return 0;
+	const match = /^(-?\d+(?:\.\d+)?)(?:px)?$/.exec(trimmed);
+	if (!match) return undefined;
+	const num = Number(match[1]);
+	if (!Number.isFinite(num)) return undefined;
+	return nonNegative ? Math.max(0, num) : num;
+}
+
+function parseAttrDimension(
+	raw: string | null | undefined,
+): number | undefined {
+	if (raw === null || raw === undefined) return undefined;
+	const trimmed = String(raw).trim();
+	if (!trimmed) return undefined;
+	const num = Number(trimmed);
+	if (!Number.isFinite(num) || num < 0) return undefined;
+	return Math.trunc(num);
+}
+
 export class VirtualStyleDeclaration {
 	private props = new Map<string, StylePropertyEntry>();
 	private syncing = false;
@@ -2009,6 +2051,7 @@ export class VirtualStyleDeclaration {
 			}
 			this.props.set(name, { value: val, important });
 		}
+		this.element._syncInlineGeometryFromStyleMap(this.props);
 	}
 
 	private syncToAttribute(): void {
@@ -2065,6 +2108,7 @@ export class VirtualStyleDeclaration {
 			val = val.replace(/!\s*important$/i, '').trim();
 		}
 		this.props.set(prop, { value: val, important });
+		this.element._onInlineStylePropChange(prop, val);
 		this.element.ownerDocument?._emitMutation({
 			kind: 'setStyle',
 			nodeId: this.element.nodeId,
@@ -2088,6 +2132,7 @@ export class VirtualStyleDeclaration {
 		const prop = name.startsWith('--') ? name : name.toLowerCase();
 		const prev = this.props.get(prop)?.value ?? '';
 		if (this.props.delete(prop)) {
+			this.element._onInlineStylePropChange(prop, '');
 			this.element.ownerDocument?._emitMutation({
 				kind: 'setStyle',
 				nodeId: this.element.nodeId,
@@ -2523,6 +2568,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	private _liveScrollTopDirty = false;
 	private _liveScrollLeftDirty = false;
 	private _animations: VirtualAnimation[] = [];
+	/** @internal */
+	_inlineGeom: InlineGeometryState | null = null;
 
 	constructor(
 		ownerDocument: VirtualDocument,
@@ -2997,8 +3044,25 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, next);
 		}
-		if (key === 'style' && this._style) {
-			this._style._syncFromAttribute(next);
+		if (key === 'style') {
+			if (this._style) {
+				this._style._syncFromAttribute(next);
+			} else {
+				this._syncInlineGeometryFromRawStyle(next);
+			}
+		} else if (
+			(key === 'width' || key === 'height') &&
+			(this.localName === 'canvas' || this.localName === 'img')
+		) {
+			const g = (this._inlineGeom ??= {});
+			const dim = parseAttrDimension(next);
+			if (key === 'width') {
+				g.attrWidth = dim;
+				g.pendingAttrWidth = true;
+			} else {
+				g.attrHeight = dim;
+				g.pendingAttrHeight = true;
+			}
 		}
 
 		this.ownerDocument?._emitMutation({
@@ -3053,8 +3117,24 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, null);
 		}
-		if (key === 'style' && this._style) {
-			this._style._syncFromAttribute(null);
+		if (key === 'style') {
+			if (this._style) {
+				this._style._syncFromAttribute(null);
+			} else {
+				this._syncInlineGeometryFromRawStyle(null);
+			}
+		} else if (
+			(key === 'width' || key === 'height') &&
+			(this.localName === 'canvas' || this.localName === 'img')
+		) {
+			const g = (this._inlineGeom ??= {});
+			if (key === 'width') {
+				g.attrWidth = undefined;
+				g.pendingAttrWidth = true;
+			} else {
+				g.attrHeight = undefined;
+				g.pendingAttrHeight = true;
+			}
 		}
 
 		this.ownerDocument?._emitMutation({
@@ -3328,6 +3408,273 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	getElementsByTagName(tagName: string): VirtualElement[] {
 		return getElementsByTagNameIn(this, tagName);
+	}
+
+	/** @internal */
+	_onInlineStylePropChange(prop: string, value: string): void {
+		if (
+			prop !== 'width' &&
+			prop !== 'height' &&
+			prop !== 'left' &&
+			prop !== 'top' &&
+			prop !== 'display'
+		) {
+			return;
+		}
+		const g = (this._inlineGeom ??= {});
+		if (prop === 'width') {
+			g.width = parseCssLengthPx(value, true);
+			g.pendingWidth = true;
+		} else if (prop === 'height') {
+			g.height = parseCssLengthPx(value, true);
+			g.pendingHeight = true;
+		} else if (prop === 'left') {
+			g.left = parseCssLengthPx(value, false);
+			g.pendingLeft = true;
+		} else if (prop === 'top') {
+			g.top = parseCssLengthPx(value, false);
+			g.pendingTop = true;
+		} else if (prop === 'display') {
+			g.displayNone = value.trim().toLowerCase() === 'none';
+		}
+	}
+
+	/** @internal */
+	_syncInlineGeometryFromStyleMap(
+		props: ReadonlyMap<string, StylePropertyEntry>,
+	): void {
+		const g = (this._inlineGeom ??= {});
+		const nextW = parseCssLengthPx(props.get('width')?.value, true);
+		const nextH = parseCssLengthPx(props.get('height')?.value, true);
+		const nextL = parseCssLengthPx(props.get('left')?.value, false);
+		const nextT = parseCssLengthPx(props.get('top')?.value, false);
+		const nextDisplayNone =
+			(props.get('display')?.value ?? '').trim().toLowerCase() === 'none';
+		if (nextW !== g.width) g.pendingWidth = true;
+		if (nextH !== g.height) g.pendingHeight = true;
+		if (nextL !== g.left) g.pendingLeft = true;
+		if (nextT !== g.top) g.pendingTop = true;
+		g.width = nextW;
+		g.height = nextH;
+		g.left = nextL;
+		g.top = nextT;
+		g.displayNone = nextDisplayNone;
+	}
+
+	/** @internal */
+	_syncInlineGeometryFromRawStyle(raw: string | null): void {
+		if (!raw) {
+			if (this._inlineGeom) {
+				if (this._inlineGeom.width !== undefined) {
+					this._inlineGeom.pendingWidth = true;
+				}
+				if (this._inlineGeom.height !== undefined) {
+					this._inlineGeom.pendingHeight = true;
+				}
+				if (this._inlineGeom.left !== undefined) {
+					this._inlineGeom.pendingLeft = true;
+				}
+				if (this._inlineGeom.top !== undefined) {
+					this._inlineGeom.pendingTop = true;
+				}
+				this._inlineGeom.width = undefined;
+				this._inlineGeom.height = undefined;
+				this._inlineGeom.left = undefined;
+				this._inlineGeom.top = undefined;
+				this._inlineGeom.displayNone = false;
+			}
+			return;
+		}
+		const temp = new Map<string, StylePropertyEntry>();
+		for (const part of splitCssDeclarations(raw)) {
+			const colon = part.indexOf(':');
+			if (colon < 0) continue;
+			const name = part.slice(0, colon).trim().toLowerCase();
+			let val = part.slice(colon + 1).trim();
+			if (!name || !val) continue;
+			if (/!\s*important$/i.test(val)) {
+				val = val.replace(/!\s*important$/i, '').trim();
+			}
+			temp.set(name, { value: val, important: false });
+		}
+		this._syncInlineGeometryFromStyleMap(temp);
+	}
+
+	/** @internal */
+	_clearPendingSameTickGeometry(): void {
+		if (!this._inlineGeom) return;
+		this._inlineGeom.pendingWidth = false;
+		this._inlineGeom.pendingHeight = false;
+		this._inlineGeom.pendingLeft = false;
+		this._inlineGeom.pendingTop = false;
+		this._inlineGeom.pendingAttrWidth = false;
+		this._inlineGeom.pendingAttrHeight = false;
+	}
+
+	/** @internal */
+	_isHiddenInTree(): boolean {
+		if (this.hasAttribute('hidden') || this._inlineGeom?.displayNone) {
+			return true;
+		}
+		let cur = this.parentElement;
+		while (cur) {
+			if (cur.hasAttribute('hidden') || cur._inlineGeom?.displayNone) {
+				return true;
+			}
+			cur = cur.parentElement;
+		}
+		return false;
+	}
+
+	/** @internal */
+	_applySameTickGeometry(
+		base: VirtualGeometryMetrics | null,
+	): VirtualGeometryMetrics | null {
+		if (this._isHiddenInTree()) {
+			return {
+				x: 0,
+				y: 0,
+				width: 0,
+				height: 0,
+				top: 0,
+				left: 0,
+				right: 0,
+				bottom: 0,
+				clientWidth: 0,
+				clientHeight: 0,
+				scrollWidth: 0,
+				scrollHeight: 0,
+				offsetWidth: 0,
+				offsetHeight: 0,
+				offsetTop: 0,
+				offsetLeft: 0,
+			};
+		}
+		const g = this._inlineGeom;
+		const isMediaDim = this.localName === 'canvas' || this.localName === 'img';
+		const defaultAttrW =
+			this.localName === 'canvas' && this.isConnected ? 300 : 0;
+		const defaultAttrH =
+			this.localName === 'canvas' && this.isConnected ? 150 : 0;
+
+		if (base) {
+			let changed = false;
+			let width = base.width;
+			let height = base.height;
+			let x = base.x;
+			let y = base.y;
+			let offsetWidth = base.offsetWidth ?? base.width;
+			let offsetHeight = base.offsetHeight ?? base.height;
+			let clientWidth = base.clientWidth ?? base.width;
+			let clientHeight = base.clientHeight ?? base.height;
+			let offsetTop = base.offsetTop ?? base.top ?? base.y;
+			let offsetLeft = base.offsetLeft ?? base.left ?? base.x;
+
+			if (g?.pendingWidth) {
+				if (g.width !== undefined) {
+					width = g.width;
+					offsetWidth = g.width;
+					clientWidth = g.width;
+					changed = true;
+				} else if (isMediaDim) {
+					const fallbackW = g.attrWidth ?? defaultAttrW;
+					width = fallbackW;
+					offsetWidth = fallbackW;
+					clientWidth = fallbackW;
+					changed = true;
+				}
+			} else if (isMediaDim && g?.pendingAttrWidth && g.width === undefined) {
+				const attrW = g.attrWidth ?? defaultAttrW;
+				width = attrW;
+				offsetWidth = attrW;
+				clientWidth = attrW;
+				changed = true;
+			}
+
+			if (g?.pendingHeight) {
+				if (g.height !== undefined) {
+					height = g.height;
+					offsetHeight = g.height;
+					clientHeight = g.height;
+					changed = true;
+				} else if (isMediaDim) {
+					const fallbackH = g.attrHeight ?? defaultAttrH;
+					height = fallbackH;
+					offsetHeight = fallbackH;
+					clientHeight = fallbackH;
+					changed = true;
+				}
+			} else if (isMediaDim && g?.pendingAttrHeight && g.height === undefined) {
+				const attrH = g.attrHeight ?? defaultAttrH;
+				height = attrH;
+				offsetHeight = attrH;
+				clientHeight = attrH;
+				changed = true;
+			}
+
+			if (g?.pendingLeft && g.left !== undefined) {
+				x = g.left;
+				offsetLeft = g.left;
+				changed = true;
+			}
+			if (g?.pendingTop && g.top !== undefined) {
+				y = g.top;
+				offsetTop = g.top;
+				changed = true;
+			}
+			if (!changed) return base;
+			return {
+				...base,
+				x,
+				y,
+				width,
+				height,
+				top: y,
+				left: x,
+				right: x + width,
+				bottom: y + height,
+				offsetWidth,
+				offsetHeight,
+				clientWidth,
+				clientHeight,
+				offsetTop,
+				offsetLeft,
+			};
+		}
+
+		const width = g?.width ?? (isMediaDim ? (g?.attrWidth ?? defaultAttrW) : 0);
+		const height =
+			g?.height ?? (isMediaDim ? (g?.attrHeight ?? defaultAttrH) : 0);
+		const left = g?.left ?? 0;
+		const top = g?.top ?? 0;
+		const hasExplicit =
+			g?.width !== undefined ||
+			g?.height !== undefined ||
+			g?.left !== undefined ||
+			g?.top !== undefined ||
+			(isMediaDim &&
+				(g?.attrWidth !== undefined ||
+					g?.attrHeight !== undefined ||
+					(this.localName === 'canvas' && this.isConnected)));
+		if (!hasExplicit) return null;
+		return {
+			x: left,
+			y: top,
+			width,
+			height,
+			top,
+			left,
+			right: left + width,
+			bottom: top + height,
+			offsetWidth: width,
+			offsetHeight: height,
+			clientWidth: width,
+			clientHeight: height,
+			offsetTop: top,
+			offsetLeft: left,
+			scrollWidth: width,
+			scrollHeight: height,
+		};
 	}
 
 	getBoundingClientRect(): VirtualDOMRect {
@@ -3717,8 +4064,21 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
+	_onHostLayoutSync(nodeId: number): void {
+		const node = this.nodesById.get(nodeId);
+		if (node instanceof VirtualElement) {
+			node._clearPendingSameTickGeometry();
+		}
+	}
+
+	/** @internal */
 	_readGeometry(nodeId: number): VirtualGeometryMetrics | null {
-		return this.geometryReader ? this.geometryReader(nodeId) : null;
+		const base = this.geometryReader ? this.geometryReader(nodeId) : null;
+		const node = this.nodesById.get(nodeId);
+		if (node instanceof VirtualElement) {
+			return node._applySameTickGeometry(base);
+		}
+		return base;
 	}
 
 	getNodeById(nodeId: number): VirtualNode | null {

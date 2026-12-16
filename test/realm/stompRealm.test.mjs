@@ -983,4 +983,91 @@ describe('Compartment classic-script global persistence and Function binding', (
 			handle.dispose();
 		}
 	});
+
+	test('compartment pre-lowering handles direct eval fallback, strict-only SyntaxError fallback, and CRIT-5 isolation', () => {
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+		});
+		try {
+			// Direct eval falls back to with(Proxy) and evaluates in compartment scope while remaining isolated.
+			assert.equal(realm.evaluate('var evalX = 21; eval("evalX * 2")'), 42);
+			assert.equal(realm.evaluate('eval("typeof process")'), 'undefined');
+
+			// Top-level arguments and internal lowerer bindings cannot leak host/realm internals.
+			assert.equal(realm.evaluate('typeof arguments'), 'undefined');
+			assert.equal(realm.evaluate('typeof __stomp_env__'), 'undefined');
+			assert.equal(realm.evaluate('typeof __stomp_lex__'), 'undefined');
+			assert.equal(realm.evaluate('typeof __stomp_this__'), 'undefined');
+
+			// Indirect eval and Function remain isolated.
+			assert.equal(realm.evaluate('(0, eval)("typeof process")'), 'undefined');
+			assert.equal(
+				realm.evaluate('Function("return typeof process")()'),
+				'undefined',
+			);
+			assert.equal(
+				realm.evaluate(
+					'(function() { return typeof (this && this.process); })()',
+				),
+				'undefined',
+			);
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('compartment pre-lowering micro-benchmark vs with(Proxy) fallback', () => {
+		const realmFast = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			prelowerCompartment: true,
+		});
+		const realmProxy = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			prelowerCompartment: false,
+		});
+		try {
+			const workload = `
+				(function(iters) {
+					var acc = 0;
+					for (var i = 0; i < iters; i++) {
+						acc = (acc + Math.imul(i, 3) + (i & 7)) | 0;
+					}
+					return acc;
+				})(4000);
+			`;
+
+			// Verify identical result and warm V8 ICs/caches.
+			const expected = realmProxy.evaluate(workload);
+			assert.equal(realmFast.evaluate(workload), expected);
+			for (let w = 0; w < 25; w++) {
+				realmFast.evaluate(workload);
+				realmProxy.evaluate(workload);
+			}
+
+			const measureOps = (realm) => {
+				let ops = 0;
+				const t0 = performance.now();
+				while (performance.now() - t0 < 150) {
+					realm.evaluate(workload);
+					ops++;
+				}
+				const dtSec = (performance.now() - t0) / 1000;
+				return ops / dtSec;
+			};
+
+			const fastOps = measureOps(realmFast);
+			const proxyOps = measureOps(realmProxy);
+			const speedup = fastOps / proxyOps;
+			console.log(
+				`[bench] compartment prelowered=${Math.round(fastOps)} ops/s vs with(Proxy)=${Math.round(proxyOps)} ops/s (${speedup.toFixed(2)}x)`,
+			);
+			assert.ok(
+				speedup > 1.5,
+				`Expected prelowered compartment to be significantly faster than with(Proxy), got ${speedup.toFixed(2)}x`,
+			);
+		} finally {
+			realmFast.dispose();
+			realmProxy.dispose();
+		}
+	});
 });

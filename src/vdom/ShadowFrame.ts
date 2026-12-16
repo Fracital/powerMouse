@@ -39,6 +39,7 @@ import {
 	type WireOpcode,
 } from './WireProtocol';
 import type {
+	HostScreenMetadata,
 	WorkerBinaryFetchFn,
 	WorkerBinaryFetchResult,
 	WorkerDialogHandler,
@@ -81,6 +82,23 @@ export type ShadowWebSocketConnector = (
 	(code?: number, reason?: string) => void,
 ];
 
+export interface ShadowHostEnv {
+	userAgent?: string;
+	language?: string;
+	languages?: readonly string[];
+	platform?: string;
+	hardwareConcurrency?: number;
+	deviceMemory?: number;
+	maxTouchPoints?: number;
+	devicePixelRatio?: number;
+	screen?: HostScreenMetadata;
+}
+
+export interface ShadowOpenerHooks {
+	onClose?: () => void;
+	onFocus?: () => void;
+	onNavigate?: (url: string) => void;
+}
 export interface ShadowFrameWireStats {
 	framesSent: number;
 	framesReceived: number;
@@ -184,6 +202,8 @@ export interface ShadowFrameOptions {
 	onChildFrame?: (child: ShadowFrameChildRecord) => void;
 	/** Called when a clamped UI interaction hits the closed ShadowRoot boundary. */
 	onHostInteract?: (event: HostInteractEvent) => void;
+	/** Optional explicit host environment metadata forwarded into `WIRE_OP.INIT`. */
+	hostEnv?: ShadowHostEnv;
 }
 
 let shadowFrameSeq = 0;
@@ -235,6 +255,122 @@ function toTransferableArrayBuffer(data: unknown): ArrayBuffer | null {
 }
 
 const dialogEncoder = new TextEncoder();
+
+function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
+	const nav =
+		typeof navigator !== 'undefined'
+			? (navigator as unknown as {
+					userAgent?: string;
+					language?: string;
+					languages?: readonly string[];
+					platform?: string;
+					hardwareConcurrency?: number;
+					deviceMemory?: number;
+					maxTouchPoints?: number;
+				})
+			: undefined;
+	const isBrowserNav =
+		typeof nav?.userAgent === 'string' &&
+		nav.userAgent.length > 0 &&
+		!nav.userAgent.startsWith('Node.js');
+	const scr =
+		typeof screen !== 'undefined'
+			? (screen as unknown as HostScreenMetadata)
+			: undefined;
+	const out: ShadowHostEnv = {};
+	const userAgent =
+		override?.userAgent ?? (isBrowserNav ? nav?.userAgent : undefined);
+	if (typeof userAgent === 'string' && userAgent) out.userAgent = userAgent;
+	const language =
+		override?.language ??
+		(isBrowserNav && typeof nav?.language === 'string'
+			? nav.language
+			: undefined);
+	if (typeof language === 'string' && language) out.language = language;
+	const languages =
+		override?.languages ??
+		(isBrowserNav && Array.isArray(nav?.languages) && nav.languages.length > 0
+			? Array.from(nav.languages).map((l) => String(l))
+			: undefined);
+	if (languages && languages.length > 0) out.languages = languages;
+	const platform =
+		override?.platform ??
+		(isBrowserNav && typeof nav?.platform === 'string'
+			? nav.platform
+			: undefined);
+	if (typeof platform === 'string' && platform) out.platform = platform;
+	const hardwareConcurrency =
+		override?.hardwareConcurrency ??
+		(isBrowserNav &&
+		typeof nav?.hardwareConcurrency === 'number' &&
+		nav.hardwareConcurrency > 0
+			? nav.hardwareConcurrency
+			: undefined);
+	if (typeof hardwareConcurrency === 'number' && hardwareConcurrency > 0) {
+		out.hardwareConcurrency = hardwareConcurrency;
+	}
+	const deviceMemory =
+		override?.deviceMemory ??
+		(isBrowserNav &&
+		typeof nav?.deviceMemory === 'number' &&
+		nav.deviceMemory > 0
+			? nav.deviceMemory
+			: undefined);
+	if (typeof deviceMemory === 'number' && deviceMemory > 0) {
+		out.deviceMemory = deviceMemory;
+	}
+	const maxTouchPoints =
+		override?.maxTouchPoints ??
+		(isBrowserNav &&
+		typeof nav?.maxTouchPoints === 'number' &&
+		nav.maxTouchPoints >= 0
+			? nav.maxTouchPoints
+			: undefined);
+	if (typeof maxTouchPoints === 'number' && maxTouchPoints >= 0) {
+		out.maxTouchPoints = maxTouchPoints;
+	}
+	const dpr =
+		override?.devicePixelRatio ??
+		(isBrowserNav &&
+		typeof globalThis.devicePixelRatio === 'number' &&
+		globalThis.devicePixelRatio > 0
+			? globalThis.devicePixelRatio
+			: undefined);
+	if (typeof dpr === 'number' && dpr > 0) {
+		out.devicePixelRatio = dpr;
+	}
+	const screenMeta =
+		override?.screen ??
+		(scr && typeof scr === 'object'
+			? {
+					width: Number(scr.width) || 0,
+					height: Number(scr.height) || 0,
+					availWidth: Number(scr.availWidth) || 0,
+					availHeight: Number(scr.availHeight) || 0,
+					colorDepth: Number(scr.colorDepth) || 24,
+					pixelDepth: Number(scr.pixelDepth) || 24,
+				}
+			: undefined);
+	if (
+		screenMeta &&
+		((screenMeta.width ?? 0) > 0 || (screenMeta.height ?? 0) > 0)
+	) {
+		out.screen = screenMeta;
+	}
+	return out;
+}
+
+function closeBitmapSafe(bitmap: unknown): void {
+	if (!bitmap || typeof bitmap !== 'object') return;
+	const closeFn = (bitmap as { close?: unknown }).close;
+	if (typeof closeFn === 'function') {
+		try {
+			(closeFn as () => void).call(bitmap);
+		} catch {
+			// Ignore already-closed ImageBitmap errors.
+		}
+	}
+}
 
 function defaultWorkerUrl(): string | undefined {
 	try {
@@ -456,6 +592,14 @@ export class ShadowFrame {
 	private readonly onChildFrame?: (child: ShadowFrameChildRecord) => void;
 	private readonly namespaceCustomProps: boolean;
 	private readonly scopeViewportUnits: boolean;
+	private readonly hostEnv: ShadowHostEnv;
+	private readonly openedPopups = new Map<string, ShadowFrame>();
+	private openerLink: {
+		opener: ShadowFrame;
+		popupId: string;
+		hooks?: ShadowOpenerHooks;
+	} | null = null;
+	private visibilityCleanup: (() => void) | null = null;
 
 	private readonly children = new Map<number, ShadowFrameChildRecord>();
 	private readonly pendingChildren = new Map<
@@ -510,6 +654,7 @@ export class ShadowFrame {
 		this.onChildFrame = options.onChildFrame;
 		this.namespaceCustomProps = options.namespaceCustomProps ?? true;
 		this.scopeViewportUnits = options.scopeViewportUnits ?? true;
+		this.hostEnv = collectHostEnv(options.hostEnv);
 
 		this.viewport = new ViewportHost(container, {
 			instanceId: this.tabId,
@@ -599,13 +744,49 @@ export class ShadowFrame {
 			this.dialogBuffer = null;
 			this.syncLayoutBuffer = null;
 			this.inProcessRuntime = this.createInProcessRuntime();
-			this.sendToWorker(WIRE_OP.INIT, {
-				tabId: this.tabId,
-				url: this.urlValue,
-				origin: this.originValue,
-				initialCookies: this.currentCookies,
-			});
+			this.sendToWorker(WIRE_OP.INIT, this.buildInitPayload(this.originValue));
 		}
+		this.bindHostVisibility();
+	}
+
+	private buildInitPayload(
+		origin: string,
+		tabId = this.tabId,
+		url = this.urlValue,
+		includeOpener = true,
+	): Record<string, unknown> {
+		return {
+			tabId,
+			url,
+			origin,
+			initialCookies: this.currentCookies,
+			...(includeOpener && this.openerLink ? { hasOpener: true } : {}),
+			...this.hostEnv,
+		};
+	}
+
+	private bindHostVisibility(): void {
+		const docLike = (this.hostDocument ??
+			(typeof document !== 'undefined' ? document : undefined)) as
+			| {
+					hidden?: boolean;
+					addEventListener?: (type: string, fn: () => void) => void;
+					removeEventListener?: (type: string, fn: () => void) => void;
+			  }
+			| undefined;
+		if (!docLike || typeof docLike.addEventListener !== 'function') return;
+		const onVis = () => {
+			if (this.disposed) return;
+			this.sendToWorker(WIRE_OP.EVENT, {
+				type: 'visibilitychange',
+				nodeId: -1,
+				hidden: Boolean(docLike.hidden),
+			});
+		};
+		docLike.addEventListener('visibilitychange', onVis);
+		this.visibilityCleanup = () => {
+			docLike.removeEventListener?.('visibilitychange', onVis);
+		};
 	}
 
 	private createInProcessRuntime(): VdomWorkerRuntime {
@@ -676,12 +857,7 @@ export class ShadowFrame {
 		} else if (typeof worker.onMessage === 'function') {
 			worker.onMessage(listener);
 		}
-		this.sendToWorker(WIRE_OP.INIT, {
-			tabId: this.tabId,
-			url: this.urlValue,
-			origin: this.originValue,
-			initialCookies: this.currentCookies,
-		});
+		this.sendToWorker(WIRE_OP.INIT, this.buildInitPayload(this.originValue));
 		if (this.dialogBuffer) {
 			this.handle.postMessage({
 				type: 'SYNC_DIALOG_INIT',
@@ -726,12 +902,7 @@ export class ShadowFrame {
 			this.attachRealWorker(this.worker);
 		} else {
 			this.inProcessRuntime = this.createInProcessRuntime();
-			this.sendToWorker(WIRE_OP.INIT, {
-				tabId: this.tabId,
-				url: this.urlValue,
-				origin: nextOrigin,
-				initialCookies: this.currentCookies,
-			});
+			this.sendToWorker(WIRE_OP.INIT, this.buildInitPayload(nextOrigin));
 		}
 	}
 
@@ -896,6 +1067,23 @@ export class ShadowFrame {
 		historyMode: 'push' | 'replace' | 'none',
 	): Promise<void> {
 		if (this.disposed) return;
+		const trimmed = String(url ?? '').trim();
+		if (
+			!trimmed ||
+			trimmed === 'about:blank' ||
+			trimmed === 'about:srcdoc' ||
+			/^about:/i.test(trimmed)
+		) {
+			const localUrl = trimmed || 'about:blank';
+			this.onWillNavigate?.(localUrl, Boolean(init?.userInitiated));
+			this.loadHTMLInternal(
+				'<!doctype html><html><head></head><body></body></html>',
+				localUrl,
+				historyMode,
+			);
+			this.setLoading(false);
+			return;
+		}
 		if (!this.fetchHtml) {
 			throw new Error(
 				'ShadowFrame.navigate() requires a fetchHtml loader option',
@@ -988,9 +1176,128 @@ export class ShadowFrame {
 		});
 	}
 
+	/** Connects this popup ShadowFrame to its opener ShadowFrame for bidirectional OAuth/postMessage/close. */
+	attachOpener(
+		opener: ShadowFrame,
+		popupId: string,
+		hooks?: ShadowOpenerHooks,
+	): void {
+		if (this.disposed || !opener || !popupId) return;
+		this.openerLink = { opener, popupId, hooks };
+		opener.registerOpenedPopup(popupId, this);
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'SET_OPENER',
+			type: 'SET_OPENER',
+			tabId: this.tabId,
+			hasOpener: true,
+		});
+	}
+
+	/** @internal */
+	registerOpenedPopup(popupId: string, popup: ShadowFrame): void {
+		if (this.disposed) return;
+		this.openedPopups.set(popupId, popup);
+	}
+
+	/** @internal */
+	receivePopupPostMessage(
+		popupId: string,
+		data: unknown,
+		sourceOrigin: string,
+		targetOrigin: string,
+	): void {
+		if (this.disposed) return;
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'OPENER_POST_MESSAGE',
+			type: 'OPENER_POST_MESSAGE',
+			tabId: this.tabId,
+			popupId,
+			data,
+			sourceOrigin,
+			targetOrigin,
+		});
+	}
+
+	/** @internal */
+	receiveOpenerPostMessage(
+		data: unknown,
+		sourceOrigin: string,
+		targetOrigin: string,
+	): void {
+		if (this.disposed) return;
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'POPUP_POST_MESSAGE',
+			type: 'POPUP_POST_MESSAGE',
+			tabId: this.tabId,
+			data,
+			sourceOrigin,
+			targetOrigin,
+		});
+	}
+
+	/** @internal */
+	notifyPopupClosed(popupId: string): void {
+		this.openedPopups.delete(popupId);
+		if (this.disposed) return;
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'POPUP_CLOSE',
+			type: 'POPUP_CLOSE',
+			tabId: this.tabId,
+			popupId,
+		});
+	}
+
+	/** @internal */
+	notifyPopupNavigated(popupId: string, url: string): void {
+		if (this.disposed) return;
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'POPUP_NAVIGATE',
+			type: 'POPUP_NAVIGATE',
+			tabId: this.tabId,
+			popupId,
+			url,
+		});
+	}
+
+	/** @internal */
+	closeFromOpener(): void {
+		if (this.disposed) return;
+		const hooks = this.openerLink?.hooks;
+		this.openerLink = null;
+		if (hooks?.onClose) {
+			hooks.onClose();
+		} else {
+			this.dispose();
+		}
+	}
+
+	/** @internal */
+	focusFromOpener(): void {
+		if (this.disposed) return;
+		this.openerLink?.hooks?.onFocus?.();
+	}
+
+	/** @internal */
+	navigateFromOpener(url: string): void {
+		if (this.disposed || !url) return;
+		if (this.openerLink?.hooks?.onNavigate) {
+			this.openerLink.hooks.onNavigate(url);
+		} else if (this.fetchHtml) {
+			void this.navigate(url).catch(() => {});
+		}
+	}
+
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.visibilityCleanup?.();
+		this.visibilityCleanup = null;
+		if (this.openerLink) {
+			const link = this.openerLink;
+			this.openerLink = null;
+			link.opener.notifyPopupClosed(link.popupId);
+		}
+		this.openedPopups.clear();
 		for (const pending of this.pendingEvals.values()) {
 			pending.reject(new Error('ShadowFrame disposed'));
 		}
@@ -1282,33 +1589,64 @@ export class ShadowFrame {
 		rawData: unknown,
 		_ports?: readonly MessagePortLike[],
 	): void {
-		if (this.disposed) return;
+		if (this.disposed) {
+			if (rawData && typeof rawData === 'object' && 'bitmap' in rawData) {
+				closeBitmapSafe((rawData as { bitmap?: unknown }).bitmap);
+			}
+			return;
+		}
 		if (!isWireFrame(rawData)) {
-			if (
-				rawData &&
-				typeof rawData === 'object' &&
-				(rawData as Record<string, unknown>).opcode === WIRE_OP.WS_CMD
-			) {
-				const wsPayload = rawData as Record<string, unknown>;
-				if (
-					typeof wsPayload.tabId === 'string' &&
-					wsPayload.tabId &&
-					wsPayload.tabId !== this.tabId
-				) {
+			if (rawData && typeof rawData === 'object') {
+				const rawObj = rawData as Record<string, unknown>;
+				if (rawObj.opcode === WIRE_OP.CANVAS_FRAME) {
+					if (
+						typeof rawObj.tabId === 'string' &&
+						rawObj.tabId &&
+						rawObj.tabId !== this.tabId
+					) {
+						closeBitmapSafe(rawObj.bitmap);
+						return;
+					}
+					const nodeId = Number(rawObj.nodeId);
+					this.stats.framesReceived += 1;
+					if (rawObj.bitmap) {
+						if (this.disposed) {
+							closeBitmapSafe(rawObj.bitmap);
+							return;
+						}
+						(
+							this.viewport as unknown as {
+								applyCanvasBitmap?: (
+									nodeId: number,
+									bitmap: ImageBitmap,
+								) => void;
+							}
+						).applyCanvasBitmap?.(nodeId, rawObj.bitmap as ImageBitmap);
+					}
 					return;
 				}
-				const rawBin = wsPayload.data;
-				const byteLen =
-					rawBin instanceof ArrayBuffer
-						? rawBin.byteLength
-						: ArrayBuffer.isView(rawBin)
+				if (rawObj.opcode === WIRE_OP.WS_CMD) {
+					const wsPayload = rawObj;
+					if (
+						typeof wsPayload.tabId === 'string' &&
+						wsPayload.tabId &&
+						wsPayload.tabId !== this.tabId
+					) {
+						return;
+					}
+					const rawBin = wsPayload.data;
+					const byteLen =
+						rawBin instanceof ArrayBuffer
 							? rawBin.byteLength
-							: 0;
-				this.stats.framesReceived += 1;
-				this.stats.wireBytesReceived += byteLen;
-				this.handleWsCommand(wsPayload, this.webSockets, (ev) =>
-					this.sendWsEventToWorker(ev),
-				);
+							: ArrayBuffer.isView(rawBin)
+								? rawBin.byteLength
+								: 0;
+					this.stats.framesReceived += 1;
+					this.stats.wireBytesReceived += byteLen;
+					this.handleWsCommand(wsPayload, this.webSockets, (ev) =>
+						this.sendWsEventToWorker(ev),
+					);
+				}
 			}
 			return;
 		}
@@ -1493,6 +1831,21 @@ export class ShadowFrame {
 				const p = frame.payload;
 				if (p && typeof p === 'object') {
 					const nodeId = Number(p.nodeId);
+					if (p.bitmap) {
+						if (this.disposed) {
+							closeBitmapSafe(p.bitmap);
+							break;
+						}
+						(
+							this.viewport as unknown as {
+								applyCanvasBitmap?: (
+									nodeId: number,
+									bitmap: ImageBitmap,
+								) => void;
+							}
+						).applyCanvasBitmap?.(nodeId, p.bitmap as ImageBitmap);
+						break;
+					}
 					const width = Number(p.width);
 					const height = Number(p.height);
 					const rawPixels = p.pixels;
@@ -1538,7 +1891,7 @@ export class ShadowFrame {
 						this.sendToWorker(WIRE_OP.CUSTOM, reply),
 					);
 				} else if (customKind === 'WINDOW_OPEN') {
-					this.onOpen?.({
+					const openReq: WorkerOpenRequest = {
 						url:
 							typeof frame.payload.url === 'string'
 								? frame.payload.url
@@ -1553,7 +1906,89 @@ export class ShadowFrame {
 								: '',
 						noopener: Boolean(frame.payload.noopener),
 						noreferrer: Boolean(frame.payload.noreferrer),
-					});
+					};
+					if (
+						typeof frame.payload.popupId === 'string' &&
+						frame.payload.popupId
+					) {
+						Object.defineProperty(openReq, 'popupId', {
+							value: frame.payload.popupId,
+							enumerable: false,
+							configurable: true,
+						});
+					}
+					this.onOpen?.(openReq);
+				} else if (customKind === 'OPENER_POST_MESSAGE') {
+					if (this.openerLink && !this.openerLink.opener.disposed) {
+						const sourceOrigin =
+							typeof frame.payload.sourceOrigin === 'string'
+								? frame.payload.sourceOrigin
+								: this.originValue;
+						const targetOrigin =
+							typeof frame.payload.targetOrigin === 'string'
+								? frame.payload.targetOrigin
+								: '*';
+						this.openerLink.opener.receivePopupPostMessage(
+							this.openerLink.popupId,
+							frame.payload.data,
+							sourceOrigin,
+							targetOrigin,
+						);
+					}
+				} else if (customKind === 'POPUP_POST_MESSAGE') {
+					const popupId =
+						typeof frame.payload.popupId === 'string'
+							? frame.payload.popupId
+							: '';
+					const popup = popupId ? this.openedPopups.get(popupId) : undefined;
+					if (popup && !popup.disposed) {
+						const sourceOrigin =
+							typeof frame.payload.sourceOrigin === 'string'
+								? frame.payload.sourceOrigin
+								: this.originValue;
+						const targetOrigin =
+							typeof frame.payload.targetOrigin === 'string'
+								? frame.payload.targetOrigin
+								: '*';
+						popup.receiveOpenerPostMessage(
+							frame.payload.data,
+							sourceOrigin,
+							targetOrigin,
+						);
+					}
+				} else if (customKind === 'POPUP_CLOSE') {
+					const popupId =
+						typeof frame.payload.popupId === 'string'
+							? frame.payload.popupId
+							: '';
+					if (popupId) {
+						const popup = this.openedPopups.get(popupId);
+						this.openedPopups.delete(popupId);
+						popup?.closeFromOpener();
+					} else if (this.openerLink) {
+						const link = this.openerLink;
+						this.openerLink = null;
+						link.opener.notifyPopupClosed(link.popupId);
+						link.hooks?.onClose?.();
+					}
+				} else if (customKind === 'POPUP_FOCUS') {
+					const popupId =
+						typeof frame.payload.popupId === 'string'
+							? frame.payload.popupId
+							: '';
+					if (popupId) {
+						this.openedPopups.get(popupId)?.focusFromOpener();
+					}
+				} else if (customKind === 'POPUP_NAVIGATE') {
+					const popupId =
+						typeof frame.payload.popupId === 'string'
+							? frame.payload.popupId
+							: '';
+					const navUrl =
+						typeof frame.payload.url === 'string' ? frame.payload.url : '';
+					if (popupId && navUrl) {
+						this.openedPopups.get(popupId)?.navigateFromOpener(navUrl);
+					}
 				} else if (customKind === 'TITLE_CHANGE') {
 					const nextTitle =
 						typeof frame.payload.title === 'string'
@@ -1570,6 +2005,12 @@ export class ShadowFrame {
 						this.urlValue = nextUrl;
 						this.originValue = originOf(nextUrl);
 						this.viewport.setBaseUrl(nextUrl);
+						if (this.openerLink) {
+							this.openerLink.opener.notifyPopupNavigated(
+								this.openerLink.popupId,
+								nextUrl,
+							);
+						}
 						this.onUrlChange?.(nextUrl);
 					}
 				} else if (customKind === 'COOKIE_CHANGE') {
@@ -2093,36 +2534,67 @@ export class ShadowFrame {
 			this.useRealWorker && childWorker ? allocateLayoutBuffer() : null;
 
 		const handleChildOutbound = (msg: unknown): void => {
-			if (this.disposed) return;
+			if (this.disposed) {
+				if (msg && typeof msg === 'object' && 'bitmap' in msg) {
+					closeBitmapSafe((msg as { bitmap?: unknown }).bitmap);
+				}
+				return;
+			}
 			if (!isWireFrame(msg)) {
-				if (
-					msg &&
-					typeof msg === 'object' &&
-					(msg as Record<string, unknown>).opcode === WIRE_OP.WS_CMD
-				) {
-					const wsPayload = msg as Record<string, unknown>;
-					if (
-						typeof wsPayload.tabId === 'string' &&
-						wsPayload.tabId &&
-						wsPayload.tabId !== childTabId
-					) {
+				if (msg && typeof msg === 'object') {
+					const rawObj = msg as Record<string, unknown>;
+					if (rawObj.opcode === WIRE_OP.CANVAS_FRAME) {
+						if (
+							typeof rawObj.tabId === 'string' &&
+							rawObj.tabId &&
+							rawObj.tabId !== childTabId
+						) {
+							closeBitmapSafe(rawObj.bitmap);
+							return;
+						}
+						const targetNodeId = Number(rawObj.nodeId);
+						this.stats.framesReceived += 1;
+						if (rawObj.bitmap) {
+							if (this.disposed || !this.children.has(nodeId)) {
+								closeBitmapSafe(rawObj.bitmap);
+								return;
+							}
+							(
+								childViewport as unknown as {
+									applyCanvasBitmap?: (
+										nodeId: number,
+										bitmap: ImageBitmap,
+									) => void;
+								}
+							).applyCanvasBitmap?.(targetNodeId, rawObj.bitmap as ImageBitmap);
+						}
 						return;
 					}
-					const rawBin = wsPayload.data;
-					const byteLen =
-						rawBin instanceof ArrayBuffer
-							? rawBin.byteLength
-							: ArrayBuffer.isView(rawBin)
+					if (rawObj.opcode === WIRE_OP.WS_CMD) {
+						const wsPayload = rawObj;
+						if (
+							typeof wsPayload.tabId === 'string' &&
+							wsPayload.tabId &&
+							wsPayload.tabId !== childTabId
+						) {
+							return;
+						}
+						const rawBin = wsPayload.data;
+						const byteLen =
+							rawBin instanceof ArrayBuffer
 								? rawBin.byteLength
-								: 0;
-					this.stats.framesReceived += 1;
-					this.stats.wireBytesReceived += byteLen;
-					this.handleWsCommand(
-						wsPayload,
-						childSockets,
-						sendWsEventToChild,
-						childOrigin,
-					);
+								: ArrayBuffer.isView(rawBin)
+									? rawBin.byteLength
+									: 0;
+						this.stats.framesReceived += 1;
+						this.stats.wireBytesReceived += byteLen;
+						this.handleWsCommand(
+							wsPayload,
+							childSockets,
+							sendWsEventToChild,
+							childOrigin,
+						);
+					}
 				}
 				return;
 			}
@@ -2210,23 +2682,38 @@ export class ShadowFrame {
 			) {
 				const p = decoded.payload;
 				const targetNodeId = Number(p.nodeId);
-				const width = Number(p.width);
-				const height = Number(p.height);
-				const rawPixels = p.pixels;
-				const pixels =
-					rawPixels instanceof Uint8Array
-						? rawPixels
-						: rawPixels instanceof ArrayBuffer
-							? new Uint8Array(rawPixels)
-							: ArrayBuffer.isView(rawPixels)
-								? new Uint8Array(
-										rawPixels.buffer,
-										rawPixels.byteOffset,
-										rawPixels.byteLength,
-									)
-								: null;
-				if (pixels) {
-					childViewport.applyCanvasFrame(targetNodeId, width, height, pixels);
+				if (p.bitmap) {
+					if (this.disposed || !this.children.has(nodeId)) {
+						closeBitmapSafe(p.bitmap);
+					} else {
+						(
+							childViewport as unknown as {
+								applyCanvasBitmap?: (
+									nodeId: number,
+									bitmap: ImageBitmap,
+								) => void;
+							}
+						).applyCanvasBitmap?.(targetNodeId, p.bitmap as ImageBitmap);
+					}
+				} else {
+					const width = Number(p.width);
+					const height = Number(p.height);
+					const rawPixels = p.pixels;
+					const pixels =
+						rawPixels instanceof Uint8Array
+							? rawPixels
+							: rawPixels instanceof ArrayBuffer
+								? new Uint8Array(rawPixels)
+								: ArrayBuffer.isView(rawPixels)
+									? new Uint8Array(
+											rawPixels.buffer,
+											rawPixels.byteOffset,
+											rawPixels.byteLength,
+										)
+									: null;
+					if (pixels) {
+						childViewport.applyCanvasFrame(targetNodeId, width, height, pixels);
+					}
 				}
 			} else if (
 				decoded.opcode === WIRE_OP.WS_CMD &&
@@ -2332,11 +2819,10 @@ export class ShadowFrame {
 			} else if (typeof childWorker.onMessage === 'function') {
 				childWorker.onMessage(childListener);
 			}
-			sendToChild(WIRE_OP.INIT, {
-				tabId: childTabId,
-				url: childUrl,
-				origin: childOrigin,
-			});
+			sendToChild(
+				WIRE_OP.INIT,
+				this.buildInitPayload(childOrigin, childTabId, childUrl, false),
+			);
 			if (childDialogBuffer) {
 				childHandle.postMessage({
 					type: 'SYNC_DIALOG_INIT',
@@ -2358,11 +2844,10 @@ export class ShadowFrame {
 				onSyncDialog: this.onDialog,
 			});
 			childRuntimeRef = childRuntime;
-			sendToChild(WIRE_OP.INIT, {
-				tabId: childTabId,
-				url: childUrl,
-				origin: childOrigin,
-			});
+			sendToChild(
+				WIRE_OP.INIT,
+				this.buildInitPayload(childOrigin, childTabId, childUrl, false),
+			);
 		}
 
 		const record: ShadowFrameChildRecord = {

@@ -3,6 +3,12 @@
 // zero workers, zero DOM writes, and zero global mutations.
 
 export {
+	lowerCompartmentScript,
+	type CompartmentLowerOptions,
+	type CompartmentLowerResult,
+} from './compartmentLowerer';
+
+export {
 	BytecodeEngine,
 	compileToBytecode,
 	deserializeEstg,

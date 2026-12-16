@@ -8,6 +8,7 @@ import {
 	createShadowFrame,
 	decodeWireFrame,
 	encodeWireFrame,
+	installWorkerGraphicsMediaApis,
 	isWireFrame,
 	LayoutGeometryCache,
 	MUTATION_OP,
@@ -18,6 +19,7 @@ import {
 	SYNC_LAYOUT_STATE,
 	VdomWorkerRuntime,
 	ViewportHost,
+	VirtualMediaSource,
 	WIRE_OP,
 	WorkerPool,
 } from '../../dist/vdom.mjs';
@@ -559,6 +561,11 @@ function installMockHostMSE() {
 			const sb = new MockSourceBuffer(mimeType);
 			this.sourceBuffers.push(sb);
 			return sb;
+		}
+
+		removeSourceBuffer(sb) {
+			const idx = this.sourceBuffers.indexOf(sb);
+			if (idx !== -1) this.sourceBuffers.splice(idx, 1);
 		}
 
 		endOfStream() {
@@ -1724,6 +1731,903 @@ describe('VDOM Media, MSE, Canvas, SVG, and Sync Layout Bridge', () => {
 			globalThis.Worker = prevWorker;
 			origURL.createObjectURL = origCreateObjectURL;
 			origURL.revokeObjectURL = origRevokeObjectURL;
+		}
+	});
+
+	test('9. Sync Worker-native OffscreenCanvas -> RAF transferToImageBitmap -> presentBitmap -> ViewportHost.applyCanvasBitmap', async () => {
+		const origOffscreen = globalThis.OffscreenCanvas;
+		const origRaf = globalThis.requestAnimationFrame;
+		const origCancelRaf = globalThis.cancelAnimationFrame;
+
+		const createdOffscreens = [];
+		const createdBitmaps = [];
+		let rafSeq = 1;
+		const rafQueue = new Map();
+
+		globalThis.requestAnimationFrame = (cb) => {
+			const id = rafSeq++;
+			rafQueue.set(id, cb);
+			return id;
+		};
+		globalThis.cancelAnimationFrame = (id) => {
+			rafQueue.delete(id);
+		};
+
+		class MockNativeOffscreenCanvas {
+			constructor(width, height) {
+				this.width = width;
+				this.height = height;
+				this.contextRequests = [];
+				this.transferCount = 0;
+				this._glCtx = {
+					canvas: this,
+					clearCalls: [],
+					drawCalls: [],
+					clear(mask) {
+						this.clearCalls.push(mask);
+					},
+					drawElements(mode, count, type, offset) {
+						this.drawCalls.push({ mode, count, type, offset });
+					},
+				};
+				this._2dCtx = {
+					canvas: this,
+					fillRectCalls: [],
+					fillRect(x, y, w, h) {
+						this.fillRectCalls.push([x, y, w, h]);
+					},
+					getImageData() {
+						throw new Error('getImageData readback must not be called');
+					},
+				};
+				createdOffscreens.push(this);
+			}
+
+			getContext(id, options) {
+				this.contextRequests.push({ id, options });
+				if (id === 'webgl2' || id === 'webgl' || id === 'experimental-webgl') {
+					return this._glCtx;
+				}
+				if (id === '2d') {
+					return this._2dCtx;
+				}
+				return null;
+			}
+
+			transferToImageBitmap() {
+				this.transferCount += 1;
+				const bmp = {
+					width: this.width,
+					height: this.height,
+					closed: false,
+					close() {
+						this.closed = true;
+					},
+				};
+				createdBitmaps.push(bmp);
+				return bmp;
+			}
+		}
+
+		globalThis.OffscreenCanvas = MockNativeOffscreenCanvas;
+
+		const hostDoc = createMediaCanvasHostDocument();
+		const container = hostDoc.createElement('div');
+		const host = new ViewportHost(container, {
+			instanceId: 'offscreen-bitmap-host',
+			hostDocument: hostDoc,
+			onCanvasTransfer: () => {},
+		});
+
+		const presented = [];
+		const target = { URL: globalThis.URL };
+		const handle = installWorkerGraphicsMediaApis(target, {
+			url: 'https://krunk.io/',
+			origin: 'https://krunk.io',
+			mediaBridge: {
+				sendMediaCommand() {},
+				onMediaEvent() {
+					return () => {};
+				},
+				presentBitmap(nodeId, bitmap) {
+					presented.push({ nodeId, bitmap });
+				},
+			},
+		});
+
+		try {
+			// 9a. Tick-0 synchronous WebGL2 OffscreenCanvas allocation + dirty-frame RAF presentation.
+			const glCanvas = new target.HTMLCanvasElement(320, 200);
+			glCanvas.nodeId = 11;
+			const gl = glCanvas.getContext('webgl2', { antialias: true });
+			assert.equal(createdOffscreens.length, 1);
+			assert.equal(createdOffscreens[0].width, 320);
+			assert.equal(createdOffscreens[0].height, 200);
+			assert.equal(gl, createdOffscreens[0]._glCtx);
+
+			gl.clear(0x4000);
+			gl.drawElements(4, 36, 0x1403, 0);
+			assert.equal(rafQueue.size, 1);
+
+			for (const [id, cb] of Array.from(rafQueue.entries())) {
+				rafQueue.delete(id);
+				cb(16);
+			}
+			assert.equal(presented.length, 1);
+			assert.equal(presented[0].nodeId, 11);
+			assert.equal(presented[0].bitmap.width, 320);
+			assert.equal(presented[0].bitmap.height, 200);
+
+			// Resizing marks dirty and transfers updated dimensions without CPU readback.
+			glCanvas.width = 640;
+			glCanvas.height = 360;
+			assert.equal(createdOffscreens[0].width, 640);
+			assert.equal(createdOffscreens[0].height, 360);
+			for (const [id, cb] of Array.from(rafQueue.entries())) {
+				rafQueue.delete(id);
+				cb(32);
+			}
+			assert.equal(presented.length, 2);
+			assert.equal(presented[1].bitmap.width, 640);
+			assert.equal(presented[1].bitmap.height, 360);
+
+			// 9b. 2D context on Worker-native OffscreenCanvas also presents via transferToImageBitmap (zero getImageData).
+			const c2d = new target.HTMLCanvasElement(128, 64);
+			c2d.nodeId = 12;
+			const ctx2 = c2d.getContext('2d');
+			ctx2.fillRect(0, 0, 128, 64);
+			for (const [id, cb] of Array.from(rafQueue.entries())) {
+				rafQueue.delete(id);
+				cb(48);
+			}
+			assert.equal(presented.length, 3);
+			assert.equal(presented[2].nodeId, 12);
+
+			// 9c. ViewportHost.applyCanvasBitmap using bitmaprenderer (transferFromImageBitmap).
+			const transferredBitmaps = [];
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 11, tagName: 'canvas' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 11 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 12, tagName: 'canvas' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 12 },
+			]);
+			host.flush();
+			const hostCanvas11 = hostDoc.canvasElements[0];
+			hostCanvas11.getContext = (id) =>
+				id === 'bitmaprenderer'
+					? {
+							transferFromImageBitmap(bmp) {
+								transferredBitmaps.push(bmp);
+							},
+						}
+					: null;
+
+			host.applyCanvasBitmap(11, presented[1].bitmap);
+			assert.equal(hostCanvas11.width, 640);
+			assert.equal(hostCanvas11.height, 360);
+			assert.equal(transferredBitmaps.length, 1);
+			assert.equal(transferredBitmaps[0], presented[1].bitmap);
+			assert.equal(presented[1].bitmap.closed, false);
+
+			// 9d. ViewportHost.applyCanvasBitmap fallback to 2d drawImage + bitmap.close().
+			const hostCanvas12 = hostDoc.canvasElements[1];
+			const drawnImages = [];
+			hostCanvas12.getContext = (id) =>
+				id === '2d'
+					? {
+							drawImage(img, dx, dy) {
+								drawnImages.push({ img, dx, dy });
+							},
+						}
+					: null;
+			host.applyCanvasBitmap(12, presented[2].bitmap);
+			assert.equal(hostCanvas12.width, 128);
+			assert.equal(hostCanvas12.height, 64);
+			assert.equal(drawnImages.length, 1);
+			assert.equal(drawnImages[0].dx, 0);
+			assert.equal(drawnImages[0].dy, 0);
+			assert.equal(presented[2].bitmap.closed, true);
+
+			// 9e. If host canvas had transferControlToOffscreen() called, applyCanvasBitmap swaps in a fresh canvas.
+			const origCreateEl = hostDoc.createElement.bind(hostDoc);
+			hostDoc.createElement = (tag) => {
+				const el = origCreateEl(tag);
+				if (String(tag).toLowerCase() === 'canvas') {
+					el.transferControlToOffscreen = () => ({
+						width: 300,
+						height: 150,
+						getContext: () => null,
+					});
+				}
+				return el;
+			};
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 13, tagName: 'canvas' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 13 },
+			]);
+			host.flush();
+			assert.equal(host.transferredCanvases.has(13), true);
+			const freshTransferred = [];
+			const freshOrigCreate = hostDoc.createElement.bind(hostDoc);
+			hostDoc.createElement = (tag) => {
+				const el = freshOrigCreate(tag);
+				if (String(tag).toLowerCase() === 'canvas') {
+					delete el.transferControlToOffscreen;
+					el.getContext = (id) =>
+						id === 'bitmaprenderer'
+							? {
+									transferFromImageBitmap(bmp) {
+										freshTransferred.push(bmp);
+									},
+								}
+							: null;
+				}
+				return el;
+			};
+			const bmp13 = {
+				width: 256,
+				height: 144,
+				closed: false,
+				close() {
+					this.closed = true;
+				},
+			};
+			host.applyCanvasBitmap(13, bmp13);
+			assert.equal(host.transferredCanvases.has(13), false);
+			assert.equal(freshTransferred.length, 1);
+			assert.equal(freshTransferred[0], bmp13);
+
+			// 9f. Fallback to VirtualWebGL2RenderingContext when native OffscreenCanvas is absent.
+			globalThis.OffscreenCanvas = undefined;
+			const fallbackCanvas = new target.HTMLCanvasElement(100, 100);
+			const fallbackGl = fallbackCanvas.getContext('webgl2');
+			assert.ok(fallbackGl);
+			assert.equal(typeof fallbackGl.getParameter, 'function');
+		} finally {
+			handle.dispose();
+			host.dispose();
+			globalThis.OffscreenCanvas = origOffscreen;
+			globalThis.requestAnimationFrame = origRaf;
+			globalThis.cancelAnimationFrame = origCancelRaf;
+		}
+	});
+
+	test('10. Real host AudioContext bridge: all audio_* commands, transferable decodeAudioData, gesture auto-resume, and dispose cleanup', async () => {
+		const origAudioContext = globalThis.AudioContext;
+		const hostAudioContexts = [];
+
+		class MockHostAudioContext {
+			constructor(opts = {}) {
+				this.opts = opts;
+				this.state = 'suspended';
+				this.sampleRate = opts.sampleRate ?? 48000;
+				this.destination = { _kind: 'destination' };
+				this.resumeCalls = 0;
+				this.suspendCalls = 0;
+				this.closeCalls = 0;
+				this.decodedInputs = [];
+				this.createdGains = [];
+				this.createdStereoPanners = [];
+				this.createdSpatialPanners = [];
+				this.createdOscillators = [];
+				this.createdBufferSources = [];
+				hostAudioContexts.push(this);
+			}
+
+			resume() {
+				this.resumeCalls += 1;
+				this.state = 'running';
+				return Promise.resolve();
+			}
+
+			suspend() {
+				this.suspendCalls += 1;
+				this.state = 'suspended';
+				return Promise.resolve();
+			}
+
+			close() {
+				this.closeCalls += 1;
+				this.state = 'closed';
+				return Promise.resolve();
+			}
+
+			decodeAudioData(ab) {
+				this.decodedInputs.push(ab);
+				return Promise.resolve({
+					duration: 2.5,
+					length: 120000,
+					numberOfChannels: 2,
+					sampleRate: 48000,
+				});
+			}
+
+			createGain() {
+				const node = {
+					_kind: 'gain',
+					gain: { value: 1 },
+					connections: [],
+					connect(dest) {
+						this.connections.push(dest);
+						return dest;
+					},
+					disconnect() {
+						this.disconnected = true;
+					},
+				};
+				this.createdGains.push(node);
+				return node;
+			}
+
+			createStereoPanner() {
+				const node = {
+					_kind: 'stereoPanner',
+					pan: { value: 0 },
+					connections: [],
+					connect(dest) {
+						this.connections.push(dest);
+						return dest;
+					},
+					disconnect() {
+						this.disconnected = true;
+					},
+				};
+				this.createdStereoPanners.push(node);
+				return node;
+			}
+
+			createPanner() {
+				const node = {
+					_kind: 'panner',
+					positionX: { value: 0 },
+					positionY: { value: 0 },
+					positionZ: { value: 0 },
+					orientationX: { value: 1 },
+					orientationY: { value: 0 },
+					orientationZ: { value: 0 },
+					connections: [],
+					connect(dest) {
+						this.connections.push(dest);
+						return dest;
+					},
+					disconnect() {
+						this.disconnected = true;
+					},
+				};
+				this.createdSpatialPanners.push(node);
+				return node;
+			}
+
+			createOscillator() {
+				const node = {
+					_kind: 'oscillator',
+					type: 'sine',
+					frequency: { value: 440 },
+					detune: { value: 0 },
+					connections: [],
+					started: [],
+					stopped: [],
+					connect(dest) {
+						this.connections.push(dest);
+						return dest;
+					},
+					disconnect() {
+						this.disconnected = true;
+					},
+					start(when = 0) {
+						this.started.push(when);
+					},
+					stop(when = 0) {
+						this.stopped.push(when);
+					},
+				};
+				this.createdOscillators.push(node);
+				return node;
+			}
+
+			createBufferSource() {
+				const node = {
+					_kind: 'bufferSource',
+					buffer: null,
+					loop: false,
+					loopStart: 0,
+					loopEnd: 0,
+					playbackRate: { value: 1 },
+					detune: { value: 0 },
+					connections: [],
+					started: [],
+					stopped: [],
+					connect(dest) {
+						this.connections.push(dest);
+						return dest;
+					},
+					disconnect() {
+						this.disconnected = true;
+					},
+					start(when = 0, offset = 0, duration) {
+						this.started.push({ when, offset, duration });
+					},
+					stop(when = 0) {
+						this.stopped.push(when);
+					},
+				};
+				this.createdBufferSources.push(node);
+				return node;
+			}
+		}
+
+		globalThis.AudioContext = MockHostAudioContext;
+
+		const hostDoc = createMediaCanvasHostDocument();
+		const container = hostDoc.createElement('div');
+		const mediaEventListeners = new Set();
+		const recordedCommands = [];
+
+		const host = new ViewportHost(container, {
+			instanceId: 'audio-bridge-host',
+			hostDocument: hostDoc,
+			onMediaEvent: (ev) => {
+				for (const cb of mediaEventListeners) cb(ev);
+			},
+		});
+
+		const target = { URL: globalThis.URL };
+		const handle = installWorkerGraphicsMediaApis(target, {
+			url: 'https://game.example/audio',
+			origin: 'https://game.example',
+			mediaBridge: {
+				sendMediaCommand(cmd, transfer) {
+					recordedCommands.push({ cmd, transfer });
+					host.handleMediaCommand(cmd);
+				},
+				onMediaEvent(cb) {
+					mediaEventListeners.add(cb);
+					return () => mediaEventListeners.delete(cb);
+				},
+			},
+		});
+
+		try {
+			const ctx = new target.AudioContext({ sampleRate: 48000 });
+			assert.equal(hostAudioContexts.length, 1);
+			const hostCtx = hostAudioContexts[0];
+			assert.equal(hostCtx.state, 'suspended');
+
+			// First user pointer gesture inside closed ShadowRoot auto-resumes suspended AudioContext.
+			container._closedShadow._dispatch('pointerdown', {
+				target: container._closedShadow,
+				clientX: 10,
+				clientY: 20,
+			});
+			assert.equal(hostCtx.resumeCalls, 1);
+			assert.equal(hostCtx.state, 'running');
+
+			// Explicit suspend + resume.
+			await ctx.suspend();
+			assert.equal(hostCtx.suspendCalls, 1);
+			assert.equal(hostCtx.state, 'suspended');
+			// Explicit suspend should not be overridden by subsequent gesture until resumed.
+			container._closedShadow._dispatch('keydown', {
+				target: container._closedShadow,
+				key: 'Space',
+			});
+			assert.equal(hostCtx.resumeCalls, 1);
+
+			await ctx.resume();
+			assert.equal(hostCtx.resumeCalls, 2);
+			assert.equal(hostCtx.state, 'running');
+
+			// Transferable ArrayBuffer decodeAudioData -> host decodeAudioData -> MEDIA_EVENT metadata.
+			const rawBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
+			const decoded = await ctx.decodeAudioData(rawBytes);
+			assert.equal(decoded.duration, 2.5);
+			assert.equal(decoded.length, 120000);
+			assert.equal(decoded.numberOfChannels, 2);
+			assert.equal(decoded.sampleRate, 48000);
+
+			const decodeCmd = recordedCommands.find(
+				(c) => c.cmd.type === 'audio_decode',
+			);
+			assert.ok(decodeCmd);
+			assert.ok(decodeCmd.cmd.data instanceof ArrayBuffer);
+			assert.deepEqual(decodeCmd.transfer, [decodeCmd.cmd.data]);
+
+			// Gain + StereoPanner + BufferSource graph playback.
+			const gain = ctx.createGain();
+			gain.gain.value = 0.4;
+			const panner = ctx.createStereoPanner();
+			panner.pan.value = -0.6;
+			const bufSrc = ctx.createBufferSource();
+			bufSrc.buffer = decoded;
+			bufSrc.connect(gain);
+			gain.connect(panner);
+			panner.connect(ctx.destination);
+			bufSrc.start(0, 0.25, 1.5);
+
+			assert.equal(hostCtx.createdGains.length, 1);
+			assert.equal(hostCtx.createdGains[0].gain.value, 0.4);
+			assert.equal(hostCtx.createdStereoPanners.length, 1);
+			assert.equal(hostCtx.createdStereoPanners[0].pan.value, -0.6);
+			assert.equal(hostCtx.createdBufferSources.length, 1);
+			assert.deepEqual(hostCtx.createdBufferSources[0].started, [
+				{ when: 0, offset: 0.25, duration: 1.5 },
+			]);
+			assert.equal(
+				hostCtx.createdBufferSources[0].connections[0],
+				hostCtx.createdGains[0],
+			);
+			assert.equal(
+				hostCtx.createdGains[0].connections[0],
+				hostCtx.createdStereoPanners[0],
+			);
+			assert.equal(
+				hostCtx.createdStereoPanners[0].connections[0],
+				hostCtx.destination,
+			);
+
+			// Oscillator start + stop.
+			const osc = ctx.createOscillator();
+			osc.type = 'sawtooth';
+			osc.frequency.value = 220;
+			osc.connect(ctx.destination);
+			osc.start(0);
+			osc.stop(0.75);
+
+			assert.equal(hostCtx.createdOscillators.length, 1);
+			assert.equal(hostCtx.createdOscillators[0].type, 'sawtooth');
+			assert.equal(hostCtx.createdOscillators[0].frequency.value, 220);
+			assert.deepEqual(hostCtx.createdOscillators[0].started, [0]);
+			assert.deepEqual(hostCtx.createdOscillators[0].stopped, [0.75]);
+
+			const seenTypes = new Set(recordedCommands.map((c) => c.cmd.type));
+			for (const expectedType of [
+				'audio_ctx_create',
+				'audio_ctx_suspend',
+				'audio_ctx_resume',
+				'audio_decode',
+				'audio_gain_set',
+				'audio_panner_set',
+				'audio_play_buffer',
+				'audio_osc_start',
+				'audio_osc_stop',
+			]) {
+				assert.ok(seenTypes.has(expectedType), `missing ${expectedType}`);
+			}
+
+			// ViewportHost.dispose() stops active sources, disconnects nodes, and closes host AudioContext.
+			host.dispose();
+			assert.equal(hostCtx.closeCalls, 1);
+			assert.equal(hostCtx.state, 'closed');
+			assert.equal(hostCtx.createdGains[0].disconnected, true);
+			assert.equal(hostCtx.createdOscillators[0].disconnected, true);
+
+			await ctx.close();
+			assert.ok(recordedCommands.some((c) => c.cmd.type === 'audio_ctx_close'));
+		} finally {
+			handle.dispose();
+			host.dispose();
+			globalThis.AudioContext = origAudioContext;
+		}
+	});
+
+	test('11. YouTube MSE MIME matrix, full lifecycle, double-revoke guard, and rapid src race protection', async () => {
+		// 11a. MIME type support validation across H.264, VP9, AV1, AAC, Opus, WebM, MP4.
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
+			true,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported(
+				'video/mp4; codecs="avc1.4d401f, mp4a.40.2"',
+			),
+			true,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('video/mp4; codecs="av01.0.08M.08"'),
+			true,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('video/webm; codecs="vp9"'),
+			true,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported(
+				'video/webm; codecs="vp09.00.10.08, opus"',
+			),
+			true,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'),
+			true,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('audio/webm; codecs="opus"'),
+			true,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('video/webm; codecs="avc1.42E01E"'),
+			false,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('video/mp4; codecs=""'),
+			false,
+		);
+		assert.equal(
+			VirtualMediaSource.isTypeSupported('video/mp4; codecs="bogus"'),
+			false,
+		);
+		assert.equal(VirtualMediaSource.isTypeSupported('video/avi'), false);
+		assert.equal(VirtualMediaSource.isTypeSupported('text/html'), false);
+
+		// 11b. Full MSE lifecycle + rapid src change race guard + double-revoke safety.
+		const mse = installMockHostMSE();
+		const hostDoc = createMediaCanvasHostDocument({
+			onMediaSrc: (videoEl, srcUrl) => mse.attachIfBlob(videoEl, srcUrl),
+		});
+		let pendingBinaryResolve = null;
+		const container = hostDoc.createElement('div');
+		const frame = createShadowFrame(container, {
+			tabId: 'yt-mse-hardening',
+			url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+			hostDocument: hostDoc,
+			inProcess: true,
+			fetchBinaryResource: async () =>
+				await new Promise((resolve) => {
+					pendingBinaryResolve = resolve;
+				}),
+		});
+
+		const origCreate = URL.createObjectURL;
+		const origRevoke = URL.revokeObjectURL;
+		const revokeCalls = [];
+		let fakeBlobSeq = 0;
+		URL.createObjectURL = (obj) => {
+			if (obj && obj.constructor && obj.constructor.name === 'Blob') {
+				return `blob:https://host.test/asset-${++fakeBlobSeq}`;
+			}
+			return origCreate.call(URL, obj);
+		};
+		URL.revokeObjectURL = (u) => {
+			revokeCalls.push(String(u));
+			return origRevoke.call(URL, u);
+		};
+
+		try {
+			frame.loadHTML(
+				'<!doctype html><html><body><video id="yt"></video></body></html>',
+				'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+			);
+
+			await frame.eval(`(() => {
+				const v = document.getElementById('yt');
+				// Start an async http src load, then immediately override with MSE objectURL.
+				v.src = 'https://www.youtube.com/slow-fallback.mp4';
+				const ms = new MediaSource();
+				window.__ytMs = ms;
+				const blobUrl = URL.createObjectURL(ms);
+				window.__ytUrl = blobUrl;
+				ms.addEventListener('sourceopen', () => {
+					const sb = ms.addSourceBuffer('video/webm; codecs="vp9"');
+					window.__ytSb = sb;
+					sb.addEventListener('updateend', () => {
+						if (!window.__ytRemovedOnce) {
+							window.__ytRemovedOnce = true;
+							sb.changeType('video/webm; codecs="vp09.00.10.08"');
+							sb.remove(0, 1);
+							ms.endOfStream();
+						}
+					});
+					sb.appendBuffer(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]));
+				});
+				v.src = blobUrl;
+				// Rapid double revokeObjectURL must be safe and idempotent.
+				URL.revokeObjectURL(blobUrl);
+				URL.revokeObjectURL(blobUrl);
+			})()`);
+
+			await flushAsyncTicks(6);
+
+			const hostVideo = findHostElementByTag(container._closedShadow, 'VIDEO');
+			assert.ok(hostVideo);
+			const attachedMsUrl = hostVideo.src;
+			assert.ok(attachedMsUrl.startsWith('blob:https://host.test/mse-'));
+
+			// Resolve the stale async https src fetch late; it must NOT overwrite the MSE blob URL.
+			assert.ok(typeof pendingBinaryResolve === 'function');
+			pendingBinaryResolve({
+				status: 200,
+				statusText: 'OK',
+				url: 'https://www.youtube.com/slow-fallback.mp4',
+				headers: { 'content-type': 'video/mp4' },
+				body: new Uint8Array([0, 0, 0, 1]),
+			});
+			await flushAsyncTicks(4);
+			assert.equal(hostVideo.src, attachedMsUrl);
+
+			// Verify full MSE lifecycle state on guest.
+			const mseState = JSON.parse(
+				await frame.eval(`JSON.stringify({
+					readyState: window.__ytMs.readyState,
+					mimeType: window.__ytSb.mimeType,
+					sbCount: window.__ytMs.sourceBuffers.length,
+				})`),
+			);
+			assert.equal(mseState.readyState, 'ended');
+			assert.equal(mseState.mimeType, 'video/webm; codecs="vp09.00.10.08"');
+			assert.equal(mseState.sbCount, 1);
+
+			// Removing SourceBuffer cleans up cleanly and rapid src clear detaches host <video>.
+			await frame.eval(`(() => {
+				window.__ytMs.removeSourceBuffer(window.__ytSb);
+				document.getElementById('yt').src = '';
+			})()`);
+			await flushAsyncTicks(4);
+			assert.equal(hostVideo.src, '');
+			assert.equal(mse.mediaSources[0].sourceBuffers.length, 0);
+
+			// Disposing twice must never double-revoke the host MediaSource blob URL.
+			frame.viewport.resetForNavigation('https://www.youtube.com/');
+			frame.dispose();
+			const msRevokes = revokeCalls.filter((u) => u === attachedMsUrl);
+			assert.equal(msRevokes.length, 1);
+		} finally {
+			URL.createObjectURL = origCreate;
+			URL.revokeObjectURL = origRevoke;
+			frame.dispose();
+			mse.restore();
+		}
+	});
+
+	test('12. WorkerOffscreenCanvas delegates to native OffscreenCanvas (webgl2, resize, transferToImageBitmap, convertToBlob) and falls back when absent or null', async () => {
+		const origOffscreen = globalThis.OffscreenCanvas;
+		const nativeInstances = [];
+
+		class MockNativeOffscreen {
+			constructor(width, height) {
+				this.width = width;
+				this.height = height;
+				this.transferCount = 0;
+				this.blobCalls = [];
+				this.returnNullWebgl2 = false;
+				this._gl2 = { kind: 'native-webgl2', canvas: this };
+				this._2d = { kind: 'native-2d', canvas: this };
+				nativeInstances.push(this);
+			}
+
+			getContext(id) {
+				if (id === 'webgl2') {
+					return this.returnNullWebgl2 ? null : this._gl2;
+				}
+				if (id === '2d') {
+					return this._2d;
+				}
+				return null;
+			}
+
+			transferToImageBitmap() {
+				this.transferCount += 1;
+				return {
+					__nativeBitmap: true,
+					width: this.width,
+					height: this.height,
+					close() {},
+				};
+			}
+
+			async convertToBlob(opts) {
+				this.blobCalls.push(opts);
+				return new Blob(['native-png'], { type: opts?.type ?? 'image/png' });
+			}
+		}
+
+		globalThis.OffscreenCanvas = MockNativeOffscreen;
+		const workerGlobalTarget = { URL: globalThis.URL };
+		const handle = installWorkerGraphicsMediaApis(workerGlobalTarget, {
+			url: 'https://krunk.io/',
+			origin: 'https://krunk.io',
+		});
+
+		try {
+			// Simulate Worker global scope where globalThis.OffscreenCanvas was overridden after capture.
+			const WorkerOffscreenCtor = workerGlobalTarget.OffscreenCanvas;
+			globalThis.OffscreenCanvas = WorkerOffscreenCtor;
+
+			const off = new WorkerOffscreenCtor(320, 200);
+			assert.equal(nativeInstances.length, 1);
+			assert.equal(nativeInstances[0].width, 320);
+			assert.equal(nativeInstances[0].height, 200);
+
+			off.width = 640;
+			off.height = 360;
+			assert.equal(off.width, 640);
+			assert.equal(off.height, 360);
+			assert.equal(nativeInstances[0].width, 640);
+			assert.equal(nativeInstances[0].height, 360);
+
+			const gl2 = off.getContext('webgl2', { antialias: false });
+			assert.equal(gl2, nativeInstances[0]._gl2);
+
+			const bmp = off.transferToImageBitmap();
+			assert.equal(bmp.__nativeBitmap, true);
+			assert.equal(bmp.width, 640);
+			assert.equal(bmp.height, 360);
+			assert.equal(nativeInstances[0].transferCount, 1);
+
+			const blob = await off.convertToBlob({ type: 'image/png' });
+			assert.equal(await blob.text(), 'native-png');
+
+			// Fallback to VirtualOffscreenCanvas + VirtualWebGL2RenderingContext when native returns null.
+			globalThis.OffscreenCanvas = MockNativeOffscreen;
+			const nullNativeOff = new WorkerOffscreenCtor(120, 80);
+			const backing = nativeInstances[1];
+			backing.returnNullWebgl2 = true;
+			const fallbackGl2 = nullNativeOff.getContext('webgl2');
+			assert.ok(fallbackGl2);
+			assert.equal(typeof fallbackGl2.getParameter, 'function');
+			const fallbackBmp = nullNativeOff.transferToImageBitmap();
+			assert.equal(fallbackBmp.__nativeBitmap, undefined);
+			assert.equal(fallbackBmp.width, 120);
+			assert.equal(fallbackBmp.height, 80);
+
+			// Fallback when native OffscreenCanvas is absent.
+			globalThis.OffscreenCanvas = undefined;
+			const virtualOnly = new WorkerOffscreenCtor(90, 45);
+			const virtualGl2 = virtualOnly.getContext('webgl2');
+			assert.ok(virtualGl2);
+			assert.equal(typeof virtualGl2.getParameter, 'function');
+			const virtualBmp = virtualOnly.transferToImageBitmap();
+			assert.equal(virtualBmp.width, 90);
+			assert.equal(virtualBmp.height, 45);
+		} finally {
+			handle.dispose();
+			globalThis.OffscreenCanvas = origOffscreen;
+		}
+	});
+
+	test('13. AudioContext.createScriptProcessor exposes VirtualScriptProcessorNode, bufferSize, onaudioprocess, and audioprocess events', () => {
+		const target = { URL: globalThis.URL };
+		const handle = installWorkerGraphicsMediaApis(target, {
+			url: 'https://krunk.io/',
+			origin: 'https://krunk.io',
+		});
+
+		try {
+			const ctx = new target.AudioContext({ sampleRate: 44100 });
+			assert.equal(typeof ctx.createScriptProcessor, 'function');
+			assert.equal(typeof target.ScriptProcessorNode, 'function');
+
+			const sp = ctx.createScriptProcessor(2048, 1, 2);
+			assert.equal(sp instanceof target.ScriptProcessorNode, true);
+			assert.equal(sp.bufferSize, 2048);
+
+			const defaultSp = ctx.createScriptProcessor(0, 0, 2);
+			assert.equal(defaultSp.bufferSize, 4096);
+
+			const events = [];
+			sp.onaudioprocess = (ev) => {
+				events.push({ kind: 'prop', len: ev.outputBuffer.length });
+			};
+			sp.addEventListener('audioprocess', (ev) => {
+				events.push({ kind: 'listener', ch: ev.outputBuffer.numberOfChannels });
+			});
+
+			sp.connect(ctx.destination);
+			ctx.advanceTime(2048 / 44100);
+			assert.deepEqual(events, [
+				{ kind: 'prop', len: 2048 },
+				{ kind: 'listener', ch: 2 },
+			]);
+
+			assert.throws(
+				() => ctx.createScriptProcessor(300, 1, 1),
+				(err) => err?.name === 'IndexSizeError',
+			);
+			assert.throws(
+				() => ctx.createScriptProcessor(1024, 0, 0),
+				(err) => err?.name === 'NotSupportedError',
+			);
+		} finally {
+			handle.dispose();
 		}
 	});
 });
