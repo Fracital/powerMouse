@@ -558,13 +558,71 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 	}
 	mkdirSync(join(finalOut, 'api'), { recursive: true });
 	writeFileSync(join(finalOut, 'api/tor'), '{"state":"client"}\n');
+	const builtAtMs = Date.now();
 	writeFileSync(
 		join(finalOut, 'api/status'),
-		`${JSON.stringify({ uptime: 0, version: pkg.version, build: protectedBuild })}\n`,
+		`${JSON.stringify({ uptime: 0, startedAt: builtAtMs, version: pkg.version, build: protectedBuild })}\n`,
 	);
+	try {
+		const gitLog = spawnSync(
+			'git',
+			['log', '-n', '30', '--format=%H%x1f%an%x1f%aI%x1f%s'],
+			{ cwd: root, encoding: 'utf8' },
+		);
+		if (gitLog.status === 0 && gitLog.stdout) {
+			const repoSlug = 'Fracital/powerMouse';
+			const repoUrl = `https://github.com/${repoSlug}`;
+			const commits = gitLog.stdout
+				.split('\n')
+				.map((line) => line.trim())
+				.filter(Boolean)
+				.map((line) => {
+					const [fullSha, author, date, ...msgParts] = line.split('\x1f');
+					const sha = String(fullSha || '').slice(0, 7);
+					return {
+						sha,
+						url: `${repoUrl}/commit/${fullSha}`,
+						message: msgParts.join(' '),
+						author: author || 'unknown',
+						date: date || '',
+						deployed: true,
+					};
+				});
+			if (commits.length > 0) {
+				const rawBytes = Buffer.from(
+					JSON.stringify({ repo: repoSlug, url: repoUrl, commits }),
+					'utf8',
+				);
+				const keyBytes = createHash('sha256')
+					.update(`${builtAtMs}:${commits[0].sha}`)
+					.digest()
+					.subarray(0, 16);
+				const masked = Buffer.allocUnsafe(rawBytes.length);
+				for (let i = 0; i < rawBytes.length; i++) {
+					masked[i] = rawBytes[i] ^ keyBytes[i % keyBytes.length];
+				}
+				writeFileSync(
+					join(finalOut, 'api/commits'),
+					`${JSON.stringify({ k: keyBytes.toString('base64'), v: masked.toString('base64') })}\n`,
+				);
+			}
+		}
+	} catch {
+		// git unavailable; client falls back to fetching commits over Wisp
+	}
 	for (const name of ['offline.html', 'offline.html.sha256']) {
 		const src = join(root, 'build', name);
 		if (existsSync(src)) cpSync(src, join(finalOut, name));
+	}
+	const montserratFiles = join(
+		root,
+		'node_modules/@fontsource/montserrat/files',
+	);
+	if (existsSync(montserratFiles)) {
+		mkdirSync(join(finalOut, 'fonts/montserrat'), { recursive: true });
+		cpSync(montserratFiles, join(finalOut, 'fonts/montserrat'), {
+			recursive: true,
+		});
 	}
 	rmSync(out, { recursive: true, force: true });
 	rmSync(native, { recursive: true, force: true });

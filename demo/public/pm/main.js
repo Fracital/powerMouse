@@ -2190,7 +2190,7 @@ async function startController(name) {
 		});
 	}
 	window.controller = controller; // handy from devtools
-	if (!controller.directOnly) controller.extensions.onPrompt(askExtension);
+	controller.extensions.onPrompt(askExtension);
 	watchCarrier(controller);
 
 	setStatus(
@@ -2540,10 +2540,18 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 					...(headers && headers),
 				};
 			}
-			await adapter.shadow.navigate(
-				target,
-				Object.keys(navOpts).length > 0 ? navOpts : undefined,
-			);
+			try {
+				await adapter.shadow.navigate(
+					target,
+					Object.keys(navOpts).length > 0 ? navOpts : undefined,
+				);
+			} catch (err) {
+				if (!disposed && seq === navSeq) {
+					loading = false;
+					if (tab) setLoading(tab, false);
+				}
+				throw err;
+			}
 			if (disposed || seq !== navSeq) return;
 			const shadowUrl =
 				adapter.shadow.url && adapter.shadow.url !== 'about:blank'
@@ -2956,6 +2964,7 @@ function activateTab(tab) {
 	landing.classList.add('hidden');
 	browser.classList.remove('hidden');
 	document.body.classList.add('browsing');
+	tab.shadow?.notifyViewportResize?.();
 	// the live bar first: an expanding card's bar copy is a copy of it
 	syncOmnibox(true);
 	syncToolbar();
@@ -3066,6 +3075,7 @@ function showBrowser() {
 	landing.classList.add('hidden');
 	browser.classList.remove('hidden');
 	document.body.classList.add('browsing');
+	tab.shadow?.notifyViewportResize?.();
 	hideRecents();
 }
 
@@ -5461,15 +5471,29 @@ function renderUptime() {
 async function pollStatus() {
 	try {
 		serverStatus = await (await fetch('/api/status')).json();
-		const { uptime, version } = serverStatus;
-		uptimeAt = [uptime, Date.now()];
+		const { uptime, version, startedAt, build } = serverStatus;
+		let effectiveUptime = typeof uptime === 'number' && uptime > 0 ? uptime : 0;
+		if (effectiveUptime <= 0) {
+			const originMs =
+				typeof startedAt === 'number' && startedAt > 0
+					? startedAt
+					: build?.date
+						? Date.parse(build.date)
+						: NaN;
+			if (Number.isFinite(originMs) && originMs > 0) {
+				effectiveUptime = Math.max(0, (Date.now() - originMs) / 1000);
+			} else if (uptimeAt) {
+				effectiveUptime = uptimeAt[0] + (Date.now() - uptimeAt[1]) / 1000;
+			}
+		}
+		uptimeAt = [effectiveUptime, Date.now()];
 		renderUptime();
 		const nextVersion = `STomp ${version}`;
 		if ($('version').textContent !== nextVersion)
 			$('version').textContent = nextVersion;
 		if (!loggedVersion) {
 			loggedVersion = true;
-			badge('STomp', `${version}, up ${Math.floor(uptime / 3600)}h`);
+			badge('STomp', `${version}, up ${Math.floor(effectiveUptime / 3600)}h`);
 		}
 	} catch {
 		uptimeAt = null;
@@ -5678,7 +5702,11 @@ const GH_API_BASE = atob('aHR0cHM6Ly9hcGkuZ2l0aHViLmNvbS9yZXBvcy8=');
 const GH_WEB_BASE = atob('aHR0cHM6Ly9naXRodWIuY29tLw==');
 
 async function fetchOfflineCommitsOverWisp() {
-	if (!OFFLINE || offlineCommitsFetched || !getWispTransport()) return;
+	if (offlineCommitsFetched || !getWispTransport()) return;
+	if (!OFFLINE && $('commits')?.querySelectorAll('li').length > 0) {
+		const hasAvatar = $('commits').querySelector('img.commitAvatar');
+		if (hasAvatar) return;
+	}
 	offlineCommitsFetched = true;
 	try {
 		const repo = $('commitsRepo')?.textContent?.trim() || 'Fracital/powerMouse';
@@ -10513,8 +10541,7 @@ let extPopupAnchor = null;
 /** the button the puzzle piece's list opened from (the puzzle, or the menu's) */
 let extPanelAnchor = extButton;
 
-const extApi = () =>
-	controller?.directOnly ? null : (controller?.extensions ?? null);
+const extApi = () => controller?.extensions ?? null;
 
 /** read the extensions and the active tab's buttons again, and redraw */
 async function syncExtensions() {

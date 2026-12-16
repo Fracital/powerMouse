@@ -7,6 +7,7 @@
 // has to answer it. The WebSocket handshake cookies stay the controller's:
 // the worker asks for them over its control channel.
 import type { ProxyTransport } from '@mercuryworkshop/proxy-transports';
+import { instantiateWithOomRecovery } from '../wasm/oom';
 import { CARRIER_HOST_NAME, useCarrierHost } from './carrierClient';
 import { serveCarriers } from './carrierHost';
 import { constructTransport, resolveHttp3 } from './construct';
@@ -58,6 +59,26 @@ else if (self.name === CARRIER_HOST_NAME)
 	serveCarriers(self as unknown as SharedWorkerGlobalScope);
 else transportWorker();
 
+/** Best-effort teardown of a replaced transport's WASM/worker resources. */
+function disposeTransport(previous: ProxyTransport | undefined): void {
+	if (!previous) return;
+	const closable = previous as ProxyTransport & {
+		close?: () => void | Promise<void>;
+		dispose?: () => void | Promise<void>;
+		terminate?: () => void | Promise<void>;
+		free?: () => void;
+	};
+	try {
+		if (typeof closable.dispose === 'function') void closable.dispose();
+		else if (typeof closable.close === 'function') void closable.close();
+		else if (typeof closable.terminate === 'function')
+			void closable.terminate();
+		else if (typeof closable.free === 'function') closable.free();
+	} catch {
+		// Ignore teardown errors when replacing a transport.
+	}
+}
+
 function transportWorker() {
 	let transport: ProxyTransport | undefined;
 	/** settles once the first transport exists; serve() waits for it */
@@ -70,12 +91,38 @@ function transportWorker() {
 				transportLog.on = on;
 			},
 			init: async (descriptor) => {
-				transport = await construct(descriptor);
+				const previous = transport;
+				transport = await instantiateWithOomRecovery(
+					() => construct(descriptor),
+					{
+						label: 'transport:init',
+						onOom: () => {
+							if (previous) {
+								disposeTransport(previous);
+								if (transport === previous) transport = undefined;
+							}
+						},
+					},
+				);
+				if (previous && previous !== transport) disposeTransport(previous);
 				warmTransport(transport, resolverOf(descriptor));
 				first();
 			},
 			setTransport: async (descriptor) => {
-				transport = await construct(descriptor);
+				const previous = transport;
+				transport = await instantiateWithOomRecovery(
+					() => construct(descriptor),
+					{
+						label: 'transport:setTransport',
+						onOom: () => {
+							if (previous) {
+								disposeTransport(previous);
+								if (transport === previous) transport = undefined;
+							}
+						},
+					},
+				);
+				if (previous && previous !== transport) disposeTransport(previous);
 				warmTransport(transport, resolverOf(descriptor));
 			},
 			serve: async (port) => {
@@ -113,7 +160,13 @@ function transportWorker() {
 			jarChanged: async (domain) => jarChanged(domain),
 			connectionLost: async () => connectionLost(transport),
 			carrierHost: async (port) => useCarrierHost(port),
-			goodbye: async () => goodbyeAll(),
+			goodbye: async () => {
+				goodbyeAll();
+				if (transport) {
+					disposeTransport(transport);
+					transport = undefined;
+				}
+			},
 		},
 		TRANSPORT_WORKER_RPC,
 		(data, transfer) => self.postMessage(data, transfer),

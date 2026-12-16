@@ -20,6 +20,7 @@ export interface CSSStyleRuleNode {
 	type: 'style';
 	selectorText: string;
 	declarations: CSSDeclaration[];
+	nestedRules?: CSSRuleNode[];
 }
 
 export interface CSSAtRuleNode {
@@ -51,11 +52,14 @@ export interface ScopeCSSOptions {
 	scopeViewportUnits?: boolean;
 	/** Omit `@font-face` rules from `css` (still returned in `fontFacesCss`) for ShadowRoot hoisting (default `false`). */
 	hoistFontFaces?: boolean;
+	/** Omit `@property` rules from `css` (still returned in `propertiesCss`) for ShadowRoot hoisting (default `false`). */
+	hoistProperties?: boolean;
 }
 
 export interface ScopedCSSResult {
 	css: string;
 	fontFacesCss: string;
+	propertiesCss: string;
 	rules: CSSRuleNode[];
 	imports: string[];
 	keyframes: Map<string, string>;
@@ -466,10 +470,19 @@ function parseDeclarationsRange(
 	return out;
 }
 
+function isCustomPropPrefix(raw: string, start: number, end: number): boolean {
+	let i = start;
+	while (i < end && isCssSpaceCode(raw.charCodeAt(i))) i++;
+	return (
+		i + 1 < end && raw.charCodeAt(i) === 45 && raw.charCodeAt(i + 1) === 45
+	);
+}
+
 function parseStyleBody(
 	raw: string,
 	openBraceIdx: number,
 	out: CSSDeclaration[],
+	outNested?: CSSRuleNode[],
 ): number {
 	const len = raw.length;
 	let start = openBraceIdx + 1;
@@ -501,6 +514,94 @@ function parseStyleBody(
 			continue;
 		}
 		if (c === 123) {
+			// Handle CSS Nesting (nested style rules and nested conditional at-rules)
+			// when at top level of the style block and not inside a custom property value.
+			if (
+				braceDepth === 1 &&
+				parens === 0 &&
+				outNested &&
+				!(firstColon >= start && isCustomPropPrefix(raw, start, firstColon))
+			) {
+				let headStart = start;
+				let headEnd = i;
+				while (
+					headStart < headEnd &&
+					isCssSpaceCode(raw.charCodeAt(headStart))
+				) {
+					headStart++;
+				}
+				while (
+					headEnd > headStart &&
+					isCssSpaceCode(raw.charCodeAt(headEnd - 1))
+				) {
+					headEnd--;
+				}
+				if (headEnd > headStart && raw.charCodeAt(headStart) === 64) {
+					let nameEnd = headStart + 1;
+					while (
+						nameEnd < headEnd &&
+						isIdentCharCode(raw.charCodeAt(nameEnd))
+					) {
+						nameEnd++;
+					}
+					const atName = raw.slice(headStart + 1, nameEnd).toLowerCase();
+					const prelude = raw.slice(nameEnd, headEnd).trim();
+					if (
+						atName === 'media' ||
+						atName === 'supports' ||
+						atName === 'layer' ||
+						atName === 'container' ||
+						atName === 'scope' ||
+						atName === 'starting-style'
+					) {
+						const childDecls: CSSDeclaration[] = [];
+						const childNested: CSSRuleNode[] = [];
+						const closeIdx = parseStyleBody(raw, i, childDecls, childNested);
+						outNested.push({
+							type: 'at-rule',
+							name: atName,
+							prelude,
+							block: childNested.length > 0 ? childNested : null,
+							rawBlock: null,
+							declarations: childDecls.length > 0 ? childDecls : null,
+						});
+						start = closeIdx + 1;
+						firstColon = -1;
+						i = closeIdx;
+						continue;
+					}
+					const closeIdx = findMatchingBrace(raw, i);
+					const inner = raw.slice(i + 1, closeIdx);
+					outNested.push({
+						type: 'at-rule',
+						name: atName,
+						prelude,
+						block: null,
+						rawBlock: inner.trim(),
+						declarations: null,
+					});
+					start = closeIdx + 1;
+					firstColon = -1;
+					i = closeIdx;
+					continue;
+				}
+				if (headEnd > headStart) {
+					const childDecls: CSSDeclaration[] = [];
+					const childNested: CSSRuleNode[] = [];
+					const closeIdx = parseStyleBody(raw, i, childDecls, childNested);
+					const childRule: CSSStyleRuleNode = {
+						type: 'style',
+						selectorText: raw.slice(headStart, headEnd),
+						declarations: childDecls,
+					};
+					if (childNested.length > 0) childRule.nestedRules = childNested;
+					outNested.push(childRule);
+					start = closeIdx + 1;
+					firstColon = -1;
+					i = closeIdx;
+					continue;
+				}
+			}
 			braceDepth++;
 			continue;
 		}
@@ -664,13 +765,16 @@ function parseStylesheetClean(clean: string): CSSRuleNode[] {
 
 		if (selEnd > selStart) {
 			const declarations: CSSDeclaration[] = [];
-			const closeIdx = parseStyleBody(clean, j, declarations);
+			const nestedRules: CSSRuleNode[] = [];
+			const closeIdx = parseStyleBody(clean, j, declarations, nestedRules);
 			pos = closeIdx + 1;
-			rules.push({
+			const ruleNode: CSSStyleRuleNode = {
 				type: 'style',
 				selectorText: clean.slice(selStart, selEnd),
 				declarations,
-			});
+			};
+			if (nestedRules.length > 0) ruleNode.nestedRules = nestedRules;
+			rules.push(ruleNode);
 		} else {
 			pos = findMatchingBrace(clean, j) + 1;
 		}
@@ -1081,11 +1185,20 @@ export function remapRootSelector(
 			if (matchAsciiLower4(input, i + 1, 114, 111, 111, 116)) {
 				const nextCode = i + 5 < len ? input.charCodeAt(i + 5) : 0;
 				if (!isIdentCharCode(nextCode)) {
-					const compounded =
+					const compoundedRight =
 						nextCode === 46 ||
 						nextCode === 35 ||
 						nextCode === 91 ||
 						nextCode === 58;
+					const compoundedLeft =
+						prevCode !== 0 &&
+						!isCssSpaceCode(prevCode) &&
+						prevCode !== 44 &&
+						prevCode !== 62 &&
+						prevCode !== 43 &&
+						prevCode !== 126 &&
+						prevCode !== 40;
+					const compounded = compoundedRight || compoundedLeft;
 					let hasChildCombinator = false;
 					if (!compounded && parenDepth === 0) {
 						let k = i + 5;
@@ -1562,9 +1675,11 @@ export function scopeCSS(
 	const namespaceCustomProps = options.namespaceCustomProps === true;
 	const scopeViewportUnits = options.scopeViewportUnits === true;
 	const hoistFontFaces = options.hoistFontFaces === true;
+	const hoistProperties = options.hoistProperties === true;
 	const rules = parseStylesheet(css);
 	const imports: string[] = [];
 	const fontFaceChunks: string[] = [];
+	const propertyChunks: string[] = [];
 	const keyframes = options.sharedKeyframes ?? new Map<string, string>();
 	const fonts = options.sharedFonts ?? new Map<string, string>();
 	const htmlClass = options.htmlClass ?? 'stomp-html';
@@ -1603,6 +1718,8 @@ export function scopeCSS(
 				} else if (rule.block) {
 					collectNames(rule.block);
 				}
+			} else if (rule.nestedRules) {
+				collectNames(rule.nestedRules);
 			}
 		}
 	}
@@ -1610,6 +1727,57 @@ export function scopeCSS(
 
 	const hasKeyframes = keyframes.size > 0;
 	const hasFonts = fonts.size > 0;
+
+	function emitDecls(decls: CSSDeclaration[]): string {
+		let declStr = '';
+		for (let di = 0; di < decls.length; di++) {
+			const d = decls[di];
+			const prop = d.property;
+			const isCustomProp =
+				prop.charCodeAt(0) === 45 && prop.charCodeAt(1) === 45;
+			const property =
+				namespaceCustomProps && isCustomProp
+					? namespaceCustomPropertyName(prop, prefix)
+					: prop;
+			let value = d.value;
+			if (value.indexOf('(') >= 0) {
+				value = rewriteCssUrls(value, options.baseUrl, resolver);
+				if (namespaceCustomProps && value.indexOf('--') >= 0) {
+					value = namespaceCustomPropertiesInValue(value, prefix);
+				}
+			}
+			if (
+				scopeViewportUnits &&
+				(value.indexOf('v') >= 0 || value.indexOf('V') >= 0)
+			) {
+				value = scopeViewportUnitsInValue(value);
+			}
+			if (
+				hasKeyframes &&
+				(prop === 'animation' ||
+					prop === 'animation-name' ||
+					prop === '-webkit-animation' ||
+					prop === '-webkit-animation-name')
+			) {
+				value = rewriteAnimationValue(value, keyframes);
+			} else if (hasFonts && prop === 'font-family') {
+				value = rewriteFontFamilyValue(value, fonts);
+			} else if (hasFonts && prop === 'font') {
+				value = rewriteFontShorthandValue(value, fonts);
+			} else if (
+				hasFonts &&
+				isCustomProp &&
+				prop.toLowerCase().includes('font')
+			) {
+				value = rewriteFontFamilyValue(value, fonts);
+			}
+			if (di > 0) declStr += ' ';
+			declStr += d.important
+				? `${property}: ${value} !important;`
+				: `${property}: ${value};`;
+		}
+		return declStr;
+	}
 
 	// Second pass: rewrite selectors, URLs, animation names, and font families.
 	function emitRules(list: CSSRuleNode[]): string {
@@ -1622,49 +1790,18 @@ export function scopeCSS(
 					htmlClass,
 					bodyClass,
 				);
-				const decls = rule.declarations;
-				let declStr = '';
-				for (let di = 0; di < decls.length; di++) {
-					const d = decls[di];
-					const prop = d.property;
-					const property =
-						namespaceCustomProps &&
-						prop.charCodeAt(0) === 45 &&
-						prop.charCodeAt(1) === 45
-							? namespaceCustomPropertyName(prop, prefix)
-							: prop;
-					let value = d.value;
-					if (value.indexOf('(') >= 0) {
-						value = rewriteCssUrls(value, options.baseUrl, resolver);
-						if (namespaceCustomProps && value.indexOf('--') >= 0) {
-							value = namespaceCustomPropertiesInValue(value, prefix);
-						}
-					}
-					if (
-						scopeViewportUnits &&
-						(value.indexOf('v') >= 0 || value.indexOf('V') >= 0)
-					) {
-						value = scopeViewportUnitsInValue(value);
-					}
-					if (
-						hasKeyframes &&
-						(prop === 'animation' ||
-							prop === 'animation-name' ||
-							prop === '-webkit-animation' ||
-							prop === '-webkit-animation-name')
-					) {
-						value = rewriteAnimationValue(value, keyframes);
-					} else if (hasFonts && prop === 'font-family') {
-						value = rewriteFontFamilyValue(value, fonts);
-					} else if (hasFonts && prop === 'font') {
-						value = rewriteFontShorthandValue(value, fonts);
-					}
-					if (di > 0) declStr += ' ';
-					declStr += d.important
-						? `${property}: ${value} !important;`
-						: `${property}: ${value};`;
+				const declStr = emitDecls(rule.declarations);
+				const nestedStr =
+					rule.nestedRules && rule.nestedRules.length > 0
+						? emitRules(rule.nestedRules)
+						: '';
+				if (declStr && nestedStr) {
+					chunks.push(`${scopedSelector} { ${declStr} ${nestedStr} }`);
+				} else if (nestedStr) {
+					chunks.push(`${scopedSelector} { ${nestedStr} }`);
+				} else {
+					chunks.push(`${scopedSelector} { ${declStr} }`);
 				}
-				chunks.push(`${scopedSelector} { ${declStr} }`);
 			} else if (rule.name === 'import') {
 				// @import rules are resolved through the virtual network, never left raw.
 				continue;
@@ -1708,12 +1845,15 @@ export function scopeCSS(
 				if (!hoistFontFaces) {
 					chunks.push(fontRule);
 				}
-			} else if (rule.block) {
-				const innerCss = emitRules(rule.block);
+			} else if (rule.block || rule.declarations) {
+				const declStr = rule.declarations ? emitDecls(rule.declarations) : '';
+				const innerCss = rule.block ? emitRules(rule.block) : '';
+				const body =
+					declStr && innerCss ? `${declStr} ${innerCss}` : declStr || innerCss;
 				const head = rule.prelude
 					? `@${rule.name} ${rule.prelude}`
 					: `@${rule.name}`;
-				chunks.push(`${head} { ${innerCss} }`);
+				chunks.push(`${head} { ${body} }`);
 			} else if (rule.rawBlock !== null) {
 				const prelude =
 					namespaceCustomProps &&
@@ -1728,7 +1868,15 @@ export function scopeCSS(
 				if (scopeViewportUnits) {
 					rawBlock = scopeViewportUnitsInValue(rawBlock);
 				}
-				chunks.push(`@${rule.name} ${prelude} { ${rawBlock} }`);
+				const atRuleCss = `@${rule.name} ${prelude} { ${rawBlock} }`;
+				if (rule.name === 'property') {
+					propertyChunks.push(atRuleCss);
+					if (!hoistProperties) {
+						chunks.push(atRuleCss);
+					}
+				} else {
+					chunks.push(atRuleCss);
+				}
 			} else {
 				chunks.push(`@${rule.name} ${rule.prelude};`);
 			}
@@ -1746,10 +1894,16 @@ export function scopeCSS(
 		rawFontFacesCss.indexOf('</') >= 0
 			? rawFontFacesCss.replace(CLOSING_STYLE_RE, '<\\/style')
 			: rawFontFacesCss;
+	const rawPropertiesCss = propertyChunks.join('\n');
+	const escapedPropertiesCss =
+		rawPropertiesCss.indexOf('</') >= 0
+			? rawPropertiesCss.replace(CLOSING_STYLE_RE, '<\\/style')
+			: rawPropertiesCss;
 
 	return {
 		css: escapedCss,
 		fontFacesCss: escapedFontFacesCss,
+		propertiesCss: escapedPropertiesCss,
 		rules,
 		imports,
 		keyframes,
@@ -1770,8 +1924,10 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	return [
 		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; }',
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
+		'@layer stomp-reset {',
 		`.${htmlClass} { display: block; width: 100%; height: 100%; min-height: 100%; }`,
 		`.${bodyClass} { display: block; width: 100%; min-height: 100%; }`,
+		'}',
 	].join('\n');
 }
 
@@ -1819,6 +1975,21 @@ function evaluateSingleMedia(query: string, env: ViewportMediaEnv): boolean {
 			if (Number.isFinite(px) && env.height > px) ok = false;
 		} else if (name === 'prefers-color-scheme') {
 			if (val !== env.colorScheme) ok = false;
+		} else if (name === 'orientation') {
+			const actual = env.width >= env.height ? 'landscape' : 'portrait';
+			if (val !== actual) ok = false;
+		} else if (name === 'forced-colors') {
+			if (val !== 'none') ok = false;
+		} else if (name === 'prefers-reduced-motion') {
+			if (val !== 'no-preference') ok = false;
+		} else if (name === 'prefers-contrast') {
+			if (val !== 'no-preference') ok = false;
+		} else if (name === 'pointer' || name === 'any-pointer') {
+			if (val !== 'fine') ok = false;
+		} else if (name === 'hover' || name === 'any-hover') {
+			if (val !== 'hover') ok = false;
+		} else {
+			ok = false;
 		}
 	}
 

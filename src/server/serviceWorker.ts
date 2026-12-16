@@ -888,6 +888,37 @@ serviceWorkers.setEnvironment({
 			return null;
 		}
 	},
+	async describeClient(client) {
+		const direct = this.describe(client.url);
+		if (direct) return direct;
+		const bound = await boundClient(client.id, false);
+		if (!bound) return null;
+		const origin = bound.client.origin;
+		let directory = '';
+		try {
+			if (client.url.startsWith(`${location.origin}/`)) {
+				directory =
+					controllerFor(new URL(client.url).pathname)?.directory ?? '';
+			}
+		} catch {
+			// ignore invalid client URL
+		}
+		if (!directory) {
+			directory =
+				[...controllers.values()]
+					.filter((ref) => ref.host)
+					.sort((a, b) => b.serial - a.serial)[0]?.directory ?? '';
+		}
+		return {
+			url: bound.url ?? bound.client.href,
+			origin,
+			partition: partitionOf(origin, bound.top ?? origin, (host) =>
+				getPublicSuffix(host, true),
+			),
+			resource: bound.top && bound.top !== origin ? 'html:nested' : 'html',
+			directory,
+		};
+	},
 	host(directory) {
 		const own = directory ? controllers.get(directory)?.host : undefined;
 		if (own) return own;
@@ -1093,7 +1124,7 @@ async function serviceWorkerSender(
 	if (!bound) return null;
 	const origin = bound.client.origin;
 	return {
-		url: bound.client.href,
+		url: bound.url ?? bound.client.href,
 		origin,
 		partition: partitionOf(origin, bound.top ?? origin, (host) =>
 			getPublicSuffix(host, true),
@@ -3219,6 +3250,7 @@ async function answerCall(event: FetchEvent): Promise<Response> {
 			return real ? new URL(real).origin : null;
 		},
 		(url) => controllerFor(new URL(unhomed(url)).pathname)?.directory,
+		realURL,
 	);
 	if (!called)
 		return new Response(null, { status: 403, statusText: 'Forbidden' });

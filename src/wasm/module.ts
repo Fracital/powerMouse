@@ -15,14 +15,33 @@
 // wrapping the global WebAssembly (src/inject/dom/modules/WebAssemblyPolicy.ts);
 // STomp's own compilation must never be subject to it, so this captures the
 // native methods at load, before any wrap, and compiles with them.
+import {
+	instantiateSyncWithOomRecovery,
+	instantiateWithOomRecovery,
+} from './oom';
+
 const nativeWasm =
 	typeof WebAssembly === 'object' && WebAssembly
 		? {
 				Module: WebAssembly.Module,
+				Instance: WebAssembly.Instance,
 				compile: WebAssembly.compile?.bind(WebAssembly),
 				compileStreaming: WebAssembly.compileStreaming?.bind(WebAssembly),
 			}
-		: { Module: undefined, compile: undefined, compileStreaming: undefined };
+		: {
+				Module: undefined,
+				Instance: undefined,
+				compile: undefined,
+				compileStreaming: undefined,
+			};
+
+/** Compiled WebAssembly.Module cache keyed by resolved URL so callers share one module. */
+const compiledByUrl = new Map<string, Promise<WebAssembly.Module>>();
+
+/** Clears the URL-keyed compiled module cache (for tests or explicit teardown). */
+export function clearCompiledModuleCache(): void {
+	compiledByUrl.clear();
+}
 
 /** where a module comes from, as a host may give it */
 export type ModuleSource =
@@ -45,15 +64,28 @@ export type ModuleSource =
  */
 export function compileModuleSync(bytes: BufferSource): WebAssembly.Module {
 	const NativeModule = nativeWasm.Module ?? WebAssembly.Module;
-	return new NativeModule(bytes);
+	return instantiateSyncWithOomRecovery(() => new NativeModule(bytes), {
+		label: 'compileModuleSync',
+	});
+}
+
+async function compileAndDropBytes(
+	compile: (bytes: BufferSource) => Promise<WebAssembly.Module>,
+	loadBytes: () => Promise<ArrayBuffer>,
+	label: string,
+): Promise<WebAssembly.Module> {
+	// Scope the raw ArrayBuffer strictly to this compilation (allowing one OOM
+	// retry on the same buffer) so V8/JSC can GC it immediately on return.
+	const bytes = await loadBytes();
+	return instantiateWithOomRecovery(() => compile(bytes), { label });
 }
 
 /**
  * The compiled module for `source`: as given when it is one, compiled from
  * bytes or a Response, fetched (and compiled while it streams) from a URL
- * resolved against `base` when it is a string. This compiles asynchronously
- * (off the main thread where it can), the warm path for every thread; a cold
- * rewrite that cannot wait compiles synchronously instead (compileModuleSync).
+ * resolved against `base` when it is a string. URL compilations are cached so
+ * callers share a single compiled `WebAssembly.Module`, and raw `.wasm`
+ * `ArrayBuffer`s are dropped immediately after compilation.
  */
 export async function compileModule(
 	source: ModuleSource,
@@ -64,20 +96,43 @@ export async function compileModule(
 	const given = await source;
 	if (given instanceof NativeModule) return given;
 	if (typeof given === 'string' || given instanceof URL) {
-		const url = new URL(given, base);
-		const response = fetch(url.href);
-		if (typeof nativeWasm.compileStreaming === 'function')
-			try {
-				return await nativeWasm.compileStreaming(response);
-			} catch (error) {
-				// a server that does not label the file application/wasm fails
-				// the streaming form only: the bytes compile the same
-				return compile(await (await fetch(url.href)).arrayBuffer());
-			}
-		return compile(await (await response).arrayBuffer());
+		const href = new URL(given, base).href;
+		const cached = compiledByUrl.get(href);
+		if (cached) return cached;
+		const pending = (async (): Promise<WebAssembly.Module> => {
+			const response = fetch(href);
+			if (typeof nativeWasm.compileStreaming === 'function')
+				try {
+					return await instantiateWithOomRecovery(
+						() => nativeWasm.compileStreaming!(response),
+						{ label: href },
+					);
+				} catch {
+					// a server that does not label the file application/wasm fails
+					// the streaming form only: the bytes compile the same
+					return compileAndDropBytes(
+						compile,
+						async () => (await fetch(href)).arrayBuffer(),
+						href,
+					);
+				}
+			return compileAndDropBytes(
+				compile,
+				async () => (await response).arrayBuffer(),
+				href,
+			);
+		})();
+		compiledByUrl.set(href, pending);
+		pending.catch(() => {
+			if (compiledByUrl.get(href) === pending) compiledByUrl.delete(href);
+		});
+		return pending;
 	}
-	if (given instanceof Response) return compile(await given.arrayBuffer());
-	return compile(given);
+	if (given instanceof Response)
+		return compileAndDropBytes(compile, () => given.arrayBuffer(), 'Response');
+	return instantiateWithOomRecovery(() => compile(given), {
+		label: 'BufferSource',
+	});
 }
 
 /** what a buffer module exports, or a member of the core under its view's names */
@@ -246,7 +301,11 @@ export class CoreInstance {
 				imports[names.route] = (kind, ptr, len) =>
 					members[name].answerRoute(kind, ptr, len);
 		}
-		const { exports } = new WebAssembly.Instance(module, { e: imports });
+		const NativeInstance = nativeWasm.Instance ?? WebAssembly.Instance;
+		const { exports } = instantiateSyncWithOomRecovery(
+			() => new NativeInstance(module, { e: imports }),
+			{ label: 'CoreInstance' },
+		);
 		this.#memory = exports.memory as WebAssembly.Memory;
 		for (const name of Object.keys(MEMBERS) as MemberName[]) {
 			const view: Record<string, unknown> = { memory: this.#memory };

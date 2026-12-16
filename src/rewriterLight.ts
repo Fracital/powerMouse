@@ -29,7 +29,7 @@ import {
 	rewriteInWasm,
 	takeApart,
 } from './wasm/rewriter';
-import { adoptModule, hasModule } from './wasm/thread';
+import { adoptModule, evictIdleInstances, hasModule } from './wasm/thread';
 
 /**
  * What an entry answers itself from its own wasm members (a worker's has no
@@ -256,6 +256,9 @@ export function library(parts: LightParts) {
 		},
 		holds(name: string): boolean {
 			return run(() => hasModule(`${name}`), false);
+		},
+		evictIdle(): number {
+			return run(() => evictIdleInstances(), 0);
 		},
 		error(): string {
 			return error;

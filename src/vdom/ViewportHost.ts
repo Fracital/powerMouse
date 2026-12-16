@@ -28,6 +28,10 @@ import {
 	VirtualEvent,
 	type DocumentMutationEvent,
 } from './VirtualDOM';
+import {
+	copyIframePresentationAttributes,
+	syncIframePresentationAttribute,
+} from './workerWidgetBridge';
 
 export interface ForwardedViewportEvent {
 	type: string;
@@ -231,6 +235,7 @@ export interface ViewportHostOptions {
 	virtualDocument?: VirtualDocument;
 	geometryCache?: LayoutGeometryCache;
 	onLayoutSync?: (entries: LayoutSyncEntry[]) => void;
+	onViewportResize?: (width: number, height: number, dpr?: number) => void;
 	onEvent?: (event: ForwardedViewportEvent) => void;
 	onMediaEvent?: (event: Record<string, unknown>) => void;
 	onCanvasTransfer?: (nodeId: number, canvas: OffscreenCanvas) => void;
@@ -709,7 +714,8 @@ const SINGLE_URL_ATTRS = new Set([
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
 const VALID_DATA_FONT_RE =
 	/^data:(?:font\/[a-z0-9.+-]+|application\/(?:font-[a-z0-9.+-]+|x-font-[a-z0-9.+-]+|vnd\.ms-fontobject|octet-stream))(?:;[^,]*)?,(.+)$/i;
-const FONT_ASSET_URL_RE = /\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)/i;
+const FONT_ASSET_URL_RE =
+	/(?:\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)|^https?:\/\/fonts\.gstatic\.com\/)/i;
 const IMPORTANT_SUFFIX_RE = /\s*!\s*important\s*$/i;
 
 function isValidFontFaceUrl(rawUrl: string): boolean {
@@ -1103,7 +1109,9 @@ export class ViewportHost {
 	private readonly rawSheets = new Map<number, string>();
 	private readonly sheetBaseUrls = new Map<number, string>();
 	private readonly sheetFontFaces = new Map<number, string>();
+	private readonly sheetProperties = new Map<number, string>();
 	private hostFontStyleEl: HostDOMElementLike | null = null;
+	private hostPropertyStyleEl: HostDOMElementLike | null = null;
 	private readonly constructedSheets = new Map<number, CSSStyleSheet>();
 	private readonly dirtySheetIds = new Set<number>();
 	private readonly fallbackStyleNodes = new Map<number, HostDOMElementLike>();
@@ -1121,6 +1129,7 @@ export class ViewportHost {
 	private readonly lastLayoutMetrics = new Map<number, LayoutSyncEntry>();
 	private lastAdoptedSheets: CSSStyleSheet[] | null = null;
 	private lastHostFontCss = '';
+	private lastHostPropertyCss = '';
 	private readonly pendingRemovedNodes = new Map<number, HostDOMNodeLike>();
 	private readonly pendingMoveEvents = new Map<
 		string,
@@ -1142,6 +1151,11 @@ export class ViewportHost {
 	private readonly virtualDocument?: VirtualDocument;
 	private readonly geometryCache?: LayoutGeometryCache;
 	private readonly onLayoutSync?: (entries: LayoutSyncEntry[]) => void;
+	private readonly onViewportResize?: (
+		width: number,
+		height: number,
+		dpr?: number,
+	) => void;
 	private readonly onEvent?: (event: ForwardedViewportEvent) => void;
 	private readonly onMediaEvent?: (event: Record<string, unknown>) => void;
 	private readonly onCanvasTransfer?: (
@@ -1203,6 +1217,7 @@ export class ViewportHost {
 		namespaceCustomProps: boolean;
 		scopeViewportUnits: boolean;
 		hoistFontFaces: boolean;
+		hoistProperties: boolean;
 	};
 	private readonly onScheduledFrame = (): void => {
 		this.pendingFrameId = null;
@@ -1219,6 +1234,11 @@ export class ViewportHost {
 	private renderBlocked = false;
 	private pendingFocusNodeId: number | null = null;
 	private renderGateTimer: ReturnType<typeof setTimeout> | null = null;
+	private lastRequestedPointerLockNodeId: number | null = null;
+	private resizeObserver: ResizeObserver | null = null;
+	private windowResizeCleanup: (() => void) | null = null;
+	private lastReportedViewportW = 0;
+	private lastReportedViewportH = 0;
 	private disposed = false;
 
 	constructor(hostElement: HostElementLike, options: ViewportHostOptions) {
@@ -1230,6 +1250,7 @@ export class ViewportHost {
 		this.virtualDocument = options.virtualDocument;
 		this.geometryCache = options.geometryCache;
 		this.onLayoutSync = options.onLayoutSync;
+		this.onViewportResize = options.onViewportResize;
 		this.onEvent = options.onEvent;
 		this.onMediaEvent = options.onMediaEvent;
 		this.onCanvasTransfer = options.onCanvasTransfer;
@@ -1255,6 +1276,7 @@ export class ViewportHost {
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
 			hoistFontFaces: true,
+			hoistProperties: true,
 		};
 
 		const doc =
@@ -1380,7 +1402,18 @@ export class ViewportHost {
 					shadowDocOrRoot.pointerLockElement ??
 					hostDocRef.pointerLockElement ??
 					null;
-				const lockedId = lockEl ? (this.nodeIds.get(lockEl) ?? null) : null;
+				let lockedId = lockEl ? (this.nodeIds.get(lockEl) ?? null) : null;
+				if (
+					lockedId === null &&
+					lockEl !== null &&
+					(lockEl === (this.hostEl as unknown) || lockEl === this.rootEl) &&
+					this.lastRequestedPointerLockNodeId !== null
+				) {
+					lockedId = this.lastRequestedPointerLockNodeId;
+				}
+				if (lockEl === null) {
+					this.lastRequestedPointerLockNodeId = null;
+				}
 				this.onEvent?.({
 					type: 'pointerlockchange',
 					nodeId: lockedId ?? 0,
@@ -1457,6 +1490,83 @@ export class ViewportHost {
 				this.hostDoc.addEventListener(type, fn, false);
 				this.boundListeners.push({ type, fn, capture: false, target: 'doc' });
 			}
+		}
+
+		// Observe viewport container resizes (including 0x0 hidden tab -> visible
+		// transitions and window resizes) so guest window.innerWidth/innerHeight
+		// and fullscreen canvases always stay in sync.
+		if (typeof ResizeObserver === 'function') {
+			try {
+				const ro = new ResizeObserver((entries) => {
+					if (this.disposed) return;
+					const rect = entries[entries.length - 1]?.contentRect;
+					const w = rect ? Math.round(rect.width) : 0;
+					const h = rect ? Math.round(rect.height) : 0;
+					if (w > 0 && h > 0) {
+						this.reportViewportResize(w, h);
+					} else {
+						this.notifyViewportResize();
+					}
+				});
+				ro.observe(this.rootEl as unknown as Element);
+				this.resizeObserver = ro;
+			} catch {
+				// Ignore in synthetic host environments without real DOM Elements.
+			}
+		}
+		if (
+			!this.resizeObserver &&
+			typeof window !== 'undefined' &&
+			typeof window.addEventListener === 'function'
+		) {
+			const onWinResize = (): void => {
+				if (!this.disposed) this.notifyViewportResize();
+			};
+			window.addEventListener('resize', onWinResize);
+			this.windowResizeCleanup = () => {
+				window.removeEventListener('resize', onWinResize);
+			};
+		}
+	}
+
+	private reportViewportResize(width: number, height: number): void {
+		if (this.disposed || width <= 0 || height <= 0) return;
+		if (
+			width === this.lastReportedViewportW &&
+			height === this.lastReportedViewportH
+		) {
+			return;
+		}
+		this.lastReportedViewportW = width;
+		this.lastReportedViewportH = height;
+		const dpr =
+			typeof window !== 'undefined' &&
+			typeof window.devicePixelRatio === 'number' &&
+			window.devicePixelRatio > 0
+				? window.devicePixelRatio
+				: undefined;
+		this.onViewportResize?.(width, height, dpr);
+		this.syncDirtyLayouts();
+	}
+
+	notifyViewportResize(): void {
+		if (this.disposed) return;
+		const el = this.rootEl as unknown as {
+			getBoundingClientRect?: () => { width: number; height: number };
+			clientWidth?: number;
+			clientHeight?: number;
+		};
+		let w = 0;
+		let h = 0;
+		if (typeof el.getBoundingClientRect === 'function') {
+			const rect = el.getBoundingClientRect();
+			w = Math.round(rect.width || 0);
+			h = Math.round(rect.height || 0);
+		}
+		if (w <= 0) w = Math.round(el.clientWidth || 0);
+		if (h <= 0) h = Math.round(el.clientHeight || 0);
+		if (w > 0 && h > 0) {
+			this.reportViewportResize(w, h);
 		}
 	}
 
@@ -1661,7 +1771,9 @@ export class ViewportHost {
 		this.rawSheets.clear();
 		this.sheetBaseUrls.clear();
 		this.sheetFontFaces.clear();
+		this.sheetProperties.clear();
 		this.removeHostFontStyleEl();
+		this.removeHostPropertyStyleEl();
 		this.sharedKeyframes.clear();
 		this.sharedFonts.clear();
 		const baseConstructed = this.constructedSheets.get(0);
@@ -1684,6 +1796,7 @@ export class ViewportHost {
 		this.sheetsDirty = false;
 		this.lastAdoptedSheets = null;
 		this.lastHostFontCss = '';
+		this.lastHostPropertyCss = '';
 		this.syncStyleSheets();
 
 		if (newBaseUrl) {
@@ -1806,6 +1919,13 @@ export class ViewportHost {
 		child: HostDOMNodeLike,
 	): boolean {
 		if (child === parent) return false;
+		if (
+			parent.nodeType !== 1 &&
+			parent.nodeType !== 11 &&
+			parent.nodeType !== 9
+		) {
+			return false;
+		}
 		const maybeParent = child as { contains?: (node: unknown) => boolean };
 		if (typeof maybeParent.contains === 'function') {
 			try {
@@ -2042,6 +2162,7 @@ export class ViewportHost {
 				'template';
 
 		if (isInertReplacement) {
+			copyIframePresentationAttributes(targetNode, container);
 			if (this.writeNodeIdAttr) {
 				container.setAttribute(this.nodeIdAttr, String(nodeId));
 			}
@@ -2051,6 +2172,7 @@ export class ViewportHost {
 			}
 			this.setNode(nodeId, container, true);
 			this.inertNodeIds.delete(nodeId);
+			this.dirtyLayoutNodeIds.add(nodeId);
 		} else {
 			targetNode.appendChild(container);
 		}
@@ -2302,8 +2424,15 @@ export class ViewportHost {
 		} else {
 			this.sheetFontFaces.delete(sheetId);
 		}
+		if (scoped.propertiesCss) {
+			this.sheetProperties.set(sheetId, scoped.propertiesCss);
+		} else {
+			this.sheetProperties.delete(sheetId);
+		}
 		this.dirtySheetIds.add(sheetId);
 		this.sheetsDirty = true;
+		this.syncHostFontStyles();
+		this.syncHostPropertyStyles();
 		this.scheduleFlush();
 		if (remainingPasses > 0 && pending.size > 0) {
 			void this.fetchCssAssetBlobs(pending).then((changed) => {
@@ -2390,6 +2519,58 @@ export class ViewportHost {
 			this.hostFontStyleEl.textContent = combined;
 		}
 		this.lastHostFontCss = combined;
+	}
+
+	private removeHostPropertyStyleEl(): void {
+		this.lastHostPropertyCss = '';
+		if (this.hostPropertyStyleEl) {
+			this.hostPropertyStyleEl.textContent = '';
+			if (this.hostPropertyStyleEl.parentNode) {
+				this.hostPropertyStyleEl.parentNode.removeChild(
+					this.hostPropertyStyleEl,
+				);
+			}
+			this.hostPropertyStyleEl = null;
+		}
+	}
+
+	private syncHostPropertyStyles(): void {
+		if (this.sheetProperties.size === 0) {
+			if (this.hostPropertyStyleEl) {
+				this.removeHostPropertyStyleEl();
+			}
+			return;
+		}
+		const parts: string[] = [];
+		for (const css of this.sheetProperties.values()) {
+			if (css) parts.push(css);
+		}
+		const combined = parts.join('\n');
+		if (!combined) {
+			this.removeHostPropertyStyleEl();
+			return;
+		}
+		const head = this.hostDoc.head ?? null;
+		if (!head) return;
+		if (
+			this.hostPropertyStyleEl &&
+			this.hostPropertyStyleEl.parentNode &&
+			this.lastHostPropertyCss === combined
+		) {
+			return;
+		}
+		if (!this.hostPropertyStyleEl) {
+			const styleEl = this.hostDoc.createElement('style');
+			styleEl.setAttribute('data-stomp-properties', this.instanceId);
+			head.appendChild(styleEl);
+			this.hostPropertyStyleEl = styleEl;
+		} else if (!this.hostPropertyStyleEl.parentNode) {
+			head.appendChild(this.hostPropertyStyleEl);
+		}
+		if (this.hostPropertyStyleEl.textContent !== combined) {
+			this.hostPropertyStyleEl.textContent = combined;
+		}
+		this.lastHostPropertyCss = combined;
 	}
 
 	private applyClassAttr(
@@ -2510,7 +2691,9 @@ export class ViewportHost {
 					setElementClassName(el, this.bodyClass);
 					this.rootRoles.set(cmd.nodeId, this.bodyClass);
 				} else if (tag === 'head' || isInert) {
-					el.style.setProperty('display', 'none');
+					if (tag !== 'iframe') {
+						el.style.setProperty('display', 'none');
+					}
 					if (isInert) {
 						this.inertNodeIds.add(cmd.nodeId);
 					}
@@ -2580,6 +2763,27 @@ export class ViewportHost {
 						: undefined;
 					const safeStyle = this.rewriteInlineStyleAttr(cmd.value, pendingUrls);
 					node.setAttribute(rawName, safeStyle);
+					if (this.childViewports.has(cmd.nodeId)) {
+						if (!/(?:^|;)\s*display\s*:/i.test(safeStyle)) {
+							node.style.setProperty('display', 'block');
+						}
+						for (const attr of [
+							'width',
+							'height',
+							'frameborder',
+							'scrolling',
+						]) {
+							const existingVal = node.getAttribute?.(attr);
+							if (existingVal !== null && existingVal !== undefined) {
+								syncIframePresentationAttribute(
+									node,
+									attr,
+									existingVal,
+									safeStyle,
+								);
+							}
+						}
+					}
 					if (pendingUrls && pendingUrls.size > 0) {
 						const { key, gen } = this.bumpAttrGen(cmd.nodeId, 'style');
 						void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
@@ -2604,6 +2808,15 @@ export class ViewportHost {
 					: rawName;
 				if (SAFE_ATTRS.has(attrLower)) {
 					node.setAttribute(outName, cmd.value);
+					if (
+						this.childViewports.has(cmd.nodeId) &&
+						(attrLower === 'width' ||
+							attrLower === 'height' ||
+							attrLower === 'frameborder' ||
+							attrLower === 'scrolling')
+					) {
+						syncIframePresentationAttribute(node, attrLower, cmd.value);
+					}
 					return;
 				}
 				let outValue = cmd.value;
@@ -3012,6 +3225,7 @@ export class ViewportHost {
 					this.sheetBaseUrls.delete(cmd.sheetId);
 					this.sheets.delete(cmd.sheetId);
 					this.sheetFontFaces.delete(cmd.sheetId);
+					this.sheetProperties.delete(cmd.sheetId);
 					this.constructedSheets.delete(cmd.sheetId);
 					this.dirtySheetIds.delete(cmd.sheetId);
 					const fallbackEl = this.fallbackStyleNodes.get(cmd.sheetId);
@@ -3050,6 +3264,11 @@ export class ViewportHost {
 					this.sheetFontFaces.set(cmd.sheetId, hoistableFonts);
 				} else {
 					this.sheetFontFaces.delete(cmd.sheetId);
+				}
+				if (scoped.propertiesCss) {
+					this.sheetProperties.set(cmd.sheetId, scoped.propertiesCss);
+				} else {
+					this.sheetProperties.delete(cmd.sheetId);
 				}
 				this.dirtySheetIds.add(cmd.sheetId);
 				this.sheetsDirty = true;
@@ -3225,6 +3444,7 @@ export class ViewportHost {
 			return;
 		}
 		this.syncHostFontStyles();
+		this.syncHostPropertyStyles();
 		if (
 			typeof CSSStyleSheet !== 'undefined' &&
 			typeof CSSStyleSheet.prototype.replaceSync === 'function' &&
@@ -4261,7 +4481,7 @@ export class ViewportHost {
 
 	handleMediaCommand(cmd: Record<string, unknown>): void {
 		if (this.disposed || !cmd || typeof cmd !== 'object') return;
-		const kind = String(cmd.type ?? cmd.cmd ?? cmd.action ?? '');
+		const kind = String(cmd.type ?? cmd.cmd ?? cmd.action ?? cmd.op ?? '');
 
 		switch (kind) {
 			case 'ms_create': {
@@ -4697,16 +4917,33 @@ export class ViewportHost {
 				const nodeId = Number(cmd.nodeId);
 				const el = this.resolveMediaElement(nodeId);
 				if (!el) return;
+				this.lastRequestedPointerLockNodeId = nodeId;
 				const req = (el as unknown as { requestPointerLock?: () => unknown })
 					.requestPointerLock;
 				if (typeof req === 'function') {
 					try {
 						const res = req.call(el);
 						if (res && typeof (res as Promise<unknown>).catch === 'function') {
-							void (res as Promise<unknown>).catch(() => {});
+							void (res as Promise<unknown>).catch(() => {
+								if (!this.disposed) {
+									this.onEvent?.({
+										type: 'pointerlockerror',
+										nodeId: 0,
+										bubbles: false,
+										cancelable: false,
+										pointerLockNodeId: null,
+									});
+								}
+							});
 						}
 					} catch {
-						// Ignore SecurityError / InvalidStateError when pointer lock is disallowed.
+						this.onEvent?.({
+							type: 'pointerlockerror',
+							nodeId: 0,
+							bubbles: false,
+							cancelable: false,
+							pointerLockNodeId: null,
+						});
 					}
 				}
 				return;
@@ -5671,7 +5908,9 @@ export class ViewportHost {
 		this.rawSheets.clear();
 		this.sheetBaseUrls.clear();
 		this.sheetFontFaces.clear();
+		this.sheetProperties.clear();
 		this.removeHostFontStyleEl();
+		this.removeHostPropertyStyleEl();
 		this.sharedKeyframes.clear();
 		this.sharedFonts.clear();
 		this.resolvedBlobUrls.clear();
@@ -5683,6 +5922,7 @@ export class ViewportHost {
 		this.dirtySheetIds.clear();
 		this.lastAdoptedSheets = null;
 		this.lastHostFontCss = '';
+		this.lastHostPropertyCss = '';
 		this.sheetsDirty = false;
 		if (this.renderGateTimer !== null) {
 			clearTimeout(this.renderGateTimer);
@@ -5690,6 +5930,19 @@ export class ViewportHost {
 		}
 		this.renderBlocked = false;
 		this.pendingFocusNodeId = null;
+		this.lastRequestedPointerLockNodeId = null;
+		if (this.resizeObserver) {
+			try {
+				this.resizeObserver.disconnect();
+			} catch {
+				// Ignore disconnect errors.
+			}
+			this.resizeObserver = null;
+		}
+		if (this.windowResizeCleanup) {
+			this.windowResizeCleanup();
+			this.windowResizeCleanup = null;
+		}
 		this.fallbackStyleNodes.clear();
 	}
 }

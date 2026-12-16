@@ -575,6 +575,10 @@
 						return loader.mountShadow(host, adUrl, {
 							preload: true,
 							workerUrl: vdomWorkerUrl,
+							// Dedicated worker per slot; cookies (__gads, __gpi, CMP),
+							// binary assets, window.open and the frame bridge are wired
+							// by DirectLoader.mountShadow from the loader's options.
+							isolation: 'ad',
 						});
 					})
 					.then((df) => {

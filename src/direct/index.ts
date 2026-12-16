@@ -20,7 +20,11 @@ import {
 	HolyWispTransport,
 	type HolyWispTransportOptions,
 } from '../transport/holywisp';
-import { createShadowFrame, type ShadowFrame } from '../vdom/ShadowFrame';
+import {
+	createShadowFrame,
+	type ShadowFrame,
+	type ShadowFrameOptions,
+} from '../vdom/ShadowFrame';
 import type { VdomResourceRequestInit } from '../vdom/vdomWorker';
 import type {
 	HostDocumentLike,
@@ -170,6 +174,14 @@ export interface DirectShadowMountOptions extends DirectMountOptions {
 	workerUrl?: string;
 	/** Force in-process VdomWorkerRuntime instead of spawning a Web Worker. */
 	inProcess?: boolean;
+	/** Worker isolation policy (default: `'ad'` for dedicated isolated ad worker). */
+	isolation?: 'site' | 'ad';
+	/** Optional host bridge global name exposed inside the shadow frame (defaults to DirectLoader's `frameBridge`). */
+	frameBridge?: string;
+	/** Callback invoked when the shadow frame calls `window[frameBridge](payload)` or `window.top.postMessage(payload, '*')` (defaults to DirectLoader's `onFrameMessage`). */
+	onFrameMessage?: (data: unknown, frame: DirectShadowFrame) => void;
+	/** Callback invoked when the shadow frame calls `window.open()` or clicks a `_blank` link (defaults to DirectLoader's `onOpen`). */
+	onOpen?: (url: string, target?: string, features?: string) => void;
 	/** Called when a clamped UI interaction hits the closed ShadowRoot boundary. */
 	onHostInteract?: (event: HostInteractEvent) => void;
 	/** Called before navigating the shadow frame (e.g. `<a href>` click or `<form>` submit); return `false` to cancel. */
@@ -1635,6 +1647,39 @@ class DirectLoaderImpl implements DirectLoader {
 		let currentUrl = url;
 		let ac = new AbortController();
 
+		const getCookiesForUrl = (targetUrl: string): string => {
+			try {
+				return this.cookies.getHeader(new URL(targetUrl), true);
+			} catch {
+				return '';
+			}
+		};
+
+		const ingestCookiesForUrl = (
+			targetUrl: string,
+			cookie: string,
+			rawCookie?: string,
+		): void => {
+			try {
+				const parsed = new URL(targetUrl);
+				if (typeof rawCookie === 'string' && rawCookie.trim()) {
+					this.cookies.setFromHeader(parsed, rawCookie, true);
+					return;
+				}
+				if (cookie) {
+					const pairs = cookie.split(';');
+					for (let i = 0; i < pairs.length; i++) {
+						const seg = pairs[i]?.trim();
+						if (seg && seg.includes('=')) {
+							this.cookies.setFromHeader(parsed, seg, true);
+						}
+					}
+				}
+			} catch {
+				// ignore invalid URL
+			}
+		};
+
 		const fetchHtmlText = async (
 			targetUrl: string,
 			signal: AbortSignal,
@@ -1680,16 +1725,47 @@ class DirectLoaderImpl implements DirectLoader {
 			return resolveMaybe(trimmed, effectiveBase) ?? trimmed;
 		};
 
-		const shadowFrame = createShadowFrame(container, {
+		const t0 = performance.now();
+		const initialLoaded = await fetchHtmlText(url, ac.signal, options?.html);
+		const tHtml = performance.now();
+		currentUrl = initialLoaded.finalUrl;
+
+		const onOpenHandler = options?.onOpen ?? this.onOpen;
+		const frameBridgeName = options?.frameBridge ?? this.frameBridge;
+		const frameMessageHandler = options?.onFrameMessage
+			? (data: unknown) => options.onFrameMessage!(data, handle)
+			: this.onFrameMessage
+				? (data: unknown) =>
+						this.onFrameMessage!(data, handle as unknown as DirectFrame)
+				: undefined;
+
+		const shadowOpts: ShadowFrameOptions = {
 			url: currentUrl,
+			isolation: options?.isolation ?? 'ad',
 			workerUrl: options?.workerUrl,
 			inProcess: options?.inProcess,
 			hostDocument: options?.hostDocument,
+			initialCookies: getCookiesForUrl(currentUrl),
+			onCookieChange: (cookie: string, rawCookie?: string) => {
+				ingestCookiesForUrl(currentUrl, cookie, rawCookie);
+			},
+			frameBridge: frameBridgeName,
+			onFrameMessage: frameMessageHandler,
+			onOpen: onOpenHandler
+				? (req) => {
+						const resolvedUrl = resolveMaybe(req.url, currentUrl) ?? req.url;
+						onOpenHandler(resolvedUrl, req.target, req.features);
+					}
+				: undefined,
 			onHostInteract: options?.onHostInteract,
 			resolveUrl: resolveShadowUrl,
 			fetchHtml: async (targetUrl: string) => {
 				const loaded = await fetchHtmlText(targetUrl, ac.signal);
-				return loaded.html;
+				return {
+					html: loaded.html,
+					url: loaded.finalUrl,
+					cookies: getCookiesForUrl(loaded.finalUrl),
+				};
 			},
 			fetchResource: async (
 				targetUrl: string,
@@ -1714,6 +1790,36 @@ class DirectLoaderImpl implements DirectLoader {
 				});
 				return textDecoder.decode(entry.bytes);
 			},
+			fetchBinaryResource: async (
+				targetUrl: string,
+				init?: {
+					method?: string;
+					headers?: Record<string, string>;
+					body?: string | Uint8Array;
+				},
+			) => {
+				const resolvedUrl = resolveMaybe(targetUrl, currentUrl) ?? targetUrl;
+				const method = init?.method || 'GET';
+				const headers: Record<string, string> = { ...(init?.headers ?? {}) };
+				const entry = await this.fetchRaw(resolvedUrl, {
+					method,
+					headers: Object.keys(headers).length > 0 ? headers : undefined,
+					body: init?.body as BodyInit | undefined,
+					referrer: currentUrl,
+					signal: ac.signal,
+				});
+				const respHeaders: Record<string, string> = { ...entry.headers };
+				if (!respHeaders['content-type'] && entry.contentType) {
+					respHeaders['content-type'] = entry.contentType;
+				}
+				return {
+					status: entry.status,
+					statusText: entry.statusText,
+					url: entry.url || resolvedUrl,
+					headers: respHeaders,
+					body: entry.bytes.slice(),
+				};
+			},
 			onNavigate: (
 				navUrl: string,
 				info?: { method?: string; tabId?: string },
@@ -1728,8 +1834,8 @@ class DirectLoaderImpl implements DirectLoader {
 					) {
 						return;
 					}
-				} else if (this.onOpen) {
-					this.onOpen(resolvedUrl);
+				} else if (onOpenHandler) {
+					onOpenHandler(resolvedUrl);
 					return;
 				}
 				void handle.navigate(resolvedUrl).catch((error) => {
@@ -1741,28 +1847,30 @@ class DirectLoaderImpl implements DirectLoader {
 						this.onError?.({ url: currentUrl, stage: 'script', error });
 					}
 				: undefined,
-		});
+		};
+
+		const shadowFrame = createShadowFrame(container, shadowOpts);
 
 		const runLoad = async (
 			targetUrl: string,
 			loadOptions?: DirectShadowMountOptions,
 		): Promise<DirectMountTiming> => {
-			const t0 = performance.now();
+			const loadT0 = performance.now();
 			const loaded = await fetchHtmlText(
 				targetUrl,
 				ac.signal,
 				loadOptions?.html,
 			);
-			const tHtml = performance.now();
+			const loadTHtml = performance.now();
 			currentUrl = loaded.finalUrl;
 			shadowFrame.loadHTML(loaded.html, currentUrl);
-			const tMount = performance.now();
+			const loadTMount = performance.now();
 			return {
-				htmlFetchMs: tHtml - t0,
+				htmlFetchMs: loadTHtml - loadT0,
 				preloadMs: 0,
 				rewriteMs: 0,
-				mountMs: tMount - tHtml,
-				totalMs: tMount - t0,
+				mountMs: loadTMount - loadTHtml,
+				totalMs: loadTMount - loadT0,
 			};
 		};
 
@@ -1798,7 +1906,15 @@ class DirectLoaderImpl implements DirectLoader {
 			},
 		};
 
-		handle.timing = await runLoad(url, options);
+		shadowFrame.loadHTML(initialLoaded.html, currentUrl);
+		const tMount = performance.now();
+		handle.timing = {
+			htmlFetchMs: tHtml - t0,
+			preloadMs: 0,
+			rewriteMs: 0,
+			mountMs: tMount - tHtml,
+			totalMs: tMount - t0,
+		};
 		return handle;
 	}
 
@@ -1901,4 +2017,188 @@ export function createDirectLoaderSync(
 		syncRewriter,
 		asyncWorker,
 	);
+}
+
+export interface WorkerGtagOptions {
+	/** GA4 measurement id (`G-XXXXXXX`). */
+	measurementId: string;
+	/** Collection endpoint (default: `https://www.google-analytics.com/g/collect`). */
+	endpoint?: string;
+	/** Window to install `dataLayer` and `gtag` on (default: `globalThis`). */
+	target?: Record<string, unknown>;
+	/** Global name of the data layer array (default: `dataLayer`). */
+	dataLayerName?: string;
+	/** Optional DirectLoader: events ride its transport (cookies + `X-Real-IP`) instead of `sendBeacon`/`fetch`. */
+	loader?: DirectLoader;
+	/** Optional pre-built Worker (for tests and custom bundling); a Blob Worker is spawned when omitted. */
+	worker?: WorkerGtagWorkerLike;
+	/** Send `page_view` right away (default: true). */
+	pageView?: boolean;
+	/** Page location reported to GA (default: `target.location.href`). */
+	docLocation?: string;
+	/** Page title reported to GA. */
+	pageTitle?: string;
+}
+
+export interface WorkerGtagWorkerLike {
+	postMessage(message: unknown): void;
+	terminate?(): void;
+}
+
+export interface WorkerGtag {
+	/** The installed `gtag(...args)` function. */
+	readonly gtag: (...args: unknown[]) => void;
+	/** Number of events handed to the worker. */
+	readonly sent: number;
+	/** Remove the globals and terminate the worker. */
+	dispose(): void;
+}
+
+const WORKER_GTAG_SOURCE = `
+let cid = null;
+let queue = [];
+let timer = null;
+function clientId() {
+	if (!cid) cid = Math.floor(Math.random() * 2147483647) + '.' + Math.floor(Date.now() / 1000);
+	return cid;
+}
+async function flush(cfg) {
+	timer = null;
+	const batch = queue;
+	queue = [];
+	for (const ev of batch) {
+		const q = new URLSearchParams({
+			v: '2', tid: cfg.measurementId, cid: clientId(), en: ev.name,
+			dl: cfg.docLocation || '', dt: cfg.pageTitle || '',
+		});
+		for (const k of Object.keys(ev.params || {})) q.set('ep.' + k, String(ev.params[k]));
+		const url = cfg.endpoint + '?' + q.toString();
+		try {
+			await fetch(url, { method: 'POST', mode: 'no-cors', keepalive: true });
+		} catch (_) {}
+	}
+}
+self.onmessage = (e) => {
+	const m = e.data;
+	if (m && m.type === 'event') {
+		queue.push(m.event);
+		if (!timer) timer = setTimeout(() => flush(m.cfg), 50);
+	}
+};
+`;
+
+function gtagArgsToEvent(
+	args: unknown[],
+): { name: string; params: Record<string, unknown> } | null {
+	if (args[0] === 'event' && typeof args[1] === 'string') {
+		const params =
+			args[2] && typeof args[2] === 'object'
+				? (args[2] as Record<string, unknown>)
+				: {};
+		return { name: args[1], params };
+	}
+	return null;
+}
+
+/**
+ * Installs `window.dataLayer` + `window.gtag(...)` as a thin queue on the main
+ * thread; events are forwarded to a dedicated Web Worker that sends the GA4
+ * hits, so analytics never block the main thread.
+ */
+export function createWorkerGtag(options: WorkerGtagOptions): WorkerGtag {
+	const target = (options.target ?? globalThis) as Record<string, unknown>;
+	const dlName = options.dataLayerName ?? 'dataLayer';
+	const endpoint =
+		options.endpoint ?? 'https://www.google-analytics.com/g/collect';
+	const loc = (target.location as { href?: string } | undefined)?.href;
+	const cfg = {
+		measurementId: options.measurementId,
+		endpoint,
+		docLocation: options.docLocation ?? loc ?? '',
+		pageTitle: options.pageTitle ?? '',
+	};
+	let worker: WorkerGtagWorkerLike | null = options.worker ?? null;
+	let blobUrl: string | null = null;
+	if (!worker && typeof Worker === 'function' && typeof Blob === 'function') {
+		try {
+			blobUrl = URL.createObjectURL(
+				new Blob([WORKER_GTAG_SOURCE], { type: 'text/javascript' }),
+			);
+			worker = new Worker(blobUrl);
+		} catch {
+			worker = null;
+		}
+	}
+
+	const dataLayer: unknown[] = Array.isArray(target[dlName])
+		? (target[dlName] as unknown[])
+		: [];
+	target[dlName] = dataLayer;
+	let sent = 0;
+
+	const dispatch = (name: string, params: Record<string, unknown>): void => {
+		sent += 1;
+		if (worker) {
+			worker.postMessage({ type: 'event', cfg, event: { name, params } });
+			return;
+		}
+		// No Worker available: fall back to a non-blocking beacon/fetch.
+		const q = new URLSearchParams({
+			v: '2',
+			tid: cfg.measurementId,
+			cid: `${Math.floor(Math.random() * 2147483647)}.${Math.floor(Date.now() / 1000)}`,
+			en: name,
+			dl: cfg.docLocation,
+		});
+		for (const k of Object.keys(params)) q.set(`ep.${k}`, String(params[k]));
+		const url = `${endpoint}?${q.toString()}`;
+		if (options.loader) {
+			void options.loader.prefetch([url], 'raw').catch(() => {});
+		} else if (
+			typeof navigator !== 'undefined' &&
+			typeof navigator.sendBeacon === 'function'
+		) {
+			navigator.sendBeacon(url);
+		} else if (typeof fetch === 'function') {
+			void fetch(url, {
+				method: 'POST',
+				mode: 'no-cors',
+				keepalive: true,
+			}).catch(() => {});
+		}
+	};
+
+	const gtag = (...args: unknown[]): void => {
+		dataLayer.push(args);
+		const ev = gtagArgsToEvent(args);
+		if (ev) dispatch(ev.name, ev.params);
+	};
+	target.gtag = gtag;
+
+	if (options.pageView !== false) {
+		gtag('event', 'page_view', {
+			page_location: cfg.docLocation,
+			page_title: cfg.pageTitle,
+		});
+	}
+
+	return {
+		gtag,
+		get sent() {
+			return sent;
+		},
+		dispose() {
+			if (target.gtag === gtag) delete target.gtag;
+			if (worker) {
+				try {
+					worker.terminate?.();
+				} catch {
+					// ignore
+				}
+				worker = null;
+			}
+			if (blobUrl) URL.revokeObjectURL(blobUrl);
+			blobUrl = null;
+		},
+	};
 }

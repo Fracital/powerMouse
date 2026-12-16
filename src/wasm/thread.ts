@@ -19,6 +19,7 @@ import {
 	type MemberName,
 	type RouteImport,
 } from './module';
+import { instantiateWithOomRecovery, registerWasmOomReclaimer } from './oom';
 
 /** the Assets key of the module that holds the members (src/config.ts) */
 export const CORE = 'core';
@@ -109,6 +110,21 @@ const compiledFrom = new Map<string, string>();
 const pending = new Set<Promise<void>>();
 
 /**
+ * Drops all idle WASM instances held by this thread so V8/JSC can reclaim
+ * their linear memory and guard-page virtual address space.
+ */
+export function evictIdleInstances(): number {
+	let evicted = 0;
+	for (const list of idle.values()) evicted += list.length;
+	idle.clear();
+	return evicted;
+}
+
+registerWasmOomReclaimer(() => {
+	evictIdleInstances();
+});
+
+/**
  * `module` is this thread's copy of the artifact `name` (an Assets key); a
  * new one replaces the old and its instances (one in a call finishes the
  * call and is not kept)
@@ -146,15 +162,26 @@ async function adoptBytes(name: string, bytes: ArrayBuffer): Promise<void> {
 	// compile settles has the bytes to compile synchronously (instantiate)
 	if (!modules.has(name)) rawBytes.set(name, bytes);
 	try {
-		const module = await WebAssembly.compile(bytes);
+		const module = await instantiateWithOomRecovery(
+			() => WebAssembly.compile(bytes),
+			{
+				label: name,
+				onOom: () => {
+					evictIdleInstances();
+				},
+			},
+		);
 		// a newer handshake's bytes won while these compiled
 		if (compiledFrom.get(name) === print) adoptModule(name, module);
 	} catch (error) {
 		if (compiledFrom.get(name) === print) {
 			compiledFrom.delete(name);
-			if (rawBytes.get(name) === bytes) rawBytes.delete(name);
 		}
 		console.warn(`Stomp: the ${name} module did not compile`, error);
+	} finally {
+		// Always drop the raw ArrayBuffer immediately once compilation settles
+		// so V8/JSC never pins both raw bytes and the compiled module.
+		if (rawBytes.get(name) === bytes) rawBytes.delete(name);
 	}
 }
 
@@ -221,9 +248,10 @@ function coreModule(): WebAssembly.Module | null {
 		adoptModule(CORE, compiled);
 		return compiled;
 	} catch (error) {
-		rawBytes.delete(CORE);
 		console.warn(`Stomp: the ${CORE} module did not compile`, error);
 		return null;
+	} finally {
+		if (rawBytes.get(CORE) === bytes) rawBytes.delete(CORE);
 	}
 }
 

@@ -37,12 +37,16 @@ import {
 	type BundleAsset,
 	type HostGeometry,
 } from '../config';
+import { EXTENSION_ID, parseCrx } from '../extensions/crx';
 import { extensionOfHost } from '../extensions/origin';
+import { permissionMessages } from '../extensions/permissionMessages';
 import type {
 	ExtensionCommand,
+	ExtensionInfo,
 	ExtensionPromptAnswer,
 	ExtensionPromptRequest,
 	ExtensionsChange,
+	Manifest,
 } from '../extensions/types';
 import {
 	helperNames,
@@ -73,6 +77,7 @@ import {
 	profileOfScript,
 	profileScriptURL,
 	releaseProfile,
+	storeName,
 	useProfile,
 } from '../profile';
 import { coreFile, injectDocumentFile, libraryFile } from '../routeURL';
@@ -195,6 +200,7 @@ import type {
 import { WorkerPool, type WorkerIsolationMode } from '../vdom/WorkerPool';
 import { ADBLOCK_SNAPSHOT, BUILD } from '../version';
 import { compileModule } from '../wasm/module';
+import { capRewriteWorkers } from '../wasm/oom';
 import { drawAccountChooser } from './accountChooser';
 import {
 	APART_ROUTE,
@@ -1787,6 +1793,23 @@ export class StompController extends EventTarget {
 	 * and update them, and show their toolbar buttons, popups and options
 	 */
 	readonly extensions!: Extensions;
+	/** @internal direct-mode (no SW) installed Chrome Web Store extensions */
+	#directExtensions = new Map<string, ExtensionInfo>();
+	#directExtensionsLoaded = false;
+	#pendingDirectInstalls = new Map<
+		string,
+		{
+			id: string;
+			name: string;
+			version: string;
+			description: string;
+			iconUrl: string | null;
+			permissions: string[];
+			hostPermissions: string[];
+			manifest: Manifest;
+			isTheme: boolean;
+		}
+	>();
 	/** each frame's tab id, as the extensions see it */
 	#tabIds = new WeakMap<Frame, number>();
 	#nextTab = 1;
@@ -2120,8 +2143,7 @@ export class StompController extends EventTarget {
 			if (this.transportHost === 'page') this.#note(note);
 		});
 		this.#sandbox = init.sandbox === undefined ? DEFAULT_SANDBOX : init.sandbox;
-		const rewriteWorkers = Math.min(
-			16,
+		const rewriteWorkers = capRewriteWorkers(
 			Math.max(0, Math.floor(init.rewriteWorkers ?? defaultRewriteWorkers())),
 		);
 		this.#rewriteTimeout = Math.min(
@@ -2153,16 +2175,31 @@ export class StompController extends EventTarget {
 		const hub = this.#extensionHub;
 		(this as { extensions: Extensions }).extensions = new Extensions({
 			command: async (command) => {
+				if (this.directOnly) {
+					return this.#directExtensionCommand(command);
+				}
 				await hub.ready;
 				return hub.command(command);
 			},
-			actionState: (id, tabId) => hub.actionState(id, tabId),
-			actions: (tabId) => hub.actions(tabId),
-			click: (id, tabId) => hub.click(id, tabId),
-			toolbar: (call, args) => hub.toolbarCall(call, args),
-			dispatch: async (id, name, args) => hub.dispatch(id, name, args),
-			menus: async (id) => hub.menus(id),
-			expectPopup: async (id, tabId, url) => hub.expectPopup(id, tabId, url),
+			actionState: (id, tabId) =>
+				this.directOnly
+					? Promise.resolve(null as never)
+					: hub.actionState(id, tabId),
+			actions: (tabId) =>
+				this.directOnly ? Promise.resolve([]) : hub.actions(tabId),
+			click: (id, tabId) =>
+				this.directOnly
+					? Promise.resolve(undefined as never)
+					: hub.click(id, tabId),
+			toolbar: (call, args) =>
+				this.directOnly
+					? Promise.resolve((call === 'commands' ? [] : undefined) as never)
+					: hub.toolbarCall(call, args),
+			dispatch: async (id, name, args) =>
+				this.directOnly ? undefined : hub.dispatch(id, name, args),
+			menus: async (id) => (this.directOnly ? [] : hub.menus(id)),
+			expectPopup: async (id, tabId, url) =>
+				this.directOnly ? undefined : hub.expectPopup(id, tabId, url),
 			route: (url) => this.route(url),
 			sandbox: this.#sandbox,
 			activeTab: () => {
@@ -3629,15 +3666,16 @@ export class StompController extends EventTarget {
 					);
 					if (!response.ok) throw new Error(`HTTP ${response.status}`);
 					const bytes = await response.arrayBuffer();
-					if (name === 'blocker')
-						void compileModule(bytes).then(
-							(module) => {
-								this.#blockerHeld = module;
-								this.#rewriteWorkers?.warmBlocker(module);
-							},
-							() => {},
-						);
-					else if (compile) {
+					if (name === 'blocker') {
+						if (!this.#blockerHeld)
+							void compileModule(bytes).then(
+								(module) => {
+									this.#blockerHeld = module;
+									this.#rewriteWorkers?.warmBlocker(module);
+								},
+								() => {},
+							);
+					} else if (compile) {
 						compiled[name] = await compileModule(bytes);
 						if (name === 'core')
 							publishCore(this.config.names?.client, compiled[name]);
@@ -4761,6 +4799,9 @@ export class StompController extends EventTarget {
 			this.#shadowPool.dispose();
 			this.#shadowPool = null;
 		}
+		this.#modules = null;
+		this.#blockerHeld = undefined;
+		this.#compiled = null;
 		this.frames.length = 0;
 		this.#directCookies.clear();
 		releaseProfile();
@@ -6799,10 +6840,506 @@ export class StompController extends EventTarget {
 				}
 			},
 			onAdSlot,
+			onWebStoreApi: (area, call, args) =>
+				this.#handleDirectWebStoreApi(area, call, args, shadowRef),
 		});
 		shadowRef = shadow;
 		this.#shadowFrames.push(shadow);
 		return shadow;
+	}
+
+	#loadDirectExtensions(): void {
+		if (this.#directExtensionsLoaded) return;
+		this.#directExtensionsLoaded = true;
+		try {
+			if (typeof localStorage === 'undefined') return;
+			const raw = localStorage.getItem(storeName('direct-extensions'));
+			if (!raw) return;
+			const parsed = JSON.parse(raw);
+			if (!Array.isArray(parsed)) return;
+			for (const item of parsed) {
+				if (item && typeof item === 'object' && typeof item.id === 'string') {
+					this.#directExtensions.set(item.id, item as ExtensionInfo);
+				}
+			}
+		} catch {
+			// Ignore storage errors in private/restricted contexts.
+		}
+	}
+
+	#saveDirectExtensions(): void {
+		try {
+			if (typeof localStorage === 'undefined') return;
+			localStorage.setItem(
+				storeName('direct-extensions'),
+				JSON.stringify(Array.from(this.#directExtensions.values())),
+			);
+		} catch {
+			// Ignore storage errors in private/restricted contexts.
+		}
+	}
+
+	#directManagementInfo(info: ExtensionInfo): Record<string, unknown> {
+		return {
+			description: info.description ?? '',
+			...(info.enabled ? {} : { disabledReason: 'unknown' }),
+			enabled: info.enabled,
+			homepageUrl:
+				info.homepageUrl ??
+				`https://chromewebstore.google.com/detail/${info.id}`,
+			hostPermissions: info.hostPermissions ?? [],
+			...(info.iconUrl ? { icons: [{ size: 128, url: info.iconUrl }] } : {}),
+			id: info.id,
+			installType: 'normal',
+			isApp: false,
+			mayDisable: !info.policy,
+			...(info.enabled ? {} : { mayEnable: !info.policy }),
+			name: info.name,
+			offlineEnabled: false,
+			optionsUrl: info.optionsUrl ?? '',
+			permissions: info.permissions ?? [],
+			shortName: info.name,
+			type: info.type === 'theme' ? 'theme' : 'extension',
+			updateUrl: 'https://clients2.google.com/service/update2/crx',
+			version: info.version ?? '1.0.0',
+			versionName: info.version ?? '',
+		};
+	}
+
+	#emitDirectWebStoreEvent(event: string, detail: unknown): void {
+		for (const sf of this.#shadowFrames) {
+			if (!sf.viewport.isDisposed) {
+				sf.emitWebStoreEvent(event, detail);
+			}
+		}
+	}
+
+	async #downloadDirectCrx(id: string): Promise<Uint8Array> {
+		const crxUrl =
+			`https://clients2.google.com/service/update2/crx?response=redirect` +
+			`&prodversion=130.0.0.0&acceptformat=crx2,crx3&x=id%3D${encodeURIComponent(id)}%26uc`;
+		const resp = await this.transport.request(
+			new URL(crxUrl),
+			'GET',
+			null,
+			[['accept', '*/*']],
+			undefined,
+		);
+		if (resp.status < 200 || resp.status >= 400) {
+			throw new Error(`Chrome Web Store download failed (${resp.status})`);
+		}
+		const buf = await new Response(resp.body).arrayBuffer();
+		const bytes = new Uint8Array(buf);
+		if (bytes.byteLength < 16) {
+			throw new Error('Chrome Web Store returned an empty CRX package');
+		}
+		parseCrx(bytes);
+		return bytes;
+	}
+
+	async #directExtensionCommand<T = unknown>(
+		command: ExtensionCommand,
+	): Promise<T> {
+		this.#loadDirectExtensions();
+		const op = (command as { op?: string }).op;
+		if (op === 'list') {
+			return Array.from(this.#directExtensions.values()) as T;
+		}
+		if (op === 'get') {
+			const id = String((command as { id?: string }).id ?? '');
+			return (this.#directExtensions.get(id) ?? null) as T;
+		}
+		if (op === 'enable') {
+			const { id, enabled } = command as { id: string; enabled: boolean };
+			const existing = this.#directExtensions.get(id);
+			if (!existing) throw new Error(`Extension ${id} not found`);
+			const updated: ExtensionInfo = {
+				...existing,
+				enabled: Boolean(enabled),
+				updatedAt: Date.now(),
+			};
+			this.#directExtensions.set(id, updated);
+			this.#saveDirectExtensions();
+			const change: ExtensionsChange = {
+				type: updated.enabled ? 'enabled' : 'disabled',
+				id,
+			};
+			this.extensions.changed(change);
+			this.dispatchEvent(new CustomEvent('extensions', { detail: change }));
+			this.#emitDirectWebStoreEvent(
+				updated.enabled ? 'onEnabled' : 'onDisabled',
+				this.#directManagementInfo(updated),
+			);
+			return updated as T;
+		}
+		if (op === 'remove') {
+			const id = String((command as { id?: string }).id ?? '');
+			if (this.#directExtensions.delete(id)) {
+				this.#saveDirectExtensions();
+				const change: ExtensionsChange = { type: 'removed', id };
+				this.extensions.changed(change);
+				this.dispatchEvent(new CustomEvent('extensions', { detail: change }));
+				this.#emitDirectWebStoreEvent('onUninstalled', id);
+			}
+			return undefined as T;
+		}
+		if (op === 'pin') {
+			const { id, pinned } = command as { id: string; pinned: boolean };
+			const existing = this.#directExtensions.get(id);
+			if (!existing) throw new Error(`Extension ${id} not found`);
+			const updated: ExtensionInfo = {
+				...existing,
+				pinned: Boolean(pinned),
+				pinOrder: pinned ? this.#directExtensions.size : null,
+			};
+			this.#directExtensions.set(id, updated);
+			this.#saveDirectExtensions();
+			const change: ExtensionsChange = { type: 'settings', id };
+			this.extensions.changed(change);
+			this.dispatchEvent(new CustomEvent('extensions', { detail: change }));
+			return updated as T;
+		}
+		if (op === 'install') {
+			const webStore = (command as { webStore?: string }).webStore;
+			if (typeof webStore === 'string' && webStore) {
+				const idMatch = webStore.match(/([a-p]{32})/i);
+				const id = idMatch ? idMatch[1].toLowerCase() : '';
+				if (!EXTENSION_ID.test(id)) {
+					throw new Error('Invalid Chrome Web Store extension id');
+				}
+				const bytes = await this.#downloadDirectCrx(id);
+				const now = Date.now();
+				const info: ExtensionInfo = {
+					id,
+					type: 'extension',
+					name: id,
+					shortName: id,
+					version: '1.0.0',
+					description: '',
+					manifestVersion: 3,
+					enabled: true,
+					policy: false,
+					installedAt: now,
+					updatedAt: now,
+					source: 'webstore',
+					webStoreId: id,
+					iconUrl: null,
+					optionsUrl: null,
+					hasAction: false,
+					permissions: [],
+					hostPermissions: [],
+					permissionWarnings: [],
+					contentScripts: 0,
+					background: 'none',
+					manifest: { name: id, version: '1.0.0', manifest_version: 3 },
+					warnings: [],
+					pinned: false,
+					pinOrder: null,
+					actionIcons: {},
+					siteAccess: { withheld: false, sites: [] },
+					requestedHosts: [],
+					allHostsRequested: false,
+					homepageUrl: `https://chromewebstore.google.com/detail/${id}`,
+					webStoreUrl: `https://chromewebstore.google.com/detail/${id}`,
+					size: bytes.byteLength,
+					path: null,
+					collectErrors: false,
+					errorCount: 0,
+				};
+				this.#directExtensions.set(id, info);
+				this.#saveDirectExtensions();
+				const change: ExtensionsChange = { type: 'installed', id };
+				this.extensions.changed(change);
+				this.dispatchEvent(new CustomEvent('extensions', { detail: change }));
+				this.#emitDirectWebStoreEvent(
+					'onInstalled',
+					this.#directManagementInfo(info),
+				);
+				return info as T;
+			}
+		}
+		return undefined as T;
+	}
+
+	async #handleDirectWebStoreApi(
+		area: 'webstorePrivate' | 'management',
+		call: string,
+		args: unknown[],
+		shadow: ShadowFrame | null,
+	): Promise<{ value?: unknown; error?: string; result?: unknown }> {
+		this.#loadDirectExtensions();
+		if (area === 'webstorePrivate') {
+			switch (call) {
+				case 'getExtensionStatus': {
+					const id = String(args[0] ?? '').toLowerCase();
+					const existing = this.#directExtensions.get(id);
+					if (!existing) return { value: 'installable' };
+					return { value: existing.enabled ? 'enabled' : 'disabled' };
+				}
+				case 'getBrowserLogin':
+					return { value: { login: '' } };
+				case 'getStoreLogin':
+					return { value: '' };
+				case 'setStoreLogin':
+				case 'enableAppLauncher':
+				case 'logEnterprisePromoShown':
+				case 'onEnterprisePromoClick':
+					return { value: undefined };
+				case 'getFullChromeVersion':
+					return { value: { version_number: '130.0.0.0' } };
+				case 'getIsLauncherEnabled':
+				case 'isInIncognitoMode':
+				case 'isPendingCustodianApproval':
+					return { value: false };
+				case 'getMV2DeprecationStatus':
+					return { value: 'inactive' };
+				case 'getWebGLStatus':
+					return { value: 'webgl_allowed' };
+				case 'getReferrerChain':
+					return { value: '' };
+				case 'shouldShowEnterprisePromotionBanner':
+					return { value: 'PROMOTION_TYPE_UNSPECIFIED' };
+				case 'beginInstallWithManifest3': {
+					const details = (args[0] ?? {}) as Record<string, unknown>;
+					const id = String(details.id ?? '').toLowerCase();
+					if (!EXTENSION_ID.test(id)) {
+						return { error: 'Invalid id', result: 'invalid_id' };
+					}
+					if (this.#directExtensions.has(id)) {
+						return {
+							error: 'This item is already installed',
+							result: 'already_installed',
+						};
+					}
+					let parsedManifest: Record<string, unknown> = {};
+					if (typeof details.manifest === 'string' && details.manifest.trim()) {
+						try {
+							const parsed = JSON.parse(details.manifest);
+							if (parsed && typeof parsed === 'object') {
+								parsedManifest = parsed as Record<string, unknown>;
+							}
+						} catch {
+							return { error: 'Invalid manifest', result: 'manifest_error' };
+						}
+					}
+					const name =
+						(typeof details.localizedName === 'string' &&
+							details.localizedName.trim()) ||
+						(typeof parsedManifest.name === 'string' &&
+							parsedManifest.name.trim()) ||
+						id;
+					const version =
+						typeof parsedManifest.version === 'string'
+							? parsedManifest.version
+							: '1.0.0';
+					const description =
+						typeof parsedManifest.description === 'string'
+							? parsedManifest.description
+							: '';
+					const iconUrl =
+						typeof details.iconUrl === 'string' && details.iconUrl.trim()
+							? details.iconUrl.trim()
+							: null;
+					const isTheme = Boolean(parsedManifest.theme);
+					const perms = Array.isArray(parsedManifest.permissions)
+						? parsedManifest.permissions.filter(
+								(p): p is string => typeof p === 'string',
+							)
+						: [];
+					const hostPerms = Array.isArray(parsedManifest.host_permissions)
+						? parsedManifest.host_permissions.filter(
+								(p): p is string => typeof p === 'string',
+							)
+						: [];
+					const warnings = permissionMessages(parsedManifest, (host) => host);
+					const answer = await this.extensions.prompt(
+						{
+							kind: isTheme ? 'theme' : 'install',
+							id,
+							name,
+							iconUrl,
+							permissions: warnings,
+							url: shadow?.url ?? 'https://chromewebstore.google.com/',
+							client: shadow?.tabId ?? '',
+						},
+						shadow,
+					);
+					if (answer !== 'accept') {
+						return {
+							error: 'User cancelled install',
+							result: 'user_cancelled',
+						};
+					}
+					this.#pendingDirectInstalls.set(id, {
+						id,
+						name,
+						version,
+						description,
+						iconUrl,
+						permissions: perms,
+						hostPermissions: hostPerms,
+						manifest: {
+							...(parsedManifest as Partial<Manifest>),
+							name,
+							version,
+							manifest_version: Number(parsedManifest.manifest_version) || 3,
+						},
+						isTheme,
+					});
+					return { value: '' };
+				}
+				case 'completeInstall':
+				case 'install': {
+					const expectedId = String(args[0] ?? '').toLowerCase();
+					const pending = this.#pendingDirectInstalls.get(expectedId);
+					if (!pending) {
+						return {
+							error: `${expectedId} does not match a previous call to beginInstallWithManifest3`,
+							result: 'invalid_id',
+						};
+					}
+					this.#pendingDirectInstalls.delete(expectedId);
+					let crxSize: number;
+					try {
+						const bytes = await this.#downloadDirectCrx(expectedId);
+						crxSize = bytes.byteLength;
+					} catch (err) {
+						return {
+							error:
+								err instanceof Error
+									? err.message
+									: 'Failed to download extension package',
+							result: 'install_error',
+						};
+					}
+					const now = Date.now();
+					const info: ExtensionInfo = {
+						id: pending.id,
+						type: pending.isTheme ? 'theme' : 'extension',
+						name: pending.name,
+						shortName: pending.name,
+						version: pending.version,
+						description: pending.description,
+						manifestVersion: pending.manifest.manifest_version ?? 3,
+						enabled: true,
+						policy: false,
+						installedAt: now,
+						updatedAt: now,
+						source: 'webstore',
+						webStoreId: pending.id,
+						iconUrl: pending.iconUrl,
+						optionsUrl: null,
+						hasAction: Boolean(
+							(pending.manifest as Record<string, unknown>).action ||
+							(pending.manifest as Record<string, unknown>).browser_action,
+						),
+						permissions: pending.permissions,
+						hostPermissions: pending.hostPermissions,
+						permissionWarnings: permissionMessages(
+							pending.manifest as unknown as Record<string, unknown>,
+							(host) => host,
+						),
+						contentScripts: Array.isArray(pending.manifest.content_scripts)
+							? pending.manifest.content_scripts.length
+							: 0,
+						background: 'none',
+						manifest: pending.manifest,
+						warnings: [],
+						pinned: false,
+						pinOrder: null,
+						actionIcons: pending.iconUrl ? { '32': pending.iconUrl } : {},
+						siteAccess: { withheld: false, sites: [] },
+						requestedHosts: pending.hostPermissions,
+						allHostsRequested: pending.hostPermissions.some(
+							(h) => h === '<all_urls>' || h.includes('*://*/*'),
+						),
+						homepageUrl: `https://chromewebstore.google.com/detail/${pending.id}`,
+						webStoreUrl: `https://chromewebstore.google.com/detail/${pending.id}`,
+						size: crxSize,
+						path: null,
+						collectErrors: false,
+						errorCount: 0,
+					};
+					this.#directExtensions.set(info.id, info);
+					this.#saveDirectExtensions();
+					const change: ExtensionsChange = { type: 'installed', id: info.id };
+					this.extensions.changed(change);
+					this.dispatchEvent(new CustomEvent('extensions', { detail: change }));
+					this.#emitDirectWebStoreEvent(
+						'onInstalled',
+						this.#directManagementInfo(info),
+					);
+					return { value: undefined };
+				}
+				default:
+					return { value: undefined };
+			}
+		}
+
+		// chrome.management
+		switch (call) {
+			case 'getAll': {
+				const all = Array.from(this.#directExtensions.values());
+				const ordered = [
+					...all.filter((item) => item.enabled),
+					...all.filter((item) => !item.enabled),
+				];
+				return {
+					value: ordered.map((item) => this.#directManagementInfo(item)),
+				};
+			}
+			case 'get': {
+				const id = String(args[0] ?? '').toLowerCase();
+				const found = this.#directExtensions.get(id);
+				if (!found) return { error: `Failed to find extension with id ${id}.` };
+				return { value: this.#directManagementInfo(found) };
+			}
+			case 'getPermissionWarningsById': {
+				const id = String(args[0] ?? '').toLowerCase();
+				const found = this.#directExtensions.get(id);
+				if (!found) return { error: `Failed to find extension with id ${id}.` };
+				const warnings = permissionMessages(
+					found.manifest as unknown as Record<string, unknown>,
+					(host) => host,
+				).map((m) => m.message);
+				return { value: warnings };
+			}
+			case 'setEnabled': {
+				const id = String(args[0] ?? '').toLowerCase();
+				const enabled = Boolean(args[1]);
+				const found = this.#directExtensions.get(id);
+				if (!found) return { error: `Failed to find extension with id ${id}.` };
+				await this.#directExtensionCommand({ op: 'enable', id, enabled });
+				return { value: undefined };
+			}
+			case 'uninstall': {
+				const id = String(args[0] ?? '').toLowerCase();
+				const opts = (args[1] ?? {}) as { showConfirmDialog?: boolean };
+				const found = this.#directExtensions.get(id);
+				if (!found) return { error: `Failed to find extension with id ${id}.` };
+				if (opts.showConfirmDialog) {
+					const answer = await this.extensions.prompt(
+						{
+							kind: 'uninstall',
+							id,
+							name: found.name,
+							iconUrl: found.iconUrl,
+							permissions: [],
+							url: shadow?.url ?? 'https://chromewebstore.google.com/',
+							client: shadow?.tabId ?? '',
+						},
+						shadow,
+					);
+					if (answer !== 'accept') {
+						return { error: 'User cancelled uninstall' };
+					}
+				}
+				await this.#directExtensionCommand({ op: 'remove', id });
+				return { value: undefined };
+			}
+			default:
+				return { error: `management.${call} is not a call.` };
+		}
 	}
 	/** Alias for `createShadowFrame()` using the controller's default ShadowRoot renderer. */
 	createViewport(

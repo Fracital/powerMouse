@@ -1,0 +1,711 @@
+// Cross-worker iframe postMessage + MessageChannel/MessagePort relay,
+// URL fragment preservation, and iframe presentation-attribute helpers
+// for Worker/Shadow mode (reCAPTCHA, hCaptcha, Turnstile, BotGuard).
+
+import {
+	createVirtualMessageChannel,
+	VirtualMessagePort,
+} from '../realm/mdnIndexedDbAndWorkers';
+
+export const WIDGET_BRIDGE_KIND = {
+	FRAME_POST_MESSAGE: 'WIDGET_FRAME_POST_MESSAGE',
+	PORT_MESSAGE: 'WIDGET_PORT_MESSAGE',
+	PORT_CLOSE: 'WIDGET_PORT_CLOSE',
+} as const;
+
+export type WidgetBridgeDirection = 'parent-to-child' | 'child-to-parent';
+
+export interface WidgetFramePostMessageEnvelope {
+	readonly kind: typeof WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
+	readonly type: typeof WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
+	readonly direction: WidgetBridgeDirection;
+	readonly nodeId: number;
+	readonly data: unknown;
+	readonly sourceOrigin: string;
+	readonly targetOrigin: string;
+	readonly portIds: readonly string[];
+}
+
+export interface WidgetPortMessageEnvelope {
+	readonly kind: typeof WIDGET_BRIDGE_KIND.PORT_MESSAGE;
+	readonly type: typeof WIDGET_BRIDGE_KIND.PORT_MESSAGE;
+	readonly direction: WidgetBridgeDirection;
+	readonly nodeId: number;
+	readonly portId: string;
+	readonly data: unknown;
+	readonly portIds: readonly string[];
+}
+
+export interface WidgetPortCloseEnvelope {
+	readonly kind: typeof WIDGET_BRIDGE_KIND.PORT_CLOSE;
+	readonly type: typeof WIDGET_BRIDGE_KIND.PORT_CLOSE;
+	readonly direction: WidgetBridgeDirection;
+	readonly nodeId: number;
+	readonly portId: string;
+}
+
+export type WidgetBridgeEnvelope =
+	| WidgetFramePostMessageEnvelope
+	| WidgetPortMessageEnvelope
+	| WidgetPortCloseEnvelope;
+
+export interface ParsedPostMessageArgs {
+	readonly targetOrigin: string;
+	readonly transfer: readonly unknown[];
+}
+
+export interface WidgetPortMessageEventLike {
+	readonly data?: unknown;
+	readonly ports?: readonly unknown[];
+}
+
+export interface WidgetPortLike {
+	postMessage(data: unknown, transfer?: unknown[]): void;
+	start?(): void;
+	close?(): void;
+	addEventListener?(type: string, listener: (ev: any) => void): void;
+	removeEventListener?(type: string, listener: (ev: any) => void): void;
+	onmessage?: ((ev: any) => void) | null;
+}
+
+export interface PresentationElementLike {
+	readonly attributes?: ArrayLike<{ name: string; value: string }>;
+	getAttribute?(name: string): string | null;
+	setAttribute(name: string, value: string): void;
+	removeAttribute?(name: string): void;
+	readonly style: {
+		cssText?: string;
+		getPropertyValue?(name: string): string;
+		setProperty(name: string, value: string, priority?: string): void;
+		removeProperty?(name: string): string | void;
+	};
+}
+
+export interface WidgetPostMessageRelayOptions {
+	readonly ownerId: string;
+	readonly sendEnvelope: (envelope: WidgetBridgeEnvelope) => void;
+}
+
+interface BridgedPortRecord {
+	readonly portId: string;
+	readonly peerKey: string;
+	readonly direction: WidgetBridgeDirection;
+	readonly nodeId: number;
+	readonly port: WidgetPortLike;
+	readonly onMessage: (ev: {
+		data?: unknown;
+		ports?: readonly unknown[];
+	}) => void;
+	readonly usedAddEventListener: boolean;
+	closed: boolean;
+}
+
+export function normalizeOrigin(input: string): string {
+	if (!input || input === 'null') return 'null';
+	try {
+		const parsed = new URL(input);
+		return parsed.origin || 'null';
+	} catch {
+		return 'null';
+	}
+}
+
+export function parsePostMessageArgs(
+	targetOriginOrOptions:
+		| string
+		| { targetOrigin?: string; transfer?: readonly unknown[] }
+		| undefined,
+	transferArg?: readonly unknown[],
+): ParsedPostMessageArgs {
+	let targetOrigin = '*';
+	let transfer: readonly unknown[] = [];
+
+	if (typeof targetOriginOrOptions === 'string') {
+		targetOrigin = targetOriginOrOptions;
+		if (Array.isArray(transferArg)) {
+			transfer = transferArg;
+		}
+	} else if (
+		targetOriginOrOptions &&
+		typeof targetOriginOrOptions === 'object'
+	) {
+		targetOrigin =
+			typeof targetOriginOrOptions.targetOrigin === 'string'
+				? targetOriginOrOptions.targetOrigin
+				: '/';
+		if (Array.isArray(targetOriginOrOptions.transfer)) {
+			transfer = targetOriginOrOptions.transfer;
+		} else if (Array.isArray(transferArg)) {
+			transfer = transferArg;
+		}
+	} else if (targetOriginOrOptions !== undefined) {
+		targetOrigin = String(targetOriginOrOptions);
+	}
+
+	if (typeof targetOrigin !== 'string' || targetOrigin.length === 0) {
+		throw new SyntaxError(
+			`Failed to execute 'postMessage': Invalid target origin '${String(targetOrigin)}'.`,
+		);
+	}
+
+	if (targetOrigin !== '*' && targetOrigin !== '/') {
+		let parsed: URL;
+		try {
+			parsed = new URL(targetOrigin);
+		} catch {
+			throw new SyntaxError(
+				`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
+			);
+		}
+		if (!parsed.origin || parsed.origin === 'null') {
+			throw new SyntaxError(
+				`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'.`,
+			);
+		}
+		targetOrigin = parsed.origin;
+	}
+
+	return { targetOrigin, transfer };
+}
+
+export function matchesTargetOrigin(
+	targetOrigin: string,
+	senderOrigin: string,
+	receiverOrigin: string,
+): boolean {
+	if (targetOrigin === '*') return true;
+	const normReceiver = normalizeOrigin(receiverOrigin);
+	if (normReceiver === 'null') return false;
+	if (targetOrigin === '/') {
+		const normSender = normalizeOrigin(senderOrigin);
+		return normSender !== 'null' && normSender === normReceiver;
+	}
+	const normTarget = normalizeOrigin(targetOrigin);
+	return normTarget !== 'null' && normTarget === normReceiver;
+}
+
+export function safeCloneWidgetPayload(value: unknown): unknown {
+	if (
+		value === null ||
+		value === undefined ||
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean'
+	) {
+		return value;
+	}
+	if (typeof structuredClone === 'function') {
+		try {
+			return structuredClone(value);
+		} catch {
+			// Fall back to JSON-safe clone for objects with non-cloneable fields.
+		}
+	}
+	try {
+		return JSON.parse(JSON.stringify(value));
+	} catch {
+		return String(value);
+	}
+}
+
+export function isWidgetPortLike(value: unknown): value is WidgetPortLike {
+	if (!value || typeof value !== 'object') return false;
+	if (value instanceof VirtualMessagePort) return true;
+	const rec = value as Record<string, unknown>;
+	return (
+		typeof rec.postMessage === 'function' &&
+		(typeof rec.start === 'function' ||
+			typeof rec.close === 'function' ||
+			'onmessage' in rec)
+	);
+}
+
+/**
+ * Preserves the `#fragment` (`location.hash`) from `requestedUrl` onto
+ * `finalUrl` when `finalUrl` (typically from an HTTP response URL) lacks one.
+ * Required by hCaptcha (`hcaptcha.html#frame=checkbox&...`) and hash-routed
+ * widget frames.
+ */
+export function preserveUrlFragment(
+	requestedUrl: string,
+	finalUrl: string,
+): string {
+	const req = typeof requestedUrl === 'string' ? requestedUrl.trim() : '';
+	const fin = typeof finalUrl === 'string' ? finalUrl.trim() : '';
+	if (!fin) return req;
+	if (!req) return fin;
+	const finHashIdx = fin.indexOf('#');
+	if (finHashIdx !== -1 && finHashIdx < fin.length - 1) {
+		return fin;
+	}
+	const reqHashIdx = req.indexOf('#');
+	if (reqHashIdx === -1) {
+		return fin;
+	}
+	const fragment = req.slice(reqHashIdx);
+	const base = finHashIdx !== -1 ? fin.slice(0, finHashIdx) : fin;
+	return `${base}${fragment}`;
+}
+
+/**
+ * Normalizes an HTML `width` or `height` presentation attribute (e.g. `"304"`,
+ * `"304px"`, `"100%"`, `"0"`) into a CSS length string.
+ */
+export function normalizeDimensionAttr(raw: string): string | null {
+	const trimmed = String(raw ?? '').trim();
+	if (!trimmed) return null;
+	if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+		return `${trimmed}px`;
+	}
+	if (
+		/^\d+(?:\.\d+)?(?:px|%|em|rem|vw|vh|vmin|vmax|ch|ex|cm|mm|in|pt|pc)$/i.test(
+			trimmed,
+		)
+	) {
+		return trimmed;
+	}
+	return null;
+}
+
+const IFRAME_COPIED_ATTRS = new Set([
+	'class',
+	'id',
+	'title',
+	'name',
+	'role',
+	'width',
+	'height',
+	'frameborder',
+	'scrolling',
+	'allow',
+	'tabindex',
+]);
+
+/**
+ * Syncs a single iframe HTML presentation attribute (`width`, `height`,
+ * `frameborder`, `scrolling`) onto the replacement container's CSS style
+ * without clobbering an explicit inline `style` declaration.
+ */
+export function syncIframePresentationAttribute(
+	targetEl: PresentationElementLike,
+	attrName: string,
+	value: string | null,
+	explicitInlineStyle?: string | null,
+): void {
+	const lower = attrName.toLowerCase();
+	const inlineStyle = (
+		explicitInlineStyle ??
+		targetEl.getAttribute?.('style') ??
+		targetEl.style.cssText ??
+		''
+	).toLowerCase();
+
+	if (lower === 'width' || lower === 'height') {
+		const hasExplicit = new RegExp(`(?:^|;)\\s*${lower}\\s*:`).test(
+			inlineStyle,
+		);
+		if (hasExplicit) return;
+		if (value === null || value === '') {
+			targetEl.style.removeProperty?.(lower);
+			return;
+		}
+		const cssVal = normalizeDimensionAttr(value);
+		if (cssVal) {
+			targetEl.style.setProperty(lower, cssVal);
+		}
+		return;
+	}
+
+	if (lower === 'frameborder') {
+		const hasExplicitBorder = /(?:^|;)\s*border(?:-width|-style)?\s*:/.test(
+			inlineStyle,
+		);
+		if (hasExplicitBorder) return;
+		const trimmed = String(value ?? '')
+			.trim()
+			.toLowerCase();
+		if (trimmed === '0' || trimmed === 'no') {
+			targetEl.style.setProperty('border', '0');
+		}
+		return;
+	}
+
+	if (lower === 'scrolling') {
+		const hasExplicitOverflow = /(?:^|;)\s*overflow\s*:/.test(inlineStyle);
+		if (hasExplicitOverflow) return;
+		if (
+			String(value ?? '')
+				.trim()
+				.toLowerCase() === 'no'
+		) {
+			targetEl.style.setProperty('overflow', 'hidden');
+		}
+	}
+}
+
+/**
+ * Copies presentation and identity attributes from a replaced `<template>`
+ * iframe placeholder onto its mounted `<div data-stomp-child-viewport>`
+ * container so widget geometry (`width`, `height`, inline `style`, `class`,
+ * `id`, `frameborder`) is preserved verbatim.
+ */
+export function copyIframePresentationAttributes(
+	sourceEl: PresentationElementLike,
+	targetEl: PresentationElementLike,
+): void {
+	let explicitStyle = '';
+	const deferredPresentation: Array<{ name: string; value: string }> = [];
+
+	const attrs = sourceEl.attributes;
+	if (attrs && typeof attrs.length === 'number') {
+		for (let i = 0; i < attrs.length; i++) {
+			const entry = attrs[i];
+			if (!entry || !entry.name) continue;
+			const lower = entry.name.toLowerCase();
+			if (lower === 'style') {
+				explicitStyle = entry.value;
+				continue;
+			}
+			if (
+				IFRAME_COPIED_ATTRS.has(lower) ||
+				lower.startsWith('aria-') ||
+				(lower.startsWith('data-') &&
+					lower !== 'data-stomp-child-viewport' &&
+					lower !== 'data-stomp-node-id')
+			) {
+				targetEl.setAttribute(entry.name, entry.value);
+				if (
+					lower === 'width' ||
+					lower === 'height' ||
+					lower === 'frameborder' ||
+					lower === 'scrolling'
+				) {
+					deferredPresentation.push({ name: lower, value: entry.value });
+				}
+			}
+		}
+	} else if (typeof sourceEl.getAttribute === 'function') {
+		const styleVal = sourceEl.getAttribute('style');
+		if (styleVal) explicitStyle = styleVal;
+		for (const attr of IFRAME_COPIED_ATTRS) {
+			const val = sourceEl.getAttribute(attr);
+			if (val !== null) {
+				targetEl.setAttribute(attr, val);
+				if (
+					attr === 'width' ||
+					attr === 'height' ||
+					attr === 'frameborder' ||
+					attr === 'scrolling'
+				) {
+					deferredPresentation.push({ name: attr, value: val });
+				}
+			}
+		}
+	}
+
+	if (explicitStyle) {
+		targetEl.setAttribute('style', explicitStyle);
+		if (!/(?:^|;)\s*display\s*:/i.test(explicitStyle)) {
+			targetEl.style.setProperty('display', 'block');
+		}
+	} else {
+		targetEl.style.setProperty('display', 'block');
+	}
+
+	for (const item of deferredPresentation) {
+		syncIframePresentationAttribute(
+			targetEl,
+			item.name,
+			item.value,
+			explicitStyle,
+		);
+	}
+}
+
+export function isWidgetBridgeEnvelope(
+	value: unknown,
+): value is WidgetBridgeEnvelope {
+	if (!value || typeof value !== 'object') return false;
+	const rec = value as Record<string, unknown>;
+	const kind = rec.kind ?? rec.type;
+	return (
+		kind === WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE ||
+		kind === WIDGET_BRIDGE_KIND.PORT_MESSAGE ||
+		kind === WIDGET_BRIDGE_KIND.PORT_CLOSE
+	);
+}
+
+/**
+ * Bidirectional `postMessage` + `MessageChannel`/`MessagePort` relay between
+ * a parent worker and its virtualized child iframe workers.
+ *
+ * Works identically across real Web Workers and in-process runtimes because
+ * transferred `VirtualMessagePort` instances are bridged via structured wire
+ * envelopes (`WIDGET_PORT_MESSAGE` / `WIDGET_PORT_CLOSE`).
+ */
+export class WidgetPostMessageRelay {
+	private readonly ownerId: string;
+	private readonly sendEnvelope: (envelope: WidgetBridgeEnvelope) => void;
+	private readonly portsById = new Map<string, BridgedPortRecord>();
+	private portSeq = 0;
+	private disposed = false;
+
+	constructor(options: WidgetPostMessageRelayOptions) {
+		this.ownerId = options.ownerId;
+		this.sendEnvelope = options.sendEnvelope;
+	}
+
+	get activePortCount(): number {
+		return this.portsById.size;
+	}
+
+	sendFramePostMessage(params: {
+		direction: WidgetBridgeDirection;
+		nodeId: number;
+		message: unknown;
+		sourceOrigin: string;
+		targetOriginOrOptions?:
+			string | { targetOrigin?: string; transfer?: readonly unknown[] };
+		transfer?: readonly unknown[];
+	}): void {
+		if (this.disposed) return;
+		const parsed = parsePostMessageArgs(
+			params.targetOriginOrOptions,
+			params.transfer,
+		);
+		const peerKey = `${params.direction}:${params.nodeId}`;
+		const portIds = this.registerOutboundPorts(
+			parsed.transfer,
+			peerKey,
+			params.direction,
+			params.nodeId,
+		);
+		const cloned = safeCloneWidgetPayload(params.message);
+		this.sendEnvelope({
+			kind: WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE,
+			type: WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE,
+			direction: params.direction,
+			nodeId: params.nodeId,
+			data: cloned,
+			sourceOrigin: params.sourceOrigin,
+			targetOrigin: parsed.targetOrigin,
+			portIds,
+		});
+	}
+
+	/**
+	 * Materializes local `VirtualMessagePort`s for an incoming
+	 * `WIDGET_FRAME_POST_MESSAGE` envelope. The returned array is passed as
+	 * `event.ports` to the receiving window's `'message'` listeners.
+	 */
+	receiveFramePostMessage(
+		envelope: WidgetFramePostMessageEnvelope,
+		receiverOrigin: string,
+	): {
+		readonly deliver: boolean;
+		readonly data: unknown;
+		readonly origin: string;
+		readonly ports: readonly VirtualMessagePort[];
+	} {
+		if (this.disposed) {
+			return { deliver: false, data: undefined, origin: '', ports: [] };
+		}
+		if (
+			!matchesTargetOrigin(
+				envelope.targetOrigin,
+				envelope.sourceOrigin,
+				receiverOrigin,
+			)
+		) {
+			return { deliver: false, data: undefined, origin: '', ports: [] };
+		}
+		const replyDirection: WidgetBridgeDirection =
+			envelope.direction === 'parent-to-child'
+				? 'child-to-parent'
+				: 'parent-to-child';
+		const peerKey = `${replyDirection}:${envelope.nodeId}`;
+		const ports = this.materializeInboundPorts(
+			envelope.portIds,
+			peerKey,
+			replyDirection,
+			envelope.nodeId,
+		);
+		return {
+			deliver: true,
+			data: safeCloneWidgetPayload(envelope.data),
+			origin: envelope.sourceOrigin,
+			ports,
+		};
+	}
+
+	handlePortEnvelope(
+		envelope: WidgetPortMessageEnvelope | WidgetPortCloseEnvelope,
+	): boolean {
+		if (this.disposed) return false;
+		const rec = this.portsById.get(envelope.portId);
+		if (!rec || rec.closed) return false;
+
+		if (envelope.kind === WIDGET_BRIDGE_KIND.PORT_CLOSE) {
+			this.closeBridgedPort(rec, false);
+			return true;
+		}
+
+		const nestedPorts = this.materializeInboundPorts(
+			envelope.portIds,
+			rec.peerKey,
+			rec.direction,
+			rec.nodeId,
+		);
+		const cloned = safeCloneWidgetPayload(envelope.data);
+		if (nestedPorts.length > 0) {
+			rec.port.postMessage(cloned, nestedPorts);
+		} else {
+			rec.port.postMessage(cloned);
+		}
+		return true;
+	}
+
+	disposePeer(direction: WidgetBridgeDirection, nodeId: number): void {
+		const peerKey = `${direction}:${nodeId}`;
+		for (const rec of Array.from(this.portsById.values())) {
+			if (rec.peerKey === peerKey) {
+				this.closeBridgedPort(rec, false);
+			}
+		}
+	}
+
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		for (const rec of Array.from(this.portsById.values())) {
+			this.closeBridgedPort(rec, false);
+		}
+		this.portsById.clear();
+	}
+
+	private registerOutboundPorts(
+		transfer: readonly unknown[],
+		peerKey: string,
+		direction: WidgetBridgeDirection,
+		nodeId: number,
+	): string[] {
+		if (!transfer || transfer.length === 0) return [];
+		const portIds: string[] = [];
+		for (let i = 0; i < transfer.length; i++) {
+			const item = transfer[i];
+			if (!isWidgetPortLike(item)) continue;
+			const portId = `${this.ownerId}:p:${++this.portSeq}`;
+			this.attachBridgedPort(portId, item, peerKey, direction, nodeId);
+			portIds.push(portId);
+		}
+		return portIds;
+	}
+
+	private materializeInboundPorts(
+		portIds: readonly string[] | undefined,
+		peerKey: string,
+		replyDirection: WidgetBridgeDirection,
+		nodeId: number,
+	): VirtualMessagePort[] {
+		if (!Array.isArray(portIds) || portIds.length === 0) return [];
+		const exposed: VirtualMessagePort[] = [];
+		for (let i = 0; i < portIds.length; i++) {
+			const portId = portIds[i];
+			if (typeof portId !== 'string' || !portId) continue;
+			const { port1: guestPort, port2: internalBridgePort } =
+				createVirtualMessageChannel();
+			this.attachBridgedPort(
+				portId,
+				internalBridgePort,
+				peerKey,
+				replyDirection,
+				nodeId,
+			);
+			exposed.push(guestPort);
+		}
+		return exposed;
+	}
+
+	private attachBridgedPort(
+		portId: string,
+		port: WidgetPortLike,
+		peerKey: string,
+		direction: WidgetBridgeDirection,
+		nodeId: number,
+	): void {
+		const onMessage = (ev: {
+			data?: unknown;
+			ports?: readonly unknown[];
+		}): void => {
+			const rec = this.portsById.get(portId);
+			if (this.disposed || !rec || rec.closed) return;
+			const nestedPortIds = this.registerOutboundPorts(
+				Array.isArray(ev?.ports) ? ev.ports : [],
+				peerKey,
+				direction,
+				nodeId,
+			);
+			this.sendEnvelope({
+				kind: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
+				type: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
+				direction,
+				nodeId,
+				portId,
+				data: safeCloneWidgetPayload(ev?.data),
+				portIds: nestedPortIds,
+			});
+		};
+
+		let usedAddEventListener = false;
+		if (typeof port.addEventListener === 'function') {
+			port.addEventListener('message', onMessage);
+			usedAddEventListener = true;
+		} else {
+			port.onmessage = onMessage;
+		}
+		port.start?.();
+
+		const record: BridgedPortRecord = {
+			portId,
+			peerKey,
+			direction,
+			nodeId,
+			port,
+			onMessage,
+			usedAddEventListener,
+			closed: false,
+		};
+		this.portsById.set(portId, record);
+	}
+
+	private closeBridgedPort(
+		rec: BridgedPortRecord,
+		notifyRemote: boolean,
+	): void {
+		if (rec.closed) return;
+		rec.closed = true;
+		this.portsById.delete(rec.portId);
+		try {
+			if (
+				rec.usedAddEventListener &&
+				typeof rec.port.removeEventListener === 'function'
+			) {
+				rec.port.removeEventListener('message', rec.onMessage);
+			} else if (rec.port.onmessage === rec.onMessage) {
+				rec.port.onmessage = null;
+			}
+			rec.port.close?.();
+		} catch {
+			// Ignore already-closed port errors.
+		}
+		if (notifyRemote && !this.disposed) {
+			this.sendEnvelope({
+				kind: WIDGET_BRIDGE_KIND.PORT_CLOSE,
+				type: WIDGET_BRIDGE_KIND.PORT_CLOSE,
+				direction: rec.direction,
+				nodeId: rec.nodeId,
+				portId: rec.portId,
+			});
+		}
+	}
+}

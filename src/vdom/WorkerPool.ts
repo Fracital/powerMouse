@@ -2,6 +2,7 @@
 // DISPOSED lifecycle states, automatic background tab freezing and multiplexing,
 // and zero workers or timers created until requested.
 
+import { registerWasmOomReclaimer } from '../wasm/oom';
 import {
 	encodeWireFrame,
 	sendWireFrame,
@@ -396,6 +397,10 @@ export interface ThreadedFrameHandle extends WorkerTabHandle {
 
 export interface WorkerPoolOptions {
 	maxActiveWorkers?: number;
+	/** Maximum number of idle (all-background) workers retained in the pool (default: 1). */
+	maxIdleWorkers?: number;
+	/** Idle TTL in ms after which an all-background worker is evicted (default: 15000). */
+	idleEvictMs?: number;
 	freezeAfterMs?: number;
 	strictSiteIsolation?: boolean;
 	workerFactory?: (
@@ -443,6 +448,8 @@ interface WorkerSlot {
 	isolation: WorkerIsolationMode;
 	worker: PoolWorkerLike;
 	tabs: Set<string>;
+	idleSince: number | null;
+	idleTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface TabRecord {
@@ -616,7 +623,15 @@ function defaultMaxWorkers(): number {
 		navigator.hardwareConcurrency > 0
 			? navigator.hardwareConcurrency
 			: 2;
-	return Math.min(4, Math.max(1, cores));
+	const deviceMemory =
+		typeof navigator !== 'undefined'
+			? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+			: undefined;
+	const cap =
+		typeof deviceMemory === 'number' && deviceMemory > 0 && deviceMemory <= 4
+			? 2
+			: 4;
+	return Math.min(cap, Math.max(1, cores));
 }
 
 function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
@@ -676,6 +691,8 @@ export class WorkerPool {
 	static readonly extractSchemefulSite = extractSchemefulSite;
 
 	readonly maxActiveWorkers: number;
+	readonly maxIdleWorkers: number;
+	readonly idleEvictMs: number;
 	readonly freezeAfterMs: number;
 	readonly strictSiteIsolation: boolean;
 
@@ -700,16 +717,27 @@ export class WorkerPool {
 	private terminatedWorkerCount = 0;
 	private disposedTabCount = 0;
 	private disposed = false;
+	private readonly unregisterOomReclaimer: () => void;
 
 	constructor(options: WorkerPoolOptions = {}) {
 		this.maxActiveWorkers = Math.max(
 			1,
 			options.maxActiveWorkers ?? defaultMaxWorkers(),
 		);
+		this.maxIdleWorkers = Math.max(0, Math.floor(options.maxIdleWorkers ?? 1));
 		this.freezeAfterMs = Math.max(0, options.freezeAfterMs ?? 30_000);
+		this.idleEvictMs =
+			options.idleEvictMs !== undefined
+				? Math.max(0, options.idleEvictMs)
+				: this.freezeAfterMs > 0
+					? Math.min(15_000, this.freezeAfterMs)
+					: 0;
 		this.strictSiteIsolation = options.strictSiteIsolation === true;
 		this.workerFactory = options.workerFactory ?? defaultWorkerFactory;
 		this.onStateChange = options.onStateChange;
+		this.unregisterOomReclaimer = registerWasmOomReclaimer(() => {
+			this.evictIdleWorkers(0);
+		});
 	}
 
 	get isDisposed(): boolean {
@@ -718,6 +746,14 @@ export class WorkerPool {
 
 	get activeWorkerCount(): number {
 		return this.slots.size;
+	}
+
+	get idleWorkerCount(): number {
+		let count = 0;
+		for (const slot of this.slots.values()) {
+			if (this.isSlotIdle(slot)) count++;
+		}
+		return count;
 	}
 
 	get activeChannelCount(): number {
@@ -1099,6 +1135,9 @@ export class WorkerPool {
 
 		if (record.slotId === null) {
 			this.assignSlot(record, record.dedicated);
+		} else {
+			const slot = this.slots.get(record.slotId);
+			if (slot) this.clearSlotIdleTimer(slot);
 		}
 
 		if (prev !== 'ACTIVE') {
@@ -1141,6 +1180,64 @@ export class WorkerPool {
 				}
 			}, this.freezeAfterMs);
 		}
+
+		if (record.slotId !== null) {
+			const slot = this.slots.get(record.slotId);
+			if (slot && this.isSlotIdle(slot)) {
+				slot.idleSince = Date.now();
+				this.scheduleSlotIdleEviction(slot);
+				this.evictIdleWorkers(this.maxIdleWorkers);
+			}
+		}
+	}
+
+	/**
+	 * Immediately freezes and terminates idle (all-background) worker slots
+	 * beyond `maxToKeep` (default: 0, releasing all idle WASM virtual address
+	 * space). Returns the number of workers evicted.
+	 */
+	evictIdleWorkers(maxToKeep = 0): number {
+		if (this.disposed) return 0;
+		const keep = Math.max(0, Math.floor(maxToKeep));
+		const idleSlots: Array<{ slot: WorkerSlot; activity: number }> = [];
+		for (const slot of this.slots.values()) {
+			if (!this.isSlotIdle(slot)) continue;
+			let latest = slot.idleSince ?? 0;
+			for (const tabId of slot.tabs) {
+				const tab = this.tabs.get(tabId);
+				if (tab && tab.lastActiveAt > latest) latest = tab.lastActiveAt;
+			}
+			idleSlots.push({ slot, activity: latest });
+		}
+		if (idleSlots.length <= keep) return 0;
+		idleSlots.sort((a, b) => a.activity - b.activity);
+		const toEvict = idleSlots.length - keep;
+		let evicted = 0;
+		for (let i = 0; i < toEvict; i++) {
+			const { slot } = idleSlots[i];
+			if (!this.slots.has(slot.id)) continue;
+			this.clearSlotIdleTimer(slot);
+			const tabIds = Array.from(slot.tabs);
+			if (tabIds.length === 0) {
+				slot.worker.terminate();
+				this.terminatedWorkerCount++;
+				this.slots.delete(slot.id);
+				for (const key of slot.siteKeys) {
+					if (this.siteToSlot.get(key) === slot.id) {
+						this.siteToSlot.delete(key);
+					}
+				}
+				slot.siteKeys.clear();
+				evicted++;
+			} else {
+				const before = this.terminatedWorkerCount;
+				for (const tabId of tabIds) {
+					this.freeze(tabId);
+				}
+				if (this.terminatedWorkerCount > before) evicted++;
+			}
+		}
+		return evicted;
 	}
 
 	freeze(tabId: string): void {
@@ -1233,6 +1330,7 @@ export class WorkerPool {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.unregisterOomReclaimer();
 		for (const channelId of Array.from(this.channels.keys())) {
 			this.disconnectChannel(channelId);
 		}
@@ -1240,6 +1338,7 @@ export class WorkerPool {
 			this.release(tabId);
 		}
 		for (const slot of this.slots.values()) {
+			this.clearSlotIdleTimer(slot);
 			slot.worker.terminate();
 			this.terminatedWorkerCount++;
 		}
@@ -1257,6 +1356,7 @@ export class WorkerPool {
 			if (existingSlotId !== undefined) {
 				const slot = this.slots.get(existingSlotId);
 				if (slot && !slot.dedicated && slot.isolation !== 'ad') {
+					this.clearSlotIdleTimer(slot);
 					slot.tabs.add(record.tabId);
 					record.slotId = slot.id;
 					return;
@@ -1288,6 +1388,7 @@ export class WorkerPool {
 				}
 			}
 			if (leastLoaded) {
+				this.clearSlotIdleTimer(leastLoaded);
 				leastLoaded.tabs.add(record.tabId);
 				leastLoaded.siteKeys.add(record.siteKey);
 				record.slotId = leastLoaded.id;
@@ -1311,6 +1412,8 @@ export class WorkerPool {
 			isolation: record.isolation,
 			worker,
 			tabs: new Set([record.tabId]),
+			idleSince: null,
+			idleTimer: null,
 		};
 		this.slots.set(id, slot);
 		if (!isDedicated) {
@@ -1356,6 +1459,7 @@ export class WorkerPool {
 
 		slot.tabs.delete(record.tabId);
 		if (slot.tabs.size === 0) {
+			this.clearSlotIdleTimer(slot);
 			slot.worker.terminate();
 			this.terminatedWorkerCount++;
 			this.slots.delete(slot.id);
@@ -1380,6 +1484,38 @@ export class WorkerPool {
 				}
 			}
 		}
+	}
+
+	private isSlotIdle(slot: WorkerSlot): boolean {
+		for (const tabId of slot.tabs) {
+			const tab = this.tabs.get(tabId);
+			if (tab && tab.state === 'ACTIVE') return false;
+		}
+		return true;
+	}
+
+	private clearSlotIdleTimer(slot: WorkerSlot): void {
+		slot.idleSince = null;
+		if (slot.idleTimer !== null) {
+			clearTimeout(slot.idleTimer);
+			slot.idleTimer = null;
+		}
+	}
+
+	private scheduleSlotIdleEviction(slot: WorkerSlot): void {
+		if (this.idleEvictMs <= 0) return;
+		if (slot.idleTimer !== null) {
+			clearTimeout(slot.idleTimer);
+			slot.idleTimer = null;
+		}
+		slot.idleTimer = setTimeout(() => {
+			slot.idleTimer = null;
+			if (!this.disposed && this.slots.has(slot.id) && this.isSlotIdle(slot)) {
+				for (const tabId of Array.from(slot.tabs)) {
+					this.freeze(tabId);
+				}
+			}
+		}, this.idleEvictMs);
 	}
 
 	private clearFreezeTimer(record: TabRecord): void {

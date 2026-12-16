@@ -137,6 +137,8 @@ export interface ClientDescription {
 export interface Environment {
 	/** a client of a live controller, by its routed URL; null for any other (the host page, about:blank) */
 	describe(url: string): ClientDescription | null;
+	/** async fallback that also resolves dialing-mode (just-call-stomp) and srcdoc clients by id */
+	describeClient?(client: Client): Promise<ClientDescription | null>;
 	/** a live controller that can host a worker, `directory`'s when it can */
 	host(directory?: string): WorkerHost | undefined;
 }
@@ -450,7 +452,9 @@ export class ServiceWorkers {
 			type: 'window',
 			includeUncontrolled: true,
 		})) {
-			const described = this.#env?.describe(client.url);
+			const described = this.#env?.describeClient
+				? await this.#env.describeClient(client)
+				: (this.#env?.describe(client.url) ?? null);
 			if (described && ownerOf(described) !== owner) continue;
 			if (!described && !/^about:(blank|srcdoc)/.test(client.url)) continue;
 			this.#send(client, event);
@@ -534,9 +538,11 @@ export class ServiceWorkers {
 	}
 
 	/** a client this worker can say is of a site: windows and workers of live controllers, never an emulated worker */
-	#describeClient(client: Client): ClientDescription | null {
+	async #describeClient(client: Client): Promise<ClientDescription | null> {
 		if (this.#emulated.has(client.id)) return null;
-		const described = this.#env?.describe(client.url);
+		const described = this.#env?.describeClient
+			? await this.#env.describeClient(client)
+			: (this.#env?.describe(client.url) ?? null);
 		if (!described || described.resource.startsWith('sw:')) return null;
 		return described;
 	}
@@ -579,9 +585,12 @@ export class ServiceWorkers {
 		for (const client of await self.clients.matchAll({
 			type: 'window',
 			includeUncontrolled: true,
-		}))
-			if (!this.#env?.describe(client.url) && (client as WindowClient).focused)
-				return true;
+		})) {
+			const described = this.#env?.describeClient
+				? await this.#env.describeClient(client)
+				: (this.#env?.describe(client.url) ?? null);
+			if (!described && (client as WindowClient).focused) return true;
+		}
 		return false;
 	}
 
@@ -664,7 +673,7 @@ export class ServiceWorkers {
 				);
 				if (!version || !host) return null;
 				const window = await self.clients.get(sender.clientId);
-				const described = window ? this.#describeClient(window) : null;
+				const described = window ? await this.#describeClient(window) : null;
 				if (!window || !described) return null;
 				const deliver = this.#message(record, version, host, {
 					data: args.data,
@@ -1827,7 +1836,7 @@ export class ServiceWorkers {
 			postToClient: async ({ id, data, ports }) => {
 				const own = record();
 				const client = await self.clients.get(id);
-				const described = client ? this.#describeClient(client) : null;
+				const described = client ? await this.#describeClient(client) : null;
 				// another site's client never hears this worker
 				if (!client || !described || ownerOf(described) !== ownerOf(own))
 					return;
@@ -1932,7 +1941,7 @@ export class ServiceWorkers {
 			includeUncontrolled: true,
 			type: 'all',
 		})) {
-			const described = this.#describeClient(client);
+			const described = await this.#describeClient(client);
 			if (!described || ownerOf(described) !== ownerOf(record)) continue;
 			if (this.match(described.url, described.partition) !== record) continue;
 			if (this.#controlled.get(client.id) === recordKey(record)) continue;
@@ -1960,7 +1969,7 @@ export class ServiceWorkers {
 			type: 'all',
 		})) {
 			if (options.type !== 'all' && client.type !== options.type) continue;
-			const described = this.#describeClient(client);
+			const described = await this.#describeClient(client);
 			if (!described || ownerOf(described) !== ownerOf(record)) continue;
 			if (
 				!options.includeUncontrolled &&
@@ -1977,7 +1986,7 @@ export class ServiceWorkers {
 		id: string,
 	): Promise<ClientInfo | null> {
 		const client = await self.clients.get(id);
-		const described = client ? this.#describeClient(client) : null;
+		const described = client ? await this.#describeClient(client) : null;
 		if (!client || !described || ownerOf(described) !== ownerOf(record))
 			return null;
 		return this.#clientInfo(client, described, await this.#hostFocused());
@@ -1990,7 +1999,7 @@ export class ServiceWorkers {
 		url: string,
 	): Promise<ClientInfo | null | ErrorInfo> {
 		const client = await self.clients.get(id);
-		const described = client ? this.#describeClient(client) : null;
+		const described = client ? await this.#describeClient(client) : null;
 		if (
 			!client ||
 			!described ||
@@ -2010,7 +2019,7 @@ export class ServiceWorkers {
 			host.routeDocument(url),
 		);
 		if (!navigated) return null;
-		const again = this.#describeClient(navigated);
+		const again = await this.#describeClient(navigated);
 		return again && ownerOf(again) === ownerOf(record)
 			? this.#clientInfo(navigated, again, await this.#hostFocused())
 			: null;
@@ -2089,7 +2098,11 @@ export class ServiceWorkers {
 	async isProxiedClient(clientId: string | undefined): Promise<boolean> {
 		if (!clientId) return false;
 		const client = await self.clients.get(clientId);
-		return !!client && !!this.#env?.describe(client.url);
+		if (!client) return false;
+		const described = this.#env?.describeClient
+			? await this.#env.describeClient(client)
+			: (this.#env?.describe(client.url) ?? null);
+		return !!described;
 	}
 
 	/** the instance `id` never ran (its controller said: its script or module graph did not load) */

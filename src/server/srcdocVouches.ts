@@ -33,6 +33,8 @@ const claimants = new Map<string, { client: string; expires: number }>();
 /** clients that claimed nothing, or never claimed while a request waited */
 const unbound = new Set<string>();
 const waiters = new Map<string, Set<(vouched: Vouched | null) => void>>();
+/** full real URL of a dialing-mode (just-call-stomp) document, keyed by clientId */
+const calledUrls = new Map<string, string>();
 
 const keyOf = (clientId: string) => `srcdoc:${clientId}`;
 
@@ -72,7 +74,13 @@ export function vouch(token: string, vouched: Vouched) {
  * document of `origin`, which it shows at the top of its tab (first-party):
  * it is bound as a vouched one is, with no token
  */
-export function bindCalled(clientId: string, origin: string) {
+export function bindCalled(clientId: string, origin: string, url?: string) {
+	if (url) {
+		if (calledUrls.size >= 512 && !calledUrls.has(clientId)) {
+			calledUrls.delete(calledUrls.keys().next().value!);
+		}
+		calledUrls.set(clientId, url);
+	}
 	settle(clientId, { origin, top: null });
 }
 
@@ -102,11 +110,17 @@ export function claim(token: string, clientId: string) {
 export async function boundClient(
 	clientId: string,
 	wait: boolean,
-): Promise<{ client: URL; top: string | null } | null> {
+): Promise<{ client: URL; top: string | null; url?: string } | null> {
 	const key = keyOf(clientId);
 	const known = async () => {
 		const client = await knownOriginOf(key);
-		return client ? { client, top: await knownTopSiteOf(key) } : null;
+		return client
+			? {
+					client,
+					top: await knownTopSiteOf(key),
+					url: calledUrls.get(clientId),
+				}
+			: null;
 	};
 	const bound = await known();
 	if (bound || !wait || unbound.has(clientId)) return bound;
@@ -124,5 +138,11 @@ export async function boundClient(
 		}, CLAIM_WAIT_MS);
 		set.add(wake);
 	});
-	return vouched ? { client: new URL(vouched.origin), top: vouched.top } : null;
+	return vouched
+		? {
+				client: new URL(vouched.origin),
+				top: vouched.top,
+				url: calledUrls.get(clientId),
+			}
+		: null;
 }

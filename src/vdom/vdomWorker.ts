@@ -27,6 +27,7 @@ import {
 	VirtualElement,
 	VirtualEvent,
 	VirtualNode,
+	VirtualShadowRoot,
 	type DocumentMutationEvent,
 	type VirtualGeometryMetrics,
 } from './VirtualDOM';
@@ -60,6 +61,11 @@ import {
 	type WorkerWebSocketBridge,
 } from './WorkerDomBridge';
 import type { WorkerMediaBridge } from './WorkerGraphicsMediaApis';
+import {
+	isWidgetBridgeEnvelope,
+	WIDGET_BRIDGE_KIND,
+	WidgetPostMessageRelay,
+} from './workerWidgetBridge';
 
 export interface MessagePortLike extends WireMessageTarget {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -89,6 +95,13 @@ export interface VdomWorkerInitMessage {
 	maxTouchPoints?: number;
 	devicePixelRatio?: number;
 	screen?: HostScreenMetadata;
+	colorScheme?: 'light' | 'dark';
+	reducedMotion?: 'no-preference' | 'reduce';
+	forcedColors?: 'none' | 'active';
+	isChildFrame?: boolean;
+	parentOrigin?: string;
+	childFrameNodeId?: number;
+	frameBridge?: string;
 }
 
 export interface VdomWorkerSyncDialogInitMessage {
@@ -1736,11 +1749,55 @@ function rewriteImportClause(
 	return `await __import(${specLit});`;
 }
 
+const CHROME_WEB_STORE_ORIGIN = 'https://chromewebstore.google.com';
+const CSS_IMPORT_RULE_RE =
+	/@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)|"([^"]+)"|'([^']+)')([^;]*);/gi;
+const CSS_URL_RE = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)/gi;
+
 function isStylesheetLink(el: VirtualElement): boolean {
 	if (el.localName !== 'link') return false;
 	const rel = el.getAttribute('rel');
 	if (!rel) return false;
 	return rel.toLowerCase().trim().split(/\s+/).includes('stylesheet');
+}
+
+function getPreloadLinkKind(
+	el: VirtualElement,
+): 'script' | 'stylesheet' | null {
+	if (el.localName !== 'link') return null;
+	const rel = el.getAttribute('rel');
+	if (!rel) return null;
+	const tokens = rel.toLowerCase().trim().split(/\s+/);
+	if (tokens.includes('modulepreload')) return 'script';
+	if (tokens.includes('preload')) {
+		const asAttr = (el.getAttribute('as') ?? '').toLowerCase().trim();
+		if (asAttr === 'script') return 'script';
+		if (asAttr === 'style') return 'stylesheet';
+	}
+	return null;
+}
+
+function rewriteRelativeCssUrls(cssText: string, baseUrl: string): string {
+	return cssText.replace(
+		CSS_URL_RE,
+		(
+			match,
+			dq: string | undefined,
+			sq: string | undefined,
+			bare: string | undefined,
+		) => {
+			const raw = (dq ?? sq ?? bare ?? '').trim();
+			if (
+				!raw ||
+				raw.startsWith('#') ||
+				/^(?:data:|blob:|https?:|about:|javascript:)/i.test(raw)
+			) {
+				return match;
+			}
+			const abs = resolveUrlAgainst(raw, baseUrl);
+			return `url("${abs.replace(/"/g, '\\"')}")`;
+		},
+	);
 }
 
 function resolveUrlAgainst(raw: string, baseUrl: string): string {
@@ -2477,12 +2534,46 @@ export class VdomWorkerRuntime {
 	private readonly currentScriptStack: VirtualElement[] = [];
 
 	private readonly iframeNodes = new Map<number, IframeTrackEntry>();
+	private readonly emittedShadowRoots = new Set<number>();
+	private isChildFrame = false;
+	private parentOrigin = '';
+	private childFrameNodeId = 0;
+	private frameBridge = '';
+	private childRealmSeq = 0;
+	private widgetRelay: WidgetPostMessageRelay | null = null;
 	private readonly styleSheetIds = new Map<number, number>();
+	private readonly adoptedSheetIds = new Map<object, number>();
+	private readonly adoptedSheetTexts = new Map<object, string>();
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
 	private preloadedBlockingScripts = new WeakMap<
 		VirtualElement,
 		PreloadedBlockingScript
+	>();
+	private readonly preloadedResources = new Map<
+		string,
+		Promise<PreloadedScriptResult>
+	>();
+	private lastViewportWidth = 0;
+	private lastViewportHeight = 0;
+	private lastViewportDpr = 1;
+	private hostColorScheme: 'light' | 'dark' = 'light';
+	private hostReducedMotion: 'no-preference' | 'reduce' = 'no-preference';
+	private hostForcedColors: 'none' | 'active' = 'none';
+	private readonly pendingWebStoreCalls = new Map<
+		number,
+		{
+			resolve: (res: {
+				value?: unknown;
+				error?: string;
+				result?: unknown;
+			}) => void;
+			reject: (err: Error) => void;
+		}
+	>();
+	private readonly webStoreEventListeners = new Map<
+		string,
+		Set<(arg: unknown) => void>
 	>();
 	private importMap: ImportMapData = { imports: {}, scopes: {} };
 	private readonly moduleCache = new Map<string, Record<string, unknown>>();
@@ -2713,6 +2804,20 @@ export class VdomWorkerRuntime {
 							: undefined,
 					hasOpener:
 						typeof data.hasOpener === 'boolean' ? data.hasOpener : undefined,
+					isChildFrame:
+						typeof data.isChildFrame === 'boolean'
+							? data.isChildFrame
+							: undefined,
+					parentOrigin:
+						typeof data.parentOrigin === 'string'
+							? data.parentOrigin
+							: undefined,
+					childFrameNodeId:
+						typeof data.childFrameNodeId === 'number'
+							? data.childFrameNodeId
+							: undefined,
+					frameBridge:
+						typeof data.frameBridge === 'string' ? data.frameBridge : undefined,
 					userAgent:
 						typeof data.userAgent === 'string' ? data.userAgent : undefined,
 					language:
@@ -2741,6 +2846,19 @@ export class VdomWorkerRuntime {
 					screen:
 						data.screen && typeof data.screen === 'object'
 							? (data.screen as HostScreenMetadata)
+							: undefined,
+					colorScheme:
+						data.colorScheme === 'dark' || data.colorScheme === 'light'
+							? data.colorScheme
+							: undefined,
+					reducedMotion:
+						data.reducedMotion === 'reduce' ||
+						data.reducedMotion === 'no-preference'
+							? data.reducedMotion
+							: undefined,
+					forcedColors:
+						data.forcedColors === 'active' || data.forcedColors === 'none'
+							? data.forcedColors
 							: undefined,
 				});
 				break;
@@ -2959,6 +3077,73 @@ export class VdomWorkerRuntime {
 				: typeof data.kind === 'string'
 					? data.kind
 					: '';
+		if (customKind === 'VIEWPORT_RESIZE') {
+			const width = Math.round(Number(data.width) || 0);
+			const height = Math.round(Number(data.height) || 0);
+			const dpr = Number(data.dpr);
+			if (width > 0 && height > 0) {
+				const changed =
+					width !== this.lastViewportWidth ||
+					height !== this.lastViewportHeight;
+				this.lastViewportWidth = width;
+				this.lastViewportHeight = height;
+				if (Number.isFinite(dpr) && dpr > 0) {
+					this.lastViewportDpr = dpr;
+				}
+				this.domBridge?.setViewport(
+					width,
+					height,
+					Number.isFinite(dpr) && dpr > 0 ? dpr : undefined,
+				);
+				if (
+					changed &&
+					this.initialized &&
+					this.doc &&
+					!this.doc.isDisposed &&
+					!this.disposed
+				) {
+					try {
+						this.windowDispatchEvent?.(
+							new VirtualEvent('resize', {
+								bubbles: false,
+								cancelable: false,
+							}),
+						);
+					} catch {
+						// Ignore guest resize listener errors.
+					}
+					this.flushMutations();
+				}
+			}
+			return;
+		}
+		if (customKind === 'WEBSTORE_API_RESULT') {
+			const requestId = Number(data.requestId);
+			const pending = this.pendingWebStoreCalls.get(requestId);
+			if (!pending) return;
+			this.pendingWebStoreCalls.delete(requestId);
+			if (typeof data.error === 'string' && data.error) {
+				pending.resolve({ error: data.error, result: data.result });
+			} else {
+				pending.resolve({ value: data.value });
+			}
+			return;
+		}
+		if (customKind === 'WEBSTORE_EVENT') {
+			const eventName = typeof data.event === 'string' ? data.event : '';
+			const listeners = this.webStoreEventListeners.get(eventName);
+			if (listeners && listeners.size > 0) {
+				for (const fn of Array.from(listeners)) {
+					try {
+						fn(data.detail);
+					} catch {
+						// Ignore guest listener errors.
+					}
+				}
+				this.flushMutations();
+			}
+			return;
+		}
 		if (customKind === 'FETCH_RESOURCE_RESULT') {
 			const requestId = Number(data.requestId);
 			const pending = this.pendingResourceFetches.get(requestId);
@@ -3081,6 +3266,30 @@ export class VdomWorkerRuntime {
 						new VirtualEvent('load', { bubbles: false, cancelable: false }),
 					);
 				}
+			}
+			return;
+		}
+		if (isWidgetBridgeEnvelope(data)) {
+			if (data.kind === WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE) {
+				const res = this.widgetRelay?.receiveFramePostMessage(
+					data,
+					this.origin,
+				);
+				if (res?.deliver && this.domBridge) {
+					const source =
+						data.direction === 'parent-to-child'
+							? (this.domBridge.getParentWindowProxy?.() ?? null)
+							: (this.domBridge.getIFrameContentWindowById?.(data.nodeId) ??
+								null);
+					this.domBridge.dispatchMessage(
+						res.data,
+						res.origin,
+						source,
+						res.ports,
+					);
+				}
+			} else {
+				this.widgetRelay?.handlePortEnvelope(data);
 			}
 			return;
 		}
@@ -3806,9 +4015,65 @@ export class VdomWorkerRuntime {
 				);
 			},
 			onPostMessage: (data, targetOrigin) => {
-				const sent = this.postToPeer('host', data, targetOrigin || '*');
+				const resolvedTargetOrigin = targetOrigin || '*';
+				if (!this.isChildFrame && !this.disposed) {
+					this.send(
+						WIRE_OP.CUSTOM,
+						{
+							kind: 'FRAME_MESSAGE',
+							type: 'FRAME_MESSAGE',
+							tabId: this.tabId,
+							data,
+							targetOrigin: resolvedTargetOrigin,
+						},
+						'STOMP_FRAME_MESSAGE',
+					);
+				}
+				const sent = this.postToPeer('host', data, resolvedTargetOrigin);
 				if (!sent && this.domBridge) {
 					this.domBridge.dispatchMessage(data, this.origin);
+				}
+			},
+			isChildFrame: this.isChildFrame,
+			parentOrigin: this.parentOrigin,
+			onIFramePostMessage: (
+				nodeId,
+				message,
+				targetOriginOrOptions,
+				transfer,
+			) => {
+				const entry = this.iframeNodes.get(nodeId);
+				if (!entry?.emitted || !this.widgetRelay) return false;
+				this.widgetRelay.sendFramePostMessage({
+					direction: 'parent-to-child',
+					nodeId,
+					message,
+					sourceOrigin: this.origin,
+					targetOriginOrOptions,
+					transfer,
+				});
+				return true;
+			},
+			onParentPostMessage: (message, targetOriginOrOptions, transfer) => {
+				if (!this.isChildFrame || !this.widgetRelay) return;
+				this.widgetRelay.sendFramePostMessage({
+					direction: 'child-to-parent',
+					nodeId: this.childFrameNodeId,
+					message,
+					sourceOrigin: this.origin,
+					targetOriginOrOptions,
+					transfer,
+				});
+			},
+			createChildRealm: (_childUrl, childOrigin) => {
+				try {
+					return new StompRealm({
+						id: `${this.tabId}:iframe-realm:${++this.childRealmSeq}`,
+						origin: childOrigin || this.origin,
+						allowSloppyScripts: true,
+					});
+				} catch {
+					return null;
 				}
 			},
 			onDialog: handleSyncDialog,
@@ -3848,7 +4113,626 @@ export class VdomWorkerRuntime {
 					event: VirtualEvent,
 				) => boolean;
 			}
+			this.installMatchMedia(g);
+			this.installAdoptedStyleSheetsBridge(g);
+			this.installLinkRelListSupportsPatch();
+			if (this.origin === CHROME_WEB_STORE_ORIGIN) {
+				this.installWebStoreApi(g);
+			}
+			if (this.frameBridge) {
+				const bridgeName = this.frameBridge;
+				const bridgeFn = (payload: unknown): void => {
+					if (this.disposed) return;
+					this.send(
+						WIRE_OP.CUSTOM,
+						{
+							kind: 'FRAME_MESSAGE',
+							type: 'FRAME_MESSAGE',
+							tabId: this.tabId,
+							data: payload,
+						},
+						'STOMP_FRAME_MESSAGE',
+					);
+				};
+				Object.defineProperty(g, bridgeName, {
+					value: bridgeFn,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
+			}
 		});
+		if (this.lastViewportWidth > 0 && this.lastViewportHeight > 0) {
+			this.domBridge?.setViewport(
+				this.lastViewportWidth,
+				this.lastViewportHeight,
+				this.lastViewportDpr,
+			);
+		}
+	}
+
+	private callWebStoreApi(
+		area: 'webstorePrivate' | 'management',
+		call: string,
+		args: unknown[],
+	): Promise<{ value?: unknown; error?: string; result?: unknown }> {
+		if (this.disposed) {
+			return Promise.resolve({ error: 'Context disposed' });
+		}
+		const requestId = this.nextResourceReqId++;
+		return new Promise((resolve, reject) => {
+			this.pendingWebStoreCalls.set(requestId, { resolve, reject });
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'WEBSTORE_API',
+					type: 'WEBSTORE_API',
+					tabId: this.tabId,
+					requestId,
+					area,
+					call,
+					args,
+				},
+				'STOMP_WEBSTORE_API',
+			);
+		});
+	}
+
+	private parseMediaLengthPx(raw: string): number | null {
+		const m = /^(-?\d+(?:\.\d+)?)(px|em|rem)?$/i.exec(raw.trim());
+		if (!m) return null;
+		const num = Number.parseFloat(m[1]);
+		if (!Number.isFinite(num)) return null;
+		const unit = (m[2] ?? 'px').toLowerCase();
+		if (unit === 'em' || unit === 'rem') return num * 16;
+		return num;
+	}
+
+	private evaluateMediaQuery(query: string): boolean {
+		const width = this.lastViewportWidth > 0 ? this.lastViewportWidth : 1280;
+		const height = this.lastViewportHeight > 0 ? this.lastViewportHeight : 720;
+		const dpr = this.lastViewportDpr > 0 ? this.lastViewportDpr : 1;
+		const q = String(query ?? '')
+			.trim()
+			.toLowerCase();
+		if (!q || q === 'all') return true;
+		const parts = q.split(',');
+		for (const rawPart of parts) {
+			const part = rawPart.trim();
+			if (!part) continue;
+			const negated = part.startsWith('not ');
+			const body = negated
+				? part.slice(4).trim()
+				: part.replace(/^only\s+/, '');
+			const clauses = body.split(/\s+and\s+/);
+			let ok = true;
+			for (const rawClause of clauses) {
+				const c = rawClause.trim();
+				if (!c || c === 'all' || c === 'screen') continue;
+				if (c === 'print') {
+					ok = false;
+					continue;
+				}
+				// Media Queries Level 4 range syntax: e.g. (width >= 768px) or (600px <= width <= 1200px)
+				const rangeMatch =
+					/^\(\s*(width|height)\s*(<=|>=|<|>|=)\s*([^)]+)\s*\)$/.exec(c);
+				if (rangeMatch) {
+					const metric = rangeMatch[1] === 'width' ? width : height;
+					const op = rangeMatch[2];
+					const px = this.parseMediaLengthPx(rangeMatch[3]);
+					if (px === null) {
+						ok = false;
+					} else if (op === '<=' && !(metric <= px)) {
+						ok = false;
+					} else if (op === '>=' && !(metric >= px)) {
+						ok = false;
+					} else if (op === '<' && !(metric < px)) {
+						ok = false;
+					} else if (op === '>' && !(metric > px)) {
+						ok = false;
+					} else if (op === '=' && !(metric === px)) {
+						ok = false;
+					}
+					continue;
+				}
+				const feat = /^\(\s*([a-z-]+)\s*:\s*([^)]+)\s*\)$/.exec(c);
+				if (!feat) {
+					// Boolean feature syntax like `(hover)` or `(color)`
+					const boolFeat = /^\(\s*([a-z-]+)\s*\)$/.exec(c);
+					if (boolFeat) {
+						const fname = boolFeat[1];
+						if (
+							fname === 'color' ||
+							fname === 'hover' ||
+							fname === 'any-hover' ||
+							fname === 'pointer' ||
+							fname === 'any-pointer'
+						) {
+							continue;
+						}
+					}
+					ok = false;
+					continue;
+				}
+				const name = feat[1];
+				const val = feat[2].trim();
+				if (name === 'min-width') {
+					const px = this.parseMediaLengthPx(val);
+					if (px === null || width < px) ok = false;
+				} else if (name === 'max-width') {
+					const px = this.parseMediaLengthPx(val);
+					if (px === null || width > px) ok = false;
+				} else if (name === 'width') {
+					const px = this.parseMediaLengthPx(val);
+					if (px === null || width !== px) ok = false;
+				} else if (name === 'min-height') {
+					const px = this.parseMediaLengthPx(val);
+					if (px === null || height < px) ok = false;
+				} else if (name === 'max-height') {
+					const px = this.parseMediaLengthPx(val);
+					if (px === null || height > px) ok = false;
+				} else if (name === 'height') {
+					const px = this.parseMediaLengthPx(val);
+					if (px === null || height !== px) ok = false;
+				} else if (name === 'prefers-color-scheme') {
+					if (val !== this.hostColorScheme) ok = false;
+				} else if (name === 'prefers-reduced-motion') {
+					if (val !== this.hostReducedMotion) ok = false;
+				} else if (name === 'forced-colors') {
+					if (val !== this.hostForcedColors) ok = false;
+				} else if (name === 'prefers-contrast') {
+					if (val !== 'no-preference') ok = false;
+				} else if (name === 'inverted-colors') {
+					if (val !== 'none') ok = false;
+				} else if (name === 'pointer' || name === 'any-pointer') {
+					if (val !== 'fine') ok = false;
+				} else if (name === 'hover' || name === 'any-hover') {
+					if (val !== 'hover') ok = false;
+				} else if (name === 'orientation') {
+					const actual = width >= height ? 'landscape' : 'portrait';
+					if (val !== actual) ok = false;
+				} else if (name === 'color-gamut') {
+					if (val !== 'srgb') ok = false;
+				} else if (name === 'display-mode') {
+					if (val !== 'browser') ok = false;
+				} else if (name === 'min-resolution' || name === 'max-resolution') {
+					const rm = /^(\d+(?:\.\d+)?)(dppx|x|dpi)$/.exec(val);
+					if (!rm) {
+						ok = false;
+					} else {
+						const rawNum = Number.parseFloat(rm[1]);
+						const targetDpr = rm[2] === 'dpi' ? rawNum / 96 : rawNum;
+						if (name === 'min-resolution' && dpr < targetDpr) ok = false;
+						if (name === 'max-resolution' && dpr > targetDpr) ok = false;
+					}
+				} else {
+					ok = false;
+				}
+			}
+			if (negated ? !ok : ok) return true;
+		}
+		return false;
+	}
+
+	private installMatchMedia(g: Record<string, unknown>): void {
+		const evaluate = (q: string) => this.evaluateMediaQuery(q);
+		const matchMediaFn = (query: string) => {
+			const media = String(query ?? '');
+			const listeners = new Set<(ev: unknown) => void>();
+			const mql: Record<string, unknown> = {
+				media,
+				get matches() {
+					return evaluate(media);
+				},
+				onchange: null as ((ev: unknown) => void) | null,
+				addEventListener: (type: string, fn: unknown) => {
+					if (type === 'change' && typeof fn === 'function') {
+						listeners.add(fn as (ev: unknown) => void);
+					}
+				},
+				removeEventListener: (type: string, fn: unknown) => {
+					if (type === 'change' && typeof fn === 'function') {
+						listeners.delete(fn as (ev: unknown) => void);
+					}
+				},
+				addListener: (fn: unknown) => {
+					if (typeof fn === 'function') {
+						listeners.add(fn as (ev: unknown) => void);
+					}
+				},
+				removeListener: (fn: unknown) => {
+					if (typeof fn === 'function') {
+						listeners.delete(fn as (ev: unknown) => void);
+					}
+				},
+				dispatchEvent: (ev: unknown) => {
+					if (typeof mql.onchange === 'function') {
+						try {
+							(mql.onchange as (e: unknown) => void)(ev);
+						} catch {
+							// ignore listener errors
+						}
+					}
+					for (const fn of listeners) {
+						try {
+							fn(ev);
+						} catch {
+							// ignore listener errors
+						}
+					}
+					return true;
+				},
+			};
+			return mql;
+		};
+		g.matchMedia = matchMediaFn;
+	}
+
+	private extractConstructedSheetCss(sheet: unknown): string {
+		if (!sheet || typeof sheet !== 'object') return '';
+		const s = sheet as {
+			disabled?: boolean;
+			cssRules?: ArrayLike<{ cssText?: string }>;
+		};
+		if (s.disabled) return '';
+		const rules = s.cssRules;
+		if (!rules || typeof rules.length !== 'number') return '';
+		const parts: string[] = [];
+		for (let i = 0; i < rules.length; i++) {
+			const text = rules[i]?.cssText;
+			if (typeof text === 'string' && text) parts.push(text);
+		}
+		return parts.join('\n');
+	}
+
+	private syncSingleAdoptedSheet(sheet: object): void {
+		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
+		const currentList = this.doc.adoptedStyleSheets;
+		if (!Array.isArray(currentList) || !currentList.includes(sheet)) return;
+		const css = this.extractConstructedSheetCss(sheet);
+		const prevText = this.adoptedSheetTexts.get(sheet);
+		if (prevText === css) return;
+		const prevSheetId = this.adoptedSheetIds.get(sheet);
+		if (!css.trim()) {
+			if (prevSheetId !== undefined) {
+				this.styleEngine.removeStylesheet(prevSheetId);
+				this.adoptedSheetIds.delete(sheet);
+				this.adoptedSheetTexts.set(sheet, '');
+				this.pushMutation({
+					op: MUTATION_OP.SET_SHEET,
+					sheetId: prevSheetId,
+					cssText: '',
+				});
+			}
+			return;
+		}
+		if (prevSheetId !== undefined) {
+			this.styleEngine.removeStylesheet(prevSheetId);
+			this.pushMutation({
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: prevSheetId,
+				cssText: '',
+			});
+		}
+		const { sheetId } = this.styleEngine.addStylesheet(css, {
+			baseUrl: this.url,
+			namespaceCustomProps: true,
+			scopeViewportUnits: true,
+		});
+		this.adoptedSheetIds.set(sheet, sheetId);
+		this.adoptedSheetTexts.set(sheet, css);
+		this.pushMutation({
+			op: MUTATION_OP.SET_SHEET,
+			sheetId,
+			cssText: css,
+		});
+	}
+
+	private syncAdoptedStyleSheets(): void {
+		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
+		const current = Array.isArray(this.doc.adoptedStyleSheets)
+			? this.doc.adoptedStyleSheets
+			: [];
+		const activeSet = new Set<object>();
+		for (let i = 0; i < current.length; i++) {
+			const item = current[i];
+			if (item && typeof item === 'object') activeSet.add(item);
+		}
+		for (const [sheet, sheetId] of Array.from(this.adoptedSheetIds.entries())) {
+			if (!activeSet.has(sheet)) {
+				this.styleEngine.removeStylesheet(sheetId);
+				this.adoptedSheetIds.delete(sheet);
+				this.adoptedSheetTexts.delete(sheet);
+				this.pushMutation({
+					op: MUTATION_OP.SET_SHEET,
+					sheetId,
+					cssText: '',
+				});
+			}
+		}
+		for (const sheet of activeSet) {
+			this.syncSingleAdoptedSheet(sheet);
+		}
+	}
+
+	private installAdoptedStyleSheetsBridge(g: Record<string, unknown>): void {
+		const doc = this.doc;
+		if (!doc) return;
+		let adoptedList: unknown[] = Array.isArray(doc.adoptedStyleSheets)
+			? [...doc.adoptedStyleSheets]
+			: [];
+		Object.defineProperty(doc, 'adoptedStyleSheets', {
+			configurable: true,
+			enumerable: true,
+			get: () => adoptedList,
+			set: (value: unknown) => {
+				adoptedList = Array.isArray(value) ? [...value] : [];
+				this.syncAdoptedStyleSheets();
+			},
+		});
+
+		const BaseCtor = g.CSSStyleSheet as
+			(new (...args: unknown[]) => Record<string, unknown>) | undefined;
+		if (typeof BaseCtor !== 'function') return;
+		const onSheetMutated = (sheet: object) => {
+			this.syncSingleAdoptedSheet(sheet);
+		};
+		const WrappedCSSStyleSheet = new Proxy(BaseCtor, {
+			construct(target, args, newTarget) {
+				const inst = Reflect.construct(target, args, newTarget) as Record<
+					string,
+					unknown
+				>;
+				for (const methodName of [
+					'replaceSync',
+					'insertRule',
+					'deleteRule',
+					'addRule',
+					'removeRule',
+				]) {
+					const orig = inst[methodName];
+					if (typeof orig === 'function') {
+						inst[methodName] = (...mArgs: unknown[]) => {
+							const res = (orig as (...a: unknown[]) => unknown).apply(
+								inst,
+								mArgs,
+							);
+							onSheetMutated(inst);
+							return res;
+						};
+					}
+				}
+				const origReplace = inst.replace;
+				if (typeof origReplace === 'function') {
+					inst.replace = (...mArgs: unknown[]) => {
+						const res = (origReplace as (...a: unknown[]) => unknown).apply(
+							inst,
+							mArgs,
+						);
+						if (res && typeof (res as Promise<unknown>).then === 'function') {
+							return (res as Promise<unknown>).then((v) => {
+								onSheetMutated(inst);
+								return v;
+							});
+						}
+						onSheetMutated(inst);
+						return res;
+					};
+				}
+				return inst;
+			},
+		});
+		g.CSSStyleSheet = WrappedCSSStyleSheet;
+	}
+
+	private installLinkRelListSupportsPatch(): void {
+		// Handled natively in VirtualAttributeTokenList.supports() for rel attributes.
+	}
+
+	private installWebStoreApi(g: Record<string, unknown>): void {
+		const runtimeObj: Record<string, unknown> =
+			g.chrome &&
+			typeof g.chrome === 'object' &&
+			(g.chrome as Record<string, unknown>).runtime &&
+			typeof (g.chrome as Record<string, unknown>).runtime === 'object'
+				? ((g.chrome as Record<string, unknown>).runtime as Record<
+						string,
+						unknown
+					>)
+				: {};
+		const chromeObj: Record<string, unknown> =
+			g.chrome && typeof g.chrome === 'object'
+				? (g.chrome as Record<string, unknown>)
+				: {};
+		chromeObj.runtime = runtimeObj;
+
+		const makeMethod = (
+			area: 'webstorePrivate' | 'management',
+			call: string,
+		) => {
+			return (...rawArgs: unknown[]): Promise<unknown> | undefined => {
+				let cb: ((...cbArgs: unknown[]) => void) | null = null;
+				const args = rawArgs.slice();
+				if (args.length > 0 && typeof args[args.length - 1] === 'function') {
+					cb = args.pop() as (...cbArgs: unknown[]) => void;
+				}
+				const promise = this.callWebStoreApi(area, call, args).then((ans) => {
+					if (ans.error) {
+						runtimeObj.lastError = { message: ans.error };
+						if (cb) {
+							try {
+								if (ans.result !== undefined) {
+									cb(ans.result);
+								} else {
+									cb();
+								}
+							} finally {
+								delete runtimeObj.lastError;
+							}
+							return undefined;
+						}
+						delete runtimeObj.lastError;
+						throw new Error(ans.error);
+					}
+					delete runtimeObj.lastError;
+					if (cb) {
+						cb(ans.value);
+						return undefined;
+					}
+					return ans.value;
+				});
+				return cb ? undefined : promise;
+			};
+		};
+
+		const makeEvent = (name: string) => {
+			let set = this.webStoreEventListeners.get(name);
+			if (!set) {
+				set = new Set();
+				this.webStoreEventListeners.set(name, set);
+			}
+			const listeners = set;
+			return {
+				addListener(fn: (arg: unknown) => void): void {
+					if (typeof fn === 'function') listeners.add(fn);
+				},
+				removeListener(fn: (arg: unknown) => void): void {
+					listeners.delete(fn);
+				},
+				hasListener(fn: (arg: unknown) => void): boolean {
+					return listeners.has(fn);
+				},
+				hasListeners(): boolean {
+					return listeners.size > 0;
+				},
+			};
+		};
+
+		const webstorePrivate: Record<string, unknown> = {
+			ExtensionInstallStatus: {
+				BLACKLISTED: 'blacklisted',
+				BLOCKED_BY_POLICY: 'blocked_by_policy',
+				CAN_REQUEST: 'can_request',
+				CORRUPTED: 'corrupted',
+				CUSTODIAN_APPROVAL_REQUIRED: 'custodian_approval_required',
+				CUSTODIAN_APPROVAL_REQUIRED_FOR_INSTALLATION:
+					'custodian_approval_required_for_installation',
+				DEPRECATED_MANIFEST_VERSION: 'deprecated_manifest_version',
+				DISABLED: 'disabled',
+				ENABLED: 'enabled',
+				FORCE_INSTALLED: 'force_installed',
+				INSTALLABLE: 'installable',
+				REQUEST_PENDING: 'request_pending',
+				TERMINATED: 'terminated',
+			},
+			MV2DeprecationStatus: {
+				HARD_DISABLE: 'hard_disable',
+				INACTIVE: 'inactive',
+				SOFT_DISABLE: 'soft_disable',
+				WARNING: 'warning',
+			},
+			PromotionType: {
+				CHROME_ENTERPRISE_CORE: 'CHROME_ENTERPRISE_CORE',
+				CHROME_ENTERPRISE_PREMIUM: 'CHROME_ENTERPRISE_PREMIUM',
+				PROMOTION_TYPE_UNSPECIFIED: 'PROMOTION_TYPE_UNSPECIFIED',
+			},
+			Result: {
+				ALREADY_INSTALLED: 'already_installed',
+				BLACKLISTED: 'blacklisted',
+				BLOCKED_BY_POLICY: 'blocked_by_policy',
+				BLOCKED_FOR_CHILD_ACCOUNT: 'blocked_for_child_account',
+				EMPTY_STRING: '',
+				FEATURE_DISABLED: 'feature_disabled',
+				ICON_ERROR: 'icon_error',
+				INSTALL_ERROR: 'install_error',
+				INSTALL_IN_PROGRESS: 'install_in_progress',
+				INVALID_ICON_URL: 'invalid_icon_url',
+				INVALID_ID: 'invalid_id',
+				LAUNCH_IN_PROGRESS: 'launch_in_progress',
+				MANIFEST_ERROR: 'manifest_error',
+				MISSING_DEPENDENCIES: 'missing_dependencies',
+				SUCCESS: 'success',
+				UNKNOWN_ERROR: 'unknown_error',
+				UNSUPPORTED_EXTENSION_TYPE: 'unsupported_extension_type',
+				USER_CANCELLED: 'user_cancelled',
+				USER_GESTURE_REQUIRED: 'user_gesture_required',
+			},
+			WebGlStatus: {
+				WEBGL_ALLOWED: 'webgl_allowed',
+				WEBGL_BLOCKED: 'webgl_blocked',
+			},
+		};
+		for (const call of [
+			'beginInstallWithManifest3',
+			'completeInstall',
+			'enableAppLauncher',
+			'getBrowserLogin',
+			'getExtensionStatus',
+			'getFullChromeVersion',
+			'getIsLauncherEnabled',
+			'getMV2DeprecationStatus',
+			'getReferrerChain',
+			'getStoreLogin',
+			'getWebGLStatus',
+			'install',
+			'isInIncognitoMode',
+			'isPendingCustodianApproval',
+			'logEnterprisePromoShown',
+			'onEnterprisePromoClick',
+			'setStoreLogin',
+			'shouldShowEnterprisePromotionBanner',
+		]) {
+			webstorePrivate[call] = makeMethod('webstorePrivate', call);
+		}
+
+		const management: Record<string, unknown> = {
+			ExtensionDisabledReason: {
+				PERMISSIONS_INCREASE: 'permissions_increase',
+				UNKNOWN: 'unknown',
+			},
+			ExtensionInstallType: {
+				ADMIN: 'admin',
+				DEVELOPMENT: 'development',
+				NORMAL: 'normal',
+				OTHER: 'other',
+				SIDELOAD: 'sideload',
+			},
+			ExtensionType: {
+				EXTENSION: 'extension',
+				HOSTED_APP: 'hosted_app',
+				LEGACY_PACKAGED_APP: 'legacy_packaged_app',
+				LOGIN_SCREEN_EXTENSION: 'login_screen_extension',
+				PACKAGED_APP: 'packaged_app',
+				THEME: 'theme',
+			},
+			LaunchType: {
+				OPEN_AS_FULL_SCREEN: 'OPEN_FULL_SCREEN',
+				OPEN_AS_PINNED_TAB: 'OPEN_AS_PINNED_TAB',
+				OPEN_AS_REGULAR_TAB: 'OPEN_AS_REGULAR_TAB',
+				OPEN_AS_WINDOW: 'OPEN_AS_WINDOW',
+			},
+			onInstalled: makeEvent('onInstalled'),
+			onUninstalled: makeEvent('onUninstalled'),
+			onEnabled: makeEvent('onEnabled'),
+			onDisabled: makeEvent('onDisabled'),
+		};
+		for (const call of [
+			'createAppShortcut',
+			'generateAppForLink',
+			'get',
+			'getAll',
+			'getPermissionWarningsById',
+			'launchApp',
+			'setEnabled',
+			'setLaunchType',
+			'uninstall',
+		]) {
+			management[call] = makeMethod('management', call);
+		}
+
+		chromeObj.webstorePrivate = webstorePrivate;
+		chromeObj.management = management;
+		g.chrome = chromeObj;
 	}
 
 	private handleInit(msg: VdomWorkerInitMessage): void {
@@ -3866,6 +4750,40 @@ export class VdomWorkerRuntime {
 		if (typeof msg.hasOpener === 'boolean') {
 			this.hasOpener = msg.hasOpener;
 		}
+		this.isChildFrame = Boolean(msg.isChildFrame);
+		this.parentOrigin =
+			typeof msg.parentOrigin === 'string' ? msg.parentOrigin : '';
+		this.childFrameNodeId =
+			typeof msg.childFrameNodeId === 'number' &&
+			Number.isFinite(msg.childFrameNodeId)
+				? msg.childFrameNodeId
+				: 0;
+		this.frameBridge =
+			typeof msg.frameBridge === 'string' ? msg.frameBridge : '';
+		this.widgetRelay?.dispose();
+		this.widgetRelay = new WidgetPostMessageRelay({
+			ownerId: this.tabId,
+			sendEnvelope: (envelope) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{ ...envelope, tabId: this.tabId },
+					'STOMP_WIDGET_BRIDGE',
+				);
+			},
+		});
+		this.hostColorScheme =
+			msg.colorScheme === 'dark' || msg.colorScheme === 'light'
+				? msg.colorScheme
+				: 'light';
+		this.hostReducedMotion =
+			msg.reducedMotion === 'reduce' || msg.reducedMotion === 'no-preference'
+				? msg.reducedMotion
+				: 'no-preference';
+		this.hostForcedColors =
+			msg.forcedColors === 'active' || msg.forcedColors === 'none'
+				? msg.forcedColors
+				: 'none';
 		this.hostMeta = {
 			...(msg.userAgent !== undefined ? { userAgent: msg.userAgent } : {}),
 			...(msg.language !== undefined ? { language: msg.language } : {}),
@@ -3897,7 +4815,9 @@ export class VdomWorkerRuntime {
 			: new MutationRing({ useSharedArrayBuffer: false });
 
 		this.doc = new VirtualDocument({ url: this.url });
-		this.styleEngine = new ScopedStyleEngine(this.instanceId);
+		this.styleEngine = new ScopedStyleEngine(this.instanceId, {
+			colorScheme: this.hostColorScheme,
+		});
 		this.geometryCache = new LayoutGeometryCache({
 			useSharedArrayBuffer: false,
 		});
@@ -3974,13 +4894,22 @@ export class VdomWorkerRuntime {
 			this.initialCookies = msg.initialCookies;
 		}
 		this.iframeNodes.clear();
+		this.emittedShadowRoots.clear();
 		this.styleSheetIds.clear();
+		this.adoptedSheetIds.clear();
+		this.adoptedSheetTexts.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,
 			PreloadedBlockingScript
 		>();
+		this.preloadedResources.clear();
+		for (const pending of this.pendingWebStoreCalls.values()) {
+			pending.reject(new Error('VdomWorkerRuntime navigated'));
+		}
+		this.pendingWebStoreCalls.clear();
+		this.webStoreEventListeners.clear();
 		this.importMap = { imports: {}, scopes: {} };
 		this.moduleCache.clear();
 		this.modulePending.clear();
@@ -4056,7 +4985,32 @@ export class VdomWorkerRuntime {
 			allowSloppyScripts,
 		});
 		this.bindRealmDomBridge();
-		this.loadHtmlInternal(msg.html);
+		try {
+			this.loadHtmlInternal(msg.html);
+		} catch (err) {
+			this.reportGuestScriptError(err, this.url);
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'RENDER_GATE',
+					type: 'RENDER_GATE',
+					tabId: this.tabId,
+					blocked: false,
+				},
+				'STOMP_RENDER_GATE',
+			);
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'LOAD_STATE',
+					type: 'LOAD_STATE',
+					tabId: this.tabId,
+					loading: false,
+				},
+				'STOMP_LOAD_STATE',
+			);
+		}
 	}
 
 	private loadHtmlInternal(html: string): void {
@@ -4087,8 +5041,9 @@ export class VdomWorkerRuntime {
 			this.emitTitleChange(this.doc.title);
 		}
 
-		// Load external <link rel="stylesheet" href="..."> elements and gate first
-		// paint until the initial stylesheet batch finishes (avoiding FOUC/icon flash).
+		// Preload scanner pass: kick off parallel fetches for <link rel="stylesheet">,
+		// <link rel="preload" as="script"|"style">, <link rel="modulepreload">, and
+		// inline <style> @import rules before executing any scripts.
 		const links = this.doc.getElementsByTagName('link');
 		const blockingSheetPromises: Promise<void>[] = [];
 		for (let i = 0; i < links.length; i++) {
@@ -4098,6 +5053,63 @@ export class VdomWorkerRuntime {
 				const media = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
 				if (media !== 'print') {
 					blockingSheetPromises.push(sheetPromise);
+				}
+				continue;
+			}
+			const preloadKind = getPreloadLinkKind(linkEl);
+			if (preloadKind) {
+				const href = (linkEl.getAttribute('href') ?? '').trim();
+				if (href) {
+					const resolvedUrl = resolveUrlAgainst(href, this.url);
+					void this.preloadResource(resolvedUrl, preloadKind);
+				}
+			}
+		}
+
+		// Resolve @import rules inside parser-inserted <style> elements asynchronously.
+		const styleEls = this.doc.getElementsByTagName('style');
+		for (let i = 0; i < styleEls.length; i++) {
+			const styleEl = styleEls[i];
+			const rawCss = styleEl.textContent;
+			if (rawCss && rawCss.includes('@import')) {
+				const styleSheetId = this.styleSheetIds.get(styleEl.nodeId);
+				if (styleSheetId !== undefined) {
+					void this.resolveCssImports(
+						rawCss,
+						this.url,
+						generation,
+						new Set([this.url]),
+						0,
+					).then((resolvedCss) => {
+						if (
+							this.disposed ||
+							generation !== this.loadGeneration ||
+							!this.styleEngine ||
+							!this.mutationRing ||
+							resolvedCss === rawCss
+						) {
+							return;
+						}
+						this.styleEngine.removeStylesheet(styleSheetId);
+						const { sheetId } = this.styleEngine.addStylesheet(resolvedCss, {
+							baseUrl: this.url,
+							namespaceCustomProps: true,
+							scopeViewportUnits: true,
+						});
+						this.styleSheetIds.set(styleEl.nodeId, sheetId);
+						this.pushMutation({
+							op: MUTATION_OP.SET_SHEET,
+							sheetId: styleSheetId,
+							cssText: '',
+						});
+						const safeBase = this.url.replace(/\*\//g, '%2A/');
+						this.pushMutation({
+							op: MUTATION_OP.SET_SHEET,
+							sheetId,
+							cssText: `/*@stomp-base:${safeBase}*/\n${resolvedCss}`,
+						});
+						this.flushMutations();
+					});
 				}
 			}
 		}
@@ -4114,7 +5126,15 @@ export class VdomWorkerRuntime {
 				'STOMP_RENDER_GATE',
 			);
 			this.flushMutations();
-			void Promise.all(blockingSheetPromises).then(() => {
+			let gateTimer: ReturnType<typeof setTimeout> | null = null;
+			const gateTimeout = new Promise<void>((resolve) => {
+				gateTimer = setTimeout(resolve, 850);
+			});
+			void Promise.race([
+				Promise.allSettled(blockingSheetPromises).then(() => undefined),
+				gateTimeout,
+			]).then(() => {
+				if (gateTimer !== null) clearTimeout(gateTimer);
 				if (this.disposed || generation !== this.loadGeneration) return;
 				this.flushMutations();
 				this.send(
@@ -4170,9 +5190,9 @@ export class VdomWorkerRuntime {
 				} else if (srcAttr) {
 					this.executedScripts.add(scriptEl);
 					const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-					const codePromise = this.loadResource(resolvedUrl, {
-						kind: 'script',
-					}).catch(() => '__STOMP_LOAD_ERROR__');
+					const codePromise = this.preloadResource(resolvedUrl, 'script').then(
+						(res) => (res.ok ? res.code : '__STOMP_LOAD_ERROR__'),
+					);
 					deferredQueue.push({
 						el: scriptEl,
 						kind: 'module',
@@ -4234,9 +5254,9 @@ export class VdomWorkerRuntime {
 			if (srcAttr && scriptEl.hasAttribute('defer')) {
 				this.executedScripts.add(scriptEl);
 				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-				const codePromise = this.loadResource(resolvedUrl, {
-					kind: 'script',
-				}).catch(() => '__STOMP_LOAD_ERROR__');
+				const codePromise = this.preloadResource(resolvedUrl, 'script').then(
+					(res) => (res.ok ? res.code : '__STOMP_LOAD_ERROR__'),
+				);
 				deferredQueue.push({
 					el: scriptEl,
 					kind: 'classic',
@@ -4601,11 +5621,95 @@ export class VdomWorkerRuntime {
 		}
 	}
 
-	private startPreloadScript(url: string): Promise<PreloadedScriptResult> {
-		return this.loadResource(url, { kind: 'script' }).then(
+	private preloadResource(
+		url: string,
+		kind: 'script' | 'stylesheet',
+	): Promise<PreloadedScriptResult> {
+		const key = `${kind}\0${url}`;
+		const existing = this.preloadedResources.get(key);
+		if (existing) return existing;
+		const pending = this.loadResource(url, { kind }).then(
 			(code) => ({ ok: true as const, code }),
-			() => ({ ok: false as const }),
+			() => {
+				if (this.preloadedResources.get(key) === pending) {
+					this.preloadedResources.delete(key);
+				}
+				return { ok: false as const };
+			},
 		);
+		this.preloadedResources.set(key, pending);
+		return pending;
+	}
+
+	private startPreloadScript(url: string): Promise<PreloadedScriptResult> {
+		return this.preloadResource(url, 'script');
+	}
+
+	private async resolveCssImports(
+		cssText: string,
+		baseUrl: string,
+		generation: number,
+		visited: Set<string>,
+		depth: number,
+	): Promise<string> {
+		if (depth >= 4 || !cssText.includes('@import')) return cssText;
+		const matches: Array<{
+			full: string;
+			start: number;
+			end: number;
+			url: string;
+			media: string;
+		}> = [];
+		CSS_IMPORT_RULE_RE.lastIndex = 0;
+		let m: RegExpExecArray | null;
+		while ((m = CSS_IMPORT_RULE_RE.exec(cssText)) !== null) {
+			const rawHref = (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '').trim();
+			if (!rawHref) continue;
+			const resolved = resolveUrlAgainst(rawHref, baseUrl);
+			matches.push({
+				full: m[0],
+				start: m.index,
+				end: m.index + m[0].length,
+				url: resolved,
+				media: (m[6] ?? '').trim(),
+			});
+		}
+		if (matches.length === 0) return cssText;
+		const fetched = await Promise.all(
+			matches.map(async (entry) => {
+				if (visited.has(entry.url)) return '';
+				visited.add(entry.url);
+				const res = await this.preloadResource(entry.url, 'stylesheet');
+				if (
+					!res.ok ||
+					this.disposed ||
+					generation !== this.loadGeneration ||
+					!res.code.trim()
+				) {
+					return '';
+				}
+				const nested = await this.resolveCssImports(
+					res.code,
+					entry.url,
+					generation,
+					visited,
+					depth + 1,
+				);
+				const rewritten = rewriteRelativeCssUrls(nested, entry.url);
+				return entry.media
+					? `@media ${entry.media} {\n${rewritten}\n}`
+					: rewritten;
+			}),
+		);
+		let out = '';
+		let cursor = 0;
+		for (let i = 0; i < matches.length; i++) {
+			out += cssText.slice(cursor, matches[i].start);
+			out += fetched[i];
+			cursor = matches[i].end;
+		}
+		out += cssText.slice(cursor);
+		return out;
 	}
 
 	private async executeParsedScripts(
@@ -4901,8 +6005,8 @@ export class VdomWorkerRuntime {
 		if (this.loadedLinkUrls.get(linkEl.nodeId) === resolvedUrl) return null;
 		this.loadedLinkUrls.set(linkEl.nodeId, resolvedUrl);
 
-		return this.loadResource(resolvedUrl, { kind: 'stylesheet' }).then(
-			(cssText) => {
+		return this.preloadResource(resolvedUrl, 'stylesheet').then(
+			async (res) => {
 				if (
 					this.disposed ||
 					generation !== this.loadGeneration ||
@@ -4911,7 +6015,31 @@ export class VdomWorkerRuntime {
 				) {
 					return;
 				}
-				if (!cssText.trim()) return;
+				if (!res.ok) {
+					linkEl.dispatchEvent(
+						new VirtualEvent('error', { bubbles: false, cancelable: false }),
+					);
+					return;
+				}
+				const rawCssText = res.code;
+				if (!rawCssText.trim()) return;
+				const cssText = rawCssText.includes('@import')
+					? await this.resolveCssImports(
+							rawCssText,
+							resolvedUrl,
+							generation,
+							new Set([resolvedUrl]),
+							0,
+						)
+					: rawCssText;
+				if (
+					this.disposed ||
+					generation !== this.loadGeneration ||
+					!this.styleEngine ||
+					!this.mutationRing
+				) {
+					return;
+				}
 				const prevSheetId = this.styleSheetIds.get(linkEl.nodeId);
 				if (prevSheetId !== undefined) {
 					this.styleEngine.removeStylesheet(prevSheetId);
@@ -5599,6 +6727,7 @@ export class VdomWorkerRuntime {
 				});
 				break;
 			case 'append': {
+				this.ensureParentShadowRootEmitted(ev.parentId);
 				this.pushMutation({
 					op: MUTATION_OP.APPEND,
 					parentId: ev.parentId,
@@ -5608,6 +6737,7 @@ export class VdomWorkerRuntime {
 				break;
 			}
 			case 'insertBefore': {
+				this.ensureParentShadowRootEmitted(ev.parentId);
 				this.pushMutation({
 					op: MUTATION_OP.INSERT_BEFORE,
 					parentId: ev.parentId,
@@ -5627,6 +6757,7 @@ export class VdomWorkerRuntime {
 				if (removedIframe) {
 					if (removedIframe.emitted) {
 						removedIframe.emitted = false;
+						this.widgetRelay?.disposePeer('parent-to-child', ev.childId);
 						this.send(
 							WIRE_OP.CHILD_FRAME_REMOVE,
 							{ parentTabId: this.tabId, nodeId: ev.childId },
@@ -5696,9 +6827,53 @@ export class VdomWorkerRuntime {
 		this.walkInsertedSubtree(child);
 	}
 
+	private ensureShadowRootEmitted(sr: VirtualShadowRoot): void {
+		if (this.emittedShadowRoots.has(sr.nodeId)) return;
+		this.emittedShadowRoots.add(sr.nodeId);
+		this.pushMutation({
+			op: MUTATION_OP.CREATE_EL,
+			nodeId: sr.nodeId,
+			tagName: 'div',
+		});
+		this.pushMutation({
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: sr.nodeId,
+			name: 'style',
+			value: 'display: contents;',
+		});
+		if (sr.host && sr.host.nodeId > 0) {
+			this.pushMutation({
+				op: MUTATION_OP.APPEND,
+				parentId: sr.host.nodeId,
+				childId: sr.nodeId,
+			});
+		}
+	}
+
+	private ensureParentShadowRootEmitted(parentId: number): void {
+		const parentNode = this.doc?.getNodeById(parentId);
+		if (parentNode instanceof VirtualShadowRoot) {
+			this.ensureShadowRootEmitted(parentNode);
+		}
+	}
+
+	private isInsideNoscript(node: VirtualNode): boolean {
+		let cur: VirtualNode | null = node.parentNode;
+		while (cur) {
+			if (cur instanceof VirtualElement && cur.localName === 'noscript') {
+				return true;
+			}
+			cur = cur.parentNode;
+		}
+		return false;
+	}
+
 	private walkInsertedSubtree(node: VirtualNode): void {
 		if (node instanceof VirtualElement) {
 			if (node.localName === 'iframe') {
+				if (this.isInsideNoscript(node)) {
+					return;
+				}
 				let entry = this.iframeNodes.get(node.nodeId);
 				if (!entry) {
 					entry = { src: '', srcdoc: '', emitted: false };
@@ -5716,6 +6891,12 @@ export class VdomWorkerRuntime {
 					this.maybeExecuteDynamicScript(node);
 				} else if (node.localName === 'link') {
 					this.maybeLoadStylesheetLink(node, this.loadGeneration);
+				}
+			}
+			if (node._shadowRoot) {
+				this.ensureShadowRootEmitted(node._shadowRoot);
+				for (let i = 0; i < node._shadowRoot.childNodes.length; i++) {
+					this.walkInsertedSubtree(node._shadowRoot.childNodes[i]);
 				}
 			}
 		}
@@ -5840,13 +7021,24 @@ export class VdomWorkerRuntime {
 		this.pendingMutationCount = 0;
 		this.flushScheduled = false;
 		this.iframeNodes.clear();
+		this.emittedShadowRoots.clear();
+		this.widgetRelay?.dispose();
+		this.widgetRelay = null;
 		this.styleSheetIds.clear();
+		this.adoptedSheetIds.clear();
+		this.adoptedSheetTexts.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,
 			PreloadedBlockingScript
 		>();
+		this.preloadedResources.clear();
+		for (const pending of this.pendingWebStoreCalls.values()) {
+			pending.reject(new Error('VdomWorkerRuntime session ended'));
+		}
+		this.pendingWebStoreCalls.clear();
+		this.webStoreEventListeners.clear();
 		this.importMap = { imports: {}, scopes: {} };
 		this.moduleCache.clear();
 		this.modulePending.clear();

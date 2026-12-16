@@ -520,18 +520,63 @@ export class VirtualEventTarget {
 	}
 
 	/** @internal */
+	_eventHandlers: Map<
+		string,
+		((event: VirtualEvent) => unknown) | null
+	> | null = null;
+
+	/** @internal */
 	_clearListeners(): void {
 		this.listeners?.clear();
 		this.listeners = null;
+		this._eventHandlers?.clear();
+		this._eventHandlers = null;
+	}
+
+	/** @internal */
+	_setEventHandler(type: string, handler: unknown): void {
+		const self = resolveEventTarget(this);
+		if (!self) return;
+		const key = String(type).toLowerCase();
+		if (!self._eventHandlers) self._eventHandlers = new Map();
+		self._eventHandlers.set(
+			key,
+			typeof handler === 'function'
+				? (handler as (event: VirtualEvent) => unknown)
+				: null,
+		);
+	}
+
+	/** @internal */
+	_getEventHandler(type: string): ((event: VirtualEvent) => unknown) | null {
+		const self = resolveEventTarget(this);
+		if (!self) return null;
+		const key = String(type).toLowerCase();
+		if (self._eventHandlers?.has(key)) {
+			return self._eventHandlers.get(key) ?? null;
+		}
+		if (self instanceof VirtualElement) {
+			const raw = self.getAttribute(`on${key}`);
+			if (raw !== null) {
+				const compiled = compileInlineEventHandler(self, raw);
+				if (!self._eventHandlers) self._eventHandlers = new Map();
+				self._eventHandlers.set(key, compiled);
+				return compiled;
+			}
+		}
+		return null;
 	}
 
 	/** @internal */
 	_invokeListeners(event: VirtualEvent, phase: number): void {
-		if (!this.listeners) return;
-		const list = this.listeners.get(event.type);
-		if (!list || list.length === 0) return;
+		const list = this.listeners?.get(event.type);
+		const inlineHandler =
+			phase !== EVENT_PHASE.CAPTURING_PHASE
+				? this._getEventHandler(event.type)
+				: null;
+		if ((!list || list.length === 0) && !inlineHandler) return;
 
-		const snapshot = list.slice();
+		const snapshot = list ? list.slice() : [];
 		event._currentTargetRaw = this;
 		event.currentTarget = this._currentTargetOverride ?? this;
 		event.eventPhase = phase;
@@ -551,6 +596,15 @@ export class VirtualEventTarget {
 					entry.listener.call(event.currentTarget ?? this, event);
 				} else {
 					entry.listener.handleEvent(event);
+				}
+			}, getPageUrl);
+		}
+
+		if (inlineHandler && !event._immediatePropagationStopped) {
+			withScopedStackSanitizer(() => {
+				const result = inlineHandler.call(event.currentTarget ?? this, event);
+				if (result === false && event.type !== 'error') {
+					event.preventDefault();
 				}
 			}, getPageUrl);
 		}
@@ -1281,10 +1335,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	insertBefore<T extends VirtualNode>(
 		node: T,
-		referenceNode: VirtualNode | null,
+		referenceNode: VirtualNode | null | undefined = null,
 	): T {
 		this.assertSameDocument(node);
 		const doc = this._getOwningDocument();
+		referenceNode = referenceNode ?? null;
 
 		let refIndex = this._childNodes.length;
 		if (referenceNode !== null) {
@@ -1424,7 +1479,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (this.isConnected) {
 			const inLight = this._isInLightDocument();
 			doc._onSubtreeConnected(node);
-			if (inLight) {
+			const isShadowIframe =
+				!inLight &&
+				this instanceof VirtualShadowRoot &&
+				node instanceof VirtualElement &&
+				node.localName === 'iframe';
+			if (inLight || isShadowIframe) {
 				if (referenceNode) {
 					doc._emitMutation({
 						kind: 'insertBefore',
@@ -3109,6 +3169,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (prev === next) return;
 
 		this.attrs.set(key, next);
+		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
+			this._eventHandlers.delete(key.slice(2));
+		}
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, next);
 		}
@@ -3181,6 +3244,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (!this.attrs.has(key)) return;
 		const prev = this.attrs.get(key)!;
 		this.attrs.delete(key);
+		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
+			this._eventHandlers.delete(key.slice(2));
+		}
 
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, null);
@@ -3724,7 +3790,44 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				(g?.attrWidth !== undefined ||
 					g?.attrHeight !== undefined ||
 					(this.localName === 'canvas' && this.isConnected)));
-		if (!hasExplicit) return null;
+		if (!hasExplicit) {
+			if (
+				this.isConnected &&
+				(this.localName === 'html' || this.localName === 'body')
+			) {
+				const win = this.ownerDocument?._windowObject as
+					{ innerWidth?: number; innerHeight?: number } | null | undefined;
+				const vw =
+					typeof win?.innerWidth === 'number' && win.innerWidth > 0
+						? win.innerWidth
+						: 0;
+				const vh =
+					typeof win?.innerHeight === 'number' && win.innerHeight > 0
+						? win.innerHeight
+						: 0;
+				if (vw > 0 || vh > 0) {
+					return {
+						x: 0,
+						y: 0,
+						width: vw,
+						height: vh,
+						top: 0,
+						left: 0,
+						right: vw,
+						bottom: vh,
+						offsetWidth: vw,
+						offsetHeight: vh,
+						clientWidth: vw,
+						clientHeight: vh,
+						offsetTop: 0,
+						offsetLeft: 0,
+						scrollWidth: vw,
+						scrollHeight: vh,
+					};
+				}
+			}
+			return null;
+		}
 		return {
 			x: left,
 			y: top,
@@ -4556,6 +4659,16 @@ export class VirtualDocument extends VirtualNode {
 			this.promoteNodeToConnected(node._shadowRoot);
 			for (const shadowChild of node._shadowRoot._childNodes) {
 				this._onSubtreeConnected(shadowChild);
+				if (
+					shadowChild instanceof VirtualElement &&
+					shadowChild.localName === 'iframe'
+				) {
+					this._emitMutation({
+						kind: 'append',
+						parentId: node._shadowRoot.nodeId,
+						childId: shadowChild.nodeId,
+					});
+				}
 			}
 		}
 	}
@@ -5532,3 +5645,141 @@ export class VirtualHTMLFormControlsCollection implements Iterable<VirtualElemen
 		}
 	}
 }
+
+const GLOBAL_EVENT_HANDLER_TYPES = [
+	'abort',
+	'animationend',
+	'animationiteration',
+	'animationstart',
+	'auxclick',
+	'beforeinput',
+	'blur',
+	'cancel',
+	'canplay',
+	'canplaythrough',
+	'change',
+	'click',
+	'close',
+	'compositionend',
+	'compositionstart',
+	'compositionupdate',
+	'contextmenu',
+	'copy',
+	'cut',
+	'dblclick',
+	'drag',
+	'dragend',
+	'dragenter',
+	'dragleave',
+	'dragover',
+	'dragstart',
+	'drop',
+	'durationchange',
+	'emptied',
+	'ended',
+	'error',
+	'focus',
+	'focusin',
+	'focusout',
+	'gotpointercapture',
+	'input',
+	'invalid',
+	'keydown',
+	'keypress',
+	'keyup',
+	'load',
+	'loadeddata',
+	'loadedmetadata',
+	'lostpointercapture',
+	'mousedown',
+	'mouseenter',
+	'mouseleave',
+	'mousemove',
+	'mouseout',
+	'mouseover',
+	'mouseup',
+	'paste',
+	'pause',
+	'play',
+	'playing',
+	'pointercancel',
+	'pointerdown',
+	'pointerenter',
+	'pointerleave',
+	'pointermove',
+	'pointerout',
+	'pointerover',
+	'pointerup',
+	'progress',
+	'ratechange',
+	'reset',
+	'resize',
+	'scroll',
+	'seeked',
+	'seeking',
+	'select',
+	'stalled',
+	'submit',
+	'suspend',
+	'timeupdate',
+	'toggle',
+	'touchcancel',
+	'touchend',
+	'touchmove',
+	'touchstart',
+	'transitionend',
+	'volumechange',
+	'waiting',
+	'wheel',
+] as const;
+
+function compileInlineEventHandler(
+	element: VirtualElement,
+	source: string,
+): ((event: VirtualEvent) => unknown) | null {
+	const win = element.ownerDocument?._windowObject as
+		{ Function?: FunctionConstructor } | null | undefined;
+	const fnCtor = typeof win?.Function === 'function' ? win.Function : Function;
+	const scopedBody =
+		'var __stompDoc = this && this.ownerDocument; ' +
+		'var __stompForm = this && this.form; ' +
+		'if (__stompDoc && __stompForm) { with (__stompDoc) { with (__stompForm) { with (this) {\n' +
+		source +
+		'\n} } } } else if (__stompDoc) { with (__stompDoc) { with (this) {\n' +
+		source +
+		'\n} } } else { with (this || {}) {\n' +
+		source +
+		'\n} }';
+	try {
+		return fnCtor('event', scopedBody) as (event: VirtualEvent) => unknown;
+	} catch {
+		try {
+			return fnCtor('event', source) as (event: VirtualEvent) => unknown;
+		} catch {
+			return null;
+		}
+	}
+}
+
+export function installGlobalEventHandlerProperties(
+	proto: object,
+	force = false,
+): void {
+	for (const type of GLOBAL_EVENT_HANDLER_TYPES) {
+		const prop = `on${type}`;
+		if (!force && Object.prototype.hasOwnProperty.call(proto, prop)) continue;
+		Object.defineProperty(proto, prop, {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualEventTarget) {
+				return this._getEventHandler(type);
+			},
+			set(this: VirtualEventTarget, value: unknown) {
+				this._setEventHandler(type, value);
+			},
+		});
+	}
+}
+
+installGlobalEventHandlerProperties(VirtualElement.prototype);
+installGlobalEventHandlerProperties(VirtualDocument.prototype);

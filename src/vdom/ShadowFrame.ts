@@ -55,6 +55,10 @@ import {
 	type WorkerIsolationMode,
 	type WorkerTabHandle,
 } from './WorkerPool';
+import {
+	isWidgetBridgeEnvelope,
+	preserveUrlFragment,
+} from './workerWidgetBridge';
 
 export type {
 	WorkerDialogHandler as SyncDialogHandler,
@@ -92,6 +96,9 @@ export interface ShadowHostEnv {
 	maxTouchPoints?: number;
 	devicePixelRatio?: number;
 	screen?: HostScreenMetadata;
+	colorScheme?: 'light' | 'dark';
+	reducedMotion?: 'no-preference' | 'reduce';
+	forcedColors?: 'none' | 'active';
 }
 
 export interface ShadowOpenerHooks {
@@ -176,6 +183,10 @@ export interface ShadowFrameOptions {
 			tabId?: string;
 		},
 	) => void;
+	/** Optional host bridge global name exposed inside the guest realm (`window[frameBridge](payload)`). */
+	frameBridge?: string;
+	/** Called when the guest calls `window[frameBridge](payload)` or `window.top.postMessage(data, targetOrigin)` on a top-level ShadowFrame. */
+	onFrameMessage?: (data: unknown, targetOrigin?: string) => void;
 	/** Called when the guest invokes `window.open(url, target, features)`. */
 	onOpen?: (req: WorkerOpenRequest) => void;
 	/** Called when `document.title` or `<title>` changes. */
@@ -208,6 +219,30 @@ export interface ShadowFrameOptions {
 	onHostInteract?: (event: HostInteractEvent) => void;
 	/** Optional explicit host environment metadata forwarded into `WIRE_OP.INIT`. */
 	hostEnv?: ShadowHostEnv;
+	/** Optional handler for Chrome Web Store APIs (`chrome.webstorePrivate`, `chrome.management`) in Worker mode. */
+	onWebStoreApi?: (
+		area: 'webstorePrivate' | 'management',
+		call: string,
+		args: unknown[],
+	) => Promise<{ value?: unknown; error?: string; result?: unknown }>;
+}
+
+const MAX_CONCURRENT_ASSET_FETCHES = 12;
+const HIGH_PRIORITY_ASSET_RE =
+	/(?:\.(?:woff2?|ttf|otf|eot|css)(?:[?#]|$)|^https?:\/\/fonts\.g(?:static|oogleapis)\.com\/)/i;
+
+function escapeErrorHtml(value: string): string {
+	return value
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;');
+}
+
+function buildShadowNavigationErrorHtml(url: string, message: string): string {
+	const safeUrl = escapeErrorHtml(url);
+	const safeMsg = escapeErrorHtml(message || 'Unable to load this page.');
+	return `<!doctype html><html><head><meta charset="utf-8"><title>Page failed to load</title><style>body{margin:0;padding:48px 24px;font-family:system-ui,-apple-system,sans-serif;background:#111318;color:#e6e8ee;display:flex;justify-content:center}main{max-width:560px;width:100%}h1{font-size:20px;margin:0 0 12px}p{font-size:14px;line-height:1.5;color:#a5adbe;word-break:break-word}code{display:block;margin-top:16px;padding:12px;border-radius:8px;background:#1b1f29;color:#ff8a80;font-size:13px}</style></head><body><main><h1>This site can&rsquo;t be reached</h1><p>${safeUrl}</p><code>${safeMsg}</code></main></body></html>`;
 }
 
 let shadowFrameSeq = 0;
@@ -376,6 +411,43 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 		((screenMeta.width ?? 0) > 0 || (screenMeta.height ?? 0) > 0)
 	) {
 		out.screen = screenMeta;
+	}
+	const hostMatchMedia =
+		typeof globalThis.matchMedia === 'function'
+			? (q: string): boolean => {
+					try {
+						return Boolean(globalThis.matchMedia(q)?.matches);
+					} catch {
+						return false;
+					}
+				}
+			: null;
+	if (override?.colorScheme === 'dark' || override?.colorScheme === 'light') {
+		out.colorScheme = override.colorScheme;
+	} else if (hostMatchMedia) {
+		out.colorScheme = hostMatchMedia('(prefers-color-scheme: dark)')
+			? 'dark'
+			: 'light';
+	}
+	if (
+		override?.reducedMotion === 'reduce' ||
+		override?.reducedMotion === 'no-preference'
+	) {
+		out.reducedMotion = override.reducedMotion;
+	} else if (hostMatchMedia) {
+		out.reducedMotion = hostMatchMedia('(prefers-reduced-motion: reduce)')
+			? 'reduce'
+			: 'no-preference';
+	}
+	if (
+		override?.forcedColors === 'active' ||
+		override?.forcedColors === 'none'
+	) {
+		out.forcedColors = override.forcedColors;
+	} else if (hostMatchMedia) {
+		out.forcedColors = hostMatchMedia('(forced-colors: active)')
+			? 'active'
+			: 'none';
 	}
 	return out;
 }
@@ -594,6 +666,11 @@ export class ShadowFrame {
 			tabId?: string;
 		},
 	) => void;
+	private readonly frameBridge?: string;
+	private readonly onFrameMessage?: (
+		data: unknown,
+		targetOrigin?: string,
+	) => void;
 	private readonly onOpen?: (req: WorkerOpenRequest) => void;
 	private readonly onTitleChange?: (title: string) => void;
 	private readonly onUrlChange?: (url: string) => void;
@@ -613,6 +690,11 @@ export class ShadowFrame {
 	private readonly onError?: (error: Error) => void;
 	private readonly onDialog?: WorkerDialogHandler;
 	private readonly onChildFrame?: (child: ShadowFrameChildRecord) => void;
+	private readonly onWebStoreApi?: (
+		area: 'webstorePrivate' | 'management',
+		call: string,
+		args: unknown[],
+	) => Promise<{ value?: unknown; error?: string; result?: unknown }>;
 	private readonly namespaceCustomProps: boolean;
 	private readonly scopeViewportUnits: boolean;
 	private readonly hostEnv: ShadowHostEnv;
@@ -625,6 +707,14 @@ export class ShadowFrame {
 	private visibilityCleanup: (() => void) | null = null;
 
 	private readonly children = new Map<number, ShadowFrameChildRecord>();
+	private readonly childSenders = new Map<
+		number,
+		(opcode: WireOpcode, payload: unknown) => void
+	>();
+	private readonly pendingChildWidgetMessages = new Map<
+		number,
+		Record<string, unknown>[]
+	>();
 	private readonly pendingChildren = new Map<
 		number,
 		{ src: string; srcdoc: string }
@@ -634,6 +724,21 @@ export class ShadowFrame {
 	private readonly assetBlobCache = new Map<string, Promise<string | null>>();
 	private readonly activeBlobUrls = new Map<string, string>();
 	private readonly pinnedBlobUrls = new Set<string>();
+	private activeAssetFetches = 0;
+	private readonly highPriorityAssetQueue: Array<{
+		gen: number;
+		run: () => void;
+		cancel: () => void;
+	}> = [];
+	private readonly normalAssetQueue: Array<{
+		gen: number;
+		run: () => void;
+		cancel: () => void;
+	}> = [];
+	private navGeneration = 0;
+	private lastViewportWidth = 0;
+	private lastViewportHeight = 0;
+	private lastViewportDpr = 1;
 	private seqCounter = 1;
 	private disposed = false;
 	private readonly stats: ShadowFrameWireStats = {
@@ -663,6 +768,8 @@ export class ShadowFrame {
 		this.fetchBinaryResource = options.fetchBinaryResource;
 		this.connectWebSocket = options.connectWebSocket;
 		this.onNavigate = options.onNavigate;
+		this.frameBridge = options.frameBridge;
+		this.onFrameMessage = options.onFrameMessage;
 		this.onOpen = options.onOpen;
 		this.onTitleChange = options.onTitleChange;
 		this.onUrlChange = options.onUrlChange;
@@ -676,6 +783,7 @@ export class ShadowFrame {
 		this.onError = options.onError;
 		this.onDialog = options.onDialog;
 		this.onChildFrame = options.onChildFrame;
+		this.onWebStoreApi = options.onWebStoreApi;
 		this.namespaceCustomProps = options.namespaceCustomProps ?? true;
 		this.scopeViewportUnits = options.scopeViewportUnits ?? true;
 		this.hostEnv = collectHostEnv(options.hostEnv);
@@ -694,6 +802,9 @@ export class ShadowFrame {
 			onLayoutSync: (entries) => {
 				if (this.disposed || entries.length === 0) return;
 				this.sendToWorker(WIRE_OP.LAYOUT_SYNC, { entries });
+			},
+			onViewportResize: (width, height, dpr) => {
+				this.sendViewportResize(width, height, dpr);
 			},
 			onMediaEvent: (ev) => {
 				if (this.disposed) return;
@@ -785,6 +896,7 @@ export class ShadowFrame {
 			origin,
 			initialCookies: this.currentCookies,
 			...(includeOpener && this.openerLink ? { hasOpener: true } : {}),
+			...(this.frameBridge ? { frameBridge: this.frameBridge } : {}),
 			...this.hostEnv,
 		};
 	}
@@ -1037,6 +1149,7 @@ export class ShadowFrame {
 		}
 		this.children.clear();
 		this.pendingChildren.clear();
+		this.pendingChildWidgetMessages.clear();
 		this.clearAssetBlobCache();
 		this.viewport.resetForNavigation(this.urlValue);
 	}
@@ -1069,6 +1182,15 @@ export class ShadowFrame {
 		if (this.siteKeyValue !== this.workerSiteKey) {
 			this.migrateWorkerToSite(this.siteKeyValue, this.originValue);
 		}
+		if (this.lastViewportWidth > 0 && this.lastViewportHeight > 0) {
+			this.sendToWorker(WIRE_OP.CUSTOM, {
+				kind: 'VIEWPORT_RESIZE',
+				type: 'VIEWPORT_RESIZE',
+				width: this.lastViewportWidth,
+				height: this.lastViewportHeight,
+				dpr: this.lastViewportDpr,
+			});
+		}
 		this.titleValue = '';
 		if (this.urlValue !== prevUrl) {
 			this.onUrlChange?.(this.urlValue);
@@ -1078,11 +1200,52 @@ export class ShadowFrame {
 			url: this.urlValue,
 			initialCookies: this.currentCookies,
 		});
+		if (!html.trim()) {
+			this.viewport.setRenderBlocked(false);
+		}
 	}
 
 	/** Loads HTML into the worker's VirtualDocument and flushes mutations to the closed ShadowRoot. */
 	loadHTML(html: string, url?: string): void {
+		this.navGeneration += 1;
 		this.loadHTMLInternal(html, url, 'push');
+	}
+
+	/** Re-measures the host viewport container and syncs dimensions to the worker. */
+	notifyViewportResize(): void {
+		if (this.disposed) return;
+		this.viewport.notifyViewportResize();
+	}
+
+	/** Pushes a Chrome Web Store management event (`onInstalled`, `onUninstalled`, etc.) to the worker. */
+	emitWebStoreEvent(event: string, detail: unknown): void {
+		if (this.disposed) return;
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'WEBSTORE_EVENT',
+			type: 'WEBSTORE_EVENT',
+			event,
+			detail,
+		});
+	}
+
+	private sendViewportResize(
+		width: number,
+		height: number,
+		dpr?: number,
+	): void {
+		if (this.disposed || width <= 0 || height <= 0) return;
+		this.lastViewportWidth = width;
+		this.lastViewportHeight = height;
+		if (typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0) {
+			this.lastViewportDpr = dpr;
+		}
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'VIEWPORT_RESIZE',
+			type: 'VIEWPORT_RESIZE',
+			width,
+			height,
+			dpr: this.lastViewportDpr,
+		});
 	}
 
 	private async navigateInternal(
@@ -1091,6 +1254,7 @@ export class ShadowFrame {
 		historyMode: 'push' | 'replace' | 'none',
 	): Promise<void> {
 		if (this.disposed) return;
+		const myNavGen = ++this.navGeneration;
 		const trimmed = String(url ?? '').trim();
 		if (
 			!trimmed ||
@@ -1105,6 +1269,7 @@ export class ShadowFrame {
 				localUrl,
 				historyMode,
 			);
+			this.viewport.setRenderBlocked(false);
 			this.setLoading(false);
 			return;
 		}
@@ -1129,7 +1294,7 @@ export class ShadowFrame {
 			const raw = init
 				? await this.fetchHtml(url, init)
 				: await this.fetchHtml(url);
-			if (this.disposed) return;
+			if (this.disposed || myNavGen !== this.navGeneration) return;
 			const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
 			const finalUrl =
 				typeof raw === 'object' && raw && typeof raw.url === 'string' && raw.url
@@ -1147,6 +1312,19 @@ export class ShadowFrame {
 			}
 			this.loadHTMLInternal(html, finalUrl, 'none');
 		} catch (err) {
+			if (this.disposed || myNavGen !== this.navGeneration) return;
+			this.viewport.setRenderBlocked(false);
+			const errMsg =
+				err instanceof Error ? err.message : String(err ?? 'Load failed');
+			try {
+				this.loadHTMLInternal(
+					buildShadowNavigationErrorHtml(url, errMsg),
+					url,
+					'none',
+				);
+			} catch {
+				// Ignore secondary errors while rendering the fallback error page.
+			}
 			this.setLoading(false);
 			throw err;
 		}
@@ -1354,6 +1532,7 @@ export class ShadowFrame {
 		}
 		this.children.clear();
 		this.pendingChildren.clear();
+		this.pendingChildWidgetMessages.clear();
 		this.sendToWorker(WIRE_OP.DISPOSE, { tabId: this.tabId });
 		if (this.worker && this.workerMessageListener) {
 			this.worker.removeEventListener?.('message', this.workerMessageListener);
@@ -1377,6 +1556,12 @@ export class ShadowFrame {
 
 	private clearAssetBlobCache(): void {
 		this.blobCacheGen += 1;
+		while (this.highPriorityAssetQueue.length > 0) {
+			this.highPriorityAssetQueue.shift()?.cancel();
+		}
+		while (this.normalAssetQueue.length > 0) {
+			this.normalAssetQueue.shift()?.cancel();
+		}
 		if (
 			typeof URL !== 'undefined' &&
 			typeof URL.revokeObjectURL === 'function'
@@ -1395,6 +1580,23 @@ export class ShadowFrame {
 		this.viewport.clearAssetBlobCache();
 		for (const child of this.children.values()) {
 			child.viewport.clearAssetBlobCache();
+		}
+	}
+
+	private drainAssetFetchQueue(): void {
+		while (
+			!this.disposed &&
+			this.activeAssetFetches < MAX_CONCURRENT_ASSET_FETCHES
+		) {
+			const next =
+				this.highPriorityAssetQueue.shift() ?? this.normalAssetQueue.shift();
+			if (!next) break;
+			if (next.gen !== this.blobCacheGen) {
+				next.cancel();
+				continue;
+			}
+			this.activeAssetFetches += 1;
+			next.run();
 		}
 	}
 
@@ -1431,63 +1633,104 @@ export class ShadowFrame {
 				this.assetBlobCache.delete(targetHref);
 			}
 		};
-		const pending = this.fetchBinaryResource(targetHref)
-			.then((res) => {
-				if (
-					this.disposed ||
-					gen !== this.blobCacheGen ||
-					res.status < 200 ||
-					res.status >= 400
-				) {
+		const fetcher = this.fetchBinaryResource;
+		const highPriority = HIGH_PRIORITY_ASSET_RE.test(targetHref);
+		const pending = new Promise<string | null>((resolve) => {
+			let settled = false;
+			const finish = (val: string | null): void => {
+				if (settled) return;
+				settled = true;
+				resolve(val);
+			};
+			const task = {
+				gen,
+				cancel: () => {
 					evictIfCurrent();
-					return null;
-				}
-				let contentType = '';
-				for (const [k, v] of Object.entries(res.headers ?? {})) {
-					if (k.toLowerCase() === 'content-type') {
-						contentType = v;
-						break;
+					finish(null);
+				},
+				run: () => {
+					if (this.disposed || gen !== this.blobCacheGen) {
+						this.activeAssetFetches = Math.max(0, this.activeAssetFetches - 1);
+						evictIfCurrent();
+						finish(null);
+						this.drainAssetFetchQueue();
+						return;
 					}
-				}
-				const blobUrl = URL.createObjectURL(
-					new Blob(
-						[res.body as BlobPart],
-						contentType ? { type: contentType } : undefined,
-					),
-				);
-				this.activeBlobUrls.set(targetHref, blobUrl);
-				if (
-					/^font\//i.test(contentType) ||
-					/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref)
-				) {
-					this.pinnedBlobUrls.add(targetHref);
-				}
-				while (this.activeBlobUrls.size > 1024) {
-					let oldestKey: string | undefined;
-					for (const key of this.activeBlobUrls.keys()) {
-						if (!this.pinnedBlobUrls.has(key)) {
-							oldestKey = key;
-							break;
-						}
-					}
-					if (!oldestKey) break;
-					const oldestBlob = this.activeBlobUrls.get(oldestKey);
-					this.activeBlobUrls.delete(oldestKey);
-					this.assetBlobCache.delete(oldestKey);
-					if (oldestBlob) {
-						try {
-							URL.revokeObjectURL(oldestBlob);
-						} catch {
-							// Ignore revoke errors on eviction.
-						}
-					}
-				}
-				return blobUrl;
-			})
-			.catch(() => {
-				evictIfCurrent();
-				return null;
-			});
+					fetcher(targetHref)
+						.then((res) => {
+							if (
+								this.disposed ||
+								gen !== this.blobCacheGen ||
+								res.status < 200 ||
+								res.status >= 400
+							) {
+								evictIfCurrent();
+								finish(null);
+								return;
+							}
+							let contentType = '';
+							for (const [k, v] of Object.entries(res.headers ?? {})) {
+								if (k.toLowerCase() === 'content-type') {
+									contentType = v;
+									break;
+								}
+							}
+							const blobUrl = URL.createObjectURL(
+								new Blob(
+									[res.body as BlobPart],
+									contentType ? { type: contentType } : undefined,
+								),
+							);
+							this.activeBlobUrls.set(targetHref, blobUrl);
+							if (
+								/^font\//i.test(contentType) ||
+								/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
+								/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
+							) {
+								this.pinnedBlobUrls.add(targetHref);
+							}
+							while (this.activeBlobUrls.size > 1024) {
+								let oldestKey: string | undefined;
+								for (const key of this.activeBlobUrls.keys()) {
+									if (!this.pinnedBlobUrls.has(key)) {
+										oldestKey = key;
+										break;
+									}
+								}
+								if (!oldestKey) break;
+								const oldestBlob = this.activeBlobUrls.get(oldestKey);
+								this.activeBlobUrls.delete(oldestKey);
+								this.assetBlobCache.delete(oldestKey);
+								if (oldestBlob) {
+									try {
+										URL.revokeObjectURL(oldestBlob);
+									} catch {
+										// Ignore revoke errors on eviction.
+									}
+								}
+							}
+							finish(blobUrl);
+						})
+						.catch(() => {
+							evictIfCurrent();
+							finish(null);
+						})
+						.finally(() => {
+							this.activeAssetFetches = Math.max(
+								0,
+								this.activeAssetFetches - 1,
+							);
+							this.drainAssetFetchQueue();
+						});
+				},
+			};
+			if (highPriority) {
+				this.highPriorityAssetQueue.push(task);
+			} else {
+				this.normalAssetQueue.push(task);
+			}
+			this.drainAssetFetchQueue();
+		});
 		this.assetBlobCache.set(targetHref, pending);
 		return pending;
 	}
@@ -1504,10 +1747,75 @@ export class ShadowFrame {
 		return undefined;
 	}
 
+	private enqueueBinaryFetch(
+		url: string,
+		init?: Parameters<WorkerBinaryFetchFn>[1],
+	): Promise<WorkerBinaryFetchResult> {
+		const fetcher = this.fetchBinaryResource!;
+		const method = (init?.method ?? 'GET').toUpperCase();
+		if (method !== 'GET' && method !== 'HEAD') {
+			return fetcher(url, init);
+		}
+		const gen = this.blobCacheGen;
+		const highPriority = HIGH_PRIORITY_ASSET_RE.test(url);
+		return new Promise<WorkerBinaryFetchResult>((resolve, reject) => {
+			let settled = false;
+			const task = {
+				gen,
+				cancel: () => {
+					if (settled) return;
+					settled = true;
+					reject(new Error('Navigation cancelled binary asset fetch'));
+				},
+				run: () => {
+					if (this.disposed || gen !== this.blobCacheGen) {
+						this.activeAssetFetches = Math.max(0, this.activeAssetFetches - 1);
+						if (!settled) {
+							settled = true;
+							reject(new Error('Navigation cancelled binary asset fetch'));
+						}
+						this.drainAssetFetchQueue();
+						return;
+					}
+					fetcher(url, init)
+						.then(
+							(res) => {
+								if (!settled) {
+									settled = true;
+									resolve(res);
+								}
+							},
+							(err) => {
+								if (!settled) {
+									settled = true;
+									reject(err);
+								}
+							},
+						)
+						.finally(() => {
+							this.activeAssetFetches = Math.max(
+								0,
+								this.activeAssetFetches - 1,
+							);
+							this.drainAssetFetchQueue();
+						});
+				},
+			};
+			if (highPriority) {
+				this.highPriorityAssetQueue.push(task);
+			} else {
+				this.normalAssetQueue.push(task);
+			}
+			this.drainAssetFetchQueue();
+		});
+	}
+
 	private resolveBinaryResourceLoader(
 		allowNativeFetch = false,
 	): WorkerBinaryFetchFn | undefined {
-		if (this.fetchBinaryResource) return this.fetchBinaryResource;
+		if (this.fetchBinaryResource) {
+			return (url, init) => this.enqueueBinaryFetch(url, init);
+		}
 		const textLoader = this.resolveResourceLoader();
 		if (textLoader) {
 			return async (url, init) => {
@@ -1996,6 +2304,33 @@ export class ShadowFrame {
 						});
 					}
 					this.onOpen?.(openReq);
+				} else if (customKind === 'FRAME_MESSAGE') {
+					const targetOrigin =
+						typeof frame.payload.targetOrigin === 'string'
+							? frame.payload.targetOrigin
+							: undefined;
+					this.onFrameMessage?.(frame.payload.data, targetOrigin);
+				} else if (isWidgetBridgeEnvelope(frame.payload)) {
+					const targetNodeId = Number(frame.payload.nodeId);
+					if (Number.isFinite(targetNodeId) && targetNodeId > 0) {
+						const sender = this.childSenders.get(targetNodeId);
+						const childRec = this.children.get(targetNodeId);
+						if (sender && childRec) {
+							sender(WIRE_OP.CUSTOM, {
+								...frame.payload,
+								tabId: childRec.tabId,
+							});
+						} else {
+							let q = this.pendingChildWidgetMessages.get(targetNodeId);
+							if (!q) {
+								q = [];
+								this.pendingChildWidgetMessages.set(targetNodeId, q);
+							}
+							if (q.length < 64) {
+								q.push(frame.payload as unknown as Record<string, unknown>);
+							}
+						}
+					}
 				} else if (customKind === 'OPENER_POST_MESSAGE') {
 					if (this.openerLink && !this.openerLink.opener.disposed) {
 						const sourceOrigin =
@@ -2114,6 +2449,44 @@ export class ShadowFrame {
 						this.viewport.applyFocusCommand(
 							focusNodeId,
 							Boolean(frame.payload.focused),
+						);
+					}
+				} else if (customKind === 'WEBSTORE_API') {
+					const requestId = Number(frame.payload.requestId);
+					const area =
+						frame.payload.area === 'management'
+							? 'management'
+							: 'webstorePrivate';
+					const call =
+						typeof frame.payload.call === 'string' ? frame.payload.call : '';
+					const args = Array.isArray(frame.payload.args)
+						? frame.payload.args
+						: [];
+					const reply = (res: {
+						value?: unknown;
+						error?: string;
+						result?: unknown;
+					}) => {
+						if (this.disposed) return;
+						this.sendToWorker(WIRE_OP.CUSTOM, {
+							kind: 'WEBSTORE_API_RESULT',
+							type: 'WEBSTORE_API_RESULT',
+							requestId,
+							...res,
+						});
+					};
+					if (!this.onWebStoreApi) {
+						reply({ error: 'Web Store API is not available' });
+					} else {
+						void this.onWebStoreApi(area, call, args).then(
+							(res) => reply(res ?? {}),
+							(err) =>
+								reply({
+									error:
+										err instanceof Error
+											? err.message
+											: String(err ?? 'Web Store API error'),
+								}),
 						);
 					}
 				} else if (customKind === 'VALUE_SYNC') {
@@ -2921,6 +3294,15 @@ export class ShadowFrame {
 				);
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
+				isWidgetBridgeEnvelope(decoded.payload)
+			) {
+				this.sendToWorker(WIRE_OP.CUSTOM, {
+					...decoded.payload,
+					nodeId,
+					tabId: this.tabId,
+				});
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
 				(decoded.payload?.type === 'LOAD_STATE' ||
 					decoded.payload?.kind === 'LOAD_STATE') &&
 				decoded.payload?.loading === false
@@ -3008,10 +3390,12 @@ export class ShadowFrame {
 			} else if (typeof childWorker.onMessage === 'function') {
 				childWorker.onMessage(childListener);
 			}
-			sendToChild(
-				WIRE_OP.INIT,
-				this.buildInitPayload(childOrigin, childTabId, childUrl, false),
-			);
+			sendToChild(WIRE_OP.INIT, {
+				...this.buildInitPayload(childOrigin, childTabId, childUrl, false),
+				isChildFrame: true,
+				parentOrigin: this.originValue,
+				childFrameNodeId: nodeId,
+			});
 			if (childDialogBuffer) {
 				childHandle.postMessage({
 					type: 'SYNC_DIALOG_INIT',
@@ -3033,11 +3417,15 @@ export class ShadowFrame {
 				onSyncDialog: this.onDialog,
 			});
 			childRuntimeRef = childRuntime;
-			sendToChild(
-				WIRE_OP.INIT,
-				this.buildInitPayload(childOrigin, childTabId, childUrl, false),
-			);
+			sendToChild(WIRE_OP.INIT, {
+				...this.buildInitPayload(childOrigin, childTabId, childUrl, false),
+				isChildFrame: true,
+				parentOrigin: this.originValue,
+				childFrameNodeId: nodeId,
+			});
 		}
+
+		this.childSenders.set(nodeId, sendToChild);
 
 		const record: ShadowFrameChildRecord = {
 			nodeId,
@@ -3048,6 +3436,8 @@ export class ShadowFrame {
 			runtime: childRuntime,
 			handle: childHandle,
 			dispose: () => {
+				this.childSenders.delete(nodeId);
+				this.pendingChildWidgetMessages.delete(nodeId);
 				for (const ws of childSockets.values()) {
 					try {
 						ws.close(1001, 'dispose');
@@ -3079,6 +3469,13 @@ export class ShadowFrame {
 					html,
 					url: targetUrl,
 				});
+				const queued = this.pendingChildWidgetMessages.get(nodeId);
+				if (queued && queued.length > 0) {
+					this.pendingChildWidgetMessages.delete(nodeId);
+					for (const msg of queued) {
+						sendToChild(WIRE_OP.CUSTOM, { ...msg, tabId: childTabId });
+					}
+				}
 			},
 		);
 	}
@@ -3122,13 +3519,14 @@ export class ShadowFrame {
 				.then((raw) => {
 					if (this.disposed || !this.children.has(nodeId)) return;
 					const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
-					const finalUrl =
+					const rawUrl =
 						typeof raw === 'object' &&
 						raw &&
 						typeof raw.url === 'string' &&
 						raw.url
 							? raw.url
 							: trimmed;
+					const finalUrl = preserveUrlFragment(trimmed, rawUrl);
 					const rec = this.children.get(nodeId);
 					if (rec) rec.src = finalUrl;
 					sendLoad(html, finalUrl);

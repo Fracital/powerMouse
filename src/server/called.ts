@@ -657,6 +657,7 @@ export async function calledEvent(
 	event: FetchEvent,
 	realOrigin: (url: string) => string | null,
 	directoryOf: (url: string) => string | undefined,
+	realUrl?: (url: string) => string | null,
 ): Promise<FetchEvent | null> {
 	const { request, clientId } = event;
 	const type = request.headers.get(CALL_HEADER) ?? '';
@@ -707,7 +708,7 @@ export async function calledEvent(
 		tokens.delete(token);
 		calling.set(clientId, { ...permit, token, type, awaiting: true });
 	}
-	bindCalled(clientId, origin);
+	bindCalled(clientId, origin, realUrl?.(request.url) ?? undefined);
 	const navigation = calledRequest(request);
 	let answered: Promise<Response> | null = null;
 	return view(event, {

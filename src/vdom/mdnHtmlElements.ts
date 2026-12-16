@@ -490,6 +490,28 @@ export const SANDBOX_TOKENS = new Set([
 	'allow-top-navigation-to-custom-protocols',
 ]);
 
+const LINK_REL_SUPPORTED_TOKENS = new Set([
+	'alternate',
+	'canonical',
+	'dns-prefetch',
+	'icon',
+	'manifest',
+	'modulepreload',
+	'next',
+	'nofollow',
+	'noopener',
+	'noreferrer',
+	'pingback',
+	'preconnect',
+	'prefetch',
+	'preload',
+	'prerender',
+	'prev',
+	'search',
+	'shortcut',
+	'stylesheet',
+]);
+
 export class VirtualAttributeTokenList implements Iterable<string> {
 	constructor(
 		private readonly element: VirtualElement,
@@ -600,6 +622,9 @@ export class VirtualAttributeTokenList implements Iterable<string> {
 
 	supports(token: string): boolean {
 		if (!this.supportedTokens) {
+			if (this.attributeName === 'rel') {
+				return LINK_REL_SUPPORTED_TOKENS.has(String(token).toLowerCase());
+			}
 			throw new TypeError(
 				`${this.attributeName} does not define supported tokens`,
 			);

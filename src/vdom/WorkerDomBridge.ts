@@ -3,6 +3,7 @@
 // real-world website scripts can execute inside VdomWorkerRuntime without
 // touching host globals. Zero side effects on module import.
 
+import { lowerCompartmentScript } from '../realm/compartmentLowerer';
 import { VirtualSelection } from '../realm/mdnWave3Platform';
 import {
 	registerCompartmentStackSanitizer,
@@ -90,6 +91,7 @@ import { ScopedStyleEngine, type ComputedStyleResult } from './ScopedCSS';
 import {
 	EVENT_PHASE,
 	formatGuestCallSites,
+	installGlobalEventHandlerProperties,
 	isInternalStackFrame,
 	NODE_TYPE,
 	parseHTMLDocument,
@@ -276,6 +278,22 @@ export interface WorkerDomBridgeOptions {
 	onPopupFocus?: (popupId: string) => void;
 	onPopupNavigate?: (popupId: string, url: string) => void;
 	onPostMessage?: (data: unknown, targetOrigin: string) => void;
+	isChildFrame?: boolean;
+	parentOrigin?: string;
+	onIFramePostMessage?: (
+		nodeId: number,
+		message: unknown,
+		targetOriginOrOptions?:
+			string | { targetOrigin?: string; transfer?: readonly unknown[] },
+		transfer?: readonly unknown[],
+	) => boolean;
+	onParentPostMessage?: (
+		message: unknown,
+		targetOriginOrOptions?:
+			string | { targetOrigin?: string; transfer?: readonly unknown[] },
+		transfer?: readonly unknown[],
+	) => void;
+	createChildRealm?: (url: string, origin: string) => StompRealm | null;
 	onBroadcast?: (channel: string, data: unknown) => void;
 	onDialog?: WorkerDialogHandler;
 	opener?: unknown;
@@ -314,7 +332,14 @@ export interface WorkerDomBridgeHandle {
 	dispatchOpenerMessage?(data: unknown, sourceOrigin?: string): void;
 	resolveBlobUrl?(url: string): Blob | undefined;
 	dispatchBroadcast(channel: string, data: unknown): void;
-	dispatchMessage(data: unknown, sourceOrigin?: string, source?: unknown): void;
+	dispatchMessage(
+		data: unknown,
+		sourceOrigin?: string,
+		source?: unknown,
+		ports?: readonly unknown[],
+	): void;
+	getIFrameContentWindowById?(nodeId: number): unknown;
+	getParentWindowProxy?(): unknown;
 	handleForwardedEvent?(ev: Record<string, unknown>): boolean;
 	dispose(): void;
 }
@@ -1208,6 +1233,7 @@ function createMessageEvent(
 	data: unknown,
 	origin: string,
 	source: unknown = null,
+	ports: readonly unknown[] = [],
 ): VirtualMessageEvent {
 	return new VirtualMessageEvent(type, {
 		bubbles: false,
@@ -1216,7 +1242,7 @@ function createMessageEvent(
 		origin,
 		source,
 		lastEventId: '',
-		ports: [],
+		ports: Array.isArray(ports) ? Object.freeze(ports.slice()) : [],
 	});
 }
 
@@ -3213,8 +3239,27 @@ export function installWorkerDomGlobals(
 	let currentUrl = options.url || doc.url || 'about:blank';
 	let currentOrigin = options.origin || parseUrlSafe(currentUrl).origin;
 	const windowProxy = resolveTargetWindowProxy(target);
-	const topWindowProxy = options.top ?? windowProxy;
-	const parentWindowProxy = options.parent ?? windowProxy;
+	let remoteParentProxy: Record<string, unknown> | null = null;
+	if (!options.parent && options.isChildFrame && options.onParentPostMessage) {
+		const onParentPostMessage = options.onParentPostMessage;
+		const remoteParentOrigin = options.parentOrigin || 'null';
+		remoteParentProxy = createRestrictedWindowProxy({
+			getCallerOrigin: () => currentOrigin,
+			getTargetOrigin: () => remoteParentOrigin,
+			isSameOrigin: () => false,
+			getParent: () => remoteParentProxy,
+			getTop: () => remoteParentProxy,
+			getOpener: () => null,
+			getLength: () => 1,
+			isClosed: () => disposed,
+			navigateFn: () => {},
+			postMessageFn: (message, targetOriginOrOptions, transfer) => {
+				onParentPostMessage(message, targetOriginOrOptions, transfer);
+			},
+		});
+	}
+	const parentWindowProxy = options.parent ?? remoteParentProxy ?? windowProxy;
+	const topWindowProxy = options.top ?? remoteParentProxy ?? windowProxy;
 	const isCompartmentMode = installGuestStackSanitizer(
 		target,
 		() => currentUrl,
@@ -3296,6 +3341,7 @@ export function installWorkerDomGlobals(
 		windowProxy: Record<string, unknown>;
 		childHandle: WorkerDomBridgeHandle | null;
 		childTarget: Record<string, unknown> | null;
+		childRealm: StompRealm | null;
 		lastSrc: string;
 		lastSrcdoc: string;
 		closed: boolean;
@@ -3711,17 +3757,23 @@ export function installWorkerDomGlobals(
 		}
 	};
 
-	const upgradeTree = (root: VirtualNode): void => {
+	const upgradeTree = (root: VirtualNode, onlyTag?: string): void => {
 		if (root instanceof VirtualElement) {
-			upgradeElement(root, true);
-			if (root._shadowRoot) {
-				for (const shadowChild of root._shadowRoot.childNodes) {
-					upgradeTree(shadowChild);
+			if (!onlyTag || root.localName === onlyTag) {
+				upgradeElement(root, true);
+			}
+			if (root._shadowRoot && root._shadowRoot._childNodes.length > 0) {
+				const shadowChildren = root._shadowRoot._childNodes.slice();
+				for (let i = 0; i < shadowChildren.length; i++) {
+					upgradeTree(shadowChildren[i], onlyTag);
 				}
 			}
 		}
-		for (const child of root.childNodes) {
-			upgradeTree(child);
+		if (root._childNodes.length > 0) {
+			const children = root._childNodes.slice();
+			for (let i = 0; i < children.length; i++) {
+				upgradeTree(children[i], onlyTag);
+			}
 		}
 	};
 
@@ -3869,7 +3921,7 @@ export function installWorkerDomGlobals(
 			const childStyle = new ScopedStyleEngine(
 				`iframe-${el.nodeId}-${Math.random().toString(36).slice(2)}`,
 			);
-			const childHandle = installWorkerDomGlobals(childTarget, {
+			const childBridgeOptions: WorkerDomBridgeOptions = {
 				doc: childDoc,
 				styleEngine: childStyle,
 				url: policy.effectiveUrl,
@@ -3879,6 +3931,7 @@ export function installWorkerDomGlobals(
 				wsBridge: options.wsBridge,
 				onOpen: options.onOpen,
 				onDialog: options.onDialog,
+				createChildRealm: options.createChildRealm,
 				parent: windowProxy,
 				top: topWindowProxy,
 				frameElement: el,
@@ -3889,10 +3942,68 @@ export function installWorkerDomGlobals(
 				onClose: () => {
 					if (record) record.closed = true;
 				},
-			});
+			};
+			const childHandle = installWorkerDomGlobals(
+				childTarget,
+				childBridgeOptions,
+			);
+			const childLex: Record<string, unknown> = Object.create(null);
+			const resolveChildThis = (v: unknown): unknown =>
+				v === undefined || v === null || v === globalThis ? childProxy : v;
+			const childEval = markNative(
+				function evalFn(code: unknown): unknown {
+					if (typeof code !== 'string') return code;
+					const lowered = lowerCompartmentScript(code, { allowSloppy: true });
+					if (lowered.prelowered) {
+						const runner = new Function(
+							'__stomp_env__',
+							'__stomp_this__',
+							'__stomp_lex__',
+							lowered.code,
+						) as (
+							env: Record<string, unknown>,
+							thisFn: (v: unknown) => unknown,
+							lex: Record<string, unknown>,
+						) => unknown;
+						return runner.call(
+							childProxy,
+							childTarget,
+							resolveChildThis,
+							childLex,
+						);
+					}
+					const withProxy = new Proxy(childTarget, {
+						has(t, k) {
+							if (k === 'eval') return false;
+							return Reflect.has(t, k);
+						},
+					});
+					const fallback = new Function(
+						'__stomp_env__',
+						'__stomp_code__',
+						'with (__stomp_env__) { return eval(__stomp_code__); }',
+					) as (env: Record<string, unknown>, src: string) => unknown;
+					return fallback.call(childProxy, withProxy, code);
+				},
+				'eval',
+				1,
+			);
+			const childFunction = markNative(
+				function FunctionCtor(...args: unknown[]): unknown {
+					const body = args.length > 0 ? String(args[args.length - 1]) : '';
+					const params =
+						args.length > 1 ? args.slice(0, -1).map(String).join(',') : '';
+					return childEval(`(function anonymous(${params}\n) {\n${body}\n})`);
+				},
+				'Function',
+				1,
+			);
+			childTarget.eval = childEval;
+			childTarget.Function = childFunction;
 			if (record) {
 				record.childHandle = childHandle;
 				record.childTarget = childTarget;
+				record.childRealm = null;
 			}
 			return { handle: childHandle, target: childTarget };
 		};
@@ -3922,11 +4033,32 @@ export function installWorkerDomGlobals(
 			closeFn: () => {
 				if (record) record.closed = true;
 			},
-			postMessageFn: (message, targetOriginOrOptions) => {
+			postMessageFn: (message, targetOriginOrOptions, transfer) => {
+				const hasLocalBridge = Boolean(record?.childHandle);
+				if (
+					!hasLocalBridge &&
+					options.onIFramePostMessage &&
+					el.nodeId > 0 &&
+					options.onIFramePostMessage(
+						el.nodeId,
+						message,
+						targetOriginOrOptions,
+						transfer,
+					)
+				) {
+					return;
+				}
 				const targetOriginArg =
 					typeof targetOriginOrOptions === 'string'
 						? targetOriginOrOptions
 						: (targetOriginOrOptions?.targetOrigin ?? '*');
+				const transferList = Array.isArray(transfer)
+					? transfer
+					: targetOriginOrOptions &&
+						  typeof targetOriginOrOptions === 'object' &&
+						  Array.isArray(targetOriginOrOptions.transfer)
+						? targetOriginOrOptions.transfer
+						: [];
 				if (
 					typeof targetOriginArg !== 'string' ||
 					targetOriginArg.length === 0
@@ -3954,7 +4086,12 @@ export function installWorkerDomGlobals(
 				const { handle } = ensureChildBridge();
 				queueMicrotask(() => {
 					if (!disposed && !record?.closed && el.isConnected) {
-						handle.dispatchMessage(cloned, currentOrigin, windowProxy);
+						handle.dispatchMessage(
+							cloned,
+							currentOrigin,
+							windowProxy,
+							transferList,
+						);
 					}
 				});
 			},
@@ -3965,6 +4102,7 @@ export function installWorkerDomGlobals(
 			windowProxy: childProxy,
 			childHandle: null,
 			childTarget: null,
+			childRealm: null,
 			lastSrc: initialPolicy.rawSrc,
 			lastSrcdoc: initialPolicy.srcdoc,
 			closed: false,
@@ -3974,6 +4112,8 @@ export function installWorkerDomGlobals(
 					record.childHandle?.dispose();
 					record.childHandle = null;
 					record.childTarget = null;
+					record.childRealm?.dispose();
+					record.childRealm = null;
 				}
 			},
 		};
@@ -4004,6 +4144,10 @@ export function installWorkerDomGlobals(
 			record.childHandle.dispose();
 			record.childHandle = null;
 			record.childTarget = null;
+		}
+		if (record.childRealm) {
+			record.childRealm.dispose();
+			record.childRealm = null;
 		}
 	};
 
@@ -4144,7 +4288,7 @@ export function installWorkerDomGlobals(
 					resolve(ctor);
 				}
 			}
-			upgradeTree(doc);
+			upgradeTree(doc, lower);
 		},
 		get(name: string): CustomElementConstructorLike | undefined {
 			return customElementDefs.get(String(name));
@@ -5530,6 +5674,122 @@ export function installWorkerDomGlobals(
 	// --- Observers ---
 	const activeResizeObservers = new Set<BridgeResizeObserver>();
 	const activeIntersectionObservers = new Set<BridgeIntersectionObserver>();
+	let observerPollTimer: ReturnType<typeof setInterval> | null = null;
+
+	const pollLayoutObservers = (): void => {
+		if (disposed) {
+			if (observerPollTimer !== null) {
+				clearInterval(observerPollTimer);
+				observerPollTimer = null;
+			}
+			return;
+		}
+		if (
+			activeResizeObservers.size === 0 &&
+			activeIntersectionObservers.size === 0
+		) {
+			if (observerPollTimer !== null) {
+				clearInterval(observerPollTimer);
+				observerPollTimer = null;
+			}
+			return;
+		}
+		for (const obs of Array.from(activeResizeObservers)) {
+			obs._checkChanges();
+		}
+		for (const obs of Array.from(activeIntersectionObservers)) {
+			obs._checkChanges();
+		}
+	};
+
+	const ensureObserverPollTimer = (): void => {
+		if (disposed || observerPollTimer !== null) return;
+		observerPollTimer = setInterval(pollLayoutObservers, 120);
+		if (
+			observerPollTimer &&
+			typeof (observerPollTimer as unknown as { unref?: () => void }).unref ===
+				'function'
+		) {
+			(observerPollTimer as unknown as { unref: () => void }).unref();
+		}
+	};
+
+	const maybeStopObserverPollTimer = (): void => {
+		if (
+			activeResizeObservers.size === 0 &&
+			activeIntersectionObservers.size === 0 &&
+			observerPollTimer !== null
+		) {
+			clearInterval(observerPollTimer);
+			observerPollTimer = null;
+		}
+	};
+
+	class BridgeResizeObserverEntry {
+		private readonly _init: ResizeObserverEntryLike;
+		declare readonly target: VirtualElement;
+		declare readonly contentRect: VirtualDOMRect;
+		declare readonly borderBoxSize: ReadonlyArray<{
+			readonly inlineSize: number;
+			readonly blockSize: number;
+		}>;
+		declare readonly contentBoxSize: ReadonlyArray<{
+			readonly inlineSize: number;
+			readonly blockSize: number;
+		}>;
+
+		constructor(init: ResizeObserverEntryLike) {
+			this._init = init;
+		}
+	}
+
+	class BridgeIntersectionObserverEntry {
+		private readonly _init: IntersectionObserverEntryLike;
+		declare readonly target: VirtualElement;
+		declare readonly boundingClientRect: VirtualDOMRect;
+		declare readonly intersectionRect: VirtualDOMRect;
+		declare readonly rootBounds: VirtualDOMRect;
+		declare readonly isIntersecting: boolean;
+		declare readonly intersectionRatio: number;
+		declare readonly time: number;
+
+		constructor(init: IntersectionObserverEntryLike) {
+			this._init = init;
+		}
+	}
+
+	for (const prop of [
+		'target',
+		'boundingClientRect',
+		'intersectionRect',
+		'rootBounds',
+		'isIntersecting',
+		'intersectionRatio',
+		'time',
+	] as const) {
+		Object.defineProperty(BridgeIntersectionObserverEntry.prototype, prop, {
+			configurable: true,
+			enumerable: true,
+			get(this: { _init?: IntersectionObserverEntryLike }) {
+				return this._init?.[prop];
+			},
+		});
+	}
+
+	for (const prop of [
+		'target',
+		'contentRect',
+		'borderBoxSize',
+		'contentBoxSize',
+	] as const) {
+		Object.defineProperty(BridgeResizeObserverEntry.prototype, prop, {
+			configurable: true,
+			enumerable: true,
+			get(this: { _init?: ResizeObserverEntryLike }) {
+				return this._init?.[prop];
+			},
+		});
+	}
 
 	class BridgeResizeObserver {
 		private readonly callback: (
@@ -5537,6 +5797,10 @@ export function installWorkerDomGlobals(
 			observer: BridgeResizeObserver,
 		) => void;
 		private readonly targets = new Set<VirtualElement>();
+		private readonly lastSizes = new WeakMap<
+			VirtualElement,
+			{ w: number; h: number }
+		>();
 
 		constructor(
 			callback: (
@@ -5550,41 +5814,73 @@ export function installWorkerDomGlobals(
 			this.callback = callback;
 		}
 
+		private makeEntry(
+			el: VirtualElement,
+			rect: VirtualDOMRect,
+		): BridgeResizeObserverEntry {
+			const box = Object.freeze({
+				inlineSize: rect.width,
+				blockSize: rect.height,
+			});
+			return new BridgeResizeObserverEntry({
+				target: el,
+				contentRect: rect,
+				borderBoxSize: Object.freeze([box]),
+				contentBoxSize: Object.freeze([box]),
+			});
+		}
+
 		observe(el: VirtualElement): void {
 			if (!el || !(el instanceof VirtualElement)) return;
 			this.targets.add(el);
 			activeResizeObservers.add(this);
+			ensureObserverPollTimer();
 			queueMicrotask(() => {
 				if (disposed || !this.targets.has(el)) return;
 				const rect = el.getBoundingClientRect();
-				const box = Object.freeze({
-					inlineSize: rect.width,
-					blockSize: rect.height,
-				});
-				this.callback(
-					[
-						{
-							target: el,
-							contentRect: rect,
-							borderBoxSize: Object.freeze([box]),
-							contentBoxSize: Object.freeze([box]),
-						},
-					],
-					this,
-				);
+				this.lastSizes.set(el, { w: rect.width, h: rect.height });
+				try {
+					this.callback([this.makeEntry(el, rect)], this);
+				} catch {
+					// Isolate ResizeObserver callback errors.
+				}
 			});
+		}
+
+		_checkChanges(): void {
+			if (disposed || this.targets.size === 0) return;
+			const changed: BridgeResizeObserverEntry[] = [];
+			for (const el of Array.from(this.targets)) {
+				if (!el.isConnected) continue;
+				const rect = el.getBoundingClientRect();
+				const prev = this.lastSizes.get(el);
+				if (!prev || prev.w !== rect.width || prev.h !== rect.height) {
+					this.lastSizes.set(el, { w: rect.width, h: rect.height });
+					changed.push(this.makeEntry(el, rect));
+				}
+			}
+			if (changed.length > 0) {
+				try {
+					this.callback(changed, this);
+				} catch {
+					// Isolate ResizeObserver callback errors.
+				}
+			}
 		}
 
 		unobserve(el: VirtualElement): void {
 			this.targets.delete(el);
+			this.lastSizes.delete(el);
 			if (this.targets.size === 0) {
 				activeResizeObservers.delete(this);
+				maybeStopObserverPollTimer();
 			}
 		}
 
 		disconnect(): void {
 			this.targets.clear();
 			activeResizeObservers.delete(this);
+			maybeStopObserverPollTimer();
 		}
 	}
 
@@ -5597,6 +5893,10 @@ export function installWorkerDomGlobals(
 			observer: BridgeIntersectionObserver,
 		) => void;
 		private readonly targets = new Set<VirtualElement>();
+		private readonly lastStates = new WeakMap<
+			VirtualElement,
+			{ intersecting: boolean; ratio: number }
+		>();
 		private pending: IntersectionObserverEntryLike[] = [];
 
 		constructor(
@@ -5620,48 +5920,90 @@ export function installWorkerDomGlobals(
 			);
 		}
 
+		private computeEntry(el: VirtualElement): BridgeIntersectionObserverEntry {
+			const boundingClientRect = el.getBoundingClientRect();
+			const rootBounds =
+				this.root instanceof VirtualElement
+					? this.root.getBoundingClientRect()
+					: makeViewportRect(viewportWidth, viewportHeight);
+			const intersectionRect = intersectRects(boundingClientRect, rootBounds);
+			const area = boundingClientRect.width * boundingClientRect.height;
+			const interArea = intersectionRect.width * intersectionRect.height;
+			const isIntersecting =
+				el.isConnected &&
+				(area > 0
+					? interArea > 0
+					: boundingClientRect.left >= rootBounds.left &&
+						boundingClientRect.top >= rootBounds.top &&
+						boundingClientRect.left <= rootBounds.right &&
+						boundingClientRect.top <= rootBounds.bottom);
+			const intersectionRatio =
+				area > 0 ? Math.min(1, interArea / area) : isIntersecting ? 1 : 0;
+
+			return new BridgeIntersectionObserverEntry({
+				target: el,
+				boundingClientRect,
+				intersectionRect,
+				rootBounds,
+				isIntersecting,
+				intersectionRatio,
+				time: perfNow(),
+			});
+		}
+
 		observe(el: VirtualElement): void {
 			if (!el || !(el instanceof VirtualElement)) return;
 			this.targets.add(el);
 			activeIntersectionObservers.add(this);
+			ensureObserverPollTimer();
 			queueMicrotask(() => {
 				if (disposed || !this.targets.has(el)) return;
-				const boundingClientRect = el.getBoundingClientRect();
-				const rootBounds =
-					this.root instanceof VirtualElement
-						? this.root.getBoundingClientRect()
-						: makeViewportRect(viewportWidth, viewportHeight);
-				const intersectionRect = intersectRects(boundingClientRect, rootBounds);
-				const area = boundingClientRect.width * boundingClientRect.height;
-				const interArea = intersectionRect.width * intersectionRect.height;
-				const isIntersecting =
-					el.isConnected &&
-					(area > 0
-						? interArea > 0
-						: boundingClientRect.left >= rootBounds.left &&
-							boundingClientRect.top >= rootBounds.top &&
-							boundingClientRect.left <= rootBounds.right &&
-							boundingClientRect.top <= rootBounds.bottom);
-				const intersectionRatio =
-					area > 0 ? Math.min(1, interArea / area) : isIntersecting ? 1 : 0;
-
-				const entry: IntersectionObserverEntryLike = {
-					target: el,
-					boundingClientRect,
-					intersectionRect,
-					rootBounds,
-					isIntersecting,
-					intersectionRatio,
-					time: perfNow(),
-				};
-				this.callback([entry], this);
+				const entry = this.computeEntry(el);
+				this.lastStates.set(el, {
+					intersecting: entry.isIntersecting,
+					ratio: entry.intersectionRatio,
+				});
+				try {
+					this.callback([entry], this);
+				} catch {
+					// Isolate IntersectionObserver callback errors.
+				}
 			});
+		}
+
+		_checkChanges(): void {
+			if (disposed || this.targets.size === 0) return;
+			const changed: BridgeIntersectionObserverEntry[] = [];
+			for (const el of Array.from(this.targets)) {
+				const entry = this.computeEntry(el);
+				const prev = this.lastStates.get(el);
+				if (
+					!prev ||
+					prev.intersecting !== entry.isIntersecting ||
+					Math.abs(prev.ratio - entry.intersectionRatio) > 0.01
+				) {
+					this.lastStates.set(el, {
+						intersecting: entry.isIntersecting,
+						ratio: entry.intersectionRatio,
+					});
+					changed.push(entry);
+				}
+			}
+			if (changed.length > 0) {
+				try {
+					this.callback(changed, this);
+				} catch {
+					// Isolate IntersectionObserver callback errors.
+				}
+			}
 		}
 
 		unobserve(el: VirtualElement): void {
 			this.targets.delete(el);
+			this.lastStates.delete(el);
 			if (this.targets.size === 0) {
 				activeIntersectionObservers.delete(this);
+				maybeStopObserverPollTimer();
 			}
 		}
 
@@ -5669,6 +6011,7 @@ export function installWorkerDomGlobals(
 			this.targets.clear();
 			this.pending = [];
 			activeIntersectionObservers.delete(this);
+			maybeStopObserverPollTimer();
 		}
 
 		takeRecords(): IntersectionObserverEntryLike[] {
@@ -8409,7 +8752,13 @@ export function installWorkerDomGlobals(
 	// Observers
 	defineGlobal(target, 'MutationObserver', VirtualMutationObserver);
 	defineGlobal(target, 'ResizeObserver', BridgeResizeObserver);
+	defineGlobal(target, 'ResizeObserverEntry', BridgeResizeObserverEntry);
 	defineGlobal(target, 'IntersectionObserver', BridgeIntersectionObserver);
+	defineGlobal(
+		target,
+		'IntersectionObserverEntry',
+		BridgeIntersectionObserverEntry,
+	);
 
 	// DOM constructors & constants
 	Object.assign(VirtualEvent, EVENT_PHASE);
@@ -8425,7 +8774,9 @@ export function installWorkerDomGlobals(
 		['XMLHttpRequest', BridgeXMLHttpRequest],
 		['MutationObserver', VirtualMutationObserver],
 		['ResizeObserver', BridgeResizeObserver],
+		['ResizeObserverEntry', BridgeResizeObserverEntry],
 		['IntersectionObserver', BridgeIntersectionObserver],
+		['IntersectionObserverEntry', BridgeIntersectionObserverEntry],
 		['Event', VirtualEvent],
 		['CustomEvent', VirtualCustomEvent],
 		['UIEvent', VirtualUIEvent],
@@ -8913,6 +9264,9 @@ export function installWorkerDomGlobals(
 		screenObj,
 		performanceObj,
 	});
+	// Ensure HTMLElement.prototype on* IDL properties delegate to VirtualEventTarget's
+	// real inline/IDL event handler dispatch rather than parity no-op stubs.
+	installGlobalEventHandlerProperties(BridgeHTMLElement.prototype, true);
 	hideWorkerGlobals(target);
 
 	// Mark Window tag and all bridged global functions/accessors on target
@@ -8932,6 +9286,7 @@ export function installWorkerDomGlobals(
 			viewportHeight = height;
 			if (dpr !== undefined) devicePixelRatio = dpr;
 			styleEngine.setMediaEnv({ width, height });
+			queueMicrotask(pollLayoutObservers);
 		},
 		setUrl(url: string): void {
 			updateUrlState(url);
@@ -9007,6 +9362,7 @@ export function installWorkerDomGlobals(
 			data: unknown,
 			sourceOrigin = currentOrigin,
 			source: unknown = null,
+			ports: readonly unknown[] = [],
 		): void {
 			if (disposed) return;
 			const ev = createMessageEvent(
@@ -9014,6 +9370,7 @@ export function installWorkerDomGlobals(
 				safeClone(data),
 				sourceOrigin,
 				source,
+				ports,
 			);
 			const onmsg = (
 				target as { onmessage?: ((e: VirtualEvent) => void) | null }
@@ -9022,6 +9379,16 @@ export function installWorkerDomGlobals(
 				onmsg.call(windowProxy, ev);
 			}
 			windowEvents.dispatchEvent(ev);
+		},
+		getIFrameContentWindowById(nodeId: number): unknown {
+			const node = doc.getNodeById(nodeId);
+			if (node instanceof VirtualElement && node.localName === 'iframe') {
+				return getIFrameContentWindow(node);
+			}
+			return null;
+		},
+		getParentWindowProxy(): unknown {
+			return parentWindowProxy;
 		},
 		handleForwardedEvent,
 		dispose(): void {
@@ -9080,6 +9447,10 @@ export function installWorkerDomGlobals(
 				}
 			}
 			ownedImageBitmaps.clear();
+			if (observerPollTimer !== null) {
+				clearInterval(observerPollTimer);
+				observerPollTimer = null;
+			}
 			for (const obs of Array.from(activeResizeObservers)) {
 				obs.disconnect();
 			}

@@ -115,7 +115,9 @@ export function emulateServiceWorker(
 		new Promise((resolve, reject) => {
 			// (an about:blank another origin's page navigated a frame to has
 			// none: Chrome's InvalidStateError)
-			const routed = client.navigatorOf(global) ? null : client.routedClient();
+			const routed = client.navigatorOf(global)
+				? null
+				: (client.routedClient() ?? client.calledClient());
 			// the browser's own channel, and only its delivered answer
 			// (src/transport/ports.ts)
 			const [port, theirs] = privateChannel();
@@ -192,7 +194,7 @@ export function emulateServiceWorker(
 			(await call('unregister', { scope: registration.scope })) as boolean,
 		postMessage: (worker, registration, message, transfer) => {
 			// posted now, so what cannot be cloned throws here, as natively
-			const routed = client.routedClient();
+			const routed = client.routedClient() ?? client.calledClient();
 			const [port, theirs] = privateChannel();
 			routed?.postToWorker(
 				{
