@@ -175,52 +175,107 @@ const CSS_ANIMATION_KEYWORDS = new Set([
 	'step-end',
 ]);
 
+const URL_FUNC_RE = /url\s*\(/i;
+const REMAP_HINT_RE = /:(?:root|host-context\()|html|body/i;
+const VIEWPORT_UNIT_HINT_RE = /v[whm]/i;
+const IMPORT_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i;
+const IMPORT_STR_RE = /^(?:"([^"]*)"|'([^']*)')/;
+const CLOSING_STYLE_RE = /<\/style/gi;
+
+function isCssSpaceCode(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
+}
+
+function isHexDigitCode(c: number): boolean {
+	return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+function isAsciiAlphaCode(c: number): boolean {
+	return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+function isIdentCharCode(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 95 ||
+		c === 45
+	);
+}
+
+function isIdentOrColonCode(c: number): boolean {
+	return isIdentCharCode(c) || c === 58;
+}
+
+function isAlnumOrUnderscoreCode(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 95
+	);
+}
+
+function matchAsciiLower4(
+	s: string,
+	i: number,
+	c0: number,
+	c1: number,
+	c2: number,
+	c3: number,
+): boolean {
+	return (
+		i + 4 <= s.length &&
+		(s.charCodeAt(i) | 32) === c0 &&
+		(s.charCodeAt(i + 1) | 32) === c1 &&
+		(s.charCodeAt(i + 2) | 32) === c2 &&
+		(s.charCodeAt(i + 3) | 32) === c3
+	);
+}
+
 function decodeCssEscapes(input: string, decodeAll = false): string {
-	if (!input.includes('\\')) return input;
+	if (input.indexOf('\\') < 0) return input;
 	const parts: string[] = [];
 	const len = input.length;
 	let lastCopy = 0;
 	let i = 0;
-	let quote = '';
+	let quote = 0;
 
 	while (i < len) {
-		const ch = input[i];
+		const c = input.charCodeAt(i);
 		if (!decodeAll) {
-			if (quote) {
-				if (ch === '\\' && i + 1 < len) {
+			if (quote !== 0) {
+				if (c === 92 && i + 1 < len) {
 					i += 2;
 					continue;
 				}
-				if (ch === quote) quote = '';
+				if (c === quote) quote = 0;
 				i++;
 				continue;
 			}
-			if (ch === '"' || ch === "'") {
-				quote = ch;
+			if (c === 34 || c === 39) {
+				quote = c;
 				i++;
 				continue;
 			}
 		}
 
-		if (ch === '\\' && i + 1 < len) {
-			const next = input[i + 1];
-			if (/[0-9a-fA-F]/.test(next)) {
+		if (c === 92 && i + 1 < len) {
+			const nextCode = input.charCodeAt(i + 1);
+			if (isHexDigitCode(nextCode)) {
 				let end = i + 2;
-				while (end < len && end < i + 7 && /[0-9a-fA-F]/.test(input[end])) {
+				const limit = i + 7 < len ? i + 7 : len;
+				while (end < limit && isHexDigitCode(input.charCodeAt(end))) {
 					end++;
 				}
 				const cp = Number.parseInt(input.slice(i + 1, end), 16);
 				let after = end;
 				if (after < len) {
-					if (input[after] === '\r' && input[after + 1] === '\n') {
+					const afterCode = input.charCodeAt(after);
+					if (afterCode === 13 && input.charCodeAt(after + 1) === 10) {
 						after += 2;
-					} else if (
-						input[after] === ' ' ||
-						input[after] === '\t' ||
-						input[after] === '\n' ||
-						input[after] === '\r' ||
-						input[after] === '\f'
-					) {
+					} else if (isCssSpaceCode(afterCode)) {
 						after += 1;
 					}
 				}
@@ -228,15 +283,18 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 					cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)
 						? '\uFFFD'
 						: String.fromCodePoint(cp);
-				if (decodeAll || /[A-Za-z0-9_:-]/.test(decoded)) {
+				if (
+					decodeAll ||
+					(decoded.length === 1 && isIdentOrColonCode(decoded.charCodeAt(0)))
+				) {
 					parts.push(input.slice(lastCopy, i), decoded);
 					lastCopy = after;
 				}
 				i = after;
 				continue;
 			}
-			if (next === '\n' || next === '\r' || next === '\f') {
-				const skip = next === '\r' && input[i + 2] === '\n' ? 3 : 2;
+			if (nextCode === 10 || nextCode === 13 || nextCode === 12) {
+				const skip = nextCode === 13 && input.charCodeAt(i + 2) === 10 ? 3 : 2;
 				if (decodeAll) {
 					parts.push(input.slice(lastCopy, i));
 					lastCopy = i + skip;
@@ -244,8 +302,8 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 				i += skip;
 				continue;
 			}
-			if (decodeAll || /[A-Za-z0-9_-]/.test(next)) {
-				parts.push(input.slice(lastCopy, i), next);
+			if (decodeAll || isIdentCharCode(nextCode)) {
+				parts.push(input.slice(lastCopy, i), input[i + 1]);
 				lastCopy = i + 2;
 			}
 			i += 2;
@@ -260,29 +318,29 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 }
 
 function stripComments(css: string): string {
-	if (!css.includes('/*')) return css;
+	if (css.indexOf('/*') < 0) return css;
 	const parts: string[] = [];
 	let lastCopy = 0;
 	let i = 0;
 	const len = css.length;
-	let quote = '';
+	let quote = 0;
 	while (i < len) {
-		const ch = css[i];
-		if (quote) {
-			if (ch === '\\' && i + 1 < len) {
+		const c = css.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
 				i += 2;
 				continue;
 			}
-			if (ch === quote) quote = '';
+			if (c === quote) quote = 0;
 			i++;
 			continue;
 		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
+		if (c === 34 || c === 39) {
+			quote = c;
 			i++;
 			continue;
 		}
-		if (ch === '/' && css[i + 1] === '*') {
+		if (c === 47 && css.charCodeAt(i + 1) === 42) {
 			if (i > lastCopy) parts.push(css.slice(lastCopy, i));
 			const end = css.indexOf('*/', i + 2);
 			i = end < 0 ? len : end + 2;
@@ -296,101 +354,226 @@ function stripComments(css: string): string {
 	return parts.join('');
 }
 
-export function parseDeclarations(raw: string): CSSDeclaration[] {
-	const out: CSSDeclaration[] = [];
-	const parts: string[] = [];
-	let start = 0;
-	let quote = '';
-	let parens = 0;
+function pushDeclaration(
+	raw: string,
+	start: number,
+	end: number,
+	firstColon: number,
+	out: CSSDeclaration[],
+): void {
+	if (firstColon < start) return;
+	let pStart = start;
+	let pEnd = firstColon;
+	while (pStart < pEnd && isCssSpaceCode(raw.charCodeAt(pStart))) pStart++;
+	while (pEnd > pStart && isCssSpaceCode(raw.charCodeAt(pEnd - 1))) pEnd--;
 
-	for (let i = 0; i < raw.length; i++) {
-		const ch = raw[i];
-		if (quote) {
-			if (ch === '\\') i++;
-			else if (ch === quote) quote = '';
-			continue;
-		}
-		if (ch === '"' || ch === "'") quote = ch;
-		else if (ch === '(') parens++;
-		else if (ch === ')' && parens > 0) parens--;
-		else if (ch === ';' && parens === 0) {
-			parts.push(raw.slice(start, i));
-			start = i + 1;
+	let vStart = firstColon + 1;
+	let vEnd = end;
+	while (vStart < vEnd && isCssSpaceCode(raw.charCodeAt(vStart))) vStart++;
+	while (vEnd > vStart && isCssSpaceCode(raw.charCodeAt(vEnd - 1))) vEnd--;
+
+	if (pEnd <= pStart || vEnd <= vStart) return;
+
+	const propRaw = raw.slice(pStart, pEnd);
+	const property =
+		propRaw.charCodeAt(0) === 45 && propRaw.charCodeAt(1) === 45
+			? propRaw
+			: propRaw.toLowerCase();
+
+	let important = false;
+	if (
+		vEnd - vStart >= 10 &&
+		(raw.charCodeAt(vEnd - 1) | 32) === 116 &&
+		(raw.charCodeAt(vEnd - 2) | 32) === 110 &&
+		(raw.charCodeAt(vEnd - 3) | 32) === 97 &&
+		(raw.charCodeAt(vEnd - 4) | 32) === 116 &&
+		(raw.charCodeAt(vEnd - 5) | 32) === 114 &&
+		(raw.charCodeAt(vEnd - 6) | 32) === 111 &&
+		(raw.charCodeAt(vEnd - 7) | 32) === 112 &&
+		(raw.charCodeAt(vEnd - 8) | 32) === 109 &&
+		(raw.charCodeAt(vEnd - 9) | 32) === 105
+	) {
+		let k = vEnd - 10;
+		while (k >= vStart && isCssSpaceCode(raw.charCodeAt(k))) k--;
+		if (k >= vStart && raw.charCodeAt(k) === 33) {
+			important = true;
+			vEnd = k;
+			while (vEnd > vStart && isCssSpaceCode(raw.charCodeAt(vEnd - 1))) {
+				vEnd--;
+			}
 		}
 	}
-	if (start < raw.length) parts.push(raw.slice(start));
 
-	for (const part of parts) {
-		const colon = part.indexOf(':');
-		if (colon < 0) continue;
-		const propRaw = part.slice(0, colon).trim();
-		const property = propRaw.startsWith('--') ? propRaw : propRaw.toLowerCase();
-		let value = part.slice(colon + 1).trim();
-		if (!property || !value) continue;
-		let important = false;
-		if (/!\s*important$/i.test(value)) {
-			important = true;
-			value = value.replace(/!\s*important$/i, '').trim();
+	out.push({ property, value: raw.slice(vStart, vEnd), important });
+}
+
+function parseDeclarationsRange(
+	raw: string,
+	rangeStart: number,
+	rangeEnd: number,
+): CSSDeclaration[] {
+	const out: CSSDeclaration[] = [];
+	let start = rangeStart;
+	let firstColon = -1;
+	let quote = 0;
+	let parens = 0;
+
+	for (let i = rangeStart; i < rangeEnd; i++) {
+		const c = raw.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92) {
+				i++;
+			} else if (c === quote) {
+				quote = 0;
+			} else if (c === 58 && firstColon < 0) {
+				firstColon = i;
+			}
+			continue;
 		}
-		out.push({ property, value, important });
+		if (c > 59) continue;
+		if (c === 59) {
+			if (parens === 0) {
+				pushDeclaration(raw, start, i, firstColon, out);
+				start = i + 1;
+				firstColon = -1;
+			}
+		} else if (c === 58) {
+			if (firstColon < 0) firstColon = i;
+		} else if (c === 34 || c === 39) {
+			quote = c;
+		} else if (c === 40) {
+			parens++;
+		} else if (c === 41) {
+			if (parens > 0) parens--;
+		}
+	}
+
+	if (start < rangeEnd) {
+		pushDeclaration(raw, start, rangeEnd, firstColon, out);
 	}
 	return out;
 }
 
-function findMatchingBrace(input: string, openIdx: number): number {
-	let depth = 1;
-	let quote = '';
-	for (let i = openIdx + 1; i < input.length; i++) {
-		const ch = input[i];
-		if (quote) {
-			if (ch === '\\') i++;
-			else if (ch === quote) quote = '';
+function parseStyleBody(
+	raw: string,
+	openBraceIdx: number,
+	out: CSSDeclaration[],
+): number {
+	const len = raw.length;
+	let start = openBraceIdx + 1;
+	let firstColon = -1;
+	let quote = 0;
+	let parens = 0;
+	let braceDepth = 1;
+
+	for (let i = start; i < len; i++) {
+		const c = raw.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92) {
+				i++;
+			} else if (c === quote) {
+				quote = 0;
+			} else if (c === 58 && firstColon < 0) {
+				firstColon = i;
+			}
 			continue;
 		}
-		if (ch === '"' || ch === "'") quote = ch;
-		else if (ch === '{') depth++;
-		else if (ch === '}') {
+		if (c === 125) {
+			braceDepth--;
+			if (braceDepth === 0) {
+				if (start < i) {
+					pushDeclaration(raw, start, i, firstColon, out);
+				}
+				return i;
+			}
+			continue;
+		}
+		if (c === 123) {
+			braceDepth++;
+			continue;
+		}
+		if (c > 59) continue;
+		if (c === 59) {
+			if (parens === 0 && braceDepth === 1) {
+				pushDeclaration(raw, start, i, firstColon, out);
+				start = i + 1;
+				firstColon = -1;
+			}
+		} else if (c === 58) {
+			if (firstColon < 0) firstColon = i;
+		} else if (c === 34 || c === 39) {
+			quote = c;
+		} else if (c === 40) {
+			parens++;
+		} else if (c === 41) {
+			if (parens > 0) parens--;
+		}
+	}
+
+	if (start < len) {
+		pushDeclaration(raw, start, len, firstColon, out);
+	}
+	return len;
+}
+
+export function parseDeclarations(raw: string): CSSDeclaration[] {
+	return parseDeclarationsRange(raw, 0, raw.length);
+}
+
+function findMatchingBrace(input: string, openIdx: number): number {
+	let depth = 1;
+	let quote = 0;
+	const len = input.length;
+	for (let i = openIdx + 1; i < len; i++) {
+		const c = input.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92) i++;
+			else if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 34 || c === 39) quote = c;
+		else if (c === 123) depth++;
+		else if (c === 125) {
 			depth--;
 			if (depth === 0) return i;
 		}
 	}
-	return input.length;
+	return len;
 }
 
-export function parseStylesheet(css: string): CSSRuleNode[] {
-	const clean = decodeCssEscapes(stripComments(css), false);
+function parseStylesheetClean(clean: string): CSSRuleNode[] {
 	const rules: CSSRuleNode[] = [];
 	const len = clean.length;
 	let pos = 0;
 
 	while (pos < len) {
-		while (pos < len && /\s/.test(clean[pos])) pos++;
+		while (pos < len && isCssSpaceCode(clean.charCodeAt(pos))) pos++;
 		if (pos >= len) break;
 
-		if (clean[pos] === '@') {
+		if (clean.charCodeAt(pos) === 64) {
 			let i = pos + 1;
-			while (i < len && /[A-Za-z0-9_-]/.test(clean[i])) i++;
+			while (i < len && isIdentCharCode(clean.charCodeAt(i))) i++;
 			const name = clean.slice(pos + 1, i).toLowerCase();
-			let quote = '';
+			let quote = 0;
 			let j = i;
 			while (j < len) {
-				const ch = clean[j];
-				if (quote) {
-					if (ch === '\\') j++;
-					else if (ch === quote) quote = '';
+				const c = clean.charCodeAt(j);
+				if (quote !== 0) {
+					if (c === 92) j++;
+					else if (c === quote) quote = 0;
 					j++;
 					continue;
 				}
-				if (ch === '"' || ch === "'") {
-					quote = ch;
-				} else if (ch === ';' || ch === '{') {
+				if (c === 34 || c === 39) {
+					quote = c;
+				} else if (c === 59 || c === 123) {
 					break;
 				}
 				j++;
 			}
 
 			const prelude = clean.slice(i, j).trim();
-			if (j >= len || clean[j] === ';') {
+			if (j >= len || clean.charCodeAt(j) === 59) {
 				rules.push({
 					type: 'at-rule',
 					name,
@@ -418,7 +601,7 @@ export function parseStylesheet(css: string): CSSRuleNode[] {
 					type: 'at-rule',
 					name,
 					prelude,
-					block: parseStylesheet(inner),
+					block: parseStylesheetClean(inner),
 					rawBlock: null,
 					declarations: null,
 				});
@@ -429,7 +612,7 @@ export function parseStylesheet(css: string): CSSRuleNode[] {
 					prelude,
 					block: null,
 					rawBlock: null,
-					declarations: parseDeclarations(inner),
+					declarations: parseDeclarationsRange(clean, j + 1, closeIdx),
 				});
 			} else {
 				rules.push({
@@ -446,36 +629,46 @@ export function parseStylesheet(css: string): CSSRuleNode[] {
 
 		// Standard style rule: selector { declarations }
 		let j = pos;
-		let quote = '';
+		let quote = 0;
 		while (j < len) {
-			const ch = clean[j];
-			if (quote) {
-				if (ch === '\\') j++;
-				else if (ch === quote) quote = '';
+			const c = clean.charCodeAt(j);
+			if (quote !== 0) {
+				if (c === 92) j++;
+				else if (c === quote) quote = 0;
 				j++;
 				continue;
 			}
-			if (ch === '"' || ch === "'") quote = ch;
-			else if (ch === '{') break;
+			if (c === 34 || c === 39) quote = c;
+			else if (c === 123) break;
 			j++;
 		}
 		if (j >= len) break;
 
-		const selectorText = clean.slice(pos, j).trim();
-		const closeIdx = findMatchingBrace(clean, j);
-		const body = clean.slice(j + 1, closeIdx);
-		pos = closeIdx + 1;
+		const selStart = pos;
+		let selEnd = j;
+		while (selEnd > selStart && isCssSpaceCode(clean.charCodeAt(selEnd - 1))) {
+			selEnd--;
+		}
 
-		if (selectorText) {
+		if (selEnd > selStart) {
+			const declarations: CSSDeclaration[] = [];
+			const closeIdx = parseStyleBody(clean, j, declarations);
+			pos = closeIdx + 1;
 			rules.push({
 				type: 'style',
-				selectorText,
-				declarations: parseDeclarations(body),
+				selectorText: clean.slice(selStart, selEnd),
+				declarations,
 			});
+		} else {
+			pos = findMatchingBrace(clean, j) + 1;
 		}
 	}
 
 	return rules;
+}
+
+export function parseStylesheet(css: string): CSSRuleNode[] {
+	return parseStylesheetClean(decodeCssEscapes(stripComments(css), false));
 }
 
 const SAFE_CSS_DATA_RE =
@@ -533,71 +726,75 @@ export function rewriteCssUrls(
 	resolveUrl?: (rawUrl: string, baseUrl?: string) => string,
 ): string {
 	const normalized = decodeCssEscapes(value, false);
-	if (!/url\s*\(/i.test(normalized)) return normalized;
+	if (normalized.indexOf('(') < 0 || !URL_FUNC_RE.test(normalized)) {
+		return normalized;
+	}
 	const resolver = resolveUrl ?? defaultResolveUrl;
 	const parts: string[] = [];
 	const len = normalized.length;
 	let lastCopy = 0;
 	let i = 0;
-	let quote = '';
+	let quote = 0;
 
 	while (i < len) {
-		const ch = normalized[i];
-		if (quote) {
-			if (ch === '\\' && i + 1 < len) {
+		const c = normalized.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
 				i += 2;
 				continue;
 			}
-			if (ch === quote) quote = '';
+			if (c === quote) quote = 0;
 			i++;
 			continue;
 		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
+		if (c === 34 || c === 39) {
+			quote = c;
 			i++;
 			continue;
 		}
 		if (
-			(ch === 'u' || ch === 'U') &&
-			(normalized[i + 1] === 'r' || normalized[i + 1] === 'R') &&
-			(normalized[i + 2] === 'l' || normalized[i + 2] === 'L') &&
-			normalized[i + 3] === '(' &&
-			(i === 0 || !/[A-Za-z0-9_-]/.test(normalized[i - 1]))
+			(c | 32) === 117 &&
+			i + 3 < len &&
+			(normalized.charCodeAt(i + 1) | 32) === 114 &&
+			(normalized.charCodeAt(i + 2) | 32) === 108 &&
+			normalized.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(normalized.charCodeAt(i - 1)))
 		) {
 			let j = i + 4;
-			while (j < len && /\s/.test(normalized[j])) j++;
+			while (j < len && isCssSpaceCode(normalized.charCodeAt(j))) j++;
 			let raw: string;
 			let endIdx = -1;
-			if (j < len && (normalized[j] === '"' || normalized[j] === "'")) {
-				const q = normalized[j];
+			const qCode = j < len ? normalized.charCodeAt(j) : 0;
+			if (qCode === 34 || qCode === 39) {
 				const strStart = j + 1;
 				j++;
 				while (j < len) {
-					if (normalized[j] === '\\' && j + 1 < len) {
+					const qc = normalized.charCodeAt(j);
+					if (qc === 92 && j + 1 < len) {
 						j += 2;
 						continue;
 					}
-					if (normalized[j] === q) break;
+					if (qc === qCode) break;
 					j++;
 				}
 				raw = normalized.slice(strStart, j);
-				if (j < len && normalized[j] === q) j++;
-				while (j < len && /\s/.test(normalized[j])) j++;
-				if (j < len && normalized[j] === ')') {
+				if (j < len && normalized.charCodeAt(j) === qCode) j++;
+				while (j < len && isCssSpaceCode(normalized.charCodeAt(j))) j++;
+				if (j < len && normalized.charCodeAt(j) === 41) {
 					endIdx = j + 1;
 				}
 			} else {
 				const rawStart = j;
 				let depth = 0;
 				while (j < len) {
-					const c = normalized[j];
-					if (c === '\\' && j + 1 < len) {
+					const uc = normalized.charCodeAt(j);
+					if (uc === 92 && j + 1 < len) {
 						j += 2;
 						continue;
 					}
-					if (c === '(') {
+					if (uc === 40) {
 						depth++;
-					} else if (c === ')') {
+					} else if (uc === 41) {
 						if (depth === 0) {
 							endIdx = j + 1;
 							break;
@@ -644,37 +841,38 @@ export function remapRootSelector(
 	bodyClass = 'stomp-body',
 ): string {
 	const input = decodeCssEscapes(selectorText, false);
+	if (!REMAP_HINT_RE.test(input)) return input;
 	const htmlSel = `.${htmlClass}`;
 	const bodySel = `.${bodyClass}`;
 	const parts: string[] = [];
 	let lastCopy = 0;
 	let i = 0;
 	const len = input.length;
-	let quote = '';
+	let quote = 0;
 	let attrDepth = 0;
 
 	while (i < len) {
-		const ch = input[i];
-		if (quote) {
-			if (ch === '\\' && i + 1 < len) {
+		const c = input.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
 				i += 2;
 				continue;
 			}
-			if (ch === quote) quote = '';
+			if (c === quote) quote = 0;
 			i++;
 			continue;
 		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
+		if (c === 34 || c === 39) {
+			quote = c;
 			i++;
 			continue;
 		}
-		if (ch === '[') {
+		if (c === 91) {
 			attrDepth++;
 			i++;
 			continue;
 		}
-		if (ch === ']') {
+		if (c === 93) {
 			if (attrDepth > 0) attrDepth--;
 			i++;
 			continue;
@@ -684,83 +882,91 @@ export function remapRootSelector(
 			continue;
 		}
 
-		const prevChar = i > 0 ? input[i - 1] : '';
+		const prevCode = i > 0 ? input.charCodeAt(i - 1) : 0;
 
-		// Neutralize `:host-context(...)` so guest CSS cannot probe host document ancestors.
-		if (
-			ch === ':' &&
-			prevChar !== ':' &&
-			input.slice(i, i + 14).toLowerCase() === ':host-context('
-		) {
-			let j = i + 14;
-			let depth = 1;
-			let innerQuote = '';
-			while (j < len && depth > 0) {
-				const c = input[j];
-				if (innerQuote) {
-					if (c === '\\' && j + 1 < len) {
-						j += 2;
-						continue;
+		if (c === 58 && prevCode !== 58) {
+			// Neutralize `:host-context(...)` so guest CSS cannot probe host document ancestors.
+			if (
+				i + 14 <= len &&
+				matchAsciiLower4(input, i + 1, 104, 111, 115, 116) &&
+				input.charCodeAt(i + 5) === 45 &&
+				matchAsciiLower4(input, i + 6, 99, 111, 110, 116) &&
+				(input.charCodeAt(i + 10) | 32) === 101 &&
+				(input.charCodeAt(i + 11) | 32) === 120 &&
+				(input.charCodeAt(i + 12) | 32) === 116 &&
+				input.charCodeAt(i + 13) === 40
+			) {
+				let j = i + 14;
+				let depth = 1;
+				let innerQuote = 0;
+				while (j < len && depth > 0) {
+					const ic = input.charCodeAt(j);
+					if (innerQuote !== 0) {
+						if (ic === 92 && j + 1 < len) {
+							j += 2;
+							continue;
+						}
+						if (ic === innerQuote) innerQuote = 0;
+					} else if (ic === 34 || ic === 39) {
+						innerQuote = ic;
+					} else if (ic === 40) {
+						depth++;
+					} else if (ic === 41) {
+						depth--;
 					}
-					if (c === innerQuote) innerQuote = '';
-				} else if (c === '"' || c === "'") {
-					innerQuote = c;
-				} else if (c === '(') {
-					depth++;
-				} else if (c === ')') {
-					depth--;
+					j++;
 				}
-				j++;
+				parts.push(input.slice(lastCopy, i), ':not(*)');
+				lastCopy = j;
+				i = j;
+				continue;
 			}
-			parts.push(input.slice(lastCopy, i), ':not(*)');
-			lastCopy = j;
-			i = j;
-			continue;
-		}
 
-		// Match `:root` pseudo-class (not `::root`), mapping compound `:root.dark` to `.stomp-html.dark`.
-		if (
-			ch === ':' &&
-			prevChar !== ':' &&
-			input.slice(i, i + 5).toLowerCase() === ':root' &&
-			!/[A-Za-z0-9_-]/.test(input[i + 5] ?? '')
-		) {
-			const next = input[i + 5] ?? '';
-			const compounded =
-				next === '.' || next === '#' || next === '[' || next === ':';
-			parts.push(input.slice(lastCopy, i), compounded ? htmlSel : ':host');
-			lastCopy = i + 5;
-			i += 5;
-			continue;
+			// Match `:root` pseudo-class (not `::root`), mapping compound `:root.dark` to `.stomp-html.dark`.
+			if (matchAsciiLower4(input, i + 1, 114, 111, 111, 116)) {
+				const nextCode = i + 5 < len ? input.charCodeAt(i + 5) : 0;
+				if (!isIdentCharCode(nextCode)) {
+					const compounded =
+						nextCode === 46 ||
+						nextCode === 35 ||
+						nextCode === 91 ||
+						nextCode === 58;
+					parts.push(input.slice(lastCopy, i), compounded ? htmlSel : ':host');
+					lastCopy = i + 5;
+					i += 5;
+					continue;
+				}
+			}
 		}
 
 		// Match type selectors `html` and `body` only when not preceded by `.`, `#`, `:`, `-`, or an ident char.
-		const canStartType =
-			!prevChar ||
-			prevChar === ' ' ||
-			prevChar === '\t' ||
-			prevChar === '\n' ||
-			prevChar === ',' ||
-			prevChar === '>' ||
-			prevChar === '+' ||
-			prevChar === '~' ||
-			prevChar === '(';
-
-		if (canStartType) {
-			const lower4 = input.slice(i, i + 4).toLowerCase();
-			const after4 = input[i + 4] ?? '';
-			if (
-				(lower4 === 'html' || lower4 === 'body') &&
-				after4 !== '|' &&
-				!/[A-Za-z0-9_-]/.test(after4)
-			) {
-				parts.push(
-					input.slice(lastCopy, i),
-					lower4 === 'html' ? htmlSel : bodySel,
-				);
-				lastCopy = i + 4;
-				i += 4;
-				continue;
+		const lower = c | 32;
+		if (
+			(lower === 104 || lower === 98) &&
+			(prevCode === 0 ||
+				prevCode === 32 ||
+				prevCode === 9 ||
+				prevCode === 10 ||
+				prevCode === 44 ||
+				prevCode === 62 ||
+				prevCode === 43 ||
+				prevCode === 126 ||
+				prevCode === 40)
+		) {
+			const isHtml =
+				lower === 104 && matchAsciiLower4(input, i, 104, 116, 109, 108);
+			const isBody =
+				!isHtml &&
+				lower === 98 &&
+				matchAsciiLower4(input, i, 98, 111, 100, 121);
+			if (isHtml || isBody) {
+				const afterCode = i + 4 < len ? input.charCodeAt(i + 4) : 0;
+				if (afterCode !== 124 && !isIdentCharCode(afterCode)) {
+					parts.push(input.slice(lastCopy, i), isHtml ? htmlSel : bodySel);
+					lastCopy = i + 4;
+					i += 4;
+					continue;
+				}
 			}
 		}
 
@@ -819,43 +1025,38 @@ function rewriteAnimationValue(
 }
 
 function extractImportUrl(prelude: string): string | null {
-	const urlMatch = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i.exec(
-		prelude,
-	);
+	const urlMatch = IMPORT_URL_RE.exec(prelude);
 	if (urlMatch) {
 		return urlMatch[1] ?? urlMatch[2] ?? urlMatch[3] ?? null;
 	}
-	const strMatch = /^(?:"([^"]*)"|'([^']*)')/.exec(prelude.trim());
+	const strMatch = IMPORT_STR_RE.exec(prelude.trim());
 	if (strMatch) {
 		return strMatch[1] ?? strMatch[2] ?? null;
 	}
 	return null;
 }
 
-function serializeDeclarations(decls: CSSDeclaration[]): string {
-	return decls
-		.map((d) => `${d.property}: ${d.value}${d.important ? ' !important' : ''};`)
-		.join(' ');
-}
-
-const VIEWPORT_UNIT_MAP: Record<string, string> = {
-	vw: 'cqw',
-	vh: 'cqh',
-	vmin: 'cqmin',
-	vmax: 'cqmax',
-	dvw: 'cqw',
-	dvh: 'cqh',
-	svw: 'cqw',
-	svh: 'cqh',
-	lvw: 'cqw',
-	lvh: 'cqh',
-	dvmin: 'cqmin',
-	dvmax: 'cqmax',
-	svmin: 'cqmin',
-	svmax: 'cqmax',
-	lvmin: 'cqmin',
-	lvmax: 'cqmax',
-};
+const VIEWPORT_UNIT_MAP: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		vw: 'cqw',
+		vh: 'cqh',
+		vmin: 'cqmin',
+		vmax: 'cqmax',
+		dvw: 'cqw',
+		dvh: 'cqh',
+		svw: 'cqw',
+		svh: 'cqh',
+		lvw: 'cqw',
+		lvh: 'cqh',
+		dvmin: 'cqmin',
+		dvmax: 'cqmax',
+		svmin: 'cqmin',
+		svmax: 'cqmax',
+		lvmin: 'cqmin',
+		lvmax: 'cqmax',
+	},
+);
 
 export function makeSafeCssPrefix(instanceId: string): string {
 	return `stomp-${instanceId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
@@ -865,7 +1066,9 @@ export function namespaceCustomPropertyName(
 	property: string,
 	prefix: string,
 ): string {
-	if (!property.startsWith('--')) return property;
+	if (property.charCodeAt(0) !== 45 || property.charCodeAt(1) !== 45) {
+		return property;
+	}
 	const fullPrefix = `--${prefix}-`;
 	if (property.startsWith(fullPrefix)) return property;
 	return `${fullPrefix}${property.slice(2)}`;
@@ -875,50 +1078,57 @@ export function namespaceCustomPropertiesInValue(
 	value: string,
 	prefix: string,
 ): string {
-	if (!value.includes('--')) return value;
+	if (value.indexOf('--') < 0 || value.indexOf('(') < 0) return value;
 	const fullPrefix = `--${prefix}-`;
 	const parts: string[] = [];
 	const len = value.length;
 	let lastCopy = 0;
 	let i = 0;
-	let quote = '';
+	let quote = 0;
 
 	while (i < len) {
-		const ch = value[i];
-		if (quote) {
-			if (ch === '\\' && i + 1 < len) {
+		const c = value.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
 				i += 2;
 				continue;
 			}
-			if (ch === quote) quote = '';
+			if (c === quote) quote = 0;
 			i++;
 			continue;
 		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
+		if (c === 34 || c === 39) {
+			quote = c;
 			i++;
 			continue;
 		}
 		if (
-			(ch === 'v' || ch === 'V') &&
-			(value[i + 1] === 'a' || value[i + 1] === 'A') &&
-			(value[i + 2] === 'r' || value[i + 2] === 'R') &&
-			value[i + 3] === '(' &&
-			(i === 0 || !/[A-Za-z0-9_-]/.test(value[i - 1]))
+			(c | 32) === 118 &&
+			i + 3 < len &&
+			(value.charCodeAt(i + 1) | 32) === 97 &&
+			(value.charCodeAt(i + 2) | 32) === 114 &&
+			value.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(value.charCodeAt(i - 1)))
 		) {
 			let j = i + 4;
-			while (j < len && /\s/.test(value[j])) j++;
-			if (value[j] === '-' && value[j + 1] === '-') {
+			while (j < len && isCssSpaceCode(value.charCodeAt(j))) j++;
+			if (
+				j + 1 < len &&
+				value.charCodeAt(j) === 45 &&
+				value.charCodeAt(j + 1) === 45
+			) {
 				const nameStart = j;
 				j += 2;
-				while (j < len && /[A-Za-z0-9_-]/.test(value[j])) j++;
-				const propName = value.slice(nameStart, j);
-				if (propName.length > 2 && !propName.startsWith(fullPrefix)) {
-					parts.push(
-						value.slice(lastCopy, nameStart),
-						`${fullPrefix}${propName.slice(2)}`,
-					);
-					lastCopy = j;
+				while (j < len && isIdentCharCode(value.charCodeAt(j))) j++;
+				if (j - nameStart > 2) {
+					const propName = value.slice(nameStart, j);
+					if (!propName.startsWith(fullPrefix)) {
+						parts.push(
+							value.slice(lastCopy, nameStart),
+							`${fullPrefix}${propName.slice(2)}`,
+						);
+						lastCopy = j;
+					}
 				}
 				i = j;
 				continue;
@@ -933,53 +1143,55 @@ export function namespaceCustomPropertiesInValue(
 }
 
 export function scopeViewportUnitsInValue(value: string): string {
-	if (!/[vV][wWhHmM]/.test(value)) return value;
+	if (value.indexOf('v') < 0 && value.indexOf('V') < 0) return value;
+	if (!VIEWPORT_UNIT_HINT_RE.test(value)) return value;
 	const parts: string[] = [];
 	const len = value.length;
 	let lastCopy = 0;
 	let i = 0;
-	let quote = '';
+	let quote = 0;
 
 	while (i < len) {
-		const ch = value[i];
-		if (quote) {
-			if (ch === '\\' && i + 1 < len) {
+		const c = value.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
 				i += 2;
 				continue;
 			}
-			if (ch === quote) quote = '';
+			if (c === quote) quote = 0;
 			i++;
 			continue;
 		}
-		if (ch === '"' || ch === "'") {
-			quote = ch;
+		if (c === 34 || c === 39) {
+			quote = c;
 			i++;
 			continue;
 		}
 		// Skip url(...) contents completely so URLs containing "100vw" are never rewritten.
 		if (
-			(ch === 'u' || ch === 'U') &&
-			(value[i + 1] === 'r' || value[i + 1] === 'R') &&
-			(value[i + 2] === 'l' || value[i + 2] === 'L') &&
-			value[i + 3] === '(' &&
-			(i === 0 || !/[A-Za-z0-9_-]/.test(value[i - 1]))
+			(c | 32) === 117 &&
+			i + 3 < len &&
+			(value.charCodeAt(i + 1) | 32) === 114 &&
+			(value.charCodeAt(i + 2) | 32) === 108 &&
+			value.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(value.charCodeAt(i - 1)))
 		) {
 			let j = i + 4;
-			let urlQuote = '';
+			let urlQuote = 0;
 			let depth = 1;
 			while (j < len && depth > 0) {
-				const c = value[j];
-				if (urlQuote) {
-					if (c === '\\' && j + 1 < len) {
+				const uc = value.charCodeAt(j);
+				if (urlQuote !== 0) {
+					if (uc === 92 && j + 1 < len) {
 						j += 2;
 						continue;
 					}
-					if (c === urlQuote) urlQuote = '';
-				} else if (c === '"' || c === "'") {
-					urlQuote = c;
-				} else if (c === '(') {
+					if (uc === urlQuote) urlQuote = 0;
+				} else if (uc === 34 || uc === 39) {
+					urlQuote = uc;
+				} else if (uc === 40) {
 					depth++;
-				} else if (c === ')') {
+				} else if (uc === 41) {
 					depth--;
 				}
 				j++;
@@ -989,45 +1201,74 @@ export function scopeViewportUnitsInValue(value: string): string {
 		}
 
 		// Match a CSS numeric dimension followed by a viewport unit.
-		const isDigit = ch >= '0' && ch <= '9';
+		const isDigit = c >= 48 && c <= 57;
 		const isLeadingDot =
-			ch === '.' && i + 1 < len && value[i + 1] >= '0' && value[i + 1] <= '9';
+			c === 46 &&
+			i + 1 < len &&
+			value.charCodeAt(i + 1) >= 48 &&
+			value.charCodeAt(i + 1) <= 57;
 		if (isDigit || isLeadingDot) {
-			const prev = i > 0 ? value[i - 1] : '';
-			const prevPrev = i > 1 ? value[i - 2] : '';
+			const prevCode = i > 0 ? value.charCodeAt(i - 1) : 0;
 			const partOfIdent =
-				/[A-Za-z0-9_]/.test(prev) ||
-				(prev === '-' && /[A-Za-z0-9_-]/.test(prevPrev));
+				isAlnumOrUnderscoreCode(prevCode) ||
+				(prevCode === 45 && i > 1 && isIdentCharCode(value.charCodeAt(i - 2)));
 			if (!partOfIdent) {
 				let j = i;
 				if (isDigit) {
-					while (j < len && value[j] >= '0' && value[j] <= '9') j++;
+					while (j < len) {
+						const dc = value.charCodeAt(j);
+						if (dc < 48 || dc > 57) break;
+						j++;
+					}
 					if (
-						j < len &&
-						value[j] === '.' &&
 						j + 1 < len &&
-						value[j + 1] >= '0' &&
-						value[j + 1] <= '9'
+						value.charCodeAt(j) === 46 &&
+						value.charCodeAt(j + 1) >= 48 &&
+						value.charCodeAt(j + 1) <= 57
 					) {
 						j++;
-						while (j < len && value[j] >= '0' && value[j] <= '9') j++;
+						while (j < len) {
+							const dc = value.charCodeAt(j);
+							if (dc < 48 || dc > 57) break;
+							j++;
+						}
 					}
 				} else {
 					j++;
-					while (j < len && value[j] >= '0' && value[j] <= '9') j++;
+					while (j < len) {
+						const dc = value.charCodeAt(j);
+						if (dc < 48 || dc > 57) break;
+						j++;
+					}
 				}
 				// Optional scientific notation exponent.
-				if (j < len && (value[j] === 'e' || value[j] === 'E')) {
+				if (j < len && (value.charCodeAt(j) | 32) === 101) {
 					let k = j + 1;
-					if (k < len && (value[k] === '+' || value[k] === '-')) k++;
-					if (k < len && value[k] >= '0' && value[k] <= '9') {
-						while (k < len && value[k] >= '0' && value[k] <= '9') k++;
+					if (
+						k < len &&
+						(value.charCodeAt(k) === 43 || value.charCodeAt(k) === 45)
+					) {
+						k++;
+					}
+					if (
+						k < len &&
+						value.charCodeAt(k) >= 48 &&
+						value.charCodeAt(k) <= 57
+					) {
+						while (k < len) {
+							const dc = value.charCodeAt(k);
+							if (dc < 48 || dc > 57) break;
+							k++;
+						}
 						j = k;
 					}
 				}
 				const unitStart = j;
-				while (j < len && /[A-Za-z]/.test(value[j])) j++;
-				if (j > unitStart && (j >= len || !/[A-Za-z0-9_-]/.test(value[j]))) {
+				while (j < len && isAsciiAlphaCode(value.charCodeAt(j))) j++;
+				if (
+					j > unitStart &&
+					(j >= len || !isIdentCharCode(value.charCodeAt(j)))
+				) {
 					const unit = value.slice(unitStart, j).toLowerCase();
 					const mapped = VIEWPORT_UNIT_MAP[unit];
 					if (mapped) {
@@ -1067,7 +1308,8 @@ export function scopeCSS(
 
 	// First pass: collect @keyframes, @font-face names, and @import URLs.
 	function collectNames(list: CSSRuleNode[]): void {
-		for (const rule of list) {
+		for (let idx = 0; idx < list.length; idx++) {
+			const rule = list[idx];
 			if (rule.type === 'at-rule') {
 				if (rule.name === 'import') {
 					const rawUrl = extractImportUrl(rule.prelude);
@@ -1084,7 +1326,8 @@ export function scopeCSS(
 						keyframes.set(name, `${prefix}-${name}`);
 					}
 				} else if (rule.name === 'font-face' && rule.declarations) {
-					for (const d of rule.declarations) {
+					for (let di = 0; di < rule.declarations.length; di++) {
+						const d = rule.declarations[di];
 						if (d.property === 'font-family') {
 							const family = unquoteFontFamily(d.value);
 							if (family) {
@@ -1100,42 +1343,61 @@ export function scopeCSS(
 	}
 	collectNames(rules);
 
+	const hasKeyframes = keyframes.size > 0;
+	const hasFonts = fonts.size > 0;
+
 	// Second pass: rewrite selectors, URLs, animation names, and font families.
 	function emitRules(list: CSSRuleNode[]): string {
 		const chunks: string[] = [];
-		for (const rule of list) {
+		for (let idx = 0; idx < list.length; idx++) {
+			const rule = list[idx];
 			if (rule.type === 'style') {
 				const scopedSelector = remapRootSelector(
 					rule.selectorText,
 					htmlClass,
 					bodyClass,
 				);
-				const scopedDecls = rule.declarations.map((d) => {
-					const property = namespaceCustomProps
-						? namespaceCustomPropertyName(d.property, prefix)
-						: d.property;
-					let value = rewriteCssUrls(d.value, options.baseUrl, resolver);
-					if (namespaceCustomProps) {
-						value = namespaceCustomPropertiesInValue(value, prefix);
+				const decls = rule.declarations;
+				let declStr = '';
+				for (let di = 0; di < decls.length; di++) {
+					const d = decls[di];
+					const prop = d.property;
+					const property =
+						namespaceCustomProps &&
+						prop.charCodeAt(0) === 45 &&
+						prop.charCodeAt(1) === 45
+							? namespaceCustomPropertyName(prop, prefix)
+							: prop;
+					let value = d.value;
+					if (value.indexOf('(') >= 0) {
+						value = rewriteCssUrls(value, options.baseUrl, resolver);
+						if (namespaceCustomProps && value.indexOf('--') >= 0) {
+							value = namespaceCustomPropertiesInValue(value, prefix);
+						}
 					}
-					if (scopeViewportUnits) {
+					if (
+						scopeViewportUnits &&
+						(value.indexOf('v') >= 0 || value.indexOf('V') >= 0)
+					) {
 						value = scopeViewportUnitsInValue(value);
 					}
 					if (
-						d.property === 'animation' ||
-						d.property === 'animation-name' ||
-						d.property === '-webkit-animation' ||
-						d.property === '-webkit-animation-name'
+						hasKeyframes &&
+						(prop === 'animation' ||
+							prop === 'animation-name' ||
+							prop === '-webkit-animation' ||
+							prop === '-webkit-animation-name')
 					) {
 						value = rewriteAnimationValue(value, keyframes);
-					} else if (d.property === 'font-family') {
+					} else if (hasFonts && prop === 'font-family') {
 						value = rewriteFontFamilyValue(value, fonts);
 					}
-					return { ...d, property, value };
-				});
-				chunks.push(
-					`${scopedSelector} { ${serializeDeclarations(scopedDecls)} }`,
-				);
+					if (di > 0) declStr += ' ';
+					declStr += d.important
+						? `${property}: ${value} !important;`
+						: `${property}: ${value};`;
+				}
+				chunks.push(`${scopedSelector} { ${declStr} }`);
 			} else if (rule.name === 'import') {
 				// @import rules are resolved through the virtual network, never left raw.
 				continue;
@@ -1158,16 +1420,23 @@ export function scopeCSS(
 				}
 				chunks.push(`@${rule.name} ${mapped} { ${rawBlock} }`);
 			} else if (rule.name === 'font-face' && rule.declarations) {
-				const scopedDecls = rule.declarations.map((d) => {
+				const decls = rule.declarations;
+				const declParts: string[] = [];
+				for (let di = 0; di < decls.length; di++) {
+					const d = decls[di];
 					let value = rewriteCssUrls(d.value, options.baseUrl, resolver);
 					if (d.property === 'font-family') {
 						const family = unquoteFontFamily(value);
 						const mapped = fonts.get(family.toLowerCase());
 						if (mapped) value = `"${mapped}"`;
 					}
-					return { ...d, value };
-				});
-				chunks.push(`@font-face { ${serializeDeclarations(scopedDecls)} }`);
+					declParts.push(
+						d.important
+							? `${d.property}: ${value} !important;`
+							: `${d.property}: ${value};`,
+					);
+				}
+				chunks.push(`@font-face { ${declParts.join(' ')} }`);
 			} else if (rule.block) {
 				chunks.push(
 					`@${rule.name} ${rule.prelude} { ${emitRules(rule.block)} }`,
@@ -1194,7 +1463,11 @@ export function scopeCSS(
 		return chunks.join('\n');
 	}
 
-	const escapedCss = emitRules(rules).replace(/<\/style/gi, '<\\/style');
+	const rawCss = emitRules(rules);
+	const escapedCss =
+		rawCss.indexOf('</') >= 0
+			? rawCss.replace(CLOSING_STYLE_RE, '<\\/style')
+			: rawCss;
 
 	return {
 		css: escapedCss,

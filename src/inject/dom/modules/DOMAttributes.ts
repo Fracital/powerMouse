@@ -1755,6 +1755,9 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 		// once a write settles (the attribute, a CSSOM write), its routes are
 		// copied and the copies set underneath the hooks, owned by the element.
 		// Set up with the declaration hooks below.
+		// Elements known to have no style marker attribute (cleared when
+		// setAttributeOG('style', ...) writes one).
+		const noStyleMarker = new LazyWeakSet<Element>();
 		let copyInlineSoon: (element: Element) => void = () => {};
 
 		domHooksModule.useAttributes(
@@ -1782,10 +1785,8 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 
 				element.restoreAttributesOG('style');
 
-				if (
-					element.hasAttribute('style') &&
-					element.getAttribute('style') !== ''
-				) {
+				const rawStyle = element.getAttribute('style');
+				if (rawStyle !== null && rawStyle !== '') {
 					// (the page's style-src-attr refuses a style attribute the page
 					// sets as a string: enforced at the setAttribute hook, not here,
 					// so a CSSOM write that serialises into the attribute, which the
@@ -1794,19 +1795,17 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					// a style the browser serialised from a CSSOM write (a copy of
 					// such an element, inserted) holds routes: the page's is the
 					// browser's serialisation of the url()s it wrote
-					element.setAttributeOG(
-						'style',
-						unrouteCSS(moduleClient, element.getAttribute('style')!, true),
+					const unrouted = unrouteCSS(moduleClient, rawStyle, true);
+					const routed = modifyCSS(
+						unrouted,
+						moduleClient.baseURL,
+						'declarationList',
 					);
-					element.setAttribute(
-						'style',
-						modifyCSS(
-							(element.getAttributeOG('style') ??
-								element.getAttribute('style'))!,
-							moduleClient.baseURL,
-							'declarationList',
-						),
-					);
+					if (unrouted !== rawStyle || routed !== rawStyle) {
+						noStyleMarker.delete(element);
+						element.setAttributeOG('style', unrouted);
+						element.setAttribute('style', routed);
+					}
 				}
 				copyInlineSoon(element);
 			},
@@ -1845,15 +1844,19 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			// reads as the browser serialised it, with the page's url()s
 			const styleMarker = `${markerPrefix()}style`;
 			const dropMarker = (element: Element) => {
+				if (noStyleMarker.has(element)) return;
 				// most writes: no marker to drop, known without a prototype swap
 				if (
 					!pendingAttributes(element) &&
 					!nativeElement.hasAttribute.call(element, styleMarker)
-				)
+				) {
+					noStyleMarker.add(element);
 					return;
+				}
 				usePrototype(element, CustomElement.prototype, (element) => {
 					if (element.hasAttributeOG('style'))
 						element.removeAttributeOG('style');
+					noStyleMarker.add(element);
 				});
 			};
 			// a rule's declarations (rule.style) belong to its sheet: a write
@@ -1899,11 +1902,23 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 			// the rest all the same (background-image:URL(...) and an unclosed
 			// url( at the end of a value both fetch).
 			const AS_DECLARATION = 'content:';
+			const URL_VALUE_RE = /url\(|image-set|src\(|\\/i;
+			let valueCacheBase = '';
+			const valueCache = new LazyMap<string, string>();
 			const rewriteValue = (value: unknown) => {
 				if (typeof value !== 'string') return value;
 				if (value.indexOf('(') === -1 && value.indexOf('\\') === -1)
 					return value;
-				if (!/url\(|image-set|src\(|\\/i.test(value)) return value;
+				if (!URL_VALUE_RE.test(value)) return value;
+				const base = moduleClient.baseHref;
+				if (valueCacheBase !== base) {
+					valueCacheBase = base;
+					valueCache.clear();
+				} else {
+					const hit = valueCache.get(value);
+					if (hit !== undefined) return hit;
+				}
+				let out: string | undefined;
 				try {
 					const routed = modifyCSS(
 						AS_DECLARATION + value,
@@ -1911,14 +1926,22 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 						'declarationList',
 					);
 					if (routed.startsWith(AS_DECLARATION))
-						return routed.slice(AS_DECLARATION.length);
+						out = routed.slice(AS_DECLARATION.length);
 				} catch (error) {
 					// not a value the parser takes: the url() tokens it has
 				}
-				// a url( in any case or spelled with an escape
-				return /url\(|\\/i.test(value)
-					? rewriteCSSValueURLs(value, moduleClient.baseURL)
-					: value;
+				if (out === undefined) {
+					// a url( in any case or spelled with an escape
+					out = /url\(|\\/i.test(value)
+						? rewriteCSSValueURLs(value, moduleClient.baseURL)
+						: value;
+				}
+				if (value.length <= 1024) {
+					if (valueCache.size >= 256)
+						valueCache.delete(valueCache.keys().next().value!);
+					valueCache.set(value, out);
+				}
+				return out;
 			};
 
 			const cssTextSet = this.#nativeCssText.set!;
@@ -1965,39 +1988,41 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 							)
 						: restoreCSSValueURLs(value);
 
+			const declarationHandler: ProxyHandler<CSSStyleDeclaration> = {
+				// a method is the prototype's own, as natively: the
+				// prototype's methods take the Proxy for its declaration
+				// (`real`), and getPropertyValue reads back the page's URL
+				// there like the named properties do here
+				get: (target, key) => {
+					const value = Reflect.get(target, key);
+					return typeof value === 'string' &&
+						value.length >= 5 &&
+						value.includes('url(')
+						? restore(target, value)
+						: value;
+				},
+				set: (target, key, value) => {
+					if (key === 'cssText') {
+						// past the prototype's setter, which routes the text too:
+						// routed once
+						Reflect.apply(cssTextSet, target, [rewriteCssText(value)]);
+						afterWrite(target);
+						return true;
+					}
+					if (typeof key === 'string') value = rewriteValue(value);
+					const done = Reflect.set(target, key, value);
+					afterWrite(target);
+					return done;
+				},
+			};
+
 			const wrapDeclaration = (declaration: CSSStyleDeclaration) => {
 				if (!declaration || typeof declaration !== 'object') return declaration;
 
 				let proxy = declarationProxies.get(declaration);
 
 				if (!proxy) {
-					proxy = new Proxy(declaration, {
-						// a method is the prototype's own, as natively: the
-						// prototype's methods take the Proxy for its declaration
-						// (`real`), and getPropertyValue reads back the page's URL
-						// there like the named properties do here
-						get: (target, key) => {
-							const value = Reflect.get(target, key);
-							return typeof value === 'string' &&
-								value.length >= 5 &&
-								value.includes('url(')
-								? restore(target, value)
-								: value;
-						},
-						set: (target, key, value) => {
-							if (key === 'cssText') {
-								// past the prototype's setter, which routes the text too:
-								// routed once
-								Reflect.apply(cssTextSet, target, [rewriteCssText(value)]);
-								afterWrite(target);
-								return true;
-							}
-							if (typeof key === 'string') value = rewriteValue(value);
-							const done = Reflect.set(target, key, value);
-							afterWrite(target);
-							return done;
-						},
-					});
+					proxy = new Proxy(declaration, declarationHandler);
 
 					declarationProxies.set(declaration, proxy);
 					declarationTargets.set(proxy, declaration);
@@ -2025,9 +2050,14 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 					...descriptor,
 					get: proxyModule.wrapFunction(get, (target, that, args) => {
 						const declaration = Reflect.apply(target, that, args);
-						if (declaration && typeof declaration === 'object')
+						if (!declaration || typeof declaration !== 'object')
+							return declaration;
+						let proxy = declarationProxies.get(declaration);
+						if (!proxy) {
 							owners.set(declaration, that as Element);
-						return wrapDeclaration(declaration);
+							proxy = wrapDeclaration(declaration);
+						}
+						return proxy;
 					}),
 					// `el.style = text` is a write of its cssText
 					...(descriptor.set
@@ -2188,38 +2218,41 @@ export default class DOMAttributesModule extends Module<DocumentClient> {
 				).CSSStyleProperties?.prototype,
 			].filter((proto): proto is CSSStyleDeclaration => !!proto);
 
+			const cssPropSetTrap = (
+				target: Function,
+				that: unknown,
+				args: unknown[],
+			) => {
+				const declaration = real(that);
+				const result = Reflect.apply(target, declaration, [
+					rewriteValue(args[0]),
+				]);
+				afterWrite(declaration);
+				return result;
+			};
+			const cssTextSetTrap = (
+				target: Function,
+				that: unknown,
+				args: unknown[],
+			) => {
+				const declaration = real(that);
+				const result = Reflect.apply(target, declaration, [
+					rewriteCssText(args[0]),
+				]);
+				afterWrite(declaration);
+				return result;
+			};
+
 			for (const proto of protos)
 				for (const name of Object.getOwnPropertyNames(proto)) {
 					const descriptor = Reflect.getOwnPropertyDescriptor(proto, name)!;
 					if (!descriptor.set || !descriptor.configurable) continue;
 
-					const rewrite =
-						name === 'cssText'
-							? (value: unknown) => {
-									try {
-										return modifyCSS(
-											String(value),
-											moduleClient.baseURL,
-											'declarationList',
-										);
-									} catch (error) {
-										return value;
-									}
-								}
-							: rewriteValue;
-
 					Reflect.defineProperty(proto, name, {
 						...descriptor,
 						set: proxyModule.wrapFunction(
 							descriptor.set,
-							(target, that, args) => {
-								const declaration = real(that);
-								const result = Reflect.apply(target, declaration, [
-									rewrite(args[0]),
-								]);
-								afterWrite(declaration);
-								return result;
-							},
+							name === 'cssText' ? cssTextSetTrap : cssPropSetTrap,
 						),
 					});
 				}

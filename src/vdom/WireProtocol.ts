@@ -34,10 +34,44 @@ export const WIRE_OP = {
 	ERROR: 0x12,
 	NAVIGATE: 0x13,
 	LAYOUT_SYNC: 0x14,
+	SYNC_DIALOG: 0x15,
+	MEDIA_CMD: 0x16,
+	MEDIA_EVENT: 0x17,
+	CANVAS_FRAME: 0x18,
+	SYNC_LAYOUT: 0x19,
+	CANVAS_TRANSFER: 0x1a,
+	WS_CMD: 0x1b,
+	WS_EVENT: 0x1c,
 	CUSTOM: 0x7f,
 } as const;
 
 export type WireOpcode = (typeof WIRE_OP)[keyof typeof WIRE_OP];
+
+export const SYNC_DIALOG_BUFFER_BYTES = 65536;
+export const SYNC_DIALOG_HEADER_BYTES = 64;
+export const SYNC_DIALOG_IDX_STATE = 0;
+export const SYNC_DIALOG_IDX_RESULT_LEN = 1;
+export const SYNC_DIALOG_IDX_TYPE = 2;
+export const SYNC_DIALOG_STATE = {
+	WAITING: 0,
+	OK: 1,
+	CANCEL: 2,
+} as const;
+export const SYNC_DIALOG_TYPE = {
+	ALERT: 0,
+	CONFIRM: 1,
+	PROMPT: 2,
+} as const;
+
+export const SYNC_LAYOUT_BUFFER_BYTES = 16384;
+export const SYNC_LAYOUT_HEADER_BYTES = 64;
+export const SYNC_LAYOUT_IDX_STATE = 0;
+export const SYNC_LAYOUT_IDX_LEN = 1;
+export const SYNC_LAYOUT_STATE = {
+	WAITING: 0,
+	READY: 1,
+	ERROR: 2,
+} as const;
 
 const TAG = {
 	UNDEFINED: 0x00,
@@ -81,6 +115,39 @@ export interface WireMessageTarget {
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+const SHORT_ASCII_MAX = 48;
+
+function decodeUtf8Slice(
+	bytes: Uint8Array,
+	start: number,
+	len: number,
+): string {
+	if (len === 0) return '';
+	if (len <= SHORT_ASCII_MAX) {
+		let out = '';
+		let i = 0;
+		const end4 = len & ~3;
+		for (; i < end4; i += 4) {
+			const b0 = bytes[start + i];
+			const b1 = bytes[start + i + 1];
+			const b2 = bytes[start + i + 2];
+			const b3 = bytes[start + i + 3];
+			if ((b0 | b1 | b2 | b3) > 0x7f) {
+				return textDecoder.decode(bytes.subarray(start, start + len));
+			}
+			out += String.fromCharCode(b0, b1, b2, b3);
+		}
+		for (; i < len; i++) {
+			const b = bytes[start + i];
+			if (b > 0x7f) {
+				return textDecoder.decode(bytes.subarray(start, start + len));
+			}
+			out += String.fromCharCode(b);
+		}
+		return out;
+	}
+	return textDecoder.decode(bytes.subarray(start, start + len));
+}
 
 // Reusable scratch buffer so small/medium encodes avoid per-call allocations.
 let scratchBuf = new Uint8Array(4096);
@@ -146,20 +213,18 @@ function writeStringInterned(s: string): void {
 	sharedStrings.set(s, id);
 	const len = s.length;
 	writeU8(TAG.STRING);
-	if (len <= 32) {
-		let ascii = true;
-		for (let i = 0; i < len; i++) {
-			if (s.charCodeAt(i) > 0x7f) {
-				ascii = false;
-				break;
-			}
+	if (len <= SHORT_ASCII_MAX) {
+		ensureScratch(wPos + 1 + len);
+		const start = wPos + 1;
+		let i = 0;
+		for (; i < len; i++) {
+			const c = s.charCodeAt(i);
+			if (c > 0x7f) break;
+			scratchBuf[start + i] = c;
 		}
-		if (ascii) {
-			writeVarUint(len);
-			ensureScratch(wPos + len);
-			for (let i = 0; i < len; i++) {
-				scratchBuf[wPos++] = s.charCodeAt(i);
-			}
+		if (i === len) {
+			scratchBuf[wPos] = len;
+			wPos = start + len;
 			return;
 		}
 	}
@@ -294,13 +359,11 @@ function writeValue(val: unknown, depth = 0): void {
 // ---------------------------------------------------------------------------
 
 class BinaryReader {
-	private view: DataView;
+	private view: DataView | null = null;
 	private pos = 0;
 	private strings: string[] = [];
 
-	constructor(private buf: Uint8Array) {
-		this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-	}
+	constructor(private buf: Uint8Array) {}
 
 	readU8(): number {
 		if (this.pos >= this.buf.length) {
@@ -332,6 +395,13 @@ class BinaryReader {
 		if (this.pos + 8 > this.buf.length) {
 			throw new RangeError('WireProtocol: truncated float64');
 		}
+		if (!this.view) {
+			this.view = new DataView(
+				this.buf.buffer,
+				this.buf.byteOffset,
+				this.buf.byteLength,
+			);
+		}
 		const v = this.view.getFloat64(this.pos, true);
 		this.pos += 8;
 		return v;
@@ -350,10 +420,10 @@ class BinaryReader {
 			throw new RangeError(`WireProtocol: expected string tag, got ${tag}`);
 		}
 		const len = this.readVarUint();
-		if (this.pos + len > this.buf.length) {
+		if (len > this.buf.length - this.pos) {
 			throw new RangeError('WireProtocol: truncated string');
 		}
-		const s = textDecoder.decode(this.buf.subarray(this.pos, this.pos + len));
+		const s = decodeUtf8Slice(this.buf, this.pos, len);
 		this.pos += len;
 		this.strings.push(s);
 		return s;
@@ -376,12 +446,10 @@ class BinaryReader {
 				return this.readF64();
 			case TAG.STRING: {
 				const len = this.readVarUint();
-				if (this.pos + len > this.buf.length) {
+				if (len > this.buf.length - this.pos) {
 					throw new RangeError('WireProtocol: truncated string');
 				}
-				const s = textDecoder.decode(
-					this.buf.subarray(this.pos, this.pos + len),
-				);
+				const s = decodeUtf8Slice(this.buf, this.pos, len);
 				this.pos += len;
 				this.strings.push(s);
 				return s;
@@ -395,7 +463,7 @@ class BinaryReader {
 			}
 			case TAG.BYTES: {
 				const len = this.readVarUint();
-				if (this.pos + len > this.buf.length) {
+				if (len > this.buf.length - this.pos) {
 					throw new RangeError('WireProtocol: truncated bytes');
 				}
 				const slice = this.buf.slice(this.pos, this.pos + len);
@@ -431,9 +499,10 @@ class BinaryReader {
 			}
 			case TAG.BIGINT: {
 				const len = this.readVarUint();
-				const hex = textDecoder.decode(
-					this.buf.subarray(this.pos, this.pos + len),
-				);
+				if (len > this.buf.length - this.pos) {
+					throw new RangeError('WireProtocol: truncated bigint');
+				}
+				const hex = decodeUtf8Slice(this.buf, this.pos, len);
 				this.pos += len;
 				return hex.startsWith('-')
 					? -BigInt('0x' + hex.slice(1))
@@ -500,15 +569,18 @@ export function encodeWireFrame(
 	if (opcode === WIRE_OP.MUTATIONS && payload instanceof Uint8Array) {
 		const rawLen = payload.byteLength;
 		const frame = new Uint8Array(WIRE_HEADER_BYTES + rawLen);
-		const view = new DataView(frame.buffer);
 		frame[0] = WIRE_MAGIC_0;
 		frame[1] = WIRE_MAGIC_1;
 		frame[2] = WIRE_VERSION;
 		frame[3] = flags;
 		frame[4] = opcode;
 		frame[5] = 0;
-		view.setUint16(6, seq, true);
-		view.setUint32(8, rawLen, true);
+		frame[6] = seq & 0xff;
+		frame[7] = (seq >>> 8) & 0xff;
+		frame[8] = rawLen & 0xff;
+		frame[9] = (rawLen >>> 8) & 0xff;
+		frame[10] = (rawLen >>> 16) & 0xff;
+		frame[11] = (rawLen >>> 24) & 0xff;
 		frame.set(payload, WIRE_HEADER_BYTES);
 		return frame.buffer;
 	}
@@ -571,11 +643,11 @@ export function decodeWireFrame<T = unknown>(
 		throw new RangeError(`WireProtocol: unsupported version ${bytes[2]}`);
 	}
 
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const flags = bytes[3];
 	const opcode = bytes[4] as WireOpcode;
-	const seq = view.getUint16(6, true);
-	const rawLen = view.getUint32(8, true);
+	const seq = bytes[6] | (bytes[7] << 8);
+	const rawLen =
+		(bytes[8] | (bytes[9] << 8) | (bytes[10] << 16) | (bytes[11] << 24)) >>> 0;
 
 	const bodySlice = bytes.subarray(WIRE_HEADER_BYTES);
 	if (bodySlice.length !== rawLen) {

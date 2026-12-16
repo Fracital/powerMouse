@@ -31,7 +31,7 @@ promise_test(async t => {
     while (received < EXPECTED_TOTAL) {
         const remaining = deadline - performance.now();
         if (remaining <= 0)
-            assert_unreached(`only ${received}/${EXPECTED_TOTAL} bytes delivered within ${deadlineMs}ms — a chunk appears stranded in the stash`);
+            assert_unreached(`only ${received}/${EXPECTED_TOTAL} bytes delivered within ${deadlineMs}ms: a chunk appears stranded in the stash`);
 
         const result = await Promise.race([
             reader.read(),

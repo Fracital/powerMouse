@@ -98,6 +98,8 @@ export function compileDomainMatcher(
 	for (const raw of patterns) {
 		const norm = normalizeHost(raw);
 		if (!norm) continue;
+		if (norm === '*')
+			return (hostname: string) => normalizeHost(hostname) !== '';
 		if (norm.startsWith('*.')) {
 			const rest = norm.slice(1);
 			if (rest.length > 1) suffixes.push(rest);
@@ -118,6 +120,110 @@ export function compileDomainMatcher(
 		}
 		return false;
 	};
+}
+
+const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
+	'co.uk',
+	'org.uk',
+	'gov.uk',
+	'ac.uk',
+	'com.au',
+	'net.au',
+	'org.au',
+	'co.jp',
+	'ne.jp',
+	'or.jp',
+	'com.br',
+	'com.mx',
+	'co.nz',
+	'co.za',
+	'com.cn',
+	'co.in',
+	'com.tw',
+	'co.kr',
+]);
+
+function extractHostname(rawUrl: string): string {
+	try {
+		return normalizeHost(new URL(rawUrl).hostname);
+	} catch {
+		return '';
+	}
+}
+
+function registrableDomain(hostname: string): string {
+	if (!hostname) return '';
+	const parts = hostname.split('.');
+	if (parts.length <= 2) return hostname;
+	const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+	if (TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) {
+		return parts.slice(-3).join('.');
+	}
+	return lastTwo;
+}
+
+/**
+ * Tracks hosts belonging to a popped-open ad-click tab (initial ad URL,
+ * intermediate tracking redirects, and advertiser landing site) so 0xE5
+ * transparent forwarding stays active across redirects and on-site browsing
+ * until the user explicitly navigates away to an unrelated host.
+ */
+export class AdSessionTracker {
+	#active = true;
+	readonly #hosts = new Set<string>();
+
+	constructor(initialUrl?: string) {
+		if (initialUrl) this.#addUrl(initialUrl);
+	}
+
+	get active(): boolean {
+		return this.#active;
+	}
+
+	get hosts(): ReadonlySet<string> {
+		return this.#hosts;
+	}
+
+	#addUrl(rawUrl: string): void {
+		const host = extractHostname(rawUrl);
+		if (!host) return;
+		this.#hosts.add(host);
+		const base = registrableDomain(host);
+		if (base) this.#hosts.add(base);
+	}
+
+	matchesUrl(rawUrl: string): boolean {
+		const host = extractHostname(rawUrl);
+		if (!host) return false;
+		if (this.#hosts.has(host)) return true;
+		const base = registrableDomain(host);
+		return Boolean(base && this.#hosts.has(base));
+	}
+
+	recordRedirect(toUrl: string): void {
+		if (!this.#active) return;
+		this.#addUrl(toUrl);
+	}
+
+	recordPageNavigation(toUrl: string): boolean {
+		if (!this.#active) return false;
+		this.#addUrl(toUrl);
+		return true;
+	}
+
+	checkUserNavigation(toUrl: string): boolean {
+		if (!this.#active) return false;
+		if (this.matchesUrl(toUrl)) {
+			this.#addUrl(toUrl);
+			return true;
+		}
+		this.#active = false;
+		return false;
+	}
+
+	exit(): void {
+		this.#active = false;
+	}
 }
 
 // ---------------------------------------------------------------------------

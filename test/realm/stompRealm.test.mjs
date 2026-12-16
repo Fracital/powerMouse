@@ -471,3 +471,163 @@ describe('Deterministic dispose() cancels timers, microtasks, rAF, fetches, and 
 		}
 	});
 });
+
+describe('Cross-realm StorageEvent synchronization', () => {
+	test('localStorage mutations notify same-origin sibling realms (not writer, not other origins, not disposed)', () => {
+		const realmA = new realmMod.StompRealm({
+			url: 'https://sync.example/page-a',
+		});
+		const realmB = new realmMod.StompRealm({
+			url: 'https://sync.example/page-b',
+		});
+		const realmC = new realmMod.StompRealm({
+			url: 'https://sync.example/page-c',
+		});
+		const realmOther = new realmMod.StompRealm({
+			url: 'https://other.example/page',
+		});
+
+		try {
+			// Writer realm A listens: must NOT receive its own mutations per HTML spec.
+			realmA.evaluate(`
+				globalThis.__events = [];
+				window.addEventListener('storage', (e) => {
+					globalThis.__events.push({
+						type: e.type,
+						key: e.key,
+						oldValue: e.oldValue,
+						newValue: e.newValue,
+						url: e.url,
+						sameArea: e.storageArea === localStorage,
+						ownProto: Object.getPrototypeOf(e) === Object.prototype,
+					});
+				});
+			`);
+
+			// Sibling realm B uses addEventListener.
+			realmB.evaluate(`
+				globalThis.__events = [];
+				window.addEventListener('storage', (e) => {
+					globalThis.__events.push({
+						type: e.type,
+						key: e.key,
+						oldValue: e.oldValue,
+						newValue: e.newValue,
+						url: e.url,
+						sameArea: e.storageArea === localStorage,
+						ownProto: Object.getPrototypeOf(e) === Object.prototype,
+					});
+				});
+			`);
+
+			// Sibling realm C uses a custom window.dispatchEvent (like VDOM host).
+			realmC.evaluate(`
+				globalThis.__customEvents = [];
+				window.dispatchEvent = (e) => {
+					globalThis.__customEvents.push(e.type + ':' + e.key + ':' + e.oldValue + '->' + e.newValue);
+					return true;
+				};
+			`);
+
+			// Different-origin realm must never be notified.
+			realmOther.evaluate(`
+				globalThis.__events = [];
+				window.addEventListener('storage', (e) => {
+					globalThis.__events.push(e.key);
+				});
+			`);
+
+			// 1. setItem (new key)
+			realmA.evaluate(`localStorage.setItem('theme', 'dark')`);
+			// 2. setItem (no-op same value: must not fire)
+			realmA.evaluate(`localStorage.setItem('theme', 'dark')`);
+			// 3. setItem (update value)
+			realmA.evaluate(`localStorage.setItem('theme', 'light')`);
+			// 4. sessionStorage (must not fire cross-realm storage event)
+			realmA.evaluate(`sessionStorage.setItem('ephemeral', '1')`);
+			// 5. removeItem (missing key: must not fire)
+			realmA.evaluate(`localStorage.removeItem('missing')`);
+			// 6. removeItem (existing key)
+			realmA.evaluate(`localStorage.removeItem('theme')`);
+			// 7. clear (empty: must not fire)
+			realmA.evaluate(`localStorage.clear()`);
+			// 8. setItem then clear (non-empty: must fire with null fields)
+			realmA.evaluate(`localStorage.setItem('a', '1'); localStorage.clear();`);
+
+			assert.equal(realmA.evaluate('globalThis.__events.length'), 0);
+			assert.equal(realmOther.evaluate('globalThis.__events.length'), 0);
+
+			const bEvents = JSON.parse(
+				realmB.evaluate('JSON.stringify(globalThis.__events)'),
+			);
+			assert.deepEqual(bEvents, [
+				{
+					type: 'storage',
+					key: 'theme',
+					oldValue: null,
+					newValue: 'dark',
+					url: 'https://sync.example/page-a',
+					sameArea: true,
+					ownProto: true,
+				},
+				{
+					type: 'storage',
+					key: 'theme',
+					oldValue: 'dark',
+					newValue: 'light',
+					url: 'https://sync.example/page-a',
+					sameArea: true,
+					ownProto: true,
+				},
+				{
+					type: 'storage',
+					key: 'theme',
+					oldValue: 'light',
+					newValue: null,
+					url: 'https://sync.example/page-a',
+					sameArea: true,
+					ownProto: true,
+				},
+				{
+					type: 'storage',
+					key: 'a',
+					oldValue: null,
+					newValue: '1',
+					url: 'https://sync.example/page-a',
+					sameArea: true,
+					ownProto: true,
+				},
+				{
+					type: 'storage',
+					key: null,
+					oldValue: null,
+					newValue: null,
+					url: 'https://sync.example/page-a',
+					sameArea: true,
+					ownProto: true,
+				},
+			]);
+
+			const cEvents = JSON.parse(
+				realmC.evaluate('JSON.stringify(globalThis.__customEvents)'),
+			);
+			assert.deepEqual(cEvents, [
+				'storage:theme:null->dark',
+				'storage:theme:dark->light',
+				'storage:theme:light->null',
+				'storage:a:null->1',
+				'storage:null:null->null',
+			]);
+
+			// Disposing realmC unregisters it cleanly so further writes do not reach it.
+			realmC.dispose();
+			realmA.evaluate(`localStorage.setItem('afterDispose', 'yes')`);
+			assert.equal(realmB.evaluate('globalThis.__events.length'), 6);
+		} finally {
+			realmA.dispose();
+			realmB.dispose();
+			realmC.dispose();
+			realmOther.dispose();
+		}
+	});
+});

@@ -207,6 +207,7 @@ function reshape(
 
 /** whether the page's registrations covering `target` asked for old values */
 function wantsOldValue(state: ObserverState, target: Node): boolean {
+	if (!state.anyOldValue) return false;
 	let found = false;
 	let node: Node | null = target;
 	let own = true;
@@ -233,22 +234,25 @@ function pageOldValue(
 	state: ObserverState,
 	records: MutationRecord[],
 	index: number,
+	hasMarker = true,
 ): string | null {
 	const record = records[index];
 	const target = recordTarget(record);
 	const name = recordName(record)!;
 	const marker = markerPrefix() + name;
 	let markerValue: string | null | undefined;
-	for (let i = index + 1; i < records.length; i++) {
-		const next = records[i];
-		if (
-			!settled.has(next) &&
-			recordType(next) === 'attributes' &&
-			recordTarget(next) === target &&
-			recordName(next) === marker
-		) {
-			markerValue = recordOldValue(next);
-			break;
+	if (hasMarker) {
+		for (let i = index + 1; i < records.length; i++) {
+			const next = records[i];
+			if (
+				!settled.has(next) &&
+				recordType(next) === 'attributes' &&
+				recordTarget(next) === target &&
+				recordName(next) === marker
+			) {
+				markerValue = recordOldValue(next);
+				break;
+			}
 		}
 	}
 	if (markerValue === undefined) markerValue = attributeOf(target, marker);
@@ -262,27 +266,48 @@ function shapeLoose(
 	state: ObserverState,
 	records: MutationRecord[],
 ): MutationRecord[] {
-	const out: MutationRecord[] = [];
+	if (!records.length) return records;
+	let out: MutationRecord[] | null = null;
+	let hasMarker: boolean | undefined;
 	for (let i = 0; i < records.length; i++) {
 		const record = records[i];
 		if (settled.has(record) || recordType(record) !== 'attributes') {
-			out.push(record);
+			if (out) out.push(record);
 			continue;
 		}
 		const name = recordName(record);
-		if (isMarker(name)) continue;
+		if (isMarker(name)) {
+			out ??= records.slice(0, i);
+			continue;
+		}
 		const displayName = name && state.deobfName ? state.deobfName(name) : name;
-		out.push(
-			reshape(
-				record,
-				displayName,
-				wantsOldValue(state, recordTarget(record))
-					? pageOldValue(state, records, i)
-					: null,
-			),
-		);
+		let oldVal: string | null = null;
+		if (wantsOldValue(state, recordTarget(record))) {
+			if (hasMarker === undefined) {
+				hasMarker = false;
+				for (let j = i + 1; j < records.length; j++) {
+					const next = records[j];
+					if (
+						!settled.has(next) &&
+						recordType(next) === 'attributes' &&
+						isMarker(recordName(next))
+					) {
+						hasMarker = true;
+						break;
+					}
+				}
+			}
+			oldVal = pageOldValue(state, records, i, hasMarker);
+		}
+		const shaped = reshape(record, displayName, oldVal);
+		if (shaped !== record) {
+			out ??= records.slice(0, i);
+			out.push(shaped);
+		} else if (out) {
+			out.push(record);
+		}
 	}
-	return out;
+	return out ?? records;
 }
 
 /** the records of one page write (or one hook write) as the browser's */
@@ -293,7 +318,7 @@ function shapeWrite(
 ): MutationRecord[] {
 	const { target, name } = write;
 	// the attributes whose marker was written: a hook routed them again
-	const rerouted = new Map<Node, Set<string>>();
+	let rerouted: Map<Node, Set<string>> | null = null;
 	let firstMarker: MutationRecord | null = null;
 	let firstOwn: MutationRecord | null = null;
 	for (const record of records) {
@@ -302,8 +327,13 @@ function shapeWrite(
 		const node = recordTarget(record);
 		if (isMarker(attribute)) {
 			const base = attribute.slice(markerPrefix().length);
-			if (!rerouted.has(node)) rerouted.set(node, new Set());
-			rerouted.get(node)!.add(base);
+			rerouted ??= new Map();
+			let set = rerouted.get(node);
+			if (!set) {
+				set = new Set();
+				rerouted.set(node, set);
+			}
+			set.add(base);
 			if (node === target && write.markers.has(base)) firstMarker ??= record;
 		} else if (node === target && attribute === name) firstOwn ??= record;
 	}
@@ -329,6 +359,7 @@ function shapeWrite(
 
 	const out: MutationRecord[] = [];
 	let emitted = false;
+	const hasMarker = rerouted !== null;
 	for (let i = 0; i < records.length; i++) {
 		const record = records[i];
 		if (settled.has(record) || recordType(record) !== 'attributes') {
@@ -359,12 +390,14 @@ function shapeWrite(
 		if (isMarker(attribute)) continue;
 		// the hooks' own writes: what they routed, or recomputed
 		if (node === target && write.written?.has(attribute)) continue;
-		if (rerouted.get(node)?.has(attribute)) continue;
+		if (rerouted?.get(node)?.has(attribute)) continue;
 		out.push(
 			reshape(
 				record,
 				state.deobfName ? state.deobfName(attribute) : attribute,
-				wantsOldValue(state, node) ? pageOldValue(state, records, i) : null,
+				wantsOldValue(state, node)
+					? pageOldValue(state, records, i, hasMarker)
+					: null,
 			),
 		);
 	}
@@ -400,6 +433,12 @@ function enqueue(
 	const notify = () => {
 		notifying = false;
 		takeQueued();
+		if (waiting.size === 1) {
+			const only = waiting.values().next().value!;
+			waiting.clear();
+			deliver(only);
+			return;
+		}
 		const due = inOrder(
 			[...waiting.values()].map((waits): [MutationObserver, null] => [
 				waits,
@@ -451,27 +490,34 @@ let moved: { target: Node; node: Node } | null = null;
 function visible(records: MutationRecord[]): MutationRecord[] {
 	const move = moved;
 	if (!move || !records.length) return records;
-	return records.filter((record) => {
+	let out: MutationRecord[] | null = null;
+	for (let i = 0; i < records.length; i++) {
+		const record = records[i];
 		if (
-			recordType(record) !== 'childList' ||
-			recordTarget(record) !== move.target
-		)
-			return true;
-		const added = Reflect.apply(
-			nativeRecord.addedNodes,
-			record,
-			[],
-		) as NodeList;
-		const removed = Reflect.apply(
-			nativeRecord.removedNodes,
-			record,
-			[],
-		) as NodeList;
-		return !(
-			added.length + removed.length === 1 &&
-			(added[0] ?? removed[0]) === move.node
-		);
-	});
+			recordType(record) === 'childList' &&
+			recordTarget(record) === move.target
+		) {
+			const added = Reflect.apply(
+				nativeRecord.addedNodes,
+				record,
+				[],
+			) as NodeList;
+			const removed = Reflect.apply(
+				nativeRecord.removedNodes,
+				record,
+				[],
+			) as NodeList;
+			if (
+				added.length + removed.length === 1 &&
+				(added[0] ?? removed[0]) === move.node
+			) {
+				out ??= records.slice(0, i);
+				continue;
+			}
+		}
+		if (out) out.push(record);
+	}
+	return out ?? records;
 }
 
 /** take every observer's pending records into the write being run */
@@ -506,14 +552,16 @@ function run<T>(write: Write, callback: () => T): T {
 		drain();
 		writes.pop();
 		const outer = writes[writes.length - 1];
-		for (const [observer, records] of inOrder([...write.records])) {
-			const shaped = shapeWrite(states.get(observer)!, write, records);
-			for (const record of shaped) settled.add(record);
-			if (outer) {
-				if (!outer.records.has(observer)) outer.records.set(observer, []);
-				const list = outer.records.get(observer)!;
-				for (const record of shaped) list.push(record);
-			} else enqueue(observer, shaped);
+		if (write.records.size) {
+			for (const [observer, records] of inOrder([...write.records])) {
+				const shaped = shapeWrite(states.get(observer)!, write, records);
+				for (const record of shaped) settled.add(record);
+				if (outer) {
+					if (!outer.records.has(observer)) outer.records.set(observer, []);
+					const list = outer.records.get(observer)!;
+					for (const record of shaped) list.push(record);
+				} else enqueue(observer, shaped);
+			}
 		}
 	}
 }
@@ -742,8 +790,14 @@ export default class MutationObserverModule extends Module<DocumentClient> {
 						) {
 							const state = states.get(self);
 							if (!state) return;
-							for (const record of shapeLoose(state, visible(records)))
-								state.queue.push(record);
+							const shaped = shapeLoose(state, visible(records));
+							if (!shaped.length) return;
+							if (!state.queue.length) {
+								Reflect.apply(state.callback, self, [shaped, self]);
+								return;
+							}
+							for (let i = 0; i < shaped.length; i++)
+								state.queue.push(shaped[i]);
 							deliver(self);
 						},
 						...args.slice(1),

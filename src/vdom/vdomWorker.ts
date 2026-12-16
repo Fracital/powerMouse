@@ -7,26 +7,57 @@
 // DedicatedWorkerGlobalScope.
 
 import { StompRealm } from '../realm/StompRealm';
-import { MUTATION_OP, MutationRing } from './MutationRing';
+import {
+	VirtualFocusEvent,
+	VirtualInputEvent,
+	VirtualKeyboardEvent,
+	VirtualMouseEvent,
+	VirtualPointerEvent,
+	VirtualUIEvent,
+	VirtualWheelEvent,
+} from './mdnEvents';
+import { LayoutGeometryCache, MUTATION_OP, MutationRing } from './MutationRing';
 import { ScopedStyleEngine } from './ScopedCSS';
 import type { ForwardedViewportEvent } from './ViewportHost';
 import {
+	markVirtualEventTrusted,
 	VirtualCustomEvent,
 	VirtualDocument,
 	VirtualElement,
 	VirtualEvent,
 	VirtualNode,
 	type DocumentMutationEvent,
+	type VirtualGeometryMetrics,
 } from './VirtualDOM';
 import {
 	decodeWireFrame,
 	isWireFrame,
 	sendWireFrame,
+	SYNC_DIALOG_HEADER_BYTES,
+	SYNC_DIALOG_IDX_RESULT_LEN,
+	SYNC_DIALOG_IDX_STATE,
+	SYNC_DIALOG_STATE,
+	SYNC_LAYOUT_HEADER_BYTES,
+	SYNC_LAYOUT_IDX_LEN,
+	SYNC_LAYOUT_IDX_STATE,
+	SYNC_LAYOUT_STATE,
 	WIRE_OP,
 	type WireEncodeOptions,
 	type WireMessageTarget,
 	type WireOpcode,
 } from './WireProtocol';
+import {
+	bindWorkerDomToRealm,
+	type WorkerBinaryFetchFn,
+	type WorkerBinaryFetchResult,
+	type WorkerDialogHandler,
+	type WorkerDialogRequest,
+	type WorkerDomBridgeHandle,
+	type WorkerNavigateInfo,
+	type WorkerOpenRequest,
+	type WorkerWebSocketBridge,
+} from './WorkerDomBridge';
+import type { WorkerMediaBridge } from './WorkerGraphicsMediaApis';
 
 export interface MessagePortLike extends WireMessageTarget {
 	postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -41,14 +72,31 @@ export interface VdomWorkerInitMessage {
 	url?: string;
 	instanceId?: string;
 	sharedBuffer?: SharedArrayBuffer;
+	dialogBuffer?: SharedArrayBuffer;
+	syncLayoutBuffer?: SharedArrayBuffer;
 	html?: string;
 	origin?: string;
+	initialCookies?: string;
+}
+
+export interface VdomWorkerSyncDialogInitMessage {
+	type: 'SYNC_DIALOG_INIT';
+	tabId?: string;
+	dialogBuffer?: SharedArrayBuffer;
+	syncLayoutBuffer?: SharedArrayBuffer;
+}
+
+export interface VdomWorkerSyncLayoutInitMessage {
+	type: 'SYNC_LAYOUT_INIT';
+	tabId?: string;
+	syncLayoutBuffer?: SharedArrayBuffer;
 }
 
 export interface VdomWorkerLoadHtmlMessage {
 	type: 'LOAD_HTML';
 	url?: string;
 	html: string;
+	initialCookies?: string;
 }
 
 export interface VdomWorkerEvalMessage {
@@ -59,15 +107,61 @@ export interface VdomWorkerEvalMessage {
 
 export interface VdomWorkerEventMessage {
 	type: 'EVENT';
-	event?: ForwardedViewportEvent;
+	event?: ForwardedViewportEvent & Record<string, unknown>;
 	nodeId?: number;
 	eventType?: string;
 	bubbles?: boolean;
 	cancelable?: boolean;
+	composed?: boolean;
 	value?: string;
+	checked?: boolean;
 	key?: string;
+	code?: string;
+	button?: number;
+	buttons?: number;
 	clientX?: number;
 	clientY?: number;
+	screenX?: number;
+	screenY?: number;
+	pageX?: number;
+	pageY?: number;
+	ctrlKey?: boolean;
+	shiftKey?: boolean;
+	altKey?: boolean;
+	metaKey?: boolean;
+	repeat?: boolean;
+	data?: string | null;
+	inputType?: string;
+	deltaX?: number;
+	deltaY?: number;
+	deltaZ?: number;
+	deltaMode?: number;
+	which?: number;
+	detail?: number;
+	movementX?: number;
+	movementY?: number;
+	pointerLockNodeId?: number | null;
+	fullscreenNodeId?: number | null;
+}
+
+export interface VdomWorkerCanvasTransferMessage {
+	type?: 'CANVAS_TRANSFER';
+	opcode?: WireOpcode;
+	nodeId: number;
+	offscreen: OffscreenCanvas;
+}
+
+export interface VdomWorkerLayoutSyncMessage {
+	type: 'LAYOUT_SYNC';
+	entries: Array<{
+		nodeId: number;
+		x: number;
+		y: number;
+		width: number;
+		height: number;
+		scrollTop?: number;
+		scrollLeft?: number;
+	}>;
 }
 
 export interface VdomWorkerPortConnectMessage {
@@ -84,10 +178,14 @@ export interface VdomWorkerDisposeMessage {
 
 export type VdomWorkerInboundMessage =
 	| VdomWorkerInitMessage
+	| VdomWorkerSyncDialogInitMessage
+	| VdomWorkerSyncLayoutInitMessage
 	| VdomWorkerLoadHtmlMessage
 	| VdomWorkerEvalMessage
 	| VdomWorkerEventMessage
+	| VdomWorkerLayoutSyncMessage
 	| VdomWorkerPortConnectMessage
+	| VdomWorkerCanvasTransferMessage
 	| VdomWorkerDisposeMessage;
 
 export interface VdomPeerPayload {
@@ -103,9 +201,41 @@ export type VdomWorkerPostFn = (
 	transfer?: Transferable[],
 ) => void;
 
+export interface VdomResourceRequestInit {
+	kind?: 'script' | 'stylesheet' | 'fetch';
+	method?: string;
+	headers?: Record<string, string>;
+	body?: string;
+}
+
+export type VdomResourceLoader = (
+	url: string,
+	init?: VdomResourceRequestInit,
+) => Promise<string>;
+
+export type VdomBinaryResourceLoader = WorkerBinaryFetchFn;
+
 export interface VdomWorkerRuntimeOptions {
 	/** Use binary LZ4 WireProtocol for all egress frames (default `true`). */
 	useWireProtocol?: boolean;
+	/** Subresource loader for external `<script src>`, `<link rel="stylesheet">`, and guest `fetch()`. */
+	fetchResource?: VdomResourceLoader;
+	/** Binary subresource loader preserving raw bytes, status, and headers for guest `fetch()`. */
+	fetchBinaryResource?: VdomBinaryResourceLoader;
+	/** Allow falling back to `WIRE_OP.CUSTOM` (`FETCH_RESOURCE` / `FETCH_BINARY_RESOURCE`) round-trips when loaders are omitted. */
+	useWireFetch?: boolean;
+	/** Synchronous dialog handler used in-process or when SharedArrayBuffer is unavailable. */
+	onSyncDialog?: WorkerDialogHandler;
+}
+
+interface PendingResourceFetch {
+	resolve: (text: string) => void;
+	reject: (error: Error) => void;
+}
+
+interface PendingBinaryResourceFetch {
+	resolve: (result: WorkerBinaryFetchResult) => void;
+	reject: (error: Error) => void;
 }
 
 interface IframeTrackEntry {
@@ -146,27 +276,1904 @@ function toWireTarget(
 	return target;
 }
 
+const CLASSIC_JS_MIME_TYPES = new Set([
+	'text/javascript',
+	'application/javascript',
+	'application/ecmascript',
+	'application/x-ecmascript',
+	'application/x-javascript',
+	'text/ecmascript',
+	'text/javascript1.0',
+	'text/javascript1.1',
+	'text/javascript1.2',
+	'text/javascript1.3',
+	'text/javascript1.4',
+	'text/javascript1.5',
+	'text/jscript',
+	'text/livescript',
+	'text/x-ecmascript',
+	'text/x-javascript',
+]);
+
+function isExecutableScriptType(typeAttr: string | null): boolean {
+	if (typeAttr === null) return true;
+	const trimmed = typeAttr.trim().toLowerCase();
+	if (!trimmed) return true;
+	const mime = trimmed.split(';', 1)[0].trim();
+	return CLASSIC_JS_MIME_TYPES.has(mime);
+}
+
+function isModuleScriptType(typeAttr: string | null): boolean {
+	if (typeAttr === null) return false;
+	const trimmed = typeAttr.trim().toLowerCase();
+	if (!trimmed) return false;
+	const mime = trimmed.split(';', 1)[0].trim();
+	return mime === 'module';
+}
+
+function isImportMapScriptType(typeAttr: string | null): boolean {
+	if (typeAttr === null) return false;
+	const trimmed = typeAttr.trim().toLowerCase();
+	if (!trimmed) return false;
+	const mime = trimmed.split(';', 1)[0].trim();
+	return mime === 'importmap';
+}
+
+function isRawJsonObjectPayload(code: string): boolean {
+	const trimmed = code.replace(/^\uFEFF/, '').trim();
+	if (
+		trimmed.length < 2 ||
+		trimmed[0] !== '{' ||
+		trimmed[trimmed.length - 1] !== '}'
+	) {
+		return false;
+	}
+	try {
+		const parsed = JSON.parse(trimmed);
+		return (
+			parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+		);
+	} catch {
+		return false;
+	}
+}
+
+interface ImportMapData {
+	imports: Record<string, string>;
+	scopes: Record<string, Record<string, string>>;
+}
+
+interface DeferredScriptEntry {
+	el: VirtualElement;
+	kind: 'classic' | 'module';
+	url: string;
+	codePromise: Promise<string>;
+}
+
+function isIdentStart(ch: string): boolean {
+	if (!ch) return false;
+	const c = ch.charCodeAt(0);
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		c === 95 ||
+		c === 36 ||
+		c > 0x7f
+	);
+}
+
+function isIdentPart(ch: string): boolean {
+	if (!ch) return false;
+	const c = ch.charCodeAt(0);
+	return isIdentStart(ch) || (c >= 48 && c <= 57);
+}
+
+function skipWsAndComments(src: string, pos: number): number {
+	const len = src.length;
+	let i = pos;
+	while (i < len) {
+		const ch = src[i];
+		if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+			i++;
+		} else if (ch === '/' && src[i + 1] === '/') {
+			i += 2;
+			while (i < len && src[i] !== '\n') i++;
+		} else if (ch === '/' && src[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+		} else {
+			break;
+		}
+	}
+	return i;
+}
+
+function readStringLiteralEnd(src: string, start: number): number {
+	const quote = src[start];
+	let i = start + 1;
+	while (i < src.length) {
+		if (src[i] === '\\') {
+			i += 2;
+			continue;
+		}
+		if (src[i] === quote) {
+			return i + 1;
+		}
+		i++;
+	}
+	return src.length;
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+	'return',
+	'throw',
+	'case',
+	'in',
+	'instanceof',
+	'typeof',
+	'void',
+	'delete',
+	'new',
+	'of',
+	'yield',
+	'await',
+	'else',
+	'do',
+	'export',
+	'default',
+]);
+
+function canPrecedeRegex(prevNonWsChar: string, prevWord: string): boolean {
+	if (!prevNonWsChar) return true;
+	if (prevWord && REGEX_PRECEDING_KEYWORDS.has(prevWord)) return true;
+	return '([{:;,?!~+-*%=&|^<>}'.includes(prevNonWsChar);
+}
+
+function readRegexLiteralEnd(src: string, start: number): number {
+	const len = src.length;
+	let i = start + 1;
+	let inClass = false;
+	while (i < len) {
+		const ch = src[i];
+		if (ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029') {
+			return -1;
+		}
+		if (ch === '\\') {
+			i++;
+			if (i >= len) return -1;
+			const next = src[i];
+			if (
+				next === '\n' ||
+				next === '\r' ||
+				next === '\u2028' ||
+				next === '\u2029'
+			) {
+				return -1;
+			}
+			i++;
+			continue;
+		}
+		if (inClass) {
+			if (ch === ']') inClass = false;
+		} else {
+			if (ch === '[') {
+				inClass = true;
+			} else if (ch === '/') {
+				i++;
+				while (i < len && isIdentPart(src[i])) i++;
+				return i;
+			}
+		}
+		i++;
+	}
+	return -1;
+}
+
+function readTemplateLiteralEnd(src: string, start: number): number {
+	const len = src.length;
+	let i = start + 1;
+	while (i < len) {
+		const ch = src[i];
+		if (ch === '\\') {
+			i += 2;
+			continue;
+		}
+		if (ch === '`') {
+			return i + 1;
+		}
+		if (ch === '$' && src[i + 1] === '{') {
+			const exprEnd = findBracedBlockEnd(src, i + 1);
+			if (exprEnd === -1) return len;
+			i = exprEnd;
+			continue;
+		}
+		i++;
+	}
+	return len;
+}
+
+function findBracedBlockEnd(src: string, openBraceIdx: number): number {
+	const len = src.length;
+	if (src[openBraceIdx] !== '{') return -1;
+	let i = openBraceIdx + 1;
+	let depth = 1;
+	let prevNonWsChar = '{';
+	let prevWord = '';
+	while (i < len) {
+		const ch = src[i];
+		if (ch === '/' && src[i + 1] === '/') {
+			i += 2;
+			while (i < len && src[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '`') {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsChar = '`';
+			prevWord = '';
+			continue;
+		}
+		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
+			const reEnd = readRegexLiteralEnd(src, i);
+			if (reEnd !== -1) {
+				i = reEnd;
+				prevNonWsChar = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		if (isIdentStart(ch)) {
+			const start = i;
+			i++;
+			while (i < len && isIdentPart(src[i])) i++;
+			prevWord = src.slice(start, i);
+			prevNonWsChar = prevWord[prevWord.length - 1];
+			continue;
+		}
+		if (ch === '{') {
+			depth++;
+		} else if (ch === '}') {
+			depth--;
+			if (depth === 0) return i + 1;
+		}
+		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			prevNonWsChar = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+	return -1;
+}
+
+function findClassBodyOpenBrace(src: string, start: number): number {
+	const len = src.length;
+	let i = start;
+	let paren = 0;
+	let bracket = 0;
+	let prevNonWsChar = '';
+	let prevWord = '';
+	while (i < len) {
+		const ch = src[i];
+		if (ch === '/' && src[i + 1] === '/') {
+			i += 2;
+			while (i < len && src[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '`') {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsChar = '`';
+			prevWord = '';
+			continue;
+		}
+		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
+			const reEnd = readRegexLiteralEnd(src, i);
+			if (reEnd !== -1) {
+				i = reEnd;
+				prevNonWsChar = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		if (isIdentStart(ch)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPart(src[i])) i++;
+			prevWord = src.slice(wStart, i);
+			prevNonWsChar = prevWord[prevWord.length - 1];
+			continue;
+		}
+		if (ch === '(') paren++;
+		else if (ch === ')') paren = Math.max(0, paren - 1);
+		else if (ch === '[') bracket++;
+		else if (ch === ']') bracket = Math.max(0, bracket - 1);
+		else if (ch === '{' && paren === 0 && bracket === 0) return i;
+		else if (ch === ';' && paren === 0 && bracket === 0) return -1;
+		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			prevNonWsChar = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+	return -1;
+}
+
+function findAnonFunctionBodyOpenBrace(src: string, start: number): number {
+	const len = src.length;
+	let i = start;
+	let paren = 0;
+	let sawParen = false;
+	let prevNonWsChar = '';
+	let prevWord = '';
+	while (i < len) {
+		const ch = src[i];
+		if (ch === '/' && src[i + 1] === '/') {
+			i += 2;
+			while (i < len && src[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '`') {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsChar = '`';
+			prevWord = '';
+			continue;
+		}
+		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
+			const reEnd = readRegexLiteralEnd(src, i);
+			if (reEnd !== -1) {
+				i = reEnd;
+				prevNonWsChar = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		if (isIdentStart(ch)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPart(src[i])) i++;
+			prevWord = src.slice(wStart, i);
+			prevNonWsChar = prevWord[prevWord.length - 1];
+			continue;
+		}
+		if (ch === '(') {
+			sawParen = true;
+			paren++;
+		} else if (ch === ')') {
+			paren = Math.max(0, paren - 1);
+			if (sawParen && paren === 0) {
+				const next = skipWsAndComments(src, i + 1);
+				return src[next] === '{' ? next : -1;
+			}
+		}
+		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			prevNonWsChar = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+	return -1;
+}
+
+function isMethodDefinitionParen(src: string, openParenIdx: number): boolean {
+	const len = src.length;
+	if (src[openParenIdx] !== '(') return false;
+	let i = openParenIdx + 1;
+	let depth = 1;
+	let prevNonWsChar = '(';
+	let prevWord = '';
+	while (i < len) {
+		const ch = src[i];
+		if (ch === '/' && src[i + 1] === '/') {
+			i += 2;
+			while (i < len && src[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(src, i);
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '`') {
+			i = readTemplateLiteralEnd(src, i);
+			prevNonWsChar = '`';
+			prevWord = '';
+			continue;
+		}
+		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
+			const reEnd = readRegexLiteralEnd(src, i);
+			if (reEnd !== -1) {
+				i = reEnd;
+				prevNonWsChar = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		if (isIdentStart(ch)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPart(src[i])) i++;
+			prevWord = src.slice(wStart, i);
+			prevNonWsChar = prevWord[prevWord.length - 1];
+			continue;
+		}
+		if (ch === '(') {
+			depth++;
+		} else if (ch === ')') {
+			depth--;
+			if (depth === 0) {
+				const afterClose = skipWsAndComments(src, i + 1);
+				return src[afterClose] === '{';
+			}
+		}
+		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			prevNonWsChar = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+	return false;
+}
+
+function skipImportAttributes(src: string, pos: number): number {
+	const afterSpec = skipWsAndComments(src, pos);
+	const kw =
+		src.startsWith('with', afterSpec) && !isIdentPart(src[afterSpec + 4] ?? '')
+			? 4
+			: src.startsWith('assert', afterSpec) &&
+				  !isIdentPart(src[afterSpec + 6] ?? '')
+				? 6
+				: 0;
+	if (kw === 0) return afterSpec;
+	const openBrace = skipWsAndComments(src, afterSpec + kw);
+	if (src[openBrace] !== '{') return afterSpec;
+	const closeEnd = findBracedBlockEnd(src, openBrace);
+	if (closeEnd === -1) return afterSpec;
+	return skipWsAndComments(src, closeEnd);
+}
+
+function formatPropAccess(obj: string, prop: string): string {
+	if (prop[0] === "'" || prop[0] === '"') {
+		return `${obj}[${prop}]`;
+	}
+	return `${obj}.${prop}`;
+}
+
+function parseImportExportSpecifiers(
+	listText: string,
+): Array<{ imported: string; local: string }> {
+	const pairs: Array<{ imported: string; local: string }> = [];
+	const len = listText.length;
+	let i = 0;
+
+	const readAtom = (): string | null => {
+		i = skipWsAndComments(listText, i);
+		if (i >= len) return null;
+		const ch = listText[i];
+		if (ch === "'" || ch === '"') {
+			const end = readStringLiteralEnd(listText, i);
+			const tok = listText.slice(i, end);
+			i = end;
+			return tok;
+		}
+		if (isIdentStart(ch)) {
+			const start = i;
+			i++;
+			while (i < len && isIdentPart(listText[i])) i++;
+			return listText.slice(start, i);
+		}
+		return null;
+	};
+
+	while (i < len) {
+		i = skipWsAndComments(listText, i);
+		if (i >= len) break;
+		if (listText[i] === ',') {
+			i++;
+			continue;
+		}
+		const first = readAtom();
+		if (!first) {
+			i++;
+			continue;
+		}
+		i = skipWsAndComments(listText, i);
+		if (listText.startsWith('as', i) && !isIdentPart(listText[i + 2] ?? '')) {
+			i += 2;
+			const second = readAtom();
+			if (second) {
+				pairs.push({ imported: first, local: second });
+			}
+		} else {
+			pairs.push({ imported: first, local: first });
+		}
+		i = skipWsAndComments(listText, i);
+		if (listText[i] === ',') i++;
+	}
+	return pairs;
+}
+
+function extractBindingNamesFromPattern(pattern: string): string[] {
+	const names: string[] = [];
+	const trimmed = pattern.trim();
+	if (!trimmed) return names;
+	if (trimmed[0] === '{' && trimmed[trimmed.length - 1] === '}') {
+		const inner = trimmed.slice(1, -1);
+		let depth = 0;
+		let start = 0;
+		for (let i = 0; i <= inner.length; i++) {
+			const ch = inner[i];
+			if (ch === '{' || ch === '[' || ch === '(') depth++;
+			else if (ch === '}' || ch === ']' || ch === ')') depth--;
+			else if ((ch === ',' || i === inner.length) && depth === 0) {
+				let seg = inner.slice(start, i).trim();
+				start = i + 1;
+				if (!seg) continue;
+				if (seg.startsWith('...')) seg = seg.slice(3).trim();
+				const eqIdx = seg.indexOf('=');
+				if (eqIdx !== -1) seg = seg.slice(0, eqIdx).trim();
+				const colonIdx = seg.indexOf(':');
+				if (colonIdx !== -1) {
+					names.push(
+						...extractBindingNamesFromPattern(seg.slice(colonIdx + 1).trim()),
+					);
+				} else if (/^[A-Za-z_$][\w$]*$/.test(seg)) {
+					names.push(seg);
+				}
+			}
+		}
+		return names;
+	}
+	if (trimmed[0] === '[' && trimmed[trimmed.length - 1] === ']') {
+		const inner = trimmed.slice(1, -1);
+		let depth = 0;
+		let start = 0;
+		for (let i = 0; i <= inner.length; i++) {
+			const ch = inner[i];
+			if (ch === '{' || ch === '[' || ch === '(') depth++;
+			else if (ch === '}' || ch === ']' || ch === ')') depth--;
+			else if ((ch === ',' || i === inner.length) && depth === 0) {
+				let seg = inner.slice(start, i).trim();
+				start = i + 1;
+				if (!seg) continue;
+				if (seg.startsWith('...')) seg = seg.slice(3).trim();
+				const eqIdx = seg.indexOf('=');
+				if (eqIdx !== -1) seg = seg.slice(0, eqIdx).trim();
+				names.push(...extractBindingNamesFromPattern(seg));
+			}
+		}
+		return names;
+	}
+	if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) {
+		names.push(trimmed);
+	}
+	return names;
+}
+
+function extractDeclaredNamesFromVarDecl(declText: string): string[] {
+	const stripped = declText.replace(/^(?:const|let|var)(?=\s|[{[])\s*/, '');
+	const names: string[] = [];
+	const len = stripped.length;
+	let depth = 0;
+	let inBinding = true;
+	let segStart = 0;
+	let i = 0;
+	let prevNonWsChar = '';
+	let prevWord = '';
+	while (i <= len) {
+		const ch = stripped[i];
+		if (ch === '/' && stripped[i + 1] === '/') {
+			i += 2;
+			while (i < len && stripped[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && stripped[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(stripped[i] === '*' && stripped[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(stripped, i);
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '`') {
+			i = readTemplateLiteralEnd(stripped, i);
+			prevNonWsChar = '`';
+			prevWord = '';
+			continue;
+		}
+		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
+			const reEnd = readRegexLiteralEnd(stripped, i);
+			if (reEnd !== -1) {
+				i = reEnd;
+				prevNonWsChar = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		if (ch && isIdentStart(ch)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPart(stripped[i])) i++;
+			prevWord = stripped.slice(wStart, i);
+			prevNonWsChar = prevWord[prevWord.length - 1];
+			continue;
+		}
+		if (ch === '{' || ch === '[' || ch === '(') {
+			depth++;
+		} else if (ch === '}' || ch === ']' || ch === ')') {
+			depth--;
+		} else if (depth === 0) {
+			if (ch === '=' && inBinding) {
+				const lhs = stripped.slice(segStart, i).trim();
+				names.push(...extractBindingNamesFromPattern(lhs));
+				inBinding = false;
+			} else if (ch === ',' || ch === ';' || i === len) {
+				if (inBinding) {
+					const lhs = stripped.slice(segStart, i).trim();
+					names.push(...extractBindingNamesFromPattern(lhs));
+				}
+				inBinding = true;
+				segStart = i + 1;
+			}
+		}
+		if (ch && ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			prevNonWsChar = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+	return names;
+}
+
+function findDeclarationEnd(src: string, start: number): number {
+	const len = src.length;
+	let i = start;
+	let paren = 0;
+	let bracket = 0;
+	let brace = 0;
+	let lastNonWs = '';
+	let prevWord = '';
+	while (i < len) {
+		const ch = src[i];
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(src, i);
+			lastNonWs = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '`') {
+			i = readTemplateLiteralEnd(src, i);
+			lastNonWs = '`';
+			prevWord = '';
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '/') {
+			while (i < len && src[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === '/' && canPrecedeRegex(lastNonWs, prevWord)) {
+			const reEnd = readRegexLiteralEnd(src, i);
+			if (reEnd !== -1) {
+				i = reEnd;
+				lastNonWs = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		if (isIdentStart(ch)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPart(src[i])) i++;
+			prevWord = src.slice(wStart, i);
+			lastNonWs = prevWord[prevWord.length - 1];
+			continue;
+		}
+		if (ch === '(') paren++;
+		else if (ch === ')') paren--;
+		else if (ch === '[') bracket++;
+		else if (ch === ']') bracket--;
+		else if (ch === '{') brace++;
+		else if (ch === '}') brace--;
+		else if (paren === 0 && bracket === 0 && brace === 0) {
+			if (ch === ';') {
+				return i + 1;
+			}
+			if (ch === '\n') {
+				const contPrev =
+					lastNonWs === '=' ||
+					lastNonWs === ',' ||
+					lastNonWs === '+' ||
+					lastNonWs === '-' ||
+					lastNonWs === '*' ||
+					lastNonWs === '/' ||
+					lastNonWs === '?' ||
+					lastNonWs === ':' ||
+					lastNonWs === '&' ||
+					lastNonWs === '|' ||
+					lastNonWs === '.';
+				if (!contPrev) {
+					const nextPos = skipWsAndComments(src, i + 1);
+					const nextCh = src[nextPos] ?? '';
+					const contNext =
+						nextCh === '.' ||
+						nextCh === '?' ||
+						nextCh === ':' ||
+						nextCh === ',' ||
+						nextCh === '+' ||
+						nextCh === '-' ||
+						nextCh === '*' ||
+						nextCh === '/' ||
+						nextCh === '&' ||
+						nextCh === '|';
+					if (!contNext) {
+						return i;
+					}
+				}
+			}
+		}
+		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			lastNonWs = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+	return len;
+}
+
+/**
+ * Transforms ES module syntax (`import`, `export`, `import.meta`, dynamic
+ * `import()`) into an async function body that uses injected `exports`,
+ * `__import(spec)`, and `__importMeta`.
+ */
+function transformEsmToAsyncBody(code: string): string {
+	const len = code.length;
+	let out = '';
+	let i = 0;
+	let braceDepth = 0;
+	let tempCounter = 0;
+	let prevNonWsChar = '';
+	let prevWord = '';
+	const templateBraceStack: number[] = [];
+
+	while (i < len) {
+		const ch = code[i];
+
+		// Skip line comments.
+		if (ch === '/' && code[i + 1] === '/') {
+			const start = i;
+			i += 2;
+			while (i < len && code[i] !== '\n') i++;
+			out += code.slice(start, i);
+			continue;
+		}
+		// Skip block comments.
+		if (ch === '/' && code[i + 1] === '*') {
+			const start = i;
+			i += 2;
+			while (i < len && !(code[i] === '*' && code[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			out += code.slice(start, i);
+			continue;
+		}
+		// Skip single/double quoted strings.
+		if (ch === "'" || ch === '"') {
+			const end = readStringLiteralEnd(code, i);
+			out += code.slice(i, end);
+			i = end;
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		// Skip regex literals so braces, quotes, and keywords inside them do not
+		// corrupt statement scanning.
+		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
+			const reEnd = readRegexLiteralEnd(code, i);
+			if (reEnd !== -1) {
+				out += code.slice(i, reEnd);
+				i = reEnd;
+				prevNonWsChar = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		// Handle template literals while still allowing import.meta inside ${...}.
+		if (ch === '`') {
+			out += '`';
+			i++;
+			while (i < len) {
+				if (code[i] === '\\') {
+					out += code.slice(i, i + 2);
+					i += 2;
+					continue;
+				}
+				if (code[i] === '`') {
+					out += '`';
+					i++;
+					break;
+				}
+				if (code[i] === '$' && code[i + 1] === '{') {
+					out += '${';
+					i += 2;
+					braceDepth++;
+					templateBraceStack.push(braceDepth);
+					prevNonWsChar = '{';
+					prevWord = '';
+					break;
+				}
+				out += code[i];
+				i++;
+			}
+			if (prevNonWsChar !== '{') {
+				prevNonWsChar = '`';
+				prevWord = '';
+			}
+			continue;
+		}
+
+		if (ch === '{') {
+			braceDepth++;
+			out += ch;
+			i++;
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '}') {
+			if (
+				templateBraceStack.length > 0 &&
+				templateBraceStack[templateBraceStack.length - 1] === braceDepth
+			) {
+				templateBraceStack.pop();
+				braceDepth--;
+				out += '}';
+				i++;
+				let reenteredExpr = false;
+				// Resume scanning the rest of the template literal.
+				while (i < len) {
+					if (code[i] === '\\') {
+						out += code.slice(i, i + 2);
+						i += 2;
+						continue;
+					}
+					if (code[i] === '`') {
+						out += '`';
+						i++;
+						break;
+					}
+					if (code[i] === '$' && code[i + 1] === '{') {
+						out += '${';
+						i += 2;
+						braceDepth++;
+						templateBraceStack.push(braceDepth);
+						reenteredExpr = true;
+						break;
+					}
+					out += code[i];
+					i++;
+				}
+				prevNonWsChar = reenteredExpr ? '{' : '`';
+				prevWord = '';
+				continue;
+			}
+			braceDepth = Math.max(0, braceDepth - 1);
+			out += ch;
+			i++;
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+
+		// Identifier / keyword handling.
+		if (isIdentStart(ch)) {
+			const wordStart = i;
+			i++;
+			while (i < len && isIdentPart(code[i])) i++;
+			const word = code.slice(wordStart, i);
+
+			if (word === 'import' && prevNonWsChar !== '.') {
+				const afterWs = skipWsAndComments(code, i);
+				// import.meta -> __importMeta
+				if (code[afterWs] === '.') {
+					const afterDot = skipWsAndComments(code, afterWs + 1);
+					if (
+						code.startsWith('meta', afterDot) &&
+						!isIdentPart(code[afterDot + 4] ?? '')
+					) {
+						out += '__importMeta';
+						i = afterDot + 4;
+						prevNonWsChar = 'a';
+						prevWord = '__importMeta';
+						continue;
+					}
+				}
+				// Dynamic import(...) -> __import(...)
+				if (code[afterWs] === '(' && !isMethodDefinitionParen(code, afterWs)) {
+					out += '__import';
+					prevNonWsChar = 't';
+					prevWord = '__import';
+					continue;
+				}
+				// Static top-level import statement.
+				if (braceDepth === 0) {
+					const nextCh = code[afterWs];
+					// Side-effect import: import 'spec';
+					if (nextCh === "'" || nextCh === '"') {
+						const strEnd = readStringLiteralEnd(code, afterWs);
+						const specLit = code.slice(afterWs, strEnd);
+						let stmtEnd = skipImportAttributes(code, strEnd);
+						if (code[stmtEnd] === ';') stmtEnd++;
+						out += `await __import(${specLit});`;
+						i = stmtEnd;
+						prevNonWsChar = ';';
+						prevWord = '';
+						continue;
+					}
+					// Find the `from 'spec'` clause.
+					const fromMatch = findImportFromClause(code, afterWs);
+					if (fromMatch) {
+						const clause = code.slice(afterWs, fromMatch.fromStart).trim();
+						const specLit = fromMatch.specLiteral;
+						const tmp = `__stomp_m${tempCounter++}`;
+						out += rewriteImportClause(clause, specLit, tmp);
+						i = fromMatch.end;
+						prevNonWsChar = ';';
+						prevWord = '';
+						continue;
+					}
+				}
+			}
+
+			if (word === 'export' && prevNonWsChar !== '.' && braceDepth === 0) {
+				const afterWs = skipWsAndComments(code, i);
+				const rest = code.slice(afterWs);
+
+				// export default ...
+				if (rest.startsWith('default') && !isIdentPart(rest[7] ?? '')) {
+					const afterDef = skipWsAndComments(code, afterWs + 7);
+					const defRest = code.slice(afterDef);
+					const namedFnMatch =
+						/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
+							defRest,
+						);
+					if (namedFnMatch) {
+						const fnName = namedFnMatch[2];
+						out += `exports.default = ${fnName}; `;
+						i = afterDef;
+						prevNonWsChar = ';';
+						prevWord = '';
+						continue;
+					}
+					const anonFnMatch = /^(async\s+)?function(?:\s*\*)?\s*\(/.exec(
+						defRest,
+					);
+					if (anonFnMatch) {
+						const openBrace = findAnonFunctionBodyOpenBrace(code, afterDef);
+						if (openBrace !== -1) {
+							const fnEnd = findBracedBlockEnd(code, openBrace);
+							if (fnEnd !== -1) {
+								const transformedFn = transformEsmToAsyncBody(
+									code.slice(afterDef, fnEnd),
+								);
+								let stmtEnd = skipWsAndComments(code, fnEnd);
+								if (code[stmtEnd] === ';') stmtEnd++;
+								out += `exports.default = ${transformedFn};`;
+								i = stmtEnd;
+								prevNonWsChar = ';';
+								prevWord = '';
+								continue;
+							}
+						}
+					}
+					const namedClassMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(defRest);
+					if (namedClassMatch) {
+						const clsName = namedClassMatch[1];
+						const openBrace = findClassBodyOpenBrace(
+							code,
+							afterDef + namedClassMatch[0].length,
+						);
+						if (openBrace !== -1) {
+							const clsEnd = findBracedBlockEnd(code, openBrace);
+							if (clsEnd !== -1) {
+								const transformedCls = transformEsmToAsyncBody(
+									code.slice(afterDef, clsEnd),
+								);
+								let stmtEnd = skipWsAndComments(code, clsEnd);
+								if (code[stmtEnd] === ';') stmtEnd++;
+								out += `${transformedCls} exports.default = ${clsName};`;
+								i = stmtEnd;
+								prevNonWsChar = ';';
+								prevWord = '';
+								continue;
+							}
+						}
+						out += `const ${clsName} = exports.default = `;
+						i = afterDef;
+						prevNonWsChar = '=';
+						prevWord = '';
+						continue;
+					}
+					const anonClassMatch = /^class(?=\s|\{)/.exec(defRest);
+					if (anonClassMatch) {
+						const openBrace = findClassBodyOpenBrace(code, afterDef + 5);
+						if (openBrace !== -1) {
+							const clsEnd = findBracedBlockEnd(code, openBrace);
+							if (clsEnd !== -1) {
+								const transformedCls = transformEsmToAsyncBody(
+									code.slice(afterDef, clsEnd),
+								);
+								let stmtEnd = skipWsAndComments(code, clsEnd);
+								if (code[stmtEnd] === ';') stmtEnd++;
+								out += `exports.default = ${transformedCls};`;
+								i = stmtEnd;
+								prevNonWsChar = ';';
+								prevWord = '';
+								continue;
+							}
+						}
+					}
+					out += 'exports.default = ';
+					i = afterDef;
+					prevNonWsChar = '=';
+					prevWord = '';
+					continue;
+				}
+
+				// export * [as ns] from 'spec';
+				if (code[afterWs] === '*') {
+					const starFrom = findImportFromClause(code, afterWs + 1);
+					if (starFrom) {
+						const between = code.slice(afterWs + 1, starFrom.fromStart).trim();
+						const asMatch =
+							/^as(?:\s+([A-Za-z_$][\w$]*)|\s*(['"][^'"]*['"]))$/.exec(between);
+						if (asMatch) {
+							const nsKey = asMatch[1] ?? asMatch[2];
+							out += `${formatPropAccess('exports', nsKey)} = await __import(${starFrom.specLiteral});`;
+						} else {
+							const tmp = `__stomp_re${tempCounter++}`;
+							out += `{ const ${tmp} = await __import(${starFrom.specLiteral}); for (const __stomp_k in ${tmp}) { if (__stomp_k !== 'default') exports[__stomp_k] = ${tmp}[__stomp_k]; } }`;
+						}
+						i = starFrom.end;
+						prevNonWsChar = ';';
+						prevWord = '';
+						continue;
+					}
+				}
+
+				// export { ... } [from 'spec'];
+				if (code[afterWs] === '{') {
+					const closeEnd = findBracedBlockEnd(code, afterWs);
+					if (closeEnd !== -1) {
+						const listText = code.slice(afterWs + 1, closeEnd - 1);
+						const pairs = parseImportExportSpecifiers(listText);
+						const afterClose = skipWsAndComments(code, closeEnd);
+						if (
+							code.startsWith('from', afterClose) &&
+							!isIdentPart(code[afterClose + 4] ?? '')
+						) {
+							const afterFrom = skipWsAndComments(code, afterClose + 4);
+							if (code[afterFrom] === "'" || code[afterFrom] === '"') {
+								const strEnd = readStringLiteralEnd(code, afterFrom);
+								const specLit = code.slice(afterFrom, strEnd);
+								let stmtEnd = skipImportAttributes(code, strEnd);
+								if (code[stmtEnd] === ';') stmtEnd++;
+								const tmp = `__stomp_re${tempCounter++}`;
+								const assigns = pairs
+									.map(
+										(p) =>
+											`${formatPropAccess('exports', p.local)} = ${formatPropAccess(tmp, p.imported)};`,
+									)
+									.join(' ');
+								out += `{ const ${tmp} = await __import(${specLit}); ${assigns} }`;
+								i = stmtEnd;
+								prevNonWsChar = ';';
+								prevWord = '';
+								continue;
+							}
+						}
+						let stmtEnd = afterClose;
+						if (code[stmtEnd] === ';') stmtEnd++;
+						const assigns = pairs
+							.map(
+								(p) =>
+									`${formatPropAccess('exports', p.local)} = ${p.imported};`,
+							)
+							.join(' ');
+						out += assigns;
+						i = stmtEnd;
+						prevNonWsChar = ';';
+						prevWord = '';
+						continue;
+					}
+				}
+
+				// export [async] function[*] name(...)
+				const fnMatch =
+					/^(async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)\s*\(/.exec(
+						rest,
+					);
+				if (fnMatch) {
+					const fnName = fnMatch[2];
+					out += `exports.${fnName} = ${fnName}; `;
+					i = afterWs;
+					prevNonWsChar = ';';
+					prevWord = '';
+					continue;
+				}
+
+				// export class Name ...
+				const classMatch = /^class\s+([A-Za-z_$][\w$]*)\b/.exec(rest);
+				if (classMatch) {
+					const clsName = classMatch[1];
+					const openBrace = findClassBodyOpenBrace(
+						code,
+						afterWs + classMatch[0].length,
+					);
+					if (openBrace !== -1) {
+						const clsEnd = findBracedBlockEnd(code, openBrace);
+						if (clsEnd !== -1) {
+							const transformedCls = transformEsmToAsyncBody(
+								code.slice(afterWs, clsEnd),
+							);
+							let stmtEnd = skipWsAndComments(code, clsEnd);
+							if (code[stmtEnd] === ';') stmtEnd++;
+							out += `${transformedCls} exports.${clsName} = ${clsName};`;
+							i = stmtEnd;
+							prevNonWsChar = ';';
+							prevWord = '';
+							continue;
+						}
+					}
+					out += `const ${clsName} = exports.${clsName} = `;
+					i = afterWs;
+					prevNonWsChar = '=';
+					prevWord = '';
+					continue;
+				}
+
+				// export const|let|var ...
+				const varMatch = /^(const|let|var)\b/.exec(rest);
+				if (varMatch) {
+					const declEnd = findDeclarationEnd(code, afterWs);
+					const declBody = code.slice(afterWs, declEnd);
+					const names = extractDeclaredNamesFromVarDecl(declBody);
+					const transformedDecl = transformEsmToAsyncBody(declBody);
+					const needsSemi = !transformedDecl.trimEnd().endsWith(';');
+					const assigns = names.map((n) => `exports.${n} = ${n};`).join(' ');
+					out += `${transformedDecl}${needsSemi ? ';' : ''} ${assigns}`;
+					i = declEnd;
+					prevNonWsChar = ';';
+					prevWord = '';
+					continue;
+				}
+			}
+
+			out += word;
+			prevNonWsChar = word[word.length - 1];
+			prevWord = word;
+			continue;
+		}
+
+		out += ch;
+		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			prevNonWsChar = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+
+	return out;
+}
+
+function hasTopLevelEsmSyntax(code: string): boolean {
+	const len = code.length;
+	let i = 0;
+	let braceDepth = 0;
+	let prevNonWsChar = '';
+	let prevWord = '';
+
+	while (i < len) {
+		const ch = code[i];
+		if (ch === '/' && code[i + 1] === '/') {
+			i += 2;
+			while (i < len && code[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && code[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(code[i] === '*' && code[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(code, i);
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '`') {
+			i = readTemplateLiteralEnd(code, i);
+			prevNonWsChar = '`';
+			prevWord = '';
+			continue;
+		}
+		if (ch === '/' && canPrecedeRegex(prevNonWsChar, prevWord)) {
+			const reEnd = readRegexLiteralEnd(code, i);
+			if (reEnd !== -1) {
+				i = reEnd;
+				prevNonWsChar = '/';
+				prevWord = '';
+				continue;
+			}
+		}
+		if (ch === '{') {
+			braceDepth++;
+			i++;
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (ch === '}') {
+			braceDepth = Math.max(0, braceDepth - 1);
+			i++;
+			prevNonWsChar = ch;
+			prevWord = '';
+			continue;
+		}
+		if (isIdentStart(ch)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPart(code[i])) i++;
+			const word = code.slice(wStart, i);
+			if (braceDepth === 0 && prevNonWsChar !== '.') {
+				if (word === 'import') {
+					const afterWs = skipWsAndComments(code, i);
+					const nextCh = code[afterWs];
+					if (nextCh === "'" || nextCh === '"') return true;
+					if (
+						nextCh !== '.' &&
+						nextCh !== '(' &&
+						findImportFromClause(code, afterWs) !== null
+					) {
+						return true;
+					}
+				} else if (word === 'export') {
+					const afterWs = skipWsAndComments(code, i);
+					const rest = code.slice(afterWs);
+					if (
+						code[afterWs] === '{' ||
+						code[afterWs] === '*' ||
+						/^(?:default|const|let|var|class|function|async\s+function)\b/.test(
+							rest,
+						)
+					) {
+						return true;
+					}
+				}
+			}
+			prevWord = word;
+			prevNonWsChar = word[word.length - 1];
+			continue;
+		}
+		if (ch !== ' ' && ch !== '\t' && ch !== '\r' && ch !== '\n') {
+			prevNonWsChar = ch;
+			prevWord = '';
+		}
+		i++;
+	}
+	return false;
+}
+
+function findImportFromClause(
+	src: string,
+	start: number,
+): { fromStart: number; specLiteral: string; end: number } | null {
+	const len = src.length;
+	let i = start;
+	let brace = 0;
+	while (i < len) {
+		const ch = src[i];
+		if (ch === "'" || ch === '"') {
+			i = readStringLiteralEnd(src, i);
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '/') {
+			while (i < len && src[i] !== '\n') i++;
+			continue;
+		}
+		if (ch === '/' && src[i + 1] === '*') {
+			i += 2;
+			while (i < len && !(src[i] === '*' && src[i + 1] === '/')) i++;
+			if (i < len) i += 2;
+			continue;
+		}
+		if (ch === '{') brace++;
+		else if (ch === '}') brace = Math.max(0, brace - 1);
+		else if (ch === ';' && brace === 0) return null;
+		else if (brace === 0 && isIdentStart(ch)) {
+			const wStart = i;
+			i++;
+			while (i < len && isIdentPart(src[i])) i++;
+			const w = src.slice(wStart, i);
+			if (w === 'from') {
+				const specStart = skipWsAndComments(src, i);
+				if (src[specStart] === "'" || src[specStart] === '"') {
+					const specEnd = readStringLiteralEnd(src, specStart);
+					let end = skipImportAttributes(src, specEnd);
+					if (src[end] === ';') end++;
+					return {
+						fromStart: wStart,
+						specLiteral: src.slice(specStart, specEnd),
+						end,
+					};
+				}
+			}
+			continue;
+		}
+		i++;
+	}
+	return null;
+}
+
+function rewriteImportClause(
+	clause: string,
+	specLit: string,
+	tmpVar: string,
+): string {
+	// import * as ns from 'spec' (including minified import*as ns from'spec')
+	const nsOnly = /^\*\s*as\s+([A-Za-z_$][\w$]*)$/.exec(clause);
+	if (nsOnly) {
+		return `const ${nsOnly[1]} = await __import(${specLit});`;
+	}
+	// import { a, b as c } from 'spec'
+	if (clause.startsWith('{') && clause.endsWith('}')) {
+		const pairs = parseImportExportSpecifiers(clause.slice(1, -1));
+		if (pairs.length === 0) {
+			return `await __import(${specLit});`;
+		}
+		const destruct = pairs
+			.map((p) =>
+				p.imported === p.local ? p.local : `${p.imported}: ${p.local}`,
+			)
+			.join(', ');
+		return `const { ${destruct} } = await __import(${specLit});`;
+	}
+	// import def, * as ns from 'spec' (including minified import def,*as ns from'spec')
+	const defAndNs =
+		/^([A-Za-z_$][\w$]*)\s*,\s*\*\s*as\s+([A-Za-z_$][\w$]*)$/.exec(clause);
+	if (defAndNs) {
+		return `const ${defAndNs[2]} = await __import(${specLit}); const ${defAndNs[1]} = ${defAndNs[2]}.default;`;
+	}
+	// import def, { a, b as c } from 'spec'
+	const defAndNamed = /^([A-Za-z_$][\w$]*)\s*,\s*\{([\s\S]*)\}$/.exec(clause);
+	if (defAndNamed) {
+		const pairs = parseImportExportSpecifiers(defAndNamed[2]);
+		if (pairs.length === 0) {
+			return `const ${defAndNamed[1]} = (await __import(${specLit})).default;`;
+		}
+		const destruct = pairs
+			.map((p) =>
+				p.imported === p.local ? p.local : `${p.imported}: ${p.local}`,
+			)
+			.join(', ');
+		return `const ${tmpVar} = await __import(${specLit}); const ${defAndNamed[1]} = ${tmpVar}.default; const { ${destruct} } = ${tmpVar};`;
+	}
+	// import def from 'spec'
+	if (/^[A-Za-z_$][\w$]*$/.test(clause)) {
+		return `const ${clause} = (await __import(${specLit})).default;`;
+	}
+	return `await __import(${specLit});`;
+}
+
+function isStylesheetLink(el: VirtualElement): boolean {
+	if (el.localName !== 'link') return false;
+	const rel = el.getAttribute('rel');
+	if (!rel) return false;
+	return rel.toLowerCase().trim().split(/\s+/).includes('stylesheet');
+}
+
+function resolveUrlAgainst(raw: string, baseUrl: string): string {
+	try {
+		return new URL(raw, baseUrl).href;
+	} catch {
+		return raw;
+	}
+}
+
+function findClosestElement(
+	node: VirtualNode | null,
+	tagName: string,
+): VirtualElement | null {
+	let cur: VirtualNode | null = node;
+	while (cur) {
+		if (cur instanceof VirtualElement && cur.localName === tagName) {
+			return cur;
+		}
+		cur = cur.parentNode;
+	}
+	return null;
+}
+
+function findClosestAnchorWithHref(
+	node: VirtualNode | null,
+): VirtualElement | null {
+	let cur: VirtualNode | null = node;
+	while (cur) {
+		if (
+			cur instanceof VirtualElement &&
+			cur.localName === 'a' &&
+			cur.hasAttribute('href')
+		) {
+			return cur;
+		}
+		cur = cur.parentNode;
+	}
+	return null;
+}
+
+function findSubmitControl(node: VirtualNode | null): VirtualElement | null {
+	let cur: VirtualNode | null = node;
+	while (cur) {
+		if (cur instanceof VirtualElement) {
+			if (cur.localName === 'button') {
+				const t = (cur.getAttribute('type') ?? 'submit').trim().toLowerCase();
+				if (t === '' || t === 'submit') return cur;
+				return null;
+			}
+			if (cur.localName === 'input') {
+				const t = (cur.getAttribute('type') ?? '').trim().toLowerCase();
+				if (t === 'submit' || t === 'image') return cur;
+				return null;
+			}
+		}
+		cur = cur.parentNode;
+	}
+	return null;
+}
+
+function collectFormParams(form: VirtualElement): URLSearchParams {
+	const params = new URLSearchParams();
+	const walk = (node: VirtualNode): void => {
+		if (node instanceof VirtualElement) {
+			const tag = node.localName;
+			if (
+				(tag === 'input' || tag === 'select' || tag === 'textarea') &&
+				!node.hasAttribute('disabled')
+			) {
+				const name = node.getAttribute('name');
+				if (name) {
+					if (tag === 'input') {
+						const type = (node.getAttribute('type') ?? 'text')
+							.trim()
+							.toLowerCase();
+						if (type === 'submit' || type === 'button' || type === 'reset') {
+							// Non-activated buttons are omitted.
+						} else if (type === 'checkbox' || type === 'radio') {
+							const checkedProp = (node as unknown as { checked?: boolean })
+								.checked;
+							const isChecked =
+								typeof checkedProp === 'boolean'
+									? checkedProp
+									: node.hasAttribute('checked');
+							if (isChecked) {
+								const rawVal =
+									(node as unknown as { value?: string }).value ??
+									node.getAttribute('value') ??
+									'on';
+								params.append(name, String(rawVal));
+							}
+						} else {
+							const rawVal =
+								(node as unknown as { value?: string }).value ??
+								node.getAttribute('value') ??
+								'';
+							params.append(name, String(rawVal));
+						}
+					} else if (tag === 'textarea') {
+						const rawVal =
+							(node as unknown as { value?: string }).value ?? node.textContent;
+						params.append(name, String(rawVal));
+					} else {
+						const rawVal =
+							(node as unknown as { value?: string }).value ??
+							node.getAttribute('value') ??
+							'';
+						params.append(name, String(rawVal));
+					}
+				}
+			}
+		}
+		for (let i = 0; i < node.childNodes.length; i++) {
+			walk(node.childNodes[i]);
+		}
+	};
+	walk(form);
+	return params;
+}
+
+function sanitizeEvalResult(val: unknown): unknown {
+	if (val === null || val === undefined) return val;
+	const t = typeof val;
+	if (t === 'function' || t === 'symbol') return undefined;
+	if (t !== 'object') return val;
+	if (val instanceof VirtualNode) {
+		return { nodeId: val.nodeId, nodeName: val.nodeName };
+	}
+	return val;
+}
+
+const dialogDecoder = new TextDecoder();
+let cachedCanAtomicsWait: boolean | null = null;
+
+function canAtomicsWait(): boolean {
+	if (cachedCanAtomicsWait !== null) return cachedCanAtomicsWait;
+	if (
+		typeof SharedArrayBuffer !== 'function' ||
+		typeof Atomics !== 'object' ||
+		typeof Atomics.wait !== 'function'
+	) {
+		cachedCanAtomicsWait = false;
+		return false;
+	}
+	try {
+		const probe = new Int32Array(new SharedArrayBuffer(4));
+		Atomics.wait(probe, 0, 1, 0);
+		cachedCanAtomicsWait = true;
+	} catch {
+		cachedCanAtomicsWait = false;
+	}
+	return cachedCanAtomicsWait;
+}
+
+const MOUSE_EVENT_TYPES = new Set([
+	'click',
+	'dblclick',
+	'mousedown',
+	'mouseup',
+	'mousemove',
+	'mouseenter',
+	'mouseleave',
+	'mouseover',
+	'mouseout',
+	'contextmenu',
+]);
+
+const POINTER_EVENT_TYPES = new Set([
+	'pointerdown',
+	'pointerup',
+	'pointermove',
+	'pointerover',
+	'pointerout',
+	'pointerenter',
+	'pointerleave',
+	'pointercancel',
+	'gotpointercapture',
+	'lostpointercapture',
+]);
+
+const KEY_EVENT_TYPES = new Set(['keydown', 'keyup', 'keypress']);
+const INPUT_EVENT_TYPES = new Set(['input', 'beforeinput']);
+const FOCUS_EVENT_TYPES = new Set(['focus', 'blur', 'focusin', 'focusout']);
+
+function buildTrustedDomEvent(
+	ev: ForwardedViewportEvent & Record<string, unknown>,
+	view: unknown | null,
+): VirtualEvent {
+	const type = ev.type;
+	const bubbles = Boolean(ev.bubbles);
+	const cancelable = Boolean(ev.cancelable);
+	const composed = typeof ev.composed === 'boolean' ? ev.composed : true;
+	const ctrlKey = typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined;
+	const shiftKey = typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined;
+	const altKey = typeof ev.altKey === 'boolean' ? ev.altKey : undefined;
+	const metaKey = typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined;
+	const clientX = typeof ev.clientX === 'number' ? ev.clientX : undefined;
+	const clientY = typeof ev.clientY === 'number' ? ev.clientY : undefined;
+	const screenX = typeof ev.screenX === 'number' ? ev.screenX : undefined;
+	const screenY = typeof ev.screenY === 'number' ? ev.screenY : undefined;
+	const pageX = typeof ev.pageX === 'number' ? ev.pageX : undefined;
+	const pageY = typeof ev.pageY === 'number' ? ev.pageY : undefined;
+	const movementX = typeof ev.movementX === 'number' ? ev.movementX : undefined;
+	const movementY = typeof ev.movementY === 'number' ? ev.movementY : undefined;
+	const button = typeof ev.button === 'number' ? ev.button : undefined;
+	const buttons = typeof ev.buttons === 'number' ? ev.buttons : undefined;
+	const key = typeof ev.key === 'string' ? ev.key : undefined;
+	const code = typeof ev.code === 'string' ? ev.code : undefined;
+
+	let event: VirtualEvent;
+	if (type === 'wheel') {
+		event = new VirtualWheelEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			clientX,
+			clientY,
+			screenX,
+			screenY,
+			pageX,
+			pageY,
+			movementX,
+			movementY,
+			button,
+			buttons,
+			ctrlKey,
+			shiftKey,
+			altKey,
+			metaKey,
+			deltaX: typeof ev.deltaX === 'number' ? ev.deltaX : undefined,
+			deltaY: typeof ev.deltaY === 'number' ? ev.deltaY : undefined,
+			deltaZ: typeof ev.deltaZ === 'number' ? ev.deltaZ : undefined,
+			deltaMode: typeof ev.deltaMode === 'number' ? ev.deltaMode : undefined,
+		});
+	} else if (POINTER_EVENT_TYPES.has(type)) {
+		event = new VirtualPointerEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			clientX,
+			clientY,
+			screenX,
+			screenY,
+			pageX,
+			pageY,
+			movementX,
+			movementY,
+			button,
+			buttons,
+			ctrlKey,
+			shiftKey,
+			altKey,
+			metaKey,
+		});
+	} else if (MOUSE_EVENT_TYPES.has(type)) {
+		event = new VirtualMouseEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			detail:
+				typeof ev.detail === 'number'
+					? ev.detail
+					: type === 'click'
+						? 1
+						: type === 'dblclick'
+							? 2
+							: 0,
+			clientX,
+			clientY,
+			screenX,
+			screenY,
+			pageX,
+			pageY,
+			movementX,
+			movementY,
+			button,
+			buttons,
+			ctrlKey,
+			shiftKey,
+			altKey,
+			metaKey,
+		});
+	} else if (KEY_EVENT_TYPES.has(type)) {
+		event = new VirtualKeyboardEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			key,
+			code,
+			repeat: typeof ev.repeat === 'boolean' ? ev.repeat : undefined,
+			ctrlKey,
+			shiftKey,
+			altKey,
+			metaKey,
+			which: typeof ev.which === 'number' ? ev.which : undefined,
+		});
+	} else if (INPUT_EVENT_TYPES.has(type)) {
+		event = new VirtualInputEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			data:
+				ev.data !== undefined
+					? (ev.data as string | null)
+					: ev.value !== undefined
+						? ev.value
+						: null,
+			inputType: typeof ev.inputType === 'string' ? ev.inputType : 'insertText',
+		});
+	} else if (FOCUS_EVENT_TYPES.has(type)) {
+		event = new VirtualFocusEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+		});
+	} else if (
+		clientX !== undefined ||
+		clientY !== undefined ||
+		button !== undefined
+	) {
+		event = new VirtualMouseEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			clientX,
+			clientY,
+			screenX,
+			screenY,
+			pageX,
+			pageY,
+			movementX,
+			movementY,
+			button,
+			buttons,
+			ctrlKey,
+			shiftKey,
+			altKey,
+			metaKey,
+		});
+	} else if (key !== undefined || code !== undefined) {
+		event = new VirtualKeyboardEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			key,
+			code,
+			ctrlKey,
+			shiftKey,
+			altKey,
+			metaKey,
+		});
+	} else {
+		event = new VirtualUIEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			detail: typeof ev.detail === 'number' ? ev.detail : 0,
+		});
+	}
+
+	const eventRec = event as unknown as Record<string, unknown>;
+	if (clientX !== undefined && !('clientX' in eventRec)) {
+		eventRec.clientX = clientX;
+	}
+	if (clientY !== undefined && !('clientY' in eventRec)) {
+		eventRec.clientY = clientY;
+	}
+	if (key !== undefined && !('key' in eventRec)) {
+		eventRec.key = key;
+	}
+	if (code !== undefined && !('code' in eventRec)) {
+		eventRec.code = code;
+	}
+	if (button !== undefined && !('button' in eventRec)) {
+		eventRec.button = button;
+	}
+
+	return markVirtualEventTrusted(event);
+}
+
 export class VdomWorkerRuntime {
 	private readonly wireTarget: WireMessageTarget;
 	private readonly useWireProtocol: boolean;
+	private readonly fetchResourceCallback?: VdomResourceLoader;
+	private readonly fetchBinaryResourceCallback?: VdomBinaryResourceLoader;
+	private readonly useWireFetch: boolean;
+	private readonly onSyncDialogCallback?: WorkerDialogHandler;
+	private dialogBuffer: SharedArrayBuffer | null = null;
+	private syncLayoutBuffer: SharedArrayBuffer | null = null;
 
 	private tabId = '';
 	private instanceId = '';
 	private url = 'about:blank';
 	private origin = 'null';
+	private initialCookies = '';
+	private lastEmittedTitle = '';
 	private initialized = false;
 	private disposed = false;
 
 	private realm: StompRealm | null = null;
+	private domBridge: WorkerDomBridgeHandle | null = null;
+	private windowObject: unknown = null;
+	private windowDispatchEvent: ((event: VirtualEvent) => boolean) | null = null;
 	private doc: VirtualDocument | null = null;
 	private styleEngine: ScopedStyleEngine | null = null;
 	private mutationRing: MutationRing | null = null;
+	private geometryCache: LayoutGeometryCache | null = null;
 	private pendingMutationCount = 0;
+	private isParsingHtml = false;
+	private loadGeneration = 0;
+	private readonly currentScriptStack: VirtualElement[] = [];
 
 	private readonly iframeNodes = new Map<number, IframeTrackEntry>();
 	private readonly styleSheetIds = new Map<number, number>();
+	private readonly loadedLinkUrls = new Map<number, string>();
+	private executedScripts = new WeakSet<VirtualElement>();
+	private importMap: ImportMapData = { imports: {}, scopes: {} };
+	private readonly moduleCache = new Map<string, Record<string, unknown>>();
+	private readonly modulePending = new Map<
+		string,
+		Promise<Record<string, unknown>>
+	>();
+	private nextInlineModuleId = 1;
+	private readonly pendingResourceFetches = new Map<
+		number,
+		PendingResourceFetch
+	>();
+	private readonly pendingBinaryResourceFetches = new Map<
+		number,
+		PendingBinaryResourceFetch
+	>();
+	private nextResourceReqId = 1;
 	private readonly peerPorts = new Map<string, PeerPortEntry>();
 	private nextPeerId = 1;
+	private readonly mediaEventListeners = new Set<
+		(ev: Record<string, unknown>) => void
+	>();
+	private readonly transferredCanvases = new Map<number, OffscreenCanvas>();
+	private readonly canvasTransferListeners = new Set<
+		(nodeId: number, offscreen: OffscreenCanvas) => void
+	>();
+	private readonly wsEventListeners = new Set<
+		(ev: Record<string, unknown>) => void
+	>();
 
 	constructor(
 		target: WireMessageTarget | VdomWorkerPostFn,
@@ -174,6 +2181,10 @@ export class VdomWorkerRuntime {
 	) {
 		this.wireTarget = toWireTarget(target);
 		this.useWireProtocol = options.useWireProtocol !== false;
+		this.fetchResourceCallback = options.fetchResource;
+		this.fetchBinaryResourceCallback = options.fetchBinaryResource;
+		this.useWireFetch = options.useWireFetch === true;
+		this.onSyncDialogCallback = options.onSyncDialog;
 	}
 
 	get isInitialized(): boolean {
@@ -259,9 +2270,41 @@ export class VdomWorkerRuntime {
 			return;
 		}
 
-		// Plain-object fallback for direct unit-test injection.
-		const msg = raw as VdomWorkerInboundMessage | null;
-		if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') {
+		// Plain-object fallback for direct unit-test injection and Transferable payloads.
+		if (!raw || typeof raw !== 'object') {
+			return;
+		}
+		const rawObj = raw as Record<string, unknown>;
+		if (
+			rawObj.opcode === WIRE_OP.CANVAS_TRANSFER ||
+			rawObj.type === 'CANVAS_TRANSFER'
+		) {
+			if (!this.disposed) {
+				this.handleCanvasTransfer(rawObj);
+			}
+			return;
+		}
+		if (rawObj.opcode === WIRE_OP.WS_EVENT || rawObj.type === 'WS_EVENT') {
+			if (!this.disposed) {
+				const ev =
+					rawObj.event && typeof rawObj.event === 'object'
+						? (rawObj.event as Record<string, unknown>)
+						: rawObj;
+				this.dispatchWsEvent(ev);
+			}
+			return;
+		}
+		if (
+			rawObj.type === 'FETCH_RESOURCE_RESULT' ||
+			rawObj.type === 'FETCH_BINARY_RESOURCE_RESULT'
+		) {
+			if (!this.disposed) {
+				this.handleCustomWireMessage(rawObj);
+			}
+			return;
+		}
+		const msg = raw as VdomWorkerInboundMessage;
+		if (typeof msg.type !== 'string') {
 			return;
 		}
 		if (this.disposed && msg.type !== 'DISPOSE') {
@@ -272,6 +2315,19 @@ export class VdomWorkerRuntime {
 			case 'INIT':
 				this.handleInit(msg);
 				break;
+			case 'SYNC_DIALOG_INIT':
+				if (msg.dialogBuffer instanceof SharedArrayBuffer) {
+					this.dialogBuffer = msg.dialogBuffer;
+				}
+				if (msg.syncLayoutBuffer instanceof SharedArrayBuffer) {
+					this.syncLayoutBuffer = msg.syncLayoutBuffer;
+				}
+				break;
+			case 'SYNC_LAYOUT_INIT':
+				if (msg.syncLayoutBuffer instanceof SharedArrayBuffer) {
+					this.syncLayoutBuffer = msg.syncLayoutBuffer;
+				}
+				break;
 			case 'LOAD_HTML':
 				this.handleLoadHtml(msg);
 				break;
@@ -280,6 +2336,9 @@ export class VdomWorkerRuntime {
 				break;
 			case 'EVENT':
 				this.handleEvent(msg);
+				break;
+			case 'LAYOUT_SYNC':
+				this.handleLayoutSync(msg as unknown as Record<string, unknown>);
 				break;
 			case 'PORT_CONNECT':
 				this.handlePortConnect(msg, ports);
@@ -305,8 +2364,16 @@ export class VdomWorkerRuntime {
 					url: typeof data.url === 'string' ? data.url : undefined,
 					instanceId:
 						typeof data.instanceId === 'string' ? data.instanceId : undefined,
+					syncLayoutBuffer:
+						data.syncLayoutBuffer instanceof SharedArrayBuffer
+							? data.syncLayoutBuffer
+							: undefined,
 					html: typeof data.html === 'string' ? data.html : undefined,
 					origin: typeof data.origin === 'string' ? data.origin : undefined,
+					initialCookies:
+						typeof data.initialCookies === 'string'
+							? data.initialCookies
+							: undefined,
 				});
 				break;
 			case WIRE_OP.LOAD_HTML:
@@ -314,6 +2381,10 @@ export class VdomWorkerRuntime {
 					type: 'LOAD_HTML',
 					url: typeof data.url === 'string' ? data.url : undefined,
 					html: String(data.html ?? ''),
+					initialCookies:
+						typeof data.initialCookies === 'string'
+							? data.initialCookies
+							: undefined,
 				});
 				break;
 			case WIRE_OP.EVAL:
@@ -330,25 +2401,90 @@ export class VdomWorkerRuntime {
 					seq,
 				);
 				break;
-			case WIRE_OP.EVENT:
+			case WIRE_OP.EVENT: {
+				const rawEvent =
+					data.event && typeof data.event === 'object'
+						? (data.event as ForwardedViewportEvent & Record<string, unknown>)
+						: undefined;
+				const merged = rawEvent
+					? rawEvent
+					: ({
+							type:
+								typeof data.eventType === 'string'
+									? data.eventType
+									: typeof data.type === 'string'
+										? data.type
+										: '',
+							nodeId: typeof data.nodeId === 'number' ? data.nodeId : -1,
+							bubbles: typeof data.bubbles === 'boolean' ? data.bubbles : true,
+							cancelable:
+								typeof data.cancelable === 'boolean' ? data.cancelable : true,
+							composed:
+								typeof data.composed === 'boolean' ? data.composed : undefined,
+							value: typeof data.value === 'string' ? data.value : undefined,
+							checked:
+								typeof data.checked === 'boolean' ? data.checked : undefined,
+							key: typeof data.key === 'string' ? data.key : undefined,
+							code: typeof data.code === 'string' ? data.code : undefined,
+							button: typeof data.button === 'number' ? data.button : undefined,
+							buttons:
+								typeof data.buttons === 'number' ? data.buttons : undefined,
+							clientX:
+								typeof data.clientX === 'number' ? data.clientX : undefined,
+							clientY:
+								typeof data.clientY === 'number' ? data.clientY : undefined,
+							screenX:
+								typeof data.screenX === 'number' ? data.screenX : undefined,
+							screenY:
+								typeof data.screenY === 'number' ? data.screenY : undefined,
+							pageX: typeof data.pageX === 'number' ? data.pageX : undefined,
+							pageY: typeof data.pageY === 'number' ? data.pageY : undefined,
+							ctrlKey:
+								typeof data.ctrlKey === 'boolean' ? data.ctrlKey : undefined,
+							shiftKey:
+								typeof data.shiftKey === 'boolean' ? data.shiftKey : undefined,
+							altKey:
+								typeof data.altKey === 'boolean' ? data.altKey : undefined,
+							metaKey:
+								typeof data.metaKey === 'boolean' ? data.metaKey : undefined,
+							repeat:
+								typeof data.repeat === 'boolean' ? data.repeat : undefined,
+							data:
+								typeof data.data === 'string' || data.data === null
+									? data.data
+									: undefined,
+							inputType:
+								typeof data.inputType === 'string' ? data.inputType : undefined,
+							deltaX: typeof data.deltaX === 'number' ? data.deltaX : undefined,
+							deltaY: typeof data.deltaY === 'number' ? data.deltaY : undefined,
+							deltaZ: typeof data.deltaZ === 'number' ? data.deltaZ : undefined,
+							deltaMode:
+								typeof data.deltaMode === 'number' ? data.deltaMode : undefined,
+							which: typeof data.which === 'number' ? data.which : undefined,
+							detail: typeof data.detail === 'number' ? data.detail : undefined,
+							movementX:
+								typeof data.movementX === 'number' ? data.movementX : undefined,
+							movementY:
+								typeof data.movementY === 'number' ? data.movementY : undefined,
+							pointerLockNodeId:
+								typeof data.pointerLockNodeId === 'number' ||
+								data.pointerLockNodeId === null
+									? data.pointerLockNodeId
+									: undefined,
+							fullscreenNodeId:
+								typeof data.fullscreenNodeId === 'number' ||
+								data.fullscreenNodeId === null
+									? data.fullscreenNodeId
+									: undefined,
+						} as ForwardedViewportEvent & Record<string, unknown>);
 				this.handleEvent({
 					type: 'EVENT',
-					event: data.event as ForwardedViewportEvent | undefined,
-					nodeId: typeof data.nodeId === 'number' ? data.nodeId : undefined,
-					eventType:
-						typeof data.eventType === 'string'
-							? data.eventType
-							: typeof data.type === 'string'
-								? data.type
-								: undefined,
-					bubbles: typeof data.bubbles === 'boolean' ? data.bubbles : undefined,
-					cancelable:
-						typeof data.cancelable === 'boolean' ? data.cancelable : undefined,
-					value: typeof data.value === 'string' ? data.value : undefined,
-					key: typeof data.key === 'string' ? data.key : undefined,
-					clientX: typeof data.clientX === 'number' ? data.clientX : undefined,
-					clientY: typeof data.clientY === 'number' ? data.clientY : undefined,
+					event: merged,
 				});
+				break;
+			}
+			case WIRE_OP.LAYOUT_SYNC:
+				this.handleLayoutSync(data);
 				break;
 			case WIRE_OP.PORT_CONNECT:
 				this.handlePortConnect(
@@ -374,12 +2510,651 @@ export class VdomWorkerRuntime {
 			case WIRE_OP.PING:
 				this.send(WIRE_OP.PONG, { tabId: this.tabId }, 'STOMP_PONG', { seq });
 				break;
+			case WIRE_OP.MEDIA_EVENT: {
+				const ev =
+					data && typeof data === 'object'
+						? data
+						: ({} as Record<string, unknown>);
+				for (const cb of this.mediaEventListeners) {
+					try {
+						cb(ev);
+					} catch {
+						// Ignore listener errors.
+					}
+				}
+				break;
+			}
+			case WIRE_OP.CANVAS_TRANSFER:
+				this.handleCanvasTransfer(data);
+				break;
+			case WIRE_OP.WS_EVENT: {
+				const ev =
+					data && typeof data === 'object'
+						? data
+						: ({} as Record<string, unknown>);
+				this.dispatchWsEvent(ev);
+				break;
+			}
+			case WIRE_OP.CUSTOM:
+				this.handleCustomWireMessage(data);
+				break;
 			case WIRE_OP.DISPOSE:
 				this.dispose();
 				break;
 			default:
 				break;
 		}
+	}
+
+	private handleCanvasTransfer(data: Record<string, unknown>): void {
+		if (this.disposed) return;
+		const nodeId = Number(data.nodeId);
+		const offscreen = (data.offscreen ?? data.canvas) as
+			OffscreenCanvas | undefined;
+		if (!Number.isFinite(nodeId) || nodeId <= 0 || !offscreen) return;
+		this.transferredCanvases.set(nodeId, offscreen);
+		for (const cb of this.canvasTransferListeners) {
+			try {
+				cb(nodeId, offscreen);
+			} catch {
+				// Ignore listener errors.
+			}
+		}
+	}
+
+	private dispatchWsEvent(ev: Record<string, unknown>): void {
+		for (const cb of this.wsEventListeners) {
+			try {
+				cb(ev);
+			} catch {
+				// Ignore listener errors.
+			}
+		}
+	}
+
+	private handleCustomWireMessage(data: Record<string, unknown>): void {
+		const customKind =
+			typeof data.type === 'string'
+				? data.type
+				: typeof data.kind === 'string'
+					? data.kind
+					: '';
+		if (customKind === 'FETCH_RESOURCE_RESULT') {
+			const requestId = Number(data.requestId);
+			const pending = this.pendingResourceFetches.get(requestId);
+			if (!pending) return;
+			this.pendingResourceFetches.delete(requestId);
+			if (data.ok === false) {
+				pending.reject(
+					new Error(
+						typeof data.error === 'string'
+							? data.error
+							: 'Resource fetch failed',
+					),
+				);
+				return;
+			}
+			pending.resolve(typeof data.text === 'string' ? data.text : '');
+			return;
+		}
+		if (customKind === 'FETCH_BINARY_RESOURCE_RESULT') {
+			const requestId = Number(data.requestId);
+			const pending = this.pendingBinaryResourceFetches.get(requestId);
+			if (!pending) return;
+			this.pendingBinaryResourceFetches.delete(requestId);
+			if (data.ok === false || typeof data.error === 'string') {
+				pending.reject(
+					new Error(
+						typeof data.error === 'string'
+							? data.error
+							: 'Binary resource fetch failed',
+					),
+				);
+				return;
+			}
+			const rawResult = (
+				data.result && typeof data.result === 'object' ? data.result : data
+			) as Record<string, unknown>;
+			const rawBody = rawResult.body;
+			const body =
+				rawBody instanceof Uint8Array
+					? rawBody
+					: rawBody instanceof ArrayBuffer
+						? new Uint8Array(rawBody)
+						: ArrayBuffer.isView(rawBody)
+							? new Uint8Array(
+									rawBody.buffer,
+									rawBody.byteOffset,
+									rawBody.byteLength,
+								)
+							: new Uint8Array(0);
+			const rawHeaders =
+				rawResult.headers && typeof rawResult.headers === 'object'
+					? (rawResult.headers as Record<string, string>)
+					: {};
+			pending.resolve({
+				status: typeof rawResult.status === 'number' ? rawResult.status : 200,
+				statusText:
+					typeof rawResult.statusText === 'string'
+						? rawResult.statusText
+						: 'OK',
+				url: typeof rawResult.url === 'string' ? rawResult.url : '',
+				headers: rawHeaders,
+				body,
+			});
+		}
+	}
+
+	private async loadBinaryResource(
+		url: string,
+		init?: {
+			method?: string;
+			headers?: Record<string, string>;
+			body?: string | Uint8Array;
+		},
+	): Promise<WorkerBinaryFetchResult> {
+		if (this.disposed) {
+			throw new Error('VdomWorkerRuntime is disposed');
+		}
+		if (url.startsWith('blob:')) {
+			const blob = this.domBridge?.resolveBlobUrl?.(url);
+			if (blob) {
+				const buf = await blob.arrayBuffer();
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: blob.type ? { 'content-type': blob.type } : {},
+					body: new Uint8Array(buf),
+				};
+			}
+			throw new Error(`Blob URL not found: ${url}`);
+		}
+		if (this.fetchBinaryResourceCallback) {
+			return this.fetchBinaryResourceCallback(url, init);
+		}
+		if (!this.useWireFetch) {
+			if (this.fetchResourceCallback) {
+				const text = await this.fetchResourceCallback(url, {
+					kind: 'fetch',
+					method: init?.method,
+					headers: init?.headers,
+					body: typeof init?.body === 'string' ? init.body : undefined,
+				});
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: {},
+					body: new TextEncoder().encode(String(text ?? '')),
+				};
+			}
+			throw new Error(`No fetchBinaryResource loader configured for ${url}`);
+		}
+		const requestId = this.nextResourceReqId++;
+		return new Promise<WorkerBinaryFetchResult>((resolve, reject) => {
+			this.pendingBinaryResourceFetches.set(requestId, { resolve, reject });
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'FETCH_BINARY_RESOURCE',
+					type: 'FETCH_BINARY_RESOURCE',
+					tabId: this.tabId,
+					requestId,
+					url,
+					method: init?.method ?? 'GET',
+					headers: init?.headers,
+					body: init?.body,
+				},
+				'STOMP_FETCH_BINARY_RESOURCE',
+			);
+		});
+	}
+
+	private loadResource(
+		url: string,
+		init?: VdomResourceRequestInit,
+	): Promise<string> {
+		if (this.disposed) {
+			return Promise.reject(new Error('VdomWorkerRuntime is disposed'));
+		}
+		if (url.startsWith('blob:')) {
+			const blob = this.domBridge?.resolveBlobUrl?.(url);
+			if (blob) {
+				return blob.text();
+			}
+			return Promise.reject(new Error(`Blob URL not found: ${url}`));
+		}
+		if (this.fetchResourceCallback) {
+			return Promise.resolve(this.fetchResourceCallback(url, init));
+		}
+		if (!this.useWireFetch) {
+			if (this.fetchBinaryResourceCallback) {
+				return this.fetchBinaryResourceCallback(url, {
+					method: init?.method,
+					headers: init?.headers,
+					body: init?.body,
+				}).then((res) => dialogDecoder.decode(res.body));
+			}
+			return Promise.reject(
+				new Error(`No fetchResource loader configured for ${url}`),
+			);
+		}
+		const requestId = this.nextResourceReqId++;
+		return new Promise<string>((resolve, reject) => {
+			this.pendingResourceFetches.set(requestId, { resolve, reject });
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'FETCH_RESOURCE',
+					tabId: this.tabId,
+					requestId,
+					url,
+					resourceKind: init?.kind ?? 'fetch',
+					method: init?.method ?? 'GET',
+					headers: init?.headers,
+					body: init?.body,
+				},
+				'STOMP_FETCH_RESOURCE',
+			);
+		});
+	}
+
+	private emitNavigate(url: string, info?: WorkerNavigateInfo): void {
+		if (this.disposed) return;
+		const method = info?.method ?? 'GET';
+		this.send(
+			WIRE_OP.NAVIGATE,
+			{
+				tabId: this.tabId,
+				url,
+				method,
+				...(info?.body !== undefined ? { body: info.body } : {}),
+				...(info?.contentType !== undefined
+					? { contentType: info.contentType }
+					: {}),
+				...(info?.target !== undefined ? { target: info.target } : {}),
+			},
+			'STOMP_NAVIGATE',
+		);
+	}
+
+	private emitTitleChange(title: string): void {
+		if (this.disposed) return;
+		const next = String(title ?? '');
+		if (next === this.lastEmittedTitle) return;
+		this.lastEmittedTitle = next;
+		this.send(
+			WIRE_OP.CUSTOM,
+			{
+				kind: 'TITLE_CHANGE',
+				type: 'TITLE_CHANGE',
+				tabId: this.tabId,
+				title: next,
+			},
+			'STOMP_TITLE_CHANGE',
+		);
+	}
+
+	private emitOpen(req: WorkerOpenRequest): void {
+		if (this.disposed) return;
+		this.send(
+			WIRE_OP.CUSTOM,
+			{
+				kind: 'WINDOW_OPEN',
+				tabId: this.tabId,
+				url: req.url,
+				target: req.target,
+				features: req.features,
+				noopener: req.noopener,
+				noreferrer: req.noreferrer,
+			},
+			'STOMP_WINDOW_OPEN',
+		);
+	}
+
+	private bindRealmDomBridge(): void {
+		if (!this.realm || !this.doc || !this.styleEngine) return;
+		if (this.domBridge) {
+			this.domBridge.dispose();
+			this.domBridge = null;
+		}
+		this.windowObject = null;
+		this.windowDispatchEvent = null;
+		this.currentScriptStack.length = 0;
+
+		const bridgeFetch = (async (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		): Promise<Response> => {
+			const rawUrl =
+				typeof input === 'string'
+					? input
+					: input instanceof URL
+						? input.href
+						: input.url;
+			const resolved = resolveUrlAgainst(rawUrl, this.url);
+			const headers: Record<string, string> | undefined =
+				init?.headers && !(init.headers instanceof Headers)
+					? Array.isArray(init.headers)
+						? Object.fromEntries(init.headers)
+						: (init.headers as Record<string, string>)
+					: init?.headers instanceof Headers
+						? Object.fromEntries(init.headers.entries())
+						: undefined;
+			const bodyText = await this.loadResource(resolved, {
+				kind: 'fetch',
+				method: init?.method ?? 'GET',
+				headers,
+				body: typeof init?.body === 'string' ? init.body : undefined,
+			});
+			return new Response(bodyText, { status: 200 });
+		}) as typeof fetch;
+
+		const handleSyncDialog = (req: WorkerDialogRequest) => {
+			if (this.dialogBuffer && canAtomicsWait()) {
+				const ctrl = new Int32Array(this.dialogBuffer, 0, 16);
+				const payload = new Uint8Array(
+					this.dialogBuffer,
+					SYNC_DIALOG_HEADER_BYTES,
+				);
+				Atomics.store(ctrl, SYNC_DIALOG_IDX_STATE, SYNC_DIALOG_STATE.WAITING);
+				Atomics.store(ctrl, SYNC_DIALOG_IDX_RESULT_LEN, 0);
+				this.send(
+					WIRE_OP.SYNC_DIALOG,
+					{
+						tabId: this.tabId,
+						type: req.type,
+						message: req.message,
+						defaultValue: req.defaultValue,
+					},
+					'STOMP_SYNC_DIALOG',
+				);
+				const waitRes = Atomics.wait(
+					ctrl,
+					SYNC_DIALOG_IDX_STATE,
+					SYNC_DIALOG_STATE.WAITING,
+					30000,
+				);
+				const state = Atomics.load(ctrl, SYNC_DIALOG_IDX_STATE);
+				if (waitRes === 'timed-out' || state === SYNC_DIALOG_STATE.WAITING) {
+					return req.type === 'confirm'
+						? false
+						: req.type === 'prompt'
+							? null
+							: undefined;
+				}
+				if (req.type === 'alert') return undefined;
+				if (req.type === 'confirm') return state === SYNC_DIALOG_STATE.OK;
+				if (state !== SYNC_DIALOG_STATE.OK) return null;
+				const len = Math.max(
+					0,
+					Math.min(
+						Atomics.load(ctrl, SYNC_DIALOG_IDX_RESULT_LEN),
+						payload.byteLength,
+					),
+				);
+				if (len === 0) return '';
+				const copy = new Uint8Array(len);
+				copy.set(payload.subarray(0, len));
+				return dialogDecoder.decode(copy);
+			}
+			if (this.onSyncDialogCallback) {
+				return this.onSyncDialogCallback(req);
+			}
+			return req.type === 'confirm'
+				? false
+				: req.type === 'prompt'
+					? null
+					: undefined;
+		};
+
+		const syncLayout = canAtomicsWait()
+			? (nodeId: number): VirtualGeometryMetrics | null => {
+					if (!this.syncLayoutBuffer || this.disposed) return null;
+					this.flushMutations();
+					const ctrl = new Int32Array(this.syncLayoutBuffer, 0, 16);
+					const payload = new Uint8Array(
+						this.syncLayoutBuffer,
+						SYNC_LAYOUT_HEADER_BYTES,
+					);
+					Atomics.store(ctrl, SYNC_LAYOUT_IDX_LEN, 0);
+					Atomics.store(ctrl, SYNC_LAYOUT_IDX_STATE, SYNC_LAYOUT_STATE.WAITING);
+					this.send(
+						WIRE_OP.SYNC_LAYOUT,
+						{ tabId: this.tabId, nodeId },
+						'STOMP_SYNC_LAYOUT',
+					);
+					const waitRes = Atomics.wait(
+						ctrl,
+						SYNC_LAYOUT_IDX_STATE,
+						SYNC_LAYOUT_STATE.WAITING,
+						50,
+					);
+					const state = Atomics.load(ctrl, SYNC_LAYOUT_IDX_STATE);
+					if (waitRes === 'timed-out' || state !== SYNC_LAYOUT_STATE.READY) {
+						return null;
+					}
+					const len = Math.max(
+						0,
+						Math.min(
+							Atomics.load(ctrl, SYNC_LAYOUT_IDX_LEN),
+							payload.byteLength,
+						),
+					);
+					if (len === 0) return null;
+					const copy = new Uint8Array(len);
+					copy.set(payload.subarray(0, len));
+					try {
+						const parsed = JSON.parse(
+							dialogDecoder.decode(copy),
+						) as Partial<VirtualGeometryMetrics> | null;
+						if (!parsed || typeof parsed !== 'object') return null;
+						return parsed as VirtualGeometryMetrics;
+					} catch {
+						return null;
+					}
+				}
+			: undefined;
+
+		const mediaBridge: WorkerMediaBridge = {
+			sendMediaCommand: (cmd, transfer) => {
+				if (this.disposed) return;
+				this.flushMutations();
+				if (this.useWireProtocol) {
+					sendWireFrame(this.wireTarget, WIRE_OP.MEDIA_CMD, cmd);
+					return;
+				}
+				this.wireTarget.postMessage(
+					{
+						type: 'STOMP_MEDIA_CMD',
+						tabId: this.tabId,
+						...cmd,
+					},
+					transfer,
+				);
+			},
+			sendCanvasFrame: (nodeId, width, height, pixels) => {
+				if (this.disposed) return;
+				this.flushMutations();
+				const cleanPixels =
+					pixels.byteOffset === 0 &&
+					pixels.byteLength === pixels.buffer.byteLength
+						? pixels
+						: pixels.slice();
+				if (this.useWireProtocol) {
+					sendWireFrame(this.wireTarget, WIRE_OP.CANVAS_FRAME, {
+						nodeId,
+						width,
+						height,
+						pixels: cleanPixels,
+					});
+					return;
+				}
+				const transferBuf = cleanPixels.buffer as ArrayBuffer;
+				this.wireTarget.postMessage(
+					{
+						type: 'STOMP_CANVAS_FRAME',
+						tabId: this.tabId,
+						nodeId,
+						width,
+						height,
+						pixels: cleanPixels,
+					},
+					[transferBuf],
+				);
+			},
+			onMediaEvent: (cb) => {
+				this.mediaEventListeners.add(cb);
+				return () => {
+					this.mediaEventListeners.delete(cb);
+				};
+			},
+			onCanvasTransfer: (cb) => {
+				this.canvasTransferListeners.add(cb);
+				return () => {
+					this.canvasTransferListeners.delete(cb);
+				};
+			},
+			getTransferredCanvas: (nodeId) =>
+				this.transferredCanvases.get(nodeId) ?? null,
+		};
+
+		const wsBridge: WorkerWebSocketBridge = {
+			open: (wsId, url, protocols) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.WS_CMD,
+					{
+						op: 'ws_open',
+						tabId: this.tabId,
+						wsId,
+						url,
+						protocols,
+					},
+					'STOMP_WS_CMD',
+				);
+			},
+			send: (wsId, data) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.WS_CMD,
+					{
+						op: 'ws_send',
+						tabId: this.tabId,
+						wsId,
+						data,
+					},
+					'STOMP_WS_CMD',
+				);
+			},
+			close: (wsId, code, reason) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.WS_CMD,
+					{
+						op: 'ws_close',
+						tabId: this.tabId,
+						wsId,
+						code,
+						reason,
+					},
+					'STOMP_WS_CMD',
+				);
+			},
+			onEvent: (cb) => {
+				this.wsEventListeners.add(cb);
+				return () => {
+					this.wsEventListeners.delete(cb);
+				};
+			},
+		};
+
+		const hasBinaryFetch =
+			Boolean(this.fetchBinaryResourceCallback) || this.useWireFetch;
+
+		this.domBridge = bindWorkerDomToRealm(this.realm, {
+			doc: this.doc,
+			styleEngine: this.styleEngine,
+			geometryCache: this.geometryCache ?? undefined,
+			syncLayout,
+			mediaBridge,
+			url: this.url,
+			origin: this.origin,
+			initialCookies: this.initialCookies,
+			fetchFn: bridgeFetch,
+			binaryFetchFn: hasBinaryFetch
+				? (url, init) => this.loadBinaryResource(url, init)
+				: undefined,
+			wsBridge,
+			onNavigate: (nextUrl, info) => this.emitNavigate(nextUrl, info),
+			onTitleChange: (title) => this.emitTitleChange(title),
+			onUrlChange: (nextUrl) => {
+				if (this.disposed) return;
+				this.url = nextUrl;
+				this.origin = deriveOrigin(nextUrl);
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'URL_CHANGE',
+						type: 'URL_CHANGE',
+						tabId: this.tabId,
+						url: nextUrl,
+					},
+					'STOMP_URL_CHANGE',
+				);
+			},
+			onCookieChange: (cookie) => {
+				if (this.disposed) return;
+				this.initialCookies = cookie;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'COOKIE_CHANGE',
+						type: 'COOKIE_CHANGE',
+						tabId: this.tabId,
+						cookie,
+					},
+					'STOMP_COOKIE_CHANGE',
+				);
+			},
+			onAdSlot: (slot) => {
+				if (this.disposed) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'AD_SLOT',
+						type: 'AD_SLOT',
+						tabId: this.tabId,
+						slot: {
+							nodeId: slot.nodeId,
+							selector: slot.selector,
+							tagName: slot.tagName,
+							id: slot.id,
+							className: slot.className,
+						},
+					},
+					'STOMP_AD_SLOT',
+				);
+			},
+			onOpen: (req) => this.emitOpen(req),
+			onPostMessage: (data, targetOrigin) => {
+				const sent = this.postToPeer('host', data, targetOrigin || '*');
+				if (!sent && this.domBridge) {
+					this.domBridge.dispatchMessage(data, this.origin);
+				}
+			},
+			onDialog: handleSyncDialog,
+		});
+
+		this.realm.installGlobals((g) => {
+			this.windowObject = this.domBridge?.windowProxy ?? g;
+			if (typeof g.dispatchEvent === 'function') {
+				this.windowDispatchEvent = g.dispatchEvent as (
+					event: VirtualEvent,
+				) => boolean;
+			}
+		});
 	}
 
 	private handleInit(msg: VdomWorkerInitMessage): void {
@@ -391,6 +3166,15 @@ export class VdomWorkerRuntime {
 		this.instanceId = msg.instanceId ?? msg.tabId;
 		this.url = msg.url ?? 'about:blank';
 		this.origin = deriveOrigin(this.url, msg.origin);
+		this.initialCookies =
+			typeof msg.initialCookies === 'string' ? msg.initialCookies : '';
+		this.lastEmittedTitle = '';
+		if (msg.dialogBuffer instanceof SharedArrayBuffer) {
+			this.dialogBuffer = msg.dialogBuffer;
+		}
+		if (msg.syncLayoutBuffer instanceof SharedArrayBuffer) {
+			this.syncLayoutBuffer = msg.syncLayoutBuffer;
+		}
 
 		this.mutationRing = msg.sharedBuffer
 			? new MutationRing({ sharedBuffer: msg.sharedBuffer })
@@ -398,11 +3182,15 @@ export class VdomWorkerRuntime {
 
 		this.doc = new VirtualDocument({ url: this.url });
 		this.styleEngine = new ScopedStyleEngine(this.instanceId);
+		this.geometryCache = new LayoutGeometryCache({
+			useSharedArrayBuffer: false,
+		});
 		this.realm = new StompRealm({
 			id: this.instanceId,
 			origin: this.origin,
 			url: this.url,
 		});
+		this.bindRealmDomBridge();
 
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
 		this.initialized = true;
@@ -425,20 +3213,810 @@ export class VdomWorkerRuntime {
 
 	private handleLoadHtml(msg: VdomWorkerLoadHtmlMessage): void {
 		if (!this.initialized || !this.doc || !this.styleEngine) return;
+		this.loadGeneration += 1;
+		this.lastEmittedTitle = '';
 		if (msg.url) {
 			this.url = msg.url;
 			this.origin = deriveOrigin(msg.url);
 		}
+		if (typeof msg.initialCookies === 'string') {
+			this.initialCookies = msg.initialCookies;
+		}
 		this.iframeNodes.clear();
 		this.styleSheetIds.clear();
+		this.loadedLinkUrls.clear();
+		this.executedScripts = new WeakSet<VirtualElement>();
+		this.importMap = { imports: {}, scopes: {} };
+		this.moduleCache.clear();
+		this.modulePending.clear();
+		this.geometryCache = new LayoutGeometryCache({
+			useSharedArrayBuffer: false,
+		});
 		this.styleEngine.clear();
+		if (this.domBridge) {
+			this.domBridge.dispose();
+			this.domBridge = null;
+		}
+		this.transferredCanvases.clear();
+		this.canvasTransferListeners.clear();
+		this.wsEventListeners.clear();
+		if (this.realm) {
+			this.realm.dispose();
+		}
+		this.realm = new StompRealm({
+			id: this.instanceId,
+			origin: this.origin,
+			url: this.url,
+		});
+		this.bindRealmDomBridge();
 		this.loadHtmlInternal(msg.html);
 	}
 
 	private loadHtmlInternal(html: string): void {
 		if (!this.doc) return;
-		this.doc.parseHTML(html);
+		const generation = this.loadGeneration;
+		const docRec = this.doc as unknown as Record<string, unknown>;
+		docRec.readyState = 'loading';
+		docRec.currentScript = null;
+
+		this.send(
+			WIRE_OP.CUSTOM,
+			{
+				kind: 'LOAD_STATE',
+				type: 'LOAD_STATE',
+				tabId: this.tabId,
+				loading: true,
+			},
+			'STOMP_LOAD_STATE',
+		);
+
+		this.isParsingHtml = true;
+		try {
+			this.doc.parseHTML(html);
+		} finally {
+			this.isParsingHtml = false;
+		}
+		if (this.doc.title) {
+			this.emitTitleChange(this.doc.title);
+		}
 		this.flushMutations();
+
+		// Load external <link rel="stylesheet" href="..."> elements.
+		const links = this.doc.getElementsByTagName('link');
+		for (let i = 0; i < links.length; i++) {
+			this.maybeLoadStylesheetLink(links[i], generation);
+		}
+
+		// Parse <script type="importmap"> elements before any module scripts run.
+		const scripts = this.doc.getElementsByTagName('script');
+		for (let i = 0; i < scripts.length; i++) {
+			const scriptEl = scripts[i];
+			if (isImportMapScriptType(scriptEl.getAttribute('type'))) {
+				this.parseImportMapElement(scriptEl);
+			}
+		}
+
+		// Collect deferred classic and module scripts and start their fetches in
+		// parallel while blocking/inline classic scripts execute in document order.
+		const deferredQueue: DeferredScriptEntry[] = [];
+		const blockingScripts: VirtualElement[] = [];
+
+		for (let i = 0; i < scripts.length; i++) {
+			const scriptEl = scripts[i];
+			if (this.executedScripts.has(scriptEl)) continue;
+			const typeAttr = scriptEl.getAttribute('type');
+
+			if (isModuleScriptType(typeAttr)) {
+				const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+				const isAsync = scriptEl.hasAttribute('async');
+				if (isAsync) {
+					this.executedScripts.add(scriptEl);
+					this.launchAsyncModuleScript(scriptEl, srcAttr, generation);
+				} else if (srcAttr) {
+					this.executedScripts.add(scriptEl);
+					const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+					const codePromise = this.loadResource(resolvedUrl, {
+						kind: 'script',
+					}).catch(() => '__STOMP_LOAD_ERROR__');
+					deferredQueue.push({
+						el: scriptEl,
+						kind: 'module',
+						url: resolvedUrl,
+						codePromise,
+					});
+				} else {
+					this.executedScripts.add(scriptEl);
+					const inlineCode = scriptEl.textContent;
+					const inlineUrl = `${this.url}#inline-module-${this.nextInlineModuleId++}`;
+					deferredQueue.push({
+						el: scriptEl,
+						kind: 'module',
+						url: inlineUrl,
+						codePromise: Promise.resolve(inlineCode),
+					});
+				}
+				continue;
+			}
+
+			if (!isExecutableScriptType(typeAttr)) continue;
+			if (scriptEl.hasAttribute('nomodule')) continue;
+
+			const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+			if (srcAttr && scriptEl.hasAttribute('async')) {
+				this.executedScripts.add(scriptEl);
+				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+				void this.loadResource(resolvedUrl, { kind: 'script' }).then(
+					(code) => {
+						if (
+							this.disposed ||
+							generation !== this.loadGeneration ||
+							!this.doc
+						) {
+							return;
+						}
+						this.runScriptElement(scriptEl, code, resolvedUrl);
+						scriptEl.dispatchEvent(
+							new VirtualEvent('load', { bubbles: false, cancelable: false }),
+						);
+						this.flushMutations();
+					},
+					() => {
+						if (
+							this.disposed ||
+							generation !== this.loadGeneration ||
+							!this.doc
+						) {
+							return;
+						}
+						scriptEl.dispatchEvent(
+							new VirtualEvent('error', { bubbles: false, cancelable: false }),
+						);
+					},
+				);
+				continue;
+			}
+
+			if (srcAttr && scriptEl.hasAttribute('defer')) {
+				this.executedScripts.add(scriptEl);
+				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+				const codePromise = this.loadResource(resolvedUrl, {
+					kind: 'script',
+				}).catch(() => '__STOMP_LOAD_ERROR__');
+				deferredQueue.push({
+					el: scriptEl,
+					kind: 'classic',
+					url: resolvedUrl,
+					codePromise,
+				});
+				continue;
+			}
+
+			blockingScripts.push(scriptEl);
+		}
+
+		// Execute blocking/inline classic scripts in document order, then deferred
+		// classic and module scripts, then DOMContentLoaded + load.
+		this.executeParsedScripts(blockingScripts, 0, generation, deferredQueue);
+	}
+
+	private parseImportMapElement(scriptEl: VirtualElement): void {
+		if (this.executedScripts.has(scriptEl)) return;
+		this.executedScripts.add(scriptEl);
+		const raw = scriptEl.textContent.trim();
+		if (!raw) return;
+		try {
+			const parsed = JSON.parse(raw) as {
+				imports?: unknown;
+				scopes?: unknown;
+			};
+			if (!parsed || typeof parsed !== 'object') return;
+			if (parsed.imports && typeof parsed.imports === 'object') {
+				for (const [spec, target] of Object.entries(
+					parsed.imports as Record<string, unknown>,
+				)) {
+					if (typeof target === 'string') {
+						this.importMap.imports[spec] = resolveUrlAgainst(target, this.url);
+					}
+				}
+			}
+			if (parsed.scopes && typeof parsed.scopes === 'object') {
+				for (const [scopePrefix, scopeEntries] of Object.entries(
+					parsed.scopes as Record<string, unknown>,
+				)) {
+					if (!scopeEntries || typeof scopeEntries !== 'object') continue;
+					const resolvedScope = resolveUrlAgainst(scopePrefix, this.url);
+					const targetMap =
+						this.importMap.scopes[resolvedScope] ??
+						(this.importMap.scopes[resolvedScope] = {});
+					for (const [spec, target] of Object.entries(
+						scopeEntries as Record<string, unknown>,
+					)) {
+						if (typeof target === 'string') {
+							targetMap[spec] = resolveUrlAgainst(target, this.url);
+						}
+					}
+				}
+			}
+		} catch (err) {
+			const message =
+				err instanceof Error ? err.message : String(err ?? 'Invalid importmap');
+			this.send(WIRE_OP.ERROR, { tabId: this.tabId, message }, 'STOMP_ERROR');
+		}
+	}
+
+	private matchSpecifierInMap(
+		specifier: string,
+		map: Record<string, string>,
+	): string | null {
+		if (Object.prototype.hasOwnProperty.call(map, specifier)) {
+			return map[specifier];
+		}
+		let bestKey = '';
+		for (const key of Object.keys(map)) {
+			if (
+				key.endsWith('/') &&
+				specifier.startsWith(key) &&
+				key.length > bestKey.length
+			) {
+				bestKey = key;
+			}
+		}
+		if (bestKey) {
+			return `${map[bestKey]}${specifier.slice(bestKey.length)}`;
+		}
+		return null;
+	}
+
+	private resolveModuleSpecifier(
+		specifier: string,
+		referrerUrl: string,
+	): string {
+		// Check matching scopes from most specific (longest prefix) to least.
+		const scopeKeys = Object.keys(this.importMap.scopes)
+			.filter(
+				(prefix) =>
+					referrerUrl === prefix ||
+					(prefix.endsWith('/') && referrerUrl.startsWith(prefix)),
+			)
+			.sort((a, b) => b.length - a.length);
+
+		for (let i = 0; i < scopeKeys.length; i++) {
+			const matched = this.matchSpecifierInMap(
+				specifier,
+				this.importMap.scopes[scopeKeys[i]],
+			);
+			if (matched !== null) return matched;
+		}
+
+		const topMatched = this.matchSpecifierInMap(
+			specifier,
+			this.importMap.imports,
+		);
+		if (topMatched !== null) return topMatched;
+
+		return resolveUrlAgainst(specifier, referrerUrl || this.url);
+	}
+
+	private async loadAndEvaluateModule(
+		specifier: string,
+		referrerUrl: string,
+		generation: number,
+		ancestors: Set<string>,
+	): Promise<Record<string, unknown>> {
+		if (this.disposed || generation !== this.loadGeneration || !this.realm) {
+			return {};
+		}
+		const resolvedUrl = this.resolveModuleSpecifier(specifier, referrerUrl);
+		// Circular dependency: return the live exports object immediately.
+		if (ancestors.has(resolvedUrl)) {
+			return this.moduleCache.get(resolvedUrl) ?? {};
+		}
+		const pending = this.modulePending.get(resolvedUrl);
+		if (pending) {
+			return pending;
+		}
+		const cached = this.moduleCache.get(resolvedUrl);
+		if (cached) {
+			return cached;
+		}
+
+		const exportsObj: Record<string, unknown> = {};
+		this.moduleCache.set(resolvedUrl, exportsObj);
+
+		const runPromise = (async (): Promise<Record<string, unknown>> => {
+			const source = await this.loadResource(resolvedUrl, { kind: 'script' });
+			if (this.disposed || generation !== this.loadGeneration || !this.realm) {
+				return exportsObj;
+			}
+			const nextAncestors = new Set(ancestors);
+			nextAncestors.add(resolvedUrl);
+			await this.evaluateModuleSource(
+				source,
+				resolvedUrl,
+				exportsObj,
+				generation,
+				nextAncestors,
+			);
+			return exportsObj;
+		})();
+
+		this.modulePending.set(resolvedUrl, runPromise);
+		try {
+			return await runPromise;
+		} finally {
+			this.modulePending.delete(resolvedUrl);
+		}
+	}
+
+	private async evaluateModuleSource(
+		source: string,
+		moduleUrl: string,
+		exportsObj: Record<string, unknown>,
+		generation: number,
+		ancestors: Set<string>,
+	): Promise<void> {
+		if (this.disposed || generation !== this.loadGeneration || !this.realm) {
+			return;
+		}
+		if (isRawJsonObjectPayload(source)) {
+			return;
+		}
+		const transformed = transformEsmToAsyncBody(source);
+		let modPromise: Promise<void> | null = null;
+		const ctxKey = '__stompModCtx__';
+
+		this.realm.installGlobals((g) => {
+			Object.defineProperty(g, ctxKey, {
+				value: {
+					exports: exportsObj,
+					importFn: (spec: string) =>
+						this.loadAndEvaluateModule(spec, moduleUrl, generation, ancestors),
+					importMeta: {
+						url: moduleUrl,
+						resolve: (spec: string) =>
+							this.resolveModuleSpecifier(spec, moduleUrl),
+					},
+					setPromise: (p: Promise<void>) => {
+						modPromise = p;
+					},
+				},
+				writable: true,
+				configurable: true,
+				enumerable: false,
+			});
+		});
+
+		const wrapper = `(function(__ctx){
+	delete globalThis.${ctxKey};
+	__ctx.setPromise((async function(exports, __import, __importMeta) {
+		'use strict';
+		${transformed}
+	})(__ctx.exports, __ctx.importFn, __ctx.importMeta));
+})(globalThis.${ctxKey});\nundefined;`;
+
+		this.realm.evaluate(wrapper);
+		if (modPromise) {
+			await modPromise;
+		}
+	}
+
+	private async runModuleScriptElement(
+		scriptEl: VirtualElement,
+		code: string,
+		moduleUrl: string,
+		generation: number,
+	): Promise<void> {
+		if (
+			this.disposed ||
+			generation !== this.loadGeneration ||
+			!this.doc ||
+			!this.realm
+		) {
+			return;
+		}
+		// Module scripts have document.currentScript === null per HTML spec.
+		this.domBridge?.setCurrentScript(null);
+		const exportsObj: Record<string, unknown> = {};
+		this.moduleCache.set(moduleUrl, exportsObj);
+		const ancestors = new Set<string>([moduleUrl]);
+		try {
+			await this.evaluateModuleSource(
+				code,
+				moduleUrl,
+				exportsObj,
+				generation,
+				ancestors,
+			);
+			if (scriptEl.hasAttribute('src')) {
+				scriptEl.dispatchEvent(
+					new VirtualEvent('load', { bubbles: false, cancelable: false }),
+				);
+			}
+			this.flushMutations();
+		} catch (err) {
+			const message =
+				err instanceof Error ? err.message : String(err ?? 'Module error');
+			this.send(WIRE_OP.ERROR, { tabId: this.tabId, message }, 'STOMP_ERROR');
+		}
+	}
+
+	private launchAsyncModuleScript(
+		scriptEl: VirtualElement,
+		srcAttr: string,
+		generation: number,
+	): void {
+		if (srcAttr) {
+			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+			void this.loadResource(resolvedUrl, { kind: 'script' }).then(
+				(code) =>
+					this.runModuleScriptElement(scriptEl, code, resolvedUrl, generation),
+				() => {
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					scriptEl.dispatchEvent(
+						new VirtualEvent('error', { bubbles: false, cancelable: false }),
+					);
+				},
+			);
+			return;
+		}
+		const inlineUrl = `${this.url}#inline-module-${this.nextInlineModuleId++}`;
+		void this.runModuleScriptElement(
+			scriptEl,
+			scriptEl.textContent,
+			inlineUrl,
+			generation,
+		);
+	}
+
+	private async executeDeferredScripts(
+		queue: DeferredScriptEntry[],
+		generation: number,
+	): Promise<void> {
+		for (let i = 0; i < queue.length; i++) {
+			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+				return;
+			}
+			const entry = queue[i];
+			const code = await entry.codePromise;
+			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+				return;
+			}
+			if (code === '__STOMP_LOAD_ERROR__') {
+				entry.el.dispatchEvent(
+					new VirtualEvent('error', { bubbles: false, cancelable: false }),
+				);
+				continue;
+			}
+			if (entry.kind === 'module') {
+				await this.runModuleScriptElement(
+					entry.el,
+					code,
+					entry.url,
+					generation,
+				);
+			} else {
+				this.runScriptElement(entry.el, code, entry.url);
+				entry.el.dispatchEvent(
+					new VirtualEvent('load', { bubbles: false, cancelable: false }),
+				);
+				this.flushMutations();
+			}
+		}
+
+		this.fireDocumentReadyEvents(generation);
+	}
+
+	private executeParsedScripts(
+		scripts: VirtualElement[],
+		startIndex: number,
+		generation: number,
+		deferredQueue: DeferredScriptEntry[],
+	): void {
+		for (let i = startIndex; i < scripts.length; i++) {
+			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+				return;
+			}
+			const scriptEl = scripts[i];
+			if (this.executedScripts.has(scriptEl)) continue;
+			if (!isExecutableScriptType(scriptEl.getAttribute('type'))) continue;
+			if (scriptEl.hasAttribute('nomodule')) continue;
+
+			const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+			if (srcAttr) {
+				this.executedScripts.add(scriptEl);
+				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+				void this.loadResource(resolvedUrl, { kind: 'script' })
+					.then(
+						(code) => {
+							if (
+								this.disposed ||
+								generation !== this.loadGeneration ||
+								!this.doc
+							) {
+								return;
+							}
+							this.runScriptElement(scriptEl, code, resolvedUrl);
+							scriptEl.dispatchEvent(
+								new VirtualEvent('load', { bubbles: false, cancelable: false }),
+							);
+							this.flushMutations();
+						},
+						() => {
+							if (
+								this.disposed ||
+								generation !== this.loadGeneration ||
+								!this.doc
+							) {
+								return;
+							}
+							scriptEl.dispatchEvent(
+								new VirtualEvent('error', {
+									bubbles: false,
+									cancelable: false,
+								}),
+							);
+						},
+					)
+					.finally(() => {
+						if (
+							this.disposed ||
+							generation !== this.loadGeneration ||
+							!this.doc
+						) {
+							return;
+						}
+						this.executeParsedScripts(
+							scripts,
+							i + 1,
+							generation,
+							deferredQueue,
+						);
+					});
+				return;
+			}
+
+			const inlineCode = scriptEl.textContent;
+			this.executedScripts.add(scriptEl);
+			if (inlineCode.trim().length > 0) {
+				this.runScriptElement(
+					scriptEl,
+					inlineCode,
+					`${this.url}#inline-script`,
+				);
+				this.flushMutations();
+			}
+		}
+
+		if (deferredQueue.length > 0) {
+			void this.executeDeferredScripts(deferredQueue, generation);
+			return;
+		}
+
+		this.fireDocumentReadyEvents(generation);
+	}
+
+	private runScriptElement(
+		scriptEl: VirtualElement,
+		code: string,
+		filename: string,
+	): void {
+		if (!this.doc || !this.realm || !this.domBridge) return;
+		if (!isExecutableScriptType(scriptEl.getAttribute('type'))) return;
+		if (isRawJsonObjectPayload(code)) return;
+		this.currentScriptStack.push(scriptEl);
+		this.domBridge.setCurrentScript(scriptEl);
+		let shouldRetryAsModule = false;
+		try {
+			// Append trailing `;undefined;` on a new line so a script whose last
+			// expression returns a DOM node/object does not trigger StompRealm's
+			// TC39 ShadowRealm non-callable return value boundary check.
+			this.realm.evaluate(`${code}\n;undefined;`);
+		} catch (err) {
+			const message =
+				err instanceof Error ? err.message : String(err ?? 'Script error');
+			if (
+				/Cannot use import statement outside a module|Unexpected token 'export'/i.test(
+					message,
+				) &&
+				hasTopLevelEsmSyntax(code)
+			) {
+				shouldRetryAsModule = true;
+			} else {
+				this.send(WIRE_OP.ERROR, { tabId: this.tabId, message }, 'STOMP_ERROR');
+			}
+		} finally {
+			this.currentScriptStack.pop();
+			const prev =
+				this.currentScriptStack.length > 0
+					? this.currentScriptStack[this.currentScriptStack.length - 1]
+					: null;
+			this.domBridge?.setCurrentScript(prev);
+		}
+		if (shouldRetryAsModule) {
+			void this.runModuleScriptElement(
+				scriptEl,
+				code,
+				filename,
+				this.loadGeneration,
+			);
+		}
+	}
+
+	private fireDocumentReadyEvents(generation: number): void {
+		if (
+			this.disposed ||
+			generation !== this.loadGeneration ||
+			!this.doc ||
+			this.doc.isDisposed
+		) {
+			return;
+		}
+		const docRec = this.doc as unknown as Record<string, unknown>;
+		docRec.readyState = 'interactive';
+		const dclEvent = new VirtualEvent('DOMContentLoaded', {
+			bubbles: true,
+			cancelable: false,
+		});
+		this.doc.dispatchEvent(dclEvent);
+		this.windowDispatchEvent?.(dclEvent);
+
+		docRec.readyState = 'complete';
+		const loadEvent = new VirtualEvent('load', {
+			bubbles: false,
+			cancelable: false,
+		});
+		this.windowDispatchEvent?.(loadEvent);
+		this.flushMutations();
+		this.send(
+			WIRE_OP.CUSTOM,
+			{
+				kind: 'LOAD_STATE',
+				type: 'LOAD_STATE',
+				tabId: this.tabId,
+				loading: false,
+			},
+			'STOMP_LOAD_STATE',
+		);
+	}
+
+	private maybeExecuteDynamicScript(scriptEl: VirtualElement): void {
+		if (this.disposed || !this.doc || !scriptEl.isConnected) return;
+		if (this.executedScripts.has(scriptEl)) return;
+		const typeAttr = scriptEl.getAttribute('type');
+
+		if (isImportMapScriptType(typeAttr)) {
+			if (scriptEl.textContent.trim()) {
+				this.parseImportMapElement(scriptEl);
+			}
+			return;
+		}
+
+		if (isModuleScriptType(typeAttr)) {
+			const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+			const inlineCode = scriptEl.textContent;
+			if (!srcAttr && !inlineCode.trim()) return;
+			this.executedScripts.add(scriptEl);
+			this.launchAsyncModuleScript(scriptEl, srcAttr, this.loadGeneration);
+			return;
+		}
+
+		if (!isExecutableScriptType(typeAttr)) return;
+		if (scriptEl.hasAttribute('nomodule')) return;
+
+		const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+		const inlineCode = scriptEl.textContent;
+		if (!srcAttr && !inlineCode.trim()) return;
+
+		this.executedScripts.add(scriptEl);
+		const generation = this.loadGeneration;
+
+		if (srcAttr) {
+			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+			void this.loadResource(resolvedUrl, { kind: 'script' }).then(
+				(code) => {
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					const currentType = scriptEl.getAttribute('type');
+					if (isModuleScriptType(currentType)) {
+						void this.runModuleScriptElement(
+							scriptEl,
+							code,
+							resolvedUrl,
+							generation,
+						);
+						return;
+					}
+					if (!isExecutableScriptType(currentType)) {
+						return;
+					}
+					this.runScriptElement(scriptEl, code, resolvedUrl);
+					scriptEl.dispatchEvent(
+						new VirtualEvent('load', { bubbles: false, cancelable: false }),
+					);
+					this.flushMutations();
+				},
+				() => {
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					scriptEl.dispatchEvent(
+						new VirtualEvent('error', { bubbles: false, cancelable: false }),
+					);
+				},
+			);
+			return;
+		}
+
+		this.runScriptElement(scriptEl, inlineCode, `${this.url}#dynamic-script`);
+		this.flushMutations();
+	}
+
+	private maybeLoadStylesheetLink(
+		linkEl: VirtualElement,
+		generation: number,
+	): void {
+		if (this.disposed || !this.doc || !this.styleEngine) return;
+		if (!isStylesheetLink(linkEl)) return;
+		const href = (linkEl.getAttribute('href') ?? '').trim();
+		if (!href) return;
+
+		const resolvedUrl = resolveUrlAgainst(href, this.url);
+		if (this.loadedLinkUrls.get(linkEl.nodeId) === resolvedUrl) return;
+		this.loadedLinkUrls.set(linkEl.nodeId, resolvedUrl);
+
+		void this.loadResource(resolvedUrl, { kind: 'stylesheet' }).then(
+			(cssText) => {
+				if (
+					this.disposed ||
+					generation !== this.loadGeneration ||
+					!this.styleEngine ||
+					!this.mutationRing
+				) {
+					return;
+				}
+				if (!cssText.trim()) return;
+				const prevSheetId = this.styleSheetIds.get(linkEl.nodeId);
+				if (prevSheetId !== undefined) {
+					this.styleEngine.removeStylesheet(prevSheetId);
+				}
+				const { sheetId } = this.styleEngine.addStylesheet(cssText, {
+					baseUrl: resolvedUrl,
+					namespaceCustomProps: true,
+					scopeViewportUnits: true,
+				});
+				this.styleSheetIds.set(linkEl.nodeId, sheetId);
+				this.pushMutation({
+					op: MUTATION_OP.SET_SHEET,
+					sheetId,
+					cssText,
+				});
+				this.flushMutations();
+				linkEl.dispatchEvent(
+					new VirtualEvent('load', { bubbles: false, cancelable: false }),
+				);
+			},
+			() => {
+				if (this.disposed || generation !== this.loadGeneration) return;
+				linkEl.dispatchEvent(
+					new VirtualEvent('error', { bubbles: false, cancelable: false }),
+				);
+			},
+		);
 	}
 
 	private handleEval(msg: VdomWorkerEvalMessage, seq: number): void {
@@ -460,7 +4038,7 @@ export class VdomWorkerRuntime {
 		try {
 			const rawResult = this.realm.evaluate(msg.code);
 			this.flushMutations();
-			const safeValue = typeof rawResult === 'function' ? undefined : rawResult;
+			const safeValue = sanitizeEvalResult(rawResult);
 			this.send(
 				WIRE_OP.EVAL_RESULT,
 				{
@@ -490,46 +4068,210 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private submitFormElement(form: VirtualElement): void {
+		const rawAction = (form.getAttribute('action') ?? '').trim();
+		const method =
+			(form.getAttribute('method') ?? 'GET').trim().toUpperCase() || 'GET';
+		const targetAttr = (form.getAttribute('target') ?? '').trim();
+		let targetUrl = rawAction
+			? resolveUrlAgainst(rawAction, this.url)
+			: this.url;
+
+		const params = collectFormParams(form);
+		let body: string | undefined;
+		let contentType: string | undefined;
+		if (method === 'GET') {
+			const qs = params.toString();
+			if (qs) {
+				try {
+					const parsed = new URL(targetUrl);
+					parsed.search = qs;
+					targetUrl = parsed.href;
+				} catch {
+					targetUrl = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}${qs}`;
+				}
+			}
+		} else if (method === 'POST') {
+			body = params.toString();
+			contentType =
+				(form.getAttribute('enctype') ?? '').trim() ||
+				'application/x-www-form-urlencoded';
+		}
+
+		this.emitNavigate(targetUrl, {
+			method,
+			...(body !== undefined ? { body } : {}),
+			...(contentType !== undefined ? { contentType } : {}),
+			...(targetAttr ? { target: targetAttr } : {}),
+		});
+	}
+
+	private handleLayoutSync(data: Record<string, unknown>): void {
+		if (!this.initialized || !this.geometryCache) return;
+		const rawEntries = Array.isArray(data)
+			? data
+			: Array.isArray(data.entries)
+				? data.entries
+				: [];
+		for (let i = 0; i < rawEntries.length; i++) {
+			const item = rawEntries[i] as Record<string, unknown> | null;
+			if (!item || typeof item !== 'object') continue;
+			const nodeId = Number(item.nodeId);
+			if (!Number.isFinite(nodeId) || nodeId < 0) continue;
+			this.geometryCache.writeGeometry(nodeId, {
+				x: Number(item.x) || 0,
+				y: Number(item.y) || 0,
+				width: Number(item.width) || 0,
+				height: Number(item.height) || 0,
+				scrollTop: Number(item.scrollTop) || 0,
+				scrollLeft: Number(item.scrollLeft) || 0,
+			});
+		}
+	}
+
 	private handleEvent(msg: VdomWorkerEventMessage): void {
 		if (!this.initialized || !this.doc || this.doc.isDisposed) return;
 
-		const ev: ForwardedViewportEvent | null = msg.event
-			? msg.event
-			: typeof msg.nodeId === 'number' && typeof msg.eventType === 'string'
-				? {
-						type: msg.eventType,
-						nodeId: msg.nodeId,
-						bubbles: msg.bubbles ?? true,
-						cancelable: msg.cancelable ?? true,
-						value: msg.value,
-						key: msg.key,
-						clientX: msg.clientX,
-						clientY: msg.clientY,
-					}
-				: null;
+		const ev: (ForwardedViewportEvent & Record<string, unknown>) | null =
+			msg.event
+				? msg.event
+				: typeof msg.nodeId === 'number' && typeof msg.eventType === 'string'
+					? {
+							type: msg.eventType,
+							nodeId: msg.nodeId,
+							bubbles: msg.bubbles ?? true,
+							cancelable: msg.cancelable ?? true,
+							composed: msg.composed,
+							value: msg.value,
+							checked: msg.checked,
+							key: msg.key,
+							code: msg.code,
+							button: msg.button,
+							buttons: msg.buttons,
+							clientX: msg.clientX,
+							clientY: msg.clientY,
+							screenX: msg.screenX,
+							screenY: msg.screenY,
+							pageX: msg.pageX,
+							pageY: msg.pageY,
+							ctrlKey: msg.ctrlKey,
+							shiftKey: msg.shiftKey,
+							altKey: msg.altKey,
+							metaKey: msg.metaKey,
+							repeat: msg.repeat,
+							data: msg.data,
+							inputType: msg.inputType,
+							deltaX: msg.deltaX,
+							deltaY: msg.deltaY,
+							deltaZ: msg.deltaZ,
+							deltaMode: msg.deltaMode,
+							which: msg.which,
+							detail: msg.detail,
+							movementX: msg.movementX,
+							movementY: msg.movementY,
+							pointerLockNodeId: msg.pointerLockNodeId,
+							fullscreenNodeId: msg.fullscreenNodeId,
+						}
+					: null;
 
-		if (!ev || ev.nodeId < 0 || !ev.type) return;
+		if (!ev || !ev.type) return;
+
+		if (
+			ev.type === 'pointerlockchange' ||
+			ev.type === 'pointerlockerror' ||
+			ev.type === 'fullscreenchange' ||
+			ev.type === 'fullscreenerror'
+		) {
+			if (this.domBridge?.handleForwardedEvent?.(ev)) {
+				this.flushMutations();
+			}
+			return;
+		}
+
+		if (ev.nodeId < 0) return;
 
 		const target = this.doc.getNodeById(ev.nodeId);
 		if (!target) return;
 
-		const hasDetail =
-			ev.key !== undefined ||
-			ev.clientX !== undefined ||
-			ev.clientY !== undefined ||
-			ev.value !== undefined;
-		const vEvent = hasDetail
-			? new VirtualCustomEvent(ev.type, {
-					bubbles: ev.bubbles,
-					cancelable: ev.cancelable,
-					detail: ev,
-				})
-			: new VirtualEvent(ev.type, {
-					bubbles: ev.bubbles,
-					cancelable: ev.cancelable,
-				});
+		if (target instanceof VirtualElement) {
+			if (ev.value !== undefined) {
+				target.setAttribute('value', ev.value);
+				(target as unknown as { value?: string }).value = ev.value;
+			}
+			if (ev.checked !== undefined) {
+				if (ev.checked) {
+					target.setAttribute('checked', '');
+				} else {
+					target.removeAttribute('checked');
+				}
+				(target as unknown as { checked?: boolean }).checked = ev.checked;
+			}
+		}
+
+		const guestView = this.windowObject ?? null;
+		const vEvent = buildTrustedDomEvent(ev, guestView);
 
 		target.dispatchEvent(vEvent);
+
+		if (!vEvent.defaultPrevented && target instanceof VirtualElement) {
+			if (ev.type === 'click') {
+				const anchor = findClosestAnchorWithHref(target);
+				if (anchor) {
+					const href = (anchor.getAttribute('href') ?? '').trim();
+					if (href) {
+						if (/^javascript:/i.test(href)) {
+							const jsCode = href.slice('javascript:'.length);
+							try {
+								this.realm?.evaluate(
+									`${decodeURIComponent(jsCode)}\n;undefined;`,
+								);
+							} catch (err) {
+								const message =
+									err instanceof Error
+										? err.message
+										: String(err ?? 'Script error');
+								this.send(
+									WIRE_OP.ERROR,
+									{ tabId: this.tabId, message },
+									'STOMP_ERROR',
+								);
+							}
+						} else {
+							const resolved = resolveUrlAgainst(href, this.url);
+							const targetAttr = (anchor.getAttribute('target') ?? '').trim();
+							this.emitNavigate(resolved, {
+								method: 'GET',
+								...(targetAttr ? { target: targetAttr } : {}),
+							});
+						}
+					}
+				} else {
+					const submitControl = findSubmitControl(target);
+					if (submitControl) {
+						const form = findClosestElement(submitControl, 'form');
+						if (form) {
+							const submitEvent = markVirtualEventTrusted(
+								new VirtualEvent('submit', {
+									bubbles: true,
+									cancelable: true,
+									composed: true,
+								}),
+							);
+							form.dispatchEvent(submitEvent);
+							if (!submitEvent.defaultPrevented) {
+								this.submitFormElement(form);
+							}
+						}
+					}
+				}
+			} else if (ev.type === 'submit') {
+				const form = findClosestElement(target, 'form');
+				if (form) {
+					this.submitFormElement(form);
+				}
+			}
+		}
+
 		this.flushMutations();
 	}
 
@@ -607,6 +4349,9 @@ export class VdomWorkerRuntime {
 				peerId,
 			},
 		});
+		(messageEvent as unknown as Record<string, unknown>).data = payload.data;
+		(messageEvent as unknown as Record<string, unknown>).origin = sourceOrigin;
+		this.domBridge?.dispatchMessage(payload.data, sourceOrigin);
 		this.doc.dispatchEvent(messageEvent);
 		this.flushMutations();
 	}
@@ -725,6 +4470,19 @@ export class VdomWorkerRuntime {
 							this.emitChildFrameCreate(ev.nodeId, iframeEntry);
 						}
 					}
+				} else if (!this.isParsingHtml) {
+					const node = this.doc?.getNodeById(ev.nodeId);
+					if (node instanceof VirtualElement && node.isConnected) {
+						const attrLower = ev.name.toLowerCase();
+						if (node.localName === 'script' && attrLower === 'src') {
+							this.maybeExecuteDynamicScript(node);
+						} else if (
+							node.localName === 'link' &&
+							(attrLower === 'href' || attrLower === 'rel')
+						) {
+							this.maybeLoadStylesheetLink(node, this.loadGeneration);
+						}
+					}
 				}
 				break;
 			}
@@ -778,11 +4536,15 @@ export class VdomWorkerRuntime {
 					text: ev.data,
 				});
 				const textNode = this.doc?.getNodeById(ev.nodeId);
-				if (
-					textNode?.parentNode instanceof VirtualElement &&
-					textNode.parentNode.localName === 'style'
-				) {
-					this.syncStyleElement(textNode.parentNode);
+				if (textNode?.parentNode instanceof VirtualElement) {
+					if (textNode.parentNode.localName === 'style') {
+						this.syncStyleElement(textNode.parentNode);
+					} else if (
+						!this.isParsingHtml &&
+						textNode.parentNode.localName === 'script'
+					) {
+						this.maybeExecuteDynamicScript(textNode.parentNode);
+					}
 				}
 				break;
 			}
@@ -802,8 +4564,12 @@ export class VdomWorkerRuntime {
 		const parent = this.doc.getNodeById(parentId);
 		const child = this.doc.getNodeById(childId);
 
-		if (parent instanceof VirtualElement && parent.localName === 'style') {
-			this.syncStyleElement(parent);
+		if (parent instanceof VirtualElement) {
+			if (parent.localName === 'style') {
+				this.syncStyleElement(parent);
+			} else if (!this.isParsingHtml && parent.localName === 'script') {
+				this.maybeExecuteDynamicScript(parent);
+			}
 		}
 		if (!child) return;
 
@@ -825,6 +4591,12 @@ export class VdomWorkerRuntime {
 				}
 			} else if (node.localName === 'style') {
 				this.syncStyleElement(node);
+			} else if (!this.isParsingHtml) {
+				if (node.localName === 'script') {
+					this.maybeExecuteDynamicScript(node);
+				} else if (node.localName === 'link') {
+					this.maybeLoadStylesheetLink(node, this.loadGeneration);
+				}
 			}
 		}
 
@@ -886,6 +4658,14 @@ export class VdomWorkerRuntime {
 	}
 
 	private teardownSession(): void {
+		this.loadGeneration += 1;
+		if (this.domBridge) {
+			this.domBridge.dispose();
+			this.domBridge = null;
+		}
+		this.windowObject = null;
+		this.windowDispatchEvent = null;
+		this.currentScriptStack.length = 0;
 		if (this.doc) {
 			this.doc.setMutationSink(null);
 			this.doc.dispose();
@@ -899,15 +4679,34 @@ export class VdomWorkerRuntime {
 			this.styleEngine.clear();
 			this.styleEngine = null;
 		}
+		for (const pending of this.pendingResourceFetches.values()) {
+			pending.reject(new Error('VdomWorkerRuntime session ended'));
+		}
+		this.pendingResourceFetches.clear();
+		for (const pending of this.pendingBinaryResourceFetches.values()) {
+			pending.reject(new Error('VdomWorkerRuntime session ended'));
+		}
+		this.pendingBinaryResourceFetches.clear();
 		this.mutationRing = null;
+		this.geometryCache = null;
 		this.pendingMutationCount = 0;
 		this.iframeNodes.clear();
 		this.styleSheetIds.clear();
+		this.loadedLinkUrls.clear();
+		this.executedScripts = new WeakSet<VirtualElement>();
+		this.importMap = { imports: {}, scopes: {} };
+		this.moduleCache.clear();
+		this.modulePending.clear();
 		for (const entry of this.peerPorts.values()) {
 			entry.port.onmessage = null;
 			entry.port.close?.();
 		}
 		this.peerPorts.clear();
+		this.mediaEventListeners.clear();
+		this.transferredCanvases.clear();
+		this.canvasTransferListeners.clear();
+		this.wsEventListeners.clear();
+		this.lastEmittedTitle = '';
 		this.initialized = false;
 	}
 
@@ -928,8 +4727,8 @@ if (
 	self instanceof DedicatedWorkerGlobalScope
 ) {
 	const workerSelf = self as DedicatedWorkerGlobalScope;
-	const runtime = new VdomWorkerRuntime(workerSelf);
-	workerSelf.onmessage = (event: MessageEvent) => {
+	const runtime = new VdomWorkerRuntime(workerSelf, { useWireFetch: true });
+	workerSelf.onmessage = function vdomWorkerOnMessage(event: MessageEvent) {
 		runtime.handleMessage(
 			event.data,
 			event.ports as unknown as MessagePortLike[],

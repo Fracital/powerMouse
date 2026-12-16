@@ -617,7 +617,10 @@ describe('3. VirtualDOM / ScopedCSS / ViewportHost & MutationRing Security', () 
 		assert.throws(() => divA.appendChild(divB), /Cross-document/);
 
 		const { hostElement, createdElements } = createMockHostEnv();
-		const host = new ViewportHost(hostElement, { instanceId: 'sec-1' });
+		const host = new ViewportHost(hostElement, {
+			instanceId: 'sec-1',
+			nodeIdAttr: 'data-stomp-nid',
+		});
 		host.enqueue([
 			{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'script' },
 			{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'div' },
@@ -649,7 +652,10 @@ describe('3. VirtualDOM / ScopedCSS / ViewportHost & MutationRing Security', () 
 
 	it('[DEFENSE / CRIT-6] ViewportHost blocks tab/newline javascript: URLs, xlink:href, data:text/html, and raw <style>/<link>/<base>', () => {
 		const { hostElement, createdElements } = createMockHostEnv();
-		const host = new ViewportHost(hostElement, { instanceId: 'xss-1' });
+		const host = new ViewportHost(hostElement, {
+			instanceId: 'xss-1',
+			nodeIdAttr: 'data-stomp-nid',
+		});
 		host.enqueue([
 			{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'a' },
 			{

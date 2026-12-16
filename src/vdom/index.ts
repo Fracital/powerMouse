@@ -33,15 +33,19 @@ export {
 	parseHTMLFragment,
 	serializeChildren,
 	serializeNode,
+	VirtualAnimation,
 	VirtualComment,
 	VirtualCustomEvent,
 	VirtualDocument,
 	VirtualDocumentFragment,
+	VirtualDocumentTimeline,
 	VirtualElement,
 	VirtualEvent,
 	VirtualEventTarget,
+	VirtualKeyframeEffect,
 	VirtualMutationObserver,
 	VirtualNode,
+	VirtualShadowRoot,
 	VirtualStyleDeclaration,
 	VirtualText,
 	VirtualTokenList,
@@ -54,9 +58,11 @@ export type {
 	StylePropertyEntry,
 	VirtualCustomEventInit,
 	VirtualDocumentOptions,
+	VirtualDocumentTimelineOptions,
 	VirtualDOMRect,
 	VirtualEventInit,
 	VirtualEventListener,
+	VirtualKeyframeEffectOptions,
 	VirtualMutationCallback,
 	VirtualMutationObserverInit,
 	VirtualMutationRecord,
@@ -89,6 +95,7 @@ export type {
 } from './ScopedCSS';
 
 export {
+	coalesceMutationBatch,
 	decodeMutationBatch,
 	decodeMutationCommand,
 	encodeMutationBatch,
@@ -121,6 +128,7 @@ export type {
 	HostOverlayOptions,
 	HostOverlayRect,
 	HostShadowRootLike,
+	MeasuredNodeLayout,
 	ViewportHostOptions,
 } from './ViewportHost';
 
@@ -144,6 +152,11 @@ export {
 	encodeWireFrame,
 	isWireFrame,
 	sendWireFrame,
+	SYNC_LAYOUT_BUFFER_BYTES,
+	SYNC_LAYOUT_HEADER_BYTES,
+	SYNC_LAYOUT_IDX_LEN,
+	SYNC_LAYOUT_IDX_STATE,
+	SYNC_LAYOUT_STATE,
 	WIRE_FLAG_HAS_PORTS,
 	WIRE_HEADER_BYTES,
 	WIRE_MAGIC_0,
@@ -190,6 +203,7 @@ export type {
 
 export {
 	createShadowFrame,
+	DEFAULT_AD_RENDER_MODE,
 	DEFAULT_RENDER_MODE,
 	ShadowFrame,
 } from './ShadowFrame';
@@ -200,6 +214,57 @@ export type {
 	ShadowFrameWireStats,
 } from './ShadowFrame';
 
+export {
+	createRestrictedLocationProxy,
+	createRestrictedWindowProxy,
+	createSecurityError,
+} from './WindowProxy';
+export type {
+	RestrictedLocationProxy,
+	RestrictedWindowProxyOptions,
+} from './WindowProxy';
+
+export {
+	bindWorkerDomToRealm,
+	installWorkerDomGlobals,
+} from './WorkerDomBridge';
+export type {
+	CustomElementConstructorLike,
+	IntersectionObserverEntryLike,
+	IntersectionObserverInitLike,
+	ResizeObserverEntryLike,
+	WorkerDomBridgeHandle,
+	WorkerDomBridgeOptions,
+	WorkerOpenRequest,
+} from './WorkerDomBridge';
+
+export {
+	installWorkerPlatformApis,
+	VirtualMessageChannel,
+} from './WorkerPlatformApis';
+export type {
+	WorkerPlatformApisHandle,
+	WorkerPlatformApisOptions,
+} from './WorkerPlatformApis';
+
+export {
+	installWorkerGraphicsMediaApis,
+	registerMediaSourceObjectUrl,
+	resolveMediaSourceByUrl,
+	VirtualHTMLMediaElement,
+	VirtualHTMLVideoElement,
+	VirtualMediaSource,
+	VirtualSourceBuffer,
+} from './WorkerGraphicsMediaApis';
+export type {
+	WorkerGraphicsMediaApisHandle,
+	WorkerGraphicsMediaApisOptions,
+	WorkerMediaBridge,
+} from './WorkerGraphicsMediaApis';
+
+export { installWorkerBrowserParityApis } from './WorkerBrowserParityApis';
+export type { BrowserParityContext } from './WorkerBrowserParityApis';
+
 export { createVirtualPage } from './OfflineBrowser';
 export type {
 	VirtualFetchResponse,
@@ -207,3 +272,11 @@ export type {
 	VirtualPage,
 	VirtualPageOptions,
 } from './OfflineBrowser';
+
+export {
+	installNativeToString,
+	markNative,
+	markNativeObject,
+	markNativePrototype,
+	nativeToStringFor,
+} from './nativeSpoof';

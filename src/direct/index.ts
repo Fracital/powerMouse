@@ -21,6 +21,7 @@ import {
 	type HolyWispTransportOptions,
 } from '../transport/holywisp';
 import { createShadowFrame, type ShadowFrame } from '../vdom/ShadowFrame';
+import type { VdomResourceRequestInit } from '../vdom/vdomWorker';
 import type {
 	HostDocumentLike,
 	HostElementLike,
@@ -165,8 +166,19 @@ export interface DirectFrame extends DirectFrameHandle {
 export interface DirectShadowMountOptions extends DirectMountOptions {
 	/** Optional custom document implementation for headless/Node hosts. */
 	hostDocument?: HostDocumentLike;
+	/** Optional URL of the compiled `vdomWorker.js` bundle for real Web Workers. */
+	workerUrl?: string;
+	/** Force in-process VdomWorkerRuntime instead of spawning a Web Worker. */
+	inProcess?: boolean;
 	/** Called when a clamped UI interaction hits the closed ShadowRoot boundary. */
 	onHostInteract?: (event: HostInteractEvent) => void;
+	/** Called before navigating the shadow frame (e.g. `<a href>` click or `<form>` submit); return `false` to cancel. */
+	onNavigate?: (
+		url: string,
+		info?: { method?: string; tabId?: string },
+	) => boolean | void;
+	/** Optional URL resolver for relative CSS `url(...)` references (defaults to resolving against the current URL). */
+	resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
 }
 
 export interface DirectShadowFrame {
@@ -1619,6 +1631,7 @@ class DirectLoaderImpl implements DirectLoader {
 		url: string,
 		options?: DirectShadowMountOptions,
 	): Promise<DirectShadowFrame> {
+		const initialUrl = url;
 		let currentUrl = url;
 		let ac = new AbortController();
 
@@ -1627,31 +1640,107 @@ class DirectLoaderImpl implements DirectLoader {
 			signal: AbortSignal,
 			preloadedHtml?: string,
 		): Promise<{ html: string; finalUrl: string }> => {
+			const resolvedUrl = resolveMaybe(targetUrl, currentUrl) ?? targetUrl;
 			if (typeof preloadedHtml === 'string') {
-				return { html: preloadedHtml, finalUrl: targetUrl };
+				return { html: preloadedHtml, finalUrl: resolvedUrl };
 			}
-			const { entry } = await this.fetchNetwork(targetUrl, {
+			const { entry } = await this.fetchNetwork(resolvedUrl, {
 				method: 'GET',
 				headers: {
 					accept: 'text/html,application/xhtml+xml,*/*;q=0.9',
 				},
+				referrer: currentUrl,
 				signal,
 			});
 			return {
 				html: textDecoder.decode(entry.bytes),
-				finalUrl: entry.url || targetUrl,
+				finalUrl: entry.url || resolvedUrl,
 			};
+		};
+
+		const resolveShadowUrl = (rawUrl: string, baseUrl?: string): string => {
+			const effectiveBase =
+				baseUrl && baseUrl !== initialUrl ? baseUrl : currentUrl;
+			if (options?.resolveUrl) {
+				return options.resolveUrl(rawUrl, effectiveBase);
+			}
+			const trimmed = rawUrl.trim();
+			if (!trimmed) return trimmed;
+			const lower = trimmed.toLowerCase();
+			if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
+				return 'about:invalid';
+			}
+			if (
+				trimmed.startsWith('#') ||
+				lower.startsWith('data:') ||
+				lower.startsWith('blob:')
+			) {
+				return trimmed;
+			}
+			return resolveMaybe(trimmed, effectiveBase) ?? trimmed;
 		};
 
 		const shadowFrame = createShadowFrame(container, {
 			url: currentUrl,
-			inProcess: true,
+			workerUrl: options?.workerUrl,
+			inProcess: options?.inProcess,
 			hostDocument: options?.hostDocument,
 			onHostInteract: options?.onHostInteract,
+			resolveUrl: resolveShadowUrl,
 			fetchHtml: async (targetUrl: string) => {
 				const loaded = await fetchHtmlText(targetUrl, ac.signal);
 				return loaded.html;
 			},
+			fetchResource: async (
+				targetUrl: string,
+				init?: VdomResourceRequestInit,
+			) => {
+				const resolvedUrl = resolveMaybe(targetUrl, currentUrl) ?? targetUrl;
+				const method = init?.method || 'GET';
+				const headers: Record<string, string> = { ...(init?.headers ?? {}) };
+				if (!headers.accept && !headers.Accept) {
+					if (init?.kind === 'script') {
+						headers.accept = '*/*';
+					} else if (init?.kind === 'stylesheet') {
+						headers.accept = 'text/css,*/*;q=0.1';
+					}
+				}
+				const entry = await this.fetchRaw(resolvedUrl, {
+					method,
+					headers: Object.keys(headers).length > 0 ? headers : undefined,
+					body: init?.body,
+					referrer: currentUrl,
+					signal: ac.signal,
+				});
+				return textDecoder.decode(entry.bytes);
+			},
+			onNavigate: (
+				navUrl: string,
+				info?: { method?: string; tabId?: string },
+			) => {
+				const resolvedUrl = resolveMaybe(navUrl, currentUrl) ?? navUrl;
+				if (options?.onNavigate) {
+					if (options.onNavigate(resolvedUrl, info) === false) return;
+				} else if (this.onNavigate) {
+					if (
+						this.onNavigate(resolvedUrl, handle as unknown as DirectFrame) ===
+						false
+					) {
+						return;
+					}
+				} else if (this.onOpen) {
+					this.onOpen(resolvedUrl);
+					return;
+				}
+				void handle.navigate(resolvedUrl).catch((error) => {
+					this.onError?.({ url: resolvedUrl, stage: 'mount', error });
+				});
+			},
+			onError: this.onError
+				? (error: Error) => {
+						this.onError?.({ url: currentUrl, stage: 'script', error });
+					}
+				: undefined,
 		});
 
 		const runLoad = async (

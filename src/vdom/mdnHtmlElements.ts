@@ -3,16 +3,44 @@
 
 import {
 	parseHTMLFragment,
+	scheduleSlotChangeEvent,
 	serializeChildren,
 	VirtualDocument,
 	VirtualDocumentFragment,
 	VirtualElement,
 	VirtualEvent,
 	VirtualNode,
+	VirtualShadowRoot,
 } from './VirtualDOM';
 
 const docNodeIdCounters = new WeakMap<VirtualDocument, number>();
 const docActiveElements = new WeakMap<VirtualDocument, VirtualElement | null>();
+const docAnchorHooks = new WeakMap<
+	VirtualDocument,
+	(anchor: VirtualElement) => void
+>();
+const docFormSubmitHooks = new WeakMap<
+	VirtualDocument,
+	(form: VirtualElement, submitter: VirtualElement | null) => void
+>();
+const slotManualNodes = new WeakMap<VirtualElement, VirtualNode[]>();
+
+export function setDocumentAnchorHook(
+	doc: VirtualDocument,
+	hook: ((anchor: VirtualElement) => void) | null,
+): void {
+	if (hook) docAnchorHooks.set(doc, hook);
+	else docAnchorHooks.delete(doc);
+}
+
+export function setDocumentFormSubmitHook(
+	doc: VirtualDocument,
+	hook:
+		((form: VirtualElement, submitter: VirtualElement | null) => void) | null,
+): void {
+	if (hook) docFormSubmitHooks.set(doc, hook);
+	else docFormSubmitHooks.delete(doc);
+}
 
 function allocateSubclassedNodeId(doc: VirtualDocument): number {
 	let next = docNodeIdCounters.get(doc) ?? 1_000_000;
@@ -35,20 +63,21 @@ function resolveDocumentUrl(
 ): string {
 	if (raw === null) return '';
 	const trimmed = raw.trim();
+	const base = doc ? doc.baseURI || doc.url : '';
 	if (!trimmed) {
-		if (doc && doc.url && doc.url !== 'about:blank') {
-			return doc.url;
+		if (base && base !== 'about:blank') {
+			return base;
 		}
 		return '';
 	}
 	try {
 		return new URL(trimmed).href;
 	} catch {
-		// Try resolving against the document URL when it is hierarchical.
+		// Try resolving against the document base URL when it is hierarchical.
 	}
-	if (doc && doc.url && doc.url !== 'about:blank') {
+	if (base && base !== 'about:blank') {
 		try {
-			return new URL(trimmed, doc.url).href;
+			return new URL(trimmed, base).href;
 		} catch {
 			return raw;
 		}
@@ -128,28 +157,317 @@ function resolveFormOwner(el: VirtualElement): VirtualHTMLFormElement | null {
 	const formId = el.getAttribute('form');
 	if (formId && el.ownerDocument) {
 		const target = el.ownerDocument.getElementById(formId);
-		if (target instanceof VirtualHTMLFormElement) return target;
+		if (
+			target instanceof VirtualHTMLFormElement ||
+			target?.localName === 'form'
+		) {
+			return target as VirtualHTMLFormElement;
+		}
 		// Fallback tree search when disconnected from the document ID index.
 		const all = walkElements(getTreeRoot(el));
 		for (const candidate of all) {
 			if (
-				candidate instanceof VirtualHTMLFormElement &&
+				(candidate instanceof VirtualHTMLFormElement ||
+					candidate.localName === 'form') &&
 				candidate.id === formId
 			) {
-				return candidate;
+				return candidate as VirtualHTMLFormElement;
 			}
 		}
 		return null;
 	}
 	let cur: VirtualElement | null = el.parentElement;
 	while (cur) {
-		if (cur instanceof VirtualHTMLFormElement) return cur;
+		if (cur instanceof VirtualHTMLFormElement || cur.localName === 'form') {
+			return cur as VirtualHTMLFormElement;
+		}
 		cur = cur.parentElement;
 	}
 	return null;
 }
 
-const SANDBOX_TOKENS = new Set([
+export function isFormControlDisabled(el: VirtualElement): boolean {
+	if (el.hasAttribute('disabled')) return true;
+	let cur: VirtualElement | null = el.parentElement;
+	let childInFieldset: VirtualElement = el;
+	while (cur) {
+		if (cur.localName === 'fieldset' && cur.hasAttribute('disabled')) {
+			let firstLegend: VirtualElement | null = null;
+			for (const c of cur.childNodes) {
+				if (c instanceof VirtualElement && c.localName === 'legend') {
+					firstLegend = c;
+					break;
+				}
+			}
+			if (
+				!firstLegend ||
+				(childInFieldset !== firstLegend && !firstLegend.contains(el))
+			) {
+				return true;
+			}
+		}
+		childInFieldset = cur;
+		cur = cur.parentElement;
+	}
+	return false;
+}
+
+function isInsideDatalist(el: VirtualElement): boolean {
+	let cur: VirtualElement | null = el.parentElement;
+	while (cur) {
+		if (cur.localName === 'datalist') return true;
+		cur = cur.parentElement;
+	}
+	return false;
+}
+
+export function collectFormEntries(
+	form: VirtualElement,
+	submitter?: VirtualElement | null,
+): Array<[string, string]> {
+	const root = getTreeRoot(form);
+	const entries: Array<[string, string]> = [];
+	for (const el of walkElements(root)) {
+		if (resolveFormOwner(el) !== form) continue;
+		if (isFormControlDisabled(el) || isInsideDatalist(el)) continue;
+
+		const tag = el.localName;
+		const name = el.getAttribute('name') ?? '';
+
+		if (tag === 'input') {
+			const type = (el.getAttribute('type') ?? 'text').toLowerCase();
+			if (type === 'image') {
+				if (el === submitter) {
+					entries.push([name ? `${name}.x` : 'x', '0']);
+					entries.push([name ? `${name}.y` : 'y', '0']);
+				}
+				continue;
+			}
+			if (type === 'submit' || type === 'reset' || type === 'button') {
+				if (el === submitter && name) {
+					entries.push([name, String(el.value ?? '')]);
+				}
+				continue;
+			}
+			if (!name) continue;
+			if (type === 'checkbox' || type === 'radio') {
+				if (!el.checked) continue;
+				const val = el.hasAttribute('value') ? el.value : 'on';
+				entries.push([name, val]);
+				continue;
+			}
+			if (type === 'file') {
+				const files = (
+					el as unknown as { files?: ArrayLike<{ name?: string }> | null }
+				).files;
+				entries.push([
+					name,
+					files && files.length > 0 ? String(files[0]?.name ?? '') : '',
+				]);
+				continue;
+			}
+			entries.push([name, String(el.value ?? '')]);
+		} else if (tag === 'textarea') {
+			if (!name) continue;
+			entries.push([name, String(el.value ?? el.textContent ?? '')]);
+		} else if (tag === 'select') {
+			if (!name) continue;
+			const multiple = el.hasAttribute('multiple');
+			const opts = walkElements(el).filter((o) => o.localName === 'option');
+			let emittedSingle = false;
+			for (const opt of opts) {
+				const optDisabled =
+					opt.hasAttribute('disabled') ||
+					(opt.parentElement?.localName === 'optgroup' &&
+						opt.parentElement.hasAttribute('disabled'));
+				if (optDisabled) continue;
+				if (opt.selected) {
+					entries.push([name, String(opt.value ?? '')]);
+					if (!multiple) {
+						emittedSingle = true;
+						break;
+					}
+				}
+			}
+			if (!multiple && !emittedSingle && opts.length > 0) {
+				const idx = el.selectedIndex;
+				if (idx >= 0 && idx < opts.length) {
+					const opt = opts[idx];
+					const optDisabled =
+						opt.hasAttribute('disabled') ||
+						(opt.parentElement?.localName === 'optgroup' &&
+							opt.parentElement.hasAttribute('disabled'));
+					if (!optDisabled) {
+						entries.push([name, String(opt.value ?? '')]);
+					}
+				}
+			}
+		} else if (tag === 'button') {
+			const type = (el.getAttribute('type') ?? 'submit').toLowerCase();
+			if (type === 'submit' && el === submitter && name) {
+				entries.push([
+					name,
+					String(el.getAttribute('value') ?? el.value ?? ''),
+				]);
+			}
+		}
+	}
+	return entries;
+}
+
+export interface SerializedFormSubmission {
+	actionUrl: string;
+	finalUrl: string;
+	method: 'get' | 'post' | 'dialog';
+	enctype: string;
+	target: string;
+	entries: Array<[string, string]>;
+	body: string | null;
+	contentType: string | undefined;
+}
+
+export function serializeFormSubmission(
+	form: VirtualElement,
+	submitter?: VirtualElement | null,
+	fallbackBaseUri?: string,
+): SerializedFormSubmission {
+	const doc = form.ownerDocument;
+	const base = fallbackBaseUri || doc?.baseURI || doc?.url || 'about:blank';
+	const rawAction = submitter?.hasAttribute('formaction')
+		? submitter.getAttribute('formaction')
+		: form.getAttribute('action');
+	const trimmedAction = rawAction !== null ? rawAction.trim() : '';
+	let actionUrl = base;
+	if (trimmedAction) {
+		try {
+			actionUrl = new URL(trimmedAction, base).href;
+		} catch {
+			actionUrl = trimmedAction;
+		}
+	}
+
+	const rawMethod = (
+		submitter?.getAttribute('formmethod') ||
+		form.getAttribute('method') ||
+		'get'
+	)
+		.trim()
+		.toLowerCase();
+	const method: 'get' | 'post' | 'dialog' =
+		rawMethod === 'post' || rawMethod === 'dialog' ? rawMethod : 'get';
+
+	const rawEnctype = (
+		submitter?.getAttribute('formenctype') ||
+		form.getAttribute('enctype') ||
+		'application/x-www-form-urlencoded'
+	)
+		.trim()
+		.toLowerCase();
+	const enctype =
+		rawEnctype === 'multipart/form-data' || rawEnctype === 'text/plain'
+			? rawEnctype
+			: 'application/x-www-form-urlencoded';
+
+	const target = (
+		submitter?.getAttribute('formtarget') ??
+		form.getAttribute('target') ??
+		''
+	).trim();
+
+	const entries = collectFormEntries(form, submitter);
+
+	if (method === 'get') {
+		const params = new URLSearchParams();
+		for (const [k, v] of entries) {
+			params.append(k, v);
+		}
+		const qs = params.toString();
+		let finalUrl = actionUrl;
+		try {
+			const parsed = new URL(actionUrl);
+			parsed.search = qs;
+			finalUrl = parsed.href;
+		} catch {
+			if (qs) {
+				const qIdx = actionUrl.indexOf('?');
+				const stripped = qIdx >= 0 ? actionUrl.slice(0, qIdx) : actionUrl;
+				finalUrl = `${stripped}?${qs}`;
+			}
+		}
+		return {
+			actionUrl,
+			finalUrl,
+			method,
+			enctype,
+			target,
+			entries,
+			body: null,
+			contentType: undefined,
+		};
+	}
+
+	if (method === 'post') {
+		if (enctype === 'text/plain') {
+			const body = entries.map(([k, v]) => `${k}=${v}`).join('\r\n');
+			return {
+				actionUrl,
+				finalUrl: actionUrl,
+				method,
+				enctype,
+				target,
+				entries,
+				body,
+				contentType: 'text/plain',
+			};
+		}
+		if (enctype === 'multipart/form-data') {
+			const boundary = `----StompFormBoundary${Math.random().toString(36).slice(2, 14)}`;
+			let body = '';
+			for (const [k, v] of entries) {
+				const safeName = k.replace(/"/g, '%22');
+				body += `--${boundary}\r\nContent-Disposition: form-data; name="${safeName}"\r\n\r\n${v}\r\n`;
+			}
+			body += `--${boundary}--\r\n`;
+			return {
+				actionUrl,
+				finalUrl: actionUrl,
+				method,
+				enctype,
+				target,
+				entries,
+				body,
+				contentType: `multipart/form-data; boundary=${boundary}`,
+			};
+		}
+		const params = new URLSearchParams();
+		for (const [k, v] of entries) {
+			params.append(k, v);
+		}
+		return {
+			actionUrl,
+			finalUrl: actionUrl,
+			method,
+			enctype,
+			target,
+			entries,
+			body: params.toString(),
+			contentType: 'application/x-www-form-urlencoded',
+		};
+	}
+
+	return {
+		actionUrl,
+		finalUrl: actionUrl,
+		method,
+		enctype,
+		target,
+		entries,
+		body: null,
+		contentType: undefined,
+	};
+}
+
+export const SANDBOX_TOKENS = new Set([
 	'allow-downloads',
 	'allow-forms',
 	'allow-modals',
@@ -623,18 +941,26 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	get offsetWidth(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (geom) return Math.round(geom.offsetWidth ?? geom.width);
 		return Math.round(this.getBoundingClientRect().width);
 	}
 
 	get offsetHeight(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (geom) return Math.round(geom.offsetHeight ?? geom.height);
 		return Math.round(this.getBoundingClientRect().height);
 	}
 
 	get offsetTop(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (geom) return Math.round(geom.offsetTop ?? geom.top ?? geom.y);
 		return Math.round(this.getBoundingClientRect().top);
 	}
 
 	get offsetLeft(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (geom) return Math.round(geom.offsetLeft ?? geom.left ?? geom.x);
 		return Math.round(this.getBoundingClientRect().left);
 	}
 
@@ -656,9 +982,9 @@ export class VirtualHTMLElement extends VirtualElement {
 
 	focus(): void {
 		if (this.inert) return;
-		const doc = this.ownerDocument;
+		const doc = this._getOwningDocument();
 		if (doc) {
-			const prev = docActiveElements.get(doc) ?? null;
+			const prev = docActiveElements.get(doc) ?? doc._vdomActiveElement ?? null;
 			if (prev === this) return;
 			if (
 				prev instanceof VirtualHTMLElement ||
@@ -667,6 +993,7 @@ export class VirtualHTMLElement extends VirtualElement {
 				prev.blur();
 			}
 			docActiveElements.set(doc, this);
+			doc._vdomActiveElement = this;
 		}
 		this.dispatchEvent(
 			new VirtualEvent('focus', {
@@ -685,11 +1012,12 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	blur(): void {
-		const doc = this.ownerDocument;
+		const doc = this._getOwningDocument();
 		if (doc) {
-			const prev = docActiveElements.get(doc) ?? null;
+			const prev = docActiveElements.get(doc) ?? doc._vdomActiveElement ?? null;
 			if (prev !== this) return;
 			docActiveElements.set(doc, null);
+			if (doc._vdomActiveElement === this) doc._vdomActiveElement = null;
 		}
 		this.dispatchEvent(
 			new VirtualEvent('blur', {
@@ -916,6 +1244,28 @@ export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
 
 	toString(): string {
 		return this.href;
+	}
+
+	override click(): void {
+		if (this.inert) return;
+		const ev = new VirtualEvent('click', {
+			bubbles: true,
+			cancelable: true,
+			composed: true,
+		});
+		this.dispatchEvent(ev);
+	}
+
+	/** @internal */
+	override _onDefaultEventAction(event: VirtualEvent): void {
+		if (
+			event.type === 'click' &&
+			!event.isTrusted &&
+			this.hasAttribute('href') &&
+			this._ownerDocument
+		) {
+			docAnchorHooks.get(this._ownerDocument)?.(this);
+		}
 	}
 }
 
@@ -1251,7 +1601,9 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get files(): VirtualFileList | null {
-		return this.type === 'file' ? this._files : null;
+		if (this.type !== 'file') return null;
+		if (!this._files) this._files = new VirtualFileList();
+		return this._files;
 	}
 
 	set files(list: VirtualFileList | null) {
@@ -1274,7 +1626,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const flags = emptyValidityFlags();
 		if (!this.willValidate) return flags;
 
-		if (this._customValidity.length > 0) {
+		if ((this._customValidity ?? '').length > 0) {
 			flags.customError = true;
 		}
 
@@ -1289,7 +1641,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 					flags.valueMissing = true;
 				}
 			} else if (t === 'file') {
-				if (this._files.length === 0) flags.valueMissing = true;
+				if ((this._files?.length ?? 0) === 0) flags.valueMissing = true;
 			} else if (val.length === 0) {
 				flags.valueMissing = true;
 			}
@@ -1372,7 +1724,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	get validationMessage(): string {
 		return formatValidationMessage(
 			this.computeValidity(),
-			this._customValidity,
+			this._customValidity ?? '',
 		);
 	}
 
@@ -1393,27 +1745,27 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	}
 
 	get selectionStart(): number | null {
-		return this._selectionStart;
+		return this._selectionStart ?? 0;
 	}
 
 	set selectionStart(pos: number | null) {
 		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos ?? 0)));
 		this._selectionStart = n;
-		if (this._selectionEnd < n) this._selectionEnd = n;
+		if ((this._selectionEnd ?? 0) < n) this._selectionEnd = n;
 	}
 
 	get selectionEnd(): number | null {
-		return this._selectionEnd;
+		return this._selectionEnd ?? 0;
 	}
 
 	set selectionEnd(pos: number | null) {
 		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos ?? 0)));
 		this._selectionEnd = n;
-		if (this._selectionStart > n) this._selectionStart = n;
+		if ((this._selectionStart ?? 0) > n) this._selectionStart = n;
 	}
 
 	get selectionDirection(): 'forward' | 'backward' | 'none' | null {
-		return this._selectionDirection;
+		return this._selectionDirection ?? 'none';
 	}
 
 	set selectionDirection(dir: 'forward' | 'backward' | 'none' | null) {
@@ -1476,6 +1828,51 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 			this.form?.requestSubmit(this);
 		} else if (t === 'reset') {
 			this.form?.reset();
+		}
+	}
+
+	/** @internal */
+	override _onDefaultEventAction(event: VirtualEvent): void {
+		if (
+			event.type === 'keydown' &&
+			(event as { key?: string }).key === 'Enter' &&
+			!this.disabled &&
+			!this.inert
+		) {
+			const t = this.type;
+			if (
+				t !== 'button' &&
+				t !== 'submit' &&
+				t !== 'reset' &&
+				t !== 'image' &&
+				t !== 'checkbox' &&
+				t !== 'radio' &&
+				t !== 'file' &&
+				t !== 'hidden' &&
+				t !== 'color' &&
+				t !== 'range'
+			) {
+				const ownerForm = this.form;
+				if (!ownerForm) return;
+				let submitter: VirtualHTMLElement | null = null;
+				for (const ctrl of ownerForm.elements) {
+					if (isFormControlDisabled(ctrl)) continue;
+					if (ctrl.localName === 'button') {
+						const bt = (ctrl.getAttribute('type') ?? 'submit').toLowerCase();
+						if (bt === 'submit') {
+							submitter = ctrl as VirtualHTMLElement;
+							break;
+						}
+					} else if (ctrl.localName === 'input') {
+						const it = (ctrl.getAttribute('type') ?? 'text').toLowerCase();
+						if (it === 'submit' || it === 'image') {
+							submitter = ctrl as VirtualHTMLElement;
+							break;
+						}
+					}
+				}
+				ownerForm.requestSubmit(submitter);
+			}
 		}
 	}
 
@@ -1599,7 +1996,7 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	private computeValidity(): ValidityFlags {
 		const flags = emptyValidityFlags();
 		if (!this.willValidate) return flags;
-		if (this._customValidity.length > 0) flags.customError = true;
+		if ((this._customValidity ?? '').length > 0) flags.customError = true;
 		return flags;
 	}
 
@@ -1613,7 +2010,7 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 	get validationMessage(): string {
 		return formatValidationMessage(
 			this.computeValidity(),
-			this._customValidity,
+			this._customValidity ?? '',
 		);
 	}
 
@@ -1670,7 +2067,11 @@ function isValidatableControl(el: VirtualElement): el is ValidatableControl {
 		el instanceof VirtualHTMLInputElement ||
 		el instanceof VirtualHTMLButtonElement ||
 		el instanceof VirtualHTMLSelectElement ||
-		el instanceof VirtualHTMLTextAreaElement
+		el instanceof VirtualHTMLTextAreaElement ||
+		el.localName === 'input' ||
+		el.localName === 'button' ||
+		el.localName === 'select' ||
+		el.localName === 'textarea'
 	);
 }
 
@@ -1785,7 +2186,10 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		const result: VirtualElement[] = [];
 		for (const el of walkElements(root)) {
 			if (!FORM_LISTED_TAGS.has(el.localName)) continue;
-			if (el instanceof VirtualHTMLInputElement && el.type === 'image') {
+			if (
+				el.localName === 'input' &&
+				(el.getAttribute('type') ?? 'text').toLowerCase() === 'image'
+			) {
 				continue;
 			}
 			if (resolveFormOwner(el) === this) {
@@ -1801,31 +2205,37 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 
 	/** @internal */
 	get _submissionCount(): number {
-		return this._submitCount;
+		return this._submitCount ?? 0;
 	}
 
 	submit(): void {
-		this._submitCount++;
+		this._submitCount = (this._submitCount ?? 0) + 1;
+		if (this._ownerDocument) {
+			docFormSubmitHooks.get(this._ownerDocument)?.(this, null);
+		}
 	}
 
 	requestSubmit(submitter?: VirtualHTMLElement | null): void {
 		let skipValidation = this.noValidate;
 		if (submitter !== undefined && submitter !== null) {
+			const subType = (
+				submitter.getAttribute('type') ??
+				(submitter.localName === 'button' ? 'submit' : 'text')
+			).toLowerCase();
 			const isSubmitButton =
-				(submitter instanceof VirtualHTMLButtonElement &&
-					submitter.type === 'submit') ||
-				(submitter instanceof VirtualHTMLInputElement &&
-					(submitter.type === 'submit' || submitter.type === 'image'));
+				(submitter.localName === 'button' && subType === 'submit') ||
+				(submitter.localName === 'input' &&
+					(subType === 'submit' || subType === 'image'));
 			if (!isSubmitButton) {
 				throw new TypeError('The specified element is not a submit button.');
 			}
-			if (submitter.form !== this) {
+			if (resolveFormOwner(submitter) !== this) {
 				throw new DOMException(
 					'The specified element is not owned by this form element.',
 					'NotFoundError',
 				);
 			}
-			if (submitter.formNoValidate) {
+			if (submitter.hasAttribute('formnovalidate')) {
 				skipValidation = true;
 			}
 		}
@@ -1842,6 +2252,14 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 			submitter ?? null;
 
 		if (this.dispatchEvent(ev)) {
+			this._submitCount = (this._submitCount ?? 0) + 1;
+			if (this._ownerDocument) {
+				const hook = docFormSubmitHooks.get(this._ownerDocument);
+				if (hook) {
+					hook(this, submitter ?? null);
+					return;
+				}
+			}
 			this.submit();
 		}
 	}
@@ -1854,12 +2272,9 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		if (!this.dispatchEvent(ev)) return;
 
 		for (const el of this.elements) {
-			if (
-				el instanceof VirtualHTMLInputElement ||
-				el instanceof VirtualHTMLTextAreaElement ||
-				el instanceof VirtualHTMLSelectElement
-			) {
-				el._reset();
+			const resettable = el as unknown as { _reset?: () => void };
+			if (typeof resettable._reset === 'function') {
+				resettable._reset();
 			}
 		}
 	}
@@ -2307,6 +2722,43 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 	}
 }
 
+export interface IFrameContentBinding {
+	getContentDocument(): VirtualDocument | null;
+	getContentWindow(): unknown;
+}
+
+const iframeContentBindings = new WeakMap<
+	VirtualHTMLIFrameElement,
+	IFrameContentBinding
+>();
+const docIFrameResolvers = new WeakMap<
+	VirtualDocument,
+	(iframe: VirtualHTMLIFrameElement) => IFrameContentBinding | null
+>();
+
+export function bindIFrameContent(
+	iframe: VirtualHTMLIFrameElement,
+	binding: IFrameContentBinding | null,
+): void {
+	if (binding) {
+		iframeContentBindings.set(iframe, binding);
+	} else {
+		iframeContentBindings.delete(iframe);
+	}
+}
+
+export function setDocumentIFrameResolver(
+	doc: VirtualDocument,
+	resolver:
+		((iframe: VirtualHTMLIFrameElement) => IFrameContentBinding | null) | null,
+): void {
+	if (resolver) {
+		docIFrameResolvers.set(doc, resolver);
+	} else {
+		docIFrameResolvers.delete(doc);
+	}
+}
+
 export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 	private _sandbox: VirtualAttributeTokenList | null = null;
 
@@ -2344,6 +2796,10 @@ export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 			);
 		}
 		return this._sandbox;
+	}
+
+	set sandbox(value: string) {
+		this.setAttribute('sandbox', String(value));
 	}
 
 	get allow(): string {
@@ -2396,10 +2852,30 @@ export class VirtualHTMLIFrameElement extends VirtualHTMLElement {
 	}
 
 	get contentDocument(): VirtualDocument | null {
+		const direct = iframeContentBindings.get(this);
+		if (direct) return direct.getContentDocument();
+		const doc = this.ownerDocument;
+		if (doc) {
+			const resolver = docIFrameResolvers.get(doc);
+			if (resolver) {
+				const resolved = resolver(this);
+				if (resolved) return resolved.getContentDocument();
+			}
+		}
 		return null;
 	}
 
-	get contentWindow(): null {
+	get contentWindow(): unknown {
+		const direct = iframeContentBindings.get(this);
+		if (direct) return direct.getContentWindow();
+		const doc = this.ownerDocument;
+		if (doc) {
+			const resolver = docIFrameResolvers.get(doc);
+			if (resolver) {
+				const resolved = resolver(this);
+				if (resolved) return resolved.getContentWindow();
+			}
+		}
 		return null;
 	}
 }
@@ -2569,8 +3045,8 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	get options(): VirtualHTMLOptionElement[] {
 		const opts: VirtualHTMLOptionElement[] = [];
 		for (const el of walkElements(this)) {
-			if (el instanceof VirtualHTMLOptionElement) {
-				opts.push(el);
+			if (el instanceof VirtualHTMLOptionElement || el.localName === 'option') {
+				opts.push(el as VirtualHTMLOptionElement);
 			}
 		}
 		return opts;
@@ -2699,7 +3175,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	private computeValidity(): ValidityFlags {
 		const flags = emptyValidityFlags();
 		if (!this.willValidate) return flags;
-		if (this._customValidity.length > 0) flags.customError = true;
+		if ((this._customValidity ?? '').length > 0) flags.customError = true;
 		if (this.required) {
 			const selected = this.selectedOptions;
 			if (
@@ -2722,7 +3198,7 @@ export class VirtualHTMLSelectElement extends VirtualHTMLElement {
 	get validationMessage(): string {
 		return formatValidationMessage(
 			this.computeValidity(),
-			this._customValidity,
+			this._customValidity ?? '',
 		);
 	}
 
@@ -2904,7 +3380,7 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	private computeValidity(): ValidityFlags {
 		const flags = emptyValidityFlags();
 		if (!this.willValidate) return flags;
-		if (this._customValidity.length > 0) flags.customError = true;
+		if ((this._customValidity ?? '').length > 0) flags.customError = true;
 		const val = this.value;
 		if (this.required && val.length === 0) flags.valueMissing = true;
 		const minLen = this.minLength;
@@ -2928,7 +3404,7 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	get validationMessage(): string {
 		return formatValidationMessage(
 			this.computeValidity(),
-			this._customValidity,
+			this._customValidity ?? '',
 		);
 	}
 
@@ -2949,27 +3425,27 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 	}
 
 	get selectionStart(): number {
-		return this._selectionStart;
+		return this._selectionStart ?? 0;
 	}
 
 	set selectionStart(pos: number) {
 		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos)));
 		this._selectionStart = n;
-		if (this._selectionEnd < n) this._selectionEnd = n;
+		if ((this._selectionEnd ?? 0) < n) this._selectionEnd = n;
 	}
 
 	get selectionEnd(): number {
-		return this._selectionEnd;
+		return this._selectionEnd ?? 0;
 	}
 
 	set selectionEnd(pos: number) {
 		const n = Math.max(0, Math.min(this.value.length, Math.trunc(pos)));
 		this._selectionEnd = n;
-		if (this._selectionStart > n) this._selectionStart = n;
+		if ((this._selectionStart ?? 0) > n) this._selectionStart = n;
 	}
 
 	get selectionDirection(): 'forward' | 'backward' | 'none' {
-		return this._selectionDirection;
+		return this._selectionDirection ?? 'none';
 	}
 
 	set selectionDirection(dir: 'forward' | 'backward' | 'none') {
@@ -3590,8 +4066,6 @@ export interface VirtualAssignedNodesOptions {
 }
 
 export class VirtualHTMLSlotElement extends VirtualHTMLElement {
-	private _manualNodes: VirtualNode[] | null = null;
-
 	get name(): string {
 		return this.getAttribute('name') ?? '';
 	}
@@ -3600,24 +4074,76 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 		this.setAttribute('name', String(value));
 	}
 
+	/** @internal */
+	_hasManualAssignedNode(node: VirtualNode): boolean {
+		const manual = slotManualNodes.get(this);
+		return manual ? manual.includes(node) : false;
+	}
+
 	assign(...nodes: VirtualNode[]): void {
-		this._manualNodes = Array.from(new Set(nodes));
+		const prev = slotManualNodes.get(this) ?? [];
+		const next: VirtualNode[] = [];
+		const seen = new Set<VirtualNode>();
+		for (const n of nodes) {
+			if (
+				n instanceof VirtualNode &&
+				(n.nodeType === 1 || n.nodeType === 3) &&
+				!seen.has(n)
+			) {
+				seen.add(n);
+				next.push(n);
+			}
+		}
+		slotManualNodes.set(this, next);
+		const changed =
+			prev.length !== next.length || prev.some((v, i) => v !== next[i]);
+		if (changed) {
+			scheduleSlotChangeEvent(this);
+		}
 	}
 
 	private findMatchingSlottables(): VirtualNode[] {
-		if (this._manualNodes !== null) {
-			return this._manualNodes.slice();
+		const root = this.getRootNode();
+		const inShadow = root instanceof VirtualShadowRoot;
+		const manual = slotManualNodes.get(this);
+		if (manual !== undefined) {
+			if (inShadow) {
+				const host = root.host;
+				return manual.filter((n) => n.parentNode === host);
+			}
+			return manual.slice();
 		}
-		// Look at sibling nodes under a host/container element (excluding slot elements themselves).
-		const host = this.parentElement;
+		if (inShadow && root.slotAssignment === 'manual') {
+			return [];
+		}
+		const host = inShadow ? root.host : this.parentElement;
 		if (!host) return [];
 		const slotName = this.name;
+		if (inShadow) {
+			// Only the first <slot> with this name in tree order receives automatic matches.
+			for (const el of walkElements(root)) {
+				if (el === this) break;
+				if (
+					el.localName === 'slot' &&
+					(el.getAttribute('name') ?? '') === slotName
+				) {
+					return [];
+				}
+			}
+		}
 		const matched: VirtualNode[] = [];
 		for (const child of host.childNodes) {
 			if (child === this) continue;
 			if (child instanceof VirtualElement) {
 				const attr = child.getAttribute('slot') ?? '';
-				if (attr === slotName && !(child instanceof VirtualHTMLSlotElement)) {
+				if (
+					attr === slotName &&
+					(inShadow ||
+						!(
+							child instanceof VirtualHTMLSlotElement ||
+							child.localName === 'slot'
+						))
+				) {
 					matched.push(child);
 				}
 			} else if (slotName === '' && child.nodeType === 3) {
@@ -3635,8 +4161,18 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 		const source = direct.length > 0 ? direct : this.childNodes;
 		const out: VirtualNode[] = [];
 		for (const node of source) {
-			if (node instanceof VirtualHTMLSlotElement) {
-				out.push(...node.assignedNodes({ flatten: true }));
+			if (
+				node instanceof VirtualHTMLSlotElement ||
+				(node instanceof VirtualElement && node.localName === 'slot')
+			) {
+				const sub = (node as VirtualHTMLSlotElement).assignedNodes?.({
+					flatten: true,
+				});
+				if (sub) {
+					out.push(...sub);
+				} else {
+					out.push(node);
+				}
 			} else {
 				out.push(node);
 			}
@@ -3766,7 +4302,7 @@ export class VirtualSVGElement extends VirtualElement {
 	}
 }
 
-const SVG_TAGS = new Set([
+export const SVG_TAGS = new Set([
 	'svg',
 	'path',
 	'circle',

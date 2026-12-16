@@ -137,16 +137,35 @@ const SHA256_K = new Uint32Array([
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+const SHA256_W = new Uint32Array(64);
+const SHA256_SCRATCH = new Uint8Array(1024);
+
 export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	const data = typeof input === 'string' ? textEncoder.encode(input) : input;
-	const bitLen = data.length * 8;
-	const paddedLen = Math.ceil((data.length + 9) / 64) * 64;
-	const buf = new Uint8Array(paddedLen);
-	buf.set(data, 0);
-	buf[data.length] = 0x80;
-	const view = new DataView(buf.buffer);
-	view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
-	view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+	const dataLen = data.length;
+	const bitLen = dataLen * 8;
+	const paddedLen = ((dataLen + 9 + 63) >> 6) << 6;
+	let buf: Uint8Array;
+	if (paddedLen <= SHA256_SCRATCH.length) {
+		buf = SHA256_SCRATCH;
+		buf.set(data, 0);
+		buf[dataLen] = 0x80;
+		buf.fill(0, dataLen + 1, paddedLen - 8);
+	} else {
+		buf = new Uint8Array(paddedLen);
+		buf.set(data, 0);
+		buf[dataLen] = 0x80;
+	}
+	const bitHi = Math.floor(bitLen / 0x100000000) >>> 0;
+	const bitLo = bitLen >>> 0;
+	buf[paddedLen - 8] = (bitHi >>> 24) & 0xff;
+	buf[paddedLen - 7] = (bitHi >>> 16) & 0xff;
+	buf[paddedLen - 6] = (bitHi >>> 8) & 0xff;
+	buf[paddedLen - 5] = bitHi & 0xff;
+	buf[paddedLen - 4] = (bitLo >>> 24) & 0xff;
+	buf[paddedLen - 3] = (bitLo >>> 16) & 0xff;
+	buf[paddedLen - 2] = (bitLo >>> 8) & 0xff;
+	buf[paddedLen - 1] = bitLo & 0xff;
 
 	let h0 = 0x6a09e667;
 	let h1 = 0xbb67ae85;
@@ -157,10 +176,16 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	let h6 = 0x1f83d9ab;
 	let h7 = 0x5be0cd19;
 
-	const w = new Uint32Array(64);
+	const w = SHA256_W;
 	for (let off = 0; off < paddedLen; off += 64) {
 		for (let i = 0; i < 16; i++) {
-			w[i] = view.getUint32(off + i * 4, false);
+			const p = off + (i << 2);
+			w[i] =
+				((buf[p] << 24) |
+					(buf[p + 1] << 16) |
+					(buf[p + 2] << 8) |
+					buf[p + 3]) >>>
+				0;
 		}
 		for (let i = 16; i < 64; i++) {
 			const w15 = w[i - 15];
@@ -217,15 +242,38 @@ export function sha256Bytes(input: string | Uint8Array): Uint8Array {
 	}
 
 	const out = new Uint8Array(32);
-	const outView = new DataView(out.buffer);
-	outView.setUint32(0, h0, false);
-	outView.setUint32(4, h1, false);
-	outView.setUint32(8, h2, false);
-	outView.setUint32(12, h3, false);
-	outView.setUint32(16, h4, false);
-	outView.setUint32(20, h5, false);
-	outView.setUint32(24, h6, false);
-	outView.setUint32(28, h7, false);
+	out[0] = (h0 >>> 24) & 0xff;
+	out[1] = (h0 >>> 16) & 0xff;
+	out[2] = (h0 >>> 8) & 0xff;
+	out[3] = h0 & 0xff;
+	out[4] = (h1 >>> 24) & 0xff;
+	out[5] = (h1 >>> 16) & 0xff;
+	out[6] = (h1 >>> 8) & 0xff;
+	out[7] = h1 & 0xff;
+	out[8] = (h2 >>> 24) & 0xff;
+	out[9] = (h2 >>> 16) & 0xff;
+	out[10] = (h2 >>> 8) & 0xff;
+	out[11] = h2 & 0xff;
+	out[12] = (h3 >>> 24) & 0xff;
+	out[13] = (h3 >>> 16) & 0xff;
+	out[14] = (h3 >>> 8) & 0xff;
+	out[15] = h3 & 0xff;
+	out[16] = (h4 >>> 24) & 0xff;
+	out[17] = (h4 >>> 16) & 0xff;
+	out[18] = (h4 >>> 8) & 0xff;
+	out[19] = h4 & 0xff;
+	out[20] = (h5 >>> 24) & 0xff;
+	out[21] = (h5 >>> 16) & 0xff;
+	out[22] = (h5 >>> 8) & 0xff;
+	out[23] = h5 & 0xff;
+	out[24] = (h6 >>> 24) & 0xff;
+	out[25] = (h6 >>> 16) & 0xff;
+	out[26] = (h6 >>> 8) & 0xff;
+	out[27] = h6 & 0xff;
+	out[28] = (h7 >>> 24) & 0xff;
+	out[29] = (h7 >>> 16) & 0xff;
+	out[30] = (h7 >>> 8) & 0xff;
+	out[31] = h7 & 0xff;
 	return out;
 }
 
@@ -2719,88 +2767,137 @@ export function compileToBytecode(
 
 // ---- ESTG v1 Binary Serialization & Strict Validation ------------------------
 
+const F64_SCRATCH_BUF = new ArrayBuffer(8);
+const F64_SCRATCH_VIEW = new DataView(F64_SCRATCH_BUF);
+const F64_SCRATCH_U8 = new Uint8Array(F64_SCRATCH_BUF);
+
 class BinWriter {
-	private chunks: Uint8Array[] = [];
-	private total = 0;
+	private buf = new Uint8Array(512);
+	private pos = 0;
+
+	private ensure(extra: number): void {
+		const need = this.pos + extra;
+		if (need <= this.buf.length) return;
+		let cap = this.buf.length << 1;
+		while (cap < need) cap <<= 1;
+		const next = new Uint8Array(cap);
+		next.set(this.buf.subarray(0, this.pos), 0);
+		this.buf = next;
+	}
 
 	u8(v: number): void {
-		this.push(new Uint8Array([v & 0xff]));
+		this.ensure(1);
+		this.buf[this.pos++] = v & 0xff;
 	}
 
 	u32(v: number): void {
-		const b = new Uint8Array(4);
-		new DataView(b.buffer).setUint32(0, v >>> 0, true);
-		this.push(b);
+		this.ensure(4);
+		const u = v >>> 0;
+		const p = this.pos;
+		this.buf[p] = u & 0xff;
+		this.buf[p + 1] = (u >>> 8) & 0xff;
+		this.buf[p + 2] = (u >>> 16) & 0xff;
+		this.buf[p + 3] = (u >>> 24) & 0xff;
+		this.pos = p + 4;
 	}
 
 	f64(v: number): void {
-		const b = new Uint8Array(8);
-		new DataView(b.buffer).setFloat64(0, v, true);
-		this.push(b);
+		this.ensure(8);
+		F64_SCRATCH_VIEW.setFloat64(0, v, true);
+		this.buf.set(F64_SCRATCH_U8, this.pos);
+		this.pos += 8;
 	}
 
 	bytes(arr: Uint8Array): void {
 		this.u32(arr.length);
-		this.push(arr);
+		this.ensure(arr.length);
+		this.buf.set(arr, this.pos);
+		this.pos += arr.length;
 	}
 
 	str(s: string): void {
 		this.bytes(textEncoder.encode(s));
 	}
 
-	private push(b: Uint8Array): void {
-		this.chunks.push(b);
-		this.total += b.length;
-	}
-
 	finish(): Uint8Array {
-		const out = new Uint8Array(this.total);
-		let off = 0;
-		for (const c of this.chunks) {
-			out.set(c, off);
-			off += c.length;
-		}
-		return out;
+		return this.buf.slice(0, this.pos);
 	}
 }
 
 class BinReader {
 	private pos = 0;
-	private readonly view: DataView;
+	private view: DataView | null = null;
+	private readonly len: number;
 	constructor(private readonly buf: Uint8Array) {
-		this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+		this.len = buf.length;
 	}
 
 	u8(): number {
-		if (this.pos + 1 > this.buf.length) throw new RangeError('ESTG truncated');
+		if (this.pos + 1 > this.len) throw new RangeError('ESTG truncated');
 		return this.buf[this.pos++];
 	}
 
 	u32(): number {
-		if (this.pos + 4 > this.buf.length) throw new RangeError('ESTG truncated');
-		const v = this.view.getUint32(this.pos, true);
-		this.pos += 4;
-		return v;
+		const p = this.pos;
+		if (p + 4 > this.len) throw new RangeError('ESTG truncated');
+		const b = this.buf;
+		this.pos = p + 4;
+		return (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0;
 	}
 
 	f64(): number {
-		if (this.pos + 8 > this.buf.length) throw new RangeError('ESTG truncated');
-		const v = this.view.getFloat64(this.pos, true);
-		this.pos += 8;
+		const p = this.pos;
+		if (p + 8 > this.len) throw new RangeError('ESTG truncated');
+		if (!this.view) {
+			this.view = new DataView(
+				this.buf.buffer,
+				this.buf.byteOffset,
+				this.buf.byteLength,
+			);
+		}
+		const v = this.view.getFloat64(p, true);
+		this.pos = p + 8;
 		return v;
 	}
 
 	bytes(): Uint8Array {
 		const len = this.u32();
-		if (this.pos + len > this.buf.length)
-			throw new RangeError('ESTG truncated');
-		const out = this.buf.slice(this.pos, this.pos + len);
-		this.pos += len;
+		const p = this.pos;
+		if (p + len > this.len) throw new RangeError('ESTG truncated');
+		const out = this.buf.slice(p, p + len);
+		this.pos = p + len;
 		return out;
 	}
 
+	skipBytes(): void {
+		const len = this.u32();
+		if (this.pos + len > this.len) throw new RangeError('ESTG truncated');
+		this.pos += len;
+	}
+
 	str(): string {
-		return textDecoder.decode(this.bytes());
+		const len = this.u32();
+		const p = this.pos;
+		if (p + len > this.len) throw new RangeError('ESTG truncated');
+		this.pos = p + len;
+		if (len === 0) return '';
+		const b = this.buf;
+		// Fast ASCII path for short identifiers/keys (avoids slice + TextDecoder).
+		if (len <= 64) {
+			let out = '';
+			let i = p;
+			const end = p + len;
+			while (i < end) {
+				const c = b[i];
+				if (c >= 0x80) {
+					return textDecoder.decode(b.subarray(p, end));
+				}
+				out += String.fromCharCode(c);
+				i++;
+			}
+			return out;
+		}
+		return textDecoder.decode(b.subarray(p, p + len));
 	}
 }
 
@@ -2893,7 +2990,8 @@ export function deserializeEstg(
 	expectedSource: string,
 ): CompiledBytecodeModule | null {
 	const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-	if (bytes.length < ESTG_HEADER_BYTES) return null;
+	const totalLen = bytes.length;
+	if (totalLen < ESTG_HEADER_BYTES) return null;
 	if (
 		bytes[0] !== ESTG_MAGIC[0] ||
 		bytes[1] !== ESTG_MAGIC[1] ||
@@ -2902,16 +3000,23 @@ export function deserializeEstg(
 	) {
 		return null;
 	}
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const version = view.getUint32(4, true);
+	const version =
+		(bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24)) >>> 0;
 	if (version !== ESTG_VERSION) return null;
-	const flags = view.getUint32(8, true);
-	const payloadLen = view.getUint32(12, true);
-	if (payloadLen !== bytes.length - ESTG_HEADER_BYTES) return null;
+	const flags =
+		(bytes[8] | (bytes[9] << 8) | (bytes[10] << 16) | (bytes[11] << 24)) >>> 0;
+	const payloadLen =
+		(bytes[12] | (bytes[13] << 8) | (bytes[14] << 16) | (bytes[15] << 24)) >>>
+		0;
+	if (payloadLen !== totalLen - ESTG_HEADER_BYTES) return null;
 
 	const expectedBytes = textEncoder.encode(expectedSource);
-	const storedLenLo = view.getUint32(16, true);
-	const storedLenHi = view.getUint32(20, true);
+	const storedLenLo =
+		(bytes[16] | (bytes[17] << 8) | (bytes[18] << 16) | (bytes[19] << 24)) >>>
+		0;
+	const storedLenHi =
+		(bytes[20] | (bytes[21] << 8) | (bytes[22] << 16) | (bytes[23] << 24)) >>>
+		0;
 	const storedSourceLen = storedLenHi * 0x100000000 + storedLenLo;
 	if (storedSourceLen !== expectedBytes.length) return null;
 
@@ -2926,13 +3031,17 @@ export function deserializeEstg(
 	}
 
 	if (payloadLen < 4) return null;
-	const fullPayload = bytes.subarray(ESTG_HEADER_BYTES);
-	const rawPayload = fullPayload.subarray(0, payloadLen - 4);
-	const storedChecksum = new DataView(
-		fullPayload.buffer,
-		fullPayload.byteOffset + payloadLen - 4,
-		4,
-	).getUint32(0, true);
+	const rawPayload = bytes.subarray(
+		ESTG_HEADER_BYTES,
+		ESTG_HEADER_BYTES + payloadLen - 4,
+	);
+	const cOff = ESTG_HEADER_BYTES + payloadLen - 4;
+	const storedChecksum =
+		(bytes[cOff] |
+			(bytes[cOff + 1] << 8) |
+			(bytes[cOff + 2] << 16) |
+			(bytes[cOff + 3] << 24)) >>>
+		0;
 	if (fnv32(rawPayload) !== storedChecksum) return null;
 
 	try {
@@ -2945,41 +3054,41 @@ export function deserializeEstg(
 		const peepholeEliminated = r.u32();
 		const fnCount = r.u32();
 		if (fnCount < 1 || fnCount > 65536) return null;
-		const functions: FunctionBytecode[] = [];
+		const functions = new Array<FunctionBytecode>(fnCount);
 		for (let f = 0; f < fnCount; f++) {
 			const name = r.str();
 			const paramCount = r.u32();
 			if (paramCount > 4096) return null;
-			const params: string[] = [];
-			for (let i = 0; i < paramCount; i++) params.push(r.str());
+			const params = new Array<string>(paramCount);
+			for (let i = 0; i < paramCount; i++) params[i] = r.str();
 			const localCount = r.u32();
 			if (localCount > 65536 || localCount < paramCount) return null;
-			const locals: string[] = [];
-			for (let i = 0; i < localCount; i++) locals.push(r.str());
+			const locals = new Array<string>(localCount);
+			for (let i = 0; i < localCount; i++) locals[i] = r.str();
 			const upCount = r.u32();
 			if (upCount > 65536) return null;
-			const upvalues: UpvalueDescriptor[] = [];
+			const upvalues = new Array<UpvalueDescriptor>(upCount);
 			for (let i = 0; i < upCount; i++) {
-				upvalues.push({ isLocal: r.u8() === 1, index: r.u32() });
+				upvalues[i] = { isLocal: r.u8() === 1, index: r.u32() };
 			}
 			const gCount = r.u32();
 			if (gCount > 65536) return null;
-			const freeGlobals: string[] = [];
-			for (let i = 0; i < gCount; i++) freeGlobals.push(r.str());
+			const freeGlobals = new Array<string>(gCount);
+			for (let i = 0; i < gCount; i++) freeGlobals[i] = r.str();
 			const cCount = r.u32();
 			if (cCount > 65536) return null;
-			const constants: ConstantValue[] = [];
+			const constants = new Array<ConstantValue>(cCount);
 			for (let i = 0; i < cCount; i++) {
 				const tag = r.u8();
-				if (tag === 0) constants.push(undefined);
-				else if (tag === 1) constants.push(null);
-				else if (tag === 2) constants.push(r.u8() === 1);
-				else if (tag === 3) constants.push(r.f64());
-				else if (tag === 4) constants.push(r.str());
+				if (tag === 0) constants[i] = undefined;
+				else if (tag === 1) constants[i] = null;
+				else if (tag === 2) constants[i] = r.u8() === 1;
+				else if (tag === 3) constants[i] = r.f64();
+				else if (tag === 4) constants[i] = r.str();
 				else if (tag === 5) {
 					const fi = r.u32();
 					if (fi >= fnCount) return null;
-					constants.push({ funcIndex: fi });
+					constants[i] = { funcIndex: fi };
 				} else return null;
 			}
 			const code = r.bytes();
@@ -2988,13 +3097,13 @@ export function deserializeEstg(
 			if (icSiteCount > code.length || icSiteCount > 65536) return null;
 			const smCount = r.u32();
 			if (smCount > 262144) return null;
-			const sourceMap: Array<[number, number, number]> = [];
+			const sourceMap = new Array<[number, number, number]>(smCount);
 			for (let i = 0; i < smCount; i++) {
-				sourceMap.push([r.u32(), r.u32(), r.u32()]);
+				sourceMap[i] = [r.u32(), r.u32(), r.u32()];
 			}
 			// Never execute untrusted jitSource from deserialized cachedData.
-			// Discard the serialized string; Tier 2 regenerates from expectedSource.
-			r.str();
+			// Skip its bytes without decoding; Tier 2 regenerates from expectedSource.
+			r.skipBytes();
 			if (
 				!validateBytecodeStream(
 					code,
@@ -3007,7 +3116,7 @@ export function deserializeEstg(
 			) {
 				return null;
 			}
-			functions.push({
+			functions[f] = {
 				name,
 				params,
 				locals,
@@ -3018,7 +3127,7 @@ export function deserializeEstg(
 				icSiteCount,
 				sourceMap,
 				jitSource: '',
-			});
+			};
 		}
 		let v8CachedData: Uint8Array | undefined;
 		if ((flags & ESTG_FLAG_HAS_V8_CACHE) !== 0) {
@@ -3054,81 +3163,70 @@ function validateBytecodeStream(
 ): boolean {
 	let pc = 0;
 	const len = code.length;
-	const readU16 = (): number => {
-		if (pc + 2 > len) return -1;
-		const v = code[pc] | (code[pc + 1] << 8);
-		pc += 2;
-		return v;
-	};
-	const readI32 = (): number => {
-		if (pc + 4 > len) return -1;
-		const v =
-			code[pc] |
-			(code[pc + 1] << 8) |
-			(code[pc + 2] << 16) |
-			(code[pc + 3] << 24);
-		pc += 4;
-		return v;
-	};
 	while (pc < len) {
 		const op = code[pc++];
 		switch (op) {
 			case OP.PUSH_CONST: {
-				const idx = readU16();
-				if (idx < 0 || idx >= constCount) return false;
+				if (pc + 2 > len) return false;
+				const idx = code[pc] | (code[pc + 1] << 8);
+				pc += 2;
+				if (idx >= constCount) return false;
 				break;
 			}
 			case OP.LOAD_LOCAL:
 			case OP.STORE_LOCAL: {
-				const idx = readU16();
-				if (idx < 0 || idx >= localCount) return false;
+				if (pc + 2 > len) return false;
+				const idx = code[pc] | (code[pc + 1] << 8);
+				pc += 2;
+				if (idx >= localCount) return false;
 				break;
 			}
 			case OP.LOAD_UPVALUE:
 			case OP.STORE_UPVALUE: {
-				const idx = readU16();
-				if (idx < 0 || idx >= upvalueCount) return false;
+				if (pc + 2 > len) return false;
+				const idx = code[pc] | (code[pc + 1] << 8);
+				pc += 2;
+				if (idx >= upvalueCount) return false;
 				break;
 			}
 			case OP.LOAD_GLOBAL:
 			case OP.STORE_GLOBAL: {
-				const idx = readU16();
-				if (idx < 0 || idx >= globalCount) return false;
+				if (pc + 2 > len) return false;
+				const idx = code[pc] | (code[pc + 1] << 8);
+				pc += 2;
+				if (idx >= globalCount) return false;
 				break;
 			}
 			case OP.GET_PROP_IC: {
-				const c = readU16();
-				const ic = readU16();
-				if (c < 0 || c >= constCount || ic < 0 || ic >= icSiteCount)
-					return false;
+				if (pc + 4 > len) return false;
+				const c = code[pc] | (code[pc + 1] << 8);
+				const ic = code[pc + 2] | (code[pc + 3] << 8);
+				pc += 4;
+				if (c >= constCount || ic >= icSiteCount) return false;
 				break;
 			}
 			case OP.SET_PROP:
 			case OP.MAKE_CLOSURE: {
-				const c = readU16();
-				if (c < 0 || c >= constCount) return false;
+				if (pc + 2 > len) return false;
+				const c = code[pc] | (code[pc + 1] << 8);
+				pc += 2;
+				if (c >= constCount) return false;
 				break;
 			}
 			case OP.MAKE_ARRAY:
 			case OP.MAKE_OBJECT:
 			case OP.CALL:
 			case OP.CONSTRUCT: {
-				if (readU16() < 0) return false;
+				if (pc + 2 > len) return false;
+				pc += 2;
 				break;
 			}
 			case OP.CALL_METHOD: {
-				const c = readU16();
-				const ic = readU16();
-				const argc = readU16();
-				if (
-					c < 0 ||
-					c >= constCount ||
-					ic < 0 ||
-					ic >= icSiteCount ||
-					argc < 0
-				) {
-					return false;
-				}
+				if (pc + 6 > len) return false;
+				const c = code[pc] | (code[pc + 1] << 8);
+				const ic = code[pc + 2] | (code[pc + 3] << 8);
+				pc += 6;
+				if (c >= constCount || ic >= icSiteCount) return false;
 				break;
 			}
 			case OP.JUMP:
@@ -3138,7 +3236,13 @@ function validateBytecodeStream(
 			case OP.LOOP_BACKEDGE:
 			case OP.TRY_ENTER:
 			case OP.FINALLY_ENTER: {
-				const target = readI32();
+				if (pc + 4 > len) return false;
+				const target =
+					code[pc] |
+					(code[pc + 1] << 8) |
+					(code[pc + 2] << 16) |
+					(code[pc + 3] << 24);
+				pc += 4;
 				if (target < 0 || target > len) return false;
 				break;
 			}
@@ -3213,10 +3317,73 @@ type JitInvoker = (
 interface CompiledFnRuntime {
 	readonly fn: FunctionBytecode;
 	readonly icSites: Array<ICSite | null>;
+	readonly needsUpvalueCells: boolean;
 	hotness: number;
 	jitCache: WeakMap<object, JitInvoker>;
 	jitSource: string;
 	jitFailed: boolean;
+}
+
+const EMPTY_ARGS: unknown[] = [];
+const EMPTY_UPVALUES: UpvalueCell[] = [];
+
+function fnNeedsUpvalueCells(
+	fn: FunctionBytecode,
+	allFunctions: FunctionBytecode[],
+): boolean {
+	const code = fn.code;
+	const len = code.length;
+	let pc = 0;
+	while (pc < len) {
+		const op = code[pc++];
+		switch (op) {
+			case OP.MAKE_CLOSURE: {
+				if (pc + 2 > len) return false;
+				const cIdx = code[pc] | (code[pc + 1] << 8);
+				pc += 2;
+				const c = fn.constants[cIdx] as { funcIndex?: number } | undefined;
+				if (c && typeof c.funcIndex === 'number') {
+					const child = allFunctions[c.funcIndex];
+					if (child) {
+						for (let i = 0; i < child.upvalues.length; i++) {
+							if (child.upvalues[i].isLocal) return true;
+						}
+					}
+				}
+				break;
+			}
+			case OP.PUSH_CONST:
+			case OP.LOAD_LOCAL:
+			case OP.STORE_LOCAL:
+			case OP.LOAD_UPVALUE:
+			case OP.STORE_UPVALUE:
+			case OP.LOAD_GLOBAL:
+			case OP.STORE_GLOBAL:
+			case OP.SET_PROP:
+			case OP.MAKE_ARRAY:
+			case OP.MAKE_OBJECT:
+			case OP.CALL:
+			case OP.CONSTRUCT:
+				pc += 2;
+				break;
+			case OP.GET_PROP_IC:
+			case OP.JUMP:
+			case OP.JUMP_IF_FALSE:
+			case OP.JUMP_IF_TRUE:
+			case OP.JUMP_IF_NOT_NULLISH:
+			case OP.LOOP_BACKEDGE:
+			case OP.TRY_ENTER:
+			case OP.FINALLY_ENTER:
+				pc += 4;
+				break;
+			case OP.CALL_METHOD:
+				pc += 6;
+				break;
+			default:
+				break;
+		}
+	}
+	return false;
 }
 
 interface ExecBudget {
@@ -3310,6 +3477,7 @@ export class BytecodeEngine {
 			return {
 				fn,
 				icSites: new Array<ICSite | null>(safeIc).fill(null),
+				needsUpvalueCells: fnNeedsUpvalueCells(fn, module.functions),
 				hotness: 0,
 				jitCache: new WeakMap(),
 				jitSource: fn.jitSource,
@@ -3346,19 +3514,27 @@ export class BytecodeEngine {
 		env: Record<string, unknown>,
 		options?: BytecodeExecuteOptions,
 	): unknown {
+		const hasTimeout =
+			options !== undefined &&
+			options.timeoutMs !== undefined &&
+			options.timeoutMs > 0;
+		// Zero-allocation fast path when top-level is already promoted to Tier 2 JIT.
+		if (!hasTimeout) {
+			const cachedJit = this.#runtimes[0].jitCache.get(env);
+			if (cachedJit !== undefined) {
+				return cachedJit(env, env, EMPTY_ARGS);
+			}
+		}
 		const budget: ExecBudget = {
 			steps: 0,
 			maxSteps: options?.maxInstructions ?? this.maxInstructions,
-			deadlineMs:
-				options?.timeoutMs !== undefined && options.timeoutMs > 0
-					? Date.now() + options.timeoutMs
-					: 0,
+			deadlineMs: hasTimeout ? Date.now() + options.timeoutMs! : 0,
 		};
 		return this.#invokeRuntime(
 			0,
 			env,
-			[],
-			[],
+			EMPTY_ARGS,
+			EMPTY_UPVALUES,
 			env,
 			budget,
 			options?.compileJit,
@@ -3416,13 +3592,12 @@ export class BytecodeEngine {
 			}
 			let invoker: JitInvoker;
 			if (isClosure) {
-				invoker = (callEnv, thisArg, callArgs) => {
-					const fn = compiled(callEnv) as (...a: unknown[]) => unknown;
-					return Reflect.apply(fn, thisArg, callArgs);
-				};
+				// Bind the closure factory once for this env (jitCache is per-env).
+				const boundFn = compiled(env) as (...a: unknown[]) => unknown;
+				invoker = (_callEnv, thisArg, callArgs) =>
+					Reflect.apply(boundFn, thisArg, callArgs);
 			} else {
-				invoker = (callEnv, thisArg) =>
-					Reflect.apply(compiled, thisArg, [callEnv]);
+				invoker = (callEnv, thisArg) => compiled.call(thisArg, callEnv);
 			}
 			rt.jitCache.set(env, invoker);
 			this.#jitPromotions++;
@@ -3443,8 +3618,8 @@ export class BytecodeEngine {
 		return new TypeError(msg);
 	}
 
-	#getPropWithIC(
-		rt: CompiledFnRuntime,
+	#getPropWithICSlow(
+		icSites: Array<ICSite | null>,
 		icSlot: number,
 		obj: unknown,
 		prop: string,
@@ -3458,13 +3633,8 @@ export class BytecodeEngine {
 		}
 		const target = obj as Record<string, unknown>;
 		const proto = typeof obj === 'object' ? Object.getPrototypeOf(obj) : null;
-		const cached = rt.icSites[icSlot];
-		if (cached && cached.proto === proto && cached.prop === prop) {
-			this.#icHits++;
-			return target[prop];
-		}
 		this.#icMisses++;
-		rt.icSites[icSlot] = {
+		icSites[icSlot] = {
 			proto,
 			prop,
 			own: Object.prototype.hasOwnProperty.call(target, prop),
@@ -3472,8 +3642,7 @@ export class BytecodeEngine {
 		return target[prop];
 	}
 
-	#checkBudget(budget: ExecBudget, env: Record<string, unknown>): void {
-		budget.steps++;
+	#checkBudgetSlow(budget: ExecBudget, env: Record<string, unknown>): void {
 		if (budget.steps > budget.maxSteps) {
 			const RealmErr = env.RangeError;
 			if (typeof RealmErr === 'function') {
@@ -3483,16 +3652,12 @@ export class BytecodeEngine {
 			}
 			throw new RangeError('Script execution exceeded instruction budget');
 		}
-		if (budget.deadlineMs > 0 && (budget.steps & 0x3ff) === 0) {
-			if (Date.now() > budget.deadlineMs) {
-				const RealmErr = env.Error;
-				if (typeof RealmErr === 'function') {
-					throw new (RealmErr as ErrorConstructor)(
-						'Script execution timed out.',
-					);
-				}
-				throw new Error('Script execution timed out.');
+		if (budget.deadlineMs > 0 && Date.now() > budget.deadlineMs) {
+			const RealmErr = env.Error;
+			if (typeof RealmErr === 'function') {
+				throw new (RealmErr as ErrorConstructor)('Script execution timed out.');
 			}
+			throw new Error('Script execution timed out.');
 		}
 	}
 
@@ -3534,489 +3699,659 @@ export class BytecodeEngine {
 			rt.hotness++;
 		}
 
-		const locals: UpvalueCell[] = new Array(fn.locals.length);
-		for (let i = 0; i < fn.locals.length; i++) {
-			locals[i] = { value: i < fn.params.length ? args[i] : undefined };
+		const localCount = fn.locals.length;
+		const paramCount = fn.params.length;
+		let localCells: UpvalueCell[] | null = null;
+		let localVals: unknown[] | null = null;
+		if (rt.needsUpvalueCells) {
+			localCells = new Array<UpvalueCell>(localCount);
+			for (let i = 0; i < localCount; i++) {
+				localCells[i] = { value: i < paramCount ? args[i] : undefined };
+			}
+		} else {
+			localVals = new Array<unknown>(localCount);
+			for (let i = 0; i < localCount; i++) {
+				localVals[i] = i < paramCount ? args[i] : undefined;
+			}
 		}
 
 		const code = fn.code;
-		const stack: unknown[] = [];
-		const tryStack: number[] = [];
-		const finallyStack: FinallyFrame[] = [];
-		const pendingStack: PendingCompletion[] = [];
+		const codeLen = code.length;
+		const constants = fn.constants;
+		const freeGlobals = fn.freeGlobals;
+		const icSites = rt.icSites;
+		const stack = new Array<unknown>(32);
+		let sp = 0;
+		let tryStack: number[] | null = null;
+		let finallyStack: FinallyFrame[] | null = null;
+		let pendingStack: PendingCompletion[] | null = null;
 		let pc = 0;
 
-		const readU16 = (): number => {
-			const v = code[pc] | (code[pc + 1] << 8);
-			pc += 2;
-			return v;
-		};
-		const readI32 = (): number => {
-			const v =
-				code[pc] |
-				(code[pc + 1] << 8) |
-				(code[pc + 2] << 16) |
-				(code[pc + 3] << 24);
-			pc += 4;
-			return v;
-		};
+		let envObjectResolved = false;
+		let EnvObject: ObjectConstructor | null = null;
+		let envArrayResolved = false;
+		let EnvArray: ArrayConstructor | null = null;
+		let closureWrapperResolved = false;
+		let closureWrapper:
+			| ((invoke: (thisArg: unknown, args: unknown[]) => unknown) => Function)
+			| null = null;
 
-		const EnvObject =
-			typeof env.Object === 'function'
-				? (env.Object as ObjectConstructor)
-				: null;
-		const EnvArray =
-			typeof env.Array === 'function' ? (env.Array as ArrayConstructor) : null;
-		const closureWrapper = getRealmClosureWrapper(env);
-
-		while (pc < code.length) {
-			const op = code[pc++];
+		for (;;) {
 			try {
-				switch (op) {
-					case OP.PUSH_CONST:
-						stack.push(fn.constants[readU16()]);
-						break;
-					case OP.PUSH_UNDEF:
-						stack.push(undefined);
-						break;
-					case OP.PUSH_NULL:
-						stack.push(null);
-						break;
-					case OP.PUSH_TRUE:
-						stack.push(true);
-						break;
-					case OP.PUSH_FALSE:
-						stack.push(false);
-						break;
-					case OP.POP:
-						stack.pop();
-						break;
-					case OP.DUP:
-						stack.push(stack[stack.length - 1]);
-						break;
-					case OP.LOAD_LOCAL:
-						stack.push(locals[readU16()].value);
-						break;
-					case OP.STORE_LOCAL:
-						locals[readU16()].value = stack[stack.length - 1];
-						break;
-					case OP.LOAD_UPVALUE:
-						stack.push(upvalues[readU16()].value);
-						break;
-					case OP.STORE_UPVALUE:
-						upvalues[readU16()].value = stack[stack.length - 1];
-						break;
-					case OP.LOAD_GLOBAL: {
-						const name = fn.freeGlobals[readU16()];
-						stack.push(env[name]);
-						break;
-					}
-					case OP.STORE_GLOBAL: {
-						const name = fn.freeGlobals[readU16()];
-						env[name] = stack[stack.length - 1];
-						break;
-					}
-					case OP.LOAD_THIS:
-						stack.push(thisArg);
-						break;
-					case OP.GET_PROP_IC: {
-						const prop = fn.constants[readU16()] as string;
-						const icSlot = readU16();
-						const obj = stack.pop();
-						stack.push(this.#getPropWithIC(rt, icSlot, obj, prop, env));
-						break;
-					}
-					case OP.SET_PROP: {
-						const prop = fn.constants[readU16()] as string;
-						const val = stack.pop();
-						const obj = stack.pop() as Record<string, unknown>;
-						obj[prop] = val;
-						stack.push(val);
-						break;
-					}
-					case OP.GET_ELEM: {
-						const key = stack.pop() as string | number;
-						const obj = stack.pop() as Record<string | number, unknown>;
-						stack.push(obj[key]);
-						break;
-					}
-					case OP.SET_ELEM: {
-						const val = stack.pop();
-						const key = stack.pop() as string | number;
-						const obj = stack.pop() as Record<string | number, unknown>;
-						obj[key] = val;
-						stack.push(val);
-						break;
-					}
-					case OP.MAKE_ARRAY: {
-						const len = readU16();
-						const arr: unknown[] = EnvArray
-							? new EnvArray(len)
-							: new Array<unknown>(len);
-						for (let i = len - 1; i >= 0; i--) arr[i] = stack.pop();
-						stack.push(arr);
-						break;
-					}
-					case OP.MAKE_OBJECT: {
-						const count = readU16();
-						const obj: Record<string, unknown> = EnvObject
-							? (new EnvObject() as Record<string, unknown>)
-							: Object.create(null);
-						const pairs: Array<[string, unknown]> = new Array(count);
-						for (let i = count - 1; i >= 0; i--) {
-							const v = stack.pop();
-							const k = stack.pop() as string;
-							pairs[i] = [k, v];
-						}
-						for (const [k, v] of pairs) obj[k] = v;
-						stack.push(obj);
-						break;
-					}
-					case OP.MAKE_CLOSURE: {
-						const c = fn.constants[readU16()] as { funcIndex: number };
-						const childFn = this.module.functions[c.funcIndex];
-						const captured: UpvalueCell[] = childFn.upvalues.map((u) =>
-							u.isLocal ? locals[u.index] : upvalues[u.index],
-						);
-						const fnIdx = c.funcIndex;
-						const inv = (callThis: unknown, callArgs: unknown[]): unknown =>
-							this.#invokeRuntime(
-								fnIdx,
-								env,
-								callArgs,
-								captured,
-								callThis,
-								budget,
-								compileJit,
-							);
-						const closure = closureWrapper
-							? closureWrapper(inv)
-							: function (this: unknown, ...callArgs: unknown[]): unknown {
-									return inv(this, callArgs);
-								};
-						stack.push(closure);
-						break;
-					}
-					case OP.ADD: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a + b);
-						break;
-					}
-					case OP.SUB: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a - b);
-						break;
-					}
-					case OP.MUL: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a * b);
-						break;
-					}
-					case OP.DIV: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a / b);
-						break;
-					}
-					case OP.MOD: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a % b);
-						break;
-					}
-					case OP.POW: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a ** b);
-						break;
-					}
-					case OP.BIT_AND: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a & b);
-						break;
-					}
-					case OP.BIT_OR: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a | b);
-						break;
-					}
-					case OP.BIT_XOR: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a ^ b);
-						break;
-					}
-					case OP.SHL: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a << b);
-						break;
-					}
-					case OP.SHR: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a >> b);
-						break;
-					}
-					case OP.USHR: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a >>> b);
-						break;
-					}
-					case OP.EQ: {
-						const b = stack.pop();
-						const a = stack.pop();
-						// eslint-disable-next-line eqeqeq -- intentional JS abstract equality
-						stack.push(a == b);
-						break;
-					}
-					case OP.NEQ: {
-						const b = stack.pop();
-						const a = stack.pop();
-						// eslint-disable-next-line eqeqeq -- intentional JS abstract inequality
-						stack.push(a != b);
-						break;
-					}
-					case OP.STRICT_EQ: {
-						const b = stack.pop();
-						const a = stack.pop();
-						stack.push(a === b);
-						break;
-					}
-					case OP.STRICT_NEQ: {
-						const b = stack.pop();
-						const a = stack.pop();
-						stack.push(a !== b);
-						break;
-					}
-					case OP.LT: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a < b);
-						break;
-					}
-					case OP.LTE: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a <= b);
-						break;
-					}
-					case OP.GT: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a > b);
-						break;
-					}
-					case OP.GTE: {
-						const b = stack.pop() as number;
-						const a = stack.pop() as number;
-						stack.push(a >= b);
-						break;
-					}
-					case OP.IN: {
-						const b = stack.pop() as object;
-						const a = stack.pop() as PropertyKey;
-						stack.push(a in b);
-						break;
-					}
-					case OP.INSTANCEOF: {
-						const b = stack.pop() as new (...a: unknown[]) => unknown;
-						const a = stack.pop();
-						stack.push(a instanceof b);
-						break;
-					}
-					case OP.NEG:
-						stack.push(-(stack.pop() as number));
-						break;
-					case OP.POS:
-						stack.push(+(stack.pop() as number));
-						break;
-					case OP.NOT:
-						stack.push(!stack.pop());
-						break;
-					case OP.BIT_NOT:
-						stack.push(~(stack.pop() as number));
-						break;
-					case OP.TYPEOF:
-						stack.push(typeof stack.pop());
-						break;
-					case OP.JUMP:
-						pc = readI32();
-						break;
-					case OP.JUMP_IF_FALSE: {
-						const target = readI32();
-						if (!stack.pop()) pc = target;
-						break;
-					}
-					case OP.JUMP_IF_TRUE: {
-						const target = readI32();
-						if (stack.pop()) pc = target;
-						break;
-					}
-					case OP.JUMP_IF_NOT_NULLISH: {
-						const target = readI32();
-						const v = stack.pop();
-						if (v !== null && v !== undefined) pc = target;
-						break;
-					}
-					case OP.LOOP_BACKEDGE: {
-						const target = readI32();
-						this.#checkBudget(budget, env);
-						rt.hotness++;
-						if (
-							upvalues.length === 0 &&
-							budget.deadlineMs === 0 &&
-							rt.hotness === this.hotThreshold
-						) {
-							this.#tryPromoteJit(fnIndex, rt, fnIndex !== 0, env, compileJit);
-						}
-						pc = target;
-						break;
-					}
-					case OP.CALL: {
-						this.#checkBudget(budget, env);
-						const argc = readU16();
-						if (argc === 0) {
-							const callee = stack.pop() as () => unknown;
-							if (typeof callee !== 'function') {
-								throw this.#makeTypeError(env, 'Callee is not a function');
-							}
-							stack.push(callee.call(undefined));
-						} else if (argc === 1) {
-							const a0 = stack.pop();
-							const callee = stack.pop() as (x: unknown) => unknown;
-							if (typeof callee !== 'function') {
-								throw this.#makeTypeError(env, 'Callee is not a function');
-							}
-							stack.push(callee.call(undefined, a0));
-						} else if (argc === 2) {
-							const a1 = stack.pop();
-							const a0 = stack.pop();
-							const callee = stack.pop() as (x: unknown, y: unknown) => unknown;
-							if (typeof callee !== 'function') {
-								throw this.#makeTypeError(env, 'Callee is not a function');
-							}
-							stack.push(callee.call(undefined, a0, a1));
-						} else {
-							const callArgs = new Array<unknown>(argc);
-							for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
-							const callee = stack.pop() as (...a: unknown[]) => unknown;
-							if (typeof callee !== 'function') {
-								throw this.#makeTypeError(env, 'Callee is not a function');
-							}
-							stack.push(Reflect.apply(callee, undefined, callArgs));
-						}
-						break;
-					}
-					case OP.CALL_METHOD: {
-						this.#checkBudget(budget, env);
-						const prop = fn.constants[readU16()] as string;
-						const icSlot = readU16();
-						const argc = readU16();
-						if (argc === 0) {
-							const obj = stack.pop();
-							const method = this.#getPropWithIC(rt, icSlot, obj, prop, env);
-							if (typeof method !== 'function') {
-								throw this.#makeTypeError(env, `${prop} is not a function`);
-							}
-							stack.push((method as () => unknown).call(obj));
-						} else if (argc === 1) {
-							const a0 = stack.pop();
-							const obj = stack.pop();
-							const method = this.#getPropWithIC(rt, icSlot, obj, prop, env);
-							if (typeof method !== 'function') {
-								throw this.#makeTypeError(env, `${prop} is not a function`);
-							}
-							stack.push((method as (x: unknown) => unknown).call(obj, a0));
-						} else {
-							const callArgs = new Array<unknown>(argc);
-							for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
-							const obj = stack.pop();
-							const method = this.#getPropWithIC(rt, icSlot, obj, prop, env);
-							if (typeof method !== 'function') {
-								throw this.#makeTypeError(env, `${prop} is not a function`);
-							}
-							stack.push(Reflect.apply(method, obj, callArgs));
-						}
-						break;
-					}
-					case OP.CONSTRUCT: {
-						this.#checkBudget(budget, env);
-						const argc = readU16();
-						const callArgs = new Array<unknown>(argc);
-						for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack.pop();
-						const ctor = stack.pop() as new (...a: unknown[]) => unknown;
-						stack.push(Reflect.construct(ctor, callArgs));
-						break;
-					}
-					case OP.RETURN: {
-						const retVal = stack.pop();
-						if (finallyStack.length > 0) {
-							const ff = finallyStack.pop()!;
-							while (tryStack.length > ff.tryDepth) tryStack.pop();
-							pendingStack.push({ kind: 'return', value: retVal });
-							pc = ff.pc;
+				while (pc < codeLen) {
+					const op = code[pc++];
+					switch (op) {
+						case OP.PUSH_CONST: {
+							const idx = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							stack[sp++] = constants[idx];
 							break;
 						}
-						return retVal;
-					}
-					case OP.THROW:
-						throw stack.pop();
-					case OP.TRY_ENTER:
-						tryStack.push(readI32());
-						break;
-					case OP.TRY_EXIT:
-						tryStack.pop();
-						break;
-					case OP.FINALLY_ENTER:
-						finallyStack.push({ pc: readI32(), tryDepth: tryStack.length });
-						break;
-					case OP.FINALLY_EXIT:
-						finallyStack.pop();
-						pendingStack.push({ kind: 'normal' });
-						break;
-					case OP.FINALLY_END: {
-						const pending = pendingStack.pop();
-						if (pending) {
-							if (pending.kind === 'return') {
-								if (finallyStack.length > 0) {
-									const ff = finallyStack.pop()!;
-									while (tryStack.length > ff.tryDepth) tryStack.pop();
-									pendingStack.push(pending);
-									pc = ff.pc;
-								} else {
-									return pending.value;
-								}
-							} else if (pending.kind === 'throw') {
-								throw pending.value;
-							}
+						case OP.PUSH_UNDEF:
+							stack[sp++] = undefined;
+							break;
+						case OP.PUSH_NULL:
+							stack[sp++] = null;
+							break;
+						case OP.PUSH_TRUE:
+							stack[sp++] = true;
+							break;
+						case OP.PUSH_FALSE:
+							stack[sp++] = false;
+							break;
+						case OP.POP:
+							sp--;
+							break;
+						case OP.DUP:
+							stack[sp] = stack[sp - 1];
+							sp++;
+							break;
+						case OP.LOAD_LOCAL: {
+							const idx = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							stack[sp++] =
+								localCells !== null ? localCells[idx].value : localVals![idx];
+							break;
 						}
-						break;
+						case OP.STORE_LOCAL: {
+							const idx = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							if (localCells !== null) localCells[idx].value = stack[sp - 1];
+							else localVals![idx] = stack[sp - 1];
+							break;
+						}
+						case OP.LOAD_UPVALUE: {
+							const idx = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							stack[sp++] = upvalues[idx].value;
+							break;
+						}
+						case OP.STORE_UPVALUE: {
+							const idx = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							upvalues[idx].value = stack[sp - 1];
+							break;
+						}
+						case OP.LOAD_GLOBAL: {
+							const idx = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							stack[sp++] = env[freeGlobals[idx]];
+							break;
+						}
+						case OP.STORE_GLOBAL: {
+							const idx = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							env[freeGlobals[idx]] = stack[sp - 1];
+							break;
+						}
+						case OP.LOAD_THIS:
+							stack[sp++] = thisArg;
+							break;
+						case OP.GET_PROP_IC: {
+							const prop = constants[code[pc] | (code[pc + 1] << 8)] as string;
+							const icSlot = code[pc + 2] | (code[pc + 3] << 8);
+							pc += 4;
+							const obj = stack[--sp];
+							const cached = icSites[icSlot];
+							if (
+								cached !== null &&
+								obj !== null &&
+								obj !== undefined &&
+								cached.prop === prop &&
+								(typeof obj === 'object'
+									? Object.getPrototypeOf(obj)
+									: null) === cached.proto
+							) {
+								this.#icHits++;
+								stack[sp++] = (obj as Record<string, unknown>)[prop];
+							} else {
+								stack[sp++] = this.#getPropWithICSlow(
+									icSites,
+									icSlot,
+									obj,
+									prop,
+									env,
+								);
+							}
+							break;
+						}
+						case OP.SET_PROP: {
+							const prop = constants[code[pc] | (code[pc + 1] << 8)] as string;
+							pc += 2;
+							const val = stack[--sp];
+							const obj = stack[--sp] as Record<string, unknown>;
+							obj[prop] = val;
+							stack[sp++] = val;
+							break;
+						}
+						case OP.GET_ELEM: {
+							const key = stack[--sp] as string | number;
+							const obj = stack[--sp] as Record<string | number, unknown>;
+							stack[sp++] = obj[key];
+							break;
+						}
+						case OP.SET_ELEM: {
+							const val = stack[--sp];
+							const key = stack[--sp] as string | number;
+							const obj = stack[--sp] as Record<string | number, unknown>;
+							obj[key] = val;
+							stack[sp++] = val;
+							break;
+						}
+						case OP.MAKE_ARRAY: {
+							const len = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							if (!envArrayResolved) {
+								envArrayResolved = true;
+								EnvArray =
+									typeof env.Array === 'function'
+										? (env.Array as ArrayConstructor)
+										: null;
+							}
+							const arr: unknown[] = EnvArray
+								? new EnvArray(len)
+								: new Array<unknown>(len);
+							for (let i = len - 1; i >= 0; i--) arr[i] = stack[--sp];
+							stack[sp++] = arr;
+							break;
+						}
+						case OP.MAKE_OBJECT: {
+							const count = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							if (!envObjectResolved) {
+								envObjectResolved = true;
+								EnvObject =
+									typeof env.Object === 'function'
+										? (env.Object as ObjectConstructor)
+										: null;
+							}
+							const obj: Record<string, unknown> = EnvObject
+								? (new EnvObject() as Record<string, unknown>)
+								: Object.create(null);
+							const base = sp - (count << 1);
+							for (let i = base; i < sp; i += 2) {
+								obj[stack[i] as string] = stack[i + 1];
+							}
+							sp = base;
+							stack[sp++] = obj;
+							break;
+						}
+						case OP.MAKE_CLOSURE: {
+							const c = constants[code[pc] | (code[pc + 1] << 8)] as {
+								funcIndex: number;
+							};
+							pc += 2;
+							if (!closureWrapperResolved) {
+								closureWrapperResolved = true;
+								closureWrapper = getRealmClosureWrapper(env);
+							}
+							const childFn = this.module.functions[c.funcIndex];
+							const childUps = childFn.upvalues;
+							const captured: UpvalueCell[] =
+								childUps.length > 0
+									? new Array<UpvalueCell>(childUps.length)
+									: EMPTY_UPVALUES;
+							for (let i = 0; i < childUps.length; i++) {
+								const u = childUps[i];
+								captured[i] = u.isLocal
+									? localCells![u.index]
+									: upvalues[u.index];
+							}
+							const fnIdx = c.funcIndex;
+							const inv = (callThis: unknown, callArgs: unknown[]): unknown =>
+								this.#invokeRuntime(
+									fnIdx,
+									env,
+									callArgs,
+									captured,
+									callThis,
+									budget,
+									compileJit,
+								);
+							const closure = closureWrapper
+								? closureWrapper(inv)
+								: function (this: unknown, ...callArgs: unknown[]): unknown {
+										return inv(this, callArgs);
+									};
+							stack[sp++] = closure;
+							break;
+						}
+						case OP.ADD: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) + b;
+							break;
+						}
+						case OP.SUB: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) - b;
+							break;
+						}
+						case OP.MUL: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) * b;
+							break;
+						}
+						case OP.DIV: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) / b;
+							break;
+						}
+						case OP.MOD: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) % b;
+							break;
+						}
+						case OP.POW: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) ** b;
+							break;
+						}
+						case OP.BIT_AND: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) & b;
+							break;
+						}
+						case OP.BIT_OR: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) | b;
+							break;
+						}
+						case OP.BIT_XOR: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) ^ b;
+							break;
+						}
+						case OP.SHL: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) << b;
+							break;
+						}
+						case OP.SHR: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) >> b;
+							break;
+						}
+						case OP.USHR: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) >>> b;
+							break;
+						}
+						case OP.EQ: {
+							const b = stack[--sp];
+							// eslint-disable-next-line eqeqeq -- intentional JS abstract equality
+							stack[sp - 1] = stack[sp - 1] == b;
+							break;
+						}
+						case OP.NEQ: {
+							const b = stack[--sp];
+							// eslint-disable-next-line eqeqeq -- intentional JS abstract inequality
+							stack[sp - 1] = stack[sp - 1] != b;
+							break;
+						}
+						case OP.STRICT_EQ: {
+							const b = stack[--sp];
+							stack[sp - 1] = stack[sp - 1] === b;
+							break;
+						}
+						case OP.STRICT_NEQ: {
+							const b = stack[--sp];
+							stack[sp - 1] = stack[sp - 1] !== b;
+							break;
+						}
+						case OP.LT: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) < b;
+							break;
+						}
+						case OP.LTE: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) <= b;
+							break;
+						}
+						case OP.GT: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) > b;
+							break;
+						}
+						case OP.GTE: {
+							const b = stack[--sp] as number;
+							stack[sp - 1] = (stack[sp - 1] as number) >= b;
+							break;
+						}
+						case OP.IN: {
+							const b = stack[--sp] as object;
+							stack[sp - 1] = (stack[sp - 1] as PropertyKey) in b;
+							break;
+						}
+						case OP.INSTANCEOF: {
+							const b = stack[--sp] as new (...a: unknown[]) => unknown;
+							stack[sp - 1] = stack[sp - 1] instanceof b;
+							break;
+						}
+						case OP.NEG:
+							stack[sp - 1] = -(stack[sp - 1] as number);
+							break;
+						case OP.POS:
+							stack[sp - 1] = +(stack[sp - 1] as number);
+							break;
+						case OP.NOT:
+							stack[sp - 1] = !stack[sp - 1];
+							break;
+						case OP.BIT_NOT:
+							stack[sp - 1] = ~(stack[sp - 1] as number);
+							break;
+						case OP.TYPEOF:
+							stack[sp - 1] = typeof stack[sp - 1];
+							break;
+						case OP.JUMP:
+							pc =
+								code[pc] |
+								(code[pc + 1] << 8) |
+								(code[pc + 2] << 16) |
+								(code[pc + 3] << 24);
+							break;
+						case OP.JUMP_IF_FALSE: {
+							const target =
+								code[pc] |
+								(code[pc + 1] << 8) |
+								(code[pc + 2] << 16) |
+								(code[pc + 3] << 24);
+							pc += 4;
+							if (!stack[--sp]) pc = target;
+							break;
+						}
+						case OP.JUMP_IF_TRUE: {
+							const target =
+								code[pc] |
+								(code[pc + 1] << 8) |
+								(code[pc + 2] << 16) |
+								(code[pc + 3] << 24);
+							pc += 4;
+							if (stack[--sp]) pc = target;
+							break;
+						}
+						case OP.JUMP_IF_NOT_NULLISH: {
+							const target =
+								code[pc] |
+								(code[pc + 1] << 8) |
+								(code[pc + 2] << 16) |
+								(code[pc + 3] << 24);
+							pc += 4;
+							const v = stack[--sp];
+							if (v !== null && v !== undefined) pc = target;
+							break;
+						}
+						case OP.LOOP_BACKEDGE: {
+							const target =
+								code[pc] |
+								(code[pc + 1] << 8) |
+								(code[pc + 2] << 16) |
+								(code[pc + 3] << 24);
+							const steps = ++budget.steps;
+							if (
+								steps > budget.maxSteps ||
+								(budget.deadlineMs > 0 && (steps & 0x3ff) === 0)
+							) {
+								this.#checkBudgetSlow(budget, env);
+							}
+							rt.hotness++;
+							if (
+								upvalues.length === 0 &&
+								budget.deadlineMs === 0 &&
+								rt.hotness === this.hotThreshold
+							) {
+								this.#tryPromoteJit(
+									fnIndex,
+									rt,
+									fnIndex !== 0,
+									env,
+									compileJit,
+								);
+							}
+							pc = target;
+							break;
+						}
+						case OP.CALL: {
+							const steps = ++budget.steps;
+							if (
+								steps > budget.maxSteps ||
+								(budget.deadlineMs > 0 && (steps & 0x3ff) === 0)
+							) {
+								this.#checkBudgetSlow(budget, env);
+							}
+							const argc = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							if (argc === 0) {
+								const callee = stack[--sp] as () => unknown;
+								if (typeof callee !== 'function') {
+									throw this.#makeTypeError(env, 'Callee is not a function');
+								}
+								stack[sp++] = callee.call(undefined);
+							} else if (argc === 1) {
+								const a0 = stack[--sp];
+								const callee = stack[--sp] as (x: unknown) => unknown;
+								if (typeof callee !== 'function') {
+									throw this.#makeTypeError(env, 'Callee is not a function');
+								}
+								stack[sp++] = callee.call(undefined, a0);
+							} else if (argc === 2) {
+								const a1 = stack[--sp];
+								const a0 = stack[--sp];
+								const callee = stack[--sp] as (
+									x: unknown,
+									y: unknown,
+								) => unknown;
+								if (typeof callee !== 'function') {
+									throw this.#makeTypeError(env, 'Callee is not a function');
+								}
+								stack[sp++] = callee.call(undefined, a0, a1);
+							} else {
+								const callArgs = new Array<unknown>(argc);
+								for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack[--sp];
+								const callee = stack[--sp] as (...a: unknown[]) => unknown;
+								if (typeof callee !== 'function') {
+									throw this.#makeTypeError(env, 'Callee is not a function');
+								}
+								stack[sp++] = Reflect.apply(callee, undefined, callArgs);
+							}
+							break;
+						}
+						case OP.CALL_METHOD: {
+							const steps = ++budget.steps;
+							if (
+								steps > budget.maxSteps ||
+								(budget.deadlineMs > 0 && (steps & 0x3ff) === 0)
+							) {
+								this.#checkBudgetSlow(budget, env);
+							}
+							const prop = constants[code[pc] | (code[pc + 1] << 8)] as string;
+							const icSlot = code[pc + 2] | (code[pc + 3] << 8);
+							const argc = code[pc + 4] | (code[pc + 5] << 8);
+							pc += 6;
+							if (argc === 0) {
+								const obj = stack[--sp];
+								const cached = icSites[icSlot];
+								const method =
+									cached !== null &&
+									obj !== null &&
+									obj !== undefined &&
+									cached.prop === prop &&
+									(typeof obj === 'object'
+										? Object.getPrototypeOf(obj)
+										: null) === cached.proto
+										? (this.#icHits++, (obj as Record<string, unknown>)[prop])
+										: this.#getPropWithICSlow(icSites, icSlot, obj, prop, env);
+								if (typeof method !== 'function') {
+									throw this.#makeTypeError(env, `${prop} is not a function`);
+								}
+								stack[sp++] = (method as () => unknown).call(obj);
+							} else if (argc === 1) {
+								const a0 = stack[--sp];
+								const obj = stack[--sp];
+								const cached = icSites[icSlot];
+								const method =
+									cached !== null &&
+									obj !== null &&
+									obj !== undefined &&
+									cached.prop === prop &&
+									(typeof obj === 'object'
+										? Object.getPrototypeOf(obj)
+										: null) === cached.proto
+										? (this.#icHits++, (obj as Record<string, unknown>)[prop])
+										: this.#getPropWithICSlow(icSites, icSlot, obj, prop, env);
+								if (typeof method !== 'function') {
+									throw this.#makeTypeError(env, `${prop} is not a function`);
+								}
+								stack[sp++] = (method as (x: unknown) => unknown).call(obj, a0);
+							} else {
+								const callArgs = new Array<unknown>(argc);
+								for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack[--sp];
+								const obj = stack[--sp];
+								const cached = icSites[icSlot];
+								const method =
+									cached !== null &&
+									obj !== null &&
+									obj !== undefined &&
+									cached.prop === prop &&
+									(typeof obj === 'object'
+										? Object.getPrototypeOf(obj)
+										: null) === cached.proto
+										? (this.#icHits++, (obj as Record<string, unknown>)[prop])
+										: this.#getPropWithICSlow(icSites, icSlot, obj, prop, env);
+								if (typeof method !== 'function') {
+									throw this.#makeTypeError(env, `${prop} is not a function`);
+								}
+								stack[sp++] = Reflect.apply(method, obj, callArgs);
+							}
+							break;
+						}
+						case OP.CONSTRUCT: {
+							const steps = ++budget.steps;
+							if (
+								steps > budget.maxSteps ||
+								(budget.deadlineMs > 0 && (steps & 0x3ff) === 0)
+							) {
+								this.#checkBudgetSlow(budget, env);
+							}
+							const argc = code[pc] | (code[pc + 1] << 8);
+							pc += 2;
+							const callArgs = new Array<unknown>(argc);
+							for (let i = argc - 1; i >= 0; i--) callArgs[i] = stack[--sp];
+							const ctor = stack[--sp] as new (...a: unknown[]) => unknown;
+							stack[sp++] = Reflect.construct(ctor, callArgs);
+							break;
+						}
+						case OP.RETURN: {
+							const retVal = stack[--sp];
+							if (finallyStack !== null && finallyStack.length > 0) {
+								const ff = finallyStack.pop()!;
+								if (tryStack !== null) {
+									while (tryStack.length > ff.tryDepth) tryStack.pop();
+								}
+								if (pendingStack === null) pendingStack = [];
+								pendingStack.push({ kind: 'return', value: retVal });
+								pc = ff.pc;
+								break;
+							}
+							return retVal;
+						}
+						case OP.THROW:
+							throw stack[--sp];
+						case OP.TRY_ENTER: {
+							const target =
+								code[pc] |
+								(code[pc + 1] << 8) |
+								(code[pc + 2] << 16) |
+								(code[pc + 3] << 24);
+							pc += 4;
+							if (tryStack === null) tryStack = [];
+							tryStack.push(target);
+							break;
+						}
+						case OP.TRY_EXIT:
+							tryStack?.pop();
+							break;
+						case OP.FINALLY_ENTER: {
+							const target =
+								code[pc] |
+								(code[pc + 1] << 8) |
+								(code[pc + 2] << 16) |
+								(code[pc + 3] << 24);
+							pc += 4;
+							if (finallyStack === null) finallyStack = [];
+							finallyStack.push({
+								pc: target,
+								tryDepth: tryStack !== null ? tryStack.length : 0,
+							});
+							break;
+						}
+						case OP.FINALLY_EXIT:
+							finallyStack?.pop();
+							if (pendingStack === null) pendingStack = [];
+							pendingStack.push({ kind: 'normal' });
+							break;
+						case OP.FINALLY_END: {
+							const pending = pendingStack?.pop();
+							if (pending) {
+								if (pending.kind === 'return') {
+									if (finallyStack !== null && finallyStack.length > 0) {
+										const ff = finallyStack.pop()!;
+										if (tryStack !== null) {
+											while (tryStack.length > ff.tryDepth) tryStack.pop();
+										}
+										pendingStack!.push(pending);
+										pc = ff.pc;
+									} else {
+										return pending.value;
+									}
+								} else if (pending.kind === 'throw') {
+									throw pending.value;
+								}
+							}
+							break;
+						}
+						case OP.HALT:
+							return sp > 0 ? stack[--sp] : undefined;
+						default:
+							throw new Error(`Unknown ESTG opcode 0x${op.toString(16)}`);
 					}
-					case OP.HALT:
-						return stack.pop();
-					default:
-						throw new Error(`Unknown ESTG opcode 0x${op.toString(16)}`);
 				}
+				return sp > 0 ? stack[--sp] : undefined;
 			} catch (err) {
 				const topFinally =
-					finallyStack.length > 0
+					finallyStack !== null && finallyStack.length > 0
 						? finallyStack[finallyStack.length - 1]
 						: null;
 				if (
+					tryStack !== null &&
 					tryStack.length > 0 &&
 					(!topFinally || tryStack.length > topFinally.tryDepth)
 				) {
 					pc = tryStack.pop()!;
-					stack.push(err);
+					stack[sp++] = err;
 				} else if (topFinally) {
-					finallyStack.pop();
+					finallyStack!.pop();
+					if (pendingStack === null) pendingStack = [];
 					pendingStack.push({ kind: 'throw', value: err });
 					pc = topFinally.pc;
 				} else {
@@ -4024,7 +4359,5 @@ export class BytecodeEngine {
 				}
 			}
 		}
-
-		return stack.pop();
 	}
 }

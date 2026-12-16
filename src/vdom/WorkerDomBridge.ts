@@ -1,0 +1,7630 @@
+// Wires a VirtualDocument, ScopedStyleEngine, optional LayoutGeometryCache, and
+// virtual fetch into a StompRealm global scope (or plain compartment global) so
+// real-world website scripts can execute inside VdomWorkerRuntime without
+// touching host globals. Zero side effects on module import.
+
+import { VirtualSelection } from '../realm/mdnWave3Platform';
+import {
+	registerCompartmentStackSanitizer,
+	type StompRealm,
+} from '../realm/StompRealm';
+import type { VirtualHTMLCanvasElement } from './mdnCanvasGraphics';
+import {
+	VirtualCSSMediaRule,
+	VirtualCSSRule,
+	VirtualCSSStyleDeclaration,
+	VirtualCSSStyleRule,
+	VirtualCSSStyleSheet,
+	VirtualMediaList,
+} from './mdnCssomObservers';
+import {
+	VirtualAttr,
+	VirtualHTMLCollection,
+	VirtualNamedNodeMap,
+	VirtualNodeFilter,
+	VirtualNodeList,
+	VirtualRange,
+	VirtualTreeWalker,
+	type VirtualNodeFilterCallback,
+} from './mdnDomCore';
+import {
+	VirtualCloseEvent,
+	VirtualErrorEvent,
+	VirtualFocusEvent,
+	VirtualHashChangeEvent,
+	VirtualInputEvent,
+	VirtualKeyboardEvent,
+	VirtualMessageEvent,
+	VirtualMouseEvent,
+	VirtualPointerEvent,
+	VirtualPopStateEvent,
+	VirtualProgressEvent,
+	VirtualPromiseRejectionEvent,
+	VirtualStorageEvent,
+	VirtualSubmitEvent,
+	VirtualUIEvent,
+	VirtualWheelEvent,
+	type VirtualMouseEventInit,
+	type VirtualUIEventInit,
+} from './mdnEvents';
+import {
+	collectFormEntries,
+	SANDBOX_TOKENS,
+	serializeFormSubmission,
+	setDocumentAnchorHook,
+	setDocumentFormSubmitHook,
+	setDocumentIFrameResolver,
+	SVG_TAGS,
+	VirtualAttributeTokenList,
+	VirtualHTMLAnchorElement,
+	VirtualHTMLAudioElement,
+	VirtualHTMLButtonElement,
+	VirtualHTMLDetailsElement,
+	VirtualHTMLDialogElement,
+	VirtualHTMLElement,
+	VirtualHTMLFormElement,
+	VirtualHTMLIFrameElement,
+	VirtualHTMLImageElement,
+	VirtualHTMLInputElement,
+	VirtualHTMLLinkElement,
+	VirtualHTMLOptionElement,
+	VirtualHTMLScriptElement,
+	VirtualHTMLSelectElement,
+	VirtualHTMLSlotElement,
+	VirtualHTMLStyleElement,
+	VirtualHTMLTableElement,
+	VirtualHTMLTemplateElement,
+	VirtualHTMLTextAreaElement,
+	VirtualHTMLVideoElement,
+	VirtualSVGElement,
+} from './mdnHtmlElements';
+import type { LayoutGeometryCache } from './MutationRing';
+import {
+	installNativeToString,
+	markNative,
+	markNativeObject,
+	markNativePrototype,
+} from './nativeSpoof';
+import { ScopedStyleEngine, type ComputedStyleResult } from './ScopedCSS';
+import {
+	EVENT_PHASE,
+	formatGuestCallSites,
+	isInternalStackFrame,
+	NODE_TYPE,
+	parseHTMLDocument,
+	parseHTMLFragment,
+	sanitizeGuestStackTrace,
+	VirtualAnimation,
+	VirtualComment,
+	VirtualCustomEvent,
+	VirtualDocument,
+	VirtualDocumentFragment,
+	VirtualDocumentTimeline,
+	VirtualElement,
+	VirtualEvent,
+	VirtualEventTarget,
+	VirtualKeyframeEffect,
+	VirtualMutationObserver,
+	VirtualNode,
+	VirtualShadowRoot,
+	VirtualStyleDeclaration,
+	VirtualText,
+	VirtualTokenList,
+	withScopedStackSanitizer,
+	type CallSiteLike,
+	type VirtualDOMRect,
+	type VirtualEventInit,
+	type VirtualGeometryMetrics,
+} from './VirtualDOM';
+import { createRestrictedWindowProxy } from './WindowProxy';
+import { installWorkerBrowserParityApis } from './WorkerBrowserParityApis';
+import {
+	installWorkerGraphicsMediaApis,
+	registerMediaSourceObjectUrl,
+	VirtualMediaSource,
+	VirtualNodeIterator,
+	VirtualXPathResult,
+	type WorkerMediaBridge,
+} from './WorkerGraphicsMediaApis';
+import { installWorkerPlatformApis } from './WorkerPlatformApis';
+
+export interface WorkerNavigateInfo {
+	method?: string;
+	body?: string | null;
+	contentType?: string;
+	target?: string;
+}
+
+export interface WorkerAdSlotInfo {
+	element: VirtualElement;
+	nodeId: number;
+	selector: string;
+	tagName: string;
+	id: string;
+	className: string;
+}
+
+export function detectAdSlotElement(el: VirtualElement): string | null {
+	if (el.hasAttribute('data-ad-slot')) return '[data-ad-slot]';
+	if (el.hasAttribute('data-ad-client')) return '[data-ad-client]';
+	if (el.hasAttribute('data-ad')) return '[data-ad]';
+	if (el.hasAttribute('data-google-query-id')) return '[data-google-query-id]';
+	if (el.localName === 'ins' && el.hasClass('adsbygoogle')) {
+		return 'ins.adsbygoogle';
+	}
+	if (el.hasClass('adsbygoogle')) return '.adsbygoogle';
+	if (el.hasClass('ad-slot')) return '.ad-slot';
+	if (el.hasClass('ad-container')) return '.ad-container';
+	const id = el.id;
+	if (id && /^(?:google_ads_iframe|div-gpt-ad|ad[-_]slot)/i.test(id)) {
+		return `#${id}`;
+	}
+	return null;
+}
+
+export interface WorkerDialogRequest {
+	type: 'alert' | 'confirm' | 'prompt';
+	message: string;
+	defaultValue?: string;
+}
+
+export type WorkerDialogHandler = (
+	req: WorkerDialogRequest,
+) => boolean | string | null | void;
+
+export interface WorkerOpenRequest {
+	url: string;
+	target: string;
+	features: string;
+	noopener: boolean;
+	noreferrer: boolean;
+}
+
+export interface WorkerBinaryFetchResult {
+	status: number;
+	statusText: string;
+	url: string;
+	headers: Record<string, string>;
+	body: Uint8Array;
+}
+
+export type WorkerBinaryFetchFn = (
+	url: string,
+	init?: {
+		method?: string;
+		headers?: Record<string, string>;
+		body?: string | Uint8Array;
+	},
+) => Promise<WorkerBinaryFetchResult>;
+
+export interface WorkerWebSocketBridge {
+	open(wsId: number, url: string, protocols?: string | string[]): void;
+	send(wsId: number, data: string | Uint8Array): void;
+	close(wsId: number, code?: number, reason?: string): void;
+	onEvent(cb: (ev: Record<string, unknown>) => void): () => void;
+}
+
+export interface WorkerDomBridgeOptions {
+	doc: VirtualDocument;
+	styleEngine: ScopedStyleEngine;
+	geometryCache?: LayoutGeometryCache;
+	syncLayout?: (nodeId: number) => VirtualGeometryMetrics | null;
+	mediaBridge?: WorkerMediaBridge;
+	url: string;
+	origin: string;
+	fetchFn?: typeof fetch;
+	binaryFetchFn?: WorkerBinaryFetchFn;
+	wsBridge?: WorkerWebSocketBridge;
+	onNavigate?: (url: string, info?: WorkerNavigateInfo) => void;
+	onUrlChange?: (url: string) => void;
+	onTitleChange?: (title: string) => void;
+	initialCookies?: string;
+	onCookieChange?: (cookieStr: string) => void;
+	onAdSlot?: (slot: WorkerAdSlotInfo) => void;
+	onOpen?: (req: WorkerOpenRequest) => void;
+	onClose?: () => void;
+	onPostMessage?: (data: unknown, targetOrigin: string) => void;
+	onBroadcast?: (channel: string, data: unknown) => void;
+	onDialog?: WorkerDialogHandler;
+	opener?: unknown;
+	parent?: unknown;
+	top?: unknown;
+	frameElement?: VirtualElement | null;
+	getDefaultView?: () => unknown;
+	innerWidth?: number;
+	innerHeight?: number;
+	devicePixelRatio?: number;
+	colorScheme?: 'light' | 'dark';
+	userAgent?: string;
+	language?: string;
+	languages?: readonly string[];
+	platform?: string;
+	hardwareConcurrency?: number;
+	maxTouchPoints?: number;
+}
+
+export interface WorkerDomBridgeHandle {
+	readonly document: VirtualDocument;
+	readonly windowProxy?: unknown;
+	setCurrentScript(script: VirtualElement | null): void;
+	setViewport(width: number, height: number, dpr?: number): void;
+	setUrl(url: string): void;
+	resolveBlobUrl?(url: string): Blob | undefined;
+	dispatchBroadcast(channel: string, data: unknown): void;
+	dispatchMessage(data: unknown, sourceOrigin?: string, source?: unknown): void;
+	handleForwardedEvent?(ev: Record<string, unknown>): boolean;
+	dispose(): void;
+}
+
+export interface CustomElementConstructorLike {
+	new (...args: unknown[]): VirtualElement & {
+		connectedCallback?: () => void;
+		disconnectedCallback?: () => void;
+		attributeChangedCallback?: (
+			name: string,
+			oldValue: string | null,
+			newValue: string | null,
+		) => void;
+	};
+	observedAttributes?: string[];
+}
+
+export interface ResizeObserverEntryLike {
+	readonly target: VirtualElement;
+	readonly contentRect: VirtualDOMRect;
+	readonly borderBoxSize: ReadonlyArray<{
+		readonly inlineSize: number;
+		readonly blockSize: number;
+	}>;
+	readonly contentBoxSize: ReadonlyArray<{
+		readonly inlineSize: number;
+		readonly blockSize: number;
+	}>;
+}
+
+export interface IntersectionObserverInitLike {
+	root?: VirtualElement | VirtualDocument | null;
+	rootMargin?: string;
+	threshold?: number | number[];
+}
+
+export interface IntersectionObserverEntryLike {
+	readonly target: VirtualElement;
+	readonly boundingClientRect: VirtualDOMRect;
+	readonly intersectionRect: VirtualDOMRect;
+	readonly rootBounds: VirtualDOMRect;
+	readonly isIntersecting: boolean;
+	readonly intersectionRatio: number;
+	readonly time: number;
+}
+
+interface HistoryEntry {
+	state: unknown;
+	url: string;
+}
+
+interface BridgeTouchEventInit extends VirtualUIEventInit {
+	touches?: readonly unknown[];
+	targetTouches?: readonly unknown[];
+	changedTouches?: readonly unknown[];
+	altKey?: boolean;
+	metaKey?: boolean;
+	ctrlKey?: boolean;
+	shiftKey?: boolean;
+}
+
+class BridgeTouchEvent extends VirtualUIEvent {
+	readonly touches: readonly unknown[];
+	readonly targetTouches: readonly unknown[];
+	readonly changedTouches: readonly unknown[];
+	readonly altKey: boolean;
+	readonly metaKey: boolean;
+	readonly ctrlKey: boolean;
+	readonly shiftKey: boolean;
+
+	constructor(type: string, init: BridgeTouchEventInit = {}) {
+		super(type, init);
+		this.touches = Object.freeze(init.touches ? init.touches.slice() : []);
+		this.targetTouches = Object.freeze(
+			init.targetTouches ? init.targetTouches.slice() : [],
+		);
+		this.changedTouches = Object.freeze(
+			init.changedTouches ? init.changedTouches.slice() : [],
+		);
+		this.altKey = Boolean(init.altKey);
+		this.metaKey = Boolean(init.metaKey);
+		this.ctrlKey = Boolean(init.ctrlKey);
+		this.shiftKey = Boolean(init.shiftKey);
+	}
+}
+
+interface BridgePageTransitionEventInit extends VirtualEventInit {
+	persisted?: boolean;
+}
+
+class BridgePageTransitionEvent extends VirtualEvent {
+	readonly persisted: boolean;
+
+	constructor(type: string, init: BridgePageTransitionEventInit = {}) {
+		super(type, init);
+		this.persisted = Boolean(init.persisted);
+	}
+}
+
+interface BridgeAnimationEventInit extends VirtualEventInit {
+	animationName?: string;
+	elapsedTime?: number;
+	pseudoElement?: string;
+}
+
+class BridgeAnimationEvent extends VirtualEvent {
+	readonly animationName: string;
+	readonly elapsedTime: number;
+	readonly pseudoElement: string;
+
+	constructor(type: string, init: BridgeAnimationEventInit = {}) {
+		super(type, init);
+		this.animationName =
+			init.animationName !== undefined ? String(init.animationName) : '';
+		this.elapsedTime =
+			init.elapsedTime !== undefined ? Number(init.elapsedTime) : 0;
+		this.pseudoElement =
+			init.pseudoElement !== undefined ? String(init.pseudoElement) : '';
+	}
+}
+
+interface BridgeTransitionEventInit extends VirtualEventInit {
+	propertyName?: string;
+	elapsedTime?: number;
+	pseudoElement?: string;
+}
+
+class BridgeTransitionEvent extends VirtualEvent {
+	readonly propertyName: string;
+	readonly elapsedTime: number;
+	readonly pseudoElement: string;
+
+	constructor(type: string, init: BridgeTransitionEventInit = {}) {
+		super(type, init);
+		this.propertyName =
+			init.propertyName !== undefined ? String(init.propertyName) : '';
+		this.elapsedTime =
+			init.elapsedTime !== undefined ? Number(init.elapsedTime) : 0;
+		this.pseudoElement =
+			init.pseudoElement !== undefined ? String(init.pseudoElement) : '';
+	}
+}
+
+interface BridgeClipboardEventInit extends VirtualEventInit {
+	clipboardData?: unknown | null;
+}
+
+class BridgeClipboardEvent extends VirtualEvent {
+	readonly clipboardData: unknown | null;
+
+	constructor(type: string, init: BridgeClipboardEventInit = {}) {
+		super(type, init);
+		this.clipboardData = init.clipboardData ?? null;
+	}
+}
+
+interface BridgeDragEventInit extends VirtualMouseEventInit {
+	dataTransfer?: unknown | null;
+}
+
+class BridgeDragEvent extends VirtualMouseEvent {
+	readonly dataTransfer: unknown | null;
+
+	constructor(type: string, init: BridgeDragEventInit = {}) {
+		super(type, init);
+		this.dataTransfer = init.dataTransfer ?? null;
+	}
+}
+
+interface BridgeCompositionEventInit extends VirtualUIEventInit {
+	data?: string;
+}
+
+class BridgeCompositionEvent extends VirtualUIEvent {
+	readonly data: string;
+
+	constructor(type: string, init: BridgeCompositionEventInit = {}) {
+		super(type, init);
+		this.data = init.data !== undefined ? String(init.data) : '';
+	}
+}
+
+class BridgeBeforeUnloadEvent extends VirtualEvent {
+	returnValue = '';
+
+	constructor(type = 'beforeunload', init: VirtualEventInit = {}) {
+		super(type, init);
+	}
+}
+
+interface BridgeSecurityPolicyViolationEventInit extends VirtualEventInit {
+	documentURI?: string;
+	referrer?: string;
+	blockedURI?: string;
+	effectiveDirective?: string;
+	violatedDirective?: string;
+	originalPolicy?: string;
+	sourceFile?: string;
+	sample?: string;
+	disposition?: 'enforce' | 'report';
+	statusCode?: number;
+	lineNumber?: number;
+	columnNumber?: number;
+}
+
+class BridgeSecurityPolicyViolationEvent extends VirtualEvent {
+	readonly documentURI: string;
+	readonly referrer: string;
+	readonly blockedURI: string;
+	readonly effectiveDirective: string;
+	readonly violatedDirective: string;
+	readonly originalPolicy: string;
+	readonly sourceFile: string;
+	readonly sample: string;
+	readonly disposition: 'enforce' | 'report';
+	readonly statusCode: number;
+	readonly lineNumber: number;
+	readonly columnNumber: number;
+
+	constructor(type: string, init: BridgeSecurityPolicyViolationEventInit = {}) {
+		super(type, init);
+		this.documentURI =
+			init.documentURI !== undefined ? String(init.documentURI) : '';
+		this.referrer = init.referrer !== undefined ? String(init.referrer) : '';
+		this.blockedURI =
+			init.blockedURI !== undefined ? String(init.blockedURI) : '';
+		this.effectiveDirective =
+			init.effectiveDirective !== undefined
+				? String(init.effectiveDirective)
+				: '';
+		this.violatedDirective =
+			init.violatedDirective !== undefined
+				? String(init.violatedDirective)
+				: '';
+		this.originalPolicy =
+			init.originalPolicy !== undefined ? String(init.originalPolicy) : '';
+		this.sourceFile =
+			init.sourceFile !== undefined ? String(init.sourceFile) : '';
+		this.sample = init.sample !== undefined ? String(init.sample) : '';
+		this.disposition = init.disposition === 'report' ? 'report' : 'enforce';
+		this.statusCode =
+			init.statusCode !== undefined ? Math.trunc(Number(init.statusCode)) : 0;
+		this.lineNumber =
+			init.lineNumber !== undefined ? Math.trunc(Number(init.lineNumber)) : 0;
+		this.columnNumber =
+			init.columnNumber !== undefined
+				? Math.trunc(Number(init.columnNumber))
+				: 0;
+	}
+}
+
+const DEFAULT_USER_AGENT =
+	'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+const WORKER_ONLY_GLOBALS = [
+	'DedicatedWorkerGlobalScope',
+	'WorkerGlobalScope',
+	'SharedWorkerGlobalScope',
+	'ServiceWorkerGlobalScope',
+	'WorkerLocation',
+	'WorkerNavigator',
+	'importScripts',
+] as const;
+
+function hideWorkerGlobals(target: Record<string, unknown>): void {
+	for (let i = 0; i < WORKER_ONLY_GLOBALS.length; i++) {
+		const key = WORKER_ONLY_GLOBALS[i];
+		try {
+			Reflect.deleteProperty(target, key);
+		} catch {
+			// Ignore non-configurable properties.
+		}
+		if (
+			key in target ||
+			Object.getOwnPropertyDescriptor(target, key) !== undefined
+		) {
+			try {
+				Object.defineProperty(target, key, {
+					value: undefined,
+					writable: true,
+					configurable: true,
+					enumerable: false,
+				});
+			} catch {
+				// Ignore unforgeable properties.
+			}
+		}
+	}
+}
+
+function isInternalCallSite(site: CallSiteLike): boolean {
+	return isInternalStackFrame(String(site));
+}
+
+function wrapErrorProtoStack(
+	errorProto: object,
+	getPageUrl: () => string,
+	customStacks: WeakMap<object, unknown>,
+): void {
+	const prevDesc = Object.getOwnPropertyDescriptor(errorProto, 'stack');
+	if (prevDesc && !prevDesc.configurable) return;
+	const origGet = prevDesc?.get;
+	const origSet = prevDesc?.set;
+	try {
+		Object.defineProperty(errorProto, 'stack', {
+			configurable: true,
+			enumerable: false,
+			get(this: unknown) {
+				if (this && typeof this === 'object' && customStacks.has(this)) {
+					return customStacks.get(this);
+				}
+				const raw = origGet ? origGet.call(this) : '';
+				return typeof raw === 'string'
+					? sanitizeGuestStackTrace(raw, getPageUrl)
+					: raw;
+			},
+			set(this: unknown, value: unknown) {
+				if (origSet) {
+					origSet.call(this, value);
+				} else if (this && typeof this === 'object') {
+					customStacks.set(this, value);
+				}
+			},
+		});
+	} catch {
+		// Ignore non-configurable Error.prototype.stack.
+	}
+}
+
+let cachedVmErrorScript: {
+	runInContext(context: Record<string, unknown>): unknown;
+} | null = null;
+let cachedVmGlobalProxyScript: {
+	runInContext(context: Record<string, unknown>): unknown;
+} | null = null;
+
+function getNodeVM(): {
+	isContext(obj: unknown): boolean;
+	Script: new (code: string) => {
+		runInContext(context: Record<string, unknown>): unknown;
+	};
+} | null {
+	try {
+		const proc = (
+			globalThis as {
+				process?: { getBuiltinModule?: (id: string) => unknown };
+			}
+		).process;
+		const vm =
+			proc && typeof proc.getBuiltinModule === 'function'
+				? (proc.getBuiltinModule('node:vm') as
+						| {
+								isContext(obj: unknown): boolean;
+								Script: new (code: string) => {
+									runInContext(context: Record<string, unknown>): unknown;
+								};
+						  }
+						| undefined)
+				: undefined;
+		if (vm && typeof vm.isContext === 'function') {
+			return vm;
+		}
+	} catch {
+		// Fall back when node:vm is unavailable.
+	}
+	return null;
+}
+
+function resolveTargetWindowProxy(target: Record<string, unknown>): unknown {
+	const vm = getNodeVM();
+	if (vm && vm.isContext(target)) {
+		try {
+			if (!cachedVmGlobalProxyScript) {
+				cachedVmGlobalProxyScript = new vm.Script('globalThis');
+			}
+			const proxy = cachedVmGlobalProxyScript.runInContext(target);
+			if (proxy && typeof proxy === 'object') {
+				return proxy;
+			}
+		} catch {
+			// Fall back to target.
+		}
+	}
+	return target;
+}
+
+function resolveTargetErrorCtor(
+	target: Record<string, unknown>,
+): ErrorConstructor | undefined {
+	if (typeof target.Error === 'function') {
+		return target.Error as ErrorConstructor;
+	}
+	const vm = getNodeVM();
+	if (vm && vm.isContext(target)) {
+		try {
+			if (!cachedVmErrorScript) {
+				cachedVmErrorScript = new vm.Script('Error');
+			}
+			const vmErr = cachedVmErrorScript.runInContext(target);
+			if (typeof vmErr === 'function') {
+				return vmErr as ErrorConstructor;
+			}
+		} catch {
+			// Fall back to target.Error when node:vm is unavailable.
+		}
+	}
+	return undefined;
+}
+
+function installGuestStackSanitizer(
+	target: Record<string, unknown>,
+	getPageUrl: () => string,
+): boolean {
+	const customStacks = new WeakMap<object, unknown>();
+	const targetError = resolveTargetErrorCtor(target) as
+		| (ErrorConstructor & {
+				prepareStackTrace?: (err: Error, sites: CallSiteLike[]) => unknown;
+		  })
+		| undefined;
+
+	if (targetError && targetError !== Error) {
+		// Isolated realm Error (vm or iframe): safe to configure Error.prepareStackTrace
+		// and Error.prototype.stack directly without affecting host Node Error.
+		let userPrepare:
+			((err: Error, sites: CallSiteLike[]) => unknown) | undefined;
+		const wrappedPrepare = (err: Error, sites: CallSiteLike[]): unknown => {
+			if (typeof userPrepare === 'function') {
+				const filtered: CallSiteLike[] = [];
+				for (let i = 0; i < sites.length; i++) {
+					if (!isInternalCallSite(sites[i])) {
+						filtered.push(sites[i]);
+					}
+				}
+				return userPrepare(err, filtered);
+			}
+			return formatGuestCallSites(err, sites, getPageUrl);
+		};
+		try {
+			Object.defineProperty(targetError, 'prepareStackTrace', {
+				configurable: true,
+				enumerable: false,
+				get() {
+					return wrappedPrepare;
+				},
+				set(fn: unknown) {
+					userPrepare =
+						typeof fn === 'function'
+							? (fn as (err: Error, sites: CallSiteLike[]) => unknown)
+							: undefined;
+				},
+			});
+		} catch {
+			// Ignore if non-configurable.
+		}
+		if (targetError.prototype) {
+			wrapErrorProtoStack(targetError.prototype, getPageUrl, customStacks);
+		}
+		return false;
+	}
+
+	// Shared host Error (compartment mode): NEVER mutate host globalThis.Error!
+	// Wrap Error constructors on `target` and register a scoped sanitizer for
+	// synchronous compartment evaluation.
+	registerCompartmentStackSanitizer(target, (raw) =>
+		sanitizeGuestStackTrace(raw, getPageUrl),
+	);
+
+	const wrapGuestErrorInstance = (err: object): void => {
+		const origDesc = Object.getOwnPropertyDescriptor(err, 'stack');
+		if (origDesc && !origDesc.configurable) return;
+		const origGet = origDesc?.get;
+		const origSet = origDesc?.set;
+		try {
+			Object.defineProperty(err, 'stack', {
+				configurable: true,
+				enumerable: false,
+				get() {
+					if (customStacks.has(err)) {
+						return customStacks.get(err);
+					}
+					const raw = origGet ? origGet.call(err) : '';
+					return typeof raw === 'string'
+						? sanitizeGuestStackTrace(raw, getPageUrl)
+						: raw;
+				},
+				set(value: unknown) {
+					if (origSet) {
+						origSet.call(err, value);
+					}
+					customStacks.set(err, value);
+				},
+			});
+		} catch {
+			// Ignore if instance stack cannot be wrapped.
+		}
+	};
+
+	type ErrorCtorWithV8 = ErrorConstructor & {
+		captureStackTrace?: (target: object, ctor?: unknown) => void;
+	};
+	const errorCtors: Array<[string, ErrorCtorWithV8]> = [
+		['Error', Error as ErrorCtorWithV8],
+		['TypeError', TypeError as ErrorCtorWithV8],
+		['RangeError', RangeError as ErrorCtorWithV8],
+		['ReferenceError', ReferenceError as ErrorCtorWithV8],
+		['SyntaxError', SyntaxError as ErrorCtorWithV8],
+		['URIError', URIError as ErrorCtorWithV8],
+		['EvalError', EvalError as ErrorCtorWithV8],
+	];
+
+	let guestErrorCtor: ErrorConstructor | null = null;
+	for (const [name, BaseCtor] of errorCtors) {
+		const guestProto = Object.create(BaseCtor.prototype) as object;
+		wrapErrorProtoStack(guestProto, getPageUrl, customStacks);
+
+		const GuestCtor = function (this: unknown, ...args: unknown[]): Error {
+			const invokedWithNew = new.target !== undefined;
+			const targetCtor =
+				invokedWithNew && new.target !== GuestCtor ? new.target : BaseCtor;
+			const err = Reflect.construct(BaseCtor, args, targetCtor) as Error;
+			try {
+				const proto =
+					invokedWithNew && new.target !== GuestCtor
+						? (new.target as { prototype?: object }).prototype
+						: guestProto;
+				if (proto && typeof proto === 'object') {
+					Object.setPrototypeOf(err, proto);
+				}
+			} catch {
+				// Ignore prototype assignment errors.
+			}
+			if (typeof BaseCtor.captureStackTrace === 'function') {
+				BaseCtor.captureStackTrace(
+					err,
+					invokedWithNew ? new.target : GuestCtor,
+				);
+			}
+			wrapGuestErrorInstance(err);
+			return err;
+		} as unknown as ErrorConstructor;
+
+		Object.defineProperty(GuestCtor, 'prototype', {
+			value: guestProto,
+			writable: false,
+			enumerable: false,
+			configurable: false,
+		});
+		Object.defineProperty(guestProto, 'constructor', {
+			value: GuestCtor,
+			writable: true,
+			enumerable: false,
+			configurable: true,
+		});
+		Object.defineProperty(GuestCtor, Symbol.hasInstance, {
+			value(inst: unknown): boolean {
+				if (this !== GuestCtor) {
+					return (
+						inst !== null &&
+						typeof inst === 'object' &&
+						Object.prototype.isPrototypeOf.call(
+							(this as { prototype: object }).prototype,
+							inst,
+						)
+					);
+				}
+				return (
+					inst instanceof BaseCtor ||
+					(inst !== null &&
+						typeof inst === 'object' &&
+						Object.prototype.isPrototypeOf.call(guestProto, inst))
+				);
+			},
+			writable: false,
+			enumerable: false,
+			configurable: true,
+		});
+		if (name === 'Error') {
+			guestErrorCtor = GuestCtor;
+			let guestPrepare: unknown;
+			Object.defineProperty(GuestCtor, 'prepareStackTrace', {
+				configurable: true,
+				enumerable: false,
+				get() {
+					return guestPrepare;
+				},
+				set(v: unknown) {
+					guestPrepare = v;
+				},
+			});
+			Object.defineProperty(GuestCtor, 'captureStackTrace', {
+				configurable: true,
+				enumerable: false,
+				writable: true,
+				value(obj: object, ctor?: (...args: unknown[]) => unknown) {
+					if (typeof BaseCtor.captureStackTrace === 'function') {
+						BaseCtor.captureStackTrace(obj, ctor ?? GuestCtor);
+					}
+					wrapGuestErrorInstance(obj);
+				},
+			});
+		}
+		markNative(GuestCtor, name, 1);
+		defineGlobal(target, name, GuestCtor);
+	}
+	void guestErrorCtor;
+	return true;
+}
+
+const BASE64_CHARS =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function fallbackBtoa(input: string): string {
+	const str = String(input);
+	let out = '';
+	for (let i = 0; i < str.length; i += 3) {
+		const a = str.charCodeAt(i);
+		const b = i + 1 < str.length ? str.charCodeAt(i + 1) : 0;
+		const c = i + 2 < str.length ? str.charCodeAt(i + 2) : 0;
+		if (a > 0xff || b > 0xff || c > 0xff) {
+			throw createBridgeDOMException(
+				'The string to be encoded contains characters outside of the Latin1 range.',
+				'InvalidCharacterError',
+			);
+		}
+		const n = (a << 16) | (b << 8) | c;
+		out += BASE64_CHARS[(n >> 18) & 63];
+		out += BASE64_CHARS[(n >> 12) & 63];
+		out += i + 1 < str.length ? BASE64_CHARS[(n >> 6) & 63] : '=';
+		out += i + 2 < str.length ? BASE64_CHARS[n & 63] : '=';
+	}
+	return out;
+}
+
+function fallbackAtob(input: string): string {
+	const cleaned = String(input).replace(/[\t\n\f\r ]+/g, '');
+	if (cleaned.length % 4 === 1) {
+		throw createBridgeDOMException(
+			'The string to be decoded is not correctly encoded.',
+			'InvalidCharacterError',
+		);
+	}
+	const padded = cleaned.replace(/=+$/, '');
+	let out = '';
+	let buffer = 0;
+	let bits = 0;
+	for (let i = 0; i < padded.length; i++) {
+		const idx = BASE64_CHARS.indexOf(padded[i]);
+		if (idx < 0) {
+			throw createBridgeDOMException(
+				'The string to be decoded is not correctly encoded.',
+				'InvalidCharacterError',
+			);
+		}
+		buffer = (buffer << 6) | idx;
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			out += String.fromCharCode((buffer >> bits) & 0xff);
+		}
+	}
+	return out;
+}
+
+function createBridgeDOMException(message: string, name: string): Error {
+	if (typeof DOMException === 'function') {
+		return new DOMException(message, name);
+	}
+	const err = new Error(message);
+	err.name = name;
+	return err;
+}
+
+function safeClone<T>(value: T): T {
+	if (value === null || value === undefined || typeof value !== 'object') {
+		return value;
+	}
+	if (typeof structuredClone === 'function') {
+		try {
+			return structuredClone(value);
+		} catch {
+			// Fall back to plain recursive clone for non-transferable host objects.
+		}
+	}
+	if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
+	if (Array.isArray(value)) {
+		return value.map((item) => safeClone(item)) as unknown as T;
+	}
+	const out: Record<string, unknown> = {};
+	for (const key of Object.keys(value as Record<string, unknown>)) {
+		out[key] = safeClone((value as Record<string, unknown>)[key]);
+	}
+	return out as T;
+}
+
+function defineGlobal(
+	target: Record<string, unknown>,
+	key: string,
+	value: unknown,
+): void {
+	try {
+		Object.defineProperty(target, key, {
+			value,
+			writable: true,
+			configurable: true,
+			enumerable: true,
+		});
+	} catch {
+		try {
+			target[key] = value;
+		} catch {
+			// Skip unforgeable properties (e.g. iframe Window.location/document).
+		}
+	}
+}
+
+function defineAccessor(
+	target: Record<string, unknown>,
+	key: string,
+	get: () => unknown,
+	set?: (value: unknown) => void,
+): void {
+	const markedGet = markNative(get, `get ${key}`, 0);
+	const markedSet = set ? markNative(set, `set ${key}`, 1) : undefined;
+	try {
+		Object.defineProperty(target, key, {
+			get: markedGet,
+			set: markedSet,
+			configurable: true,
+			enumerable: true,
+		});
+	} catch {
+		// Skip unforgeable properties.
+	}
+}
+
+function camelToKebab(name: string): string {
+	if (name.startsWith('--')) return name;
+	return name.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+}
+
+function parseUrlSafe(raw: string, base?: string): URL {
+	try {
+		return base ? new URL(raw, base) : new URL(raw);
+	} catch {
+		return new URL('about:blank');
+	}
+}
+
+function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
+	const obj = computed.toObject();
+	const keys = Object.keys(obj);
+	const base: Record<string, unknown> = {
+		get length() {
+			return keys.length;
+		},
+		get cssText() {
+			return keys.map((k) => `${k}: ${obj[k]};`).join(' ');
+		},
+		getPropertyValue(property: string): string {
+			return computed.getPropertyValue(String(property));
+		},
+		getPropertyPriority(_property: string): string {
+			return '';
+		},
+		item(index: number): string {
+			return keys[index] ?? '';
+		},
+		setProperty(): void {
+			throw createBridgeDOMException(
+				'Computed styles are read-only.',
+				'NoModificationAllowedError',
+			);
+		},
+		removeProperty(): string {
+			throw createBridgeDOMException(
+				'Computed styles are read-only.',
+				'NoModificationAllowedError',
+			);
+		},
+		[Symbol.iterator](): IterableIterator<string> {
+			return keys[Symbol.iterator]();
+		},
+	};
+	markNativeObject(base, 'CSSStyleDeclaration');
+
+	return new Proxy(base, {
+		get(t, prop, receiver) {
+			if (prop in t) {
+				return Reflect.get(t, prop, receiver);
+			}
+			if (typeof prop === 'string') {
+				const idx = Number(prop);
+				if (Number.isInteger(idx) && idx >= 0 && idx < keys.length) {
+					return keys[idx];
+				}
+				return computed.getPropertyValue(camelToKebab(prop));
+			}
+			return undefined;
+		},
+	});
+}
+
+function evaluateMediaString(
+	query: string,
+	width: number,
+	height: number,
+	colorScheme: 'light' | 'dark',
+): boolean {
+	const parts = query.split(',');
+	for (const rawPart of parts) {
+		const part = rawPart.trim().toLowerCase();
+		if (!part || part === 'all') return true;
+		const negated = part.startsWith('not ');
+		const body = negated ? part.slice(4).trim() : part.replace(/^only\s+/, '');
+		const clauses = body.split(/\s+and\s+/);
+		let ok = true;
+		for (const rawClause of clauses) {
+			const c = rawClause.trim();
+			if (!c || c === 'all' || c === 'screen') continue;
+			if (c === 'print') {
+				ok = false;
+				continue;
+			}
+			const feat = /^\(\s*([a-z-]+)\s*:\s*([^)]+)\s*\)$/.exec(c);
+			if (!feat) continue;
+			const name = feat[1];
+			const val = feat[2].trim();
+			if (name === 'min-width') {
+				const px = Number.parseFloat(val);
+				if (Number.isFinite(px) && width < px) ok = false;
+			} else if (name === 'max-width') {
+				const px = Number.parseFloat(val);
+				if (Number.isFinite(px) && width > px) ok = false;
+			} else if (name === 'min-height') {
+				const px = Number.parseFloat(val);
+				if (Number.isFinite(px) && height < px) ok = false;
+			} else if (name === 'max-height') {
+				const px = Number.parseFloat(val);
+				if (Number.isFinite(px) && height > px) ok = false;
+			} else if (name === 'prefers-color-scheme') {
+				if (val !== colorScheme) ok = false;
+			} else if (name === 'orientation') {
+				const actual = width >= height ? 'landscape' : 'portrait';
+				if (val !== actual) ok = false;
+			}
+		}
+		if (negated ? !ok : ok) return true;
+	}
+	return false;
+}
+
+function makeEmptyRect(): VirtualDOMRect {
+	return {
+		x: 0,
+		y: 0,
+		width: 0,
+		height: 0,
+		top: 0,
+		right: 0,
+		bottom: 0,
+		left: 0,
+	};
+}
+
+function makeViewportRect(width: number, height: number): VirtualDOMRect {
+	return {
+		x: 0,
+		y: 0,
+		width,
+		height,
+		top: 0,
+		right: width,
+		bottom: height,
+		left: 0,
+	};
+}
+
+function intersectRects(a: VirtualDOMRect, b: VirtualDOMRect): VirtualDOMRect {
+	const left = Math.max(a.left, b.left);
+	const top = Math.max(a.top, b.top);
+	const right = Math.min(a.right, b.right);
+	const bottom = Math.min(a.bottom, b.bottom);
+	const width = Math.max(0, right - left);
+	const height = Math.max(0, bottom - top);
+	if (width === 0 || height === 0) return makeEmptyRect();
+	return { x: left, y: top, width, height, top, right, bottom, left };
+}
+
+function createMessageEvent(
+	type: string,
+	data: unknown,
+	origin: string,
+	source: unknown = null,
+): VirtualMessageEvent {
+	return new VirtualMessageEvent(type, {
+		bubbles: false,
+		cancelable: false,
+		data,
+		origin,
+		source,
+		lastEventId: '',
+		ports: [],
+	});
+}
+
+function parseCookieAssignment(
+	cookieMap: Map<string, string>,
+	raw: string,
+): void {
+	const parts = String(raw).split(';');
+	const pair = parts[0]?.trim();
+	if (!pair) return;
+	const eq = pair.indexOf('=');
+	if (eq <= 0) return;
+	const name = pair.slice(0, eq).trim();
+	const value = pair.slice(eq + 1).trim();
+	if (!name) return;
+
+	let expired = false;
+	for (let i = 1; i < parts.length; i++) {
+		const attr = parts[i].trim();
+		const attrEq = attr.indexOf('=');
+		const attrName = (attrEq >= 0 ? attr.slice(0, attrEq) : attr)
+			.trim()
+			.toLowerCase();
+		const attrVal = attrEq >= 0 ? attr.slice(attrEq + 1).trim() : '';
+		if (attrName === 'max-age') {
+			const secs = Number(attrVal);
+			if (Number.isFinite(secs) && secs <= 0) expired = true;
+		} else if (attrName === 'expires') {
+			const ts = Date.parse(attrVal);
+			if (Number.isFinite(ts) && ts <= Date.now()) expired = true;
+		}
+	}
+
+	if (expired) {
+		cookieMap.delete(name);
+	} else {
+		cookieMap.set(name, value);
+	}
+}
+
+function serializeCookieMap(cookieMap: Map<string, string>): string {
+	const entries: string[] = [];
+	for (const [k, v] of cookieMap) {
+		entries.push(`${k}=${v}`);
+	}
+	return entries.join('; ');
+}
+
+function createFallbackCrypto(): {
+	getRandomValues<T extends ArrayBufferView>(typedArray: T): T;
+	randomUUID(): string;
+	subtle: SubtleCrypto | undefined;
+} {
+	const hostCrypto =
+		typeof globalThis.crypto !== 'undefined' ? globalThis.crypto : undefined;
+
+	const getRandomValues = <T extends ArrayBufferView>(typedArray: T): T => {
+		if (!ArrayBuffer.isView(typedArray)) {
+			throw new TypeError(
+				'crypto.getRandomValues requires an ArrayBufferView argument',
+			);
+		}
+		if (hostCrypto && typeof hostCrypto.getRandomValues === 'function') {
+			return hostCrypto.getRandomValues(typedArray);
+		}
+		const bytes = new Uint8Array(
+			typedArray.buffer,
+			typedArray.byteOffset,
+			typedArray.byteLength,
+		);
+		for (let i = 0; i < bytes.length; i++) {
+			bytes[i] = Math.floor(Math.random() * 256);
+		}
+		return typedArray;
+	};
+
+	const randomUUID = (): string => {
+		if (hostCrypto && typeof hostCrypto.randomUUID === 'function') {
+			return hostCrypto.randomUUID();
+		}
+		const bytes = getRandomValues(new Uint8Array(16));
+		bytes[6] = (bytes[6] & 0x0f) | 0x40;
+		bytes[8] = (bytes[8] & 0x3f) | 0x80;
+		const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0'));
+		return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10, 16).join('')}`;
+	};
+
+	return {
+		getRandomValues,
+		randomUUID,
+		subtle: hostCrypto?.subtle,
+	};
+}
+
+function populateFormDataFromVirtualForm(
+	fd: FormData,
+	form: VirtualElement,
+	submitter?: unknown,
+): void {
+	const subEl = submitter instanceof VirtualElement ? submitter : null;
+	for (const [name, value] of collectFormEntries(form, subEl)) {
+		fd.append(name, value);
+	}
+}
+
+function createBridgeFormDataCtor(): typeof FormData | null {
+	const NativeFormData =
+		typeof globalThis.FormData === 'function' ? globalThis.FormData : null;
+	if (!NativeFormData) return null;
+
+	class BridgeFormData extends NativeFormData {
+		constructor(form?: unknown, submitter?: unknown) {
+			if (form instanceof VirtualElement) {
+				super();
+				if (form.localName !== 'form') {
+					throw new TypeError(
+						"Failed to construct 'FormData': parameter 1 is not of type 'HTMLFormElement'.",
+					);
+				}
+				populateFormDataFromVirtualForm(this, form, submitter);
+			} else if (form === undefined) {
+				super();
+			} else {
+				super(form as HTMLFormElement);
+			}
+		}
+	}
+
+	return BridgeFormData as unknown as typeof FormData;
+}
+
+const TRUSTED_TYPE_TOKEN = Symbol('stomp.trustedTypeToken');
+
+class BridgeTrustedHTML {
+	private readonly _value: string;
+
+	constructor(token: symbol, value = '') {
+		if (token !== TRUSTED_TYPE_TOKEN) {
+			throw new TypeError('Illegal constructor');
+		}
+		this._value = String(value);
+	}
+
+	toString(): string {
+		return this._value;
+	}
+
+	toJSON(): string {
+		return this._value;
+	}
+}
+
+class BridgeTrustedScript {
+	private readonly _value: string;
+
+	constructor(token: symbol, value = '') {
+		if (token !== TRUSTED_TYPE_TOKEN) {
+			throw new TypeError('Illegal constructor');
+		}
+		this._value = String(value);
+	}
+
+	toString(): string {
+		return this._value;
+	}
+
+	toJSON(): string {
+		return this._value;
+	}
+}
+
+class BridgeTrustedScriptURL {
+	private readonly _value: string;
+
+	constructor(token: symbol, value = '') {
+		if (token !== TRUSTED_TYPE_TOKEN) {
+			throw new TypeError('Illegal constructor');
+		}
+		this._value = String(value);
+	}
+
+	toString(): string {
+		return this._value;
+	}
+
+	toJSON(): string {
+		return this._value;
+	}
+}
+
+interface TrustedTypePolicyOptionsLike {
+	createHTML?: (input: string, ...args: unknown[]) => string;
+	createScript?: (input: string, ...args: unknown[]) => string;
+	createScriptURL?: (input: string, ...args: unknown[]) => string;
+}
+
+class BridgeTrustedTypePolicy {
+	readonly name: string;
+	private readonly _options: TrustedTypePolicyOptionsLike;
+
+	constructor(
+		token: symbol,
+		name: string,
+		options: TrustedTypePolicyOptionsLike = {},
+	) {
+		if (token !== TRUSTED_TYPE_TOKEN) {
+			throw new TypeError('Illegal constructor');
+		}
+		this.name = String(name);
+		this._options = options;
+	}
+
+	createHTML(input: string, ...args: unknown[]): BridgeTrustedHTML {
+		if (typeof this._options.createHTML !== 'function') {
+			throw new TypeError(
+				`Policy '${this.name}' does not define 'createHTML'.`,
+			);
+		}
+		const val = this._options.createHTML(String(input), ...args);
+		return new BridgeTrustedHTML(TRUSTED_TYPE_TOKEN, String(val));
+	}
+
+	createScript(input: string, ...args: unknown[]): BridgeTrustedScript {
+		if (typeof this._options.createScript !== 'function') {
+			throw new TypeError(
+				`Policy '${this.name}' does not define 'createScript'.`,
+			);
+		}
+		const val = this._options.createScript(String(input), ...args);
+		return new BridgeTrustedScript(TRUSTED_TYPE_TOKEN, String(val));
+	}
+
+	createScriptURL(input: string, ...args: unknown[]): BridgeTrustedScriptURL {
+		if (typeof this._options.createScriptURL !== 'function') {
+			throw new TypeError(
+				`Policy '${this.name}' does not define 'createScriptURL'.`,
+			);
+		}
+		const val = this._options.createScriptURL(String(input), ...args);
+		return new BridgeTrustedScriptURL(TRUSTED_TYPE_TOKEN, String(val));
+	}
+}
+
+class BridgeTrustedTypePolicyFactory {
+	readonly emptyHTML: BridgeTrustedHTML = new BridgeTrustedHTML(
+		TRUSTED_TYPE_TOKEN,
+		'',
+	);
+	readonly emptyScript: BridgeTrustedScript = new BridgeTrustedScript(
+		TRUSTED_TYPE_TOKEN,
+		'',
+	);
+	private _defaultPolicy: BridgeTrustedTypePolicy | null = null;
+
+	get defaultPolicy(): BridgeTrustedTypePolicy | null {
+		return this._defaultPolicy;
+	}
+
+	createPolicy(
+		policyName: string,
+		policyOptions: TrustedTypePolicyOptionsLike = {},
+	): BridgeTrustedTypePolicy {
+		const name = String(policyName);
+		if (name === 'default' && this._defaultPolicy !== null) {
+			throw new TypeError("Policy with name 'default' already exists.");
+		}
+		const policy = new BridgeTrustedTypePolicy(
+			TRUSTED_TYPE_TOKEN,
+			name,
+			policyOptions ?? {},
+		);
+		if (name === 'default') {
+			this._defaultPolicy = policy;
+		}
+		return policy;
+	}
+
+	isHTML(value: unknown): value is BridgeTrustedHTML {
+		return value instanceof BridgeTrustedHTML;
+	}
+
+	isScript(value: unknown): value is BridgeTrustedScript {
+		return value instanceof BridgeTrustedScript;
+	}
+
+	isScriptURL(value: unknown): value is BridgeTrustedScriptURL {
+		return value instanceof BridgeTrustedScriptURL;
+	}
+
+	getAttributeType(
+		tagName: string,
+		attribute: string,
+		_elementNS?: string | null,
+		_attrNS?: string | null,
+	): string | null {
+		const tag = String(tagName).toLowerCase();
+		const attr = String(attribute).toLowerCase();
+		if (attr.startsWith('on')) return 'TrustedScript';
+		if (tag === 'script' && attr === 'src') return 'TrustedScriptURL';
+		if (tag === 'iframe' && attr === 'srcdoc') return 'TrustedHTML';
+		if (tag === 'embed' && attr === 'src') return 'TrustedScriptURL';
+		if (tag === 'object' && (attr === 'data' || attr === 'codebase')) {
+			return 'TrustedScriptURL';
+		}
+		return null;
+	}
+
+	getPropertyType(
+		tagName: string,
+		property: string,
+		_elementNS?: string | null,
+	): string | null {
+		const tag = String(tagName).toLowerCase();
+		const prop = String(property);
+		if (prop.startsWith('on')) return 'TrustedScript';
+		if (prop === 'innerHTML' || prop === 'outerHTML') return 'TrustedHTML';
+		if (tag === 'iframe' && prop === 'srcdoc') return 'TrustedHTML';
+		if (tag === 'script' && prop === 'src') return 'TrustedScriptURL';
+		if (
+			tag === 'script' &&
+			(prop === 'text' || prop === 'textContent' || prop === 'innerText')
+		) {
+			return 'TrustedScript';
+		}
+		if (tag === 'embed' && prop === 'src') return 'TrustedScriptURL';
+		if (tag === 'object' && (prop === 'data' || prop === 'codeBase')) {
+			return 'TrustedScriptURL';
+		}
+		return null;
+	}
+}
+
+class BridgeStyleSheet {
+	disabled = false;
+	readonly href: string | null = null;
+	readonly media: VirtualMediaList = new VirtualMediaList();
+	readonly ownerNode: VirtualElement | null = null;
+	readonly parentStyleSheet: BridgeStyleSheet | null = null;
+	readonly title: string | null = null;
+	readonly type: string = 'text/css';
+
+	static [Symbol.hasInstance](instance: unknown): boolean {
+		if (this === BridgeStyleSheet) {
+			return (
+				instance instanceof VirtualCSSStyleSheet ||
+				Function.prototype[Symbol.hasInstance].call(this, instance)
+			);
+		}
+		return Function.prototype[Symbol.hasInstance].call(this, instance);
+	}
+}
+
+class BridgeStyleSheetList {
+	private readonly _sheets: BridgeStyleSheet[];
+
+	constructor(sheets: BridgeStyleSheet[] = []) {
+		this._sheets = sheets;
+	}
+
+	get length(): number {
+		return this._sheets.length;
+	}
+
+	item(index: number): BridgeStyleSheet | null {
+		const idx = Math.trunc(Number(index));
+		return idx >= 0 && idx < this._sheets.length ? this._sheets[idx] : null;
+	}
+
+	*[Symbol.iterator](): IterableIterator<BridgeStyleSheet> {
+		for (const s of this._sheets) {
+			yield s;
+		}
+	}
+}
+
+class BridgeCSSKeyframeRule extends VirtualCSSRule {
+	readonly type = VirtualCSSRule.KEYFRAME_RULE;
+	keyText: string;
+	readonly style: VirtualCSSStyleDeclaration;
+
+	constructor(keyText = '0%', styleText = '') {
+		super();
+		this.keyText = String(keyText);
+		this.style = new VirtualCSSStyleDeclaration(this, styleText);
+	}
+
+	get cssText(): string {
+		const body = this.style.cssText;
+		return body ? `${this.keyText} { ${body} }` : `${this.keyText} {}`;
+	}
+}
+
+class BridgeCSSKeyframesRule extends VirtualCSSRule {
+	readonly type = VirtualCSSRule.KEYFRAMES_RULE;
+	name: string;
+	readonly cssRules: BridgeCSSKeyframeRule[] = [];
+
+	constructor(name = '') {
+		super();
+		this.name = String(name);
+	}
+
+	get cssText(): string {
+		const rules = this.cssRules.map((r) => r.cssText).join(' ');
+		return rules
+			? `@keyframes ${this.name} { ${rules} }`
+			: `@keyframes ${this.name} {}`;
+	}
+
+	appendRule(rule: string): void {
+		const match = /^\s*([^{]+)\{([\s\S]*)\}\s*$/.exec(String(rule));
+		if (!match) return;
+		const kf = new BridgeCSSKeyframeRule(match[1].trim(), match[2].trim());
+		kf.parentRule = this;
+		kf.parentStyleSheet = this.parentStyleSheet;
+		this.cssRules.push(kf);
+	}
+
+	deleteRule(select: string): void {
+		const target = String(select).trim();
+		for (let i = this.cssRules.length - 1; i >= 0; i--) {
+			if (this.cssRules[i].keyText === target) {
+				this.cssRules.splice(i, 1);
+				return;
+			}
+		}
+	}
+
+	findRule(select: string): BridgeCSSKeyframeRule | null {
+		const target = String(select).trim();
+		for (let i = this.cssRules.length - 1; i >= 0; i--) {
+			if (this.cssRules[i].keyText === target) {
+				return this.cssRules[i];
+			}
+		}
+		return null;
+	}
+}
+
+class BridgePerformanceEntry {
+	readonly name: string;
+	readonly entryType: string;
+	readonly startTime: number;
+	readonly duration: number;
+
+	constructor(name = '', entryType = '', startTime = 0, duration = 0) {
+		this.name = String(name);
+		this.entryType = String(entryType);
+		this.startTime = Number(startTime);
+		this.duration = Number(duration);
+	}
+
+	toJSON(): Record<string, unknown> {
+		return {
+			name: this.name,
+			entryType: this.entryType,
+			startTime: this.startTime,
+			duration: this.duration,
+		};
+	}
+}
+
+class BridgePerformanceMark extends BridgePerformanceEntry {
+	readonly detail: unknown;
+
+	constructor(
+		name: string,
+		markOptions?: { startTime?: number; detail?: unknown },
+	) {
+		const start =
+			markOptions && typeof markOptions.startTime === 'number'
+				? markOptions.startTime
+				: 0;
+		super(name, 'mark', start, 0);
+		this.detail = markOptions?.detail ?? null;
+	}
+
+	override toJSON(): Record<string, unknown> {
+		return {
+			...super.toJSON(),
+			detail: this.detail,
+		};
+	}
+}
+
+class BridgePerformanceMeasure extends BridgePerformanceEntry {
+	readonly detail: unknown;
+
+	constructor(
+		name: string,
+		startTime = 0,
+		duration = 0,
+		detail: unknown = null,
+	) {
+		super(name, 'measure', startTime, duration);
+		this.detail = detail;
+	}
+
+	override toJSON(): Record<string, unknown> {
+		return {
+			...super.toJSON(),
+			detail: this.detail,
+		};
+	}
+}
+
+class BridgePerformanceResourceTiming extends BridgePerformanceEntry {
+	readonly initiatorType: string = 'other';
+	readonly nextHopProtocol: string = 'h2';
+	readonly workerStart: number = 0;
+	readonly redirectStart: number = 0;
+	readonly redirectEnd: number = 0;
+	readonly fetchStart: number = 0;
+	readonly domainLookupStart: number = 0;
+	readonly domainLookupEnd: number = 0;
+	readonly connectStart: number = 0;
+	readonly connectEnd: number = 0;
+	readonly secureConnectionStart: number = 0;
+	readonly requestStart: number = 0;
+	readonly responseStart: number = 0;
+	readonly responseEnd: number = 0;
+	readonly transferSize: number = 0;
+	readonly encodedBodySize: number = 0;
+	readonly decodedBodySize: number = 0;
+
+	constructor(
+		name = '',
+		entryType = 'resource',
+		startTime = 0,
+		duration = 0,
+		initiatorType = 'other',
+	) {
+		super(name, entryType, startTime, duration);
+		this.initiatorType = initiatorType;
+	}
+
+	override toJSON(): Record<string, unknown> {
+		return {
+			...super.toJSON(),
+			initiatorType: this.initiatorType,
+			nextHopProtocol: this.nextHopProtocol,
+			workerStart: this.workerStart,
+			redirectStart: this.redirectStart,
+			redirectEnd: this.redirectEnd,
+			fetchStart: this.fetchStart,
+			domainLookupStart: this.domainLookupStart,
+			domainLookupEnd: this.domainLookupEnd,
+			connectStart: this.connectStart,
+			connectEnd: this.connectEnd,
+			secureConnectionStart: this.secureConnectionStart,
+			requestStart: this.requestStart,
+			responseStart: this.responseStart,
+			responseEnd: this.responseEnd,
+			transferSize: this.transferSize,
+			encodedBodySize: this.encodedBodySize,
+			decodedBodySize: this.decodedBodySize,
+		};
+	}
+}
+
+class BridgePerformanceNavigationTiming extends BridgePerformanceResourceTiming {
+	readonly type: 'navigate' | 'reload' | 'back_forward' | 'prerender' =
+		'navigate';
+	readonly redirectCount: number = 0;
+	readonly unloadEventStart: number = 0;
+	readonly unloadEventEnd: number = 0;
+	readonly domInteractive: number = 0;
+	readonly domContentLoadedEventStart: number = 0;
+	readonly domContentLoadedEventEnd: number = 0;
+	readonly domComplete: number = 0;
+	readonly loadEventStart: number = 0;
+	readonly loadEventEnd: number = 0;
+
+	constructor(name = '') {
+		super(name, 'navigation', 0, 0, 'navigation');
+	}
+
+	override toJSON(): Record<string, unknown> {
+		return {
+			...super.toJSON(),
+			type: this.type,
+			redirectCount: this.redirectCount,
+			unloadEventStart: this.unloadEventStart,
+			unloadEventEnd: this.unloadEventEnd,
+			domInteractive: this.domInteractive,
+			domContentLoadedEventStart: this.domContentLoadedEventStart,
+			domContentLoadedEventEnd: this.domContentLoadedEventEnd,
+			domComplete: this.domComplete,
+			loadEventStart: this.loadEventStart,
+			loadEventEnd: this.loadEventEnd,
+		};
+	}
+}
+
+class BridgeScreenOrientation extends VirtualEventTarget {
+	private readonly _getType: () => string;
+	readonly angle: number = 0;
+	onchange: ((ev: VirtualEvent) => void) | null = null;
+
+	constructor(getType: () => string = () => 'landscape-primary') {
+		super();
+		this._getType = getType;
+	}
+
+	get type(): string {
+		return this._getType();
+	}
+
+	async lock(_orientation: string): Promise<void> {}
+
+	unlock(): void {}
+}
+
+class BridgeStorage {
+	private readonly _map = new Map<string, string>();
+
+	get length(): number {
+		return this._map.size;
+	}
+
+	key(index: number): string | null {
+		const idx = Math.trunc(Number(index));
+		if (idx < 0 || idx >= this._map.size) return null;
+		let i = 0;
+		for (const k of this._map.keys()) {
+			if (i === idx) return k;
+			i++;
+		}
+		return null;
+	}
+
+	getItem(key: string): string | null {
+		const k = String(key);
+		return this._map.has(k) ? this._map.get(k)! : null;
+	}
+
+	setItem(key: string, value: string): void {
+		this._map.set(String(key), String(value));
+	}
+
+	removeItem(key: string): void {
+		this._map.delete(String(key));
+	}
+
+	clear(): void {
+		this._map.clear();
+	}
+}
+
+class BridgeBarProp {
+	readonly visible: boolean;
+
+	constructor(visible = true) {
+		this.visible = Boolean(visible);
+	}
+}
+
+class BridgeExternal {
+	AddSearchProvider(): void {}
+	IsSearchProviderInstalled(): number {
+		return 0;
+	}
+}
+
+const CHROME_PDF_PLUGINS = [
+	{
+		name: 'PDF Viewer',
+		filename: 'internal-pdf-viewer',
+		description: 'Portable Document Format',
+	},
+	{
+		name: 'Chrome PDF Viewer',
+		filename: 'internal-pdf-viewer',
+		description: 'Portable Document Format',
+	},
+	{
+		name: 'Chromium PDF Viewer',
+		filename: 'internal-pdf-viewer',
+		description: 'Portable Document Format',
+	},
+	{
+		name: 'Microsoft Edge PDF Viewer',
+		filename: 'internal-pdf-viewer',
+		description: 'Portable Document Format',
+	},
+	{
+		name: 'WebKit built-in PDF',
+		filename: 'internal-pdf-viewer',
+		description: 'Portable Document Format',
+	},
+] as const;
+
+const CHROME_PDF_MIMES = [
+	{
+		type: 'application/pdf',
+		suffixes: 'pdf',
+		description: 'Portable Document Format',
+	},
+	{
+		type: 'text/pdf',
+		suffixes: 'pdf',
+		description: 'Portable Document Format',
+	},
+] as const;
+
+class BridgeMimeType {
+	readonly type: string;
+	readonly suffixes: string;
+	readonly description: string;
+	readonly enabledPlugin: BridgePlugin;
+
+	constructor(
+		type: string,
+		suffixes: string,
+		description: string,
+		enabledPlugin: BridgePlugin,
+	) {
+		this.type = type;
+		this.suffixes = suffixes;
+		this.description = description;
+		this.enabledPlugin = enabledPlugin;
+	}
+}
+
+class BridgePlugin {
+	readonly name: string;
+	readonly filename: string;
+	readonly description: string;
+	readonly length: number;
+	private readonly _mimes: BridgeMimeType[] = [];
+
+	[index: number]: BridgeMimeType;
+	[name: string]: unknown;
+
+	constructor(name: string, filename: string, description: string) {
+		this.name = name;
+		this.filename = filename;
+		this.description = description;
+		this.length = CHROME_PDF_MIMES.length;
+		for (let i = 0; i < CHROME_PDF_MIMES.length; i++) {
+			const spec = CHROME_PDF_MIMES[i];
+			const mime = new BridgeMimeType(
+				spec.type,
+				spec.suffixes,
+				spec.description,
+				this,
+			);
+			markNativeObject(mime, 'MimeType');
+			this._mimes.push(mime);
+			this[i] = mime;
+			this[spec.type] = mime;
+		}
+	}
+
+	item(index: number): BridgeMimeType | null {
+		const idx = Number(index) >>> 0;
+		return idx < this._mimes.length ? this._mimes[idx] : null;
+	}
+
+	namedItem(name: string): BridgeMimeType | null {
+		const key = String(name);
+		return this._mimes.find((m) => m.type === key) ?? null;
+	}
+
+	*[Symbol.iterator](): IterableIterator<BridgeMimeType> {
+		for (let i = 0; i < this._mimes.length; i++) {
+			yield this._mimes[i];
+		}
+	}
+}
+
+class BridgeMimeTypeArray {
+	readonly length: number;
+	private readonly _items: BridgeMimeType[];
+
+	[index: number]: BridgeMimeType;
+	[name: string]: unknown;
+
+	constructor(items: readonly BridgeMimeType[] = []) {
+		this._items = items.slice();
+		this.length = this._items.length;
+		for (let i = 0; i < this._items.length; i++) {
+			const item = this._items[i];
+			this[i] = item;
+			this[item.type] = item;
+		}
+	}
+
+	item(index: number): BridgeMimeType | null {
+		const idx = Number(index) >>> 0;
+		return idx < this._items.length ? this._items[idx] : null;
+	}
+
+	namedItem(name: string): BridgeMimeType | null {
+		const key = String(name);
+		return this._items.find((m) => m.type === key) ?? null;
+	}
+
+	*[Symbol.iterator](): IterableIterator<BridgeMimeType> {
+		for (let i = 0; i < this._items.length; i++) {
+			yield this._items[i];
+		}
+	}
+}
+
+class BridgePluginArray {
+	readonly length: number;
+	private readonly _items: BridgePlugin[];
+
+	[index: number]: BridgePlugin;
+	[name: string]: unknown;
+
+	constructor(items: readonly BridgePlugin[] = []) {
+		this._items = items.slice();
+		this.length = this._items.length;
+		for (let i = 0; i < this._items.length; i++) {
+			const item = this._items[i];
+			this[i] = item;
+			this[item.name] = item;
+		}
+	}
+
+	item(index: number): BridgePlugin | null {
+		const idx = Number(index) >>> 0;
+		return idx < this._items.length ? this._items[idx] : null;
+	}
+
+	namedItem(name: string): BridgePlugin | null {
+		const key = String(name);
+		return this._items.find((p) => p.name === key) ?? null;
+	}
+
+	refresh(_reload?: boolean): void {}
+
+	*[Symbol.iterator](): IterableIterator<BridgePlugin> {
+		for (let i = 0; i < this._items.length; i++) {
+			yield this._items[i];
+		}
+	}
+}
+
+function buildChromePdfPlugins(): {
+	plugins: BridgePluginArray;
+	mimeTypes: BridgeMimeTypeArray;
+} {
+	const pluginList = CHROME_PDF_PLUGINS.map((spec) => {
+		const plugin = new BridgePlugin(spec.name, spec.filename, spec.description);
+		markNativeObject(plugin, 'Plugin');
+		return plugin;
+	});
+	const primaryPlugin = pluginList[0];
+	const mimeList: BridgeMimeType[] = [];
+	for (let i = 0; i < primaryPlugin.length; i++) {
+		const m = primaryPlugin.item(i);
+		if (m) mimeList.push(m);
+	}
+	const plugins = new BridgePluginArray(pluginList);
+	const mimeTypes = new BridgeMimeTypeArray(mimeList);
+	markNativeObject(plugins, 'PluginArray');
+	markNativeObject(mimeTypes, 'MimeTypeArray');
+	return { plugins, mimeTypes };
+}
+
+class BridgeGPU {
+	readonly wgslLanguageFeatures = new Set<string>();
+
+	async requestAdapter(_options?: unknown): Promise<null> {
+		return null;
+	}
+
+	getPreferredCanvasFormat(): string {
+		return 'bgra8unorm';
+	}
+}
+
+function splitTopLevelUnion(expr: string): string[] {
+	const out: string[] = [];
+	let depth = 0;
+	let quote: string | null = null;
+	let start = 0;
+	for (let i = 0; i < expr.length; i++) {
+		const ch = expr[i];
+		if (quote) {
+			if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+		} else if (ch === '[' || ch === '(') {
+			depth++;
+		} else if (ch === ']' || ch === ')') {
+			if (depth > 0) depth--;
+		} else if (ch === '|' && depth === 0) {
+			out.push(expr.slice(start, i).trim());
+			start = i + 1;
+		}
+	}
+	out.push(expr.slice(start).trim());
+	return out.filter(Boolean);
+}
+
+function splitXPathSteps(
+	path: string,
+): Array<{ descendant: boolean; step: string }> {
+	const steps: Array<{ descendant: boolean; step: string }> = [];
+	let i = 0;
+	if (path.startsWith('//')) {
+		i = 2;
+	} else if (path.startsWith('/')) {
+		i = 1;
+	}
+	let descendant = path.startsWith('//');
+	let depth = 0;
+	let quote: string | null = null;
+	let segStart = i;
+	while (i <= path.length) {
+		const ch = i < path.length ? path[i] : '/';
+		if (quote) {
+			if (ch === quote) quote = null;
+			i++;
+			continue;
+		}
+		if (i < path.length && (ch === "'" || ch === '"')) {
+			quote = ch;
+			i++;
+			continue;
+		}
+		if (i < path.length && (ch === '[' || ch === '(')) {
+			depth++;
+			i++;
+			continue;
+		}
+		if (i < path.length && (ch === ']' || ch === ')')) {
+			if (depth > 0) depth--;
+			i++;
+			continue;
+		}
+		if ((ch === '/' || i === path.length) && depth === 0) {
+			const seg = path.slice(segStart, i).trim();
+			if (seg) {
+				steps.push({ descendant, step: seg });
+				descendant = false;
+			}
+			if (i + 1 < path.length && path[i + 1] === '/') {
+				descendant = true;
+				i += 2;
+			} else {
+				i += 1;
+			}
+			segStart = i;
+			continue;
+		}
+		i++;
+	}
+	return steps;
+}
+
+function parseXPathStep(rawStep: string): {
+	axisTest: string;
+	predicates: string[];
+} {
+	const predicates: string[] = [];
+	let firstBracket = -1;
+	let quote: string | null = null;
+	let depth = 0;
+	let predStart = -1;
+	for (let i = 0; i < rawStep.length; i++) {
+		const ch = rawStep[i];
+		if (quote) {
+			if (ch === quote) quote = null;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			continue;
+		}
+		if (ch === '[') {
+			if (depth === 0) {
+				if (firstBracket === -1) firstBracket = i;
+				predStart = i + 1;
+			}
+			depth++;
+		} else if (ch === ']') {
+			depth--;
+			if (depth === 0 && predStart !== -1) {
+				predicates.push(rawStep.slice(predStart, i).trim());
+				predStart = -1;
+			}
+		}
+	}
+	const axisTest =
+		firstBracket === -1
+			? rawStep.trim()
+			: rawStep.slice(0, firstBracket).trim();
+	return { axisTest, predicates };
+}
+
+function matchXPathNodeTest(node: VirtualNode, test: string): boolean {
+	if (test === 'node()') return true;
+	if (test === 'text()') return node instanceof VirtualText;
+	if (test === 'comment()') return node instanceof VirtualComment;
+	if (!(node instanceof VirtualElement)) return false;
+	if (test === '*') return true;
+	const colonIdx = test.indexOf(':');
+	const local = colonIdx >= 0 ? test.slice(colonIdx + 1) : test;
+	return node.localName === local.toLowerCase();
+}
+
+function unquoteXPathLiteral(raw: string): string {
+	const trimmed = raw.trim();
+	if (
+		(trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+		(trimmed.startsWith('"') && trimmed.endsWith('"'))
+	) {
+		return trimmed.slice(1, -1);
+	}
+	return trimmed;
+}
+
+function matchXPathPredicate(
+	node: VirtualNode,
+	pred: string,
+	indexInMatch: number,
+	totalMatches: number,
+): boolean {
+	const trimmed = pred.trim();
+	if (!trimmed) return true;
+	if (/^\d+$/.test(trimmed)) {
+		return indexInMatch + 1 === Number(trimmed);
+	}
+	if (trimmed === 'last()') {
+		return indexInMatch === totalMatches - 1;
+	}
+	if (trimmed.startsWith('not(') && trimmed.endsWith(')')) {
+		return !matchXPathPredicate(
+			node,
+			trimmed.slice(4, -1),
+			indexInMatch,
+			totalMatches,
+		);
+	}
+	const containsMatch =
+		/^contains\(\s*([^,]+?)\s*,\s*(['"][^'"]*['"])\s*\)$/.exec(trimmed);
+	if (containsMatch) {
+		const lhs = containsMatch[1].trim();
+		const needle = unquoteXPathLiteral(containsMatch[2]);
+		if (lhs.startsWith('@')) {
+			if (!(node instanceof VirtualElement)) return false;
+			const val = node.getAttribute(lhs.slice(1));
+			return val !== null && val.includes(needle);
+		}
+		if (lhs === '.' || lhs === 'text()') {
+			return (node.textContent ?? '').includes(needle);
+		}
+	}
+	const eqMatch = /^(@?[A-Za-z0-9_.:-]+|\.|text\(\))\s*=\s*(.+)$/.exec(trimmed);
+	if (eqMatch) {
+		const lhs = eqMatch[1].trim();
+		const rhs = unquoteXPathLiteral(eqMatch[2]);
+		if (lhs.startsWith('@')) {
+			if (!(node instanceof VirtualElement)) return false;
+			return node.getAttribute(lhs.slice(1)) === rhs;
+		}
+		if (lhs === '.' || lhs === 'text()') {
+			return (node.textContent ?? '') === rhs;
+		}
+	}
+	if (trimmed.startsWith('@')) {
+		return (
+			node instanceof VirtualElement && node.hasAttribute(trimmed.slice(1))
+		);
+	}
+	return true;
+}
+
+function collectDescendantOrSelf(
+	root: VirtualNode,
+	includeRoot: boolean,
+): VirtualNode[] {
+	const out: VirtualNode[] = [];
+	const visit = (n: VirtualNode, include: boolean): void => {
+		if (include) out.push(n);
+		for (let i = 0; i < n.childNodes.length; i++) {
+			visit(n.childNodes[i], true);
+		}
+	};
+	visit(root, includeRoot);
+	return out;
+}
+
+function evaluateSingleXPathNodes(
+	expr: string,
+	contextNode: VirtualNode,
+	rootDoc: VirtualDocument,
+): VirtualNode[] {
+	const trimmed = expr.trim();
+	if (!trimmed) return [];
+	if (trimmed === '.') return [contextNode];
+	if (trimmed === '..') {
+		return contextNode.parentNode ? [contextNode.parentNode] : [];
+	}
+
+	const isRooted = trimmed.startsWith('/');
+	let currentNodes: VirtualNode[] = [isRooted ? rootDoc : contextNode];
+	const steps = splitXPathSteps(trimmed);
+
+	for (let s = 0; s < steps.length; s++) {
+		const { descendant, step } = steps[s];
+		if (step === '.') continue;
+		if (step === '..') {
+			const parents: VirtualNode[] = [];
+			for (const n of currentNodes) {
+				if (n.parentNode && !parents.includes(n.parentNode)) {
+					parents.push(n.parentNode);
+				}
+			}
+			currentNodes = parents;
+			continue;
+		}
+
+		const { axisTest, predicates } = parseXPathStep(step);
+		let candidates: VirtualNode[] = [];
+		const seen = new Set<VirtualNode>();
+
+		for (const base of currentNodes) {
+			const pool = descendant
+				? collectDescendantOrSelf(base, false)
+				: base.childNodes;
+			for (let i = 0; i < pool.length; i++) {
+				const candidate = pool[i];
+				if (seen.has(candidate)) continue;
+				if (matchXPathNodeTest(candidate, axisTest)) {
+					seen.add(candidate);
+					candidates.push(candidate);
+				}
+			}
+		}
+
+		for (let p = 0; p < predicates.length; p++) {
+			const pred = predicates[p];
+			const total = candidates.length;
+			candidates = candidates.filter((node, idx) =>
+				matchXPathPredicate(node, pred, idx, total),
+			);
+		}
+		currentNodes = candidates;
+		if (currentNodes.length === 0) break;
+	}
+
+	return currentNodes;
+}
+
+function evaluateXPathExpression(
+	expression: string,
+	contextNode: VirtualNode,
+	rootDoc: VirtualDocument,
+	requestedType: number,
+): VirtualXPathResult {
+	const raw = String(expression).trim();
+	const countMatch = /^count\((.+)\)$/.exec(raw);
+	if (countMatch) {
+		const nodes = evaluateSingleXPathNodes(countMatch[1], contextNode, rootDoc);
+		const type =
+			requestedType === VirtualXPathResult.ANY_TYPE
+				? VirtualXPathResult.NUMBER_TYPE
+				: requestedType;
+		return new VirtualXPathResult(type, {
+			numberValue: nodes.length,
+			stringValue: String(nodes.length),
+			booleanValue: nodes.length > 0,
+			nodes,
+		});
+	}
+
+	const boolMatch = /^boolean\((.+)\)$/.exec(raw);
+	if (boolMatch) {
+		const nodes = evaluateSingleXPathNodes(boolMatch[1], contextNode, rootDoc);
+		const boolVal = nodes.length > 0;
+		const type =
+			requestedType === VirtualXPathResult.ANY_TYPE
+				? VirtualXPathResult.BOOLEAN_TYPE
+				: requestedType;
+		return new VirtualXPathResult(type, {
+			booleanValue: boolVal,
+			numberValue: boolVal ? 1 : 0,
+			stringValue: String(boolVal),
+			nodes,
+		});
+	}
+
+	const strMatch = /^(?:string|normalize-space)\((.+)\)$/.exec(raw);
+	if (strMatch) {
+		const nodes = evaluateSingleXPathNodes(strMatch[1], contextNode, rootDoc);
+		const rawText = nodes[0]?.textContent ?? '';
+		const strVal = raw.startsWith('normalize-space(')
+			? rawText.replace(/\s+/g, ' ').trim()
+			: rawText;
+		const type =
+			requestedType === VirtualXPathResult.ANY_TYPE
+				? VirtualXPathResult.STRING_TYPE
+				: requestedType;
+		return new VirtualXPathResult(type, {
+			stringValue: strVal,
+			booleanValue: strVal.length > 0,
+			numberValue: Number(strVal),
+			nodes,
+		});
+	}
+
+	const branches = splitTopLevelUnion(raw);
+	const merged: VirtualNode[] = [];
+	const seen = new Set<VirtualNode>();
+	for (let i = 0; i < branches.length; i++) {
+		const list = evaluateSingleXPathNodes(branches[i], contextNode, rootDoc);
+		for (let j = 0; j < list.length; j++) {
+			if (!seen.has(list[j])) {
+				seen.add(list[j]);
+				merged.push(list[j]);
+			}
+		}
+	}
+
+	const resolvedType =
+		requestedType === VirtualXPathResult.ANY_TYPE
+			? VirtualXPathResult.UNORDERED_NODE_ITERATOR_TYPE
+			: requestedType;
+
+	return new VirtualXPathResult(resolvedType, {
+		nodes: merged,
+		numberValue: Number(merged[0]?.textContent ?? Number.NaN),
+		stringValue: merged[0]?.textContent ?? '',
+		booleanValue: merged.length > 0,
+	});
+}
+
+class BridgeGamepad {
+	readonly id: string = '';
+	readonly index: number = 0;
+	readonly connected: boolean = false;
+	readonly timestamp: number = 0;
+	readonly mapping: string = 'standard';
+	readonly axes: readonly number[] = [];
+	readonly buttons: readonly unknown[] = [];
+}
+
+class BridgeSpeechSynthesis extends VirtualEventTarget {
+	readonly paused: boolean = false;
+	readonly pending: boolean = false;
+	readonly speaking: boolean = false;
+	onvoiceschanged: ((ev: VirtualEvent) => void) | null = null;
+
+	cancel(): void {}
+	getVoices(): unknown[] {
+		return [];
+	}
+	pause(): void {}
+	resume(): void {}
+	speak(_utterance: unknown): void {}
+}
+
+class BridgeSpeechSynthesisUtterance extends VirtualEventTarget {
+	lang = '';
+	pitch = 1;
+	rate = 1;
+	text = '';
+	voice: unknown = null;
+	volume = 1;
+	onboundary: ((ev: VirtualEvent) => void) | null = null;
+	onend: ((ev: VirtualEvent) => void) | null = null;
+	onerror: ((ev: VirtualEvent) => void) | null = null;
+	onmark: ((ev: VirtualEvent) => void) | null = null;
+	onpause: ((ev: VirtualEvent) => void) | null = null;
+	onresume: ((ev: VirtualEvent) => void) | null = null;
+	onstart: ((ev: VirtualEvent) => void) | null = null;
+
+	constructor(text = '') {
+		super();
+		this.text = String(text);
+	}
+}
+
+class BridgeCustomElementRegistry {
+	define(
+		_name: string,
+		_ctor: CustomElementConstructorLike,
+		_options?: { extends?: string },
+	): void {}
+	get(_name: string): CustomElementConstructorLike | undefined {
+		return undefined;
+	}
+	whenDefined(_name: string): Promise<CustomElementConstructorLike> {
+		return new Promise(() => {});
+	}
+	upgrade(_root: VirtualNode): void {}
+}
+
+class BridgeElementInternals {
+	private readonly _host: VirtualElement;
+	readonly states = new Set<string>();
+	private _validationMessage = '';
+	private _validity: Record<string, boolean> = {
+		valueMissing: false,
+		typeMismatch: false,
+		patternMismatch: false,
+		tooLong: false,
+		tooShort: false,
+		rangeUnderflow: false,
+		rangeOverflow: false,
+		stepMismatch: false,
+		badInput: false,
+		customError: false,
+		valid: true,
+	};
+
+	constructor(host: VirtualElement) {
+		this._host = host;
+	}
+
+	get shadowRoot(): VirtualShadowRoot | null {
+		return this._host._shadowRoot;
+	}
+
+	get form(): VirtualElement | null {
+		return this._host.form;
+	}
+
+	get validity(): Record<string, boolean> {
+		return { ...this._validity };
+	}
+
+	get validationMessage(): string {
+		return this._validationMessage;
+	}
+
+	get willValidate(): boolean {
+		return false;
+	}
+
+	get labels(): VirtualNodeList {
+		return new VirtualNodeList([]);
+	}
+
+	setFormValue(_value: unknown, _state?: unknown): void {}
+
+	setValidity(
+		flags: Record<string, boolean> = {},
+		message = '',
+		_anchor?: VirtualElement,
+	): void {
+		const next = { ...this._validity, ...flags };
+		next.valid =
+			!next.valueMissing &&
+			!next.typeMismatch &&
+			!next.patternMismatch &&
+			!next.tooLong &&
+			!next.tooShort &&
+			!next.rangeUnderflow &&
+			!next.rangeOverflow &&
+			!next.stepMismatch &&
+			!next.badInput &&
+			!next.customError;
+		this._validity = next;
+		this._validationMessage = next.valid ? '' : String(message);
+	}
+
+	checkValidity(): boolean {
+		return Boolean(this._validity.valid);
+	}
+
+	reportValidity(): boolean {
+		return Boolean(this._validity.valid);
+	}
+}
+
+let nextBridgeWsId = 1;
+
+const BRIDGE_POINTER_EVENT_TYPES = new Set([
+	'pointerdown',
+	'pointerup',
+	'pointermove',
+	'pointerover',
+	'pointerout',
+	'pointerenter',
+	'pointerleave',
+	'pointercancel',
+	'gotpointercapture',
+	'lostpointercapture',
+]);
+
+const BRIDGE_MOUSE_EVENT_TYPES = new Set([
+	'click',
+	'dblclick',
+	'mousedown',
+	'mouseup',
+	'mousemove',
+	'mouseenter',
+	'mouseleave',
+	'mouseover',
+	'mouseout',
+	'contextmenu',
+]);
+
+function normalizeFetchHeaders(
+	headersInit?: HeadersInit,
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	if (!headersInit) return out;
+	if (typeof Headers === 'function' && headersInit instanceof Headers) {
+		headersInit.forEach((v, k) => {
+			out[k] = v;
+		});
+		return out;
+	}
+	if (Array.isArray(headersInit)) {
+		for (const pair of headersInit) {
+			if (Array.isArray(pair) && pair.length >= 2) {
+				out[String(pair[0])] = String(pair[1]);
+			}
+		}
+		return out;
+	}
+	if (typeof headersInit === 'object') {
+		const rec = headersInit as Record<string, unknown>;
+		if (typeof (rec as { forEach?: unknown }).forEach === 'function') {
+			(
+				rec as { forEach: (cb: (v: string, k: string) => void) => void }
+			).forEach((v, k) => {
+				out[k] = String(v);
+			});
+			return out;
+		}
+		for (const [k, v] of Object.entries(rec)) {
+			if (v !== undefined) out[k] = String(v);
+		}
+	}
+	return out;
+}
+
+async function normalizeFetchBody(
+	body: BodyInit,
+): Promise<string | Uint8Array> {
+	if (typeof body === 'string') return body;
+	if (body instanceof Uint8Array) return body;
+	if (body instanceof ArrayBuffer) return new Uint8Array(body);
+	if (ArrayBuffer.isView(body)) {
+		return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+	}
+	if (typeof Blob !== 'undefined' && body instanceof Blob) {
+		return new Uint8Array(await body.arrayBuffer());
+	}
+	if (
+		typeof URLSearchParams !== 'undefined' &&
+		body instanceof URLSearchParams
+	) {
+		return body.toString();
+	}
+	if (typeof Response === 'function') {
+		return new Uint8Array(await new Response(body).arrayBuffer());
+	}
+	return String(body);
+}
+
+class BridgeResponse {
+	readonly status: number;
+	readonly statusText: string;
+	readonly ok: boolean;
+	readonly url: string;
+	readonly redirected: boolean;
+	readonly type: ResponseType = 'basic';
+	readonly headers: Headers;
+
+	private readonly _result: WorkerBinaryFetchResult;
+	private readonly _requestUrl: string;
+	private readonly _rawBytes: Uint8Array;
+	private _bodyUsed = false;
+	private _decodedText: string | null = null;
+	private _stream: ReadableStream<Uint8Array> | null = null;
+
+	constructor(result: WorkerBinaryFetchResult, requestUrl: string) {
+		this._result = result;
+		this._requestUrl = requestUrl;
+		this.status = Number(result.status);
+		this.statusText = String(result.statusText ?? '');
+		this.ok = this.status >= 200 && this.status < 300;
+		this.url = String(result.url || requestUrl);
+		this.redirected = Boolean(result.url && result.url !== requestUrl);
+		this.headers =
+			typeof Headers === 'function'
+				? new Headers(result.headers)
+				: (result.headers as unknown as Headers);
+		this._rawBytes =
+			result.body instanceof Uint8Array
+				? result.body
+				: new Uint8Array(result.body ?? 0);
+	}
+
+	get bodyUsed(): boolean {
+		return this._bodyUsed;
+	}
+
+	get body(): ReadableStream<Uint8Array> | null {
+		if (!this._stream && typeof ReadableStream === 'function') {
+			const raw = this._rawBytes;
+			let pulled = false;
+			this._stream = new ReadableStream<Uint8Array>(
+				{
+					pull: (controller) => {
+						if (pulled) return;
+						pulled = true;
+						this._bodyUsed = true;
+						if (raw.byteLength > 0) {
+							controller.enqueue(this.copyBytes());
+						}
+						controller.close();
+					},
+				},
+				{ highWaterMark: 0 },
+			);
+		}
+		return this._stream;
+	}
+
+	private copyBuffer(): ArrayBuffer {
+		const b = this._rawBytes;
+		if (b.buffer instanceof ArrayBuffer) {
+			return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+		}
+		const copy = new Uint8Array(b.byteLength);
+		copy.set(b);
+		return copy.buffer;
+	}
+
+	private copyBytes(): Uint8Array<ArrayBuffer> {
+		const copy = new Uint8Array(this._rawBytes.byteLength);
+		copy.set(this._rawBytes);
+		return copy;
+	}
+
+	private consumeBody(): void {
+		if (this._bodyUsed) {
+			throw new TypeError(
+				"Failed to execute body read on 'Response': body stream already locked or used",
+			);
+		}
+		this._bodyUsed = true;
+	}
+
+	async arrayBuffer(): Promise<ArrayBuffer> {
+		this.consumeBody();
+		return this.copyBuffer();
+	}
+
+	async bytes(): Promise<Uint8Array<ArrayBuffer>> {
+		this.consumeBody();
+		return this.copyBytes();
+	}
+
+	async text(): Promise<string> {
+		this.consumeBody();
+		if (this._decodedText === null) {
+			this._decodedText = new TextDecoder().decode(this._rawBytes);
+		}
+		return this._decodedText;
+	}
+
+	async json(): Promise<unknown> {
+		return JSON.parse(await this.text());
+	}
+
+	async blob(): Promise<Blob> {
+		this.consumeBody();
+		const contentType =
+			this.headers && typeof this.headers.get === 'function'
+				? this.headers.get('content-type') || ''
+				: '';
+		return new Blob([this.copyBytes()], { type: contentType });
+	}
+
+	async formData(): Promise<FormData> {
+		this.consumeBody();
+		if (typeof Response === 'function') {
+			return new Response(this.copyBuffer(), {
+				headers: this.headers,
+			}).formData();
+		}
+		throw new TypeError('FormData is unavailable in this environment');
+	}
+
+	clone(): BridgeResponse {
+		if (this._bodyUsed) {
+			throw new TypeError(
+				"Failed to execute 'clone' on 'Response': Response body is already used",
+			);
+		}
+		return new BridgeResponse(this._result, this._requestUrl);
+	}
+}
+
+if (typeof Response === 'function') {
+	Object.setPrototypeOf(BridgeResponse.prototype, Response.prototype);
+}
+markNativePrototype(BridgeResponse, 'Response');
+
+async function resolveWasmSourceBuffer(
+	source: Response | PromiseLike<Response>,
+): Promise<ArrayBuffer> {
+	const res = await source;
+	if (
+		!res ||
+		typeof (res as { arrayBuffer?: unknown }).arrayBuffer !== 'function'
+	) {
+		throw new TypeError(
+			'Failed to execute WebAssembly streaming: invalid Response source',
+		);
+	}
+	if (
+		typeof (res as { ok?: unknown }).ok === 'boolean' &&
+		!(res as { ok: boolean }).ok
+	) {
+		throw new TypeError(
+			`HTTP error! status: ${String((res as { status?: unknown }).status ?? '')}`,
+		);
+	}
+	return await res.arrayBuffer();
+}
+
+function installWebAssemblyStreaming(target: Record<string, unknown>): void {
+	const baseWasm = (
+		target.WebAssembly && typeof target.WebAssembly === 'object'
+			? target.WebAssembly
+			: globalThis.WebAssembly
+	) as typeof WebAssembly | undefined;
+	if (!baseWasm) return;
+
+	const compileStreaming = markNative(
+		async function compileStreaming(
+			source: Response | PromiseLike<Response>,
+		): Promise<WebAssembly.Module> {
+			const buf = await resolveWasmSourceBuffer(source);
+			return baseWasm.compile(buf);
+		},
+		'compileStreaming',
+		1,
+	);
+	const instantiateStreaming = markNative(
+		async function instantiateStreaming(
+			source: Response | PromiseLike<Response>,
+			importObject?: WebAssembly.Imports,
+		): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
+			const buf = await resolveWasmSourceBuffer(source);
+			return baseWasm.instantiate(buf, importObject);
+		},
+		'instantiateStreaming',
+		1,
+	);
+
+	const guestWasm: Record<string | symbol, unknown> = {};
+	for (const key of Reflect.ownKeys(baseWasm)) {
+		const desc = Object.getOwnPropertyDescriptor(baseWasm, key);
+		if (desc) {
+			Object.defineProperty(guestWasm, key, desc);
+		}
+	}
+	Object.defineProperty(guestWasm, 'compileStreaming', {
+		value: compileStreaming,
+		writable: true,
+		enumerable: true,
+		configurable: true,
+	});
+	Object.defineProperty(guestWasm, 'instantiateStreaming', {
+		value: instantiateStreaming,
+		writable: true,
+		enumerable: true,
+		configurable: true,
+	});
+	defineGlobal(target, 'WebAssembly', guestWasm);
+	if (
+		target.WebAssembly !== guestWasm &&
+		target.WebAssembly &&
+		typeof target.WebAssembly === 'object' &&
+		target.WebAssembly !== globalThis.WebAssembly
+	) {
+		try {
+			Object.defineProperty(target.WebAssembly, 'compileStreaming', {
+				value: compileStreaming,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+			Object.defineProperty(target.WebAssembly, 'instantiateStreaming', {
+				value: instantiateStreaming,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+		} catch {
+			// Ignore non-configurable WebAssembly namespace in host-restricted contexts.
+		}
+	}
+}
+
+/**
+ * Installs a VirtualDocument-backed DOM and Web Platform global surface onto
+ * `target` (a StompRealm global object or plain compartment object).
+ * Never mutates host `globalThis` outside `target`.
+ */
+export function installWorkerDomGlobals(
+	target: Record<string, unknown>,
+	options: WorkerDomBridgeOptions,
+): WorkerDomBridgeHandle {
+	installNativeToString(target);
+	const { doc, styleEngine } = options;
+
+	if (options.syncLayout || options.geometryCache) {
+		const cache = options.geometryCache ?? null;
+		const syncLayout = options.syncLayout ?? null;
+		const syncCache = new Map<
+			number,
+			{ version: number; metrics: VirtualGeometryMetrics | null }
+		>();
+		doc.setGeometryReader((nodeId) => {
+			if (!syncLayout) {
+				return cache ? cache.readGeometry(nodeId) : null;
+			}
+			const version = doc._layoutMutationVersion;
+			const cached = syncCache.get(nodeId);
+			if (cached && cached.version === version && cached.metrics) {
+				return cached.metrics;
+			}
+			const fromCache = cache ? cache.readGeometry(nodeId) : null;
+			if (fromCache && cached && cached.version === version) {
+				return fromCache;
+			}
+			if (!fromCache || !cached || cached.version !== version) {
+				const live = syncLayout(nodeId);
+				if (live) {
+					syncCache.set(nodeId, { version, metrics: live });
+					cache?.writeGeometry(nodeId, {
+						x: live.x,
+						y: live.y,
+						width: live.width,
+						height: live.height,
+						scrollTop: live.scrollTop ?? 0,
+						scrollLeft: live.scrollLeft ?? 0,
+					});
+					return live;
+				}
+				syncCache.set(nodeId, { version, metrics: fromCache });
+				return fromCache;
+			}
+			return fromCache;
+		});
+	}
+
+	let currentUrl = options.url || doc.url || 'about:blank';
+	let currentOrigin = options.origin || parseUrlSafe(currentUrl).origin;
+	const windowProxy = resolveTargetWindowProxy(target);
+	const topWindowProxy = options.top ?? windowProxy;
+	const parentWindowProxy = options.parent ?? windowProxy;
+	const isCompartmentMode = installGuestStackSanitizer(
+		target,
+		() => currentUrl,
+	);
+	let viewportWidth = options.innerWidth ?? 1280;
+	let viewportHeight = options.innerHeight ?? 720;
+	let devicePixelRatio = options.devicePixelRatio ?? 1;
+	const colorScheme = options.colorScheme ?? 'light';
+	let scrollX = 0;
+	let scrollY = 0;
+	let currentScript: VirtualElement | null = null;
+	let windowClosed = false;
+	let disposed = false;
+
+	const windowEvents = new VirtualEventTarget();
+	const openBroadcastChannels = new Set<BridgeBroadcastChannel>();
+	const openWebSockets = new Map<
+		number,
+		{
+			readyState: number;
+			protocol: string;
+			extensions: string;
+			binaryType: 'blob' | 'arraybuffer';
+			_origin: string;
+			onopen: ((ev: VirtualEvent) => void) | null;
+			onmessage: ((ev: VirtualEvent) => void) | null;
+			onerror: ((ev: VirtualEvent) => void) | null;
+			onclose: ((ev: VirtualEvent) => void) | null;
+			dispatchEvent(ev: VirtualEvent): boolean;
+		}
+	>();
+	let unsubWsEvents: (() => void) | null = null;
+	const activeXhrControllers = new Set<AbortController>();
+	const ownedTimers = new Set<ReturnType<typeof setTimeout>>();
+	const ownedIntervals = new Set<ReturnType<typeof setInterval>>();
+	const objectUrlBlobs = new Map<string, Blob>();
+	const openedPopups = new Set<WorkerDomBridgeHandle>();
+	const childIFrames = new Map<VirtualElement, ChildIFrameRecord>();
+	const ownedFrameWindowKeys = new Set<string>();
+	const canvasBackings = new WeakMap<
+		VirtualElement,
+		VirtualHTMLCanvasElement
+	>();
+	const iframeSandboxLists = new WeakMap<
+		VirtualElement,
+		VirtualAttributeTokenList
+	>();
+	let syncingCanvasAttr = false;
+
+	interface ChildIFrameRecord {
+		element: VirtualElement;
+		windowProxy: Record<string, unknown>;
+		childHandle: WorkerDomBridgeHandle | null;
+		childTarget: Record<string, unknown> | null;
+		lastSrc: string;
+		lastSrcdoc: string;
+		closed: boolean;
+		dispose: () => void;
+	}
+
+	// Preserve existing cookie accessor if StompRealm already installed one.
+	const priorDoc = target.document as { cookie?: string } | undefined;
+	const hasPriorCookie =
+		Boolean(priorDoc) &&
+		typeof priorDoc === 'object' &&
+		'cookie' in (priorDoc as object);
+	const fallbackCookies = new Map<string, string>();
+	if (options.initialCookies) {
+		for (const part of String(options.initialCookies).split(';')) {
+			const trimmed = part.trim();
+			if (!trimmed) continue;
+			parseCookieAssignment(fallbackCookies, trimmed);
+			if (hasPriorCookie && priorDoc) {
+				try {
+					priorDoc.cookie = trimmed;
+				} catch {
+					// Ignore if prior document cookie setter fails.
+				}
+			}
+		}
+	}
+
+	const getCookie = (): string => {
+		if (hasPriorCookie && priorDoc) {
+			try {
+				return String(priorDoc.cookie ?? '');
+			} catch {
+				return '';
+			}
+		}
+		return serializeCookieMap(fallbackCookies);
+	};
+
+	const setCookie = (value: string): void => {
+		let wrotePrior = false;
+		if (hasPriorCookie && priorDoc) {
+			try {
+				priorDoc.cookie = String(value);
+				wrotePrior = true;
+			} catch {
+				// Fall back to in-memory cookie map if prior document throws.
+			}
+		}
+		if (!wrotePrior) {
+			parseCookieAssignment(fallbackCookies, String(value));
+		}
+		options.onCookieChange?.(getCookie());
+	};
+
+	const updateUrlState = (nextUrl: string): void => {
+		const resolved = parseUrlSafe(nextUrl, currentUrl);
+		const changed = resolved.href !== currentUrl;
+		currentUrl = resolved.href;
+		if (resolved.origin && resolved.origin !== 'null') {
+			currentOrigin = resolved.origin;
+		}
+		doc._setUrlAndOrigin(currentUrl, currentOrigin);
+		if (changed) {
+			options.onUrlChange?.(currentUrl);
+		}
+	};
+
+	const getBaseUri = (): string => {
+		const docBase = doc.baseURI;
+		if (docBase && docBase !== 'about:blank') return docBase;
+		return currentUrl;
+	};
+
+	// --- Location ---
+	const locDesc = Object.getOwnPropertyDescriptor(target, 'location');
+	const canReplaceLocation = !locDesc || locDesc.configurable;
+	const existingLocation = !canReplaceLocation
+		? (target.location as Record<string, unknown> | undefined)
+		: undefined;
+	const locationObj: Record<string, unknown> = existingLocation ?? {
+		get href() {
+			return currentUrl;
+		},
+		set href(v: string) {
+			const resolved = parseUrlSafe(String(v), currentUrl).href;
+			updateUrlState(resolved);
+			options.onNavigate?.(resolved);
+		},
+		get origin() {
+			return currentOrigin;
+		},
+		get protocol() {
+			return parseUrlSafe(currentUrl).protocol;
+		},
+		set protocol(v: string) {
+			const u = parseUrlSafe(currentUrl);
+			u.protocol = String(v);
+			updateUrlState(u.href);
+			options.onNavigate?.(u.href);
+		},
+		get host() {
+			return parseUrlSafe(currentUrl).host;
+		},
+		set host(v: string) {
+			const u = parseUrlSafe(currentUrl);
+			u.host = String(v);
+			updateUrlState(u.href);
+			options.onNavigate?.(u.href);
+		},
+		get hostname() {
+			return parseUrlSafe(currentUrl).hostname;
+		},
+		set hostname(v: string) {
+			const u = parseUrlSafe(currentUrl);
+			u.hostname = String(v);
+			updateUrlState(u.href);
+			options.onNavigate?.(u.href);
+		},
+		get port() {
+			return parseUrlSafe(currentUrl).port;
+		},
+		set port(v: string) {
+			const u = parseUrlSafe(currentUrl);
+			u.port = String(v);
+			updateUrlState(u.href);
+			options.onNavigate?.(u.href);
+		},
+		get pathname() {
+			return parseUrlSafe(currentUrl).pathname;
+		},
+		set pathname(v: string) {
+			const u = parseUrlSafe(currentUrl);
+			u.pathname = String(v);
+			updateUrlState(u.href);
+			options.onNavigate?.(u.href);
+		},
+		get search() {
+			return parseUrlSafe(currentUrl).search;
+		},
+		set search(v: string) {
+			const u = parseUrlSafe(currentUrl);
+			u.search = String(v);
+			updateUrlState(u.href);
+			options.onNavigate?.(u.href);
+		},
+		get hash() {
+			return parseUrlSafe(currentUrl).hash;
+		},
+		set hash(v: string) {
+			const oldURL = currentUrl;
+			const u = parseUrlSafe(currentUrl);
+			u.hash = String(v);
+			updateUrlState(u.href);
+			windowEvents.dispatchEvent(
+				new VirtualHashChangeEvent('hashchange', {
+					bubbles: false,
+					cancelable: false,
+					oldURL,
+					newURL: currentUrl,
+				}),
+			);
+		},
+		assign(url: string) {
+			const resolved = parseUrlSafe(String(url), currentUrl).href;
+			updateUrlState(resolved);
+			options.onNavigate?.(resolved);
+		},
+		replace(url: string) {
+			const resolved = parseUrlSafe(String(url), currentUrl).href;
+			updateUrlState(resolved);
+			options.onNavigate?.(resolved);
+		},
+		reload() {
+			options.onNavigate?.(currentUrl);
+		},
+		toString() {
+			return currentUrl;
+		},
+	};
+
+	// --- Fetch & blob: URL resolution ---
+	const makeBlobResponse = (blob: Blob): Response => {
+		const headers = new Headers();
+		if (blob.type) {
+			headers.set('content-type', blob.type);
+		}
+		return new Response(blob, {
+			status: 200,
+			statusText: 'OK',
+			headers,
+		});
+	};
+
+	const extractRawUrl = (input: RequestInfo | URL): string => {
+		if (typeof input === 'string') return input;
+		if (input instanceof URL) return input.href;
+		if (input && typeof input === 'object') {
+			const inputRec = input as unknown as { href?: unknown; url?: unknown };
+			if (typeof inputRec.href === 'string') {
+				return inputRec.href;
+			}
+			if (typeof inputRec.url === 'string') {
+				return inputRec.url;
+			}
+		}
+		return String(input);
+	};
+
+	const resolveFetch = (): typeof fetch => {
+		const rawBaseFetch =
+			options.fetchFn ??
+			(typeof target.fetch === 'function'
+				? (target.fetch as typeof fetch)
+				: null);
+		const fetchImpl = async (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		): Promise<Response> => {
+			const raw = extractRawUrl(input);
+			if (raw.startsWith('blob:')) {
+				const blob = objectUrlBlobs.get(raw);
+				if (!blob) {
+					throw new TypeError(`Failed to fetch blob URL: ${raw}`);
+				}
+				return makeBlobResponse(blob);
+			}
+			if (options.binaryFetchFn) {
+				const binaryFetch = options.binaryFetchFn;
+				const resolvedUrl =
+					typeof input === 'string'
+						? parseUrlSafe(input, currentUrl).href
+						: input instanceof URL
+							? input.href
+							: parseUrlSafe(raw, currentUrl).href;
+				const inputReq =
+					input && typeof input === 'object' && !(input instanceof URL)
+						? (input as {
+								method?: string;
+								headers?: HeadersInit;
+								body?: unknown;
+								signal?: AbortSignal;
+								arrayBuffer?: () => Promise<ArrayBuffer>;
+								clone?: () => { arrayBuffer?: () => Promise<ArrayBuffer> };
+							})
+						: null;
+				const signal = init?.signal ?? inputReq?.signal;
+				if (signal?.aborted) {
+					throw createBridgeDOMException(
+						'The operation was aborted.',
+						'AbortError',
+					);
+				}
+				const method = init?.method ?? inputReq?.method;
+				const mergedHeaders: Record<string, string> = {
+					...normalizeFetchHeaders(inputReq?.headers),
+					...normalizeFetchHeaders(init?.headers),
+				};
+				let bodyPayload: string | Uint8Array | undefined;
+				if (init?.body !== undefined && init?.body !== null) {
+					bodyPayload = await normalizeFetchBody(init.body);
+				} else if (
+					inputReq &&
+					inputReq.body !== undefined &&
+					inputReq.body !== null &&
+					method !== 'GET' &&
+					method !== 'HEAD'
+				) {
+					const cloned =
+						typeof inputReq.clone === 'function' ? inputReq.clone() : inputReq;
+					if (typeof cloned.arrayBuffer === 'function') {
+						try {
+							bodyPayload = new Uint8Array(await cloned.arrayBuffer());
+						} catch {
+							// Ignore already-consumed Request bodies.
+						}
+					}
+				}
+				const reqInit: {
+					method?: string;
+					headers?: Record<string, string>;
+					body?: string | Uint8Array;
+				} = {};
+				if (method !== undefined) reqInit.method = method;
+				if (Object.keys(mergedHeaders).length > 0) {
+					reqInit.headers = mergedHeaders;
+				}
+				if (bodyPayload !== undefined) reqInit.body = bodyPayload;
+
+				let res: WorkerBinaryFetchResult;
+				if (signal) {
+					let onAbort: (() => void) | null = null;
+					try {
+						res = await Promise.race([
+							binaryFetch(resolvedUrl, reqInit),
+							new Promise<never>((_resolve, reject) => {
+								onAbort = () => {
+									reject(
+										createBridgeDOMException(
+											'The operation was aborted.',
+											'AbortError',
+										),
+									);
+								};
+								signal.addEventListener('abort', onAbort, { once: true });
+							}),
+						]);
+					} finally {
+						if (onAbort) {
+							signal.removeEventListener('abort', onAbort);
+						}
+					}
+				} else {
+					res = await binaryFetch(resolvedUrl, reqInit);
+				}
+				return new BridgeResponse(res, resolvedUrl) as unknown as Response;
+			}
+			if (options.fetchFn) {
+				if (typeof input === 'string') {
+					return options.fetchFn(parseUrlSafe(input, currentUrl).href, init);
+				}
+				if (input instanceof URL) {
+					return options.fetchFn(input.href, init);
+				}
+				return options.fetchFn(input, init);
+			}
+			if (rawBaseFetch) {
+				return rawBaseFetch(input, init);
+			}
+			throw new TypeError('fetch is not configured');
+		};
+		return markNative(fetchImpl as typeof fetch, 'fetch', 1);
+	};
+
+	const boundFetch: typeof fetch | null =
+		options.binaryFetchFn || options.fetchFn ? resolveFetch() : null;
+
+	// --- Custom Elements Registry ---
+	const customElementDefs = new Map<string, CustomElementConstructorLike>();
+	const customElementObserved = new Map<string, Set<string>>();
+	const customElementTagByCtor = new WeakMap<
+		CustomElementConstructorLike,
+		string
+	>();
+	const customElementWaiters = new Map<
+		string,
+		Array<(ctor: CustomElementConstructorLike) => void>
+	>();
+	const upgradedElements = new WeakSet<VirtualElement>();
+	const pendingCustomElementStack: VirtualElement[] = [];
+
+	type CustomElementInstance = VirtualElement & {
+		connectedCallback?: () => void;
+		disconnectedCallback?: () => void;
+		attributeChangedCallback?: (
+			name: string,
+			oldValue: string | null,
+			newValue: string | null,
+		) => void;
+	};
+
+	const upgradeElement = (el: VirtualElement, invokeConnected = true): void => {
+		if (upgradedElements.has(el)) return;
+		const ctor = customElementDefs.get(el.localName);
+		if (!ctor) return;
+		upgradedElements.add(el);
+		try {
+			Object.setPrototypeOf(el, ctor.prototype);
+			pendingCustomElementStack.push(el);
+			try {
+				const constructed = Reflect.construct(ctor, [], ctor) as unknown;
+				if (
+					constructed &&
+					constructed !== el &&
+					typeof constructed === 'object'
+				) {
+					for (const key of Reflect.ownKeys(constructed)) {
+						const desc = Object.getOwnPropertyDescriptor(constructed, key);
+						if (desc && !(key in el)) {
+							Object.defineProperty(el, key, desc);
+						}
+					}
+				}
+			} finally {
+				const idx = pendingCustomElementStack.lastIndexOf(el);
+				if (idx !== -1) {
+					pendingCustomElementStack.splice(idx, 1);
+				}
+			}
+			const customEl = el as CustomElementInstance;
+			const observed = customElementObserved.get(el.localName);
+			if (
+				observed &&
+				observed.size > 0 &&
+				typeof customEl.attributeChangedCallback === 'function'
+			) {
+				for (const [attrName, attrVal] of el.attributes) {
+					if (observed.has(attrName)) {
+						customEl.attributeChangedCallback.call(el, attrName, null, attrVal);
+					}
+				}
+			}
+			if (
+				invokeConnected &&
+				el.isConnected &&
+				typeof customEl.connectedCallback === 'function'
+			) {
+				customEl.connectedCallback.call(el);
+			}
+		} catch {
+			// Ignore userland upgrade errors during passive upgrade walk.
+		}
+	};
+
+	const upgradeTree = (root: VirtualNode): void => {
+		if (root instanceof VirtualElement) {
+			upgradeElement(root, true);
+			if (root._shadowRoot) {
+				for (const shadowChild of root._shadowRoot.childNodes) {
+					upgradeTree(shadowChild);
+				}
+			}
+		}
+		for (const child of root.childNodes) {
+			upgradeTree(child);
+		}
+	};
+
+	// --- Child IFrame Contexts & Frame Window Accessors ---
+	const computeIFramePolicy = (el: VirtualElement) => {
+		const hasSandbox = el.hasAttribute('sandbox');
+		const sandboxRaw = (el.getAttribute('sandbox') ?? '').toLowerCase();
+		const tokens = new Set(sandboxRaw.trim().split(/\s+/).filter(Boolean));
+		const allowSameOrigin = !hasSandbox || tokens.has('allow-same-origin');
+		const hasSrcdoc = el.hasAttribute('srcdoc');
+		const rawSrc = (el.getAttribute('src') ?? '').trim();
+		const isBlankOrSrcdoc =
+			hasSrcdoc || !rawSrc || rawSrc.toLowerCase() === 'about:blank';
+		const effectiveUrl = hasSrcdoc
+			? 'about:srcdoc'
+			: rawSrc
+				? parseUrlSafe(rawSrc, currentUrl).href
+				: 'about:blank';
+		const effectiveOrigin = isBlankOrSrcdoc
+			? allowSameOrigin
+				? currentOrigin
+				: 'null'
+			: allowSameOrigin
+				? parseUrlSafe(effectiveUrl).origin || 'null'
+				: 'null';
+		const sameOrigin =
+			allowSameOrigin &&
+			(isBlankOrSrcdoc ||
+				(currentOrigin !== 'null' &&
+					effectiveOrigin !== 'null' &&
+					effectiveOrigin === currentOrigin));
+		return {
+			hasSrcdoc,
+			srcdoc: hasSrcdoc ? (el.getAttribute('srcdoc') ?? '') : '',
+			rawSrc,
+			effectiveUrl,
+			effectiveOrigin,
+			sameOrigin,
+		};
+	};
+
+	const getConnectedIframes = (): VirtualElement[] => {
+		const all = doc.getElementsByTagName('iframe');
+		const connected: VirtualElement[] = [];
+		for (let i = 0; i < all.length; i++) {
+			if (all[i].isConnected) {
+				connected.push(all[i]);
+			}
+		}
+		return connected;
+	};
+
+	const ensureIFrameRecord = (el: VirtualElement): ChildIFrameRecord | null => {
+		if (!el.isConnected || disposed) return null;
+		let record = childIFrames.get(el);
+		if (record && !record.closed) {
+			return record;
+		}
+		const initialPolicy = computeIFramePolicy(el);
+
+		const ensureChildBridge = (): {
+			handle: WorkerDomBridgeHandle;
+			target: Record<string, unknown>;
+		} => {
+			if (record && record.childHandle && record.childTarget) {
+				return { handle: record.childHandle, target: record.childTarget };
+			}
+			const policy = computeIFramePolicy(el);
+			const childTarget: Record<string, unknown> = {};
+			const childDoc = new VirtualDocument({ url: policy.effectiveUrl });
+			if (policy.hasSrcdoc) {
+				childDoc.parseHTML(policy.srcdoc);
+			} else {
+				childDoc.parseHTML(
+					'<!doctype html><html><head></head><body></body></html>',
+				);
+			}
+			const childStyle = new ScopedStyleEngine(
+				`iframe-${el.nodeId}-${Math.random().toString(36).slice(2)}`,
+			);
+			const childHandle = installWorkerDomGlobals(childTarget, {
+				doc: childDoc,
+				styleEngine: childStyle,
+				url: policy.effectiveUrl,
+				origin: policy.effectiveOrigin,
+				fetchFn: options.fetchFn,
+				binaryFetchFn: options.binaryFetchFn,
+				wsBridge: options.wsBridge,
+				onOpen: options.onOpen,
+				onDialog: options.onDialog,
+				parent: windowProxy,
+				top: topWindowProxy,
+				frameElement: el,
+				getDefaultView: () => childProxy,
+				onNavigate: (nextUrl) => {
+					el.setAttribute('src', nextUrl);
+				},
+				onClose: () => {
+					if (record) record.closed = true;
+				},
+			});
+			if (record) {
+				record.childHandle = childHandle;
+				record.childTarget = childTarget;
+			}
+			return { handle: childHandle, target: childTarget };
+		};
+
+		const childProxy = createRestrictedWindowProxy({
+			getCallerOrigin: () => currentOrigin,
+			getTargetOrigin: () => computeIFramePolicy(el).effectiveOrigin,
+			isSameOrigin: () =>
+				!record?.closed && el.isConnected && computeIFramePolicy(el).sameOrigin,
+			getSameOriginWindow: () => {
+				if (!el.isConnected || record?.closed) return null;
+				if (!computeIFramePolicy(el).sameOrigin) return null;
+				return ensureChildBridge().target;
+			},
+			getParent: () => windowProxy,
+			getTop: () => topWindowProxy,
+			getOpener: () => null,
+			getLength: () => {
+				const h = record?.childHandle;
+				if (!h) return 0;
+				return h.document.getElementsByTagName('iframe').length;
+			},
+			isClosed: () => Boolean(record?.closed) || !el.isConnected,
+			navigateFn: (nextUrl) => {
+				el.setAttribute('src', parseUrlSafe(nextUrl, currentUrl).href);
+			},
+			closeFn: () => {
+				if (record) record.closed = true;
+			},
+			postMessageFn: (message, targetOriginOrOptions) => {
+				const targetOriginArg =
+					typeof targetOriginOrOptions === 'string'
+						? targetOriginOrOptions
+						: (targetOriginOrOptions?.targetOrigin ?? '*');
+				if (
+					typeof targetOriginArg !== 'string' ||
+					targetOriginArg.length === 0
+				) {
+					throw new SyntaxError(
+						`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
+					);
+				}
+				const policy = computeIFramePolicy(el);
+				const resolvedTarget =
+					targetOriginArg === '/'
+						? currentOrigin
+						: targetOriginArg === '*'
+							? '*'
+							: parseUrlSafe(targetOriginArg).origin;
+				if (
+					resolvedTarget !== '*' &&
+					(resolvedTarget === 'null' ||
+						policy.effectiveOrigin === 'null' ||
+						resolvedTarget !== policy.effectiveOrigin)
+				) {
+					return;
+				}
+				const cloned = safeClone(message);
+				const { handle } = ensureChildBridge();
+				queueMicrotask(() => {
+					if (!disposed && !record?.closed && el.isConnected) {
+						handle.dispatchMessage(cloned, currentOrigin, windowProxy);
+					}
+				});
+			},
+		});
+
+		record = {
+			element: el,
+			windowProxy: childProxy,
+			childHandle: null,
+			childTarget: null,
+			lastSrc: initialPolicy.rawSrc,
+			lastSrcdoc: initialPolicy.srcdoc,
+			closed: false,
+			dispose: () => {
+				if (record) {
+					record.closed = true;
+					record.childHandle?.dispose();
+					record.childHandle = null;
+					record.childTarget = null;
+				}
+			},
+		};
+		childIFrames.set(el, record);
+		return record;
+	};
+
+	const getIFrameContentWindow = (el: VirtualElement): unknown => {
+		const record = ensureIFrameRecord(el);
+		return record ? record.windowProxy : null;
+	};
+
+	const getIFrameContentDocument = (
+		el: VirtualElement,
+	): VirtualDocument | null => {
+		const record = ensureIFrameRecord(el);
+		if (!record) return null;
+		const policy = computeIFramePolicy(el);
+		if (!policy.sameOrigin) return null;
+		const win = record.windowProxy as { document?: VirtualDocument };
+		return win.document ?? null;
+	};
+
+	const resetIFrameBridgeOnNavigate = (el: VirtualElement): void => {
+		const record = childIFrames.get(el);
+		if (!record) return;
+		if (record.childHandle) {
+			record.childHandle.dispose();
+			record.childHandle = null;
+			record.childTarget = null;
+		}
+	};
+
+	const syncFrameWindowSlots = (): void => {
+		for (const oldKey of ownedFrameWindowKeys) {
+			try {
+				Reflect.deleteProperty(target, oldKey);
+			} catch {
+				// Ignore non-configurable frame keys.
+			}
+		}
+		ownedFrameWindowKeys.clear();
+		const connected = getConnectedIframes();
+		for (let i = 0; i < connected.length; i++) {
+			const frameEl = connected[i];
+			const idxKey = String(i);
+			ownedFrameWindowKeys.add(idxKey);
+			defineAccessor(target, idxKey, () => getIFrameContentWindow(frameEl));
+			const frameName = (frameEl.getAttribute('name') ?? '').trim();
+			if (
+				frameName &&
+				!(frameName in target) &&
+				!ownedFrameWindowKeys.has(frameName)
+			) {
+				ownedFrameWindowKeys.add(frameName);
+				defineAccessor(target, frameName, () =>
+					getIFrameContentWindow(frameEl),
+				);
+			}
+		}
+	};
+
+	setDocumentIFrameResolver(doc, (iframeEl: VirtualHTMLIFrameElement) => ({
+		getContentDocument: () => getIFrameContentDocument(iframeEl),
+		getContentWindow: () => getIFrameContentWindow(iframeEl),
+	}));
+
+	doc.setCustomElementHooks({
+		onConnected(el: VirtualElement): void {
+			if (el.localName === 'iframe') {
+				syncFrameWindowSlots();
+			}
+			if (!upgradedElements.has(el)) {
+				if (customElementDefs.has(el.localName)) {
+					upgradeElement(el, true);
+				}
+				return;
+			}
+			const cb = (el as CustomElementInstance).connectedCallback;
+			if (typeof cb === 'function') {
+				cb.call(el);
+			}
+		},
+		onDisconnected(el: VirtualElement): void {
+			if (el.localName === 'iframe') {
+				const rec = childIFrames.get(el);
+				if (rec) {
+					rec.dispose();
+					childIFrames.delete(el);
+				}
+				syncFrameWindowSlots();
+			}
+			if (!upgradedElements.has(el)) return;
+			const cb = (el as CustomElementInstance).disconnectedCallback;
+			if (typeof cb === 'function') {
+				cb.call(el);
+			}
+		},
+		onAttributeChanged(
+			el: VirtualElement,
+			name: string,
+			oldValue: string | null,
+			newValue: string | null,
+		): void {
+			if (el.localName === 'iframe') {
+				const attrLower = name.toLowerCase();
+				if (attrLower === 'name') {
+					syncFrameWindowSlots();
+				} else if (attrLower === 'src' || attrLower === 'srcdoc') {
+					resetIFrameBridgeOnNavigate(el);
+				}
+			} else if (
+				!syncingCanvasAttr &&
+				el.localName === 'canvas' &&
+				(name === 'width' || name === 'height')
+			) {
+				const backing = canvasBackings.get(el);
+				if (backing) {
+					const fallback = name === 'width' ? 300 : 150;
+					backing[name] =
+						newValue !== null && Number.isFinite(Number(newValue))
+							? Math.max(0, Math.trunc(Number(newValue)))
+							: fallback;
+				}
+			}
+			if (!upgradedElements.has(el)) return;
+			const observed = customElementObserved.get(el.localName);
+			if (!observed || !observed.has(name)) return;
+			const cb = (el as CustomElementInstance).attributeChangedCallback;
+			if (typeof cb === 'function') {
+				cb.call(el, name, oldValue, newValue);
+			}
+		},
+	});
+
+	const customElementsRegistry = {
+		define(
+			name: string,
+			ctor: CustomElementConstructorLike,
+			_options?: { extends?: string },
+		): void {
+			const lower = String(name);
+			if (!/^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/.test(lower)) {
+				throw createBridgeDOMException(
+					`Invalid custom element name "${name}"`,
+					'SyntaxError',
+				);
+			}
+			if (customElementDefs.has(lower)) {
+				throw createBridgeDOMException(
+					`Custom element "${lower}" is already defined`,
+					'NotSupportedError',
+				);
+			}
+			if (typeof ctor !== 'function') {
+				throw new TypeError('Custom element constructor must be a function');
+			}
+			const observed = Array.isArray(ctor.observedAttributes)
+				? new Set(ctor.observedAttributes.map((a) => String(a).toLowerCase()))
+				: new Set<string>();
+			customElementDefs.set(lower, ctor);
+			customElementObserved.set(lower, observed);
+			customElementTagByCtor.set(ctor, lower);
+			const waiters = customElementWaiters.get(lower);
+			if (waiters) {
+				customElementWaiters.delete(lower);
+				for (const resolve of waiters) {
+					resolve(ctor);
+				}
+			}
+			upgradeTree(doc);
+		},
+		get(name: string): CustomElementConstructorLike | undefined {
+			return customElementDefs.get(String(name));
+		},
+		whenDefined(name: string): Promise<CustomElementConstructorLike> {
+			const lower = String(name);
+			const existing = customElementDefs.get(lower);
+			if (existing) return Promise.resolve(existing);
+			return new Promise<CustomElementConstructorLike>((resolve) => {
+				let list = customElementWaiters.get(lower);
+				if (!list) {
+					list = [];
+					customElementWaiters.set(lower, list);
+				}
+				list.push(resolve);
+			});
+		},
+		upgrade(root: VirtualNode): void {
+			if (root && typeof root === 'object' && 'childNodes' in root) {
+				upgradeTree(root);
+			}
+		},
+	};
+
+	// --- Document Proxy ---
+	const createElementWithUpgrade = (
+		tagName: string,
+		namespaceURI?: string | null,
+	): VirtualElement => {
+		const el =
+			namespaceURI !== undefined
+				? doc.createElementNS(namespaceURI, tagName)
+				: doc.createElement(tagName);
+		if (customElementDefs.has(el.localName)) {
+			upgradeElement(el);
+		}
+		return el;
+	};
+
+	const writeHtml = (html: string): void => {
+		const raw = String(html ?? '');
+		const fragment = parseHTMLFragment(raw, doc);
+		let htmlChild: VirtualElement | null = null;
+		for (let i = 0; i < fragment.childNodes.length; i++) {
+			const c = fragment.childNodes[i];
+			if (c instanceof VirtualElement && c.localName === 'html') {
+				htmlChild = c;
+				break;
+			}
+		}
+		if (htmlChild) {
+			const bodyChild = htmlChild.querySelector('body');
+			const targetBody = doc.body ?? doc.documentElement ?? doc;
+			if (bodyChild) {
+				while (bodyChild.firstChild) {
+					targetBody.appendChild(bodyChild.firstChild);
+				}
+			} else {
+				while (htmlChild.firstChild) {
+					targetBody.appendChild(htmlChild.firstChild);
+				}
+			}
+			return;
+		}
+		const targetParent = doc.body ?? doc.documentElement ?? doc;
+		targetParent.appendChild(fragment);
+	};
+
+	const openDocument = (): unknown => {
+		while (doc.firstChild) {
+			doc.removeChild(doc.firstChild);
+		}
+		const htmlEl = doc.createElement('html');
+		const headEl = doc.createElement('head');
+		const bodyEl = doc.createElement('body');
+		htmlEl.appendChild(headEl);
+		htmlEl.appendChild(bodyEl);
+		doc.appendChild(htmlEl);
+		doc.readyState = 'loading';
+		return documentProxy;
+	};
+
+	const closeDocument = (): void => {
+		doc.readyState = 'complete';
+	};
+
+	const domImplementation = {
+		createHTMLDocument(title?: string): VirtualDocument {
+			const created = new VirtualDocument({ url: 'about:blank' });
+			created._inertParentDoc = doc;
+			const htmlEl = created.createElement('html');
+			const headEl = created.createElement('head');
+			const bodyEl = created.createElement('body');
+			if (title !== undefined) {
+				const titleEl = created.createElement('title');
+				titleEl.textContent = String(title);
+				headEl.appendChild(titleEl);
+			}
+			htmlEl.appendChild(headEl);
+			htmlEl.appendChild(bodyEl);
+			created.appendChild(htmlEl);
+			return created;
+		},
+		createDocument(
+			_namespaceURI: string | null,
+			qualifiedName?: string | null,
+		): VirtualDocument {
+			const created = new VirtualDocument({ url: 'about:blank' });
+			created._inertParentDoc = doc;
+			if (qualifiedName) {
+				created.appendChild(created.createElement(qualifiedName));
+			}
+			return created;
+		},
+		createDocumentType(name: string, publicId = '', systemId = '') {
+			return {
+				nodeType: 10,
+				nodeName: String(name),
+				name: String(name),
+				publicId: String(publicId),
+				systemId: String(systemId),
+			};
+		},
+		hasFeature(): boolean {
+			return true;
+		},
+	};
+	markNativeObject(domImplementation, 'DOMImplementation');
+
+	const createLegacyEvent = (eventInterface: string): VirtualEvent => {
+		const lower = String(eventInterface).toLowerCase();
+		const ev =
+			lower === 'customevent'
+				? new VirtualCustomEvent('')
+				: new VirtualEvent('');
+		const mutable = ev as unknown as Record<string, unknown>;
+		mutable.initEvent = (type: string, bubbles = false, cancelable = false) => {
+			mutable.type = String(type);
+			mutable.bubbles = Boolean(bubbles);
+			mutable.cancelable = Boolean(cancelable);
+		};
+		if (lower === 'customevent') {
+			mutable.initCustomEvent = (
+				type: string,
+				bubbles = false,
+				cancelable = false,
+				detail: unknown = null,
+			) => {
+				mutable.type = String(type);
+				mutable.bubbles = Boolean(bubbles);
+				mutable.cancelable = Boolean(cancelable);
+				mutable.detail = detail;
+			};
+		}
+		return ev;
+	};
+
+	let documentSelection: VirtualSelection | null = null;
+	const getSelection = (): VirtualSelection => {
+		if (!documentSelection) {
+			documentSelection = new VirtualSelection(doc);
+		}
+		return documentSelection;
+	};
+
+	const evaluateDocumentXPath = (
+		expression: string,
+		contextNode?: VirtualNode | null,
+		_resolver?: unknown,
+		type: number = VirtualXPathResult.ANY_TYPE,
+		_result?: unknown,
+	): VirtualXPathResult => {
+		const rawCtx = contextNode ?? doc;
+		const actualCtx = rawCtx === (documentProxy as unknown) ? doc : rawCtx;
+		const evaluated = evaluateXPathExpression(
+			expression,
+			actualCtx,
+			doc,
+			Number(type) || 0,
+		);
+		const XPathCtor = target.XPathResult as
+			| (new (
+					resultType?: number,
+					values?: {
+						numberValue?: number;
+						stringValue?: string;
+						booleanValue?: boolean;
+						nodes?: VirtualNode[];
+					},
+			  ) => VirtualXPathResult)
+			| undefined;
+		if (typeof XPathCtor === 'function' && XPathCtor !== VirtualXPathResult) {
+			Object.setPrototypeOf(evaluated, XPathCtor.prototype);
+		}
+		return evaluated;
+	};
+
+	// --- PointerLock & Fullscreen integration ---
+	doc._onRequestPointerLock = (el, opts) => {
+		if (disposed) return Promise.resolve();
+		if (options.mediaBridge) {
+			options.mediaBridge.sendMediaCommand({
+				op: 'pointer_lock',
+				nodeId: el.nodeId,
+				...(opts !== undefined ? { options: opts } : {}),
+			});
+			return Promise.resolve();
+		}
+		doc._pointerLockElement = el;
+		doc.dispatchEvent(
+			new VirtualEvent('pointerlockchange', {
+				bubbles: false,
+				cancelable: false,
+			}),
+		);
+		return Promise.resolve();
+	};
+	doc._onExitPointerLock = () => {
+		if (disposed) return;
+		if (options.mediaBridge) {
+			options.mediaBridge.sendMediaCommand({ op: 'pointer_unlock' });
+			return;
+		}
+		if (doc._pointerLockElement !== null) {
+			doc._pointerLockElement = null;
+			doc.dispatchEvent(
+				new VirtualEvent('pointerlockchange', {
+					bubbles: false,
+					cancelable: false,
+				}),
+			);
+		}
+	};
+	doc._onRequestFullscreen = (el, opts) => {
+		if (disposed) return Promise.resolve();
+		if (options.mediaBridge) {
+			options.mediaBridge.sendMediaCommand({
+				op: 'fullscreen_enter',
+				nodeId: el.nodeId,
+				...(opts !== undefined ? { options: opts } : {}),
+			});
+			return Promise.resolve();
+		}
+		doc._fullscreenElement = el;
+		el.dispatchEvent(
+			new VirtualEvent('fullscreenchange', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+		return Promise.resolve();
+	};
+	doc._onExitFullscreen = () => {
+		if (disposed) return Promise.resolve();
+		if (options.mediaBridge) {
+			options.mediaBridge.sendMediaCommand({ op: 'fullscreen_exit' });
+			return Promise.resolve();
+		}
+		const prev = doc._fullscreenElement;
+		if (prev !== null) {
+			doc._fullscreenElement = null;
+			prev.dispatchEvent(
+				new VirtualEvent('fullscreenchange', {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+				}),
+			);
+		}
+		return Promise.resolve();
+	};
+
+	const handleForwardedEvent = (ev: Record<string, unknown>): boolean => {
+		if (disposed || !ev || typeof ev !== 'object') return false;
+		const type = typeof ev.type === 'string' ? ev.type : '';
+		if (!type) return false;
+
+		if (type === 'pointerlockchange') {
+			const lockNodeId =
+				'pointerLockNodeId' in ev
+					? typeof ev.pointerLockNodeId === 'number'
+						? ev.pointerLockNodeId
+						: null
+					: typeof ev.nodeId === 'number' && ev.nodeId > 0
+						? ev.nodeId
+						: null;
+			const lockNode =
+				lockNodeId !== null && lockNodeId > 0
+					? doc.getNodeById(lockNodeId)
+					: null;
+			doc._pointerLockElement =
+				lockNode instanceof VirtualElement ? lockNode : null;
+			doc.dispatchEvent(
+				new VirtualEvent('pointerlockchange', {
+					bubbles: false,
+					cancelable: false,
+				}),
+			);
+			return true;
+		}
+		if (type === 'pointerlockerror') {
+			doc.dispatchEvent(
+				new VirtualEvent('pointerlockerror', {
+					bubbles: false,
+					cancelable: false,
+				}),
+			);
+			return true;
+		}
+		if (type === 'fullscreenchange' || type === 'fullscreenerror') {
+			const fsNodeId =
+				'fullscreenNodeId' in ev
+					? typeof ev.fullscreenNodeId === 'number'
+						? ev.fullscreenNodeId
+						: null
+					: typeof ev.nodeId === 'number' && ev.nodeId > 0
+						? ev.nodeId
+						: null;
+			const fsNode =
+				fsNodeId !== null && fsNodeId > 0 ? doc.getNodeById(fsNodeId) : null;
+			const resolvedFsEl = fsNode instanceof VirtualElement ? fsNode : null;
+			const prevFsEl = doc._fullscreenElement;
+			if (type === 'fullscreenchange') {
+				doc._fullscreenElement = resolvedFsEl;
+			}
+			const dispatchTarget =
+				type === 'fullscreenchange'
+					? (resolvedFsEl ?? prevFsEl ?? doc)
+					: (resolvedFsEl ?? doc);
+			dispatchTarget.dispatchEvent(
+				new VirtualEvent(type, {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+				}),
+			);
+			return true;
+		}
+
+		const nodeId = typeof ev.nodeId === 'number' ? ev.nodeId : 0;
+		const eventTarget = nodeId > 0 ? (doc.getNodeById(nodeId) ?? doc) : doc;
+		const bubbles = typeof ev.bubbles === 'boolean' ? ev.bubbles : true;
+		const cancelable =
+			typeof ev.cancelable === 'boolean' ? ev.cancelable : true;
+		const composed = typeof ev.composed === 'boolean' ? ev.composed : true;
+
+		if (
+			BRIDGE_POINTER_EVENT_TYPES.has(type) ||
+			BRIDGE_MOUSE_EVENT_TYPES.has(type)
+		) {
+			const init: VirtualMouseEventInit = {
+				bubbles,
+				cancelable,
+				composed,
+				view: windowProxy,
+				clientX: typeof ev.clientX === 'number' ? ev.clientX : undefined,
+				clientY: typeof ev.clientY === 'number' ? ev.clientY : undefined,
+				screenX: typeof ev.screenX === 'number' ? ev.screenX : undefined,
+				screenY: typeof ev.screenY === 'number' ? ev.screenY : undefined,
+				pageX: typeof ev.pageX === 'number' ? ev.pageX : undefined,
+				pageY: typeof ev.pageY === 'number' ? ev.pageY : undefined,
+				offsetX: typeof ev.offsetX === 'number' ? ev.offsetX : undefined,
+				offsetY: typeof ev.offsetY === 'number' ? ev.offsetY : undefined,
+				movementX: typeof ev.movementX === 'number' ? ev.movementX : undefined,
+				movementY: typeof ev.movementY === 'number' ? ev.movementY : undefined,
+				button: typeof ev.button === 'number' ? ev.button : undefined,
+				buttons: typeof ev.buttons === 'number' ? ev.buttons : undefined,
+				ctrlKey: typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined,
+				shiftKey: typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined,
+				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
+				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
+				detail:
+					typeof ev.detail === 'number'
+						? ev.detail
+						: type === 'click'
+							? 1
+							: type === 'dblclick'
+								? 2
+								: 0,
+			};
+			const vEvent = BRIDGE_POINTER_EVENT_TYPES.has(type)
+				? new VirtualPointerEvent(type, init)
+				: new VirtualMouseEvent(type, init);
+			return eventTarget.dispatchEvent(vEvent);
+		}
+
+		return eventTarget.dispatchEvent(
+			new VirtualEvent(type, { bubbles, cancelable, composed }),
+		);
+	};
+
+	const unsubMediaEvents = options.mediaBridge
+		? options.mediaBridge.onMediaEvent((ev) => {
+				if (disposed || !ev || typeof ev !== 'object') return;
+				if (ev.kind === 'media' || ev.kind === 'ms' || ev.kind === 'sb') return;
+				if (
+					ev.type === 'pointerlockchange' ||
+					ev.type === 'pointerlockerror' ||
+					ev.type === 'fullscreenchange' ||
+					ev.type === 'fullscreenerror'
+				) {
+					handleForwardedEvent(ev);
+				}
+			})
+		: null;
+
+	const styleSheetList = new BridgeStyleSheetList();
+	const boundDocMethods = new WeakMap<Function, unknown>();
+	const docOverrides: Record<string, unknown> = {
+		createElement: (tagName: string) => createElementWithUpgrade(tagName),
+		createElementNS: (ns: string | null, tagName: string) =>
+			createElementWithUpgrade(tagName, ns),
+		createCDATASection: (data: string) =>
+			new BridgeCDATASection(doc, doc._allocateNodeId(), String(data)),
+		open: openDocument,
+		close: closeDocument,
+		write: (...chunks: string[]) => writeHtml(chunks.map(String).join('')),
+		writeln: (...chunks: string[]) =>
+			writeHtml(`${chunks.map(String).join('')}\n`),
+		evaluate: evaluateDocumentXPath,
+		createExpression: (expression: string) => ({
+			evaluate: (
+				ctx: VirtualNode,
+				type: number = VirtualXPathResult.ANY_TYPE,
+				res?: unknown,
+			) => evaluateDocumentXPath(expression, ctx, null, type, res),
+		}),
+		implementation: domImplementation,
+		createEvent: createLegacyEvent,
+		createRange: () => new VirtualRange(doc),
+		createTreeWalker: (
+			root: VirtualNode,
+			whatToShow: number = VirtualNodeFilter.SHOW_ALL,
+			filter: VirtualNodeFilterCallback = null,
+		) => {
+			const actualRoot = root === (documentProxy as unknown) ? doc : root;
+			return new VirtualTreeWalker(actualRoot, whatToShow, filter);
+		},
+		createNodeIterator: (
+			root: VirtualNode,
+			whatToShow: number = VirtualNodeFilter.SHOW_ALL,
+			filter: VirtualNodeFilterCallback = null,
+		) => {
+			const actualRoot = root === (documentProxy as unknown) ? doc : root;
+			return new VirtualNodeIterator(actualRoot, whatToShow, filter);
+		},
+		getSelection,
+		exitPointerLock: () => doc.exitPointerLock(),
+		exitFullscreen: () => doc.exitFullscreen(),
+		fullscreenEnabled: true,
+		hasFocus: () => true,
+		compatMode: 'CSS1Compat',
+		characterSet: 'UTF-8',
+		charset: 'UTF-8',
+		inputEncoding: 'UTF-8',
+		contentType: 'text/html',
+		referrer: '',
+		visibilityState: 'visible',
+		hidden: false,
+	};
+	for (const [k, v] of Object.entries(docOverrides)) {
+		if (typeof v === 'function') {
+			markNative(v, k);
+		}
+	}
+
+	const documentProxy = new Proxy(doc, {
+		get(t, prop, receiver) {
+			if (prop === 'URL' || prop === 'documentURI') return currentUrl;
+			if (prop === 'baseURI') return getBaseUri();
+			if (prop === 'domain') return parseUrlSafe(currentUrl).hostname;
+			if (prop === 'cookie') return getCookie();
+			if (prop === 'currentScript') return currentScript;
+			if (prop === 'defaultView') {
+				return options.getDefaultView ? options.getDefaultView() : windowProxy;
+			}
+			if (prop === 'location') return locationObj;
+			if (prop === 'scripts') return t.getElementsByTagName('script');
+			if (prop === 'forms') return t.getElementsByTagName('form');
+			if (prop === 'images') return t.getElementsByTagName('img');
+			if (prop === 'links') return t.querySelectorAll('a[href], area[href]');
+			if (prop === 'styleSheets') return styleSheetList;
+			if (prop === 'adoptedStyleSheets') return t.adoptedStyleSheets;
+			if (prop === 'timeline') return t.timeline;
+			if (prop === 'pointerLockElement') return t._pointerLockElement;
+			if (prop === 'webkitPointerLockElement') return t._pointerLockElement;
+			if (prop === 'fullscreenElement') return t._fullscreenElement;
+			if (prop === 'fullscreenEnabled') return true;
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(docOverrides, prop)
+			) {
+				return docOverrides[prop];
+			}
+			const val = Reflect.get(t, prop, t);
+			if (typeof val === 'function') {
+				let cached = boundDocMethods.get(val);
+				if (!cached) {
+					cached = markNative(
+						val.bind(t),
+						typeof prop === 'string' ? prop : val.name,
+						val.length,
+					);
+					boundDocMethods.set(val, cached);
+				}
+				return cached;
+			}
+			void receiver;
+			return val;
+		},
+		set(t, prop, value) {
+			if (prop === 'cookie') {
+				setCookie(String(value));
+				return true;
+			}
+			if (prop === 'location') {
+				const resolved = parseUrlSafe(String(value), currentUrl).href;
+				updateUrlState(resolved);
+				options.onNavigate?.(resolved);
+				return true;
+			}
+			if (prop === 'title') {
+				t.title = String(value);
+				return true;
+			}
+			if (prop === 'readyState') {
+				t.readyState = value as 'loading' | 'interactive' | 'complete';
+				return true;
+			}
+			if (prop === 'adoptedStyleSheets') {
+				t.adoptedStyleSheets = Array.isArray(value)
+					? value
+					: Array.from(value as Iterable<unknown>);
+				return true;
+			}
+			return Reflect.set(t, prop, value, t);
+		},
+		has(t, prop) {
+			if (
+				prop === 'URL' ||
+				prop === 'documentURI' ||
+				prop === 'baseURI' ||
+				prop === 'domain' ||
+				prop === 'cookie' ||
+				prop === 'currentScript' ||
+				prop === 'defaultView' ||
+				prop === 'location' ||
+				prop === 'activeElement' ||
+				prop === 'scripts' ||
+				prop === 'forms' ||
+				prop === 'images' ||
+				prop === 'links' ||
+				prop === 'styleSheets' ||
+				prop === 'adoptedStyleSheets' ||
+				prop === 'timeline' ||
+				prop === 'pointerLockElement' ||
+				prop === 'fullscreenElement' ||
+				prop === 'fullscreenEnabled'
+			) {
+				return true;
+			}
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(docOverrides, prop)
+			) {
+				return true;
+			}
+			return Reflect.has(t, prop);
+		},
+	});
+	markNativeObject(documentProxy, 'HTMLDocument');
+
+	// --- History ---
+	const historyStack: HistoryEntry[] = [{ state: null, url: currentUrl }];
+	let historyIndex = 0;
+	let scrollRestoration: 'auto' | 'manual' = 'auto';
+
+	const navigateHistoryIndex = (nextIdx: number): void => {
+		if (nextIdx < 0 || nextIdx >= historyStack.length) return;
+		if (nextIdx === historyIndex) return;
+		historyIndex = nextIdx;
+		const entry = historyStack[historyIndex];
+		updateUrlState(entry.url);
+		const ev = new VirtualPopStateEvent('popstate', {
+			bubbles: false,
+			cancelable: false,
+			state: safeClone(entry.state),
+		});
+		queueMicrotask(() => {
+			if (!disposed) {
+				windowEvents.dispatchEvent(ev);
+			}
+		});
+	};
+
+	const historyObj = {
+		get length() {
+			return historyStack.length;
+		},
+		get state() {
+			return safeClone(historyStack[historyIndex]?.state ?? null);
+		},
+		get scrollRestoration() {
+			return scrollRestoration;
+		},
+		set scrollRestoration(value: 'auto' | 'manual') {
+			if (value === 'auto' || value === 'manual') {
+				scrollRestoration = value;
+			}
+		},
+		pushState(state: unknown, _unused: string, url?: string | URL | null) {
+			let nextUrl = currentUrl;
+			if (url !== undefined && url !== null && String(url) !== '') {
+				const resolved = parseUrlSafe(String(url), currentUrl);
+				if (
+					currentOrigin !== 'null' &&
+					resolved.origin !== 'null' &&
+					resolved.origin !== currentOrigin
+				) {
+					throw createBridgeDOMException(
+						`Failed to execute 'pushState' on 'History': cross-origin URL "${resolved.href}"`,
+						'SecurityError',
+					);
+				}
+				nextUrl = resolved.href;
+			}
+			historyStack.length = historyIndex + 1;
+			historyStack.push({ state: safeClone(state), url: nextUrl });
+			historyIndex = historyStack.length - 1;
+			updateUrlState(nextUrl);
+		},
+		replaceState(state: unknown, _unused: string, url?: string | URL | null) {
+			let nextUrl = currentUrl;
+			if (url !== undefined && url !== null && String(url) !== '') {
+				const resolved = parseUrlSafe(String(url), currentUrl);
+				if (
+					currentOrigin !== 'null' &&
+					resolved.origin !== 'null' &&
+					resolved.origin !== currentOrigin
+				) {
+					throw createBridgeDOMException(
+						`Failed to execute 'replaceState' on 'History': cross-origin URL "${resolved.href}"`,
+						'SecurityError',
+					);
+				}
+				nextUrl = resolved.href;
+			}
+			historyStack[historyIndex] = {
+				state: safeClone(state),
+				url: nextUrl,
+			};
+			updateUrlState(nextUrl);
+		},
+		back() {
+			navigateHistoryIndex(historyIndex - 1);
+		},
+		forward() {
+			navigateHistoryIndex(historyIndex + 1);
+		},
+		go(delta = 0) {
+			const step = Number(delta) | 0;
+			if (step === 0) {
+				options.onNavigate?.(currentUrl);
+				return;
+			}
+			navigateHistoryIndex(historyIndex + step);
+		},
+	};
+
+	// --- Navigator ---
+	let clipboardText = '';
+	const userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
+	const language = options.language ?? 'en-US';
+	const languages = Object.freeze(
+		options.languages ? [...options.languages] : [language, 'en'],
+	);
+	const navPlatform = options.platform ?? 'Linux x86_64';
+	const uaPlatform = (() => {
+		const p = navPlatform.toLowerCase();
+		if (p.includes('win')) return 'Windows';
+		if (p.includes('mac')) return 'macOS';
+		if (p.includes('android')) return 'Android';
+		return 'Linux';
+	})();
+	const uaBrands = Object.freeze([
+		Object.freeze({ brand: 'Google Chrome', version: '131' }),
+		Object.freeze({ brand: 'Chromium', version: '131' }),
+		Object.freeze({ brand: 'Not_A Brand', version: '24' }),
+	]);
+	const userAgentDataObj = {
+		brands: uaBrands,
+		mobile: false,
+		platform: uaPlatform,
+		async getHighEntropyValues(hints: readonly string[] = []) {
+			const out: Record<string, unknown> = {
+				brands: uaBrands,
+				mobile: false,
+				platform: uaPlatform,
+			};
+			const list = Array.isArray(hints) ? hints : [];
+			for (let i = 0; i < list.length; i++) {
+				switch (list[i]) {
+					case 'architecture':
+						out.architecture = 'x86';
+						break;
+					case 'bitness':
+						out.bitness = '64';
+						break;
+					case 'fullVersionList':
+						out.fullVersionList = [
+							{ brand: 'Google Chrome', version: '131.0.6778.85' },
+							{ brand: 'Chromium', version: '131.0.6778.85' },
+							{ brand: 'Not_A Brand', version: '24.0.0.0' },
+						];
+						break;
+					case 'model':
+						out.model = '';
+						break;
+					case 'platformVersion':
+						out.platformVersion = '6.8.0';
+						break;
+					case 'uaFullVersion':
+						out.uaFullVersion = '131.0.6778.85';
+						break;
+					case 'wow64':
+						out.wow64 = false;
+						break;
+					case 'formFactors':
+						out.formFactors = ['Desktop'];
+						break;
+				}
+			}
+			return out;
+		},
+		toJSON() {
+			return {
+				brands: uaBrands,
+				mobile: false,
+				platform: uaPlatform,
+			};
+		},
+	};
+	markNativeObject(userAgentDataObj, 'NavigatorUAData');
+
+	const gpuObj = new BridgeGPU();
+	markNativeObject(gpuObj, 'GPU');
+
+	const { plugins: pdfPlugins, mimeTypes: pdfMimeTypes } =
+		buildChromePdfPlugins();
+
+	const navigatorObj = {
+		userAgent,
+		appName: 'Netscape',
+		appVersion: userAgent.replace(/^Mozilla\//, ''),
+		language,
+		languages,
+		platform: navPlatform,
+		hardwareConcurrency: options.hardwareConcurrency ?? 4,
+		cookieEnabled: true,
+		onLine: true,
+		vendor: 'Google Inc.',
+		maxTouchPoints: options.maxTouchPoints ?? 0,
+		webdriver: false,
+		userAgentData: userAgentDataObj,
+		gpu: gpuObj,
+		sendBeacon(url: string | URL, data?: BodyInit | null): boolean {
+			const fn = resolveFetch();
+			if (!fn) return false;
+			const resolved = parseUrlSafe(String(url), currentUrl).href;
+			try {
+				const p = fn(resolved, {
+					method: 'POST',
+					body: data ?? undefined,
+					keepalive: true,
+				});
+				if (p && typeof p.catch === 'function') {
+					p.catch(() => {});
+				}
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		clipboard: {
+			async writeText(text: string): Promise<void> {
+				clipboardText = String(text);
+			},
+			async readText(): Promise<string> {
+				return clipboardText;
+			},
+		},
+		mimeTypes: pdfMimeTypes,
+		plugins: pdfPlugins,
+	};
+	markNativeObject(navigatorObj.clipboard, 'Clipboard');
+	markNativeObject(navigatorObj, 'Navigator');
+
+	// --- Performance ---
+	const hostPerf =
+		typeof globalThis.performance !== 'undefined'
+			? globalThis.performance
+			: undefined;
+	const timeOrigin = Date.now();
+	const startPerfNow =
+		hostPerf && typeof hostPerf.now === 'function' ? hostPerf.now() : 0;
+
+	const navTimingEntry = new BridgePerformanceNavigationTiming(currentUrl);
+
+	const navStart = Math.round(timeOrigin);
+	const legacyPerformanceTiming = {
+		navigationStart: navStart,
+		unloadEventStart: 0,
+		unloadEventEnd: 0,
+		redirectStart: 0,
+		redirectEnd: 0,
+		fetchStart: navStart,
+		domainLookupStart: navStart,
+		domainLookupEnd: navStart,
+		connectStart: navStart,
+		connectEnd: navStart,
+		secureConnectionStart: currentOrigin.startsWith('https://') ? navStart : 0,
+		requestStart: navStart,
+		responseStart: navStart,
+		responseEnd: navStart,
+		domLoading: navStart,
+		domInteractive: navStart,
+		domContentLoadedEventStart: navStart,
+		domContentLoadedEventEnd: navStart,
+		domComplete: navStart,
+		loadEventStart: navStart,
+		loadEventEnd: navStart,
+		toJSON() {
+			return {
+				navigationStart: this.navigationStart,
+				unloadEventStart: this.unloadEventStart,
+				unloadEventEnd: this.unloadEventEnd,
+				redirectStart: this.redirectStart,
+				redirectEnd: this.redirectEnd,
+				fetchStart: this.fetchStart,
+				domainLookupStart: this.domainLookupStart,
+				domainLookupEnd: this.domainLookupEnd,
+				connectStart: this.connectStart,
+				connectEnd: this.connectEnd,
+				secureConnectionStart: this.secureConnectionStart,
+				requestStart: this.requestStart,
+				responseStart: this.responseStart,
+				responseEnd: this.responseEnd,
+				domLoading: this.domLoading,
+				domInteractive: this.domInteractive,
+				domContentLoadedEventStart: this.domContentLoadedEventStart,
+				domContentLoadedEventEnd: this.domContentLoadedEventEnd,
+				domComplete: this.domComplete,
+				loadEventStart: this.loadEventStart,
+				loadEventEnd: this.loadEventEnd,
+			};
+		},
+	};
+	markNativeObject(legacyPerformanceTiming, 'PerformanceTiming');
+
+	const legacyPerformanceNavigation = {
+		TYPE_NAVIGATE: 0,
+		TYPE_RELOAD: 1,
+		TYPE_BACK_FORWARD: 2,
+		TYPE_RESERVED: 255,
+		type: 0,
+		redirectCount: 0,
+		toJSON() {
+			return {
+				type: this.type,
+				redirectCount: this.redirectCount,
+			};
+		},
+	};
+	markNativeObject(legacyPerformanceNavigation, 'PerformanceNavigation');
+
+	const perfEntries: BridgePerformanceEntry[] = [navTimingEntry];
+
+	const perfNow = (): number => {
+		if (hostPerf && typeof hostPerf.now === 'function') {
+			return Math.max(0, hostPerf.now() - startPerfNow);
+		}
+		return Math.max(0, Date.now() - timeOrigin);
+	};
+
+	const findLastMarkTime = (name: string): number => {
+		for (let i = perfEntries.length - 1; i >= 0; i--) {
+			const entry = perfEntries[i];
+			if (entry.entryType === 'mark' && entry.name === name) {
+				return entry.startTime;
+			}
+		}
+		throw createBridgeDOMException(
+			`Performance mark "${name}" does not exist`,
+			'SyntaxError',
+		);
+	};
+
+	const memoryInfoObj = {
+		jsHeapSizeLimit: 4294705152,
+		totalJSHeapSize: 41943040,
+		usedJSHeapSize: 29360128,
+	};
+	markNativeObject(memoryInfoObj, 'MemoryInfo');
+
+	const performanceObj = {
+		timeOrigin,
+		timing: legacyPerformanceTiming,
+		navigation: legacyPerformanceNavigation,
+		memory: memoryInfoObj,
+		now: perfNow,
+		mark(
+			name: string,
+			markOptions?: { startTime?: number; detail?: unknown },
+		): BridgePerformanceMark {
+			const start =
+				markOptions && typeof markOptions.startTime === 'number'
+					? markOptions.startTime
+					: perfNow();
+			const entry = new BridgePerformanceMark(name, {
+				startTime: start,
+				detail: markOptions?.detail ?? null,
+			});
+			perfEntries.push(entry);
+			return entry;
+		},
+		measure(
+			name: string,
+			startOrOptions?:
+				| string
+				| {
+						start?: string | number;
+						end?: string | number;
+						duration?: number;
+						detail?: unknown;
+				  },
+			endMark?: string,
+		): BridgePerformanceMeasure {
+			let startTime = 0;
+			let endTime = perfNow();
+			let detail: unknown = null;
+
+			if (typeof startOrOptions === 'string') {
+				startTime = findLastMarkTime(startOrOptions);
+				if (typeof endMark === 'string') {
+					endTime = findLastMarkTime(endMark);
+				}
+			} else if (startOrOptions && typeof startOrOptions === 'object') {
+				detail = startOrOptions.detail ?? null;
+				if (typeof startOrOptions.start === 'number') {
+					startTime = startOrOptions.start;
+				} else if (typeof startOrOptions.start === 'string') {
+					startTime = findLastMarkTime(startOrOptions.start);
+				}
+				if (typeof startOrOptions.end === 'number') {
+					endTime = startOrOptions.end;
+				} else if (typeof startOrOptions.end === 'string') {
+					endTime = findLastMarkTime(startOrOptions.end);
+				} else if (typeof startOrOptions.duration === 'number') {
+					endTime = startTime + startOrOptions.duration;
+				}
+			}
+
+			const entry = new BridgePerformanceMeasure(
+				name,
+				startTime,
+				endTime - startTime,
+				detail,
+			);
+			perfEntries.push(entry);
+			return entry;
+		},
+		getEntries(): BridgePerformanceEntry[] {
+			return perfEntries.slice();
+		},
+		getEntriesByType(type: string): BridgePerformanceEntry[] {
+			return perfEntries.filter((e) => e.entryType === type);
+		},
+		getEntriesByName(name: string, type?: string): BridgePerformanceEntry[] {
+			return perfEntries.filter(
+				(e) => e.name === name && (type === undefined || e.entryType === type),
+			);
+		},
+		clearMarks(name?: string): void {
+			for (let i = perfEntries.length - 1; i >= 0; i--) {
+				if (
+					perfEntries[i].entryType === 'mark' &&
+					(name === undefined || perfEntries[i].name === name)
+				) {
+					perfEntries.splice(i, 1);
+				}
+			}
+		},
+		clearMeasures(name?: string): void {
+			for (let i = perfEntries.length - 1; i >= 0; i--) {
+				if (
+					perfEntries[i].entryType === 'measure' &&
+					(name === undefined || perfEntries[i].name === name)
+				) {
+					perfEntries.splice(i, 1);
+				}
+			}
+		},
+	};
+	markNativeObject(performanceObj, 'Performance');
+
+	// --- XMLHttpRequest backed by fetchFn ---
+	class BridgeXMLHttpRequest extends VirtualEventTarget {
+		static readonly UNSENT = 0;
+		static readonly OPENED = 1;
+		static readonly HEADERS_RECEIVED = 2;
+		static readonly LOADING = 3;
+		static readonly DONE = 4;
+
+		readonly UNSENT = 0;
+		readonly OPENED = 1;
+		readonly HEADERS_RECEIVED = 2;
+		readonly LOADING = 3;
+		readonly DONE = 4;
+
+		readyState = 0;
+		status = 0;
+		statusText = '';
+		responseURL = '';
+		responseText = '';
+		response: unknown = '';
+		responseType: '' | 'text' | 'json' | 'arraybuffer' | 'blob' = '';
+		responseXML: VirtualDocument | null = null;
+		timeout = 0;
+		withCredentials = false;
+		readonly upload = new VirtualEventTarget();
+
+		onreadystatechange: ((ev: VirtualEvent) => void) | null = null;
+		onload: ((ev: VirtualEvent) => void) | null = null;
+		onerror: ((ev: VirtualEvent) => void) | null = null;
+		onabort: ((ev: VirtualEvent) => void) | null = null;
+		ontimeout: ((ev: VirtualEvent) => void) | null = null;
+		onprogress: ((ev: VirtualEvent) => void) | null = null;
+		onloadstart: ((ev: VirtualEvent) => void) | null = null;
+		onloadend: ((ev: VirtualEvent) => void) | null = null;
+
+		private method = 'GET';
+		private requestUrl = '';
+		private requestHeaders = new Map<string, string>();
+		private responseHeaders = new Map<string, string>();
+		private abortController: AbortController | null = null;
+		private timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+		private emit(type: string): void {
+			const ev = new VirtualEvent(type, { bubbles: false, cancelable: false });
+			const handler = (
+				this as unknown as Record<string, ((e: VirtualEvent) => void) | null>
+			)[`on${type}`];
+			if (typeof handler === 'function') {
+				handler.call(this, ev);
+			}
+			this.dispatchEvent(ev);
+		}
+
+		private setReadyState(state: number): void {
+			this.readyState = state;
+			this.emit('readystatechange');
+		}
+
+		open(method: string, url: string | URL): void {
+			this.method = String(method).toUpperCase();
+			this.requestUrl = parseUrlSafe(String(url), currentUrl).href;
+			this.requestHeaders.clear();
+			this.responseHeaders.clear();
+			this.status = 0;
+			this.statusText = '';
+			this.responseURL = '';
+			this.responseText = '';
+			this.response = '';
+			this.responseXML = null;
+			this.setReadyState(BridgeXMLHttpRequest.OPENED);
+		}
+
+		setRequestHeader(name: string, value: string): void {
+			if (this.readyState !== BridgeXMLHttpRequest.OPENED) {
+				throw createBridgeDOMException(
+					'XMLHttpRequest must be OPENED before setting headers',
+					'InvalidStateError',
+				);
+			}
+			const key = String(name).toLowerCase();
+			const prev = this.requestHeaders.get(key);
+			this.requestHeaders.set(
+				key,
+				prev !== undefined ? `${prev}, ${String(value)}` : String(value),
+			);
+		}
+
+		getResponseHeader(name: string): string | null {
+			return this.responseHeaders.get(String(name).toLowerCase()) ?? null;
+		}
+
+		getAllResponseHeaders(): string {
+			const lines: string[] = [];
+			for (const [k, v] of this.responseHeaders) {
+				lines.push(`${k}: ${v}`);
+			}
+			return lines.length > 0 ? `${lines.join('\r\n')}\r\n` : '';
+		}
+
+		overrideMimeType(_mime: string): void {
+			// Accepted for compatibility.
+		}
+
+		abort(): void {
+			if (this.timeoutId !== null) {
+				clearTimeout(this.timeoutId);
+				this.timeoutId = null;
+			}
+			if (this.abortController) {
+				this.abortController.abort();
+				activeXhrControllers.delete(this.abortController);
+				this.abortController = null;
+			}
+			if (
+				this.readyState !== BridgeXMLHttpRequest.UNSENT &&
+				this.readyState !== BridgeXMLHttpRequest.DONE
+			) {
+				this.setReadyState(BridgeXMLHttpRequest.DONE);
+				this.emit('abort');
+				this.emit('loadend');
+			}
+			this.readyState = BridgeXMLHttpRequest.UNSENT;
+		}
+
+		send(body?: BodyInit | null): void {
+			if (this.readyState !== BridgeXMLHttpRequest.OPENED) {
+				throw createBridgeDOMException(
+					'XMLHttpRequest must be OPENED before send()',
+					'InvalidStateError',
+				);
+			}
+
+			const fn = resolveFetch();
+			if (!fn) {
+				queueMicrotask(() => {
+					this.setReadyState(BridgeXMLHttpRequest.DONE);
+					this.emit('error');
+					this.emit('loadend');
+				});
+				return;
+			}
+
+			const controller = new AbortController();
+			this.abortController = controller;
+			activeXhrControllers.add(controller);
+
+			let timedOut = false;
+			if (this.timeout > 0) {
+				this.timeoutId = setTimeout(() => {
+					timedOut = true;
+					controller.abort();
+				}, this.timeout);
+			}
+
+			const headers: Record<string, string> = {};
+			for (const [k, v] of this.requestHeaders) {
+				headers[k] = v;
+			}
+
+			const init: RequestInit = {
+				method: this.method,
+				headers,
+				signal: controller.signal,
+				credentials: this.withCredentials ? 'include' : 'same-origin',
+			};
+			if (
+				body !== undefined &&
+				body !== null &&
+				this.method !== 'GET' &&
+				this.method !== 'HEAD'
+			) {
+				init.body = body;
+			}
+
+			this.emit('loadstart');
+
+			fn(this.requestUrl, init)
+				.then(async (resp) => {
+					if (this.timeoutId !== null) {
+						clearTimeout(this.timeoutId);
+						this.timeoutId = null;
+					}
+					activeXhrControllers.delete(controller);
+					this.abortController = null;
+
+					this.status = resp.status;
+					this.statusText = resp.statusText;
+					this.responseURL = resp.url || this.requestUrl;
+					this.responseHeaders.clear();
+					if (resp.headers && typeof resp.headers.forEach === 'function') {
+						resp.headers.forEach((v, k) => {
+							this.responseHeaders.set(k.toLowerCase(), v);
+						});
+					}
+					this.setReadyState(BridgeXMLHttpRequest.HEADERS_RECEIVED);
+					this.setReadyState(BridgeXMLHttpRequest.LOADING);
+					this.emit('progress');
+
+					if (this.responseType === 'arraybuffer') {
+						this.response = await resp.arrayBuffer();
+					} else if (this.responseType === 'blob') {
+						this.response =
+							typeof resp.blob === 'function'
+								? await resp.blob()
+								: new Blob([await resp.arrayBuffer()]);
+					} else if (this.responseType === 'json') {
+						const text = await resp.text();
+						this.responseText = text;
+						try {
+							this.response = JSON.parse(text);
+						} catch {
+							this.response = null;
+						}
+					} else {
+						const text = await resp.text();
+						this.responseText = text;
+						this.response = text;
+					}
+
+					this.setReadyState(BridgeXMLHttpRequest.DONE);
+					this.emit('load');
+					this.emit('loadend');
+				})
+				.catch(() => {
+					if (this.timeoutId !== null) {
+						clearTimeout(this.timeoutId);
+						this.timeoutId = null;
+					}
+					activeXhrControllers.delete(controller);
+					this.abortController = null;
+
+					if (this.readyState === BridgeXMLHttpRequest.UNSENT) return;
+					this.setReadyState(BridgeXMLHttpRequest.DONE);
+					if (timedOut) {
+						this.emit('timeout');
+					} else if (controller.signal.aborted) {
+						this.emit('abort');
+					} else {
+						this.emit('error');
+					}
+					this.emit('loadend');
+				});
+		}
+	}
+
+	// --- Observers ---
+	class BridgeResizeObserver {
+		private readonly callback: (
+			entries: ResizeObserverEntryLike[],
+			observer: BridgeResizeObserver,
+		) => void;
+		private readonly targets = new Set<VirtualElement>();
+
+		constructor(
+			callback: (
+				entries: ResizeObserverEntryLike[],
+				observer: BridgeResizeObserver,
+			) => void,
+		) {
+			if (typeof callback !== 'function') {
+				throw new TypeError('ResizeObserver requires a callback function');
+			}
+			this.callback = callback;
+		}
+
+		observe(el: VirtualElement): void {
+			if (!el || !(el instanceof VirtualElement)) return;
+			this.targets.add(el);
+			queueMicrotask(() => {
+				if (disposed || !this.targets.has(el)) return;
+				const rect = el.getBoundingClientRect();
+				const box = Object.freeze({
+					inlineSize: rect.width,
+					blockSize: rect.height,
+				});
+				this.callback(
+					[
+						{
+							target: el,
+							contentRect: rect,
+							borderBoxSize: Object.freeze([box]),
+							contentBoxSize: Object.freeze([box]),
+						},
+					],
+					this,
+				);
+			});
+		}
+
+		unobserve(el: VirtualElement): void {
+			this.targets.delete(el);
+		}
+
+		disconnect(): void {
+			this.targets.clear();
+		}
+	}
+
+	class BridgeIntersectionObserver {
+		readonly root: VirtualElement | VirtualDocument | null;
+		readonly rootMargin: string;
+		readonly thresholds: readonly number[];
+		private readonly callback: (
+			entries: IntersectionObserverEntryLike[],
+			observer: BridgeIntersectionObserver,
+		) => void;
+		private readonly targets = new Set<VirtualElement>();
+		private pending: IntersectionObserverEntryLike[] = [];
+
+		constructor(
+			callback: (
+				entries: IntersectionObserverEntryLike[],
+				observer: BridgeIntersectionObserver,
+			) => void,
+			init: IntersectionObserverInitLike = {},
+		) {
+			if (typeof callback !== 'function') {
+				throw new TypeError(
+					'IntersectionObserver requires a callback function',
+				);
+			}
+			this.callback = callback;
+			this.root = init.root ?? null;
+			this.rootMargin = init.rootMargin ?? '0px 0px 0px 0px';
+			const rawThreshold = init.threshold ?? 0;
+			this.thresholds = Object.freeze(
+				Array.isArray(rawThreshold) ? rawThreshold.slice() : [rawThreshold],
+			);
+		}
+
+		observe(el: VirtualElement): void {
+			if (!el || !(el instanceof VirtualElement)) return;
+			this.targets.add(el);
+			queueMicrotask(() => {
+				if (disposed || !this.targets.has(el)) return;
+				const boundingClientRect = el.getBoundingClientRect();
+				const rootBounds =
+					this.root instanceof VirtualElement
+						? this.root.getBoundingClientRect()
+						: makeViewportRect(viewportWidth, viewportHeight);
+				const intersectionRect = intersectRects(boundingClientRect, rootBounds);
+				const area = boundingClientRect.width * boundingClientRect.height;
+				const interArea = intersectionRect.width * intersectionRect.height;
+				const isIntersecting =
+					el.isConnected &&
+					(area > 0
+						? interArea > 0
+						: boundingClientRect.left >= rootBounds.left &&
+							boundingClientRect.top >= rootBounds.top &&
+							boundingClientRect.left <= rootBounds.right &&
+							boundingClientRect.top <= rootBounds.bottom);
+				const intersectionRatio =
+					area > 0 ? Math.min(1, interArea / area) : isIntersecting ? 1 : 0;
+
+				const entry: IntersectionObserverEntryLike = {
+					target: el,
+					boundingClientRect,
+					intersectionRect,
+					rootBounds,
+					isIntersecting,
+					intersectionRatio,
+					time: perfNow(),
+				};
+				this.callback([entry], this);
+			});
+		}
+
+		unobserve(el: VirtualElement): void {
+			this.targets.delete(el);
+		}
+
+		disconnect(): void {
+			this.targets.clear();
+			this.pending = [];
+		}
+
+		takeRecords(): IntersectionObserverEntryLike[] {
+			const out = this.pending;
+			this.pending = [];
+			return out;
+		}
+	}
+
+	// --- BroadcastChannel ---
+	class BridgeBroadcastChannel extends VirtualEventTarget {
+		readonly name: string;
+		onmessage: ((ev: VirtualEvent) => void) | null = null;
+		onmessageerror: ((ev: VirtualEvent) => void) | null = null;
+		private closed = false;
+
+		constructor(name: string) {
+			super();
+			this.name = String(name);
+			openBroadcastChannels.add(this);
+		}
+
+		postMessage(data: unknown): void {
+			if (this.closed) {
+				throw createBridgeDOMException(
+					'BroadcastChannel is closed',
+					'InvalidStateError',
+				);
+			}
+			const cloned = safeClone(data);
+			options.onBroadcast?.(this.name, cloned);
+			for (const peer of openBroadcastChannels) {
+				if (peer !== this && peer.name === this.name && !peer.closed) {
+					const peerPayload = safeClone(cloned);
+					queueMicrotask(() => {
+						if (!disposed && !peer.closed) {
+							peer._deliver(peerPayload);
+						}
+					});
+				}
+			}
+		}
+
+		/** @internal */
+		_deliver(data: unknown): void {
+			const ev = createMessageEvent('message', data, currentOrigin);
+			if (typeof this.onmessage === 'function') {
+				this.onmessage.call(this, ev);
+			}
+			this.dispatchEvent(ev);
+		}
+
+		close(): void {
+			if (this.closed) return;
+			this.closed = true;
+			openBroadcastChannels.delete(this);
+		}
+	}
+
+	// --- DOM node & element constructor hierarchy ---
+	class BridgeWindow extends VirtualEventTarget {
+		static [Symbol.hasInstance](instance: unknown): boolean {
+			if (this === BridgeWindow) {
+				return (
+					instance === windowProxy ||
+					instance === target ||
+					Function.prototype[Symbol.hasInstance].call(this, instance)
+				);
+			}
+			return Function.prototype[Symbol.hasInstance].call(this, instance);
+		}
+	}
+
+	class BridgeHTMLDocument extends VirtualDocument {
+		static [Symbol.hasInstance](instance: unknown): boolean {
+			if (this === BridgeHTMLDocument) {
+				return instance instanceof VirtualDocument;
+			}
+			return Function.prototype[Symbol.hasInstance].call(this, instance);
+		}
+	}
+
+	class BridgeCharacterData extends VirtualNode {
+		readonly nodeType: number = NODE_TYPE.TEXT_NODE;
+		readonly nodeName: string = '#text';
+		data: string;
+
+		constructor(
+			ownerDocument?: VirtualDocument | null,
+			nodeId?: number,
+			data = '',
+		) {
+			const targetDoc = ownerDocument ?? doc;
+			super(
+				targetDoc,
+				nodeId !== undefined ? nodeId : targetDoc._allocateNodeId(),
+			);
+			this.data = String(data);
+		}
+
+		get length(): number {
+			return this.data.length;
+		}
+
+		/** @internal */
+		override _getTextContent(): string {
+			return this.data;
+		}
+
+		/** @internal */
+		override _setTextContent(value: string): void {
+			this.data = String(value);
+		}
+
+		substringData(offset: number, count: number): string {
+			return this.data.slice(offset, offset + count);
+		}
+
+		appendData(data: string): void {
+			this.data += String(data);
+		}
+
+		insertData(offset: number, data: string): void {
+			this.data =
+				this.data.slice(0, offset) + String(data) + this.data.slice(offset);
+		}
+
+		deleteData(offset: number, count: number): void {
+			this.data = this.data.slice(0, offset) + this.data.slice(offset + count);
+		}
+
+		replaceData(offset: number, count: number, data: string): void {
+			this.data =
+				this.data.slice(0, offset) +
+				String(data) +
+				this.data.slice(offset + count);
+		}
+
+		cloneNode(_deep?: boolean): VirtualNode {
+			return new BridgeCharacterData(this.ownerDocument, undefined, this.data);
+		}
+
+		static [Symbol.hasInstance](instance: unknown): boolean {
+			if (this === BridgeCharacterData) {
+				return (
+					instance instanceof VirtualText ||
+					instance instanceof VirtualComment ||
+					Function.prototype[Symbol.hasInstance].call(this, instance)
+				);
+			}
+			return Function.prototype[Symbol.hasInstance].call(this, instance);
+		}
+	}
+
+	class BridgeProcessingInstruction extends BridgeCharacterData {
+		override readonly nodeType = 7;
+		override readonly nodeName: string;
+		readonly target: string;
+
+		constructor(
+			targetName = '',
+			data = '',
+			ownerDocument?: VirtualDocument | null,
+			nodeId?: number,
+		) {
+			super(ownerDocument, nodeId, data);
+			this.target = String(targetName);
+			this.nodeName = this.target;
+		}
+
+		override cloneNode(_deep?: boolean): VirtualNode {
+			return new BridgeProcessingInstruction(
+				this.target,
+				this.data,
+				this.ownerDocument,
+			);
+		}
+	}
+
+	class BridgeDocumentType extends VirtualNode {
+		readonly nodeType = 10;
+		readonly nodeName: string;
+		readonly name: string;
+		readonly publicId: string;
+		readonly systemId: string;
+
+		constructor(
+			name = 'html',
+			publicId = '',
+			systemId = '',
+			ownerDocument?: VirtualDocument | null,
+			nodeId?: number,
+		) {
+			const targetDoc = ownerDocument ?? doc;
+			super(
+				targetDoc,
+				nodeId !== undefined ? nodeId : targetDoc._allocateNodeId(),
+			);
+			this.name = String(name);
+			this.nodeName = this.name;
+			this.publicId = String(publicId);
+			this.systemId = String(systemId);
+		}
+
+		/** @internal */
+		override _getTextContent(): string {
+			return '';
+		}
+
+		/** @internal */
+		override _setTextContent(_value: string): void {
+			// DocumentType.textContent setter is a no-op per DOM spec.
+		}
+
+		cloneNode(_deep?: boolean): VirtualNode {
+			return new BridgeDocumentType(
+				this.name,
+				this.publicId,
+				this.systemId,
+				this.ownerDocument,
+			);
+		}
+	}
+
+	class BridgeCDATASection extends VirtualText {
+		override readonly nodeType = 4 as never;
+		override readonly nodeName = '#cdata-section' as never;
+
+		constructor(
+			ownerDocument?: VirtualDocument | null,
+			nodeId?: number,
+			data = '',
+		) {
+			const targetDoc = ownerDocument ?? doc;
+			super(
+				targetDoc,
+				nodeId !== undefined ? nodeId : targetDoc._allocateNodeId(),
+				String(data),
+			);
+		}
+
+		override cloneNode(_deep?: boolean): BridgeCDATASection {
+			return new BridgeCDATASection(this.ownerDocument, undefined, this.data);
+		}
+	}
+
+	class BridgeHTMLElement extends VirtualHTMLElement {
+		constructor(
+			ownerDocument?: VirtualDocument,
+			nodeId?: number,
+			tagName?: string,
+		) {
+			if (
+				ownerDocument === undefined &&
+				nodeId === undefined &&
+				tagName === undefined &&
+				pendingCustomElementStack.length > 0
+			) {
+				const pending = pendingCustomElementStack.pop()!;
+				try {
+					const proto = (new.target as { prototype?: object } | undefined)
+						?.prototype;
+					if (proto && typeof proto === 'object') {
+						Object.setPrototypeOf(pending, proto);
+					}
+				} catch {
+					// Keep existing prototype if setPrototypeOf fails.
+				}
+				upgradedElements.add(pending);
+				return pending as unknown as BridgeHTMLElement;
+			}
+			const targetDoc = ownerDocument ?? doc;
+			const registeredTag =
+				tagName === undefined
+					? customElementTagByCtor.get(
+							new.target as unknown as CustomElementConstructorLike,
+						)
+					: undefined;
+			const resolvedTag = tagName ?? registeredTag ?? 'div';
+			const resolvedId =
+				nodeId !== undefined ? nodeId : targetDoc._allocateNodeId();
+			super(targetDoc, resolvedId, resolvedTag);
+			if (registeredTag) {
+				upgradedElements.add(this);
+			}
+		}
+
+		attachInternals(): BridgeElementInternals {
+			return new BridgeElementInternals(this);
+		}
+
+		override cloneNode(deep = false): VirtualElement {
+			return VirtualElement.prototype.cloneNode.call(this, deep);
+		}
+
+		static [Symbol.hasInstance](instance: unknown): boolean {
+			if (this === BridgeHTMLElement) {
+				return instance instanceof VirtualElement;
+			}
+			return Function.prototype[Symbol.hasInstance].call(this, instance);
+		}
+	}
+
+	const copyProtoDescriptors = (srcProto: object, destProto: object): void => {
+		const descs = Object.getOwnPropertyDescriptors(srcProto);
+		for (const key of Object.keys(descs)) {
+			if (key === 'constructor' || key === 'cloneNode') continue;
+			if (!Object.getOwnPropertyDescriptor(destProto, key)) {
+				Object.defineProperty(destProto, key, descs[key]);
+			}
+		}
+	};
+
+	const handleAnchorActivate = (anchor: VirtualElement): void => {
+		const rawHref = anchor.getAttribute('href');
+		if (rawHref === null) return;
+		const trimmed = rawHref.trim();
+		if (/^javascript:/i.test(trimmed)) return;
+
+		const baseUri = getBaseUri();
+		const resolvedUrl = parseUrlSafe(trimmed || baseUri, baseUri);
+		const currentParsed = parseUrlSafe(currentUrl);
+		const isHashOnly =
+			trimmed.startsWith('#') ||
+			(trimmed.includes('#') &&
+				resolvedUrl.origin === currentParsed.origin &&
+				resolvedUrl.pathname === currentParsed.pathname &&
+				resolvedUrl.search === currentParsed.search);
+		if (isHashOnly) {
+			locationObj.hash = resolvedUrl.hash;
+			return;
+		}
+
+		const targetAttr = (anchor.getAttribute('target') ?? '')
+			.trim()
+			.toLowerCase();
+		const relTokens = (anchor.getAttribute('rel') ?? '')
+			.toLowerCase()
+			.split(/\s+/)
+			.filter(Boolean);
+		const noreferrer = relTokens.includes('noreferrer');
+		const noopener =
+			noreferrer || relTokens.includes('noopener') || targetAttr === '_blank';
+		if (targetAttr === '_blank') {
+			options.onOpen?.({
+				url: resolvedUrl.href,
+				target: '_blank',
+				features: '',
+				noopener,
+				noreferrer,
+			});
+			return;
+		}
+		options.onNavigate?.(resolvedUrl.href, {
+			method: 'GET',
+			target: targetAttr || undefined,
+		});
+	};
+
+	const handleFormSubmission = (
+		form: VirtualElement,
+		submitter: VirtualElement | null,
+	): void => {
+		const sub = serializeFormSubmission(form, submitter, getBaseUri());
+		if (sub.method === 'dialog') {
+			let cur: VirtualElement | null = form.parentElement;
+			while (cur) {
+				if (cur.localName === 'dialog') {
+					const closeFn = (cur as unknown as { close?: () => void }).close;
+					if (typeof closeFn === 'function') closeFn.call(cur);
+					else cur.removeAttribute('open');
+					break;
+				}
+				cur = cur.parentElement;
+			}
+			return;
+		}
+		const targetLower = sub.target.toLowerCase();
+		if (targetLower === '_blank') {
+			const relTokens = (form.getAttribute('rel') ?? '')
+				.toLowerCase()
+				.split(/\s+/)
+				.filter(Boolean);
+			const noreferrer = relTokens.includes('noreferrer');
+			const noopener = noreferrer || relTokens.includes('noopener') || true;
+			options.onOpen?.({
+				url: sub.finalUrl,
+				target: '_blank',
+				features: '',
+				noopener,
+				noreferrer,
+			});
+			return;
+		}
+		options.onNavigate?.(sub.finalUrl, {
+			method: sub.method.toUpperCase(),
+			body: sub.body,
+			contentType: sub.contentType,
+			target: sub.target || undefined,
+		});
+	};
+
+	setDocumentAnchorHook(doc, handleAnchorActivate);
+	setDocumentFormSubmitHook(doc, handleFormSubmission);
+
+	const makeTagElementCtor = (tagOrTags: string | readonly string[]) => {
+		const tags = Array.isArray(tagOrTags) ? tagOrTags : [tagOrTags];
+		const primaryTag = tags[0];
+		const tagSet = tags.length > 1 ? new Set(tags) : null;
+		class TagElement extends BridgeHTMLElement {
+			constructor(ownerDocument?: VirtualDocument, nodeId?: number) {
+				super(ownerDocument ?? doc, nodeId ?? -1, primaryTag);
+			}
+
+			static [Symbol.hasInstance](instance: unknown): boolean {
+				if (this === TagElement) {
+					if (!(instance instanceof VirtualElement)) return false;
+					return tagSet
+						? tagSet.has(instance.localName)
+						: instance.localName === primaryTag;
+				}
+				return Function.prototype[Symbol.hasInstance].call(this, instance);
+			}
+		}
+		return TagElement;
+	};
+
+	const BridgeHTMLHtmlElement = makeTagElementCtor('html');
+	const BridgeHTMLHeadElement = makeTagElementCtor('head');
+	const BridgeHTMLBodyElement = makeTagElementCtor('body');
+	const BridgeHTMLDivElement = makeTagElementCtor('div');
+	const BridgeHTMLSpanElement = makeTagElementCtor('span');
+	const BridgeHTMLParagraphElement = makeTagElementCtor('p');
+	const BridgeHTMLButtonElement = makeTagElementCtor('button');
+	copyProtoDescriptors(
+		VirtualHTMLButtonElement.prototype,
+		BridgeHTMLButtonElement.prototype,
+	);
+	const BridgeHTMLImageElement = makeTagElementCtor('img');
+	copyProtoDescriptors(
+		VirtualHTMLImageElement.prototype,
+		BridgeHTMLImageElement.prototype,
+	);
+	const BridgeHTMLLinkElement = makeTagElementCtor('link');
+	copyProtoDescriptors(
+		VirtualHTMLLinkElement.prototype,
+		BridgeHTMLLinkElement.prototype,
+	);
+	const BridgeHTMLStyleElement = makeTagElementCtor('style');
+	copyProtoDescriptors(
+		VirtualHTMLStyleElement.prototype,
+		BridgeHTMLStyleElement.prototype,
+	);
+	const BridgeHTMLMetaElement = makeTagElementCtor('meta');
+	const BridgeHTMLTitleElement = makeTagElementCtor('title');
+	const BridgeHTMLSelectElement = makeTagElementCtor('select');
+	copyProtoDescriptors(
+		VirtualHTMLSelectElement.prototype,
+		BridgeHTMLSelectElement.prototype,
+	);
+	const BridgeHTMLOptionBase = makeTagElementCtor('option');
+	copyProtoDescriptors(
+		VirtualHTMLOptionElement.prototype,
+		BridgeHTMLOptionBase.prototype,
+	);
+	class BridgeHTMLOptionElement extends BridgeHTMLOptionBase {
+		get text(): string {
+			return (this.textContent ?? '').trim();
+		}
+
+		set text(v: string) {
+			this.textContent = v === undefined || v === null ? '' : String(v);
+		}
+
+		get value(): string {
+			const attr = this.getAttribute('value');
+			return attr !== null ? attr : this.text;
+		}
+
+		set value(v: string) {
+			this.setAttribute(
+				'value',
+				v === undefined || v === null ? '' : String(v),
+			);
+		}
+
+		static [Symbol.hasInstance](instance: unknown): boolean {
+			if (this === BridgeHTMLOptionElement) {
+				return (
+					instance instanceof VirtualElement && instance.localName === 'option'
+				);
+			}
+			return Function.prototype[Symbol.hasInstance].call(this, instance);
+		}
+	}
+	const BridgeHTMLTextAreaElement = makeTagElementCtor('textarea');
+	copyProtoDescriptors(
+		VirtualHTMLTextAreaElement.prototype,
+		BridgeHTMLTextAreaElement.prototype,
+	);
+	const BridgeHTMLTableElement = makeTagElementCtor('table');
+	copyProtoDescriptors(
+		VirtualHTMLTableElement.prototype,
+		BridgeHTMLTableElement.prototype,
+	);
+	const BridgeHTMLUListElement = makeTagElementCtor('ul');
+	const BridgeHTMLOListElement = makeTagElementCtor('ol');
+	const BridgeHTMLLIElement = makeTagElementCtor('li');
+	const BridgeHTMLSlotElement = makeTagElementCtor('slot');
+	copyProtoDescriptors(
+		VirtualHTMLSlotElement.prototype,
+		BridgeHTMLSlotElement.prototype,
+	);
+	const BridgeHTMLDialogElement = makeTagElementCtor('dialog');
+	copyProtoDescriptors(
+		VirtualHTMLDialogElement.prototype,
+		BridgeHTMLDialogElement.prototype,
+	);
+	const BridgeHTMLDetailsElement = makeTagElementCtor('details');
+	copyProtoDescriptors(
+		VirtualHTMLDetailsElement.prototype,
+		BridgeHTMLDetailsElement.prototype,
+	);
+	const BridgeHTMLHeadingElement = makeTagElementCtor([
+		'h1',
+		'h2',
+		'h3',
+		'h4',
+		'h5',
+		'h6',
+	]);
+	const BridgeHTMLLabelElement = makeTagElementCtor('label');
+	const BridgeHTMLUnknownElement = makeTagElementCtor('unknown');
+	const BridgeHTMLInputElement = makeTagElementCtor('input');
+	copyProtoDescriptors(
+		VirtualHTMLInputElement.prototype,
+		BridgeHTMLInputElement.prototype,
+	);
+	const BridgeHTMLAnchorElement = makeTagElementCtor('a');
+	copyProtoDescriptors(
+		VirtualHTMLAnchorElement.prototype,
+		BridgeHTMLAnchorElement.prototype,
+	);
+	const BridgeHTMLFormElement = makeTagElementCtor('form');
+	copyProtoDescriptors(
+		VirtualHTMLFormElement.prototype,
+		BridgeHTMLFormElement.prototype,
+	);
+	const BridgeHTMLScriptElement = makeTagElementCtor('script');
+	copyProtoDescriptors(
+		VirtualHTMLScriptElement.prototype,
+		BridgeHTMLScriptElement.prototype,
+	);
+	class BridgeHTMLIFrameElement extends BridgeHTMLElement {
+		constructor(ownerDocument?: VirtualDocument, nodeId?: number) {
+			super(ownerDocument ?? doc, nodeId ?? -1, 'iframe');
+		}
+
+		get src(): string {
+			const raw = this.getAttribute('src');
+			return raw === null ? '' : parseUrlSafe(raw, currentUrl).href;
+		}
+
+		set src(value: string) {
+			this.setAttribute('src', String(value));
+		}
+
+		get srcdoc(): string {
+			return this.getAttribute('srcdoc') ?? '';
+		}
+
+		set srcdoc(value: string) {
+			this.setAttribute('srcdoc', String(value));
+		}
+
+		get name(): string {
+			return this.getAttribute('name') ?? '';
+		}
+
+		set name(value: string) {
+			this.setAttribute('name', String(value));
+		}
+
+		get sandbox(): VirtualAttributeTokenList {
+			let list = iframeSandboxLists.get(this);
+			if (!list) {
+				list = new VirtualAttributeTokenList(this, 'sandbox', SANDBOX_TOKENS);
+				iframeSandboxLists.set(this, list);
+			}
+			return list;
+		}
+
+		set sandbox(value: string) {
+			this.setAttribute('sandbox', String(value));
+		}
+
+		get allow(): string {
+			return this.getAttribute('allow') ?? '';
+		}
+
+		set allow(value: string) {
+			this.setAttribute('allow', String(value));
+		}
+
+		get width(): string {
+			return this.getAttribute('width') ?? '';
+		}
+
+		set width(value: string) {
+			this.setAttribute('width', String(value));
+		}
+
+		get height(): string {
+			return this.getAttribute('height') ?? '';
+		}
+
+		set height(value: string) {
+			this.setAttribute('height', String(value));
+		}
+
+		get loading(): string {
+			const raw = (this.getAttribute('loading') ?? 'eager').toLowerCase();
+			return raw === 'lazy' ? 'lazy' : 'eager';
+		}
+
+		set loading(value: string) {
+			this.setAttribute('loading', String(value));
+		}
+
+		get referrerPolicy(): string {
+			return this.getAttribute('referrerpolicy') ?? '';
+		}
+
+		set referrerPolicy(value: string) {
+			this.setAttribute('referrerpolicy', String(value));
+		}
+
+		get allowFullscreen(): boolean {
+			return this.hasAttribute('allowfullscreen');
+		}
+
+		set allowFullscreen(value: boolean) {
+			if (value) {
+				this.setAttribute('allowfullscreen', '');
+			} else {
+				this.removeAttribute('allowfullscreen');
+			}
+		}
+
+		get contentDocument(): VirtualDocument | null {
+			return getIFrameContentDocument(this);
+		}
+
+		get contentWindow(): unknown {
+			return getIFrameContentWindow(this);
+		}
+
+		static [Symbol.hasInstance](instance: unknown): boolean {
+			if (this === BridgeHTMLIFrameElement) {
+				return (
+					instance instanceof VirtualHTMLIFrameElement ||
+					(instance instanceof VirtualElement &&
+						instance.localName === 'iframe')
+				);
+			}
+			return Function.prototype[Symbol.hasInstance].call(this, instance);
+		}
+	}
+
+	let resolveWorkerCanvasCtor:
+		| (() => (new (w?: number, h?: number) => VirtualHTMLCanvasElement) | null)
+		| null = null;
+
+	const getCanvasBacking = (el: VirtualElement): VirtualHTMLCanvasElement => {
+		let backing = canvasBackings.get(el);
+		if (backing) return backing;
+		const Ctor = resolveWorkerCanvasCtor?.();
+		if (!Ctor) {
+			throw new TypeError('HTMLCanvasElement backing is not initialized');
+		}
+		const wAttr = el.getAttribute('width');
+		const hAttr = el.getAttribute('height');
+		const w =
+			wAttr !== null && Number.isFinite(Number(wAttr))
+				? Math.max(0, Math.trunc(Number(wAttr)))
+				: 300;
+		const h =
+			hAttr !== null && Number.isFinite(Number(hAttr))
+				? Math.max(0, Math.trunc(Number(hAttr)))
+				: 150;
+		backing = new Ctor(w, h);
+		(backing as VirtualHTMLCanvasElement & { nodeId?: number }).nodeId =
+			el.nodeId;
+		canvasBackings.set(el, backing);
+		return backing;
+	};
+
+	class BridgeHTMLCanvasElement extends BridgeHTMLElement {
+		constructor(ownerDocument?: VirtualDocument, nodeId?: number) {
+			super(ownerDocument ?? doc, nodeId ?? -1, 'canvas');
+		}
+
+		get width(): number {
+			return getCanvasBacking(this).width;
+		}
+
+		set width(value: number) {
+			const backing = getCanvasBacking(this);
+			backing.width = value;
+			syncingCanvasAttr = true;
+			try {
+				this.setAttribute('width', String(backing.width));
+			} finally {
+				syncingCanvasAttr = false;
+			}
+		}
+
+		get height(): number {
+			return getCanvasBacking(this).height;
+		}
+
+		set height(value: number) {
+			const backing = getCanvasBacking(this);
+			backing.height = value;
+			syncingCanvasAttr = true;
+			try {
+				this.setAttribute('height', String(backing.height));
+			} finally {
+				syncingCanvasAttr = false;
+			}
+		}
+
+		getContext(contextId: string, options?: unknown): unknown {
+			return getCanvasBacking(this).getContext(
+				contextId,
+				options as Record<string, unknown> | undefined,
+			);
+		}
+
+		toDataURL(type = 'image/png', quality?: number): string {
+			return getCanvasBacking(this).toDataURL(type, quality);
+		}
+
+		toBlob(
+			callback: (blob: Blob | null) => void,
+			type = 'image/png',
+			quality?: number,
+		): void {
+			getCanvasBacking(this).toBlob(callback, type, quality);
+		}
+
+		convertToBlob(options?: {
+			type?: string;
+			quality?: number;
+		}): Promise<Blob> {
+			return getCanvasBacking(this).convertToBlob(options);
+		}
+
+		transferToImageBitmap(): unknown {
+			return getCanvasBacking(this).transferToImageBitmap();
+		}
+
+		transferControlToOffscreen(): unknown {
+			return getCanvasBacking(this).transferControlToOffscreen();
+		}
+
+		getPixelBuffer(): Uint8ClampedArray {
+			return getCanvasBacking(this).getPixelBuffer();
+		}
+
+		static [Symbol.hasInstance](instance: unknown): boolean {
+			if (this === BridgeHTMLCanvasElement) {
+				return (
+					instance instanceof VirtualElement && instance.localName === 'canvas'
+				);
+			}
+			return Function.prototype[Symbol.hasInstance].call(this, instance);
+		}
+	}
+	const BridgeHTMLTemplateElement = makeTagElementCtor('template');
+	copyProtoDescriptors(
+		VirtualHTMLTemplateElement.prototype,
+		BridgeHTMLTemplateElement.prototype,
+	);
+	const BridgeHTMLSourceElement = makeTagElementCtor('source');
+	const BridgeHTMLTrackElement = makeTagElementCtor('track');
+	const BridgeHTMLFieldSetElement = makeTagElementCtor('fieldset');
+	const BridgeHTMLLegendElement = makeTagElementCtor('legend');
+	const BridgeHTMLOptGroupElement = makeTagElementCtor('optgroup');
+	const BridgeHTMLDataListElement = makeTagElementCtor('datalist');
+	const BridgeHTMLProgressElement = makeTagElementCtor('progress');
+	const BridgeHTMLMeterElement = makeTagElementCtor('meter');
+	const BridgeHTMLOutputElement = makeTagElementCtor('output');
+	const BridgeHTMLPreElement = makeTagElementCtor('pre');
+	const BridgeHTMLQuoteElement = makeTagElementCtor(['q', 'blockquote']);
+	const BridgeHTMLBRElement = makeTagElementCtor('br');
+	const BridgeHTMLHRElement = makeTagElementCtor('hr');
+	const BridgeHTMLModElement = makeTagElementCtor(['ins', 'del']);
+	const BridgeHTMLTableRowElement = makeTagElementCtor('tr');
+	const BridgeHTMLTableCellElement = makeTagElementCtor(['td', 'th']);
+	const BridgeHTMLTableSectionElement = makeTagElementCtor([
+		'tbody',
+		'thead',
+		'tfoot',
+	]);
+	const BridgeHTMLDListElement = makeTagElementCtor('dl');
+	const BridgeHTMLMenuElement = makeTagElementCtor('menu');
+	const BridgeHTMLBaseElement = makeTagElementCtor('base');
+	const BridgeHTMLParamElement = makeTagElementCtor('param');
+	const BridgeHTMLObjectElement = makeTagElementCtor('object');
+	const BridgeHTMLEmbedElement = makeTagElementCtor('embed');
+	const BridgeHTMLPictureElement = makeTagElementCtor('picture');
+	const BridgeHTMLMapElement = makeTagElementCtor('map');
+	const BridgeHTMLAreaElement = makeTagElementCtor('area');
+	const BridgeHTMLTimeElement = makeTagElementCtor('time');
+	const BridgeHTMLDataElement = makeTagElementCtor('data');
+
+	class BridgeDOMParser {
+		parseFromString(str: string, _type: string): VirtualDocument {
+			return parseHTMLDocument(String(str), currentUrl);
+		}
+	}
+
+	// --- Window helpers ---
+	const scrollTo = (
+		xOrOpts: number | { left?: number; top?: number } = 0,
+		y = 0,
+	): void => {
+		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
+			if (typeof xOrOpts.left === 'number') scrollX = Math.max(0, xOrOpts.left);
+			if (typeof xOrOpts.top === 'number') scrollY = Math.max(0, xOrOpts.top);
+		} else {
+			scrollX = Math.max(0, Number(xOrOpts) || 0);
+			scrollY = Math.max(0, Number(y) || 0);
+		}
+	};
+
+	const scrollBy = (
+		xOrOpts: number | { left?: number; top?: number } = 0,
+		y = 0,
+	): void => {
+		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
+			scrollX = Math.max(0, scrollX + (Number(xOrOpts.left) || 0));
+			scrollY = Math.max(0, scrollY + (Number(xOrOpts.top) || 0));
+		} else {
+			scrollX = Math.max(0, scrollX + (Number(xOrOpts) || 0));
+			scrollY = Math.max(0, scrollY + (Number(y) || 0));
+		}
+	};
+
+	const matchMedia = (query: string) => {
+		const media = String(query);
+		const mqlEvents = new VirtualEventTarget();
+		const mql = {
+			media,
+			get matches() {
+				return evaluateMediaString(
+					media,
+					viewportWidth,
+					viewportHeight,
+					colorScheme,
+				);
+			},
+			onchange: null as ((ev: VirtualEvent) => void) | null,
+			addEventListener: mqlEvents.addEventListener.bind(mqlEvents),
+			removeEventListener: mqlEvents.removeEventListener.bind(mqlEvents),
+			dispatchEvent: mqlEvents.dispatchEvent.bind(mqlEvents),
+			addListener(fn: (ev: VirtualEvent) => void) {
+				mqlEvents.addEventListener('change', fn);
+			},
+			removeListener(fn: (ev: VirtualEvent) => void) {
+				mqlEvents.removeEventListener('change', fn);
+			},
+		};
+		markNativeObject(mql, 'MediaQueryList');
+		return mql;
+	};
+
+	const getComputedStyle = (
+		el: VirtualElement,
+		_pseudoElt?: string | null,
+	): unknown => {
+		if (el instanceof VirtualElement) {
+			return createComputedStyleProxy(styleEngine.getComputedStyle(el));
+		}
+		return createComputedStyleProxy({
+			getPropertyValue: () => '',
+			toObject: () => ({}),
+		});
+	};
+
+	const postMessage = (
+		data: unknown,
+		targetOriginOrOptions: string | { targetOrigin?: string } = '*',
+	): void => {
+		const targetOrigin =
+			typeof targetOriginOrOptions === 'string'
+				? targetOriginOrOptions
+				: (targetOriginOrOptions?.targetOrigin ?? '*');
+		const cloned = safeClone(data);
+		if (options.onPostMessage) {
+			options.onPostMessage(cloned, targetOrigin);
+			return;
+		}
+		if (targetOrigin === '*' || targetOrigin === currentOrigin) {
+			const senderView = options.getDefaultView
+				? options.getDefaultView()
+				: windowProxy;
+			const ev = createMessageEvent(
+				'message',
+				cloned,
+				currentOrigin,
+				senderView,
+			);
+			queueMicrotask(() => {
+				if (!disposed) {
+					windowEvents.dispatchEvent(ev);
+				}
+			});
+		}
+	};
+
+	const screenOrientation = new BridgeScreenOrientation(() =>
+		viewportWidth >= viewportHeight ? 'landscape-primary' : 'portrait-primary',
+	);
+	const screenObj = {
+		get width() {
+			return viewportWidth;
+		},
+		get height() {
+			return viewportHeight;
+		},
+		get availWidth() {
+			return viewportWidth;
+		},
+		get availHeight() {
+			return viewportHeight;
+		},
+		colorDepth: 24,
+		pixelDepth: 24,
+		orientation: screenOrientation,
+	};
+	markNativeObject(screenObj, 'Screen');
+
+	const cryptoObj = createFallbackCrypto();
+	markNativeObject(cryptoObj, 'Crypto');
+
+	class BridgeURL extends URL {
+		static createObjectURL(obj: unknown): string {
+			if (!obj || typeof obj !== 'object') {
+				throw new TypeError(
+					"Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.",
+				);
+			}
+			const originPart =
+				currentOrigin && currentOrigin !== 'null' ? currentOrigin : 'null';
+			const uuid = cryptoObj.randomUUID();
+			const blobUrl = `blob:${originPart}/${uuid}`;
+			if (obj instanceof VirtualMediaSource) {
+				return registerMediaSourceObjectUrl(obj, blobUrl);
+			}
+			if (
+				typeof Blob !== 'undefined' &&
+				!(obj instanceof Blob) &&
+				typeof (obj as { arrayBuffer?: unknown }).arrayBuffer !== 'function' &&
+				typeof (obj as { text?: unknown }).text !== 'function'
+			) {
+				throw new TypeError(
+					"Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.",
+				);
+			}
+			objectUrlBlobs.set(blobUrl, obj as Blob);
+			return blobUrl;
+		}
+
+		static revokeObjectURL(url: string): void {
+			objectUrlBlobs.delete(String(url));
+		}
+	}
+	markNative(BridgeURL.createObjectURL, 'createObjectURL', 1);
+	markNative(BridgeURL.revokeObjectURL, 'revokeObjectURL', 1);
+	const urlProtoDescs = Object.getOwnPropertyDescriptors(URL.prototype);
+	for (const key of Object.keys(urlProtoDescs)) {
+		if (
+			key !== 'constructor' &&
+			!Object.getOwnPropertyDescriptor(BridgeURL.prototype, key)
+		) {
+			Object.defineProperty(BridgeURL.prototype, key, urlProtoDescs[key]);
+		}
+	}
+
+	const openWindow = markNative(
+		function open(
+			url: string | URL = '',
+			windowTarget = '_blank',
+			features = '',
+		): unknown {
+			const rawUrl = url === undefined || url === null ? '' : String(url);
+			const resolvedUrl = rawUrl
+				? parseUrlSafe(rawUrl, currentUrl).href
+				: 'about:blank';
+			const targetStr =
+				windowTarget === undefined ||
+				windowTarget === null ||
+				windowTarget === ''
+					? '_blank'
+					: String(windowTarget);
+			const featuresStr =
+				features === undefined || features === null ? '' : String(features);
+			const tokens = featuresStr
+				.toLowerCase()
+				.split(/[\s,]+/)
+				.map((tok) => tok.trim())
+				.filter(Boolean);
+			const hasFeatureToken = (tokenName: string): boolean =>
+				tokens.some((tok) => {
+					if (tok === tokenName) return true;
+					if (tok.startsWith(`${tokenName}=`)) {
+						const val = tok.slice(tokenName.length + 1);
+						return val !== '0' && val !== 'no' && val !== 'false';
+					}
+					return false;
+				});
+			const noreferrer = hasFeatureToken('noreferrer');
+			const noopener = noreferrer || hasFeatureToken('noopener');
+
+			options.onOpen?.({
+				url: resolvedUrl,
+				target: targetStr,
+				features: featuresStr,
+				noopener,
+				noreferrer,
+			});
+
+			if (noopener || noreferrer) {
+				return null;
+			}
+
+			let popupUrl = resolvedUrl;
+			const getPopupOrigin = (): string =>
+				popupUrl === 'about:blank'
+					? currentOrigin
+					: parseUrlSafe(popupUrl).origin || 'null';
+			const isPopupSameOrigin = (): boolean => {
+				if (popupUrl === 'about:blank') return true;
+				const popupOrig = getPopupOrigin();
+				return (
+					currentOrigin !== 'null' &&
+					popupOrig !== 'null' &&
+					popupOrig === currentOrigin
+				);
+			};
+
+			let popupClosed = false;
+			let popupHandle: WorkerDomBridgeHandle | null = null;
+			let popupTarget: Record<string, unknown> | null = null;
+
+			const ensurePopupBridge = (): {
+				handle: WorkerDomBridgeHandle;
+				target: Record<string, unknown>;
+			} => {
+				if (popupHandle && popupTarget) {
+					return { handle: popupHandle, target: popupTarget };
+				}
+				popupTarget = {};
+				const popupDoc = new VirtualDocument({ url: popupUrl });
+				popupDoc.parseHTML(
+					'<!doctype html><html><head></head><body></body></html>',
+				);
+				const popupStyle = new ScopedStyleEngine(
+					`popup-${Math.random().toString(36).slice(2)}`,
+				);
+				popupHandle = installWorkerDomGlobals(popupTarget, {
+					doc: popupDoc,
+					styleEngine: popupStyle,
+					url: popupUrl,
+					origin: getPopupOrigin(),
+					fetchFn: options.fetchFn,
+					binaryFetchFn: options.binaryFetchFn,
+					wsBridge: options.wsBridge,
+					onOpen: options.onOpen,
+					onDialog: options.onDialog,
+					opener: windowProxy,
+					parent: popupProxy,
+					top: popupProxy,
+					getDefaultView: () => popupProxy,
+					onNavigate: (nextUrl) => {
+						popupUrl = parseUrlSafe(nextUrl, popupUrl).href;
+						popupHandle?.setUrl(popupUrl);
+					},
+					onClose: () => {
+						popupClosed = true;
+					},
+				});
+				openedPopups.add(popupHandle);
+				return { handle: popupHandle, target: popupTarget };
+			};
+
+			const popupProxy = createRestrictedWindowProxy({
+				getCallerOrigin: () => currentOrigin,
+				getTargetOrigin: getPopupOrigin,
+				isSameOrigin: isPopupSameOrigin,
+				getSameOriginWindow: () => {
+					if (!isPopupSameOrigin() || popupClosed) return null;
+					return ensurePopupBridge().target;
+				},
+				getParent: () => popupProxy,
+				getTop: () => popupProxy,
+				getOpener: () => windowProxy,
+				getLength: () =>
+					popupHandle
+						? popupHandle.document.getElementsByTagName('iframe').length
+						: 0,
+				isClosed: () => popupClosed,
+				navigateFn: (nextUrl) => {
+					popupUrl = parseUrlSafe(nextUrl, popupUrl).href;
+					popupHandle?.setUrl(popupUrl);
+				},
+				closeFn: () => {
+					popupClosed = true;
+					if (popupTarget && typeof popupTarget.close === 'function') {
+						(popupTarget.close as () => void)();
+					}
+				},
+				postMessageFn: (message, targetOriginOrOptions) => {
+					const targetOriginArg =
+						typeof targetOriginOrOptions === 'string'
+							? targetOriginOrOptions
+							: (targetOriginOrOptions?.targetOrigin ?? '*');
+					if (
+						typeof targetOriginArg !== 'string' ||
+						targetOriginArg.length === 0
+					) {
+						throw new SyntaxError(
+							`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
+						);
+					}
+					const popupOrig = getPopupOrigin();
+					const resolvedTarget =
+						targetOriginArg === '/'
+							? currentOrigin
+							: targetOriginArg === '*'
+								? '*'
+								: parseUrlSafe(targetOriginArg).origin;
+					if (
+						resolvedTarget !== '*' &&
+						(resolvedTarget === 'null' ||
+							popupOrig === 'null' ||
+							resolvedTarget !== popupOrig)
+					) {
+						return;
+					}
+					const cloned = safeClone(message);
+					const { handle } = ensurePopupBridge();
+					queueMicrotask(() => {
+						if (!disposed && !popupClosed) {
+							handle.dispatchMessage(cloned, currentOrigin, windowProxy);
+						}
+					});
+				},
+			});
+
+			if (isPopupSameOrigin()) {
+				ensurePopupBridge();
+			}
+
+			return popupProxy;
+		},
+		'open',
+		3,
+	);
+
+	const chromeObj = {
+		app: {
+			isInstalled: false,
+			InstallState: {
+				DISABLED: 'disabled',
+				INSTALLED: 'installed',
+				NOT_INSTALLED: 'not_installed',
+			},
+			RunningState: {
+				CANNOT_RUN: 'cannot_run',
+				READY_TO_RUN: 'ready_to_run',
+				RUNNING: 'running',
+			},
+			getDetails: markNative(() => null, 'getDetails', 0),
+			getIsInstalled: markNative(() => false, 'getIsInstalled', 0),
+			installState: markNative(() => {}, 'installState', 1),
+			runningState: markNative(() => 'cannot_run', 'runningState', 0),
+		},
+		csi: markNative(
+			() => ({
+				onloadT: Math.round(timeOrigin),
+				pageT: perfNow(),
+				startE: Math.round(timeOrigin),
+				tran: 15,
+			}),
+			'csi',
+			0,
+		),
+		loadTimes: markNative(
+			() => ({
+				commitLoadTime: timeOrigin / 1000,
+				connectionInfo: 'h2',
+				finishDocumentLoadTime: timeOrigin / 1000,
+				finishLoadTime: timeOrigin / 1000,
+				firstPaintAfterLoadTime: 0,
+				firstPaintTime: timeOrigin / 1000,
+				navigationType: 'Other',
+				npnNegotiatedProtocol: 'h2',
+				requestTime: timeOrigin / 1000,
+				startLoadTime: timeOrigin / 1000,
+				wasAlternateProtocolAvailable: false,
+				wasFetchedViaSpdy: true,
+				wasNpnNegotiated: true,
+			}),
+			'loadTimes',
+			0,
+		),
+		runtime: {
+			OnInstalledReason: {
+				CHROME_UPDATE: 'chrome_update',
+				INSTALL: 'install',
+				SHARED_MODULE_UPDATE: 'shared_module_update',
+				UPDATE: 'update',
+			},
+			OnRestartRequiredReason: {
+				APP_UPDATE: 'app_update',
+				OS_UPDATE: 'os_update',
+				PERIODIC: 'periodic',
+			},
+			PlatformArch: {
+				ARM: 'arm',
+				ARM64: 'arm64',
+				MIPS: 'mips',
+				MIPS64: 'mips64',
+				X86_32: 'x86-32',
+				X86_64: 'x86-64',
+			},
+			PlatformNaclArch: {
+				ARM: 'arm',
+				MIPS: 'mips',
+				MIPS64: 'mips64',
+				X86_32: 'x86-32',
+				X86_64: 'x86-64',
+			},
+			PlatformOs: {
+				ANDROID: 'android',
+				CROS: 'cros',
+				LINUX: 'linux',
+				MAC: 'mac',
+				OPENBSD: 'openbsd',
+				WIN: 'win',
+			},
+			RequestUpdateCheckStatus: {
+				NO_UPDATE: 'no_update',
+				THROTTLED: 'throttled',
+				UPDATE_AVAILABLE: 'update_available',
+			},
+			id: undefined as string | undefined,
+			connect: markNative(() => {
+				throw new Error('Could not establish connection.');
+			}, 'connect'),
+			sendMessage: markNative(() => {
+				throw new Error('Could not establish connection.');
+			}, 'sendMessage'),
+		},
+	};
+
+	class BridgeXPathEvaluator {
+		evaluate(
+			expression: string,
+			contextNode?: VirtualNode | null,
+			resolver?: unknown,
+			type?: number,
+			result?: unknown,
+		): VirtualXPathResult {
+			return evaluateDocumentXPath(
+				expression,
+				contextNode,
+				resolver,
+				type,
+				result,
+			);
+		}
+		createExpression(expression: string) {
+			return {
+				evaluate: (ctx: VirtualNode, type?: number, res?: unknown) =>
+					evaluateDocumentXPath(expression, ctx, null, type, res),
+			};
+		}
+	}
+
+	// --- Attach all globals onto target ---
+	defineGlobal(target, 'window', windowProxy);
+	defineGlobal(target, 'self', windowProxy);
+	defineGlobal(target, 'globalThis', windowProxy);
+	defineGlobal(target, 'parent', parentWindowProxy);
+	defineGlobal(target, 'top', topWindowProxy);
+	defineGlobal(target, 'opener', options.opener ?? null);
+	defineGlobal(target, 'frameElement', options.frameElement ?? null);
+	defineGlobal(target, 'frames', windowProxy);
+	defineAccessor(target, 'length', () => getConnectedIframes().length);
+	defineGlobal(target, 'name', '');
+	defineAccessor(target, 'closed', () => windowClosed);
+	defineAccessor(target, 'origin', () => currentOrigin);
+	defineAccessor(
+		target,
+		'isSecureContext',
+		() =>
+			currentOrigin.startsWith('https://') ||
+			currentOrigin.startsWith('http://localhost') ||
+			currentOrigin.startsWith('http://127.0.0.1'),
+	);
+
+	defineAccessor(target, 'innerWidth', () => viewportWidth);
+	defineAccessor(target, 'innerHeight', () => viewportHeight);
+	defineAccessor(target, 'outerWidth', () => viewportWidth);
+	defineAccessor(target, 'outerHeight', () => viewportHeight);
+	defineAccessor(target, 'devicePixelRatio', () => devicePixelRatio);
+	defineAccessor(target, 'scrollX', () => scrollX);
+	defineAccessor(target, 'scrollY', () => scrollY);
+	defineAccessor(target, 'pageXOffset', () => scrollX);
+	defineAccessor(target, 'pageYOffset', () => scrollY);
+
+	defineGlobal(target, 'scrollTo', scrollTo);
+	defineGlobal(target, 'scroll', scrollTo);
+	defineGlobal(target, 'scrollBy', scrollBy);
+	defineGlobal(target, 'matchMedia', matchMedia);
+	defineGlobal(target, 'getComputedStyle', getComputedStyle);
+	defineGlobal(target, 'getSelection', getSelection);
+	defineGlobal(target, 'postMessage', postMessage);
+	defineGlobal(target, 'open', openWindow);
+	defineGlobal(target, 'screen', screenObj);
+	defineGlobal(target, 'chrome', chromeObj);
+
+	VirtualEventTarget._bindTargetAlias(target, windowEvents);
+	if (windowProxy && typeof windowProxy === 'object') {
+		VirtualEventTarget._bindTargetAlias(windowProxy, windowEvents);
+	}
+	let windowInheritsEventTarget: boolean;
+	try {
+		if (
+			windowProxy &&
+			typeof windowProxy === 'object' &&
+			!options.frameElement
+		) {
+			Object.setPrototypeOf(windowProxy, BridgeWindow.prototype);
+		}
+		if (target !== windowProxy) {
+			Object.setPrototypeOf(target, BridgeWindow.prototype);
+		}
+		windowInheritsEventTarget =
+			target instanceof VirtualEventTarget ||
+			(!options.frameElement && windowProxy instanceof VirtualEventTarget);
+	} catch {
+		windowInheritsEventTarget = false;
+	}
+	if (windowInheritsEventTarget) {
+		for (const evMethod of [
+			'addEventListener',
+			'removeEventListener',
+			'dispatchEvent',
+		]) {
+			try {
+				Reflect.deleteProperty(target, evMethod);
+			} catch {
+				// Ignore non-configurable own event methods.
+			}
+			if (
+				windowProxy &&
+				typeof windowProxy === 'object' &&
+				windowProxy !== target &&
+				!options.frameElement
+			) {
+				try {
+					Reflect.deleteProperty(windowProxy, evMethod);
+				} catch {
+					// Ignore non-configurable own event methods.
+				}
+			}
+		}
+	} else {
+		defineGlobal(
+			target,
+			'addEventListener',
+			windowEvents.addEventListener.bind(windowEvents),
+		);
+		defineGlobal(
+			target,
+			'removeEventListener',
+			windowEvents.removeEventListener.bind(windowEvents),
+		);
+		defineGlobal(
+			target,
+			'dispatchEvent',
+			windowEvents.dispatchEvent.bind(windowEvents),
+		);
+	}
+
+	defineGlobal(target, 'document', documentProxy);
+	if (canReplaceLocation) {
+		defineGlobal(target, 'location', locationObj);
+	}
+	if (boundFetch) {
+		defineGlobal(target, 'fetch', boundFetch);
+	} else if (typeof target.fetch !== 'function') {
+		defineGlobal(target, 'fetch', resolveFetch());
+	}
+	installWebAssemblyStreaming(target);
+
+	if (options.wsBridge) {
+		const wsBridge = options.wsBridge;
+		const ensureWsSubscribed = (): void => {
+			if (unsubWsEvents || disposed) return;
+			unsubWsEvents = wsBridge.onEvent((ev) => {
+				if (disposed || !ev || typeof ev !== 'object') return;
+				const wsId = Number(ev.wsId);
+				if (!Number.isFinite(wsId)) return;
+				const ws = openWebSockets.get(wsId);
+				if (!ws) return;
+				const type = typeof ev.type === 'string' ? ev.type : '';
+				if (type === 'open') {
+					if (ws.readyState !== 0) return;
+					ws.readyState = 1;
+					if (typeof ev.protocol === 'string') ws.protocol = ev.protocol;
+					if (typeof ev.extensions === 'string') ws.extensions = ev.extensions;
+					const openEv = new VirtualEvent('open', {
+						bubbles: false,
+						cancelable: false,
+					});
+					if (typeof ws.onopen === 'function') {
+						ws.onopen.call(ws, openEv);
+					}
+					ws.dispatchEvent(openEv);
+				} else if (type === 'message') {
+					if (ws.readyState !== 1 && ws.readyState !== 2) return;
+					let delivered: unknown = ev.data ?? null;
+					if (
+						ev.data instanceof Uint8Array ||
+						ev.data instanceof ArrayBuffer ||
+						ArrayBuffer.isView(ev.data)
+					) {
+						const bytes =
+							ev.data instanceof Uint8Array
+								? ev.data
+								: ev.data instanceof ArrayBuffer
+									? new Uint8Array(ev.data)
+									: new Uint8Array(
+											ev.data.buffer,
+											ev.data.byteOffset,
+											ev.data.byteLength,
+										);
+						if (ws.binaryType === 'arraybuffer') {
+							if (bytes.buffer instanceof ArrayBuffer) {
+								delivered = bytes.buffer.slice(
+									bytes.byteOffset,
+									bytes.byteOffset + bytes.byteLength,
+								);
+							} else {
+								const copy = new Uint8Array(bytes.byteLength);
+								copy.set(bytes);
+								delivered = copy.buffer;
+							}
+						} else {
+							const copy = new Uint8Array(bytes.byteLength);
+							copy.set(bytes);
+							delivered = typeof Blob === 'function' ? new Blob([copy]) : copy;
+						}
+					}
+					const origin = typeof ev.origin === 'string' ? ev.origin : ws._origin;
+					const msgEv = new VirtualMessageEvent('message', {
+						bubbles: false,
+						cancelable: false,
+						data: delivered,
+						origin,
+					});
+					if (typeof ws.onmessage === 'function') {
+						ws.onmessage.call(ws, msgEv);
+					}
+					ws.dispatchEvent(msgEv);
+				} else if (type === 'error') {
+					const errEv = new VirtualEvent('error', {
+						bubbles: false,
+						cancelable: false,
+					});
+					if (typeof ws.onerror === 'function') {
+						ws.onerror.call(ws, errEv);
+					}
+					ws.dispatchEvent(errEv);
+				} else if (type === 'close') {
+					if (ws.readyState === 3 && !openWebSockets.has(wsId)) return;
+					ws.readyState = 3;
+					openWebSockets.delete(wsId);
+					const code = typeof ev.code === 'number' ? ev.code : 1005;
+					const reason = typeof ev.reason === 'string' ? ev.reason : '';
+					const wasClean =
+						typeof ev.wasClean === 'boolean' ? ev.wasClean : code === 1000;
+					const closeEv = new VirtualCloseEvent('close', {
+						bubbles: false,
+						cancelable: false,
+						code,
+						reason,
+						wasClean,
+					});
+					if (typeof ws.onclose === 'function') {
+						ws.onclose.call(ws, closeEv);
+					}
+					ws.dispatchEvent(closeEv);
+				}
+			});
+		};
+
+		class BridgeWebSocket extends VirtualEventTarget {
+			static readonly CONNECTING = 0;
+			static readonly OPEN = 1;
+			static readonly CLOSING = 2;
+			static readonly CLOSED = 3;
+
+			readonly url: string;
+			readonly _wsId: number;
+			readonly _origin: string;
+			readyState = 0;
+			bufferedAmount = 0;
+			extensions = '';
+			protocol = '';
+			private _binaryType: 'blob' | 'arraybuffer' = 'blob';
+			onopen: ((ev: VirtualEvent) => void) | null = null;
+			onmessage: ((ev: VirtualEvent) => void) | null = null;
+			onerror: ((ev: VirtualEvent) => void) | null = null;
+			onclose: ((ev: VirtualEvent) => void) | null = null;
+
+			constructor(url: string | URL, protocols?: string | string[]) {
+				super();
+				if (arguments.length < 1) {
+					throw new TypeError(
+						"Failed to construct 'WebSocket': 1 argument required, but only 0 present.",
+					);
+				}
+				const rawStr = String(url);
+				let parsed: URL;
+				try {
+					const baseStr =
+						currentUrl && currentUrl !== 'about:blank'
+							? currentUrl
+							: 'https://localhost/';
+					const base = new URL(baseStr);
+					if (base.protocol === 'http:') base.protocol = 'ws:';
+					else if (base.protocol === 'https:') base.protocol = 'wss:';
+					parsed = new URL(rawStr, base);
+				} catch {
+					throw createBridgeDOMException(
+						`Failed to construct 'WebSocket': The URL '${rawStr}' is invalid.`,
+						'SyntaxError',
+					);
+				}
+				if (parsed.protocol === 'http:') parsed.protocol = 'ws:';
+				else if (parsed.protocol === 'https:') parsed.protocol = 'wss:';
+				if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+					throw createBridgeDOMException(
+						`Failed to construct 'WebSocket': The URL's scheme must be either 'ws' or 'wss'. '${parsed.protocol}' is not allowed.`,
+						'SyntaxError',
+					);
+				}
+				if (parsed.hash) {
+					throw createBridgeDOMException(
+						`Failed to construct 'WebSocket': The URL contains a fragment identifier ('${parsed.hash}'). Fragment identifiers are not allowed in WebSocket URLs.`,
+						'SyntaxError',
+					);
+				}
+
+				let normalizedProtocols: string | string[] | undefined;
+				if (protocols !== undefined) {
+					normalizedProtocols = Array.isArray(protocols)
+						? protocols.map((p) => String(p))
+						: String(protocols);
+				}
+
+				this._wsId = nextBridgeWsId++;
+				this.url = parsed.href;
+				this._origin = `${parsed.protocol}//${parsed.host}`;
+				openWebSockets.set(this._wsId, this);
+				ensureWsSubscribed();
+				try {
+					wsBridge.open(this._wsId, this.url, normalizedProtocols);
+				} catch (err) {
+					openWebSockets.delete(this._wsId);
+					throw err;
+				}
+			}
+
+			get binaryType(): 'blob' | 'arraybuffer' {
+				return this._binaryType;
+			}
+
+			set binaryType(value: 'blob' | 'arraybuffer') {
+				if (value === 'blob' || value === 'arraybuffer') {
+					this._binaryType = value;
+				}
+			}
+
+			send(data: string | ArrayBufferLike | ArrayBufferView | Blob): void {
+				if (this.readyState === 0) {
+					throw createBridgeDOMException(
+						"Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.",
+						'InvalidStateError',
+					);
+				}
+				if (this.readyState !== 1) return;
+				if (typeof data === 'string') {
+					wsBridge.send(this._wsId, data);
+					return;
+				}
+				if (
+					data instanceof ArrayBuffer ||
+					(typeof SharedArrayBuffer !== 'undefined' &&
+						data instanceof SharedArrayBuffer)
+				) {
+					wsBridge.send(this._wsId, new Uint8Array(data));
+					return;
+				}
+				if (ArrayBuffer.isView(data)) {
+					wsBridge.send(
+						this._wsId,
+						new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+					);
+					return;
+				}
+				if (typeof Blob !== 'undefined' && data instanceof Blob) {
+					void data.arrayBuffer().then((buf) => {
+						if (!disposed && this.readyState === 1) {
+							wsBridge.send(this._wsId, new Uint8Array(buf));
+						}
+					});
+					return;
+				}
+				wsBridge.send(this._wsId, String(data));
+			}
+
+			close(code?: number, reason?: string): void {
+				let normalizedCode: number | undefined;
+				if (code !== undefined) {
+					normalizedCode = Math.trunc(Number(code));
+					if (
+						normalizedCode !== 1000 &&
+						(normalizedCode < 3000 || normalizedCode > 4999)
+					) {
+						throw createBridgeDOMException(
+							`Failed to execute 'close' on 'WebSocket': The code must be either 1000, or between 3000 and 4999. ${String(code)} is neither.`,
+							'InvalidAccessError',
+						);
+					}
+				}
+				let normalizedReason: string | undefined;
+				if (reason !== undefined) {
+					normalizedReason = String(reason);
+					if (new TextEncoder().encode(normalizedReason).byteLength > 123) {
+						throw createBridgeDOMException(
+							"Failed to execute 'close' on 'WebSocket': The message must not be greater than 123 bytes.",
+							'SyntaxError',
+						);
+					}
+				}
+				if (this.readyState === 2 || this.readyState === 3) return;
+				this.readyState = 2;
+				wsBridge.close(this._wsId, normalizedCode, normalizedReason);
+			}
+		}
+
+		for (const [k, v] of [
+			['CONNECTING', 0],
+			['OPEN', 1],
+			['CLOSING', 2],
+			['CLOSED', 3],
+		] as const) {
+			Object.defineProperty(BridgeWebSocket.prototype, k, {
+				value: v,
+				writable: false,
+				enumerable: true,
+				configurable: false,
+			});
+		}
+
+		defineGlobal(target, 'WebSocket', BridgeWebSocket);
+		markNativePrototype(BridgeWebSocket, 'WebSocket');
+	}
+
+	defineGlobal(target, 'navigator', navigatorObj);
+	defineGlobal(target, 'history', historyObj);
+	markNativeObject(historyObj, 'History');
+	markNativeObject(locationObj, 'Location');
+	defineGlobal(target, 'performance', performanceObj);
+	defineGlobal(target, 'crypto', cryptoObj);
+	defineGlobal(target, 'XMLHttpRequest', BridgeXMLHttpRequest);
+
+	// Storage (wrap existing realm lazy storage or provide in-memory Storage)
+	const installStorageGlobal = (key: 'localStorage' | 'sessionStorage') => {
+		const prevDesc = Object.getOwnPropertyDescriptor(target, key);
+		if (prevDesc && !prevDesc.configurable) return;
+		const priorGet = prevDesc?.get;
+		const priorVal =
+			prevDesc && 'value' in prevDesc ? prevDesc.value : undefined;
+		let cached: unknown = null;
+		const getStorage = markNative(
+			function getStorage(): unknown {
+				if (cached) return cached;
+				let raw = priorGet ? priorGet.call(target) : priorVal;
+				if (!raw || typeof raw !== 'object') {
+					raw = new BridgeStorage();
+				} else {
+					try {
+						const proto = Object.getPrototypeOf(raw) as {
+							constructor?: { name?: string };
+						} | null;
+						if (
+							proto === Object.prototype ||
+							proto?.constructor?.name === 'Object'
+						) {
+							Object.setPrototypeOf(raw, BridgeStorage.prototype);
+						}
+					} catch {
+						// Ignore if prototype cannot be changed.
+					}
+					markNativeObject(raw, 'Storage');
+				}
+				cached = raw;
+				return cached;
+			},
+			`get ${key}`,
+			0,
+		);
+		try {
+			Object.defineProperty(target, key, {
+				get: getStorage,
+				configurable: true,
+				enumerable: true,
+			});
+		} catch {
+			// Skip non-configurable storage properties.
+		}
+	};
+	installStorageGlobal('localStorage');
+	installStorageGlobal('sessionStorage');
+
+	// Window chrome BarProp instances, External, SpeechSynthesis, Trusted Types
+	for (const barName of [
+		'statusbar',
+		'menubar',
+		'toolbar',
+		'personalbar',
+		'scrollbars',
+		'locationbar',
+	] as const) {
+		defineGlobal(target, barName, new BridgeBarProp(true));
+	}
+	if (!('external' in target)) {
+		defineGlobal(target, 'external', new BridgeExternal());
+	}
+	if (!('speechSynthesis' in target)) {
+		defineGlobal(target, 'speechSynthesis', new BridgeSpeechSynthesis());
+	}
+	defineGlobal(target, 'trustedTypes', new BridgeTrustedTypePolicyFactory());
+
+	// Standard Web Platform constructors and helpers
+	const hostBuiltins: Array<[string, unknown]> = [
+		['URL', BridgeURL],
+		['URLSearchParams', URLSearchParams],
+		['AbortController', AbortController],
+		['AbortSignal', AbortSignal],
+		['TextEncoder', TextEncoder],
+		['TextDecoder', TextDecoder],
+	];
+	if (typeof Headers !== 'undefined') hostBuiltins.push(['Headers', Headers]);
+	if (typeof Request !== 'undefined') hostBuiltins.push(['Request', Request]);
+	if (typeof Response !== 'undefined')
+		hostBuiltins.push(['Response', Response]);
+	if (typeof Blob !== 'undefined') hostBuiltins.push(['Blob', Blob]);
+	if (typeof File !== 'undefined') hostBuiltins.push(['File', File]);
+	if (typeof DOMException !== 'undefined') {
+		hostBuiltins.push(['DOMException', DOMException]);
+	}
+	if (typeof ReadableStream !== 'undefined') {
+		hostBuiltins.push(['ReadableStream', ReadableStream]);
+	}
+	if (typeof WritableStream !== 'undefined') {
+		hostBuiltins.push(['WritableStream', WritableStream]);
+	}
+	if (typeof TransformStream !== 'undefined') {
+		hostBuiltins.push(['TransformStream', TransformStream]);
+	}
+	for (const [name, ctor] of hostBuiltins) {
+		defineGlobal(target, name, ctor);
+		if (typeof ctor === 'function') {
+			markNative(ctor, name);
+		}
+	}
+	const BridgeFormData = createBridgeFormDataCtor();
+	if (BridgeFormData) {
+		defineGlobal(target, 'FormData', BridgeFormData);
+		markNativePrototype(BridgeFormData, 'FormData');
+	}
+	defineGlobal(
+		target,
+		'atob',
+		typeof globalThis.atob === 'function'
+			? (s: string) => globalThis.atob(s)
+			: fallbackAtob,
+	);
+	defineGlobal(
+		target,
+		'btoa',
+		typeof globalThis.btoa === 'function'
+			? (s: string) => globalThis.btoa(s)
+			: fallbackBtoa,
+	);
+	defineGlobal(
+		target,
+		'structuredClone',
+		typeof globalThis.structuredClone === 'function'
+			? <T>(v: T, opts?: StructuredSerializeOptions) =>
+					globalThis.structuredClone(v, opts)
+			: safeClone,
+	);
+
+	// Only install timer/microtask globals if the realm didn't already provide them
+	const runCallback = <T>(cb: () => T): T =>
+		isCompartmentMode ? withScopedStackSanitizer(cb, () => currentUrl) : cb();
+	if (typeof target.queueMicrotask !== 'function') {
+		defineGlobal(target, 'queueMicrotask', (fn: VoidFunction) =>
+			queueMicrotask(() => runCallback(fn)),
+		);
+	}
+	if (typeof target.setTimeout !== 'function') {
+		defineGlobal(
+			target,
+			'setTimeout',
+			(
+				fn: (...args: unknown[]) => void,
+				delay?: number,
+				...args: unknown[]
+			) => {
+				const id = setTimeout(() => {
+					ownedTimers.delete(id);
+					if (!disposed) runCallback(() => fn(...args));
+				}, delay);
+				ownedTimers.add(id);
+				return id;
+			},
+		);
+		defineGlobal(
+			target,
+			'clearTimeout',
+			(id: ReturnType<typeof setTimeout>) => {
+				ownedTimers.delete(id);
+				clearTimeout(id);
+			},
+		);
+	}
+	if (typeof target.setInterval !== 'function') {
+		defineGlobal(
+			target,
+			'setInterval',
+			(
+				fn: (...args: unknown[]) => void,
+				delay?: number,
+				...args: unknown[]
+			) => {
+				const id = setInterval(() => {
+					if (!disposed) runCallback(() => fn(...args));
+				}, delay);
+				ownedIntervals.add(id);
+				return id;
+			},
+		);
+		defineGlobal(
+			target,
+			'clearInterval',
+			(id: ReturnType<typeof setInterval>) => {
+				ownedIntervals.delete(id);
+				clearInterval(id);
+			},
+		);
+	}
+	if (typeof target.requestAnimationFrame !== 'function') {
+		defineGlobal(
+			target,
+			'requestAnimationFrame',
+			(cb: (ts: number) => void) => {
+				const id = setTimeout(() => {
+					ownedTimers.delete(id);
+					if (!disposed) runCallback(() => cb(perfNow()));
+				}, 16);
+				ownedTimers.add(id);
+				return id;
+			},
+		);
+		defineGlobal(
+			target,
+			'cancelAnimationFrame',
+			(id: ReturnType<typeof setTimeout>) => {
+				ownedTimers.delete(id);
+				clearTimeout(id);
+			},
+		);
+	}
+
+	// Observers
+	defineGlobal(target, 'MutationObserver', VirtualMutationObserver);
+	defineGlobal(target, 'ResizeObserver', BridgeResizeObserver);
+	defineGlobal(target, 'IntersectionObserver', BridgeIntersectionObserver);
+
+	// DOM constructors & constants
+	Object.assign(VirtualEvent, EVENT_PHASE);
+	Object.assign(VirtualNode, NODE_TYPE);
+	Object.setPrototypeOf(
+		customElementsRegistry,
+		BridgeCustomElementRegistry.prototype,
+	);
+	markNativeObject(customElementsRegistry, 'CustomElementRegistry');
+	markNativeObject(VirtualNodeFilter, 'NodeFilter');
+
+	const bridgedCtors: Array<[string, unknown]> = [
+		['XMLHttpRequest', BridgeXMLHttpRequest],
+		['MutationObserver', VirtualMutationObserver],
+		['ResizeObserver', BridgeResizeObserver],
+		['IntersectionObserver', BridgeIntersectionObserver],
+		['Event', VirtualEvent],
+		['CustomEvent', VirtualCustomEvent],
+		['UIEvent', VirtualUIEvent],
+		['MouseEvent', VirtualMouseEvent],
+		['PointerEvent', VirtualPointerEvent],
+		['KeyboardEvent', VirtualKeyboardEvent],
+		['FocusEvent', VirtualFocusEvent],
+		['InputEvent', VirtualInputEvent],
+		['WheelEvent', VirtualWheelEvent],
+		['TouchEvent', BridgeTouchEvent],
+		['MessageEvent', VirtualMessageEvent],
+		['ErrorEvent', VirtualErrorEvent],
+		['PromiseRejectionEvent', VirtualPromiseRejectionEvent],
+		['HashChangeEvent', VirtualHashChangeEvent],
+		['PopStateEvent', VirtualPopStateEvent],
+		['PageTransitionEvent', BridgePageTransitionEvent],
+		['StorageEvent', VirtualStorageEvent],
+		['AnimationEvent', BridgeAnimationEvent],
+		['TransitionEvent', BridgeTransitionEvent],
+		['ClipboardEvent', BridgeClipboardEvent],
+		['DragEvent', BridgeDragEvent],
+		['SubmitEvent', VirtualSubmitEvent],
+		['ProgressEvent', VirtualProgressEvent],
+		['CloseEvent', VirtualCloseEvent],
+		['CompositionEvent', BridgeCompositionEvent],
+		['BeforeUnloadEvent', BridgeBeforeUnloadEvent],
+		['SecurityPolicyViolationEvent', BridgeSecurityPolicyViolationEvent],
+		['EventTarget', VirtualEventTarget],
+		['Window', BridgeWindow],
+		['Node', VirtualNode],
+		['CharacterData', BridgeCharacterData],
+		['ProcessingInstruction', BridgeProcessingInstruction],
+		['DocumentType', BridgeDocumentType],
+		['Attr', VirtualAttr],
+		['NamedNodeMap', VirtualNamedNodeMap],
+		['NodeList', VirtualNodeList],
+		['HTMLCollection', VirtualHTMLCollection],
+		['DOMTokenList', VirtualTokenList],
+		['CSSStyleDeclaration', VirtualStyleDeclaration],
+		['Element', VirtualElement],
+		['HTMLElement', BridgeHTMLElement],
+		['HTMLHtmlElement', BridgeHTMLHtmlElement],
+		['HTMLHeadElement', BridgeHTMLHeadElement],
+		['HTMLBodyElement', BridgeHTMLBodyElement],
+		['HTMLDivElement', BridgeHTMLDivElement],
+		['HTMLSpanElement', BridgeHTMLSpanElement],
+		['HTMLParagraphElement', BridgeHTMLParagraphElement],
+		['HTMLButtonElement', BridgeHTMLButtonElement],
+		['HTMLImageElement', BridgeHTMLImageElement],
+		['HTMLLinkElement', BridgeHTMLLinkElement],
+		['HTMLStyleElement', BridgeHTMLStyleElement],
+		['HTMLMetaElement', BridgeHTMLMetaElement],
+		['HTMLTitleElement', BridgeHTMLTitleElement],
+		['HTMLSelectElement', BridgeHTMLSelectElement],
+		['HTMLOptionElement', BridgeHTMLOptionElement],
+		['HTMLTextAreaElement', BridgeHTMLTextAreaElement],
+		['HTMLTableElement', BridgeHTMLTableElement],
+		['HTMLUListElement', BridgeHTMLUListElement],
+		['HTMLOListElement', BridgeHTMLOListElement],
+		['HTMLLIElement', BridgeHTMLLIElement],
+		['HTMLSlotElement', BridgeHTMLSlotElement],
+		['HTMLDialogElement', BridgeHTMLDialogElement],
+		['HTMLDetailsElement', BridgeHTMLDetailsElement],
+		['HTMLHeadingElement', BridgeHTMLHeadingElement],
+		['HTMLLabelElement', BridgeHTMLLabelElement],
+		['HTMLUnknownElement', BridgeHTMLUnknownElement],
+		['HTMLInputElement', BridgeHTMLInputElement],
+		['HTMLAnchorElement', BridgeHTMLAnchorElement],
+		['HTMLFormElement', BridgeHTMLFormElement],
+		['HTMLScriptElement', BridgeHTMLScriptElement],
+		['HTMLIFrameElement', BridgeHTMLIFrameElement],
+		['HTMLTemplateElement', BridgeHTMLTemplateElement],
+		['HTMLSourceElement', BridgeHTMLSourceElement],
+		['HTMLTrackElement', BridgeHTMLTrackElement],
+		['HTMLFieldSetElement', BridgeHTMLFieldSetElement],
+		['HTMLLegendElement', BridgeHTMLLegendElement],
+		['HTMLOptGroupElement', BridgeHTMLOptGroupElement],
+		['HTMLDataListElement', BridgeHTMLDataListElement],
+		['HTMLProgressElement', BridgeHTMLProgressElement],
+		['HTMLMeterElement', BridgeHTMLMeterElement],
+		['HTMLOutputElement', BridgeHTMLOutputElement],
+		['HTMLPreElement', BridgeHTMLPreElement],
+		['HTMLQuoteElement', BridgeHTMLQuoteElement],
+		['HTMLBRElement', BridgeHTMLBRElement],
+		['HTMLHRElement', BridgeHTMLHRElement],
+		['HTMLModElement', BridgeHTMLModElement],
+		['HTMLTableRowElement', BridgeHTMLTableRowElement],
+		['HTMLTableCellElement', BridgeHTMLTableCellElement],
+		['HTMLTableSectionElement', BridgeHTMLTableSectionElement],
+		['HTMLDListElement', BridgeHTMLDListElement],
+		['HTMLMenuElement', BridgeHTMLMenuElement],
+		['HTMLBaseElement', BridgeHTMLBaseElement],
+		['HTMLParamElement', BridgeHTMLParamElement],
+		['HTMLObjectElement', BridgeHTMLObjectElement],
+		['HTMLEmbedElement', BridgeHTMLEmbedElement],
+		['HTMLPictureElement', BridgeHTMLPictureElement],
+		['HTMLMapElement', BridgeHTMLMapElement],
+		['HTMLAreaElement', BridgeHTMLAreaElement],
+		['HTMLTimeElement', BridgeHTMLTimeElement],
+		['HTMLDataElement', BridgeHTMLDataElement],
+		['Document', VirtualDocument],
+		['HTMLDocument', BridgeHTMLDocument],
+		['DocumentFragment', VirtualDocumentFragment],
+		['ShadowRoot', VirtualShadowRoot],
+		['Text', VirtualText],
+		['CDATASection', BridgeCDATASection],
+		['Comment', VirtualComment],
+		['DOMParser', BridgeDOMParser],
+		['XPathEvaluator', BridgeXPathEvaluator],
+		['BroadcastChannel', BridgeBroadcastChannel],
+		['CustomElementRegistry', BridgeCustomElementRegistry],
+		['ElementInternals', BridgeElementInternals],
+		['StyleSheet', BridgeStyleSheet],
+		['StyleSheetList', BridgeStyleSheetList],
+		['MediaList', VirtualMediaList],
+		['CSSRule', VirtualCSSRule],
+		['CSSStyleRule', VirtualCSSStyleRule],
+		['CSSMediaRule', VirtualCSSMediaRule],
+		['CSSKeyframesRule', BridgeCSSKeyframesRule],
+		['CSSKeyframeRule', BridgeCSSKeyframeRule],
+		['PerformanceEntry', BridgePerformanceEntry],
+		['PerformanceMark', BridgePerformanceMark],
+		['PerformanceMeasure', BridgePerformanceMeasure],
+		['PerformanceNavigationTiming', BridgePerformanceNavigationTiming],
+		['PerformanceResourceTiming', BridgePerformanceResourceTiming],
+		['ScreenOrientation', BridgeScreenOrientation],
+		['Storage', BridgeStorage],
+		['BarProp', BridgeBarProp],
+		['External', BridgeExternal],
+		['MimeType', BridgeMimeType],
+		['MimeTypeArray', BridgeMimeTypeArray],
+		['Plugin', BridgePlugin],
+		['PluginArray', BridgePluginArray],
+		['GPU', BridgeGPU],
+		['Gamepad', BridgeGamepad],
+		['SpeechSynthesis', BridgeSpeechSynthesis],
+		['SpeechSynthesisUtterance', BridgeSpeechSynthesisUtterance],
+		['TrustedHTML', BridgeTrustedHTML],
+		['TrustedScript', BridgeTrustedScript],
+		['TrustedScriptURL', BridgeTrustedScriptURL],
+		['TrustedTypePolicy', BridgeTrustedTypePolicy],
+		['TrustedTypePolicyFactory', BridgeTrustedTypePolicyFactory],
+		['Animation', VirtualAnimation],
+		['KeyframeEffect', VirtualKeyframeEffect],
+		['DocumentTimeline', VirtualDocumentTimeline],
+	];
+
+	for (const [name, ctor] of bridgedCtors) {
+		defineGlobal(target, name, ctor);
+		markNativePrototype(ctor, name);
+	}
+
+	defineGlobal(target, 'NodeFilter', VirtualNodeFilter);
+	defineGlobal(target, 'customElements', customElementsRegistry);
+
+	// Synchronous dialog hooks (wired to SAB + Atomics.wait in workers or onDialog in-process)
+	const dialogHandler = options.onDialog;
+	defineGlobal(
+		target,
+		'alert',
+		markNative(
+			function alert(message = ''): void {
+				dialogHandler?.({ type: 'alert', message: String(message) });
+			},
+			'alert',
+			0,
+		),
+	);
+	defineGlobal(
+		target,
+		'confirm',
+		markNative(
+			function confirm(message = ''): boolean {
+				if (!dialogHandler) return false;
+				return Boolean(
+					dialogHandler({ type: 'confirm', message: String(message) }),
+				);
+			},
+			'confirm',
+			0,
+		),
+	);
+	defineGlobal(
+		target,
+		'prompt',
+		markNative(
+			function prompt(message = '', defaultValue?: string): string | null {
+				if (!dialogHandler) return null;
+				const res = dialogHandler({
+					type: 'prompt',
+					message: String(message),
+					defaultValue:
+						defaultValue !== undefined ? String(defaultValue) : undefined,
+				});
+				return res === null || res === undefined ? null : String(res);
+			},
+			'prompt',
+			0,
+		),
+	);
+	defineGlobal(
+		target,
+		'focus',
+		markNative(() => {}, 'focus', 0),
+	);
+	defineGlobal(
+		target,
+		'blur',
+		markNative(() => {}, 'blur', 0),
+	);
+	defineGlobal(
+		target,
+		'close',
+		markNative(
+			() => {
+				windowClosed = true;
+				options.onClose?.();
+			},
+			'close',
+			0,
+		),
+	);
+	defineGlobal(
+		target,
+		'stop',
+		markNative(() => {}, 'stop', 0),
+	);
+	defineGlobal(
+		target,
+		'print',
+		markNative(() => {}, 'print', 0),
+	);
+
+	// Lazily install extended MDN Web Platform APIs (zero boot overhead via
+	// memoized getters): IndexedDB, CacheStorage, CookieStore, Permissions,
+	// Locks, Navigation, Worker/SharedWorker, WebAudio, WebRTC, Canvas 2D,
+	// OffscreenCanvas, WebGL/WebGL2, SVG, MediaSource, EventSource, FileReader,
+	// PerformanceObserver, Notification, ReportingObserver, VisualViewport,
+	// FontFace, CSS, Selection, Range, TreeWalker, NodeIterator, and XPathResult.
+	const platformApis = installWorkerPlatformApis(target, {
+		url: currentUrl,
+		origin: currentOrigin,
+		fetchFn: boundFetch ?? options.fetchFn,
+	});
+	const graphicsMediaApis = installWorkerGraphicsMediaApis(target, {
+		url: currentUrl,
+		origin: currentOrigin,
+		fetchFn: boundFetch ?? options.fetchFn,
+		mediaBridge: options.mediaBridge,
+	});
+
+	// Bridge HTMLCanvasElement onto target.HTMLCanvasElement while keeping the
+	// lazy WorkerHTMLCanvasElement 2D/WebGL/WebGL2 backing from graphicsMediaApis.
+	const graphicsCanvasDesc = Object.getOwnPropertyDescriptor(
+		target,
+		'HTMLCanvasElement',
+	);
+	let cachedWorkerCanvasCtor:
+		(new (w?: number, h?: number) => VirtualHTMLCanvasElement) | null = null;
+	resolveWorkerCanvasCtor = () => {
+		if (cachedWorkerCanvasCtor) return cachedWorkerCanvasCtor;
+		const raw = graphicsCanvasDesc?.get
+			? graphicsCanvasDesc.get.call(target)
+			: graphicsCanvasDesc?.value;
+		// Keep BridgeHTMLCanvasElement on target (lazy getter redefines target.HTMLCanvasElement).
+		defineGlobal(target, 'HTMLCanvasElement', BridgeHTMLCanvasElement);
+		if (typeof raw === 'function') {
+			cachedWorkerCanvasCtor = raw as new (
+				w?: number,
+				h?: number,
+			) => VirtualHTMLCanvasElement;
+		}
+		return cachedWorkerCanvasCtor;
+	};
+	defineGlobal(target, 'HTMLCanvasElement', BridgeHTMLCanvasElement);
+	markNativePrototype(BridgeHTMLCanvasElement, 'HTMLCanvasElement');
+
+	// Ensure built-in elements created via doc.createElement (including parseHTML)
+	// receive their bridge prototypes so instanceof and tag-specific APIs match browsers.
+	const builtInProtoByTag = new Map<string, object>([
+		['html', BridgeHTMLHtmlElement.prototype],
+		['head', BridgeHTMLHeadElement.prototype],
+		['body', BridgeHTMLBodyElement.prototype],
+		['div', BridgeHTMLDivElement.prototype],
+		['span', BridgeHTMLSpanElement.prototype],
+		['p', BridgeHTMLParagraphElement.prototype],
+		['button', BridgeHTMLButtonElement.prototype],
+		['img', BridgeHTMLImageElement.prototype],
+		['link', BridgeHTMLLinkElement.prototype],
+		['style', BridgeHTMLStyleElement.prototype],
+		['meta', BridgeHTMLMetaElement.prototype],
+		['title', BridgeHTMLTitleElement.prototype],
+		['select', BridgeHTMLSelectElement.prototype],
+		['option', BridgeHTMLOptionElement.prototype],
+		['textarea', BridgeHTMLTextAreaElement.prototype],
+		['table', BridgeHTMLTableElement.prototype],
+		['ul', BridgeHTMLUListElement.prototype],
+		['ol', BridgeHTMLOListElement.prototype],
+		['li', BridgeHTMLLIElement.prototype],
+		['slot', BridgeHTMLSlotElement.prototype],
+		['dialog', BridgeHTMLDialogElement.prototype],
+		['details', BridgeHTMLDetailsElement.prototype],
+		['h1', BridgeHTMLHeadingElement.prototype],
+		['h2', BridgeHTMLHeadingElement.prototype],
+		['h3', BridgeHTMLHeadingElement.prototype],
+		['h4', BridgeHTMLHeadingElement.prototype],
+		['h5', BridgeHTMLHeadingElement.prototype],
+		['h6', BridgeHTMLHeadingElement.prototype],
+		['label', BridgeHTMLLabelElement.prototype],
+		['input', BridgeHTMLInputElement.prototype],
+		['a', BridgeHTMLAnchorElement.prototype],
+		['form', BridgeHTMLFormElement.prototype],
+		['script', BridgeHTMLScriptElement.prototype],
+		['iframe', BridgeHTMLIFrameElement.prototype],
+		['canvas', BridgeHTMLCanvasElement.prototype],
+		['template', BridgeHTMLTemplateElement.prototype],
+		['source', BridgeHTMLSourceElement.prototype],
+		['track', BridgeHTMLTrackElement.prototype],
+		['fieldset', BridgeHTMLFieldSetElement.prototype],
+		['legend', BridgeHTMLLegendElement.prototype],
+		['optgroup', BridgeHTMLOptGroupElement.prototype],
+		['datalist', BridgeHTMLDataListElement.prototype],
+		['progress', BridgeHTMLProgressElement.prototype],
+		['meter', BridgeHTMLMeterElement.prototype],
+		['output', BridgeHTMLOutputElement.prototype],
+		['pre', BridgeHTMLPreElement.prototype],
+		['q', BridgeHTMLQuoteElement.prototype],
+		['blockquote', BridgeHTMLQuoteElement.prototype],
+		['br', BridgeHTMLBRElement.prototype],
+		['hr', BridgeHTMLHRElement.prototype],
+		['ins', BridgeHTMLModElement.prototype],
+		['del', BridgeHTMLModElement.prototype],
+		['tr', BridgeHTMLTableRowElement.prototype],
+		['td', BridgeHTMLTableCellElement.prototype],
+		['th', BridgeHTMLTableCellElement.prototype],
+		['tbody', BridgeHTMLTableSectionElement.prototype],
+		['thead', BridgeHTMLTableSectionElement.prototype],
+		['tfoot', BridgeHTMLTableSectionElement.prototype],
+		['dl', BridgeHTMLDListElement.prototype],
+		['menu', BridgeHTMLMenuElement.prototype],
+		['base', BridgeHTMLBaseElement.prototype],
+		['param', BridgeHTMLParamElement.prototype],
+		['object', BridgeHTMLObjectElement.prototype],
+		['embed', BridgeHTMLEmbedElement.prototype],
+		['picture', BridgeHTMLPictureElement.prototype],
+		['map', BridgeHTMLMapElement.prototype],
+		['area', BridgeHTMLAreaElement.prototype],
+		['time', BridgeHTMLTimeElement.prototype],
+		['data', BridgeHTMLDataElement.prototype],
+		['video', VirtualHTMLVideoElement.prototype],
+		['audio', VirtualHTMLAudioElement.prototype],
+	]);
+	const enhanceBuiltInElement = (el: VirtualElement): void => {
+		if (upgradedElements.has(el)) return;
+		const tag = el.localName;
+		if (tag === 'iframe' && el instanceof VirtualHTMLIFrameElement) return;
+		const targetProto =
+			builtInProtoByTag.get(tag) ??
+			(SVG_TAGS.has(tag)
+				? VirtualSVGElement.prototype
+				: BridgeHTMLElement.prototype);
+		if (Object.getPrototypeOf(el) !== targetProto) {
+			Object.setPrototypeOf(el, targetProto);
+		}
+	};
+	const enhanceBuiltInTree = (node: VirtualNode): void => {
+		if (node instanceof VirtualElement) {
+			enhanceBuiltInElement(node);
+			if (node.localName === 'template' && node.content) {
+				enhanceBuiltInTree(node.content);
+			}
+		}
+		for (let i = 0; i < node.childNodes.length; i++) {
+			enhanceBuiltInTree(node.childNodes[i]);
+		}
+	};
+	doc._onElementCreated = (el) => {
+		enhanceBuiltInElement(el);
+		if (customElementDefs.has(el.localName)) {
+			upgradeElement(el);
+		}
+	};
+	if (options.onTitleChange) {
+		doc._onTitleChange = (title) => {
+			options.onTitleChange?.(title);
+		};
+	}
+	const reportedAdSlots = new WeakSet<VirtualElement>();
+	const checkAdSlot = (el: VirtualElement): void => {
+		if (!options.onAdSlot || reportedAdSlots.has(el)) return;
+		const selector = detectAdSlotElement(el);
+		if (!selector) return;
+		reportedAdSlots.add(el);
+		options.onAdSlot({
+			element: el,
+			nodeId: el.nodeId,
+			selector,
+			tagName: el.tagName,
+			id: el.id,
+			className: el.className,
+		});
+	};
+	if (options.onAdSlot) {
+		doc._onAdSlotCandidate = checkAdSlot;
+		const scanAdSlots = (node: VirtualNode): void => {
+			if (node instanceof VirtualElement) checkAdSlot(node);
+			for (let i = 0; i < node.childNodes.length; i++) {
+				scanAdSlots(node.childNodes[i]);
+			}
+		};
+		scanAdSlots(doc);
+	}
+	enhanceBuiltInTree(doc);
+	syncFrameWindowSlots();
+
+	// Wire stack URL provider, window event integration, and hide Worker globals.
+	doc._setStackUrlProvider(() => currentUrl);
+	windowEvents._setStackUrlProvider(() => currentUrl);
+	windowEvents._setCurrentTargetOverride(
+		windowProxy as unknown as VirtualEventTarget,
+	);
+	doc._setWindowIntegration(windowEvents, windowProxy, documentProxy);
+	installWorkerBrowserParityApis({
+		target,
+		currentUrl: () => currentUrl,
+		documentProxy: documentProxy as unknown as Record<string, unknown>,
+		documentProto: VirtualDocument.prototype,
+		nodeProto: VirtualNode.prototype,
+		elementProto: VirtualElement.prototype,
+		htmlElementProto: BridgeHTMLElement.prototype,
+		navigatorObj,
+		locationObj,
+		historyObj,
+		screenObj,
+		performanceObj,
+	});
+	hideWorkerGlobals(target);
+
+	// Mark Window tag and all bridged global functions/accessors on target
+	// without triggering lazy property getters.
+	markNativeObject(target, 'Window');
+
+	return {
+		document: documentProxy,
+		windowProxy,
+		setCurrentScript(script: VirtualElement | null): void {
+			currentScript = script;
+		},
+		setViewport(width: number, height: number, dpr?: number): void {
+			viewportWidth = width;
+			viewportHeight = height;
+			if (dpr !== undefined) devicePixelRatio = dpr;
+			styleEngine.setMediaEnv({ width, height });
+		},
+		setUrl(url: string): void {
+			updateUrlState(url);
+		},
+		resolveBlobUrl(url: string): Blob | undefined {
+			return objectUrlBlobs.get(url);
+		},
+		dispatchBroadcast(channel: string, data: unknown): void {
+			if (disposed) return;
+			for (const ch of openBroadcastChannels) {
+				if (ch.name === channel) {
+					ch._deliver(safeClone(data));
+				}
+			}
+		},
+		dispatchMessage(
+			data: unknown,
+			sourceOrigin = currentOrigin,
+			source: unknown = null,
+		): void {
+			if (disposed) return;
+			const ev = createMessageEvent(
+				'message',
+				safeClone(data),
+				sourceOrigin,
+				source,
+			);
+			const onmsg = (
+				target as { onmessage?: ((e: VirtualEvent) => void) | null }
+			).onmessage;
+			if (typeof onmsg === 'function') {
+				onmsg.call(windowProxy, ev);
+			}
+			windowEvents.dispatchEvent(ev);
+		},
+		handleForwardedEvent,
+		dispose(): void {
+			if (disposed) return;
+			disposed = true;
+			doc._onElementCreated = null;
+			doc._onTitleChange = null;
+			doc._onAdSlotCandidate = null;
+			doc._onRequestPointerLock = null;
+			doc._onExitPointerLock = null;
+			doc._onRequestFullscreen = null;
+			doc._onExitFullscreen = null;
+			unsubMediaEvents?.();
+			unsubWsEvents?.();
+			unsubWsEvents = null;
+			for (const [wsId, ws] of openWebSockets) {
+				ws.readyState = 3;
+				try {
+					options.wsBridge?.close(wsId, 1001, 'dispose');
+				} catch {
+					// Ignore bridge errors during dispose.
+				}
+			}
+			openWebSockets.clear();
+			setDocumentAnchorHook(doc, null);
+			setDocumentFormSubmitHook(doc, null);
+			setDocumentIFrameResolver(doc, null);
+			VirtualEventTarget._unbindTargetAlias(target);
+			if (windowProxy && typeof windowProxy === 'object') {
+				VirtualEventTarget._unbindTargetAlias(windowProxy);
+			}
+			for (const rec of childIFrames.values()) {
+				rec.dispose();
+			}
+			childIFrames.clear();
+			for (const popup of openedPopups) {
+				popup.dispose();
+			}
+			openedPopups.clear();
+			for (const key of ownedFrameWindowKeys) {
+				try {
+					Reflect.deleteProperty(target, key);
+				} catch {
+					// Ignore non-configurable frame keys.
+				}
+			}
+			ownedFrameWindowKeys.clear();
+			objectUrlBlobs.clear();
+			for (const ch of openBroadcastChannels) {
+				ch.close();
+			}
+			openBroadcastChannels.clear();
+			for (const ctrl of activeXhrControllers) {
+				ctrl.abort();
+			}
+			activeXhrControllers.clear();
+			for (const id of ownedTimers) {
+				clearTimeout(id);
+			}
+			ownedTimers.clear();
+			for (const id of ownedIntervals) {
+				clearInterval(id);
+			}
+			ownedIntervals.clear();
+			platformApis.dispose();
+			graphicsMediaApis.dispose();
+			doc.setCustomElementHooks(null);
+			documentSelection = null;
+			windowEvents._clearListeners();
+		},
+	};
+}
+
+/**
+ * Convenience helper that binds a VirtualDocument + ScopedStyleEngine + Web
+ * Platform globals into an existing StompRealm via `realm.installGlobals`.
+ */
+export function bindWorkerDomToRealm(
+	realm: StompRealm,
+	options: WorkerDomBridgeOptions,
+): WorkerDomBridgeHandle {
+	let handle!: WorkerDomBridgeHandle;
+	realm.installGlobals((globalObject) => {
+		handle = installWorkerDomGlobals(globalObject, options);
+	});
+	return handle;
+}

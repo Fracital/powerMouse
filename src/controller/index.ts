@@ -1,6 +1,7 @@
 import type {
 	ProxyTransport,
 	RawHeaders,
+	WebSocketDataType,
 } from '@mercuryworkshop/proxy-transports';
 import { acceptLanguage } from '../acceptLanguage';
 import {
@@ -22,6 +23,7 @@ import {
 	type AdSlotKind,
 	type SiteShields,
 } from '../blocker/types';
+import type GenericCodec from '../Codecs';
 import {
 	assetFile,
 	assetName,
@@ -30,6 +32,7 @@ import {
 	ConfigCodec,
 	DEFAULT_ASSETS,
 	FRAME_BRIDGE,
+	parseConfig,
 	WASM_ASSETS,
 	type BundleAsset,
 	type HostGeometry,
@@ -72,9 +75,14 @@ import {
 	releaseProfile,
 	useProfile,
 } from '../profile';
-import { coreFile, injectDocumentFile, libraryFile } from '../routeURL';
+import {
+	coreFile,
+	injectDocumentFile,
+	libraryFile,
+	routeBinary,
+} from '../routeURL';
 import type { DnrCommand } from '../server/dnr';
-import { isUrlLike, urlLike } from '../StompURL';
+import StompURL, { isUrlLike, urlLike } from '../StompURL';
 import { startCarrierHost, useCarrierHost } from '../transport/carrierClient';
 import { constructTransport, resolveHttp3 } from '../transport/construct';
 import { jarChanged, serveJar } from '../transport/jarServer';
@@ -140,6 +148,9 @@ import serveTransport, {
 	type DecorateHandshake,
 } from '../transport/serveTransport';
 import { withSharedWorker } from '../transport/sharedWorker';
+import TransparentHttpTransport, {
+	AdSessionTracker,
+} from '../transport/transparentHttp';
 import {
 	transportLog,
 	watchTransportNotes,
@@ -151,12 +162,20 @@ import { watchCarrier, type CarrierInfo } from '../transport/wispWebTransport';
 import { userAgentIdentity } from '../userAgent';
 import {
 	createShadowFrame,
+	DEFAULT_AD_RENDER_MODE,
 	DEFAULT_RENDER_MODE,
 	ShadowFrame,
 	type RenderMode,
 	type ShadowFrameOptions,
+	type ShadowNavigateInit,
+	type ShadowWebSocketConnector,
 } from '../vdom/ShadowFrame';
+import type { VdomResourceRequestInit } from '../vdom/vdomWorker';
 import type { HostElementLike } from '../vdom/ViewportHost';
+import type {
+	WorkerBinaryFetchFn,
+	WorkerBinaryFetchResult,
+} from '../vdom/WorkerDomBridge';
 import { WorkerPool } from '../vdom/WorkerPool';
 import { ADBLOCK_SNAPSHOT, BUILD } from '../version';
 import { compileModule } from '../wasm/module';
@@ -318,7 +337,11 @@ export type {
 	Http3Options,
 	UdpOpener,
 } from '../transport/http3/Http3Transport';
-export { default as TransparentHttpTransport } from '../transport/transparentHttp';
+export {
+	AdSessionTracker,
+	compileDomainMatcher,
+	default as TransparentHttpTransport,
+} from '../transport/transparentHttp';
 export type { TransparentHttpOptions } from '../transport/transparentHttp';
 export {
 	parseProxyConfig,
@@ -1353,6 +1376,8 @@ export type {
 	InitHooks,
 } from '../hooks';
 export { DEFAULT_NAMES } from '../helperNames';
+export { DEFAULT_AD_RENDER_MODE, DEFAULT_RENDER_MODE };
+export type { RenderMode };
 export type {
 	RequestRule,
 	RequestRuleAction,
@@ -1487,6 +1512,9 @@ export class StompController extends EventTarget {
 	readonly renderMode: RenderMode;
 	#shadowPool: WorkerPool | null = null;
 	#shadowFrames: ShadowFrame[] = [];
+	#codec: GenericCodec | null = null;
+	#codecPromise: Promise<void> | null = null;
+	#wispUrl?: string;
 	get shadowFrames(): ShadowFrame[] {
 		return this.#shadowFrames;
 	}
@@ -1872,6 +1900,7 @@ export class StompController extends EventTarget {
 			// share the parent controller's transport worker and Wisp session
 			// without spawning a second worker or transport wasm instance
 			this.transportHost = given.transportHost;
+			this.#wispUrl = given.#wispUrl;
 			const shared: SharedTransportHandle = {
 				servePort: (port, decorate, admit) =>
 					given.serveSharedPort(
@@ -1901,6 +1930,10 @@ export class StompController extends EventTarget {
 		} else if (isTransportDescriptor(given)) {
 			this.transportHost =
 				(given.host ?? 'worker') === 'page' ? 'page' : 'worker';
+			const firstOpt = given.options?.[0] as { wisp?: unknown } | undefined;
+			if (typeof firstOpt?.wisp === 'string' && firstOpt.wisp) {
+				this.#wispUrl = firstOpt.wisp;
+			}
 			this.transport = failingTransport('the transport is still loading');
 		} else {
 			this.transportHost = 'page';
@@ -3663,6 +3696,7 @@ export class StompController extends EventTarget {
 					this.isReady = true;
 					this.#readySettled = true;
 					this.#readyResolve();
+					void this.#warmCodec();
 					// the extensions' backgrounds start with the controller
 					this.#extensionHub.start();
 				},
@@ -4264,8 +4298,25 @@ export class StompController extends EventTarget {
 	 * transport worker when worker-hosted), suitable for passing directly into
 	 * `createDirectLoader({ transport: controller.directTransport() })`.
 	 */
-	directTransport(): ProxyTransport {
-		return new RemoteTransport(this.shareTransport());
+	directTransport(options?: {
+		transparentDomains?: string[];
+		wisp?: string;
+	}): ProxyTransport {
+		const base: ProxyTransport = new RemoteTransport(this.shareTransport());
+		const domains = options?.transparentDomains;
+		const wispUrl = options?.wisp ?? this.#wispUrl;
+		if (
+			Array.isArray(domains) &&
+			domains.length > 0 &&
+			typeof wispUrl === 'string' &&
+			wispUrl
+		) {
+			return new TransparentHttpTransport(base, {
+				wisp: wispUrl,
+				domains,
+			});
+		}
+		return base;
 	}
 	/**
 	 * Returns this controller's compiled `core.wasm` module once loaded, so a
@@ -4312,6 +4363,10 @@ export class StompController extends EventTarget {
 				throw new TypeError(
 					'Stomp: this controller hosts its transport in the page; setTransport() takes a ProxyTransport instance',
 				);
+			const firstOpt = transport.options?.[0] as { wisp?: unknown } | undefined;
+			if (typeof firstOpt?.wisp === 'string' && firstOpt.wisp) {
+				this.#wispUrl = firstOpt.wisp;
+			}
 			const shared = withSharedWorker(
 				resolvedModule(transport, this.directory.href),
 				location.href,
@@ -5069,6 +5124,195 @@ export class StompController extends EventTarget {
 		this.#geometry.observe(element);
 		return frame;
 	}
+	#warmCodec(): Promise<void> {
+		if (this.#codec) return Promise.resolve();
+		return (this.#codecPromise ??= this.#call('codecKey', undefined)
+			.then((key) => {
+				if (typeof key === 'string') {
+					this.#codec = parseConfig(this.config, key).codec;
+				}
+			})
+			.catch(() => {
+				this.#codecPromise = null;
+			}));
+	}
+	async #shadowFetchRaw(
+		targetUrl: string,
+		reqInit?: {
+			method?: string;
+			body?: string | Uint8Array;
+			headers?: Record<string, string>;
+			acceptDefault?: string;
+			transport?: ProxyTransport;
+			onRedirect?: (nextUrl: string) => void;
+		},
+	): Promise<WorkerBinaryFetchResult> {
+		const activeTransport = reqInit?.transport ?? this.transport;
+		if (activeTransport === this.transport) {
+			await this.#transportUp;
+		} else {
+			await this.#transportUp;
+			if (!activeTransport.ready) {
+				await activeTransport.init().catch(() => {});
+			}
+		}
+		let currentUrl = new URL(targetUrl);
+		let method = (reqInit?.method ?? 'GET').toUpperCase();
+		let body: BodyInit | null = null;
+		if (reqInit?.body !== undefined && reqInit?.body !== null) {
+			if (typeof reqInit.body === 'string') {
+				body = reqInit.body;
+			} else if (reqInit.body instanceof Uint8Array) {
+				if (reqInit.body.buffer instanceof ArrayBuffer) {
+					body = reqInit.body as Uint8Array<ArrayBuffer>;
+				} else {
+					const copy = new Uint8Array(reqInit.body.byteLength);
+					copy.set(reqInit.body);
+					body = copy;
+				}
+			}
+		}
+		const redirectCodes = new Set([301, 302, 303, 307, 308]);
+
+		for (let hop = 0; hop <= 10; hop++) {
+			const headers: RawHeaders = [];
+			let hasAccept = false;
+			let hasUserAgent = false;
+			let hasCookie = false;
+			if (hop === 0 && reqInit?.headers) {
+				for (const [k, v] of Object.entries(reqInit.headers)) {
+					const lower = k.toLowerCase();
+					if (lower === 'accept') hasAccept = true;
+					else if (lower === 'user-agent') hasUserAgent = true;
+					else if (lower === 'cookie') hasCookie = true;
+					headers.push([k, v]);
+				}
+			}
+			if (!hasAccept && reqInit?.acceptDefault) {
+				headers.push(['accept', reqInit.acceptDefault]);
+			}
+			if (!hasUserAgent && this.config.userAgent) {
+				headers.push(['user-agent', this.config.userAgent]);
+			}
+			if (!hasCookie && this.isReady) {
+				const cookieVal = await this.cookies
+					.get(currentUrl.href)
+					.catch(() => '');
+				if (cookieVal) headers.push(['cookie', cookieVal]);
+			}
+
+			const res = await activeTransport.request(
+				currentUrl,
+				method,
+				body,
+				headers,
+				undefined,
+			);
+
+			let locationHeader: string | undefined;
+			const setCookies: string[] = [];
+			const responseHeaders: Record<string, string> = {};
+			const pushHeader = (k: string, v: string) => {
+				const lower = k.toLowerCase();
+				if (lower === 'set-cookie') {
+					setCookies.push(v);
+					return;
+				}
+				if (lower === 'location' && !locationHeader) {
+					locationHeader = v;
+				}
+				responseHeaders[lower] =
+					lower in responseHeaders ? `${responseHeaders[lower]}, ${v}` : v;
+			};
+
+			if (Array.isArray(res.headers)) {
+				for (const [k, v] of res.headers) {
+					pushHeader(k, v);
+				}
+			} else if (res.headers && typeof res.headers === 'object') {
+				for (const [k, v] of Object.entries(
+					res.headers as Record<string, string | string[]>,
+				)) {
+					if (v === undefined) continue;
+					if (Array.isArray(v)) {
+						for (const item of v) pushHeader(k, item);
+					} else {
+						pushHeader(k, v);
+					}
+				}
+			}
+			if (setCookies.length > 0 && this.isReady) {
+				await this.cookies.set(currentUrl.href, setCookies).catch(() => {});
+			}
+
+			if (redirectCodes.has(res.status) && locationHeader && hop < 10) {
+				currentUrl = new URL(locationHeader, currentUrl);
+				reqInit?.onRedirect?.(currentUrl.href);
+				if (
+					res.status === 303 ||
+					((res.status === 301 || res.status === 302) && method === 'POST')
+				) {
+					method = 'GET';
+					body = null;
+				}
+				continue;
+			}
+
+			let rawBytes: Uint8Array;
+			if (res.body instanceof ReadableStream) {
+				rawBytes = new Uint8Array(await new Response(res.body).arrayBuffer());
+			} else if (res.body instanceof Uint8Array) {
+				rawBytes = res.body;
+			} else if (res.body instanceof ArrayBuffer) {
+				rawBytes = new Uint8Array(res.body);
+			} else if (ArrayBuffer.isView(res.body)) {
+				rawBytes = new Uint8Array(
+					res.body.buffer,
+					res.body.byteOffset,
+					res.body.byteLength,
+				);
+			} else if (typeof res.body === 'string') {
+				rawBytes = new TextEncoder().encode(res.body);
+			} else if (
+				res.body &&
+				typeof (res.body as { arrayBuffer?: unknown }).arrayBuffer ===
+					'function'
+			) {
+				rawBytes = new Uint8Array(await (res.body as Blob).arrayBuffer());
+			} else {
+				rawBytes = new Uint8Array(0);
+			}
+
+			return {
+				status: res.status,
+				statusText: res.statusText ?? '',
+				url: currentUrl.href,
+				headers: responseHeaders,
+				body: rawBytes,
+			};
+		}
+		return {
+			status: 500,
+			statusText: 'Too Many Redirects',
+			url: currentUrl.href,
+			headers: {},
+			body: new Uint8Array(0),
+		};
+	}
+	async #shadowFetch(
+		targetUrl: string,
+		reqInit?: ShadowNavigateInit & {
+			acceptDefault?: string;
+			transport?: ProxyTransport;
+			onRedirect?: (nextUrl: string) => void;
+		},
+	): Promise<{ text: string; finalUrl: string }> {
+		const res = await this.#shadowFetchRaw(targetUrl, reqInit);
+		return {
+			text: new TextDecoder().decode(res.body),
+			finalUrl: res.url,
+		};
+	}
 	/**
 	 * Creates a ShadowRoot-first virtualized viewport (`renderMode: 'shadow'`)
 	 * backed by this controller's shared `WorkerPool` and transport, with zero
@@ -5078,10 +5322,16 @@ export class StompController extends EventTarget {
 		container: HostElementLike = document.createElement(
 			'div',
 		) as unknown as HostElementLike,
-		options: ShadowFrameOptions = {},
+		options: ShadowFrameOptions & {
+			transparent?: boolean;
+			transparentDomains?: string[];
+		} = {},
 	): ShadowFrame {
+		const vdomWorkerAsset =
+			(this.config.assets as (Assets & { vdomWorker?: string }) | undefined)
+				?.vdomWorker || 'vdomWorker.js';
 		const workerUrl =
-			options.workerUrl ?? new URL('vdomWorker.js', this.directory).href;
+			options.workerUrl ?? new URL(vdomWorkerAsset, this.directory).href;
 		if (!this.#shadowPool && !options.pool) {
 			const useRealWorker = !options.inProcess && typeof Worker === 'function';
 			this.#shadowPool = new WorkerPool({
@@ -5090,31 +5340,391 @@ export class StompController extends EventTarget {
 					: undefined,
 			});
 		}
+		if (this.isReady && !this.#codec) {
+			void this.#warmCodec();
+		}
+
+		let currentPageUrl = options.url ?? 'about:blank';
+		let shadowRef: ShadowFrame | null = null;
+		const adSession = options.transparent
+			? new AdSessionTracker(options.url)
+			: null;
+		let frameTransparentTransport: TransparentHttpTransport | null =
+			options.transparent && this.#wispUrl
+				? new TransparentHttpTransport(
+						new RemoteTransport(this.shareTransport()),
+						{
+							wisp: this.#wispUrl,
+							domains: options.transparentDomains ?? ['*'],
+						},
+					)
+				: null;
+		const activeFrameTransport = (): ProxyTransport =>
+			adSession?.active && frameTransparentTransport
+				? frameTransparentTransport
+				: this.transport;
+		const closeTransparentTransport = (): void => {
+			adSession?.exit();
+			if (frameTransparentTransport) {
+				try {
+					frameTransparentTransport.close();
+				} catch {
+					// Ignore close errors during cleanup.
+				}
+				frameTransparentTransport = null;
+			}
+		};
+
 		const fetchHtml =
 			options.fetchHtml ??
-			(async (targetUrl: string) => {
-				const res = await this.transport.request(
-					new URL(targetUrl),
-					'GET',
-					null,
-					[['accept', 'text/html,application/xhtml+xml,*/*;q=0.8']],
-					undefined,
-				);
-				if (res.body instanceof ReadableStream) {
-					return await new Response(res.body).text();
+			(async (targetUrl: string, reqInit?: ShadowNavigateInit) => {
+				if (this.isReady && !this.#codec) {
+					await this.#warmCodec();
 				}
-				if (typeof res.body === 'string') return res.body;
-				if (res.body instanceof ArrayBuffer || ArrayBuffer.isView(res.body)) {
-					return new TextDecoder().decode(res.body);
+				if (adSession?.active) {
+					if (reqInit?.userInitiated) {
+						if (!adSession.checkUserNavigation(targetUrl)) {
+							closeTransparentTransport();
+						}
+					} else {
+						adSession.recordPageNavigation(targetUrl);
+					}
 				}
-				return '';
+				const res = await this.#shadowFetch(targetUrl, {
+					...reqInit,
+					acceptDefault: 'text/html,application/xhtml+xml,*/*;q=0.8',
+					transport: activeFrameTransport(),
+					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
+				});
+				currentPageUrl = res.finalUrl;
+				return res.text;
 			});
+
+		const fetchResource =
+			options.fetchResource ??
+			(async (resUrl: string, init?: VdomResourceRequestInit) => {
+				const acceptDefault =
+					init?.kind === 'stylesheet' ? 'text/css,*/*;q=0.1' : '*/*';
+				const res = await this.#shadowFetch(resUrl, {
+					method: init?.method,
+					body: init?.body,
+					headers: init?.headers,
+					acceptDefault,
+					transport: activeFrameTransport(),
+					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
+				});
+				return res.text;
+			});
+
+		const fetchBinaryResource: WorkerBinaryFetchFn =
+			options.fetchBinaryResource ??
+			(async (resUrl, init) => {
+				return this.#shadowFetchRaw(resUrl, {
+					method: init?.method,
+					headers: init?.headers,
+					body: init?.body,
+					acceptDefault: '*/*',
+					transport: activeFrameTransport(),
+					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
+				});
+			});
+
+		const connectWebSocket: ShadowWebSocketConnector =
+			options.connectWebSocket ??
+			((
+				wsUrl,
+				protocols,
+				requestHeaders,
+				onopen,
+				onmessage,
+				onclose,
+				onerror,
+			) => {
+				let transportSend: ((data: WebSocketDataType) => void) | null = null;
+				let transportClose: ((code: number, reason: string) => void) | null =
+					null;
+				const pendingSends: WebSocketDataType[] = [];
+				let closedEarly = false;
+				let closeCode = 1000;
+				let closeReason = '';
+
+				const toTransportData = (
+					data: string | ArrayBuffer | ArrayBufferView | Uint8Array | Blob,
+				): WebSocketDataType => {
+					if (typeof data === 'string' || data instanceof ArrayBuffer) {
+						return data;
+					}
+					if (typeof Blob !== 'undefined' && data instanceof Blob) {
+						return data;
+					}
+					if (ArrayBuffer.isView(data)) {
+						if (
+							data.buffer instanceof ArrayBuffer &&
+							data.byteOffset === 0 &&
+							data.byteLength === data.buffer.byteLength
+						) {
+							return data.buffer;
+						}
+						const copy = new Uint8Array(data.byteLength);
+						copy.set(
+							new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+						);
+						return copy.buffer;
+					}
+					return String(data);
+				};
+
+				void (async () => {
+					try {
+						await this.#transportUp;
+						if (closedEarly) return;
+
+						const parsedWs = new URL(wsUrl);
+						const httpUrl = new URL(parsedWs.href);
+						httpUrl.protocol =
+							parsedWs.protocol === 'wss:' ? 'https:' : 'http:';
+
+						const reqHeaders: RawHeaders = [];
+						let hasOrigin = false;
+						let hasUserAgent = false;
+						let hasCookie = false;
+						for (const [k, v] of requestHeaders) {
+							const lower = k.toLowerCase();
+							if (lower === 'origin') hasOrigin = true;
+							else if (lower === 'user-agent') hasUserAgent = true;
+							else if (lower === 'cookie') hasCookie = true;
+							reqHeaders.push([k, v]);
+						}
+						if (!hasOrigin) {
+							let pageOrigin = '';
+							try {
+								if (currentPageUrl && currentPageUrl !== 'about:blank') {
+									pageOrigin = new URL(currentPageUrl).origin;
+								}
+							} catch {
+								// Fall back to target WebSocket origin below.
+							}
+							const resolvedOrigin =
+								pageOrigin && pageOrigin !== 'null'
+									? pageOrigin
+									: httpUrl.origin;
+							if (resolvedOrigin && resolvedOrigin !== 'null') {
+								reqHeaders.push(['origin', resolvedOrigin]);
+							}
+						}
+						if (!hasUserAgent && this.config.userAgent) {
+							reqHeaders.push(['user-agent', this.config.userAgent]);
+						}
+						if (!hasCookie && this.isReady) {
+							const cookieVal = await this.cookies
+								.get(httpUrl.href)
+								.catch(() => '');
+							if (cookieVal) {
+								reqHeaders.push(['cookie', cookieVal]);
+							}
+						}
+						if (closedEarly) return;
+
+						const [sendFn, closeFn] = this.transport.connect(
+							parsedWs,
+							protocols,
+							reqHeaders,
+							onopen,
+							onmessage,
+							onclose,
+							onerror,
+						);
+						transportSend = sendFn;
+						transportClose = closeFn;
+						if (closedEarly) {
+							pendingSends.length = 0;
+							transportClose(closeCode, closeReason);
+							return;
+						}
+						while (pendingSends.length > 0) {
+							const next = pendingSends.shift()!;
+							transportSend(next);
+						}
+					} catch (err) {
+						if (!closedEarly) {
+							const message =
+								err instanceof Error
+									? err.message
+									: String(err ?? 'WebSocket error');
+							onerror(message);
+							onclose(1006, message);
+						}
+					}
+				})();
+
+				const send = (
+					data: string | ArrayBuffer | ArrayBufferView | Uint8Array | Blob,
+				): void => {
+					if (closedEarly) return;
+					const converted = toTransportData(data);
+					if (transportSend) {
+						transportSend(converted);
+					} else {
+						pendingSends.push(converted);
+					}
+				};
+
+				const close = (code = 1000, reason = ''): void => {
+					if (closedEarly) return;
+					closedEarly = true;
+					closeCode = code;
+					closeReason = reason;
+					pendingSends.length = 0;
+					if (transportClose) {
+						transportClose(code, reason);
+					} else {
+						onclose(code, reason);
+					}
+				};
+
+				return [send, close];
+			});
+
+		const resolveUrl =
+			options.resolveUrl ??
+			((raw: string, base?: string): string => {
+				const trimmed = raw.trim();
+				if (!trimmed) return trimmed;
+				const lower = trimmed.toLowerCase();
+				if (
+					trimmed.startsWith('#') ||
+					lower.startsWith('data:') ||
+					lower.startsWith('blob:') ||
+					lower.startsWith('mailto:') ||
+					lower.startsWith('tel:')
+				) {
+					return trimmed;
+				}
+				if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
+					return 'about:invalid';
+				}
+				let abs: string;
+				try {
+					abs = new URL(trimmed, base || currentPageUrl).href;
+				} catch {
+					return trimmed;
+				}
+				if (!abs.startsWith('http://') && !abs.startsWith('https://')) {
+					return abs;
+				}
+				if (this.isReady && this.#codec && this.config.directory) {
+					try {
+						const prefix = `${location.origin}${this.config.directory}`;
+						return routeBinary(new StompURL(abs, this.#codec, prefix));
+					} catch {
+						// Fall back to resolved URL if routing fails.
+					}
+				}
+				return abs;
+			});
+
+		const initOnAdSlot = this.#init.onAdSlot;
+		const optionsOnAdSlot = options.onAdSlot;
+		const onAdSlot =
+			optionsOnAdSlot || initOnAdSlot
+				? (rawSlot: unknown) => {
+						optionsOnAdSlot?.(rawSlot);
+						if (!initOnAdSlot || !rawSlot || typeof rawSlot !== 'object') {
+							return;
+						}
+						const rec = rawSlot as {
+							nodeId?: number;
+							selector?: string;
+						};
+						const nodeId = Number(rec.nodeId ?? -1);
+						const slotId = `shadow-slot-${nodeId}`;
+						const measured =
+							shadowRef && nodeId > 0
+								? shadowRef.viewport.measureNodeLayout(nodeId)
+								: null;
+						const width = measured?.width || 300;
+						const height = measured?.height || 250;
+						const handle: AdSlotHandle = {
+							slotId,
+							frameId: shadowRef?.tabId ?? '',
+							url: currentPageUrl,
+							kind: 'medium-rect',
+							width,
+							height,
+							source: 'cosmetic',
+							mount: () => {},
+							ensureFrame: async () => null,
+							ensureShadowHost: async (opts) => {
+								if (!shadowRef || nodeId <= 0) return null;
+								const overlay = shadowRef.viewport.mountHostOverlay(slotId, {
+									replaceNodeId: nodeId,
+									rect: {
+										width: opts?.width ?? width,
+										height: opts?.height ?? height,
+									},
+								});
+								return overlay
+									? (overlay.element as unknown as HTMLElement)
+									: null;
+							},
+							reveal: () => {},
+							collapse: () => {
+								shadowRef?.viewport.unmountHostOverlay(slotId);
+							},
+						};
+						initOnAdSlot(handle, shadowRef as unknown as Frame);
+						this.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
+					}
+				: undefined;
+
 		const shadow = createShadowFrame(container, {
 			...options,
 			pool: options.pool ?? this.#shadowPool ?? undefined,
 			workerUrl,
 			fetchHtml,
+			fetchResource,
+			fetchBinaryResource,
+			connectWebSocket,
+			resolveUrl,
+			onUrlChange: (nextUrl) => {
+				currentPageUrl = nextUrl;
+				if (adSession?.active) {
+					adSession.recordPageNavigation(nextUrl);
+				}
+				options.onUrlChange?.(nextUrl);
+			},
+			onWillNavigate: (nextUrl, userInitiated) => {
+				if (adSession?.active) {
+					if (userInitiated) {
+						if (!adSession.checkUserNavigation(nextUrl)) {
+							closeTransparentTransport();
+						}
+					} else {
+						adSession.recordPageNavigation(nextUrl);
+					}
+				}
+				options.onWillNavigate?.(nextUrl, userInitiated);
+			},
+			onDispose: () => {
+				closeTransparentTransport();
+				options.onDispose?.();
+			},
+			onTitleChange: options.onTitleChange,
+			onCookieChange: (cookie) => {
+				options.onCookieChange?.(cookie);
+				if (this.isReady && cookie && currentPageUrl !== 'about:blank') {
+					const parts = cookie
+						.split(';')
+						.map((p) => p.trim())
+						.filter(Boolean);
+					if (parts.length > 0) {
+						void this.cookies.set(currentPageUrl, parts).catch(() => {});
+					}
+				}
+			},
+			onAdSlot,
 		});
+		shadowRef = shadow;
 		this.#shadowFrames.push(shadow);
 		return shadow;
 	}

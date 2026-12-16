@@ -5,10 +5,13 @@ import {
 	createShadowFrame,
 	createVirtualWindowHierarchy,
 	decodeWireFrame,
+	DEFAULT_AD_RENDER_MODE,
 	DEFAULT_RENDER_MODE,
+	encodeWireFrame,
 	FrameMessageRouter,
 	isWireFrame,
 	scopeCSS,
+	VdomWorkerRuntime,
 	ViewportHost,
 	WIRE_OP,
 	WorkerPool,
@@ -172,8 +175,9 @@ function createFakeHostDocument() {
 	return doc;
 }
 
-test('ShadowFrame: default renderMode is shadow, zero real <iframe> elements, nested closed ShadowRoot child viewports', async () => {
+test('ShadowFrame: shadow is default page mode and ad replacement defaults to shadow, zero real <iframe> elements, nested closed ShadowRoot child viewports', async () => {
 	assert.equal(DEFAULT_RENDER_MODE, 'shadow');
+	assert.equal(DEFAULT_AD_RENDER_MODE, 'shadow');
 
 	const hostDoc = createFakeHostDocument();
 	const container = hostDoc.createElement('div');
@@ -534,4 +538,375 @@ test('DirectLoader.mountShadow: renders ads directly into closed ShadowRoot host
 	adFrame.destroy();
 	loader.dispose();
 	viewport.dispose();
+});
+
+test('Wave 12C: VdomWorkerRuntime + ShadowFrame canvas transfer, binary fetch, WebSocket wire bridge, and pointerLock/fullscreen/movementX-Y forwarding', async () => {
+	const hostDoc = createFakeHostDocument();
+	const rawCreateElement = hostDoc.createElement.bind(hostDoc);
+	const transferredFakeOffscreens = new Map();
+	hostDoc.createElement = (tag) => {
+		const el = rawCreateElement(tag);
+		if (String(tag).toLowerCase() === 'canvas') {
+			el.transferControlToOffscreen = () => {
+				const offscreen = {
+					width: 300,
+					height: 150,
+					getContext(type) {
+						return {
+							_type: type,
+							canvas: offscreen,
+						};
+					},
+				};
+				transferredFakeOffscreens.set(el._id, offscreen);
+				return offscreen;
+			};
+		}
+		return el;
+	};
+
+	const container = hostDoc.createElement('div');
+	const wasmBytes = new Uint8Array([
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0xff, 0xfe,
+	]);
+	const wsSent = [];
+	const wsClosed = [];
+	let wsCallbacks = null;
+
+	const frame = createShadowFrame(container, {
+		tabId: 'wave12c-tab',
+		url: 'https://game.example/play',
+		hostDocument: hostDoc,
+		inProcess: true,
+		fetchBinaryResource: async (url) => {
+			if (url === 'https://game.example/pkg/loader.wasm') {
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: { 'content-type': 'application/wasm' },
+					body: wasmBytes,
+				};
+			}
+			throw new Error(`Unexpected binary fetch: ${url}`);
+		},
+		connectWebSocket: (
+			url,
+			protocols,
+			reqHeaders,
+			onopen,
+			onmessage,
+			onclose,
+		) => {
+			wsCallbacks = { url, protocols, reqHeaders, onopen, onmessage, onclose };
+			queueMicrotask(() => onopen('msgpack-v1', ''));
+			return [
+				(data) => {
+					wsSent.push(data);
+					if (data instanceof Uint8Array || data instanceof ArrayBuffer) {
+						const view =
+							data instanceof Uint8Array ? data : new Uint8Array(data);
+						onmessage(new Uint8Array([view[0] ^ 0xff, ...view.slice(1)]));
+					} else {
+						onmessage(`echo:${data}`);
+					}
+				},
+				(code, reason) => {
+					wsClosed.push({ code, reason });
+					onclose(code ?? 1000, reason ?? '');
+				},
+			];
+		},
+	});
+
+	frame.loadHTML(
+		'<!doctype html><html><body><canvas id="gl"></canvas><div id="stage"></div></body></html>',
+		'https://game.example/play',
+	);
+
+	// 1. Canvas OffscreenCanvas transfer reached worker and getContext() returns a WebGL2 context.
+	assert.equal(transferredFakeOffscreens.size, 1);
+	const canvasCtxResult = await frame.eval(`(() => {
+		const c = document.getElementById('gl');
+		const ctx = c.getContext('webgl2');
+		return JSON.stringify({ hasCtx: Boolean(ctx) });
+	})()`);
+	assert.deepEqual(JSON.parse(canvasCtxResult), { hasCtx: true });
+
+	// Also verify real-Worker mode transfers OffscreenCanvas zero-copy via handle.postMessage.
+	const postedToWorker = [];
+	const mockWorker = {
+		listeners: [],
+		addEventListener(type, fn) {
+			if (type === 'message') this.listeners.push(fn);
+		},
+		removeEventListener() {},
+		postMessage(message, transfer) {
+			postedToWorker.push({ message, transfer });
+		},
+		terminate() {},
+	};
+	const prevWorker = globalThis.Worker;
+	globalThis.Worker = function MockWorker() {
+		return mockWorker;
+	};
+	const workerPool = new WorkerPool({
+		workerFactory: () => mockWorker,
+	});
+	const workerContainer = hostDoc.createElement('div');
+	let workerFrame = null;
+	try {
+		workerFrame = createShadowFrame(workerContainer, {
+			tabId: 'wave12c-worker',
+			url: 'https://game.example/play',
+			hostDocument: hostDoc,
+			pool: workerPool,
+			workerUrl: 'https://game.example/vdomWorker.js',
+		});
+		workerFrame.viewport.enqueue([
+			{ op: 1, nodeId: 77, tagName: 'canvas' },
+			{ op: 5, parentId: 0, childId: 77 },
+		]);
+		workerFrame.viewport.flush();
+		const canvasTransferMsg = postedToWorker.find(
+			(item) =>
+				item.message &&
+				typeof item.message === 'object' &&
+				item.message.opcode === WIRE_OP.CANVAS_TRANSFER,
+		);
+		assert.ok(canvasTransferMsg);
+		assert.equal(canvasTransferMsg.message.nodeId, 77);
+		assert.ok(canvasTransferMsg.message.offscreen);
+		assert.deepEqual(canvasTransferMsg.transfer, [
+			canvasTransferMsg.message.offscreen,
+		]);
+	} finally {
+		workerFrame?.destroy();
+		workerPool.dispose();
+		globalThis.Worker = prevWorker;
+	}
+
+	// 2. Binary fetch preserves exact non-UTF8 bytes and headers.
+	await frame.eval(`(() => {
+		window.__wasmRes = null;
+		fetch('/pkg/loader.wasm').then(async (res) => {
+			const buf = new Uint8Array(await res.arrayBuffer());
+			window.__wasmRes = {
+				status: res.status,
+				ct: res.headers.get('content-type'),
+				bytes: Array.from(buf),
+			};
+		});
+		return true;
+	})()`);
+	for (let i = 0; i < 20; i++) {
+		const ready = await frame.eval('Boolean(window.__wasmRes)');
+		if (ready) break;
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const binaryResult = JSON.parse(
+		await frame.eval('JSON.stringify(window.__wasmRes)'),
+	);
+	assert.deepEqual(binaryResult, {
+		status: 200,
+		ct: 'application/wasm',
+		bytes: Array.from(wasmBytes),
+	});
+
+	// 3. WebSocket bridge transmits string + binary frames and closes on destroy().
+	await frame.eval(`(() => {
+		window.__wsLog = [];
+		const ws = new WebSocket('wss://game.example/knet/', 'msgpack-v1');
+		ws.binaryType = 'arraybuffer';
+		ws.onopen = () => {
+			window.__wsLog.push('open:' + ws.protocol);
+			ws.send('ping');
+			ws.send(new Uint8Array([0x01, 0x02, 0x03]));
+		};
+		ws.onmessage = (ev) => {
+			if (typeof ev.data === 'string') {
+				window.__wsLog.push('text:' + ev.data);
+			} else {
+				window.__wsLog.push('bin:' + Array.from(new Uint8Array(ev.data)).join(','));
+			}
+		};
+		window.__ws = ws;
+		return true;
+	})()`);
+	for (let i = 0; i < 20; i++) {
+		const len = await frame.eval('window.__wsLog.length');
+		if (len >= 3) break;
+		await new Promise((r) => setTimeout(r, 10));
+	}
+	const wsLog = JSON.parse(await frame.eval('JSON.stringify(window.__wsLog)'));
+	assert.deepEqual(wsLog, ['open:msgpack-v1', 'text:echo:ping', 'bin:254,2,3']);
+	assert.equal(wsCallbacks.url, 'wss://game.example/knet/');
+	assert.deepEqual(wsCallbacks.protocols, ['msgpack-v1']);
+	assert.deepEqual(wsCallbacks.reqHeaders, [
+		['origin', 'https://game.example'],
+	]);
+	assert.equal(wsSent.length, 2);
+
+	// 4. Forwarded pointerLock, fullscreen, and movementX/Y events via VdomWorkerRuntime WIRE_OP.EVENT.
+	const inbound = [];
+	const rt = new VdomWorkerRuntime((msg) => inbound.push(msg), {
+		useWireFetch: true,
+	});
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.INIT, {
+			tabId: 'evt-tab',
+			url: 'https://game.example/',
+		}),
+	);
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.LOAD_HTML, {
+			html: '<div id="arena"></div>',
+			url: 'https://game.example/',
+		}),
+	);
+	const arenaId = decodeWireFrame(inbound[inbound.length - 1]);
+	void arenaId;
+	const evalArenaId = async () => {
+		rt.handleMessage(
+			encodeWireFrame(
+				WIRE_OP.EVAL,
+				{ id: 99, code: 'document.getElementById("arena").nodeId' },
+				{ seq: 99 },
+			),
+		);
+		const last = decodeWireFrame(inbound[inbound.length - 1]);
+		return last.payload.value;
+	};
+	const targetNodeId = await evalArenaId();
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.EVAL, {
+			id: 100,
+			code: `
+				window.__evtLog = [];
+				document.addEventListener('pointerlockchange', () => window.__evtLog.push('pl:' + (document.pointerLockElement && document.pointerLockElement.id)));
+				document.addEventListener('fullscreenchange', () => window.__evtLog.push('fs:' + (document.fullscreenElement && document.fullscreenElement.id)));
+				document.getElementById('arena').addEventListener('mousemove', (e) => window.__evtLog.push('mm:' + e.movementX + ',' + e.movementY));
+			`,
+		}),
+	);
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.EVENT, {
+			type: 'pointerlockchange',
+			nodeId: targetNodeId,
+			pointerLockNodeId: targetNodeId,
+			bubbles: false,
+			cancelable: false,
+		}),
+	);
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.EVENT, {
+			type: 'fullscreenchange',
+			nodeId: targetNodeId,
+			fullscreenNodeId: targetNodeId,
+			bubbles: true,
+			cancelable: false,
+		}),
+	);
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.EVENT, {
+			type: 'mousemove',
+			nodeId: targetNodeId,
+			movementX: 14,
+			movementY: -7,
+			bubbles: true,
+			cancelable: true,
+		}),
+	);
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.EVAL, {
+			id: 101,
+			code: 'JSON.stringify(window.__evtLog)',
+		}),
+	);
+	const evtRes = decodeWireFrame(inbound[inbound.length - 1]);
+	assert.deepEqual(JSON.parse(evtRes.payload.value), [
+		'pl:arena',
+		'fs:arena',
+		'mm:14,-7',
+	]);
+
+	// Verify VdomWorkerRuntime WIRE_OP.CUSTOM FETCH_BINARY_RESOURCE round-trip.
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.EVAL, {
+			id: 102,
+			code: 'window.__wireBin = null; fetch("/pkg/bin.wasm").then(async r => { window.__wireBin = Array.from(new Uint8Array(await r.arrayBuffer())); }); true',
+		}),
+	);
+	const fetchReqFrame = inbound
+		.map((m) => (isWireFrame(m) ? decodeWireFrame(m) : null))
+		.find(
+			(f) =>
+				f &&
+				f.opcode === WIRE_OP.CUSTOM &&
+				f.payload?.kind === 'FETCH_BINARY_RESOURCE',
+		);
+	assert.ok(fetchReqFrame);
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.CUSTOM, {
+			type: 'FETCH_BINARY_RESOURCE_RESULT',
+			requestId: fetchReqFrame.payload.requestId,
+			result: {
+				status: 200,
+				statusText: 'OK',
+				url: 'https://game.example/pkg/bin.wasm',
+				headers: { 'content-type': 'application/wasm' },
+				body: new Uint8Array([0x00, 0x61, 0x73, 0x6d]),
+			},
+		}),
+	);
+	await new Promise((r) => setTimeout(r, 15));
+	rt.handleMessage(
+		encodeWireFrame(WIRE_OP.EVAL, {
+			id: 103,
+			code: 'JSON.stringify(window.__wireBin)',
+		}),
+	);
+	const binWireRes = decodeWireFrame(inbound[inbound.length - 1]);
+	assert.deepEqual(JSON.parse(binWireRes.payload.value), [0, 97, 115, 109]);
+
+	rt.dispose();
+	frame.destroy();
+	assert.equal(wsClosed.length, 1);
+	assert.equal(wsClosed[0].code, 1001);
+});
+
+test('AdSessionTracker & compileDomainMatcher: sticky 0xE5 forwarding across ad redirects until user navigates away', async () => {
+	const { AdSessionTracker, compileDomainMatcher } =
+		await import('../../dist/controller.mjs');
+
+	const wildcardMatch = compileDomainMatcher(['*']);
+	assert.equal(wildcardMatch('googleadservices.com'), true);
+	assert.equal(wildcardMatch('shop.advertiser.example'), true);
+	assert.equal(wildcardMatch(''), false);
+
+	const tracker = new AdSessionTracker(
+		'https://googleads.g.doubleclick.net/aclk?sa=l&adurl=https://tracker.adnet.example/click',
+	);
+	assert.equal(tracker.active, true);
+	tracker.recordRedirect('https://tracker.adnet.example/hop');
+	tracker.recordRedirect('https://www.shop-brand.co.uk/landing?ref=ad');
+	assert.equal(tracker.active, true);
+
+	// Navigating within the redirected advertiser site stays transparently forwarded.
+	assert.equal(
+		tracker.recordPageNavigation('https://checkout.shop-brand.co.uk/cart'),
+		true,
+	);
+	assert.equal(
+		tracker.checkUserNavigation('https://www.shop-brand.co.uk/products'),
+		true,
+	);
+	assert.equal(tracker.active, true);
+
+	// Manually navigating to an unrelated domain exits transparent mode cleanly.
+	assert.equal(
+		tracker.checkUserNavigation('https://en.wikipedia.org/wiki/Main_Page'),
+		false,
+	);
+	assert.equal(tracker.active, false);
 });

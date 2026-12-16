@@ -146,6 +146,20 @@ export function hashContent(input: string): string {
 		.padStart(8, '0')}`;
 }
 
+export type StorageEventDispatcher = (
+	key: string | null,
+	oldValue: string | null,
+	newValue: string | null,
+	url: string,
+) => void;
+
+export type LocalStorageChangeHook = (
+	key: string | null,
+	oldValue: string | null,
+	newValue: string | null,
+	url: string,
+) => void;
+
 /** Internal execution backend shared by StompRealm and StompVM. */
 export interface RealmBackend {
 	readonly mode: Exclude<IsolationMode, 'auto'>;
@@ -163,7 +177,8 @@ export interface RealmBackend {
 	installEnvironment(
 		env: RealmEnvironment,
 		consoleHook?: (level: ConsoleLevel, args: unknown[]) => void,
-	): void;
+		onLocalStorageChange?: LocalStorageChangeHook,
+	): StorageEventDispatcher | void;
 	freezeIntrinsics(): void;
 	dispose(): void;
 }
@@ -294,8 +309,8 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 		}
 	};
 
-	if (!('window' in g)) defineGlobal('window', g);
-	if (!('self' in g)) defineGlobal('self', g);
+	if (!Object.getOwnPropertyDescriptor(g, 'window')) defineGlobal('window', g);
+	if (!Object.getOwnPropertyDescriptor(g, 'self')) defineGlobal('self', g);
 	defineLazyGlobal('location', () => locationObj);
 	defineLazyGlobal('document', () => documentObj);
 	defineLazyGlobal('localStorage', () => makeStorage('local'));
@@ -388,6 +403,96 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 			close() { safeCall(bridge.closeConn, id); },
 		};
 	});
+
+	// Minimal realm-native EventTarget on globalThis/window when the backend
+	// (vm/compartment) does not already provide one, so cross-realm StorageEvent
+	// listeners work out of the box and can still be overridden by installGlobals.
+	let defaultListeners = null;
+	let defaultDispatchEvent = null;
+	if (!('addEventListener' in g) && !('dispatchEvent' in g)) {
+		const RealmMap = Map;
+		const RealmSet = Set;
+		defaultListeners = new RealmMap();
+		defineGlobal('addEventListener', function addEventListener(type, listener) {
+			if (typeof listener !== 'function') return;
+			const t = StringCtor(type);
+			let set = defaultListeners.get(t);
+			if (!set) {
+				set = new RealmSet();
+				defaultListeners.set(t, set);
+			}
+			set.add(listener);
+		});
+		defineGlobal('removeEventListener', function removeEventListener(type, listener) {
+			const set = defaultListeners.get(StringCtor(type));
+			if (set) set.delete(listener);
+		});
+		defaultDispatchEvent = function dispatchEvent(event) {
+			if (!event || typeof event.type !== 'string') return true;
+			const t = event.type;
+			const set = defaultListeners.get(t);
+			if (set) {
+				for (const fn of set) {
+					try { fn.call(g, event); } catch {}
+				}
+			}
+			const handler = g['on' + t];
+			if (typeof handler === 'function') {
+				try { handler.call(g, event); } catch {}
+			}
+			return true;
+		};
+		defineGlobal('dispatchEvent', defaultDispatchEvent);
+	}
+
+	return function dispatchStorageEvent(key, oldValue, newValue, url) {
+		const win = g.window || g;
+		if (!win) return;
+		// Fast skip when using our default EventTarget with no storage listeners.
+		if (
+			defaultDispatchEvent !== null &&
+			win === g &&
+			win.dispatchEvent === defaultDispatchEvent
+		) {
+			const set = defaultListeners.get('storage');
+			if ((!set || set.size === 0) && typeof g.onstorage !== 'function') {
+				return;
+			}
+		}
+		let ev = null;
+		if (typeof g.StorageEvent === 'function') {
+			try {
+				ev = new g.StorageEvent('storage', {
+					key,
+					oldValue,
+					newValue,
+					url,
+					storageArea: g.localStorage,
+				});
+			} catch {
+				ev = null;
+			}
+		}
+		if (!ev) {
+			ev = {
+				type: 'storage',
+				key,
+				oldValue,
+				newValue,
+				url,
+				storageArea: g.localStorage,
+			};
+		}
+		if (typeof win.dispatchEvent === 'function') {
+			try {
+				win.dispatchEvent(ev);
+			} catch {}
+		} else if (typeof win.onstorage === 'function') {
+			try {
+				win.onstorage(ev);
+			} catch {}
+		}
+	};
 })`;
 
 const FREEZE_INTRINSICS_SOURCE = `(function() {
@@ -414,6 +519,7 @@ const FREEZE_INTRINSICS_SOURCE = `(function() {
 function createEnvironmentBridge(
 	env: RealmEnvironment,
 	consoleHook?: (level: ConsoleLevel, args: unknown[]) => void,
+	onLocalStorageChange?: LocalStorageChangeHook,
 ): Record<string, unknown> {
 	const conns = new Map<
 		number,
@@ -438,16 +544,42 @@ function createEnvironmentBridge(
 			kind === 'local'
 				? env.localStorage.getItem(key)
 				: env.sessionStorage.getItem(key),
-		storageSet: (kind: 'local' | 'session', key: string, value: string) =>
-			kind === 'local'
-				? env.localStorage.setItem(key, value)
-				: env.sessionStorage.setItem(key, value),
-		storageRemove: (kind: 'local' | 'session', key: string) =>
-			kind === 'local'
-				? env.localStorage.removeItem(key)
-				: env.sessionStorage.removeItem(key),
-		storageClear: (kind: 'local' | 'session') =>
-			kind === 'local' ? env.localStorage.clear() : env.sessionStorage.clear(),
+		storageSet: (kind: 'local' | 'session', key: string, value: string) => {
+			if (kind === 'local') {
+				const k = String(key);
+				const newVal = String(value);
+				const oldVal = env.localStorage.getItem(k);
+				env.localStorage.setItem(k, newVal);
+				if (oldVal !== newVal && onLocalStorageChange) {
+					onLocalStorageChange(k, oldVal, newVal, env.location.href);
+				}
+			} else {
+				env.sessionStorage.setItem(key, value);
+			}
+		},
+		storageRemove: (kind: 'local' | 'session', key: string) => {
+			if (kind === 'local') {
+				const k = String(key);
+				const oldVal = env.localStorage.getItem(k);
+				env.localStorage.removeItem(k);
+				if (oldVal !== null && onLocalStorageChange) {
+					onLocalStorageChange(k, oldVal, null, env.location.href);
+				}
+			} else {
+				env.sessionStorage.removeItem(key);
+			}
+		},
+		storageClear: (kind: 'local' | 'session') => {
+			if (kind === 'local') {
+				const hadItems = env.localStorage.length > 0;
+				env.localStorage.clear();
+				if (hadItems && onLocalStorageChange) {
+					onLocalStorageChange(null, null, null, env.location.href);
+				}
+			} else {
+				env.sessionStorage.clear();
+			}
+		},
 		locGet: (prop: keyof typeof env.location) => env.location[prop],
 		locSet: (
 			prop:
@@ -582,6 +714,36 @@ function getSharedVmBootstrap(vm: NodeVMLike) {
 	return sharedVmBootstrap;
 }
 
+export type CompartmentStackSanitizer = (rawStack: string) => string;
+
+const COMPARTMENT_SANITIZER_KEY = Symbol.for(
+	'stomp.compartment.stackSanitizers',
+);
+
+function getCompartmentStackSanitizers(): WeakMap<
+	object,
+	CompartmentStackSanitizer
+> {
+	const host = globalThis as Record<symbol, unknown>;
+	let map = host[COMPARTMENT_SANITIZER_KEY] as
+		WeakMap<object, CompartmentStackSanitizer> | undefined;
+	if (!map) {
+		map = new WeakMap<object, CompartmentStackSanitizer>();
+		host[COMPARTMENT_SANITIZER_KEY] = map;
+	}
+	return map;
+}
+
+/** @internal Registers a scoped stack trace sanitizer for a compartment global. */
+export function registerCompartmentStackSanitizer(
+	globalObject: object,
+	sanitizer: CompartmentStackSanitizer,
+): void {
+	getCompartmentStackSanitizers().set(globalObject, sanitizer);
+}
+
+const PRELOWERED_COMPARTMENT_FNS = new WeakSet<object>();
+
 /** Creates an isolated execution backend for a StompRealm or StompVM context. */
 export function createRealmBackend(
 	mode: IsolationMode = 'auto',
@@ -640,11 +802,13 @@ export function createRealmBackend(
 			createWrappedFunction(invoke, name, length) {
 				return wrapperFactory(invoke, name, length);
 			},
-			installEnvironment(env, consoleHook) {
+			installEnvironment(env, consoleHook, onLocalStorageChange) {
 				const installer = boot.envInstallerScript.runInContext(ctx) as (
 					bridge: Record<string, unknown>,
-				) => void;
-				installer(createEnvironmentBridge(env, consoleHook));
+				) => StorageEventDispatcher;
+				return installer(
+					createEnvironmentBridge(env, consoleHook, onLocalStorageChange),
+				);
 			},
 			freezeIntrinsics() {
 				boot.freezeScript.runInContext(ctx);
@@ -691,11 +855,13 @@ export function createRealmBackend(
 			createWrappedFunction(invoke, name, length) {
 				return wrapperFactory(invoke, name, length);
 			},
-			installEnvironment(env, consoleHook) {
+			installEnvironment(env, consoleHook, onLocalStorageChange) {
 				const installer = win.eval(REALM_ENV_INSTALLER_SOURCE) as (
 					bridge: Record<string, unknown>,
-				) => void;
-				installer(createEnvironmentBridge(env, consoleHook));
+				) => StorageEventDispatcher;
+				return installer(
+					createEnvironmentBridge(env, consoleHook, onLocalStorageChange),
+				);
 			},
 			freezeIntrinsics() {
 				win.eval(FREEZE_INTRINSICS_SOURCE);
@@ -713,17 +879,70 @@ export function createRealmBackend(
 		initialSandbox ?? Object.create(null);
 
 	let enteringCompartment = false;
+	const runWithSanitizer = <T>(fn: () => T): T => {
+		const sanitizer = getCompartmentStackSanitizers().get(compartmentGlobal);
+		if (!sanitizer) return fn();
+		const ErrorObj = Error as unknown as {
+			prepareStackTrace?: (
+				err: Error,
+				sites: Array<{ toString(): string }>,
+			) => unknown;
+		};
+		const prevDesc = Object.getOwnPropertyDescriptor(
+			ErrorObj,
+			'prepareStackTrace',
+		);
+		const scopedPrepare = (
+			err: Error,
+			sites: Array<{ toString(): string }>,
+		): string => {
+			const name = err?.name || 'Error';
+			const message = err?.message || '';
+			const header = message ? `${name}: ${message}` : name;
+			const lines = [header];
+			for (let i = 0; i < sites.length; i++) {
+				lines.push(`    at ${sites[i].toString()}`);
+			}
+			return sanitizer(lines.join('\n'));
+		};
+		let installed = false;
+		try {
+			Object.defineProperty(ErrorObj, 'prepareStackTrace', {
+				value: scopedPrepare,
+				writable: true,
+				enumerable: false,
+				configurable: true,
+			});
+			installed = true;
+		} catch {
+			// Host Error.prepareStackTrace is non-configurable.
+		}
+		try {
+			return fn();
+		} finally {
+			if (installed && ErrorObj.prepareStackTrace === scopedPrepare) {
+				if (prevDesc) {
+					Object.defineProperty(ErrorObj, 'prepareStackTrace', prevDesc);
+				} else {
+					delete ErrorObj.prepareStackTrace;
+				}
+			}
+		}
+	};
+
 	const runCompartment = (code: string): unknown => {
 		const runner = new Function(
 			'__scope__',
 			`with (__scope__) { return eval(${JSON.stringify(`'use strict';\n${code}`)}); }`,
 		) as (scope: Record<string, unknown>) => unknown;
-		enteringCompartment = true;
-		try {
-			return runner(compartmentGlobal);
-		} finally {
-			enteringCompartment = false;
-		}
+		return runWithSanitizer(() => {
+			enteringCompartment = true;
+			try {
+				return runner(withScopeProxy);
+			} finally {
+				enteringCompartment = false;
+			}
+		});
 	};
 
 	const compartmentEval = (src: unknown): unknown => {
@@ -801,22 +1020,66 @@ export function createRealmBackend(
 	};
 
 	const compartmentGlobal: Record<string, unknown> = new Proxy(backing, {
-		has(_target, prop) {
-			if (prop === Symbol.unscopables) return false;
-			return true;
+		has(target, prop) {
+			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+				return true;
+			}
+			if (Reflect.has(target, prop)) {
+				return true;
+			}
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(intrinsics, prop)
+			) {
+				return true;
+			}
+			return false;
 		},
 		get(target, prop, receiver) {
-			if (prop === 'eval' && enteringCompartment) {
-				enteringCompartment = false;
-				return eval;
-			}
 			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
 				return receiver;
 			}
 			if (prop in target) {
 				return Reflect.get(target, prop, target);
 			}
-			if (typeof prop === 'string' && prop in intrinsics) {
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(intrinsics, prop)
+			) {
+				return intrinsics[prop];
+			}
+			return undefined;
+		},
+		set(target, prop, value) {
+			return Reflect.set(target, prop, value, target);
+		},
+		deleteProperty(target, prop) {
+			return Reflect.deleteProperty(target, prop);
+		},
+	});
+
+	// Separate lexical `with` proxy so bare identifier lookups stay captured
+	// inside the compartment while `'X' in globalThis` remains accurate.
+	const withScopeProxy: Record<string, unknown> = new Proxy(backing, {
+		has(_target, prop) {
+			if (prop === Symbol.unscopables) return false;
+			return true;
+		},
+		get(target, prop) {
+			if (prop === 'eval' && enteringCompartment) {
+				enteringCompartment = false;
+				return eval;
+			}
+			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+				return compartmentGlobal;
+			}
+			if (prop in target) {
+				return Reflect.get(target, prop, target);
+			}
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(intrinsics, prop)
+			) {
 				return intrinsics[prop];
 			}
 			return undefined;
@@ -842,7 +1105,9 @@ export function createRealmBackend(
 			if (prelowered) {
 				// Pre-lowered by Estrogen (`__stomp_env__.<name>`): zero `with(Proxy)`
 				// and zero direct `eval` so V8 Maglev/TurboFan JITs natively.
-				return new Function('__stomp_env__', code);
+				const fn = new Function('__stomp_env__', code);
+				PRELOWERED_COMPARTMENT_FNS.add(fn);
+				return fn;
 			}
 			return new Function(
 				'__scope__',
@@ -850,21 +1115,24 @@ export function createRealmBackend(
 			);
 		},
 		runCompiled(compiled: unknown): unknown {
-			enteringCompartment = true;
-			try {
-				return (compiled as (scope: Record<string, unknown>) => unknown)(
-					compartmentGlobal,
-				);
-			} finally {
-				enteringCompartment = false;
-			}
+			const scope = PRELOWERED_COMPARTMENT_FNS.has(compiled as object)
+				? compartmentGlobal
+				: withScopeProxy;
+			return runWithSanitizer(() => {
+				enteringCompartment = true;
+				try {
+					return (compiled as (s: Record<string, unknown>) => unknown)(scope);
+				} finally {
+					enteringCompartment = false;
+				}
+			});
 		},
 		evalRaw(code: string, filename?: string, prelowered?: boolean): unknown {
 			if (prelowered) {
 				const runner = new Function('__stomp_env__', code) as (
 					scope: Record<string, unknown>,
 				) => unknown;
-				return runner(compartmentGlobal);
+				return runWithSanitizer(() => runner(compartmentGlobal));
 			}
 			// Run inside `with (__scope__)` + strict IIFE so global reads/writes hit
 			// the compartment proxy and sloppy `this` never leaks host `globalThis`.
@@ -888,14 +1156,21 @@ export function createRealmBackend(
 			}
 			return wrapped;
 		},
-		installEnvironment(env, consoleHook) {
-			const bridge = createEnvironmentBridge(env, consoleHook);
+		installEnvironment(env, consoleHook, onLocalStorageChange) {
+			const bridge = createEnvironmentBridge(
+				env,
+				consoleHook,
+				onLocalStorageChange,
+			);
 			const installer = new Function(
 				'__scope__',
 				'__bridge__',
-				`with (__scope__) { (${REALM_ENV_INSTALLER_SOURCE})(__bridge__); }`,
-			) as (scope: Record<string, unknown>, b: Record<string, unknown>) => void;
-			installer(compartmentGlobal, bridge);
+				`with (__scope__) { return (${REALM_ENV_INSTALLER_SOURCE})(__bridge__); }`,
+			) as (
+				scope: Record<string, unknown>,
+				b: Record<string, unknown>,
+			) => StorageEventDispatcher;
+			return installer(withScopeProxy, bridge);
 		},
 		freezeIntrinsics() {
 			// Avoid freezing shared host intrinsics in compartment mode.
@@ -984,6 +1259,12 @@ function transformModuleSource(source: string): string {
 
 let nextRealmSeq = 1;
 
+const SCRIPT_REWRITER_CTX: StompRewriterContext = { type: 'script' };
+
+// Live StompRealm instances grouped by origin for cross-realm StorageEvent sync.
+// Every realm unregisters itself in dispose() so empty origin buckets are deleted.
+const ORIGIN_REALMS = new Map<string, Set<StompRealm>>();
+
 /**
  * Full TC39 ShadowRealm-compliant execution primitive with virtualized host
  * environment, strict callable boundary, content-hash compile cache, and
@@ -998,16 +1279,23 @@ export class StompRealm {
 	readonly #rewriter?: StompRewriter;
 	readonly #moduleLoader?: StompModuleLoader;
 	readonly #maxCacheEntries: number;
+	readonly #hasCsp: boolean;
+	readonly #evalFilename: string;
+	readonly #compileRaw?: (
+		code: string,
+		filename?: string,
+		prelowered?: boolean,
+	) => unknown;
+	readonly #runCompiled?: (compiled: unknown) => unknown;
+	readonly #registeredOrigin: string;
+	#dispatchStorageEvent: StorageEventDispatcher | null = null;
 	readonly #compileCache = new Map<
 		string,
 		{ code: string; prelowered: boolean; compiled?: unknown }
 	>();
 	// L1 direct-string fast-path cache for short scripts (<= 4 KiB): skips
-	// hashContent() and CSP object allocation on repeat evaluate() calls.
-	readonly #l1EvalCache = new Map<
-		string,
-		{ compiled: unknown; cspApproved: boolean }
-	>();
+	// hashContent() and wrapper object allocation on repeat evaluate() calls.
+	readonly #l1EvalCache = new Map<string, unknown>();
 	readonly #moduleCache = new Map<string, Record<string, unknown>>();
 
 	#disposed = false;
@@ -1022,15 +1310,36 @@ export class StompRealm {
 		this.#rewriter = options.rewriter;
 		this.#moduleLoader = options.moduleLoader;
 		this.#maxCacheEntries = options.maxCacheEntries ?? 256;
+		this.#hasCsp = options.csp !== undefined;
+		this.#evalFilename = `${this.id}:eval.js`;
+		this.#registeredOrigin = this.environment.origin;
 
 		this.#backend = createRealmBackend(options.isolationMode ?? 'auto');
+		this.#compileRaw = this.#backend.compileRaw;
+		this.#runCompiled = this.#backend.runCompiled;
 
 		if (options.exposeEnvironment !== false) {
-			this.#backend.installEnvironment(this.environment, options.consoleHook);
+			const dispatcher = this.#backend.installEnvironment(
+				this.environment,
+				options.consoleHook,
+				(key, oldValue, newValue, url) => {
+					this.#broadcastStorageEvent(key, oldValue, newValue, url);
+				},
+			);
+			if (typeof dispatcher === 'function') {
+				this.#dispatchStorageEvent = dispatcher;
+			}
 		}
 		if (options.freezeIntrinsics) {
 			this.#backend.freezeIntrinsics();
 		}
+
+		let siblings = ORIGIN_REALMS.get(this.#registeredOrigin);
+		if (!siblings) {
+			siblings = new Set();
+			ORIGIN_REALMS.set(this.#registeredOrigin, siblings);
+		}
+		siblings.add(this);
 
 		const hostAdapter = createHostMembraneAdapter('host');
 		const realmAdapter: MembraneRealmAdapter = {
@@ -1067,6 +1376,7 @@ export class StompRealm {
 		}
 
 		if (
+			this.#hasCsp &&
 			!this.environment.checkCSP({
 				directive: 'script-src',
 				text: sourceText,
@@ -1077,35 +1387,86 @@ export class StompRealm {
 			);
 		}
 
+		const runCompiled = this.#runCompiled;
 		// L1 direct-string fast-path for repeated short scripts (<= 4 KiB).
-		if (sourceText.length <= 4096 && this.#backend.runCompiled) {
-			const l1 = this.#l1EvalCache.get(sourceText);
-			if (l1 !== undefined && l1.cspApproved) {
+		if (sourceText.length <= 4096 && runCompiled !== undefined) {
+			const l1Compiled = this.#l1EvalCache.get(sourceText);
+			if (l1Compiled !== undefined) {
 				this.#evaluations++;
 				this.#cacheHits++;
 				let fastRes: unknown;
 				try {
-					fastRes = this.#backend.runCompiled(l1.compiled);
+					fastRes = runCompiled(l1Compiled);
 				} catch (thrown) {
 					throw this.#membrane.toHostError(thrown);
+				}
+				if (
+					fastRes === null ||
+					(typeof fastRes !== 'object' && typeof fastRes !== 'function')
+				) {
+					return fastRes as BoundaryValue;
 				}
 				return this.#membrane.wrapForHost(fastRes);
 			}
 		}
 
 		this.#evaluations++;
-		const entry = this.#prepareSource(sourceText, { type: 'script' });
+		const compileRaw = this.#compileRaw;
+		if (
+			!this.#rewriter &&
+			sourceText.length <= 4096 &&
+			compileRaw !== undefined &&
+			runCompiled !== undefined
+		) {
+			// Short unrewritten script L1 miss: skip hashContent() and L2 compileCache.
+			this.#cacheMisses++;
+			let compiled: unknown;
+			try {
+				compiled = compileRaw(sourceText, this.#evalFilename, false);
+			} catch (thrown) {
+				if (this.#isRealmSyntaxError(thrown)) {
+					const msg =
+						thrown &&
+						typeof (thrown as { message?: unknown }).message === 'string'
+							? (thrown as { message: string }).message
+							: 'SyntaxError';
+					// eslint-disable-next-line preserve-caught-error -- ShadowRealm boundary forbids leaking cross-realm error objects via cause
+					throw new SyntaxError(msg);
+				}
+				throw this.#membrane.toHostError(thrown);
+			}
+			if (this.#l1EvalCache.size >= this.#maxCacheEntries) {
+				const oldest = this.#l1EvalCache.keys().next().value;
+				if (oldest !== undefined) this.#l1EvalCache.delete(oldest);
+			}
+			this.#l1EvalCache.set(sourceText, compiled);
+			let fastRes: unknown;
+			try {
+				fastRes = runCompiled(compiled);
+			} catch (thrown) {
+				throw this.#membrane.toHostError(thrown);
+			}
+			if (
+				fastRes === null ||
+				(typeof fastRes !== 'object' && typeof fastRes !== 'function')
+			) {
+				return fastRes as BoundaryValue;
+			}
+			return this.#membrane.wrapForHost(fastRes);
+		}
+
+		const entry = this.#prepareSource(sourceText, SCRIPT_REWRITER_CTX);
 
 		let rawResult: unknown;
-		if (this.#backend.compileRaw && this.#backend.runCompiled) {
+		if (compileRaw !== undefined && runCompiled !== undefined) {
 			// Separate parse-time compilation from execution so only parse errors
 			// map to host SyntaxError; runtime SyntaxError throws become host TypeError
 			// per TC39 ShadowRealm PerformShadowRealmEval.
 			if (entry.compiled === undefined) {
 				try {
-					entry.compiled = this.#backend.compileRaw(
+					entry.compiled = compileRaw(
 						entry.code,
-						`${this.id}:eval.js`,
+						this.#evalFilename,
 						entry.prelowered,
 					);
 				} catch (thrown) {
@@ -1126,13 +1487,10 @@ export class StompRealm {
 					const oldest = this.#l1EvalCache.keys().next().value;
 					if (oldest !== undefined) this.#l1EvalCache.delete(oldest);
 				}
-				this.#l1EvalCache.set(sourceText, {
-					compiled: entry.compiled,
-					cspApproved: true,
-				});
+				this.#l1EvalCache.set(sourceText, entry.compiled);
 			}
 			try {
-				rawResult = this.#backend.runCompiled(entry.compiled);
+				rawResult = runCompiled(entry.compiled);
 			} catch (thrown) {
 				throw this.#membrane.toHostError(thrown);
 			}
@@ -1140,7 +1498,7 @@ export class StompRealm {
 			try {
 				rawResult = this.#backend.evalRaw(
 					entry.code,
-					`${this.id}:eval.js`,
+					this.#evalFilename,
 					entry.prelowered,
 				);
 			} catch (thrown) {
@@ -1148,6 +1506,12 @@ export class StompRealm {
 			}
 		}
 
+		if (
+			rawResult === null ||
+			(typeof rawResult !== 'object' && typeof rawResult !== 'function')
+		) {
+			return rawResult as BoundaryValue;
+		}
 		return this.#membrane.wrapForHost(rawResult);
 	}
 
@@ -1201,16 +1565,77 @@ export class StompRealm {
 		};
 	}
 
+	/**
+	 * Installs host-provided globals onto the realm's global object.
+	 * Only callable by trusted host code holding the StompRealm instance
+	 * (for example, VdomWorkerRuntime binding a VirtualDocument).
+	 */
+	installGlobals(
+		installer:
+			| Record<string, unknown>
+			| ((globalObject: Record<string, unknown>) => void),
+	): void {
+		if (this.#disposed) {
+			throw new TypeError(`StompRealm "${this.id}" has been disposed`);
+		}
+		const target = this.#backend.globalObject;
+		if (typeof installer === 'function') {
+			installer(target);
+			return;
+		}
+		for (const [key, value] of Object.entries(installer)) {
+			try {
+				Object.defineProperty(target, key, {
+					value,
+					writable: true,
+					configurable: true,
+					enumerable: true,
+				});
+			} catch {
+				target[key] = value;
+			}
+		}
+	}
+
 	/** Deterministic teardown: cancels all timers, aborts fetches, clears caches. */
 	dispose(): void {
 		if (this.#disposed) return;
 		this.#disposed = true;
+		this.#dispatchStorageEvent = null;
+		const siblings = ORIGIN_REALMS.get(this.#registeredOrigin);
+		if (siblings) {
+			siblings.delete(this);
+			if (siblings.size === 0) {
+				ORIGIN_REALMS.delete(this.#registeredOrigin);
+			}
+		}
 		this.#membrane.dispose();
 		this.environment.dispose();
 		this.#compileCache.clear();
 		this.#l1EvalCache.clear();
 		this.#moduleCache.clear();
 		this.#backend.dispose();
+	}
+
+	#broadcastStorageEvent(
+		key: string | null,
+		oldValue: string | null,
+		newValue: string | null,
+		url: string,
+	): void {
+		const origin = this.environment.origin;
+		const siblings = ORIGIN_REALMS.get(origin);
+		if (!siblings || siblings.size <= 1) return;
+		for (const sibling of siblings) {
+			if (
+				sibling === this ||
+				sibling.#disposed ||
+				sibling.environment.origin !== origin
+			) {
+				continue;
+			}
+			sibling.#dispatchStorageEvent?.(key, oldValue, newValue, url);
+		}
 	}
 
 	#prepareSource(

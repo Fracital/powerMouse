@@ -2,6 +2,7 @@
 // events (capture/target/bubble), MutationObserver, classList, dataset, inline
 // style, and strict per-document isolation.
 
+import { markNative } from './nativeSpoof';
 import {
 	matchesParsedList,
 	parseSelectorList,
@@ -33,13 +34,235 @@ export interface VirtualCustomEventInit<T = unknown> extends VirtualEventInit {
 	detail?: T;
 }
 
+// ---------------------------------------------------------------------------
+// Guest stack trace sanitization (shared by VirtualDOM, WorkerDomBridge, StompRealm)
+// ---------------------------------------------------------------------------
+
+export interface CallSiteLike {
+	toString(): string;
+}
+
+const INTERNAL_STACK_PATTERN =
+	/(?:vdomWorker|vdomWorkerOnMessage|VdomWorkerRuntime|WorkerDomBridge|WorkerPlatformApis|WorkerGraphicsMediaApis|StompRealm|VirtualDOM|VirtualEventTarget|ShadowFrame|node:vm|node:internal|node_modules|ProxyCompartment|new Function|_invokeListeners|handleEventMessage|handleEval|handleMessage|handleLoadHtml|dispatchWireOpcode|runCompartment|runCompiled|compileRaw|evalRaw|compartmentEval|compartmentFunction|sanitizeGuestStackTrace|withScopedStackSanitizer|nativeSpoof|realm\.mjs|vdom\.mjs|\[eval\]-wrapper|\bdispatchEvent\b)/;
+
+/** @internal */
+export function isInternalStackFrame(line: string): boolean {
+	return INTERNAL_STACK_PATTERN.test(line);
+}
+
+function findTopLevelComma(text: string): number {
+	let depth = 0;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text.charCodeAt(i);
+		if (ch === 40) depth++;
+		else if (ch === 41) {
+			if (depth > 0) depth--;
+		} else if (ch === 44 && depth === 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+function unwrapEvalWrapper(line: string): string {
+	const atIdx = line.indexOf('at ');
+	if (atIdx < 0) return line;
+	const prefix = line.slice(0, atIdx + 3);
+	let rest = line.slice(atIdx + 3);
+	if (rest.startsWith('eval at ')) {
+		const commaIdx = findTopLevelComma(rest);
+		if (commaIdx >= 0) {
+			rest = rest.slice(commaIdx + 1).trim();
+		}
+		return prefix + rest;
+	}
+	const evalParenIdx = rest.indexOf('(eval at ');
+	if (evalParenIdx >= 0) {
+		const openParen = evalParenIdx;
+		let depth = 0;
+		let closeParen = -1;
+		let lastTopComma = -1;
+		for (let i = openParen; i < rest.length; i++) {
+			const ch = rest.charCodeAt(i);
+			if (ch === 40) depth++;
+			else if (ch === 41) {
+				depth--;
+				if (depth === 0) {
+					closeParen = i;
+					break;
+				}
+			} else if (ch === 44 && depth === 1) {
+				lastTopComma = i;
+			}
+		}
+		if (closeParen > openParen && lastTopComma > openParen) {
+			const innerLoc = rest.slice(lastTopComma + 1, closeParen).trim();
+			const before = rest.slice(0, openParen);
+			const after = rest.slice(closeParen + 1);
+			rest = `${before}(${innerLoc})${after}`;
+		}
+	}
+	return prefix + rest;
+}
+
+function remapGuestLocation(line: string, pageUrl: string): string {
+	let out = line
+		.replace(/<anonymous>/g, pageUrl)
+		.replace(/stomp-(?:shadow|realm)[^:\s)]*:eval\.js/g, pageUrl)
+		.replace(/stomp-realm\.js/g, pageUrl)
+		.replace(/\bVM\d+(?=[:)\s]|$)/g, pageUrl)
+		.replace(/(^|[\s(])\[eval\](?=[:)\s]|$)/g, `$1${pageUrl}`)
+		.replace(/(\()eval(?=[:)])/g, `$1${pageUrl}`)
+		.replace(/^(\s*at\s+)eval(?=:)/, `$1${pageUrl}`);
+	out = out.replace(/^(\s*at\s+)eval\s+\(([^)]+)\)$/, '$1$2');
+	return out;
+}
+
+/** @internal */
+export function sanitizeGuestStackTrace(
+	rawStack: string,
+	getPageUrl?: () => string,
+): string {
+	if (!rawStack) return '';
+	const pageUrl = getPageUrl?.() || 'about:blank';
+	const lines = String(rawStack).split('\n');
+	const out: string[] = [];
+	let seenFrame = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		const isFrame = /^\s*at\s+/.test(line);
+		if (!isFrame && !seenFrame) {
+			out.push(line);
+			continue;
+		}
+		seenFrame = true;
+		if (!isFrame) {
+			if (!INTERNAL_STACK_PATTERN.test(line)) {
+				out.push(line);
+			}
+			continue;
+		}
+		const unwrapped = unwrapEvalWrapper(line);
+		if (INTERNAL_STACK_PATTERN.test(unwrapped)) {
+			continue;
+		}
+		out.push(remapGuestLocation(unwrapped, pageUrl));
+	}
+	return out.join('\n');
+}
+
+/** @internal */
+export function formatGuestCallSites(
+	err: unknown,
+	sites: readonly CallSiteLike[],
+	getPageUrl?: () => string,
+): string {
+	const name =
+		err && typeof (err as { name?: unknown }).name === 'string'
+			? (err as { name: string }).name
+			: 'Error';
+	const message =
+		err && typeof (err as { message?: unknown }).message === 'string'
+			? (err as { message: string }).message
+			: '';
+	const header = message ? `${name}: ${message}` : name;
+	const lines: string[] = [header];
+	for (let i = 0; i < sites.length; i++) {
+		lines.push(`    at ${sites[i].toString()}`);
+	}
+	return sanitizeGuestStackTrace(lines.join('\n'), getPageUrl);
+}
+
+/** @internal */
+export function withScopedStackSanitizer<T>(
+	fn: () => T,
+	getPageUrl?: () => string,
+): T {
+	const ErrorObj = Error as unknown as {
+		prepareStackTrace?: (err: Error, sites: CallSiteLike[]) => unknown;
+	};
+	const prevDesc = Object.getOwnPropertyDescriptor(
+		ErrorObj,
+		'prepareStackTrace',
+	);
+	const scopedPrepare = (err: Error, sites: CallSiteLike[]): string =>
+		formatGuestCallSites(err, sites, getPageUrl);
+	let installed = false;
+	try {
+		Object.defineProperty(ErrorObj, 'prepareStackTrace', {
+			value: scopedPrepare,
+			writable: true,
+			enumerable: false,
+			configurable: true,
+		});
+		installed = true;
+	} catch {
+		// Host Error.prepareStackTrace is non-configurable; fall back gracefully.
+	}
+	let thrownValue: unknown;
+	let didThrow = false;
+	try {
+		return fn();
+	} catch (err) {
+		didThrow = true;
+		thrownValue = err;
+	} finally {
+		if (didThrow && thrownValue instanceof Error) {
+			try {
+				const sanitized = sanitizeGuestStackTrace(
+					String(thrownValue.stack ?? ''),
+					getPageUrl,
+				);
+				Object.defineProperty(thrownValue, 'stack', {
+					value: sanitized,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
+			} catch {
+				// Ignore non-configurable stack properties.
+			}
+		}
+		if (installed && ErrorObj.prepareStackTrace === scopedPrepare) {
+			if (prevDesc) {
+				Object.defineProperty(ErrorObj, 'prepareStackTrace', prevDesc);
+			} else {
+				delete ErrorObj.prepareStackTrace;
+			}
+		}
+	}
+	throw thrownValue;
+}
+
+const TRUSTED_VIRTUAL_EVENTS = new WeakSet<VirtualEvent>();
+let lastEventTimeStamp = 0;
+
+function nextEventTimeStamp(): number {
+	const raw =
+		typeof performance !== 'undefined' && typeof performance.now === 'function'
+			? performance.now()
+			: Date.now();
+	if (raw > lastEventTimeStamp) {
+		lastEventTimeStamp = raw;
+		return raw;
+	}
+	lastEventTimeStamp += 0.001;
+	return lastEventTimeStamp;
+}
+
+/** @internal Marks a VirtualEvent instance as browser/host-trusted (`isTrusted: true`). */
+export function markVirtualEventTrusted<T extends VirtualEvent>(event: T): T {
+	TRUSTED_VIRTUAL_EVENTS.add(event);
+	return event;
+}
+
 export class VirtualEvent {
 	readonly type: string;
 	readonly bubbles: boolean;
 	readonly cancelable: boolean;
 	readonly composed: boolean;
 	readonly timeStamp: number;
-	readonly isTrusted: boolean = false;
+	declare readonly isTrusted: boolean;
 
 	target: VirtualEventTarget | null = null;
 	currentTarget: VirtualEventTarget | null = null;
@@ -52,17 +275,22 @@ export class VirtualEvent {
 	_immediatePropagationStopped = false;
 	/** @internal */
 	_path: VirtualEventTarget[] = [];
+	/** @internal */
+	_currentTargetRaw: VirtualEventTarget | null = null;
+	/** @internal */
+	_dispatchedOnWindow = false;
 
 	constructor(type: string, init: VirtualEventInit = {}) {
 		this.type = String(type);
 		this.bubbles = Boolean(init.bubbles);
 		this.cancelable = Boolean(init.cancelable);
 		this.composed = Boolean(init.composed);
-		this.timeStamp =
-			typeof performance !== 'undefined' &&
-			typeof performance.now === 'function'
-				? performance.now()
-				: Date.now();
+		this.timeStamp = nextEventTimeStamp();
+		Object.defineProperty(this, 'isTrusted', {
+			get: () => TRUSTED_VIRTUAL_EVENTS.has(this),
+			enumerable: true,
+			configurable: false,
+		});
 	}
 
 	get cancelBubble(): boolean {
@@ -89,7 +317,12 @@ export class VirtualEvent {
 	}
 
 	composedPath(): VirtualEventTarget[] {
-		return this._path.slice();
+		if (this._path.length === 0) return [];
+		const current = this._currentTargetRaw;
+		if (!current) {
+			return this._path.slice();
+		}
+		return filterComposedPathForTarget(this._path, current);
 	}
 }
 
@@ -118,25 +351,145 @@ interface ListenerEntry {
 	passive: boolean;
 }
 
+function getContainingShadowRoot(
+	node: VirtualEventTarget,
+): VirtualShadowRoot | null {
+	let cur: VirtualNode | null = node instanceof VirtualNode ? node : null;
+	while (cur) {
+		if (cur instanceof VirtualShadowRoot) return cur;
+		cur = cur.parentNode;
+	}
+	return null;
+}
+
+function isShadowRootAncestorOf(
+	sr: VirtualShadowRoot,
+	node: VirtualEventTarget,
+): boolean {
+	let cur = getContainingShadowRoot(node);
+	while (cur) {
+		if (cur === sr) return true;
+		cur = getContainingShadowRoot(cur.host);
+	}
+	return false;
+}
+
+function filterComposedPathForTarget(
+	fullPath: VirtualEventTarget[],
+	current: VirtualEventTarget,
+): VirtualEventTarget[] {
+	const out: VirtualEventTarget[] = [];
+	for (let i = 0; i < fullPath.length; i++) {
+		const entry = fullPath[i];
+		const sr = getContainingShadowRoot(entry);
+		if (sr && sr.mode === 'closed' && !isShadowRootAncestorOf(sr, current)) {
+			continue;
+		}
+		out.push(entry);
+	}
+	return out;
+}
+
+function retargetForCurrentTarget(
+	originalTarget: VirtualEventTarget,
+	current: VirtualEventTarget,
+): VirtualEventTarget {
+	let retargeted = originalTarget;
+	while (true) {
+		const sr = getContainingShadowRoot(retargeted);
+		if (!sr) {
+			if (
+				retargeted instanceof VirtualDocument &&
+				retargeted._exposedDocument
+			) {
+				return retargeted._exposedDocument as VirtualEventTarget;
+			}
+			return retargeted;
+		}
+		if (isShadowRootAncestorOf(sr, current)) return retargeted;
+		retargeted = sr.host;
+	}
+}
+
+const EVENT_TARGET_ALIASES = new WeakMap<object, VirtualEventTarget>();
+
+function resolveEventTarget(raw: unknown): VirtualEventTarget | null {
+	if (
+		raw instanceof VirtualEventTarget &&
+		(raw as unknown as { _hasOwnListenerSlot?: boolean })._hasOwnListenerSlot
+	) {
+		return raw;
+	}
+	if (raw && typeof raw === 'object') {
+		const aliased = EVENT_TARGET_ALIASES.get(raw);
+		if (aliased) return aliased;
+		const doc = (raw as { doc?: unknown }).doc;
+		if (doc instanceof VirtualDocument && doc._windowEventTarget) {
+			return doc._windowEventTarget;
+		}
+	}
+	return null;
+}
+
 export class VirtualEventTarget {
+	/** @internal */
+	readonly _hasOwnListenerSlot = true;
 	private listeners: Map<string, ListenerEntry[]> | null = null;
+	/** @internal */
+	_stackUrlProvider: (() => string) | null = null;
+	/** @internal */
+	_currentTargetOverride: VirtualEventTarget | null = null;
+
+	/** @internal */
+	static _bindTargetAlias(alias: object, target: VirtualEventTarget): void {
+		EVENT_TARGET_ALIASES.set(alias, target);
+	}
+
+	/** @internal */
+	static _unbindTargetAlias(alias: object): void {
+		EVENT_TARGET_ALIASES.delete(alias);
+	}
+
+	/** @internal */
+	_setStackUrlProvider(provider: (() => string) | null): void {
+		this._stackUrlProvider = provider;
+	}
+
+	/** @internal */
+	_setCurrentTargetOverride(target: VirtualEventTarget | null): void {
+		this._currentTargetOverride = target;
+	}
+
+	private resolveStackUrl(): string {
+		if (this._stackUrlProvider) {
+			return this._stackUrlProvider();
+		}
+		if (this instanceof VirtualDocument) {
+			return this.url;
+		}
+		if (this instanceof VirtualNode && this.ownerDocument) {
+			return this.ownerDocument._stackUrlProvider?.() ?? this.ownerDocument.url;
+		}
+		return 'about:blank';
+	}
 
 	addEventListener(
 		type: string,
 		listener: VirtualEventListener | null,
 		options?: boolean | AddEventListenerOptionsLike,
 	): void {
-		if (!listener) return;
+		const self = resolveEventTarget(this);
+		if (!self || !listener) return;
 		const capture =
 			typeof options === 'boolean' ? options : Boolean(options?.capture);
 		const once = typeof options === 'object' && Boolean(options?.once);
 		const passive = typeof options === 'object' && Boolean(options?.passive);
 
-		if (!this.listeners) this.listeners = new Map();
-		let list = this.listeners.get(type);
+		if (!self.listeners) self.listeners = new Map();
+		let list = self.listeners.get(type);
 		if (!list) {
 			list = [];
-			this.listeners.set(type, list);
+			self.listeners.set(type, list);
 		}
 		for (let i = 0; i < list.length; i++) {
 			if (list[i].listener === listener && list[i].capture === capture) {
@@ -151,15 +504,16 @@ export class VirtualEventTarget {
 		listener: VirtualEventListener | null,
 		options?: boolean | { capture?: boolean },
 	): void {
-		if (!listener || !this.listeners) return;
-		const list = this.listeners.get(type);
+		const self = resolveEventTarget(this);
+		if (!self || !listener || !self.listeners) return;
+		const list = self.listeners.get(type);
 		if (!list) return;
 		const capture =
 			typeof options === 'boolean' ? options : Boolean(options?.capture);
 		for (let i = 0; i < list.length; i++) {
 			if (list[i].listener === listener && list[i].capture === capture) {
 				list.splice(i, 1);
-				if (list.length === 0) this.listeners.delete(type);
+				if (list.length === 0) self.listeners.delete(type);
 				return;
 			}
 		}
@@ -178,8 +532,10 @@ export class VirtualEventTarget {
 		if (!list || list.length === 0) return;
 
 		const snapshot = list.slice();
-		event.currentTarget = this;
+		event._currentTargetRaw = this;
+		event.currentTarget = this._currentTargetOverride ?? this;
 		event.eventPhase = phase;
+		const getPageUrl = () => this.resolveStackUrl();
 
 		for (let i = 0; i < snapshot.length; i++) {
 			if (event._immediatePropagationStopped) break;
@@ -190,49 +546,151 @@ export class VirtualEventTarget {
 			if (entry.once) {
 				this.removeEventListener(event.type, entry.listener, entry.capture);
 			}
-			if (typeof entry.listener === 'function') {
-				entry.listener.call(this, event);
-			} else {
-				entry.listener.handleEvent(event);
-			}
+			withScopedStackSanitizer(() => {
+				if (typeof entry.listener === 'function') {
+					entry.listener.call(event.currentTarget ?? this, event);
+				} else {
+					entry.listener.handleEvent(event);
+				}
+			}, getPageUrl);
 		}
 	}
 
 	dispatchEvent(event: VirtualEvent): boolean {
-		const path: VirtualEventTarget[] = [this];
+		const self = resolveEventTarget(this);
+		if (!self) return true;
+		if (
+			event.type === 'pointerlockchange' ||
+			event.type === 'fullscreenchange'
+		) {
+			const owningDoc =
+				self instanceof VirtualDocument
+					? self
+					: self instanceof VirtualNode
+						? self._ownerDocument
+						: null;
+			const detail = (event as { detail?: unknown }).detail as
+				| {
+						pointerLockNodeId?: number | null;
+						fullscreenNodeId?: number | null;
+				  }
+				| undefined;
+			if (owningDoc && detail && typeof detail === 'object') {
+				if (
+					event.type === 'pointerlockchange' &&
+					'pointerLockNodeId' in detail
+				) {
+					const lockId = detail.pointerLockNodeId;
+					const lockNode =
+						typeof lockId === 'number' && lockId > 0
+							? owningDoc.getNodeById(lockId)
+							: null;
+					owningDoc._pointerLockElement =
+						lockNode instanceof VirtualElement ? lockNode : null;
+				}
+				if (event.type === 'fullscreenchange' && 'fullscreenNodeId' in detail) {
+					const fsId = detail.fullscreenNodeId;
+					const fsNode =
+						typeof fsId === 'number' && fsId > 0
+							? owningDoc.getNodeById(fsId)
+							: null;
+					owningDoc._fullscreenElement =
+						fsNode instanceof VirtualElement ? fsNode : null;
+				}
+			}
+		}
+		if (
+			event.type === 'DOMContentLoaded' &&
+			event._dispatchedOnWindow &&
+			self._currentTargetOverride !== null
+		) {
+			// vdomWorker dispatches DOMContentLoaded to document (which already
+			// bubbles to window) and then invokes window.dispatchEvent(dclEvent).
+			event._dispatchedOnWindow = false;
+			return !event.defaultPrevented;
+		}
+		const dispatchPath: VirtualEventTarget[] = [self];
 		let current: VirtualNode | null =
-			this instanceof VirtualNode ? this.parentNode : null;
+			self instanceof VirtualShadowRoot
+				? event.composed
+					? self.host
+					: null
+				: self instanceof VirtualNode
+					? self._parentNode
+					: null;
 		while (current) {
-			path.push(current);
-			current = current.parentNode;
+			dispatchPath.push(current);
+			if (current instanceof VirtualShadowRoot) {
+				if (!event.composed) break;
+				current = current.host;
+			} else {
+				current = current._parentNode;
+			}
 		}
 
-		event.target = this;
-		event._path = path;
+		const tail = dispatchPath[dispatchPath.length - 1];
+		const exposedPath: VirtualEventTarget[] = dispatchPath.slice();
+		if (
+			tail instanceof VirtualDocument &&
+			tail._windowEventTarget &&
+			event.type !== 'load'
+		) {
+			dispatchPath.push(tail._windowEventTarget);
+			exposedPath.push(
+				(tail._windowObject as VirtualEventTarget | null) ??
+					tail._windowEventTarget,
+			);
+			if (event.type === 'DOMContentLoaded') {
+				event._dispatchedOnWindow = true;
+			}
+		}
+
+		event.target = dispatchPath[0];
+		event._path = exposedPath;
 		event._propagationStopped = false;
 		event._immediatePropagationStopped = false;
 
 		// Capture phase: outermost ancestor down to immediate parent.
-		for (let i = path.length - 1; i >= 1; i--) {
+		for (let i = dispatchPath.length - 1; i >= 1; i--) {
 			if (event._propagationStopped) break;
-			path[i]._invokeListeners(event, EVENT_PHASE.CAPTURING_PHASE);
+			event.target = retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]);
+			dispatchPath[i]._invokeListeners(event, EVENT_PHASE.CAPTURING_PHASE);
 		}
 
 		// Target phase.
 		if (!event._propagationStopped) {
-			this._invokeListeners(event, EVENT_PHASE.AT_TARGET);
+			event.target = dispatchPath[0];
+			self._invokeListeners(event, EVENT_PHASE.AT_TARGET);
 		}
 
 		// Bubble phase: immediate parent up to outermost ancestor.
 		if (event.bubbles && !event._propagationStopped) {
-			for (let i = 1; i < path.length; i++) {
+			for (let i = 1; i < dispatchPath.length; i++) {
 				if (event._propagationStopped) break;
-				path[i]._invokeListeners(event, EVENT_PHASE.BUBBLING_PHASE);
+				event.target = retargetForCurrentTarget(
+					dispatchPath[0],
+					dispatchPath[i],
+				);
+				dispatchPath[i]._invokeListeners(event, EVENT_PHASE.BUBBLING_PHASE);
 			}
 		}
 
+		event.target = retargetForCurrentTarget(
+			dispatchPath[0],
+			dispatchPath[dispatchPath.length - 1],
+		);
+		if (
+			event.target instanceof VirtualDocument &&
+			event.target._exposedDocument
+		) {
+			event.target = event.target._exposedDocument as VirtualEventTarget;
+		}
+		event._currentTargetRaw = null;
 		event.currentTarget = null;
 		event.eventPhase = EVENT_PHASE.NONE;
+		if (!event.defaultPrevented && dispatchPath[0] instanceof VirtualNode) {
+			dispatchPath[0]._onDefaultEventAction(event);
+		}
 		return !event.defaultPrevented;
 	}
 }
@@ -386,10 +844,147 @@ export type DocumentMutationEvent =
 	| { kind: 'setText'; nodeId: number; data: string }
 	| { kind: 'setStyle'; nodeId: number; name: string; value: string };
 
+export interface VirtualGeometryMetrics {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+	top?: number;
+	left?: number;
+	right?: number;
+	bottom?: number;
+	clientWidth?: number;
+	clientHeight?: number;
+	scrollWidth?: number;
+	scrollHeight?: number;
+	offsetWidth?: number;
+	offsetHeight?: number;
+	offsetTop?: number;
+	offsetLeft?: number;
+	scrollTop?: number;
+	scrollLeft?: number;
+}
+
 export type DocumentMutationSink = (event: DocumentMutationEvent) => void;
-export type GeometryReader = (
-	nodeId: number,
-) => { x: number; y: number; width: number; height: number } | null;
+export type GeometryReader = (nodeId: number) => VirtualGeometryMetrics | null;
+
+export interface CustomElementLifecycleHooks {
+	onConnected?(el: VirtualElement): void;
+	onDisconnected?(el: VirtualElement): void;
+	onAttributeChanged?(
+		el: VirtualElement,
+		name: string,
+		oldValue: string | null,
+		newValue: string | null,
+	): void;
+}
+
+export interface VirtualShadowRootInit {
+	mode: 'open' | 'closed';
+	delegatesFocus?: boolean;
+	slotAssignment?: 'named' | 'manual';
+}
+
+const pendingSlotChangeQueue = new Set<VirtualElement>();
+let slotChangeMicrotaskScheduled = false;
+
+/** @internal */
+export function scheduleSlotChangeEvent(slotEl: VirtualElement): void {
+	pendingSlotChangeQueue.add(slotEl);
+	if (slotChangeMicrotaskScheduled) return;
+	slotChangeMicrotaskScheduled = true;
+	queueMicrotask(() => {
+		slotChangeMicrotaskScheduled = false;
+		const batch = Array.from(pendingSlotChangeQueue);
+		pendingSlotChangeQueue.clear();
+		for (const slot of batch) {
+			if (slot.ownerDocument?.isDisposed) continue;
+			slot.dispatchEvent(
+				new VirtualEvent('slotchange', {
+					bubbles: true,
+					cancelable: false,
+					composed: false,
+				}),
+			);
+		}
+	});
+}
+
+function findSlotsInShadowRoot(
+	sr: VirtualShadowRoot,
+	out: VirtualElement[] = [],
+): VirtualElement[] {
+	for (const child of sr._childNodes) {
+		if (child instanceof VirtualElement) {
+			if (child.localName === 'slot') out.push(child);
+			findSlotsInShadowRoot(child as unknown as VirtualShadowRoot, out);
+		}
+	}
+	return out;
+}
+
+function notifyShadowSlotsForName(
+	sr: VirtualShadowRoot,
+	slotName: string,
+): void {
+	const slots = findSlotsInShadowRoot(sr);
+	for (const slot of slots) {
+		if ((slot.getAttribute('name') ?? '') === slotName) {
+			scheduleSlotChangeEvent(slot);
+			return;
+		}
+	}
+}
+
+function findAssignedSlotForSlottable(
+	sr: VirtualShadowRoot,
+	node: VirtualNode,
+): VirtualElement | null {
+	const slots = findSlotsInShadowRoot(sr);
+	if (sr.slotAssignment === 'manual') {
+		for (const slot of slots) {
+			const checker = (
+				slot as unknown as {
+					_hasManualAssignedNode?: (n: VirtualNode) => boolean;
+				}
+			)._hasManualAssignedNode;
+			if (typeof checker === 'function' && checker.call(slot, node)) {
+				return slot;
+			}
+		}
+		return null;
+	}
+	const wanted =
+		node instanceof VirtualElement
+			? (node.getAttribute('slot') ?? '')
+			: node.nodeType === NODE_TYPE.TEXT_NODE
+				? ''
+				: null;
+	if (wanted === null) return null;
+	for (const slot of slots) {
+		const checker = (
+			slot as unknown as {
+				_hasManualAssignedNode?: (n: VirtualNode) => boolean;
+			}
+		)._hasManualAssignedNode;
+		if (typeof checker === 'function' && checker.call(slot, node)) {
+			return slot;
+		}
+		if ((slot.getAttribute('name') ?? '') === wanted) {
+			return slot;
+		}
+	}
+	return null;
+}
+
+function createDOMException(message: string, name: string): Error {
+	if (typeof DOMException === 'function') {
+		return new DOMException(message, name);
+	}
+	const err = new Error(message);
+	err.name = name;
+	return err;
+}
 
 function notifyObservers(
 	target: VirtualNode,
@@ -445,9 +1040,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	abstract readonly nodeType: number;
 	abstract readonly nodeName: string;
 
-	readonly ownerDocument: VirtualDocument | null;
-	parentNode: VirtualNode | null = null;
-	readonly childNodes: VirtualNode[] = [];
+	/** @internal */
+	_ownerDocument: VirtualDocument | null;
+	/** @internal */
+	_parentNode: VirtualNode | null = null;
+	/** @internal */
+	readonly _childNodes: VirtualNode[] = [];
 
 	/** @internal */
 	_observers: ObserverRegistration[] | null = null;
@@ -455,24 +1053,77 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	_prevSibling: VirtualNode | null = null;
 	/** @internal */
 	_nextSibling: VirtualNode | null = null;
+	/** @internal */
+	_childIndex = -1;
 
 	protected constructor(ownerDocument: VirtualDocument | null, nodeId: number) {
 		super();
-		this.ownerDocument = ownerDocument;
+		this._ownerDocument = ownerDocument;
 		this.nodeId = nodeId;
+	}
+
+	get ownerDocument(): VirtualDocument | null {
+		if (!this._ownerDocument) return null;
+		return (
+			(this._ownerDocument._exposedDocument as VirtualDocument | null) ??
+			this._ownerDocument
+		);
+	}
+
+	get parentNode(): VirtualNode | null {
+		return this._parentNode;
+	}
+
+	get childNodes(): VirtualNode[] {
+		return this._childNodes;
+	}
+
+	get baseURI(): string {
+		const doc = this._getOwningDocument();
+		return doc ? doc.baseURI : 'about:blank';
+	}
+
+	getRootNode(options?: { composed?: boolean }): VirtualNode {
+		const composed = Boolean(options?.composed);
+		let cur: VirtualNode | null =
+			this._parentNode ??
+			(composed && this instanceof VirtualShadowRoot ? this.host : null);
+		if (!cur) {
+			return this instanceof VirtualDocument && this._exposedDocument
+				? (this._exposedDocument as VirtualNode)
+				: this;
+		}
+		while (true) {
+			if (cur._parentNode) {
+				cur = cur._parentNode;
+				continue;
+			}
+			if (composed && cur instanceof VirtualShadowRoot) {
+				cur = cur.host;
+				continue;
+			}
+			return cur instanceof VirtualDocument && cur._exposedDocument
+				? (cur._exposedDocument as VirtualNode)
+				: cur;
+		}
 	}
 
 	/** @internal */
 	_addObserver(reg: ObserverRegistration): void {
 		if (!this._observers) this._observers = [];
 		this._observers.push(reg);
+		this._getOwningDocument()._activeObserverCount++;
 	}
 
 	/** @internal */
 	_removeObserver(reg: ObserverRegistration): void {
 		if (!this._observers) return;
 		const idx = this._observers.indexOf(reg);
-		if (idx >= 0) this._observers.splice(idx, 1);
+		if (idx >= 0) {
+			this._observers.splice(idx, 1);
+			const doc = this._getOwningDocument();
+			if (doc._activeObserverCount > 0) doc._activeObserverCount--;
+		}
 	}
 
 	/** @internal */
@@ -480,20 +1131,20 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		if (this.nodeType === NODE_TYPE.DOCUMENT_NODE) {
 			return this as unknown as VirtualDocument;
 		}
-		return this.ownerDocument!;
+		return this._ownerDocument!;
 	}
 
 	get parentElement(): VirtualElement | null {
-		return this.parentNode instanceof VirtualElement ? this.parentNode : null;
+		return this._parentNode instanceof VirtualElement ? this._parentNode : null;
 	}
 
 	get firstChild(): VirtualNode | null {
-		return this.childNodes.length > 0 ? this.childNodes[0] : null;
+		return this._childNodes.length > 0 ? this._childNodes[0] : null;
 	}
 
 	get lastChild(): VirtualNode | null {
-		return this.childNodes.length > 0
-			? this.childNodes[this.childNodes.length - 1]
+		return this._childNodes.length > 0
+			? this._childNodes[this._childNodes.length - 1]
 			: null;
 	}
 
@@ -507,16 +1158,32 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 	get isConnected(): boolean {
 		if (this.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
-		let cur: VirtualNode | null = this.parentNode;
+		let cur: VirtualNode | null =
+			this instanceof VirtualShadowRoot ? this.host : this._parentNode;
 		while (cur) {
 			if (cur.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
-			cur = cur.parentNode;
+			if (cur instanceof VirtualShadowRoot) {
+				cur = cur.host;
+				continue;
+			}
+			cur = cur._parentNode;
+		}
+		return false;
+	}
+
+	/** @internal */
+	_isInLightDocument(): boolean {
+		if (this.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
+		let cur: VirtualNode | null = this._parentNode;
+		while (cur) {
+			if (cur.nodeType === NODE_TYPE.DOCUMENT_NODE) return true;
+			cur = cur._parentNode;
 		}
 		return false;
 	}
 
 	hasChildNodes(): boolean {
-		return this.childNodes.length > 0;
+		return this._childNodes.length > 0;
 	}
 
 	contains(other: VirtualNode | null): boolean {
@@ -524,22 +1191,43 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		let cur: VirtualNode | null = other;
 		while (cur) {
 			if (cur === this) return true;
-			cur = cur.parentNode;
+			cur = cur._parentNode;
 		}
 		return false;
 	}
 
-	abstract get textContent(): string;
-	abstract set textContent(value: string);
+	get textContent(): string {
+		return this._getTextContent();
+	}
+
+	set textContent(value: string) {
+		this._setTextContent(value);
+	}
+
+	/** @internal */
+	_getTextContent(): string {
+		return '';
+	}
+
+	/** @internal */
+	_setTextContent(_value: string): void {}
+
+	/** @internal */
+	_onDefaultEventAction(_event: VirtualEvent): void {}
+
 	abstract cloneNode(deep?: boolean): VirtualNode;
 
 	private assertSameDocument(child: VirtualNode): void {
 		const myDoc = this._getOwningDocument();
 		const childDoc = child._getOwningDocument();
 		if (myDoc !== childDoc) {
-			throw new Error(
-				'Cross-document node access denied: node belongs to a different VirtualDocument',
-			);
+			if (childDoc && childDoc._inertParentDoc === myDoc) {
+				myDoc.adoptNode(child);
+			} else {
+				throw new Error(
+					'Cross-document node access denied: node belongs to a different VirtualDocument',
+				);
+			}
 		}
 		if (
 			this.nodeType === NODE_TYPE.TEXT_NODE ||
@@ -554,6 +1242,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				'HierarchyRequestError: cannot insert a VirtualDocument node',
 			);
 		}
+		if (child instanceof VirtualShadowRoot) {
+			throw createDOMException(
+				'HierarchyRequestError: cannot insert a ShadowRoot node',
+				'HierarchyRequestError',
+			);
+		}
 		if (child === this || child.contains(this)) {
 			throw new Error('HierarchyRequestError: cannot insert an ancestor node');
 		}
@@ -563,6 +1257,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		return this.insertBefore(node, null);
 	}
 
+	private _reindexChildren(startIdx: number): void {
+		for (let i = startIdx; i < this._childNodes.length; i++) {
+			this._childNodes[i]._childIndex = i;
+		}
+	}
+
 	insertBefore<T extends VirtualNode>(
 		node: T,
 		referenceNode: VirtualNode | null,
@@ -570,157 +1270,267 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		this.assertSameDocument(node);
 		const doc = this._getOwningDocument();
 
-		let refIndex = this.childNodes.length;
+		let refIndex = this._childNodes.length;
 		if (referenceNode !== null) {
-			refIndex = this.childNodes.indexOf(referenceNode);
-			if (refIndex < 0) {
+			if (referenceNode._parentNode !== this || referenceNode._childIndex < 0) {
 				throw new Error(
 					'NotFoundError: referenceNode is not a child of this node',
 				);
 			}
+			refIndex = referenceNode._childIndex;
 			if (node === referenceNode) {
 				return node;
 			}
 		}
 
 		if (node instanceof VirtualDocumentFragment) {
-			const moving = node.childNodes.slice();
+			const moving = node._childNodes.slice();
 			if (moving.length === 0) return node;
-			const prevSibling = refIndex > 0 ? this.childNodes[refIndex - 1] : null;
+			const prevSibling = refIndex > 0 ? this._childNodes[refIndex - 1] : null;
 			const nextSibling = referenceNode;
 
-			node.childNodes.length = 0;
+			node._childNodes.length = 0;
 			for (let i = 0; i < moving.length; i++) {
 				const child = moving[i];
-				child.parentNode = this;
+				child._parentNode = this;
 				child._prevSibling = i === 0 ? prevSibling : moving[i - 1];
 				child._nextSibling =
 					i === moving.length - 1 ? nextSibling : moving[i + 1];
 			}
 			if (prevSibling) prevSibling._nextSibling = moving[0];
 			if (nextSibling) nextSibling._prevSibling = moving[moving.length - 1];
-			this.childNodes.splice(refIndex, 0, ...moving);
+			if (refIndex === this._childNodes.length) {
+				for (let i = 0; i < moving.length; i++) {
+					moving[i]._childIndex = refIndex + i;
+				}
+				this._childNodes.push(...moving);
+			} else {
+				this._childNodes.splice(refIndex, 0, ...moving);
+				this._reindexChildren(refIndex);
+			}
 
 			if (this.isConnected) {
+				const inLight = this._isInLightDocument();
 				for (const child of moving) {
 					doc._onSubtreeConnected(child);
-					if (referenceNode) {
-						doc._emitMutation({
-							kind: 'insertBefore',
-							parentId: this.nodeId,
-							childId: child.nodeId,
-							refId: referenceNode.nodeId,
-						});
-					} else {
-						doc._emitMutation({
-							kind: 'append',
-							parentId: this.nodeId,
-							childId: child.nodeId,
-						});
+					if (inLight) {
+						if (referenceNode) {
+							doc._emitMutation({
+								kind: 'insertBefore',
+								parentId: this.nodeId,
+								childId: child.nodeId,
+								refId: referenceNode.nodeId,
+							});
+						} else {
+							doc._emitMutation({
+								kind: 'append',
+								parentId: this.nodeId,
+								childId: child.nodeId,
+							});
+						}
 					}
 				}
 			}
 
+			if (this instanceof VirtualElement && this._shadowRoot) {
+				for (const child of moving) {
+					const sn =
+						child instanceof VirtualElement
+							? (child.getAttribute('slot') ?? '')
+							: child.nodeType === NODE_TYPE.TEXT_NODE
+								? ''
+								: null;
+					if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
+				}
+			}
+			const root = this.getRootNode();
+			if (root instanceof VirtualShadowRoot) {
+				for (const child of moving) {
+					if (child instanceof VirtualElement) {
+						if (child.localName === 'slot') {
+							scheduleSlotChangeEvent(child);
+						} else {
+							for (const s of getElementsByTagNameIn(child, 'slot')) {
+								scheduleSlotChangeEvent(s);
+							}
+						}
+					}
+				}
+			}
+			if (
+				this instanceof VirtualElement &&
+				this.localName === 'title' &&
+				this.isConnected
+			) {
+				doc._notifyTitleMaybeChanged();
+			}
+
+			if (doc._activeObserverCount > 0) {
+				notifyObservers(this, {
+					type: 'childList',
+					target: this,
+					addedNodes: moving,
+					removedNodes: [],
+					previousSibling: prevSibling,
+					nextSibling,
+					attributeName: null,
+					oldValue: null,
+				});
+			}
+			return node;
+		}
+
+		if (node._parentNode) {
+			node._parentNode.removeChild(node);
+			if (referenceNode !== null) {
+				refIndex = referenceNode._childIndex;
+			} else {
+				refIndex = this._childNodes.length;
+			}
+		}
+
+		const prevSibling = refIndex > 0 ? this._childNodes[refIndex - 1] : null;
+		const nextSibling = referenceNode;
+
+		node._parentNode = this;
+		node._prevSibling = prevSibling;
+		node._nextSibling = nextSibling;
+		if (prevSibling) prevSibling._nextSibling = node;
+		if (nextSibling) nextSibling._prevSibling = node;
+		if (refIndex === this._childNodes.length) {
+			node._childIndex = refIndex;
+			this._childNodes.push(node);
+		} else {
+			this._childNodes.splice(refIndex, 0, node);
+			this._reindexChildren(refIndex);
+		}
+
+		if (this.isConnected) {
+			const inLight = this._isInLightDocument();
+			doc._onSubtreeConnected(node);
+			if (inLight) {
+				if (referenceNode) {
+					doc._emitMutation({
+						kind: 'insertBefore',
+						parentId: this.nodeId,
+						childId: node.nodeId,
+						refId: referenceNode.nodeId,
+					});
+				} else {
+					doc._emitMutation({
+						kind: 'append',
+						parentId: this.nodeId,
+						childId: node.nodeId,
+					});
+				}
+			}
+		}
+
+		if (this instanceof VirtualElement && this._shadowRoot) {
+			const sn =
+				node instanceof VirtualElement
+					? (node.getAttribute('slot') ?? '')
+					: node.nodeType === NODE_TYPE.TEXT_NODE
+						? ''
+						: null;
+			if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
+		}
+		if (node instanceof VirtualElement) {
+			const root = this.getRootNode();
+			if (root instanceof VirtualShadowRoot) {
+				if (node.localName === 'slot') {
+					scheduleSlotChangeEvent(node);
+				} else {
+					for (const s of getElementsByTagNameIn(node, 'slot')) {
+						scheduleSlotChangeEvent(s);
+					}
+				}
+			}
+		}
+		if (
+			this instanceof VirtualElement &&
+			this.localName === 'title' &&
+			this.isConnected
+		) {
+			doc._notifyTitleMaybeChanged();
+		}
+
+		if (doc._activeObserverCount > 0) {
 			notifyObservers(this, {
 				type: 'childList',
 				target: this,
-				addedNodes: moving,
+				addedNodes: [node],
 				removedNodes: [],
 				previousSibling: prevSibling,
 				nextSibling,
 				attributeName: null,
 				oldValue: null,
 			});
-			return node;
 		}
-
-		if (node.parentNode) {
-			node.parentNode.removeChild(node);
-			if (referenceNode !== null) {
-				refIndex = this.childNodes.indexOf(referenceNode);
-			} else {
-				refIndex = this.childNodes.length;
-			}
-		}
-
-		const prevSibling = refIndex > 0 ? this.childNodes[refIndex - 1] : null;
-		const nextSibling = referenceNode;
-
-		node.parentNode = this;
-		node._prevSibling = prevSibling;
-		node._nextSibling = nextSibling;
-		if (prevSibling) prevSibling._nextSibling = node;
-		if (nextSibling) nextSibling._prevSibling = node;
-		this.childNodes.splice(refIndex, 0, node);
-
-		if (this.isConnected) {
-			doc._onSubtreeConnected(node);
-			if (referenceNode) {
-				doc._emitMutation({
-					kind: 'insertBefore',
-					parentId: this.nodeId,
-					childId: node.nodeId,
-					refId: referenceNode.nodeId,
-				});
-			} else {
-				doc._emitMutation({
-					kind: 'append',
-					parentId: this.nodeId,
-					childId: node.nodeId,
-				});
-			}
-		}
-
-		notifyObservers(this, {
-			type: 'childList',
-			target: this,
-			addedNodes: [node],
-			removedNodes: [],
-			previousSibling: prevSibling,
-			nextSibling,
-			attributeName: null,
-			oldValue: null,
-		});
 
 		return node;
 	}
 
 	removeChild<T extends VirtualNode>(child: T): T {
-		const idx = this.childNodes.indexOf(child);
-		if (idx < 0) {
+		if (child._parentNode !== this || child._childIndex < 0) {
 			throw new Error('NotFoundError: child is not a child of this node');
 		}
+		const idx = child._childIndex;
 		const prevSibling = child._prevSibling;
 		const nextSibling = child._nextSibling;
 		const wasConnected = this.isConnected;
+		const wasInLight = this._isInLightDocument();
 		const doc = this._getOwningDocument();
 
-		this.childNodes.splice(idx, 1);
+		this._childNodes.splice(idx, 1);
 		if (prevSibling) prevSibling._nextSibling = nextSibling;
 		if (nextSibling) nextSibling._prevSibling = prevSibling;
 		child._prevSibling = null;
 		child._nextSibling = null;
-		child.parentNode = null;
+		child._childIndex = -1;
+		child._parentNode = null;
+		this._reindexChildren(idx);
 
 		if (wasConnected) {
 			doc._onSubtreeDisconnected(child);
-			doc._emitMutation({
-				kind: 'remove',
-				parentId: this.nodeId,
-				childId: child.nodeId,
-			});
+			if (wasInLight) {
+				doc._emitMutation({
+					kind: 'remove',
+					parentId: this.nodeId,
+					childId: child.nodeId,
+				});
+			}
 		}
 
-		notifyObservers(this, {
-			type: 'childList',
-			target: this,
-			addedNodes: [],
-			removedNodes: [child],
-			previousSibling: prevSibling,
-			nextSibling,
-			attributeName: null,
-			oldValue: null,
-		});
+		if (this instanceof VirtualElement && this._shadowRoot) {
+			const sn =
+				child instanceof VirtualElement
+					? (child.getAttribute('slot') ?? '')
+					: child.nodeType === NODE_TYPE.TEXT_NODE
+						? ''
+						: null;
+			if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
+		}
+		if (
+			this instanceof VirtualElement &&
+			this.localName === 'title' &&
+			this.isConnected
+		) {
+			doc._notifyTitleMaybeChanged();
+		}
+
+		if (doc._activeObserverCount > 0) {
+			notifyObservers(this, {
+				type: 'childList',
+				target: this,
+				addedNodes: [],
+				removedNodes: [child],
+				previousSibling: prevSibling,
+				nextSibling,
+				attributeName: null,
+				oldValue: null,
+			});
+		}
 
 		return child;
 	}
@@ -731,9 +1541,75 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		return this.removeChild(oldChild);
 	}
 
+	append(...nodes: (VirtualNode | string)[]): void {
+		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		if (payload) this.appendChild(payload);
+	}
+
+	prepend(...nodes: (VirtualNode | string)[]): void {
+		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		if (payload) this.insertBefore(payload, this.firstChild);
+	}
+
+	before(...nodes: (VirtualNode | string)[]): void {
+		const parent = this._parentNode;
+		if (!parent) return;
+		const excluded = new Set<VirtualNode>();
+		for (const n of nodes) {
+			if (n instanceof VirtualNode) excluded.add(n);
+		}
+		let viablePrev: VirtualNode | null = this._prevSibling;
+		while (viablePrev && excluded.has(viablePrev)) {
+			viablePrev = viablePrev._prevSibling;
+		}
+		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		if (!payload) return;
+		const ref = viablePrev ? viablePrev._nextSibling : parent.firstChild;
+		parent.insertBefore(payload, ref);
+	}
+
+	after(...nodes: (VirtualNode | string)[]): void {
+		const parent = this._parentNode;
+		if (!parent) return;
+		const excluded = new Set<VirtualNode>();
+		for (const n of nodes) {
+			if (n instanceof VirtualNode) excluded.add(n);
+		}
+		let viableNext: VirtualNode | null = this._nextSibling;
+		while (viableNext && excluded.has(viableNext)) {
+			viableNext = viableNext._nextSibling;
+		}
+		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		if (!payload) return;
+		parent.insertBefore(payload, viableNext);
+	}
+
+	replaceWith(...nodes: (VirtualNode | string)[]): void {
+		const parent = this._parentNode;
+		if (!parent) return;
+		const excluded = new Set<VirtualNode>();
+		for (const n of nodes) {
+			if (n instanceof VirtualNode) excluded.add(n);
+		}
+		let viableNext: VirtualNode | null = this._nextSibling;
+		while (viableNext && excluded.has(viableNext)) {
+			viableNext = viableNext._nextSibling;
+		}
+		const payload = nodesToFragment(nodes, this._getOwningDocument());
+		if (this._parentNode === parent) {
+			if (payload) {
+				parent.replaceChild(payload, this);
+			} else {
+				parent.removeChild(this);
+			}
+		} else if (payload) {
+			parent.insertBefore(payload, viableNext);
+		}
+	}
+
 	remove(): void {
-		if (this.parentNode) {
-			this.parentNode.removeChild(this);
+		if (this._parentNode) {
+			this._parentNode.removeChild(this);
 		}
 	}
 }
@@ -762,23 +1638,42 @@ export class VirtualText extends VirtualNode {
 			nodeId: this.nodeId,
 			data: next,
 		});
-		notifyObservers(this, {
-			type: 'characterData',
-			target: this,
-			addedNodes: [],
-			removedNodes: [],
-			previousSibling: null,
-			nextSibling: null,
-			attributeName: null,
-			oldValue: old,
-		});
+		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+			notifyObservers(this, {
+				type: 'characterData',
+				target: this,
+				addedNodes: [],
+				removedNodes: [],
+				previousSibling: null,
+				nextSibling: null,
+				attributeName: null,
+				oldValue: old,
+			});
+		}
+		if (
+			this._parentNode instanceof VirtualElement &&
+			this._parentNode.localName === 'title' &&
+			this._parentNode.isConnected
+		) {
+			this.ownerDocument?._notifyTitleMaybeChanged();
+		}
 	}
 
-	get textContent(): string {
+	get assignedSlot(): VirtualElement | null {
+		const parent = this._parentNode;
+		if (!(parent instanceof VirtualElement)) return null;
+		const sr = parent._shadowRoot;
+		if (!sr || sr.mode !== 'open') return null;
+		return findAssignedSlotForSlottable(sr, this);
+	}
+
+	/** @internal */
+	override _getTextContent(): string {
 		return this._data;
 	}
 
-	set textContent(value: string) {
+	/** @internal */
+	override _setTextContent(value: string): void {
 		this.data = value;
 	}
 
@@ -806,23 +1701,27 @@ export class VirtualComment extends VirtualNode {
 		const old = this._data;
 		if (next === old) return;
 		this._data = next;
-		notifyObservers(this, {
-			type: 'characterData',
-			target: this,
-			addedNodes: [],
-			removedNodes: [],
-			previousSibling: null,
-			nextSibling: null,
-			attributeName: null,
-			oldValue: old,
-		});
+		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+			notifyObservers(this, {
+				type: 'characterData',
+				target: this,
+				addedNodes: [],
+				removedNodes: [],
+				previousSibling: null,
+				nextSibling: null,
+				attributeName: null,
+				oldValue: old,
+			});
+		}
 	}
 
-	get textContent(): string {
+	/** @internal */
+	override _getTextContent(): string {
 		return this._data;
 	}
 
-	set textContent(value: string) {
+	/** @internal */
+	override _setTextContent(value: string): void {
 		this.data = value;
 	}
 
@@ -839,12 +1738,45 @@ export class VirtualDocumentFragment extends VirtualNode {
 		super(ownerDocument, nodeId);
 	}
 
-	get textContent(): string {
+	/** @internal */
+	override _getTextContent(): string {
 		return collectText(this);
 	}
 
-	set textContent(value: string) {
+	/** @internal */
+	override _setTextContent(value: string): void {
 		replaceWithText(this, value);
+	}
+
+	get children(): VirtualElement[] {
+		const out: VirtualElement[] = [];
+		for (const child of this._childNodes) {
+			if (child instanceof VirtualElement) out.push(child);
+		}
+		return out;
+	}
+
+	get childElementCount(): number {
+		let count = 0;
+		for (const child of this._childNodes) {
+			if (child instanceof VirtualElement) count++;
+		}
+		return count;
+	}
+
+	get firstElementChild(): VirtualElement | null {
+		for (const child of this._childNodes) {
+			if (child instanceof VirtualElement) return child;
+		}
+		return null;
+	}
+
+	get lastElementChild(): VirtualElement | null {
+		for (let i = this._childNodes.length - 1; i >= 0; i--) {
+			const child = this._childNodes[i];
+			if (child instanceof VirtualElement) return child;
+		}
+		return null;
 	}
 
 	querySelector(selector: string): VirtualElement | null {
@@ -863,6 +1795,63 @@ export class VirtualDocumentFragment extends VirtualNode {
 			}
 		}
 		return frag;
+	}
+}
+
+export class VirtualShadowRoot extends VirtualDocumentFragment {
+	readonly mode: 'open' | 'closed';
+	readonly host: VirtualElement;
+	readonly delegatesFocus: boolean;
+	readonly slotAssignment: 'named' | 'manual';
+	adoptedStyleSheets: unknown[] = [];
+
+	constructor(
+		ownerDocument: VirtualDocument,
+		nodeId: number,
+		host: VirtualElement,
+		init: VirtualShadowRootInit,
+	) {
+		super(ownerDocument, nodeId);
+		this.host = host;
+		this.mode = init.mode;
+		this.delegatesFocus = Boolean(init.delegatesFocus);
+		this.slotAssignment = init.slotAssignment === 'manual' ? 'manual' : 'named';
+	}
+
+	get activeElement(): VirtualElement | null {
+		const active = this._ownerDocument?._vdomActiveElement ?? null;
+		if (!active) return null;
+		return this.contains(active) ? active : null;
+	}
+
+	getElementById(id: string): VirtualElement | null {
+		if (!id) return null;
+		const stack: VirtualNode[] = [];
+		for (let i = this.childNodes.length - 1; i >= 0; i--) {
+			stack.push(this.childNodes[i]);
+		}
+		while (stack.length > 0) {
+			const node = stack.pop()!;
+			if (node instanceof VirtualElement) {
+				if (node.id === id) return node;
+				for (let i = node.childNodes.length - 1; i >= 0; i--) {
+					stack.push(node.childNodes[i]);
+				}
+			}
+		}
+		return null;
+	}
+
+	get innerHTML(): string {
+		return serializeChildren(this);
+	}
+
+	set innerHTML(html: string) {
+		while (this.childNodes.length > 0) {
+			this.removeChild(this.childNodes[0]);
+		}
+		const fragment = parseHTMLFragment(html, this.ownerDocument!);
+		this.appendChild(fragment);
 	}
 }
 
@@ -1103,13 +2092,26 @@ export class VirtualStyleDeclaration {
 
 function createStyleProxy(element: VirtualElement): VirtualStyleDeclaration {
 	const target = new VirtualStyleDeclaration(element);
+	const boundMethods = new Map<string | symbol, unknown>();
 	return new Proxy(target, {
 		get(obj, prop, receiver) {
 			if (typeof prop === 'string' && !(prop in obj)) {
 				return obj.getPropertyValue(camelToKebab(prop));
 			}
 			const value = Reflect.get(obj, prop, receiver);
-			return typeof value === 'function' ? value.bind(obj) : value;
+			if (typeof value === 'function') {
+				let cached = boundMethods.get(prop);
+				if (!cached) {
+					cached = markNative(
+						value.bind(obj),
+						typeof prop === 'string' ? prop : value.name,
+						value.length,
+					);
+					boundMethods.set(prop, cached);
+				}
+				return cached;
+			}
+			return value;
 		},
 		set(obj, prop, value, receiver) {
 			if (typeof prop === 'string' && !(prop in obj)) {
@@ -1189,22 +2191,475 @@ function splitCssDeclarations(raw: string): string[] {
 	return out;
 }
 
+export interface VirtualDocumentTimelineOptions {
+	originTime?: number;
+}
+
+export class VirtualDocumentTimeline {
+	readonly originTime: number;
+
+	constructor(options: VirtualDocumentTimelineOptions = {}) {
+		this.originTime =
+			typeof options.originTime === 'number' &&
+			Number.isFinite(options.originTime)
+				? options.originTime
+				: 0;
+	}
+
+	get currentTime(): number | null {
+		const now =
+			typeof performance !== 'undefined' &&
+			typeof performance.now === 'function'
+				? performance.now()
+				: Date.now();
+		return Math.max(0, now - this.originTime);
+	}
+}
+
+export interface VirtualKeyframeEffectOptions {
+	id?: string;
+	duration?: number | 'auto';
+	delay?: number;
+	endDelay?: number;
+	iterations?: number;
+	iterationStart?: number;
+	direction?: 'normal' | 'reverse' | 'alternate' | 'alternate-reverse';
+	easing?: string;
+	fill?: 'none' | 'forwards' | 'backwards' | 'both' | 'auto';
+	composite?: 'replace' | 'add' | 'accumulate';
+	pseudoElement?: string | null;
+}
+
+export class VirtualKeyframeEffect {
+	target: VirtualElement | null;
+	pseudoElement: string | null = null;
+	composite: 'replace' | 'add' | 'accumulate' = 'replace';
+	private _keyframes: Record<string, unknown>[] = [];
+	private _timing: Record<string, unknown>;
+
+	constructor(
+		target: VirtualElement | null,
+		keyframes: Record<string, unknown>[] | Record<string, unknown> | null,
+		options?: number | VirtualKeyframeEffectOptions,
+	) {
+		this.target = target;
+		this._timing = {
+			duration:
+				typeof options === 'number' ? options : (options?.duration ?? 0),
+			delay: typeof options === 'object' && options ? (options.delay ?? 0) : 0,
+			endDelay:
+				typeof options === 'object' && options ? (options.endDelay ?? 0) : 0,
+			iterations:
+				typeof options === 'object' && options ? (options.iterations ?? 1) : 1,
+			iterationStart:
+				typeof options === 'object' && options
+					? (options.iterationStart ?? 0)
+					: 0,
+			direction:
+				typeof options === 'object' && options
+					? (options.direction ?? 'normal')
+					: 'normal',
+			easing:
+				typeof options === 'object' && options
+					? (options.easing ?? 'linear')
+					: 'linear',
+			fill:
+				typeof options === 'object' && options
+					? (options.fill ?? 'auto')
+					: 'auto',
+		};
+		if (typeof options === 'object' && options) {
+			if (options.pseudoElement !== undefined) {
+				this.pseudoElement = options.pseudoElement;
+			}
+			if (options.composite) {
+				this.composite = options.composite;
+			}
+		}
+		this.setKeyframes(keyframes);
+	}
+
+	getKeyframes(): Record<string, unknown>[] {
+		return this._keyframes.map((k) => ({ ...k }));
+	}
+
+	setKeyframes(
+		keyframes: Record<string, unknown>[] | Record<string, unknown> | null,
+	): void {
+		if (!keyframes) {
+			this._keyframes = [];
+		} else if (Array.isArray(keyframes)) {
+			this._keyframes = keyframes.map((k) => ({ ...k }));
+		} else if (typeof keyframes === 'object') {
+			this._keyframes = [{ ...keyframes }];
+		} else {
+			this._keyframes = [];
+		}
+	}
+
+	getTiming(): Record<string, unknown> {
+		return { ...this._timing };
+	}
+
+	getComputedTiming(): Record<string, unknown> {
+		const rawDur = this._timing.duration;
+		const dur =
+			typeof rawDur === 'number' && Number.isFinite(rawDur) ? rawDur : 0;
+		const iterations =
+			typeof this._timing.iterations === 'number' ? this._timing.iterations : 1;
+		return {
+			...this._timing,
+			activeDuration: dur * iterations,
+			localTime: null,
+			progress: null,
+			currentIteration: null,
+		};
+	}
+
+	updateTiming(timing: Record<string, unknown> = {}): void {
+		Object.assign(this._timing, timing);
+	}
+}
+
+export class VirtualAnimation extends VirtualEventTarget {
+	id = '';
+	effect: VirtualKeyframeEffect | null;
+	timeline: VirtualDocumentTimeline | null;
+	startTime: number | null = 0;
+	currentTime: number | null = 0;
+	playbackRate = 1;
+	playState: 'idle' | 'running' | 'paused' | 'finished' = 'finished';
+	replaceState: 'active' | 'removed' | 'persisted' = 'active';
+	onfinish: ((ev: VirtualEvent) => void) | null = null;
+	oncancel: ((ev: VirtualEvent) => void) | null = null;
+	onremove: ((ev: VirtualEvent) => void) | null = null;
+
+	private _finishedPromise: Promise<VirtualAnimation> | null = null;
+	private _resolveFinished: ((anim: VirtualAnimation) => void) | null = null;
+	private _rejectFinished: ((reason?: unknown) => void) | null = null;
+	private _readyPromise: Promise<VirtualAnimation> | null = null;
+	private _finishTimer: ReturnType<typeof setTimeout> | null = null;
+	private _cancelled = false;
+
+	constructor(
+		effect: VirtualKeyframeEffect | null = null,
+		timeline: VirtualDocumentTimeline | null = null,
+	) {
+		super();
+		this.effect = effect;
+		this.timeline = timeline;
+		this._scheduleAutoFinish();
+	}
+
+	private _scheduleAutoFinish(): void {
+		if (this._finishTimer !== null) {
+			clearTimeout(this._finishTimer);
+			this._finishTimer = null;
+		}
+		const rawDuration = this.effect?.getTiming().duration;
+		const duration =
+			typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+				? Math.max(0, rawDuration)
+				: 0;
+		if (duration === 0) {
+			this.playState = 'finished';
+			return;
+		}
+		this.playState = 'running';
+		this._finishTimer = setTimeout(
+			() => {
+				this._finishTimer = null;
+				if (this.playState === 'running') {
+					this.finish();
+				}
+			},
+			Math.min(duration, 16),
+		);
+	}
+
+	get finished(): Promise<VirtualAnimation> {
+		if (!this._finishedPromise) {
+			if (this.playState === 'finished') {
+				this._finishedPromise = Promise.resolve(this);
+			} else if (this._cancelled) {
+				this._finishedPromise = Promise.reject(
+					createDOMException('Animation was cancelled', 'AbortError'),
+				);
+			} else {
+				this._finishedPromise = new Promise<VirtualAnimation>(
+					(resolve, reject) => {
+						this._resolveFinished = resolve;
+						this._rejectFinished = reject;
+					},
+				);
+			}
+		}
+		return this._finishedPromise;
+	}
+
+	get ready(): Promise<VirtualAnimation> {
+		if (!this._readyPromise) {
+			this._readyPromise = Promise.resolve(this);
+		}
+		return this._readyPromise;
+	}
+
+	play(): void {
+		this._cancelled = false;
+		this._finishedPromise = null;
+		this._scheduleAutoFinish();
+	}
+
+	pause(): void {
+		if (this._finishTimer !== null) {
+			clearTimeout(this._finishTimer);
+			this._finishTimer = null;
+		}
+		this.playState = 'paused';
+	}
+
+	finish(): void {
+		if (this._finishTimer !== null) {
+			clearTimeout(this._finishTimer);
+			this._finishTimer = null;
+		}
+		this._cancelled = false;
+		this.playState = 'finished';
+		const rawDuration = this.effect?.getTiming().duration;
+		if (typeof rawDuration === 'number' && Number.isFinite(rawDuration)) {
+			this.currentTime = rawDuration;
+		}
+		if (this._resolveFinished) {
+			const res = this._resolveFinished;
+			this._resolveFinished = null;
+			this._rejectFinished = null;
+			res(this);
+		}
+		const ev = new VirtualEvent('finish');
+		if (typeof this.onfinish === 'function') {
+			this.onfinish.call(this, ev);
+		}
+		this.dispatchEvent(ev);
+	}
+
+	cancel(): void {
+		if (this._finishTimer !== null) {
+			clearTimeout(this._finishTimer);
+			this._finishTimer = null;
+		}
+		this._cancelled = true;
+		this.playState = 'idle';
+		this.currentTime = null;
+		if (this._rejectFinished) {
+			const rej = this._rejectFinished;
+			this._resolveFinished = null;
+			this._rejectFinished = null;
+			rej(createDOMException('Animation was cancelled', 'AbortError'));
+		}
+		const ev = new VirtualEvent('cancel');
+		if (typeof this.oncancel === 'function') {
+			this.oncancel.call(this, ev);
+		}
+		this.dispatchEvent(ev);
+	}
+
+	reverse(): void {
+		this.playbackRate = -this.playbackRate;
+	}
+
+	persist(): void {
+		this.replaceState = 'persisted';
+	}
+
+	commitStyles(): void {
+		// No-op in virtual DOM without computed style keyframes.
+	}
+
+	updatePlaybackRate(rate: number): void {
+		this.playbackRate = Number(rate);
+	}
+}
+
 export class VirtualElement extends VirtualNode implements SelectorElement {
 	readonly nodeType = NODE_TYPE.ELEMENT_NODE;
 	readonly localName: string;
 	readonly tagName: string;
 	readonly nodeName: string;
+	/** @internal */
+	_namespaceURI: string | null;
+	declare readonly content: VirtualDocumentFragment | undefined;
 
+	/** @internal */
+	_shadowRoot: VirtualShadowRoot | null = null;
 	private readonly attrs = new Map<string, string>();
 	private _classList: VirtualTokenList | null = null;
 	private _style: VirtualStyleDeclaration | null = null;
 	private _dataset: Record<string, string> | null = null;
+	private _liveValue = '';
+	private _liveValueDirty = false;
+	private _liveChecked = false;
+	private _liveCheckedDirty = false;
+	private _liveSelected = false;
+	private _liveSelectedDirty = false;
+	private _liveSelectedIndexExplicit = false;
+	private _liveScrollTop = 0;
+	private _liveScrollLeft = 0;
+	private _liveScrollTopDirty = false;
+	private _liveScrollLeftDirty = false;
+	private _animations: VirtualAnimation[] = [];
 
-	constructor(ownerDocument: VirtualDocument, nodeId: number, tagName: string) {
+	constructor(
+		ownerDocument: VirtualDocument,
+		nodeId: number,
+		tagName: string,
+		namespaceURI: string | null = 'http://www.w3.org/1999/xhtml',
+	) {
 		super(ownerDocument, nodeId);
 		this.localName = tagName.toLowerCase();
 		this.tagName = tagName.toUpperCase();
 		this.nodeName = this.tagName;
+		this._namespaceURI = namespaceURI;
+		if (this.localName === 'template') {
+			(this as { content?: VirtualDocumentFragment }).content =
+				ownerDocument.createDocumentFragment();
+		}
+	}
+
+	get namespaceURI(): string | null {
+		return this._namespaceURI;
+	}
+
+	get shadowRoot(): VirtualShadowRoot | null {
+		return this._shadowRoot && this._shadowRoot.mode === 'open'
+			? this._shadowRoot
+			: null;
+	}
+
+	get slot(): string {
+		return this.getAttribute('slot') ?? '';
+	}
+
+	set slot(value: string) {
+		this.setAttribute('slot', String(value));
+	}
+
+	get assignedSlot(): VirtualElement | null {
+		const parent = this._parentNode;
+		if (!(parent instanceof VirtualElement)) return null;
+		const sr = parent._shadowRoot;
+		if (!sr || sr.mode !== 'open') return null;
+		return findAssignedSlotForSlottable(sr, this);
+	}
+
+	attachShadow(init: VirtualShadowRootInit): VirtualShadowRoot {
+		if (!init || (init.mode !== 'open' && init.mode !== 'closed')) {
+			throw new TypeError(
+				"Failed to execute 'attachShadow': The provided mode is not 'open' or 'closed'.",
+			);
+		}
+		if (this._shadowRoot !== null) {
+			throw createDOMException(
+				"Failed to execute 'attachShadow': Shadow root cannot be created on a host which already hosts a shadow tree.",
+				'NotSupportedError',
+			);
+		}
+		const sr = this.ownerDocument!._createShadowRoot(this, init);
+		this._shadowRoot = sr;
+		return sr;
+	}
+
+	focus(): void {
+		const doc = this._ownerDocument;
+		if (!doc) return;
+		const prev = doc._vdomActiveElement;
+		if (prev === this) return;
+		doc._vdomActiveElement = this;
+		if (prev && prev !== this) {
+			prev.dispatchEvent(
+				new VirtualEvent('blur', {
+					bubbles: false,
+					cancelable: false,
+					composed: true,
+				}),
+			);
+			prev.dispatchEvent(
+				new VirtualEvent('focusout', {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+				}),
+			);
+		}
+		this.dispatchEvent(
+			new VirtualEvent('focus', {
+				bubbles: false,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+		this.dispatchEvent(
+			new VirtualEvent('focusin', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+	}
+
+	blur(): void {
+		const doc = this._ownerDocument;
+		if (!doc) return;
+		if (doc._vdomActiveElement !== this) return;
+		doc._vdomActiveElement = null;
+		this.dispatchEvent(
+			new VirtualEvent('blur', {
+				bubbles: false,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+		this.dispatchEvent(
+			new VirtualEvent('focusout', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			}),
+		);
+	}
+
+	requestPointerLock(options?: unknown): Promise<void> {
+		const doc = this._ownerDocument;
+		if (doc?._onRequestPointerLock) {
+			return doc._onRequestPointerLock(this, options);
+		}
+		if (doc) {
+			doc._pointerLockElement = this;
+			doc.dispatchEvent(
+				new VirtualEvent('pointerlockchange', {
+					bubbles: false,
+					cancelable: false,
+				}),
+			);
+		}
+		return Promise.resolve();
+	}
+
+	requestFullscreen(options?: unknown): Promise<void> {
+		const doc = this._ownerDocument;
+		if (doc?._onRequestFullscreen) {
+			return doc._onRequestFullscreen(this, options);
+		}
+		if (doc) {
+			doc._fullscreenElement = this;
+			this.dispatchEvent(
+				new VirtualEvent('fullscreenchange', {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+				}),
+			);
+		}
+		return Promise.resolve();
 	}
 
 	get id(): string {
@@ -1221,6 +2676,251 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	set className(value: string) {
 		this.setAttribute('class', value);
+	}
+
+	get value(): string {
+		if (this.localName === 'textarea') {
+			return this._liveValueDirty ? this._liveValue : this.textContent;
+		}
+		if (this.localName === 'select') {
+			const opts = this.options;
+			const idx = this.selectedIndex;
+			return idx >= 0 && idx < opts.length ? opts[idx].value : '';
+		}
+		if (this.localName === 'option') {
+			return this.hasAttribute('value')
+				? this.getAttribute('value')!
+				: this.textContent;
+		}
+		return this._liveValueDirty
+			? this._liveValue
+			: (this.getAttribute('value') ?? '');
+	}
+
+	set value(val: string) {
+		const str = String(val);
+		if (this.localName === 'select') {
+			const opts = this.options;
+			let matched = -1;
+			for (let i = 0; i < opts.length; i++) {
+				if (opts[i].value === str) {
+					matched = i;
+					break;
+				}
+			}
+			this.selectedIndex = matched;
+			return;
+		}
+		if (this.localName === 'option') {
+			this.setAttribute('value', str);
+			return;
+		}
+		this._liveValue = str;
+		this._liveValueDirty = true;
+	}
+
+	get checked(): boolean {
+		return this._liveCheckedDirty
+			? this._liveChecked
+			: this.hasAttribute('checked');
+	}
+
+	set checked(val: boolean) {
+		this._liveChecked = Boolean(val);
+		this._liveCheckedDirty = true;
+	}
+
+	get selected(): boolean {
+		return this._liveSelectedDirty
+			? this._liveSelected
+			: this.hasAttribute('selected');
+	}
+
+	set selected(val: boolean) {
+		this._liveSelected = Boolean(val);
+		this._liveSelectedDirty = true;
+	}
+
+	get disabled(): boolean {
+		return this.hasAttribute('disabled');
+	}
+
+	set disabled(val: boolean) {
+		if (val) this.setAttribute('disabled', '');
+		else this.removeAttribute('disabled');
+	}
+
+	get hidden(): boolean {
+		return this.hasAttribute('hidden');
+	}
+
+	set hidden(val: boolean) {
+		if (val) this.setAttribute('hidden', '');
+		else this.removeAttribute('hidden');
+	}
+
+	get readOnly(): boolean {
+		return this.hasAttribute('readonly');
+	}
+
+	set readOnly(val: boolean) {
+		if (val) this.setAttribute('readonly', '');
+		else this.removeAttribute('readonly');
+	}
+
+	get type(): string {
+		const attr = this.getAttribute('type');
+		if (attr !== null) return attr;
+		if (this.localName === 'input') return 'text';
+		if (this.localName === 'button') return 'submit';
+		if (this.localName === 'textarea') return 'textarea';
+		if (this.localName === 'select') {
+			return this.hasAttribute('multiple') ? 'select-multiple' : 'select-one';
+		}
+		return '';
+	}
+
+	set type(val: string) {
+		this.setAttribute('type', String(val));
+	}
+
+	get name(): string {
+		return this.getAttribute('name') ?? '';
+	}
+
+	set name(val: string) {
+		this.setAttribute('name', String(val));
+	}
+
+	// SVGUseElement overrides href with SVGAnimatedString, so the base getter uses any.
+	get href(): any {
+		return resolveElementUrl(this.ownerDocument, this.getAttribute('href'));
+	}
+
+	set href(val: any) {
+		this.setAttribute('href', String(val));
+	}
+
+	get src(): string {
+		return resolveElementUrl(this.ownerDocument, this.getAttribute('src'));
+	}
+
+	set src(val: string) {
+		this.setAttribute('src', String(val));
+	}
+
+	get alt(): string {
+		return this.getAttribute('alt') ?? '';
+	}
+
+	set alt(val: string) {
+		this.setAttribute('alt', String(val));
+	}
+
+	get placeholder(): string {
+		return this.getAttribute('placeholder') ?? '';
+	}
+
+	set placeholder(val: string) {
+		this.setAttribute('placeholder', String(val));
+	}
+
+	get tabIndex(): number {
+		const raw = this.getAttribute('tabindex');
+		if (raw !== null) {
+			const parsed = Number.parseInt(raw.trim(), 10);
+			if (Number.isFinite(parsed)) return parsed;
+		}
+		if (
+			(this.localName === 'a' || this.localName === 'area') &&
+			this.hasAttribute('href')
+		) {
+			return 0;
+		}
+		return FOCUSABLE_TAGS.has(this.localName) ? 0 : -1;
+	}
+
+	set tabIndex(val: number) {
+		this.setAttribute('tabindex', String(Math.trunc(Number(val) || 0)));
+	}
+
+	get title(): string {
+		return this.getAttribute('title') ?? '';
+	}
+
+	set title(val: string) {
+		this.setAttribute('title', String(val));
+	}
+
+	get options(): VirtualElement[] {
+		if (this.localName !== 'select') return [];
+		return getElementsByTagNameIn(this, 'option');
+	}
+
+	get selectedIndex(): number {
+		if (this.localName !== 'select') return -1;
+		const opts = this.options;
+		for (let i = 0; i < opts.length; i++) {
+			if (opts[i].selected) return i;
+		}
+		if (
+			opts.length > 0 &&
+			!this.hasAttribute('multiple') &&
+			!this._liveSelectedIndexExplicit
+		) {
+			return 0;
+		}
+		return -1;
+	}
+
+	set selectedIndex(val: number) {
+		if (this.localName !== 'select') return;
+		const idx = Math.trunc(Number(val));
+		const opts = this.options;
+		this._liveSelectedIndexExplicit = true;
+		for (let i = 0; i < opts.length; i++) {
+			opts[i].selected = i === idx;
+		}
+	}
+
+	get elements(): VirtualElement[] {
+		if (this.localName !== 'form') return [];
+		const out: VirtualElement[] = [];
+		const stack: VirtualNode[] = [];
+		const formId = this.id;
+		const root: VirtualNode =
+			formId && this.isConnected && this.ownerDocument
+				? this.ownerDocument
+				: this;
+		for (let i = root.childNodes.length - 1; i >= 0; i--) {
+			stack.push(root.childNodes[i]);
+		}
+		while (stack.length > 0) {
+			const node = stack.pop()!;
+			if (node instanceof VirtualElement) {
+				if (FORM_CONTROL_TAGS.has(node.localName) && node.form === this) {
+					out.push(node);
+				}
+				for (let i = node.childNodes.length - 1; i >= 0; i--) {
+					stack.push(node.childNodes[i]);
+				}
+			}
+		}
+		return out;
+	}
+
+	get form(): VirtualElement | null {
+		const formId = this.getAttribute('form');
+		if (formId && this.isConnected && this.ownerDocument) {
+			const target = this.ownerDocument.getElementById(formId);
+			if (target && target.localName === 'form') return target;
+		}
+		let cur = this.parentElement;
+		while (cur) {
+			if (cur.localName === 'form') return cur;
+			cur = cur.parentElement;
+		}
+		return null;
 	}
 
 	get classList(): VirtualTokenList {
@@ -1274,7 +2974,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (prev === next) return;
 
 		this.attrs.set(key, next);
-		if (key === 'id' && this.isConnected) {
+		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, next);
 		}
 		if (key === 'style' && this._style) {
@@ -1288,16 +2988,40 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			value: next,
 		});
 
-		notifyObservers(this, {
-			type: 'attributes',
-			target: this,
-			addedNodes: [],
-			removedNodes: [],
-			previousSibling: null,
-			nextSibling: null,
-			attributeName: key,
-			oldValue: prev,
-		});
+		if (
+			key === 'slot' &&
+			this._parentNode instanceof VirtualElement &&
+			this._parentNode._shadowRoot
+		) {
+			if (prev !== null) {
+				notifyShadowSlotsForName(this._parentNode._shadowRoot, prev);
+			}
+			notifyShadowSlotsForName(this._parentNode._shadowRoot, next);
+		}
+		if (key === 'name' && this.localName === 'slot') {
+			const root = this.getRootNode();
+			if (root instanceof VirtualShadowRoot) {
+				scheduleSlotChangeEvent(this);
+			}
+		}
+
+		this.ownerDocument?._onAttributeChanged(this, key, prev, next);
+		if (this.isConnected) {
+			this.ownerDocument?._onAdSlotCandidate?.(this);
+		}
+
+		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+			notifyObservers(this, {
+				type: 'attributes',
+				target: this,
+				addedNodes: [],
+				removedNodes: [],
+				previousSibling: null,
+				nextSibling: null,
+				attributeName: key,
+				oldValue: prev,
+			});
+		}
 	}
 
 	removeAttribute(name: string): void {
@@ -1306,7 +3030,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const prev = this.attrs.get(key)!;
 		this.attrs.delete(key);
 
-		if (key === 'id' && this.isConnected) {
+		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, null);
 		}
 		if (key === 'style' && this._style) {
@@ -1319,16 +3043,35 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			name: key,
 		});
 
-		notifyObservers(this, {
-			type: 'attributes',
-			target: this,
-			addedNodes: [],
-			removedNodes: [],
-			previousSibling: null,
-			nextSibling: null,
-			attributeName: key,
-			oldValue: prev,
-		});
+		if (
+			key === 'slot' &&
+			this._parentNode instanceof VirtualElement &&
+			this._parentNode._shadowRoot
+		) {
+			notifyShadowSlotsForName(this._parentNode._shadowRoot, prev);
+			notifyShadowSlotsForName(this._parentNode._shadowRoot, '');
+		}
+		if (key === 'name' && this.localName === 'slot') {
+			const root = this.getRootNode();
+			if (root instanceof VirtualShadowRoot) {
+				scheduleSlotChangeEvent(this);
+			}
+		}
+
+		this.ownerDocument?._onAttributeChanged(this, key, prev, null);
+
+		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+			notifyObservers(this, {
+				type: 'attributes',
+				target: this,
+				addedNodes: [],
+				removedNodes: [],
+				previousSibling: null,
+				nextSibling: null,
+				attributeName: key,
+				oldValue: prev,
+			});
+		}
 	}
 
 	toggleAttribute(name: string, force?: boolean): boolean {
@@ -1351,7 +3094,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get children(): VirtualElement[] {
 		const out: VirtualElement[] = [];
-		for (const child of this.childNodes) {
+		for (const child of this._childNodes) {
 			if (child instanceof VirtualElement) out.push(child);
 		}
 		return out;
@@ -1359,7 +3102,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get childElementCount(): number {
 		let count = 0;
-		for (const child of this.childNodes) {
+		for (const child of this._childNodes) {
 			if (child instanceof VirtualElement) count++;
 		}
 		return count;
@@ -1398,19 +3141,44 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return null;
 	}
 
-	get textContent(): string {
+	/** @internal */
+	override _getTextContent(): string {
 		return collectText(this);
 	}
 
-	set textContent(value: string) {
+	/** @internal */
+	override _setTextContent(value: string): void {
 		replaceWithText(this, value);
 	}
 
+	get innerText(): string {
+		return collectText(this);
+	}
+
+	set innerText(value: string) {
+		replaceWithText(this, String(value));
+	}
+
 	get innerHTML(): string {
+		if (this.localName === 'template' && this.content) {
+			return serializeChildren(this.content);
+		}
 		return serializeChildren(this);
 	}
 
 	set innerHTML(html: string) {
+		if (RAWTEXT_INNER_HTML_TAGS.has(this.tagName)) {
+			this.textContent = html;
+			return;
+		}
+		if (this.localName === 'template' && this.content) {
+			while (this.content.childNodes.length > 0) {
+				this.content.removeChild(this.content.childNodes[0]);
+			}
+			const fragment = parseHTMLFragment(html, this.ownerDocument!);
+			this.content.appendChild(fragment);
+			return;
+		}
 		while (this.childNodes.length > 0) {
 			this.removeChild(this.childNodes[0]);
 		}
@@ -1427,6 +3195,88 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const fragment = parseHTMLFragment(html, this.ownerDocument!);
 		this.parentNode.insertBefore(fragment, this);
 		this.parentNode.removeChild(this);
+	}
+
+	insertAdjacentHTML(position: string, html: string): void {
+		const pos = position.toLowerCase();
+		const doc = this.ownerDocument!;
+		if (pos === 'beforebegin') {
+			if (!this.parentNode) return;
+			this.parentNode.insertBefore(parseHTMLFragment(html, doc), this);
+			return;
+		}
+		if (pos === 'afterbegin') {
+			this.insertBefore(parseHTMLFragment(html, doc), this.firstChild);
+			return;
+		}
+		if (pos === 'beforeend') {
+			this.appendChild(parseHTMLFragment(html, doc));
+			return;
+		}
+		if (pos === 'afterend') {
+			if (!this.parentNode) return;
+			this.parentNode.insertBefore(
+				parseHTMLFragment(html, doc),
+				this.nextSibling,
+			);
+			return;
+		}
+		throw new SyntaxError(
+			`Failed to execute 'insertAdjacentHTML': The value provided ('${position}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+		);
+	}
+
+	insertAdjacentElement(
+		position: string,
+		element: VirtualElement,
+	): VirtualElement | null {
+		const pos = position.toLowerCase();
+		if (pos === 'beforebegin') {
+			if (!this.parentNode) return null;
+			return this.parentNode.insertBefore(element, this);
+		}
+		if (pos === 'afterbegin') {
+			return this.insertBefore(element, this.firstChild);
+		}
+		if (pos === 'beforeend') {
+			return this.appendChild(element);
+		}
+		if (pos === 'afterend') {
+			if (!this.parentNode) return null;
+			return this.parentNode.insertBefore(element, this.nextSibling);
+		}
+		throw new SyntaxError(
+			`Failed to execute 'insertAdjacentElement': The value provided ('${position}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+		);
+	}
+
+	insertAdjacentText(position: string, text: string): void {
+		const pos = position.toLowerCase();
+		const doc = this.ownerDocument!;
+		if (pos === 'beforebegin') {
+			if (!this.parentNode) return;
+			this.parentNode.insertBefore(doc.createTextNode(String(text)), this);
+			return;
+		}
+		if (pos === 'afterbegin') {
+			this.insertBefore(doc.createTextNode(String(text)), this.firstChild);
+			return;
+		}
+		if (pos === 'beforeend') {
+			this.appendChild(doc.createTextNode(String(text)));
+			return;
+		}
+		if (pos === 'afterend') {
+			if (!this.parentNode) return;
+			this.parentNode.insertBefore(
+				doc.createTextNode(String(text)),
+				this.nextSibling,
+			);
+			return;
+		}
+		throw new SyntaxError(
+			`Failed to execute 'insertAdjacentText': The value provided ('${position}') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.`,
+		);
 	}
 
 	matches(selector: string): boolean {
@@ -1466,16 +3316,124 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const y = geom?.y ?? 0;
 		const width = geom?.width ?? 0;
 		const height = geom?.height ?? 0;
+		const top = geom?.top ?? y;
+		const left = geom?.left ?? x;
+		const right = geom?.right ?? left + width;
+		const bottom = geom?.bottom ?? top + height;
 		return {
 			x,
 			y,
 			width,
 			height,
-			top: y,
-			left: x,
-			right: x + width,
-			bottom: y + height,
+			top,
+			left,
+			right,
+			bottom,
 		};
+	}
+
+	get offsetWidth(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.offsetWidth ?? geom?.width ?? 0);
+	}
+
+	get offsetHeight(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.offsetHeight ?? geom?.height ?? 0);
+	}
+
+	get clientWidth(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.clientWidth ?? geom?.width ?? 0);
+	}
+
+	get clientHeight(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.clientHeight ?? geom?.height ?? 0);
+	}
+
+	get offsetTop(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.offsetTop ?? geom?.top ?? geom?.y ?? 0);
+	}
+
+	get offsetLeft(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.offsetLeft ?? geom?.left ?? geom?.x ?? 0);
+	}
+
+	get scrollWidth(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.scrollWidth ?? geom?.width ?? 0);
+	}
+
+	get scrollHeight(): number {
+		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		return Math.round(geom?.scrollHeight ?? geom?.height ?? 0);
+	}
+
+	get scrollTop(): number {
+		if (!this._liveScrollTopDirty) {
+			const geom = this.ownerDocument?._readGeometry(this.nodeId);
+			if (geom && typeof geom.scrollTop === 'number') {
+				return geom.scrollTop;
+			}
+		}
+		return this._liveScrollTop;
+	}
+
+	set scrollTop(value: number) {
+		const n = Number(value);
+		this._liveScrollTop = Number.isFinite(n) && n > 0 ? n : 0;
+		this._liveScrollTopDirty = true;
+	}
+
+	get scrollLeft(): number {
+		if (!this._liveScrollLeftDirty) {
+			const geom = this.ownerDocument?._readGeometry(this.nodeId);
+			if (geom && typeof geom.scrollLeft === 'number') {
+				return geom.scrollLeft;
+			}
+		}
+		return this._liveScrollLeft;
+	}
+
+	set scrollLeft(value: number) {
+		const n = Number(value);
+		this._liveScrollLeft = Number.isFinite(n) && n > 0 ? n : 0;
+		this._liveScrollLeftDirty = true;
+	}
+
+	animate(
+		keyframes: Record<string, unknown>[] | Record<string, unknown> | null,
+		options?: number | VirtualKeyframeEffectOptions,
+	): VirtualAnimation {
+		const effect = new VirtualKeyframeEffect(this, keyframes, options);
+		const anim = new VirtualAnimation(
+			effect,
+			this.ownerDocument?.timeline ?? null,
+		);
+		if (
+			typeof options === 'object' &&
+			options &&
+			typeof options.id === 'string'
+		) {
+			anim.id = options.id;
+		}
+		this._animations.push(anim);
+		return anim;
+	}
+
+	getAnimations(options?: { subtree?: boolean }): VirtualAnimation[] {
+		const out = this._animations.filter((a) => a.playState !== 'idle');
+		if (options?.subtree) {
+			for (const child of this.childNodes) {
+				if (child instanceof VirtualElement) {
+					out.push(...child.getAnimations({ subtree: true }));
+				}
+			}
+		}
+		return out;
 	}
 
 	cloneNode(deep = false): VirtualElement {
@@ -1483,9 +3441,22 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		for (const [k, v] of this.attrs) {
 			clone.setAttribute(k, v);
 		}
+		clone._liveValue = this._liveValue;
+		clone._liveValueDirty = this._liveValueDirty;
+		clone._liveChecked = this._liveChecked;
+		clone._liveCheckedDirty = this._liveCheckedDirty;
+		clone._liveSelected = this._liveSelected;
+		clone._liveSelectedDirty = this._liveSelectedDirty;
+		clone._liveSelectedIndexExplicit = this._liveSelectedIndexExplicit;
 		if (deep) {
-			for (const child of this.childNodes) {
-				clone.appendChild(child.cloneNode(true));
+			if (this.localName === 'template' && this.content && clone.content) {
+				for (const child of this.content.childNodes) {
+					clone.content.appendChild(child.cloneNode(true));
+				}
+			} else {
+				for (const child of this.childNodes) {
+					clone.appendChild(child.cloneNode(true));
+				}
 			}
 		}
 		return clone;
@@ -1499,15 +3470,53 @@ export interface VirtualDocumentOptions {
 export class VirtualDocument extends VirtualNode {
 	readonly nodeType = NODE_TYPE.DOCUMENT_NODE;
 	readonly nodeName = '#document';
-	readonly url: string;
-	readonly origin: string;
+	url: string;
+	origin: string;
 	readyState: 'loading' | 'interactive' | 'complete' = 'complete';
+	adoptedStyleSheets: unknown[] = [];
 
 	private nextNodeId = 1;
+	private _timeline: VirtualDocumentTimeline | null = null;
 	private readonly idIndex = new Map<string, VirtualElement[]>();
 	private readonly nodesById = new Map<number, VirtualNode>();
 	private mutationSink: DocumentMutationSink | null = null;
 	private geometryReader: GeometryReader | null = null;
+	private customElementHooks: CustomElementLifecycleHooks | null = null;
+	/** @internal */
+	_vdomActiveElement: VirtualElement | null = null;
+	/** @internal */
+	_pointerLockElement: VirtualElement | null = null;
+	/** @internal */
+	_fullscreenElement: VirtualElement | null = null;
+	/** @internal */
+	_onRequestPointerLock:
+		((el: VirtualElement, options?: unknown) => Promise<void>) | null = null;
+	/** @internal */
+	_onExitPointerLock: (() => void) | null = null;
+	/** @internal */
+	_onRequestFullscreen:
+		((el: VirtualElement, options?: unknown) => Promise<void>) | null = null;
+	/** @internal */
+	_onExitFullscreen: (() => Promise<void>) | null = null;
+	/** @internal */
+	_windowEventTarget: VirtualEventTarget | null = null;
+	/** @internal */
+	_windowObject: unknown = null;
+	/** @internal */
+	_exposedDocument: unknown = null;
+	/** @internal */
+	_activeObserverCount = 0;
+	/** @internal */
+	_inertParentDoc: VirtualDocument | null = null;
+	/** @internal */
+	_layoutMutationVersion = 0;
+	/** @internal */
+	_onElementCreated: ((el: VirtualElement) => void) | null = null;
+	/** @internal */
+	_onTitleChange: ((title: string) => void) | null = null;
+	/** @internal */
+	_onAdSlotCandidate: ((el: VirtualElement) => void) | null = null;
+	private _lastEmittedTitle = '';
 	private disposed = false;
 
 	constructor(options: VirtualDocumentOptions = {}) {
@@ -1517,12 +3526,137 @@ export class VirtualDocument extends VirtualNode {
 		this.nodesById.set(0, this);
 	}
 
+	/** @internal */
+	_setUrlAndOrigin(url: string, origin?: string): void {
+		this.url = url;
+		this.origin = origin ?? parseOrigin(url);
+	}
+
+	/** @internal */
+	_notifyTitleMaybeChanged(): void {
+		if (!this._onTitleChange || this.disposed) return;
+		const next = this.title;
+		if (next !== this._lastEmittedTitle) {
+			this._lastEmittedTitle = next;
+			this._onTitleChange(next);
+		}
+	}
+
+	override get baseURI(): string {
+		const baseEl = this.querySelector('base[href]');
+		const raw = baseEl?.getAttribute('href');
+		if (raw !== null && raw !== undefined) {
+			const trimmed = raw.trim();
+			if (trimmed) {
+				try {
+					return this.url && this.url !== 'about:blank'
+						? new URL(trimmed, this.url).href
+						: new URL(trimmed).href;
+				} catch {
+					// Fall back to document URL if <base href> is invalid.
+				}
+			}
+		}
+		return this.url;
+	}
+
+	/** @internal */
+	_setWindowIntegration(
+		events: VirtualEventTarget | null,
+		win: unknown,
+		exposedDoc?: unknown,
+	): void {
+		this._windowEventTarget = events;
+		this._windowObject = win;
+		if (exposedDoc !== undefined) {
+			this._exposedDocument = exposedDoc;
+		}
+	}
+
 	get isDisposed(): boolean {
 		return this.disposed;
 	}
 
+	get timeline(): VirtualDocumentTimeline {
+		if (!this._timeline) {
+			this._timeline = new VirtualDocumentTimeline();
+		}
+		return this._timeline;
+	}
+
+	getAnimations(): VirtualAnimation[] {
+		const root = this.documentElement;
+		return root ? root.getAnimations({ subtree: true }) : [];
+	}
+
+	get activeElement(): VirtualElement | null {
+		return this._vdomActiveElement ?? this.body ?? this.documentElement ?? null;
+	}
+
+	get pointerLockElement(): VirtualElement | null {
+		return this._pointerLockElement;
+	}
+
+	get fullscreenElement(): VirtualElement | null {
+		return this._fullscreenElement;
+	}
+
+	get fullscreenEnabled(): boolean {
+		return true;
+	}
+
+	exitPointerLock(): void {
+		if (this._onExitPointerLock) {
+			this._onExitPointerLock();
+			return;
+		}
+		if (this._pointerLockElement !== null) {
+			this._pointerLockElement = null;
+			this.dispatchEvent(
+				new VirtualEvent('pointerlockchange', {
+					bubbles: false,
+					cancelable: false,
+				}),
+			);
+		}
+	}
+
+	exitFullscreen(): Promise<void> {
+		if (this._onExitFullscreen) {
+			return this._onExitFullscreen();
+		}
+		const prev = this._fullscreenElement;
+		if (prev !== null) {
+			this._fullscreenElement = null;
+			prev.dispatchEvent(
+				new VirtualEvent('fullscreenchange', {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+				}),
+			);
+		}
+		return Promise.resolve();
+	}
+
 	private allocateId(): number {
 		return this.nextNodeId++;
+	}
+
+	/** @internal */
+	_allocateNodeId(): number {
+		return this.allocateId();
+	}
+
+	/** @internal */
+	_createShadowRoot(
+		host: VirtualElement,
+		init: VirtualShadowRootInit,
+	): VirtualShadowRoot {
+		const id = this.allocateId();
+		const sr = new VirtualShadowRoot(this, id, host, init);
+		this.nodesById.set(id, sr);
+		return sr;
 	}
 
 	setMutationSink(sink: DocumentMutationSink | null): void {
@@ -1533,17 +3667,37 @@ export class VirtualDocument extends VirtualNode {
 		this.geometryReader = reader;
 	}
 
+	setCustomElementHooks(hooks: CustomElementLifecycleHooks | null): void {
+		this.customElementHooks = hooks;
+	}
+
+	/** @internal */
+	_onAttributeChanged(
+		el: VirtualElement,
+		name: string,
+		oldValue: string | null,
+		newValue: string | null,
+	): void {
+		if (!this.disposed) {
+			this.customElementHooks?.onAttributeChanged?.(
+				el,
+				name,
+				oldValue,
+				newValue,
+			);
+		}
+	}
+
 	/** @internal */
 	_emitMutation(event: DocumentMutationEvent): void {
+		this._layoutMutationVersion++;
 		if (!this.disposed && this.mutationSink) {
 			this.mutationSink(event);
 		}
 	}
 
 	/** @internal */
-	_readGeometry(
-		nodeId: number,
-	): { x: number; y: number; width: number; height: number } | null {
+	_readGeometry(nodeId: number): VirtualGeometryMetrics | null {
 		return this.geometryReader ? this.geometryReader(nodeId) : null;
 	}
 
@@ -1553,6 +3707,37 @@ export class VirtualDocument extends VirtualNode {
 
 	get documentElement(): VirtualElement | null {
 		for (const child of this.childNodes) {
+			if (child instanceof VirtualElement) return child;
+		}
+		return null;
+	}
+
+	get children(): VirtualElement[] {
+		const out: VirtualElement[] = [];
+		for (const child of this._childNodes) {
+			if (child instanceof VirtualElement) out.push(child);
+		}
+		return out;
+	}
+
+	get childElementCount(): number {
+		let count = 0;
+		for (const child of this._childNodes) {
+			if (child instanceof VirtualElement) count++;
+		}
+		return count;
+	}
+
+	get firstElementChild(): VirtualElement | null {
+		for (const child of this.childNodes) {
+			if (child instanceof VirtualElement) return child;
+		}
+		return null;
+	}
+
+	get lastElementChild(): VirtualElement | null {
+		for (let i = this.childNodes.length - 1; i >= 0; i--) {
+			const child = this.childNodes[i];
 			if (child instanceof VirtualElement) return child;
 		}
 		return null;
@@ -1594,26 +3779,147 @@ export class VirtualDocument extends VirtualNode {
 			head.appendChild(titleEl);
 		}
 		titleEl.textContent = value;
+		this._notifyTitleMaybeChanged();
 	}
 
-	get textContent(): string {
+	/** @internal */
+	override _getTextContent(): string {
 		return '';
 	}
 
-	set textContent(_value: string) {
+	/** @internal */
+	override _setTextContent(_value: string): void {
 		// Setting document.textContent is a no-op per the DOM specification.
 	}
 
 	createElement(tagName: string): VirtualElement {
+		return this.createElementNS('http://www.w3.org/1999/xhtml', tagName);
+	}
+
+	createElementNS(
+		namespaceURI: string | null,
+		qualifiedName: string,
+	): VirtualElement {
 		const id = this.allocateId();
-		const el = new VirtualElement(this, id, tagName);
+		const ns =
+			namespaceURI === null || namespaceURI === undefined || namespaceURI === ''
+				? null
+				: String(namespaceURI);
+		const el = new VirtualElement(this, id, qualifiedName, ns);
 		this.nodesById.set(id, el);
+		this._onElementCreated?.(el);
 		this._emitMutation({
 			kind: 'createElement',
 			nodeId: id,
 			tagName: el.localName,
 		});
 		return el;
+	}
+
+	importNode<T extends VirtualNode>(node: T, deep = false): T {
+		if (!node || typeof node !== 'object') {
+			throw createDOMException(
+				"Failed to execute 'importNode': parameter 1 is not of type 'Node'.",
+				'TypeError',
+			);
+		}
+		if (
+			node.nodeType === NODE_TYPE.DOCUMENT_NODE ||
+			node instanceof VirtualShadowRoot
+		) {
+			throw createDOMException(
+				"Failed to execute 'importNode': The node provided cannot be imported.",
+				'NotSupportedError',
+			);
+		}
+		if (node instanceof VirtualDocumentFragment) {
+			const frag = this.createDocumentFragment();
+			if (deep) {
+				for (const child of node._childNodes) {
+					frag.appendChild(this.importNode(child, true));
+				}
+			}
+			return frag as unknown as T;
+		}
+		if (node instanceof VirtualElement) {
+			const clone = this.createElement(node.localName);
+			for (const [k, v] of node.attributes) {
+				clone.setAttribute(k, v);
+			}
+			if (deep) {
+				if (node.localName === 'template' && node.content && clone.content) {
+					for (const child of node.content._childNodes) {
+						clone.content.appendChild(this.importNode(child, true));
+					}
+				} else {
+					for (const child of node._childNodes) {
+						clone.appendChild(this.importNode(child, true));
+					}
+				}
+			}
+			return clone as unknown as T;
+		}
+		if (node.nodeType === NODE_TYPE.TEXT_NODE || node.nodeType === 4) {
+			const data =
+				(node as unknown as { data?: string }).data ?? node.textContent ?? '';
+			return this.createTextNode(data) as unknown as T;
+		}
+		if (node.nodeType === NODE_TYPE.COMMENT_NODE) {
+			const data =
+				(node as unknown as { data?: string }).data ?? node.textContent ?? '';
+			return this.createComment(data) as unknown as T;
+		}
+		return this.createDocumentFragment() as unknown as T;
+	}
+
+	adoptNode<T extends VirtualNode>(node: T): T {
+		if (!node || typeof node !== 'object') {
+			throw createDOMException(
+				"Failed to execute 'adoptNode': parameter 1 is not of type 'Node'.",
+				'TypeError',
+			);
+		}
+		if (
+			node.nodeType === NODE_TYPE.DOCUMENT_NODE ||
+			node instanceof VirtualShadowRoot
+		) {
+			throw createDOMException(
+				"Failed to execute 'adoptNode': The node provided cannot be adopted.",
+				'NotSupportedError',
+			);
+		}
+		if (node._parentNode) {
+			node._parentNode.removeChild(node);
+		}
+		const prevDoc = node._ownerDocument;
+		if (prevDoc === this) {
+			return node;
+		}
+		const adoptSubtree = (n: VirtualNode): void => {
+			if (prevDoc) {
+				prevDoc.nodesById.delete(n.nodeId);
+				if (n instanceof VirtualElement && n.id) {
+					prevDoc._updateIdIndex(n, n.id, null);
+				}
+			}
+			n._ownerDocument = this;
+			if (!this.nodesById.has(n.nodeId)) {
+				this.nodesById.set(n.nodeId, n);
+			}
+			for (const child of n._childNodes) {
+				adoptSubtree(child);
+			}
+			if (n instanceof VirtualElement) {
+				if (n.localName === 'template' && n.content) {
+					adoptSubtree(n.content);
+				}
+				if (n._shadowRoot) {
+					adoptSubtree(n._shadowRoot);
+				}
+			}
+		};
+		adoptSubtree(node);
+		return node;
 	}
 
 	createTextNode(data: string): VirtualText {
@@ -1707,26 +4013,48 @@ export class VirtualDocument extends VirtualNode {
 		if (newId) {
 			let list = this.idIndex.get(newId);
 			if (!list) {
-				list = [];
+				list = [el];
 				this.idIndex.set(newId, list);
+			} else if (!list.includes(el)) {
+				let insertAt = list.length;
+				for (let i = 0; i < list.length; i++) {
+					if (precedesInTreeOrder(el, list[i])) {
+						insertAt = i;
+						break;
+					}
+				}
+				list.splice(insertAt, 0, el);
 			}
-			if (!list.includes(el)) list.push(el);
 		}
 	}
 
 	/** @internal */
 	_onSubtreeConnected(node: VirtualNode): void {
+		const inLight = node._isInLightDocument();
 		if (node instanceof VirtualElement) {
-			const id = node.id;
-			if (id) this._updateIdIndex(node, null, id);
+			if (inLight) {
+				const id = node.id;
+				if (id) this._updateIdIndex(node, null, id);
+			}
+			if (!this.disposed) {
+				this.customElementHooks?.onConnected?.(node);
+				this._onAdSlotCandidate?.(node);
+			}
 		}
-		for (const child of node.childNodes) {
+		for (const child of node._childNodes) {
 			this._onSubtreeConnected(child);
-			this._emitMutation({
-				kind: 'append',
-				parentId: node.nodeId,
-				childId: child.nodeId,
-			});
+			if (inLight) {
+				this._emitMutation({
+					kind: 'append',
+					parentId: node.nodeId,
+					childId: child.nodeId,
+				});
+			}
+		}
+		if (node instanceof VirtualElement && node._shadowRoot) {
+			for (const shadowChild of node._shadowRoot._childNodes) {
+				this._onSubtreeConnected(shadowChild);
+			}
 		}
 	}
 
@@ -1735,9 +4063,26 @@ export class VirtualDocument extends VirtualNode {
 		if (node instanceof VirtualElement) {
 			const id = node.id;
 			if (id) this._updateIdIndex(node, id, null);
+			if (this._vdomActiveElement === node) {
+				this._vdomActiveElement = null;
+			}
+			if (this._pointerLockElement === node) {
+				this._pointerLockElement = null;
+			}
+			if (this._fullscreenElement === node) {
+				this._fullscreenElement = null;
+			}
+			if (!this.disposed) {
+				this.customElementHooks?.onDisconnected?.(node);
+			}
 		}
-		for (const child of node.childNodes) {
+		for (const child of node._childNodes) {
 			this._onSubtreeDisconnected(child);
+		}
+		if (node instanceof VirtualElement && node._shadowRoot) {
+			for (const shadowChild of node._shadowRoot._childNodes) {
+				this._onSubtreeDisconnected(shadowChild);
+			}
 		}
 	}
 
@@ -1746,6 +4091,17 @@ export class VirtualDocument extends VirtualNode {
 		this.disposed = true;
 		this.mutationSink = null;
 		this.geometryReader = null;
+		this.customElementHooks = null;
+		this._onElementCreated = null;
+		this._onTitleChange = null;
+		this._onAdSlotCandidate = null;
+		this._vdomActiveElement = null;
+		this._pointerLockElement = null;
+		this._fullscreenElement = null;
+		this._onRequestPointerLock = null;
+		this._onExitPointerLock = null;
+		this._onRequestFullscreen = null;
+		this._onExitFullscreen = null;
 		for (const node of this.nodesById.values()) {
 			node._clearListeners();
 			if (node._observers) {
@@ -1755,15 +4111,108 @@ export class VirtualDocument extends VirtualNode {
 				node._observers = null;
 			}
 		}
-		for (const child of this.childNodes) {
-			child.parentNode = null;
+		for (const child of this._childNodes) {
+			child._parentNode = null;
 			child._prevSibling = null;
 			child._nextSibling = null;
+			child._childIndex = -1;
 		}
-		this.childNodes.length = 0;
+		this._childNodes.length = 0;
 		this.idIndex.clear();
 		this.nodesById.clear();
+		this._activeObserverCount = 0;
 	}
+}
+
+const FORM_CONTROL_TAGS = new Set([
+	'button',
+	'fieldset',
+	'input',
+	'object',
+	'output',
+	'select',
+	'textarea',
+]);
+
+const FOCUSABLE_TAGS = new Set([
+	'button',
+	'iframe',
+	'input',
+	'select',
+	'summary',
+	'textarea',
+]);
+
+function resolveElementUrl(
+	doc: VirtualDocument | null,
+	raw: string | null,
+): string {
+	if (raw === null) return '';
+	const trimmed = raw.trim();
+	const base = doc ? doc.baseURI || doc.url : '';
+	if (!trimmed) {
+		if (base && base !== 'about:blank') {
+			return base;
+		}
+		return '';
+	}
+	try {
+		return new URL(trimmed).href;
+	} catch {
+		// Resolve relative URLs against the document base URL when hierarchical.
+	}
+	if (base && base !== 'about:blank') {
+		try {
+			return new URL(trimmed, base).href;
+		} catch {
+			return raw;
+		}
+	}
+	return raw;
+}
+
+function nodesToFragment(
+	nodes: (VirtualNode | string)[],
+	doc: VirtualDocument,
+): VirtualNode | null {
+	if (nodes.length === 0) return null;
+	if (nodes.length === 1) {
+		const single = nodes[0];
+		return typeof single === 'string' ? doc.createTextNode(single) : single;
+	}
+	const frag = doc.createDocumentFragment();
+	for (const item of nodes) {
+		frag.appendChild(
+			typeof item === 'string' ? doc.createTextNode(item) : item,
+		);
+	}
+	return frag;
+}
+
+function precedesInTreeOrder(a: VirtualNode, b: VirtualNode): boolean {
+	if (a === b) return false;
+	const ancA: VirtualNode[] = [];
+	let cur: VirtualNode | null = a;
+	while (cur) {
+		ancA.push(cur);
+		cur = cur.parentNode;
+	}
+	const ancB: VirtualNode[] = [];
+	cur = b;
+	while (cur) {
+		ancB.push(cur);
+		cur = cur.parentNode;
+	}
+	let iA = ancA.length - 1;
+	let iB = ancB.length - 1;
+	if (ancA[iA] !== ancB[iB]) return false;
+	while (iA > 0 && iB > 0 && ancA[iA - 1] === ancB[iB - 1]) {
+		iA--;
+		iB--;
+	}
+	if (iA === 0) return true;
+	if (iB === 0) return false;
+	return ancA[iA - 1]._childIndex < ancB[iB - 1]._childIndex;
 }
 
 function parseOrigin(url: string): string {
@@ -1788,33 +4237,38 @@ function collectText(node: VirtualNode): string {
 }
 
 function replaceWithText(node: VirtualNode, value: string): void {
-	const removed = node.childNodes.slice();
+	const removed = node._childNodes.slice();
 	const doc = node._getOwningDocument();
 	const wasConnected = node.isConnected;
+	const wasInLight = node._isInLightDocument();
 
 	for (const child of removed) {
-		child.parentNode = null;
+		child._parentNode = null;
 		child._prevSibling = null;
 		child._nextSibling = null;
+		child._childIndex = -1;
 		if (wasConnected) {
 			doc._onSubtreeDisconnected(child);
-			doc._emitMutation({
-				kind: 'remove',
-				parentId: node.nodeId,
-				childId: child.nodeId,
-			});
+			if (wasInLight) {
+				doc._emitMutation({
+					kind: 'remove',
+					parentId: node.nodeId,
+					childId: child.nodeId,
+				});
+			}
 		}
 	}
-	node.childNodes.length = 0;
+	node._childNodes.length = 0;
 
 	const textStr = String(value);
 	const added: VirtualNode[] = [];
 	if (textStr.length > 0) {
 		const textNode = doc.createTextNode(textStr);
-		textNode.parentNode = node;
-		node.childNodes.push(textNode);
+		textNode._parentNode = node;
+		textNode._childIndex = 0;
+		node._childNodes.push(textNode);
 		added.push(textNode);
-		if (wasConnected) {
+		if (wasConnected && wasInLight) {
 			doc._emitMutation({
 				kind: 'append',
 				parentId: node.nodeId,
@@ -1823,7 +4277,18 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		}
 	}
 
-	if (removed.length > 0 || added.length > 0) {
+	if (
+		node instanceof VirtualElement &&
+		node.localName === 'title' &&
+		wasConnected
+	) {
+		doc._notifyTitleMaybeChanged();
+	}
+
+	if (
+		doc._activeObserverCount > 0 &&
+		(removed.length > 0 || added.length > 0)
+	) {
 		notifyObservers(node, {
 			type: 'childList',
 			target: node,
@@ -1956,6 +4421,16 @@ const VOID_ELEMENTS = new Set([
 ]);
 
 const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title']);
+const RAWTEXT_INNER_HTML_TAGS = new Set([
+	'SCRIPT',
+	'STYLE',
+	'TEXTAREA',
+	'TITLE',
+	'XMP',
+	'NOEMBED',
+	'NOFRAMES',
+	'PLAINTEXT',
+]);
 
 const NAMED_ENTITIES: Record<string, string> = {
 	amp: '&',
@@ -2042,7 +4517,11 @@ export function serializeNode(node: VirtualNode): string {
 		if (VOID_ELEMENTS.has(node.localName)) {
 			return out;
 		}
-		out += serializeChildren(node);
+		if (node.localName === 'template' && node.content) {
+			out += serializeChildren(node.content);
+		} else {
+			out += serializeChildren(node);
+		}
 		out += `</${node.localName}>`;
 		return out;
 	}
@@ -2127,11 +4606,30 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 	}
 }
 
+function isAsciiSpace(c: number): boolean {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12;
+}
+
+function isTagNameChar(c: number): boolean {
+	return (
+		(c >= 97 && c <= 122) ||
+		(c >= 65 && c <= 90) ||
+		(c >= 48 && c <= 57) ||
+		c === 45 ||
+		c === 58
+	);
+}
+
+function isAttrNameStop(c: number): boolean {
+	return isAsciiSpace(c) || c === 61 || c === 47 || c === 62;
+}
+
 function parseHTMLInto(
 	html: string,
 	container: VirtualNode,
 	doc: VirtualDocument,
 ): void {
+	html = String(html ?? '');
 	const stack: VirtualNode[] = [container];
 	const len = html.length;
 	let lower: string | null = null;
@@ -2139,6 +4637,12 @@ function parseHTMLInto(
 
 	while (pos < len) {
 		const current = stack[stack.length - 1];
+		const target =
+			current instanceof VirtualElement &&
+			current.localName === 'template' &&
+			current.content
+				? current.content
+				: current;
 
 		if (
 			current instanceof VirtualElement &&
@@ -2169,37 +4673,43 @@ function parseHTMLInto(
 		const lt = html.indexOf('<', pos);
 		if (lt < 0) {
 			const text = decodeEntities(html.slice(pos));
-			if (text) current.appendChild(doc.createTextNode(text));
+			if (text) target.appendChild(doc.createTextNode(text));
 			break;
 		}
 
 		if (lt > pos) {
 			const text = decodeEntities(html.slice(pos, lt));
-			if (text) current.appendChild(doc.createTextNode(text));
+			if (text) target.appendChild(doc.createTextNode(text));
 			pos = lt;
 		}
 
+		const nextCode = html.charCodeAt(pos + 1);
+
 		// Comment: <!-- ... -->
-		if (html.startsWith('<!--', pos)) {
+		if (
+			nextCode === 33 &&
+			html.charCodeAt(pos + 2) === 45 &&
+			html.charCodeAt(pos + 3) === 45
+		) {
 			const end = html.indexOf('-->', pos + 4);
 			if (end < 0) {
-				current.appendChild(doc.createComment(html.slice(pos + 4)));
+				target.appendChild(doc.createComment(html.slice(pos + 4)));
 				break;
 			}
-			current.appendChild(doc.createComment(html.slice(pos + 4, end)));
+			target.appendChild(doc.createComment(html.slice(pos + 4, end)));
 			pos = end + 3;
 			continue;
 		}
 
 		// DOCTYPE or processing instruction: <! ... > / <? ... >
-		if (html[pos + 1] === '!' || html[pos + 1] === '?') {
+		if (nextCode === 33 || nextCode === 63) {
 			const gt = html.indexOf('>', pos + 2);
 			pos = gt >= 0 ? gt + 1 : len;
 			continue;
 		}
 
 		// Closing tag: </tag>
-		if (html[pos + 1] === '/') {
+		if (nextCode === 47) {
 			const gt = html.indexOf('>', pos + 2);
 			const endPos = gt >= 0 ? gt : len;
 			const tagName = html
@@ -2219,12 +4729,12 @@ function parseHTMLInto(
 
 		// Opening tag: <tag attr="val" ...>
 		let p = pos + 1;
-		while (p < len && /[A-Za-z0-9:-]/.test(html[p])) {
+		while (p < len && isTagNameChar(html.charCodeAt(p))) {
 			p++;
 		}
 		if (p === pos + 1) {
 			// Bare '<' in text.
-			current.appendChild(doc.createTextNode('<'));
+			target.appendChild(doc.createTextNode('<'));
 			pos++;
 			continue;
 		}
@@ -2234,20 +4744,21 @@ function parseHTMLInto(
 		let selfClosing = false;
 
 		while (p < len) {
-			while (p < len && /\s/.test(html[p])) p++;
+			while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
 			if (p >= len) break;
-			if (html[p] === '>') {
+			const ch = html.charCodeAt(p);
+			if (ch === 62) {
 				p++;
 				break;
 			}
-			if (html[p] === '/' && html[p + 1] === '>') {
+			if (ch === 47 && html.charCodeAt(p + 1) === 62) {
 				selfClosing = true;
 				p += 2;
 				break;
 			}
 
 			const nameStart = p;
-			while (p < len && !/[\s=/>]/.test(html[p])) {
+			while (p < len && !isAttrNameStop(html.charCodeAt(p))) {
 				p++;
 			}
 			const attrName = html.slice(nameStart, p).toLowerCase();
@@ -2256,13 +4767,14 @@ function parseHTMLInto(
 				continue;
 			}
 
-			while (p < len && /\s/.test(html[p])) p++;
+			while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
 			let attrValue = '';
-			if (html[p] === '=') {
+			if (p < len && html.charCodeAt(p) === 61) {
 				p++;
-				while (p < len && /\s/.test(html[p])) p++;
-				const q = html[p];
-				if (q === '"' || q === "'") {
+				while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
+				const qCode = p < len ? html.charCodeAt(p) : 0;
+				if (qCode === 34 || qCode === 39) {
+					const q = qCode === 34 ? '"' : "'";
 					p++;
 					const valStart = p;
 					const endQ = html.indexOf(q, p);
@@ -2275,7 +4787,11 @@ function parseHTMLInto(
 					}
 				} else {
 					const valStart = p;
-					while (p < len && !/[\s>]/.test(html[p])) p++;
+					while (p < len) {
+						const vc = html.charCodeAt(p);
+						if (isAsciiSpace(vc) || vc === 62) break;
+						p++;
+					}
 					attrValue = decodeEntities(html.slice(valStart, p));
 				}
 			}
@@ -2283,7 +4799,7 @@ function parseHTMLInto(
 		}
 
 		pos = p;
-		current.appendChild(el);
+		target.appendChild(el);
 		if (!selfClosing && !VOID_ELEMENTS.has(tagName)) {
 			stack.push(el);
 		}

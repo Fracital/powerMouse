@@ -75,9 +75,13 @@ export type Specificity = [number, number, number];
 const MAX_CACHE_SIZE = 512;
 let selectorCache: Map<string, ComplexSelector[]> | null = null;
 
-function isIdentStart(ch: string): boolean {
-	if (!ch) return false;
-	const code = ch.charCodeAt(0);
+const NTH_AN_B_RE = /^([+-]?\d+)?n([+-]\d+)?$/;
+const NTH_OFFSET_RE = /^[+-]\d+$/;
+const NTH_INT_RE = /^[+-]?\d+$/;
+const WS_GLOBAL_RE = /\s+/g;
+const HAS_WS_RE = /\s/;
+
+function isIdentStartCode(code: number): boolean {
 	return (
 		(code >= 65 && code <= 90) ||
 		(code >= 97 && code <= 122) ||
@@ -87,14 +91,12 @@ function isIdentStart(ch: string): boolean {
 	);
 }
 
-function isIdentChar(ch: string): boolean {
-	if (!ch) return false;
-	const code = ch.charCodeAt(0);
-	return isIdentStart(ch) || (code >= 48 && code <= 57);
+function isIdentCharCode(code: number): boolean {
+	return isIdentStartCode(code) || (code >= 48 && code <= 57);
 }
 
-function isWhitespace(ch: string): boolean {
-	return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+function isWhitespaceCode(code: number): boolean {
+	return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
 }
 
 const MAX_SELECTOR_NESTING_DEPTH = 32;
@@ -114,29 +116,48 @@ class SelectorParser {
 		return this.pos + offset < this.len ? this.input[this.pos + offset] : '';
 	}
 
+	private peekCode(offset = 0): number {
+		return this.pos + offset < this.len
+			? this.input.charCodeAt(this.pos + offset)
+			: 0;
+	}
+
 	private skipWs(): boolean {
 		const start = this.pos;
-		while (this.pos < this.len && isWhitespace(this.input[this.pos])) {
+		while (
+			this.pos < this.len &&
+			isWhitespaceCode(this.input.charCodeAt(this.pos))
+		) {
 			this.pos++;
 		}
 		return this.pos > start;
 	}
 
 	private readIdent(): string {
-		let out = '';
+		const start = this.pos;
 		while (this.pos < this.len) {
-			const ch = this.input[this.pos];
-			if (ch === '\\' && this.pos + 1 < this.len) {
+			const code = this.input.charCodeAt(this.pos);
+			if (isIdentCharCode(code)) {
 				this.pos++;
-				out += this.input[this.pos++];
-			} else if (isIdentChar(ch)) {
-				out += ch;
-				this.pos++;
+			} else if (code === 92 && this.pos + 1 < this.len) {
+				let out = this.input.slice(start, this.pos);
+				while (this.pos < this.len) {
+					const c = this.input.charCodeAt(this.pos);
+					if (c === 92 && this.pos + 1 < this.len) {
+						this.pos++;
+						out += this.input[this.pos++];
+					} else if (isIdentCharCode(c)) {
+						out += this.input[this.pos++];
+					} else {
+						break;
+					}
+				}
+				return out;
 			} else {
 				break;
 			}
 		}
-		return out;
+		return this.input.slice(start, this.pos);
 	}
 
 	private readString(quote: string): string {
@@ -228,8 +249,8 @@ class SelectorParser {
 			let raw = '';
 			while (
 				this.pos < this.len &&
-				!isWhitespace(this.input[this.pos]) &&
-				this.input[this.pos] !== ']'
+				!isWhitespaceCode(this.input.charCodeAt(this.pos)) &&
+				this.input.charCodeAt(this.pos) !== 93
 			) {
 				if (this.input[this.pos] === '\\' && this.pos + 1 < this.len) {
 					this.pos++;
@@ -335,11 +356,12 @@ class SelectorParser {
 
 		let matchedAny = false;
 
-		if (this.peek() === '*') {
+		const firstCode = this.peekCode();
+		if (firstCode === 42) {
 			compound.universal = true;
 			this.pos++;
 			matchedAny = true;
-		} else if (isIdentStart(this.peek()) || this.peek() === '\\') {
+		} else if (isIdentStartCode(firstCode) || firstCode === 92) {
 			compound.tag = this.readIdent().toLowerCase();
 			matchedAny = true;
 		}
@@ -439,11 +461,11 @@ class SelectorParser {
 }
 
 export function parseNthExpr(raw: string): NthExpr {
-	const s = raw.replace(/\s+/g, '').toLowerCase();
+	const s = raw.replace(WS_GLOBAL_RE, '').toLowerCase();
 	if (s === 'odd') return { a: 2, b: 1 };
 	if (s === 'even') return { a: 2, b: 0 };
 
-	const match = /^([+-]?\d+)?n([+-]\d+)?$/.exec(s);
+	const match = NTH_AN_B_RE.exec(s);
 	if (match) {
 		let a: number;
 		if (match[1] === undefined) {
@@ -458,19 +480,19 @@ export function parseNthExpr(raw: string): NthExpr {
 	if (s.startsWith('-n')) {
 		const rest = s.slice(2);
 		if (!rest) return { a: -1, b: 0 };
-		if (/^[+-]\d+$/.test(rest)) {
+		if (NTH_OFFSET_RE.test(rest)) {
 			return { a: -1, b: Number.parseInt(rest, 10) };
 		}
 	}
 	if (s.startsWith('+n')) {
 		const rest = s.slice(2);
 		if (!rest) return { a: 1, b: 0 };
-		if (/^[+-]\d+$/.test(rest)) {
+		if (NTH_OFFSET_RE.test(rest)) {
 			return { a: 1, b: Number.parseInt(rest, 10) };
 		}
 	}
 
-	if (/^[+-]?\d+$/.test(s)) {
+	if (NTH_INT_RE.test(s)) {
 		return { a: 0, b: Number.parseInt(s, 10) };
 	}
 
@@ -570,11 +592,33 @@ export function computeSpecificity(selector: string): Specificity {
 	return maxSpecificity(parseSelectorList(selector));
 }
 
-function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
-	if (!el.hasAttribute(attr.name)) return false;
-	if (attr.operator === null) return true;
+function hasWhitespaceToken(haystack: string, needle: string): boolean {
+	const needleLen = needle.length;
+	const hayLen = haystack.length;
+	if (needleLen === 0 || needleLen > hayLen) return false;
+	let pos = 0;
+	while (pos <= hayLen - needleLen) {
+		const idx = haystack.indexOf(needle, pos);
+		if (idx < 0) return false;
+		const beforeOk =
+			idx === 0 || isWhitespaceCode(haystack.charCodeAt(idx - 1));
+		const afterIdx = idx + needleLen;
+		const afterOk =
+			afterIdx === hayLen || isWhitespaceCode(haystack.charCodeAt(afterIdx));
+		if (beforeOk && afterOk) return true;
+		pos = idx + 1;
+	}
+	return false;
+}
 
-	let actual = el.getAttribute(attr.name) ?? '';
+function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
+	if (attr.operator === null) {
+		return el.hasAttribute(attr.name);
+	}
+	const raw = el.getAttribute(attr.name);
+	if (raw === null) return false;
+
+	let actual = raw;
 	let expected = attr.value ?? '';
 	if (attr.caseInsensitive) {
 		actual = actual.toLowerCase();
@@ -585,9 +629,8 @@ function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
 		case '=':
 			return actual === expected;
 		case '~=': {
-			if (!expected || /\s/.test(expected)) return false;
-			const parts = actual.trim().split(/\s+/);
-			return parts.includes(expected);
+			if (!expected || HAS_WS_RE.test(expected)) return false;
+			return hasWhitespaceToken(actual, expected);
 		}
 		case '|=':
 			return actual === expected || actual.startsWith(`${expected}-`);
@@ -600,7 +643,126 @@ function matchAttr(el: SelectorElement, attr: AttrSelector): boolean {
 	}
 }
 
+interface ParentNodeLike {
+	readonly nodeType: number;
+	readonly childNodes?: readonly { readonly nodeType: number }[];
+}
+
+interface ParentSiblingCache {
+	childCount: number;
+	firstChild: object | undefined;
+	lastChild: object | undefined;
+	totalElements: number;
+	indexMap: Map<SelectorElement, number>;
+	rawIndices: number[];
+	firstOfType: Map<string, SelectorElement> | null;
+	lastOfType: Map<string, SelectorElement> | null;
+}
+
+const SIBLING_CACHE_THRESHOLD = 16;
+let siblingCacheMap: WeakMap<object, ParentSiblingCache> | null = null;
+let lastSiblingParent: object | null = null;
+let lastSiblingCache: ParentSiblingCache | null = null;
+let siblingCacheClearScheduled = false;
+
+function scheduleSiblingCacheClear(): void {
+	if (siblingCacheClearScheduled) return;
+	siblingCacheClearScheduled = true;
+	queueMicrotask(() => {
+		siblingCacheClearScheduled = false;
+		lastSiblingParent = null;
+		lastSiblingCache = null;
+		siblingCacheMap = null;
+	});
+}
+
+function buildParentSiblingCache(
+	childNodes: readonly { readonly nodeType: number }[],
+): ParentSiblingCache {
+	const indexMap = new Map<SelectorElement, number>();
+	const rawIndices: number[] = [];
+	const len = childNodes.length;
+	let elemIdx = 0;
+	for (let i = 0; i < len; i++) {
+		const child = childNodes[i];
+		if (child.nodeType === 1) {
+			elemIdx++;
+			indexMap.set(child as unknown as SelectorElement, elemIdx);
+			rawIndices.push(i);
+		}
+	}
+	return {
+		childCount: len,
+		firstChild: len > 0 ? childNodes[0] : undefined,
+		lastChild: len > 0 ? childNodes[len - 1] : undefined,
+		totalElements: elemIdx,
+		indexMap,
+		rawIndices,
+		firstOfType: null,
+		lastOfType: null,
+	};
+}
+
+function getParentSiblingCache(el: SelectorElement): ParentSiblingCache | null {
+	const parent = el.parentNode as ParentNodeLike | null;
+	if (!parent) return null;
+	const childNodes = parent.childNodes;
+	if (!childNodes || childNodes.length <= SIBLING_CACHE_THRESHOLD) return null;
+
+	const len = childNodes.length;
+	let cache =
+		lastSiblingParent === parent
+			? lastSiblingCache
+			: (siblingCacheMap?.get(parent) ?? null);
+
+	if (cache) {
+		if (
+			cache.childCount === len &&
+			cache.firstChild === childNodes[0] &&
+			cache.lastChild === childNodes[len - 1]
+		) {
+			const idx = cache.indexMap.get(el);
+			if (idx !== undefined && childNodes[cache.rawIndices[idx - 1]] === el) {
+				lastSiblingParent = parent;
+				lastSiblingCache = cache;
+				return cache;
+			}
+		}
+	}
+
+	cache = buildParentSiblingCache(childNodes);
+	if (!siblingCacheMap) siblingCacheMap = new WeakMap();
+	siblingCacheMap.set(parent, cache);
+	lastSiblingParent = parent;
+	lastSiblingCache = cache;
+	scheduleSiblingCacheClear();
+	return cache;
+}
+
+function ensureTypeMaps(
+	cache: ParentSiblingCache,
+	childNodes: readonly { readonly nodeType: number }[],
+): void {
+	if (cache.firstOfType !== null) return;
+	const firstOfType = new Map<string, SelectorElement>();
+	const lastOfType = new Map<string, SelectorElement>();
+	const rawIndices = cache.rawIndices;
+	for (let i = 0; i < rawIndices.length; i++) {
+		const child = childNodes[rawIndices[i]] as unknown as SelectorElement;
+		const tag = child.localName;
+		if (!firstOfType.has(tag)) firstOfType.set(tag, child);
+		lastOfType.set(tag, child);
+	}
+	cache.firstOfType = firstOfType;
+	cache.lastOfType = lastOfType;
+}
+
 function elementIndexFromStart(el: SelectorElement): number {
+	const cache = getParentSiblingCache(el);
+	if (cache) {
+		const idx = cache.indexMap.get(el);
+		if (idx !== undefined) return idx;
+	}
 	let idx = 1;
 	let prev = el.previousElementSibling;
 	while (prev) {
@@ -611,6 +773,11 @@ function elementIndexFromStart(el: SelectorElement): number {
 }
 
 function elementIndexFromEnd(el: SelectorElement): number {
+	const cache = getParentSiblingCache(el);
+	if (cache) {
+		const idx = cache.indexMap.get(el);
+		if (idx !== undefined) return cache.totalElements - idx + 1;
+	}
 	let idx = 1;
 	let next = el.nextElementSibling;
 	while (next) {
@@ -621,7 +788,9 @@ function elementIndexFromEnd(el: SelectorElement): number {
 }
 
 function isEmptyElement(el: SelectorElement): boolean {
-	for (const child of el.childNodes) {
+	const children = el.childNodes;
+	for (let i = 0; i < children.length; i++) {
+		const child = children[i];
 		if (child.nodeType === 1) return false;
 		if (child.nodeType === 3 && (child.data?.length ?? 0) > 0) return false;
 	}
@@ -643,6 +812,14 @@ function matchPseudo(el: SelectorElement, pseudo: PseudoSelector): boolean {
 		case 'first-of-type': {
 			if (el.parentNode === null) return false;
 			let prev = el.previousElementSibling;
+			if (prev === null) return true;
+			if (prev.localName === el.localName) return false;
+			const cache = getParentSiblingCache(el);
+			if (cache) {
+				ensureTypeMaps(cache, (el.parentNode as ParentNodeLike).childNodes!);
+				return cache.firstOfType!.get(el.localName) === el;
+			}
+			prev = prev.previousElementSibling;
 			while (prev) {
 				if (prev.localName === el.localName) return false;
 				prev = prev.previousElementSibling;
@@ -652,6 +829,14 @@ function matchPseudo(el: SelectorElement, pseudo: PseudoSelector): boolean {
 		case 'last-of-type': {
 			if (el.parentNode === null) return false;
 			let next = el.nextElementSibling;
+			if (next === null) return true;
+			if (next.localName === el.localName) return false;
+			const cache = getParentSiblingCache(el);
+			if (cache) {
+				ensureTypeMaps(cache, (el.parentNode as ParentNodeLike).childNodes!);
+				return cache.lastOfType!.get(el.localName) === el;
+			}
+			next = next.nextElementSibling;
 			while (next) {
 				if (next.localName === el.localName) return false;
 				next = next.nextElementSibling;
@@ -660,6 +845,14 @@ function matchPseudo(el: SelectorElement, pseudo: PseudoSelector): boolean {
 		}
 		case 'only-of-type': {
 			if (el.parentNode === null) return false;
+			const cache = getParentSiblingCache(el);
+			if (cache) {
+				ensureTypeMaps(cache, (el.parentNode as ParentNodeLike).childNodes!);
+				return (
+					cache.firstOfType!.get(el.localName) === el &&
+					cache.lastOfType!.get(el.localName) === el
+				);
+			}
 			let prev = el.previousElementSibling;
 			while (prev) {
 				if (prev.localName === el.localName) return false;
@@ -705,17 +898,38 @@ export function matchCompound(
 	if (compound.tag !== null && el.localName !== compound.tag) {
 		return false;
 	}
-	for (let i = 0; i < compound.ids.length; i++) {
-		if (el.id !== compound.ids[i]) return false;
+	const ids = compound.ids;
+	const idLen = ids.length;
+	if (idLen === 1) {
+		if (el.id !== ids[0]) return false;
+	} else if (idLen > 1) {
+		const elId = el.id;
+		for (let i = 0; i < idLen; i++) {
+			if (elId !== ids[i]) return false;
+		}
 	}
-	for (let i = 0; i < compound.classes.length; i++) {
-		if (!el.hasClass(compound.classes[i])) return false;
+	const classes = compound.classes;
+	const clsLen = classes.length;
+	if (clsLen === 1) {
+		if (!el.hasClass(classes[0])) return false;
+	} else if (clsLen > 1) {
+		for (let i = 0; i < clsLen; i++) {
+			if (!el.hasClass(classes[i])) return false;
+		}
 	}
-	for (let i = 0; i < compound.attrs.length; i++) {
-		if (!matchAttr(el, compound.attrs[i])) return false;
+	const attrs = compound.attrs;
+	const attrLen = attrs.length;
+	if (attrLen > 0) {
+		for (let i = 0; i < attrLen; i++) {
+			if (!matchAttr(el, attrs[i])) return false;
+		}
 	}
-	for (let i = 0; i < compound.pseudos.length; i++) {
-		if (!matchPseudo(el, compound.pseudos[i])) return false;
+	const pseudos = compound.pseudos;
+	const pseudoLen = pseudos.length;
+	if (pseudoLen > 0) {
+		for (let i = 0; i < pseudoLen; i++) {
+			if (!matchPseudo(el, pseudos[i])) return false;
+		}
 	}
 	return true;
 }
@@ -806,18 +1020,105 @@ export function matchesComplex(
 	el: SelectorElement,
 	selector: ComplexSelector,
 ): boolean {
+	const compounds = selector.compounds;
+	if (!matchCompound(el, compounds[0])) {
+		return false;
+	}
+	const len = compounds.length;
+	if (len === 1) {
+		return true;
+	}
+	const combinators = selector.combinators;
+	if (len === 2) {
+		const target = compounds[1];
+		switch (combinators[0]) {
+			case '>': {
+				const parent = el.parentElement;
+				return parent !== null && matchCompound(parent, target);
+			}
+			case ' ': {
+				let ancestor = el.parentElement;
+				while (ancestor) {
+					if (matchCompound(ancestor, target)) return true;
+					ancestor = ancestor.parentElement;
+				}
+				return false;
+			}
+			case '+': {
+				const prev = el.previousElementSibling;
+				return prev !== null && matchCompound(prev, target);
+			}
+			case '~': {
+				let prev = el.previousElementSibling;
+				while (prev) {
+					if (matchCompound(prev, target)) return true;
+					prev = prev.previousElementSibling;
+				}
+				return false;
+			}
+		}
+	}
+
+	// Only selectors with >= 2 backtracking combinators (' ' or '~') can revisit
+	// the same (element, index) pair and require a memoization map.
+	let backtrackCount = 0;
+	for (let i = 0; i < combinators.length; i++) {
+		const c = combinators[i];
+		if (c === ' ' || c === '~') {
+			backtrackCount++;
+		}
+	}
+
+	if (backtrackCount === 0) {
+		let cur: SelectorElement | null = el;
+		for (let i = 0; i < combinators.length; i++) {
+			cur =
+				combinators[i] === '>' ? cur.parentElement : cur.previousElementSibling;
+			if (cur === null || !matchCompound(cur, compounds[i + 1])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	const failed =
-		selector.compounds.length > 2
-			? new Map<SelectorElement, Set<number>>()
-			: null;
-	return matchComplexFrom(el, selector, 0, failed);
+		backtrackCount >= 2 ? new Map<SelectorElement, Set<number>>() : null;
+	const firstComb = combinators[0];
+	switch (firstComb) {
+		case '>': {
+			const parent = el.parentElement;
+			return parent !== null && matchComplexFrom(parent, selector, 1, failed);
+		}
+		case ' ': {
+			let ancestor = el.parentElement;
+			while (ancestor) {
+				if (matchComplexFrom(ancestor, selector, 1, failed)) return true;
+				ancestor = ancestor.parentElement;
+			}
+			return false;
+		}
+		case '+': {
+			const prev = el.previousElementSibling;
+			return prev !== null && matchComplexFrom(prev, selector, 1, failed);
+		}
+		case '~': {
+			let prev = el.previousElementSibling;
+			while (prev) {
+				if (matchComplexFrom(prev, selector, 1, failed)) return true;
+				prev = prev.previousElementSibling;
+			}
+			return false;
+		}
+	}
 }
 
 export function matchesParsedList(
 	el: SelectorElement,
 	selectors: ComplexSelector[],
 ): boolean {
-	for (let i = 0; i < selectors.length; i++) {
+	const len = selectors.length;
+	if (len === 1) return matchesComplex(el, selectors[0]);
+	for (let i = 0; i < len; i++) {
 		if (matchesComplex(el, selectors[i])) return true;
 	}
 	return false;

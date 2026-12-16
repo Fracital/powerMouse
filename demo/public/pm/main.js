@@ -236,9 +236,17 @@ const JUST_CALL = DIALING_WANTED && !DIAL_FALLBACK;
 // what the browser has for a dialed frame is its call page's URL alone:
 // the server's neutral scope for the mode and its call page's name
 // (STOMP_DIAL_DIRECTORY), unless the host named a call page itself
+const ENGINE_PARAM = new URLSearchParams(location.search).get('engine');
+const isShadowEngine = () =>
+	ENGINE_PARAM === 'shadow' ||
+	(ENGINE_PARAM !== 'iframe' &&
+		(CFG.renderMode === 'shadow' || controller?.renderMode === 'shadow'));
 const DIAL = JUST_CALL && CFG.dial ? CFG.dial : null;
 if (DIAL && !ASSETS.callPage) ASSETS.callPage = DIAL.page;
-let ISOLATED = !JUST_CALL && REMOTE_ISOLATION;
+let ISOLATED =
+	!JUST_CALL &&
+	REMOTE_ISOLATION &&
+	!(ENGINE_PARAM === 'shadow' && !('proxyOrigin' in CFG));
 // The Tor choice is for STomp's proxied traffic, not the host page. A
 // separate Wisp relay must route TCP through Tor; with no relay, a saved Tor
 // choice is an error rather than a silent direct connection. Tor mode is a
@@ -445,6 +453,14 @@ const transportDebugOn = () => {
 		return localStorage.getItem('stomp:debug-transport') === '1';
 	} catch {
 		return false;
+	}
+};
+window.__pmAdsOpenUrl = (url, opts) => {
+	if (url) {
+		void navigate(url, {
+			newTab: true,
+			fromAd: Boolean(opts && opts.fromAd),
+		});
 	}
 };
 // how many threads the transport's TLS runs on (TransportDescriptor.shards):
@@ -1960,6 +1976,7 @@ const controllerCallbacks = {
 	// and a callback to persist each change back to it
 	shields: initialShields(),
 	onShieldsChange: persistShields,
+	onAdSlot: (slot, frame) => window.__pmAds?.handleAdSlot?.(slot, frame),
 	// a site asks for a permission another site was given (the browser's own
 	// prompt asked for the first)
 	onPermissionRequest: askPermission,
@@ -2103,6 +2120,13 @@ async function startController(name) {
 			// dialing's call page and calls exist for this
 			// controller only (justCallStomp)
 			...(JUST_CALL && { dialing: true }),
+			...(ENGINE_PARAM === 'shadow'
+				? { renderMode: 'shadow' }
+				: ENGINE_PARAM === 'iframe'
+					? { renderMode: 'iframe' }
+					: CFG.renderMode
+						? { renderMode: CFG.renderMode }
+						: {}),
 			// ?carrierhost=0: this visit's transport opens its own carrier
 			...(new URLSearchParams(location.search).get('carrierhost') === '0' && {
 				carrierHost: false,
@@ -2128,6 +2152,7 @@ async function startController(name) {
 	setStatus('Waiting for the service worker…');
 	await controller.wait();
 	flushWispAssets();
+	window.__pmAds?.onControllerReady?.(controller);
 }
 
 async function boot() {
@@ -2208,6 +2233,7 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 		// can cross between normal and Tor profiles, then reopen the saved
 		// tabs on the new controller once it is ready.
 		for (const tab of [...tabs]) {
+			tab.frame?.dispose?.();
 			tab.frame?.element?.remove?.();
 			tab.element?.remove?.();
 		}
@@ -2381,37 +2407,234 @@ async function switchTransport(name) {
 
 // ---- tabs -----------------------------------------------------------------
 
+function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
+	let currentUrl = '';
+	let currentTitle = '';
+	let loading = false;
+	let disposed = false;
+	let navSeq = 0;
+	const historyEntries = [];
+	let historyIndex = -1;
+	const events = new EventTarget();
+
+	const adapter = {
+		shadow: null,
+		element,
+		get url() {
+			return (
+				currentUrl ||
+				(adapter.shadow?.url && adapter.shadow.url !== 'about:blank'
+					? adapter.shadow.url
+					: null)
+			);
+		},
+		get title() {
+			return currentTitle;
+		},
+		get canGoBack() {
+			return historyIndex > 0;
+		},
+		get canGoForward() {
+			return historyIndex >= 0 && historyIndex < historyEntries.length - 1;
+		},
+		get lastNavigate() {
+			return {
+				url: this.url,
+				title: currentTitle,
+				canGoBack: this.canGoBack,
+				canGoForward: this.canGoForward,
+				icon: null,
+			};
+		},
+		addEventListener: (type, fn, opts) =>
+			events.addEventListener(type, fn, opts),
+		removeEventListener: (type, fn, opts) =>
+			events.removeEventListener(type, fn, opts),
+		dispatchEvent: (ev) => events.dispatchEvent(ev),
+		async go(
+			url,
+			{ replace = false, pushHistory = true, userInitiated = false } = {},
+		) {
+			if (disposed) return;
+			const target = normalizeUrl(url);
+			const seq = ++navSeq;
+			if (pushHistory) {
+				if (replace && historyIndex >= 0) {
+					historyEntries[historyIndex] = target;
+				} else if (historyEntries[historyIndex] !== target) {
+					historyEntries.length = historyIndex + 1;
+					historyEntries.push(target);
+					historyIndex = historyEntries.length - 1;
+				}
+			}
+			currentUrl = target;
+			loading = true;
+			const tab = getTab();
+			if (tab) {
+				tab.url = target;
+				setLoading(tab, true);
+			}
+			await adapter.shadow.navigate(
+				target,
+				userInitiated ? { userInitiated: true } : undefined,
+			);
+			if (disposed || seq !== navSeq) return;
+			currentUrl =
+				adapter.shadow.url && adapter.shadow.url !== 'about:blank'
+					? adapter.shadow.url
+					: target;
+			try {
+				const docTitle = await adapter.shadow.eval('document.title');
+				if (typeof docTitle === 'string' && docTitle.trim()) {
+					currentTitle = docTitle.trim();
+				}
+			} catch {
+				// keep existing title if worker eval fails
+			}
+			if (disposed || seq !== navSeq) return;
+			loading = false;
+			if (tab) tab.title = currentTitle;
+			controllerCallbacks.onNavigate(
+				{
+					url: currentUrl,
+					title: currentTitle,
+					canGoBack: this.canGoBack,
+					canGoForward: this.canGoForward,
+					icon: null,
+					onionLocation: null,
+				},
+				adapter,
+			);
+			element.dispatchEvent(new Event('load'));
+		},
+		async back() {
+			if (historyIndex <= 0) return false;
+			historyIndex -= 1;
+			await this.go(historyEntries[historyIndex], { pushHistory: false });
+			return true;
+		},
+		async forward() {
+			if (historyIndex >= historyEntries.length - 1) return false;
+			historyIndex += 1;
+			await this.go(historyEntries[historyIndex], { pushHistory: false });
+			return true;
+		},
+		async reload() {
+			const target = currentUrl || getTab()?.url;
+			if (!target) return false;
+			await this.go(target, { pushHistory: false });
+			return true;
+		},
+		async stop() {
+			navSeq += 1;
+			loading = false;
+		},
+		dispose() {
+			if (disposed) return;
+			disposed = true;
+			navSeq += 1;
+			adapter.shadow?.dispose?.();
+		},
+	};
+
+	adapter.shadow = controller.createShadowFrame(element, {
+		...(transparent && { transparent: true }),
+		onNavigate: (navUrl) => {
+			const tab = getTab();
+			if (tab && navUrl) void navigate(navUrl, { tab });
+		},
+		onOpen: (req) => {
+			if (req?.url) {
+				void navigate(req.url, {
+					newTab: true,
+					...(transparent && { fromAd: true }),
+				});
+			}
+		},
+		onTitleChange: (title) => {
+			currentTitle = String(title || '');
+			const tab = getTab();
+			if (tab) {
+				tab.title = currentTitle;
+				if (tab === activeTab) syncOmnibox();
+				syncCardBar(tab);
+			}
+		},
+		onUrlChange: (url) => {
+			if (!url) return;
+			currentUrl = String(url);
+			const tab = getTab();
+			if (tab) {
+				tab.url = currentUrl;
+				tab.reported = currentUrl;
+				if (tab === activeTab) syncOmnibox();
+				syncCardBar(tab);
+			}
+		},
+		onLoadStateChange: (isLoading) => {
+			loading = Boolean(isLoading);
+			const tab = getTab();
+			if (tab) setLoading(tab, loading);
+		},
+		onAdSlot: (slot) => {
+			window.__pmAds?.handleAdSlot?.(slot, adapter);
+		},
+		onError: (err) => {
+			const tab = getTab();
+			if (tab === activeTab && err?.message)
+				setStatus(`Error: ${err.message}`, true);
+		},
+	});
+	return adapter;
+}
+
 /**
  * a new tab, at `at` among the tabs (the end by default); `id` names a tab
  * kept from before this page was loaded (restoreTabs)
  */
-function createTab(id = 0, at = tabs.length) {
-	const element = document.createElement('iframe');
+function createTab(id = 0, at = tabs.length, { fromAd = false } = {}) {
+	const useShadow =
+		isShadowEngine() && typeof controller?.createShadowFrame === 'function';
+	const element = document.createElement(useShadow ? 'div' : 'iframe');
 	element.className = 'frame hidden';
-	// The protected host's VM must leave this frame's native realm to STomp.
-	element.setAttribute('data-native-realm', '');
+	if (useShadow) {
+		element.tabIndex = -1;
+		element.setAttribute('data-render-engine', 'shadow');
+	} else {
+		// The protected host's VM must leave this frame's native realm to STomp.
+		element.setAttribute('data-native-realm', '');
+		element.title = 'Proxied page';
+		element.allow = FRAME_ALLOW;
+	}
 	element.inert = true; // in the background until activateTab shows it
-	element.title = 'Proxied page';
-	element.allow = FRAME_ALLOW;
 	framesContainer.append(element);
 	// until its first document comes the frame shows its initial
 	// about:blank, of this page's origin, where no hook runs: a key pressed
 	// there is this page's (Ctrl+R would reload it, every tab with it)
-	element.contentWindow?.addEventListener('keydown', onBrowserKey, true);
-	const frame = OFFLINE
-		? OFFLINE.createFrame(controller, element, controllerCallbacks, JUST_CALL)
-		: controller.createFrame(element);
+	if (useShadow) {
+		element.addEventListener('keydown', onBrowserKey, true);
+	} else {
+		element.contentWindow?.addEventListener('keydown', onBrowserKey, true);
+	}
+	let tab = null;
+	const frame = useShadow
+		? createShadowTabFrame(element, () => tab, { transparent: fromAd })
+		: OFFLINE
+			? OFFLINE.createFrame(controller, element, controllerCallbacks, JUST_CALL)
+			: controller.createFrame(element);
 	// Each tab keeps a list of the pages it reached, for browsers without the
 	// Navigation API. Where the frame can tell (frame.canGoBack) it is the
 	// authority: the list over-counts when a site redirects or replaces its
 	// URL, and a history.back() past the frame's first entry walks the shared
 	// session history, which backs the whole demo page out of the site.
-	const tab = {
+	tab = {
 		frame,
+		...(useShadow && { shadow: frame.shadow }),
 		element,
 		// the tab's id in this browser tab's session (the top URL's tokens)
 		sid: id || ++session.tab,
 		url: '',
+		title: '',
 		history: [],
 		index: -1,
 		traversal: null, // { from, target } while a Back/Forward step is in flight
@@ -2457,7 +2680,7 @@ function createTab(id = 0, at = tabs.length) {
 		setLoading(tab, false);
 		if (tab === activeTab) setStatus('Ready');
 	});
-	if (JUST_CALL) {
+	if (JUST_CALL && !useShadow) {
 		// each document gets a frame of its own in the tab's element's place
 		frame.addEventListener('element', ({ detail }) => {
 			tab.element = detail;
@@ -2618,12 +2841,13 @@ function useTab(tab) {
 	keepTabs();
 	// the tab chrome.tabs.query({ active: true }) answers, and whose badges
 	// the extensions' buttons show
-	if (controller) controller.activeTab = tab.frame;
+	if (controller) controller.activeTab = tab.shadow ? null : tab.frame;
 	syncExtensions();
 }
 
 function activateTab(tab) {
 	useTab(tab);
+	window.__pmAds?.setActiveFrame?.(tab.frame);
 	// vibeOS's windows show the tabs: none is hidden, the view stays
 	if (vibeShown()) return;
 	for (const other of tabs) {
@@ -2703,6 +2927,8 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 	}
 	forgetSiteOnClose(tab);
 	tabs.splice(index, 1);
+	window.__pmAds?.clearFrameSlots?.(tab.frame);
+	tab.frame?.dispose?.();
 	tab.element.remove();
 	labelFor.get(tab)?.remove();
 	labelFor.delete(tab);
@@ -3483,7 +3709,16 @@ document.addEventListener('auxclick', proxyLink);
 /** a page was asked for before the controller was up (navigate) */
 let pressedEarly = false;
 
-async function navigate(input, { newTab = false, at, tab: into = null } = {}) {
+async function navigate(
+	input,
+	{
+		newTab = false,
+		at,
+		tab: into = null,
+		fromAd = false,
+		userInitiated = false,
+	} = {},
+) {
 	const typed = input.trim();
 	// an extension's page, as the bar shows it (chrome-extension://<id>/...)
 	// or as its extension serves it, opens as that page: no search for it
@@ -3514,12 +3749,15 @@ async function navigate(input, { newTab = false, at, tab: into = null } = {}) {
 		// vibeOS's window of the tab shows it: the view stays as it is
 		await booted.catch(() => {});
 		if (!controller) return;
-		if (!into) into = newTab || !activeTab ? createTab(0, at) : activeTab;
+		if (!into) {
+			into = newTab || !activeTab ? createTab(0, at, { fromAd }) : activeTab;
+		}
 	} else {
 		if (document.body.classList.contains('recents')) teardownRecents();
 		if (into) activateTab(into);
-		else if (newTab || !activeTab) activateTab(createTab(0, at));
-		else showBrowser();
+		else if (newTab || !activeTab) {
+			activateTab(createTab(0, at, { fromAd }));
+		} else showBrowser();
 	}
 	const tab = into ?? activeTab;
 	// the page the tab is on: what the bar shows once this navigation is
@@ -3542,6 +3780,7 @@ async function navigate(input, { newTab = false, at, tab: into = null } = {}) {
 	}
 	// a fresh navigation: the blocked count starts over for this tab's page
 	blockedCounts.set(tab.frame, 0);
+	window.__pmAds?.clearFrameSlots?.(tab.frame);
 	if (tab === activeTab) omni.url.value = barUrl(url);
 	syncToolbar();
 	syncCardBar(tab);
@@ -3551,7 +3790,10 @@ async function navigate(input, { newTab = false, at, tab: into = null } = {}) {
 	focusFrame(tab);
 	setStatus('Loading…');
 	try {
-		await tab.frame.go(url);
+		await tab.frame.go(
+			url,
+			userInitiated ? { userInitiated: true } : undefined,
+		);
 		void writeAddress(tab);
 		settleGoing(tab);
 		// the frame answered without moving (the leaving document reported, or
@@ -3962,17 +4204,18 @@ function restoreTabs(token, record) {
 	if (!kept.some((tab) => tab.id === record.tab))
 		kept.push({ id: record.tab, url: record.url });
 	let shown = null;
-	if (JUST_CALL) stepping = token; // the kept tabs show their entries first
+	const shadowMode = isShadowEngine();
+	if (JUST_CALL && !shadowMode) stepping = token; // the kept tabs show their entries first
 	for (const { id, url } of kept) {
 		const tab = createTab(id);
 		if (id === record.tab) shown = tab;
-		else if (!JUST_CALL && url) {
+		else if ((!JUST_CALL || shadowMode) && url) {
 			tab.url = url;
 			tab.frame.go(url).catch(() => {});
 		}
 	}
 	activateTab(shown);
-	if (!JUST_CALL) return void navigate(record.url);
+	if (!JUST_CALL || shadowMode) return void navigate(record.url);
 	shown.calling
 		.then(async (called) => {
 			const index = called.entries.findIndex(
@@ -4311,13 +4554,13 @@ loadOmnibox()
 mainForm.addEventListener('submit', (event) => {
 	event.preventDefault();
 	// the landing page acts as the new-tab page
-	navigate(mainForm.url.value, { newTab: true });
+	navigate(mainForm.url.value, { newTab: true, userInitiated: true });
 	mainForm.url.value = '';
 });
 
 omni.addEventListener('submit', (event) => {
 	event.preventDefault();
-	navigate(omni.url.value);
+	navigate(omni.url.value, { userInitiated: true });
 });
 
 // bottom navigation bar: back, home, recents (tab manager)

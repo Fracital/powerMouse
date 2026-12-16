@@ -55,9 +55,33 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 	};
 	const innerWidth = accessor('innerWidth')?.[1].get;
 	const innerHeight = accessor('innerHeight')?.[1].get;
+	const screenGet = accessor('screen')?.[1].get;
+	const screenProto = global.Screen?.prototype as object | undefined;
+	const availWidthGet = screenProto
+		? Reflect.getOwnPropertyDescriptor(screenProto, 'availWidth')?.get
+		: undefined;
+	const availHeightGet = screenProto
+		? Reflect.getOwnPropertyDescriptor(screenProto, 'availHeight')?.get
+		: undefined;
 	const found = MEMBERS.map(accessor);
 	const natives = found.map((entry) => entry?.[1].get);
 	if (!innerWidth || !innerHeight || !natives[0] || !natives[1]) return;
+
+	const readAvail = (axis: number): number | undefined => {
+		try {
+			const scr = screenGet
+				? (Reflect.apply(screenGet, global, []) as object | undefined)
+				: (global.screen as object | undefined);
+			if (!scr) return undefined;
+			const getter = axis === 0 ? availWidthGet : availHeightGet;
+			const val = getter
+				? Reflect.apply(getter, scr, [])
+				: Reflect.get(scr, axis === 0 ? 'availWidth' : 'availHeight');
+			return typeof val === 'number' && isFinite(val) ? val : undefined;
+		} catch {
+			return undefined;
+		}
+	};
 
 	/** the geometry `window` keeps for this document, when it is a window that may */
 	const keptBy = (window: object) => {
@@ -177,7 +201,28 @@ export function hostGeometry(client: DocumentClient, proxyModule: ProxyModule) {
 		let member = 0;
 		while (member < natives.length && natives[member] !== target) member++;
 		if (member === natives.length) return native;
-		return member < 2 ? geometry[member] : native + geometry[2 + (member % 2)];
+		if (member < 2) {
+			let val = geometry[member];
+			const avail = readAvail(member);
+			if (typeof avail === 'number' && avail > 0 && val > avail) {
+				const innerDim = Number(
+					Reflect.apply(member === 0 ? innerWidth : innerHeight, global, []),
+				);
+				val = isFinite(innerDim) ? Math.max(innerDim, avail) : avail;
+			}
+			return val;
+		}
+		const axis = member % 2;
+		if (native === 0) {
+			const avail = readAvail(axis);
+			const innerDim = Number(
+				Reflect.apply(axis === 0 ? innerWidth : innerHeight, global, []),
+			);
+			if (typeof avail === 'number' && avail > 0 && avail === innerDim) {
+				return 0;
+			}
+		}
+		return native + geometry[2 + axis];
 	};
 	found.forEach((entry, member) => {
 		if (!entry?.[1].get) return;

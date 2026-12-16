@@ -69,11 +69,18 @@ interface View {
 	turn: string;
 	/** The last synchronous write this view applied from the worker's answer. */
 	receipt: string | undefined;
+	/** Cached serialized document.cookie string for this view's URL and partition. */
+	cached?: string;
+	/** Earliest expiry timestamp among non-expired cookies in `known` (Infinity if none). */
+	nextExpiry?: number;
 }
 const views = new LazyMap<string, View>();
 /** this realm leaves the stamps' lists (stampHolders): its views read again */
 const dropViews = () => {
-	for (const view of views.values()) view.fresh = false;
+	for (const view of views.values()) {
+		view.fresh = false;
+		view.cached = undefined;
+	}
 };
 const nativeAddListener = EventTarget.prototype.addEventListener;
 // a window's parent as the browser has it (a window's own accessor answers
@@ -99,9 +106,20 @@ interface Unsettled {
 export class CookiesModule extends Module<DocumentClient> {
 	private cookieDescriptor: PropertyDescriptor;
 	#defaultView?: () => Window | null;
+	#lastHref = '';
+	#lastPartition = '';
+	#lastView?: View;
 	/** what this document knows of the jar, shared with its kind (`views`) */
 	get #view(): View {
-		const key = `${this.client.url}\n${this.#partitionKey}`;
+		const href = this.client.url.toString();
+		const partition = this.client.partition;
+		if (
+			this.#lastView &&
+			this.#lastHref === href &&
+			this.#lastPartition === partition
+		)
+			return this.#lastView;
+		const key = `${href}\n${this.#partitionKey}`;
 		let view = views.get(key);
 		if (!view) {
 			// where the bridge cannot answer (Config syncFrozen), the cookies
@@ -121,11 +139,16 @@ export class CookiesModule extends Module<DocumentClient> {
 				}),
 			);
 		}
+		this.#lastHref = href;
+		this.#lastPartition = partition;
+		this.#lastView = view;
 		return view;
 	}
 	/** what this document knows of the jar (../syncRelay.ts), applied to in place */
 	get known(): JarCookie[] | null {
-		return this.#view.known;
+		const view = this.#view;
+		view.cached = undefined;
+		return view.known;
 	}
 	#refreshing = false;
 	/** where the bridge cannot answer: the jar, read asynchronously */
@@ -140,7 +163,13 @@ export class CookiesModule extends Module<DocumentClient> {
 			.then((known) => {
 				// a write since may be missing: the next read asks again
 				if (seq === this.#seq)
-					Object.assign(view, { known, fresh: true, version, turn });
+					Object.assign(view, {
+						known,
+						fresh: true,
+						version,
+						turn,
+						cached: undefined,
+					});
 			})
 			.catch(() => {})
 			.finally(() => (this.#refreshing = false));
@@ -253,9 +282,18 @@ export class CookiesModule extends Module<DocumentClient> {
 	get crossSite(): boolean {
 		return this.#partitionKey !== undefined;
 	}
+	#lastVersionHost = '';
+	#lastVersionProfile = '';
+	#lastVersionKey = '';
 	/** the key other documents of this site bump when they write a cookie */
 	get #versionKey() {
-		return versionKeyOf(this.client.url.url.hostname, this.client.profile);
+		const host = this.client.url.url.hostname;
+		const profile = this.client.profile;
+		if (host === this.#lastVersionHost && profile === this.#lastVersionProfile)
+			return this.#lastVersionKey;
+		this.#lastVersionHost = host;
+		this.#lastVersionProfile = profile;
+		return (this.#lastVersionKey = versionKeyOf(host, profile));
 	}
 	#version(): string {
 		try {
@@ -284,7 +322,9 @@ export class CookiesModule extends Module<DocumentClient> {
 	}
 	/** the jar changed for this site: every document of it reads fresh */
 	#bump() {
-		this.#view.fresh = false;
+		const view = this.#view;
+		view.fresh = false;
+		view.cached = undefined;
 		this.#stamp();
 	}
 	/**
@@ -330,21 +370,36 @@ export class CookiesModule extends Module<DocumentClient> {
 		const current = view.fresh && this.#version() === view.version;
 		const version = this.#stamp();
 		if (current && version !== null) view.version = version;
-		else view.fresh = false;
+		else {
+			view.fresh = false;
+			view.cached = undefined;
+		}
 	}
 	/**
 	 * What document.cookie reads for `list` (which has this document's
 	 * unsettled writes applied already): the cookies for this document's URL
 	 */
-	#show(list: JarCookie[]): string {
+	#show(list: JarCookie[], view?: View): string {
 		const now = Date.now();
 		const url = this.client.url.url;
 		const context = this.#context;
-		const shown = list.filter(
-			(cookie) => !expired(cookie, now) && cookieMatches(cookie, url, context),
-		);
+		const shown: JarCookie[] = [];
+		let nextExpiry = Infinity;
+		for (let i = 0; i < list.length; i++) {
+			const cookie = list[i]!;
+			if (cookie.expires !== undefined) {
+				if (cookie.expires <= now) continue;
+				if (cookie.expires < nextExpiry) nextExpiry = cookie.expires;
+			}
+			if (cookieMatches(cookie, url, context)) shown.push(cookie);
+		}
 		shown.sort(compareCookies);
-		return new BrowserCookieArray(...shown).toString();
+		const out = new BrowserCookieArray(...shown).toString();
+		if (view) {
+			view.cached = out;
+			view.nextExpiry = nextExpiry;
+		}
+		return out;
 	}
 	/** a write the bridge cannot carry now: applied here, sent with fetch */
 	#later(value: string) {
@@ -357,8 +412,11 @@ export class CookiesModule extends Module<DocumentClient> {
 		for (const other of this.#inflight.values()) base = Math.min(base, other);
 		if (cookie) {
 			this.#unsettled.set(cookie.id, { cookie, seq });
-			const { known } = this.#view;
-			if (known) applyWrite(known, cookie, now);
+			const view = this.#view;
+			if (view.known) {
+				applyWrite(view.known, cookie, now);
+				view.cached = undefined;
+			}
 			this.#wrote(cookie.id, cookie, now);
 		}
 		// every other document of the site reads the jar, which waits for it
@@ -465,7 +523,9 @@ export class CookiesModule extends Module<DocumentClient> {
 	}
 	/** this document's next read goes to the jar */
 	invalidate() {
-		this.#view.fresh = false;
+		const view = this.#view;
+		view.fresh = false;
+		view.cached = undefined;
 	}
 	get pageCookies() {
 		const client = this.client;
@@ -479,8 +539,14 @@ export class CookiesModule extends Module<DocumentClient> {
 			view.fresh &&
 			version === view.version &&
 			turn === view.turn
-		)
-			return this.#show(view.known);
+		) {
+			if (
+				view.cached !== undefined &&
+				(view.nextExpiry === Infinity || Date.now() < view.nextExpiry!)
+			)
+				return view.cached;
+			return this.#show(view.known, view);
+		}
 
 		const syncModule = client.getModule(SyncModule)!;
 		client.cookieReads++;
@@ -495,13 +561,14 @@ export class CookiesModule extends Module<DocumentClient> {
 			this.#context,
 		);
 		if (answer) {
+			view.cached = undefined;
 			view.known = this.#withUnsettled(
 				(answer.value as FloatingCookie[]).filter((cookie) => !cookie.httpOnly),
 			);
 			view.fresh = keep;
 			view.version = version;
 			view.turn = turn;
-			return this.#show(view.known);
+			return this.#show(view.known, view);
 		}
 		// The bridge cannot ask now (the page's own beacons hold the quota),
 		// and a read never throws natively: what this document knew, with its
@@ -509,7 +576,15 @@ export class CookiesModule extends Module<DocumentClient> {
 		// or a response changed it in the meantime (read again where the
 		// bridge cannot answer at all)
 		if (client.syncFrozen) this.#refresh();
-		return this.#show(view.known ?? this.#withUnsettled([]));
+		if (view.known) {
+			if (
+				view.cached !== undefined &&
+				(view.nextExpiry === Infinity || Date.now() < view.nextExpiry!)
+			)
+				return view.cached;
+			return this.#show(view.known, view);
+		}
+		return this.#show(this.#withUnsettled([]));
 	}
 	/** `list` with the writes the jar may not have yet, in the order made */
 	#withUnsettled(list: JarCookie[]): JarCookie[] {
@@ -571,17 +646,25 @@ export class CookiesModule extends Module<DocumentClient> {
 				view.fresh &&
 				this.#version() === view.version
 			) {
-				for (const [id, stored] of outcomes) {
-					view.known = view.known.filter((cookie) => cookie.id !== id);
-					if (stored) view.known.push(stored);
+				if (outcomes.length) {
+					view.cached = undefined;
+					for (const [id, stored] of outcomes) {
+						for (let i = view.known.length - 1; i >= 0; i--) {
+							if (view.known[i]!.id === id) view.known.splice(i, 1);
+						}
+						if (stored) view.known.push(stored);
+					}
+					this.#restamp();
 				}
-				this.#restamp();
 				view.receipt = written?.receipt;
 			} else {
 				// kept for a read the bridge cannot make later
 				const now = Date.now();
 				const cookie = view.known && this.#parse(value, now);
-				if (cookie) applyWrite(view.known!, cookie, now);
+				if (cookie) {
+					applyWrite(view.known!, cookie, now);
+					view.cached = undefined;
+				}
 				this.#bump();
 			}
 			this.#changed();
@@ -611,7 +694,9 @@ export class CookiesModule extends Module<DocumentClient> {
 			(Reflect.apply(nativeParent, global, []) as unknown) === global
 		) {
 			const gone = () => {
-				this.#view.fresh = false;
+				const view = this.#view;
+				view.fresh = false;
+				view.cached = undefined;
 			};
 			// document.open() drops every listener on the window
 			const listen = () => {
@@ -645,8 +730,10 @@ export class CookiesModule extends Module<DocumentClient> {
 				// The writing document hears the worker too, after applying the
 				// outcome. Only that exact write leaves this view fresh.
 				const view = this.#view;
-				if (!view.receipt || change.receipt !== view.receipt)
+				if (!view.receipt || change.receipt !== view.receipt) {
 					view.fresh = false;
+					view.cached = undefined;
+				}
 				this.#changed();
 			}
 		});
