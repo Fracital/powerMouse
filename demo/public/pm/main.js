@@ -2580,9 +2580,9 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			window.__pmAds?.handleAdSlot?.(slot, adapter);
 		},
 		onError: (err) => {
-			const tab = getTab();
-			if (tab === activeTab && err?.message)
-				setStatus(`Error: ${err.message}`, true);
+			if (err?.message) {
+				console.warn('[shadow]', err.message);
+			}
 		},
 	});
 	return adapter;

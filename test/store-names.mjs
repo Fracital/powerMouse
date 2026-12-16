@@ -48,10 +48,15 @@ const EXCEPTIONS = [
 	// the extensions' channels are named by the scope or the address, whose
 	// worker is one profile's (createServer refuses another)
 	['src/controller/extensions.ts', 'new BroadcastChannel('],
+	['src/controller/site.ts', 'new BroadcastChannel('],
 	['src/server/extensions/registry.ts', 'new BroadcastChannel('],
 	['src/server/extensions/fetchEvents.ts', 'new BroadcastChannel(name)'],
 	['src/server/extensions/webRequest.ts', 'new BroadcastChannel(name)'],
 	['src/server/serviceWorker.ts', 'new BroadcastChannel('],
+	// RealmEnvironment routes guest compartment storage into its isolated
+	// virtual store (`env.*`), never touching host localStorage/sessionStorage
+	['src/realm/StompRealm.ts', 'env.localStorage.'],
+	['src/realm/StompRealm.ts', 'env.sessionStorage.'],
 	// the carrier host is a SharedWorker of the transport worker's script,
 	// whose URL names the profile (profileScriptURL)
 	['src/transport/carrierClient.ts', 'new SharedWorker(script'],

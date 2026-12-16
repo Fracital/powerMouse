@@ -77,6 +77,7 @@ import {
 	VirtualHTMLTextAreaElement,
 	VirtualHTMLVideoElement,
 	VirtualSVGElement,
+	type VirtualStyleSheet,
 } from './mdnHtmlElements';
 import type { LayoutGeometryCache } from './MutationRing';
 import {
@@ -1499,6 +1500,10 @@ class BridgeStyleSheet {
 		if (this === BridgeStyleSheet) {
 			return (
 				instance instanceof VirtualCSSStyleSheet ||
+				(instance !== null &&
+					typeof instance === 'object' &&
+					'cssRules' in instance &&
+					'ownerNode' in instance) ||
 				Function.prototype[Symbol.hasInstance].call(this, instance)
 			);
 		}
@@ -1506,24 +1511,79 @@ class BridgeStyleSheet {
 	}
 }
 
-class BridgeStyleSheetList {
-	private readonly _sheets: BridgeStyleSheet[];
+function parseStyleSheetListIndex(prop: string | symbol): number {
+	if (typeof prop !== 'string') return -1;
+	if (!/^(0|[1-9]\d*)$/.test(prop)) return -1;
+	const n = Number(prop);
+	return Number.isSafeInteger(n) ? n : -1;
+}
 
-	constructor(sheets: BridgeStyleSheet[] = []) {
-		this._sheets = sheets;
+class BridgeStyleSheetList {
+	private readonly _getSheets: () => readonly (
+		BridgeStyleSheet | VirtualStyleSheet
+	)[];
+	[index: number]: BridgeStyleSheet | VirtualStyleSheet;
+
+	constructor(
+		source:
+			| (BridgeStyleSheet | VirtualStyleSheet)[]
+			| (() => readonly (BridgeStyleSheet | VirtualStyleSheet)[]) = [],
+	) {
+		this._getSheets =
+			typeof source === 'function' ? source : () => source.slice();
+
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				const idx = parseStyleSheetListIndex(prop);
+				if (idx >= 0) {
+					const list = target._getSheets();
+					return idx < list.length ? list[idx] : undefined;
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				const idx = parseStyleSheetListIndex(prop);
+				if (idx >= 0) {
+					return idx < target._getSheets().length;
+				}
+				return Reflect.has(target, prop);
+			},
+			ownKeys(target) {
+				const len = target._getSheets().length;
+				const keys: (string | symbol)[] = [];
+				for (let i = 0; i < len; i++) keys.push(String(i));
+				return keys;
+			},
+			getOwnPropertyDescriptor(target, prop) {
+				const idx = parseStyleSheetListIndex(prop);
+				if (idx >= 0) {
+					const list = target._getSheets();
+					if (idx < list.length) {
+						return {
+							value: list[idx],
+							writable: false,
+							enumerable: true,
+							configurable: true,
+						};
+					}
+				}
+				return Reflect.getOwnPropertyDescriptor(target, prop);
+			},
+		});
 	}
 
 	get length(): number {
-		return this._sheets.length;
+		return this._getSheets().length;
 	}
 
-	item(index: number): BridgeStyleSheet | null {
+	item(index: number): BridgeStyleSheet | VirtualStyleSheet | null {
 		const idx = Math.trunc(Number(index));
-		return idx >= 0 && idx < this._sheets.length ? this._sheets[idx] : null;
+		const list = this._getSheets();
+		return idx >= 0 && idx < list.length ? list[idx] : null;
 	}
 
-	*[Symbol.iterator](): IterableIterator<BridgeStyleSheet> {
-		for (const s of this._sheets) {
+	*[Symbol.iterator](): IterableIterator<BridgeStyleSheet | VirtualStyleSheet> {
+		for (const s of this._getSheets()) {
 			yield s;
 		}
 	}
@@ -2529,11 +2589,118 @@ class BridgeElementInternals {
 }
 
 let nextBridgeWsId = 1;
+let activeDomBridgeCount = 0;
+const VDOM_PROTO_BASELINES = new Map<
+	object,
+	Map<string | symbol, PropertyDescriptor>
+>();
+
+function getSharedVdomPrototypes(): object[] {
+	const protos: object[] = [
+		VirtualEventTarget.prototype,
+		VirtualNode.prototype,
+		VirtualText.prototype,
+		VirtualComment.prototype,
+		VirtualDocumentFragment.prototype,
+		VirtualShadowRoot.prototype,
+		VirtualElement.prototype,
+		VirtualDocument.prototype,
+		VirtualAttr.prototype,
+		VirtualNamedNodeMap.prototype,
+		VirtualNodeList.prototype,
+		VirtualHTMLCollection.prototype,
+		VirtualTokenList.prototype,
+		VirtualStyleDeclaration.prototype,
+		VirtualRange.prototype,
+		VirtualEvent.prototype,
+		VirtualCustomEvent.prototype,
+		VirtualUIEvent.prototype,
+		VirtualMouseEvent.prototype,
+		VirtualPointerEvent.prototype,
+		VirtualKeyboardEvent.prototype,
+		VirtualMutationObserver.prototype,
+		VirtualHTMLElement.prototype,
+		VirtualSVGElement.prototype,
+		VirtualHTMLAnchorElement.prototype,
+		VirtualHTMLAudioElement.prototype,
+		VirtualHTMLButtonElement.prototype,
+		VirtualHTMLDetailsElement.prototype,
+		VirtualHTMLDialogElement.prototype,
+		VirtualHTMLFormElement.prototype,
+		VirtualHTMLIFrameElement.prototype,
+		VirtualHTMLImageElement.prototype,
+		VirtualHTMLInputElement.prototype,
+		VirtualHTMLLinkElement.prototype,
+		VirtualHTMLOptionElement.prototype,
+		VirtualHTMLScriptElement.prototype,
+		VirtualHTMLSelectElement.prototype,
+		VirtualHTMLSlotElement.prototype,
+		VirtualHTMLStyleElement.prototype,
+		VirtualHTMLTableElement.prototype,
+		VirtualHTMLTemplateElement.prototype,
+		VirtualHTMLTextAreaElement.prototype,
+		VirtualHTMLVideoElement.prototype,
+		VirtualAttributeTokenList.prototype,
+	];
+	const charDataProto = Object.getPrototypeOf(VirtualText.prototype) as
+		object | null;
+	if (charDataProto && charDataProto !== VirtualNode.prototype) {
+		protos.push(charDataProto);
+	}
+	return protos;
+}
+
+function captureVdomProtoBaselines(): void {
+	if (VDOM_PROTO_BASELINES.size > 0) return;
+	for (const proto of getSharedVdomPrototypes()) {
+		const map = new Map<string | symbol, PropertyDescriptor>();
+		for (const key of Reflect.ownKeys(proto)) {
+			const desc = Object.getOwnPropertyDescriptor(proto, key);
+			if (desc) map.set(key, desc);
+		}
+		VDOM_PROTO_BASELINES.set(proto, map);
+	}
+}
+
+function restoreVdomProtoBaselines(): void {
+	for (const [proto, baseline] of VDOM_PROTO_BASELINES) {
+		for (const key of Reflect.ownKeys(proto)) {
+			if (!baseline.has(key)) {
+				try {
+					Reflect.deleteProperty(proto, key);
+				} catch {
+					// Ignore non-configurable properties.
+				}
+			}
+		}
+		for (const [key, desc] of baseline) {
+			const cur = Object.getOwnPropertyDescriptor(proto, key);
+			if (
+				!cur ||
+				cur.value !== desc.value ||
+				cur.get !== desc.get ||
+				cur.set !== desc.set ||
+				cur.enumerable !== desc.enumerable ||
+				cur.writable !== desc.writable ||
+				cur.configurable !== desc.configurable
+			) {
+				try {
+					Object.defineProperty(proto, key, desc);
+				} catch {
+					// Ignore non-configurable properties.
+				}
+			}
+		}
+	}
+}
+
+const elementNamedNodeMaps = new WeakMap<VirtualElement, VirtualNamedNodeMap>();
 
 const BRIDGE_POINTER_EVENT_TYPES = new Set([
 	'pointerdown',
 	'pointerup',
 	'pointermove',
+	'pointerrawupdate',
 	'pointerover',
 	'pointerout',
 	'pointerenter',
@@ -2555,6 +2722,8 @@ const BRIDGE_MOUSE_EVENT_TYPES = new Set([
 	'mouseout',
 	'contextmenu',
 ]);
+
+const BRIDGE_KEY_EVENT_TYPES = new Set(['keydown', 'keyup', 'keypress']);
 
 function normalizeFetchHeaders(
 	headersInit?: HeadersInit,
@@ -2867,19 +3036,28 @@ export function installWorkerDomGlobals(
 	installNativeToString(target);
 	const { doc, styleEngine } = options;
 
+	let syncCache: Map<
+		number,
+		{ version: number; metrics: VirtualGeometryMetrics | null }
+	> | null = null;
 	if (options.syncLayout || options.geometryCache) {
 		const cache = options.geometryCache ?? null;
 		const syncLayout = options.syncLayout ?? null;
-		const syncCache = new Map<
+		syncCache = new Map<
 			number,
 			{ version: number; metrics: VirtualGeometryMetrics | null }
 		>();
+		let lastSyncVersion = -1;
 		doc.setGeometryReader((nodeId) => {
 			if (!syncLayout) {
 				return cache ? cache.readGeometry(nodeId) : null;
 			}
 			const version = doc._layoutMutationVersion;
-			const cached = syncCache.get(nodeId);
+			if (version !== lastSyncVersion) {
+				syncCache!.clear();
+				lastSyncVersion = version;
+			}
+			const cached = syncCache!.get(nodeId);
 			if (cached && cached.version === version && cached.metrics) {
 				return cached.metrics;
 			}
@@ -2890,7 +3068,7 @@ export function installWorkerDomGlobals(
 			if (!fromCache || !cached || cached.version !== version) {
 				const live = syncLayout(nodeId);
 				if (live) {
-					syncCache.set(nodeId, { version, metrics: live });
+					syncCache!.set(nodeId, { version, metrics: live });
 					cache?.writeGeometry(nodeId, {
 						x: live.x,
 						y: live.y,
@@ -2901,7 +3079,7 @@ export function installWorkerDomGlobals(
 					});
 					return live;
 				}
-				syncCache.set(nodeId, { version, metrics: fromCache });
+				syncCache!.set(nodeId, { version, metrics: fromCache });
 				return fromCache;
 			}
 			return fromCache;
@@ -2948,6 +3126,8 @@ export function installWorkerDomGlobals(
 	const activeXhrControllers = new Set<AbortController>();
 	const ownedTimers = new Set<ReturnType<typeof setTimeout>>();
 	const ownedIntervals = new Set<ReturnType<typeof setInterval>>();
+	const ownedRafs = new Set<number>();
+	const rafTeardownHooks: Array<() => void> = [];
 	const objectUrlBlobs = new Map<string, Blob>();
 	const openedPopups = new Set<WorkerDomBridgeHandle>();
 	const childIFrames = new Map<VirtualElement, ChildIFrameRecord>();
@@ -3363,7 +3543,7 @@ export function installWorkerDomGlobals(
 				observed.size > 0 &&
 				typeof customEl.attributeChangedCallback === 'function'
 			) {
-				for (const [attrName, attrVal] of el.attributes) {
+				for (const [attrName, attrVal] of el._attrMap) {
 					if (observed.has(attrName)) {
 						customEl.attributeChangedCallback.call(el, attrName, null, attrVal);
 					}
@@ -3834,10 +4014,13 @@ export function installWorkerDomGlobals(
 		doc.readyState = 'complete';
 	};
 
+	let enhanceSubDocument:
+		((subDoc: VirtualDocument) => VirtualDocument) | null = null;
 	const domImplementation = {
 		createHTMLDocument(title?: string): VirtualDocument {
 			const created = new VirtualDocument({ url: 'about:blank' });
 			created._inertParentDoc = doc;
+			enhanceSubDocument?.(created);
 			const htmlEl = created.createElement('html');
 			const headEl = created.createElement('head');
 			const bodyEl = created.createElement('body');
@@ -3857,6 +4040,7 @@ export function installWorkerDomGlobals(
 		): VirtualDocument {
 			const created = new VirtualDocument({ url: 'about:blank' });
 			created._inertParentDoc = doc;
+			enhanceSubDocument?.(created);
 			if (qualifiedName) {
 				created.appendChild(created.createElement(qualifiedName));
 			}
@@ -4099,9 +4283,25 @@ export function installWorkerDomGlobals(
 			BRIDGE_POINTER_EVENT_TYPES.has(type) ||
 			BRIDGE_MOUSE_EVENT_TYPES.has(type)
 		) {
-			const init: VirtualMouseEventInit = {
+			const isPointer = BRIDGE_POINTER_EVENT_TYPES.has(type);
+			const defaultCancelable =
+				typeof ev.cancelable === 'boolean'
+					? ev.cancelable
+					: type !== 'pointerrawupdate';
+			const init: VirtualMouseEventInit & {
+				pointerId?: number;
+				width?: number;
+				height?: number;
+				pressure?: number;
+				tangentialPressure?: number;
+				tiltX?: number;
+				tiltY?: number;
+				twist?: number;
+				pointerType?: string;
+				isPrimary?: boolean;
+			} = {
 				bubbles,
-				cancelable,
+				cancelable: defaultCancelable,
 				composed,
 				view: windowProxy,
 				clientX: typeof ev.clientX === 'number' ? ev.clientX : undefined,
@@ -4129,9 +4329,48 @@ export function installWorkerDomGlobals(
 								? 2
 								: 0,
 			};
-			const vEvent = BRIDGE_POINTER_EVENT_TYPES.has(type)
+			if (isPointer) {
+				if (typeof ev.pointerId === 'number') init.pointerId = ev.pointerId;
+				if (typeof ev.width === 'number') init.width = ev.width;
+				if (typeof ev.height === 'number') init.height = ev.height;
+				if (typeof ev.pressure === 'number') init.pressure = ev.pressure;
+				if (typeof ev.tangentialPressure === 'number') {
+					init.tangentialPressure = ev.tangentialPressure;
+				}
+				if (typeof ev.tiltX === 'number') init.tiltX = ev.tiltX;
+				if (typeof ev.tiltY === 'number') init.tiltY = ev.tiltY;
+				if (typeof ev.twist === 'number') init.twist = ev.twist;
+				if (typeof ev.pointerType === 'string') {
+					init.pointerType = ev.pointerType;
+				}
+				if (typeof ev.isPrimary === 'boolean') init.isPrimary = ev.isPrimary;
+			}
+			const vEvent = isPointer
 				? new VirtualPointerEvent(type, init)
 				: new VirtualMouseEvent(type, init);
+			return eventTarget.dispatchEvent(vEvent);
+		}
+
+		if (BRIDGE_KEY_EVENT_TYPES.has(type)) {
+			const vEvent = new VirtualKeyboardEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				view: windowProxy,
+				key: typeof ev.key === 'string' ? ev.key : undefined,
+				code: typeof ev.code === 'string' ? ev.code : undefined,
+				location: typeof ev.location === 'number' ? ev.location : undefined,
+				repeat: typeof ev.repeat === 'boolean' ? ev.repeat : undefined,
+				isComposing:
+					typeof ev.isComposing === 'boolean' ? ev.isComposing : undefined,
+				charCode: typeof ev.charCode === 'number' ? ev.charCode : undefined,
+				keyCode: typeof ev.keyCode === 'number' ? ev.keyCode : undefined,
+				which: typeof ev.which === 'number' ? ev.which : undefined,
+				ctrlKey: typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined,
+				shiftKey: typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined,
+				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
+				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
+			});
 			return eventTarget.dispatchEvent(vEvent);
 		}
 
@@ -4155,7 +4394,29 @@ export function installWorkerDomGlobals(
 			})
 		: null;
 
-	const styleSheetList = new BridgeStyleSheetList();
+	const collectDocumentStyleSheets = (
+		rootDoc: VirtualDocument = doc,
+	): VirtualStyleSheet[] => {
+		const sheets: VirtualStyleSheet[] = [];
+		const visit = (node: VirtualNode): void => {
+			if (node instanceof VirtualElement) {
+				const tag = node.localName;
+				if (tag === 'style' || tag === 'link') {
+					const s = (node as unknown as { sheet?: VirtualStyleSheet | null })
+						.sheet;
+					if (s) sheets.push(s);
+				}
+			}
+			for (let i = 0; i < node.childNodes.length; i++) {
+				visit(node.childNodes[i]);
+			}
+		};
+		visit(rootDoc);
+		return sheets;
+	};
+	const styleSheetList = new BridgeStyleSheetList(() =>
+		collectDocumentStyleSheets(doc),
+	);
 	const boundDocMethods = new WeakMap<Function, unknown>();
 	const docOverrides: Record<string, unknown> = {
 		createElement: (tagName: string) => createElementWithUpgrade(tagName),
@@ -4197,6 +4458,7 @@ export function installWorkerDomGlobals(
 		},
 		getSelection,
 		exitPointerLock: () => doc.exitPointerLock(),
+		webkitExitPointerLock: () => doc.exitPointerLock(),
 		exitFullscreen: () => doc.exitFullscreen(),
 		fullscreenEnabled: true,
 		hasFocus: () => true,
@@ -4305,6 +4567,7 @@ export function installWorkerDomGlobals(
 				prop === 'adoptedStyleSheets' ||
 				prop === 'timeline' ||
 				prop === 'pointerLockElement' ||
+				prop === 'webkitPointerLockElement' ||
 				prop === 'fullscreenElement' ||
 				prop === 'fullscreenEnabled'
 			) {
@@ -4624,7 +4887,15 @@ export function installWorkerDomGlobals(
 	};
 	markNativeObject(legacyPerformanceNavigation, 'PerformanceNavigation');
 
+	const MAX_PERF_ENTRIES = 1024;
 	const perfEntries: BridgePerformanceEntry[] = [navTimingEntry];
+	const pushPerfEntry = (entry: BridgePerformanceEntry): void => {
+		if (perfEntries.length >= MAX_PERF_ENTRIES) {
+			// Keep navigation timing at index 0 and drop oldest mark/measure.
+			perfEntries.splice(perfEntries.length > 1 ? 1 : 0, 1);
+		}
+		perfEntries.push(entry);
+	};
 
 	const perfNow = (): number => {
 		if (hostPerf && typeof hostPerf.now === 'function') {
@@ -4671,7 +4942,7 @@ export function installWorkerDomGlobals(
 				startTime: start,
 				detail: markOptions?.detail ?? null,
 			});
-			perfEntries.push(entry);
+			pushPerfEntry(entry);
 			return entry;
 		},
 		measure(
@@ -4717,7 +4988,7 @@ export function installWorkerDomGlobals(
 				endTime - startTime,
 				detail,
 			);
-			perfEntries.push(entry);
+			pushPerfEntry(entry);
 			return entry;
 		},
 		getEntries(): BridgePerformanceEntry[] {
@@ -4859,6 +5130,7 @@ export function installWorkerDomGlobals(
 
 		abort(): void {
 			if (this.timeoutId !== null) {
+				ownedTimers.delete(this.timeoutId);
 				clearTimeout(this.timeoutId);
 				this.timeoutId = null;
 			}
@@ -4885,10 +5157,12 @@ export function installWorkerDomGlobals(
 					'InvalidStateError',
 				);
 			}
+			if (disposed) return;
 
 			const fn = resolveFetch();
 			if (!fn) {
 				queueMicrotask(() => {
+					if (disposed) return;
 					this.setReadyState(BridgeXMLHttpRequest.DONE);
 					this.emit('error');
 					this.emit('loadend');
@@ -4903,9 +5177,14 @@ export function installWorkerDomGlobals(
 			let timedOut = false;
 			if (this.timeout > 0) {
 				this.timeoutId = setTimeout(() => {
+					if (this.timeoutId !== null) {
+						ownedTimers.delete(this.timeoutId);
+						this.timeoutId = null;
+					}
 					timedOut = true;
 					controller.abort();
 				}, this.timeout);
+				ownedTimers.add(this.timeoutId);
 			}
 
 			const headers: Record<string, string> = {};
@@ -4933,11 +5212,13 @@ export function installWorkerDomGlobals(
 			fn(this.requestUrl, init)
 				.then(async (resp) => {
 					if (this.timeoutId !== null) {
+						ownedTimers.delete(this.timeoutId);
 						clearTimeout(this.timeoutId);
 						this.timeoutId = null;
 					}
 					activeXhrControllers.delete(controller);
 					this.abortController = null;
+					if (disposed) return;
 
 					this.status = resp.status;
 					this.statusText = resp.statusText;
@@ -4979,11 +5260,13 @@ export function installWorkerDomGlobals(
 				})
 				.catch(() => {
 					if (this.timeoutId !== null) {
+						ownedTimers.delete(this.timeoutId);
 						clearTimeout(this.timeoutId);
 						this.timeoutId = null;
 					}
 					activeXhrControllers.delete(controller);
 					this.abortController = null;
+					if (disposed) return;
 
 					if (this.readyState === BridgeXMLHttpRequest.UNSENT) return;
 					this.setReadyState(BridgeXMLHttpRequest.DONE);
@@ -5947,7 +6230,9 @@ export function installWorkerDomGlobals(
 
 	class BridgeDOMParser {
 		parseFromString(str: string, _type: string): VirtualDocument {
-			return parseHTMLDocument(String(str), currentUrl);
+			const parsed = parseHTMLDocument(String(str), currentUrl);
+			parsed._inertParentDoc = doc;
+			return enhanceSubDocument ? enhanceSubDocument(parsed) : parsed;
 		}
 	}
 
@@ -6099,7 +6384,9 @@ export function installWorkerDomGlobals(
 					"Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.",
 				);
 			}
-			objectUrlBlobs.set(blobUrl, obj as Blob);
+			if (!disposed) {
+				objectUrlBlobs.set(blobUrl, obj as Blob);
+			}
 			return blobUrl;
 		}
 
@@ -6571,31 +6858,55 @@ export function installWorkerDomGlobals(
 						ev.data instanceof ArrayBuffer ||
 						ArrayBuffer.isView(ev.data)
 					) {
-						const bytes =
-							ev.data instanceof Uint8Array
-								? ev.data
-								: ev.data instanceof ArrayBuffer
-									? new Uint8Array(ev.data)
-									: new Uint8Array(
-											ev.data.buffer,
-											ev.data.byteOffset,
-											ev.data.byteLength,
-										);
 						if (ws.binaryType === 'arraybuffer') {
-							if (bytes.buffer instanceof ArrayBuffer) {
-								delivered = bytes.buffer.slice(
-									bytes.byteOffset,
-									bytes.byteOffset + bytes.byteLength,
+							if (ev.data instanceof ArrayBuffer) {
+								delivered = ev.data;
+							} else if (
+								ev.data.buffer instanceof ArrayBuffer &&
+								ev.data.byteOffset === 0 &&
+								ev.data.byteLength === ev.data.buffer.byteLength
+							) {
+								delivered = ev.data.buffer;
+							} else if (ev.data.buffer instanceof ArrayBuffer) {
+								delivered = ev.data.buffer.slice(
+									ev.data.byteOffset,
+									ev.data.byteOffset + ev.data.byteLength,
 								);
 							} else {
-								const copy = new Uint8Array(bytes.byteLength);
-								copy.set(bytes);
+								const src =
+									ev.data instanceof Uint8Array
+										? ev.data
+										: new Uint8Array(
+												ev.data.buffer,
+												ev.data.byteOffset,
+												ev.data.byteLength,
+											);
+								const copy = new Uint8Array(src.byteLength);
+								copy.set(src);
 								delivered = copy.buffer;
 							}
 						} else {
-							const copy = new Uint8Array(bytes.byteLength);
-							copy.set(bytes);
-							delivered = typeof Blob === 'function' ? new Blob([copy]) : copy;
+							const bytes =
+								ev.data instanceof Uint8Array
+									? ev.data
+									: ev.data instanceof ArrayBuffer
+										? new Uint8Array(ev.data)
+										: new Uint8Array(
+												ev.data.buffer,
+												ev.data.byteOffset,
+												ev.data.byteLength,
+											);
+							if (typeof Blob === 'function') {
+								if (bytes.buffer instanceof ArrayBuffer) {
+									delivered = new Blob([bytes as Uint8Array<ArrayBuffer>]);
+								} else {
+									const copy = new Uint8Array(bytes.byteLength);
+									copy.set(bytes);
+									delivered = new Blob([copy]);
+								}
+							} else {
+								delivered = bytes;
+							}
 						}
 					}
 					const origin = typeof ev.origin === 'string' ? ev.origin : ws._origin;
@@ -6738,6 +7049,10 @@ export function installWorkerDomGlobals(
 				}
 				if (this.readyState !== 1) return;
 				if (typeof data === 'string') {
+					wsBridge.send(this._wsId, data);
+					return;
+				}
+				if (data instanceof Uint8Array) {
 					wsBridge.send(this._wsId, data);
 					return;
 				}
@@ -6956,82 +7271,214 @@ export function installWorkerDomGlobals(
 	const runCallback = <T>(cb: () => T): T =>
 		isCompartmentMode ? withScopedStackSanitizer(cb, () => currentUrl) : cb();
 	if (typeof target.queueMicrotask !== 'function') {
-		defineGlobal(target, 'queueMicrotask', (fn: VoidFunction) =>
-			queueMicrotask(() => runCallback(fn)),
+		defineGlobal(
+			target,
+			'queueMicrotask',
+			markNative(
+				(fn: VoidFunction) => {
+					if (disposed || typeof fn !== 'function') return;
+					queueMicrotask(() => {
+						if (!disposed) runCallback(fn);
+					});
+				},
+				'queueMicrotask',
+				1,
+			),
 		);
 	}
 	if (typeof target.setTimeout !== 'function') {
 		defineGlobal(
 			target,
 			'setTimeout',
-			(
-				fn: (...args: unknown[]) => void,
-				delay?: number,
-				...args: unknown[]
-			) => {
-				const id = setTimeout(() => {
-					ownedTimers.delete(id);
-					if (!disposed) runCallback(() => fn(...args));
-				}, delay);
-				ownedTimers.add(id);
-				return id;
-			},
+			markNative(
+				(
+					fn: (...args: unknown[]) => void,
+					delay?: number,
+					...args: unknown[]
+				) => {
+					if (disposed) return 0;
+					const id = setTimeout(() => {
+						ownedTimers.delete(id);
+						if (!disposed) runCallback(() => fn(...args));
+					}, delay);
+					ownedTimers.add(id);
+					return id;
+				},
+				'setTimeout',
+				1,
+			),
 		);
 		defineGlobal(
 			target,
 			'clearTimeout',
-			(id: ReturnType<typeof setTimeout>) => {
-				ownedTimers.delete(id);
-				clearTimeout(id);
-			},
+			markNative(
+				(id: ReturnType<typeof setTimeout>) => {
+					ownedTimers.delete(id);
+					clearTimeout(id);
+				},
+				'clearTimeout',
+				1,
+			),
 		);
 	}
 	if (typeof target.setInterval !== 'function') {
 		defineGlobal(
 			target,
 			'setInterval',
-			(
-				fn: (...args: unknown[]) => void,
-				delay?: number,
-				...args: unknown[]
-			) => {
-				const id = setInterval(() => {
-					if (!disposed) runCallback(() => fn(...args));
-				}, delay);
-				ownedIntervals.add(id);
-				return id;
-			},
+			markNative(
+				(
+					fn: (...args: unknown[]) => void,
+					delay?: number,
+					...args: unknown[]
+				) => {
+					if (disposed) return 0;
+					const id = setInterval(() => {
+						if (!disposed) runCallback(() => fn(...args));
+					}, delay);
+					ownedIntervals.add(id);
+					return id;
+				},
+				'setInterval',
+				1,
+			),
 		);
 		defineGlobal(
 			target,
 			'clearInterval',
-			(id: ReturnType<typeof setInterval>) => {
-				ownedIntervals.delete(id);
-				clearInterval(id);
-			},
+			markNative(
+				(id: ReturnType<typeof setInterval>) => {
+					ownedIntervals.delete(id);
+					clearInterval(id);
+				},
+				'clearInterval',
+				1,
+			),
 		);
 	}
 	if (typeof target.requestAnimationFrame !== 'function') {
-		defineGlobal(
-			target,
-			'requestAnimationFrame',
-			(cb: (ts: number) => void) => {
-				const id = setTimeout(() => {
-					ownedTimers.delete(id);
-					if (!disposed) runCallback(() => cb(perfNow()));
-				}, 16);
-				ownedTimers.add(id);
-				return id;
-			},
-		);
-		defineGlobal(
-			target,
-			'cancelAnimationFrame',
-			(id: ReturnType<typeof setTimeout>) => {
-				ownedTimers.delete(id);
-				clearTimeout(id);
-			},
-		);
+		const nativeRaf =
+			typeof globalThis.requestAnimationFrame === 'function' &&
+			typeof globalThis.cancelAnimationFrame === 'function'
+				? globalThis.requestAnimationFrame.bind(globalThis)
+				: null;
+		const nativeCancelRaf =
+			typeof globalThis.cancelAnimationFrame === 'function'
+				? globalThis.cancelAnimationFrame.bind(globalThis)
+				: null;
+
+		if (nativeRaf && nativeCancelRaf) {
+			defineGlobal(
+				target,
+				'requestAnimationFrame',
+				markNative(
+					(cb: (ts: number) => void) => {
+						if (disposed || typeof cb !== 'function') return 0;
+						const id = nativeRaf((ts: number) => {
+							ownedRafs.delete(id);
+							if (!disposed) runCallback(() => cb(ts));
+						});
+						ownedRafs.add(id);
+						return id;
+					},
+					'requestAnimationFrame',
+					1,
+				),
+			);
+			defineGlobal(
+				target,
+				'cancelAnimationFrame',
+				markNative(
+					(id: number) => {
+						const numId = Number(id);
+						if (!ownedRafs.has(numId)) return;
+						ownedRafs.delete(numId);
+						nativeCancelRaf(numId);
+					},
+					'cancelAnimationFrame',
+					1,
+				),
+			);
+		} else {
+			const FRAME_MS = 1000 / 60;
+			let nextRafId = 1;
+			let nextFrameTargetMs = 0;
+			let frameTimer: ReturnType<typeof setTimeout> | null = null;
+			const pendingRafCallbacks = new Map<number, (ts: number) => void>();
+
+			rafTeardownHooks.push(() => {
+				if (frameTimer !== null) {
+					ownedTimers.delete(frameTimer);
+					clearTimeout(frameTimer);
+					frameTimer = null;
+				}
+				pendingRafCallbacks.clear();
+			});
+
+			const scheduleNextFrame = (): void => {
+				if (disposed || frameTimer !== null || pendingRafCallbacks.size === 0) {
+					return;
+				}
+				const now = perfNow();
+				if (nextFrameTargetMs <= now) {
+					nextFrameTargetMs = now + FRAME_MS;
+				}
+				const delay = Math.max(0, Math.round(nextFrameTargetMs - now));
+				frameTimer = setTimeout(() => {
+					const timer = frameTimer;
+					frameTimer = null;
+					if (timer !== null) ownedTimers.delete(timer);
+					if (disposed) {
+						pendingRafCallbacks.clear();
+						return;
+					}
+					const frameTs = perfNow();
+					nextFrameTargetMs = frameTs + FRAME_MS;
+					const batch = Array.from(pendingRafCallbacks.values());
+					pendingRafCallbacks.clear();
+					for (let i = 0; i < batch.length; i++) {
+						if (disposed) break;
+						try {
+							runCallback(() => batch[i](frameTs));
+						} catch {
+							// Isolate per-callback exceptions from remaining frame callbacks.
+						}
+					}
+				}, delay);
+				ownedTimers.add(frameTimer);
+			};
+
+			defineGlobal(
+				target,
+				'requestAnimationFrame',
+				markNative(
+					(cb: (ts: number) => void) => {
+						if (disposed || typeof cb !== 'function') return 0;
+						const id = nextRafId++;
+						pendingRafCallbacks.set(id, cb);
+						scheduleNextFrame();
+						return id;
+					},
+					'requestAnimationFrame',
+					1,
+				),
+			);
+			defineGlobal(
+				target,
+				'cancelAnimationFrame',
+				markNative(
+					(id: number) => {
+						pendingRafCallbacks.delete(Number(id));
+						if (pendingRafCallbacks.size === 0 && frameTimer !== null) {
+							ownedTimers.delete(frameTimer);
+							clearTimeout(frameTimer);
+							frameTimer = null;
+						}
+					},
+					'cancelAnimationFrame',
+					1,
+				),
+			);
+		}
 	}
 
 	// Observers
@@ -7200,6 +7647,26 @@ export function installWorkerDomGlobals(
 		['KeyframeEffect', VirtualKeyframeEffect],
 		['DocumentTimeline', VirtualDocumentTimeline],
 	];
+
+	Object.defineProperty(VirtualElement.prototype, 'attributes', {
+		configurable: true,
+		enumerable: true,
+		get: markNative(
+			function attributes(this: VirtualElement): VirtualNamedNodeMap {
+				if (!(this instanceof VirtualElement)) {
+					throw new TypeError('Illegal invocation');
+				}
+				let map = elementNamedNodeMaps.get(this);
+				if (!map) {
+					map = new VirtualNamedNodeMap(this);
+					elementNamedNodeMaps.set(this, map);
+				}
+				return map;
+			},
+			'get attributes',
+			0,
+		),
+	});
 
 	for (const [name, ctor] of bridgedCtors) {
 		defineGlobal(target, name, ctor);
@@ -7436,6 +7903,23 @@ export function installWorkerDomGlobals(
 			upgradeElement(el);
 		}
 	};
+	enhanceSubDocument = (subDoc: VirtualDocument): VirtualDocument => {
+		subDoc._onElementCreated = (el) => {
+			if (!disposed) {
+				enhanceBuiltInElement(el);
+			}
+		};
+		if (!Object.getOwnPropertyDescriptor(subDoc, 'styleSheets')) {
+			Object.defineProperty(subDoc, 'styleSheets', {
+				configurable: true,
+				enumerable: true,
+				get: () =>
+					new BridgeStyleSheetList(() => collectDocumentStyleSheets(subDoc)),
+			});
+		}
+		enhanceBuiltInTree(subDoc);
+		return subDoc;
+	};
 	if (options.onTitleChange) {
 		doc._onTitleChange = (title) => {
 			options.onTitleChange?.(title);
@@ -7495,6 +7979,8 @@ export function installWorkerDomGlobals(
 	// Mark Window tag and all bridged global functions/accessors on target
 	// without triggering lazy property getters.
 	markNativeObject(target, 'Window');
+	captureVdomProtoBaselines();
+	activeDomBridgeCount++;
 
 	return {
 		document: documentProxy,
@@ -7605,11 +8091,34 @@ export function installWorkerDomGlobals(
 				clearInterval(id);
 			}
 			ownedIntervals.clear();
+			for (const hook of rafTeardownHooks) {
+				hook();
+			}
+			rafTeardownHooks.length = 0;
+			if (typeof globalThis.cancelAnimationFrame === 'function') {
+				for (const id of ownedRafs) {
+					globalThis.cancelAnimationFrame(id);
+				}
+			}
+			ownedRafs.clear();
+			syncCache?.clear();
+			doc.setGeometryReader(null);
+			doc._setWindowIntegration(null, null, null);
+			fallbackCookies.clear();
+			customElementDefs.clear();
+			customElementObserved.clear();
+			customElementWaiters.clear();
+			perfEntries.length = 0;
+			historyStack.length = 0;
 			platformApis.dispose();
 			graphicsMediaApis.dispose();
 			doc.setCustomElementHooks(null);
 			documentSelection = null;
 			windowEvents._clearListeners();
+			activeDomBridgeCount = Math.max(0, activeDomBridgeCount - 1);
+			if (activeDomBridgeCount === 0) {
+				restoreVdomProtoBaselines();
+			}
 		},
 	};
 }

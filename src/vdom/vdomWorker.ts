@@ -238,6 +238,13 @@ interface PendingBinaryResourceFetch {
 	reject: (error: Error) => void;
 }
 
+type PreloadedScriptResult = { ok: true; code: string } | { ok: false };
+
+interface PreloadedBlockingScript {
+	url: string;
+	promise: Promise<PreloadedScriptResult>;
+}
+
 interface IframeTrackEntry {
 	src: string;
 	srcdoc: string;
@@ -2146,6 +2153,10 @@ export class VdomWorkerRuntime {
 	private readonly styleSheetIds = new Map<number, number>();
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
+	private preloadedBlockingScripts = new WeakMap<
+		VirtualElement,
+		PreloadedBlockingScript
+	>();
 	private importMap: ImportMapData = { imports: {}, scopes: {} };
 	private readonly moduleCache = new Map<string, Record<string, unknown>>();
 	private readonly modulePending = new Map<
@@ -2645,6 +2656,38 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private decodeDataUrlBytes(
+		url: string,
+	): { contentType: string; bytes: Uint8Array } | null {
+		const commaIdx = url.indexOf(',');
+		if (commaIdx < 5) return null;
+		const meta = url.slice(5, commaIdx);
+		const payload = url.slice(commaIdx + 1);
+		const parts = meta.split(';');
+		const isBase64 = parts.some((p) => p.trim().toLowerCase() === 'base64');
+		const mimeParts = parts.filter(
+			(p) => p.trim() && p.trim().toLowerCase() !== 'base64',
+		);
+		const contentType = mimeParts.join(';') || 'text/plain;charset=US-ASCII';
+		if (isBase64) {
+			try {
+				const bin = atob(payload);
+				const bytes = new Uint8Array(bin.length);
+				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+				return { contentType, bytes };
+			} catch {
+				return null;
+			}
+		}
+		let decoded = payload;
+		try {
+			decoded = decodeURIComponent(payload);
+		} catch {
+			// Keep raw payload if percent-encoding is partial.
+		}
+		return { contentType, bytes: new TextEncoder().encode(decoded) };
+	}
+
 	private async loadBinaryResource(
 		url: string,
 		init?: {
@@ -2670,12 +2713,35 @@ export class VdomWorkerRuntime {
 			}
 			throw new Error(`Blob URL not found: ${url}`);
 		}
+		if (url.startsWith('data:')) {
+			const decoded = this.decodeDataUrlBytes(url);
+			if (decoded) {
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: { 'content-type': decoded.contentType },
+					body: decoded.bytes,
+				};
+			}
+			throw new TypeError(`Invalid data URL: ${url}`);
+		}
+		let parsed: URL;
+		try {
+			parsed = new URL(url, this.url);
+		} catch {
+			throw new TypeError(`Invalid URL: ${url}`);
+		}
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+			throw new TypeError(`Unsupported URL scheme: ${parsed.protocol}`);
+		}
+		const targetHref = parsed.href;
 		if (this.fetchBinaryResourceCallback) {
-			return this.fetchBinaryResourceCallback(url, init);
+			return this.fetchBinaryResourceCallback(targetHref, init);
 		}
 		if (!this.useWireFetch) {
 			if (this.fetchResourceCallback) {
-				const text = await this.fetchResourceCallback(url, {
+				const text = await this.fetchResourceCallback(targetHref, {
 					kind: 'fetch',
 					method: init?.method,
 					headers: init?.headers,
@@ -2684,12 +2750,14 @@ export class VdomWorkerRuntime {
 				return {
 					status: 200,
 					statusText: 'OK',
-					url,
+					url: targetHref,
 					headers: {},
 					body: new TextEncoder().encode(String(text ?? '')),
 				};
 			}
-			throw new Error(`No fetchBinaryResource loader configured for ${url}`);
+			throw new Error(
+				`No fetchBinaryResource loader configured for ${targetHref}`,
+			);
 		}
 		const requestId = this.nextResourceReqId++;
 		return new Promise<WorkerBinaryFetchResult>((resolve, reject) => {
@@ -2701,7 +2769,7 @@ export class VdomWorkerRuntime {
 					type: 'FETCH_BINARY_RESOURCE',
 					tabId: this.tabId,
 					requestId,
-					url,
+					url: targetHref,
 					method: init?.method ?? 'GET',
 					headers: init?.headers,
 					body: init?.body,
@@ -2725,19 +2793,38 @@ export class VdomWorkerRuntime {
 			}
 			return Promise.reject(new Error(`Blob URL not found: ${url}`));
 		}
+		if (url.startsWith('data:')) {
+			const decoded = this.decodeDataUrlBytes(url);
+			if (decoded) {
+				return Promise.resolve(dialogDecoder.decode(decoded.bytes));
+			}
+			return Promise.reject(new TypeError(`Invalid data URL: ${url}`));
+		}
+		let parsed: URL;
+		try {
+			parsed = new URL(url, this.url);
+		} catch {
+			return Promise.reject(new TypeError(`Invalid URL: ${url}`));
+		}
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+			return Promise.reject(
+				new TypeError(`Unsupported URL scheme: ${parsed.protocol}`),
+			);
+		}
+		const targetHref = parsed.href;
 		if (this.fetchResourceCallback) {
-			return Promise.resolve(this.fetchResourceCallback(url, init));
+			return Promise.resolve(this.fetchResourceCallback(targetHref, init));
 		}
 		if (!this.useWireFetch) {
 			if (this.fetchBinaryResourceCallback) {
-				return this.fetchBinaryResourceCallback(url, {
+				return this.fetchBinaryResourceCallback(targetHref, {
 					method: init?.method,
 					headers: init?.headers,
 					body: init?.body,
 				}).then((res) => dialogDecoder.decode(res.body));
 			}
 			return Promise.reject(
-				new Error(`No fetchResource loader configured for ${url}`),
+				new Error(`No fetchResource loader configured for ${targetHref}`),
 			);
 		}
 		const requestId = this.nextResourceReqId++;
@@ -2749,7 +2836,7 @@ export class VdomWorkerRuntime {
 					kind: 'FETCH_RESOURCE',
 					tabId: this.tabId,
 					requestId,
-					url,
+					url: targetHref,
 					resourceKind: init?.kind ?? 'fetch',
 					method: init?.method ?? 'GET',
 					headers: init?.headers,
@@ -3037,6 +3124,40 @@ export class VdomWorkerRuntime {
 			},
 			send: (wsId, data) => {
 				if (this.disposed) return;
+				if (
+					data instanceof ArrayBuffer ||
+					data instanceof Uint8Array ||
+					ArrayBuffer.isView(data)
+				) {
+					let transferBuf: ArrayBuffer;
+					if (data instanceof ArrayBuffer) {
+						transferBuf = data;
+					} else if (
+						data.byteOffset === 0 &&
+						data.byteLength === data.buffer.byteLength &&
+						data.buffer instanceof ArrayBuffer
+					) {
+						transferBuf = data.buffer;
+					} else {
+						const copy = new Uint8Array(data.byteLength);
+						copy.set(
+							new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+						);
+						transferBuf = copy.buffer;
+					}
+					this.wireTarget.postMessage(
+						{
+							opcode: WIRE_OP.WS_CMD,
+							type: 'STOMP_WS_CMD',
+							op: 'ws_send',
+							tabId: this.tabId,
+							wsId,
+							data: transferBuf,
+						},
+						[transferBuf],
+					);
+					return;
+				}
 				this.send(
 					WIRE_OP.WS_CMD,
 					{
@@ -3185,10 +3306,15 @@ export class VdomWorkerRuntime {
 		this.geometryCache = new LayoutGeometryCache({
 			useSharedArrayBuffer: false,
 		});
+		const allowSloppyScripts =
+			typeof WorkerGlobalScope !== 'undefined' &&
+			typeof self !== 'undefined' &&
+			self instanceof WorkerGlobalScope;
 		this.realm = new StompRealm({
 			id: this.instanceId,
 			origin: this.origin,
 			url: this.url,
+			allowSloppyScripts,
 		});
 		this.bindRealmDomBridge();
 
@@ -3226,9 +3352,22 @@ export class VdomWorkerRuntime {
 		this.styleSheetIds.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.preloadedBlockingScripts = new WeakMap<
+			VirtualElement,
+			PreloadedBlockingScript
+		>();
 		this.importMap = { imports: {}, scopes: {} };
 		this.moduleCache.clear();
 		this.modulePending.clear();
+		for (const pending of this.pendingResourceFetches.values()) {
+			pending.reject(new Error('VdomWorkerRuntime navigated'));
+		}
+		this.pendingResourceFetches.clear();
+		for (const pending of this.pendingBinaryResourceFetches.values()) {
+			pending.reject(new Error('VdomWorkerRuntime navigated'));
+		}
+		this.pendingBinaryResourceFetches.clear();
+		this.currentScriptStack.length = 0;
 		this.geometryCache = new LayoutGeometryCache({
 			useSharedArrayBuffer: false,
 		});
@@ -3243,10 +3382,19 @@ export class VdomWorkerRuntime {
 		if (this.realm) {
 			this.realm.dispose();
 		}
+		this.doc.setMutationSink(null);
+		this.doc.dispose();
+		this.doc = new VirtualDocument({ url: this.url });
+		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
+		const allowSloppyScripts =
+			typeof WorkerGlobalScope !== 'undefined' &&
+			typeof self !== 'undefined' &&
+			self instanceof WorkerGlobalScope;
 		this.realm = new StompRealm({
 			id: this.instanceId,
 			origin: this.origin,
 			url: this.url,
+			allowSloppyScripts,
 		});
 		this.bindRealmDomBridge();
 		this.loadHtmlInternal(msg.html);
@@ -3391,12 +3539,27 @@ export class VdomWorkerRuntime {
 				continue;
 			}
 
+			if (srcAttr) {
+				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
+				if (!this.preloadedBlockingScripts.has(scriptEl)) {
+					this.preloadedBlockingScripts.set(scriptEl, {
+						url: resolvedUrl,
+						promise: this.startPreloadScript(resolvedUrl),
+					});
+				}
+			}
+
 			blockingScripts.push(scriptEl);
 		}
 
 		// Execute blocking/inline classic scripts in document order, then deferred
 		// classic and module scripts, then DOMContentLoaded + load.
-		this.executeParsedScripts(blockingScripts, 0, generation, deferredQueue);
+		void this.executeParsedScripts(
+			blockingScripts,
+			0,
+			generation,
+			deferredQueue,
+		);
 	}
 
 	private parseImportMapElement(scriptEl: VirtualElement): void {
@@ -3438,9 +3601,7 @@ export class VdomWorkerRuntime {
 				}
 			}
 		} catch (err) {
-			const message =
-				err instanceof Error ? err.message : String(err ?? 'Invalid importmap');
-			this.send(WIRE_OP.ERROR, { tabId: this.tabId, message }, 'STOMP_ERROR');
+			this.reportGuestScriptError(err, `${this.url}#importmap`);
 		}
 	}
 
@@ -3634,9 +3795,7 @@ export class VdomWorkerRuntime {
 			}
 			this.flushMutations();
 		} catch (err) {
-			const message =
-				err instanceof Error ? err.message : String(err ?? 'Module error');
-			this.send(WIRE_OP.ERROR, { tabId: this.tabId, message }, 'STOMP_ERROR');
+			this.reportGuestScriptError(err, moduleUrl);
 		}
 	}
 
@@ -3712,12 +3871,59 @@ export class VdomWorkerRuntime {
 		this.fireDocumentReadyEvents(generation);
 	}
 
-	private executeParsedScripts(
+	private reportGuestScriptError(err: unknown, filename?: string): void {
+		const message =
+			err instanceof Error ? err.message : String(err ?? 'Script error');
+		if (typeof console !== 'undefined' && typeof console.error === 'function') {
+			console.error('[vdomWorker] guest script error:', err);
+		}
+		if (!this.disposed && this.windowDispatchEvent) {
+			const errorEvent = new VirtualEvent('error', {
+				bubbles: false,
+				cancelable: true,
+			});
+			const rec = errorEvent as unknown as Record<string, unknown>;
+			rec.message = message;
+			rec.filename = filename ?? this.url;
+			rec.error = err;
+			try {
+				this.windowDispatchEvent(errorEvent);
+			} catch {
+				// Ignore errors inside guest window error listeners.
+			}
+		}
+	}
+
+	private startPreloadScript(url: string): Promise<PreloadedScriptResult> {
+		return this.loadResource(url, { kind: 'script' }).then(
+			(code) => ({ ok: true as const, code }),
+			() => ({ ok: false as const }),
+		);
+	}
+
+	private async executeParsedScripts(
 		scripts: VirtualElement[],
 		startIndex: number,
 		generation: number,
 		deferredQueue: DeferredScriptEntry[],
-	): void {
+	): Promise<void> {
+		// Preload any remaining external blocking scripts in parallel while preserving
+		// strict document execution order below.
+		for (let p = startIndex; p < scripts.length; p++) {
+			const el = scripts[p];
+			if (this.executedScripts.has(el)) continue;
+			if (!isExecutableScriptType(el.getAttribute('type'))) continue;
+			if (el.hasAttribute('nomodule')) continue;
+			const preloadSrc = (el.getAttribute('src') ?? '').trim();
+			if (preloadSrc && !this.preloadedBlockingScripts.has(el)) {
+				const resolvedUrl = resolveUrlAgainst(preloadSrc, this.url);
+				this.preloadedBlockingScripts.set(el, {
+					url: resolvedUrl,
+					promise: this.startPreloadScript(resolvedUrl),
+				});
+			}
+		}
+
 		for (let i = startIndex; i < scripts.length; i++) {
 			if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 				return;
@@ -3731,39 +3937,32 @@ export class VdomWorkerRuntime {
 			if (srcAttr) {
 				this.executedScripts.add(scriptEl);
 				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-				void this.loadResource(resolvedUrl, { kind: 'script' })
-					.then(
-						(code) => {
-							if (
-								this.disposed ||
-								generation !== this.loadGeneration ||
-								!this.doc
-							) {
-								return;
-							}
-							this.runScriptElement(scriptEl, code, resolvedUrl);
-							scriptEl.dispatchEvent(
-								new VirtualEvent('load', { bubbles: false, cancelable: false }),
-							);
-							this.flushMutations();
-						},
-						() => {
-							if (
-								this.disposed ||
-								generation !== this.loadGeneration ||
-								!this.doc
-							) {
-								return;
-							}
-							scriptEl.dispatchEvent(
-								new VirtualEvent('error', {
-									bubbles: false,
-									cancelable: false,
-								}),
-							);
-						},
-					)
-					.finally(() => {
+				const preloaded = this.preloadedBlockingScripts.get(scriptEl);
+				this.preloadedBlockingScripts.delete(scriptEl);
+				let code: string;
+				if (preloaded && preloaded.url === resolvedUrl) {
+					const res = await preloaded.promise;
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					if (!res.ok) {
+						scriptEl.dispatchEvent(
+							new VirtualEvent('error', {
+								bubbles: false,
+								cancelable: false,
+							}),
+						);
+						continue;
+					}
+					code = res.code;
+				} else {
+					try {
+						code = await this.loadResource(resolvedUrl, { kind: 'script' });
+					} catch {
 						if (
 							this.disposed ||
 							generation !== this.loadGeneration ||
@@ -3771,14 +3970,24 @@ export class VdomWorkerRuntime {
 						) {
 							return;
 						}
-						this.executeParsedScripts(
-							scripts,
-							i + 1,
-							generation,
-							deferredQueue,
+						scriptEl.dispatchEvent(
+							new VirtualEvent('error', {
+								bubbles: false,
+								cancelable: false,
+							}),
 						);
-					});
-				return;
+						continue;
+					}
+				}
+				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+					return;
+				}
+				this.runScriptElement(scriptEl, code, resolvedUrl);
+				scriptEl.dispatchEvent(
+					new VirtualEvent('load', { bubbles: false, cancelable: false }),
+				);
+				this.flushMutations();
+				continue;
 			}
 
 			const inlineCode = scriptEl.textContent;
@@ -3794,7 +4003,7 @@ export class VdomWorkerRuntime {
 		}
 
 		if (deferredQueue.length > 0) {
-			void this.executeDeferredScripts(deferredQueue, generation);
+			await this.executeDeferredScripts(deferredQueue, generation);
 			return;
 		}
 
@@ -3828,7 +4037,7 @@ export class VdomWorkerRuntime {
 			) {
 				shouldRetryAsModule = true;
 			} else {
-				this.send(WIRE_OP.ERROR, { tabId: this.tabId, message }, 'STOMP_ERROR');
+				this.reportGuestScriptError(err, filename);
 			}
 		} finally {
 			this.currentScriptStack.pop();
@@ -4226,15 +4435,7 @@ export class VdomWorkerRuntime {
 									`${decodeURIComponent(jsCode)}\n;undefined;`,
 								);
 							} catch (err) {
-								const message =
-									err instanceof Error
-										? err.message
-										: String(err ?? 'Script error');
-								this.send(
-									WIRE_OP.ERROR,
-									{ tabId: this.tabId, message },
-									'STOMP_ERROR',
-								);
+								this.reportGuestScriptError(err, href);
 							}
 						} else {
 							const resolved = resolveUrlAgainst(href, this.url);
@@ -4694,6 +4895,10 @@ export class VdomWorkerRuntime {
 		this.styleSheetIds.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.preloadedBlockingScripts = new WeakMap<
+			VirtualElement,
+			PreloadedBlockingScript
+		>();
 		this.importMap = { imports: {}, scopes: {} };
 		this.moduleCache.clear();
 		this.modulePending.clear();
@@ -4727,11 +4932,103 @@ if (
 	self instanceof DedicatedWorkerGlobalScope
 ) {
 	const workerSelf = self as DedicatedWorkerGlobalScope;
-	const runtime = new VdomWorkerRuntime(workerSelf, { useWireFetch: true });
+	const runtimes = new Map<string, VdomWorkerRuntime>();
+	let defaultTabId = '';
+	let multiplexed = false;
+
+	const getOrCreateRuntime = (tabId: string): VdomWorkerRuntime => {
+		let rt = runtimes.get(tabId);
+		if (!rt) {
+			rt = new VdomWorkerRuntime(
+				{
+					postMessage(msg, transfer) {
+						if (multiplexed) {
+							workerSelf.postMessage(
+								{ __stompTabId: tabId, data: msg },
+								transfer ?? [],
+							);
+						} else {
+							workerSelf.postMessage(msg, transfer ?? []);
+						}
+					},
+				},
+				{ useWireFetch: true },
+			);
+			runtimes.set(tabId, rt);
+			if (!defaultTabId) {
+				defaultTabId = tabId;
+			}
+			if (runtimes.size > 1) {
+				multiplexed = true;
+			}
+		}
+		return rt;
+	};
+
 	workerSelf.onmessage = function vdomWorkerOnMessage(event: MessageEvent) {
-		runtime.handleMessage(
-			event.data,
-			event.ports as unknown as MessagePortLike[],
-		);
+		const raw = event.data;
+		const ports = event.ports as unknown as MessagePortLike[];
+		if (raw && typeof raw === 'object' && '__stompTabId' in raw) {
+			const env = raw as { __stompTabId: unknown; data: unknown };
+			const targetTabId =
+				typeof env.__stompTabId === 'string' && env.__stompTabId
+					? env.__stompTabId
+					: defaultTabId || 'default';
+			const rt = getOrCreateRuntime(targetTabId);
+			rt.handleMessage(env.data, ports);
+			if (rt.isDisposed) {
+				runtimes.delete(targetTabId);
+			}
+			return;
+		}
+		if (isWireFrame(raw)) {
+			try {
+				const frame = decodeWireFrame<Record<string, unknown>>(raw);
+				const payload = frame.payload;
+				const msgTabId =
+					payload &&
+					typeof payload === 'object' &&
+					typeof payload.tabId === 'string' &&
+					payload.tabId
+						? payload.tabId
+						: defaultTabId || (!multiplexed ? 'default' : '');
+				const rt =
+					frame.opcode === WIRE_OP.INIT
+						? getOrCreateRuntime(msgTabId || 'default')
+						: (runtimes.get(msgTabId) ??
+							(!multiplexed && runtimes.size === 0
+								? getOrCreateRuntime(msgTabId || 'default')
+								: undefined));
+				if (rt) {
+					rt.handleMessage(raw, ports);
+					if (rt.isDisposed || frame.opcode === WIRE_OP.DISPOSE) {
+						runtimes.delete(msgTabId);
+					}
+				}
+				return;
+			} catch {
+				return;
+			}
+		}
+		if (raw && typeof raw === 'object') {
+			const rec = raw as Record<string, unknown>;
+			const msgTabId =
+				typeof rec.tabId === 'string' && rec.tabId
+					? rec.tabId
+					: defaultTabId || (!multiplexed ? 'default' : '');
+			const rt =
+				rec.type === 'INIT'
+					? getOrCreateRuntime(msgTabId || 'default')
+					: (runtimes.get(msgTabId) ??
+						(!multiplexed && runtimes.size === 0
+							? getOrCreateRuntime(msgTabId || 'default')
+							: undefined));
+			if (rt) {
+				rt.handleMessage(raw, ports);
+				if (rt.isDisposed || rec.type === 'DISPOSE') {
+					runtimes.delete(msgTabId);
+				}
+			}
+		}
 	};
 }

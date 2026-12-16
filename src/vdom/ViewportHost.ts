@@ -37,10 +37,27 @@ export interface ForwardedViewportEvent {
 	value?: string;
 	checked?: boolean;
 	key?: string;
+	code?: string;
+	repeat?: boolean;
+	detail?: number;
 	clientX?: number;
 	clientY?: number;
+	screenX?: number;
+	screenY?: number;
+	pageX?: number;
+	pageY?: number;
 	movementX?: number;
 	movementY?: number;
+	button?: number;
+	buttons?: number;
+	ctrlKey?: boolean;
+	shiftKey?: boolean;
+	altKey?: boolean;
+	metaKey?: boolean;
+	deltaX?: number;
+	deltaY?: number;
+	deltaZ?: number;
+	deltaMode?: number;
 	pointerLockNodeId?: number | null;
 	fullscreenNodeId?: number | null;
 }
@@ -196,6 +213,7 @@ export interface ViewportHostOptions {
 	instanceId: string;
 	baseUrl?: string;
 	resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+	loadAssetBlobUrl?: (absUrl: string) => Promise<string | null>;
 	hostDocument?: HostDocumentLike;
 	virtualDocument?: VirtualDocument;
 	geometryCache?: LayoutGeometryCache;
@@ -226,6 +244,8 @@ export interface ViewportHostOptions {
 	scheduleFrame?: (cb: () => void) => number;
 	cancelFrame?: (id: number) => void;
 }
+
+const PASSIVE_EVENTS = new Set(['wheel', 'touchstart', 'touchmove']);
 
 const STOP_PROPAGATION_EVENTS = new Set([
 	'click',
@@ -348,6 +368,8 @@ const SAFE_TAGS = new Set([
 	'tspan',
 	'clippath',
 	'mask',
+	'image',
+	'feimage',
 ]);
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
@@ -393,12 +415,15 @@ const SVG_TAGS = new Set([
 	'tspan',
 	'clippath',
 	'mask',
+	'image',
+	'feimage',
 ]);
 
 const SVG_CANONICAL_TAGS = new Map<string, string>([
 	['lineargradient', 'linearGradient'],
 	['radialgradient', 'radialGradient'],
 	['clippath', 'clipPath'],
+	['feimage', 'feImage'],
 ]);
 
 const SVG_CANONICAL_ATTRS = new Map<string, string>([
@@ -689,7 +714,7 @@ export function bridgeDocumentToRing(
 
 export class ViewportHost {
 	readonly instanceId: string;
-	readonly baseUrl?: string;
+	baseUrl?: string;
 
 	private readonly hostEl: HostElementLike;
 	private readonly shadowRoot: HostShadowRootLike;
@@ -698,13 +723,26 @@ export class ViewportHost {
 	private readonly nodes = new Map<number, HostDOMNodeLike>();
 	private readonly nodeArray: Array<HostDOMNodeLike | undefined> = [];
 	private readonly nodeIds = new WeakMap<HostDOMNodeLike, number>();
+	private readonly textNodeIds = new WeakMap<HostDOMNodeLike, number>();
 	private readonly pendingAppends = new Map<number, number[]>();
 	private readonly pendingChildParent = new Map<number, number>();
 	private readonly appendListPool: number[][] = [];
 	private readonly sheets = new Map<number, string>();
+	private readonly rawSheets = new Map<number, string>();
 	private readonly constructedSheets = new Map<number, CSSStyleSheet>();
 	private readonly dirtySheetIds = new Set<number>();
 	private readonly fallbackStyleNodes = new Map<number, HostDOMElementLike>();
+	private readonly resolvedBlobUrls = new Map<string, string>();
+	private readonly attrResolveGen = new Map<string, number>();
+	private readonly nodeAttrKeys = new Map<number, Set<string>>();
+	private readonly dirtyLayoutNodeIds = new Set<number>();
+	private readonly observedLayoutNodeIds = new Set<number>();
+	private readonly removedLayoutNodeIds = new Set<number>();
+	private readonly pendingRemovedNodes = new Map<number, HostDOMNodeLike>();
+	private readonly pendingMoveEvents = new Map<
+		string,
+		ForwardedViewportEvent
+	>();
 	private readonly boundListeners: Array<{
 		type: string;
 		fn: (ev: any) => void;
@@ -715,6 +753,9 @@ export class ViewportHost {
 	private readonly scheduleFrame: (cb: () => void) => number;
 	private readonly cancelFrame: (id: number) => void;
 	private readonly resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+	private readonly loadAssetBlobUrl?: (
+		absUrl: string,
+	) => Promise<string | null>;
 	private readonly virtualDocument?: VirtualDocument;
 	private readonly geometryCache?: LayoutGeometryCache;
 	private readonly onLayoutSync?: (entries: LayoutSyncEntry[]) => void;
@@ -774,8 +815,13 @@ export class ViewportHost {
 		this.pendingFrameId = null;
 		this.flush();
 	};
+	private readonly onScheduledMoveFrame = (): void => {
+		this.pendingMoveFrameId = null;
+		this.flushPendingMoveEvents();
+	};
 
 	private pendingFrameId: number | null = null;
+	private pendingMoveFrameId: number | null = null;
 	private sheetsDirty = false;
 	private disposed = false;
 
@@ -784,6 +830,7 @@ export class ViewportHost {
 		this.instanceId = options.instanceId;
 		this.baseUrl = options.baseUrl;
 		this.resolveUrl = options.resolveUrl;
+		this.loadAssetBlobUrl = options.loadAssetBlobUrl;
 		this.virtualDocument = options.virtualDocument;
 		this.geometryCache = options.geometryCache;
 		this.onLayoutSync = options.onLayoutSync;
@@ -895,7 +942,10 @@ export class ViewportHost {
 		for (const type of eventTypes) {
 			const capture = !STOP_PROPAGATION_EVENTS.has(type);
 			const fn = (ev: any): void => this.handleShadowEvent(type, ev);
-			this.shadowRoot.addEventListener(type, fn, capture);
+			const listenerOpts = PASSIVE_EVENTS.has(type)
+				? { capture, passive: true }
+				: capture;
+			this.shadowRoot.addEventListener(type, fn, listenerOpts);
 			this.boundListeners.push({ type, fn, capture });
 			attached.add(type);
 		}
@@ -910,7 +960,10 @@ export class ViewportHost {
 					this.notifyHostInteract(type);
 				}
 			};
-			this.shadowRoot.addEventListener(type, fn, false);
+			const listenerOpts = PASSIVE_EVENTS.has(type)
+				? { capture: false, passive: true }
+				: false;
+			this.shadowRoot.addEventListener(type, fn, listenerOpts);
 			this.boundListeners.push({ type, fn, capture: false });
 		}
 
@@ -1054,9 +1107,160 @@ export class ViewportHost {
 		this.nodes.set(nodeId, node);
 		if (trackReverse) {
 			this.nodeIds.set(node, nodeId);
+		} else if (nodeId > 0) {
+			this.textNodeIds.set(node, nodeId);
 		}
 		if (nodeId >= 0 && nodeId - this.nodeArray.length <= 4096) {
 			this.nodeArray[nodeId] = node;
+		}
+	}
+
+	observeLayout(nodeId: number): void {
+		if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
+		this.observedLayoutNodeIds.add(nodeId);
+		this.dirtyLayoutNodeIds.add(nodeId);
+	}
+
+	unobserveLayout(nodeId: number): void {
+		this.observedLayoutNodeIds.delete(nodeId);
+	}
+
+	clearAssetBlobCache(): void {
+		this.resolvedBlobUrls.clear();
+		this.attrResolveGen.clear();
+		this.nodeAttrKeys.clear();
+	}
+
+	resetForNavigation(newBaseUrl?: string): void {
+		if (this.disposed) return;
+		if (this.pendingFrameId !== null) {
+			this.cancelFrame(this.pendingFrameId);
+			this.pendingFrameId = null;
+		}
+		if (this.pendingMoveFrameId !== null) {
+			this.cancelFrame(this.pendingMoveFrameId);
+			this.pendingMoveFrameId = null;
+		}
+		this.pendingMoveEvents.clear();
+		this.microtaskCancels.clear();
+		this.pending.length = 0;
+		this.pendingAppends.clear();
+		this.pendingChildParent.clear();
+		this.pendingRemovedNodes.clear();
+		this.dirtyLayoutNodeIds.clear();
+		this.observedLayoutNodeIds.clear();
+		this.removedLayoutNodeIds.clear();
+		this.appendListPool.length = 0;
+
+		for (const overlay of Array.from(this.hostOverlays.values())) {
+			overlay.dispose();
+		}
+		this.hostOverlays.clear();
+		if (this.hostOverlayLayer && this.hostOverlayLayer.parentNode) {
+			this.hostOverlayLayer.parentNode.removeChild(this.hostOverlayLayer);
+		}
+		this.hostOverlayLayer = null;
+
+		for (const child of this.childViewports.values()) {
+			child.dispose();
+		}
+		this.childViewports.clear();
+		this.childContainers.clear();
+		this.inertNodeIds.clear();
+		this.svgNodeIds.clear();
+		this.mediaNodeIds.clear();
+		this.rootRoles.clear();
+		this.transferredCanvases.clear();
+
+		for (const unbind of this.boundMediaNodes.values()) {
+			unbind();
+		}
+		this.boundMediaNodes.clear();
+
+		for (const entry of this.sourceBuffers.values()) {
+			entry.queue.length = 0;
+			for (const unbind of entry.cleanup) {
+				unbind();
+			}
+		}
+		this.sourceBuffers.clear();
+
+		for (const cleanups of this.mediaSourceCleanups.values()) {
+			for (const unbind of cleanups) {
+				unbind();
+			}
+		}
+		this.mediaSourceCleanups.clear();
+
+		if (
+			typeof URL !== 'undefined' &&
+			typeof URL.revokeObjectURL === 'function'
+		) {
+			for (const blobUrl of this.mediaSourceBlobUrls.values()) {
+				try {
+					URL.revokeObjectURL(blobUrl);
+				} catch {
+					// Ignore revoke errors during navigation reset.
+				}
+			}
+		}
+		this.mediaSourceBlobUrls.clear();
+		this.mediaSources.clear();
+
+		const rootAny = this.rootEl as unknown as {
+			firstChild?: HostDOMNodeLike | null;
+			childNodes?: ArrayLike<HostDOMNodeLike>;
+			children?: ArrayLike<HostDOMNodeLike>;
+		};
+		if (rootAny.firstChild !== undefined) {
+			while (rootAny.firstChild) {
+				this.rootEl.removeChild(rootAny.firstChild);
+			}
+		} else if (rootAny.childNodes) {
+			for (const ch of Array.from(rootAny.childNodes)) {
+				this.rootEl.removeChild(ch);
+			}
+		} else if (rootAny.children) {
+			for (const ch of Array.from(rootAny.children)) {
+				this.rootEl.removeChild(ch);
+			}
+		}
+
+		this.nodes.clear();
+		this.nodeArray.length = 0;
+		this.setNode(0, this.rootEl, false);
+		this.clearAssetBlobCache();
+
+		const resetCss = this.sheets.get(0);
+		this.sheets.clear();
+		if (resetCss !== undefined) {
+			this.sheets.set(0, resetCss);
+		}
+		this.rawSheets.clear();
+		this.sharedKeyframes.clear();
+		this.sharedFonts.clear();
+		const baseConstructed = this.constructedSheets.get(0);
+		this.constructedSheets.clear();
+		if (baseConstructed) {
+			this.constructedSheets.set(0, baseConstructed);
+		}
+		const baseFallback = this.fallbackStyleNodes.get(0);
+		for (const [sheetId, styleEl] of this.fallbackStyleNodes.entries()) {
+			if (sheetId !== 0 && styleEl.parentNode) {
+				styleEl.parentNode.removeChild(styleEl);
+			}
+		}
+		this.fallbackStyleNodes.clear();
+		if (baseFallback) {
+			this.fallbackStyleNodes.set(0, baseFallback);
+		}
+		this.dirtySheetIds.clear();
+		this.dirtySheetIds.add(0);
+		this.sheetsDirty = false;
+		this.syncStyleSheets();
+
+		if (newBaseUrl) {
+			this.setBaseUrl(newBaseUrl);
 		}
 	}
 
@@ -1066,6 +1270,22 @@ export class ViewportHost {
 			if (cached !== undefined) return cached;
 		}
 		return this.nodes.get(nodeId);
+	}
+
+	private canInsertChild(
+		parent: HostDOMNodeLike,
+		child: HostDOMNodeLike,
+	): boolean {
+		if (child === parent) return false;
+		const maybeParent = child as { contains?: (node: unknown) => boolean };
+		if (typeof maybeParent.contains === 'function') {
+			try {
+				if (maybeParent.contains(parent)) return false;
+			} catch {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private flushPendingParent(parentId: number): void {
@@ -1084,17 +1304,26 @@ export class ViewportHost {
 
 		const parent = this.getNode(parentId);
 		if (parent) {
+			if (parentId > 0) {
+				this.dirtyLayoutNodeIds.add(parentId);
+			}
 			if (count === 1) {
-				const child = this.getNode(childIds[0]);
-				if (child && child !== parent) {
+				const cid = childIds[0];
+				const child = this.getNode(cid);
+				if (child && this.canInsertChild(parent, child)) {
+					this.pendingRemovedNodes.delete(cid);
+					this.dirtyLayoutNodeIds.add(cid);
 					parent.appendChild(child);
 				}
 			} else if (count > 1) {
 				const frag = this.hostDoc.createDocumentFragment!();
 				let appended = 0;
 				for (let i = 0; i < count; i++) {
-					const child = this.getNode(childIds[i]);
-					if (child && child !== parent) {
+					const cid = childIds[i];
+					const child = this.getNode(cid);
+					if (child && this.canInsertChild(parent, child)) {
+						this.pendingRemovedNodes.delete(cid);
+						this.dirtyLayoutNodeIds.add(cid);
 						frag.appendChild(child);
 						appended++;
 					}
@@ -1135,6 +1364,7 @@ export class ViewportHost {
 			const cmd = commands[i];
 			switch (cmd.op) {
 				case MUTATION_OP.APPEND: {
+					this.pendingRemovedNodes.delete(cmd.childId);
 					const prevParent = this.pendingChildParent.get(cmd.childId);
 					if (prevParent !== undefined) {
 						this.flushPendingParent(prevParent);
@@ -1204,15 +1434,24 @@ export class ViewportHost {
 				}
 			}
 
+			if (this.pendingRemovedNodes.size > 0) {
+				for (const [removedId, removedNode] of this.pendingRemovedNodes) {
+					if (!removedNode.parentNode) {
+						this.cleanupRemovedSubtree(removedId, removedNode);
+					}
+				}
+				this.pendingRemovedNodes.clear();
+			}
+
 			if (this.sheetsDirty) {
 				this.sheetsDirty = false;
 				this.syncStyleSheets();
 			}
-			if (this.geometryCache) {
-				this.syncGeometryCache();
-			}
-			if (this.onLayoutSync) {
-				this.emitLayoutSync();
+			if (this.geometryCache || this.onLayoutSync) {
+				this.syncDirtyLayouts();
+			} else {
+				this.dirtyLayoutNodeIds.clear();
+				this.removedLayoutNodeIds.clear();
 			}
 			applied = coalescedLen;
 		}
@@ -1272,6 +1511,7 @@ export class ViewportHost {
 		const childHost = new ViewportHost(hostEl, {
 			baseUrl: this.baseUrl,
 			resolveUrl: this.resolveUrl,
+			loadAssetBlobUrl: this.loadAssetBlobUrl,
 			hostDocument: this.hostDoc,
 			scheduleFrame: this.scheduleFrame,
 			cancelFrame: this.cancelFrame,
@@ -1303,6 +1543,176 @@ export class ViewportHost {
 
 	getChildViewport(nodeId: number): ViewportHost | undefined {
 		return this.childViewports.get(nodeId);
+	}
+
+	/** Updates the base URL used to resolve subresource and CSS URLs. */
+	setBaseUrl(url: string): void {
+		if (!url || this.baseUrl === url) return;
+		this.baseUrl = url;
+		this.scopeCssOptions.baseUrl = url;
+	}
+
+	private bumpAttrGen(
+		nodeId: number,
+		attrLower: string,
+	): {
+		key: string;
+		gen: number;
+	} {
+		const key = `${nodeId}:${attrLower}`;
+		const gen = (this.attrResolveGen.get(key) ?? 0) + 1;
+		this.attrResolveGen.set(key, gen);
+		let keys = this.nodeAttrKeys.get(nodeId);
+		if (!keys) {
+			keys = new Set<string>();
+			this.nodeAttrKeys.set(nodeId, keys);
+		}
+		keys.add(key);
+		return { key, gen };
+	}
+
+	private cleanupRemovedNodeId(id: number): void {
+		this.nodes.delete(id);
+		if (id >= 0 && id < this.nodeArray.length) {
+			this.nodeArray[id] = undefined;
+		}
+		const keys = this.nodeAttrKeys.get(id);
+		if (keys) {
+			for (const key of keys) {
+				this.attrResolveGen.delete(key);
+			}
+			this.nodeAttrKeys.delete(id);
+		}
+		this.rootRoles.delete(id);
+		this.inertNodeIds.delete(id);
+		this.svgNodeIds.delete(id);
+		this.mediaNodeIds.delete(id);
+		const unbind = this.boundMediaNodes.get(id);
+		if (unbind) {
+			unbind();
+			this.boundMediaNodes.delete(id);
+		}
+		this.transferredCanvases.delete(id);
+		this.dirtyLayoutNodeIds.delete(id);
+		this.observedLayoutNodeIds.delete(id);
+		this.removedLayoutNodeIds.add(id);
+		this.pendingAppends.delete(id);
+		this.pendingChildParent.delete(id);
+		if (this.childViewports.has(id)) {
+			this.unmountChildViewport(id);
+		}
+	}
+
+	private cleanupRemovedSubtree(
+		rootId: number,
+		rootNode: HostDOMNodeLike,
+	): void {
+		const stack: HostDOMNodeLike[] = [rootNode];
+		while (stack.length > 0) {
+			const cur = stack.pop()!;
+			const id =
+				cur === rootNode
+					? rootId
+					: (this.nodeIds.get(cur) ?? this.textNodeIds.get(cur));
+			this.nodeIds.delete(cur);
+			this.textNodeIds.delete(cur);
+			if (id !== undefined && id > 0) {
+				this.cleanupRemovedNodeId(id);
+			}
+			const children =
+				(cur as { childNodes?: ArrayLike<HostDOMNodeLike> }).childNodes ??
+				(cur as { children?: ArrayLike<HostDOMNodeLike> }).children;
+			if (children && children.length > 0) {
+				for (let i = children.length - 1; i >= 0; i--) {
+					stack.push(children[i]);
+				}
+			}
+		}
+	}
+
+	private resolveAbsUrl(rawUrl: string): string {
+		const trimmed = rawUrl.trim();
+		if (!trimmed) return '';
+		try {
+			return new URL(trimmed, this.baseUrl).href;
+		} catch {
+			return trimmed;
+		}
+	}
+
+	private makeCssUrlResolver(
+		pendingUrls?: Set<string>,
+	): (rawUrl: string, base?: string) => string {
+		return (rawUrl: string, base?: string): string => {
+			const compactLower = stripAsciiControlAndSpace(rawUrl).toLowerCase();
+			if (
+				!compactLower ||
+				compactLower.startsWith('#') ||
+				compactLower.startsWith('data:') ||
+				compactLower.startsWith('blob:')
+			) {
+				return rawUrl;
+			}
+			if (
+				compactLower.startsWith('javascript:') ||
+				compactLower.startsWith('vbscript:')
+			) {
+				return 'data:,';
+			}
+			let abs = rawUrl;
+			try {
+				abs = new URL(rawUrl, base || this.baseUrl).href;
+			} catch {
+				// Leave unparseable strings untouched.
+			}
+			if (abs.startsWith('http://') || abs.startsWith('https://')) {
+				if (this.loadAssetBlobUrl) {
+					const cached = this.resolvedBlobUrls.get(abs);
+					if (cached) return cached;
+					pendingUrls?.add(abs);
+					return 'data:,';
+				}
+				if (this.resolveUrl) {
+					const mapped = this.resolveUrl(abs, base || this.baseUrl);
+					return mapped && mapped !== 'about:invalid' ? mapped : 'data:,';
+				}
+				// Never leak raw cross-origin network URLs under host COEP.
+				return 'data:,';
+			}
+			return abs;
+		};
+	}
+
+	private async fetchCssAssetBlobs(urls: Set<string>): Promise<boolean> {
+		if (!this.loadAssetBlobUrl || urls.size === 0 || this.disposed)
+			return false;
+		let changed = false;
+		await Promise.all(
+			Array.from(urls, async (absUrl) => {
+				if (this.resolvedBlobUrls.has(absUrl)) return;
+				const blobUrl = await this.loadAssetBlobUrl!(absUrl).catch(() => null);
+				if (blobUrl && !this.disposed) {
+					this.resolvedBlobUrls.set(absUrl, blobUrl);
+					changed = true;
+				}
+			}),
+		);
+		return changed;
+	}
+
+	private rescopeSheet(sheetId: number): void {
+		if (this.disposed) return;
+		const rawCss = this.rawSheets.get(sheetId);
+		if (rawCss === undefined) return;
+		const pending = new Set<string>();
+		const scoped = scopeCSS(rawCss, {
+			...this.scopeCssOptions,
+			resolveUrl: this.makeCssUrlResolver(pending),
+		});
+		this.sheets.set(sheetId, scoped.css);
+		this.dirtySheetIds.add(sheetId);
+		this.sheetsDirty = true;
+		this.scheduleFlush();
 	}
 
 	private applyClassAttr(
@@ -1357,6 +1767,7 @@ export class ViewportHost {
 						el.setAttribute(this.nodeIdAttr, String(cmd.nodeId));
 					}
 					this.setNode(cmd.nodeId, el, true);
+					this.dirtyLayoutNodeIds.add(cmd.nodeId);
 					if (tag === 'video' || tag === 'audio') {
 						this.mediaNodeIds.add(cmd.nodeId);
 						this.bindMediaElementListeners(cmd.nodeId, el);
@@ -1408,6 +1819,7 @@ export class ViewportHost {
 					}
 				}
 				this.setNode(cmd.nodeId, el, true);
+				this.dirtyLayoutNodeIds.add(cmd.nodeId);
 				return;
 			}
 			case MUTATION_OP.CREATE_TEXT: {
@@ -1419,6 +1831,7 @@ export class ViewportHost {
 			case MUTATION_OP.SET_ATTR: {
 				const node = this.getNode(cmd.nodeId) as HostDOMElementLike | undefined;
 				if (!node || node.nodeType !== 1) return;
+				this.dirtyLayoutNodeIds.add(cmd.nodeId);
 				const rawName = cmd.name;
 				if (rawName === this.nodeIdAttr) return;
 				if (rawName === 'class') {
@@ -1447,8 +1860,28 @@ export class ViewportHost {
 					return;
 				}
 				if (attrLower === 'style') {
-					const safeStyle = this.rewriteInlineStyleAttr(cmd.value);
+					const pendingUrls = this.loadAssetBlobUrl
+						? new Set<string>()
+						: undefined;
+					const safeStyle = this.rewriteInlineStyleAttr(cmd.value, pendingUrls);
 					node.setAttribute(rawName, safeStyle);
+					if (pendingUrls && pendingUrls.size > 0) {
+						const { key, gen } = this.bumpAttrGen(cmd.nodeId, 'style');
+						void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
+							if (
+								!changed ||
+								this.disposed ||
+								this.attrResolveGen.get(key) !== gen ||
+								this.getNode(cmd.nodeId) !== node
+							) {
+								return;
+							}
+							node.setAttribute(
+								rawName,
+								this.rewriteInlineStyleAttr(cmd.value),
+							);
+						});
+					}
 					return;
 				}
 				const outName = this.svgNodeIds.has(cmd.nodeId)
@@ -1459,13 +1892,20 @@ export class ViewportHost {
 					return;
 				}
 				let outValue = cmd.value;
+				const isSvgHref =
+					(attrLower === 'href' || attrLower === 'xlink:href') &&
+					this.svgNodeIds.has(cmd.nodeId);
+				const isInertNode = this.inertNodeIds.has(cmd.nodeId);
+				const isFetchedMediaAttr =
+					attrLower === 'src' ||
+					attrLower === 'poster' ||
+					attrLower === 'background' ||
+					attrLower === 'data' ||
+					isSvgHref ||
+					(isInertNode && (attrLower === 'href' || attrLower === 'xlink:href'));
 				if (SINGLE_URL_ATTRS.has(attrLower)) {
 					if (!isSafeUrlAttrValue(outValue)) return;
-					if (
-						this.resolveUrl &&
-						(attrLower === 'src' || attrLower === 'poster') &&
-						outValue
-					) {
+					if (isFetchedMediaAttr && outValue) {
 						const compactLower =
 							stripAsciiControlAndSpace(outValue).toLowerCase();
 						if (
@@ -1473,9 +1913,101 @@ export class ViewportHost {
 							!compactLower.startsWith('data:') &&
 							!compactLower.startsWith('#')
 						) {
-							const resolved = this.resolveUrl(outValue, this.baseUrl);
-							if (!isSafeUrlAttrValue(resolved)) return;
-							outValue = resolved;
+							if (isInertNode) {
+								const absOrRaw = this.resolveUrl
+									? this.resolveUrl(outValue, this.baseUrl)
+									: this.resolveAbsUrl(outValue);
+								if (
+									!isSafeUrlAttrValue(absOrRaw) ||
+									absOrRaw === 'about:invalid'
+								) {
+									return;
+								}
+								if (
+									!this.resolveUrl &&
+									(absOrRaw.startsWith('http://') ||
+										absOrRaw.startsWith('https://'))
+								) {
+									return;
+								}
+								outValue = absOrRaw;
+							} else if (this.loadAssetBlobUrl) {
+								const absUrl = this.resolveAbsUrl(outValue);
+								if (!isSafeUrlAttrValue(absUrl) || absUrl === 'about:invalid') {
+									return;
+								}
+								if (
+									absUrl.startsWith('http://') ||
+									absUrl.startsWith('https://')
+								) {
+									const cached = this.resolvedBlobUrls.get(absUrl);
+									if (cached) {
+										outValue = cached;
+									} else {
+										const { key, gen } = this.bumpAttrGen(
+											cmd.nodeId,
+											attrLower,
+										);
+										void this.loadAssetBlobUrl(absUrl).then((blobUrl) => {
+											if (
+												!blobUrl ||
+												this.disposed ||
+												this.attrResolveGen.get(key) !== gen ||
+												this.getNode(cmd.nodeId) !== node
+											) {
+												return;
+											}
+											this.resolvedBlobUrls.set(absUrl, blobUrl);
+											node.setAttribute(outName, blobUrl);
+											if (
+												attrLower === 'src' &&
+												this.mediaNodeIds.has(cmd.nodeId)
+											) {
+												this.bindMediaElementListeners(cmd.nodeId, node);
+											}
+										});
+										return;
+									}
+								} else {
+									outValue = absUrl;
+								}
+							} else if (this.resolveUrl) {
+								const resolved = this.resolveUrl(outValue, this.baseUrl);
+								if (
+									!resolved ||
+									resolved === 'about:invalid' ||
+									!isSafeUrlAttrValue(resolved)
+								) {
+									return;
+								}
+								outValue = resolved;
+							} else {
+								const absUrl = this.resolveAbsUrl(outValue);
+								if (
+									absUrl.startsWith('http://') ||
+									absUrl.startsWith('https://')
+								) {
+									return;
+								}
+								outValue = absUrl;
+							}
+						}
+					} else if (this.resolveUrl && outValue) {
+						const compactLower =
+							stripAsciiControlAndSpace(outValue).toLowerCase();
+						if (
+							!compactLower.startsWith('blob:') &&
+							!compactLower.startsWith('data:') &&
+							!compactLower.startsWith('#')
+						) {
+							const absOrRaw = this.resolveAbsUrl(outValue);
+							if (
+								!isSafeUrlAttrValue(absOrRaw) ||
+								absOrRaw === 'about:invalid'
+							) {
+								return;
+							}
+							outValue = absOrRaw;
 						}
 					}
 				} else if (attrLower === 'ping') {
@@ -1489,9 +2021,103 @@ export class ViewportHost {
 							start = j + 1;
 						}
 					}
-				} else if (attrLower === 'srcset') {
+				} else if (attrLower === 'srcset' || attrLower === 'imagesrcset') {
 					if (!isSafeSrcsetAttrValue(cmd.value)) return;
+					if (isInertNode && !this.resolveUrl) return;
+					if (cmd.value.trim()) {
+						const parts = cmd.value
+							.split(',')
+							.map((entry) => entry.trim())
+							.filter(Boolean);
+						const candidates = parts.map((entry) => {
+							const spaceIdx = entry.search(/\s/);
+							const rawToken =
+								spaceIdx === -1 ? entry : entry.slice(0, spaceIdx);
+							const desc = spaceIdx === -1 ? '' : entry.slice(spaceIdx);
+							const absUrl = this.resolveAbsUrl(rawToken);
+							return { rawToken, absUrl, desc };
+						});
+						if (this.loadAssetBlobUrl) {
+							const { key, gen } = this.bumpAttrGen(cmd.nodeId, attrLower);
+							const allCachedOrInline = candidates.every(({ absUrl }) =>
+								!absUrl.startsWith('http://') && !absUrl.startsWith('https://')
+									? true
+									: this.resolvedBlobUrls.has(absUrl),
+							);
+							if (allCachedOrInline) {
+								outValue = candidates
+									.map(
+										({ absUrl, desc }) =>
+											`${this.resolvedBlobUrls.get(absUrl) ?? absUrl}${desc}`,
+									)
+									.join(', ');
+							} else {
+								void Promise.all(
+									candidates.map(async ({ absUrl, desc }) => {
+										if (
+											!absUrl.startsWith('http://') &&
+											!absUrl.startsWith('https://')
+										) {
+											return `${absUrl}${desc}`;
+										}
+										const cached = this.resolvedBlobUrls.get(absUrl);
+										if (cached) return `${cached}${desc}`;
+										const blobUrl = await this.loadAssetBlobUrl!(absUrl).catch(
+											() => null,
+										);
+										if (blobUrl) {
+											this.resolvedBlobUrls.set(absUrl, blobUrl);
+											return `${blobUrl}${desc}`;
+										}
+										return null;
+									}),
+								).then((resolvedList) => {
+									if (
+										this.disposed ||
+										this.attrResolveGen.get(key) !== gen ||
+										this.getNode(cmd.nodeId) !== node
+									) {
+										return;
+									}
+									const kept = resolvedList.filter((item): item is string =>
+										Boolean(item),
+									);
+									if (kept.length > 0) {
+										node.setAttribute(outName, kept.join(', '));
+									}
+								});
+								return;
+							}
+						} else if (this.resolveUrl) {
+							const mapped = candidates
+								.map(({ rawToken, desc }) => {
+									const next = this.resolveUrl!(rawToken, this.baseUrl);
+									if (
+										!next ||
+										next === 'about:invalid' ||
+										!isSafeUrlAttrValue(next)
+									) {
+										return null;
+									}
+									return `${next}${desc}`;
+								})
+								.filter((item): item is string => Boolean(item));
+							if (mapped.length === 0) return;
+							outValue = mapped.join(', ');
+						} else {
+							const inlineOnly = candidates
+								.filter(
+									({ absUrl }) =>
+										!absUrl.startsWith('http://') &&
+										!absUrl.startsWith('https://'),
+								)
+								.map(({ absUrl, desc }) => `${absUrl}${desc}`);
+							if (inlineOnly.length === 0) return;
+							outValue = inlineOnly.join(', ');
+						}
+					}
 				}
+				if (outValue === 'about:invalid') return;
 				node.setAttribute(outName, outValue);
 				if (attrLower === 'src' && this.mediaNodeIds.has(cmd.nodeId)) {
 					this.bindMediaElementListeners(cmd.nodeId, node);
@@ -1501,6 +2127,7 @@ export class ViewportHost {
 			case MUTATION_OP.REMOVE_ATTR: {
 				const node = this.getNode(cmd.nodeId) as HostDOMElementLike | undefined;
 				if (!node || node.nodeType !== 1) return;
+				this.dirtyLayoutNodeIds.add(cmd.nodeId);
 				const rawName = cmd.name;
 				if (rawName === this.nodeIdAttr) return;
 				if (rawName === 'class') {
@@ -1518,6 +2145,13 @@ export class ViewportHost {
 				if (attrLower === 'class') {
 					this.removeClassAttr(cmd.nodeId, node, rawName);
 				} else {
+					if (
+						SINGLE_URL_ATTRS.has(attrLower) ||
+						attrLower === 'srcset' ||
+						attrLower === 'style'
+					) {
+						this.bumpAttrGen(cmd.nodeId, attrLower);
+					}
 					const outName = this.svgNodeIds.has(cmd.nodeId)
 						? (SVG_CANONICAL_ATTRS.get(attrLower) ?? rawName)
 						: rawName;
@@ -1526,19 +2160,33 @@ export class ViewportHost {
 				return;
 			}
 			case MUTATION_OP.APPEND: {
+				this.pendingRemovedNodes.delete(cmd.childId);
 				const parent = this.getNode(cmd.parentId);
 				const child = this.getNode(cmd.childId);
-				if (parent && child) {
+				if (parent && child && this.canInsertChild(parent, child)) {
 					parent.appendChild(child);
+					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
+					if (cmd.childId > 0) this.dirtyLayoutNodeIds.add(cmd.childId);
 				}
 				return;
 			}
 			case MUTATION_OP.INSERT_BEFORE: {
+				this.pendingRemovedNodes.delete(cmd.childId);
 				const parent = this.getNode(cmd.parentId);
 				const child = this.getNode(cmd.childId);
-				const ref = this.getNode(cmd.refId) ?? null;
-				if (parent && child) {
-					parent.insertBefore(child, ref);
+				const rawRef = cmd.refId > 0 ? (this.getNode(cmd.refId) ?? null) : null;
+				if (parent && child && this.canInsertChild(parent, child)) {
+					const safeRef =
+						rawRef && rawRef.parentNode === parent && rawRef !== child
+							? rawRef
+							: null;
+					if (safeRef) {
+						parent.insertBefore(child, safeRef);
+					} else {
+						parent.appendChild(child);
+					}
+					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
+					if (cmd.childId > 0) this.dirtyLayoutNodeIds.add(cmd.childId);
 				}
 				return;
 			}
@@ -1549,48 +2197,120 @@ export class ViewportHost {
 					parent.removeChild(child);
 				}
 				this.transferredCanvases.delete(cmd.childId);
+				if (cmd.parentId > 0) {
+					this.dirtyLayoutNodeIds.add(cmd.parentId);
+				}
+				if (child && !child.parentNode) {
+					this.pendingRemovedNodes.set(cmd.childId, child);
+				} else if (!child) {
+					this.cleanupRemovedNodeId(cmd.childId);
+				}
 				return;
 			}
 			case MUTATION_OP.SET_TEXT: {
 				const node = this.getNode(cmd.nodeId);
-				if (node) node.textContent = cmd.text;
+				if (node) {
+					node.textContent = cmd.text;
+					const parentId = node.parentNode
+						? this.nodeIds.get(node.parentNode)
+						: undefined;
+					if (parentId !== undefined && parentId > 0) {
+						this.dirtyLayoutNodeIds.add(parentId);
+					}
+				}
 				return;
 			}
 			case MUTATION_OP.SET_STYLE: {
 				const node = this.getNode(cmd.nodeId) as HostDOMElementLike | undefined;
 				if (node && node.nodeType === 1) {
+					this.dirtyLayoutNodeIds.add(cmd.nodeId);
 					const propName = this.namespaceCustomProps
 						? namespaceCustomPropertyName(cmd.name, this.cssPrefix)
 						: cmd.name;
 					if (!cmd.value) {
+						this.bumpAttrGen(cmd.nodeId, `style:${propName}`);
 						node.style.removeProperty(propName);
 					} else {
-						const safeValue = this.rewriteInlineStyleValue(cmd.value);
-						if (safeValue.indexOf('!') !== -1) {
-							const impMatch = IMPORTANT_SUFFIX_RE.exec(safeValue);
-							if (impMatch) {
-								const cleanVal = safeValue.slice(0, impMatch.index).trim();
-								node.style.setProperty(propName, cleanVal, 'important');
-								return;
-							}
+						const pendingUrls = this.loadAssetBlobUrl
+							? new Set<string>()
+							: undefined;
+						this.applyStyledProp(node, propName, cmd.value, pendingUrls);
+						if (pendingUrls && pendingUrls.size > 0) {
+							const { key, gen } = this.bumpAttrGen(
+								cmd.nodeId,
+								`style:${propName}`,
+							);
+							void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
+								if (
+									!changed ||
+									this.disposed ||
+									this.attrResolveGen.get(key) !== gen ||
+									this.getNode(cmd.nodeId) !== node
+								) {
+									return;
+								}
+								this.applyStyledProp(node, propName, cmd.value);
+							});
 						}
-						node.style.setProperty(propName, safeValue);
 					}
 				}
 				return;
 			}
 			case MUTATION_OP.SET_SHEET: {
-				const scoped = scopeCSS(cmd.cssText, this.scopeCssOptions);
+				this.rawSheets.set(cmd.sheetId, cmd.cssText);
+				const pendingUrls = this.loadAssetBlobUrl
+					? new Set<string>()
+					: undefined;
+				const resolver =
+					this.loadAssetBlobUrl || !this.resolveUrl
+						? this.makeCssUrlResolver(pendingUrls)
+						: this.resolveUrl;
+				const scoped = scopeCSS(cmd.cssText, {
+					...this.scopeCssOptions,
+					resolveUrl: resolver,
+				});
 				this.sheets.set(cmd.sheetId, scoped.css);
 				this.dirtySheetIds.add(cmd.sheetId);
 				this.sheetsDirty = true;
+				if (pendingUrls && pendingUrls.size > 0) {
+					void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
+						if (changed && !this.disposed && this.rawSheets.has(cmd.sheetId)) {
+							this.rescopeSheet(cmd.sheetId);
+						}
+					});
+				}
 				return;
 			}
 		}
 	}
 
-	private rewriteInlineStyleValue(rawValue: string): string {
-		let value = rewriteCssUrls(rawValue, this.baseUrl, this.resolveUrl);
+	private applyStyledProp(
+		node: HostDOMElementLike,
+		propName: string,
+		rawValue: string,
+		pendingUrls?: Set<string>,
+	): void {
+		const safeValue = this.rewriteInlineStyleValue(rawValue, pendingUrls);
+		if (safeValue.indexOf('!') !== -1) {
+			const impMatch = IMPORTANT_SUFFIX_RE.exec(safeValue);
+			if (impMatch) {
+				const cleanVal = safeValue.slice(0, impMatch.index).trim();
+				node.style.setProperty(propName, cleanVal, 'important');
+				return;
+			}
+		}
+		node.style.setProperty(propName, safeValue);
+	}
+
+	private rewriteInlineStyleValue(
+		rawValue: string,
+		pendingUrls?: Set<string>,
+	): string {
+		const resolver =
+			pendingUrls || this.loadAssetBlobUrl || !this.resolveUrl
+				? this.makeCssUrlResolver(pendingUrls)
+				: this.resolveUrl;
+		let value = rewriteCssUrls(rawValue, this.baseUrl, resolver);
 		if (this.namespaceCustomProps) {
 			value = namespaceCustomPropertiesInValue(value, this.cssPrefix);
 		}
@@ -1600,13 +2320,20 @@ export class ViewportHost {
 		return value;
 	}
 
-	private rewriteInlineStyleAttr(rawStyle: string): string {
+	private rewriteInlineStyleAttr(
+		rawStyle: string,
+		pendingUrls?: Set<string>,
+	): string {
+		const resolver =
+			pendingUrls || this.loadAssetBlobUrl || !this.resolveUrl
+				? this.makeCssUrlResolver(pendingUrls)
+				: this.resolveUrl;
 		if (!this.namespaceCustomProps && !this.scopeViewportUnits) {
-			return rewriteCssUrls(rawStyle, this.baseUrl, this.resolveUrl);
+			return rewriteCssUrls(rawStyle, this.baseUrl, resolver);
 		}
 		const decls = parseDeclarations(rawStyle);
 		if (decls.length === 0) {
-			return rewriteCssUrls(rawStyle, this.baseUrl, this.resolveUrl);
+			return rewriteCssUrls(rawStyle, this.baseUrl, resolver);
 		}
 		let out = '';
 		for (let i = 0; i < decls.length; i++) {
@@ -1614,7 +2341,7 @@ export class ViewportHost {
 			const prop = this.namespaceCustomProps
 				? namespaceCustomPropertyName(d.property, this.cssPrefix)
 				: d.property;
-			const val = this.rewriteInlineStyleValue(d.value);
+			const val = this.rewriteInlineStyleValue(d.value, pendingUrls);
 			if (i > 0) out += ' ';
 			out += `${prop}: ${val}${d.important ? ' !important' : ''};`;
 		}
@@ -1666,29 +2393,81 @@ export class ViewportHost {
 		this.dirtySheetIds.clear();
 	}
 
-	private syncGeometryCache(): void {
-		if (!this.geometryCache) return;
-		const hasRect = typeof this.rootEl.getBoundingClientRect === 'function';
-		for (const [nodeId, node] of this.nodes) {
-			if (nodeId === 0 || node.nodeType !== 1) continue;
-			if (!node.parentNode) {
-				this.geometryCache.clearGeometry(nodeId);
-				continue;
+	private syncDirtyLayouts(): void {
+		if (this.geometryCache && this.removedLayoutNodeIds.size > 0) {
+			for (const removedId of this.removedLayoutNodeIds) {
+				this.geometryCache.clearGeometry(removedId);
 			}
-			if (!hasRect) continue;
+		}
+		this.removedLayoutNodeIds.clear();
+
+		if (
+			this.dirtyLayoutNodeIds.size === 0 &&
+			this.observedLayoutNodeIds.size === 0
+		) {
+			return;
+		}
+
+		const hasRect = typeof this.rootEl.getBoundingClientRect === 'function';
+		const needEntries = Boolean(this.onLayoutSync && hasRect);
+		const entries: LayoutSyncEntry[] = [];
+
+		const measureId = (nodeId: number): void => {
+			if (nodeId <= 0) return;
+			const node = this.getNode(nodeId);
+			if (!node || node.nodeType !== 1) return;
+			if (!node.parentNode) {
+				this.geometryCache?.clearGeometry(nodeId);
+				this.observedLayoutNodeIds.delete(nodeId);
+				return;
+			}
+			if (!hasRect) return;
 			const el = node as HostDOMElementLike;
-			if (typeof el.getBoundingClientRect === 'function') {
-				const rect = el.getBoundingClientRect();
+			if (typeof el.getBoundingClientRect !== 'function') return;
+			const rect = el.getBoundingClientRect();
+			const scrollTop = el.scrollTop ?? 0;
+			const scrollLeft = el.scrollLeft ?? 0;
+			if (this.geometryCache) {
 				this.geometryCache.writeGeometry(nodeId, {
 					x: rect.x,
 					y: rect.y,
 					width: rect.width,
 					height: rect.height,
-					scrollTop: el.scrollTop ?? 0,
-					scrollLeft: el.scrollLeft ?? 0,
+					scrollTop,
+					scrollLeft,
 				});
 			}
+			if (needEntries) {
+				entries.push({
+					nodeId,
+					x: rect.x,
+					y: rect.y,
+					width: rect.width,
+					height: rect.height,
+					scrollTop,
+					scrollLeft,
+				});
+			}
+		};
+
+		for (const nodeId of this.dirtyLayoutNodeIds) {
+			measureId(nodeId);
 		}
+		for (const nodeId of this.observedLayoutNodeIds) {
+			if (!this.dirtyLayoutNodeIds.has(nodeId)) {
+				measureId(nodeId);
+			}
+		}
+		this.dirtyLayoutNodeIds.clear();
+
+		if (needEntries && entries.length > 0) {
+			this.onLayoutSync!(entries);
+		}
+	}
+
+	private syncGeometryCache(): void {
+		if (!this.geometryCache) return;
+		this.syncDirtyLayouts();
 	}
 
 	private emitLayoutSync(): void {
@@ -1698,26 +2477,7 @@ export class ViewportHost {
 		) {
 			return;
 		}
-		const entries: LayoutSyncEntry[] = [];
-		for (const [nodeId, node] of this.nodes) {
-			if (nodeId === 0 || node.nodeType !== 1 || !node.parentNode) continue;
-			const el = node as HostDOMElementLike;
-			if (typeof el.getBoundingClientRect === 'function') {
-				const rect = el.getBoundingClientRect();
-				entries.push({
-					nodeId,
-					x: rect.x,
-					y: rect.y,
-					width: rect.width,
-					height: rect.height,
-					scrollTop: el.scrollTop ?? 0,
-					scrollLeft: el.scrollLeft ?? 0,
-				});
-			}
-		}
-		if (entries.length > 0) {
-			this.onLayoutSync(entries);
-		}
+		this.syncDirtyLayouts();
 	}
 
 	private findNodeId(start: unknown): number {
@@ -1741,9 +2501,72 @@ export class ViewportHost {
 		return -1;
 	}
 
+	private dispatchForwardedEvent(forwarded: ForwardedViewportEvent): void {
+		if (this.disposed) return;
+		if (this.onEvent) {
+			this.onEvent(forwarded);
+		}
+
+		if (this.virtualDocument && !this.virtualDocument.isDisposed) {
+			const vNode = this.virtualDocument.getNodeById(forwarded.nodeId);
+			if (vNode) {
+				const vEvent =
+					forwarded.key !== undefined ||
+					forwarded.clientX !== undefined ||
+					forwarded.movementX !== undefined ||
+					forwarded.movementY !== undefined ||
+					forwarded.value !== undefined ||
+					forwarded.checked !== undefined
+						? new VirtualCustomEvent(forwarded.type, {
+								bubbles: forwarded.bubbles,
+								cancelable: forwarded.cancelable,
+								detail: forwarded,
+							})
+						: new VirtualEvent(forwarded.type, {
+								bubbles: forwarded.bubbles,
+								cancelable: forwarded.cancelable,
+							});
+				vNode.dispatchEvent(vEvent);
+			}
+		}
+	}
+
+	private scheduleMoveFlush(): void {
+		if (this.pendingMoveFrameId !== null || this.disposed) return;
+		this.pendingMoveFrameId = this.scheduleFrame(this.onScheduledMoveFrame);
+	}
+
+	private flushPendingMoveEvents(): void {
+		if (this.pendingMoveFrameId !== null) {
+			this.cancelFrame(this.pendingMoveFrameId);
+			this.pendingMoveFrameId = null;
+		}
+		if (this.disposed || this.pendingMoveEvents.size === 0) {
+			this.pendingMoveEvents.clear();
+			return;
+		}
+		const batch = Array.from(this.pendingMoveEvents.values());
+		this.pendingMoveEvents.clear();
+		for (let i = 0; i < batch.length; i++) {
+			this.dispatchForwardedEvent(batch[i]);
+		}
+	}
+
 	private handleShadowEvent(type: string, rawEvent: any): void {
 		if (this.disposed) return;
-		const rawTarget: any = rawEvent?.target ?? null;
+		let rawTarget: any;
+		try {
+			rawTarget = rawEvent?.target ?? null;
+		} catch {
+			rawTarget = null;
+		}
+		if (!rawTarget && typeof rawEvent?.composedPath === 'function') {
+			try {
+				rawTarget = rawEvent.composedPath()[0] ?? null;
+			} catch {
+				rawTarget = null;
+			}
+		}
 		const nodeId = this.findNodeId(rawTarget);
 		if (nodeId >= 0) {
 			const target =
@@ -1761,48 +2584,92 @@ export class ViewportHost {
 				nodeId,
 				bubbles: Boolean(rawEvent?.bubbles ?? true),
 				cancelable: Boolean(rawEvent?.cancelable ?? true),
-				value: typeof target?.value === 'string' ? target.value : undefined,
+				value:
+					typeof target?.value === 'string'
+						? target.value
+						: typeof target?.value === 'number'
+							? String(target.value)
+							: undefined,
 				checked: checkedVal,
 				key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
-				clientX:
-					typeof rawEvent?.clientX === 'number' ? rawEvent.clientX : undefined,
-				clientY:
-					typeof rawEvent?.clientY === 'number' ? rawEvent.clientY : undefined,
-				movementX:
-					typeof rawEvent?.movementX === 'number'
-						? rawEvent.movementX
-						: undefined,
-				movementY:
-					typeof rawEvent?.movementY === 'number'
-						? rawEvent.movementY
-						: undefined,
+				clientX: Number.isFinite(rawEvent?.clientX)
+					? rawEvent.clientX
+					: undefined,
+				clientY: Number.isFinite(rawEvent?.clientY)
+					? rawEvent.clientY
+					: undefined,
+				movementX: Number.isFinite(rawEvent?.movementX)
+					? rawEvent.movementX
+					: undefined,
+				movementY: Number.isFinite(rawEvent?.movementY)
+					? rawEvent.movementY
+					: undefined,
 			};
-
-			if (this.onEvent) {
-				this.onEvent(forwarded);
+			if (typeof rawEvent?.code === 'string') forwarded.code = rawEvent.code;
+			if (typeof rawEvent?.repeat === 'boolean') {
+				forwarded.repeat = rawEvent.repeat;
+			}
+			if (Number.isFinite(rawEvent?.detail)) forwarded.detail = rawEvent.detail;
+			if (Number.isFinite(rawEvent?.screenX)) {
+				forwarded.screenX = rawEvent.screenX;
+			}
+			if (Number.isFinite(rawEvent?.screenY)) {
+				forwarded.screenY = rawEvent.screenY;
+			}
+			if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
+			if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
+			if (Number.isFinite(rawEvent?.button)) forwarded.button = rawEvent.button;
+			if (Number.isFinite(rawEvent?.buttons)) {
+				forwarded.buttons = rawEvent.buttons;
+			}
+			if (typeof rawEvent?.ctrlKey === 'boolean') {
+				forwarded.ctrlKey = rawEvent.ctrlKey;
+			}
+			if (typeof rawEvent?.shiftKey === 'boolean') {
+				forwarded.shiftKey = rawEvent.shiftKey;
+			}
+			if (typeof rawEvent?.altKey === 'boolean') {
+				forwarded.altKey = rawEvent.altKey;
+			}
+			if (typeof rawEvent?.metaKey === 'boolean') {
+				forwarded.metaKey = rawEvent.metaKey;
+			}
+			if (Number.isFinite(rawEvent?.deltaX)) forwarded.deltaX = rawEvent.deltaX;
+			if (Number.isFinite(rawEvent?.deltaY)) forwarded.deltaY = rawEvent.deltaY;
+			if (Number.isFinite(rawEvent?.deltaZ)) forwarded.deltaZ = rawEvent.deltaZ;
+			if (Number.isFinite(rawEvent?.deltaMode)) {
+				forwarded.deltaMode = rawEvent.deltaMode;
 			}
 
-			if (this.virtualDocument && !this.virtualDocument.isDisposed) {
-				const vNode = this.virtualDocument.getNodeById(nodeId);
-				if (vNode) {
-					const vEvent =
-						forwarded.key !== undefined ||
-						forwarded.clientX !== undefined ||
-						forwarded.movementX !== undefined ||
-						forwarded.movementY !== undefined ||
-						forwarded.value !== undefined ||
-						forwarded.checked !== undefined
-							? new VirtualCustomEvent(type, {
-									bubbles: forwarded.bubbles,
-									cancelable: forwarded.cancelable,
-									detail: forwarded,
-								})
-							: new VirtualEvent(type, {
-									bubbles: forwarded.bubbles,
-									cancelable: forwarded.cancelable,
-								});
-					vNode.dispatchEvent(vEvent);
+			if (type === 'mousemove' || type === 'pointermove') {
+				const prev = this.pendingMoveEvents.get(type);
+				if (prev) {
+					const hasMx =
+						prev.movementX !== undefined || forwarded.movementX !== undefined;
+					const hasMy =
+						prev.movementY !== undefined || forwarded.movementY !== undefined;
+					this.pendingMoveEvents.set(type, {
+						...forwarded,
+						...(hasMx
+							? {
+									movementX: (prev.movementX ?? 0) + (forwarded.movementX ?? 0),
+								}
+							: {}),
+						...(hasMy
+							? {
+									movementY: (prev.movementY ?? 0) + (forwarded.movementY ?? 0),
+								}
+							: {}),
+					});
+				} else {
+					this.pendingMoveEvents.set(type, forwarded);
 				}
+				this.scheduleMoveFlush();
+			} else {
+				if (this.pendingMoveEvents.size > 0) {
+					this.flushPendingMoveEvents();
+				}
+				this.dispatchForwardedEvent(forwarded);
 			}
 		}
 
@@ -1872,6 +2739,8 @@ export class ViewportHost {
 				baseUrl: options.viewportOptions?.baseUrl ?? this.baseUrl,
 				hostDocument: this.hostDoc,
 				resolveUrl: options.viewportOptions?.resolveUrl ?? this.resolveUrl,
+				loadAssetBlobUrl:
+					options.viewportOptions?.loadAssetBlobUrl ?? this.loadAssetBlobUrl,
 				namespaceCustomProps:
 					options.viewportOptions?.namespaceCustomProps ??
 					this.namespaceCustomProps,
@@ -2407,7 +3276,7 @@ export class ViewportHost {
 						const rawSrc = val === null || val === undefined ? '' : String(val);
 						if (!isSafeUrlAttrValue(rawSrc)) return;
 						let resolvedSrc = rawSrc;
-						if (this.resolveUrl && rawSrc) {
+						if (rawSrc) {
 							const compactLower =
 								stripAsciiControlAndSpace(rawSrc).toLowerCase();
 							if (
@@ -2415,9 +3284,59 @@ export class ViewportHost {
 								!compactLower.startsWith('data:') &&
 								!compactLower.startsWith('#')
 							) {
-								const next = this.resolveUrl(rawSrc, this.baseUrl);
-								if (!isSafeUrlAttrValue(next)) return;
-								resolvedSrc = next;
+								if (this.loadAssetBlobUrl) {
+									const absUrl = this.resolveAbsUrl(rawSrc);
+									if (
+										!isSafeUrlAttrValue(absUrl) ||
+										absUrl === 'about:invalid'
+									) {
+										return;
+									}
+									if (
+										absUrl.startsWith('http://') ||
+										absUrl.startsWith('https://')
+									) {
+										const cached = this.resolvedBlobUrls.get(absUrl);
+										if (cached) {
+											resolvedSrc = cached;
+										} else {
+											const { key, gen } = this.bumpAttrGen(
+												nodeId,
+												'media_src',
+											);
+											void this.loadAssetBlobUrl(absUrl).then((blobUrl) => {
+												if (
+													!blobUrl ||
+													this.disposed ||
+													this.attrResolveGen.get(key) !== gen ||
+													this.resolveMediaElement(nodeId) !== el
+												) {
+													return;
+												}
+												this.resolvedBlobUrls.set(absUrl, blobUrl);
+												this.mediaNodeIds.add(nodeId);
+												this.bindMediaElementListeners(nodeId, el);
+												mediaEl.src = blobUrl;
+											});
+											return;
+										}
+									} else {
+										resolvedSrc = absUrl;
+									}
+								} else if (this.resolveUrl) {
+									const next = this.resolveUrl(rawSrc, this.baseUrl);
+									if (!isSafeUrlAttrValue(next)) return;
+									resolvedSrc = next;
+								} else {
+									const absUrl = this.resolveAbsUrl(rawSrc);
+									if (
+										absUrl.startsWith('http://') ||
+										absUrl.startsWith('https://')
+									) {
+										return;
+									}
+									resolvedSrc = absUrl;
+								}
 							}
 						}
 						this.mediaNodeIds.add(nodeId);
@@ -2559,6 +3478,9 @@ export class ViewportHost {
 			node = this.getNode(nodeId);
 		}
 		if (!node || node.nodeType !== 1) return null;
+		if (nodeId > 0) {
+			this.observedLayoutNodeIds.add(nodeId);
+		}
 
 		const el = node as unknown as {
 			getBoundingClientRect?: () => {
@@ -2619,10 +3541,19 @@ export class ViewportHost {
 			this.cancelFrame(this.pendingFrameId);
 			this.pendingFrameId = null;
 		}
+		if (this.pendingMoveFrameId !== null) {
+			this.cancelFrame(this.pendingMoveFrameId);
+			this.pendingMoveFrameId = null;
+		}
+		this.pendingMoveEvents.clear();
 		this.microtaskCancels.clear();
 		this.pending.length = 0;
 		this.pendingAppends.clear();
 		this.pendingChildParent.clear();
+		this.pendingRemovedNodes.clear();
+		this.dirtyLayoutNodeIds.clear();
+		this.observedLayoutNodeIds.clear();
+		this.removedLayoutNodeIds.clear();
 		this.appendListPool.length = 0;
 
 		for (const overlay of Array.from(this.hostOverlays.values())) {
@@ -2699,6 +3630,10 @@ export class ViewportHost {
 		this.nodes.clear();
 		this.nodeArray.length = 0;
 		this.sheets.clear();
+		this.rawSheets.clear();
+		this.resolvedBlobUrls.clear();
+		this.attrResolveGen.clear();
+		this.nodeAttrKeys.clear();
 		this.constructedSheets.clear();
 		this.dirtySheetIds.clear();
 		this.sheetsDirty = false;

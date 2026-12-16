@@ -672,7 +672,7 @@ export function parseStylesheet(css: string): CSSRuleNode[] {
 }
 
 const SAFE_CSS_DATA_RE =
-	/^data:(?:image\/(?:png|jpeg|jpg|gif|webp|bmp|ico|x-icon|avif)|font\/[a-z0-9.+-]+|application\/(?:font-woff2?|vnd\.ms-fontobject|x-font-(?:ttf|woff|opentype)))[;,]/i;
+	/^data:(?:,|(?:image\/(?:png|jpeg|jpg|gif|webp|bmp|ico|x-icon|avif|svg\+xml)|font\/[a-z0-9.+-]+|application\/(?:font-woff2?|vnd\.ms-fontobject|x-font-(?:ttf|woff|opentype)))[;,])/i;
 
 function stripAsciiControlAndSpace(input: string): string {
 	let out = '';
@@ -703,7 +703,7 @@ function isUnsafeCssUrl(rawUrl: string): boolean {
 function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	const trimmed = decodeCssEscapes(rawUrl, true).trim();
 	if (!trimmed) return trimmed;
-	if (isUnsafeCssUrl(trimmed)) return 'about:invalid';
+	if (isUnsafeCssUrl(trimmed)) return 'data:,';
 	if (
 		trimmed.startsWith('data:') ||
 		trimmed.startsWith('blob:') ||
@@ -714,7 +714,7 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	if (!baseUrl) return trimmed;
 	try {
 		const resolved = new URL(trimmed, baseUrl).href;
-		return isUnsafeCssUrl(resolved) ? 'about:invalid' : resolved;
+		return isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
 	} catch {
 		return trimmed;
 	}
@@ -808,11 +808,9 @@ export function rewriteCssUrls(
 
 			if (endIdx !== -1) {
 				const resolved = isUnsafeCssUrl(raw)
-					? 'about:invalid'
+					? 'data:,'
 					: resolver(raw, baseUrl);
-				const safeResolved = isUnsafeCssUrl(resolved)
-					? 'about:invalid'
-					: resolved;
+				const safeResolved = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
 				parts.push(
 					normalized.slice(lastCopy, i),
 					`url("${safeResolved.replace(/"/g, '\\"')}")`,

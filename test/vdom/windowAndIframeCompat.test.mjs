@@ -260,9 +260,9 @@ function assertSecurityError(fn, label) {
 	assert.equal(caught.code, 18, `code mismatch for ${label}`);
 }
 
-test('Default Render Mode Gating: normal browsing and ad replacement both default to shadow', () => {
-	assert.equal(DEFAULT_RENDER_MODE, 'shadow');
-	assert.equal(CONTROLLER_DEFAULT_RENDER_MODE, 'shadow');
+test('Default Render Mode Gating: normal browsing defaults to iframe and ad replacement defaults to shadow', () => {
+	assert.equal(DEFAULT_RENDER_MODE, 'iframe');
+	assert.equal(CONTROLLER_DEFAULT_RENDER_MODE, 'iframe');
 	assert.equal(DEFAULT_AD_RENDER_MODE, 'shadow');
 	assert.equal(CONTROLLER_DEFAULT_AD_RENDER_MODE, 'shadow');
 });

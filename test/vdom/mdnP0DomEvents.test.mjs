@@ -24,6 +24,9 @@ await esbuild.build({
 			} from './src/vdom/VirtualDOM.ts';
 			export * from './src/vdom/mdnDomCore.ts';
 			export * from './src/vdom/mdnEvents.ts';
+			export { VirtualHTMLStyleElement } from './src/vdom/mdnHtmlElements.ts';
+			export { installWorkerDomGlobals } from './src/vdom/WorkerDomBridge.ts';
+			export { ScopedStyleEngine } from './src/vdom/ScopedCSS.ts';
 		`,
 		resolveDir: root,
 		loader: 'ts',
@@ -862,5 +865,57 @@ describe('P0-Events: all 16 VirtualEvent subclasses', () => {
 		assert.equal(submit.submitter, submitBtn);
 		assert.equal(submit.bubbles, true);
 		assert.equal(submit.cancelable, true);
+	});
+
+	test('styleEl.sheet.insertRule and document.styleSheets[0].insertRule sync to style textContent', () => {
+		const doc = new api.VirtualDocument({ url: 'https://www.google.com/' });
+		doc.parseHTML('<!doctype html><html><head></head><body></body></html>');
+		const styleEngine = new api.ScopedStyleEngine('sheet-test');
+		const target = {};
+		const handle = api.installWorkerDomGlobals(target, {
+			doc,
+			styleEngine,
+			url: 'https://www.google.com/',
+			origin: 'https://www.google.com',
+		});
+		try {
+			const styleEl = handle.document.createElement('style');
+			styleEl.textContent = 'body { margin: 0; }';
+			handle.document.head.appendChild(styleEl);
+
+			assert.equal(handle.document.styleSheets.length, 1);
+			assert.equal(handle.document.styleSheets[0], styleEl.sheet);
+			assert.equal(styleEl.sheet.cssRules.length, 1);
+
+			const idx1 = styleEl.sheet.insertRule('.a { color: red; }', 1);
+			assert.equal(idx1, 1);
+			assert.equal(styleEl.sheet.cssRules.length, 2);
+			assert.match(styleEl.textContent, /\.a\s*\{\s*color:\s*red;?\s*\}/);
+
+			const idx2 = handle.document.styleSheets[0].insertRule(
+				'.b { display: block; }',
+				0,
+			);
+			assert.equal(idx2, 0);
+			assert.equal(handle.document.styleSheets[0].cssRules.length, 3);
+			assert.match(styleEl.textContent, /\.b\s*\{\s*display:\s*block;?\s*\}/);
+
+			handle.document.styleSheets[0].deleteRule(1);
+			assert.equal(styleEl.sheet.cssRules.length, 2);
+
+			// Google Closure _.Yha pattern: document.implementation.createHTMLDocument("")
+			const subDoc = handle.document.implementation.createHTMLDocument('');
+			const subStyle = subDoc.createElement('style');
+			subDoc.head.appendChild(subStyle);
+			assert.ok(subStyle.sheet);
+			assert.equal(subStyle.sheet.insertRule('.g { opacity: 1; }', 0), 0);
+			assert.equal(subStyle.sheet.cssRules.length, 1);
+			assert.equal(subDoc.styleSheets.length, 1);
+			assert.equal(subDoc.styleSheets[0], subStyle.sheet);
+			subDoc.dispose();
+		} finally {
+			handle.dispose();
+			doc.dispose();
+		}
 	});
 });

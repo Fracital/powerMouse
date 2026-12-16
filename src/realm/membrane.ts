@@ -199,9 +199,7 @@ export class CallableMembrane {
 				// Never let a debug hook break membrane error conversion.
 			}
 		}
-		return new this.#host.TypeErrorCtor(
-			`Cross-realm error (${this.#realm.id}): ${message}`,
-		);
+		return new this.#host.TypeErrorCtor(`Cross-realm error: ${message}`);
 	}
 
 	/** Converts an arbitrary error thrown in the host into a realm TypeError. */

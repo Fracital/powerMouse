@@ -10,6 +10,7 @@ import {
 	encodeWireFrame,
 	FrameMessageRouter,
 	isWireFrame,
+	MUTATION_OP,
 	scopeCSS,
 	VdomWorkerRuntime,
 	ViewportHost,
@@ -175,8 +176,8 @@ function createFakeHostDocument() {
 	return doc;
 }
 
-test('ShadowFrame: shadow is default page mode and ad replacement defaults to shadow, zero real <iframe> elements, nested closed ShadowRoot child viewports', async () => {
-	assert.equal(DEFAULT_RENDER_MODE, 'shadow');
+test('ShadowFrame: browsing defaults to iframe while ad replacement defaults to shadow, zero real <iframe> elements inside ShadowFrame', async () => {
+	assert.equal(DEFAULT_RENDER_MODE, 'iframe');
 	assert.equal(DEFAULT_AD_RENDER_MODE, 'shadow');
 
 	const hostDoc = createFakeHostDocument();
@@ -909,4 +910,784 @@ test('AdSessionTracker & compileDomainMatcher: sticky 0xE5 forwarding across ad 
 		false,
 	);
 	assert.equal(tracker.active, false);
+});
+
+test('WorkerPool & ShadowFrame: Schemeful Site (eTLD+1) sharing, multi-part ccTLD isolation, and dedicated isolation: "ad" workers', async () => {
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://www.krunk.io/play'),
+		'https://krunk.io',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://play.krunk.io/'),
+		'https://krunk.io',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://assets.krunk.io/v1/main.js'),
+		'https://krunk.io',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('http://www.krunk.io/'),
+		'http://krunk.io',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://accounts.google.com/Login'),
+		'https://google.com',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://sub.foo.co.uk/page'),
+		'https://foo.co.uk',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://bar.co.uk/page'),
+		'https://bar.co.uk',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://cdn.shop.com.au/item'),
+		'https://shop.com.au',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://app.example.co.jp/'),
+		'https://example.co.jp',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://portal.gov.uk/'),
+		'https://portal.gov.uk',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://dept.edu.au/'),
+		'https://dept.edu.au',
+	);
+	assert.equal(
+		WorkerPool.extractSchemefulSite('https://isp.net.uk/'),
+		'https://isp.net.uk',
+	);
+
+	const spawned = [];
+	const pool = new WorkerPool({
+		maxActiveWorkers: 8,
+		workerFactory: (siteKey, opts) => {
+			const w = {
+				siteKey,
+				opts,
+				postMessage() {},
+				terminate() {},
+				addEventListener() {},
+				removeEventListener() {},
+			};
+			spawned.push(w);
+			return w;
+		},
+	});
+	assert.equal(pool.activeWorkerCount, 0);
+
+	// Same schemeful site frames share 1 worker thread.
+	const k1 = pool.acquire('krunk-www', 'https://www.krunk.io');
+	const k2 = pool.acquire('krunk-play', 'https://play.krunk.io');
+	const k3 = pool.acquire('krunk-assets', 'https://assets.krunk.io');
+	assert.equal(k1.workerId, k2.workerId);
+	assert.equal(k1.workerId, k3.workerId);
+	assert.equal(pool.activeWorkerCount, 1);
+
+	// Multi-part public suffixes isolate distinct registrable domains.
+	const uk1 = pool.acquire('uk-foo', 'https://a.foo.co.uk');
+	const uk2 = pool.acquire('uk-bar', 'https://b.bar.co.uk');
+	assert.notEqual(uk1.workerId, uk2.workerId);
+	assert.notEqual(uk1.workerId, k1.workerId);
+	assert.equal(pool.activeWorkerCount, 3);
+
+	// Ad isolation ALWAYS spawns dedicated ad workers isolated from browsing threads.
+	const ad1 = pool.acquire('ad-1', 'https://www.krunk.io', {
+		isolation: 'ad',
+	});
+	const ad2 = pool.acquire('ad-2', 'https://www.krunk.io', {
+		isolation: 'ad',
+	});
+	assert.notEqual(ad1.workerId, k1.workerId);
+	assert.notEqual(ad2.workerId, k1.workerId);
+	assert.notEqual(ad1.workerId, ad2.workerId);
+	assert.equal(ad1.isolation, 'ad');
+	assert.equal(pool.activeWorkerCount, 5);
+
+	// ShadowFrame wiring with shared WorkerPool keeps isolated VirtualDocument + StompRealm per frame.
+	const hostDoc = createFakeHostDocument();
+	const sf1 = createShadowFrame(hostDoc.createElement('div'), {
+		tabId: 'sf-www',
+		url: 'https://www.krunk.io/',
+		pool,
+		hostDocument: hostDoc,
+		inProcess: true,
+	});
+	const sf2 = createShadowFrame(hostDoc.createElement('div'), {
+		tabId: 'sf-play',
+		url: 'https://play.krunk.io/',
+		pool,
+		hostDocument: hostDoc,
+		inProcess: true,
+	});
+	const sfAd = createShadowFrame(hostDoc.createElement('div'), {
+		tabId: 'sf-ad',
+		url: 'https://www.krunk.io/banner',
+		pool,
+		isolation: 'ad',
+		hostDocument: hostDoc,
+		inProcess: true,
+	});
+	assert.equal(sf1.siteKey, 'https://krunk.io');
+	assert.equal(sf2.siteKey, 'https://krunk.io');
+	assert.equal(sf1.workerId, sf2.workerId);
+	assert.equal(sf1.workerId, k1.workerId);
+	assert.notEqual(sfAd.workerId, sf1.workerId);
+	assert.equal(sfAd.isolation, 'ad');
+
+	sf1.loadHTML(
+		'<html><body><div id="app">one</div></body></html>',
+		'https://www.krunk.io/',
+	);
+	sf2.loadHTML(
+		'<html><body><div id="app">two</div></body></html>',
+		'https://play.krunk.io/',
+	);
+	await sf1.eval('window.__tag = "www";');
+	await sf2.eval('window.__tag = "play";');
+	assert.equal(
+		await sf1.eval(
+			'window.__tag + ":" + document.getElementById("app").textContent',
+		),
+		'www:one',
+	);
+	assert.equal(
+		await sf2.eval(
+			'window.__tag + ":" + document.getElementById("app").textContent',
+		),
+		'play:two',
+	);
+
+	sf1.dispose();
+	sf2.dispose();
+	sfAd.dispose();
+	pool.dispose();
+});
+
+test('VdomWorkerRuntime: parallel HTML preload starts all external scripts & stylesheets concurrently while preserving strict document execution order + el.attributes.getNamedItem', async () => {
+	const hostDoc = createFakeHostDocument();
+	const container = hostDoc.createElement('div');
+	const fetchEvents = [];
+
+	const frame = createShadowFrame(container, {
+		tabId: 'preload-order-tab',
+		url: 'https://preload.example/index.html',
+		hostDocument: hostDoc,
+		inProcess: true,
+		fetchResource: async (url, init) => {
+			fetchEvents.push({ type: 'start', url, kind: init?.kind });
+			if (url.endsWith('/s1.js')) {
+				await new Promise((r) => setTimeout(r, 40));
+				fetchEvents.push({ type: 'end', url });
+				return 'window.__execOrder.push("s1");';
+			}
+			if (url.endsWith('/s2.js')) {
+				await new Promise((r) => setTimeout(r, 5));
+				fetchEvents.push({ type: 'end', url });
+				return 'window.__execOrder.push("s2");';
+			}
+			if (url.endsWith('/s3.js')) {
+				await new Promise((r) => setTimeout(r, 5));
+				fetchEvents.push({ type: 'end', url });
+				return 'window.__execOrder.push("s3");';
+			}
+			if (url.endsWith('/d4.js')) {
+				await new Promise((r) => setTimeout(r, 5));
+				fetchEvents.push({ type: 'end', url });
+				return 'window.__execOrder.push("d4");';
+			}
+			if (url.endsWith('/app.css')) {
+				await new Promise((r) => setTimeout(r, 5));
+				fetchEvents.push({ type: 'end', url });
+				return 'body { color: navy; }';
+			}
+			return '';
+		},
+	});
+
+	try {
+		frame.loadHTML(
+			`<!doctype html>
+			<html>
+				<head>
+					<link rel="stylesheet" href="/app.css">
+					<script>window.__execOrder = [];</script>
+					<script src="/s1.js"></script>
+					<script src="/s2.js"></script>
+					<script>window.__execOrder.push("inline");</script>
+					<script src="/s3.js"></script>
+					<script defer src="/d4.js"></script>
+				</head>
+				<body>
+					<div id="probe" data-role="hero" aria-label="Krunker">ok</div>
+				</body>
+			</html>`,
+			'https://preload.example/index.html',
+		);
+
+		for (let i = 0; i < 40; i++) {
+			const done = await frame.eval(
+				'Array.isArray(window.__execOrder) && window.__execOrder.length === 5',
+			);
+			if (done) break;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+
+		// Strict document execution order preserved even though s2/s3 resolved before s1!
+		const execOrder = JSON.parse(
+			await frame.eval('JSON.stringify(window.__execOrder)'),
+		);
+		assert.deepEqual(execOrder, ['s1', 's2', 'inline', 's3', 'd4']);
+
+		// All external fetches started concurrently BEFORE s1.js finished!
+		const s1EndIdx = fetchEvents.findIndex(
+			(e) => e.type === 'end' && e.url.endsWith('/s1.js'),
+		);
+		assert.ok(s1EndIdx > 0);
+		for (const suffix of ['/app.css', '/s1.js', '/s2.js', '/s3.js', '/d4.js']) {
+			const startIdx = fetchEvents.findIndex(
+				(e) => e.type === 'start' && e.url.endsWith(suffix),
+			);
+			assert.ok(
+				startIdx !== -1 && startIdx < s1EndIdx,
+				`expected ${suffix} fetch to start concurrently before s1.js ended (startIdx=${startIdx}, s1EndIdx=${s1EndIdx})`,
+			);
+		}
+
+		// Verify el.attributes.getNamedItem(...) works on parsed & created elements + cloneNode.
+		const attrResult = JSON.parse(
+			await frame.eval(`JSON.stringify((() => {
+				const el = document.getElementById('probe');
+				const cloned = el.cloneNode(true);
+				const created = document.createElement('span');
+				created.setAttribute('data-custom', 'xyz');
+				return {
+					role: el.attributes.getNamedItem('data-role')?.value ?? null,
+					label: el.attributes.getNamedItem('aria-label')?.value ?? null,
+					missing: el.attributes.getNamedItem('data-missing'),
+					len: el.attributes.length,
+					clonedRole: cloned.attributes.getNamedItem('data-role')?.value ?? null,
+					createdVal: created.attributes.getNamedItem('data-custom')?.value ?? null,
+				};
+			})())`),
+		);
+		assert.deepEqual(attrResult, {
+			role: 'hero',
+			label: 'Krunker',
+			missing: null,
+			len: 3,
+			clonedRole: 'hero',
+			createdVal: 'xyz',
+		});
+	} finally {
+		frame.dispose();
+	}
+});
+
+test('ShadowFrame: cross-site navigation migrates WorkerPool SiteInstance, terminates old idle site worker, and resets VirtualDocument + ViewportHost cleanly', async () => {
+	const spawnedSites = [];
+	const terminatedSites = [];
+	const pool = new WorkerPool({
+		maxActiveWorkers: 8,
+		workerFactory: (siteKey) => {
+			spawnedSites.push(siteKey);
+			return {
+				postMessage() {},
+				terminate() {
+					terminatedSites.push(siteKey);
+				},
+				addEventListener() {},
+				removeEventListener() {},
+			};
+		},
+	});
+	const hostDoc = createFakeHostDocument();
+	const frame = createShadowFrame(hostDoc.createElement('div'), {
+		tabId: 'cross-site-nav',
+		url: 'https://www.youtube.com/',
+		pool,
+		hostDocument: hostDoc,
+		inProcess: true,
+		fetchHtml: async (u) => {
+			if (u.includes('youtube.com')) {
+				return '<html><body><div id="yt">YouTube</div></body></html>';
+			}
+			return '<html><body><main id="ddg">DuckDuckGo</main></body></html>';
+		},
+	});
+
+	try {
+		const ytWorkerId = frame.workerId;
+		assert.deepEqual(spawnedSites, ['https://youtube.com']);
+
+		await frame.navigate('https://www.youtube.com/watch?v=1');
+		assert.equal(frame.workerId, ytWorkerId);
+		assert.equal(terminatedSites.length, 0);
+		assert.equal(
+			await frame.eval('Boolean(document.getElementById("yt"))'),
+			true,
+		);
+
+		// Navigating to a different schemeful site migrates to a new SiteInstance worker and terminates the old one.
+		await frame.navigate('https://duckduckgo.com/');
+		assert.equal(frame.siteKey, 'https://duckduckgo.com');
+		assert.notEqual(frame.workerId, ytWorkerId);
+		assert.deepEqual(terminatedSites, ['https://youtube.com']);
+		assert.equal(
+			await frame.eval('Boolean(document.getElementById("yt"))'),
+			false,
+		);
+		assert.equal(
+			await frame.eval('document.getElementById("ddg")?.textContent'),
+			'DuckDuckGo',
+		);
+		// Host ViewportHost root must not accumulate stale nodes from the previous page (0:root, html, head, body, main, text = 6).
+		assert.equal(frame.viewport.mountedNodeCount, 6);
+	} finally {
+		frame.dispose();
+		pool.dispose();
+	}
+});
+
+function findByShadowNid(root, nid) {
+	if (!root) return null;
+	if (
+		typeof root.getAttribute === 'function' &&
+		root.getAttribute('data-stomp-nid') === String(nid)
+	) {
+		return root;
+	}
+	for (const child of root.childNodes ?? []) {
+		const hit = findByShadowNid(child, nid);
+		if (hit) return hit;
+	}
+	return null;
+}
+
+test('COEP subresource safety: ViewportHost never leaks raw http(s) URLs into ShadowRoot host DOM', async () => {
+	const hostDocNoBlob = createFakeHostDocument();
+	const hostElNoBlob = hostDocNoBlob.createElement('div');
+	const vhNoBlob = new ViewportHost(hostElNoBlob, {
+		instanceId: 'coep-no-blob',
+		baseUrl: 'https://github.com/octocat',
+		hostDocument: hostDocNoBlob,
+		nodeIdAttr: 'data-stomp-nid',
+		scheduleFrame: (cb) => setTimeout(cb, 0),
+		cancelFrame: (id) => clearTimeout(id),
+	});
+
+	vhNoBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+		{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+	]);
+	vhNoBlob.flush();
+	vhNoBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'img' },
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 2,
+			name: 'src',
+			value: 'https://avatars.githubusercontent.com/u/1?v=4',
+		},
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 2,
+			name: 'srcset',
+			value:
+				'https://github.githubassets.com/a.png 1x, https://github.githubassets.com/b.png 2x',
+		},
+		{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+	]);
+	vhNoBlob.flush();
+	vhNoBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'link' },
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 3,
+			name: 'imagesrcset',
+			value: 'https://github.githubassets.com/preload.png 1x',
+		},
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 3,
+			name: 'href',
+			value: 'https://github.githubassets.com/icon.svg',
+		},
+		{ op: MUTATION_OP.APPEND, parentId: 1, childId: 3 },
+	]);
+	vhNoBlob.flush();
+	vhNoBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 4, tagName: 'video' },
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 4,
+			name: 'poster',
+			value: 'https://user-images.githubusercontent.com/poster.jpg',
+		},
+		{ op: MUTATION_OP.APPEND, parentId: 1, childId: 4 },
+	]);
+	vhNoBlob.flush();
+	vhNoBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 5, tagName: 'svg' },
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 6, tagName: 'image' },
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 6,
+			name: 'href',
+			value: 'https://avatars.githubusercontent.com/u/2',
+		},
+		{ op: MUTATION_OP.APPEND, parentId: 5, childId: 6 },
+		{ op: MUTATION_OP.APPEND, parentId: 1, childId: 5 },
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 1,
+			name: 'style',
+			value: 'background-image: url(https://github.githubassets.com/bg.png)',
+		},
+	]);
+	vhNoBlob.flush();
+	vhNoBlob.handleMediaCommand({
+		type: 'media_set_prop',
+		nodeId: 4,
+		prop: 'src',
+		value: 'https://user-images.githubusercontent.com/clip.mp4',
+	});
+
+	const divNoBlob = findByShadowNid(hostElNoBlob._closedShadow, 1);
+	const imgNoBlob = findByShadowNid(hostElNoBlob._closedShadow, 2);
+	const linkNoBlob = findByShadowNid(hostElNoBlob._closedShadow, 3);
+	const videoNoBlob = findByShadowNid(hostElNoBlob._closedShadow, 4);
+	const svgImgNoBlob = findByShadowNid(hostElNoBlob._closedShadow, 6);
+
+	assert.equal(imgNoBlob.getAttribute('src'), null);
+	assert.equal(imgNoBlob.getAttribute('srcset'), null);
+	assert.equal(linkNoBlob.getAttribute('imagesrcset'), null);
+	assert.equal(linkNoBlob.getAttribute('href'), null);
+	assert.equal(videoNoBlob.getAttribute('poster'), null);
+	assert.equal(videoNoBlob.src, undefined);
+	assert.equal(svgImgNoBlob.getAttribute('href'), null);
+	assert.equal(divNoBlob.getAttribute('style').includes('https://'), false);
+	assert.equal(divNoBlob.getAttribute('style').includes('data:,'), true);
+	vhNoBlob.dispose();
+
+	// With loadAssetBlobUrl: style attr, srcset, svg <image>, and media_set_prop resolve exclusively to blob: URLs.
+	const hostDocBlob = createFakeHostDocument();
+	const hostElBlob = hostDocBlob.createElement('div');
+	let blobSeq = 0;
+	const vhBlob = new ViewportHost(hostElBlob, {
+		instanceId: 'coep-with-blob',
+		baseUrl: 'https://github.com/octocat',
+		hostDocument: hostDocBlob,
+		nodeIdAttr: 'data-stomp-nid',
+		loadAssetBlobUrl: async (absUrl) =>
+			`blob:https://proxy.local/${++blobSeq}?orig=${encodeURIComponent(absUrl)}`,
+		scheduleFrame: (cb) => setTimeout(cb, 0),
+		cancelFrame: (id) => clearTimeout(id),
+	});
+
+	vhBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 10, tagName: 'div' },
+		{ op: MUTATION_OP.APPEND, parentId: 0, childId: 10 },
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 10,
+			name: 'style',
+			value: 'background-image: url(https://github.githubassets.com/bg.png)',
+		},
+	]);
+	vhBlob.flush();
+	vhBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 11, tagName: 'svg' },
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 12, tagName: 'image' },
+		{
+			op: MUTATION_OP.SET_ATTR,
+			nodeId: 12,
+			name: 'href',
+			value: 'https://avatars.githubusercontent.com/u/9',
+		},
+		{ op: MUTATION_OP.APPEND, parentId: 11, childId: 12 },
+		{ op: MUTATION_OP.APPEND, parentId: 10, childId: 11 },
+	]);
+	vhBlob.flush();
+	vhBlob.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 13, tagName: 'video' },
+		{ op: MUTATION_OP.APPEND, parentId: 10, childId: 13 },
+	]);
+	vhBlob.flush();
+	vhBlob.handleMediaCommand({
+		type: 'media_set_prop',
+		nodeId: 13,
+		prop: 'src',
+		value: 'https://user-images.githubusercontent.com/video.mp4',
+	});
+
+	await new Promise((resolve) => setTimeout(resolve, 25));
+
+	const divBlob = findByShadowNid(hostElBlob._closedShadow, 10);
+	const svgImgBlob = findByShadowNid(hostElBlob._closedShadow, 12);
+	const videoBlob = findByShadowNid(hostElBlob._closedShadow, 13);
+
+	assert.equal(
+		divBlob.getAttribute('style').includes('blob:https://proxy.local/'),
+		true,
+	);
+	assert.equal(
+		divBlob.getAttribute('style').includes('url(https://github'),
+		false,
+	);
+	assert.equal(
+		String(svgImgBlob.getAttribute('href') || '').startsWith(
+			'blob:https://proxy.local/',
+		),
+		true,
+	);
+	assert.equal(
+		String(videoBlob.src || '').startsWith('blob:https://proxy.local/'),
+		true,
+	);
+	vhBlob.dispose();
+});
+
+test('AI-agent synthetic DOM events (isTrusted: false, composedPath fallback, NaN coords, keyboard/wheel) forward cleanly', async () => {
+	const hostDoc = createFakeHostDocument();
+	const hostEl = hostDoc.createElement('div');
+	const forwarded = [];
+	const scheduled = [];
+	const vh = new ViewportHost(hostEl, {
+		instanceId: 'ai-synth-events',
+		baseUrl: 'https://agent.example/form',
+		hostDocument: hostDoc,
+		nodeIdAttr: 'data-stomp-nid',
+		onEvent: (ev) => forwarded.push(ev),
+		scheduleFrame: (cb) => {
+			scheduled.push(cb);
+			return scheduled.length;
+		},
+		cancelFrame: () => {},
+	});
+
+	vh.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 20, tagName: 'input' },
+		{ op: MUTATION_OP.APPEND, parentId: 0, childId: 20 },
+	]);
+	vh.flush();
+
+	const inputEl = findByShadowNid(hostEl._closedShadow, 20);
+	assert.ok(inputEl);
+	const shadow = hostEl._closedShadow;
+
+	// Programmatic click with composedPath() fallback and null target + isTrusted: false.
+	shadow._dispatch(
+		'click',
+		{
+			target: null,
+			composedPath: () => [inputEl],
+			isTrusted: false,
+			bubbles: true,
+			cancelable: true,
+			clientX: Number.NaN,
+			clientY: 42,
+		},
+		false,
+	);
+	// Synthetic input + focus + keydown with modifiers + wheel.
+	inputEl.value = 'search query';
+	shadow._dispatch('input', { target: inputEl, isTrusted: false }, false);
+	shadow._dispatch(
+		'focus',
+		{ target: inputEl, isTrusted: false, bubbles: false },
+		true,
+	);
+	shadow._dispatch(
+		'keydown',
+		{
+			target: inputEl,
+			isTrusted: false,
+			key: 'Enter',
+			code: 'Enter',
+			ctrlKey: true,
+		},
+		false,
+	);
+	shadow._dispatch(
+		'wheel',
+		{
+			target: inputEl,
+			isTrusted: false,
+			deltaY: 120,
+			deltaMode: 0,
+		},
+		true,
+	);
+
+	assert.equal(forwarded.length, 5);
+	assert.equal(forwarded[0].type, 'click');
+	assert.equal(forwarded[0].nodeId, 20);
+	assert.equal(forwarded[0].clientX, undefined);
+	assert.equal(forwarded[0].clientY, 42);
+	assert.equal(forwarded[1].type, 'input');
+	assert.equal(forwarded[1].value, 'search query');
+	assert.equal(forwarded[2].type, 'focus');
+	assert.equal(forwarded[3].type, 'keydown');
+	assert.equal(forwarded[3].key, 'Enter');
+	assert.equal(forwarded[3].code, 'Enter');
+	assert.equal(forwarded[3].ctrlKey, true);
+	assert.equal(forwarded[4].type, 'wheel');
+	assert.equal(forwarded[4].deltaY, 120);
+	vh.dispose();
+});
+
+test('ViewportHost INSERT_BEFORE with detached/stale refNode falls back cleanly without NotFoundError', () => {
+	const baseDoc = createFakeHostDocument();
+	const hostDoc = {
+		...baseDoc,
+		createElement(tag) {
+			const el = baseDoc.createElement(tag);
+			const origInsertBefore = el.insertBefore.bind(el);
+			el.insertBefore = (child, ref) => {
+				if (ref !== null && ref.parentNode !== el) {
+					const err = new Error(
+						"Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.",
+					);
+					err.name = 'NotFoundError';
+					throw err;
+				}
+				return origInsertBefore(child, ref);
+			};
+			return el;
+		},
+	};
+	const hostEl = hostDoc.createElement('div');
+	const vh = new ViewportHost(hostEl, {
+		instanceId: 'insert-before-detached',
+		baseUrl: 'https://www.youtube.com/',
+		hostDocument: hostDoc,
+		nodeIdAttr: 'data-stomp-nid',
+		scheduleFrame: (cb) => setTimeout(cb, 0),
+		cancelFrame: (id) => clearTimeout(id),
+	});
+
+	vh.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'span' },
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'span' },
+		{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+		// Append node 2 into parent 1, then remove it so refNode (2) is detached (parentNode === null).
+		{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+		{ op: MUTATION_OP.REMOVE, parentId: 1, childId: 2 },
+		// Detached refId=2 must fall back to appendChild without throwing NotFoundError.
+		{ op: MUTATION_OP.INSERT_BEFORE, parentId: 1, childId: 3, refId: 2 },
+	]);
+	vh.flush();
+
+	const el1 = findByShadowNid(hostEl._closedShadow, 1);
+	const el3 = findByShadowNid(hostEl._closedShadow, 3);
+	assert.ok(el1);
+	assert.ok(el3);
+	assert.equal(el3.parentNode, el1);
+	vh.dispose();
+});
+
+test('ShadowFrame and VdomWorkerRuntime never pass non-http(s) URLs to transport loaders and decode data: URLs inline', async () => {
+	const hostDoc = createFakeHostDocument();
+	const hostEl = hostDoc.createElement('div');
+	const seenResourceUrls = [];
+	const seenBinaryUrls = [];
+	const frame = createShadowFrame(hostEl, {
+		tabId: 'scheme-guard',
+		url: 'https://www.youtube.com/',
+		hostDocument: hostDoc,
+		inProcess: true,
+		fetchResource: async (url) => {
+			seenResourceUrls.push(url);
+			return '/* ok */';
+		},
+		fetchBinaryResource: async (url) => {
+			seenBinaryUrls.push(url);
+			return {
+				status: 200,
+				statusText: 'OK',
+				url,
+				headers: { 'content-type': 'text/plain' },
+				body: new TextEncoder().encode('ok'),
+			};
+		},
+	});
+
+	try {
+		frame.loadHTML(
+			'<html><body><div id="ok">ready</div></body></html>',
+			'https://www.youtube.com/',
+		);
+		await frame.eval(`
+			void (async () => {
+				const dataRes = await fetch('data:text/plain;base64,SGVsbG8=');
+				const dataText = await dataRes.text();
+				let aboutErr = '';
+				try {
+					await fetch('about:blank');
+				} catch (err) {
+					aboutErr = String((err && err.message) || err);
+				}
+				let jsErr = '';
+				try {
+					await fetch('javascript:void(0)');
+				} catch (err) {
+					jsErr = String((err && err.message) || err);
+				}
+				window.__schemeResult = JSON.stringify({ dataText, aboutErr, jsErr });
+			})()
+		`);
+		let raw = null;
+		for (let i = 0; i < 40; i++) {
+			raw = await frame.eval('window.__schemeResult || null');
+			if (raw) break;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		assert.ok(raw);
+		const result = JSON.parse(raw);
+		assert.equal(result.dataText, 'Hello');
+		assert.match(result.aboutErr, /Unsupported URL scheme/i);
+		assert.match(result.jsErr, /Unsupported URL scheme/i);
+		assert.deepEqual(seenResourceUrls, []);
+		assert.deepEqual(seenBinaryUrls, []);
+	} finally {
+		frame.dispose();
+	}
+});
+
+test('ShadowFrame mounts <iframe src="about:blank"> locally without invoking fetchHtml', async () => {
+	const hostDoc = createFakeHostDocument();
+	const hostEl = hostDoc.createElement('div');
+	const fetchedUrls = [];
+	const childFrames = [];
+	const frame = createShadowFrame(hostEl, {
+		tabId: 'about-blank-child',
+		url: 'https://www.youtube.com/',
+		hostDocument: hostDoc,
+		inProcess: true,
+		fetchHtml: async (url) => {
+			fetchedUrls.push(url);
+			throw new Error(`Unexpected fetchHtml for ${url}`);
+		},
+		onChildFrame: (child) => childFrames.push(child),
+	});
+
+	try {
+		frame.loadHTML(
+			'<html><body><iframe id="yt-blank" src="about:blank"></iframe><iframe id="yt-empty"></iframe></body></html>',
+			'https://www.youtube.com/',
+		);
+		await new Promise((r) => setTimeout(r, 25));
+		assert.deepEqual(fetchedUrls, []);
+		assert.equal(childFrames.length, 2);
+		assert.equal(childFrames[0].src, 'about:blank');
+		assert.equal(childFrames[1].src, 'about:blank');
+	} finally {
+		frame.dispose();
+	}
 });

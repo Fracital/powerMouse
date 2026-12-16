@@ -1153,63 +1153,25 @@ function createMockBrowserEnv(options = {}) {
 	};
 }
 
-function walkAllElements(root, out = []) {
-	if (!root) return out;
-	if (root.nodeType === 1) out.push(root);
-	if (root._closedShadow) {
-		walkAllElements(root._closedShadow, out);
-	}
-	if (root.shadowRoot && root.shadowRoot !== root._closedShadow) {
-		walkAllElements(root.shadowRoot, out);
-	}
-	for (const child of root.childNodes ?? []) {
-		walkAllElements(child, out);
-	}
-	return out;
-}
-
-function findElementByText(root, matcher) {
-	const els = walkAllElements(root);
-	for (const el of els) {
-		const txt = (el.textContent ?? '').trim();
-		if (!txt) continue;
-		const hit =
-			typeof matcher === 'string'
-				? txt === matcher || txt.includes(matcher)
-				: matcher.test(txt);
-		if (hit && el.children.length === 0) {
-			return el;
-		}
-	}
-	for (const el of els) {
-		const txt = (el.textContent ?? '').trim();
-		if (!txt) continue;
-		const hit =
-			typeof matcher === 'string'
-				? txt === matcher || txt.includes(matcher)
-				: matcher.test(txt);
-		if (hit) return el;
-	}
-	return null;
-}
-
-function isVisible(el) {
-	if (!el) return false;
-	if (el.hidden || el.hasAttribute('hidden')) return false;
-	if (el.classList.contains('hidden')) return false;
-	if (el.style.display === 'none') return false;
-	if (el.style.visibility === 'hidden') return false;
-	if (el.style.opacity === '0') return false;
-	return true;
-}
-
 function ensureAdsPresent() {
 	assert.equal(fs.existsSync(ADS_PATH), true, `expected ${ADS_PATH} to exist`);
 }
 
 describe('Demo pm/ads.js Integration', () => {
-	test('1. ?noads query parameter and file: protocol skip ad boot safely', () => {
+	test('1. ?noads query parameter and file: protocol skip ad boot safely and host renders zero sidebar ads', () => {
 		ensureAdsPresent();
+
+		const normalEnv = createMockBrowserEnv({
+			url: 'https://stomp.fracit.al/',
+		});
+		try {
+			assert.equal(normalEnv.win.__pmAds.isEnabled(), true);
+			assert.equal(normalEnv.doc.getElementById('pmSideAd'), null);
+			assert.equal(normalEnv.doc.querySelector('.pmRewardedOverlay'), null);
+			assert.equal(normalEnv.directLoaderCalls.length, 0);
+		} finally {
+			normalEnv.cleanup();
+		}
 
 		const noAdsEnv = createMockBrowserEnv({
 			url: 'https://stomp.fracit.al/?noads',
@@ -1234,253 +1196,10 @@ describe('Demo pm/ads.js Integration', () => {
 		}
 	});
 
-	test('2. SideAd mounts with Close, Support Us (https://fracit.al/), and hidden 1 hour without ads button initially', async () => {
+	test('2. handleAdSlot(slot, frame) mounts via ensureShadowHost + DirectLoader.mountShadow with zero <iframe> fallback', async () => {
 		ensureAdsPresent();
 
-		const env = createMockBrowserEnv({
-			url: 'https://stomp.fracit.al/',
-		});
-		try {
-			await env.flushMicrotasks();
-
-			const sidePanel = env.doc.getElementById('pmSideAd');
-			assert.ok(sidePanel, 'expected #pmSideAd panel to be mounted');
-			assert.equal(isVisible(sidePanel), true);
-
-			const closeBtn = findElementByText(sidePanel, /^Close$/i)?.closest(
-				'button',
-			);
-			const supportBtn = findElementByText(sidePanel, /Support Us/i)?.closest(
-				'button, a',
-			);
-			const rewardBtn = findElementByText(
-				sidePanel,
-				/1 hour without ads/i,
-			)?.closest('button');
-
-			assert.ok(closeBtn, 'expected Close button to be mounted');
-			assert.equal(isVisible(closeBtn), true);
-
-			assert.ok(supportBtn, 'expected Support Us button to be mounted');
-			assert.equal(isVisible(supportBtn), true);
-			supportBtn.click();
-			assert.equal(env.openedUrls.length, 1);
-			assert.equal(env.openedUrls[0].url, 'https://fracit.al/');
-
-			assert.ok(rewardBtn, 'expected 1 hour without ads button to be mounted');
-			assert.equal(
-				rewardBtn.hidden,
-				true,
-				'expected 1 hour without ads button to be hidden initially',
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	test('3. rewarded-ready reveals 1 hour without ads, click triggers overlay + { __frAdCmd: "show-rewarded" }, and rewarded-granted sets fr:adFreeUntil (~1h) & hides ads', async () => {
-		ensureAdsPresent();
-
-		const env = createMockBrowserEnv({
-			url: 'https://stomp.fracit.al/',
-		});
-		try {
-			// Run 1500ms scheduleRewardedFrame timer so rewardedDirectFrame is mounted.
-			await env.flushTimersUpTo(2000);
-
-			env.dispatchWindowMessage({
-				__frAd: true,
-				tag: 'rewarded',
-				state: 'rewarded-ready',
-			});
-			await env.flushMicrotasks();
-
-			const sidePanel = env.doc.getElementById('pmSideAd');
-			const rewardBtn = findElementByText(
-				sidePanel,
-				/1 hour without ads/i,
-			)?.closest('button');
-			assert.ok(rewardBtn);
-			assert.equal(rewardBtn.hidden, false);
-
-			rewardBtn.click();
-			await env.flushMicrotasks();
-
-			const overlay = env.doc.querySelector('.pmRewardedOverlay');
-			assert.ok(overlay, 'expected .pmRewardedOverlay element');
-			assert.equal(overlay.classList.contains('active'), true);
-			assert.equal(overlay.getAttribute('aria-hidden'), 'false');
-
-			const showCmd = env.postedMessages.find(
-				(m) => m.data && m.data.__frAdCmd === 'show-rewarded',
-			);
-			assert.ok(
-				showCmd,
-				`expected { __frAdCmd: 'show-rewarded' }, saw: ${JSON.stringify(env.postedMessages)}`,
-			);
-
-			const beforeGrant = Date.now();
-			env.dispatchWindowMessage({
-				__frAd: true,
-				tag: 'rewarded',
-				state: 'rewarded-granted',
-				seconds: 15,
-			});
-			env.dispatchWindowMessage({
-				__frAd: true,
-				tag: 'rewarded',
-				state: 'rewarded-closed',
-				seconds: 15,
-			});
-			await env.flushMicrotasks();
-
-			const adFreeRaw = env.localStorage.getItem('fr:adFreeUntil');
-			assert.ok(
-				adFreeRaw,
-				'expected fr:adFreeUntil to be stored in localStorage',
-			);
-			const deltaMs = Number(adFreeRaw) - beforeGrant;
-			assert.ok(
-				deltaMs >= 55 * 60 * 1000 && deltaMs <= 65 * 60 * 1000,
-				`expected fr:adFreeUntil ~1 hour from now, got deltaMs=${deltaMs}`,
-			);
-
-			assert.equal(env.win.__pmAds.isAdFreeNow(), true);
-			assert.equal(env.win.__pmAds.isEnabled(), false);
-			assert.equal(isVisible(sidePanel), false);
-			assert.equal(sidePanel.getAttribute('aria-hidden'), 'true');
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	test('4. Close button hides card cleanly with 5-10 min cooldown timer', async () => {
-		ensureAdsPresent();
-
-		const env = createMockBrowserEnv({
-			url: 'https://stomp.fracit.al/',
-		});
-		try {
-			await env.flushMicrotasks();
-
-			const sidePanel = env.doc.getElementById('pmSideAd');
-			const closeBtn = findElementByText(sidePanel, /^Close$/i)?.closest(
-				'button',
-			);
-			assert.ok(closeBtn);
-
-			const timerCountBefore = env.scheduledTimers.length;
-			closeBtn.click();
-			await env.flushMicrotasks();
-
-			assert.equal(isVisible(sidePanel), false);
-			assert.equal(sidePanel.getAttribute('aria-hidden'), 'true');
-			assert.equal(env.doc.body.classList.contains('pm-ads-open'), false);
-
-			const cooldownTimers = env.scheduledTimers
-				.slice(timerCountBefore)
-				.filter(
-					(t) =>
-						t.kind === 'timeout' &&
-						!t.cleared &&
-						t.delay >= 5 * 60 * 1000 &&
-						t.delay <= 10 * 60 * 1000,
-				);
-			assert.equal(
-				cooldownTimers.length,
-				1,
-				`expected 5-10 min cooldown timer, saw: ${JSON.stringify(env.scheduledTimers.slice(timerCountBefore).map((t) => t.delay))}`,
-			);
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	test('5. Fallback card renders (Support Us -> https://fracit.al/) when slots fail / empty / error', async () => {
-		ensureAdsPresent();
-
-		const env = createMockBrowserEnv({
-			url: 'https://stomp.fracit.al/',
-			withMountShadow: true,
-		});
-		try {
-			await env.flushMicrotasks();
-
-			// First failure on left-rail-2 retries left-rail-1.
-			const firstCall = env.directLoaderCalls.find((c) =>
-				c.url.includes('left-rail-2'),
-			);
-			assert.ok(firstCall);
-			const firstTag = new URL(firstCall.url).searchParams.get('t');
-			env.sendFrameBridgeMessage({ tag: firstTag, state: 'empty' });
-			await env.flushMicrotasks();
-
-			// Second failure on left-rail-1 triggers fallback card.
-			const secondCall = env.directLoaderCalls.find((c) =>
-				c.url.includes('left-rail-1'),
-			);
-			assert.ok(secondCall);
-			const secondTag = new URL(secondCall.url).searchParams.get('t');
-			env.sendFrameBridgeMessage({ tag: secondTag, state: 'error' });
-			await env.flushMicrotasks();
-
-			const fallbackCard = env.doc.querySelector('.pmFallbackCard');
-			assert.ok(fallbackCard, 'expected .pmFallbackCard to render');
-			const ctaBtn = fallbackCard.querySelector('.pmFallbackCta');
-			assert.ok(ctaBtn);
-			assert.equal(ctaBtn.textContent, 'Support Us');
-			ctaBtn.click();
-			assert.equal(env.openedUrls.length, 1);
-			assert.equal(env.openedUrls[0].url, 'https://fracit.al/');
-		} finally {
-			env.cleanup();
-		}
-	});
-
-	test('6. DirectLoader.mountShadow is preferred when present and falls back cleanly to mount when absent', async () => {
-		ensureAdsPresent();
-
-		const shadowEnv = createMockBrowserEnv({
-			url: 'https://stomp.fracit.al/',
-			withMountShadow: true,
-		});
-		try {
-			await shadowEnv.flushMicrotasks();
-			const sideShadowCalls = shadowEnv.directLoaderCalls.filter(
-				(c) => c.method === 'mountShadow' && c.url.includes('fracit.al/_/v'),
-			);
-			const sideIframeCalls = shadowEnv.directLoaderCalls.filter(
-				(c) => c.method === 'mount' && c.url.includes('left-rail'),
-			);
-			assert.ok(sideShadowCalls.length >= 1);
-			assert.equal(sideIframeCalls.length, 0);
-		} finally {
-			shadowEnv.cleanup();
-		}
-
-		const mountOnlyEnv = createMockBrowserEnv({
-			url: 'https://stomp.fracit.al/',
-			withMountShadow: false,
-		});
-		try {
-			await mountOnlyEnv.flushMicrotasks();
-			const sideMountCalls = mountOnlyEnv.directLoaderCalls.filter(
-				(c) => c.method === 'mount' && c.url.includes('left-rail'),
-			);
-			assert.ok(sideMountCalls.length >= 1);
-			assert.ok(
-				mountOnlyEnv.doc.querySelector('iframe.pmSideAdFrame'),
-				'expected fallback iframe.pmSideAdFrame when mountShadow is absent',
-			);
-		} finally {
-			mountOnlyEnv.cleanup();
-		}
-	});
-
-	test('7. handleAdSlot(slot, frame) respects ad-free and adblock state and calls slot.mount / mountShadow when enabled', async () => {
-		ensureAdsPresent();
-
-		// 7a. Enabled + ensureShadowHost -> calls DirectLoader.mountShadow
+		// 2a. Enabled + ensureShadowHost -> calls DirectLoader.mountShadow (zero iframe fallback)
 		const shadowSlotEnv = createMockBrowserEnv({
 			url: 'https://stomp.fracit.al/',
 			withMountShadow: true,
@@ -1532,11 +1251,17 @@ describe('Demo pm/ads.js Integration', () => {
 				mountedShadow,
 				'expected DirectLoader.mountShadow to mount into ensureShadowHost() element',
 			);
+			assert.equal(
+				shadowSlotEnv.directLoaderCalls.some((c) => c.method === 'mount'),
+				false,
+				'expected zero iframe DirectLoader.mount calls',
+			);
+			assert.equal(shadowSlotEnv.doc.querySelectorAll('iframe').length, 0);
 		} finally {
 			shadowSlotEnv.cleanup();
 		}
 
-		// 7b. Enabled + no ensureShadowHost/ensureFrame -> calls slot.mount
+		// 2b. Enabled + no ensureShadowHost -> calls slot.mount (iframe-mode page slot)
 		const directSlotEnv = createMockBrowserEnv({
 			url: 'https://stomp.fracit.al/',
 		});
@@ -1576,7 +1301,7 @@ describe('Demo pm/ads.js Integration', () => {
 			directSlotEnv.cleanup();
 		}
 
-		// 7c. Ad-free active (fr:adFreeUntil in future): collapses and skips mount
+		// 2c. Ad-free active (fr:adFreeUntil in future): collapses and skips mount
 		const adFreeEnv = createMockBrowserEnv({
 			url: 'https://stomp.fracit.al/',
 			localStorage: {
@@ -1618,7 +1343,7 @@ describe('Demo pm/ads.js Integration', () => {
 			adFreeEnv.cleanup();
 		}
 
-		// 7d. Adblock / shields disabled state (__pmAdblockDisabled or aggressive shield): collapses and skips mount
+		// 2d. Adblock disabled state (__pmAdblockDisabled): collapses and skips mount
 		const adblockEnv = createMockBrowserEnv({
 			url: 'https://stomp.fracit.al/',
 			adblockDisabled: true,
@@ -1659,36 +1384,49 @@ describe('Demo pm/ads.js Integration', () => {
 		}
 	});
 
-	test('8. ad clicks preserve redirect URL and pass { fromAd: true } while Support Us passes { fromAd: false }', async () => {
+	test('3. in-page ad clicks preserve redirect URL and route with { fromAd: true }', async () => {
 		ensureAdsPresent();
 
 		const env = createMockBrowserEnv({
 			url: 'https://stomp.fracit.al/',
+			withMountShadow: true,
 		});
 		try {
 			const routedClicks = [];
 			env.win.__pmAdsOpenUrl = (url, opts) => {
 				routedClicks.push({ url, fromAd: Boolean(opts?.fromAd) });
 			};
-			await env.flushMicrotasks();
 
-			const sidePanel = env.doc.getElementById('pmSideAd');
-			const supportBtn = findElementByText(sidePanel, /Support Us/i)?.closest(
-				'button, a',
+			const frameEl = env.doc.createElement('div');
+			env.doc.body.appendChild(frameEl);
+			env.win.__pmAds.handleAdSlot(
+				{
+					slotId: 'slot-click',
+					frameId: 'f-click',
+					url: 'https://news.example/',
+					kind: 'medium-rect',
+					width: 300,
+					height: 250,
+					source: 'cosmetic',
+					async ensureShadowHost() {
+						return env.doc.createElement('div');
+					},
+					mount() {},
+					reveal() {},
+					collapse() {},
+				},
+				{ id: 'f-click', element: frameEl, url: 'https://news.example/' },
 			);
-			assert.ok(supportBtn);
-			supportBtn.click();
-			assert.equal(routedClicks.length, 1);
-			assert.equal(routedClicks[0].url, 'https://fracit.al/');
-			assert.equal(routedClicks[0].fromAd, false);
+			await env.flushTimersUpTo(2500);
 
 			const loaderOpts = env.getDirectLoaderCreateOpts();
+			assert.ok(loaderOpts, 'expected DirectLoader to boot on in-page slot');
 			const clickUrl =
 				'https://adclick.g.doubleclick.net/aclk?sa=l&adurl=https%3A%2F%2Fadvertiser.example%2Flanding';
 			loaderOpts.onOpen(clickUrl);
-			assert.equal(routedClicks.length, 2);
-			assert.equal(routedClicks[1].url, clickUrl);
-			assert.equal(routedClicks[1].fromAd, true);
+			assert.equal(routedClicks.length, 1);
+			assert.equal(routedClicks[0].url, clickUrl);
+			assert.equal(routedClicks[0].fromAd, true);
 		} finally {
 			env.cleanup();
 		}

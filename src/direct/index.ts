@@ -1668,7 +1668,7 @@ class DirectLoaderImpl implements DirectLoader {
 			if (!trimmed) return trimmed;
 			const lower = trimmed.toLowerCase();
 			if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
-				return 'about:invalid';
+				return '';
 			}
 			if (
 				trimmed.startsWith('#') ||

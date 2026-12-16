@@ -1273,6 +1273,12 @@ export function openJarDB(): Promise<IDBPDatabase<unknown>> {
 			store.createIndex('name', 'name');
 			for (const cookie of legacy) await store.put(cookie);
 		},
+		blocking(_currentVersion, blockedVersion) {
+			if (blockedVersion === null) jarDB = undefined;
+		},
+		terminated() {
+			jarDB = undefined;
+		},
 	});
 	jarDB.catch(() => (jarDB = undefined));
 	return jarDB;

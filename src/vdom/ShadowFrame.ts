@@ -46,10 +46,12 @@ import type {
 	WorkerOpenRequest,
 } from './WorkerDomBridge';
 import {
+	extractSchemefulSite,
 	WorkerPool,
 	type MessagePortLike,
 	type PoolWorkerLike,
 	type PoolWorkerMessageEvent,
+	type WorkerIsolationMode,
 	type WorkerTabHandle,
 } from './WorkerPool';
 
@@ -60,8 +62,8 @@ export type {
 
 export type RenderMode = 'shadow' | 'iframe';
 
-/** Closed ShadowRoot backed by a Web Worker is the default mode for normal Stomp browsing frames. */
-export const DEFAULT_RENDER_MODE: RenderMode = 'shadow';
+/** Default mode for normal STomp browsing frames (`'iframe'`); opt into `'shadow'` via config or `?engine=shadow`. */
+export const DEFAULT_RENDER_MODE: RenderMode = 'iframe';
 
 /** Ad replacement defaults to closed ShadowRoot rendering backed by a Web Worker. */
 export const DEFAULT_AD_RENDER_MODE: RenderMode = 'shadow';
@@ -121,6 +123,10 @@ export interface ShadowFrameOptions {
 	url?: string;
 	/** Optional shared WorkerPool; an internal pool is created when omitted. */
 	pool?: WorkerPool;
+	/** Worker isolation policy: `'site'` shares per schemeful site; `'ad'` forces a dedicated isolated worker. */
+	isolation?: WorkerIsolationMode;
+	/** Force a dedicated worker slot even when sharing a WorkerPool. */
+	dedicated?: boolean;
 	/** Optional URL of the compiled `vdomWorker.js` bundle for real Web Workers. */
 	workerUrl?: string;
 	/** Force in-process VdomWorkerRuntime instead of spawning a Web Worker. */
@@ -194,6 +200,38 @@ function originOf(url: string): string {
 	} catch {
 		return 'null';
 	}
+}
+
+function toTransferableArrayBuffer(data: unknown): ArrayBuffer | null {
+	if (data instanceof ArrayBuffer) {
+		return data;
+	}
+	if (data instanceof Uint8Array) {
+		if (
+			data.byteOffset === 0 &&
+			data.byteLength === data.buffer.byteLength &&
+			data.buffer instanceof ArrayBuffer
+		) {
+			return data.buffer;
+		}
+		const copy = new Uint8Array(data.byteLength);
+		copy.set(data);
+		return copy.buffer;
+	}
+	if (ArrayBuffer.isView(data)) {
+		const view = data as ArrayBufferView;
+		if (
+			view.byteOffset === 0 &&
+			view.byteLength === view.buffer.byteLength &&
+			view.buffer instanceof ArrayBuffer
+		) {
+			return view.buffer;
+		}
+		const copy = new Uint8Array(view.byteLength);
+		copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+		return copy.buffer;
+	}
+	return null;
 }
 
 const dialogEncoder = new TextEncoder();
@@ -361,6 +399,10 @@ export class ShadowFrame {
 
 	private urlValue: string;
 	private originValue: string;
+	private siteKeyValue: string;
+	private workerSiteKey: string;
+	private readonly isolationValue: WorkerIsolationMode;
+	private readonly dedicatedValue: boolean;
 	private titleValue = '';
 	private loadingValue = false;
 	private currentCookies: string;
@@ -368,12 +410,17 @@ export class ShadowFrame {
 	private historyIndex = -1;
 	private readonly pool: WorkerPool;
 	private readonly ownsPool: boolean;
-	private readonly handle: WorkerTabHandle;
-	private readonly worker: PoolWorkerLike | null;
+	private handle: WorkerTabHandle;
+	private worker: PoolWorkerLike | null;
+	private workerMessageListener: ((ev: PoolWorkerMessageEvent) => void) | null =
+		null;
 	private readonly useRealWorker: boolean;
+	private workerReady = false;
+	private hasLoadedHtml = false;
+	private blobCacheGen = 0;
 	private readonly dialogBuffer: SharedArrayBuffer | null;
 	private readonly syncLayoutBuffer: SharedArrayBuffer | null;
-	private readonly inProcessRuntime: VdomWorkerRuntime | null;
+	private inProcessRuntime: VdomWorkerRuntime | null;
 	private readonly fetchHtml?: (
 		url: string,
 		init?: ShadowNavigateInit,
@@ -417,6 +464,8 @@ export class ShadowFrame {
 	>();
 	private readonly pendingEvals = new Map<number, PendingEval>();
 	private readonly webSockets = new Map<number, ShadowWebSocketEntry>();
+	private readonly assetBlobCache = new Map<string, Promise<string | null>>();
+	private readonly activeBlobUrls = new Map<string, string>();
 	private seqCounter = 1;
 	private disposed = false;
 	private readonly stats: ShadowFrameWireStats = {
@@ -431,6 +480,11 @@ export class ShadowFrame {
 		this.container = container;
 		this.urlValue = options.url ?? 'about:blank';
 		this.originValue = originOf(this.urlValue);
+		this.siteKeyValue = extractSchemefulSite(this.urlValue);
+		this.workerSiteKey = this.siteKeyValue;
+		this.isolationValue = options.isolation === 'ad' ? 'ad' : 'site';
+		this.dedicatedValue =
+			this.isolationValue === 'ad' || options.dedicated === true;
 		this.currentCookies = options.initialCookies ?? '';
 		if (options.url && options.url !== 'about:blank') {
 			this.historyEntries.push(options.url);
@@ -462,6 +516,9 @@ export class ShadowFrame {
 			baseUrl: this.urlValue,
 			hostDocument: options.hostDocument,
 			resolveUrl: options.resolveUrl,
+			loadAssetBlobUrl: options.fetchBinaryResource
+				? (absUrl) => this.loadAssetBlobUrl(absUrl)
+				: undefined,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
 			onEvent: (ev) => this.forwardEventToWorker(ev),
@@ -478,15 +535,25 @@ export class ShadowFrame {
 				if (this.inProcessRuntime) {
 					this.inProcessRuntime.handleMessage({
 						opcode: WIRE_OP.CANVAS_TRANSFER,
+						tabId: this.tabId,
 						nodeId,
 						offscreen,
 					});
 					return;
 				}
-				this.handle.postMessage(
-					{ opcode: WIRE_OP.CANVAS_TRANSFER, nodeId, offscreen },
-					[offscreen],
-				);
+				const msg = {
+					opcode: WIRE_OP.CANVAS_TRANSFER,
+					tabId: this.tabId,
+					nodeId,
+					offscreen,
+				};
+				if (this.pool.getSlotTabCount(this.tabId) > 1) {
+					this.handle.postMessage({ __stompTabId: this.tabId, data: msg }, [
+						offscreen,
+					]);
+				} else {
+					this.handle.postMessage(msg, [offscreen]);
+				}
 			},
 			onHostInteract: options.onHostInteract,
 		});
@@ -514,67 +581,155 @@ export class ShadowFrame {
 			this.ownsPool = true;
 		}
 
-		this.handle = this.pool.acquire(this.tabId, this.originValue);
+		this.handle = this.pool.acquire(this.tabId, this.siteKeyValue, {
+			isolation: this.isolationValue,
+			dedicated: this.dedicatedValue,
+			origin: this.originValue,
+		});
 		this.worker = this.pool.getWorker(this.tabId);
 
 		if (useRealWorker && this.worker) {
 			this.inProcessRuntime = null;
 			this.dialogBuffer = allocateDialogBuffer();
 			this.syncLayoutBuffer = allocateLayoutBuffer();
-			const listener = (ev: PoolWorkerMessageEvent) => {
-				this.handleWorkerInbound(ev.data, ev.ports);
-			};
-			if (typeof this.worker.addEventListener === 'function') {
-				this.worker.addEventListener('message', listener);
-			} else if (typeof this.worker.onMessage === 'function') {
-				this.worker.onMessage(listener);
-			}
+			this.attachRealWorker(this.worker);
+		} else {
+			// In-process VdomWorkerRuntime still communicates strictly over binary
+			// WireProtocol frames (zero JSON).
+			this.dialogBuffer = null;
+			this.syncLayoutBuffer = null;
+			this.inProcessRuntime = this.createInProcessRuntime();
 			this.sendToWorker(WIRE_OP.INIT, {
 				tabId: this.tabId,
 				url: this.urlValue,
 				origin: this.originValue,
 				initialCookies: this.currentCookies,
 			});
-			if (this.dialogBuffer) {
-				this.handle.postMessage({
-					type: 'SYNC_DIALOG_INIT',
-					tabId: this.tabId,
-					dialogBuffer: this.dialogBuffer,
-				});
+		}
+	}
+
+	private createInProcessRuntime(): VdomWorkerRuntime {
+		return new VdomWorkerRuntime(
+			(msg, transfer) => {
+				const ports = Array.isArray(transfer)
+					? (transfer.filter(
+							(item) =>
+								item &&
+								typeof (item as VdomPortLike).postMessage === 'function',
+						) as unknown as readonly MessagePortLike[])
+					: undefined;
+				this.handleWorkerInbound(msg, ports);
+			},
+			{
+				fetchResource: this.resolveResourceLoader(),
+				fetchBinaryResource: this.resolveBinaryResourceLoader(),
+				onSyncDialog: this.onDialog,
+			},
+		);
+	}
+
+	private attachRealWorker(worker: PoolWorkerLike): void {
+		this.workerReady = false;
+		const listener = (ev: PoolWorkerMessageEvent) => {
+			const raw = ev.data;
+			if (raw && typeof raw === 'object' && '__stompTabId' in raw) {
+				const env = raw as { __stompTabId: unknown; data: unknown };
+				if (env.__stompTabId !== this.tabId) return;
+				this.workerReady = true;
+				this.handleWorkerInbound(env.data, ev.ports);
+				return;
 			}
-			if (this.syncLayoutBuffer) {
-				this.handle.postMessage({
-					type: 'SYNC_LAYOUT_INIT',
-					tabId: this.tabId,
-					syncLayoutBuffer: this.syncLayoutBuffer,
-				});
+			if (!this.workerReady) {
+				if (isWireFrame(raw)) {
+					try {
+						const peek = decodeWireFrame<Record<string, unknown>>(raw);
+						if (
+							peek.opcode === WIRE_OP.READY &&
+							peek.payload?.tabId === this.tabId
+						) {
+							this.workerReady = true;
+						} else if (
+							typeof peek.payload?.tabId === 'string' &&
+							peek.payload.tabId !== this.tabId
+						) {
+							return;
+						} else if (peek.opcode !== WIRE_OP.READY) {
+							return;
+						}
+					} catch {
+						return;
+					}
+				} else if (
+					raw &&
+					typeof raw === 'object' &&
+					typeof (raw as Record<string, unknown>).tabId === 'string' &&
+					(raw as Record<string, unknown>).tabId !== this.tabId
+				) {
+					return;
+				}
 			}
+			this.handleWorkerInbound(raw, ev.ports);
+		};
+		this.workerMessageListener = listener;
+		if (typeof worker.addEventListener === 'function') {
+			worker.addEventListener('message', listener);
+		} else if (typeof worker.onMessage === 'function') {
+			worker.onMessage(listener);
+		}
+		this.sendToWorker(WIRE_OP.INIT, {
+			tabId: this.tabId,
+			url: this.urlValue,
+			origin: this.originValue,
+			initialCookies: this.currentCookies,
+		});
+		if (this.dialogBuffer) {
+			this.handle.postMessage({
+				type: 'SYNC_DIALOG_INIT',
+				tabId: this.tabId,
+				dialogBuffer: this.dialogBuffer,
+			});
+		}
+		if (this.syncLayoutBuffer) {
+			this.handle.postMessage({
+				type: 'SYNC_LAYOUT_INIT',
+				tabId: this.tabId,
+				syncLayoutBuffer: this.syncLayoutBuffer,
+			});
+		}
+	}
+
+	private detachWorkerForMigration(): void {
+		if (this.inProcessRuntime) {
+			this.inProcessRuntime.dispose();
+			this.inProcessRuntime = null;
 		} else {
-			// In-process VdomWorkerRuntime still communicates strictly over binary
-			// WireProtocol frames (zero JSON).
-			this.dialogBuffer = null;
-			this.syncLayoutBuffer = null;
-			this.inProcessRuntime = new VdomWorkerRuntime(
-				(msg, transfer) => {
-					const ports = Array.isArray(transfer)
-						? (transfer.filter(
-								(item) =>
-									item &&
-									typeof (item as VdomPortLike).postMessage === 'function',
-							) as unknown as readonly MessagePortLike[])
-						: undefined;
-					this.handleWorkerInbound(msg, ports);
-				},
-				{
-					fetchResource: this.resolveResourceLoader(),
-					fetchBinaryResource: this.resolveBinaryResourceLoader(),
-					onSyncDialog: this.onDialog,
-				},
-			);
+			this.sendToWorker(WIRE_OP.DISPOSE, { tabId: this.tabId });
+		}
+		if (this.worker && this.workerMessageListener) {
+			this.worker.removeEventListener?.('message', this.workerMessageListener);
+			this.workerMessageListener = null;
+		}
+		this.handle.dispose();
+	}
+
+	private migrateWorkerToSite(nextSiteKey: string, nextOrigin: string): void {
+		if (this.disposed || this.pool.isDisposed) return;
+		this.detachWorkerForMigration();
+		this.workerSiteKey = nextSiteKey;
+		this.handle = this.pool.acquire(this.tabId, nextSiteKey, {
+			isolation: this.isolationValue,
+			dedicated: this.dedicatedValue,
+			origin: nextOrigin,
+		});
+		this.worker = this.pool.getWorker(this.tabId);
+		if (this.useRealWorker && this.worker) {
+			this.attachRealWorker(this.worker);
+		} else {
+			this.inProcessRuntime = this.createInProcessRuntime();
 			this.sendToWorker(WIRE_OP.INIT, {
 				tabId: this.tabId,
 				url: this.urlValue,
-				origin: this.originValue,
+				origin: nextOrigin,
 				initialCookies: this.currentCookies,
 			});
 		}
@@ -594,6 +749,18 @@ export class ShadowFrame {
 
 	get origin(): string {
 		return this.originValue;
+	}
+
+	get siteKey(): string {
+		return this.siteKeyValue;
+	}
+
+	get isolation(): WorkerIsolationMode {
+		return this.isolationValue;
+	}
+
+	get workerId(): number | null {
+		return this.handle.workerId;
 	}
 
 	get canGoBack(): boolean {
@@ -657,19 +824,55 @@ export class ShadowFrame {
 		}
 	}
 
+	private resetPageStateForNavigation(): void {
+		for (const pending of this.pendingEvals.values()) {
+			pending.reject(new Error('ShadowFrame navigated'));
+		}
+		this.pendingEvals.clear();
+		for (const ws of this.webSockets.values()) {
+			try {
+				ws.close(1001, 'navigate');
+			} catch {
+				// Ignore socket close errors during navigation.
+			}
+		}
+		this.webSockets.clear();
+		for (const child of this.children.values()) {
+			child.dispose();
+		}
+		this.children.clear();
+		this.pendingChildren.clear();
+		this.clearAssetBlobCache();
+		this.viewport.resetForNavigation(this.urlValue);
+	}
+
 	private loadHTMLInternal(
 		html: string,
 		url: string | undefined,
 		recordMode: 'push' | 'replace' | 'none',
 	): void {
 		if (this.disposed) return;
+		const wasLoaded = this.hasLoadedHtml;
+		this.hasLoadedHtml = true;
 		const prevUrl = this.urlValue;
 		if (url) {
 			this.urlValue = url;
 			this.originValue = originOf(url);
+			this.siteKeyValue = extractSchemefulSite(url);
+			this.viewport.setBaseUrl(url);
 			this.recordHistory(url, recordMode);
 		} else if (this.historyEntries.length === 0) {
 			this.recordHistory(this.urlValue, 'push');
+		}
+		if (
+			wasLoaded ||
+			this.activeBlobUrls.size > 0 ||
+			this.assetBlobCache.size > 0
+		) {
+			this.resetPageStateForNavigation();
+		}
+		if (this.siteKeyValue !== this.workerSiteKey) {
+			this.migrateWorkerToSite(this.siteKeyValue, this.originValue);
 		}
 		this.titleValue = '';
 		if (this.urlValue !== prevUrl) {
@@ -700,8 +903,11 @@ export class ShadowFrame {
 		}
 		const prevUrl = this.urlValue;
 		this.onWillNavigate?.(url, Boolean(init?.userInitiated));
+		this.clearAssetBlobCache();
 		this.urlValue = url;
 		this.originValue = originOf(url);
+		this.siteKeyValue = extractSchemefulSite(url);
+		this.viewport.setBaseUrl(url);
 		this.recordHistory(url, historyMode);
 		if (url !== prevUrl) {
 			this.onUrlChange?.(url);
@@ -803,20 +1009,115 @@ export class ShadowFrame {
 		this.children.clear();
 		this.pendingChildren.clear();
 		this.sendToWorker(WIRE_OP.DISPOSE, { tabId: this.tabId });
+		if (this.worker && this.workerMessageListener) {
+			this.worker.removeEventListener?.('message', this.workerMessageListener);
+			this.workerMessageListener = null;
+		}
 		if (this.inProcessRuntime) {
 			this.inProcessRuntime.dispose();
 		}
 		this.onDisposeCb?.();
 		this.handle.dispose();
 		this.viewport.dispose();
+		this.clearAssetBlobCache();
 		if (this.ownsPool) {
 			this.pool.dispose();
+		}
+	}
+
+	private clearAssetBlobCache(): void {
+		this.blobCacheGen += 1;
+		if (
+			typeof URL !== 'undefined' &&
+			typeof URL.revokeObjectURL === 'function'
+		) {
+			for (const blobUrl of this.activeBlobUrls.values()) {
+				try {
+					URL.revokeObjectURL(blobUrl);
+				} catch {
+					// Ignore revoke errors during navigation/dispose.
+				}
+			}
+		}
+		this.activeBlobUrls.clear();
+		this.assetBlobCache.clear();
+		this.viewport.clearAssetBlobCache();
+		for (const child of this.children.values()) {
+			child.viewport.clearAssetBlobCache();
 		}
 	}
 
 	/** Alias for `dispose()` matching `Frame.destroy()`. */
 	destroy(): void {
 		this.dispose();
+	}
+
+	private loadAssetBlobUrl(absUrl: string): Promise<string | null> {
+		if (
+			this.disposed ||
+			!this.fetchBinaryResource ||
+			typeof Blob === 'undefined' ||
+			typeof URL === 'undefined' ||
+			typeof URL.createObjectURL !== 'function'
+		) {
+			return Promise.resolve(null);
+		}
+		let parsed: URL;
+		try {
+			parsed = new URL(absUrl, this.urlValue);
+		} catch {
+			return Promise.resolve(null);
+		}
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+			return Promise.resolve(null);
+		}
+		const targetHref = parsed.href;
+		const existing = this.assetBlobCache.get(targetHref);
+		if (existing) return existing;
+		const gen = this.blobCacheGen;
+		const pending = this.fetchBinaryResource(targetHref)
+			.then((res) => {
+				if (
+					this.disposed ||
+					gen !== this.blobCacheGen ||
+					res.status < 200 ||
+					res.status >= 400
+				) {
+					return null;
+				}
+				let contentType = '';
+				for (const [k, v] of Object.entries(res.headers ?? {})) {
+					if (k.toLowerCase() === 'content-type') {
+						contentType = v;
+						break;
+					}
+				}
+				const blobUrl = URL.createObjectURL(
+					new Blob(
+						[res.body as BlobPart],
+						contentType ? { type: contentType } : undefined,
+					),
+				);
+				this.activeBlobUrls.set(targetHref, blobUrl);
+				while (this.activeBlobUrls.size > 256) {
+					const oldestKey = this.activeBlobUrls.keys().next().value;
+					if (!oldestKey) break;
+					const oldestBlob = this.activeBlobUrls.get(oldestKey);
+					this.activeBlobUrls.delete(oldestKey);
+					this.assetBlobCache.delete(oldestKey);
+					if (oldestBlob) {
+						try {
+							URL.revokeObjectURL(oldestBlob);
+						} catch {
+							// Ignore revoke errors on eviction.
+						}
+					}
+				}
+				return blobUrl;
+			})
+			.catch(() => null);
+		this.assetBlobCache.set(targetHref, pending);
+		return pending;
 	}
 
 	private resolveResourceLoader(): VdomResourceLoader | undefined {
@@ -922,7 +1223,44 @@ export class ShadowFrame {
 				transfer.push(ports[i]);
 			}
 		}
+		if (this.pool.getSlotTabCount(this.tabId) > 1) {
+			this.handle.postMessage(
+				{ __stompTabId: this.tabId, data: buf },
+				transfer,
+			);
+			return;
+		}
 		this.handle.postMessage(buf, transfer);
+	}
+
+	private sendWsEventToWorker(ev: Record<string, unknown>): void {
+		if (this.disposed) return;
+		if (ev.type === 'message') {
+			const ab = toTransferableArrayBuffer(ev.data);
+			if (ab) {
+				this.stats.framesSent += 1;
+				this.stats.wireBytesSent += ab.byteLength;
+				const msg = {
+					opcode: WIRE_OP.WS_EVENT,
+					tabId: this.tabId,
+					...ev,
+					data: ab,
+				};
+				if (this.inProcessRuntime) {
+					this.inProcessRuntime.handleMessage(msg);
+					return;
+				}
+				if (this.pool.getSlotTabCount(this.tabId) > 1) {
+					this.handle.postMessage({ __stompTabId: this.tabId, data: msg }, [
+						ab,
+					]);
+				} else {
+					this.handle.postMessage(msg, [ab]);
+				}
+				return;
+			}
+		}
+		this.sendToWorker(WIRE_OP.WS_EVENT, ev);
 	}
 
 	private forwardEventToWorker(event: ForwardedViewportEvent): void {
@@ -945,9 +1283,46 @@ export class ShadowFrame {
 		_ports?: readonly MessagePortLike[],
 	): void {
 		if (this.disposed) return;
-		if (!isWireFrame(rawData)) return;
+		if (!isWireFrame(rawData)) {
+			if (
+				rawData &&
+				typeof rawData === 'object' &&
+				(rawData as Record<string, unknown>).opcode === WIRE_OP.WS_CMD
+			) {
+				const wsPayload = rawData as Record<string, unknown>;
+				if (
+					typeof wsPayload.tabId === 'string' &&
+					wsPayload.tabId &&
+					wsPayload.tabId !== this.tabId
+				) {
+					return;
+				}
+				const rawBin = wsPayload.data;
+				const byteLen =
+					rawBin instanceof ArrayBuffer
+						? rawBin.byteLength
+						: ArrayBuffer.isView(rawBin)
+							? rawBin.byteLength
+							: 0;
+				this.stats.framesReceived += 1;
+				this.stats.wireBytesReceived += byteLen;
+				this.handleWsCommand(wsPayload, this.webSockets, (ev) =>
+					this.sendWsEventToWorker(ev),
+				);
+			}
+			return;
+		}
 
 		const frame = decodeWireFrame<Record<string, unknown>>(rawData);
+		if (
+			frame.payload &&
+			typeof frame.payload === 'object' &&
+			typeof frame.payload.tabId === 'string' &&
+			frame.payload.tabId &&
+			frame.payload.tabId !== this.tabId
+		) {
+			return;
+		}
 		this.stats.framesReceived += 1;
 		this.stats.wireBytesReceived += frame.wireBytes;
 
@@ -1021,14 +1396,13 @@ export class ShadowFrame {
 							existing.handle.postMessage(buf, [buf]);
 						}
 					};
-					if (srcdoc) {
-						sendChildLoad(srcdoc, src || 'about:srcdoc');
-					} else if (src && this.fetchHtml) {
-						void this.fetchHtml(src).then((html) => {
-							if (this.disposed || !this.children.has(nodeId)) return;
-							sendChildLoad(html, src);
-						});
-					}
+					this.loadVirtualizedChildContent(
+						nodeId,
+						src,
+						srcdoc,
+						src || 'about:srcdoc',
+						sendChildLoad,
+					);
 				} else if (Number.isFinite(nodeId)) {
 					this.mountVirtualizedChild(nodeId, src, srcdoc);
 				}
@@ -1143,7 +1517,7 @@ export class ShadowFrame {
 			case WIRE_OP.WS_CMD: {
 				if (frame.payload && typeof frame.payload === 'object') {
 					this.handleWsCommand(frame.payload, this.webSockets, (ev) =>
-						this.sendToWorker(WIRE_OP.WS_EVENT, ev),
+						this.sendWsEventToWorker(ev),
 					);
 				}
 				break;
@@ -1195,6 +1569,7 @@ export class ShadowFrame {
 					if (nextUrl && nextUrl !== this.urlValue) {
 						this.urlValue = nextUrl;
 						this.originValue = originOf(nextUrl);
+						this.viewport.setBaseUrl(nextUrl);
 						this.onUrlChange?.(nextUrl);
 					}
 				} else if (customKind === 'COOKIE_CHANGE') {
@@ -1248,7 +1623,31 @@ export class ShadowFrame {
 			});
 			return;
 		}
-		void loader(resUrl, {
+		let parsedResUrl: URL;
+		try {
+			parsedResUrl = new URL(resUrl, this.urlValue);
+		} catch {
+			sendReply({
+				kind: 'FETCH_RESOURCE_RESULT',
+				requestId,
+				ok: false,
+				error: `Invalid resource URL: ${resUrl}`,
+			});
+			return;
+		}
+		if (
+			parsedResUrl.protocol !== 'http:' &&
+			parsedResUrl.protocol !== 'https:'
+		) {
+			sendReply({
+				kind: 'FETCH_RESOURCE_RESULT',
+				requestId,
+				ok: false,
+				error: `Unsupported URL scheme: ${parsedResUrl.protocol}`,
+			});
+			return;
+		}
+		void loader(parsedResUrl.href, {
 			kind: resourceKind,
 			method: typeof payload.method === 'string' ? payload.method : 'GET',
 			headers:
@@ -1300,6 +1699,32 @@ export class ShadowFrame {
 			});
 			return;
 		}
+		let parsedBinUrl: URL;
+		try {
+			parsedBinUrl = new URL(resUrl, this.urlValue);
+		} catch {
+			sendReply({
+				type: 'FETCH_BINARY_RESOURCE_RESULT',
+				kind: 'FETCH_BINARY_RESOURCE_RESULT',
+				requestId,
+				ok: false,
+				error: `Invalid binary resource URL: ${resUrl}`,
+			});
+			return;
+		}
+		if (
+			parsedBinUrl.protocol !== 'http:' &&
+			parsedBinUrl.protocol !== 'https:'
+		) {
+			sendReply({
+				type: 'FETCH_BINARY_RESOURCE_RESULT',
+				kind: 'FETCH_BINARY_RESOURCE_RESULT',
+				requestId,
+				ok: false,
+				error: `Unsupported URL scheme: ${parsedBinUrl.protocol}`,
+			});
+			return;
+		}
 		const method = typeof payload.method === 'string' ? payload.method : 'GET';
 		const headers =
 			payload.headers && typeof payload.headers === 'object'
@@ -1309,7 +1734,7 @@ export class ShadowFrame {
 			typeof payload.body === 'string' || payload.body instanceof Uint8Array
 				? payload.body
 				: undefined;
-		void loader(resUrl, { method, headers, body }).then(
+		void loader(parsedBinUrl.href, { method, headers, body }).then(
 			(result) => {
 				if (this.disposed) return;
 				const rawBody =
@@ -1390,16 +1815,8 @@ export class ShadowFrame {
 					sendWsEvent({ type: 'message', wsId, data: rawData });
 					return;
 				}
-				if (rawData instanceof Uint8Array) {
+				if (rawData instanceof ArrayBuffer || rawData instanceof Uint8Array) {
 					sendWsEvent({ type: 'message', wsId, data: rawData });
-					return;
-				}
-				if (rawData instanceof ArrayBuffer) {
-					sendWsEvent({
-						type: 'message',
-						wsId,
-						data: new Uint8Array(rawData),
-					});
 					return;
 				}
 				if (ArrayBuffer.isView(rawData)) {
@@ -1417,7 +1834,7 @@ export class ShadowFrame {
 						sendWsEvent({
 							type: 'message',
 							wsId,
-							data: new Uint8Array(buf),
+							data: buf,
 						});
 					});
 				}
@@ -1569,8 +1986,46 @@ export class ShadowFrame {
 			if (childRuntimeRef) {
 				childRuntimeRef.handleMessage(buf);
 			} else if (childHandleRef) {
-				childHandleRef.postMessage(buf, [buf]);
+				if (this.pool.getSlotTabCount(childTabId) > 1) {
+					childHandleRef.postMessage({ __stompTabId: childTabId, data: buf }, [
+						buf,
+					]);
+				} else {
+					childHandleRef.postMessage(buf, [buf]);
+				}
 			}
+		};
+		const sendWsEventToChild = (ev: Record<string, unknown>): void => {
+			if (this.disposed) return;
+			if (ev.type === 'message') {
+				const ab = toTransferableArrayBuffer(ev.data);
+				if (ab) {
+					this.stats.framesSent += 1;
+					this.stats.wireBytesSent += ab.byteLength;
+					const msg = {
+						opcode: WIRE_OP.WS_EVENT,
+						tabId: childTabId,
+						...ev,
+						data: ab,
+					};
+					if (childRuntimeRef) {
+						childRuntimeRef.handleMessage(msg);
+						return;
+					}
+					if (childHandleRef) {
+						if (this.pool.getSlotTabCount(childTabId) > 1) {
+							childHandleRef.postMessage(
+								{ __stompTabId: childTabId, data: msg },
+								[ab],
+							);
+						} else {
+							childHandleRef.postMessage(msg, [ab]);
+						}
+						return;
+					}
+				}
+			}
+			sendToChild(WIRE_OP.WS_EVENT, ev);
 		};
 
 		const childViewport = this.viewport.mountChildViewport(nodeId, {
@@ -1578,6 +2033,9 @@ export class ShadowFrame {
 			baseUrl: childUrl,
 			hostDocument: this.hostDocument,
 			resolveUrl: this.resolveUrl,
+			loadAssetBlobUrl: this.fetchBinaryResource
+				? (absUrl) => this.loadAssetBlobUrl(absUrl)
+				: undefined,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
 			onEvent: (ev) => {
@@ -1613,11 +2071,17 @@ export class ShadowFrame {
 			return;
 		}
 
+		const childSiteKey = extractSchemefulSite(childUrl);
 		const childHandle = this.pool.spawnChildFrame(
 			this.tabId,
 			childTabId,
 			childOrigin,
-			this.useRealWorker ? { sameOriginShare: false } : undefined,
+			{
+				...(this.useRealWorker ? { sameOriginShare: false } : {}),
+				isolation: this.isolationValue,
+				dedicated: this.dedicatedValue,
+				siteKey: childSiteKey,
+			},
 		);
 		childHandleRef = childHandle;
 		const childWorker = this.useRealWorker
@@ -1629,8 +2093,49 @@ export class ShadowFrame {
 			this.useRealWorker && childWorker ? allocateLayoutBuffer() : null;
 
 		const handleChildOutbound = (msg: unknown): void => {
-			if (this.disposed || !isWireFrame(msg)) return;
+			if (this.disposed) return;
+			if (!isWireFrame(msg)) {
+				if (
+					msg &&
+					typeof msg === 'object' &&
+					(msg as Record<string, unknown>).opcode === WIRE_OP.WS_CMD
+				) {
+					const wsPayload = msg as Record<string, unknown>;
+					if (
+						typeof wsPayload.tabId === 'string' &&
+						wsPayload.tabId &&
+						wsPayload.tabId !== childTabId
+					) {
+						return;
+					}
+					const rawBin = wsPayload.data;
+					const byteLen =
+						rawBin instanceof ArrayBuffer
+							? rawBin.byteLength
+							: ArrayBuffer.isView(rawBin)
+								? rawBin.byteLength
+								: 0;
+					this.stats.framesReceived += 1;
+					this.stats.wireBytesReceived += byteLen;
+					this.handleWsCommand(
+						wsPayload,
+						childSockets,
+						sendWsEventToChild,
+						childOrigin,
+					);
+				}
+				return;
+			}
 			const decoded = decodeWireFrame<Record<string, unknown>>(msg);
+			if (
+				decoded.payload &&
+				typeof decoded.payload === 'object' &&
+				typeof decoded.payload.tabId === 'string' &&
+				decoded.payload.tabId &&
+				decoded.payload.tabId !== childTabId
+			) {
+				return;
+			}
 			this.stats.framesReceived += 1;
 			this.stats.wireBytesReceived += decoded.wireBytes;
 			if (
@@ -1731,7 +2236,7 @@ export class ShadowFrame {
 				this.handleWsCommand(
 					decoded.payload,
 					childSockets,
-					(ev) => sendToChild(WIRE_OP.WS_EVENT, ev),
+					sendWsEventToChild,
 					childOrigin,
 				);
 			} else if (
@@ -1780,9 +2285,47 @@ export class ShadowFrame {
 		};
 
 		let childRuntime: VdomWorkerRuntime | null = null;
+		let childWorkerReady = false;
 		if (this.useRealWorker && childWorker) {
 			const childListener = (ev: PoolWorkerMessageEvent) => {
-				handleChildOutbound(ev.data);
+				const raw = ev.data;
+				if (raw && typeof raw === 'object' && '__stompTabId' in raw) {
+					const env = raw as { __stompTabId: unknown; data: unknown };
+					if (env.__stompTabId !== childTabId) return;
+					childWorkerReady = true;
+					handleChildOutbound(env.data);
+					return;
+				}
+				if (!childWorkerReady) {
+					if (isWireFrame(raw)) {
+						try {
+							const peek = decodeWireFrame<Record<string, unknown>>(raw);
+							if (
+								peek.opcode === WIRE_OP.READY &&
+								peek.payload?.tabId === childTabId
+							) {
+								childWorkerReady = true;
+							} else if (
+								typeof peek.payload?.tabId === 'string' &&
+								peek.payload.tabId !== childTabId
+							) {
+								return;
+							} else if (peek.opcode !== WIRE_OP.READY) {
+								return;
+							}
+						} catch {
+							return;
+						}
+					} else if (
+						raw &&
+						typeof raw === 'object' &&
+						typeof (raw as Record<string, unknown>).tabId === 'string' &&
+						(raw as Record<string, unknown>).tabId !== childTabId
+					) {
+						return;
+					}
+				}
+				handleChildOutbound(raw);
 			};
 			if (typeof childWorker.addEventListener === 'function') {
 				childWorker.addEventListener('message', childListener);
@@ -1852,19 +2395,51 @@ export class ShadowFrame {
 		this.children.set(nodeId, record);
 		this.onChildFrame?.(record);
 
-		if (srcdoc) {
-			sendToChild(WIRE_OP.LOAD_HTML, {
-				html: srcdoc,
-				url: childUrl,
-			});
-		} else if (src && this.fetchHtml) {
-			void this.fetchHtml(src).then((html) => {
-				if (this.disposed || !this.children.has(nodeId)) return;
+		this.loadVirtualizedChildContent(
+			nodeId,
+			src,
+			srcdoc,
+			childUrl,
+			(html, targetUrl) => {
 				sendToChild(WIRE_OP.LOAD_HTML, {
 					html,
-					url: src,
+					url: targetUrl,
 				});
-			});
+			},
+		);
+	}
+
+	private loadVirtualizedChildContent(
+		nodeId: number,
+		src: string,
+		srcdoc: string,
+		childUrl: string,
+		sendLoad: (html: string, targetUrl: string) => void,
+	): void {
+		if (srcdoc) {
+			sendLoad(srcdoc, childUrl || 'about:srcdoc');
+			return;
+		}
+		const trimmed = src.trim();
+		if (
+			!trimmed ||
+			trimmed === 'about:blank' ||
+			trimmed === 'about:srcdoc' ||
+			/^about:/i.test(trimmed)
+		) {
+			sendLoad(
+				'<!doctype html><html><head></head><body></body></html>',
+				trimmed === 'about:srcdoc' ? 'about:srcdoc' : 'about:blank',
+			);
+			return;
+		}
+		if (/^https?:/i.test(trimmed) && this.fetchHtml) {
+			void this.fetchHtml(trimmed)
+				.then((html) => {
+					if (this.disposed || !this.children.has(nodeId)) return;
+					sendLoad(html, trimmed);
+				})
+				.catch(() => {});
 		}
 	}
 }

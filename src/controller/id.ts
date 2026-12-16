@@ -70,8 +70,16 @@ function storedIds(text: string | null): string[] {
 	});
 }
 /** the kept ids, oldest first */
-const keptIds = () =>
-	storedIds(localStorage.getItem(storeName(KEY))).filter((id) => id !== '');
+const keptIds = (): string[] => {
+	try {
+		if (typeof localStorage === 'undefined') return [];
+		return storedIds(localStorage.getItem(storeName(KEY))).filter(
+			(id) => id !== '',
+		);
+	} catch {
+		return [];
+	}
+};
 
 /**
  * The id of a controller whose host gave none: one that stays the same from
@@ -235,12 +243,68 @@ export function keptControllerId(): Promise<string> {
 	return claimKeptId(place).catch(() => mintId());
 }
 
+function makeLockTimeout(ms: number): {
+	options: LockOptions;
+	cleanup: () => void;
+} {
+	if (
+		typeof AbortSignal !== 'undefined' &&
+		typeof AbortSignal.timeout === 'function'
+	) {
+		return {
+			options: { signal: AbortSignal.timeout(ms) },
+			cleanup: () => {},
+		};
+	}
+	if (typeof AbortController !== 'undefined') {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), ms);
+		return {
+			options: { signal: controller.signal },
+			cleanup: () => clearTimeout(timer),
+		};
+	}
+	return {
+		options: { ifAvailable: true },
+		cleanup: () => {},
+	};
+}
+
+function raceWithTimeout<T>(
+	promise: Promise<T>,
+	ms: number,
+	onTimeout: () => T,
+): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => resolve(onTimeout()), ms);
+		promise.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(error) => {
+				clearTimeout(timer);
+				reject(error);
+			},
+		);
+	});
+}
+
 async function claimKeptId(place: number): Promise<string> {
 	const locks = (globalThis.navigator as Navigator | undefined)?.locks;
 	if (!locks || typeof locks.request !== 'function') return mintId();
+	if (typeof localStorage === 'undefined') return mintId();
 	// storage that refuses throws here: nothing can be kept, a new id
-	const kept = keptIds();
-	const own = storedIds(sessionStorage.getItem(storeName(KEY)))[place];
+	const rawKept = localStorage.getItem(storeName(KEY));
+	const kept = storedIds(rawKept).filter((id) => id !== '');
+	let own: string | undefined;
+	try {
+		if (typeof sessionStorage !== 'undefined') {
+			own = storedIds(sessionStorage.getItem(storeName(KEY)))[place];
+		}
+	} catch {
+		own = undefined;
+	}
 
 	// this controller's own id from before a reload: the old document lets
 	// go of it a moment after it is gone. Only while it is still kept:
@@ -249,31 +313,38 @@ async function claimKeptId(place: number): Promise<string> {
 	if (own && kept.includes(own) && !HELD.has(own))
 		if (await hold(locks, own, RELOAD_WAIT_MS)) return remember(place, own);
 
-	return locks.request(
-		storeName(KEY),
-		{ signal: AbortSignal.timeout(CLAIM_WAIT_MS) },
-		async () => {
-			// read again: the list is only written under this lock
-			const kept = keptIds();
-			for (const id of kept)
-				if (!HELD.has(id) && (await hold(locks, id)))
-					return remember(place, id);
-			// a new one, held like the others; one this page cannot hold
-			// (locks that refuse) is not kept, and serves this page alone
-			const id = mintId();
-			if (!(await hold(locks, id))) return id;
-			try {
-				// the oldest dropped: the list never grows past KEPT_IDS
-				localStorage.setItem(
-					storeName(KEY),
-					JSON.stringify([...kept, id].slice(-KEPT_IDS)),
-				);
-			} catch (error) {
-				// not kept (a full store): the id still serves this page
-			}
-			return remember(place, id);
-		},
-	);
+	const { options, cleanup } = makeLockTimeout(CLAIM_WAIT_MS);
+	try {
+		const claimed = await raceWithTimeout(
+			locks.request(storeName(KEY), options, async (lock) => {
+				if (lock === null) return mintId();
+				// read again: the list is only written under this lock
+				const kept = keptIds();
+				for (const id of kept)
+					if (!HELD.has(id) && (await hold(locks, id)))
+						return remember(place, id);
+				// a new one, held like the others; one this page cannot hold
+				// (locks that refuse) is not kept, and serves this page alone
+				const id = mintId();
+				if (!(await hold(locks, id))) return id;
+				try {
+					// the oldest dropped: the list never grows past KEPT_IDS
+					localStorage.setItem(
+						storeName(KEY),
+						JSON.stringify([...kept, id].slice(-KEPT_IDS)),
+					);
+				} catch {
+					// not kept (a full store): the id still serves this page
+				}
+				return remember(place, id);
+			}),
+			CLAIM_WAIT_MS + 50,
+			() => mintId(),
+		);
+		return claimed;
+	} finally {
+		cleanup();
+	}
 }
 
 /**
@@ -290,32 +361,47 @@ function hold(locks: LockManager, id: string, wait = 0): Promise<boolean> {
 			}),
 		);
 	return new Promise<boolean>((resolve) => {
+		const timeout = wait ? makeLockTimeout(wait) : null;
+		let settled = false;
+		const finish = (ok: boolean) => {
+			if (settled) return;
+			settled = true;
+			timeout?.cleanup();
+			resolve(ok);
+		};
+		const timer = wait ? setTimeout(() => finish(false), wait + 50) : null;
 		locks
 			.request(
 				`${storeName(KEY)}:${id}`,
-				wait ? { signal: AbortSignal.timeout(wait) } : { ifAvailable: true },
+				timeout ? timeout.options : { ifAvailable: true },
 				(lock) => {
-					if (lock === null) return resolve(false);
+					if (timer !== null) clearTimeout(timer);
+					if (lock === null) return finish(false);
 					HELD.add(id);
-					resolve(true);
+					finish(true);
 					return gone();
 				},
 			)
-			.catch(() => resolve(false));
+			.catch(() => {
+				if (timer !== null) clearTimeout(timer);
+				finish(false);
+			});
 	});
 }
 
 /** this tab's ids, by the place of the controller that holds each */
 function remember(place: number, id: string): string {
 	try {
-		const own = storedIds(sessionStorage.getItem(storeName(KEY)));
-		for (let index = own.length; index < place; index++) own[index] = '';
-		own[place] = id;
-		sessionStorage.setItem(
-			storeName(KEY),
-			JSON.stringify(own.slice(0, KEPT_IDS)),
-		);
-	} catch (error) {
+		if (typeof sessionStorage !== 'undefined') {
+			const own = storedIds(sessionStorage.getItem(storeName(KEY)));
+			for (let index = own.length; index < place; index++) own[index] = '';
+			own[place] = id;
+			sessionStorage.setItem(
+				storeName(KEY),
+				JSON.stringify(own.slice(0, KEPT_IDS)),
+			);
+		}
+	} catch {
 		// not remembered: after a reload the tab takes a free one
 	}
 	return id;
@@ -330,26 +416,39 @@ function remember(place: number, id: string): string {
 export async function forgetControllerIds(): Promise<void> {
 	const forget = () => {
 		try {
-			localStorage.removeItem(storeName(KEY));
-			sessionStorage.removeItem(storeName(KEY));
-			// the farbling seed goes with the site data too, so it re-seeds,
-			// and the helper names, which are kept as the ids are
-			localStorage.removeItem(storeName(SEED_KEY));
-			localStorage.removeItem(storeName(NAMES_KEY));
-		} catch (error) {
+			if (typeof localStorage !== 'undefined') {
+				localStorage.removeItem(storeName(KEY));
+				localStorage.removeItem(storeName(SEED_KEY));
+				localStorage.removeItem(storeName(NAMES_KEY));
+			}
+			if (typeof sessionStorage !== 'undefined') {
+				sessionStorage.removeItem(storeName(KEY));
+			}
+		} catch {
 			// no storage: nothing was kept
 		}
 	};
 	const locks = (globalThis.navigator as Navigator | undefined)?.locks;
+	const timeout =
+		locks && typeof locks.request === 'function'
+			? makeLockTimeout(CLAIM_WAIT_MS)
+			: null;
 	try {
-		if (locks && typeof locks.request === 'function')
-			return await locks.request(
-				storeName(KEY),
-				{ signal: AbortSignal.timeout(CLAIM_WAIT_MS) },
-				forget,
+		if (locks && typeof locks.request === 'function' && timeout) {
+			return await raceWithTimeout(
+				locks.request(storeName(KEY), timeout.options, (lock) => {
+					if (lock !== null) forget();
+				}),
+				CLAIM_WAIT_MS + 50,
+				() => {
+					forget();
+				},
 			);
-	} catch (error) {
+		}
+	} catch {
 		// no turn in time, or locks that refuse: forget all the same
+	} finally {
+		timeout?.cleanup();
 	}
 	forget();
 }

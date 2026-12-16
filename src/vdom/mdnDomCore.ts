@@ -514,15 +514,35 @@ export class VirtualNamedNodeMap implements Iterable<VirtualAttr> {
 				if (idx >= 0) {
 					return target.item(idx) ?? undefined;
 				}
+				if (typeof prop === 'string' && !(prop in target)) {
+					const named = target.getNamedItem(prop);
+					if (named !== null) return named;
+				}
 				return Reflect.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				const idx = parseArrayIndex(prop);
+				if (idx >= 0) {
+					return idx < target.length;
+				}
+				if (typeof prop === 'string' && !(prop in target)) {
+					return target.getNamedItem(prop) !== null;
+				}
+				return Reflect.has(target, prop);
 			},
 		});
 	}
 
 	private _syncFromElement(): void {
 		if (!this._element) return;
+		const attrMap =
+			(
+				this._element as VirtualElement & {
+					_attrMap?: ReadonlyMap<string, string>;
+				}
+			)._attrMap ?? this._element.attributes;
 		const liveKeys = new Set<string>();
-		for (const [k, v] of this._element.attributes) {
+		for (const [k, v] of attrMap) {
 			liveKeys.add(k);
 			const existing = this._attrs.get(k);
 			if (!existing) {
@@ -1947,7 +1967,7 @@ export class VirtualXMLSerializer {
 		}
 		if (root instanceof VirtualElement) {
 			let out = `<${root.localName}`;
-			for (const [k, v] of root.attributes) {
+			for (const [k, v] of root._attrMap) {
 				out += ` ${k}="${escapeXmlAttr(v)}"`;
 			}
 			if (root.childNodes.length === 0) {

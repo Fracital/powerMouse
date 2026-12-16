@@ -75,14 +75,9 @@ import {
 	releaseProfile,
 	useProfile,
 } from '../profile';
-import {
-	coreFile,
-	injectDocumentFile,
-	libraryFile,
-	routeBinary,
-} from '../routeURL';
+import { coreFile, injectDocumentFile, libraryFile } from '../routeURL';
 import type { DnrCommand } from '../server/dnr';
-import StompURL, { isUrlLike, urlLike } from '../StompURL';
+import { isUrlLike, urlLike } from '../StompURL';
 import { startCarrierHost, useCarrierHost } from '../transport/carrierClient';
 import { constructTransport, resolveHttp3 } from '../transport/construct';
 import { jarChanged, serveJar } from '../transport/jarServer';
@@ -176,7 +171,7 @@ import type {
 	WorkerBinaryFetchFn,
 	WorkerBinaryFetchResult,
 } from '../vdom/WorkerDomBridge';
-import { WorkerPool } from '../vdom/WorkerPool';
+import { WorkerPool, type WorkerIsolationMode } from '../vdom/WorkerPool';
 import { ADBLOCK_SNAPSHOT, BUILD } from '../version';
 import { compileModule } from '../wasm/module';
 import { drawAccountChooser } from './accountChooser';
@@ -4445,6 +4440,18 @@ export class StompController extends EventTarget {
 			this.#rewriteWorkers.terminate();
 			this.#rewriteWorkers = undefined;
 		}
+		for (const sf of this.#shadowFrames.slice()) {
+			try {
+				sf.dispose();
+			} catch {
+				// Ignore ShadowFrame disposal errors during controller close.
+			}
+		}
+		this.#shadowFrames.length = 0;
+		if (this.#shadowPool) {
+			this.#shadowPool.dispose();
+			this.#shadowPool = null;
+		}
 		releaseProfile();
 	}
 	#keepAlive = () => {
@@ -5136,6 +5143,44 @@ export class StompController extends EventTarget {
 				this.#codecPromise = null;
 			}));
 	}
+	#decodeInlineDataUrl(urlHref: string): WorkerBinaryFetchResult | null {
+		const commaIdx = urlHref.indexOf(',');
+		if (commaIdx < 5) return null;
+		const meta = urlHref.slice(5, commaIdx);
+		const payload = urlHref.slice(commaIdx + 1);
+		const parts = meta.split(';');
+		const isBase64 = parts.some((p) => p.trim().toLowerCase() === 'base64');
+		const mimeParts = parts.filter(
+			(p) => p.trim() && p.trim().toLowerCase() !== 'base64',
+		);
+		const contentType = mimeParts.join(';') || 'text/plain;charset=US-ASCII';
+		let body: Uint8Array;
+		if (isBase64) {
+			try {
+				const bin = atob(payload);
+				body = new Uint8Array(bin.length);
+				for (let i = 0; i < bin.length; i++) body[i] = bin.charCodeAt(i);
+			} catch {
+				return null;
+			}
+		} else {
+			let decoded = payload;
+			try {
+				decoded = decodeURIComponent(payload);
+			} catch {
+				// Keep raw payload if percent-encoding is partial.
+			}
+			body = new TextEncoder().encode(decoded);
+		}
+		return {
+			status: 200,
+			statusText: 'OK',
+			url: urlHref,
+			headers: { 'content-type': contentType },
+			body,
+		};
+	}
+
 	async #shadowFetchRaw(
 		targetUrl: string,
 		reqInit?: {
@@ -5147,6 +5192,22 @@ export class StompController extends EventTarget {
 			onRedirect?: (nextUrl: string) => void;
 		},
 	): Promise<WorkerBinaryFetchResult> {
+		let currentUrl: URL;
+		try {
+			currentUrl = new URL(targetUrl);
+		} catch {
+			throw new TypeError(`Invalid fetch URL: ${targetUrl}`);
+		}
+		if (currentUrl.protocol === 'data:') {
+			const decoded = this.#decodeInlineDataUrl(currentUrl.href);
+			if (decoded) return decoded;
+			throw new TypeError(`Invalid data URL: ${targetUrl}`);
+		}
+		if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
+			throw new TypeError(
+				`Unsupported URL scheme for transport fetch: ${currentUrl.protocol}`,
+			);
+		}
 		const activeTransport = reqInit?.transport ?? this.transport;
 		if (activeTransport === this.transport) {
 			await this.#transportUp;
@@ -5156,7 +5217,6 @@ export class StompController extends EventTarget {
 				await activeTransport.init().catch(() => {});
 			}
 		}
-		let currentUrl = new URL(targetUrl);
 		let method = (reqInit?.method ?? 'GET').toUpperCase();
 		let body: BodyInit | null = null;
 		if (reqInit?.body !== undefined && reqInit?.body !== null) {
@@ -5246,7 +5306,18 @@ export class StompController extends EventTarget {
 			}
 
 			if (redirectCodes.has(res.status) && locationHeader && hop < 10) {
-				currentUrl = new URL(locationHeader, currentUrl);
+				let nextUrl: URL;
+				try {
+					nextUrl = new URL(locationHeader, currentUrl);
+				} catch {
+					throw new TypeError(`Invalid redirect URL: ${locationHeader}`);
+				}
+				if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+					throw new TypeError(
+						`Unsupported redirect URL scheme for transport fetch: ${nextUrl.protocol}`,
+					);
+				}
+				currentUrl = nextUrl;
 				reqInit?.onRedirect?.(currentUrl.href);
 				if (
 					res.status === 303 ||
@@ -5525,12 +5596,27 @@ export class StompController extends EventTarget {
 						}
 						if (closedEarly) return;
 
+						const forwardWsMessage = (
+							data: string | ArrayBuffer | Blob | Uint8Array,
+						): void => {
+							if (
+								data instanceof Uint8Array &&
+								data.byteOffset === 0 &&
+								data.byteLength === data.buffer.byteLength &&
+								data.buffer instanceof ArrayBuffer
+							) {
+								onmessage(data.buffer);
+								return;
+							}
+							onmessage(data);
+						};
+
 						const [sendFn, closeFn] = this.transport.connect(
 							parsedWs,
 							protocols,
 							reqHeaders,
 							onopen,
-							onmessage,
+							forwardWsMessage,
 							onclose,
 							onerror,
 						);
@@ -5601,24 +5687,13 @@ export class StompController extends EventTarget {
 					return trimmed;
 				}
 				if (lower.startsWith('javascript:') || lower.startsWith('vbscript:')) {
-					return 'about:invalid';
+					return '';
 				}
 				let abs: string;
 				try {
 					abs = new URL(trimmed, base || currentPageUrl).href;
 				} catch {
 					return trimmed;
-				}
-				if (!abs.startsWith('http://') && !abs.startsWith('https://')) {
-					return abs;
-				}
-				if (this.isReady && this.#codec && this.config.directory) {
-					try {
-						const prefix = `${location.origin}${this.config.directory}`;
-						return routeBinary(new StompURL(abs, this.#codec, prefix));
-					} catch {
-						// Fall back to resolved URL if routing fails.
-					}
 				}
 				return abs;
 			});
@@ -5677,8 +5752,18 @@ export class StompController extends EventTarget {
 					}
 				: undefined;
 
+		const isAdIsolation =
+			options.isolation === 'ad' ||
+			options.dedicated === true ||
+			options.transparent === true;
+		const isolation: WorkerIsolationMode = isAdIsolation
+			? 'ad'
+			: (options.isolation ?? 'site');
+
 		const shadow = createShadowFrame(container, {
 			...options,
+			isolation,
+			dedicated: isAdIsolation ? true : options.dedicated,
 			pool: options.pool ?? this.#shadowPool ?? undefined,
 			workerUrl,
 			fetchHtml,
@@ -5707,6 +5792,10 @@ export class StompController extends EventTarget {
 			},
 			onDispose: () => {
 				closeTransparentTransport();
+				const idx = this.#shadowFrames.indexOf(shadow);
+				if (idx !== -1) {
+					this.#shadowFrames.splice(idx, 1);
+				}
 				options.onDispose?.();
 			},
 			onTitleChange: options.onTitleChange,

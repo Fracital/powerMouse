@@ -155,7 +155,7 @@ export class FetchEvents {
 		// what waited for a page that was still starting
 		for (const pending of this.#pending.values())
 			if (pending.key === key && !pending.taken)
-				this.#bus(channel, extensionId).postMessage(pending.message);
+				this.#bus(channel, extensionId)?.postMessage(pending.message);
 	}
 
 	/** an extension went away or was turned off */
@@ -166,11 +166,16 @@ export class FetchEvents {
 		this.#save();
 	}
 
-	#bus(channel: string, extensionId: string): BroadcastChannel {
+	#bus(channel: string, extensionId: string): BroadcastChannel | null {
 		const name = `${EXTENSION_BUS_PREFIX}${channel}|${extensionId}`;
 		let bus = this.#buses.get(name);
 		if (!bus) {
-			bus = new BroadcastChannel(name);
+			if (typeof BroadcastChannel === 'undefined') return null;
+			try {
+				bus = new BroadcastChannel(name);
+			} catch {
+				return null;
+			}
 			bus.onmessage = (event) => this.#receive(event.data);
 			this.#buses.set(name, bus);
 		}
@@ -226,6 +231,8 @@ export class FetchEvents {
 			clientId,
 			resultingClientId,
 		};
+		const bus = this.#bus(channel, extensionId);
+		if (!bus) return null;
 		return new Promise<Response | null>((resolve) => {
 			const pending: Pending = {
 				key,
@@ -246,7 +253,7 @@ export class FetchEvents {
 				},
 			};
 			this.#pending.set(id, pending);
-			this.#bus(channel, extensionId).postMessage(message);
+			bus.postMessage(message);
 		});
 	}
 }

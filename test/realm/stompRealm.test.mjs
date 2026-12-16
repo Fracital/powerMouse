@@ -631,3 +631,356 @@ describe('Cross-realm StorageEvent synchronization', () => {
 		}
 	});
 });
+
+describe('Compartment classic-script global persistence and Function binding', () => {
+	test('persists top-level var, function, class, const/let, binds top-level and Function this, while preserving CRIT-5 isolation', () => {
+		const realm = new realmMod.StompRealm({ isolationMode: 'compartment' });
+		try {
+			// 1. Sequential classic script evaluations (`\n;undefined;` trailer):
+			realm.evaluate(`
+				var Roblox = Roblox || {};
+				Roblox.EnvironmentUrls = { api: 'https://apis.roblox.com' };
+				var uninitGlobal;
+				function verifyBundles() { return Roblox.EnvironmentUrls.api; }
+				class ScriptTracker { tag() { return 'ok'; } }
+				const constSecret = 42;
+				let mutableCounter = 10;
+			\n;undefined;`);
+
+			const merged = realm.evaluate(`
+				var Roblox = Roblox || {};
+				var uninitGlobal;
+				mutableCounter += 5;
+				JSON.stringify({
+					api: Roblox.EnvironmentUrls && Roblox.EnvironmentUrls.api,
+					hasUninit: 'uninitGlobal' in globalThis,
+					uninitVal: typeof uninitGlobal,
+					fnViaGlobal: typeof globalThis.verifyBundles === 'function' ? globalThis.verifyBundles() : null,
+					clsOk: new ScriptTracker().tag(),
+					clsNotEnumerable: Object.prototype.propertyIsEnumerable.call(globalThis, 'ScriptTracker'),
+					constVal: constSecret,
+					letVal: mutableCounter,
+				});
+			`);
+			assert.deepEqual(JSON.parse(merged), {
+				api: 'https://apis.roblox.com',
+				hasUninit: true,
+				uninitVal: 'undefined',
+				fnViaGlobal: 'https://apis.roblox.com',
+				clsOk: 'ok',
+				clsNotEnumerable: false,
+				constVal: 42,
+				letVal: 15,
+			});
+
+			// 2. Top-level `this` and `(0, Function)(...)()` receive `globalThis`,
+			// while inner strict functions and `Function('return typeof process')()` stay isolated.
+			assert.equal(realm.evaluate('this === globalThis'), true);
+			assert.equal(
+				realm.evaluate('(0, Function)("return this === globalThis")()'),
+				true,
+			);
+			assert.equal(
+				realm.evaluate('Function("return typeof process")()'),
+				'undefined',
+			);
+			assert.equal(
+				realm.evaluate(
+					'(function() { return typeof (this && this.process); })()',
+				),
+				'undefined',
+			);
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('allowSloppyScripts: true supports sloppy with(...), Function binding, inner explicit strict, and globalThis binding', () => {
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			allowSloppyScripts: true,
+		});
+		try {
+			// Top-level `this === globalThis`, hoisted functions, and sloppy `with(...)` work.
+			assert.equal(realm.evaluate('this === globalThis'), true);
+			assert.equal(
+				realm.evaluate('callBefore(); function callBefore() { return 42; }'),
+				42,
+			);
+			assert.equal(realm.evaluate('globalThis.callBefore()'), 42);
+			assert.equal(
+				realm.evaluate(
+					'var target = { a: 10, b: 32 }; with (target) { a + b; }',
+				),
+				42,
+			);
+
+			// `(0, Function)(...)()` and `Function(...)` run sloppy without forced `'use strict';`,
+			// binding `this === globalThis` inside the Function body and honoring explicit receiver calls.
+			assert.equal(
+				realm.evaluate('(0, Function)("return this === globalThis")()'),
+				true,
+			);
+			assert.equal(
+				realm.evaluate(
+					'Function("o", "with (o) { return x + 1; }")({ x: 41 })',
+				),
+				42,
+			);
+			assert.equal(
+				realm.evaluate(
+					'var ctx = { val: 77 }; Function("return this.val").call(ctx)',
+				),
+				77,
+			);
+			assert.equal(
+				realm.evaluate(
+					'(0, Function)("return (function() { return this; }).call(this) === globalThis")()',
+				),
+				true,
+			);
+
+			// Scripts or functions that explicitly declare `'use strict';` remain strict.
+			assert.equal(
+				realm.evaluate(
+					'(function() { "use strict"; return this === undefined; })()',
+				),
+				true,
+			);
+			// Inner sloppy functions also bind `this` to `globalThis` (compartmentGlobal),
+			// enabling Google Closure `(function(_){ var window = this; ... })(_)` patterns.
+			assert.equal(
+				realm.evaluate('(function() { return this === globalThis; })()'),
+				true,
+			);
+			assert.equal(
+				realm.evaluate(
+					'function outerWithThis() { return (function() { return this === globalThis; })(); } outerWithThis();',
+				),
+				true,
+			);
+			realm.evaluate(`
+				var _ = _ || {};
+				(function(_) {
+					var window = this;
+					_._DumpException = function(e) { return window === globalThis ? 'dumped:' + e : 'bad'; };
+				})(this._);
+			`);
+			assert.equal(
+				realm.evaluate('var _ = _ || {}; _._DumpException("ok");'),
+				'dumped:ok',
+			);
+			// Regexes inside `var` initializers and after `&&`/`||`/`===` do not drift depth
+			// or block subsequent top-level function hoisting (e.g. krunk.io Emscripten ASM_CONSTS).
+			assert.equal(
+				realm.evaluate('var re = /[,;}"\']/, afterRe = 42; afterRe;'),
+				42,
+			);
+			realm.evaluate(`
+				var checkTarget = function(r) { return r && /[?&]target=/.test(r); };
+				var eqCheck = function(s) { return s === /"/ && s !== /'/; };
+				function kn_js_body() { return 'wasm-callable'; }
+				var wasmImports = { F: kn_js_body };
+			\n;undefined;`);
+			assert.equal(
+				realm.evaluate(
+					'typeof wasmImports.F === "function" && wasmImports.F()',
+				),
+				'wasm-callable',
+			);
+			assert.equal(realm.evaluate('checkTarget("?target=1")'), true);
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('compartment mode environment bridge wires setTimeout, setInterval, rAF, localStorage, and console', async () => {
+		const logged = [];
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			allowSloppyScripts: true,
+			origin: 'https://env-compartment.example',
+			consoleHook: (level, args) => logged.push([level, ...args]),
+		});
+		try {
+			const result = await new Promise((resolveDone, rejectDone) => {
+				realm.installGlobals({
+					__done: (v) => resolveDone(v),
+					__fail: (e) => rejectDone(new Error(String(e))),
+				});
+				realm.evaluate(`
+					try {
+						localStorage.setItem('k', 'v');
+						console.log('hi', 123);
+						var count = 0;
+						var iv = setInterval(function() {
+							count++;
+							if (count >= 2) {
+								clearInterval(iv);
+								requestAnimationFrame(function(ts) {
+									setTimeout(function() {
+										__done(localStorage.getItem('k') + ':' + count + ':' + (typeof ts === 'number'));
+									}, 0);
+								});
+							}
+						}, 1);
+					} catch (e) {
+						__fail(e && e.message ? e.message : e);
+					}
+				`);
+			});
+			assert.equal(result, 'v:2:true');
+			assert.deepEqual(logged, [['log', 'hi', 123]]);
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('compartment mode handles adjacent class declarations, Function.prototype.call/apply/bind, and escape/unescape', () => {
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			allowSloppyScripts: true,
+		});
+		try {
+			// Adjacent minified class declarations without intervening semicolons
+			realm.evaluate(
+				'class EmscriptenEH{}class EmscriptenSjLj extends EmscriptenEH{tag(){return "eh";}}',
+			);
+			assert.equal(realm.evaluate('new EmscriptenSjLj().tag()'), 'eh');
+
+			// Function.prototype.call / apply / bind and instanceof Function
+			assert.equal(
+				realm.evaluate(
+					'var c = Function.prototype.call; var bound = c.bind(function(x) { return this.n + x; }, { n: 40 }); bound(2);',
+				),
+				42,
+			);
+			assert.equal(
+				realm.evaluate('Function("return 1") instanceof Function'),
+				true,
+			);
+
+			// Annex B escape / unescape and standard JS intrinsics
+			assert.equal(
+				realm.evaluate('unescape(escape("hello world!"))'),
+				'hello world!',
+			);
+			assert.equal(
+				realm.evaluate(
+					'typeof Uint8ClampedArray === "function" && typeof BigInt64Array === "function" && typeof BigUint64Array === "function" && typeof AggregateError === "function" && typeof Intl === "object" && typeof WeakRef === "function" && typeof FinalizationRegistry === "function" && typeof atob === "function" && typeof btoa === "function" && typeof structuredClone === "function" && typeof queueMicrotask === "function"',
+				),
+				true,
+			);
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('allowSloppyScripts: false retries strict-only SyntaxErrors without forced strict mode while preserving CRIT-5', () => {
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+		});
+		try {
+			// Strict-only SyntaxError fallback for classic scripts (and cached repeats).
+			assert.equal(realm.evaluate('with ({ x: 41 }) { x + 1; }'), 42);
+			assert.equal(realm.evaluate('with ({ x: 41 }) { x + 1; }'), 42);
+			assert.equal(realm.evaluate('010'), 8);
+			assert.equal(
+				realm.evaluate(
+					'(function() { var delVar = 1; return delete delVar; })()',
+				),
+				false,
+			);
+			assert.equal(
+				realm.evaluate('function dupParam(a, a) { return a; } dupParam(1, 2);'),
+				2,
+			);
+			assert.equal(
+				realm.evaluate(
+					'function evalAssign(arguments) { return arguments; } evalAssign(17);',
+				),
+				17,
+			);
+
+			// Strict-only SyntaxError fallback for compartment Function().
+			assert.equal(
+				realm.evaluate('Function("o", "with (o) { return v; }")({ v: 99 })'),
+				99,
+			);
+
+			// Non-strict-only syntax errors still throw as expected.
+			assert.throws(() => realm.evaluate('function ('), TypeError);
+
+			// CRIT-5 isolation remains intact when allowSloppyScripts is false.
+			assert.equal(
+				realm.evaluate(
+					'(function() { return typeof (this && this.process); })()',
+				),
+				'undefined',
+			);
+			assert.equal(realm.evaluate('(0, eval)("typeof process")'), 'undefined');
+			assert.equal(
+				realm.evaluate('Function("return typeof process")()'),
+				'undefined',
+			);
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('VirtualNamedNodeMap supports named attribute lookup like el.attributes["onsubmit"] and in-operator', async () => {
+		const vdomOut = join(tempDir, 'vdom.mjs');
+		await esbuild.build({
+			entryPoints: [resolve('src/vdom/index.ts')],
+			outfile: vdomOut,
+			bundle: true,
+			format: 'esm',
+			platform: 'neutral',
+			mainFields: ['module', 'main'],
+			target: 'es2022',
+		});
+		const vdom = await import(pathToFileURL(vdomOut).href);
+		const doc = new vdom.VirtualDocument({
+			url: 'https://www.roblox.com/home',
+		});
+		const styleEngine = new vdom.ScopedStyleEngine('namednodemap-test');
+		const target = {};
+		const handle = vdom.installWorkerDomGlobals(target, {
+			doc,
+			styleEngine,
+			url: 'https://www.roblox.com/home',
+			origin: 'https://www.roblox.com',
+		});
+		try {
+			const div = handle.document.createElement('div');
+			div.setAttribute('onsubmit', 't');
+			assert.equal('onsubmit' in div.attributes, true);
+			assert.equal('missing' in div.attributes, false);
+			assert.equal(div.attributes.onsubmit?.value, 't');
+			assert.equal(div.attributes.onsubmit?.expando === false, false);
+			assert.equal(div.attributes[0]?.name, 'onsubmit');
+			assert.equal(div.attributes.getNamedItem('onsubmit')?.value, 't');
+
+			// Simulate ShadyDOM monkey-patching shared VDOM prototypes (Node.prototype.removeChild, etc.)
+			// and verify dispose() restores the baseline so subsequent navigations are unpolluted.
+			const origRemoveChild = target.Node.prototype.removeChild;
+			target.Node.prototype.__shady_native_removeChild = origRemoveChild;
+			target.Node.prototype.removeChild = function pollutedRemoveChild() {
+				throw new Error('ShadyDOM stale closure');
+			};
+			handle.dispose();
+			assert.equal(
+				'__shady_native_removeChild' in vdom.VirtualNode.prototype,
+				false,
+			);
+			assert.equal(vdom.VirtualNode.prototype.removeChild, origRemoveChild);
+
+			const doc2 = new vdom.VirtualDocument({ url: 'https://duckduckgo.com/' });
+			doc2.parseHTML('<!doctype html><html><body><div>ok</div></body></html>');
+			assert.equal(doc2.body.firstChild?.textContent, 'ok');
+			doc2.dispose();
+		} finally {
+			handle.dispose();
+		}
+	});
+});

@@ -415,13 +415,17 @@ function relayExtensionBuses(
 					buses.delete(id);
 				}
 			for (const id of open) {
-				if (buses.has(id)) continue;
-				const bus = new BroadcastChannel(
-					`${EXTENSION_BUS_PREFIX}${directory}|${id}`,
-				);
-				bus.onmessage = (event) =>
-					port.postMessage({ id, m: event.data } satisfies BusRelayMessage);
-				buses.set(id, bus);
+				if (buses.has(id) || typeof BroadcastChannel === 'undefined') continue;
+				try {
+					const bus = new BroadcastChannel(
+						`${EXTENSION_BUS_PREFIX}${directory}|${id}`,
+					);
+					bus.onmessage = (event) =>
+						port.postMessage({ id, m: event.data } satisfies BusRelayMessage);
+					buses.set(id, bus);
+				} catch {
+					// BroadcastChannel unavailable in this restricted origin.
+				}
 			}
 			return;
 		}

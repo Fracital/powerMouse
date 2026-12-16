@@ -38,6 +38,7 @@ export const ECH_KEPT = 1000;
 
 let opened: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
+	if (typeof indexedDB === 'undefined') return Promise.resolve(null);
 	return (opened ??= new Promise<IDBDatabase | null>((resolve) => {
 		try {
 			const request = indexedDB.open(storeName(DB), 1);
@@ -46,9 +47,16 @@ function db(): Promise<IDBDatabase | null> {
 				closeOnDelete(request.result, () => (opened = null));
 				resolve(request.result);
 			};
-			request.onerror = () => resolve(null);
-			request.onblocked = () => resolve(null);
+			request.onerror = () => {
+				opened = null;
+				resolve(null);
+			};
+			request.onblocked = () => {
+				opened = null;
+				resolve(null);
+			};
 		} catch {
+			opened = null;
 			resolve(null);
 		}
 	}));
@@ -103,6 +111,7 @@ async function load(): Promise<EchCacheEntry[]> {
 		}
 		return fresh;
 	} catch {
+		opened = null;
 		return [];
 	}
 }
@@ -126,6 +135,7 @@ function put({ key, ech, until, answer }: EchCacheEntry) {
 					key,
 				);
 		} catch {
+			opened = null;
 			// not kept: the next realm asks again
 		}
 	});
@@ -137,6 +147,7 @@ function clear() {
 		try {
 			database?.transaction(STORE, 'readwrite').objectStore(STORE).clear();
 		} catch {
+			opened = null;
 			// nothing kept to clear
 		}
 	});

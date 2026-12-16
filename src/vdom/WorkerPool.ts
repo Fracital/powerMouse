@@ -12,6 +12,324 @@ import {
 
 export type WorkerTabState = 'ACTIVE' | 'BACKGROUND' | 'FROZEN' | 'DISPOSED';
 
+export type WorkerIsolationMode = 'site' | 'ad';
+
+export interface AcquireTabOptions {
+	isolation?: WorkerIsolationMode;
+	dedicated?: boolean;
+	origin?: string;
+}
+
+const MULTI_PART_PUBLIC_SUFFIXES = new Set([
+	'co.uk',
+	'org.uk',
+	'ac.uk',
+	'gov.uk',
+	'net.uk',
+	'me.uk',
+	'ltd.uk',
+	'plc.uk',
+	'sch.uk',
+	'com.au',
+	'net.au',
+	'org.au',
+	'edu.au',
+	'gov.au',
+	'asn.au',
+	'id.au',
+	'co.jp',
+	'ne.jp',
+	'or.jp',
+	'ac.jp',
+	'ad.jp',
+	'ed.jp',
+	'go.jp',
+	'gr.jp',
+	'lg.jp',
+	'com.br',
+	'net.br',
+	'org.br',
+	'gov.br',
+	'edu.br',
+	'co.nz',
+	'net.nz',
+	'org.nz',
+	'ac.nz',
+	'govt.nz',
+	'school.nz',
+	'co.kr',
+	'ne.kr',
+	'or.kr',
+	're.kr',
+	'pe.kr',
+	'go.kr',
+	'ac.kr',
+	'co.in',
+	'net.in',
+	'org.in',
+	'gen.in',
+	'firm.in',
+	'ind.in',
+	'ac.in',
+	'edu.in',
+	'gov.in',
+	'co.za',
+	'org.za',
+	'net.za',
+	'gov.za',
+	'ac.za',
+	'com.cn',
+	'net.cn',
+	'org.cn',
+	'gov.cn',
+	'edu.cn',
+	'com.tw',
+	'org.tw',
+	'net.tw',
+	'edu.tw',
+	'gov.tw',
+	'com.hk',
+	'org.hk',
+	'net.hk',
+	'edu.hk',
+	'gov.hk',
+	'com.sg',
+	'org.sg',
+	'net.sg',
+	'edu.sg',
+	'gov.sg',
+	'com.mx',
+	'org.mx',
+	'net.mx',
+	'edu.mx',
+	'gob.mx',
+	'com.ar',
+	'net.ar',
+	'org.ar',
+	'gov.ar',
+	'edu.ar',
+	'co.il',
+	'org.il',
+	'net.il',
+	'ac.il',
+	'gov.il',
+	'co.id',
+	'or.id',
+	'ac.id',
+	'go.id',
+	'web.id',
+	'co.th',
+	'or.th',
+	'ac.th',
+	'go.th',
+	'in.th',
+	'com.tr',
+	'net.tr',
+	'org.tr',
+	'gov.tr',
+	'edu.tr',
+	'com.ua',
+	'net.ua',
+	'org.ua',
+	'gov.ua',
+	'edu.ua',
+	'com.pl',
+	'net.pl',
+	'org.pl',
+	'edu.pl',
+	'gov.pl',
+	'co.ke',
+	'or.ke',
+	'ac.ke',
+	'go.ke',
+	'com.ng',
+	'org.ng',
+	'gov.ng',
+	'edu.ng',
+	'com.eg',
+	'edu.eg',
+	'gov.eg',
+	'com.sa',
+	'net.sa',
+	'org.sa',
+	'edu.sa',
+	'gov.sa',
+	'com.pk',
+	'net.pk',
+	'org.pk',
+	'edu.pk',
+	'gov.pk',
+	'com.my',
+	'net.my',
+	'org.my',
+	'edu.my',
+	'gov.my',
+	'com.ph',
+	'net.ph',
+	'org.ph',
+	'edu.ph',
+	'gov.ph',
+	'com.vn',
+	'net.vn',
+	'org.vn',
+	'edu.vn',
+	'gov.vn',
+	'co.cr',
+	'com.co',
+	'net.co',
+	'org.co',
+	'edu.co',
+	'gov.co',
+	'com.pe',
+	'org.pe',
+	'net.pe',
+	'edu.pe',
+	'gob.pe',
+	'com.ve',
+	'net.ve',
+	'org.ve',
+	'edu.ve',
+	'gob.ve',
+	'co.ve',
+	'com.es',
+	'nom.es',
+	'org.es',
+	'gob.es',
+	'edu.es',
+	'com.pt',
+	'org.pt',
+	'net.pt',
+	'edu.pt',
+	'gov.pt',
+	'com.gr',
+	'net.gr',
+	'org.gr',
+	'edu.gr',
+	'gov.gr',
+	'co.at',
+	'or.at',
+	'ac.at',
+	'gv.at',
+	'com.ru',
+	'net.ru',
+	'org.ru',
+	'eu.org',
+	'uk.com',
+	'us.com',
+	'de.com',
+	'co.com',
+]);
+
+const CC_SECOND_LEVEL_LABELS = new Set([
+	'co',
+	'com',
+	'org',
+	'net',
+	'edu',
+	'gov',
+	'ac',
+	'mil',
+	'or',
+	'ne',
+	'go',
+	'ed',
+	'ad',
+	'gr',
+	'lg',
+	'gob',
+	'govt',
+	'sch',
+	'ltd',
+	'plc',
+	'asn',
+	'id',
+	'nom',
+]);
+
+function isIpHostname(host: string): boolean {
+	if (host.includes(':') || host.startsWith('[')) return true;
+	return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+}
+
+/**
+ * Extracts Chromium-style Schemeful Site (`scheme + eTLD+1`, e.g.
+ * `https://krunk.io` or `https://foo.co.uk`) without importing `tldts`.
+ */
+export function extractSchemefulSite(url: string): string {
+	if (!url || typeof url !== 'string') return 'null';
+	const trimmed = url.trim();
+	if (!trimmed || trimmed === 'null') return 'null';
+	const lower = trimmed.toLowerCase();
+	if (
+		lower === 'about:blank' ||
+		lower === 'about:srcdoc' ||
+		lower.startsWith('data:') ||
+		lower.startsWith('javascript:') ||
+		lower.startsWith('vbscript:')
+	) {
+		return 'null';
+	}
+	const target = lower.startsWith('blob:') ? trimmed.slice(5) : trimmed;
+	let parsed: URL;
+	try {
+		parsed = new URL(target);
+	} catch {
+		return 'null';
+	}
+	if (parsed.protocol === 'file:') {
+		return 'file://';
+	}
+	if (parsed.origin === 'null' || !parsed.hostname) {
+		return 'null';
+	}
+	const scheme = parsed.protocol.toLowerCase();
+	const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+	if (!host) return 'null';
+	if (isIpHostname(host)) {
+		return `${scheme}//${host}`;
+	}
+	const labels = host.split('.').filter(Boolean);
+	if (labels.length <= 2) {
+		return `${scheme}//${labels.join('.')}`;
+	}
+	const tld = labels[labels.length - 1];
+	const sld = labels[labels.length - 2];
+	const twoLabelSuffix = `${sld}.${tld}`;
+	if (
+		MULTI_PART_PUBLIC_SUFFIXES.has(twoLabelSuffix) ||
+		(tld.length === 2 && CC_SECOND_LEVEL_LABELS.has(sld))
+	) {
+		return `${scheme}//${labels.slice(-3).join('.')}`;
+	}
+	return `${scheme}//${labels.slice(-2).join('.')}`;
+}
+
+function normalizeSiteKey(siteOrUrl: string): string {
+	if (!siteOrUrl) return 'null';
+	if (
+		siteOrUrl.includes('://') ||
+		siteOrUrl.startsWith('about:') ||
+		siteOrUrl.startsWith('data:') ||
+		siteOrUrl.startsWith('blob:')
+	) {
+		return extractSchemefulSite(siteOrUrl);
+	}
+	return siteOrUrl;
+}
+
+function extractOriginValue(siteOrUrl: string): string {
+	if (!siteOrUrl) return 'null';
+	if (siteOrUrl.includes('://')) {
+		try {
+			const parsed = new URL(siteOrUrl);
+			return parsed.origin === 'null' ? 'null' : parsed.origin;
+		} catch {
+			return siteOrUrl;
+		}
+	}
+	return siteOrUrl;
+}
+
 export interface MessagePortEventLike {
 	readonly data: unknown;
 	readonly ports?: readonly MessagePortLike[];
@@ -62,6 +380,10 @@ export interface WorkerChannelLink {
 
 export interface SpawnChildFrameOptions {
 	sameOriginShare?: boolean;
+	sameSiteShare?: boolean;
+	isolation?: WorkerIsolationMode;
+	dedicated?: boolean;
+	siteKey?: string;
 }
 
 export interface ThreadedFrameHandle extends WorkerTabHandle {
@@ -76,7 +398,10 @@ export interface WorkerPoolOptions {
 	maxActiveWorkers?: number;
 	freezeAfterMs?: number;
 	strictSiteIsolation?: boolean;
-	workerFactory?: (siteKey: string) => PoolWorkerLike;
+	workerFactory?: (
+		siteKey: string,
+		options?: AcquireTabOptions,
+	) => PoolWorkerLike;
 	onStateChange?: (
 		tabId: string,
 		prevState: WorkerTabState,
@@ -87,6 +412,8 @@ export interface WorkerPoolOptions {
 export interface WorkerTabHandle {
 	readonly tabId: string;
 	readonly siteKey: string;
+	readonly origin: string;
+	readonly isolation: WorkerIsolationMode;
 	readonly state: WorkerTabState;
 	readonly workerId: number | null;
 	postMessage(message: unknown, transfer?: Transferable[]): boolean;
@@ -112,6 +439,8 @@ interface WorkerSlot {
 	id: number;
 	siteKey: string;
 	siteKeys: Set<string>;
+	dedicated: boolean;
+	isolation: WorkerIsolationMode;
 	worker: PoolWorkerLike;
 	tabs: Set<string>;
 }
@@ -119,6 +448,9 @@ interface WorkerSlot {
 interface TabRecord {
 	tabId: string;
 	siteKey: string;
+	origin: string;
+	isolation: WorkerIsolationMode;
+	dedicated: boolean;
 	state: WorkerTabState;
 	slotId: number | null;
 	lastActiveAt: number;
@@ -341,11 +673,16 @@ function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
 }
 
 export class WorkerPool {
+	static readonly extractSchemefulSite = extractSchemefulSite;
+
 	readonly maxActiveWorkers: number;
 	readonly freezeAfterMs: number;
 	readonly strictSiteIsolation: boolean;
 
-	private readonly workerFactory: (siteKey: string) => PoolWorkerLike;
+	private readonly workerFactory: (
+		siteKey: string,
+		options?: AcquireTabOptions,
+	) => PoolWorkerLike;
 	private readonly onStateChange?: (
 		tabId: string,
 		prevState: WorkerTabState,
@@ -387,7 +724,11 @@ export class WorkerPool {
 		return this.channels.size;
 	}
 
-	acquire(tabId: string, siteKey: string): WorkerTabHandle {
+	acquire(
+		tabId: string,
+		siteKey: string,
+		options?: AcquireTabOptions,
+	): WorkerTabHandle {
 		if (this.disposed) {
 			throw new Error('WorkerPool is disposed');
 		}
@@ -395,9 +736,20 @@ export class WorkerPool {
 			throw new Error(`WorkerPool tab '${tabId}' already exists`);
 		}
 
+		const isolation: WorkerIsolationMode =
+			options?.isolation === 'ad' ? 'ad' : 'site';
+		const dedicated = isolation === 'ad' || options?.dedicated === true;
+		const resolvedSiteKey = normalizeSiteKey(siteKey);
+		const resolvedOrigin = options?.origin
+			? extractOriginValue(options.origin)
+			: extractOriginValue(siteKey);
+
 		const record: TabRecord = {
 			tabId,
-			siteKey,
+			siteKey: resolvedSiteKey,
+			origin: resolvedOrigin,
+			isolation,
+			dedicated,
 			state: 'ACTIVE',
 			slotId: null,
 			lastActiveAt: Date.now(),
@@ -410,7 +762,7 @@ export class WorkerPool {
 		};
 		this.tabs.set(tabId, record);
 		try {
-			this.assignSlot(record);
+			this.assignSlot(record, dedicated);
 		} catch (err) {
 			this.tabs.delete(tabId);
 			throw err;
@@ -421,6 +773,12 @@ export class WorkerPool {
 
 	getTabState(tabId: string): WorkerTabState | null {
 		return this.tabs.get(tabId)?.state ?? null;
+	}
+
+	getSlotTabCount(tabId: string): number {
+		const record = this.tabs.get(tabId);
+		if (!record || record.slotId === null) return 0;
+		return this.slots.get(record.slotId)?.tabs.size ?? 0;
 	}
 
 	getWorker(tabId: string): PoolWorkerLike | null {
@@ -467,8 +825,8 @@ export class WorkerPool {
 			channelId,
 			tabIdA,
 			tabIdB,
-			originA: recA.siteKey,
-			originB: recB.siteKey,
+			originA: recA.origin,
+			originB: recB.origin,
 			portA: port1,
 			portB: port2,
 			closed: false,
@@ -482,7 +840,7 @@ export class WorkerPool {
 			WIRE_OP.PORT_CONNECT,
 			{
 				peerTabId: tabIdB,
-				peerOrigin: recB.siteKey,
+				peerOrigin: recB.origin,
 				channelId,
 			},
 			[port1],
@@ -492,7 +850,7 @@ export class WorkerPool {
 			WIRE_OP.PORT_CONNECT,
 			{
 				peerTabId: tabIdA,
-				peerOrigin: recA.siteKey,
+				peerOrigin: recA.origin,
 				channelId,
 			},
 			[port2],
@@ -574,15 +932,37 @@ export class WorkerPool {
 			throw new Error(`WorkerPool tab '${childTabId}' already exists`);
 		}
 
-		const sameOrigin = childOrigin === parent.siteKey;
-		const shouldShare = sameOrigin && options?.sameOriginShare !== false;
+		const resolvedChildOrigin = extractOriginValue(childOrigin);
+		const childSiteKey = options?.siteKey
+			? normalizeSiteKey(options.siteKey)
+			: normalizeSiteKey(childOrigin);
+		const isolation: WorkerIsolationMode =
+			options?.isolation === 'ad'
+				? 'ad'
+				: options?.isolation === 'site'
+					? 'site'
+					: parent.isolation;
+		const dedicated =
+			isolation === 'ad' ||
+			options?.dedicated === true ||
+			parent.dedicated === true;
+		const sameOrigin = resolvedChildOrigin === parent.origin;
+		const sameSite = childSiteKey === parent.siteKey;
+		const shouldShare =
+			!dedicated &&
+			(sameOrigin
+				? options?.sameOriginShare !== false
+				: sameSite && options?.sameSiteShare === true);
 
 		if (shouldShare) {
 			const parentSlot =
 				parent.slotId !== null ? this.slots.get(parent.slotId) : undefined;
 			const childRecord: TabRecord = {
 				tabId: childTabId,
-				siteKey: childOrigin,
+				siteKey: childSiteKey,
+				origin: resolvedChildOrigin,
+				isolation,
+				dedicated: false,
 				state: parentSlot ? 'ACTIVE' : 'FROZEN',
 				slotId: parentSlot ? parentSlot.id : null,
 				lastActiveAt: Date.now(),
@@ -592,7 +972,7 @@ export class WorkerPool {
 				parentTabId,
 				children: new Set(),
 				childMeta: {
-					sameOrigin: true,
+					sameOrigin,
 					sharedWorker: true,
 					channelId: null,
 				},
@@ -605,11 +985,17 @@ export class WorkerPool {
 			return this.createThreadedFrameHandle(childTabId, null);
 		}
 
-		const forceNewSlot = sameOrigin && options?.sameOriginShare === false;
+		const forceNewSlot =
+			dedicated ||
+			(sameOrigin && options?.sameOriginShare === false) ||
+			(sameSite && options?.sameSiteShare === false);
 		if (forceNewSlot) {
 			const childRecord: TabRecord = {
 				tabId: childTabId,
-				siteKey: childOrigin,
+				siteKey: childSiteKey,
+				origin: resolvedChildOrigin,
+				isolation,
+				dedicated,
 				state: 'ACTIVE',
 				slotId: null,
 				lastActiveAt: Date.now(),
@@ -628,7 +1014,11 @@ export class WorkerPool {
 				throw err;
 			}
 		} else {
-			this.acquire(childTabId, childOrigin);
+			this.acquire(childTabId, childOrigin, {
+				isolation,
+				dedicated,
+				origin: resolvedChildOrigin,
+			});
 		}
 
 		const childRecord = this.tabs.get(childTabId)!;
@@ -677,7 +1067,7 @@ export class WorkerPool {
 		if (this.disposed) return 0;
 		let delivered = 0;
 		for (const record of this.tabs.values()) {
-			if (record.siteKey !== origin) continue;
+			if (record.origin !== origin && record.siteKey !== origin) continue;
 			if (excludeTabId !== undefined && record.tabId === excludeTabId) continue;
 			if (
 				record.state === 'FROZEN' ||
@@ -708,7 +1098,7 @@ export class WorkerPool {
 		record.lastActiveAt = Date.now();
 
 		if (record.slotId === null) {
-			this.assignSlot(record);
+			this.assignSlot(record, record.dedicated);
 		}
 
 		if (prev !== 'ACTIVE') {
@@ -859,12 +1249,14 @@ export class WorkerPool {
 	}
 
 	private assignSlot(record: TabRecord, forceNewSlot = false): void {
+		const isDedicated =
+			forceNewSlot || record.dedicated || record.isolation === 'ad';
 		// Reuse existing SiteInstance worker for the same siteKey (Chromium SiteInstance model).
-		if (!forceNewSlot) {
+		if (!isDedicated) {
 			const existingSlotId = this.siteToSlot.get(record.siteKey);
 			if (existingSlotId !== undefined) {
 				const slot = this.slots.get(existingSlotId);
-				if (slot) {
+				if (slot && !slot.dedicated && slot.isolation !== 'ad') {
 					slot.tabs.add(record.tabId);
 					record.slotId = slot.id;
 					return;
@@ -878,9 +1270,11 @@ export class WorkerPool {
 			this.evictBackgroundSlot();
 		}
 
-		// If still at capacity (all workers have ACTIVE tabs): under strictSiteIsolation
-		// refuse cross-origin multiplexing; otherwise multiplex onto the least-loaded worker.
-		if (this.slots.size >= this.maxActiveWorkers) {
+		// If still at capacity (all workers have ACTIVE tabs): dedicated ad/isolated
+		// workers never share browsing threads and spawn their own worker; otherwise
+		// under strictSiteIsolation refuse cross-site multiplexing or multiplex onto
+		// the least-loaded non-dedicated browsing worker.
+		if (!isDedicated && this.slots.size >= this.maxActiveWorkers) {
 			if (this.strictSiteIsolation) {
 				throw new Error(
 					`WorkerPool capacity (${this.maxActiveWorkers}) reached under strictSiteIsolation for site '${record.siteKey}'`,
@@ -888,6 +1282,7 @@ export class WorkerPool {
 			}
 			let leastLoaded: WorkerSlot | null = null;
 			for (const slot of this.slots.values()) {
+				if (slot.dedicated || slot.isolation === 'ad') continue;
 				if (!leastLoaded || slot.tabs.size < leastLoaded.tabs.size) {
 					leastLoaded = slot;
 				}
@@ -896,25 +1291,29 @@ export class WorkerPool {
 				leastLoaded.tabs.add(record.tabId);
 				leastLoaded.siteKeys.add(record.siteKey);
 				record.slotId = leastLoaded.id;
-				if (!forceNewSlot) {
-					this.siteToSlot.set(record.siteKey, leastLoaded.id);
-				}
+				this.siteToSlot.set(record.siteKey, leastLoaded.id);
 				return;
 			}
 		}
 
 		const id = this.nextSlotId++;
-		const worker = this.workerFactory(record.siteKey);
+		const worker = this.workerFactory(record.siteKey, {
+			isolation: record.isolation,
+			dedicated: isDedicated,
+			origin: record.origin,
+		});
 		this.spawnedWorkerCount++;
 		const slot: WorkerSlot = {
 			id,
 			siteKey: record.siteKey,
 			siteKeys: new Set([record.siteKey]),
+			dedicated: isDedicated,
+			isolation: record.isolation,
 			worker,
 			tabs: new Set([record.tabId]),
 		};
 		this.slots.set(id, slot);
-		if (!forceNewSlot || !this.siteToSlot.has(record.siteKey)) {
+		if (!isDedicated) {
 			this.siteToSlot.set(record.siteKey, id);
 		}
 		record.slotId = id;
@@ -999,6 +1398,12 @@ export class WorkerPool {
 			get siteKey(): string {
 				return tabs.get(tabId)?.siteKey ?? '';
 			},
+			get origin(): string {
+				return tabs.get(tabId)?.origin ?? '';
+			},
+			get isolation(): WorkerIsolationMode {
+				return tabs.get(tabId)?.isolation ?? 'site';
+			},
 			get state(): WorkerTabState {
 				return tabs.get(tabId)?.state ?? 'DISPOSED';
 			},
@@ -1061,7 +1466,9 @@ export class WorkerPool {
 		const tabs = this.tabs;
 		const initial = tabs.get(tabId);
 		const parentTabId = initial?.parentTabId ?? '';
-		const origin = initial?.siteKey ?? '';
+		const origin = initial?.origin ?? '';
+		const siteKey = initial?.siteKey ?? '';
+		const isolation = initial?.isolation ?? 'site';
 		const sameOrigin = initial?.childMeta?.sameOrigin ?? false;
 		const sharedWorker = initial?.childMeta?.sharedWorker ?? false;
 
@@ -1070,7 +1477,10 @@ export class WorkerPool {
 				return tabId;
 			},
 			get siteKey(): string {
-				return tabs.get(tabId)?.siteKey ?? origin;
+				return tabs.get(tabId)?.siteKey ?? siteKey;
+			},
+			get isolation(): WorkerIsolationMode {
+				return tabs.get(tabId)?.isolation ?? isolation;
 			},
 			get state(): WorkerTabState {
 				return tabs.get(tabId)?.state ?? 'DISPOSED';

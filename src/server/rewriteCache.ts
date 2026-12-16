@@ -55,9 +55,13 @@ const PARTITION = 'x-stomp-partition';
 export type RewriteCacheOutcome = 'hit' | 'miss' | 'skip';
 
 export class RewriteCache {
-	#store?: Promise<Cache>;
-	#open(): Promise<Cache> {
-		return (this.#store ??= caches.open(storeName(STORE)));
+	#store?: Promise<Cache | null>;
+	#open(): Promise<Cache | null> {
+		if (typeof caches === 'undefined') return Promise.resolve(null);
+		return (this.#store ??= caches.open(storeName(STORE)).catch(() => {
+			this.#store = undefined;
+			return null;
+		}));
 	}
 	#request(key: string) {
 		return new Request(`https://rewrite-cache.invalid/${key}`);
@@ -102,6 +106,7 @@ export class RewriteCache {
 			);
 		try {
 			const store = await this.#open();
+			if (!store) return false;
 			if (!this.#keys) {
 				const keys = await store.keys();
 				this.#keys = new Set(keys.map((k) => k.url));
@@ -122,7 +127,9 @@ export class RewriteCache {
 		try {
 			await this.#pending.get(key);
 			if (await this.#absent(this.#request(key).url)) return null;
-			const response = await (await this.#open()).match(this.#request(key));
+			const store = await this.#open();
+			if (!store) return null;
+			const response = await store.match(this.#request(key));
 			return response ? await response.blob() : null;
 		} catch (error) {
 			return null;
@@ -158,7 +165,9 @@ export class RewriteCache {
 		try {
 			await this.#pending.get(url);
 			if (await this.#absent(url)) return null;
-			const response = await (await this.#open()).match(url);
+			const store = await this.#open();
+			if (!store) return null;
+			const response = await store.match(url);
 			return response?.headers.get(DIGEST) === key ? response : null;
 		} catch (error) {
 			return null;
@@ -199,9 +208,10 @@ export class RewriteCache {
 			headers.set(SIZE, String(size));
 			try {
 				const store = await this.#open();
-				const old = (await this.#absent(url))
-					? undefined
-					: await store.match(url);
+				const old =
+					!store || (await this.#absent(url))
+						? undefined
+						: await store.match(url);
 				const oldKey = old?.headers.get(DIGEST);
 				if (
 					old &&
@@ -267,7 +277,7 @@ export class RewriteCache {
 		if (!this.#index) {
 			if (!this.#loading)
 				void this.#open()
-					.then((store) => this.#load(store))
+					.then((store) => (store ? this.#load(store) : undefined))
 					.catch(() => {});
 			if (!this.#keys) return false;
 			if (this.#keys.has(url)) return false;
@@ -311,13 +321,17 @@ export class RewriteCache {
 			this.#index = entries;
 			this.#keys = undefined;
 			return entries;
-		})());
+		})().catch((error) => {
+			this.#loading = undefined;
+			throw error;
+		}));
 	}
 	#total = 0;
 	async #put(request: Request, response: Response, size: number) {
 		if (size > ENTRY_LIMIT) return;
 		try {
 			const store = await this.#open();
+			if (!store) return;
 			const sizes = await this.#load(store);
 			await store.put(request, response);
 			// put again, it is the newest
@@ -342,6 +356,7 @@ export class RewriteCache {
 	async #delete(url: string) {
 		try {
 			const store = await this.#open();
+			if (!store) return;
 			const sizes = await this.#load(store);
 			if (!sizes.has(url)) return;
 			this.#total -= sizes.get(url) ?? 0;
@@ -366,12 +381,14 @@ export class RewriteCache {
 	async adopt(generation: string): Promise<boolean> {
 		try {
 			const marker = this.#request(GENERATION);
-			const held = await (await this.#open()).match(marker);
+			const store = await this.#open();
+			if (!store) return false;
+			const held = await store.match(marker);
 			if (held && (await held.text()) === generation) return true;
 			await this.clear();
-			await (
-				await this.#open()
-			).put(
+			const fresh = await this.#open();
+			if (!fresh) return false;
+			await fresh.put(
 				marker,
 				new Response(generation, {
 					headers: { 'content-type': 'text/plain', [SIZE]: '0' },
@@ -389,6 +406,8 @@ export class RewriteCache {
 		this.#index = undefined;
 		this.#keys = undefined;
 		this.#total = 0;
-		await caches.delete(storeName(STORE));
+		if (typeof caches !== 'undefined') {
+			await caches.delete(storeName(STORE)).catch(() => {});
+		}
 	}
 }

@@ -74,6 +74,8 @@ export interface StompRealmOptions extends RealmEnvironmentOptions {
 	exposeEnvironment?: boolean;
 	/** Maximum compiled entries kept in the content-hash cache. Defaults to 256. */
 	maxCacheEntries?: number;
+	/** Allow classic compartment scripts and Function() bodies to run sloppy unless they opt into 'use strict'. Defaults to false. */
+	allowSloppyScripts?: boolean;
 }
 
 export interface StompRealmStats {
@@ -744,10 +746,1267 @@ export function registerCompartmentStackSanitizer(
 
 const PRELOWERED_COMPARTMENT_FNS = new WeakSet<object>();
 
+const COMPARTMENT_FALLBACK_META = new WeakMap<
+	object,
+	{
+		rawCode: string;
+		sloppyRunner?: (scope: Record<string, unknown>) => unknown;
+	}
+>();
+
+const STRICT_ONLY_SYNTAX_ERROR_RE =
+	/Strict mode code may not include a with statement|Octal literals are not allowed|Delete of an unqualified identifier|Duplicate parameter name|Unexpected eval or arguments in strict mode/i;
+
+function isStrictOnlySyntaxError(err: unknown): boolean {
+	if (!err || typeof err !== 'object') return false;
+	const rec = err as { name?: unknown; message?: unknown };
+	if (!(err instanceof SyntaxError) && rec.name !== 'SyntaxError') return false;
+	return (
+		typeof rec.message === 'string' &&
+		STRICT_ONLY_SYNTAX_ERROR_RE.test(rec.message)
+	);
+}
+
+const CLASSIC_TRAILER = '\n;undefined;';
+const IDENT_START_RE = /[A-Za-z_$]/;
+const IDENT_CHAR_RE = /[A-Za-z0-9_$]/;
+const REGEX_PRECEDERS = new Set([
+	'(',
+	'[',
+	'{',
+	',',
+	';',
+	':',
+	'?',
+	'!',
+	'~',
+	'&',
+	'&&',
+	'|',
+	'||',
+	'??',
+	'^',
+	'+',
+	'-',
+	'*',
+	'**',
+	'/',
+	'%',
+	'<',
+	'<=',
+	'<<',
+	'>',
+	'>=',
+	'>>',
+	'>>>',
+	'=',
+	'==',
+	'===',
+	'!=',
+	'!==',
+	'+=',
+	'-=',
+	'*=',
+	'**=',
+	'/=',
+	'%=',
+	'&=',
+	'&&=',
+	'|=',
+	'||=',
+	'??=',
+	'^=',
+	'<<=',
+	'>>=',
+	'>>>=',
+	'=>',
+	'return',
+	'throw',
+	'case',
+	'delete',
+	'void',
+	'typeof',
+	'yield',
+	'await',
+	'in',
+	'instanceof',
+	'new',
+	'else',
+	'do',
+	'of',
+	'export',
+	'default',
+]);
+const NON_STMT_START_TOKENS = new Set([
+	'=',
+	'==',
+	'===',
+	'!=',
+	'!==',
+	'<=',
+	'>=',
+	'<<',
+	'>>',
+	'>>>',
+	'**',
+	'&&',
+	'||',
+	'??',
+	'+=',
+	'-=',
+	'*=',
+	'**=',
+	'/=',
+	'%=',
+	'&=',
+	'&&=',
+	'|=',
+	'||=',
+	'??=',
+	'^=',
+	'<<=',
+	'>>=',
+	'>>>=',
+	'+',
+	'-',
+	'*',
+	'/',
+	'%',
+	'&',
+	'|',
+	'^',
+	'~',
+	'!',
+	'?',
+	':',
+	',',
+	'.',
+	'?.',
+	'=>',
+	'typeof',
+	'void',
+	'delete',
+	'new',
+	'in',
+	'instanceof',
+	'await',
+	'yield',
+	'return',
+	'throw',
+	'case',
+	'extends',
+]);
+
+/**
+ * Rewrites top-level classic-script declarations (`var`, `function`, `class`,
+ * `const`/`let`) so declarations persist across separate `<script>` evaluations
+ * inside strict compartment eval without breaking strict-mode inner functions.
+ */
+function transformClassicCompartmentScript(
+	code: string,
+	rewriteSloppyThis = false,
+): string {
+	const hasTrailer = code.endsWith(CLASSIC_TRAILER);
+	const body = hasTrailer ? code.slice(0, -CLASSIC_TRAILER.length) : code;
+	if (
+		!/\b(?:var|function|class|let|const)\b/.test(body) &&
+		(!rewriteSloppyThis || !/\bthis\b/.test(body))
+	) {
+		return code;
+	}
+
+	const n = body.length;
+	let i = 0;
+	let braceDepth = 0;
+	let parenDepth = 0;
+	let bracketDepth = 0;
+	const tplBraceStack: number[] = [];
+	let prevToken = '';
+	let prevTokenEndLine = 0;
+	let currentLine = 0;
+	let atStmtStart = true;
+
+	const isDepth0 = () =>
+		braceDepth === 0 &&
+		parenDepth === 0 &&
+		bracketDepth === 0 &&
+		tplBraceStack.length === 0;
+
+	const skipWsAndComments = (
+		pos: number,
+		stopOnNewline = false,
+	): { pos: number; sawNewline: boolean } => {
+		let p = pos;
+		let sawNewline = false;
+		while (p < n) {
+			const ch = body.charCodeAt(p);
+			if (ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029) {
+				if (stopOnNewline) return { pos: p, sawNewline: true };
+				sawNewline = true;
+				if (ch === 13 && body.charCodeAt(p + 1) === 10) p++;
+				p++;
+				continue;
+			}
+			if (ch === 32 || ch === 9 || ch === 11 || ch === 12 || ch === 0xa0) {
+				p++;
+				continue;
+			}
+			if (ch === 47 && p + 1 < n) {
+				const next = body.charCodeAt(p + 1);
+				if (next === 47) {
+					p += 2;
+					while (p < n) {
+						const c2 = body.charCodeAt(p);
+						if (c2 === 10 || c2 === 13 || c2 === 0x2028 || c2 === 0x2029) break;
+						p++;
+					}
+					continue;
+				}
+				if (next === 42) {
+					p += 2;
+					while (
+						p < n &&
+						!(body.charCodeAt(p) === 42 && body.charCodeAt(p + 1) === 47)
+					) {
+						const c2 = body.charCodeAt(p);
+						if (c2 === 10 || c2 === 13 || c2 === 0x2028 || c2 === 0x2029) {
+							sawNewline = true;
+							if (stopOnNewline) return { pos, sawNewline: true };
+						}
+						p++;
+					}
+					p += 2;
+					continue;
+				}
+			}
+			break;
+		}
+		return { pos: p, sawNewline };
+	};
+
+	const skipNonCode = (start: number): number => {
+		const ch = body[start];
+		if (ch === "'" || ch === '"') {
+			let p = start + 1;
+			while (p < n) {
+				if (body[p] === '\\') {
+					p += 2;
+					continue;
+				}
+				if (body[p] === ch) return p + 1;
+				p++;
+			}
+			return n;
+		}
+		if (ch === '`') {
+			let p = start + 1;
+			while (p < n) {
+				if (body[p] === '\\') {
+					p += 2;
+					continue;
+				}
+				if (body[p] === '`') return p + 1;
+				if (body[p] === '$' && body[p + 1] === '{') {
+					tplBraceStack.push(braceDepth);
+					braceDepth++;
+					return p + 2;
+				}
+				p++;
+			}
+			return n;
+		}
+		if (ch === '/' && body[start + 1] === '/') {
+			let p = start + 2;
+			while (p < n) {
+				const c = body.charCodeAt(p);
+				if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) break;
+				p++;
+			}
+			return p;
+		}
+		if (ch === '/' && body[start + 1] === '*') {
+			let p = start + 2;
+			while (p < n && !(body[p] === '*' && body[p + 1] === '/')) {
+				if (body[p] === '\n') currentLine++;
+				p++;
+			}
+			return Math.min(n, p + 2);
+		}
+		if (
+			ch === '/' &&
+			(prevToken === '' ||
+				REGEX_PRECEDERS.has(prevToken) ||
+				(prevTokenEndLine < currentLine && atStmtStart))
+		) {
+			let p = start + 1;
+			let inClass = false;
+			while (p < n) {
+				const c = body[p];
+				if (c === '\\') {
+					p += 2;
+					continue;
+				}
+				if (c === '\n' || c === '\r') return start + 1;
+				if (c === '[') inClass = true;
+				else if (c === ']' && inClass) inClass = false;
+				else if (c === '/' && !inClass) {
+					p++;
+					while (p < n && IDENT_CHAR_RE.test(body[p])) p++;
+					return p;
+				}
+				p++;
+			}
+			return start + 1;
+		}
+		return -1;
+	};
+
+	const skipTemplateLiteral = (startPos: number): number => {
+		let p = startPos + 1;
+		while (p < n) {
+			const c = body[p];
+			if (c === '\\') {
+				p += 2;
+				continue;
+			}
+			if (c === '`') return p + 1;
+			if (c === '$' && body[p + 1] === '{') {
+				const closeIdx = skipBalancedGroup(p + 1, '{', '}');
+				if (closeIdx === -1) return n;
+				p = closeIdx + 1;
+				continue;
+			}
+			p++;
+		}
+		return n;
+	};
+
+	const skipScanAtom = (
+		pos: number,
+		localPrev: string,
+	): { nextPos: number; prev: string } | null => {
+		const c = body[pos];
+		if (
+			c === ' ' ||
+			c === '\t' ||
+			c === '\v' ||
+			c === '\f' ||
+			c === '\xa0' ||
+			c === '\n' ||
+			c === '\r' ||
+			c === '\u2028' ||
+			c === '\u2029'
+		) {
+			return { nextPos: pos + 1, prev: localPrev };
+		}
+		if (c === "'" || c === '"') {
+			let p = pos + 1;
+			while (p < n) {
+				if (body[p] === '\\') {
+					p += 2;
+					continue;
+				}
+				if (body[p] === c) {
+					p++;
+					break;
+				}
+				p++;
+			}
+			return { nextPos: p, prev: 'lit' };
+		}
+		if (c === '`') {
+			return { nextPos: skipTemplateLiteral(pos), prev: 'lit' };
+		}
+		if (c === '/' && body[pos + 1] === '/') {
+			let p = pos + 2;
+			while (p < n) {
+				const cc = body.charCodeAt(p);
+				if (cc === 10 || cc === 13 || cc === 0x2028 || cc === 0x2029) break;
+				p++;
+			}
+			return { nextPos: p, prev: localPrev };
+		}
+		if (c === '/' && body[pos + 1] === '*') {
+			let p = pos + 2;
+			while (p < n && !(body[p] === '*' && body[p + 1] === '/')) p++;
+			return { nextPos: Math.min(n, p + 2), prev: localPrev };
+		}
+		if (c === '/' && (localPrev === '' || REGEX_PRECEDERS.has(localPrev))) {
+			let p = pos + 1;
+			let inClass = false;
+			while (p < n) {
+				const rc = body[p];
+				if (rc === '\\') {
+					p += 2;
+					continue;
+				}
+				if (rc === '\n' || rc === '\r') break;
+				if (rc === '[') inClass = true;
+				else if (rc === ']' && inClass) inClass = false;
+				else if (rc === '/' && !inClass) {
+					p++;
+					while (p < n && IDENT_CHAR_RE.test(body[p])) p++;
+					break;
+				}
+				p++;
+			}
+			return { nextPos: p, prev: 'lit' };
+		}
+		return null;
+	};
+
+	const skipBalancedGroup = (
+		openPos: number,
+		openChar: string,
+		closeChar: string,
+	): number => {
+		if (openPos >= n || body[openPos] !== openChar) return -1;
+		let depth = 1;
+		let p = openPos + 1;
+		let localPrev = openChar;
+		while (p < n) {
+			const skipped = skipScanAtom(p, localPrev);
+			if (skipped) {
+				p = skipped.nextPos;
+				localPrev = skipped.prev;
+				continue;
+			}
+			const c = body[p];
+			if (c === openChar) {
+				depth++;
+				localPrev = c;
+				p++;
+				continue;
+			}
+			if (c === closeChar) {
+				depth--;
+				if (depth === 0) return p;
+				localPrev = c;
+				p++;
+				continue;
+			}
+			if (IDENT_START_RE.test(c)) {
+				let we = p + 1;
+				while (we < n && IDENT_CHAR_RE.test(body[we])) we++;
+				localPrev = body.slice(p, we);
+				p = we;
+				continue;
+			}
+			localPrev = c;
+			p++;
+		}
+		return -1;
+	};
+
+	const edits: Array<{ start: number; end: number; text: string }> = [];
+	const hoistedFunctionDecls: string[] = [];
+	const lexicalSyncNames: string[] = [];
+
+	const rewriteSloppyThisInSource = (src: string): string => {
+		if (!rewriteSloppyThis || !/\bthis\b/.test(src)) return src;
+		const len = src.length;
+		let pos = 0;
+		let prev = '';
+		const out: string[] = [];
+		let last = 0;
+		const nextNonWsChar = (start: number): string => {
+			let q = start;
+			while (q < len) {
+				const ch = src[q];
+				if (
+					ch === ' ' ||
+					ch === '\t' ||
+					ch === '\v' ||
+					ch === '\f' ||
+					ch === '\xa0' ||
+					ch === '\n' ||
+					ch === '\r' ||
+					ch === '\u2028' ||
+					ch === '\u2029'
+				) {
+					q++;
+					continue;
+				}
+				if (ch === '/' && src[q + 1] === '/') {
+					q += 2;
+					while (q < len && src[q] !== '\n' && src[q] !== '\r') q++;
+					continue;
+				}
+				if (ch === '/' && src[q + 1] === '*') {
+					q += 2;
+					while (q < len && !(src[q] === '*' && src[q + 1] === '/')) q++;
+					q = Math.min(len, q + 2);
+					continue;
+				}
+				return ch;
+			}
+			return '';
+		};
+		while (pos < len) {
+			const c = src[pos];
+			if (
+				c === ' ' ||
+				c === '\t' ||
+				c === '\v' ||
+				c === '\f' ||
+				c === '\xa0' ||
+				c === '\n' ||
+				c === '\r' ||
+				c === '\u2028' ||
+				c === '\u2029'
+			) {
+				pos++;
+				continue;
+			}
+			if (c === "'" || c === '"') {
+				pos++;
+				while (pos < len) {
+					if (src[pos] === '\\') {
+						pos += 2;
+						continue;
+					}
+					if (src[pos] === c) {
+						pos++;
+						break;
+					}
+					pos++;
+				}
+				prev = 'lit';
+				continue;
+			}
+			if (c === '`') {
+				let q = pos + 1;
+				let tb = 0;
+				while (q < len) {
+					if (src[q] === '\\') {
+						q += 2;
+						continue;
+					}
+					if (src[q] === '$' && src[q + 1] === '{') {
+						tb++;
+						q += 2;
+						continue;
+					}
+					if (src[q] === '}' && tb > 0) {
+						tb--;
+						q++;
+						continue;
+					}
+					if (src[q] === '`' && tb === 0) {
+						q++;
+						break;
+					}
+					q++;
+				}
+				if (
+					src.slice(pos, q).includes('${') &&
+					/\bthis\b/.test(src.slice(pos, q))
+				) {
+					let cur = pos + 1;
+					while (cur < q) {
+						if (src[cur] === '\\') {
+							cur += 2;
+							continue;
+						}
+						if (src[cur] === '$' && src[cur + 1] === '{') {
+							let d = 1;
+							const exprStart = cur + 2;
+							let ep = exprStart;
+							while (ep < q && d > 0) {
+								if (src[ep] === '\\') {
+									ep += 2;
+									continue;
+								}
+								if (src[ep] === '{') d++;
+								else if (src[ep] === '}') d--;
+								if (d > 0) ep++;
+							}
+							const innerRewritten = rewriteSloppyThisInSource(
+								src.slice(exprStart, ep),
+							);
+							if (innerRewritten !== src.slice(exprStart, ep)) {
+								out.push(src.slice(last, exprStart), innerRewritten);
+								last = ep;
+							}
+							cur = ep + 1;
+							continue;
+						}
+						cur++;
+					}
+				}
+				pos = q;
+				prev = 'lit';
+				continue;
+			}
+			if (c === '/' && src[pos + 1] === '/') {
+				pos += 2;
+				while (pos < len && src[pos] !== '\n' && src[pos] !== '\r') pos++;
+				continue;
+			}
+			if (c === '/' && src[pos + 1] === '*') {
+				pos += 2;
+				while (pos < len && !(src[pos] === '*' && src[pos + 1] === '/')) pos++;
+				pos = Math.min(len, pos + 2);
+				continue;
+			}
+			if (c === '/' && (prev === '' || REGEX_PRECEDERS.has(prev))) {
+				pos++;
+				let inClass = false;
+				while (pos < len) {
+					const rc = src[pos];
+					if (rc === '\\') {
+						pos += 2;
+						continue;
+					}
+					if (rc === '\n' || rc === '\r') break;
+					if (rc === '[') inClass = true;
+					else if (rc === ']' && inClass) inClass = false;
+					else if (rc === '/' && !inClass) {
+						pos++;
+						while (pos < len && IDENT_CHAR_RE.test(src[pos])) pos++;
+						break;
+					}
+					pos++;
+				}
+				prev = 'lit';
+				continue;
+			}
+			if (c === '?' && src[pos + 1] === '.') {
+				prev = '?.';
+				pos += 2;
+				continue;
+			}
+			if (IDENT_START_RE.test(c)) {
+				let we = pos + 1;
+				while (we < len && IDENT_CHAR_RE.test(src[we])) we++;
+				const w = src.slice(pos, we);
+				if (w === 'this' && prev !== '.' && prev !== '?.') {
+					const nxt = nextNonWsChar(we);
+					const isPropKey = nxt === ':' && (prev === '{' || prev === ',');
+					const isMethodName = nxt === '(';
+					if (!isPropKey && !isMethodName) {
+						const rep =
+							prev === 'new'
+								? '(__stomp_this__(this))'
+								: '__stomp_this__(this)';
+						out.push(src.slice(last, pos), rep);
+						last = we;
+					}
+				}
+				prev = w;
+				pos = we;
+				continue;
+			}
+			prev = c;
+			pos++;
+		}
+		if (last === 0) return src;
+		out.push(src.slice(last));
+		return out.join('');
+	};
+
+	const tryHoistFunctionDecl = (
+		declStart: number,
+		afterFnKw: number,
+	): number => {
+		let p = skipWsAndComments(afterFnKw).pos;
+		if (body[p] === '*') p = skipWsAndComments(p + 1).pos;
+		if (p >= n || !IDENT_START_RE.test(body[p])) return -1;
+		let fnEnd = p + 1;
+		while (fnEnd < n && IDENT_CHAR_RE.test(body[fnEnd])) fnEnd++;
+		const fnName = body.slice(p, fnEnd);
+		const parenStart = skipWsAndComments(fnEnd).pos;
+		const parenEnd = skipBalancedGroup(parenStart, '(', ')');
+		if (parenEnd === -1) return -1;
+		const braceStart = skipWsAndComments(parenEnd + 1).pos;
+		const braceEnd = skipBalancedGroup(braceStart, '{', '}');
+		if (braceEnd === -1) return -1;
+		const declText = rewriteSloppyThisInSource(
+			body.slice(declStart, braceEnd + 1),
+		);
+		hoistedFunctionDecls.push(`globalThis.${fnName}=${declText};`);
+		edits.push({ start: declStart, end: braceEnd + 1, text: ';' });
+		return braceEnd + 1;
+	};
+
+	const tryRewriteClassDecl = (wordStart: number, wordEnd: number): number => {
+		const namePos = skipWsAndComments(wordEnd).pos;
+		if (namePos >= n || !IDENT_START_RE.test(body[namePos])) return -1;
+		let nameEnd = namePos + 1;
+		while (nameEnd < n && IDENT_CHAR_RE.test(body[nameEnd])) nameEnd++;
+		const clsName = body.slice(namePos, nameEnd);
+		let p = skipWsAndComments(nameEnd).pos;
+		let pDepth = 0;
+		let bDepth = 0;
+		let localPrev = clsName;
+		while (p < n) {
+			const skipped = skipScanAtom(p, localPrev);
+			if (skipped) {
+				p = skipped.nextPos;
+				localPrev = skipped.prev;
+				continue;
+			}
+			const c = body[p];
+			if (c === '(') {
+				pDepth++;
+				localPrev = c;
+				p++;
+				continue;
+			}
+			if (c === ')') {
+				if (pDepth > 0) pDepth--;
+				localPrev = c;
+				p++;
+				continue;
+			}
+			if (c === '[') {
+				bDepth++;
+				localPrev = c;
+				p++;
+				continue;
+			}
+			if (c === ']') {
+				if (bDepth > 0) bDepth--;
+				localPrev = c;
+				p++;
+				continue;
+			}
+			if (c === '{') {
+				if (pDepth === 0 && bDepth === 0) {
+					const braceEnd = skipBalancedGroup(p, '{', '}');
+					if (braceEnd === -1) return -1;
+					edits.push({
+						start: wordStart,
+						end: wordStart,
+						text: `__stomp_lex__.${clsName}=`,
+					});
+					if (body[braceEnd + 1] !== ';') {
+						edits.push({
+							start: braceEnd + 1,
+							end: braceEnd + 1,
+							text: ';',
+						});
+					}
+					return braceEnd + 1;
+				}
+				const nestedEnd = skipBalancedGroup(p, '{', '}');
+				if (nestedEnd === -1) return -1;
+				p = nestedEnd + 1;
+				localPrev = '}';
+				continue;
+			}
+			if (IDENT_START_RE.test(c)) {
+				let we = p + 1;
+				while (we < n && IDENT_CHAR_RE.test(body[we])) we++;
+				localPrev = body.slice(p, we);
+				p = we;
+				continue;
+			}
+			localPrev = c;
+			p++;
+		}
+		return -1;
+	};
+
+	while (i < n) {
+		const ch = body[i];
+		if (ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029') {
+			if (ch === '\r' && body[i + 1] === '\n') i++;
+			currentLine++;
+			i++;
+			if (isDepth0() && !NON_STMT_START_TOKENS.has(prevToken)) {
+				atStmtStart = true;
+			}
+			continue;
+		}
+		if (
+			ch === ' ' ||
+			ch === '\t' ||
+			ch === '\v' ||
+			ch === '\f' ||
+			ch === '\xa0'
+		) {
+			i++;
+			continue;
+		}
+
+		if (ch === "'" || ch === '"' || ch === '`' || ch === '/') {
+			const nextPos = skipNonCode(i);
+			if (nextPos !== -1) {
+				if (ch !== '/' || (body[i + 1] !== '/' && body[i + 1] !== '*')) {
+					prevToken = 'lit';
+					prevTokenEndLine = currentLine;
+					atStmtStart = false;
+				}
+				i = nextPos;
+				continue;
+			}
+		}
+
+		if (ch === '{') {
+			braceDepth++;
+			prevToken = '{';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i++;
+			continue;
+		}
+		if (ch === '}') {
+			if (
+				tplBraceStack.length > 0 &&
+				braceDepth - 1 === tplBraceStack[tplBraceStack.length - 1]
+			) {
+				tplBraceStack.pop();
+				braceDepth--;
+				i++;
+				while (i < n) {
+					if (body[i] === '\\') {
+						i += 2;
+						continue;
+					}
+					if (body[i] === '\n') currentLine++;
+					if (body[i] === '`') {
+						i++;
+						prevToken = 'lit';
+						prevTokenEndLine = currentLine;
+						break;
+					}
+					if (body[i] === '$' && body[i + 1] === '{') {
+						tplBraceStack.push(braceDepth);
+						braceDepth++;
+						i += 2;
+						break;
+					}
+					i++;
+				}
+				continue;
+			}
+			if (braceDepth > 0) braceDepth--;
+			prevToken = '}';
+			prevTokenEndLine = currentLine;
+			if (isDepth0()) atStmtStart = true;
+			i++;
+			continue;
+		}
+		if (ch === '(') {
+			parenDepth++;
+			prevToken = '(';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i++;
+			continue;
+		}
+		if (ch === ')') {
+			if (parenDepth > 0) parenDepth--;
+			prevToken = ')';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i++;
+			continue;
+		}
+		if (ch === '[') {
+			bracketDepth++;
+			prevToken = '[';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i++;
+			continue;
+		}
+		if (ch === ']') {
+			if (bracketDepth > 0) bracketDepth--;
+			prevToken = ']';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i++;
+			continue;
+		}
+		if (ch === ';') {
+			prevToken = ';';
+			prevTokenEndLine = currentLine;
+			if (isDepth0()) atStmtStart = true;
+			i++;
+			continue;
+		}
+
+		if (IDENT_START_RE.test(ch)) {
+			const wordStart = i;
+			let wordEnd = i + 1;
+			while (wordEnd < n && IDENT_CHAR_RE.test(body[wordEnd])) wordEnd++;
+			const word = body.slice(wordStart, wordEnd);
+
+			if (
+				isDepth0() &&
+				prevToken !== '.' &&
+				prevToken !== '?.' &&
+				atStmtStart
+			) {
+				if (word === 'export') {
+					return code;
+				}
+				if (word === 'import') {
+					const afterImport = skipWsAndComments(wordEnd).pos;
+					const cNext = body[afterImport];
+					if (cNext !== '(' && cNext !== '.') {
+						return code;
+					}
+				}
+				if (word === 'function' && prevToken !== 'else') {
+					const hoistedEnd = tryHoistFunctionDecl(wordStart, wordEnd);
+					if (hoistedEnd !== -1) {
+						prevToken = '}';
+						prevTokenEndLine = currentLine;
+						atStmtStart = true;
+						i = hoistedEnd;
+						continue;
+					}
+				} else if (word === 'async' && prevToken !== 'else') {
+					const afterAsync = skipWsAndComments(wordEnd, true);
+					if (
+						!afterAsync.sawNewline &&
+						body.startsWith('function', afterAsync.pos)
+					) {
+						const afterFn = afterAsync.pos + 8;
+						if (afterFn >= n || !IDENT_CHAR_RE.test(body[afterFn])) {
+							const hoistedEnd = tryHoistFunctionDecl(wordStart, afterFn);
+							if (hoistedEnd !== -1) {
+								prevToken = '}';
+								prevTokenEndLine = currentLine;
+								atStmtStart = true;
+								i = hoistedEnd;
+								continue;
+							}
+						}
+					}
+				} else if (word === 'class') {
+					const classEnd = tryRewriteClassDecl(wordStart, wordEnd);
+					if (classEnd !== -1) {
+						prevToken = word;
+						prevTokenEndLine = currentLine;
+						atStmtStart = false;
+						i = wordEnd;
+						continue;
+					}
+				} else if (word === 'var') {
+					const pendingVarEdits: Array<{
+						start: number;
+						end: number;
+						text: string;
+					}> = [{ start: wordStart, end: wordEnd, text: '' }];
+					let p = wordEnd;
+					let safeToRewrite = true;
+					while (p < n) {
+						p = skipWsAndComments(p).pos;
+						if (p >= n || !IDENT_START_RE.test(body[p])) {
+							safeToRewrite = false;
+							break;
+						}
+						const idStart = p;
+						let idEnd = p + 1;
+						while (idEnd < n && IDENT_CHAR_RE.test(body[idEnd])) idEnd++;
+						const ident = body.slice(idStart, idEnd);
+						p = skipWsAndComments(idEnd, true).pos;
+						if (p < n && body[p] === '=' && body[p + 1] !== '=') {
+							p++;
+							let rhsBrace = 0;
+							let rhsParen = 0;
+							let rhsBracket = 0;
+							let rhsLastTok = '=';
+							while (p < n) {
+								const skippedRhs = skipScanAtom(p, rhsLastTok);
+								if (skippedRhs) {
+									if (
+										skippedRhs.prev === rhsLastTok &&
+										(body[p] === '\n' ||
+											body[p] === '\r' ||
+											body[p] === '\u2028' ||
+											body[p] === '\u2029') &&
+										rhsBrace === 0 &&
+										rhsParen === 0 &&
+										rhsBracket === 0
+									) {
+										const nlSkipped = skipWsAndComments(p).pos;
+										const nextCh = body[nlSkipped];
+										if (
+											!NON_STMT_START_TOKENS.has(rhsLastTok) &&
+											nextCh !== undefined &&
+											nextCh !== '.' &&
+											nextCh !== '(' &&
+											nextCh !== '[' &&
+											nextCh !== ',' &&
+											nextCh !== '?' &&
+											nextCh !== ':' &&
+											nextCh !== '+' &&
+											nextCh !== '-' &&
+											nextCh !== '*' &&
+											nextCh !== '/' &&
+											nextCh !== '%' &&
+											nextCh !== '&' &&
+											nextCh !== '|' &&
+											nextCh !== '^' &&
+											nextCh !== '<' &&
+											nextCh !== '>' &&
+											nextCh !== '='
+										) {
+											break;
+										}
+									}
+									p = skippedRhs.nextPos;
+									rhsLastTok = skippedRhs.prev;
+									continue;
+								}
+								const rc = body[p];
+								if (rc === '{') rhsBrace++;
+								else if (rc === '}') {
+									if (rhsBrace > 0) rhsBrace--;
+								} else if (rc === '(') rhsParen++;
+								else if (rc === ')') {
+									if (rhsParen > 0) rhsParen--;
+								} else if (rc === '[') rhsBracket++;
+								else if (rc === ']') {
+									if (rhsBracket > 0) rhsBracket--;
+								}
+								if (rhsBrace === 0 && rhsParen === 0 && rhsBracket === 0) {
+									if (rc === ',' || rc === ';') break;
+								}
+								if ((rc === '+' || rc === '-') && body[p + 1] === rc) {
+									rhsLastTok = 'post';
+									p += 2;
+									continue;
+								}
+								if (IDENT_START_RE.test(rc)) {
+									let re = p + 1;
+									while (re < n && IDENT_CHAR_RE.test(body[re])) re++;
+									rhsLastTok = body.slice(p, re);
+									p = re;
+									continue;
+								}
+								rhsLastTok = rc;
+								p++;
+							}
+						} else {
+							pendingVarEdits.push({
+								start: idStart,
+								end: idEnd,
+								text: `void (${JSON.stringify(ident)} in globalThis||(globalThis.${ident}=void 0))`,
+							});
+						}
+						if (p < n && body[p] === ',') {
+							p++;
+							continue;
+						}
+						break;
+					}
+					if (safeToRewrite) {
+						edits.push(...pendingVarEdits);
+					}
+				} else if (hasTrailer && (word === 'const' || word === 'let')) {
+					const namePos = skipWsAndComments(wordEnd).pos;
+					if (namePos < n && IDENT_START_RE.test(body[namePos])) {
+						let nameEnd = namePos + 1;
+						while (nameEnd < n && IDENT_CHAR_RE.test(body[nameEnd])) nameEnd++;
+						lexicalSyncNames.push(body.slice(namePos, nameEnd));
+					}
+				}
+			}
+
+			if (
+				rewriteSloppyThis &&
+				word === 'this' &&
+				prevToken !== '.' &&
+				prevToken !== '?.'
+			) {
+				const nextCh = body[skipWsAndComments(wordEnd).pos] ?? '';
+				const isPropKey =
+					nextCh === ':' && (prevToken === '{' || prevToken === ',');
+				const isMethodName = nextCh === '(';
+				if (!isPropKey && !isMethodName) {
+					edits.push({
+						start: wordStart,
+						end: wordEnd,
+						text:
+							prevToken === 'new'
+								? '(__stomp_this__(this))'
+								: '__stomp_this__(this)',
+					});
+				}
+			}
+
+			prevToken = word;
+			prevTokenEndLine = currentLine;
+			atStmtStart =
+				word === 'else' ||
+				word === 'do' ||
+				word === 'try' ||
+				word === 'finally';
+			i = wordEnd;
+			continue;
+		}
+
+		if (ch === '?' && body[i + 1] === '.') {
+			prevToken = '?.';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i += 2;
+			continue;
+		}
+		if (ch === '=' && body[i + 1] === '>') {
+			prevToken = '=>';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i += 2;
+			continue;
+		}
+		if (ch >= '0' && ch <= '9') {
+			let numEnd = i + 1;
+			while (numEnd < n && /[A-Za-z0-9_.xXoObBn]/.test(body[numEnd])) numEnd++;
+			prevToken = 'num';
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i = numEnd;
+			continue;
+		}
+		if ((ch === '+' || ch === '-') && body[i + 1] === ch) {
+			prevToken = ch + ch;
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i += 2;
+			continue;
+		}
+		if (
+			(ch === '=' || ch === '!' || ch === '<' || ch === '>') &&
+			body[i + 1] === '='
+		) {
+			prevToken = `${ch}=`;
+			if (body[i + 2] === '=') i += 3;
+			else i += 2;
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			continue;
+		}
+		if ((ch === '&' || ch === '|' || ch === '?') && body[i + 1] === ch) {
+			prevToken = ch + ch;
+			prevTokenEndLine = currentLine;
+			atStmtStart = false;
+			i += 2;
+			continue;
+		}
+		prevToken = ch;
+		prevTokenEndLine = currentLine;
+		atStmtStart = false;
+		i++;
+	}
+
+	if (
+		edits.length === 0 &&
+		hoistedFunctionDecls.length === 0 &&
+		lexicalSyncNames.length === 0
+	) {
+		return code;
+	}
+
+	edits.sort((a, b) => a.start - b.start);
+	let rewritten = '';
+	let cursor = 0;
+	for (const edit of edits) {
+		if (edit.start < cursor) continue;
+		rewritten += body.slice(cursor, edit.start) + edit.text;
+		cursor = edit.end;
+	}
+	rewritten += body.slice(cursor);
+
+	const hoistPrefix =
+		hoistedFunctionDecls.length > 0 ? `${hoistedFunctionDecls.join('')}\n` : '';
+
+	const uniqueLex = Array.from(new Set(lexicalSyncNames));
+	const lexSuffix =
+		hasTrailer && uniqueLex.length > 0
+			? `\n${uniqueLex.map((nm) => `try{__stomp_lex__.${nm}=${nm};}catch{}`).join('')}`
+			: '';
+
+	if (hoistPrefix) {
+		let dirPos = 0;
+		while (dirPos < rewritten.length) {
+			let p = dirPos;
+			while (p < rewritten.length) {
+				const c = rewritten[p];
+				if (
+					c === ' ' ||
+					c === '\t' ||
+					c === '\v' ||
+					c === '\f' ||
+					c === '\xa0' ||
+					c === '\n' ||
+					c === '\r' ||
+					c === '\u2028' ||
+					c === '\u2029'
+				) {
+					p++;
+					continue;
+				}
+				if (c === '/' && rewritten[p + 1] === '/') {
+					p += 2;
+					while (
+						p < rewritten.length &&
+						rewritten[p] !== '\n' &&
+						rewritten[p] !== '\r'
+					) {
+						p++;
+					}
+					continue;
+				}
+				if (c === '/' && rewritten[p + 1] === '*') {
+					p += 2;
+					while (
+						p < rewritten.length &&
+						!(rewritten[p] === '*' && rewritten[p + 1] === '/')
+					) {
+						p++;
+					}
+					p = Math.min(rewritten.length, p + 2);
+					continue;
+				}
+				break;
+			}
+			const q = rewritten[p];
+			if (q === "'" || q === '"') {
+				const lit = rewritten.slice(p, p + 12);
+				if (lit === `${q}use strict${q}`) {
+					let after = p + 12;
+					while (
+						after < rewritten.length &&
+						(rewritten[after] === ' ' || rewritten[after] === '\t')
+					) {
+						after++;
+					}
+					if (rewritten[after] === ';') {
+						dirPos = after + 1;
+						continue;
+					}
+					if (
+						after === rewritten.length ||
+						rewritten[after] === '\n' ||
+						rewritten[after] === '\r'
+					) {
+						dirPos = after;
+						continue;
+					}
+				}
+			}
+			break;
+		}
+		if (dirPos > 0) {
+			return `${rewritten.slice(0, dirPos)}\n${hoistPrefix}${rewritten.slice(dirPos)}${lexSuffix}${hasTrailer ? CLASSIC_TRAILER : ''}`;
+		}
+	}
+
+	return `${hoistPrefix}${rewritten}${lexSuffix}${hasTrailer ? CLASSIC_TRAILER : ''}`;
+}
+
 /** Creates an isolated execution backend for a StompRealm or StompVM context. */
 export function createRealmBackend(
 	mode: IsolationMode = 'auto',
 	initialSandbox?: Record<string, unknown>,
+	allowSloppyScripts = false,
 ): RealmBackend {
 	const vm = tryGetNodeVM();
 	const resolvedMode: Exclude<IsolationMode, 'auto'> =
@@ -877,6 +2136,7 @@ export function createRealmBackend(
 	// host `globalThis`.
 	const backing: Record<string, unknown> =
 		initialSandbox ?? Object.create(null);
+	const lexicalEnv: Record<string, unknown> = Object.create(null);
 
 	let enteringCompartment = false;
 	const runWithSanitizer = <T>(fn: () => T): T => {
@@ -930,19 +2190,46 @@ export function createRealmBackend(
 		}
 	};
 
-	const runCompartment = (code: string): unknown => {
-		const runner = new Function(
+	const buildCompartmentRunner = (
+		transformed: string,
+		forceStrict: boolean,
+	): ((scope: Record<string, unknown>) => unknown) => {
+		const payload = forceStrict ? `'use strict';\n${transformed}` : transformed;
+		return new Function(
 			'__scope__',
-			`with (__scope__) { return eval(${JSON.stringify(`'use strict';\n${code}`)}); }`,
+			`with (__scope__) { return eval(${JSON.stringify(payload)}); }`,
 		) as (scope: Record<string, unknown>) => unknown;
-		return runWithSanitizer(() => {
+	};
+
+	const runCompartmentRunner = (
+		runner: (scope: Record<string, unknown>) => unknown,
+	): unknown =>
+		runWithSanitizer(() => {
 			enteringCompartment = true;
 			try {
-				return runner(withScopeProxy);
+				return runner.call(compartmentGlobal, withScopeProxy);
 			} finally {
 				enteringCompartment = false;
 			}
 		});
+
+	const runCompartment = (
+		code: string,
+		forceStrict = !allowSloppyScripts,
+	): unknown => {
+		const transformed = transformClassicCompartmentScript(code, !forceStrict);
+		const runner = buildCompartmentRunner(transformed, forceStrict);
+		try {
+			return runCompartmentRunner(runner);
+		} catch (err) {
+			if (forceStrict && isStrictOnlySyntaxError(err)) {
+				const sloppyTransformed = transformClassicCompartmentScript(code, true);
+				return runCompartmentRunner(
+					buildCompartmentRunner(sloppyTransformed, false),
+				);
+			}
+			throw err;
+		}
 	};
 
 	const compartmentEval = (src: unknown): unknown => {
@@ -956,8 +2243,57 @@ export function createRealmBackend(
 			.slice(0, -1)
 			.map((p) => String(p))
 			.join(', ');
-		return runCompartment(`(function(${params}) { 'use strict'; ${body} })`);
+		let compiled: (...args: unknown[]) => unknown;
+		if (allowSloppyScripts) {
+			compiled = runCompartment(
+				`(function(${params}\n) {\n${body}\n})`,
+				false,
+			) as (...args: unknown[]) => unknown;
+		} else {
+			try {
+				compiled = runCompartment(
+					`(function(${params}\n) { 'use strict';\n${body}\n})`,
+					true,
+				) as (...args: unknown[]) => unknown;
+			} catch (err) {
+				if (!isStrictOnlySyntaxError(err)) {
+					throw err;
+				}
+				compiled = runCompartment(
+					`(function(${params}\n) {\n${body}\n})`,
+					false,
+				) as (...args: unknown[]) => unknown;
+			}
+		}
+		const wrappedFn = function (
+			this: unknown,
+			...callArgs: unknown[]
+		): unknown {
+			if (new.target) {
+				return Reflect.construct(compiled, callArgs, new.target);
+			}
+			const callThis =
+				this === undefined || this === null || this === globalThis
+					? compartmentGlobal
+					: this;
+			return Reflect.apply(compiled, callThis, callArgs);
+		};
+		try {
+			Object.defineProperty(wrappedFn, 'length', {
+				value: compiled.length,
+				configurable: true,
+			});
+		} catch {
+			// Ignore non-configurable length failures.
+		}
+		return wrappedFn;
 	};
+	Object.defineProperty(compartmentFunction, 'prototype', {
+		value: Function.prototype,
+		writable: false,
+		enumerable: false,
+		configurable: false,
+	});
 
 	const intrinsics: Record<string, unknown> = {
 		eval: compartmentEval,
@@ -989,14 +2325,19 @@ export function createRealmBackend(
 		Proxy,
 		Uint8Array,
 		Int8Array,
+		Uint8ClampedArray,
 		Uint16Array,
 		Int16Array,
 		Uint32Array,
 		Int32Array,
 		Float32Array,
 		Float64Array,
+		BigInt64Array,
+		BigUint64Array,
 		ArrayBuffer,
 		DataView,
+		AggregateError,
+		Intl,
 		URL,
 		URLSearchParams,
 		Headers,
@@ -1014,10 +2355,31 @@ export function createRealmBackend(
 		decodeURI,
 		encodeURIComponent,
 		decodeURIComponent,
+		escape,
+		unescape,
 		NaN,
 		Infinity,
 		undefined,
 	};
+	for (const optGlobal of [
+		'SharedArrayBuffer',
+		'Atomics',
+		'WeakRef',
+		'FinalizationRegistry',
+		'WebAssembly',
+		'DOMException',
+		'queueMicrotask',
+		'structuredClone',
+		'atob',
+		'btoa',
+	]) {
+		const val = (globalThis as Record<string, unknown>)[optGlobal];
+		if (val !== undefined) {
+			intrinsics[optGlobal] = val;
+		}
+	}
+	const resolveCompartmentThis = (v: unknown): unknown =>
+		v === globalThis ? compartmentGlobal : v;
 
 	const compartmentGlobal: Record<string, unknown> = new Proxy(backing, {
 		has(target, prop) {
@@ -1066,12 +2428,21 @@ export function createRealmBackend(
 			return true;
 		},
 		get(target, prop) {
+			if (prop === '__stomp_lex__') {
+				return lexicalEnv;
+			}
+			if (prop === '__stomp_this__') {
+				return resolveCompartmentThis;
+			}
 			if (prop === 'eval' && enteringCompartment) {
 				enteringCompartment = false;
 				return eval;
 			}
 			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
 				return compartmentGlobal;
+			}
+			if (typeof prop === 'string' && prop in lexicalEnv) {
+				return lexicalEnv[prop];
 			}
 			if (prop in target) {
 				return Reflect.get(target, prop, target);
@@ -1085,6 +2456,10 @@ export function createRealmBackend(
 			return undefined;
 		},
 		set(target, prop, value) {
+			if (typeof prop === 'string' && prop in lexicalEnv) {
+				lexicalEnv[prop] = value;
+				return true;
+			}
 			return Reflect.set(target, prop, value, target);
 		},
 		deleteProperty(target, prop) {
@@ -1109,23 +2484,39 @@ export function createRealmBackend(
 				PRELOWERED_COMPARTMENT_FNS.add(fn);
 				return fn;
 			}
-			return new Function(
-				'__scope__',
-				`with (__scope__) { return eval(${JSON.stringify(`'use strict';\n${code}`)}); }`,
-			);
+			const strict = !allowSloppyScripts;
+			const transformed = transformClassicCompartmentScript(code, !strict);
+			const runner = buildCompartmentRunner(transformed, strict);
+			if (strict) {
+				COMPARTMENT_FALLBACK_META.set(runner, { rawCode: code });
+			}
+			return runner;
 		},
 		runCompiled(compiled: unknown): unknown {
-			const scope = PRELOWERED_COMPARTMENT_FNS.has(compiled as object)
-				? compartmentGlobal
-				: withScopeProxy;
-			return runWithSanitizer(() => {
-				enteringCompartment = true;
-				try {
-					return (compiled as (s: Record<string, unknown>) => unknown)(scope);
-				} finally {
-					enteringCompartment = false;
+			if (PRELOWERED_COMPARTMENT_FNS.has(compiled as object)) {
+				return runWithSanitizer(() =>
+					(compiled as (s: Record<string, unknown>) => unknown).call(
+						compartmentGlobal,
+						compartmentGlobal,
+					),
+				);
+			}
+			const fn = compiled as (s: Record<string, unknown>) => unknown;
+			const meta = COMPARTMENT_FALLBACK_META.get(compiled as object);
+			const activeFn = meta?.sloppyRunner ?? fn;
+			try {
+				return runCompartmentRunner(activeFn);
+			} catch (err) {
+				if (meta && !meta.sloppyRunner && isStrictOnlySyntaxError(err)) {
+					const sloppyFn = buildCompartmentRunner(
+						transformClassicCompartmentScript(meta.rawCode, true),
+						false,
+					);
+					meta.sloppyRunner = sloppyFn;
+					return runCompartmentRunner(sloppyFn);
 				}
-			});
+				throw err;
+			}
 		},
 		evalRaw(code: string, filename?: string, prelowered?: boolean): unknown {
 			if (prelowered) {
@@ -1162,22 +2553,24 @@ export function createRealmBackend(
 				consoleHook,
 				onLocalStorageChange,
 			);
-			const installer = new Function(
+			const installerFactory = new Function(
 				'__scope__',
-				'__bridge__',
-				`with (__scope__) { return (${REALM_ENV_INSTALLER_SOURCE})(__bridge__); }`,
+				`with (__scope__) { return ${REALM_ENV_INSTALLER_SOURCE}; }`,
 			) as (
 				scope: Record<string, unknown>,
-				b: Record<string, unknown>,
-			) => StorageEventDispatcher;
-			return installer(withScopeProxy, bridge);
+			) => (b: Record<string, unknown>) => StorageEventDispatcher;
+			return installerFactory(withScopeProxy)(bridge);
 		},
 		freezeIntrinsics() {
 			// Avoid freezing shared host intrinsics in compartment mode.
 		},
 		dispose() {
+			getCompartmentStackSanitizers().delete(compartmentGlobal);
 			for (const key of Object.keys(backing)) {
 				delete backing[key];
+			}
+			for (const key of Object.keys(lexicalEnv)) {
+				delete lexicalEnv[key];
 			}
 		},
 	};
@@ -1314,7 +2707,11 @@ export class StompRealm {
 		this.#evalFilename = `${this.id}:eval.js`;
 		this.#registeredOrigin = this.environment.origin;
 
-		this.#backend = createRealmBackend(options.isolationMode ?? 'auto');
+		this.#backend = createRealmBackend(
+			options.isolationMode ?? 'auto',
+			undefined,
+			options.allowSloppyScripts === true,
+		);
 		this.#compileRaw = this.#backend.compileRaw;
 		this.#runCompiled = this.#backend.runCompiled;
 

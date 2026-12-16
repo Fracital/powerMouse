@@ -1,6 +1,7 @@
 // Spec-faithful virtual HTML and SVG element subclasses extending VirtualElement.
 // Zero side effects on import; all per-document state uses WeakMaps for strict isolation.
 
+import { VirtualCSSRule, VirtualCSSStyleSheet } from './mdnCssomObservers';
 import {
 	parseHTMLFragment,
 	scheduleSlotChangeEvent,
@@ -770,8 +771,111 @@ export interface VirtualStyleSheet {
 	readonly ownerNode: VirtualElement;
 	readonly title: string | null;
 	readonly media: string;
-	readonly cssRules: readonly string[];
+	readonly cssRules: readonly VirtualCSSRule[];
+	readonly rules: readonly VirtualCSSRule[];
+	readonly ownerRule: VirtualCSSRule | null;
 	disabled: boolean;
+	insertRule(rule: string, index?: number): number;
+	deleteRule(index: number): void;
+	addRule(selector?: string, style?: string, index?: number): number;
+	removeRule(index?: number): void;
+	replaceSync(text: string): void;
+	replace(text: string): Promise<VirtualStyleSheet>;
+}
+
+function createElementStyleSheet(
+	owner: VirtualHTMLLinkElement | VirtualHTMLStyleElement,
+	syncToTextContent: boolean,
+): VirtualStyleSheet {
+	const cssSheet = new VirtualCSSStyleSheet({
+		href: owner instanceof VirtualHTMLLinkElement ? owner.href : null,
+		title: owner.title || null,
+		media: owner.media,
+		disabled: owner.disabled,
+	});
+	let syncedText: string | null = null;
+	const syncFromElement = (): void => {
+		if (!syncToTextContent) return;
+		const cur = owner.textContent ?? '';
+		if (cur !== syncedText) {
+			cssSheet.replaceSync(cur);
+			syncedText = cur;
+		}
+	};
+	const syncToElement = (): void => {
+		if (!syncToTextContent) return;
+		const next = cssSheet.cssRules.map((r) => r.cssText).join('\n');
+		syncedText = next;
+		owner.textContent = next;
+	};
+	const sheet: VirtualStyleSheet = {
+		type: 'text/css',
+		get href(): string | null {
+			return owner instanceof VirtualHTMLLinkElement ? owner.href : null;
+		},
+		ownerNode: owner,
+		get title(): string | null {
+			return owner.title || null;
+		},
+		get media(): string {
+			return owner.media;
+		},
+		get disabled(): boolean {
+			return owner.disabled;
+		},
+		set disabled(value: boolean) {
+			const flag = Boolean(value);
+			cssSheet.disabled = flag;
+			if (owner.disabled !== flag) {
+				owner.disabled = flag;
+			}
+		},
+		ownerRule: null,
+		get cssRules(): readonly VirtualCSSRule[] {
+			syncFromElement();
+			return cssSheet.cssRules;
+		},
+		get rules(): readonly VirtualCSSRule[] {
+			syncFromElement();
+			return cssSheet.rules;
+		},
+		insertRule(rule: string, index = 0): number {
+			syncFromElement();
+			const insertedAt = cssSheet.insertRule(rule, index);
+			syncToElement();
+			return insertedAt;
+		},
+		deleteRule(index: number): void {
+			syncFromElement();
+			cssSheet.deleteRule(index);
+			syncToElement();
+		},
+		addRule(selector = '', style = '', index?: number): number {
+			syncFromElement();
+			const ret = cssSheet.addRule(selector, style, index);
+			syncToElement();
+			return ret;
+		},
+		removeRule(index = 0): void {
+			syncFromElement();
+			cssSheet.removeRule(index);
+			syncToElement();
+		},
+		replaceSync(text: string): void {
+			cssSheet.replaceSync(text);
+			syncToElement();
+		},
+		replace(text: string): Promise<VirtualStyleSheet> {
+			try {
+				cssSheet.replaceSync(text);
+				syncToElement();
+				return Promise.resolve(sheet);
+			} catch (err) {
+				return Promise.reject(err);
+			}
+		},
+	};
+	return sheet;
 }
 
 const NATURALLY_FOCUSABLE_TAGS = new Set([
@@ -1037,7 +1141,7 @@ export class VirtualHTMLElement extends VirtualElement {
 
 	override cloneNode(deep = false): VirtualElement {
 		const clone = createHtmlElementForTag(this.ownerDocument!, this.localName);
-		for (const [k, v] of this.attributes) {
+		for (const [k, v] of this._attrMap) {
 			clone.setAttribute(k, v);
 		}
 		if (deep) {
@@ -2632,15 +2736,7 @@ export class VirtualHTMLLinkElement extends VirtualHTMLElement {
 			return null;
 		}
 		if (!this._sheet) {
-			this._sheet = {
-				type: 'text/css',
-				href: this.href,
-				ownerNode: this,
-				title: this.title || null,
-				media: this.media,
-				cssRules: [],
-				disabled: this.disabled,
-			};
+			this._sheet = createElementStyleSheet(this, false);
 		}
 		return this._sheet;
 	}
@@ -2671,15 +2767,7 @@ export class VirtualHTMLStyleElement extends VirtualHTMLElement {
 
 	get sheet(): VirtualStyleSheet | null {
 		if (!this._sheet) {
-			this._sheet = {
-				type: 'text/css',
-				href: null,
-				ownerNode: this,
-				title: this.title || null,
-				media: this.media,
-				cssRules: [],
-				disabled: this._disabled,
-			};
+			this._sheet = createElementStyleSheet(this, true);
 		}
 		return this._sheet;
 	}
@@ -2710,7 +2798,7 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 			this.ownerDocument!,
 			this.localName,
 		) as VirtualHTMLTemplateElement;
-		for (const [k, v] of this.attributes) {
+		for (const [k, v] of this._attrMap) {
 			clone.setAttribute(k, v);
 		}
 		if (deep) {
@@ -4290,7 +4378,7 @@ export class VirtualSVGElement extends VirtualElement {
 
 	override cloneNode(deep = false): VirtualElement {
 		const clone = createHtmlElementForTag(this.ownerDocument!, this.localName);
-		for (const [k, v] of this.attributes) {
+		for (const [k, v] of this._attrMap) {
 			clone.setAttribute(k, v);
 		}
 		if (deep) {

@@ -149,10 +149,15 @@ export class WebRequests {
 		if (changed) this.#changed();
 	}
 
-	#bus(name: string): BroadcastChannel {
+	#bus(name: string): BroadcastChannel | null {
 		let bus = this.#buses.get(name);
 		if (!bus) {
-			bus = new BroadcastChannel(name);
+			if (typeof BroadcastChannel === 'undefined') return null;
+			try {
+				bus = new BroadcastChannel(name);
+			} catch {
+				return null;
+			}
 			bus.onmessage = (event) => {
 				const data = event.data as {
 					t?: string;
@@ -220,6 +225,7 @@ export class WebRequests {
 			const bus = this.#bus(
 				`${EXTENSION_BUS_PREFIX}${channel}|${registration.extensionId}`,
 			);
+			if (!bus) continue;
 			if (!blocking) {
 				bus.postMessage(message);
 				continue;

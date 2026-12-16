@@ -8,12 +8,18 @@ import {
 	createShadowFrame,
 	decodeWireFrame,
 	encodeWireFrame,
+	isWireFrame,
+	LayoutGeometryCache,
+	MUTATION_OP,
 	SYNC_LAYOUT_BUFFER_BYTES,
 	SYNC_LAYOUT_HEADER_BYTES,
 	SYNC_LAYOUT_IDX_LEN,
 	SYNC_LAYOUT_IDX_STATE,
 	SYNC_LAYOUT_STATE,
+	VdomWorkerRuntime,
+	ViewportHost,
 	WIRE_OP,
+	WorkerPool,
 } from '../../dist/vdom.mjs';
 
 function createMediaCanvasHostDocument(options = {}) {
@@ -22,6 +28,7 @@ function createMediaCanvasHostDocument(options = {}) {
 	const createElementNSCalls = [];
 	const mediaElements = [];
 	const canvasElements = [];
+	const listenerCalls = [];
 	const getLayout =
 		typeof options.getLayout === 'function' ? options.getLayout : null;
 
@@ -190,6 +197,7 @@ function createMediaCanvasHostDocument(options = {}) {
 				return sr;
 			},
 			addEventListener(type, fn, opts) {
+				listenerCalls.push({ node, type, opts });
 				const capture =
 					typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
 				const key = `${type}:${capture ? 'c' : 'b'}`;
@@ -205,7 +213,7 @@ function createMediaCanvasHostDocument(options = {}) {
 				const idx = arr.indexOf(fn);
 				if (idx !== -1) arr.splice(idx, 1);
 			},
-			_dispatch(type, event = {}) {
+			_dispatch(type, event = {}, capture = false) {
 				const ev = {
 					type,
 					bubbles: false,
@@ -214,7 +222,8 @@ function createMediaCanvasHostDocument(options = {}) {
 					stopPropagation() {},
 					...event,
 				};
-				for (const fn of listeners.get(`${type}:b`) ?? []) {
+				const key = `${type}:${capture ? 'c' : 'b'}`;
+				for (const fn of listeners.get(key) ?? []) {
 					fn(ev);
 				}
 			},
@@ -369,6 +378,7 @@ function createMediaCanvasHostDocument(options = {}) {
 		createElementNSCalls,
 		mediaElements,
 		canvasElements,
+		listenerCalls,
 		createElement(tag) {
 			createdTags.push(String(tag).toLowerCase());
 			const node = makeNode(1, tag, 'http://www.w3.org/1999/xhtml');
@@ -1219,6 +1229,501 @@ describe('VDOM Media, MSE, Canvas, SVG, and Sync Layout Bridge', () => {
 		} finally {
 			frame.dispose();
 			await workerShim.restore();
+		}
+	});
+
+	test('6. Subresource blob resolution avoids 404/about:invalid, sets passive wheel listeners, flattens 60-script execution, and suppresses chrome errors on guest exceptions', async () => {
+		const hostDoc = createMediaCanvasHostDocument();
+		const container = hostDoc.createElement('div');
+		const fetchedBinary = [];
+		const fatalErrors = [];
+
+		const origBlob = globalThis.Blob;
+		const origURL = globalThis.URL;
+		let nextBlobIdx = 0;
+		const blobUrls = new Map();
+		const mockedCreateObjectURL = (blob) => {
+			const url = `blob:https://test.local/${++nextBlobIdx}`;
+			blobUrls.set(url, blob);
+			return url;
+		};
+		const origCreateObjectURL = origURL.createObjectURL;
+		const origRevokeObjectURL = origURL.revokeObjectURL;
+		origURL.createObjectURL = mockedCreateObjectURL;
+		origURL.revokeObjectURL = (u) => {
+			blobUrls.delete(u);
+		};
+
+		const frame = createShadowFrame(container, {
+			tabId: 'subresource-blob-test',
+			url: 'https://fracit.al/',
+			hostDocument: hostDoc,
+			inProcess: true,
+			fetchResource: async (url) => {
+				if (url.endsWith('.js')) {
+					return 'globalThis.__extCount = (globalThis.__extCount || 0) + 1;';
+				}
+				return '';
+			},
+			fetchBinaryResource: async (url) => {
+				fetchedBinary.push(url);
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: { 'content-type': 'image/svg+xml' },
+					body: new Uint8Array([60, 115, 118, 103, 47, 62]),
+				};
+			},
+			onError: (err) => fatalErrors.push(err),
+		});
+
+		try {
+			// Verify wheel listener attached to shadowRoot has { passive: true }.
+			const wheelListener = hostDoc.listenerCalls.find(
+				(c) => c.node === container._closedShadow && c.type === 'wheel',
+			);
+			assert.ok(wheelListener, 'expected wheel listener on closed ShadowRoot');
+			assert.equal(wheelListener.opts?.passive, true);
+
+			// Build 60 external + throwing scripts to test iterative loader & non-fatal error suppression.
+			const scriptsHtml = Array.from(
+				{ length: 60 },
+				(_, idx) => `<script src="/s/${idx}.js"></script>`,
+			).join('');
+
+			frame.loadHTML(
+				`<!doctype html><html><head><style>.bg{background-image:url('/bg.svg')}</style></head><body>` +
+					`<img id="logo" src="/icon.svg">` +
+					`<a id="jslink" href="javascript:void(0)">click</a>` +
+					`<script>undefinedSymbol.deviceType;</script>` +
+					scriptsHtml +
+					`</body></html>`,
+				'https://fracit.al/',
+			);
+
+			await flushAsyncTicks(12);
+
+			// /icon.svg and /bg.svg fetched via fetchBinaryResource -> blob: URLs, zero raw /icon.svg or about:invalid.
+			assert.ok(fetchedBinary.includes('https://fracit.al/icon.svg'));
+			assert.ok(fetchedBinary.includes('https://fracit.al/bg.svg'));
+
+			const hostLogo = findHostElementById(container._closedShadow, 'logo');
+			assert.ok(hostLogo);
+			assert.ok(
+				String(hostLogo.getAttribute('src') || '').startsWith(
+					'blob:https://test.local/',
+				),
+				`expected blob: src on host <img>, got: ${hostLogo.getAttribute('src')}`,
+			);
+			assert.equal(hostLogo.getAttribute('src')?.includes('/icon.svg'), false);
+
+			const hostLink = findHostElementById(container._closedShadow, 'jslink');
+			assert.ok(hostLink);
+			assert.notEqual(hostLink.getAttribute('href'), 'about:invalid');
+
+			const extCount = await frame.eval('globalThis.__extCount');
+			assert.equal(extCount, 60);
+
+			// Guest runtime TypeError must NOT surface to onError (WIRE_OP.ERROR).
+			assert.equal(
+				fatalErrors.length,
+				0,
+				`expected 0 host chrome fatal errors on guest script exception, saw: ${fatalErrors.map((e) => e.message).join('; ')}`,
+			);
+		} finally {
+			origURL.createObjectURL = origCreateObjectURL;
+			origURL.revokeObjectURL = origRevokeObjectURL;
+			void origBlob;
+			frame.dispose();
+		}
+	});
+
+	test('7. ViewportHost REMOVE cleans up subtrees/maps, avoids O(N) layout thrashing, and coalesces mousemove/pointermove deltas', async () => {
+		const rectCallsByTag = new Map();
+		const hostDoc = createMediaCanvasHostDocument();
+		const origCreateEl = hostDoc.createElement.bind(hostDoc);
+		hostDoc.createElement = (tag) => {
+			const el = origCreateEl(tag);
+			const origRect = el.getBoundingClientRect;
+			el.getBoundingClientRect = () => {
+				const k = el.getAttribute('id') || String(tag).toLowerCase();
+				rectCallsByTag.set(k, (rectCallsByTag.get(k) ?? 0) + 1);
+				return origRect();
+			};
+			if (String(tag).toLowerCase() === 'canvas') {
+				el.transferControlToOffscreen = () => ({
+					width: 300,
+					height: 150,
+					getContext: () => null,
+				});
+			}
+			return el;
+		};
+
+		const scheduledFrames = new Map();
+		let nextFrameId = 1;
+		const forwardedEvents = [];
+		const layoutSyncBatches = [];
+		const geomCache = new LayoutGeometryCache({
+			maxNodes: 64,
+			useSharedArrayBuffer: false,
+		});
+		const container = hostDoc.createElement('div');
+		const host = new ViewportHost(container, {
+			instanceId: 'vp-cleanup-perf',
+			baseUrl: 'https://perf.example/',
+			hostDocument: hostDoc,
+			geometryCache: geomCache,
+			loadAssetBlobUrl: async () => 'blob:https://perf.example/asset-1',
+			onCanvasTransfer: () => {},
+			onEvent: (ev) => forwardedEvents.push(ev),
+			onLayoutSync: (entries) => layoutSyncBatches.push(entries),
+			scheduleFrame: (cb) => {
+				const id = nextFrameId++;
+				scheduledFrames.set(id, cb);
+				return id;
+			},
+			cancelFrame: (id) => scheduledFrames.delete(id),
+		});
+
+		try {
+			// Build static siblings + a rich subtree containing html-role, inert, svg, video, img, and canvas.
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'id', value: 'static-a' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'div' },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 2, name: 'id', value: 'static-b' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 2 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'div' },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 3, name: 'id', value: 'subtree' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 3 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 4, tagName: 'body' },
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 4 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 5, tagName: 'script' },
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 5 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 6, tagName: 'svg' },
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 6 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 7, tagName: 'video' },
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 7 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 8, tagName: 'canvas' },
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 8 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 9, tagName: 'img' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 9,
+					name: 'src',
+					value: 'https://perf.example/slow.png',
+				},
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 9 },
+				{ op: MUTATION_OP.CREATE_TEXT, nodeId: 10, text: 'hello' },
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 10 },
+			]);
+			host.flush();
+			assert.equal(host.mountedNodeCount, 11);
+
+			// Verify subsequent mutation on static-a ONLY measures static-a, NOT static-b or subtree nodes (no O(N) sweep).
+			rectCallsByTag.clear();
+			host.enqueue([
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 1,
+					name: 'data-tick',
+					value: '2',
+				},
+			]);
+			host.flush();
+			assert.equal(rectCallsByTag.get('static-a'), 1);
+			assert.equal(rectCallsByTag.get('static-b') ?? 0, 0);
+			assert.equal(rectCallsByTag.get('subtree') ?? 0, 0);
+
+			// Verify mousemove & pointermove coalesce per animation frame with summed movementX/movementY.
+			const shadowRoot = container._closedShadow;
+			const staticAEl = findHostElementById(shadowRoot, 'static-a');
+			staticAEl.setAttribute('data-stomp-nid', '1');
+			// Force findNodeId via nodeIds WeakMap already populated on CREATE_EL:
+			for (const delta of [
+				[4, -2],
+				[7, 5],
+				[-1, 3],
+			]) {
+				shadowRoot._dispatch(
+					'mousemove',
+					{
+						target: staticAEl,
+						clientX: 100,
+						clientY: 200,
+						movementX: delta[0],
+						movementY: delta[1],
+					},
+					true,
+				);
+				shadowRoot._dispatch(
+					'pointermove',
+					{
+						target: staticAEl,
+						clientX: 100,
+						clientY: 200,
+						movementX: delta[0],
+						movementY: delta[1],
+					},
+					true,
+				);
+			}
+			assert.equal(forwardedEvents.length, 0);
+			assert.ok(scheduledFrames.size >= 1);
+			for (const cb of Array.from(scheduledFrames.values())) {
+				scheduledFrames.clear();
+				cb();
+			}
+			assert.equal(forwardedEvents.length, 2);
+			const mm = forwardedEvents.find((e) => e.type === 'mousemove');
+			const pm = forwardedEvents.find((e) => e.type === 'pointermove');
+			assert.equal(mm.movementX, 10);
+			assert.equal(mm.movementY, 6);
+			assert.equal(pm.movementX, 10);
+			assert.equal(pm.movementY, 6);
+
+			// Verify MUTATION_OP.REMOVE cleans up subtree nodes and internal tracking maps/sets.
+			const hostVideo = hostDoc.mediaElements[0];
+			assert.ok(hostVideo);
+			assert.ok((hostVideo._listeners.get('play:b') ?? []).length > 0);
+
+			host.enqueue([{ op: MUTATION_OP.REMOVE, parentId: 0, childId: 3 }]);
+			host.flush();
+
+			// Nodes 0, 1, 2 remain; subtree 3..10 (8 nodes) completely removed.
+			assert.equal(host.mountedNodeCount, 3);
+			assert.equal((hostVideo._listeners.get('play:b') ?? []).length, 0);
+
+			// Re-verify internal maps/sets cleared by checking via private fields / behavioral effects.
+			assert.equal(host.nodes.has(3), false);
+			assert.equal(host.nodes.has(7), false);
+			assert.equal(host.nodes.has(10), false);
+			assert.equal(host.nodeArray[3], undefined);
+			assert.equal(host.nodeArray[9], undefined);
+			assert.equal(host.attrResolveGen.has('9:src'), false);
+			assert.equal(host.rootRoles.has(4), false);
+			assert.equal(host.inertNodeIds.has(5), false);
+			assert.equal(host.svgNodeIds.has(6), false);
+			assert.equal(host.mediaNodeIds.has(7), false);
+			assert.equal(host.boundMediaNodes.has(7), false);
+			assert.equal(host.transferredCanvases.has(8), false);
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('8. Zero-copy transferable ArrayBuffer frames on WS_CMD / WS_EVENT and ShadowFrame navigation blob cleanup', async () => {
+		// 8a. VdomWorkerRuntime WS_CMD transfers exact ArrayBuffer zero-copy, and WS_EVENT accepts ArrayBuffer zero-copy.
+		const posted = [];
+		const rt = new VdomWorkerRuntime((msg, transfer) =>
+			posted.push({ msg, transfer }),
+		);
+		rt.handleMessage(
+			encodeWireFrame(WIRE_OP.INIT, {
+				tabId: 'ws-zero-copy',
+				url: 'https://krunk.io/',
+			}),
+		);
+		rt.handleMessage(
+			encodeWireFrame(WIRE_OP.LOAD_HTML, {
+				html: '<html><body></body></html>',
+				url: 'https://krunk.io/',
+			}),
+		);
+
+		await rt.handleMessage(
+			encodeWireFrame(
+				WIRE_OP.EVAL,
+				{
+					id: 1,
+					code: `
+						window.__wsRecv = [];
+						window.__ws = new WebSocket('wss://krunk.io/ws');
+						window.__ws.binaryType = 'arraybuffer';
+						window.__ws.onmessage = (e) => {
+							window.__wsRecv.push(Array.from(new Uint8Array(e.data)));
+						};
+						window.__ws._wsId;
+					`,
+				},
+				{ seq: 1 },
+			),
+		);
+		const evalRes = posted
+			.filter((p) => isWireFrame(p.msg))
+			.map((p) => decodeWireFrame(p.msg))
+			.find((f) => f.opcode === WIRE_OP.EVAL_RESULT);
+		const wsId = evalRes.payload.value;
+
+		// Deliver open + zero-copy binary WS_EVENT with ArrayBuffer directly.
+		rt.handleMessage({
+			opcode: WIRE_OP.WS_EVENT,
+			type: 'open',
+			wsId,
+			protocol: '',
+			extensions: '',
+		});
+		const inboundBuf = new Uint8Array([9, 8, 7, 6]).buffer;
+		rt.handleMessage({
+			opcode: WIRE_OP.WS_EVENT,
+			type: 'message',
+			wsId,
+			data: inboundBuf,
+		});
+
+		posted.length = 0;
+		rt.handleMessage(
+			encodeWireFrame(
+				WIRE_OP.EVAL,
+				{
+					id: 2,
+					code: `
+						const u8 = new Uint8Array([11, 22, 33, 44]);
+						window.__ws.send(u8);
+						JSON.stringify(window.__wsRecv);
+					`,
+				},
+				{ seq: 2 },
+			),
+		);
+
+		const wsCmdItem = posted.find(
+			(p) =>
+				p.msg && typeof p.msg === 'object' && p.msg.opcode === WIRE_OP.WS_CMD,
+		);
+		assert.ok(wsCmdItem, 'expected transferable WS_CMD packet');
+		assert.equal(wsCmdItem.msg.op, 'ws_send');
+		assert.ok(wsCmdItem.msg.data instanceof ArrayBuffer);
+		assert.deepEqual(
+			Array.from(new Uint8Array(wsCmdItem.msg.data)),
+			[11, 22, 33, 44],
+		);
+		assert.deepEqual(wsCmdItem.transfer, [wsCmdItem.msg.data]);
+
+		const recvRes = posted
+			.filter((p) => isWireFrame(p.msg))
+			.map((p) => decodeWireFrame(p.msg))
+			.find((f) => f.opcode === WIRE_OP.EVAL_RESULT);
+		assert.deepEqual(JSON.parse(recvRes.payload.value), [[9, 8, 7, 6]]);
+		rt.dispose();
+
+		// 8b. ShadowFrame Worker-mode WS_EVENT transfers ArrayBuffer zero-copy, and navigation revokes activeBlobUrls.
+		const hostDoc = createMediaCanvasHostDocument();
+		const origURL = globalThis.URL;
+		const origCreateObjectURL = origURL.createObjectURL;
+		const origRevokeObjectURL = origURL.revokeObjectURL;
+		let blobSeq = 0;
+		const liveBlobs = new Set();
+		const revokedBlobs = [];
+		origURL.createObjectURL = () => {
+			const u = `blob:https://krunk.io/b-${++blobSeq}`;
+			liveBlobs.add(u);
+			return u;
+		};
+		origURL.revokeObjectURL = (u) => {
+			liveBlobs.delete(u);
+			revokedBlobs.push(u);
+		};
+
+		const postedToWorker = [];
+		const workerListeners = [];
+		const mockWorker = {
+			addEventListener(type, fn) {
+				if (type === 'message') workerListeners.push(fn);
+			},
+			removeEventListener() {},
+			postMessage(msg, transfer) {
+				postedToWorker.push({ msg, transfer });
+			},
+			terminate() {},
+		};
+		const prevWorker = globalThis.Worker;
+		globalThis.Worker = function MockWorker() {
+			return mockWorker;
+		};
+		const pool = new WorkerPool({ workerFactory: () => mockWorker });
+		let wsOnMessage = null;
+		const frame = createShadowFrame(hostDoc.createElement('div'), {
+			tabId: 'nav-blob-ws',
+			url: 'https://krunk.io/page1',
+			hostDocument: hostDoc,
+			pool,
+			workerUrl: 'https://krunk.io/vdomWorker.js',
+			fetchHtml: async (u) =>
+				`<html><body><img src="${u}/img.png"></body></html>`,
+			fetchBinaryResource: async (u) => ({
+				status: 200,
+				statusText: 'OK',
+				url: u,
+				headers: { 'content-type': 'image/png' },
+				body: new Uint8Array([1, 2, 3]),
+			}),
+			connectWebSocket: (_url, _protos, _hdrs, onopen, onmessage) => {
+				wsOnMessage = onmessage;
+				onopen('', '');
+				return [() => {}, () => {}];
+			},
+		});
+
+		try {
+			// Simulate worker READY + WS_CMD ws_open + inbound binary ArrayBuffer WS_EVENT.
+			const readyBuf = encodeWireFrame(WIRE_OP.READY, { tabId: 'nav-blob-ws' });
+			for (const fn of workerListeners) fn({ data: readyBuf, ports: [] });
+
+			const inboundAb = new Uint8Array([77, 88, 99]).buffer;
+			for (const fn of workerListeners) {
+				fn({
+					data: {
+						opcode: WIRE_OP.WS_CMD,
+						tabId: 'nav-blob-ws',
+						op: 'ws_open',
+						wsId: 42,
+						url: 'wss://krunk.io/sock',
+					},
+					ports: [],
+				});
+			}
+			postedToWorker.length = 0;
+			wsOnMessage(inboundAb);
+
+			const wsEventPost = postedToWorker.find(
+				(p) =>
+					p.msg &&
+					typeof p.msg === 'object' &&
+					p.msg.opcode === WIRE_OP.WS_EVENT &&
+					p.msg.type === 'message',
+			);
+			assert.ok(wsEventPost, 'expected zero-copy WS_EVENT transfer to worker');
+			assert.equal(wsEventPost.msg.data, inboundAb);
+			assert.deepEqual(wsEventPost.transfer, [inboundAb]);
+
+			// Trigger blob load on page1, then navigate to page2 and verify page1 blob was revoked & cleared.
+			frame.viewport.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 50, tagName: 'img' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 50,
+					name: 'src',
+					value: 'https://krunk.io/hero.png',
+				},
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 50 },
+			]);
+			frame.viewport.flush();
+			await flushAsyncTicks(3);
+			assert.equal(liveBlobs.size, 1);
+
+			await frame.navigate('https://other.example/page2');
+			assert.equal(liveBlobs.size, 0);
+			assert.equal(revokedBlobs.length, 1);
+		} finally {
+			frame.dispose();
+			pool.dispose();
+			globalThis.Worker = prevWorker;
+			origURL.createObjectURL = origCreateObjectURL;
+			origURL.revokeObjectURL = origRevokeObjectURL;
 		}
 	});
 });

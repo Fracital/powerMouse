@@ -816,6 +816,13 @@ export class VirtualMutationObserver {
 				this.scheduled = false;
 				if (this.queue.length === 0) return;
 				const records = this.takeRecords();
+				const firstTarget = records[0]?.target as
+					(VirtualNode & { isDisposed?: boolean }) | undefined;
+				const doc =
+					firstTarget instanceof VirtualDocument
+						? firstTarget
+						: firstTarget?._ownerDocument;
+				if (doc?.isDisposed) return;
 				this.callback(records, this);
 			});
 		}
@@ -990,6 +997,9 @@ function notifyObservers(
 	target: VirtualNode,
 	record: VirtualMutationRecord,
 ): void {
+	const owningDoc =
+		target instanceof VirtualDocument ? target : target._ownerDocument;
+	if (owningDoc?.isDisposed) return;
 	let current: VirtualNode | null = target;
 	let isSubtree = false;
 	const notified = new Set<VirtualMutationObserver>();
@@ -1018,8 +1028,14 @@ function notifyObservers(
 				}
 
 				notified.add(reg.observer);
+				const exposedTarget =
+					record.target instanceof VirtualDocument &&
+					record.target._exposedDocument
+						? (record.target._exposedDocument as VirtualNode)
+						: record.target;
 				const delivered: VirtualMutationRecord = {
 					...record,
+					target: exposedTarget,
 					oldValue:
 						(record.type === 'attributes' && reg.options.attributeOldValue) ||
 						(record.type === 'characterData' &&
@@ -2942,6 +2958,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this._dataset;
 	}
 
+	get _attrMap(): ReadonlyMap<string, string> {
+		return this.attrs;
+	}
+
 	get attributes(): ReadonlyMap<string, string> {
 		return this.attrs;
 	}
@@ -3843,7 +3863,7 @@ export class VirtualDocument extends VirtualNode {
 		}
 		if (node instanceof VirtualElement) {
 			const clone = this.createElement(node.localName);
-			for (const [k, v] of node.attributes) {
+			for (const [k, v] of node._attrMap) {
 				clone.setAttribute(k, v);
 			}
 			if (deep) {
@@ -4102,6 +4122,13 @@ export class VirtualDocument extends VirtualNode {
 		this._onExitPointerLock = null;
 		this._onRequestFullscreen = null;
 		this._onExitFullscreen = null;
+		this._clearListeners();
+		if (this._observers) {
+			for (const reg of this._observers.slice()) {
+				reg.observer.disconnect();
+			}
+			this._observers = null;
+		}
 		for (const node of this.nodesById.values()) {
 			node._clearListeners();
 			if (node._observers) {
@@ -4510,7 +4537,7 @@ export function serializeNode(node: VirtualNode): string {
 	}
 	if (node instanceof VirtualElement) {
 		let out = `<${node.localName}`;
-		for (const [k, v] of node.attributes) {
+		for (const [k, v] of node._attrMap) {
 			out += ` ${k}="${escapeAttr(v)}"`;
 		}
 		out += '>';

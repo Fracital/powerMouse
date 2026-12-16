@@ -4,6 +4,8 @@
 // answering Function.prototype.toString() and stack remapping synchronously via
 // the service worker's fsrc/ route when a page actually inspects a function.
 
+import { storeName } from '../profile';
+
 /** External scripts at or above this byte size omit the inline source holder. */
 export const LAZY_SOURCE_MIN_BYTES = 64 * 1024;
 
@@ -62,7 +64,7 @@ export function storeScriptSource(key: string, source: Blob): void {
 	}
 	if (typeof caches === 'undefined') return;
 	void caches
-		.open(CACHE_NAME)
+		.open(storeName(CACHE_NAME))
 		.then(async (cache) => {
 			await cache.put(cacheURL(key), sourceResponse(source));
 			const keys = await cache.keys();
@@ -103,7 +105,7 @@ export async function matchScriptSourceSlice(
 		text = entry.text;
 	} else if (typeof caches !== 'undefined') {
 		try {
-			const cache = await caches.open(CACHE_NAME);
+			const cache = await caches.open(storeName(CACHE_NAME));
 			const hit = await cache.match(cacheURL(key));
 			if (hit) text = await hit.text();
 		} catch {
@@ -130,7 +132,7 @@ export async function matchScriptSource(key: string): Promise<Response> {
 	}
 	if (typeof caches !== 'undefined') {
 		try {
-			const cache = await caches.open(CACHE_NAME);
+			const cache = await caches.open(storeName(CACHE_NAME));
 			const hit = await cache.match(cacheURL(key));
 			if (hit) return hit;
 		} catch {

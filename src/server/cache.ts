@@ -549,13 +549,17 @@ function shortBody(headers: Headers): boolean {
 }
 
 export class HttpCache {
-	private cache?: Promise<Cache>;
-	private open(): Promise<Cache> {
-		return (this.cache ??= caches.open(storeName(STORE)));
+	private cache?: Promise<Cache | null>;
+	private open(): Promise<Cache | null> {
+		if (typeof caches === 'undefined') return Promise.resolve(null);
+		return (this.cache ??= caches.open(storeName(STORE)).catch(() => {
+			this.cache = undefined;
+			return null;
+		}));
 	}
 	/** open the store before a request asks it (createServer warmStores) */
 	warm(): Promise<unknown> {
-		return this.open();
+		return this.open().catch(() => null);
 	}
 	/** the request headers an entry was stored for, the ones its Vary names (`*`: what no request has) */
 	static varyKey(vary: string | null, headers: Headers): string {
@@ -593,7 +597,8 @@ export class HttpCache {
 		await this.settled(url);
 		if (listing.entries !== null && !listing.entries.has(url)) return null;
 		const cache = await this.open();
-		const stored = await cache.match(url);
+		if (!cache) return null;
+		const stored = await cache.match(url).catch(() => undefined);
 		if (!stored) return null;
 		// what a hit answers with, its fields edited in place: the store's
 		// Response has immutable ones, and a copy of them first was one more
@@ -767,6 +772,7 @@ export class HttpCache {
 		if (credentials) headers.set(CREDENTIALS, credentials);
 		HttpCache.hideVaryAll(headers);
 		const cache = await this.open();
+		if (!cache) return;
 		await cache.put(url, entry);
 		listed(url, { at, size });
 		// (the write is done: the entry is not held back while the store is walked)
@@ -781,6 +787,7 @@ export class HttpCache {
 	private list(): Promise<void> {
 		return (listing.walking ??= (async () => {
 			const cache = await this.open();
+			if (!cache) return;
 			const keys = await cache.keys();
 			const walked: ([string, Listed] | null)[] = new Array(keys.length).fill(
 				null,
@@ -840,7 +847,9 @@ export class HttpCache {
 	): Promise<void> {
 		await this.settled(url);
 		const cache = await this.open();
-		const stored = await cache.match(url).catch(() => undefined);
+		const stored = cache
+			? await cache.match(url).catch(() => undefined)
+			: undefined;
 		let { from, to } = part;
 		let body = bytes;
 		if (stored && sameVersion(stored.headers, response.headers)) {
@@ -882,7 +891,8 @@ export class HttpCache {
 		requestHeaders: Headers,
 	): Promise<Response> {
 		const cache = await this.open();
-		const stored = await cache.match(url);
+		if (!cache) return hit.response;
+		const stored = await cache.match(url).catch(() => undefined);
 		if (!stored) return hit.response;
 		const headers = new Headers(fieldList(stored.headers));
 		if (headers.has(VARY_ALL)) headers.set('vary', headers.get(VARY_ALL)!);
@@ -905,14 +915,16 @@ export class HttpCache {
 		const vary = headers.get('vary');
 		HttpCache.hideVaryAll(headers);
 		const body = await stored.arrayBuffer();
-		await cache.put(
-			url,
-			new Response(body, {
-				status: stored.status,
-				statusText: stored.statusText,
-				headers: fieldList(headers),
-			}),
-		);
+		await cache
+			.put(
+				url,
+				new Response(body, {
+					status: stored.status,
+					statusText: stored.statusText,
+					headers: fieldList(headers),
+				}),
+			)
+			.catch(() => {});
 		listed(url, { at, size: Number(headers.get(SIZE)) || 0 });
 		for (const name of OWN) headers.delete(name);
 		if (vary !== null) headers.set('vary', vary);
@@ -926,7 +938,9 @@ export class HttpCache {
 		// (a deferred write would land in the new store after it)
 		await this.flushDeferred();
 		this.cache = undefined;
-		await caches.delete(storeName(STORE));
+		if (typeof caches !== 'undefined') {
+			await caches.delete(storeName(STORE)).catch(() => {});
+		}
 		// (the store is gone, and with it every entry)
 		if (listing.entries !== null) {
 			listing.entries.clear();
@@ -937,14 +951,16 @@ export class HttpCache {
 	async drop(url: string): Promise<void> {
 		await this.settled(url);
 		const cache = await this.open();
-		if (await cache.delete(url)) listed(url, null);
+		if (!cache) return;
+		if (await cache.delete(url).catch(() => false)) listed(url, null);
 	}
 	/** drop what is kept of `origin`'s responses, in every partition (Clear-Site-Data: "cache") */
 	async clearOrigin(origin: string): Promise<void> {
 		// (one not written yet is not among the keys, and would land after)
 		await this.flushDeferred();
 		const cache = await this.open();
-		for (const request of await cache.keys()) {
+		if (!cache) return;
+		for (const request of await cache.keys().catch(() => [])) {
 			let kept: string;
 			try {
 				// (partitionedKey: the real URL is the last segment)
@@ -958,7 +974,9 @@ export class HttpCache {
 			}
 			if (kept !== origin) continue;
 			await this.settled(request.url);
-			if (await cache.delete(request)) listed(request.url, null);
+			if (await cache.delete(request).catch(() => false)) {
+				listed(request.url, null);
+			}
 		}
 	}
 	/**
@@ -970,6 +988,7 @@ export class HttpCache {
 		listing.evicting = true;
 		try {
 			const cache = await this.open();
+			if (!cache) return;
 			for (const url of [...listing.entries.keys()]) {
 				if (listing.bytes <= BUDGET * EVICT_TO) break;
 				// (one a write replaced meanwhile is the newest now: it stays)

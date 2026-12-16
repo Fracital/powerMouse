@@ -933,6 +933,7 @@ webStore.fetch = async (directory, url) => {
 	throw new Error('Invalid Web Store download URL');
 };
 extensionRegistry.onChange((change) => {
+	if (typeof BroadcastChannel === 'undefined') return;
 	try {
 		const bus = new BroadcastChannel(
 			`${EXTENSION_CHANGES}${new URL(self.registration.scope).pathname}`,
@@ -2933,6 +2934,7 @@ const keptBundles = new Set<string>();
 let keptBundlesRead: Promise<void> | undefined;
 function readKeptBundles() {
 	keptBundlesRead ??= (async () => {
+		if (typeof caches === 'undefined') return;
 		for (const request of await (await caches.open(storeName(BUNDLES))).keys())
 			keptBundles.add(request.url);
 	})().catch(() => {
@@ -2963,6 +2965,7 @@ function keepBundle(url: string, hash: string): Promise<void> {
 			if ((await fileHash(await response.arrayBuffer())) !== hash) return;
 			// a Response the browser fetched, which has its URL: Chrome keeps
 			// a code cache only for such an entry
+			if (typeof caches === 'undefined') return;
 			await (await caches.open(storeName(BUNDLES))).put(url, copy);
 			keptBundles.add(url);
 		})()
@@ -3054,27 +3057,34 @@ function documentBundle(
  * file): every other build's goes
  */
 async function sweepBundles() {
-	const store = await caches.open(storeName(BUNDLES));
-	const own = new Set(
-		OWN_BUNDLES.map(([, hash]) => (hash ? `?${encodeURIComponent(hash)}` : '')),
-	);
-	const others = new Map<string, { request: Request; at: number }[]>();
-	for (const request of await store.keys()) {
-		const { pathname, search } = new URL(request.url);
-		if (own.has(search)) continue;
-		const at = Date.parse(
-			(await store.match(request))?.headers.get('date') ?? '',
+	if (typeof caches === 'undefined') return;
+	try {
+		const store = await caches.open(storeName(BUNDLES));
+		const own = new Set(
+			OWN_BUNDLES.map(([, hash]) =>
+				hash ? `?${encodeURIComponent(hash)}` : '',
+			),
 		);
-		const list = others.get(pathname) ?? [];
-		list.push({ request, at: Number.isNaN(at) ? 0 : at });
-		others.set(pathname, list);
-	}
-	for (const list of others.values()) {
-		list.sort((a, b) => b.at - a.at);
-		for (const { request } of list.slice(1)) {
-			keptBundles.delete(request.url);
-			await store.delete(request);
+		const others = new Map<string, { request: Request; at: number }[]>();
+		for (const request of await store.keys()) {
+			const { pathname, search } = new URL(request.url);
+			if (own.has(search)) continue;
+			const at = Date.parse(
+				(await store.match(request))?.headers.get('date') ?? '',
+			);
+			const list = others.get(pathname) ?? [];
+			list.push({ request, at: Number.isNaN(at) ? 0 : at });
+			others.set(pathname, list);
 		}
+		for (const list of others.values()) {
+			list.sort((a, b) => b.at - a.at);
+			for (const { request } of list.slice(1)) {
+				keptBundles.delete(request.url);
+				await store.delete(request);
+			}
+		}
+	} catch {
+		// Unavailable CacheStorage during sweep is non-fatal.
 	}
 }
 

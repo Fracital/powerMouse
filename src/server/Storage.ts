@@ -571,6 +571,12 @@ export function openStorageDB(): Promise<IDBPDatabase> {
 				storage.createIndex('key', 'key');
 			}
 		},
+		blocking(_currentVersion, blockedVersion) {
+			if (blockedVersion === null) storageDB = undefined;
+		},
+		terminated() {
+			storageDB = undefined;
+		},
 	});
 	storageDB.catch(() => (storageDB = undefined));
 	return storageDB;
@@ -584,7 +590,7 @@ export function openStorageDB(): Promise<IDBPDatabase> {
 export async function openStorage(): Promise<StorageHosts> {
 	const db = await openStorageDB();
 
-	db.clear('sessionStorage');
+	await db.clear('sessionStorage').catch(() => {});
 
 	return {
 		localStorage: new Storage(db, 'localStorage'),

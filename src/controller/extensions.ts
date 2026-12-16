@@ -679,7 +679,7 @@ const STORE_SITE = 'chromewebstore.google.com';
 
 interface HubExtension {
 	info: ExtensionInfo;
-	bus: BroadcastChannel;
+	bus: BroadcastChannel | null;
 	action: RawAction;
 	tabAction: Map<number, Partial<RawAction>>;
 	background: HTMLIFrameElement | null;
@@ -787,13 +787,19 @@ export class ExtensionHub {
 	start() {
 		if (this.#started) return this.ready;
 		this.#started = true;
-		this.#changes = new BroadcastChannel(
-			`${EXTENSION_CHANGES}${this.#host.scope()}`,
-		);
-		this.#changes.onmessage = (event) => {
-			const change = event.data as ExtensionsChange;
-			this.refresh().then(() => this.#host.notify(change));
-		};
+		if (typeof BroadcastChannel !== 'undefined') {
+			try {
+				this.#changes = new BroadcastChannel(
+					`${EXTENSION_CHANGES}${this.#host.scope()}`,
+				);
+				this.#changes.onmessage = (event) => {
+					const change = event.data as ExtensionsChange;
+					this.refresh().then(() => this.#host.notify(change));
+				};
+			} catch {
+				this.#changes = null;
+			}
+		}
 		this.refresh().then(
 			() => {
 				this.#settleReady.resolve();
@@ -869,11 +875,19 @@ export class ExtensionHub {
 					}
 					continue;
 				}
+				let bus: BroadcastChannel | null = null;
+				if (typeof BroadcastChannel !== 'undefined') {
+					try {
+						bus = new BroadcastChannel(
+							`${EXTENSION_BUS_PREFIX}${this.#host.channel()}|${info.id}`,
+						);
+					} catch {
+						bus = null;
+					}
+				}
 				const ext: HubExtension = {
 					info,
-					bus: new BroadcastChannel(
-						`${EXTENSION_BUS_PREFIX}${this.#host.channel()}|${info.id}`,
-					),
+					bus,
 					action: DEFAULT_ACTION(),
 					tabAction: new Map(),
 					background: null,
@@ -890,10 +904,12 @@ export class ExtensionHub {
 					contentRules: null,
 					contentState: new Map(),
 				};
-				ext.bus.onmessage = (event) => {
-					this.#relay(ext.info.id, event.data);
-					void this.#receive(ext, event.data);
-				};
+				if (ext.bus) {
+					ext.bus.onmessage = (event) => {
+						this.#relay(ext.info.id, event.data);
+						void this.#receive(ext, event.data);
+					};
+				}
 				this.#extensions.set(info.id, ext);
 				// (the slots relay its channel before anything is said on it)
 				if (this.#bridges.size) this.#tellBridges();
@@ -913,7 +929,7 @@ export class ExtensionHub {
 	#drop(ext: HubExtension) {
 		this.#stopBackground(ext);
 		ext.offscreen?.remove();
-		ext.bus.close();
+		ext.bus?.close();
 		this.#extensions.delete(ext.info.id);
 	}
 
@@ -963,7 +979,7 @@ export class ExtensionHub {
 	}
 
 	#post(ext: HubExtension, message: Record<string, unknown>) {
-		ext.bus.postMessage(message);
+		ext.bus?.postMessage(message);
 		this.#relay(ext.info.id, message);
 	}
 
@@ -998,7 +1014,7 @@ export class ExtensionHub {
 			const { id, m } = (event.data ?? {}) as { id?: unknown; m?: unknown };
 			const ext = typeof id === 'string' ? this.#extensions.get(id) : undefined;
 			if (!ext || typeof m !== 'object' || m === null) return;
-			ext.bus.postMessage(m);
+			ext.bus?.postMessage(m);
 			this.#relay(ext.info.id, m, port);
 			void this.#receive(ext, m as Record<string, unknown>);
 		});

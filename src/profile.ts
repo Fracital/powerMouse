@@ -149,4 +149,5 @@ export function closeOnDelete(db: IDBDatabase, closed?: () => void): void {
 		db.close();
 		closed?.();
 	});
+	db.addEventListener('close', () => closed?.());
 }

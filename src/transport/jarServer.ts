@@ -31,6 +31,10 @@ let opened: Promise<IDBDatabase> | undefined;
  */
 function database(): Promise<IDBDatabase> {
 	opened ??= new Promise<IDBDatabase>((resolve, reject) => {
+		if (typeof indexedDB === 'undefined') {
+			reject(new Error('indexedDB is unavailable'));
+			return;
+		}
 		const request = indexedDB.open(profileName(JAR_DATABASE));
 		request.onerror = () => reject(request.error);
 		request.onsuccess = () => {
@@ -65,6 +69,10 @@ function keptDatabase(name: string, storeName: string): Promise<IDBDatabase> {
 	let opened = keptOpen.get(name);
 	if (opened) return opened;
 	opened = new Promise<IDBDatabase>((resolve, reject) => {
+		if (typeof indexedDB === 'undefined') {
+			reject(new Error('indexedDB is unavailable'));
+			return;
+		}
 		const request = indexedDB.open(profileName(name), 1);
 		request.onupgradeneeded = () => {
 			if (request.result.objectStoreNames.contains(storeName)) return;
@@ -105,10 +113,28 @@ function settled<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
-async function answer({ op, args }: JarCall): Promise<unknown> {
-	const kept = Object.hasOwn(KEPT, String(args[0]));
-	const name = kept ? String(args[0]) : JAR_STORE;
-	const db = await (kept ? keptDatabase(KEPT[name], name) : database());
+function isClosingError(error: unknown): boolean {
+	if (!error) return false;
+	const name =
+		typeof error === 'object' && error !== null
+			? String((error as { name?: unknown }).name ?? '')
+			: '';
+	if (name === 'InvalidStateError') return true;
+	const message =
+		error instanceof Error
+			? error.message
+			: typeof error === 'object' && error !== null
+				? String((error as { message?: unknown }).message ?? error)
+				: String(error);
+	return /closing|closed|not open|terminated/i.test(message);
+}
+
+function runJarOp(
+	db: IDBDatabase,
+	kept: boolean,
+	name: string,
+	{ op, args }: JarCall,
+): Promise<unknown> {
 	const write = op === 'put' || op === 'delete' || op === 'clear';
 	const store = db
 		.transaction(name, write ? 'readwrite' : 'readonly')
@@ -135,7 +161,30 @@ async function answer({ op, args }: JarCall): Promise<unknown> {
 		case 'clear':
 			return settled(store.clear());
 		default:
-			throw new Error(`not a jar request: ${String(op)}`);
+			return Promise.reject(new Error(`not a jar request: ${String(op)}`));
+	}
+}
+
+async function answer(call: JarCall): Promise<unknown> {
+	const kept = Object.hasOwn(KEPT, String(call.args[0]));
+	const name = kept ? String(call.args[0]) : JAR_STORE;
+	const db = await (kept ? keptDatabase(KEPT[name], name) : database());
+	try {
+		return await runJarOp(db, kept, name, call);
+	} catch (error) {
+		if (!isClosingError(error)) throw error;
+		if (kept) {
+			keptOpen.delete(KEPT[name]);
+		} else {
+			opened = undefined;
+		}
+		try {
+			db.close();
+		} catch {
+			// Ignore close errors on already-closing connections.
+		}
+		const fresh = await (kept ? keptDatabase(KEPT[name], name) : database());
+		return await runJarOp(fresh, kept, name, call);
 	}
 }
 
@@ -148,10 +197,11 @@ let writes: BroadcastChannel | null | undefined;
 function wrote({ op, args }: JarCall) {
 	if (op !== 'put' && op !== 'delete' && op !== 'clear') return;
 	if (Object.hasOwn(KEPT, String(args[0]))) return;
+	if (typeof BroadcastChannel === 'undefined') return;
 	try {
 		writes ??= new BroadcastChannel(profileName(JAR_WRITES));
 		writes.postMessage(null);
-	} catch (error) {
+	} catch {
 		writes = null;
 	}
 }
