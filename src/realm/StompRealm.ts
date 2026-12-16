@@ -2258,14 +2258,26 @@ export function createRealmBackend(
 			),
 		);
 
-	const runCompartment = (
+	const COMPARTMENT_FN_CACHE_MAX = 128;
+	const COMPARTMENT_FN_CACHE_MAX_BYTES = 512 * 1024;
+	type PreloweredFnFactory = (
+		env: Record<string, unknown>,
+		normThis: (v: unknown) => unknown,
+		lex: Record<string, unknown>,
+	) => (...args: unknown[]) => unknown;
+	interface CompartmentFnCacheEntry {
+		readonly params: string;
+		readonly body: string;
+		readonly factory: PreloweredFnFactory;
+		readonly sloppy: boolean;
+		readonly needsThisWrapper: boolean;
+	}
+	const compartmentFnCache = new Map<string, CompartmentFnCacheEntry>();
+
+	const runCompartmentWithProxy = (
 		code: string,
-		forceStrict = !allowSloppyScripts,
+		forceStrict: boolean,
 	): unknown => {
-		const preloweredFn = tryCompilePrelowered(code, !forceStrict);
-		if (preloweredFn) {
-			return runPrelowered3Arg(preloweredFn);
-		}
 		const transformed = transformClassicCompartmentScript(code, !forceStrict);
 		const runner = buildCompartmentRunner(transformed, forceStrict);
 		try {
@@ -2281,39 +2293,25 @@ export function createRealmBackend(
 		}
 	};
 
+	const runCompartment = (
+		code: string,
+		forceStrict = !allowSloppyScripts,
+	): unknown => {
+		const preloweredFn = tryCompilePrelowered(code, !forceStrict);
+		if (preloweredFn) {
+			return runPrelowered3Arg(preloweredFn);
+		}
+		return runCompartmentWithProxy(code, forceStrict);
+	};
+
 	const compartmentEval = (src: unknown): unknown => {
 		if (typeof src !== 'string') return src;
 		return runCompartment(src);
 	};
 
-	const compartmentFunction = function Function(...fnArgs: unknown[]): unknown {
-		const body = fnArgs.length > 0 ? String(fnArgs[fnArgs.length - 1]) : '';
-		const params = fnArgs
-			.slice(0, -1)
-			.map((p) => String(p))
-			.join(', ');
-		let compiled: (...args: unknown[]) => unknown;
-		if (allowSloppyScripts) {
-			compiled = runCompartment(
-				`(function(${params}\n) {\n${body}\n})`,
-				false,
-			) as (...args: unknown[]) => unknown;
-		} else {
-			try {
-				compiled = runCompartment(
-					`(function(${params}\n) { 'use strict';\n${body}\n})`,
-					true,
-				) as (...args: unknown[]) => unknown;
-			} catch (err) {
-				if (!isStrictOnlySyntaxError(err)) {
-					throw err;
-				}
-				compiled = runCompartment(
-					`(function(${params}\n) {\n${body}\n})`,
-					false,
-				) as (...args: unknown[]) => unknown;
-			}
-		}
+	const wrapCompartmentFunction = (
+		compiled: (...args: unknown[]) => unknown,
+	): ((...args: unknown[]) => unknown) => {
 		const wrappedFn = function (
 			this: unknown,
 			...callArgs: unknown[]
@@ -2336,6 +2334,141 @@ export function createRealmBackend(
 			// Ignore non-configurable length failures.
 		}
 		return wrappedFn;
+	};
+
+	const tryCompilePreloweredFunction = (
+		fnExpr: string,
+		sloppy: boolean,
+	): PreloweredFnFactory | null => {
+		const lowered = lowerCompartmentScript(fnExpr, { allowSloppy: sloppy });
+		if (!lowered.prelowered) return null;
+		try {
+			return new Function(
+				'__stomp_env__',
+				'__stomp_this__',
+				'__stomp_lex__',
+				lowered.code,
+			) as PreloweredFnFactory;
+		} catch (err) {
+			if (
+				err instanceof SyntaxError ||
+				(err &&
+					typeof err === 'object' &&
+					(err as { name?: unknown }).name === 'SyntaxError')
+			) {
+				return null;
+			}
+			throw err;
+		}
+	};
+
+	const compartmentFunction = function Function(...fnArgs: unknown[]): unknown {
+		const body = fnArgs.length > 0 ? String(fnArgs[fnArgs.length - 1]) : '';
+		const params =
+			fnArgs.length > 1
+				? fnArgs
+						.slice(0, -1)
+						.map((p) => String(p))
+						.join(', ')
+				: '';
+
+		if (prelowerCompartment) {
+			const totalLen = params.length + body.length;
+			const cacheable = totalLen <= COMPARTMENT_FN_CACHE_MAX_BYTES;
+			let cacheKey = '';
+			if (cacheable) {
+				cacheKey = `${allowSloppyScripts ? '1' : '0'}:${params.length}:${body.length}:${hashContent(`${params}\0${body}`)}`;
+				const cached = compartmentFnCache.get(cacheKey);
+				if (cached && cached.params === params && cached.body === body) {
+					compartmentFnCache.delete(cacheKey);
+					compartmentFnCache.set(cacheKey, cached);
+					const compiled = runWithSanitizer(() =>
+						cached.factory.call(
+							compartmentGlobal,
+							compartmentGlobal,
+							resolveCompartmentThis,
+							lexicalEnv,
+						),
+					);
+					return cached.needsThisWrapper
+						? wrapCompartmentFunction(compiled)
+						: compiled;
+				}
+			}
+
+			const fnExpr = `(function(${params}\n) {\n${body}\n})`;
+			let sloppy = allowSloppyScripts;
+			let factory = tryCompilePreloweredFunction(fnExpr, sloppy);
+			if (!factory && !sloppy) {
+				// Retry sloppy pre-lowering for strict-only syntax (e.g. duplicate params, octal literals)
+				// while still isolating `this` via `__stomp_this__(this)` and globals via `__stomp_env__`.
+				const sloppyFactory = tryCompilePreloweredFunction(fnExpr, true);
+				if (sloppyFactory) {
+					factory = sloppyFactory;
+					sloppy = true;
+				}
+			}
+			if (factory) {
+				// In sloppy pre-lowered mode, bare `this` is already normalized via
+				// `__stomp_this__(this)` and explicit `'use strict'` scopes stay strict.
+				// In strict pre-lowered mode, if neither params nor body references `this`,
+				// returning `compiled` directly eliminates wrapper indirection and lets V8 inline it.
+				const needsThisWrapper =
+					!sloppy && (body.includes('this') || params.includes('this'));
+				if (cacheable) {
+					if (
+						compartmentFnCache.size >= COMPARTMENT_FN_CACHE_MAX &&
+						!compartmentFnCache.has(cacheKey)
+					) {
+						const oldest = compartmentFnCache.keys().next().value;
+						if (oldest !== undefined) compartmentFnCache.delete(oldest);
+					}
+					compartmentFnCache.delete(cacheKey);
+					compartmentFnCache.set(cacheKey, {
+						params,
+						body,
+						factory,
+						sloppy,
+						needsThisWrapper,
+					});
+				}
+				const compiled = runWithSanitizer(() =>
+					factory.call(
+						compartmentGlobal,
+						compartmentGlobal,
+						resolveCompartmentThis,
+						lexicalEnv,
+					),
+				);
+				return needsThisWrapper ? wrapCompartmentFunction(compiled) : compiled;
+			}
+		}
+
+		// Seamless fallback to `with (__scope__)` for `prelowerCompartment: false`,
+		// direct `eval(...)`, `with (...)`, or SyntaxError validation.
+		let compiled: (...args: unknown[]) => unknown;
+		if (allowSloppyScripts) {
+			compiled = runCompartmentWithProxy(
+				`(function(${params}\n) {\n${body}\n})`,
+				false,
+			) as (...args: unknown[]) => unknown;
+		} else {
+			try {
+				compiled = runCompartmentWithProxy(
+					`(function(${params}\n) { 'use strict';\n${body}\n})`,
+					true,
+				) as (...args: unknown[]) => unknown;
+			} catch (err) {
+				if (!isStrictOnlySyntaxError(err)) {
+					throw err;
+				}
+				compiled = runCompartmentWithProxy(
+					`(function(${params}\n) {\n${body}\n})`,
+					false,
+				) as (...args: unknown[]) => unknown;
+			}
+		}
+		return wrapCompartmentFunction(compiled);
 	};
 	Object.defineProperty(compartmentFunction, 'prototype', {
 		value: Function.prototype,
@@ -2622,11 +2755,20 @@ export function createRealmBackend(
 		},
 		dispose() {
 			getCompartmentStackSanitizers().delete(compartmentGlobal);
-			for (const key of Object.keys(backing)) {
-				delete backing[key];
+			compartmentFnCache.clear();
+			for (const key of Reflect.ownKeys(backing)) {
+				try {
+					delete backing[key as string];
+				} catch {
+					// Ignore non-configurable properties.
+				}
 			}
-			for (const key of Object.keys(lexicalEnv)) {
-				delete lexicalEnv[key];
+			for (const key of Reflect.ownKeys(lexicalEnv)) {
+				try {
+					delete lexicalEnv[key as string];
+				} catch {
+					// Ignore non-configurable properties.
+				}
 			}
 		},
 	};

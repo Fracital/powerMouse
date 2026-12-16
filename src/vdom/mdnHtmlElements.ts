@@ -1455,6 +1455,10 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		const len = next.length;
 		if (this._selectionStart > len) this._selectionStart = len;
 		if (this._selectionEnd > len) this._selectionEnd = len;
+		const doc = this._ownerDocument;
+		if (doc && !doc._suppressHostValueSync && this.nodeId > 0) {
+			doc._onValueChange?.(this.nodeId, next);
+		}
 	}
 
 	get valueAsNumber(): number {
@@ -3359,6 +3363,10 @@ export class VirtualHTMLTextAreaElement extends VirtualHTMLElement {
 		const len = next.length;
 		if (this._selectionStart > len) this._selectionStart = len;
 		if (this._selectionEnd > len) this._selectionEnd = len;
+		const doc = this._ownerDocument;
+		if (doc && !doc._suppressHostValueSync && this.nodeId > 0) {
+			doc._onValueChange?.(this.nodeId, next);
+		}
 	}
 
 	get textLength(): number {

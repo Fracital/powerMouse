@@ -1049,10 +1049,13 @@ function drainController(ref: ControllerRef) {
 	const sleep = (ms: number) =>
 		new Promise<void>((wake) => setTimeout(wake, ms));
 	void (async () => {
+		let drainTimer: ReturnType<typeof setTimeout> | undefined;
 		await Promise.race([
 			Promise.all([ref.transport.settled(), ref.rpc.settled()]),
-			sleep(DRAIN_MS),
-		]);
+			new Promise<void>((wake) => {
+				drainTimer = setTimeout(wake, DRAIN_MS);
+			}),
+		]).finally(() => clearTimeout(drainTimer));
 		// told by the controller over the old channel (`retire`) before its
 		// new handshake reached this worker, or with no new handshake here
 		// at all (it went to the worker that replaced this one): the address
@@ -1618,11 +1621,15 @@ function handleMessage(event: ExtendableMessageEvent) {
 			if (message.op === 'deviceSalt') return deviceSalt(new URL(real).origin);
 			// the controller's document asks the browser (mediaVerdict.ts); no
 			// answer in time is no verdict
-			if (message.op === 'media')
+			if (message.op === 'media') {
+				let mediaTimer: ReturnType<typeof setTimeout> | undefined;
 				return Promise.race([
 					ref.rpc.call('mediaVerdict', message.constraints),
-					new Promise<null>((resolve) => setTimeout(() => resolve(null), 6000)),
-				]);
+					new Promise<null>((resolve) => {
+						mediaTimer = setTimeout(() => resolve(null), 6000);
+					}),
+				]).finally(() => clearTimeout(mediaTimer));
+			}
 			// FedCM (src/server/identityStates.ts): the document's own origin
 			// is the relying party, under its top
 			if (
@@ -2243,12 +2250,18 @@ const REDIRECTS = [301, 302, 303, 307, 308];
 const arrivals = new Map<string, { arrival: SiteArrival; at: number }>();
 /** how long an arrival waits for its navigation */
 const ARRIVAL_TTL_MS = 10000;
+const ARRIVALS_KEPT = 512;
 
 function expectArrival(arrival: SiteArrival) {
 	if (typeof arrival?.path !== 'string') return;
 	const now = Date.now();
 	for (const [path, entry] of arrivals)
 		if (now - entry.at > ARRIVAL_TTL_MS) arrivals.delete(path);
+	arrivals.delete(arrival.path);
+	if (arrivals.size >= ARRIVALS_KEPT) {
+		const oldest = arrivals.keys().next().value;
+		if (oldest !== undefined) arrivals.delete(oldest);
+	}
 	arrivals.set(arrival.path, { arrival, at: now });
 }
 
@@ -2286,6 +2299,19 @@ const HOMED_SEGMENT = '~home/';
 const homed = new Map<string, number>();
 /** how long a navigation sent back from a slot is kept on the hub's origin */
 const HOMED_MS = 10000;
+const HOMED_KEPT = 512;
+const SLOTS_KEPT = 512;
+
+function rememberSlot(ref: ControllerRef, site: string, slot: string) {
+	const slots = ref.slots;
+	if (!slots) return;
+	slots.delete(site);
+	if (slots.size >= SLOTS_KEPT) {
+		const oldest = slots.keys().next().value;
+		if (oldest !== undefined) slots.delete(oldest);
+	}
+	slots.set(site, slot);
+}
 
 /** a navigation a slot sent back (HOMED_SEGMENT): the route without the mark, remembered */
 function unmarkHomed(request: Request): Response | null {
@@ -2296,7 +2322,13 @@ function unmarkHomed(request: Request): Response | null {
 	const path = `${scope}${url.pathname.slice(scope.length + HOMED_SEGMENT.length)}`;
 	const now = Date.now();
 	for (const [key, at] of homed) if (now - at > HOMED_MS) homed.delete(key);
-	homed.set(`${path}${url.search}`, now);
+	const homedKey = `${path}${url.search}`;
+	homed.delete(homedKey);
+	if (homed.size >= HOMED_KEPT) {
+		const oldest = homed.keys().next().value;
+		if (oldest !== undefined) homed.delete(oldest);
+	}
+	homed.set(homedKey, now);
 	return new Response(null, {
 		status: 307,
 		headers: {
@@ -2396,7 +2428,7 @@ async function leaveSlot(
 	// gone) stays here, and the hub leaves that slot out
 	if (!ref.slot && homed.has(path)) {
 		homed.delete(path);
-		ref.slots!.set(target, url.origin);
+		rememberSlot(ref, target, url.origin);
 		ref.rpc.call('siteHomed', target).catch(() => {});
 		return here();
 	}
@@ -2432,7 +2464,7 @@ async function leaveSlot(
 			// a controller of a build without the pool, or one gone
 		}
 		if (slot === undefined) return here();
-		ref.slots!.set(target, slot);
+		rememberSlot(ref, target, slot);
 	}
 	if (slot === url.origin) return here();
 	// (the visit a link route began goes on there: visitedHops.ts)
@@ -2830,7 +2862,7 @@ async function slotOf(
 	if (known !== undefined) return known;
 	try {
 		const slot = await ref.rpc.call('siteSlot', site);
-		if (slot) ref.slots!.set(site, slot);
+		if (slot) rememberSlot(ref, site, slot);
 		return slot ?? null;
 	} catch (error) {
 		// a controller of a build without the pool, or one gone

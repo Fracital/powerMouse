@@ -154,7 +154,10 @@ export interface ShadowFrameOptions {
 	/** URL resolver passed into ViewportHost / ScopedCSS. */
 	resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
 	/** Optional HTML loader for `navigate(url, init)` and virtualized `<iframe src="...">`. */
-	fetchHtml?: (url: string, init?: ShadowNavigateInit) => Promise<string>;
+	fetchHtml?: (
+		url: string,
+		init?: ShadowNavigateInit,
+	) => Promise<string | { html: string; url?: string; cookies?: string }>;
 	/** Optional subresource loader for external `<script src>`, `<link rel="stylesheet">`, and guest `fetch()`. */
 	fetchResource?: VdomResourceLoader;
 	/** Optional binary subresource loader preserving raw bytes, status, and headers for guest `fetch()`. */
@@ -181,7 +184,7 @@ export interface ShadowFrameOptions {
 	/** Called when navigation or document loading begins/finishes. */
 	onLoadStateChange?: (loading: boolean) => void;
 	/** Called when `document.cookie` is mutated inside the virtual realm. */
-	onCookieChange?: (cookie: string) => void;
+	onCookieChange?: (cookie: string, rawCookie?: string) => void;
 	/** Called when an ad slot element is discovered in the virtual DOM. */
 	onAdSlot?: (slot: unknown) => void;
 	/** Called before navigation starts (with whether user-initiated from address bar). */
@@ -560,7 +563,7 @@ export class ShadowFrame {
 	private readonly fetchHtml?: (
 		url: string,
 		init?: ShadowNavigateInit,
-	) => Promise<string>;
+	) => Promise<string | { html: string; url?: string; cookies?: string }>;
 	private readonly fetchResource?: VdomResourceLoader;
 	private readonly fetchBinaryResource?: WorkerBinaryFetchFn;
 	private readonly connectWebSocket?: ShadowWebSocketConnector;
@@ -578,7 +581,10 @@ export class ShadowFrame {
 	private readonly onTitleChange?: (title: string) => void;
 	private readonly onUrlChange?: (url: string) => void;
 	private readonly onLoadStateChange?: (loading: boolean) => void;
-	private readonly onCookieChange?: (cookie: string) => void;
+	private readonly onCookieChange?: (
+		cookie: string,
+		rawCookie?: string,
+	) => void;
 	private readonly onAdSlot?: (slot: unknown) => void;
 	private readonly onWillNavigate?: (
 		url: string,
@@ -1102,11 +1108,26 @@ export class ShadowFrame {
 		}
 		this.setLoading(true);
 		try {
-			const html = init
+			const raw = init
 				? await this.fetchHtml(url, init)
 				: await this.fetchHtml(url);
 			if (this.disposed) return;
-			this.loadHTMLInternal(html, url, 'none');
+			const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
+			const finalUrl =
+				typeof raw === 'object' && raw && typeof raw.url === 'string' && raw.url
+					? raw.url
+					: url;
+			if (typeof raw === 'object' && raw && typeof raw.cookies === 'string') {
+				this.currentCookies = raw.cookies;
+			}
+			if (
+				finalUrl !== url &&
+				this.historyIndex >= 0 &&
+				this.historyEntries[this.historyIndex] === url
+			) {
+				this.historyEntries[this.historyIndex] = finalUrl;
+			}
+			this.loadHTMLInternal(html, finalUrl, 'none');
 		} catch (err) {
 			this.setLoading(false);
 			throw err;
@@ -1320,9 +1341,13 @@ export class ShadowFrame {
 			this.worker.removeEventListener?.('message', this.workerMessageListener);
 			this.workerMessageListener = null;
 		}
+		this.worker = null;
 		if (this.inProcessRuntime) {
 			this.inProcessRuntime.dispose();
+			this.inProcessRuntime = null;
 		}
+		this.historyEntries.length = 0;
+		this.historyIndex = -1;
 		this.onDisposeCb?.();
 		this.handle.dispose();
 		this.viewport.dispose();
@@ -1440,7 +1465,10 @@ export class ShadowFrame {
 		if (this.fetchResource) return this.fetchResource;
 		if (this.fetchHtml) {
 			const loader = this.fetchHtml;
-			return (url: string) => loader(url);
+			return async (url: string) => {
+				const raw = await loader(url);
+				return typeof raw === 'string' ? raw : String(raw?.html ?? '');
+			};
 		}
 		return undefined;
 	}
@@ -2037,14 +2065,35 @@ export class ShadowFrame {
 						typeof frame.payload.cookie === 'string'
 							? frame.payload.cookie
 							: '';
+					const rawCookie =
+						typeof frame.payload.rawCookie === 'string'
+							? frame.payload.rawCookie
+							: undefined;
 					this.currentCookies = cookie;
-					this.onCookieChange?.(cookie);
+					this.onCookieChange?.(cookie, rawCookie);
 				} else if (customKind === 'AD_SLOT') {
 					this.onAdSlot?.(frame.payload.slot ?? frame.payload);
 				} else if (customKind === 'LOAD_STATE') {
 					this.setLoading(Boolean(frame.payload.loading));
 				} else if (customKind === 'RENDER_GATE') {
 					this.viewport.setRenderBlocked(Boolean(frame.payload.blocked));
+				} else if (customKind === 'FOCUS_CMD') {
+					const focusNodeId = Number(frame.payload.nodeId);
+					if (Number.isFinite(focusNodeId) && focusNodeId > 0) {
+						this.viewport.applyFocusCommand(
+							focusNodeId,
+							Boolean(frame.payload.focused),
+						);
+					}
+				} else if (customKind === 'VALUE_SYNC') {
+					const valNodeId = Number(frame.payload.nodeId);
+					if (
+						Number.isFinite(valNodeId) &&
+						valNodeId > 0 &&
+						typeof frame.payload.value === 'string'
+					) {
+						this.viewport.applyValueSync(valNodeId, frame.payload.value);
+					}
 				}
 				break;
 			}
@@ -2430,7 +2479,18 @@ export class ShadowFrame {
 			this.children.delete(nodeId);
 		}
 		const childTabId = `${this.tabId}:child:${nodeId}`;
-		const childUrl = src || (srcdoc ? 'about:srcdoc' : 'about:blank');
+		let resolvedSrc = src.trim();
+		if (
+			resolvedSrc &&
+			!/^(?:about:|javascript:|data:|blob:|https?:)/i.test(resolvedSrc)
+		) {
+			try {
+				resolvedSrc = new URL(resolvedSrc, this.urlValue).href;
+			} catch {
+				// Leave as-is if parent URL is not a valid base.
+			}
+		}
+		const childUrl = resolvedSrc || (srcdoc ? 'about:srcdoc' : 'about:blank');
 		const childOrigin =
 			childUrl === 'about:srcdoc' || childUrl === 'about:blank'
 				? this.originValue
@@ -2682,14 +2742,29 @@ export class ShadowFrame {
 					const headers = contentType
 						? { 'content-type': contentType }
 						: undefined;
-					void this.fetchHtml(navUrl, { method, body, headers }).then(
-						(html) => {
-							if (this.disposed || !this.children.has(nodeId)) return;
-							const rec = this.children.get(nodeId);
-							if (rec) rec.src = navUrl;
-							sendToChild(WIRE_OP.LOAD_HTML, { html, url: navUrl });
-						},
-					);
+					void this.fetchHtml(navUrl, { method, body, headers }).then((raw) => {
+						if (this.disposed || !this.children.has(nodeId)) return;
+						const html =
+							typeof raw === 'string' ? raw : String(raw?.html ?? '');
+						const finalUrl =
+							typeof raw === 'object' &&
+							raw &&
+							typeof raw.url === 'string' &&
+							raw.url
+								? raw.url
+								: navUrl;
+						const cookies =
+							typeof raw === 'object' && raw && typeof raw.cookies === 'string'
+								? raw.cookies
+								: undefined;
+						const rec = this.children.get(nodeId);
+						if (rec) rec.src = finalUrl;
+						sendToChild(WIRE_OP.LOAD_HTML, {
+							html,
+							url: finalUrl,
+							...(cookies !== undefined ? { initialCookies: cookies } : {}),
+						});
+					});
 				}
 			} else if (decoded.opcode === WIRE_OP.SYNC_DIALOG) {
 				const req = parseSyncDialogRequest(decoded.payload);
@@ -2943,7 +3018,17 @@ export class ShadowFrame {
 			sendLoad(srcdoc, childUrl || 'about:srcdoc');
 			return;
 		}
-		const trimmed = src.trim();
+		let trimmed = src.trim();
+		if (
+			trimmed &&
+			!/^(?:about:|javascript:|data:|blob:|https?:)/i.test(trimmed)
+		) {
+			try {
+				trimmed = new URL(trimmed, this.urlValue).href;
+			} catch {
+				// Leave as-is if parent URL is not a valid base.
+			}
+		}
 		if (
 			!trimmed ||
 			trimmed === 'about:blank' ||
@@ -2958,9 +3043,19 @@ export class ShadowFrame {
 		}
 		if (/^https?:/i.test(trimmed) && this.fetchHtml) {
 			void this.fetchHtml(trimmed)
-				.then((html) => {
+				.then((raw) => {
 					if (this.disposed || !this.children.has(nodeId)) return;
-					sendLoad(html, trimmed);
+					const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
+					const finalUrl =
+						typeof raw === 'object' &&
+						raw &&
+						typeof raw.url === 'string' &&
+						raw.url
+							? raw.url
+							: trimmed;
+					const rec = this.children.get(nodeId);
+					if (rec) rec.src = finalUrl;
+					sendLoad(html, finalUrl);
 				})
 				.catch(() => {});
 		}

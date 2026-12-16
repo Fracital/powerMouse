@@ -5189,6 +5189,9 @@ export class StompController extends EventTarget {
 			headers?: Record<string, string>;
 			contentType?: string;
 			acceptDefault?: string;
+			referer?: string;
+			fetchDest?: string;
+			fetchMode?: string;
 			transport?: ProxyTransport;
 			onRedirect?: (nextUrl: string) => void;
 		},
@@ -5247,16 +5250,28 @@ export class StompController extends EventTarget {
 		for (let hop = 0; hop <= 10; hop++) {
 			const headers: RawHeaders = [];
 			let hasAccept = false;
+			let hasAcceptLanguage = false;
 			let hasUserAgent = false;
 			let hasCookie = false;
 			let hasContentType = false;
+			let hasReferer = false;
+			let hasOrigin = false;
+			let hasSecFetchSite = false;
+			let hasSecFetchMode = false;
+			let hasSecFetchDest = false;
 			if (hop === 0 && reqInit?.headers) {
 				for (const [k, v] of Object.entries(reqInit.headers)) {
 					const lower = k.toLowerCase();
 					if (lower === 'accept') hasAccept = true;
+					else if (lower === 'accept-language') hasAcceptLanguage = true;
 					else if (lower === 'user-agent') hasUserAgent = true;
 					else if (lower === 'cookie') hasCookie = true;
 					else if (lower === 'content-type') hasContentType = true;
+					else if (lower === 'referer') hasReferer = true;
+					else if (lower === 'origin') hasOrigin = true;
+					else if (lower === 'sec-fetch-site') hasSecFetchSite = true;
+					else if (lower === 'sec-fetch-mode') hasSecFetchMode = true;
+					else if (lower === 'sec-fetch-dest') hasSecFetchDest = true;
 					headers.push([k, v]);
 				}
 			}
@@ -5275,8 +5290,72 @@ export class StompController extends EventTarget {
 			if (!hasAccept && reqInit?.acceptDefault) {
 				headers.push(['accept', reqInit.acceptDefault]);
 			}
-			if (!hasUserAgent && this.config.userAgent) {
-				headers.push(['user-agent', this.config.userAgent]);
+			if (!hasAcceptLanguage) {
+				const lang =
+					typeof navigator !== 'undefined'
+						? (navigator.languages?.length
+								? navigator.languages.join(',')
+								: navigator.language) || 'en-US,en;q=0.9'
+						: 'en-US,en;q=0.9';
+				headers.push(['accept-language', lang]);
+			}
+			const ua =
+				this.config.userAgent ||
+				(typeof navigator !== 'undefined' ? navigator.userAgent : '');
+			if (!hasUserAgent && ua) {
+				headers.push(['user-agent', ua]);
+			}
+			let refUrl: URL | null = null;
+			if (reqInit?.referer) {
+				try {
+					const parsedRef = new URL(reqInit.referer);
+					if (
+						parsedRef.protocol === 'http:' ||
+						parsedRef.protocol === 'https:'
+					) {
+						refUrl = parsedRef;
+					}
+				} catch {
+					refUrl = null;
+				}
+			}
+			if (!hasReferer && refUrl) {
+				const refHeader =
+					refUrl.origin === currentUrl.origin
+						? refUrl.href.split('#')[0]
+						: `${refUrl.origin}/`;
+				headers.push(['referer', refHeader]);
+			}
+			if (
+				!hasOrigin &&
+				refUrl &&
+				method !== 'GET' &&
+				method !== 'HEAD' &&
+				method !== 'OPTIONS'
+			) {
+				headers.push(['origin', refUrl.origin]);
+			}
+			if (!hasSecFetchSite) {
+				let secSite = 'none';
+				if (refUrl) {
+					if (refUrl.origin === currentUrl.origin) {
+						secSite = 'same-origin';
+					} else {
+						const refParts = refUrl.hostname.split('.').slice(-2).join('.');
+						const curParts = currentUrl.hostname.split('.').slice(-2).join('.');
+						secSite =
+							refUrl.protocol === currentUrl.protocol && refParts === curParts
+								? 'same-site'
+								: 'cross-site';
+					}
+				}
+				headers.push(['sec-fetch-site', secSite]);
+			}
+			if (!hasSecFetchMode && reqInit?.fetchMode) {
+				headers.push(['sec-fetch-mode', reqInit.fetchMode]);
+			}
+			if (!hasSecFetchDest && reqInit?.fetchDest) {
+				headers.push(['sec-fetch-dest', reqInit.fetchDest]);
 			}
 			if (!hasCookie && this.isReady) {
 				const cookieVal = await this.cookies
@@ -5399,6 +5478,9 @@ export class StompController extends EventTarget {
 		targetUrl: string,
 		reqInit?: ShadowNavigateInit & {
 			acceptDefault?: string;
+			referer?: string;
+			fetchDest?: string;
+			fetchMode?: string;
 			transport?: ProxyTransport;
 			onRedirect?: (nextUrl: string) => void;
 		},
@@ -5471,12 +5553,52 @@ export class StompController extends EventTarget {
 			}
 		};
 
+		let pendingCookieWrite: Promise<void> = Promise.resolve();
+		const readDocumentCookies = async (url: string): Promise<string> => {
+			if (!this.isReady) return '';
+			await pendingCookieWrite;
+			let parsed: URL;
+			try {
+				parsed = new URL(url);
+			} catch {
+				return '';
+			}
+			if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+				return '';
+			}
+			const records = await this.cookies.list(parsed.origin).catch(() => []);
+			if (!records.length) return '';
+			const now = Date.now();
+			const pathname = parsed.pathname || '/';
+			const pairs: string[] = [];
+			for (const rec of records) {
+				if (rec.httpOnly) continue;
+				if (rec.secure && parsed.protocol !== 'https:') continue;
+				if (rec.expires !== null) {
+					const expMs = Date.parse(rec.expires);
+					if (Number.isFinite(expMs) && expMs <= now) continue;
+				}
+				const cookiePath = rec.path || '/';
+				if (
+					pathname !== cookiePath &&
+					!pathname.startsWith(
+						cookiePath.endsWith('/') ? cookiePath : `${cookiePath}/`,
+					)
+				) {
+					continue;
+				}
+				pairs.push(`${rec.name}=${rec.value}`);
+			}
+			return pairs.join('; ');
+		};
+
 		const fetchHtml =
 			options.fetchHtml ??
 			(async (targetUrl: string, reqInit?: ShadowNavigateInit) => {
 				if (this.isReady && !this.#codec) {
 					await this.#warmCodec();
 				}
+				await pendingCookieWrite;
 				if (adSession?.active) {
 					if (reqInit?.userInitiated) {
 						if (!adSession.checkUserNavigation(targetUrl)) {
@@ -5486,9 +5608,17 @@ export class StompController extends EventTarget {
 						adSession.recordPageNavigation(targetUrl);
 					}
 				}
+				const referer =
+					!reqInit?.userInitiated && currentPageUrl !== 'about:blank'
+						? currentPageUrl
+						: undefined;
 				const res = await this.#shadowFetch(targetUrl, {
 					...reqInit,
-					acceptDefault: 'text/html,application/xhtml+xml,*/*;q=0.8',
+					acceptDefault:
+						'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+					referer,
+					fetchDest: 'document',
+					fetchMode: 'navigate',
 					transport: activeFrameTransport(),
 					onRedirect: (nextUrl) => {
 						currentPageUrl = nextUrl;
@@ -5499,19 +5629,31 @@ export class StompController extends EventTarget {
 				if (res.finalUrl && res.finalUrl !== targetUrl) {
 					options.onUrlChange?.(res.finalUrl);
 				}
-				return res.text;
+				const cookies = await readDocumentCookies(res.finalUrl);
+				return { html: res.text, url: res.finalUrl, cookies };
 			});
 
 		const fetchResource =
 			options.fetchResource ??
 			(async (resUrl: string, init?: VdomResourceRequestInit) => {
+				await pendingCookieWrite;
 				const acceptDefault =
 					init?.kind === 'stylesheet' ? 'text/css,*/*;q=0.1' : '*/*';
+				const fetchDest =
+					init?.kind === 'stylesheet'
+						? 'style'
+						: init?.kind === 'script'
+							? 'script'
+							: 'empty';
 				const res = await this.#shadowFetch(resUrl, {
 					method: init?.method,
 					body: init?.body,
 					headers: init?.headers,
 					acceptDefault,
+					referer:
+						currentPageUrl !== 'about:blank' ? currentPageUrl : undefined,
+					fetchDest,
+					fetchMode: fetchDest === 'empty' ? 'cors' : 'no-cors',
 					transport: activeFrameTransport(),
 					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
 				});
@@ -5521,11 +5663,16 @@ export class StompController extends EventTarget {
 		const fetchBinaryResource: WorkerBinaryFetchFn =
 			options.fetchBinaryResource ??
 			(async (resUrl, init) => {
+				await pendingCookieWrite;
 				return this.#shadowFetchRaw(resUrl, {
 					method: init?.method,
 					headers: init?.headers,
 					body: init?.body,
 					acceptDefault: '*/*',
+					referer:
+						currentPageUrl !== 'about:blank' ? currentPageUrl : undefined,
+					fetchDest: 'empty',
+					fetchMode: 'cors',
 					transport: activeFrameTransport(),
 					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
 				});
@@ -5830,15 +5977,24 @@ export class StompController extends EventTarget {
 				options.onDispose?.();
 			},
 			onTitleChange: options.onTitleChange,
-			onCookieChange: (cookie) => {
-				options.onCookieChange?.(cookie);
-				if (this.isReady && cookie && currentPageUrl !== 'about:blank') {
-					const parts = cookie
-						.split(';')
-						.map((p) => p.trim())
-						.filter(Boolean);
-					if (parts.length > 0) {
-						void this.cookies.set(currentPageUrl, parts).catch(() => {});
+			onCookieChange: (cookie, rawCookie) => {
+				options.onCookieChange?.(cookie, rawCookie);
+				if (this.isReady && currentPageUrl !== 'about:blank') {
+					const targetUrl = currentPageUrl;
+					if (rawCookie && rawCookie.trim()) {
+						pendingCookieWrite = pendingCookieWrite.then(() =>
+							this.cookies.set(targetUrl, rawCookie).catch(() => {}),
+						);
+					} else if (cookie) {
+						const parts = cookie
+							.split(';')
+							.map((p) => p.trim())
+							.filter(Boolean);
+						if (parts.length > 0) {
+							pendingCookieWrite = pendingCookieWrite.then(() =>
+								this.cookies.set(targetUrl, parts).catch(() => {}),
+							);
+						}
 					}
 				}
 			},

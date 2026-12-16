@@ -116,24 +116,27 @@ async function load(): Promise<EchCacheEntry[]> {
 	}
 }
 
-function put({ key, ech, until, answer }: EchCacheEntry) {
-	if (!(until > Date.now())) return;
+/** batch window (ms) for coalescing IndexedDB put transactions */
+const PUT_FLUSH_MS = 50;
+const pendingPuts = new Map<
+	string,
+	{ ech: Uint8Array | null; until: number; answer?: ArrayBuffer | null }
+>();
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushPuts() {
+	flushTimer = null;
+	if (!pendingPuts.size) return;
+	const batch = [...pendingPuts.entries()];
+	pendingPuts.clear();
 	void db().then((database) => {
+		if (!database) return;
 		try {
-			database
-				?.transaction(STORE, 'readwrite')
-				.objectStore(STORE)
-				.put(
-					{
-						ech: ech ? new Uint8Array(ech) : null,
-						until,
-						// (a copy: epoxy keeps its own)
-						...(answer === undefined
-							? {}
-							: { answer: answer ? answer.slice(0) : null }),
-					},
-					key,
-				);
+			const store = database.transaction(STORE, 'readwrite').objectStore(STORE);
+			const now = Date.now();
+			for (const [key, value] of batch) {
+				if (value.until > now) store.put(value, key);
+			}
 		} catch {
 			opened = null;
 			// not kept: the next realm asks again
@@ -141,8 +144,33 @@ function put({ key, ech, until, answer }: EchCacheEntry) {
 	});
 }
 
+function put({ key, ech, until, answer }: EchCacheEntry) {
+	if (!(until > Date.now())) return;
+	pendingPuts.delete(key);
+	if (pendingPuts.size >= ECH_KEPT) {
+		const oldest = pendingPuts.keys().next().value;
+		if (oldest !== undefined) pendingPuts.delete(oldest);
+	}
+	pendingPuts.set(key, {
+		ech: ech ? new Uint8Array(ech) : null,
+		until,
+		// (a copy: epoxy keeps its own)
+		...(answer === undefined
+			? {}
+			: { answer: answer ? answer.slice(0) : null }),
+	});
+	if (flushTimer === null) {
+		flushTimer = setTimeout(flushPuts, PUT_FLUSH_MS);
+	}
+}
+
 /** every kept answer forgotten (the network changed) */
 function clear() {
+	pendingPuts.clear();
+	if (flushTimer !== null) {
+		clearTimeout(flushTimer);
+		flushTimer = null;
+	}
 	void db().then((database) => {
 		try {
 			database?.transaction(STORE, 'readwrite').objectStore(STORE).clear();

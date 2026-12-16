@@ -2635,8 +2635,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const doc = this._ownerDocument;
 		if (!doc) return;
 		const prev = doc._vdomActiveElement;
-		if (prev === this) return;
+		if (prev === this) {
+			if (!doc._suppressHostFocusSync && this.nodeId > 0) {
+				doc._onFocusChange?.(this.nodeId, true);
+			}
+			return;
+		}
 		doc._vdomActiveElement = this;
+		if (!doc._suppressHostFocusSync && this.nodeId > 0) {
+			doc._onFocusChange?.(this.nodeId, true);
+		}
 		if (prev && prev !== this) {
 			prev.dispatchEvent(
 				new VirtualEvent('blur', {
@@ -2674,6 +2682,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (!doc) return;
 		if (doc._vdomActiveElement !== this) return;
 		doc._vdomActiveElement = null;
+		if (!doc._suppressHostFocusSync && this.nodeId > 0) {
+			doc._onFocusChange?.(this.nodeId, false);
+		}
 		this.dispatchEvent(
 			new VirtualEvent('blur', {
 				bubbles: false,
@@ -2780,6 +2791,39 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		this._liveValue = str;
 		this._liveValueDirty = true;
+		const doc = this._ownerDocument;
+		if (
+			doc &&
+			!doc._suppressHostValueSync &&
+			this.nodeId > 0 &&
+			(this.localName === 'input' ||
+				this.localName === 'textarea' ||
+				this.localName === 'select')
+		) {
+			doc._onValueChange?.(this.nodeId, str);
+		}
+	}
+
+	/** @internal Updates live control value from host ViewportHost without echoing a mutation back. */
+	_syncValueFromHost(val: string): void {
+		const str = String(val);
+		const doc = this._ownerDocument;
+		const prevSuppress = doc ? doc._suppressHostValueSync : false;
+		if (doc) doc._suppressHostValueSync = true;
+		try {
+			this._liveValue = str;
+			this._liveValueDirty = true;
+			const rec = this as unknown as {
+				_value?: string;
+				_dirtyValue?: boolean;
+				value?: string;
+			};
+			rec._value = str;
+			rec._dirtyValue = true;
+			rec.value = str;
+		} finally {
+			if (doc) doc._suppressHostValueSync = prevSuppress;
+		}
 	}
 
 	get checked(): boolean {
@@ -3846,11 +3890,26 @@ export class VirtualDocument extends VirtualNode {
 	private _timeline: VirtualDocumentTimeline | null = null;
 	private readonly idIndex = new Map<string, VirtualElement[]>();
 	private readonly nodesById = new Map<number, VirtualNode>();
+	private readonly detachedNodesById = new Map<number, WeakRef<VirtualNode>>();
+	private readonly detachedStrongFallback = new Map<number, VirtualNode>();
+	private readonly detachedRegistry: FinalizationRegistry<number> | null =
+		typeof FinalizationRegistry === 'function'
+			? new FinalizationRegistry<number>((id) => {
+					const ref = this.detachedNodesById.get(id);
+					if (ref && ref.deref() === undefined) {
+						this.detachedNodesById.delete(id);
+					}
+				})
+			: null;
 	private mutationSink: DocumentMutationSink | null = null;
 	private geometryReader: GeometryReader | null = null;
 	private customElementHooks: CustomElementLifecycleHooks | null = null;
 	/** @internal */
 	_vdomActiveElement: VirtualElement | null = null;
+	_onFocusChange: ((nodeId: number, focused: boolean) => void) | null = null;
+	_onValueChange: ((nodeId: number, value: string) => void) | null = null;
+	_suppressHostFocusSync = false;
+	_suppressHostValueSync = false;
 	/** @internal */
 	_pointerLockElement: VirtualElement | null = null;
 	/** @internal */
@@ -4015,6 +4074,28 @@ export class VirtualDocument extends VirtualNode {
 		return this.allocateId();
 	}
 
+	private registerDetachedNode(node: VirtualNode): void {
+		if (typeof WeakRef === 'function') {
+			this.detachedNodesById.set(node.nodeId, new WeakRef(node));
+			this.detachedRegistry?.register(node, node.nodeId, node);
+		} else {
+			this.detachedStrongFallback.set(node.nodeId, node);
+		}
+	}
+
+	private promoteNodeToConnected(node: VirtualNode): void {
+		this.detachedNodesById.delete(node.nodeId);
+		this.detachedStrongFallback.delete(node.nodeId);
+		this.detachedRegistry?.unregister(node);
+		this.nodesById.set(node.nodeId, node);
+	}
+
+	private demoteNodeToDetached(node: VirtualNode): void {
+		if (node.nodeId === 0) return;
+		this.nodesById.delete(node.nodeId);
+		this.registerDetachedNode(node);
+	}
+
 	/** @internal */
 	_createShadowRoot(
 		host: VirtualElement,
@@ -4022,7 +4103,11 @@ export class VirtualDocument extends VirtualNode {
 	): VirtualShadowRoot {
 		const id = this.allocateId();
 		const sr = new VirtualShadowRoot(this, id, host, init);
-		this.nodesById.set(id, sr);
+		if (host.isConnected) {
+			this.nodesById.set(id, sr);
+		} else {
+			this.registerDetachedNode(sr);
+		}
 		return sr;
 	}
 
@@ -4065,7 +4150,7 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_onHostLayoutSync(nodeId: number): void {
-		const node = this.nodesById.get(nodeId);
+		const node = this.getNodeById(nodeId);
 		if (node instanceof VirtualElement) {
 			node._clearPendingSameTickGeometry();
 		}
@@ -4074,7 +4159,7 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_readGeometry(nodeId: number): VirtualGeometryMetrics | null {
 		const base = this.geometryReader ? this.geometryReader(nodeId) : null;
-		const node = this.nodesById.get(nodeId);
+		const node = this.getNodeById(nodeId);
 		if (node instanceof VirtualElement) {
 			return node._applySameTickGeometry(base);
 		}
@@ -4082,7 +4167,15 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	getNodeById(nodeId: number): VirtualNode | null {
-		return this.nodesById.get(nodeId) ?? null;
+		const connected = this.nodesById.get(nodeId);
+		if (connected) return connected;
+		const ref = this.detachedNodesById.get(nodeId);
+		if (ref) {
+			const derefed = ref.deref();
+			if (derefed) return derefed;
+			this.detachedNodesById.delete(nodeId);
+		}
+		return this.detachedStrongFallback.get(nodeId) ?? null;
 	}
 
 	get documentElement(): VirtualElement | null {
@@ -4186,7 +4279,7 @@ export class VirtualDocument extends VirtualNode {
 				? null
 				: String(namespaceURI);
 		const el = new VirtualElement(this, id, qualifiedName, ns);
-		this.nodesById.set(id, el);
+		this.registerDetachedNode(el);
 		this._onElementCreated?.(el);
 		this._emitMutation({
 			kind: 'createElement',
@@ -4278,13 +4371,16 @@ export class VirtualDocument extends VirtualNode {
 		const adoptSubtree = (n: VirtualNode): void => {
 			if (prevDoc) {
 				prevDoc.nodesById.delete(n.nodeId);
+				prevDoc.detachedNodesById.delete(n.nodeId);
+				prevDoc.detachedStrongFallback.delete(n.nodeId);
+				prevDoc.detachedRegistry?.unregister(n);
 				if (n instanceof VirtualElement && n.id) {
 					prevDoc._updateIdIndex(n, n.id, null);
 				}
 			}
 			n._ownerDocument = this;
 			if (!this.nodesById.has(n.nodeId)) {
-				this.nodesById.set(n.nodeId, n);
+				this.registerDetachedNode(n);
 			}
 			for (const child of n._childNodes) {
 				adoptSubtree(child);
@@ -4305,7 +4401,7 @@ export class VirtualDocument extends VirtualNode {
 	createTextNode(data: string): VirtualText {
 		const id = this.allocateId();
 		const text = new VirtualText(this, id, String(data));
-		this.nodesById.set(id, text);
+		this.registerDetachedNode(text);
 		this._emitMutation({
 			kind: 'createText',
 			nodeId: id,
@@ -4317,14 +4413,14 @@ export class VirtualDocument extends VirtualNode {
 	createComment(data: string): VirtualComment {
 		const id = this.allocateId();
 		const comment = new VirtualComment(this, id, String(data));
-		this.nodesById.set(id, comment);
+		this.registerDetachedNode(comment);
 		return comment;
 	}
 
 	createDocumentFragment(): VirtualDocumentFragment {
 		const id = this.allocateId();
 		const frag = new VirtualDocumentFragment(this, id);
-		this.nodesById.set(id, frag);
+		this.registerDetachedNode(frag);
 		return frag;
 	}
 
@@ -4410,6 +4506,7 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_onSubtreeConnected(node: VirtualNode): void {
+		this.promoteNodeToConnected(node);
 		const inLight = node._isInLightDocument();
 		if (node instanceof VirtualElement) {
 			if (inLight) {
@@ -4432,6 +4529,7 @@ export class VirtualDocument extends VirtualNode {
 			}
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
+			this.promoteNodeToConnected(node._shadowRoot);
 			for (const shadowChild of node._shadowRoot._childNodes) {
 				this._onSubtreeConnected(shadowChild);
 			}
@@ -4440,11 +4538,14 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_onSubtreeDisconnected(node: VirtualNode): void {
+		this.demoteNodeToDetached(node);
 		if (node instanceof VirtualElement) {
 			const id = node.id;
 			if (id) this._updateIdIndex(node, id, null);
 			if (this._vdomActiveElement === node) {
 				this._vdomActiveElement = null;
+				this._onFocusChange = null;
+				this._onValueChange = null;
 			}
 			if (this._pointerLockElement === node) {
 				this._pointerLockElement = null;
@@ -4460,6 +4561,7 @@ export class VirtualDocument extends VirtualNode {
 			this._onSubtreeDisconnected(child);
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
+			this.demoteNodeToDetached(node._shadowRoot);
 			for (const shadowChild of node._shadowRoot._childNodes) {
 				this._onSubtreeDisconnected(shadowChild);
 			}
@@ -4476,12 +4578,22 @@ export class VirtualDocument extends VirtualNode {
 		this._onTitleChange = null;
 		this._onAdSlotCandidate = null;
 		this._vdomActiveElement = null;
+		this._onFocusChange = null;
+		this._onValueChange = null;
 		this._pointerLockElement = null;
 		this._fullscreenElement = null;
 		this._onRequestPointerLock = null;
 		this._onExitPointerLock = null;
 		this._onRequestFullscreen = null;
 		this._onExitFullscreen = null;
+		this._windowEventTarget = null;
+		this._windowObject = null;
+		this._exposedDocument = null;
+		this._inertParentDoc = null;
+		this._timeline = null;
+		this._stackUrlProvider = null;
+		this._currentTargetOverride = null;
+		this.adoptedStyleSheets.length = 0;
 		this._clearListeners();
 		if (this._observers) {
 			for (const reg of this._observers.slice()) {
@@ -4489,7 +4601,7 @@ export class VirtualDocument extends VirtualNode {
 			}
 			this._observers = null;
 		}
-		for (const node of this.nodesById.values()) {
+		const cleanupNode = (node: VirtualNode): void => {
 			node._clearListeners();
 			if (node._observers) {
 				for (const reg of node._observers.slice()) {
@@ -4497,6 +4609,19 @@ export class VirtualDocument extends VirtualNode {
 				}
 				node._observers = null;
 			}
+		};
+		for (const node of this.nodesById.values()) {
+			cleanupNode(node);
+		}
+		for (const ref of this.detachedNodesById.values()) {
+			const node = ref.deref();
+			if (node) {
+				this.detachedRegistry?.unregister(node);
+				cleanupNode(node);
+			}
+		}
+		for (const node of this.detachedStrongFallback.values()) {
+			cleanupNode(node);
 		}
 		for (const child of this._childNodes) {
 			child._parentNode = null;
@@ -4507,6 +4632,8 @@ export class VirtualDocument extends VirtualNode {
 		this._childNodes.length = 0;
 		this.idIndex.clear();
 		this.nodesById.clear();
+		this.detachedNodesById.clear();
+		this.detachedStrongFallback.clear();
 		this._activeObserverCount = 0;
 	}
 }

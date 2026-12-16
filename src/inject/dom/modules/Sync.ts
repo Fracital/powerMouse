@@ -10,7 +10,7 @@ import Module from '../../Module';
 import ResourceTimingModule from '../../modules/ResourceTiming';
 import { withStack } from '../../nativeErrors';
 import DocumentClient from '../Client';
-import { deferred, heldPart, partAtHand } from '../deferred';
+import { deferred, partAtHand } from '../deferred';
 
 const statusEmpty: number[] = [101, 204, 205, 304];
 
@@ -25,6 +25,7 @@ const KEPT_LOADS_LIMIT = 1e3;
 // a byte order mark stays: a body read in parts may start one with it
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 const encoder = new TextEncoder();
+const EXPIRED_COOKIE = new Date(0).toUTCString();
 
 /** Chrome's beacon quota: bytes of beacons in flight, per document */
 export const BEACON_QUOTA = 64 * 1024;
@@ -462,30 +463,41 @@ export default class SyncModule extends Module<DocumentClient> {
 		// the ask for the answer (syncAnswer.ts). A frame holds no parts of
 		// its own: where the browser may let the worker answer the ask
 		// (Firefox) it makes the part from its top's text, or every read of
-		// a frame there waited out the limit
+		// a frame there waited out the limit. When the browser is known to
+		// send sync XHR past the worker (Chrome, WebKit), skip the asker.
 		const asker =
-			client.syncAnswers === false
-				? heldPart('syncAnswer')
-				: partAtHand('syncAnswer');
+			client.syncAnswers === false ? null : partAtHand('syncAnswer');
 		const timeout = limit ?? (loopback ? LOOPBACK_TIMEOUT : TIMEOUT);
-		const deadline = Date.now() + timeout;
+		const startedAt = Date.now();
+		const deadline = startedAt + timeout;
 		// an answer this late may be one that cannot come: the controller is
 		// told once (see kick)
-		let kickAt = Date.now() + SYNC_KICK_MS;
+		let kickAt = startedAt + SYNC_KICK_MS;
+		// Pace document.cookie reads so a tight spin does not flood Chromium's
+		// Network Service with synchronous Mojo IPCs while the service worker
+		// is writing the answer cookie.
+		let nextPoll = startedAt;
 
-		for (let cycles = 0; Date.now() < deadline; cycles++) {
-			if (cycles % 3 !== 0) continue;
+		for (let cycles = 0; ; cycles++) {
+			const now = Date.now();
+			if (now >= deadline) break;
+			if (cycles > 0 && !asker && now < nextPoll) continue;
 
 			// a piece missing would leave a cut answer, whose last escape decodes
 			// to a control character: wait for the whole of it
 			// (or in the answer to an ask for them: syncAnswer.ts)
 			const asked = asker?.(client, id, deadline);
 			if (asked === null) break;
-			const answer = joinAnswer(readCookies() + (asked ?? ''), id);
+			const cookieText = asked ? readCookies() + asked : readCookies();
+			const answer = joinAnswer(cookieText, id);
 			if (!answer) {
-				if (kickAt && Date.now() >= kickAt) {
+				if (kickAt && now >= kickAt) {
 					kickAt = 0;
 					kick(client.global as unknown as Window, client.directory);
+				}
+				if (!asker) {
+					const elapsed = now - startedAt;
+					nextPoll = now + (elapsed < 20 ? 1 : elapsed < 100 ? 2 : 4);
 				}
 				continue;
 			}
@@ -495,7 +507,7 @@ export default class SyncModule extends Module<DocumentClient> {
 			// proxy origin fails with 431
 			for (const cookieName of answer.names) {
 				writeCookie(
-					`${cookieName}=; path=/; expires=${new Date(0)}; SameSite=None; Secure`,
+					`${cookieName}=; path=/; expires=${EXPIRED_COOKIE}; SameSite=None; Secure`,
 				);
 			}
 

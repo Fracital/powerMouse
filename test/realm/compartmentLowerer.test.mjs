@@ -489,4 +489,78 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 		`);
 		assert.equal(result, true);
 	});
+
+	test('LRU cache returns identical results, separates allowSloppy keys, skips >2MB scripts, and delivers massive cache-hit speedup', () => {
+		// Build a realistic ~250KB script with many hoisted functions and free global refs.
+		const fnParts = [];
+		for (let i = 0; i < 1800; i++) {
+			fnParts.push(
+				`function fn_${i}(a, b) { var x = Math.imul(a, ${i + 1}) ^ (b & 255); return x + globalCounter + (a > 0 ? fn_${i > 0 ? i - 1 : 0}(a - 1, b) : 0); }\n`,
+			);
+		}
+		fnParts.push('var globalCounter = 1;\nfn_10(3, 7);\n');
+		const largeScript = fnParts.join('');
+		assert.ok(largeScript.length > 200_000, 'expected large script > 200KB');
+
+		// Ensure cache separates allowSloppy: false vs true.
+		const strictRes = realmMod.lowerCompartmentScript(largeScript, {
+			allowSloppy: false,
+		});
+		const sloppyRes = realmMod.lowerCompartmentScript(largeScript, {
+			allowSloppy: true,
+		});
+		assert.equal(strictRes.prelowered, true);
+		assert.equal(sloppyRes.prelowered, true);
+		assert.notEqual(strictRes.code, sloppyRes.code);
+		assert.ok(strictRes.code.startsWith("'use strict';\n"));
+
+		// Measure cold lowering time on unique ~250KB scripts (uncached).
+		const uniqueColdScripts = [];
+		for (let k = 0; k < 5; k++) {
+			uniqueColdScripts.push(`${largeScript}/* unique-cold-${k} */\n`);
+		}
+		const tCold0 = performance.now();
+		for (const s of uniqueColdScripts) {
+			const r = realmMod.lowerCompartmentScript(s, { allowSloppy: false });
+			assert.equal(r.prelowered, true);
+		}
+		const coldMs = (performance.now() - tCold0) / uniqueColdScripts.length;
+
+		// Measure warm LRU cache-hit time on the same large script.
+		const hitIters = 100;
+		const tHit0 = performance.now();
+		for (let k = 0; k < hitIters; k++) {
+			const r = realmMod.lowerCompartmentScript(largeScript, {
+				allowSloppy: false,
+			});
+			assert.equal(r, strictRes);
+		}
+		const hitMs = (performance.now() - tHit0) / hitIters;
+		const speedup = coldMs / Math.max(hitMs, 0.0001);
+		console.log(
+			`[bench] compartmentLowerer (${Math.round(largeScript.length / 1024)}KB): cold=${coldMs.toFixed(2)}ms vs LRU-hit=${hitMs.toFixed(3)}ms (${speedup.toFixed(1)}x)`,
+		);
+		assert.ok(
+			speedup > 2,
+			`Expected LRU cache hit to be faster than cold lowering, got ${speedup.toFixed(2)}x`,
+		);
+
+		// Eviction beyond 256 entries stays bounded and still returns valid results.
+		for (let i = 0; i < 300; i++) {
+			const r = realmMod.lowerCompartmentScript(`var evict_${i} = ${i};`);
+			assert.equal(r.prelowered, true);
+		}
+
+		// Huge >2MB strings bypass the LRU cache without error.
+		const huge = `var huge = "${'a'.repeat(2 * 1024 * 1024 + 64)}";`;
+		const rHuge1 = realmMod.lowerCompartmentScript(huge);
+		const rHuge2 = realmMod.lowerCompartmentScript(huge);
+		assert.equal(rHuge1.prelowered, true);
+		assert.equal(rHuge2.prelowered, true);
+		assert.notEqual(
+			rHuge1,
+			rHuge2,
+			'Expected >2MB script to bypass LRU cache (fresh result object)',
+		);
+	});
 });

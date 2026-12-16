@@ -208,6 +208,11 @@ export async function constructTransport(
 						let closedEarly: [number, string] | null = null;
 						load()
 							.then((t) => {
+								if (closedEarly) {
+									queued.length = 0;
+									onclose(closedEarly[0], closedEarly[1]);
+									return;
+								}
 								const [send, close] = t.connect(
 									url,
 									protocols,
@@ -223,9 +228,13 @@ export async function constructTransport(
 								);
 								realSend = send;
 								realClose = close;
-								if (closedEarly) close(closedEarly[0], closedEarly[1]);
+								if (closedEarly) {
+									queued.length = 0;
+									close(closedEarly[0], closedEarly[1]);
+								}
 							})
 							.catch((err) => {
+								queued.length = 0;
 								onerror(String(err));
 								onclose(1006, 'fallback transport failed');
 							});
@@ -236,7 +245,10 @@ export async function constructTransport(
 							},
 							(code, reason) => {
 								if (realClose) realClose(code, reason);
-								else closedEarly = [code, reason];
+								else {
+									closedEarly = [code, reason];
+									queued.length = 0;
+								}
 							},
 						];
 					},
@@ -389,10 +401,15 @@ export async function constructTransport(
 	// `http3.dns` says otherwise (an empty string: never)
 	const named = effectiveHttp3 && effectiveHttp3 !== true ? effectiveHttp3 : {};
 	const resolver = (args[0] as { ech_dns?: unknown } | undefined)?.ech_dns;
-	const h3 =
-		named.dns === undefined && typeof resolver === 'string' && resolver
-			? { ...named, dns: resolver }
-			: named;
+	const sharedDns =
+		named.dns === undefined && typeof resolver === 'string' && resolver !== '';
+	const h3: Http3DescriptorOptions = {
+		// Fail over stalled QUIC handshakes in 3 s by default instead of 10 s
+		// unless the caller specified a timeout explicitly.
+		timeout: 3000,
+		...named,
+		...(sharedDns ? { dns: resolver } : {}),
+	};
 	useWebTransportModule(
 		transport,
 		h3.module ?? new URL('h3/stomp_h3.js', module).href,
@@ -405,7 +422,7 @@ export async function constructTransport(
 				new URL('h3/stomp_h3.js', module).href,
 				h3Worker,
 				// epoxy's resolver is asked for the records when it can answer them
-				h3 !== named,
+				sharedDns,
 			)
 		: transport;
 	const wispUrl = (args[0] as { wisp?: unknown } | undefined)?.wisp;

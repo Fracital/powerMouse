@@ -3717,6 +3717,15 @@ let recentsSwiped = false;
 /** move focus from the host's controls into a tab's page */
 function focusFrame(tab) {
 	if (!tab || tab.element.classList.contains('hidden')) return;
+	// For a shadow host whose inner closed ShadowRoot already holds focus,
+	// document.activeElement is tab.element; blurring it would kick focus
+	// out of an autofocused input/textarea inside the ShadowRoot.
+	if (
+		tab.element.dataset.renderEngine === 'shadow' &&
+		document.activeElement === tab.element
+	) {
+		return;
+	}
 	if (document.activeElement instanceof HTMLElement)
 		document.activeElement.blur();
 	tab.element.focus({ preventScroll: true });

@@ -16,6 +16,45 @@ export interface CompartmentLowerResult {
 
 const CLASSIC_TRAILER = '\n;undefined;';
 
+const LOWER_CACHE_MAX_ENTRIES = 256;
+const LOWER_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+
+interface LowerCacheEntry {
+	readonly source: string;
+	readonly result: CompartmentLowerResult;
+}
+
+const lowerCache = new Map<string, LowerCacheEntry>();
+
+function hashLowerSource(input: string): string {
+	let h1 = 0x811c9dc5;
+	let h2 = 0x050c5d1f;
+	const len = input.length;
+	for (let i = 0; i < len; i++) {
+		const ch = input.charCodeAt(i);
+		h1 ^= ch & 0xff;
+		h1 = Math.imul(h1, 0x01000193);
+		h2 ^= (ch >>> 8) ^ (i & 0xff);
+		h2 = Math.imul(h2, 0x01000193);
+	}
+	return `${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
+}
+
+export function clearCompartmentLowerCache(): void {
+	lowerCache.clear();
+}
+
+export function getCompartmentLowerCacheSize(): number {
+	return lowerCache.size;
+}
+
+const ID_START_RE = /[\p{ID_Start}]/u;
+const ID_CONTINUE_RE = /[\p{ID_Continue}\u200c\u200d]/u;
+
+const ASCII_CHARS: readonly string[] = Array.from({ length: 128 }, (_, c) =>
+	String.fromCharCode(c),
+);
+
 const enum TokKind {
 	Ident,
 	PrivateIdent,
@@ -46,6 +85,7 @@ interface DelimEntry {
 	readonly type: 'paren' | 'brace' | 'bracket' | 'tplBrace';
 	readonly isStmtCond: boolean;
 	readonly isStmtBlock: boolean;
+	readonly openTokenIdx: number;
 }
 
 const REGEX_PRECEDER_PUNCT = new Set([
@@ -230,15 +270,13 @@ const BINARY_OPS = new Set([
 ]);
 
 function isLineTerminator(ch: number): boolean {
-	return ch === 10 || ch === 13 || ch === 0x2028 || ch === 0x2029;
+	return ch === 10 || ch === 13 || (ch >= 0x2028 && ch <= 0x2029);
 }
 
 function isWhitespace(ch: number): boolean {
+	if (ch === 32 || ch === 9) return true;
+	if (ch < 128) return ch === 11 || ch === 12;
 	return (
-		ch === 32 ||
-		ch === 9 ||
-		ch === 11 ||
-		ch === 12 ||
 		ch === 0xa0 ||
 		ch === 0xfeff ||
 		ch === 0x1680 ||
@@ -268,7 +306,7 @@ function isIdentStart(ch: number): boolean {
 	) {
 		return true;
 	}
-	return ch >= 128 && /[\p{ID_Start}]/u.test(String.fromCharCode(ch));
+	return ch >= 128 && ID_START_RE.test(String.fromCharCode(ch));
 }
 
 function isIdentPart(ch: number): boolean {
@@ -281,14 +319,17 @@ function isIdentPart(ch: number): boolean {
 	) {
 		return true;
 	}
-	return (
-		ch >= 128 && /[\p{ID_Continue}\u200c\u200d]/u.test(String.fromCharCode(ch))
-	);
+	return ch >= 128 && ID_CONTINUE_RE.test(String.fromCharCode(ch));
 }
 
-function tokenize(src: string): { tokens: Token[]; error?: string } {
+function tokenize(src: string): {
+	tokens: Token[];
+	parenMatches: Map<number, number>;
+	error?: string;
+} {
 	const n = src.length;
 	const tokens: Token[] = [];
+	const parenMatches = new Map<number, number>();
 	const delimStack: DelimEntry[] = [];
 	let i = 0;
 	let line = 1;
@@ -393,6 +434,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 					type: 'tplBrace',
 					isStmtCond: false,
 					isStmtBlock: false,
+					openTokenIdx: -1,
 				});
 				atStmtBoundary = false;
 				pendingDeclHeader = false;
@@ -459,7 +501,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 					i++;
 				}
 				if (!closed) {
-					return { tokens, error: 'unterminated-comment' };
+					return { tokens, parenMatches, error: 'unterminated-comment' };
 				}
 				continue;
 			}
@@ -518,11 +560,12 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 					break;
 				}
 				if (isLineTerminator(c)) {
-					return { tokens, error: 'unterminated-string' };
+					return { tokens, parenMatches, error: 'unterminated-string' };
 				}
 				i++;
 			}
-			if (!closed) return { tokens, error: 'unterminated-string' };
+			if (!closed)
+				return { tokens, parenMatches, error: 'unterminated-string' };
 			pushToken(TokKind.String, start, i, src.slice(start, i), startLine);
 			atStmtBoundary = false;
 			pendingDeclHeader = false;
@@ -535,7 +578,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 		if (ch === 96) {
 			i++;
 			const err = scanTemplateSegment(i, true);
-			if (err) return { tokens, error: err };
+			if (err) return { tokens, parenMatches, error: err };
 			pendingDeclHeader = false;
 			pendingCondHeader = false;
 			pendingCatchHeader = false;
@@ -568,12 +611,12 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 						if (i < n && !isLineTerminator(src.charCodeAt(i))) {
 							i++;
 						} else {
-							return { tokens, error: 'unterminated-regex' };
+							return { tokens, parenMatches, error: 'unterminated-regex' };
 						}
 						continue;
 					}
 					if (isLineTerminator(c)) {
-						return { tokens, error: 'unterminated-regex' };
+						return { tokens, parenMatches, error: 'unterminated-regex' };
 					}
 					if (c === 91) {
 						inClass = true;
@@ -587,7 +630,8 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 					}
 					i++;
 				}
-				if (!closed) return { tokens, error: 'unterminated-regex' };
+				if (!closed)
+					return { tokens, parenMatches, error: 'unterminated-regex' };
 				pushToken(TokKind.Regex, start, i, src.slice(start, i), startLine);
 				atStmtBoundary = false;
 				pendingDeclHeader = false;
@@ -696,7 +740,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 			const startLine = line;
 			i++;
 			if (i >= n || !isIdentStart(src.charCodeAt(i))) {
-				return { tokens, error: 'unexpected-hash' };
+				return { tokens, parenMatches, error: 'unexpected-hash' };
 			}
 			while (i < n && isIdentPart(src.charCodeAt(i))) i++;
 			pushToken(TokKind.PrivateIdent, start, i, src.slice(start, i), startLine);
@@ -709,7 +753,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 
 		// Identifiers (bail on unicode escape `\u` in identifier to keep lowering exact)
 		if (ch === 92) {
-			return { tokens, error: 'unicode-escape-ident' };
+			return { tokens, parenMatches, error: 'unicode-escape-ident' };
 		}
 		if (isIdentStart(ch)) {
 			const start = i;
@@ -717,7 +761,8 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 			i++;
 			while (i < n) {
 				const c = src.charCodeAt(i);
-				if (c === 92) return { tokens, error: 'unicode-escape-ident' };
+				if (c === 92)
+					return { tokens, parenMatches, error: 'unicode-escape-ident' };
 				if (!isIdentPart(c)) break;
 				i++;
 			}
@@ -792,6 +837,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 				type: 'paren',
 				isStmtCond: pendingCondHeader,
 				isStmtBlock: pendingDeclHeader,
+				openTokenIdx: tokens.length,
 			});
 			pendingCondHeader = false;
 			pendingCatchHeader = false;
@@ -804,8 +850,9 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 			i++;
 			const popped = delimStack.pop();
 			if (!popped || popped.type !== 'paren') {
-				return { tokens, error: 'unbalanced-paren' };
+				return { tokens, parenMatches, error: 'unbalanced-paren' };
 			}
+			parenMatches.set(popped.openTokenIdx, tokens.length);
 			pendingDeclHeader = popped.isStmtBlock;
 			atStmtBoundary = false;
 			pushToken(TokKind.Punct, start, i, ')', startLine, popped.isStmtCond);
@@ -818,6 +865,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 				type: 'bracket',
 				isStmtCond: false,
 				isStmtBlock: false,
+				openTokenIdx: -1,
 			});
 			pendingDeclHeader = false;
 			pendingCondHeader = false;
@@ -831,7 +879,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 			i++;
 			const popped = delimStack.pop();
 			if (!popped || popped.type !== 'bracket') {
-				return { tokens, error: 'unbalanced-bracket' };
+				return { tokens, parenMatches, error: 'unbalanced-bracket' };
 			}
 			atStmtBoundary = false;
 			pushToken(TokKind.Punct, start, i, ']', startLine);
@@ -864,6 +912,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 				type: 'brace',
 				isStmtCond: false,
 				isStmtBlock: blockFlag,
+				openTokenIdx: -1,
 			});
 			pendingDeclHeader = false;
 			pendingCondHeader = false;
@@ -877,18 +926,18 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 			i++;
 			const top = delimStack.pop();
 			if (!top) {
-				return { tokens, error: 'unbalanced-brace' };
+				return { tokens, parenMatches, error: 'unbalanced-brace' };
 			}
 			if (top.type === 'tplBrace') {
 				const err = scanTemplateSegment(i, false);
-				if (err) return { tokens, error: err };
+				if (err) return { tokens, parenMatches, error: err };
 				pendingDeclHeader = false;
 				pendingCondHeader = false;
 				pendingCatchHeader = false;
 				continue;
 			}
 			if (top.type !== 'brace') {
-				return { tokens, error: 'unbalanced-brace' };
+				return { tokens, parenMatches, error: 'unbalanced-brace' };
 			}
 			atStmtBoundary = top.isStmtBlock;
 			pendingDeclHeader = false;
@@ -967,7 +1016,8 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 		}
 
 		i += puncLen;
-		const punc = src.slice(start, i);
+		const punc =
+			puncLen === 1 && ch < 128 ? ASCII_CHARS[ch] : src.slice(start, i);
 		if (punc === ';') {
 			atStmtBoundary = true;
 			pendingDeclHeader = false;
@@ -986,7 +1036,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 	}
 
 	if (delimStack.length > 0) {
-		return { tokens, error: 'unclosed-delimiter' };
+		return { tokens, parenMatches, error: 'unclosed-delimiter' };
 	}
 
 	tokens.push({
@@ -1000,7 +1050,7 @@ function tokenize(src: string): { tokens: Token[]; error?: string } {
 		isStmtCondCloseParen: false,
 		isStmtBlockCloseBrace: false,
 	});
-	return { tokens };
+	return { tokens, parenMatches };
 }
 
 type BindingStorage = 'local' | 'var' | 'lex';
@@ -1095,12 +1145,39 @@ export function lowerCompartmentScript(
 	options: CompartmentLowerOptions = {},
 ): CompartmentLowerResult {
 	const allowSloppy = options.allowSloppy === true;
+	const cacheable = code.length <= LOWER_CACHE_MAX_BYTES;
+	let cacheKey = '';
+	if (cacheable) {
+		cacheKey = `${allowSloppy ? '1' : '0'}:${code.length}:${hashLowerSource(code)}`;
+		const cached = lowerCache.get(cacheKey);
+		if (cached !== undefined && cached.source === code) {
+			lowerCache.delete(cacheKey);
+			lowerCache.set(cacheKey, cached);
+			return cached.result;
+		}
+	}
+
+	const finish = (result: CompartmentLowerResult): CompartmentLowerResult => {
+		if (cacheable) {
+			if (
+				lowerCache.size >= LOWER_CACHE_MAX_ENTRIES &&
+				!lowerCache.has(cacheKey)
+			) {
+				const oldest = lowerCache.keys().next().value;
+				if (oldest !== undefined) lowerCache.delete(oldest);
+			}
+			lowerCache.delete(cacheKey);
+			lowerCache.set(cacheKey, { source: code, result });
+		}
+		return result;
+	};
+
 	const hasTrailer = code.endsWith(CLASSIC_TRAILER);
 	const body = hasTrailer ? code.slice(0, -CLASSIC_TRAILER.length) : code;
 
-	const { tokens, error: tokError } = tokenize(body);
+	const { tokens, parenMatches, error: tokError } = tokenize(body);
 	if (tokError) {
-		return { code, prelowered: false, reason: tokError };
+		return finish({ code, prelowered: false, reason: tokError });
 	}
 
 	const scriptScope: Scope = {
@@ -1122,7 +1199,6 @@ export function lowerCompartmentScript(
 	let pos = 0;
 	let bailoutReason: string | null = null;
 	let hasReservedInternalDecl = false;
-	const seenNames = new Set<string>();
 
 	const cur = (): Token => tokens[pos];
 	const peek = (offset = 1): Token =>
@@ -1182,7 +1258,6 @@ export function lowerCompartmentScript(
 		if (RESERVED_INTERNAL_NAMES.has(name)) {
 			hasReservedInternalDecl = true;
 		}
-		seenNames.add(name);
 		if (!scope.bindings.has(name)) {
 			scope.bindings.set(name, storage);
 		}
@@ -1198,24 +1273,11 @@ export function lowerCompartmentScript(
 		role: IdentRole,
 		needsLeadingSemi = false,
 	): void => {
-		seenNames.add(token.value);
 		identOccurrences.push({ token, scope, role, needsLeadingSemi });
 	};
 
-	const findMatchingParen = (openIdx: number): number => {
-		let depth = 0;
-		for (let idx = openIdx; idx < tokens.length - 1; idx++) {
-			const v = tokens[idx].value;
-			if (tokens[idx].kind === TokKind.Punct) {
-				if (v === '(') depth++;
-				else if (v === ')') {
-					depth--;
-					if (depth === 0) return idx;
-				}
-			}
-		}
-		return -1;
-	};
+	const findMatchingParen = (openIdx: number): number =>
+		parenMatches.get(openIdx) ?? -1;
 
 	const isArrowParenAt = (openIdx: number): boolean => {
 		const closeIdx = findMatchingParen(openIdx);
@@ -2659,10 +2721,14 @@ export function lowerCompartmentScript(
 	}
 
 	if (bailoutReason) {
-		return { code, prelowered: false, reason: bailoutReason };
+		return finish({ code, prelowered: false, reason: bailoutReason });
 	}
 	if (hasReservedInternalDecl) {
-		return { code, prelowered: false, reason: 'reserved-internal-name' };
+		return finish({
+			code,
+			prelowered: false,
+			reason: 'reserved-internal-name',
+		});
 	}
 
 	// If there is no CLASSIC_TRAILER, determine whether we can cleanly return
@@ -2699,18 +2765,27 @@ export function lowerCompartmentScript(
 				} else {
 					// Rare pattern like `1; var x = 2;`: bail out to `with(Proxy)` or
 					// use temp var.
-					return { code, prelowered: false, reason: 'post-expr-declaration' };
+					return finish({
+						code,
+						prelowered: false,
+						reason: 'post-expr-declaration',
+					});
 				}
 			} else {
 				// Complex trailing control flow (`if`, `try`, `for`, `switch`, `{...}`)
 				// without `;undefined;` trailer: bail out so exact ES completion value
 				// rules are preserved by `eval(...)`.
-				return { code, prelowered: false, reason: 'complex-completion-tail' };
+				return finish({
+					code,
+					prelowered: false,
+					reason: 'complex-completion-tail',
+				});
 			}
 		}
 	}
 
 	// Pass 2: Resolve all identifier and `this` occurrences against scopes.
+	const freeTargetCache = new Map<string, string>();
 	const resolveNameTarget = (name: string, scope: Scope): string | null => {
 		let s: Scope | null = scope;
 		while (s) {
@@ -2725,15 +2800,21 @@ export function lowerCompartmentScript(
 			}
 			s = s.parent;
 		}
-		if (name === 'globalThis' || name === 'self' || name === 'window') {
-			return `__stomp_env__.${name}`;
+		let cachedTarget = freeTargetCache.get(name);
+		if (cachedTarget === undefined) {
+			cachedTarget =
+				name === 'globalThis' || name === 'self' || name === 'window'
+					? `__stomp_env__.${name}`
+					: `('${name}' in __stomp_lex__?__stomp_lex__:__stomp_env__).${name}`;
+			freeTargetCache.set(name, cachedTarget);
 		}
-		return `('${name}' in __stomp_lex__?__stomp_lex__:__stomp_env__).${name}`;
+		return cachedTarget;
 	};
 
-	const allEdits: TextEdit[] = [...structuralEdits];
+	const allEdits = structuralEdits;
 
-	for (const occ of identOccurrences) {
+	for (let oi = 0; oi < identOccurrences.length; oi++) {
+		const occ = identOccurrences[oi];
 		const { token, scope, role, needsLeadingSemi } = occ;
 		if (role === 'top-var-target') {
 			allEdits.push({
@@ -2771,13 +2852,9 @@ export function lowerCompartmentScript(
 		const target = resolveNameTarget(token.value, scope);
 		if (target === null) continue;
 
-		if (role === 'delete-target' && !allowSloppy && !scope.isStrict) {
-			// Cannot happen when scriptScope.isStrict is true, and when strict,
-			// leave `delete bareIdent` untouched or bail so strict SyntaxError triggers.
-			return { code, prelowered: false, reason: 'delete-unqualified' };
-		}
-		if (role === 'delete-target' && scope.isStrict) {
-			return { code, prelowered: false, reason: 'delete-unqualified' };
+		if (role === 'delete-target' && (!allowSloppy || scope.isStrict)) {
+			// When strict, bail so strict SyntaxError triggers.
+			return finish({ code, prelowered: false, reason: 'delete-unqualified' });
 		}
 
 		if (role === 'shorthand-prop') {
@@ -2804,7 +2881,8 @@ export function lowerCompartmentScript(
 		}
 	}
 
-	for (const th of thisOccurrences) {
+	for (let ti = 0; ti < thisOccurrences.length; ti++) {
+		const th = thisOccurrences[ti];
 		if (th.scope.isThisStrict) continue;
 		allEdits.push({
 			start: th.token.start,
@@ -2830,48 +2908,69 @@ export function lowerCompartmentScript(
 		});
 	}
 
-	// Render helper for arbitrary slice [rangeStart, rangeEnd] using edits inside it.
-	// Note: for hoisted functions, structuralEdits contains the outer removal
-	// `{start: fn.start, end: fn.end, text: ';'}` which we skip when rendering
-	// the hoisted function body itself.
+	// Sort all edits once and slice per range via binary search (O(log E + K))
+	// instead of O(E log E) filter+sort per hoisted function.
+	allEdits.sort((a, b) => a.start - b.start || a.end - b.end);
+
+	const lowerBoundEdits = (startOffset: number): number => {
+		let lo = 0;
+		let hi = allEdits.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (allEdits[mid].start < startOffset) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	};
+
 	const renderRange = (
 		rangeStart: number,
 		rangeEnd: number,
-		edits: TextEdit[],
 		skipOuterRemoval = false,
 	): string => {
-		const relevant = edits
-			.filter((e) => {
-				if (e.start < rangeStart || e.end > rangeEnd) return false;
-				if (
-					skipOuterRemoval &&
-					e.start === rangeStart &&
-					e.end === rangeEnd &&
-					e.text === ';'
-				) {
-					return false;
-				}
-				return true;
-			})
-			.sort((a, b) => a.start - b.start || a.end - b.end);
-
-		let out = '';
+		const chunks: string[] = [];
 		let cursor = rangeStart;
-		for (const edit of relevant) {
+		const editCount = allEdits.length;
+		for (let idx = lowerBoundEdits(rangeStart); idx < editCount; idx++) {
+			const edit = allEdits[idx];
+			if (edit.start > rangeEnd) break;
+			if (edit.end > rangeEnd) continue;
+			if (
+				skipOuterRemoval &&
+				edit.start === rangeStart &&
+				edit.end === rangeEnd &&
+				edit.text === ';'
+			) {
+				continue;
+			}
 			if (edit.start < cursor) continue;
-			out += body.slice(cursor, edit.start) + edit.text;
+			if (edit.start > cursor) {
+				chunks.push(body.slice(cursor, edit.start));
+			}
+			if (edit.text.length > 0) {
+				chunks.push(edit.text);
+			}
 			cursor = edit.end;
 		}
-		out += body.slice(cursor, rangeEnd);
-		return out;
+		if (cursor < rangeEnd) {
+			chunks.push(body.slice(cursor, rangeEnd));
+		}
+		if (chunks.length === 0) return '';
+		if (chunks.length === 1) return chunks[0];
+		return chunks.join('');
 	};
 
 	const hoistedPrefixParts: string[] = [];
-	for (const fn of hoistedFunctions) {
-		const renderedFn = renderRange(fn.start, fn.end, allEdits, true);
+	for (let fi = 0; fi < hoistedFunctions.length; fi++) {
+		const fn = hoistedFunctions[fi];
+		const renderedFn = renderRange(fn.start, fn.end, true);
 		hoistedPrefixParts.push(`__stomp_env__.${fn.name}=${renderedFn};`);
 	}
-	for (const varName of topVarNames) {
+	for (let vi = 0; vi < topVarNames.length; vi++) {
+		const varName = topVarNames[vi];
 		hoistedPrefixParts.push(
 			`(${JSON.stringify(varName)} in __stomp_env__||(__stomp_env__.${varName}=void 0));`,
 		);
@@ -2882,8 +2981,8 @@ export function lowerCompartmentScript(
 		!allowSloppy && !topPrologue.hasUseStrict ? "'use strict';\n" : '';
 	const hoistPrefix =
 		hoistedPrefixParts.length > 0 ? `${hoistedPrefixParts.join('')}\n` : '';
-	const renderedBody = renderRange(directiveEndOffset, body.length, allEdits);
+	const renderedBody = renderRange(directiveEndOffset, body.length);
 
 	const finalCode = `${strictInject}${directivePrefix}${hoistPrefix}${renderedBody}`;
-	return { code: finalCode, prelowered: true };
+	return finish({ code: finalCode, prelowered: true });
 }

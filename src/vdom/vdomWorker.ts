@@ -2843,6 +2843,14 @@ export class VdomWorkerRuntime {
 								data.fullscreenNodeId === null
 									? data.fullscreenNodeId
 									: undefined,
+							selectionStart:
+								typeof data.selectionStart === 'number'
+									? data.selectionStart
+									: undefined,
+							selectionEnd:
+								typeof data.selectionEnd === 'number'
+									? data.selectionEnd
+									: undefined,
 						} as ForwardedViewportEvent & Record<string, unknown>);
 				this.handleEvent({
 					type: 'EVENT',
@@ -3661,7 +3669,7 @@ export class VdomWorkerRuntime {
 					'STOMP_URL_CHANGE',
 				);
 			},
-			onCookieChange: (cookie) => {
+			onCookieChange: (cookie, rawCookie) => {
 				if (this.disposed) return;
 				this.initialCookies = cookie;
 				this.send(
@@ -3671,6 +3679,7 @@ export class VdomWorkerRuntime {
 						type: 'COOKIE_CHANGE',
 						tabId: this.tabId,
 						cookie,
+						...(rawCookie !== undefined ? { rawCookie } : {}),
 					},
 					'STOMP_COOKIE_CHANGE',
 				);
@@ -3888,6 +3897,36 @@ export class VdomWorkerRuntime {
 		this.bindRealmDomBridge();
 
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
+		this.doc._onFocusChange = (nodeId, focused) => {
+			if (this.disposed) return;
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'FOCUS_CMD',
+					type: 'FOCUS_CMD',
+					tabId: this.tabId,
+					nodeId,
+					focused,
+				},
+				'STOMP_FOCUS_CMD',
+			);
+		};
+		this.doc._onValueChange = (nodeId, value) => {
+			if (this.disposed) return;
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'VALUE_SYNC',
+					type: 'VALUE_SYNC',
+					tabId: this.tabId,
+					nodeId,
+					value,
+				},
+				'STOMP_VALUE_SYNC',
+			);
+		};
 		this.initialized = true;
 
 		this.send(
@@ -3945,8 +3984,12 @@ export class VdomWorkerRuntime {
 			this.domBridge.dispose();
 			this.domBridge = null;
 		}
+		this.pendingMutationCount = 0;
+		this.flushScheduled = false;
+		this.mutationRing?.flushTransferable();
 		this.transferredCanvases.clear();
 		this.canvasTransferListeners.clear();
+		this.mediaEventListeners.clear();
 		this.wsEventListeners.clear();
 		if (this.realm) {
 			this.realm.dispose();
@@ -3955,6 +3998,36 @@ export class VdomWorkerRuntime {
 		this.doc.dispose();
 		this.doc = new VirtualDocument({ url: this.url });
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
+		this.doc._onFocusChange = (nodeId, focused) => {
+			if (this.disposed) return;
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'FOCUS_CMD',
+					type: 'FOCUS_CMD',
+					tabId: this.tabId,
+					nodeId,
+					focused,
+				},
+				'STOMP_FOCUS_CMD',
+			);
+		};
+		this.doc._onValueChange = (nodeId, value) => {
+			if (this.disposed) return;
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'VALUE_SYNC',
+					type: 'VALUE_SYNC',
+					tabId: this.tabId,
+					nodeId,
+					value,
+				},
+				'STOMP_VALUE_SYNC',
+			);
+		};
 		const allowSloppyScripts =
 			typeof WorkerGlobalScope !== 'undefined' &&
 			typeof self !== 'undefined' &&
@@ -4699,6 +4772,12 @@ export class VdomWorkerRuntime {
 		});
 		this.windowDispatchEvent?.(loadEvent);
 		this.flushMutations();
+		if (!this.doc._vdomActiveElement) {
+			const autofocusEl = this.doc.querySelector('[autofocus]');
+			if (autofocusEl) {
+				autofocusEl.focus();
+			}
+		}
 		this.send(
 			WIRE_OP.CUSTOM,
 			{
@@ -5034,6 +5113,9 @@ export class VdomWorkerRuntime {
 							movementY: msg.movementY,
 							pointerLockNodeId: msg.pointerLockNodeId,
 							fullscreenNodeId: msg.fullscreenNodeId,
+							selectionStart: (msg as { selectionStart?: number })
+								.selectionStart,
+							selectionEnd: (msg as { selectionEnd?: number }).selectionEnd,
 						}
 					: null;
 
@@ -5061,10 +5143,23 @@ export class VdomWorkerRuntime {
 
 		if (target instanceof VirtualElement) {
 			if (ev.value !== undefined) {
-				if (target.localName !== 'textarea') {
-					target.setAttribute('value', ev.value);
-				}
-				(target as unknown as { value?: string }).value = ev.value;
+				target._syncValueFromHost(ev.value);
+			}
+			if (typeof ev.selectionStart === 'number') {
+				(
+					target as unknown as {
+						selectionStart?: number;
+						_selectionStart?: number;
+					}
+				).selectionStart = ev.selectionStart;
+			}
+			if (typeof ev.selectionEnd === 'number') {
+				(
+					target as unknown as {
+						selectionEnd?: number;
+						_selectionEnd?: number;
+					}
+				).selectionEnd = ev.selectionEnd;
 			}
 			if (ev.checked !== undefined) {
 				if (ev.checked) {
@@ -5073,6 +5168,14 @@ export class VdomWorkerRuntime {
 					target.removeAttribute('checked');
 				}
 				(target as unknown as { checked?: boolean }).checked = ev.checked;
+			}
+			if (ev.type === 'focus' || ev.type === 'focusin') {
+				this.doc._vdomActiveElement = target;
+			} else if (
+				(ev.type === 'blur' || ev.type === 'focusout') &&
+				this.doc._vdomActiveElement === target
+			) {
+				this.doc._vdomActiveElement = null;
 			}
 		}
 
@@ -5488,14 +5591,24 @@ export class VdomWorkerRuntime {
 					childId: ev.childId,
 				});
 				const removedIframe = this.iframeNodes.get(ev.childId);
-				if (removedIframe && removedIframe.emitted) {
-					removedIframe.emitted = false;
-					this.send(
-						WIRE_OP.CHILD_FRAME_REMOVE,
-						{ parentTabId: this.tabId, nodeId: ev.childId },
-						'STOMP_CHILD_FRAME_REMOVE',
-					);
+				if (removedIframe) {
+					if (removedIframe.emitted) {
+						removedIframe.emitted = false;
+						this.send(
+							WIRE_OP.CHILD_FRAME_REMOVE,
+							{ parentTabId: this.tabId, nodeId: ev.childId },
+							'STOMP_CHILD_FRAME_REMOVE',
+						);
+					}
+					this.iframeNodes.delete(ev.childId);
 				}
+				const removedSheetId = this.styleSheetIds.get(ev.childId);
+				if (removedSheetId !== undefined) {
+					this.styleEngine?.removeStylesheet(removedSheetId);
+					this.styleSheetIds.delete(ev.childId);
+				}
+				this.loadedLinkUrls.delete(ev.childId);
+				this.transferredCanvases.delete(ev.childId);
 				break;
 			}
 			case 'setText': {

@@ -816,6 +816,7 @@ function requestTypeOf(request: Request): string | undefined {
 const NAVIGATION_HINT_WAIT_MS = 100;
 const redirectHops = new Map<string, RedirectHop & { at: number }>();
 const REDIRECT_HOP_TTL = 60_000;
+const REDIRECT_HOPS_KEPT = 512;
 
 function redirectKey(client: string, referrer: string, target: string): string {
 	const url = new URL(target);
@@ -834,10 +835,13 @@ function rememberRedirect(
 	for (const [key, entry] of redirectHops)
 		if (now - entry.at > REDIRECT_HOP_TTL) redirectHops.delete(key);
 	try {
-		redirectHops.set(
-			redirectKey(client, referrer, new URL(location, base).href),
-			{ ...hop, at: now },
-		);
+		const key = redirectKey(client, referrer, new URL(location, base).href);
+		redirectHops.delete(key);
+		if (redirectHops.size >= REDIRECT_HOPS_KEPT) {
+			const oldest = redirectHops.keys().next().value;
+			if (oldest !== undefined) redirectHops.delete(oldest);
+		}
+		redirectHops.set(key, { ...hop, at: now });
 	} catch (error) {
 		// a Location that is no URL: the browser will not follow it either
 	}
@@ -902,6 +906,11 @@ function rememberReturn(
 	const now = Date.now();
 	for (const [key, entry] of returns)
 		if (now - entry.at > REDIRECT_HOP_TTL) returns.delete(key);
+	returns.delete(to);
+	if (returns.size >= REDIRECT_HOPS_KEPT) {
+		const oldest = returns.keys().next().value;
+		if (oldest !== undefined) returns.delete(oldest);
+	}
 	returns.set(to, { ...navigation, at: now });
 }
 
@@ -1421,10 +1430,17 @@ const HARD_LOAD_MS = 30_000;
  */
 const hardLoads = new Map<string, { url: string; until: number }>();
 
+const HARD_LOADS_KEPT = 256;
+
 /** `client`, a document at `url` a hard reload made, loads past the caches from `now` on */
 function hardLoad(client: string, url: string, now: number) {
 	for (const [kept, load] of hardLoads)
 		if (load.until <= now) hardLoads.delete(kept);
+	hardLoads.delete(client);
+	if (hardLoads.size >= HARD_LOADS_KEPT) {
+		const oldest = hardLoads.keys().next().value;
+		if (oldest !== undefined) hardLoads.delete(oldest);
+	}
 	hardLoads.set(client, { url: url.split('#')[0], until: now + HARD_LOAD_MS });
 }
 
@@ -1771,6 +1787,7 @@ const withoutFragment = (url: string) => {
 const earlyStops = new Map<string, number>();
 /** how long a stop waits for its navigation's request (the frame's src was set a moment before; EARLY_STOP_MS in src/controller/index.ts) */
 const EARLY_STOP_MS = 2000;
+const EARLY_STOPS_KEPT = 256;
 /**
  * The host stopped the frame it sent to `routed` (Frame.stop): a navigation
  * to it still waiting for its answer is given up, and answered with a 204,
@@ -1786,7 +1803,17 @@ export function stopNavigation(routed: unknown, early = false) {
 	const url = withoutFragment(routed);
 	const stops = navigationStops.get(url);
 	if (stops) for (const stop of [...stops]) stop();
-	else if (early) earlyStops.set(url, Date.now() + EARLY_STOP_MS);
+	else if (early) {
+		const now = Date.now();
+		for (const [kept, until] of earlyStops)
+			if (until <= now) earlyStops.delete(kept);
+		earlyStops.delete(url);
+		if (earlyStops.size >= EARLY_STOPS_KEPT) {
+			const oldest = earlyStops.keys().next().value;
+			if (oldest !== undefined) earlyStops.delete(oldest);
+		}
+		earlyStops.set(url, now + EARLY_STOP_MS);
+	}
 }
 /** the host sends a frame to `routed` again: an early stop of it is over */
 export function navigationSent(routed: unknown) {
@@ -6937,10 +6964,7 @@ async function readHead(
 	let next: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
 	while (!done && bytes < WHOLE_BYTES) {
 		next = reader.read();
-		const chunk = await Promise.race([
-			next,
-			new Promise<null>((resolve) => setTimeout(() => resolve(null), QUICK_MS)),
-		]);
+		const chunk = await valueWithin(next, QUICK_MS);
 		if (chunk === null) break;
 		next = null;
 		if (chunk.done) {
@@ -7363,12 +7387,7 @@ const BLOB_LEARN_MS = 1000;
 function learnBlobsReadable(): Promise<void> {
 	if (blobsReadable !== undefined || !askBlobURL) return Promise.resolve();
 	const ask = askBlobURL;
-	learningBlobs ??= Promise.race([
-		Promise.resolve().then(ask),
-		new Promise<null>((resolve) =>
-			setTimeout(() => resolve(null), BLOB_LEARN_MS),
-		),
-	])
+	learningBlobs ??= valueWithin(Promise.resolve().then(ask), BLOB_LEARN_MS)
 		.catch(() => null)
 		.then(async (url) => {
 			if (
@@ -7574,12 +7593,10 @@ export function registerRewrites(
 		// kept once the controller said; asked again after a failure, by
 		// Chrome's rules meanwhile
 		isolationEngine() {
-			isolationEngine ??= Promise.race([
+			isolationEngine ??= valueWithin(
 				askIsolationEngine?.() ?? Promise.resolve(null),
-				new Promise<null>((resolve) =>
-					setTimeout(() => resolve(null), ISOLATION_ENGINE_WAIT_MS),
-				),
-			])
+				ISOLATION_ENGINE_WAIT_MS,
+			)
 				.catch(() => null)
 				.then((engine) => {
 					if (engine) return engine;
@@ -10054,13 +10071,25 @@ export function registerRewrites(
 			const now = Date.now();
 			for (const [kept, until] of reloads)
 				if (until <= now) reloads.delete(kept);
-			reloads.set(url.split('#')[0], now + HISTORY_STEP_MS);
+			const key = url.split('#')[0];
+			reloads.delete(key);
+			if (reloads.size >= HARD_LOADS_KEPT) {
+				const oldest = reloads.keys().next().value;
+				if (oldest !== undefined) reloads.delete(oldest);
+			}
+			reloads.set(key, now + HISTORY_STEP_MS);
 		},
 		historyStepped(url: string) {
 			const steps = (rewriter.historySteps ??= new Map());
 			const now = Date.now();
 			for (const [kept, until] of steps) if (until <= now) steps.delete(kept);
-			steps.set(url.split('#')[0], now + HISTORY_STEP_MS);
+			const key = url.split('#')[0];
+			steps.delete(key);
+			if (steps.size >= HARD_LOADS_KEPT) {
+				const oldest = steps.keys().next().value;
+				if (oldest !== undefined) steps.delete(oldest);
+			}
+			steps.set(key, now + HISTORY_STEP_MS);
 		},
 	};
 }

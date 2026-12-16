@@ -259,7 +259,7 @@ export interface WorkerDomBridgeOptions {
 	onUrlChange?: (url: string) => void;
 	onTitleChange?: (title: string) => void;
 	initialCookies?: string;
-	onCookieChange?: (cookieStr: string) => void;
+	onCookieChange?: (cookieStr: string, rawCookie?: string) => void;
 	onAdSlot?: (slot: WorkerAdSlotInfo) => void;
 	onOpen?: (req: WorkerOpenRequest) => void;
 	onClose?: () => void;
@@ -3287,7 +3287,7 @@ export function installWorkerDomGlobals(
 		if (!wrotePrior) {
 			parseCookieAssignment(fallbackCookies, String(value));
 		}
-		options.onCookieChange?.(getCookie());
+		options.onCookieChange?.(getCookie(), String(value));
 	};
 
 	const updateUrlState = (nextUrl: string): void => {
@@ -3399,12 +3399,12 @@ export function installWorkerDomGlobals(
 			);
 		},
 		assign(url: string) {
-			const resolved = parseUrlSafe(String(url), currentUrl).href;
+			const resolved = parseUrlSafe(String(url), getBaseUri()).href;
 			updateUrlState(resolved);
 			options.onNavigate?.(resolved);
 		},
 		replace(url: string) {
-			const resolved = parseUrlSafe(String(url), currentUrl).href;
+			const resolved = parseUrlSafe(String(url), getBaseUri()).href;
 			updateUrlState(resolved);
 			options.onNavigate?.(resolved);
 		},
@@ -3464,12 +3464,13 @@ export function installWorkerDomGlobals(
 			}
 			if (options.binaryFetchFn) {
 				const binaryFetch = options.binaryFetchFn;
+				const baseUri = getBaseUri();
 				const resolvedUrl =
 					typeof input === 'string'
-						? parseUrlSafe(input, currentUrl).href
+						? parseUrlSafe(input, baseUri).href
 						: input instanceof URL
 							? input.href
-							: parseUrlSafe(raw, currentUrl).href;
+							: parseUrlSafe(raw, baseUri).href;
 				const inputReq =
 					input && typeof input === 'object' && !(input instanceof URL)
 						? (input as {
@@ -4896,7 +4897,7 @@ export function installWorkerDomGlobals(
 		sendBeacon(url: string | URL, data?: BodyInit | null): boolean {
 			const fn = resolveFetch();
 			if (!fn) return false;
-			const resolved = parseUrlSafe(String(url), currentUrl).href;
+			const resolved = parseUrlSafe(String(url), getBaseUri()).href;
 			try {
 				const p = fn(resolved, {
 					method: 'POST',
@@ -5003,7 +5004,7 @@ export function installWorkerDomGlobals(
 	};
 	markNativeObject(legacyPerformanceNavigation, 'PerformanceNavigation');
 
-	const MAX_PERF_ENTRIES = 1024;
+	const MAX_PERF_ENTRIES = 500;
 	const perfEntries: BridgePerformanceEntry[] = [navTimingEntry];
 	const pushPerfEntry = (entry: BridgePerformanceEntry): void => {
 		if (perfEntries.length >= MAX_PERF_ENTRIES) {
@@ -5201,7 +5202,7 @@ export function installWorkerDomGlobals(
 
 		open(method: string, url: string | URL): void {
 			this.method = String(method).toUpperCase();
-			this.requestUrl = parseUrlSafe(String(url), currentUrl).href;
+			this.requestUrl = parseUrlSafe(String(url), getBaseUri()).href;
 			this.requestHeaders.clear();
 			this.responseHeaders.clear();
 			this.status = 0;
@@ -5399,6 +5400,9 @@ export function installWorkerDomGlobals(
 	}
 
 	// --- Observers ---
+	const activeResizeObservers = new Set<BridgeResizeObserver>();
+	const activeIntersectionObservers = new Set<BridgeIntersectionObserver>();
+
 	class BridgeResizeObserver {
 		private readonly callback: (
 			entries: ResizeObserverEntryLike[],
@@ -5421,6 +5425,7 @@ export function installWorkerDomGlobals(
 		observe(el: VirtualElement): void {
 			if (!el || !(el instanceof VirtualElement)) return;
 			this.targets.add(el);
+			activeResizeObservers.add(this);
 			queueMicrotask(() => {
 				if (disposed || !this.targets.has(el)) return;
 				const rect = el.getBoundingClientRect();
@@ -5444,10 +5449,14 @@ export function installWorkerDomGlobals(
 
 		unobserve(el: VirtualElement): void {
 			this.targets.delete(el);
+			if (this.targets.size === 0) {
+				activeResizeObservers.delete(this);
+			}
 		}
 
 		disconnect(): void {
 			this.targets.clear();
+			activeResizeObservers.delete(this);
 		}
 	}
 
@@ -5486,6 +5495,7 @@ export function installWorkerDomGlobals(
 		observe(el: VirtualElement): void {
 			if (!el || !(el instanceof VirtualElement)) return;
 			this.targets.add(el);
+			activeIntersectionObservers.add(this);
 			queueMicrotask(() => {
 				if (disposed || !this.targets.has(el)) return;
 				const boundingClientRect = el.getBoundingClientRect();
@@ -5522,11 +5532,15 @@ export function installWorkerDomGlobals(
 
 		unobserve(el: VirtualElement): void {
 			this.targets.delete(el);
+			if (this.targets.size === 0) {
+				activeIntersectionObservers.delete(this);
+			}
 		}
 
 		disconnect(): void {
 			this.targets.clear();
 			this.pending = [];
+			activeIntersectionObservers.delete(this);
 		}
 
 		takeRecords(): IntersectionObserverEntryLike[] {
@@ -6207,6 +6221,7 @@ export function installWorkerDomGlobals(
 				resolvedUrl = trimmed;
 			}
 		}
+		closeOldBitmap();
 		state.complete = false;
 		state.naturalWidth = 0;
 		state.naturalHeight = 0;
@@ -7984,7 +7999,21 @@ export function installWorkerDomGlobals(
 		['TextDecoder', TextDecoder],
 	];
 	if (typeof Headers !== 'undefined') hostBuiltins.push(['Headers', Headers]);
-	if (typeof Request !== 'undefined') hostBuiltins.push(['Request', Request]);
+	if (typeof Request !== 'undefined') {
+		const NativeRequest = Request;
+		class BridgeRequest extends NativeRequest {
+			constructor(input: RequestInfo | URL, init?: RequestInit) {
+				if (typeof input === 'string') {
+					super(parseUrlSafe(input, getBaseUri()).href, init);
+				} else if (input instanceof URL) {
+					super(input.href, init);
+				} else {
+					super(input, init);
+				}
+			}
+		}
+		hostBuiltins.push(['Request', BridgeRequest]);
+	}
 	if (typeof Response !== 'undefined')
 		hostBuiltins.push(['Response', Response]);
 	if (typeof Blob !== 'undefined') hostBuiltins.push(['Blob', Blob]);
@@ -8921,6 +8950,14 @@ export function installWorkerDomGlobals(
 				}
 			}
 			ownedImageBitmaps.clear();
+			for (const obs of Array.from(activeResizeObservers)) {
+				obs.disconnect();
+			}
+			activeResizeObservers.clear();
+			for (const obs of Array.from(activeIntersectionObservers)) {
+				obs.disconnect();
+			}
+			activeIntersectionObservers.clear();
 			for (const ch of openBroadcastChannels) {
 				ch.close();
 			}

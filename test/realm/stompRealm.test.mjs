@@ -1070,4 +1070,142 @@ describe('Compartment classic-script global persistence and Function binding', (
 			realmProxy.dispose();
 		}
 	});
+
+	test('pre-lowered compartment Function() handles default/destructured params, fallbacks, CRIT-5, and dispose cleanup', () => {
+		const realmStrict = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			prelowerCompartment: true,
+			allowSloppyScripts: false,
+		});
+		const realmSloppy = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			prelowerCompartment: true,
+			allowSloppyScripts: true,
+		});
+		try {
+			// Distinct function instances per call
+			assert.equal(
+				realmStrict.evaluate('Function("return 1") !== Function("return 1")'),
+				true,
+			);
+			// Non-simple parameter lists (default + destructuring) work in strict mode
+			assert.equal(
+				realmStrict.evaluate(
+					'Function("a = 10", "{ b }", "return a + b")(undefined, { b: 32 })',
+				),
+				42,
+			);
+			// Fallback to with(Proxy) on `with` statement and direct `eval`
+			assert.equal(
+				realmStrict.evaluate(
+					'Function("o", "with (o) { return x * 2; }")({ x: 21 })',
+				),
+				42,
+			);
+			assert.equal(
+				realmStrict.evaluate('Function("return eval(\'20 + 22\');")()'),
+				42,
+			);
+			assert.equal(
+				realmStrict.evaluate('Function("return eval(\'typeof process\');")()'),
+				'undefined',
+			);
+			// Duplicate params / sloppy syntax retry while preserving CRIT-5
+			assert.equal(
+				realmStrict.evaluate(
+					'Function("a, a", "return a + (typeof process)")(7, 9)',
+				),
+				'9undefined',
+			);
+			// SyntaxError still throws
+			assert.throws(
+				() => realmStrict.evaluate('Function("a", "return (")'),
+				TypeError,
+			);
+
+			// CRIT-5 isolation in both strict and sloppy pre-lowered Function()
+			for (const realm of [realmStrict, realmSloppy]) {
+				assert.equal(
+					realm.evaluate('Function("return typeof process")()'),
+					'undefined',
+				);
+				assert.equal(
+					realm.evaluate(
+						'Function("return (function() { return typeof (this && this.process); })()")()',
+					),
+					'undefined',
+				);
+				assert.equal(
+					realm.evaluate('(0, Function)("return this === globalThis")()'),
+					true,
+				);
+			}
+
+			// Verify dispose() clears backing (including non-enumerable & symbol keys) and caches
+			realmStrict.evaluate(`
+				Object.defineProperty(globalThis, '__nonEnumSecret', { value: 123, configurable: true, enumerable: false });
+				globalThis[Symbol.for('stomp.dispose.sym')] = 'leak';
+				Function('x', 'return x + 1')(1);
+			`);
+			realmStrict.dispose();
+			const disposedStats = realmStrict.stats();
+			assert.equal(disposedStats.disposed, true);
+			assert.equal(disposedStats.cacheSize, 0);
+			assert.equal(disposedStats.l1CacheSize, 0);
+		} finally {
+			realmStrict.dispose();
+			realmSloppy.dispose();
+		}
+	});
+
+	test('pre-lowered compartment Function() throughput micro-benchmark vs with(Proxy)', () => {
+		const realmFast = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			prelowerCompartment: true,
+		});
+		const realmProxy = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			prelowerCompartment: false,
+		});
+		try {
+			// Workload 1: Dynamic Function() VM execution loop (like obfuscated Cloudflare challenge VMs)
+			const vmExecWorkload = `
+				(function() {
+					var vm = new Function('iters', 'var acc = 0; for (var i = 0; i < iters; i++) { acc = (acc + Math.imul(i, 7) + (i & 15)) | 0; } return acc;');
+					return vm(4000);
+				})();
+			`;
+			const expectedExec = realmProxy.evaluate(vmExecWorkload);
+			assert.equal(realmFast.evaluate(vmExecWorkload), expectedExec);
+
+			for (let w = 0; w < 20; w++) {
+				realmFast.evaluate(vmExecWorkload);
+				realmProxy.evaluate(vmExecWorkload);
+			}
+
+			const measure = (realm, code) => {
+				let ops = 0;
+				const t0 = performance.now();
+				while (performance.now() - t0 < 150) {
+					realm.evaluate(code);
+					ops++;
+				}
+				return ops / ((performance.now() - t0) / 1000);
+			};
+
+			const fastExecOps = measure(realmFast, vmExecWorkload);
+			const proxyExecOps = measure(realmProxy, vmExecWorkload);
+			const execSpeedup = fastExecOps / proxyExecOps;
+			console.log(
+				`[bench] compartment Function() VM exec: prelowered=${Math.round(fastExecOps)} ops/s vs with(Proxy)=${Math.round(proxyExecOps)} ops/s (${execSpeedup.toFixed(2)}x)`,
+			);
+			assert.ok(
+				execSpeedup > 2,
+				`Expected prelowered Function() to be >2x faster than with(Proxy), got ${execSpeedup.toFixed(2)}x`,
+			);
+		} finally {
+			realmFast.dispose();
+			realmProxy.dispose();
+		}
+	});
 });
