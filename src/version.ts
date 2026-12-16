@@ -141,6 +141,9 @@ export const TRANSPORT_WORKER: string =
 /** as TRANSPORT_WORKER, for rewriteWorker.js */
 export const REWRITE_WORKER: string =
 	(process.env.STOMP_REWRITE_WORKER as string | undefined) || '';
+/** as TRANSPORT_WORKER, for vdomWorker.js */
+export const VDOM_WORKER: string =
+	(process.env.STOMP_VDOM_WORKER as string | undefined) || '';
 /** as TRANSPORT_WORKER, for blocker.wasm */
 export const BLOCKER: string =
 	(process.env.STOMP_BLOCKER as string | undefined) || '';

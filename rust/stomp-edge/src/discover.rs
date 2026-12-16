@@ -292,7 +292,7 @@ pub fn discover_html_subresources(
             }
             "style" => {
                 if let Some(close) = find_ascii_case_insensitive(html, i, b"</style") {
-                    if (flags & (FLAG_CSS | FLAG_FONTS)) != 0 {
+                    if (flags & (FLAG_CSS | FLAG_FONTS | FLAG_ICONS)) != 0 {
                         let css_slice = &html[i..close];
                         let css_sub = discover_css_subresources(
                             css_slice,
@@ -406,7 +406,35 @@ fn extract_css_url_arg(s: &str, start: usize) -> Option<(String, usize)> {
     }
 }
 
-/// Discover `@import` stylesheets and `@font-face` `url(...)` font assets from CSS.
+fn classify_css_url_asset(resolved_url: &str, flags: u8) -> Option<u8> {
+    let path = resolved_url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(resolved_url)
+        .to_ascii_lowercase();
+    if path.ends_with(".woff2")
+        || path.ends_with(".woff")
+        || path.ends_with(".ttf")
+        || path.ends_with(".otf")
+        || path.ends_with(".eot")
+    {
+        return ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT);
+    }
+    if path.ends_with(".svg")
+        || path.ends_with(".png")
+        || path.ends_with(".webp")
+        || path.ends_with(".jpg")
+        || path.ends_with(".jpeg")
+        || path.ends_with(".gif")
+        || path.ends_with(".ico")
+        || path.ends_with(".avif")
+    {
+        return ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON);
+    }
+    None
+}
+
+/// Discover `@import` stylesheets, `@font-face` `url(...)` fonts, and critical CSS `url(...)` icons/images.
 pub fn discover_css_subresources(
     css_bytes: &[u8],
     css_url: &str,
@@ -434,6 +462,22 @@ pub fn discover_css_subresources(
     };
 
     while i < bytes.len() && out.len() < max_items {
+        // Skip quoted strings outside url(...) so e.g. content: "url(a.png)" is not mistaken for an asset.
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            let q = bytes[i];
+            i += 1;
+            while i < bytes.len() && bytes[i] != q {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
         if bytes[i] == b'@' {
             let rest = &clean[i + 1..];
             let lower_prefix: String = rest
@@ -520,6 +564,20 @@ pub fn discover_css_subresources(
                     i = j;
                     continue;
                 }
+            }
+        } else if (flags & (FLAG_ICONS | FLAG_FONTS)) != 0
+            && i + 4 <= bytes.len()
+            && clean[i..i + 4].eq_ignore_ascii_case("url(")
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+        {
+            if let Some((u, next_i)) = extract_css_url_arg(&clean, i + 4) {
+                if let Some(resolved) = resolve_http_url(&base, &u) {
+                    if let Some(et) = classify_css_url_asset(&resolved, flags) {
+                        push_res(&mut out, &mut seen, et, resolved);
+                    }
+                }
+                i = next_i;
+                continue;
             }
         }
         i += 1;

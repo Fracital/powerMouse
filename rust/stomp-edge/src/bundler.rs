@@ -2,16 +2,17 @@
 //! discovery/fetch (with client cache-hash skipping & optional edge Redis) -> trailer.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::discover::{discover_css_subresources, discover_html_subresources, DiscoveredResource};
 use crate::fetch::{FetchRequest, FetchResponse, Fetcher};
 use crate::wire::{
     decode_request, encode_response_frame, encode_trailer_payload, fnv1a_64_url, response_key,
     BundleEntry, TrailerStats, ENCODING_RAW, ENTRY_CACHE_HIT_ACK, ENTRY_CSS, ENTRY_FONT,
-    ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, FLAG_CSS, FLAG_FONTS,
+    ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, FLAG_CSS, FLAG_FONTS, FLAG_ICONS,
 };
 
 #[derive(Debug, Clone)]
@@ -19,17 +20,21 @@ pub struct BundlerConfig {
     pub max_subresources: usize,
     pub max_workers: usize,
     pub timeout_ms: u64,
+    pub subresource_timeout_ms: u64,
     pub max_entry_bytes: usize,
+    pub max_bundle_bytes: usize,
     pub redis_ttl_ms: u64,
 }
 
 impl Default for BundlerConfig {
     fn default() -> Self {
         Self {
-            max_subresources: 48,
-            max_workers: 8,
+            max_subresources: 64,
+            max_workers: 16,
             timeout_ms: 8000,
+            subresource_timeout_ms: 4000,
             max_entry_bytes: 4 * 1024 * 1024,
+            max_bundle_bytes: 8 * 1024 * 1024,
             redis_ttl_ms: 300_000,
         }
     }
@@ -48,8 +53,14 @@ impl BundlerConfig {
         if let Some(v) = extract_json_u64(json, "timeout_ms") {
             cfg.timeout_ms = v.clamp(250, 60_000);
         }
+        if let Some(v) = extract_json_u64(json, "subresource_timeout_ms") {
+            cfg.subresource_timeout_ms = v.clamp(250, 60_000);
+        }
         if let Some(v) = extract_json_u64(json, "max_entry_bytes") {
             cfg.max_entry_bytes = (v as usize).clamp(4096, 32 * 1024 * 1024);
+        }
+        if let Some(v) = extract_json_u64(json, "max_bundle_bytes") {
+            cfg.max_bundle_bytes = (v as usize).clamp(64 * 1024, 64 * 1024 * 1024);
         }
         if let Some(v) = extract_json_u64(json, "redis_ttl_ms") {
             cfg.redis_ttl_ms = v.clamp(1000, 86_400_000);
@@ -156,16 +167,59 @@ fn origin_header_value(url: &str) -> Option<String> {
     }
 }
 
+fn is_two_label_public_suffix(s: &str) -> bool {
+    matches!(
+        s,
+        "co.uk"
+            | "org.uk"
+            | "ac.uk"
+            | "gov.uk"
+            | "com.au"
+            | "net.au"
+            | "org.au"
+            | "co.jp"
+            | "ne.jp"
+            | "or.jp"
+            | "com.br"
+            | "com.cn"
+            | "com.mx"
+            | "co.in"
+            | "co.kr"
+            | "co.nz"
+            | "co.za"
+            | "github.io"
+            | "gitlab.io"
+            | "pages.dev"
+            | "workers.dev"
+            | "vercel.app"
+            | "netlify.app"
+            | "herokuapp.com"
+            | "appspot.com"
+            | "cloudfront.net"
+            | "amazonaws.com"
+            | "azurewebsites.net"
+            | "googleapis.com"
+    )
+}
+
 fn registrable_site(host: &str) -> String {
-    let parts: Vec<&str> = host.split('.').filter(|p| !p.is_empty()).collect();
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.contains(':') || trimmed.parse::<IpAddr>().is_ok() {
+        return trimmed.to_owned();
+    }
+    let parts: Vec<&str> = trimmed.split('.').filter(|p| !p.is_empty()).collect();
     if parts.len() <= 2 {
-        host.to_owned()
+        return trimmed.to_owned();
+    }
+    let last_two = format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+    if parts.len() >= 3 && is_two_label_public_suffix(&last_two) {
+        format!("{}.{}", parts[parts.len() - 3], last_two)
     } else {
-        format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+        last_two
     }
 }
 
-fn compute_sec_fetch_site(initiator_url: Option<&str>, target_url: &str) -> &'static str {
+pub(crate) fn compute_sec_fetch_site(initiator_url: Option<&str>, target_url: &str) -> &'static str {
     let Some(init_url) = initiator_url.filter(|s| !s.is_empty()) else {
         return "none";
     };
@@ -276,11 +330,17 @@ fn subresource_request_headers_for(
 }
 
 /// Filter response headers to avoid hop-by-hop / stale encoding headers after decompression.
-fn clean_response_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+fn clean_response_headers(
+    headers: &[(String, String)],
+    allow_set_cookie: bool,
+) -> Vec<(String, String)> {
     headers
         .iter()
         .filter(|(k, _)| {
             let l = k.to_ascii_lowercase();
+            if !allow_set_cookie && l == "set-cookie" {
+                return false;
+            }
             l != "content-encoding"
                 && l != "transfer-encoding"
                 && l != "connection"
@@ -312,6 +372,8 @@ where
     let aborted = AtomicBool::new(false);
     let total_entries = AtomicU16::new(0);
     let skipped_cached = AtomicU16::new(0);
+    let total_bundle_bytes = AtomicUsize::new(0);
+    let sub_deadline = started + Duration::from_millis(config.subresource_timeout_ms.min(config.timeout_ms));
 
     let emit_entry = |entry: &BundleEntry, is_final: bool| -> bool {
         if aborted.load(Ordering::Relaxed) && !is_final {
@@ -344,6 +406,7 @@ where
         .map_err(|e| format!("primary fetch failed: {e}"))?;
 
     let doc_final_url = doc_resp.final_url.clone();
+    total_bundle_bytes.fetch_add(doc_resp.body.len(), Ordering::Relaxed);
     let doc_entry = BundleEntry {
         entry_type: ENTRY_HTML,
         encoding: ENCODING_RAW,
@@ -351,7 +414,7 @@ where
         url_hash: fnv1a_64_url(&doc_final_url),
         final_url: doc_final_url.clone(),
         content_type: doc_resp.content_type.clone(),
-        headers: clean_response_headers(&doc_resp.headers),
+        headers: clean_response_headers(&doc_resp.headers, true),
         payload: doc_resp.body.clone(),
     };
 
@@ -415,9 +478,13 @@ where
                 let nested_ref = &nested_css_resources;
                 let emit_ref = &emit_entry;
                 let aborted_ref = &aborted;
+                let bundle_bytes_ref = &total_bundle_bytes;
 
                 s.spawn(move || loop {
-                    if aborted_ref.load(Ordering::Relaxed) {
+                    if aborted_ref.load(Ordering::Relaxed)
+                        || Instant::now() >= sub_deadline
+                        || bundle_bytes_ref.load(Ordering::Relaxed) >= config.max_bundle_bytes
+                    {
                         break;
                     }
                     let item = {
@@ -430,14 +497,16 @@ where
                         subresource_request_headers_for(doc_headers_ref, doc_url_ref, &res, client_ip);
                     if let Some(entry) = fetch_or_cache_subresource(
                         &res,
+                        doc_url_ref,
                         &sub_headers,
                         fetcher,
                         cache,
-                        config.redis_ttl_ms,
+                        config,
+                        bundle_bytes_ref,
                     ) {
-                        // Discover 1-level deep CSS @import and @font-face url(...)
+                        // Discover 1-level deep CSS @import, @font-face url(...), and critical icons
                         if res.entry_type == ENTRY_CSS
-                            && (req.flags & (FLAG_CSS | FLAG_FONTS)) != 0
+                            && (req.flags & (FLAG_CSS | FLAG_FONTS | FLAG_ICONS)) != 0
                             && (200..400).contains(&entry.status)
                         {
                             let css_subs = discover_css_subresources(
@@ -509,9 +578,13 @@ where
                 let doc_url_ref = &doc_final_url;
                 let emit_ref = &emit_entry;
                 let aborted_ref = &aborted;
+                let bundle_bytes_ref = &total_bundle_bytes;
 
                 s.spawn(move || loop {
-                    if aborted_ref.load(Ordering::Relaxed) {
+                    if aborted_ref.load(Ordering::Relaxed)
+                        || Instant::now() >= sub_deadline
+                        || bundle_bytes_ref.load(Ordering::Relaxed) >= config.max_bundle_bytes
+                    {
                         break;
                     }
                     let item = {
@@ -524,10 +597,12 @@ where
                         subresource_request_headers_for(doc_headers_ref, doc_url_ref, &res, client_ip);
                     if let Some(entry) = fetch_or_cache_subresource(
                         &res,
+                        doc_url_ref,
                         &sub_headers,
                         fetcher,
                         cache,
-                        config.redis_ttl_ms,
+                        config,
+                        bundle_bytes_ref,
                     ) {
                         if !emit_ref(&entry, false) {
                             break;
@@ -561,27 +636,40 @@ where
 
 fn fetch_or_cache_subresource<F: Fetcher>(
     res: &DiscoveredResource,
+    doc_url: &str,
     headers: &[(String, String)],
     fetcher: &F,
     cache: Option<&dyn EdgeCache>,
-    redis_ttl_ms: u64,
+    config: &BundlerConfig,
+    total_bundle_bytes: &AtomicUsize,
 ) -> Option<BundleEntry> {
     let url_hash = fnv1a_64_url(&res.url);
     let cache_key = format!("stomp:pb:v1:{url_hash:016x}");
+    let req_had_cookie = has_header(headers, "cookie");
 
-    if let Some(c) = cache {
-        if let Some(raw) = c.get(&cache_key) {
-            if let Some((ct, body)) = decode_cached_subresource(&raw) {
-                return Some(BundleEntry {
-                    entry_type: res.entry_type,
-                    encoding: ENCODING_RAW,
-                    status: 200,
-                    url_hash,
-                    final_url: res.url.clone(),
-                    content_type: ct,
-                    headers: Vec::new(),
-                    payload: body,
-                });
+    if !req_had_cookie {
+        if let Some(c) = cache {
+            if let Some(raw) = c.get(&cache_key) {
+                if let Some((ct, body)) = decode_cached_subresource(&raw) {
+                    if body.len() > config.max_entry_bytes {
+                        return None;
+                    }
+                    let prev = total_bundle_bytes.fetch_add(body.len(), Ordering::Relaxed);
+                    if prev.saturating_add(body.len()) > config.max_bundle_bytes {
+                        total_bundle_bytes.fetch_sub(body.len(), Ordering::Relaxed);
+                        return None;
+                    }
+                    return Some(BundleEntry {
+                        entry_type: res.entry_type,
+                        encoding: ENCODING_RAW,
+                        status: 200,
+                        url_hash,
+                        final_url: res.url.clone(),
+                        content_type: ct,
+                        headers: Vec::new(),
+                        payload: body,
+                    });
+                }
             }
         }
     }
@@ -593,14 +681,27 @@ fn fetch_or_cache_subresource<F: Fetcher>(
         body: Vec::new(),
     };
     let resp: FetchResponse = fetcher.fetch(&req).ok()?;
+    if resp.body.len() > config.max_entry_bytes {
+        return None;
+    }
+    let prev = total_bundle_bytes.fetch_add(resp.body.len(), Ordering::Relaxed);
+    if prev.saturating_add(resp.body.len()) > config.max_bundle_bytes {
+        total_bundle_bytes.fetch_sub(resp.body.len(), Ordering::Relaxed);
+        return None;
+    }
     let final_hash = fnv1a_64_url(&resp.final_url);
+    let resp_has_set_cookie = has_header(&resp.headers, "set-cookie");
 
-    if resp.status == 200 {
+    if resp.status == 200 && !req_had_cookie && !resp_has_set_cookie {
         if let Some(c) = cache {
             let encoded = encode_cached_subresource(&resp.content_type, &resp.body);
-            c.set(&cache_key, &encoded, redis_ttl_ms);
+            c.set(&cache_key, &encoded, config.redis_ttl_ms);
         }
     }
+
+    // Only forward Set-Cookie headers on same-origin / same-site subresource responses.
+    let final_site = compute_sec_fetch_site(Some(doc_url), &resp.final_url);
+    let allow_set_cookie = final_site != "cross-site";
 
     Some(BundleEntry {
         entry_type: res.entry_type,
@@ -609,7 +710,7 @@ fn fetch_or_cache_subresource<F: Fetcher>(
         url_hash: final_hash,
         final_url: resp.final_url,
         content_type: resp.content_type,
-        headers: clean_response_headers(&resp.headers),
+        headers: clean_response_headers(&resp.headers, allow_set_cookie),
         payload: resp.body,
     })
 }

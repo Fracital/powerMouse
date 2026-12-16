@@ -5509,12 +5509,23 @@ async function pollStatus() {
 		}
 		uptimeAt = [effectiveUptime, Date.now()];
 		renderUptime();
-		const nextVersion = `STomp ${version}`;
-		if ($('version').textContent !== nextVersion)
-			$('version').textContent = nextVersion;
-		if (!loggedVersion) {
-			loggedVersion = true;
-			badge('STomp', `${version}, up ${Math.floor(effectiveUptime / 3600)}h`);
+		const resolvedVersion =
+			(typeof version === 'string' && version) ||
+			(typeof build?.version === 'string' && build.version) ||
+			(typeof CFG.version === 'string' && CFG.version) ||
+			(typeof CFG.build?.version === 'string' && CFG.build.version) ||
+			'';
+		if (resolvedVersion) {
+			const nextVersion = `STomp ${resolvedVersion}`;
+			if ($('version').textContent !== nextVersion)
+				$('version').textContent = nextVersion;
+			if (!loggedVersion) {
+				loggedVersion = true;
+				badge(
+					'STomp',
+					`${resolvedVersion}, up ${Math.floor(effectiveUptime / 3600)}h`,
+				);
+			}
 		}
 	} catch {
 		uptimeAt = null;

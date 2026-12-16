@@ -675,6 +675,599 @@ describe('krunk.io playability & low-latency game rendering', () => {
 		}
 	});
 
+	it('delivers real-worker (inProcess: false) PointerLock retry on user gesture, hostEl fallback, and zero-coalesced/mousemove pointerrawupdate aim deltas', async () => {
+		const { resolve } = await import('node:path');
+		const { Worker: NodeWorker } = await import('node:worker_threads');
+		const { WorkerPool } = await import('../../dist/vdom.mjs');
+		const workerBundlePath = resolve('dist/vdomWorker.js');
+
+		const workerBootstrap = `
+			const { readFileSync } = require('node:fs');
+			const { parentPort, workerData } = require('node:worker_threads');
+			const listeners = new Set();
+			globalThis.DedicatedWorkerGlobalScope = function DedicatedWorkerGlobalScope() {};
+			Object.defineProperty(globalThis.DedicatedWorkerGlobalScope, Symbol.hasInstance, {
+				value: (inst) => inst === globalThis,
+			});
+			globalThis.self = globalThis;
+			globalThis.location = new URL('https://stomp.fracit.al/stomp/vdomWorker.js');
+			globalThis.postMessage = (msg, transfer) => {
+				const xfer = Array.isArray(transfer)
+					? transfer.filter((t) => t instanceof ArrayBuffer)
+					: [];
+				parentPort.postMessage(msg, xfer);
+			};
+			globalThis.addEventListener = (type, fn) => {
+				if (type === 'message') listeners.add(fn);
+			};
+			globalThis.removeEventListener = (type, fn) => {
+				if (type === 'message') listeners.delete(fn);
+			};
+			parentPort.on('message', (data) => {
+				const ev = { data, ports: [] };
+				if (typeof globalThis.onmessage === 'function') globalThis.onmessage(ev);
+				for (const fn of Array.from(listeners)) fn(ev);
+			});
+			(0, eval)(readFileSync(workerData.workerBundlePath, 'utf8'));
+		`;
+
+		const spawnedWorkers = [];
+		class RealWorkerShim {
+			constructor() {
+				this._listeners = new Map();
+				this._nw = new NodeWorker(workerBootstrap, {
+					eval: true,
+					workerData: { workerBundlePath },
+				});
+				spawnedWorkers.push(this._nw);
+				this._nw.on('message', (data) => {
+					const ev = { data, ports: [] };
+					for (const fn of Array.from(this._listeners.get('message') ?? [])) {
+						fn(ev);
+					}
+				});
+				this._nw.on('error', (err) => {
+					for (const fn of Array.from(this._listeners.get('error') ?? [])) {
+						fn(err);
+					}
+				});
+			}
+			postMessage(msg, transfer) {
+				const xfer = Array.isArray(transfer)
+					? transfer.filter((t) => t instanceof ArrayBuffer)
+					: [];
+				this._nw.postMessage(msg, xfer);
+			}
+			addEventListener(type, fn) {
+				let set = this._listeners.get(type);
+				if (!set) {
+					set = new Set();
+					this._listeners.set(type, set);
+				}
+				set.add(fn);
+			}
+			removeEventListener(type, fn) {
+				this._listeners.get(type)?.delete(fn);
+			}
+			terminate() {
+				this._nw.terminate();
+			}
+		}
+
+		const docListeners = new Map();
+		const shadowListeners = new Map();
+		let rafQueue = [];
+		let allowPointerLock = false;
+		let hostLockCalls = 0;
+
+		const makeHostEl = (tag) => {
+			const attrs = new Map();
+			const styleProps = new Map();
+			const children = [];
+			const el = {
+				nodeType: 1,
+				tagName: tag.toUpperCase(),
+				localName: tag.toLowerCase(),
+				className: '',
+				parentNode: null,
+				childNodes: children,
+				textContent: '',
+				style: {
+					setProperty(k, v) {
+						styleProps.set(k, v);
+					},
+					removeProperty(k) {
+						styleProps.delete(k);
+					},
+					getPropertyValue(k) {
+						return styleProps.get(k) ?? '';
+					},
+				},
+				setAttribute(k, v) {
+					attrs.set(k, String(v));
+				},
+				removeAttribute(k) {
+					attrs.delete(k);
+				},
+				getAttribute(k) {
+					return attrs.has(k) ? attrs.get(k) : null;
+				},
+				appendChild(ch) {
+					ch.parentNode = el;
+					children.push(ch);
+					return ch;
+				},
+				insertBefore(ch, ref) {
+					ch.parentNode = el;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx >= 0) children.splice(idx, 0, ch);
+					else children.push(ch);
+					return ch;
+				},
+				removeChild(ch) {
+					const idx = children.indexOf(ch);
+					if (idx >= 0) children.splice(idx, 1);
+					ch.parentNode = null;
+					return ch;
+				},
+				focus() {},
+				requestPointerLock() {
+					// Simulate closed-ShadowRoot canvas lock rejection so ViewportHost
+					// must fall back to hostEl.requestPointerLock() and retry on gesture.
+					return Promise.reject(new Error('NotAllowedError'));
+				},
+			};
+			return el;
+		};
+
+		const hostDoc = {
+			head: makeHostEl('head'),
+			pointerLockElement: null,
+			createElement(tag) {
+				return makeHostEl(tag);
+			},
+			createTextNode(data) {
+				return { nodeType: 3, textContent: data, parentNode: null };
+			},
+			addEventListener(type, fn, opts) {
+				const capture =
+					typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+				if (!docListeners.has(type)) docListeners.set(type, []);
+				docListeners.get(type).push({ fn, capture });
+			},
+			removeEventListener(type, fn) {
+				const list = docListeners.get(type);
+				if (!list) return;
+				const idx = list.findIndex((item) => item.fn === fn);
+				if (idx >= 0) list.splice(idx, 1);
+			},
+			exitPointerLock() {
+				shadowRoot.pointerLockElement = null;
+				hostDoc.pointerLockElement = null;
+				for (const entry of docListeners.get('pointerlockchange') ?? []) {
+					entry.fn({ type: 'pointerlockchange' });
+				}
+			},
+		};
+
+		const shadowRoot = {
+			mode: 'closed',
+			pointerLockElement: null,
+			firstChild: null,
+			children: [],
+			appendChild(ch) {
+				ch.parentNode = shadowRoot;
+				shadowRoot.children.push(ch);
+				shadowRoot.firstChild = shadowRoot.children[0] ?? null;
+				return ch;
+			},
+			removeChild(ch) {
+				const idx = shadowRoot.children.indexOf(ch);
+				if (idx >= 0) shadowRoot.children.splice(idx, 1);
+				shadowRoot.firstChild = shadowRoot.children[0] ?? null;
+				ch.parentNode = null;
+				return ch;
+			},
+			addEventListener(type, fn, opts) {
+				const capture =
+					typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+				if (!shadowListeners.has(type)) shadowListeners.set(type, []);
+				shadowListeners.get(type).push({ fn, capture });
+			},
+			removeEventListener(type, fn) {
+				const list = shadowListeners.get(type);
+				if (!list) return;
+				const idx = list.findIndex((item) => item.fn === fn);
+				if (idx >= 0) list.splice(idx, 1);
+			},
+		};
+
+		const hostEl = {
+			ownerDocument: hostDoc,
+			attachShadow() {
+				return shadowRoot;
+			},
+			requestPointerLock() {
+				hostLockCalls += 1;
+				if (!allowPointerLock) {
+					return Promise.reject(new Error('NotAllowedError: no user gesture'));
+				}
+				hostDoc.pointerLockElement = hostEl;
+				for (const entry of docListeners.get('pointerlockchange') ?? []) {
+					entry.fn({ type: 'pointerlockchange' });
+				}
+				return Promise.resolve();
+			},
+		};
+
+		const origRaf = globalThis.requestAnimationFrame;
+		const origCaf = globalThis.cancelAnimationFrame;
+		const prevWorker = globalThis.Worker;
+		let rafId = 0;
+		globalThis.requestAnimationFrame = (cb) => {
+			const id = ++rafId;
+			rafQueue.push({ id, cb });
+			return id;
+		};
+		globalThis.cancelAnimationFrame = (id) => {
+			rafQueue = rafQueue.filter((item) => item.id !== id);
+		};
+		globalThis.Worker = RealWorkerShim;
+		const flushRaf = () => {
+			const batch = rafQueue.splice(0, rafQueue.length);
+			for (const item of batch) item.cb(16);
+		};
+		const waitFor = async (pred, timeoutMs = 4000) => {
+			const start = Date.now();
+			while (Date.now() - start < timeoutMs) {
+				flushRaf();
+				if (await pred()) return;
+				await new Promise((r) => setTimeout(r, 15));
+			}
+			throw new Error('Timed out waiting for real-worker condition');
+		};
+
+		const pool = new WorkerPool({
+			workerFactory: () => new RealWorkerShim(),
+		});
+		const shadow = new ShadowFrame(hostEl, {
+			inProcess: false,
+			workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+			pool,
+			hostDocument: hostDoc,
+			url: 'https://krunk.io/',
+		});
+		try {
+			await shadow.loadHTML(
+				'<!doctype html><html><body><canvas id="canvas" width="1280" height="720"></canvas></body></html>',
+				'https://krunk.io/',
+			);
+			flushRaf();
+
+			await shadow.eval(`
+				globalThis.Module = { knMouse: { flick: 0, clamp: 200, raw: 1 } };
+				globalThis.__plockMatched = false;
+				globalThis.__plockTrusted = false;
+				const n = document.getElementById('canvas');
+				document.addEventListener('pointerlockchange', (e) => {
+					globalThis.__plockMatched = (document.pointerLockElement === n);
+					globalThis.__plockTrusted = Boolean(e.isTrusted);
+				});
+				const r = (Module.knLook = { x: 0, y: 0, lx: 0, ly: 0 });
+				const hasRaw = n && void 0 !== n.onpointerrawupdate && null != PointerEvent.prototype.getCoalescedEvents;
+				const applyDelta = (e) => {
+					const dx = e.movementX || 0;
+					const dy = e.movementY || 0;
+					r.lx = dx;
+					r.x += dx;
+					r.ly = dy;
+					r.y += dy;
+				};
+				n.addEventListener('mousemove', (e) => {
+					if ((document.pointerLockElement || document.webkitPointerLockElement) !== n || (hasRaw && Module.knMouse && Module.knMouse.raw)) return;
+					applyDelta(e);
+				});
+				if (hasRaw) {
+					n.addEventListener('pointerrawupdate', (e) => {
+						if ((document.pointerLockElement || document.webkitPointerLockElement) === n && Module.knMouse && Module.knMouse.raw) {
+							const list = e.getCoalescedEvents();
+							for (let idx = 0; idx < list.length; idx++) {
+								if (list[idx].isTrusted) applyDelta(list[idx]);
+							}
+						}
+					});
+				}
+				n.requestPointerLock();
+				undefined;
+			`);
+
+			// First async requestPointerLock() failed without user gesture, so ViewportHost armed a retry.
+			await waitFor(() => hostLockCalls >= 1);
+			assert.equal(hostDoc.pointerLockElement, null);
+
+			// User clicks canvas inside closed ShadowRoot: ViewportHost retries synchronously inside mousedown.
+			allowPointerLock = true;
+			const findCanvas = (node) => {
+				if (!node) return null;
+				if (node.tagName === 'CANVAS') return node;
+				for (const ch of node.childNodes ?? node.children ?? []) {
+					const found = findCanvas(ch);
+					if (found) return found;
+				}
+				return null;
+			};
+			const hostCanvas = findCanvas(shadowRoot);
+			assert.ok(hostCanvas, 'host canvas should exist in closed shadowRoot');
+			for (const entry of shadowListeners.get('mousedown') ?? []) {
+				entry.fn({
+					type: 'mousedown',
+					target: hostCanvas,
+					button: 0,
+					buttons: 1,
+				});
+			}
+			await waitFor(
+				async () => (await shadow.eval('globalThis.__plockMatched')) === true,
+			);
+			assert.equal(
+				await shadow.eval('globalThis.__plockTrusted'),
+				true,
+				'pointerlockchange must be isTrusted=true',
+			);
+
+			// 1. Even if Brave/Chromium never fires pointerrawupdate, mousemove synthesizes pointerrawupdate in raw mode.
+			const moveEv = {
+				type: 'mousemove',
+				target: hostCanvas,
+				bubbles: true,
+				cancelable: true,
+				movementX: 14,
+				movementY: -7,
+			};
+			for (const entry of docListeners.get('mousemove') ?? []) {
+				if (entry.capture) entry.fn(moveEv);
+			}
+			flushRaf();
+			await waitFor(async () => (await shadow.eval('Module.knLook.x')) === 14);
+			assert.equal(await shadow.eval('Module.knLook.y'), -7);
+
+			// 2. Native pointerrawupdate whose coalesced events have 0,0 must fall back to top-level movementX/movementY.
+			const zeroCoalescedRawEv = {
+				type: 'pointerrawupdate',
+				target: hostCanvas,
+				bubbles: true,
+				cancelable: false,
+				movementX: 19,
+				movementY: -11,
+				getCoalescedEvents() {
+					return [{ movementX: 0, movementY: 0 }];
+				},
+			};
+			for (const entry of docListeners.get('pointerrawupdate') ?? []) {
+				if (entry.capture) entry.fn(zeroCoalescedRawEv);
+			}
+			flushRaf();
+			await waitFor(async () => (await shadow.eval('Module.knLook.x')) === 33);
+			assert.equal(await shadow.eval('Module.knLook.y'), -18);
+		} finally {
+			shadow.dispose();
+			pool.dispose();
+			for (const nw of spawnedWorkers) {
+				try {
+					nw.terminate();
+				} catch {
+					// Ignore already terminated worker.
+				}
+			}
+			globalThis.Worker = prevWorker;
+			globalThis.requestAnimationFrame = origRaf;
+			globalThis.cancelAnimationFrame = origCaf;
+		}
+	});
+
+	it('registers hoisted krunk.io GameFont and Material Icons via document.fonts FontFace API and pins font blobs across >512 viewport assets', async () => {
+		const addedFonts = new Set();
+		const loadedFamilies = [];
+		const origFontFace = globalThis.FontFace;
+		class FakeFontFace {
+			constructor(family, source, descriptors) {
+				this.family = family;
+				this.source = source;
+				this.descriptors = descriptors;
+			}
+			load() {
+				loadedFamilies.push(this.family);
+				return Promise.resolve(this);
+			}
+		}
+		globalThis.FontFace = FakeFontFace;
+
+		const makeHostEl = (tag) => {
+			const attrs = new Map();
+			const styleProps = new Map();
+			const children = [];
+			const el = {
+				nodeType: 1,
+				tagName: tag.toUpperCase(),
+				localName: tag.toLowerCase(),
+				className: '',
+				parentNode: null,
+				childNodes: children,
+				textContent: '',
+				style: {
+					setProperty(k, v) {
+						styleProps.set(k, v);
+					},
+					removeProperty(k) {
+						styleProps.delete(k);
+					},
+				},
+				setAttribute(k, v) {
+					attrs.set(k, String(v));
+				},
+				removeAttribute(k) {
+					attrs.delete(k);
+				},
+				getAttribute(k) {
+					return attrs.has(k) ? attrs.get(k) : null;
+				},
+				appendChild(ch) {
+					ch.parentNode = el;
+					children.push(ch);
+					return ch;
+				},
+				insertBefore(ch, ref) {
+					ch.parentNode = el;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx >= 0) children.splice(idx, 0, ch);
+					else children.push(ch);
+					return ch;
+				},
+				removeChild(ch) {
+					const idx = children.indexOf(ch);
+					if (idx >= 0) children.splice(idx, 1);
+					ch.parentNode = null;
+					return ch;
+				},
+			};
+			return el;
+		};
+
+		const hostHead = makeHostEl('head');
+		const hostDoc = {
+			head: hostHead,
+			fonts: {
+				add(ff) {
+					addedFonts.add(ff);
+				},
+				delete(ff) {
+					addedFonts.delete(ff);
+				},
+			},
+			createElement(tag) {
+				return makeHostEl(tag);
+			},
+			createTextNode(data) {
+				return { nodeType: 3, textContent: data, parentNode: null };
+			},
+		};
+		const shadowRoot = {
+			mode: 'closed',
+			firstChild: null,
+			children: [],
+			appendChild(ch) {
+				ch.parentNode = shadowRoot;
+				shadowRoot.children.push(ch);
+				shadowRoot.firstChild = shadowRoot.children[0] ?? null;
+				return ch;
+			},
+			removeChild(ch) {
+				const idx = shadowRoot.children.indexOf(ch);
+				if (idx >= 0) shadowRoot.children.splice(idx, 1);
+				shadowRoot.firstChild = shadowRoot.children[0] ?? null;
+				ch.parentNode = null;
+				return ch;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const hostEl = {
+			ownerDocument: hostDoc,
+			attachShadow() {
+				return shadowRoot;
+			},
+		};
+
+		let blobSeq = 0;
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		const revoked = new Set();
+		URL.createObjectURL = () =>
+			`blob:https://stomp.fracit.al/font-${++blobSeq}`;
+		URL.revokeObjectURL = (u) => {
+			revoked.add(u);
+		};
+
+		const shadow = new ShadowFrame(hostEl, {
+			inProcess: true,
+			hostDocument: hostDoc,
+			url: 'https://krunk.io/',
+			fetchResource: async (url) => {
+				if (url.endsWith('/css/main.css')) {
+					return `@font-face{font-family:'GameFont';src:url("./fonts/FrVrKrunkerBold2.ttf")}*{font-family:'GameFont'}`;
+				}
+				if (url.endsWith('/css/material-icons.css')) {
+					return `@font-face{font-family:'Material Icons';font-style:normal;font-weight:400;src:url(./fonts/flUhRq6tzZclQEJ-Vdg-IuiaDsNc.woff2) format('woff2')}.material-icons{font-family:'Material Icons'}`;
+				}
+				return '';
+			},
+			fetchBinaryResource: async (url) => ({
+				status: 200,
+				statusText: 'OK',
+				url,
+				headers: {
+					'content-type': url.endsWith('.woff2') ? 'font/woff2' : 'font/ttf',
+				},
+				body: new Uint8Array([0, 1, 2, 3]),
+			}),
+		});
+		try {
+			await shadow.loadHTML(
+				'<!doctype html><html><head><link rel="stylesheet" href="css/main.css"><link rel="stylesheet" href="css/material-icons.css"></head><body><i class="material-icons">settings</i></body></html>',
+				'https://krunk.io/',
+			);
+			await new Promise((r) => setTimeout(r, 80));
+
+			const families = [...addedFonts].map((ff) => ff.family);
+			assert.ok(
+				families.some((f) => f.endsWith('-GameFont')),
+				`expected GameFont registered in document.fonts, got: ${JSON.stringify(families)}`,
+			);
+			assert.ok(
+				families.some((f) => f.endsWith('-Material Icons')),
+				`expected Material Icons registered in document.fonts, got: ${JSON.stringify(families)}`,
+			);
+			assert.ok(
+				loadedFamilies.some((f) => f.endsWith('-Material Icons')),
+				'expected FontFace.load() to be invoked for Material Icons',
+			);
+
+			// Flood ViewportHost.resolvedBlobUrls with >512 non-font image blobs and confirm fonts stay pinned.
+			const vp = shadow.viewport;
+			for (let i = 0; i < 600; i++) {
+				vp.preloadAssetBlobUrl(
+					`https://assets.krunk.io/textures/tex_${i}.png`,
+					`blob:https://stomp.fracit.al/tex-${i}`,
+				);
+			}
+			assert.ok(
+				vp.resolvedBlobUrls.has(
+					'https://krunk.io/css/fonts/FrVrKrunkerBold2.ttf',
+				),
+				'GameFont URL must remain pinned in ViewportHost.resolvedBlobUrls after >512 image assets',
+			);
+			assert.ok(
+				vp.resolvedBlobUrls.has(
+					'https://krunk.io/css/fonts/flUhRq6tzZclQEJ-Vdg-IuiaDsNc.woff2',
+				),
+				'Material Icons URL must remain pinned in ViewportHost.resolvedBlobUrls after >512 image assets',
+			);
+			assert.equal(revoked.size, 0, 'font blob URLs must not be revoked');
+
+			shadow.dispose();
+			assert.equal(
+				addedFonts.size,
+				0,
+				'dispose() must remove registered FontFace instances from document.fonts',
+			);
+		} finally {
+			shadow.dispose();
+			globalThis.FontFace = origFontFace;
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+		}
+	});
+
 	it('exports WIRE_OP cleanly', () => {
 		assert.equal(typeof WIRE_OP.WS_EVENT, 'number');
 	});

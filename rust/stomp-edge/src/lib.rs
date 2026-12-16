@@ -346,4 +346,220 @@ mod tests {
         }
         assert!(LOG_COUNT.load(Ordering::Relaxed) >= 2);
     }
+
+    #[test]
+    fn discord_style_modulepreload_preload_and_css_icon_discovery() {
+        let html = br#"<!doctype html>
+        <html>
+        <head>
+          <link rel="icon" href="/assets/ec2c34cadd4b5f4594415127380a85e6.ico">
+          <link rel="modulepreload" href="/assets/web.chunk.mjs">
+          <link rel="preload" as="script" href="/assets/vendor.js">
+          <link rel="preload" as="style" href="/assets/login.css">
+          <link rel="preload" as="font" href="/assets/gg-sans.woff2" crossorigin>
+          <link rel="preload" as="image" href="/assets/qr-logo.svg">
+          <link rel="stylesheet" href="/assets/app.css">
+          <script src="/assets/boot.js" defer></script>
+          <style>
+            .bg { background-image: url('/assets/login-bg.webp'); }
+            .fake { content: "url('/assets/not-an-asset.png')"; }
+          </style>
+        </head>
+        <body><div id="app-mount"></div></body>
+        </html>"#;
+
+        let res = discover_html_subresources(
+            html,
+            "https://discord.com/login",
+            FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            64,
+        );
+        let urls: Vec<(u8, &str)> = res.iter().map(|r| (r.entry_type, r.url.as_str())).collect();
+        assert_eq!(
+            urls,
+            vec![
+                (ENTRY_ICON, "https://discord.com/assets/ec2c34cadd4b5f4594415127380a85e6.ico"),
+                (ENTRY_JS, "https://discord.com/assets/web.chunk.mjs"),
+                (ENTRY_JS, "https://discord.com/assets/vendor.js"),
+                (ENTRY_CSS, "https://discord.com/assets/login.css"),
+                (ENTRY_FONT, "https://discord.com/assets/gg-sans.woff2"),
+                (ENTRY_ICON, "https://discord.com/assets/qr-logo.svg"),
+                (ENTRY_CSS, "https://discord.com/assets/app.css"),
+                (ENTRY_JS, "https://discord.com/assets/boot.js"),
+                (ENTRY_ICON, "https://discord.com/assets/login-bg.webp"),
+            ]
+        );
+    }
+
+    #[test]
+    fn cookie_same_site_gating_and_set_cookie_collection() {
+        struct RecordingFetcher {
+            routes: HashMap<String, FetchResponse>,
+            seen_requests: Mutex<Vec<FetchRequest>>,
+        }
+        impl Fetcher for RecordingFetcher {
+            fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse, FetchError> {
+                self.seen_requests.lock().unwrap().push(req.clone());
+                self.routes
+                    .get(&req.url)
+                    .cloned()
+                    .ok_or_else(|| FetchError::ConnectFailed(format!("not mocked: {}", req.url)))
+            }
+        }
+
+        let mut routes = HashMap::new();
+        routes.insert(
+            "https://app.example.co.uk/login".into(),
+            FetchResponse {
+                status: 200,
+                final_url: "https://app.example.co.uk/login".into(),
+                content_type: "text/html".into(),
+                headers: vec![
+                    ("Content-Type".into(), "text/html".into()),
+                    (
+                        "Set-Cookie".into(),
+                        "__Host-sid=primary123; Path=/; Secure; HttpOnly".into(),
+                    ),
+                ],
+                body: br#"<html><head>
+                    <script src="https://app.example.co.uk/same-origin.js"></script>
+                    <script src="https://cdn.example.co.uk/same-site.js"></script>
+                    <script src="https://evil.co.uk/cross-site-psl.js"></script>
+                    <script src="https://thirdparty.net/cross-site.js"></script>
+                </head></html>"#
+                    .to_vec(),
+            },
+        );
+        routes.insert(
+            "https://app.example.co.uk/same-origin.js".into(),
+            FetchResponse {
+                status: 200,
+                final_url: "https://app.example.co.uk/same-origin.js".into(),
+                content_type: "application/javascript".into(),
+                headers: vec![("Set-Cookie".into(), "sub_so=1; Path=/".into())],
+                body: b"1".to_vec(),
+            },
+        );
+        routes.insert(
+            "https://cdn.example.co.uk/same-site.js".into(),
+            FetchResponse {
+                status: 200,
+                final_url: "https://cdn.example.co.uk/same-site.js".into(),
+                content_type: "application/javascript".into(),
+                headers: vec![(
+                    "Set-Cookie".into(),
+                    "sub_ss=1; Domain=example.co.uk; Path=/".into(),
+                )],
+                body: b"2".to_vec(),
+            },
+        );
+        routes.insert(
+            "https://evil.co.uk/cross-site-psl.js".into(),
+            FetchResponse {
+                status: 200,
+                final_url: "https://evil.co.uk/cross-site-psl.js".into(),
+                content_type: "application/javascript".into(),
+                headers: vec![("Set-Cookie".into(), "evil_psl=1; Path=/".into())],
+                body: b"3".to_vec(),
+            },
+        );
+        routes.insert(
+            "https://thirdparty.net/cross-site.js".into(),
+            FetchResponse {
+                status: 200,
+                final_url: "https://thirdparty.net/cross-site.js".into(),
+                content_type: "application/javascript".into(),
+                headers: vec![("Set-Cookie".into(), "tracker=1; Path=/".into())],
+                body: b"4".to_vec(),
+            },
+        );
+
+        let fetcher = RecordingFetcher {
+            routes,
+            seen_requests: Mutex::new(Vec::new()),
+        };
+        let key = [0x77u8; 16];
+        let req = PageBundleRequest {
+            key,
+            version: WIRE_VERSION,
+            flags: FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            url: "https://app.example.co.uk/login".into(),
+            method: "GET".into(),
+            headers: vec![("Cookie".into(), "secret_session=topsecret".into())],
+            cache_hashes: vec![],
+            body: vec![],
+        };
+        let wire_req = encode_request(&req).unwrap();
+
+        let cfg = BundlerConfig::default();
+        assert_eq!(cfg.max_workers, 16);
+        assert_eq!(cfg.max_bundle_bytes, 8 * 1024 * 1024);
+
+        let mut chunks: Vec<Vec<u8>> = Vec::new();
+        bundle_page(&wire_req, &cfg, &fetcher, None, None, |chunk, _| {
+            chunks.push(chunk.to_vec());
+            0
+        })
+        .expect("bundle_page");
+
+        // Verify outgoing Cookie header gating.
+        let reqs = fetcher.seen_requests.lock().unwrap();
+        let has_cookie = |url: &str| {
+            reqs.iter()
+                .find(|r| r.url == url)
+                .expect("request recorded")
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("cookie") && v.contains("secret_session"))
+        };
+        assert!(has_cookie("https://app.example.co.uk/login"));
+        assert!(has_cookie("https://app.example.co.uk/same-origin.js"));
+        assert!(has_cookie("https://cdn.example.co.uk/same-site.js"));
+        assert!(
+            !has_cookie("https://evil.co.uk/cross-site-psl.js"),
+            "multi-label public suffix sibling must NOT receive client Cookie"
+        );
+        assert!(
+            !has_cookie("https://thirdparty.net/cross-site.js"),
+            "cross-site subresource must NOT receive client Cookie"
+        );
+
+        // Verify incoming Set-Cookie headers in wire response.
+        let rkey = response_key(&key);
+        let entries: Vec<_> = chunks
+            .iter()
+            .map(|c| decode_response_frame(c, &rkey).unwrap().0)
+            .collect();
+        let set_cookies_for = |url: &str| -> Vec<String> {
+            entries
+                .iter()
+                .find(|e| e.final_url == url)
+                .expect("entry present")
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+        assert_eq!(
+            set_cookies_for("https://app.example.co.uk/login"),
+            vec!["__Host-sid=primary123; Path=/; Secure; HttpOnly"]
+        );
+        assert_eq!(
+            set_cookies_for("https://app.example.co.uk/same-origin.js"),
+            vec!["sub_so=1; Path=/"]
+        );
+        assert_eq!(
+            set_cookies_for("https://cdn.example.co.uk/same-site.js"),
+            vec!["sub_ss=1; Domain=example.co.uk; Path=/"]
+        );
+        assert!(
+            set_cookies_for("https://evil.co.uk/cross-site-psl.js").is_empty(),
+            "cross-site subresource Set-Cookie must be stripped"
+        );
+        assert!(
+            set_cookies_for("https://thirdparty.net/cross-site.js").is_empty(),
+            "cross-site subresource Set-Cookie must be stripped"
+        );
+    }
 }

@@ -1104,15 +1104,18 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 				deltaMode: 0,
 			});
 
-			assert.equal(forwardedEvents.length, 3);
-			assert.equal(forwardedEvents[0].type, 'mousemove');
+			assert.equal(forwardedEvents.length, 4);
+			assert.equal(forwardedEvents[0].type, 'pointerrawupdate');
 			assert.equal(forwardedEvents[0].movementX, 20);
 			assert.equal(forwardedEvents[0].movementY, -10);
-			assert.equal(forwardedEvents[1].type, 'mousedown');
-			assert.equal(forwardedEvents[1].button, 0);
-			assert.equal(forwardedEvents[1].buttons, 1);
-			assert.equal(forwardedEvents[2].type, 'wheel');
-			assert.equal(forwardedEvents[2].deltaY, -120);
+			assert.equal(forwardedEvents[1].type, 'mousemove');
+			assert.equal(forwardedEvents[1].movementX, 20);
+			assert.equal(forwardedEvents[1].movementY, -10);
+			assert.equal(forwardedEvents[2].type, 'mousedown');
+			assert.equal(forwardedEvents[2].button, 0);
+			assert.equal(forwardedEvents[2].buttons, 1);
+			assert.equal(forwardedEvents[3].type, 'wheel');
+			assert.equal(forwardedEvents[3].deltaY, -120);
 
 			// Verify WorkerDomBridge delivers to _pointerLockElement and bubbles to document & window
 			const received = [];
@@ -1571,6 +1574,417 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			} else {
 				globalThis.Worker = prevWorker;
 			}
+		}
+	});
+
+	test('reCAPTCHA child iframes with scrolling="no" apply overflow: hidden on both wrapper and child rootEl, size 304x78, and sync dynamic style/scrolling mutations', async () => {
+		const { createShadowFrame } = await import('../../dist/vdom.mjs');
+
+		function makeStyle() {
+			const map = new Map();
+			return {
+				get cssText() {
+					return Array.from(map.entries())
+						.map(([k, v]) => `${k}: ${v}`)
+						.join('; ');
+				},
+				set cssText(val) {
+					map.clear();
+					for (const part of String(val || '').split(';')) {
+						const idx = part.indexOf(':');
+						if (idx === -1) continue;
+						const k = part.slice(0, idx).trim().toLowerCase();
+						const v = part.slice(idx + 1).trim();
+						if (k) map.set(k, v);
+					}
+				},
+				setProperty(k, v) {
+					map.set(String(k).toLowerCase(), String(v));
+				},
+				removeProperty(k) {
+					map.delete(String(k).toLowerCase());
+				},
+				getPropertyValue(k) {
+					return map.get(String(k).toLowerCase()) ?? '';
+				},
+			};
+		}
+
+		function makeNode(nodeType, tagName = '') {
+			const attrs = new Map();
+			const children = [];
+			const node = {
+				nodeType,
+				tagName: tagName ? tagName.toUpperCase() : '',
+				localName: tagName ? tagName.toLowerCase() : '',
+				parentNode: null,
+				childNodes: children,
+				style: makeStyle(),
+				shadowRoot: null,
+				textContent: '',
+				get firstChild() {
+					return children[0] ?? null;
+				},
+				get attributes() {
+					return Array.from(attrs.entries()).map(([name, value]) => ({
+						name,
+						value,
+					}));
+				},
+				setAttribute(k, v) {
+					const lower = String(k).toLowerCase();
+					attrs.set(lower, String(v));
+					if (lower === 'style') {
+						node.style.cssText = String(v);
+					}
+				},
+				getAttribute(k) {
+					return attrs.get(String(k).toLowerCase()) ?? null;
+				},
+				removeAttribute(k) {
+					const lower = String(k).toLowerCase();
+					attrs.delete(lower);
+					if (lower === 'style') {
+						node.style.cssText = '';
+					}
+				},
+				appendChild(c) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					children.push(c);
+					return c;
+				},
+				insertBefore(c, ref) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx === -1) children.push(c);
+					else children.splice(idx, 0, c);
+					return c;
+				},
+				removeChild(c) {
+					const idx = children.indexOf(c);
+					if (idx !== -1) {
+						children.splice(idx, 1);
+						c.parentNode = null;
+					}
+					return c;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				attachShadow() {
+					const sr = makeNode(11, '#shadow-root');
+					sr.mode = 'closed';
+					sr.adoptedStyleSheets = [];
+					node.shadowRoot = sr;
+					return sr;
+				},
+			};
+			return node;
+		}
+
+		const hostDoc = {
+			head: makeNode(1, 'head'),
+			createElement(tag) {
+				const el = makeNode(1, tag);
+				el.ownerDocument = hostDoc;
+				return el;
+			},
+			createTextNode(t) {
+				const n = makeNode(3);
+				n.textContent = String(t ?? '');
+				return n;
+			},
+			createComment(t) {
+				const n = makeNode(8);
+				n.textContent = String(t ?? '');
+				return n;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+
+		const hostEl = hostDoc.createElement('div');
+		const frame = createShadowFrame(hostEl, {
+			inProcess: true,
+			hostDocument: hostDoc,
+			url: 'https://www.google.com/sorry/index',
+			fetchHtml: async (url) => ({
+				url,
+				html: '<!doctype html><html><body><div>widget</div></body></html>',
+			}),
+		});
+
+		try {
+			frame.loadHTML(
+				`<!doctype html><html><body>
+					<iframe id="anchor-frame" name="a-1" width="304" height="78" scrolling="no" frameborder="0" src="https://www.google.com/recaptcha/api2/anchor?k=test"></iframe>
+					<iframe id="bframe-frame" name="c-1" scrolling="no" frameborder="0" style="width: 100%; height: 100%;" src="https://www.google.com/recaptcha/api2/bframe?k=test"></iframe>
+					<iframe id="dyn-frame" name="d-1" width="300" height="200" src="https://www.google.com/recaptcha/api2/bframe?k=dyn"></iframe>
+				</body></html>`,
+				'https://www.google.com/sorry/index',
+			);
+
+			await new Promise((r) => setTimeout(r, 120));
+			frame.viewport.flush();
+
+			const children = Array.from(frame.childFrames.values());
+			const anchorRec = children.find((c) => c.name === 'a-1');
+			const bframeRec = children.find((c) => c.name === 'c-1');
+			const dynRec = children.find((c) => c.name === 'd-1');
+			assert.ok(anchorRec, 'anchor child viewport should be mounted');
+			assert.ok(bframeRec, 'bframe child viewport should be mounted');
+			assert.ok(dynRec, 'dyn child viewport should be mounted');
+
+			const anchorContainer = frame.viewport.getNode(anchorRec.nodeId);
+			const anchorRoot = anchorContainer.shadowRoot.firstChild;
+			assert.equal(anchorContainer.style.getPropertyValue('width'), '304px');
+			assert.equal(anchorContainer.style.getPropertyValue('height'), '78px');
+			assert.equal(anchorContainer.style.getPropertyValue('border'), '0');
+			assert.equal(
+				anchorContainer.style.getPropertyValue('overflow'),
+				'hidden',
+			);
+			assert.equal(anchorRoot.style.getPropertyValue('overflow'), 'hidden');
+			assert.equal(anchorRoot.style.getPropertyValue('margin'), '0');
+			assert.equal(anchorRoot.style.getPropertyValue('padding'), '0');
+			assert.equal(anchorRoot.style.getPropertyValue('border'), '0');
+			assert.equal(
+				anchorRoot.style.getPropertyValue('box-sizing'),
+				'border-box',
+			);
+
+			const bframeContainer = frame.viewport.getNode(bframeRec.nodeId);
+			const bframeRoot = bframeContainer.shadowRoot.firstChild;
+			assert.equal(
+				bframeContainer.style.getPropertyValue('overflow'),
+				'hidden',
+			);
+			assert.equal(bframeRoot.style.getPropertyValue('overflow'), 'hidden');
+
+			const dynContainer = frame.viewport.getNode(dynRec.nodeId);
+			const dynRoot = dynContainer.shadowRoot.firstChild;
+			assert.equal(dynRoot.style.getPropertyValue('overflow'), 'auto');
+
+			// Dynamically mutate scrolling="no", then remove it, then collapse via height: 0px & visibility: hidden
+			await frame.eval(
+				`document.getElementById('dyn-frame').setAttribute('scrolling', 'no');`,
+			);
+			frame.viewport.flush();
+			assert.equal(dynRoot.style.getPropertyValue('overflow'), 'hidden');
+
+			await frame.eval(
+				`document.getElementById('dyn-frame').removeAttribute('scrolling');`,
+			);
+			frame.viewport.flush();
+			assert.equal(dynRoot.style.getPropertyValue('overflow'), 'auto');
+
+			await frame.eval(
+				`document.getElementById('dyn-frame').setAttribute('style', 'width: 300px; height: 0px;');`,
+			);
+			frame.viewport.flush();
+			assert.equal(dynRoot.style.getPropertyValue('overflow'), 'hidden');
+
+			await frame.eval(
+				`document.getElementById('dyn-frame').setAttribute('style', 'width: 300px; height: 200px; visibility: hidden;');`,
+			);
+			frame.viewport.flush();
+			assert.equal(dynRoot.style.getPropertyValue('overflow'), 'hidden');
+
+			await frame.eval(
+				`document.getElementById('dyn-frame').setAttribute('style', 'width: 300px; height: 200px; visibility: visible;');`,
+			);
+			frame.viewport.flush();
+			assert.equal(dynRoot.style.getPropertyValue('overflow'), 'auto');
+		} finally {
+			frame.dispose();
+		}
+	});
+
+	test('programmatic form.submit() on /sorry/index with g-recaptcha-response emits POST WIRE_OP.NAVIGATE with urlencoded body and redirects to search results', async () => {
+		const { createShadowFrame } = await import('../../dist/vdom.mjs');
+
+		function makeStyle() {
+			const map = new Map();
+			return {
+				setProperty(k, v) {
+					map.set(String(k).toLowerCase(), String(v));
+				},
+				removeProperty(k) {
+					map.delete(String(k).toLowerCase());
+				},
+				getPropertyValue(k) {
+					return map.get(String(k).toLowerCase()) ?? '';
+				},
+			};
+		}
+		function makeNode(nodeType, tagName = '') {
+			const attrs = new Map();
+			const children = [];
+			const node = {
+				nodeType,
+				tagName: tagName ? tagName.toUpperCase() : '',
+				localName: tagName ? tagName.toLowerCase() : '',
+				parentNode: null,
+				childNodes: children,
+				style: makeStyle(),
+				shadowRoot: null,
+				textContent: '',
+				get firstChild() {
+					return children[0] ?? null;
+				},
+				setAttribute(k, v) {
+					attrs.set(String(k).toLowerCase(), String(v));
+				},
+				getAttribute(k) {
+					return attrs.get(String(k).toLowerCase()) ?? null;
+				},
+				removeAttribute(k) {
+					attrs.delete(String(k).toLowerCase());
+				},
+				appendChild(c) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					children.push(c);
+					return c;
+				},
+				insertBefore(c, ref) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx === -1) children.push(c);
+					else children.splice(idx, 0, c);
+					return c;
+				},
+				removeChild(c) {
+					const idx = children.indexOf(c);
+					if (idx !== -1) {
+						children.splice(idx, 1);
+						c.parentNode = null;
+					}
+					return c;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				attachShadow() {
+					const sr = makeNode(11, '#shadow-root');
+					sr.mode = 'closed';
+					sr.adoptedStyleSheets = [];
+					node.shadowRoot = sr;
+					return sr;
+				},
+			};
+			return node;
+		}
+		const hostDoc = {
+			head: makeNode(1, 'head'),
+			createElement(tag) {
+				const el = makeNode(1, tag);
+				el.ownerDocument = hostDoc;
+				return el;
+			},
+			createTextNode(t) {
+				const n = makeNode(3);
+				n.textContent = String(t ?? '');
+				return n;
+			},
+			createComment(t) {
+				const n = makeNode(8);
+				n.textContent = String(t ?? '');
+				return n;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+
+		const fetchCalls = [];
+		const frame = createShadowFrame(hostDoc.createElement('div'), {
+			inProcess: true,
+			hostDocument: hostDoc,
+			fetchHtml: async (url, init) => {
+				fetchCalls.push({
+					url,
+					method: init?.method ?? 'GET',
+					body: init?.body ?? null,
+					headers: init?.headers ?? null,
+				});
+				if (init?.method === 'POST' && url.includes('/sorry/index')) {
+					return {
+						url: 'https://www.google.com/search?q=weather',
+						html: '<!doctype html><html><head><title>weather - Google Search</title></head><body><div id="search">Weather Results</div></body></html>',
+						cookies: 'GOOGLE_ABUSE_EXEMPTION=ID=test123',
+					};
+				}
+				return {
+					url,
+					html: `<!doctype html><html><body>
+						<form id="captcha-form" action="index" method="post">
+							<script>
+								var submitCallback = function(response) {
+									document.getElementById('captcha-form').submit();
+								};
+							</script>
+							<div id="recaptcha" class="g-recaptcha" data-callback="submitCallback">
+								<textarea id="g-recaptcha-response" name="g-recaptcha-response"></textarea>
+							</div>
+							<input type="hidden" name="q" value="EgQ_sorry_token">
+							<input type="hidden" name="continue" value="https://www.google.com/search?q=weather">
+						</form>
+					</body></html>`,
+				};
+			},
+		});
+
+		try {
+			await frame.navigate(
+				'https://www.google.com/sorry/index?continue=https://www.google.com/search?q=weather&q=EgQ_sorry_token',
+			);
+			await new Promise((r) => setTimeout(r, 80));
+
+			// Simulate recaptcha__en.js populating g-recaptcha-response and invoking data-callback="submitCallback"
+			await frame
+				.eval(
+					`(() => {
+				var ta = document.getElementById('g-recaptcha-response');
+				ta.value = '03AFcWeA_solved_token_123';
+				window.submitCallback('03AFcWeA_solved_token_123');
+			})()`,
+				)
+				.catch((err) => {
+					if (!String(err?.message || '').includes('ShadowFrame navigated')) {
+						throw err;
+					}
+				});
+
+			const deadline = Date.now() + 2000;
+			while (
+				frame.url !== 'https://www.google.com/search?q=weather' &&
+				Date.now() < deadline
+			) {
+				await new Promise((r) => setTimeout(r, 30));
+			}
+
+			const postCall = fetchCalls.find((c) => c.method === 'POST');
+			assert.ok(postCall, 'form.submit() must trigger a POST fetchHtml call');
+			assert.equal(postCall.url, 'https://www.google.com/sorry/index');
+			assert.equal(
+				postCall.headers?.['content-type'],
+				'application/x-www-form-urlencoded',
+			);
+			const params = new URLSearchParams(postCall.body);
+			assert.equal(
+				params.get('g-recaptcha-response'),
+				'03AFcWeA_solved_token_123',
+			);
+			assert.equal(params.get('q'), 'EgQ_sorry_token');
+			assert.equal(
+				params.get('continue'),
+				'https://www.google.com/search?q=weather',
+			);
+			assert.equal(frame.url, 'https://www.google.com/search?q=weather');
+			assert.equal(frame.title, 'weather - Google Search');
+		} finally {
+			frame.dispose();
 		}
 	});
 });

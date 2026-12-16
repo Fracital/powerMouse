@@ -12,6 +12,7 @@ import {
 	REWRITE_WORKER,
 	SITE_FRAME_SCRIPT,
 	TRANSPORT_WORKER,
+	VDOM_WORKER,
 } from './version';
 
 export declare type ConfigCodec = 'generic' | 'xor' | 'aes' | 'base64' | 'siv';
@@ -523,10 +524,16 @@ export interface Assets {
 	 * a host page that wants it loads it by this name
 	 */
 	omnibox?: string;
+	/**
+	 * the dedicated Worker that hosts a ShadowFrame's virtual document
+	 * (`dist/vdomWorker.js`): loaded by the controller, never by an inject
+	 * bundle
+	 */
+	vdomWorker?: string;
 }
 
 /** the files the bundles ask for themselves (assetName) */
-export type BundleAsset = Exclude<keyof Assets, 'omnibox'>;
+export type BundleAsset = Exclude<keyof Assets, 'omnibox' | 'vdomWorker'>;
 
 const BUNDLE_ASSETS: Required<Pick<Assets, BundleAsset>> = {
 	serviceWorker: 'serviceWorker.js',
@@ -557,7 +564,7 @@ const BUNDLE_ASSETS: Required<Pick<Assets, BundleAsset>> = {
  * bundles' (BUNDLE_ASSETS), so no inject bundle carries them.
  */
 export const DEFAULT_ASSETS: Required<Assets> = /* @__PURE__ */ Object.assign(
-	{ omnibox: 'omnibox.js' },
+	{ omnibox: 'omnibox.js', vdomWorker: 'vdomWorker.js' },
 	BUNDLE_ASSETS,
 );
 
@@ -587,6 +594,7 @@ export function assetFile(
 	key:
 		| 'transportWorker'
 		| 'rewriteWorker'
+		| 'vdomWorker'
 		| 'blocker'
 		| 'controllerFrame'
 		| 'controllerFrameScript'
@@ -595,13 +603,15 @@ export function assetFile(
 	const hash = {
 		transportWorker: TRANSPORT_WORKER,
 		rewriteWorker: REWRITE_WORKER,
+		vdomWorker: VDOM_WORKER,
 		blocker: BLOCKER,
 		controllerFrame: CONTROLLER_FRAME,
 		controllerFrameScript: CONTROLLER_FRAME_SCRIPT,
 		siteFrameScript: SITE_FRAME_SCRIPT,
 	}[key];
-	const name = assetName(assets, key);
-	return hash ? `${name}?${encodeURIComponent(hash)}` : name;
+	const name = assets?.[key] || DEFAULT_ASSETS[key];
+	if (!hash || name.includes('?')) return name;
+	return `${name}?${encodeURIComponent(hash)}`;
 }
 
 /** Private postToHost message key for ControllerInit.frameBridge */

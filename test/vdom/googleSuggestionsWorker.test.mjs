@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import { createShadowFrame } from '../../dist/vdom.mjs';
 
@@ -1014,5 +1016,92 @@ describe('Google Search autocomplete suggestions and input/dropdown interactivit
 		} finally {
 			frame.dispose();
 		}
+	});
+
+	test('stale pre-edit empty VALUE_SYNC after focus + immediate typing does not wipe user input', async () => {
+		const doc = createMockHostDocument();
+		const host = doc.createElement('div');
+		const frame = createShadowFrame(host, {
+			url: 'https://www.google.com/',
+			hostDocument: doc,
+			inProcess: true,
+		});
+
+		try {
+			frame.loadHTML(
+				`<!doctype html><html><body>
+				<textarea id="q" name="q" rows="1"></textarea>
+				</body></html>`,
+				'https://www.google.com/',
+			);
+			await flush(25);
+
+			const qEl = doc.findByTag(host.shadowRoot, 'textarea')[0];
+			assert.ok(qEl);
+
+			// Focus empty textarea (seeds pre-edit value "" in recentUserValues)
+			qEl.focus();
+			host.shadowRoot.dispatchHostEvent('focus', {
+				type: 'focus',
+				target: qEl,
+				bubbles: false,
+				cancelable: false,
+			});
+
+			// User immediately starts typing "cats"
+			qEl.value = 'cats';
+			qEl.setSelectionRange(4, 4);
+			host.shadowRoot.dispatchHostEvent('input', {
+				type: 'input',
+				target: qEl,
+				inputType: 'insertText',
+				data: 's',
+				bubbles: true,
+				cancelable: false,
+			});
+			await flush(15);
+
+			// Stale worker VALUE_SYNC echoing the pre-edit empty string "" must NOT wipe "cats"
+			await frame.eval(`document.getElementById('q').value = '';`);
+			await flush(20);
+			assert.equal(qEl.value, 'cats');
+			assert.equal(qEl.selectionStart, 4);
+			assert.equal(qEl.selectionEnd, 4);
+
+			// After Escape clears the guard, a programmatic clear DOES take effect
+			host.shadowRoot.dispatchHostEvent('keydown', {
+				type: 'keydown',
+				target: qEl,
+				key: 'Escape',
+				code: 'Escape',
+				keyCode: 27,
+				which: 27,
+				bubbles: true,
+				cancelable: true,
+			});
+			await frame.eval(`document.getElementById('q').value = 'cleared';`);
+			await flush(20);
+			assert.equal(qEl.value, 'cleared');
+		} finally {
+			frame.dispose();
+		}
+	});
+
+	test('Controller builds content-hashed vdomWorker.js?<sha256> URL to prevent stale cached worker across deploys', () => {
+		const vdomWorkerBytes = readFileSync(
+			new URL('../../dist/vdomWorker.js', import.meta.url),
+		);
+		const expectedHash = createHash('sha256')
+			.update(vdomWorkerBytes)
+			.digest('hex')
+			.slice(0, 16);
+		const controllerText = readFileSync(
+			new URL('../../dist/controller.mjs', import.meta.url),
+			'utf8',
+		);
+		assert.ok(
+			controllerText.includes(expectedHash),
+			`dist/controller.mjs must embed dist/vdomWorker.js hash (${expectedHash}) so browsers never reuse a stale cached vdomWorker.js`,
+		);
 	});
 });

@@ -6018,7 +6018,7 @@ export class StompController extends EventTarget {
 					}
 				}
 			}
-			if (!hasCookie && this.isReady) {
+			if (!hasCookie && (this.isReady || this.directOnly)) {
 				const cookieVal = await this.cookies
 					.get(currentUrl.href)
 					.catch(() => '');
@@ -6269,6 +6269,25 @@ export class StompController extends EventTarget {
 				for (const [k, v] of res.headers) {
 					pushHeader(k, v);
 				}
+			} else if (
+				res.headers &&
+				typeof (res.headers as unknown as { forEach?: unknown }).forEach ===
+					'function'
+			) {
+				const hdrObj = res.headers as unknown as Headers & {
+					getSetCookie?: () => string[];
+				};
+				const multiCookies =
+					typeof hdrObj.getSetCookie === 'function'
+						? hdrObj.getSetCookie()
+						: null;
+				hdrObj.forEach((v, k) => {
+					if (multiCookies && k.toLowerCase() === 'set-cookie') return;
+					pushHeader(k, v);
+				});
+				if (multiCookies) {
+					for (const c of multiCookies) pushHeader('set-cookie', c);
+				}
 			} else if (res.headers && typeof res.headers === 'object') {
 				for (const [k, v] of Object.entries(
 					res.headers as Record<string, string | string[]>,
@@ -6281,7 +6300,7 @@ export class StompController extends EventTarget {
 					}
 				}
 			}
-			if (setCookies.length > 0 && this.isReady) {
+			if (setCookies.length > 0 && (this.isReady || this.directOnly)) {
 				await this.cookies.set(currentUrl.href, setCookies).catch(() => {});
 			}
 
@@ -6413,11 +6432,9 @@ export class StompController extends EventTarget {
 			transparentDomains?: string[];
 		} = {},
 	): ShadowFrame {
-		const vdomWorkerAsset =
-			(this.config.assets as (Assets & { vdomWorker?: string }) | undefined)
-				?.vdomWorker || 'vdomWorker.js';
 		const workerUrl =
-			options.workerUrl ?? new URL(vdomWorkerAsset, this.directory).href;
+			options.workerUrl ??
+			new URL(assetFile(this.config.assets, 'vdomWorker'), this.directory).href;
 		if (!this.#shadowPool && !options.pool) {
 			const useRealWorker = !options.inProcess && typeof Worker === 'function';
 			this.#shadowPool = new WorkerPool({
@@ -6463,8 +6480,11 @@ export class StompController extends EventTarget {
 		};
 
 		let pendingCookieWrite: Promise<void> = Promise.resolve();
-		const readDocumentCookies = async (url: string): Promise<string> => {
-			if (!this.isReady) return '';
+		const readJarCookies = async (
+			url: string,
+			includeHttpOnly: boolean,
+		): Promise<string> => {
+			if (!this.isReady && !this.directOnly) return '';
 			await pendingCookieWrite;
 			let parsed: URL;
 			try {
@@ -6481,7 +6501,7 @@ export class StompController extends EventTarget {
 			const pathname = parsed.pathname || '/';
 			const pairs: string[] = [];
 			for (const rec of records) {
-				if (rec.httpOnly) continue;
+				if (!includeHttpOnly && rec.httpOnly) continue;
 				if (rec.secure && parsed.protocol !== 'https:') continue;
 				if (rec.expires !== null) {
 					const expMs = Date.parse(rec.expires);
@@ -6499,6 +6519,33 @@ export class StompController extends EventTarget {
 				pairs.push(`${rec.name}=${rec.value}`);
 			}
 			return pairs.join('; ');
+		};
+		const readDocumentCookies = (url: string): Promise<string> =>
+			readJarCookies(url, false);
+		const readRequestCookies = (url: string): Promise<string> =>
+			readJarCookies(url, true);
+		const applyShadowSetCookies = async (
+			entryUrl: string,
+			setCookies: string[],
+		): Promise<void> => {
+			if (!setCookies.length || (!this.isReady && !this.directOnly)) return;
+			let parsedEntry: URL;
+			try {
+				parsedEntry = new URL(entryUrl);
+			} catch {
+				return;
+			}
+			if (
+				parsedEntry.protocol !== 'http:' &&
+				parsedEntry.protocol !== 'https:'
+			) {
+				return;
+			}
+			const write = this.cookies
+				.set(parsedEntry.href, setCookies)
+				.catch(() => {});
+			pendingCookieWrite = pendingCookieWrite.then(() => write);
+			await write;
 		};
 
 		const fetchHtml =
@@ -6911,6 +6958,13 @@ export class StompController extends EventTarget {
 
 		const shadow = createShadowFrame(container, {
 			...options,
+			edgeBundle:
+				options.edgeBundle === undefined
+					? { enabled: true, endpoint: '/_pb' }
+					: options.edgeBundle,
+			getRequestCookies: options.getRequestCookies ?? readRequestCookies,
+			getDocumentCookies: options.getDocumentCookies ?? readDocumentCookies,
+			onSetCookies: options.onSetCookies ?? applyShadowSetCookies,
 			isolation,
 			dedicated: isAdIsolation ? true : options.dedicated,
 			pool: options.pool ?? this.#shadowPool ?? undefined,

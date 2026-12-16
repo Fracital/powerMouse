@@ -948,6 +948,7 @@ const keptFiles = [
 	'injectDocumentFull.js',
 	'transportWorker.js',
 	'rewriteWorker.js',
+	'vdomWorker.js',
 	'blocker.wasm',
 	'Controller.js',
 	'SearchBuilder.js',

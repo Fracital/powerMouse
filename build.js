@@ -364,6 +364,7 @@ const common = {
 		// frames': see `bundles` below)
 		'process.env.STOMP_TRANSPORT_WORKER': '""',
 		'process.env.STOMP_REWRITE_WORKER': '""',
+		'process.env.STOMP_VDOM_WORKER': '""',
 		'process.env.STOMP_BLOCKER': '""',
 		'process.env.STOMP_CONTROLLER_FRAME': '""',
 		'process.env.STOMP_CONTROLLER_FRAME_SCRIPT': '""',
@@ -1852,7 +1853,7 @@ const DOCUMENT_BUNDLES = ['injectDocument', 'injectDocumentFull'];
  * the workers the controller starts by the hash of their bytes, built after
  * the document bundles and before the bundles that name them
  */
-const NAMED_WORKERS = ['transportWorker', 'rewriteWorker'];
+const NAMED_WORKERS = ['transportWorker', 'rewriteWorker', 'vdomWorker'];
 /**
  * the scripts of isolation mode's frame and the site pool's, asked for by
  * the hash of their bytes too: built after the workers (whose hashes they
@@ -2110,6 +2111,7 @@ const bundles = (
 			'process.env.STOMP_REWRITE_WORKER': JSON.stringify(
 				files.rewriteWorker ?? '',
 			),
+			'process.env.STOMP_VDOM_WORKER': JSON.stringify(files.vdomWorker ?? ''),
 			'process.env.STOMP_BLOCKER': JSON.stringify(files.blocker ?? ''),
 			'process.env.STOMP_CONTROLLER_FRAME': JSON.stringify(
 				files.controllerFrameHtml ?? '',

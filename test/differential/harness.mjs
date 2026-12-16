@@ -87,6 +87,7 @@ export { printInWasm } from ${JSON.stringify(`${root}src/wasm/rewriter.ts`)};
 			'process.env.STOMP_ADBLOCK_SNAPSHOT': '""',
 			'process.env.STOMP_TRANSPORT_WORKER': '""',
 			'process.env.STOMP_REWRITE_WORKER': '""',
+			'process.env.STOMP_VDOM_WORKER': '""',
 			'process.env.STOMP_BLOCKER': '""',
 			'process.env.STOMP_CONTROLLER_FRAME': '""',
 			'process.env.STOMP_CONTROLLER_FRAME_SCRIPT': '""',

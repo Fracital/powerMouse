@@ -95,6 +95,7 @@ import {
 	formatGuestCallSites,
 	installGlobalEventHandlerProperties,
 	isInternalStackFrame,
+	markVirtualEventTrusted,
 	NODE_TYPE,
 	parseHTMLDocument,
 	parseHTMLFragment,
@@ -5001,19 +5002,23 @@ export function installWorkerDomGlobals(
 			doc._pointerLockElement =
 				lockNode instanceof VirtualElement ? lockNode : null;
 			doc.dispatchEvent(
-				new VirtualEvent('pointerlockchange', {
-					bubbles: false,
-					cancelable: false,
-				}),
+				markVirtualEventTrusted(
+					new VirtualEvent('pointerlockchange', {
+						bubbles: false,
+						cancelable: false,
+					}),
+				),
 			);
 			return true;
 		}
 		if (type === 'pointerlockerror') {
 			doc.dispatchEvent(
-				new VirtualEvent('pointerlockerror', {
-					bubbles: false,
-					cancelable: false,
-				}),
+				markVirtualEventTrusted(
+					new VirtualEvent('pointerlockerror', {
+						bubbles: false,
+						cancelable: false,
+					}),
+				),
 			);
 			return true;
 		}

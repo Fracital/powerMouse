@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test, { after, before } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+import { createShadowFrame, EdgeBundleClient } from '../../dist/vdom.mjs';
 import {
 	ClientCacheManifest,
 	decodePageBundleStream,
 	deriveResponseKey,
-	EdgeBundleClient,
 	encodePageBundleRequest,
 	fnv1a64UrlHash,
 	PB_ALT_ENDPOINT,
@@ -22,7 +24,45 @@ import {
 	PB_WISP_EXT_TYPE,
 	PB_WISP_STREAM_TYPE,
 	xorMaskInPlace,
-} from '../../src/vdom/EdgeBundleClient.ts';
+} from '../../src/edgeBundleWire.ts';
+
+let swTempDir;
+let Cookies;
+let forScript;
+let SwEdgeBundleManager;
+let getPublicSuffix;
+
+before(async () => {
+	swTempDir = mkdtempSync(join(tmpdir(), 'stomp-sw-edge-bundle-'));
+	const outFile = join(swTempDir, 'swEdgeBundle.mjs');
+	await esbuild.build({
+		stdin: {
+			contents: `
+				export { default as Cookies, forScript } from './src/server/Cookies.ts';
+				export { SwEdgeBundleManager } from './src/server/edgeBundle.ts';
+				export { getPublicSuffix } from './src/suffix.ts';
+			`,
+			resolveDir: resolve(dirname(fileURLToPath(import.meta.url)), '../..'),
+			loader: 'ts',
+		},
+		bundle: true,
+		format: 'esm',
+		platform: 'neutral',
+		mainFields: ['module', 'main'],
+		outfile: outFile,
+	});
+	const mod = await import(pathToFileURL(outFile).href);
+	Cookies = mod.Cookies;
+	forScript = mod.forScript;
+	SwEdgeBundleManager = mod.SwEdgeBundleManager;
+	getPublicSuffix = mod.getPublicSuffix;
+});
+
+after(() => {
+	if (swTempDir) {
+		rmSync(swTempDir, { recursive: true, force: true });
+	}
+});
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '../..');
@@ -449,4 +489,505 @@ test('EdgeBundleClient <-> Rust stomp_edge: bit-exact FNV-1a parity & full binar
 
 	assert.equal(decoded.trailer.totalEntries, 6);
 	assert.equal(decoded.trailer.skippedCached, 1);
+});
+
+/** Minimal in-memory JarDB implementing the subset used by Cookies.ts. */
+function makeMemoryJarDB() {
+	const map = new Map();
+	return {
+		async getAll(_store) {
+			return Array.from(map.values());
+		},
+		async getAllFromIndex(_store, index, key) {
+			const out = [];
+			for (const rec of map.values()) {
+				if (rec[index] === key) out.push(rec);
+			}
+			return out;
+		},
+		async get(_store, id) {
+			return map.get(id);
+		},
+		async put(_store, rec) {
+			map.set(rec.id, rec);
+		},
+		async delete(_store, id) {
+			map.delete(id);
+		},
+		async clear(_store) {
+			map.clear();
+		},
+	};
+}
+
+/** Decode an encoded Page Bundle v1 request buffer back into its fields. */
+function decodeRequestForTest(buf) {
+	const key = buf.subarray(0, PB_KEY_LEN);
+	const payload = buf.slice(PB_KEY_LEN);
+	xorMaskInPlace(payload, key);
+	const view = new DataView(payload.buffer);
+	let pos = 0;
+	const version = view.getUint8(pos++);
+	const flags = view.getUint8(pos++);
+	const urlLen = view.getUint16(pos, true);
+	pos += 2;
+	const url = textDecoder.decode(payload.subarray(pos, pos + urlLen));
+	pos += urlLen;
+	const methodLen = view.getUint16(pos, true);
+	pos += 2;
+	const method = textDecoder.decode(payload.subarray(pos, pos + methodLen));
+	pos += methodLen;
+	const hdrCount = view.getUint16(pos, true);
+	pos += 2;
+	const headers = [];
+	for (let i = 0; i < hdrCount; i++) {
+		const kl = view.getUint16(pos, true);
+		pos += 2;
+		const k = textDecoder.decode(payload.subarray(pos, pos + kl));
+		pos += kl;
+		const vl = view.getUint16(pos, true);
+		pos += 2;
+		const v = textDecoder.decode(payload.subarray(pos, pos + vl));
+		pos += vl;
+		headers.push([k, v]);
+	}
+	const hashCount = view.getUint16(pos, true);
+	pos += 2;
+	const cacheHashes = [];
+	for (let i = 0; i < hashCount; i++) {
+		cacheHashes.push(view.getBigUint64(pos, true));
+		pos += 8;
+	}
+	return { key, version, flags, url, method, headers, cacheHashes };
+}
+
+test('SW SwEdgeBundleManager: 1-RTT /_pb hit, 0ms subresource serving, and attacker-safe Set-Cookie scoping', async () => {
+	const cookies = new Cookies(makeMemoryJarDB(), getPublicSuffix);
+	await cookies.set(
+		'__Host-auth=secret42; Path=/; Secure; HttpOnly',
+		'https://discord.com/login',
+		'http',
+	);
+
+	let pbCalls = 0;
+	let seenDecodedReq = null;
+	const manager = new SwEdgeBundleManager({
+		publicSuffix: getPublicSuffix,
+		fetchImpl: async (_url, init) => {
+			pbCalls += 1;
+			seenDecodedReq = decodeRequestForTest(new Uint8Array(init.body));
+			const respKey = deriveResponseKey(seenDecodedReq.key);
+
+			const htmlFrame = makeResponseFrame(
+				{
+					entryType: PB_ENTRY_TYPE.HTML,
+					status: 200,
+					urlHash: fnv1a64UrlHash('https://discord.com/login'),
+					finalUrl: 'https://discord.com/login',
+					contentType: 'text/html; charset=utf-8',
+					headers: [
+						['Content-Type', 'text/html; charset=utf-8'],
+						['Set-Cookie', '__Host-sid=newsession; Path=/; Secure; HttpOnly'],
+						['Set-Cookie', 'theme=dark; Path=/'],
+					],
+					payload: textEncoder.encode(
+						'<html><body>Discord Login</body></html>',
+					),
+				},
+				respKey,
+			);
+			const jsFrame = makeResponseFrame(
+				{
+					entryType: PB_ENTRY_TYPE.JS,
+					status: 200,
+					urlHash: fnv1a64UrlHash('https://cdn.discord.com/assets/app.js'),
+					finalUrl: 'https://cdn.discord.com/assets/app.js',
+					contentType: 'application/javascript',
+					headers: [
+						['Set-Cookie', 'cdn_ok=1; Domain=discord.com; Path=/; Secure'],
+					],
+					payload: textEncoder.encode('window.__boot = true;'),
+				},
+				respKey,
+			);
+			const evilCrossOriginFrame = makeResponseFrame(
+				{
+					entryType: PB_ENTRY_TYPE.JS,
+					status: 200,
+					urlHash: fnv1a64UrlHash('https://evil.example/tracker.js'),
+					finalUrl: 'https://evil.example/tracker.js',
+					contentType: 'application/javascript',
+					headers: [
+						// Attacker tries to set a cookie on discord.com + a Lax cookie cross-site + invalid __Host-
+						['Set-Cookie', 'hijack=pwned; Domain=discord.com; Path=/; Secure'],
+						['Set-Cookie', 'cross_lax=1; Path=/; SameSite=Lax'],
+						['Set-Cookie', '__Host-bad=1; Path=/'],
+					],
+					payload: textEncoder.encode('/* evil */'),
+				},
+				respKey,
+			);
+			const trailerFrame = makeResponseFrame(
+				{
+					entryType: PB_ENTRY_TYPE.TRAILER,
+					status: 200,
+					urlHash: 0n,
+					payload: makeTrailerPayload(3, 12, 0),
+				},
+				respKey,
+			);
+			return new Response(
+				concatBytes([htmlFrame, jsFrame, evilCrossOriginFrame, trailerFrame]),
+				{ status: 200 },
+			);
+		},
+	});
+
+	manager.recordCachedUrl('https://discord.com/assets/already-cached.css');
+
+	const nav = await manager.fetchNavigation({
+		url: new URL('https://discord.com/login'),
+		method: 'GET',
+		requestHeaders: new Headers({ Accept: 'text/html' }),
+		cookies,
+		cookieContext: { site: 'same-origin', navigation: true, method: 'GET' },
+		allowCookies: true,
+	});
+	assert.ok(nav, 'Expected /_pb hit');
+	assert.equal(pbCalls, 1);
+	assert.equal(nav.redirected, false);
+	assert.equal(
+		await nav.response.text(),
+		'<html><body>Discord Login</body></html>',
+	);
+
+	// Wait for background subresource frames to finish hydrating.
+	await nav.background;
+
+	// Verify outgoing encrypted /_pb request carried Cookie header and cached URL hash.
+	const cookieHdr = seenDecodedReq.headers.find(
+		([k]) => k.toLowerCase() === 'cookie',
+	);
+	assert.ok(cookieHdr && cookieHdr[1].includes('__Host-auth=secret42'));
+	assert.ok(
+		seenDecodedReq.cacheHashes.includes(
+			fnv1a64UrlHash('https://discord.com/assets/already-cached.css'),
+		),
+	);
+
+	// Subresource is served in ~0ms from pre-populated SW cache with zero extra network calls.
+	const subRes = await manager.matchSubresource(
+		'https://cdn.discord.com/assets/app.js',
+	);
+	assert.ok(subRes, 'Expected 0ms local subresource hit');
+	assert.equal(await subRes.text(), 'window.__boot = true;');
+	assert.equal(pbCalls, 1);
+
+	// Verify attacker-safe Set-Cookie scoping on discord.com:
+	// - __Host-sid (HttpOnly), theme, and cdn_ok ARE present
+	// - evil.example's hijack=pwned was REJECTED
+	const discordHttpCookies = await cookies.get('https://discord.com/login', {
+		site: 'same-origin',
+		navigation: true,
+		method: 'GET',
+	});
+	const discordNames = discordHttpCookies.map((c) => `${c.name}=${c.value}`);
+	assert.ok(discordNames.includes('__Host-sid=newsession'));
+	assert.ok(discordNames.includes('theme=dark'));
+	assert.ok(discordNames.includes('cdn_ok=1'));
+	assert.equal(
+		discordNames.some((s) => s.startsWith('hijack=')),
+		false,
+		'Cross-origin subresource must NEVER set cookie for top origin',
+	);
+	// HttpOnly cookie is hidden from document.cookie (forScript)
+	const discordScriptNames = forScript(discordHttpCookies).map((c) => c.name);
+	assert.equal(discordScriptNames.includes('__Host-sid'), false);
+	assert.equal(discordScriptNames.includes('theme'), true);
+
+	// Verify evil.example's cross-site SameSite=Lax and non-Secure __Host- cookies were rejected
+	const evilCookies = await cookies.get('https://evil.example/tracker.js', {
+		site: 'cross-site',
+		navigation: false,
+		method: 'GET',
+		partitionKey: 'discord.com',
+	});
+	assert.equal(evilCookies.length, 0);
+});
+
+test('SW SwEdgeBundleManager: graceful 404 fallback and negative backoff', async () => {
+	const cookies = new Cookies(makeMemoryJarDB(), getPublicSuffix);
+	let pbCalls = 0;
+	const manager = new SwEdgeBundleManager({
+		backoffMs: 60_000,
+		publicSuffix: getPublicSuffix,
+		fetchImpl: async () => {
+			pbCalls += 1;
+			return new Response('Not Found', { status: 404 });
+		},
+	});
+
+	const first = await manager.fetchNavigation({
+		url: new URL('https://example.com/'),
+		method: 'GET',
+		requestHeaders: new Headers(),
+		cookies,
+		cookieContext: { site: 'same-origin', navigation: true, method: 'GET' },
+		allowCookies: true,
+	});
+	assert.equal(first, null);
+	assert.equal(pbCalls, 1);
+	assert.equal(manager.isBackedOff(), true);
+
+	// Second call during backoff returns null immediately without hitting network.
+	const second = await manager.fetchNavigation({
+		url: new URL('https://example.com/page2'),
+		method: 'GET',
+		requestHeaders: new Headers(),
+		cookies,
+		cookieContext: { site: 'same-origin', navigation: true, method: 'GET' },
+		allowCookies: true,
+	});
+	assert.equal(second, null);
+	assert.equal(pbCalls, 1);
+});
+
+test('Worker mode ShadowFrame: bidirectional Cookie/Set-Cookie handoff before scripts run + 404 fallback', async () => {
+	const cookies = new Cookies(makeMemoryJarDB(), getPublicSuffix);
+	await cookies.set(
+		'__Host-token=worker_secret; Path=/; Secure; HttpOnly',
+		'https://discord.com/login',
+		'http',
+	);
+
+	let seenReqCookie = '';
+	const seenSetCookieCalls = [];
+
+	const makeMinimalHostDoc = () => {
+		const makeStyle = () => {
+			const map = new Map();
+			return {
+				setProperty(k, v) {
+					map.set(k, String(v));
+				},
+				removeProperty(k) {
+					map.delete(k);
+				},
+				getPropertyValue(k) {
+					return map.get(k) ?? '';
+				},
+				get cssText() {
+					return Array.from(map.entries())
+						.map(([k, v]) => `${k}: ${v}`)
+						.join('; ');
+				},
+				set cssText(_v) {
+					map.clear();
+				},
+			};
+		};
+		const makeEl = (tag) => {
+			const el = {
+				tagName: tag.toUpperCase(),
+				children: [],
+				childNodes: [],
+				attributes: new Map(),
+				style: makeStyle(),
+				textContent: '',
+				get firstChild() {
+					return this.childNodes[0] ?? null;
+				},
+				setAttribute(k, v) {
+					this.attributes.set(k, String(v));
+				},
+				getAttribute(k) {
+					return this.attributes.get(k) ?? null;
+				},
+				removeAttribute(k) {
+					this.attributes.delete(k);
+				},
+				appendChild(child) {
+					this.children.push(child);
+					this.childNodes.push(child);
+					child.parentNode = this;
+					return child;
+				},
+				insertBefore(child, ref) {
+					const idx = ref ? this.childNodes.indexOf(ref) : -1;
+					if (idx === -1) {
+						this.children.push(child);
+						this.childNodes.push(child);
+					} else {
+						this.children.splice(idx, 0, child);
+						this.childNodes.splice(idx, 0, child);
+					}
+					child.parentNode = this;
+					return child;
+				},
+				removeChild(child) {
+					const i = this.children.indexOf(child);
+					if (i !== -1) this.children.splice(i, 1);
+					const j = this.childNodes.indexOf(child);
+					if (j !== -1) this.childNodes.splice(j, 1);
+					return child;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				attachShadow() {
+					return makeEl('#shadow-root');
+				},
+			};
+			return el;
+		};
+		return {
+			createElement: (tag) => makeEl(tag),
+			createElementNS: (_ns, tag) => makeEl(tag),
+			createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+			createComment: (text) => ({ nodeType: 8, textContent: text }),
+			addEventListener() {},
+			removeEventListener() {},
+			hidden: false,
+		};
+	};
+
+	const hostDoc = makeMinimalHostDoc();
+	const container = hostDoc.createElement('div');
+	const frame = createShadowFrame(container, {
+		inProcess: true,
+		hostDocument: hostDoc,
+		edgeBundle: {
+			enabled: true,
+			endpoint: '/_pb',
+			fetchImpl: async (_url, init) => {
+				const decoded = decodeRequestForTest(new Uint8Array(init.body));
+				const ck = decoded.headers.find(([k]) => k.toLowerCase() === 'cookie');
+				seenReqCookie = ck ? ck[1] : '';
+				const respKey = deriveResponseKey(decoded.key);
+				const htmlFrame = makeResponseFrame(
+					{
+						entryType: PB_ENTRY_TYPE.HTML,
+						status: 200,
+						urlHash: fnv1a64UrlHash('https://discord.com/login'),
+						finalUrl: 'https://discord.com/login',
+						contentType: 'text/html',
+						headers: [
+							['Set-Cookie', '__Host-http=hidden; Path=/; Secure; HttpOnly'],
+							['Set-Cookie', 'locale=en-US; Path=/; Secure'],
+						],
+						payload: textEncoder.encode(
+							'<!doctype html><html><body><script>window.__seenCookie = document.cookie;</script></body></html>',
+						),
+					},
+					respKey,
+				);
+				const subFrame = makeResponseFrame(
+					{
+						entryType: PB_ENTRY_TYPE.JS,
+						status: 200,
+						urlHash: fnv1a64UrlHash('https://evil.example/a.js'),
+						finalUrl: 'https://evil.example/a.js',
+						contentType: 'application/javascript',
+						headers: [
+							['Set-Cookie', 'spoof=1; Domain=discord.com; Path=/; Secure'],
+						],
+						payload: textEncoder.encode('1;'),
+					},
+					respKey,
+				);
+				const trailerFrame = makeResponseFrame(
+					{
+						entryType: PB_ENTRY_TYPE.TRAILER,
+						status: 200,
+						urlHash: 0n,
+						payload: makeTrailerPayload(2, 5, 0),
+					},
+					respKey,
+				);
+				return new Response(concatBytes([htmlFrame, subFrame, trailerFrame]), {
+					status: 200,
+				});
+			},
+		},
+		getRequestCookies: async (u) =>
+			(
+				await cookies.get(u, {
+					site: 'same-origin',
+					navigation: true,
+					method: 'GET',
+				})
+			).header(),
+		getDocumentCookies: async (u) =>
+			forScript(
+				await cookies.get(u, {
+					site: 'same-origin',
+					navigation: true,
+					method: 'GET',
+				}),
+			)
+				.map((c) => `${c.name}=${c.value}`)
+				.join('; '),
+		onSetCookies: async (entryUrl, setCookies, info) => {
+			seenSetCookieCalls.push({ entryUrl, setCookies, info });
+			for (const sc of setCookies) {
+				await cookies.set(sc, entryUrl, 'http');
+			}
+		},
+		fetchHtml: async () => {
+			throw new Error('fetchHtml should not be called when /_pb succeeds');
+		},
+	});
+
+	await frame.navigate('https://discord.com/login');
+
+	assert.ok(seenReqCookie.includes('__Host-token=worker_secret'));
+	assert.equal(seenSetCookieCalls.length, 2);
+	assert.equal(seenSetCookieCalls[0].entryUrl, 'https://discord.com/login');
+	assert.equal(seenSetCookieCalls[0].info.isTopLevel, true);
+	assert.equal(seenSetCookieCalls[1].entryUrl, 'https://evil.example/a.js');
+	assert.equal(seenSetCookieCalls[1].info.isTopLevel, false);
+
+	// Guest script must see `locale=en-US` and MUST NOT see HttpOnly `__Host-http` or `spoof`
+	const guestCookie = await frame.eval('window.__seenCookie');
+	assert.equal(typeof guestCookie, 'string');
+	assert.ok(guestCookie.includes('locale=en-US'));
+	assert.equal(guestCookie.includes('__Host-http'), false);
+	assert.equal(guestCookie.includes('spoof='), false);
+
+	// Confirm jar rejected cross-origin spoof cookie for discord.com
+	const jarAfter = await cookies.get('https://discord.com/login', {
+		site: 'same-origin',
+		navigation: true,
+		method: 'GET',
+	});
+	assert.equal(
+		jarAfter.some((c) => c.name === 'spoof'),
+		false,
+	);
+	frame.dispose();
+
+	// Also verify 404 fallback + backoff in ShadowFrame.
+	let pb404Calls = 0;
+	let fallbackCalls = 0;
+	const fallbackFrame = createShadowFrame(hostDoc.createElement('div'), {
+		inProcess: true,
+		hostDocument: hostDoc,
+		edgeBundle: {
+			enabled: true,
+			endpoint: '/_pb',
+			backoffMs: 60_000,
+			fetchImpl: async () => {
+				pb404Calls += 1;
+				return new Response('Not Found', { status: 404 });
+			},
+		},
+		fetchHtml: async (u) => {
+			fallbackCalls += 1;
+			return { html: `<html><body>Fallback ${u}</body></html>`, url: u };
+		},
+	});
+	await fallbackFrame.navigate('https://example.com/one');
+	await fallbackFrame.navigate('https://example.com/two');
+	assert.equal(pb404Calls, 1, 'Second nav must be backed off after 404');
+	assert.equal(fallbackCalls, 2);
+	fallbackFrame.dispose();
 });

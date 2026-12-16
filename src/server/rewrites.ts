@@ -337,6 +337,7 @@ import {
 	documentEncodingOf,
 	rememberDocumentEncoding,
 } from './documentEncodings';
+import { swEdgeBundle } from './edgeBundle';
 import { embedderPolicyOf, rememberEmbedderPolicy } from './embedderPolicies';
 import { DOCUMENT_DESTINATIONS, hostErrorPage } from './errorPage';
 import { extensionApi } from './extensions/api';
@@ -4599,6 +4600,7 @@ function genericForward(
 			response = remembered;
 			cached = true;
 			memory = true;
+			swEdgeBundle.recordCachedUrl(url.url.href);
 		} else if (fromPart) {
 			response = fromPart.response;
 			cached = fromPart.asks === 0;
@@ -4612,6 +4614,7 @@ function genericForward(
 			// (must-revalidate is about a stale entry: a fresh one is used)
 			response = hit.response;
 			cached = true;
+			swEdgeBundle.recordCachedUrl(url.url.href);
 		} else if (cacheMode === 'only-if-cached' && !navigation) {
 			await hit?.response.body?.cancel().catch(() => {});
 			return Response.error();
@@ -4642,9 +4645,55 @@ function genericForward(
 		} else {
 			let upstream: Awaited<ReturnType<typeof rewriter.bare.fetch>>;
 			try {
+				let edgeUpstream: Awaited<
+					ReturnType<typeof rewriter.bare.fetch>
+				> | null = null;
+				if (
+					!preloaded &&
+					!answered &&
+					!extensionRequest &&
+					(serverRequest.method === 'GET' || serverRequest.method === 'HEAD') &&
+					(url.url.protocol === 'http:' || url.url.protocol === 'https:')
+				) {
+					if (
+						navigation &&
+						topLevel &&
+						cacheMode !== 'only-if-cached' &&
+						!requestHeaders.has('authorization')
+					) {
+						const bundled = await swEdgeBundle.fetchNavigation({
+							url: url.url,
+							method: serverRequest.method,
+							requestHeaders,
+							cookies: rewriter.cookies,
+							cookieContext: {
+								site: cookieSite,
+								navigation: topLevel,
+								method: serverRequest.method,
+								partitionKey,
+							},
+							allowCookies: credentials && !shieldBlocksCookie,
+							partitionKey,
+							waitUntil: context?.waitUntil,
+						});
+						if (bundled) {
+							edgeUpstream = bundled.response;
+						}
+					} else if (
+						!navigation &&
+						cacheMode !== 'reload' &&
+						cacheMode !== 'no-store'
+					) {
+						edgeUpstream = await swEdgeBundle.matchSubresource(
+							url.url.href,
+							serverRequest.method,
+						);
+					}
+				}
 				upstream =
 					preloaded ??
 					answered ??
+					edgeUpstream ??
 					(await fetchUpstream(withValidators(requestHeaders)));
 				// a challenge is answered with the request's own credentials, else
 				// the realm's kept ones; what succeeds is kept, what is refused

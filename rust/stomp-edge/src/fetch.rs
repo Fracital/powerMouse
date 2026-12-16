@@ -218,25 +218,56 @@ impl Fetcher for HttpFetcher {
         let mut current_url =
             Url::parse(&req.url).map_err(|e| FetchError::InvalidUrl(e.to_string()))?;
         let mut current_req = req.clone();
+        // Collect Set-Cookie headers across redirects, tagged with each hop's origin
+        // so we only carry over cookies belonging to the final origin (never cross-origin).
+        let mut redirect_cookies: Vec<(url::Origin, String)> = Vec::new();
 
         for _ in 0..=self.max_redirects {
-            let resp = self.fetch_once(&current_url, &current_req)?;
+            let mut resp = self.fetch_once(&current_url, &current_req)?;
             if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
                 if let Some((_, loc)) = resp
                     .headers
                     .iter()
                     .find(|(k, _)| k.eq_ignore_ascii_case("location"))
                 {
+                    let hop_origin = current_url.origin();
+                    for (k, v) in &resp.headers {
+                        if k.eq_ignore_ascii_case("set-cookie") {
+                            redirect_cookies.push((hop_origin.clone(), v.clone()));
+                        }
+                    }
                     let next_url = current_url
                         .join(loc.trim())
                         .map_err(|e| FetchError::InvalidUrl(e.to_string()))?;
-                    if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && current_req.method.eq_ignore_ascii_case("POST")) {
+                    // Never leak Cookie or Authorization across a cross-origin redirect.
+                    if next_url.origin() != hop_origin {
+                        current_req.headers.retain(|(k, _)| {
+                            !k.eq_ignore_ascii_case("cookie")
+                                && !k.eq_ignore_ascii_case("authorization")
+                        });
+                    }
+                    if resp.status == 303
+                        || ((resp.status == 301 || resp.status == 302)
+                            && current_req.method.eq_ignore_ascii_case("POST"))
+                    {
                         current_req.method = "GET".into();
                         current_req.body.clear();
                     }
                     current_req.url = next_url.as_str().to_owned();
                     current_url = next_url;
                     continue;
+                }
+            }
+            if !redirect_cookies.is_empty() {
+                let final_origin = current_url.origin();
+                let mut carried: Vec<(String, String)> = redirect_cookies
+                    .into_iter()
+                    .filter(|(origin, _)| *origin == final_origin)
+                    .map(|(_, v)| ("Set-Cookie".to_owned(), v))
+                    .collect();
+                if !carried.is_empty() {
+                    carried.extend(resp.headers);
+                    resp.headers = carried;
                 }
             }
             return Ok(resp);

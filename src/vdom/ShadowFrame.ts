@@ -65,6 +65,7 @@ import {
 import {
 	isWidgetBridgeEnvelope,
 	preserveUrlFragment,
+	WIDGET_BRIDGE_KIND,
 } from './workerWidgetBridge';
 
 export type {
@@ -244,6 +245,16 @@ export interface ShadowFrameOptions {
 	 */
 	edgeBundle?:
 		EdgeBundleClient | (EdgeBundleClientOptions & { enabled?: boolean });
+	/** Optional reader returning the HTTP `Cookie` header (including HttpOnly) for a target URL. */
+	getRequestCookies?: (url: string) => Promise<string> | string;
+	/** Optional reader returning the JS-visible `document.cookie` string (excluding HttpOnly) for a target URL. */
+	getDocumentCookies?: (url: string) => Promise<string> | string;
+	/** Optional attacker-safe `Set-Cookie` handler strictly scoped to `entryUrl`. */
+	onSetCookies?: (
+		entryUrl: string,
+		setCookies: string[],
+		info: { isTopLevel: boolean; topUrl: string },
+	) => Promise<void> | void;
 }
 
 interface PreloadedEdgeResource {
@@ -772,6 +783,7 @@ export class ShadowFrame {
 		number,
 		Record<string, unknown>[]
 	>();
+	private readonly loadedChildNodeIds = new Set<number>();
 	private readonly pendingChildren = new Map<
 		number,
 		{ src: string; srcdoc: string; name: string }
@@ -784,6 +796,17 @@ export class ShadowFrame {
 		PreloadedEdgeResource
 	>();
 	private readonly edgeBundleClient: EdgeBundleClient | null;
+	private readonly getRequestCookies?: (
+		url: string,
+	) => Promise<string> | string;
+	private readonly getDocumentCookies?: (
+		url: string,
+	) => Promise<string> | string;
+	private readonly onSetCookies?: (
+		entryUrl: string,
+		setCookies: string[],
+		info: { isTopLevel: boolean; topUrl: string },
+	) => Promise<void> | void;
 	private activeEdgeBundleNavGen = -1;
 	private activeEdgeBundleWaiters = new Map<
 		string,
@@ -856,6 +879,9 @@ export class ShadowFrame {
 		this.onDialog = options.onDialog;
 		this.onChildFrame = options.onChildFrame;
 		this.onWebStoreApi = options.onWebStoreApi;
+		this.getRequestCookies = options.getRequestCookies;
+		this.getDocumentCookies = options.getDocumentCookies;
+		this.onSetCookies = options.onSetCookies;
 		this.namespaceCustomProps = options.namespaceCustomProps ?? true;
 		this.scopeViewportUnits = options.scopeViewportUnits ?? true;
 		this.hostEnv = collectHostEnv(options.hostEnv);
@@ -873,6 +899,7 @@ export class ShadowFrame {
 				cacheManifest:
 					options.edgeBundle.cacheManifest ?? new ClientCacheManifest(2048),
 				defaultFlags: options.edgeBundle.defaultFlags,
+				backoffMs: options.edgeBundle.backoffMs,
 			});
 		} else {
 			this.edgeBundleClient = null;
@@ -1321,6 +1348,7 @@ export class ShadowFrame {
 		this.children.clear();
 		this.pendingChildren.clear();
 		this.pendingChildWidgetMessages.clear();
+		this.loadedChildNodeIds.clear();
 		this.clearAssetBlobCache();
 		this.viewport.resetForNavigation(this.urlValue);
 	}
@@ -1540,21 +1568,79 @@ export class ShadowFrame {
 			const methodUpper = (fetchInit.method ?? 'GET').toUpperCase();
 			if (
 				this.edgeBundleClient &&
+				!this.edgeBundleClient.isBackedOff() &&
 				methodUpper === 'GET' &&
 				(url.startsWith('http://') || url.startsWith('https://'))
 			) {
 				let htmlLoaded = false;
+				let bundleTopUrl = url;
 				const preHtmlEntries: PageBundleEntry[] = [];
 				this.activeEdgeBundleNavGen = myNavGen;
+				const extractSetCookies = (
+					headers: ReadonlyArray<readonly [string, string]>,
+				): string[] => {
+					const out: string[] = [];
+					for (const [k, v] of headers) {
+						if (k.toLowerCase() === 'set-cookie' && v) {
+							out.push(v);
+						}
+					}
+					return out;
+				};
+				const extractVisibleCookiePairs = (setCookies: string[]): string[] => {
+					const pairs: string[] = [];
+					for (const raw of setCookies) {
+						const parts = raw.split(';');
+						const first = parts[0]?.trim();
+						if (!first || !first.includes('=')) continue;
+						const isHttpOnly = parts
+							.slice(1)
+							.some((attr) => attr.trim().toLowerCase() === 'httponly');
+						if (!isHttpOnly) {
+							pairs.push(first);
+						}
+					}
+					return pairs;
+				};
+				const applySubresourceCookies = async (
+					entry: PageBundleEntry,
+				): Promise<void> => {
+					if (!this.onSetCookies || !entry.finalUrl) return;
+					const subCookies = extractSetCookies(entry.headers);
+					if (subCookies.length === 0) return;
+					await this.onSetCookies(entry.finalUrl, subCookies, {
+						isTopLevel: false,
+						topUrl: bundleTopUrl,
+					});
+				};
 				try {
+					const bundleHeaders: Record<string, string> = {
+						...(fetchInit.headers ?? {}),
+					};
+					const hasCookieHeader = Object.keys(bundleHeaders).some(
+						(k) => k.toLowerCase() === 'cookie',
+					);
+					if (!hasCookieHeader && this.getRequestCookies) {
+						const reqCookies = await this.getRequestCookies(url);
+						if (reqCookies) {
+							bundleHeaders['Cookie'] = reqCookies;
+						}
+					}
+					if (
+						this.disposed ||
+						myNavGen !== this.navGeneration ||
+						navSignal.aborted
+					) {
+						return;
+					}
 					await this.edgeBundleClient.fetchBundle(
 						{
 							url,
 							method: 'GET',
-							headers: fetchInit.headers,
+							headers: bundleHeaders,
 							signal: navSignal,
 						},
-						(entry) => {
+						async (entry) => {
 							if (
 								this.disposed ||
 								myNavGen !== this.navGeneration ||
@@ -1566,16 +1652,30 @@ export class ShadowFrame {
 								htmlLoaded = true;
 								const html = edgeTextDecoder.decode(entry.payload);
 								const finalUrl = entry.finalUrl || url;
-								const cookieHeaders: string[] = [];
-								for (const [k, v] of entry.headers) {
-									if (k.toLowerCase() === 'set-cookie' && v) {
-										cookieHeaders.push(v);
+								bundleTopUrl = finalUrl;
+								const setCookies = extractSetCookies(entry.headers);
+								if (setCookies.length > 0 && this.onSetCookies) {
+									await this.onSetCookies(finalUrl, setCookies, {
+										isTopLevel: true,
+										topUrl: finalUrl,
+									});
+								}
+								if (this.getDocumentCookies) {
+									this.currentCookies = await this.getDocumentCookies(finalUrl);
+								} else if (setCookies.length > 0) {
+									const visible = extractVisibleCookiePairs(setCookies);
+									if (visible.length > 0) {
+										this.currentCookies = this.currentCookies
+											? `${this.currentCookies}; ${visible.join('; ')}`
+											: visible.join('; ');
 									}
 								}
-								if (cookieHeaders.length > 0) {
-									this.currentCookies = this.currentCookies
-										? `${this.currentCookies}; ${cookieHeaders.join('; ')}`
-										: cookieHeaders.join('; ');
+								if (
+									this.disposed ||
+									myNavGen !== this.navGeneration ||
+									navSignal.aborted
+								) {
+									return;
 								}
 								if (
 									finalUrl !== url &&
@@ -1583,6 +1683,9 @@ export class ShadowFrame {
 									this.historyEntries[this.historyIndex] === url
 								) {
 									this.historyEntries[this.historyIndex] = finalUrl;
+								}
+								for (const buffered of preHtmlEntries) {
+									await applySubresourceCookies(buffered);
 								}
 								this.loadHTMLInternal(html, finalUrl, 'none');
 								for (const buffered of preHtmlEntries) {
@@ -1600,6 +1703,7 @@ export class ShadowFrame {
 								if (!htmlLoaded) {
 									preHtmlEntries.push(entry);
 								} else {
+									await applySubresourceCookies(entry);
 									this.hydrateEdgeBundleEntry(entry);
 								}
 							}
@@ -1904,6 +2008,7 @@ export class ShadowFrame {
 		this.children.clear();
 		this.pendingChildren.clear();
 		this.pendingChildWidgetMessages.clear();
+		this.loadedChildNodeIds.clear();
 		this.clearCwsFallbackTimers();
 		try {
 			this.navAbortController?.abort();
@@ -2098,6 +2203,13 @@ export class ShadowFrame {
 			const blob = new Blob([copy], mime ? { type: mime } : undefined);
 			const blobUrl = URL.createObjectURL(blob);
 			this.activeBlobUrls.set(targetHref, blobUrl);
+			if (
+				/^font\//i.test(mime) ||
+				/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
+				/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
+			) {
+				this.pinnedBlobUrls.add(targetHref);
+			}
 			this.assetBlobCache.set(targetHref, Promise.resolve(blobUrl));
 			this.viewport.preloadAssetBlobUrl(targetHref, blobUrl);
 			return blobUrl;
@@ -2950,8 +3062,13 @@ export class ShadowFrame {
 							tabId: this.tabId,
 						});
 					} else if (this.fetchHtml) {
-						const headers = contentType
-							? { 'content-type': contentType }
+						const effectiveContentType =
+							contentType ??
+							(method.toUpperCase() === 'POST' && body !== undefined
+								? 'application/x-www-form-urlencoded'
+								: undefined);
+						const headers = effectiveContentType
+							? { 'content-type': effectiveContentType }
 							: undefined;
 						void this.navigate(navUrl, {
 							method,
@@ -3094,7 +3211,12 @@ export class ShadowFrame {
 					if (Number.isFinite(targetNodeId) && targetNodeId > 0) {
 						const sender = this.childSenders.get(targetNodeId);
 						const childRec = this.children.get(targetNodeId);
-						if (sender && childRec) {
+						const isFrameInit =
+							frame.payload.kind === WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
+						const readyToDeliver =
+							Boolean(sender && childRec) &&
+							(!isFrameInit || this.loadedChildNodeIds.has(targetNodeId));
+						if (readyToDeliver && sender && childRec) {
 							sender(WIRE_OP.CUSTOM, {
 								...frame.payload,
 								tabId: childRec.tabId,
@@ -4082,12 +4204,8 @@ export class ShadowFrame {
 					typeof decoded.payload.target === 'string'
 						? decoded.payload.target
 						: undefined;
-				if (
-					navUrl &&
-					target &&
-					target.toLowerCase() === '_blank' &&
-					this.onOpen
-				) {
+				const targetLower = target ? target.toLowerCase() : '';
+				if (navUrl && targetLower === '_blank' && this.onOpen) {
 					this.onOpen({
 						url: navUrl,
 						target: '_blank',
@@ -4095,9 +4213,45 @@ export class ShadowFrame {
 						noopener: true,
 						noreferrer: false,
 					});
+				} else if (
+					navUrl &&
+					(targetLower === '_top' || targetLower === '_parent')
+				) {
+					if (this.onNavigate) {
+						this.onNavigate(navUrl, {
+							method,
+							body,
+							contentType,
+							target,
+							tabId: this.tabId,
+						});
+					} else if (this.fetchHtml) {
+						const effectiveContentType =
+							contentType ??
+							(method.toUpperCase() === 'POST' && body !== undefined
+								? 'application/x-www-form-urlencoded'
+								: undefined);
+						const headers = effectiveContentType
+							? { 'content-type': effectiveContentType }
+							: undefined;
+						void this.navigate(navUrl, {
+							method,
+							body,
+							headers,
+						}).catch((err) => {
+							this.onError?.(
+								err instanceof Error ? err : new Error(String(err)),
+							);
+						});
+					}
 				} else if (navUrl && this.fetchHtml) {
-					const headers = contentType
-						? { 'content-type': contentType }
+					const effectiveContentType =
+						contentType ??
+						(method.toUpperCase() === 'POST' && body !== undefined
+							? 'application/x-www-form-urlencoded'
+							: undefined);
+					const headers = effectiveContentType
+						? { 'content-type': effectiveContentType }
 						: undefined;
 					void this.fetchHtml(navUrl, {
 						method,
@@ -4242,7 +4396,12 @@ export class ShadowFrame {
 					}
 					if (targetRec) {
 						const targetSender = this.childSenders.get(targetRec.nodeId);
-						if (targetSender) {
+						const isFrameInit =
+							env.kind === WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
+						const readyToDeliver =
+							Boolean(targetSender) &&
+							(!isFrameInit || this.loadedChildNodeIds.has(targetRec.nodeId));
+						if (readyToDeliver && targetSender) {
 							targetSender(WIRE_OP.CUSTOM, {
 								...env,
 								nodeId,
@@ -4254,7 +4413,9 @@ export class ShadowFrame {
 								q = [];
 								this.pendingChildWidgetMessages.set(targetRec.nodeId, q);
 							}
-							q.push({ ...env, nodeId });
+							if (q.length < 64) {
+								q.push({ ...env, nodeId });
+							}
 						}
 					}
 				} else {
@@ -4270,6 +4431,14 @@ export class ShadowFrame {
 					decoded.payload?.kind === 'LOAD_STATE') &&
 				decoded.payload?.loading === false
 			) {
+				this.loadedChildNodeIds.add(nodeId);
+				const queuedOnLoad = this.pendingChildWidgetMessages.get(nodeId);
+				if (queuedOnLoad && queuedOnLoad.length > 0) {
+					this.pendingChildWidgetMessages.delete(nodeId);
+					for (const msg of queuedOnLoad) {
+						sendToChild(WIRE_OP.CUSTOM, { ...msg, tabId: childTabId });
+					}
+				}
 				this.sendToWorker(WIRE_OP.CUSTOM, {
 					kind: 'CHILD_FRAME_LOAD',
 					type: 'CHILD_FRAME_LOAD',
@@ -4420,6 +4589,7 @@ export class ShadowFrame {
 			dispose: () => {
 				this.childSenders.delete(nodeId);
 				this.pendingChildWidgetMessages.delete(nodeId);
+				this.loadedChildNodeIds.delete(nodeId);
 				for (const ws of childSockets.values()) {
 					try {
 						ws.close(1001, 'dispose');
@@ -4453,11 +4623,13 @@ export class ShadowFrame {
 					html,
 					url: targetUrl,
 				});
-				const queued = this.pendingChildWidgetMessages.get(nodeId);
-				if (queued && queued.length > 0) {
-					this.pendingChildWidgetMessages.delete(nodeId);
-					for (const msg of queued) {
-						sendToChild(WIRE_OP.CUSTOM, { ...msg, tabId: childTabId });
+				if (this.loadedChildNodeIds.has(nodeId)) {
+					const queued = this.pendingChildWidgetMessages.get(nodeId);
+					if (queued && queued.length > 0) {
+						this.pendingChildWidgetMessages.delete(nodeId);
+						for (const msg of queued) {
+							sendToChild(WIRE_OP.CUSTOM, { ...msg, tabId: childTabId });
+						}
 					}
 				}
 			},

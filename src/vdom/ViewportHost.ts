@@ -95,6 +95,8 @@ export interface LayoutSyncEntry {
 export interface HostDOMStyleLike {
 	setProperty(name: string, value: string, priority?: string): void;
 	removeProperty(name: string): void;
+	getPropertyValue?(name: string): string;
+	cssText?: string;
 }
 
 export interface HostDOMNodeLike {
@@ -279,6 +281,8 @@ export interface ViewportHostOptions {
 	reducedMotion?: 'no-preference' | 'reduce';
 	/** Host forced colors preference for viewport-scoped `@media` evaluation. */
 	forcedColors?: 'none' | 'active';
+	/** Initial `overflow` CSS value for `rootEl` (default `'auto'`; child iframes with `scrolling="no"` pass `'hidden'`). */
+	rootOverflow?: string;
 	scheduleFrame?: (cb: () => void) => number;
 	cancelFrame?: (id: number) => void;
 }
@@ -676,6 +680,8 @@ const SAFE_ATTRS = new Set([
 	'rowspan',
 	'width',
 	'height',
+	'frameborder',
+	'scrolling',
 	'disabled',
 	'checked',
 	'readonly',
@@ -959,6 +965,100 @@ export function filterHoistableFontFaces(fontFacesCss: string): string {
 	return keptRules.join('\n');
 }
 
+interface ParsedHoistedFontFace {
+	key: string;
+	family: string;
+	src: string;
+	descriptors: FontFaceDescriptors;
+}
+
+function unquoteCssFontName(raw: string): string {
+	const trimmed = raw.trim();
+	if (
+		trimmed.length >= 2 &&
+		((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+			(trimmed.startsWith("'") && trimmed.endsWith("'")))
+	) {
+		return trimmed.slice(1, -1).replace(/\\(["'\\])/g, '$1');
+	}
+	return trimmed;
+}
+
+function parseHoistedFontFaceRules(
+	fontFacesCss: string,
+): ParsedHoistedFontFace[] {
+	if (!fontFacesCss) return [];
+	const out: ParsedHoistedFontFace[] = [];
+	const len = fontFacesCss.length;
+	let pos = 0;
+	while (pos < len) {
+		const atIdx = fontFacesCss.indexOf('@font-face', pos);
+		if (atIdx < 0) break;
+		const openBrace = fontFacesCss.indexOf('{', atIdx + 10);
+		if (openBrace < 0) break;
+		let depth = 1;
+		let quote = 0;
+		let i = openBrace + 1;
+		while (i < len && depth > 0) {
+			const c = fontFacesCss.charCodeAt(i);
+			if (quote !== 0) {
+				if (c === 92 && i + 1 < len) {
+					i += 2;
+					continue;
+				}
+				if (c === quote) quote = 0;
+			} else if (c === 34 || c === 39) {
+				quote = c;
+			} else if (c === 123) {
+				depth++;
+			} else if (c === 125) {
+				depth--;
+			}
+			i++;
+		}
+		const body = fontFacesCss.slice(openBrace + 1, depth === 0 ? i - 1 : i);
+		pos = i;
+		const decls = parseDeclarations(body);
+		let family = '';
+		let src = '';
+		const descriptors: FontFaceDescriptors = {};
+		for (let di = 0; di < decls.length; di++) {
+			const d = decls[di];
+			switch (d.property) {
+				case 'font-family':
+					family = unquoteCssFontName(d.value);
+					break;
+				case 'src':
+					src = d.value.trim();
+					break;
+				case 'font-style':
+					descriptors.style = d.value.trim();
+					break;
+				case 'font-weight':
+					descriptors.weight = d.value.trim();
+					break;
+				case 'font-stretch':
+					descriptors.stretch = d.value.trim();
+					break;
+				case 'unicode-range':
+					descriptors.unicodeRange = d.value.trim();
+					break;
+				case 'font-feature-settings':
+					descriptors.featureSettings = d.value.trim();
+					break;
+				case 'font-display':
+					descriptors.display = d.value.trim() as FontDisplay;
+					break;
+			}
+		}
+		if (family && src) {
+			const key = `${family}\0${src}\0${descriptors.style ?? ''}\0${descriptors.weight ?? ''}\0${descriptors.stretch ?? ''}\0${descriptors.unicodeRange ?? ''}`;
+			out.push({ key, family, src, descriptors });
+		}
+	}
+	return out;
+}
+
 function stripAsciiControlAndSpace(input: string): string {
 	let firstBad = -1;
 	for (let i = 0; i < input.length; i++) {
@@ -1193,11 +1293,13 @@ export class ViewportHost {
 	private readonly sheetFontFaces = new Map<number, string>();
 	private readonly sheetProperties = new Map<number, string>();
 	private hostFontStyleEl: HostDOMElementLike | null = null;
+	private readonly hostFontFaces = new Map<string, FontFace>();
 	private hostPropertyStyleEl: HostDOMElementLike | null = null;
 	private readonly constructedSheets = new Map<number, CSSStyleSheet>();
 	private readonly dirtySheetIds = new Set<number>();
 	private readonly fallbackStyleNodes = new Map<number, HostDOMElementLike>();
 	private readonly resolvedBlobUrls = new Map<string, string>();
+	private readonly pinnedResolvedBlobUrls = new Set<string>();
 	private readonly inflightBlobFetches = new Map<
 		string,
 		Promise<string | null>
@@ -1345,6 +1447,11 @@ export class ViewportHost {
 	private pendingFocusNodeId: number | null = null;
 	private renderGateTimer: ReturnType<typeof setTimeout> | null = null;
 	private lastRequestedPointerLockNodeId: number | null = null;
+	private pendingPointerLockRequest: {
+		nodeId: number;
+		options?: unknown;
+	} | null = null;
+	private observedNativePointerRawUpdate = false;
 	private resizeObserver: ResizeObserver | null = null;
 	private windowResizeCleanup: (() => void) | null = null;
 	private lastReportedViewportW = 0;
@@ -1451,8 +1558,11 @@ export class ViewportHost {
 		this.rootEl.style.setProperty('position', 'relative');
 		this.rootEl.style.setProperty('width', '100%');
 		this.rootEl.style.setProperty('height', '100%');
+		this.rootEl.style.setProperty('margin', '0');
+		this.rootEl.style.setProperty('padding', '0');
+		this.rootEl.style.setProperty('border', '0');
 		this.rootEl.style.setProperty('box-sizing', 'border-box');
-		this.rootEl.style.setProperty('overflow', 'auto');
+		this.rootEl.style.setProperty('overflow', options.rootOverflow ?? 'auto');
 		this.rootEl.style.setProperty('contain', 'layout style paint');
 		this.rootEl.style.setProperty('isolation', 'isolate');
 		this.rootEl.style.setProperty('container-type', 'size');
@@ -1536,6 +1646,7 @@ export class ViewportHost {
 				if (lockEl === null) {
 					this.lastRequestedPointerLockNodeId = null;
 				} else if (lockedId !== null) {
+					this.pendingPointerLockRequest = null;
 					this.viewportActive = true;
 					this.lastFocusedNodeId = lockedId;
 				}
@@ -1940,11 +2051,20 @@ export class ViewportHost {
 	}
 
 	private setResolvedBlobUrl(absUrl: string, blobUrl: string): void {
+		if (FONT_ASSET_URL_RE.test(absUrl)) {
+			this.pinnedResolvedBlobUrls.add(absUrl);
+		}
 		if (
 			!this.resolvedBlobUrls.has(absUrl) &&
 			this.resolvedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS
 		) {
-			const oldestKey = this.resolvedBlobUrls.keys().next().value;
+			let oldestKey: string | undefined;
+			for (const key of this.resolvedBlobUrls.keys()) {
+				if (!this.pinnedResolvedBlobUrls.has(key)) {
+					oldestKey = key;
+					break;
+				}
+			}
 			if (oldestKey !== undefined) {
 				this.resolvedBlobUrls.delete(oldestKey);
 			}
@@ -1964,6 +2084,7 @@ export class ViewportHost {
 
 	clearAssetBlobCache(): void {
 		this.resolvedBlobUrls.clear();
+		this.pinnedResolvedBlobUrls.clear();
 		this.inflightBlobFetches.clear();
 		this.failedBlobUrls.clear();
 		this.attrResolveGen.clear();
@@ -2099,6 +2220,9 @@ export class ViewportHost {
 		}
 		this.lastInteractedNodeId = null;
 		this.lastFocusedNodeId = null;
+		this.lastRequestedPointerLockNodeId = null;
+		this.pendingPointerLockRequest = null;
+		this.observedNativePointerRawUpdate = false;
 		this.removeHostFontStyleEl();
 		this.removeHostPropertyStyleEl();
 		this.sharedKeyframes.clear();
@@ -2514,6 +2638,7 @@ export class ViewportHost {
 		const container = this.hostDoc.createElement('div');
 		container.setAttribute('data-stomp-child-viewport', childInstanceId);
 		container.style.setProperty('display', 'block');
+		container.style.setProperty('box-sizing', 'border-box');
 
 		const hostEl = container as unknown as HostElementLike;
 		if (typeof hostEl.attachShadow !== 'function') {
@@ -2541,6 +2666,20 @@ export class ViewportHost {
 			targetNode.appendChild(container);
 		}
 
+		const childOverflow = this.computeChildViewportOverflow(
+			isInertReplacement ? container : targetNode,
+		);
+		if (childOverflow === 'hidden') {
+			const inlineStyle = (
+				container.getAttribute?.('style') ??
+				container.style.cssText ??
+				''
+			).toLowerCase();
+			if (!/(?:^|;)\s*overflow\s*:/.test(inlineStyle)) {
+				container.style.setProperty('overflow', 'hidden');
+			}
+		}
+
 		const childHost = new ViewportHost(hostEl, {
 			baseUrl: this.baseUrl,
 			resolveUrl: this.resolveUrl,
@@ -2550,6 +2689,7 @@ export class ViewportHost {
 			cancelFrame: this.cancelFrame,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
+			rootOverflow: childOverflow,
 			...options,
 			instanceId: childInstanceId,
 		});
@@ -2557,6 +2697,83 @@ export class ViewportHost {
 		this.childViewports.set(nodeId, childHost);
 		this.childContainers.set(nodeId, container);
 		return childHost;
+	}
+
+	setRootOverflow(overflow: string): void {
+		if (this.disposed) return;
+		this.rootEl.style.setProperty('overflow', overflow);
+	}
+
+	private computeChildViewportOverflow(el: HostDOMElementLike): string {
+		const scrolling = (el.getAttribute?.('scrolling') ?? '')
+			.trim()
+			.toLowerCase();
+		if (scrolling === 'no') return 'hidden';
+
+		const readStyleProp = (prop: string): string => {
+			const fromDecl = el.style?.getPropertyValue?.(prop);
+			if (fromDecl) return fromDecl.trim().toLowerCase();
+			const raw = (
+				el.getAttribute?.('style') ??
+				el.style?.cssText ??
+				''
+			).toLowerCase();
+			if (!raw) return '';
+			const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`);
+			const m = re.exec(raw);
+			return m ? m[1].replace(/\s*!important\s*$/, '').trim() : '';
+		};
+
+		const overflow = readStyleProp('overflow');
+		if (overflow === 'hidden' || overflow === 'clip') return 'hidden';
+		const overflowX = readStyleProp('overflow-x');
+		const overflowY = readStyleProp('overflow-y');
+		if (
+			(overflowX === 'hidden' || overflowX === 'clip') &&
+			(overflowY === 'hidden' || overflowY === 'clip')
+		) {
+			return 'hidden';
+		}
+
+		const visibility = readStyleProp('visibility');
+		if (visibility === 'hidden' || visibility === 'collapse') return 'hidden';
+
+		const display = readStyleProp('display');
+		if (display === 'none') return 'hidden';
+
+		const isZeroDim = (val: string): boolean => {
+			if (!val) return false;
+			return /^0(?:\.0+)?(?:px|%|em|rem|vh|vw|pt|pc|in|cm|mm)?$/.test(val);
+		};
+		const styleHeight = readStyleProp('height');
+		const attrHeight = (el.getAttribute?.('height') ?? '').trim().toLowerCase();
+		if (
+			(styleHeight && isZeroDim(styleHeight)) ||
+			(!styleHeight && attrHeight && isZeroDim(attrHeight))
+		) {
+			return 'hidden';
+		}
+		const styleWidth = readStyleProp('width');
+		const attrWidth = (el.getAttribute?.('width') ?? '').trim().toLowerCase();
+		if (
+			(styleWidth && isZeroDim(styleWidth)) ||
+			(!styleWidth && attrWidth && isZeroDim(attrWidth))
+		) {
+			return 'hidden';
+		}
+
+		if (scrolling === 'yes') return 'scroll';
+		return 'auto';
+	}
+
+	private syncChildViewportOverflow(
+		nodeId: number,
+		node: HostDOMElementLike,
+	): void {
+		const child = this.childViewports.get(nodeId);
+		if (!child || child.isDisposed) return;
+		const nextOverflow = this.computeChildViewportOverflow(node);
+		child.setRootOverflow(nextOverflow);
 	}
 
 	unmountChildViewport(nodeId: number): void {
@@ -2876,8 +3093,70 @@ export class ViewportHost {
 		}
 	}
 
+	private clearHostFontFaces(): void {
+		if (this.hostFontFaces.size === 0) return;
+		const fonts = (
+			this.hostDoc as unknown as {
+				fonts?: { delete?: (ff: FontFace) => unknown };
+			}
+		).fonts;
+		if (fonts && typeof fonts.delete === 'function') {
+			for (const ff of this.hostFontFaces.values()) {
+				try {
+					fonts.delete(ff);
+				} catch {
+					// Ignore FontFaceSet cleanup errors.
+				}
+			}
+		}
+		this.hostFontFaces.clear();
+	}
+
+	private syncHostFontFaces(combinedCss: string): void {
+		if (typeof FontFace !== 'function') return;
+		const fonts = (
+			this.hostDoc as unknown as {
+				fonts?: {
+					add?: (ff: FontFace) => unknown;
+					delete?: (ff: FontFace) => unknown;
+				};
+			}
+		).fonts;
+		if (!fonts || typeof fonts.add !== 'function') return;
+		const parsed = parseHoistedFontFaceRules(combinedCss);
+		const activeKeys = new Set<string>();
+		for (let i = 0; i < parsed.length; i++) {
+			const entry = parsed[i];
+			activeKeys.add(entry.key);
+			if (this.hostFontFaces.has(entry.key)) continue;
+			try {
+				const ff = new FontFace(entry.family, entry.src, entry.descriptors);
+				fonts.add(ff);
+				this.hostFontFaces.set(entry.key, ff);
+				if (typeof ff.load === 'function') {
+					void ff.load().catch(() => {});
+				}
+			} catch {
+				// Ignore invalid FontFace descriptors; <style data-stomp-fonts> remains as fallback.
+			}
+		}
+		for (const [key, ff] of this.hostFontFaces.entries()) {
+			if (!activeKeys.has(key)) {
+				this.hostFontFaces.delete(key);
+				if (typeof fonts.delete === 'function') {
+					try {
+						fonts.delete(ff);
+					} catch {
+						// Ignore FontFaceSet delete errors.
+					}
+				}
+			}
+		}
+	}
+
 	private removeHostFontStyleEl(): void {
 		this.lastHostFontCss = '';
+		this.clearHostFontFaces();
 		if (this.hostFontStyleEl) {
 			this.hostFontStyleEl.textContent = '';
 			if (this.hostFontStyleEl.parentNode) {
@@ -2889,7 +3168,7 @@ export class ViewportHost {
 
 	private syncHostFontStyles(): void {
 		if (this.sheetFontFaces.size === 0) {
-			if (this.hostFontStyleEl) {
+			if (this.hostFontStyleEl || this.hostFontFaces.size > 0) {
 				this.removeHostFontStyleEl();
 			}
 			return;
@@ -2903,6 +3182,7 @@ export class ViewportHost {
 			this.removeHostFontStyleEl();
 			return;
 		}
+		this.syncHostFontFaces(combined);
 		const head = this.hostDoc.head ?? null;
 		if (!head) return;
 		if (
@@ -3188,6 +3468,7 @@ export class ViewportHost {
 								);
 							}
 						}
+						this.syncChildViewportOverflow(cmd.nodeId, node);
 					}
 					if (pendingUrls && pendingUrls.size > 0) {
 						const { key, gen } = this.bumpAttrGen(cmd.nodeId, 'style');
@@ -3272,6 +3553,7 @@ export class ViewportHost {
 							attrLower === 'scrolling')
 					) {
 						syncIframePresentationAttribute(node, attrLower, cmd.value);
+						this.syncChildViewportOverflow(cmd.nodeId, node);
 					}
 					return;
 				}
@@ -3584,6 +3866,36 @@ export class ViewportHost {
 						}
 					} else {
 						node.removeAttribute(outName);
+						if (this.childViewports.has(cmd.nodeId)) {
+							if (attrLower === 'style') {
+								node.style.setProperty('display', 'block');
+								for (const attr of [
+									'width',
+									'height',
+									'frameborder',
+									'scrolling',
+								]) {
+									const existingVal = node.getAttribute?.(attr);
+									if (existingVal !== null && existingVal !== undefined) {
+										syncIframePresentationAttribute(
+											node,
+											attr,
+											existingVal,
+											'',
+										);
+									}
+								}
+								this.syncChildViewportOverflow(cmd.nodeId, node);
+							} else if (
+								attrLower === 'width' ||
+								attrLower === 'height' ||
+								attrLower === 'frameborder' ||
+								attrLower === 'scrolling'
+							) {
+								syncIframePresentationAttribute(node, attrLower, null);
+								this.syncChildViewportOverflow(cmd.nodeId, node);
+							}
+						}
 					}
 				}
 				return;
@@ -3680,6 +3992,20 @@ export class ViewportHost {
 								}
 								this.applyStyledProp(node, propName, cmd.value);
 							});
+						}
+					}
+					if (this.childViewports.has(cmd.nodeId)) {
+						const lowerProp = propName.toLowerCase();
+						if (
+							lowerProp === 'overflow' ||
+							lowerProp === 'overflow-x' ||
+							lowerProp === 'overflow-y' ||
+							lowerProp === 'height' ||
+							lowerProp === 'width' ||
+							lowerProp === 'visibility' ||
+							lowerProp === 'display'
+						) {
+							this.syncChildViewportOverflow(cmd.nodeId, node);
 						}
 					}
 				}
@@ -3790,7 +4116,7 @@ export class ViewportHost {
 					}
 					if (otherPending.size > 0) {
 						void this.fetchCssAssetBlobs(otherPending, {
-							highPriority: true,
+							highPriority: false,
 							onAssetResolved: () => this.scheduleSheetRescope(sheetId),
 						}).then((changed) => {
 							if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
@@ -4199,7 +4525,21 @@ export class ViewportHost {
 		const pm = this.pendingMoveEvents.get('pointermove');
 		const pru = this.pendingMoveEvents.get('pointerrawupdate');
 		this.pendingMoveEvents.clear();
-		if (pru) this.dispatchForwardedEvent(pru);
+		if (pru) {
+			this.dispatchForwardedEvent(pru);
+		} else if (
+			mm &&
+			!this.observedNativePointerRawUpdate &&
+			this.isPointerLockActive() &&
+			((typeof mm.movementX === 'number' && mm.movementX !== 0) ||
+				(typeof mm.movementY === 'number' && mm.movementY !== 0))
+		) {
+			this.dispatchForwardedEvent({
+				...mm,
+				type: 'pointerrawupdate',
+				cancelable: false,
+			});
+		}
 		if (mm) this.dispatchForwardedEvent(mm);
 		if (pm) this.dispatchForwardedEvent(pm);
 	}
@@ -4668,6 +5008,12 @@ export class ViewportHost {
 		type: 'mousemove' | 'pointermove' | 'pointerrawupdate',
 		rawEvent: any,
 	): { movementX: number | undefined; movementY: number | undefined } {
+		const topX = Number.isFinite(rawEvent?.movementX)
+			? rawEvent.movementX
+			: undefined;
+		const topY = Number.isFinite(rawEvent?.movementY)
+			? rawEvent.movementY
+			: undefined;
 		if (
 			type === 'pointerrawupdate' &&
 			typeof rawEvent?.getCoalescedEvents === 'function'
@@ -4690,18 +5036,13 @@ export class ViewportHost {
 							hasY = true;
 						}
 					}
-					if (hasX || hasY) {
+					if ((hasX && sumX !== 0) || (hasY && sumY !== 0)) {
+						this.observedNativePointerRawUpdate = true;
 						return {
-							movementX: hasX
-								? sumX
-								: Number.isFinite(rawEvent?.movementX)
-									? rawEvent.movementX
-									: undefined,
-							movementY: hasY
-								? sumY
-								: Number.isFinite(rawEvent?.movementY)
-									? rawEvent.movementY
-									: undefined,
+							movementX:
+								hasX && sumX !== 0 ? sumX : (topX ?? (hasX ? 0 : undefined)),
+							movementY:
+								hasY && sumY !== 0 ? sumY : (topY ?? (hasY ? 0 : undefined)),
 						};
 					}
 				}
@@ -4709,13 +5050,15 @@ export class ViewportHost {
 				// Fall back to top-level movementX/movementY.
 			}
 		}
+		if (
+			type === 'pointerrawupdate' &&
+			((topX !== undefined && topX !== 0) || (topY !== undefined && topY !== 0))
+		) {
+			this.observedNativePointerRawUpdate = true;
+		}
 		return {
-			movementX: Number.isFinite(rawEvent?.movementX)
-				? rawEvent.movementX
-				: undefined,
-			movementY: Number.isFinite(rawEvent?.movementY)
-				? rawEvent.movementY
-				: undefined,
+			movementX: topX,
+			movementY: topY,
 		};
 	}
 
@@ -4975,10 +5318,38 @@ export class ViewportHost {
 				this.lastInteractedNodeId = nodeId;
 			}
 			this.ensureShadowTargetFocusable(rawTarget, nodeId);
+			if (
+				type === 'mousedown' &&
+				this.pendingPointerLockRequest !== null &&
+				!this.isPointerLockActive()
+			) {
+				const pending = this.pendingPointerLockRequest;
+				this.requestPointerLockForNode(pending.nodeId, pending.options, true);
+			}
+		} else if (type === 'click') {
+			if (
+				this.pendingPointerLockRequest !== null &&
+				!this.isPointerLockActive()
+			) {
+				const pending = this.pendingPointerLockRequest;
+				this.requestPointerLockForNode(pending.nodeId, pending.options, true);
+			}
 		} else if (type === 'focusin' || type === 'focus') {
 			this.viewportActive = true;
 			if (nodeId >= 0) {
 				this.lastFocusedNodeId = nodeId;
+				const focusTarget =
+					rawTarget?.nodeType === 3
+						? (rawTarget.parentNode ?? rawTarget)
+						: rawTarget;
+				if (typeof focusTarget?.value === 'string') {
+					let entry = this.recentUserValues.get(nodeId);
+					if (!entry) {
+						entry = { history: new Set(), lastInputTime: 0 };
+						this.recentUserValues.set(nodeId, entry);
+					}
+					entry.history.add(focusTarget.value);
+				}
 			}
 		} else if (type === 'blur' || type === 'focusout') {
 			if (nodeId >= 0 && this.lastFocusedNodeId === nodeId) {
@@ -5548,6 +5919,84 @@ export class ViewportHost {
 		return out;
 	}
 
+	private requestPointerLockForNode(
+		nodeId: number,
+		options?: unknown,
+		fromUserGesture = false,
+	): void {
+		const el = this.resolveMediaElement(nodeId);
+		if (!el) return;
+		this.lastRequestedPointerLockNodeId = nodeId;
+		this.pendingPointerLockRequest = { nodeId, options };
+		this.viewportActive = true;
+		this.lastFocusedNodeId = nodeId;
+		if (
+			typeof el.getAttribute !== 'function' ||
+			el.getAttribute('tabindex') === null
+		) {
+			if (typeof el.setAttribute === 'function') {
+				el.setAttribute('tabindex', '0');
+			}
+			try {
+				(el as unknown as { tabIndex?: number }).tabIndex = 0;
+			} catch {
+				// Ignore read-only tabIndex in synthetic environments.
+			}
+		}
+		this.focusElementSafe(el);
+
+		type LockTarget = { requestPointerLock?: (opts?: unknown) => unknown };
+		const attempts: Array<() => unknown> = [];
+		const elLock = (el as unknown as LockTarget).requestPointerLock;
+		if (typeof elLock === 'function') {
+			if (options !== undefined) {
+				attempts.push(() => elLock.call(el, options));
+			}
+			attempts.push(() => elLock.call(el));
+		}
+		const hostTarget = this.hostEl as unknown as LockTarget;
+		if (
+			(hostTarget as unknown) !== (el as unknown) &&
+			typeof hostTarget?.requestPointerLock === 'function'
+		) {
+			if (options !== undefined) {
+				attempts.push(() => hostTarget.requestPointerLock!(options));
+			}
+			attempts.push(() => hostTarget.requestPointerLock!());
+		}
+		if (attempts.length === 0) return;
+
+		const emitLockError = (): void => {
+			if (this.disposed || fromUserGesture) return;
+			this.onEvent?.({
+				type: 'pointerlockerror',
+				nodeId: 0,
+				bubbles: false,
+				cancelable: false,
+				pointerLockNodeId: null,
+			});
+		};
+
+		const runAttempt = (idx: number): void => {
+			if (this.disposed) return;
+			if (idx >= attempts.length) {
+				emitLockError();
+				return;
+			}
+			try {
+				const res = attempts[idx]();
+				if (res && typeof (res as Promise<unknown>).catch === 'function') {
+					void (res as Promise<unknown>).catch(() => {
+						runAttempt(idx + 1);
+					});
+				}
+			} catch {
+				runAttempt(idx + 1);
+			}
+		};
+		runAttempt(0);
+	}
+
 	private resolveMediaElement(nodeId: number): HostDOMElementLike | null {
 		if (!Number.isFinite(nodeId) || nodeId <= 0) return null;
 		let node = this.getNode(nodeId);
@@ -6112,87 +6561,12 @@ export class ViewportHost {
 			}
 			case 'pointer_lock': {
 				const nodeId = Number(cmd.nodeId);
-				const el = this.resolveMediaElement(nodeId);
-				if (!el) return;
-				this.lastRequestedPointerLockNodeId = nodeId;
-				this.viewportActive = true;
-				this.lastFocusedNodeId = nodeId;
-				if (
-					typeof el.getAttribute !== 'function' ||
-					el.getAttribute('tabindex') === null
-				) {
-					if (typeof el.setAttribute === 'function') {
-						el.setAttribute('tabindex', '0');
-					}
-					try {
-						(el as unknown as { tabIndex?: number }).tabIndex = 0;
-					} catch {
-						// Ignore read-only tabIndex in synthetic environments.
-					}
-				}
-				this.focusElementSafe(el);
-				const req = (
-					el as unknown as {
-						requestPointerLock?: (opts?: unknown) => unknown;
-					}
-				).requestPointerLock;
-				if (typeof req === 'function') {
-					const emitLockError = () => {
-						if (!this.disposed) {
-							this.onEvent?.({
-								type: 'pointerlockerror',
-								nodeId: 0,
-								bubbles: false,
-								cancelable: false,
-								pointerLockNodeId: null,
-							});
-						}
-					};
-					try {
-						const res =
-							cmd.options !== undefined
-								? req.call(el, cmd.options)
-								: req.call(el);
-						if (res && typeof (res as Promise<unknown>).catch === 'function') {
-							void (res as Promise<unknown>).catch(() => {
-								if (cmd.options !== undefined && !this.disposed) {
-									try {
-										const fallback = req.call(el);
-										if (
-											fallback &&
-											typeof (fallback as Promise<unknown>).catch === 'function'
-										) {
-											void (fallback as Promise<unknown>).catch(emitLockError);
-										}
-									} catch {
-										emitLockError();
-									}
-									return;
-								}
-								emitLockError();
-							});
-						}
-					} catch {
-						if (cmd.options !== undefined) {
-							try {
-								const fallback = req.call(el);
-								if (
-									fallback &&
-									typeof (fallback as Promise<unknown>).catch === 'function'
-								) {
-									void (fallback as Promise<unknown>).catch(emitLockError);
-								}
-							} catch {
-								emitLockError();
-							}
-						} else {
-							emitLockError();
-						}
-					}
-				}
+				this.requestPointerLockForNode(nodeId, cmd.options, false);
 				return;
 			}
 			case 'pointer_unlock': {
+				this.pendingPointerLockRequest = null;
+				this.lastRequestedPointerLockNodeId = null;
 				const doc = this.hostDoc as unknown as {
 					exitPointerLock?: () => unknown;
 				};
@@ -7164,11 +7538,15 @@ export class ViewportHost {
 		this.viewportActive = false;
 		this.lastInteractedNodeId = null;
 		this.lastFocusedNodeId = null;
+		this.lastRequestedPointerLockNodeId = null;
+		this.pendingPointerLockRequest = null;
+		this.observedNativePointerRawUpdate = false;
 		this.removeHostFontStyleEl();
 		this.removeHostPropertyStyleEl();
 		this.sharedKeyframes.clear();
 		this.sharedFonts.clear();
 		this.resolvedBlobUrls.clear();
+		this.pinnedResolvedBlobUrls.clear();
 		this.inflightBlobFetches.clear();
 		this.failedBlobUrls.clear();
 		this.attrResolveGen.clear();
@@ -7186,6 +7564,8 @@ export class ViewportHost {
 		this.renderBlocked = false;
 		this.pendingFocusNodeId = null;
 		this.lastRequestedPointerLockNodeId = null;
+		this.pendingPointerLockRequest = null;
+		this.observedNativePointerRawUpdate = false;
 		if (this.resizeObserver) {
 			try {
 				this.resizeObserver.disconnect();

@@ -335,19 +335,32 @@ export function syncIframePresentationAttribute(
 			.toLowerCase();
 		if (trimmed === '0' || trimmed === 'no') {
 			targetEl.style.setProperty('border', '0');
+		} else if (value === null || trimmed === '') {
+			targetEl.style.removeProperty?.('border');
 		}
 		return;
 	}
 
 	if (lower === 'scrolling') {
+		const trimmed = String(value ?? '')
+			.trim()
+			.toLowerCase();
+		if (value === null || trimmed === '' || trimmed === 'auto') {
+			const explicitHasOverflow =
+				explicitInlineStyle !== undefined &&
+				explicitInlineStyle !== null &&
+				/(?:^|;)\s*overflow\s*:/.test(explicitInlineStyle.toLowerCase());
+			if (!explicitHasOverflow) {
+				targetEl.style.removeProperty?.('overflow');
+			}
+			return;
+		}
 		const hasExplicitOverflow = /(?:^|;)\s*overflow\s*:/.test(inlineStyle);
 		if (hasExplicitOverflow) return;
-		if (
-			String(value ?? '')
-				.trim()
-				.toLowerCase() === 'no'
-		) {
+		if (trimmed === 'no') {
 			targetEl.style.setProperty('overflow', 'hidden');
+		} else if (trimmed === 'yes') {
+			targetEl.style.setProperty('overflow', 'scroll');
 		}
 	}
 }

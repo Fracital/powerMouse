@@ -580,11 +580,22 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 			transportConfig[key] = `/${dirName}/`;
 		}
 	}
+	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+	let protectedBuild = null;
+	try {
+		protectedBuild = JSON.parse(
+			readFileSync(join(finalOut, 'runtime/build.json'), 'utf8'),
+		);
+	} catch {
+		// build.json absent
+	}
 	const staticConfig = {
 		...(process.env.STOMP_WISP_URL && { relay: process.env.STOMP_WISP_URL }),
 		http3: true,
 		webTransport: true,
 		shieldsDefaults: true,
+		version: pkg.version,
+		...(protectedBuild && { build: protectedBuild }),
 		transports: transportConfig,
 	};
 	const configJsText = `window.BROWSER_CONFIG = ${JSON.stringify(staticConfig)};\n`;
@@ -605,15 +616,6 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 			},
 		);
 		if (updatedHtml !== html) writeFileSync(finalIndexPath, updatedHtml);
-	}
-	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-	let protectedBuild = null;
-	try {
-		protectedBuild = JSON.parse(
-			readFileSync(join(finalOut, 'runtime/build.json'), 'utf8'),
-		);
-	} catch {
-		// build.json absent
 	}
 	mkdirSync(join(finalOut, 'api'), { recursive: true });
 	writeFileSync(join(finalOut, 'api/tor'), '{"state":"client"}\n');
