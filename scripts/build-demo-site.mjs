@@ -536,17 +536,76 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 		const from = join(out, dir);
 		if (existsSync(from)) renameSync(from, join(finalOut, dir));
 	}
+	// Hash each transport directory so a new estrogen build never collides with
+	// a browser's 1-hour HTTP cache of the previous build's /transport/index.mjs
+	// (whose obfuscated wisp property name differs per build).
+	const hashDir = (dirPath) => {
+		const h = createHash('sha256');
+		const walk = (p) => {
+			if (!existsSync(p)) return;
+			const entries = readdirSync(p, { withFileTypes: true }).sort((a, b) =>
+				a.name.localeCompare(b.name),
+			);
+			for (const entry of entries) {
+				const full = join(p, entry.name);
+				if (entry.isDirectory()) walk(full);
+				else if (entry.isFile()) {
+					h.update(relative(dirPath, full));
+					h.update('\0');
+					h.update(readFileSync(full));
+				}
+			}
+		};
+		walk(dirPath);
+		return h.digest('hex').slice(0, 12);
+	};
+	const transportConfig = {};
+	for (const [key, dirName] of [
+		['primary', 'transport'],
+		['secondary', 'fallback'],
+	]) {
+		const baseDir = join(finalOut, dirName);
+		if (existsSync(baseDir)) {
+			const digest = hashDir(baseDir);
+			const versionedDir = join(baseDir, digest);
+			mkdirSync(versionedDir, { recursive: true });
+			for (const entry of readdirSync(baseDir, { withFileTypes: true })) {
+				if (entry.name === digest) continue;
+				cpSync(join(baseDir, entry.name), join(versionedDir, entry.name), {
+					recursive: true,
+				});
+			}
+			transportConfig[key] = `/${dirName}/${digest}/`;
+		} else {
+			transportConfig[key] = `/${dirName}/`;
+		}
+	}
 	const staticConfig = {
 		...(process.env.STOMP_WISP_URL && { relay: process.env.STOMP_WISP_URL }),
 		http3: true,
 		webTransport: true,
 		shieldsDefaults: true,
-		transports: { primary: '/transport/', secondary: '/fallback/' },
+		transports: transportConfig,
 	};
-	writeFileSync(
-		join(finalOut, 'config.js'),
-		`window.BROWSER_CONFIG = ${JSON.stringify(staticConfig)};\n`,
-	);
+	const configJsText = `window.BROWSER_CONFIG = ${JSON.stringify(staticConfig)};\n`;
+	writeFileSync(join(finalOut, 'config.js'), configJsText);
+	const finalIndexPath = join(finalOut, 'index.html');
+	if (existsSync(finalIndexPath)) {
+		const html = readFileSync(finalIndexPath, 'utf8');
+		const updatedHtml = html.replace(
+			/\b(src|href)=(["']?)(\/(?:config\.js|pm\/[^"'\s>?]+|runtime\/[^"'\s>?]+))\2/g,
+			(match, attr, quote, urlPath) => {
+				const filePath = join(finalOut, urlPath.slice(1));
+				if (!existsSync(filePath)) return match;
+				const digest = createHash('sha256')
+					.update(readFileSync(filePath))
+					.digest('hex')
+					.slice(0, 12);
+				return `${attr}=${quote}${urlPath}?${digest}${quote}`;
+			},
+		);
+		if (updatedHtml !== html) writeFileSync(finalIndexPath, updatedHtml);
+	}
 	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 	let protectedBuild = null;
 	try {
@@ -564,51 +623,137 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 		`${JSON.stringify({ uptime: 0, startedAt: builtAtMs, version: pkg.version, build: protectedBuild })}\n`,
 	);
 	try {
-		const gitLog = spawnSync(
-			'git',
-			['log', '-n', '30', '--format=%H%x1f%an%x1f%aI%x1f%s'],
-			{ cwd: root, encoding: 'utf8' },
-		);
-		if (gitLog.status === 0 && gitLog.stdout) {
-			const repoSlug = 'Fracital/powerMouse';
-			const repoUrl = `https://github.com/${repoSlug}`;
-			const commits = gitLog.stdout
-				.split('\n')
-				.map((line) => line.trim())
-				.filter(Boolean)
-				.map((line) => {
-					const [fullSha, author, date, ...msgParts] = line.split('\x1f');
-					const sha = String(fullSha || '').slice(0, 7);
-					return {
-						sha,
-						url: `${repoUrl}/commit/${fullSha}`,
-						message: msgParts.join(' '),
-						author: author || 'unknown',
-						date: date || '',
-						deployed: true,
-					};
-				});
-			if (commits.length > 0) {
-				const rawBytes = Buffer.from(
-					JSON.stringify({ repo: repoSlug, url: repoUrl, commits }),
-					'utf8',
-				);
-				const keyBytes = createHash('sha256')
-					.update(`${builtAtMs}:${commits[0].sha}`)
-					.digest()
-					.subarray(0, 16);
-				const masked = Buffer.allocUnsafe(rawBytes.length);
-				for (let i = 0; i < rawBytes.length; i++) {
-					masked[i] = rawBytes[i] ^ keyBytes[i % keyBytes.length];
+		const repoSlug = 'Fracital/powerMouse';
+		const repoUrl = `https://github.com/${repoSlug}`;
+		const ghHeaders = {
+			Accept: 'application/vnd.github+json',
+			'User-Agent': 'powerMouse-build',
+			...(process.env.GITHUB_TOKEN && {
+				Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+			}),
+		};
+		let commits = [];
+		const avatarUrls = new Map();
+		try {
+			const ghRes = await fetch(
+				`https://api.github.com/repos/${repoSlug}/commits?per_page=30`,
+				{ headers: ghHeaders, signal: AbortSignal.timeout(8000) },
+			);
+			if (ghRes.ok) {
+				const raw = await ghRes.json();
+				if (Array.isArray(raw) && raw.length > 0) {
+					commits = raw.map((c) => {
+						const login =
+							c.author?.login || c.commit?.author?.name || 'unknown';
+						const rawAv = c.author?.avatar_url
+							? `${c.author.avatar_url}${c.author.avatar_url.includes('?') ? '&' : '?'}s=48`
+							: null;
+						if (rawAv) avatarUrls.set(login, rawAv);
+						return {
+							sha: String(c.sha || '').slice(0, 7),
+							url: c.html_url || `${repoUrl}/commit/${c.sha}`,
+							message: String(c.commit?.message || '').split('\n')[0],
+							author: login,
+							date: c.commit?.author?.date || c.commit?.committer?.date || '',
+							deployed: true,
+							_avKey: rawAv ? login : null,
+						};
+					});
 				}
-				writeFileSync(
-					join(finalOut, 'api/commits'),
-					`${JSON.stringify({ k: keyBytes.toString('base64'), v: masked.toString('base64') })}\n`,
-				);
+			}
+		} catch {
+			// Fall back to local git log below if GitHub API is unreachable.
+		}
+		if (commits.length === 0) {
+			const gitLog = spawnSync(
+				'git',
+				['log', '-n', '30', '--format=%H%x1f%an%x1f%aI%x1f%s'],
+				{ cwd: root, encoding: 'utf8' },
+			);
+			if (gitLog.status === 0 && gitLog.stdout) {
+				commits = gitLog.stdout
+					.split('\n')
+					.map((line) => line.trim())
+					.filter(Boolean)
+					.map((line) => {
+						const [fullSha, author, date, ...msgParts] = line.split('\x1f');
+						const sha = String(fullSha || '').slice(0, 7);
+						return {
+							sha,
+							url: `${repoUrl}/commit/${fullSha}`,
+							message: msgParts.join(' '),
+							author: author || 'unknown',
+							date: date || '',
+							deployed: true,
+							_avKey: null,
+						};
+					});
 			}
 		}
+		if (commits.length > 0) {
+			const localAvatars = new Map();
+			if (avatarUrls.size > 0) {
+				const avatarsDir = join(finalOut, 'api/avatars');
+				mkdirSync(avatarsDir, { recursive: true });
+				await Promise.all(
+					[...avatarUrls.entries()].map(async ([login, avUrl]) => {
+						try {
+							const res = await fetch(avUrl, {
+								headers: { 'User-Agent': 'powerMouse-build' },
+								signal: AbortSignal.timeout(5000),
+							});
+							if (!res.ok) return;
+							const ct = res.headers.get('content-type') || '';
+							if (!/^image\//i.test(ct)) return;
+							const buf = Buffer.from(await res.arrayBuffer());
+							if (buf.length === 0) return;
+							const ext = ct.includes('jpeg')
+								? 'jpg'
+								: ct.includes('webp')
+									? 'webp'
+									: 'png';
+							const hash = createHash('sha256')
+								.update(buf)
+								.digest('hex')
+								.slice(0, 12);
+							const fileName = `${hash}.${ext}`;
+							writeFileSync(join(avatarsDir, fileName), buf);
+							localAvatars.set(login, `/api/avatars/${fileName}`);
+						} catch {
+							// Skip failed avatar fetch; client renders placeholder.
+						}
+					}),
+				);
+			}
+			const finalCommits = commits.map(({ _avKey, ...rest }) => ({
+				...rest,
+				...(_avKey && localAvatars.has(_avKey)
+					? { avatar: localAvatars.get(_avKey) }
+					: {}),
+			}));
+			const rawBytes = Buffer.from(
+				JSON.stringify({
+					repo: repoSlug,
+					url: repoUrl,
+					commits: finalCommits,
+				}),
+				'utf8',
+			);
+			const keyBytes = createHash('sha256')
+				.update(`${builtAtMs}:${finalCommits[0].sha}`)
+				.digest()
+				.subarray(0, 16);
+			const masked = Buffer.allocUnsafe(rawBytes.length);
+			for (let i = 0; i < rawBytes.length; i++) {
+				masked[i] = rawBytes[i] ^ keyBytes[i % keyBytes.length];
+			}
+			writeFileSync(
+				join(finalOut, 'api/commits'),
+				`${JSON.stringify({ k: keyBytes.toString('base64'), v: masked.toString('base64') })}\n`,
+			);
+		}
 	} catch {
-		// git unavailable; client falls back to fetching commits over Wisp
+		// git/GitHub unavailable; client falls back to fetching commits over Wisp
 	}
 	for (const name of ['offline.html', 'offline.html.sha256']) {
 		const src = join(root, 'build', name);
