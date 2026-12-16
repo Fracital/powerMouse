@@ -239,7 +239,7 @@ import {
 	type SiteHistoryAnswer,
 	type SiteHistoryOp,
 } from './history';
-import { watchHostInput } from './hostActivation';
+import { markHostInput } from './hostActivation';
 import { hostReload } from './hostReload';
 import {
 	controllerId,
@@ -421,10 +421,22 @@ export interface ControllerInit {
 	 * comes (`serviceworker` is unset until then; `wait()` rejects if it
 	 * does)
 	 */
-	serviceworker:
+	serviceworker?:
 		| ServiceWorker
 		| ServiceWorkerRegistration
-		| PromiseLike<ServiceWorkerRegistration>;
+		| PromiseLike<ServiceWorkerRegistration>
+		| false
+		| null;
+	/**
+	 * Set to `false` to run in zero-Service-Worker direct-transport mode
+	 * (for Worker/ShadowFrame rendering): skips Service Worker registration,
+	 * activation, `bootEarly` (`core.wasm`/`blocker.wasm`/`rewriterLib.js`),
+	 * `measureSyncFreezesEarly()`, SW handshake channels, and keepalive pings,
+	 * starting only the off-main-thread `TransportWorker` (`RemoteTransport`).
+	 */
+	serviceWorker?: boolean;
+	/** Alias for `serviceWorker: false` (direct-transport only, zero SW). */
+	directOnly?: boolean;
 	/**
 	 * The transport proxied traffic goes through. A TransportDescriptor
 	 * (`{ module, options }`) is imported and constructed in a dedicated
@@ -1577,6 +1589,8 @@ export class StompController extends EventTarget {
 	readonly build: string = BUILD;
 	/** Default viewport rendering mode (`'shadow'` by default, or `'iframe'`). */
 	readonly renderMode: RenderMode;
+	/** True when constructed with `serviceWorker: false` / `directOnly: true` (no SW). */
+	readonly directOnly: boolean;
 	/** Whether `ShadowFrame` fetches may offload onto `globalThis.__stompNative`. */
 	readonly useNativeBridge: boolean;
 	/** Unified hosts table for local virtual-host and loopback resolution. */
@@ -1587,6 +1601,8 @@ export class StompController extends EventTarget {
 	loopbackRouter: LoopbackRouter | null = null;
 	/** Optional holyWisp `/_hw/` control API client. */
 	holyWispControl: HolyWispControlClient | null = null;
+	#abort = new AbortController();
+	#directCookies = new Map<string, CookieRecord>();
 	#shadowPool: WorkerPool | null = null;
 	#shadowFrames: ShadowFrame[] = [];
 	#codec: GenericCodec | null = null;
@@ -1906,12 +1922,52 @@ export class StompController extends EventTarget {
 		await Promise.race([waitTarget().catch(() => {}), sleep(waitMs)]);
 		return registration;
 	}
+	/**
+	 * Unregister any STomp Service Worker registered for `directory` (or its
+	 * sub-scopes) so it is completely dismantled when switching to zero-SW
+	 * Worker mode. Resolves `true` if at least one registration was removed.
+	 */
+	static async unregisterServiceWorker(directory?: urlLike): Promise<boolean> {
+		if (!('serviceWorker' in navigator)) return false;
+		const scope = isUrlLike(directory)
+			? new URL(directory, location.href)
+			: defaultDirectory();
+		const sw = navigator.serviceWorker;
+		const matching: ServiceWorkerRegistration[] = [];
+		if (typeof sw.getRegistrations === 'function') {
+			const regs = await sw.getRegistrations().catch(() => []);
+			for (const reg of regs) {
+				if (reg.scope === scope.href || reg.scope.startsWith(scope.href)) {
+					matching.push(reg);
+				}
+			}
+		} else if (typeof sw.getRegistration === 'function') {
+			const reg = await sw.getRegistration(scope.href).catch(() => undefined);
+			if (
+				reg &&
+				(reg.scope === scope.href || reg.scope.startsWith(scope.href))
+			) {
+				matching.push(reg);
+			}
+		}
+		if (!matching.length) return false;
+		const results = await Promise.all(
+			matching.map((reg) => reg.unregister().catch(() => false)),
+		);
+		return results.some(Boolean);
+	}
 	/** the registration the host gave, when it did */
 	#registration?: ServiceWorkerRegistration;
 	constructor(init: ControllerInit) {
 		super();
 		this.#init = init;
 		this.renderMode = init.renderMode ?? DEFAULT_RENDER_MODE;
+		const directOnly =
+			init.serviceWorker === false ||
+			init.directOnly === true ||
+			init.serviceworker === false ||
+			init.serviceworker === null;
+		this.directOnly = directOnly;
 		this.useNativeBridge = Boolean(init.useNativeBridge);
 		const hostsInput = init.localHosts ?? init.hosts;
 		if (hostsInput instanceof UnifiedHostsTable) {
@@ -1949,12 +2005,15 @@ export class StompController extends EventTarget {
 		validateNames(init.names, Object.getOwnPropertyNames(globalThis));
 		if (init.userAgent !== undefined) userAgentIdentity(init.userAgent);
 		validateHooks(init.hooks);
-		if (!('serviceWorker' in navigator)) throw noServiceWorkers();
+		if (!directOnly && !('serviceWorker' in navigator))
+			throw noServiceWorkers();
 		// a step of a frame's history taken with location.replace is a
 		// history step all the same (history.ts)
-		tellSteps((url) => this.#call('historyStep', url));
-		// and a hard reload is the worker's to carry out past its caches
-		tellHardReloads((url) => this.#call('hardReload', url));
+		if (!directOnly) {
+			tellSteps((url) => this.#call('historyStep', url));
+			// and a hard reload is the worker's to carry out past its caches
+			tellHardReloads((url) => this.#call('hardReload', url));
+		}
 
 		const takeWorker = (given: ServiceWorker | ServiceWorkerRegistration) => {
 			// Playwright's serviceWorkers: "block" makes register() resolve
@@ -1986,14 +2045,16 @@ export class StompController extends EventTarget {
 		// register()'s promise, unawaited: what follows starts while the
 		// worker installs, and the first handshake waits for it (#hostReady)
 		const givenWorker = init.serviceworker;
-		const registered: Promise<void> | null =
-			typeof (givenWorker as { then?: unknown }).then === 'function'
+		const registered: Promise<void> | null = directOnly
+			? null
+			: typeof (givenWorker as { then?: unknown } | undefined)?.then ===
+				  'function'
 				? Promise.resolve(
 						givenWorker as PromiseLike<ServiceWorkerRegistration>,
 					).then(takeWorker)
 				: null;
 		registered?.catch(() => {});
-		if (!registered)
+		if (!directOnly && !registered)
 			takeWorker(givenWorker as ServiceWorker | ServiceWorkerRegistration);
 		const given = init.transport;
 		if (init.agent) {
@@ -2210,6 +2271,68 @@ export class StompController extends EventTarget {
 				: {}),
 		};
 
+		if (directOnly) {
+			// Zero-SW direct-transport fast path: start ONLY the off-main-thread
+			// TransportWorker (or provided ProxyTransport) without compiling
+			// core.wasm / blocker.wasm, warming rewriterLib.js, spawning
+			// RewriteWorkers, measuring sync freezes, opening SW channels, or
+			// starting keepalive timers.
+			if (!this.id) {
+				this.id = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+				this.config.directory = `${this.directory.pathname}${this.id}/`;
+			}
+			delete this.config.adblock;
+			this.#loaded = Promise.resolve({});
+			const transportReady: Promise<void> = !isTransportDescriptor(given)
+				? Promise.resolve()
+				: this.transportHost === 'worker'
+					? this.#startWorker(given)
+					: this.#importInPage(given);
+			this.#transportUp = transportReady.catch(() => {});
+			this.#hostReady = transportReady.then(() => {
+				if (this.transportHost === 'worker') this.config.workerTransport = true;
+				else delete this.config.workerTransport;
+			});
+			this.#ready = new Promise((resolve, reject) => {
+				this.#readyResolve = resolve;
+				this.#readyReject = reject;
+			});
+			this.#ready.catch(() => {});
+			this.#hostReady.then(
+				() => {
+					if (this.#closed) return;
+					this.isReady = true;
+					this.#readyResolve();
+					this.dispatchEvent(new Event('ready'));
+				},
+				(error) => {
+					console.error(error);
+					this.#readyReject(
+						error instanceof Error ? error : new Error(`${error}`),
+					);
+				},
+			);
+			window.addEventListener(
+				'pageshow',
+				(event) => {
+					if (!event.persisted) return;
+					if (this.#worker instanceof TransportWorker)
+						this.#worker.connectionLost();
+					else connectionLost(this.transport);
+				},
+				{ signal: this.#abort.signal },
+			);
+			window.addEventListener(
+				'pagehide',
+				(event) => {
+					if (event.persisted) return;
+					if (this.#worker instanceof TransportWorker) this.#worker.goodbye();
+				},
+				{ signal: this.#abort.signal },
+			);
+			return;
+		}
+
 		if (init.agent) this.#rewriteWorkers = init.agent.pool;
 		else if (rewriteWorkers > 0)
 			this.#rewriteWorkers = new RewriteWorkers(
@@ -2308,18 +2431,54 @@ export class StompController extends EventTarget {
 			if (!this.#worker) this.#startClock();
 			// a page of ours waits for the worker inside one of its tasks (the
 			// event names the address, which exists from here on)
-			window.addEventListener(`${SW_KICK}${this.config.directory}`, () =>
-				this.#standIn(),
+			window.addEventListener(
+				`${SW_KICK}${this.config.directory}`,
+				() => this.#standIn(),
+				{ signal: this.#abort.signal },
 			);
 		});
 
 		// the host's own input gives its proxied documents no activation of
-		// their own (./hostActivation.ts)
-		watchHostInput(helperNames(this.config).client, (now) => {
-			// (and the documents a Document-Isolation-Policy keeps out of
-			// reach, once one was shown)
-			if (this.#apart) void this.#apart.then((agent) => agent?.hostInput(now));
-		});
+		// their own (./hostActivation.ts); aborted on controller close/dispose
+		{
+			const clientName = helperNames(this.config).client;
+			let walked = -Infinity;
+			const tellHostInput = (event: Event) => {
+				if (!event.isTrusted) return;
+				const type = event.type;
+				if (
+					type === 'keydown' &&
+					/^(Escape|Shift|Control|Alt|Meta|AltGraph|CapsLock|Fn)$/.test(
+						(event as KeyboardEvent).key,
+					)
+				)
+					return;
+				if (
+					(type === 'pointerdown' &&
+						(event as PointerEvent).pointerType !== 'mouse') ||
+					(type === 'pointerup' &&
+						(event as PointerEvent).pointerType === 'mouse')
+				)
+					return;
+				const now = Date.now();
+				if (now - walked < 100) return;
+				walked = now;
+				markHostInput(window, clientName, now);
+				if (this.#apart)
+					void this.#apart.then((agent) => agent?.hostInput(now));
+			};
+			for (const type of [
+				'keydown',
+				'mousedown',
+				'pointerdown',
+				'pointerup',
+				'touchend',
+			])
+				window.addEventListener(type, tellHostInput, {
+					capture: true,
+					signal: this.#abort.signal,
+				});
+		}
 		// the site pool, where the browser keeps its slots apart: only a
 		// secure context's Origin-Agent-Cluster is heard
 		if (
@@ -2422,325 +2581,337 @@ export class StompController extends EventTarget {
 				poolOrigins(init.sitePool, location.origin),
 			);
 
-		window.addEventListener('message', (event) => {
-			// only our own frames: same origin as this page, or (the site
-			// pool) of a slot's origin
-			if (event.origin !== location.origin && !this.#sites?.has(event.origin))
-				return;
-			const found = frameOfSource(this.frames, event.source);
-			// Handle frameBridge before the `found` / `nested` guards so nested
-			// iframes (including cross-controller ad frames mounted inside another
-			// controller's slot) still reach their owning controller via directory.
-			if (
-				typeof event.data === 'object' &&
-				event.data !== null &&
-				FRAME_BRIDGE in event.data
-			) {
-				const envelope = (
-					event.data as Record<string, { directory?: unknown; data?: unknown }>
-				)[FRAME_BRIDGE];
+		window.addEventListener(
+			'message',
+			(event) => {
+				// only our own frames: same origin as this page, or (the site
+				// pool) of a slot's origin
+				if (event.origin !== location.origin && !this.#sites?.has(event.origin))
+					return;
+				const found = frameOfSource(this.frames, event.source);
+				// Handle frameBridge before the `found` / `nested` guards so nested
+				// iframes (including cross-controller ad frames mounted inside another
+				// controller's slot) still reach their owning controller via directory.
 				if (
-					envelope &&
-					typeof envelope === 'object' &&
-					envelope.directory === this.config.directory
+					typeof event.data === 'object' &&
+					event.data !== null &&
+					FRAME_BRIDGE in event.data
 				) {
-					const bridgeFrame = found?.frame ?? null;
-					init.onFrameMessage?.(envelope.data, bridgeFrame);
-					this.dispatchEvent(
-						new CustomEvent('framemessage', {
-							detail: { data: envelope.data, frame: bridgeFrame },
-						}),
-					);
-					bridgeFrame?.dispatchEvent(
-						new CustomEvent('framemessage', { detail: envelope.data }),
-					);
-				}
-				return;
-			}
-			if (!found) return;
-			const { frame, nested } = found;
-			// a document of the frame got a user activation: read it now
-			const activated = activatedReport(event.data);
-			if (activated !== null) {
-				const apart = this.#sites ? null : frame.apartPath();
-				if (this.#sites) frame.siteActivated(activated, nested);
-				else if (apart) this.apartActivated(apart, activated, nested);
-				else noteActivation(frame.historyWindow(), activated, nested);
-				return;
-			}
-			// the navigation the frame's document started was answered with
-			// no document (a 204, a download): its load is over
-			if (stayedReport(event.data)) {
-				if (!nested) frame.stayedAt(null);
-				return;
-			}
-			// a document in a frame of the page tells the real top which client
-			// it is (its requests are this frame's), when its history moved and
-			// that a hook of the host's threw in it, as the page does; nothing
-			// else is taken from it (where the frame is, and what it opens, is
-			// its page's to say)
-			if (nested) {
-				const client = clientReport(event.data);
-				const moved = frameMovedReport(event.data);
-				const id = client ?? moved?.client;
-				if (id) this.#clients.attribute(id, frame);
-				// (the frame's window says which frame it is: the extensions' frame ids)
-				if (client && event.source)
-					this.#tabFeed?.sameWindow(event.source, client);
-				// a frame in the page that navigated is a step of the frame's
-				// history (a tab's Back steps it first): the buttons follow
-				// (the site pool: once the agent of the frame's slot heard)
-				if (moved && this.#sites)
-					frame.siteNested(event.source as Window, moved.entry);
-				const apart = moved && !this.#sites && frame.apartPath();
-				if (apart) void frame.apartChanged(apart);
-				const changed =
-					moved && !this.#sites && !apart && frame.historyChanged();
-				if (changed) this.frameNavigated(changed, frame);
-				const thrown = client || moved ? null : hookErrorReport(event.data);
-				if (thrown) this.#reportHookError(thrown, frame);
-				return;
-			}
-			const navigate = navigateReport(event.data);
-			const load = tabLoadReport(event.data);
-			if (!navigate && load) {
-				this.#tabFeed?.loaded(frame, load);
-				return;
-			}
-			if (navigate) {
-				if (navigate.client) {
-					this.#clients.attribute(navigate.client, frame);
-					this.#extensionHub.place(navigate.client, this.tabIdOf(frame));
-				}
-				this.#tabFeed?.navigated(frame, navigate, load);
-				// (the controller's word, never the page's: navigateReport takes
-				// no such field from it)
-				if (navigate.client && this.#isolationWanted.has(navigate.client))
-					navigate.isolation = 'wanted';
-				// the site pool: reported once the agent of the document's slot
-				// took it (the frame's buttons are its history's)
-				if (this.#sites)
-					frame.siteReport(
-						event.origin,
-						navigate,
-						navigationTypeReport(event.data),
-						() => {
-							frame.report(navigate);
-							this.frameNavigated(navigate, frame);
-						},
-						historyRunReport(event.data),
-					);
-				else {
-					if (!nested) frame.reportedFrom(event.source as Window);
-					frame.report(navigate);
-					this.frameNavigated(navigate, frame);
-				}
-				return;
-			}
-			const url = openRequest(event.data);
-			if (url !== null) {
-				// (the next tab is this one's: its openerTabId)
-				if (init.onOpen) this.#tabFeed?.opening(frame, url);
-				init.onOpen?.(url, frame);
-				this.dispatchEvent(new CustomEvent('open', { detail: { url, frame } }));
-				return;
-			}
-			const hookError = hookErrorReport(event.data);
-			if (hookError) {
-				this.#reportHookError(hookError, frame);
-				return;
-			}
-			if (
-				typeof event.data === 'object' &&
-				event.data !== null &&
-				ADBLOCK_PORT in event.data &&
-				event.ports[0]
-			) {
-				const prev = this.#adblockPorts.get(frame);
-				prev?.close();
-				const port = event.ports[0];
-				this.#adblockPorts.set(frame, port);
-				const payload = (
-					event.data as Record<string, { url?: unknown } | null>
-				)[ADBLOCK_PORT];
-				const docUrl =
-					typeof payload?.url === 'string' ? payload.url : (frame.url ?? '');
-				const frameIdx = this.frames.indexOf(frame);
-				const frameId = frameIdx >= 0 ? `frame-${frameIdx}` : 'frame';
-				const pendingEnsureFrames = new Map<
-					string,
-					(el: HTMLIFrameElement | null) => void
-				>();
-				const clearEnsureFrames = () => {
-					for (const resolve of pendingEnsureFrames.values()) resolve(null);
-					pendingEnsureFrames.clear();
-				};
-				port.onmessage = (msgEvent) => {
-					const msg = msgEvent.data as {
-						type?: string;
-						hidden?: boolean;
-						slotId?: string;
-						key?: string;
-						ok?: boolean;
-						kind?: AdSlotKind;
-						width?: number;
-						height?: number;
-						source?: 'cosmetic' | 'shim';
-					} | null;
-					if (!msg) return;
-					if (msg.type === 'close') {
-						clearEnsureFrames();
-						port.onmessage = null;
-						port.close();
-						if (this.#adblockPorts.get(frame) === port)
-							this.#adblockPorts.delete(frame);
-						return;
-					}
-					if (msg.type === 'ensureFrameResult' && typeof msg.key === 'string') {
-						const finish = pendingEnsureFrames.get(msg.key);
-						if (finish && !msg.ok) {
-							pendingEnsureFrames.delete(msg.key);
-							finish(null);
-						}
-						return;
-					}
-					if (msg.type === 'visibility') {
-						const hidden = Boolean(msg.hidden);
-						this.dispatchEvent(
-							new CustomEvent('advisibility', { detail: { hidden, frame } }),
-						);
-						frame.dispatchEvent(
-							new CustomEvent('advisibility', { detail: { hidden } }),
-						);
-						return;
-					}
+					const envelope = (
+						event.data as Record<
+							string,
+							{ directory?: unknown; data?: unknown }
+						>
+					)[FRAME_BRIDGE];
 					if (
-						msg.type !== 'slot' ||
-						typeof msg.slotId !== 'string' ||
-						typeof msg.kind !== 'string' ||
-						typeof msg.width !== 'number' ||
-						typeof msg.height !== 'number'
-					)
-						return;
-					const slotId = msg.slotId;
-					const handle: AdSlotHandle = {
-						slotId,
-						frameId,
-						url: docUrl,
-						kind: msg.kind,
-						width: msg.width,
-						height: msg.height,
-						source: msg.source === 'shim' ? 'shim' : 'cosmetic',
-						mount: (slotUrl, options) => {
-							port.postMessage({
-								type: 'mount',
-								slotId,
-								url: slotUrl,
-								options,
-							});
-						},
-						ensureFrame: (options) =>
-							new Promise<HTMLIFrameElement | null>((resolve) => {
-								const bytes = new Uint8Array(16);
-								crypto.getRandomValues(bytes);
-								let hex = '';
-								for (let i = 0; i < bytes.length; i++) {
-									hex += bytes[i]!.toString(16).padStart(2, '0');
-								}
-								const key = `__adFrame_${hex}`;
-								let settled = false;
-								const cleanup = () => {
-									pendingEnsureFrames.delete(key);
-									clearTimeout(timer);
-									try {
-										delete (globalThis as Record<string, unknown>)[key];
-									} catch {
-										// ignore
-									}
-								};
-								const finish = (el: HTMLIFrameElement | null) => {
-									if (settled) return;
-									settled = true;
-									cleanup();
-									resolve(el);
-								};
-								const timer = setTimeout(() => finish(null), 5000);
-								pendingEnsureFrames.set(key, finish);
-								Reflect.defineProperty(globalThis, key, {
-									value: (el: HTMLIFrameElement) => finish(el),
-									configurable: true,
-									enumerable: false,
-								});
-								try {
-									port.postMessage({
-										type: 'ensureFrame',
-										slotId,
-										key,
-										options,
-									});
-								} catch {
-									finish(null);
-								}
+						envelope &&
+						typeof envelope === 'object' &&
+						envelope.directory === this.config.directory
+					) {
+						const bridgeFrame = found?.frame ?? null;
+						init.onFrameMessage?.(envelope.data, bridgeFrame);
+						this.dispatchEvent(
+							new CustomEvent('framemessage', {
+								detail: { data: envelope.data, frame: bridgeFrame },
 							}),
-						ensureShadowHost: (options) =>
-							new Promise<HTMLElement | null>((resolve) => {
-								const bytes = new Uint8Array(16);
-								crypto.getRandomValues(bytes);
-								let hex = '';
-								for (let i = 0; i < bytes.length; i++) {
-									hex += bytes[i]!.toString(16).padStart(2, '0');
-								}
-								const key = `__adShadow_${hex}`;
-								let settled = false;
-								const cleanup = () => {
-									pendingEnsureFrames.delete(key);
-									clearTimeout(timer);
-									try {
-										delete (globalThis as Record<string, unknown>)[key];
-									} catch {
-										// ignore
-									}
-								};
-								const finish = (el: HTMLElement | null) => {
-									if (settled) return;
-									settled = true;
-									cleanup();
-									resolve(el);
-								};
-								const timer = setTimeout(() => finish(null), 5000);
-								pendingEnsureFrames.set(
-									key,
-									finish as (el: HTMLIFrameElement | null) => void,
-								);
-								Reflect.defineProperty(globalThis, key, {
-									value: (el: HTMLElement) => finish(el),
-									configurable: true,
-									enumerable: false,
-								});
-								try {
-									port.postMessage({
-										type: 'ensureShadowHost',
-										slotId,
-										key,
-										options,
-									});
-								} catch {
-									finish(null);
-								}
-							}),
-						reveal: () => {
-							port.postMessage({ type: 'reveal', slotId });
-						},
-						collapse: () => {
-							port.postMessage({ type: 'collapse', slotId });
-						},
+						);
+						bridgeFrame?.dispatchEvent(
+							new CustomEvent('framemessage', { detail: envelope.data }),
+						);
+					}
+					return;
+				}
+				if (!found) return;
+				const { frame, nested } = found;
+				// a document of the frame got a user activation: read it now
+				const activated = activatedReport(event.data);
+				if (activated !== null) {
+					const apart = this.#sites ? null : frame.apartPath();
+					if (this.#sites) frame.siteActivated(activated, nested);
+					else if (apart) this.apartActivated(apart, activated, nested);
+					else noteActivation(frame.historyWindow(), activated, nested);
+					return;
+				}
+				// the navigation the frame's document started was answered with
+				// no document (a 204, a download): its load is over
+				if (stayedReport(event.data)) {
+					if (!nested) frame.stayedAt(null);
+					return;
+				}
+				// a document in a frame of the page tells the real top which client
+				// it is (its requests are this frame's), when its history moved and
+				// that a hook of the host's threw in it, as the page does; nothing
+				// else is taken from it (where the frame is, and what it opens, is
+				// its page's to say)
+				if (nested) {
+					const client = clientReport(event.data);
+					const moved = frameMovedReport(event.data);
+					const id = client ?? moved?.client;
+					if (id) this.#clients.attribute(id, frame);
+					// (the frame's window says which frame it is: the extensions' frame ids)
+					if (client && event.source)
+						this.#tabFeed?.sameWindow(event.source, client);
+					// a frame in the page that navigated is a step of the frame's
+					// history (a tab's Back steps it first): the buttons follow
+					// (the site pool: once the agent of the frame's slot heard)
+					if (moved && this.#sites)
+						frame.siteNested(event.source as Window, moved.entry);
+					const apart = moved && !this.#sites && frame.apartPath();
+					if (apart) void frame.apartChanged(apart);
+					const changed =
+						moved && !this.#sites && !apart && frame.historyChanged();
+					if (changed) this.frameNavigated(changed, frame);
+					const thrown = client || moved ? null : hookErrorReport(event.data);
+					if (thrown) this.#reportHookError(thrown, frame);
+					return;
+				}
+				const navigate = navigateReport(event.data);
+				const load = tabLoadReport(event.data);
+				if (!navigate && load) {
+					this.#tabFeed?.loaded(frame, load);
+					return;
+				}
+				if (navigate) {
+					if (navigate.client) {
+						this.#clients.attribute(navigate.client, frame);
+						this.#extensionHub.place(navigate.client, this.tabIdOf(frame));
+					}
+					this.#tabFeed?.navigated(frame, navigate, load);
+					// (the controller's word, never the page's: navigateReport takes
+					// no such field from it)
+					if (navigate.client && this.#isolationWanted.has(navigate.client))
+						navigate.isolation = 'wanted';
+					// the site pool: reported once the agent of the document's slot
+					// took it (the frame's buttons are its history's)
+					if (this.#sites)
+						frame.siteReport(
+							event.origin,
+							navigate,
+							navigationTypeReport(event.data),
+							() => {
+								frame.report(navigate);
+								this.frameNavigated(navigate, frame);
+							},
+							historyRunReport(event.data),
+						);
+					else {
+						if (!nested) frame.reportedFrom(event.source as Window);
+						frame.report(navigate);
+						this.frameNavigated(navigate, frame);
+					}
+					return;
+				}
+				const url = openRequest(event.data);
+				if (url !== null) {
+					// (the next tab is this one's: its openerTabId)
+					if (init.onOpen) this.#tabFeed?.opening(frame, url);
+					init.onOpen?.(url, frame);
+					this.dispatchEvent(
+						new CustomEvent('open', { detail: { url, frame } }),
+					);
+					return;
+				}
+				const hookError = hookErrorReport(event.data);
+				if (hookError) {
+					this.#reportHookError(hookError, frame);
+					return;
+				}
+				if (
+					typeof event.data === 'object' &&
+					event.data !== null &&
+					ADBLOCK_PORT in event.data &&
+					event.ports[0]
+				) {
+					const prev = this.#adblockPorts.get(frame);
+					prev?.close();
+					const port = event.ports[0];
+					this.#adblockPorts.set(frame, port);
+					const payload = (
+						event.data as Record<string, { url?: unknown } | null>
+					)[ADBLOCK_PORT];
+					const docUrl =
+						typeof payload?.url === 'string' ? payload.url : (frame.url ?? '');
+					const frameIdx = this.frames.indexOf(frame);
+					const frameId = frameIdx >= 0 ? `frame-${frameIdx}` : 'frame';
+					const pendingEnsureFrames = new Map<
+						string,
+						(el: HTMLIFrameElement | null) => void
+					>();
+					const clearEnsureFrames = () => {
+						for (const resolve of pendingEnsureFrames.values()) resolve(null);
+						pendingEnsureFrames.clear();
 					};
-					init.onAdSlot?.(handle, frame);
-					this.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
-					frame.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
-				};
-			}
-		});
+					port.onmessage = (msgEvent) => {
+						const msg = msgEvent.data as {
+							type?: string;
+							hidden?: boolean;
+							slotId?: string;
+							key?: string;
+							ok?: boolean;
+							kind?: AdSlotKind;
+							width?: number;
+							height?: number;
+							source?: 'cosmetic' | 'shim';
+						} | null;
+						if (!msg) return;
+						if (msg.type === 'close') {
+							clearEnsureFrames();
+							port.onmessage = null;
+							port.close();
+							if (this.#adblockPorts.get(frame) === port)
+								this.#adblockPorts.delete(frame);
+							return;
+						}
+						if (
+							msg.type === 'ensureFrameResult' &&
+							typeof msg.key === 'string'
+						) {
+							const finish = pendingEnsureFrames.get(msg.key);
+							if (finish && !msg.ok) {
+								pendingEnsureFrames.delete(msg.key);
+								finish(null);
+							}
+							return;
+						}
+						if (msg.type === 'visibility') {
+							const hidden = Boolean(msg.hidden);
+							this.dispatchEvent(
+								new CustomEvent('advisibility', { detail: { hidden, frame } }),
+							);
+							frame.dispatchEvent(
+								new CustomEvent('advisibility', { detail: { hidden } }),
+							);
+							return;
+						}
+						if (
+							msg.type !== 'slot' ||
+							typeof msg.slotId !== 'string' ||
+							typeof msg.kind !== 'string' ||
+							typeof msg.width !== 'number' ||
+							typeof msg.height !== 'number'
+						)
+							return;
+						const slotId = msg.slotId;
+						const handle: AdSlotHandle = {
+							slotId,
+							frameId,
+							url: docUrl,
+							kind: msg.kind,
+							width: msg.width,
+							height: msg.height,
+							source: msg.source === 'shim' ? 'shim' : 'cosmetic',
+							mount: (slotUrl, options) => {
+								port.postMessage({
+									type: 'mount',
+									slotId,
+									url: slotUrl,
+									options,
+								});
+							},
+							ensureFrame: (options) =>
+								new Promise<HTMLIFrameElement | null>((resolve) => {
+									const bytes = new Uint8Array(16);
+									crypto.getRandomValues(bytes);
+									let hex = '';
+									for (let i = 0; i < bytes.length; i++) {
+										hex += bytes[i]!.toString(16).padStart(2, '0');
+									}
+									const key = `__adFrame_${hex}`;
+									let settled = false;
+									const cleanup = () => {
+										pendingEnsureFrames.delete(key);
+										clearTimeout(timer);
+										try {
+											delete (globalThis as Record<string, unknown>)[key];
+										} catch {
+											// ignore
+										}
+									};
+									const finish = (el: HTMLIFrameElement | null) => {
+										if (settled) return;
+										settled = true;
+										cleanup();
+										resolve(el);
+									};
+									const timer = setTimeout(() => finish(null), 5000);
+									pendingEnsureFrames.set(key, finish);
+									Reflect.defineProperty(globalThis, key, {
+										value: (el: HTMLIFrameElement) => finish(el),
+										configurable: true,
+										enumerable: false,
+									});
+									try {
+										port.postMessage({
+											type: 'ensureFrame',
+											slotId,
+											key,
+											options,
+										});
+									} catch {
+										finish(null);
+									}
+								}),
+							ensureShadowHost: (options) =>
+								new Promise<HTMLElement | null>((resolve) => {
+									const bytes = new Uint8Array(16);
+									crypto.getRandomValues(bytes);
+									let hex = '';
+									for (let i = 0; i < bytes.length; i++) {
+										hex += bytes[i]!.toString(16).padStart(2, '0');
+									}
+									const key = `__adShadow_${hex}`;
+									let settled = false;
+									const cleanup = () => {
+										pendingEnsureFrames.delete(key);
+										clearTimeout(timer);
+										try {
+											delete (globalThis as Record<string, unknown>)[key];
+										} catch {
+											// ignore
+										}
+									};
+									const finish = (el: HTMLElement | null) => {
+										if (settled) return;
+										settled = true;
+										cleanup();
+										resolve(el);
+									};
+									const timer = setTimeout(() => finish(null), 5000);
+									pendingEnsureFrames.set(
+										key,
+										finish as (el: HTMLIFrameElement | null) => void,
+									);
+									Reflect.defineProperty(globalThis, key, {
+										value: (el: HTMLElement) => finish(el),
+										configurable: true,
+										enumerable: false,
+									});
+									try {
+										port.postMessage({
+											type: 'ensureShadowHost',
+											slotId,
+											key,
+											options,
+										});
+									} catch {
+										finish(null);
+									}
+								}),
+							reveal: () => {
+								port.postMessage({ type: 'reveal', slotId });
+							},
+							collapse: () => {
+								port.postMessage({ type: 'collapse', slotId });
+							},
+						};
+						init.onAdSlot?.(handle, frame);
+						this.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
+						frame.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
+					};
+				}
+			},
+			{ signal: this.#abort.signal },
+		);
 
 		this.#ready = new Promise((resolve, reject) => {
 			this.#readyResolve = resolve;
@@ -2775,80 +2946,93 @@ export class StompController extends EventTarget {
 		// and only a controller of ours is adopted; a foreign worker in
 		// control changes nothing about which worker we talk to (the
 		// controllerchange handler below applies the same test).
-		navigator.serviceWorker.addEventListener('message', async (event) => {
-			if (
-				typeof event.data !== 'object' ||
-				event.data === null ||
-				!(SW_REVIVE in event.data) ||
-				!this.lastHandshake
-			)
-				return;
-			const source = event.source;
-			if (!(source instanceof ServiceWorker) || !this.#ours(source)) return;
-			// The revive names the run of the worker it is from, and so did
-			// the worker that took our handshake (hello): the same one knows us
-			// already (its revive goes out to everyone a moment after it
-			// starts, our handshake may be what started it), any other is a
-			// worker that knows nobody. A handshake still on its way is given
-			// a moment to be taken first. Nothing is asked over the port: a
-			// stopped worker's port says nothing, and waiting out its silence
-			// was a second on top of the first thing a host did after two
-			// stops in a row
-			const revive = event.data[SW_REVIVE] as ReviveMessage | null;
-			const instance =
-				typeof revive?.instance === 'string' ? revive.instance : null;
-			if (instance !== null) {
-				if (this.#awaiting || this.#standby) await this.#taken(REVIVE_PING_MS);
-				if (this.#instance === instance) return;
-			} else if (
-				// a worker of a build that does not name itself: soon after a
-				// handshake its revive is usually from the worker that handshake
-				// started, which knows us already. Usually: a worker that stopped
-				// right after it (Chrome stops idle ones; a crash) took the
-				// registration with it, and its successor's revive is the only one
-				// there will be. So ask over the port instead of assuming: an
-				// answer means it knows us, silence or a dead port means shake
-				// hands again
-				Date.now() - this.lastHandshake <= REVIVE_GUARD_MS &&
-				(await this.#knownToWorker())
-			)
-				return;
-			const active = navigator.serviceWorker.controller;
-			this.serviceworker =
-				active && this.#ours(active)
-					? active
-					: (this.#registration?.active ?? source);
-			this.#handshake();
-		});
+		navigator.serviceWorker.addEventListener(
+			'message',
+			async (event) => {
+				if (
+					typeof event.data !== 'object' ||
+					event.data === null ||
+					!(SW_REVIVE in event.data) ||
+					!this.lastHandshake
+				)
+					return;
+				const source = event.source;
+				if (!(source instanceof ServiceWorker) || !this.#ours(source)) return;
+				// The revive names the run of the worker it is from, and so did
+				// the worker that took our handshake (hello): the same one knows us
+				// already (its revive goes out to everyone a moment after it
+				// starts, our handshake may be what started it), any other is a
+				// worker that knows nobody. A handshake still on its way is given
+				// a moment to be taken first. Nothing is asked over the port: a
+				// stopped worker's port says nothing, and waiting out its silence
+				// was a second on top of the first thing a host did after two
+				// stops in a row
+				const revive = event.data[SW_REVIVE] as ReviveMessage | null;
+				const instance =
+					typeof revive?.instance === 'string' ? revive.instance : null;
+				if (instance !== null) {
+					if (this.#awaiting || this.#standby)
+						await this.#taken(REVIVE_PING_MS);
+					if (this.#instance === instance) return;
+				} else if (
+					// a worker of a build that does not name itself: soon after a
+					// handshake its revive is usually from the worker that handshake
+					// started, which knows us already. Usually: a worker that stopped
+					// right after it (Chrome stops idle ones; a crash) took the
+					// registration with it, and its successor's revive is the only one
+					// there will be. So ask over the port instead of assuming: an
+					// answer means it knows us, silence or a dead port means shake
+					// hands again
+					Date.now() - this.lastHandshake <= REVIVE_GUARD_MS &&
+					(await this.#knownToWorker())
+				)
+					return;
+				const active = navigator.serviceWorker.controller;
+				this.serviceworker =
+					active && this.#ours(active)
+						? active
+						: (this.#registration?.active ?? source);
+				this.#handshake();
+			},
+			{ signal: this.#abort.signal },
+		);
 
 		// back from the back/forward cache: Chrome closed the page's
 		// WebSockets on the way in, the transport's wisp connection with them
 		// (RevivingTransport)
-		window.addEventListener('pageshow', (event) => {
-			if (!event.persisted) return;
-			if (this.#worker instanceof TransportWorker)
-				this.#worker.connectionLost();
-			else connectionLost(this.transport);
-		});
+		window.addEventListener(
+			'pageshow',
+			(event) => {
+				if (!event.persisted) return;
+				if (this.#worker instanceof TransportWorker)
+					this.#worker.connectionLost();
+				else connectionLost(this.transport);
+			},
+			{ signal: this.#abort.signal },
+		);
 
 		// the tab is going away for good (not into the back/forward cache):
 		// the worker forgets this controller now, so a link copied from it goes
 		// to a live controller at once rather than to a dead port
-		window.addEventListener('pagehide', (event) => {
-			if (event.persisted) return;
-			// what the transport worker serves ends with this page (a page
-			// that hosts the transport itself says so in serveTransport)
-			if (this.#worker instanceof TransportWorker) this.#worker.goodbye();
-			// without an address yet the worker never heard of this controller
-			if (!this.id) return;
-			try {
-				this.serviceworker.postMessage({
-					[CONTROLLER_CLOSE]: { directory: this.config.directory },
-				});
-			} catch (error) {
-				// a worker that is already gone has nothing to forget
-			}
-		});
+		window.addEventListener(
+			'pagehide',
+			(event) => {
+				if (event.persisted) return;
+				// what the transport worker serves ends with this page (a page
+				// that hosts the transport itself says so in serveTransport)
+				if (this.#worker instanceof TransportWorker) this.#worker.goodbye();
+				// without an address yet the worker never heard of this controller
+				if (!this.id) return;
+				try {
+					this.serviceworker.postMessage({
+						[CONTROLLER_CLOSE]: { directory: this.config.directory },
+					});
+				} catch (error) {
+					// a worker that is already gone has nothing to forget
+				}
+			},
+			{ signal: this.#abort.signal },
+		);
 
 		// a worker still installing (a registration just made) is spoken to
 		// once it is activated, or after REGISTER_WAIT_MS with whatever the
@@ -2882,15 +3066,19 @@ export class StompController extends EventTarget {
 		// failure is #hostReady's, which wait() reports)
 		if (registered) registered.then(speak, () => {});
 		else speak();
-		navigator.serviceWorker.addEventListener('controllerchange', () => {
-			const controller = navigator.serviceWorker.controller;
-			if (
-				controller &&
-				controller !== this.serviceworker &&
-				this.#ours(controller)
-			)
-				this.rebind(controller).catch(() => {});
-		});
+		navigator.serviceWorker.addEventListener(
+			'controllerchange',
+			() => {
+				const controller = navigator.serviceWorker.controller;
+				if (
+					controller &&
+					controller !== this.serviceworker &&
+					this.#ours(controller)
+				)
+					this.rebind(controller).catch(() => {});
+			},
+			{ signal: this.#abort.signal },
+		);
 	}
 	/** the handover listeners (onHandover) */
 	#handovers = new Set<() => void>();
@@ -2953,8 +3141,10 @@ export class StompController extends EventTarget {
 					() => {},
 				);
 			};
-			registration.addEventListener('updatefound', () =>
-				adopt(registration.installing),
+			registration.addEventListener(
+				'updatefound',
+				() => adopt(registration.installing),
+				{ signal: this.#abort.signal },
 			);
 			adopt(registration.installing || registration.waiting);
 		} catch (error) {
@@ -4498,6 +4688,7 @@ export class StompController extends EventTarget {
 	 * with every call (SW_WAKE): that starts it.
 	 */
 	#wake() {
+		if (this.directOnly || !this.serviceworker) return;
 		try {
 			this.serviceworker.postMessage({ [SW_WAKE]: true });
 		} catch (error) {
@@ -4526,6 +4717,7 @@ export class StompController extends EventTarget {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.isReady = false;
+		this.#abort.abort();
 		if (this.#clockTimer !== undefined) {
 			clearInterval(this.#clockTimer);
 			this.#clockTimer = undefined;
@@ -4541,6 +4733,11 @@ export class StompController extends EventTarget {
 		this.#port?.close();
 		this.#port = undefined;
 		if (this.#worker instanceof TransportWorker) {
+			try {
+				this.#worker.goodbye();
+			} catch {
+				// Ignore goodbye errors during close.
+			}
 			this.#worker.terminate();
 			this.#worker = undefined;
 		}
@@ -4564,10 +4761,35 @@ export class StompController extends EventTarget {
 			this.#shadowPool.dispose();
 			this.#shadowPool = null;
 		}
+		this.frames.length = 0;
+		this.#directCookies.clear();
 		releaseProfile();
 	}
+	/** Alias for `close()` to fully tear down all workers, frames, ports, and listeners. */
+	dispose(): void {
+		this.close();
+	}
+	/**
+	 * Close this controller and unregister the STomp Service Worker for its
+	 * scope so it consumes zero CPU/RAM.
+	 */
+	async unregisterServiceWorker(): Promise<boolean> {
+		const reg = this.#registration;
+		this.close();
+		let removed = false;
+		if (reg) {
+			try {
+				removed = await reg.unregister();
+			} catch {
+				// Ignore errors if already unregistered.
+			}
+			this.#registration = undefined;
+		}
+		const swept = await StompController.unregisterServiceWorker(this.directory);
+		return removed || swept;
+	}
 	#keepAlive = () => {
-		if (this.#closed) return;
+		if (this.#closed || this.directOnly) return;
 		if (this.lastHandshake) this.#wake();
 		this.#sites?.tick();
 	};
@@ -4575,6 +4797,11 @@ export class StompController extends EventTarget {
 		method: Method,
 		args: SWbound[Method][0],
 	): Promise<SWbound[Method][1]> {
+		if (this.directOnly) {
+			throw new Error(
+				`StompController: "${String(method)}" requires a service worker (disabled in direct-only mode)`,
+			);
+		}
 		for (let attempt = 0; ; attempt++) {
 			this.#wake();
 			await this.#ready;
@@ -4751,6 +4978,12 @@ export class StompController extends EventTarget {
 	 * controller booted with `adblock: false`) and swaps it in live.
 	 */
 	async setAdblock(adblock: boolean | AdblockOptions): Promise<AdblockApplied> {
+		if (this.directOnly) {
+			this.#adblock = null;
+			this.#adblockBase = null;
+			delete this.config.adblock;
+			return { applied: 'off' };
+		}
 		if (adblock === false) {
 			this.#adblock = null;
 			this.#adblockBase = null;
@@ -4830,6 +5063,7 @@ export class StompController extends EventTarget {
 	}
 	/** drop every entry of the service worker's HTTP cache */
 	async clearCache(): Promise<void> {
+		if (this.directOnly) return;
 		this.#sites?.apply('clearCache', undefined);
 		await this.#ready;
 		await this.#call('clearCache', undefined);
@@ -4848,6 +5082,9 @@ export class StompController extends EventTarget {
 	 * change of the jar means for the site pool's slots either way
 	 */
 	async cookieCommand(command: CookieCommand): Promise<CookieResult> {
+		if (this.directOnly) {
+			return this.#directCookieCommand(command);
+		}
 		await this.#ready;
 		const result = await this.#call('cookies', command);
 		// the site pool: the slots' documents keep what they read of the jar
@@ -4858,6 +5095,172 @@ export class StompController extends EventTarget {
 		if (command.op === 'clear')
 			await this.#sites?.apply('forgetDeviceIds', command.origin);
 		return result;
+	}
+	#directCookieCommand(command: CookieCommand): CookieResult {
+		const now = Date.now();
+		const hostMatches = (host: string, rec: CookieRecord): boolean => {
+			if (rec.hostOnly) return host === rec.domain;
+			return host === rec.domain || host.endsWith(`.${rec.domain}`);
+		};
+		const pathMatches = (reqPath: string, cookiePath: string): boolean => {
+			if (reqPath === cookiePath) return true;
+			const prefix = cookiePath.endsWith('/') ? cookiePath : `${cookiePath}/`;
+			return reqPath.startsWith(prefix);
+		};
+		if (command.op === 'clear') {
+			if (!command.origin) {
+				this.#directCookies.clear();
+				return undefined;
+			}
+			let host: string;
+			try {
+				host = new URL(command.origin).hostname.toLowerCase();
+			} catch {
+				return undefined;
+			}
+			for (const [key, rec] of this.#directCookies.entries()) {
+				if (hostMatches(host, rec)) this.#directCookies.delete(key);
+			}
+			return undefined;
+		}
+		if (command.op === 'set') {
+			let parsed: URL;
+			try {
+				parsed = new URL(command.url);
+			} catch {
+				return undefined;
+			}
+			const host = parsed.hostname.toLowerCase();
+			const defaultPath = (() => {
+				const p = parsed.pathname || '/';
+				const slash = p.lastIndexOf('/');
+				return slash > 0 ? p.slice(0, slash) : '/';
+			})();
+			const list = Array.isArray(command.setCookie)
+				? command.setCookie
+				: [command.setCookie];
+			for (const raw of list) {
+				if (typeof raw !== 'string' || !raw.trim()) continue;
+				const parts = raw.split(';');
+				const first = parts[0]?.trim() ?? '';
+				const eq = first.indexOf('=');
+				if (eq <= 0) continue;
+				const name = first.slice(0, eq).trim();
+				const value = first.slice(eq + 1).trim();
+				let domain = host;
+				let hostOnly = true;
+				let path = defaultPath;
+				let expires: string | null = null;
+				let secure = false;
+				let httpOnly = false;
+				let sameSite: 'lax' | 'strict' | 'none' = 'lax';
+				let expired = false;
+				for (let i = 1; i < parts.length; i++) {
+					const attr = parts[i]?.trim() ?? '';
+					if (!attr) continue;
+					const aEq = attr.indexOf('=');
+					const aKey = (aEq === -1 ? attr : attr.slice(0, aEq))
+						.trim()
+						.toLowerCase();
+					const aVal = aEq === -1 ? '' : attr.slice(aEq + 1).trim();
+					if (aKey === 'domain' && aVal) {
+						const d = aVal.replace(/^\./, '').toLowerCase();
+						if (host === d || host.endsWith(`.${d}`)) {
+							domain = d;
+							hostOnly = false;
+						}
+					} else if (aKey === 'path' && aVal.startsWith('/')) {
+						path = aVal;
+					} else if (aKey === 'max-age') {
+						const secs = Number(aVal);
+						if (Number.isFinite(secs)) {
+							if (secs <= 0) expired = true;
+							else expires = new Date(now + secs * 1000).toISOString();
+						}
+					} else if (aKey === 'expires' && aVal && !expired && !expires) {
+						const ms = Date.parse(aVal);
+						if (Number.isFinite(ms)) {
+							if (ms <= now) expired = true;
+							else expires = new Date(ms).toISOString();
+						}
+					} else if (aKey === 'secure') {
+						secure = true;
+					} else if (aKey === 'httponly') {
+						httpOnly = true;
+					} else if (aKey === 'samesite') {
+						const s = aVal.toLowerCase();
+						if (s === 'strict' || s === 'none' || s === 'lax') sameSite = s;
+					}
+				}
+				const key = `${domain}\0${path}\0${name}`;
+				if (expired) {
+					this.#directCookies.delete(key);
+				} else {
+					this.#directCookies.set(key, {
+						name,
+						value,
+						domain,
+						path,
+						expires,
+						secure,
+						httpOnly,
+						sameSite,
+						hostOnly,
+					});
+				}
+			}
+			return undefined;
+		}
+		if (command.op === 'get') {
+			let parsed: URL;
+			try {
+				parsed = new URL(command.url);
+			} catch {
+				return '';
+			}
+			const host = parsed.hostname.toLowerCase();
+			const reqPath = parsed.pathname || '/';
+			const isSecure = parsed.protocol === 'https:';
+			const pairs: string[] = [];
+			for (const [key, rec] of this.#directCookies.entries()) {
+				if (rec.expires !== null) {
+					const expMs = Date.parse(rec.expires);
+					if (Number.isFinite(expMs) && expMs <= now) {
+						this.#directCookies.delete(key);
+						continue;
+					}
+				}
+				if (rec.secure && !isSecure) continue;
+				if (!hostMatches(host, rec)) continue;
+				if (!pathMatches(reqPath, rec.path)) continue;
+				pairs.push(`${rec.name}=${rec.value}`);
+			}
+			return pairs.join('; ');
+		}
+		if (command.op === 'list') {
+			let filterHost = '';
+			if (command.origin) {
+				try {
+					filterHost = new URL(command.origin).hostname.toLowerCase();
+				} catch {
+					return [];
+				}
+			}
+			const out: CookieRecord[] = [];
+			for (const [key, rec] of this.#directCookies.entries()) {
+				if (rec.expires !== null) {
+					const expMs = Date.parse(rec.expires);
+					if (Number.isFinite(expMs) && expMs <= now) {
+						this.#directCookies.delete(key);
+						continue;
+					}
+				}
+				if (filterHost && !hostMatches(filterHost, rec)) continue;
+				out.push(rec);
+			}
+			return out;
+		}
+		return undefined;
 	}
 	/** @internal which of these service worker clients no longer exist (ClientFrames; the controller frame asks for its host) */
 	async goneClients(clients: string[]): Promise<string[]> {
@@ -5376,6 +5779,7 @@ export class StompController extends EventTarget {
 			}
 		}
 
+		const initialOrigin = currentUrl.origin;
 		for (let hop = 0; hop <= 10; hop++) {
 			const headers: RawHeaders = [];
 			let hasAccept = false;
@@ -5388,9 +5792,21 @@ export class StompController extends EventTarget {
 			let hasSecFetchSite = false;
 			let hasSecFetchMode = false;
 			let hasSecFetchDest = false;
-			if (hop === 0 && reqInit?.headers) {
+			if (reqInit?.headers) {
+				const isSameOriginHop =
+					hop === 0 || currentUrl.origin === initialOrigin;
 				for (const [k, v] of Object.entries(reqInit.headers)) {
 					const lower = k.toLowerCase();
+					if (hop > 0) {
+						if (lower === 'cookie') continue;
+						if (lower === 'content-type' && body === null) continue;
+						if (
+							!isSameOriginHop &&
+							(lower === 'authorization' || lower === 'proxy-authorization')
+						) {
+							continue;
+						}
+					}
 					if (lower === 'accept') hasAccept = true;
 					else if (lower === 'accept-language') hasAcceptLanguage = true;
 					else if (lower === 'user-agent') hasUserAgent = true;
@@ -5420,12 +5836,20 @@ export class StompController extends EventTarget {
 				headers.push(['accept', reqInit.acceptDefault]);
 			}
 			if (!hasAcceptLanguage) {
-				const lang =
+				const bcp47 = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+				const rawLangs =
 					typeof navigator !== 'undefined'
-						? (navigator.languages?.length
-								? navigator.languages.join(',')
-								: navigator.language) || 'en-US,en;q=0.9'
-						: 'en-US,en;q=0.9';
+						? navigator.languages?.length
+							? Array.from(navigator.languages)
+							: navigator.language
+								? [navigator.language]
+								: []
+						: [];
+				const validLangs = rawLangs
+					.map((l) => String(l).trim().replace(/_/g, '-'))
+					.filter((l) => bcp47.test(l));
+				const lang =
+					validLangs.length > 0 ? validLangs.join(',') : 'en-US,en;q=0.9';
 				headers.push(['accept-language', lang]);
 			}
 			const ua =
@@ -5458,9 +5882,9 @@ export class StompController extends EventTarget {
 			if (
 				!hasOrigin &&
 				refUrl &&
-				method !== 'GET' &&
-				method !== 'HEAD' &&
-				method !== 'OPTIONS'
+				((method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') ||
+					(reqInit?.fetchMode === 'cors' &&
+						refUrl.origin !== currentUrl.origin))
 			) {
 				headers.push(['origin', refUrl.origin]);
 			}
@@ -5543,9 +5967,22 @@ export class StompController extends EventTarget {
 				}
 				if (localResp) {
 					const rawLocalHeaders: RawHeaders = [];
+					const getSetCookie = (
+						localResp.headers as Headers & { getSetCookie?: () => string[] }
+					).getSetCookie;
+					const multiCookies =
+						typeof getSetCookie === 'function'
+							? getSetCookie.call(localResp.headers)
+							: null;
 					localResp.headers.forEach((v, k) => {
+						if (multiCookies && k.toLowerCase() === 'set-cookie') return;
 						rawLocalHeaders.push([k, v]);
 					});
+					if (multiCookies) {
+						for (const c of multiCookies) {
+							rawLocalHeaders.push(['set-cookie', c]);
+						}
+					}
 					const localBody = new Uint8Array(await localResp.arrayBuffer());
 					res = {
 						status: localResp.status,
@@ -5615,8 +6052,20 @@ export class StompController extends EventTarget {
 						}
 						const nativeRespHeaders: RawHeaders = [];
 						if (nativeRes.headers && typeof nativeRes.headers === 'object') {
-							for (const [k, v] of Object.entries(nativeRes.headers)) {
-								if (v !== undefined) nativeRespHeaders.push([k, String(v)]);
+							for (const [k, v] of Object.entries(
+								nativeRes.headers as Record<
+									string,
+									string | string[] | undefined
+								>,
+							)) {
+								if (v === undefined) continue;
+								if (Array.isArray(v)) {
+									for (const item of v) {
+										nativeRespHeaders.push([k, String(item)]);
+									}
+								} else {
+									nativeRespHeaders.push([k, String(v)]);
+								}
 							}
 						}
 						if (
@@ -5778,11 +6227,12 @@ export class StompController extends EventTarget {
 			transport?: ProxyTransport;
 			onRedirect?: (nextUrl: string) => void;
 		},
-	): Promise<{ text: string; finalUrl: string }> {
+	): Promise<{ text: string; finalUrl: string; status: number }> {
 		const res = await this.#shadowFetchRaw(targetUrl, reqInit);
 		return {
 			text: new TextDecoder().decode(res.body),
 			finalUrl: res.url,
+			status: res.status,
 		};
 	}
 	/**
@@ -5812,7 +6262,7 @@ export class StompController extends EventTarget {
 					: undefined,
 			});
 		}
-		if (this.isReady && !this.#codec) {
+		if (!this.directOnly && this.isReady && !this.#codec) {
 			void this.#warmCodec();
 		}
 
@@ -5889,7 +6339,7 @@ export class StompController extends EventTarget {
 		const fetchHtml =
 			options.fetchHtml ??
 			(async (targetUrl: string, reqInit?: ShadowNavigateInit) => {
-				if (this.isReady && !this.#codec) {
+				if (!this.directOnly && this.isReady && !this.#codec) {
 					await this.#warmCodec();
 				}
 				await pendingCookieWrite;
@@ -5963,6 +6413,12 @@ export class StompController extends EventTarget {
 					transport: activeFrameTransport(),
 					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
 				});
+				if (
+					(init?.kind === 'script' || init?.kind === 'stylesheet') &&
+					res.status >= 400
+				) {
+					throw new Error(`HTTP ${res.status} fetching ${resUrl}`);
+				}
 				return res.text;
 			});
 
@@ -6035,7 +6491,12 @@ export class StompController extends EventTarget {
 
 				void (async () => {
 					try {
+						const wsTransport = activeFrameTransport();
 						await this.#transportUp;
+						if (wsTransport !== this.transport && !wsTransport.ready) {
+							await wsTransport.init().catch(() => {});
+						}
+						await pendingCookieWrite;
 						if (closedEarly) return;
 
 						const parsedWs = new URL(wsUrl);
@@ -6047,18 +6508,24 @@ export class StompController extends EventTarget {
 						let hasOrigin = false;
 						let hasUserAgent = false;
 						let hasCookie = false;
+						let hasAcceptLanguage = false;
 						for (const [k, v] of requestHeaders) {
 							const lower = k.toLowerCase();
 							if (lower === 'origin') hasOrigin = true;
 							else if (lower === 'user-agent') hasUserAgent = true;
 							else if (lower === 'cookie') hasCookie = true;
+							else if (lower === 'accept-language') hasAcceptLanguage = true;
 							reqHeaders.push([k, v]);
 						}
 						if (!hasOrigin) {
 							let pageOrigin = '';
+							const activePageUrl =
+								shadowRef?.url && shadowRef.url !== 'about:blank'
+									? shadowRef.url
+									: currentPageUrl;
 							try {
-								if (currentPageUrl && currentPageUrl !== 'about:blank') {
-									pageOrigin = new URL(currentPageUrl).origin;
+								if (activePageUrl && activePageUrl !== 'about:blank') {
+									pageOrigin = new URL(activePageUrl).origin;
 								}
 							} catch {
 								// Fall back to target WebSocket origin below.
@@ -6074,6 +6541,24 @@ export class StompController extends EventTarget {
 						if (!hasUserAgent && this.config.userAgent) {
 							reqHeaders.push(['user-agent', this.config.userAgent]);
 						}
+						if (!hasAcceptLanguage) {
+							const bcp47 = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+							const rawLangs =
+								typeof navigator !== 'undefined'
+									? navigator.languages?.length
+										? Array.from(navigator.languages)
+										: navigator.language
+											? [navigator.language]
+											: []
+									: [];
+							const validLangs = rawLangs
+								.map((l) => String(l).trim().replace(/_/g, '-'))
+								.filter((l) => bcp47.test(l));
+							reqHeaders.push([
+								'accept-language',
+								validLangs.length > 0 ? validLangs.join(',') : 'en-US,en;q=0.9',
+							]);
+						}
 						if (!hasCookie && this.isReady) {
 							const cookieVal = await this.cookies
 								.get(httpUrl.href)
@@ -6087,19 +6572,24 @@ export class StompController extends EventTarget {
 						const forwardWsMessage = (
 							data: string | ArrayBuffer | Blob | Uint8Array,
 						): void => {
-							if (
-								data instanceof Uint8Array &&
-								data.byteOffset === 0 &&
-								data.byteLength === data.buffer.byteLength &&
-								data.buffer instanceof ArrayBuffer
-							) {
-								onmessage(data.buffer);
+							if (data instanceof Uint8Array) {
+								if (
+									data.byteOffset === 0 &&
+									data.byteLength === data.buffer.byteLength &&
+									data.buffer instanceof ArrayBuffer
+								) {
+									onmessage(data.buffer);
+									return;
+								}
+								const copy = new Uint8Array(data.byteLength);
+								copy.set(data);
+								onmessage(copy.buffer);
 								return;
 							}
 							onmessage(data);
 						};
 
-						const [sendFn, closeFn] = this.transport.connect(
+						const [sendFn, closeFn] = wsTransport.connect(
 							parsedWs,
 							protocols,
 							reqHeaders,

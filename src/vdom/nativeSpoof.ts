@@ -5,12 +5,14 @@ const NATIVE_FN_NAMES = new WeakMap<Function, string>();
 const HOOKED_FN_PROTOS = new WeakSet<object>();
 const MARKED_PROTOS = new WeakSet<object>();
 
-const STOP_PROTOTYPES = new Set<object>([
+const FUNDAMENTAL_PROTOTYPES = new Set<object>([
 	Object.prototype,
 	Function.prototype,
 	Array.prototype,
 	Error.prototype,
 ]);
+
+const STOP_PROTOTYPES = new Set<object>(FUNDAMENTAL_PROTOTYPES);
 
 for (const builtin of [
 	globalThis.EventTarget,
@@ -182,6 +184,9 @@ export function markNativePrototype(ctor: unknown, tagName: string): void {
 	if (!proto || (typeof proto !== 'object' && typeof proto !== 'function')) {
 		return;
 	}
+	if (FUNDAMENTAL_PROTOTYPES.has(proto)) {
+		return;
+	}
 	setNonEnumConfigurable(proto, Symbol.toStringTag, tagName);
 	markOwnMembersNative(proto, true);
 	MARKED_PROTOS.add(proto);
@@ -203,6 +208,9 @@ export function markNativePrototype(ctor: unknown, tagName: string): void {
  */
 export function markNativeObject(obj: unknown, tagName: string): void {
 	if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) {
+		return;
+	}
+	if (FUNDAMENTAL_PROTOTYPES.has(obj)) {
 		return;
 	}
 	setNonEnumConfigurable(obj, Symbol.toStringTag, tagName);

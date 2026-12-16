@@ -285,18 +285,34 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 	const userAgent =
 		override?.userAgent ?? (isBrowserNav ? nav?.userAgent : undefined);
 	if (typeof userAgent === 'string' && userAgent) out.userAgent = userAgent;
-	const language =
+	const bcp47 = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+	const rawLanguage =
 		override?.language ??
 		(isBrowserNav && typeof nav?.language === 'string'
 			? nav.language
 			: undefined);
-	if (typeof language === 'string' && language) out.language = language;
-	const languages =
+	const normalizedLang =
+		typeof rawLanguage === 'string'
+			? rawLanguage.trim().replace(/_/g, '-')
+			: '';
+	if (normalizedLang && bcp47.test(normalizedLang)) {
+		out.language = normalizedLang;
+	} else if (isBrowserNav) {
+		out.language = 'en-US';
+	}
+	const rawLanguages =
 		override?.languages ??
 		(isBrowserNav && Array.isArray(nav?.languages) && nav.languages.length > 0
 			? Array.from(nav.languages).map((l) => String(l))
 			: undefined);
-	if (languages && languages.length > 0) out.languages = languages;
+	const normalizedLangs = rawLanguages
+		?.map((l) => l.trim().replace(/_/g, '-'))
+		.filter((l) => bcp47.test(l));
+	if (normalizedLangs && normalizedLangs.length > 0) {
+		out.languages = normalizedLangs;
+	} else if (isBrowserNav) {
+		out.languages = ['en-US', 'en'];
+	}
 	const platform =
 		override?.platform ??
 		(isBrowserNav && typeof nav?.platform === 'string'
@@ -2242,10 +2258,20 @@ export class ShadowFrame {
 			payload.headers && typeof payload.headers === 'object'
 				? (payload.headers as Record<string, string>)
 				: undefined;
-		const body =
-			typeof payload.body === 'string' || payload.body instanceof Uint8Array
-				? payload.body
-				: undefined;
+		let body: string | Uint8Array | undefined;
+		if (
+			typeof payload.body === 'string' ||
+			payload.body instanceof Uint8Array
+		) {
+			body = payload.body;
+		} else if (payload.body instanceof ArrayBuffer) {
+			body = new Uint8Array(payload.body);
+		} else if (ArrayBuffer.isView(payload.body)) {
+			const view = payload.body as ArrayBufferView;
+			const copy = new Uint8Array(view.byteLength);
+			copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
+			body = copy;
+		}
 		void loader(parsedBinUrl.href, { method, headers, body }).then(
 			(result) => {
 				if (this.disposed) return;
@@ -2253,13 +2279,14 @@ export class ShadowFrame {
 					result.body instanceof Uint8Array
 						? result.body
 						: new Uint8Array(result.body ?? 0);
+				const statusCode = Number(result.status);
 				sendReply({
 					type: 'FETCH_BINARY_RESOURCE_RESULT',
 					kind: 'FETCH_BINARY_RESOURCE_RESULT',
 					requestId,
 					ok: true,
 					result: {
-						status: Number(result.status ?? 200),
+						status: Number.isFinite(statusCode) ? statusCode : 200,
 						statusText: String(result.statusText ?? 'OK'),
 						url: String(result.url || resUrl),
 						headers: result.headers ?? {},
@@ -2327,16 +2354,33 @@ export class ShadowFrame {
 					sendWsEvent({ type: 'message', wsId, data: rawData });
 					return;
 				}
-				if (rawData instanceof ArrayBuffer || rawData instanceof Uint8Array) {
+				if (rawData instanceof ArrayBuffer) {
 					sendWsEvent({ type: 'message', wsId, data: rawData });
+					return;
+				}
+				if (rawData instanceof Uint8Array) {
+					if (
+						rawData.byteOffset === 0 &&
+						rawData.byteLength === rawData.buffer.byteLength
+					) {
+						sendWsEvent({ type: 'message', wsId, data: rawData });
+					} else {
+						const copy = new Uint8Array(rawData.byteLength);
+						copy.set(rawData);
+						sendWsEvent({ type: 'message', wsId, data: copy });
+					}
 					return;
 				}
 				if (ArrayBuffer.isView(rawData)) {
 					const view = rawData as ArrayBufferView;
+					const copy = new Uint8Array(view.byteLength);
+					copy.set(
+						new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
+					);
 					sendWsEvent({
 						type: 'message',
 						wsId,
-						data: new Uint8Array(view.buffer, view.byteOffset, view.byteLength),
+						data: copy,
 					});
 					return;
 				}
@@ -2360,7 +2404,7 @@ export class ShadowFrame {
 					wsId,
 					code: numericCode,
 					reason: typeof reason === 'string' ? reason : '',
-					wasClean: numericCode === 1000,
+					wasClean: numericCode !== 1006 && numericCode !== 1005,
 				});
 			};
 			const onerror = (_error: string): void => {

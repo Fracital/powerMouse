@@ -237,23 +237,45 @@ const JUST_CALL = DIALING_WANTED && !DIAL_FALLBACK;
 // what the browser has for a dialed frame is its call page's URL alone:
 // the server's neutral scope for the mode and its call page's name
 // (STOMP_DIAL_DIRECTORY), unless the host named a call page itself
-const ENGINE_PARAM = new URLSearchParams(location.search).get('engine');
-const WORKER_MODE_KEY = 'pm:workerMode';
-function savedWorkerMode() {
+// what the page keeps of its own (settings, bookmarks, history): in Tor
+// mode this page's, read through to the normal mode's (pm/profile.js)
+let UI_STORAGE = PMProfile.storage;
+// Worker mode is stored in the same PMProfile.storage settings store as
+// theme, adblock, and transport (never leaked into the browser URL).
+const WORKER_MODE_KEY = 'stomp-demo:worker-mode';
+const LEGACY_WORKER_MODE_KEY = 'pm:workerMode';
+let WORKER_MODE = (() => {
+	const query = new URLSearchParams(location.search);
+	const legacyEngine = query.get('engine');
+	if (legacyEngine !== null) {
+		const clean = new URL(location.href);
+		clean.searchParams.delete('engine');
+		try {
+			history.replaceState(history.state, '', clean.href);
+		} catch {}
+		if (legacyEngine === 'shadow' || legacyEngine === 'iframe') {
+			const on = legacyEngine === 'shadow';
+			try {
+				UI_STORAGE.setItem(WORKER_MODE_KEY, on ? '1' : '0');
+				UI_STORAGE.removeItem(LEGACY_WORKER_MODE_KEY);
+			} catch {}
+			return on;
+		}
+	}
 	try {
-		const raw = localStorage.getItem(WORKER_MODE_KEY);
+		const raw = UI_STORAGE.getItem(WORKER_MODE_KEY);
 		if (raw === '1') return true;
 		if (raw === '0') return false;
+		const legacy = UI_STORAGE.getItem(LEGACY_WORKER_MODE_KEY);
+		if (legacy === '1' || legacy === '0') {
+			UI_STORAGE.setItem(WORKER_MODE_KEY, legacy);
+			UI_STORAGE.removeItem(LEGACY_WORKER_MODE_KEY);
+			return legacy === '1';
+		}
 	} catch {}
-	return null;
-}
-const isShadowEngine = () => {
-	if (ENGINE_PARAM === 'shadow') return true;
-	if (ENGINE_PARAM === 'iframe') return false;
-	const saved = savedWorkerMode();
-	if (saved !== null) return saved;
-	return CFG.renderMode === 'shadow' || controller?.renderMode === 'shadow';
-};
+	return CFG.renderMode === 'shadow';
+})();
+const isShadowEngine = () => WORKER_MODE;
 const DIAL = JUST_CALL && CFG.dial ? CFG.dial : null;
 if (DIAL && !ASSETS.callPage) ASSETS.callPage = DIAL.page;
 let ISOLATED =
@@ -276,9 +298,6 @@ let PROFILE = PMProfile.id;
 // does offline.html, whose routes reach no server at all (its worker runs
 // in the page) and whose file carries only the light inject bundles.
 let CODEC = TOR_REQUESTED && !OFFLINE ? 'siv' : 'xor';
-// what the page keeps of its own (settings, bookmarks, history): in Tor
-// mode this page's, read through to the normal mode's (pm/profile.js)
-let UI_STORAGE = PMProfile.storage;
 // The in-browser Tor client (docs/tor-over-wisp.md) is Tor mode: its
 // circuits are built in the transport worker and the Wisp server carries
 // only TCP to Tor relays, so neither it nor this server sees where a page
@@ -2075,7 +2094,25 @@ async function startController(name) {
 			...(PASSKEY_FLAGS.includes('test') && { testing: true }),
 		};
 	}
-	if (ISOLATED) {
+	const shadowMode = isShadowEngine();
+	if (shadowMode && !OFFLINE) {
+		setStatus(`Loading ${transportLabel(name)}…`);
+		controller = new StompController({
+			serviceWorker: false,
+			directOnly: true,
+			renderMode: 'shadow',
+			transport: transportFor(name),
+			directory: DIRECTORY,
+			...(PROFILE && { profile: PROFILE }),
+			assets: ASSETS,
+			codec: CODEC,
+			...(USER_AGENT && { userAgent: USER_AGENT }),
+			...(new URLSearchParams(location.search).get('carrierhost') === '0' && {
+				carrierHost: false,
+			}),
+			...controllerCallbacks,
+		});
+	} else if (ISOLATED) {
 		setStatus('Starting controller frame…');
 		controller = new StompRemoteController({
 			proxyOrigin: PROXY_ORIGIN,
@@ -2133,13 +2170,7 @@ async function startController(name) {
 			// dialing's call page and calls exist for this
 			// controller only (justCallStomp)
 			...(JUST_CALL && { dialing: true }),
-			...(isShadowEngine()
-				? { renderMode: 'shadow' }
-				: ENGINE_PARAM === 'iframe' || savedWorkerMode() === false
-					? { renderMode: 'iframe' }
-					: CFG.renderMode
-						? { renderMode: CFG.renderMode }
-						: {}),
+			renderMode: shadowMode ? 'shadow' : 'iframe',
 			// ?carrierhost=0: this visit's transport opens its own carrier
 			...(new URLSearchParams(location.search).get('carrierhost') === '0' && {
 				carrierHost: false,
@@ -2159,17 +2190,21 @@ async function startController(name) {
 		});
 	}
 	window.controller = controller; // handy from devtools
-	controller.extensions.onPrompt(askExtension);
+	if (!controller.directOnly) controller.extensions.onPrompt(askExtension);
 	watchCarrier(controller);
 
-	setStatus('Waiting for the service worker…');
+	setStatus(
+		controller.directOnly
+			? `Starting ${transportLabel(name)}…`
+			: 'Waiting for the service worker…',
+	);
 	await controller.wait();
 	flushWispAssets();
 	window.__pmAds?.onControllerReady?.(controller);
 }
 
 async function boot() {
-	if (!OFFLINE && !('serviceWorker' in navigator))
+	if (!OFFLINE && !isShadowEngine() && !('serviceWorker' in navigator))
 		throw new Error('This browser does not support service workers.');
 	if (TOR_REQUESTED && !TOR_CLIENT) throw new Error(TOR_UNAVAILABLE);
 
@@ -5129,51 +5164,235 @@ javascriptToggle?.addEventListener('change', () => {
 		setGlobalShield({ blockScripts: !javascriptToggle.checked });
 	}
 });
-function switchWorkerMode(enable) {
+let workerModeSwitching = false;
+async function switchWorkerMode(enable) {
+	const next = !!enable;
+	if (workerModeSwitching || torSwitching || next === WORKER_MODE) {
+		if (workerModeToggle) workerModeToggle.checked = WORKER_MODE;
+		return;
+	}
+	workerModeSwitching = true;
 	if (workerModeToggle) {
 		workerModeToggle.disabled = true;
-		workerModeToggle.checked = !!enable;
+		workerModeToggle.checked = next;
 	}
+	const prevMode = WORKER_MODE;
+	const wasBrowsing = !browser.classList.contains('hidden');
+	const savedTabs = tabs
+		.map((tab) => ({
+			url: tab.url || tab.pending || '',
+			active: tab === activeTab,
+		}))
+		.filter((entry) => entry.url);
 	try {
-		localStorage.setItem(WORKER_MODE_KEY, enable ? '1' : '0');
-	} catch {}
-	const fallbackTok =
-		!browser.classList.contains('hidden') && activeTab && !addressToken()
-			? entryToken(activeTab)
-			: '';
-	keepTabs();
-	closeSubmenu();
-	closePopovers();
-	for (const tab of [...tabs]) {
+		closeSubmenu();
+		closePopovers();
+		setStatus(
+			next ? 'Switching to Workers mode…' : 'Switching to Iframe mode…',
+		);
+
+		// Tear down all open tabs (Iframe Frames and ShadowFrames), detaching
+		// listeners, clearing iframe src, and removing DOM hosts.
+		for (const tab of [...tabs]) {
+			try {
+				window.__pmAds?.clearFrameSlots?.(tab.frame);
+			} catch {}
+			try {
+				tab.calling?.close?.();
+				tab.calling = null;
+			} catch {}
+			try {
+				tab.frame?.dispose?.();
+			} catch {}
+			try {
+				tab.frame?.destroy?.();
+			} catch {}
+			try {
+				tab.shadow?.dispose?.();
+			} catch {}
+			try {
+				if (tab.element?.tagName === 'IFRAME') {
+					tab.element.src = 'about:blank';
+				}
+			} catch {}
+			try {
+				tab.element?.removeEventListener?.('keydown', onBrowserKey, true);
+			} catch {}
+			try {
+				tab.frame?.element?.remove?.();
+			} catch {}
+			try {
+				tab.element?.remove?.();
+			} catch {}
+			try {
+				labelFor.get(tab)?.remove();
+				labelFor.delete(tab);
+			} catch {}
+			try {
+				requestLogs.delete(tab.frame);
+			} catch {}
+		}
+		tabs.length = 0;
+		activeTab = null;
+		closedTabs.length = 0;
+		blockedCounts.clear();
+		if (framesContainer) {
+			while (framesContainer.firstChild) {
+				framesContainer.firstChild.remove();
+			}
+		}
+		if (!next) {
+			for (const el of document.querySelectorAll('style[data-stomp-fonts]')) {
+				el.remove();
+			}
+		}
+		if (wasBrowsing && !savedTabs.length) showLanding();
+
+		// Dispose the previous controller completely (SW RPC, TransportWorker,
+		// RewriteWorkers, WorkerPool, ShadowFrames, timers, listeners).
+		const prevController = controller;
+		controller = null;
+		if (prevController) {
+			try {
+				if (typeof prevController.dispose === 'function') {
+					prevController.dispose();
+				} else {
+					prevController.close?.();
+				}
+			} catch {}
+			try {
+				prevController.element?.remove?.();
+			} catch {}
+		}
+
+		// Iframe -> Worker: unregister the STomp Service Worker for our scope so
+		// it is completely dismantled and consumes zero CPU/RAM.
+		if (next && !OFFLINE) {
+			try {
+				if (typeof StompController.unregisterServiceWorker === 'function') {
+					await StompController.unregisterServiceWorker(DIRECTORY);
+				} else if ('serviceWorker' in navigator) {
+					const scopeUrl = new URL(DIRECTORY, location.href).href;
+					const regs = await navigator.serviceWorker.getRegistrations();
+					await Promise.all(
+						regs
+							.filter(
+								(reg) =>
+									reg.scope === scopeUrl || reg.scope.startsWith(scopeUrl),
+							)
+							.map((reg) => reg.unregister().catch(() => false)),
+					);
+				}
+			} catch {}
+		}
+
+		// Persist in PMProfile.storage (UI_STORAGE), never in the browser URL.
+		WORKER_MODE = next;
 		try {
-			tab.frame?.dispose?.();
+			UI_STORAGE.setItem(WORKER_MODE_KEY, next ? '1' : '0');
+			UI_STORAGE.removeItem(LEGACY_WORKER_MODE_KEY);
 		} catch {}
+		if (new URLSearchParams(location.search).has('engine')) {
+			const clean = new URL(location.href);
+			clean.searchParams.delete('engine');
+			try {
+				history.replaceState(history.state, '', clean.href);
+			} catch {}
+		}
+
+		ISOLATED =
+			!JUST_CALL &&
+			REMOTE_ISOLATION &&
+			!(WORKER_MODE && !('proxyOrigin' in CFG));
+
+		if (!OFFLINE && !WORKER_MODE && !('serviceWorker' in navigator)) {
+			throw new Error('This browser does not support service workers.');
+		}
+
+		const name = preferredTransport();
+		rememberTransport(name);
 		try {
-			tab.frame?.element?.remove?.();
-		} catch {}
-		try {
-			tab.element?.remove?.();
-		} catch {}
+			await startController(name);
+		} catch (error) {
+			if (
+				!ISOLATED ||
+				error.name !== 'StorageBlockedError' ||
+				'proxyOrigin' in CFG
+			)
+				throw error;
+			badge('Isolation', error.message, 'orange');
+			controller?.element?.remove?.();
+			ISOLATED = false;
+			await startController(name);
+		}
+
+		const readyStatus = () =>
+			!controller.stale
+				? TOR_REQUESTED
+					? torReadyStatus()
+					: WORKER_MODE
+						? 'Ready'
+						: DIAL_FALLBACK
+							? `Ready (classic tabs: ${DIAL_FALLBACK})`
+							: 'Ready'
+				: controller.stale.newer === 'worker'
+					? 'Ready (STomp was updated: reload the page)'
+					: 'Ready (service worker updating)';
+		const showReady = () => {
+			const text = readyStatus();
+			setStatus(text, TOR_REQUESTED && !/^Ready/.test(text));
+		};
+		controller.addEventListener('stale', showReady);
+		controller.addEventListener('rebind', showReady);
+		torStatusShown = showReady;
+		showReady();
+		badge(
+			'Controller',
+			WORKER_MODE
+				? 'ready, workers mode (no SW)'
+				: `ready, codec ${controller.config.codec}`,
+			'green',
+		);
+		applyAdblockConfigOnBoot();
+		watchExtensions();
+
+		if (savedTabs.length) {
+			let shown = null;
+			let shownUrl = '';
+			for (const entry of savedTabs) {
+				const tab = createTab();
+				if (entry.active && !shown) {
+					shown = tab;
+					shownUrl = entry.url;
+				} else {
+					tab.url = entry.url;
+					tab.frame.go(entry.url).catch(() => {});
+				}
+			}
+			if (!shown) {
+				shown = tabs[0];
+				shownUrl = savedTabs[0].url;
+			}
+			activateTab(shown);
+			if (wasBrowsing) showBrowser();
+			void navigate(shownUrl, { tab: shown });
+		} else {
+			syncToolbar();
+		}
+	} catch (error) {
+		WORKER_MODE = prevMode;
+		if (workerModeToggle) workerModeToggle.checked = WORKER_MODE;
+		if (wasBrowsing && !tabs.length) showLanding();
+		badge('Error', error.message, 'red');
+		console.error(error);
+		setStatus(`Error: ${error.message}`, true);
+	} finally {
+		workerModeSwitching = false;
+		if (workerModeToggle) {
+			workerModeToggle.disabled = false;
+			workerModeToggle.checked = WORKER_MODE;
+		}
 	}
-	tabs.length = 0;
-	activeTab = null;
-	closedTabs.length = 0;
-	try {
-		controller?.close?.();
-	} catch {}
-	if (torSession.release) {
-		torSession.release();
-		torSession.release = null;
-		torSession.lock = null;
-	}
-	const nextUrl = new URL(location.href);
-	if (enable) nextUrl.searchParams.set('engine', 'shadow');
-	else nextUrl.searchParams.delete('engine');
-	if (fallbackTok) {
-		const rawSearch = nextUrl.search.slice(1);
-		nextUrl.search = rawSearch ? `${rawSearch}&${fallbackTok}` : fallbackTok;
-	}
-	location.replace(nextUrl.href);
 }
 if (workerModeToggle) {
 	workerModeToggle.checked = isShadowEngine();
@@ -7641,6 +7860,7 @@ async function applyAdblockLists(note = 'Filter lists updated', reload = true) {
 // reload here: the page the controller restores loads with the config already
 // in force
 function applyAdblockConfigOnBoot() {
+	if (controller?.directOnly) return;
 	if (adblockConfigCustomized())
 		applyAdblockLists('Filter lists restored', false);
 }
@@ -9935,7 +10155,8 @@ menuInstall?.addEventListener('click', async () => {
 });
 
 function registerAppWorker() {
-	if (!APP || !('BeforeInstallPromptEvent' in window)) return;
+	if (isShadowEngine() || !APP || !('BeforeInstallPromptEvent' in window))
+		return;
 	navigator.serviceWorker
 		?.register('/app-worker.js', { scope: '/', updateViaCache: 'none' })
 		.catch((error) => console.warn('App worker:', error.message));
@@ -10292,7 +10513,8 @@ let extPopupAnchor = null;
 /** the button the puzzle piece's list opened from (the puzzle, or the menu's) */
 let extPanelAnchor = extButton;
 
-const extApi = () => controller?.extensions ?? null;
+const extApi = () =>
+	controller?.directOnly ? null : (controller?.extensions ?? null);
 
 /** read the extensions and the active tab's buttons again, and redraw */
 async function syncExtensions() {

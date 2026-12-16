@@ -2759,7 +2759,9 @@ export function installWorkerBrowserParityApis(
 		if (cached) return cached;
 		const val = target[name];
 		if (typeof val === 'function') {
-			markNativePrototype(val, name);
+			if (name !== 'Object') {
+				markNativePrototype(val, name);
+			}
 			registry.set(name, val as AnyCtor);
 			return val as AnyCtor;
 		}

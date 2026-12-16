@@ -370,13 +370,11 @@ describe('ViewportHost font hoisting, CDN base URLs, SVG icons, and event/naviga
 		]);
 		host.flush();
 
-		// Font face is hoisted into hostDoc.head, never left in shadowRoot sheets.
+		// Font face is never left in shadowRoot sheets, and uncached font blobs are
+		// omitted from hostDoc.head until their blob: URL resolves (never emitting data:,).
 		const shadowCss = host.appliedStyleSheetTexts.join('\n');
 		assert.equal(shadowCss.includes('@font-face'), false);
-		assert.equal(env.head.children.length, 1);
-		const fontStyleEl = env.head.children[0];
-		assert.equal(fontStyleEl.getAttribute('data-stomp-fonts'), 'vp-font');
-		assert.ok(fontStyleEl.textContent.includes('@font-face'));
+		assert.equal(env.head.children.length, 0);
 
 		// Wait for async blob fetches and flush rescopeSheet.
 		await new Promise((r) => setTimeout(r, 15));
@@ -385,7 +383,12 @@ describe('ViewportHost font hoisting, CDN base URLs, SVG icons, and event/naviga
 		// Both relative URLs resolved against https://r.bing.com/rp/main.css, NOT https://www.bing.com/.
 		assert.ok(fetched.includes('https://r.bing.com/rp/icons.woff2'));
 		assert.ok(fetched.includes('https://r.bing.com/img/hero.jpg'));
+		assert.equal(env.head.children.length, 1);
+		const fontStyleEl = env.head.children[0];
+		assert.equal(fontStyleEl.getAttribute('data-stomp-fonts'), 'vp-font');
+		assert.ok(fontStyleEl.textContent.includes('@font-face'));
 		assert.ok(fontStyleEl.textContent.includes('blob:https://host.test/'));
+		assert.equal(fontStyleEl.textContent.includes('data:,'), false);
 		assert.ok(
 			host.appliedStyleSheetTexts
 				.join('\n')

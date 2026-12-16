@@ -707,7 +707,214 @@ const SINGLE_URL_ATTRS = new Set([
 ]);
 
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
+const VALID_DATA_FONT_RE =
+	/^data:(?:font\/[a-z0-9.+-]+|application\/(?:font-[a-z0-9.+-]+|x-font-[a-z0-9.+-]+|vnd\.ms-fontobject|octet-stream))(?:;[^,]*)?,(.+)$/i;
+const FONT_ASSET_URL_RE = /\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)/i;
 const IMPORTANT_SUFFIX_RE = /\s*!\s*important\s*$/i;
+
+function isValidFontFaceUrl(rawUrl: string): boolean {
+	const compact = stripAsciiControlAndSpace(rawUrl);
+	if (!compact) return false;
+	const lower = compact.toLowerCase();
+	if (
+		lower === 'data:,' ||
+		lower.startsWith('javascript:') ||
+		lower.startsWith('vbscript:') ||
+		lower.startsWith('about:')
+	) {
+		return false;
+	}
+	if (lower.startsWith('data:')) {
+		return VALID_DATA_FONT_RE.test(compact);
+	}
+	if (lower.startsWith('blob:')) {
+		const rest = lower.slice(5);
+		return (
+			rest.startsWith('https://') ||
+			rest.startsWith('http://') ||
+			rest.startsWith('null/')
+		);
+	}
+	return true;
+}
+
+function isFontFaceCandidateValid(candidate: string): boolean {
+	const len = candidate.length;
+	let i = 0;
+	let quote = 0;
+	while (i < len) {
+		const c = candidate.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (
+			(c | 32) === 117 &&
+			i + 3 < len &&
+			(candidate.charCodeAt(i + 1) | 32) === 114 &&
+			(candidate.charCodeAt(i + 2) | 32) === 108 &&
+			candidate.charCodeAt(i + 3) === 40
+		) {
+			const prev = i > 0 ? candidate.charCodeAt(i - 1) : 0;
+			const prevIsIdent =
+				(prev >= 65 && prev <= 90) ||
+				(prev >= 97 && prev <= 122) ||
+				(prev >= 48 && prev <= 57) ||
+				prev === 95 ||
+				prev === 45;
+			if (!prevIsIdent) {
+				let j = i + 4;
+				while (j < len && candidate.charCodeAt(j) <= 0x20) j++;
+				let urlValue: string;
+				const q = j < len ? candidate.charCodeAt(j) : 0;
+				if (q === 34 || q === 39) {
+					const start = j + 1;
+					j++;
+					while (j < len) {
+						const qc = candidate.charCodeAt(j);
+						if (qc === 92 && j + 1 < len) {
+							j += 2;
+							continue;
+						}
+						if (qc === q) break;
+						j++;
+					}
+					urlValue = candidate.slice(start, j);
+					while (j < len && candidate.charCodeAt(j) !== 41) j++;
+				} else {
+					const start = j;
+					let depth = 0;
+					while (j < len) {
+						const uc = candidate.charCodeAt(j);
+						if (uc === 40) depth++;
+						else if (uc === 41) {
+							if (depth === 0) break;
+							depth--;
+						}
+						j++;
+					}
+					urlValue = candidate.slice(start, j).trim();
+				}
+				if (!isValidFontFaceUrl(urlValue)) return false;
+				i = j + 1;
+				continue;
+			}
+		}
+		i++;
+	}
+	return true;
+}
+
+function sanitizeFontFaceSrcValue(rawValue: string): string | null {
+	const kept: string[] = [];
+	const len = rawValue.length;
+	let start = 0;
+	let quote = 0;
+	let parenDepth = 0;
+	for (let i = 0; i <= len; i++) {
+		const c = i < len ? rawValue.charCodeAt(i) : 44;
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i++;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			continue;
+		}
+		if (c === 40) {
+			parenDepth++;
+			continue;
+		}
+		if (c === 41 && parenDepth > 0) {
+			parenDepth--;
+			continue;
+		}
+		if (c === 44 && parenDepth === 0) {
+			const candidate = rawValue.slice(start, i).trim();
+			if (candidate && isFontFaceCandidateValid(candidate)) {
+				kept.push(candidate);
+			}
+			start = i + 1;
+		}
+	}
+	return kept.length > 0 ? kept.join(', ') : null;
+}
+
+export function filterHoistableFontFaces(fontFacesCss: string): string {
+	if (!fontFacesCss) return '';
+	const keptRules: string[] = [];
+	const len = fontFacesCss.length;
+	let pos = 0;
+	while (pos < len) {
+		const atIdx = fontFacesCss.indexOf('@font-face', pos);
+		if (atIdx < 0) break;
+		const openBrace = fontFacesCss.indexOf('{', atIdx + 10);
+		if (openBrace < 0) break;
+		let depth = 1;
+		let quote = 0;
+		let i = openBrace + 1;
+		while (i < len && depth > 0) {
+			const c = fontFacesCss.charCodeAt(i);
+			if (quote !== 0) {
+				if (c === 92 && i + 1 < len) {
+					i += 2;
+					continue;
+				}
+				if (c === quote) quote = 0;
+			} else if (c === 34 || c === 39) {
+				quote = c;
+			} else if (c === 123) {
+				depth++;
+			} else if (c === 125) {
+				depth--;
+			}
+			i++;
+		}
+		const body = fontFacesCss.slice(openBrace + 1, depth === 0 ? i - 1 : i);
+		pos = i;
+		const decls = parseDeclarations(body);
+		const keptDecls: string[] = [];
+		let hasValidSrc = false;
+		for (let di = 0; di < decls.length; di++) {
+			const d = decls[di];
+			if (d.property === 'src') {
+				const sanitized = sanitizeFontFaceSrcValue(d.value);
+				if (sanitized !== null) {
+					hasValidSrc = true;
+					keptDecls.push(
+						d.important
+							? `src: ${sanitized} !important;`
+							: `src: ${sanitized};`,
+					);
+				}
+			} else {
+				keptDecls.push(
+					d.important
+						? `${d.property}: ${d.value} !important;`
+						: `${d.property}: ${d.value};`,
+				);
+			}
+		}
+		if (hasValidSrc) {
+			keptRules.push(`@font-face { ${keptDecls.join(' ')} }`);
+		}
+	}
+	return keptRules.join('\n');
+}
 
 function stripAsciiControlAndSpace(input: string): string {
 	let firstBad = -1;
@@ -901,6 +1108,11 @@ export class ViewportHost {
 	private readonly dirtySheetIds = new Set<number>();
 	private readonly fallbackStyleNodes = new Map<number, HostDOMElementLike>();
 	private readonly resolvedBlobUrls = new Map<string, string>();
+	private readonly inflightBlobFetches = new Map<
+		string,
+		Promise<string | null>
+	>();
+	private readonly failedBlobUrls = new Set<string>();
 	private readonly attrResolveGen = new Map<string, number>();
 	private readonly nodeAttrKeys = new Map<number, Set<string>>();
 	private readonly dirtyLayoutNodeIds = new Set<number>();
@@ -1090,7 +1302,6 @@ export class ViewportHost {
 		// scrolling, and containment.
 		this.rootEl = this.hostDoc.createElement('div');
 		setElementClassName(this.rootEl, this.rootClass);
-		this.rootEl.style.setProperty('all', 'initial');
 		this.rootEl.style.setProperty('display', 'block');
 		this.rootEl.style.setProperty('position', 'relative');
 		this.rootEl.style.setProperty('width', '100%');
@@ -1330,6 +1541,8 @@ export class ViewportHost {
 
 	clearAssetBlobCache(): void {
 		this.resolvedBlobUrls.clear();
+		this.inflightBlobFetches.clear();
+		this.failedBlobUrls.clear();
 		this.attrResolveGen.clear();
 		this.nodeAttrKeys.clear();
 	}
@@ -1993,7 +2206,9 @@ export class ViewportHost {
 				if (this.loadAssetBlobUrl) {
 					const cached = this.resolvedBlobUrls.get(abs);
 					if (cached) return cached;
-					pendingUrls?.add(abs);
+					if (!this.failedBlobUrls.has(abs)) {
+						pendingUrls?.add(abs);
+					}
 					return 'data:,';
 				}
 				if (this.resolveUrl) {
@@ -2017,10 +2232,26 @@ export class ViewportHost {
 					changed = true;
 					return;
 				}
-				const blobUrl = await this.loadAssetBlobUrl!(absUrl).catch(() => null);
-				if (blobUrl && !this.disposed) {
+				if (this.failedBlobUrls.has(absUrl)) return;
+				let inflight = this.inflightBlobFetches.get(absUrl);
+				if (!inflight) {
+					inflight = this.loadAssetBlobUrl!(absUrl)
+						.catch(() => null)
+						.finally(() => {
+							this.inflightBlobFetches.delete(absUrl);
+						});
+					this.inflightBlobFetches.set(absUrl, inflight);
+				}
+				const blobUrl = await inflight;
+				if (this.disposed) return;
+				if (blobUrl) {
 					this.setResolvedBlobUrl(absUrl, blobUrl);
 					changed = true;
+				} else {
+					if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
+						this.failedBlobUrls.clear();
+					}
+					this.failedBlobUrls.add(absUrl);
 				}
 			}),
 		);
@@ -2039,8 +2270,11 @@ export class ViewportHost {
 			resolveUrl: this.makeCssUrlResolver(pending, sheetBaseUrl),
 		});
 		this.sheets.set(sheetId, scoped.css);
-		if (scoped.fontFacesCss) {
-			this.sheetFontFaces.set(sheetId, scoped.fontFacesCss);
+		const hoistableFonts = scoped.fontFacesCss
+			? filterHoistableFontFaces(scoped.fontFacesCss)
+			: '';
+		if (hoistableFonts) {
+			this.sheetFontFaces.set(sheetId, hoistableFonts);
 		} else {
 			this.sheetFontFaces.delete(sheetId);
 		}
@@ -2769,19 +3003,56 @@ export class ViewportHost {
 					resolveUrl: resolver,
 				});
 				this.sheets.set(cmd.sheetId, scoped.css);
-				if (scoped.fontFacesCss) {
-					this.sheetFontFaces.set(cmd.sheetId, scoped.fontFacesCss);
+				const hoistableFonts = scoped.fontFacesCss
+					? filterHoistableFontFaces(scoped.fontFacesCss)
+					: '';
+				if (hoistableFonts) {
+					this.sheetFontFaces.set(cmd.sheetId, hoistableFonts);
 				} else {
 					this.sheetFontFaces.delete(cmd.sheetId);
 				}
 				this.dirtySheetIds.add(cmd.sheetId);
 				this.sheetsDirty = true;
 				if (pendingUrls && pendingUrls.size > 0) {
-					void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
-						if (changed && !this.disposed && this.rawSheets.has(cmd.sheetId)) {
-							this.rescopeSheet(cmd.sheetId, 1);
+					const fontPending = new Set<string>();
+					const otherPending = new Set<string>();
+					for (const url of pendingUrls) {
+						if (FONT_ASSET_URL_RE.test(url)) {
+							fontPending.add(url);
+						} else {
+							otherPending.add(url);
 						}
-					});
+					}
+					if (fontPending.size > 0 && otherPending.size > 0) {
+						void this.fetchCssAssetBlobs(fontPending).then((changed) => {
+							if (
+								changed &&
+								!this.disposed &&
+								this.rawSheets.has(cmd.sheetId)
+							) {
+								this.rescopeSheet(cmd.sheetId, 0);
+							}
+						});
+						void this.fetchCssAssetBlobs(otherPending).then((changed) => {
+							if (
+								changed &&
+								!this.disposed &&
+								this.rawSheets.has(cmd.sheetId)
+							) {
+								this.rescopeSheet(cmd.sheetId, 1);
+							}
+						});
+					} else {
+						void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
+							if (
+								changed &&
+								!this.disposed &&
+								this.rawSheets.has(cmd.sheetId)
+							) {
+								this.rescopeSheet(cmd.sheetId, 1);
+							}
+						});
+					}
 				}
 				return;
 			}
@@ -5301,6 +5572,8 @@ export class ViewportHost {
 		this.sharedKeyframes.clear();
 		this.sharedFonts.clear();
 		this.resolvedBlobUrls.clear();
+		this.inflightBlobFetches.clear();
+		this.failedBlobUrls.clear();
 		this.attrResolveGen.clear();
 		this.nodeAttrKeys.clear();
 		this.constructedSheets.clear();

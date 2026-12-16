@@ -2990,7 +2990,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 	}
 
-	get elements(): VirtualElement[] {
+	private _collectFormElements(): VirtualElement[] {
 		if (this.localName !== 'form') return [];
 		const out: VirtualElement[] = [];
 		const stack: VirtualNode[] = [];
@@ -3005,7 +3005,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		while (stack.length > 0) {
 			const node = stack.pop()!;
 			if (node instanceof VirtualElement) {
-				if (FORM_CONTROL_TAGS.has(node.localName) && node.form === this) {
+				if (
+					FORM_CONTROL_TAGS.has(node.localName) &&
+					!(
+						node.localName === 'input' &&
+						(node.getAttribute('type') ?? 'text').toLowerCase() === 'image'
+					) &&
+					node.form === this
+				) {
 					out.push(node);
 				}
 				for (let i = node.childNodes.length - 1; i >= 0; i--) {
@@ -3014,6 +3021,23 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 		}
 		return out;
+	}
+
+	get elements(): VirtualHTMLFormControlsCollection {
+		return new VirtualHTMLFormControlsCollection(() =>
+			this._collectFormElements(),
+		);
+	}
+
+	requestSubmit(submitter?: VirtualElement | null): void {
+		if (this.localName !== 'form') return;
+		const ev = new VirtualEvent('submit', {
+			bubbles: true,
+			cancelable: true,
+		});
+		(ev as unknown as { submitter: VirtualElement | null }).submitter =
+			submitter ?? null;
+		this.dispatchEvent(ev);
 	}
 
 	get form(): VirtualElement | null {
@@ -5316,6 +5340,195 @@ function parseHTMLInto(
 		target.appendChild(el);
 		if (!selfClosing && !VOID_ELEMENTS.has(tagName)) {
 			stack.push(el);
+		}
+	}
+}
+
+function parseCollectionIndex(prop: string | symbol): number {
+	if (typeof prop !== 'string' || prop.length === 0) return -1;
+	const n = Number(prop);
+	if (!Number.isInteger(n) || n < 0 || String(n) !== prop) return -1;
+	return n;
+}
+
+export class VirtualRadioNodeList implements Iterable<VirtualElement> {
+	private readonly _getItems: () => readonly VirtualElement[];
+	[index: number]: VirtualElement;
+
+	constructor(
+		source: readonly VirtualElement[] | (() => readonly VirtualElement[]),
+	) {
+		this._getItems =
+			typeof source === 'function' ? source : () => source.slice();
+
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				const idx = parseCollectionIndex(prop);
+				if (idx >= 0) {
+					const items = target._getItems();
+					return idx < items.length ? items[idx] : undefined;
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				const idx = parseCollectionIndex(prop);
+				if (idx >= 0) {
+					return idx < target._getItems().length;
+				}
+				return Reflect.has(target, prop);
+			},
+		});
+	}
+
+	get length(): number {
+		return this._getItems().length;
+	}
+
+	item(index: number): VirtualElement | null {
+		const idx = Math.trunc(Number(index));
+		if (!Number.isFinite(idx) || idx < 0) return null;
+		const items = this._getItems();
+		return idx < items.length ? items[idx] : null;
+	}
+
+	get value(): string {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			const el = items[i];
+			if (
+				el.localName === 'input' &&
+				(el.getAttribute('type') ?? 'text').toLowerCase() === 'radio' &&
+				el.checked
+			) {
+				return el.getAttribute('value') ?? 'on';
+			}
+		}
+		return '';
+	}
+
+	set value(val: string) {
+		const targetVal = String(val);
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			const el = items[i];
+			if (
+				el.localName === 'input' &&
+				(el.getAttribute('type') ?? 'text').toLowerCase() === 'radio'
+			) {
+				const elVal = el.getAttribute('value') ?? 'on';
+				el.checked = elVal === targetVal;
+			}
+		}
+	}
+
+	forEach(
+		callback: (
+			value: VirtualElement,
+			key: number,
+			parent: VirtualRadioNodeList,
+		) => void,
+		thisArg?: unknown,
+	): void {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			callback.call(thisArg, items[i], i, this);
+		}
+	}
+
+	*entries(): IterableIterator<[number, VirtualElement]> {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			yield [i, items[i]];
+		}
+	}
+
+	*keys(): IterableIterator<number> {
+		const len = this._getItems().length;
+		for (let i = 0; i < len; i++) {
+			yield i;
+		}
+	}
+
+	*values(): IterableIterator<VirtualElement> {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			yield items[i];
+		}
+	}
+
+	*[Symbol.iterator](): IterableIterator<VirtualElement> {
+		yield* this.values();
+	}
+}
+
+export class VirtualHTMLFormControlsCollection implements Iterable<VirtualElement> {
+	private readonly _getItems: () => readonly VirtualElement[];
+	[index: number]: VirtualElement;
+	[name: string]: unknown;
+
+	constructor(
+		source: readonly VirtualElement[] | (() => readonly VirtualElement[]),
+	) {
+		this._getItems =
+			typeof source === 'function' ? source : () => source.slice();
+
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				const idx = parseCollectionIndex(prop);
+				if (idx >= 0) {
+					const items = target._getItems();
+					return idx < items.length ? items[idx] : undefined;
+				}
+				if (typeof prop === 'string' && !(prop in target)) {
+					const named = target.namedItem(prop);
+					if (named !== null) return named;
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+			has(target, prop) {
+				const idx = parseCollectionIndex(prop);
+				if (idx >= 0) {
+					return idx < target._getItems().length;
+				}
+				if (typeof prop === 'string' && !(prop in target)) {
+					return target.namedItem(prop) !== null;
+				}
+				return Reflect.has(target, prop);
+			},
+		});
+	}
+
+	get length(): number {
+		return this._getItems().length;
+	}
+
+	item(index: number): VirtualElement | null {
+		const idx = Math.trunc(Number(index));
+		if (!Number.isFinite(idx) || idx < 0) return null;
+		const items = this._getItems();
+		return idx < items.length ? items[idx] : null;
+	}
+
+	namedItem(name: string): VirtualElement | VirtualRadioNodeList | null {
+		const key = String(name ?? '');
+		if (!key) return null;
+		const items = this._getItems();
+		const matches: VirtualElement[] = [];
+		for (let i = 0; i < items.length; i++) {
+			const el = items[i];
+			if (el.getAttribute('id') === key || el.getAttribute('name') === key) {
+				matches.push(el);
+			}
+		}
+		if (matches.length === 0) return null;
+		if (matches.length === 1) return matches[0];
+		return new VirtualRadioNodeList(matches);
+	}
+
+	*[Symbol.iterator](): IterableIterator<VirtualElement> {
+		const items = this._getItems();
+		for (let i = 0; i < items.length; i++) {
+			yield items[i];
 		}
 	}
 }

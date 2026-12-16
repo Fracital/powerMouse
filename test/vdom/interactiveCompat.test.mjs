@@ -216,11 +216,11 @@ test('PowerMouse UI: hover-expanding submenus, diagonal-path grace, CSS highligh
 	assert.match(proxyBlockMatch[0], /class="proxyMenuControl"/);
 
 	// Deliverable 1 & 2 JS wiring checks.
-	assert.match(mainJs, /const WORKER_MODE_KEY = 'pm:workerMode'/);
-	assert.match(mainJs, /localStorage\.getItem\(WORKER_MODE_KEY\)/);
-	assert.match(mainJs, /localStorage\.setItem\(WORKER_MODE_KEY/);
+	assert.match(mainJs, /const WORKER_MODE_KEY = 'stomp-demo:worker-mode'/);
+	assert.match(mainJs, /UI_STORAGE\.getItem\(WORKER_MODE_KEY\)/);
+	assert.match(mainJs, /UI_STORAGE\.setItem\(WORKER_MODE_KEY/);
 	assert.match(mainJs, /workerModeToggle\.checked = isShadowEngine\(\)/);
-	assert.match(mainJs, /location\.replace\(nextUrl\.href\)/);
+	assert.match(mainJs, /switchWorkerMode\(workerModeToggle\.checked\)/);
 	assert.match(mainJs, /SUBMENU_CLOSE_DELAY_MS = 220/);
 	assert.match(mainJs, /event\.pointerType === 'touch'/);
 	assert.match(mainJs, /attachOpener\(openerFrame, popupId/);

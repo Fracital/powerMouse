@@ -375,13 +375,20 @@ function pushDeclaration(
 	while (vStart < vEnd && isCssSpaceCode(raw.charCodeAt(vStart))) vStart++;
 	while (vEnd > vStart && isCssSpaceCode(raw.charCodeAt(vEnd - 1))) vEnd--;
 
-	if (pEnd <= pStart || vEnd <= vStart) return;
+	if (pEnd <= pStart) return;
 
 	const propRaw = raw.slice(pStart, pEnd);
-	const property =
-		propRaw.charCodeAt(0) === 45 && propRaw.charCodeAt(1) === 45
-			? propRaw
-			: propRaw.toLowerCase();
+	const isCustomProp =
+		propRaw.charCodeAt(0) === 45 && propRaw.charCodeAt(1) === 45;
+	if (vEnd <= vStart) {
+		// Preserve whitespace-only custom properties (e.g. LightningCSS
+		// `--lightningcss-light: ;` / Tailwind `--tw-empty: ;` toggles).
+		if (!isCustomProp) return;
+		out.push({ property: propRaw, value: ' ', important: false });
+		return;
+	}
+
+	const property = isCustomProp ? propRaw : propRaw.toLowerCase();
 
 	let important = false;
 	if (
@@ -407,7 +414,9 @@ function pushDeclaration(
 		}
 	}
 
-	out.push({ property, value: raw.slice(vStart, vEnd), important });
+	const finalValue =
+		vEnd <= vStart && isCustomProp ? ' ' : raw.slice(vStart, vEnd);
+	out.push({ property, value: finalValue, important });
 }
 
 function parseDeclarationsRange(
@@ -1759,8 +1768,8 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const htmlClass = options.htmlClass ?? 'stomp-html';
 	const bodyClass = options.bodyClass ?? 'stomp-body';
 	return [
-		':host { display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; }',
-		`.${rootClass} { all: initial; display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
+		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; }',
+		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		`.${htmlClass} { display: block; width: 100%; height: 100%; min-height: 100%; }`,
 		`.${bodyClass} { display: block; width: 100%; min-height: 100%; }`,
 	].join('\n');

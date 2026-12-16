@@ -7,6 +7,7 @@ import type { VirtualCookieJar } from '../realm/environment';
 import {
 	createVirtualMessageChannel,
 	SharedWorkerRegistry,
+	VirtualCache,
 	VirtualCacheStorage,
 	VirtualCookieStore,
 	VirtualIDBFactory,
@@ -262,11 +263,30 @@ export function installWorkerPlatformApis(
 		target,
 		'caches',
 		() => {
+			markNativePrototype(VirtualCache, 'Cache');
 			markNativePrototype(VirtualCacheStorage, 'CacheStorage');
 			return new VirtualCacheStorage(origin, {
 				registry: options.cacheRegistry,
 				fetch: options.fetchFn,
 			});
+		},
+		installed,
+	);
+	defineLazyProperty(
+		target,
+		'Cache',
+		() => {
+			markNativePrototype(VirtualCache, 'Cache');
+			return VirtualCache;
+		},
+		installed,
+	);
+	defineLazyProperty(
+		target,
+		'CacheStorage',
+		() => {
+			markNativePrototype(VirtualCacheStorage, 'CacheStorage');
+			return VirtualCacheStorage;
 		},
 		installed,
 	);

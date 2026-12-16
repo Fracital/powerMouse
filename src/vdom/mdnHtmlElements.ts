@@ -11,9 +11,13 @@ import {
 	VirtualDocumentFragment,
 	VirtualElement,
 	VirtualEvent,
+	VirtualHTMLFormControlsCollection,
 	VirtualNode,
+	VirtualRadioNodeList,
 	VirtualShadowRoot,
 } from './VirtualDOM';
+
+export { VirtualHTMLFormControlsCollection, VirtualRadioNodeList };
 
 const docNodeIdCounters = new WeakMap<VirtualDocument, number>();
 const docActiveElements = new WeakMap<VirtualDocument, VirtualElement | null>();
@@ -2292,7 +2296,7 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		return this._relList;
 	}
 
-	get elements(): VirtualElement[] {
+	private _collectFormControls(): VirtualElement[] {
 		const root = getTreeRoot(this);
 		const result: VirtualElement[] = [];
 		for (const el of walkElements(root)) {
@@ -2308,6 +2312,12 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 			}
 		}
 		return result;
+	}
+
+	override get elements(): VirtualHTMLFormControlsCollection {
+		return new VirtualHTMLFormControlsCollection(() =>
+			this._collectFormControls(),
+		);
 	}
 
 	get length(): number {
@@ -2363,14 +2373,12 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		});
 
 		if (this.dispatchEvent(ev)) {
-			this._submitCount = (this._submitCount ?? 0) + 1;
 			const doc = this._ownerDocument ?? this.ownerDocument;
-			if (doc) {
-				const hook = docFormSubmitHooks.get(doc);
-				if (hook) {
-					hook(this, submitter ?? null);
-					return;
-				}
+			const hook = doc ? docFormSubmitHooks.get(doc) : undefined;
+			if (hook) {
+				this._submitCount = (this._submitCount ?? 0) + 1;
+				hook(this, submitter ?? null);
+				return;
 			}
 			this.submit();
 		}

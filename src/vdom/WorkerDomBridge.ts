@@ -104,9 +104,11 @@ import {
 	VirtualElement,
 	VirtualEvent,
 	VirtualEventTarget,
+	VirtualHTMLFormControlsCollection,
 	VirtualKeyframeEffect,
 	VirtualMutationObserver,
 	VirtualNode,
+	VirtualRadioNodeList,
 	VirtualShadowRoot,
 	VirtualStyleDeclaration,
 	VirtualText,
@@ -2668,7 +2670,9 @@ function getSharedVdomPrototypes(): object[] {
 		VirtualAttr.prototype,
 		VirtualNamedNodeMap.prototype,
 		VirtualNodeList.prototype,
+		VirtualRadioNodeList.prototype,
 		VirtualHTMLCollection.prototype,
+		VirtualHTMLFormControlsCollection.prototype,
 		VirtualTokenList.prototype,
 		VirtualStyleDeclaration.prototype,
 		VirtualRange.prototype,
@@ -3033,7 +3037,9 @@ function installWebAssemblyStreaming(target: Record<string, unknown>): void {
 			importObject?: WebAssembly.Imports,
 		): Promise<WebAssembly.WebAssemblyInstantiatedSource> {
 			const buf = await resolveWasmSourceBuffer(source);
-			return baseWasm.instantiate(buf, importObject);
+			return importObject === undefined
+				? baseWasm.instantiate(buf)
+				: baseWasm.instantiate(buf, importObject);
 		},
 		'instantiateStreaming',
 		1,
@@ -8401,7 +8407,9 @@ export function installWorkerDomGlobals(
 		['Attr', VirtualAttr],
 		['NamedNodeMap', VirtualNamedNodeMap],
 		['NodeList', VirtualNodeList],
+		['RadioNodeList', VirtualRadioNodeList],
 		['HTMLCollection', VirtualHTMLCollection],
+		['HTMLFormControlsCollection', VirtualHTMLFormControlsCollection],
 		['DOMTokenList', VirtualTokenList],
 		['CSSStyleDeclaration', VirtualStyleDeclaration],
 		['Element', VirtualElement],

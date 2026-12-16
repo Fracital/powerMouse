@@ -2098,7 +2098,7 @@ export function lowerCompartmentScript(
 					nxt.kind === TokKind.TemplateHead);
 			const prevTok = pos > 0 ? tokens[pos - 1] : null;
 			const needsLeadingSemi = Boolean(
-				isBareCall && t.hasNewlineBefore && canAttachCallBefore(prevTok),
+				t.hasNewlineBefore && canAttachCallBefore(prevTok),
 			);
 			recordIdent(
 				t,
@@ -2318,21 +2318,31 @@ export function lowerCompartmentScript(
 			} else {
 				// Strip `var`/`let`/`const` keyword
 				const afterKw = pieces[0]?.start ?? kwTok.end;
-				structuralEdits.push({ start: kwTok.start, end: afterKw, text: '' });
+				const prevTokIdx = kwTokIdx - 1;
+				const prevTok = prevTokIdx >= 0 ? tokens[prevTokIdx] : null;
+				const needsAsiGuard =
+					!inForHeader &&
+					kwTok.hasNewlineBefore &&
+					canAttachCallBefore(prevTok);
 				if (!inForHeader && (count > 1 || needsOuterParens)) {
+					structuralEdits.push({ start: kwTok.start, end: afterKw, text: '' });
 					const firstStart = pieces[0].start;
 					const lastEnd = pieces[pieces.length - 1].end;
 					// Wrap multi-declarator or `{...}=...` in parens so `,` and `{` parse cleanly
-					const prevTokIdx = kwTokIdx - 1;
-					const prevTok = prevTokIdx >= 0 ? tokens[prevTokIdx] : null;
-					const leadSemi =
-						kwTok.hasNewlineBefore && canAttachCallBefore(prevTok) ? ';(' : '(';
 					structuralEdits.push({
 						start: firstStart,
 						end: firstStart,
-						text: leadSemi,
+						text: needsAsiGuard ? ';(' : '(',
 					});
 					structuralEdits.push({ start: lastEnd, end: lastEnd, text: ')' });
+				} else {
+					const startsWithBracket =
+						pieces[0]?.isPattern && !pieces[0].startsWithBrace;
+					structuralEdits.push({
+						start: kwTok.start,
+						end: afterKw,
+						text: needsAsiGuard && startsWithBracket ? ';' : '',
+					});
 				}
 			}
 		}
@@ -2873,10 +2883,14 @@ export function lowerCompartmentScript(
 				text: `${prefix}${target})`,
 			});
 		} else {
+			const emitLeadingSemi =
+				needsLeadingSemi &&
+				target.startsWith('(') &&
+				token.start !== returnTail?.exprStart;
 			allEdits.push({
 				start: token.start,
 				end: token.end,
-				text: target,
+				text: emitLeadingSemi ? `;${target}` : target,
 			});
 		}
 	}
