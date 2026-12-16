@@ -6,6 +6,7 @@
 // (zero JSON serialization) and mounting virtualized child `<iframe>` elements
 // recursively as nested closed ShadowRoot child viewports.
 
+import { suggestUrlTypo } from '../omnibox/typoSuggest';
 import {
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
@@ -312,10 +313,22 @@ function escapeErrorHtml(value: string): string {
 		.replace(/"/g, '&quot;');
 }
 
-function buildShadowNavigationErrorHtml(url: string, message: string): string {
+export function buildShadowNavigationErrorHtml(
+	url: string,
+	message: string,
+	extraSites?: Iterable<string>,
+): string {
 	const safeUrl = escapeErrorHtml(url);
 	const safeMsg = escapeErrorHtml(message || 'Unable to load this page.');
-	return `<!doctype html><html><head><meta charset="utf-8"><title>Page failed to load</title><style>body{margin:0;padding:48px 24px;font-family:system-ui,-apple-system,sans-serif;background:#111318;color:#e6e8ee;display:flex;justify-content:center}main{max-width:560px;width:100%}h1{font-size:20px;margin:0 0 12px}p{font-size:14px;line-height:1.5;color:#a5adbe;word-break:break-word}code{display:block;margin-top:16px;padding:12px;border-radius:8px;background:#1b1f29;color:#ff8a80;font-size:13px}</style></head><body><main><h1>This site can&rsquo;t be reached</h1><p>${safeUrl}</p><code>${safeMsg}</code></main></body></html>`;
+	const suggestion = suggestUrlTypo(
+		url,
+		extraSites ? { extraSites } : undefined,
+	);
+	const safeSuggestionUrl = suggestion ? escapeErrorHtml(suggestion.url) : '';
+	const suggestHtml = suggestion
+		? `<p class="suggest"><a href="${safeSuggestionUrl}">Did you mean ${safeSuggestionUrl}?</a></p>`
+		: '';
+	return `<!doctype html><html><head><meta charset="utf-8"><title>Page failed to load</title><style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0;padding:0;width:100%;height:auto;min-height:100%;max-width:100%;overflow-x:hidden}body{padding:48px 24px;font-family:system-ui,-apple-system,sans-serif;background:#111318;color:#e6e8ee;display:flex;justify-content:center;align-items:flex-start}main{max-width:560px;width:100%}h1{font-size:20px;margin:0 0 12px}p{font-size:14px;line-height:1.5;color:#a5adbe;overflow-wrap:anywhere;word-break:break-word}.suggest{margin:16px 0 0}.suggest a{display:inline-flex;align-items:center;gap:6px;padding:10px 14px;border-radius:8px;background:#1c2d42;border:1px solid #355880;color:#8cc8ff;font-size:14px;font-weight:600;text-decoration:none;overflow-wrap:anywhere;word-break:break-word}.suggest a:hover{background:#243a54;color:#b8ddff}code{display:block;margin-top:16px;padding:12px;border-radius:8px;background:#1b1f29;color:#ff8a80;font-size:13px;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap}</style></head><body><main><h1>This site can't be reached</h1><p>${safeUrl}</p>${suggestHtml}<code>${safeMsg}</code></main></body></html>`;
 }
 
 let shadowFrameSeq = 0;

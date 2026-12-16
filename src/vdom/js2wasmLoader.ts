@@ -1,0 +1,330 @@
+/**
+ * Singleton loader and ABI bridge for the Rust/OXC `js2wasm.wasm` compiler
+ * (`rust/js2wasm/`).
+ *
+ * Powers both:
+ * - `compileJsWithRust(source, scriptUrl)` -> MVP WebAssembly binary + debug info
+ * - `liftScopesWithRust(source, scriptId)` -> AST scope-lifted JS + metadata
+ */
+
+import type { WasmDebugInfo } from './JsToWasm';
+
+interface Js2WasmExports {
+	memory: WebAssembly.Memory;
+	alloc: (len: number) => number;
+	dealloc: (ptr: number, len: number) => void;
+	compile_js: (
+		srcPtr: number,
+		srcLen: number,
+		urlPtr: number,
+		urlLen: number,
+	) => number;
+	lift_scopes: (
+		srcPtr: number,
+		srcLen: number,
+		idPtr: number,
+		idLen: number,
+	) => number;
+	out_ptr: () => number;
+	out_len: () => number;
+	meta_ptr: () => number;
+	meta_len: () => number;
+}
+
+export interface RustCompileResult {
+	wasmBinary: Uint8Array;
+	functionCount: number;
+	staticStringCount: number;
+	initialHeapTop: number;
+	debugInfo: WasmDebugInfo;
+}
+
+export interface RustLiftResult {
+	code: string;
+	lifted: boolean;
+	fnIds: string[];
+	reason?: string;
+}
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+let cachedExports: Js2WasmExports | null = null;
+
+/**
+ * Explicitly initialize the Rust/OXC `js2wasm.wasm` module from preloaded bytes
+ * or a compiled `WebAssembly.Module` (recommended for browser/worker callers).
+ */
+export function initJs2Wasm(
+	input: Uint8Array | ArrayBuffer | WebAssembly.Module,
+): void {
+	const mod =
+		input instanceof WebAssembly.Module
+			? input
+			: new WebAssembly.Module(
+					input instanceof Uint8Array
+						? (input.buffer.slice(
+								input.byteOffset,
+								input.byteOffset + input.byteLength,
+							) as ArrayBuffer)
+						: input,
+				);
+	const inst = new WebAssembly.Instance(mod, {});
+	cachedExports = inst.exports as unknown as Js2WasmExports;
+}
+
+function loadWasmBytesNode(): Uint8Array | null {
+	const proc = (
+		globalThis as unknown as {
+			process?: {
+				getBuiltinModule?: (id: string) => unknown;
+				cwd?: () => string;
+			};
+		}
+	).process;
+	if (!proc || typeof proc.getBuiltinModule !== 'function') {
+		return null;
+	}
+	const fs = proc.getBuiltinModule('node:fs') as
+		| {
+				existsSync?: (p: string) => boolean;
+				readFileSync?: (p: string) => Uint8Array;
+		  }
+		| undefined;
+	const pathMod = proc.getBuiltinModule('node:path') as
+		| {
+				resolve?: (...paths: string[]) => string;
+				dirname?: (p: string) => string;
+		  }
+		| undefined;
+	const urlMod = proc.getBuiltinModule('node:url') as
+		| {
+				fileURLToPath?: (u: string) => string;
+		  }
+		| undefined;
+	if (!fs?.existsSync || !fs?.readFileSync || !pathMod?.resolve) {
+		return null;
+	}
+
+	const candidates: string[] = [];
+	try {
+		const metaUrl = import.meta.url;
+		if (metaUrl && metaUrl.startsWith('file:') && urlMod?.fileURLToPath) {
+			const here = pathMod.dirname?.(urlMod.fileURLToPath(metaUrl));
+			if (here) {
+				candidates.push(
+					pathMod.resolve(here, 'js2wasm.wasm'),
+					pathMod.resolve(here, '../wasm/js2wasm.wasm'),
+					pathMod.resolve(here, '../../assets/js2wasm.wasm'),
+					pathMod.resolve(here, '../../dist/js2wasm.wasm'),
+				);
+			}
+		}
+	} catch {
+		// Ignore environments without file: import.meta.url.
+	}
+
+	if (typeof proc.cwd === 'function') {
+		const cwd = proc.cwd();
+		candidates.push(
+			pathMod.resolve(cwd, 'dist/js2wasm.wasm'),
+			pathMod.resolve(cwd, 'assets/js2wasm.wasm'),
+			pathMod.resolve(cwd, 'src/wasm/js2wasm.wasm'),
+		);
+	}
+
+	for (const candidate of candidates) {
+		if (fs.existsSync(candidate)) {
+			const raw = fs.readFileSync(candidate);
+			return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+		}
+	}
+	return null;
+}
+
+function loadWasmBytesSyncXhr(): Uint8Array | null {
+	const Xhr = (
+		globalThis as unknown as {
+			XMLHttpRequest?: new () => {
+				open: (method: string, url: string, async: boolean) => void;
+				overrideMimeType?: (mime: string) => void;
+				send: () => void;
+				status: number;
+				responseText: string;
+			};
+		}
+	).XMLHttpRequest;
+	if (typeof Xhr !== 'function') return null;
+
+	const urls = ['./js2wasm.wasm', '/stomp/js2wasm.wasm', '/js2wasm.wasm'];
+	for (const url of urls) {
+		try {
+			const xhr = new Xhr();
+			xhr.open('GET', url, false);
+			xhr.overrideMimeType?.('text/plain; charset=x-user-defined');
+			xhr.send();
+			if (
+				xhr.status >= 200 &&
+				xhr.status < 300 &&
+				xhr.responseText.length > 8
+			) {
+				const text = xhr.responseText;
+				const bytes = new Uint8Array(text.length);
+				for (let i = 0; i < text.length; i++) {
+					bytes[i] = text.charCodeAt(i) & 0xff;
+				}
+				if (
+					bytes[0] === 0x00 &&
+					bytes[1] === 0x61 &&
+					bytes[2] === 0x73 &&
+					bytes[3] === 0x6d
+				) {
+					return bytes;
+				}
+			}
+		} catch {
+			// Try next URL.
+		}
+	}
+	return null;
+}
+
+function getExports(): Js2WasmExports {
+	if (cachedExports) return cachedExports;
+
+	const bytes = loadWasmBytesNode() ?? loadWasmBytesSyncXhr();
+	if (!bytes) {
+		throw new Error(
+			'js2wasm.wasm could not be loaded; call initJs2Wasm(bytes) or ensure dist/js2wasm.wasm is present',
+		);
+	}
+	initJs2Wasm(bytes);
+	return cachedExports!;
+}
+
+function writeBytes(ex: Js2WasmExports, bytes: Uint8Array): number {
+	if (bytes.byteLength === 0) return 0;
+	const ptr = ex.alloc(bytes.byteLength);
+	if (ptr === 0) {
+		throw new Error(`js2wasm.wasm alloc(${bytes.byteLength}) failed`);
+	}
+	new Uint8Array(ex.memory.buffer, ptr, bytes.byteLength).set(bytes);
+	return ptr;
+}
+
+export function compileJsWithRust(
+	source: string,
+	scriptUrl: string,
+): RustCompileResult {
+	const ex = getExports();
+	const srcBytes = textEncoder.encode(source);
+	const urlBytes = textEncoder.encode(scriptUrl);
+
+	const srcPtr = writeBytes(ex, srcBytes);
+	const urlPtr = writeBytes(ex, urlBytes);
+	try {
+		const status = ex.compile_js(
+			srcPtr,
+			srcBytes.byteLength,
+			urlPtr,
+			urlBytes.byteLength,
+		);
+		const mPtr = ex.meta_ptr();
+		const mLen = ex.meta_len();
+		const metaStr =
+			mLen > 0
+				? textDecoder.decode(new Uint8Array(ex.memory.buffer, mPtr, mLen))
+				: '';
+
+		if (status !== 0) {
+			throw new Error(metaStr || 'JsToWasm: Rust/OXC compilation failed');
+		}
+
+		const oPtr = ex.out_ptr();
+		const oLen = ex.out_len();
+		const wasmBinary = new Uint8Array(ex.memory.buffer, oPtr, oLen).slice();
+		const meta = JSON.parse(metaStr) as {
+			functionCount: number;
+			staticStringCount: number;
+			initialHeapTop: number;
+			debugInfo: WasmDebugInfo;
+		};
+		return {
+			wasmBinary,
+			functionCount: meta.functionCount,
+			staticStringCount: meta.staticStringCount,
+			initialHeapTop: meta.initialHeapTop,
+			debugInfo: meta.debugInfo,
+		};
+	} finally {
+		if (urlPtr !== 0) ex.dealloc(urlPtr, urlBytes.byteLength);
+		if (srcPtr !== 0) ex.dealloc(srcPtr, srcBytes.byteLength);
+	}
+}
+
+export function liftScopesWithRust(
+	source: string,
+	scriptId: string,
+): RustLiftResult {
+	if (!source || !source.trim()) {
+		return { code: source, lifted: false, fnIds: [] };
+	}
+
+	const ex = getExports();
+	const srcBytes = textEncoder.encode(source);
+	const idBytes = textEncoder.encode(scriptId);
+
+	const srcPtr = writeBytes(ex, srcBytes);
+	const idPtr = writeBytes(ex, idBytes);
+	try {
+		const status = ex.lift_scopes(
+			srcPtr,
+			srcBytes.byteLength,
+			idPtr,
+			idBytes.byteLength,
+		);
+		const mPtr = ex.meta_ptr();
+		const mLen = ex.meta_len();
+		const metaStr =
+			mLen > 0
+				? textDecoder.decode(new Uint8Array(ex.memory.buffer, mPtr, mLen))
+				: '';
+		if (status !== 0) {
+			return {
+				code: source,
+				lifted: false,
+				fnIds: [],
+				reason: metaStr || 'Rust/OXC scope lift failed',
+			};
+		}
+
+		const meta = JSON.parse(metaStr) as {
+			lifted: boolean;
+			fnIds: string[];
+			reason?: string;
+		};
+		if (!meta.lifted) {
+			return {
+				code: source,
+				lifted: false,
+				fnIds: meta.fnIds ?? [],
+				...(meta.reason !== undefined ? { reason: meta.reason } : {}),
+			};
+		}
+
+		const oPtr = ex.out_ptr();
+		const oLen = ex.out_len();
+		const code =
+			oLen > 0
+				? textDecoder.decode(new Uint8Array(ex.memory.buffer, oPtr, oLen))
+				: '';
+		return {
+			code,
+			lifted: true,
+			fnIds: meta.fnIds ?? [],
+		};
+	} finally {
+		if (idPtr !== 0) ex.dealloc(idPtr, idBytes.byteLength);
+		if (srcPtr !== 0) ex.dealloc(srcPtr, srcBytes.byteLength);
+	}
+}

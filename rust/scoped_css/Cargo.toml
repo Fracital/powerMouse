@@ -1,0 +1,23 @@
+[package]
+name = "scoped_css"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-dependency Rust/WASM CSS scoper, URL extractor, and media evaluator for STomp VDOM"
+license = "GPL-3.0-only"
+publish = false
+
+# Standalone crate: keep separate from the wasm32 workspace in ../Cargo.toml
+# so `cargo build --offline` and `cargo test --offline` work without container patches.
+[workspace]
+
+[lib]
+name = "scoped_css"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true

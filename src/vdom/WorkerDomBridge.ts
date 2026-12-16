@@ -6650,6 +6650,19 @@ export function installWorkerDomGlobals(
 		}
 	}
 
+	const isHiddenInDomTree = (el: VirtualElement): boolean => {
+		let cur: VirtualNode | null = el;
+		while (cur) {
+			if (cur instanceof VirtualElement) {
+				if (cur.hasAttribute('hidden')) return true;
+				const disp = cur.style.getPropertyValue('display').trim().toLowerCase();
+				if (disp === 'none') return true;
+			}
+			cur = cur.parentNode;
+		}
+		return false;
+	};
+
 	class BridgeIntersectionObserver {
 		readonly root: VirtualElement | VirtualDocument | null;
 		readonly rootMargin: string;
@@ -6737,14 +6750,19 @@ export function installWorkerDomGlobals(
 			const intersectionRect = intersectRects(boundingClientRect, rootBounds);
 			const area = boundingClientRect.width * boundingClientRect.height;
 			const interArea = intersectionRect.width * intersectionRect.height;
+			const hasMeasuredGeom = doc._readGeometry(el.nodeId) !== null;
 			const isIntersecting =
 				el.isConnected &&
 				(area > 0
 					? interArea > 0
-					: boundingClientRect.left >= rootBounds.left &&
-						boundingClientRect.top >= rootBounds.top &&
-						boundingClientRect.left <= rootBounds.right &&
-						boundingClientRect.top <= rootBounds.bottom);
+					: !hasMeasuredGeom
+						? !isHiddenInDomTree(el) &&
+							rootBounds.width > 0 &&
+							rootBounds.height > 0
+						: boundingClientRect.left >= rootBounds.left &&
+							boundingClientRect.top >= rootBounds.top &&
+							boundingClientRect.left <= rootBounds.right &&
+							boundingClientRect.top <= rootBounds.bottom);
 			const intersectionRatio =
 				area > 0 ? Math.min(1, interArea / area) : isIntersecting ? 1 : 0;
 
@@ -9661,6 +9679,53 @@ export function installWorkerDomGlobals(
 	markNativeObject(customElementsRegistry, 'CustomElementRegistry');
 	markNativeObject(VirtualNodeFilter, 'NodeFilter');
 
+	// Spec DOM constructors bound to the current document so `new DocumentFragment()`,
+	// `new Text(data)`, and `new Comment(data)` receive a valid `ownerDocument`
+	// and nodeId while preserving prototype identity and `instanceof` checks.
+	const BridgeDocumentFragment: typeof VirtualDocumentFragment = new Proxy(
+		VirtualDocumentFragment,
+		{
+			construct(targetCtor, _args, newTarget): VirtualDocumentFragment {
+				if (newTarget === BridgeDocumentFragment) {
+					return doc.createDocumentFragment();
+				}
+				return Reflect.construct(
+					targetCtor,
+					[doc, doc._allocateNodeId()],
+					newTarget,
+				) as VirtualDocumentFragment;
+			},
+		},
+	);
+	const BridgeText: typeof VirtualText = new Proxy(VirtualText, {
+		construct(targetCtor, args, newTarget): VirtualText {
+			const data =
+				args.length > 0 && args[0] !== undefined ? String(args[0]) : '';
+			if (newTarget === BridgeText) {
+				return doc.createTextNode(data);
+			}
+			return Reflect.construct(
+				targetCtor,
+				[doc, doc._allocateNodeId(), data],
+				newTarget,
+			) as VirtualText;
+		},
+	});
+	const BridgeComment: typeof VirtualComment = new Proxy(VirtualComment, {
+		construct(targetCtor, args, newTarget): VirtualComment {
+			const data =
+				args.length > 0 && args[0] !== undefined ? String(args[0]) : '';
+			if (newTarget === BridgeComment) {
+				return doc.createComment(data);
+			}
+			return Reflect.construct(
+				targetCtor,
+				[doc, doc._allocateNodeId(), data],
+				newTarget,
+			) as VirtualComment;
+		},
+	});
+
 	const bridgedCtors: Array<[string, unknown]> = [
 		['XMLHttpRequest', BridgeXMLHttpRequest],
 		['MutationObserver', VirtualMutationObserver],
@@ -9776,11 +9841,11 @@ export function installWorkerDomGlobals(
 		['HTMLDataElement', BridgeHTMLDataElement],
 		['Document', VirtualDocument],
 		['HTMLDocument', BridgeHTMLDocument],
-		['DocumentFragment', VirtualDocumentFragment],
+		['DocumentFragment', BridgeDocumentFragment],
 		['ShadowRoot', VirtualShadowRoot],
-		['Text', VirtualText],
+		['Text', BridgeText],
 		['CDATASection', BridgeCDATASection],
-		['Comment', VirtualComment],
+		['Comment', BridgeComment],
 		['DOMParser', BridgeDOMParser],
 		['XMLSerializer', VirtualXMLSerializer],
 		['XPathEvaluator', BridgeXPathEvaluator],
@@ -10383,7 +10448,7 @@ export function installWorkerDomGlobals(
 	};
 	doc._onElementCreated = (el) => {
 		enhanceBuiltInElement(el);
-		if (customElementDefs.has(el.localName)) {
+		if (doc._inertTemplateDepth === 0 && customElementDefs.has(el.localName)) {
 			upgradeElement(el);
 		}
 	};
@@ -10403,6 +10468,11 @@ export function installWorkerDomGlobals(
 		}
 		enhanceBuiltInTree(subDoc);
 		return subDoc;
+	};
+	doc._onInertDocumentCreated = (subDoc) => {
+		if (!disposed) {
+			enhanceSubDocument(subDoc);
+		}
 	};
 	if (options.onTitleChange) {
 		doc._onTitleChange = (title) => {

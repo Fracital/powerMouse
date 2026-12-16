@@ -35,6 +35,7 @@ const EMPTY: Ranked = { groups: [], rows: [] };
 
 /** the headers of the groups the default renderer draws; a group without one has none */
 export const HEADERS: Partial<Record<GroupKey, string>> = {
+	typo: 'Did you mean',
 	tab: 'Open tabs',
 	url: 'Sites',
 	page: 'Pages',
@@ -44,6 +45,7 @@ export const HEADERS: Partial<Record<GroupKey, string>> = {
 };
 /** what picking a row does, at its right end */
 export const HINTS: Partial<Record<string, string>> = {
+	typo: 'Open',
 	tab: 'Switch to tab',
 	url: 'Open',
 	page: 'Open',

@@ -14,6 +14,8 @@ const {
 	PB_KEY_LEN,
 	deriveResponseKey,
 	fnv1a64UrlHash,
+	scopeCSS,
+	setScopedCssWasmEnabled,
 } = vdomMod;
 
 const workerBundlePath = resolve('dist/vdomWorker.js');
@@ -812,6 +814,241 @@ test('Reddit Shreddit: declarative ShadowRoot + <slot> projection, ES module imp
 		assert.ok(
 			srStyleEl && srStyleEl.textContent.includes('grid-template-columns'),
 			'ShadowRoot should contain shadow-scoped <style> with grid layout rules',
+		);
+	} finally {
+		frame.dispose();
+		pool.dispose();
+	}
+});
+
+test('Reddit live fixes: Tailwind escaped quotes in ScopedCSS (TS + WASM), streaming SSR after </html>, new DocumentFragment(), and shared ShadowRoot adoptedStyleSheets', async () => {
+	// 1. Verify both TS and Rust WASM ScopedCSS handle Tailwind escaped quotes
+	//    (`.before\:content-\[\'\'\]:before`) without truncating following @media rules.
+	const tailwindCss = [
+		'.before\\:content-\\[\\\'\\\'\\]:before{--tw-content:"";content:var(--tw-content)}',
+		'.before\\:content-\\[\\\'\\B7\\\'\\]:before{--tw-content:"\\B7";content:var(--tw-content)}',
+		'@media (min-width:1200px){.m\\:col-start-2{grid-column-start:2}.m\\:w-\\[1120px\\]{width:1120px}}',
+	].join('');
+	const mediaEnv = {
+		width: 1280,
+		height: 803,
+		colorScheme: 'light',
+		mediaType: 'screen',
+		dpr: 1,
+	};
+	for (const useWasm of [false, true]) {
+		setScopedCssWasmEnabled(useWasm);
+		const scoped = scopeCSS(tailwindCss, {
+			instanceId: 'reddit-css',
+			namespaceCustomProps: true,
+			scopeViewportUnits: true,
+			mediaEnv,
+		});
+		assert.ok(
+			scoped.css.includes('.m\\:col-start-2'),
+			`useWasm=${useWasm}: .m\\:col-start-2 should survive escaped quotes`,
+		);
+		assert.ok(
+			scoped.css.includes('grid-column-start: 2'),
+			`useWasm=${useWasm}: grid-column-start: 2 should survive escaped quotes`,
+		);
+		assert.ok(
+			scoped.css.includes('.m\\:w-\\[1120px\\]'),
+			`useWasm=${useWasm}: .m\\:w-\\[1120px\\] should survive escaped quotes`,
+		);
+	}
+
+	// Verify shadowRootMode preserves :host / ::slotted while namespacing --custom-props.
+	const srScoped = scopeCSS(
+		':host { display: block; color: var(--color-neutral-content); } ::slotted(article) { padding: 1rem; }',
+		{
+			instanceId: 'reddit-sr',
+			namespaceCustomProps: true,
+			scopeViewportUnits: true,
+			shadowRootMode: true,
+			mediaEnv,
+		},
+	);
+	assert.ok(srScoped.css.includes(':host'), 'shadowRootMode keeps :host');
+	assert.ok(
+		srScoped.css.includes('::slotted(article)'),
+		'shadowRootMode keeps ::slotted',
+	);
+	assert.ok(
+		srScoped.css.includes('--stomp-reddit-sr-color-neutral-content'),
+		'shadowRootMode namespaces custom properties with viewport prefix',
+	);
+
+	// 2. End-to-end Worker test for:
+	//    - streaming SSR <template for="s_0"> + <suspense-replace> AFTER </body></html>
+	//    - `new DocumentFragment()`, `new Text()`, `new Comment()`
+	//    - shared Lit `CSSStyleSheet` on multiple ShadowRoots via `adoptedStyleSheets`
+	//    - `<faceplate-partial src="...">` not fetched as a media blob URL
+	const redditStreamingHtml = `<!doctype html>
+<html>
+<head>
+	<style>
+		:root { --color-neutral-content: #1a1a1b; }
+		.before\\:content-\\[\\'\\'\\]:before { --tw-content: ""; content: var(--tw-content); }
+		@media (min-width:1200px) { .m\\:col-start-2 { grid-column-start: 2; } }
+	</style>
+	<script>
+		const sharedPostSheet = new CSSStyleSheet();
+		sharedPostSheet.replaceSync(':host { display: block; color: var(--color-neutral-content); }');
+
+		customElements.define('suspense-placeholder', class extends HTMLElement {
+			replaceWith(...nodes) {
+				const frag = new DocumentFragment();
+				frag.append(...nodes);
+				super.replaceWith(frag);
+			}
+		});
+		customElements.define('suspense-replace', class extends HTMLElement {
+			connectedCallback() {
+				const root = this.getRootNode();
+				const target = root.querySelector(this.getAttribute('target'));
+				const tpl = root.querySelector(this.getAttribute('template'));
+				if (target && tpl) {
+					const adopted = document.adoptNode(tpl.content);
+					customElements.upgrade(adopted);
+					target.replaceWith(adopted);
+					tpl.remove();
+				}
+				this.remove();
+			}
+		});
+		customElements.define('shreddit-post', class extends HTMLElement {
+			connectedCallback() {
+				if (!this.shadowRoot) {
+					const sr = this.attachShadow({ mode: 'open' });
+					sr.adoptedStyleSheets = [sharedPostSheet];
+					const frag = new DocumentFragment();
+					const slot = document.createElement('slot');
+					const label = new Text(this.getAttribute('post-title') || '');
+					const marker = new Comment('lit-part');
+					frag.appendChild(marker);
+					frag.appendChild(label);
+					frag.appendChild(slot);
+					sr.appendChild(frag);
+				}
+			}
+		});
+		window.__ctorChecks = {
+			fragInstance: new DocumentFragment() instanceof DocumentFragment,
+			textVal: new Text('hello').nodeValue,
+			commentVal: new Comment('note').nodeValue,
+		};
+	</script>
+</head>
+<body>
+	<faceplate-partial src="/svc/shreddit/feeds/popular-feed" loading="programmatic"></faceplate-partial>
+	<div class="subgrid-container m:col-start-2">
+		<suspense-placeholder id="s_feed_0"><div class="skeleton">Loading...</div></suspense-placeholder>
+	</div>
+</body>
+</html>
+<template for="s_feed_0">
+	<shreddit-feed>
+		<shreddit-post post-title="Streamed Post 1"><span>Body 1</span></shreddit-post>
+		<shreddit-post post-title="Streamed Post 2"><span>Body 2</span></shreddit-post>
+	</shreddit-feed>
+</template>
+<suspense-replace target="#s_feed_0" template="template[for=s_feed_0]"></suspense-replace>`;
+
+	const hostDoc = createMockHostDoc();
+	const container = hostDoc.createElement('div');
+	const pool = new WorkerPool({
+		workerFactory: () => new NodeWorkerAdapter(),
+	});
+	const frameErrors = [];
+	const blobFetchedUrls = [];
+
+	const frame = createShadowFrame(container, {
+		inProcess: false,
+		instanceId: 'reddit-streaming-live-fix',
+		workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+		pool,
+		hostDocument: hostDoc,
+		fetchHtml: async (url) => ({ html: redditStreamingHtml, url, cookies: '' }),
+		fetchResource: async () => '',
+		fetchBinaryResource: async (url) => {
+			blobFetchedUrls.push(url);
+			return {
+				status: 200,
+				statusText: 'OK',
+				url,
+				headers: { 'content-type': 'text/plain' },
+				body: new Uint8Array(0),
+			};
+		},
+		onError: (err) => frameErrors.push(err),
+	});
+
+	try {
+		await frame.navigate('https://www.reddit.com/');
+		const state = await waitFor(async () => {
+			const raw = await frame.eval(
+				`JSON.stringify({
+					posts: Array.from(document.querySelectorAll('shreddit-post')).map((p) => p.getAttribute('post-title')),
+					skeletons: document.querySelectorAll('.skeleton').length,
+					ctorChecks: window.__ctorChecks,
+				})`,
+			);
+			const parsed = JSON.parse(String(raw));
+			return parsed.posts.length === 2 ? parsed : null;
+		}, 5000);
+
+		assert.ok(
+			state,
+			'Streaming SSR posts after </html> should mount and replace placeholder',
+		);
+		assert.equal(frameErrors.length, 0);
+		assert.deepEqual(state.posts, ['Streamed Post 1', 'Streamed Post 2']);
+		assert.equal(state.skeletons, 0);
+		assert.deepEqual(state.ctorChecks, {
+			fragInstance: true,
+			textVal: 'hello',
+			commentVal: 'note',
+		});
+
+		// Both <shreddit-post> host elements should have native open ShadowRoots with
+		// the shared adoptedStyleSheet scoped with viewport-namespaced custom props.
+		const hostPosts = await waitFor(() => {
+			const found = [];
+			const collectPosts = (node) => {
+				if (!node) return;
+				if (node.tagName === 'SHREDDIT-POST') found.push(node);
+				if (node.shadowRoot) collectPosts(node.shadowRoot);
+				for (const c of node.childNodes || []) collectPosts(c);
+			};
+			collectPosts(container);
+			return found.length === 2 ? found : null;
+		}, 3000);
+		assert.ok(
+			hostPosts && hostPosts.length === 2,
+			'Host DOM should have 2 <shreddit-post> elements',
+		);
+		for (const postEl of hostPosts) {
+			assert.ok(
+				postEl.shadowRoot,
+				'<shreddit-post> should have a native open ShadowRoot',
+			);
+			const styleEl = findHostElementByTag(postEl.shadowRoot, 'STYLE');
+			assert.ok(
+				styleEl &&
+					styleEl.textContent.includes(':host') &&
+					/--stomp-[a-z0-9-]+-color-neutral-content/.test(styleEl.textContent),
+				`Each <shreddit-post> ShadowRoot should receive the shared adoptedStyleSheet with namespaced custom properties, got: ${styleEl?.textContent}`,
+			);
+		}
+
+		// <faceplate-partial src="..."> must NOT trigger media blob fetches.
+		assert.equal(
+			blobFetchedUrls.some((u) =>
+				u.includes('/svc/shreddit/feeds/popular-feed'),
+			),
+			false,
+			'ViewportHost must not fetch custom element <faceplate-partial src> as a media blob',
 		);
 	} finally {
 		frame.dispose();

@@ -2,6 +2,13 @@
 // engine for Stomp VirtualDOM and <stomp-viewport>.
 
 import {
+	initScopedCssWasm,
+	initScopedCssWasmAsync,
+	isScopedCssWasmReady,
+	scopeCssWithWasm,
+	setScopedCssWasmEnabled,
+} from './scopedCssWasm';
+import {
 	complexSpecificity,
 	matchesComplex,
 	parseSelectorList,
@@ -9,6 +16,13 @@ import {
 	type Specificity,
 } from './SelectorEngine';
 import type { VirtualElement } from './VirtualDOM';
+
+export {
+	initScopedCssWasm,
+	initScopedCssWasmAsync,
+	isScopedCssWasmReady,
+	setScopedCssWasmEnabled,
+};
 
 export interface CSSDeclaration {
 	property: string;
@@ -50,6 +64,8 @@ export interface ScopeCSSOptions {
 	namespaceCustomProps?: boolean;
 	/** Remap viewport units (`vw`/`vh`/`vmin`/`vmax`/`dvw`/`dvh`) to container query units (default `false`). */
 	scopeViewportUnits?: boolean;
+	/** Remap `rem` units to `calc(N * var(--stomp-rem, 16px))` and emit `--stomp-rem` for root `font-size` (default `true`). */
+	scopeRemUnits?: boolean;
 	/** Optional URL resolver used specifically for `@font-face` declarations (defaults to `resolveUrl`). */
 	resolveFontUrl?: (rawUrl: string, baseUrl?: string) => string;
 	/** Omit `@font-face` rules from `css` (still returned in `fontFacesCss`) for ShadowRoot hoisting (default `false`). */
@@ -58,6 +74,13 @@ export interface ScopeCSSOptions {
 	hoistProperties?: boolean;
 	/** When provided, evaluates `@media` rules against this viewport environment (unwrapping matching blocks and omitting non-matching blocks). */
 	mediaEnv?: MediaQueryEnv;
+	/**
+	 * Scope CSS for an inner component ShadowRoot (`attachShadow({ mode: 'open' })`):
+	 * keeps `:host` / `::slotted` selectors intact and does not treat `:host`
+	 * font-size as document `--stomp-rem`, while still namespacing custom
+	 * properties with the viewport prefix, rewriting URLs/units, and evaluating `@media`.
+	 */
+	shadowRootMode?: boolean;
 }
 
 export interface ScopedCSSResult {
@@ -201,6 +224,21 @@ const CSS_ANIMATION_KEYWORDS = new Set([
 const URL_FUNC_RE = /(?:url|-webkit-image-set|image-set)\s*\(/i;
 const REMAP_HINT_RE = /:(?:root|host-context\()|html|body/i;
 const VIEWPORT_UNIT_HINT_RE = /v[whm]/i;
+const REM_UNIT_HINT_RE = /rem/i;
+const ROOT_FONT_SIZE_KEYWORDS: Record<string, string> = {
+	'xx-small': '9px',
+	'x-small': '10px',
+	small: '13px',
+	medium: '16px',
+	large: '18px',
+	'x-large': '24px',
+	'xx-large': '32px',
+	'xxx-large': '48px',
+	initial: '16px',
+	unset: '16px',
+	revert: '16px',
+	'revert-layer': '16px',
+};
 const IMPORT_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i;
 const IMPORT_STR_RE = /^(?:"([^"]*)"|'([^']*)')/;
 const CLOSING_STYLE_RE = /<\/style/gi;
@@ -358,6 +396,10 @@ function stripComments(css: string): string {
 			i++;
 			continue;
 		}
+		if (c === 92 && i + 1 < len) {
+			i += 2;
+			continue;
+		}
 		if (c === 34 || c === 39) {
 			quote = c;
 			i++;
@@ -460,6 +502,10 @@ function parseDeclarationsRange(
 			} else if (c === 58 && firstColon < 0) {
 				firstColon = i;
 			}
+			continue;
+		}
+		if (c === 92 && i + 1 < rangeEnd) {
+			i++;
 			continue;
 		}
 		if (c > 59) continue;
@@ -621,6 +667,10 @@ function parseStyleBody(
 			braceDepth++;
 			continue;
 		}
+		if (c === 92 && i + 1 < len) {
+			i++;
+			continue;
+		}
 		if (c > 59) continue;
 		if (c === 59) {
 			if (parens === 0 && braceDepth === 1) {
@@ -660,6 +710,10 @@ function findMatchingBrace(input: string, openIdx: number): number {
 			else if (c === quote) quote = 0;
 			continue;
 		}
+		if (c === 92 && i + 1 < len) {
+			i++;
+			continue;
+		}
 		if (c === 34 || c === 39) quote = c;
 		else if (c === 123) depth++;
 		else if (c === 125) {
@@ -691,6 +745,10 @@ function parseStylesheetClean(clean: string): CSSRuleNode[] {
 					if (c === 92) j++;
 					else if (c === quote) quote = 0;
 					j++;
+					continue;
+				}
+				if (c === 92 && j + 1 < len) {
+					j += 2;
 					continue;
 				}
 				if (c === 34 || c === 39) {
@@ -765,6 +823,10 @@ function parseStylesheetClean(clean: string): CSSRuleNode[] {
 				if (c === 92) j++;
 				else if (c === quote) quote = 0;
 				j++;
+				continue;
+			}
+			if (c === 92 && j + 1 < len) {
+				j += 2;
 				continue;
 			}
 			if (c === 34 || c === 39) quote = c;
@@ -1122,6 +1184,10 @@ export function remapRootSelector(
 			}
 			if (c === quote) quote = 0;
 			i++;
+			continue;
+		}
+		if (c === 92 && i + 1 < len) {
+			i += 2;
 			continue;
 		}
 		if (c === 34 || c === 39) {
@@ -1760,13 +1826,370 @@ export function scopeViewportUnitsInValue(value: string): string {
 	return parts.join('');
 }
 
+function formatPxNumber(px: number): string {
+	const rounded = Math.round(px * 10000) / 10000;
+	return `${rounded}px`;
+}
+
+/**
+ * Resolves a root (`html` / `:root`) `font-size` CSS value to a value suitable
+ * for `--stomp-rem`, avoiding cyclic `var(--stomp-rem)` references and
+ * converting relative root units (`%`, `em`, `rem`) against the 16px browser
+ * initial font size.
+ */
+export function resolveRootFontSizeForRem(rawValue: string): string | null {
+	const trimmed = rawValue.trim();
+	if (!trimmed) return null;
+	const lower = trimmed.toLowerCase();
+	if (lower in ROOT_FONT_SIZE_KEYWORDS) {
+		return ROOT_FONT_SIZE_KEYWORDS[lower];
+	}
+	if (lower === 'inherit' || lower === 'smaller' || lower === 'larger') {
+		return null;
+	}
+	const pctMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))%$/.exec(trimmed);
+	if (pctMatch) {
+		const num = Number.parseFloat(pctMatch[1]);
+		if (Number.isFinite(num) && num >= 0) {
+			return formatPxNumber((num / 100) * 16);
+		}
+		return null;
+	}
+	const emMatch = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(r?em)$/i.exec(trimmed);
+	if (emMatch) {
+		const num = Number.parseFloat(emMatch[1]);
+		if (Number.isFinite(num) && num >= 0) {
+			return formatPxNumber(num * 16);
+		}
+		return null;
+	}
+	// If the root font-size uses `rem` inside calc()/clamp()/etc., resolve `rem`
+	// against 16px so `--stomp-rem` never references itself cyclically.
+	if (REM_UNIT_HINT_RE.test(trimmed)) {
+		return scopeRemUnitsInValue(trimmed, '16px');
+	}
+	return trimmed;
+}
+
+/**
+ * Extracts the `<font-size>` token from a CSS `font` shorthand value (e.g.
+ * `400 10px/1.4 Roboto, sans-serif` -> `10px`).
+ */
+function extractFontSizeFromShorthand(shorthand: string): string | null {
+	const tokens = shorthand.trim().split(/\s+/);
+	for (let i = 0; i < tokens.length; i++) {
+		const raw = tokens[i];
+		if (!raw) continue;
+		const slashIdx = raw.indexOf('/');
+		const candidate = slashIdx >= 0 ? raw.slice(0, slashIdx) : raw;
+		const lower = candidate.toLowerCase();
+		if (
+			lower in ROOT_FONT_SIZE_KEYWORDS ||
+			/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px|r?em|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax|cqi|cqb|cqmin|cqmax)$/i.test(
+				candidate,
+			)
+		) {
+			return candidate;
+		}
+	}
+	return null;
+}
+
+/**
+ * Rewrites CSS `rem` length tokens in a declaration value to
+ * `calc(<num> * var(--stomp-rem, 16px))` (or `calc(<num> * <remBase>)` when
+ * resolving root `font-size` itself), skipping quoted strings, `url(...)`, and
+ * identifiers.
+ */
+export function scopeRemUnitsInValue(
+	value: string,
+	remBase = 'var(--stomp-rem, 16px)',
+): string {
+	if (!REM_UNIT_HINT_RE.test(value)) return value;
+	const parts: string[] = [];
+	const len = value.length;
+	let lastCopy = 0;
+	let i = 0;
+	let quote = 0;
+
+	while (i < len) {
+		const c = value.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		// Skip url(...) contents completely.
+		if (
+			(c | 32) === 117 &&
+			i + 3 < len &&
+			(value.charCodeAt(i + 1) | 32) === 114 &&
+			(value.charCodeAt(i + 2) | 32) === 108 &&
+			value.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(value.charCodeAt(i - 1)))
+		) {
+			let j = i + 4;
+			let urlQuote = 0;
+			let depth = 1;
+			while (j < len && depth > 0) {
+				const uc = value.charCodeAt(j);
+				if (urlQuote !== 0) {
+					if (uc === 92 && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (uc === urlQuote) urlQuote = 0;
+				} else if (uc === 34 || uc === 39) {
+					urlQuote = uc;
+				} else if (uc === 40) {
+					depth++;
+				} else if (uc === 41) {
+					depth--;
+				}
+				j++;
+			}
+			i = j;
+			continue;
+		}
+
+		// Match optional unary +/- followed by a CSS numeric dimension with unit `rem`.
+		const isSign = c === 45 || c === 43;
+		const numStart = i;
+		let numDigitPos = i;
+		if (isSign) {
+			const prevCode = i > 0 ? value.charCodeAt(i - 1) : 0;
+			// Only treat +/- as a unary sign when not immediately after an ident char or ')'.
+			if (isIdentCharCode(prevCode) || prevCode === 41) {
+				i++;
+				continue;
+			}
+			numDigitPos = i + 1;
+			if (numDigitPos >= len) {
+				i++;
+				continue;
+			}
+		}
+		const dc0 = value.charCodeAt(numDigitPos);
+		const isDigit = dc0 >= 48 && dc0 <= 57;
+		const isLeadingDot =
+			dc0 === 46 &&
+			numDigitPos + 1 < len &&
+			value.charCodeAt(numDigitPos + 1) >= 48 &&
+			value.charCodeAt(numDigitPos + 1) <= 57;
+
+		if (isDigit || isLeadingDot) {
+			const prevCode = numStart > 0 ? value.charCodeAt(numStart - 1) : 0;
+			const partOfIdent =
+				isAlnumOrUnderscoreCode(prevCode) ||
+				(prevCode === 45 &&
+					numStart > 1 &&
+					isIdentCharCode(value.charCodeAt(numStart - 2)));
+			if (!partOfIdent) {
+				let j = numDigitPos;
+				if (isDigit) {
+					while (j < len) {
+						const dc = value.charCodeAt(j);
+						if (dc < 48 || dc > 57) break;
+						j++;
+					}
+					if (
+						j + 1 < len &&
+						value.charCodeAt(j) === 46 &&
+						value.charCodeAt(j + 1) >= 48 &&
+						value.charCodeAt(j + 1) <= 57
+					) {
+						j++;
+						while (j < len) {
+							const dc = value.charCodeAt(j);
+							if (dc < 48 || dc > 57) break;
+							j++;
+						}
+					}
+				} else {
+					j++;
+					while (j < len) {
+						const dc = value.charCodeAt(j);
+						if (dc < 48 || dc > 57) break;
+						j++;
+					}
+				}
+				// Optional scientific notation exponent.
+				if (j < len && (value.charCodeAt(j) | 32) === 101) {
+					let k = j + 1;
+					if (
+						k < len &&
+						(value.charCodeAt(k) === 43 || value.charCodeAt(k) === 45)
+					) {
+						k++;
+					}
+					if (
+						k < len &&
+						value.charCodeAt(k) >= 48 &&
+						value.charCodeAt(k) <= 57
+					) {
+						while (k < len) {
+							const dc = value.charCodeAt(k);
+							if (dc < 48 || dc > 57) break;
+							k++;
+						}
+						j = k;
+					}
+				}
+				const unitStart = j;
+				while (j < len && isAsciiAlphaCode(value.charCodeAt(j))) j++;
+				if (
+					j - unitStart === 3 &&
+					(value.charCodeAt(unitStart) | 32) === 114 &&
+					(value.charCodeAt(unitStart + 1) | 32) === 101 &&
+					(value.charCodeAt(unitStart + 2) | 32) === 109 &&
+					(j >= len || !isIdentCharCode(value.charCodeAt(j)))
+				) {
+					const numText = value.slice(numStart, unitStart);
+					parts.push(
+						value.slice(lastCopy, numStart),
+						`calc(${numText} * ${remBase})`,
+					);
+					lastCopy = j;
+					i = j;
+					continue;
+				}
+				i = j;
+				continue;
+			}
+		}
+
+		i++;
+	}
+
+	if (parts.length === 0) return value;
+	if (lastCopy < len) parts.push(value.slice(lastCopy));
+	return parts.join('');
+}
+
+/**
+ * Checks whether a single remapped complex selector targets the virtual root
+ * element (`.<htmlClass>`) as its subject (rightmost compound selector).
+ */
+function isRootSubjectSelector(
+	singleSelector: string,
+	htmlClassToken: string,
+): boolean {
+	const s = singleSelector.trim();
+	if (!s || (!s.includes(htmlClassToken) && !s.includes(':host'))) return false;
+	// Find the start of the rightmost compound selector (after the last top-level combinator).
+	let depth = 0;
+	let quote = 0;
+	let lastCombinatorEnd = 0;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92) i++;
+			else if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 92 && i + 1 < s.length) {
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			continue;
+		}
+		if (c === 40 || c === 91) {
+			depth++;
+			continue;
+		}
+		if (c === 41 || c === 93) {
+			if (depth > 0) depth--;
+			continue;
+		}
+		if (
+			depth === 0 &&
+			(isCssSpaceCode(c) || c === 62 || c === 43 || c === 126)
+		) {
+			lastCombinatorEnd = i + 1;
+		}
+	}
+	const subject = s.slice(lastCombinatorEnd);
+	const htmlIdx = subject.indexOf(htmlClassToken);
+	if (htmlIdx >= 0) {
+		const afterIdx = htmlIdx + htmlClassToken.length;
+		if (
+			afterIdx >= subject.length ||
+			!isIdentCharCode(subject.charCodeAt(afterIdx))
+		) {
+			return true;
+		}
+	}
+	const hostIdx = subject.indexOf(':host');
+	if (hostIdx >= 0) {
+		const afterHost = hostIdx + 5;
+		if (
+			afterHost >= subject.length ||
+			!isIdentCharCode(subject.charCodeAt(afterHost))
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function classifyRootSelectors(
+	scopedSelector: string,
+	htmlClass: string,
+): { allRoot: boolean; rootSelectors: string[] } {
+	const htmlClassToken = `.${htmlClass}`;
+	if (
+		!scopedSelector.includes(htmlClassToken) &&
+		!scopedSelector.includes(':host')
+	) {
+		return { allRoot: false, rootSelectors: [] };
+	}
+	const parts = splitTopLevelByComma(scopedSelector);
+	const rootSelectors: string[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const sel = parts[i].trim();
+		if (sel && isRootSubjectSelector(sel, htmlClassToken)) {
+			rootSelectors.push(sel);
+		}
+	}
+	return {
+		allRoot: rootSelectors.length > 0 && rootSelectors.length === parts.length,
+		rootSelectors,
+	};
+}
+
 export function scopeCSS(
 	css: string,
 	options: ScopeCSSOptions,
 ): ScopedCSSResult {
 	const prefix = makeSafeCssPrefix(options.instanceId);
+	const shadowRootMode = options.shadowRootMode === true;
+	const wasmResult = shadowRootMode
+		? null
+		: scopeCssWithWasm(
+				css,
+				options,
+				prefix,
+				defaultResolveUrl,
+				isUnsafeCssUrl,
+				parseStylesheet,
+			);
+	if (wasmResult !== null) {
+		return wasmResult;
+	}
 	const namespaceCustomProps = options.namespaceCustomProps === true;
 	const scopeViewportUnits = options.scopeViewportUnits === true;
+	const scopeRemUnits = options.scopeRemUnits !== false;
 	const hoistFontFaces = options.hoistFontFaces === true;
 	const hoistProperties = options.hoistProperties === true;
 	const rules = parseStylesheet(css);
@@ -1824,7 +2247,11 @@ export function scopeCSS(
 	const mediaEnv = options.mediaEnv;
 	let hasMediaRules = false;
 
-	function emitDecls(decls: CSSDeclaration[]): string {
+	function emitDecls(
+		decls: CSSDeclaration[],
+		emitRootRemInline = false,
+		outRootRemDecls?: string[],
+	): string {
 		let declStr = '';
 		for (let di = 0; di < decls.length; di++) {
 			const d = decls[di];
@@ -1847,6 +2274,26 @@ export function scopeCSS(
 				(value.indexOf('v') >= 0 || value.indexOf('V') >= 0)
 			) {
 				value = scopeViewportUnitsInValue(value);
+			}
+			let rootRemDecl = '';
+			if (
+				scopeRemUnits &&
+				(emitRootRemInline || outRootRemDecls) &&
+				(prop === 'font-size' || prop === 'font')
+			) {
+				const rawFs =
+					prop === 'font-size' ? value : extractFontSizeFromShorthand(value);
+				if (rawFs) {
+					const resolvedRem = resolveRootFontSizeForRem(rawFs);
+					if (resolvedRem) {
+						rootRemDecl = d.important
+							? `--stomp-rem: ${resolvedRem} !important;`
+							: `--stomp-rem: ${resolvedRem};`;
+					}
+				}
+			}
+			if (scopeRemUnits && REM_UNIT_HINT_RE.test(value)) {
+				value = scopeRemUnitsInValue(value);
 			}
 			if (
 				hasKeyframes &&
@@ -1871,6 +2318,13 @@ export function scopeCSS(
 			declStr += d.important
 				? `${property}: ${value} !important;`
 				: `${property}: ${value};`;
+			if (rootRemDecl) {
+				if (emitRootRemInline) {
+					declStr += ` ${rootRemDecl}`;
+				} else if (outRootRemDecls) {
+					outRootRemDecls.push(rootRemDecl);
+				}
+			}
 		}
 		return declStr;
 	}
@@ -1881,12 +2335,21 @@ export function scopeCSS(
 		for (let idx = 0; idx < list.length; idx++) {
 			const rule = list[idx];
 			if (rule.type === 'style') {
-				const scopedSelector = remapRootSelector(
-					rule.selectorText,
-					htmlClass,
-					bodyClass,
+				const scopedSelector = shadowRootMode
+					? rule.selectorText
+					: remapRootSelector(rule.selectorText, htmlClass, bodyClass);
+				const rootInfo =
+					scopeRemUnits && !shadowRootMode
+						? classifyRootSelectors(scopedSelector, htmlClass)
+						: { allRoot: false, rootSelectors: [] };
+				const extraRootRemDecls: string[] = [];
+				const declStr = emitDecls(
+					rule.declarations,
+					rootInfo.allRoot,
+					!rootInfo.allRoot && rootInfo.rootSelectors.length > 0
+						? extraRootRemDecls
+						: undefined,
 				);
-				const declStr = emitDecls(rule.declarations);
 				const nestedStr =
 					rule.nestedRules && rule.nestedRules.length > 0
 						? emitRules(rule.nestedRules)
@@ -1897,6 +2360,11 @@ export function scopeCSS(
 					chunks.push(`${scopedSelector} { ${nestedStr} }`);
 				} else {
 					chunks.push(`${scopedSelector} { ${declStr} }`);
+				}
+				if (extraRootRemDecls.length > 0) {
+					chunks.push(
+						`${rootInfo.rootSelectors.join(', ')} { ${extraRootRemDecls.join(' ')} }`,
+					);
 				}
 			} else if (rule.name === 'import') {
 				// @import rules are resolved through the virtual network, never left raw.
@@ -1917,6 +2385,9 @@ export function scopeCSS(
 				}
 				if (scopeViewportUnits) {
 					rawBlock = scopeViewportUnitsInValue(rawBlock);
+				}
+				if (scopeRemUnits) {
+					rawBlock = scopeRemUnitsInValue(rawBlock);
 				}
 				chunks.push(`@${rule.name} ${mapped} { ${rawBlock} }`);
 			} else if (rule.name === 'font-face' && rule.declarations) {
@@ -2044,7 +2515,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const htmlClass = options.htmlClass ?? 'stomp-html';
 	const bodyClass = options.bodyClass ?? 'stomp-body';
 	return [
-		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; }',
+		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --stomp-rem: 16px; }',
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
 		'@layer stomp-reset {',

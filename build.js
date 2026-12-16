@@ -2061,6 +2061,11 @@ const builds = [
 		outExtension: { '.js': '.mjs' },
 	},
 	{
+		entryPoints: { vault: 'src/vault/index.ts' },
+		format: 'esm',
+		outExtension: { '.js': '.mjs' },
+	},
+	{
 		entryPoints: { 'stomp-cli': 'src/cli/stomp.ts' },
 		format: 'esm',
 		platform: 'node',
@@ -2155,6 +2160,11 @@ async function copyAssets() {
 			await copyFile(`${ASSETS}/${name}`, `dist/${name}`);
 			copied.push(`dist/${name}`);
 		}
+	const scopedCssWasm = resolve('src/wasm/scopedCss.wasm');
+	if (existsSync(scopedCssWasm)) {
+		await copyFile(scopedCssWasm, 'dist/scopedCss.wasm');
+		copied.push('dist/scopedCss.wasm');
+	}
 	return copied;
 }
 await copyAssets();
@@ -2372,6 +2382,8 @@ if (dev) {
 		const srcWasm = resolve('node_modules/holywisp/wasm', wasmName);
 		if (existsSync(srcWasm)) await copyFile(srcWasm, `dist/${wasmName}`);
 	}
+	const lowererWasm = resolve('src/wasm/lowerer.wasm');
+	if (existsSync(lowererWasm)) await copyFile(lowererWasm, 'dist/lowerer.wasm');
 	checkInputs();
 	await checkMemberNames();
 }

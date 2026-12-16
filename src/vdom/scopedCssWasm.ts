@@ -1,0 +1,565 @@
+/**
+ * Singleton loader and single-call linear-memory ABI bridge for the pure-Rust
+ * `scopedCss.wasm` stylesheet scoper (`rust/scoped_css/`).
+ *
+ * - In Node: loads `scopedCss.wasm` synchronously via `fs.readFileSync` on first use.
+ * - In browsers / workers: supports eager async loading (`initScopedCssWasmAsync`)
+ *   or synchronous init from preloaded bytes / `WebAssembly.Module` (`initScopedCssWasm`).
+ * - Before WASM is ready, `scopeCssWithWasm` returns `null` so `ScopedCSS.ts`
+ *   transparently falls back to the TypeScript implementation.
+ */
+
+import type {
+	CSSRuleNode,
+	MediaQueryEnv,
+	ScopeCSSOptions,
+	ScopedCSSResult,
+} from './ScopedCSS';
+
+interface ScopedCssWasmExports {
+	memory: WebAssembly.Memory;
+	alloc: (len: number) => number;
+	dealloc: (ptr: number, len: number) => void;
+	scope_css: (reqPtr: number, reqLen: number) => number;
+	out_ptr: () => number;
+	out_len: () => number;
+}
+
+interface UrlPatch {
+	target: number;
+	isFont: number;
+	byteOffset: number;
+	byteLen: number;
+	rawUrl: string;
+}
+
+const CLOSING_STYLE_RE = /<\/style/gi;
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+let cachedExports: ScopedCssWasmExports | null = null;
+let nodeLoadAttempted = false;
+let browserInitPromise: Promise<boolean> | null = null;
+let wasmDisabled = false;
+
+/**
+ * Enable or disable the Rust WASM fast path (useful for A/B benchmarking or tests).
+ */
+export function setScopedCssWasmEnabled(enabled: boolean): void {
+	wasmDisabled = !enabled;
+}
+
+/**
+ * Returns true if `scopedCss.wasm` is instantiated and ready for synchronous calls.
+ */
+export function isScopedCssWasmReady(): boolean {
+	return !wasmDisabled && cachedExports !== null;
+}
+
+/**
+ * Synchronously initialize `scopedCss.wasm` from preloaded bytes or a compiled
+ * `WebAssembly.Module`.
+ */
+export function initScopedCssWasm(
+	input?: Uint8Array | ArrayBuffer | WebAssembly.Module,
+): boolean {
+	if (!input) {
+		return tryLoadNodeSync() !== null;
+	}
+	const mod =
+		input instanceof WebAssembly.Module
+			? input
+			: new WebAssembly.Module(
+					input instanceof Uint8Array
+						? (input.buffer.slice(
+								input.byteOffset,
+								input.byteOffset + input.byteLength,
+							) as ArrayBuffer)
+						: input,
+				);
+	const inst = new WebAssembly.Instance(mod, {});
+	cachedExports = inst.exports as unknown as ScopedCssWasmExports;
+	return true;
+}
+
+/**
+ * Asynchronously fetch and instantiate `scopedCss.wasm` in browser/worker
+ * environments. Safe to call multiple times; deduplicates in-flight loads.
+ */
+export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
+	if (cachedExports) return Promise.resolve(true);
+	if (tryLoadNodeSync()) return Promise.resolve(true);
+	if (browserInitPromise) return browserInitPromise;
+
+	browserInitPromise = (async () => {
+		const fetchFn = (
+			globalThis as unknown as {
+				fetch?: (input: string) => Promise<{
+					ok: boolean;
+					arrayBuffer: () => Promise<ArrayBuffer>;
+				}>;
+			}
+		).fetch;
+		if (typeof fetchFn !== 'function') return false;
+
+		const urls = url
+			? [url]
+			: ['./scopedCss.wasm', '/stomp/scopedCss.wasm', '/scopedCss.wasm'];
+		for (const candidate of urls) {
+			try {
+				const resp = await fetchFn(candidate);
+				if (!resp.ok) continue;
+				const buf = await resp.arrayBuffer();
+				const bytes = new Uint8Array(buf);
+				if (
+					bytes.byteLength > 8 &&
+					bytes[0] === 0x00 &&
+					bytes[1] === 0x61 &&
+					bytes[2] === 0x73 &&
+					bytes[3] === 0x6d
+				) {
+					const { instance } = await WebAssembly.instantiate(buf, {});
+					cachedExports = instance.exports as unknown as ScopedCssWasmExports;
+					return true;
+				}
+			} catch {
+				// Try next candidate URL.
+			}
+		}
+		return false;
+	})();
+
+	return browserInitPromise;
+}
+
+function loadWasmBytesNode(): Uint8Array | null {
+	const proc = (
+		globalThis as unknown as {
+			process?: {
+				getBuiltinModule?: (id: string) => unknown;
+				cwd?: () => string;
+			};
+		}
+	).process;
+	if (!proc || typeof proc.getBuiltinModule !== 'function') {
+		return null;
+	}
+	const fs = proc.getBuiltinModule('node:fs') as
+		| {
+				existsSync?: (p: string) => boolean;
+				readFileSync?: (p: string) => Uint8Array;
+		  }
+		| undefined;
+	const pathMod = proc.getBuiltinModule('node:path') as
+		| {
+				resolve?: (...paths: string[]) => string;
+				dirname?: (p: string) => string;
+		  }
+		| undefined;
+	const urlMod = proc.getBuiltinModule('node:url') as
+		| {
+				fileURLToPath?: (u: string) => string;
+		  }
+		| undefined;
+	if (!fs?.existsSync || !fs?.readFileSync || !pathMod?.resolve) {
+		return null;
+	}
+
+	const candidates: string[] = [];
+	try {
+		const metaUrl = import.meta.url;
+		if (metaUrl && metaUrl.startsWith('file:') && urlMod?.fileURLToPath) {
+			const here = pathMod.dirname?.(urlMod.fileURLToPath(metaUrl));
+			if (here) {
+				candidates.push(
+					pathMod.resolve(here, 'scopedCss.wasm'),
+					pathMod.resolve(here, '../wasm/scopedCss.wasm'),
+					pathMod.resolve(here, '../../assets/scopedCss.wasm'),
+					pathMod.resolve(here, '../../dist/scopedCss.wasm'),
+				);
+			}
+		}
+	} catch {
+		// Ignore environments without file: import.meta.url.
+	}
+
+	if (typeof proc.cwd === 'function') {
+		const cwd = proc.cwd();
+		candidates.push(
+			pathMod.resolve(cwd, 'dist/scopedCss.wasm'),
+			pathMod.resolve(cwd, 'src/wasm/scopedCss.wasm'),
+			pathMod.resolve(cwd, 'assets/scopedCss.wasm'),
+		);
+	}
+
+	for (const candidate of candidates) {
+		if (fs.existsSync(candidate)) {
+			const raw = fs.readFileSync(candidate);
+			return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+		}
+	}
+	return null;
+}
+
+function tryLoadNodeSync(): ScopedCssWasmExports | null {
+	if (cachedExports) return cachedExports;
+	if (nodeLoadAttempted) return null;
+	nodeLoadAttempted = true;
+	const bytes = loadWasmBytesNode();
+	if (!bytes) {
+		// In browser/worker environments, kick off eager background load so
+		// subsequent stylesheets use the WASM fast path automatically.
+		void initScopedCssWasmAsync();
+		return null;
+	}
+	try {
+		initScopedCssWasm(bytes);
+		return cachedExports;
+	} catch {
+		return null;
+	}
+}
+
+function encodePointerCode(p?: 'fine' | 'coarse' | 'none'): number {
+	if (p === 'coarse') return 1;
+	if (p === 'none') return 2;
+	return 0;
+}
+
+function encodeMediaEnvFlags(env: MediaQueryEnv): [number, number] {
+	const hover = env.hover ?? 'hover';
+	const anyHover = env.anyHover ?? hover;
+	const pointer = env.pointer ?? 'fine';
+	const anyPointer = env.anyPointer ?? pointer;
+
+	let mf = 0;
+	if (env.colorScheme === 'dark') mf |= 1;
+	if (env.mediaType === 'print') mf |= 2;
+	if (env.reducedMotion === 'reduce') mf |= 4;
+	if (env.forcedColors === 'active') mf |= 8;
+	if (hover === 'none') mf |= 1 << 4;
+	if (anyHover === 'none') mf |= 1 << 6;
+
+	const pf = encodePointerCode(pointer) | (encodePointerCode(anyPointer) << 2);
+	return [mf, pf];
+}
+
+// Reusable scratch buffer for encoding request packets without per-call churn.
+let reqScratch = new Uint8Array(64 * 1024);
+
+function ensureScratch(needed: number): Uint8Array {
+	if (reqScratch.byteLength < needed) {
+		let cap = reqScratch.byteLength;
+		while (cap < needed) cap *= 2;
+		reqScratch = new Uint8Array(cap);
+	}
+	return reqScratch;
+}
+
+function spliceUrlPatches(
+	bytes: Uint8Array,
+	patches: UrlPatch[],
+	baseUrl: string | undefined,
+	resolver: (rawUrl: string, baseUrl?: string) => string,
+	fontResolver: (rawUrl: string, baseUrl?: string) => string,
+	isUnsafeCssUrl: (rawUrl: string) => boolean,
+): string {
+	if (patches.length === 0) {
+		return bytes.byteLength > 0 ? textDecoder.decode(bytes) : '';
+	}
+	const parts: string[] = [];
+	let cursor = 0;
+	for (let i = 0; i < patches.length; i++) {
+		const p = patches[i];
+		if (p.byteOffset > cursor) {
+			parts.push(textDecoder.decode(bytes.subarray(cursor, p.byteOffset)));
+		}
+		const fn = p.isFont ? fontResolver : resolver;
+		const resolved = isUnsafeCssUrl(p.rawUrl)
+			? 'data:,'
+			: fn(p.rawUrl, baseUrl);
+		const safe = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
+		let escaped = safe.indexOf('"') >= 0 ? safe.replace(/"/g, '\\"') : safe;
+		if (escaped.indexOf('</') >= 0) {
+			escaped = escaped.replace(CLOSING_STYLE_RE, '<\\/style');
+		}
+		parts.push(escaped);
+		cursor = p.byteOffset + p.byteLen;
+	}
+	if (cursor < bytes.byteLength) {
+		parts.push(textDecoder.decode(bytes.subarray(cursor)));
+	}
+	return parts.join('');
+}
+
+export function scopeCssWithWasm(
+	css: string,
+	options: ScopeCSSOptions,
+	prefix: string,
+	defaultResolveUrl: (rawUrl: string, baseUrl?: string) => string,
+	isUnsafeCssUrl: (rawUrl: string) => boolean,
+	parseStylesheetFallback: (rawCss: string) => CSSRuleNode[],
+): ScopedCSSResult | null {
+	if (wasmDisabled) return null;
+	const ex = cachedExports ?? tryLoadNodeSync();
+	if (!ex) return null;
+
+	const namespaceCustomProps = options.namespaceCustomProps === true;
+	const scopeViewportUnits = options.scopeViewportUnits === true;
+	const scopeRemUnits = options.scopeRemUnits !== false;
+	const hoistFontFaces = options.hoistFontFaces === true;
+	const hoistProperties = options.hoistProperties === true;
+	const mediaEnv = options.mediaEnv;
+	const hasCustomResolver =
+		options.resolveUrl !== undefined ||
+		options.resolveFontUrl !== undefined ||
+		(options.baseUrl !== undefined && options.baseUrl.length > 0);
+
+	const htmlClass = options.htmlClass ?? 'stomp-html';
+	const bodyClass = options.bodyClass ?? 'stomp-body';
+	const keyframes = options.sharedKeyframes ?? new Map<string, string>();
+	const fonts = options.sharedFonts ?? new Map<string, string>();
+
+	const prefixBytes = textEncoder.encode(prefix);
+	const htmlBytes = textEncoder.encode(htmlClass);
+	const bodyBytes = textEncoder.encode(bodyClass);
+	const cssBytes = textEncoder.encode(css);
+
+	const kfPairs: [Uint8Array, Uint8Array][] = [];
+	let mapBytesLen = 0;
+	if (keyframes.size > 0) {
+		for (const [k, v] of keyframes) {
+			const kb = textEncoder.encode(k);
+			const vb = textEncoder.encode(v);
+			kfPairs.push([kb, vb]);
+			mapBytesLen += 8 + kb.byteLength + vb.byteLength;
+		}
+	}
+	const fontPairs: [Uint8Array, Uint8Array][] = [];
+	if (fonts.size > 0) {
+		for (const [k, v] of fonts) {
+			const kb = textEncoder.encode(k);
+			const vb = textEncoder.encode(v);
+			fontPairs.push([kb, vb]);
+			mapBytesLen += 8 + kb.byteLength + vb.byteLength;
+		}
+	}
+
+	const totalLen =
+		4 + // flags
+		(mediaEnv ? 26 : 0) +
+		4 +
+		prefixBytes.byteLength +
+		4 +
+		htmlBytes.byteLength +
+		4 +
+		bodyBytes.byteLength +
+		4 + // kf count
+		4 + // font count
+		mapBytesLen +
+		4 +
+		cssBytes.byteLength;
+
+	const buf = ensureScratch(totalLen);
+	const view = new DataView(buf.buffer, buf.byteOffset, totalLen);
+	let pos = 0;
+
+	let flags = 0;
+	if (namespaceCustomProps) flags |= 1;
+	if (scopeViewportUnits) flags |= 2;
+	if (scopeRemUnits) flags |= 4;
+	if (hoistFontFaces) flags |= 8;
+	if (hoistProperties) flags |= 16;
+	if (mediaEnv) flags |= 32;
+	if (hasCustomResolver) flags |= 64;
+	view.setUint32(pos, flags, true);
+	pos += 4;
+
+	if (mediaEnv) {
+		const rawDpr = mediaEnv.dpr ?? mediaEnv.devicePixelRatio;
+		const dpr = rawDpr !== undefined && rawDpr > 0 ? rawDpr : 1;
+		view.setFloat64(pos, mediaEnv.width, true);
+		pos += 8;
+		view.setFloat64(pos, mediaEnv.height, true);
+		pos += 8;
+		view.setFloat64(pos, dpr, true);
+		pos += 8;
+		const [mf, pf] = encodeMediaEnvFlags(mediaEnv);
+		buf[pos++] = mf;
+		buf[pos++] = pf;
+	}
+
+	const writeBytesField = (b: Uint8Array) => {
+		view.setUint32(pos, b.byteLength, true);
+		pos += 4;
+		buf.set(b, pos);
+		pos += b.byteLength;
+	};
+
+	writeBytesField(prefixBytes);
+	writeBytesField(htmlBytes);
+	writeBytesField(bodyBytes);
+
+	view.setUint32(pos, kfPairs.length, true);
+	pos += 4;
+	for (let i = 0; i < kfPairs.length; i++) {
+		writeBytesField(kfPairs[i][0]);
+		writeBytesField(kfPairs[i][1]);
+	}
+
+	view.setUint32(pos, fontPairs.length, true);
+	pos += 4;
+	for (let i = 0; i < fontPairs.length; i++) {
+		writeBytesField(fontPairs[i][0]);
+		writeBytesField(fontPairs[i][1]);
+	}
+
+	writeBytesField(cssBytes);
+
+	const reqPtr = ex.alloc(totalLen);
+	if (reqPtr === 0) return null;
+	new Uint8Array(ex.memory.buffer, reqPtr, totalLen).set(
+		buf.subarray(0, totalLen),
+	);
+
+	let status: number;
+	try {
+		status = ex.scope_css(reqPtr, totalLen);
+	} finally {
+		ex.dealloc(reqPtr, totalLen);
+	}
+	if (status !== 0) return null;
+
+	const oPtr = ex.out_ptr();
+	const oLen = ex.out_len();
+	const memBytes = new Uint8Array(ex.memory.buffer, oPtr, oLen);
+	const outView = new DataView(ex.memory.buffer, oPtr, oLen);
+	let rpos = 0;
+
+	const outFlags = outView.getUint32(rpos, true);
+	rpos += 4;
+	const hasMediaRules = (outFlags & 1) !== 0;
+
+	const readSlice = (): Uint8Array => {
+		const n = outView.getUint32(rpos, true);
+		rpos += 4;
+		const s = memBytes.subarray(rpos, rpos + n);
+		rpos += n;
+		return s;
+	};
+	const readStr = (): string => {
+		const s = readSlice();
+		return s.byteLength > 0 ? textDecoder.decode(s) : '';
+	};
+
+	const outCssBytes = readSlice();
+	const outFontFacesBytes = readSlice();
+	const outPropsBytes = readSlice();
+
+	const resolver = options.resolveUrl ?? defaultResolveUrl;
+	const fontResolver = options.resolveFontUrl ?? resolver;
+
+	const importsCount = outView.getUint32(rpos, true);
+	rpos += 4;
+	const imports: string[] = [];
+	for (let i = 0; i < importsCount; i++) {
+		const rawUrl = readStr();
+		const resolved = resolver(rawUrl, options.baseUrl);
+		if (!isUnsafeCssUrl(resolved)) imports.push(resolved);
+	}
+
+	const newKfCount = outView.getUint32(rpos, true);
+	rpos += 4;
+	for (let i = 0; i < newKfCount; i++) {
+		const k = readStr();
+		const v = readStr();
+		keyframes.set(k, v);
+	}
+
+	const newFontsCount = outView.getUint32(rpos, true);
+	rpos += 4;
+	for (let i = 0; i < newFontsCount; i++) {
+		const k = readStr();
+		const v = readStr();
+		fonts.set(k, v);
+	}
+
+	const patchCount = outView.getUint32(rpos, true);
+	rpos += 4;
+
+	let finalCss: string;
+	let finalFontFacesCss: string;
+	let finalPropertiesCss: string;
+
+	if (patchCount === 0) {
+		finalCss =
+			outCssBytes.byteLength > 0 ? textDecoder.decode(outCssBytes) : '';
+		finalFontFacesCss =
+			outFontFacesBytes.byteLength > 0
+				? textDecoder.decode(outFontFacesBytes)
+				: '';
+		finalPropertiesCss =
+			outPropsBytes.byteLength > 0 ? textDecoder.decode(outPropsBytes) : '';
+	} else {
+		const cssPatches: UrlPatch[] = [];
+		const fontPatches: UrlPatch[] = [];
+		const propPatches: UrlPatch[] = [];
+		for (let i = 0; i < patchCount; i++) {
+			const target = memBytes[rpos++];
+			const isFont = memBytes[rpos++];
+			const byteOffset = outView.getUint32(rpos, true);
+			rpos += 4;
+			const byteLen = outView.getUint32(rpos, true);
+			rpos += 4;
+			const rawUrl = readStr();
+			const patch: UrlPatch = { target, isFont, byteOffset, byteLen, rawUrl };
+			if (target === 0) cssPatches.push(patch);
+			else if (target === 1) fontPatches.push(patch);
+			else propPatches.push(patch);
+		}
+		finalCss = spliceUrlPatches(
+			outCssBytes,
+			cssPatches,
+			options.baseUrl,
+			resolver,
+			fontResolver,
+			isUnsafeCssUrl,
+		);
+		finalFontFacesCss = spliceUrlPatches(
+			outFontFacesBytes,
+			fontPatches,
+			options.baseUrl,
+			resolver,
+			fontResolver,
+			isUnsafeCssUrl,
+		);
+		finalPropertiesCss = spliceUrlPatches(
+			outPropsBytes,
+			propPatches,
+			options.baseUrl,
+			resolver,
+			fontResolver,
+			isUnsafeCssUrl,
+		);
+	}
+
+	// Lazily parse JS AST `rules` only if a caller explicitly accesses `.rules`
+	// (e.g. ScopedStyleEngine). Hot-path callers like ViewportHost never read it.
+	let cachedRules: CSSRuleNode[] | null = null;
+	const result: ScopedCSSResult = {
+		css: finalCss,
+		fontFacesCss: finalFontFacesCss,
+		propertiesCss: finalPropertiesCss,
+		get rules(): CSSRuleNode[] {
+			if (cachedRules === null) {
+				cachedRules = parseStylesheetFallback(css);
+			}
+			return cachedRules;
+		},
+		imports,
+		keyframes,
+		fonts,
+		hasMediaRules,
+	};
+	return result;
+}

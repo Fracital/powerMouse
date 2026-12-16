@@ -1455,10 +1455,10 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	private assertSameDocument(child: VirtualNode): void {
 		const myDoc = this._getOwningDocument();
 		const childDoc = child._getOwningDocument();
-		if (myDoc !== childDoc) {
-			let rootA = myDoc;
+		if (myDoc && childDoc && myDoc !== childDoc) {
+			let rootA: VirtualDocument | null = myDoc;
 			while (rootA._inertParentDoc) rootA = rootA._inertParentDoc;
-			let rootB = childDoc;
+			let rootB: VirtualDocument | null = childDoc;
 			while (rootB._inertParentDoc) rootB = rootB._inertParentDoc;
 			if (rootA === rootB) {
 				myDoc.adoptNode(child);
@@ -2883,8 +2883,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this.nodeName = this.tagName;
 		this._namespaceURI = namespaceURI;
 		if (this.localName === 'template') {
-			(this as { content?: VirtualDocumentFragment }).content =
-				ownerDocument.createDocumentFragment();
+			(this as { content?: VirtualDocumentFragment }).content = ownerDocument
+				._getTemplateContentsOwnerDocument()
+				.createDocumentFragment();
 		}
 	}
 
@@ -3381,6 +3382,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this._style;
 	}
 
+	set style(value: string | null) {
+		this.style.cssText =
+			value === null || value === undefined ? '' : String(value);
+	}
+
 	get dataset(): Record<string, string> {
 		if (!this._dataset) this._dataset = createDatasetProxy(this);
 		return this._dataset;
@@ -3680,7 +3686,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			while (this.content.childNodes.length > 0) {
 				this.content.removeChild(this.content.childNodes[0]);
 			}
-			const fragment = parseHTMLFragment(html, this.ownerDocument!);
+			const tplDoc =
+				this.content._ownerDocument ??
+				this.ownerDocument!._getTemplateContentsOwnerDocument();
+			const fragment = parseHTMLFragment(html, tplDoc);
 			this.content.appendChild(fragment);
 			return;
 		}
@@ -4276,8 +4285,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				}
 			}
 			if (this.localName === 'template' && this.content && clone.content) {
+				const tplDoc = clone.content._ownerDocument;
 				for (const child of this.content.childNodes) {
-					clone.content.appendChild(child.cloneNode(true));
+					clone.content.appendChild(
+						tplDoc ? tplDoc.importNode(child, true) : child.cloneNode(true),
+					);
 				}
 			} else {
 				for (const child of this.childNodes) {
@@ -4726,6 +4738,11 @@ export class VirtualDocument extends VirtualNode {
 	_layoutMutationVersion = 0;
 	/** @internal */
 	_onElementCreated: ((el: VirtualElement) => void) | null = null;
+	/** @internal Callback invoked when an inert associated document (e.g. `<template>` contents ownerDocument) is lazily created. */
+	_onInertDocumentCreated: ((subDoc: VirtualDocument) => void) | null = null;
+	/** @internal Depth counter > 0 while parsing/cloning inert `<template>` contents (suppresses custom element upgrades per HTML spec). */
+	_inertTemplateDepth = 0;
+	private _templateContentsOwnerDoc: VirtualDocument | null = null;
 	/** @internal */
 	_onTitleChange: ((title: string) => void) | null = null;
 	/** @internal */
@@ -4954,6 +4971,18 @@ export class VirtualDocument extends VirtualNode {
 		}
 	}
 
+	/** @internal Returns the spec-mandated inert associated document for `<template>.content`. */
+	_getTemplateContentsOwnerDocument(): VirtualDocument {
+		if (this._inertParentDoc) return this;
+		if (!this._templateContentsOwnerDoc) {
+			const inertDoc = new VirtualDocument({ url: this.url });
+			inertDoc._inertParentDoc = this;
+			this._templateContentsOwnerDoc = inertDoc;
+			this._onInertDocumentCreated?.(inertDoc);
+		}
+		return this._templateContentsOwnerDoc;
+	}
+
 	/** @internal */
 	_onHostLayoutSync(nodeId: number): void {
 		const node = this.getNodeById(nodeId);
@@ -5143,8 +5172,9 @@ export class VirtualDocument extends VirtualNode {
 					}
 				}
 				if (node.localName === 'template' && node.content && clone.content) {
+					const tplDoc = clone.content._ownerDocument ?? this;
 					for (const child of node.content._childNodes) {
-						clone.content.appendChild(this.importNode(child, true));
+						clone.content.appendChild(tplDoc.importNode(child, true));
 					}
 				} else {
 					for (const child of node._childNodes) {
@@ -5201,10 +5231,42 @@ export class VirtualDocument extends VirtualNode {
 				}
 			}
 			n._ownerDocument = this;
-			(n as { nodeId: number }).nodeId = this.allocateId();
+			const newId = this.allocateId();
+			(n as { nodeId: number }).nodeId = newId;
 			this.registerDetachedNode(n);
+			if (n instanceof VirtualElement) {
+				this._emitMutation({
+					kind: 'createElement',
+					nodeId: newId,
+					tagName: n.localName,
+				});
+				for (const [attrName, attrVal] of n._attrMap) {
+					this._emitMutation({
+						kind: 'setAttribute',
+						nodeId: newId,
+						name: attrName,
+						value: attrVal,
+					});
+				}
+			} else if (n instanceof VirtualText) {
+				this._emitMutation({
+					kind: 'createText',
+					nodeId: newId,
+					data: n.data,
+				});
+			}
 			for (const child of n._childNodes) {
 				adoptSubtree(child);
+				if (
+					(n instanceof VirtualElement || n instanceof VirtualShadowRoot) &&
+					(child instanceof VirtualElement || child instanceof VirtualText)
+				) {
+					this._emitMutation({
+						kind: 'append',
+						parentId: newId,
+						childId: child.nodeId,
+					});
+				}
 			}
 			if (n instanceof VirtualElement) {
 				if (n.localName === 'template' && n.content) {
@@ -5399,6 +5461,11 @@ export class VirtualDocument extends VirtualNode {
 		this.geometryReader = null;
 		this.customElementHooks = null;
 		this._onElementCreated = null;
+		this._onInertDocumentCreated = null;
+		if (this._templateContentsOwnerDoc) {
+			this._templateContentsOwnerDoc.dispose();
+			this._templateContentsOwnerDoc = null;
+		}
 		this._onTitleChange = null;
 		this._onAdSlotCandidate = null;
 		this._vdomActiveElement = null;
@@ -5902,6 +5969,8 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 	}
 
 	if (htmlEl) {
+		const fragChildren = frag.childNodes.slice();
+		const htmlIdx = fragChildren.indexOf(htmlEl);
 		doc.appendChild(htmlEl);
 		if (!doc.head) {
 			const head = doc.createElement('head');
@@ -5910,6 +5979,41 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 		if (!doc.body) {
 			const body = doc.createElement('body');
 			htmlEl.appendChild(body);
+		}
+		const body = doc.body!;
+		// HTML5 §13.2.6.4.19 ("after body") & §13.2.6.4.22 ("after after body"):
+		// streaming SSR chunks (e.g. Reddit <template for="..."> and
+		// <suspense-replace>) frequently arrive after </body> and </html>;
+		// foster/reprocess trailing elements and non-whitespace text into <body>.
+		const htmlChildren = htmlEl.childNodes.slice();
+		const bodyIdx = htmlChildren.indexOf(body);
+		if (bodyIdx >= 0) {
+			for (let i = bodyIdx + 1; i < htmlChildren.length; i++) {
+				const extra = htmlChildren[i];
+				if (
+					extra instanceof VirtualElement &&
+					extra.localName !== 'head' &&
+					extra.localName !== 'body'
+				) {
+					body.appendChild(extra);
+				} else if (
+					extra instanceof VirtualText &&
+					extra.data.trim().length > 0
+				) {
+					body.appendChild(extra);
+				}
+			}
+		}
+		for (let i = htmlIdx + 1; i < fragChildren.length; i++) {
+			const trailing = fragChildren[i];
+			if (trailing instanceof VirtualElement) {
+				body.appendChild(trailing);
+			} else if (
+				trailing instanceof VirtualText &&
+				trailing.data.trim().length > 0
+			) {
+				body.appendChild(trailing);
+			}
 		}
 		return;
 	}
@@ -6085,9 +6189,15 @@ function parseHTMLInto(
 			(current instanceof VirtualElement &&
 				current.namespaceURI === 'http://www.w3.org/2000/svg' &&
 				current.localName !== 'foreignobject');
+		const inInertTemplate = stack.some(
+			(s) => s instanceof VirtualElement && s.localName === 'template',
+		);
+		const elDoc = inInertTemplate
+			? doc._getTemplateContentsOwnerDocument()
+			: doc;
 		const el = inSvg
-			? doc.createElementNS('http://www.w3.org/2000/svg', tagName)
-			: doc.createElement(tagName);
+			? elDoc.createElementNS('http://www.w3.org/2000/svg', tagName)
+			: elDoc.createElement(tagName);
 		let selfClosing = false;
 
 		while (p < len) {

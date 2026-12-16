@@ -1,0 +1,36 @@
+[package]
+name = "lowerer"
+version = "0.1.0"
+edition = "2024"
+description = "OXC-powered static lexical pre-lowerer for StompRealm compartments, built to wasm32"
+license = "GPL-3.0-only"
+publish = false
+
+# Standalone crate: keep separate from the wasm32 workspace in ../Cargo.toml
+# so `cargo build --offline` and `cargo test --offline` work without container patches.
+[workspace]
+
+[lib]
+name = "lowerer"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+edits = { path = "../edits" }
+oxc = { version = "=0.158.0", default-features = false, features = ["ast_visit"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+
+[profile.release.package.oxc_parser]
+opt-level = 3
+
+[profile.release.package.lowerer]
+opt-level = 3
+
+[profile.release.package.edits]
+opt-level = 3

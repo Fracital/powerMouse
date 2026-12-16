@@ -56,3 +56,11 @@ export {
 	searchEngine,
 	type SearchEngine,
 } from '../bootstrapper/searchEngines';
+export {
+	damerauLevenshtein,
+	POPULAR_SITES,
+	suggestUrlTypo,
+	typoRows,
+	type TypoSuggestion,
+	type TypoSuggestOptions,
+} from './typoSuggest';

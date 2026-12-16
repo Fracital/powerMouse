@@ -78,9 +78,14 @@
 			"types": "./dist/types/kernel/index.d.ts",
 			"default": "./dist/kernel.mjs"
 		},
+		"./vault": {
+			"types": "./dist/types/vault/index.d.ts",
+			"default": "./dist/vault.mjs"
+		},
 		"./holywisp_tls.wasm": "./dist/holywisp_tls.wasm",
 		"./holywisp_tls.simd.wasm": "./dist/holywisp_tls.simd.wasm",
 		"./core.wasm": "./dist/core.wasm",
+		"./js2wasm.wasm": "./dist/js2wasm.wasm",
 		"./path": {
 			"types": "./lib/index.d.cts",
 			"default": "./lib/index.cjs"

@@ -1,0 +1,1541 @@
+//! CSS selector remapping, URL rewriting/extraction, custom property namespacing,
+//! viewport unit scoping, `rem` unit rewriting, animation & font-family rewriting.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::scanner::{
+    decode_css_escapes, is_alnum_or_underscore, is_ascii_alpha, is_css_space, is_ident_char,
+    is_unsafe_css_url, match_ascii_lower_at, push_escape_closing_style, trim_css,
+};
+
+#[derive(Debug, Clone)]
+pub struct UrlPatch {
+    pub target: u8, // 0 = css, 1 = fontFacesCss, 2 = propertiesCss
+    pub is_font: u8,
+    pub byte_offset: u32,
+    pub byte_len: u32,
+    pub raw_url: String,
+}
+
+pub fn unquote_font_family(name: &str) -> &str {
+    let t = trim_css(name);
+    let b = t.as_bytes();
+    if b.len() >= 2 && ((b[0] == b'"' && b[b.len() - 1] == b'"') || (b[0] == b'\'' && b[b.len() - 1] == b'\'')) {
+        return &t[1..b.len() - 1];
+    }
+    t
+}
+
+pub fn split_top_level_by_comma(input: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = input.as_bytes();
+    let mut depth: u32 = 0;
+    let mut start = 0;
+    for (i, &c) in bytes.iter().enumerate() {
+        if c == b'(' {
+            depth += 1;
+        } else if c == b')' && depth > 0 {
+            depth -= 1;
+        } else if c == b',' && depth == 0 {
+            out.push(&input[start..i]);
+            start = i + 1;
+        }
+    }
+    out.push(&input[start..]);
+    out
+}
+
+pub fn extract_import_url(prelude: &str) -> Option<String> {
+    let bytes = prelude.as_bytes();
+    let len = bytes.len();
+    // Look for url(...)
+    let mut i = 0;
+    while i + 4 <= len {
+        if match_ascii_lower_at(bytes, i, b"url(") {
+            if let Some((raw, _)) = find_url_func_end(prelude, i) {
+                return Some(raw.to_string());
+            }
+        }
+        i += 1;
+    }
+    // Or leading quoted string
+    let trimmed = trim_css(prelude);
+    let tb = trimmed.as_bytes();
+    if !tb.is_empty() && (tb[0] == b'"' || tb[0] == b'\'') {
+        let q = tb[0];
+        let mut j = 1;
+        while j < tb.len() {
+            if tb[j] == q {
+                return Some(trimmed[1..j].to_string());
+            }
+            j += 1;
+        }
+    }
+    None
+}
+
+fn find_url_func_end(s: &str, i: usize) -> Option<(&str, usize)> {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut j = i + 4;
+    while j < len && is_css_space(bytes[j]) {
+        j += 1;
+    }
+    let q_code = if j < len { bytes[j] } else { 0 };
+    if q_code == b'"' || q_code == b'\'' {
+        let str_start = j + 1;
+        j += 1;
+        while j < len {
+            let qc = bytes[j];
+            if qc == b'\\' && j + 1 < len {
+                j += 2;
+                continue;
+            }
+            if qc == q_code {
+                break;
+            }
+            j += 1;
+        }
+        let raw = &s[str_start..j];
+        if j < len && bytes[j] == q_code {
+            j += 1;
+        }
+        while j < len && is_css_space(bytes[j]) {
+            j += 1;
+        }
+        if j < len && bytes[j] == b')' {
+            return Some((raw, j + 1));
+        }
+        None
+    } else {
+        let raw_start = j;
+        let mut depth: u32 = 0;
+        let mut end_idx = None;
+        while j < len {
+            let uc = bytes[j];
+            if uc == b'\\' && j + 1 < len {
+                j += 2;
+                continue;
+            }
+            if uc == b'(' {
+                depth += 1;
+            } else if uc == b')' {
+                if depth == 0 {
+                    end_idx = Some(j + 1);
+                    break;
+                }
+                depth -= 1;
+            }
+            j += 1;
+        }
+        let end = end_idx?;
+        Some((trim_css(&s[raw_start..j]), end))
+    }
+}
+
+fn match_image_set_open(bytes: &[u8], i: usize) -> Option<usize> {
+    if i > 0 && is_ident_char(bytes[i - 1]) {
+        return None;
+    }
+    if (bytes[i] | 32) == b'i' && match_ascii_lower_at(bytes, i, b"image-set(") {
+        return Some(i + 10);
+    }
+    if bytes[i] == b'-' && match_ascii_lower_at(bytes, i, b"-webkit-image-set(") {
+        return Some(i + 18);
+    }
+    None
+}
+
+fn push_escaped_url_inner(out: &mut String, s: &str) {
+    // Escape `"` -> `\"` and `</style` -> `<\/style`
+    if !s.contains('"') {
+        push_escape_closing_style(out, s);
+        return;
+    }
+    let mut tmp = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        if ch == '"' {
+            tmp.push_str("\\\"");
+        } else {
+            tmp.push(ch);
+        }
+    }
+    push_escape_closing_style(out, &tmp);
+}
+
+fn emit_resolved_url_token(
+    out: &mut String,
+    target: u8,
+    is_font: u8,
+    raw: &str,
+    record_patches: bool,
+    patches: &mut Vec<UrlPatch>,
+) {
+    if is_unsafe_css_url(raw) {
+        out.push_str("data:,");
+        return;
+    }
+    if record_patches {
+        let start = out.len() as u32;
+        let decoded = decode_css_escapes(raw, true);
+        let trimmed = trim_css(&decoded);
+        push_escaped_url_inner(out, trimmed);
+        let end = out.len() as u32;
+        patches.push(UrlPatch {
+            target,
+            is_font,
+            byte_offset: start,
+            byte_len: end - start,
+            raw_url: raw.to_string(),
+        });
+    } else {
+        let decoded = decode_css_escapes(raw, true);
+        let trimmed = trim_css(&decoded);
+        if is_unsafe_css_url(trimmed) {
+            out.push_str("data:,");
+        } else {
+            push_escaped_url_inner(out, trimmed);
+        }
+    }
+}
+
+fn write_image_set_body(
+    out: &mut String,
+    target: u8,
+    is_font: u8,
+    body: &str,
+    record_patches: bool,
+    patches: &mut Vec<UrlPatch>,
+) {
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut depth: u32 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if c == b'"' || c == b'\'' {
+            let str_start = i + 1;
+            let mut j = str_start;
+            while j < len {
+                let qc = bytes[j];
+                if qc == b'\\' && j + 1 < len {
+                    j += 2;
+                    continue;
+                }
+                if qc == c {
+                    break;
+                }
+                j += 1;
+            }
+            let end_idx = if j < len && bytes[j] == c { j + 1 } else { j };
+            if depth == 0 {
+                push_escape_closing_style(out, &body[last_copy..i]);
+                out.push('"');
+                emit_resolved_url_token(
+                    out,
+                    target,
+                    is_font,
+                    &body[str_start..j],
+                    record_patches,
+                    patches,
+                );
+                out.push('"');
+                last_copy = end_idx;
+            }
+            i = end_idx;
+            continue;
+        }
+        if (c | 32) == b'u'
+            && i + 3 < len
+            && (bytes[i + 1] | 32) == b'r'
+            && (bytes[i + 2] | 32) == b'l'
+            && bytes[i + 3] == b'('
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            if let Some((raw, end_idx)) = find_url_func_end(body, i) {
+                push_escape_closing_style(out, &body[last_copy..i]);
+                out.push_str("url(\"");
+                emit_resolved_url_token(out, target, is_font, raw, record_patches, patches);
+                out.push_str("\")");
+                last_copy = end_idx;
+                i = end_idx;
+                continue;
+            }
+        }
+        if c == b'(' {
+            depth += 1;
+        } else if c == b')' && depth > 0 {
+            depth -= 1;
+        }
+        i += 1;
+    }
+
+    if last_copy < len {
+        push_escape_closing_style(out, &body[last_copy..]);
+    }
+}
+
+/// Write `value` into `out`, rewriting `url(...)` and `image-set(...)` / `-webkit-image-set(...)`,
+/// blocking unsafe URLs, escaping `</style`, and optionally recording URL patches with exact byte offsets.
+pub fn write_value_with_urls(
+    out: &mut String,
+    target: u8,
+    is_font: u8,
+    value: &str,
+    record_patches: bool,
+    patches: &mut Vec<UrlPatch>,
+) {
+    let normalized = decode_css_escapes(value, false);
+    let s = normalized.as_ref();
+    let bytes = s.as_bytes();
+    if !bytes.contains(&b'(') || !has_url_func_hint(bytes) {
+        push_escape_closing_style(out, s);
+        return;
+    }
+
+    let len = bytes.len();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if let Some(img_set_start) = match_image_set_open(bytes, i) {
+            let mut j = img_set_start;
+            let mut depth: u32 = 1;
+            let mut inner_quote: u8 = 0;
+            while j < len && depth > 0 {
+                let ic = bytes[j];
+                if inner_quote != 0 {
+                    if ic == b'\\' && j + 1 < len {
+                        j += 2;
+                        continue;
+                    }
+                    if ic == inner_quote {
+                        inner_quote = 0;
+                    }
+                } else if ic == b'"' || ic == b'\'' {
+                    inner_quote = ic;
+                } else if ic == b'(' {
+                    depth += 1;
+                } else if ic == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                push_escape_closing_style(out, &s[last_copy..img_set_start]);
+                write_image_set_body(
+                    out,
+                    target,
+                    is_font,
+                    &s[img_set_start..j],
+                    record_patches,
+                    patches,
+                );
+                out.push(')');
+                last_copy = j + 1;
+                i = j + 1;
+                continue;
+            }
+        }
+        if (c | 32) == b'u'
+            && i + 3 < len
+            && (bytes[i + 1] | 32) == b'r'
+            && (bytes[i + 2] | 32) == b'l'
+            && bytes[i + 3] == b'('
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            if let Some((raw, end_idx)) = find_url_func_end(s, i) {
+                push_escape_closing_style(out, &s[last_copy..i]);
+                out.push_str("url(\"");
+                emit_resolved_url_token(out, target, is_font, raw, record_patches, patches);
+                out.push_str("\")");
+                last_copy = end_idx;
+                i = end_idx;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if last_copy < len {
+        push_escape_closing_style(out, &s[last_copy..]);
+    }
+}
+
+#[inline]
+fn has_url_func_hint(bytes: &[u8]) -> bool {
+    let len = bytes.len();
+    let mut i = 0;
+    while i + 3 < len {
+        let lo = bytes[i] | 32;
+        if lo == b'u' && (bytes[i + 1] | 32) == b'r' && (bytes[i + 2] | 32) == b'l' {
+            return true;
+        }
+        if lo == b'i' && match_ascii_lower_at(bytes, i, b"image-set") {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+#[inline]
+fn has_remap_hint(bytes: &[u8]) -> bool {
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        let c = bytes[i];
+        if c == b':' {
+            if match_ascii_lower_at(bytes, i + 1, b"root")
+                || match_ascii_lower_at(bytes, i + 1, b"host-context(")
+            {
+                return true;
+            }
+        } else if (c | 32) == b'h' && match_ascii_lower_at(bytes, i, b"html") {
+            return true;
+        } else if (c | 32) == b'b' && match_ascii_lower_at(bytes, i, b"body") {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Remap `:root`, `html`, `body` selectors and neutralize `:host-context(...)`
+/// and combinator-preceded `* html` / `:first-child+html` IE6/IE7 hacks.
+pub fn remap_root_selector<'a>(
+    selector_text: &'a str,
+    html_sel: &str,
+    body_sel: &str,
+) -> Cow<'a, str> {
+    let decoded = decode_css_escapes(selector_text, false);
+    let bytes = decoded.as_bytes();
+    if !has_remap_hint(bytes) {
+        return decoded;
+    }
+    let s = decoded.as_ref();
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+    let mut attr_depth: u32 = 0;
+    let mut paren_depth: u32 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'\\' && i + 1 < len {
+            i += 2;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == b'[' {
+            attr_depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == b']' {
+            if attr_depth > 0 {
+                attr_depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if attr_depth > 0 {
+            i += 1;
+            continue;
+        }
+        if c == b'(' {
+            paren_depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == b')' {
+            if paren_depth > 0 {
+                paren_depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+
+        let prev_code = if i > 0 { bytes[i - 1] } else { 0 };
+
+        if c == b':' && prev_code != b':' {
+            // Neutralize `:host-context(...)`
+            if i + 14 <= len && match_ascii_lower_at(bytes, i + 1, b"host-context(") {
+                let mut j = i + 14;
+                let mut depth: u32 = 1;
+                let mut inner_quote: u8 = 0;
+                while j < len && depth > 0 {
+                    let ic = bytes[j];
+                    if inner_quote != 0 {
+                        if ic == b'\\' && j + 1 < len {
+                            j += 2;
+                            continue;
+                        }
+                        if ic == inner_quote {
+                            inner_quote = 0;
+                        }
+                    } else if ic == b'"' || ic == b'\'' {
+                        inner_quote = ic;
+                    } else if ic == b'(' {
+                        depth += 1;
+                    } else if ic == b')' {
+                        depth -= 1;
+                    }
+                    j += 1;
+                }
+                if out.is_empty() {
+                    out.reserve(len + 16);
+                }
+                out.push_str(&s[last_copy..i]);
+                out.push_str(":not(*)");
+                last_copy = j;
+                i = j;
+                continue;
+            }
+
+            // `:root`
+            if match_ascii_lower_at(bytes, i + 1, b"root") {
+                let next_code = if i + 5 < len { bytes[i + 5] } else { 0 };
+                if !is_ident_char(next_code) {
+                    let mut k_prev = i;
+                    while k_prev > 0 && is_css_space(bytes[k_prev - 1]) {
+                        k_prev -= 1;
+                    }
+                    let non_space_prev = if k_prev > 0 { bytes[k_prev - 1] } else { 0 };
+                    let preceded_by_combinator = non_space_prev != 0
+                        && non_space_prev != b','
+                        && non_space_prev != b'('
+                        && (is_css_space(prev_code)
+                            || prev_code == b'>'
+                            || prev_code == b'+'
+                            || prev_code == b'~');
+                    if preceded_by_combinator {
+                        if out.is_empty() {
+                            out.reserve(len + 16);
+                        }
+                        out.push_str(&s[last_copy..i]);
+                        out.push_str(":not(*)");
+                        last_copy = i + 5;
+                        i += 5;
+                        continue;
+                    }
+                    let compounded_right =
+                        matches!(next_code, b'.' | b'#' | b'[' | b':');
+                    let compounded_left = prev_code != 0
+                        && !is_css_space(prev_code)
+                        && !matches!(prev_code, b',' | b'>' | b'+' | b'~' | b'(');
+                    let compounded = compounded_right || compounded_left;
+                    let mut has_child_combinator = false;
+                    if !compounded && paren_depth == 0 {
+                        let mut k = i + 5;
+                        while k < len && is_css_space(bytes[k]) {
+                            k += 1;
+                        }
+                        if k < len && bytes[k] == b'>' {
+                            has_child_combinator = true;
+                        }
+                    }
+                    let use_html = compounded || paren_depth > 0 || has_child_combinator;
+                    if out.is_empty() {
+                        out.reserve(len + 16);
+                    }
+                    out.push_str(&s[last_copy..i]);
+                    out.push_str(if use_html { html_sel } else { ":host" });
+                    last_copy = i + 5;
+                    i += 5;
+                    continue;
+                }
+            }
+        }
+
+        // `html` and `body` type selectors
+        let lower = c | 32;
+        if (lower == b'h' || lower == b'b')
+            && (prev_code == 0
+                || is_css_space(prev_code)
+                || matches!(prev_code, b',' | b'>' | b'+' | b'~' | b'('))
+        {
+            let is_html = lower == b'h' && match_ascii_lower_at(bytes, i, b"html");
+            let is_body = !is_html && lower == b'b' && match_ascii_lower_at(bytes, i, b"body");
+            if is_html || is_body {
+                let after_code = if i + 4 < len { bytes[i + 4] } else { 0 };
+                if after_code != b'|' && !is_ident_char(after_code) {
+                    let mut replacement = if is_html { html_sel } else { body_sel };
+                    if is_html {
+                        let mut k_prev = i;
+                        while k_prev > 0 && is_css_space(bytes[k_prev - 1]) {
+                            k_prev -= 1;
+                        }
+                        let non_space_prev = if k_prev > 0 { bytes[k_prev - 1] } else { 0 };
+                        if non_space_prev != 0 && non_space_prev != b',' && non_space_prev != b'(' {
+                            replacement = ":not(*)";
+                        }
+                    }
+                    if out.is_empty() {
+                        out.reserve(len + 16);
+                    }
+                    out.push_str(&s[last_copy..i]);
+                    out.push_str(replacement);
+                    last_copy = i + 4;
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return decoded;
+    }
+    if last_copy < len {
+        out.push_str(&s[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+fn is_root_subject_selector(single_selector: &str, html_class_token: &str) -> bool {
+    let s = trim_css(single_selector);
+    if s.is_empty() || (!s.contains(html_class_token) && !s.contains(":host")) {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let mut depth: u32 = 0;
+    let mut quote: u8 = 0;
+    let mut last_combinator_end = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'\\' && i + 1 < bytes.len() {
+            i += 2;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == b'(' || c == b'[' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == b')' || c == b']' {
+            if depth > 0 {
+                depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if depth == 0 && (is_css_space(c) || c == b'>' || c == b'+' || c == b'~') {
+            last_combinator_end = i + 1;
+        }
+        i += 1;
+    }
+
+    let subject = &s[last_combinator_end..];
+    let sb = subject.as_bytes();
+    if let Some(html_idx) = subject.find(html_class_token) {
+        let after_idx = html_idx + html_class_token.len();
+        if after_idx >= sb.len() || !is_ident_char(sb[after_idx]) {
+            return true;
+        }
+    }
+    if let Some(host_idx) = subject.find(":host") {
+        let after_host = host_idx + 5;
+        if after_host >= sb.len() || !is_ident_char(sb[after_host]) {
+            return true;
+        }
+    }
+    false
+}
+
+pub struct RootSelectorClassification<'a> {
+    pub all_root: bool,
+    pub root_selectors: Vec<&'a str>,
+}
+
+pub fn classify_root_selectors<'a>(
+    scoped_selector: &'a str,
+    html_class_token: &str,
+) -> RootSelectorClassification<'a> {
+    if !scoped_selector.contains(html_class_token) && !scoped_selector.contains(":host") {
+        return RootSelectorClassification {
+            all_root: false,
+            root_selectors: Vec::new(),
+        };
+    }
+    let parts = split_top_level_by_comma(scoped_selector);
+    let mut root_selectors = Vec::new();
+    for &part in &parts {
+        let sel = trim_css(part);
+        if !sel.is_empty() && is_root_subject_selector(sel, html_class_token) {
+            root_selectors.push(sel);
+        }
+    }
+    let all_root = !root_selectors.is_empty() && root_selectors.len() == parts.len();
+    RootSelectorClassification {
+        all_root,
+        root_selectors,
+    }
+}
+
+pub fn namespace_custom_property_name<'a>(property: &'a str, full_prefix: &str) -> Cow<'a, str> {
+    let b = property.as_bytes();
+    if b.len() < 2 || b[0] != b'-' || b[1] != b'-' {
+        return Cow::Borrowed(property);
+    }
+    if property.starts_with(full_prefix) {
+        return Cow::Borrowed(property);
+    }
+    let mut out = String::with_capacity(full_prefix.len() + property.len() - 2);
+    out.push_str(full_prefix);
+    out.push_str(&property[2..]);
+    Cow::Owned(out)
+}
+
+pub fn namespace_custom_properties_in_value<'a>(
+    value: &'a str,
+    full_prefix: &str,
+) -> Cow<'a, str> {
+    if !value.contains("--") || !value.contains('(') {
+        return Cow::Borrowed(value);
+    }
+    let bytes = value.as_bytes();
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if (c | 32) == b'v'
+            && i + 3 < len
+            && (bytes[i + 1] | 32) == b'a'
+            && (bytes[i + 2] | 32) == b'r'
+            && bytes[i + 3] == b'('
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            let mut j = i + 4;
+            while j < len && is_css_space(bytes[j]) {
+                j += 1;
+            }
+            if j + 1 < len && bytes[j] == b'-' && bytes[j + 1] == b'-' {
+                let name_start = j;
+                j += 2;
+                while j < len && is_ident_char(bytes[j]) {
+                    j += 1;
+                }
+                if j - name_start > 2 {
+                    let prop_name = &value[name_start..j];
+                    if !prop_name.starts_with(full_prefix) {
+                        if out.is_empty() {
+                            out.reserve(len + 16);
+                        }
+                        out.push_str(&value[last_copy..name_start]);
+                        out.push_str(full_prefix);
+                        out.push_str(&prop_name[2..]);
+                        last_copy = j;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return Cow::Borrowed(value);
+    }
+    if last_copy < len {
+        out.push_str(&value[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+fn map_viewport_unit(unit: &str) -> Option<&'static str> {
+    if unit.eq_ignore_ascii_case("vw")
+        || unit.eq_ignore_ascii_case("dvw")
+        || unit.eq_ignore_ascii_case("svw")
+        || unit.eq_ignore_ascii_case("lvw")
+    {
+        Some("cqw")
+    } else if unit.eq_ignore_ascii_case("vh")
+        || unit.eq_ignore_ascii_case("dvh")
+        || unit.eq_ignore_ascii_case("svh")
+        || unit.eq_ignore_ascii_case("lvh")
+    {
+        Some("cqh")
+    } else if unit.eq_ignore_ascii_case("vmin")
+        || unit.eq_ignore_ascii_case("dvmin")
+        || unit.eq_ignore_ascii_case("svmin")
+        || unit.eq_ignore_ascii_case("lvmin")
+    {
+        Some("cqmin")
+    } else if unit.eq_ignore_ascii_case("vmax")
+        || unit.eq_ignore_ascii_case("dvmax")
+        || unit.eq_ignore_ascii_case("svmax")
+        || unit.eq_ignore_ascii_case("lvmax")
+    {
+        Some("cqmax")
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn has_viewport_unit_hint(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if (bytes[i] | 32) == b'v' {
+            let next = bytes[i + 1] | 32;
+            if next == b'w' || next == b'h' || next == b'm' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn scope_viewport_units_in_value(value: &str) -> Cow<'_, str> {
+    let bytes = value.as_bytes();
+    if !has_viewport_unit_hint(bytes) {
+        return Cow::Borrowed(value);
+    }
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        // Skip url(...)
+        if (c | 32) == b'u'
+            && i + 3 < len
+            && (bytes[i + 1] | 32) == b'r'
+            && (bytes[i + 2] | 32) == b'l'
+            && bytes[i + 3] == b'('
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            i = skip_url_func(bytes, i + 4);
+            continue;
+        }
+
+        let is_digit = c.is_ascii_digit();
+        let is_leading_dot = c == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit();
+        if is_digit || is_leading_dot {
+            let prev_code = if i > 0 { bytes[i - 1] } else { 0 };
+            let part_of_ident = is_alnum_or_underscore(prev_code)
+                || (prev_code == b'-' && i > 1 && is_ident_char(bytes[i - 2]));
+            if !part_of_ident {
+                let mut j = scan_css_number(bytes, i, is_digit);
+                let unit_start = j;
+                while j < len && is_ascii_alpha(bytes[j]) {
+                    j += 1;
+                }
+                if j > unit_start && (j >= len || !is_ident_char(bytes[j])) {
+                    if let Some(mapped) = map_viewport_unit(&value[unit_start..j]) {
+                        if out.is_empty() {
+                            out.reserve(len + 8);
+                        }
+                        out.push_str(&value[last_copy..unit_start]);
+                        out.push_str(mapped);
+                        last_copy = j;
+                        i = j;
+                        continue;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return Cow::Borrowed(value);
+    }
+    if last_copy < len {
+        out.push_str(&value[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+#[inline]
+fn skip_url_func(bytes: &[u8], start: usize) -> usize {
+    let len = bytes.len();
+    let mut j = start;
+    let mut url_quote: u8 = 0;
+    let mut depth: u32 = 1;
+    while j < len && depth > 0 {
+        let uc = bytes[j];
+        if url_quote != 0 {
+            if uc == b'\\' && j + 1 < len {
+                j += 2;
+                continue;
+            }
+            if uc == url_quote {
+                url_quote = 0;
+            }
+        } else if uc == b'"' || uc == b'\'' {
+            url_quote = uc;
+        } else if uc == b'(' {
+            depth += 1;
+        } else if uc == b')' {
+            depth -= 1;
+        }
+        j += 1;
+    }
+    j
+}
+
+#[inline]
+fn scan_css_number(bytes: &[u8], start: usize, is_digit: bool) -> usize {
+    let len = bytes.len();
+    let mut j = start;
+    if is_digit {
+        while j < len && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j + 1 < len && bytes[j] == b'.' && bytes[j + 1].is_ascii_digit() {
+            j += 1;
+            while j < len && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+        }
+    } else {
+        j += 1;
+        while j < len && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+    }
+    // Optional scientific notation exponent.
+    if j < len && (bytes[j] | 32) == b'e' {
+        let mut k = j + 1;
+        if k < len && (bytes[k] == b'+' || bytes[k] == b'-') {
+            k += 1;
+        }
+        if k < len && bytes[k].is_ascii_digit() {
+            while k < len && bytes[k].is_ascii_digit() {
+                k += 1;
+            }
+            j = k;
+        }
+    }
+    j
+}
+
+#[inline]
+pub fn has_rem_hint(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if (bytes[i] | 32) == b'r'
+            && (bytes[i + 1] | 32) == b'e'
+            && (bytes[i + 2] | 32) == b'm'
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn scope_rem_units_in_value<'a>(value: &'a str, rem_base: &str) -> Cow<'a, str> {
+    let bytes = value.as_bytes();
+    if !has_rem_hint(bytes) {
+        return Cow::Borrowed(value);
+    }
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        // Skip url(...)
+        if (c | 32) == b'u'
+            && i + 3 < len
+            && (bytes[i + 1] | 32) == b'r'
+            && (bytes[i + 2] | 32) == b'l'
+            && bytes[i + 3] == b'('
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            i = skip_url_func(bytes, i + 4);
+            continue;
+        }
+
+        let is_sign = c == b'-' || c == b'+';
+        let num_start = i;
+        let mut num_digit_pos = i;
+        if is_sign {
+            let prev_code = if i > 0 { bytes[i - 1] } else { 0 };
+            if is_ident_char(prev_code) || prev_code == b')' {
+                i += 1;
+                continue;
+            }
+            num_digit_pos = i + 1;
+            if num_digit_pos >= len {
+                i += 1;
+                continue;
+            }
+        }
+        let dc0 = bytes[num_digit_pos];
+        let is_digit = dc0.is_ascii_digit();
+        let is_leading_dot =
+            dc0 == b'.' && num_digit_pos + 1 < len && bytes[num_digit_pos + 1].is_ascii_digit();
+
+        if is_digit || is_leading_dot {
+            let prev_code = if num_start > 0 { bytes[num_start - 1] } else { 0 };
+            let part_of_ident = is_alnum_or_underscore(prev_code)
+                || (prev_code == b'-' && num_start > 1 && is_ident_char(bytes[num_start - 2]));
+            if !part_of_ident {
+                let mut j = scan_css_number(bytes, num_digit_pos, is_digit);
+                let unit_start = j;
+                while j < len && is_ascii_alpha(bytes[j]) {
+                    j += 1;
+                }
+                if j - unit_start == 3
+                    && (bytes[unit_start] | 32) == b'r'
+                    && (bytes[unit_start + 1] | 32) == b'e'
+                    && (bytes[unit_start + 2] | 32) == b'm'
+                    && (j >= len || !is_ident_char(bytes[j]))
+                {
+                    if out.is_empty() {
+                        out.reserve(len + 32);
+                    }
+                    out.push_str(&value[last_copy..num_start]);
+                    out.push_str("calc(");
+                    out.push_str(&value[num_start..unit_start]);
+                    out.push_str(" * ");
+                    out.push_str(rem_base);
+                    out.push(')');
+                    last_copy = j;
+                    i = j;
+                    continue;
+                }
+                i = j;
+                continue;
+            }
+        }
+
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return Cow::Borrowed(value);
+    }
+    if last_copy < len {
+        out.push_str(&value[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+fn format_px_number(px: f64) -> String {
+    let rounded = (px * 10000.0).round() / 10000.0;
+    // Match JS `${rounded}px` (no trailing `.0` for integers, up to 4 decimal places).
+    let normalized = if rounded == 0.0 { 0.0 } else { rounded };
+    if normalized.fract() == 0.0 {
+        format!("{}px", normalized as i64)
+    } else {
+        let s = format!("{:.4}", normalized);
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        format!("{}px", trimmed)
+    }
+}
+
+fn root_font_size_keyword(lower: &str) -> Option<&'static str> {
+    match lower {
+        "xx-small" => Some("9px"),
+        "x-small" => Some("10px"),
+        "small" => Some("13px"),
+        "medium" | "initial" | "unset" | "revert" | "revert-layer" => Some("16px"),
+        "large" => Some("18px"),
+        "x-large" => Some("24px"),
+        "xx-large" => Some("32px"),
+        "xxx-large" => Some("48px"),
+        _ => None,
+    }
+}
+
+fn parse_signed_number_prefix(s: &str) -> Option<(f64, &str)> {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    if i < len && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let digit_start = i;
+    while i < len && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let has_int = i > digit_start;
+    let mut has_frac = false;
+    if i < len && bytes[i] == b'.' {
+        let frac_start = i + 1;
+        let mut k = frac_start;
+        while k < len && bytes[k].is_ascii_digit() {
+            k += 1;
+        }
+        if k > frac_start {
+            has_frac = true;
+            i = k;
+        }
+    }
+    if !has_int && !has_frac {
+        return None;
+    }
+    let num = s[..i].parse::<f64>().ok()?;
+    if !num.is_finite() {
+        return None;
+    }
+    Some((num, &s[i..]))
+}
+
+pub fn resolve_root_font_size_for_rem(raw_value: &str) -> Option<String> {
+    let trimmed = trim_css(raw_value);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(kw) = root_font_size_keyword(&lower) {
+        return Some(kw.to_string());
+    }
+    if matches!(lower.as_str(), "inherit" | "smaller" | "larger") {
+        return None;
+    }
+    if let Some((num, unit)) = parse_signed_number_prefix(trimmed) {
+        if unit == "%" {
+            return if num >= 0.0 {
+                Some(format_px_number((num / 100.0) * 16.0))
+            } else {
+                None
+            };
+        }
+        if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("rem") {
+            return if num >= 0.0 {
+                Some(format_px_number(num * 16.0))
+            } else {
+                None
+            };
+        }
+    }
+    if has_rem_hint(trimmed.as_bytes()) {
+        return Some(scope_rem_units_in_value(trimmed, "16px").into_owned());
+    }
+    Some(trimmed.to_string())
+}
+
+pub fn extract_font_size_from_shorthand(shorthand: &str) -> Option<&str> {
+    for raw in shorthand.split_whitespace() {
+        if raw.is_empty() {
+            continue;
+        }
+        let candidate = match raw.find('/') {
+            Some(idx) => &raw[..idx],
+            None => raw,
+        };
+        let lower = candidate.to_ascii_lowercase();
+        if root_font_size_keyword(&lower).is_some() {
+            return Some(candidate);
+        }
+        if let Some((_, unit)) = parse_signed_number_prefix(candidate) {
+            let u = unit.to_ascii_lowercase();
+            if matches!(
+                u.as_str(),
+                "%" | "px"
+                    | "em"
+                    | "rem"
+                    | "pt"
+                    | "pc"
+                    | "in"
+                    | "cm"
+                    | "mm"
+                    | "q"
+                    | "vw"
+                    | "vh"
+                    | "vmin"
+                    | "vmax"
+                    | "cqi"
+                    | "cqb"
+                    | "cqmin"
+                    | "cqmax"
+            ) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[inline]
+fn is_animation_keyword(tok: &str) -> bool {
+    let b = tok.as_bytes();
+    match b.len() {
+        4 => {
+            tok.eq_ignore_ascii_case("none")
+                || tok.eq_ignore_ascii_case("both")
+                || tok.eq_ignore_ascii_case("ease")
+        }
+        5 => tok.eq_ignore_ascii_case("unset"),
+        6 => {
+            tok.eq_ignore_ascii_case("normal")
+                || tok.eq_ignore_ascii_case("paused")
+                || tok.eq_ignore_ascii_case("linear")
+                || tok.eq_ignore_ascii_case("revert")
+        }
+        7 => {
+            tok.eq_ignore_ascii_case("initial")
+                || tok.eq_ignore_ascii_case("inherit")
+                || tok.eq_ignore_ascii_case("reverse")
+                || tok.eq_ignore_ascii_case("running")
+                || tok.eq_ignore_ascii_case("ease-in")
+        }
+        8 => {
+            tok.eq_ignore_ascii_case("forwards")
+                || tok.eq_ignore_ascii_case("infinite")
+                || tok.eq_ignore_ascii_case("ease-out")
+                || tok.eq_ignore_ascii_case("step-end")
+        }
+        9 => tok.eq_ignore_ascii_case("alternate") || tok.eq_ignore_ascii_case("backwards"),
+        10 => tok.eq_ignore_ascii_case("step-start"),
+        11 => tok.eq_ignore_ascii_case("ease-in-out"),
+        17 => tok.eq_ignore_ascii_case("alternate-reverse"),
+        _ => false,
+    }
+}
+
+pub fn rewrite_animation_value<'a>(
+    value: &'a str,
+    keyframe_map: &HashMap<String, String>,
+) -> Cow<'a, str> {
+    if keyframe_map.is_empty() {
+        return Cow::Borrowed(value);
+    }
+    let items = split_top_level_by_comma(value);
+    let mut result_items = Vec::with_capacity(items.len());
+    for item in items {
+        let trimmed = trim_css(item);
+        if trimmed.is_empty() {
+            result_items.push(String::new());
+            continue;
+        }
+        let bytes = trimmed.as_bytes();
+        let len = bytes.len();
+        let mut tokens: Vec<&str> = Vec::new();
+        let mut start = 0;
+        let mut depth: u32 = 0;
+        let mut quote: u8 = 0;
+        let mut i = 0;
+        while i <= len {
+            let c = if i < len { bytes[i] } else { b' ' };
+            if quote != 0 {
+                if c == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if c == quote {
+                    quote = 0;
+                }
+                i += 1;
+                continue;
+            }
+            if c == b'"' || c == b'\'' {
+                quote = c;
+                i += 1;
+                continue;
+            }
+            if c == b'(' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if c == b')' && depth > 0 {
+                depth -= 1;
+                i += 1;
+                continue;
+            }
+            if depth == 0 && is_css_space(c) {
+                if i > start {
+                    let tok = &trimmed[start..i];
+                    if is_animation_keyword(tok) {
+                        tokens.push(tok);
+                    } else {
+                        let unquoted = unquote_font_family(tok);
+                        if let Some(mapped) = keyframe_map.get(unquoted) {
+                            tokens.push(mapped.as_str());
+                        } else {
+                            tokens.push(tok);
+                        }
+                    }
+                }
+                start = i + 1;
+            }
+            i += 1;
+        }
+        result_items.push(tokens.join(" "));
+    }
+    Cow::Owned(result_items.join(", "))
+}
+
+pub fn rewrite_font_family_value<'a>(
+    value: &'a str,
+    font_map: &HashMap<String, String>,
+) -> Cow<'a, str> {
+    if font_map.is_empty() {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len() + 16);
+    let mut key_buf = String::new();
+    for (idx, part) in value.split(',').enumerate() {
+        if idx > 0 {
+            out.push_str(", ");
+        }
+        let raw = unquote_font_family(part);
+        key_buf.clear();
+        key_buf.push_str(raw);
+        key_buf.make_ascii_lowercase();
+        if let Some(mapped) = font_map.get(key_buf.as_str()) {
+            out.push('"');
+            out.push_str(mapped);
+            out.push('"');
+        } else {
+            out.push_str(trim_css(part));
+        }
+    }
+    Cow::Owned(out)
+}
+
+fn is_font_size_keyword(lower: &str) -> bool {
+    matches!(
+        lower,
+        "xx-small"
+            | "x-small"
+            | "small"
+            | "medium"
+            | "large"
+            | "x-large"
+            | "xx-large"
+            | "xxx-large"
+            | "smaller"
+            | "larger"
+    )
+}
+
+pub fn rewrite_font_shorthand_value<'a>(
+    value: &'a str,
+    font_map: &HashMap<String, String>,
+) -> Cow<'a, str> {
+    if font_map.is_empty() {
+        return Cow::Borrowed(value);
+    }
+    let bytes = value.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut size_end: Option<usize> = None;
+
+    while i < len {
+        while i < len && is_css_space(bytes[i]) {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let start = i;
+        let mut paren: u32 = 0;
+        let mut quote: u8 = 0;
+        while i < len {
+            let c = bytes[i];
+            if quote != 0 {
+                if c == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if c == quote {
+                    quote = 0;
+                }
+                i += 1;
+                continue;
+            }
+            if c == b'"' || c == b'\'' {
+                quote = c;
+                i += 1;
+                continue;
+            }
+            if c == b'(' {
+                paren += 1;
+                i += 1;
+                continue;
+            }
+            if c == b')' && paren > 0 {
+                paren -= 1;
+                i += 1;
+                continue;
+            }
+            if paren == 0 && (is_css_space(c) || c == b'/') {
+                break;
+            }
+            i += 1;
+        }
+        let token = &value[start..i];
+        let tb = token.as_bytes();
+        let lower = token.to_ascii_lowercase();
+        let is_size = !tb.is_empty()
+            && (tb[0].is_ascii_digit()
+                || (tb[0] == b'.' && tb.len() > 1 && tb[1].is_ascii_digit())
+                || is_font_size_keyword(&lower)
+                || lower.starts_with("calc(")
+                || lower.starts_with("clamp(")
+                || lower.starts_with("min(")
+                || lower.starts_with("max(")
+                || lower.starts_with("var("));
+        if is_size {
+            let mut after = i;
+            while after < len && is_css_space(bytes[after]) {
+                after += 1;
+            }
+            if after < len && bytes[after] == b'/' {
+                after += 1;
+                while after < len && is_css_space(bytes[after]) {
+                    after += 1;
+                }
+                let mut lh_paren: u32 = 0;
+                while after < len {
+                    let lc = bytes[after];
+                    if lc == b'(' {
+                        lh_paren += 1;
+                    } else if lc == b')' && lh_paren > 0 {
+                        lh_paren -= 1;
+                    } else if lh_paren == 0 && is_css_space(lc) {
+                        break;
+                    }
+                    after += 1;
+                }
+            }
+            size_end = Some(after);
+            break;
+        }
+        if i < len && bytes[i] == b'/' {
+            i += 1;
+        }
+    }
+
+    let Some(se) = size_end else {
+        return Cow::Borrowed(value);
+    };
+    if se >= len {
+        return Cow::Borrowed(value);
+    }
+    let prefix = &value[..se];
+    let family_part = trim_css(&value[se..]);
+    if family_part.is_empty() {
+        return Cow::Borrowed(value);
+    }
+    let rewritten = rewrite_font_family_value(family_part, font_map);
+    Cow::Owned(format!("{} {}", prefix, rewritten))
+}

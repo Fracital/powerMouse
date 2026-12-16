@@ -48,6 +48,209 @@ export function getCompartmentLowerCacheSize(): number {
 	return lowerCache.size;
 }
 
+interface LowererWasmExports {
+	memory: WebAssembly.Memory;
+	alloc: (len: number) => number;
+	dealloc: (ptr: number, len: number) => void;
+	lower: (ptr: number, len: number, flags: number) => number;
+	out_ptr: () => number;
+	out_len: () => number;
+}
+
+const FLAG_ALLOW_SLOPPY = 1;
+const wasmEncoder = new TextEncoder();
+const wasmDecoder = new TextDecoder();
+
+let wasmExports: LowererWasmExports | null = null;
+let wasmInitAttempted = false;
+let wasmBrowserFetchStarted = false;
+
+export function initCompartmentLowererWasm(
+	input: Uint8Array | ArrayBuffer | WebAssembly.Module,
+): void {
+	const mod =
+		input instanceof WebAssembly.Module
+			? input
+			: new WebAssembly.Module(
+					input instanceof Uint8Array
+						? (input.buffer.slice(
+								input.byteOffset,
+								input.byteOffset + input.byteLength,
+							) as ArrayBuffer)
+						: input,
+				);
+	const inst = new WebAssembly.Instance(mod, {});
+	wasmExports = inst.exports as unknown as LowererWasmExports;
+	wasmInitAttempted = true;
+}
+
+export function isCompartmentLowererWasmReady(): boolean {
+	return wasmExports !== null;
+}
+
+function loadLowererWasmNode(): Uint8Array | null {
+	const proc = (
+		globalThis as unknown as {
+			process?: {
+				getBuiltinModule?: (id: string) => unknown;
+				cwd?: () => string;
+			};
+		}
+	).process;
+	if (!proc || typeof proc.getBuiltinModule !== 'function') {
+		return null;
+	}
+	const fs = proc.getBuiltinModule('node:fs') as
+		| {
+				existsSync?: (p: string) => boolean;
+				readFileSync?: (p: string) => Uint8Array;
+		  }
+		| undefined;
+	const pathMod = proc.getBuiltinModule('node:path') as
+		| {
+				resolve?: (...paths: string[]) => string;
+				dirname?: (p: string) => string;
+		  }
+		| undefined;
+	const urlMod = proc.getBuiltinModule('node:url') as
+		| {
+				fileURLToPath?: (u: string) => string;
+		  }
+		| undefined;
+	if (!fs?.existsSync || !fs?.readFileSync || !pathMod?.resolve) {
+		return null;
+	}
+
+	const candidates: string[] = [];
+	try {
+		const metaUrl = import.meta.url;
+		if (metaUrl && metaUrl.startsWith('file:') && urlMod?.fileURLToPath) {
+			const here = pathMod.dirname?.(urlMod.fileURLToPath(metaUrl));
+			if (here) {
+				candidates.push(
+					pathMod.resolve(here, 'lowerer.wasm'),
+					pathMod.resolve(here, '../wasm/lowerer.wasm'),
+					pathMod.resolve(here, '../../dist/lowerer.wasm'),
+					pathMod.resolve(here, '../../src/wasm/lowerer.wasm'),
+				);
+			}
+		}
+	} catch {
+		// Ignore environments without file: import.meta.url.
+	}
+
+	if (typeof proc.cwd === 'function') {
+		const cwd = proc.cwd();
+		candidates.push(
+			pathMod.resolve(cwd, 'dist/lowerer.wasm'),
+			pathMod.resolve(cwd, 'src/wasm/lowerer.wasm'),
+		);
+	}
+
+	for (const candidate of candidates) {
+		if (fs.existsSync(candidate)) {
+			const raw = fs.readFileSync(candidate);
+			return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+		}
+	}
+	return null;
+}
+
+function startBrowserLowererWasmFetch(): void {
+	if (wasmBrowserFetchStarted || wasmExports !== null) return;
+	wasmBrowserFetchStarted = true;
+	const g = globalThis as unknown as {
+		fetch?: (url: string) => Promise<{
+			ok: boolean;
+			arrayBuffer: () => Promise<ArrayBuffer>;
+		}>;
+		WebAssembly?: typeof WebAssembly;
+	};
+	if (typeof g.fetch !== 'function' || typeof g.WebAssembly !== 'object') {
+		return;
+	}
+	const urls = ['/stomp/lowerer.wasm', './lowerer.wasm', '/lowerer.wasm'];
+	void (async () => {
+		for (const url of urls) {
+			try {
+				const resp = await g.fetch!(url);
+				if (!resp.ok) continue;
+				const buf = await resp.arrayBuffer();
+				const bytes = new Uint8Array(buf);
+				if (
+					bytes.byteLength > 8 &&
+					bytes[0] === 0x00 &&
+					bytes[1] === 0x61 &&
+					bytes[2] === 0x73 &&
+					bytes[3] === 0x6d
+				) {
+					const mod = await WebAssembly.compile(bytes);
+					initCompartmentLowererWasm(mod);
+					return;
+				}
+			} catch {
+				// Try next candidate URL; TS fallback remains active.
+			}
+		}
+	})();
+}
+
+function getLowererWasmExports(): LowererWasmExports | null {
+	if (wasmExports !== null) return wasmExports;
+	if (!wasmInitAttempted) {
+		wasmInitAttempted = true;
+		try {
+			const bytes = loadLowererWasmNode();
+			if (bytes) {
+				initCompartmentLowererWasm(bytes);
+				return wasmExports;
+			}
+		} catch {
+			// Fall back to TS implementation.
+		}
+		startBrowserLowererWasmFetch();
+	}
+	return wasmExports;
+}
+
+function lowerWithWasm(
+	ex: LowererWasmExports,
+	code: string,
+	allowSloppy: boolean,
+): CompartmentLowerResult | null {
+	const srcBytes = wasmEncoder.encode(code);
+	const len = srcBytes.byteLength;
+	const ptr = len > 0 ? ex.alloc(len) : 0;
+	if (len > 0 && ptr === 0) {
+		return null;
+	}
+	try {
+		if (len > 0) {
+			new Uint8Array(ex.memory.buffer, ptr, len).set(srcBytes);
+		}
+		const status = ex.lower(ptr, len, allowSloppy ? FLAG_ALLOW_SLOPPY : 0);
+		const oPtr = ex.out_ptr();
+		const oLen = ex.out_len();
+		const outText =
+			oLen > 0
+				? wasmDecoder.decode(new Uint8Array(ex.memory.buffer, oPtr, oLen))
+				: '';
+		if (status === 0) {
+			return { code: outText, prelowered: true };
+		}
+		if (status === 1) {
+			return { code, prelowered: false, reason: outText };
+		}
+		return null;
+	} catch {
+		return null;
+	} finally {
+		if (ptr !== 0) {
+			ex.dealloc(ptr, len);
+		}
+	}
+}
+
 const ID_START_RE = /[\p{ID_Start}]/u;
 const ID_CONTINUE_RE = /[\p{ID_Continue}\u200c\u200d]/u;
 
@@ -1171,6 +1374,14 @@ export function lowerCompartmentScript(
 		}
 		return result;
 	};
+
+	const wasm = getLowererWasmExports();
+	if (wasm !== null) {
+		const wasmRes = lowerWithWasm(wasm, code, allowSloppy);
+		if (wasmRes !== null) {
+			return finish(wasmRes);
+		}
+	}
 
 	const hasTrailer = code.endsWith(CLASSIC_TRAILER);
 	const body = hasTrailer ? code.slice(0, -CLASSIC_TRAILER.length) : code;

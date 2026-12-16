@@ -1275,7 +1275,8 @@ body:not(.recents) .frames > .frame.hidden {
    browser and the tab manager never moves it */
 .omniEnd .select {
 	box-sizing: border-box;
-	flex: 0 1 auto;
+	flex: 0 0 auto;
+	max-width: 140px;
 	height: 24px;
 	padding: 0 6px;
 	font-size: 12px;
@@ -1283,7 +1284,8 @@ body:not(.recents) .frames > .frame.hidden {
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
-	pointer-events: none;
+	pointer-events: auto;
+	cursor: default;
 	/* grey and quiet: it reports, it does not call for attention */
 	color: var(--pm-chip-text);
 	background: var(--pm-chip);

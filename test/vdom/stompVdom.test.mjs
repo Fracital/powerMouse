@@ -448,7 +448,9 @@ describe('ScopedCSS', () => {
 
 		assert.deepEqual(vp1.imports, ['https://site.test/theme.css']);
 		assert.ok(vp1.css.includes(':host { --accent: #ff0088; }'));
-		assert.ok(vp1.css.includes('.stomp-html { font-size: 16px; }'));
+		assert.ok(
+			vp1.css.includes('.stomp-html { font-size: 16px; --stomp-rem: 16px; }'),
+		);
 		assert.ok(vp1.css.includes('url("https://site.test/img/bg.png")'));
 		assert.ok(
 			vp1.css.includes('url("https://site.test/app/fonts/brand.woff2")'),

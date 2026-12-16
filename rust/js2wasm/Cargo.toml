@@ -1,0 +1,32 @@
+[package]
+name = "js2wasm"
+version = "0.1.0"
+edition = "2024"
+description = "OXC-powered JS-to-WASM AOT compiler and AST scope-lifter for STomp VDOM"
+license = "GPL-3.0-only"
+publish = false
+
+# Standalone crate: keep separate from the wasm32 workspace in ../Cargo.toml
+# so `cargo build --offline` and `cargo test --offline` work without container patches.
+[workspace]
+
+[lib]
+name = "js2wasm"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oxc = { version = "=0.158.0", default-features = false, features = ["ast_visit"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true
+
+[profile.release.package.oxc_parser]
+opt-level = 3
+
+[profile.release.package.js2wasm]
+opt-level = 3

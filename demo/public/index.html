@@ -28,6 +28,7 @@
 		</script>
 		<link rel="stylesheet" href="/pm/main.css" />
 		<link rel="stylesheet" href="/pm/extensions-page.css" />
+		<link rel="stylesheet" href="/pm/vault-ui.css" />
 		<!-- the profile: Tor mode's is apart and lasts its session (docs/tor.md) -->
 		<script src="/pm/profile.js"></script>
 		<!-- the chosen theme (docs/themes.md), on the root before the first paint -->
@@ -434,6 +435,27 @@
 						draggable="false"
 					/>
 				</button>
+				<button
+					id="toolAccount"
+					class="toolbtn vaultAccountPill"
+					type="button"
+					title="Account"
+					aria-label="Account"
+					aria-haspopup="menu"
+					aria-expanded="false"
+					aria-controls="pmMenu"
+				>
+					<span
+						class="vaultAccountAvatar"
+						id="toolAccountAvatar"
+						aria-hidden="true"
+					></span>
+					<span
+						class="vaultAccountDot"
+						id="toolAccountDot"
+						aria-hidden="true"
+					></span>
+				</button>
 				<!-- the menu (Fullscreen, Extensions, About): beside the address
 				     box, not in it; the tab manager has its own button for the
 				     same menu -->
@@ -558,6 +580,20 @@
 				role="menuitem"
 				tabindex="-1"
 				hidden
+			></button>
+			<button
+				id="menuAccount"
+				class="pmMenuItem"
+				type="button"
+				role="menuitem"
+				tabindex="-1"
+			></button>
+			<button
+				id="menuPasswords"
+				class="pmMenuItem"
+				type="button"
+				role="menuitem"
+				tabindex="-1"
 			></button>
 			<button
 				id="menuProxy"
@@ -811,8 +847,25 @@
 			</button>
 		</nav>
 
-		<!-- the Extensions page; its functions run once pm/main.js is there -->
+		<!-- floating in-page autofill dropdown & save-password bar (pm/vault-ui.js) -->
+		<div
+			id="pmAutofillPopup"
+			class="vaultAutofill hidden"
+			role="listbox"
+			aria-label="Saved credentials"
+			aria-hidden="true"
+		></div>
+		<div
+			id="pmSaveBar"
+			class="vaultSaveBar hidden"
+			role="dialog"
+			aria-label="Save password"
+			aria-hidden="true"
+		></div>
+
+		<!-- the Extensions page and Vault UI; their functions run once pm/main.js is there -->
 		<script src="/pm/extensions-page.js"></script>
+		<script src="/pm/vault-ui.js"></script>
 		<script src="/pm/main.js"></script>
 	</body>
 </html>

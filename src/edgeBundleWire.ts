@@ -38,11 +38,13 @@ export const PB_ENTRY_TYPE = {
 	CACHE_HIT_ACK: 0x06,
 	DOM_SNAPSHOT: 0x09,
 	STATE_HYDRATE: 0x0a,
+	WASM_HEAP: 0x0b,
 	TRAILER: 0xff,
 } as const;
 
 export const ENTRY_DOM_SNAPSHOT = PB_ENTRY_TYPE.DOM_SNAPSHOT;
 export const ENTRY_STATE_HYDRATE = PB_ENTRY_TYPE.STATE_HYDRATE;
+export const ENTRY_WASM_HEAP = PB_ENTRY_TYPE.WASM_HEAP;
 
 export type PageBundleEntryType =
 	(typeof PB_ENTRY_TYPE)[keyof typeof PB_ENTRY_TYPE];
@@ -151,11 +153,28 @@ export interface DecodedPageBundleRequest {
 	body: Uint8Array;
 }
 
+export interface WasmHeapWireListener {
+	nodeId: number;
+	eventType: string;
+	closurePtr: number;
+}
+
+export interface WasmHeapWirePayload {
+	version: 1;
+	wasmBinary: Uint8Array;
+	wasmHash: bigint;
+	heapTop: number;
+	heapBytes: Uint8Array;
+	listeners: WasmHeapWireListener[];
+	debugInfo?: unknown;
+}
+
 export interface PageBundleDecodeResult {
 	entries: PageBundleEntry[];
 	htmlEntry: PageBundleEntry | null;
 	domSnapshotEntry: PageBundleEntry | null;
 	stateHydrateEntry: PageBundleEntry | null;
+	wasmHeapEntry: PageBundleEntry | null;
 	trailer: PageBundleTrailerStats | null;
 }
 
@@ -471,6 +490,163 @@ export function decodeStateHydratePayload(
 				typeof rawStats?.domMutations === 'number' ? rawStats.domMutations : 0,
 			...(rawStats?.abortedByBudget ? { abortedByBudget: true } : {}),
 		},
+	};
+}
+
+/**
+ * Binary encoder for `PB_ENTRY_TYPE.WASM_HEAP` (`11`) linear-memory heap
+ * snapshots. Little-endian layout with zero base64 overhead on WASM/heap bytes.
+ */
+export function encodeWasmHeapPayload(
+	payload: WasmHeapWirePayload,
+): Uint8Array {
+	const encodedListeners: Array<{
+		nodeId: number;
+		closurePtr: number;
+		typeBytes: Uint8Array;
+	}> = [];
+	let listenersByteLen = 0;
+	for (const l of payload.listeners) {
+		const typeBytes = textEncoder.encode(l.eventType).subarray(0, 0xffff);
+		listenersByteLen += 4 + 4 + 2 + typeBytes.byteLength;
+		encodedListeners.push({
+			nodeId: l.nodeId >>> 0,
+			closurePtr: l.closurePtr >>> 0,
+			typeBytes,
+		});
+	}
+	const debugBytes =
+		payload.debugInfo !== undefined
+			? textEncoder.encode(JSON.stringify(payload.debugInfo))
+			: new Uint8Array(0);
+
+	const totalLen =
+		1 + // version
+		8 + // wasmHash
+		4 + // heapTop
+		4 +
+		payload.wasmBinary.byteLength +
+		4 +
+		payload.heapBytes.byteLength +
+		2 +
+		listenersByteLen +
+		4 +
+		debugBytes.byteLength;
+
+	const out = new Uint8Array(totalLen);
+	const view = new DataView(out.buffer);
+	let pos = 0;
+
+	view.setUint8(pos++, 1);
+	view.setBigUint64(pos, payload.wasmHash & U64_MASK, true);
+	pos += 8;
+	view.setUint32(pos, payload.heapTop >>> 0, true);
+	pos += 4;
+
+	view.setUint32(pos, payload.wasmBinary.byteLength >>> 0, true);
+	pos += 4;
+	out.set(payload.wasmBinary, pos);
+	pos += payload.wasmBinary.byteLength;
+
+	view.setUint32(pos, payload.heapBytes.byteLength >>> 0, true);
+	pos += 4;
+	out.set(payload.heapBytes, pos);
+	pos += payload.heapBytes.byteLength;
+
+	view.setUint16(pos, encodedListeners.length & 0xffff, true);
+	pos += 2;
+	for (const l of encodedListeners) {
+		view.setUint32(pos, l.nodeId, true);
+		pos += 4;
+		view.setUint32(pos, l.closurePtr, true);
+		pos += 4;
+		view.setUint16(pos, l.typeBytes.byteLength, true);
+		pos += 2;
+		out.set(l.typeBytes, pos);
+		pos += l.typeBytes.byteLength;
+	}
+
+	view.setUint32(pos, debugBytes.byteLength >>> 0, true);
+	pos += 4;
+	if (debugBytes.byteLength > 0) {
+		out.set(debugBytes, pos);
+	}
+
+	return out;
+}
+
+/**
+ * Binary decoder for `PB_ENTRY_TYPE.WASM_HEAP` (`11`) linear-memory heap
+ * snapshots.
+ */
+export function decodeWasmHeapPayload(bytes: Uint8Array): WasmHeapWirePayload {
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	let pos = 0;
+	const ensure = (n: number): void => {
+		if (pos + n > bytes.byteLength) {
+			throw new RangeError('Truncated WASM heap payload');
+		}
+	};
+
+	ensure(1 + 8 + 4 + 4);
+	const version = view.getUint8(pos++);
+	if (version !== 1) {
+		throw new RangeError(`Unsupported WASM heap payload version ${version}`);
+	}
+	const wasmHash = view.getBigUint64(pos, true);
+	pos += 8;
+	const heapTop = view.getUint32(pos, true);
+	pos += 4;
+
+	const wasmLen = view.getUint32(pos, true);
+	pos += 4;
+	ensure(wasmLen + 4);
+	const wasmBinary = bytes.slice(pos, pos + wasmLen);
+	pos += wasmLen;
+
+	const heapLen = view.getUint32(pos, true);
+	pos += 4;
+	ensure(heapLen + 2);
+	const heapBytes = bytes.slice(pos, pos + heapLen);
+	pos += heapLen;
+
+	const listenerCount = view.getUint16(pos, true);
+	pos += 2;
+	const listeners: WasmHeapWireListener[] = [];
+	for (let i = 0; i < listenerCount; i++) {
+		ensure(4 + 4 + 2);
+		const nodeId = view.getUint32(pos, true);
+		pos += 4;
+		const closurePtr = view.getUint32(pos, true);
+		pos += 4;
+		const typeLen = view.getUint16(pos, true);
+		pos += 2;
+		ensure(typeLen);
+		const eventType = textDecoder.decode(bytes.subarray(pos, pos + typeLen));
+		pos += typeLen;
+		listeners.push({ nodeId, eventType, closurePtr });
+	}
+
+	let debugInfo: unknown;
+	if (pos + 4 <= bytes.byteLength) {
+		const debugLen = view.getUint32(pos, true);
+		pos += 4;
+		if (debugLen > 0) {
+			ensure(debugLen);
+			debugInfo = JSON.parse(
+				textDecoder.decode(bytes.subarray(pos, pos + debugLen)),
+			);
+		}
+	}
+
+	return {
+		version: 1,
+		wasmBinary,
+		wasmHash,
+		heapTop,
+		heapBytes,
+		listeners,
+		...(debugInfo !== undefined ? { debugInfo } : {}),
 	};
 }
 
@@ -840,6 +1016,7 @@ export async function decodePageBundleStream(
 	let htmlEntry: PageBundleEntry | null = null;
 	let domSnapshotEntry: PageBundleEntry | null = null;
 	let stateHydrateEntry: PageBundleEntry | null = null;
+	let wasmHeapEntry: PageBundleEntry | null = null;
 	let trailer: PageBundleTrailerStats | null = null;
 
 	const emit = async (decoded: PageBundleEntry[]): Promise<void> => {
@@ -856,6 +1033,9 @@ export async function decodePageBundleStream(
 				!stateHydrateEntry
 			) {
 				stateHydrateEntry = entry;
+			}
+			if (entry.entryType === PB_ENTRY_TYPE.WASM_HEAP && !wasmHeapEntry) {
+				wasmHeapEntry = entry;
 			}
 			if (entry.entryType === PB_ENTRY_TYPE.TRAILER && entry.trailer) {
 				trailer = entry.trailer;
@@ -895,7 +1075,14 @@ export async function decodePageBundleStream(
 		);
 	}
 
-	return { entries, htmlEntry, domSnapshotEntry, stateHydrateEntry, trailer };
+	return {
+		entries,
+		htmlEntry,
+		domSnapshotEntry,
+		stateHydrateEntry,
+		wasmHeapEntry,
+		trailer,
+	};
 }
 
 /**

@@ -2702,8 +2702,10 @@ export class VdomWorkerRuntime {
 	private childRealmSeq = 0;
 	private widgetRelay: WidgetPostMessageRelay | null = null;
 	private readonly styleSheetIds = new Map<number, number>();
-	private readonly adoptedSheetIds = new Map<object, number>();
-	private readonly adoptedSheetTexts = new Map<object, string>();
+	private readonly adoptedSheetBindings = new Map<
+		object,
+		Map<number, { sheetId: number; css: string }>
+	>();
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
 	private orderedDynamicScripts: Array<{
@@ -4779,88 +4781,128 @@ export class VdomWorkerRuntime {
 		return parts.join('\n');
 	}
 
-	private collectAllAdoptedSheets(): Set<object> {
-		const activeSet = new Set<object>();
-		if (!this.doc) return activeSet;
+	private collectAllAdoptedSheetTargets(): Map<object, Set<number>> {
+		const targets = new Map<object, Set<number>>();
+		if (!this.doc) return targets;
+		const addTarget = (sheet: object, srId: number): void => {
+			let set = targets.get(sheet);
+			if (!set) {
+				set = new Set<number>();
+				targets.set(sheet, set);
+			}
+			set.add(srId);
+		};
 		const docSheets = this.doc.adoptedStyleSheets;
 		if (Array.isArray(docSheets)) {
 			for (let i = 0; i < docSheets.length; i++) {
 				const item = docSheets[i];
-				if (item && typeof item === 'object') activeSet.add(item);
+				if (item && typeof item === 'object') addTarget(item, 0);
 			}
 		}
 		for (const sr of this.doc._shadowRoots) {
 			const srSheets = sr.adoptedStyleSheets;
-			if (!Array.isArray(srSheets)) continue;
+			if (!Array.isArray(srSheets) || srSheets.length === 0) continue;
+			if (sr.nodeId <= 0) continue;
+			this.ensureShadowRootEmitted(sr);
 			for (let i = 0; i < srSheets.length; i++) {
 				const item = srSheets[i];
-				if (item && typeof item === 'object') activeSet.add(item);
+				if (item && typeof item === 'object') addTarget(item, sr.nodeId);
 			}
 		}
-		return activeSet;
+		return targets;
+	}
+
+	private syncAdoptedSheetForTargets(
+		sheet: object,
+		activeTargets: ReadonlySet<number>,
+	): void {
+		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
+		const css = this.extractConstructedSheetCss(sheet);
+		const trimmed = css.trim();
+		let bindings = this.adoptedSheetBindings.get(sheet);
+
+		// Remove bindings for roots that no longer adopt this sheet (or if empty).
+		if (bindings) {
+			for (const [srId, entry] of Array.from(bindings.entries())) {
+				if (!activeTargets.has(srId) || !trimmed) {
+					this.styleEngine.removeStylesheet(entry.sheetId);
+					this.pushMutation({
+						op: MUTATION_OP.SET_SHEET,
+						sheetId: entry.sheetId,
+						cssText: '',
+					});
+					bindings.delete(srId);
+				}
+			}
+			if (bindings.size === 0 && !trimmed) {
+				this.adoptedSheetBindings.delete(sheet);
+				return;
+			}
+		}
+		if (!trimmed) return;
+
+		if (!bindings) {
+			bindings = new Map();
+			this.adoptedSheetBindings.set(sheet, bindings);
+		}
+		for (const srId of activeTargets) {
+			const existing = bindings.get(srId);
+			if (existing && existing.css === css) continue;
+			if (existing) {
+				this.styleEngine.removeStylesheet(existing.sheetId);
+				this.pushMutation({
+					op: MUTATION_OP.SET_SHEET,
+					sheetId: existing.sheetId,
+					cssText: '',
+				});
+			}
+			const { sheetId } = this.styleEngine.addStylesheet(css, {
+				baseUrl: this.url,
+				namespaceCustomProps: true,
+				scopeViewportUnits: true,
+			});
+			bindings.set(srId, { sheetId, css });
+			const emittedCss = srId > 0 ? `/*@stomp-sr:${srId}*/\n${css}` : css;
+			this.pushMutation({
+				op: MUTATION_OP.SET_SHEET,
+				sheetId,
+				cssText: emittedCss,
+			});
+		}
 	}
 
 	private syncSingleAdoptedSheet(sheet: object): void {
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
-		const activeSet = this.collectAllAdoptedSheets();
-		if (!activeSet.has(sheet)) return;
-		const css = this.extractConstructedSheetCss(sheet);
-		const prevText = this.adoptedSheetTexts.get(sheet);
-		if (prevText === css) return;
-		const prevSheetId = this.adoptedSheetIds.get(sheet);
-		if (!css.trim()) {
-			if (prevSheetId !== undefined) {
-				this.styleEngine.removeStylesheet(prevSheetId);
-				this.adoptedSheetIds.delete(sheet);
-				this.adoptedSheetTexts.set(sheet, '');
-				this.pushMutation({
-					op: MUTATION_OP.SET_SHEET,
-					sheetId: prevSheetId,
-					cssText: '',
-				});
-			}
-			return;
-		}
-		if (prevSheetId !== undefined) {
-			this.styleEngine.removeStylesheet(prevSheetId);
-			this.pushMutation({
-				op: MUTATION_OP.SET_SHEET,
-				sheetId: prevSheetId,
-				cssText: '',
-			});
-		}
-		const { sheetId } = this.styleEngine.addStylesheet(css, {
-			baseUrl: this.url,
-			namespaceCustomProps: true,
-			scopeViewportUnits: true,
-		});
-		this.adoptedSheetIds.set(sheet, sheetId);
-		this.adoptedSheetTexts.set(sheet, css);
-		this.pushMutation({
-			op: MUTATION_OP.SET_SHEET,
-			sheetId,
-			cssText: css,
-		});
+		const targets = this.collectAllAdoptedSheetTargets();
+		const activeTargets = targets.get(sheet);
+		if (!activeTargets || activeTargets.size === 0) return;
+		this.syncAdoptedSheetForTargets(sheet, activeTargets);
+		this.flushMutations();
 	}
 
 	private syncAdoptedStyleSheets(): void {
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
-		const activeSet = this.collectAllAdoptedSheets();
-		for (const [sheet, sheetId] of Array.from(this.adoptedSheetIds.entries())) {
-			if (!activeSet.has(sheet)) {
-				this.styleEngine.removeStylesheet(sheetId);
-				this.adoptedSheetIds.delete(sheet);
-				this.adoptedSheetTexts.delete(sheet);
-				this.pushMutation({
-					op: MUTATION_OP.SET_SHEET,
-					sheetId,
-					cssText: '',
-				});
+		const targets = this.collectAllAdoptedSheetTargets();
+		for (const [sheet, bindings] of Array.from(
+			this.adoptedSheetBindings.entries(),
+		)) {
+			const activeTargets = targets.get(sheet);
+			if (!activeTargets || activeTargets.size === 0) {
+				for (const entry of bindings.values()) {
+					this.styleEngine.removeStylesheet(entry.sheetId);
+					this.pushMutation({
+						op: MUTATION_OP.SET_SHEET,
+						sheetId: entry.sheetId,
+						cssText: '',
+					});
+				}
+				this.adoptedSheetBindings.delete(sheet);
 			}
 		}
-		for (const sheet of activeSet) {
-			this.syncSingleAdoptedSheet(sheet);
+		for (const [sheet, activeTargets] of targets.entries()) {
+			this.syncAdoptedSheetForTargets(sheet, activeTargets);
 		}
+		this.flushMutations();
 	}
 
 	private installAdoptedStyleSheetsBridge(g: Record<string, unknown>): void {
@@ -5329,8 +5371,7 @@ export class VdomWorkerRuntime {
 		this.iframeNodes.clear();
 		this.emittedShadowRoots.clear();
 		this.styleSheetIds.clear();
-		this.adoptedSheetIds.clear();
-		this.adoptedSheetTexts.clear();
+		this.adoptedSheetBindings.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();
@@ -5503,7 +5544,13 @@ export class VdomWorkerRuntime {
 		// Preload scanner pass: kick off parallel fetches for <link rel="stylesheet">,
 		// <link rel="preload" as="script"|"style">, <link rel="modulepreload">, and
 		// inline <style> @import rules before executing any scripts.
-		const links = this.doc.getElementsByTagName('link');
+		const links = [...this.doc.getElementsByTagName('link')];
+		for (const sr of this.doc._shadowRoots) {
+			const srLinks = sr.querySelectorAll('link');
+			for (let i = 0; i < srLinks.length; i++) {
+				links.push(srLinks[i]);
+			}
+		}
 		const blockingSheetPromises: Promise<void>[] = [];
 		for (let i = 0; i < links.length; i++) {
 			const linkEl = links[i];
@@ -6607,10 +6654,16 @@ export class VdomWorkerRuntime {
 				});
 				this.styleSheetIds.set(linkEl.nodeId, sheetId);
 				const safeBase = resolvedUrl.replace(/\*\//g, '%2A/');
+				const rootNode = linkEl.getRootNode();
+				let srPrefix = '';
+				if (rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0) {
+					this.ensureShadowRootEmitted(rootNode);
+					srPrefix = `/*@stomp-sr:${rootNode.nodeId}*/\n`;
+				}
 				this.pushMutation({
 					op: MUTATION_OP.SET_SHEET,
 					sheetId,
-					cssText: `/*@stomp-base:${safeBase}*/\n${cssText}`,
+					cssText: `${srPrefix}/*@stomp-base:${safeBase}*/\n${cssText}`,
 				});
 				this.flushMutations();
 				linkEl.dispatchEvent(
@@ -7811,8 +7864,7 @@ export class VdomWorkerRuntime {
 		this.widgetRelay?.dispose();
 		this.widgetRelay = null;
 		this.styleSheetIds.clear();
-		this.adoptedSheetIds.clear();
-		this.adoptedSheetTexts.clear();
+		this.adoptedSheetBindings.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();

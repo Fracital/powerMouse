@@ -2951,7 +2951,9 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 
 	constructor(ownerDocument: VirtualDocument, nodeId: number, tagName: string) {
 		super(ownerDocument, nodeId, tagName);
-		this.content = ownerDocument.createDocumentFragment();
+		this.content = ownerDocument
+			._getTemplateContentsOwnerDocument()
+			.createDocumentFragment();
 	}
 
 	override get innerHTML(): string {
@@ -2962,7 +2964,10 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 		while (this.content.childNodes.length > 0) {
 			this.content.removeChild(this.content.childNodes[0]);
 		}
-		const frag = parseHTMLFragment(html, this.ownerDocument!);
+		const tplDoc =
+			this.content._ownerDocument ??
+			this.ownerDocument!._getTemplateContentsOwnerDocument();
+		const frag = parseHTMLFragment(html, tplDoc);
 		this.content.appendChild(frag);
 	}
 
@@ -3017,8 +3022,11 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 			clone.setAttribute(k, v);
 		}
 		if (deep) {
+			const tplDoc = clone.content._ownerDocument;
 			for (const child of this.content.childNodes) {
-				clone.content.appendChild(child.cloneNode(true));
+				clone.content.appendChild(
+					tplDoc ? tplDoc.importNode(child, true) : child.cloneNode(true),
+				);
 			}
 		}
 		return clone;

@@ -1,0 +1,492 @@
+import { CipherType, UriMatchType, type VaultCipher } from './types';
+
+// Common multi-part public suffixes and shared multi-tenant hosting suffixes
+// so credentials never leak across independent sites (e.g., a.github.io -> b.github.io).
+const MULTI_PART_SUFFIXES = new Set([
+	'co.uk',
+	'org.uk',
+	'ac.uk',
+	'gov.uk',
+	'me.uk',
+	'net.uk',
+	'com.au',
+	'net.au',
+	'org.au',
+	'edu.au',
+	'gov.au',
+	'co.nz',
+	'net.nz',
+	'org.nz',
+	'co.jp',
+	'ne.jp',
+	'or.jp',
+	'ac.jp',
+	'go.jp',
+	'com.br',
+	'net.br',
+	'org.br',
+	'com.mx',
+	'org.mx',
+	'co.in',
+	'net.in',
+	'org.in',
+	'co.za',
+	'com.sg',
+	'com.hk',
+	'com.tw',
+	'co.kr',
+	'com.cn',
+	'co.il',
+	'com.tr',
+	'com.ar',
+	'com.pl',
+	'eu.org',
+	'github.io',
+	'gitlab.io',
+	'pages.dev',
+	'workers.dev',
+	'vercel.app',
+	'netlify.app',
+	'herokuapp.com',
+	'appspot.com',
+	'web.app',
+	'firebaseapp.com',
+]);
+
+function isIpAddress(host: string): boolean {
+	if (host.startsWith('[') && host.endsWith(']')) return true;
+	if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return true;
+	if (host.includes(':')) return true;
+	return false;
+}
+
+/**
+ * Compute the registrable domain (eTLD+1) of a hostname.
+ * Returns the full hostname for IP addresses and single-label hosts (e.g., localhost).
+ */
+export function getRegistrableDomain(hostname: string): string {
+	const host = hostname.trim().toLowerCase().replace(/\.+$/, '');
+	if (!host) return '';
+	if (isIpAddress(host) || !host.includes('.')) return host;
+	const parts = host.split('.');
+	if (parts.length <= 2) return host;
+	const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+	if (MULTI_PART_SUFFIXES.has(lastTwo)) {
+		return parts.length >= 3 ? `${parts[parts.length - 3]}.${lastTwo}` : host;
+	}
+	return lastTwo;
+}
+
+function parseUrlSafe(raw: string): URL | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	try {
+		return new URL(trimmed);
+	} catch {
+		if (
+			!trimmed.includes('://') &&
+			/^[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(trimmed)
+		) {
+			try {
+				return new URL(`https://${trimmed}`);
+			} catch {
+				return null;
+			}
+		}
+		return null;
+	}
+}
+
+const ALLOWED_SCHEMES = new Set(['http:', 'https:']);
+
+/**
+ * Match saved login ciphers against a target URL using strict origin / eTLD+1
+ * matching. Never leaks credentials across different registrable domains,
+ * never matches HTTPS credentials onto insecure HTTP pages, and respects
+ * `neverSaveHosts` and `UriMatchType`.
+ */
+export function matchCredentialsForUrl(
+	targetUrl: string,
+	ciphers: VaultCipher[],
+	neverSaveHosts: string[] = [],
+): VaultCipher[] {
+	const target = parseUrlSafe(targetUrl);
+	if (!target || !ALLOWED_SCHEMES.has(target.protocol)) return [];
+
+	const targetHost = target.hostname.toLowerCase();
+	const blocked = new Set(neverSaveHosts.map((h) => h.trim().toLowerCase()));
+	if (blocked.has(targetHost)) return [];
+
+	const targetDomain = getRegistrableDomain(targetHost);
+	const scored: Array<{ cipher: VaultCipher; rank: number }> = [];
+
+	for (const cipher of ciphers) {
+		if (cipher.deletedDate) continue;
+		if (cipher.type !== CipherType.Login) continue;
+		const uris = cipher.login?.uris;
+		if (!uris || uris.length === 0) continue;
+
+		let bestRank = 0;
+		for (const entry of uris) {
+			const matchType = entry.match ?? UriMatchType.Domain;
+			if (matchType === UriMatchType.Never) continue;
+			const rawUri = entry.uri?.trim();
+			if (!rawUri) continue;
+
+			if (matchType === UriMatchType.Exact) {
+				if (target.href === rawUri) {
+					bestRank = Math.max(bestRank, 4);
+				}
+				continue;
+			}
+
+			if (matchType === UriMatchType.StartsWith) {
+				if (target.href.startsWith(rawUri)) {
+					bestRank = Math.max(bestRank, 3);
+				}
+				continue;
+			}
+
+			if (matchType === UriMatchType.RegularExpression) {
+				try {
+					if (new RegExp(rawUri, 'i').test(target.href)) {
+						bestRank = Math.max(bestRank, 2);
+					}
+				} catch {
+					// invalid regex in vault item
+				}
+				continue;
+			}
+
+			const saved = parseUrlSafe(rawUri);
+			if (!saved || !ALLOWED_SCHEMES.has(saved.protocol)) continue;
+
+			// Do not downgrade an HTTPS credential onto an insecure HTTP page
+			if (saved.protocol === 'https:' && target.protocol === 'http:') {
+				continue;
+			}
+
+			const savedHost = saved.hostname.toLowerCase();
+
+			if (matchType === UriMatchType.Host) {
+				if (savedHost === targetHost && saved.port === target.port) {
+					bestRank = Math.max(bestRank, 3);
+				}
+				continue;
+			}
+
+			// Default: UriMatchType.Domain (eTLD+1)
+			const savedDomain = getRegistrableDomain(savedHost);
+			if (savedDomain && savedDomain === targetDomain) {
+				const rank = savedHost === targetHost ? 3 : 1;
+				bestRank = Math.max(bestRank, rank);
+			}
+		}
+
+		if (bestRank > 0) {
+			scored.push({ cipher, rank: bestRank });
+		}
+	}
+
+	scored.sort((a, b) => {
+		if (b.rank !== a.rank) return b.rank - a.rank;
+		if (a.cipher.favorite !== b.cipher.favorite) {
+			return a.cipher.favorite ? -1 : 1;
+		}
+		return a.cipher.name.localeCompare(b.cipher.name);
+	});
+
+	return scored.map((s) => s.cipher);
+}
+
+// ---- DOM Form Detection & Autofill (Worker ShadowFrame + SW/Desktop Frames) -------------------
+
+export interface DetectedForm {
+	form: HTMLFormElement | null;
+	usernameInput: HTMLInputElement | null;
+	passwordInput: HTMLInputElement | null;
+	confirmPasswordInput: HTMLInputElement | null;
+	isSignup: boolean;
+}
+
+const USERNAME_HINTS = /user|email|login|account|identifier|handle|phone|uid/i;
+const SIGNUP_HINTS = /sign[\s_-]?up|register|create|new[\s_-]?password|join/i;
+
+function isVisibleInput(input: HTMLInputElement): boolean {
+	if (input.disabled || input.readOnly) return false;
+	const type = (input.type || 'text').toLowerCase();
+	if (
+		type === 'hidden' ||
+		type === 'submit' ||
+		type === 'button' ||
+		type === 'checkbox' ||
+		type === 'radio' ||
+		type === 'file' ||
+		type === 'image' ||
+		type === 'reset'
+	) {
+		return false;
+	}
+	return true;
+}
+
+function isUsernameCandidate(input: HTMLInputElement): boolean {
+	if (!isVisibleInput(input)) return false;
+	const type = (input.type || 'text').toLowerCase();
+	if (type === 'password') return false;
+	if (type === 'email') return true;
+	if (type !== 'text' && type !== 'tel') return false;
+	const ac = (input.getAttribute('autocomplete') ?? '').toLowerCase();
+	if (ac.includes('username') || ac.includes('email')) return true;
+	const meta = `${input.name} ${input.id} ${input.placeholder} ${input.getAttribute('aria-label') ?? ''}`;
+	return USERNAME_HINTS.test(meta);
+}
+
+function detectInContainer(
+	container: ParentNode,
+	form: HTMLFormElement | null,
+): DetectedForm | null {
+	const inputs = Array.from(container.querySelectorAll('input'));
+	const passwordInputs = inputs.filter(
+		(i) => isVisibleInput(i) && i.type.toLowerCase() === 'password',
+	);
+	const usernameInputs = inputs.filter(isUsernameCandidate);
+
+	if (passwordInputs.length === 0 && usernameInputs.length === 0) {
+		return null;
+	}
+
+	const passwordInput = passwordInputs[0] ?? null;
+	const confirmPasswordInput = passwordInputs[1] ?? null;
+
+	// Pick the username input closest before the first password input, or the first username candidate
+	let usernameInput: HTMLInputElement | null = null;
+	if (passwordInput) {
+		const pwIdx = inputs.indexOf(passwordInput);
+		for (let i = pwIdx - 1; i >= 0; i--) {
+			const cand = inputs[i];
+			if (
+				isUsernameCandidate(cand) ||
+				(isVisibleInput(cand) &&
+					['text', 'email', 'tel'].includes(
+						(cand.type || 'text').toLowerCase(),
+					))
+			) {
+				usernameInput = cand;
+				break;
+			}
+		}
+	}
+	if (!usernameInput && usernameInputs.length > 0) {
+		usernameInput = usernameInputs[0];
+	}
+
+	const pwAutocomplete = (
+		passwordInput?.getAttribute('autocomplete') ?? ''
+	).toLowerCase();
+	const formMeta = form
+		? `${form.id} ${form.name} ${form.className} ${form.getAttribute('action') ?? ''}`
+		: '';
+	const isSignup =
+		passwordInputs.length >= 2 ||
+		pwAutocomplete.includes('new-password') ||
+		SIGNUP_HINTS.test(formMeta);
+
+	return {
+		form,
+		usernameInput,
+		passwordInput,
+		confirmPasswordInput,
+		isSignup,
+	};
+}
+
+/**
+ * Detect login / signup forms inside a Document, ShadowRoot, or Element
+ * (works for both Worker mode ShadowFrame/ViewportHost and SW/desktop frames).
+ */
+export function detectLoginForms(
+	root: Document | ShadowRoot | Element,
+): DetectedForm[] {
+	const results: DetectedForm[] = [];
+	const forms = Array.from(root.querySelectorAll('form'));
+	const seenInputs = new Set<HTMLInputElement>();
+
+	for (const form of forms) {
+		const detected = detectInContainer(form, form);
+		if (detected && (detected.passwordInput || detected.usernameInput)) {
+			results.push(detected);
+			if (detected.usernameInput) seenInputs.add(detected.usernameInput);
+			if (detected.passwordInput) seenInputs.add(detected.passwordInput);
+			if (detected.confirmPasswordInput) {
+				seenInputs.add(detected.confirmPasswordInput);
+			}
+		}
+	}
+
+	// Also handle SPA forms that have no enclosing <form> element
+	const orphanPasswords = Array.from(
+		root.querySelectorAll('input[type="password"]'),
+	).filter(
+		(i): i is HTMLInputElement =>
+			i instanceof HTMLInputElement && !seenInputs.has(i) && isVisibleInput(i),
+	);
+	if (orphanPasswords.length > 0) {
+		const detected = detectInContainer(root, null);
+		if (detected) results.push(detected);
+	}
+
+	return results;
+}
+
+function setNativeInputValue(input: HTMLInputElement, value: string): void {
+	const proto =
+		input.ownerDocument?.defaultView?.HTMLInputElement?.prototype ??
+		HTMLInputElement.prototype;
+	const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+	if (desc?.set) {
+		desc.set.call(input, value);
+	} else {
+		input.value = value;
+	}
+	input.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+	input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+}
+
+/**
+ * Fill username and/or password inputs cleanly, triggering React/Vue/native
+ * `input` and `change` events.
+ */
+export function fillCredentials(
+	target: {
+		usernameInput?: HTMLInputElement | null;
+		passwordInput?: HTMLInputElement | null;
+	},
+	credentials: { username?: string | null; password?: string | null },
+): boolean {
+	let filled = false;
+	if (
+		target.usernameInput &&
+		credentials.username !== undefined &&
+		credentials.username !== null
+	) {
+		setNativeInputValue(target.usernameInput, credentials.username);
+		filled = true;
+	}
+	if (
+		target.passwordInput &&
+		credentials.password !== undefined &&
+		credentials.password !== null
+	) {
+		setNativeInputValue(target.passwordInput, credentials.password);
+		filled = true;
+	}
+	return filled;
+}
+
+export interface FormWatcherCallbacks {
+	getUrl: () => string;
+	onFocusField?: (info: {
+		input: HTMLInputElement;
+		kind: 'username' | 'password';
+		form: DetectedForm;
+		rect: DOMRect;
+	}) => void;
+	onSubmitCredentials?: (creds: {
+		url: string;
+		username: string;
+		password: string;
+		isSignup: boolean;
+	}) => void;
+}
+
+/**
+ * Attach focus and credential-submission listeners to a Document, ShadowRoot,
+ * or Element. Returns a cleanup function that removes all listeners.
+ */
+export function attachFormWatcher(
+	root: Document | ShadowRoot | Element,
+	callbacks: FormWatcherCallbacks,
+): () => void {
+	let lastSubmitted = '';
+
+	const emitSubmit = (detected: DetectedForm) => {
+		const password = detected.passwordInput?.value ?? '';
+		if (!password) return;
+		const username = detected.usernameInput?.value?.trim() ?? '';
+		const url = callbacks.getUrl();
+		const fingerprint = `${url}\0${username}\0${password}`;
+		if (fingerprint === lastSubmitted) return;
+		lastSubmitted = fingerprint;
+		callbacks.onSubmitCredentials?.({
+			url,
+			username,
+			password,
+			isSignup: detected.isSignup,
+		});
+	};
+
+	const onFocusIn = (ev: Event) => {
+		const target = ev.target;
+		if (!(target instanceof HTMLInputElement)) return;
+		const forms = detectLoginForms(root);
+		for (const f of forms) {
+			if (f.usernameInput === target) {
+				callbacks.onFocusField?.({
+					input: target,
+					kind: 'username',
+					form: f,
+					rect: target.getBoundingClientRect(),
+				});
+				return;
+			}
+			if (f.passwordInput === target || f.confirmPasswordInput === target) {
+				callbacks.onFocusField?.({
+					input: target,
+					kind: 'password',
+					form: f,
+					rect: target.getBoundingClientRect(),
+				});
+				return;
+			}
+		}
+	};
+
+	const onSubmit = (ev: Event) => {
+		const formEl = ev.target instanceof HTMLFormElement ? ev.target : null;
+		const forms = detectLoginForms(root);
+		const matched = formEl
+			? forms.find((f) => f.form === formEl)
+			: forms.find((f) => f.passwordInput?.value);
+		if (matched) emitSubmit(matched);
+	};
+
+	const onKeyDown = (ev: Event) => {
+		const kev = ev as KeyboardEvent;
+		if (kev.key !== 'Enter') return;
+		if (!(ev.target instanceof HTMLInputElement)) return;
+		const forms = detectLoginForms(root);
+		const matched = forms.find(
+			(f) => f.passwordInput === ev.target || f.usernameInput === ev.target,
+		);
+		if (matched) emitSubmit(matched);
+	};
+
+	root.addEventListener('focusin', onFocusIn, true);
+	root.addEventListener('submit', onSubmit, true);
+	root.addEventListener('keydown', onKeyDown, true);
+
+	return () => {
+		root.removeEventListener('focusin', onFocusIn, true);
+		root.removeEventListener('submit', onSubmit, true);
+		root.removeEventListener('keydown', onKeyDown, true);
+	};
+}
+
+export const AutofillEngine = {
+	getRegistrableDomain,
+	matchCredentialsForUrl,
+	detectLoginForms,
+	fillCredentials,
+	attachFormWatcher,
+};

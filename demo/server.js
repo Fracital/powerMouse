@@ -506,6 +506,7 @@ if (process.env.STOMP_ISOLATION !== 'off')
 const pageConfig = {
 	...(externalWisp && { [demoSite ? 'relay' : 'wisp']: externalWisp }),
 	...(process.env.STOMP_PROXY_ORIGIN !== undefined && { proxyOrigin }),
+	...(process.env.STOMP_VAULT_URL && { vaultUrl: process.env.STOMP_VAULT_URL }),
 	// the in-browser Tor client, Tor mode's transport (docs/tor-over-wisp.md)
 	...(torClient && { torClient: true }),
 	...(process.env.STOMP_TOR_CLIENT === 'stand-in' && { torStandIn: true }),

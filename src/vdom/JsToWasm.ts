@@ -1,0 +1,766 @@
+/**
+ * Rust/OXC-powered JS-to-WASM AOT Transpiler + Linear-Memory Heap Snapshot &
+ * Instant Restore Engine (`src/vdom/JsToWasm.ts`).
+ *
+ * Compiles JavaScript directly via the Rust + OXC `js2wasm.wasm` compiler
+ * (`rust/js2wasm/`) into a valid MVP WebAssembly binary (`\0asm\x01\0\0\0`):
+ *
+ * - 64-bit NaN-boxed tagged values inside WASM `i64`:
+ *   - Numbers (`f64` bit patterns)
+ *   - `undefined`, `null`, `boolean`, `string` (heap ptr), `object` (heap ptr),
+ *     `array` (heap ptr), `closure` (heap ptr), `dom` (`domNodeId`)
+ * - Bump-allocated linear memory layout:
+ *   - `0..1023`: Runtime header (`heapPtr`, `globalEnvPtr`, `listenerCount`,
+ *     `stringInternPtr`, `shadowStackDepth`) + shadow call-stack (`128..511`)
+ *     + scratch formatting buffer (`512..640`)
+ *   - `1024..initialHeapTop`: Pre-baked interned static `STR` literals
+ *   - `initialHeapTop..heapPtr`: Bump-allocated `STR`, `ENV`, `CLOSURE`, `OBJ`,
+ *     and `ARR` heap objects (all 8-byte aligned)
+ * - 1:1 JS debugging parity:
+ *   - Compact debug metadata (`WasmDebugInfo`) + linear-memory shadow stack
+ *     producing exact V8-style JS stack traces (`formatWasmStackTrace`).
+ *   - Exact `Function.prototype.toString()` parity via `getWasmClosureHandle`.
+ * - Hyper-optimized direct VDOM & global host bridging (`vdom_create_el`,
+ *   `vdom_append_child`, `vdom_set_attr`, `vdom_set_text`, `vdom_get_by_id`,
+ *   `vdom_add_listener`, `global_get`, `global_set`, `global_call`).
+ * - Snapshot is a single flat `memcpy` of `memory.buffer[0..heapTop]` plus
+ *   registered `(nodeId, eventType, closurePtr)` records and debug metadata.
+ * - Restore reuses a compiled `WebAssembly.Module` cache, copies `heapBytes`
+ *   straight into client linear memory, restores `heapTop`, and re-binds DOM
+ *   listeners to `__stomp_invoke` without re-running `__stomp_main()`.
+ */
+
+import { fnv1a64UrlHash } from '../edgeBundleWire';
+import { SSR_NODE_ID_ATTR } from './HeapSuspend';
+import { compileJsWithRust, initJs2Wasm } from './js2wasmLoader';
+import {
+	VirtualDocument,
+	VirtualElement,
+	VirtualEvent,
+	VirtualNode,
+} from './VirtualDOM';
+
+// ---------------------------------------------------------------------------
+// Public Types
+// ---------------------------------------------------------------------------
+
+export interface WasmListenerRecord {
+	nodeId: number;
+	eventType: string;
+	closurePtr: number;
+}
+
+export interface WasmDebugFunctionInfo {
+	fnTableIdx: number;
+	name: string;
+	line: number;
+	col: number;
+	source: string;
+}
+
+export interface WasmDebugLocation {
+	fnTableIdx: number;
+	line: number;
+	col: number;
+}
+
+export interface WasmDebugInfo {
+	scriptUrl: string;
+	functions: WasmDebugFunctionInfo[];
+	locations: WasmDebugLocation[];
+}
+
+export interface WasmShadowStackFrame {
+	fnTableIdx: number;
+	locIdx: number;
+}
+
+export interface CompileJsToWasmOptions {
+	scriptUrl?: string;
+}
+
+export interface CompiledWasmModule {
+	wasmBinary: Uint8Array;
+	wasmHash: bigint;
+	functionCount: number;
+	staticStringCount: number;
+	initialHeapTop: number;
+	compileMs: number;
+	debugInfo: WasmDebugInfo;
+}
+
+export interface WasmClosureHandle {
+	(...args: number[]): number;
+	readonly closurePtr: number;
+	readonly fnTableIdx: number;
+	toString(): string;
+}
+
+export interface WasmDomHost {
+	readonly document: VirtualDocument;
+	readonly listeners: WasmListenerRecord[];
+	readonly logs: string[];
+	readonly globals: Record<string, unknown>;
+	bindInstance(instance: WebAssembly.Instance, debugInfo?: WasmDebugInfo): void;
+	bindListenerRecord(record: WasmListenerRecord): void;
+	createImports(): WebAssembly.Imports;
+}
+
+export interface WasmRuntimeExports {
+	memory: WebAssembly.Memory;
+	__stomp_main: () => void;
+	__stomp_invoke: (closurePtr: number, arg?: number) => number;
+	__stomp_invoke_val: (closurePtr: number, arg: bigint) => bigint;
+	__stomp_get_heap_top: () => number;
+	__stomp_set_heap_top: (ptr: number) => void;
+	__stomp_alloc_str: (byteLen: number) => number;
+}
+
+export interface WasmRuntimeInstance {
+	readonly instance: WebAssembly.Instance;
+	readonly exports: WasmRuntimeExports;
+	readonly memory: WebAssembly.Memory;
+	readonly wasmBinary: Uint8Array;
+	readonly wasmHash: bigint;
+	readonly listeners: WasmListenerRecord[];
+	readonly domHost: WasmDomHost;
+	readonly logs: string[];
+	readonly debugInfo?: WasmDebugInfo;
+	invoke(closurePtr: number, arg?: number): number;
+	getHeapTop(): number;
+	getWasmClosureHandle(closurePtr: number): WasmClosureHandle;
+}
+
+export interface WasmHeapSnapshot {
+	version: 1;
+	wasmBinary: Uint8Array;
+	wasmHash: bigint;
+	heapTop: number;
+	heapBytes: Uint8Array;
+	listeners: WasmListenerRecord[];
+	debugInfo?: WasmDebugInfo;
+}
+
+export interface VirtualDomWasmHostOptions {
+	onLog?: (message: string) => void;
+	globals?: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Tagged Value & Memory Layout Constants
+// ---------------------------------------------------------------------------
+
+const TAG_HI_UNDEF = 0xfff80001;
+const TAG_HI_NULL = 0xfff80002;
+const TAG_HI_BOOL = 0xfff80003;
+const TAG_HI_STR = 0xfff80004;
+const TAG_HI_DOM = 0xfff80008;
+
+const VAL_UNDEF = 0xfff8000100000000n;
+const VAL_NULL = 0xfff8000200000000n;
+const VAL_FALSE = 0xfff8000300000000n;
+const VAL_TRUE = 0xfff8000300000001n;
+
+const HDR_STACK_DEPTH = 16;
+const SHADOW_STACK_BASE = 128; // 48 frames * 8 bytes = 384 bytes (128..511)
+const SHADOW_STACK_MAX = 48;
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+const f64ScratchBuf = new ArrayBuffer(8);
+const f64ScratchView = new DataView(f64ScratchBuf);
+
+function fnv1a64Bytes(bytes: Uint8Array): bigint {
+	let hash = 0xcbf29ce484222325n;
+	const prime = 0x100000001b3n;
+	const mask = 0xffffffffffffffffn;
+	for (let i = 0; i < bytes.length; i++) {
+		hash ^= BigInt(bytes[i]);
+		hash = (hash * prime) & mask;
+	}
+	return hash;
+}
+
+// ---------------------------------------------------------------------------
+// Stack Trace Formatter (Exact V8-style JS Stack Traces)
+// ---------------------------------------------------------------------------
+
+/**
+ * Format a shadow call-stack captured from WASM linear memory into an exact
+ * V8-style JavaScript stack trace (`Error: msg\n    at fn (url:line:col)`).
+ */
+export function formatWasmStackTrace(
+	errorName: string,
+	message: string,
+	frames: ReadonlyArray<WasmShadowStackFrame>,
+	debugInfo?: WasmDebugInfo,
+): string {
+	const header = message ? `${errorName}: ${message}` : errorName;
+	if (!debugInfo || frames.length === 0) return header;
+
+	const lines: string[] = [header];
+	const scriptUrl = debugInfo.scriptUrl || '<anonymous>';
+	for (let i = frames.length - 1; i >= 0; i--) {
+		const frame = frames[i];
+		const fnInfo = debugInfo.functions[frame.fnTableIdx];
+		const loc = debugInfo.locations[frame.locIdx];
+		const line = loc?.line ?? fnInfo?.line ?? 1;
+		const col = loc?.col ?? fnInfo?.col ?? 1;
+		const fnName = fnInfo?.name || '<anonymous>';
+		if (fnName === '<anonymous>') {
+			lines.push(`    at ${scriptUrl}:${line}:${col}`);
+		} else {
+			lines.push(`    at ${fnName} (${scriptUrl}:${line}:${col})`);
+		}
+	}
+	return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Compiled WebAssembly.Module Cache
+// ---------------------------------------------------------------------------
+
+const MAX_MODULE_CACHE = 64;
+const compiledModuleCache = new Map<bigint, WebAssembly.Module>();
+
+function getOrCompileModule(
+	wasmBinary: Uint8Array,
+	wasmHash?: bigint,
+): WebAssembly.Module {
+	const key = wasmHash ?? fnv1a64Bytes(wasmBinary);
+	const cached = compiledModuleCache.get(key);
+	if (cached) return cached;
+
+	const bytesCopy = new Uint8Array(wasmBinary.byteLength);
+	bytesCopy.set(wasmBinary);
+	const mod = new WebAssembly.Module(bytesCopy);
+	if (compiledModuleCache.size >= MAX_MODULE_CACHE) {
+		const oldest = compiledModuleCache.keys().next().value;
+		if (oldest !== undefined) compiledModuleCache.delete(oldest);
+	}
+	compiledModuleCache.set(key, mod);
+	return mod;
+}
+
+// ---------------------------------------------------------------------------
+// JS <-> Tagged WASM Value Conversion Helpers
+// ---------------------------------------------------------------------------
+
+function unboxWasmValToJs(
+	val: bigint,
+	memory: WebAssembly.Memory,
+	doc: VirtualDocument,
+): unknown {
+	const u = val & 0xffffffffffffffffn;
+	const tagHi = Number((u >> 32n) & 0xffffffffn);
+	const payload = Number(u & 0xffffffffn);
+
+	switch (tagHi) {
+		case TAG_HI_UNDEF:
+			return undefined;
+		case TAG_HI_NULL:
+			return null;
+		case TAG_HI_BOOL:
+			return payload !== 0;
+		case TAG_HI_STR: {
+			const dv = new DataView(memory.buffer);
+			const len = dv.getUint32(payload + 4, true);
+			return textDecoder.decode(
+				new Uint8Array(memory.buffer, payload + 8, len),
+			);
+		}
+		case TAG_HI_DOM:
+			return resolveNodeById(doc, payload);
+		default: {
+			f64ScratchView.setBigUint64(0, u, true);
+			return f64ScratchView.getFloat64(0, true);
+		}
+	}
+}
+
+function boxJsValToWasm(val: unknown, exports: WasmRuntimeExports): bigint {
+	if (val === undefined) return VAL_UNDEF;
+	if (val === null) return VAL_NULL;
+	if (typeof val === 'boolean') return val ? VAL_TRUE : VAL_FALSE;
+	if (typeof val === 'number') {
+		f64ScratchView.setFloat64(0, val, true);
+		return f64ScratchView.getBigUint64(0, true);
+	}
+	if (typeof val === 'string') {
+		const utf8 = textEncoder.encode(val);
+		const ptr = exports.__stomp_alloc_str(utf8.byteLength);
+		new Uint8Array(exports.memory.buffer, ptr + 8, utf8.byteLength).set(utf8);
+		return (BigInt(TAG_HI_STR) << 32n) | BigInt(ptr >>> 0);
+	}
+	if (val instanceof VirtualNode) {
+		return (BigInt(TAG_HI_DOM) << 32n) | BigInt(val.nodeId >>> 0);
+	}
+	return VAL_UNDEF;
+}
+
+// ---------------------------------------------------------------------------
+// VirtualDOM Host Bridge
+// ---------------------------------------------------------------------------
+
+function resolveNodeById(
+	doc: VirtualDocument,
+	nodeId: number,
+): VirtualNode | null {
+	if (nodeId === 0) return doc;
+	const direct = doc.getNodeById(nodeId);
+	if (direct) return direct;
+	const wanted = String(nodeId);
+	const walk = (node: VirtualNode): VirtualNode | null => {
+		if (node instanceof VirtualElement) {
+			if (node.getAttribute(SSR_NODE_ID_ATTR) === wanted) return node;
+		}
+		for (const child of node.childNodes) {
+			const hit = walk(child);
+			if (hit) return hit;
+		}
+		return null;
+	};
+	return walk(doc);
+}
+
+function readShadowStack(memory: WebAssembly.Memory): WasmShadowStackFrame[] {
+	const dv = new DataView(memory.buffer);
+	const depth = Math.min(dv.getUint32(HDR_STACK_DEPTH, true), SHADOW_STACK_MAX);
+	const frames: WasmShadowStackFrame[] = [];
+	for (let i = 0; i < depth; i++) {
+		const base = SHADOW_STACK_BASE + i * 8;
+		frames.push({
+			fnTableIdx: dv.getUint32(base, true),
+			locIdx: dv.getUint32(base + 4, true),
+		});
+	}
+	return frames;
+}
+
+export function createVirtualDomWasmHost(
+	doc: VirtualDocument,
+	options?: VirtualDomWasmHostOptions,
+): WasmDomHost {
+	let boundExports: WasmRuntimeExports | null = null;
+	let boundDebugInfo: WasmDebugInfo | undefined;
+	const listeners: WasmListenerRecord[] = [];
+	const logs: string[] = [];
+	const globals: Record<string, unknown> = options?.globals ?? {};
+
+	const readUtf8 = (ptr: number, len: number): string => {
+		if (!boundExports || len <= 0) return '';
+		const view = new Uint8Array(boundExports.memory.buffer, ptr, len);
+		return textDecoder.decode(view);
+	};
+
+	const bindListenerRecord = (record: WasmListenerRecord): void => {
+		const target = resolveNodeById(doc, record.nodeId);
+		if (!target) return;
+		target.addEventListener(record.eventType, (_event: VirtualEvent) => {
+			if (!boundExports) return;
+			boundExports.__stomp_invoke(record.closurePtr, Number.NaN);
+		});
+	};
+
+	return {
+		document: doc,
+		listeners,
+		logs,
+		globals,
+		bindInstance(
+			instance: WebAssembly.Instance,
+			debugInfo?: WasmDebugInfo,
+		): void {
+			boundExports = instance.exports as unknown as WasmRuntimeExports;
+			boundDebugInfo = debugInfo;
+		},
+		bindListenerRecord,
+		createImports(): WebAssembly.Imports {
+			return {
+				env: {
+					vdom_get_by_id: (strPtr: number, strLen: number): number => {
+						const id = readUtf8(strPtr, strLen);
+						const el = doc.getElementById(id);
+						return el ? el.nodeId : 0;
+					},
+					vdom_create_el: (tagPtr: number, tagLen: number): number => {
+						const tag = readUtf8(tagPtr, tagLen);
+						const el = doc.createElement(tag);
+						return el.nodeId;
+					},
+					vdom_append_child: (
+						parentNodeId: number,
+						childNodeId: number,
+					): number => {
+						const parent = resolveNodeById(doc, parentNodeId);
+						const child = resolveNodeById(doc, childNodeId);
+						if (!parent || !child) return 0;
+						parent.appendChild(child);
+						return child.nodeId;
+					},
+					vdom_set_text: (
+						nodeId: number,
+						strPtr: number,
+						strLen: number,
+					): void => {
+						const node = resolveNodeById(doc, nodeId);
+						if (!node) return;
+						node.textContent = readUtf8(strPtr, strLen);
+					},
+					vdom_get_text: (
+						nodeId: number,
+						outBufPtr: number,
+						maxLen: number,
+					): number => {
+						const node = resolveNodeById(doc, nodeId);
+						const text = node?.textContent ?? '';
+						const utf8 = textEncoder.encode(text);
+						if (outBufPtr === 0 || !boundExports) {
+							return utf8.byteLength;
+						}
+						const n = Math.min(utf8.byteLength, maxLen);
+						new Uint8Array(boundExports.memory.buffer, outBufPtr, n).set(
+							utf8.subarray(0, n),
+						);
+						return n;
+					},
+					vdom_set_attr: (
+						nodeId: number,
+						namePtr: number,
+						nameLen: number,
+						valPtr: number,
+						valLen: number,
+					): void => {
+						const node = resolveNodeById(doc, nodeId);
+						if (!(node instanceof VirtualElement)) return;
+						node.setAttribute(
+							readUtf8(namePtr, nameLen),
+							readUtf8(valPtr, valLen),
+						);
+					},
+					vdom_get_attr: (
+						nodeId: number,
+						namePtr: number,
+						nameLen: number,
+						outBufPtr: number,
+						maxLen: number,
+					): number => {
+						const node = resolveNodeById(doc, nodeId);
+						if (!(node instanceof VirtualElement)) return -1;
+						const val = node.getAttribute(readUtf8(namePtr, nameLen));
+						if (val === null) return -1;
+						const utf8 = textEncoder.encode(val);
+						if (outBufPtr === 0 || !boundExports) {
+							return utf8.byteLength;
+						}
+						const n = Math.min(utf8.byteLength, maxLen);
+						new Uint8Array(boundExports.memory.buffer, outBufPtr, n).set(
+							utf8.subarray(0, n),
+						);
+						return n;
+					},
+					vdom_add_listener: (
+						nodeId: number,
+						typePtr: number,
+						typeLen: number,
+						closurePtr: number,
+					): void => {
+						const eventType = readUtf8(typePtr, typeLen);
+						const rec: WasmListenerRecord = { nodeId, eventType, closurePtr };
+						listeners.push(rec);
+						bindListenerRecord(rec);
+					},
+					global_get: (namePtr: number, nameLen: number): bigint => {
+						if (!boundExports) return VAL_UNDEF;
+						const name = readUtf8(namePtr, nameLen);
+						if (Object.prototype.hasOwnProperty.call(globals, name)) {
+							return boxJsValToWasm(globals[name], boundExports);
+						}
+						return VAL_UNDEF;
+					},
+					global_set: (namePtr: number, nameLen: number, val: bigint): void => {
+						if (!boundExports) return;
+						const name = readUtf8(namePtr, nameLen);
+						globals[name] = unboxWasmValToJs(val, boundExports.memory, doc);
+					},
+					global_call: (
+						namePtr: number,
+						nameLen: number,
+						arg0: bigint,
+						arg1: bigint,
+					): bigint => {
+						if (!boundExports) return VAL_UNDEF;
+						const name = readUtf8(namePtr, nameLen);
+						const fn = globals[name];
+						if (typeof fn !== 'function') return VAL_UNDEF;
+						const a0 = unboxWasmValToJs(arg0, boundExports.memory, doc);
+						const a1 = unboxWasmValToJs(arg1, boundExports.memory, doc);
+						const callArgs: unknown[] = [];
+						if (arg1 !== VAL_UNDEF) {
+							callArgs.push(a0, a1);
+						} else if (arg0 !== VAL_UNDEF) {
+							callArgs.push(a0);
+						}
+						const res = (fn as (...args: unknown[]) => unknown)(...callArgs);
+						return boxJsValToWasm(res, boundExports);
+					},
+					throw_error: (
+						namePtr: number,
+						nameLen: number,
+						msgPtr: number,
+						msgLen: number,
+						locIdx: number,
+					): void => {
+						const errName = readUtf8(namePtr, nameLen) || 'Error';
+						const errMsg = readUtf8(msgPtr, msgLen);
+						let frames: WasmShadowStackFrame[] = [];
+						if (boundExports) {
+							frames = readShadowStack(boundExports.memory);
+							if (frames.length > 0) {
+								frames[frames.length - 1].locIdx = locIdx;
+							}
+							// Reset shadow stack depth after unwinding
+							new DataView(boundExports.memory.buffer).setUint32(
+								HDR_STACK_DEPTH,
+								0,
+								true,
+							);
+						}
+						const formatted = formatWasmStackTrace(
+							errName,
+							errMsg,
+							frames,
+							boundDebugInfo,
+						);
+						const Ctor =
+							errName === 'TypeError'
+								? TypeError
+								: errName === 'RangeError'
+									? RangeError
+									: Error;
+						const err = new Ctor(errMsg);
+						err.name = errName;
+						err.stack = formatted;
+						throw err;
+					},
+					log: (strPtr: number, strLen: number): void => {
+						const msg = readUtf8(strPtr, strLen);
+						logs.push(msg);
+						options?.onLog?.(msg);
+					},
+				},
+			};
+		},
+	};
+}
+
+function asDomHost(domHostOrDoc: WasmDomHost | VirtualDocument): WasmDomHost {
+	if (domHostOrDoc instanceof VirtualDocument) {
+		return createVirtualDomWasmHost(domHostOrDoc);
+	}
+	return domHostOrDoc;
+}
+
+/**
+ * Create a JS-callable handle for a WASM closure pointer with exact
+ * `Function.prototype.toString()` parity returning the original JS source.
+ */
+export function getWasmClosureHandle(
+	runtime: WasmRuntimeInstance,
+	closurePtr: number,
+): WasmClosureHandle {
+	const dv = new DataView(runtime.memory.buffer);
+	const fnTableIdx = dv.getUint32(closurePtr + 4, true);
+	const fnInfo = runtime.debugInfo?.functions[fnTableIdx];
+	const fnSource =
+		fnInfo?.source ?? `function () { [wasm closure #${fnTableIdx}] }`;
+	const fnName =
+		fnInfo?.name && fnInfo.name !== '<anonymous>' ? fnInfo.name : '';
+
+	const handle = function (...args: number[]): number {
+		return runtime.exports.__stomp_invoke(
+			closurePtr,
+			args.length > 0 ? args[0] : Number.NaN,
+		);
+	} as unknown as WasmClosureHandle;
+
+	Object.defineProperties(handle, {
+		name: { value: fnName, configurable: true },
+		closurePtr: { value: closurePtr, enumerable: true },
+		fnTableIdx: { value: fnTableIdx, enumerable: true },
+		toString: {
+			value: () => fnSource,
+			configurable: true,
+			writable: true,
+		},
+	});
+
+	return handle;
+}
+
+function makeRuntimeHandle(
+	instance: WebAssembly.Instance,
+	exports: WasmRuntimeExports,
+	wasmBinary: Uint8Array,
+	wasmHash: bigint,
+	domHost: WasmDomHost,
+	debugInfo?: WasmDebugInfo,
+): WasmRuntimeInstance {
+	const rt: WasmRuntimeInstance = {
+		instance,
+		exports,
+		memory: exports.memory,
+		wasmBinary,
+		wasmHash,
+		listeners: domHost.listeners,
+		domHost,
+		logs: domHost.logs,
+		debugInfo,
+		invoke(closurePtr: number, arg?: number): number {
+			return exports.__stomp_invoke(closurePtr, arg ?? Number.NaN);
+		},
+		getHeapTop(): number {
+			return exports.__stomp_get_heap_top();
+		},
+		getWasmClosureHandle(closurePtr: number): WasmClosureHandle {
+			return getWasmClosureHandle(rt, closurePtr);
+		},
+	};
+	return rt;
+}
+
+// ---------------------------------------------------------------------------
+// Public API: Compile, Run, Snapshot, Restore
+// ---------------------------------------------------------------------------
+
+/**
+ * Compile guest JavaScript source directly to an executable WebAssembly binary
+ * using the Rust + OXC `js2wasm.wasm` compiler.
+ */
+export function compileJsToWasm(
+	source: string,
+	options?: CompileJsToWasmOptions,
+): CompiledWasmModule {
+	const t0 = performance.now();
+	const scriptUrl = options?.scriptUrl ?? '<anonymous>';
+	const compiled = compileJsWithRust(source, scriptUrl);
+	const compileMs = performance.now() - t0;
+
+	return {
+		wasmBinary: compiled.wasmBinary,
+		wasmHash: fnv1a64Bytes(compiled.wasmBinary),
+		functionCount: compiled.functionCount,
+		staticStringCount: compiled.staticStringCount,
+		initialHeapTop: compiled.initialHeapTop,
+		compileMs,
+		debugInfo: compiled.debugInfo,
+	};
+}
+
+/**
+ * Instantiate a compiled WASM module against a `VirtualDocument` or `WasmDomHost`
+ * and execute its `__stomp_main()` boot entrypoint.
+ */
+export function runWasmRuntime(
+	compiled: CompiledWasmModule | Uint8Array,
+	domHostOrDoc: WasmDomHost | VirtualDocument,
+): WasmRuntimeInstance {
+	const wasmBinary =
+		compiled instanceof Uint8Array ? compiled : compiled.wasmBinary;
+	const wasmHash =
+		compiled instanceof Uint8Array ? fnv1a64Bytes(compiled) : compiled.wasmHash;
+	const debugInfo =
+		compiled instanceof Uint8Array ? undefined : compiled.debugInfo;
+	const domHost = asDomHost(domHostOrDoc);
+	const mod = getOrCompileModule(wasmBinary, wasmHash);
+	const instance = new WebAssembly.Instance(mod, domHost.createImports());
+	domHost.bindInstance(instance, debugInfo);
+
+	const exports = instance.exports as unknown as WasmRuntimeExports;
+	exports.__stomp_main();
+
+	return makeRuntimeHandle(
+		instance,
+		exports,
+		wasmBinary,
+		wasmHash,
+		domHost,
+		debugInfo,
+	);
+}
+
+/**
+ * Snapshot a live WASM runtime with a single flat linear-memory `memcpy`
+ * (`memory.buffer[0..heapTop]`) plus registered DOM listener pointers.
+ */
+export function snapshotWasmRuntime(
+	runtime: WasmRuntimeInstance,
+	listeners?: ReadonlyArray<WasmListenerRecord>,
+): WasmHeapSnapshot {
+	const heapTop = runtime.exports.__stomp_get_heap_top();
+	const heapBytes = new Uint8Array(runtime.memory.buffer, 0, heapTop).slice();
+	const capturedListeners = (listeners ?? runtime.listeners).map((l) => ({
+		nodeId: l.nodeId,
+		eventType: l.eventType,
+		closurePtr: l.closurePtr,
+	}));
+
+	return {
+		version: 1,
+		wasmBinary: runtime.wasmBinary,
+		wasmHash: runtime.wasmHash,
+		heapTop,
+		heapBytes,
+		listeners: capturedListeners,
+		...(runtime.debugInfo ? { debugInfo: runtime.debugInfo } : {}),
+	};
+}
+
+/**
+ * Instantly restore a WASM linear-memory heap snapshot into a fresh client
+ * `WebAssembly.Instance` + `VirtualDocument` without re-running `__stomp_main()`.
+ */
+export function restoreWasmRuntime(
+	snapshot: WasmHeapSnapshot,
+	domHostOrDoc: WasmDomHost | VirtualDocument,
+): WasmRuntimeInstance {
+	const domHost = asDomHost(domHostOrDoc);
+	const mod = getOrCompileModule(snapshot.wasmBinary, snapshot.wasmHash);
+	const instance = new WebAssembly.Instance(mod, domHost.createImports());
+	domHost.bindInstance(instance, snapshot.debugInfo);
+
+	const exports = instance.exports as unknown as WasmRuntimeExports;
+	const mem = exports.memory;
+	if (snapshot.heapBytes.byteLength > mem.buffer.byteLength) {
+		const needBytes = snapshot.heapBytes.byteLength - mem.buffer.byteLength;
+		const needPages = Math.ceil(needBytes / 65536);
+		mem.grow(needPages);
+	}
+
+	// Single flat memcpy straight into linear memory, no __stomp_main()!
+	new Uint8Array(mem.buffer).set(snapshot.heapBytes, 0);
+	exports.__stomp_set_heap_top(snapshot.heapTop);
+
+	// Re-bind all DOM listeners to invoke restored WASM closure pointers
+	for (const rec of snapshot.listeners) {
+		const copy: WasmListenerRecord = {
+			nodeId: rec.nodeId,
+			eventType: rec.eventType,
+			closurePtr: rec.closurePtr,
+		};
+		domHost.listeners.push(copy);
+		domHost.bindListenerRecord(copy);
+	}
+
+	return makeRuntimeHandle(
+		instance,
+		exports,
+		snapshot.wasmBinary,
+		snapshot.wasmHash,
+		domHost,
+		snapshot.debugInfo,
+	);
+}
+
+export { fnv1a64UrlHash as hashWasmModuleUrl, initJs2Wasm };

@@ -1,0 +1,472 @@
+/**
+ * Dyslexia-friendly URL & domain typo detector and suggester.
+ *
+ * Pure module (zero DOM dependencies) shared by:
+ * - the omnibox dropdown (`src/omnibox/`, `demo/public/pm/main.js`)
+ * - the ShadowFrame navigation error page (`src/vdom/ShadowFrame.ts`)
+ * - unit tests (`test/vdom/typoSuggest.test.mjs`)
+ */
+import type { Suggestion } from './rank';
+
+export const POPULAR_SITES: readonly string[] = [
+	'krunk.io',
+	'google.com',
+	'youtube.com',
+	'discord.com',
+	'reddit.com',
+	'open.spotify.com',
+	'spotify.com',
+	'roblox.com',
+	'github.com',
+	'fracit.al',
+	'stomp.fracit.al',
+	'twitch.tv',
+	'kits4beats.com',
+	'pages.eli.gift',
+	'wikipedia.org',
+	'x.com',
+	'instagram.com',
+	'tiktok.com',
+	'netflix.com',
+	'speedtest.net',
+	'fast.com',
+	'bing.com',
+	'duckduckgo.com',
+];
+
+const KNOWN_TLDS = new Set([
+	'com',
+	'org',
+	'net',
+	'io',
+	'tv',
+	'al',
+	'gift',
+	'gg',
+	'co',
+	'uk',
+	'edu',
+	'gov',
+	'dev',
+	'app',
+	'ai',
+	'me',
+	'us',
+	'ca',
+	'de',
+	'fr',
+	'jp',
+	'xyz',
+	'info',
+	'biz',
+	'site',
+	'online',
+	'store',
+	'tech',
+	'news',
+	'live',
+	'club',
+	'pro',
+	'sh',
+	'to',
+	'cc',
+	'ly',
+	'is',
+	'it',
+	'es',
+	'nl',
+	'se',
+	'ch',
+	'au',
+	'nz',
+	'in',
+	'br',
+	'mx',
+	'kr',
+	'ru',
+	'pl',
+	'cz',
+	'eu',
+]);
+
+const TLD_TYPOS: Record<string, string> = {
+	cmo: 'com',
+	ocm: 'com',
+	con: 'com',
+	cim: 'com',
+	xom: 'com',
+	vom: 'com',
+	cpm: 'com',
+	clm: 'com',
+	ckm: 'com',
+	comm: 'com',
+	coom: 'com',
+	comn: 'com',
+	omc: 'com',
+	oi: 'io',
+	ip: 'io',
+	ioo: 'io',
+	iio: 'io',
+	ogr: 'org',
+	rog: 'org',
+	orgg: 'org',
+	prg: 'org',
+	otg: 'org',
+	nte: 'net',
+	ent: 'net',
+	nett: 'net',
+	nrt: 'net',
+	vt: 'tv',
+	tvv: 'tv',
+	gfit: 'gift',
+	giift: 'gift',
+	la: 'al',
+};
+
+export interface TypoSuggestion {
+	/** Suggested full URL (e.g. `https://krunk.io/`). */
+	url: string;
+	/** Clean display hostname (e.g. `krunk.io`). */
+	host: string;
+	/** What kind of correction produced this suggestion. */
+	reason: 'punctuation' | 'tld' | 'fuzzy';
+	/** Edit distance (0 for punctuation/TLD fixes, 1-2 for fuzzy matches). */
+	distance: number;
+}
+
+export interface TypoSuggestOptions {
+	/** Extra URLs or hostnames from bookmarks and browsing history. */
+	extraSites?: Iterable<string>;
+}
+
+/**
+ * Optimal String Alignment (restricted Damerau-Levenshtein) distance.
+ * Counts insertions, deletions, substitutions, and adjacent transpositions
+ * (e.g. `kurnk` -> `krunk`, `gogole` -> `google`) each as cost 1.
+ */
+export function damerauLevenshtein(a: string, b: string): number {
+	const la = a.length;
+	const lb = b.length;
+	if (a === b) return 0;
+	if (la === 0) return lb;
+	if (lb === 0) return la;
+
+	let prevPrev = new Int32Array(lb + 1);
+	let prev = new Int32Array(lb + 1);
+	let curr = new Int32Array(lb + 1);
+
+	for (let j = 0; j <= lb; j++) prev[j] = j;
+
+	for (let i = 1; i <= la; i++) {
+		curr[0] = i;
+		const ca = a.charCodeAt(i - 1);
+		for (let j = 1; j <= lb; j++) {
+			const cb = b.charCodeAt(j - 1);
+			const cost = ca === cb ? 0 : 1;
+			let d = prev[j] + 1;
+			const ins = curr[j - 1] + 1;
+			if (ins < d) d = ins;
+			const sub = prev[j - 1] + cost;
+			if (sub < d) d = sub;
+			if (
+				i > 1 &&
+				j > 1 &&
+				ca === b.charCodeAt(j - 2) &&
+				a.charCodeAt(i - 2) === cb
+			) {
+				const trans = prevPrev[j - 2] + 1;
+				if (trans < d) d = trans;
+			}
+			curr[j] = d;
+		}
+		const tmp = prevPrev;
+		prevPrev = prev;
+		prev = curr;
+		curr = tmp;
+	}
+	return prev[lb];
+}
+
+function extractHostFromCandidate(entry: string): string | null {
+	const trimmed = entry.trim().toLowerCase();
+	if (!trimmed) return null;
+	if (/^https?:\/\//.test(trimmed)) {
+		try {
+			return new URL(trimmed).hostname.replace(/^www\./, '');
+		} catch {
+			return null;
+		}
+	}
+	const host = trimmed.split(/[/?#]/, 1)[0].replace(/^www\./, '');
+	return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) ? host : null;
+}
+
+function splitInput(raw: string): {
+	scheme: string;
+	rawHost: string;
+	port: string;
+	suffix: string;
+	hadScheme: boolean;
+} | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+
+	// Normalize common scheme typos like `htps://`, `https;//`, `https:/`
+	let rest = trimmed;
+	let scheme = 'https:';
+	let hadScheme = false;
+	const schemeMatch = rest.match(/^(h?t?t?p?s?)[:;][/\\]{1,2}(.+)$/i);
+	if (
+		schemeMatch &&
+		/^h?t{1,2}ps?$/i.test(schemeMatch[1]) &&
+		schemeMatch[1].length >= 3
+	) {
+		hadScheme = true;
+		scheme = /s$/i.test(schemeMatch[1]) ? 'https:' : 'http:';
+		rest = schemeMatch[2];
+	}
+
+	// Reject multi-word search queries (spaces not adjacent to punctuation)
+	if (/\s/.test(rest)) {
+		// Allow accidental space right after/before a dot like `krunk. io`
+		if (/^[a-z0-9._,;:-]+\s*\.\s*[a-z]{2,6}(\/.*)?$/i.test(rest)) {
+			rest = rest.replace(/\s*\.\s*/g, '.');
+		} else {
+			return null;
+		}
+	}
+
+	// Split host from path/query/hash
+	const slashIdx = rest.search(/[/?#]/);
+	let rawHost = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+	let suffix = slashIdx === -1 ? '' : rest.slice(slashIdx);
+
+	// Handle `reddit/com` or `reddit/com/r/all` where `/` was typed instead of `.`
+	if (!rawHost.includes('.') && suffix.startsWith('/')) {
+		const segMatch = suffix.match(/^\/([a-z]{2,6})($|[/?#].*)/i);
+		if (segMatch) {
+			const seg = segMatch[1].toLowerCase();
+			if (KNOWN_TLDS.has(seg) || seg in TLD_TYPOS) {
+				rawHost = `${rawHost}.${seg}`;
+				suffix = segMatch[2] || '';
+			}
+		}
+	}
+
+	// Separate real numeric port (e.g. `:8080`) vs mistyped TLD separator (`discord:com`)
+	let port = '';
+	const colonIdx = rawHost.lastIndexOf(':');
+	if (colonIdx > 0) {
+		const afterColon = rawHost.slice(colonIdx + 1);
+		if (/^\d{1,5}$/.test(afterColon)) {
+			port = `:${afterColon}`;
+			rawHost = rawHost.slice(0, colonIdx);
+		}
+	}
+
+	if (!rawHost) return null;
+	return { scheme, rawHost, port, suffix, hadScheme };
+}
+
+function cleanHostname(rawHost: string): {
+	host: string;
+	fixedPunctuation: boolean;
+	fixedTld: boolean;
+} {
+	const lower = rawHost.toLowerCase();
+	let h = lower;
+
+	// Strip accidental punctuation adjacent to dots first (e.g. `krunk.;io`, `google,.com`)
+	h = h.replace(/\.+[,;:'"`\\]+|[,;:'"`\\]+\.+/g, '.');
+
+	// Replace separator typos between domain labels: `,`, `;`, `:` (non-port) -> `.`
+	h = h.replace(/[,;:]+/g, '.');
+
+	// Strip other stray punctuation inside hostname (quotes, brackets, etc.)
+	h = h.replace(/['"`\\~!$%^&*()+=[\]{}|<>?]/g, '');
+
+	// Collapse repeated dots and strip leading/trailing dots
+	h = h.replace(/\.{2,}/g, '.').replace(/^\.+|\.+$/g, '');
+
+	const fixedPunctuation = h !== lower;
+
+	// Fix common TLD typos on the final label
+	let fixedTld = false;
+	const parts = h.split('.');
+	if (parts.length >= 2) {
+		const last = parts[parts.length - 1];
+		const replacement = TLD_TYPOS[last];
+		if (replacement) {
+			parts[parts.length - 1] = replacement;
+			h = parts.join('.');
+			fixedTld = true;
+		}
+	}
+
+	return { host: h, fixedPunctuation, fixedTld };
+}
+
+function isValidHost(host: string): boolean {
+	if (!host || !host.includes('.')) return false;
+	const labels = host.split('.');
+	if (labels.length < 2) return false;
+	for (const label of labels) {
+		if (!label || label.length > 63) return false;
+		if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)) return false;
+	}
+	const tld = labels[labels.length - 1];
+	return /^[a-z]{2,24}$/.test(tld);
+}
+
+function buildSuggestedUrl(
+	scheme: string,
+	host: string,
+	port: string,
+	suffix: string,
+): string {
+	const pathPart = suffix
+		? suffix.startsWith('/')
+			? suffix
+			: `/${suffix}`
+		: '/';
+	return `${scheme}//${host}${port}${pathPart}`;
+}
+
+/**
+ * Given a user-typed URL or domain (or failed navigation URL), returns a
+ * suggested corrected URL if a punctuation typo, TLD typo, or close fuzzy
+ * match against known sites / bookmarks / history is found.
+ */
+export function suggestUrlTypo(
+	input: string,
+	options?: TypoSuggestOptions,
+): TypoSuggestion | null {
+	const parsed = splitInput(input);
+	if (!parsed) return null;
+
+	const { scheme, rawHost, port, suffix } = parsed;
+	const hadSlashTldFix =
+		!input
+			.trim()
+			.replace(/^https?:\/\//i, '')
+			.split(/[/?#]/, 1)[0]
+			.includes('.') && rawHost.includes('.');
+
+	const { host: cleaned, fixedPunctuation, fixedTld } = cleanHostname(rawHost);
+	const bareCleaned = cleaned.replace(/^www\./, '');
+
+	// Build deduplicated candidate host list (popular + bookmarks/history)
+	const candidates: string[] = [];
+	const seen = new Set<string>();
+	const addCandidate = (host: string | null) => {
+		if (!host || seen.has(host)) return;
+		seen.add(host);
+		candidates.push(host);
+	};
+	for (const site of POPULAR_SITES) addCandidate(site);
+	if (options?.extraSites) {
+		for (const entry of options.extraSites) {
+			addCandidate(extractHostFromCandidate(entry));
+		}
+	}
+
+	const punctuationChanged = fixedPunctuation || hadSlashTldFix;
+
+	// If cleaned host is already an exact known site:
+	// only return a suggestion if we actually fixed punctuation or TLD.
+	if (seen.has(bareCleaned)) {
+		if (!punctuationChanged && !fixedTld) return null;
+		return {
+			url: buildSuggestedUrl(scheme, bareCleaned, port, suffix),
+			host: bareCleaned,
+			reason: punctuationChanged ? 'punctuation' : 'tld',
+			distance: 0,
+		};
+	}
+
+	// Fuzzy match against known sites (Damerau-Levenshtein distance <= 2)
+	if (bareCleaned.includes('.') && bareCleaned.length >= 4) {
+		const cleanedParts = bareCleaned.split('.');
+		const cleanedSld = cleanedParts.slice(0, -1).join('.');
+		const cleanedTld = cleanedParts[cleanedParts.length - 1];
+
+		let bestHost: string | null = null;
+		let bestDist = Infinity;
+
+		for (const candidate of candidates) {
+			if (Math.abs(candidate.length - bareCleaned.length) > 2) continue;
+			const dist = damerauLevenshtein(bareCleaned, candidate);
+			if (dist === 0 || dist > 2) continue;
+
+			const candParts = candidate.split('.');
+			const candSld = candParts.slice(0, -1).join('.');
+			const candTld = candParts[candParts.length - 1];
+
+			// Avoid false positives on very short domains like `x.com`
+			if (candSld.length <= 2) {
+				if (dist > 1 || cleanedTld !== candTld) continue;
+			} else if (candSld.length <= 4) {
+				if (dist > 1) continue;
+			} else if (dist === 2) {
+				// For distance 2, require the TLD to match or be within distance 1
+				if (damerauLevenshtein(cleanedTld, candTld) > 1) continue;
+				// And ensure the SLD itself isn't completely unrelated
+				if (damerauLevenshtein(cleanedSld, candSld) > 2) continue;
+			}
+
+			if (dist < bestDist) {
+				bestDist = dist;
+				bestHost = candidate;
+			}
+		}
+
+		if (bestHost) {
+			return {
+				url: buildSuggestedUrl(scheme, bestHost, port, suffix),
+				host: bestHost,
+				reason: 'fuzzy',
+				distance: bestDist,
+			};
+		}
+	}
+
+	// Even if not in our popular/history list, still suggest a valid cleaned host
+	// when we fixed clear punctuation or TLD typos (e.g. `mysite.;io` -> `mysite.io`).
+	if ((punctuationChanged || fixedTld) && isValidHost(bareCleaned)) {
+		return {
+			url: buildSuggestedUrl(scheme, bareCleaned, port, suffix),
+			host: bareCleaned,
+			reason: punctuationChanged ? 'punctuation' : 'tld',
+			distance: 0,
+		};
+	}
+
+	return null;
+}
+
+/**
+ * Omnibox source helper: returns a high-priority `Did you mean <host>?`
+ * suggestion row when the typed query looks like a mistyped URL or domain.
+ */
+export function typoRows(
+	query: string,
+	options?: TypoSuggestOptions,
+): Suggestion[] {
+	const trimmed = query.trim();
+	if (trimmed.length < 4) return [];
+	const match = suggestUrlTypo(trimmed, options);
+	if (!match) return [];
+	return [
+		{
+			kind: 'typo',
+			id: `typo:${match.host}`,
+			title: `Did you mean ${match.host}?`,
+			subtitle: match.url,
+			url: match.url,
+			displayUrl: match.url,
+			// Scores right under defaultRow (1.1) so it appears first in the dropdown
+			score: 1.08,
+			fill: match.url,
+		},
+	];
+}

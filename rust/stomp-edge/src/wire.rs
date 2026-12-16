@@ -26,6 +26,7 @@ pub const ENTRY_ICON: u8 = 0x05;
 pub const ENTRY_CACHE_HIT_ACK: u8 = 0x06;
 pub const ENTRY_DOM_SNAPSHOT: u8 = 0x09;
 pub const ENTRY_STATE_HYDRATE: u8 = 0x0A;
+pub const ENTRY_WASM_HEAP: u8 = 0x0B;
 pub const ENTRY_TRAILER: u8 = 0xFF;
 
 pub const ENCODING_RAW: u8 = 0;
@@ -474,5 +475,30 @@ mod tests {
         assert_eq!(dec_state.entry_type, ENTRY_STATE_HYDRATE);
         assert_eq!(dec_state, state);
         assert_eq!(n1 + n2, wire.len());
+    }
+
+    #[test]
+    fn wasm_heap_entry_wire_roundtrip() {
+        let req_key = [0x99u8; KEY_LEN];
+        let resp_key = response_key(&req_key);
+
+        let wasm_heap = BundleEntry {
+            entry_type: ENTRY_WASM_HEAP,
+            encoding: ENCODING_RAW,
+            status: 200,
+            url_hash: fnv1a_64_url("https://example.com/app.js"),
+            final_url: "https://example.com/app.js".to_string(),
+            content_type: "application/octet-stream".to_string(),
+            headers: vec![("x-stomp-wasm-heap".to_string(), "1".to_string())],
+            payload: vec![1, 0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 0xde, 0xad, 0xbe, 0xef],
+        };
+
+        let wire = encode_response_frame(&wasm_heap, &resp_key);
+        let (decoded, consumed) =
+            decode_response_frame(&wire, &resp_key).expect("decode wasm heap");
+        assert_eq!(decoded.entry_type, ENTRY_WASM_HEAP);
+        assert_eq!(ENTRY_WASM_HEAP, 11);
+        assert_eq!(decoded, wasm_heap);
+        assert_eq!(consumed, wire.len());
     }
 }

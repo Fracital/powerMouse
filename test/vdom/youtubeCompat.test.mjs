@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+	buildHostResetCSS,
 	ClientCacheManifest,
 	deriveResponseKey,
 	EdgeBundleClient,
 	fnv1a64UrlHash,
 	installWorkerDomGlobals,
+	MUTATION_OP,
 	PB_ENTRY_TYPE,
+	resolveRootFontSizeForRem,
+	scopeCSS,
 	ScopedStyleEngine,
+	scopeRemUnitsInValue,
 	ShadowFrame,
 	VdomWorkerRuntime,
 	ViewportHost,
@@ -941,6 +946,470 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		} finally {
 			frame.dispose();
 			process.getBuiltinModule = origGetBuiltin;
+		}
+	});
+
+	it('rewrites rem units against --stomp-rem and maps html/:root font-size (10px, 62.5%, calc, inline)', () => {
+		// 1. :host reset initializes --stomp-rem: 16px
+		const reset = buildHostResetCSS();
+		assert.ok(reset.includes('--stomp-rem: 16px;'));
+
+		// 2. YouTube root stylesheet: html { font-size: 10px; } + rem lengths
+		const ytScoped = scopeCSS(
+			`
+			html { font-size: 10px; }
+			.title { font-size: 1.4rem; line-height: 2rem; margin: -0.5rem 1.25rem; }
+			.pad { padding-left: calc(2rem + 4px); }
+			@media (min-width: 40rem) {
+				.title { font-size: 1.6rem; }
+			}
+			`,
+			{ instanceId: 'yt-rem', scopeViewportUnits: true },
+		);
+		assert.ok(
+			ytScoped.css.includes(
+				'.stomp-html { font-size: 10px; --stomp-rem: 10px; }',
+			),
+			`expected --stomp-rem: 10px on .stomp-html, got:\n${ytScoped.css}`,
+		);
+		assert.ok(
+			ytScoped.css.includes('font-size: calc(1.4 * var(--stomp-rem, 16px));'),
+		);
+		assert.ok(
+			ytScoped.css.includes('line-height: calc(2 * var(--stomp-rem, 16px));'),
+		);
+		assert.ok(
+			ytScoped.css.includes(
+				'margin: calc(-0.5 * var(--stomp-rem, 16px)) calc(1.25 * var(--stomp-rem, 16px));',
+			),
+		);
+		assert.ok(
+			ytScoped.css.includes(
+				'padding-left: calc(calc(2 * var(--stomp-rem, 16px)) + 4px);',
+			),
+		);
+		// @media prelude keeps 40rem intact while rewriting declarations inside
+		assert.ok(ytScoped.css.includes('@media (min-width: 40rem)'));
+		assert.ok(
+			ytScoped.css.includes('font-size: calc(1.6 * var(--stomp-rem, 16px));'),
+		);
+
+		// 3. Percentage root font-size: 62.5% -> 10px
+		assert.equal(resolveRootFontSizeForRem('62.5%'), '10px');
+		assert.equal(resolveRootFontSizeForRem('10px'), '10px');
+		assert.equal(
+			scopeRemUnitsInValue('calc(2rem + 4px)'),
+			'calc(calc(2 * var(--stomp-rem, 16px)) + 4px)',
+		);
+		const pctScoped = scopeCSS(':root { font-size: 62.5%; }', {
+			instanceId: 'yt-pct',
+		});
+		assert.ok(
+			pctScoped.css.includes(':host { font-size: 62.5%; --stomp-rem: 10px; }'),
+		);
+
+		// 4. Inline style on virtual <html> (e.g. YouTube <html style="font-size: 62.5%">)
+		const makeFakeEl = (tag) => {
+			const attrs = new Map();
+			const styles = new Map();
+			const el = {
+				nodeType: 1,
+				tagName: tag.toUpperCase(),
+				localName: tag.toLowerCase(),
+				childNodes: [],
+				parentNode: null,
+				className: '',
+				setAttribute(k, v) {
+					attrs.set(k, String(v));
+				},
+				getAttribute(k) {
+					return attrs.get(k) ?? null;
+				},
+				removeAttribute(k) {
+					attrs.delete(k);
+				},
+				hasAttribute(k) {
+					return attrs.has(k);
+				},
+				appendChild(c) {
+					c.parentNode = el;
+					el.childNodes.push(c);
+					return c;
+				},
+				removeChild(c) {
+					const i = el.childNodes.indexOf(c);
+					if (i >= 0) el.childNodes.splice(i, 1);
+					c.parentNode = null;
+					return c;
+				},
+				insertBefore(c, r) {
+					c.parentNode = el;
+					const i = r ? el.childNodes.indexOf(r) : -1;
+					if (i >= 0) el.childNodes.splice(i, 0, c);
+					else el.childNodes.push(c);
+					return c;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				style: {
+					props: styles,
+					setProperty(k, v) {
+						styles.set(k, String(v));
+					},
+					removeProperty(k) {
+						styles.delete(k);
+					},
+				},
+			};
+			return el;
+		};
+		const shadow = makeFakeEl('#shadow');
+		const hostEl = makeFakeEl('div');
+		hostEl.attachShadow = () => shadow;
+		const hostDocument = {
+			createElement: makeFakeEl,
+			createElementNS: (_ns, t) => makeFakeEl(t),
+			createTextNode: (t) => ({
+				nodeType: 3,
+				textContent: t,
+				parentNode: null,
+			}),
+			head: makeFakeEl('head'),
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const vh = new ViewportHost(hostEl, {
+			instanceId: 'yt-inline-rem',
+			hostDocument,
+			baseUrl: 'https://www.youtube.com/',
+		});
+		try {
+			vh.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 1,
+					name: 'style',
+					value: 'font-size: 62.5%;',
+				},
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'div' },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 2,
+					name: 'font-size',
+					value: '1.4rem',
+				},
+			]);
+			vh.flush();
+			const htmlNode = vh.getNode(1);
+			const divNode = vh.getNode(2);
+			assert.ok(
+				(htmlNode.getAttribute('style') ?? '').includes('--stomp-rem: 10px;'),
+			);
+			assert.equal(
+				divNode.style.props.get('font-size'),
+				'calc(1.4 * var(--stomp-rem, 16px))',
+			);
+		} finally {
+			vh.dispose();
+		}
+	});
+
+	it('triggers YouTube IntersectionObserver (rootMargin -0.1px) for i.ytimg.com thumbnails and prioritizes img/yt-icon assets', async () => {
+		const { doc, target, handle } = makeBridge({
+			viewportWidth: 1280,
+			viewportHeight: 720,
+		});
+		try {
+			const thumb = doc.createElement('yt-image');
+			const img = doc.createElement('img');
+			thumb.appendChild(img);
+			doc.body.appendChild(thumb);
+
+			const hiddenThumb = doc.createElement('yt-image');
+			hiddenThumb.setAttribute('hidden', '');
+			doc.body.appendChild(hiddenThumb);
+
+			const seen = new Map();
+			// YouTube's vimio visibility monitor uses rootMargin: '-0.1px'
+			const io = new target.IntersectionObserver(
+				(entries) => {
+					for (const e of entries) {
+						seen.set(e.target, e.isIntersecting);
+						if (e.target === thumb && e.isIntersecting) {
+							img.setAttribute(
+								'src',
+								'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg',
+							);
+						}
+					}
+				},
+				{ rootMargin: '-0.1px' },
+			);
+			io.observe(thumb);
+			io.observe(hiddenThumb);
+
+			await new Promise((r) => setTimeout(r, 25));
+			assert.equal(
+				seen.get(thumb),
+				true,
+				'connected visible unmeasured element must intersect even with rootMargin -0.1px',
+			);
+			assert.equal(
+				seen.get(hiddenThumb),
+				false,
+				'hidden element must not report intersecting',
+			);
+			assert.equal(
+				img.getAttribute('src'),
+				'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg',
+			);
+			io.disconnect();
+
+			// Verify ViewportHost requests i.ytimg.com <img> thumbnails with highPriority=true
+			// and renders <yt-icon><svg> cleanly
+			const blobCalls = [];
+			const makeFakeEl = (tag, ns = null) => {
+				const attrs = new Map();
+				const el = {
+					nodeType: 1,
+					tagName: ns ? tag : tag.toUpperCase(),
+					localName: tag.toLowerCase(),
+					namespaceURI: ns,
+					childNodes: [],
+					parentNode: null,
+					setAttribute(k, v) {
+						attrs.set(k, String(v));
+					},
+					getAttribute(k) {
+						return attrs.get(k) ?? null;
+					},
+					removeAttribute(k) {
+						attrs.delete(k);
+					},
+					hasAttribute(k) {
+						return attrs.has(k);
+					},
+					appendChild(c) {
+						c.parentNode = el;
+						el.childNodes.push(c);
+						return c;
+					},
+					removeChild(c) {
+						const i = el.childNodes.indexOf(c);
+						if (i >= 0) el.childNodes.splice(i, 1);
+						c.parentNode = null;
+						return c;
+					},
+					insertBefore(c, r) {
+						c.parentNode = el;
+						const i = r ? el.childNodes.indexOf(r) : -1;
+						if (i >= 0) el.childNodes.splice(i, 0, c);
+						else el.childNodes.push(c);
+						return c;
+					},
+					addEventListener() {},
+					removeEventListener() {},
+					style: { setProperty() {}, removeProperty() {} },
+				};
+				return el;
+			};
+			const shadow = makeFakeEl('#shadow');
+			const hostEl = makeFakeEl('div');
+			hostEl.attachShadow = () => shadow;
+			const hostDocument = {
+				createElement: (t) => makeFakeEl(t, null),
+				createElementNS: (ns, t) => makeFakeEl(t, ns),
+				createTextNode: (t) => ({
+					nodeType: 3,
+					textContent: t,
+					parentNode: null,
+				}),
+				head: makeFakeEl('head'),
+				addEventListener() {},
+				removeEventListener() {},
+			};
+			const vh = new ViewportHost(hostEl, {
+				instanceId: 'yt-thumb-priority',
+				hostDocument,
+				baseUrl: 'https://www.youtube.com/',
+				loadAssetBlobUrl: async (absUrl, highPriority) => {
+					blobCalls.push({ absUrl, highPriority });
+					return 'blob:https://host.test/yt-thumb-1';
+				},
+			});
+			try {
+				vh.enqueue([
+					{ op: MUTATION_OP.CREATE_EL, nodeId: 10, tagName: 'img' },
+					{ op: MUTATION_OP.APPEND, parentId: 0, childId: 10 },
+					{
+						op: MUTATION_OP.SET_ATTR,
+						nodeId: 10,
+						name: 'src',
+						value: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg',
+					},
+					{ op: MUTATION_OP.CREATE_EL, nodeId: 11, tagName: 'yt-icon' },
+					{ op: MUTATION_OP.APPEND, parentId: 0, childId: 11 },
+					{ op: MUTATION_OP.CREATE_EL, nodeId: 12, tagName: 'svg' },
+					{
+						op: MUTATION_OP.SET_ATTR,
+						nodeId: 12,
+						name: 'viewBox',
+						value: '0 0 24 24',
+					},
+					{ op: MUTATION_OP.APPEND, parentId: 11, childId: 12 },
+					{ op: MUTATION_OP.CREATE_EL, nodeId: 13, tagName: 'path' },
+					{ op: MUTATION_OP.SET_ATTR, nodeId: 13, name: 'd', value: 'M4 6h16' },
+					{ op: MUTATION_OP.APPEND, parentId: 12, childId: 13 },
+				]);
+				vh.flush();
+				await new Promise((r) => setTimeout(r, 20));
+				assert.equal(blobCalls.length, 1);
+				assert.equal(
+					blobCalls[0].absUrl,
+					'https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg',
+				);
+				assert.equal(blobCalls[0].highPriority, true);
+				assert.equal(
+					vh.getNode(10).getAttribute('src'),
+					'blob:https://host.test/yt-thumb-1',
+				);
+				assert.equal(vh.getNode(12).namespaceURI, 'http://www.w3.org/2000/svg');
+				assert.equal(vh.getNode(13).getAttribute('d'), 'M4 6h16');
+			} finally {
+				vh.dispose();
+			}
+		} finally {
+			handle.dispose();
+		}
+	});
+
+	it('keeps <template> contents inert, supports el.style setter, and renders /watch UI on search-result click (no white screen)', async () => {
+		const origGetBuiltin = process.getBuiltinModule;
+		process.getBuiltinModule = () => undefined;
+		let runtime;
+		try {
+			const evalReplies = new Map();
+			runtime = new VdomWorkerRuntime(
+				(msg) => {
+					if (msg && typeof msg === 'object' && msg.requestId) {
+						evalReplies.set(msg.requestId, msg);
+					}
+				},
+				{ useWireProtocol: false },
+			);
+			runtime.handleMessage({
+				type: 'INIT',
+				tabId: 'yt-watch-click',
+				url: 'https://www.youtube.com/results?search_query=music',
+				origin: 'https://www.youtube.com',
+				html: `<!doctype html><html><body>
+					<ytd-app>
+						<div id="page-manager">
+							<ytd-search>
+								<a id="video-title" href="/watch?v=dQw4w9WgXcQ">Rick Astley - Never Gonna Give You Up</a>
+							</ytd-search>
+						</div>
+					</ytd-app>
+					<script>
+						window.__inertUpgrades = 0;
+						class YtdSecondaryResults extends HTMLElement {
+							static get observedAttributes() { return ['shown-items']; }
+							attributeChangedCallback(name, _old, val) {
+								if (name === 'shown-items') {
+									// Mirrors YouTube's get containsLockups(): crashes if upgraded inside inert <template>
+									// with raw Polymer binding string "[[watchNextShownItems]]"!
+									if (typeof val === 'string' && val.startsWith('[[')) {
+										window.__inertUpgrades++;
+										throw new TypeError('shownItems?.some is not a function');
+									}
+								}
+							}
+						}
+						customElements.define('ytd-watch-next-secondary-results-renderer', YtdSecondaryResults);
+
+						class YtdWatchFlexy extends HTMLElement {
+							static get template() {
+								if (!this._tpl) {
+									const t = document.createElement('template');
+									t.innerHTML = '<div id="columns"><div id="primary"><h1 id="watch-title"></h1><video id="player"></video><yt-icon id="like-icon"></yt-icon></div><ytd-watch-next-secondary-results-renderer shown-items="[[watchNextShownItems]]"></ytd-watch-next-secondary-results-renderer></div>';
+									this._tpl = t;
+								}
+								return this._tpl;
+							}
+							connectedCallback() {
+								const tpl = YtdWatchFlexy.template;
+								// Polymer strips [[...]] binding attrs on template.content before stamping
+								const sec = tpl.content.querySelector('ytd-watch-next-secondary-results-renderer');
+								if (sec) sec.removeAttribute('shown-items');
+								const frag = document.importNode(tpl.content, true);
+								this.appendChild(frag);
+								// Polymer also assigns element.style = '...' ([PutForwards=cssText])
+								const icon = this.querySelector('yt-icon');
+								icon.style = 'opacity: 1; width: 24px;';
+								this.querySelector('#watch-title').textContent = 'Playing: ' + this.getAttribute('video-id');
+							}
+						}
+						customElements.define('ytd-watch-flexy', YtdWatchFlexy);
+
+						document.getElementById('video-title').addEventListener('click', (e) => {
+							e.preventDefault();
+							const href = e.currentTarget.getAttribute('href');
+							const vid = new URL(href, location.href).searchParams.get('v');
+							history.pushState({ v: vid }, '', href);
+							const search = document.querySelector('ytd-search');
+							search.setAttribute('hidden', '');
+							const wf = document.createElement('ytd-watch-flexy');
+							wf.setAttribute('video-id', vid);
+							document.getElementById('page-manager').appendChild(wf);
+						});
+					</script>
+				</body></html>`,
+			});
+
+			const getLink = () => {
+				runtime.handleMessage({
+					type: 'EVAL',
+					requestId: 'get-link',
+					code: 'String(document.getElementById("video-title").nodeId)',
+				});
+				return Number(evalReplies.get('get-link').value);
+			};
+			const linkNodeId = getLink();
+			runtime.handleMessage({
+				type: 'EVENT',
+				event: {
+					type: 'click',
+					nodeId: linkNodeId,
+					bubbles: true,
+					cancelable: true,
+					button: 0,
+					buttons: 1,
+					clientX: 120,
+					clientY: 120,
+				},
+			});
+
+			runtime.handleMessage({
+				type: 'EVAL',
+				requestId: 'watch-verify',
+				code: 'JSON.stringify({ href: location.href, inertUpgrades: window.__inertUpgrades, searchHidden: document.querySelector("ytd-search").hasAttribute("hidden"), watchTitle: document.getElementById("watch-title")?.textContent || "", hasVideo: !!document.querySelector("ytd-watch-flexy video"), iconStyle: document.getElementById("like-icon")?.getAttribute("style") || "", wfChildren: document.querySelector("ytd-watch-flexy")?.children.length ?? 0 })',
+			});
+			const reply = evalReplies.get('watch-verify');
+			assert.ok(reply && reply.ok, `eval failed: ${reply?.error}`);
+			const out = JSON.parse(reply.value);
+			assert.equal(out.href, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+			assert.equal(out.inertUpgrades, 0);
+			assert.equal(out.searchHidden, true);
+			assert.equal(out.watchTitle, 'Playing: dQw4w9WgXcQ');
+			assert.equal(out.hasVideo, true);
+			assert.ok(out.iconStyle.includes('opacity: 1'));
+			assert.equal(out.wfChildren > 0, true);
+		} finally {
+			process.getBuiltinModule = origGetBuiltin;
+			runtime?.dispose();
 		}
 	});
 });

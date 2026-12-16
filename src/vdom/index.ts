@@ -10,6 +10,7 @@ export {
 	decodePageBundleStream,
 	decodeStateHydratePayload,
 	decodeTrailerPayload,
+	decodeWasmHeapPayload,
 	deriveResponseKey,
 	EdgeBundleClient,
 	encodeDomSnapshotPayload,
@@ -17,8 +18,10 @@ export {
 	encodePageBundleRequest,
 	encodeStateHydratePayload,
 	encodeTrailerPayload,
+	encodeWasmHeapPayload,
 	ENTRY_DOM_SNAPSHOT,
 	ENTRY_STATE_HYDRATE,
+	ENTRY_WASM_HEAP,
 	fnv1a64UrlHash,
 	PageBundleStreamDecoder,
 	PB_ALT_ENDPOINT,
@@ -49,9 +52,38 @@ export type {
 	SerializedPendingTimer,
 	SsrExecutionStats,
 	StateHydratePayload,
+	WasmHeapWireListener,
+	WasmHeapWirePayload,
 	WispPageBundleStreamOptions,
 	WispPageBundleTransport,
 } from './EdgeBundleClient';
+
+export {
+	compileJsToWasm,
+	createVirtualDomWasmHost,
+	formatWasmStackTrace,
+	getWasmClosureHandle,
+	hashWasmModuleUrl,
+	initJs2Wasm,
+	restoreWasmRuntime,
+	runWasmRuntime,
+	snapshotWasmRuntime,
+} from './JsToWasm';
+export type {
+	CompiledWasmModule,
+	CompileJsToWasmOptions,
+	VirtualDomWasmHostOptions,
+	WasmClosureHandle,
+	WasmDebugFunctionInfo,
+	WasmDebugInfo,
+	WasmDebugLocation,
+	WasmDomHost,
+	WasmHeapSnapshot,
+	WasmListenerRecord,
+	WasmRuntimeExports,
+	WasmRuntimeInstance,
+	WasmShadowStackFrame,
+} from './JsToWasm';
 
 export {
 	buildSsrNodeMap,
@@ -174,16 +206,22 @@ export type {
 
 export {
 	buildHostResetCSS,
+	initScopedCssWasm,
+	initScopedCssWasmAsync,
+	isScopedCssWasmReady,
 	makeSafeCssPrefix,
 	namespaceCustomPropertiesInValue,
 	namespaceCustomPropertyName,
 	parseDeclarations,
 	parseStylesheet,
 	remapRootSelector,
+	resolveRootFontSizeForRem,
 	rewriteCssUrls,
 	scopeCSS,
 	ScopedStyleEngine,
+	scopeRemUnitsInValue,
 	scopeViewportUnitsInValue,
+	setScopedCssWasmEnabled,
 } from './ScopedCSS';
 export type {
 	ComputedStyleResult,
@@ -306,6 +344,7 @@ export type {
 } from './vdomWorker';
 
 export {
+	buildShadowNavigationErrorHtml,
 	createShadowFrame,
 	DEFAULT_AD_RENDER_MODE,
 	DEFAULT_RENDER_MODE,

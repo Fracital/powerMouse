@@ -3,6 +3,8 @@
 // zero workers, zero DOM writes, and zero global mutations.
 
 export {
+	initCompartmentLowererWasm,
+	isCompartmentLowererWasmReady,
 	lowerCompartmentScript,
 	type CompartmentLowerOptions,
 	type CompartmentLowerResult,

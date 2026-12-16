@@ -19,11 +19,13 @@ import {
 	namespaceCustomPropertiesInValue,
 	namespaceCustomPropertyName,
 	parseDeclarations,
+	resolveRootFontSizeForRem,
 	rewriteAnimationValue,
 	rewriteCssUrls,
 	rewriteFontFamilyValue,
 	rewriteFontShorthandValue,
 	scopeCSS,
+	scopeRemUnitsInValue,
 	scopeViewportUnitsInValue,
 	type MediaQueryEnv,
 } from './ScopedCSS';
@@ -526,6 +528,18 @@ const ATTACH_SHADOW_STANDARD_TAGS = new Set([
 	'p',
 	'section',
 	'span',
+]);
+
+const MEDIA_SRC_TAGS = new Set([
+	'img',
+	'video',
+	'audio',
+	'source',
+	'track',
+	'embed',
+	'input',
+	'iframe',
+	'frame',
 ]);
 
 function isAttachShadowAllowedTag(tag: string): boolean {
@@ -2011,6 +2025,14 @@ export class ViewportHost {
 				this.rescopeSheet(sid, 0);
 			}
 		}
+		if (this.shadowRootSheets.size > 0) {
+			for (const [srNodeId, srMap] of this.shadowRootSheets) {
+				if (!this.nativeShadowRoots.has(srNodeId)) continue;
+				for (const [sid, rawCss] of srMap) {
+					this.applyShadowRootSheet(srNodeId, sid, rawCss);
+				}
+			}
+		}
 		if (this.sourceMediaAttrs.size > 0) {
 			for (const [nodeId, rawMedia] of this.sourceMediaAttrs.entries()) {
 				const el = this.getNode(nodeId) as HostDOMElementLike | undefined;
@@ -3130,15 +3152,17 @@ export class ViewportHost {
 			}
 			srStyleMap.set(sheetId, styleEl);
 		}
-		const effectiveBase = this.baseUrl;
-		const rewritten = rewriteCssUrls(
-			cssText,
-			effectiveBase,
-			this.resolveUrl
-				? (rawUrl, base) => this.resolveUrl!(rawUrl, base)
-				: undefined,
-		);
-		styleEl.textContent = rewritten;
+		const effectiveBase = this.sheetBaseUrls.get(sheetId) ?? this.baseUrl;
+		const pending = new Set<string>();
+		const fontPending = new Set<string>();
+		const scoped = scopeCSS(cssText, {
+			...this.scopeCssOptions,
+			shadowRootMode: true,
+			baseUrl: effectiveBase,
+			resolveUrl: this.makeCssUrlResolver(pending, effectiveBase),
+			resolveFontUrl: this.makeCssUrlResolver(fontPending, effectiveBase),
+		});
+		styleEl.textContent = scoped.css;
 	}
 
 	private rescopeSheet(sheetId: number, remainingPasses = 1): void {
@@ -3577,10 +3601,15 @@ export class ViewportHost {
 					return;
 				}
 				if (attrLower === 'style') {
+					const isHtmlRoot = this.rootRoles.get(cmd.nodeId) === this.htmlClass;
 					const pendingUrls = this.loadAssetBlobUrl
 						? new Set<string>()
 						: undefined;
-					const safeStyle = this.rewriteInlineStyleAttr(cmd.value, pendingUrls);
+					const safeStyle = this.rewriteInlineStyleAttr(
+						cmd.value,
+						pendingUrls,
+						isHtmlRoot,
+					);
 					node.setAttribute(rawName, safeStyle);
 					if (this.childViewports.has(cmd.nodeId)) {
 						if (!/(?:^|;)\s*display\s*:/i.test(safeStyle)) {
@@ -3617,7 +3646,7 @@ export class ViewportHost {
 							}
 							node.setAttribute(
 								rawName,
-								this.rewriteInlineStyleAttr(cmd.value),
+								this.rewriteInlineStyleAttr(cmd.value, undefined, isHtmlRoot),
 							);
 						});
 					}
@@ -3696,8 +3725,11 @@ export class ViewportHost {
 					(attrLower === 'href' || attrLower === 'xlink:href') &&
 					this.svgNodeIds.has(cmd.nodeId);
 				const isInertNode = this.inertNodeIds.has(cmd.nodeId);
+				const tagForSrc = this.nodeTagNames.get(cmd.nodeId) ?? '';
+				const isMediaSrcAttr =
+					attrLower === 'src' && (isInertNode || MEDIA_SRC_TAGS.has(tagForSrc));
 				const isFetchedMediaAttr =
-					attrLower === 'src' ||
+					isMediaSrcAttr ||
 					attrLower === 'poster' ||
 					attrLower === 'background' ||
 					attrLower === 'data' ||
@@ -3748,33 +3780,40 @@ export class ViewportHost {
 											cmd.nodeId,
 											attrLower,
 										);
-										void this.loadAssetBlobUrl(absUrl).then((blobUrl) => {
-											if (
-												!blobUrl ||
-												this.disposed ||
-												this.attrResolveGen.get(key) !== gen ||
-												this.getNode(cmd.nodeId) !== node
-											) {
-												return;
-											}
-											this.setResolvedBlobUrl(absUrl, blobUrl);
-											if (isSvgHref) {
-												this.setSvgHrefAttr(
-													cmd.nodeId,
-													node,
-													attrLower,
-													blobUrl,
-												);
-											} else {
-												node.setAttribute(outName, blobUrl);
-											}
-											if (
-												attrLower === 'src' &&
-												this.mediaNodeIds.has(cmd.nodeId)
-											) {
-												this.bindMediaElementListeners(cmd.nodeId, node);
-											}
-										});
+										const isHighPriorityImg =
+											(nodeTag === 'img' &&
+												(node.getAttribute?.('loading') ?? '').toLowerCase() !==
+													'lazy') ||
+											isSvgHref;
+										void this.loadAssetBlobUrl(absUrl, isHighPriorityImg).then(
+											(blobUrl) => {
+												if (
+													!blobUrl ||
+													this.disposed ||
+													this.attrResolveGen.get(key) !== gen ||
+													this.getNode(cmd.nodeId) !== node
+												) {
+													return;
+												}
+												this.setResolvedBlobUrl(absUrl, blobUrl);
+												if (isSvgHref) {
+													this.setSvgHrefAttr(
+														cmd.nodeId,
+														node,
+														attrLower,
+														blobUrl,
+													);
+												} else {
+													node.setAttribute(outName, blobUrl);
+												}
+												if (
+													attrLower === 'src' &&
+													this.mediaNodeIds.has(cmd.nodeId)
+												) {
+													this.bindMediaElementListeners(cmd.nodeId, node);
+												}
+											},
+										);
 										return;
 									}
 								} else {
@@ -4038,12 +4077,10 @@ export class ViewportHost {
 				this.pendingRemovedNodes.delete(cmd.childId);
 				const parent = this.getNode(cmd.parentId);
 				const child = this.getNode(cmd.childId);
-				if (
-					parent &&
-					child &&
-					this.shadowRootNodeIds.has(cmd.childId) &&
-					!this.nativeShadowRoots.has(cmd.childId)
-				) {
+				if (parent && child && this.shadowRootNodeIds.has(cmd.childId)) {
+					if (this.nativeShadowRoots.has(cmd.childId)) {
+						return;
+					}
 					const parentTag = this.nodeTagNames.get(cmd.parentId) ?? '';
 					const hostEl = parent as unknown as HostElementLike & {
 						shadowRoot?: HostShadowRootLike | null;
@@ -4159,14 +4196,29 @@ export class ViewportHost {
 					const propName = this.namespaceCustomProps
 						? namespaceCustomPropertyName(cmd.name, this.cssPrefix)
 						: cmd.name;
+					const isHtmlRoot = this.rootRoles.get(cmd.nodeId) === this.htmlClass;
+					const lowerName = cmd.name.toLowerCase();
 					if (!cmd.value) {
 						this.bumpAttrGen(cmd.nodeId, `style:${propName}`);
 						node.style.removeProperty(propName);
+						if (isHtmlRoot && lowerName === 'font-size') {
+							node.style.removeProperty('--stomp-rem');
+						}
 					} else {
 						const pendingUrls = this.loadAssetBlobUrl
 							? new Set<string>()
 							: undefined;
 						this.applyStyledProp(node, propName, cmd.value, pendingUrls);
+						if (isHtmlRoot && lowerName === 'font-size') {
+							const cleanFs = cmd.value.replace(IMPORTANT_SUFFIX_RE, '').trim();
+							const resolvedRem = resolveRootFontSizeForRem(cleanFs);
+							if (resolvedRem) {
+								const imp = IMPORTANT_SUFFIX_RE.test(cmd.value)
+									? 'important'
+									: undefined;
+								node.style.setProperty('--stomp-rem', resolvedRem, imp);
+							}
+						}
 						if (pendingUrls && pendingUrls.size > 0) {
 							const { key, gen } = this.bumpAttrGen(
 								cmd.nodeId,
@@ -4213,6 +4265,7 @@ export class ViewportHost {
 				if (targetSrId !== undefined && targetSrId > 0) {
 					if (!cleanCss.trim()) {
 						this.sheetShadowRootIds.delete(cmd.sheetId);
+						this.sheetBaseUrls.delete(cmd.sheetId);
 						this.shadowRootSheets.get(targetSrId)?.delete(cmd.sheetId);
 						const srStyleMap = this.shadowRootStyleEls.get(targetSrId);
 						const existingEl = srStyleMap?.get(cmd.sheetId);
@@ -4220,11 +4273,12 @@ export class ViewportHost {
 							existingEl.parentNode?.removeChild(existingEl);
 							srStyleMap?.delete(cmd.sheetId);
 						}
-						if (this.nativeShadowRoots.has(targetSrId)) {
-							return;
-						}
+						return;
 					} else {
 						this.sheetShadowRootIds.set(cmd.sheetId, targetSrId);
+						if (sheetBaseUrl) {
+							this.sheetBaseUrls.set(cmd.sheetId, sheetBaseUrl);
+						}
 						let srMap = this.shadowRootSheets.get(targetSrId);
 						if (!srMap) {
 							srMap = new Map();
@@ -4233,8 +4287,8 @@ export class ViewportHost {
 						srMap.set(cmd.sheetId, cleanCss);
 						if (this.nativeShadowRoots.has(targetSrId)) {
 							this.applyShadowRootSheet(targetSrId, cmd.sheetId, cleanCss);
-							return;
 						}
+						return;
 					}
 				}
 				if (!cleanCss.trim() && cmd.sheetId !== 0) {
@@ -4390,6 +4444,7 @@ export class ViewportHost {
 		if (this.scopeViewportUnits) {
 			value = scopeViewportUnitsInValue(value);
 		}
+		value = scopeRemUnitsInValue(value);
 		if (propName) {
 			const propLower = propName.toLowerCase();
 			if (this.sharedFonts.size > 0) {
@@ -4417,6 +4472,7 @@ export class ViewportHost {
 	private rewriteInlineStyleAttr(
 		rawStyle: string,
 		pendingUrls?: Set<string>,
+		isHtmlRoot = false,
 	): string {
 		const resolver =
 			pendingUrls || this.loadAssetBlobUrl || !this.resolveUrl
@@ -4425,6 +4481,8 @@ export class ViewportHost {
 		if (
 			!this.namespaceCustomProps &&
 			!this.scopeViewportUnits &&
+			!isHtmlRoot &&
+			!/rem/i.test(rawStyle) &&
 			this.sharedFonts.size === 0 &&
 			this.sharedKeyframes.size === 0
 		) {
@@ -4447,6 +4505,12 @@ export class ViewportHost {
 			);
 			if (i > 0) out += ' ';
 			out += `${prop}: ${val}${d.important ? ' !important' : ''};`;
+			if (isHtmlRoot && d.property === 'font-size') {
+				const resolvedRem = resolveRootFontSizeForRem(d.value);
+				if (resolvedRem) {
+					out += ` --stomp-rem: ${resolvedRem}${d.important ? ' !important' : ''};`;
+				}
+			}
 		}
 		return out;
 	}

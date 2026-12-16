@@ -1,0 +1,385 @@
+//! Pure-Rust WASM CSS scoper for STomp VDOM (`ScopedCSS.ts`).
+//!
+//! Single linear-memory ABI call per stylesheet:
+//! - `alloc(len) -> *mut u8`
+//! - `dealloc(ptr, len)`
+//! - `scope_css(req_ptr, req_len) -> i32` (0 = ok, non-zero = malformed input)
+//! - `out_ptr() -> *const u8`
+//! - `out_len() -> usize`
+
+pub mod media;
+pub mod parser;
+pub mod rewrite;
+pub mod scoper;
+pub mod scanner;
+
+use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::slice;
+
+use crate::media::MediaEnv;
+use crate::scoper::{ScopeConfig, ScopeOutput, scope_css_core};
+
+thread_local! {
+    static OUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn alloc(len: usize) -> *mut u8 {
+    if len == 0 {
+        return std::ptr::null_mut();
+    }
+    let Ok(layout) = Layout::from_size_align(len, 1) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { std_alloc(layout) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    if let Ok(layout) = Layout::from_size_align(len, 1) {
+        unsafe { std_dealloc(ptr, layout) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn out_ptr() -> *const u8 {
+    OUT_BUF.with(|buf| buf.borrow().as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn out_len() -> usize {
+    OUT_BUF.with(|buf| buf.borrow().len())
+}
+
+struct Reader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn read_u32(&mut self) -> Option<u32> {
+        let slice = self.data.get(self.pos..self.pos + 4)?;
+        self.pos += 4;
+        Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+    }
+
+    fn read_f64(&mut self) -> Option<f64> {
+        let slice = self.data.get(self.pos..self.pos + 8)?;
+        self.pos += 8;
+        Some(f64::from_le_bytes([
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ]))
+    }
+
+    fn read_str(&mut self) -> Option<&'a str> {
+        let len = self.read_u32()? as usize;
+        let slice = self.data.get(self.pos..self.pos + len)?;
+        self.pos += len;
+        std::str::from_utf8(slice).ok()
+    }
+}
+
+#[inline]
+fn write_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+#[inline]
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    write_u32(out, s.len() as u32);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
+    let mut r = Reader::new(req);
+    let flags = r.read_u32()?;
+    let namespace_custom_props = (flags & 1) != 0;
+    let scope_viewport_units = (flags & 2) != 0;
+    let scope_rem_units = (flags & 4) != 0;
+    let hoist_font_faces = (flags & 8) != 0;
+    let hoist_properties = (flags & 16) != 0;
+    let has_media_env = (flags & 32) != 0;
+    let record_url_patches = (flags & 64) != 0;
+
+    let media_env = if has_media_env {
+        let width = r.read_f64()?;
+        let height = r.read_f64()?;
+        let dpr = r.read_f64()?;
+        let mf = r.read_u8()?;
+        let pf = r.read_u8()?;
+        Some(MediaEnv {
+            width,
+            height,
+            dpr,
+            is_dark: (mf & 1) != 0,
+            is_print: (mf & 2) != 0,
+            reduced_motion: (mf & 4) != 0,
+            forced_colors: (mf & 8) != 0,
+            hover_none: ((mf >> 4) & 3) == 1,
+            any_hover_none: ((mf >> 6) & 3) == 1,
+            pointer: pf & 3,
+            any_pointer: (pf >> 2) & 3,
+        })
+    } else {
+        None
+    };
+
+    let prefix = r.read_str()?.to_string();
+    let html_class = r.read_str()?.to_string();
+    let body_class = r.read_str()?.to_string();
+
+    let kf_count = r.read_u32()? as usize;
+    let mut shared_keyframes = HashMap::with_capacity(kf_count);
+    for _ in 0..kf_count {
+        let k = r.read_str()?.to_string();
+        let v = r.read_str()?.to_string();
+        shared_keyframes.insert(k, v);
+    }
+
+    let font_count = r.read_u32()? as usize;
+    let mut shared_fonts = HashMap::with_capacity(font_count);
+    for _ in 0..font_count {
+        let k = r.read_str()?.to_string();
+        let v = r.read_str()?.to_string();
+        shared_fonts.insert(k, v);
+    }
+
+    let css = r.read_str()?;
+
+    let config = ScopeConfig {
+        prefix,
+        html_class,
+        body_class,
+        namespace_custom_props,
+        scope_viewport_units,
+        scope_rem_units,
+        hoist_font_faces,
+        hoist_properties,
+        record_url_patches,
+        media_env,
+        shared_keyframes,
+        shared_fonts,
+    };
+
+    Some(scope_css_core(css, config))
+}
+
+fn encode_output(result: &ScopeOutput, out: &mut Vec<u8>) {
+    out.clear();
+    let out_flags: u32 = if result.has_media_rules { 1 } else { 0 };
+    write_u32(out, out_flags);
+    write_str(out, &result.css);
+    write_str(out, &result.font_faces_css);
+    write_str(out, &result.properties_css);
+
+    write_u32(out, result.imports.len() as u32);
+    for imp in &result.imports {
+        write_str(out, imp);
+    }
+
+    write_u32(out, result.new_keyframes.len() as u32);
+    for (k, v) in &result.new_keyframes {
+        write_str(out, k);
+        write_str(out, v);
+    }
+
+    write_u32(out, result.new_fonts.len() as u32);
+    for (k, v) in &result.new_fonts {
+        write_str(out, k);
+        write_str(out, v);
+    }
+
+    write_u32(out, result.url_patches.len() as u32);
+    for p in &result.url_patches {
+        out.push(p.target);
+        out.push(p.is_font);
+        write_u32(out, p.byte_offset);
+        write_u32(out, p.byte_len);
+        write_str(out, &p.raw_url);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scope_css(req_ptr: *const u8, req_len: usize) -> i32 {
+    if req_ptr.is_null() || req_len == 0 {
+        return 1;
+    }
+    let req = unsafe { slice::from_raw_parts(req_ptr, req_len) };
+    let Some(result) = decode_and_scope(req) else {
+        return 2;
+    };
+    OUT_BUF.with(|buf| {
+        let mut out = buf.borrow_mut();
+        encode_output(&result, &mut out);
+    });
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn default_cfg() -> ScopeConfig {
+        ScopeConfig {
+            prefix: "stomp-vp1".to_string(),
+            html_class: "stomp-html".to_string(),
+            body_class: "stomp-body".to_string(),
+            namespace_custom_props: false,
+            scope_viewport_units: false,
+            scope_rem_units: true,
+            hoist_font_faces: false,
+            hoist_properties: false,
+            record_url_patches: false,
+            media_env: None,
+            shared_keyframes: HashMap::new(),
+            shared_fonts: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn test_security_redteam_vectors() {
+        let css = r#"
+            :host-context(.host-dark) .leak { color: red; }
+            :\68 ost-context(.escaped) .leak2 { color: blue; }
+            .xss { content: "</style><script>alert(1)</script>"; }
+            .jsurl { background: url(javascript:alert(1)); }
+            .jsesc { background: url(\6a avascript:alert(1)); }
+            .datahtml { background: url("data:text/html,<script>alert(1)</script>"); }
+            .safeimg { background: url("data:image/png;base64,iVBOR"); }
+        "#;
+        let out = scope_css_core(css, default_cfg());
+        assert!(!out.css.contains(":host-context"));
+        assert!(out.css.contains(":not(*) .leak"));
+        assert!(out.css.contains(":not(*) .leak2"));
+        assert!(!out.css.contains("</style>"));
+        assert!(out.css.contains("<\\/style>"));
+        assert!(!out.css.contains("javascript:"));
+        assert!(!out.css.contains("data:text/html"));
+        assert!(out.css.contains("url(\"data:,\")"));
+        assert!(out.css.contains("url(\"data:image/png;base64,iVBOR\")"));
+    }
+
+    #[test]
+    fn test_recaptcha_ie_hacks_and_keyframes() {
+        let css = r#"
+            * html .goog-inline-block { display: inline; }
+            :first-child+html .goog-inline-block { display: inline; }
+            body { margin: 0; }
+            @keyframes rc-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+            .spinner { animation: rc-spin 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+        "#;
+        let out = scope_css_core(css, default_cfg());
+        assert!(out.css.contains("* :not(*) .goog-inline-block"));
+        assert!(out.css.contains(":first-child+:not(*) .goog-inline-block"));
+        assert!(out.css.contains(".stomp-body { margin: 0; }"));
+        assert!(out.css.contains("@keyframes stomp-vp1-rc-spin"));
+        assert!(
+            out.css
+                .contains("animation: stomp-vp1-rc-spin 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;")
+        );
+    }
+
+    #[test]
+    fn test_youtube_rem_and_root_font_size() {
+        let css = r#"
+            html { font-size: 10px; }
+            :root { font-size: 62.5%; }
+            .title { font-size: 1.4rem; margin: -0.5rem calc(2rem + 4px); }
+            @media (min-width: 60rem) { .wide { padding: 1rem; } }
+        "#;
+        let out = scope_css_core(css, default_cfg());
+        assert!(out.css.contains(".stomp-html { font-size: 10px; --stomp-rem: 10px; }"));
+        assert!(out.css.contains(":host { font-size: 62.5%; --stomp-rem: 10px; }"));
+        assert!(out.css.contains("font-size: calc(1.4 * var(--stomp-rem, 16px));"));
+        assert!(out.css.contains("calc(-0.5 * var(--stomp-rem, 16px))"));
+        assert!(out.css.contains("calc(calc(2 * var(--stomp-rem, 16px)) + 4px)"));
+        // @media prelude keeps raw 60rem intact!
+        assert!(out.css.contains("@media (min-width: 60rem)"));
+        assert!(out.css.contains("padding: calc(1 * var(--stomp-rem, 16px));"));
+    }
+
+    #[test]
+    fn test_font_face_hoisting_and_url_patches() {
+        let mut cfg = default_cfg();
+        cfg.hoist_font_faces = true;
+        cfg.record_url_patches = true;
+        let css = r#"
+            @font-face { font-family: "MyFont"; src: url("/fonts/my.woff2") format("woff2"); }
+            .text { font-family: "MyFont", sans-serif; background: url(/img/bg.png); }
+        "#;
+        let out = scope_css_core(css, cfg);
+        assert!(!out.css.contains("@font-face"));
+        assert!(out.font_faces_css.contains("font-family: \"stomp-vp1-MyFont\";"));
+        assert!(out.css.contains("font-family: \"stomp-vp1-MyFont\", sans-serif;"));
+        assert_eq!(out.url_patches.len(), 2);
+        // Verify exact byte offsets!
+        let p0 = &out.url_patches[0];
+        assert_eq!(p0.target, 1);
+        assert_eq!(p0.is_font, 1);
+        assert_eq!(
+            &out.font_faces_css[p0.byte_offset as usize..(p0.byte_offset + p0.byte_len) as usize],
+            "/fonts/my.woff2"
+        );
+        let p1 = &out.url_patches[1];
+        assert_eq!(p1.target, 0);
+        assert_eq!(p1.is_font, 0);
+        assert_eq!(
+            &out.css[p1.byte_offset as usize..(p1.byte_offset + p1.byte_len) as usize],
+            "/img/bg.png"
+        );
+    }
+
+    #[test]
+    fn test_whitespace_custom_prop_and_nesting() {
+        let css = r#"
+            :root { --lightningcss-light: ; }
+            .btn { color: red; &.active { color: blue; } }
+        "#;
+        let out = scope_css_core(css, default_cfg());
+        assert!(out.css.contains("--lightningcss-light:  ;"));
+        assert!(out.css.contains(".btn { color: red; &.active { color: blue; } }"));
+    }
+
+    #[test]
+    fn test_media_env_evaluation() {
+        let mut cfg = default_cfg();
+        cfg.media_env = Some(MediaEnv {
+            width: 800.0,
+            height: 600.0,
+            dpr: 2.0,
+            is_dark: true,
+            is_print: false,
+            reduced_motion: false,
+            forced_colors: false,
+            hover_none: false,
+            any_hover_none: false,
+            pointer: 0,
+            any_pointer: 0,
+        });
+        let css = r#"
+            @media (min-width: 600px) and (max-width: 1000px) { .a { color: green; } }
+            @media (min-width: 1200px) { .b { color: red; } }
+            @media (prefers-color-scheme: dark) { .c { color: white; } }
+        "#;
+        let out = scope_css_core(css, cfg);
+        assert!(out.has_media_rules);
+        assert!(out.css.contains(".a { color: green; }"));
+        assert!(!out.css.contains(".b"));
+        assert!(out.css.contains(".c { color: white; }"));
+    }
+}

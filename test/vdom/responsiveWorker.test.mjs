@@ -271,7 +271,7 @@ describe('ScopedCSS Media Queries Level 4 & @container preservation', () => {
 		assert.ok(res.css.includes('container-name: card;'));
 		assert.ok(
 			res.css.includes(
-				'@container card (inline-size >= 300px) { .card-title { font-size: 2rem; } }',
+				'@container card (inline-size >= 300px) { .card-title { font-size: calc(2 * var(--stomp-rem, 16px)); } }',
 			),
 		);
 		assert.ok(

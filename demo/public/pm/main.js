@@ -947,14 +947,75 @@ if (CFG.dev) {
 	});
 }
 
+function formatStatusPill(text, error) {
+	if (!error) return text;
+	const raw = String(text ?? '').trim();
+	if (!raw) return 'Error';
+	if (raw.length <= 24 && !/^Error:\s/i.test(raw)) return raw;
+	const lower = raw.toLowerCase();
+	if (
+		lower.includes('invaliddnsname') ||
+		lower.includes('dns') ||
+		lower.includes('nxdomain') ||
+		lower.includes('enotfound') ||
+		lower.includes('name or service not known') ||
+		lower.includes('failed to lookup address')
+	) {
+		return 'DNS error';
+	}
+	if (
+		lower.includes('invalid url') ||
+		lower.includes('invalid uri') ||
+		lower.includes('malformed url') ||
+		lower.includes('bad url')
+	) {
+		return 'Invalid URL';
+	}
+	if (
+		lower.includes('timed out') ||
+		lower.includes('timeout') ||
+		lower.includes('etimedout') ||
+		lower.includes('deadline exceeded')
+	) {
+		return 'Timed out';
+	}
+	if (
+		lower.includes('blocked') ||
+		lower.includes('forbidden') ||
+		lower.includes('refused by policy')
+	) {
+		return 'Blocked';
+	}
+	if (
+		lower.includes('econnrefused') ||
+		lower.includes('connection refused') ||
+		lower.includes('connection reset') ||
+		lower.includes('hyper_util') ||
+		lower.includes('hyper client') ||
+		lower.includes('network') ||
+		lower.includes('tls') ||
+		lower.includes('ssl') ||
+		lower.includes('certificate')
+	) {
+		return 'Connection error';
+	}
+	return 'Error';
+}
+
 function setStatus(text, error = false) {
 	// the landing line, the live bar and every card's copy of the bar. It
 	// says what the service worker, the transport and the tab's load are
 	// doing, nothing of the extensions (their buttons and the Extensions
 	// page say theirs, as Chrome's do)
+	const fullText = String(text ?? '');
+	const pillText = formatStatusPill(fullText, error);
+	landingStatus.textContent = fullText;
+	landingStatus.title = fullText;
+	landingStatus.classList.toggle('error', error);
 	const chips = document.querySelectorAll('.cardLabel .status');
-	for (const node of [landingStatus, chromeStatus, ...chips]) {
-		node.textContent = text;
+	for (const node of [chromeStatus, ...chips]) {
+		node.textContent = pillText;
+		node.title = fullText;
 		node.classList.toggle('error', error);
 	}
 }
@@ -2802,6 +2863,7 @@ function createTab(id = 0, at = tabs.length, { fromAd = false } = {}) {
 		frame.addEventListener('element', ({ detail }) => {
 			tab.element = detail;
 			detail.addEventListener('load', loaded);
+			if (typeof attachVaultToTab === 'function') attachVaultToTab(tab);
 		});
 		// a dial starts (the bar's, or a page's own navigation, which the
 		// frame takes from it): the tab loads from now
@@ -2818,6 +2880,7 @@ function createTab(id = 0, at = tabs.length, { fromAd = false } = {}) {
 		tab.calling.catch(refusedDialing);
 	}
 	session.tab = Math.max(session.tab, tab.sid);
+	if (typeof attachVaultToTab === 'function') attachVaultToTab(tab);
 	tabs.splice(Math.min(Math.max(at, 0), tabs.length), 0, tab);
 	keepTabs();
 	// while vibeOS shows, a tab opened here (a page's window.open) is a tab
@@ -2964,6 +3027,7 @@ function useTab(tab) {
 
 function activateTab(tab) {
 	useTab(tab);
+	if (typeof hideVaultAutofill === 'function') hideVaultAutofill();
 	window.__pmAds?.setActiveFrame?.(tab.frame);
 	// vibeOS's windows show the tabs: none is hidden, the view stays
 	if (vibeShown()) return;
@@ -3044,6 +3108,8 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 		if (closedTabs.length > CLOSED_KEPT) closedTabs.shift();
 	}
 	forgetSiteOnClose(tab);
+	if (typeof detachVaultFromTab === 'function') detachVaultFromTab(tab);
+	if (typeof hideVaultAutofill === 'function') hideVaultAutofill();
 	tabs.splice(index, 1);
 	window.__pmAds?.clearFrameSlots?.(tab.frame);
 	tab.frame?.dispose?.();
@@ -3345,6 +3411,7 @@ function createLabel(tab) {
 	status.className = 'select status';
 	status.setAttribute('aria-hidden', 'true');
 	status.textContent = chromeStatus.textContent;
+	status.title = chromeStatus.title;
 	status.classList.toggle('error', chromeStatus.classList.contains('error'));
 	// a non-interactive copy of the live shields button so the card's chip
 	// sits where the live one does (the live omniEnd is status, shields, star);
@@ -4674,14 +4741,22 @@ function attachOmniboxes(Omnibox) {
 			search: engine,
 			toUrl: (text) => SEARCH.query(text.trim()),
 			typedOnly: addressBar,
-			local: (text) => [
-				...Omnibox.tabRows(text, otherTabs()),
-				...Omnibox.historyRows(text, visits(), (url) => {
-					visitHistory.forget(url);
-					forgetBarText({ text: barUrl(url) });
-				}),
-				...Omnibox.bookmarkRows(text, bookmarks),
-			],
+			local: (text) => {
+				const visitList = visits();
+				const extraSites = [
+					...bookmarks.map((b) => b.url),
+					...visitList.map((v) => v.url),
+				];
+				return [
+					...(Omnibox.typoRows ? Omnibox.typoRows(text, { extraSites }) : []),
+					...Omnibox.tabRows(text, otherTabs()),
+					...Omnibox.historyRows(text, visitList, (url) => {
+						visitHistory.forget(url);
+						forgetBarText({ text: barUrl(url) });
+					}),
+					...Omnibox.bookmarkRows(text, bookmarks),
+				];
+			},
 			complete: (text, signal) =>
 				controller
 					? controller.suggest(text, { engine, signal })
@@ -8682,6 +8757,7 @@ function openShieldsPage(view, from = null) {
 	else if (view === 'settings') buildSettingsPage();
 	else if (view === 'connection') buildConnectionPage();
 	else if (view === 'extensions') buildExtensionsPage();
+	else if (view === 'passwords') buildVaultPage();
 	else buildFilterListsPage();
 	if (!shieldsPageOpen()) {
 		shieldsPageInert = [...document.body.children].filter(
@@ -9100,8 +9176,12 @@ addEventListener('resize', () => {
 /** beside its item, on the side with room; under it where neither side has room (a phone) */
 function placeSubmenu(preReadBox = null, forceMeasure = false) {
 	const box = preReadBox || subMenuOwner.getBoundingClientRect();
+	const dynamicOwner =
+		subMenuOwner?.id === 'menuAccount' || subMenuOwner?.id === 'menuPasswords';
 	let size =
-		!forceMeasure && subMenuOwner ? subMenuSizeCache.get(subMenuOwner) : null;
+		!forceMeasure && !dynamicOwner && subMenuOwner
+			? subMenuSizeCache.get(subMenuOwner)
+			: null;
 	if (!size) {
 		const subRect = subMenu.getBoundingClientRect();
 		size = { width: subRect.width, height: subRect.height };
@@ -9164,7 +9244,15 @@ addEventListener(
 		}
 		if (!subMenuOpen()) return;
 		const inside = subMenu.contains(focused);
-		if (event.key === 'Escape' || (inside && event.key === 'ArrowLeft')) {
+		const isEditable =
+			focused &&
+			(focused.tagName === 'INPUT' ||
+				focused.tagName === 'TEXTAREA' ||
+				focused.isContentEditable);
+		if (
+			event.key === 'Escape' ||
+			(inside && event.key === 'ArrowLeft' && !isEditable)
+		) {
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			const owner = subMenuOwner;
@@ -9173,6 +9261,11 @@ addEventListener(
 			return;
 		}
 		if (!inside) return;
+		if (subMenu.querySelector('.vaultSubPanel')) {
+			// Vault submenus contain full forms and interactive tabs; let native
+			// keyboard navigation and text editing work unobstructed.
+			return;
+		}
 		const rows = submenuRows();
 		const at = rows.indexOf(focused);
 		if (event.key === 'Tab') {
@@ -9356,6 +9449,8 @@ const menuPopover = popover(menuPanel, $('menuScrim'), {
 	},
 });
 const menuFullscreen = $('menuFullscreen');
+const menuAccount = $('menuAccount');
+const menuPasswords = $('menuPasswords');
 const menuProxy = $('menuProxy');
 const menuSettings = $('menuSettings');
 const menuAbout = $('menuAbout');
@@ -9395,13 +9490,34 @@ menuAbout.innerHTML = `${shieldIcon('info')}<span>About</span>`;
 // submenuArrow is drawn by submenuItem() at once, so it is defined before the
 // first submenu entry (Proxy, just below) rather than with the extension icons
 Object.assign(SHIELD_ICONS, {
+	account:
+		'<circle cx="12" cy="8.5" r="3.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" d="M5.5 19a6.5 6.5 0 0 1 13 0"/>',
+	key: '<circle cx="8.5" cy="12" r="3.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M12 12h8m-3 0v3m3-3v2.5"/>',
 	proxy:
 		'<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/>',
 	submenuArrow:
 		'<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="m10 7 5 5-5 5"/>',
 });
+menuAccount.innerHTML = `${shieldIcon('account')}<span>Account</span>`;
+submenuItem(menuAccount, () => buildAccountSubmenu());
+menuPasswords.innerHTML = `${shieldIcon('key')}<span>Password Manager</span>`;
+submenuItem(menuPasswords, () => buildPasswordsSubmenu());
 menuProxy.innerHTML = `${shieldIcon('proxy')}<span>Proxy</span>`;
 submenuItem(menuProxy, () => [$('proxySettings')]);
+if (typeof initVaultUI === 'function') {
+	initVaultUI({
+		getActiveUrl: () => (activeTab ? shownUrl(activeTab) : ''),
+		getActiveTab: () => activeTab,
+		openShieldsPage,
+		closeShieldsPage,
+		closePopovers,
+		openMenu,
+		openSubmenu,
+		refreshSubmenu,
+		placeSubmenu,
+		shieldIcon,
+	});
+}
 
 // ---- the in-browser Tor client (docs/tor-over-wisp.md) ------------------------
 // Its transport tells this page how its bootstrap goes, in Tor Browser's
@@ -9745,6 +9861,7 @@ function openMenu(anchor) {
 	syncThemesItem();
 	syncVibeItem();
 	syncPhoneMenu(anchor);
+	if (typeof syncVaultMenuBadges === 'function') syncVaultMenuBadges();
 	menuAnchor = anchor;
 	menuPopover.open(anchor);
 	menuItems()[0]?.focus();

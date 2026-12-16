@@ -3240,13 +3240,95 @@ export class VirtualCredentialsContainer {
 	}
 }
 
+export type VirtualServiceWorkerState =
+	| 'parsed'
+	| 'installing'
+	| 'installed'
+	| 'activating'
+	| 'activated'
+	| 'redundant';
+
+export class VirtualServiceWorker extends VirtualEventTarget {
+	readonly scriptURL: string;
+	private _state: VirtualServiceWorkerState = 'parsed';
+	onstatechange: ((ev: VirtualEvent) => void) | null = null;
+	onerror: ((ev: VirtualEvent) => void) | null = null;
+	/** @internal */
+	_deliverMessage: ((data: unknown, ports: unknown[]) => void) | null = null;
+
+	constructor(scriptURL: string) {
+		super();
+		this.scriptURL = scriptURL;
+	}
+
+	get state(): VirtualServiceWorkerState {
+		return this._state;
+	}
+
+	/** @internal */
+	_setState(next: VirtualServiceWorkerState): void {
+		if (this._state === next) return;
+		this._state = next;
+		const ev = new VirtualEvent('statechange');
+		if (typeof this.onstatechange === 'function') {
+			try {
+				this.onstatechange.call(this, ev);
+			} catch {
+				// Ignore listener errors.
+			}
+		}
+		this.dispatchEvent(ev);
+	}
+
+	postMessage(
+		message: unknown,
+		transfer?: unknown[] | { transfer?: unknown[] },
+	): void {
+		if (this._state === 'redundant' || !this._deliverMessage) return;
+		const transferList = Array.isArray(transfer)
+			? transfer
+			: transfer &&
+				  typeof transfer === 'object' &&
+				  Array.isArray((transfer as { transfer?: unknown[] }).transfer)
+				? (transfer as { transfer: unknown[] }).transfer
+				: [];
+		const ports: unknown[] = [];
+		for (const item of transferList) {
+			if (
+				item &&
+				typeof item === 'object' &&
+				typeof (item as { postMessage?: unknown }).postMessage === 'function'
+			) {
+				ports.push(item);
+			}
+		}
+		let cloned = message;
+		try {
+			if (typeof structuredClone === 'function') {
+				cloned = structuredClone(message);
+			}
+		} catch {
+			// Fall back to direct reference when message contains non-cloneable handles.
+		}
+		const deliver = this._deliverMessage;
+		queueMicrotask(() => {
+			if (this._state === 'redundant') return;
+			deliver(cloned, ports);
+		});
+	}
+}
+
 export class VirtualServiceWorkerRegistration extends VirtualEventTarget {
 	readonly scope: string;
-	readonly active = null;
-	readonly installing = null;
-	readonly waiting = null;
-	readonly updateViaCache = 'imports';
+	installing: VirtualServiceWorker | null = null;
+	waiting: VirtualServiceWorker | null = null;
+	active: VirtualServiceWorker | null = null;
+	readonly updateViaCache: 'imports' | 'all' | 'none';
 	onupdatefound: ((ev: VirtualEvent) => void) | null = null;
+	/** @internal */
+	_onUpdate: (() => Promise<void>) | null = null;
+	/** @internal */
+	_onUnregister: (() => Promise<boolean>) | null = null;
 
 	readonly navigationPreload = {
 		enable: async (): Promise<void> => {},
@@ -3269,16 +3351,39 @@ export class VirtualServiceWorkerRegistration extends VirtualEventTarget {
 		},
 	};
 
-	constructor(scope: string) {
+	constructor(
+		scope: string,
+		updateViaCache: 'imports' | 'all' | 'none' = 'imports',
+	) {
 		super();
 		this.scope = scope;
+		this.updateViaCache = updateViaCache;
+	}
+
+	/** @internal */
+	_dispatchUpdateFound(): void {
+		const ev = new VirtualEvent('updatefound');
+		if (typeof this.onupdatefound === 'function') {
+			try {
+				this.onupdatefound.call(this, ev);
+			} catch {
+				// Ignore listener errors.
+			}
+		}
+		this.dispatchEvent(ev);
 	}
 
 	async update(): Promise<this> {
+		if (this._onUpdate) {
+			await this._onUpdate();
+		}
 		return this;
 	}
 
 	async unregister(): Promise<boolean> {
+		if (this._onUnregister) {
+			return this._onUnregister();
+		}
 		return false;
 	}
 
@@ -3289,53 +3394,560 @@ export class VirtualServiceWorkerRegistration extends VirtualEventTarget {
 	}
 }
 
+export interface VirtualServiceWorkerContainerOptions {
+	origin: string;
+	getUrl?: () => string;
+	fetchFn?: typeof fetch;
+	getCaches?: () => unknown;
+	getTarget?: () => Record<string, unknown>;
+}
+
+function createExtendableEvent(
+	type: string,
+	extra?: Record<string, unknown>,
+): {
+	event: VirtualEvent & { waitUntil(promise: Promise<unknown>): void };
+	promises: Promise<unknown>[];
+} {
+	const promises: Promise<unknown>[] = [];
+	const ev = new VirtualEvent(type) as VirtualEvent & {
+		waitUntil(promise: Promise<unknown>): void;
+	};
+	ev.waitUntil = (p: Promise<unknown>): void => {
+		promises.push(Promise.resolve(p));
+	};
+	if (extra) {
+		for (const [k, v] of Object.entries(extra)) {
+			try {
+				Object.defineProperty(ev, k, {
+					value: v,
+					enumerable: true,
+					configurable: true,
+				});
+			} catch {
+				// Ignore read-only properties.
+			}
+		}
+	}
+	return { event: ev, promises };
+}
+
 export class VirtualServiceWorkerContainer extends VirtualEventTarget {
-	readonly controller = null;
+	private _controller: VirtualServiceWorker | null = null;
 	oncontrollerchange: ((ev: VirtualEvent) => void) | null = null;
 	onmessage: ((ev: VirtualMessageEvent) => void) | null = null;
 	onmessageerror: ((ev: VirtualMessageEvent) => void) | null = null;
 
+	private _origin: string;
 	private _defaultScope: string;
+	private _getUrl: () => string;
+	private _fetchFn?: typeof fetch;
+	private _getCaches?: () => unknown;
+	private _getTarget?: () => Record<string, unknown>;
+	private _registrations = new Map<string, VirtualServiceWorkerRegistration>();
 	private _readyPromise: Promise<VirtualServiceWorkerRegistration> | null =
 		null;
+	private _readyResolve:
+		((reg: VirtualServiceWorkerRegistration) => void) | null = null;
+	private _disposed = false;
 
-	constructor(origin: string) {
+	constructor(originOrOptions: string | VirtualServiceWorkerContainerOptions) {
 		super();
-		this._defaultScope =
-			origin && origin !== 'null' ? `${origin.replace(/\/+$/, '')}/` : '/';
+		if (typeof originOrOptions === 'string') {
+			this._origin = originOrOptions;
+			this._defaultScope =
+				originOrOptions && originOrOptions !== 'null'
+					? `${originOrOptions.replace(/\/+$/, '')}/`
+					: '/';
+			this._getUrl = () => this._defaultScope;
+		} else {
+			this._origin = originOrOptions.origin;
+			this._defaultScope =
+				originOrOptions.origin && originOrOptions.origin !== 'null'
+					? `${originOrOptions.origin.replace(/\/+$/, '')}/`
+					: '/';
+			this._getUrl = originOrOptions.getUrl ?? (() => this._defaultScope);
+			this._fetchFn = originOrOptions.fetchFn;
+			this._getCaches = originOrOptions.getCaches;
+			this._getTarget = originOrOptions.getTarget;
+		}
+	}
+
+	get controller(): VirtualServiceWorker | null {
+		return this._controller;
 	}
 
 	get ready(): Promise<VirtualServiceWorkerRegistration> {
+		const active = this._findMatchingRegistration(this._getUrl());
+		if (active?.active) {
+			return Promise.resolve(active);
+		}
+		if (!this._fetchFn && this._registrations.size === 0) {
+			if (!this._readyPromise) {
+				this._readyPromise = Promise.resolve(
+					new VirtualServiceWorkerRegistration(this._defaultScope),
+				);
+			}
+			return this._readyPromise;
+		}
 		if (!this._readyPromise) {
-			this._readyPromise = Promise.resolve(
-				new VirtualServiceWorkerRegistration(this._defaultScope),
+			this._readyPromise = new Promise<VirtualServiceWorkerRegistration>(
+				(resolve) => {
+					this._readyResolve = resolve;
+				},
 			);
 		}
 		return this._readyPromise;
 	}
 
+	private _urlInScope(scope: string, urlStr?: string): boolean {
+		const target = urlStr ?? this._getUrl();
+		return target.startsWith(scope);
+	}
+
+	private _findMatchingRegistration(
+		urlStr: string,
+	): VirtualServiceWorkerRegistration | undefined {
+		let best: VirtualServiceWorkerRegistration | undefined;
+		let bestLen = -1;
+		for (const [scope, reg] of this._registrations.entries()) {
+			if (urlStr.startsWith(scope) && scope.length > bestLen) {
+				best = reg;
+				bestLen = scope.length;
+			}
+		}
+		return best;
+	}
+
+	private _setController(
+		worker: VirtualServiceWorker | null,
+		forceEvent = false,
+	): void {
+		const changed = this._controller !== worker;
+		this._controller = worker;
+		if (changed || forceEvent) {
+			const ev = new VirtualEvent('controllerchange');
+			if (typeof this.oncontrollerchange === 'function') {
+				try {
+					this.oncontrollerchange.call(this, ev);
+				} catch {
+					// Ignore listener errors.
+				}
+			}
+			this.dispatchEvent(ev);
+		}
+	}
+
+	private _deliverClientMessage(
+		data: unknown,
+		transfer?: unknown[],
+		source?: VirtualServiceWorker,
+	): void {
+		if (this._disposed) return;
+		const ports = Array.isArray(transfer)
+			? transfer.filter(
+					(p) =>
+						p &&
+						typeof p === 'object' &&
+						typeof (p as { postMessage?: unknown }).postMessage === 'function',
+				)
+			: [];
+		queueMicrotask(() => {
+			if (this._disposed) return;
+			const ev = new VirtualMessageEvent('message', {
+				data,
+				origin: this._origin,
+				source: source ?? null,
+				ports,
+			});
+			if (typeof this.onmessage === 'function') {
+				try {
+					this.onmessage.call(this, ev);
+				} catch {
+					// Ignore listener errors.
+				}
+			}
+			this.dispatchEvent(ev);
+		});
+	}
+
 	async register(
-		_scriptURL: string | URL,
-		options?: { scope?: string },
+		scriptURL: string | URL,
+		options?: {
+			scope?: string;
+			type?: 'classic' | 'module';
+			updateViaCache?: 'imports' | 'all' | 'none';
+		},
 	): Promise<VirtualServiceWorkerRegistration> {
-		const scope = options?.scope
-			? new URL(options.scope, this._defaultScope).href
-			: this._defaultScope;
-		return new VirtualServiceWorkerRegistration(scope);
+		const baseUrl = this._getUrl() || this._defaultScope;
+		let resolvedScript: URL;
+		try {
+			resolvedScript = new URL(String(scriptURL), baseUrl);
+		} catch {
+			throw new TypeError(
+				`Failed to register a ServiceWorker: Invalid scriptURL '${String(scriptURL)}'`,
+			);
+		}
+		if (
+			this._origin &&
+			this._origin !== 'null' &&
+			resolvedScript.origin !== this._origin
+		) {
+			throw new VirtualDOMException(
+				`Failed to register a ServiceWorker: The origin of the provided scriptURL ('${resolvedScript.origin}') does not match the current origin ('${this._origin}').`,
+				'SecurityError',
+			);
+		}
+		const scopeUrl = options?.scope
+			? new URL(options.scope, baseUrl)
+			: new URL('./', resolvedScript.href);
+		if (
+			this._origin &&
+			this._origin !== 'null' &&
+			scopeUrl.origin !== this._origin
+		) {
+			throw new VirtualDOMException(
+				`Failed to register a ServiceWorker: The origin of the provided scope ('${scopeUrl.origin}') does not match the current origin ('${this._origin}').`,
+				'SecurityError',
+			);
+		}
+		const scope = scopeUrl.href;
+		const updateViaCache = options?.updateViaCache ?? 'imports';
+
+		if (!this._fetchFn) {
+			const stub = new VirtualServiceWorkerRegistration(scope, updateViaCache);
+			this._registrations.set(scope, stub);
+			return stub;
+		}
+
+		const resp = await this._fetchFn(resolvedScript.href, {
+			credentials: 'same-origin',
+		});
+		if (!resp || (typeof resp.ok === 'boolean' && !resp.ok)) {
+			throw new TypeError(
+				`Failed to register a ServiceWorker for scope ('${scope}') with script ('${resolvedScript.href}'): A bad HTTP response code (${resp?.status ?? 'unknown'}) was received when fetching the script.`,
+			);
+		}
+		const scriptText = await resp.text();
+		if (this._disposed) {
+			return new VirtualServiceWorkerRegistration(scope, updateViaCache);
+		}
+
+		let registration = this._registrations.get(scope);
+		if (!registration) {
+			registration = new VirtualServiceWorkerRegistration(
+				scope,
+				updateViaCache,
+			);
+			markNativePrototype(
+				VirtualServiceWorkerRegistration,
+				'ServiceWorkerRegistration',
+			);
+			this._registrations.set(scope, registration);
+		}
+
+		const worker = new VirtualServiceWorker(resolvedScript.href);
+		markNativePrototype(VirtualServiceWorker, 'ServiceWorker');
+
+		registration._onUpdate = async () => {
+			await this.register(resolvedScript.href, options);
+		};
+		registration._onUnregister = async () => {
+			const existed = this._registrations.delete(scope);
+			if (registration!.active) registration!.active._setState('redundant');
+			if (registration!.waiting) registration!.waiting._setState('redundant');
+			if (registration!.installing)
+				registration!.installing._setState('redundant');
+			registration!.active = null;
+			registration!.waiting = null;
+			registration!.installing = null;
+			if (this._controller === worker) {
+				this._setController(null);
+			}
+			return existed;
+		};
+
+		registration.installing = worker;
+		worker._setState('installing');
+		registration._dispatchUpdateFound();
+
+		const swEvents = new VirtualEventTarget();
+		let skipWaitingCalled = false;
+		let claimCalled = false;
+
+		const makeClientSnapshot = () => ({
+			id: 'vdom-client-1',
+			type: 'window',
+			frameType: 'top-level',
+			url: this._getUrl(),
+			focused: true,
+			visibilityState: 'visible',
+			postMessage: (data: unknown, transfer?: unknown[]) => {
+				this._deliverClientMessage(data, transfer, worker);
+			},
+		});
+
+		const swClients = {
+			claim: async (): Promise<void> => {
+				claimCalled = true;
+				if (!this._disposed && this._urlInScope(scope)) {
+					this._setController(worker);
+				}
+			},
+			matchAll: async (): Promise<unknown[]> =>
+				this._urlInScope(scope) ? [makeClientSnapshot()] : [],
+			get: async (id: string): Promise<unknown> =>
+				id === 'vdom-client-1' && this._urlInScope(scope)
+					? makeClientSnapshot()
+					: undefined,
+			openWindow: async (): Promise<null> => null,
+		};
+
+		const swSkipWaiting = async (): Promise<void> => {
+			skipWaitingCalled = true;
+		};
+
+		const boundFetch = this._fetchFn;
+		const swFetch = (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		): Promise<Response> => {
+			const resolved =
+				typeof input === 'string' || input instanceof URL
+					? new URL(String(input), resolvedScript.href).href
+					: input;
+			return boundFetch(resolved, init);
+		};
+
+		const swLocation = {
+			href: resolvedScript.href,
+			origin: resolvedScript.origin,
+			protocol: resolvedScript.protocol,
+			host: resolvedScript.host,
+			hostname: resolvedScript.hostname,
+			port: resolvedScript.port,
+			pathname: resolvedScript.pathname,
+			search: resolvedScript.search,
+			hash: resolvedScript.hash,
+			toString: () => resolvedScript.href,
+		};
+
+		const targetObj = this._getTarget?.();
+		const swSelf: Record<string, unknown> = {
+			registration,
+			clients: swClients,
+			skipWaiting: swSkipWaiting,
+			fetch: swFetch,
+			location: swLocation,
+			oninstall: null,
+			onactivate: null,
+			onmessage: null,
+			onmessageerror: null,
+			onfetch: null,
+			addEventListener: (
+				type: string,
+				listener: ((ev: VirtualEvent) => void) | null,
+				opts?: boolean | { once?: boolean; capture?: boolean },
+			) => swEvents.addEventListener(type, listener, opts),
+			removeEventListener: (
+				type: string,
+				listener: ((ev: VirtualEvent) => void) | null,
+				opts?: boolean | { capture?: boolean },
+			) => swEvents.removeEventListener(type, listener, opts),
+			dispatchEvent: (ev: VirtualEvent) => swEvents.dispatchEvent(ev),
+			importScripts: (..._urls: string[]) => {},
+			URL: targetObj?.URL ?? URL,
+			URLSearchParams: targetObj?.URLSearchParams ?? URLSearchParams,
+			Headers: targetObj?.Headers ?? Headers,
+			Request: targetObj?.Request ?? Request,
+			Response: targetObj?.Response ?? Response,
+			MessageChannel: targetObj?.MessageChannel ?? globalThis.MessageChannel,
+			MessagePort: targetObj?.MessagePort ?? globalThis.MessagePort,
+			console,
+			setTimeout,
+			clearTimeout,
+			setInterval,
+			clearInterval,
+			queueMicrotask,
+			TextEncoder,
+			TextDecoder,
+			AbortController,
+			AbortSignal,
+			Blob,
+			crypto: targetObj?.crypto ?? globalThis.crypto,
+			performance: targetObj?.performance ?? globalThis.performance,
+			atob: targetObj?.atob ?? globalThis.atob,
+			btoa: targetObj?.btoa ?? globalThis.btoa,
+		};
+		swSelf.self = swSelf;
+		swSelf.globalThis = swSelf;
+		Object.defineProperty(swSelf, 'caches', {
+			get: () => this._getCaches?.() ?? targetObj?.caches,
+			enumerable: true,
+			configurable: true,
+		});
+		Object.defineProperty(swSelf, 'indexedDB', {
+			get: () => targetObj?.indexedDB,
+			enumerable: true,
+			configurable: true,
+		});
+
+		const dispatchSwEvent = (type: string, ev: VirtualEvent): void => {
+			const propHandler = swSelf[`on${type}`];
+			if (typeof propHandler === 'function') {
+				(propHandler as (e: VirtualEvent) => void).call(swSelf, ev);
+			}
+			swEvents.dispatchEvent(ev);
+		};
+
+		worker._deliverMessage = (data: unknown, ports: unknown[]): void => {
+			if (this._disposed) return;
+			const msgEv = new VirtualMessageEvent('message', {
+				data,
+				origin: this._origin,
+				source: makeClientSnapshot(),
+				ports,
+			}) as VirtualMessageEvent & { waitUntil?: (p: Promise<unknown>) => void };
+			msgEv.waitUntil = (p: Promise<unknown>): void => {
+				Promise.resolve(p).catch(() => {});
+			};
+			try {
+				dispatchSwEvent('message', msgEv);
+			} catch {
+				// Ignore uncaught errors in SW message handler.
+			}
+		};
+
+		try {
+			const fn = new Function(
+				'self',
+				'caches',
+				'clients',
+				'skipWaiting',
+				'registration',
+				'fetch',
+				'location',
+				'addEventListener',
+				'removeEventListener',
+				'dispatchEvent',
+				'importScripts',
+				'MessageChannel',
+				'MessagePort',
+				scriptText,
+			);
+			fn.call(
+				swSelf,
+				swSelf,
+				swSelf.caches,
+				swClients,
+				swSkipWaiting,
+				registration,
+				swFetch,
+				swLocation,
+				swSelf.addEventListener,
+				swSelf.removeEventListener,
+				swSelf.dispatchEvent,
+				swSelf.importScripts,
+				swSelf.MessageChannel,
+				swSelf.MessagePort,
+			);
+		} catch (err) {
+			worker._setState('redundant');
+			if (registration.installing === worker) {
+				registration.installing = null;
+			}
+			throw err;
+		}
+
+		// Run install -> activate -> claim lifecycle asynchronously after register() resolves.
+		const reg = registration;
+		const isRedundant = (): boolean => worker.state === 'redundant';
+		void (async () => {
+			await Promise.resolve();
+			if (this._disposed || isRedundant()) return;
+
+			const { event: installEv, promises: installPromises } =
+				createExtendableEvent('install');
+			try {
+				dispatchSwEvent('install', installEv);
+				if (installPromises.length > 0) {
+					await Promise.all(installPromises);
+				}
+			} catch {
+				worker._setState('redundant');
+				if (reg.installing === worker) reg.installing = null;
+				return;
+			}
+			if (this._disposed || isRedundant()) return;
+
+			if (reg.installing === worker) reg.installing = null;
+			reg.waiting = worker;
+			worker._setState('installed');
+
+			const shouldActivate =
+				skipWaitingCalled || !this._controller || reg.active === null;
+			if (!shouldActivate) return;
+
+			const prevActive = reg.active;
+			if (prevActive && prevActive !== worker) {
+				prevActive._setState('redundant');
+			}
+			reg.waiting = null;
+			reg.active = worker;
+			worker._setState('activating');
+
+			const { event: activateEv, promises: activatePromises } =
+				createExtendableEvent('activate');
+			try {
+				dispatchSwEvent('activate', activateEv);
+				if (activatePromises.length > 0) {
+					await Promise.all(activatePromises);
+				}
+			} catch {
+				// Per spec, activate rejection does not necessarily discard the worker,
+				// but finish transitioning to activated so waiters do not hang.
+			}
+			if (this._disposed || isRedundant()) return;
+
+			worker._setState('activated');
+			if (this._readyResolve && this._urlInScope(scope)) {
+				const resolveReady = this._readyResolve;
+				this._readyResolve = null;
+				resolveReady(reg);
+			}
+			if (claimCalled && this._urlInScope(scope)) {
+				// Re-fire controllerchange now that state === 'activated' so pages
+				// gating on controller.state === 'activated' wake immediately.
+				this._setController(worker, true);
+			}
+		})();
+
+		return registration;
 	}
 
 	async getRegistration(
-		_clientURL?: string | URL,
+		clientURL?: string | URL,
 	): Promise<VirtualServiceWorkerRegistration | undefined> {
-		return undefined;
+		const baseUrl = this._getUrl() || this._defaultScope;
+		const resolved = clientURL
+			? new URL(String(clientURL), baseUrl).href
+			: baseUrl;
+		return this._findMatchingRegistration(resolved);
 	}
 
 	async getRegistrations(): Promise<VirtualServiceWorkerRegistration[]> {
-		return [];
+		return Array.from(this._registrations.values());
 	}
 
 	startMessages(): void {
-		// No-op in worker realm.
+		// Messages are delivered immediately in worker realm.
+	}
+
+	/** @internal */
+	_dispose(): void {
+		this._disposed = true;
+		this._registrations.clear();
+		this._controller = null;
 	}
 }
 
@@ -3369,6 +3981,7 @@ export function installWorkerGraphicsMediaApis(
 	let reportingHub: VirtualReportingHub | null = null;
 	let wakeLockInstance: VirtualWakeLock | null = null;
 	let batteryInstance: VirtualBatteryManager | null = null;
+	let serviceWorkerContainer: VirtualServiceWorkerContainer | null = null;
 	const activeEventSources = new Set<VirtualEventSource>();
 	const activeMediaSources = new Set<VirtualMediaSource>();
 	const activeAudioContexts = new Set<VirtualAudioContext>();
@@ -4127,7 +4740,20 @@ export function installWorkerGraphicsMediaApis(
 					VirtualServiceWorkerContainer,
 					'ServiceWorkerContainer',
 				);
-				return new VirtualServiceWorkerContainer(options.origin);
+				if (!serviceWorkerContainer) {
+					serviceWorkerContainer = new VirtualServiceWorkerContainer({
+						origin: options.origin,
+						getUrl: () => {
+							const doc = target.document as
+								{ baseURI?: string; URL?: string } | undefined;
+							return doc?.baseURI || doc?.URL || options.url;
+						},
+						fetchFn: options.fetchFn,
+						getCaches: () => target.caches,
+						getTarget: () => target,
+					});
+				}
+				return serviceWorkerContainer;
 			},
 			true,
 		);
@@ -4190,6 +4816,10 @@ export function installWorkerGraphicsMediaApis(
 			if (wakeLockInstance) {
 				void wakeLockInstance.releaseAll().catch(() => {});
 				wakeLockInstance = null;
+			}
+			if (serviceWorkerContainer) {
+				serviceWorkerContainer._dispose();
+				serviceWorkerContainer = null;
 			}
 			batteryInstance = null;
 			reportingHub = null;
