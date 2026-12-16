@@ -5761,9 +5761,20 @@ export class StompController extends EventTarget {
 			fetchMode?: string;
 			transport?: ProxyTransport;
 			useNativeBridge?: boolean;
+			signal?: AbortSignal;
 			onRedirect?: (nextUrl: string) => void;
 		},
 	): Promise<WorkerBinaryFetchResult> {
+		const signal = reqInit?.signal;
+		const makeAbortError = (): Error => {
+			const err = new Error('The operation was aborted.');
+			err.name = 'AbortError';
+			return err;
+		};
+		const throwIfAborted = () => {
+			if (signal?.aborted) throw makeAbortError();
+		};
+		throwIfAborted();
 		let currentUrl: URL;
 		try {
 			currentUrl = new URL(targetUrl);
@@ -5822,6 +5833,7 @@ export class StompController extends EventTarget {
 
 		const initialOrigin = currentUrl.origin;
 		for (let hop = 0; hop <= 10; hop++) {
+			throwIfAborted();
 			const headers: RawHeaders = [];
 			let hasAccept = false;
 			let hasAcceptLanguage = false;
@@ -6131,6 +6143,7 @@ export class StompController extends EventTarget {
 
 			if (!res) {
 				await ensureTransportReady();
+				throwIfAborted();
 				let transportUrl = currentUrl;
 				const transportHeaders = headers;
 				if (mappedIp !== null) {
@@ -6147,14 +6160,39 @@ export class StompController extends EventTarget {
 						transportHeaders.push(['Host', currentUrl.host]);
 					}
 				}
-				res = await activeTransport.request(
+				const reqPromise = activeTransport.request(
 					transportUrl,
 					method,
 					body,
 					transportHeaders,
-					undefined,
+					signal,
 				);
+				if (signal) {
+					res = await new Promise<Awaited<typeof reqPromise>>(
+						(resolve, reject) => {
+							if (signal.aborted) {
+								reject(makeAbortError());
+								return;
+							}
+							const onAbort = () => reject(makeAbortError());
+							signal.addEventListener('abort', onAbort, { once: true });
+							reqPromise.then(
+								(val) => {
+									signal.removeEventListener('abort', onAbort);
+									resolve(val);
+								},
+								(err) => {
+									signal.removeEventListener('abort', onAbort);
+									reject(err);
+								},
+							);
+						},
+					);
+				} else {
+					res = await reqPromise;
+				}
 			}
+			throwIfAborted();
 
 			let locationHeader: string | undefined;
 			const setCookies: string[] = [];
@@ -6219,7 +6257,36 @@ export class StompController extends EventTarget {
 
 			let rawBytes: Uint8Array;
 			if (res.body instanceof ReadableStream) {
-				rawBytes = new Uint8Array(await new Response(res.body).arrayBuffer());
+				if (signal) {
+					const stream = res.body;
+					const bodyPromise = new Response(stream).arrayBuffer();
+					rawBytes = new Uint8Array(
+						await new Promise<ArrayBuffer>((resolve, reject) => {
+							if (signal.aborted) {
+								stream.cancel().catch(() => {});
+								reject(makeAbortError());
+								return;
+							}
+							const onAbort = () => {
+								stream.cancel().catch(() => {});
+								reject(makeAbortError());
+							};
+							signal.addEventListener('abort', onAbort, { once: true });
+							bodyPromise.then(
+								(buf) => {
+									signal.removeEventListener('abort', onAbort);
+									resolve(buf);
+								},
+								(err) => {
+									signal.removeEventListener('abort', onAbort);
+									reject(err);
+								},
+							);
+						}),
+					);
+				} else {
+					rawBytes = new Uint8Array(await new Response(res.body).arrayBuffer());
+				}
 			} else if (res.body instanceof Uint8Array) {
 				rawBytes = res.body;
 			} else if (res.body instanceof ArrayBuffer) {
@@ -6442,6 +6509,7 @@ export class StompController extends EventTarget {
 					method: init?.method,
 					body: init?.body,
 					headers: init?.headers,
+					signal: (init as { signal?: AbortSignal } | undefined)?.signal,
 					acceptDefault,
 					referer:
 						shadowRef?.url && shadowRef.url !== 'about:blank'
@@ -6471,6 +6539,7 @@ export class StompController extends EventTarget {
 					method: init?.method,
 					headers: init?.headers,
 					body: init?.body,
+					signal: (init as { signal?: AbortSignal } | undefined)?.signal,
 					acceptDefault: '*/*',
 					referer:
 						shadowRef?.url && shadowRef.url !== 'about:blank'
@@ -6918,18 +6987,14 @@ export class StompController extends EventTarget {
 		const crxUrl =
 			`https://clients2.google.com/service/update2/crx?response=redirect` +
 			`&prodversion=130.0.0.0&acceptformat=crx2,crx3&x=id%3D${encodeURIComponent(id)}%26uc`;
-		const resp = await this.transport.request(
-			new URL(crxUrl),
-			'GET',
-			null,
-			[['accept', '*/*']],
-			undefined,
-		);
+		const resp = await this.#shadowFetchRaw(crxUrl, {
+			method: 'GET',
+			acceptDefault: '*/*',
+		});
 		if (resp.status < 200 || resp.status >= 400) {
 			throw new Error(`Chrome Web Store download failed (${resp.status})`);
 		}
-		const buf = await new Response(resp.body).arrayBuffer();
-		const bytes = new Uint8Array(buf);
+		const bytes = resp.body;
 		if (bytes.byteLength < 16) {
 			throw new Error('Chrome Web Store returned an empty CRX package');
 		}

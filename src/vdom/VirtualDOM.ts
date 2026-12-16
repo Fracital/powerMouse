@@ -944,29 +944,48 @@ export interface VirtualShadowRootInit {
 	mode: 'open' | 'closed';
 	delegatesFocus?: boolean;
 	slotAssignment?: 'named' | 'manual';
+	clonable?: boolean;
+	serializable?: boolean;
+	/** @internal */
+	_declarative?: boolean;
 }
 
 const pendingSlotChangeQueue = new Set<VirtualElement>();
 let slotChangeMicrotaskScheduled = false;
+let slotChangeFlushCount = 0;
+const MAX_CONSECUTIVE_SLOT_CHANGE_FLUSHES = 64;
 
 /** @internal */
 export function scheduleSlotChangeEvent(slotEl: VirtualElement): void {
 	pendingSlotChangeQueue.add(slotEl);
 	if (slotChangeMicrotaskScheduled) return;
+	if (slotChangeFlushCount >= MAX_CONSECUTIVE_SLOT_CHANGE_FLUSHES) {
+		// Guard against runaway slotchange -> mutate -> slotchange microtask loops.
+		pendingSlotChangeQueue.clear();
+		return;
+	}
 	slotChangeMicrotaskScheduled = true;
 	queueMicrotask(() => {
 		slotChangeMicrotaskScheduled = false;
+		slotChangeFlushCount++;
 		const batch = Array.from(pendingSlotChangeQueue);
 		pendingSlotChangeQueue.clear();
 		for (const slot of batch) {
 			if (slot.ownerDocument?.isDisposed) continue;
-			slot.dispatchEvent(
-				new VirtualEvent('slotchange', {
-					bubbles: true,
-					cancelable: false,
-					composed: false,
-				}),
-			);
+			try {
+				slot.dispatchEvent(
+					new VirtualEvent('slotchange', {
+						bubbles: true,
+						cancelable: false,
+						composed: false,
+					}),
+				);
+			} catch {
+				// Isolate guest slotchange errors so remaining slots and the worker survive.
+			}
+		}
+		if (!slotChangeMicrotaskScheduled) {
+			slotChangeFlushCount = 0;
 		}
 	});
 }
@@ -1879,7 +1898,11 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	readonly host: VirtualElement;
 	readonly delegatesFocus: boolean;
 	readonly slotAssignment: 'named' | 'manual';
-	adoptedStyleSheets: unknown[] = [];
+	readonly clonable: boolean;
+	readonly serializable: boolean;
+	/** @internal */
+	_declarative: boolean;
+	private _adoptedStyleSheets: unknown[] = [];
 
 	constructor(
 		ownerDocument: VirtualDocument,
@@ -1892,6 +1915,41 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 		this.mode = init.mode;
 		this.delegatesFocus = Boolean(init.delegatesFocus);
 		this.slotAssignment = init.slotAssignment === 'manual' ? 'manual' : 'named';
+		this.clonable = Boolean(init.clonable);
+		this.serializable = Boolean(init.serializable);
+		this._declarative = Boolean(init._declarative);
+	}
+
+	get adoptedStyleSheets(): unknown[] {
+		return this._adoptedStyleSheets;
+	}
+
+	set adoptedStyleSheets(value: unknown[]) {
+		this._adoptedStyleSheets = Array.isArray(value)
+			? [...value]
+			: value &&
+				  typeof (value as Iterable<unknown>)[Symbol.iterator] === 'function'
+				? Array.from(value as Iterable<unknown>)
+				: [];
+		this._ownerDocument?._notifyShadowAdoptedStyleSheetsChange(this);
+	}
+
+	get fullscreenElement(): VirtualElement | null {
+		const fs = this._ownerDocument?._fullscreenElement ?? null;
+		return fs && this.contains(fs) ? fs : null;
+	}
+
+	get pointerLockElement(): VirtualElement | null {
+		const pl = this._ownerDocument?._pointerLockElement ?? null;
+		return pl && this.contains(pl) ? pl : null;
+	}
+
+	get pictureInPictureElement(): VirtualElement | null {
+		return null;
+	}
+
+	get styleSheets(): unknown[] {
+		return [];
 	}
 
 	get activeElement(): VirtualElement | null {
@@ -2681,6 +2739,19 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			);
 		}
 		if (this._shadowRoot !== null) {
+			// Per HTML Living Standard (Declarative Shadow DOM hydration): calling
+			// attachShadow() on a host with a declarative shadow root of matching
+			// mode clears its children, marks it non-declarative, and returns it.
+			if (
+				this._shadowRoot._declarative &&
+				this._shadowRoot.mode === init.mode
+			) {
+				while (this._shadowRoot.childNodes.length > 0) {
+					this._shadowRoot.removeChild(this._shadowRoot.childNodes[0]);
+				}
+				this._shadowRoot._declarative = false;
+				return this._shadowRoot;
+			}
 			throw createDOMException(
 				"Failed to execute 'attachShadow': Shadow root cannot be created on a host which already hosts a shadow tree.",
 				'NotSupportedError',
@@ -3975,7 +4046,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	cloneNode(deep = false): VirtualElement {
-		const clone = this.ownerDocument!.createElement(this.localName);
+		const ns = this._namespaceURI;
+		const clone =
+			ns && ns !== 'http://www.w3.org/1999/xhtml'
+				? this.ownerDocument!.createElementNS(ns, this.localName)
+				: this.ownerDocument!.createElement(this.localName);
 		for (const [k, v] of this.attrs) {
 			clone.setAttribute(k, v);
 		}
@@ -3987,6 +4062,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		clone._liveSelectedDirty = this._liveSelectedDirty;
 		clone._liveSelectedIndexExplicit = this._liveSelectedIndexExplicit;
 		if (deep) {
+			if (this._shadowRoot?.clonable) {
+				const clonedSr = clone.attachShadow({
+					mode: this._shadowRoot.mode,
+					delegatesFocus: this._shadowRoot.delegatesFocus,
+					slotAssignment: this._shadowRoot.slotAssignment,
+					clonable: true,
+					serializable: this._shadowRoot.serializable,
+				});
+				for (const child of this._shadowRoot.childNodes) {
+					clonedSr.appendChild(child.cloneNode(true));
+				}
+			}
 			if (this.localName === 'template' && this.content && clone.content) {
 				for (const child of this.content.childNodes) {
 					clone.content.appendChild(child.cloneNode(true));
@@ -4224,12 +4311,30 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
+	/** @internal */
+	_shadowRoots = new Set<VirtualShadowRoot>();
+	/** @internal */
+	private _onShadowAdoptedStyleSheetsChange:
+		((sr: VirtualShadowRoot) => void) | null = null;
+
+	setShadowAdoptedStyleSheetsHook(
+		cb: ((sr: VirtualShadowRoot) => void) | null,
+	): void {
+		this._onShadowAdoptedStyleSheetsChange = cb;
+	}
+
+	/** @internal */
+	_notifyShadowAdoptedStyleSheetsChange(sr: VirtualShadowRoot): void {
+		this._onShadowAdoptedStyleSheetsChange?.(sr);
+	}
+
 	_createShadowRoot(
 		host: VirtualElement,
 		init: VirtualShadowRootInit,
 	): VirtualShadowRoot {
 		const id = this.allocateId();
 		const sr = new VirtualShadowRoot(this, id, host, init);
+		this._shadowRoots.add(sr);
 		if (host.isConnected) {
 			this.nodesById.set(id, sr);
 		} else {
@@ -4442,11 +4547,27 @@ export class VirtualDocument extends VirtualNode {
 			return frag as unknown as T;
 		}
 		if (node instanceof VirtualElement) {
-			const clone = this.createElement(node.localName);
+			const ns = node._namespaceURI;
+			const clone =
+				ns && ns !== 'http://www.w3.org/1999/xhtml'
+					? this.createElementNS(ns, node.localName)
+					: this.createElement(node.localName);
 			for (const [k, v] of node._attrMap) {
 				clone.setAttribute(k, v);
 			}
 			if (deep) {
+				if (node._shadowRoot?.clonable) {
+					const clonedSr = clone.attachShadow({
+						mode: node._shadowRoot.mode,
+						delegatesFocus: node._shadowRoot.delegatesFocus,
+						slotAssignment: node._shadowRoot.slotAssignment,
+						clonable: true,
+						serializable: node._shadowRoot.serializable,
+					});
+					for (const child of node._shadowRoot._childNodes) {
+						clonedSr.appendChild(this.importNode(child, true));
+					}
+				}
 				if (node.localName === 'template' && node.content && clone.content) {
 					for (const child of node.content._childNodes) {
 						clone.content.appendChild(this.importNode(child, true));
@@ -4721,6 +4842,8 @@ export class VirtualDocument extends VirtualNode {
 		this._fullscreenElement = null;
 		this._onRequestPointerLock = null;
 		this._onExitPointerLock = null;
+		this._onShadowAdoptedStyleSheetsChange = null;
+		this._shadowRoots.clear();
 		this._onRequestFullscreen = null;
 		this._onExitFullscreen = null;
 		this._windowEventTarget = null;
@@ -5370,7 +5493,10 @@ function parseHTMLInto(
 			pos = gt >= 0 ? gt + 1 : len;
 			for (let i = stack.length - 1; i >= 1; i--) {
 				const node = stack[i];
-				if (node instanceof VirtualElement && node.localName === tagName) {
+				if (
+					(node instanceof VirtualElement && node.localName === tagName) ||
+					(tagName === 'template' && node instanceof VirtualShadowRoot)
+				) {
 					stack.length = i;
 					break;
 				}
@@ -5391,7 +5517,14 @@ function parseHTMLInto(
 		}
 
 		const tagName = html.slice(pos + 1, p).toLowerCase();
-		const el = doc.createElement(tagName);
+		const inSvg =
+			tagName === 'svg' ||
+			(current instanceof VirtualElement &&
+				current.namespaceURI === 'http://www.w3.org/2000/svg' &&
+				current.localName !== 'foreignobject');
+		const el = inSvg
+			? doc.createElementNS('http://www.w3.org/2000/svg', tagName)
+			: doc.createElement(tagName);
 		let selfClosing = false;
 
 		while (p < len) {
@@ -5450,6 +5583,29 @@ function parseHTMLInto(
 		}
 
 		pos = p;
+		// Declarative Shadow DOM: <template shadowrootmode="open|closed">
+		if (tagName === 'template' && el.hasAttribute('shadowrootmode')) {
+			const srMode = (el.getAttribute('shadowrootmode') ?? '')
+				.trim()
+				.toLowerCase();
+			if (
+				(srMode === 'open' || srMode === 'closed') &&
+				current instanceof VirtualElement &&
+				current._shadowRoot === null
+			) {
+				const sr = current.attachShadow({
+					mode: srMode,
+					delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
+					clonable: el.hasAttribute('shadowrootclonable'),
+					serializable: el.hasAttribute('shadowrootserializable'),
+					_declarative: true,
+				});
+				if (!selfClosing) {
+					stack.push(sr);
+				}
+				continue;
+			}
+		}
 		target.appendChild(el);
 		if (!selfClosing && !VOID_ELEMENTS.has(tagName)) {
 			stack.push(el);

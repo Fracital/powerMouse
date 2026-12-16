@@ -823,6 +823,85 @@ export class WorkerPool {
 		return this.slots.get(record.slotId)?.worker ?? null;
 	}
 
+	/**
+	 * Re-tags a virgin `about:blank` tab's exclusive worker slot to `nextSiteKey`
+	 * in place without terminating and respawning the Web Worker thread.
+	 * Returns `true` if the worker was reused, or `false` if the caller should
+	 * perform a full cross-site migration (e.g. an existing slot for `nextSiteKey`
+	 * is already warm or the slot is shared).
+	 */
+	retagVirginTab(
+		tabId: string,
+		nextSiteKey: string,
+		nextOrigin?: string,
+	): boolean {
+		if (this.disposed) return false;
+		const record = this.tabs.get(tabId);
+		if (!record || record.state === 'DISPOSED' || record.slotId === null) {
+			return false;
+		}
+		const slot = this.slots.get(record.slotId);
+		if (!slot || slot.tabs.size !== 1) return false;
+		const resolvedSiteKey = normalizeSiteKey(nextSiteKey);
+		if (!slot.dedicated && slot.isolation !== 'ad') {
+			const existingSlotId = this.siteToSlot.get(resolvedSiteKey);
+			if (existingSlotId !== undefined && existingSlotId !== slot.id) {
+				return false;
+			}
+		}
+		const prevSiteKey = record.siteKey;
+		if (this.siteToSlot.get(prevSiteKey) === slot.id) {
+			this.siteToSlot.delete(prevSiteKey);
+		}
+		slot.siteKeys.delete(prevSiteKey);
+		slot.siteKey = resolvedSiteKey;
+		slot.siteKeys.add(resolvedSiteKey);
+		if (!slot.dedicated && slot.isolation !== 'ad') {
+			this.siteToSlot.set(resolvedSiteKey, slot.id);
+		}
+		record.siteKey = resolvedSiteKey;
+		record.origin = nextOrigin
+			? extractOriginValue(nextOrigin)
+			: extractOriginValue(nextSiteKey);
+		return true;
+	}
+
+	/**
+	 * Terminates and evicts a crashed/unresponsive worker slot associated with
+	 * `tabId` so future tabs/navigations never reuse a dead worker thread.
+	 */
+	evictDeadSlot(tabId: string): boolean {
+		const record = this.tabs.get(tabId);
+		if (!record || record.slotId === null) return false;
+		const slot = this.slots.get(record.slotId);
+		if (!slot) {
+			record.slotId = null;
+			return false;
+		}
+		this.clearSlotIdleTimer(slot);
+		try {
+			slot.worker.terminate();
+		} catch {
+			// Ignore termination errors on an already-dead worker.
+		}
+		this.terminatedWorkerCount++;
+		this.slots.delete(slot.id);
+		for (const key of slot.siteKeys) {
+			if (this.siteToSlot.get(key) === slot.id) {
+				this.siteToSlot.delete(key);
+			}
+		}
+		slot.siteKeys.clear();
+		for (const memberTabId of Array.from(slot.tabs)) {
+			const member = this.tabs.get(memberTabId);
+			if (member && member.slotId === slot.id) {
+				member.slotId = null;
+			}
+		}
+		slot.tabs.clear();
+		return true;
+	}
+
 	postWireFrame(
 		tabId: string,
 		opcode: WireOpcode,

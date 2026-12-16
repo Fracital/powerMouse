@@ -1121,11 +1121,17 @@ const hostDomain = !/^(\d+\.){3}\d+$|^\[/.test(location.hostname);
 /** whether this page can verify the user (asked once, before the controller starts) */
 async function hostVerifies() {
 	try {
-		return (
-			isSecureContext &&
-			hostDomain &&
-			(await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable())
-		);
+		if (
+			!isSecureContext ||
+			!hostDomain ||
+			typeof PublicKeyCredential === 'undefined'
+		) {
+			return false;
+		}
+		return await Promise.race([
+			PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+			new Promise((resolve) => setTimeout(() => resolve(false), 1500)),
+		]);
 	} catch (error) {
 		return false;
 	}
@@ -2562,13 +2568,8 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			if (pushHistory && historyIndex >= 0) {
 				historyEntries[historyIndex] = currentUrl;
 			}
-			try {
-				const docTitle = await adapter.shadow.eval('document.title');
-				if (typeof docTitle === 'string' && docTitle.trim()) {
-					currentTitle = docTitle.trim();
-				}
-			} catch {
-				// keep existing title if worker eval fails
+			if (adapter.shadow.title && adapter.shadow.title.trim()) {
+				currentTitle = adapter.shadow.title.trim();
 			}
 			if (disposed || seq !== navSeq) return;
 			loading = false;
@@ -2611,6 +2612,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 		async stop() {
 			navSeq += 1;
 			loading = false;
+			adapter.shadow?.stop?.();
 		},
 		dispose() {
 			if (disposed) return;
@@ -2679,7 +2681,17 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 		onLoadStateChange: (isLoading) => {
 			loading = Boolean(isLoading);
 			const tab = getTab();
-			if (tab) setLoading(tab, loading);
+			if (tab) {
+				setLoading(tab, loading);
+				if (
+					!loading &&
+					tab === activeTab &&
+					(chromeStatus.textContent === 'Loading…' ||
+						chromeStatus.textContent === '…')
+				) {
+					setStatus('Ready');
+				}
+			}
 		},
 		onAdSlot: (slot) => {
 			window.__pmAds?.handleAdSlot?.(slot, adapter);
@@ -3075,7 +3087,7 @@ function showBrowser() {
 	landing.classList.add('hidden');
 	browser.classList.remove('hidden');
 	document.body.classList.add('browsing');
-	tab.shadow?.notifyViewportResize?.();
+	activeTab?.shadow?.notifyViewportResize?.();
 	hideRecents();
 }
 
@@ -5190,7 +5202,10 @@ async function switchWorkerMode(enable) {
 	const wasBrowsing = !browser.classList.contains('hidden');
 	const savedTabs = tabs
 		.map((tab) => ({
-			url: tab.url || tab.pending || '',
+			url:
+				(typeof tab.url === 'string' && tab.url) ||
+				(typeof tab.goingTo?.url === 'string' && tab.goingTo.url) ||
+				'',
 			active: tab === activeTab,
 		}))
 		.filter((entry) => entry.url);
@@ -5279,20 +5294,26 @@ async function switchWorkerMode(enable) {
 		// it is completely dismantled and consumes zero CPU/RAM.
 		if (next && !OFFLINE) {
 			try {
-				if (typeof StompController.unregisterServiceWorker === 'function') {
-					await StompController.unregisterServiceWorker(DIRECTORY);
-				} else if ('serviceWorker' in navigator) {
-					const scopeUrl = new URL(DIRECTORY, location.href).href;
-					const regs = await navigator.serviceWorker.getRegistrations();
-					await Promise.all(
-						regs
-							.filter(
-								(reg) =>
-									reg.scope === scopeUrl || reg.scope.startsWith(scopeUrl),
-							)
-							.map((reg) => reg.unregister().catch(() => false)),
-					);
-				}
+				const unregisterTask = (async () => {
+					if (typeof StompController.unregisterServiceWorker === 'function') {
+						await StompController.unregisterServiceWorker(DIRECTORY);
+					} else if ('serviceWorker' in navigator) {
+						const scopeUrl = new URL(DIRECTORY, location.href).href;
+						const regs = await navigator.serviceWorker.getRegistrations();
+						await Promise.all(
+							regs
+								.filter(
+									(reg) =>
+										reg.scope === scopeUrl || reg.scope.startsWith(scopeUrl),
+								)
+								.map((reg) => reg.unregister().catch(() => false)),
+						);
+					}
+				})();
+				await Promise.race([
+					unregisterTask,
+					new Promise((resolve) => setTimeout(resolve, 2000)),
+				]);
 			} catch {}
 		}
 

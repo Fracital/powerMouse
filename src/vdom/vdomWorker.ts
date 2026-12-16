@@ -2654,33 +2654,37 @@ export class VdomWorkerRuntime {
 		plainType: string,
 		opts?: WireEncodeOptions,
 	): void {
-		if (this.useWireProtocol) {
-			sendWireFrame(this.wireTarget, opcode, payload, undefined, opts);
-			return;
+		try {
+			if (this.useWireProtocol) {
+				sendWireFrame(this.wireTarget, opcode, payload, undefined, opts);
+				return;
+			}
+			if (payload instanceof Uint8Array) {
+				const buf =
+					payload.byteOffset === 0 &&
+					payload.byteLength === payload.buffer.byteLength
+						? (payload.buffer as ArrayBuffer)
+						: payload.slice().buffer;
+				this.wireTarget.postMessage(
+					{
+						type: plainType,
+						tabId: this.tabId,
+						mode: this.mutationRing?.mode ?? 'transfer',
+						buffer: buf,
+					},
+					[buf],
+				);
+				return;
+			}
+			this.wireTarget.postMessage({
+				type: plainType,
+				...(typeof payload === 'object' && payload !== null
+					? (payload as Record<string, unknown>)
+					: { payload }),
+			});
+		} catch {
+			// Guard against DataCloneError or detached buffers crashing the worker.
 		}
-		if (payload instanceof Uint8Array) {
-			const buf =
-				payload.byteOffset === 0 &&
-				payload.byteLength === payload.buffer.byteLength
-					? (payload.buffer as ArrayBuffer)
-					: payload.slice().buffer;
-			this.wireTarget.postMessage(
-				{
-					type: plainType,
-					tabId: this.tabId,
-					mode: this.mutationRing?.mode ?? 'transfer',
-					buffer: buf,
-				},
-				[buf],
-			);
-			return;
-		}
-		this.wireTarget.postMessage({
-			type: plainType,
-			...(typeof payload === 'object' && payload !== null
-				? (payload as Record<string, unknown>)
-				: { payload }),
-		});
 	}
 
 	handleMessage(raw: unknown, ports?: readonly MessagePortLike[]): void {
@@ -4385,10 +4389,31 @@ export class VdomWorkerRuntime {
 		return parts.join('\n');
 	}
 
+	private collectAllAdoptedSheets(): Set<object> {
+		const activeSet = new Set<object>();
+		if (!this.doc) return activeSet;
+		const docSheets = this.doc.adoptedStyleSheets;
+		if (Array.isArray(docSheets)) {
+			for (let i = 0; i < docSheets.length; i++) {
+				const item = docSheets[i];
+				if (item && typeof item === 'object') activeSet.add(item);
+			}
+		}
+		for (const sr of this.doc._shadowRoots) {
+			const srSheets = sr.adoptedStyleSheets;
+			if (!Array.isArray(srSheets)) continue;
+			for (let i = 0; i < srSheets.length; i++) {
+				const item = srSheets[i];
+				if (item && typeof item === 'object') activeSet.add(item);
+			}
+		}
+		return activeSet;
+	}
+
 	private syncSingleAdoptedSheet(sheet: object): void {
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
-		const currentList = this.doc.adoptedStyleSheets;
-		if (!Array.isArray(currentList) || !currentList.includes(sheet)) return;
+		const activeSet = this.collectAllAdoptedSheets();
+		if (!activeSet.has(sheet)) return;
 		const css = this.extractConstructedSheetCss(sheet);
 		const prevText = this.adoptedSheetTexts.get(sheet);
 		if (prevText === css) return;
@@ -4430,14 +4455,7 @@ export class VdomWorkerRuntime {
 
 	private syncAdoptedStyleSheets(): void {
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
-		const current = Array.isArray(this.doc.adoptedStyleSheets)
-			? this.doc.adoptedStyleSheets
-			: [];
-		const activeSet = new Set<object>();
-		for (let i = 0; i < current.length; i++) {
-			const item = current[i];
-			if (item && typeof item === 'object') activeSet.add(item);
-		}
+		const activeSet = this.collectAllAdoptedSheets();
 		for (const [sheet, sheetId] of Array.from(this.adoptedSheetIds.entries())) {
 			if (!activeSet.has(sheet)) {
 				this.styleEngine.removeStylesheet(sheetId);
@@ -4469,6 +4487,9 @@ export class VdomWorkerRuntime {
 				adoptedList = Array.isArray(value) ? [...value] : [];
 				this.syncAdoptedStyleSheets();
 			},
+		});
+		doc.setShadowAdoptedStyleSheetsHook(() => {
+			this.syncAdoptedStyleSheets();
 		});
 
 		const BaseCtor = g.CSSStyleSheet as
@@ -5944,47 +5965,36 @@ export class VdomWorkerRuntime {
 
 		if (srcAttr) {
 			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-			void this.loadResource(resolvedUrl, { kind: 'script' }).then(
-				(code) => {
-					if (
-						this.disposed ||
-						generation !== this.loadGeneration ||
-						!this.doc
-					) {
-						return;
-					}
-					const currentType = scriptEl.getAttribute('type');
-					if (isModuleScriptType(currentType)) {
-						void this.runModuleScriptElement(
-							scriptEl,
-							code,
-							resolvedUrl,
-							generation,
-						);
-						return;
-					}
-					if (!isExecutableScriptType(currentType)) {
-						return;
-					}
-					this.runScriptElement(scriptEl, code, resolvedUrl);
-					scriptEl.dispatchEvent(
-						new VirtualEvent('load', { bubbles: false, cancelable: false }),
-					);
-					this.flushMutations();
-				},
-				() => {
-					if (
-						this.disposed ||
-						generation !== this.loadGeneration ||
-						!this.doc
-					) {
-						return;
-					}
+			void this.preloadResource(resolvedUrl, 'script').then((res) => {
+				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+					return;
+				}
+				if (!res.ok) {
 					scriptEl.dispatchEvent(
 						new VirtualEvent('error', { bubbles: false, cancelable: false }),
 					);
-				},
-			);
+					return;
+				}
+				const code = res.code;
+				const currentType = scriptEl.getAttribute('type');
+				if (isModuleScriptType(currentType)) {
+					void this.runModuleScriptElement(
+						scriptEl,
+						code,
+						resolvedUrl,
+						generation,
+					);
+					return;
+				}
+				if (!isExecutableScriptType(currentType)) {
+					return;
+				}
+				this.runScriptElement(scriptEl, code, resolvedUrl);
+				scriptEl.dispatchEvent(
+					new VirtualEvent('load', { bubbles: false, cancelable: false }),
+				);
+				this.flushMutations();
+			});
 			return;
 		}
 
@@ -7076,6 +7086,33 @@ if (
 	let defaultTabId = '';
 	let multiplexed = false;
 
+	// Guest pages (Reddit's Lit components, YouTube's Polymer) throw and reject
+	// freely; none of that may kill the worker. Errors still reach the guest's
+	// own handlers, we only stop the default "uncaught" worker termination.
+	const swallow = (ev: Event): void => {
+		try {
+			ev.preventDefault();
+		} catch {
+			// not cancelable
+		}
+	};
+	try {
+		workerSelf.addEventListener('error', swallow);
+		workerSelf.addEventListener('unhandledrejection', swallow);
+	} catch {
+		// no event target support
+	}
+	// A DataCloneError (a guest value that cannot be cloned) or a detached
+	// buffer must drop that one message, never throw into the runtime.
+	const rawPost = workerSelf.postMessage.bind(workerSelf);
+	const safePost = (msg: unknown, transfer?: Transferable[]): void => {
+		try {
+			rawPost(msg, transfer ?? []);
+		} catch {
+			// drop the unclonable message
+		}
+	};
+
 	const getOrCreateRuntime = (tabId: string): VdomWorkerRuntime => {
 		let rt = runtimes.get(tabId);
 		if (!rt) {
@@ -7083,12 +7120,9 @@ if (
 				{
 					postMessage(msg, transfer) {
 						if (multiplexed) {
-							workerSelf.postMessage(
-								{ __stompTabId: tabId, data: msg },
-								transfer ?? [],
-							);
+							safePost({ __stompTabId: tabId, data: msg }, transfer);
 						} else {
-							workerSelf.postMessage(msg, transfer ?? []);
+							safePost(msg, transfer);
 						}
 					},
 				},
@@ -7106,6 +7140,21 @@ if (
 	};
 
 	workerSelf.onmessage = function vdomWorkerOnMessage(event: MessageEvent) {
+		try {
+			dispatchWorkerMessage(event);
+		} catch (err) {
+			try {
+				safePost({
+					type: 'STOMP_ERROR',
+					message: err instanceof Error ? err.message : String(err),
+				});
+			} catch {
+				// nothing left to do
+			}
+		}
+	};
+
+	function dispatchWorkerMessage(event: MessageEvent): void {
 		const raw = event.data;
 		const ports = event.ports as unknown as MessagePortLike[];
 		if (raw && typeof raw === 'object' && '__stompTabId' in raw) {
@@ -7170,5 +7219,5 @@ if (
 				}
 			}
 		}
-	};
+	}
 }

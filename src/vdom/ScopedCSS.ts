@@ -50,6 +50,8 @@ export interface ScopeCSSOptions {
 	namespaceCustomProps?: boolean;
 	/** Remap viewport units (`vw`/`vh`/`vmin`/`vmax`/`dvw`/`dvh`) to container query units (default `false`). */
 	scopeViewportUnits?: boolean;
+	/** Optional URL resolver used specifically for `@font-face` declarations (defaults to `resolveUrl`). */
+	resolveFontUrl?: (rawUrl: string, baseUrl?: string) => string;
 	/** Omit `@font-face` rules from `css` (still returned in `fontFacesCss`) for ShadowRoot hoisting (default `false`). */
 	hoistFontFaces?: boolean;
 	/** Omit `@property` rules from `css` (still returned in `propertiesCss`) for ShadowRoot hoisting (default `false`). */
@@ -1277,7 +1279,7 @@ const FONT_SIZE_KEYWORDS = new Set([
 	'larger',
 ]);
 
-function rewriteFontShorthandValue(
+export function rewriteFontShorthandValue(
 	value: string,
 	fontMap: Map<string, string>,
 ): string {
@@ -1365,7 +1367,7 @@ function rewriteFontShorthandValue(
 	return `${prefix} ${rewritten}`;
 }
 
-function rewriteFontFamilyValue(
+export function rewriteFontFamilyValue(
 	value: string,
 	fontMap: Map<string, string>,
 ): string {
@@ -1380,7 +1382,7 @@ function rewriteFontFamilyValue(
 		.join(', ');
 }
 
-function rewriteAnimationValue(
+export function rewriteAnimationValue(
 	value: string,
 	keyframeMap: Map<string, string>,
 ): string {
@@ -1685,6 +1687,7 @@ export function scopeCSS(
 	const htmlClass = options.htmlClass ?? 'stomp-html';
 	const bodyClass = options.bodyClass ?? 'stomp-body';
 	const resolver = options.resolveUrl ?? defaultResolveUrl;
+	const fontResolver = options.resolveFontUrl ?? resolver;
 
 	// First pass: collect @keyframes, @font-face names, and @import URLs.
 	function collectNames(list: CSSRuleNode[]): void {
@@ -1828,7 +1831,7 @@ export function scopeCSS(
 				const declParts: string[] = [];
 				for (let di = 0; di < decls.length; di++) {
 					const d = decls[di];
-					let value = rewriteCssUrls(d.value, options.baseUrl, resolver);
+					let value = rewriteCssUrls(d.value, options.baseUrl, fontResolver);
 					if (d.property === 'font-family') {
 						const family = unquoteFontFamily(value);
 						const mapped = fonts.get(family.toLowerCase());
@@ -2037,14 +2040,71 @@ export interface ComputedStyleResult {
 	toObject(): Record<string, string>;
 }
 
+interface SheetRuleIndex {
+	byId: Map<string, CompiledRule[]>;
+	byClass: Map<string, CompiledRule[]>;
+	byTag: Map<string, CompiledRule[]>;
+	universal: CompiledRule[];
+}
+
+function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
+	const byId = new Map<string, CompiledRule[]>();
+	const byClass = new Map<string, CompiledRule[]>();
+	const byTag = new Map<string, CompiledRule[]>();
+	const universal: CompiledRule[] = [];
+
+	const pushBucket = (
+		map: Map<string, CompiledRule[]>,
+		key: string,
+		rule: CompiledRule,
+	): void => {
+		let bucket = map.get(key);
+		if (!bucket) {
+			bucket = [];
+			map.set(key, bucket);
+		}
+		if (bucket[bucket.length - 1] !== rule) {
+			bucket.push(rule);
+		}
+	};
+
+	for (let r = 0; r < rules.length; r++) {
+		const rule = rules[r];
+		let addedUniversal = false;
+		for (let s = 0; s < rule.parsedSelectors.length; s++) {
+			const subject = rule.parsedSelectors[s].compounds[0];
+			if (!subject) {
+				if (!addedUniversal) {
+					universal.push(rule);
+					addedUniversal = true;
+				}
+				continue;
+			}
+			if (subject.ids.length > 0) {
+				pushBucket(byId, subject.ids[0], rule);
+			} else if (subject.classes.length > 0) {
+				pushBucket(byClass, subject.classes[0], rule);
+			} else if (subject.tag) {
+				pushBucket(byTag, subject.tag, rule);
+			} else if (!addedUniversal) {
+				universal.push(rule);
+				addedUniversal = true;
+			}
+		}
+	}
+
+	return { byId, byClass, byTag, universal };
+}
+
 export class ScopedStyleEngine {
 	readonly instanceId: string;
 	private mediaEnv: ViewportMediaEnv;
 	private nextSheetId = 1;
 	private nextOrder = 1;
+	private readonly mediaEvalCache = new Map<string, boolean>();
 	private readonly sheets = new Map<
 		number,
-		{ scopedCss: string; rules: CompiledRule[] }
+		{ scopedCss: string; rules: CompiledRule[]; index: SheetRuleIndex }
 	>();
 
 	constructor(instanceId: string, mediaEnv: Partial<ViewportMediaEnv> = {}) {
@@ -2054,6 +2114,7 @@ export class ScopedStyleEngine {
 
 	setMediaEnv(env: Partial<ViewportMediaEnv>): void {
 		this.mediaEnv = { ...this.mediaEnv, ...env };
+		this.mediaEvalCache.clear();
 	}
 
 	addStylesheet(
@@ -2107,7 +2168,11 @@ export class ScopedStyleEngine {
 		};
 		compileList(scoped.rules, null);
 
-		this.sheets.set(sheetId, { scopedCss: scoped.css, rules: compiled });
+		this.sheets.set(sheetId, {
+			scopedCss: scoped.css,
+			rules: compiled,
+			index: indexCompiledRules(compiled),
+		});
 		return { sheetId, scoped };
 	}
 
@@ -2123,15 +2188,36 @@ export class ScopedStyleEngine {
 		return out;
 	}
 
+	private evaluateMediaCached(media: string): boolean {
+		const cached = this.mediaEvalCache.get(media);
+		if (cached !== undefined) return cached;
+		const res = evaluateMediaQuery(media, this.mediaEnv);
+		if (this.mediaEvalCache.size < 2048) {
+			this.mediaEvalCache.set(media, res);
+		}
+		return res;
+	}
+
 	getMatchedRules(element: VirtualElement): MatchedRule[] {
 		const matched: MatchedRule[] = [];
-		for (const entry of this.sheets.values()) {
-			for (const rule of entry.rules) {
-				if (rule.media && !evaluateMediaQuery(rule.media, this.mediaEnv)) {
+		const elId = element.id;
+		const elTag = element.localName;
+		const rawClass = element.getAttribute('class');
+		const classList = rawClass ? rawClass.trim().split(/\s+/) : null;
+		const seen = new Set<CompiledRule>();
+
+		const checkBucket = (bucket: CompiledRule[] | undefined): void => {
+			if (!bucket) return;
+			for (let i = 0; i < bucket.length; i++) {
+				const rule = bucket[i];
+				if (seen.has(rule)) continue;
+				seen.add(rule);
+				if (rule.media && !this.evaluateMediaCached(rule.media)) {
 					continue;
 				}
 				let bestSpec: Specificity | null = null;
-				for (const sel of rule.parsedSelectors) {
+				for (let s = 0; s < rule.parsedSelectors.length; s++) {
+					const sel = rule.parsedSelectors[s];
 					if (matchesComplex(element, sel)) {
 						const spec = complexSpecificity(sel);
 						if (!bestSpec || compareSpecificity(spec, bestSpec) > 0) {
@@ -2149,6 +2235,19 @@ export class ScopedStyleEngine {
 					});
 				}
 			}
+		};
+
+		for (const entry of this.sheets.values()) {
+			const idx = entry.index;
+			if (elId) checkBucket(idx.byId.get(elId));
+			if (classList) {
+				for (let c = 0; c < classList.length; c++) {
+					const cls = classList[c];
+					if (cls) checkBucket(idx.byClass.get(cls));
+				}
+			}
+			if (elTag) checkBucket(idx.byTag.get(elTag));
+			if (idx.universal.length > 0) checkBucket(idx.universal);
 		}
 
 		matched.sort((a, b) => {
@@ -2247,5 +2346,6 @@ export class ScopedStyleEngine {
 
 	clear(): void {
 		this.sheets.clear();
+		this.mediaEvalCache.clear();
 	}
 }

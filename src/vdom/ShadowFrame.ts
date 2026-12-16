@@ -130,6 +130,7 @@ export interface ShadowNavigateInit {
 	headers?: Record<string, string>;
 	userInitiated?: boolean;
 	childFrame?: boolean;
+	signal?: AbortSignal;
 }
 
 export interface ShadowHistoryStack {
@@ -229,7 +230,33 @@ export interface ShadowFrameOptions {
 
 const MAX_CONCURRENT_ASSET_FETCHES = 12;
 const HIGH_PRIORITY_ASSET_RE =
-	/(?:\.(?:woff2?|ttf|otf|eot|css)(?:[?#]|$)|^https?:\/\/fonts\.g(?:static|oogleapis)\.com\/)/i;
+	/(?:\.(?:woff2?|ttf|otf|eot|css|svg|ico)(?:[?#]|$)|^https?:\/\/fonts\.g(?:static|oogleapis)\.com\/)/i;
+
+const GENERIC_MIME_RE =
+	/^(?:application\/octet-stream|binary\/octet-stream|text\/plain)(?:\s*;|$)/i;
+
+function inferAssetMimeType(url: string, rawContentType: string): string {
+	const trimmed = rawContentType.trim();
+	if (trimmed && !GENERIC_MIME_RE.test(trimmed)) {
+		return trimmed;
+	}
+	const pathPart = url.split(/[?#]/, 1)[0].toLowerCase();
+	if (pathPart.endsWith('.woff2')) return 'font/woff2';
+	if (pathPart.endsWith('.woff')) return 'font/woff';
+	if (pathPart.endsWith('.ttf')) return 'font/ttf';
+	if (pathPart.endsWith('.otf')) return 'font/otf';
+	if (pathPart.endsWith('.eot')) return 'application/vnd.ms-fontobject';
+	if (pathPart.endsWith('.svg')) return 'image/svg+xml';
+	if (pathPart.endsWith('.png')) return 'image/png';
+	if (pathPart.endsWith('.webp')) return 'image/webp';
+	if (pathPart.endsWith('.jpg') || pathPart.endsWith('.jpeg')) {
+		return 'image/jpeg';
+	}
+	if (pathPart.endsWith('.gif')) return 'image/gif';
+	if (pathPart.endsWith('.ico')) return 'image/x-icon';
+	if (pathPart.endsWith('.avif')) return 'image/avif';
+	return trimmed;
+}
 
 function escapeErrorHtml(value: string): string {
 	return value
@@ -722,6 +749,7 @@ export class ShadowFrame {
 	private readonly pendingEvals = new Map<number, PendingEval>();
 	private readonly webSockets = new Map<number, ShadowWebSocketEntry>();
 	private readonly assetBlobCache = new Map<string, Promise<string | null>>();
+	private readonly inflightResourceFetches = new Map<string, Promise<string>>();
 	private readonly activeBlobUrls = new Map<string, string>();
 	private readonly pinnedBlobUrls = new Set<string>();
 	private activeAssetFetches = 0;
@@ -736,6 +764,10 @@ export class ShadowFrame {
 		cancel: () => void;
 	}> = [];
 	private navGeneration = 0;
+	private navAbortController: AbortController | null = null;
+	private workerErrorListener: ((ev: unknown) => void) | null = null;
+	private webStoreActionCount = 0;
+	private readonly cwsFallbackTimers = new Set<ReturnType<typeof setTimeout>>();
 	private lastViewportWidth = 0;
 	private lastViewportHeight = 0;
 	private lastViewportDpr = 1;
@@ -794,7 +826,7 @@ export class ShadowFrame {
 			hostDocument: options.hostDocument,
 			resolveUrl: options.resolveUrl,
 			loadAssetBlobUrl: options.fetchBinaryResource
-				? (absUrl) => this.loadAssetBlobUrl(absUrl)
+				? (absUrl, highPriority) => this.loadAssetBlobUrl(absUrl, highPriority)
 				: undefined,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
@@ -988,8 +1020,21 @@ export class ShadowFrame {
 			this.handleWorkerInbound(raw, ev.ports);
 		};
 		this.workerMessageListener = listener;
+		const errorListener = (ev: unknown) => {
+			const msg =
+				ev && typeof ev === 'object' && 'message' in ev
+					? String((ev as { message?: unknown }).message || 'Worker crashed')
+					: 'ShadowFrame worker crashed';
+			this.handleWorkerCrash(new Error(msg));
+		};
+		this.workerErrorListener = errorListener;
 		if (typeof worker.addEventListener === 'function') {
 			worker.addEventListener('message', listener);
+			(
+				worker as PoolWorkerLike & {
+					addEventListener: (type: string, fn: (ev: unknown) => void) => void;
+				}
+			).addEventListener('error', errorListener);
 		} else if (typeof worker.onMessage === 'function') {
 			worker.onMessage(listener);
 		}
@@ -1010,6 +1055,54 @@ export class ShadowFrame {
 		}
 	}
 
+	private handleWorkerCrash(error: Error): void {
+		if (this.disposed) return;
+		this.workerReady = false;
+		if (this.worker && this.workerMessageListener) {
+			this.worker.removeEventListener?.('message', this.workerMessageListener);
+			this.workerMessageListener = null;
+		}
+		if (this.worker && this.workerErrorListener) {
+			(
+				this.worker as PoolWorkerLike & {
+					removeEventListener?: (
+						type: string,
+						fn: (ev: unknown) => void,
+					) => void;
+				}
+			).removeEventListener?.('error', this.workerErrorListener);
+			this.workerErrorListener = null;
+		}
+		this.worker = null;
+		this.workerSiteKey = '';
+		this.pool.evictDeadSlot(this.tabId);
+		for (const pending of this.pendingEvals.values()) {
+			pending.reject(error);
+		}
+		this.pendingEvals.clear();
+		this.viewport.setRenderBlocked(false);
+		this.setLoading(false);
+		this.onError?.(error);
+	}
+
+	private clearCwsFallbackTimers(): void {
+		for (const timer of this.cwsFallbackTimers) {
+			clearTimeout(timer);
+		}
+		this.cwsFallbackTimers.clear();
+	}
+
+	private resetNavAbortController(): AbortSignal {
+		this.clearCwsFallbackTimers();
+		try {
+			this.navAbortController?.abort();
+		} catch {
+			// Ignore abort listener errors.
+		}
+		this.navAbortController = new AbortController();
+		return this.navAbortController.signal;
+	}
+
 	private detachWorkerForMigration(): void {
 		if (this.inProcessRuntime) {
 			this.inProcessRuntime.dispose();
@@ -1020,6 +1113,17 @@ export class ShadowFrame {
 		if (this.worker && this.workerMessageListener) {
 			this.worker.removeEventListener?.('message', this.workerMessageListener);
 			this.workerMessageListener = null;
+		}
+		if (this.worker && this.workerErrorListener) {
+			(
+				this.worker as PoolWorkerLike & {
+					removeEventListener?: (
+						type: string,
+						fn: (ev: unknown) => void,
+					) => void;
+				}
+			).removeEventListener?.('error', this.workerErrorListener);
+			this.workerErrorListener = null;
 		}
 		this.handle.dispose();
 	}
@@ -1208,7 +1312,22 @@ export class ShadowFrame {
 	/** Loads HTML into the worker's VirtualDocument and flushes mutations to the closed ShadowRoot. */
 	loadHTML(html: string, url?: string): void {
 		this.navGeneration += 1;
+		this.resetNavAbortController();
 		this.loadHTMLInternal(html, url, 'push');
+	}
+
+	/** Cancels any in-flight navigation/subresource fetches and marks the frame idle. */
+	stop(): void {
+		if (this.disposed) return;
+		this.navGeneration += 1;
+		this.resetNavAbortController();
+		this.clearAssetBlobCache();
+		for (const pending of this.pendingEvals.values()) {
+			pending.reject(new Error('ShadowFrame stopped'));
+		}
+		this.pendingEvals.clear();
+		this.viewport.setRenderBlocked(false);
+		this.setLoading(false);
 	}
 
 	/** Re-measures the host viewport container and syncs dimensions to the worker. */
@@ -1255,6 +1374,22 @@ export class ShadowFrame {
 	): Promise<void> {
 		if (this.disposed) return;
 		const myNavGen = ++this.navGeneration;
+		const navSignal = this.resetNavAbortController();
+		if (init?.signal) {
+			if (init.signal.aborted) {
+				this.navAbortController?.abort();
+				return;
+			}
+			init.signal.addEventListener(
+				'abort',
+				() => {
+					if (myNavGen === this.navGeneration) {
+						this.navAbortController?.abort();
+					}
+				},
+				{ once: true },
+			);
+		}
 		const trimmed = String(url ?? '').trim();
 		if (
 			!trimmed ||
@@ -1280,6 +1415,10 @@ export class ShadowFrame {
 		}
 		const prevUrl = this.urlValue;
 		this.onWillNavigate?.(url, Boolean(init?.userInitiated));
+		for (const pending of this.pendingEvals.values()) {
+			pending.reject(new Error('ShadowFrame navigated'));
+		}
+		this.pendingEvals.clear();
 		this.clearAssetBlobCache();
 		this.urlValue = url;
 		this.originValue = originOf(url);
@@ -1289,12 +1428,34 @@ export class ShadowFrame {
 		if (url !== prevUrl) {
 			this.onUrlChange?.(url);
 		}
+		// Pre-migrate or retag the worker BEFORE awaiting fetchHtml so the old
+		// site's worker is torn down immediately and the new worker boots in
+		// parallel with the network fetch (instead of sequentially after it).
+		if (this.siteKeyValue !== this.workerSiteKey) {
+			if (
+				!this.hasLoadedHtml &&
+				(this.workerSiteKey === 'null' ||
+					this.workerSiteKey === 'about:blank') &&
+				this.pool.retagVirginTab(
+					this.tabId,
+					this.siteKeyValue,
+					this.originValue,
+				)
+			) {
+				this.workerSiteKey = this.siteKeyValue;
+			} else {
+				this.migrateWorkerToSite(this.siteKeyValue, this.originValue);
+			}
+		}
 		this.setLoading(true);
 		try {
-			const raw = init
-				? await this.fetchHtml(url, init)
-				: await this.fetchHtml(url);
-			if (this.disposed || myNavGen !== this.navGeneration) return;
+			const fetchInit: ShadowNavigateInit = {
+				...(init ?? {}),
+				signal: navSignal,
+			};
+			const raw = await this.fetchHtml(url, fetchInit);
+			if (this.disposed || myNavGen !== this.navGeneration || navSignal.aborted)
+				return;
 			const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
 			const finalUrl =
 				typeof raw === 'object' && raw && typeof raw.url === 'string' && raw.url
@@ -1312,7 +1473,8 @@ export class ShadowFrame {
 			}
 			this.loadHTMLInternal(html, finalUrl, 'none');
 		} catch (err) {
-			if (this.disposed || myNavGen !== this.navGeneration) return;
+			if (this.disposed || myNavGen !== this.navGeneration || navSignal.aborted)
+				return;
 			this.viewport.setRenderBlocked(false);
 			const errMsg =
 				err instanceof Error ? err.message : String(err ?? 'Load failed');
@@ -1368,15 +1530,35 @@ export class ShadowFrame {
 	}
 
 	/** Evaluates JavaScript inside the worker's isolated StompRealm. */
-	eval<T = unknown>(code: string): Promise<T> {
+	eval<T = unknown>(code: string, timeoutMs = 15000): Promise<T> {
 		if (this.disposed) {
 			return Promise.reject(new Error('ShadowFrame is disposed'));
 		}
 		const seq = this.nextSeq();
 		return new Promise<T>((resolve, reject) => {
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const clearTimer = () => {
+				if (timer !== null) {
+					clearTimeout(timer);
+					timer = null;
+				}
+			};
+			if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+				timer = setTimeout(() => {
+					if (!this.pendingEvals.has(seq)) return;
+					this.pendingEvals.delete(seq);
+					reject(new Error(`ShadowFrame.eval timed out after ${timeoutMs} ms`));
+				}, timeoutMs);
+			}
 			this.pendingEvals.set(seq, {
-				resolve: resolve as (v: unknown) => void,
-				reject,
+				resolve: (v: unknown) => {
+					clearTimer();
+					resolve(v as T);
+				},
+				reject: (err: Error) => {
+					clearTimer();
+					reject(err);
+				},
 			});
 			this.sendToWorker(WIRE_OP.EVAL, { id: seq, code }, undefined, seq);
 		});
@@ -1533,10 +1715,28 @@ export class ShadowFrame {
 		this.children.clear();
 		this.pendingChildren.clear();
 		this.pendingChildWidgetMessages.clear();
+		this.clearCwsFallbackTimers();
+		try {
+			this.navAbortController?.abort();
+		} catch {
+			// Ignore abort listener errors during dispose.
+		}
+		this.navAbortController = null;
 		this.sendToWorker(WIRE_OP.DISPOSE, { tabId: this.tabId });
 		if (this.worker && this.workerMessageListener) {
 			this.worker.removeEventListener?.('message', this.workerMessageListener);
 			this.workerMessageListener = null;
+		}
+		if (this.worker && this.workerErrorListener) {
+			(
+				this.worker as PoolWorkerLike & {
+					removeEventListener?: (
+						type: string,
+						fn: (ev: unknown) => void,
+					) => void;
+				}
+			).removeEventListener?.('error', this.workerErrorListener);
+			this.workerErrorListener = null;
 		}
 		this.worker = null;
 		if (this.inProcessRuntime) {
@@ -1577,6 +1777,7 @@ export class ShadowFrame {
 		this.activeBlobUrls.clear();
 		this.pinnedBlobUrls.clear();
 		this.assetBlobCache.clear();
+		this.inflightResourceFetches.clear();
 		this.viewport.clearAssetBlobCache();
 		for (const child of this.children.values()) {
 			child.viewport.clearAssetBlobCache();
@@ -1605,7 +1806,10 @@ export class ShadowFrame {
 		this.dispose();
 	}
 
-	private loadAssetBlobUrl(absUrl: string): Promise<string | null> {
+	private loadAssetBlobUrl(
+		absUrl: string,
+		explicitHighPriority = false,
+	): Promise<string | null> {
 		if (
 			this.disposed ||
 			!this.fetchBinaryResource ||
@@ -1634,7 +1838,8 @@ export class ShadowFrame {
 			}
 		};
 		const fetcher = this.fetchBinaryResource;
-		const highPriority = HIGH_PRIORITY_ASSET_RE.test(targetHref);
+		const highPriority =
+			explicitHighPriority || HIGH_PRIORITY_ASSET_RE.test(targetHref);
 		const pending = new Promise<string | null>((resolve) => {
 			let settled = false;
 			const finish = (val: string | null): void => {
@@ -1668,13 +1873,17 @@ export class ShadowFrame {
 								finish(null);
 								return;
 							}
-							let contentType = '';
+							let rawContentType = '';
 							for (const [k, v] of Object.entries(res.headers ?? {})) {
 								if (k.toLowerCase() === 'content-type') {
-									contentType = v;
+									rawContentType = v;
 									break;
 								}
 							}
+							const contentType = inferAssetMimeType(
+								targetHref,
+								rawContentType,
+							);
 							const blobUrl = URL.createObjectURL(
 								new Blob(
 									[res.body as BlobPart],
@@ -1946,8 +2155,229 @@ export class ShadowFrame {
 		this.sendToWorker(WIRE_OP.WS_EVENT, ev);
 	}
 
+	private isChromeWebStoreUrl(rawUrl: string): boolean {
+		try {
+			const parsed = new URL(rawUrl);
+			if (parsed.origin === 'https://chromewebstore.google.com') return true;
+			if (
+				parsed.origin === 'https://chrome.google.com' &&
+				parsed.pathname.startsWith('/webstore')
+			) {
+				return true;
+			}
+		} catch {
+			// Ignore malformed URLs.
+		}
+		return false;
+	}
+
+	private async tryChromeWebStoreButtonFallback(
+		nodeId: number,
+		prevApiCount: number,
+		clickGen: number,
+	): Promise<void> {
+		if (
+			this.disposed ||
+			!this.onWebStoreApi ||
+			clickGen !== this.navGeneration ||
+			this.webStoreActionCount !== prevApiCount ||
+			!this.isChromeWebStoreUrl(this.urlValue)
+		) {
+			return;
+		}
+		const inspectScript = `(function(nid){
+			try {
+				var el = typeof document.getNodeById === 'function' ? document.getNodeById(nid) : null;
+				if (!el) {
+					var all = document.querySelectorAll('*');
+					for (var i = 0; i < all.length; i++) {
+						if (all[i] && all[i].nodeId === nid) { el = all[i]; break; }
+					}
+				}
+				if (!el) return null;
+				var cur = el;
+				var btn = null;
+				var action = '';
+				for (var depth = 0; cur && depth < 8; depth++) {
+					var tag = String(cur.tagName || '').toUpperCase();
+					var role = typeof cur.getAttribute === 'function' ? String(cur.getAttribute('role') || '').toLowerCase() : '';
+					var aria = typeof cur.getAttribute === 'function' ? String(cur.getAttribute('aria-label') || '') : '';
+					var txt = String(cur.textContent || '').replace(/\\s+/g, ' ').trim();
+					var label = (aria || txt).trim();
+					if (/^add\\s+to\\s+chrome$/i.test(label) || /^add\\s+to\\s+chrome$/i.test(txt)) {
+						btn = cur;
+						action = 'install';
+						break;
+					}
+					if (/^remove\\s+from\\s+chrome$/i.test(label) || /^remove\\s+from\\s+chrome$/i.test(txt)) {
+						btn = cur;
+						action = 'uninstall';
+						break;
+					}
+					if (tag === 'BUTTON' || role === 'button') {
+						if (/add\\s+to\\s+chrome/i.test(txt) || /add\\s+to\\s+chrome/i.test(aria)) {
+							btn = cur;
+							action = 'install';
+							break;
+						}
+						if (/remove\\s+from\\s+chrome/i.test(txt) || /remove\\s+from\\s+chrome/i.test(aria)) {
+							btn = cur;
+							action = 'uninstall';
+							break;
+						}
+						break;
+					}
+					cur = cur.parentElement || cur.parentNode;
+				}
+				if (!btn || !action) return null;
+				var id = '';
+				var scan = btn;
+				for (var d = 0; scan && d < 10 && !id; d++) {
+					if (typeof scan.getAttribute === 'function') {
+						var attrs = ['data-item-id', 'data-id', 'data-extension-id', 'href'];
+						for (var a = 0; a < attrs.length; a++) {
+							var val = String(scan.getAttribute(attrs[a]) || '');
+							var m = val.match(/\\b([a-p]{32})\\b/i);
+							if (m) { id = m[1].toLowerCase(); break; }
+						}
+					}
+					scan = scan.parentElement || scan.parentNode;
+				}
+				if (!id) {
+					var urlMatch = String(location.href || '').match(/\\/detail\\/(?:[^/?#]+\\/)?([a-p]{32})(?:[/?#]|$)/i)
+						|| String(location.href || '').match(/\\b([a-p]{32})\\b/i);
+					if (urlMatch) id = urlMatch[1].toLowerCase();
+				}
+				if (!id) return null;
+				var h1 = document.querySelector('h1');
+				var rawTitle = (h1 && h1.textContent ? String(h1.textContent).trim() : '')
+					|| String(document.title || '').replace(/\\s*[-–|]\\s*Chrome Web Store.*$/i, '').trim()
+					|| id;
+				var ogImg = document.querySelector('meta[property="og:image"]');
+				var iconUrl = (ogImg && typeof ogImg.getAttribute === 'function' ? ogImg.getAttribute('content') : '') || '';
+				if (!iconUrl) {
+					var img = document.querySelector('img[src*="googleusercontent"]');
+					if (img && typeof img.getAttribute === 'function') iconUrl = img.getAttribute('src') || '';
+				}
+				return JSON.stringify({ action: action, id: id, name: rawTitle, iconUrl: iconUrl, btnNodeId: btn.nodeId || nid });
+			} catch (e) { return ''; }
+		})(${Number(nodeId)})`;
+		let info: {
+			action?: string;
+			id?: string;
+			name?: string;
+			iconUrl?: string;
+			btnNodeId?: number;
+		} | null = null;
+		try {
+			const rawJson = await this.eval<string>(inspectScript, 2000);
+			if (typeof rawJson === 'string' && rawJson.startsWith('{')) {
+				info = JSON.parse(rawJson) as {
+					action?: string;
+					id?: string;
+					name?: string;
+					iconUrl?: string;
+					btnNodeId?: number;
+				};
+			}
+		} catch {
+			return;
+		}
+		if (
+			!info ||
+			!info.id ||
+			this.disposed ||
+			clickGen !== this.navGeneration ||
+			this.webStoreActionCount !== prevApiCount
+		) {
+			return;
+		}
+		this.webStoreActionCount += 1;
+		const extId = String(info.id).toLowerCase();
+		const extName = String(info.name || extId);
+		const updateButtonLabel = (nextLabel: string) => {
+			if (this.disposed || clickGen !== this.navGeneration) return;
+			const targetNodeId = Number(info?.btnNodeId ?? nodeId);
+			void this.eval(
+				`(function(nid, lbl){
+					try {
+						var el = typeof document.getNodeById === 'function' ? document.getNodeById(nid) : null;
+						if (!el) return;
+						if (typeof el.getAttribute === 'function' && el.getAttribute('aria-label')) {
+							el.setAttribute('aria-label', lbl);
+						}
+						el.textContent = lbl;
+					} catch (e) {}
+				})(${targetNodeId}, ${JSON.stringify(nextLabel)})`,
+				1500,
+			).catch(() => {});
+		};
+
+		if (info.action === 'install') {
+			try {
+				const statusRes = await this.onWebStoreApi(
+					'webstorePrivate',
+					'getExtensionStatus',
+					[extId],
+				);
+				if (statusRes?.value === 'enabled' || statusRes?.value === 'disabled') {
+					updateButtonLabel('Remove from Chrome');
+					return;
+				}
+				const manifestJson = JSON.stringify({
+					name: extName,
+					version: '1.0.0',
+					manifest_version: 3,
+				});
+				const beginRes = await this.onWebStoreApi(
+					'webstorePrivate',
+					'beginInstallWithManifest3',
+					[
+						{
+							id: extId,
+							manifest: manifestJson,
+							localizedName: extName,
+							...(info.iconUrl ? { iconUrl: info.iconUrl } : {}),
+						},
+					],
+				);
+				if (beginRes?.error) return;
+				const doneRes = await this.onWebStoreApi(
+					'webstorePrivate',
+					'completeInstall',
+					[extId],
+				);
+				if (!doneRes?.error) {
+					updateButtonLabel('Remove from Chrome');
+				}
+			} catch {
+				// Ignore fallback install errors.
+			}
+		} else if (info.action === 'uninstall') {
+			try {
+				const removeRes = await this.onWebStoreApi('management', 'uninstall', [
+					extId,
+					{ showConfirmDialog: true },
+				]);
+				if (!removeRes?.error) {
+					updateButtonLabel('Add to Chrome');
+				}
+			} catch {
+				// Ignore fallback uninstall errors.
+			}
+		}
+	}
+
 	private forwardEventToWorker(event: ForwardedViewportEvent): void {
 		if (this.disposed) return;
+		const isCwsClick =
+			event.type === 'click' &&
+			typeof event.nodeId === 'number' &&
+			event.nodeId > 0 &&
+			Boolean(this.onWebStoreApi) &&
+			this.isChromeWebStoreUrl(this.urlValue);
+		const prevApiCount = this.webStoreActionCount;
+		const clickGen = this.navGeneration;
 		this.sendToWorker(WIRE_OP.EVENT, {
 			...event,
 			...(event.movementX !== undefined ? { movementX: event.movementX } : {}),
@@ -1959,6 +2389,17 @@ export class ShadowFrame {
 				? { fullscreenNodeId: event.fullscreenNodeId }
 				: {}),
 		});
+		if (isCwsClick) {
+			const timer = setTimeout(() => {
+				this.cwsFallbackTimers.delete(timer);
+				void this.tryChromeWebStoreButtonFallback(
+					event.nodeId!,
+					prevApiCount,
+					clickGen,
+				);
+			}, 80);
+			this.cwsFallbackTimers.add(timer);
+		}
 	}
 
 	private handleWorkerInbound(
@@ -2459,6 +2900,14 @@ export class ShadowFrame {
 							: 'webstorePrivate';
 					const call =
 						typeof frame.payload.call === 'string' ? frame.payload.call : '';
+					if (
+						call === 'beginInstallWithManifest3' ||
+						call === 'completeInstall' ||
+						call === 'install' ||
+						call === 'uninstall'
+					) {
+						this.webStoreActionCount += 1;
+					}
 					const args = Array.isArray(frame.payload.args)
 						? frame.payload.args
 						: [];
@@ -2562,17 +3011,47 @@ export class ShadowFrame {
 			});
 			return;
 		}
-		void loader(parsedResUrl.href, {
-			kind: resourceKind,
-			method: typeof payload.method === 'string' ? payload.method : 'GET',
-			headers:
-				payload.headers && typeof payload.headers === 'object'
-					? (payload.headers as Record<string, string>)
-					: undefined,
-			body: typeof payload.body === 'string' ? payload.body : undefined,
-		}).then(
+		const method = (
+			typeof payload.method === 'string' ? payload.method : 'GET'
+		).toUpperCase();
+		const headers =
+			payload.headers && typeof payload.headers === 'object'
+				? (payload.headers as Record<string, string>)
+				: undefined;
+		const body = typeof payload.body === 'string' ? payload.body : undefined;
+		const canDedupe =
+			method === 'GET' &&
+			(resourceKind === 'stylesheet' || resourceKind === 'script') &&
+			!headers &&
+			body === undefined;
+		const dedupeKey = canDedupe
+			? `${this.blobCacheGen}\0${resourceKind}\0${parsedResUrl.href}`
+			: '';
+		let pending = dedupeKey
+			? this.inflightResourceFetches.get(dedupeKey)
+			: undefined;
+		const reqGen = this.navGeneration;
+		const navSignal = this.navAbortController?.signal;
+		if (!pending) {
+			pending = loader(parsedResUrl.href, {
+				kind: resourceKind,
+				method,
+				headers,
+				body,
+				...(navSignal ? { signal: navSignal } : {}),
+			} as Parameters<VdomResourceLoader>[1]);
+			if (dedupeKey) {
+				this.inflightResourceFetches.set(dedupeKey, pending);
+				void pending.finally(() => {
+					if (this.inflightResourceFetches.get(dedupeKey) === pending) {
+						this.inflightResourceFetches.delete(dedupeKey);
+					}
+				});
+			}
+		}
+		void pending.then(
 			(text) => {
-				if (this.disposed) return;
+				if (this.disposed || reqGen !== this.navGeneration) return;
 				sendReply({
 					kind: 'FETCH_RESOURCE_RESULT',
 					requestId,
@@ -2581,7 +3060,7 @@ export class ShadowFrame {
 				});
 			},
 			(err) => {
-				if (this.disposed) return;
+				if (this.disposed || reqGen !== this.navGeneration) return;
 				sendReply({
 					kind: 'FETCH_RESOURCE_RESULT',
 					requestId,
@@ -2659,9 +3138,16 @@ export class ShadowFrame {
 			copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
 			body = copy;
 		}
-		void loader(parsedBinUrl.href, { method, headers, body }).then(
+		const reqGen = this.navGeneration;
+		const navSignal = this.navAbortController?.signal;
+		void loader(parsedBinUrl.href, {
+			method,
+			headers,
+			body,
+			...(navSignal ? { signal: navSignal } : {}),
+		} as Parameters<WorkerBinaryFetchFn>[1]).then(
 			(result) => {
-				if (this.disposed) return;
+				if (this.disposed || reqGen !== this.navGeneration) return;
 				const rawBody =
 					result.body instanceof Uint8Array
 						? result.body
@@ -2682,7 +3168,7 @@ export class ShadowFrame {
 				});
 			},
 			(err) => {
-				if (this.disposed) return;
+				if (this.disposed || reqGen !== this.navGeneration) return;
 				sendReply({
 					type: 'FETCH_BINARY_RESOURCE_RESULT',
 					kind: 'FETCH_BINARY_RESOURCE_RESULT',
@@ -2988,7 +3474,7 @@ export class ShadowFrame {
 			hostDocument: this.hostDocument,
 			resolveUrl: this.resolveUrl,
 			loadAssetBlobUrl: this.fetchBinaryResource
-				? (absUrl) => this.loadAssetBlobUrl(absUrl)
+				? (absUrl, highPriority) => this.loadAssetBlobUrl(absUrl, highPriority)
 				: undefined,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,

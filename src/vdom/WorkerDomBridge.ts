@@ -2815,6 +2815,83 @@ const BRIDGE_MOUSE_EVENT_TYPES = new Set([
 
 const BRIDGE_KEY_EVENT_TYPES = new Set(['keydown', 'keyup', 'keypress']);
 
+function deriveBridgeLegacyKeyCode(key?: string, code?: string): number {
+	if (code) {
+		if (code.length === 4 && code.startsWith('Key')) {
+			const c = code.charCodeAt(3);
+			if (c >= 65 && c <= 90) return c;
+		}
+		if (code.length === 6 && code.startsWith('Digit')) {
+			const c = code.charCodeAt(5);
+			if (c >= 48 && c <= 57) return c;
+		}
+		switch (code) {
+			case 'Space':
+				return 32;
+			case 'Enter':
+			case 'NumpadEnter':
+				return 13;
+			case 'Escape':
+				return 27;
+			case 'Tab':
+				return 9;
+			case 'Backspace':
+				return 8;
+			case 'ShiftLeft':
+			case 'ShiftRight':
+				return 16;
+			case 'ControlLeft':
+			case 'ControlRight':
+				return 17;
+			case 'AltLeft':
+			case 'AltRight':
+				return 18;
+			case 'ArrowLeft':
+				return 37;
+			case 'ArrowUp':
+				return 38;
+			case 'ArrowRight':
+				return 39;
+			case 'ArrowDown':
+				return 40;
+		}
+	}
+	if (key) {
+		if (key.length === 1) {
+			const upper = key.toUpperCase().charCodeAt(0);
+			if ((upper >= 65 && upper <= 90) || (upper >= 48 && upper <= 57)) {
+				return upper;
+			}
+			if (key === ' ') return 32;
+		}
+		switch (key) {
+			case 'Enter':
+				return 13;
+			case 'Escape':
+				return 27;
+			case 'Tab':
+				return 9;
+			case 'Backspace':
+				return 8;
+			case 'Shift':
+				return 16;
+			case 'Control':
+				return 17;
+			case 'Alt':
+				return 18;
+			case 'ArrowLeft':
+				return 37;
+			case 'ArrowUp':
+				return 38;
+			case 'ArrowRight':
+				return 39;
+			case 'ArrowDown':
+				return 40;
+		}
+	}
+	return 0;
+}
+
 function normalizeFetchHeaders(
 	headersInit?: HeadersInit,
 ): Record<string, string> {
@@ -4736,26 +4813,67 @@ export function installWorkerDomGlobals(
 		}
 
 		if (BRIDGE_KEY_EVENT_TYPES.has(type)) {
+			const key = typeof ev.key === 'string' ? ev.key : undefined;
+			const code = typeof ev.code === 'string' ? ev.code : undefined;
+			const explicitKeyCode =
+				typeof ev.keyCode === 'number' && ev.keyCode > 0
+					? ev.keyCode
+					: undefined;
+			const explicitWhich =
+				typeof ev.which === 'number' && ev.which > 0 ? ev.which : undefined;
+			const explicitCharCode =
+				typeof ev.charCode === 'number' && ev.charCode > 0
+					? ev.charCode
+					: undefined;
+			const resolvedKeyCode =
+				explicitKeyCode ??
+				explicitWhich ??
+				deriveBridgeLegacyKeyCode(key, code);
+			const resolvedCharCode =
+				explicitCharCode ??
+				(type === 'keypress'
+					? key && key.length === 1
+						? key.charCodeAt(0)
+						: resolvedKeyCode === 13
+							? 13
+							: 0
+					: 0);
+			const resolvedWhich =
+				explicitWhich ??
+				(type === 'keypress'
+					? resolvedCharCode || resolvedKeyCode
+					: resolvedKeyCode);
+			const keyTarget =
+				nodeId > 0
+					? (doc.getNodeById(nodeId) ??
+						doc._pointerLockElement ??
+						doc._vdomActiveElement ??
+						doc.body ??
+						doc)
+					: (doc._pointerLockElement ??
+						doc._vdomActiveElement ??
+						doc.body ??
+						doc);
 			const vEvent = new VirtualKeyboardEvent(type, {
 				bubbles,
 				cancelable,
 				composed,
 				view: windowProxy,
-				key: typeof ev.key === 'string' ? ev.key : undefined,
-				code: typeof ev.code === 'string' ? ev.code : undefined,
+				key,
+				code,
 				location: typeof ev.location === 'number' ? ev.location : undefined,
 				repeat: typeof ev.repeat === 'boolean' ? ev.repeat : undefined,
 				isComposing:
 					typeof ev.isComposing === 'boolean' ? ev.isComposing : undefined,
-				charCode: typeof ev.charCode === 'number' ? ev.charCode : undefined,
-				keyCode: typeof ev.keyCode === 'number' ? ev.keyCode : undefined,
-				which: typeof ev.which === 'number' ? ev.which : undefined,
+				charCode: resolvedCharCode,
+				keyCode: resolvedKeyCode,
+				which: resolvedWhich,
 				ctrlKey: typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined,
 				shiftKey: typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined,
 				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
 				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
 			});
-			return eventTarget.dispatchEvent(vEvent);
+			return keyTarget.dispatchEvent(vEvent);
 		}
 
 		return eventTarget.dispatchEvent(

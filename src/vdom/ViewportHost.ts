@@ -18,7 +18,10 @@ import {
 	namespaceCustomPropertiesInValue,
 	namespaceCustomPropertyName,
 	parseDeclarations,
+	rewriteAnimationValue,
 	rewriteCssUrls,
+	rewriteFontFamilyValue,
+	rewriteFontShorthandValue,
 	scopeCSS,
 	scopeViewportUnitsInValue,
 } from './ScopedCSS';
@@ -45,7 +48,9 @@ export interface ForwardedViewportEvent {
 	keyCode?: number;
 	charCode?: number;
 	which?: number;
+	location?: number;
 	repeat?: boolean;
+	isComposing?: boolean;
 	detail?: number;
 	clientX?: number;
 	clientY?: number;
@@ -230,7 +235,10 @@ export interface ViewportHostOptions {
 	instanceId: string;
 	baseUrl?: string;
 	resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
-	loadAssetBlobUrl?: (absUrl: string) => Promise<string | null>;
+	loadAssetBlobUrl?: (
+		absUrl: string,
+		highPriority?: boolean,
+	) => Promise<string | null>;
 	hostDocument?: HostDocumentLike;
 	virtualDocument?: VirtualDocument;
 	geometryCache?: LayoutGeometryCache;
@@ -1147,6 +1155,7 @@ export class ViewportHost {
 	private readonly resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
 	private readonly loadAssetBlobUrl?: (
 		absUrl: string,
+		highPriority?: boolean,
 	) => Promise<string | null>;
 	private readonly virtualDocument?: VirtualDocument;
 	private readonly geometryCache?: LayoutGeometryCache;
@@ -1227,9 +1236,30 @@ export class ViewportHost {
 		this.pendingMoveFrameId = null;
 		this.flushPendingMoveEvents();
 	};
+	private readonly onScheduledRescopeFrame = (): void => {
+		this.pendingRescopeFrameId = null;
+		if (this.disposed || this.pendingSheetRescopes.size === 0) {
+			this.pendingSheetRescopes.clear();
+			return;
+		}
+		const sheetIds = Array.from(this.pendingSheetRescopes);
+		this.pendingSheetRescopes.clear();
+		for (let i = 0; i < sheetIds.length; i++) {
+			const sid = sheetIds[i];
+			if (this.rawSheets.has(sid)) {
+				this.rescopeSheet(sid, 0);
+			}
+		}
+	};
 
 	private pendingFrameId: number | null = null;
 	private pendingMoveFrameId: number | null = null;
+	private pendingRescopeFrameId: number | null = null;
+	private readonly pendingSheetRescopes = new Set<number>();
+	private viewportActive = false;
+	private lastInteractedNodeId: number | null = null;
+	private lastFocusedNodeId: number | null = null;
+	private readonly forwardedKeyEvents = new WeakSet<object>();
 	private sheetsDirty = false;
 	private renderBlocked = false;
 	private pendingFocusNodeId: number | null = null;
@@ -1336,6 +1366,8 @@ export class ViewportHost {
 		this.rootEl.style.setProperty('contain', 'layout style paint');
 		this.rootEl.style.setProperty('isolation', 'isolate');
 		this.rootEl.style.setProperty('container-type', 'size');
+		this.rootEl.style.setProperty('outline', 'none');
+		this.rootEl.setAttribute('tabindex', '-1');
 		this.shadowRoot.appendChild(this.rootEl);
 
 		// Map virtual document root (nodeId 0) to rootEl.
@@ -1413,6 +1445,9 @@ export class ViewportHost {
 				}
 				if (lockEl === null) {
 					this.lastRequestedPointerLockNodeId = null;
+				} else if (lockedId !== null) {
+					this.viewportActive = true;
+					this.lastFocusedNodeId = lockedId;
 				}
 				this.onEvent?.({
 					type: 'pointerlockchange',
@@ -1481,10 +1516,28 @@ export class ViewportHost {
 					);
 				}
 			};
+			const handleHostOutsideInteract = (ev: any): void => {
+				if (this.disposed) return;
+				if (!this.isHostEventInsideViewport(ev)) {
+					this.viewportActive = false;
+				}
+			};
 			const docListeners: Array<[string, (ev: any) => void]> = [
 				['pointerlockchange', handlePointerLockChange],
 				['pointerlockerror', handlePointerLockError],
 				['fullscreenchange', handleFullscreenChange],
+				['pointerdown', handleHostOutsideInteract],
+				['mousedown', handleHostOutsideInteract],
+				['focusin', handleHostOutsideInteract],
+				[
+					'keydown',
+					(ev: any) => this.handleHostDocumentKeyEvent('keydown', ev),
+				],
+				['keyup', (ev: any) => this.handleHostDocumentKeyEvent('keyup', ev)],
+				[
+					'keypress',
+					(ev: any) => this.handleHostDocumentKeyEvent('keypress', ev),
+				],
 			];
 			for (const [type, fn] of docListeners) {
 				this.hostDoc.addEventListener(type, fn, false);
@@ -1772,6 +1825,13 @@ export class ViewportHost {
 		this.sheetBaseUrls.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
+		this.pendingSheetRescopes.clear();
+		if (this.pendingRescopeFrameId !== null) {
+			this.cancelFrame(this.pendingRescopeFrameId);
+			this.pendingRescopeFrameId = null;
+		}
+		this.lastInteractedNodeId = null;
+		this.lastFocusedNodeId = null;
 		this.removeHostFontStyleEl();
 		this.removeHostPropertyStyleEl();
 		this.sharedKeyframes.clear();
@@ -2368,20 +2428,29 @@ export class ViewportHost {
 		};
 	}
 
-	private async fetchCssAssetBlobs(urls: Set<string>): Promise<boolean> {
+	private async fetchCssAssetBlobs(
+		urls: Set<string>,
+		opts?: {
+			highPriority?: boolean;
+			onAssetResolved?: () => void;
+		},
+	): Promise<boolean> {
 		if (!this.loadAssetBlobUrl || urls.size === 0 || this.disposed)
 			return false;
 		let changed = false;
+		const highPriority = opts?.highPriority === true;
+		const onAssetResolved = opts?.onAssetResolved;
 		await Promise.all(
 			Array.from(urls, async (absUrl) => {
 				if (this.resolvedBlobUrls.has(absUrl)) {
 					changed = true;
+					onAssetResolved?.();
 					return;
 				}
 				if (this.failedBlobUrls.has(absUrl)) return;
 				let inflight = this.inflightBlobFetches.get(absUrl);
 				if (!inflight) {
-					inflight = this.loadAssetBlobUrl!(absUrl)
+					inflight = this.loadAssetBlobUrl!(absUrl, highPriority)
 						.catch(() => null)
 						.finally(() => {
 							this.inflightBlobFetches.delete(absUrl);
@@ -2393,6 +2462,7 @@ export class ViewportHost {
 				if (blobUrl) {
 					this.setResolvedBlobUrl(absUrl, blobUrl);
 					changed = true;
+					onAssetResolved?.();
 				} else {
 					if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
 						this.failedBlobUrls.clear();
@@ -2404,16 +2474,36 @@ export class ViewportHost {
 		return changed;
 	}
 
+	private scheduleSheetRescope(sheetId: number): void {
+		if (this.disposed || !this.rawSheets.has(sheetId)) return;
+		this.pendingSheetRescopes.add(sheetId);
+		if (this.pendingRescopeFrameId === null) {
+			this.pendingRescopeFrameId = this.scheduleFrame(
+				this.onScheduledRescopeFrame,
+			);
+		}
+	}
+
+	private rescopeOtherSheetsForSharedMaps(excludeSheetId: number): void {
+		if (this.disposed) return;
+		for (const existingId of this.rawSheets.keys()) {
+			if (existingId === excludeSheetId) continue;
+			this.rescopeSheet(existingId, 0);
+		}
+	}
+
 	private rescopeSheet(sheetId: number, remainingPasses = 1): void {
 		if (this.disposed) return;
 		const rawCss = this.rawSheets.get(sheetId);
 		if (rawCss === undefined) return;
 		const sheetBaseUrl = this.sheetBaseUrls.get(sheetId) ?? this.baseUrl;
 		const pending = new Set<string>();
+		const fontPending = new Set<string>();
 		const scoped = scopeCSS(rawCss, {
 			...this.scopeCssOptions,
 			baseUrl: sheetBaseUrl,
 			resolveUrl: this.makeCssUrlResolver(pending, sheetBaseUrl),
+			resolveFontUrl: this.makeCssUrlResolver(fontPending, sheetBaseUrl),
 		});
 		this.sheets.set(sheetId, scoped.css);
 		const hoistableFonts = scoped.fontFacesCss
@@ -2434,8 +2524,12 @@ export class ViewportHost {
 		this.syncHostFontStyles();
 		this.syncHostPropertyStyles();
 		this.scheduleFlush();
-		if (remainingPasses > 0 && pending.size > 0) {
-			void this.fetchCssAssetBlobs(pending).then((changed) => {
+		if (remainingPasses > 0 && (fontPending.size > 0 || pending.size > 0)) {
+			const allPending = new Set<string>([...fontPending, ...pending]);
+			void this.fetchCssAssetBlobs(allPending, {
+				highPriority: true,
+				onAssetResolved: () => this.scheduleSheetRescope(sheetId),
+			}).then((changed) => {
 				if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
 					this.rescopeSheet(sheetId, remainingPasses - 1);
 				}
@@ -3247,14 +3341,24 @@ export class ViewportHost {
 				const pendingUrls = this.loadAssetBlobUrl
 					? new Set<string>()
 					: undefined;
+				const fontPendingUrls = this.loadAssetBlobUrl
+					? new Set<string>()
+					: undefined;
 				const resolver =
 					this.loadAssetBlobUrl || !this.resolveUrl
 						? this.makeCssUrlResolver(pendingUrls, effectiveBase)
 						: this.resolveUrl;
+				const fontResolver =
+					this.loadAssetBlobUrl || !this.resolveUrl
+						? this.makeCssUrlResolver(fontPendingUrls, effectiveBase)
+						: this.resolveUrl;
+				const prevFontsSize = this.sharedFonts.size;
+				const prevKeyframesSize = this.sharedKeyframes.size;
 				const scoped = scopeCSS(cleanCss, {
 					...this.scopeCssOptions,
 					baseUrl: effectiveBase,
 					resolveUrl: resolver,
+					resolveFontUrl: fontResolver,
 				});
 				this.sheets.set(cmd.sheetId, scoped.css);
 				const hoistableFonts = scoped.fontFacesCss
@@ -3272,43 +3376,44 @@ export class ViewportHost {
 				}
 				this.dirtySheetIds.add(cmd.sheetId);
 				this.sheetsDirty = true;
-				if (pendingUrls && pendingUrls.size > 0) {
-					const fontPending = new Set<string>();
+				if (
+					this.sharedFonts.size > prevFontsSize ||
+					this.sharedKeyframes.size > prevKeyframesSize
+				) {
+					this.rescopeOtherSheetsForSharedMaps(cmd.sheetId);
+				}
+				const hasFontPending = fontPendingUrls && fontPendingUrls.size > 0;
+				const hasOtherPending = pendingUrls && pendingUrls.size > 0;
+				if (hasFontPending || hasOtherPending) {
+					const fontPending = new Set<string>(fontPendingUrls);
 					const otherPending = new Set<string>();
-					for (const url of pendingUrls) {
-						if (FONT_ASSET_URL_RE.test(url)) {
-							fontPending.add(url);
-						} else {
-							otherPending.add(url);
+					if (pendingUrls) {
+						for (const url of pendingUrls) {
+							if (FONT_ASSET_URL_RE.test(url)) {
+								fontPending.add(url);
+							} else if (!fontPending.has(url)) {
+								otherPending.add(url);
+							}
 						}
 					}
-					if (fontPending.size > 0 && otherPending.size > 0) {
-						void this.fetchCssAssetBlobs(fontPending).then((changed) => {
-							if (
-								changed &&
-								!this.disposed &&
-								this.rawSheets.has(cmd.sheetId)
-							) {
-								this.rescopeSheet(cmd.sheetId, 0);
+					const sheetId = cmd.sheetId;
+					if (fontPending.size > 0) {
+						void this.fetchCssAssetBlobs(fontPending, {
+							highPriority: true,
+							onAssetResolved: () => this.scheduleSheetRescope(sheetId),
+						}).then((changed) => {
+							if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
+								this.rescopeSheet(sheetId, 0);
 							}
 						});
-						void this.fetchCssAssetBlobs(otherPending).then((changed) => {
-							if (
-								changed &&
-								!this.disposed &&
-								this.rawSheets.has(cmd.sheetId)
-							) {
-								this.rescopeSheet(cmd.sheetId, 1);
-							}
-						});
-					} else {
-						void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
-							if (
-								changed &&
-								!this.disposed &&
-								this.rawSheets.has(cmd.sheetId)
-							) {
-								this.rescopeSheet(cmd.sheetId, 1);
+					}
+					if (otherPending.size > 0) {
+						void this.fetchCssAssetBlobs(otherPending, {
+							highPriority: true,
+							onAssetResolved: () => this.scheduleSheetRescope(sheetId),
+						}).then((changed) => {
+							if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
+								this.rescopeSheet(sheetId, 1);
 							}
 						});
 					}
@@ -3324,7 +3429,11 @@ export class ViewportHost {
 		rawValue: string,
 		pendingUrls?: Set<string>,
 	): void {
-		const safeValue = this.rewriteInlineStyleValue(rawValue, pendingUrls);
+		const safeValue = this.rewriteInlineStyleValue(
+			rawValue,
+			pendingUrls,
+			propName,
+		);
 		if (safeValue.indexOf('!') !== -1) {
 			const impMatch = IMPORTANT_SUFFIX_RE.exec(safeValue);
 			if (impMatch) {
@@ -3339,6 +3448,7 @@ export class ViewportHost {
 	private rewriteInlineStyleValue(
 		rawValue: string,
 		pendingUrls?: Set<string>,
+		propName?: string,
 	): string {
 		const resolver =
 			pendingUrls || this.loadAssetBlobUrl || !this.resolveUrl
@@ -3351,6 +3461,27 @@ export class ViewportHost {
 		if (this.scopeViewportUnits) {
 			value = scopeViewportUnitsInValue(value);
 		}
+		if (propName) {
+			const propLower = propName.toLowerCase();
+			if (this.sharedFonts.size > 0) {
+				if (propLower === 'font-family') {
+					value = rewriteFontFamilyValue(value, this.sharedFonts);
+				} else if (propLower === 'font') {
+					value = rewriteFontShorthandValue(value, this.sharedFonts);
+				} else if (propLower.startsWith('--') && propLower.includes('font')) {
+					value = rewriteFontFamilyValue(value, this.sharedFonts);
+				}
+			}
+			if (
+				this.sharedKeyframes.size > 0 &&
+				(propLower === 'animation' ||
+					propLower === 'animation-name' ||
+					propLower === '-webkit-animation' ||
+					propLower === '-webkit-animation-name')
+			) {
+				value = rewriteAnimationValue(value, this.sharedKeyframes);
+			}
+		}
 		return value;
 	}
 
@@ -3362,7 +3493,12 @@ export class ViewportHost {
 			pendingUrls || this.loadAssetBlobUrl || !this.resolveUrl
 				? this.makeCssUrlResolver(pendingUrls)
 				: this.resolveUrl;
-		if (!this.namespaceCustomProps && !this.scopeViewportUnits) {
+		if (
+			!this.namespaceCustomProps &&
+			!this.scopeViewportUnits &&
+			this.sharedFonts.size === 0 &&
+			this.sharedKeyframes.size === 0
+		) {
 			return rewriteCssUrls(rawStyle, this.baseUrl, resolver);
 		}
 		const decls = parseDeclarations(rawStyle);
@@ -3375,7 +3511,11 @@ export class ViewportHost {
 			const prop = this.namespaceCustomProps
 				? namespaceCustomPropertyName(d.property, this.cssPrefix)
 				: d.property;
-			const val = this.rewriteInlineStyleValue(d.value, pendingUrls);
+			const val = this.rewriteInlineStyleValue(
+				d.value,
+				pendingUrls,
+				d.property,
+			);
 			if (i > 0) out += ' ';
 			out += `${prop}: ${val}${d.important ? ' !important' : ''};`;
 		}
@@ -3838,6 +3978,258 @@ export class ViewportHost {
 		return false;
 	}
 
+	private isHostEventInsideViewport(rawEvent: any): boolean {
+		if (!rawEvent) return false;
+		if (typeof rawEvent.composedPath === 'function') {
+			try {
+				const path = rawEvent.composedPath();
+				if (Array.isArray(path)) {
+					for (let i = 0; i < path.length; i++) {
+						const item = path[i];
+						if (
+							item === this.shadowRoot ||
+							item === this.rootEl ||
+							item === (this.hostEl as unknown)
+						) {
+							return true;
+						}
+					}
+				}
+			} catch {
+				// Ignore composedPath errors in synthetic environments.
+			}
+		}
+		const target = rawEvent.target ?? null;
+		if (
+			target === this.shadowRoot ||
+			target === this.rootEl ||
+			target === (this.hostEl as unknown)
+		) {
+			return true;
+		}
+		if (target && this.findNodeId(target) >= 0) {
+			return true;
+		}
+		return false;
+	}
+
+	private isHostEditableElement(el: any): boolean {
+		if (!el || typeof el !== 'object') return false;
+		if (
+			el === this.rootEl ||
+			el === (this.hostEl as unknown) ||
+			this.findNodeId(el) >= 0
+		) {
+			return false;
+		}
+		if (el.isContentEditable === true) return true;
+		const tag = (
+			(typeof el.tagName === 'string' && el.tagName) ||
+			(typeof el.localName === 'string' && el.localName) ||
+			''
+		).toLowerCase();
+		return tag === 'input' || tag === 'textarea' || tag === 'select';
+	}
+
+	private isHostViewportVisible(): boolean {
+		const host = this.hostEl as unknown as {
+			isConnected?: boolean;
+			hidden?: boolean;
+			style?: { display?: string; visibility?: string };
+		};
+		if (host.isConnected === false) return false;
+		if (host.hidden === true) return false;
+		if (host.style?.display === 'none' || host.style?.visibility === 'hidden') {
+			return false;
+		}
+		return true;
+	}
+
+	private getActivePointerLockNodeId(): number | null {
+		const shadowDocOrRoot = this.shadowRoot as unknown as {
+			pointerLockElement?: HostDOMNodeLike | null;
+		};
+		const hostDocRef = this.hostDoc as unknown as {
+			pointerLockElement?: HostDOMNodeLike | null;
+		};
+		const lockEl =
+			shadowDocOrRoot.pointerLockElement ??
+			hostDocRef.pointerLockElement ??
+			null;
+		if (!lockEl) return null;
+		const mapped = this.nodeIds.get(lockEl);
+		if (mapped !== undefined) return mapped;
+		if (lockEl === (this.hostEl as unknown) || lockEl === this.rootEl) {
+			return this.lastRequestedPointerLockNodeId ?? 0;
+		}
+		return null;
+	}
+
+	private focusElementSafe(el: unknown): void {
+		const focusable = el as {
+			focus?: (opts?: { preventScroll?: boolean }) => void;
+		} | null;
+		if (!focusable || typeof focusable.focus !== 'function') return;
+		try {
+			focusable.focus({ preventScroll: true });
+		} catch {
+			try {
+				focusable.focus();
+			} catch {
+				// Ignore focus errors in synthetic environments.
+			}
+		}
+	}
+
+	private ensureShadowTargetFocusable(rawTarget: any, nodeId: number): void {
+		let cur: any = rawTarget;
+		let canvasEl: any = null;
+		while (cur && cur !== this.shadowRoot && cur !== this.rootEl) {
+			if (cur.nodeType === 1) {
+				const mappedId = this.nodeIds.get(cur);
+				const tag = (
+					(typeof cur.tagName === 'string' && cur.tagName) ||
+					(typeof cur.localName === 'string' && cur.localName) ||
+					(mappedId !== undefined
+						? (this.nodeTagNames.get(mappedId) ?? '')
+						: '')
+				).toLowerCase();
+				if (
+					tag === 'input' ||
+					tag === 'textarea' ||
+					tag === 'select' ||
+					tag === 'button' ||
+					(tag === 'a' &&
+						typeof cur.getAttribute === 'function' &&
+						cur.getAttribute('href') !== null) ||
+					cur.isContentEditable === true ||
+					(typeof cur.getAttribute === 'function' &&
+						cur.getAttribute('tabindex') !== null)
+				) {
+					return;
+				}
+				if (tag === 'canvas' && !canvasEl) {
+					canvasEl = cur;
+				}
+			}
+			cur = cur.parentNode ?? null;
+		}
+		if (canvasEl) {
+			if (
+				typeof canvasEl.getAttribute !== 'function' ||
+				canvasEl.getAttribute('tabindex') === null
+			) {
+				if (typeof canvasEl.setAttribute === 'function') {
+					canvasEl.setAttribute('tabindex', '0');
+				}
+				try {
+					canvasEl.tabIndex = 0;
+				} catch {
+					// Ignore read-only tabIndex in synthetic environments.
+				}
+			}
+			this.focusElementSafe(canvasEl);
+			if (nodeId >= 0) {
+				this.lastFocusedNodeId = nodeId;
+			}
+			return;
+		}
+		this.focusElementSafe(this.rootEl);
+	}
+
+	private buildForwardedKeyEvent(
+		type: string,
+		nodeId: number,
+		rawEvent: any,
+	): ForwardedViewportEvent {
+		const forwarded: ForwardedViewportEvent = {
+			type,
+			nodeId,
+			bubbles: Boolean(rawEvent?.bubbles ?? true),
+			cancelable: Boolean(rawEvent?.cancelable ?? true),
+			key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
+		};
+		if (typeof rawEvent?.code === 'string') forwarded.code = rawEvent.code;
+		if (Number.isFinite(rawEvent?.keyCode)) {
+			forwarded.keyCode = rawEvent.keyCode;
+		}
+		if (Number.isFinite(rawEvent?.charCode)) {
+			forwarded.charCode = rawEvent.charCode;
+		}
+		if (Number.isFinite(rawEvent?.which)) {
+			forwarded.which = rawEvent.which;
+		}
+		if (Number.isFinite(rawEvent?.location)) {
+			forwarded.location = rawEvent.location;
+		}
+		if (typeof rawEvent?.repeat === 'boolean') {
+			forwarded.repeat = rawEvent.repeat;
+		}
+		if (typeof rawEvent?.isComposing === 'boolean') {
+			forwarded.isComposing = rawEvent.isComposing;
+		}
+		if (typeof rawEvent?.ctrlKey === 'boolean') {
+			forwarded.ctrlKey = rawEvent.ctrlKey;
+		}
+		if (typeof rawEvent?.shiftKey === 'boolean') {
+			forwarded.shiftKey = rawEvent.shiftKey;
+		}
+		if (typeof rawEvent?.altKey === 'boolean') {
+			forwarded.altKey = rawEvent.altKey;
+		}
+		if (typeof rawEvent?.metaKey === 'boolean') {
+			forwarded.metaKey = rawEvent.metaKey;
+		}
+		return forwarded;
+	}
+
+	private handleHostDocumentKeyEvent(type: string, rawEvent: any): void {
+		if (this.disposed) return;
+		if (rawEvent && typeof rawEvent === 'object') {
+			if (this.forwardedKeyEvents.has(rawEvent)) return;
+		}
+		const lockedNodeId = this.getActivePointerLockNodeId();
+		const hasPointerLock = lockedNodeId !== null;
+		if (!hasPointerLock) {
+			if (!this.viewportActive || !this.isHostViewportVisible()) return;
+			const hostDocRef = this.hostDoc as unknown as {
+				activeElement?: any;
+			};
+			if (
+				this.isHostEditableElement(rawEvent?.target) ||
+				this.isHostEditableElement(hostDocRef.activeElement)
+			) {
+				this.viewportActive = false;
+				return;
+			}
+		}
+		let targetNodeId = 0;
+		if (lockedNodeId !== null) {
+			targetNodeId = lockedNodeId;
+		} else if (
+			this.lastFocusedNodeId !== null &&
+			this.nodes.has(this.lastFocusedNodeId)
+		) {
+			targetNodeId = this.lastFocusedNodeId;
+		} else if (
+			this.lastInteractedNodeId !== null &&
+			this.nodes.has(this.lastInteractedNodeId)
+		) {
+			targetNodeId = this.lastInteractedNodeId;
+		}
+		if (rawEvent && typeof rawEvent === 'object') {
+			this.forwardedKeyEvents.add(rawEvent);
+		}
+		if (this.pendingMoveEvents.size > 0) {
+			this.flushPendingMoveEvents();
+		}
+		const forwarded = this.buildForwardedKeyEvent(type, targetNodeId, rawEvent);
+		this.dispatchForwardedEvent(forwarded);
+		if (AUDIO_GESTURE_EVENTS.has(type)) {
+			this.notifyAudioUserGesture();
+		}
+	}
+
 	private handleShadowEvent(type: string, rawEvent: any): void {
 		if (this.disposed) return;
 		let rawTarget: any;
@@ -3860,7 +4252,26 @@ export class ViewportHost {
 			rawEvent.preventDefault();
 		}
 		const nodeId = this.findNodeId(rawTarget);
+		if (type === 'pointerdown' || type === 'mousedown') {
+			this.viewportActive = true;
+			if (nodeId >= 0) {
+				this.lastInteractedNodeId = nodeId;
+			}
+			this.ensureShadowTargetFocusable(rawTarget, nodeId);
+		} else if (type === 'focusin' || type === 'focus') {
+			this.viewportActive = true;
+			if (nodeId >= 0) {
+				this.lastFocusedNodeId = nodeId;
+			}
+		}
 		if (nodeId >= 0) {
+			if (
+				(type === 'keydown' || type === 'keyup' || type === 'keypress') &&
+				rawEvent &&
+				typeof rawEvent === 'object'
+			) {
+				this.forwardedKeyEvents.add(rawEvent);
+			}
 			const target =
 				rawTarget?.nodeType === 3
 					? (rawTarget.parentNode ?? rawTarget)
@@ -3907,6 +4318,12 @@ export class ViewportHost {
 				}
 				if (Number.isFinite(rawEvent?.which)) {
 					forwarded.which = rawEvent.which;
+				}
+				if (Number.isFinite(rawEvent?.location)) {
+					forwarded.location = rawEvent.location;
+				}
+				if (typeof rawEvent?.isComposing === 'boolean') {
+					forwarded.isComposing = rawEvent.isComposing;
 				}
 			}
 			if (typeof rawEvent?.repeat === 'boolean') {
@@ -4918,6 +5335,22 @@ export class ViewportHost {
 				const el = this.resolveMediaElement(nodeId);
 				if (!el) return;
 				this.lastRequestedPointerLockNodeId = nodeId;
+				this.viewportActive = true;
+				this.lastFocusedNodeId = nodeId;
+				if (
+					typeof el.getAttribute !== 'function' ||
+					el.getAttribute('tabindex') === null
+				) {
+					if (typeof el.setAttribute === 'function') {
+						el.setAttribute('tabindex', '0');
+					}
+					try {
+						(el as unknown as { tabIndex?: number }).tabIndex = 0;
+					} catch {
+						// Ignore read-only tabIndex in synthetic environments.
+					}
+				}
+				this.focusElementSafe(el);
 				const req = (el as unknown as { requestPointerLock?: () => unknown })
 					.requestPointerLock;
 				if (typeof req === 'function') {
@@ -5909,6 +6342,14 @@ export class ViewportHost {
 		this.sheetBaseUrls.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
+		this.pendingSheetRescopes.clear();
+		if (this.pendingRescopeFrameId !== null) {
+			this.cancelFrame(this.pendingRescopeFrameId);
+			this.pendingRescopeFrameId = null;
+		}
+		this.viewportActive = false;
+		this.lastInteractedNodeId = null;
+		this.lastFocusedNodeId = null;
 		this.removeHostFontStyleEl();
 		this.removeHostPropertyStyleEl();
 		this.sharedKeyframes.clear();

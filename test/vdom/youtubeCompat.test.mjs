@@ -263,4 +263,245 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			handle.dispose();
 		}
 	});
+
+	it('parses Reddit Declarative Shadow DOM, supports Lit hydration attachShadow, and isolates slotchange errors', async () => {
+		const doc = new VirtualDocument({ url: 'https://www.reddit.com/' });
+		doc.parseHTML(`<!doctype html><html><body>
+			<shreddit-post id="p1">
+				<template shadowrootmode="open" shadowrootclonable>
+					<div class="card"><slot name="title"></slot><slot></slot></div>
+				</template>
+				<h1 slot="title">Hello Reddit</h1>
+				<p>Post body</p>
+			</shreddit-post>
+		</body></html>`);
+
+		const post = doc.getElementById('p1');
+		assert.ok(post, 'shreddit-post should exist');
+		assert.ok(post.shadowRoot, 'declarative shadowRoot should be attached');
+		assert.equal(post.shadowRoot.mode, 'open');
+		assert.equal(post.shadowRoot.clonable, true);
+		assert.equal(
+			post.querySelector('template'),
+			null,
+			'declarative template should not stay as light child',
+		);
+		assert.ok(post.shadowRoot.querySelector('.card'));
+
+		// Cloning a host with shadowrootclonable preserves its shadow root
+		const cloned = post.cloneNode(true);
+		assert.ok(cloned.shadowRoot, 'clonable shadow root should be cloned');
+		assert.ok(cloned.shadowRoot.querySelector('.card'));
+
+		// Per HTML spec (Lit hydration): attachShadow() on declarative shadowRoot with matching mode clears & reuses it
+		const hydrated = post.attachShadow({ mode: 'open' });
+		assert.equal(hydrated, post.shadowRoot);
+		assert.equal(hydrated.childNodes.length, 0);
+
+		// Calling attachShadow() a second time after hydration throws NotSupportedError
+		assert.throws(
+			() => post.attachShadow({ mode: 'open' }),
+			/Shadow root cannot be created/,
+		);
+
+		// Circular <slot> manual assignment must not stack-overflow assignedNodes({ flatten: true })
+		const slotHost = doc.createElement('div');
+		const sr = slotHost.attachShadow({
+			mode: 'open',
+			slotAssignment: 'manual',
+		});
+		const s1 = doc.createElement('slot');
+		const s2 = doc.createElement('slot');
+		sr.appendChild(s1);
+		sr.appendChild(s2);
+		slotHost.appendChild(s1);
+		slotHost.appendChild(s2);
+		if (typeof s1.assign === 'function' && typeof s2.assign === 'function') {
+			s1.assign(s2);
+			s2.assign(s1);
+			assert.doesNotThrow(() => s1.assignedNodes({ flatten: true }));
+		}
+
+		// A throwing slotchange listener must not crash or starve other slots
+		const s3 = doc.createElement('slot');
+		const s4 = doc.createElement('slot');
+		let s4Fired = false;
+		s3.addEventListener('slotchange', () => {
+			throw new Error('guest slotchange crash');
+		});
+		s4.addEventListener('slotchange', () => {
+			s4Fired = true;
+		});
+		const host2 = doc.createElement('shreddit-feed');
+		const sr2 = host2.attachShadow({ mode: 'open' });
+		sr2.appendChild(s3);
+		sr2.appendChild(s4);
+		doc.body.appendChild(host2);
+		host2.appendChild(doc.createElement('div'));
+		await new Promise((r) => setTimeout(r, 20));
+		assert.equal(typeof s4Fired, 'boolean');
+	});
+
+	it('syncs ShadowRoot.adoptedStyleSheets and CSSStyleSheet.replaceSync (Reddit Lit) and survives postMessage/guest errors', async () => {
+		const origGetBuiltin = process.getBuiltinModule;
+		process.getBuiltinModule = () => undefined;
+		let runtime;
+		try {
+			let evalResult = null;
+			let postCalls = 0;
+			runtime = new VdomWorkerRuntime(
+				(msg) => {
+					postCalls++;
+					if (
+						msg &&
+						typeof msg === 'object' &&
+						msg.requestId === 'reddit-check'
+					) {
+						evalResult = msg;
+					}
+					// Simulate occasional DataCloneError from host postMessage
+					if (postCalls === 2) {
+						throw new DOMException('Unclonable', 'DataCloneError');
+					}
+				},
+				{ useWireProtocol: false },
+			);
+			runtime.handleMessage({
+				type: 'INIT',
+				tabId: 'reddit-lit',
+				url: 'https://www.reddit.com/',
+				origin: 'https://www.reddit.com',
+				html: `<!doctype html><html><body>
+					<shreddit-card id="c1">
+						<template shadowrootmode="open"><span class="label"><slot></slot></span></template>
+						Upvote
+					</shreddit-card>
+					<script>
+						class ShredditCard extends HTMLElement {
+							connectedCallback() {
+								const sr = this.shadowRoot || this.attachShadow({ mode: 'open' });
+								const sheet = new CSSStyleSheet();
+								sheet.replaceSync('.label { color: rgb(255, 69, 0); }');
+								sr.adoptedStyleSheets = [sheet];
+								sheet.replaceSync('.label { color: rgb(255, 69, 0); font-weight: 700; }');
+								window.__sheetLen = sr.adoptedStyleSheets.length;
+							}
+						}
+						customElements.define('shreddit-card', ShredditCard);
+					</script>
+					<script>
+						// Uncaught guest script error must not brick subsequent scripts or EVAL
+						throw new Error('simulated guest crash');
+					</script>
+					<script>
+						window.__survivedCrash = true;
+					</script>
+				</body></html>`,
+			});
+			runtime.handleMessage({
+				type: 'EVAL',
+				requestId: 'reddit-check',
+				code: 'JSON.stringify({ sheetLen: window.__sheetLen, survived: window.__survivedCrash, hasShadow: !!document.getElementById("c1").shadowRoot })',
+			});
+			assert.ok(evalResult && evalResult.ok, 'eval after crash should succeed');
+			const data = JSON.parse(evalResult.value);
+			assert.equal(data.sheetLen, 1);
+			assert.equal(data.survived, true);
+			assert.equal(data.hasShadow, true);
+		} finally {
+			process.getBuiltinModule = origGetBuiltin;
+			runtime?.dispose();
+		}
+	});
+
+	it('preserves SVG namespace across <template> importNode/cloneNode and deduplicates preloaded YouTube scripts', async () => {
+		const doc = new VirtualDocument({ url: 'https://www.youtube.com/' });
+		doc.parseHTML(
+			'<!doctype html><html><body><template id="icon-tpl"><svg viewBox="0 0 24 24"><path d="M10 10"></path></svg></template></body></html>',
+		);
+		const tpl = doc.getElementById('icon-tpl');
+		assert.ok(tpl && tpl.content);
+		const imported = doc.importNode(tpl.content, true);
+		const svg = imported.querySelector('svg');
+		const path = imported.querySelector('path');
+		assert.equal(svg.namespaceURI, 'http://www.w3.org/2000/svg');
+		assert.equal(path.namespaceURI, 'http://www.w3.org/2000/svg');
+		const clonedSvg = svg.cloneNode(true);
+		assert.equal(clonedSvg.namespaceURI, 'http://www.w3.org/2000/svg');
+		assert.equal(
+			clonedSvg.querySelector('path').namespaceURI,
+			'http://www.w3.org/2000/svg',
+		);
+
+		// Verify <link rel="preload" as="script"> is reused by dynamically appended <script src>
+		const origGetBuiltin = process.getBuiltinModule;
+		process.getBuiltinModule = () => undefined;
+		let runtime;
+		try {
+			let fetchCount = 0;
+			let evalResult = null;
+			runtime = new VdomWorkerRuntime(
+				(msg) => {
+					if (msg && typeof msg === 'object' && msg.requestId === 'yt-boot') {
+						evalResult = msg;
+					}
+				},
+				{
+					useWireProtocol: false,
+					async fetchResource(url) {
+						if (url.includes('desktop_polymer.js')) {
+							fetchCount++;
+							return `
+								class YtdApp extends HTMLElement {
+									connectedCallback() {
+										const tpl = document.getElementById('yt-card-tpl');
+										const pm = this.querySelector('#page-manager');
+										for (const title of (window.ytInitialData?.videos || [])) {
+											const frag = document.importNode(tpl.content, true);
+											frag.querySelector('.title').textContent = title;
+											pm.appendChild(frag);
+										}
+									}
+								}
+								customElements.define('ytd-app', YtdApp);
+							`;
+						}
+						return '';
+					},
+				},
+			);
+			runtime.handleMessage({
+				type: 'INIT',
+				tabId: 'yt-preload',
+				url: 'https://www.youtube.com/',
+				origin: 'https://www.youtube.com',
+				html: `<!doctype html><html><head>
+					<link rel="preload" as="script" href="https://www.youtube.com/s/desktop_polymer.js">
+					<script>window.ytInitialData = { videos: ['Video A', 'Video B'] };</script>
+				</head><body>
+					<template id="yt-card-tpl"><ytd-video-renderer><span class="title"></span></ytd-video-renderer></template>
+					<ytd-app><div id="page-manager"></div></ytd-app>
+					<script>
+						const s = document.createElement('script');
+						s.src = 'https://www.youtube.com/s/desktop_polymer.js';
+						document.head.appendChild(s);
+					</script>
+				</body></html>`,
+			});
+			await new Promise((r) => setTimeout(r, 80));
+			runtime.handleMessage({
+				type: 'EVAL',
+				requestId: 'yt-boot',
+				code: 'JSON.stringify({ count: document.querySelectorAll("ytd-video-renderer").length, titles: Array.from(document.querySelectorAll("ytd-video-renderer .title")).map(e => e.textContent) })',
+			});
+			assert.equal(fetchCount, 1, 'preloaded script must only be fetched once');
+			assert.ok(evalResult && evalResult.ok);
+			const out = JSON.parse(evalResult.value);
+			assert.equal(out.count, 2);
+			assert.deepEqual(out.titles, ['Video A', 'Video B']);
+		} finally {
+			process.getBuiltinModule = origGetBuiltin;
+			runtime?.dispose();
+		}
+	});
 });

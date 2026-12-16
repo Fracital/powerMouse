@@ -2834,6 +2834,44 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 		this.content.appendChild(frag);
 	}
 
+	get shadowRootMode(): string {
+		const raw = (this.getAttribute('shadowrootmode') ?? '')
+			.trim()
+			.toLowerCase();
+		return raw === 'open' || raw === 'closed' ? raw : '';
+	}
+
+	set shadowRootMode(value: string) {
+		this.setAttribute('shadowrootmode', String(value ?? ''));
+	}
+
+	get shadowRootDelegatesFocus(): boolean {
+		return this.hasAttribute('shadowrootdelegatesfocus');
+	}
+
+	set shadowRootDelegatesFocus(value: boolean) {
+		if (value) this.setAttribute('shadowrootdelegatesfocus', '');
+		else this.removeAttribute('shadowrootdelegatesfocus');
+	}
+
+	get shadowRootClonable(): boolean {
+		return this.hasAttribute('shadowrootclonable');
+	}
+
+	set shadowRootClonable(value: boolean) {
+		if (value) this.setAttribute('shadowrootclonable', '');
+		else this.removeAttribute('shadowrootclonable');
+	}
+
+	get shadowRootSerializable(): boolean {
+		return this.hasAttribute('shadowrootserializable');
+	}
+
+	set shadowRootSerializable(value: boolean) {
+		if (value) this.setAttribute('shadowrootserializable', '');
+		else this.removeAttribute('shadowrootserializable');
+	}
+
 	override cloneNode(deep = false): VirtualElement {
 		const clone = createHtmlElementForTag(
 			this.ownerDocument!,
@@ -4287,8 +4325,16 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 	}
 
 	assignedNodes(options?: VirtualAssignedNodesOptions): VirtualNode[] {
+		return this.assignedNodesInternal(Boolean(options?.flatten), new Set());
+	}
+
+	private assignedNodesInternal(
+		flatten: boolean,
+		visited: Set<VirtualNode>,
+	): VirtualNode[] {
+		if (visited.has(this)) return [];
+		visited.add(this);
 		const direct = this.findMatchingSlottables();
-		const flatten = Boolean(options?.flatten);
 		if (!flatten) return direct;
 
 		const source = direct.length > 0 ? direct : this.childNodes;
@@ -4298,9 +4344,13 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 				node instanceof VirtualHTMLSlotElement ||
 				(node instanceof VirtualElement && node.localName === 'slot')
 			) {
-				const sub = (node as VirtualHTMLSlotElement).assignedNodes?.({
-					flatten: true,
-				});
+				if (visited.has(node)) continue;
+				const sub =
+					node instanceof VirtualHTMLSlotElement
+						? node.assignedNodesInternal(true, visited)
+						: (node as VirtualHTMLSlotElement).assignedNodes?.({
+								flatten: true,
+							});
 				if (sub) {
 					out.push(...sub);
 				} else {

@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 
 const {
 	MUTATION_OP,
+	ShadowFrame,
 	VdomWorkerRuntime,
 	ViewportHost,
 	WIRE_OP,
@@ -451,5 +452,470 @@ describe('VdomWorkerRuntime matchMedia, adoptedStyleSheets sync, and link.relLis
 		assert.equal(parsed.bogus, false);
 
 		rt.dispose();
+	});
+});
+
+describe('Krunk WASD PointerLock keyboard forwarding, @font-face hoisting, and progressive parallel CSS/icon loading', () => {
+	function createInteractiveMockHost() {
+		const docListeners = new Map();
+		const shadowListeners = new Map();
+		const focusedEls = [];
+
+		const createEl = (tag) => {
+			const attrs = new Map();
+			const styleMap = new Map();
+			const el = {
+				nodeType: 1,
+				tagName: tag.toUpperCase(),
+				localName: tag.toLowerCase(),
+				className: '',
+				textContent: '',
+				parentNode: null,
+				children: [],
+				tabIndex: -1,
+				focus() {
+					focusedEls.push(el);
+				},
+				style: {
+					setProperty(name, value) {
+						styleMap.set(name, String(value));
+					},
+					removeProperty(name) {
+						styleMap.delete(name);
+					},
+					getPropertyValue(name) {
+						return styleMap.get(name) ?? '';
+					},
+				},
+				setAttribute(name, value) {
+					attrs.set(name, String(value));
+				},
+				removeAttribute(name) {
+					attrs.delete(name);
+				},
+				getAttribute(name) {
+					return attrs.get(name) ?? null;
+				},
+				hasAttribute(name) {
+					return attrs.has(name);
+				},
+				appendChild(child) {
+					if (child.parentNode && child.parentNode.removeChild) {
+						child.parentNode.removeChild(child);
+					}
+					child.parentNode = el;
+					el.children.push(child);
+					return child;
+				},
+				insertBefore(child, ref) {
+					if (child.parentNode && child.parentNode.removeChild) {
+						child.parentNode.removeChild(child);
+					}
+					child.parentNode = el;
+					const idx = ref ? el.children.indexOf(ref) : -1;
+					if (idx >= 0) el.children.splice(idx, 0, child);
+					else el.children.push(child);
+					return child;
+				},
+				removeChild(child) {
+					const idx = el.children.indexOf(child);
+					if (idx >= 0) el.children.splice(idx, 1);
+					child.parentNode = null;
+					return child;
+				},
+			};
+			return el;
+		};
+
+		const head = createEl('head');
+		const body = createEl('body');
+		const hostDoc = {
+			head,
+			body,
+			activeElement: body,
+			pointerLockElement: null,
+			createElement: createEl,
+			createTextNode(data) {
+				return { nodeType: 3, textContent: String(data), parentNode: null };
+			},
+			addEventListener(type, fn) {
+				if (!docListeners.has(type)) docListeners.set(type, new Set());
+				docListeners.get(type).add(fn);
+			},
+			removeEventListener(type, fn) {
+				docListeners.get(type)?.delete(fn);
+			},
+			dispatchDocEvent(type, ev) {
+				for (const fn of docListeners.get(type) ?? []) {
+					fn(ev);
+				}
+			},
+		};
+		const shadowRoot = {
+			mode: 'closed',
+			firstChild: null,
+			children: [],
+			pointerLockElement: null,
+			appendChild(child) {
+				child.parentNode = shadowRoot;
+				shadowRoot.children.push(child);
+				shadowRoot.firstChild = shadowRoot.children[0] ?? null;
+				return child;
+			},
+			removeChild(child) {
+				const idx = shadowRoot.children.indexOf(child);
+				if (idx >= 0) shadowRoot.children.splice(idx, 1);
+				child.parentNode = null;
+				shadowRoot.firstChild = shadowRoot.children[0] ?? null;
+				return child;
+			},
+			addEventListener(type, fn) {
+				if (!shadowListeners.has(type)) shadowListeners.set(type, new Set());
+				shadowListeners.get(type).add(fn);
+			},
+			removeEventListener(type, fn) {
+				shadowListeners.get(type)?.delete(fn);
+			},
+			dispatchShadowEvent(type, ev) {
+				for (const fn of shadowListeners.get(type) ?? []) {
+					fn(ev);
+				}
+			},
+		};
+		const hostEl = {
+			isConnected: true,
+			hidden: false,
+			style: {},
+			ownerDocument: hostDoc,
+			attachShadow() {
+				return shadowRoot;
+			},
+		};
+		return {
+			hostDoc,
+			head,
+			body,
+			hostEl,
+			shadowRoot,
+			docListeners,
+			shadowListeners,
+			focusedEls,
+		};
+	}
+
+	test('forwards PointerLock and active-canvas WASD keydown/keyup from hostDoc with code/key/keyCode/location to canvas, document, and window', () => {
+		const env = createInteractiveMockHost();
+		const forwarded = [];
+		const vp = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-krunk-wasd',
+			hostDocument: env.hostDoc,
+			baseUrl: 'https://krunk.io/',
+			onEvent: (ev) => forwarded.push(ev),
+		});
+
+		vp.enqueue([
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'canvas' },
+			{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+		]);
+		vp.flush();
+
+		const rootEl = env.shadowRoot.children.find((el) => el.tagName === 'DIV');
+		const canvasEl = rootEl?.children[0];
+		assert.equal(canvasEl?.tagName, 'CANVAS');
+
+		// Clicking canvas makes it focusable (tabIndex = 0) and activates viewport.
+		env.shadowRoot.dispatchShadowEvent('pointerdown', {
+			target: canvasEl,
+			bubbles: true,
+			cancelable: true,
+		});
+		assert.equal(canvasEl.getAttribute('tabindex'), '0');
+		assert.ok(env.focusedEls.includes(canvasEl));
+
+		// Simulate PointerLock on canvas; keyboard events in Chromium/Firefox fire on host document.
+		env.shadowRoot.pointerLockElement = canvasEl;
+		env.hostDoc.dispatchDocEvent('keydown', {
+			target: env.body,
+			key: 'w',
+			code: 'KeyW',
+			keyCode: 87,
+			which: 87,
+			location: 0,
+			repeat: false,
+			ctrlKey: false,
+			shiftKey: false,
+			altKey: false,
+			metaKey: false,
+			bubbles: true,
+			cancelable: true,
+		});
+		env.hostDoc.dispatchDocEvent('keyup', {
+			target: env.body,
+			key: 'w',
+			code: 'KeyW',
+			keyCode: 87,
+			which: 87,
+			location: 0,
+			bubbles: true,
+			cancelable: true,
+		});
+
+		const keyEvents = forwarded.filter(
+			(e) => e.type === 'keydown' || e.type === 'keyup',
+		);
+		assert.equal(keyEvents.length, 2);
+		assert.equal(keyEvents[0].nodeId, 1);
+		assert.equal(keyEvents[0].key, 'w');
+		assert.equal(keyEvents[0].code, 'KeyW');
+		assert.equal(keyEvents[0].keyCode, 87);
+		assert.equal(keyEvents[0].which, 87);
+		assert.equal(keyEvents[0].location, 0);
+		assert.equal(keyEvents[1].type, 'keyup');
+		assert.equal(keyEvents[1].code, 'KeyW');
+
+		// Clicking a host <input> outside PointerLock must NOT forward host typing into viewport.
+		env.shadowRoot.pointerLockElement = null;
+		const hostInput = env.hostDoc.createElement('input');
+		env.hostDoc.activeElement = hostInput;
+		env.hostDoc.dispatchDocEvent('pointerdown', { target: hostInput });
+		env.hostDoc.dispatchDocEvent('keydown', {
+			target: hostInput,
+			key: 'a',
+			code: 'KeyA',
+			keyCode: 65,
+		});
+		assert.equal(
+			forwarded.filter((e) => e.type === 'keydown' && e.code === 'KeyA').length,
+			0,
+		);
+
+		// Verify VdomWorkerRuntime dispatches forwarded WASD to canvas, document, and window.
+		const evalResults = [];
+		let canvasNodeId = 0;
+		const rt = new VdomWorkerRuntime((msg) => {
+			const frame =
+				msg instanceof ArrayBuffer || ArrayBuffer.isView(msg)
+					? decodeWireFrame(msg)
+					: msg;
+			if (frame && frame.opcode === WIRE_OP.MUTATIONS) {
+				const cmds = decodeMutationBatch(frame.payload);
+				for (const cmd of cmds) {
+					if (cmd.op === MUTATION_OP.CREATE_EL && cmd.tagName === 'canvas') {
+						canvasNodeId = cmd.nodeId;
+					}
+				}
+			} else if (frame && frame.opcode === WIRE_OP.EVAL_RESULT) {
+				evalResults.push(frame.payload?.value);
+			} else if (frame && frame.type === 'EVAL_RESULT') {
+				evalResults.push(frame.value ?? frame.result);
+			}
+		});
+		rt.handleMessage({
+			type: 'INIT',
+			tabId: 'tab-krunk-keys',
+			url: 'https://krunk.io/',
+			origin: 'https://krunk.io',
+		});
+		rt.handleMessage({
+			type: 'LOAD_HTML',
+			url: 'https://krunk.io/',
+			html: '<!doctype html><html><body><canvas id="game"></canvas></body></html>',
+		});
+		assert.ok(canvasNodeId > 0, 'expected canvas nodeId from mutation batch');
+		rt.handleMessage({
+			type: 'EVAL',
+			requestId: 1,
+			code: `
+				window.__hits = [];
+				const c = document.getElementById('game');
+				c.addEventListener('keydown', (e) => window.__hits.push('canvas:' + e.code + ':' + e.keyCode));
+				document.addEventListener('keydown', (e) => window.__hits.push('doc:' + e.code + ':' + e.keyCode));
+				window.addEventListener('keydown', (e) => window.__hits.push('win:' + e.code + ':' + e.keyCode));
+			`,
+		});
+		rt.handleMessage({
+			type: 'EVENT',
+			event: {
+				...keyEvents[0],
+				nodeId: canvasNodeId,
+			},
+		});
+		rt.handleMessage({
+			type: 'EVAL',
+			requestId: 2,
+			code: `JSON.stringify(window.__hits);`,
+		});
+		const hits = JSON.parse(evalResults[1]);
+		assert.deepEqual(hits, ['canvas:KeyW:87', 'doc:KeyW:87', 'win:KeyW:87']);
+
+		rt.dispose();
+		vp.dispose();
+		// Disposing ViewportHost removes all document-level key listeners cleanly.
+		assert.equal(env.docListeners.get('keydown')?.size ?? 0, 0);
+	});
+
+	test('hoists @font-face to hostDoc.head with blob: URLs, rescopes earlier sheets referencing late @font-face, and cleans up on dispose', async () => {
+		const env = createInteractiveMockHost();
+		const requestedUrls = [];
+		const vp = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-krunk-fonts',
+			hostDocument: env.hostDoc,
+			baseUrl: 'https://krunk.io/',
+			loadAssetBlobUrl: async (absUrl, highPriority) => {
+				requestedUrls.push({ absUrl, highPriority: Boolean(highPriority) });
+				return `blob:https://host.test/${encodeURIComponent(absUrl)}`;
+			},
+		});
+
+		// Sheet 1 references 'GameFont' BEFORE Sheet 2 defines @font-face!
+		vp.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 1,
+				cssText: '.hud { font-family: "GameFont", sans-serif; }',
+			},
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 2,
+				cssText:
+					'@font-face { font-family: "GameFont"; src: url("/fonts/font2.ttf") format("truetype"); }',
+			},
+		]);
+		vp.flush();
+		await new Promise((r) => setTimeout(r, 20));
+		vp.flush();
+
+		assert.equal(requestedUrls.length, 1);
+		assert.equal(requestedUrls[0].absUrl, 'https://krunk.io/fonts/font2.ttf');
+		assert.equal(requestedUrls[0].highPriority, true);
+
+		// Hoisted <style data-stomp-fonts> must be in hostDoc.head with rewritten blob: URL.
+		const fontStyleEl = env.head.children.find(
+			(el) => el.getAttribute('data-stomp-fonts') === 'vp-krunk-fonts',
+		);
+		assert.ok(
+			fontStyleEl,
+			'expected hoisted @font-face <style> in hostDoc.head',
+		);
+		assert.ok(fontStyleEl.textContent.includes('@font-face'));
+		assert.ok(fontStyleEl.textContent.includes('blob:https://host.test/'));
+		assert.ok(
+			fontStyleEl.textContent.includes('stomp-vp-krunk-fonts-GameFont'),
+		);
+
+		// Sheet 1 must have been rescoped to reference the namespaced font family!
+		const shadowStyle1 = env.shadowRoot.children.find(
+			(el) => el.tagName === 'STYLE' && el.textContent.includes('.hud'),
+		);
+		assert.ok(
+			shadowStyle1?.textContent.includes('stomp-vp-krunk-fonts-GameFont'),
+			'expected earlier stylesheet to be rescoped after late @font-face discovery',
+		);
+
+		vp.dispose();
+		assert.equal(
+			env.head.children.some(
+				(el) => el.getAttribute('data-stomp-fonts') === 'vp-krunk-fonts',
+			),
+			false,
+			'expected hoisted @font-face <style> to be removed on dispose',
+		);
+	});
+
+	test('paints resolved CSS icons progressively in parallel without waiting for slow/stalled URLs in the same stylesheet', async () => {
+		const env = createInteractiveMockHost();
+		let resolveSlow;
+		const slowPromise = new Promise((r) => {
+			resolveSlow = r;
+		});
+		const startedUrls = [];
+		const vp = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-krunk-icons',
+			hostDocument: env.hostDoc,
+			baseUrl: 'https://krunk.io/',
+			loadAssetBlobUrl: (absUrl) => {
+				startedUrls.push(absUrl);
+				if (absUrl.includes('fast-icon.svg')) {
+					return Promise.resolve('blob:https://host.test/fast-icon');
+				}
+				return slowPromise;
+			},
+		});
+
+		vp.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 1,
+				cssText:
+					'.fast { background-image: url("/img/fast-icon.svg"); } .slow { background-image: url("/img/slow-icon.png"); }',
+			},
+		]);
+		vp.flush();
+
+		// Both fetches must start immediately in parallel.
+		assert.equal(startedUrls.length, 2);
+
+		// Wait a tick for fast-icon.svg to resolve while slow-icon.png is STILL pending.
+		await new Promise((r) => setTimeout(r, 20));
+		vp.flush();
+
+		const sheetEl = env.shadowRoot.children.find(
+			(el) => el.tagName === 'STYLE' && el.textContent.includes('.fast'),
+		);
+		assert.ok(
+			sheetEl?.textContent.includes('blob:https://host.test/fast-icon'),
+			'expected fast icon to paint progressively before slow icon completes',
+		);
+
+		// Now resolve the slow icon and confirm it also paints.
+		resolveSlow('blob:https://host.test/slow-icon');
+		await new Promise((r) => setTimeout(r, 20));
+		vp.flush();
+		assert.ok(
+			sheetEl?.textContent.includes('blob:https://host.test/slow-icon'),
+		);
+
+		vp.dispose();
+	});
+
+	test('ShadowFrame infers proper font/icon MIME types on Blobs when upstream sends octet-stream', async () => {
+		const env = createInteractiveMockHost();
+		const createdBlobs = [];
+		const origCreateObjectURL = URL.createObjectURL;
+		const origRevokeObjectURL = URL.revokeObjectURL;
+		URL.createObjectURL = (blob) => {
+			createdBlobs.push(blob);
+			return `blob:https://host.test/mime-${createdBlobs.length}`;
+		};
+		URL.revokeObjectURL = () => {};
+		try {
+			const frame = new ShadowFrame(env.hostEl, {
+				hostDocument: env.hostDoc,
+				url: 'https://krunk.io/',
+				fetchBinaryResource: async (url) => ({
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: { 'content-type': 'application/octet-stream' },
+					body: new Uint8Array([0x77, 0x4f, 0x46, 0x32]),
+				}),
+			});
+			frame.viewport.enqueue([
+				{
+					op: MUTATION_OP.SET_SHEET,
+					sheetId: 1,
+					cssText:
+						'@font-face { font-family: "KrunkFont"; src: url("https://krunk.io/fonts/f.woff2") format("woff2"); } .ico { background-image: url("https://krunk.io/img/icon.svg"); }',
+				},
+			]);
+			frame.viewport.flush();
+			await new Promise((r) => setTimeout(r, 30));
+			const types = createdBlobs.map((b) => b.type).sort();
+			assert.deepEqual(types, ['font/woff2', 'image/svg+xml']);
+			frame.dispose();
+		} finally {
+			URL.createObjectURL = origCreateObjectURL;
+			URL.revokeObjectURL = origRevokeObjectURL;
+		}
 	});
 });

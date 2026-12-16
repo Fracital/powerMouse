@@ -783,4 +783,339 @@ describe('Worker-mode speed, white-screen recovery, CWS install, pointer lock, r
 			URL.revokeObjectURL = origRevokeObj;
 		}
 	});
+
+	test('fast navigation cancellation: AbortSignal aborts previous fetchHtml, virgin worker is reused, and stop() clears loading state', async () => {
+		const doc = createMockHostDocument();
+		const host = doc.createElement('div');
+		const pool = new vdomMod.WorkerPool({ maxActiveWorkers: 4 });
+		const signals = new Map();
+		let abortedFirst = false;
+
+		const frame = vdomMod.createShadowFrame(host, {
+			inProcess: true,
+			pool,
+			hostDocument: doc,
+			url: 'about:blank',
+			fetchHtml: (url, init) => {
+				if (init?.signal) {
+					signals.set(url, init.signal);
+				}
+				if (url.includes('/slow-a')) {
+					return new Promise((resolve, reject) => {
+						init?.signal?.addEventListener(
+							'abort',
+							() => {
+								abortedFirst = true;
+								const err = new Error('Aborted');
+								err.name = 'AbortError';
+								reject(err);
+							},
+							{ once: true },
+						);
+						setTimeout(() => {
+							resolve(
+								'<!doctype html><html><head><title>Slow A</title></head><body>Slow A</body></html>',
+							);
+						}, 5000);
+					});
+				}
+				if (url.includes('/fast-b')) {
+					return Promise.resolve(
+						'<!doctype html><html><head><title>Fast B</title></head><body><main>Fast B</main></body></html>',
+					);
+				}
+				return new Promise((_resolve, reject) => {
+					init?.signal?.addEventListener(
+						'abort',
+						() => {
+							const err = new Error('Stopped');
+							err.name = 'AbortError';
+							reject(err);
+						},
+						{ once: true },
+					);
+				});
+			},
+		});
+
+		try {
+			const spawnsBefore = pool.getStats().spawnedWorkerCount;
+			const firstNav = frame.navigate('https://site-a.example.test/slow-a');
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(
+				pool.getStats().spawnedWorkerCount,
+				spawnsBefore,
+				'Virgin about:blank worker should be retagged in place on first navigation',
+			);
+
+			await frame.navigate('https://site-b.example.test/fast-b');
+			await firstNav;
+			assert.equal(
+				abortedFirst,
+				true,
+				'Previous navigation fetchHtml AbortSignal must fire immediately on new navigate()',
+			);
+			assert.equal(
+				signals.get('https://site-a.example.test/slow-a')?.aborted,
+				true,
+			);
+			assert.equal(frame.url, 'https://site-b.example.test/fast-b');
+			await new Promise((r) => setTimeout(r, 40));
+			const bodyText = await frame.eval('document.body.textContent.trim()');
+			assert.equal(bodyText, 'Fast B');
+
+			// stop() must abort an in-flight navigation and clear loading state.
+			const hangNav = frame.navigate('https://site-c.example.test/hang');
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(frame.loading, true);
+			frame.stop();
+			await hangNav;
+			assert.equal(frame.loading, false);
+			assert.equal(
+				signals.get('https://site-c.example.test/hang')?.aborted,
+				true,
+			);
+		} finally {
+			frame.dispose();
+			pool.dispose();
+		}
+	});
+
+	test('dead worker crash recovery: worker error evicts dead slot, rejects eval, and clears loading', async () => {
+		const doc = createMockHostDocument();
+		const host = doc.createElement('div');
+		const spawnedWorkers = [];
+		const pool = new vdomMod.WorkerPool({
+			maxActiveWorkers: 4,
+			workerFactory: () => {
+				const listeners = new Map();
+				const fakeWorker = {
+					terminated: false,
+					postMessage() {},
+					terminate() {
+						this.terminated = true;
+					},
+					addEventListener(type, fn) {
+						let set = listeners.get(type);
+						if (!set) {
+							set = new Set();
+							listeners.set(type, set);
+						}
+						set.add(fn);
+					},
+					removeEventListener(type, fn) {
+						listeners.get(type)?.delete(fn);
+					},
+					emit(type, ev) {
+						for (const fn of Array.from(listeners.get(type) ?? [])) {
+							fn(ev);
+						}
+					},
+				};
+				spawnedWorkers.push(fakeWorker);
+				return fakeWorker;
+			},
+		});
+
+		const errors = [];
+		const origWorker = globalThis.Worker;
+		globalThis.Worker = function FakeWorker() {};
+		let frame;
+		try {
+			frame = vdomMod.createShadowFrame(host, {
+				pool,
+				workerUrl: 'https://crash.example.test/vdomWorker.js',
+				hostDocument: doc,
+				url: 'https://crash.example.test/',
+				onError: (err) => errors.push(err),
+			});
+			assert.equal(spawnedWorkers.length, 1);
+			const evalPromise = frame.eval('1 + 1', 2000);
+			spawnedWorkers[0].emit('error', { message: 'Script load failed' });
+
+			await assert.rejects(evalPromise, /Script load failed/);
+			assert.equal(frame.loading, false);
+			assert.equal(spawnedWorkers[0].terminated, true);
+			assert.equal(pool.getStats().terminatedWorkerCount, 1);
+			assert.ok(errors.length >= 1);
+		} finally {
+			frame?.dispose();
+			pool.dispose();
+			if (origWorker === undefined) {
+				delete globalThis.Worker;
+			} else {
+				globalThis.Worker = origWorker;
+			}
+		}
+	});
+
+	test('Chrome Web Store "Add to Chrome" button click triggers prompt and installs CRX across 302 redirect in Worker mode', async () => {
+		const doc = createMockHostDocument();
+		const host = doc.createElement('div');
+		const origWindow = globalThis.window;
+		const origLocation = globalThis.location;
+		const origLocalStorage = globalThis.localStorage;
+		const storeMap = new Map();
+		Object.defineProperty(globalThis, 'window', {
+			value: {
+				addEventListener: () => {},
+				removeEventListener: () => {},
+				dispatchEvent: () => true,
+				location: new URL('http://127.0.0.1:8080/'),
+				localStorage: {
+					getItem: (k) => storeMap.get(k) ?? null,
+					setItem: (k, v) => storeMap.set(k, String(v)),
+					removeItem: (k) => storeMap.delete(k),
+				},
+			},
+			configurable: true,
+		});
+		Object.defineProperty(globalThis, 'location', {
+			value: new URL('http://127.0.0.1:8080/'),
+			configurable: true,
+		});
+		Object.defineProperty(globalThis, 'localStorage', {
+			value: {
+				getItem: (k) => storeMap.get(k) ?? null,
+				setItem: (k, v) => storeMap.set(k, String(v)),
+				removeItem: (k) => storeMap.delete(k),
+			},
+			configurable: true,
+		});
+
+		const crxBytes = makeMinimalCrx3Bytes();
+		const extId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+		const requestedUrls = [];
+		const mockTransport = {
+			ready: true,
+			init: async () => {},
+			meta: () => ({}),
+			request: async (url) => {
+				const href = String(url);
+				requestedUrls.push(href);
+				if (href.includes('clients2.google.com/service/update2/crx')) {
+					return {
+						status: 302,
+						statusText: 'Found',
+						headers: [
+							[
+								'location',
+								'https://clients2.googleusercontent.com/crx/blobs/test.crx',
+							],
+						],
+						body: new Uint8Array(0),
+					};
+				}
+				if (
+					href.includes('clients2.googleusercontent.com/crx/blobs/test.crx')
+				) {
+					return {
+						status: 200,
+						statusText: 'OK',
+						headers: [['content-type', 'application/x-chrome-extension']],
+						body: crxBytes,
+					};
+				}
+				return {
+					status: 200,
+					statusText: 'OK',
+					headers: [['content-type', 'text/html']],
+					body: new TextEncoder().encode(
+						`<!doctype html><html><head><title>Awesome Ext - Chrome Web Store</title></head>
+						<body>
+							<h1>Awesome Ext</h1>
+							<button id="cws-add-btn" type="button"><span>Add to Chrome</span></button>
+						</body></html>`,
+					),
+				};
+			},
+		};
+
+		let controller;
+		let shadow;
+		try {
+			controller = new controllerMod.StompController({
+				serviceWorker: false,
+				directOnly: true,
+				renderMode: 'shadow',
+				transport: mockTransport,
+				directory: '/stomp/',
+			});
+			await controller.wait();
+
+			const prompts = [];
+			controller.extensions.onPrompt((prompt) => {
+				prompts.push(prompt);
+				return true;
+			});
+
+			shadow = controller.createShadowFrame(host, {
+				inProcess: true,
+				hostDocument: doc,
+			});
+
+			await shadow.navigate(
+				`https://chromewebstore.google.com/detail/awesome-ext/${extId}`,
+			);
+			await new Promise((r) => setTimeout(r, 60));
+
+			const btnNodeId = await shadow.eval(
+				'document.getElementById("cws-add-btn").nodeId',
+			);
+			assert.ok(
+				typeof btnNodeId === 'number' && btnNodeId > 0,
+				'Expected Add to Chrome button nodeId',
+			);
+
+			// Simulate a user click forwarded from ViewportHost with zero CWS JS handler.
+			shadow.forwardEventToWorker({
+				type: 'click',
+				nodeId: btnNodeId,
+				bubbles: true,
+				cancelable: true,
+				button: 0,
+			});
+
+			await new Promise((r) => setTimeout(r, 260));
+
+			assert.equal(
+				prompts.length,
+				1,
+				'Expected install prompt on button click',
+			);
+			assert.equal(prompts[0].id, extId);
+			assert.equal(prompts[0].name, 'Awesome Ext');
+			assert.ok(
+				requestedUrls.some((u) =>
+					u.includes('clients2.googleusercontent.com/crx/blobs/test.crx'),
+				),
+				'Expected #downloadDirectCrx to follow 302 redirect',
+			);
+
+			const list = await controller.extensions.list();
+			assert.equal(list.length, 1);
+			assert.equal(list[0].id, extId);
+			assert.equal(list[0].name, 'Awesome Ext');
+
+			const updatedLabel = await shadow.eval(
+				'document.getElementById("cws-add-btn").textContent.trim()',
+			);
+			assert.equal(updatedLabel, 'Remove from Chrome');
+		} finally {
+			shadow?.dispose();
+			controller?.dispose?.();
+			Object.defineProperty(globalThis, 'window', {
+				value: origWindow,
+				configurable: true,
+			});
+			Object.defineProperty(globalThis, 'location', {
+				value: origLocation,
+				configurable: true,
+			});
+			Object.defineProperty(globalThis, 'localStorage', {
+				value: origLocalStorage,
+				configurable: true,
+			});
+		}
+	});
 });
