@@ -77,7 +77,10 @@ const served = (name) => (path) => {
 	if (/\.map$|\.d\.ts$/.test(inside)) return false;
 	// (vibeOS's provenance note for the icons it copied, which no page reads)
 	if (/(^|\/)stomp-bookmarks\/SOURCE$/.test(inside)) return false;
-	return name !== 'runtime' || !/^types(\/|$)/.test(inside);
+	return (
+		name !== 'runtime' ||
+		(!/^types(\/|$)/.test(inside) && inside !== 'stomp-cli.mjs')
+	);
 };
 
 // (the copy before estrogen stays beside it, as <out>.native: the gate holds

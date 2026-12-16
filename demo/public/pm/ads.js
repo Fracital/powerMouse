@@ -158,8 +158,11 @@
 				`/stomp/${asset('coreWasm', 'core.wasm')}`,
 				location.origin,
 			).href,
-			holywispModule: new URL('/holywisp/index.mjs', location.origin).href,
-			wispUrl: c.wisp || `${base.replace(/^http/, 'ws')}/wisp/`,
+			holywispModule: new URL(
+				`/stomp/${asset('holywisp', 'holywisp.mjs')}`,
+				location.origin,
+			).href,
+			wispUrl: c.relay || c.wisp || `${base.replace(/^http/, 'ws')}/wisp/`,
 		};
 	}
 
@@ -523,7 +526,9 @@
 				boundController.isReady &&
 				typeof boundController.directTransport === 'function'
 			) {
-				transport = boundController.directTransport();
+				transport = boundController.directTransport({
+					transparentDomains: AD_TRANSPARENT_DOMAINS,
+				});
 			}
 
 			if (!transport) {
