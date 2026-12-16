@@ -427,7 +427,7 @@ test('E2E Resumable Edge SSR + AST Heap Suspend/Resume: zero boot re-exec, live 
 		assert.equal(initialState.regexMatch, true);
 		assert.equal(initialState.bytesSum, 5);
 
-		// 4. Dispatch real clicks on #btn — invokes resurrected closure with exact server lexical `clicks` + `label` ref!
+		// 4. Dispatch real clicks on #btn: invokes resurrected closure with exact server lexical `clicks` + `label` ref!
 		const afterClick1 = await frame.eval(`(() => {
 			document.getElementById('btn').dispatchEvent(new Event('click', { bubbles: true }));
 			return document.getElementById('count').textContent;
