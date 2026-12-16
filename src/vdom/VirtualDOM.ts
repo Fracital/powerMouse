@@ -335,6 +335,24 @@ export class VirtualCustomEvent<T = unknown> extends VirtualEvent {
 	}
 }
 
+export interface VirtualToggleEventInit extends VirtualEventInit {
+	oldState?: string;
+	newState?: string;
+}
+
+export class VirtualToggleEvent extends VirtualEvent {
+	readonly oldState: string;
+	readonly newState: string;
+
+	constructor(type: string, init: VirtualToggleEventInit = {}) {
+		super(type, init);
+		this.oldState =
+			init.oldState !== undefined ? String(init.oldState) : 'closed';
+		this.newState =
+			init.newState !== undefined ? String(init.newState) : 'closed';
+	}
+}
+
 export type VirtualEventListener =
 	((event: VirtualEvent) => void) | { handleEvent(event: VirtualEvent): void };
 
@@ -757,6 +775,7 @@ export interface VirtualMutationRecord {
 	readonly previousSibling: VirtualNode | null;
 	readonly nextSibling: VirtualNode | null;
 	readonly attributeName: string | null;
+	readonly attributeNamespace?: string | null;
 	readonly oldValue: string | null;
 }
 
@@ -796,6 +815,23 @@ export class VirtualMutationObserver {
 		target: VirtualNode,
 		options: VirtualMutationObserverInit = {},
 	): void {
+		if (
+			options.attributes === false &&
+			(options.attributeOldValue === true ||
+				options.attributeFilter !== undefined)
+		) {
+			throw new TypeError(
+				'MutationObserver.observe: attributes cannot be false when attributeOldValue or attributeFilter is specified',
+			);
+		}
+		if (
+			options.characterData === false &&
+			options.characterDataOldValue === true
+		) {
+			throw new TypeError(
+				'MutationObserver.observe: characterData cannot be false when characterDataOldValue is true',
+			);
+		}
 		const normalized: VirtualMutationObserverInit = {
 			childList: Boolean(options.childList),
 			attributes:
@@ -1066,6 +1102,78 @@ function createDOMException(message: string, name: string): Error {
 	return err;
 }
 
+const docAutoPopoverStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
+const docModalDialogStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
+
+/** @internal */
+export function registerOpenModalDialog(
+	doc: VirtualDocument,
+	dialog: VirtualElement,
+): void {
+	let stack = docModalDialogStacks.get(doc);
+	if (!stack) {
+		stack = [];
+		docModalDialogStacks.set(doc, stack);
+	}
+	const idx = stack.indexOf(dialog);
+	if (idx >= 0) stack.splice(idx, 1);
+	stack.push(dialog);
+}
+
+/** @internal */
+export function unregisterOpenModalDialog(
+	doc: VirtualDocument,
+	dialog: VirtualElement,
+): void {
+	const stack = docModalDialogStacks.get(doc);
+	if (!stack) return;
+	const idx = stack.indexOf(dialog);
+	if (idx >= 0) stack.splice(idx, 1);
+}
+
+/** @internal */
+export function getTopOpenModalDialog(
+	doc: VirtualDocument,
+): VirtualElement | null {
+	const stack = docModalDialogStacks.get(doc);
+	if (!stack || stack.length === 0) return null;
+	return stack[stack.length - 1] ?? null;
+}
+
+/** @internal */
+export function hideAllAutoPopovers(
+	doc: VirtualDocument,
+	keepContaining?: VirtualElement | null,
+	keepAlso?: VirtualElement | null,
+): void {
+	const stack = docAutoPopoverStacks.get(doc);
+	if (!stack || stack.length === 0) return;
+	for (let i = stack.length - 1; i >= 0; i--) {
+		const pop = stack[i];
+		if (!pop) continue;
+		if (
+			keepContaining &&
+			(pop === keepContaining || pop.contains(keepContaining))
+		) {
+			continue;
+		}
+		if (keepAlso && (pop === keepAlso || pop.contains(keepAlso))) {
+			continue;
+		}
+		pop._forceHidePopover(true);
+	}
+}
+
+/** @internal */
+export function hideTopAutoPopover(doc: VirtualDocument): boolean {
+	const stack = docAutoPopoverStacks.get(doc);
+	if (!stack || stack.length === 0) return false;
+	const top = stack[stack.length - 1];
+	if (!top) return false;
+	top._forceHidePopover(true);
+	return true;
+}
+
 function notifyObservers(
 	target: VirtualNode,
 	record: VirtualMutationRecord,
@@ -1075,7 +1183,7 @@ function notifyObservers(
 	if (owningDoc?.isDisposed) return;
 	let current: VirtualNode | null = target;
 	let isSubtree = false;
-	const notified = new Set<VirtualMutationObserver>();
+	const matched = new Map<VirtualMutationObserver, boolean>();
 
 	while (current) {
 		const regs = current._observers;
@@ -1083,14 +1191,13 @@ function notifyObservers(
 			for (let i = 0; i < regs.length; i++) {
 				const reg = regs[i];
 				if (isSubtree && !reg.options.subtree) continue;
-				if (notified.has(reg.observer)) continue;
 
 				if (record.type === 'childList' && !reg.options.childList) continue;
 				if (record.type === 'attributes') {
 					if (!reg.options.attributes) continue;
 					if (
 						reg.filterSet &&
-						record.attributeName &&
+						record.attributeName !== null &&
 						!reg.filterSet.has(record.attributeName)
 					) {
 						continue;
@@ -1100,27 +1207,34 @@ function notifyObservers(
 					continue;
 				}
 
-				notified.add(reg.observer);
-				const exposedTarget =
-					record.target instanceof VirtualDocument &&
-					record.target._exposedDocument
-						? (record.target._exposedDocument as VirtualNode)
-						: record.target;
-				const delivered: VirtualMutationRecord = {
-					...record,
-					target: exposedTarget,
-					oldValue:
-						(record.type === 'attributes' && reg.options.attributeOldValue) ||
-						(record.type === 'characterData' &&
-							reg.options.characterDataOldValue)
-							? record.oldValue
-							: null,
-				};
-				reg.observer._enqueue(delivered);
+				const wantOldValue =
+					(record.type === 'attributes' &&
+						Boolean(reg.options.attributeOldValue)) ||
+					(record.type === 'characterData' &&
+						Boolean(reg.options.characterDataOldValue));
+				const prevWant = matched.get(reg.observer) ?? false;
+				matched.set(reg.observer, prevWant || wantOldValue);
 			}
 		}
 		current = current.parentNode;
 		isSubtree = true;
+	}
+
+	if (matched.size === 0) return;
+
+	const exposedTarget =
+		record.target instanceof VirtualDocument && record.target._exposedDocument
+			? (record.target._exposedDocument as VirtualNode)
+			: record.target;
+
+	for (const [observer, wantOldValue] of matched) {
+		const delivered: VirtualMutationRecord = {
+			...record,
+			target: exposedTarget,
+			attributeNamespace: record.attributeNamespace ?? null,
+			oldValue: wantOldValue ? record.oldValue : null,
+		};
+		observer._enqueue(delivered);
 	}
 }
 
@@ -1726,7 +1840,22 @@ export class VirtualText extends VirtualNode {
 	set data(value: string) {
 		const next = String(value);
 		const old = this._data;
-		if (next === old) return;
+		if (next === old) {
+			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+				notifyObservers(this, {
+					type: 'characterData',
+					target: this,
+					addedNodes: [],
+					removedNodes: [],
+					previousSibling: null,
+					nextSibling: null,
+					attributeName: null,
+					attributeNamespace: null,
+					oldValue: old,
+				});
+			}
+			return;
+		}
 		this._data = next;
 		this.ownerDocument?._emitMutation({
 			kind: 'setText',
@@ -1773,7 +1902,7 @@ export class VirtualText extends VirtualNode {
 	}
 
 	cloneNode(): VirtualText {
-		return this.ownerDocument!.createTextNode(this._data);
+		return this._getOwningDocument()!.createTextNode(this._data);
 	}
 }
 
@@ -1794,7 +1923,22 @@ export class VirtualComment extends VirtualNode {
 	set data(value: string) {
 		const next = String(value);
 		const old = this._data;
-		if (next === old) return;
+		if (next === old) {
+			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+				notifyObservers(this, {
+					type: 'characterData',
+					target: this,
+					addedNodes: [],
+					removedNodes: [],
+					previousSibling: null,
+					nextSibling: null,
+					attributeName: null,
+					attributeNamespace: null,
+					oldValue: old,
+				});
+			}
+			return;
+		}
 		this._data = next;
 		if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
 			notifyObservers(this, {
@@ -1821,7 +1965,7 @@ export class VirtualComment extends VirtualNode {
 	}
 
 	cloneNode(): VirtualComment {
-		return this.ownerDocument!.createComment(this._data);
+		return this._getOwningDocument()!.createComment(this._data);
 	}
 }
 
@@ -1883,7 +2027,7 @@ export class VirtualDocumentFragment extends VirtualNode {
 	}
 
 	cloneNode(deep = false): VirtualDocumentFragment {
-		const frag = this.ownerDocument!.createDocumentFragment();
+		const frag = this._getOwningDocument()!.createDocumentFragment();
 		if (deep) {
 			for (const child of this.childNodes) {
 				frag.appendChild(child.cloneNode(true));
@@ -3237,7 +3381,22 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const key = name.toLowerCase();
 		const next = String(value);
 		const prev = this.attrs.has(key) ? this.attrs.get(key)! : null;
-		if (prev === next) return;
+		if (prev === next) {
+			if (this.ownerDocument && this.ownerDocument._activeObserverCount > 0) {
+				notifyObservers(this, {
+					type: 'attributes',
+					target: this,
+					addedNodes: [],
+					removedNodes: [],
+					previousSibling: null,
+					nextSibling: null,
+					attributeName: key,
+					attributeNamespace: null,
+					oldValue: prev,
+				});
+			}
+			return;
+		}
 
 		this.attrs.set(key, next);
 		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
@@ -3314,6 +3473,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const key = name.toLowerCase();
 		if (!this.attrs.has(key)) return;
 		const prev = this.attrs.get(key)!;
+		if (key === 'popover' && this._popoverOpen) {
+			this._forceHidePopover(true);
+		}
 		this.attrs.delete(key);
 		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
 			this._eventHandlers.delete(key.slice(2));
@@ -4046,11 +4208,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	cloneNode(deep = false): VirtualElement {
+		const ownerDoc = this._getOwningDocument()!;
 		const ns = this._namespaceURI;
 		const clone =
 			ns && ns !== 'http://www.w3.org/1999/xhtml'
-				? this.ownerDocument!.createElementNS(ns, this.localName)
-				: this.ownerDocument!.createElement(this.localName);
+				? ownerDoc.createElementNS(ns, this.localName)
+				: ownerDoc.createElement(this.localName);
 		for (const [k, v] of this.attrs) {
 			clone.setAttribute(k, v);
 		}
@@ -4085,6 +4248,379 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 		}
 		return clone;
+	}
+
+	/** @internal */
+	_popoverOpen = false;
+	/** @internal */
+	_popoverInvoker: VirtualElement | null = null;
+	private _capturedPointers: Set<number> | null = null;
+
+	get popover(): 'auto' | 'manual' | null {
+		if (!this.hasAttribute('popover')) return null;
+		const raw = (this.getAttribute('popover') ?? '').toLowerCase();
+		if (raw === '' || raw === 'auto') return 'auto';
+		return 'manual';
+	}
+
+	set popover(value: string | null) {
+		if (value === null || value === undefined) {
+			if (this._popoverOpen) {
+				this._forceHidePopover(true);
+			}
+			this.removeAttribute('popover');
+			return;
+		}
+		const prevState = this.popover;
+		this.setAttribute('popover', String(value));
+		const nextState = this.popover;
+		if (this._popoverOpen && prevState !== nextState) {
+			this._forceHidePopover(true);
+		}
+	}
+
+	showPopover(options?: { source?: VirtualElement | null }): void {
+		const state = this.popover;
+		if (state === null) {
+			throw createDOMException(
+				"Failed to execute 'showPopover' on 'HTMLElement': Not supported on elements that are not popovers.",
+				'NotSupportedError',
+			);
+		}
+		if (!this.isConnected) {
+			throw createDOMException(
+				"Failed to execute 'showPopover' on 'HTMLElement': Invalid on disconnected popover elements.",
+				'InvalidStateError',
+			);
+		}
+		if (this._popoverOpen) return;
+
+		const source =
+			options &&
+			typeof options === 'object' &&
+			options.source instanceof VirtualElement
+				? options.source
+				: null;
+		const doc = this._ownerDocument;
+		if (state === 'auto' && doc) {
+			hideAllAutoPopovers(doc, this, source);
+		}
+
+		const beforeEv = new VirtualToggleEvent('beforetoggle', {
+			bubbles: false,
+			cancelable: true,
+			oldState: 'closed',
+			newState: 'open',
+		});
+		if (!this.dispatchEvent(beforeEv)) return;
+		if (!this.isConnected || this.popover === null || this._popoverOpen) return;
+
+		this._popoverOpen = true;
+		this._popoverInvoker = source;
+		if (state === 'auto' && doc) {
+			let stack = docAutoPopoverStacks.get(doc);
+			if (!stack) {
+				stack = [];
+				docAutoPopoverStacks.set(doc, stack);
+			}
+			const idx = stack.indexOf(this);
+			if (idx >= 0) stack.splice(idx, 1);
+			stack.push(this);
+		}
+
+		this.dispatchEvent(
+			new VirtualToggleEvent('toggle', {
+				bubbles: false,
+				cancelable: false,
+				oldState: 'closed',
+				newState: 'open',
+			}),
+		);
+	}
+
+	hidePopover(): void {
+		if (this.popover === null) {
+			throw createDOMException(
+				"Failed to execute 'hidePopover' on 'HTMLElement': Not supported on elements that are not popovers.",
+				'NotSupportedError',
+			);
+		}
+		if (!this._popoverOpen) return;
+		this._forceHidePopover(true);
+	}
+
+	/** @internal */
+	_forceHidePopover(fireEvents: boolean): void {
+		if (!this._popoverOpen) return;
+		const doc = this._ownerDocument;
+		const stack = doc ? docAutoPopoverStacks.get(doc) : undefined;
+		if (stack) {
+			const idx = stack.indexOf(this);
+			if (idx >= 0) {
+				// Hide any nested auto popovers stacked above this one first.
+				for (let i = stack.length - 1; i > idx; i--) {
+					const above = stack[i];
+					if (above && above !== this) {
+						above._forceHidePopover(fireEvents);
+					}
+				}
+			}
+		}
+
+		if (fireEvents) {
+			this.dispatchEvent(
+				new VirtualToggleEvent('beforetoggle', {
+					bubbles: false,
+					cancelable: false,
+					oldState: 'open',
+					newState: 'closed',
+				}),
+			);
+		}
+
+		this._popoverOpen = false;
+		this._popoverInvoker = null;
+		if (stack) {
+			const idx = stack.indexOf(this);
+			if (idx >= 0) stack.splice(idx, 1);
+		}
+
+		if (fireEvents) {
+			this.dispatchEvent(
+				new VirtualToggleEvent('toggle', {
+					bubbles: false,
+					cancelable: false,
+					oldState: 'open',
+					newState: 'closed',
+				}),
+			);
+		}
+	}
+
+	togglePopover(
+		options?: boolean | { force?: boolean; source?: VirtualElement | null },
+	): boolean {
+		if (this.popover === null) {
+			throw createDOMException(
+				"Failed to execute 'togglePopover' on 'HTMLElement': Not supported on elements that are not popovers.",
+				'NotSupportedError',
+			);
+		}
+		let force: boolean | undefined;
+		let source: VirtualElement | null = null;
+		if (typeof options === 'boolean') {
+			force = options;
+		} else if (options && typeof options === 'object') {
+			if (options.force !== undefined) force = Boolean(options.force);
+			if (options.source instanceof VirtualElement) source = options.source;
+		}
+		const shouldShow = force !== undefined ? force : !this._popoverOpen;
+		if (shouldShow) {
+			this.showPopover(source ? { source } : undefined);
+		} else {
+			this.hidePopover();
+		}
+		return this._popoverOpen;
+	}
+
+	setPointerCapture(pointerId: number): void {
+		const id = Math.trunc(Number(pointerId));
+		if (!this._capturedPointers) {
+			this._capturedPointers = new Set();
+		}
+		this._capturedPointers.add(id);
+	}
+
+	releasePointerCapture(pointerId: number): void {
+		if (!this._capturedPointers) return;
+		this._capturedPointers.delete(Math.trunc(Number(pointerId)));
+	}
+
+	hasPointerCapture(pointerId: number): boolean {
+		return Boolean(this._capturedPointers?.has(Math.trunc(Number(pointerId))));
+	}
+
+	checkVisibility(options?: {
+		checkOpacity?: boolean;
+		checkVisibilityCSS?: boolean;
+		opacityProperty?: boolean;
+		visibilityProperty?: boolean;
+		contentVisibilityAuto?: boolean;
+	}): boolean {
+		if (!this.isConnected) return false;
+		const checkOpacity = Boolean(
+			options?.checkOpacity || options?.opacityProperty,
+		);
+		const checkVis = Boolean(
+			options?.checkVisibilityCSS || options?.visibilityProperty,
+		);
+		const checkContentVisAuto = Boolean(options?.contentVisibilityAuto);
+
+		const isHiddenSelf = (el: VirtualElement, isOrigin: boolean): boolean => {
+			if (el.hasAttribute('hidden')) {
+				const hv = (el.getAttribute('hidden') ?? '').toLowerCase();
+				if (hv !== 'until-found') return true;
+			}
+			if (el.localName === 'dialog' && !el.hasAttribute('open')) {
+				return true;
+			}
+			if (el.popover !== null && !el._popoverOpen) {
+				return true;
+			}
+			const styleProp = (prop: string): string => {
+				if (el._style) {
+					return el._style.getPropertyValue(prop).trim().toLowerCase();
+				}
+				const raw = el.attrs.get('style');
+				if (!raw) return '';
+				const re = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, 'i');
+				const m = re.exec(raw);
+				return m
+					? m[1]
+							.replace(/\s*!important\s*$/i, '')
+							.trim()
+							.toLowerCase()
+					: '';
+			};
+			if (styleProp('display') === 'none') return true;
+			const cv = styleProp('content-visibility');
+			if (cv === 'hidden') return true;
+			if (checkContentVisAuto && !isOrigin && cv === 'auto') return true;
+			if (checkOpacity) {
+				const op = styleProp('opacity');
+				if (op !== '' && Number(op) === 0) return true;
+			}
+			if (checkVis) {
+				const vis = styleProp('visibility');
+				if (vis === 'hidden' || vis === 'collapse') return true;
+			}
+			return false;
+		};
+
+		if (isHiddenSelf(this, true)) return false;
+		let cur: VirtualElement | null = this.parentElement;
+		while (cur) {
+			if (isHiddenSelf(cur, false)) return false;
+			cur = cur.parentElement;
+		}
+		return true;
+	}
+
+	/** @internal */
+	override _onDefaultEventAction(event: VirtualEvent): void {
+		const doc = this._ownerDocument;
+		if (event.type === 'click') {
+			// 1. Native <summary> inside <details> toggle
+			let summaryEl: VirtualElement | null =
+				this.localName === 'summary' ? this : this.parentElement;
+			while (summaryEl && summaryEl.localName !== 'summary') {
+				summaryEl = summaryEl.parentElement;
+			}
+			if (
+				summaryEl &&
+				summaryEl.parentElement &&
+				summaryEl.parentElement.localName === 'details'
+			) {
+				const detailsEl = summaryEl.parentElement;
+				// Only the first <summary> child of <details> toggles it per HTML spec.
+				let firstSummary: VirtualElement | null = null;
+				for (const ch of detailsEl.children) {
+					if (ch.localName === 'summary') {
+						firstSummary = ch;
+						break;
+					}
+				}
+				if (firstSummary === summaryEl) {
+					const detailsRec = detailsEl as unknown as { open?: boolean };
+					if (typeof detailsRec.open === 'boolean') {
+						detailsRec.open = !detailsRec.open;
+					} else if (detailsEl.hasAttribute('open')) {
+						detailsEl.removeAttribute('open');
+					} else {
+						detailsEl.setAttribute('open', '');
+					}
+				}
+			}
+
+			// 2. Popover invoker button/input (popovertarget / popovertargetaction)
+			let invokedPopover: VirtualElement | null = null;
+			let invoker: VirtualElement | null =
+				this.localName === 'button' || this.localName === 'input'
+					? this
+					: this.parentElement;
+			while (invoker) {
+				if (invoker.localName === 'button' || invoker.localName === 'input') {
+					break;
+				}
+				invoker = invoker.parentElement;
+			}
+			if (invoker && !invoker.hasAttribute('disabled')) {
+				const invokerRec = invoker as unknown as {
+					popoverTargetElement?: VirtualElement | null;
+					popoverTargetAction?: string;
+				};
+				let popTarget: VirtualElement | null = null;
+				if (invokerRec.popoverTargetElement instanceof VirtualElement) {
+					popTarget = invokerRec.popoverTargetElement;
+				} else {
+					const targetId = invoker.getAttribute('popovertarget');
+					if (targetId) {
+						const root = invoker.getRootNode();
+						if (root instanceof VirtualDocument) {
+							popTarget = root.getElementById(targetId);
+						} else if (root instanceof VirtualShadowRoot) {
+							popTarget = root.getElementById(targetId);
+						} else if (doc) {
+							popTarget = doc.getElementById(targetId);
+						}
+					}
+				}
+				if (popTarget && popTarget.popover !== null && popTarget.isConnected) {
+					invokedPopover = popTarget;
+					const action = (
+						invoker.getAttribute('popovertargetaction') ??
+						invokerRec.popoverTargetAction ??
+						'toggle'
+					)
+						.trim()
+						.toLowerCase();
+					if (action === 'show') {
+						popTarget.showPopover({ source: invoker });
+					} else if (action === 'hide') {
+						popTarget.hidePopover();
+					} else {
+						popTarget.togglePopover({ source: invoker });
+					}
+				}
+			}
+
+			// 3. Light-dismiss open 'auto' popovers on click outside
+			if (doc) {
+				hideAllAutoPopovers(doc, this, invokedPopover);
+			}
+		} else if (
+			event.type === 'keydown' &&
+			(event as { key?: string }).key === 'Escape' &&
+			doc
+		) {
+			if (hideTopAutoPopover(doc)) return;
+			const topDialog = getTopOpenModalDialog(doc);
+			if (topDialog) {
+				const cancelEv = new VirtualEvent('cancel', {
+					bubbles: false,
+					cancelable: true,
+				});
+				if (topDialog.dispatchEvent(cancelEv)) {
+					const closeFn = (topDialog as unknown as { close?: () => void })
+						.close;
+					if (typeof closeFn === 'function') {
+						closeFn.call(topDialog);
+					} else {
+						topDialog.removeAttribute('open');
+					}
+				}
+			}
+		}
 	}
 }
 

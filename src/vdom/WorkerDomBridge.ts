@@ -11,6 +11,7 @@ import {
 } from '../realm/StompRealm';
 import type { VirtualHTMLCanvasElement } from './mdnCanvasGraphics';
 import {
+	VirtualCSS,
 	VirtualCSSMediaRule,
 	VirtualCSSRule,
 	VirtualCSSStyleDeclaration,
@@ -114,6 +115,7 @@ import {
 	VirtualShadowRoot,
 	VirtualStyleDeclaration,
 	VirtualText,
+	VirtualToggleEvent,
 	VirtualTokenList,
 	withScopedStackSanitizer,
 	type CallSiteLike,
@@ -280,6 +282,22 @@ export interface WorkerDomBridgeOptions {
 	onPostMessage?: (data: unknown, targetOrigin: string) => void;
 	isChildFrame?: boolean;
 	parentOrigin?: string;
+	windowName?: string;
+	referrer?: string;
+	ancestorOrigins?: readonly string[];
+	getSiblingFrames?: () => readonly {
+		nodeId: number;
+		name: string;
+		origin: string;
+	}[];
+	onSiblingPostMessage?: (
+		targetNodeId: number,
+		targetFrameName: string,
+		message: unknown,
+		targetOriginOrOptions?:
+			string | { targetOrigin?: string; transfer?: readonly unknown[] },
+		transfer?: readonly unknown[],
+	) => void;
 	onIFramePostMessage?: (
 		nodeId: number,
 		message: unknown,
@@ -340,6 +358,7 @@ export interface WorkerDomBridgeHandle {
 	): void;
 	getIFrameContentWindowById?(nodeId: number): unknown;
 	getParentWindowProxy?(): unknown;
+	getSiblingWindowProxy?(nodeId: number): unknown;
 	handleForwardedEvent?(ev: Record<string, unknown>): boolean;
 	dispose(): void;
 }
@@ -483,12 +502,212 @@ class BridgeTransitionEvent extends VirtualEvent {
 	}
 }
 
-interface BridgeClipboardEventInit extends VirtualEventInit {
-	clipboardData?: unknown | null;
+function normalizeDataTransferFormat(format: string): string {
+	const lower = String(format).trim().toLowerCase();
+	if (lower === 'text') return 'text/plain';
+	if (lower === 'url') return 'text/uri-list';
+	return lower;
 }
 
-class BridgeClipboardEvent extends VirtualEvent {
-	readonly clipboardData: unknown | null;
+export class BridgeDataTransferItem {
+	readonly kind: 'string' | 'file';
+	readonly type: string;
+	private readonly _data: string | null;
+	private readonly _file: File | null;
+
+	constructor(kind: 'string', type: string, data: string);
+	constructor(kind: 'file', type: string, file: File);
+	constructor(kind: 'string' | 'file', type: string, payload: string | File) {
+		this.kind = kind;
+		this.type = type;
+		if (kind === 'string') {
+			this._data = String(payload);
+			this._file = null;
+		} else {
+			this._data = null;
+			this._file = payload as File;
+		}
+	}
+
+	getAsString(callback: ((data: string) => void) | null | undefined): void {
+		if (this.kind !== 'string' || typeof callback !== 'function') return;
+		const val = this._data ?? '';
+		queueMicrotask(() => callback(val));
+	}
+
+	getAsFile(): File | null {
+		return this.kind === 'file' ? this._file : null;
+	}
+
+	/** @internal */
+	_getStringSync(): string {
+		return this._data ?? '';
+	}
+}
+
+export class BridgeDataTransferItemList {
+	private readonly _items: BridgeDataTransferItem[] = [];
+	private readonly _onChange?: () => void;
+
+	constructor(onChange?: () => void) {
+		this._onChange = onChange;
+		return new Proxy(this, {
+			get(target, prop, receiver) {
+				if (typeof prop === 'string' && /^\d+$/.test(prop)) {
+					return target._items[Number(prop)];
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+		});
+	}
+
+	get length(): number {
+		return this._items.length;
+	}
+
+	add(data: string | File, type?: string): BridgeDataTransferItem | null {
+		if (typeof data === 'string') {
+			const mime = normalizeDataTransferFormat(type ?? 'text/plain');
+			for (const existing of this._items) {
+				if (existing.kind === 'string' && existing.type === mime) {
+					throw createBridgeDOMException(
+						`Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '${mime}'.`,
+						'NotSupportedError',
+					);
+				}
+			}
+			const item = new BridgeDataTransferItem('string', mime, data);
+			this._items.push(item);
+			this._onChange?.();
+			return item;
+		}
+		if (data && typeof data === 'object') {
+			const file = data as File;
+			const mime = typeof file.type === 'string' ? file.type : '';
+			const item = new BridgeDataTransferItem('file', mime, file);
+			this._items.push(item);
+			this._onChange?.();
+			return item;
+		}
+		return null;
+	}
+
+	remove(index: number): void {
+		const idx = Math.trunc(Number(index));
+		if (idx < 0 || idx >= this._items.length) return;
+		this._items.splice(idx, 1);
+		this._onChange?.();
+	}
+
+	clear(): void {
+		this._items.length = 0;
+		this._onChange?.();
+	}
+
+	/** @internal */
+	_all(): readonly BridgeDataTransferItem[] {
+		return this._items;
+	}
+
+	/** @internal */
+	_setString(format: string, value: string): void {
+		const mime = normalizeDataTransferFormat(format);
+		const existingIdx = this._items.findIndex(
+			(it) => it.kind === 'string' && it.type === mime,
+		);
+		const item = new BridgeDataTransferItem('string', mime, String(value));
+		if (existingIdx >= 0) {
+			this._items[existingIdx] = item;
+		} else {
+			this._items.push(item);
+		}
+	}
+
+	/** @internal */
+	_deleteString(format?: string): void {
+		if (format === undefined) {
+			for (let i = this._items.length - 1; i >= 0; i--) {
+				if (this._items[i].kind === 'string') {
+					this._items.splice(i, 1);
+				}
+			}
+			return;
+		}
+		const mime = normalizeDataTransferFormat(format);
+		const idx = this._items.findIndex(
+			(it) => it.kind === 'string' && it.type === mime,
+		);
+		if (idx >= 0) this._items.splice(idx, 1);
+	}
+
+	[Symbol.iterator](): IterableIterator<BridgeDataTransferItem> {
+		return this._items[Symbol.iterator]();
+	}
+}
+
+export class BridgeDataTransfer {
+	dropEffect: 'none' | 'copy' | 'link' | 'move' = 'none';
+	effectAllowed = 'uninitialized';
+	readonly items: BridgeDataTransferItemList;
+
+	constructor() {
+		this.items = new BridgeDataTransferItemList();
+	}
+
+	get types(): readonly string[] {
+		const out: string[] = [];
+		let hasFiles = false;
+		for (const item of this.items._all()) {
+			if (item.kind === 'file') {
+				hasFiles = true;
+			} else if (!out.includes(item.type)) {
+				out.push(item.type);
+			}
+		}
+		if (hasFiles && !out.includes('Files')) {
+			out.push('Files');
+		}
+		return Object.freeze(out);
+	}
+
+	get files(): readonly File[] {
+		const out: File[] = [];
+		for (const item of this.items._all()) {
+			const f = item.getAsFile();
+			if (f) out.push(f);
+		}
+		return out;
+	}
+
+	setData(format: string, data: string): void {
+		this.items._setString(format, String(data));
+	}
+
+	getData(format: string): string {
+		const mime = normalizeDataTransferFormat(format);
+		for (const item of this.items._all()) {
+			if (item.kind === 'string' && item.type === mime) {
+				return item._getStringSync();
+			}
+		}
+		return '';
+	}
+
+	clearData(format?: string): void {
+		this.items._deleteString(format);
+	}
+
+	setDragImage(_image: unknown, _x: number, _y: number): void {
+		// No-op in headless/worker environment.
+	}
+}
+
+export interface BridgeClipboardEventInit extends VirtualEventInit {
+	clipboardData?: BridgeDataTransfer | unknown | null;
+}
+
+export class BridgeClipboardEvent extends VirtualEvent {
+	readonly clipboardData: BridgeDataTransfer | unknown | null;
 
 	constructor(type: string, init: BridgeClipboardEventInit = {}) {
 		super(type, init);
@@ -496,12 +715,12 @@ class BridgeClipboardEvent extends VirtualEvent {
 	}
 }
 
-interface BridgeDragEventInit extends VirtualMouseEventInit {
-	dataTransfer?: unknown | null;
+export interface BridgeDragEventInit extends VirtualMouseEventInit {
+	dataTransfer?: BridgeDataTransfer | unknown | null;
 }
 
-class BridgeDragEvent extends VirtualMouseEvent {
-	readonly dataTransfer: unknown | null;
+export class BridgeDragEvent extends VirtualMouseEvent {
+	readonly dataTransfer: BridgeDataTransfer | unknown | null;
 
 	constructor(type: string, init: BridgeDragEventInit = {}) {
 		super(type, init);
@@ -3317,6 +3536,37 @@ export function installWorkerDomGlobals(
 	let currentOrigin = options.origin || parseUrlSafe(currentUrl).origin;
 	const windowProxy = resolveTargetWindowProxy(target);
 	let remoteParentProxy: Record<string, unknown> | null = null;
+	const siblingWindowProxies = new Map<number, Record<string, unknown>>();
+	const getOrCreateSiblingProxy = (
+		siblingNodeId: number,
+		siblingName: string,
+		siblingOrigin: string,
+	): Record<string, unknown> => {
+		const existing = siblingWindowProxies.get(siblingNodeId);
+		if (existing) return existing;
+		const siblingProxy = createRestrictedWindowProxy({
+			getCallerOrigin: () => currentOrigin,
+			getTargetOrigin: () => siblingOrigin || 'null',
+			isSameOrigin: () => false,
+			getParent: () => remoteParentProxy ?? windowProxy,
+			getTop: () => remoteParentProxy ?? windowProxy,
+			getOpener: () => null,
+			getLength: () => 0,
+			isClosed: () => disposed,
+			navigateFn: () => {},
+			postMessageFn: (message, targetOriginOrOptions, transfer) => {
+				options.onSiblingPostMessage?.(
+					siblingNodeId,
+					siblingName,
+					message,
+					targetOriginOrOptions,
+					transfer,
+				);
+			},
+		});
+		siblingWindowProxies.set(siblingNodeId, siblingProxy);
+		return siblingProxy;
+	};
 	if (!options.parent && options.isChildFrame && options.onParentPostMessage) {
 		const onParentPostMessage = options.onParentPostMessage;
 		const remoteParentOrigin = options.parentOrigin || 'null';
@@ -3327,7 +3577,26 @@ export function installWorkerDomGlobals(
 			getParent: () => remoteParentProxy,
 			getTop: () => remoteParentProxy,
 			getOpener: () => null,
-			getLength: () => 1,
+			getLength: () => Math.max(1, options.getSiblingFrames?.().length ?? 1),
+			getNamedOrIndexedChild: (prop) => {
+				const siblings = options.getSiblingFrames?.() ?? [];
+				if (siblings.length === 0) return undefined;
+				if (/^(?:0|[1-9]\d*)$/.test(prop)) {
+					const idx = Number(prop);
+					if (idx >= 0 && idx < siblings.length) {
+						const s = siblings[idx];
+						return getOrCreateSiblingProxy(s.nodeId, s.name, s.origin);
+					}
+					return undefined;
+				}
+				for (let i = 0; i < siblings.length; i++) {
+					const s = siblings[i];
+					if (s.name && s.name === prop) {
+						return getOrCreateSiblingProxy(s.nodeId, s.name, s.origin);
+					}
+				}
+				return undefined;
+			},
 			isClosed: () => disposed,
 			navigateFn: () => {},
 			postMessageFn: (message, targetOriginOrOptions, transfer) => {
@@ -3499,7 +3768,36 @@ export function installWorkerDomGlobals(
 	const existingLocation = !canReplaceLocation
 		? (target.location as Record<string, unknown> | undefined)
 		: undefined;
+	const ancestorOriginList = Array.isArray(options.ancestorOrigins)
+		? options.ancestorOrigins.filter(
+				(o): o is string => typeof o === 'string' && o.length > 0,
+			)
+		: [];
+	const ancestorOriginsObj: Record<string | number | symbol, unknown> = {
+		length: ancestorOriginList.length,
+		item(index: number): string | null {
+			const i = Number(index);
+			return Number.isInteger(i) && i >= 0 && i < ancestorOriginList.length
+				? ancestorOriginList[i]
+				: null;
+		},
+		contains(value: string): boolean {
+			return ancestorOriginList.includes(String(value));
+		},
+		[Symbol.iterator]() {
+			return ancestorOriginList[Symbol.iterator]();
+		},
+		[Symbol.toStringTag]: 'DOMStringList',
+	};
+	for (let i = 0; i < ancestorOriginList.length; i++) {
+		ancestorOriginsObj[i] = ancestorOriginList[i];
+	}
+	Object.freeze(ancestorOriginsObj);
+
 	const locationObj: Record<string, unknown> = existingLocation ?? {
+		get ancestorOrigins() {
+			return ancestorOriginsObj;
+		},
 		get href() {
 			return currentUrl;
 		},
@@ -3572,6 +3870,10 @@ export function installWorkerDomGlobals(
 			const oldURL = currentUrl;
 			const u = parseUrlSafe(currentUrl);
 			u.hash = String(v);
+			if (u.href === oldURL) return;
+			historyStack.length = historyIndex + 1;
+			historyStack.push({ state: null, url: u.href });
+			historyIndex = historyStack.length - 1;
 			updateUrlState(u.href);
 			windowEvents.dispatchEvent(
 				new VirtualHashChangeEvent('hashchange', {
@@ -4740,11 +5042,90 @@ export function installWorkerDomGlobals(
 			typeof ev.cancelable === 'boolean' ? ev.cancelable : true;
 		const composed = typeof ev.composed === 'boolean' ? ev.composed : true;
 
+		if (eventTarget instanceof VirtualElement) {
+			if (typeof ev.value === 'string') {
+				eventTarget._syncValueFromHost(ev.value);
+			}
+			const selTarget = eventTarget as unknown as {
+				selectionStart?: number;
+				selectionEnd?: number;
+				setSelectionRange?: (start: number, end: number) => void;
+			};
+			if (
+				typeof ev.selectionStart === 'number' &&
+				typeof ev.selectionEnd === 'number' &&
+				typeof selTarget.setSelectionRange === 'function'
+			) {
+				selTarget.setSelectionRange(ev.selectionStart, ev.selectionEnd);
+			} else {
+				if (typeof ev.selectionStart === 'number') {
+					selTarget.selectionStart = ev.selectionStart;
+				}
+				if (typeof ev.selectionEnd === 'number') {
+					selTarget.selectionEnd = ev.selectionEnd;
+				}
+			}
+			if (typeof ev.checked === 'boolean') {
+				if (ev.checked) {
+					eventTarget.setAttribute('checked', '');
+				} else {
+					eventTarget.removeAttribute('checked');
+				}
+				(eventTarget as unknown as { checked?: boolean }).checked = ev.checked;
+			}
+			if (type === 'focus' || type === 'focusin') {
+				doc._vdomActiveElement = eventTarget;
+			} else if (
+				(type === 'blur' || type === 'focusout') &&
+				doc._vdomActiveElement === eventTarget
+			) {
+				doc._vdomActiveElement = null;
+			}
+		}
+
+		if (type === 'wheel') {
+			const wheelTarget =
+				doc._pointerLockElement ??
+				(nodeId > 0
+					? (doc.getNodeById(nodeId) ?? doc.body ?? doc)
+					: (doc.body ?? doc));
+			const vEvent = new VirtualWheelEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				view: windowProxy,
+				clientX: typeof ev.clientX === 'number' ? ev.clientX : undefined,
+				clientY: typeof ev.clientY === 'number' ? ev.clientY : undefined,
+				screenX: typeof ev.screenX === 'number' ? ev.screenX : undefined,
+				screenY: typeof ev.screenY === 'number' ? ev.screenY : undefined,
+				pageX: typeof ev.pageX === 'number' ? ev.pageX : undefined,
+				pageY: typeof ev.pageY === 'number' ? ev.pageY : undefined,
+				movementX: typeof ev.movementX === 'number' ? ev.movementX : undefined,
+				movementY: typeof ev.movementY === 'number' ? ev.movementY : undefined,
+				button: typeof ev.button === 'number' ? ev.button : undefined,
+				buttons: typeof ev.buttons === 'number' ? ev.buttons : undefined,
+				ctrlKey: typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined,
+				shiftKey: typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined,
+				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
+				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
+				deltaX: typeof ev.deltaX === 'number' ? ev.deltaX : 0,
+				deltaY: typeof ev.deltaY === 'number' ? ev.deltaY : 0,
+				deltaZ: typeof ev.deltaZ === 'number' ? ev.deltaZ : 0,
+				deltaMode: typeof ev.deltaMode === 'number' ? ev.deltaMode : 0,
+			});
+			return wheelTarget.dispatchEvent(vEvent);
+		}
+
 		if (
 			BRIDGE_POINTER_EVENT_TYPES.has(type) ||
 			BRIDGE_MOUSE_EVENT_TYPES.has(type)
 		) {
 			const isPointer = BRIDGE_POINTER_EVENT_TYPES.has(type);
+			const pointerTarget =
+				doc._pointerLockElement ??
+				(nodeId > 0
+					? (doc.getNodeById(nodeId) ?? doc.body ?? doc)
+					: (doc.body ?? doc));
 			const defaultCancelable =
 				typeof ev.cancelable === 'boolean'
 					? ev.cancelable
@@ -4809,7 +5190,7 @@ export function installWorkerDomGlobals(
 			const vEvent = isPointer
 				? new VirtualPointerEvent(type, init)
 				: new VirtualMouseEvent(type, init);
-			return eventTarget.dispatchEvent(vEvent);
+			return pointerTarget.dispatchEvent(vEvent);
 		}
 
 		if (BRIDGE_KEY_EVENT_TYPES.has(type)) {
@@ -4874,6 +5255,76 @@ export function installWorkerDomGlobals(
 				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
 			});
 			return keyTarget.dispatchEvent(vEvent);
+		}
+
+		if (type === 'input' || type === 'beforeinput') {
+			const vEvent = new VirtualInputEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				view: windowProxy,
+				data:
+					ev.data !== undefined
+						? (ev.data as string | null)
+						: ev.inputType === undefined && typeof ev.value === 'string'
+							? ev.value
+							: null,
+				inputType:
+					typeof ev.inputType === 'string' ? ev.inputType : 'insertText',
+				isComposing:
+					typeof ev.isComposing === 'boolean' ? ev.isComposing : false,
+			});
+			return eventTarget.dispatchEvent(vEvent);
+		}
+
+		if (
+			type === 'compositionstart' ||
+			type === 'compositionupdate' ||
+			type === 'compositionend'
+		) {
+			const vEvent = new BridgeCompositionEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				view: windowProxy,
+				data: typeof ev.data === 'string' ? ev.data : '',
+			});
+			return eventTarget.dispatchEvent(vEvent);
+		}
+
+		if (
+			type === 'focus' ||
+			type === 'blur' ||
+			type === 'focusin' ||
+			type === 'focusout'
+		) {
+			const vEvent = new VirtualFocusEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				view: windowProxy,
+			});
+			return eventTarget.dispatchEvent(vEvent);
+		}
+
+		if (type === 'selectionchange') {
+			const res = eventTarget.dispatchEvent(
+				new VirtualEvent('selectionchange', {
+					bubbles: false,
+					cancelable: false,
+					composed: false,
+				}),
+			);
+			if (eventTarget !== doc) {
+				doc.dispatchEvent(
+					new VirtualEvent('selectionchange', {
+						bubbles: false,
+						cancelable: false,
+						composed: false,
+					}),
+				);
+			}
+			return res;
 		}
 
 		return eventTarget.dispatchEvent(
@@ -4969,7 +5420,7 @@ export function installWorkerDomGlobals(
 		charset: 'UTF-8',
 		inputEncoding: 'UTF-8',
 		contentType: 'text/html',
-		referrer: '',
+		referrer: typeof options.referrer === 'string' ? options.referrer : '',
 		get visibilityState(): 'visible' | 'hidden' {
 			return docVisibilityState;
 		},
@@ -5098,17 +5549,33 @@ export function installWorkerDomGlobals(
 	const navigateHistoryIndex = (nextIdx: number): void => {
 		if (nextIdx < 0 || nextIdx >= historyStack.length) return;
 		if (nextIdx === historyIndex) return;
+		const oldURL = currentUrl;
 		historyIndex = nextIdx;
 		const entry = historyStack[historyIndex];
-		updateUrlState(entry.url);
+		const newURL = entry.url;
+		const oldHash = parseUrlSafe(oldURL).hash;
+		const newHash = parseUrlSafe(newURL).hash;
+		const hashChanged = oldHash !== newHash;
+		updateUrlState(newURL);
 		const ev = new VirtualPopStateEvent('popstate', {
 			bubbles: false,
 			cancelable: false,
 			state: safeClone(entry.state),
 		});
+		const hashEv = hashChanged
+			? new VirtualHashChangeEvent('hashchange', {
+					bubbles: false,
+					cancelable: false,
+					oldURL,
+					newURL,
+				})
+			: null;
 		queueMicrotask(() => {
 			if (!disposed) {
 				windowEvents.dispatchEvent(ev);
+				if (hashEv && !disposed) {
+					windowEvents.dispatchEvent(hashEv);
+				}
 			}
 		});
 	};
@@ -7497,7 +7964,34 @@ export function installWorkerDomGlobals(
 	const BridgeHTMLDataElement = makeTagElementCtor('data');
 
 	class BridgeDOMParser {
-		parseFromString(str: string, _type: string): VirtualDocument {
+		parseFromString(str: string, type: string): VirtualDocument {
+			const mime = String(type ?? 'text/html')
+				.trim()
+				.toLowerCase();
+			if (
+				mime === 'image/svg+xml' ||
+				mime === 'text/xml' ||
+				mime === 'application/xml' ||
+				mime === 'application/xhtml+xml'
+			) {
+				const xmlDoc = new VirtualDocument({ url: currentUrl });
+				xmlDoc._inertParentDoc = doc;
+				const cleaned = String(str).replace(/^\s*<\?xml[\s\S]*?\?>\s*/i, '');
+				const frag = parseHTMLFragment(cleaned, xmlDoc);
+				while (frag.firstChild) {
+					const child = frag.firstChild;
+					if (
+						child.nodeType === 1 ||
+						child.nodeType === 8 ||
+						child.nodeType === 7
+					) {
+						xmlDoc.appendChild(child);
+					} else {
+						frag.removeChild(child);
+					}
+				}
+				return enhanceSubDocument ? enhanceSubDocument(xmlDoc) : xmlDoc;
+			}
 			const parsed = parseHTMLDocument(String(str), currentUrl);
 			parsed._inertParentDoc = doc;
 			return enhanceSubDocument ? enhanceSubDocument(parsed) : parsed;
@@ -8090,7 +8584,11 @@ export function installWorkerDomGlobals(
 	defineGlobal(target, 'frameElement', options.frameElement ?? null);
 	defineGlobal(target, 'frames', windowProxy);
 	defineAccessor(target, 'length', () => getConnectedIframes().length);
-	defineGlobal(target, 'name', '');
+	defineGlobal(
+		target,
+		'name',
+		typeof options.windowName === 'string' ? options.windowName : '',
+	);
 	defineAccessor(target, 'closed', () => windowClosed);
 	defineAccessor(target, 'origin', () => currentOrigin);
 	defineAccessor(
@@ -8579,6 +9077,58 @@ export function installWorkerDomGlobals(
 	defineGlobal(target, 'trustedTypes', new BridgeTrustedTypePolicyFactory());
 
 	// Standard Web Platform constructors and helpers
+	if (typeof AbortSignal === 'function') {
+		const abortSignalStatic = AbortSignal as unknown as {
+			any?: (signals: Iterable<AbortSignal>) => AbortSignal;
+			timeout?: (ms: number) => AbortSignal;
+		};
+		if (typeof abortSignalStatic.any !== 'function') {
+			Object.defineProperty(AbortSignal, 'any', {
+				configurable: true,
+				writable: true,
+				value: function any(signals: Iterable<AbortSignal>): AbortSignal {
+					const ctrl = new AbortController();
+					const list = Array.from(signals);
+					for (const sig of list) {
+						if (sig.aborted) {
+							ctrl.abort(sig.reason);
+							return ctrl.signal;
+						}
+					}
+					const onAbort = (sig: AbortSignal) => () => {
+						if (!ctrl.signal.aborted) {
+							ctrl.abort(sig.reason);
+						}
+					};
+					for (const sig of list) {
+						sig.addEventListener('abort', onAbort(sig), { once: true });
+					}
+					return ctrl.signal;
+				},
+			});
+		}
+		if (typeof abortSignalStatic.timeout !== 'function') {
+			Object.defineProperty(AbortSignal, 'timeout', {
+				configurable: true,
+				writable: true,
+				value: function timeout(ms: number): AbortSignal {
+					const ctrl = new AbortController();
+					const delay = Math.max(0, Number(ms) || 0);
+					setTimeout(() => {
+						if (!ctrl.signal.aborted) {
+							ctrl.abort(
+								createBridgeDOMException(
+									'The operation timed out.',
+									'TimeoutError',
+								),
+							);
+						}
+					}, delay);
+					return ctrl.signal;
+				},
+			});
+		}
+	}
 	const hostBuiltins: Array<[string, unknown]> = [
 		['URL', BridgeURL],
 		['URLSearchParams', URLSearchParams],
@@ -8916,7 +9466,11 @@ export function installWorkerDomGlobals(
 		['TransitionEvent', BridgeTransitionEvent],
 		['ClipboardEvent', BridgeClipboardEvent],
 		['DragEvent', BridgeDragEvent],
+		['DataTransfer', BridgeDataTransfer],
+		['DataTransferItem', BridgeDataTransferItem],
+		['DataTransferItemList', BridgeDataTransferItemList],
 		['SubmitEvent', VirtualSubmitEvent],
+		['ToggleEvent', VirtualToggleEvent],
 		['ProgressEvent', VirtualProgressEvent],
 		['CloseEvent', VirtualCloseEvent],
 		['CompositionEvent', BridgeCompositionEvent],
@@ -9206,6 +9760,304 @@ export function installWorkerDomGlobals(
 	defineGlobal(target, 'HTMLCanvasElement', BridgeHTMLCanvasElement);
 	markNativePrototype(BridgeHTMLCanvasElement, 'HTMLCanvasElement');
 
+	// Enhanced CSS namespace with modern CSS.supports(prop, val) & conditionText accuracy.
+	const EXTRA_SUPPORTED_CSS_PROPS = new Set([
+		'accent-color',
+		'anchor-name',
+		'animation-composition',
+		'animation-range',
+		'animation-timeline',
+		'appearance',
+		'aspect-ratio',
+		'backdrop-filter',
+		'block-size',
+		'border-block',
+		'border-block-color',
+		'border-block-end',
+		'border-block-start',
+		'border-block-style',
+		'border-block-width',
+		'border-end-end-radius',
+		'border-end-start-radius',
+		'border-inline',
+		'border-inline-color',
+		'border-inline-end',
+		'border-inline-start',
+		'border-inline-style',
+		'border-inline-width',
+		'border-start-end-radius',
+		'border-start-start-radius',
+		'caret-color',
+		'clip-path',
+		'color-scheme',
+		'contain',
+		'contain-intrinsic-block-size',
+		'contain-intrinsic-height',
+		'contain-intrinsic-inline-size',
+		'contain-intrinsic-size',
+		'contain-intrinsic-width',
+		'container',
+		'container-name',
+		'container-type',
+		'content-visibility',
+		'cx',
+		'cy',
+		'd',
+		'field-sizing',
+		'font-optical-sizing',
+		'font-palette',
+		'font-variation-settings',
+		'forced-color-adjust',
+		'hanging-punctuation',
+		'hyphenate-character',
+		'hyphens',
+		'image-rendering',
+		'inline-size',
+		'inset',
+		'inset-block',
+		'inset-block-end',
+		'inset-block-start',
+		'inset-inline',
+		'inset-inline-end',
+		'inset-inline-start',
+		'interpolate-size',
+		'isolation',
+		'line-clamp',
+		'margin-block',
+		'margin-block-end',
+		'margin-block-start',
+		'margin-inline',
+		'margin-inline-end',
+		'margin-inline-start',
+		'mask',
+		'mask-clip',
+		'mask-composite',
+		'mask-image',
+		'mask-mode',
+		'mask-origin',
+		'mask-position',
+		'mask-repeat',
+		'mask-size',
+		'max-block-size',
+		'max-inline-size',
+		'min-block-size',
+		'min-inline-size',
+		'mix-blend-mode',
+		'object-fit',
+		'object-position',
+		'offset',
+		'offset-anchor',
+		'offset-distance',
+		'offset-path',
+		'offset-position',
+		'offset-rotate',
+		'overflow-anchor',
+		'overflow-block',
+		'overflow-clip-margin',
+		'overflow-inline',
+		'overflow-wrap',
+		'overscroll-behavior',
+		'overscroll-behavior-block',
+		'overscroll-behavior-inline',
+		'overscroll-behavior-x',
+		'overscroll-behavior-y',
+		'padding-block',
+		'padding-block-end',
+		'padding-block-start',
+		'padding-inline',
+		'padding-inline-end',
+		'padding-inline-start',
+		'paint-order',
+		'position-anchor',
+		'position-area',
+		'position-try',
+		'position-try-fallbacks',
+		'position-visibility',
+		'print-color-adjust',
+		'r',
+		'rx',
+		'ry',
+		'scroll-margin-block',
+		'scroll-margin-bottom',
+		'scroll-margin-inline',
+		'scroll-margin-left',
+		'scroll-margin-right',
+		'scroll-margin-top',
+		'scroll-padding-block',
+		'scroll-padding-bottom',
+		'scroll-padding-inline',
+		'scroll-padding-left',
+		'scroll-padding-right',
+		'scroll-padding-top',
+		'scroll-snap-stop',
+		'scroll-timeline',
+		'scroll-timeline-axis',
+		'scroll-timeline-name',
+		'scrollbar-color',
+		'scrollbar-gutter',
+		'scrollbar-width',
+		'shape-image-threshold',
+		'shape-margin',
+		'shape-outside',
+		'text-box',
+		'text-box-edge',
+		'text-box-trim',
+		'text-decoration-color',
+		'text-decoration-line',
+		'text-decoration-skip-ink',
+		'text-decoration-style',
+		'text-decoration-thickness',
+		'text-emphasis',
+		'text-emphasis-color',
+		'text-emphasis-position',
+		'text-emphasis-style',
+		'text-rendering',
+		'text-underline-offset',
+		'text-underline-position',
+		'text-wrap',
+		'text-wrap-mode',
+		'text-wrap-style',
+		'timeline-scope',
+		'view-timeline',
+		'view-timeline-axis',
+		'view-timeline-inset',
+		'view-timeline-name',
+		'view-transition-class',
+		'view-transition-name',
+		'word-wrap',
+		'x',
+		'y',
+	]);
+	const ENUM_CSS_VALUES: Record<string, ReadonlySet<string>> = {
+		position: new Set(['static', 'relative', 'absolute', 'fixed', 'sticky']),
+		'container-type': new Set(['normal', 'size', 'inline-size']),
+		visibility: new Set(['visible', 'hidden', 'collapse']),
+		'box-sizing': new Set(['content-box', 'border-box']),
+		'flex-direction': new Set([
+			'row',
+			'row-reverse',
+			'column',
+			'column-reverse',
+		]),
+		'text-wrap': new Set(['wrap', 'nowrap', 'balance', 'pretty', 'stable']),
+	};
+	const CSS_WIDE_KEYWORDS = new Set([
+		'initial',
+		'inherit',
+		'unset',
+		'revert',
+		'revert-layer',
+	]);
+	const supportsEnhancedPropVal = (prop: string, val: string): boolean => {
+		const p = String(prop).trim();
+		const v = String(val).trim();
+		if (!p || !v) return false;
+		const lowerProp = p.toLowerCase();
+		const unprefixed = lowerProp.replace(/^-(webkit|moz|ms|o)-/, '');
+		const lowerVal = v.toLowerCase().replace(/\s*!important\s*$/, '');
+		if (!lowerVal) return false;
+		const enumSet = ENUM_CSS_VALUES[unprefixed];
+		if (
+			enumSet &&
+			!CSS_WIDE_KEYWORDS.has(lowerVal) &&
+			!lowerVal.includes('var(')
+		) {
+			return enumSet.has(lowerVal);
+		}
+		if (VirtualCSS.supports(p, v)) return true;
+		if (
+			EXTRA_SUPPORTED_CSS_PROPS.has(lowerProp) ||
+			EXTRA_SUPPORTED_CSS_PROPS.has(unprefixed)
+		) {
+			// Ensure balanced delimiters and no stray braces/semicolons
+			let depth = 0;
+			for (let i = 0; i < v.length; i++) {
+				const c = v[i];
+				if (c === '(') depth++;
+				else if (c === ')') {
+					depth--;
+					if (depth < 0) return false;
+				} else if (c === '{' || c === '}' || c === ';') {
+					return false;
+				}
+			}
+			return depth === 0;
+		}
+		return false;
+	};
+	const splitCssCondition = (input: string, kw: 'and' | 'or'): string[] => {
+		const parts: string[] = [];
+		let depth = 0;
+		let start = 0;
+		const needle = ` ${kw} `;
+		const lower = input.toLowerCase();
+		for (let i = 0; i < input.length; i++) {
+			const c = input[i];
+			if (c === '(') depth++;
+			else if (c === ')') depth = Math.max(0, depth - 1);
+			else if (depth === 0 && lower.startsWith(needle, i)) {
+				parts.push(input.slice(start, i).trim());
+				i += needle.length - 1;
+				start = i + 1;
+			}
+		}
+		if (parts.length > 0) parts.push(input.slice(start).trim());
+		return parts;
+	};
+	const evalEnhancedCondition = (raw: string): boolean => {
+		const expr = raw.trim();
+		if (!expr) return false;
+		const orParts = splitCssCondition(expr, 'or');
+		if (orParts.length > 1) return orParts.some(evalEnhancedCondition);
+		const andParts = splitCssCondition(expr, 'and');
+		if (andParts.length > 1) return andParts.every(evalEnhancedCondition);
+		if (/^not\s+/i.test(expr)) {
+			return !evalEnhancedCondition(expr.replace(/^not\s+/i, ''));
+		}
+		if (/^selector\s*\(/i.test(expr) && expr.endsWith(')')) {
+			const inner = expr.slice(expr.indexOf('(') + 1, -1).trim();
+			if (!inner || /^\d/.test(inner) || /[{};]/.test(inner)) return false;
+			return VirtualCSS.supports(expr);
+		}
+		if (expr.startsWith('(') && expr.endsWith(')')) {
+			const inner = expr.slice(1, -1).trim();
+			if (
+				inner.startsWith('(') ||
+				/^not\s+/i.test(inner) ||
+				/^selector\s*\(/i.test(inner) ||
+				splitCssCondition(inner, 'and').length > 1 ||
+				splitCssCondition(inner, 'or').length > 1
+			) {
+				return evalEnhancedCondition(inner);
+			}
+			const colon = inner.indexOf(':');
+			if (colon === -1) return false;
+			return supportsEnhancedPropVal(
+				inner.slice(0, colon),
+				inner.slice(colon + 1),
+			);
+		}
+		const colon = expr.indexOf(':');
+		if (colon !== -1) {
+			return supportsEnhancedPropVal(
+				expr.slice(0, colon),
+				expr.slice(colon + 1),
+			);
+		}
+		return false;
+	};
+	const enhancedCSS = {
+		escape: VirtualCSS.escape,
+		supports(conditionOrProperty: string, value?: string): boolean {
+			if (arguments.length >= 2 && value !== undefined) {
+				return supportsEnhancedPropVal(conditionOrProperty, value);
+			}
+			return evalEnhancedCondition(String(conditionOrProperty));
+		},
+	};
+	markNativeObject(enhancedCSS, 'CSS');
+	defineGlobal(target, 'CSS', enhancedCSS);
+
 	// Ensure built-in elements created via doc.createElement (including parseHTML)
 	// receive their bridge prototypes so instanceof and tag-specific APIs match browsers.
 	const builtInProtoByTag = new Map<string, object>([
@@ -9368,6 +10220,35 @@ export function installWorkerDomGlobals(
 		windowProxy as unknown as VirtualEventTarget,
 	);
 	doc._setWindowIntegration(windowEvents, windowProxy, documentProxy);
+	// Ensure BridgeHTMLElement.prototype exposes the real click() and Popover API
+	// descriptors before WorkerBrowserParityApis installs fallbacks.
+	const clickDesc = Object.getOwnPropertyDescriptor(
+		VirtualHTMLElement.prototype,
+		'click',
+	);
+	if (
+		clickDesc &&
+		!Object.getOwnPropertyDescriptor(BridgeHTMLElement.prototype, 'click')
+	) {
+		Object.defineProperty(BridgeHTMLElement.prototype, 'click', clickDesc);
+	}
+	for (const popProp of [
+		'popover',
+		'showPopover',
+		'hidePopover',
+		'togglePopover',
+	] as const) {
+		const desc = Object.getOwnPropertyDescriptor(
+			VirtualElement.prototype,
+			popProp,
+		);
+		if (
+			desc &&
+			!Object.getOwnPropertyDescriptor(BridgeHTMLElement.prototype, popProp)
+		) {
+			Object.defineProperty(BridgeHTMLElement.prototype, popProp, desc);
+		}
+	}
 	installWorkerBrowserParityApis({
 		target,
 		currentUrl: () => currentUrl,
@@ -9507,6 +10388,17 @@ export function installWorkerDomGlobals(
 		},
 		getParentWindowProxy(): unknown {
 			return parentWindowProxy;
+		},
+		getSiblingWindowProxy(nodeId: number): unknown {
+			const existing = siblingWindowProxies.get(nodeId);
+			if (existing) return existing;
+			const siblings = options.getSiblingFrames?.() ?? [];
+			const found = siblings.find((s) => s.nodeId === nodeId);
+			return getOrCreateSiblingProxy(
+				nodeId,
+				found?.name ?? '',
+				found?.origin ?? currentOrigin,
+			);
 		},
 		handleForwardedEvent,
 		dispose(): void {

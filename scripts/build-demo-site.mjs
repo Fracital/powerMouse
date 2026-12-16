@@ -643,20 +643,21 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 				const raw = await ghRes.json();
 				if (Array.isArray(raw) && raw.length > 0) {
 					commits = raw.map((c) => {
-						const login =
-							c.author?.login || c.commit?.author?.name || 'unknown';
+						const authorName =
+							c.commit?.author?.name || c.author?.login || 'unknown';
+						const avKey = c.author?.login || authorName;
 						const rawAv = c.author?.avatar_url
 							? `${c.author.avatar_url}${c.author.avatar_url.includes('?') ? '&' : '?'}s=48`
 							: null;
-						if (rawAv) avatarUrls.set(login, rawAv);
+						if (rawAv) avatarUrls.set(avKey, rawAv);
 						return {
 							sha: String(c.sha || '').slice(0, 7),
 							url: c.html_url || `${repoUrl}/commit/${c.sha}`,
 							message: String(c.commit?.message || '').split('\n')[0],
-							author: login,
+							author: authorName,
 							date: c.commit?.author?.date || c.commit?.committer?.date || '',
 							deployed: true,
-							_avKey: rawAv ? login : null,
+							_avKey: rawAv ? avKey : null,
 						};
 					});
 				}

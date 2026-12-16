@@ -1,0 +1,24 @@
+[package]
+name = "stomp_edge"
+version = "0.1.0"
+edition = "2021"
+description = "STomp server-side 1-RTT Page Bundler C-ABI library for holyWisp HMR"
+
+# Standalone crate: keep separate from the wasm32 workspace in ../Cargo.toml.
+[workspace]
+
+[lib]
+name = "stomp_edge"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+flate2 = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+url = "2"
+webpki-roots = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

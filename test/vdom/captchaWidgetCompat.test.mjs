@@ -568,4 +568,610 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			rt.dispose();
 		}
 	});
+
+	test('reCAPTCHA v2 bootstrap (api.js -> recaptcha__en.js -> api2/anchor + api2/bframe with window.name, referrer, ancestorOrigins, sibling MessageChannel)', async () => {
+		const { createShadowFrame } = await import('../../dist/vdom.mjs');
+
+		function makeMockHostDoc() {
+			function makeStyle() {
+				const map = new Map();
+				return {
+					get cssText() {
+						return Array.from(map.entries())
+							.map(([k, v]) => `${k}: ${v}`)
+							.join('; ');
+					},
+					set cssText(val) {
+						map.clear();
+						for (const part of String(val).split(';')) {
+							const idx = part.indexOf(':');
+							if (idx === -1) continue;
+							const k = part.slice(0, idx).trim();
+							const v = part.slice(idx + 1).trim();
+							if (k) map.set(k, v);
+						}
+					},
+					setProperty(k, v) {
+						map.set(k, String(v));
+					},
+					removeProperty(k) {
+						map.delete(k);
+					},
+					getPropertyValue(k) {
+						return map.get(k) ?? '';
+					},
+				};
+			}
+			function makeNode(nodeType, tagName = '') {
+				const attrs = new Map();
+				const children = [];
+				let textVal = '';
+				const node = {
+					nodeType,
+					tagName: tagName ? tagName.toUpperCase() : '',
+					localName: tagName ? tagName.toLowerCase() : '',
+					parentNode: null,
+					childNodes: children,
+					style: makeStyle(),
+					shadowRoot: null,
+					get firstChild() {
+						return children[0] ?? null;
+					},
+					get className() {
+						return attrs.get('class') ?? '';
+					},
+					set className(v) {
+						attrs.set('class', String(v));
+					},
+					get textContent() {
+						return nodeType === 3
+							? textVal
+							: children.map((c) => c.textContent).join('');
+					},
+					set textContent(v) {
+						if (nodeType === 3) textVal = String(v ?? '');
+						else {
+							children.length = 0;
+							if (v) {
+								const t = makeNode(3);
+								t.textContent = String(v);
+								node.appendChild(t);
+							}
+						}
+					},
+					get attributes() {
+						return Array.from(attrs.entries()).map(([name, value]) => ({
+							name,
+							value,
+						}));
+					},
+					setAttribute(k, v) {
+						attrs.set(String(k).toLowerCase(), String(v));
+					},
+					getAttribute(k) {
+						const key = String(k).toLowerCase();
+						return attrs.has(key) ? attrs.get(key) : null;
+					},
+					removeAttribute(k) {
+						attrs.delete(String(k).toLowerCase());
+					},
+					hasAttribute(k) {
+						return attrs.has(String(k).toLowerCase());
+					},
+					appendChild(c) {
+						if (c.parentNode) c.parentNode.removeChild(c);
+						c.parentNode = node;
+						children.push(c);
+						return c;
+					},
+					insertBefore(c, ref) {
+						if (c.parentNode) c.parentNode.removeChild(c);
+						c.parentNode = node;
+						const idx = ref ? children.indexOf(ref) : -1;
+						if (idx === -1) children.push(c);
+						else children.splice(idx, 0, c);
+						return c;
+					},
+					removeChild(c) {
+						const idx = children.indexOf(c);
+						if (idx !== -1) {
+							children.splice(idx, 1);
+							c.parentNode = null;
+						}
+						return c;
+					},
+					addEventListener() {},
+					removeEventListener() {},
+					attachShadow() {
+						const sr = makeNode(11, '#shadow-root');
+						sr.mode = 'closed';
+						sr.adoptedStyleSheets = [];
+						node.shadowRoot = sr;
+						return sr;
+					},
+				};
+				return node;
+			}
+			const doc = {
+				head: makeNode(1, 'head'),
+				createElement(tag) {
+					const el = makeNode(1, tag);
+					el.ownerDocument = doc;
+					return el;
+				},
+				createTextNode(t) {
+					const n = makeNode(3);
+					n.textContent = t;
+					n.ownerDocument = doc;
+					return n;
+				},
+				createComment(t) {
+					const n = makeNode(8);
+					n.textContent = t;
+					n.ownerDocument = doc;
+					return n;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+			};
+			return doc;
+		}
+
+		const hostDoc = makeMockHostDoc();
+		const hostEl = hostDoc.createElement('div');
+		const parentUrl = 'https://example.org/signup';
+		const frame = createShadowFrame(hostEl, {
+			inProcess: true,
+			hostDocument: hostDoc,
+			url: parentUrl,
+			fetchResource: async (url) => {
+				if (url === 'https://www.google.com/recaptcha/api.js') {
+					return `(function(){
+						var w = window, cfg = w['___grecaptcha_cfg'] = w['___grecaptcha_cfg'] || {};
+						var d = document, po = d.createElement('script');
+						po.type = 'text/javascript';
+						po.async = true;
+						po.src = 'https://www.gstatic.com/recaptcha/releases/test/recaptcha__en.js';
+						po.crossOrigin = 'anonymous';
+						po.integrity = 'sha384-test';
+						var e = d.querySelector('script[nonce]');
+						var n = e && (e['nonce'] || e.getAttribute('nonce'));
+						if (n) po.setAttribute('nonce', n);
+						var s = d.getElementsByTagName('script')[0];
+						s.parentNode.insertBefore(po, s);
+					})();`;
+				}
+				if (
+					url ===
+					'https://www.gstatic.com/recaptcha/releases/test/recaptcha__en.js'
+				) {
+					return `(function(){
+						var mount = document.querySelector('.g-recaptcha');
+						if (!mount) return;
+						var anchor = document.createElement('iframe');
+						anchor.title = 'reCAPTCHA';
+						anchor.name = 'a-xyz123';
+						anchor.width = '304';
+						anchor.height = '78';
+						anchor.src = 'https://www.google.com/recaptcha/api2/anchor?k=' + mount.getAttribute('data-sitekey');
+						mount.appendChild(anchor);
+						window.addEventListener('message', function(ev) {
+							if (ev.data === 'recaptcha-setup' && ev.ports && ev.ports[0]) {
+								var port = ev.ports[0];
+								port.onmessage = function(pe) {
+									window.__recaptchaResult = pe.data;
+									if (pe.data && pe.data.stage === 'anchor-ready') {
+										var bframe = document.createElement('iframe');
+										bframe.name = 'c-xyz123';
+										bframe.src = 'https://www.google.com/recaptcha/api2/bframe?k=' + mount.getAttribute('data-sitekey');
+										document.body.appendChild(bframe);
+									}
+								};
+								port.postMessage({ ack: true });
+							}
+						});
+					})();`;
+				}
+				return '';
+			},
+			fetchHtml: async (targetUrl) => {
+				if (targetUrl.includes('/recaptcha/api2/anchor')) {
+					return {
+						url: targetUrl,
+						html: `<!doctype html><html><body>
+							<div id="recaptcha-anchor" role="checkbox" aria-checked="false">I'm not a robot</div>
+							<script>
+								var ch = new MessageChannel();
+								ch.port1.onmessage = function(pe) {
+									if (pe.data && pe.data.ack) {
+										ch.port1.postMessage({
+											stage: 'anchor-ready',
+											name: window.name,
+											referrer: document.referrer,
+											ancestor0: location.ancestorOrigins[0],
+											ancestorLen: location.ancestorOrigins.length,
+											containsParent: location.ancestorOrigins.contains('https://example.org'),
+										});
+									}
+								};
+								window.parent.postMessage('recaptcha-setup', 'https://example.org', [ch.port2]);
+								window.addEventListener('message', function(ev) {
+									if (ev.data && ev.data.from === 'bframe' && ev.ports && ev.ports[0]) {
+										var sp = ev.ports[0];
+										sp.onmessage = function(spe) {
+											sp.postMessage({ siblingPong: spe.data.ping + 1, anchorName: window.name });
+										};
+										ch.port1.postMessage({
+											stage: 'sibling-linked',
+											bframeName: ev.data.bframeName,
+											anchorName: window.name,
+											referrer: document.referrer,
+											ancestor0: location.ancestorOrigins[0],
+										});
+									}
+								});
+							</script>
+						</body></html>`,
+					};
+				}
+				if (targetUrl.includes('/recaptcha/api2/bframe')) {
+					return {
+						url: targetUrl,
+						html: `<!doctype html><html><body>
+							<script>
+								var anchorName = window.name.replace('c-', 'a-');
+								var anchorWin = window.parent.frames[anchorName];
+								var sch = new MessageChannel();
+								sch.port1.onmessage = function(pe) {
+									window.__siblingReply = pe.data;
+								};
+								anchorWin.postMessage({ from: 'bframe', bframeName: window.name }, 'https://www.google.com', [sch.port2]);
+								sch.port1.postMessage({ ping: 99 });
+							</script>
+						</body></html>`,
+					};
+				}
+				return {
+					url: targetUrl,
+					html: '<!doctype html><html><body></body></html>',
+				};
+			},
+		});
+
+		try {
+			frame.loadHTML(
+				`<!doctype html><html><head>
+					<script src="https://www.google.com/recaptcha/api.js" async defer nonce="recap-nonce-1"></script>
+				</head><body>
+					<div class="g-recaptcha" data-sitekey="6Le-test-key"></div>
+				</body></html>`,
+				parentUrl,
+			);
+
+			await new Promise((r) => setTimeout(r, 200));
+			frame.viewport.flush();
+
+			const parentState = JSON.parse(
+				await frame.eval('JSON.stringify(window.__recaptchaResult || null)'),
+			);
+			assert.deepEqual(parentState, {
+				stage: 'sibling-linked',
+				bframeName: 'c-xyz123',
+				anchorName: 'a-xyz123',
+				referrer: 'https://example.org/signup',
+				ancestor0: 'https://example.org',
+			});
+
+			const bframeChild = Array.from(frame.childFrames.values()).find((c) =>
+				c.src.includes('/recaptcha/api2/bframe'),
+			);
+			assert.ok(bframeChild, 'bframe child should be mounted');
+			assert.equal(bframeChild.name, 'c-xyz123');
+			const bframeReply = JSON.parse(
+				bframeChild.runtime.realm.evaluate(
+					'JSON.stringify(window.__siblingReply || null)',
+				),
+			);
+			assert.deepEqual(bframeReply, {
+				siblingPong: 100,
+				anchorName: 'a-xyz123',
+			});
+		} finally {
+			frame.dispose();
+		}
+	});
+
+	test('PointerLock hostDoc mousemove/pointermove/mousedown/mouseup/wheel forwarding, zero-allocation coalescing, and WorkerDomBridge delivery', async () => {
+		const { ViewportHost, VirtualDocument, installWorkerDomGlobals } =
+			await import('../../dist/vdom.mjs');
+
+		const docListeners = new Map();
+		const shadowListeners = new Map();
+		function makeStyle() {
+			const map = new Map();
+			return {
+				setProperty(k, v) {
+					map.set(k, String(v));
+				},
+				removeProperty(k) {
+					map.delete(k);
+				},
+				getPropertyValue(k) {
+					return map.get(k) ?? '';
+				},
+			};
+		}
+		function makeHostNode(nodeType, tagName = '') {
+			const attrs = new Map();
+			const children = [];
+			const node = {
+				nodeType,
+				tagName: tagName ? tagName.toUpperCase() : '',
+				localName: tagName ? tagName.toLowerCase() : '',
+				parentNode: null,
+				childNodes: children,
+				style: makeStyle(),
+				shadowRoot: null,
+				get firstChild() {
+					return children[0] ?? null;
+				},
+				get className() {
+					return attrs.get('class') ?? '';
+				},
+				set className(v) {
+					attrs.set('class', String(v));
+				},
+				setAttribute(k, v) {
+					attrs.set(String(k).toLowerCase(), String(v));
+				},
+				getAttribute(k) {
+					return attrs.get(String(k).toLowerCase()) ?? null;
+				},
+				removeAttribute(k) {
+					attrs.delete(String(k).toLowerCase());
+				},
+				appendChild(c) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					children.push(c);
+					return c;
+				},
+				insertBefore(c, ref) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx === -1) children.push(c);
+					else children.splice(idx, 0, c);
+					return c;
+				},
+				removeChild(c) {
+					const idx = children.indexOf(c);
+					if (idx !== -1) {
+						children.splice(idx, 1);
+						c.parentNode = null;
+					}
+					return c;
+				},
+				addEventListener(type, fn) {
+					let set = shadowListeners.get(type);
+					if (!set) {
+						set = new Set();
+						shadowListeners.set(type, set);
+					}
+					set.add(fn);
+				},
+				removeEventListener(type, fn) {
+					shadowListeners.get(type)?.delete(fn);
+				},
+				attachShadow() {
+					const sr = makeHostNode(11, '#shadow-root');
+					sr.mode = 'closed';
+					sr.adoptedStyleSheets = [];
+					node.shadowRoot = sr;
+					return sr;
+				},
+			};
+			return node;
+		}
+
+		const hostDoc = {
+			head: makeHostNode(1, 'head'),
+			pointerLockElement: null,
+			createElement(tag) {
+				const el = makeHostNode(1, tag);
+				el.ownerDocument = hostDoc;
+				return el;
+			},
+			createTextNode() {
+				return makeHostNode(3);
+			},
+			createComment() {
+				return makeHostNode(8);
+			},
+			addEventListener(type, fn) {
+				let set = docListeners.get(type);
+				if (!set) {
+					set = new Set();
+					docListeners.set(type, set);
+				}
+				set.add(fn);
+			},
+			removeEventListener(type, fn) {
+				docListeners.get(type)?.delete(fn);
+			},
+			dispatchDocEvent(type, ev) {
+				for (const fn of Array.from(docListeners.get(type) ?? [])) {
+					fn(ev);
+				}
+			},
+		};
+		const hostEl = hostDoc.createElement('div');
+		const vdoc = new VirtualDocument('https://krunker.io/');
+		const html = vdoc.createElement('html');
+		const body = vdoc.createElement('body');
+		const canvas = vdoc.createElement('canvas');
+		body.appendChild(canvas);
+		html.appendChild(body);
+		vdoc.appendChild(html);
+
+		const forwardedEvents = [];
+		const scheduledFrames = [];
+		const viewport = new ViewportHost(hostEl, {
+			instanceId: 'krunk-pl-test',
+			hostDocument: hostDoc,
+			virtualDocument: vdoc,
+			onEvent: (ev) => forwardedEvents.push(ev),
+			scheduleFrame: (cb) => {
+				scheduledFrames.push(cb);
+				return scheduledFrames.length;
+			},
+			cancelFrame: () => {},
+		});
+
+		const winTarget = {};
+		const bridge = installWorkerDomGlobals(winTarget, {
+			doc: vdoc,
+			url: 'https://krunker.io/',
+			origin: 'https://krunker.io',
+		});
+
+		try {
+			// Mount canvas node in ViewportHost
+			viewport.enqueue([
+				{ op: 1, nodeId: canvas.nodeId, tagName: 'canvas' },
+				{ op: 4, parentId: 0, childId: canvas.nodeId },
+			]);
+			viewport.flush();
+
+			// Simulate closed-ShadowRoot fallback: hostEl holds pointerLockElement
+			viewport.handleMediaCommand({
+				op: 'pointer_lock',
+				nodeId: canvas.nodeId,
+			});
+			hostDoc.pointerLockElement = hostEl;
+			hostDoc.dispatchDocEvent('pointerlockchange', {});
+
+			// Deliver pointerlockchange to WorkerDomBridge
+			assert.equal(forwardedEvents.length, 1);
+			assert.equal(forwardedEvents[0].type, 'pointerlockchange');
+			assert.equal(forwardedEvents[0].pointerLockNodeId, canvas.nodeId);
+			bridge.handleForwardedEvent(forwardedEvents[0]);
+			assert.equal(vdoc._pointerLockElement, canvas);
+			forwardedEvents.length = 0;
+
+			// High-frequency 1000Hz mousemove events on hostDoc (never entering closed shadow)
+			hostDoc.dispatchDocEvent('mousemove', {
+				clientX: 100,
+				clientY: 200,
+				movementX: 12,
+				movementY: -4,
+				buttons: 1,
+			});
+			const queuedObj = viewport.pendingMoveEvents.get('mousemove');
+			assert.ok(queuedObj, 'first mousemove should be queued');
+
+			hostDoc.dispatchDocEvent('mousemove', {
+				clientX: 105,
+				clientY: 198,
+				movementX: 8,
+				movementY: -6,
+				buttons: 1,
+			});
+			// Verify zero-allocation in-place mutation (exact same object reference!)
+			assert.strictEqual(
+				viewport.pendingMoveEvents.get('mousemove'),
+				queuedObj,
+				'coalescing must mutate queued move entry in-place without allocating a new object',
+			);
+			assert.equal(queuedObj.movementX, 20);
+			assert.equal(queuedObj.movementY, -10);
+			assert.equal(queuedObj.clientX, 105);
+			assert.equal(queuedObj.clientY, 198);
+			assert.equal(queuedObj.nodeId, canvas.nodeId);
+
+			// mousedown on hostDoc flushes pending moves first, then forwards mousedown
+			hostDoc.dispatchDocEvent('mousedown', {
+				clientX: 105,
+				clientY: 198,
+				button: 0,
+				buttons: 1,
+			});
+			hostDoc.dispatchDocEvent('wheel', {
+				clientX: 105,
+				clientY: 198,
+				deltaX: 0,
+				deltaY: -120,
+				deltaMode: 0,
+			});
+
+			assert.equal(forwardedEvents.length, 3);
+			assert.equal(forwardedEvents[0].type, 'mousemove');
+			assert.equal(forwardedEvents[0].movementX, 20);
+			assert.equal(forwardedEvents[0].movementY, -10);
+			assert.equal(forwardedEvents[1].type, 'mousedown');
+			assert.equal(forwardedEvents[1].button, 0);
+			assert.equal(forwardedEvents[1].buttons, 1);
+			assert.equal(forwardedEvents[2].type, 'wheel');
+			assert.equal(forwardedEvents[2].deltaY, -120);
+
+			// Verify WorkerDomBridge delivers to _pointerLockElement and bubbles to document & window
+			const received = [];
+			canvas.addEventListener('mousemove', (e) =>
+				received.push(['canvas', e.type, e.movementX, e.movementY, e.buttons]),
+			);
+			vdoc.addEventListener('mousemove', (e) =>
+				received.push(['doc', e.type, e.movementX, e.movementY, e.buttons]),
+			);
+			winTarget.addEventListener('mousemove', (e) =>
+				received.push(['win', e.type, e.movementX, e.movementY, e.buttons]),
+			);
+			winTarget.addEventListener('mousedown', (e) =>
+				received.push(['win', e.type, e.button, e.buttons]),
+			);
+			winTarget.addEventListener('wheel', (e) =>
+				received.push(['win', e.type, e.deltaY]),
+			);
+
+			for (const ev of forwardedEvents) {
+				bridge.handleForwardedEvent(ev);
+			}
+			assert.deepEqual(received, [
+				['canvas', 'mousemove', 20, -10, 1],
+				['doc', 'mousemove', 20, -10, 1],
+				['win', 'mousemove', 20, -10, 1],
+				['win', 'mousedown', 0, 1],
+				['win', 'wheel', -120],
+			]);
+
+			// Verify WeakSet dedupe: shadow-originated event followed by hostDoc does not double-fire
+			forwardedEvents.length = 0;
+			const sharedEvent = {
+				target: viewport.getNode(canvas.nodeId),
+				clientX: 110,
+				clientY: 205,
+				button: 2,
+				buttons: 2,
+			};
+			for (const fn of Array.from(shadowListeners.get('mousedown') ?? [])) {
+				fn(sharedEvent);
+			}
+			hostDoc.dispatchDocEvent('mousedown', sharedEvent);
+			assert.equal(
+				forwardedEvents.filter((e) => e.type === 'mousedown').length,
+				1,
+				'shadow-originated event must not double-fire on hostDoc',
+			);
+
+			// Verify dispose cleans up hostDoc pointer listeners
+			viewport.dispose();
+			assert.equal(docListeners.get('mousemove')?.size ?? 0, 0);
+			assert.equal(docListeners.get('pointermove')?.size ?? 0, 0);
+			assert.equal(docListeners.get('mousedown')?.size ?? 0, 0);
+			assert.equal(docListeners.get('mouseup')?.size ?? 0, 0);
+			assert.equal(docListeners.get('wheel')?.size ?? 0, 0);
+		} finally {
+			bridge.dispose();
+			viewport.dispose();
+		}
+	});
 });

@@ -3,6 +3,42 @@
 // module import.
 
 export {
+	ClientCacheManifest,
+	decodePageBundleFrame,
+	decodePageBundleStream,
+	deriveResponseKey,
+	EdgeBundleClient,
+	encodePageBundleRequest,
+	fnv1a64UrlHash,
+	PageBundleStreamDecoder,
+	PB_ALT_ENDPOINT,
+	PB_DEFAULT_ENDPOINT,
+	PB_DEFAULT_FLAGS,
+	PB_ENCODING_RAW,
+	PB_ENTRY_TYPE,
+	PB_FLAG,
+	PB_KEY_LEN,
+	PB_MAX_REQ_BYTES,
+	PB_RESP_XOR_MASK,
+	PB_WIRE_VERSION,
+	PB_WISP_EXT_TYPE,
+	PB_WISP_STREAM_TYPE,
+} from './EdgeBundleClient';
+export type {
+	CachedManifestRecord,
+	EdgeBundleClientOptions,
+	EncodedPageBundleRequest,
+	PageBundleDecodeResult,
+	PageBundleEntry,
+	PageBundleEntryType,
+	PageBundleRequestInput,
+	PageBundleTrailerStats,
+	PreloadedResourceCacheLike,
+	WispPageBundleStreamOptions,
+	WispPageBundleTransport,
+} from './EdgeBundleClient';
+
+export {
 	complexSpecificity,
 	computeSpecificity,
 	matchCompound,

@@ -1,0 +1,429 @@
+//! Page Bundle v1 binary wire format (little-endian, 16-byte XOR obfuscation).
+
+use std::fmt;
+
+pub const WIRE_VERSION: u8 = 1;
+pub const KEY_LEN: usize = 16;
+pub const RESP_XOR_MASK: u8 = 0x5A;
+pub const MAX_REQ_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_URL_BYTES: usize = 8192;
+pub const MAX_METHOD_BYTES: usize = 32;
+pub const MAX_HEADERS: usize = 256;
+pub const MAX_CACHE_HASHES: usize = 4096;
+
+pub const FLAG_JS: u8 = 1 << 0;
+pub const FLAG_CSS: u8 = 1 << 1;
+pub const FLAG_FONTS: u8 = 1 << 2;
+pub const FLAG_ICONS: u8 = 1 << 3;
+pub const FLAG_SCOPE_CSS: u8 = 1 << 4;
+
+pub const ENTRY_HTML: u8 = 0x01;
+pub const ENTRY_CSS: u8 = 0x02;
+pub const ENTRY_JS: u8 = 0x03;
+pub const ENTRY_FONT: u8 = 0x04;
+pub const ENTRY_ICON: u8 = 0x05;
+pub const ENTRY_CACHE_HIT_ACK: u8 = 0x06;
+pub const ENTRY_TRAILER: u8 = 0xFF;
+
+pub const ENCODING_RAW: u8 = 0;
+
+pub const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+pub const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WireError {
+    Truncated,
+    Oversized,
+    UnsupportedVersion(u8),
+    InvalidField(&'static str),
+    InvalidUtf8,
+}
+
+impl fmt::Display for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WireError::Truncated => write!(f, "truncated page bundle frame"),
+            WireError::Oversized => write!(f, "page bundle exceeds max size"),
+            WireError::UnsupportedVersion(v) => write!(f, "unsupported wire version {v}"),
+            WireError::InvalidField(name) => write!(f, "invalid wire field: {name}"),
+            WireError::InvalidUtf8 => write!(f, "invalid utf-8 in wire string"),
+        }
+    }
+}
+
+impl std::error::Error for WireError {}
+
+/// Standard FNV-1a 64-bit hash of UTF-8 URL bytes.
+#[inline]
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = FNV1A_64_OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(FNV1A_64_PRIME);
+    }
+    hash
+}
+
+#[inline]
+pub fn fnv1a_64_url(url: &str) -> u64 {
+    fnv1a_64(url.as_bytes())
+}
+
+/// Derive the per-response XOR key `R[j] = K[j] ^ 0x5A`.
+#[inline]
+pub fn response_key(req_key: &[u8; KEY_LEN]) -> [u8; KEY_LEN] {
+    let mut out = [0u8; KEY_LEN];
+    for i in 0..KEY_LEN {
+        out[i] = req_key[i] ^ RESP_XOR_MASK;
+    }
+    out
+}
+
+#[inline]
+pub fn xor_mask_in_place(data: &mut [u8], key: &[u8; KEY_LEN]) {
+    for (i, b) in data.iter_mut().enumerate() {
+        *b ^= key[i & 15];
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageBundleRequest {
+    pub key: [u8; KEY_LEN],
+    pub version: u8,
+    pub flags: u8,
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub cache_hashes: Vec<u64>,
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BundleEntry {
+    pub entry_type: u8,
+    pub encoding: u8,
+    pub status: u16,
+    pub url_hash: u64,
+    pub final_url: String,
+    pub content_type: String,
+    pub headers: Vec<(String, String)>,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrailerStats {
+    pub total_entries: u16,
+    pub edge_elapsed_ms: u32,
+    pub skipped_cached: u16,
+}
+
+struct Cursor<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    fn read_u8(&mut self) -> Result<u8, WireError> {
+        if self.pos + 1 > self.buf.len() {
+            return Err(WireError::Truncated);
+        }
+        let v = self.buf[self.pos];
+        self.pos += 1;
+        Ok(v)
+    }
+
+    fn read_u16(&mut self) -> Result<u16, WireError> {
+        if self.pos + 2 > self.buf.len() {
+            return Err(WireError::Truncated);
+        }
+        let v = u16::from_le_bytes([self.buf[self.pos], self.buf[self.pos + 1]]);
+        self.pos += 2;
+        Ok(v)
+    }
+
+    fn read_u32(&mut self) -> Result<u32, WireError> {
+        if self.pos + 4 > self.buf.len() {
+            return Err(WireError::Truncated);
+        }
+        let v = u32::from_le_bytes([
+            self.buf[self.pos],
+            self.buf[self.pos + 1],
+            self.buf[self.pos + 2],
+            self.buf[self.pos + 3],
+        ]);
+        self.pos += 4;
+        Ok(v)
+    }
+
+    fn read_u64(&mut self) -> Result<u64, WireError> {
+        if self.pos + 8 > self.buf.len() {
+            return Err(WireError::Truncated);
+        }
+        let mut arr = [0u8; 8];
+        arr.copy_from_slice(&self.buf[self.pos..self.pos + 8]);
+        self.pos += 8;
+        Ok(u64::from_le_bytes(arr))
+    }
+
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], WireError> {
+        if self.pos.checked_add(len).map_or(true, |end| end > self.buf.len()) {
+            return Err(WireError::Truncated);
+        }
+        let slice = &self.buf[self.pos..self.pos + len];
+        self.pos += len;
+        Ok(slice)
+    }
+
+    fn read_string(&mut self, len: usize) -> Result<String, WireError> {
+        let bytes = self.read_bytes(len)?;
+        std::str::from_utf8(bytes)
+            .map(|s| s.to_owned())
+            .map_err(|_| WireError::InvalidUtf8)
+    }
+}
+
+pub fn decode_request(buf: &[u8]) -> Result<PageBundleRequest, WireError> {
+    if buf.len() > MAX_REQ_BYTES {
+        return Err(WireError::Oversized);
+    }
+    if buf.len() < KEY_LEN + 2 {
+        return Err(WireError::Truncated);
+    }
+
+    let mut key = [0u8; KEY_LEN];
+    key.copy_from_slice(&buf[..KEY_LEN]);
+
+    let mut unmasked = buf[KEY_LEN..].to_vec();
+    xor_mask_in_place(&mut unmasked, &key);
+
+    let mut cur = Cursor::new(&unmasked);
+    let version = cur.read_u8()?;
+    if version != WIRE_VERSION {
+        return Err(WireError::UnsupportedVersion(version));
+    }
+    let flags = cur.read_u8()?;
+
+    let url_len = cur.read_u16()? as usize;
+    if url_len == 0 || url_len > MAX_URL_BYTES {
+        return Err(WireError::InvalidField("url_len"));
+    }
+    let url = cur.read_string(url_len)?;
+
+    let method_len = cur.read_u16()? as usize;
+    if method_len == 0 || method_len > MAX_METHOD_BYTES {
+        return Err(WireError::InvalidField("method_len"));
+    }
+    let method = cur.read_string(method_len)?;
+
+    let headers_count = cur.read_u16()? as usize;
+    if headers_count > MAX_HEADERS {
+        return Err(WireError::InvalidField("headers_count"));
+    }
+    let mut headers = Vec::with_capacity(headers_count);
+    for _ in 0..headers_count {
+        let k_len = cur.read_u16()? as usize;
+        let k = cur.read_string(k_len)?;
+        let v_len = cur.read_u16()? as usize;
+        let v = cur.read_string(v_len)?;
+        headers.push((k, v));
+    }
+
+    let cache_hash_count = cur.read_u16()? as usize;
+    if cache_hash_count > MAX_CACHE_HASHES {
+        return Err(WireError::InvalidField("cache_hash_count"));
+    }
+    let mut cache_hashes = Vec::with_capacity(cache_hash_count);
+    for _ in 0..cache_hash_count {
+        cache_hashes.push(cur.read_u64()?);
+    }
+
+    let body_len = cur.read_u32()? as usize;
+    if body_len > MAX_REQ_BYTES {
+        return Err(WireError::Oversized);
+    }
+    let body = cur.read_bytes(body_len)?.to_vec();
+
+    Ok(PageBundleRequest {
+        key,
+        version,
+        flags,
+        url,
+        method,
+        headers,
+        cache_hashes,
+        body,
+    })
+}
+
+pub fn encode_request(req: &PageBundleRequest) -> Result<Vec<u8>, WireError> {
+    if req.url.is_empty() || req.url.len() > MAX_URL_BYTES {
+        return Err(WireError::InvalidField("url_len"));
+    }
+    if req.method.is_empty() || req.method.len() > MAX_METHOD_BYTES {
+        return Err(WireError::InvalidField("method_len"));
+    }
+    if req.headers.len() > MAX_HEADERS {
+        return Err(WireError::InvalidField("headers_count"));
+    }
+    if req.cache_hashes.len() > MAX_CACHE_HASHES {
+        return Err(WireError::InvalidField("cache_hash_count"));
+    }
+
+    let mut payload = Vec::with_capacity(
+        64 + req.url.len() + req.method.len() + req.cache_hashes.len() * 8 + req.body.len(),
+    );
+    payload.push(req.version);
+    payload.push(req.flags);
+    payload.extend_from_slice(&(req.url.len() as u16).to_le_bytes());
+    payload.extend_from_slice(req.url.as_bytes());
+    payload.extend_from_slice(&(req.method.len() as u16).to_le_bytes());
+    payload.extend_from_slice(req.method.as_bytes());
+    payload.extend_from_slice(&(req.headers.len() as u16).to_le_bytes());
+    for (k, v) in &req.headers {
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        if kb.len() > u16::MAX as usize || vb.len() > u16::MAX as usize {
+            return Err(WireError::InvalidField("header_len"));
+        }
+        payload.extend_from_slice(&(kb.len() as u16).to_le_bytes());
+        payload.extend_from_slice(kb);
+        payload.extend_from_slice(&(vb.len() as u16).to_le_bytes());
+        payload.extend_from_slice(vb);
+    }
+    payload.extend_from_slice(&(req.cache_hashes.len() as u16).to_le_bytes());
+    for &h in &req.cache_hashes {
+        payload.extend_from_slice(&h.to_le_bytes());
+    }
+    if req.body.len() > MAX_REQ_BYTES {
+        return Err(WireError::Oversized);
+    }
+    payload.extend_from_slice(&(req.body.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&req.body);
+
+    if KEY_LEN + payload.len() > MAX_REQ_BYTES {
+        return Err(WireError::Oversized);
+    }
+
+    xor_mask_in_place(&mut payload, &req.key);
+    let mut out = Vec::with_capacity(KEY_LEN + payload.len());
+    out.extend_from_slice(&req.key);
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+pub fn encode_trailer_payload(stats: TrailerStats) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8);
+    out.extend_from_slice(&stats.total_entries.to_le_bytes());
+    out.extend_from_slice(&stats.edge_elapsed_ms.to_le_bytes());
+    out.extend_from_slice(&stats.skipped_cached.to_le_bytes());
+    out
+}
+
+pub fn decode_trailer_payload(bytes: &[u8]) -> Result<TrailerStats, WireError> {
+    if bytes.len() < 8 {
+        return Err(WireError::Truncated);
+    }
+    let total_entries = u16::from_le_bytes([bytes[0], bytes[1]]);
+    let edge_elapsed_ms = u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]);
+    let skipped_cached = u16::from_le_bytes([bytes[6], bytes[7]]);
+    Ok(TrailerStats {
+        total_entries,
+        edge_elapsed_ms,
+        skipped_cached,
+    })
+}
+
+/// Encode one response frame as `u32 frame_len (LE) + masked_frame`,
+/// where `masked_frame` is XORed from byte 0 with `resp_key[i % 16]`.
+pub fn encode_response_frame(entry: &BundleEntry, resp_key: &[u8; KEY_LEN]) -> Vec<u8> {
+    let url_bytes = entry.final_url.as_bytes();
+    let url_len = url_bytes.len().min(u16::MAX as usize);
+    let ct_bytes = entry.content_type.as_bytes();
+    let ct_len = ct_bytes.len().min(u16::MAX as usize);
+    let hdr_cnt = entry.headers.len().min(u16::MAX as usize);
+
+    let mut frame = Vec::with_capacity(24 + url_len + ct_len + entry.payload.len());
+    frame.push(entry.entry_type);
+    frame.push(entry.encoding);
+    frame.extend_from_slice(&entry.status.to_le_bytes());
+    frame.extend_from_slice(&entry.url_hash.to_le_bytes());
+    frame.extend_from_slice(&(url_len as u16).to_le_bytes());
+    frame.extend_from_slice(&url_bytes[..url_len]);
+    frame.extend_from_slice(&(ct_len as u16).to_le_bytes());
+    frame.extend_from_slice(&ct_bytes[..ct_len]);
+    frame.extend_from_slice(&(hdr_cnt as u16).to_le_bytes());
+    for (k, v) in entry.headers.iter().take(hdr_cnt) {
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        let kl = kb.len().min(u16::MAX as usize);
+        let vl = vb.len().min(u16::MAX as usize);
+        frame.extend_from_slice(&(kl as u16).to_le_bytes());
+        frame.extend_from_slice(&kb[..kl]);
+        frame.extend_from_slice(&(vl as u16).to_le_bytes());
+        frame.extend_from_slice(&vb[..vl]);
+    }
+    frame.extend_from_slice(&(entry.payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&entry.payload);
+
+    xor_mask_in_place(&mut frame, resp_key);
+
+    let mut out = Vec::with_capacity(4 + frame.len());
+    out.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+    out.extend_from_slice(&frame);
+    out
+}
+
+/// Decode one length-prefixed response frame from `buf`, returning `(entry, bytes_consumed)`.
+pub fn decode_response_frame(
+    buf: &[u8],
+    resp_key: &[u8; KEY_LEN],
+) -> Result<(BundleEntry, usize), WireError> {
+    if buf.len() < 4 {
+        return Err(WireError::Truncated);
+    }
+    let frame_len = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
+    if buf.len() < 4 + frame_len {
+        return Err(WireError::Truncated);
+    }
+    let mut raw = buf[4..4 + frame_len].to_vec();
+    xor_mask_in_place(&mut raw, resp_key);
+
+    let mut cur = Cursor::new(&raw);
+    let entry_type = cur.read_u8()?;
+    let encoding = cur.read_u8()?;
+    let status = cur.read_u16()?;
+    let url_hash = cur.read_u64()?;
+    let url_len = cur.read_u16()? as usize;
+    let final_url = cur.read_string(url_len)?;
+    let ct_len = cur.read_u16()? as usize;
+    let content_type = cur.read_string(ct_len)?;
+    let hdr_cnt = cur.read_u16()? as usize;
+    let mut headers = Vec::with_capacity(hdr_cnt);
+    for _ in 0..hdr_cnt {
+        let kl = cur.read_u16()? as usize;
+        let k = cur.read_string(kl)?;
+        let vl = cur.read_u16()? as usize;
+        let v = cur.read_string(vl)?;
+        headers.push((k, v));
+    }
+    let payload_len = cur.read_u32()? as usize;
+    let payload = cur.read_bytes(payload_len)?.to_vec();
+
+    Ok((
+        BundleEntry {
+            entry_type,
+            encoding,
+            status,
+            url_hash,
+            final_url,
+            content_type,
+            headers,
+            payload,
+        },
+        4 + frame_len,
+    ))
+}

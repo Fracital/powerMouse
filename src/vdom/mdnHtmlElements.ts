@@ -4,9 +4,12 @@
 import { VirtualCSSRule, VirtualCSSStyleSheet } from './mdnCssomObservers';
 import { VirtualSubmitEvent } from './mdnEvents';
 import {
+	markVirtualEventTrusted,
 	parseHTMLFragment,
+	registerOpenModalDialog,
 	scheduleSlotChangeEvent,
 	serializeChildren,
+	unregisterOpenModalDialog,
 	VirtualDocument,
 	VirtualDocumentFragment,
 	VirtualElement,
@@ -15,6 +18,7 @@ import {
 	VirtualNode,
 	VirtualRadioNodeList,
 	VirtualShadowRoot,
+	VirtualToggleEvent,
 } from './VirtualDOM';
 
 export { VirtualHTMLFormControlsCollection, VirtualRadioNodeList };
@@ -29,7 +33,19 @@ const docFormSubmitHooks = new WeakMap<
 	VirtualDocument,
 	(form: VirtualElement, submitter: VirtualElement | null) => void
 >();
+const docDialogModalHooks = new WeakMap<
+	VirtualDocument,
+	(dialog: VirtualElement, isModalOpen: boolean) => void
+>();
 const slotManualNodes = new WeakMap<VirtualElement, VirtualNode[]>();
+
+export function setDocumentDialogModalHook(
+	doc: VirtualDocument,
+	hook: ((dialog: VirtualElement, isModalOpen: boolean) => void) | null,
+): void {
+	if (hook) docDialogModalHooks.set(doc, hook);
+	else docDialogModalHooks.delete(doc);
+}
 
 export function setDocumentAnchorHook(
 	doc: VirtualDocument,
@@ -1170,7 +1186,11 @@ export class VirtualHTMLElement extends VirtualElement {
 	}
 
 	override cloneNode(deep = false): VirtualElement {
-		const clone = createHtmlElementForTag(this.ownerDocument!, this.localName);
+		const ownerDoc = this._getOwningDocument()!;
+		if (ownerDoc._onElementCreated) {
+			return VirtualElement.prototype.cloneNode.call(this, deep);
+		}
+		const clone = createHtmlElementForTag(ownerDoc, this.localName);
 		for (const [k, v] of this._attrMap) {
 			clone.setAttribute(k, v);
 		}
@@ -1400,6 +1420,7 @@ export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
 		) {
 			docAnchorHooks.get(this._ownerDocument)?.(this);
 		}
+		super._onDefaultEventAction(event);
 	}
 }
 
@@ -1969,6 +1990,37 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 		}
 	}
 
+	private _popoverTargetElement: VirtualElement | null | undefined = undefined;
+
+	get popoverTargetElement(): VirtualElement | null {
+		if (this._popoverTargetElement !== undefined) {
+			return this._popoverTargetElement;
+		}
+		const id = this.getAttribute('popovertarget');
+		if (!id) return null;
+		const root = this.getRootNode();
+		if (root instanceof VirtualDocument || root instanceof VirtualShadowRoot) {
+			return root.getElementById(id);
+		}
+		return this.ownerDocument?.getElementById(id) ?? null;
+	}
+
+	set popoverTargetElement(value: VirtualElement | null) {
+		this._popoverTargetElement = value instanceof VirtualElement ? value : null;
+	}
+
+	get popoverTargetAction(): string {
+		const raw = (this.getAttribute('popovertargetaction') ?? '')
+			.trim()
+			.toLowerCase();
+		if (raw === 'show' || raw === 'hide' || raw === 'toggle') return raw;
+		return 'toggle';
+	}
+
+	set popoverTargetAction(value: string) {
+		this.setAttribute('popovertargetaction', String(value));
+	}
+
 	/** @internal */
 	override _onDefaultEventAction(event: VirtualEvent): void {
 		if (
@@ -1993,27 +2045,30 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 				t !== 'range'
 			) {
 				const ownerForm = this.form;
-				if (!ownerForm) return;
-				let submitter: VirtualHTMLElement | null = null;
-				for (const ctrl of ownerForm.elements) {
-					if (isFormControlDisabled(ctrl)) continue;
-					if (ctrl.localName === 'button') {
-						const bt = (ctrl.getAttribute('type') ?? 'submit').toLowerCase();
-						if (bt === 'submit') {
-							submitter = ctrl as VirtualHTMLElement;
-							break;
-						}
-					} else if (ctrl.localName === 'input') {
-						const it = (ctrl.getAttribute('type') ?? 'text').toLowerCase();
-						if (it === 'submit' || it === 'image') {
-							submitter = ctrl as VirtualHTMLElement;
-							break;
+				if (ownerForm) {
+					let submitter: VirtualHTMLElement | null = null;
+					for (const ctrl of ownerForm.elements) {
+						if (isFormControlDisabled(ctrl)) continue;
+						if (ctrl.localName === 'button') {
+							const bt = (ctrl.getAttribute('type') ?? 'submit').toLowerCase();
+							if (bt === 'submit') {
+								submitter = ctrl as VirtualHTMLElement;
+								break;
+							}
+						} else if (ctrl.localName === 'input') {
+							const it = (ctrl.getAttribute('type') ?? 'text').toLowerCase();
+							if (it === 'submit' || it === 'image') {
+								submitter = ctrl as VirtualHTMLElement;
+								break;
+							}
 						}
 					}
+					ownerForm._requestSubmit(submitter, Boolean(event.isTrusted));
+					return;
 				}
-				ownerForm.requestSubmit(submitter);
 			}
 		}
+		super._onDefaultEventAction(event);
 	}
 
 	/** @internal */
@@ -2168,6 +2223,37 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 
 	reportValidity(): boolean {
 		return this.checkValidity();
+	}
+
+	private _popoverTargetElement: VirtualElement | null | undefined = undefined;
+
+	get popoverTargetElement(): VirtualElement | null {
+		if (this._popoverTargetElement !== undefined) {
+			return this._popoverTargetElement;
+		}
+		const id = this.getAttribute('popovertarget');
+		if (!id) return null;
+		const root = this.getRootNode();
+		if (root instanceof VirtualDocument || root instanceof VirtualShadowRoot) {
+			return root.getElementById(id);
+		}
+		return this.ownerDocument?.getElementById(id) ?? null;
+	}
+
+	set popoverTargetElement(value: VirtualElement | null) {
+		this._popoverTargetElement = value instanceof VirtualElement ? value : null;
+	}
+
+	get popoverTargetAction(): string {
+		const raw = (this.getAttribute('popovertargetaction') ?? '')
+			.trim()
+			.toLowerCase();
+		if (raw === 'show' || raw === 'hide' || raw === 'toggle') return raw;
+		return 'toggle';
+	}
+
+	set popoverTargetAction(value: string) {
+		this.setAttribute('popovertargetaction', String(value));
 	}
 
 	override click(): void {
@@ -2354,8 +2440,42 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 		return this._submitCount ?? 0;
 	}
 
+	private _closeAncestorDialogForMethodDialog(
+		submitter?: VirtualHTMLElement | null,
+	): boolean {
+		const effMethod = (
+			submitter?.getAttribute('formmethod') ||
+			this.getAttribute('method') ||
+			''
+		)
+			.trim()
+			.toLowerCase();
+		if (effMethod !== 'dialog') return false;
+		let cur: VirtualElement | null = this.parentElement;
+		while (cur) {
+			if (cur.localName === 'dialog') {
+				const retVal = submitter
+					? (submitter.getAttribute('value') ??
+						(submitter as unknown as { value?: string }).value)
+					: undefined;
+				const closeFn = (
+					cur as unknown as { close?: (returnValue?: string) => void }
+				).close;
+				if (typeof closeFn === 'function') {
+					closeFn.call(cur, retVal);
+				} else {
+					cur.removeAttribute('open');
+				}
+				return true;
+			}
+			cur = cur.parentElement;
+		}
+		return true;
+	}
+
 	submit(): void {
 		this._submitCount = (this._submitCount ?? 0) + 1;
+		if (this._closeAncestorDialogForMethodDialog(null)) return;
 		const doc = this._ownerDocument ?? this.ownerDocument;
 		if (doc) {
 			docFormSubmitHooks.get(doc)?.(this, null);
@@ -2363,6 +2483,11 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 	}
 
 	requestSubmit(submitter?: VirtualHTMLElement | null): void {
+		this._requestSubmit(submitter, false);
+	}
+
+	/** @internal */
+	_requestSubmit(submitter?: VirtualHTMLElement | null, trusted = false): void {
 		let skipValidation = this.noValidate;
 		if (submitter !== undefined && submitter !== null) {
 			const subType = (
@@ -2396,8 +2521,15 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 			cancelable: true,
 			submitter: submitter ?? null,
 		});
+		if (trusted) {
+			markVirtualEventTrusted(ev);
+		}
 
 		if (this.dispatchEvent(ev)) {
+			if (this._closeAncestorDialogForMethodDialog(submitter ?? null)) {
+				this._submitCount = (this._submitCount ?? 0) + 1;
+				return;
+			}
 			const doc = this._ownerDocument ?? this.ownerDocument;
 			const hook = doc ? docFormSubmitHooks.get(doc) : undefined;
 			if (hook) {
@@ -2873,8 +3005,12 @@ export class VirtualHTMLTemplateElement extends VirtualHTMLElement {
 	}
 
 	override cloneNode(deep = false): VirtualElement {
+		const ownerDoc = this._getOwningDocument()!;
+		if (ownerDoc._onElementCreated) {
+			return VirtualElement.prototype.cloneNode.call(this, deep);
+		}
 		const clone = createHtmlElementForTag(
-			this.ownerDocument!,
+			ownerDoc,
 			this.localName,
 		) as VirtualHTMLTemplateElement;
 		for (const [k, v] of this._attrMap) {
@@ -4165,14 +4301,28 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 	private _isModal = false;
 	returnValue = '';
 
+	/** @internal */
+	get _isModalOpen(): boolean {
+		return this._isModal && this.open;
+	}
+
 	get open(): boolean {
 		return this.hasAttribute('open');
 	}
 
 	set open(value: boolean) {
-		setBooleanAttribute(this, 'open', Boolean(value));
-		if (!value) {
+		const next = Boolean(value);
+		const wasModal = this._isModal;
+		setBooleanAttribute(this, 'open', next);
+		if (!next) {
 			this._isModal = false;
+			const doc = this._ownerDocument ?? this.ownerDocument;
+			if (doc) {
+				unregisterOpenModalDialog(doc, this);
+				if (wasModal) {
+					docDialogModalHooks.get(doc)?.(this, false);
+				}
+			}
 		}
 	}
 
@@ -4192,18 +4342,42 @@ export class VirtualHTMLDialogElement extends VirtualHTMLElement {
 		}
 		this._isModal = true;
 		this.setAttribute('open', '');
+		const doc = this._ownerDocument ?? this.ownerDocument;
+		if (doc) {
+			registerOpenModalDialog(doc, this);
+			docDialogModalHooks.get(doc)?.(this, true);
+		}
 	}
 
 	close(returnValue?: string): void {
 		if (!this.open) return;
-		this.removeAttribute('open');
+		const wasModal = this._isModal;
 		this._isModal = false;
+		this.removeAttribute('open');
+		const doc = this._ownerDocument ?? this.ownerDocument;
+		if (doc) {
+			unregisterOpenModalDialog(doc, this);
+			if (wasModal) {
+				docDialogModalHooks.get(doc)?.(this, false);
+			}
+		}
 		if (returnValue !== undefined) {
 			this.returnValue = String(returnValue);
 		}
 		this.dispatchEvent(
 			new VirtualEvent('close', { bubbles: false, cancelable: false }),
 		);
+	}
+
+	requestClose(returnValue?: string): void {
+		if (!this.open) return;
+		const cancelEv = new VirtualEvent('cancel', {
+			bubbles: false,
+			cancelable: true,
+		});
+		if (this.dispatchEvent(cancelEv)) {
+			this.close(returnValue);
+		}
 	}
 }
 
@@ -4217,9 +4391,39 @@ export class VirtualHTMLDetailsElement extends VirtualHTMLElement {
 		const prev = this.open;
 		setBooleanAttribute(this, 'open', next);
 		if (prev !== next) {
+			if (next) {
+				this._closeNamedGroupSiblings();
+			}
 			this.dispatchEvent(
-				new VirtualEvent('toggle', { bubbles: false, cancelable: false }),
+				new VirtualToggleEvent('toggle', {
+					bubbles: false,
+					cancelable: false,
+					oldState: prev ? 'open' : 'closed',
+					newState: next ? 'open' : 'closed',
+				}),
 			);
+		}
+	}
+
+	private _closeNamedGroupSiblings(): void {
+		const groupName = this.name;
+		if (!groupName) return;
+		const root = this.getRootNode();
+		if (!(root instanceof VirtualNode)) return;
+		for (const el of walkElements(root)) {
+			if (
+				el !== this &&
+				el.localName === 'details' &&
+				el.getAttribute('name') === groupName &&
+				el.hasAttribute('open')
+			) {
+				const detailsEl = el as unknown as { open?: boolean };
+				if (typeof detailsEl.open === 'boolean') {
+					detailsEl.open = false;
+				} else {
+					el.removeAttribute('open');
+				}
+			}
 		}
 	}
 
@@ -4371,6 +4575,15 @@ export class VirtualHTMLSlotElement extends VirtualHTMLElement {
 }
 
 export class VirtualSVGElement extends VirtualElement {
+	constructor(
+		ownerDocument: VirtualDocument,
+		nodeId: number,
+		tagName: string,
+		namespaceURI: string | null = 'http://www.w3.org/2000/svg',
+	) {
+		super(ownerDocument, nodeId, tagName, namespaceURI);
+	}
+
 	get tabIndex(): number {
 		const raw = this.getAttribute('tabindex');
 		if (raw !== null) {
@@ -4472,7 +4685,11 @@ export class VirtualSVGElement extends VirtualElement {
 	}
 
 	override cloneNode(deep = false): VirtualElement {
-		const clone = createHtmlElementForTag(this.ownerDocument!, this.localName);
+		const ownerDoc = this._getOwningDocument()!;
+		if (ownerDoc._onElementCreated) {
+			return VirtualElement.prototype.cloneNode.call(this, deep);
+		}
+		const clone = createHtmlElementForTag(ownerDoc, this.localName);
 		for (const [k, v] of this._attrMap) {
 			clone.setAttribute(k, v);
 		}

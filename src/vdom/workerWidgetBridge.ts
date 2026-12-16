@@ -13,13 +13,16 @@ export const WIDGET_BRIDGE_KIND = {
 	PORT_CLOSE: 'WIDGET_PORT_CLOSE',
 } as const;
 
-export type WidgetBridgeDirection = 'parent-to-child' | 'child-to-parent';
+export type WidgetBridgeDirection =
+	'parent-to-child' | 'child-to-parent' | 'sibling-to-sibling';
 
 export interface WidgetFramePostMessageEnvelope {
 	readonly kind: typeof WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
 	readonly type: typeof WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
 	readonly direction: WidgetBridgeDirection;
 	readonly nodeId: number;
+	readonly targetNodeId?: number;
+	readonly targetFrameName?: string;
 	readonly data: unknown;
 	readonly sourceOrigin: string;
 	readonly targetOrigin: string;
@@ -31,6 +34,8 @@ export interface WidgetPortMessageEnvelope {
 	readonly type: typeof WIDGET_BRIDGE_KIND.PORT_MESSAGE;
 	readonly direction: WidgetBridgeDirection;
 	readonly nodeId: number;
+	readonly targetNodeId?: number;
+	readonly targetFrameName?: string;
 	readonly portId: string;
 	readonly data: unknown;
 	readonly portIds: readonly string[];
@@ -41,6 +46,8 @@ export interface WidgetPortCloseEnvelope {
 	readonly type: typeof WIDGET_BRIDGE_KIND.PORT_CLOSE;
 	readonly direction: WidgetBridgeDirection;
 	readonly nodeId: number;
+	readonly targetNodeId?: number;
+	readonly targetFrameName?: string;
 	readonly portId: string;
 }
 
@@ -91,6 +98,8 @@ interface BridgedPortRecord {
 	readonly peerKey: string;
 	readonly direction: WidgetBridgeDirection;
 	readonly nodeId: number;
+	readonly targetNodeId?: number;
+	readonly targetFrameName?: string;
 	readonly port: WidgetPortLike;
 	readonly onMessage: (ev: {
 		data?: unknown;
@@ -462,6 +471,8 @@ export class WidgetPostMessageRelay {
 	sendFramePostMessage(params: {
 		direction: WidgetBridgeDirection;
 		nodeId: number;
+		targetNodeId?: number;
+		targetFrameName?: string;
 		message: unknown;
 		sourceOrigin: string;
 		targetOriginOrOptions?:
@@ -473,12 +484,17 @@ export class WidgetPostMessageRelay {
 			params.targetOriginOrOptions,
 			params.transfer,
 		);
-		const peerKey = `${params.direction}:${params.nodeId}`;
+		const peerKey =
+			params.direction === 'sibling-to-sibling'
+				? `sibling:${params.targetNodeId ?? params.targetFrameName ?? params.nodeId}`
+				: `${params.direction}:${params.nodeId}`;
 		const portIds = this.registerOutboundPorts(
 			parsed.transfer,
 			peerKey,
 			params.direction,
 			params.nodeId,
+			params.targetNodeId,
+			params.targetFrameName,
 		);
 		const cloned = safeCloneWidgetPayload(params.message);
 		this.sendEnvelope({
@@ -486,6 +502,12 @@ export class WidgetPostMessageRelay {
 			type: WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE,
 			direction: params.direction,
 			nodeId: params.nodeId,
+			...(params.targetNodeId !== undefined
+				? { targetNodeId: params.targetNodeId }
+				: {}),
+			...(params.targetFrameName !== undefined
+				? { targetFrameName: params.targetFrameName }
+				: {}),
 			data: cloned,
 			sourceOrigin: params.sourceOrigin,
 			targetOrigin: parsed.targetOrigin,
@@ -519,16 +541,23 @@ export class WidgetPostMessageRelay {
 		) {
 			return { deliver: false, data: undefined, origin: '', ports: [] };
 		}
-		const replyDirection: WidgetBridgeDirection =
-			envelope.direction === 'parent-to-child'
+		const isSibling = envelope.direction === 'sibling-to-sibling';
+		const replyDirection: WidgetBridgeDirection = isSibling
+			? 'sibling-to-sibling'
+			: envelope.direction === 'parent-to-child'
 				? 'child-to-parent'
 				: 'parent-to-child';
-		const peerKey = `${replyDirection}:${envelope.nodeId}`;
+		const replyTargetNodeId = isSibling ? envelope.nodeId : undefined;
+		const peerKey = isSibling
+			? `sibling:${envelope.nodeId}`
+			: `${replyDirection}:${envelope.nodeId}`;
 		const ports = this.materializeInboundPorts(
 			envelope.portIds,
 			peerKey,
 			replyDirection,
 			envelope.nodeId,
+			replyTargetNodeId,
+			undefined,
 		);
 		return {
 			deliver: true,
@@ -555,6 +584,8 @@ export class WidgetPostMessageRelay {
 			rec.peerKey,
 			rec.direction,
 			rec.nodeId,
+			rec.targetNodeId,
+			rec.targetFrameName,
 		);
 		const cloned = safeCloneWidgetPayload(envelope.data);
 		if (nestedPorts.length > 0) {
@@ -588,6 +619,8 @@ export class WidgetPostMessageRelay {
 		peerKey: string,
 		direction: WidgetBridgeDirection,
 		nodeId: number,
+		targetNodeId?: number,
+		targetFrameName?: string,
 	): string[] {
 		if (!transfer || transfer.length === 0) return [];
 		const portIds: string[] = [];
@@ -595,7 +628,15 @@ export class WidgetPostMessageRelay {
 			const item = transfer[i];
 			if (!isWidgetPortLike(item)) continue;
 			const portId = `${this.ownerId}:p:${++this.portSeq}`;
-			this.attachBridgedPort(portId, item, peerKey, direction, nodeId);
+			this.attachBridgedPort(
+				portId,
+				item,
+				peerKey,
+				direction,
+				nodeId,
+				targetNodeId,
+				targetFrameName,
+			);
 			portIds.push(portId);
 		}
 		return portIds;
@@ -606,6 +647,8 @@ export class WidgetPostMessageRelay {
 		peerKey: string,
 		replyDirection: WidgetBridgeDirection,
 		nodeId: number,
+		targetNodeId?: number,
+		targetFrameName?: string,
 	): VirtualMessagePort[] {
 		if (!Array.isArray(portIds) || portIds.length === 0) return [];
 		const exposed: VirtualMessagePort[] = [];
@@ -620,6 +663,8 @@ export class WidgetPostMessageRelay {
 				peerKey,
 				replyDirection,
 				nodeId,
+				targetNodeId,
+				targetFrameName,
 			);
 			exposed.push(guestPort);
 		}
@@ -632,6 +677,8 @@ export class WidgetPostMessageRelay {
 		peerKey: string,
 		direction: WidgetBridgeDirection,
 		nodeId: number,
+		targetNodeId?: number,
+		targetFrameName?: string,
 	): void {
 		const onMessage = (ev: {
 			data?: unknown;
@@ -644,12 +691,16 @@ export class WidgetPostMessageRelay {
 				peerKey,
 				direction,
 				nodeId,
+				targetNodeId,
+				targetFrameName,
 			);
 			this.sendEnvelope({
 				kind: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
 				type: WIDGET_BRIDGE_KIND.PORT_MESSAGE,
 				direction,
 				nodeId,
+				...(targetNodeId !== undefined ? { targetNodeId } : {}),
+				...(targetFrameName !== undefined ? { targetFrameName } : {}),
 				portId,
 				data: safeCloneWidgetPayload(ev?.data),
 				portIds: nestedPortIds,
@@ -670,6 +721,8 @@ export class WidgetPostMessageRelay {
 			peerKey,
 			direction,
 			nodeId,
+			...(targetNodeId !== undefined ? { targetNodeId } : {}),
+			...(targetFrameName !== undefined ? { targetFrameName } : {}),
 			port,
 			onMessage,
 			usedAddEventListener,
@@ -704,6 +757,12 @@ export class WidgetPostMessageRelay {
 				type: WIDGET_BRIDGE_KIND.PORT_CLOSE,
 				direction: rec.direction,
 				nodeId: rec.nodeId,
+				...(rec.targetNodeId !== undefined
+					? { targetNodeId: rec.targetNodeId }
+					: {}),
+				...(rec.targetFrameName !== undefined
+					? { targetFrameName: rec.targetFrameName }
+					: {}),
 				portId: rec.portId,
 			});
 		}

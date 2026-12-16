@@ -421,7 +421,7 @@ describe('VDOM Search Engines & YouTube Polymer/ShadyDOM Compatibility', () => {
 				'https://duckduckgo.com/#results',
 			);
 			assert.equal(navState.hashEvents[0].hash, '#results');
-			assert.equal(navState.lenAfterPush, 3);
+			assert.equal(navState.lenAfterPush, 4);
 			assert.equal(
 				navState.hrefAfterPush,
 				'https://duckduckgo.com/?q=powermouse&p=2',

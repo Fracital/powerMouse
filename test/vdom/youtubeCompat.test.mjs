@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+	ClientCacheManifest,
+	deriveResponseKey,
+	EdgeBundleClient,
+	fnv1a64UrlHash,
 	installWorkerDomGlobals,
+	PB_ENTRY_TYPE,
 	ScopedStyleEngine,
+	ShadowFrame,
 	VdomWorkerRuntime,
+	ViewportHost,
 	VirtualDocument,
 	VirtualEvent,
 } from '../../dist/vdom.mjs';
@@ -502,6 +509,438 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		} finally {
 			process.getBuiltinModule = origGetBuiltin;
 			runtime?.dispose();
+		}
+	});
+
+	it('clones YouTube SVG logos with <defs>/<use href="#...">, createElementNS, DOMParser(image/svg+xml), and ViewportHost mutations', () => {
+		const { doc, target, handle } = makeBridge();
+		try {
+			// 1. DOMParser('image/svg+xml') returns <svg> as documentElement (not <html>)
+			const rawLogoSvg =
+				'<!--LINT.IfChange-->\n<svg xmlns="http://www.w3.org/2000/svg" id="yt-ringo2-svg" width="93" height="20" viewBox="0 0 93 20"><defs><g id="yt-ringo2-svg_yt4"><path d="M14.4848 20L29 10L14.4848 0Z" fill="#FF0033"/></g></defs><use href="#yt-ringo2-svg_yt4"></use></svg>';
+			const parsedSvgDoc = new target.DOMParser().parseFromString(
+				rawLogoSvg,
+				'image/svg+xml',
+			);
+			assert.equal(parsedSvgDoc.documentElement.localName, 'svg');
+			assert.equal(
+				parsedSvgDoc.documentElement.namespaceURI,
+				'http://www.w3.org/2000/svg',
+			);
+			assert.equal(
+				parsedSvgDoc.documentElement.getAttribute('viewBox'),
+				'0 0 93 20',
+			);
+
+			// 2. YouTube IconManager pipeline: innerHTML -> removeChild -> cloneNode(true)
+			// must NOT throw Cross-document node access denied and must emit mutations to ViewportHost.
+			const commands = [];
+			doc.setMutationSink((ev) => {
+				if (ev.kind === 'createElement') {
+					commands.push({ op: 1, nodeId: ev.nodeId, tagName: ev.tagName });
+				} else if (ev.kind === 'setAttribute') {
+					commands.push({
+						op: 3,
+						nodeId: ev.nodeId,
+						name: ev.name,
+						value: ev.value,
+					});
+				} else if (ev.kind === 'append') {
+					commands.push({
+						op: 5,
+						parentId: ev.parentId,
+						childId: ev.childId,
+					});
+				}
+			});
+
+			const scratch = target.document.createElement('div');
+			scratch.innerHTML = rawLogoSvg;
+			const parsedSvg = scratch.firstElementChild;
+			scratch.removeChild(parsedSvg);
+			const cachedClone = parsedSvg.cloneNode(true);
+			const renderedClone = cachedClone.cloneNode(true);
+
+			assert.equal(renderedClone.namespaceURI, 'http://www.w3.org/2000/svg');
+			assert.equal(renderedClone.getAttribute('viewBox'), '0 0 93 20');
+			const clonedDefs = renderedClone.querySelector('defs');
+			const clonedUse = renderedClone.querySelector('use');
+			const clonedPath = renderedClone.querySelector('path');
+			assert.ok(clonedDefs && clonedUse && clonedPath);
+			assert.equal(clonedDefs.namespaceURI, 'http://www.w3.org/2000/svg');
+			assert.equal(clonedUse.namespaceURI, 'http://www.w3.org/2000/svg');
+			assert.equal(clonedUse.getAttribute('href'), '#yt-ringo2-svg_yt4');
+			assert.equal(clonedPath.getAttribute('fill'), '#FF0033');
+
+			// Also verify createElementNS('http://www.w3.org/2000/svg', ...) + cloneNode(true)
+			const nsSvg = target.document.createElementNS(
+				'http://www.w3.org/2000/svg',
+				'svg',
+			);
+			nsSvg.setAttribute('viewBox', '0 0 24 24');
+			const nsPath = target.document.createElementNS(
+				'http://www.w3.org/2000/svg',
+				'path',
+			);
+			nsPath.setAttribute('d', 'M10 10');
+			nsPath.setAttribute('fill', 'currentColor');
+			nsSvg.appendChild(nsPath);
+			const nsClone = nsSvg.cloneNode(true);
+			assert.equal(nsClone.namespaceURI, 'http://www.w3.org/2000/svg');
+			assert.equal(
+				nsClone.querySelector('path').namespaceURI,
+				'http://www.w3.org/2000/svg',
+			);
+
+			const logoHost = target.document.createElement(
+				'ytd-topbar-logo-renderer',
+			);
+			const ytIcon = target.document.createElement('yt-icon');
+			ytIcon.appendChild(renderedClone);
+			logoHost.appendChild(ytIcon);
+			target.document.body.appendChild(logoHost);
+
+			// 3. Verify ViewportHost creates real SVG namespace nodes with canonical viewBox & mirrored <use href>
+			const makeFakeEl = (tag, ns = null) => {
+				const attrs = new Map();
+				const nsAttrs = new Map();
+				const el = {
+					nodeType: 1,
+					tagName: ns ? tag : tag.toUpperCase(),
+					localName: tag.toLowerCase(),
+					namespaceURI: ns,
+					childNodes: [],
+					parentNode: null,
+					setAttribute(k, v) {
+						attrs.set(k, String(v));
+					},
+					setAttributeNS(attrNs, k, v) {
+						nsAttrs.set(`${attrNs}:${k}`, String(v));
+					},
+					getAttribute(k) {
+						return attrs.get(k) ?? null;
+					},
+					removeAttribute(k) {
+						attrs.delete(k);
+					},
+					hasAttribute(k) {
+						return attrs.has(k);
+					},
+					appendChild(c) {
+						c.parentNode = el;
+						el.childNodes.push(c);
+						return c;
+					},
+					removeChild(c) {
+						const i = el.childNodes.indexOf(c);
+						if (i >= 0) el.childNodes.splice(i, 1);
+						c.parentNode = null;
+						return c;
+					},
+					insertBefore(c, r) {
+						c.parentNode = el;
+						const i = r ? el.childNodes.indexOf(r) : -1;
+						if (i >= 0) el.childNodes.splice(i, 0, c);
+						else el.childNodes.push(c);
+						return c;
+					},
+					addEventListener() {},
+					removeEventListener() {},
+					style: { setProperty() {}, removeProperty() {} },
+					classList: { add() {}, remove() {} },
+					_nsAttrs: nsAttrs,
+				};
+				return el;
+			};
+			const shadow = makeFakeEl('#shadow');
+			const hostEl = makeFakeEl('div');
+			hostEl.attachShadow = () => shadow;
+			const hostDocument = {
+				createElement: (t) => makeFakeEl(t, null),
+				createElementNS: (ns, t) => makeFakeEl(t, ns),
+				createTextNode: (t) => ({
+					nodeType: 3,
+					textContent: t,
+					parentNode: null,
+				}),
+				head: makeFakeEl('head'),
+				addEventListener() {},
+				removeEventListener() {},
+			};
+			const vh = new ViewportHost(hostEl, {
+				instanceId: 'yt-svg-logo-test',
+				hostDocument,
+				baseUrl: 'https://www.youtube.com/',
+			});
+			try {
+				vh.enqueue(commands);
+				vh.flush();
+				const hostSvg = vh.getNode(renderedClone.nodeId);
+				const hostDefs = vh.getNode(clonedDefs.nodeId);
+				const hostUse = vh.getNode(clonedUse.nodeId);
+				const hostPath = vh.getNode(clonedPath.nodeId);
+				assert.ok(hostSvg, 'cloned <svg> must be created in ViewportHost');
+				assert.equal(hostSvg.namespaceURI, 'http://www.w3.org/2000/svg');
+				assert.equal(hostSvg.getAttribute('viewBox'), '0 0 93 20');
+				assert.equal(hostDefs.namespaceURI, 'http://www.w3.org/2000/svg');
+				assert.equal(hostUse.namespaceURI, 'http://www.w3.org/2000/svg');
+				assert.equal(hostUse.getAttribute('href'), '#yt-ringo2-svg_yt4');
+				assert.equal(
+					hostUse._nsAttrs.get('http://www.w3.org/1999/xlink:xlink:href'),
+					'#yt-ringo2-svg_yt4',
+				);
+				assert.equal(hostPath.getAttribute('fill'), '#FF0033');
+			} finally {
+				vh.dispose();
+			}
+		} finally {
+			handle.dispose();
+		}
+	});
+
+	it('wires EdgeBundleClient into ShadowFrame.navigate() with subresource hydration and 404 fallback', async () => {
+		const origGetBuiltin = process.getBuiltinModule;
+		process.getBuiltinModule = () => undefined;
+
+		const enc = new TextEncoder();
+		function buildMaskedFrame(responseKey, entry) {
+			const urlBytes = enc.encode(entry.finalUrl);
+			const ctBytes = enc.encode(entry.contentType);
+			const payload =
+				entry.payload instanceof Uint8Array
+					? entry.payload
+					: enc.encode(entry.payload);
+			const hdrPairs = (entry.headers || []).map(([k, v]) => [
+				enc.encode(k),
+				enc.encode(v),
+			]);
+			let size = 1 + 1 + 2 + 8 + 2 + urlBytes.length + 2 + ctBytes.length + 2;
+			for (const [k, v] of hdrPairs) size += 2 + k.length + 2 + v.length;
+			size += 4 + payload.length;
+			const raw = new Uint8Array(size);
+			const dv = new DataView(raw.buffer);
+			let off = 0;
+			raw[off++] = entry.entryType;
+			raw[off++] = 0;
+			dv.setUint16(off, entry.status ?? 200, true);
+			off += 2;
+			dv.setBigUint64(off, fnv1a64UrlHash(entry.finalUrl), true);
+			off += 8;
+			dv.setUint16(off, urlBytes.length, true);
+			off += 2;
+			raw.set(urlBytes, off);
+			off += urlBytes.length;
+			dv.setUint16(off, ctBytes.length, true);
+			off += 2;
+			raw.set(ctBytes, off);
+			off += ctBytes.length;
+			dv.setUint16(off, hdrPairs.length, true);
+			off += 2;
+			for (const [k, v] of hdrPairs) {
+				dv.setUint16(off, k.length, true);
+				off += 2;
+				raw.set(k, off);
+				off += k.length;
+				dv.setUint16(off, v.length, true);
+				off += 2;
+				raw.set(v, off);
+				off += v.length;
+			}
+			dv.setUint32(off, payload.length, true);
+			off += 4;
+			raw.set(payload, off);
+
+			for (let i = 0; i < raw.length; i++) {
+				raw[i] ^= responseKey[i % 16];
+			}
+			const framed = new Uint8Array(4 + raw.length);
+			new DataView(framed.buffer).setUint32(0, raw.length, true);
+			framed.set(raw, 4);
+			return framed;
+		}
+
+		const makeFakeEl = (tag) => {
+			const attrs = new Map();
+			const el = {
+				nodeType: 1,
+				tagName: tag.toUpperCase(),
+				localName: tag.toLowerCase(),
+				childNodes: [],
+				parentNode: null,
+				setAttribute(k, v) {
+					attrs.set(k, String(v));
+				},
+				getAttribute(k) {
+					return attrs.get(k) ?? null;
+				},
+				removeAttribute(k) {
+					attrs.delete(k);
+				},
+				hasAttribute(k) {
+					return attrs.has(k);
+				},
+				appendChild(c) {
+					c.parentNode = el;
+					el.childNodes.push(c);
+					return c;
+				},
+				removeChild(c) {
+					const i = el.childNodes.indexOf(c);
+					if (i >= 0) el.childNodes.splice(i, 1);
+					c.parentNode = null;
+					return c;
+				},
+				insertBefore(c, r) {
+					c.parentNode = el;
+					const i = r ? el.childNodes.indexOf(r) : -1;
+					if (i >= 0) el.childNodes.splice(i, 0, c);
+					else el.childNodes.push(c);
+					return c;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				style: { setProperty() {}, removeProperty() {} },
+				classList: { add() {}, remove() {} },
+			};
+			return el;
+		};
+		const shadow = makeFakeEl('#shadow');
+		const container = makeFakeEl('div');
+		container.attachShadow = () => shadow;
+		const hostDocument = {
+			createElement: makeFakeEl,
+			createElementNS: (_ns, t) => makeFakeEl(t),
+			createTextNode: (t) => ({
+				nodeType: 3,
+				textContent: t,
+				parentNode: null,
+			}),
+			head: makeFakeEl('head'),
+			addEventListener() {},
+			removeEventListener() {},
+		};
+
+		let bundleCalls = 0;
+		let fallbackHtmlCalls = 0;
+		let networkResourceCalls = 0;
+		let return404 = false;
+
+		const manifest = new ClientCacheManifest(2048);
+		const edgeClient = new EdgeBundleClient({
+			endpoint: '/_pb',
+			cacheManifest: manifest,
+			fetchImpl: async (_endpoint, init) => {
+				bundleCalls++;
+				if (return404) {
+					return new Response('Not Found', { status: 404 });
+				}
+				const reqBytes = new Uint8Array(init.body);
+				const reqKey = reqBytes.subarray(0, 16);
+				const respKey = deriveResponseKey(reqKey);
+				const htmlFrame = buildMaskedFrame(respKey, {
+					entryType: PB_ENTRY_TYPE.HTML,
+					finalUrl: 'https://edge.example.com/',
+					contentType: 'text/html; charset=utf-8',
+					payload:
+						'<!doctype html><html><head><link rel="stylesheet" href="https://edge.example.com/app.css"><script src="https://edge.example.com/app.js"></script></head><body><div id="app">edge</div></body></html>',
+				});
+				const cssFrame = buildMaskedFrame(respKey, {
+					entryType: PB_ENTRY_TYPE.CSS,
+					finalUrl: 'https://edge.example.com/app.css',
+					contentType: 'text/css',
+					payload: '#app { color: rgb(255, 0, 51); }',
+				});
+				const jsFrame = buildMaskedFrame(respKey, {
+					entryType: PB_ENTRY_TYPE.JS,
+					finalUrl: 'https://edge.example.com/app.js',
+					contentType: 'application/javascript',
+					payload: 'window.__edgeHydrated = "from-bundle";',
+				});
+				const iconFrame = buildMaskedFrame(respKey, {
+					entryType: PB_ENTRY_TYPE.ICON,
+					finalUrl: 'https://edge.example.com/logo.svg',
+					contentType: 'image/svg+xml',
+					payload:
+						'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0"/></svg>',
+				});
+				const trailerPayload = new Uint8Array(8);
+				const tdv = new DataView(trailerPayload.buffer);
+				tdv.setUint16(0, 4, true);
+				tdv.setUint32(2, 12, true);
+				tdv.setUint16(6, 0, true);
+				const trailerFrame = buildMaskedFrame(respKey, {
+					entryType: PB_ENTRY_TYPE.TRAILER,
+					finalUrl: '',
+					contentType: '',
+					payload: trailerPayload,
+				});
+				const combined = new Uint8Array(
+					htmlFrame.length +
+						cssFrame.length +
+						jsFrame.length +
+						iconFrame.length +
+						trailerFrame.length,
+				);
+				let o = 0;
+				for (const f of [
+					htmlFrame,
+					cssFrame,
+					jsFrame,
+					iconFrame,
+					trailerFrame,
+				]) {
+					combined.set(f, o);
+					o += f.length;
+				}
+				return new Response(combined, { status: 200 });
+			},
+		});
+
+		const frame = new ShadowFrame(container, {
+			inProcess: true,
+			hostDocument,
+			edgeBundle: edgeClient,
+			fetchHtml: async (url) => {
+				fallbackHtmlCalls++;
+				return {
+					url,
+					html: '<!doctype html><html><body><div id="fallback">ok</div></body></html>',
+				};
+			},
+			fetchResource: async () => {
+				networkResourceCalls++;
+				return '';
+			},
+		});
+
+		try {
+			await frame.navigate('https://edge.example.com/');
+			await new Promise((r) => setTimeout(r, 80));
+			const hydrated = await frame.eval('window.__edgeHydrated');
+			assert.equal(bundleCalls, 1);
+			assert.equal(fallbackHtmlCalls, 0);
+			assert.equal(
+				networkResourceCalls,
+				0,
+				'preloaded JS/CSS from EdgeBundleClient must not trigger network fetchResource',
+			);
+			assert.equal(hydrated, 'from-bundle');
+			assert.equal(manifest.has('https://edge.example.com/app.js'), true);
+			assert.equal(manifest.has('https://edge.example.com/logo.svg'), true);
+
+			// Now simulate 404 from /_pb -> transparent fallback to fetchHtml
+			return404 = true;
+			await frame.navigate('https://fallback.example.com/');
+			await new Promise((r) => setTimeout(r, 60));
+			const fbText = await frame.eval(
+				'document.getElementById("fallback")?.textContent',
+			);
+			assert.equal(bundleCalls, 2);
+			assert.equal(fallbackHtmlCalls, 1);
+			assert.equal(fbText, 'ok');
+		} finally {
+			frame.dispose();
+			process.getBuiltinModule = origGetBuiltin;
 		}
 	});
 });

@@ -18,7 +18,10 @@ import {
 	VirtualWheelEvent,
 } from './mdnEvents';
 import { LayoutGeometryCache, MUTATION_OP, MutationRing } from './MutationRing';
-import { ScopedStyleEngine } from './ScopedCSS';
+import {
+	evaluateMediaQuery as evaluateCssMediaQuery,
+	ScopedStyleEngine,
+} from './ScopedCSS';
 import type { ForwardedViewportEvent } from './ViewportHost';
 import {
 	markVirtualEventTrusted,
@@ -50,6 +53,9 @@ import {
 } from './WireProtocol';
 import {
 	bindWorkerDomToRealm,
+	BridgeClipboardEvent,
+	BridgeDataTransfer,
+	BridgeDragEvent,
 	type HostScreenMetadata,
 	type WorkerBinaryFetchFn,
 	type WorkerBinaryFetchResult,
@@ -102,6 +108,10 @@ export interface VdomWorkerInitMessage {
 	parentOrigin?: string;
 	childFrameNodeId?: number;
 	frameBridge?: string;
+	windowName?: string;
+	referrer?: string;
+	ancestorOrigins?: readonly string[];
+	siblingFrames?: readonly { nodeId: number; name: string; origin: string }[];
 }
 
 export interface VdomWorkerSyncDialogInitMessage {
@@ -275,6 +285,7 @@ interface PreloadedBlockingScript {
 interface IframeTrackEntry {
 	src: string;
 	srcdoc: string;
+	name: string;
 	emitted: boolean;
 }
 
@@ -2255,7 +2266,22 @@ const POINTER_EVENT_TYPES = new Set([
 
 const KEY_EVENT_TYPES = new Set(['keydown', 'keyup', 'keypress']);
 const INPUT_EVENT_TYPES = new Set(['input', 'beforeinput']);
+const COMPOSITION_EVENT_TYPES = new Set([
+	'compositionstart',
+	'compositionupdate',
+	'compositionend',
+]);
 const FOCUS_EVENT_TYPES = new Set(['focus', 'blur', 'focusin', 'focusout']);
+const DRAG_EVENT_TYPES = new Set([
+	'drag',
+	'dragstart',
+	'dragend',
+	'dragenter',
+	'dragover',
+	'dragleave',
+	'drop',
+]);
+const CLIPBOARD_EVENT_TYPES = new Set(['copy', 'cut', 'paste']);
 
 function buildTrustedDomEvent(
 	ev: ForwardedViewportEvent & Record<string, unknown>,
@@ -2328,6 +2354,58 @@ function buildTrustedDomEvent(
 			shiftKey,
 			altKey,
 			metaKey,
+			pointerId: typeof ev.pointerId === 'number' ? ev.pointerId : 1,
+			pointerType:
+				typeof ev.pointerType === 'string' ? ev.pointerType : 'mouse',
+			pressure:
+				typeof ev.pressure === 'number'
+					? ev.pressure
+					: buttons && buttons > 0
+						? 0.5
+						: 0,
+			width: typeof ev.width === 'number' ? ev.width : 1,
+			height: typeof ev.height === 'number' ? ev.height : 1,
+			isPrimary: typeof ev.isPrimary === 'boolean' ? ev.isPrimary : true,
+			tiltX: typeof ev.tiltX === 'number' ? ev.tiltX : 0,
+			tiltY: typeof ev.tiltY === 'number' ? ev.tiltY : 0,
+			twist: typeof ev.twist === 'number' ? ev.twist : 0,
+		});
+	} else if (DRAG_EVENT_TYPES.has(type)) {
+		const dt = new BridgeDataTransfer();
+		if (typeof ev.data === 'string' && ev.data.length > 0) {
+			dt.setData('text/plain', ev.data);
+		}
+		event = new BridgeDragEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+			clientX,
+			clientY,
+			screenX,
+			screenY,
+			pageX,
+			pageY,
+			movementX,
+			movementY,
+			button,
+			buttons,
+			ctrlKey,
+			shiftKey,
+			altKey,
+			metaKey,
+			dataTransfer: dt,
+		});
+	} else if (CLIPBOARD_EVENT_TYPES.has(type)) {
+		const dt = new BridgeDataTransfer();
+		if (typeof ev.data === 'string' && ev.data.length > 0) {
+			dt.setData('text/plain', ev.data);
+		}
+		event = new BridgeClipboardEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			clipboardData: dt,
 		});
 	} else if (MOUSE_EVENT_TYPES.has(type)) {
 		event = new VirtualMouseEvent(type, {
@@ -2390,7 +2468,10 @@ function buildTrustedDomEvent(
 			view,
 			key,
 			code,
+			location: typeof ev.location === 'number' ? ev.location : undefined,
 			repeat: typeof ev.repeat === 'boolean' ? ev.repeat : undefined,
+			isComposing:
+				typeof ev.isComposing === 'boolean' ? ev.isComposing : undefined,
 			ctrlKey,
 			shiftKey,
 			altKey,
@@ -2408,11 +2489,22 @@ function buildTrustedDomEvent(
 			data:
 				ev.data !== undefined
 					? (ev.data as string | null)
-					: ev.value !== undefined
+					: ev.inputType === undefined && ev.value !== undefined
 						? ev.value
 						: null,
 			inputType: typeof ev.inputType === 'string' ? ev.inputType : 'insertText',
+			isComposing: typeof ev.isComposing === 'boolean' ? ev.isComposing : false,
 		});
+	} else if (COMPOSITION_EVENT_TYPES.has(type)) {
+		const compEvent = new VirtualUIEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			view,
+		});
+		(compEvent as unknown as { data: string }).data =
+			typeof ev.data === 'string' ? ev.data : '';
+		event = compEvent;
 	} else if (FOCUS_EVENT_TYPES.has(type)) {
 		event = new VirtualFocusEvent(type, {
 			bubbles,
@@ -2539,6 +2631,14 @@ export class VdomWorkerRuntime {
 	private parentOrigin = '';
 	private childFrameNodeId = 0;
 	private frameBridge = '';
+	private windowName = '';
+	private referrer = '';
+	private ancestorOrigins: string[] = [];
+	private siblingFrames: Array<{
+		nodeId: number;
+		name: string;
+		origin: string;
+	}> = [];
 	private childRealmSeq = 0;
 	private widgetRelay: WidgetPostMessageRelay | null = null;
 	private readonly styleSheetIds = new Map<number, number>();
@@ -2560,6 +2660,13 @@ export class VdomWorkerRuntime {
 	private hostColorScheme: 'light' | 'dark' = 'light';
 	private hostReducedMotion: 'no-preference' | 'reduce' = 'no-preference';
 	private hostForcedColors: 'none' | 'active' = 'none';
+	private readonly activeMediaQueryLists = new Set<{
+		media: string;
+		lastMatches: boolean;
+		mql: Record<string, unknown>;
+	}>();
+	private resizeDispatchScheduled = false;
+	private pendingResizeRafId: number | null = null;
 	private readonly pendingWebStoreCalls = new Map<
 		number,
 		{
@@ -2822,6 +2929,25 @@ export class VdomWorkerRuntime {
 							: undefined,
 					frameBridge:
 						typeof data.frameBridge === 'string' ? data.frameBridge : undefined,
+					windowName:
+						typeof data.windowName === 'string' ? data.windowName : undefined,
+					referrer:
+						typeof data.referrer === 'string' ? data.referrer : undefined,
+					ancestorOrigins: Array.isArray(data.ancestorOrigins)
+						? data.ancestorOrigins.map((o) => String(o))
+						: undefined,
+					siblingFrames: Array.isArray(data.siblingFrames)
+						? data.siblingFrames
+								.filter(
+									(s): s is Record<string, unknown> =>
+										Boolean(s) && typeof s === 'object',
+								)
+								.map((s) => ({
+									nodeId: Number(s.nodeId) || 0,
+									name: typeof s.name === 'string' ? s.name : '',
+									origin: typeof s.origin === 'string' ? s.origin : '',
+								}))
+						: undefined,
 					userAgent:
 						typeof data.userAgent === 'string' ? data.userAgent : undefined,
 					language:
@@ -2943,6 +3069,12 @@ export class VdomWorkerRuntime {
 								typeof data.metaKey === 'boolean' ? data.metaKey : undefined,
 							repeat:
 								typeof data.repeat === 'boolean' ? data.repeat : undefined,
+							isComposing:
+								typeof data.isComposing === 'boolean'
+									? data.isComposing
+									: undefined,
+							location:
+								typeof data.location === 'number' ? data.location : undefined,
 							data:
 								typeof data.data === 'string' || data.data === null
 									? data.data
@@ -2952,6 +3084,23 @@ export class VdomWorkerRuntime {
 							deltaX: typeof data.deltaX === 'number' ? data.deltaX : undefined,
 							deltaY: typeof data.deltaY === 'number' ? data.deltaY : undefined,
 							deltaZ: typeof data.deltaZ === 'number' ? data.deltaZ : undefined,
+							pointerId:
+								typeof data.pointerId === 'number' ? data.pointerId : undefined,
+							pointerType:
+								typeof data.pointerType === 'string'
+									? data.pointerType
+									: undefined,
+							pressure:
+								typeof data.pressure === 'number' ? data.pressure : undefined,
+							width: typeof data.width === 'number' ? data.width : undefined,
+							height: typeof data.height === 'number' ? data.height : undefined,
+							isPrimary:
+								typeof data.isPrimary === 'boolean'
+									? data.isPrimary
+									: undefined,
+							tiltX: typeof data.tiltX === 'number' ? data.tiltX : undefined,
+							tiltY: typeof data.tiltY === 'number' ? data.tiltY : undefined,
+							twist: typeof data.twist === 'number' ? data.twist : undefined,
 							deltaMode:
 								typeof data.deltaMode === 'number' ? data.deltaMode : undefined,
 							which: typeof data.which === 'number' ? data.which : undefined,
@@ -3086,37 +3235,42 @@ export class VdomWorkerRuntime {
 			const height = Math.round(Number(data.height) || 0);
 			const dpr = Number(data.dpr);
 			if (width > 0 && height > 0) {
+				const validDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : undefined;
 				const changed =
 					width !== this.lastViewportWidth ||
-					height !== this.lastViewportHeight;
+					height !== this.lastViewportHeight ||
+					(validDpr !== undefined && validDpr !== this.lastViewportDpr);
 				this.lastViewportWidth = width;
 				this.lastViewportHeight = height;
-				if (Number.isFinite(dpr) && dpr > 0) {
-					this.lastViewportDpr = dpr;
+				if (validDpr !== undefined) {
+					this.lastViewportDpr = validDpr;
 				}
-				this.domBridge?.setViewport(
+				this.domBridge?.setViewport(width, height, validDpr);
+				this.styleEngine?.setMediaEnv({
 					width,
 					height,
-					Number.isFinite(dpr) && dpr > 0 ? dpr : undefined,
-				);
+					dpr: this.lastViewportDpr,
+				});
+				if (this.geometryCache && this.doc?.documentElement) {
+					const docElId = this.doc.documentElement.nodeId;
+					const prevGeom = this.geometryCache.readGeometry(docElId);
+					if (prevGeom) {
+						this.geometryCache.writeGeometry(docElId, {
+							...prevGeom,
+							width,
+							height,
+						});
+					}
+				}
 				if (
 					changed &&
+					data.initial !== true &&
 					this.initialized &&
 					this.doc &&
 					!this.doc.isDisposed &&
 					!this.disposed
 				) {
-					try {
-						this.windowDispatchEvent?.(
-							new VirtualEvent('resize', {
-								bubbles: false,
-								cancelable: false,
-							}),
-						);
-					} catch {
-						// Ignore guest resize listener errors.
-					}
-					this.flushMutations();
+					this.scheduleResizeDispatch();
 				}
 			}
 			return;
@@ -3273,6 +3427,21 @@ export class VdomWorkerRuntime {
 			}
 			return;
 		}
+		if (customKind === 'SIBLING_FRAMES_UPDATE') {
+			if (Array.isArray(data.siblingFrames)) {
+				this.siblingFrames = data.siblingFrames
+					.filter(
+						(s): s is Record<string, unknown> =>
+							Boolean(s) && typeof s === 'object',
+					)
+					.map((s) => ({
+						nodeId: Number(s.nodeId) || 0,
+						name: typeof s.name === 'string' ? s.name : '',
+						origin: typeof s.origin === 'string' ? s.origin : '',
+					}));
+			}
+			return;
+		}
 		if (isWidgetBridgeEnvelope(data)) {
 			if (data.kind === WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE) {
 				const res = this.widgetRelay?.receiveFramePostMessage(
@@ -3281,10 +3450,12 @@ export class VdomWorkerRuntime {
 				);
 				if (res?.deliver && this.domBridge) {
 					const source =
-						data.direction === 'parent-to-child'
-							? (this.domBridge.getParentWindowProxy?.() ?? null)
-							: (this.domBridge.getIFrameContentWindowById?.(data.nodeId) ??
-								null);
+						data.direction === 'sibling-to-sibling'
+							? (this.domBridge.getSiblingWindowProxy?.(data.nodeId) ?? null)
+							: data.direction === 'parent-to-child'
+								? (this.domBridge.getParentWindowProxy?.() ?? null)
+								: (this.domBridge.getIFrameContentWindowById?.(data.nodeId) ??
+									null);
 					this.domBridge.dispatchMessage(
 						res.data,
 						res.origin,
@@ -4040,6 +4211,29 @@ export class VdomWorkerRuntime {
 			},
 			isChildFrame: this.isChildFrame,
 			parentOrigin: this.parentOrigin,
+			windowName: this.windowName,
+			referrer: this.referrer,
+			ancestorOrigins: this.ancestorOrigins,
+			getSiblingFrames: () => this.siblingFrames,
+			onSiblingPostMessage: (
+				targetNodeId,
+				targetFrameName,
+				message,
+				targetOriginOrOptions,
+				transfer,
+			) => {
+				if (!this.isChildFrame || !this.widgetRelay) return;
+				this.widgetRelay.sendFramePostMessage({
+					direction: 'sibling-to-sibling',
+					nodeId: this.childFrameNodeId,
+					targetNodeId,
+					targetFrameName,
+					message,
+					sourceOrigin: this.origin,
+					targetOriginOrOptions,
+					transfer,
+				});
+			},
 			onIFramePostMessage: (
 				nodeId,
 				message,
@@ -4182,143 +4376,127 @@ export class VdomWorkerRuntime {
 		});
 	}
 
-	private parseMediaLengthPx(raw: string): number | null {
-		const m = /^(-?\d+(?:\.\d+)?)(px|em|rem)?$/i.exec(raw.trim());
-		if (!m) return null;
-		const num = Number.parseFloat(m[1]);
-		if (!Number.isFinite(num)) return null;
-		const unit = (m[2] ?? 'px').toLowerCase();
-		if (unit === 'em' || unit === 'rem') return num * 16;
-		return num;
+	private cancelPendingResizeDispatch(): void {
+		this.resizeDispatchScheduled = false;
+		if (
+			this.pendingResizeRafId !== null &&
+			typeof cancelAnimationFrame === 'function'
+		) {
+			try {
+				cancelAnimationFrame(this.pendingResizeRafId);
+			} catch {
+				// Ignore cancel errors.
+			}
+		}
+		this.pendingResizeRafId = null;
+	}
+
+	private scheduleResizeDispatch(): void {
+		if (this.resizeDispatchScheduled) return;
+		this.resizeDispatchScheduled = true;
+		const run = (): void => {
+			this.resizeDispatchScheduled = false;
+			this.pendingResizeRafId = null;
+			if (
+				this.disposed ||
+				!this.initialized ||
+				!this.doc ||
+				this.doc.isDisposed
+			) {
+				return;
+			}
+			try {
+				this.windowDispatchEvent?.(
+					new VirtualEvent('resize', {
+						bubbles: false,
+						cancelable: false,
+					}),
+				);
+			} catch {
+				// Ignore guest resize listener errors.
+			}
+			const winObj = this.windowObject as {
+				visualViewport?: {
+					dispatchEvent?: (ev: VirtualEvent) => boolean;
+				};
+			} | null;
+			const vv = winObj?.visualViewport;
+			if (vv && typeof vv.dispatchEvent === 'function') {
+				try {
+					vv.dispatchEvent(
+						new VirtualEvent('resize', {
+							bubbles: false,
+							cancelable: false,
+						}),
+					);
+				} catch {
+					// Ignore visualViewport resize listener errors.
+				}
+			}
+			this.notifyMediaQueryLists();
+			this.flushMutations();
+		};
+		if (typeof requestAnimationFrame === 'function') {
+			this.pendingResizeRafId = requestAnimationFrame(run);
+		} else {
+			queueMicrotask(run);
+		}
+	}
+
+	private notifyMediaQueryLists(): void {
+		if (this.activeMediaQueryLists.size === 0) return;
+		for (const entry of Array.from(this.activeMediaQueryLists)) {
+			const nextMatches = this.evaluateMediaQuery(entry.media);
+			if (nextMatches === entry.lastMatches) continue;
+			entry.lastMatches = nextMatches;
+			const changeEv = new VirtualEvent('change', {
+				bubbles: false,
+				cancelable: false,
+			}) as VirtualEvent & { media: string; matches: boolean };
+			changeEv.media = entry.media;
+			changeEv.matches = nextMatches;
+			const dispatchFn = entry.mql.dispatchEvent;
+			if (typeof dispatchFn === 'function') {
+				try {
+					(dispatchFn as (ev: unknown) => boolean)(changeEv);
+				} catch {
+					// Ignore guest MediaQueryList listener errors.
+				}
+			}
+		}
 	}
 
 	private evaluateMediaQuery(query: string): boolean {
 		const width = this.lastViewportWidth > 0 ? this.lastViewportWidth : 1280;
 		const height = this.lastViewportHeight > 0 ? this.lastViewportHeight : 720;
 		const dpr = this.lastViewportDpr > 0 ? this.lastViewportDpr : 1;
-		const q = String(query ?? '')
-			.trim()
-			.toLowerCase();
-		if (!q || q === 'all') return true;
-		const parts = q.split(',');
-		for (const rawPart of parts) {
-			const part = rawPart.trim();
-			if (!part) continue;
-			const negated = part.startsWith('not ');
-			const body = negated
-				? part.slice(4).trim()
-				: part.replace(/^only\s+/, '');
-			const clauses = body.split(/\s+and\s+/);
-			let ok = true;
-			for (const rawClause of clauses) {
-				const c = rawClause.trim();
-				if (!c || c === 'all' || c === 'screen') continue;
-				if (c === 'print') {
-					ok = false;
-					continue;
-				}
-				// Media Queries Level 4 range syntax: e.g. (width >= 768px) or (600px <= width <= 1200px)
-				const rangeMatch =
-					/^\(\s*(width|height)\s*(<=|>=|<|>|=)\s*([^)]+)\s*\)$/.exec(c);
-				if (rangeMatch) {
-					const metric = rangeMatch[1] === 'width' ? width : height;
-					const op = rangeMatch[2];
-					const px = this.parseMediaLengthPx(rangeMatch[3]);
-					if (px === null) {
-						ok = false;
-					} else if (op === '<=' && !(metric <= px)) {
-						ok = false;
-					} else if (op === '>=' && !(metric >= px)) {
-						ok = false;
-					} else if (op === '<' && !(metric < px)) {
-						ok = false;
-					} else if (op === '>' && !(metric > px)) {
-						ok = false;
-					} else if (op === '=' && !(metric === px)) {
-						ok = false;
-					}
-					continue;
-				}
-				const feat = /^\(\s*([a-z-]+)\s*:\s*([^)]+)\s*\)$/.exec(c);
-				if (!feat) {
-					// Boolean feature syntax like `(hover)` or `(color)`
-					const boolFeat = /^\(\s*([a-z-]+)\s*\)$/.exec(c);
-					if (boolFeat) {
-						const fname = boolFeat[1];
-						if (
-							fname === 'color' ||
-							fname === 'hover' ||
-							fname === 'any-hover' ||
-							fname === 'pointer' ||
-							fname === 'any-pointer'
-						) {
-							continue;
-						}
-					}
-					ok = false;
-					continue;
-				}
-				const name = feat[1];
-				const val = feat[2].trim();
-				if (name === 'min-width') {
-					const px = this.parseMediaLengthPx(val);
-					if (px === null || width < px) ok = false;
-				} else if (name === 'max-width') {
-					const px = this.parseMediaLengthPx(val);
-					if (px === null || width > px) ok = false;
-				} else if (name === 'width') {
-					const px = this.parseMediaLengthPx(val);
-					if (px === null || width !== px) ok = false;
-				} else if (name === 'min-height') {
-					const px = this.parseMediaLengthPx(val);
-					if (px === null || height < px) ok = false;
-				} else if (name === 'max-height') {
-					const px = this.parseMediaLengthPx(val);
-					if (px === null || height > px) ok = false;
-				} else if (name === 'height') {
-					const px = this.parseMediaLengthPx(val);
-					if (px === null || height !== px) ok = false;
-				} else if (name === 'prefers-color-scheme') {
-					if (val !== this.hostColorScheme) ok = false;
-				} else if (name === 'prefers-reduced-motion') {
-					if (val !== this.hostReducedMotion) ok = false;
-				} else if (name === 'forced-colors') {
-					if (val !== this.hostForcedColors) ok = false;
-				} else if (name === 'prefers-contrast') {
-					if (val !== 'no-preference') ok = false;
-				} else if (name === 'inverted-colors') {
-					if (val !== 'none') ok = false;
-				} else if (name === 'pointer' || name === 'any-pointer') {
-					if (val !== 'fine') ok = false;
-				} else if (name === 'hover' || name === 'any-hover') {
-					if (val !== 'hover') ok = false;
-				} else if (name === 'orientation') {
-					const actual = width >= height ? 'landscape' : 'portrait';
-					if (val !== actual) ok = false;
-				} else if (name === 'color-gamut') {
-					if (val !== 'srgb') ok = false;
-				} else if (name === 'display-mode') {
-					if (val !== 'browser') ok = false;
-				} else if (name === 'min-resolution' || name === 'max-resolution') {
-					const rm = /^(\d+(?:\.\d+)?)(dppx|x|dpi)$/.exec(val);
-					if (!rm) {
-						ok = false;
-					} else {
-						const rawNum = Number.parseFloat(rm[1]);
-						const targetDpr = rm[2] === 'dpi' ? rawNum / 96 : rawNum;
-						if (name === 'min-resolution' && dpr < targetDpr) ok = false;
-						if (name === 'max-resolution' && dpr > targetDpr) ok = false;
-					}
-				} else {
-					ok = false;
-				}
-			}
-			if (negated ? !ok : ok) return true;
-		}
-		return false;
+		return evaluateCssMediaQuery(query, {
+			width,
+			height,
+			colorScheme: this.hostColorScheme,
+			mediaType: 'screen',
+			dpr,
+			reducedMotion: this.hostReducedMotion,
+			forcedColors: this.hostForcedColors,
+		});
 	}
 
 	private installMatchMedia(g: Record<string, unknown>): void {
+		if (typeof g.MediaQueryListEvent !== 'function') {
+			class VirtualMediaQueryListEvent extends VirtualEvent {
+				readonly media: string;
+				readonly matches: boolean;
+				constructor(
+					type: string,
+					init?: { media?: string; matches?: boolean },
+				) {
+					super(type, { bubbles: false, cancelable: false });
+					this.media = String(init?.media ?? '');
+					this.matches = Boolean(init?.matches);
+				}
+			}
+			g.MediaQueryListEvent = VirtualMediaQueryListEvent;
+		}
 		const evaluate = (q: string) => this.evaluateMediaQuery(q);
 		const matchMediaFn = (query: string) => {
 			const media = String(query ?? '');
@@ -4357,7 +4535,7 @@ export class VdomWorkerRuntime {
 							// ignore listener errors
 						}
 					}
-					for (const fn of listeners) {
+					for (const fn of Array.from(listeners)) {
 						try {
 							fn(ev);
 						} catch {
@@ -4367,6 +4545,13 @@ export class VdomWorkerRuntime {
 					return true;
 				},
 			};
+			if (this.activeMediaQueryLists.size < 2048) {
+				this.activeMediaQueryLists.add({
+					media,
+					lastMatches: evaluate(media),
+					mql,
+				});
+			}
 			return mql;
 		};
 		g.matchMedia = matchMediaFn;
@@ -4781,6 +4966,18 @@ export class VdomWorkerRuntime {
 				: 0;
 		this.frameBridge =
 			typeof msg.frameBridge === 'string' ? msg.frameBridge : '';
+		this.windowName = typeof msg.windowName === 'string' ? msg.windowName : '';
+		this.referrer = typeof msg.referrer === 'string' ? msg.referrer : '';
+		this.ancestorOrigins = Array.isArray(msg.ancestorOrigins)
+			? msg.ancestorOrigins.map((o) => String(o))
+			: [];
+		this.siblingFrames = Array.isArray(msg.siblingFrames)
+			? msg.siblingFrames.map((s) => ({
+					nodeId: Number(s.nodeId) || 0,
+					name: typeof s.name === 'string' ? s.name : '',
+					origin: typeof s.origin === 'string' ? s.origin : '',
+				}))
+			: [];
 		this.widgetRelay?.dispose();
 		this.widgetRelay = new WidgetPostMessageRelay({
 			ownerId: this.tabId,
@@ -4838,6 +5035,9 @@ export class VdomWorkerRuntime {
 		this.doc = new VirtualDocument({ url: this.url });
 		this.styleEngine = new ScopedStyleEngine(this.instanceId, {
 			colorScheme: this.hostColorScheme,
+			dpr: this.lastViewportDpr,
+			reducedMotion: this.hostReducedMotion,
+			forcedColors: this.hostForcedColors,
 		});
 		this.geometryCache = new LayoutGeometryCache({
 			useSharedArrayBuffer: false,
@@ -4947,6 +5147,8 @@ export class VdomWorkerRuntime {
 			useSharedArrayBuffer: false,
 		});
 		this.styleEngine.clear();
+		this.activeMediaQueryLists.clear();
+		this.cancelPendingResizeDispatch();
 		if (this.domBridge) {
 			this.domBridge.dispose();
 			this.domBridge = null;
@@ -5932,6 +6134,29 @@ export class VdomWorkerRuntime {
 		);
 	}
 
+	private isDynamicJsonpScriptUrl(url: string): boolean {
+		try {
+			const parsed = new URL(url, this.url);
+			const pathLower = parsed.pathname.toLowerCase();
+			if (
+				pathLower.includes('/complete/search') ||
+				pathLower.endsWith('/suggest') ||
+				pathLower.includes('/autosuggest')
+			) {
+				return true;
+			}
+			for (const key of parsed.searchParams.keys()) {
+				const k = key.toLowerCase();
+				if (k === 'callback' || k === 'jsonp' || k === 'cb' || k === 'q') {
+					return true;
+				}
+			}
+		} catch {
+			// Fall through.
+		}
+		return false;
+	}
+
 	private maybeExecuteDynamicScript(scriptEl: VirtualElement): void {
 		if (this.disposed || !this.doc || !scriptEl.isConnected) return;
 		if (this.executedScripts.has(scriptEl)) return;
@@ -5965,7 +6190,14 @@ export class VdomWorkerRuntime {
 
 		if (srcAttr) {
 			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-			void this.preloadResource(resolvedUrl, 'script').then((res) => {
+			const fetchPromise: Promise<PreloadedScriptResult> =
+				this.isDynamicJsonpScriptUrl(resolvedUrl)
+					? this.loadResource(resolvedUrl, { kind: 'script' }).then(
+							(code) => ({ ok: true as const, code }),
+							() => ({ ok: false as const }),
+						)
+					: this.preloadResource(resolvedUrl, 'script');
+			void fetchPromise.then((res) => {
 				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 					return;
 				}
@@ -5973,6 +6205,7 @@ export class VdomWorkerRuntime {
 					scriptEl.dispatchEvent(
 						new VirtualEvent('error', { bubbles: false, cancelable: false }),
 					);
+					this.flushMutations();
 					return;
 				}
 				const code = res.code;
@@ -6235,7 +6468,11 @@ export class VdomWorkerRuntime {
 				width > 0 &&
 				height > 0
 			) {
-				this.domBridge?.setViewport(Math.round(width), Math.round(height));
+				const rw = Math.round(width);
+				const rh = Math.round(height);
+				this.lastViewportWidth = rw;
+				this.lastViewportHeight = rh;
+				this.domBridge?.setViewport(rw, rh);
 			}
 		}
 	}
@@ -6282,6 +6519,15 @@ export class VdomWorkerRuntime {
 							detail: msg.detail,
 							movementX: msg.movementX,
 							movementY: msg.movementY,
+							pointerId: (msg as { pointerId?: number }).pointerId,
+							pointerType: (msg as { pointerType?: string }).pointerType,
+							pressure: (msg as { pressure?: number }).pressure,
+							width: (msg as { width?: number }).width,
+							height: (msg as { height?: number }).height,
+							isPrimary: (msg as { isPrimary?: boolean }).isPrimary,
+							tiltX: (msg as { tiltX?: number }).tiltX,
+							tiltY: (msg as { tiltY?: number }).tiltY,
+							twist: (msg as { twist?: number }).twist,
 							pointerLockNodeId: msg.pointerLockNodeId,
 							fullscreenNodeId: msg.fullscreenNodeId,
 							selectionStart: (msg as { selectionStart?: number })
@@ -6309,28 +6555,107 @@ export class VdomWorkerRuntime {
 
 		if (ev.nodeId < 0) return;
 
-		const target = this.doc.getNodeById(ev.nodeId);
+		if (ev.type === 'scroll' && ev.nodeId === 0) {
+			const scrollTop =
+				typeof ev.scrollTop === 'number' && Number.isFinite(ev.scrollTop)
+					? ev.scrollTop
+					: undefined;
+			const scrollLeft =
+				typeof ev.scrollLeft === 'number' && Number.isFinite(ev.scrollLeft)
+					? ev.scrollLeft
+					: undefined;
+			if (
+				this.geometryCache &&
+				this.doc.documentElement &&
+				(scrollTop !== undefined || scrollLeft !== undefined)
+			) {
+				const docElId = this.doc.documentElement.nodeId;
+				const prev = this.geometryCache.readGeometry(docElId);
+				this.geometryCache.writeGeometry(docElId, {
+					x: prev?.x ?? 0,
+					y: prev?.y ?? 0,
+					width:
+						prev?.width ??
+						(this.lastViewportWidth > 0 ? this.lastViewportWidth : 1280),
+					height:
+						prev?.height ??
+						(this.lastViewportHeight > 0 ? this.lastViewportHeight : 720),
+					scrollTop: scrollTop ?? prev?.scrollTop ?? 0,
+					scrollLeft: scrollLeft ?? prev?.scrollLeft ?? 0,
+				});
+			}
+			const scrollEv = new VirtualEvent('scroll', {
+				bubbles: false,
+				cancelable: false,
+			});
+			markVirtualEventTrusted(scrollEv);
+			try {
+				this.doc.dispatchEvent(scrollEv);
+			} catch {
+				// Ignore document scroll listener errors.
+			}
+			try {
+				this.windowDispatchEvent?.(scrollEv);
+			} catch {
+				// Ignore window scroll listener errors.
+			}
+			const winObj = this.windowObject as {
+				visualViewport?: {
+					dispatchEvent?: (e: VirtualEvent) => boolean;
+				};
+			} | null;
+			const vv = winObj?.visualViewport;
+			if (vv && typeof vv.dispatchEvent === 'function') {
+				try {
+					vv.dispatchEvent(
+						new VirtualEvent('scroll', { bubbles: false, cancelable: false }),
+					);
+				} catch {
+					// Ignore visualViewport scroll listener errors.
+				}
+			}
+			this.flushMutations();
+			return;
+		}
+
+		const isPointerLockInput =
+			this.doc._pointerLockElement !== null &&
+			(ev.type === 'mousemove' ||
+				ev.type === 'pointermove' ||
+				ev.type === 'mousedown' ||
+				ev.type === 'mouseup' ||
+				ev.type === 'wheel');
+		const target = isPointerLockInput
+			? (this.doc._pointerLockElement ??
+				(ev.nodeId > 0 ? this.doc.getNodeById(ev.nodeId) : null) ??
+				this.doc.body ??
+				this.doc)
+			: (this.doc.getNodeById(ev.nodeId) ??
+				(ev.nodeId === 0 ? (this.doc.body ?? this.doc) : null));
 		if (!target) return;
 
 		if (target instanceof VirtualElement) {
 			if (ev.value !== undefined) {
 				target._syncValueFromHost(ev.value);
 			}
-			if (typeof ev.selectionStart === 'number') {
-				(
-					target as unknown as {
-						selectionStart?: number;
-						_selectionStart?: number;
-					}
-				).selectionStart = ev.selectionStart;
-			}
-			if (typeof ev.selectionEnd === 'number') {
-				(
-					target as unknown as {
-						selectionEnd?: number;
-						_selectionEnd?: number;
-					}
-				).selectionEnd = ev.selectionEnd;
+			const selTarget = target as unknown as {
+				selectionStart?: number;
+				selectionEnd?: number;
+				setSelectionRange?: (start: number, end: number) => void;
+			};
+			if (
+				typeof ev.selectionStart === 'number' &&
+				typeof ev.selectionEnd === 'number' &&
+				typeof selTarget.setSelectionRange === 'function'
+			) {
+				selTarget.setSelectionRange(ev.selectionStart, ev.selectionEnd);
+			} else {
+				if (typeof ev.selectionStart === 'number') {
+					selTarget.selectionStart = ev.selectionStart;
+				}
+				if (typeof ev.selectionEnd === 'number') {
+					selTarget.selectionEnd = ev.selectionEnd;
+				}
 			}
 			if (ev.checked !== undefined) {
 				if (ev.checked) {
@@ -6354,6 +6679,17 @@ export class VdomWorkerRuntime {
 		const vEvent = buildTrustedDomEvent(ev, guestView);
 
 		target.dispatchEvent(vEvent);
+
+		if (ev.type === 'selectionchange' && target !== this.doc) {
+			const docSelEvent = markVirtualEventTrusted(
+				new VirtualEvent('selectionchange', {
+					bubbles: false,
+					cancelable: false,
+					composed: false,
+				}),
+			);
+			this.doc.dispatchEvent(docSelEvent);
+		}
 
 		if (!vEvent.defaultPrevented && target instanceof VirtualElement) {
 			if (ev.type === 'auxclick') {
@@ -6464,16 +6800,64 @@ export class VdomWorkerRuntime {
 					) {
 						const form = findFormOwnerForControl(target, this.doc);
 						if (form) {
-							const submitEvent = markVirtualEventTrusted(
-								new VirtualSubmitEvent('submit', {
-									bubbles: true,
-									cancelable: true,
-									composed: true,
-								}),
-							);
-							form.dispatchEvent(submitEvent);
-							if (!submitEvent.defaultPrevented) {
-								this.submitFormElement(form);
+							let defaultSubmitter: VirtualElement | null = null;
+							for (const ctrl of form.elements) {
+								if (ctrl.hasAttribute('disabled')) continue;
+								if (ctrl.localName === 'button') {
+									const bt = (
+										ctrl.getAttribute('type') ?? 'submit'
+									).toLowerCase();
+									if (bt === 'submit') {
+										defaultSubmitter = ctrl;
+										break;
+									}
+								} else if (ctrl.localName === 'input') {
+									const it = (
+										ctrl.getAttribute('type') ?? 'text'
+									).toLowerCase();
+									if (it === 'submit' || it === 'image') {
+										defaultSubmitter = ctrl;
+										break;
+									}
+								}
+							}
+							const formWithSubmit = form as unknown as {
+								_requestSubmit?: (
+									sub?: VirtualElement | null,
+									trusted?: boolean,
+								) => void;
+								requestSubmit?: (sub?: VirtualElement | null) => void;
+							};
+							if (typeof formWithSubmit._requestSubmit === 'function') {
+								try {
+									formWithSubmit._requestSubmit(defaultSubmitter, true);
+								} catch {
+									const submitEvent = markVirtualEventTrusted(
+										new VirtualSubmitEvent('submit', {
+											bubbles: true,
+											cancelable: true,
+											composed: true,
+											submitter: defaultSubmitter,
+										}),
+									);
+									form.dispatchEvent(submitEvent);
+									if (!submitEvent.defaultPrevented) {
+										this.submitFormElement(form, defaultSubmitter);
+									}
+								}
+							} else {
+								const submitEvent = markVirtualEventTrusted(
+									new VirtualSubmitEvent('submit', {
+										bubbles: true,
+										cancelable: true,
+										composed: true,
+										submitter: defaultSubmitter,
+									}),
+								);
+								form.dispatchEvent(submitEvent);
+								if (!submitEvent.defaultPrevented) {
+									this.submitFormElement(form, defaultSubmitter);
+								}
 							}
 						}
 					}
@@ -6682,6 +7066,7 @@ export class VdomWorkerRuntime {
 					this.iframeNodes.set(ev.nodeId, {
 						src: '',
 						srcdoc: '',
+						name: '',
 						emitted: false,
 					});
 				}
@@ -6703,7 +7088,9 @@ export class VdomWorkerRuntime {
 				const iframeEntry = this.iframeNodes.get(ev.nodeId);
 				if (iframeEntry) {
 					const attrLower = ev.name.toLowerCase();
-					if (attrLower === 'src' || attrLower === 'srcdoc') {
+					if (attrLower === 'name') {
+						iframeEntry.name = ev.value;
+					} else if (attrLower === 'src' || attrLower === 'srcdoc') {
 						if (attrLower === 'src') iframeEntry.src = ev.value;
 						else iframeEntry.srcdoc = ev.value;
 						const node = this.doc?.getNodeById(ev.nodeId);
@@ -6886,11 +7273,12 @@ export class VdomWorkerRuntime {
 				}
 				let entry = this.iframeNodes.get(node.nodeId);
 				if (!entry) {
-					entry = { src: '', srcdoc: '', emitted: false };
+					entry = { src: '', srcdoc: '', name: '', emitted: false };
 					this.iframeNodes.set(node.nodeId, entry);
 				}
 				entry.src = node.getAttribute('src') ?? entry.src;
 				entry.srcdoc = node.getAttribute('srcdoc') ?? entry.srcdoc;
+				entry.name = node.getAttribute('name') ?? entry.name;
 				if (!entry.emitted) {
 					this.emitChildFrameCreate(node.nodeId, entry);
 				}
@@ -6925,6 +7313,7 @@ export class VdomWorkerRuntime {
 				nodeId,
 				src: entry.src,
 				srcdoc: entry.srcdoc,
+				name: entry.name,
 			},
 			'STOMP_CHILD_FRAME',
 		);
@@ -6941,6 +7330,7 @@ export class VdomWorkerRuntime {
 				nodeId,
 				src: entry.src,
 				srcdoc: entry.srcdoc,
+				name: entry.name,
 			},
 			'STOMP_CHILD_FRAME',
 		);
@@ -6998,6 +7388,8 @@ export class VdomWorkerRuntime {
 
 	private teardownSession(): void {
 		this.loadGeneration += 1;
+		this.activeMediaQueryLists.clear();
+		this.cancelPendingResizeDispatch();
 		if (this.domBridge) {
 			this.domBridge.dispose();
 			this.domBridge = null;

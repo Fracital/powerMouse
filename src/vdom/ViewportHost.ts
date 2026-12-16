@@ -14,6 +14,7 @@ import {
 } from './MutationRing';
 import {
 	buildHostResetCSS,
+	evaluateMediaQuery,
 	makeSafeCssPrefix,
 	namespaceCustomPropertiesInValue,
 	namespaceCustomPropertyName,
@@ -24,6 +25,7 @@ import {
 	rewriteFontShorthandValue,
 	scopeCSS,
 	scopeViewportUnitsInValue,
+	type MediaQueryEnv,
 } from './ScopedCSS';
 import {
 	VirtualCustomEvent,
@@ -74,6 +76,10 @@ export interface ForwardedViewportEvent {
 	fullscreenNodeId?: number | null;
 	selectionStart?: number;
 	selectionEnd?: number;
+	inputType?: string;
+	data?: string | null;
+	scrollTop?: number;
+	scrollLeft?: number;
 }
 
 export interface LayoutSyncEntry {
@@ -267,11 +273,17 @@ export interface ViewportHostOptions {
 	namespaceCustomProps?: boolean;
 	/** Remap CSS viewport units to container query units (default `true`). */
 	scopeViewportUnits?: boolean;
+	/** Host preferred color scheme for viewport-scoped `@media` evaluation. */
+	colorScheme?: 'light' | 'dark';
+	/** Host reduced motion preference for viewport-scoped `@media` evaluation. */
+	reducedMotion?: 'no-preference' | 'reduce';
+	/** Host forced colors preference for viewport-scoped `@media` evaluation. */
+	forcedColors?: 'none' | 'active';
 	scheduleFrame?: (cb: () => void) => number;
 	cancelFrame?: (id: number) => void;
 }
 
-const PASSIVE_EVENTS = new Set(['wheel', 'touchstart', 'touchmove']);
+const PASSIVE_EVENTS = new Set(['wheel', 'touchstart', 'touchmove', 'scroll']);
 
 const STOP_PROPAGATION_EVENTS = new Set([
 	'click',
@@ -284,8 +296,12 @@ const STOP_PROPAGATION_EVENTS = new Set([
 	'keydown',
 	'keyup',
 	'keypress',
+	'beforeinput',
 	'input',
 	'change',
+	'compositionstart',
+	'compositionupdate',
+	'compositionend',
 	'submit',
 	'focusin',
 	'focusout',
@@ -334,13 +350,19 @@ const DEFAULT_FORWARDED_EVENTS = [
 	'keydown',
 	'keyup',
 	'keypress',
+	'beforeinput',
 	'input',
 	'change',
+	'compositionstart',
+	'compositionupdate',
+	'compositionend',
+	'selectionchange',
 	'submit',
 	'focusin',
 	'focusout',
 	'focus',
 	'blur',
+	'scroll',
 ];
 
 const NODE_ID_ATTR = 'data-stomp-nid';
@@ -985,34 +1007,79 @@ function isSafeUrlAttrValue(raw: string): boolean {
 	return colonIdx > firstDelim;
 }
 
-function isSafeSrcsetAttrValue(raw: string): boolean {
-	// Parse comma-separated image candidates while respecting commas inside data: URLs.
+interface ParsedSrcsetCandidate {
+	rawToken: string;
+	desc: string;
+}
+
+/**
+ * Parses an HTML `srcset` / `imagesrcset` attribute per the HTML Living Standard
+ * candidate-string grammar, preserving commas inside `data:` URLs and CDN transform
+ * paths (e.g. `https://cdn.example/w_400,f_auto/a.jpg 400w`).
+ */
+function parseSrcsetCandidates(raw: string): ParsedSrcsetCandidate[] {
+	const out: ParsedSrcsetCandidate[] = [];
 	const len = raw.length;
 	let i = 0;
+
 	while (i < len) {
+		// Skip leading ASCII whitespace and commas.
 		while (i < len && (raw.charCodeAt(i) === 44 || raw.charCodeAt(i) <= 0x20)) {
 			i++;
 		}
 		if (i >= len) break;
+
+		// Read URL token (non-whitespace sequence).
 		const urlStart = i;
 		while (i < len && raw.charCodeAt(i) > 0x20) {
-			if (raw.charCodeAt(i) === 44) {
-				const soFar = stripAsciiControlAndSpace(
-					raw.slice(urlStart, i),
-				).toLowerCase();
-				// If this is a data: URL prefix (e.g. data:image/png;base64,), the comma is part of the URL.
-				if (soFar.startsWith('data:') && !soFar.includes(',')) {
-					i++;
-					continue;
-				}
+			i++;
+		}
+		let urlEnd = i;
+
+		// If the URL token ends with one or more commas, those commas terminate
+		// the candidate with no descriptor (HTML spec step 6).
+		let endedByComma = false;
+		while (urlEnd > urlStart && raw.charCodeAt(urlEnd - 1) === 44) {
+			urlEnd--;
+			endedByComma = true;
+		}
+		const rawToken = raw.slice(urlStart, urlEnd);
+		if (!rawToken) continue;
+
+		if (endedByComma) {
+			out.push({ rawToken, desc: '' });
+			continue;
+		}
+
+		// Read optional descriptor until the next top-level comma (outside parens).
+		const descStart = i;
+		let parenDepth = 0;
+		while (i < len) {
+			const c = raw.charCodeAt(i);
+			if (c === 40) {
+				parenDepth++;
+			} else if (c === 41 && parenDepth > 0) {
+				parenDepth--;
+			} else if (c === 44 && parenDepth === 0) {
 				break;
 			}
 			i++;
 		}
-		const urlToken = raw.slice(urlStart, i);
-		if (!isSafeUrlAttrValue(urlToken)) return false;
-		// Skip optional descriptor until next comma.
-		while (i < len && raw.charCodeAt(i) !== 44) i++;
+		const rawDesc = raw.slice(descStart, i).trim();
+		const desc = rawDesc ? ` ${rawDesc}` : '';
+		out.push({ rawToken, desc });
+		if (i < len && raw.charCodeAt(i) === 44) {
+			i++;
+		}
+	}
+
+	return out;
+}
+
+function isSafeSrcsetAttrValue(raw: string): boolean {
+	const candidates = parseSrcsetCandidates(raw);
+	for (let i = 0; i < candidates.length; i++) {
+		if (!isSafeUrlAttrValue(candidates[i].rawToken)) return false;
 	}
 	return true;
 }
@@ -1227,6 +1294,7 @@ export class ViewportHost {
 		scopeViewportUnits: boolean;
 		hoistFontFaces: boolean;
 		hoistProperties: boolean;
+		mediaEnv?: MediaQueryEnv;
 	};
 	private readonly onScheduledFrame = (): void => {
 		this.pendingFrameId = null;
@@ -1259,7 +1327,12 @@ export class ViewportHost {
 	private viewportActive = false;
 	private lastInteractedNodeId: number | null = null;
 	private lastFocusedNodeId: number | null = null;
+	private readonly recentUserValues = new Map<
+		number,
+		{ history: Set<string>; lastInputTime: number }
+	>();
 	private readonly forwardedKeyEvents = new WeakSet<object>();
+	private readonly forwardedPointerEvents = new WeakSet<object>();
 	private sheetsDirty = false;
 	private renderBlocked = false;
 	private pendingFocusNodeId: number | null = null;
@@ -1269,6 +1342,13 @@ export class ViewportHost {
 	private windowResizeCleanup: (() => void) | null = null;
 	private lastReportedViewportW = 0;
 	private lastReportedViewportH = 0;
+	private lastReportedViewportDpr = 0;
+	private mediaEnv: MediaQueryEnv | null = null;
+	private readonly mediaDependentSheetIds = new Set<number>();
+	private readonly sourceMediaAttrs = new Map<number, string>();
+	private readonly hostColorScheme: 'light' | 'dark';
+	private readonly hostReducedMotion: 'no-preference' | 'reduce';
+	private readonly hostForcedColors: 'none' | 'active';
 	private disposed = false;
 
 	constructor(hostElement: HostElementLike, options: ViewportHostOptions) {
@@ -1294,6 +1374,9 @@ export class ViewportHost {
 		this.bodyClass = options.bodyClass ?? 'stomp-body';
 		this.namespaceCustomProps = options.namespaceCustomProps !== false;
 		this.scopeViewportUnits = options.scopeViewportUnits !== false;
+		this.hostColorScheme = options.colorScheme ?? 'light';
+		this.hostReducedMotion = options.reducedMotion ?? 'no-preference';
+		this.hostForcedColors = options.forcedColors ?? 'none';
 		this.cssPrefix = makeSafeCssPrefix(this.instanceId);
 		this.scopeCssOptions = {
 			instanceId: this.instanceId,
@@ -1522,10 +1605,40 @@ export class ViewportHost {
 					this.viewportActive = false;
 				}
 			};
-			const docListeners: Array<[string, (ev: any) => void]> = [
+			const handleHostSelectionChange = (): void => {
+				if (this.disposed) return;
+				const shadowRef = this.shadowRoot as unknown as {
+					activeElement?: any;
+				};
+				const active = shadowRef.activeElement ?? null;
+				if (!active) return;
+				const activeNodeId = this.findNodeId(active);
+				if (activeNodeId < 0) return;
+				const forwarded: ForwardedViewportEvent = {
+					type: 'selectionchange',
+					nodeId: activeNodeId,
+					bubbles: false,
+					cancelable: false,
+					value:
+						typeof active?.value === 'string'
+							? active.value
+							: typeof active?.value === 'number'
+								? String(active.value)
+								: undefined,
+				};
+				if (typeof active?.selectionStart === 'number') {
+					forwarded.selectionStart = active.selectionStart;
+				}
+				if (typeof active?.selectionEnd === 'number') {
+					forwarded.selectionEnd = active.selectionEnd;
+				}
+				this.dispatchForwardedEvent(forwarded);
+			};
+			const docListeners: Array<[string, (ev: any) => void, boolean?]> = [
 				['pointerlockchange', handlePointerLockChange],
 				['pointerlockerror', handlePointerLockError],
 				['fullscreenchange', handleFullscreenChange],
+				['selectionchange', handleHostSelectionChange],
 				['pointerdown', handleHostOutsideInteract],
 				['mousedown', handleHostOutsideInteract],
 				['focusin', handleHostOutsideInteract],
@@ -1538,9 +1651,35 @@ export class ViewportHost {
 					'keypress',
 					(ev: any) => this.handleHostDocumentKeyEvent('keypress', ev),
 				],
+				[
+					'mousemove',
+					(ev: any) => this.handleHostDocumentPointerEvent('mousemove', ev),
+					true,
+				],
+				[
+					'pointermove',
+					(ev: any) => this.handleHostDocumentPointerEvent('pointermove', ev),
+					true,
+				],
+				[
+					'mousedown',
+					(ev: any) => this.handleHostDocumentPointerEvent('mousedown', ev),
+				],
+				[
+					'mouseup',
+					(ev: any) => this.handleHostDocumentPointerEvent('mouseup', ev),
+				],
+				[
+					'wheel',
+					(ev: any) => this.handleHostDocumentPointerEvent('wheel', ev),
+					true,
+				],
 			];
-			for (const [type, fn] of docListeners) {
-				this.hostDoc.addEventListener(type, fn, false);
+			for (const [type, fn, passive] of docListeners) {
+				const listenerOpts = passive
+					? { capture: false, passive: true }
+					: false;
+				this.hostDoc.addEventListener(type, fn, listenerOpts);
 				this.boundListeners.push({ type, fn, capture: false, target: 'doc' });
 			}
 		}
@@ -1568,7 +1707,6 @@ export class ViewportHost {
 			}
 		}
 		if (
-			!this.resizeObserver &&
 			typeof window !== 'undefined' &&
 			typeof window.addEventListener === 'function'
 		) {
@@ -1580,44 +1718,134 @@ export class ViewportHost {
 				window.removeEventListener('resize', onWinResize);
 			};
 		}
+
+		// Measure initial viewport dimensions synchronously when already laid out
+		// so initial `@media` sheets and `--stomp-vw`/`--stomp-vh` match immediately.
+		const initialSize = this.measureHostViewport();
+		if (initialSize.width > 0 && initialSize.height > 0) {
+			this.applyViewportDimensions(
+				initialSize.width,
+				initialSize.height,
+				this.getHostDpr(),
+				false,
+			);
+		}
 	}
 
-	private reportViewportResize(width: number, height: number): void {
+	private getHostDpr(): number {
+		return typeof window !== 'undefined' &&
+			typeof window.devicePixelRatio === 'number' &&
+			window.devicePixelRatio > 0
+			? window.devicePixelRatio
+			: 1;
+	}
+
+	private measureHostViewport(): { width: number; height: number } {
+		const measureEl = (target: unknown): { width: number; height: number } => {
+			if (!target || typeof target !== 'object') return { width: 0, height: 0 };
+			const el = target as {
+				getBoundingClientRect?: () => { width: number; height: number };
+				clientWidth?: number;
+				clientHeight?: number;
+			};
+			let w = 0;
+			let h = 0;
+			if (typeof el.getBoundingClientRect === 'function') {
+				const rect = el.getBoundingClientRect();
+				w = Math.round(rect.width || 0);
+				h = Math.round(rect.height || 0);
+			}
+			if (w <= 0) w = Math.round(el.clientWidth || 0);
+			if (h <= 0) h = Math.round(el.clientHeight || 0);
+			return { width: w, height: h };
+		};
+		const fromRoot = measureEl(this.rootEl);
+		if (fromRoot.width > 0 && fromRoot.height > 0) return fromRoot;
+		return measureEl(this.hostEl);
+	}
+
+	private applyViewportDimensions(
+		width: number,
+		height: number,
+		dpr: number,
+		notifyCallback: boolean,
+	): void {
 		if (this.disposed || width <= 0 || height <= 0) return;
+		const effectiveDpr =
+			Number.isFinite(dpr) && dpr > 0 ? dpr : this.getHostDpr();
 		if (
 			width === this.lastReportedViewportW &&
-			height === this.lastReportedViewportH
+			height === this.lastReportedViewportH &&
+			effectiveDpr === this.lastReportedViewportDpr
 		) {
 			return;
 		}
 		this.lastReportedViewportW = width;
 		this.lastReportedViewportH = height;
-		const dpr =
-			typeof window !== 'undefined' &&
-			typeof window.devicePixelRatio === 'number' &&
-			window.devicePixelRatio > 0
-				? window.devicePixelRatio
-				: undefined;
-		this.onViewportResize?.(width, height, dpr);
-		this.syncDirtyLayouts();
+		this.lastReportedViewportDpr = effectiveDpr;
+		this.mediaEnv = {
+			width,
+			height,
+			colorScheme: this.hostColorScheme,
+			mediaType: 'screen',
+			dpr: effectiveDpr,
+			reducedMotion: this.hostReducedMotion,
+			forcedColors: this.hostForcedColors,
+		};
+		this.scopeCssOptions.mediaEnv = this.mediaEnv;
+		this.rootEl.style.setProperty('--stomp-vw', `${width / 100}px`);
+		this.rootEl.style.setProperty('--stomp-vh', `${height / 100}px`);
+
+		if (this.mediaDependentSheetIds.size > 0) {
+			for (const sid of this.mediaDependentSheetIds) {
+				this.rescopeSheet(sid, 0);
+			}
+		}
+		if (this.sourceMediaAttrs.size > 0) {
+			for (const [nodeId, rawMedia] of this.sourceMediaAttrs.entries()) {
+				const el = this.getNode(nodeId) as HostDOMElementLike | undefined;
+				if (!el || el.nodeType !== 1) continue;
+				el.setAttribute(
+					'media',
+					evaluateMediaQuery(rawMedia, this.mediaEnv) ? 'all' : 'not all',
+				);
+			}
+		}
+		if (notifyCallback) {
+			this.onViewportResize?.(width, height, effectiveDpr);
+			this.syncDirtyLayouts();
+		}
+	}
+
+	private reportViewportResize(
+		width: number,
+		height: number,
+		dpr?: number,
+	): void {
+		this.applyViewportDimensions(width, height, dpr ?? this.getHostDpr(), true);
+	}
+
+	/** Explicitly updates the viewport dimensions, rescoping `@media` sheets and notifying listeners. */
+	setViewportSize(width: number, height: number, dpr?: number): void {
+		const w = Math.round(width);
+		const h = Math.round(height);
+		if (w > 0 && h > 0) {
+			this.reportViewportResize(w, h, dpr);
+		}
+	}
+
+	/** Returns the last measured viewport dimensions. */
+	get viewportSize(): { width: number; height: number; dpr: number } {
+		return {
+			width: this.lastReportedViewportW,
+			height: this.lastReportedViewportH,
+			dpr: this.lastReportedViewportDpr || this.getHostDpr(),
+		};
 	}
 
 	notifyViewportResize(): void {
 		if (this.disposed) return;
-		const el = this.rootEl as unknown as {
-			getBoundingClientRect?: () => { width: number; height: number };
-			clientWidth?: number;
-			clientHeight?: number;
-		};
-		let w = 0;
-		let h = 0;
-		if (typeof el.getBoundingClientRect === 'function') {
-			const rect = el.getBoundingClientRect();
-			w = Math.round(rect.width || 0);
-			h = Math.round(rect.height || 0);
-		}
-		if (w <= 0) w = Math.round(el.clientWidth || 0);
-		if (h <= 0) h = Math.round(el.clientHeight || 0);
+		const { width: w, height: h } = this.measureHostViewport();
 		if (w > 0 && h > 0) {
 			this.reportViewportResize(w, h);
 		}
@@ -1713,6 +1941,13 @@ export class ViewportHost {
 		this.nodeAttrKeys.clear();
 	}
 
+	/** Seeds a pre-resolved `blob:` URL (e.g. from `EdgeBundleClient`) into the asset cache. */
+	preloadAssetBlobUrl(absUrl: string, blobUrl: string): void {
+		if (!absUrl || !blobUrl) return;
+		this.failedBlobUrls.delete(absUrl);
+		this.setResolvedBlobUrl(absUrl, blobUrl);
+	}
+
 	resetForNavigation(newBaseUrl?: string): void {
 		if (this.disposed) return;
 		if (this.pendingFrameId !== null) {
@@ -1789,6 +2024,7 @@ export class ViewportHost {
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
 		this.nodeAttachedMs.clear();
+		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 		this.revokedBlobUrls.clear();
 
@@ -1823,6 +2059,8 @@ export class ViewportHost {
 		}
 		this.rawSheets.clear();
 		this.sheetBaseUrls.clear();
+		this.mediaDependentSheetIds.clear();
+		this.sourceMediaAttrs.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
 		this.pendingSheetRescopes.clear();
@@ -1955,11 +2193,48 @@ export class ViewportHost {
 			this.flush();
 		}
 		const node = this.getNode(nodeId) as
-			(HostDOMElementLike & { value?: string }) | undefined;
+			| (HostDOMElementLike & {
+					value?: string;
+					selectionStart?: number | null;
+					selectionEnd?: number | null;
+					setSelectionRange?: (start: number, end: number) => void;
+			  })
+			| undefined;
 		if (!node || node.nodeType !== 1) return;
 		if ('value' in node && node.value !== value) {
+			// Guard against stale worker value echoes clobbering active user typing
+			// and caret position while the user is actively typing in this control.
+			if (this.isNodeFocusedEditable(nodeId, node)) {
+				const recent = this.recentUserValues.get(nodeId);
+				if (
+					recent &&
+					recent.history.has(value) &&
+					Date.now() - recent.lastInputTime < 1500
+				) {
+					return;
+				}
+			}
+			const prevValue = typeof node.value === 'string' ? node.value : '';
+			const prevStart =
+				typeof node.selectionStart === 'number' ? node.selectionStart : null;
+			const prevEnd =
+				typeof node.selectionEnd === 'number' ? node.selectionEnd : null;
+			const wasFocused = this.isNodeFocusedEditable(nodeId, node);
 			try {
 				node.value = value;
+				if (
+					wasFocused &&
+					prevStart !== null &&
+					prevEnd !== null &&
+					value.length === prevValue.length
+				) {
+					if (typeof node.setSelectionRange === 'function') {
+						node.setSelectionRange(prevStart, prevEnd);
+					} else {
+						node.selectionStart = prevStart;
+						node.selectionEnd = prevEnd;
+					}
+				}
 			} catch {
 				// Ignore read-only value errors (e.g. file inputs).
 			}
@@ -2302,6 +2577,7 @@ export class ViewportHost {
 
 	private cleanupRemovedNodeId(id: number): void {
 		this.nodes.delete(id);
+		this.recentUserValues.delete(id);
 		if (id >= 0 && id < this.nodeArray.length) {
 			this.nodeArray[id] = undefined;
 			if (id === this.nodeArray.length - 1) {
@@ -2321,6 +2597,7 @@ export class ViewportHost {
 		}
 		this.rootRoles.delete(id);
 		this.nodeTagNames.delete(id);
+		this.sourceMediaAttrs.delete(id);
 		this.inertNodeIds.delete(id);
 		this.svgNodeIds.delete(id);
 		this.svgHrefMirrorNodeIds.delete(id);
@@ -2506,6 +2783,11 @@ export class ViewportHost {
 			resolveFontUrl: this.makeCssUrlResolver(fontPending, sheetBaseUrl),
 		});
 		this.sheets.set(sheetId, scoped.css);
+		if (scoped.hasMediaRules) {
+			this.mediaDependentSheetIds.add(sheetId);
+		} else {
+			this.mediaDependentSheetIds.delete(sheetId);
+		}
 		const hoistableFonts = scoped.fontFacesCss
 			? filterHoistableFontFaces(scoped.fontFacesCss)
 			: '';
@@ -2901,6 +3183,57 @@ export class ViewportHost {
 					? (SVG_CANONICAL_ATTRS.get(attrLower) ?? rawName)
 					: rawName;
 				if (SAFE_ATTRS.has(attrLower)) {
+					if (
+						attrLower === 'value' &&
+						(nodeTag === 'input' || nodeTag === 'textarea') &&
+						this.isNodeFocusedEditable(cmd.nodeId, node)
+					) {
+						const editable = node as HostDOMElementLike & {
+							value?: string;
+							selectionStart?: number | null;
+							selectionEnd?: number | null;
+							setSelectionRange?: (start: number, end: number) => void;
+						};
+						const recent = this.recentUserValues.get(cmd.nodeId);
+						if (
+							recent &&
+							recent.history.has(cmd.value) &&
+							Date.now() - recent.lastInputTime < 1500
+						) {
+							return;
+						}
+						const prevVal =
+							typeof editable.value === 'string' ? editable.value : undefined;
+						const prevStart =
+							typeof editable.selectionStart === 'number'
+								? editable.selectionStart
+								: null;
+						const prevEnd =
+							typeof editable.selectionEnd === 'number'
+								? editable.selectionEnd
+								: null;
+						node.setAttribute(outName, cmd.value);
+						if (prevVal !== undefined && editable.value !== prevVal) {
+							try {
+								editable.value = prevVal;
+							} catch {
+								// Ignore read-only value errors.
+							}
+						}
+						if (prevStart !== null && prevEnd !== null) {
+							try {
+								if (typeof editable.setSelectionRange === 'function') {
+									editable.setSelectionRange(prevStart, prevEnd);
+								} else {
+									editable.selectionStart = prevStart;
+									editable.selectionEnd = prevEnd;
+								}
+							} catch {
+								// Ignore selection errors on non-selectable input types.
+							}
+						}
+						return;
+					}
 					node.setAttribute(outName, cmd.value);
 					if (
 						this.childViewports.has(cmd.nodeId) &&
@@ -3052,22 +3385,31 @@ export class ViewportHost {
 							start = j + 1;
 						}
 					}
+				} else if (attrLower === 'media') {
+					const tag = this.nodeTagNames.get(cmd.nodeId);
+					if (tag === 'source') {
+						const rawMedia = cmd.value.trim();
+						if (rawMedia) {
+							this.sourceMediaAttrs.set(cmd.nodeId, rawMedia);
+							if (this.mediaEnv) {
+								outValue = evaluateMediaQuery(rawMedia, this.mediaEnv)
+									? 'all'
+									: 'not all';
+							}
+						} else {
+							this.sourceMediaAttrs.delete(cmd.nodeId);
+						}
+					}
 				} else if (attrLower === 'srcset' || attrLower === 'imagesrcset') {
 					if (!isSafeSrcsetAttrValue(cmd.value)) return;
 					if (isInertNode && !this.resolveUrl) return;
 					if (cmd.value.trim()) {
-						const parts = cmd.value
-							.split(',')
-							.map((entry) => entry.trim())
-							.filter(Boolean);
-						const candidates = parts.map((entry) => {
-							const spaceIdx = entry.search(/\s/);
-							const rawToken =
-								spaceIdx === -1 ? entry : entry.slice(0, spaceIdx);
-							const desc = spaceIdx === -1 ? '' : entry.slice(spaceIdx);
-							const absUrl = this.resolveAbsUrl(rawToken);
-							return { rawToken, absUrl, desc };
-						});
+						const parsed = parseSrcsetCandidates(cmd.value);
+						const candidates = parsed.map(({ rawToken, desc }) => ({
+							rawToken,
+							absUrl: this.resolveAbsUrl(rawToken),
+							desc,
+						}));
 						if (this.loadAssetBlobUrl) {
 							const { key, gen } = this.bumpAttrGen(cmd.nodeId, attrLower);
 							const allCachedOrInline = candidates.every(({ absUrl }) =>
@@ -3183,9 +3525,13 @@ export class ViewportHost {
 					if (
 						SINGLE_URL_ATTRS.has(attrLower) ||
 						attrLower === 'srcset' ||
+						attrLower === 'imagesrcset' ||
 						attrLower === 'style'
 					) {
 						this.bumpAttrGen(cmd.nodeId, attrLower);
+					}
+					if (attrLower === 'media') {
+						this.sourceMediaAttrs.delete(cmd.nodeId);
 					}
 					const outName = this.svgNodeIds.has(cmd.nodeId)
 						? (SVG_CANONICAL_ATTRS.get(attrLower) ?? rawName)
@@ -3317,6 +3663,7 @@ export class ViewportHost {
 				if (!cleanCss.trim() && cmd.sheetId !== 0) {
 					this.rawSheets.delete(cmd.sheetId);
 					this.sheetBaseUrls.delete(cmd.sheetId);
+					this.mediaDependentSheetIds.delete(cmd.sheetId);
 					this.sheets.delete(cmd.sheetId);
 					this.sheetFontFaces.delete(cmd.sheetId);
 					this.sheetProperties.delete(cmd.sheetId);
@@ -3361,6 +3708,11 @@ export class ViewportHost {
 					resolveFontUrl: fontResolver,
 				});
 				this.sheets.set(cmd.sheetId, scoped.css);
+				if (scoped.hasMediaRules) {
+					this.mediaDependentSheetIds.add(cmd.sheetId);
+				} else {
+					this.mediaDependentSheetIds.delete(cmd.sheetId);
+				}
 				const hoistableFonts = scoped.fontFacesCss
 					? filterHoistableFontFaces(scoped.fontFacesCss)
 					: '';
@@ -3814,11 +4166,11 @@ export class ViewportHost {
 			this.pendingMoveEvents.clear();
 			return;
 		}
-		const batch = Array.from(this.pendingMoveEvents.values());
+		const mm = this.pendingMoveEvents.get('mousemove');
+		const pm = this.pendingMoveEvents.get('pointermove');
 		this.pendingMoveEvents.clear();
-		for (let i = 0; i < batch.length; i++) {
-			this.dispatchForwardedEvent(batch[i]);
-		}
+		if (mm) this.dispatchForwardedEvent(mm);
+		if (pm) this.dispatchForwardedEvent(pm);
 	}
 
 	private shouldPreventNativeNavigation(
@@ -3827,6 +4179,19 @@ export class ViewportHost {
 		rawTarget: any,
 	): boolean {
 		if (type === 'submit') return true;
+		if (type === 'mousedown') {
+			// Preserve focus on an active <input>/<textarea> when clicking a
+			// dropdown/autocomplete option (e.g. Google Search ul[role="listbox"]
+			// / li[role="option"]) so the host browser does not blur the input
+			// before the worker's click handler selects the suggestion.
+			if (
+				this.hasFocusedEditableInShadow() &&
+				this.isDropdownOptionTarget(rawTarget)
+			) {
+				return true;
+			}
+			return false;
+		}
 		if (type === 'keydown') {
 			const isEnter =
 				(rawEvent?.key === 'Enter' ||
@@ -4045,6 +4410,10 @@ export class ViewportHost {
 		return true;
 	}
 
+	private isPointerLockActive(): boolean {
+		return this.getActivePointerLockNodeId() !== null;
+	}
+
 	private getActivePointerLockNodeId(): number | null {
 		const shadowDocOrRoot = this.shadowRoot as unknown as {
 			pointerLockElement?: HostDOMNodeLike | null;
@@ -4081,7 +4450,88 @@ export class ViewportHost {
 		}
 	}
 
+	private isEditableShadowElement(el: any): boolean {
+		if (!el || typeof el !== 'object' || el.nodeType !== 1) return false;
+		if (el.isContentEditable === true) return true;
+		const mappedId = this.nodeIds.get(el);
+		const tag = (
+			(typeof el.tagName === 'string' && el.tagName) ||
+			(typeof el.localName === 'string' && el.localName) ||
+			(mappedId !== undefined ? (this.nodeTagNames.get(mappedId) ?? '') : '')
+		).toLowerCase();
+		return tag === 'input' || tag === 'textarea';
+	}
+
+	private isNodeFocusedEditable(nodeId: number, node: any): boolean {
+		if (!this.isEditableShadowElement(node)) return false;
+		const shadowRef = this.shadowRoot as unknown as { activeElement?: any };
+		if (shadowRef.activeElement === node) return true;
+		if (
+			(shadowRef.activeElement === null ||
+				shadowRef.activeElement === undefined) &&
+			this.lastFocusedNodeId === nodeId
+		) {
+			return true;
+		}
+		return false;
+	}
+
+	private hasFocusedEditableInShadow(): boolean {
+		const shadowRef = this.shadowRoot as unknown as { activeElement?: any };
+		if (shadowRef.activeElement) {
+			return this.isEditableShadowElement(shadowRef.activeElement);
+		}
+		if (this.lastFocusedNodeId !== null) {
+			const lastNode = this.getNode(this.lastFocusedNodeId);
+			return this.isEditableShadowElement(lastNode);
+		}
+		return false;
+	}
+
+	private isDropdownOptionTarget(rawTarget: any): boolean {
+		let cur: any = rawTarget;
+		while (cur && cur !== this.shadowRoot && cur !== this.rootEl) {
+			if (cur.nodeType === 1) {
+				const mappedId = this.nodeIds.get(cur);
+				const tag = (
+					(typeof cur.tagName === 'string' && cur.tagName) ||
+					(typeof cur.localName === 'string' && cur.localName) ||
+					(mappedId !== undefined
+						? (this.nodeTagNames.get(mappedId) ?? '')
+						: '')
+				).toLowerCase();
+				if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+					return false;
+				}
+				if (typeof cur.getAttribute === 'function') {
+					const role = (cur.getAttribute('role') ?? '').trim().toLowerCase();
+					if (
+						role === 'option' ||
+						role === 'listbox' ||
+						role === 'menuitem' ||
+						role === 'menuitemcheckbox' ||
+						role === 'menuitemradio' ||
+						role === 'treeitem'
+					) {
+						return true;
+					}
+					if (cur.getAttribute('aria-selected') !== null) {
+						return true;
+					}
+				}
+			}
+			cur = cur.parentNode ?? null;
+		}
+		return false;
+	}
+
 	private ensureShadowTargetFocusable(rawTarget: any, nodeId: number): void {
+		if (
+			this.hasFocusedEditableInShadow() &&
+			this.isDropdownOptionTarget(rawTarget)
+		) {
+			return;
+		}
 		let cur: any = rawTarget;
 		let canvasEl: any = null;
 		while (cur && cur !== this.shadowRoot && cur !== this.rootEl) {
@@ -4183,6 +4633,180 @@ export class ViewportHost {
 		return forwarded;
 	}
 
+	private enqueueMoveEvent(
+		type: 'mousemove' | 'pointermove',
+		nodeId: number,
+		rawEvent: any,
+	): void {
+		const prev = this.pendingMoveEvents.get(type);
+		if (prev) {
+			prev.nodeId = nodeId;
+			if (Number.isFinite(rawEvent?.clientX)) prev.clientX = rawEvent.clientX;
+			if (Number.isFinite(rawEvent?.clientY)) prev.clientY = rawEvent.clientY;
+			if (Number.isFinite(rawEvent?.screenX)) prev.screenX = rawEvent.screenX;
+			if (Number.isFinite(rawEvent?.screenY)) prev.screenY = rawEvent.screenY;
+			if (Number.isFinite(rawEvent?.pageX)) prev.pageX = rawEvent.pageX;
+			if (Number.isFinite(rawEvent?.pageY)) prev.pageY = rawEvent.pageY;
+			if (Number.isFinite(rawEvent?.movementX)) {
+				prev.movementX = (prev.movementX ?? 0) + rawEvent.movementX;
+			}
+			if (Number.isFinite(rawEvent?.movementY)) {
+				prev.movementY = (prev.movementY ?? 0) + rawEvent.movementY;
+			}
+			if (Number.isFinite(rawEvent?.button)) prev.button = rawEvent.button;
+			if (Number.isFinite(rawEvent?.buttons)) prev.buttons = rawEvent.buttons;
+			if (typeof rawEvent?.ctrlKey === 'boolean') {
+				prev.ctrlKey = rawEvent.ctrlKey;
+			}
+			if (typeof rawEvent?.shiftKey === 'boolean') {
+				prev.shiftKey = rawEvent.shiftKey;
+			}
+			if (typeof rawEvent?.altKey === 'boolean') prev.altKey = rawEvent.altKey;
+			if (typeof rawEvent?.metaKey === 'boolean') {
+				prev.metaKey = rawEvent.metaKey;
+			}
+		} else {
+			const forwarded: ForwardedViewportEvent = {
+				type,
+				nodeId,
+				bubbles: Boolean(rawEvent?.bubbles ?? true),
+				cancelable: Boolean(rawEvent?.cancelable ?? true),
+			};
+			if (Number.isFinite(rawEvent?.clientX)) {
+				forwarded.clientX = rawEvent.clientX;
+			}
+			if (Number.isFinite(rawEvent?.clientY)) {
+				forwarded.clientY = rawEvent.clientY;
+			}
+			if (Number.isFinite(rawEvent?.screenX)) {
+				forwarded.screenX = rawEvent.screenX;
+			}
+			if (Number.isFinite(rawEvent?.screenY)) {
+				forwarded.screenY = rawEvent.screenY;
+			}
+			if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
+			if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
+			if (Number.isFinite(rawEvent?.movementX)) {
+				forwarded.movementX = rawEvent.movementX;
+			}
+			if (Number.isFinite(rawEvent?.movementY)) {
+				forwarded.movementY = rawEvent.movementY;
+			}
+			if (Number.isFinite(rawEvent?.button)) forwarded.button = rawEvent.button;
+			if (Number.isFinite(rawEvent?.buttons)) {
+				forwarded.buttons = rawEvent.buttons;
+			}
+			if (typeof rawEvent?.ctrlKey === 'boolean') {
+				forwarded.ctrlKey = rawEvent.ctrlKey;
+			}
+			if (typeof rawEvent?.shiftKey === 'boolean') {
+				forwarded.shiftKey = rawEvent.shiftKey;
+			}
+			if (typeof rawEvent?.altKey === 'boolean') {
+				forwarded.altKey = rawEvent.altKey;
+			}
+			if (typeof rawEvent?.metaKey === 'boolean') {
+				forwarded.metaKey = rawEvent.metaKey;
+			}
+			this.pendingMoveEvents.set(type, forwarded);
+		}
+		this.scheduleMoveFlush();
+	}
+
+	private buildForwardedPointerEvent(
+		type: string,
+		nodeId: number,
+		rawEvent: any,
+	): ForwardedViewportEvent {
+		const forwarded: ForwardedViewportEvent = {
+			type,
+			nodeId,
+			bubbles: Boolean(rawEvent?.bubbles ?? true),
+			cancelable: Boolean(rawEvent?.cancelable ?? true),
+		};
+		if (Number.isFinite(rawEvent?.clientX)) {
+			forwarded.clientX = rawEvent.clientX;
+		}
+		if (Number.isFinite(rawEvent?.clientY)) {
+			forwarded.clientY = rawEvent.clientY;
+		}
+		if (Number.isFinite(rawEvent?.screenX)) {
+			forwarded.screenX = rawEvent.screenX;
+		}
+		if (Number.isFinite(rawEvent?.screenY)) {
+			forwarded.screenY = rawEvent.screenY;
+		}
+		if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
+		if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
+		if (Number.isFinite(rawEvent?.movementX)) {
+			forwarded.movementX = rawEvent.movementX;
+		}
+		if (Number.isFinite(rawEvent?.movementY)) {
+			forwarded.movementY = rawEvent.movementY;
+		}
+		if (Number.isFinite(rawEvent?.detail)) forwarded.detail = rawEvent.detail;
+		if (Number.isFinite(rawEvent?.button)) forwarded.button = rawEvent.button;
+		if (Number.isFinite(rawEvent?.buttons)) {
+			forwarded.buttons = rawEvent.buttons;
+		}
+		if (typeof rawEvent?.ctrlKey === 'boolean') {
+			forwarded.ctrlKey = rawEvent.ctrlKey;
+		}
+		if (typeof rawEvent?.shiftKey === 'boolean') {
+			forwarded.shiftKey = rawEvent.shiftKey;
+		}
+		if (typeof rawEvent?.altKey === 'boolean') {
+			forwarded.altKey = rawEvent.altKey;
+		}
+		if (typeof rawEvent?.metaKey === 'boolean') {
+			forwarded.metaKey = rawEvent.metaKey;
+		}
+		if (type === 'wheel') {
+			if (Number.isFinite(rawEvent?.deltaX)) forwarded.deltaX = rawEvent.deltaX;
+			if (Number.isFinite(rawEvent?.deltaY)) forwarded.deltaY = rawEvent.deltaY;
+			if (Number.isFinite(rawEvent?.deltaZ)) forwarded.deltaZ = rawEvent.deltaZ;
+			if (Number.isFinite(rawEvent?.deltaMode)) {
+				forwarded.deltaMode = rawEvent.deltaMode;
+			}
+		}
+		return forwarded;
+	}
+
+	private handleHostDocumentPointerEvent(type: string, rawEvent: any): void {
+		if (this.disposed || !this.isPointerLockActive()) return;
+		if (rawEvent && typeof rawEvent === 'object') {
+			if (this.forwardedPointerEvents.has(rawEvent)) return;
+			this.forwardedPointerEvents.add(rawEvent);
+		}
+		const lockedNodeId = this.getActivePointerLockNodeId();
+		const targetNodeId =
+			(lockedNodeId !== null && lockedNodeId > 0 ? lockedNodeId : null) ??
+			(this.lastRequestedPointerLockNodeId !== null &&
+			this.nodes.has(this.lastRequestedPointerLockNodeId)
+				? this.lastRequestedPointerLockNodeId
+				: null) ??
+			(this.lastFocusedNodeId !== null && this.nodes.has(this.lastFocusedNodeId)
+				? this.lastFocusedNodeId
+				: null) ??
+			0;
+		if (type === 'mousemove' || type === 'pointermove') {
+			this.enqueueMoveEvent(type, targetNodeId, rawEvent);
+			return;
+		}
+		if (this.pendingMoveEvents.size > 0) {
+			this.flushPendingMoveEvents();
+		}
+		const forwarded = this.buildForwardedPointerEvent(
+			type,
+			targetNodeId,
+			rawEvent,
+		);
+		this.dispatchForwardedEvent(forwarded);
+		if (AUDIO_GESTURE_EVENTS.has(type)) {
+			this.notifyAudioUserGesture();
+		}
+	}
+
 	private handleHostDocumentKeyEvent(type: string, rawEvent: any): void {
 		if (this.disposed) return;
 		if (rawEvent && typeof rawEvent === 'object') {
@@ -4263,135 +4887,182 @@ export class ViewportHost {
 			if (nodeId >= 0) {
 				this.lastFocusedNodeId = nodeId;
 			}
+		} else if (type === 'blur' || type === 'focusout') {
+			if (nodeId >= 0 && this.lastFocusedNodeId === nodeId) {
+				this.lastFocusedNodeId = null;
+			}
 		}
 		if (nodeId >= 0) {
-			if (
-				(type === 'keydown' || type === 'keyup' || type === 'keypress') &&
-				rawEvent &&
-				typeof rawEvent === 'object'
+			if (type === 'mousemove' || type === 'pointermove') {
+				if (rawEvent && typeof rawEvent === 'object') {
+					this.forwardedPointerEvents.add(rawEvent);
+				}
+				this.enqueueMoveEvent(type, nodeId, rawEvent);
+			} else if (
+				type === 'keydown' ||
+				type === 'keyup' ||
+				type === 'keypress'
 			) {
-				this.forwardedKeyEvents.add(rawEvent);
-			}
-			const target =
-				rawTarget?.nodeType === 3
-					? (rawTarget.parentNode ?? rawTarget)
-					: rawTarget;
-			const checkedVal =
-				typeof target?.checked === 'boolean'
-					? target.checked
-					: typeof rawTarget?.checked === 'boolean'
-						? rawTarget.checked
-						: undefined;
-			const forwarded: ForwardedViewportEvent = {
-				type,
-				nodeId,
-				bubbles: Boolean(rawEvent?.bubbles ?? true),
-				cancelable: Boolean(rawEvent?.cancelable ?? true),
-				value:
+				if (rawEvent && typeof rawEvent === 'object') {
+					this.forwardedKeyEvents.add(rawEvent);
+				}
+				if (
+					type === 'keydown' &&
+					(rawEvent?.key === 'ArrowDown' ||
+						rawEvent?.key === 'ArrowUp' ||
+						rawEvent?.key === 'Enter' ||
+						rawEvent?.key === 'Escape' ||
+						rawEvent?.key === 'Tab')
+				) {
+					this.recentUserValues.delete(nodeId);
+				}
+				if (this.pendingMoveEvents.size > 0) {
+					this.flushPendingMoveEvents();
+				}
+				this.dispatchForwardedEvent(
+					this.buildForwardedKeyEvent(type, nodeId, rawEvent),
+				);
+			} else if (
+				type === 'mousedown' ||
+				type === 'mouseup' ||
+				type === 'wheel'
+			) {
+				if (rawEvent && typeof rawEvent === 'object') {
+					this.forwardedPointerEvents.add(rawEvent);
+				}
+				if (this.pendingMoveEvents.size > 0) {
+					this.flushPendingMoveEvents();
+				}
+				this.dispatchForwardedEvent(
+					this.buildForwardedPointerEvent(type, nodeId, rawEvent),
+				);
+			} else {
+				const target =
+					rawTarget?.nodeType === 3
+						? (rawTarget.parentNode ?? rawTarget)
+						: rawTarget;
+				if (
+					(type === 'input' ||
+						type === 'beforeinput' ||
+						type === 'compositionupdate' ||
+						type === 'compositionend' ||
+						type === 'change') &&
 					typeof target?.value === 'string'
-						? target.value
-						: typeof target?.value === 'number'
-							? String(target.value)
+				) {
+					let entry = this.recentUserValues.get(nodeId);
+					if (!entry) {
+						entry = { history: new Set(), lastInputTime: 0 };
+						this.recentUserValues.set(nodeId, entry);
+					}
+					if (entry.history.size >= 32) {
+						const oldest = entry.history.values().next().value;
+						if (oldest !== undefined) entry.history.delete(oldest);
+					}
+					entry.history.add(target.value);
+					entry.lastInputTime = Date.now();
+				} else if (type === 'click') {
+					this.recentUserValues.clear();
+				}
+				const checkedVal =
+					typeof target?.checked === 'boolean'
+						? target.checked
+						: typeof rawTarget?.checked === 'boolean'
+							? rawTarget.checked
+							: undefined;
+				const forwarded: ForwardedViewportEvent = {
+					type,
+					nodeId,
+					bubbles: Boolean(rawEvent?.bubbles ?? true),
+					cancelable: Boolean(rawEvent?.cancelable ?? true),
+					value:
+						typeof target?.value === 'string'
+							? target.value
+							: typeof target?.value === 'number'
+								? String(target.value)
+								: undefined,
+					checked: checkedVal,
+					key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
+					clientX: Number.isFinite(rawEvent?.clientX)
+						? rawEvent.clientX
+						: undefined,
+					clientY: Number.isFinite(rawEvent?.clientY)
+						? rawEvent.clientY
+						: undefined,
+					movementX: Number.isFinite(rawEvent?.movementX)
+						? rawEvent.movementX
+						: undefined,
+					movementY: Number.isFinite(rawEvent?.movementY)
+						? rawEvent.movementY
+						: undefined,
+					scrollTop:
+						type === 'scroll' && typeof target?.scrollTop === 'number'
+							? target.scrollTop
 							: undefined,
-				checked: checkedVal,
-				key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
-				clientX: Number.isFinite(rawEvent?.clientX)
-					? rawEvent.clientX
-					: undefined,
-				clientY: Number.isFinite(rawEvent?.clientY)
-					? rawEvent.clientY
-					: undefined,
-				movementX: Number.isFinite(rawEvent?.movementX)
-					? rawEvent.movementX
-					: undefined,
-				movementY: Number.isFinite(rawEvent?.movementY)
-					? rawEvent.movementY
-					: undefined,
-			};
-			if (typeof rawEvent?.code === 'string') forwarded.code = rawEvent.code;
-			if (type === 'keydown' || type === 'keyup' || type === 'keypress') {
-				if (Number.isFinite(rawEvent?.keyCode)) {
-					forwarded.keyCode = rawEvent.keyCode;
-				}
-				if (Number.isFinite(rawEvent?.charCode)) {
-					forwarded.charCode = rawEvent.charCode;
-				}
-				if (Number.isFinite(rawEvent?.which)) {
-					forwarded.which = rawEvent.which;
-				}
-				if (Number.isFinite(rawEvent?.location)) {
-					forwarded.location = rawEvent.location;
-				}
+					scrollLeft:
+						type === 'scroll' && typeof target?.scrollLeft === 'number'
+							? target.scrollLeft
+							: undefined,
+				};
+				if (typeof rawEvent?.code === 'string') forwarded.code = rawEvent.code;
 				if (typeof rawEvent?.isComposing === 'boolean') {
 					forwarded.isComposing = rawEvent.isComposing;
 				}
-			}
-			if (typeof rawEvent?.repeat === 'boolean') {
-				forwarded.repeat = rawEvent.repeat;
-			}
-			if (Number.isFinite(rawEvent?.detail)) forwarded.detail = rawEvent.detail;
-			if (Number.isFinite(rawEvent?.screenX)) {
-				forwarded.screenX = rawEvent.screenX;
-			}
-			if (Number.isFinite(rawEvent?.screenY)) {
-				forwarded.screenY = rawEvent.screenY;
-			}
-			if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
-			if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
-			if (Number.isFinite(rawEvent?.button)) forwarded.button = rawEvent.button;
-			if (Number.isFinite(rawEvent?.buttons)) {
-				forwarded.buttons = rawEvent.buttons;
-			}
-			if (typeof target?.selectionStart === 'number') {
-				forwarded.selectionStart = target.selectionStart;
-			}
-			if (typeof target?.selectionEnd === 'number') {
-				forwarded.selectionEnd = target.selectionEnd;
-			}
-			if (typeof rawEvent?.ctrlKey === 'boolean') {
-				forwarded.ctrlKey = rawEvent.ctrlKey;
-			}
-			if (typeof rawEvent?.shiftKey === 'boolean') {
-				forwarded.shiftKey = rawEvent.shiftKey;
-			}
-			if (typeof rawEvent?.altKey === 'boolean') {
-				forwarded.altKey = rawEvent.altKey;
-			}
-			if (typeof rawEvent?.metaKey === 'boolean') {
-				forwarded.metaKey = rawEvent.metaKey;
-			}
-			if (Number.isFinite(rawEvent?.deltaX)) forwarded.deltaX = rawEvent.deltaX;
-			if (Number.isFinite(rawEvent?.deltaY)) forwarded.deltaY = rawEvent.deltaY;
-			if (Number.isFinite(rawEvent?.deltaZ)) forwarded.deltaZ = rawEvent.deltaZ;
-			if (Number.isFinite(rawEvent?.deltaMode)) {
-				forwarded.deltaMode = rawEvent.deltaMode;
-			}
-
-			if (type === 'mousemove' || type === 'pointermove') {
-				const prev = this.pendingMoveEvents.get(type);
-				if (prev) {
-					const hasMx =
-						prev.movementX !== undefined || forwarded.movementX !== undefined;
-					const hasMy =
-						prev.movementY !== undefined || forwarded.movementY !== undefined;
-					this.pendingMoveEvents.set(type, {
-						...forwarded,
-						...(hasMx
-							? {
-									movementX: (prev.movementX ?? 0) + (forwarded.movementX ?? 0),
-								}
-							: {}),
-						...(hasMy
-							? {
-									movementY: (prev.movementY ?? 0) + (forwarded.movementY ?? 0),
-								}
-							: {}),
-					});
-				} else {
-					this.pendingMoveEvents.set(type, forwarded);
+				if (typeof rawEvent?.inputType === 'string') {
+					forwarded.inputType = rawEvent.inputType;
 				}
-				this.scheduleMoveFlush();
-			} else {
+				if (typeof rawEvent?.data === 'string' || rawEvent?.data === null) {
+					forwarded.data = rawEvent.data;
+				}
+				if (typeof rawEvent?.repeat === 'boolean') {
+					forwarded.repeat = rawEvent.repeat;
+				}
+				if (Number.isFinite(rawEvent?.detail)) {
+					forwarded.detail = rawEvent.detail;
+				}
+				if (Number.isFinite(rawEvent?.screenX)) {
+					forwarded.screenX = rawEvent.screenX;
+				}
+				if (Number.isFinite(rawEvent?.screenY)) {
+					forwarded.screenY = rawEvent.screenY;
+				}
+				if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
+				if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
+				if (Number.isFinite(rawEvent?.button)) {
+					forwarded.button = rawEvent.button;
+				}
+				if (Number.isFinite(rawEvent?.buttons)) {
+					forwarded.buttons = rawEvent.buttons;
+				}
+				if (typeof target?.selectionStart === 'number') {
+					forwarded.selectionStart = target.selectionStart;
+				}
+				if (typeof target?.selectionEnd === 'number') {
+					forwarded.selectionEnd = target.selectionEnd;
+				}
+				if (typeof rawEvent?.ctrlKey === 'boolean') {
+					forwarded.ctrlKey = rawEvent.ctrlKey;
+				}
+				if (typeof rawEvent?.shiftKey === 'boolean') {
+					forwarded.shiftKey = rawEvent.shiftKey;
+				}
+				if (typeof rawEvent?.altKey === 'boolean') {
+					forwarded.altKey = rawEvent.altKey;
+				}
+				if (typeof rawEvent?.metaKey === 'boolean') {
+					forwarded.metaKey = rawEvent.metaKey;
+				}
+				if (Number.isFinite(rawEvent?.deltaX)) {
+					forwarded.deltaX = rawEvent.deltaX;
+				}
+				if (Number.isFinite(rawEvent?.deltaY)) {
+					forwarded.deltaY = rawEvent.deltaY;
+				}
+				if (Number.isFinite(rawEvent?.deltaZ)) {
+					forwarded.deltaZ = rawEvent.deltaZ;
+				}
+				if (Number.isFinite(rawEvent?.deltaMode)) {
+					forwarded.deltaMode = rawEvent.deltaMode;
+				}
 				if (this.pendingMoveEvents.size > 0) {
 					this.flushPendingMoveEvents();
 				}
@@ -6312,6 +6983,7 @@ export class ViewportHost {
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
 		this.nodeAttachedMs.clear();
+		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 		this.revokedBlobUrls.clear();
 
@@ -6340,6 +7012,8 @@ export class ViewportHost {
 		this.sheets.clear();
 		this.rawSheets.clear();
 		this.sheetBaseUrls.clear();
+		this.mediaDependentSheetIds.clear();
+		this.sourceMediaAttrs.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
 		this.pendingSheetRescopes.clear();
@@ -6384,6 +7058,8 @@ export class ViewportHost {
 			this.windowResizeCleanup();
 			this.windowResizeCleanup = null;
 		}
+		this.mediaDependentSheetIds.clear();
+		this.sourceMediaAttrs.clear();
 		this.fallbackStyleNodes.clear();
 	}
 }

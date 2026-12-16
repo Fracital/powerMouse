@@ -20,6 +20,7 @@ export interface RestrictedWindowProxyOptions {
 	getTop?: () => unknown;
 	getOpener?: () => unknown;
 	getLength?: () => number;
+	getNamedOrIndexedChild?: (prop: string) => unknown;
 	isClosed?: () => boolean;
 	navigateFn: (url: string) => void;
 	closeFn?: () => void;
@@ -339,6 +340,10 @@ export function createRestrictedWindowProxy(
 			}
 			if (typeof prop === 'string' && CROSS_ORIGIN_WINDOW_READ_KEYS.has(prop)) {
 				return getCrossOriginValue(prop, proxy);
+			}
+			if (typeof prop === 'string' && options.getNamedOrIndexedChild) {
+				const child = options.getNamedOrIndexedChild(prop);
+				if (child !== undefined) return child;
 			}
 			throwSec(prop);
 		},

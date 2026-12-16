@@ -1714,7 +1714,7 @@ function installDocumentProtoParity(
 		['contentType', 'text/html'],
 		['doctype', null],
 		['domain', proxyVal('domain', '')],
-		['referrer', ''],
+		['referrer', proxyVal('referrer', '')],
 		['cookie', proxyVal('cookie', '')],
 		['lastModified', ''],
 		['readyState', 'complete'],
