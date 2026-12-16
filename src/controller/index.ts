@@ -5759,6 +5759,7 @@ export class StompController extends EventTarget {
 			referer?: string;
 			fetchDest?: string;
 			fetchMode?: string;
+			fetchUser?: boolean;
 			transport?: ProxyTransport;
 			useNativeBridge?: boolean;
 			signal?: AbortSignal;
@@ -5845,6 +5846,11 @@ export class StompController extends EventTarget {
 			let hasSecFetchSite = false;
 			let hasSecFetchMode = false;
 			let hasSecFetchDest = false;
+			let hasSecFetchUser = false;
+			let hasUpgradeInsecure = false;
+			let hasSecChUa = false;
+			let hasSecChUaMobile = false;
+			let hasSecChUaPlatform = false;
 			if (reqInit?.headers) {
 				const isSameOriginHop =
 					hop === 0 || currentUrl.origin === initialOrigin;
@@ -5870,6 +5876,12 @@ export class StompController extends EventTarget {
 					else if (lower === 'sec-fetch-site') hasSecFetchSite = true;
 					else if (lower === 'sec-fetch-mode') hasSecFetchMode = true;
 					else if (lower === 'sec-fetch-dest') hasSecFetchDest = true;
+					else if (lower === 'sec-fetch-user') hasSecFetchUser = true;
+					else if (lower === 'upgrade-insecure-requests')
+						hasUpgradeInsecure = true;
+					else if (lower === 'sec-ch-ua') hasSecChUa = true;
+					else if (lower === 'sec-ch-ua-mobile') hasSecChUaMobile = true;
+					else if (lower === 'sec-ch-ua-platform') hasSecChUaPlatform = true;
 					headers.push([k, v]);
 				}
 			}
@@ -5962,6 +5974,49 @@ export class StompController extends EventTarget {
 			}
 			if (!hasSecFetchDest && reqInit?.fetchDest) {
 				headers.push(['sec-fetch-dest', reqInit.fetchDest]);
+			}
+			if (
+				!hasSecFetchUser &&
+				reqInit?.fetchMode === 'navigate' &&
+				reqInit?.fetchDest === 'document' &&
+				reqInit?.fetchUser
+			) {
+				headers.push(['sec-fetch-user', '?1']);
+			}
+			if (
+				!hasUpgradeInsecure &&
+				reqInit?.fetchMode === 'navigate' &&
+				reqInit?.fetchDest === 'document'
+			) {
+				headers.push(['upgrade-insecure-requests', '1']);
+			}
+			if (ua && currentUrl.protocol === 'https:') {
+				const chromeMatch = /Chrome\/(\d+)/.exec(ua);
+				if (chromeMatch) {
+					const major = chromeMatch[1];
+					if (!hasSecChUa) {
+						headers.push([
+							'sec-ch-ua',
+							`"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`,
+						]);
+					}
+					if (!hasSecChUaMobile) {
+						headers.push([
+							'sec-ch-ua-mobile',
+							/Mobile|Android/i.test(ua) ? '?1' : '?0',
+						]);
+					}
+					if (!hasSecChUaPlatform) {
+						const plat = /Windows/i.test(ua)
+							? '"Windows"'
+							: /Mac OS X|Macintosh/i.test(ua)
+								? '"macOS"'
+								: /Android/i.test(ua)
+									? '"Android"'
+									: '"Linux"';
+						headers.push(['sec-ch-ua-platform', plat]);
+					}
+				}
 			}
 			if (!hasCookie && this.isReady) {
 				const cookieVal = await this.cookies
@@ -6332,6 +6387,7 @@ export class StompController extends EventTarget {
 			referer?: string;
 			fetchDest?: string;
 			fetchMode?: string;
+			fetchUser?: boolean;
 			transport?: ProxyTransport;
 			onRedirect?: (nextUrl: string) => void;
 		},
@@ -6375,6 +6431,7 @@ export class StompController extends EventTarget {
 		}
 
 		let currentPageUrl = options.url ?? 'about:blank';
+		let lastCommittedPageUrl = options.url ?? 'about:blank';
 		let shadowRef: ShadowFrame | null = null;
 		const adSession = options.transparent
 			? new AdSessionTracker(options.url)
@@ -6461,11 +6518,12 @@ export class StompController extends EventTarget {
 					}
 				}
 				const isChildFrame = Boolean(reqInit?.childFrame);
+				const prevCommittedUrl = lastCommittedPageUrl;
 				const referer =
 					isChildFrame ||
-					(!reqInit?.userInitiated && currentPageUrl !== 'about:blank')
-						? currentPageUrl !== 'about:blank'
-							? currentPageUrl
+					(!reqInit?.userInitiated && prevCommittedUrl !== 'about:blank')
+						? prevCommittedUrl !== 'about:blank'
+							? prevCommittedUrl
 							: undefined
 						: undefined;
 				const res = await this.#shadowFetch(targetUrl, {
@@ -6475,6 +6533,8 @@ export class StompController extends EventTarget {
 					referer,
 					fetchDest: isChildFrame ? 'iframe' : 'document',
 					fetchMode: 'navigate',
+					fetchUser:
+						!isChildFrame && (Boolean(reqInit?.userInitiated) || !referer),
 					transport: activeFrameTransport(),
 					onRedirect: (nextUrl) => {
 						if (!isChildFrame) {
@@ -6485,6 +6545,7 @@ export class StompController extends EventTarget {
 				});
 				if (!isChildFrame) {
 					currentPageUrl = res.finalUrl;
+					lastCommittedPageUrl = res.finalUrl;
 					if (res.finalUrl && res.finalUrl !== targetUrl) {
 						options.onUrlChange?.(res.finalUrl);
 					}

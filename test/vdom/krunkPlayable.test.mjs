@@ -396,6 +396,285 @@ describe('krunk.io playability & low-latency game rendering', () => {
 		}
 	});
 
+	it('delivers PointerLock mousemove and pointerrawupdate deltas end-to-end through ViewportHost -> ShadowFrame binary wire -> vdomWorker for krunk.io web_take_look', async () => {
+		const docListeners = new Map();
+		const shadowListeners = new Map();
+		let rafQueue = [];
+		const addListenerTo = (map, type, fn, opts) => {
+			const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+			let list = map.get(type);
+			if (!list) {
+				list = [];
+				map.set(type, list);
+			}
+			list.push({ fn, capture });
+		};
+		const removeListenerFrom = (map, type, fn, opts) => {
+			const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+			const list = map.get(type);
+			if (!list) return;
+			const idx = list.findIndex((x) => x.fn === fn && x.capture === capture);
+			if (idx >= 0) list.splice(idx, 1);
+		};
+		const makeMockEl = (tag) => {
+			const attrs = new Map();
+			const el = {
+				nodeType: 1,
+				tagName: tag.toUpperCase(),
+				localName: tag.toLowerCase(),
+				parentNode: null,
+				childNodes: [],
+				style: {
+					cssText: '',
+					setProperty() {},
+					removeProperty() {},
+					getPropertyValue: () => '',
+				},
+				appendChild(c) {
+					c.parentNode = this;
+					this.childNodes.push(c);
+					return c;
+				},
+				removeChild(c) {
+					const idx = this.childNodes.indexOf(c);
+					if (idx >= 0) this.childNodes.splice(idx, 1);
+					c.parentNode = null;
+					return c;
+				},
+				insertBefore(c, ref) {
+					c.parentNode = this;
+					const idx = ref ? this.childNodes.indexOf(ref) : -1;
+					if (idx >= 0) this.childNodes.splice(idx, 0, c);
+					else this.childNodes.push(c);
+					return c;
+				},
+				setAttribute(k, v) {
+					attrs.set(String(k), String(v));
+				},
+				removeAttribute(k) {
+					attrs.delete(String(k));
+				},
+				getAttribute(k) {
+					return attrs.has(String(k)) ? attrs.get(String(k)) : null;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				focus() {},
+				requestPointerLock() {
+					// Simulate real Chrome closed ShadowRoot PointerLock:
+					// shadowRoot.pointerLockElement is the canvas; hostDoc.pointerLockElement is retargeted to hostEl.
+					shadowRoot.pointerLockElement = el;
+					hostDoc.pointerLockElement = hostEl;
+					for (const entry of docListeners.get('pointerlockchange') ?? []) {
+						entry.fn({ type: 'pointerlockchange', bubbles: false });
+					}
+					return Promise.resolve();
+				},
+			};
+			return el;
+		};
+
+		const shadowRoot = {
+			...makeMockEl('shadow'),
+			pointerLockElement: null,
+			querySelector: () => null,
+			querySelectorAll: () => [],
+			adoptedStyleSheets: [],
+			addEventListener: (type, fn, opts) =>
+				addListenerTo(shadowListeners, type, fn, opts),
+			removeEventListener: (type, fn, opts) =>
+				removeListenerFrom(shadowListeners, type, fn, opts),
+		};
+		const hostEl = {
+			...makeMockEl('div'),
+			attachShadow: () => shadowRoot,
+		};
+		const hostDoc = {
+			pointerLockElement: null,
+			createElement: (tag) => makeMockEl(tag),
+			createElementNS: (_ns, tag) => makeMockEl(tag),
+			createTextNode: (t) => ({ nodeType: 3, textContent: t }),
+			createComment: (t) => ({ nodeType: 8, textContent: t }),
+			head: makeMockEl('head'),
+			body: makeMockEl('body'),
+			addEventListener: (type, fn, opts) =>
+				addListenerTo(docListeners, type, fn, opts),
+			removeEventListener: (type, fn, opts) =>
+				removeListenerFrom(docListeners, type, fn, opts),
+			exitPointerLock() {
+				shadowRoot.pointerLockElement = null;
+				hostDoc.pointerLockElement = null;
+				for (const entry of docListeners.get('pointerlockchange') ?? []) {
+					entry.fn({ type: 'pointerlockchange', bubbles: false });
+				}
+			},
+		};
+
+		const origRaf = globalThis.requestAnimationFrame;
+		const origCaf = globalThis.cancelAnimationFrame;
+		let rafId = 0;
+		globalThis.requestAnimationFrame = (cb) => {
+			const id = ++rafId;
+			rafQueue.push({ id, cb });
+			return id;
+		};
+		globalThis.cancelAnimationFrame = (id) => {
+			rafQueue = rafQueue.filter((item) => item.id !== id);
+		};
+		const flushRaf = () => {
+			const batch = rafQueue.splice(0, rafQueue.length);
+			for (const item of batch) item.cb(16);
+		};
+
+		const shadow = new ShadowFrame(hostEl, {
+			inProcess: true,
+			hostDocument: hostDoc,
+			url: 'https://krunk.io/',
+		});
+		try {
+			await shadow.loadHTML(
+				'<!doctype html><html><body><canvas id="canvas" width="1280" height="720"></canvas></body></html>',
+				'https://krunk.io/',
+			);
+			flushRaf();
+
+			// Install krunk.io's exact web_take_look listeners inside the worker compartment.
+			await shadow.eval(`
+				globalThis.Module = { knMouse: { flick: 0, clamp: 200, raw: 0 } };
+				globalThis.__plockMatched = false;
+				globalThis.__aliases = null;
+				const n = document.getElementById('canvas');
+				document.addEventListener('pointerlockchange', () => {
+					globalThis.__plockMatched = (document.pointerLockElement === n);
+				});
+				const r = (Module.knLook = { x: 0, y: 0, lx: 0, ly: 0 });
+				const hasRaw = n && void 0 !== n.onpointerrawupdate && null != PointerEvent.prototype.getCoalescedEvents;
+				globalThis.__hasRaw = Boolean(hasRaw);
+				const applyDelta = (e) => {
+					const t = Module.knMouse || { flick: 0, clamp: 200, raw: 0 };
+					const dx = e.movementX || 0;
+					const dy = e.movementY || 0;
+					if (!globalThis.__aliases) {
+						globalThis.__aliases = [e.mozMovementX, e.mozMovementY, e.webkitMovementX, e.webkitMovementY];
+					}
+					if (!t.flick || (dx < t.clamp && dx > -t.clamp)) r.lx = dx;
+					r.x += r.lx || 0;
+					if (!t.flick || (dy < t.clamp && dy > -t.clamp)) r.ly = dy;
+					r.y += r.ly || 0;
+				};
+				n.addEventListener('mousemove', (e) => {
+					if ((document.pointerLockElement || document.webkitPointerLockElement) !== n || (hasRaw && Module.knMouse && Module.knMouse.raw)) return;
+					applyDelta(e);
+				});
+				if (hasRaw) {
+					n.addEventListener('pointerrawupdate', (e) => {
+						if ((document.pointerLockElement || document.webkitPointerLockElement) === n && Module.knMouse && Module.knMouse.raw) {
+							const list = e.getCoalescedEvents();
+							for (let idx = 0; idx < list.length; idx++) {
+								if (list[idx].isTrusted) applyDelta(list[idx]);
+							}
+						}
+					});
+				}
+				n.requestPointerLock();
+				undefined;
+			`);
+
+			assert.equal(
+				await shadow.eval('globalThis.__plockMatched'),
+				true,
+				'document.pointerLockElement === canvas must be true after requestPointerLock',
+			);
+			assert.equal(
+				await shadow.eval('globalThis.__hasRaw'),
+				true,
+				'krunk.io detects onpointerrawupdate + PointerEvent.prototype.getCoalescedEvents',
+			);
+
+			const hostCanvas = shadowRoot.pointerLockElement;
+			assert.ok(hostCanvas, 'host canvas should be pointer-locked');
+
+			// 1. Standard mousemove (raw: 0): dispatch on BOTH hostDoc (capture) and shadowRoot
+			// with the same event object, mimicking real Chrome propagation, and verify no double-counting.
+			const moveEv = {
+				type: 'mousemove',
+				target: hostCanvas,
+				bubbles: true,
+				cancelable: true,
+				clientX: 640,
+				clientY: 360,
+				movementX: 25,
+				movementY: -12,
+			};
+			for (const entry of docListeners.get('mousemove') ?? []) {
+				if (entry.capture) entry.fn(moveEv);
+			}
+			for (const entry of shadowListeners.get('mousemove') ?? []) {
+				entry.fn(moveEv);
+			}
+			for (const entry of docListeners.get('mousemove') ?? []) {
+				if (!entry.capture) entry.fn(moveEv);
+			}
+			flushRaf();
+
+			assert.deepEqual(
+				JSON.parse(
+					String(
+						await shadow.eval(
+							'JSON.stringify([Module.knLook.x, Module.knLook.y, globalThis.__aliases])',
+						),
+					),
+				),
+				[25, -12, [25, -12, 25, -12]],
+				'standard mousemove in PointerLock must deliver exact non-doubled movementX/movementY and vendor aliases',
+			);
+
+			// 2. Raw Mouse Input mode (raw: 1): krunk.io ignores mousemove and reads pointerrawupdate.getCoalescedEvents().
+			await shadow.eval(
+				'Module.knMouse.raw = 1; Module.knLook.x = 0; Module.knLook.y = 0;',
+			);
+			const rawEv = {
+				type: 'pointerrawupdate',
+				target: hostCanvas,
+				bubbles: true,
+				cancelable: false,
+				clientX: 640,
+				clientY: 360,
+				movementX: 0,
+				movementY: 0,
+				getCoalescedEvents() {
+					return [
+						{ movementX: 11, movementY: -4 },
+						{ movementX: 9, movementY: -6 },
+					];
+				},
+			};
+			for (const entry of docListeners.get('pointerrawupdate') ?? []) {
+				if (entry.capture) entry.fn(rawEv);
+			}
+			for (const entry of shadowListeners.get('pointerrawupdate') ?? []) {
+				entry.fn(rawEv);
+			}
+			flushRaf();
+
+			assert.deepEqual(
+				JSON.parse(
+					String(
+						await shadow.eval(
+							'JSON.stringify([Module.knLook.x, Module.knLook.y])',
+						),
+					),
+				),
+				[20, -10],
+				'pointerrawupdate coalesced deltas must reach krunk.io web_take_look with isTrusted=true',
+			);
+		} finally {
+			shadow.dispose();
+			globalThis.requestAnimationFrame = origRaf;
+			globalThis.cancelAnimationFrame = origCaf;
+		}
+	});
+
 	it('exports WIRE_OP cleanly', () => {
 		assert.equal(typeof WIRE_OP.WS_EVENT, 'number');
 	});

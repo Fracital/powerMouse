@@ -2045,6 +2045,35 @@ export function createRealmBackend(
 			name: string,
 			length: number,
 		) => WrappedFunction;
+		try {
+			new vm.Script(
+				`(function() {
+					const origEval = globalThis.eval;
+					const objToString = Object.prototype.toString;
+					if (typeof origEval !== 'function') return;
+					const trustedEval = function eval(code) {
+						if (typeof code === 'string') return origEval(code);
+						if (
+							code !== null &&
+							typeof code === 'object' &&
+							objToString.call(code) === '[object TrustedScript]'
+						) {
+							return origEval(String(code));
+						}
+						return code;
+					};
+					Object.defineProperty(globalThis, 'eval', {
+						value: trustedEval,
+						writable: true,
+						configurable: true,
+						enumerable: false,
+					});
+				})()`,
+				{ filename: 'stomp-realm-eval.js' },
+			).runInContext(ctx);
+		} catch {
+			// Ignore if eval cannot be wrapped in this context.
+		}
 
 		return {
 			mode: 'vm',
@@ -2305,8 +2334,15 @@ export function createRealmBackend(
 	};
 
 	const compartmentEval = (src: unknown): unknown => {
-		if (typeof src !== 'string') return src;
-		return runCompartment(src);
+		if (typeof src === 'string') return runCompartment(src);
+		if (
+			src !== null &&
+			typeof src === 'object' &&
+			Object.prototype.toString.call(src) === '[object TrustedScript]'
+		) {
+			return runCompartment(String(src));
+		}
+		return src;
 	};
 
 	const wrapCompartmentFunction = (

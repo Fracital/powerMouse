@@ -867,4 +867,152 @@ describe('Google Search autocomplete suggestions and input/dropdown interactivit
 			frame.dispose();
 		}
 	});
+
+	test('Google /complete/s XSSI pipeline with Closure inert-doc sanitizer (document.createTextNode -> inertDoc fragment -> XMLSerializer) populates visible role="option" items and unhides jsname="UUbT9"', async () => {
+		const doc = createMockHostDocument();
+		const host = doc.createElement('div');
+		const xssiBody = `)]}'\n[[["weather\\u003cb\\u003e washington\\u003c/b\\u003e",0,[512]],["weather\\u003cb\\u003e tomorrow\\u003c/b\\u003e",0,[512]],["weather\\u003cb\\u003e radar\\u003c/b\\u003e",0,[512]]]]`;
+		const requests = [];
+
+		const frame = createShadowFrame(host, {
+			url: 'https://www.google.com/',
+			hostDocument: doc,
+			inProcess: true,
+			fetchResource: async (url) => {
+				requests.push(url);
+				if (url.includes('/complete/s')) {
+					return xssiBody;
+				}
+				return '';
+			},
+		});
+
+		try {
+			frame.loadHTML(
+				`<!doctype html><html><body>
+				<form action="/search" method="GET">
+					<textarea name="q" id="searchQ" role="combobox" rows="1"></textarea>
+					<div jsname="UUbT9" id="dropdown" style="display: none;">
+						<ul role="listbox" id="lb"></ul>
+					</div>
+				</form>
+				<script>
+					window.__acError = null;
+					const ta = document.getElementById('searchQ');
+					const dropdown = document.getElementById('dropdown');
+					const lb = document.getElementById('lb');
+
+					// Replicates Google's Closure sanitizer (_.qd + _.iGa):
+					// parses HTML in an inert HTMLDocument, appends main-document text nodes
+					// into an inert-document DocumentFragment, and serializes via XMLSerializer.
+					function sanitizeGoogleSuggestionHtml(rawHtml) {
+						const inertDoc = document.implementation.createHTMLDocument('');
+						const src = inertDoc.createElement('div');
+						src.innerHTML = rawHtml;
+						const walker = document.createTreeWalker(src, 5);
+						const frag = inertDoc.createDocumentFragment();
+						let curParent = frag;
+						let node = walker.nextNode();
+						while (node !== null) {
+							let out;
+							if (node.nodeType === 3) {
+								out = document.createTextNode(node.data);
+							} else {
+								out = inertDoc.createElement(node.tagName.toLowerCase());
+							}
+							curParent.appendChild(out);
+							if (walker.firstChild()) {
+								curParent = out;
+								node = walker.currentNode;
+							} else {
+								node = null;
+								while (true) {
+									if (walker.nextSibling()) {
+										node = walker.currentNode;
+										break;
+									}
+									if (!walker.parentNode()) break;
+									curParent = curParent.parentNode;
+								}
+							}
+						}
+						inertDoc.body.appendChild(frag);
+						const serialized = new XMLSerializer().serializeToString(inertDoc.body);
+						return serialized.slice(serialized.indexOf('>') + 1, serialized.lastIndexOf('</'));
+					}
+
+					ta.addEventListener('input', () => {
+						const xhr = new XMLHttpRequest();
+						xhr.open('GET', '/complete/s?q=' + encodeURIComponent(ta.value) + '&cp=' + ta.value.length + '&client=gws-wiz&xssi=t');
+						xhr.onreadystatechange = function() {
+							if (xhr.readyState !== 4 || xhr.status !== 200) return;
+							try {
+								const raw = xhr.responseText;
+								const cleaned = raw.startsWith(")]}'") ? raw.slice(raw.indexOf('\\n') + 1) : raw;
+								const parsed = JSON.parse(cleaned);
+								const items = parsed[0] || [];
+								lb.innerHTML = '';
+								for (const row of items) {
+									const li = document.createElement('li');
+									const opt = document.createElement('div');
+									opt.setAttribute('role', 'option');
+									const span = document.createElement('span');
+									span.innerHTML = sanitizeGoogleSuggestionHtml(row[0]);
+									opt.appendChild(span);
+									li.appendChild(opt);
+									lb.appendChild(li);
+								}
+								dropdown.style.display = items.length ? '' : 'none';
+							} catch (err) {
+								window.__acError = String(err);
+							}
+						};
+						xhr.send();
+					});
+				</script>
+				</body></html>`,
+				'https://www.google.com/',
+			);
+			await flush(30);
+
+			const qEl = doc.findByTag(host.shadowRoot, 'textarea')[0];
+			assert.ok(qEl);
+			qEl.focus();
+			qEl.value = 'weather';
+			qEl.setSelectionRange(7, 7);
+			host.shadowRoot.dispatchHostEvent('input', {
+				type: 'input',
+				target: qEl,
+				inputType: 'insertText',
+				data: 'r',
+				bubbles: true,
+				cancelable: false,
+			});
+			await flush(45);
+
+			assert.equal(await frame.eval('window.__acError'), null);
+			assert.ok(requests.some((u) => u.includes('/complete/s?q=weather')));
+
+			// Dropdown must be unhidden in BOTH VDOM and Host DOM
+			assert.equal(
+				await frame.eval('document.getElementById("dropdown").style.display'),
+				'',
+			);
+			const hostDropdown = doc
+				.findByTag(host.shadowRoot, 'div')
+				.find((el) => el.getAttribute('jsname') === 'UUbT9');
+			assert.ok(hostDropdown);
+			assert.equal(hostDropdown.style.getPropertyValue('display'), '');
+
+			// Options must contain real suggestion text in Host DOM
+			const hostOptions = doc.findByRole(host.shadowRoot, 'option');
+			assert.equal(hostOptions.length, 3);
+			assert.deepEqual(
+				hostOptions.map((o) => o.textContent),
+				['weather washington', 'weather tomorrow', 'weather radar'],
+			);
+		} finally {
+			frame.dispose();
+		}
+	});
 });

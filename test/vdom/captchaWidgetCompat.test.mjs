@@ -1174,4 +1174,403 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			viewport.dispose();
 		}
 	});
+
+	test('Real Web Worker mode (inProcess: false) loads Google /sorry/index -> recaptcha/api.js -> api2/anchor child worker + nested webworker.js', async () => {
+		const { Worker: NodeWorker } = await import('node:worker_threads');
+		const { createShadowFrame, WorkerPool } = await import(
+			pathToFileURL(resolve('dist/vdom.mjs')).href
+		);
+		const workerBundlePath = resolve('dist/vdomWorker.js');
+
+		const workerBootstrap = `
+			const { readFileSync } = require('node:fs');
+			const { parentPort, workerData } = require('node:worker_threads');
+			const listeners = new Set();
+			globalThis.DedicatedWorkerGlobalScope = function DedicatedWorkerGlobalScope() {};
+			Object.defineProperty(globalThis.DedicatedWorkerGlobalScope, Symbol.hasInstance, {
+				value: (inst) => inst === globalThis,
+			});
+			globalThis.self = globalThis;
+			globalThis.location = new URL('https://stomp.fracit.al/stomp/vdomWorker.js');
+			globalThis.postMessage = (msg, transfer) => {
+				const xfer = Array.isArray(transfer)
+					? transfer.filter((t) => t instanceof ArrayBuffer)
+					: [];
+				parentPort.postMessage(msg, xfer);
+			};
+			globalThis.addEventListener = (type, fn) => {
+				if (type === 'message') listeners.add(fn);
+			};
+			globalThis.removeEventListener = (type, fn) => {
+				if (type === 'message') listeners.delete(fn);
+			};
+			// Mirror browser DedicatedWorkerGlobalScope: native cross-origin Worker throws SecurityError.
+			globalThis.Worker = class NativeCrossOriginWorker {
+				constructor(url) {
+					throw new DOMException(
+						"Failed to construct 'Worker': cross-origin script blocked: " + String(url),
+						'SecurityError',
+					);
+				}
+			};
+			parentPort.on('message', (data) => {
+				const ev = { data, ports: [] };
+				if (typeof globalThis.onmessage === 'function') globalThis.onmessage(ev);
+				for (const fn of Array.from(listeners)) fn(ev);
+			});
+			(0, eval)(readFileSync(workerData.workerBundlePath, 'utf8'));
+		`;
+
+		const spawnedWorkers = [];
+		class RealWorkerShim {
+			constructor() {
+				this._listeners = new Map();
+				this._nw = new NodeWorker(workerBootstrap, {
+					eval: true,
+					workerData: { workerBundlePath },
+				});
+				spawnedWorkers.push(this._nw);
+				this._nw.on('message', (data) => {
+					const ev = { data, ports: [] };
+					for (const fn of Array.from(this._listeners.get('message') ?? [])) {
+						fn(ev);
+					}
+				});
+				this._nw.on('error', (err) => {
+					for (const fn of Array.from(this._listeners.get('error') ?? [])) {
+						fn({ message: err.message, error: err });
+					}
+				});
+			}
+			postMessage(msg, transfer) {
+				const xfer = Array.isArray(transfer)
+					? transfer.filter((t) => t instanceof ArrayBuffer)
+					: [];
+				this._nw.postMessage(msg, xfer);
+			}
+			addEventListener(type, fn) {
+				let set = this._listeners.get(type);
+				if (!set) {
+					set = new Set();
+					this._listeners.set(type, set);
+				}
+				set.add(fn);
+			}
+			removeEventListener(type, fn) {
+				this._listeners.get(type)?.delete(fn);
+			}
+			terminate() {
+				void this._nw.terminate();
+			}
+		}
+
+		function makeStyle() {
+			const map = new Map();
+			return {
+				get cssText() {
+					return Array.from(map.entries())
+						.map(([k, v]) => `${k}: ${v}`)
+						.join('; ');
+				},
+				set cssText(val) {
+					map.clear();
+					for (const part of String(val || '').split(';')) {
+						const idx = part.indexOf(':');
+						if (idx === -1) continue;
+						const k = part.slice(0, idx).trim().toLowerCase();
+						const v = part.slice(idx + 1).trim();
+						if (k) map.set(k, v);
+					}
+				},
+				setProperty(k, v) {
+					map.set(String(k).toLowerCase(), String(v));
+				},
+				removeProperty(k) {
+					map.delete(String(k).toLowerCase());
+				},
+				getPropertyValue(k) {
+					return map.get(String(k).toLowerCase()) ?? '';
+				},
+			};
+		}
+
+		function makeHostNode(nodeType, tagName = '') {
+			const attrs = new Map();
+			const children = [];
+			const node = {
+				nodeType,
+				tagName: tagName ? tagName.toUpperCase() : '',
+				localName: tagName ? tagName.toLowerCase() : '',
+				parentNode: null,
+				childNodes: children,
+				style: makeStyle(),
+				shadowRoot: null,
+				textContent: '',
+				get firstChild() {
+					return children[0] ?? null;
+				},
+				get id() {
+					return attrs.get('id') ?? '';
+				},
+				set id(v) {
+					attrs.set('id', String(v));
+				},
+				get className() {
+					return attrs.get('class') ?? '';
+				},
+				set className(v) {
+					attrs.set('class', String(v));
+				},
+				get attributes() {
+					return Array.from(attrs.entries()).map(([name, value]) => ({
+						name,
+						value,
+					}));
+				},
+				setAttribute(k, v) {
+					attrs.set(String(k).toLowerCase(), String(v));
+				},
+				getAttribute(k) {
+					return attrs.get(String(k).toLowerCase()) ?? null;
+				},
+				removeAttribute(k) {
+					attrs.delete(String(k).toLowerCase());
+				},
+				appendChild(c) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					children.push(c);
+					return c;
+				},
+				insertBefore(c, ref) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = node;
+					const idx = ref ? children.indexOf(ref) : -1;
+					if (idx === -1) children.push(c);
+					else children.splice(idx, 0, c);
+					return c;
+				},
+				removeChild(c) {
+					const idx = children.indexOf(c);
+					if (idx !== -1) {
+						children.splice(idx, 1);
+						c.parentNode = null;
+					}
+					return c;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				attachShadow() {
+					const sr = makeHostNode(11, '#shadow-root');
+					sr.mode = 'closed';
+					sr.adoptedStyleSheets = [];
+					node.shadowRoot = sr;
+					return sr;
+				},
+				getBoundingClientRect() {
+					return {
+						left: 0,
+						top: 0,
+						width: 1280,
+						height: 800,
+						right: 1280,
+						bottom: 800,
+					};
+				},
+			};
+			return node;
+		}
+
+		const hostDoc = {
+			head: makeHostNode(1, 'head'),
+			body: makeHostNode(1, 'body'),
+			createElement(tag) {
+				const el = makeHostNode(1, tag);
+				el.ownerDocument = hostDoc;
+				return el;
+			},
+			createTextNode(t) {
+				const n = makeHostNode(3);
+				n.textContent = String(t ?? '');
+				return n;
+			},
+			createComment(t) {
+				const n = makeHostNode(8);
+				n.textContent = String(t ?? '');
+				return n;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+
+		const fetchedUrls = [];
+		const fetchHtml = async (url) => {
+			fetchedUrls.push(`html:${url}`);
+			if (url.includes('/sorry/index')) {
+				return {
+					url,
+					html: `<!doctype html><html><head><title>Sorry</title></head><body>
+						<form id="captcha-form" action="index" method="post">
+							<script src="https://www.google.com/recaptcha/api.js" async defer></script>
+							<div id="recaptcha" class="g-recaptcha" data-sitekey="6LfwuyUTAAAAAOAmoS0fdqijC2PbbdH4kjq62Y1b"></div>
+						</form>
+					</body></html>`,
+				};
+			}
+			if (url.includes('/recaptcha/api2/anchor')) {
+				return {
+					url,
+					html: `<!doctype html><html><head>
+						<link rel="stylesheet" href="https://www.gstatic.com/recaptcha/releases/test/styles__ltr.css">
+					</head><body>
+						<div id="rc-anchor-container">
+							<span id="recaptcha-anchor" role="checkbox" aria-checked="false" data-worker-ready="no"></span>
+						</div>
+						<script src="https://www.gstatic.com/recaptcha/releases/test/recaptcha__en.js"></script>
+					</body></html>`,
+				};
+			}
+			return { url, html: '<!doctype html><html><body></body></html>' };
+		};
+
+		const fetchResource = async (url) => {
+			fetchedUrls.push(`res:${url}`);
+			if (url.includes('/recaptcha/api.js')) {
+				return `
+					(function() {
+						var host = document.getElementById('recaptcha');
+						if (!host) return;
+						var iframe = document.createElement('iframe');
+						iframe.setAttribute('name', 'a-sorry123');
+						iframe.setAttribute('width', '304');
+						iframe.setAttribute('height', '78');
+						iframe.setAttribute('src', 'https://www.google.com/recaptcha/api2/anchor?ar=1&k=6LfwuyUTAAAAAOAmoS0fdqijC2PbbdH4kjq62Y1b');
+						host.appendChild(iframe);
+					})();
+				`;
+			}
+			if (url.includes('styles__ltr.css')) {
+				return '#recaptcha-anchor { width: 28px; height: 28px; display: inline-block; }';
+			}
+			if (url.includes('recaptcha__en.js')) {
+				return `
+					(function() {
+						var anchor = document.getElementById('recaptcha-anchor');
+						if (!anchor) return;
+						var w = new Worker('https://www.google.com/recaptcha/api2/webworker.js?hl=en&v=test');
+						w.onmessage = function(ev) {
+							anchor.setAttribute('data-worker-ready', String(ev.data));
+						};
+						w.postMessage('ping');
+					})();
+				`;
+			}
+			return '';
+		};
+
+		const fetchBinaryResource = async (url) => {
+			fetchedUrls.push(`bin:${url}`);
+			if (url.includes('/recaptcha/api2/webworker.js')) {
+				const code = `self.onmessage = function(e) { self.postMessage('pong:' + e.data); };`;
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: { 'content-type': 'application/javascript' },
+					body: new TextEncoder().encode(code),
+				};
+			}
+			return {
+				status: 404,
+				statusText: 'Not Found',
+				url,
+				headers: {},
+				body: new Uint8Array(0),
+			};
+		};
+
+		const prevWorker = globalThis.Worker;
+		globalThis.Worker = RealWorkerShim;
+		const pool = new WorkerPool({
+			workerFactory: () => new RealWorkerShim(),
+		});
+		const container = hostDoc.createElement('div');
+		const frameErrors = [];
+		const frame = createShadowFrame(container, {
+			inProcess: false,
+			workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+			pool,
+			hostDocument: hostDoc,
+			fetchHtml,
+			fetchResource,
+			fetchBinaryResource,
+			onError: (err) => frameErrors.push(err),
+		});
+
+		function findById(node, id) {
+			if (!node) return null;
+			if (node.getAttribute && node.getAttribute('id') === id) return node;
+			for (const ch of node.childNodes || []) {
+				const found = findById(ch, id);
+				if (found) return found;
+			}
+			if (node.shadowRoot) return findById(node.shadowRoot, id);
+			return null;
+		}
+
+		try {
+			await frame.navigate('https://www.google.com/sorry/index');
+
+			// Poll until the real child worker renders #recaptcha-anchor AND completes
+			// the nested cross-origin webworker.js round-trip.
+			let anchorNode = null;
+			const deadline = Date.now() + 5000;
+			while (Date.now() < deadline) {
+				for (const rec of frame.children?.values() ?? []) {
+					const root = rec.viewport?.shadowRoot || rec.viewport?.host;
+					const found = findById(root, 'recaptcha-anchor');
+					if (
+						found &&
+						found.getAttribute('data-worker-ready') === 'pong:ping'
+					) {
+						anchorNode = found;
+						break;
+					}
+				}
+				if (anchorNode) break;
+				await new Promise((r) => setTimeout(r, 40));
+			}
+
+			assert.equal(
+				frameErrors.length,
+				0,
+				`Expected zero ShadowFrame errors, got: ${frameErrors.map((e) => e.message).join('; ')}`,
+			);
+			assert.ok(
+				anchorNode,
+				`Expected #recaptcha-anchor in real child worker with data-worker-ready="pong:ping"; fetched=${JSON.stringify(fetchedUrls)}`,
+			);
+			assert.equal(anchorNode.getAttribute('role'), 'checkbox');
+			assert.equal(anchorNode.getAttribute('data-worker-ready'), 'pong:ping');
+			assert.ok(
+				fetchedUrls.some((u) => u.includes('/recaptcha/api2/anchor')),
+				'child iframe HTML must be fetched',
+			);
+			assert.ok(
+				fetchedUrls.some((u) => u.includes('/recaptcha/api2/webworker.js')),
+				'nested webworker.js must be fetched through ScopedWorker',
+			);
+		} finally {
+			frame.dispose();
+			pool.dispose();
+			for (const nw of spawnedWorkers) {
+				await nw.terminate().catch(() => {});
+			}
+			if (prevWorker === undefined) {
+				delete globalThis.Worker;
+			} else {
+				globalThis.Worker = prevWorker;
+			}
+		}
+	});
 });

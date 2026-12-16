@@ -27,6 +27,7 @@ import {
 	VirtualNodeList,
 	VirtualRange,
 	VirtualTreeWalker,
+	VirtualXMLSerializer,
 	type VirtualNodeFilterCallback,
 } from './mdnDomCore';
 import {
@@ -1612,6 +1613,10 @@ class BridgeTrustedHTML {
 	toJSON(): string {
 		return this._value;
 	}
+
+	get [Symbol.toStringTag](): string {
+		return 'TrustedHTML';
+	}
 }
 
 class BridgeTrustedScript {
@@ -1631,6 +1636,10 @@ class BridgeTrustedScript {
 	toJSON(): string {
 		return this._value;
 	}
+
+	get [Symbol.toStringTag](): string {
+		return 'TrustedScript';
+	}
 }
 
 class BridgeTrustedScriptURL {
@@ -1649,6 +1658,10 @@ class BridgeTrustedScriptURL {
 
 	toJSON(): string {
 		return this._value;
+	}
+
+	get [Symbol.toStringTag](): string {
+		return 'TrustedScriptURL';
 	}
 }
 
@@ -4315,6 +4328,16 @@ export function installWorkerDomGlobals(
 				top: topWindowProxy,
 				frameElement: el,
 				getDefaultView: () => childProxy,
+				userAgent: options.userAgent,
+				language: options.language,
+				languages: options.languages,
+				platform: options.platform,
+				hardwareConcurrency: options.hardwareConcurrency,
+				deviceMemory: options.deviceMemory,
+				maxTouchPoints: options.maxTouchPoints,
+				devicePixelRatio: options.devicePixelRatio,
+				colorScheme: options.colorScheme,
+				screen: options.screen,
 				onNavigate: (nextUrl) => {
 					el.setAttribute('src', nextUrl);
 				},
@@ -4331,8 +4354,20 @@ export function installWorkerDomGlobals(
 				v === undefined || v === null || v === globalThis ? childProxy : v;
 			const childEval = markNative(
 				function evalFn(code: unknown): unknown {
-					if (typeof code !== 'string') return code;
-					const lowered = lowerCompartmentScript(code, { allowSloppy: true });
+					let source: string;
+					if (typeof code === 'string') {
+						source = code;
+					} else if (
+						code instanceof BridgeTrustedScript ||
+						(code !== null &&
+							typeof code === 'object' &&
+							Object.prototype.toString.call(code) === '[object TrustedScript]')
+					) {
+						source = String(code);
+					} else {
+						return code;
+					}
+					const lowered = lowerCompartmentScript(source, { allowSloppy: true });
 					if (lowered.prelowered) {
 						const runner = new Function(
 							'__stomp_env__',
@@ -4362,7 +4397,7 @@ export function installWorkerDomGlobals(
 						'__stomp_code__',
 						'with (__stomp_env__) { return eval(__stomp_code__); }',
 					) as (env: Record<string, unknown>, src: string) => unknown;
-					return fallback.call(childProxy, withProxy, code);
+					return fallback.call(childProxy, withProxy, source);
 				},
 				'eval',
 				1,
@@ -5664,24 +5699,40 @@ export function installWorkerDomGlobals(
 	const navPlatform = options.platform ?? 'Linux x86_64';
 	const uaPlatform = (() => {
 		const p = navPlatform.toLowerCase();
-		if (p.includes('win')) return 'Windows';
-		if (p.includes('mac')) return 'macOS';
-		if (p.includes('android')) return 'Android';
+		if (p.includes('win') || /windows/i.test(userAgent)) return 'Windows';
+		if (p.includes('mac') || /mac os x|macintosh/i.test(userAgent))
+			return 'macOS';
+		if (p.includes('android') || /android/i.test(userAgent)) return 'Android';
 		return 'Linux';
 	})();
+	const uaMobile = /Mobile|Android/i.test(userAgent);
+	const chromeVerMatch = /Chrome\/((\d+)(?:\.\d+)*)/.exec(userAgent);
+	const chromeMajor = chromeVerMatch?.[2] ?? '131';
+	const chromeFull =
+		chromeVerMatch?.[1] && chromeVerMatch[1].includes('.')
+			? chromeVerMatch[1]
+			: `${chromeMajor}.0.0.0`;
+	const uaPlatformVersion =
+		uaPlatform === 'Windows'
+			? '15.0.0'
+			: uaPlatform === 'macOS'
+				? '14.6.1'
+				: uaPlatform === 'Android'
+					? '14.0.0'
+					: '6.8.0';
 	const uaBrands = Object.freeze([
-		Object.freeze({ brand: 'Google Chrome', version: '131' }),
-		Object.freeze({ brand: 'Chromium', version: '131' }),
+		Object.freeze({ brand: 'Google Chrome', version: chromeMajor }),
+		Object.freeze({ brand: 'Chromium', version: chromeMajor }),
 		Object.freeze({ brand: 'Not_A Brand', version: '24' }),
 	]);
 	const userAgentDataObj = {
 		brands: uaBrands,
-		mobile: false,
+		mobile: uaMobile,
 		platform: uaPlatform,
 		async getHighEntropyValues(hints: readonly string[] = []) {
 			const out: Record<string, unknown> = {
 				brands: uaBrands,
-				mobile: false,
+				mobile: uaMobile,
 				platform: uaPlatform,
 			};
 			const list = Array.isArray(hints) ? hints : [];
@@ -5695,8 +5746,8 @@ export function installWorkerDomGlobals(
 						break;
 					case 'fullVersionList':
 						out.fullVersionList = [
-							{ brand: 'Google Chrome', version: '131.0.6778.85' },
-							{ brand: 'Chromium', version: '131.0.6778.85' },
+							{ brand: 'Google Chrome', version: chromeFull },
+							{ brand: 'Chromium', version: chromeFull },
 							{ brand: 'Not_A Brand', version: '24.0.0.0' },
 						];
 						break;
@@ -5704,16 +5755,16 @@ export function installWorkerDomGlobals(
 						out.model = '';
 						break;
 					case 'platformVersion':
-						out.platformVersion = '6.8.0';
+						out.platformVersion = uaPlatformVersion;
 						break;
 					case 'uaFullVersion':
-						out.uaFullVersion = '131.0.6778.85';
+						out.uaFullVersion = chromeFull;
 						break;
 					case 'wow64':
 						out.wow64 = false;
 						break;
 					case 'formFactors':
-						out.formFactors = ['Desktop'];
+						out.formFactors = uaMobile ? ['Mobile'] : ['Desktop'];
 						break;
 				}
 			}
@@ -5722,7 +5773,7 @@ export function installWorkerDomGlobals(
 		toJSON() {
 			return {
 				brands: uaBrands,
-				mobile: false,
+				mobile: uaMobile,
 				platform: uaPlatform,
 			};
 		},
@@ -9559,6 +9610,7 @@ export function installWorkerDomGlobals(
 		['CDATASection', BridgeCDATASection],
 		['Comment', VirtualComment],
 		['DOMParser', BridgeDOMParser],
+		['XMLSerializer', VirtualXMLSerializer],
 		['XPathEvaluator', BridgeXPathEvaluator],
 		['BroadcastChannel', BridgeBroadcastChannel],
 		['CustomElementRegistry', BridgeCustomElementRegistry],

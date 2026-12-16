@@ -2255,6 +2255,7 @@ const POINTER_EVENT_TYPES = new Set([
 	'pointerdown',
 	'pointerup',
 	'pointermove',
+	'pointerrawupdate',
 	'pointerover',
 	'pointerout',
 	'pointerenter',
@@ -2646,6 +2647,14 @@ export class VdomWorkerRuntime {
 	private readonly adoptedSheetTexts = new Map<object, string>();
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
+	private orderedDynamicScripts: Array<{
+		generation: number;
+		scriptEl: VirtualElement;
+		resolvedUrl: string;
+		settled: boolean;
+		result: PreloadedScriptResult | null;
+		run: (res: PreloadedScriptResult) => void;
+	}> = [];
 	private preloadedBlockingScripts = new WeakMap<
 		VirtualElement,
 		PreloadedBlockingScript
@@ -5121,6 +5130,7 @@ export class VdomWorkerRuntime {
 		this.adoptedSheetTexts.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.orderedDynamicScripts.length = 0;
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,
 			PreloadedBlockingScript
@@ -6139,7 +6149,7 @@ export class VdomWorkerRuntime {
 			const parsed = new URL(url, this.url);
 			const pathLower = parsed.pathname.toLowerCase();
 			if (
-				pathLower.includes('/complete/search') ||
+				pathLower.includes('/complete/s') ||
 				pathLower.endsWith('/suggest') ||
 				pathLower.includes('/autosuggest')
 			) {
@@ -6197,7 +6207,7 @@ export class VdomWorkerRuntime {
 							() => ({ ok: false as const }),
 						)
 					: this.preloadResource(resolvedUrl, 'script');
-			void fetchPromise.then((res) => {
+			const executeFetchedScript = (res: PreloadedScriptResult): void => {
 				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 					return;
 				}
@@ -6227,7 +6237,40 @@ export class VdomWorkerRuntime {
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
 				this.flushMutations();
-			});
+			};
+			// HTML spec §4.12.1.1: dynamically created <script> elements with
+			// `script.async = false` must execute in insertion order ("list of
+			// scripts that will execute in order as soon as possible"), while
+			// still fetching in parallel. Google Closure / Boq relies on this
+			// for dependent chunk loading (e.g. accounts.google.com).
+			const isOrdered =
+				(scriptEl as VirtualElement & { async?: boolean }).async === false;
+			if (isOrdered) {
+				const entry = {
+					generation,
+					scriptEl,
+					resolvedUrl,
+					settled: false,
+					result: null as PreloadedScriptResult | null,
+					run: executeFetchedScript,
+				};
+				this.orderedDynamicScripts.push(entry);
+				void fetchPromise.then((res) => {
+					entry.settled = true;
+					entry.result = res;
+					while (
+						this.orderedDynamicScripts.length > 0 &&
+						this.orderedDynamicScripts[0]!.settled
+					) {
+						const head = this.orderedDynamicScripts.shift()! as typeof entry;
+						if (head.result) {
+							head.run(head.result);
+						}
+					}
+				});
+				return;
+			}
+			void fetchPromise.then(executeFetchedScript);
 			return;
 		}
 
@@ -6622,6 +6665,7 @@ export class VdomWorkerRuntime {
 			this.doc._pointerLockElement !== null &&
 			(ev.type === 'mousemove' ||
 				ev.type === 'pointermove' ||
+				ev.type === 'pointerrawupdate' ||
 				ev.type === 'mousedown' ||
 				ev.type === 'mouseup' ||
 				ev.type === 'wheel');
@@ -7431,6 +7475,7 @@ export class VdomWorkerRuntime {
 		this.adoptedSheetTexts.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.orderedDynamicScripts.length = 0;
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,
 			PreloadedBlockingScript
@@ -7505,14 +7550,36 @@ if (
 		}
 	};
 
-	const getOrCreateRuntime = (tabId: string): VdomWorkerRuntime => {
+	const runtimeTabIds = new WeakMap<VdomWorkerRuntime, string>();
+	const getOrCreateRuntime = (
+		tabId: string,
+		isInit = false,
+	): VdomWorkerRuntime => {
 		let rt = runtimes.get(tabId);
+		if (
+			!rt &&
+			isInit &&
+			tabId !== 'default' &&
+			runtimes.size === 1 &&
+			runtimes.has('default')
+		) {
+			// Adopt a pre-INIT placeholder runtime (e.g., created by an early
+			// PORT_CONNECT lacking tabId) instead of leaving a ghost 'default'
+			// entry that steals subsequent messages without a tabId field.
+			const placeholder = runtimes.get('default')!;
+			runtimes.delete('default');
+			runtimes.set(tabId, placeholder);
+			runtimeTabIds.set(placeholder, tabId);
+			defaultTabId = tabId;
+			return placeholder;
+		}
 		if (!rt) {
 			rt = new VdomWorkerRuntime(
 				{
 					postMessage(msg, transfer) {
+						const currentId = runtimeTabIds.get(rt!) ?? tabId;
 						if (multiplexed) {
-							safePost({ __stompTabId: tabId, data: msg }, transfer);
+							safePost({ __stompTabId: currentId, data: msg }, transfer);
 						} else {
 							safePost(msg, transfer);
 						}
@@ -7521,6 +7588,7 @@ if (
 				{ useWireFetch: true },
 			);
 			runtimes.set(tabId, rt);
+			runtimeTabIds.set(rt, tabId);
 			if (!defaultTabId) {
 				defaultTabId = tabId;
 			}
@@ -7546,6 +7614,13 @@ if (
 		}
 	};
 
+	const deleteRuntime = (tabId: string): void => {
+		runtimes.delete(tabId);
+		if (defaultTabId === tabId) {
+			defaultTabId = runtimes.keys().next().value ?? '';
+		}
+	};
+
 	function dispatchWorkerMessage(event: MessageEvent): void {
 		const raw = event.data;
 		const ports = event.ports as unknown as MessagePortLike[];
@@ -7558,7 +7633,7 @@ if (
 			const rt = getOrCreateRuntime(targetTabId);
 			rt.handleMessage(env.data, ports);
 			if (rt.isDisposed) {
-				runtimes.delete(targetTabId);
+				deleteRuntime(targetTabId);
 			}
 			return;
 		}
@@ -7575,7 +7650,7 @@ if (
 						: defaultTabId || (!multiplexed ? 'default' : '');
 				const rt =
 					frame.opcode === WIRE_OP.INIT
-						? getOrCreateRuntime(msgTabId || 'default')
+						? getOrCreateRuntime(msgTabId || 'default', true)
 						: (runtimes.get(msgTabId) ??
 							(!multiplexed && runtimes.size === 0
 								? getOrCreateRuntime(msgTabId || 'default')
@@ -7583,7 +7658,7 @@ if (
 				if (rt) {
 					rt.handleMessage(raw, ports);
 					if (rt.isDisposed || frame.opcode === WIRE_OP.DISPOSE) {
-						runtimes.delete(msgTabId);
+						deleteRuntime(msgTabId);
 					}
 				}
 				return;
@@ -7599,7 +7674,7 @@ if (
 					: defaultTabId || (!multiplexed ? 'default' : '');
 			const rt =
 				rec.type === 'INIT'
-					? getOrCreateRuntime(msgTabId || 'default')
+					? getOrCreateRuntime(msgTabId || 'default', true)
 					: (runtimes.get(msgTabId) ??
 						(!multiplexed && runtimes.size === 0
 							? getOrCreateRuntime(msgTabId || 'default')
@@ -7607,7 +7682,7 @@ if (
 			if (rt) {
 				rt.handleMessage(raw, ports);
 				if (rt.isDisposed || rec.type === 'DISPOSE') {
-					runtimes.delete(msgTabId);
+					deleteRuntime(msgTabId);
 				}
 			}
 		}

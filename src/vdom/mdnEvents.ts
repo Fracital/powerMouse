@@ -225,6 +225,22 @@ export class VirtualMouseEvent extends VirtualUIEvent {
 		return this._movementY;
 	}
 
+	get mozMovementX(): number {
+		return this._movementX;
+	}
+
+	get mozMovementY(): number {
+		return this._movementY;
+	}
+
+	get webkitMovementX(): number {
+		return this._movementX;
+	}
+
+	get webkitMovementY(): number {
+		return this._movementY;
+	}
+
 	get ctrlKey(): boolean {
 		return this._ctrlKey;
 	}
@@ -567,7 +583,13 @@ export class VirtualPointerEvent extends VirtualMouseEvent {
 	}
 
 	getCoalescedEvents(): VirtualPointerEvent[] {
-		return this._coalescedEvents.slice();
+		if (this._coalescedEvents.length > 0) {
+			return this._coalescedEvents.slice();
+		}
+		if (this.type === 'pointerrawupdate' || this.type === 'pointermove') {
+			return [this];
+		}
+		return [];
 	}
 
 	getPredictedEvents(): VirtualPointerEvent[] {

@@ -283,7 +283,13 @@ export interface ViewportHostOptions {
 	cancelFrame?: (id: number) => void;
 }
 
-const PASSIVE_EVENTS = new Set(['wheel', 'touchstart', 'touchmove', 'scroll']);
+const PASSIVE_EVENTS = new Set([
+	'wheel',
+	'touchstart',
+	'touchmove',
+	'scroll',
+	'pointerrawupdate',
+]);
 
 const STOP_PROPAGATION_EVENTS = new Set([
 	'click',
@@ -347,6 +353,7 @@ const DEFAULT_FORWARDED_EVENTS = [
 	'pointerdown',
 	'pointerup',
 	'pointermove',
+	'pointerrawupdate',
 	'keydown',
 	'keyup',
 	'keypress',
@@ -1634,7 +1641,9 @@ export class ViewportHost {
 				}
 				this.dispatchForwardedEvent(forwarded);
 			};
-			const docListeners: Array<[string, (ev: any) => void, boolean?]> = [
+			const docListeners: Array<
+				[string, (ev: any) => void, boolean?, boolean?]
+			> = [
 				['pointerlockchange', handlePointerLockChange],
 				['pointerlockerror', handlePointerLockError],
 				['fullscreenchange', handleFullscreenChange],
@@ -1655,32 +1664,52 @@ export class ViewportHost {
 					'mousemove',
 					(ev: any) => this.handleHostDocumentPointerEvent('mousemove', ev),
 					true,
+					true,
 				],
 				[
 					'pointermove',
 					(ev: any) => this.handleHostDocumentPointerEvent('pointermove', ev),
 					true,
+					true,
+				],
+				[
+					'pointerrawupdate',
+					(ev: any) =>
+						this.handleHostDocumentPointerEvent('pointerrawupdate', ev),
+					true,
+					true,
 				],
 				[
 					'mousedown',
 					(ev: any) => this.handleHostDocumentPointerEvent('mousedown', ev),
+					false,
+					true,
 				],
 				[
 					'mouseup',
 					(ev: any) => this.handleHostDocumentPointerEvent('mouseup', ev),
+					false,
+					true,
 				],
 				[
 					'wheel',
 					(ev: any) => this.handleHostDocumentPointerEvent('wheel', ev),
 					true,
+					true,
 				],
 			];
-			for (const [type, fn, passive] of docListeners) {
+			for (const [type, fn, passive, capture] of docListeners) {
+				const useCapture = Boolean(capture);
 				const listenerOpts = passive
-					? { capture: false, passive: true }
-					: false;
+					? { capture: useCapture, passive: true }
+					: useCapture;
 				this.hostDoc.addEventListener(type, fn, listenerOpts);
-				this.boundListeners.push({ type, fn, capture: false, target: 'doc' });
+				this.boundListeners.push({
+					type,
+					fn,
+					capture: useCapture,
+					target: 'doc',
+				});
 			}
 		}
 
@@ -4168,7 +4197,9 @@ export class ViewportHost {
 		}
 		const mm = this.pendingMoveEvents.get('mousemove');
 		const pm = this.pendingMoveEvents.get('pointermove');
+		const pru = this.pendingMoveEvents.get('pointerrawupdate');
 		this.pendingMoveEvents.clear();
+		if (pru) this.dispatchForwardedEvent(pru);
 		if (mm) this.dispatchForwardedEvent(mm);
 		if (pm) this.dispatchForwardedEvent(pm);
 	}
@@ -4633,11 +4664,67 @@ export class ViewportHost {
 		return forwarded;
 	}
 
+	private extractMoveDeltas(
+		type: 'mousemove' | 'pointermove' | 'pointerrawupdate',
+		rawEvent: any,
+	): { movementX: number | undefined; movementY: number | undefined } {
+		if (
+			type === 'pointerrawupdate' &&
+			typeof rawEvent?.getCoalescedEvents === 'function'
+		) {
+			try {
+				const coalesced = rawEvent.getCoalescedEvents();
+				if (Array.isArray(coalesced) && coalesced.length > 0) {
+					let sumX = 0;
+					let sumY = 0;
+					let hasX = false;
+					let hasY = false;
+					for (let i = 0; i < coalesced.length; i++) {
+						const item = coalesced[i];
+						if (Number.isFinite(item?.movementX)) {
+							sumX += item.movementX;
+							hasX = true;
+						}
+						if (Number.isFinite(item?.movementY)) {
+							sumY += item.movementY;
+							hasY = true;
+						}
+					}
+					if (hasX || hasY) {
+						return {
+							movementX: hasX
+								? sumX
+								: Number.isFinite(rawEvent?.movementX)
+									? rawEvent.movementX
+									: undefined,
+							movementY: hasY
+								? sumY
+								: Number.isFinite(rawEvent?.movementY)
+									? rawEvent.movementY
+									: undefined,
+						};
+					}
+				}
+			} catch {
+				// Fall back to top-level movementX/movementY.
+			}
+		}
+		return {
+			movementX: Number.isFinite(rawEvent?.movementX)
+				? rawEvent.movementX
+				: undefined,
+			movementY: Number.isFinite(rawEvent?.movementY)
+				? rawEvent.movementY
+				: undefined,
+		};
+	}
+
 	private enqueueMoveEvent(
-		type: 'mousemove' | 'pointermove',
+		type: 'mousemove' | 'pointermove' | 'pointerrawupdate',
 		nodeId: number,
 		rawEvent: any,
 	): void {
+		const { movementX, movementY } = this.extractMoveDeltas(type, rawEvent);
 		const prev = this.pendingMoveEvents.get(type);
 		if (prev) {
 			prev.nodeId = nodeId;
@@ -4647,11 +4734,11 @@ export class ViewportHost {
 			if (Number.isFinite(rawEvent?.screenY)) prev.screenY = rawEvent.screenY;
 			if (Number.isFinite(rawEvent?.pageX)) prev.pageX = rawEvent.pageX;
 			if (Number.isFinite(rawEvent?.pageY)) prev.pageY = rawEvent.pageY;
-			if (Number.isFinite(rawEvent?.movementX)) {
-				prev.movementX = (prev.movementX ?? 0) + rawEvent.movementX;
+			if (movementX !== undefined) {
+				prev.movementX = (prev.movementX ?? 0) + movementX;
 			}
-			if (Number.isFinite(rawEvent?.movementY)) {
-				prev.movementY = (prev.movementY ?? 0) + rawEvent.movementY;
+			if (movementY !== undefined) {
+				prev.movementY = (prev.movementY ?? 0) + movementY;
 			}
 			if (Number.isFinite(rawEvent?.button)) prev.button = rawEvent.button;
 			if (Number.isFinite(rawEvent?.buttons)) prev.buttons = rawEvent.buttons;
@@ -4670,7 +4757,9 @@ export class ViewportHost {
 				type,
 				nodeId,
 				bubbles: Boolean(rawEvent?.bubbles ?? true),
-				cancelable: Boolean(rawEvent?.cancelable ?? true),
+				cancelable: Boolean(
+					rawEvent?.cancelable ?? type !== 'pointerrawupdate',
+				),
 			};
 			if (Number.isFinite(rawEvent?.clientX)) {
 				forwarded.clientX = rawEvent.clientX;
@@ -4686,11 +4775,11 @@ export class ViewportHost {
 			}
 			if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
 			if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
-			if (Number.isFinite(rawEvent?.movementX)) {
-				forwarded.movementX = rawEvent.movementX;
+			if (movementX !== undefined) {
+				forwarded.movementX = movementX;
 			}
-			if (Number.isFinite(rawEvent?.movementY)) {
-				forwarded.movementY = rawEvent.movementY;
+			if (movementY !== undefined) {
+				forwarded.movementY = movementY;
 			}
 			if (Number.isFinite(rawEvent?.button)) forwarded.button = rawEvent.button;
 			if (Number.isFinite(rawEvent?.buttons)) {
@@ -4789,7 +4878,11 @@ export class ViewportHost {
 				? this.lastFocusedNodeId
 				: null) ??
 			0;
-		if (type === 'mousemove' || type === 'pointermove') {
+		if (
+			type === 'mousemove' ||
+			type === 'pointermove' ||
+			type === 'pointerrawupdate'
+		) {
 			this.enqueueMoveEvent(type, targetNodeId, rawEvent);
 			return;
 		}
@@ -4893,11 +4986,21 @@ export class ViewportHost {
 			}
 		}
 		if (nodeId >= 0) {
-			if (type === 'mousemove' || type === 'pointermove') {
-				if (rawEvent && typeof rawEvent === 'object') {
-					this.forwardedPointerEvents.add(rawEvent);
+			if (
+				type === 'mousemove' ||
+				type === 'pointermove' ||
+				type === 'pointerrawupdate'
+			) {
+				if (!(
+					rawEvent &&
+					typeof rawEvent === 'object' &&
+					this.forwardedPointerEvents.has(rawEvent)
+				)) {
+					if (rawEvent && typeof rawEvent === 'object') {
+						this.forwardedPointerEvents.add(rawEvent);
+					}
+					this.enqueueMoveEvent(type, nodeId, rawEvent);
 				}
-				this.enqueueMoveEvent(type, nodeId, rawEvent);
 			} else if (
 				type === 'keydown' ||
 				type === 'keyup' ||
@@ -4927,15 +5030,21 @@ export class ViewportHost {
 				type === 'mouseup' ||
 				type === 'wheel'
 			) {
-				if (rawEvent && typeof rawEvent === 'object') {
-					this.forwardedPointerEvents.add(rawEvent);
+				if (!(
+					rawEvent &&
+					typeof rawEvent === 'object' &&
+					this.forwardedPointerEvents.has(rawEvent)
+				)) {
+					if (rawEvent && typeof rawEvent === 'object') {
+						this.forwardedPointerEvents.add(rawEvent);
+					}
+					if (this.pendingMoveEvents.size > 0) {
+						this.flushPendingMoveEvents();
+					}
+					this.dispatchForwardedEvent(
+						this.buildForwardedPointerEvent(type, nodeId, rawEvent),
+					);
 				}
-				if (this.pendingMoveEvents.size > 0) {
-					this.flushPendingMoveEvents();
-				}
-				this.dispatchForwardedEvent(
-					this.buildForwardedPointerEvent(type, nodeId, rawEvent),
-				);
 			} else {
 				const target =
 					rawTarget?.nodeType === 3
@@ -6022,32 +6131,63 @@ export class ViewportHost {
 					}
 				}
 				this.focusElementSafe(el);
-				const req = (el as unknown as { requestPointerLock?: () => unknown })
-					.requestPointerLock;
+				const req = (
+					el as unknown as {
+						requestPointerLock?: (opts?: unknown) => unknown;
+					}
+				).requestPointerLock;
 				if (typeof req === 'function') {
+					const emitLockError = () => {
+						if (!this.disposed) {
+							this.onEvent?.({
+								type: 'pointerlockerror',
+								nodeId: 0,
+								bubbles: false,
+								cancelable: false,
+								pointerLockNodeId: null,
+							});
+						}
+					};
 					try {
-						const res = req.call(el);
+						const res =
+							cmd.options !== undefined
+								? req.call(el, cmd.options)
+								: req.call(el);
 						if (res && typeof (res as Promise<unknown>).catch === 'function') {
 							void (res as Promise<unknown>).catch(() => {
-								if (!this.disposed) {
-									this.onEvent?.({
-										type: 'pointerlockerror',
-										nodeId: 0,
-										bubbles: false,
-										cancelable: false,
-										pointerLockNodeId: null,
-									});
+								if (cmd.options !== undefined && !this.disposed) {
+									try {
+										const fallback = req.call(el);
+										if (
+											fallback &&
+											typeof (fallback as Promise<unknown>).catch === 'function'
+										) {
+											void (fallback as Promise<unknown>).catch(emitLockError);
+										}
+									} catch {
+										emitLockError();
+									}
+									return;
 								}
+								emitLockError();
 							});
 						}
 					} catch {
-						this.onEvent?.({
-							type: 'pointerlockerror',
-							nodeId: 0,
-							bubbles: false,
-							cancelable: false,
-							pointerLockNodeId: null,
-						});
+						if (cmd.options !== undefined) {
+							try {
+								const fallback = req.call(el);
+								if (
+									fallback &&
+									typeof (fallback as Promise<unknown>).catch === 'function'
+								) {
+									void (fallback as Promise<unknown>).catch(emitLockError);
+								}
+							} catch {
+								emitLockError();
+							}
+						} else {
+							emitLockError();
+						}
 					}
 				}
 				return;

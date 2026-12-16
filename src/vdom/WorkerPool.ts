@@ -954,6 +954,7 @@ export class WorkerPool {
 			tabIdA,
 			WIRE_OP.PORT_CONNECT,
 			{
+				tabId: tabIdA,
 				peerTabId: tabIdB,
 				peerOrigin: recB.origin,
 				channelId,
@@ -964,6 +965,7 @@ export class WorkerPool {
 			tabIdB,
 			WIRE_OP.PORT_CONNECT,
 			{
+				tabId: tabIdB,
 				peerTabId: tabIdA,
 				peerOrigin: recA.origin,
 				channelId,
@@ -992,6 +994,7 @@ export class WorkerPool {
 				const slotA = this.slots.get(recA.slotId);
 				if (slotA) {
 					sendWireFrame(slotA.worker, WIRE_OP.PORT_DISCONNECT, {
+						tabId: record.tabIdA,
 						channelId,
 						peerTabId: record.tabIdB,
 					});
@@ -1011,6 +1014,7 @@ export class WorkerPool {
 				const slotB = this.slots.get(recB.slotId);
 				if (slotB) {
 					sendWireFrame(slotB.worker, WIRE_OP.PORT_DISCONNECT, {
+						tabId: record.tabIdB,
 						channelId,
 						peerTabId: record.tabIdA,
 					});

@@ -4122,6 +4122,7 @@ export class ShadowFrame {
 						const rec = this.children.get(nodeId);
 						if (rec) rec.src = finalUrl;
 						sendToChild(WIRE_OP.LOAD_HTML, {
+							tabId: childTabId,
 							html,
 							url: finalUrl,
 							...(cookies !== undefined ? { initialCookies: cookies } : {}),
@@ -4448,6 +4449,7 @@ export class ShadowFrame {
 			childUrl,
 			(html, targetUrl) => {
 				sendToChild(WIRE_OP.LOAD_HTML, {
+					tabId: childTabId,
 					html,
 					url: targetUrl,
 				});

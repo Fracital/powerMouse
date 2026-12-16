@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { StompController } from '../../dist/controller.mjs';
 import { createShadowFrame } from '../../dist/vdom.mjs';
 
 function createMockHostDocument() {
@@ -571,6 +572,307 @@ describe('Google Search Box, SERP, and Accounts Sign-in in ShadowFrame', () => {
 			);
 		} finally {
 			frame.dispose();
+		}
+	});
+
+	test('Google Sign-in BotGuard: TrustedScript eval in /_/bscframe, ordered async=false scripts, WebGL strings, and UA/userAgentData parity', async () => {
+		const doc = createMockHostDocument();
+		const host = doc.createElement('div');
+		const winUa =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.7444.162 Safari/537.36';
+		let releaseChunkA = null;
+
+		const frame = createShadowFrame(host, {
+			url: 'https://accounts.google.com/v3/signin/identifier',
+			hostDocument: doc,
+			inProcess: true,
+			hostEnv: {
+				userAgent: winUa,
+				platform: 'Win32',
+				languages: ['en-US', 'en'],
+			},
+			fetchHtml: async (url) => ({
+				url,
+				html: '<!doctype html><html><body></body></html>',
+			}),
+			fetchResource: async (url) => {
+				if (url.endsWith('/chunkA.js')) {
+					// Delay chunkA so chunkB finishes fetching first; with async=false,
+					// chunkA MUST still execute before chunkB (Google Boq _.I1a race).
+					return new Promise((resolve) => {
+						releaseChunkA = () =>
+							resolve(
+								'window.__order = (window.__order || []); window.__order.push("A"); window.__I1a = () => "ok";',
+							);
+					});
+				}
+				if (url.endsWith('/chunkB.js')) {
+					return 'window.__order = (window.__order || []); window.__order.push("B:" + window.__I1a());';
+				}
+				return '';
+			},
+		});
+
+		try {
+			frame.loadHTML(
+				`<!doctype html><html><body>
+				<iframe id="bsc" src="/_/bscframe"></iframe>
+				<script>
+					const sA = document.createElement('script');
+					sA.async = false;
+					sA.src = 'https://www.gstatic.com/_/mss/boq-identity/chunkA.js';
+					const sB = document.createElement('script');
+					sB.async = false;
+					sB.src = 'https://www.gstatic.com/_/mss/boq-identity/chunkB.js';
+					document.head.appendChild(sA);
+					document.head.appendChild(sB);
+				</script>
+				</body></html>`,
+				'https://accounts.google.com/v3/signin/identifier',
+			);
+			await flush(40);
+			assert.ok(releaseChunkA, 'chunkA should be in flight');
+			// chunkB already resolved, but must NOT have executed before chunkA.
+			const beforeRelease = await frame.eval(
+				'JSON.stringify(window.__order || [])',
+			);
+			assert.deepEqual(JSON.parse(beforeRelease), []);
+
+			releaseChunkA();
+			await flush(40);
+
+			const afterRelease = await frame.eval(
+				'JSON.stringify(window.__order || [])',
+			);
+			assert.deepEqual(JSON.parse(afterRelease), ['A', 'B:ok']);
+
+			await frame.eval(`(() => {
+					const pol = trustedTypes.createPolicy('accounts-bg', {
+						createScript: (s) => s,
+						createHTML: (s) => s,
+						createScriptURL: (s) => s,
+					});
+					const ts = pol.createScript('(() => "BG_OK:" + navigator.userAgent + "|" + navigator.platform)()');
+					const bg = document.getElementById('bsc').contentWindow;
+					const childEvalResult = bg.eval(ts);
+					const mainEvalResult = window.eval(pol.createScript('21 + 21'));
+
+					const c = document.createElement('canvas');
+					const gl = c.getContext('webgl');
+					const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+					Promise.all([
+						navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion', 'uaFullVersion']),
+						bg.navigator.userAgentData.getHighEntropyValues(['uaFullVersion', 'platformVersion']),
+					]).then(([hi, childHi]) => {
+						window.__checks = JSON.stringify({
+							tags: [
+								Object.prototype.toString.call(pol.createHTML('<b></b>')),
+								Object.prototype.toString.call(ts),
+								Object.prototype.toString.call(pol.createScriptURL('https://accounts.google.com/a.js')),
+							],
+							childEvalResult,
+							mainEvalResult,
+							glVendor: gl.getParameter(gl.VENDOR),
+							glRenderer: gl.getParameter(gl.RENDERER),
+							glUnmaskedVendor: gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL),
+							glUnmaskedRenderer: gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL),
+							uaDataPlatform: navigator.userAgentData.platform,
+							uaDataBrands: navigator.userAgentData.brands,
+							uaFullVersion: hi.uaFullVersion,
+							platformVersion: hi.platformVersion,
+							childUaFullVersion: childHi.uaFullVersion,
+							childPlatformVersion: childHi.platformVersion,
+						});
+					});
+					return 'started';
+				})()`);
+			await flush(40);
+			const checks = JSON.parse(await frame.eval(`window.__checks || '{}'`));
+
+			assert.deepEqual(checks.tags, [
+				'[object TrustedHTML]',
+				'[object TrustedScript]',
+				'[object TrustedScriptURL]',
+			]);
+			assert.equal(checks.childEvalResult, `BG_OK:${winUa}|Win32`);
+			assert.equal(checks.mainEvalResult, 42);
+			assert.ok(!/powermouse|virtual/i.test(checks.glVendor));
+			assert.ok(!/powermouse|virtual/i.test(checks.glRenderer));
+			assert.ok(!/powermouse|virtual/i.test(checks.glUnmaskedVendor));
+			assert.ok(
+				!/powermouse|virtual|software/i.test(checks.glUnmaskedRenderer),
+			);
+			assert.equal(checks.uaDataPlatform, 'Windows');
+			assert.equal(checks.uaDataBrands[0].version, '142');
+			assert.equal(checks.uaFullVersion, '142.0.7444.162');
+			assert.equal(checks.platformVersion, '15.0.0');
+			assert.equal(checks.childUaFullVersion, '142.0.7444.162');
+			assert.equal(checks.childPlatformVersion, '15.0.0');
+		} finally {
+			frame.dispose();
+		}
+	});
+
+	test('StompController initial accounts.google.com navigation sends Sec-Fetch-Site: none, Sec-CH-UA, no self-Referer, and preserves __Host-GAPS across redirect and MI613e POST', async () => {
+		const doc = createMockHostDocument();
+		const savedWindow = globalThis.window;
+		const savedLocation = globalThis.location;
+		const savedDocument = globalThis.document;
+		if (typeof globalThis.window === 'undefined') {
+			globalThis.window = globalThis;
+		}
+		const savedAdd = globalThis.window.addEventListener;
+		const savedRem = globalThis.window.removeEventListener;
+		const savedDisp = globalThis.window.dispatchEvent;
+		if (typeof globalThis.window.addEventListener !== 'function') {
+			globalThis.window.addEventListener = () => {};
+			globalThis.window.removeEventListener = () => {};
+			globalThis.window.dispatchEvent = () => true;
+		}
+		if (typeof globalThis.location === 'undefined') {
+			globalThis.location = new URL('http://localhost:8080/');
+		}
+		globalThis.document = doc;
+
+		const requests = [];
+		const chromeUa =
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36';
+		const mockTransport = {
+			ready: true,
+			async init() {},
+			async request(url, method, body, rawHeaders) {
+				const hdrMap = Object.fromEntries(
+					rawHeaders.map(([k, v]) => [k.toLowerCase(), v]),
+				);
+				requests.push({ url: url.href, method, headers: hdrMap, body });
+				if (url.pathname === '/') {
+					return {
+						status: 302,
+						statusText: 'Found',
+						headers: [
+							[
+								'set-cookie',
+								'__Host-GAPS=1:abc123:xyz789; Path=/; Secure; HttpOnly',
+							],
+							[
+								'location',
+								'https://accounts.google.com/v3/signin/identifier?flowName=GlifWebSignIn',
+							],
+						],
+						body: new Uint8Array(0),
+					};
+				}
+				if (url.pathname === '/v3/signin/identifier') {
+					return {
+						status: 200,
+						statusText: 'OK',
+						headers: [['content-type', 'text/html; charset=utf-8']],
+						body: new TextEncoder().encode(
+							`<!doctype html><html><body>
+							<button id="go">Go</button>
+							<script>
+								document.getElementById('go').addEventListener('click', () => {
+									fetch('/v3/signin/_/AccountsSignInUi/data/batchexecute?rpcids=MI613e', {
+										method: 'POST',
+										headers: {
+											'content-type': 'application/x-www-form-urlencoded;charset=utf-8',
+											'x-same-domain': '1',
+										},
+										body: 'f.req=test',
+									});
+								});
+							</script>
+							</body></html>`,
+						),
+					};
+				}
+				return {
+					status: 200,
+					statusText: 'OK',
+					headers: [['content-type', 'application/json']],
+					body: new TextEncoder().encode(")]}'\n[]"),
+				};
+			},
+			connect() {
+				throw new Error('unused');
+			},
+		};
+
+		const controller = new StompController({
+			directory: '/stomp/',
+			directOnly: true,
+			userAgent: chromeUa,
+			transport: mockTransport,
+		});
+		await controller.ready;
+		const host = doc.createElement('div');
+		const frame = controller.createShadowFrame(host, {
+			inProcess: true,
+			hostDocument: doc,
+			url: 'about:blank',
+		});
+
+		try {
+			await frame.navigate('https://accounts.google.com/');
+			await flush(40);
+
+			assert.ok(requests.length >= 2);
+			const hop1 = requests[0];
+			assert.equal(hop1.url, 'https://accounts.google.com/');
+			assert.equal(hop1.headers.referer, undefined);
+			assert.equal(hop1.headers['sec-fetch-site'], 'none');
+			assert.equal(hop1.headers['sec-fetch-mode'], 'navigate');
+			assert.equal(hop1.headers['sec-fetch-dest'], 'document');
+			assert.equal(hop1.headers['sec-fetch-user'], '?1');
+			assert.equal(hop1.headers['upgrade-insecure-requests'], '1');
+			assert.equal(
+				hop1.headers['sec-ch-ua'],
+				'"Google Chrome";v="142", "Chromium";v="142", "Not_A Brand";v="24"',
+			);
+			assert.equal(hop1.headers['sec-ch-ua-mobile'], '?0');
+			assert.equal(hop1.headers['sec-ch-ua-platform'], '"Windows"');
+
+			const hop2 = requests[1];
+			assert.equal(
+				hop2.url,
+				'https://accounts.google.com/v3/signin/identifier?flowName=GlifWebSignIn',
+			);
+			assert.ok(
+				hop2.headers.cookie?.includes('__Host-GAPS=1:abc123:xyz789'),
+				`Expected __Host-GAPS on redirect hop, got: ${hop2.headers.cookie}`,
+			);
+
+			await frame.eval(`document.getElementById('go').click()`);
+			await flush(40);
+
+			const postReq = requests.find((r) => r.url.includes('MI613e'));
+			assert.ok(postReq, 'Expected MI613e POST request');
+			assert.equal(postReq.method, 'POST');
+			assert.equal(postReq.headers['x-same-domain'], '1');
+			assert.equal(postReq.headers.origin, 'https://accounts.google.com');
+			assert.equal(
+				postReq.headers.referer,
+				'https://accounts.google.com/v3/signin/identifier?flowName=GlifWebSignIn',
+			);
+			assert.equal(postReq.headers['sec-fetch-site'], 'same-origin');
+			assert.equal(postReq.headers['sec-fetch-mode'], 'cors');
+			assert.equal(postReq.headers['sec-fetch-dest'], 'empty');
+			assert.ok(
+				postReq.headers.cookie?.includes('__Host-GAPS=1:abc123:xyz789'),
+				`Expected __Host-GAPS on MI613e POST, got: ${postReq.headers.cookie}`,
+			);
+		} finally {
+			frame.dispose();
+			globalThis.document = savedDocument;
+			globalThis.location = savedLocation;
+			if (savedWindow === undefined) {
+				delete globalThis.window;
+			} else {
+				globalThis.window = savedWindow;
+				globalThis.window.addEventListener = savedAdd;
+				globalThis.window.removeEventListener = savedRem;
+				globalThis.window.dispatchEvent = savedDisp;
+			}
 		}
 	});
 });

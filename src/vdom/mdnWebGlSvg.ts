@@ -3657,13 +3657,13 @@ export class VirtualWebGLRenderingContext {
 	getParameter(pname: number): unknown {
 		switch (pname) {
 			case GL_CONSTANTS.VERSION:
-				return 'WebGL 1.0 (PowerMouse Virtual WebGL)';
+				return 'WebGL 1.0 (OpenGL ES 2.0 Chromium)';
 			case GL_CONSTANTS.SHADING_LANGUAGE_VERSION:
-				return 'WebGL GLSL ES 1.0 (PowerMouse Virtual WebGL)';
+				return 'WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)';
 			case GL_CONSTANTS.VENDOR:
-				return 'PowerMouse';
+				return 'WebKit';
 			case GL_CONSTANTS.RENDERER:
-				return 'PowerMouse Virtual WebGL';
+				return 'WebKit WebGL';
 			case GL_CONSTANTS.VIEWPORT:
 				return new Int32Array(this._viewport);
 			case GL_CONSTANTS.SCISSOR_BOX:
@@ -3805,9 +3805,9 @@ export class VirtualWebGLRenderingContext {
 			case GL_CONSTANTS.IMPLEMENTATION_COLOR_READ_TYPE:
 				return GL_CONSTANTS.UNSIGNED_BYTE;
 			case 0x9245: // UNMASKED_VENDOR_WEBGL
-				return 'PowerMouse Virtual GPU';
+				return 'Google Inc. (Intel)';
 			case 0x9246: // UNMASKED_RENDERER_WEBGL
-				return 'PowerMouse Software Rasterizer';
+				return 'ANGLE (Intel, Mesa Intel(R) UHD Graphics, OpenGL 4.6)';
 			default:
 				if (this._capabilities.has(pname)) {
 					return this._capabilities.get(pname);
@@ -4287,9 +4287,9 @@ export class VirtualWebGL2RenderingContext extends VirtualWebGLRenderingContext 
 	override getParameter(pname: number): unknown {
 		switch (pname) {
 			case GL_CONSTANTS.VERSION:
-				return 'WebGL 2.0 (PowerMouse Virtual WebGL2)';
+				return 'WebGL 2.0 (OpenGL ES 3.0 Chromium)';
 			case GL_CONSTANTS.SHADING_LANGUAGE_VERSION:
-				return 'WebGL GLSL ES 3.00 (PowerMouse Virtual WebGL2)';
+				return 'WebGL GLSL ES 3.00 (OpenGL ES GLSL ES 3.0 Chromium)';
 			case GL2_CONSTANTS.VERTEX_ARRAY_BINDING:
 				return this._boundVao === this._defaultVao ? null : this._boundVao;
 			case GL2_CONSTANTS.READ_FRAMEBUFFER_BINDING:

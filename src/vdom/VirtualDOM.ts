@@ -1424,7 +1424,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const myDoc = this._getOwningDocument();
 		const childDoc = child._getOwningDocument();
 		if (myDoc !== childDoc) {
-			if (childDoc && childDoc._inertParentDoc === myDoc) {
+			let rootA = myDoc;
+			while (rootA._inertParentDoc) rootA = rootA._inertParentDoc;
+			let rootB = childDoc;
+			while (rootB._inertParentDoc) rootB = rootB._inertParentDoc;
+			if (rootA === rootB) {
 				myDoc.adoptNode(child);
 			} else {
 				throw new Error(
@@ -5163,9 +5167,8 @@ export class VirtualDocument extends VirtualNode {
 				}
 			}
 			n._ownerDocument = this;
-			if (!this.nodesById.has(n.nodeId)) {
-				this.registerDetachedNode(n);
-			}
+			(n as { nodeId: number }).nodeId = this.allocateId();
+			this.registerDetachedNode(n);
 			for (const child of n._childNodes) {
 				adoptSubtree(child);
 			}
