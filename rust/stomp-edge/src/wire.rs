@@ -16,6 +16,7 @@ pub const FLAG_CSS: u8 = 1 << 1;
 pub const FLAG_FONTS: u8 = 1 << 2;
 pub const FLAG_ICONS: u8 = 1 << 3;
 pub const FLAG_SCOPE_CSS: u8 = 1 << 4;
+pub const FLAG_SSR: u8 = 1 << 5;
 
 pub const ENTRY_HTML: u8 = 0x01;
 pub const ENTRY_CSS: u8 = 0x02;
@@ -23,6 +24,8 @@ pub const ENTRY_JS: u8 = 0x03;
 pub const ENTRY_FONT: u8 = 0x04;
 pub const ENTRY_ICON: u8 = 0x05;
 pub const ENTRY_CACHE_HIT_ACK: u8 = 0x06;
+pub const ENTRY_DOM_SNAPSHOT: u8 = 0x09;
+pub const ENTRY_STATE_HYDRATE: u8 = 0x0A;
 pub const ENTRY_TRAILER: u8 = 0xFF;
 
 pub const ENCODING_RAW: u8 = 0;
@@ -426,4 +429,50 @@ pub fn decode_response_frame(
         },
         4 + frame_len,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dom_snapshot_and_state_hydrate_wire_roundtrip() {
+        let req_key = [0x42u8; KEY_LEN];
+        let resp_key = response_key(&req_key);
+
+        let snap = BundleEntry {
+            entry_type: ENTRY_DOM_SNAPSHOT,
+            encoding: ENCODING_RAW,
+            status: 200,
+            url_hash: fnv1a_64_url("https://example.com/"),
+            final_url: "https://example.com/".to_string(),
+            content_type: "application/json".to_string(),
+            headers: vec![("x-stomp-ssr".to_string(), "1".to_string())],
+            payload: br#"{"version":1,"html":"<html data-stomp-ssr=\"1\"></html>"}"#.to_vec(),
+        };
+        let state = BundleEntry {
+            entry_type: ENTRY_STATE_HYDRATE,
+            encoding: ENCODING_RAW,
+            status: 200,
+            url_hash: fnv1a_64_url("https://example.com/"),
+            final_url: "https://example.com/".to_string(),
+            content_type: "application/json".to_string(),
+            headers: vec![],
+            payload: br#"{"version":1,"executedScripts":["inline:abc"],"globals":{"__APP__":1}}"#
+                .to_vec(),
+        };
+
+        let mut wire = encode_response_frame(&snap, &resp_key);
+        wire.extend_from_slice(&encode_response_frame(&state, &resp_key));
+
+        let (dec_snap, n1) = decode_response_frame(&wire, &resp_key).expect("decode snapshot");
+        assert_eq!(dec_snap.entry_type, ENTRY_DOM_SNAPSHOT);
+        assert_eq!(dec_snap, snap);
+
+        let (dec_state, n2) =
+            decode_response_frame(&wire[n1..], &resp_key).expect("decode state");
+        assert_eq!(dec_state.entry_type, ENTRY_STATE_HYDRATE);
+        assert_eq!(dec_state, state);
+        assert_eq!(n1 + n2, wire.len());
+    }
 }

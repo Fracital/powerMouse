@@ -22,11 +22,20 @@ import {
 
 export {
 	ClientCacheManifest,
+	decodeDomSnapshotPayload,
 	decodePageBundleFrame,
+	decodePageBundleRequest,
 	decodePageBundleStream,
+	decodeStateHydratePayload,
 	decodeTrailerPayload,
 	deriveResponseKey,
+	encodeDomSnapshotPayload,
+	encodePageBundleFrame,
 	encodePageBundleRequest,
+	encodeStateHydratePayload,
+	encodeTrailerPayload,
+	ENTRY_DOM_SNAPSHOT,
+	ENTRY_STATE_HYDRATE,
 	fnv1a64UrlHash,
 	PageBundleStreamDecoder,
 	PB_ALT_ENDPOINT,
@@ -43,12 +52,17 @@ export {
 	PB_WISP_STREAM_TYPE,
 	xorMaskInPlace,
 	type CachedManifestRecord,
+	type DecodedPageBundleRequest,
+	type DomSnapshotPayload,
 	type EncodedPageBundleRequest,
 	type PageBundleDecodeResult,
 	type PageBundleEntry,
 	type PageBundleEntryType,
 	type PageBundleRequestInput,
 	type PageBundleTrailerStats,
+	type SerializedPendingTimer,
+	type SsrExecutionStats,
+	type StateHydratePayload,
 } from '../edgeBundleWire';
 
 const U64_MASK = 0xffffffffffffffffn;

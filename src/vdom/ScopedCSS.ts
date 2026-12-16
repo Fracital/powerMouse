@@ -1198,9 +1198,30 @@ export function remapRootSelector(
 			// pseudo-classes (`:is(:root)`, `:where(:root)`), compound selectors
 			// (`:root.dark`, `:root[dir]`), or direct child combinators
 			// (`:root > body`), map to `.stomp-html` so Chromium matches cleanly.
+			// If preceded by a combinator (`* :root`, `div > :root`, etc.), `:root`
+			// can never match in a real browser, so neutralize it to `:not(*)`.
 			if (matchAsciiLower4(input, i + 1, 114, 111, 111, 116)) {
 				const nextCode = i + 5 < len ? input.charCodeAt(i + 5) : 0;
 				if (!isIdentCharCode(nextCode)) {
+					let kPrev = i - 1;
+					while (kPrev >= 0 && isCssSpaceCode(input.charCodeAt(kPrev))) {
+						kPrev--;
+					}
+					const nonSpacePrev = kPrev >= 0 ? input.charCodeAt(kPrev) : 0;
+					const precededByCombinator =
+						nonSpacePrev !== 0 &&
+						nonSpacePrev !== 44 &&
+						nonSpacePrev !== 40 &&
+						(isCssSpaceCode(prevCode) ||
+							prevCode === 62 ||
+							prevCode === 43 ||
+							prevCode === 126);
+					if (precededByCombinator) {
+						parts.push(input.slice(lastCopy, i), ':not(*)');
+						lastCopy = i + 5;
+						i += 5;
+						continue;
+					}
 					const compoundedRight =
 						nextCode === 46 ||
 						nextCode === 35 ||
@@ -1253,7 +1274,27 @@ export function remapRootSelector(
 			if (isHtml || isBody) {
 				const afterCode = i + 4 < len ? input.charCodeAt(i + 4) : 0;
 				if (afterCode !== 124 && !isIdentCharCode(afterCode)) {
-					parts.push(input.slice(lastCopy, i), isHtml ? htmlSel : bodySel);
+					// In a real browser `<html>` is the document root and has no parent or
+					// previous sibling element. IE6/IE7 CSS hacks like `* html .goog-inline-block`
+					// or `:first-child+html .goog-inline-block` NEVER match in modern browsers,
+					// but would falsely match `<div class="stomp-html">` inside `.stomp-root`
+					// unless neutralized to `:not(*)`.
+					let replacement = isHtml ? htmlSel : bodySel;
+					if (isHtml) {
+						let kPrev = i - 1;
+						while (kPrev >= 0 && isCssSpaceCode(input.charCodeAt(kPrev))) {
+							kPrev--;
+						}
+						const nonSpacePrev = kPrev >= 0 ? input.charCodeAt(kPrev) : 0;
+						if (
+							nonSpacePrev !== 0 &&
+							nonSpacePrev !== 44 &&
+							nonSpacePrev !== 40
+						) {
+							replacement = ':not(*)';
+						}
+					}
+					parts.push(input.slice(lastCopy, i), replacement);
 					lastCopy = i + 4;
 					i += 4;
 					continue;
@@ -1401,18 +1442,54 @@ export function rewriteAnimationValue(
 	keyframeMap: Map<string, string>,
 ): string {
 	if (keyframeMap.size === 0) return value;
-	return value
-		.split(',')
-		.map((item) =>
-			item
-				.trim()
-				.split(/\s+/)
-				.map((token) => {
-					if (CSS_ANIMATION_KEYWORDS.has(token.toLowerCase())) return token;
-					return keyframeMap.get(token) ?? token;
-				})
-				.join(' '),
-		)
+	return splitTopLevelByComma(value)
+		.map((item) => {
+			const trimmed = item.trim();
+			if (!trimmed) return trimmed;
+			// Tokenize by whitespace outside parentheses/quotes so functions like
+			// `cubic-bezier(0.4, 0, 0.2, 1)` and `steps(4, end)` stay intact.
+			const tokens: string[] = [];
+			let start = 0;
+			let depth = 0;
+			let quote = 0;
+			for (let i = 0; i <= trimmed.length; i++) {
+				const c = i < trimmed.length ? trimmed.charCodeAt(i) : 32;
+				if (quote !== 0) {
+					if (c === 92 && i + 1 < trimmed.length) {
+						i++;
+						continue;
+					}
+					if (c === quote) quote = 0;
+					continue;
+				}
+				if (c === 34 || c === 39) {
+					quote = c;
+					continue;
+				}
+				if (c === 40) {
+					depth++;
+					continue;
+				}
+				if (c === 41 && depth > 0) {
+					depth--;
+					continue;
+				}
+				if (depth === 0 && isCssSpaceCode(c)) {
+					if (i > start) {
+						const tok = trimmed.slice(start, i);
+						if (CSS_ANIMATION_KEYWORDS.has(tok.toLowerCase())) {
+							tokens.push(tok);
+						} else {
+							const unquoted = unquoteFontFamily(tok);
+							const mapped = keyframeMap.get(unquoted);
+							tokens.push(mapped ?? tok);
+						}
+					}
+					start = i + 1;
+				}
+			}
+			return tokens.join(' ');
+		})
 		.join(', ');
 }
 
@@ -1718,7 +1795,7 @@ export function scopeCSS(
 					rule.name === 'keyframes' ||
 					rule.name === '-webkit-keyframes'
 				) {
-					const name = rule.prelude.trim();
+					const name = unquoteFontFamily(rule.prelude.trim());
 					if (name) {
 						keyframes.set(name, `${prefix}-${name}`);
 					}
@@ -1828,8 +1905,8 @@ export function scopeCSS(
 				rule.name === 'keyframes' ||
 				rule.name === '-webkit-keyframes'
 			) {
-				const mapped =
-					keyframes.get(rule.prelude.trim()) ?? rule.prelude.trim();
+				const rawName = unquoteFontFamily(rule.prelude.trim());
+				const mapped = keyframes.get(rawName) ?? rawName;
 				let rawBlock = rewriteCssUrls(
 					rule.rawBlock ?? '',
 					options.baseUrl,
@@ -1969,6 +2046,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	return [
 		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; }',
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
+		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
 		'@layer stomp-reset {',
 		`.${htmlClass} { display: block; width: 100%; height: 100%; min-height: 100%; }`,
 		`.${bodyClass} { display: block; width: 100%; min-height: 100%; }`,

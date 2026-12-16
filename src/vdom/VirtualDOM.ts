@@ -544,6 +544,38 @@ export class VirtualEventTarget {
 	> | null = null;
 
 	/** @internal */
+	_getEventListeners(): Array<{
+		type: string;
+		listener: VirtualEventListener;
+		capture: boolean;
+		once: boolean;
+		passive: boolean;
+	}> {
+		const self = resolveEventTarget(this);
+		const out: Array<{
+			type: string;
+			listener: VirtualEventListener;
+			capture: boolean;
+			once: boolean;
+			passive: boolean;
+		}> = [];
+		if (self?.listeners) {
+			for (const [type, list] of self.listeners.entries()) {
+				for (const entry of list) {
+					out.push({
+						type,
+						listener: entry.listener,
+						capture: entry.capture,
+						once: entry.once,
+						passive: entry.passive,
+					});
+				}
+			}
+		}
+		return out;
+	}
+
+	/** @internal */
 	_clearListeners(): void {
 		this.listeners?.clear();
 		this.listeners = null;
@@ -1518,24 +1550,21 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			}
 
 			if (this.isConnected) {
-				const inLight = this._isInLightDocument();
 				for (const child of moving) {
 					doc._onSubtreeConnected(child);
-					if (inLight) {
-						if (referenceNode) {
-							doc._emitMutation({
-								kind: 'insertBefore',
-								parentId: this.nodeId,
-								childId: child.nodeId,
-								refId: referenceNode.nodeId,
-							});
-						} else {
-							doc._emitMutation({
-								kind: 'append',
-								parentId: this.nodeId,
-								childId: child.nodeId,
-							});
-						}
+					if (referenceNode) {
+						doc._emitMutation({
+							kind: 'insertBefore',
+							parentId: this.nodeId,
+							childId: child.nodeId,
+							refId: referenceNode.nodeId,
+						});
+					} else {
+						doc._emitMutation({
+							kind: 'append',
+							parentId: this.nodeId,
+							childId: child.nodeId,
+						});
 					}
 				}
 			}
@@ -1614,28 +1643,20 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		}
 
 		if (this.isConnected) {
-			const inLight = this._isInLightDocument();
 			doc._onSubtreeConnected(node);
-			const isShadowIframe =
-				!inLight &&
-				this instanceof VirtualShadowRoot &&
-				node instanceof VirtualElement &&
-				node.localName === 'iframe';
-			if (inLight || isShadowIframe) {
-				if (referenceNode) {
-					doc._emitMutation({
-						kind: 'insertBefore',
-						parentId: this.nodeId,
-						childId: node.nodeId,
-						refId: referenceNode.nodeId,
-					});
-				} else {
-					doc._emitMutation({
-						kind: 'append',
-						parentId: this.nodeId,
-						childId: node.nodeId,
-					});
-				}
+			if (referenceNode) {
+				doc._emitMutation({
+					kind: 'insertBefore',
+					parentId: this.nodeId,
+					childId: node.nodeId,
+					refId: referenceNode.nodeId,
+				});
+			} else {
+				doc._emitMutation({
+					kind: 'append',
+					parentId: this.nodeId,
+					childId: node.nodeId,
+				});
 			}
 		}
 
@@ -1692,7 +1713,6 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		const prevSibling = child._prevSibling;
 		const nextSibling = child._nextSibling;
 		const wasConnected = this.isConnected;
-		const wasInLight = this._isInLightDocument();
 		const doc = this._getOwningDocument();
 
 		this._childNodes.splice(idx, 1);
@@ -1706,13 +1726,11 @@ export abstract class VirtualNode extends VirtualEventTarget {
 
 		if (wasConnected) {
 			doc._onSubtreeDisconnected(child);
-			if (wasInLight) {
-				doc._emitMutation({
-					kind: 'remove',
-					parentId: this.nodeId,
-					childId: child.nodeId,
-				});
-			}
+			doc._emitMutation({
+				kind: 'remove',
+				parentId: this.nodeId,
+				childId: child.nodeId,
+			});
 		}
 
 		if (this instanceof VirtualElement && this._shadowRoot) {
@@ -1841,6 +1859,14 @@ export class VirtualText extends VirtualNode {
 		return this._data;
 	}
 
+	get nodeValue(): string {
+		return this._data;
+	}
+
+	set nodeValue(value: string | null) {
+		this.data = value === null || value === undefined ? '' : String(value);
+	}
+
 	set data(value: string) {
 		const next = String(value);
 		const old = this._data;
@@ -1922,6 +1948,14 @@ export class VirtualComment extends VirtualNode {
 
 	get data(): string {
 		return this._data;
+	}
+
+	get nodeValue(): string {
+		return this._data;
+	}
+
+	set nodeValue(value: string | null) {
+		this.data = value === null || value === undefined ? '' : String(value);
 	}
 
 	set data(value: string) {
@@ -5307,28 +5341,21 @@ export class VirtualDocument extends VirtualNode {
 		}
 		for (const child of node._childNodes) {
 			this._onSubtreeConnected(child);
-			if (inLight) {
-				this._emitMutation({
-					kind: 'append',
-					parentId: node.nodeId,
-					childId: child.nodeId,
-				});
-			}
+			this._emitMutation({
+				kind: 'append',
+				parentId: node.nodeId,
+				childId: child.nodeId,
+			});
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
 			this.promoteNodeToConnected(node._shadowRoot);
 			for (const shadowChild of node._shadowRoot._childNodes) {
 				this._onSubtreeConnected(shadowChild);
-				if (
-					shadowChild instanceof VirtualElement &&
-					shadowChild.localName === 'iframe'
-				) {
-					this._emitMutation({
-						kind: 'append',
-						parentId: node._shadowRoot.nodeId,
-						childId: shadowChild.nodeId,
-					});
-				}
+				this._emitMutation({
+					kind: 'append',
+					parentId: node._shadowRoot.nodeId,
+					childId: shadowChild.nodeId,
+				});
 			}
 		}
 	}
@@ -5553,7 +5580,6 @@ function replaceWithText(node: VirtualNode, value: string): void {
 	const removed = node._childNodes.slice();
 	const doc = node._getOwningDocument();
 	const wasConnected = node.isConnected;
-	const wasInLight = node._isInLightDocument();
 
 	for (const child of removed) {
 		child._parentNode = null;
@@ -5562,13 +5588,11 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		child._childIndex = -1;
 		if (wasConnected) {
 			doc._onSubtreeDisconnected(child);
-			if (wasInLight) {
-				doc._emitMutation({
-					kind: 'remove',
-					parentId: node.nodeId,
-					childId: child.nodeId,
-				});
-			}
+			doc._emitMutation({
+				kind: 'remove',
+				parentId: node.nodeId,
+				childId: child.nodeId,
+			});
 		}
 	}
 	node._childNodes.length = 0;
@@ -5581,7 +5605,7 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		textNode._childIndex = 0;
 		node._childNodes.push(textNode);
 		added.push(textNode);
-		if (wasConnected && wasInLight) {
+		if (wasConnected) {
 			doc._emitMutation({
 				kind: 'append',
 				parentId: node.nodeId,

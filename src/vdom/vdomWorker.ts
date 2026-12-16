@@ -6,7 +6,15 @@
 // transfers. Importing this module is side-effect-free outside
 // DedicatedWorkerGlobalScope.
 
+import { fnv1a64UrlHash, type StateHydratePayload } from '../edgeBundleWire';
 import { StompRealm } from '../realm/StompRealm';
+import {
+	installHeapSuspendRuntime,
+	liftScopesForSuspend,
+	resumeHeap,
+	type ResumeHeapResult,
+	type SerializedHeapSnapshot,
+} from './HeapSuspend';
 import {
 	VirtualFocusEvent,
 	VirtualInputEvent,
@@ -132,6 +140,7 @@ export interface VdomWorkerLoadHtmlMessage {
 	url?: string;
 	html: string;
 	initialCookies?: string;
+	ssrState?: StateHydratePayload;
 }
 
 export interface VdomWorkerEvalMessage {
@@ -263,6 +272,37 @@ export interface VdomWorkerRuntimeOptions {
 	useWireFetch?: boolean;
 	/** Synchronous dialog handler used in-process or when SharedArrayBuffer is unavailable. */
 	onSyncDialog?: WorkerDialogHandler;
+	/** Optional per-evaluation V8 timeout (ms) for bounded server-side SSR execution. */
+	evalTimeoutMs?: number;
+	/** Enable AST scope-lifting + closure table registration for Edge SSR heap suspension. */
+	ssrSuspendMode?: boolean;
+	/** Optional wall-clock deadline (epoch ms) for cooperative server-side SSR budget enforcement. */
+	ssrDeadlineMs?: number;
+	/** Called when server-side SSR execution exceeds its CPU/time budget. */
+	onSsrBudgetExceeded?: () => void;
+}
+
+/**
+ * Deterministic script identity key shared between server-side SSR execution
+ * and client-side resumable hydration so already-executed boot scripts are
+ * skipped on the client without double execution.
+ */
+export function computeSsrScriptKey(
+	srcAttr: string,
+	inlineCode: string,
+	baseUrl: string,
+): string {
+	const trimmedSrc = srcAttr.trim();
+	if (trimmedSrc) {
+		try {
+			const resolved = new URL(trimmedSrc, baseUrl).href;
+			return `url:${resolved}`;
+		} catch {
+			return `url:${trimmedSrc}`;
+		}
+	}
+	const normalized = inlineCode.replace(/\r\n/g, '\n').trim();
+	return `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
 }
 
 interface PendingResourceFetch {
@@ -2287,10 +2327,16 @@ const CLIPBOARD_EVENT_TYPES = new Set(['copy', 'cut', 'paste']);
 function buildTrustedDomEvent(
 	ev: ForwardedViewportEvent & Record<string, unknown>,
 	view: unknown | null,
+	relatedTarget: VirtualNode | null = null,
 ): VirtualEvent {
 	const type = ev.type;
-	const bubbles = Boolean(ev.bubbles);
-	const cancelable = Boolean(ev.cancelable);
+	const isEnterLeave =
+		type === 'mouseenter' ||
+		type === 'mouseleave' ||
+		type === 'pointerenter' ||
+		type === 'pointerleave';
+	const bubbles = isEnterLeave ? false : Boolean(ev.bubbles);
+	const cancelable = isEnterLeave ? false : Boolean(ev.cancelable);
 	const composed = typeof ev.composed === 'boolean' ? ev.composed : true;
 	const ctrlKey = typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined;
 	const shiftKey = typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined;
@@ -2341,6 +2387,7 @@ function buildTrustedDomEvent(
 			cancelable,
 			composed,
 			view,
+			relatedTarget,
 			clientX,
 			clientY,
 			screenX,
@@ -2414,6 +2461,7 @@ function buildTrustedDomEvent(
 			cancelable,
 			composed,
 			view,
+			relatedTarget,
 			detail:
 				typeof ev.detail === 'number'
 					? ev.detail
@@ -2512,6 +2560,7 @@ function buildTrustedDomEvent(
 			cancelable,
 			composed,
 			view,
+			relatedTarget,
 		});
 	} else if (
 		clientX !== undefined ||
@@ -2588,6 +2637,16 @@ export class VdomWorkerRuntime {
 	private readonly fetchBinaryResourceCallback?: VdomBinaryResourceLoader;
 	private readonly useWireFetch: boolean;
 	private readonly onSyncDialogCallback?: WorkerDialogHandler;
+	private readonly evalTimeoutMs?: number;
+	private readonly ssrSuspendMode: boolean;
+	private ssrDeadlineMs: number;
+	private readonly onSsrBudgetExceeded?: () => void;
+	private ssrBudgetExceeded = false;
+	private ssrMutationCount = 0;
+	private readonly executedScriptKeys = new Set<string>();
+	private readonly skipScriptKeys = new Set<string>();
+	private pendingSsrState: StateHydratePayload | null = null;
+	private lastResumeResult: ResumeHeapResult | null = null;
 	private dialogBuffer: SharedArrayBuffer | null = null;
 	private syncLayoutBuffer: SharedArrayBuffer | null = null;
 
@@ -2730,6 +2789,134 @@ export class VdomWorkerRuntime {
 		this.fetchBinaryResourceCallback = options.fetchBinaryResource;
 		this.useWireFetch = options.useWireFetch === true;
 		this.onSyncDialogCallback = options.onSyncDialog;
+		this.evalTimeoutMs = options.evalTimeoutMs;
+		this.ssrSuspendMode = options.ssrSuspendMode === true;
+		this.ssrDeadlineMs = options.ssrDeadlineMs ?? 0;
+		this.onSsrBudgetExceeded = options.onSsrBudgetExceeded;
+	}
+
+	get realmInstance(): StompRealm | null {
+		return this.realm;
+	}
+
+	getExecutedScriptKeys(): string[] {
+		return Array.from(this.executedScriptKeys);
+	}
+
+	getDomMutationCount(): number {
+		return this.ssrMutationCount;
+	}
+
+	getSsrBudgetExceeded(): boolean {
+		return this.ssrBudgetExceeded;
+	}
+
+	getLastResumeResult(): ResumeHeapResult | null {
+		return this.lastResumeResult;
+	}
+
+	setSsrDeadline(deadlineMs: number): void {
+		this.ssrDeadlineMs = deadlineMs;
+	}
+
+	/**
+	 * Hydrate resumable SSR state (localStorage, sessionStorage, cookies,
+	 * window globals, skipped boot script keys, and 2-pass cyclic heap /
+	 * closures / DOM event listeners / pending timers) into this runtime.
+	 */
+	applyHydrationState(state: StateHydratePayload): ResumeHeapResult | null {
+		if (!this.realm || !this.doc) return null;
+		const globalObj = this.realm.globalThis as Record<string, unknown>;
+
+		// 1. Mark server-executed scripts as skipped.
+		for (const key of state.executedScripts) {
+			this.skipScriptKeys.add(key);
+		}
+
+		// 2. Hydrate localStorage and sessionStorage.
+		const hydrateStorage = (
+			name: 'localStorage' | 'sessionStorage',
+			entries: Record<string, string>,
+		): void => {
+			const storage = globalObj[name] as
+				{ setItem?: (k: string, v: string) => void } | undefined;
+			if (!storage || typeof storage.setItem !== 'function') return;
+			for (const [k, v] of Object.entries(entries)) {
+				try {
+					storage.setItem(k, String(v));
+				} catch {
+					// Ignore quota/security errors.
+				}
+			}
+		};
+		if (state.storage?.localStorage) {
+			hydrateStorage('localStorage', state.storage.localStorage);
+		}
+		if (state.storage?.sessionStorage) {
+			hydrateStorage('sessionStorage', state.storage.sessionStorage);
+		}
+
+		// 3. Hydrate document.cookie mutations made on the server.
+		if (Array.isArray(state.cookies) && state.cookies.length > 0) {
+			const docObj = globalObj.document as { cookie?: string } | undefined;
+			if (docObj) {
+				for (const rawCookie of state.cookies) {
+					try {
+						docObj.cookie = rawCookie;
+					} catch {
+						// Ignore invalid cookie strings.
+					}
+				}
+			}
+		}
+
+		// 4. Hydrate plain JSON globals first (overridden by richer cyclic heap values below if present).
+		if (state.globals && typeof state.globals === 'object') {
+			for (const [k, v] of Object.entries(state.globals)) {
+				try {
+					globalObj[k] = v;
+				} catch {
+					// Ignore non-writable globals.
+				}
+			}
+		}
+
+		// 5. Perform 2-pass cyclic heap + AST-lifted closure + DOM listener + timer resurrection.
+		let resumeResult: ResumeHeapResult | null = null;
+		if (
+			state.heap &&
+			typeof state.heap === 'object' &&
+			(state.heap as SerializedHeapSnapshot).version === 1
+		) {
+			resumeResult = resumeHeap({
+				globalObject: globalObj,
+				document: this.doc,
+				evalInRealm: (code, _filename) => {
+					return this.realm?.evaluate(`${code}\n;undefined;`);
+				},
+				heap: state.heap as SerializedHeapSnapshot,
+			});
+			this.lastResumeResult = resumeResult;
+		} else if (
+			Array.isArray(state.pendingTimers) &&
+			state.pendingTimers.length > 0
+		) {
+			// Non-heap fallback: resume any string-source pending timers.
+			for (const t of state.pendingTimers) {
+				if (!t.callbackSource) continue;
+				const fnName = t.kind === 'interval' ? 'setInterval' : 'setTimeout';
+				const delay = Math.max(0, t.remainingMs);
+				try {
+					this.realm.evaluate(
+						`${fnName}(${t.callbackSource}, ${delay});\nundefined;`,
+					);
+				} catch {
+					// Ignore non-resumable timer callback source.
+				}
+			}
+		}
+
+		return resumeResult;
 	}
 
 	get isInitialized(): boolean {
@@ -3010,6 +3197,10 @@ export class VdomWorkerRuntime {
 						typeof data.initialCookies === 'string'
 							? data.initialCookies
 							: undefined,
+					ssrState:
+						data.ssrState && typeof data.ssrState === 'object'
+							? (data.ssrState as StateHydratePayload)
+							: undefined,
 				});
 				break;
 			case WIRE_OP.EVAL:
@@ -3041,6 +3232,11 @@ export class VdomWorkerRuntime {
 										? data.type
 										: '',
 							nodeId: typeof data.nodeId === 'number' ? data.nodeId : -1,
+							relatedTargetNodeId:
+								typeof data.relatedTargetNodeId === 'number' ||
+								data.relatedTargetNodeId === null
+									? data.relatedTargetNodeId
+									: undefined,
 							bubbles: typeof data.bubbles === 'boolean' ? data.bubbles : true,
 							cancelable:
 								typeof data.cancelable === 'boolean' ? data.cancelable : true,
@@ -5060,7 +5256,14 @@ export class VdomWorkerRuntime {
 			origin: this.origin,
 			url: this.url,
 			allowSloppyScripts,
+			evalTimeoutMs: this.evalTimeoutMs,
 		});
+		if (this.ssrSuspendMode) {
+			installHeapSuspendRuntime(
+				this.realm.globalThis as Record<string, unknown>,
+				(code) => this.realm?.evaluate(`${code}\n;undefined;`),
+			);
+		}
 		this.bindRealmDomBridge();
 
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
@@ -5130,6 +5333,17 @@ export class VdomWorkerRuntime {
 		this.adoptedSheetTexts.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.executedScriptKeys.clear();
+		this.skipScriptKeys.clear();
+		this.ssrMutationCount = 0;
+		this.ssrBudgetExceeded = false;
+		this.lastResumeResult = null;
+		this.pendingSsrState = msg.ssrState ?? null;
+		if (msg.ssrState?.executedScripts) {
+			for (const key of msg.ssrState.executedScripts) {
+				this.skipScriptKeys.add(key);
+			}
+		}
 		this.orderedDynamicScripts.length = 0;
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,
@@ -5216,7 +5430,14 @@ export class VdomWorkerRuntime {
 			origin: this.origin,
 			url: this.url,
 			allowSloppyScripts,
+			evalTimeoutMs: this.evalTimeoutMs,
 		});
+		if (this.ssrSuspendMode) {
+			installHeapSuspendRuntime(
+				this.realm.globalThis as Record<string, unknown>,
+				(code) => this.realm?.evaluate(`${code}\n;undefined;`),
+			);
+		}
 		this.bindRealmDomBridge();
 		try {
 			this.loadHtmlInternal(msg.html);
@@ -5269,6 +5490,11 @@ export class VdomWorkerRuntime {
 			this.doc.parseHTML(html);
 		} finally {
 			this.isParsingHtml = false;
+		}
+		if (this.pendingSsrState) {
+			const toHydrate = this.pendingSsrState;
+			this.pendingSsrState = null;
+			this.applyHydrationState(toHydrate);
 		}
 		if (this.doc.title) {
 			this.emitTitleChange(this.doc.title);
@@ -5413,6 +5639,16 @@ export class VdomWorkerRuntime {
 			const scriptEl = scripts[i];
 			if (this.executedScripts.has(scriptEl)) continue;
 			const typeAttr = scriptEl.getAttribute('type');
+			const preSrc = (scriptEl.getAttribute('src') ?? '').trim();
+			const preKey = computeSsrScriptKey(
+				preSrc,
+				preSrc ? '' : scriptEl.textContent,
+				this.url,
+			);
+			if (this.skipScriptKeys.has(preKey)) {
+				this.executedScripts.add(scriptEl);
+				continue;
+			}
 
 			if (isModuleScriptType(typeAttr)) {
 				const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
@@ -6062,6 +6298,32 @@ export class VdomWorkerRuntime {
 		if (!this.doc || !this.realm || !this.domBridge) return;
 		if (!isExecutableScriptType(scriptEl.getAttribute('type'))) return;
 		if (isRawJsonObjectPayload(code)) return;
+		if (this.ssrDeadlineMs > 0 && Date.now() > this.ssrDeadlineMs) {
+			this.ssrBudgetExceeded = true;
+			this.onSsrBudgetExceeded?.();
+			return;
+		}
+		const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+		const scriptKey = computeSsrScriptKey(
+			srcAttr,
+			srcAttr ? '' : code,
+			this.url,
+		);
+		if (this.skipScriptKeys.has(scriptKey)) {
+			return;
+		}
+		this.executedScriptKeys.add(scriptKey);
+		let execCode = code;
+		if (this.ssrSuspendMode) {
+			installHeapSuspendRuntime(
+				this.realm.globalThis as Record<string, unknown>,
+				(c) => this.realm?.evaluate(`${c}\n;undefined;`),
+			);
+			const lifted = liftScopesForSuspend(code, scriptKey);
+			if (lifted.lifted) {
+				execCode = lifted.code;
+			}
+		}
 		this.currentScriptStack.push(scriptEl);
 		this.domBridge.setCurrentScript(scriptEl);
 		let shouldRetryAsModule = false;
@@ -6069,11 +6331,14 @@ export class VdomWorkerRuntime {
 			// Append trailing `;undefined;` on a new line so a script whose last
 			// expression returns a DOM node/object does not trigger StompRealm's
 			// TC39 ShadowRealm non-callable return value boundary check.
-			this.realm.evaluate(`${code}\n;undefined;`);
+			this.realm.evaluate(`${execCode}\n;undefined;`);
 		} catch (err) {
 			const message =
 				err instanceof Error ? err.message : String(err ?? 'Script error');
-			if (
+			if (/Script execution timed out/i.test(message)) {
+				this.ssrBudgetExceeded = true;
+				this.onSsrBudgetExceeded?.();
+			} else if (
 				/Cannot use import statement outside a module|Unexpected token 'export'/i.test(
 					message,
 				) &&
@@ -6720,9 +6985,81 @@ export class VdomWorkerRuntime {
 		}
 
 		const guestView = this.windowObject ?? null;
-		const vEvent = buildTrustedDomEvent(ev, guestView);
+		const relatedTargetNodeId =
+			typeof ev.relatedTargetNodeId === 'number' && ev.relatedTargetNodeId > 0
+				? ev.relatedTargetNodeId
+				: null;
+		const relatedTargetNode =
+			relatedTargetNodeId !== null
+				? (this.doc.getNodeById(relatedTargetNodeId) ?? null)
+				: null;
+		const vEvent = buildTrustedDomEvent(ev, guestView, relatedTargetNode);
 
 		target.dispatchEvent(vEvent);
+
+		if (
+			ev.type === 'mouseover' ||
+			ev.type === 'mouseout' ||
+			ev.type === 'pointerover' ||
+			ev.type === 'pointerout'
+		) {
+			const isOver = ev.type === 'mouseover' || ev.type === 'pointerover';
+			const derivedType =
+				ev.type === 'mouseover'
+					? 'mouseenter'
+					: ev.type === 'mouseout'
+						? 'mouseleave'
+						: ev.type === 'pointerover'
+							? 'pointerenter'
+							: 'pointerleave';
+			const isSameOrContains = (
+				ancestor: VirtualElement,
+				candidate: VirtualNode | null,
+			): boolean => {
+				let cur: VirtualNode | null = candidate;
+				while (cur) {
+					if (cur === ancestor) return true;
+					cur = cur.parentNode;
+				}
+				return false;
+			};
+			const chain: VirtualElement[] = [];
+			let cur: VirtualNode | null =
+				target instanceof VirtualElement
+					? target
+					: target instanceof VirtualNode
+						? target.parentNode
+						: null;
+			while (cur) {
+				if (cur instanceof VirtualElement) {
+					if (
+						relatedTargetNode !== null &&
+						isSameOrContains(cur, relatedTargetNode)
+					) {
+						break;
+					}
+					chain.push(cur);
+				}
+				cur = cur.parentNode;
+			}
+			if (isOver) {
+				chain.reverse();
+			}
+			const derivedSpec: ForwardedViewportEvent & Record<string, unknown> = {
+				...ev,
+				type: derivedType,
+				bubbles: false,
+				cancelable: false,
+			};
+			for (let i = 0; i < chain.length; i++) {
+				const derivedEv = buildTrustedDomEvent(
+					derivedSpec,
+					guestView,
+					relatedTargetNode,
+				);
+				chain[i].dispatchEvent(derivedEv);
+			}
+		}
 
 		if (ev.type === 'selectionchange' && target !== this.doc) {
 			const docSelEvent = markVirtualEventTrusted(
@@ -7099,6 +7436,9 @@ export class VdomWorkerRuntime {
 	}
 
 	private onDocumentMutation(ev: DocumentMutationEvent): void {
+		if (!this.isParsingHtml) {
+			this.ssrMutationCount += 1;
+		}
 		switch (ev.kind) {
 			case 'createElement':
 				this.pushMutation({
@@ -7274,13 +7614,7 @@ export class VdomWorkerRuntime {
 		this.pushMutation({
 			op: MUTATION_OP.CREATE_EL,
 			nodeId: sr.nodeId,
-			tagName: 'div',
-		});
-		this.pushMutation({
-			op: MUTATION_OP.SET_ATTR,
-			nodeId: sr.nodeId,
-			name: 'style',
-			value: 'display: contents;',
+			tagName: '#shadow-root',
 		});
 		if (sr.host && sr.host.nodeId > 0) {
 			this.pushMutation({
@@ -7423,10 +7757,16 @@ export class VdomWorkerRuntime {
 			scopeViewportUnits: true,
 		});
 		this.styleSheetIds.set(styleEl.nodeId, sheetId);
+		const rootNode = styleEl.getRootNode();
+		let emittedCss = css;
+		if (rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0) {
+			this.ensureShadowRootEmitted(rootNode);
+			emittedCss = `/*@stomp-sr:${rootNode.nodeId}*/\n${css}`;
+		}
 		this.pushMutation({
 			op: MUTATION_OP.SET_SHEET,
 			sheetId,
-			cssText: css,
+			cssText: emittedCss,
 		});
 	}
 
@@ -7475,6 +7815,12 @@ export class VdomWorkerRuntime {
 		this.adoptedSheetTexts.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
+		this.executedScriptKeys.clear();
+		this.skipScriptKeys.clear();
+		this.ssrMutationCount = 0;
+		this.ssrBudgetExceeded = false;
+		this.lastResumeResult = null;
+		this.pendingSsrState = null;
 		this.orderedDynamicScripts.length = 0;
 		this.preloadedBlockingScripts = new WeakMap<
 			VirtualElement,

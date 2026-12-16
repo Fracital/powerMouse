@@ -23,6 +23,7 @@ export const PB_FLAG = {
 	FONTS: 1 << 2,
 	ICONS: 1 << 3,
 	SCOPE_CSS: 1 << 4,
+	SSR: 1 << 5,
 } as const;
 
 export const PB_DEFAULT_FLAGS =
@@ -35,8 +36,13 @@ export const PB_ENTRY_TYPE = {
 	FONT: 0x04,
 	ICON: 0x05,
 	CACHE_HIT_ACK: 0x06,
+	DOM_SNAPSHOT: 0x09,
+	STATE_HYDRATE: 0x0a,
 	TRAILER: 0xff,
 } as const;
+
+export const ENTRY_DOM_SNAPSHOT = PB_ENTRY_TYPE.DOM_SNAPSHOT;
+export const ENTRY_STATE_HYDRATE = PB_ENTRY_TYPE.STATE_HYDRATE;
 
 export type PageBundleEntryType =
 	(typeof PB_ENTRY_TYPE)[keyof typeof PB_ENTRY_TYPE];
@@ -93,9 +99,63 @@ export interface PageBundleEntry {
 	trailer?: PageBundleTrailerStats;
 }
 
+export interface DomSnapshotPayload {
+	version: 1;
+	html: string;
+	title: string;
+	finalUrl: string;
+	executedScripts: string[];
+	inlineStyles: string[];
+	ssrNodeCount: number;
+}
+
+export interface SerializedPendingTimer {
+	kind: 'timeout' | 'interval';
+	delayMs: number;
+	remainingMs: number;
+	callbackSource?: string;
+	args?: unknown[];
+}
+
+export interface SsrExecutionStats {
+	ssrMs: number;
+	scriptsExecuted: number;
+	domMutations: number;
+	abortedByBudget?: boolean;
+}
+
+export interface StateHydratePayload {
+	version: 1;
+	executedScripts: string[];
+	globals: Record<string, unknown>;
+	storage: {
+		localStorage: Record<string, string>;
+		sessionStorage: Record<string, string>;
+	};
+	cookies: string[];
+	pendingTimers: SerializedPendingTimer[];
+	/** Optional 2-pass cyclic heap + AST-lifted closure + DOM listener snapshot. */
+	heap?: unknown;
+	stats: SsrExecutionStats;
+}
+
+export interface DecodedPageBundleRequest {
+	key: Uint8Array;
+	responseKey: Uint8Array;
+	version: number;
+	flags: number;
+	url: string;
+	method: string;
+	headers: Array<[string, string]>;
+	cacheHashes: bigint[];
+	body: Uint8Array;
+}
+
 export interface PageBundleDecodeResult {
 	entries: PageBundleEntry[];
 	htmlEntry: PageBundleEntry | null;
+	domSnapshotEntry: PageBundleEntry | null;
+	stateHydrateEntry: PageBundleEntry | null;
 	trailer: PageBundleTrailerStats | null;
 }
 
@@ -299,6 +359,17 @@ export function encodePageBundleRequest(
 	};
 }
 
+export function encodeTrailerPayload(
+	stats: PageBundleTrailerStats,
+): Uint8Array {
+	const buf = new Uint8Array(8);
+	const view = new DataView(buf.buffer);
+	view.setUint16(0, stats.totalEntries & 0xffff, true);
+	view.setUint32(2, stats.edgeElapsedMs >>> 0, true);
+	view.setUint16(6, stats.skippedCached & 0xffff, true);
+	return buf;
+}
+
 export function decodeTrailerPayload(
 	bytes: Uint8Array,
 ): PageBundleTrailerStats {
@@ -311,6 +382,304 @@ export function decodeTrailerPayload(
 		edgeElapsedMs: view.getUint32(2, true),
 		skippedCached: view.getUint16(6, true),
 	};
+}
+
+export function encodeDomSnapshotPayload(
+	snapshot: DomSnapshotPayload,
+): Uint8Array {
+	return textEncoder.encode(JSON.stringify(snapshot));
+}
+
+export function decodeDomSnapshotPayload(
+	bytes: Uint8Array,
+): DomSnapshotPayload {
+	const raw = JSON.parse(
+		textDecoder.decode(bytes),
+	) as Partial<DomSnapshotPayload>;
+	return {
+		version: 1,
+		html: typeof raw.html === 'string' ? raw.html : '',
+		title: typeof raw.title === 'string' ? raw.title : '',
+		finalUrl: typeof raw.finalUrl === 'string' ? raw.finalUrl : '',
+		executedScripts: Array.isArray(raw.executedScripts)
+			? raw.executedScripts.map((s) => String(s))
+			: [],
+		inlineStyles: Array.isArray(raw.inlineStyles)
+			? raw.inlineStyles.map((s) => String(s))
+			: [],
+		ssrNodeCount: typeof raw.ssrNodeCount === 'number' ? raw.ssrNodeCount : 0,
+	};
+}
+
+export function encodeStateHydratePayload(
+	state: StateHydratePayload,
+): Uint8Array {
+	return textEncoder.encode(JSON.stringify(state));
+}
+
+export function decodeStateHydratePayload(
+	bytes: Uint8Array,
+): StateHydratePayload {
+	const raw = JSON.parse(
+		textDecoder.decode(bytes),
+	) as Partial<StateHydratePayload>;
+	const rawStorage =
+		raw.storage && typeof raw.storage === 'object' ? raw.storage : undefined;
+	const localStorage: Record<string, string> = {};
+	if (rawStorage?.localStorage && typeof rawStorage.localStorage === 'object') {
+		for (const [k, v] of Object.entries(rawStorage.localStorage)) {
+			localStorage[k] = String(v);
+		}
+	}
+	const sessionStorage: Record<string, string> = {};
+	if (
+		rawStorage?.sessionStorage &&
+		typeof rawStorage.sessionStorage === 'object'
+	) {
+		for (const [k, v] of Object.entries(rawStorage.sessionStorage)) {
+			sessionStorage[k] = String(v);
+		}
+	}
+	const rawStats =
+		raw.stats && typeof raw.stats === 'object' ? raw.stats : undefined;
+	return {
+		version: 1,
+		executedScripts: Array.isArray(raw.executedScripts)
+			? raw.executedScripts.map((s) => String(s))
+			: [],
+		globals:
+			raw.globals &&
+			typeof raw.globals === 'object' &&
+			!Array.isArray(raw.globals)
+				? (raw.globals as Record<string, unknown>)
+				: {},
+		storage: { localStorage, sessionStorage },
+		cookies: Array.isArray(raw.cookies)
+			? raw.cookies.map((c) => String(c))
+			: [],
+		pendingTimers: Array.isArray(raw.pendingTimers)
+			? (raw.pendingTimers as SerializedPendingTimer[])
+			: [],
+		...(raw.heap && typeof raw.heap === 'object' ? { heap: raw.heap } : {}),
+		stats: {
+			ssrMs: typeof rawStats?.ssrMs === 'number' ? rawStats.ssrMs : 0,
+			scriptsExecuted:
+				typeof rawStats?.scriptsExecuted === 'number'
+					? rawStats.scriptsExecuted
+					: 0,
+			domMutations:
+				typeof rawStats?.domMutations === 'number' ? rawStats.domMutations : 0,
+			...(rawStats?.abortedByBudget ? { abortedByBudget: true } : {}),
+		},
+	};
+}
+
+/**
+ * Decode a Page Bundle v1 request from raw masked wire bytes.
+ * Bit-exact with Rust `stomp_edge::wire::decode_request`.
+ */
+export function decodePageBundleRequest(
+	buf: Uint8Array,
+): DecodedPageBundleRequest {
+	if (buf.byteLength > PB_MAX_REQ_BYTES) {
+		throw new RangeError(
+			`Page bundle request ${buf.byteLength} exceeds max ${PB_MAX_REQ_BYTES}`,
+		);
+	}
+	if (buf.byteLength < PB_KEY_LEN + 2) {
+		throw new RangeError('Truncated page bundle request');
+	}
+	const key = buf.slice(0, PB_KEY_LEN);
+	const payload = buf.slice(PB_KEY_LEN);
+	xorMaskInPlace(payload, key);
+
+	const view = new DataView(
+		payload.buffer,
+		payload.byteOffset,
+		payload.byteLength,
+	);
+	let pos = 0;
+	const ensure = (n: number): void => {
+		if (pos + n > payload.byteLength) {
+			throw new RangeError('Truncated page bundle request');
+		}
+	};
+
+	ensure(2);
+	const version = view.getUint8(pos++);
+	if (version !== PB_WIRE_VERSION) {
+		throw new RangeError(`Unsupported wire version ${version}`);
+	}
+	const flags = view.getUint8(pos++);
+
+	ensure(2);
+	const urlLen = view.getUint16(pos, true);
+	pos += 2;
+	if (urlLen === 0 || urlLen > 8192) {
+		throw new RangeError(`Invalid URL byte length: ${urlLen}`);
+	}
+	ensure(urlLen + 2);
+	const url = textDecoder.decode(payload.subarray(pos, pos + urlLen));
+	pos += urlLen;
+
+	const methodLen = view.getUint16(pos, true);
+	pos += 2;
+	if (methodLen === 0 || methodLen > 32) {
+		throw new RangeError(`Invalid method byte length: ${methodLen}`);
+	}
+	ensure(methodLen + 2);
+	const method = textDecoder.decode(payload.subarray(pos, pos + methodLen));
+	pos += methodLen;
+
+	const headersCount = view.getUint16(pos, true);
+	pos += 2;
+	if (headersCount > 256) {
+		throw new RangeError(`Too many headers: ${headersCount}`);
+	}
+	const headers: Array<[string, string]> = [];
+	for (let i = 0; i < headersCount; i++) {
+		ensure(2);
+		const kLen = view.getUint16(pos, true);
+		pos += 2;
+		ensure(kLen + 2);
+		const k = textDecoder.decode(payload.subarray(pos, pos + kLen));
+		pos += kLen;
+		const vLen = view.getUint16(pos, true);
+		pos += 2;
+		ensure(vLen);
+		const v = textDecoder.decode(payload.subarray(pos, pos + vLen));
+		pos += vLen;
+		headers.push([k, v]);
+	}
+
+	ensure(2);
+	const cacheHashCount = view.getUint16(pos, true);
+	pos += 2;
+	if (cacheHashCount > 4096) {
+		throw new RangeError(`Too many cache hashes: ${cacheHashCount}`);
+	}
+	ensure(cacheHashCount * 8 + 4);
+	const cacheHashes: bigint[] = [];
+	for (let i = 0; i < cacheHashCount; i++) {
+		cacheHashes.push(view.getBigUint64(pos, true));
+		pos += 8;
+	}
+
+	const bodyLen = view.getUint32(pos, true);
+	pos += 4;
+	if (bodyLen > PB_MAX_REQ_BYTES) {
+		throw new RangeError(`Page bundle request body exceeds max size`);
+	}
+	ensure(bodyLen);
+	const body = payload.slice(pos, pos + bodyLen);
+
+	return {
+		key,
+		responseKey: deriveResponseKey(key),
+		version,
+		flags,
+		url,
+		method,
+		headers,
+		cacheHashes,
+		body,
+	};
+}
+
+/**
+ * Encode one response frame as `u32 frame_len (LE) + masked_frame`.
+ * Bit-exact with Rust `stomp_edge::wire::encode_response_frame`.
+ */
+export function encodePageBundleFrame(
+	entry: {
+		entryType: PageBundleEntryType | number;
+		encoding?: number;
+		status?: number;
+		urlHash?: bigint;
+		finalUrl?: string;
+		contentType?: string;
+		headers?: ReadonlyArray<readonly [string, string]>;
+		payload?: Uint8Array;
+	},
+	responseKey: Uint8Array,
+): Uint8Array {
+	if (responseKey.length !== PB_KEY_LEN) {
+		throw new RangeError(
+			`Expected ${PB_KEY_LEN}-byte response key, got ${responseKey.length}`,
+		);
+	}
+	const urlBytes = textEncoder.encode(entry.finalUrl ?? '');
+	const urlLen = Math.min(urlBytes.length, 0xffff);
+	const ctBytes = textEncoder.encode(entry.contentType ?? '');
+	const ctLen = Math.min(ctBytes.length, 0xffff);
+	const hdrs = entry.headers ?? [];
+	const hdrCnt = Math.min(hdrs.length, 0xffff);
+	const encodedHdrs: Array<[Uint8Array, Uint8Array]> = [];
+	let hdrBytesLen = 0;
+	for (let i = 0; i < hdrCnt; i++) {
+		const kb = textEncoder.encode(hdrs[i][0]).subarray(0, 0xffff);
+		const vb = textEncoder.encode(hdrs[i][1]).subarray(0, 0xffff);
+		hdrBytesLen += 4 + kb.length + vb.length;
+		encodedHdrs.push([kb, vb]);
+	}
+	const payload = entry.payload ?? new Uint8Array(0);
+	const rawLen =
+		1 +
+		1 +
+		2 +
+		8 +
+		2 +
+		urlLen +
+		2 +
+		ctLen +
+		2 +
+		hdrBytesLen +
+		4 +
+		payload.byteLength;
+	const raw = new Uint8Array(rawLen);
+	const view = new DataView(raw.buffer);
+	let pos = 0;
+
+	view.setUint8(pos++, entry.entryType & 0xff);
+	view.setUint8(pos++, (entry.encoding ?? PB_ENCODING_RAW) & 0xff);
+	view.setUint16(pos, (entry.status ?? 200) & 0xffff, true);
+	pos += 2;
+	view.setBigUint64(pos, (entry.urlHash ?? 0n) & U64_MASK, true);
+	pos += 8;
+
+	view.setUint16(pos, urlLen, true);
+	pos += 2;
+	raw.set(urlBytes.subarray(0, urlLen), pos);
+	pos += urlLen;
+
+	view.setUint16(pos, ctLen, true);
+	pos += 2;
+	raw.set(ctBytes.subarray(0, ctLen), pos);
+	pos += ctLen;
+
+	view.setUint16(pos, encodedHdrs.length, true);
+	pos += 2;
+	for (const [kb, vb] of encodedHdrs) {
+		view.setUint16(pos, kb.length, true);
+		pos += 2;
+		raw.set(kb, pos);
+		pos += kb.length;
+		view.setUint16(pos, vb.length, true);
+		pos += 2;
+		raw.set(vb, pos);
+		pos += vb.length;
+	}
+
+	view.setUint32(pos, payload.byteLength >>> 0, true);
+	pos += 4;
+	raw.set(payload, pos);
+
+	xorMaskInPlace(raw, responseKey);
+
+	const out = new Uint8Array(4 + raw.byteLength);
+	new DataView(out.buffer).setUint32(0, raw.byteLength >>> 0, true);
+	out.set(raw, 4);
+	return out;
 }
 
 /**
@@ -469,6 +838,8 @@ export async function decodePageBundleStream(
 	const decoder = new PageBundleStreamDecoder(responseKey);
 	const entries: PageBundleEntry[] = [];
 	let htmlEntry: PageBundleEntry | null = null;
+	let domSnapshotEntry: PageBundleEntry | null = null;
+	let stateHydrateEntry: PageBundleEntry | null = null;
 	let trailer: PageBundleTrailerStats | null = null;
 
 	const emit = async (decoded: PageBundleEntry[]): Promise<void> => {
@@ -476,6 +847,15 @@ export async function decodePageBundleStream(
 			entries.push(entry);
 			if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlEntry) {
 				htmlEntry = entry;
+			}
+			if (entry.entryType === PB_ENTRY_TYPE.DOM_SNAPSHOT && !domSnapshotEntry) {
+				domSnapshotEntry = entry;
+			}
+			if (
+				entry.entryType === PB_ENTRY_TYPE.STATE_HYDRATE &&
+				!stateHydrateEntry
+			) {
+				stateHydrateEntry = entry;
 			}
 			if (entry.entryType === PB_ENTRY_TYPE.TRAILER && entry.trailer) {
 				trailer = entry.trailer;
@@ -515,7 +895,7 @@ export async function decodePageBundleStream(
 		);
 	}
 
-	return { entries, htmlEntry, trailer };
+	return { entries, htmlEntry, domSnapshotEntry, stateHydrateEntry, trailer };
 }
 
 /**

@@ -79,6 +79,8 @@ export interface StompRealmOptions extends RealmEnvironmentOptions {
 	allowSloppyScripts?: boolean;
 	/** Enable static lexical pre-lowering in compartment mode to avoid `with(Proxy)` deopts. Defaults to true. */
 	prelowerCompartment?: boolean;
+	/** Optional per-evaluation V8 timeout (ms) in Node `vm` mode (e.g. bounded server-side SSR). */
+	evalTimeoutMs?: number;
 }
 
 export interface StompRealmStats {
@@ -2012,6 +2014,7 @@ export function createRealmBackend(
 	initialSandbox?: Record<string, unknown>,
 	allowSloppyScripts = false,
 	prelowerCompartment = true,
+	evalTimeoutMs?: number,
 ): RealmBackend {
 	const vm = tryGetNodeVM();
 	const resolvedMode: Exclude<IsolationMode, 'auto'> =
@@ -2075,6 +2078,11 @@ export function createRealmBackend(
 			// Ignore if eval cannot be wrapped in this context.
 		}
 
+		const runOpts =
+			typeof evalTimeoutMs === 'number' && evalTimeoutMs > 0
+				? { timeout: Math.max(1, Math.floor(evalTimeoutMs)) }
+				: undefined;
+
 		return {
 			mode: 'vm',
 			globalObject: ctx,
@@ -2085,12 +2093,17 @@ export function createRealmBackend(
 			},
 			runCompiled(compiled: unknown): unknown {
 				return (
-					compiled as { runInContext: (c: Record<string, unknown>) => unknown }
-				).runInContext(ctx);
+					compiled as {
+						runInContext: (
+							c: Record<string, unknown>,
+							o?: { timeout?: number },
+						) => unknown;
+					}
+				).runInContext(ctx, runOpts);
 			},
 			evalRaw(code: string, filename = 'stomp-realm.js'): unknown {
 				const script = new vm.Script(code, { filename });
-				return script.runInContext(ctx);
+				return script.runInContext(ctx, runOpts);
 			},
 			createWrappedFunction(invoke, name, length) {
 				return wrapperFactory(invoke, name, length);
@@ -2946,6 +2959,7 @@ export class StompRealm {
 			undefined,
 			options.allowSloppyScripts === true,
 			options.prelowerCompartment ?? true,
+			options.evalTimeoutMs,
 		);
 		this.#compileRaw = this.#backend.compileRaw;
 		this.#runCompiled = this.#backend.runCompiled;
@@ -3195,6 +3209,14 @@ export class StompRealm {
 			l1CacheSize: this.#l1EvalCache.size,
 			environment: this.environment.stats(),
 		};
+	}
+
+	/**
+	 * Direct reference to the realm's backing global object for trusted host
+	 * runtimes (e.g. VdomWorkerRuntime, ResumableRuntime heap suspension).
+	 */
+	get globalThis(): Record<string, unknown> {
+		return this.#backend.globalObject;
 	}
 
 	/**

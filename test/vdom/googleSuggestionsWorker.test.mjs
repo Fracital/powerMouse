@@ -1087,6 +1087,195 @@ describe('Google Search autocomplete suggestions and input/dropdown interactivit
 		}
 	});
 
+	test('hovering a role="option" suggestion forwards mouseover/mouseout/pointerover/pointerout with relatedTarget, synthesizes non-bubbling mouseenter/mouseleave without double-firing, and applies .sbhl highlight', async () => {
+		const { scopeCSS } = await import('../../dist/vdom.mjs');
+		const doc = createMockHostDocument();
+		const host = doc.createElement('div');
+
+		const frame = createShadowFrame(host, {
+			url: 'https://www.google.com/',
+			hostDocument: doc,
+			inProcess: true,
+		});
+
+		try {
+			frame.loadHTML(
+				`<!doctype html><html><head><style>
+					li[role="option"]:hover, li[role="option"].sbhl, li[role="option"][aria-selected="true"] { background: #eee; }
+					form:focus-within textarea:focus-visible { outline: 2px solid #1a73e8; }
+				</style></head><body>
+				<form id="f">
+					<textarea name="q" id="q" role="combobox" rows="1"></textarea>
+					<ul id="lb" role="listbox">
+						<li role="option" id="opt0" class="sbct"><span id="sp0">weather today</span></li>
+						<li role="option" id="opt1" class="sbct"><span id="sp1">weather tomorrow</span></li>
+					</ul>
+				</form>
+				<script>
+					window.__hoverLog = [];
+					const lb = document.getElementById('lb');
+					const opts = [document.getElementById('opt0'), document.getElementById('opt1')];
+
+					lb.addEventListener('mouseenter', (e) => {
+						window.__hoverLog.push(['enter', 'lb', e.bubbles, e.relatedTarget ? e.relatedTarget.id : null]);
+					});
+					lb.addEventListener('mouseleave', (e) => {
+						window.__hoverLog.push(['leave', 'lb', e.bubbles, e.relatedTarget ? e.relatedTarget.id : null]);
+					});
+					opts.forEach((opt) => {
+						opt.addEventListener('mouseenter', (e) => {
+							window.__hoverLog.push(['enter', opt.id, e.bubbles, e.relatedTarget ? e.relatedTarget.id : null]);
+							opts.forEach((o) => o.classList.remove('sbhl'));
+							opt.classList.add('sbhl');
+						});
+						opt.addEventListener('mouseleave', (e) => {
+							window.__hoverLog.push(['leave', opt.id, e.bubbles, e.relatedTarget ? e.relatedTarget.id : null]);
+							opt.classList.remove('sbhl');
+						});
+						opt.addEventListener('mouseover', (e) => {
+							window.__hoverLog.push(['over', opt.id, e.target.id, e.bubbles, e.relatedTarget ? e.relatedTarget.id : null]);
+						});
+						opt.addEventListener('pointerenter', (e) => {
+							window.__hoverLog.push(['penter', opt.id, e.bubbles, e.pointerType]);
+						});
+					});
+				</script>
+				</body></html>`,
+				'https://www.google.com/',
+			);
+			await flush(25);
+
+			const options = doc.findByRole(host.shadowRoot, 'option');
+			assert.equal(options.length, 2);
+			const opt0 = options[0];
+			const opt1 = options[1];
+			const sp0 = opt0.childNodes[0];
+			const sp1 = opt1.childNodes[0];
+
+			// Simulate browser moving mouse into sp0 inside opt0:
+			// browser fires pointerover -> pointerenter -> mouseover -> mouseenter in the same turn.
+			host.shadowRoot.dispatchHostEvent('pointerover', {
+				type: 'pointerover',
+				target: sp0,
+				relatedTarget: null,
+				pointerType: 'mouse',
+				pointerId: 1,
+				isPrimary: true,
+				bubbles: true,
+				cancelable: true,
+			});
+			host.shadowRoot.dispatchHostEvent('pointerenter', {
+				type: 'pointerenter',
+				target: opt0,
+				relatedTarget: null,
+				pointerType: 'mouse',
+				bubbles: false,
+				cancelable: false,
+			});
+			host.shadowRoot.dispatchHostEvent('mouseover', {
+				type: 'mouseover',
+				target: sp0,
+				relatedTarget: null,
+				bubbles: true,
+				cancelable: true,
+			});
+			host.shadowRoot.dispatchHostEvent('mouseenter', {
+				type: 'mouseenter',
+				target: opt0,
+				relatedTarget: null,
+				bubbles: false,
+				cancelable: false,
+			});
+			await flush(25);
+
+			assert.ok(
+				opt0.className.split(/\s+/).includes('sbhl'),
+				'hovering opt0 must apply .sbhl highlight class on host DOM',
+			);
+			assert.ok(!opt1.className.split(/\s+/).includes('sbhl'));
+
+			// Now move mouse from sp0 to sp1 (both inside lb):
+			// lb must NOT fire leave/enter; opt0 must fire leave (relatedTarget=sp1);
+			// opt1 must fire enter (relatedTarget=sp0) and receive .sbhl.
+			host.shadowRoot.dispatchHostEvent('mouseout', {
+				type: 'mouseout',
+				target: sp0,
+				relatedTarget: sp1,
+				bubbles: true,
+				cancelable: true,
+			});
+			host.shadowRoot.dispatchHostEvent('mouseleave', {
+				type: 'mouseleave',
+				target: opt0,
+				relatedTarget: sp1,
+				bubbles: false,
+				cancelable: false,
+			});
+			host.shadowRoot.dispatchHostEvent('mouseover', {
+				type: 'mouseover',
+				target: sp1,
+				relatedTarget: sp0,
+				bubbles: true,
+				cancelable: true,
+			});
+			host.shadowRoot.dispatchHostEvent('mouseenter', {
+				type: 'mouseenter',
+				target: opt1,
+				relatedTarget: sp0,
+				bubbles: false,
+				cancelable: false,
+			});
+			await flush(25);
+
+			assert.ok(!opt0.className.split(/\s+/).includes('sbhl'));
+			assert.ok(
+				opt1.className.split(/\s+/).includes('sbhl'),
+				'moving hover to opt1 must switch .sbhl highlight to opt1',
+			);
+
+			const log = JSON.parse(
+				await frame.eval('JSON.stringify(window.__hoverLog)'),
+			);
+			// Verify no double-firing of mouseenter/pointerenter and proper ordering:
+			assert.deepEqual(
+				log.filter((e) => e[0] === 'penter'),
+				[['penter', 'opt0', false, 'mouse']],
+			);
+			assert.deepEqual(
+				log.filter((e) => e[0] === 'enter'),
+				[
+					['enter', 'lb', false, null],
+					['enter', 'opt0', false, null],
+					['enter', 'opt1', false, 'sp0'],
+				],
+			);
+			assert.deepEqual(
+				log.filter((e) => e[0] === 'leave'),
+				[['leave', 'opt0', false, 'sp1']],
+			);
+			assert.deepEqual(
+				log.filter((e) => e[0] === 'over'),
+				[
+					['over', 'opt0', 'sp0', true, null],
+					['over', 'opt1', 'sp1', true, 'sp0'],
+				],
+			);
+
+			// Verify ScopedCSS preserves :hover, :focus-within, :focus-visible, [aria-selected="true"]
+			const scoped = scopeCSS(
+				'body li[role="option"]:hover, .sbct[aria-selected="true"], form:focus-within textarea:focus-visible { background: #eee; }',
+				{ instanceId: 'g-hover' },
+			);
+			assert.ok(scoped.css.includes('.stomp-body li[role="option"]:hover'));
+			assert.ok(scoped.css.includes('.sbct[aria-selected="true"]'));
+			assert.ok(
+				scoped.css.includes('form:focus-within textarea:focus-visible'),
+			);
+		} finally {
+			frame.dispose();
+		}
+	});
+
 	test('Controller builds content-hashed vdomWorker.js?<sha256> URL to prevent stale cached worker across deploys', () => {
 		const vdomWorkerBytes = readFileSync(
 			new URL('../../dist/vdomWorker.js', import.meta.url),

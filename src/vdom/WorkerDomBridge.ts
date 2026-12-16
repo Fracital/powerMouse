@@ -986,15 +986,21 @@ function installGuestStackSanitizer(
 		// and Error.prototype.stack directly without affecting host Node Error.
 		let userPrepare:
 			((err: Error, sites: CallSiteLike[]) => unknown) | undefined;
+		let inUserPrepare = false;
 		const wrappedPrepare = (err: Error, sites: CallSiteLike[]): unknown => {
-			if (typeof userPrepare === 'function') {
-				const filtered: CallSiteLike[] = [];
-				for (let i = 0; i < sites.length; i++) {
-					if (!isInternalCallSite(sites[i])) {
-						filtered.push(sites[i]);
+			if (typeof userPrepare === 'function' && !inUserPrepare) {
+				inUserPrepare = true;
+				try {
+					const filtered: CallSiteLike[] = [];
+					for (let i = 0; i < sites.length; i++) {
+						if (!isInternalCallSite(sites[i])) {
+							filtered.push(sites[i]);
+						}
 					}
+					return userPrepare(err, filtered);
+				} finally {
+					inUserPrepare = false;
 				}
-				return userPrepare(err, filtered);
 			}
 			return formatGuestCallSites(err, sites, getPageUrl);
 		};
@@ -1007,7 +1013,7 @@ function installGuestStackSanitizer(
 				},
 				set(fn: unknown) {
 					userPrepare =
-						typeof fn === 'function'
+						typeof fn === 'function' && fn !== wrappedPrepare
 							? (fn as (err: Error, sites: CallSiteLike[]) => unknown)
 							: undefined;
 				},
@@ -4413,6 +4419,20 @@ export function installWorkerDomGlobals(
 				'Function',
 				1,
 			);
+			const parentFunctionCtor =
+				typeof target.Function === 'function'
+					? (target.Function as FunctionConstructor)
+					: Function;
+			try {
+				Object.defineProperty(childFunction, 'prototype', {
+					value: parentFunctionCtor.prototype,
+					writable: false,
+					enumerable: false,
+					configurable: false,
+				});
+			} catch {
+				// Ignore if prototype cannot be redefined.
+			}
 			childTarget.eval = childEval;
 			childTarget.Function = childFunction;
 			if (record) {
@@ -4423,14 +4443,18 @@ export function installWorkerDomGlobals(
 			return { handle: childHandle, target: childTarget };
 		};
 
+		let detachedTarget: Record<string, unknown> | null = null;
 		const childProxy = createRestrictedWindowProxy({
 			getCallerOrigin: () => currentOrigin,
 			getTargetOrigin: () => computeIFramePolicy(el).effectiveOrigin,
 			isSameOrigin: () =>
-				!record?.closed && el.isConnected && computeIFramePolicy(el).sameOrigin,
+				computeIFramePolicy(el).sameOrigin &&
+				((!record?.closed && el.isConnected) || detachedTarget !== null),
 			getSameOriginWindow: () => {
-				if (!el.isConnected || record?.closed) return null;
 				if (!computeIFramePolicy(el).sameOrigin) return null;
+				if (!el.isConnected || record?.closed) {
+					return detachedTarget ?? record?.childTarget ?? null;
+				}
 				return ensureChildBridge().target;
 			},
 			getParent: () => windowProxy,
@@ -4524,6 +4548,9 @@ export function installWorkerDomGlobals(
 			dispose: () => {
 				if (record) {
 					record.closed = true;
+					if (record.childTarget) {
+						detachedTarget = record.childTarget;
+					}
 					record.childHandle?.dispose();
 					record.childHandle = null;
 					record.childTarget = null;
@@ -4538,6 +4565,12 @@ export function installWorkerDomGlobals(
 
 	const getIFrameContentWindow = (el: VirtualElement): unknown => {
 		const record = ensureIFrameRecord(el);
+		if (record && el.isConnected && !record.closed && !record.childTarget) {
+			if (computeIFramePolicy(el).sameOrigin) {
+				const win = record.windowProxy as { document?: unknown };
+				void win.document;
+			}
+		}
 		return record ? record.windowProxy : null;
 	};
 
@@ -5161,13 +5194,27 @@ export function installWorkerDomGlobals(
 			BRIDGE_MOUSE_EVENT_TYPES.has(type)
 		) {
 			const isPointer = BRIDGE_POINTER_EVENT_TYPES.has(type);
+			const isEnterLeave =
+				type === 'mouseenter' ||
+				type === 'mouseleave' ||
+				type === 'pointerenter' ||
+				type === 'pointerleave';
 			const pointerTarget =
 				doc._pointerLockElement ??
 				(nodeId > 0
 					? (doc.getNodeById(nodeId) ?? doc.body ?? doc)
 					: (doc.body ?? doc));
-			const defaultCancelable =
-				typeof ev.cancelable === 'boolean'
+			const relatedTargetNodeId =
+				typeof ev.relatedTargetNodeId === 'number' && ev.relatedTargetNodeId > 0
+					? ev.relatedTargetNodeId
+					: null;
+			const relatedTargetNode =
+				relatedTargetNodeId !== null
+					? (doc.getNodeById(relatedTargetNodeId) ?? null)
+					: null;
+			const defaultCancelable = isEnterLeave
+				? false
+				: typeof ev.cancelable === 'boolean'
 					? ev.cancelable
 					: type !== 'pointerrawupdate';
 			const init: VirtualMouseEventInit & {
@@ -5182,10 +5229,11 @@ export function installWorkerDomGlobals(
 				pointerType?: string;
 				isPrimary?: boolean;
 			} = {
-				bubbles,
+				bubbles: isEnterLeave ? false : bubbles,
 				cancelable: defaultCancelable,
 				composed,
 				view: windowProxy,
+				relatedTarget: relatedTargetNode,
 				clientX: typeof ev.clientX === 'number' ? ev.clientX : undefined,
 				clientY: typeof ev.clientY === 'number' ? ev.clientY : undefined,
 				screenX: typeof ev.screenX === 'number' ? ev.screenX : undefined,
@@ -5230,7 +5278,75 @@ export function installWorkerDomGlobals(
 			const vEvent = isPointer
 				? new VirtualPointerEvent(type, init)
 				: new VirtualMouseEvent(type, init);
-			return pointerTarget.dispatchEvent(vEvent);
+			const result = pointerTarget.dispatchEvent(vEvent);
+
+			// Spec-compliant non-bubbling enter/leave synthesis from over/out:
+			// - mouseover/pointerover -> mouseenter/pointerenter (outermost to innermost)
+			// - mouseout/pointerout -> mouseleave/pointerleave (innermost to outermost)
+			// on every VirtualElement ancestor of pointerTarget that is not and does
+			// not contain relatedTargetNode.
+			if (
+				type === 'mouseover' ||
+				type === 'mouseout' ||
+				type === 'pointerover' ||
+				type === 'pointerout'
+			) {
+				const isOver = type === 'mouseover' || type === 'pointerover';
+				const derivedType =
+					type === 'mouseover'
+						? 'mouseenter'
+						: type === 'mouseout'
+							? 'mouseleave'
+							: type === 'pointerover'
+								? 'pointerenter'
+								: 'pointerleave';
+				const isSameOrContains = (
+					ancestor: VirtualElement,
+					candidate: VirtualNode | null,
+				): boolean => {
+					let cur: VirtualNode | null = candidate;
+					while (cur) {
+						if (cur === ancestor) return true;
+						cur = cur.parentNode;
+					}
+					return false;
+				};
+				const chain: VirtualElement[] = [];
+				let cur: VirtualNode | null =
+					pointerTarget instanceof VirtualElement
+						? pointerTarget
+						: pointerTarget instanceof VirtualNode
+							? pointerTarget.parentNode
+							: null;
+				while (cur) {
+					if (cur instanceof VirtualElement) {
+						if (
+							relatedTargetNode !== null &&
+							isSameOrContains(cur, relatedTargetNode)
+						) {
+							break;
+						}
+						chain.push(cur);
+					}
+					cur = cur.parentNode;
+				}
+				if (isOver) {
+					chain.reverse();
+				}
+				const derivedInit = {
+					...init,
+					bubbles: false,
+					cancelable: false,
+				};
+				for (let i = 0; i < chain.length; i++) {
+					const derivedEv = isPointer
+						? new VirtualPointerEvent(derivedType, derivedInit)
+						: new VirtualMouseEvent(derivedType, derivedInit);
+					chain[i].dispatchEvent(derivedEv);
+				}
+			}
+
+			return result;
 		}
 
 		if (BRIDGE_KEY_EVENT_TYPES.has(type)) {
@@ -5338,11 +5454,20 @@ export function installWorkerDomGlobals(
 			type === 'focusin' ||
 			type === 'focusout'
 		) {
+			const relatedTargetNodeId =
+				typeof ev.relatedTargetNodeId === 'number' && ev.relatedTargetNodeId > 0
+					? ev.relatedTargetNodeId
+					: null;
+			const relatedTargetNode =
+				relatedTargetNodeId !== null
+					? (doc.getNodeById(relatedTargetNodeId) ?? null)
+					: null;
 			const vEvent = new VirtualFocusEvent(type, {
 				bubbles,
 				cancelable,
 				composed,
 				view: windowProxy,
+				relatedTarget: relatedTargetNode,
 			});
 			return eventTarget.dispatchEvent(vEvent);
 		}
@@ -6563,10 +6688,52 @@ export function installWorkerDomGlobals(
 
 		private computeEntry(el: VirtualElement): BridgeIntersectionObserverEntry {
 			const boundingClientRect = el.getBoundingClientRect();
-			const rootBounds =
+			const baseRootBounds =
 				this.root instanceof VirtualElement
 					? this.root.getBoundingClientRect()
 					: makeViewportRect(viewportWidth, viewportHeight);
+			let rootBounds = baseRootBounds;
+			const rawMargin = (this.rootMargin || '').trim();
+			if (rawMargin && rawMargin !== '0px 0px 0px 0px' && rawMargin !== '0px') {
+				const parts = rawMargin.split(/\s+/).filter(Boolean);
+				const resolveMargin = (tok: string, refSize: number): number => {
+					if (tok.endsWith('%')) {
+						const pct = Number.parseFloat(tok.slice(0, -1));
+						return Number.isFinite(pct) ? (pct / 100) * refSize : 0;
+					}
+					const px = Number.parseFloat(tok);
+					return Number.isFinite(px) ? px : 0;
+				};
+				const mTop = resolveMargin(parts[0] ?? '0px', baseRootBounds.height);
+				const mRight = resolveMargin(
+					parts[1] ?? parts[0] ?? '0px',
+					baseRootBounds.width,
+				);
+				const mBottom = resolveMargin(
+					parts[2] ?? parts[0] ?? '0px',
+					baseRootBounds.height,
+				);
+				const mLeft = resolveMargin(
+					parts[3] ?? parts[1] ?? parts[0] ?? '0px',
+					baseRootBounds.width,
+				);
+				const left = baseRootBounds.left - mLeft;
+				const top = baseRootBounds.top - mTop;
+				const right = baseRootBounds.right + mRight;
+				const bottom = baseRootBounds.bottom + mBottom;
+				const width = Math.max(0, right - left);
+				const height = Math.max(0, bottom - top);
+				rootBounds = {
+					x: left,
+					y: top,
+					left,
+					top,
+					right: left + width,
+					bottom: top + height,
+					width,
+					height,
+				};
+			}
 			const intersectionRect = intersectRects(boundingClientRect, rootBounds);
 			const area = boundingClientRect.width * boundingClientRect.height;
 			const interArea = intersectionRect.width * intersectionRect.height;

@@ -4,11 +4,21 @@
 
 export {
 	ClientCacheManifest,
+	decodeDomSnapshotPayload,
 	decodePageBundleFrame,
+	decodePageBundleRequest,
 	decodePageBundleStream,
+	decodeStateHydratePayload,
+	decodeTrailerPayload,
 	deriveResponseKey,
 	EdgeBundleClient,
+	encodeDomSnapshotPayload,
+	encodePageBundleFrame,
 	encodePageBundleRequest,
+	encodeStateHydratePayload,
+	encodeTrailerPayload,
+	ENTRY_DOM_SNAPSHOT,
+	ENTRY_STATE_HYDRATE,
 	fnv1a64UrlHash,
 	PageBundleStreamDecoder,
 	PB_ALT_ENDPOINT,
@@ -26,6 +36,8 @@ export {
 } from './EdgeBundleClient';
 export type {
 	CachedManifestRecord,
+	DecodedPageBundleRequest,
+	DomSnapshotPayload,
 	EdgeBundleClientOptions,
 	EncodedPageBundleRequest,
 	PageBundleDecodeResult,
@@ -34,9 +46,65 @@ export type {
 	PageBundleRequestInput,
 	PageBundleTrailerStats,
 	PreloadedResourceCacheLike,
+	SerializedPendingTimer,
+	SsrExecutionStats,
+	StateHydratePayload,
 	WispPageBundleStreamOptions,
 	WispPageBundleTransport,
 } from './EdgeBundleClient';
+
+export {
+	buildSsrNodeMap,
+	installHeapSuspendRuntime,
+	liftScopesForSuspend,
+	resumeHeap,
+	SSR_NODE_ID_ATTR,
+	stampSsrNodeIds,
+	STOMP_CLOSURE_META_KEY,
+	STOMP_FN_SOURCES_KEY,
+	STOMP_FN_TABLE_KEY,
+	STOMP_MAKE_CLOSURE_KEY,
+	STOMP_REGISTER_FN_KEY,
+	STOMP_SCOPE_TAG_KEY,
+	suspendHeap,
+	SYM_CLOSURE,
+} from './HeapSuspend';
+export type {
+	ClosureMeta,
+	HeapObjectRecord,
+	HeapValue,
+	LiftScopesResult,
+	ResumeHeapOptions,
+	ResumeHeapResult,
+	SerializedDomListener,
+	SerializedHeapSnapshot,
+	SerializedHeapTimer,
+	SuspendHeapOptions,
+	TrackedTimerRecord,
+} from './HeapSuspend';
+
+export {
+	buildViewportRequestHeaders,
+	computeSsrScriptKey,
+	DEFAULT_SSR_BUDGET_MS,
+	DEFAULT_SSR_MAX_HTML_BYTES,
+	DEFAULT_SSR_VIEWPORT,
+	DEFAULT_SUBRESOURCE_MAX_WORKERS,
+	fetchSubresourcesFast,
+	hydrateResumableState,
+	parseViewportRequestHeaders,
+	renderPageServerSide,
+	safeJsonClone,
+	selectSrcsetCandidate,
+} from './ResumableRuntime';
+export type {
+	FastSubresourceFetchResult,
+	FastSubresourceTask,
+	ServerRenderOptions,
+	ServerRenderResult,
+	ServerSubresourceRecord,
+	SsrViewportConfig,
+} from './ResumableRuntime';
 
 export {
 	complexSpecificity,

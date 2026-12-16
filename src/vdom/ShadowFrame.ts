@@ -8,11 +8,16 @@
 
 import {
 	ClientCacheManifest,
+	decodeDomSnapshotPayload,
+	decodeStateHydratePayload,
 	EdgeBundleClient,
 	PB_ENTRY_TYPE,
+	type DomSnapshotPayload,
 	type EdgeBundleClientOptions,
 	type PageBundleEntry,
+	type StateHydratePayload,
 } from './EdgeBundleClient';
+import { buildViewportRequestHeaders } from './ResumableRuntime';
 import {
 	VdomWorkerRuntime,
 	type MessagePortLike as VdomPortLike,
@@ -1357,6 +1362,7 @@ export class ShadowFrame {
 		html: string,
 		url: string | undefined,
 		recordMode: 'push' | 'replace' | 'none',
+		ssrState?: StateHydratePayload,
 	): void {
 		if (this.disposed) return;
 		const wasLoaded = this.hasLoadedHtml;
@@ -1399,6 +1405,7 @@ export class ShadowFrame {
 			html,
 			url: this.urlValue,
 			initialCookies: this.currentCookies,
+			...(ssrState ? { ssrState } : {}),
 		});
 		if (!html.trim()) {
 			this.viewport.setRenderBlocked(false);
@@ -1617,6 +1624,30 @@ export class ShadowFrame {
 					const bundleHeaders: Record<string, string> = {
 						...(fetchInit.headers ?? {}),
 					};
+					const hasViewportHeader = Object.keys(bundleHeaders).some(
+						(k) => k.toLowerCase() === 'x-stomp-viewport',
+					);
+					if (!hasViewportHeader) {
+						const vw =
+							this.lastViewportWidth > 0
+								? this.lastViewportWidth
+								: (this.hostEnv?.screen?.width ?? 1280);
+						const vh =
+							this.lastViewportHeight > 0
+								? this.lastViewportHeight
+								: (this.hostEnv?.screen?.height ?? 720);
+						const vdpr =
+							this.lastViewportDpr > 0
+								? this.lastViewportDpr
+								: (this.hostEnv?.devicePixelRatio ?? 1);
+						for (const [hk, hv] of buildViewportRequestHeaders({
+							width: vw,
+							height: vh,
+							dpr: vdpr,
+						})) {
+							bundleHeaders[hk] = hv;
+						}
+					}
 					const hasCookieHeader = Object.keys(bundleHeaders).some(
 						(k) => k.toLowerCase() === 'cookie',
 					);
@@ -1633,6 +1664,70 @@ export class ShadowFrame {
 					) {
 						return;
 					}
+					let pendingSsrSnapshot: {
+						entry: PageBundleEntry;
+						payload: DomSnapshotPayload;
+					} | null = null;
+					let pendingSsrState: StateHydratePayload | null = null;
+
+					const flushPendingSsrSnapshot = async (): Promise<void> => {
+						if (htmlLoaded || !pendingSsrSnapshot) return;
+						const snap = pendingSsrSnapshot;
+						const state = pendingSsrState;
+						pendingSsrSnapshot = null;
+						htmlLoaded = true;
+						const finalUrl =
+							snap.payload.finalUrl || snap.entry.finalUrl || url;
+						bundleTopUrl = finalUrl;
+						const setCookies = [
+							...extractSetCookies(snap.entry.headers),
+							...(state?.cookies ?? []),
+						];
+						if (setCookies.length > 0 && this.onSetCookies) {
+							await this.onSetCookies(finalUrl, setCookies, {
+								isTopLevel: true,
+								topUrl: finalUrl,
+							});
+						}
+						if (this.getDocumentCookies) {
+							this.currentCookies = await this.getDocumentCookies(finalUrl);
+						} else if (setCookies.length > 0) {
+							const visible = extractVisibleCookiePairs(setCookies);
+							if (visible.length > 0) {
+								this.currentCookies = this.currentCookies
+									? `${this.currentCookies}; ${visible.join('; ')}`
+									: visible.join('; ');
+							}
+						}
+						if (
+							this.disposed ||
+							myNavGen !== this.navGeneration ||
+							navSignal.aborted
+						) {
+							return;
+						}
+						if (
+							finalUrl !== url &&
+							this.historyIndex >= 0 &&
+							this.historyEntries[this.historyIndex] === url
+						) {
+							this.historyEntries[this.historyIndex] = finalUrl;
+						}
+						for (const buffered of preHtmlEntries) {
+							await applySubresourceCookies(buffered);
+						}
+						this.loadHTMLInternal(
+							snap.payload.html,
+							finalUrl,
+							'none',
+							state ?? undefined,
+						);
+						for (const buffered of preHtmlEntries) {
+							this.hydrateEdgeBundleEntry(buffered);
+						}
+						preHtmlEntries.length = 0;
+					};
+
 					await this.edgeBundleClient.fetchBundle(
 						{
 							url,
@@ -1648,7 +1743,45 @@ export class ShadowFrame {
 							) {
 								return;
 							}
+							if (entry.entryType === PB_ENTRY_TYPE.STATE_HYDRATE) {
+								try {
+									pendingSsrState = decodeStateHydratePayload(entry.payload);
+								} catch {
+									// Ignore malformed hydration state.
+								}
+								if (pendingSsrSnapshot && !htmlLoaded) {
+									await flushPendingSsrSnapshot();
+								}
+								return;
+							}
+							if (
+								entry.entryType === PB_ENTRY_TYPE.DOM_SNAPSHOT &&
+								!htmlLoaded
+							) {
+								try {
+									pendingSsrSnapshot = {
+										entry,
+										payload: decodeDomSnapshotPayload(entry.payload),
+									};
+								} catch {
+									return;
+								}
+								if (pendingSsrState) {
+									await flushPendingSsrSnapshot();
+								}
+								return;
+							}
+							if (entry.entryType === PB_ENTRY_TYPE.TRAILER) {
+								if (pendingSsrSnapshot && !htmlLoaded) {
+									await flushPendingSsrSnapshot();
+								}
+								return;
+							}
 							if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlLoaded) {
+								if (pendingSsrSnapshot) {
+									await flushPendingSsrSnapshot();
+									return;
+								}
 								htmlLoaded = true;
 								const html = edgeTextDecoder.decode(entry.payload);
 								const finalUrl = entry.finalUrl || url;
@@ -1709,6 +1842,9 @@ export class ShadowFrame {
 							}
 						},
 					);
+					if (pendingSsrSnapshot && !htmlLoaded) {
+						await flushPendingSsrSnapshot();
+					}
 					if (
 						this.disposed ||
 						myNavGen !== this.navGeneration ||

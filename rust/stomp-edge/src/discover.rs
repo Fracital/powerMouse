@@ -5,6 +5,158 @@ use url::Url;
 
 use crate::wire::{ENTRY_CSS, ENTRY_FONT, ENTRY_ICON, ENTRY_JS, FLAG_CSS, FLAG_FONTS, FLAG_ICONS, FLAG_JS};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewportHints {
+    pub width: u32,
+    pub height: u32,
+    pub dpr: f32,
+}
+
+impl Default for ViewportHints {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+            dpr: 1.0,
+        }
+    }
+}
+
+/// Parse requester viewport dimensions & DPR from encrypted Page Bundle request headers
+/// (`x-stomp-viewport: <w>x<h>;dpr=<dpr>`, `Sec-CH-Viewport-Width`, `Sec-CH-DPR`).
+pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
+    let mut hints = ViewportHints::default();
+    for (k, v) in headers {
+        let lower = k.to_ascii_lowercase();
+        if lower == "x-stomp-viewport" {
+            let trimmed = v.trim();
+            for part in trimmed.split(';') {
+                let p = part.trim();
+                if let Some(dpr_str) = p
+                    .strip_prefix("dpr=")
+                    .or_else(|| p.strip_prefix("DPR="))
+                {
+                    if let Ok(d) = dpr_str.trim().parse::<f32>() {
+                        if d.is_finite() && d > 0.0 && d <= 8.0 {
+                            hints.dpr = d;
+                        }
+                    }
+                } else if let Some((w_str, h_str)) = p.split_once('x').or_else(|| p.split_once('X')) {
+                    if let (Ok(w), Ok(h)) = (w_str.trim().parse::<u32>(), h_str.trim().parse::<u32>()) {
+                        if w >= 100 && w <= 16384 && h >= 100 && h <= 16384 {
+                            hints.width = w;
+                            hints.height = h;
+                        }
+                    }
+                }
+            }
+        } else if lower == "sec-ch-viewport-width" {
+            if let Ok(w) = v.trim().parse::<u32>() {
+                if w >= 100 && w <= 16384 {
+                    hints.width = w;
+                }
+            }
+        } else if lower == "sec-ch-dpr" || lower == "dpr" {
+            if let Ok(d) = v.trim().parse::<f32>() {
+                if d.is_finite() && d > 0.0 && d <= 8.0 {
+                    hints.dpr = d;
+                }
+            }
+        }
+    }
+    hints
+}
+
+/// Select the best candidate URL from an HTML `srcset` attribute for `viewport`.
+pub fn select_srcset_candidate(srcset: &str, viewport: ViewportHints) -> Option<String> {
+    let mut width_candidates: Vec<(f32, String)> = Vec::new();
+    let mut density_candidates: Vec<(f32, String)> = Vec::new();
+
+    for raw_item in srcset.split(',') {
+        let item = raw_item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let mut parts = item.split_whitespace();
+        let Some(url) = parts.next() else {
+            continue;
+        };
+        if url.is_empty() {
+            continue;
+        }
+        if let Some(desc) = parts.next() {
+            let lower = desc.to_ascii_lowercase();
+            if let Some(w_str) = lower.strip_suffix('w') {
+                if let Ok(w) = w_str.parse::<f32>() {
+                    if w > 0.0 {
+                        width_candidates.push((w, url.to_owned()));
+                        continue;
+                    }
+                }
+            } else if let Some(x_str) = lower.strip_suffix('x') {
+                if let Ok(x) = x_str.parse::<f32>() {
+                    if x > 0.0 {
+                        density_candidates.push((x, url.to_owned()));
+                        continue;
+                    }
+                }
+            }
+        }
+        density_candidates.push((1.0, url.to_owned()));
+    }
+
+    if !width_candidates.is_empty() {
+        width_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let target_w = (viewport.width as f32) * viewport.dpr.max(1.0);
+        if let Some((_, url)) = width_candidates.iter().find(|(w, _)| *w >= target_w) {
+            return Some(url.clone());
+        }
+        return width_candidates.last().map(|(_, u)| u.clone());
+    }
+
+    if !density_candidates.is_empty() {
+        density_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let target_x = viewport.dpr.max(1.0);
+        if let Some((_, url)) = density_candidates.iter().find(|(x, _)| *x >= target_x) {
+            return Some(url.clone());
+        }
+        return density_candidates.last().map(|(_, u)| u.clone());
+    }
+
+    None
+}
+
+fn matches_picture_media(media: &str, viewport: ViewportHints) -> bool {
+    let lower = media.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower == "all" || lower == "screen" {
+        return true;
+    }
+    let vw = viewport.width as f32;
+    if let Some(idx) = lower.find("min-width:") {
+        let rest = lower[idx + 10..].trim_start();
+        let num_end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        if let Ok(min_w) = rest[..num_end].parse::<f32>() {
+            if vw < min_w {
+                return false;
+            }
+        }
+    }
+    if let Some(idx) = lower.find("max-width:") {
+        let rest = lower[idx + 10..].trim_start();
+        let num_end = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        if let Ok(max_w) = rest[..num_end].parse::<f32>() {
+            if vw > max_w {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredResource {
     pub entry_type: u8,
@@ -155,6 +307,23 @@ pub fn discover_html_subresources(
     doc_url: &str,
     flags: u8,
     max_items: usize,
+) -> Vec<DiscoveredResource> {
+    discover_html_subresources_with_viewport(
+        html,
+        doc_url,
+        flags,
+        max_items,
+        ViewportHints::default(),
+    )
+}
+
+/// Discover subresources referenced in an HTML document according to `flags` and requester `viewport`.
+pub fn discover_html_subresources_with_viewport(
+    html: &[u8],
+    doc_url: &str,
+    flags: u8,
+    max_items: usize,
+    viewport: ViewportHints,
 ) -> Vec<DiscoveredResource> {
     let mut base = match Url::parse(doc_url) {
         Ok(u) => u,
@@ -311,11 +480,34 @@ pub fn discover_html_subresources(
                     }
                 }
             }
+            "source" => {
+                if (flags & FLAG_ICONS) != 0 {
+                    let attrs = parse_attributes(attr_slice);
+                    if let Some(srcset) = find_attr(&attrs, "srcset") {
+                        let media = find_attr(&attrs, "media").unwrap_or("");
+                        if matches_picture_media(media, viewport) {
+                            if let Some(chosen) = select_srcset_candidate(srcset, viewport) {
+                                if let Some(resolved) = resolve_http_url(&base, &chosen) {
+                                    push_res(&mut out, &mut seen, ENTRY_ICON, resolved);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             "img" => {
                 if (flags & FLAG_ICONS) != 0 {
                     let attrs = parse_attributes(attr_slice);
-                    if let Some(src) = find_attr(&attrs, "src") {
-                        if let Some(resolved) = resolve_http_url(&base, src) {
+                    let loading = find_attr(&attrs, "loading").unwrap_or("").to_ascii_lowercase();
+                    // Skip below-the-fold lazy images so they never stall 1-RTT bundling.
+                    if loading == "lazy" {
+                        continue;
+                    }
+                    let chosen = find_attr(&attrs, "srcset")
+                        .and_then(|ss| select_srcset_candidate(ss, viewport))
+                        .or_else(|| find_attr(&attrs, "src").map(|s| s.to_owned()));
+                    if let Some(src) = chosen {
+                        if let Some(resolved) = resolve_http_url(&base, &src) {
                             push_res(&mut out, &mut seen, ENTRY_ICON, resolved);
                         }
                     }

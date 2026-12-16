@@ -222,6 +222,7 @@ import pkg from '../package.json' with { type: 'json' };
 import { keyOfOffline, offlineKey } from '../scripts/offline-key.mjs';
 import { createCommits, DEFAULT_REPO } from './commits.js';
 import { listenLocalhostDns } from './localhostDns.js';
+import { pageBundleHandler } from './pageBundle.js';
 import { heldLoads, syncRelay } from './syncRelay.js';
 import { refreshTorSnapshot, torSnapshot } from './torSnapshot.js';
 import { createUserAgents } from './userAgent.js';
@@ -1002,6 +1003,13 @@ const STOMP_SCOPES = [
 ];
 // The sync relay (demo/syncRelay.js): a WebKit page's synchronous request,
 // which nothing in the page's browser can answer while the page waits, done
+// 1-RTT Page Bundle v1 endpoint (with optional server-side JS execution + resumable handoff)
+app.post(
+	['/_pb', '/stomp/pb'],
+	express.raw({ type: '*/*', limit: '2mb' }),
+	pageBundleHandler(),
+);
+
 // here over the same Wisp relay the transports use
 if (process.env.STOMP_SYNC_RELAY !== '0') {
 	app.post(

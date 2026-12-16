@@ -15,12 +15,16 @@
 import { BareResponse } from '@mercuryworkshop/proxy-transports';
 import {
 	ClientCacheManifest,
+	decodeDomSnapshotPayload,
+	decodeStateHydratePayload,
 	encodePageBundleRequest,
 	PageBundleStreamDecoder,
 	PB_DEFAULT_ENDPOINT,
 	PB_DEFAULT_FLAGS,
 	PB_ENTRY_TYPE,
+	type DomSnapshotPayload,
 	type PageBundleEntry,
+	type StateHydratePayload,
 } from '../edgeBundleWire';
 import { registrableDomain } from '../partition';
 import { getPublicSuffix } from '../suffix';
@@ -72,6 +76,7 @@ export interface SwEdgeBundleOptions {
 	waitTimeoutMs?: number;
 	publicSuffix?: PublicSuffix;
 	defaultFlags?: number;
+	viewport?: { width: number; height: number; dpr?: number };
 }
 
 export interface SwNavigationBundleOptions {
@@ -84,6 +89,7 @@ export interface SwNavigationBundleOptions {
 	partitionKey?: string;
 	signal?: AbortSignal;
 	waitUntil?: (promise: Promise<unknown>) => void;
+	viewport?: { width: number; height: number; dpr?: number };
 }
 
 export interface SwNavigationBundleResult {
@@ -205,6 +211,65 @@ export function buildBareResponseFromEntry(
 	return response;
 }
 
+const swTextEncoder = new TextEncoder();
+
+function escapeInlineScriptJson(value: unknown): string {
+	return JSON.stringify(value)
+		.replace(/</g, '\\u003c')
+		.replace(/>/g, '\\u003e')
+		.replace(/&/g, '\\u0026')
+		.replace(/\u2028/g, '\\u2028')
+		.replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * Inject a compact inline hydration bootstrap into a server-rendered DOM
+ * snapshot HTML for Service Worker mode so `window` globals, `localStorage`,
+ * `sessionStorage`, and `document.cookie` are hydrated before client scripts run.
+ */
+export function injectSwSsrHydrationBootstrap(
+	html: string,
+	state: StateHydratePayload | null,
+): string {
+	if (!state) return html;
+	const hasGlobals = state.globals && Object.keys(state.globals).length > 0;
+	const hasLocal =
+		state.storage?.localStorage &&
+		Object.keys(state.storage.localStorage).length > 0;
+	const hasSession =
+		state.storage?.sessionStorage &&
+		Object.keys(state.storage.sessionStorage).length > 0;
+	const hasCookies = Array.isArray(state.cookies) && state.cookies.length > 0;
+	if (!hasGlobals && !hasLocal && !hasSession && !hasCookies) {
+		return html;
+	}
+	const payload = escapeInlineScriptJson({
+		g: hasGlobals ? state.globals : undefined,
+		l: hasLocal ? state.storage.localStorage : undefined,
+		s: hasSession ? state.storage.sessionStorage : undefined,
+		c: hasCookies ? state.cookies : undefined,
+	});
+	const bootstrap =
+		`<script data-stomp-ssr-bootstrap="1">(function(d){` +
+		`if(d.g){for(var k in d.g){try{window[k]=d.g[k];}catch(e){}}}` +
+		`var ls=window['local'+'Storage'];if(d.l&&ls){for(var k in d.l){try{ls.setItem(k,d.l[k]);}catch(e){}}}` +
+		`var ss=window['session'+'Storage'];if(d.s&&ss){for(var k in d.s){try{ss.setItem(k,d.s[k]);}catch(e){}}}` +
+		`if(d.c){for(var i=0;i<d.c.length;i++){try{document.cookie=d.c[i];}catch(e){}}}` +
+		`})(${payload});</script>`;
+
+	const headMatch = /<head\b[^>]*>/i.exec(html);
+	if (headMatch) {
+		const idx = headMatch.index + headMatch[0].length;
+		return html.slice(0, idx) + bootstrap + html.slice(idx);
+	}
+	const htmlMatch = /<html\b[^>]*>/i.exec(html);
+	if (htmlMatch) {
+		const idx = htmlMatch.index + htmlMatch[0].length;
+		return html.slice(0, idx) + bootstrap + html.slice(idx);
+	}
+	return bootstrap + html;
+}
+
 export class SwEdgeBundleManager {
 	readonly endpoint: string;
 	readonly cacheManifest: ClientCacheManifest;
@@ -215,6 +280,11 @@ export class SwEdgeBundleManager {
 	private readonly waitTimeoutMs: number;
 	private readonly publicSuffix: PublicSuffix;
 	private readonly defaultFlags: number;
+	private readonly defaultViewport?: {
+		width: number;
+		height: number;
+		dpr?: number;
+	};
 
 	private backoffUntil = 0;
 	private activeStreams = 0;
@@ -236,6 +306,7 @@ export class SwEdgeBundleManager {
 		this.waitTimeoutMs = options.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
 		this.publicSuffix = options.publicSuffix ?? getPublicSuffix;
 		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
+		this.defaultViewport = options.viewport;
 	}
 
 	isBackedOff(now = Date.now()): boolean {
@@ -367,6 +438,16 @@ export class SwEdgeBundleManager {
 				wireHeaders.push([name, value]);
 			}
 		});
+		const vp = opts.viewport ?? this.defaultViewport;
+		if (vp && vp.width >= 100 && vp.height >= 100) {
+			const dpr = vp.dpr && vp.dpr > 0 ? vp.dpr : 1;
+			wireHeaders.push([
+				'x-stomp-viewport',
+				`${Math.round(vp.width)}x${Math.round(vp.height)};dpr=${dpr}`,
+			]);
+			wireHeaders.push(['Sec-CH-Viewport-Width', String(Math.round(vp.width))]);
+			wireHeaders.push(['Sec-CH-DPR', String(dpr)]);
+		}
 
 		// Read matching cookies from STomp's CookieStore using the exact same rules
 		// as normal SW fetches (domain, path, Secure, SameSite, partitionKey).
@@ -424,6 +505,11 @@ export class SwEdgeBundleManager {
 		const decoder = new PageBundleStreamDecoder(encoded.responseKey);
 		let htmlResolved = false;
 		let topFinalUrl = opts.url;
+		let pendingSsrSnapshot: {
+			entry: PageBundleEntry;
+			payload: DomSnapshotPayload;
+		} | null = null;
+		let pendingSsrState: StateHydratePayload | null = null;
 
 		let resolveHtml!: (value: SwNavigationBundleResult | null) => void;
 		const htmlPromise = new Promise<SwNavigationBundleResult | null>(
@@ -434,72 +520,148 @@ export class SwEdgeBundleManager {
 
 		this.activeStreams += 1;
 
+		const emitResolvedHtmlEntry = async (
+			entry: PageBundleEntry,
+			payloadBytes: Uint8Array,
+			finalUrlStr: string,
+			extraCookies?: readonly string[],
+		): Promise<void> => {
+			if (htmlResolved) return;
+			htmlResolved = true;
+			let parsedFinal: URL;
+			try {
+				parsedFinal = new URL(finalUrlStr || opts.url.href, opts.url);
+			} catch {
+				parsedFinal = opts.url;
+			}
+			topFinalUrl = parsedFinal;
+
+			const cleanHeaders = await applyBundledEntrySetCookies(
+				entry,
+				parsedFinal,
+				opts.cookies,
+				this.publicSuffix,
+				opts.allowCookies,
+				opts.partitionKey,
+			);
+			if (opts.allowCookies && extraCookies && extraCookies.length > 0) {
+				for (const rawCookie of extraCookies) {
+					await opts.cookies
+						.set(rawCookie, parsedFinal, 'script', opts.partitionKey, false)
+						.catch(() => {});
+				}
+			}
+
+			const htmlPreloaded: SwPreloadedEntry = {
+				entryType: PB_ENTRY_TYPE.HTML,
+				status: entry.status || 200,
+				finalUrl: parsedFinal.href,
+				origin: parsedFinal.origin,
+				contentType: 'text/html; charset=utf-8',
+				headers: cleanHeaders,
+				payload: payloadBytes,
+				storedAt: Date.now(),
+			};
+
+			const redirected = parsedFinal.href !== opts.url.href;
+			if (redirected) {
+				const normFinal = normalizeCacheUrl(parsedFinal.href);
+				if (normFinal) {
+					this.redirectHtml.set(normFinal.key, htmlPreloaded);
+				}
+				const redirectHeaders: Array<[string, string]> = [
+					['location', parsedFinal.href],
+				];
+				const synth = new BareResponse(undefined, {
+					status: 302,
+					statusText: 'Found',
+					headers: redirectHeaders,
+				});
+				synth.url = opts.url.href;
+				synth.rawHeaders = redirectHeaders;
+				resolveHtml({
+					response: synth,
+					finalUrl: parsedFinal.href,
+					redirected: true,
+					background,
+				});
+			} else {
+				resolveHtml({
+					response: buildBareResponseFromEntry(htmlPreloaded, methodUpper),
+					finalUrl: parsedFinal.href,
+					redirected: false,
+					background,
+				});
+			}
+		};
+
+		const flushPendingSsrSnapshot = async (): Promise<void> => {
+			if (htmlResolved || !pendingSsrSnapshot) return;
+			const snap = pendingSsrSnapshot;
+			const state = pendingSsrState;
+			pendingSsrSnapshot = null;
+			const hydratedHtml = injectSwSsrHydrationBootstrap(
+				snap.payload.html,
+				state,
+			);
+			await emitResolvedHtmlEntry(
+				snap.entry,
+				swTextEncoder.encode(hydratedHtml),
+				snap.payload.finalUrl || snap.entry.finalUrl || opts.url.href,
+				state?.cookies,
+			);
+		};
+
 		const handleEntry = async (entry: PageBundleEntry): Promise<void> => {
 			if (entry.entryType === PB_ENTRY_TYPE.CACHE_HIT_ACK) {
 				this.cacheManifest.touch(entry.urlHash);
 				return;
 			}
 
-			if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlResolved) {
-				htmlResolved = true;
-				let parsedFinal: URL;
+			if (entry.entryType === PB_ENTRY_TYPE.STATE_HYDRATE) {
 				try {
-					parsedFinal = new URL(entry.finalUrl || opts.url.href, opts.url);
+					pendingSsrState = decodeStateHydratePayload(entry.payload);
 				} catch {
-					parsedFinal = opts.url;
+					// Ignore malformed state payload.
 				}
-				topFinalUrl = parsedFinal;
+				if (pendingSsrSnapshot && !htmlResolved) {
+					await flushPendingSsrSnapshot();
+				}
+				return;
+			}
 
-				const cleanHeaders = await applyBundledEntrySetCookies(
+			if (entry.entryType === PB_ENTRY_TYPE.DOM_SNAPSHOT && !htmlResolved) {
+				try {
+					pendingSsrSnapshot = {
+						entry,
+						payload: decodeDomSnapshotPayload(entry.payload),
+					};
+				} catch {
+					return;
+				}
+				if (pendingSsrState) {
+					await flushPendingSsrSnapshot();
+				}
+				return;
+			}
+
+			if (entry.entryType === PB_ENTRY_TYPE.TRAILER) {
+				if (pendingSsrSnapshot && !htmlResolved) {
+					await flushPendingSsrSnapshot();
+				}
+				return;
+			}
+
+			if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlResolved) {
+				if (pendingSsrSnapshot) {
+					await flushPendingSsrSnapshot();
+					return;
+				}
+				await emitResolvedHtmlEntry(
 					entry,
-					parsedFinal,
-					opts.cookies,
-					this.publicSuffix,
-					opts.allowCookies,
-					opts.partitionKey,
+					entry.payload,
+					entry.finalUrl || opts.url.href,
 				);
-
-				const htmlPreloaded: SwPreloadedEntry = {
-					entryType: entry.entryType,
-					status: entry.status,
-					finalUrl: parsedFinal.href,
-					origin: parsedFinal.origin,
-					contentType: entry.contentType,
-					headers: cleanHeaders,
-					payload: entry.payload,
-					storedAt: Date.now(),
-				};
-
-				const redirected = parsedFinal.href !== opts.url.href;
-				if (redirected) {
-					const normFinal = normalizeCacheUrl(parsedFinal.href);
-					if (normFinal) {
-						this.redirectHtml.set(normFinal.key, htmlPreloaded);
-					}
-					const redirectHeaders: Array<[string, string]> = [
-						['location', parsedFinal.href],
-					];
-					const synth = new BareResponse(undefined, {
-						status: 302,
-						statusText: 'Found',
-						headers: redirectHeaders,
-					});
-					synth.url = opts.url.href;
-					synth.rawHeaders = redirectHeaders;
-					resolveHtml({
-						response: synth,
-						finalUrl: parsedFinal.href,
-						redirected: true,
-						background,
-					});
-				} else {
-					resolveHtml({
-						response: buildBareResponseFromEntry(htmlPreloaded, methodUpper),
-						finalUrl: parsedFinal.href,
-						redirected: false,
-						background,
-					});
-				}
 				return;
 			}
 
@@ -574,6 +736,9 @@ export class SwEdgeBundleManager {
 			} catch {
 				// Stream aborted or malformed: fall back cleanly if HTML not yet emitted.
 			} finally {
+				if (pendingSsrSnapshot && !htmlResolved) {
+					await flushPendingSsrSnapshot().catch(() => {});
+				}
 				this.activeStreams = Math.max(0, this.activeStreams - 1);
 				if (this.activeStreams === 0) {
 					this.flushAllWaiters();

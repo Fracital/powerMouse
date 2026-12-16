@@ -1,0 +1,820 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { Worker as NodeWorker } from 'node:worker_threads';
+
+const vdomMod = await import(pathToFileURL(resolve('dist/vdom.mjs')).href);
+const {
+	createShadowFrame,
+	WorkerPool,
+	EdgeBundleClient,
+	PB_ENTRY_TYPE,
+	PB_ENCODING_RAW,
+	PB_KEY_LEN,
+	deriveResponseKey,
+	fnv1a64UrlHash,
+} = vdomMod;
+
+const workerBundlePath = resolve('dist/vdomWorker.js');
+
+const workerBootstrap = `
+	const { readFileSync } = require('node:fs');
+	const { parentPort, workerData } = require('node:worker_threads');
+	const listeners = new Set();
+	globalThis.DedicatedWorkerGlobalScope = function DedicatedWorkerGlobalScope() {};
+	Object.defineProperty(globalThis.DedicatedWorkerGlobalScope, Symbol.hasInstance, {
+		value: (inst) => inst === globalThis,
+	});
+	globalThis.self = globalThis;
+	globalThis.location = new URL('https://stomp.fracit.al/stomp/vdomWorker.js');
+	globalThis.postMessage = (msg, transfer) => {
+		const xfer = Array.isArray(transfer)
+			? transfer.filter((t) => t instanceof ArrayBuffer)
+			: [];
+		parentPort.postMessage(msg, xfer);
+	};
+	globalThis.addEventListener = (type, fn) => {
+		if (type === 'message') listeners.add(fn);
+	};
+	globalThis.removeEventListener = (type, fn) => {
+		listeners.delete(fn);
+	};
+	parentPort.on('message', (data) => {
+		const ev = { data, ports: [] };
+		for (const fn of listeners) fn(ev);
+		if (typeof globalThis.onmessage === 'function') globalThis.onmessage(ev);
+	});
+	const code = readFileSync(workerData.bundlePath, 'utf8');
+	(0, eval)(code);
+`;
+
+class NodeWorkerAdapter {
+	constructor() {
+		this._listeners = new Map();
+		this._worker = new NodeWorker(workerBootstrap, {
+			eval: true,
+			workerData: { bundlePath: workerBundlePath },
+		});
+		this._worker.on('message', (data) => {
+			const ev = { data };
+			if (typeof this.onmessage === 'function') this.onmessage(ev);
+			const set = this._listeners.get('message');
+			if (set) for (const fn of set) fn(ev);
+		});
+	}
+	postMessage(msg, transfer) {
+		const xfer = Array.isArray(transfer)
+			? transfer.filter((t) => t instanceof ArrayBuffer)
+			: [];
+		this._worker.postMessage(msg, xfer);
+	}
+	addEventListener(type, fn) {
+		if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+		this._listeners.get(type).add(fn);
+	}
+	removeEventListener(type, fn) {
+		this._listeners.get(type)?.delete(fn);
+	}
+	terminate() {
+		return this._worker.terminate();
+	}
+}
+
+function createMockHostDoc() {
+	const makeEl = (tag) => {
+		const el = {
+			tagName: tag.toUpperCase(),
+			nodeType: 1,
+			parentNode: null,
+			childNodes: [],
+			children: [],
+			style: {
+				setProperty(k, v) {
+					this[k] = v;
+				},
+				removeProperty(k) {
+					delete this[k];
+				},
+				cssText: '',
+			},
+			attributes: new Map(),
+			dataset: {},
+			shadowRoot: null,
+			setAttribute(k, v) {
+				this.attributes.set(k, String(v));
+			},
+			getAttribute(k) {
+				return this.attributes.get(k) ?? null;
+			},
+			removeAttribute(k) {
+				this.attributes.delete(k);
+			},
+			hasAttribute(k) {
+				return this.attributes.has(k);
+			},
+			get firstChild() {
+				return this.childNodes[0] ?? null;
+			},
+			appendChild(c) {
+				if (c.parentNode) c.parentNode.removeChild(c);
+				c.parentNode = this;
+				this.childNodes.push(c);
+				if (c.nodeType === 1) this.children.push(c);
+				return c;
+			},
+			insertBefore(c, ref) {
+				if (c.parentNode) c.parentNode.removeChild(c);
+				c.parentNode = this;
+				const idx = ref ? this.childNodes.indexOf(ref) : -1;
+				if (idx >= 0) this.childNodes.splice(idx, 0, c);
+				else this.childNodes.push(c);
+				this.children = this.childNodes.filter((x) => x.nodeType === 1);
+				return c;
+			},
+			removeChild(c) {
+				const idx = this.childNodes.indexOf(c);
+				if (idx >= 0) this.childNodes.splice(idx, 1);
+				this.children = this.childNodes.filter((x) => x.nodeType === 1);
+				c.parentNode = null;
+				return c;
+			},
+			replaceChildren(...nodes) {
+				for (const c of this.childNodes) c.parentNode = null;
+				this.childNodes = [];
+				this.children = [];
+				for (const n of nodes) this.appendChild(n);
+			},
+			addEventListener() {},
+			removeEventListener() {},
+			getBoundingClientRect() {
+				return {
+					left: 0,
+					top: 0,
+					width: 1280,
+					height: 800,
+					right: 1280,
+					bottom: 800,
+				};
+			},
+			attachShadow(init) {
+				const sr = makeEl('#shadow-root');
+				sr.nodeType = 11;
+				sr.mode = init?.mode ?? 'open';
+				sr.host = this;
+				sr.adoptedStyleSheets = [];
+				this.shadowRoot = sr;
+				return sr;
+			},
+			get textContent() {
+				return this.childNodes
+					.map((c) => (c.nodeType === 3 ? c.data : c.textContent))
+					.join('');
+			},
+			set textContent(v) {
+				this.replaceChildren({
+					nodeType: 3,
+					data: String(v ?? ''),
+					parentNode: null,
+				});
+			},
+		};
+		return el;
+	};
+	return {
+		createElement: (t) => makeEl(t),
+		createElementNS: (_ns, t) => makeEl(t),
+		createTextNode: (d) => ({
+			nodeType: 3,
+			data: String(d),
+			parentNode: null,
+			get textContent() {
+				return this.data;
+			},
+			set textContent(v) {
+				this.data = String(v ?? '');
+			},
+		}),
+		createComment: (d) => ({ nodeType: 8, data: String(d), parentNode: null }),
+		head: makeEl('head'),
+		body: makeEl('body'),
+		documentElement: makeEl('html'),
+		addEventListener() {},
+		removeEventListener() {},
+	};
+}
+
+function findHostElementByTag(root, tagUpper) {
+	if (!root) return null;
+	if (root.nodeType === 1 && root.tagName === tagUpper) return root;
+	if (root.shadowRoot) {
+		const hit = findHostElementByTag(root.shadowRoot, tagUpper);
+		if (hit) return hit;
+	}
+	for (const child of root.childNodes ?? []) {
+		const hit = findHostElementByTag(child, tagUpper);
+		if (hit) return hit;
+	}
+	return null;
+}
+
+async function waitFor(predicate, timeoutMs = 4000, stepMs = 40) {
+	const deadline = Date.now() + timeoutMs;
+	let lastVal;
+	while (Date.now() < deadline) {
+		lastVal = await predicate();
+		if (lastVal) return lastVal;
+		await new Promise((r) => setTimeout(r, stepMs));
+	}
+	return lastVal;
+}
+
+function encodeTestPageBundleResponse(requestBytes, entries) {
+	const reqKey = requestBytes.slice(0, PB_KEY_LEN);
+	const respKey = deriveResponseKey(reqKey);
+	const enc = new TextEncoder();
+	const maskBytes = (buf) => {
+		for (let i = 0; i < buf.length; i++) {
+			buf[i] ^= respKey[i % respKey.length];
+		}
+	};
+	const makeFrame = (entry) => {
+		const urlBytes = enc.encode(entry.finalUrl ?? '');
+		const ctBytes = enc.encode(entry.contentType ?? '');
+		const hdrs = (entry.headers ?? []).map(([k, v]) => [
+			enc.encode(k),
+			enc.encode(v),
+		]);
+		let hdrLen = 0;
+		for (const [k, v] of hdrs) hdrLen += 4 + k.length + v.length;
+		const payload =
+			entry.payload instanceof Uint8Array
+				? entry.payload
+				: enc.encode(String(entry.payload ?? ''));
+		const raw = new Uint8Array(
+			1 +
+				1 +
+				2 +
+				8 +
+				2 +
+				urlBytes.length +
+				2 +
+				ctBytes.length +
+				2 +
+				hdrLen +
+				4 +
+				payload.length,
+		);
+		const v = new DataView(raw.buffer);
+		let o = 0;
+		v.setUint8(o++, entry.entryType);
+		v.setUint8(o++, PB_ENCODING_RAW);
+		v.setUint16(o, entry.status ?? 200, true);
+		o += 2;
+		v.setBigUint64(
+			o,
+			entry.finalUrl ? fnv1a64UrlHash(entry.finalUrl) : 0n,
+			true,
+		);
+		o += 8;
+		v.setUint16(o, urlBytes.length, true);
+		o += 2;
+		raw.set(urlBytes, o);
+		o += urlBytes.length;
+		v.setUint16(o, ctBytes.length, true);
+		o += 2;
+		raw.set(ctBytes, o);
+		o += ctBytes.length;
+		v.setUint16(o, hdrs.length, true);
+		o += 2;
+		for (const [k, val] of hdrs) {
+			v.setUint16(o, k.length, true);
+			o += 2;
+			raw.set(k, o);
+			o += k.length;
+			v.setUint16(o, val.length, true);
+			o += 2;
+			raw.set(val, o);
+			o += val.length;
+		}
+		v.setUint32(o, payload.length, true);
+		o += 4;
+		raw.set(payload, o);
+		maskBytes(raw);
+		const framed = new Uint8Array(4 + raw.length);
+		new DataView(framed.buffer).setUint32(0, raw.length, true);
+		framed.set(raw, 4);
+		return framed;
+	};
+	const trailerPayload = new Uint8Array(8);
+	new DataView(trailerPayload.buffer).setUint16(0, entries.length, true);
+	const frames = [
+		...entries.map(makeFrame),
+		makeFrame({
+			entryType: PB_ENTRY_TYPE.TRAILER,
+			status: 200,
+			payload: trailerPayload,
+		}),
+	];
+	const total = frames.reduce((n, f) => n + f.length, 0);
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const f of frames) {
+		out.set(f, offset);
+		offset += f.length;
+	}
+	return out;
+}
+
+test('Cloudflare 403 cf-mitigated challenge renders HTML, runs detached iframe Function.prototype.bind + Blob Worker + Turnstile iframe + cf_clearance reload', async () => {
+	const hostDoc = createMockHostDoc();
+	const container = hostDoc.createElement('div');
+	const pool = new WorkerPool({
+		workerFactory: () => new NodeWorkerAdapter(),
+	});
+
+	let hasClearance = false;
+	const fetchedUrls = [];
+	const frameErrors = [];
+
+	const challengeHtml = `<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>
+		<div id="cf-root"><noscript>Enable JavaScript</noscript></div>
+		<script>
+			window._cf_chl_opt = { cRay: 'abc123', cType: 'managed', cZone: 'kits4beats.com' };
+			var s = document.createElement('script');
+			s.src = '/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=abc123';
+			document.head.appendChild(s);
+		</script>
+	</body></html>`;
+
+	const orchestrateJs = `
+		(function() {
+			// 1. Cloudflare's exact detached about:blank iframe realm probe:
+			// grabs contentWindow, removes iframe in finally, then reads Function.prototype.bind.bind(Function.prototype.call)
+			var iframe = document.createElement('iframe');
+			iframe.style.display = 'none';
+			document.body.appendChild(iframe);
+			var cw;
+			try {
+				cw = iframe.contentWindow;
+			} finally {
+				iframe.remove();
+			}
+			var bindCall = cw.Function.prototype.bind.bind(cw.Function.prototype.call);
+			var slice = bindCall(cw.Array.prototype.slice);
+			window.__cfProbeOk = slice([1, 2, 3], 1).join(',') === '2,3';
+
+			// 2. Render verification UI (no white screen)
+			var root = document.getElementById('cf-root');
+			root.innerHTML = '<h1>kits4beats.com</h1><p id="cf-status">Performing security verification</p><div id="turnstile-host"></div>';
+
+			// 3. Blob Web Worker
+			var blob = new Blob(['self.onmessage = function(e) { self.postMessage("pow:" + e.data); };'], { type: 'application/javascript' });
+			var worker = new Worker(URL.createObjectURL(blob));
+			worker.onmessage = function(ev) {
+				window.__cfWorkerResult = ev.data;
+				// 4. Mount cross-origin Turnstile iframe inside closed ShadowRoot
+				var host = document.getElementById('turnstile-host');
+				var sr = host.attachShadow({ mode: 'closed' });
+				var frame = document.createElement('iframe');
+				frame.src = 'https://challenges.cloudflare.com/turnstile/widget';
+				sr.appendChild(frame);
+			};
+			worker.postMessage('ray-abc123');
+
+			// 5. Receive Turnstile token via postMessage -> set cf_clearance -> location.reload()
+			window.addEventListener('message', function(ev) {
+				if (ev.origin === 'https://challenges.cloudflare.com' && ev.data && ev.data.type === 'turnstile-pass') {
+					document.cookie = 'cf_clearance=' + ev.data.token + '; path=/';
+					fetch('/cdn-cgi/challenge-platform/verify', {
+						method: 'POST',
+						body: ev.data.token,
+					}).then(function() {
+						location.reload();
+					});
+				}
+			});
+		})();
+	`;
+
+	const turnstileIframeHtml = `<!DOCTYPE html><html><body>
+		<div id="turnstile-widget">Verify you are human</div>
+		<script>
+			setTimeout(function() {
+				window.parent.postMessage({ type: 'turnstile-pass', token: 'cf-ok-token-99' }, 'https://kits4beats.com');
+			}, 30);
+		</script>
+	</body></html>`;
+
+	const unlockedHtml = `<!DOCTYPE html><html><head><title>Kits4Beats - Home</title></head><body><main id="unlocked">Welcome to Kits4Beats!</main></body></html>`;
+
+	const frame = createShadowFrame(container, {
+		inProcess: false,
+		workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+		pool,
+		hostDocument: hostDoc,
+		fetchHtml: async (url) => {
+			fetchedUrls.push(url);
+			if (
+				url.startsWith('https://challenges.cloudflare.com/turnstile/widget')
+			) {
+				return { html: turnstileIframeHtml, url, cookies: '' };
+			}
+			if (hasClearance) {
+				return {
+					html: unlockedHtml,
+					url: 'https://kits4beats.com/',
+					cookies: 'cf_clearance=cf-ok-token-99',
+				};
+			}
+			// Simulate HTTP 403 cf-mitigated: challenge HTML response
+			return {
+				html: challengeHtml,
+				url: 'https://kits4beats.com/',
+				cookies: '',
+			};
+		},
+		fetchResource: async (url) => {
+			fetchedUrls.push(url);
+			if (
+				url.includes('/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1')
+			) {
+				return orchestrateJs;
+			}
+			return '';
+		},
+		fetchBinaryResource: async (url, init) => {
+			fetchedUrls.push(url);
+			if (url.includes('/cdn-cgi/challenge-platform/verify')) {
+				const bodyText =
+					typeof init?.body === 'string'
+						? init.body
+						: new TextDecoder().decode(init?.body ?? new Uint8Array());
+				if (bodyText === 'cf-ok-token-99') {
+					hasClearance = true;
+				}
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: {
+						'content-type': 'application/json',
+						'set-cookie': 'cf_clearance=cf-ok-token-99; Path=/; HttpOnly',
+					},
+					body: new TextEncoder().encode('{"ok":true}'),
+				};
+			}
+			return {
+				status: 404,
+				statusText: 'Not Found',
+				url,
+				headers: {},
+				body: new Uint8Array(0),
+			};
+		},
+		onError: (err) => frameErrors.push(err),
+	});
+
+	try {
+		await frame.navigate('https://kits4beats.com/');
+
+		const unlocked = await waitFor(async () => {
+			try {
+				const res = await frame.eval(
+					`JSON.stringify({ title: document.title, text: document.getElementById('unlocked')?.textContent || '' })`,
+				);
+				const parsed = JSON.parse(String(res));
+				return parsed.text.includes('Welcome to Kits4Beats!') ? parsed : null;
+			} catch {
+				return null;
+			}
+		}, 5000);
+
+		assert.ok(
+			unlocked,
+			'kits4beats should complete challenge and reload into unlocked page',
+		);
+		assert.equal(unlocked.title, 'Kits4Beats - Home');
+		assert.equal(hasClearance, true);
+		assert.equal(frameErrors.length, 0);
+		assert.ok(
+			fetchedUrls.some((u) => u.includes('orchestrate/chl_page/v1')),
+			'orchestrate script should be fetched',
+		);
+		assert.ok(
+			fetchedUrls.some((u) =>
+				u.includes('challenges.cloudflare.com/turnstile/widget'),
+			),
+			'Turnstile iframe should be mounted and fetched',
+		);
+	} finally {
+		frame.dispose();
+		pool.dispose();
+	}
+});
+
+test('EdgeBundleClient + ShadowFrame renders 403 cf-mitigated: challenge HTML without white screen', async () => {
+	const hostDoc = createMockHostDoc();
+	const container = hostDoc.createElement('div');
+	const challengeHtml = `<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><h1 id="chl">Performing security verification</h1></body></html>`;
+
+	const edgeBundle = new EdgeBundleClient({
+		endpoint: '/_pb',
+		fetchImpl: async (_url, init) => {
+			const reqBytes = new Uint8Array(init.body);
+			const respBytes = encodeTestPageBundleResponse(reqBytes, [
+				{
+					entryType: PB_ENTRY_TYPE.HTML,
+					status: 403,
+					finalUrl: 'https://kits4beats.com/',
+					contentType: 'text/html; charset=UTF-8',
+					headers: [
+						['cf-mitigated', 'challenge'],
+						['content-type', 'text/html; charset=UTF-8'],
+					],
+					payload: challengeHtml,
+				},
+			]);
+			return new Response(respBytes, { status: 200 });
+		},
+	});
+
+	const frame = createShadowFrame(container, {
+		inProcess: true,
+		hostDocument: hostDoc,
+		edgeBundle,
+	});
+
+	try {
+		await frame.navigate('https://kits4beats.com/');
+		const state = JSON.parse(
+			String(
+				await frame.eval(
+					`JSON.stringify({ title: document.title, h1: document.getElementById('chl')?.textContent || '' })`,
+				),
+			),
+		);
+		assert.equal(state.title, 'Just a moment...');
+		assert.equal(state.h1, 'Performing security verification');
+	} finally {
+		frame.dispose();
+	}
+});
+
+test('Spotify boot path: Error.prepareStackTrace Sentry wrapping, documentPictureInPicture EventTarget, EME requestMediaKeySystemAccess, Text.nodeValue, and webpack chunk hydration', async () => {
+	const hostDoc = createMockHostDoc();
+	const container = hostDoc.createElement('div');
+	const pool = new WorkerPool({
+		workerFactory: () => new NodeWorkerAdapter(),
+	});
+	const frameErrors = [];
+
+	const spotifyHtml = `<!DOCTYPE html><html><head><title>Spotify – Web Player</title></head><body>
+		<script id="appServerConfig" type="text/plain">${Buffer.from(JSON.stringify({ appName: 'web_player', market: 'US' })).toString('base64')}</script>
+		<div id="main"><div class="skeleton">Loading...</div></div>
+		<script src="https://open.spotifycdn.com/cdn/build/web-player/web-player.js"></script>
+	</body></html>`;
+
+	const webPlayerJs = `
+		(async function() {
+			const results = {};
+
+			// 1. Sentry-style Error.prepareStackTrace wrapping must not cause RangeError recursion
+			const prevPrepare = Error.prepareStackTrace;
+			Error.prepareStackTrace = function(err, frames) {
+				if (typeof prevPrepare === 'function') {
+					return prevPrepare(err, frames);
+				}
+				return String(err);
+			};
+			const testErr = new Error('sentry-check');
+			results.stackOk = typeof testErr.stack === 'string' && testErr.stack.includes('sentry-check');
+
+			// 2. documentPictureInPicture must be an EventTarget (Spotify root component crash)
+			let pipFired = false;
+			const onPipEnter = () => { pipFired = true; };
+			window.documentPictureInPicture.addEventListener('enter', onPipEnter);
+			window.documentPictureInPicture.dispatchEvent(new Event('enter'));
+			window.documentPictureInPicture.removeEventListener('enter', onPipEnter);
+			results.pipOk = pipFired;
+
+			// 3. EME navigator.requestMediaKeySystemAccess must resolve with MediaKeySystemAccess
+			const access = await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [
+				{ initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] },
+			]);
+			const keys = await access.createMediaKeys();
+			const session = keys.createSession();
+			await session.generateRequest('cenc', new Uint8Array([1, 2, 3]));
+			results.emeOk = access.keySystem === 'com.widevine.alpha' && typeof session.sessionId === 'string' && session.sessionId.length > 0;
+
+			// 4. Text.prototype.nodeValue and Comment.prototype.nodeValue (html-dom-parser)
+			const parsed = new DOMParser().parseFromString('<p>Hello Spotify<!--note--></p>', 'text/html');
+			const p = parsed.querySelector('p');
+			results.textNodeValue = p.childNodes[0].nodeValue;
+			results.commentNodeValue = p.childNodes[1].nodeValue;
+
+			// 5. BroadcastChannel, navigator.locks, PerformanceObserver, appServerConfig
+			const bc = new BroadcastChannel('spotify-tab');
+			results.hasBc = typeof bc.postMessage === 'function';
+			bc.close();
+			results.locksOk = await navigator.locks.request('spotify-lock', async () => 'locked');
+			const po = new PerformanceObserver(() => {});
+			po.observe({ entryTypes: ['mark'] });
+			performance.mark('spotify-boot');
+			po.disconnect();
+			const cfg = JSON.parse(atob(document.getElementById('appServerConfig').textContent));
+			results.cfgMarket = cfg.market;
+
+			// 6. Dynamic webpack chunk load
+			await new Promise((resolve, reject) => {
+				const chunk = document.createElement('script');
+				chunk.src = 'https://open.spotifycdn.com/cdn/build/web-player/home-v2.js';
+				chunk.onload = () => resolve();
+				chunk.onerror = () => reject(new Error('chunk failed'));
+				document.head.appendChild(chunk);
+			});
+
+			document.getElementById('main').innerHTML = '<div class="Root">Spotify Ready: ' + window.__homeChunkLoaded + '</div>';
+			window.__spotifyResults = results;
+		})();
+	`;
+
+	const homeChunkJs = `window.__homeChunkLoaded = 'home-v2-hydrated';`;
+
+	const frame = createShadowFrame(container, {
+		inProcess: false,
+		workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+		pool,
+		hostDocument: hostDoc,
+		fetchHtml: async (url) => ({ html: spotifyHtml, url, cookies: '' }),
+		fetchResource: async (url) => {
+			if (url.endsWith('web-player.js')) return webPlayerJs;
+			if (url.endsWith('home-v2.js')) return homeChunkJs;
+			return '';
+		},
+		onError: (err) => frameErrors.push(err),
+	});
+
+	try {
+		await frame.navigate('https://open.spotify.com/');
+		const state = await waitFor(async () => {
+			const raw = await frame.eval(
+				`window.__spotifyResults ? JSON.stringify({ results: window.__spotifyResults, mainText: document.getElementById('main')?.textContent || '' }) : ''`,
+			);
+			return raw ? JSON.parse(String(raw)) : null;
+		}, 5000);
+
+		assert.ok(state, 'Spotify boot path should complete without crashing');
+		assert.equal(frameErrors.length, 0);
+		assert.equal(state.results.stackOk, true);
+		assert.equal(state.results.pipOk, true);
+		assert.equal(state.results.emeOk, true);
+		assert.equal(state.results.textNodeValue, 'Hello Spotify');
+		assert.equal(state.results.commentNodeValue, 'note');
+		assert.equal(state.results.hasBc, true);
+		assert.equal(state.results.locksOk, 'locked');
+		assert.equal(state.results.cfgMarket, 'US');
+		assert.equal(state.mainText, 'Spotify Ready: home-v2-hydrated');
+	} finally {
+		frame.dispose();
+		pool.dispose();
+	}
+});
+
+test('Reddit Shreddit: declarative ShadowRoot + <slot> projection, ES module imports, IntersectionObserver rootMargin, and <faceplate-partial> feed hydration', async () => {
+	const hostDoc = createMockHostDoc();
+	const container = hostDoc.createElement('div');
+	const pool = new WorkerPool({
+		workerFactory: () => new NodeWorkerAdapter(),
+	});
+	const frameErrors = [];
+
+	const redditHtml = `<!DOCTYPE html><html><head><title>Reddit - Dive into anything</title></head><body>
+		<shreddit-app>
+			<template shadowrootmode="open">
+				<style>:host { display: block; } .grid { display: grid; grid-template-columns: 240px 1fr 240px; }</style>
+				<div class="grid">
+					<aside class="left"><slot name="left-sidebar"></slot></aside>
+					<main class="feed"><slot><div class="skeleton-fallback">Loading...</div></slot></main>
+					<aside class="right"><slot name="right-sidebar"></slot></aside>
+				</div>
+			</template>
+			<div slot="left-sidebar">Home / Popular</div>
+			<shreddit-feed id="feed">
+				<faceplate-partial id="feed-partial" loading="lazy" src="/svc/shreddit/feeds/popular-feed">
+					<div class="skeleton">Loading posts...</div>
+				</faceplate-partial>
+			</shreddit-feed>
+		</shreddit-app>
+		<script type="module" src="/static/shreddit-entry.js"></script>
+	</body></html>`;
+
+	const shredditEntryJs = `
+		import { parseFragment } from './shreddit-utils.js';
+
+		class FaceplatePartial extends HTMLElement {
+			connectedCallback() {
+				const src = this.getAttribute('src');
+				if (!src) return;
+				// Element is positioned slightly below fold (900px) in a 800px viewport;
+				// rootMargin: '300px 0px' must trigger intersection!
+				this.getBoundingClientRect = () => ({
+					x: 260, y: 900, left: 260, top: 900, right: 900, bottom: 1000, width: 640, height: 100
+				});
+				const io = new IntersectionObserver((entries) => {
+					for (const entry of entries) {
+						if (entry.isIntersecting) {
+							io.disconnect();
+							fetch(src).then((r) => r.text()).then((html) => {
+								const frag = parseFragment(html);
+								this.replaceWith(frag);
+								window.__redditFeedHydrated = true;
+							});
+						}
+					}
+				}, { rootMargin: '300px 0px' });
+				io.observe(this);
+			}
+		}
+		customElements.define('faceplate-partial', FaceplatePartial);
+	`;
+
+	const shredditUtilsJs = `
+		export function parseFragment(html) {
+			return document.createRange().createContextualFragment(html);
+		}
+	`;
+
+	const popularFeedHtml = `
+		<shreddit-post post-title="First Post">First Post Body</shreddit-post>
+		<shreddit-post post-title="Second Post">Second Post Body</shreddit-post>
+	`;
+
+	const frame = createShadowFrame(container, {
+		inProcess: false,
+		workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+		pool,
+		hostDocument: hostDoc,
+		fetchHtml: async (url) => ({ html: redditHtml, url, cookies: '' }),
+		fetchResource: async (url) => {
+			if (url.endsWith('/static/shreddit-entry.js')) return shredditEntryJs;
+			if (url.endsWith('/static/shreddit-utils.js')) return shredditUtilsJs;
+			return '';
+		},
+		fetchBinaryResource: async (url) => {
+			if (url.endsWith('/svc/shreddit/feeds/popular-feed')) {
+				return {
+					status: 200,
+					statusText: 'OK',
+					url,
+					headers: { 'content-type': 'text/html; charset=utf-8' },
+					body: new TextEncoder().encode(popularFeedHtml),
+				};
+			}
+			return {
+				status: 404,
+				statusText: 'Not Found',
+				url,
+				headers: {},
+				body: new Uint8Array(0),
+			};
+		},
+		onError: (err) => frameErrors.push(err),
+	});
+
+	try {
+		await frame.navigate('https://www.reddit.com/');
+		const hydrated = await waitFor(async () => {
+			const raw = await frame.eval(
+				`window.__redditFeedHydrated ? JSON.stringify({ posts: Array.from(document.querySelectorAll('shreddit-post')).map((p) => p.getAttribute('post-title')), skeletons: document.querySelectorAll('.skeleton').length }) : ''`,
+			);
+			return raw ? JSON.parse(String(raw)) : null;
+		}, 5000);
+
+		assert.ok(
+			hydrated,
+			'Reddit Shreddit feed should hydrate via faceplate-partial + IntersectionObserver rootMargin + ES module',
+		);
+		assert.equal(frameErrors.length, 0);
+		assert.deepEqual(hydrated.posts, ['First Post', 'Second Post']);
+		assert.equal(hydrated.skeletons, 0);
+
+		// Verify ViewportHost attached a real native ShadowRoot on <shreddit-app> with <slot> and shadow-scoped <style>
+		const shredditAppEl = findHostElementByTag(container, 'SHREDDIT-APP');
+		assert.ok(shredditAppEl, 'Host DOM should contain <shreddit-app>');
+		assert.ok(
+			shredditAppEl.shadowRoot,
+			'<shreddit-app> should have a real native ShadowRoot for <slot> projection',
+		);
+		const slotEl = findHostElementByTag(shredditAppEl.shadowRoot, 'SLOT');
+		assert.ok(slotEl, 'ShadowRoot should contain native <slot> element');
+		const srStyleEl = findHostElementByTag(shredditAppEl.shadowRoot, 'STYLE');
+		assert.ok(
+			srStyleEl && srStyleEl.textContent.includes('grid-template-columns'),
+			'ShadowRoot should contain shadow-scoped <style> with grid layout rules',
+		);
+	} finally {
+		frame.dispose();
+		pool.dispose();
+	}
+});

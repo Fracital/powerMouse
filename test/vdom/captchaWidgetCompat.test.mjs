@@ -1987,4 +1987,260 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			frame.dispose();
 		}
 	});
+
+	test('reCAPTCHA styles__ltr.css: IE6/IE7 * html hacks are neutralized, body { margin: 0 } and spinner @keyframes scope cleanly, and child 304x78 viewport keeps overflow: hidden with zero host-CSS leakage', async () => {
+		const {
+			buildHostResetCSS,
+			remapRootSelector,
+			scopeCSS,
+			ViewportHost,
+			MUTATION_OP,
+		} = await import('../../dist/vdom.mjs');
+
+		// 1. IE6/IE7 star-html hacks in Closure / reCAPTCHA styles__ltr.css MUST
+		// NOT match <div class="stomp-html"> inside <div class="stomp-root">.
+		assert.equal(
+			remapRootSelector('* html .goog-inline-block'),
+			'* :not(*) .goog-inline-block',
+		);
+		assert.equal(
+			remapRootSelector(':first-child+html .goog-inline-block'),
+			':first-child+:not(*) .goog-inline-block',
+		);
+		assert.equal(
+			remapRootSelector('*:first-child+html .foo, body'),
+			'*:first-child+:not(*) .foo, .stomp-body',
+		);
+		assert.equal(remapRootSelector('* :root .bar'), '* :not(*) .bar');
+		assert.equal(remapRootSelector('html, body'), '.stomp-html, .stomp-body');
+
+		// 2. Real reCAPTCHA anchor + spinner CSS rules scope cleanly, including
+		// cubic-bezier(...) commas inside animation shorthand.
+		const recaptchaCss = `
+			.goog-inline-block{position:relative;display:-moz-inline-box;display:inline-block}
+			* html .goog-inline-block{display:inline}
+			:first-child+html .goog-inline-block{display:inline}
+			body{margin:0}
+			.rc-anchor-normal{height:74px;width:300px}
+			.recaptcha-checkbox-spinner{position:absolute;top:-4px;left:-4px;width:36px;height:36px;animation:spinner-spin 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite}
+			@keyframes spinner-spin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}
+		`;
+		const scoped = scopeCSS(recaptchaCss, {
+			instanceId: 'rc-anchor-1',
+			namespaceCustomProps: true,
+			scopeViewportUnits: true,
+		});
+		assert.ok(scoped.css.includes('.stomp-body { margin: 0; }'));
+		assert.ok(
+			scoped.css.includes('* :not(*) .goog-inline-block { display: inline; }'),
+		);
+		assert.ok(
+			!scoped.css.includes('* .stomp-html .goog-inline-block'),
+			'must never emit * .stomp-html which breaks .goog-inline-block layout',
+		);
+		assert.ok(
+			scoped.css.includes(
+				'animation: stomp-rc-anchor-1-spinner-spin 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;',
+			),
+		);
+		assert.ok(scoped.css.includes('@keyframes stomp-rc-anchor-1-spinner-spin'));
+
+		// 3. Host reset CSS isolates :host and [data-stomp-child-viewport] from
+		// parent typography/color/alignment leakage.
+		const resetCss = buildHostResetCSS();
+		assert.ok(resetCss.includes(':host { all: initial;'));
+		assert.ok(resetCss.includes('[data-stomp-child-viewport] {'));
+		assert.ok(resetCss.includes('font: initial;'));
+		assert.ok(resetCss.includes('line-height: initial;'));
+
+		// 4. Child 304x78 scrolling="no" ViewportHost preserves width/height/box-sizing
+		// and keeps rootEl overflow: hidden even after html/body mutations flush.
+		const makeStyle = () => {
+			const map = new Map();
+			return {
+				get cssText() {
+					return Array.from(map.entries())
+						.map(([k, v]) => `${k}: ${v}`)
+						.join('; ');
+				},
+				set cssText(val) {
+					map.clear();
+					for (const part of String(val || '').split(';')) {
+						const idx = part.indexOf(':');
+						if (idx === -1) continue;
+						const k = part.slice(0, idx).trim().toLowerCase();
+						const v = part.slice(idx + 1).trim();
+						if (k) map.set(k, v);
+					}
+				},
+				setProperty(k, v) {
+					map.set(String(k).toLowerCase(), String(v));
+				},
+				removeProperty(k) {
+					map.delete(String(k).toLowerCase());
+				},
+				getPropertyValue(k) {
+					return map.get(String(k).toLowerCase()) ?? '';
+				},
+			};
+		};
+		const makeNode = (nodeType, tagName = '') => {
+			const attrs = new Map();
+			const style = makeStyle();
+			let text = '';
+			const node = {
+				nodeType,
+				tagName: tagName ? tagName.toUpperCase() : '',
+				localName: tagName ? tagName.toLowerCase() : '',
+				parentNode: null,
+				childNodes: [],
+				style,
+				shadowRoot: null,
+				ownerDocument: null,
+				get firstChild() {
+					return this.childNodes[0] ?? null;
+				},
+				get className() {
+					return attrs.get('class') ?? '';
+				},
+				set className(v) {
+					attrs.set('class', String(v));
+				},
+				get attributes() {
+					return Array.from(attrs.entries()).map(([name, value]) => ({
+						name,
+						value,
+					}));
+				},
+				get textContent() {
+					return nodeType === 3
+						? text
+						: this.childNodes.map((c) => c.textContent).join('');
+				},
+				set textContent(v) {
+					text = String(v ?? '');
+				},
+				setAttribute(k, v) {
+					const lk = String(k).toLowerCase();
+					attrs.set(lk, String(v));
+					if (lk === 'style') style.cssText = String(v);
+				},
+				getAttribute(k) {
+					const lk = String(k).toLowerCase();
+					return attrs.has(lk) ? attrs.get(lk) : null;
+				},
+				removeAttribute(k) {
+					attrs.delete(String(k).toLowerCase());
+				},
+				appendChild(c) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = this;
+					this.childNodes.push(c);
+					return c;
+				},
+				insertBefore(c, ref) {
+					if (!ref) return this.appendChild(c);
+					if (c.parentNode) c.parentNode.removeChild(c);
+					const idx = this.childNodes.indexOf(ref);
+					c.parentNode = this;
+					if (idx === -1) this.childNodes.push(c);
+					else this.childNodes.splice(idx, 0, c);
+					return c;
+				},
+				removeChild(c) {
+					const idx = this.childNodes.indexOf(c);
+					if (idx !== -1) {
+						this.childNodes.splice(idx, 1);
+						c.parentNode = null;
+					}
+					return c;
+				},
+				addEventListener() {},
+				removeEventListener() {},
+				attachShadow({ mode }) {
+					const sr = makeNode(11);
+					sr.mode = mode;
+					sr.host = this;
+					sr.adoptedStyleSheets = [];
+					this.shadowRoot = sr;
+					return sr;
+				},
+			};
+			return node;
+		};
+		const mockDoc = {
+			head: makeNode(1, 'head'),
+			createElement(tag) {
+				const el = makeNode(1, tag);
+				el.ownerDocument = mockDoc;
+				return el;
+			},
+			createTextNode(t) {
+				const n = makeNode(3);
+				n.textContent = t;
+				n.ownerDocument = mockDoc;
+				return n;
+			},
+			createDocumentFragment() {
+				const f = makeNode(11);
+				f.ownerDocument = mockDoc;
+				return f;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+		const parentHostEl = mockDoc.createElement('div');
+		const parentVp = new ViewportHost(parentHostEl, {
+			instanceId: 'rc-parent',
+			hostDocument: mockDoc,
+		});
+		try {
+			parentVp.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'body' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'iframe' },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 3, name: 'width', value: '304' },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 3, name: 'height', value: '78' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 3,
+					name: 'frameborder',
+					value: '0',
+				},
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 3, name: 'scrolling', value: 'no' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+				{ op: MUTATION_OP.APPEND, parentId: 2, childId: 3 },
+			]);
+			parentVp.flush();
+			const childVp = parentVp.mountChildViewport(3, {
+				instanceId: 'rc-child',
+			});
+			assert.ok(childVp);
+			const container = parentVp.getNode(3);
+			assert.equal(container.style.getPropertyValue('width'), '304px');
+			assert.equal(container.style.getPropertyValue('height'), '78px');
+			assert.equal(container.style.getPropertyValue('border'), '0');
+			assert.equal(container.style.getPropertyValue('overflow'), 'hidden');
+			assert.equal(
+				container.style.getPropertyValue('box-sizing'),
+				'border-box',
+			);
+
+			// Mount html + body inside child viewport and flush; rootEl MUST stay overflow: hidden!
+			childVp.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'body' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+			]);
+			childVp.flush();
+			const childRootEl = childVp.getNode(0);
+			assert.equal(childRootEl.style.getPropertyValue('overflow'), 'hidden');
+			assert.equal(childRootEl.style.getPropertyValue('overflow-x'), '');
+			assert.equal(childRootEl.style.getPropertyValue('overflow-y'), '');
+		} finally {
+			parentVp.dispose();
+		}
+	});
 });

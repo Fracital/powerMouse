@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::discover::{discover_css_subresources, discover_html_subresources, DiscoveredResource};
+use crate::discover::{
+    discover_css_subresources, discover_html_subresources_with_viewport, parse_viewport_hints,
+    DiscoveredResource,
+};
 use crate::fetch::{FetchRequest, FetchResponse, Fetcher};
 use crate::wire::{
     decode_request, encode_response_frame, encode_trailer_payload, fnv1a_64_url, response_key,
@@ -431,12 +434,22 @@ where
 
     let mut to_fetch: Vec<DiscoveredResource> = Vec::new();
     if is_html && (200..400).contains(&doc_resp.status) && req.flags != 0 {
-        let discovered = discover_html_subresources(
+        let viewport = parse_viewport_hints(&req.headers);
+        let mut discovered = discover_html_subresources_with_viewport(
             &doc_resp.body,
             &doc_final_url,
             req.flags,
             config.max_subresources,
+            viewport,
         );
+        // Prioritize critical render-blocking resources (CSS -> FONT -> JS -> ICON/image)
+        // for concurrent worker scheduling while preserving document order within each tier.
+        discovered.sort_by_key(|r| match r.entry_type {
+            ENTRY_CSS => 0u8,
+            ENTRY_FONT => 1u8,
+            ENTRY_JS => 2u8,
+            _ => 3u8,
+        });
         for res in discovered {
             if !seen_urls.insert(res.url.clone()) {
                 continue;

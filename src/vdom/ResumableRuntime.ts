@@ -1,0 +1,945 @@
+/**
+ * Server-Side JS Execution + DOM Snapshot & Resumable Client Handoff
+ * (`src/vdom/ResumableRuntime.ts`).
+ *
+ * Runs initial page HTML + JS inside a bounded, in-process `VdomWorkerRuntime`
+ * on the server (with exact requester viewport/DPR, AST scope-lifting, and V8
+ * CPU/time budget enforcement), suspends the full cyclic JS heap + closures +
+ * DOM node refs + event listeners + pending timers right after
+ * `DOMContentLoaded`, and packs `ENTRY_DOM_SNAPSHOT` (9) + `ENTRY_STATE_HYDRATE`
+ * (10) frames for 1-RTT Page Bundle v1 delivery.
+ */
+
+import {
+	encodeDomSnapshotPayload,
+	encodeStateHydratePayload,
+	fnv1a64UrlHash,
+	PB_ENCODING_RAW,
+	PB_ENTRY_TYPE,
+	type DomSnapshotPayload,
+	type PageBundleEntry,
+	type SerializedPendingTimer,
+	type StateHydratePayload,
+} from '../edgeBundleWire';
+import {
+	stampSsrNodeIds,
+	suspendHeap,
+	type ResumeHeapResult,
+	type SerializedHeapSnapshot,
+	type TrackedTimerRecord,
+} from './HeapSuspend';
+import {
+	computeSsrScriptKey,
+	VdomWorkerRuntime,
+	type VdomResourceLoader,
+} from './vdomWorker';
+import { serializeChildren, serializeNode } from './VirtualDOM';
+import {
+	decodeWireFrame,
+	encodeWireFrame,
+	isWireFrame,
+	WIRE_OP,
+} from './WireProtocol';
+
+export const DEFAULT_SSR_BUDGET_MS = 250;
+export const DEFAULT_SSR_MAX_HTML_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_SUBRESOURCE_MAX_WORKERS = 16;
+
+export interface SsrViewportConfig {
+	width: number;
+	height: number;
+	dpr: number;
+}
+
+export const DEFAULT_SSR_VIEWPORT: SsrViewportConfig = {
+	width: 1280,
+	height: 720,
+	dpr: 1,
+};
+
+export interface ServerSubresourceRecord {
+	body: string | Uint8Array;
+	contentType?: string;
+	status?: number;
+	headers?: Array<[string, string]>;
+}
+
+export interface ServerRenderOptions {
+	url: string;
+	html: string;
+	subresources?:
+		| Map<string, ServerSubresourceRecord>
+		| Record<string, string | ServerSubresourceRecord>;
+	initialCookies?: string;
+	/** Strict CPU/wall-clock execution budget in ms (default 250ms). */
+	ssrBudgetMs?: number;
+	/** Maximum serialized snapshot HTML size in bytes (default 4 MiB). */
+	maxHtmlBytes?: number;
+	/** Requester viewport dimensions + DPR propagated to window/screen/matchMedia/IntersectionObserver. */
+	viewport?: Partial<SsrViewportConfig>;
+	/** Enable AST scope-lifting + 2-pass cyclic heap suspension (default true). */
+	enableHeapSuspend?: boolean;
+	/** Optional fallback loader for subresources not pre-bundled in `subresources`. */
+	fetchResource?: VdomResourceLoader;
+}
+
+export interface ServerRenderResult {
+	snapshot: DomSnapshotPayload;
+	state: StateHydratePayload;
+	snapshotEntry: PageBundleEntry;
+	stateEntry: PageBundleEntry;
+	fellBackToRaw: boolean;
+	error?: string;
+}
+
+export interface FastSubresourceTask {
+	url: string;
+	entryType: number;
+	priority?: number;
+}
+
+export interface FastSubresourceFetchResult<T> {
+	completed: Array<{ task: FastSubresourceTask; value: T; elapsedMs: number }>;
+	deferredLazy: Array<{
+		task: FastSubresourceTask;
+		reason: 'timeout' | 'error';
+	}>;
+	elapsedMs: number;
+}
+
+const textDecoder = new TextDecoder();
+
+/**
+ * Format requester viewport & DPR into encrypted Page Bundle request headers.
+ */
+export function buildViewportRequestHeaders(
+	viewport: Partial<SsrViewportConfig>,
+): Array<[string, string]> {
+	const width = Math.max(
+		100,
+		Math.min(16384, Math.round(viewport.width ?? DEFAULT_SSR_VIEWPORT.width)),
+	);
+	const height = Math.max(
+		100,
+		Math.min(16384, Math.round(viewport.height ?? DEFAULT_SSR_VIEWPORT.height)),
+	);
+	const dpr = Math.max(
+		0.5,
+		Math.min(8, Number(viewport.dpr ?? DEFAULT_SSR_VIEWPORT.dpr) || 1),
+	);
+	const dprText = Number.isInteger(dpr) ? String(dpr) : dpr.toFixed(2);
+	return [
+		['x-stomp-viewport', `${width}x${height};dpr=${dprText}`],
+		['Sec-CH-Viewport-Width', String(width)],
+		['Sec-CH-DPR', dprText],
+	];
+}
+
+/**
+ * Parse requester viewport dimensions & DPR from Page Bundle request headers.
+ */
+export function parseViewportRequestHeaders(
+	headers: ReadonlyArray<readonly [string, string]>,
+): SsrViewportConfig {
+	const out: SsrViewportConfig = { ...DEFAULT_SSR_VIEWPORT };
+	for (const [rawKey, rawVal] of headers) {
+		const key = rawKey.toLowerCase();
+		const val = rawVal.trim();
+		if (key === 'x-stomp-viewport') {
+			for (const part of val.split(';')) {
+				const p = part.trim();
+				const dprMatch = /^dpr=([0-9.]+)$/i.exec(p);
+				if (dprMatch) {
+					const d = Number(dprMatch[1]);
+					if (Number.isFinite(d) && d > 0 && d <= 8) out.dpr = d;
+					continue;
+				}
+				const dimMatch = /^(\d+)x(\d+)$/i.exec(p);
+				if (dimMatch) {
+					const w = Number(dimMatch[1]);
+					const h = Number(dimMatch[2]);
+					if (w >= 100 && w <= 16384 && h >= 100 && h <= 16384) {
+						out.width = w;
+						out.height = h;
+					}
+				}
+			}
+		} else if (key === 'sec-ch-viewport-width') {
+			const w = Number(val);
+			if (Number.isFinite(w) && w >= 100 && w <= 16384) {
+				out.width = Math.round(w);
+			}
+		} else if (key === 'sec-ch-dpr' || key === 'dpr') {
+			const d = Number(val);
+			if (Number.isFinite(d) && d > 0 && d <= 8) {
+				out.dpr = d;
+			}
+		}
+	}
+	return out;
+}
+
+/**
+ * Select the best URL from an HTML `srcset` attribute for a given viewport + DPR.
+ */
+export function selectSrcsetCandidate(
+	srcset: string,
+	viewport: SsrViewportConfig,
+): string | null {
+	const widthCandidates: Array<[number, string]> = [];
+	const densityCandidates: Array<[number, string]> = [];
+
+	for (const rawItem of srcset.split(',')) {
+		const item = rawItem.trim();
+		if (!item) continue;
+		const parts = item.split(/\s+/);
+		const url = parts[0];
+		if (!url) continue;
+		const desc = (parts[1] ?? '').toLowerCase();
+		if (desc.endsWith('w')) {
+			const w = Number(desc.slice(0, -1));
+			if (Number.isFinite(w) && w > 0) {
+				widthCandidates.push([w, url]);
+				continue;
+			}
+		} else if (desc.endsWith('x')) {
+			const x = Number(desc.slice(0, -1));
+			if (Number.isFinite(x) && x > 0) {
+				densityCandidates.push([x, url]);
+				continue;
+			}
+		}
+		densityCandidates.push([1, url]);
+	}
+
+	if (widthCandidates.length > 0) {
+		widthCandidates.sort((a, b) => a[0] - b[0]);
+		const targetW = viewport.width * Math.max(1, viewport.dpr);
+		const match = widthCandidates.find(([w]) => w >= targetW);
+		return (match ?? widthCandidates[widthCandidates.length - 1])[1];
+	}
+	if (densityCandidates.length > 0) {
+		densityCandidates.sort((a, b) => a[0] - b[0]);
+		const targetX = Math.max(1, viewport.dpr);
+		const match = densityCandidates.find(([x]) => x >= targetX);
+		return (match ?? densityCandidates[densityCandidates.length - 1])[1];
+	}
+	return null;
+}
+
+/**
+ * Safely JSON-clone arbitrary JS values with circular-reference protection,
+ * stripping functions, symbols, and non-serializable DOM/host objects.
+ */
+export function safeJsonClone(
+	value: unknown,
+	maxDepth = 8,
+	seen = new WeakSet<object>(),
+): unknown {
+	if (value === null || value === undefined) return value;
+	const t = typeof value;
+	if (t === 'boolean' || t === 'string') return value;
+	if (t === 'number') return Number.isFinite(value) ? value : null;
+	if (t === 'function' || t === 'symbol' || t === 'bigint') return undefined;
+	if (maxDepth <= 0) return undefined;
+
+	const obj = value as object;
+	if (seen.has(obj)) return undefined;
+
+	// Skip VirtualDOM nodes / EventTargets / Window-like objects.
+	const rec = obj as Record<string, unknown>;
+	if (
+		typeof rec.nodeType === 'number' &&
+		typeof rec.nodeId === 'number' &&
+		'ownerDocument' in rec
+	) {
+		return undefined;
+	}
+	if (rec.window === obj || rec.self === obj) {
+		return undefined;
+	}
+
+	seen.add(obj);
+	try {
+		if (Array.isArray(obj)) {
+			const out: unknown[] = [];
+			const limit = Math.min(obj.length, 512);
+			for (let i = 0; i < limit; i++) {
+				const cloned = safeJsonClone(obj[i], maxDepth - 1, seen);
+				out.push(cloned === undefined ? null : cloned);
+			}
+			return out;
+		}
+		if (obj instanceof Date) {
+			return obj.toISOString();
+		}
+		const tag = Object.prototype.toString.call(obj);
+		if (tag !== '[object Object]') {
+			return undefined;
+		}
+		const out: Record<string, unknown> = {};
+		const keys = Object.keys(rec);
+		const limit = Math.min(keys.length, 256);
+		for (let i = 0; i < limit; i++) {
+			const k = keys[i];
+			let propVal: unknown;
+			try {
+				propVal = rec[k];
+			} catch {
+				continue;
+			}
+			const cloned = safeJsonClone(propVal, maxDepth - 1, seen);
+			if (cloned !== undefined) {
+				out[k] = cloned;
+			}
+		}
+		return out;
+	} finally {
+		seen.delete(obj);
+	}
+}
+
+function readStorageEntries(
+	globalObj: Record<string, unknown>,
+	key: 'localStorage' | 'sessionStorage',
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	try {
+		const storage = globalObj[key] as
+			| {
+					length?: number;
+					key?: (i: number) => string | null;
+					getItem?: (k: string) => string | null;
+			  }
+			| undefined;
+		if (
+			!storage ||
+			typeof storage.length !== 'number' ||
+			typeof storage.key !== 'function' ||
+			typeof storage.getItem !== 'function'
+		) {
+			return out;
+		}
+		const len = Math.min(storage.length, 512);
+		for (let i = 0; i < len; i++) {
+			const k = storage.key(i);
+			if (k === null) continue;
+			const v = storage.getItem(k);
+			if (v !== null) out[k] = v;
+		}
+	} catch {
+		// Ignore storage access errors.
+	}
+	return out;
+}
+
+function normalizeSubresources(
+	input?: ServerRenderOptions['subresources'],
+): Map<string, string> {
+	const map = new Map<string, string>();
+	if (!input) return map;
+	const entries =
+		input instanceof Map ? Array.from(input.entries()) : Object.entries(input);
+	for (const [url, rec] of entries) {
+		if (typeof rec === 'string') {
+			map.set(url, rec);
+		} else if (rec && typeof rec === 'object') {
+			const text =
+				typeof rec.body === 'string' ? rec.body : textDecoder.decode(rec.body);
+			map.set(url, text);
+		}
+	}
+	return map;
+}
+
+const INTERNAL_SSR_GLOBAL_KEYS = new Set([
+	'__stomp_fn_table__',
+	'__stomp_fn_sources__',
+	'__stomp_make_closure__',
+	'__stomp_register_fn__',
+	'__stomp_closure__',
+	'__stomp_scope__',
+	'__stomp_env__',
+	'__stomp_exports__',
+]);
+
+/**
+ * Execute initial page HTML + JS server-side inside a bounded `VdomWorkerRuntime`,
+ * suspend the cyclic JS heap + closures + DOM refs + event listeners + pending
+ * timers right after `DOMContentLoaded`, and encode `ENTRY_DOM_SNAPSHOT` (9) +
+ * `ENTRY_STATE_HYDRATE` (10) wire entries.
+ */
+export async function renderPageServerSide(
+	options: ServerRenderOptions,
+): Promise<ServerRenderResult> {
+	const startedAt = Date.now();
+	const ssrBudgetMs = Math.max(
+		10,
+		options.ssrBudgetMs ?? DEFAULT_SSR_BUDGET_MS,
+	);
+	const maxHtmlBytes = options.maxHtmlBytes ?? DEFAULT_SSR_MAX_HTML_BYTES;
+	const enableHeapSuspend = options.enableHeapSuspend !== false;
+	const viewport: SsrViewportConfig = {
+		width: options.viewport?.width ?? DEFAULT_SSR_VIEWPORT.width,
+		height: options.viewport?.height ?? DEFAULT_SSR_VIEWPORT.height,
+		dpr: options.viewport?.dpr ?? DEFAULT_SSR_VIEWPORT.dpr,
+	};
+
+	const subresourceMap = normalizeSubresources(options.subresources);
+	const cookieWrites: string[] = [];
+	const trackedTimers = new Map<unknown, TrackedTimerRecord>();
+	const realTimerIds = new Set<ReturnType<typeof setTimeout>>();
+	const realIntervalIds = new Set<ReturnType<typeof setInterval>>();
+
+	let loadCompleted = false;
+	let budgetExceeded = false;
+	let resolveLoadDone!: () => void;
+	const loadDonePromise = new Promise<void>((resolve) => {
+		resolveLoadDone = resolve;
+	});
+
+	const makeFallbackResult = (
+		abortedByBudget: boolean,
+		error?: string,
+	): ServerRenderResult => {
+		const elapsed = Math.max(0, Date.now() - startedAt);
+		const snapshot: DomSnapshotPayload = {
+			version: 1,
+			html: options.html,
+			title: '',
+			finalUrl: options.url,
+			executedScripts: [],
+			inlineStyles: [],
+			ssrNodeCount: 0,
+		};
+		const state: StateHydratePayload = {
+			version: 1,
+			executedScripts: [],
+			globals: {},
+			storage: { localStorage: {}, sessionStorage: {} },
+			cookies: [],
+			pendingTimers: [],
+			stats: {
+				ssrMs: elapsed,
+				scriptsExecuted: 0,
+				domMutations: 0,
+				...(abortedByBudget ? { abortedByBudget: true } : {}),
+			},
+		};
+		const urlHash = fnv1a64UrlHash(options.url);
+		return {
+			snapshot,
+			state,
+			snapshotEntry: {
+				entryType: PB_ENTRY_TYPE.DOM_SNAPSHOT,
+				encoding: PB_ENCODING_RAW,
+				status: 200,
+				urlHash,
+				finalUrl: options.url,
+				contentType: 'application/json',
+				headers: [['x-stomp-ssr', '0']],
+				payload: encodeDomSnapshotPayload(snapshot),
+			},
+			stateEntry: {
+				entryType: PB_ENTRY_TYPE.STATE_HYDRATE,
+				encoding: PB_ENCODING_RAW,
+				status: 200,
+				urlHash,
+				finalUrl: options.url,
+				contentType: 'application/json',
+				headers: [],
+				payload: encodeStateHydratePayload(state),
+			},
+			fellBackToRaw: true,
+			error,
+		};
+	};
+
+	const runtime = new VdomWorkerRuntime(
+		(msg: unknown) => {
+			let payload: Record<string, unknown> | null = null;
+			if (isWireFrame(msg)) {
+				try {
+					const frame = decodeWireFrame(msg);
+					if (
+						frame.opcode === WIRE_OP.CUSTOM &&
+						frame.payload &&
+						typeof frame.payload === 'object'
+					) {
+						payload = frame.payload as Record<string, unknown>;
+					}
+				} catch {
+					return;
+				}
+			} else if (msg && typeof msg === 'object') {
+				payload = msg as Record<string, unknown>;
+			}
+			if (!payload) return;
+			const kind = payload.kind ?? payload.type;
+			if (kind === 'COOKIE_CHANGE') {
+				const raw =
+					typeof payload.rawCookie === 'string' && payload.rawCookie
+						? payload.rawCookie
+						: typeof payload.cookie === 'string'
+							? payload.cookie
+							: '';
+				if (raw) cookieWrites.push(raw);
+			} else if (kind === 'LOAD_STATE' && payload.loading === false) {
+				if (!loadCompleted) {
+					loadCompleted = true;
+					resolveLoadDone();
+				}
+			}
+		},
+		{
+			useWireProtocol: false,
+			evalTimeoutMs: ssrBudgetMs,
+			ssrSuspendMode: enableHeapSuspend,
+			ssrDeadlineMs: startedAt + ssrBudgetMs,
+			onSsrBudgetExceeded: () => {
+				budgetExceeded = true;
+				resolveLoadDone();
+			},
+			fetchResource: async (resUrl, init) => {
+				const direct = subresourceMap.get(resUrl);
+				if (direct !== undefined) return direct;
+				try {
+					const norm = new URL(resUrl, options.url).href;
+					const resolved = subresourceMap.get(norm);
+					if (resolved !== undefined) return resolved;
+				} catch {
+					// Ignore invalid URL.
+				}
+				if (options.fetchResource) {
+					return options.fetchResource(resUrl, init);
+				}
+				throw new Error(`SSR subresource not bundled: ${resUrl}`);
+			},
+		},
+	);
+
+	let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+	try {
+		// 1. Initialize virtual realm with exact requester screen/viewport + DPR.
+		runtime.handleMessage({
+			type: 'INIT',
+			tabId: `ssr-${startedAt}`,
+			url: options.url,
+			initialCookies: options.initialCookies ?? '',
+			devicePixelRatio: viewport.dpr,
+			screen: {
+				width: viewport.width,
+				height: viewport.height,
+				availWidth: viewport.width,
+				availHeight: viewport.height,
+				colorDepth: 24,
+				pixelDepth: 24,
+			},
+		});
+
+		// Sync viewport dimensions immediately so innerWidth/innerHeight/matchMedia/IntersectionObserver match.
+		runtime.handleMessage(
+			encodeWireFrame(WIRE_OP.CUSTOM, {
+				kind: 'VIEWPORT_RESIZE',
+				type: 'VIEWPORT_RESIZE',
+				width: viewport.width,
+				height: viewport.height,
+				dpr: viewport.dpr,
+				initial: true,
+			}),
+		);
+
+		const initRealm = runtime.realmInstance;
+		const baselineGlobalKeys = new Set<string>(
+			initRealm ? Object.keys(initRealm.globalThis) : [],
+		);
+
+		// 2. Wrap setTimeout/setInterval on the newly created realm inside LOAD_HTML
+		//    by hooking them right after handleLoadHtml creates the document realm.
+		//    Note: `handleMessage({ type: 'INIT', html })` uses the INIT realm directly
+		//    so we can wrap timers BEFORE scripts execute!
+		if (initRealm) {
+			const g = initRealm.globalThis as Record<string, unknown>;
+			let nextTimerSeq = 1;
+			g.setTimeout = (
+				cb: unknown,
+				delay?: number,
+				...args: unknown[]
+			): number => {
+				const id = nextTimerSeq++;
+				const delayMs = Math.max(0, Number(delay) || 0);
+				const record: TrackedTimerRecord = {
+					id,
+					kind: 'timeout',
+					delayMs,
+					scheduledAt: Date.now(),
+					callback: cb,
+					args,
+				};
+				trackedTimers.set(id, record);
+				// Only fire immediate micro-delay timers (0ms) during SSR if still within budget;
+				// longer timers are suspended and resumed on the client with remainingMs!
+				if (delayMs === 0 && Date.now() < startedAt + ssrBudgetMs) {
+					const handle = setTimeout(() => {
+						realTimerIds.delete(handle);
+						if (
+							!trackedTimers.has(id) ||
+							budgetExceeded ||
+							runtime.isDisposed
+						) {
+							return;
+						}
+						trackedTimers.delete(id);
+						if (typeof cb === 'function') {
+							try {
+								(cb as (...a: unknown[]) => void)(...args);
+							} catch {
+								// Ignore guest timer error during SSR.
+							}
+						}
+					}, 0);
+					realTimerIds.add(handle);
+				}
+				return id;
+			};
+			g.clearTimeout = (id: unknown): void => {
+				trackedTimers.delete(id);
+			};
+			g.setInterval = (
+				cb: unknown,
+				delay?: number,
+				...args: unknown[]
+			): number => {
+				const id = nextTimerSeq++;
+				const delayMs = Math.max(10, Number(delay) || 10);
+				trackedTimers.set(id, {
+					id,
+					kind: 'interval',
+					delayMs,
+					scheduledAt: Date.now(),
+					callback: cb,
+					args,
+				});
+				return id;
+			};
+			g.clearInterval = (id: unknown): void => {
+				trackedTimers.delete(id);
+			};
+		}
+
+		// Trigger HTML parse + script execution inside the already-configured INIT realm.
+		const runtimeInternal = runtime as unknown as {
+			loadHtmlInternal: (html: string) => void;
+		};
+		runtimeInternal.loadHtmlInternal(options.html);
+
+		// Wait for DOMContentLoaded + load (or strict ssrBudgetMs timeout).
+		const budgetPromise = new Promise<void>((resolve) => {
+			budgetTimer = setTimeout(() => {
+				budgetExceeded = true;
+				resolve();
+			}, ssrBudgetMs);
+		});
+		await Promise.race([loadDonePromise, budgetPromise]);
+		if (budgetTimer !== null) {
+			clearTimeout(budgetTimer);
+			budgetTimer = null;
+		}
+
+		// Allow one microtask turn for Promise.then() callbacks resolved during DOMContentLoaded.
+		if (!budgetExceeded && !runtime.getSsrBudgetExceeded()) {
+			await Promise.resolve();
+			await Promise.resolve();
+		}
+
+		if (budgetExceeded || runtime.getSsrBudgetExceeded()) {
+			return makeFallbackResult(true, 'SSR execution exceeded ssrBudgetMs');
+		}
+
+		const doc = runtime.document;
+		const realm = runtime.realmInstance;
+		if (!doc || !realm) {
+			return makeFallbackResult(false, 'SSR runtime document unavailable');
+		}
+
+		// 3. Stamp data-stomp-ssr="1" and data-stomp-ssr-node="<nodeId>" on every element.
+		if (doc.documentElement) {
+			doc.documentElement.setAttribute('data-stomp-ssr', '1');
+		}
+		const ssrNodeCount = stampSsrNodeIds(doc);
+
+		// Collect inline <style> blocks.
+		const inlineStyles: string[] = [];
+		const styleEls = doc.getElementsByTagName('style');
+		for (let i = 0; i < styleEls.length; i++) {
+			const text = styleEls[i].textContent.trim();
+			if (text) inlineStyles.push(text);
+		}
+
+		// Serialize rendered DOM tree to clean HTML.
+		const renderedHtml = doc.documentElement
+			? `<!doctype html>${serializeNode(doc.documentElement)}`
+			: serializeChildren(doc);
+
+		if (renderedHtml.length > maxHtmlBytes) {
+			return makeFallbackResult(
+				true,
+				`SSR snapshot HTML ${renderedHtml.length} exceeds maxHtmlBytes ${maxHtmlBytes}`,
+			);
+		}
+
+		const globalObj = realm.globalThis as Record<string, unknown>;
+		const now = Date.now();
+		const executedScripts = runtime.getExecutedScriptKeys();
+
+		// 4. Suspend full cyclic heap graph + AST-lifted closures + DOM refs + listeners + timers.
+		let heapSnapshot: SerializedHeapSnapshot | undefined;
+		if (enableHeapSuspend) {
+			heapSnapshot = suspendHeap({
+				globalObject: globalObj,
+				document: doc,
+				baselineGlobalKeys,
+				pendingTimers: Array.from(trackedTimers.values()),
+				now,
+			});
+		}
+
+		// 5. Also capture plain JSON-safe globals diff (for SW mode / non-heap consumers).
+		const globals: Record<string, unknown> = {};
+		for (const key of Object.keys(globalObj)) {
+			if (baselineGlobalKeys.has(key) || INTERNAL_SSR_GLOBAL_KEYS.has(key)) {
+				continue;
+			}
+			let val: unknown;
+			try {
+				val = globalObj[key];
+			} catch {
+				continue;
+			}
+			const cloned = safeJsonClone(val);
+			if (cloned !== undefined) {
+				globals[key] = cloned;
+			}
+		}
+
+		// 6. Capture localStorage, sessionStorage, cookies, and pending timer metadata.
+		const localStorageDiff = readStorageEntries(globalObj, 'localStorage');
+		const sessionStorageDiff = readStorageEntries(globalObj, 'sessionStorage');
+
+		const pendingTimersMeta: SerializedPendingTimer[] = [];
+		for (const t of trackedTimers.values()) {
+			const elapsed = Math.max(0, now - t.scheduledAt);
+			const remainingMs = Math.max(0, Math.round(t.delayMs - elapsed));
+			pendingTimersMeta.push({
+				kind: t.kind,
+				delayMs: t.delayMs,
+				remainingMs,
+			});
+		}
+
+		const elapsedMs = Math.max(0, Date.now() - startedAt);
+		const snapshot: DomSnapshotPayload = {
+			version: 1,
+			html: renderedHtml,
+			title: doc.title || '',
+			finalUrl: options.url,
+			executedScripts,
+			inlineStyles,
+			ssrNodeCount,
+		};
+		const state: StateHydratePayload = {
+			version: 1,
+			executedScripts,
+			globals,
+			storage: {
+				localStorage: localStorageDiff,
+				sessionStorage: sessionStorageDiff,
+			},
+			cookies: cookieWrites,
+			pendingTimers: pendingTimersMeta,
+			...(heapSnapshot ? { heap: heapSnapshot } : {}),
+			stats: {
+				ssrMs: elapsedMs,
+				scriptsExecuted: executedScripts.length,
+				domMutations: runtime.getDomMutationCount(),
+			},
+		};
+
+		const urlHash = fnv1a64UrlHash(options.url);
+		const snapshotEntry: PageBundleEntry = {
+			entryType: PB_ENTRY_TYPE.DOM_SNAPSHOT,
+			encoding: PB_ENCODING_RAW,
+			status: 200,
+			urlHash,
+			finalUrl: options.url,
+			contentType: 'application/json',
+			headers: [
+				['x-stomp-ssr', '1'],
+				['x-stomp-ssr-ms', String(elapsedMs)],
+			],
+			payload: encodeDomSnapshotPayload(snapshot),
+		};
+		const stateEntry: PageBundleEntry = {
+			entryType: PB_ENTRY_TYPE.STATE_HYDRATE,
+			encoding: PB_ENCODING_RAW,
+			status: 200,
+			urlHash,
+			finalUrl: options.url,
+			contentType: 'application/json',
+			headers: [],
+			payload: encodeStateHydratePayload(state),
+		};
+
+		return {
+			snapshot,
+			state,
+			snapshotEntry,
+			stateEntry,
+			fellBackToRaw: false,
+		};
+	} catch (err) {
+		return makeFallbackResult(
+			budgetExceeded || runtime.getSsrBudgetExceeded(),
+			err instanceof Error ? err.message : String(err),
+		);
+	} finally {
+		if (budgetTimer !== null) {
+			clearTimeout(budgetTimer);
+		}
+		for (const id of realTimerIds) clearTimeout(id);
+		for (const id of realIntervalIds) clearInterval(id);
+		realTimerIds.clear();
+		realIntervalIds.clear();
+		trackedTimers.clear();
+		runtime.dispose();
+	}
+}
+
+/**
+ * Client-side resumable hydration helper: loads a server-rendered
+ * `DomSnapshotPayload` and `StateHydratePayload` directly into a
+ * `VdomWorkerRuntime`, resurrecting storage, cookies, globals, cyclic heap
+ * objects, lifted closures, DOM event listeners, and pending timers while
+ * skipping already-executed boot scripts.
+ */
+export function hydrateResumableState(
+	runtime: VdomWorkerRuntime,
+	snapshot: DomSnapshotPayload,
+	state: StateHydratePayload,
+): ResumeHeapResult | null {
+	runtime.handleMessage({
+		type: 'LOAD_HTML',
+		url: snapshot.finalUrl,
+		html: snapshot.html,
+		ssrState: state,
+	});
+	return runtime.getLastResumeResult();
+}
+
+/**
+ * High-concurrency parallel subresource fetcher with priority ordering and
+ * tight per-asset + total fast-path deadlines so slow or below-the-fold assets
+ * NEVER stall the 1-RTT bundle (spilling cleanly to client-side lazy loading).
+ */
+export async function fetchSubresourcesFast<T>(
+	tasks: readonly FastSubresourceTask[],
+	fetcher: (task: FastSubresourceTask, signal: AbortSignal) => Promise<T>,
+	options: {
+		maxWorkers?: number;
+		perAssetTimeoutMs?: number;
+		totalDeadlineMs?: number;
+	} = {},
+): Promise<FastSubresourceFetchResult<T>> {
+	const startedAt = Date.now();
+	const maxWorkers = Math.max(
+		1,
+		Math.min(32, options.maxWorkers ?? DEFAULT_SUBRESOURCE_MAX_WORKERS),
+	);
+	const perAssetTimeoutMs = Math.max(10, options.perAssetTimeoutMs ?? 400);
+	const totalDeadlineMs = Math.max(
+		perAssetTimeoutMs,
+		options.totalDeadlineMs ?? 1200,
+	);
+	const deadlineAt = startedAt + totalDeadlineMs;
+
+	// Priority sort: CSS (0) -> FONT (1) -> JS (2) -> ICON/other (3), preserving order within tier.
+	const defaultPriority = (entryType: number): number => {
+		if (entryType === PB_ENTRY_TYPE.CSS) return 0;
+		if (entryType === PB_ENTRY_TYPE.FONT) return 1;
+		if (entryType === PB_ENTRY_TYPE.JS) return 2;
+		return 3;
+	};
+	const queue = tasks
+		.map((task, idx) => ({
+			task,
+			idx,
+			prio: task.priority ?? defaultPriority(task.entryType),
+		}))
+		.sort((a, b) => a.prio - b.prio || a.idx - b.idx)
+		.map((x) => x.task);
+
+	const completed: Array<{
+		task: FastSubresourceTask;
+		value: T;
+		elapsedMs: number;
+	}> = [];
+	const deferredLazy: Array<{
+		task: FastSubresourceTask;
+		reason: 'timeout' | 'error';
+	}> = [];
+
+	let cursor = 0;
+	const workerCount = Math.min(maxWorkers, queue.length);
+
+	const runWorker = async (): Promise<void> => {
+		for (;;) {
+			const idx = cursor++;
+			if (idx >= queue.length) return;
+			const task = queue[idx];
+			const remainingTotal = deadlineAt - Date.now();
+			if (remainingTotal <= 0) {
+				deferredLazy.push({ task, reason: 'timeout' });
+				continue;
+			}
+			const timeoutMs = Math.min(perAssetTimeoutMs, remainingTotal);
+			const ctrl = new AbortController();
+			const taskStart = Date.now();
+			let timedOut = false;
+			let timer: ReturnType<typeof setTimeout> | null = null;
+
+			try {
+				const value = await Promise.race([
+					fetcher(task, ctrl.signal),
+					new Promise<never>((_resolve, reject) => {
+						timer = setTimeout(() => {
+							timedOut = true;
+							ctrl.abort();
+							reject(new Error('subresource timeout'));
+						}, timeoutMs);
+					}),
+				]);
+				if (timer !== null) clearTimeout(timer);
+				completed.push({
+					task,
+					value,
+					elapsedMs: Math.max(0, Date.now() - taskStart),
+				});
+			} catch {
+				if (timer !== null) clearTimeout(timer);
+				deferredLazy.push({
+					task,
+					reason: timedOut ? 'timeout' : 'error',
+				});
+			}
+		}
+	};
+
+	await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+	return {
+		completed,
+		deferredLazy,
+		elapsedMs: Math.max(0, Date.now() - startedAt),
+	};
+}
+
+export { computeSsrScriptKey };

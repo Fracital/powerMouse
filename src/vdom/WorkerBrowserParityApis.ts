@@ -2002,8 +2002,133 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 		defineNativeMethod(p, 'requestMIDIAccess', () =>
 			Promise.reject(new Error('MIDI unavailable')),
 		);
-		defineNativeMethod(p, 'requestMediaKeySystemAccess', () =>
-			Promise.reject(new Error('EME unavailable')),
+		const createMediaKeySystemAccessStub = (
+			keySystem: unknown,
+			supportedConfigurations: unknown,
+		): Promise<unknown> => {
+			const ks = typeof keySystem === 'string' ? keySystem.trim() : '';
+			const configs = Array.isArray(supportedConfigurations)
+				? supportedConfigurations
+				: [];
+			if (!ks || configs.length === 0) {
+				return Promise.reject(
+					new TypeError(
+						"Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': keySystem and supportedConfigurations must be non-empty.",
+					),
+				);
+			}
+			const firstConfig =
+				configs[0] && typeof configs[0] === 'object'
+					? { ...(configs[0] as Record<string, unknown>) }
+					: {};
+			const createSession = markNative(
+				() => {
+					const BaseET = (EventTargetCtor ?? EventTarget) as new () => object;
+					const sessionTarget = new BaseET();
+					let sessionId = '';
+					Object.defineProperties(sessionTarget, {
+						sessionId: {
+							get: () => sessionId,
+							enumerable: true,
+							configurable: true,
+						},
+						expiration: {
+							value: Number.NaN,
+							enumerable: true,
+							configurable: true,
+						},
+						closed: {
+							value: new Promise<void>(() => {}),
+							enumerable: true,
+							configurable: true,
+						},
+						keyStatuses: {
+							value: new Map(),
+							enumerable: true,
+							configurable: true,
+						},
+						onkeystatuseschange: {
+							value: null,
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						},
+						onmessage: {
+							value: null,
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						},
+						generateRequest: {
+							value: markNative(
+								() => {
+									sessionId = `stomp-eme-${Math.random().toString(36).slice(2, 10)}`;
+									return Promise.resolve();
+								},
+								'generateRequest',
+								2,
+							),
+							configurable: true,
+						},
+						load: {
+							value: markNative(() => Promise.resolve(false), 'load', 1),
+							configurable: true,
+						},
+						update: {
+							value: markNative(() => Promise.resolve(), 'update', 1),
+							configurable: true,
+						},
+						close: {
+							value: markNative(() => Promise.resolve(), 'close', 0),
+							configurable: true,
+						},
+						remove: {
+							value: markNative(() => Promise.resolve(), 'remove', 0),
+							configurable: true,
+						},
+						[Symbol.toStringTag]: {
+							value: 'MediaKeySession',
+							configurable: true,
+						},
+					});
+					return sessionTarget;
+				},
+				'createSession',
+				0,
+			);
+			const mediaKeys = {
+				createSession,
+				setServerCertificate: markNative(
+					() => Promise.resolve(true),
+					'setServerCertificate',
+					1,
+				),
+				getStatusForPolicy: markNative(
+					() => Promise.resolve('usable'),
+					'getStatusForPolicy',
+					0,
+				),
+				[Symbol.toStringTag]: 'MediaKeys',
+			};
+			return Promise.resolve({
+				keySystem: ks,
+				getConfiguration: markNative(
+					() => ({ ...firstConfig }),
+					'getConfiguration',
+					0,
+				),
+				createMediaKeys: markNative(
+					() => Promise.resolve(mediaKeys),
+					'createMediaKeys',
+					0,
+				),
+				[Symbol.toStringTag]: 'MediaKeySystemAccess',
+			});
+		};
+		defineNativeMethod(
+			p,
+			'requestMediaKeySystemAccess',
+			createMediaKeySystemAccessStub,
 		);
 		defineNativeMethod(p, 'registerProtocolHandler', () => {});
 		markNativePrototype(Navigator, 'Navigator');
@@ -2140,8 +2265,75 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 		defineNativeMethod(navInstance, 'requestMIDIAccess', () =>
 			Promise.reject(new Error('MIDI unavailable')),
 		);
-		defineNativeMethod(navInstance, 'requestMediaKeySystemAccess', () =>
-			Promise.reject(new Error('EME unavailable')),
+		defineNativeMethod(
+			navInstance,
+			'requestMediaKeySystemAccess',
+			(keySystem: unknown, supportedConfigurations: unknown) => {
+				const proto = Object.getPrototypeOf(navInstance) as {
+					requestMediaKeySystemAccess?: (
+						ks: unknown,
+						cfgs: unknown,
+					) => Promise<unknown>;
+				} | null;
+				if (
+					proto &&
+					typeof proto.requestMediaKeySystemAccess === 'function' &&
+					proto.requestMediaKeySystemAccess !==
+						navInstance.requestMediaKeySystemAccess
+				) {
+					return proto.requestMediaKeySystemAccess.call(
+						navInstance,
+						keySystem,
+						supportedConfigurations,
+					);
+				}
+				const ks = typeof keySystem === 'string' ? keySystem.trim() : '';
+				const configs = Array.isArray(supportedConfigurations)
+					? supportedConfigurations
+					: [];
+				if (!ks || configs.length === 0) {
+					return Promise.reject(
+						new TypeError(
+							"Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': keySystem and supportedConfigurations must be non-empty.",
+						),
+					);
+				}
+				const firstConfig =
+					configs[0] && typeof configs[0] === 'object'
+						? { ...(configs[0] as Record<string, unknown>) }
+						: {};
+				return Promise.resolve({
+					keySystem: ks,
+					getConfiguration: markNative(
+						() => ({ ...firstConfig }),
+						'getConfiguration',
+						0,
+					),
+					createMediaKeys: markNative(
+						() =>
+							Promise.resolve({
+								createSession: markNative(
+									() => {
+										const BaseET = (EventTargetCtor ??
+											EventTarget) as new () => object;
+										return new BaseET();
+									},
+									'createSession',
+									0,
+								),
+								setServerCertificate: markNative(
+									() => Promise.resolve(true),
+									'setServerCertificate',
+									1,
+								),
+								[Symbol.toStringTag]: 'MediaKeys',
+							}),
+						'createMediaKeys',
+						0,
+					),
+					[Symbol.toStringTag]: 'MediaKeySystemAccess',
+				});
+			},
 		);
 		defineNativeMethod(navInstance, 'registerProtocolHandler', () => {});
 	}
@@ -3324,16 +3516,40 @@ export function installWorkerBrowserParityApis(
 				configurable: true,
 			},
 			documentPictureInPicture: {
-				value: {
-					window: null,
-					onenter: null,
-					requestWindow: markNative(
-						() => Promise.reject(new Error('Document PiP unavailable')),
-						'requestWindow',
-						0,
-					),
-					[Symbol.toStringTag]: 'DocumentPictureInPicture',
-				},
+				value: (() => {
+					const BaseET = (target.EventTarget ??
+						EventTarget) as new () => object;
+					const pip = new BaseET() as Record<string | symbol, unknown>;
+					Object.defineProperties(pip, {
+						window: {
+							value: null,
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						},
+						onenter: {
+							value: null,
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						},
+						requestWindow: {
+							value: markNative(
+								() => Promise.reject(new Error('Document PiP unavailable')),
+								'requestWindow',
+								0,
+							),
+							writable: true,
+							enumerable: true,
+							configurable: true,
+						},
+						[Symbol.toStringTag]: {
+							value: 'DocumentPictureInPicture',
+							configurable: true,
+						},
+					});
+					return pip;
+				})(),
 				writable: true,
 				enumerable: true,
 				configurable: true,

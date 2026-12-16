@@ -41,6 +41,7 @@ import {
 export interface ForwardedViewportEvent {
 	type: string;
 	nodeId: number;
+	relatedTargetNodeId?: number | null;
 	bubbles: boolean;
 	cancelable: boolean;
 	value?: string;
@@ -64,6 +65,10 @@ export interface ForwardedViewportEvent {
 	movementY?: number;
 	button?: number;
 	buttons?: number;
+	pointerId?: number;
+	pointerType?: string;
+	isPrimary?: boolean;
+	pressure?: number;
 	ctrlKey?: boolean;
 	shiftKey?: boolean;
 	altKey?: boolean;
@@ -352,11 +357,19 @@ const DEFAULT_FORWARDED_EVENTS = [
 	'mousedown',
 	'mouseup',
 	'mousemove',
+	'mouseover',
+	'mouseout',
+	'mouseenter',
+	'mouseleave',
 	'wheel',
 	'contextmenu',
 	'pointerdown',
 	'pointerup',
 	'pointermove',
+	'pointerover',
+	'pointerout',
+	'pointerenter',
+	'pointerleave',
 	'pointerrawupdate',
 	'keydown',
 	'keyup',
@@ -492,18 +505,61 @@ const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
 
 const STOMP_BASE_HEADER_RE =
 	/^\s*\/\*@stomp-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
+const STOMP_SR_HEADER_RE = /^\s*\/\*@stomp-sr:(\d+)\*\//;
+
+const ATTACH_SHADOW_STANDARD_TAGS = new Set([
+	'article',
+	'aside',
+	'blockquote',
+	'body',
+	'div',
+	'footer',
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+	'header',
+	'main',
+	'nav',
+	'p',
+	'section',
+	'span',
+]);
+
+function isAttachShadowAllowedTag(tag: string): boolean {
+	return tag.includes('-') || ATTACH_SHADOW_STANDARD_TAGS.has(tag);
+}
 
 function parseSheetBaseHeader(cssText: string): {
 	baseUrl?: string;
+	shadowRootId?: number;
 	css: string;
 } {
-	const match = STOMP_BASE_HEADER_RE.exec(cssText);
-	if (!match) return { css: cssText };
-	const rawBase = match[1].trim();
-	return {
-		baseUrl: rawBase || undefined,
-		css: cssText.slice(match[0].length),
-	};
+	let css = cssText;
+	let baseUrl: string | undefined;
+	let shadowRootId: number | undefined;
+	for (let pass = 0; pass < 2; pass++) {
+		const srMatch = STOMP_SR_HEADER_RE.exec(css);
+		if (srMatch) {
+			const parsed = Number.parseInt(srMatch[1], 10);
+			if (Number.isFinite(parsed) && parsed > 0) {
+				shadowRootId = parsed;
+			}
+			css = css.slice(srMatch[0].length);
+			continue;
+		}
+		const baseMatch = STOMP_BASE_HEADER_RE.exec(css);
+		if (baseMatch) {
+			const rawBase = baseMatch[1].trim();
+			baseUrl = rawBase || undefined;
+			css = css.slice(baseMatch[0].length);
+			continue;
+		}
+		break;
+	}
+	return { baseUrl, shadowRootId, css };
 }
 
 /**
@@ -1358,6 +1414,7 @@ export class ViewportHost {
 	private readonly scopeViewportUnits: boolean;
 	private readonly cssPrefix: string;
 	private readonly rootRoles = new Map<number, string>();
+	private readonly defaultRootOverflow: string;
 	private rootOverflowDirty = false;
 	private rootOverflowX = 'auto';
 	private rootOverflowY = 'auto';
@@ -1429,6 +1486,14 @@ export class ViewportHost {
 		}
 	};
 
+	private readonly shadowRootNodeIds = new Set<number>();
+	private readonly nativeShadowRoots = new Map<number, HostShadowRootLike>();
+	private readonly shadowRootSheets = new Map<number, Map<number, string>>();
+	private readonly shadowRootStyleEls = new Map<
+		number,
+		Map<number, HostDOMElementLike>
+	>();
+	private readonly sheetShadowRootIds = new Map<number, number>();
 	private pendingFrameId: number | null = null;
 	private pendingMoveFrameId: number | null = null;
 	private pendingRescopeFrameId: number | null = null;
@@ -1442,6 +1507,8 @@ export class ViewportHost {
 	>();
 	private readonly forwardedKeyEvents = new WeakSet<object>();
 	private readonly forwardedPointerEvents = new WeakSet<object>();
+	private readonly recentOverOutInTurn = new Set<string>();
+	private clearOverOutScheduled = false;
 	private sheetsDirty = false;
 	private renderBlocked = false;
 	private pendingFocusNodeId: number | null = null;
@@ -1562,7 +1629,10 @@ export class ViewportHost {
 		this.rootEl.style.setProperty('padding', '0');
 		this.rootEl.style.setProperty('border', '0');
 		this.rootEl.style.setProperty('box-sizing', 'border-box');
-		this.rootEl.style.setProperty('overflow', options.rootOverflow ?? 'auto');
+		this.defaultRootOverflow = options.rootOverflow ?? 'auto';
+		this.rootOverflowX = this.defaultRootOverflow;
+		this.rootOverflowY = this.defaultRootOverflow;
+		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
 		this.rootEl.style.setProperty('contain', 'layout style paint');
 		this.rootEl.style.setProperty('isolation', 'isolate');
 		this.rootEl.style.setProperty('container-type', 'size');
@@ -2141,11 +2211,12 @@ export class ViewportHost {
 		this.mediaNodeIds.clear();
 		this.rootRoles.clear();
 		this.rootOverflowDirty = false;
-		this.rootOverflowX = 'auto';
-		this.rootOverflowY = 'auto';
+		this.rootOverflowX = this.defaultRootOverflow;
+		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.removeProperty('overflow-x');
 		this.rootEl.style.removeProperty('overflow-y');
-		this.rootEl.style.setProperty('overflow', 'auto');
+		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
+		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
 
 		for (const unbind of this.boundMediaNodes.values()) {
@@ -2198,6 +2269,11 @@ export class ViewportHost {
 		}
 
 		this.nodes.clear();
+		this.shadowRootNodeIds.clear();
+		this.nativeShadowRoots.clear();
+		this.shadowRootSheets.clear();
+		this.shadowRootStyleEls.clear();
+		this.sheetShadowRootIds.clear();
 		this.nodeArray.length = 0;
 		this.setNode(0, this.rootEl, false);
 		this.clearAssetBlobCache();
@@ -2501,6 +2577,14 @@ export class ViewportHost {
 			const cmd = commands[i];
 			switch (cmd.op) {
 				case MUTATION_OP.APPEND: {
+					if (this.shadowRootNodeIds.has(cmd.childId)) {
+						if (this.pendingAppends.size > 0) {
+							this.flushPendingForNode(cmd.parentId);
+							this.flushPendingForNode(cmd.childId);
+						}
+						this.applyCommand(cmd);
+						break;
+					}
 					this.pendingRemovedNodes.delete(cmd.childId);
 					const prevParent = this.pendingChildParent.get(cmd.childId);
 					if (prevParent !== undefined) {
@@ -2652,6 +2736,14 @@ export class ViewportHost {
 
 		if (isInertReplacement) {
 			copyIframePresentationAttributes(targetNode, container);
+			const inlineStyleAfterCopy = (
+				container.getAttribute?.('style') ??
+				container.style.cssText ??
+				''
+			).toLowerCase();
+			if (!/(?:^|;)\s*box-sizing\s*:/.test(inlineStyleAfterCopy)) {
+				container.style.setProperty('box-sizing', 'border-box');
+			}
 			if (this.writeNodeIdAttr) {
 				container.setAttribute(this.nodeIdAttr, String(nodeId));
 			}
@@ -3015,6 +3107,40 @@ export class ViewportHost {
 		}
 	}
 
+	private applyShadowRootSheet(
+		srNodeId: number,
+		sheetId: number,
+		cssText: string,
+	): void {
+		const nativeSr = this.nativeShadowRoots.get(srNodeId);
+		if (!nativeSr) return;
+		let srStyleMap = this.shadowRootStyleEls.get(srNodeId);
+		if (!srStyleMap) {
+			srStyleMap = new Map();
+			this.shadowRootStyleEls.set(srNodeId, srStyleMap);
+		}
+		let styleEl = srStyleMap.get(sheetId);
+		if (!styleEl) {
+			styleEl = this.hostDoc.createElement('style');
+			styleEl.setAttribute('data-stomp-sr-sheet', String(sheetId));
+			try {
+				nativeSr.appendChild(styleEl);
+			} catch {
+				return;
+			}
+			srStyleMap.set(sheetId, styleEl);
+		}
+		const effectiveBase = this.baseUrl;
+		const rewritten = rewriteCssUrls(
+			cssText,
+			effectiveBase,
+			this.resolveUrl
+				? (rawUrl, base) => this.resolveUrl!(rawUrl, base)
+				: undefined,
+		);
+		styleEl.textContent = rewritten;
+	}
+
 	private rescopeSheet(sheetId: number, remainingPasses = 1): void {
 		if (this.disposed) return;
 		const rawCss = this.rawSheets.get(sheetId);
@@ -3309,6 +3435,14 @@ export class ViewportHost {
 			case MUTATION_OP.CREATE_EL: {
 				if (cmd.nodeId === 0) return;
 				const rawTag = cmd.tagName;
+				if (rawTag === '#shadow-root') {
+					const placeholder = this.hostDoc.createElement('div');
+					placeholder.style.setProperty('display', 'contents');
+					this.shadowRootNodeIds.add(cmd.nodeId);
+					this.nodeTagNames.set(cmd.nodeId, '#shadow-root');
+					this.setNode(cmd.nodeId, placeholder, true);
+					return;
+				}
 				const tag = rawTag.toLowerCase();
 				if (SAFE_TAGS.has(tag)) {
 					const el = SVG_TAGS.has(tag)
@@ -3904,6 +4038,63 @@ export class ViewportHost {
 				this.pendingRemovedNodes.delete(cmd.childId);
 				const parent = this.getNode(cmd.parentId);
 				const child = this.getNode(cmd.childId);
+				if (
+					parent &&
+					child &&
+					this.shadowRootNodeIds.has(cmd.childId) &&
+					!this.nativeShadowRoots.has(cmd.childId)
+				) {
+					const parentTag = this.nodeTagNames.get(cmd.parentId) ?? '';
+					const hostEl = parent as unknown as HostElementLike & {
+						shadowRoot?: HostShadowRootLike | null;
+					};
+					if (
+						typeof hostEl.attachShadow === 'function' &&
+						isAttachShadowAllowedTag(parentTag)
+					) {
+						let nativeSr: HostShadowRootLike | null;
+						try {
+							nativeSr =
+								hostEl.shadowRoot ??
+								hostEl.attachShadow({
+									mode: 'open' as unknown as 'closed',
+								});
+						} catch {
+							nativeSr = null;
+						}
+						if (nativeSr) {
+							// Move any children already appended to the placeholder into the native ShadowRoot.
+							const existingChildren = Array.from(
+								(
+									child as unknown as {
+										childNodes?: ArrayLike<HostDOMNodeLike>;
+									}
+								).childNodes ?? [],
+							);
+							for (let i = 0; i < existingChildren.length; i++) {
+								try {
+									nativeSr.appendChild(existingChildren[i]);
+								} catch {
+									// Ignore incompatible child moves.
+								}
+							}
+							this.nativeShadowRoots.set(cmd.childId, nativeSr);
+							this.setNode(
+								cmd.childId,
+								nativeSr as unknown as HostDOMNodeLike,
+								false,
+							);
+							const bufferedSheets = this.shadowRootSheets.get(cmd.childId);
+							if (bufferedSheets) {
+								for (const [sid, cssText] of bufferedSheets) {
+									this.applyShadowRootSheet(cmd.childId, sid, cssText);
+								}
+							}
+							if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
+							return;
+						}
+					}
+				}
 				if (parent && child && this.canInsertChild(parent, child)) {
 					parent.appendChild(child);
 					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
@@ -4012,9 +4203,40 @@ export class ViewportHost {
 				return;
 			}
 			case MUTATION_OP.SET_SHEET: {
-				const { baseUrl: sheetBaseUrl, css: cleanCss } = parseSheetBaseHeader(
-					cmd.cssText,
-				);
+				const {
+					baseUrl: sheetBaseUrl,
+					shadowRootId,
+					css: cleanCss,
+				} = parseSheetBaseHeader(cmd.cssText);
+				const targetSrId =
+					shadowRootId ?? this.sheetShadowRootIds.get(cmd.sheetId);
+				if (targetSrId !== undefined && targetSrId > 0) {
+					if (!cleanCss.trim()) {
+						this.sheetShadowRootIds.delete(cmd.sheetId);
+						this.shadowRootSheets.get(targetSrId)?.delete(cmd.sheetId);
+						const srStyleMap = this.shadowRootStyleEls.get(targetSrId);
+						const existingEl = srStyleMap?.get(cmd.sheetId);
+						if (existingEl) {
+							existingEl.parentNode?.removeChild(existingEl);
+							srStyleMap?.delete(cmd.sheetId);
+						}
+						if (this.nativeShadowRoots.has(targetSrId)) {
+							return;
+						}
+					} else {
+						this.sheetShadowRootIds.set(cmd.sheetId, targetSrId);
+						let srMap = this.shadowRootSheets.get(targetSrId);
+						if (!srMap) {
+							srMap = new Map();
+							this.shadowRootSheets.set(targetSrId, srMap);
+						}
+						srMap.set(cmd.sheetId, cleanCss);
+						if (this.nativeShadowRoots.has(targetSrId)) {
+							this.applyShadowRootSheet(targetSrId, cmd.sheetId, cleanCss);
+							return;
+						}
+					}
+				}
 				if (!cleanCss.trim() && cmd.sheetId !== 0) {
 					this.rawSheets.delete(cmd.sheetId);
 					this.sheetBaseUrls.delete(cmd.sheetId);
@@ -4238,6 +4460,10 @@ export class ViewportHost {
 	private syncRootOverflow(): void {
 		if (!this.rootOverflowDirty) return;
 		this.rootOverflowDirty = false;
+		// Respect explicit `scrolling="no"` (rootOverflow === 'hidden') on child
+		// iframe viewports so fixed-size widgets (e.g. 304x78 reCAPTCHA) never
+		// spawn scrollbars.
+		if (this.defaultRootOverflow === 'hidden') return;
 		if (this.rootRoles.size === 0) return;
 		let htmlEl: HostDOMElementLike | undefined;
 		let bodyEl: HostDOMElementLike | undefined;
@@ -5150,12 +5376,23 @@ export class ViewportHost {
 		nodeId: number,
 		rawEvent: any,
 	): ForwardedViewportEvent {
+		const isNonBubblingHover =
+			type === 'mouseenter' ||
+			type === 'mouseleave' ||
+			type === 'pointerenter' ||
+			type === 'pointerleave';
 		const forwarded: ForwardedViewportEvent = {
 			type,
 			nodeId,
-			bubbles: Boolean(rawEvent?.bubbles ?? true),
-			cancelable: Boolean(rawEvent?.cancelable ?? true),
+			bubbles: Boolean(rawEvent?.bubbles ?? !isNonBubblingHover),
+			cancelable: Boolean(rawEvent?.cancelable ?? !isNonBubblingHover),
 		};
+		if (rawEvent?.relatedTarget !== undefined) {
+			const relId = rawEvent.relatedTarget
+				? this.findNodeId(rawEvent.relatedTarget)
+				: -1;
+			forwarded.relatedTargetNodeId = relId >= 0 ? relId : null;
+		}
 		if (Number.isFinite(rawEvent?.clientX)) {
 			forwarded.clientX = rawEvent.clientX;
 		}
@@ -5181,6 +5418,20 @@ export class ViewportHost {
 		if (Number.isFinite(rawEvent?.buttons)) {
 			forwarded.buttons = rawEvent.buttons;
 		}
+		if (type.startsWith('pointer')) {
+			if (Number.isFinite(rawEvent?.pointerId)) {
+				forwarded.pointerId = rawEvent.pointerId;
+			}
+			if (typeof rawEvent?.pointerType === 'string') {
+				forwarded.pointerType = rawEvent.pointerType;
+			}
+			if (typeof rawEvent?.isPrimary === 'boolean') {
+				forwarded.isPrimary = rawEvent.isPrimary;
+			}
+			if (Number.isFinite(rawEvent?.pressure)) {
+				forwarded.pressure = rawEvent.pressure;
+			}
+		}
 		if (typeof rawEvent?.ctrlKey === 'boolean') {
 			forwarded.ctrlKey = rawEvent.ctrlKey;
 		}
@@ -5202,6 +5453,17 @@ export class ViewportHost {
 			}
 		}
 		return forwarded;
+	}
+
+	private markOverOutInTurn(type: string): void {
+		this.recentOverOutInTurn.add(type);
+		if (!this.clearOverOutScheduled) {
+			this.clearOverOutScheduled = true;
+			queueMicrotask(() => {
+				this.clearOverOutScheduled = false;
+				this.recentOverOutInTurn.clear();
+			});
+		}
 	}
 
 	private handleHostDocumentPointerEvent(type: string, rawEvent: any): void {
@@ -5399,15 +5661,51 @@ export class ViewportHost {
 			} else if (
 				type === 'mousedown' ||
 				type === 'mouseup' ||
-				type === 'wheel'
+				type === 'wheel' ||
+				type === 'mouseover' ||
+				type === 'mouseout' ||
+				type === 'mouseenter' ||
+				type === 'mouseleave' ||
+				type === 'pointerdown' ||
+				type === 'pointerup' ||
+				type === 'pointerover' ||
+				type === 'pointerout' ||
+				type === 'pointerenter' ||
+				type === 'pointerleave'
 			) {
-				if (!(
-					rawEvent &&
-					typeof rawEvent === 'object' &&
-					this.forwardedPointerEvents.has(rawEvent)
-				)) {
+				// In real browsers, `mouseover`/`mouseout`/`pointerover`/`pointerout`
+				// are immediately followed in the same turn by `mouseenter`/`mouseleave`/
+				// `pointerenter`/`pointerleave` for every ancestor crossed. Since
+				// WorkerDomBridge synthesizes the spec-compliant enter/leave ancestor
+				// chain from over/out + relatedTargetNodeId, suppress redundant native
+				// enter/leave captures to avoid double-firing and IPC floods while still
+				// forwarding standalone enter/leave dispatches.
+				const suppressRedundantEnterLeave =
+					(type === 'mouseenter' &&
+						this.recentOverOutInTurn.has('mouseover')) ||
+					(type === 'mouseleave' && this.recentOverOutInTurn.has('mouseout')) ||
+					(type === 'pointerenter' &&
+						this.recentOverOutInTurn.has('pointerover')) ||
+					(type === 'pointerleave' &&
+						this.recentOverOutInTurn.has('pointerout'));
+				if (
+					!suppressRedundantEnterLeave &&
+					!(
+						rawEvent &&
+						typeof rawEvent === 'object' &&
+						this.forwardedPointerEvents.has(rawEvent)
+					)
+				) {
 					if (rawEvent && typeof rawEvent === 'object') {
 						this.forwardedPointerEvents.add(rawEvent);
+					}
+					if (
+						type === 'mouseover' ||
+						type === 'mouseout' ||
+						type === 'pointerover' ||
+						type === 'pointerout'
+					) {
+						this.markOverOutInTurn(type);
 					}
 					if (this.pendingMoveEvents.size > 0) {
 						this.flushPendingMoveEvents();
@@ -5483,6 +5781,12 @@ export class ViewportHost {
 							? target.scrollLeft
 							: undefined,
 				};
+				if (rawEvent?.relatedTarget !== undefined) {
+					const relId = rawEvent.relatedTarget
+						? this.findNodeId(rawEvent.relatedTarget)
+						: -1;
+					forwarded.relatedTargetNodeId = relId >= 0 ? relId : null;
+				}
 				if (typeof rawEvent?.code === 'string') forwarded.code = rawEvent.code;
 				if (typeof rawEvent?.isComposing === 'boolean') {
 					forwarded.isComposing = rawEvent.isComposing;
@@ -7464,11 +7768,12 @@ export class ViewportHost {
 		this.mediaNodeIds.clear();
 		this.rootRoles.clear();
 		this.rootOverflowDirty = false;
-		this.rootOverflowX = 'auto';
-		this.rootOverflowY = 'auto';
+		this.rootOverflowX = this.defaultRootOverflow;
+		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.removeProperty('overflow-x');
 		this.rootEl.style.removeProperty('overflow-y');
-		this.rootEl.style.setProperty('overflow', 'auto');
+		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
+		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
 
 		for (const unbind of this.boundMediaNodes.values()) {
@@ -7522,6 +7827,11 @@ export class ViewportHost {
 		}
 
 		this.nodes.clear();
+		this.shadowRootNodeIds.clear();
+		this.nativeShadowRoots.clear();
+		this.shadowRootSheets.clear();
+		this.shadowRootStyleEls.clear();
+		this.sheetShadowRootIds.clear();
 		this.nodeArray.length = 0;
 		this.sheets.clear();
 		this.rawSheets.clear();
