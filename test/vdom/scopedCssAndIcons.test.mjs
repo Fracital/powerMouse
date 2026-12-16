@@ -1,0 +1,705 @@
+import assert from 'node:assert/strict';
+import { mkdirSync } from 'node:fs';
+import { describe, test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const outDir = `${root}test/out/`;
+mkdirSync(outDir, { recursive: true });
+const bundlePath = `${outDir}scoped-css-icons-bundle.mjs`;
+
+await esbuild.build({
+	entryPoints: [`${root}src/vdom/index.ts`],
+	bundle: true,
+	format: 'esm',
+	platform: 'node',
+	target: 'es2022',
+	outfile: bundlePath,
+	logLevel: 'silent',
+});
+
+const vdom = await import(pathToFileURL(bundlePath).href);
+const {
+	MUTATION_OP,
+	ViewportHost,
+	buildHostResetCSS,
+	remapRootSelector,
+	rewriteCssUrls,
+	scopeCSS,
+} = vdom;
+
+function createMockHostEnvironment() {
+	const createElementNSCalls = [];
+	const makeStyle = () => {
+		const props = new Map();
+		return {
+			props,
+			setProperty(k, v) {
+				props.set(k, v);
+			},
+			removeProperty(k) {
+				props.delete(k);
+			},
+		};
+	};
+
+	const makeNode = (nodeType, tagName = '', namespaceURI = null) => {
+		const attrs = new Map();
+		const nsAttrs = [];
+		const children = [];
+		const node = {
+			nodeType,
+			tagName: namespaceURI ? tagName : tagName.toUpperCase(),
+			localName: tagName.toLowerCase(),
+			namespaceURI,
+			className: '',
+			textContent: '',
+			parentNode: null,
+			children,
+			childNodes: children,
+			attrs,
+			nsAttrs,
+			style: makeStyle(),
+			get firstChild() {
+				return children[0] ?? null;
+			},
+			setAttribute(k, v) {
+				attrs.set(k, String(v));
+			},
+			setAttributeNS(ns, qname, v) {
+				nsAttrs.push({ ns, qname, value: String(v) });
+				attrs.set(qname, String(v));
+			},
+			removeAttribute(k) {
+				attrs.delete(k);
+			},
+			removeAttributeNS(ns, localName) {
+				for (let i = nsAttrs.length - 1; i >= 0; i--) {
+					if (
+						nsAttrs[i].ns === ns &&
+						(nsAttrs[i].qname === localName ||
+							nsAttrs[i].qname.endsWith(`:${localName}`))
+					) {
+						nsAttrs.splice(i, 1);
+					}
+				}
+			},
+			getAttribute(k) {
+				return attrs.has(k) ? attrs.get(k) : null;
+			},
+			hasAttribute(k) {
+				return attrs.has(k);
+			},
+			appendChild(child) {
+				if (child.nodeType === 11) {
+					const items = child.children.slice();
+					child.children.length = 0;
+					for (const item of items) {
+						node.appendChild(item);
+					}
+					return child;
+				}
+				if (child.parentNode && child.parentNode !== node) {
+					child.parentNode.removeChild(child);
+				}
+				const idx = children.indexOf(child);
+				if (idx !== -1) children.splice(idx, 1);
+				child.parentNode = node;
+				children.push(child);
+				return child;
+			},
+			insertBefore(child, ref) {
+				if (!ref) return node.appendChild(child);
+				const idx = children.indexOf(ref);
+				if (idx === -1) return node.appendChild(child);
+				if (child.parentNode) child.parentNode.removeChild(child);
+				child.parentNode = node;
+				children.splice(idx, 0, child);
+				return child;
+			},
+			removeChild(child) {
+				const idx = children.indexOf(child);
+				if (idx !== -1) {
+					children.splice(idx, 1);
+					child.parentNode = null;
+				}
+				return child;
+			},
+		};
+		return node;
+	};
+
+	const head = makeNode(1, 'head');
+	const listeners = new Map();
+	const shadowChildren = [];
+	const shadowRoot = {
+		mode: 'closed',
+		children: shadowChildren,
+		get firstChild() {
+			return shadowChildren[0] ?? null;
+		},
+		appendChild(child) {
+			child.parentNode = shadowRoot;
+			shadowChildren.push(child);
+			return child;
+		},
+		removeChild(child) {
+			const idx = shadowChildren.indexOf(child);
+			if (idx !== -1) {
+				shadowChildren.splice(idx, 1);
+				child.parentNode = null;
+			}
+			return child;
+		},
+		addEventListener(type, fn, opts) {
+			const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+			if (!listeners.has(type)) listeners.set(type, []);
+			listeners.get(type).push({ fn, capture });
+		},
+		removeEventListener(type, fn) {
+			const list = listeners.get(type);
+			if (!list) return;
+			const idx = list.findIndex((item) => item.fn === fn);
+			if (idx !== -1) list.splice(idx, 1);
+		},
+		dispatch(type, ev) {
+			const list = listeners.get(type) ?? [];
+			for (const entry of list) {
+				entry.fn(ev);
+			}
+		},
+	};
+
+	const hostDoc = {
+		head,
+		createElementNSCalls,
+		createElement(tag) {
+			return makeNode(1, tag);
+		},
+		createElementNS(ns, tag) {
+			createElementNSCalls.push({ ns, tag });
+			return makeNode(1, tag, ns);
+		},
+		createTextNode(text) {
+			const n = makeNode(3, '#text');
+			n.textContent = text;
+			return n;
+		},
+		createDocumentFragment() {
+			return makeNode(11, '#fragment');
+		},
+	};
+
+	const hostEl = {
+		ownerDocument: hostDoc,
+		attachShadow() {
+			return shadowRoot;
+		},
+	};
+
+	return { hostDoc, hostEl, shadowRoot, head, listeners, createElementNSCalls };
+}
+
+describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () => {
+	test('extracts @font-face into fontFacesCss and rewrites font-family and font shorthand', () => {
+		const rawCss = `
+			@font-face {
+				font-family: "Segoe MDL2 Assets";
+				src: url("/fonts/segmdl2.woff2") format("woff2"), url("/fonts/segmdl2.woff") format("woff");
+			}
+			.icon { font-family: "Segoe MDL2 Assets", sans-serif; }
+			.icon-short { font: 16px/1 "Segoe MDL2 Assets", sans-serif; }
+		`;
+
+		const hoisted = scopeCSS(rawCss, {
+			instanceId: 'tab1',
+			baseUrl: 'https://www.bing.com/',
+			hoistFontFaces: true,
+		});
+
+		assert.equal(hoisted.css.includes('@font-face'), false);
+		assert.ok(hoisted.fontFacesCss.includes('@font-face'));
+		assert.ok(
+			hoisted.fontFacesCss.includes(
+				'font-family: "stomp-tab1-Segoe MDL2 Assets"',
+			),
+		);
+		assert.ok(
+			hoisted.fontFacesCss.includes(
+				'url("https://www.bing.com/fonts/segmdl2.woff2")',
+			),
+		);
+		assert.ok(
+			hoisted.css.includes(
+				'font-family: "stomp-tab1-Segoe MDL2 Assets", sans-serif;',
+			),
+		);
+		assert.ok(
+			hoisted.css.includes(
+				'font: 16px/1 "stomp-tab1-Segoe MDL2 Assets", sans-serif;',
+			),
+		);
+	});
+
+	test('rewriteCssUrls handles Bing unquoted query URLs, custom props, mask-image, and image-set', () => {
+		const base = 'https://www.bing.com/';
+		const bingUrl =
+			'url(/th?id=OHR.Foo_1920x1080.jpg&rf=LaDigue_1920x1080.jpg&pid=hp+1,2%20~v1)';
+		const rewritten = rewriteCssUrls(bingUrl, base);
+		assert.equal(
+			rewritten,
+			'url("https://www.bing.com/th?id=OHR.Foo_1920x1080.jpg&rf=LaDigue_1920x1080.jpg&pid=hp+1,2%20~v1")',
+		);
+
+		const scoped = scopeCSS(
+			`
+				:root { --bg: url(/th?id=OHR.Hero_1920x1080.jpg&rf=LaDigue&pid=hp); }
+				.mask { mask-image: url(/icons/sprite.svg?v=1&t=2); }
+				.hero { background-image: image-set(url(/th?id=a.jpg&rf=1) 1x, "/th?id=b.webp&rf=2" type("image/webp") 2x); }
+				.hero2 { background-image: -webkit-image-set('/th?id=c.jpg&pid=hp' 1x, url(/th?id=d.jpg&pid=hp) 2x); }
+			`,
+			{ instanceId: 'bing', baseUrl: base },
+		);
+
+		assert.ok(
+			scoped.css.includes(
+				'--bg: url("https://www.bing.com/th?id=OHR.Hero_1920x1080.jpg&rf=LaDigue&pid=hp");',
+			),
+		);
+		assert.ok(
+			scoped.css.includes(
+				'mask-image: url("https://www.bing.com/icons/sprite.svg?v=1&t=2");',
+			),
+		);
+		assert.ok(
+			scoped.css.includes('url("https://www.bing.com/th?id=a.jpg&rf=1") 1x'),
+		);
+		assert.ok(
+			scoped.css.includes(
+				'"https://www.bing.com/th?id=b.webp&rf=2" type("image/webp") 2x',
+			),
+		);
+		assert.ok(
+			scoped.css.includes('"https://www.bing.com/th?id=c.jpg&pid=hp" 1x'),
+		);
+		assert.ok(
+			scoped.css.includes('url("https://www.bing.com/th?id=d.jpg&pid=hp") 2x'),
+		);
+	});
+
+	test('remaps :root, html, body inside :where(), :is(), :root > body, @layer, and attribute selectors', () => {
+		assert.equal(
+			remapRootSelector(':where(:root) svg, :is(:root, body) svg'),
+			':where(.stomp-html) svg, :is(.stomp-html, .stomp-body) svg',
+		);
+		assert.equal(
+			remapRootSelector(':root > body svg[aria-hidden="true"]'),
+			'.stomp-html > .stomp-body svg[aria-hidden="true"]',
+		);
+		assert.equal(
+			remapRootSelector('html[dir="ltr"] .icon svg, body[data-html="1"] svg'),
+			'.stomp-html[dir="ltr"] .icon svg, .stomp-body[data-html="1"] svg',
+		);
+
+		const layered = scopeCSS(
+			`
+				@layer reset, icons;
+				@layer icons {
+					:where(:root) svg { width: 16px; height: 16px; }
+				}
+				@layer {
+					html body svg.glyph { width: 20px; }
+				}
+			`,
+			{ instanceId: 'layer1' },
+		);
+		assert.ok(layered.css.includes('@layer reset, icons;'));
+		assert.ok(
+			layered.css.includes(
+				'@layer icons { :where(.stomp-html) svg { width: 16px; height: 16px; } }',
+			),
+		);
+		assert.ok(
+			layered.css.includes(
+				'@layer { .stomp-html .stomp-body svg.glyph { width: 20px; } }',
+			),
+		);
+	});
+
+	test('buildHostResetCSS prevents 0px collapse for full-viewport html/body containers', () => {
+		const reset = buildHostResetCSS();
+		assert.ok(reset.includes('position: relative'));
+		assert.ok(reset.includes('container-type: size'));
+		assert.ok(
+			reset.includes(
+				'.stomp-html { display: block; width: 100%; height: 100%; min-height: 100%; }',
+			),
+		);
+		assert.ok(
+			reset.includes(
+				'.stomp-body { display: block; width: 100%; min-height: 100%; }',
+			),
+		);
+	});
+});
+
+describe('ViewportHost font hoisting, CDN base URLs, SVG icons, and event/navigation safety', () => {
+	test('hoists @font-face to hostDoc.head, updates on blob resolution, and cleans up on navigation/dispose', async () => {
+		const env = createMockHostEnvironment();
+		const fetched = [];
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-font',
+			baseUrl: 'https://www.bing.com/',
+			hostDocument: env.hostDoc,
+			loadAssetBlobUrl: async (absUrl) => {
+				fetched.push(absUrl);
+				return `blob:https://host.test/${fetched.length}`;
+			},
+		});
+
+		host.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 1,
+				cssText:
+					'/*@stomp-base:https://r.bing.com/rp/main.css*/' +
+					'@font-face { font-family: "BingIcons"; src: url("./icons.woff2") format("woff2"); }' +
+					'.bg { background: url("../img/hero.jpg"); font-family: "BingIcons"; }',
+			},
+		]);
+		host.flush();
+
+		// Font face is hoisted into hostDoc.head, never left in shadowRoot sheets.
+		const shadowCss = host.appliedStyleSheetTexts.join('\n');
+		assert.equal(shadowCss.includes('@font-face'), false);
+		assert.equal(env.head.children.length, 1);
+		const fontStyleEl = env.head.children[0];
+		assert.equal(fontStyleEl.getAttribute('data-stomp-fonts'), 'vp-font');
+		assert.ok(fontStyleEl.textContent.includes('@font-face'));
+
+		// Wait for async blob fetches and flush rescopeSheet.
+		await new Promise((r) => setTimeout(r, 15));
+		host.flush();
+
+		// Both relative URLs resolved against https://r.bing.com/rp/main.css, NOT https://www.bing.com/.
+		assert.ok(fetched.includes('https://r.bing.com/rp/icons.woff2'));
+		assert.ok(fetched.includes('https://r.bing.com/img/hero.jpg'));
+		assert.ok(fontStyleEl.textContent.includes('blob:https://host.test/'));
+		assert.ok(
+			host.appliedStyleSheetTexts
+				.join('\n')
+				.includes('blob:https://host.test/'),
+		);
+
+		// resetForNavigation clears and removes the host font style element.
+		host.resetForNavigation('https://example.com/');
+		assert.equal(env.head.children.length, 0);
+
+		// Re-add font sheet and verify dispose removes it too.
+		host.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 2,
+				cssText:
+					'@font-face { font-family: "Icons2"; src: url("data:font/woff2;base64,AA=="); }',
+			},
+		]);
+		host.flush();
+		assert.equal(env.head.children.length, 1);
+		host.dispose();
+		assert.equal(env.head.children.length, 0);
+	});
+
+	test('rescopeSheet re-triggers fetchCssAssetBlobs at most once for newly discovered URLs', async () => {
+		const env = createMockHostEnvironment();
+		let fetchCalls = 0;
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-repass',
+			baseUrl: 'https://www.bing.com/',
+			hostDocument: env.hostDoc,
+			loadAssetBlobUrl: async () => {
+				fetchCalls++;
+				// Returning null on first pass wouldn't change; return unique blob to verify bounded pass.
+				return `blob:https://host.test/asset-${fetchCalls}`;
+			},
+		});
+
+		host.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 1,
+				cssText: '.a { background: url("/a.png"); }',
+			},
+		]);
+		host.flush();
+		await new Promise((r) => setTimeout(r, 15));
+		host.flush();
+		assert.equal(fetchCalls, 1);
+		host.dispose();
+	});
+
+	test('creates canonical SVG tags via createElementNS and mirrors xlink:href and href on <use> and <image>', async () => {
+		const env = createMockHostEnvironment();
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-svg',
+			baseUrl: 'https://www.bing.com/',
+			hostDocument: env.hostDoc,
+			loadAssetBlobUrl: async () => 'blob:https://host.test/svg-img',
+		});
+
+		const canonicalPairs = [
+			['clippath', 'clipPath'],
+			['lineargradient', 'linearGradient'],
+			['radialgradient', 'radialGradient'],
+			['foreignobject', 'foreignObject'],
+			['fegaussianblur', 'feGaussianBlur'],
+			['fecolormatrix', 'feColorMatrix'],
+			['fecomposite', 'feComposite'],
+			['fedropshadow', 'feDropShadow'],
+			['feflood', 'feFlood'],
+			['feimage', 'feImage'],
+			['femerge', 'feMerge'],
+			['femergenode', 'feMergeNode'],
+			['feoffset', 'feOffset'],
+			['fecomponenttransfer', 'feComponentTransfer'],
+			['fefunca', 'feFuncA'],
+			['fefuncr', 'feFuncR'],
+			['fefuncg', 'feFuncG'],
+			['fefuncb', 'feFuncB'],
+			['textpath', 'textPath'],
+			['animatemotion', 'animateMotion'],
+			['animatetransform', 'animateTransform'],
+		];
+
+		const cmds = [
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'svg' },
+			{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+		];
+		let nextId = 2;
+		for (const [lower] of canonicalPairs) {
+			cmds.push({ op: MUTATION_OP.CREATE_EL, nodeId: nextId, tagName: lower });
+			cmds.push({ op: MUTATION_OP.APPEND, parentId: 1, childId: nextId });
+			nextId++;
+		}
+
+		const useId = nextId++;
+		const imgId = nextId;
+		cmds.push(
+			{ op: MUTATION_OP.CREATE_EL, nodeId: useId, tagName: 'use' },
+			{ op: MUTATION_OP.APPEND, parentId: 1, childId: useId },
+			{
+				op: MUTATION_OP.SET_ATTR,
+				nodeId: useId,
+				name: 'xlink:href',
+				value: '#icon-search',
+			},
+			{ op: MUTATION_OP.CREATE_EL, nodeId: imgId, tagName: 'image' },
+			{ op: MUTATION_OP.APPEND, parentId: 1, childId: imgId },
+			{
+				op: MUTATION_OP.SET_ATTR,
+				nodeId: imgId,
+				name: 'xlink:href',
+				value: '/icons/logo.png',
+			},
+		);
+
+		host.enqueue(cmds);
+		host.flush();
+
+		const svgCalls = new Map(
+			env.createElementNSCalls.map((c) => [c.tag.toLowerCase(), c]),
+		);
+		for (const [lower, expected] of canonicalPairs) {
+			const call = svgCalls.get(lower);
+			assert.ok(call, `expected createElementNS for ${lower}`);
+			assert.equal(call.ns, 'http://www.w3.org/2000/svg');
+			assert.equal(call.tag, expected);
+		}
+
+		const rootEl = env.shadowRoot.children[0];
+		const svgEl = rootEl.children[0];
+		const useEl = svgEl.children[svgEl.children.length - 2];
+		const imgEl = svgEl.children[svgEl.children.length - 1];
+
+		// <use> is real SVG element (not inert <template>), has namespaced xlink:href AND mirrored href.
+		assert.equal(useEl.namespaceURI, 'http://www.w3.org/2000/svg');
+		assert.equal(useEl.getAttribute('href'), '#icon-search');
+		assert.ok(
+			useEl.nsAttrs.some(
+				(a) =>
+					a.ns === 'http://www.w3.org/1999/xlink' &&
+					a.qname === 'xlink:href' &&
+					a.value === '#icon-search',
+			),
+		);
+
+		// Wait for async blob resolution on <image xlink:href="/icons/logo.png">.
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(imgEl.getAttribute('href'), 'blob:https://host.test/svg-img');
+		assert.ok(
+			imgEl.nsAttrs.some(
+				(a) =>
+					a.ns === 'http://www.w3.org/1999/xlink' &&
+					a.qname === 'xlink:href' &&
+					a.value === 'blob:https://host.test/svg-img',
+			),
+		);
+
+		host.dispose();
+	});
+
+	test('prevents link and form submit leaks, strips form action/target and anchor target, and forwards keyCode/charCode/which', () => {
+		const env = createMockHostEnvironment();
+		const events = [];
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-safe',
+			baseUrl: 'https://www.bing.com/',
+			hostDocument: env.hostDoc,
+			onEvent: (ev) => events.push(ev),
+		});
+
+		host.enqueue([
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'form' },
+			{
+				op: MUTATION_OP.SET_ATTR,
+				nodeId: 1,
+				name: 'action',
+				value: 'https://www.bing.com/search',
+			},
+			{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'target', value: '_top' },
+			{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'button' },
+			{ op: MUTATION_OP.SET_ATTR, nodeId: 2, name: 'type', value: 'submit' },
+			{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'span' },
+			{ op: MUTATION_OP.APPEND, parentId: 2, childId: 3 },
+
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 4, tagName: 'a' },
+			{
+				op: MUTATION_OP.SET_ATTR,
+				nodeId: 4,
+				name: 'href',
+				value: 'https://www.bing.com/news',
+			},
+			{ op: MUTATION_OP.SET_ATTR, nodeId: 4, name: 'target', value: '_blank' },
+			{ op: MUTATION_OP.APPEND, parentId: 0, childId: 4 },
+
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 5, tagName: 'span' },
+			{ op: MUTATION_OP.APPEND, parentId: 4, childId: 5 },
+
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 6, tagName: 'button' },
+			{ op: MUTATION_OP.SET_ATTR, nodeId: 6, name: 'type', value: 'button' },
+			{ op: MUTATION_OP.APPEND, parentId: 1, childId: 6 },
+
+			{ op: MUTATION_OP.CREATE_EL, nodeId: 7, tagName: 'input' },
+			{ op: MUTATION_OP.SET_ATTR, nodeId: 7, name: 'type', value: 'text' },
+			{ op: MUTATION_OP.APPEND, parentId: 1, childId: 7 },
+		]);
+		host.flush();
+
+		const rootEl = env.shadowRoot.children[0];
+		const formEl = rootEl.children[0];
+		const submitBtnEl = formEl.children[0];
+		const submitSpanEl = submitBtnEl.children[0];
+		const plainBtnEl = formEl.children[1];
+		const inputEl = formEl.children[2];
+		const linkEl = rootEl.children[1];
+		const linkSpanEl = linkEl.children[0];
+
+		// Host <form> has no action/target; host <a> has no target.
+		assert.equal(formEl.getAttribute('action'), null);
+		assert.equal(formEl.getAttribute('target'), null);
+		assert.equal(linkEl.getAttribute('target'), null);
+
+		// Submit event ALWAYS calls preventDefault().
+		let submitPrevented = false;
+		env.shadowRoot.dispatch('submit', {
+			target: formEl,
+			composedPath: () => [formEl, rootEl, env.shadowRoot],
+			preventDefault() {
+				submitPrevented = true;
+			},
+			stopPropagation() {},
+		});
+		assert.equal(submitPrevented, true);
+
+		// Click on nested <span> inside <a href> calls preventDefault().
+		let linkClickPrevented = false;
+		env.shadowRoot.dispatch('click', {
+			target: linkSpanEl,
+			composedPath: () => [linkSpanEl, linkEl, rootEl, env.shadowRoot],
+			preventDefault() {
+				linkClickPrevented = true;
+			},
+			stopPropagation() {},
+		});
+		assert.equal(linkClickPrevented, true);
+
+		// Middle-click (auxclick) on <a href> is forwarded AND calls preventDefault().
+		let auxClickPrevented = false;
+		env.shadowRoot.dispatch('auxclick', {
+			target: linkSpanEl,
+			button: 1,
+			composedPath: () => [linkSpanEl, linkEl, rootEl, env.shadowRoot],
+			preventDefault() {
+				auxClickPrevented = true;
+			},
+			stopPropagation() {},
+		});
+		assert.equal(auxClickPrevented, true);
+		assert.ok(events.some((e) => e.type === 'auxclick' && e.button === 1));
+
+		// Click on nested <span> inside <button type="submit"> inside <form> calls preventDefault().
+		let submitClickPrevented = false;
+		env.shadowRoot.dispatch('click', {
+			target: submitSpanEl,
+			composedPath: () => [
+				submitSpanEl,
+				submitBtnEl,
+				formEl,
+				rootEl,
+				env.shadowRoot,
+			],
+			preventDefault() {
+				submitClickPrevented = true;
+			},
+			stopPropagation() {},
+		});
+		assert.equal(submitClickPrevented, true);
+
+		// Click on <button type="button"> inside <form> does NOT call preventDefault().
+		let plainBtnPrevented = false;
+		env.shadowRoot.dispatch('click', {
+			target: plainBtnEl,
+			composedPath: () => [plainBtnEl, formEl, rootEl, env.shadowRoot],
+			preventDefault() {
+				plainBtnPrevented = true;
+			},
+			stopPropagation() {},
+		});
+		assert.equal(plainBtnPrevented, false);
+
+		// Keyboard events forward keyCode, charCode, and which.
+		env.shadowRoot.dispatch('keydown', {
+			target: inputEl,
+			key: 'Enter',
+			code: 'Enter',
+			keyCode: 13,
+			charCode: 0,
+			which: 13,
+			stopPropagation() {},
+		});
+		const kd = events.find((e) => e.type === 'keydown');
+		assert.ok(kd);
+		assert.equal(kd.key, 'Enter');
+		assert.equal(kd.code, 'Enter');
+		assert.equal(kd.keyCode, 13);
+		assert.equal(kd.charCode, 0);
+		assert.equal(kd.which, 13);
+
+		host.dispose();
+	});
+});

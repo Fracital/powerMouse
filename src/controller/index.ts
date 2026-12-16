@@ -5187,6 +5187,7 @@ export class StompController extends EventTarget {
 			method?: string;
 			body?: string | Uint8Array;
 			headers?: Record<string, string>;
+			contentType?: string;
 			acceptDefault?: string;
 			transport?: ProxyTransport;
 			onRedirect?: (nextUrl: string) => void;
@@ -5233,19 +5234,42 @@ export class StompController extends EventTarget {
 			}
 		}
 		const redirectCodes = new Set([301, 302, 303, 307, 308]);
+		let preservedContentType: string | null = reqInit?.contentType ?? null;
+		if (!preservedContentType && reqInit?.headers) {
+			for (const [k, v] of Object.entries(reqInit.headers)) {
+				if (k.toLowerCase() === 'content-type' && v) {
+					preservedContentType = v;
+					break;
+				}
+			}
+		}
 
 		for (let hop = 0; hop <= 10; hop++) {
 			const headers: RawHeaders = [];
 			let hasAccept = false;
 			let hasUserAgent = false;
 			let hasCookie = false;
+			let hasContentType = false;
 			if (hop === 0 && reqInit?.headers) {
 				for (const [k, v] of Object.entries(reqInit.headers)) {
 					const lower = k.toLowerCase();
 					if (lower === 'accept') hasAccept = true;
 					else if (lower === 'user-agent') hasUserAgent = true;
 					else if (lower === 'cookie') hasCookie = true;
+					else if (lower === 'content-type') hasContentType = true;
 					headers.push([k, v]);
+				}
+			}
+			if (body !== null && !hasContentType) {
+				if (preservedContentType) {
+					headers.push(['content-type', preservedContentType]);
+				} else if (method === 'POST') {
+					headers.push([
+						'content-type',
+						typeof body === 'string'
+							? 'application/x-www-form-urlencoded'
+							: 'application/octet-stream',
+					]);
 				}
 			}
 			if (!hasAccept && reqInit?.acceptDefault) {
@@ -5325,6 +5349,7 @@ export class StompController extends EventTarget {
 				) {
 					method = 'GET';
 					body = null;
+					preservedContentType = null;
 				}
 				continue;
 			}
@@ -5465,9 +5490,15 @@ export class StompController extends EventTarget {
 					...reqInit,
 					acceptDefault: 'text/html,application/xhtml+xml,*/*;q=0.8',
 					transport: activeFrameTransport(),
-					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
+					onRedirect: (nextUrl) => {
+						currentPageUrl = nextUrl;
+						adSession?.recordRedirect(nextUrl);
+					},
 				});
 				currentPageUrl = res.finalUrl;
+				if (res.finalUrl && res.finalUrl !== targetUrl) {
+					options.onUrlChange?.(res.finalUrl);
+				}
 				return res.text;
 			});
 

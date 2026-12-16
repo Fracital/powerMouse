@@ -2630,4 +2630,363 @@ describe('VDOM Media, MSE, Canvas, SVG, and Sync Layout Bridge', () => {
 			handle.dispose();
 		}
 	});
+
+	test('14. Native WebGL2 texImage2D/texSubImage2D/texImage3D/texSubImage3D unwrap WorkerHTMLCanvasElement, WorkerOffscreenCanvas, VirtualHTMLImageElement, and VirtualHTMLVideoElement without overload errors', () => {
+		const origOffscreen = globalThis.OffscreenCanvas;
+		const origImageData = globalThis.ImageData;
+
+		class MockNativeImageData {
+			constructor(dataOrWidth, widthOrHeight, maybeHeight) {
+				if (dataOrWidth instanceof Uint8ClampedArray) {
+					this.data = dataOrWidth;
+					this.width = widthOrHeight;
+					this.height = maybeHeight;
+				} else {
+					this.width = dataOrWidth;
+					this.height = widthOrHeight;
+					this.data = new Uint8ClampedArray(this.width * this.height * 4);
+				}
+			}
+		}
+
+		const isNativeTexSource = (src) =>
+			src instanceof MockNativeOffscreen ||
+			src instanceof MockNativeImageData ||
+			Boolean(
+				src &&
+				typeof src === 'object' &&
+				src.__nativeBitmap === true &&
+				src.width > 0 &&
+				src.height > 0,
+			);
+
+		const makeStrictNativeGl2 = (ownerCanvas) => {
+			const calls = [];
+			return {
+				canvas: ownerCanvas,
+				calls,
+				texImage2D(...args) {
+					if (args.length === 6) {
+						if (!isNativeTexSource(args[5])) {
+							throw new TypeError(
+								"Failed to execute 'texImage2D' on 'WebGL2RenderingContext': Overload resolution failed.",
+							);
+						}
+					} else if (args.length === 9 || args.length === 10) {
+						const src = args[8];
+						const valid =
+							src === null ||
+							typeof src === 'number' ||
+							ArrayBuffer.isView(src) ||
+							isNativeTexSource(src);
+						if (!valid) {
+							throw new TypeError(
+								"Failed to execute 'texImage2D' on 'WebGL2RenderingContext': Overload resolution failed.",
+							);
+						}
+					} else {
+						throw new TypeError(
+							"Failed to execute 'texImage2D' on 'WebGL2RenderingContext': Overload resolution failed.",
+						);
+					}
+					calls.push({ method: 'texImage2D', args });
+				},
+				texSubImage2D(...args) {
+					if (args.length === 7) {
+						if (!isNativeTexSource(args[6])) {
+							throw new TypeError(
+								"Failed to execute 'texSubImage2D' on 'WebGL2RenderingContext': Overload resolution failed.",
+							);
+						}
+					} else if (args.length === 9 || args.length === 10) {
+						const src = args[8];
+						const valid =
+							src === null ||
+							typeof src === 'number' ||
+							ArrayBuffer.isView(src) ||
+							isNativeTexSource(src);
+						if (!valid) {
+							throw new TypeError(
+								"Failed to execute 'texSubImage2D' on 'WebGL2RenderingContext': Overload resolution failed.",
+							);
+						}
+					} else {
+						throw new TypeError(
+							"Failed to execute 'texSubImage2D' on 'WebGL2RenderingContext': Overload resolution failed.",
+						);
+					}
+					calls.push({ method: 'texSubImage2D', args });
+				},
+				texImage3D(...args) {
+					if (args.length === 10 || args.length === 11) {
+						const src = args[9];
+						const valid =
+							src === null ||
+							typeof src === 'number' ||
+							ArrayBuffer.isView(src) ||
+							isNativeTexSource(src);
+						if (!valid) {
+							throw new TypeError(
+								"Failed to execute 'texImage3D' on 'WebGL2RenderingContext': Overload resolution failed.",
+							);
+						}
+					} else {
+						throw new TypeError(
+							"Failed to execute 'texImage3D' on 'WebGL2RenderingContext': Overload resolution failed.",
+						);
+					}
+					calls.push({ method: 'texImage3D', args });
+				},
+				texSubImage3D(...args) {
+					if (args.length === 11 || args.length === 12) {
+						const src = args[10];
+						const valid =
+							src === null ||
+							typeof src === 'number' ||
+							ArrayBuffer.isView(src) ||
+							isNativeTexSource(src);
+						if (!valid) {
+							throw new TypeError(
+								"Failed to execute 'texSubImage3D' on 'WebGL2RenderingContext': Overload resolution failed.",
+							);
+						}
+					} else {
+						throw new TypeError(
+							"Failed to execute 'texSubImage3D' on 'WebGL2RenderingContext': Overload resolution failed.",
+						);
+					}
+					calls.push({ method: 'texSubImage3D', args });
+				},
+			};
+		};
+
+		class MockNativeOffscreen {
+			constructor(width, height) {
+				this.width = width;
+				this.height = height;
+				this._gl2 = makeStrictNativeGl2(this);
+				this._2d = { kind: 'native-2d', canvas: this };
+			}
+
+			getContext(id) {
+				if (id === 'webgl2' || id === 'webgl') return this._gl2;
+				if (id === '2d') return this._2d;
+				return null;
+			}
+		}
+
+		globalThis.OffscreenCanvas = MockNativeOffscreen;
+		globalThis.ImageData = MockNativeImageData;
+
+		const target = { URL: globalThis.URL };
+		const handle = installWorkerGraphicsMediaApis(target, {
+			url: 'https://krunk.io/',
+			origin: 'https://krunk.io',
+		});
+
+		try {
+			const GL_TEXTURE_2D = 0x0de1;
+			const GL_TEXTURE_3D = 0x806f;
+			const GL_RGBA = 0x1908;
+			const GL_UNSIGNED_BYTE = 0x1401;
+
+			// 1) WorkerHTMLCanvasElement WebGL2 context
+			const glCanvas = new target.HTMLCanvasElement(256, 256);
+			const gl = glCanvas.getContext('webgl2');
+			assert.ok(gl);
+
+			// Source A: WorkerHTMLCanvasElement backed by native OffscreenCanvas
+			const srcHtmlCanvas = new target.HTMLCanvasElement(64, 64);
+			srcHtmlCanvas.getContext('2d');
+			gl.texImage2D(
+				GL_TEXTURE_2D,
+				0,
+				GL_RGBA,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				srcHtmlCanvas,
+			);
+			assert.equal(gl.calls.at(-1).args.length, 6);
+			assert.equal(gl.calls.at(-1).args[5], srcHtmlCanvas.getNativeOffscreen());
+
+			// Source B: WorkerOffscreenCanvas backed by native OffscreenCanvas
+			const srcOffscreen = new target.OffscreenCanvas(32, 32);
+			gl.texSubImage2D(
+				GL_TEXTURE_2D,
+				0,
+				0,
+				0,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				srcOffscreen,
+			);
+			assert.equal(gl.calls.at(-1).args.length, 7);
+			assert.equal(gl.calls.at(-1).args[6], srcOffscreen.getNativeOffscreen());
+
+			// Source C: VirtualHTMLImageElement with decoded native _imageBitmap
+			const decodedImg = new target.Image(16, 16);
+			const fakeBitmap = {
+				__nativeBitmap: true,
+				width: 16,
+				height: 16,
+				close() {},
+			};
+			decodedImg._imageBitmap = fakeBitmap;
+			gl.texImage2D(
+				GL_TEXTURE_2D,
+				0,
+				GL_RGBA,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				decodedImg,
+			);
+			assert.equal(gl.calls.at(-1).args.length, 6);
+			assert.equal(gl.calls.at(-1).args[5], fakeBitmap);
+
+			// Source D: VirtualHTMLImageElement still pending (no _imageBitmap) -> 1x1 native ImageData
+			const pendingImg = new target.Image();
+			gl.texImage2D(
+				GL_TEXTURE_2D,
+				0,
+				GL_RGBA,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				pendingImg,
+			);
+			assert.equal(gl.calls.at(-1).args.length, 6);
+			assert.ok(gl.calls.at(-1).args[5] instanceof MockNativeImageData);
+			assert.equal(gl.calls.at(-1).args[5].width, 1);
+			assert.equal(gl.calls.at(-1).args[5].height, 1);
+
+			// Source E: VirtualHTMLImageElement with closed _imageBitmap (width/height 0) -> 1x1 fallback
+			const closedImg = new target.Image();
+			closedImg._imageBitmap = {
+				__nativeBitmap: true,
+				width: 0,
+				height: 0,
+				close() {},
+			};
+			gl.texSubImage2D(
+				GL_TEXTURE_2D,
+				0,
+				0,
+				0,
+				16,
+				16,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				closedImg,
+			);
+			assert.equal(gl.calls.at(-1).args.length, 9);
+			assert.ok(gl.calls.at(-1).args[8] instanceof MockNativeImageData);
+
+			// Source F: 9-arg WebGL2 texImage2D and 10/11-arg texImage3D/texSubImage3D
+			gl.texImage2D(
+				GL_TEXTURE_2D,
+				0,
+				GL_RGBA,
+				64,
+				64,
+				0,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				srcHtmlCanvas,
+			);
+			assert.equal(gl.calls.at(-1).args.length, 9);
+			assert.equal(gl.calls.at(-1).args[8], srcHtmlCanvas.getNativeOffscreen());
+
+			gl.texImage3D(
+				GL_TEXTURE_3D,
+				0,
+				GL_RGBA,
+				32,
+				32,
+				1,
+				0,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				srcOffscreen,
+			);
+			assert.equal(gl.calls.at(-1).args[9], srcOffscreen.getNativeOffscreen());
+
+			gl.texSubImage3D(
+				GL_TEXTURE_3D,
+				0,
+				0,
+				0,
+				0,
+				16,
+				16,
+				1,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				decodedImg,
+			);
+			assert.equal(gl.calls.at(-1).args[10], fakeBitmap);
+
+			// 2) WorkerOffscreenCanvas WebGL2 context + pixel-buffer fallback when ImageData is absent
+			globalThis.ImageData = undefined;
+			const offGlCanvas = new target.OffscreenCanvas(128, 128);
+			const offGl = offGlCanvas.getContext('webgl2');
+			assert.ok(offGl);
+
+			// Pending image with no native ImageData -> converts 6-arg texImage2D to 9-arg Uint8Array(4) overload
+			offGl.texImage2D(
+				GL_TEXTURE_2D,
+				0,
+				GL_RGBA,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				pendingImg,
+			);
+			const fbCall2d = offGl.calls.at(-1);
+			assert.equal(fbCall2d.args.length, 9);
+			assert.equal(fbCall2d.args[3], 1);
+			assert.equal(fbCall2d.args[4], 1);
+			assert.equal(fbCall2d.args[5], 0);
+			assert.ok(fbCall2d.args[8] instanceof Uint8Array);
+			assert.equal(fbCall2d.args[8].byteLength, 4);
+
+			// Pending image with no native ImageData -> converts 7-arg texSubImage2D to 9-arg Uint8Array(4) overload
+			offGl.texSubImage2D(
+				GL_TEXTURE_2D,
+				0,
+				2,
+				3,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				pendingImg,
+			);
+			const fbCallSub2d = offGl.calls.at(-1);
+			assert.equal(fbCallSub2d.args.length, 9);
+			assert.equal(fbCallSub2d.args[2], 2);
+			assert.equal(fbCallSub2d.args[3], 3);
+			assert.equal(fbCallSub2d.args[4], 1);
+			assert.equal(fbCallSub2d.args[5], 1);
+			assert.ok(fbCallSub2d.args[8] instanceof Uint8Array);
+			assert.equal(fbCallSub2d.args[8].byteLength, 4);
+
+			// Virtual-only canvas fallback (no native OffscreenCanvas) -> Uint8Array pixel buffer
+			globalThis.OffscreenCanvas = undefined;
+			const virtualCanvas = new target.HTMLCanvasElement(4, 4);
+			offGl.texImage2D(
+				GL_TEXTURE_2D,
+				0,
+				GL_RGBA,
+				GL_RGBA,
+				GL_UNSIGNED_BYTE,
+				virtualCanvas,
+			);
+			const fbVirtualCanvas = offGl.calls.at(-1);
+			assert.equal(fbVirtualCanvas.args.length, 9);
+			assert.equal(fbVirtualCanvas.args[3], 4);
+			assert.equal(fbVirtualCanvas.args[4], 4);
+			assert.ok(fbVirtualCanvas.args[8] instanceof Uint8Array);
+			assert.equal(fbVirtualCanvas.args[8].byteLength, 4 * 4 * 4);
+		} finally {
+			handle.dispose();
+			globalThis.OffscreenCanvas = origOffscreen;
+			globalThis.ImageData = origImageData;
+		}
+	});
 });

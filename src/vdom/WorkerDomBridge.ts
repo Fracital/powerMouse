@@ -252,6 +252,10 @@ export interface WorkerDomBridgeOptions {
 	binaryFetchFn?: WorkerBinaryFetchFn;
 	wsBridge?: WorkerWebSocketBridge;
 	onNavigate?: (url: string, info?: WorkerNavigateInfo) => void;
+	onFormSubmit?: (
+		form: VirtualElement,
+		submitter?: VirtualElement | null,
+	) => void;
 	onUrlChange?: (url: string) => void;
 	onTitleChange?: (title: string) => void;
 	initialCookies?: string;
@@ -3202,6 +3206,17 @@ export function installWorkerDomGlobals(
 	const ownedRafs = new Set<number>();
 	const rafTeardownHooks: Array<() => void> = [];
 	const objectUrlBlobs = new Map<string, Blob>();
+	const ownedImageBitmaps = new Set<ImageBitmap>();
+	interface ImageLoadState {
+		gen: number;
+		naturalWidth: number;
+		naturalHeight: number;
+		complete: boolean;
+		currentSrc: string;
+		bitmap: ImageBitmap | null;
+		decodePromise: Promise<void> | null;
+	}
+	const imageLoadStates = new WeakMap<VirtualElement, ImageLoadState>();
 	const openedPopups = new Set<WorkerDomBridgeHandle>();
 	const childIFrames = new Map<VirtualElement, ChildIFrameRecord>();
 	const ownedFrameWindowKeys = new Set<string>();
@@ -5875,6 +5890,10 @@ export function installWorkerDomGlobals(
 		form: VirtualElement,
 		submitter: VirtualElement | null,
 	): void => {
+		if (options.onFormSubmit) {
+			options.onFormSubmit(form, submitter);
+			return;
+		}
 		const sub = serializeFormSubmission(form, submitter, getBaseUri());
 		if (sub.method === 'dialog') {
 			let cur: VirtualElement | null = form.parentElement;
@@ -5955,6 +5974,550 @@ export function installWorkerDomGlobals(
 		VirtualHTMLImageElement.prototype,
 		BridgeHTMLImageElement.prototype,
 	);
+	const decodeDataUrlBytes = (
+		dataUrl: string,
+	): { bytes: Uint8Array; contentType: string } | null => {
+		const comma = dataUrl.indexOf(',');
+		if (comma < 0) return null;
+		const header = dataUrl.slice(5, comma);
+		const payload = dataUrl.slice(comma + 1);
+		const isBase64 = /;base64$/i.test(header) || /;base64;/i.test(header);
+		const contentType =
+			header
+				.replace(/;base64/gi, '')
+				.split(';')[0]
+				.trim() || 'application/octet-stream';
+		try {
+			if (isBase64) {
+				const clean = payload.replace(/\s+/g, '');
+				if (typeof globalThis.atob === 'function') {
+					const bin = globalThis.atob(clean);
+					const bytes = new Uint8Array(bin.length);
+					for (let i = 0; i < bin.length; i++) {
+						bytes[i] = bin.charCodeAt(i) & 0xff;
+					}
+					return { bytes, contentType };
+				}
+				return null;
+			}
+			const decoded = decodeURIComponent(payload);
+			const bytes = new TextEncoder().encode(decoded);
+			return { bytes, contentType };
+		} catch {
+			return null;
+		}
+	};
+	const sniffImageDimensions = (
+		bytes: Uint8Array,
+		contentType: string,
+	): { width: number; height: number } | null => {
+		const len = bytes.byteLength;
+		// PNG: 8-byte signature + IHDR chunk (width at 16, height at 20).
+		if (
+			len >= 24 &&
+			bytes[0] === 0x89 &&
+			bytes[1] === 0x50 &&
+			bytes[2] === 0x4e &&
+			bytes[3] === 0x47 &&
+			bytes[4] === 0x0d &&
+			bytes[5] === 0x0a &&
+			bytes[6] === 0x1a &&
+			bytes[7] === 0x0a
+		) {
+			const width =
+				((bytes[16] << 24) |
+					(bytes[17] << 16) |
+					(bytes[18] << 8) |
+					bytes[19]) >>>
+				0;
+			const height =
+				((bytes[20] << 24) |
+					(bytes[21] << 16) |
+					(bytes[22] << 8) |
+					bytes[23]) >>>
+				0;
+			if (width > 0 && height > 0) return { width, height };
+		}
+		// GIF: GIF87a / GIF89a, little-endian uint16 width at 6, height at 8.
+		if (
+			len >= 10 &&
+			bytes[0] === 0x47 &&
+			bytes[1] === 0x49 &&
+			bytes[2] === 0x46 &&
+			bytes[3] === 0x38
+		) {
+			const width = bytes[6] | (bytes[7] << 8);
+			const height = bytes[8] | (bytes[9] << 8);
+			if (width > 0 && height > 0) return { width, height };
+		}
+		// JPEG: walk markers until SOF.
+		if (len >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+			let offset = 2;
+			while (offset + 4 < len) {
+				if (bytes[offset] !== 0xff) {
+					offset++;
+					continue;
+				}
+				while (offset < len && bytes[offset] === 0xff) offset++;
+				if (offset >= len) break;
+				const marker = bytes[offset++];
+				if (marker === 0xd9 || marker === 0xda) break;
+				if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+				if (offset + 2 > len) break;
+				const segLen = (bytes[offset] << 8) | bytes[offset + 1];
+				if (segLen < 2 || offset + segLen > len) break;
+				const isSof =
+					(marker >= 0xc0 && marker <= 0xc3) ||
+					(marker >= 0xc5 && marker <= 0xc7) ||
+					(marker >= 0xc9 && marker <= 0xcb) ||
+					(marker >= 0xcd && marker <= 0xcf);
+				if (isSof && offset + 7 < len) {
+					const height = (bytes[offset + 3] << 8) | bytes[offset + 4];
+					const width = (bytes[offset + 5] << 8) | bytes[offset + 6];
+					if (width > 0 && height > 0) return { width, height };
+					break;
+				}
+				offset += segLen;
+			}
+		}
+		// WebP: RIFF....WEBP
+		if (
+			len >= 30 &&
+			bytes[0] === 0x52 &&
+			bytes[1] === 0x49 &&
+			bytes[2] === 0x46 &&
+			bytes[3] === 0x46 &&
+			bytes[8] === 0x57 &&
+			bytes[9] === 0x45 &&
+			bytes[10] === 0x42 &&
+			bytes[11] === 0x50
+		) {
+			const c0 = bytes[12];
+			const c1 = bytes[13];
+			const c2 = bytes[14];
+			const c3 = bytes[15];
+			if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x58) {
+				// VP8X
+				const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+				const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+				if (width > 0 && height > 0) return { width, height };
+			} else if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x20) {
+				// VP8
+				const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff;
+				const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff;
+				if (width > 0 && height > 0) return { width, height };
+			} else if (c0 === 0x56 && c1 === 0x50 && c2 === 0x38 && c3 === 0x4c) {
+				// VP8L
+				const bits =
+					(bytes[21] |
+						(bytes[22] << 8) |
+						(bytes[23] << 16) |
+						(bytes[24] << 24)) >>>
+					0;
+				const width = (bits & 0x3fff) + 1;
+				const height = ((bits >> 14) & 0x3fff) + 1;
+				if (width > 0 && height > 0) return { width, height };
+			}
+		}
+		// SVG
+		const lowerType = contentType.toLowerCase();
+		if (lowerType.includes('svg') || (len > 4 && bytes[0] === 0x3c)) {
+			try {
+				const text = new TextDecoder().decode(
+					bytes.subarray(0, Math.min(len, 2048)),
+				);
+				if (lowerType.includes('svg') || /<svg\b/i.test(text)) {
+					const wMatch = /\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)/i.exec(text);
+					const hMatch = /\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)/i.exec(text);
+					if (wMatch && hMatch) {
+						const width = Math.max(1, Math.round(Number(wMatch[1])));
+						const height = Math.max(1, Math.round(Number(hMatch[1])));
+						if (Number.isFinite(width) && Number.isFinite(height)) {
+							return { width, height };
+						}
+					}
+					const vbMatch =
+						/\bviewBox\s*=\s*["']\s*[\d.+-]+[\s,]+[\d.+-]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(
+							text,
+						);
+					if (vbMatch) {
+						const width = Math.max(1, Math.round(Number(vbMatch[1])));
+						const height = Math.max(1, Math.round(Number(vbMatch[2])));
+						if (Number.isFinite(width) && Number.isFinite(height)) {
+							return { width, height };
+						}
+					}
+					return { width: 300, height: 150 };
+				}
+			} catch {
+				// Ignore decode errors.
+			}
+		}
+		return null;
+	};
+	const startImageLoad = (el: VirtualElement, rawSrc: string): void => {
+		let state = imageLoadStates.get(el);
+		if (!state) {
+			state = {
+				gen: 0,
+				naturalWidth: 0,
+				naturalHeight: 0,
+				complete: true,
+				currentSrc: '',
+				bitmap: null,
+				decodePromise: null,
+			};
+			imageLoadStates.set(el, state);
+		}
+		const gen = ++state.gen;
+		const closeOldBitmap = (): void => {
+			if (state!.bitmap) {
+				ownedImageBitmaps.delete(state!.bitmap);
+				try {
+					state!.bitmap.close();
+				} catch {
+					// Ignore close errors.
+				}
+				state!.bitmap = null;
+			}
+			(el as unknown as Record<string, unknown>)._imageBitmap = null;
+		};
+		const trimmed = rawSrc.trim();
+		if (!trimmed) {
+			closeOldBitmap();
+			state.naturalWidth = 0;
+			state.naturalHeight = 0;
+			state.complete = true;
+			state.currentSrc = '';
+			state.decodePromise = null;
+			(el as unknown as Record<string, unknown>)._naturalWidth = 0;
+			(el as unknown as Record<string, unknown>)._naturalHeight = 0;
+			return;
+		}
+		let resolvedUrl = trimmed;
+		if (
+			!trimmed.startsWith('data:') &&
+			!trimmed.startsWith('blob:') &&
+			currentUrl &&
+			currentUrl !== 'about:blank'
+		) {
+			try {
+				resolvedUrl = new URL(trimmed, currentUrl).href;
+			} catch {
+				resolvedUrl = trimmed;
+			}
+		}
+		state.complete = false;
+		state.naturalWidth = 0;
+		state.naturalHeight = 0;
+		state.currentSrc = '';
+		(el as unknown as Record<string, unknown>)._naturalWidth = 0;
+		(el as unknown as Record<string, unknown>)._naturalHeight = 0;
+
+		const isData = resolvedUrl.startsWith('data:');
+		const isBlob = resolvedUrl.startsWith('blob:');
+		if (!isData && !isBlob && !options.binaryFetchFn && !options.fetchFn) {
+			state.decodePromise = null;
+			return;
+		}
+
+		const runLoad = async (): Promise<void> => {
+			let bytes: Uint8Array | null = null;
+			let contentType = '';
+			let finalUrl = resolvedUrl;
+			let blobObj: Blob | null = null;
+
+			if (isData) {
+				const decoded = decodeDataUrlBytes(resolvedUrl);
+				if (!decoded) {
+					throw new Error('Invalid data URL');
+				}
+				bytes = decoded.bytes;
+				contentType = decoded.contentType;
+			} else if (isBlob) {
+				const found = objectUrlBlobs.get(resolvedUrl);
+				if (!found) {
+					throw new Error('Unknown blob URL');
+				}
+				blobObj = found;
+				contentType = found.type || '';
+				if (typeof found.arrayBuffer === 'function') {
+					bytes = new Uint8Array(await found.arrayBuffer());
+				}
+			} else if (options.binaryFetchFn) {
+				const res = await options.binaryFetchFn(resolvedUrl, { method: 'GET' });
+				if (res.status < 200 || res.status >= 400) {
+					throw new Error(`HTTP ${res.status}`);
+				}
+				finalUrl = res.url || resolvedUrl;
+				for (const [k, v] of Object.entries(res.headers ?? {})) {
+					if (k.toLowerCase() === 'content-type') {
+						contentType = String(v);
+						break;
+					}
+				}
+				bytes =
+					res.body instanceof Uint8Array
+						? res.body
+						: new Uint8Array(res.body ?? 0);
+			} else if (options.fetchFn) {
+				const res = await options.fetchFn(resolvedUrl);
+				if (!res.ok) {
+					throw new Error(`HTTP ${res.status}`);
+				}
+				finalUrl = res.url || resolvedUrl;
+				contentType = res.headers?.get?.('content-type') ?? '';
+				if (typeof res.arrayBuffer === 'function') {
+					bytes = new Uint8Array(await res.arrayBuffer());
+				} else {
+					const text = await res.text();
+					bytes = new TextEncoder().encode(text);
+				}
+			}
+
+			if (disposed || state!.gen !== gen) return;
+
+			let bitmap: ImageBitmap | null = null;
+			let width = 0;
+			let height = 0;
+			const isSvg = contentType.toLowerCase().includes('svg');
+
+			if (
+				!isSvg &&
+				typeof globalThis.createImageBitmap === 'function' &&
+				(blobObj || (bytes && typeof Blob === 'function'))
+			) {
+				try {
+					const sourceBlob =
+						blobObj ??
+						new Blob(
+							[
+								bytes!.buffer.slice(
+									bytes!.byteOffset,
+									bytes!.byteOffset + bytes!.byteLength,
+								) as ArrayBuffer,
+							],
+							{ type: contentType || 'application/octet-stream' },
+						);
+					const decodedBitmap = await globalThis.createImageBitmap(sourceBlob);
+					if (disposed || state!.gen !== gen) {
+						try {
+							decodedBitmap.close();
+						} catch {
+							// Ignore close errors.
+						}
+						return;
+					}
+					bitmap = decodedBitmap;
+					width = decodedBitmap.width;
+					height = decodedBitmap.height;
+				} catch {
+					bitmap = null;
+				}
+			}
+
+			if (width === 0 || height === 0) {
+				const sniffed = bytes ? sniffImageDimensions(bytes, contentType) : null;
+				if (sniffed) {
+					width = sniffed.width;
+					height = sniffed.height;
+				} else if (
+					typeof globalThis.createImageBitmap !== 'function' &&
+					bytes &&
+					bytes.byteLength > 0 &&
+					(!contentType || contentType.toLowerCase().startsWith('image/'))
+				) {
+					width = 1;
+					height = 1;
+				} else {
+					throw new Error('Failed to decode image');
+				}
+			}
+
+			if (disposed || state!.gen !== gen) {
+				if (bitmap) {
+					try {
+						bitmap.close();
+					} catch {
+						// Ignore close errors.
+					}
+				}
+				return;
+			}
+
+			closeOldBitmap();
+			if (bitmap) {
+				state!.bitmap = bitmap;
+				ownedImageBitmaps.add(bitmap);
+				(el as unknown as Record<string, unknown>)._imageBitmap = bitmap;
+			}
+			state!.naturalWidth = width;
+			state!.naturalHeight = height;
+			state!.complete = true;
+			state!.currentSrc = finalUrl;
+			(el as unknown as Record<string, unknown>)._naturalWidth = width;
+			(el as unknown as Record<string, unknown>)._naturalHeight = height;
+			el.dispatchEvent(
+				new VirtualEvent('load', { bubbles: false, cancelable: false }),
+			);
+		};
+
+		const decodePromise = runLoad().catch((err) => {
+			if (!disposed && state!.gen === gen) {
+				closeOldBitmap();
+				state!.naturalWidth = 0;
+				state!.naturalHeight = 0;
+				state!.complete = true;
+				state!.currentSrc = '';
+				(el as unknown as Record<string, unknown>)._naturalWidth = 0;
+				(el as unknown as Record<string, unknown>)._naturalHeight = 0;
+				el.dispatchEvent(
+					new VirtualEvent('error', { bubbles: false, cancelable: false }),
+				);
+			}
+			throw err;
+		});
+		// Prevent unhandledRejection when guest does not call img.decode().
+		void decodePromise.catch(() => {});
+		state.decodePromise = decodePromise;
+	};
+	Object.defineProperties(BridgeHTMLImageElement.prototype, {
+		src: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): string {
+				const raw = this.getAttribute('src');
+				if (raw === null) return '';
+				if (
+					raw.startsWith('data:') ||
+					raw.startsWith('blob:') ||
+					!currentUrl ||
+					currentUrl === 'about:blank'
+				) {
+					return raw;
+				}
+				try {
+					return new URL(raw, currentUrl).href;
+				} catch {
+					return raw;
+				}
+			},
+			set(this: VirtualElement, value: string) {
+				const str = String(value);
+				VirtualElement.prototype.setAttribute.call(this, 'src', str);
+				startImageLoad(this, str);
+			},
+		},
+		currentSrc: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): string {
+				const state = imageLoadStates.get(this);
+				if (state?.currentSrc) return state.currentSrc;
+				return (this as unknown as { src: string }).src;
+			},
+		},
+		naturalWidth: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): number {
+				const state = imageLoadStates.get(this);
+				if (state) return state.naturalWidth;
+				return (
+					(this as unknown as { _naturalWidth?: number })._naturalWidth ?? 0
+				);
+			},
+		},
+		naturalHeight: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): number {
+				const state = imageLoadStates.get(this);
+				if (state) return state.naturalHeight;
+				return (
+					(this as unknown as { _naturalHeight?: number })._naturalHeight ?? 0
+				);
+			},
+		},
+		width: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): number {
+				const attr = this.getAttribute('width');
+				if (attr !== null && attr.trim() !== '') {
+					const n = Number(attr.trim());
+					if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+				}
+				return (this as unknown as { naturalWidth: number }).naturalWidth;
+			},
+			set(this: VirtualElement, value: number) {
+				const n = Math.max(0, Math.trunc(Number(value) || 0));
+				this.setAttribute('width', String(n));
+			},
+		},
+		height: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): number {
+				const attr = this.getAttribute('height');
+				if (attr !== null && attr.trim() !== '') {
+					const n = Number(attr.trim());
+					if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+				}
+				return (this as unknown as { naturalHeight: number }).naturalHeight;
+			},
+			set(this: VirtualElement, value: number) {
+				const n = Math.max(0, Math.trunc(Number(value) || 0));
+				this.setAttribute('height', String(n));
+			},
+		},
+		complete: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): boolean {
+				const state = imageLoadStates.get(this);
+				if (state) return state.complete;
+				const hasSource =
+					(this.getAttribute('src') ?? '').length > 0 ||
+					(this.getAttribute('srcset') ?? '').length > 0;
+				if (!hasSource) return true;
+				return (
+					((this as unknown as { _naturalWidth?: number })._naturalWidth ?? 0) >
+						0 &&
+					((this as unknown as { _naturalHeight?: number })._naturalHeight ??
+						0) > 0
+				);
+			},
+		},
+		setAttribute: {
+			configurable: true,
+			writable: true,
+			enumerable: true,
+			value: markNative(function setAttribute(
+				this: VirtualElement,
+				name: string,
+				value: string,
+			): void {
+				const str = String(value);
+				VirtualElement.prototype.setAttribute.call(this, name, str);
+				if (String(name).toLowerCase() === 'src') {
+					startImageLoad(this, str);
+				}
+			}, 'setAttribute'),
+		},
+		decode: {
+			configurable: true,
+			writable: true,
+			enumerable: true,
+			value: markNative(function decode(this: VirtualElement): Promise<void> {
+				const state = imageLoadStates.get(this);
+				if (state?.decodePromise) {
+					return state.decodePromise.then(() => undefined);
+				}
+				return Promise.resolve();
+			}, 'decode'),
+		},
+	});
 	const BridgeHTMLLinkElement = makeTagElementCtor('link');
 	copyProtoDescriptors(
 		VirtualHTMLLinkElement.prototype,
@@ -8350,6 +8913,14 @@ export function installWorkerDomGlobals(
 			}
 			ownedFrameWindowKeys.clear();
 			objectUrlBlobs.clear();
+			for (const bitmap of ownedImageBitmaps) {
+				try {
+					bitmap.close();
+				} catch {
+					// Ignore close errors.
+				}
+			}
+			ownedImageBitmaps.clear();
 			for (const ch of openBroadcastChannels) {
 				ch.close();
 			}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createDirectLoader } from '../../dist/direct.mjs';
 import {
@@ -9,6 +10,7 @@ import {
 	DEFAULT_RENDER_MODE,
 	encodeWireFrame,
 	FrameMessageRouter,
+	installWorkerGraphicsMediaApis,
 	isWireFrame,
 	MUTATION_OP,
 	scopeCSS,
@@ -1933,5 +1935,270 @@ test('ShadowFrame: same-tick inline style geometry, hostEnv WIRE_OP.INIT forward
 		assert.deepEqual(gotBitmap, { nodeId: 9, bmp });
 	} finally {
 		frame.dispose();
+	}
+});
+
+test('ShadowFrame: POST form navigation passthrough, target=_blank forwarding, and redirect finalUrl propagation', async () => {
+	const hostDoc = createFakeHostDocument();
+	const hostEl = hostDoc.createElement('div');
+	const observedNavs = [];
+	const fetchedCalls = [];
+	const urlChanges = [];
+
+	let frame = null;
+	frame = createShadowFrame(hostEl, {
+		tabId: 'form-nav-tab',
+		url: 'https://search.example/',
+		hostDocument: hostDoc,
+		inProcess: true,
+		onUrlChange: (u) => urlChanges.push(u),
+		onNavigate: (navUrl, navInit) => {
+			observedNavs.push({ navUrl, navInit });
+			if (navInit?.target === '_blank') return;
+			const reqInit = {};
+			if (navInit?.method) reqInit.method = navInit.method;
+			if (navInit?.body !== undefined && navInit?.body !== null) {
+				reqInit.body = navInit.body;
+			}
+			if (navInit?.contentType) {
+				reqInit.headers = { 'content-type': navInit.contentType };
+			}
+			void frame.navigate(navUrl, reqInit);
+		},
+		fetchHtml: async (targetUrl, init) => {
+			fetchedCalls.push({ targetUrl, init });
+			// Simulate a 302 redirect from /submit -> /results?q=krunker
+			const finalUrl = targetUrl.includes('/submit')
+				? 'https://search.example/results?q=krunker'
+				: targetUrl;
+			if (finalUrl !== targetUrl) {
+				urlChanges.push(finalUrl);
+			}
+			return '<!doctype html><html><head><title>Results</title></head><body><h1>Done</h1></body></html>';
+		},
+	});
+
+	try {
+		frame.loadHTML(
+			'<!doctype html><html><body><form id="f"></form></body></html>',
+			'https://search.example/',
+		);
+
+		// 1. POST form submission forwards method, body, and content-type header.
+		frame.handleWorkerInbound(
+			encodeWireFrame(WIRE_OP.NAVIGATE, {
+				url: 'https://search.example/submit',
+				method: 'POST',
+				body: 'q=krunker&lang=en',
+				contentType: 'application/x-www-form-urlencoded',
+				target: '_self',
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+
+		assert.equal(observedNavs.length, 1);
+		assert.equal(observedNavs[0].navUrl, 'https://search.example/submit');
+		assert.equal(observedNavs[0].navInit.method, 'POST');
+		assert.equal(observedNavs[0].navInit.body, 'q=krunker&lang=en');
+		assert.equal(
+			observedNavs[0].navInit.contentType,
+			'application/x-www-form-urlencoded',
+		);
+
+		assert.equal(fetchedCalls.length, 1);
+		assert.equal(fetchedCalls[0].targetUrl, 'https://search.example/submit');
+		assert.equal(fetchedCalls[0].init.method, 'POST');
+		assert.equal(fetchedCalls[0].init.body, 'q=krunker&lang=en');
+		assert.deepEqual(fetchedCalls[0].init.headers, {
+			'content-type': 'application/x-www-form-urlencoded',
+		});
+		assert.equal(
+			urlChanges.includes('https://search.example/results?q=krunker'),
+			true,
+		);
+
+		// 2. target=_blank form/link navigation passes target through onNavigate.
+		frame.handleWorkerInbound(
+			encodeWireFrame(WIRE_OP.NAVIGATE, {
+				url: 'https://search.example/external',
+				method: 'GET',
+				target: '_blank',
+			}),
+		);
+		assert.equal(observedNavs.length, 2);
+		assert.equal(observedNavs[1].navUrl, 'https://search.example/external');
+		assert.equal(observedNavs[1].navInit.target, '_blank');
+
+		// 3. Verify demo/public/pm/main.js and src/controller/index.ts wire navInit, content-type, and finalUrl.
+		const mainJs = readFileSync(
+			new URL('../../demo/public/pm/main.js', import.meta.url),
+			'utf8',
+		);
+		assert.match(mainJs, /onNavigate:\s*\(navUrl,\s*navInit\)/);
+		assert.match(mainJs, /navInit\?\.target === '_blank'/);
+		assert.match(mainJs, /'content-type':\s*navInit\.contentType/);
+
+		const controllerTs = readFileSync(
+			new URL('../../src/controller/index.ts', import.meta.url),
+			'utf8',
+		);
+		assert.match(controllerTs, /preservedContentType/);
+		assert.match(controllerTs, /options\.onUrlChange\?\.\(res\.finalUrl\)/);
+	} finally {
+		frame.dispose();
+	}
+});
+
+test('WorkerHTMLCanvasElement: WebGL2 draw-dirty same-frame microtask ImageBitmap presentation and drawImage compatibility', async () => {
+	const origOffscreen = globalThis.OffscreenCanvas;
+	const origRaf = globalThis.requestAnimationFrame;
+	const origCancelRaf = globalThis.cancelAnimationFrame;
+
+	const rafQueue = new Map();
+	let rafSeq = 1;
+	globalThis.requestAnimationFrame = (cb) => {
+		const id = rafSeq++;
+		rafQueue.set(id, cb);
+		return id;
+	};
+	globalThis.cancelAnimationFrame = (id) => {
+		rafQueue.delete(id);
+	};
+
+	let backbufferClearedBetweenFrames = false;
+	const createdOffscreens = [];
+	const nativeDrawImageCalls = [];
+
+	class MockWebGL2OffscreenCanvas {
+		constructor(width, height) {
+			this.width = width;
+			this.height = height;
+			this.hasFramePixels = false;
+			this._glCtx = {
+				canvas: this,
+				clear: () => {
+					this.hasFramePixels = true;
+				},
+				drawArrays: () => {
+					this.hasFramePixels = true;
+				},
+				drawElements: () => {
+					this.hasFramePixels = true;
+				},
+				drawArraysInstanced: () => {
+					this.hasFramePixels = true;
+				},
+				drawElementsInstanced: () => {
+					this.hasFramePixels = true;
+				},
+				blitFramebuffer: () => {
+					this.hasFramePixels = true;
+				},
+			};
+			this._2dCtx = {
+				canvas: this,
+				drawImage: (...args) => {
+					if (
+						args[0] &&
+						!(args[0] instanceof MockWebGL2OffscreenCanvas) &&
+						!args[0].__isBitmap
+					) {
+						throw new TypeError('Native drawImage requires native source');
+					}
+					nativeDrawImageCalls.push(args);
+				},
+			};
+			createdOffscreens.push(this);
+		}
+
+		getContext(id) {
+			if (id === 'webgl2' || id === 'webgl' || id === 'experimental-webgl') {
+				return this._glCtx;
+			}
+			if (id === '2d') return this._2dCtx;
+			return null;
+		}
+
+		transferToImageBitmap() {
+			const nonBlank = this.hasFramePixels && !backbufferClearedBetweenFrames;
+			return {
+				__isBitmap: true,
+				width: this.width,
+				height: this.height,
+				nonBlank,
+				close() {},
+			};
+		}
+	}
+
+	globalThis.OffscreenCanvas = MockWebGL2OffscreenCanvas;
+	const presented = [];
+	const target = { URL: globalThis.URL };
+	const handle = installWorkerGraphicsMediaApis(target, {
+		url: 'https://krunk.io/',
+		origin: 'https://krunk.io',
+		mediaBridge: {
+			sendMediaCommand() {},
+			onMediaEvent() {
+				return () => {};
+			},
+			presentBitmap(nodeId, bitmap) {
+				presented.push({ nodeId, bitmap });
+			},
+		},
+	});
+
+	try {
+		// 1. WebGL2 draw/clear calls present in a same-frame microtask BEFORE RAF / preserveDrawingBuffer clear.
+		const canvas = new target.HTMLCanvasElement(640, 360);
+		canvas.nodeId = 42;
+		const gl = canvas.getContext('webgl2');
+		assert.ok(gl);
+
+		gl.clear(0x4000);
+		gl.drawArrays(4, 0, 3);
+		gl.drawElements(4, 36, 0x1403, 0);
+		gl.drawArraysInstanced(4, 0, 3, 8);
+		gl.drawElementsInstanced(4, 36, 0x1403, 0, 8);
+		gl.blitFramebuffer(0, 0, 640, 360, 0, 0, 640, 360, 0x4000, 0x2600);
+
+		// Flush microtask checkpoint (same frame, before RAF / backbuffer clear).
+		await Promise.resolve();
+		backbufferClearedBetweenFrames = true;
+
+		assert.equal(presented.length, 1);
+		assert.equal(presented[0].nodeId, 42);
+		assert.equal(presented[0].bitmap.nonBlank, true);
+		assert.equal(presented[0].bitmap.width, 640);
+		assert.equal(presented[0].bitmap.height, 360);
+		// Fallback RAF was cancelled once microtask presented.
+		assert.equal(rafQueue.size, 0);
+
+		// 2. Native 2D drawImage accepts WorkerHTMLCanvasElement, WorkerOffscreenCanvas, and VirtualHTMLImageElement without throwing.
+		const hudCanvas = new target.HTMLCanvasElement(128, 128);
+		hudCanvas.nodeId = 43;
+		const hud2d = hudCanvas.getContext('2d');
+		const offscreenSrc = new target.OffscreenCanvas(64, 64);
+		const imgEl = new target.Image(32, 32);
+
+		assert.doesNotThrow(() => hud2d.drawImage(canvas, 0, 0));
+		assert.doesNotThrow(() => hud2d.drawImage(offscreenSrc, 0, 0));
+		assert.doesNotThrow(() => hud2d.drawImage(imgEl, 0, 0));
+		assert.equal(nativeDrawImageCalls.length, 2);
+		assert.ok(nativeDrawImageCalls[0][0] instanceof MockWebGL2OffscreenCanvas);
+		assert.ok(nativeDrawImageCalls[1][0] instanceof MockWebGL2OffscreenCanvas);
+
+		// 3. Virtual CanvasRenderingContext2D.prototype.drawImage also accepts all three without throwing.
+		globalThis.OffscreenCanvas = undefined;
+		const vCanvas = new target.HTMLCanvasElement(64, 64);
+		const vCtx = vCanvas.getContext('2d');
+		assert.doesNotThrow(() => vCtx.drawImage(canvas, 0, 0));
+		assert.doesNotThrow(() => vCtx.drawImage(offscreenSrc, 0, 0));
+		assert.doesNotThrow(() => vCtx.drawImage(imgEl, 0, 0));
+	} finally {
+		handle.dispose();
+		globalThis.OffscreenCanvas = origOffscreen;
+		globalThis.requestAnimationFrame = origRaf;
+		globalThis.cancelAnimationFrame = origCancelRaf;
 	}
 });

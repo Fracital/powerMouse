@@ -2466,7 +2466,15 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 		dispatchEvent: (ev) => events.dispatchEvent(ev),
 		async go(
 			url,
-			{ replace = false, pushHistory = true, userInitiated = false } = {},
+			{
+				replace = false,
+				pushHistory = true,
+				userInitiated = false,
+				method,
+				body,
+				headers,
+				contentType,
+			} = {},
 		) {
 			if (disposed) return;
 			const target = normalizeUrl(url);
@@ -2487,15 +2495,30 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				tab.url = target;
 				setLoading(tab, true);
 			}
+			const navOpts = {};
+			if (userInitiated) navOpts.userInitiated = true;
+			if (method) navOpts.method = method;
+			if (body !== undefined && body !== null) navOpts.body = body;
+			if (headers || contentType) {
+				navOpts.headers = {
+					...(contentType && { 'content-type': contentType }),
+					...(headers && headers),
+				};
+			}
 			await adapter.shadow.navigate(
 				target,
-				userInitiated ? { userInitiated: true } : undefined,
+				Object.keys(navOpts).length > 0 ? navOpts : undefined,
 			);
 			if (disposed || seq !== navSeq) return;
-			currentUrl =
+			const shadowUrl =
 				adapter.shadow.url && adapter.shadow.url !== 'about:blank'
 					? adapter.shadow.url
-					: target;
+					: '';
+			currentUrl =
+				currentUrl && currentUrl !== target ? currentUrl : shadowUrl || target;
+			if (pushHistory && historyIndex >= 0) {
+				historyEntries[historyIndex] = currentUrl;
+			}
 			try {
 				const docTitle = await adapter.shadow.eval('document.title');
 				if (typeof docTitle === 'string' && docTitle.trim()) {
@@ -2506,7 +2529,11 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			}
 			if (disposed || seq !== navSeq) return;
 			loading = false;
-			if (tab) tab.title = currentTitle;
+			if (tab) {
+				tab.url = currentUrl;
+				tab.reported = currentUrl;
+				tab.title = currentTitle;
+			}
 			controllerCallbacks.onNavigate(
 				{
 					url: currentUrl,
@@ -2552,9 +2579,26 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 
 	adapter.shadow = controller.createShadowFrame(element, {
 		...(transparent && { transparent: true }),
-		onNavigate: (navUrl) => {
+		onNavigate: (navUrl, navInit) => {
+			if (!navUrl) return;
 			const tab = getTab();
-			if (tab && navUrl) void navigate(navUrl, { tab });
+			const openNewTab = navInit?.target === '_blank';
+			if (!tab && !openNewTab) return;
+			const reqInit = {};
+			if (navInit?.method) reqInit.method = navInit.method;
+			if (navInit?.body !== undefined && navInit?.body !== null) {
+				reqInit.body = navInit.body;
+			}
+			if (navInit?.contentType) {
+				reqInit.headers = { 'content-type': navInit.contentType };
+			}
+			const hasReqInit = Object.keys(reqInit).length > 0;
+			void navigate(navUrl, {
+				...(openNewTab
+					? { newTab: true, ...(transparent && { fromAd: true }) }
+					: { tab }),
+				...(hasReqInit && { navInit: reqInit }),
+			});
 		},
 		onOpen: (req) => {
 			if (req?.url) {
@@ -3737,6 +3781,7 @@ async function navigate(
 		userInitiated = false,
 		openerFrame = null,
 		popupId = '',
+		navInit = null,
 	} = {},
 ) {
 	const typed = input.trim();
@@ -3822,9 +3867,13 @@ async function navigate(
 	focusFrame(tab);
 	setStatus('Loading…');
 	try {
+		const goOpts = {
+			...(userInitiated && { userInitiated: true }),
+			...(navInit && navInit),
+		};
 		await tab.frame.go(
 			url,
-			userInitiated ? { userInitiated: true } : undefined,
+			Object.keys(goOpts).length > 0 ? goOpts : undefined,
 		);
 		void writeAddress(tab);
 		settleGoing(tab);

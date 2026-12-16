@@ -38,6 +38,9 @@ export interface ForwardedViewportEvent {
 	checked?: boolean;
 	key?: string;
 	code?: string;
+	keyCode?: number;
+	charCode?: number;
+	which?: number;
 	repeat?: boolean;
 	detail?: number;
 	clientX?: number;
@@ -93,8 +96,15 @@ export interface HostDOMElementLike extends HostDOMNodeLike {
 	className: string;
 	style: HostDOMStyleLike;
 	setAttribute(name: string, value: string): void;
+	setAttributeNS?(
+		namespaceURI: string | null,
+		qualifiedName: string,
+		value: string,
+	): void;
 	removeAttribute(name: string): void;
+	removeAttributeNS?(namespaceURI: string | null, localName: string): void;
 	getAttribute(name: string): string | null;
+	hasAttribute?(name: string): boolean;
 	getBoundingClientRect?: () => {
 		x: number;
 		y: number;
@@ -147,6 +157,7 @@ export interface MeasuredNodeLayout {
 }
 
 export interface HostDocumentLike {
+	readonly head?: HostDOMElementLike | null;
 	createElement(tagName: string): HostDOMElementLike;
 	createElementNS?(
 		namespaceURI: string,
@@ -249,6 +260,7 @@ const PASSIVE_EVENTS = new Set(['wheel', 'touchstart', 'touchmove']);
 
 const STOP_PROPAGATION_EVENTS = new Set([
 	'click',
+	'auxclick',
 	'dblclick',
 	'mousedown',
 	'mouseup',
@@ -294,6 +306,7 @@ interface HostAudioContextEntry {
 
 const DEFAULT_FORWARDED_EVENTS = [
 	'click',
+	'auxclick',
 	'dblclick',
 	'mousedown',
 	'mouseup',
@@ -382,18 +395,68 @@ const SAFE_TAGS = new Set([
 	'g',
 	'defs',
 	'symbol',
+	'use',
+	'filter',
+	'pattern',
+	'marker',
+	'switch',
 	'lineargradient',
 	'radialgradient',
 	'stop',
 	'text',
 	'tspan',
+	'textpath',
 	'clippath',
 	'mask',
 	'image',
+	'foreignobject',
+	'fegaussianblur',
+	'fecolormatrix',
+	'fecomposite',
+	'fedropshadow',
+	'feflood',
 	'feimage',
+	'femerge',
+	'femergenode',
+	'feoffset',
+	'fecomponenttransfer',
+	'fefunca',
+	'fefuncr',
+	'fefuncg',
+	'fefuncb',
+	'feblend',
+	'feconvolvematrix',
+	'fediffuselighting',
+	'fedisplacementmap',
+	'fedistantlight',
+	'femorphology',
+	'fepointlight',
+	'fespecularlighting',
+	'fespotlight',
+	'fetile',
+	'feturbulence',
+	'animatemotion',
+	'animatetransform',
 ]);
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
+const XLINK_NAMESPACE = 'http://www.w3.org/1999/xlink';
+
+const STOMP_BASE_HEADER_RE =
+	/^\s*\/\*@stomp-base:([^*]*(?:\*(?!\/)[^*]*)*)\*\//;
+
+function parseSheetBaseHeader(cssText: string): {
+	baseUrl?: string;
+	css: string;
+} {
+	const match = STOMP_BASE_HEADER_RE.exec(cssText);
+	if (!match) return { css: cssText };
+	const rawBase = match[1].trim();
+	return {
+		baseUrl: rawBase || undefined,
+		css: cssText.slice(match[0].length),
+	};
+}
 
 /**
  * Sets an element's CSS class without invoking SVGElement's read-only
@@ -429,22 +492,83 @@ const SVG_TAGS = new Set([
 	'g',
 	'defs',
 	'symbol',
+	'use',
+	'filter',
+	'pattern',
+	'marker',
+	'switch',
 	'lineargradient',
 	'radialgradient',
 	'stop',
 	'text',
 	'tspan',
+	'textpath',
 	'clippath',
 	'mask',
 	'image',
+	'foreignobject',
+	'fegaussianblur',
+	'fecolormatrix',
+	'fecomposite',
+	'fedropshadow',
+	'feflood',
 	'feimage',
+	'femerge',
+	'femergenode',
+	'feoffset',
+	'fecomponenttransfer',
+	'fefunca',
+	'fefuncr',
+	'fefuncg',
+	'fefuncb',
+	'feblend',
+	'feconvolvematrix',
+	'fediffuselighting',
+	'fedisplacementmap',
+	'fedistantlight',
+	'femorphology',
+	'fepointlight',
+	'fespecularlighting',
+	'fespotlight',
+	'fetile',
+	'feturbulence',
+	'animatemotion',
+	'animatetransform',
 ]);
 
 const SVG_CANONICAL_TAGS = new Map<string, string>([
+	['clippath', 'clipPath'],
 	['lineargradient', 'linearGradient'],
 	['radialgradient', 'radialGradient'],
-	['clippath', 'clipPath'],
+	['foreignobject', 'foreignObject'],
+	['fegaussianblur', 'feGaussianBlur'],
+	['fecolormatrix', 'feColorMatrix'],
+	['fecomposite', 'feComposite'],
+	['fedropshadow', 'feDropShadow'],
+	['feflood', 'feFlood'],
 	['feimage', 'feImage'],
+	['femerge', 'feMerge'],
+	['femergenode', 'feMergeNode'],
+	['feoffset', 'feOffset'],
+	['fecomponenttransfer', 'feComponentTransfer'],
+	['fefunca', 'feFuncA'],
+	['fefuncr', 'feFuncR'],
+	['fefuncg', 'feFuncG'],
+	['fefuncb', 'feFuncB'],
+	['feblend', 'feBlend'],
+	['feconvolvematrix', 'feConvolveMatrix'],
+	['fediffuselighting', 'feDiffuseLighting'],
+	['fedisplacementmap', 'feDisplacementMap'],
+	['fedistantlight', 'feDistantLight'],
+	['femorphology', 'feMorphology'],
+	['fepointlight', 'fePointLight'],
+	['fespecularlighting', 'feSpecularLighting'],
+	['fespotlight', 'feSpotLight'],
+	['fetile', 'feTile'],
+	['feturbulence', 'feTurbulence'],
+	['textpath', 'textPath'],
+	['animatemotion', 'animateMotion'],
+	['animatetransform', 'animateTransform'],
 ]);
 
 const SVG_CANONICAL_ATTRS = new Map<string, string>([
@@ -455,7 +579,24 @@ const SVG_CANONICAL_ATTRS = new Map<string, string>([
 	['clippathunits', 'clipPathUnits'],
 	['patternunits', 'patternUnits'],
 	['patterntransform', 'patternTransform'],
+	['patterncontentunits', 'patternContentUnits'],
 	['spreadmethod', 'spreadMethod'],
+	['stddeviation', 'stdDeviation'],
+	['filterunits', 'filterUnits'],
+	['primitiveunits', 'primitiveUnits'],
+	['maskunits', 'maskUnits'],
+	['maskcontentunits', 'maskContentUnits'],
+	['textlength', 'textLength'],
+	['startoffset', 'startOffset'],
+	['pathlength', 'pathLength'],
+	['markerwidth', 'markerWidth'],
+	['markerheight', 'markerHeight'],
+	['markerunits', 'markerUnits'],
+	['refx', 'refX'],
+	['refy', 'refY'],
+	['basefrequency', 'baseFrequency'],
+	['numoctaves', 'numOctaves'],
+	['tablevalues', 'tableValues'],
 ]);
 
 const INERT_TAGS = new Set([
@@ -472,10 +613,8 @@ const INERT_TAGS = new Set([
 	'frameset',
 	'applet',
 	'portal',
-	'foreignobject',
 	'animate',
 	'set',
-	'use',
 ]);
 
 const SAFE_ATTRS = new Set([
@@ -750,6 +889,9 @@ export class ViewportHost {
 	private readonly appendListPool: number[][] = [];
 	private readonly sheets = new Map<number, string>();
 	private readonly rawSheets = new Map<number, string>();
+	private readonly sheetBaseUrls = new Map<number, string>();
+	private readonly sheetFontFaces = new Map<number, string>();
+	private hostFontStyleEl: HostDOMElementLike | null = null;
 	private readonly constructedSheets = new Map<number, CSSStyleSheet>();
 	private readonly dirtySheetIds = new Set<number>();
 	private readonly fallbackStyleNodes = new Map<number, HostDOMElementLike>();
@@ -797,8 +939,10 @@ export class ViewportHost {
 	private readonly scopeViewportUnits: boolean;
 	private readonly cssPrefix: string;
 	private readonly rootRoles = new Map<number, string>();
+	private readonly nodeTagNames = new Map<number, string>();
 	private readonly inertNodeIds = new Set<number>();
 	private readonly svgNodeIds = new Set<number>();
+	private readonly svgHrefMirrorNodeIds = new Set<number>();
 	private readonly mediaNodeIds = new Set<number>();
 	private readonly transferredCanvases = new Set<number>();
 	private readonly boundMediaNodes = new Map<number, () => void>();
@@ -835,6 +979,7 @@ export class ViewportHost {
 		sharedFonts: Map<string, string>;
 		namespaceCustomProps: boolean;
 		scopeViewportUnits: boolean;
+		hoistFontFaces: boolean;
 	};
 	private readonly onScheduledFrame = (): void => {
 		this.pendingFrameId = null;
@@ -848,6 +993,8 @@ export class ViewportHost {
 	private pendingFrameId: number | null = null;
 	private pendingMoveFrameId: number | null = null;
 	private sheetsDirty = false;
+	private renderBlocked = false;
+	private renderGateTimer: ReturnType<typeof setTimeout> | null = null;
 	private disposed = false;
 
 	constructor(hostElement: HostElementLike, options: ViewportHostOptions) {
@@ -883,6 +1030,7 @@ export class ViewportHost {
 			sharedFonts: this.sharedFonts,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
+			hoistFontFaces: true,
 		};
 
 		const doc =
@@ -935,6 +1083,7 @@ export class ViewportHost {
 		setElementClassName(this.rootEl, this.rootClass);
 		this.rootEl.style.setProperty('all', 'initial');
 		this.rootEl.style.setProperty('display', 'block');
+		this.rootEl.style.setProperty('position', 'relative');
 		this.rootEl.style.setProperty('width', '100%');
 		this.rootEl.style.setProperty('height', '100%');
 		this.rootEl.style.setProperty('box-sizing', 'border-box');
@@ -1196,6 +1345,8 @@ export class ViewportHost {
 		this.childContainers.clear();
 		this.inertNodeIds.clear();
 		this.svgNodeIds.clear();
+		this.svgHrefMirrorNodeIds.clear();
+		this.nodeTagNames.clear();
 		this.mediaNodeIds.clear();
 		this.rootRoles.clear();
 		this.transferredCanvases.clear();
@@ -1258,6 +1409,9 @@ export class ViewportHost {
 			this.sheets.set(0, resetCss);
 		}
 		this.rawSheets.clear();
+		this.sheetBaseUrls.clear();
+		this.sheetFontFaces.clear();
+		this.removeHostFontStyleEl();
 		this.sharedKeyframes.clear();
 		this.sharedFonts.clear();
 		const baseConstructed = this.constructedSheets.get(0);
@@ -1283,6 +1437,50 @@ export class ViewportHost {
 		if (newBaseUrl) {
 			this.setBaseUrl(newBaseUrl);
 		}
+		this.setRenderBlocked(true);
+	}
+
+	get isRenderBlocked(): boolean {
+		return this.renderBlocked;
+	}
+
+	setRenderBlocked(blocked: boolean, maxWaitMs = 900): void {
+		if (this.disposed) return;
+		if (this.renderGateTimer !== null) {
+			clearTimeout(this.renderGateTimer);
+			this.renderGateTimer = null;
+		}
+		if (blocked) {
+			this.renderBlocked = true;
+			this.rootEl.style.setProperty('visibility', 'hidden');
+			const delay = Number.isFinite(maxWaitMs) ? Math.max(0, maxWaitMs) : 900;
+			const timer = setTimeout(() => {
+				this.renderGateTimer = null;
+				if (!this.disposed && this.renderBlocked) {
+					this.setRenderBlocked(false);
+				}
+			}, delay);
+			if (
+				typeof timer === 'object' &&
+				timer !== null &&
+				typeof (timer as { unref?: () => void }).unref === 'function'
+			) {
+				(timer as { unref: () => void }).unref();
+			}
+			this.renderGateTimer = timer;
+			return;
+		}
+		this.renderBlocked = false;
+		if (this.pending.length > 0 || this.pendingAppends.size > 0) {
+			this.flush();
+		}
+		if (this.sheetsDirty || this.dirtySheetIds.size > 0) {
+			this.sheetsDirty = false;
+			this.syncStyleSheets();
+		} else {
+			this.syncStyleSheets();
+		}
+		this.rootEl.style.removeProperty('visibility');
 	}
 
 	private getNode(nodeId: number): HostDOMNodeLike | undefined {
@@ -1475,6 +1673,9 @@ export class ViewportHost {
 				this.removedLayoutNodeIds.clear();
 			}
 			applied = coalescedLen;
+		} else if (this.sheetsDirty) {
+			this.sheetsDirty = false;
+			this.syncStyleSheets();
 		}
 
 		if (this.childViewports.size > 0) {
@@ -1605,8 +1806,10 @@ export class ViewportHost {
 			this.nodeAttrKeys.delete(id);
 		}
 		this.rootRoles.delete(id);
+		this.nodeTagNames.delete(id);
 		this.inertNodeIds.delete(id);
 		this.svgNodeIds.delete(id);
+		this.svgHrefMirrorNodeIds.delete(id);
 		this.mediaNodeIds.delete(id);
 		const unbind = this.boundMediaNodes.get(id);
 		if (unbind) {
@@ -1663,7 +1866,9 @@ export class ViewportHost {
 
 	private makeCssUrlResolver(
 		pendingUrls?: Set<string>,
+		baseUrlOverride?: string,
 	): (rawUrl: string, base?: string) => string {
+		const fallbackBase = baseUrlOverride || this.baseUrl;
 		return (rawUrl: string, base?: string): string => {
 			const compactLower = stripAsciiControlAndSpace(rawUrl).toLowerCase();
 			if (
@@ -1680,9 +1885,10 @@ export class ViewportHost {
 			) {
 				return 'data:,';
 			}
+			const effectiveBase = base || fallbackBase;
 			let abs = rawUrl;
 			try {
-				abs = new URL(rawUrl, base || this.baseUrl).href;
+				abs = new URL(rawUrl, effectiveBase).href;
 			} catch {
 				// Leave unparseable strings untouched.
 			}
@@ -1694,7 +1900,7 @@ export class ViewportHost {
 					return 'data:,';
 				}
 				if (this.resolveUrl) {
-					const mapped = this.resolveUrl(abs, base || this.baseUrl);
+					const mapped = this.resolveUrl(abs, effectiveBase);
 					return mapped && mapped !== 'about:invalid' ? mapped : 'data:,';
 				}
 				// Never leak raw cross-origin network URLs under host COEP.
@@ -1710,7 +1916,10 @@ export class ViewportHost {
 		let changed = false;
 		await Promise.all(
 			Array.from(urls, async (absUrl) => {
-				if (this.resolvedBlobUrls.has(absUrl)) return;
+				if (this.resolvedBlobUrls.has(absUrl)) {
+					changed = true;
+					return;
+				}
 				const blobUrl = await this.loadAssetBlobUrl!(absUrl).catch(() => null);
 				if (blobUrl && !this.disposed) {
 					this.resolvedBlobUrls.set(absUrl, blobUrl);
@@ -1721,19 +1930,96 @@ export class ViewportHost {
 		return changed;
 	}
 
-	private rescopeSheet(sheetId: number): void {
+	private rescopeSheet(sheetId: number, remainingPasses = 1): void {
 		if (this.disposed) return;
 		const rawCss = this.rawSheets.get(sheetId);
 		if (rawCss === undefined) return;
+		const sheetBaseUrl = this.sheetBaseUrls.get(sheetId) ?? this.baseUrl;
 		const pending = new Set<string>();
 		const scoped = scopeCSS(rawCss, {
 			...this.scopeCssOptions,
-			resolveUrl: this.makeCssUrlResolver(pending),
+			baseUrl: sheetBaseUrl,
+			resolveUrl: this.makeCssUrlResolver(pending, sheetBaseUrl),
 		});
 		this.sheets.set(sheetId, scoped.css);
+		if (scoped.fontFacesCss) {
+			this.sheetFontFaces.set(sheetId, scoped.fontFacesCss);
+		} else {
+			this.sheetFontFaces.delete(sheetId);
+		}
 		this.dirtySheetIds.add(sheetId);
 		this.sheetsDirty = true;
 		this.scheduleFlush();
+		if (remainingPasses > 0 && pending.size > 0) {
+			void this.fetchCssAssetBlobs(pending).then((changed) => {
+				if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
+					this.rescopeSheet(sheetId, remainingPasses - 1);
+				}
+			});
+		}
+	}
+
+	private setSvgHrefAttr(
+		nodeId: number,
+		node: HostDOMElementLike,
+		attrLower: string,
+		value: string,
+	): void {
+		const mirror = this.svgHrefMirrorNodeIds.has(nodeId);
+		if (attrLower === 'xlink:href') {
+			if (typeof node.setAttributeNS === 'function') {
+				node.setAttributeNS(XLINK_NAMESPACE, 'xlink:href', value);
+			} else {
+				node.setAttribute('xlink:href', value);
+			}
+			if (mirror) {
+				node.setAttribute('href', value);
+			}
+			return;
+		}
+		node.setAttribute('href', value);
+		if (mirror) {
+			if (typeof node.setAttributeNS === 'function') {
+				node.setAttributeNS(XLINK_NAMESPACE, 'xlink:href', value);
+			} else {
+				node.setAttribute('xlink:href', value);
+			}
+		}
+	}
+
+	private removeHostFontStyleEl(): void {
+		if (this.hostFontStyleEl) {
+			this.hostFontStyleEl.textContent = '';
+			if (this.hostFontStyleEl.parentNode) {
+				this.hostFontStyleEl.parentNode.removeChild(this.hostFontStyleEl);
+			}
+			this.hostFontStyleEl = null;
+		}
+	}
+
+	private syncHostFontStyles(): void {
+		const parts: string[] = [];
+		for (const css of this.sheetFontFaces.values()) {
+			if (css) parts.push(css);
+		}
+		const combined = parts.join('\n');
+		if (!combined) {
+			this.removeHostFontStyleEl();
+			return;
+		}
+		const head = this.hostDoc.head ?? null;
+		if (!head) return;
+		if (!this.hostFontStyleEl) {
+			const styleEl = this.hostDoc.createElement('style');
+			styleEl.setAttribute('data-stomp-fonts', this.instanceId);
+			head.appendChild(styleEl);
+			this.hostFontStyleEl = styleEl;
+		} else if (!this.hostFontStyleEl.parentNode) {
+			head.appendChild(this.hostFontStyleEl);
+		}
+		if (this.hostFontStyleEl.textContent !== combined) {
+			this.hostFontStyleEl.textContent = combined;
+		}
 	}
 
 	private applyClassAttr(
@@ -1783,7 +2069,11 @@ export class ViewportHost {
 						: this.hostDoc.createElement(SAFE_TAGS.has(rawTag) ? rawTag : tag);
 					if (SVG_TAGS.has(tag)) {
 						this.svgNodeIds.add(cmd.nodeId);
+						if (tag === 'use' || tag === 'image') {
+							this.svgHrefMirrorNodeIds.add(cmd.nodeId);
+						}
 					}
+					this.nodeTagNames.set(cmd.nodeId, tag);
 					if (this.writeNodeIdAttr) {
 						el.setAttribute(this.nodeIdAttr, String(cmd.nodeId));
 					}
@@ -1839,6 +2129,7 @@ export class ViewportHost {
 						this.inertNodeIds.add(cmd.nodeId);
 					}
 				}
+				this.nodeTagNames.set(cmd.nodeId, tag);
 				this.setNode(cmd.nodeId, el, true);
 				this.dirtyLayoutNodeIds.add(cmd.nodeId);
 				return;
@@ -1873,6 +2164,23 @@ export class ViewportHost {
 					(attrLower.length >= 2 &&
 						attrLower.charCodeAt(0) === 111 &&
 						attrLower.charCodeAt(1) === 110)
+				) {
+					return;
+				}
+				const nodeTag = this.nodeTagNames.get(cmd.nodeId);
+				// Never let host <form> hold raw external action/target or host <a>/<area> open raw tabs.
+				if (
+					nodeTag === 'form' &&
+					(attrLower === 'action' || attrLower === 'target')
+				) {
+					return;
+				}
+				if ((nodeTag === 'a' || nodeTag === 'area') && attrLower === 'target') {
+					return;
+				}
+				if (
+					(nodeTag === 'button' || nodeTag === 'input') &&
+					(attrLower === 'formaction' || attrLower === 'formtarget')
 				) {
 					return;
 				}
@@ -1979,7 +2287,16 @@ export class ViewportHost {
 												return;
 											}
 											this.resolvedBlobUrls.set(absUrl, blobUrl);
-											node.setAttribute(outName, blobUrl);
+											if (isSvgHref) {
+												this.setSvgHrefAttr(
+													cmd.nodeId,
+													node,
+													attrLower,
+													blobUrl,
+												);
+											} else {
+												node.setAttribute(outName, blobUrl);
+											}
 											if (
 												attrLower === 'src' &&
 												this.mediaNodeIds.has(cmd.nodeId)
@@ -2139,7 +2456,11 @@ export class ViewportHost {
 					}
 				}
 				if (outValue === 'about:invalid') return;
-				node.setAttribute(outName, outValue);
+				if (isSvgHref) {
+					this.setSvgHrefAttr(cmd.nodeId, node, attrLower, outValue);
+				} else {
+					node.setAttribute(outName, outValue);
+				}
 				if (attrLower === 'src' && this.mediaNodeIds.has(cmd.nodeId)) {
 					this.bindMediaElementListeners(cmd.nodeId, node);
 				}
@@ -2176,7 +2497,26 @@ export class ViewportHost {
 					const outName = this.svgNodeIds.has(cmd.nodeId)
 						? (SVG_CANONICAL_ATTRS.get(attrLower) ?? rawName)
 						: rawName;
-					node.removeAttribute(outName);
+					if (
+						this.svgNodeIds.has(cmd.nodeId) &&
+						(attrLower === 'xlink:href' || attrLower === 'href')
+					) {
+						if (
+							attrLower === 'xlink:href' ||
+							this.svgHrefMirrorNodeIds.has(cmd.nodeId)
+						) {
+							node.removeAttributeNS?.(XLINK_NAMESPACE, 'href');
+							node.removeAttribute('xlink:href');
+						}
+						if (
+							attrLower === 'href' ||
+							this.svgHrefMirrorNodeIds.has(cmd.nodeId)
+						) {
+							node.removeAttribute('href');
+						}
+					} else {
+						node.removeAttribute(outName);
+					}
 				}
 				return;
 			}
@@ -2278,25 +2618,40 @@ export class ViewportHost {
 				return;
 			}
 			case MUTATION_OP.SET_SHEET: {
-				this.rawSheets.set(cmd.sheetId, cmd.cssText);
+				const { baseUrl: sheetBaseUrl, css: cleanCss } = parseSheetBaseHeader(
+					cmd.cssText,
+				);
+				this.rawSheets.set(cmd.sheetId, cleanCss);
+				if (sheetBaseUrl) {
+					this.sheetBaseUrls.set(cmd.sheetId, sheetBaseUrl);
+				} else {
+					this.sheetBaseUrls.delete(cmd.sheetId);
+				}
+				const effectiveBase = sheetBaseUrl ?? this.baseUrl;
 				const pendingUrls = this.loadAssetBlobUrl
 					? new Set<string>()
 					: undefined;
 				const resolver =
 					this.loadAssetBlobUrl || !this.resolveUrl
-						? this.makeCssUrlResolver(pendingUrls)
+						? this.makeCssUrlResolver(pendingUrls, effectiveBase)
 						: this.resolveUrl;
-				const scoped = scopeCSS(cmd.cssText, {
+				const scoped = scopeCSS(cleanCss, {
 					...this.scopeCssOptions,
+					baseUrl: effectiveBase,
 					resolveUrl: resolver,
 				});
 				this.sheets.set(cmd.sheetId, scoped.css);
+				if (scoped.fontFacesCss) {
+					this.sheetFontFaces.set(cmd.sheetId, scoped.fontFacesCss);
+				} else {
+					this.sheetFontFaces.delete(cmd.sheetId);
+				}
 				this.dirtySheetIds.add(cmd.sheetId);
 				this.sheetsDirty = true;
 				if (pendingUrls && pendingUrls.size > 0) {
 					void this.fetchCssAssetBlobs(pendingUrls).then((changed) => {
 						if (changed && !this.disposed && this.rawSheets.has(cmd.sheetId)) {
-							this.rescopeSheet(cmd.sheetId);
+							this.rescopeSheet(cmd.sheetId, 1);
 						}
 					});
 				}
@@ -2370,6 +2725,7 @@ export class ViewportHost {
 	}
 
 	private syncStyleSheets(): void {
+		this.syncHostFontStyles();
 		if (
 			typeof CSSStyleSheet !== 'undefined' &&
 			typeof CSSStyleSheet.prototype.replaceSync === 'function' &&
@@ -2533,6 +2889,7 @@ export class ViewportHost {
 			if (vNode) {
 				const vEvent =
 					forwarded.key !== undefined ||
+					forwarded.keyCode !== undefined ||
 					forwarded.clientX !== undefined ||
 					forwarded.movementX !== undefined ||
 					forwarded.movementY !== undefined ||
@@ -2573,6 +2930,163 @@ export class ViewportHost {
 		}
 	}
 
+	private shouldPreventNativeNavigation(
+		type: string,
+		rawEvent: any,
+		rawTarget: any,
+	): boolean {
+		if (type === 'submit') return true;
+		if (type === 'keydown') {
+			const isEnter =
+				(rawEvent?.key === 'Enter' ||
+					rawEvent?.code === 'Enter' ||
+					rawEvent?.code === 'NumpadEnter' ||
+					rawEvent?.keyCode === 13 ||
+					rawEvent?.which === 13) &&
+				!rawEvent?.shiftKey &&
+				!rawEvent?.isComposing;
+			if (isEnter && rawTarget && rawTarget.nodeType === 1) {
+				const mappedId = this.nodeIds.get(rawTarget);
+				const tag = (
+					(typeof rawTarget.tagName === 'string' && rawTarget.tagName) ||
+					(typeof rawTarget.localName === 'string' && rawTarget.localName) ||
+					(mappedId !== undefined
+						? (this.nodeTagNames.get(mappedId) ?? '')
+						: '')
+				).toLowerCase();
+				if (
+					tag === 'textarea' &&
+					typeof rawTarget.getAttribute === 'function'
+				) {
+					const rows = (rawTarget.getAttribute('rows') ?? '').trim();
+					const role = (rawTarget.getAttribute('role') ?? '')
+						.trim()
+						.toLowerCase();
+					const enterKeyHint = (rawTarget.getAttribute('enterkeyhint') ?? '')
+						.trim()
+						.toLowerCase();
+					const name = (rawTarget.getAttribute('name') ?? '')
+						.trim()
+						.toLowerCase();
+					const id = (rawTarget.getAttribute('id') ?? '').trim().toLowerCase();
+					const attrType = (rawTarget.getAttribute('type') ?? '')
+						.trim()
+						.toLowerCase();
+					if (
+						rows === '1' ||
+						role === 'combobox' ||
+						role === 'searchbox' ||
+						enterKeyHint === 'search' ||
+						enterKeyHint === 'go' ||
+						enterKeyHint === 'send' ||
+						name === 'q' ||
+						id === 'sb_form_q' ||
+						attrType === 'search'
+					) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		if (type !== 'click' && type !== 'auxclick') return false;
+
+		const ancestors: any[] = [];
+		if (typeof rawEvent?.composedPath === 'function') {
+			try {
+				const path = rawEvent.composedPath();
+				if (Array.isArray(path)) {
+					for (let i = 0; i < path.length; i++) {
+						const entry = path[i];
+						if (
+							entry === this.shadowRoot ||
+							entry === this.hostEl ||
+							entry === this.hostDoc
+						) {
+							break;
+						}
+						if (entry && entry.nodeType === 1) {
+							ancestors.push(entry);
+						}
+					}
+				}
+			} catch {
+				// Fall back to parentNode traversal below.
+			}
+		}
+		if (ancestors.length === 0) {
+			let cur: any = rawTarget;
+			while (
+				cur &&
+				cur !== this.shadowRoot &&
+				cur !== this.hostEl &&
+				cur !== this.hostDoc
+			) {
+				if (cur.nodeType === 1) {
+					ancestors.push(cur);
+				}
+				cur = cur.parentNode ?? null;
+			}
+		}
+
+		let sawSubmitControl = false;
+		for (let i = 0; i < ancestors.length; i++) {
+			const el = ancestors[i];
+			const mappedId = this.nodeIds.get(el);
+			const tag = (
+				(typeof el.tagName === 'string' && el.tagName) ||
+				(typeof el.localName === 'string' && el.localName) ||
+				(mappedId !== undefined ? (this.nodeTagNames.get(mappedId) ?? '') : '')
+			).toLowerCase();
+
+			if (tag === 'a' || tag === 'area') {
+				const hasHref =
+					typeof el.hasAttribute === 'function'
+						? el.hasAttribute('href')
+						: typeof el.getAttribute === 'function' &&
+							el.getAttribute('href') !== null;
+				if (hasHref) return true;
+			} else if (tag === 'button') {
+				const rawType =
+					typeof el.getAttribute === 'function'
+						? el.getAttribute('type')
+						: typeof el.type === 'string'
+							? el.type
+							: null;
+				const btnType = (rawType ?? '').trim().toLowerCase();
+				if (btnType === '' || btnType === 'submit') {
+					sawSubmitControl = true;
+					const hasFormAttr =
+						typeof el.hasAttribute === 'function'
+							? el.hasAttribute('form')
+							: typeof el.getAttribute === 'function' &&
+								el.getAttribute('form') !== null;
+					if (hasFormAttr) return true;
+				}
+			} else if (tag === 'input') {
+				const rawType =
+					typeof el.getAttribute === 'function'
+						? el.getAttribute('type')
+						: typeof el.type === 'string'
+							? el.type
+							: null;
+				const inpType = (rawType ?? '').trim().toLowerCase();
+				if (inpType === 'submit' || inpType === 'image') {
+					sawSubmitControl = true;
+					const hasFormAttr =
+						typeof el.hasAttribute === 'function'
+							? el.hasAttribute('form')
+							: typeof el.getAttribute === 'function' &&
+								el.getAttribute('form') !== null;
+					if (hasFormAttr) return true;
+				}
+			} else if (tag === 'form' && sawSubmitControl) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private handleShadowEvent(type: string, rawEvent: any): void {
 		if (this.disposed) return;
 		let rawTarget: any;
@@ -2587,6 +3101,12 @@ export class ViewportHost {
 			} catch {
 				rawTarget = null;
 			}
+		}
+		if (
+			typeof rawEvent?.preventDefault === 'function' &&
+			this.shouldPreventNativeNavigation(type, rawEvent, rawTarget)
+		) {
+			rawEvent.preventDefault();
 		}
 		const nodeId = this.findNodeId(rawTarget);
 		if (nodeId >= 0) {
@@ -2627,6 +3147,17 @@ export class ViewportHost {
 					: undefined,
 			};
 			if (typeof rawEvent?.code === 'string') forwarded.code = rawEvent.code;
+			if (type === 'keydown' || type === 'keyup' || type === 'keypress') {
+				if (Number.isFinite(rawEvent?.keyCode)) {
+					forwarded.keyCode = rawEvent.keyCode;
+				}
+				if (Number.isFinite(rawEvent?.charCode)) {
+					forwarded.charCode = rawEvent.charCode;
+				}
+				if (Number.isFinite(rawEvent?.which)) {
+					forwarded.which = rawEvent.which;
+				}
+			}
 			if (typeof rawEvent?.repeat === 'boolean') {
 				forwarded.repeat = rawEvent.repeat;
 			}
@@ -4514,6 +5045,8 @@ export class ViewportHost {
 		this.childContainers.clear();
 		this.inertNodeIds.clear();
 		this.svgNodeIds.clear();
+		this.svgHrefMirrorNodeIds.clear();
+		this.nodeTagNames.clear();
 		this.mediaNodeIds.clear();
 		this.transferredCanvases.clear();
 
@@ -4570,12 +5103,20 @@ export class ViewportHost {
 		this.nodeArray.length = 0;
 		this.sheets.clear();
 		this.rawSheets.clear();
+		this.sheetBaseUrls.clear();
+		this.sheetFontFaces.clear();
+		this.removeHostFontStyleEl();
 		this.resolvedBlobUrls.clear();
 		this.attrResolveGen.clear();
 		this.nodeAttrKeys.clear();
 		this.constructedSheets.clear();
 		this.dirtySheetIds.clear();
 		this.sheetsDirty = false;
+		if (this.renderGateTimer !== null) {
+			clearTimeout(this.renderGateTimer);
+			this.renderGateTimer = null;
+		}
+		this.renderBlocked = false;
 		this.fallbackStyleNodes.clear();
 	}
 }

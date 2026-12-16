@@ -1382,6 +1382,11 @@ export class ShadowFrame {
 		const existing = this.assetBlobCache.get(targetHref);
 		if (existing) return existing;
 		const gen = this.blobCacheGen;
+		const evictIfCurrent = () => {
+			if (this.assetBlobCache.get(targetHref) === pending) {
+				this.assetBlobCache.delete(targetHref);
+			}
+		};
 		const pending = this.fetchBinaryResource(targetHref)
 			.then((res) => {
 				if (
@@ -1390,6 +1395,7 @@ export class ShadowFrame {
 					res.status < 200 ||
 					res.status >= 400
 				) {
+					evictIfCurrent();
 					return null;
 				}
 				let contentType = '';
@@ -1422,7 +1428,10 @@ export class ShadowFrame {
 				}
 				return blobUrl;
 			})
-			.catch(() => null);
+			.catch(() => {
+				evictIfCurrent();
+				return null;
+			});
 		this.assetBlobCache.set(targetHref, pending);
 		return pending;
 	}
@@ -1776,6 +1785,16 @@ export class ShadowFrame {
 						? frame.payload.target
 						: undefined;
 				if (navUrl) {
+					if (target && target.toLowerCase() === '_blank' && this.onOpen) {
+						this.onOpen({
+							url: navUrl,
+							target: '_blank',
+							features: '',
+							noopener: true,
+							noreferrer: false,
+						});
+						break;
+					}
 					if (this.onNavigate) {
 						this.onNavigate(navUrl, {
 							method,
@@ -2024,6 +2043,8 @@ export class ShadowFrame {
 					this.onAdSlot?.(frame.payload.slot ?? frame.payload);
 				} else if (customKind === 'LOAD_STATE') {
 					this.setLoading(Boolean(frame.payload.loading));
+				} else if (customKind === 'RENDER_GATE') {
+					this.viewport.setRenderBlocked(Boolean(frame.payload.blocked));
 				}
 				break;
 			}
@@ -2640,7 +2661,24 @@ export class ShadowFrame {
 					typeof decoded.payload.contentType === 'string'
 						? decoded.payload.contentType
 						: undefined;
-				if (navUrl && this.fetchHtml) {
+				const target =
+					typeof decoded.payload.target === 'string'
+						? decoded.payload.target
+						: undefined;
+				if (
+					navUrl &&
+					target &&
+					target.toLowerCase() === '_blank' &&
+					this.onOpen
+				) {
+					this.onOpen({
+						url: navUrl,
+						target: '_blank',
+						features: '',
+						noopener: true,
+						noreferrer: false,
+					});
+				} else if (navUrl && this.fetchHtml) {
 					const headers = contentType
 						? { 'content-type': contentType }
 						: undefined;

@@ -2,6 +2,7 @@
 // Zero side effects on import; all per-document state uses WeakMaps for strict isolation.
 
 import { VirtualCSSRule, VirtualCSSStyleSheet } from './mdnCssomObservers';
+import { VirtualSubmitEvent } from './mdnEvents';
 import {
 	parseHTMLFragment,
 	scheduleSlotChangeEvent,
@@ -1939,7 +1940,9 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 	override _onDefaultEventAction(event: VirtualEvent): void {
 		if (
 			event.type === 'keydown' &&
+			!event.isTrusted &&
 			(event as { key?: string }).key === 'Enter' &&
+			!(event as { shiftKey?: boolean }).shiftKey &&
 			!this.disabled &&
 			!this.inert
 		) {
@@ -2314,8 +2317,9 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 
 	submit(): void {
 		this._submitCount = (this._submitCount ?? 0) + 1;
-		if (this._ownerDocument) {
-			docFormSubmitHooks.get(this._ownerDocument)?.(this, null);
+		const doc = this._ownerDocument ?? this.ownerDocument;
+		if (doc) {
+			docFormSubmitHooks.get(doc)?.(this, null);
 		}
 	}
 
@@ -2348,17 +2352,17 @@ export class VirtualHTMLFormElement extends VirtualHTMLElement {
 			return;
 		}
 
-		const ev = new VirtualEvent('submit', {
+		const ev = new VirtualSubmitEvent('submit', {
 			bubbles: true,
 			cancelable: true,
+			submitter: submitter ?? null,
 		});
-		(ev as VirtualEvent & { submitter: VirtualHTMLElement | null }).submitter =
-			submitter ?? null;
 
 		if (this.dispatchEvent(ev)) {
 			this._submitCount = (this._submitCount ?? 0) + 1;
-			if (this._ownerDocument) {
-				const hook = docFormSubmitHooks.get(this._ownerDocument);
+			const doc = this._ownerDocument ?? this.ownerDocument;
+			if (doc) {
+				const hook = docFormSubmitHooks.get(doc);
 				if (hook) {
 					hook(this, submitter ?? null);
 					return;

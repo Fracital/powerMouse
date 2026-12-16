@@ -240,6 +240,485 @@ function getNativeOffscreenCanvasCtor(
 	return null;
 }
 
+const moduleCapturedImageDataCtor: typeof ImageData | null =
+	typeof (globalThis as { ImageData?: unknown }).ImageData === 'function' &&
+	(globalThis as { ImageData?: unknown }).ImageData !==
+		(VirtualImageData as unknown)
+		? (globalThis as { ImageData: typeof ImageData }).ImageData
+		: null;
+
+function getNativeImageDataCtor(): typeof ImageData | null {
+	const g = (globalThis as { ImageData?: unknown }).ImageData;
+	if (typeof g === 'function' && g !== (VirtualImageData as unknown)) {
+		return g as typeof ImageData;
+	}
+	return moduleCapturedImageDataCtor;
+}
+
+const workerCanvasDocMap = new WeakMap<
+	WorkerHTMLCanvasElement,
+	() => VirtualDocument
+>();
+const workerCanvasNativeCtorMap = new WeakMap<
+	WorkerHTMLCanvasElement,
+	typeof OffscreenCanvas | null
+>();
+const workerCanvasByDocAndNodeId = new WeakMap<
+	VirtualDocument,
+	Map<number, WorkerHTMLCanvasElement>
+>();
+
+interface ResolvedWebGLTexSource {
+	source: unknown;
+	isPixelFallback: boolean;
+	width: number;
+	height: number;
+}
+
+function makeWebGLFallbackTexSource(
+	pixels?: Uint8ClampedArray | null,
+	width = 1,
+	height = 1,
+): ResolvedWebGLTexSource {
+	const w = Math.max(1, Math.trunc(width));
+	const h = Math.max(1, Math.trunc(height));
+	const expectedLen = w * h * 4;
+	const hasMatchingPixels =
+		pixels instanceof Uint8ClampedArray && pixels.length === expectedLen;
+	const NativeImageData = getNativeImageDataCtor();
+	if (NativeImageData) {
+		try {
+			const data = new Uint8ClampedArray(hasMatchingPixels ? expectedLen : 4);
+			if (hasMatchingPixels) {
+				data.set(pixels);
+				return {
+					source: new NativeImageData(data, w, h),
+					isPixelFallback: false,
+					width: w,
+					height: h,
+				};
+			}
+			return {
+				source: new NativeImageData(data, 1, 1),
+				isPixelFallback: false,
+				width: 1,
+				height: 1,
+			};
+		} catch {
+			// Fall through to Uint8Array pixel-buffer fallback.
+		}
+	}
+	if (hasMatchingPixels) {
+		const data = new Uint8Array(expectedLen);
+		data.set(pixels);
+		return {
+			source: data,
+			isPixelFallback: true,
+			width: w,
+			height: h,
+		};
+	}
+	return {
+		source: new Uint8Array(4),
+		isPixelFallback: true,
+		width: 1,
+		height: 1,
+	};
+}
+
+function isUsableNativeBitmapOrFrame(value: unknown): boolean {
+	if (!value || typeof value !== 'object') return false;
+	if (
+		value instanceof VirtualImageBitmap ||
+		value instanceof VirtualImageData ||
+		value instanceof VirtualElement
+	) {
+		return false;
+	}
+	const obj = value as {
+		closed?: unknown;
+		_closed?: unknown;
+		width?: unknown;
+		height?: unknown;
+		codedWidth?: unknown;
+		codedHeight?: unknown;
+	};
+	if (obj.closed === true || obj._closed === true) return false;
+	if (typeof obj.width === 'number' && typeof obj.height === 'number') {
+		return obj.width > 0 && obj.height > 0;
+	}
+	if (
+		typeof obj.codedWidth === 'number' &&
+		typeof obj.codedHeight === 'number'
+	) {
+		return obj.codedWidth > 0 && obj.codedHeight > 0;
+	}
+	return true;
+}
+
+function resolveWebGLTexSource(source: unknown): ResolvedWebGLTexSource {
+	if (!source || typeof source !== 'object' || ArrayBuffer.isView(source)) {
+		return { source, isPixelFallback: false, width: 0, height: 0 };
+	}
+
+	if (source instanceof WorkerHTMLCanvasElement) {
+		const native = source.getNativeOffscreen();
+		if (native) {
+			return {
+				source: native,
+				isPixelFallback: false,
+				width: native.width,
+				height: native.height,
+			};
+		}
+		const w = Math.trunc(source.width);
+		const h = Math.trunc(source.height);
+		if (w > 0 && h > 0) {
+			return makeWebGLFallbackTexSource(source.getPixelBuffer(), w, h);
+		}
+		return makeWebGLFallbackTexSource();
+	}
+
+	if (source instanceof WorkerOffscreenCanvas) {
+		const native = source.getNativeOffscreen();
+		if (native) {
+			return {
+				source: native,
+				isPixelFallback: false,
+				width: native.width,
+				height: native.height,
+			};
+		}
+		const w = Math.trunc(source.width);
+		const h = Math.trunc(source.height);
+		if (w > 0 && h > 0) {
+			return makeWebGLFallbackTexSource(source.getPixelBuffer(), w, h);
+		}
+		return makeWebGLFallbackTexSource();
+	}
+
+	if (
+		source instanceof VirtualHTMLCanvasElement ||
+		source instanceof VirtualOffscreenCanvas
+	) {
+		const w = Math.trunc(source.width);
+		const h = Math.trunc(source.height);
+		if (w > 0 && h > 0) {
+			return makeWebGLFallbackTexSource(source.getPixelBuffer(), w, h);
+		}
+		return makeWebGLFallbackTexSource();
+	}
+
+	if (source instanceof VirtualElement && source.localName === 'canvas') {
+		const ownerDoc = source.ownerDocument;
+		const backing = ownerDoc
+			? workerCanvasByDocAndNodeId.get(ownerDoc)?.get(source.nodeId)
+			: undefined;
+		if (backing) {
+			return resolveWebGLTexSource(backing);
+		}
+		const pixelSrc = source as unknown as Partial<VirtualCanvasPixelSource>;
+		if (typeof pixelSrc.getPixelBuffer === 'function') {
+			const w = Math.trunc(Number(pixelSrc.width) || 0);
+			const h = Math.trunc(Number(pixelSrc.height) || 0);
+			if (w > 0 && h > 0) {
+				return makeWebGLFallbackTexSource(pixelSrc.getPixelBuffer(), w, h);
+			}
+		}
+		return makeWebGLFallbackTexSource();
+	}
+
+	if (
+		source instanceof VirtualHTMLImageElement ||
+		(source instanceof VirtualElement && source.localName === 'img')
+	) {
+		const imgLike = source as unknown as {
+			_imageBitmap?: unknown;
+			_decodedBitmap?: unknown;
+		};
+		const bmp = imgLike._imageBitmap ?? imgLike._decodedBitmap;
+		if (bmp instanceof VirtualImageBitmap) {
+			if (bmp.width > 0 && bmp.height > 0) {
+				return makeWebGLFallbackTexSource(
+					bmp.getPixelBuffer(),
+					bmp.width,
+					bmp.height,
+				);
+			}
+			return makeWebGLFallbackTexSource();
+		}
+		if (isUsableNativeBitmapOrFrame(bmp)) {
+			const b = bmp as { width?: unknown; height?: unknown };
+			return {
+				source: bmp,
+				isPixelFallback: false,
+				width: Number(b.width) || 0,
+				height: Number(b.height) || 0,
+			};
+		}
+		return makeWebGLFallbackTexSource();
+	}
+
+	if (
+		source instanceof VirtualHTMLVideoElement ||
+		(source instanceof VirtualElement && source.localName === 'video')
+	) {
+		const vidLike = source as unknown as {
+			_videoFrame?: unknown;
+			_imageBitmap?: unknown;
+			_decodedBitmap?: unknown;
+		};
+		const frame =
+			vidLike._videoFrame ?? vidLike._imageBitmap ?? vidLike._decodedBitmap;
+		if (isUsableNativeBitmapOrFrame(frame)) {
+			return { source: frame, isPixelFallback: false, width: 0, height: 0 };
+		}
+		return makeWebGLFallbackTexSource();
+	}
+
+	if (source instanceof VirtualImageData) {
+		return makeWebGLFallbackTexSource(source.data, source.width, source.height);
+	}
+
+	if (source instanceof VirtualImageBitmap) {
+		if (source.width > 0 && source.height > 0) {
+			return makeWebGLFallbackTexSource(
+				source.getPixelBuffer(),
+				source.width,
+				source.height,
+			);
+		}
+		return makeWebGLFallbackTexSource();
+	}
+
+	return { source, isPixelFallback: false, width: 0, height: 0 };
+}
+
+export function unwrapWebGLTexSource(source: unknown): unknown {
+	return resolveWebGLTexSource(source).source;
+}
+
+const wrappedWebGLTexContexts = new WeakSet<object>();
+
+function wrapNativeWebGLTexMethods(nativeCtx: unknown): void {
+	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	if (wrappedWebGLTexContexts.has(nativeCtx)) return;
+	wrappedWebGLTexContexts.add(nativeCtx);
+
+	const ctxObj = nativeCtx as Record<string, unknown>;
+	const wrapMethod = (
+		method: 'texImage2D' | 'texSubImage2D' | 'texImage3D' | 'texSubImage3D',
+		transformArgs: (args: unknown[]) => unknown[],
+	): void => {
+		const orig = ctxObj[method];
+		if (typeof orig !== 'function') return;
+		try {
+			Object.defineProperty(ctxObj, method, {
+				configurable: true,
+				writable: true,
+				value: function wrappedWebGLTex(
+					this: unknown,
+					...args: unknown[]
+				): unknown {
+					const nextArgs = transformArgs(args);
+					return (orig as (...a: unknown[]) => unknown).apply(this, nextArgs);
+				},
+			});
+		} catch {
+			// Ignore non-configurable properties on native WebGL context objects.
+		}
+	};
+
+	// texImage2D overloads:
+	// 6 args: (target, level, internalformat, format, type, source)
+	// 9 args: (target, level, internalformat, width, height, border, format, type, source|pixels|pboOffset)
+	// 10 args: (target, level, internalformat, width, height, border, format, type, srcData, srcOffset)
+	wrapMethod('texImage2D', (args) => {
+		if (args.length === 6) {
+			const resolved = resolveWebGLTexSource(args[5]);
+			if (resolved.isPixelFallback) {
+				return [
+					args[0],
+					args[1],
+					args[2],
+					resolved.width,
+					resolved.height,
+					0,
+					args[3],
+					args[4],
+					resolved.source,
+				];
+			}
+			if (resolved.source !== args[5]) {
+				const next = args.slice();
+				next[5] = resolved.source;
+				return next;
+			}
+			return args;
+		}
+		if (args.length >= 9) {
+			const resolved = resolveWebGLTexSource(args[8]);
+			if (resolved.source !== args[8]) {
+				const next = args.slice();
+				if (resolved.isPixelFallback) {
+					next[3] = resolved.width;
+					next[4] = resolved.height;
+				}
+				next[8] = resolved.source;
+				return next;
+			}
+		}
+		return args;
+	});
+
+	// texSubImage2D overloads:
+	// 7 args: (target, level, xoffset, yoffset, format, type, source)
+	// 9 args: (target, level, xoffset, yoffset, width, height, format, type, source|pixels|pboOffset)
+	// 10 args: (target, level, xoffset, yoffset, width, height, format, type, srcData, srcOffset)
+	wrapMethod('texSubImage2D', (args) => {
+		if (args.length === 7) {
+			const resolved = resolveWebGLTexSource(args[6]);
+			if (resolved.isPixelFallback) {
+				return [
+					args[0],
+					args[1],
+					args[2],
+					args[3],
+					resolved.width,
+					resolved.height,
+					args[4],
+					args[5],
+					resolved.source,
+				];
+			}
+			if (resolved.source !== args[6]) {
+				const next = args.slice();
+				next[6] = resolved.source;
+				return next;
+			}
+			return args;
+		}
+		if (args.length >= 9) {
+			const resolved = resolveWebGLTexSource(args[8]);
+			if (resolved.source !== args[8]) {
+				const next = args.slice();
+				if (resolved.isPixelFallback) {
+					next[4] = resolved.width;
+					next[5] = resolved.height;
+				}
+				next[8] = resolved.source;
+				return next;
+			}
+		}
+		return args;
+	});
+
+	// texImage3D overloads (WebGL2):
+	// 10 args: (target, level, internalformat, width, height, depth, border, format, type, source|pixels|pboOffset)
+	// 11 args: (target, level, internalformat, width, height, depth, border, format, type, srcData, srcOffset)
+	wrapMethod('texImage3D', (args) => {
+		if (args.length >= 10) {
+			const resolved = resolveWebGLTexSource(args[9]);
+			if (resolved.source !== args[9]) {
+				const next = args.slice();
+				if (resolved.isPixelFallback) {
+					next[3] = resolved.width;
+					next[4] = resolved.height;
+					next[5] = 1;
+				}
+				next[9] = resolved.source;
+				return next;
+			}
+		}
+		return args;
+	});
+
+	// texSubImage3D overloads (WebGL2):
+	// 11 args: (target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, source|pixels|pboOffset)
+	// 12 args: (target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, srcData, srcOffset)
+	wrapMethod('texSubImage3D', (args) => {
+		if (args.length >= 11) {
+			const resolved = resolveWebGLTexSource(args[10]);
+			if (resolved.source !== args[10]) {
+				const next = args.slice();
+				if (resolved.isPixelFallback) {
+					next[5] = resolved.width;
+					next[6] = resolved.height;
+					next[7] = 1;
+				}
+				next[10] = resolved.source;
+				return next;
+			}
+		}
+		return args;
+	});
+}
+
+function unwrapNativeDrawImageSource(source: unknown): {
+	skip: boolean;
+	nativeSource: unknown;
+} {
+	if (source instanceof WorkerHTMLCanvasElement) {
+		const native = source.getNativeOffscreen();
+		if (native && native.width > 0 && native.height > 0) {
+			return { skip: false, nativeSource: native };
+		}
+		return { skip: true, nativeSource: null };
+	}
+	if (source instanceof WorkerOffscreenCanvas) {
+		const native = source.getNativeOffscreen();
+		if (native && native.width > 0 && native.height > 0) {
+			return { skip: false, nativeSource: native };
+		}
+		return { skip: true, nativeSource: null };
+	}
+	if (source instanceof VirtualHTMLImageElement) {
+		const bmp =
+			(
+				source as unknown as {
+					_imageBitmap?: unknown;
+					_decodedBitmap?: unknown;
+				}
+			)._imageBitmap ??
+			(source as unknown as { _decodedBitmap?: unknown })._decodedBitmap;
+		if (bmp && typeof bmp === 'object') {
+			return { skip: false, nativeSource: bmp };
+		}
+		return { skip: true, nativeSource: null };
+	}
+	return { skip: false, nativeSource: source };
+}
+
+function wrapNativeDrawImage(nativeCtx: unknown): void {
+	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	const ctxObj = nativeCtx as Record<string, unknown>;
+	const orig = ctxObj.drawImage;
+	if (typeof orig !== 'function') return;
+	try {
+		Object.defineProperty(ctxObj, 'drawImage', {
+			configurable: true,
+			writable: true,
+			value: function wrappedNativeDrawImage(
+				this: unknown,
+				...args: unknown[]
+			): unknown {
+				if (args.length > 0) {
+					const unwrapped = unwrapNativeDrawImageSource(args[0]);
+					if (unwrapped.skip) return undefined;
+					if (unwrapped.nativeSource !== args[0]) {
+						const nextArgs = args.slice();
+						nextArgs[0] = unwrapped.nativeSource;
+						return (orig as (...a: unknown[]) => unknown).apply(this, nextArgs);
+					}
+				}
+				return (orig as (...a: unknown[]) => unknown).apply(this, args);
+			},
+		});
+	} catch {
+		// Ignore non-configurable drawImage on native context objects.
+	}
+}
+
 class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _glCtx:
 		VirtualWebGLRenderingContext | VirtualWebGL2RenderingContext | null = null;
@@ -248,8 +727,34 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _nativeCtx: unknown = null;
 	private _isWorkerNativeOffscreen = false;
 	private _presentDirty = false;
+	private _presentMicrotaskQueued = false;
+	private _presentCancelRegistered = false;
 	private _presentRafId: number | null = null;
 	private _presentRafCancel: (() => void) | null = null;
+
+	getNativeOffscreen(): OffscreenCanvas | null {
+		return this._nativeOffscreen;
+	}
+
+	private _registerForDocLookup(): void {
+		const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+		if (
+			typeof rawNodeId !== 'number' ||
+			!Number.isFinite(rawNodeId) ||
+			rawNodeId <= 0
+		) {
+			return;
+		}
+		const resolveDoc = workerCanvasDocMap.get(this);
+		if (!resolveDoc) return;
+		const doc = resolveDoc();
+		let byId = workerCanvasByDocAndNodeId.get(doc);
+		if (!byId) {
+			byId = new Map<number, WorkerHTMLCanvasElement>();
+			workerCanvasByDocAndNodeId.set(doc, byId);
+		}
+		byId.set(rawNodeId, this);
+	}
 
 	private _getTransferredOffscreen(): OffscreenCanvas | null {
 		const entry = canvasBridgeMap.get(this);
@@ -272,15 +777,20 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _scheduleBitmapPresent(): void {
 		if (!this._isWorkerNativeOffscreen) return;
 		this._presentDirty = true;
-		if (this._presentRafId !== null) return;
 		const entry = canvasBridgeMap.get(this);
 		if (!entry || entry.isDisposed()) return;
 		const targetBridge = entry.canvasBridge ?? entry.bridge;
 		if (typeof targetBridge.presentBitmap !== 'function') return;
 
 		const flush = (): void => {
-			this._presentRafId = null;
-			this._presentRafCancel = null;
+			if (this._presentRafCancel) {
+				const cancel = this._presentRafCancel;
+				this._presentRafCancel = null;
+				this._presentRafId = null;
+				cancel();
+			} else {
+				this._presentRafId = null;
+			}
 			if (!this._presentDirty || !this._isWorkerNativeOffscreen) return;
 			const currentEntry = canvasBridgeMap.get(this);
 			if (!currentEntry || currentEntry.isDisposed()) return;
@@ -322,25 +832,41 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			}
 		};
 
-		if (typeof globalThis.requestAnimationFrame === 'function') {
-			const id = globalThis.requestAnimationFrame(() => flush());
-			this._presentRafId = id;
-			this._presentRafCancel = () => {
-				if (typeof globalThis.cancelAnimationFrame === 'function') {
-					globalThis.cancelAnimationFrame(id);
-				}
-			};
-		} else {
-			const timer = setTimeout(() => flush(), 0);
-			this._presentRafId = timer as unknown as number;
-			this._presentRafCancel = () => clearTimeout(timer);
+		const isWebGL = this._ctxType === 'webgl' || this._ctxType === 'webgl2';
+		if (isWebGL && !this._presentMicrotaskQueued) {
+			this._presentMicrotaskQueued = true;
+			queueMicrotask(() => {
+				this._presentMicrotaskQueued = false;
+				flush();
+			});
 		}
-		entry.registerCancel?.(() => {
-			this._presentDirty = false;
-			this._presentRafCancel?.();
-			this._presentRafId = null;
-			this._presentRafCancel = null;
-		});
+
+		if (this._presentRafId === null) {
+			if (typeof globalThis.requestAnimationFrame === 'function') {
+				const id = globalThis.requestAnimationFrame(() => flush());
+				this._presentRafId = id;
+				this._presentRafCancel = () => {
+					if (typeof globalThis.cancelAnimationFrame === 'function') {
+						globalThis.cancelAnimationFrame(id);
+					}
+				};
+			} else if (!isWebGL) {
+				const timer = setTimeout(() => flush(), 0);
+				this._presentRafId = timer as unknown as number;
+				this._presentRafCancel = () => clearTimeout(timer);
+			}
+		}
+
+		if (!this._presentCancelRegistered) {
+			this._presentCancelRegistered = true;
+			entry.registerCancel?.(() => {
+				this._presentDirty = false;
+				this._presentMicrotaskQueued = false;
+				this._presentRafCancel?.();
+				this._presentRafId = null;
+				this._presentRafCancel = null;
+			});
+		}
 	}
 
 	private _attachDirtyFramePresenter(nativeCtx: unknown): void {
@@ -360,6 +886,20 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 						this: unknown,
 						...args: unknown[]
 					): unknown {
+						if (method === 'drawImage' && args.length > 0) {
+							const unwrapped = unwrapNativeDrawImageSource(args[0]);
+							if (unwrapped.skip) return undefined;
+							if (unwrapped.nativeSource !== args[0]) {
+								const nextArgs = args.slice();
+								nextArgs[0] = unwrapped.nativeSource;
+								const res = (orig as (...a: unknown[]) => unknown).apply(
+									this,
+									nextArgs,
+								);
+								schedulePresent();
+								return res;
+							}
+						}
 						const res = (orig as (...a: unknown[]) => unknown).apply(
 							this,
 							args,
@@ -457,6 +997,15 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 					this._nativeOffscreen = transferred;
 					this._nativeCtx = nativeCtx;
 					this._isWorkerNativeOffscreen = false;
+					this._registerForDocLookup();
+					if (normalizedType === '2d') {
+						wrapNativeDrawImage(nativeCtx);
+					} else if (
+						normalizedType === 'webgl' ||
+						normalizedType === 'webgl2'
+					) {
+						wrapNativeWebGLTexMethods(nativeCtx);
+					}
 					return nativeCtx as unknown as AnyCanvasContext;
 				}
 			} catch {
@@ -471,7 +1020,7 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		) {
 			const entry = canvasBridgeMap.get(this);
 			const NativeOffscreenCtor = getNativeOffscreenCanvasCtor(
-				entry?.nativeOffscreenCtor,
+				entry?.nativeOffscreenCtor ?? workerCanvasNativeCtorMap.get(this),
 			);
 			if (NativeOffscreenCtor) {
 				try {
@@ -495,7 +1044,11 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 							this._nativeOffscreen = workerOffscreen;
 							this._nativeCtx = nativeCtx;
 							this._isWorkerNativeOffscreen = true;
+							this._registerForDocLookup();
 							this._attachDirtyFramePresenter(nativeCtx);
+							if (normalizedType === 'webgl' || normalizedType === 'webgl2') {
+								wrapNativeWebGLTexMethods(nativeCtx);
+							}
 							return nativeCtx as unknown as AnyCanvasContext;
 						}
 					}
@@ -507,6 +1060,7 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 
 		if (contextId === '2d') {
 			this._ctxType = '2d';
+			this._registerForDocLookup();
 			return VirtualHTMLCanvasElement.prototype.getContext.call(
 				this,
 				'2d',
@@ -547,6 +1101,10 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 	private _nativeOffscreen: OffscreenCanvas | null = null;
 	private _nativeCtx: unknown = null;
 	private _usedVirtualFallback = false;
+
+	getNativeOffscreen(): OffscreenCanvas | null {
+		return this._nativeOffscreen;
+	}
 
 	constructor(width = 0, height = 0) {
 		const w = Math.max(0, Math.trunc(Number(width) || 0));
@@ -655,6 +1213,14 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 					this._ctxType = normalizedType;
 					this._nativeCtx = nativeCtx;
 					this._usedVirtualFallback = false;
+					if (normalizedType === '2d') {
+						wrapNativeDrawImage(nativeCtx);
+					} else if (
+						normalizedType === 'webgl' ||
+						normalizedType === 'webgl2'
+					) {
+						wrapNativeWebGLTexMethods(nativeCtx);
+					}
 					return nativeCtx as unknown as AnyCanvasContext;
 				}
 			} catch {
@@ -1860,6 +2426,42 @@ function ensureCanvasProtoHooksInstalled(): void {
 	] as const;
 	for (const method of drawMethods) {
 		const orig = ctxProto[method] as (...args: unknown[]) => unknown;
+		if (method === 'drawImage') {
+			(ctxProto as unknown as Record<string, unknown>)[method] =
+				function wrappedDrawImage(
+					this: VirtualCanvasRenderingContext2D,
+					...args: unknown[]
+				): unknown {
+					const source = args[0];
+					if (
+						source &&
+						typeof source === 'object' &&
+						typeof (source as { getPixelBuffer?: unknown }).getPixelBuffer !==
+							'function'
+					) {
+						if (
+							source instanceof VirtualHTMLImageElement ||
+							source instanceof WorkerHTMLCanvasElement ||
+							source instanceof WorkerOffscreenCanvas ||
+							'naturalWidth' in source ||
+							'width' in source
+						) {
+							return undefined;
+						}
+					}
+					const res = orig.apply(this, args);
+					const entry = canvasBridgeMap.get(this.canvas);
+					if (entry && !entry.isDisposed()) {
+						scheduleCanvasFrameFlush(
+							this.canvas,
+							entry.bridge,
+							entry.isDisposed,
+						);
+					}
+					return res;
+				};
+			continue;
+		}
 		(ctxProto as unknown as Record<string, unknown>)[method] = function wrapped(
 			this: VirtualCanvasRenderingContext2D,
 			...args: unknown[]
@@ -2621,11 +3223,10 @@ export function installWorkerGraphicsMediaApis(
 		}
 	};
 
+	ensureCanvasProtoHooksInstalled();
+
 	if (bridge) {
 		ensureMediaProtoHooksInstalled();
-		if (typeof bridge.sendCanvasFrame === 'function') {
-			ensureCanvasProtoHooksInstalled();
-		}
 		if (typeof bridge.onCanvasTransfer === 'function') {
 			canvasTransferUnsub = bridge.onCanvasTransfer((nodeId, offscreen) => {
 				if (disposed) return;
@@ -2908,6 +3509,8 @@ export function installWorkerGraphicsMediaApis(
 			class BridgedHTMLCanvasElement extends WorkerHTMLCanvasElement {
 				constructor(width?: number, height?: number) {
 					super(width, height);
+					workerCanvasDocMap.set(this, getDocument);
+					workerCanvasNativeCtorMap.set(this, capturedNativeOffscreenCtor);
 					canvasBridgeMap.set(this, {
 						bridge: activeBridge,
 						canvasBridge,
@@ -2921,8 +3524,15 @@ export function installWorkerGraphicsMediaApis(
 			markNativePrototype(BridgedHTMLCanvasElement, 'HTMLCanvasElement');
 			return BridgedHTMLCanvasElement;
 		}
-		markNativePrototype(WorkerHTMLCanvasElement, 'HTMLCanvasElement');
-		return WorkerHTMLCanvasElement;
+		class ScopedHTMLCanvasElement extends WorkerHTMLCanvasElement {
+			constructor(width?: number, height?: number) {
+				super(width, height);
+				workerCanvasDocMap.set(this, getDocument);
+				workerCanvasNativeCtorMap.set(this, capturedNativeOffscreenCtor);
+			}
+		}
+		markNativePrototype(ScopedHTMLCanvasElement, 'HTMLCanvasElement');
+		return ScopedHTMLCanvasElement;
 	});
 	defineLazyProperty(target, 'SVGElement', () => {
 		markNativePrototype(VirtualSVGElement, 'SVGElement');

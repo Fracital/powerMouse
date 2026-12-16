@@ -49,10 +49,13 @@ export interface ScopeCSSOptions {
 	namespaceCustomProps?: boolean;
 	/** Remap viewport units (`vw`/`vh`/`vmin`/`vmax`/`dvw`/`dvh`) to container query units (default `false`). */
 	scopeViewportUnits?: boolean;
+	/** Omit `@font-face` rules from `css` (still returned in `fontFacesCss`) for ShadowRoot hoisting (default `false`). */
+	hoistFontFaces?: boolean;
 }
 
 export interface ScopedCSSResult {
 	css: string;
+	fontFacesCss: string;
 	rules: CSSRuleNode[];
 	imports: string[];
 	keyframes: Map<string, string>;
@@ -175,7 +178,7 @@ const CSS_ANIMATION_KEYWORDS = new Set([
 	'step-end',
 ]);
 
-const URL_FUNC_RE = /url\s*\(/i;
+const URL_FUNC_RE = /(?:url|-webkit-image-set|image-set)\s*\(/i;
 const REMAP_HINT_RE = /:(?:root|host-context\()|html|body/i;
 const VIEWPORT_UNIT_HINT_RE = /v[whm]/i;
 const IMPORT_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i;
@@ -720,6 +723,156 @@ function defaultResolveUrl(rawUrl: string, baseUrl?: string): string {
 	}
 }
 
+function matchImageSetOpen(input: string, i: number): number {
+	if (i > 0 && isIdentCharCode(input.charCodeAt(i - 1))) return -1;
+	const len = input.length;
+	const c = input.charCodeAt(i);
+	if (
+		(c | 32) === 105 &&
+		i + 10 <= len &&
+		input.slice(i, i + 10).toLowerCase() === 'image-set('
+	) {
+		return i + 10;
+	}
+	if (
+		c === 45 &&
+		i + 18 <= len &&
+		input.slice(i, i + 18).toLowerCase() === '-webkit-image-set('
+	) {
+		return i + 18;
+	}
+	return -1;
+}
+
+function resolveCssUrlToken(
+	raw: string,
+	baseUrl: string | undefined,
+	resolver: (rawUrl: string, baseUrl?: string) => string,
+): string {
+	const resolved = isUnsafeCssUrl(raw) ? 'data:,' : resolver(raw, baseUrl);
+	const safeResolved = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
+	return safeResolved.replace(/"/g, '\\"');
+}
+
+function rewriteImageSetBody(
+	body: string,
+	baseUrl: string | undefined,
+	resolver: (rawUrl: string, baseUrl?: string) => string,
+): string {
+	const parts: string[] = [];
+	const len = body.length;
+	let lastCopy = 0;
+	let i = 0;
+	let depth = 0;
+
+	while (i < len) {
+		const c = body.charCodeAt(i);
+		if (c === 34 || c === 39) {
+			const strStart = i + 1;
+			let j = strStart;
+			while (j < len) {
+				const qc = body.charCodeAt(j);
+				if (qc === 92 && j + 1 < len) {
+					j += 2;
+					continue;
+				}
+				if (qc === c) break;
+				j++;
+			}
+			const endIdx = j < len && body.charCodeAt(j) === c ? j + 1 : j;
+			if (depth === 0) {
+				const raw = body.slice(strStart, j);
+				const escaped = resolveCssUrlToken(raw, baseUrl, resolver);
+				parts.push(body.slice(lastCopy, i), `"${escaped}"`);
+				lastCopy = endIdx;
+			}
+			i = endIdx;
+			continue;
+		}
+		if (
+			(c | 32) === 117 &&
+			i + 3 < len &&
+			(body.charCodeAt(i + 1) | 32) === 114 &&
+			(body.charCodeAt(i + 2) | 32) === 108 &&
+			body.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(body.charCodeAt(i - 1)))
+		) {
+			const end = findUrlFuncEnd(body, i, len);
+			if (end) {
+				const escaped = resolveCssUrlToken(end.raw, baseUrl, resolver);
+				parts.push(body.slice(lastCopy, i), `url("${escaped}")`);
+				lastCopy = end.endIdx;
+				i = end.endIdx;
+				continue;
+			}
+		}
+		if (c === 40) {
+			depth++;
+		} else if (c === 41 && depth > 0) {
+			depth--;
+		}
+		i++;
+	}
+
+	if (parts.length === 0) return body;
+	if (lastCopy < len) parts.push(body.slice(lastCopy));
+	return parts.join('');
+}
+
+function findUrlFuncEnd(
+	normalized: string,
+	i: number,
+	len: number,
+): { raw: string; endIdx: number } | null {
+	let j = i + 4;
+	while (j < len && isCssSpaceCode(normalized.charCodeAt(j))) j++;
+	let raw: string;
+	let endIdx = -1;
+	const qCode = j < len ? normalized.charCodeAt(j) : 0;
+	if (qCode === 34 || qCode === 39) {
+		const strStart = j + 1;
+		j++;
+		while (j < len) {
+			const qc = normalized.charCodeAt(j);
+			if (qc === 92 && j + 1 < len) {
+				j += 2;
+				continue;
+			}
+			if (qc === qCode) break;
+			j++;
+		}
+		raw = normalized.slice(strStart, j);
+		if (j < len && normalized.charCodeAt(j) === qCode) j++;
+		while (j < len && isCssSpaceCode(normalized.charCodeAt(j))) j++;
+		if (j < len && normalized.charCodeAt(j) === 41) {
+			endIdx = j + 1;
+		}
+	} else {
+		const rawStart = j;
+		let depth = 0;
+		while (j < len) {
+			const uc = normalized.charCodeAt(j);
+			if (uc === 92 && j + 1 < len) {
+				j += 2;
+				continue;
+			}
+			if (uc === 40) {
+				depth++;
+			} else if (uc === 41) {
+				if (depth === 0) {
+					endIdx = j + 1;
+					break;
+				}
+				depth--;
+			}
+			j++;
+		}
+		raw = normalized.slice(rawStart, j).trim();
+	}
+	if (endIdx === -1) return null;
+	return { raw, endIdx };
+}
+
 export function rewriteCssUrls(
 	value: string,
 	baseUrl?: string,
@@ -752,6 +905,38 @@ export function rewriteCssUrls(
 			i++;
 			continue;
 		}
+		const imgSetStart = matchImageSetOpen(normalized, i);
+		if (imgSetStart > 0) {
+			let j = imgSetStart;
+			let depth = 1;
+			let innerQuote = 0;
+			while (j < len && depth > 0) {
+				const ic = normalized.charCodeAt(j);
+				if (innerQuote !== 0) {
+					if (ic === 92 && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (ic === innerQuote) innerQuote = 0;
+				} else if (ic === 34 || ic === 39) {
+					innerQuote = ic;
+				} else if (ic === 40) {
+					depth++;
+				} else if (ic === 41) {
+					depth--;
+					if (depth === 0) break;
+				}
+				j++;
+			}
+			if (depth === 0) {
+				const inner = normalized.slice(imgSetStart, j);
+				const rewritten = rewriteImageSetBody(inner, baseUrl, resolver);
+				parts.push(normalized.slice(lastCopy, imgSetStart), rewritten, ')');
+				lastCopy = j + 1;
+				i = j + 1;
+				continue;
+			}
+		}
 		if (
 			(c | 32) === 117 &&
 			i + 3 < len &&
@@ -760,63 +945,12 @@ export function rewriteCssUrls(
 			normalized.charCodeAt(i + 3) === 40 &&
 			(i === 0 || !isIdentCharCode(normalized.charCodeAt(i - 1)))
 		) {
-			let j = i + 4;
-			while (j < len && isCssSpaceCode(normalized.charCodeAt(j))) j++;
-			let raw: string;
-			let endIdx = -1;
-			const qCode = j < len ? normalized.charCodeAt(j) : 0;
-			if (qCode === 34 || qCode === 39) {
-				const strStart = j + 1;
-				j++;
-				while (j < len) {
-					const qc = normalized.charCodeAt(j);
-					if (qc === 92 && j + 1 < len) {
-						j += 2;
-						continue;
-					}
-					if (qc === qCode) break;
-					j++;
-				}
-				raw = normalized.slice(strStart, j);
-				if (j < len && normalized.charCodeAt(j) === qCode) j++;
-				while (j < len && isCssSpaceCode(normalized.charCodeAt(j))) j++;
-				if (j < len && normalized.charCodeAt(j) === 41) {
-					endIdx = j + 1;
-				}
-			} else {
-				const rawStart = j;
-				let depth = 0;
-				while (j < len) {
-					const uc = normalized.charCodeAt(j);
-					if (uc === 92 && j + 1 < len) {
-						j += 2;
-						continue;
-					}
-					if (uc === 40) {
-						depth++;
-					} else if (uc === 41) {
-						if (depth === 0) {
-							endIdx = j + 1;
-							break;
-						}
-						depth--;
-					}
-					j++;
-				}
-				raw = normalized.slice(rawStart, j).trim();
-			}
-
-			if (endIdx !== -1) {
-				const resolved = isUnsafeCssUrl(raw)
-					? 'data:,'
-					: resolver(raw, baseUrl);
-				const safeResolved = isUnsafeCssUrl(resolved) ? 'data:,' : resolved;
-				parts.push(
-					normalized.slice(lastCopy, i),
-					`url("${safeResolved.replace(/"/g, '\\"')}")`,
-				);
-				lastCopy = endIdx;
-				i = endIdx;
+			const end = findUrlFuncEnd(normalized, i, len);
+			if (end) {
+				const escaped = resolveCssUrlToken(end.raw, baseUrl, resolver);
+				parts.push(normalized.slice(lastCopy, i), `url("${escaped}")`);
+				lastCopy = end.endIdx;
+				i = end.endIdx;
 				continue;
 			}
 		}
@@ -848,6 +982,7 @@ export function remapRootSelector(
 	const len = input.length;
 	let quote = 0;
 	let attrDepth = 0;
+	let parenDepth = 0;
 
 	while (i < len) {
 		const c = input.charCodeAt(i);
@@ -876,6 +1011,16 @@ export function remapRootSelector(
 			continue;
 		}
 		if (attrDepth > 0) {
+			i++;
+			continue;
+		}
+		if (c === 40) {
+			parenDepth++;
+			i++;
+			continue;
+		}
+		if (c === 41) {
+			if (parenDepth > 0) parenDepth--;
 			i++;
 			continue;
 		}
@@ -920,7 +1065,10 @@ export function remapRootSelector(
 				continue;
 			}
 
-			// Match `:root` pseudo-class (not `::root`), mapping compound `:root.dark` to `.stomp-html.dark`.
+			// Match `:root` pseudo-class (not `::root`). Inside functional
+			// pseudo-classes (`:is(:root)`, `:where(:root)`), compound selectors
+			// (`:root.dark`, `:root[dir]`), or direct child combinators
+			// (`:root > body`), map to `.stomp-html` so Chromium matches cleanly.
 			if (matchAsciiLower4(input, i + 1, 114, 111, 111, 116)) {
 				const nextCode = i + 5 < len ? input.charCodeAt(i + 5) : 0;
 				if (!isIdentCharCode(nextCode)) {
@@ -929,7 +1077,16 @@ export function remapRootSelector(
 						nextCode === 35 ||
 						nextCode === 91 ||
 						nextCode === 58;
-					parts.push(input.slice(lastCopy, i), compounded ? htmlSel : ':host');
+					let hasChildCombinator = false;
+					if (!compounded && parenDepth === 0) {
+						let k = i + 5;
+						while (k < len && isCssSpaceCode(input.charCodeAt(k))) k++;
+						if (k < len && input.charCodeAt(k) === 62) {
+							hasChildCombinator = true;
+						}
+					}
+					const useHtml = compounded || parenDepth > 0 || hasChildCombinator;
+					parts.push(input.slice(lastCopy, i), useHtml ? htmlSel : ':host');
 					lastCopy = i + 5;
 					i += 5;
 					continue;
@@ -942,9 +1099,7 @@ export function remapRootSelector(
 		if (
 			(lower === 104 || lower === 98) &&
 			(prevCode === 0 ||
-				prevCode === 32 ||
-				prevCode === 9 ||
-				prevCode === 10 ||
+				isCssSpaceCode(prevCode) ||
 				prevCode === 44 ||
 				prevCode === 62 ||
 				prevCode === 43 ||
@@ -985,6 +1140,107 @@ function unquoteFontFamily(name: string): string {
 		return t.slice(1, -1);
 	}
 	return t;
+}
+
+const FONT_SIZE_KEYWORDS = new Set([
+	'xx-small',
+	'x-small',
+	'small',
+	'medium',
+	'large',
+	'x-large',
+	'xx-large',
+	'xxx-large',
+	'smaller',
+	'larger',
+]);
+
+function rewriteFontShorthandValue(
+	value: string,
+	fontMap: Map<string, string>,
+): string {
+	if (fontMap.size === 0) return value;
+	const len = value.length;
+	let i = 0;
+	let sizeEnd = -1;
+
+	while (i < len) {
+		while (i < len && isCssSpaceCode(value.charCodeAt(i))) i++;
+		if (i >= len) break;
+		const start = i;
+		let paren = 0;
+		let quote = 0;
+		while (i < len) {
+			const c = value.charCodeAt(i);
+			if (quote !== 0) {
+				if (c === 92 && i + 1 < len) {
+					i += 2;
+					continue;
+				}
+				if (c === quote) quote = 0;
+				i++;
+				continue;
+			}
+			if (c === 34 || c === 39) {
+				quote = c;
+				i++;
+				continue;
+			}
+			if (c === 40) {
+				paren++;
+				i++;
+				continue;
+			}
+			if (c === 41 && paren > 0) {
+				paren--;
+				i++;
+				continue;
+			}
+			if (paren === 0 && (isCssSpaceCode(c) || c === 47)) break;
+			i++;
+		}
+		const token = value.slice(start, i);
+		const lower = token.toLowerCase();
+		const firstCode = token.charCodeAt(0);
+		const isSize =
+			(firstCode >= 48 && firstCode <= 57) ||
+			(firstCode === 46 &&
+				token.length > 1 &&
+				token.charCodeAt(1) >= 48 &&
+				token.charCodeAt(1) <= 57) ||
+			FONT_SIZE_KEYWORDS.has(lower) ||
+			lower.startsWith('calc(') ||
+			lower.startsWith('clamp(') ||
+			lower.startsWith('min(') ||
+			lower.startsWith('max(') ||
+			lower.startsWith('var(');
+		if (isSize) {
+			let after = i;
+			while (after < len && isCssSpaceCode(value.charCodeAt(after))) after++;
+			if (after < len && value.charCodeAt(after) === 47) {
+				after++;
+				while (after < len && isCssSpaceCode(value.charCodeAt(after))) after++;
+				let lhParen = 0;
+				while (after < len) {
+					const lc = value.charCodeAt(after);
+					if (lc === 40) lhParen++;
+					else if (lc === 41 && lhParen > 0) lhParen--;
+					else if (lhParen === 0 && isCssSpaceCode(lc)) break;
+					after++;
+				}
+			}
+			sizeEnd = after;
+			break;
+		}
+		if (i < len && value.charCodeAt(i) === 47) i++;
+	}
+
+	if (sizeEnd < 0 || sizeEnd >= len) return value;
+	const prefix = value.slice(0, sizeEnd);
+	const familyPart = value.slice(sizeEnd).trim();
+	if (!familyPart) return value;
+	const rewritten = rewriteFontFamilyValue(familyPart, fontMap);
+	return `${prefix} ${rewritten}`;
 }
 
 function rewriteFontFamilyValue(
@@ -1296,8 +1552,10 @@ export function scopeCSS(
 	const prefix = makeSafeCssPrefix(options.instanceId);
 	const namespaceCustomProps = options.namespaceCustomProps === true;
 	const scopeViewportUnits = options.scopeViewportUnits === true;
+	const hoistFontFaces = options.hoistFontFaces === true;
 	const rules = parseStylesheet(css);
 	const imports: string[] = [];
+	const fontFaceChunks: string[] = [];
 	const keyframes = options.sharedKeyframes ?? new Map<string, string>();
 	const fonts = options.sharedFonts ?? new Map<string, string>();
 	const htmlClass = options.htmlClass ?? 'stomp-html';
@@ -1389,6 +1647,8 @@ export function scopeCSS(
 						value = rewriteAnimationValue(value, keyframes);
 					} else if (hasFonts && prop === 'font-family') {
 						value = rewriteFontFamilyValue(value, fonts);
+					} else if (hasFonts && prop === 'font') {
+						value = rewriteFontShorthandValue(value, fonts);
 					}
 					if (di > 0) declStr += ' ';
 					declStr += d.important
@@ -1434,11 +1694,17 @@ export function scopeCSS(
 							: `${d.property}: ${value};`,
 					);
 				}
-				chunks.push(`@font-face { ${declParts.join(' ')} }`);
+				const fontRule = `@font-face { ${declParts.join(' ')} }`;
+				fontFaceChunks.push(fontRule);
+				if (!hoistFontFaces) {
+					chunks.push(fontRule);
+				}
 			} else if (rule.block) {
-				chunks.push(
-					`@${rule.name} ${rule.prelude} { ${emitRules(rule.block)} }`,
-				);
+				const innerCss = emitRules(rule.block);
+				const head = rule.prelude
+					? `@${rule.name} ${rule.prelude}`
+					: `@${rule.name}`;
+				chunks.push(`${head} { ${innerCss} }`);
 			} else if (rule.rawBlock !== null) {
 				const prelude =
 					namespaceCustomProps &&
@@ -1466,9 +1732,15 @@ export function scopeCSS(
 		rawCss.indexOf('</') >= 0
 			? rawCss.replace(CLOSING_STYLE_RE, '<\\/style')
 			: rawCss;
+	const rawFontFacesCss = fontFaceChunks.join('\n');
+	const escapedFontFacesCss =
+		rawFontFacesCss.indexOf('</') >= 0
+			? rawFontFacesCss.replace(CLOSING_STYLE_RE, '<\\/style')
+			: rawFontFacesCss;
 
 	return {
 		css: escapedCss,
+		fontFacesCss: escapedFontFacesCss,
 		rules,
 		imports,
 		keyframes,
@@ -1488,9 +1760,9 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const bodyClass = options.bodyClass ?? 'stomp-body';
 	return [
 		':host { display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; }',
-		`.${rootClass} { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
-		`.${htmlClass} { display: block; }`,
-		`.${bodyClass} { display: block; }`,
+		`.${rootClass} { all: initial; display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
+		`.${htmlClass} { display: block; width: 100%; height: 100%; min-height: 100%; }`,
+		`.${bodyClass} { display: block; width: 100%; min-height: 100%; }`,
 	].join('\n');
 }
 

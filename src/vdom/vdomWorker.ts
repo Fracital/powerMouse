@@ -13,6 +13,7 @@ import {
 	VirtualKeyboardEvent,
 	VirtualMouseEvent,
 	VirtualPointerEvent,
+	VirtualSubmitEvent,
 	VirtualUIEvent,
 	VirtualWheelEvent,
 } from './mdnEvents';
@@ -128,6 +129,8 @@ export interface VdomWorkerEventMessage {
 	checked?: boolean;
 	key?: string;
 	code?: string;
+	keyCode?: number;
+	charCode?: number;
 	button?: number;
 	buttons?: number;
 	clientX?: number;
@@ -1799,24 +1802,243 @@ function findSubmitControl(node: VirtualNode | null): VirtualElement | null {
 	return null;
 }
 
-function collectFormParams(form: VirtualElement): URLSearchParams {
+function findFormOwnerForControl(
+	el: VirtualElement,
+	doc: VirtualDocument | null,
+): VirtualElement | null {
+	const formAttr = (el.getAttribute('form') ?? '').trim();
+	if (formAttr && doc) {
+		const byId = doc.getElementById(formAttr);
+		if (byId && byId.localName === 'form') return byId;
+		return null;
+	}
+	return findClosestElement(el, 'form');
+}
+
+function isFormControlDisabled(el: VirtualElement): boolean {
+	if (el.hasAttribute('disabled')) return true;
+	const disabledProp = (el as unknown as { disabled?: boolean }).disabled;
+	if (disabledProp === true) return true;
+	let prev: VirtualElement = el;
+	let cur = el.parentElement;
+	while (cur) {
+		if (cur.localName === 'fieldset' && cur.hasAttribute('disabled')) {
+			let firstLegend: VirtualElement | null = null;
+			for (let i = 0; i < cur.childNodes.length; i++) {
+				const child = cur.childNodes[i];
+				if (child instanceof VirtualElement && child.localName === 'legend') {
+					firstLegend = child;
+					break;
+				}
+			}
+			if (!firstLegend || prev !== firstLegend) {
+				return true;
+			}
+		}
+		prev = cur;
+		cur = cur.parentElement;
+	}
+	return false;
+}
+
+function isInsideDatalist(el: VirtualElement): boolean {
+	let cur = el.parentElement;
+	while (cur) {
+		if (cur.localName === 'datalist') return true;
+		cur = cur.parentElement;
+	}
+	return false;
+}
+
+function isSameDocumentHashLink(
+	rawHref: string,
+	resolvedHref: string,
+	currentUrl: string,
+): boolean {
+	if (rawHref.startsWith('#')) return true;
+	if (!rawHref.includes('#')) return false;
+	try {
+		const nextU = new URL(resolvedHref);
+		const curU = new URL(currentUrl);
+		return (
+			nextU.origin === curU.origin &&
+			nextU.pathname === curU.pathname &&
+			nextU.search === curU.search
+		);
+	} catch {
+		return false;
+	}
+}
+
+const LEGACY_KEY_CODES: Record<string, number> = {
+	Backspace: 8,
+	Tab: 9,
+	Enter: 13,
+	Shift: 16,
+	Control: 17,
+	Alt: 18,
+	Pause: 19,
+	CapsLock: 20,
+	Escape: 27,
+	Esc: 27,
+	' ': 32,
+	Spacebar: 32,
+	PageUp: 33,
+	PageDown: 34,
+	End: 35,
+	Home: 36,
+	ArrowLeft: 37,
+	Left: 37,
+	ArrowUp: 38,
+	Up: 38,
+	ArrowRight: 39,
+	Right: 39,
+	ArrowDown: 40,
+	Down: 40,
+	Insert: 45,
+	Delete: 46,
+	Del: 46,
+	Meta: 91,
+};
+
+function deriveLegacyKeyCode(
+	key: string | undefined,
+	code: string | undefined,
+): number {
+	if (key) {
+		const mapped = LEGACY_KEY_CODES[key];
+		if (mapped !== undefined) return mapped;
+		if (key.length === 1) {
+			const c = key.charCodeAt(0);
+			if (c >= 97 && c <= 122) return c - 32;
+			if (c >= 65 && c <= 90) return c;
+			if (c >= 48 && c <= 57) return c;
+		}
+	}
+	if (code) {
+		if (code === 'Enter' || code === 'NumpadEnter') return 13;
+		if (code === 'Space') return 32;
+		if (code === 'Escape') return 27;
+		if (code === 'Tab') return 9;
+		if (code === 'Backspace') return 8;
+		if (code.length === 4 && code.startsWith('Key')) {
+			const c = code.charCodeAt(3);
+			if (c >= 65 && c <= 90) return c;
+		}
+		if (code.length === 6 && code.startsWith('Digit')) {
+			const c = code.charCodeAt(5);
+			if (c >= 48 && c <= 57) return c;
+		}
+	}
+	return 0;
+}
+
+function collectOptionElements(selectEl: VirtualElement): VirtualElement[] {
+	const opts: VirtualElement[] = [];
+	const scan = (n: VirtualNode): void => {
+		if (n instanceof VirtualElement && n.localName === 'option') {
+			opts.push(n);
+			return;
+		}
+		for (let i = 0; i < n.childNodes.length; i++) {
+			scan(n.childNodes[i]);
+		}
+	};
+	scan(selectEl);
+	return opts;
+}
+
+function isOptionDisabled(opt: VirtualElement): boolean {
+	if (opt.hasAttribute('disabled')) return true;
+	const disabledProp = (opt as unknown as { disabled?: boolean }).disabled;
+	if (disabledProp === true) return true;
+	const parent = opt.parentElement;
+	return Boolean(
+		parent &&
+		parent.localName === 'optgroup' &&
+		parent.hasAttribute('disabled'),
+	);
+}
+
+function readOptionValue(opt: VirtualElement): string {
+	const liveVal = (opt as unknown as { value?: string }).value;
+	if (typeof liveVal === 'string') return liveVal;
+	const attrVal = opt.getAttribute('value');
+	if (attrVal !== null) return attrVal;
+	return opt.textContent.trim();
+}
+
+function isSearchTextArea(el: VirtualElement): boolean {
+	if (el.localName !== 'textarea') return false;
+	const rows = (el.getAttribute('rows') ?? '').trim();
+	if (rows === '1') return true;
+	const role = (el.getAttribute('role') ?? '').trim().toLowerCase();
+	if (role === 'combobox' || role === 'searchbox') return true;
+	const enterKeyHint = (el.getAttribute('enterkeyhint') ?? '')
+		.trim()
+		.toLowerCase();
+	if (
+		enterKeyHint === 'search' ||
+		enterKeyHint === 'go' ||
+		enterKeyHint === 'send'
+	) {
+		return true;
+	}
+	const name = (el.getAttribute('name') ?? '').trim().toLowerCase();
+	if (name === 'q') return true;
+	const id = (el.getAttribute('id') ?? '').trim().toLowerCase();
+	if (id === 'sb_form_q') return true;
+	const type = (el.getAttribute('type') ?? '').trim().toLowerCase();
+	if (type === 'search') return true;
+	return false;
+}
+
+function collectFormParams(
+	form: VirtualElement,
+	submitter?: VirtualElement | null,
+): URLSearchParams {
 	const params = new URLSearchParams();
+	const doc = form.ownerDocument;
+	let root: VirtualNode = form;
+	while (root.parentNode) {
+		root = root.parentNode;
+	}
 	const walk = (node: VirtualNode): void => {
 		if (node instanceof VirtualElement) {
 			const tag = node.localName;
 			if (
-				(tag === 'input' || tag === 'select' || tag === 'textarea') &&
-				!node.hasAttribute('disabled')
+				(tag === 'input' ||
+					tag === 'select' ||
+					tag === 'textarea' ||
+					tag === 'button') &&
+				findFormOwnerForControl(node, doc) === form &&
+				!isFormControlDisabled(node) &&
+				!isInsideDatalist(node)
 			) {
-				const name = node.getAttribute('name');
-				if (name) {
-					if (tag === 'input') {
-						const type = (node.getAttribute('type') ?? 'text')
-							.trim()
-							.toLowerCase();
-						if (type === 'submit' || type === 'button' || type === 'reset') {
-							// Non-activated buttons are omitted.
-						} else if (type === 'checkbox' || type === 'radio') {
+				const name = node.getAttribute('name') ?? '';
+				if (tag === 'input') {
+					const type = (node.getAttribute('type') ?? 'text')
+						.trim()
+						.toLowerCase();
+					if (type === 'image') {
+						if (node === submitter) {
+							params.append(name ? `${name}.x` : 'x', '0');
+							params.append(name ? `${name}.y` : 'y', '0');
+						}
+					} else if (
+						type === 'submit' ||
+						type === 'button' ||
+						type === 'reset'
+					) {
+						if (node === submitter && name) {
+							const rawVal =
+								(node as unknown as { value?: string }).value ??
+								node.getAttribute('value') ??
+								'';
+							params.append(name, String(rawVal));
+						}
+					} else if (name) {
+						if (type === 'checkbox' || type === 'radio') {
 							const checkedProp = (node as unknown as { checked?: boolean })
 								.checked;
 							const isChecked =
@@ -1824,27 +2046,75 @@ function collectFormParams(form: VirtualElement): URLSearchParams {
 									? checkedProp
 									: node.hasAttribute('checked');
 							if (isChecked) {
+								const liveVal = (node as unknown as { value?: string }).value;
 								const rawVal =
-									(node as unknown as { value?: string }).value ??
-									node.getAttribute('value') ??
-									'on';
+									typeof liveVal === 'string'
+										? liveVal
+										: (node.getAttribute('value') ?? 'on');
 								params.append(name, String(rawVal));
 							}
 						} else {
+							const liveVal = (node as unknown as { value?: string }).value;
 							const rawVal =
-								(node as unknown as { value?: string }).value ??
-								node.getAttribute('value') ??
-								'';
+								typeof liveVal === 'string'
+									? liveVal
+									: (node.getAttribute('value') ?? '');
 							params.append(name, String(rawVal));
 						}
-					} else if (tag === 'textarea') {
+					}
+				} else if (tag === 'textarea') {
+					if (name) {
+						const liveVal = (node as unknown as { value?: string }).value;
 						const rawVal =
-							(node as unknown as { value?: string }).value ?? node.textContent;
+							typeof liveVal === 'string' ? liveVal : node.textContent;
 						params.append(name, String(rawVal));
-					} else {
+					}
+				} else if (tag === 'select') {
+					if (name) {
+						const multiple = node.hasAttribute('multiple');
+						const opts = collectOptionElements(node);
+						let emitted = false;
+						for (let i = 0; i < opts.length; i++) {
+							const opt = opts[i];
+							if (isOptionDisabled(opt)) continue;
+							const selProp = (opt as unknown as { selected?: boolean })
+								.selected;
+							const isSelected =
+								typeof selProp === 'boolean'
+									? selProp
+									: opt.hasAttribute('selected');
+							if (isSelected) {
+								params.append(name, readOptionValue(opt));
+								emitted = true;
+								if (!multiple) break;
+							}
+						}
+						if (!multiple && !emitted) {
+							const liveVal = (node as unknown as { value?: string }).value;
+							if (typeof liveVal === 'string' && liveVal !== '') {
+								params.append(name, liveVal);
+							} else {
+								for (let i = 0; i < opts.length; i++) {
+									if (!isOptionDisabled(opts[i])) {
+										params.append(name, readOptionValue(opts[i]));
+										break;
+									}
+								}
+							}
+						}
+					}
+				} else if (tag === 'button') {
+					const type = (node.getAttribute('type') ?? 'submit')
+						.trim()
+						.toLowerCase();
+					if (
+						(type === '' || type === 'submit') &&
+						node === submitter &&
+						name
+					) {
 						const rawVal =
-							(node as unknown as { value?: string }).value ??
 							node.getAttribute('value') ??
+							(node as unknown as { value?: string }).value ??
 							'';
 						params.append(name, String(rawVal));
 					}
@@ -1855,7 +2125,7 @@ function collectFormParams(form: VirtualElement): URLSearchParams {
 			walk(node.childNodes[i]);
 		}
 	};
-	walk(form);
+	walk(root);
 	return params;
 }
 
@@ -1895,6 +2165,7 @@ function canAtomicsWait(): boolean {
 
 const MOUSE_EVENT_TYPES = new Set([
 	'click',
+	'auxclick',
 	'dblclick',
 	'mousedown',
 	'mouseup',
@@ -2025,6 +2296,30 @@ function buildTrustedDomEvent(
 			metaKey,
 		});
 	} else if (KEY_EVENT_TYPES.has(type)) {
+		const explicitKeyCode =
+			typeof ev.keyCode === 'number' && ev.keyCode > 0 ? ev.keyCode : undefined;
+		const explicitWhich =
+			typeof ev.which === 'number' && ev.which > 0 ? ev.which : undefined;
+		const explicitCharCode =
+			typeof ev.charCode === 'number' && ev.charCode > 0
+				? ev.charCode
+				: undefined;
+		const resolvedKeyCode =
+			explicitKeyCode ?? explicitWhich ?? deriveLegacyKeyCode(key, code);
+		const resolvedCharCode =
+			explicitCharCode ??
+			(type === 'keypress'
+				? key && key.length === 1
+					? key.charCodeAt(0)
+					: resolvedKeyCode === 13
+						? 13
+						: 0
+				: 0);
+		const resolvedWhich =
+			explicitWhich ??
+			(type === 'keypress'
+				? resolvedCharCode || resolvedKeyCode
+				: resolvedKeyCode);
 		event = new VirtualKeyboardEvent(type, {
 			bubbles,
 			cancelable,
@@ -2037,7 +2332,9 @@ function buildTrustedDomEvent(
 			shiftKey,
 			altKey,
 			metaKey,
-			which: typeof ev.which === 'number' ? ev.which : undefined,
+			keyCode: resolvedKeyCode,
+			charCode: resolvedCharCode,
+			which: resolvedWhich,
 		});
 	} else if (INPUT_EVENT_TYPES.has(type)) {
 		event = new VirtualInputEvent(type, {
@@ -2168,6 +2465,7 @@ export class VdomWorkerRuntime {
 	private mutationRing: MutationRing | null = null;
 	private geometryCache: LayoutGeometryCache | null = null;
 	private pendingMutationCount = 0;
+	private flushScheduled = false;
 	private isParsingHtml = false;
 	private loadGeneration = 0;
 	private readonly currentScriptStack: VirtualElement[] = [];
@@ -2491,6 +2789,10 @@ export class VdomWorkerRuntime {
 								typeof data.checked === 'boolean' ? data.checked : undefined,
 							key: typeof data.key === 'string' ? data.key : undefined,
 							code: typeof data.code === 'string' ? data.code : undefined,
+							keyCode:
+								typeof data.keyCode === 'number' ? data.keyCode : undefined,
+							charCode:
+								typeof data.charCode === 'number' ? data.charCode : undefined,
 							button: typeof data.button === 'number' ? data.button : undefined,
 							buttons:
 								typeof data.buttons === 'number' ? data.buttons : undefined,
@@ -3341,6 +3643,8 @@ export class VdomWorkerRuntime {
 				: undefined,
 			wsBridge,
 			onNavigate: (nextUrl, info) => this.emitNavigate(nextUrl, info),
+			onFormSubmit: (form, submitter) =>
+				this.submitFormElement(form, submitter),
 			onTitleChange: (title) => this.emitTitleChange(title),
 			onUrlChange: (nextUrl) => {
 				if (this.disposed) return;
@@ -3692,12 +3996,60 @@ export class VdomWorkerRuntime {
 		if (this.doc.title) {
 			this.emitTitleChange(this.doc.title);
 		}
-		this.flushMutations();
 
-		// Load external <link rel="stylesheet" href="..."> elements.
+		// Load external <link rel="stylesheet" href="..."> elements and gate first
+		// paint until the initial stylesheet batch finishes (avoiding FOUC/icon flash).
 		const links = this.doc.getElementsByTagName('link');
+		const blockingSheetPromises: Promise<void>[] = [];
 		for (let i = 0; i < links.length; i++) {
-			this.maybeLoadStylesheetLink(links[i], generation);
+			const linkEl = links[i];
+			const sheetPromise = this.maybeLoadStylesheetLink(linkEl, generation);
+			if (sheetPromise) {
+				const media = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
+				if (media !== 'print') {
+					blockingSheetPromises.push(sheetPromise);
+				}
+			}
+		}
+
+		if (blockingSheetPromises.length > 0) {
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'RENDER_GATE',
+					type: 'RENDER_GATE',
+					tabId: this.tabId,
+					blocked: true,
+				},
+				'STOMP_RENDER_GATE',
+			);
+			this.flushMutations();
+			void Promise.all(blockingSheetPromises).then(() => {
+				if (this.disposed || generation !== this.loadGeneration) return;
+				this.flushMutations();
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'RENDER_GATE',
+						type: 'RENDER_GATE',
+						tabId: this.tabId,
+						blocked: false,
+					},
+					'STOMP_RENDER_GATE',
+				);
+			});
+		} else {
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'RENDER_GATE',
+					type: 'RENDER_GATE',
+					tabId: this.tabId,
+					blocked: false,
+				},
+				'STOMP_RENDER_GATE',
+			);
 		}
 
 		// Parse <script type="importmap"> elements before any module scripts run.
@@ -4443,17 +4795,17 @@ export class VdomWorkerRuntime {
 	private maybeLoadStylesheetLink(
 		linkEl: VirtualElement,
 		generation: number,
-	): void {
-		if (this.disposed || !this.doc || !this.styleEngine) return;
-		if (!isStylesheetLink(linkEl)) return;
+	): Promise<void> | null {
+		if (this.disposed || !this.doc || !this.styleEngine) return null;
+		if (!isStylesheetLink(linkEl)) return null;
 		const href = (linkEl.getAttribute('href') ?? '').trim();
-		if (!href) return;
+		if (!href) return null;
 
 		const resolvedUrl = resolveUrlAgainst(href, this.url);
-		if (this.loadedLinkUrls.get(linkEl.nodeId) === resolvedUrl) return;
+		if (this.loadedLinkUrls.get(linkEl.nodeId) === resolvedUrl) return null;
 		this.loadedLinkUrls.set(linkEl.nodeId, resolvedUrl);
 
-		void this.loadResource(resolvedUrl, { kind: 'stylesheet' }).then(
+		return this.loadResource(resolvedUrl, { kind: 'stylesheet' }).then(
 			(cssText) => {
 				if (
 					this.disposed ||
@@ -4474,10 +4826,11 @@ export class VdomWorkerRuntime {
 					scopeViewportUnits: true,
 				});
 				this.styleSheetIds.set(linkEl.nodeId, sheetId);
+				const safeBase = resolvedUrl.replace(/\*\//g, '%2A/');
 				this.pushMutation({
 					op: MUTATION_OP.SET_SHEET,
 					sheetId,
-					cssText,
+					cssText: `/*@stomp-base:${safeBase}*/\n${cssText}`,
 				});
 				this.flushMutations();
 				linkEl.dispatchEvent(
@@ -4542,16 +4895,46 @@ export class VdomWorkerRuntime {
 		}
 	}
 
-	private submitFormElement(form: VirtualElement): void {
-		const rawAction = (form.getAttribute('action') ?? '').trim();
+	private submitFormElement(
+		form: VirtualElement,
+		submitter?: VirtualElement | null,
+	): void {
+		const rawAction = (
+			(submitter?.hasAttribute('formaction')
+				? submitter.getAttribute('formaction')
+				: form.getAttribute('action')) ?? ''
+		).trim();
 		const method =
-			(form.getAttribute('method') ?? 'GET').trim().toUpperCase() || 'GET';
-		const targetAttr = (form.getAttribute('target') ?? '').trim();
+			(
+				submitter?.getAttribute('formmethod') ||
+				form.getAttribute('method') ||
+				'GET'
+			)
+				.trim()
+				.toUpperCase() || 'GET';
+		if (method === 'DIALOG') {
+			let cur: VirtualElement | null = form.parentElement;
+			while (cur) {
+				if (cur.localName === 'dialog') {
+					const closeFn = (cur as unknown as { close?: () => void }).close;
+					if (typeof closeFn === 'function') closeFn.call(cur);
+					else cur.removeAttribute('open');
+					break;
+				}
+				cur = cur.parentElement;
+			}
+			return;
+		}
+		const targetAttr = (
+			submitter?.getAttribute('formtarget') ??
+			form.getAttribute('target') ??
+			''
+		).trim();
 		let targetUrl = rawAction
 			? resolveUrlAgainst(rawAction, this.url)
 			: this.url;
 
-		const params = collectFormParams(form);
+		const params = collectFormParams(form, submitter);
 		let body: string | undefined;
 		let contentType: string | undefined;
 		if (method === 'GET') {
@@ -4568,8 +4951,11 @@ export class VdomWorkerRuntime {
 		} else if (method === 'POST') {
 			body = params.toString();
 			contentType =
-				(form.getAttribute('enctype') ?? '').trim() ||
-				'application/x-www-form-urlencoded';
+				(
+					submitter?.getAttribute('formenctype') ||
+					form.getAttribute('enctype') ||
+					''
+				).trim() || 'application/x-www-form-urlencoded';
 		}
 
 		this.emitNavigate(targetUrl, {
@@ -4621,6 +5007,8 @@ export class VdomWorkerRuntime {
 							checked: msg.checked,
 							key: msg.key,
 							code: msg.code,
+							keyCode: msg.keyCode,
+							charCode: msg.charCode,
 							button: msg.button,
 							buttons: msg.buttons,
 							clientX: msg.clientX,
@@ -4673,7 +5061,9 @@ export class VdomWorkerRuntime {
 
 		if (target instanceof VirtualElement) {
 			if (ev.value !== undefined) {
-				target.setAttribute('value', ev.value);
+				if (target.localName !== 'textarea') {
+					target.setAttribute('value', ev.value);
+				}
 				(target as unknown as { value?: string }).value = ev.value;
 			}
 			if (ev.checked !== undefined) {
@@ -4692,7 +5082,21 @@ export class VdomWorkerRuntime {
 		target.dispatchEvent(vEvent);
 
 		if (!vEvent.defaultPrevented && target instanceof VirtualElement) {
-			if (ev.type === 'click') {
+			if (ev.type === 'auxclick') {
+				if (ev.button === 1) {
+					const anchor = findClosestAnchorWithHref(target);
+					if (anchor) {
+						const href = (anchor.getAttribute('href') ?? '').trim();
+						if (href && !/^javascript:/i.test(href)) {
+							const resolved = resolveUrlAgainst(href, this.url);
+							this.emitNavigate(resolved, {
+								method: 'GET',
+								target: '_blank',
+							});
+						}
+					}
+				}
+			} else if (ev.type === 'click') {
 				const anchor = findClosestAnchorWithHref(target);
 				if (anchor) {
 					const href = (anchor.getAttribute('href') ?? '').trim();
@@ -4709,19 +5113,85 @@ export class VdomWorkerRuntime {
 						} else {
 							const resolved = resolveUrlAgainst(href, this.url);
 							const targetAttr = (anchor.getAttribute('target') ?? '').trim();
-							this.emitNavigate(resolved, {
-								method: 'GET',
-								...(targetAttr ? { target: targetAttr } : {}),
-							});
+							const openInNewTab =
+								Boolean(ev.ctrlKey || ev.metaKey) ||
+								targetAttr.toLowerCase() === '_blank';
+							if (openInNewTab) {
+								this.emitNavigate(resolved, {
+									method: 'GET',
+									target: '_blank',
+								});
+							} else if (
+								(!targetAttr || targetAttr.toLowerCase() === '_self') &&
+								isSameDocumentHashLink(href, resolved, this.url)
+							) {
+								const winLoc = (
+									this.windowObject as { location?: { hash: string } } | null
+								)?.location;
+								if (winLoc) {
+									let nextHash: string;
+									try {
+										nextHash = new URL(resolved).hash;
+									} catch {
+										const hashIdx = href.indexOf('#');
+										nextHash = hashIdx >= 0 ? href.slice(hashIdx) : '';
+									}
+									winLoc.hash = nextHash;
+								}
+							} else {
+								this.emitNavigate(resolved, {
+									method: 'GET',
+									...(targetAttr ? { target: targetAttr } : {}),
+								});
+							}
 						}
 					}
 				} else {
 					const submitControl = findSubmitControl(target);
 					if (submitControl) {
-						const form = findClosestElement(submitControl, 'form');
+						const form = findFormOwnerForControl(submitControl, this.doc);
 						if (form) {
 							const submitEvent = markVirtualEventTrusted(
-								new VirtualEvent('submit', {
+								new VirtualSubmitEvent('submit', {
+									bubbles: true,
+									cancelable: true,
+									composed: true,
+									submitter: submitControl,
+								}),
+							);
+							form.dispatchEvent(submitEvent);
+							if (!submitEvent.defaultPrevented) {
+								this.submitFormElement(form, submitControl);
+							}
+						}
+					}
+				}
+			} else if (ev.type === 'keydown') {
+				const isEnter =
+					(ev.key === 'Enter' ||
+						ev.code === 'Enter' ||
+						ev.code === 'NumpadEnter' ||
+						ev.keyCode === 13 ||
+						ev.which === 13 ||
+						(vEvent instanceof VirtualKeyboardEvent &&
+							(vEvent.keyCode === 13 || vEvent.which === 13))) &&
+					!ev.shiftKey;
+				if (isEnter && target.localName === 'input') {
+					const inputType = (target.getAttribute('type') ?? 'text')
+						.trim()
+						.toLowerCase();
+					if (
+						inputType !== 'button' &&
+						inputType !== 'reset' &&
+						inputType !== 'checkbox' &&
+						inputType !== 'radio' &&
+						inputType !== 'file' &&
+						inputType !== 'hidden'
+					) {
+						const form = findFormOwnerForControl(target, this.doc);
+						if (form) {
+							const submitEvent = markVirtualEventTrusted(
+								new VirtualSubmitEvent('submit', {
 									bubbles: true,
 									cancelable: true,
 									composed: true,
@@ -4731,6 +5201,21 @@ export class VdomWorkerRuntime {
 							if (!submitEvent.defaultPrevented) {
 								this.submitFormElement(form);
 							}
+						}
+					}
+				} else if (isEnter && isSearchTextArea(target)) {
+					const form = findFormOwnerForControl(target, this.doc);
+					if (form) {
+						const submitEvent = markVirtualEventTrusted(
+							new VirtualSubmitEvent('submit', {
+								bubbles: true,
+								cancelable: true,
+								composed: true,
+							}),
+						);
+						form.dispatchEvent(submitEvent);
+						if (!submitEvent.defaultPrevented) {
+							this.submitFormElement(form);
 						}
 					}
 				}
@@ -4858,10 +5343,14 @@ export class VdomWorkerRuntime {
 			namespaceCustomProps: true,
 			scopeViewportUnits: true,
 		});
+		const sheetText =
+			baseUrl && baseUrl !== this.url
+				? `/*@stomp-base:${baseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
+				: css;
 		this.pushMutation({
 			op: MUTATION_OP.SET_SHEET,
 			sheetId,
-			cssText: css,
+			cssText: sheetText,
 		});
 		this.flushMutations();
 		return sheetId;
@@ -4871,6 +5360,7 @@ export class VdomWorkerRuntime {
 		if (!this.mutationRing || this.pendingMutationCount === 0) return 0;
 		const count = this.pendingMutationCount;
 		this.pendingMutationCount = 0;
+		this.flushScheduled = false;
 
 		if (this.mutationRing.mode === 'sab') {
 			this.send(
@@ -4894,6 +5384,15 @@ export class VdomWorkerRuntime {
 		if (!this.mutationRing) return;
 		if (this.mutationRing.push(cmd)) {
 			this.pendingMutationCount++;
+			if (!this.isParsingHtml && !this.flushScheduled) {
+				this.flushScheduled = true;
+				queueMicrotask(() => {
+					this.flushScheduled = false;
+					if (!this.disposed && this.pendingMutationCount > 0) {
+						this.flushMutations();
+					}
+				});
+			}
 		}
 	}
 
@@ -5160,6 +5659,7 @@ export class VdomWorkerRuntime {
 		this.mutationRing = null;
 		this.geometryCache = null;
 		this.pendingMutationCount = 0;
+		this.flushScheduled = false;
 		this.iframeNodes.clear();
 		this.styleSheetIds.clear();
 		this.loadedLinkUrls.clear();
