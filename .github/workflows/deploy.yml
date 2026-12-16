@@ -1,25 +1,24 @@
-# Build every push to master, then deploy it to terp as https://stomp.fracit.al/.
+# Build every push to master, then deploy the standalone holyWisp site root to
+# edge as https://stomp.fracit.al/ (and https://powermouse.fracit.al/).
 #
-# terp is VM 116 on the Proxmox host divide (since 2026-11-16), on divide's private network
-# (172.16.5.62) with no public address. The deploy job runs on the self-hosted runner
-# divide-deploy (CT 204 on divide, 172.16.5.204, labels divide + deploy only), the only guest divide's
-# firewall lets reach terp's tcp/22. Its runner group (deploy) admits only this repository and
-# only .github/workflows/deploy.yml at refs/heads/master, so a fork's pull request can never
-# get a job onto it. The other jobs stay on GitHub's runners.
+# edge is CT 201 on divide (172.16.5.10) running holyWisp directly, serving
+# /var/www/powermouse (symlinked to /srv/edge-sites/powermouse/current). The
+# deploy job runs on the self-hosted runner divide-deploy (labels divide +
+# deploy only), the only guest divide's firewall lets reach edge's tcp/22.
 #
-# TERP_DEPLOY_KEY is an SSH key that terp pins to /usr/local/sbin/stomp-deploy-gate (source:
-# deploy/terp-deploy-gate.sh, installed by hand, CI never updates it). The only command it accepts
-# is `deploy <sha>`: terp fetches that commit from GitHub, runs npm ci + build in /opt/stomp/stage,
-# swaps /opt/stomp/repo to it, restarts pm2 `stomp`, health-checks :8081 and rolls back on failure.
-# It refuses to deploy if the live checkout has commits or edits not on GitHub.
+# EDGE_DEPLOY_SSH_KEY is a scoped SSH key for deploy-powermouse@172.16.5.10
+# pinned in authorized_keys to `/usr/local/sbin/edge-site-deploy-gate powermouse`
+# with `restrict` (zero shell access, no PTY/forwarding). The build job runs
+# `npm run build && npm run build:demo-site -- --holywisp` on ubuntu-latest and
+# passes the gzipped tarball to the deploy job, which streams it over stdin to
+# the gate. The gate flock-serializes concurrent deploys, unpacks into
+# /srv/edge-sites/powermouse/releases/<ts>-<pid>, verifies index.html exists,
+# sets group abulxt-wisp + a+rX,go-w, atomically swaps current via `mv -Tf`,
+# and retains the 3 most recent releases. edge stays zero-Node and holyWisp
+# serves the new tree immediately with no reload.
 #
-# The runner is persistent, so the key lives only in the job's $RUNNER_TEMP, beside its own
-# known_hosts, and is removed when the job ends however it ends; the runner user's ~/.ssh is
-# never touched. The runner has git, curl, jq and ssh (no Node, no gh): the job needs nothing
-# else.
-#
-# Same posture as ci.yml: read-only token, pinned actions, no pull_request trigger, so a PR can
-# never reach the deploy key.
+# Same posture as ci.yml: read-only token, pinned actions, no pull_request
+# trigger, so a PR can never reach the deploy key.
 
 name: Deploy
 
@@ -30,21 +29,18 @@ on:
     types: [holywisp-client-updated]
   workflow_dispatch: {}
 
-# No concurrency group: a cancelled run shows as a failed check on its
-# commit. The gate on terp serializes deploys (flock), a job whose commit is
-# no longer master's head skips and passes, and a deploy the gate refuses
-# because a newer commit is already live passes as superseded too.
+# No concurrency group: a cancelled run shows as a failed check on its commit.
+# The gate on edge serializes deploys (flock), and a job whose commit is no
+# longer master's head skips cleanly.
 
 permissions:
   contents: read
 
-env:
-  TERP_HOST: 172.16.5.62
-  TERP_HOST_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIObUWrM7CxDC8VuXpP9FGykhelefOxfFj+cthroe5/c8
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      superseded: ${{ steps.head.outputs.superseded }}
     steps:
       - name: Still master's head?
         id: head
@@ -79,14 +75,32 @@ jobs:
       - run: test -f dist/serviceWorker.js
         if: steps.head.outputs.superseded != 'true'
 
+      - name: Build standalone holyWisp edge bundle
+        if: steps.head.outputs.superseded != 'true'
+        run: |
+          out="$RUNNER_TEMP/powermouse-edge"
+          npm run build:demo-site -- --holywisp --out "$out"
+          test -f "$out/index.html"
+          tar -C "$out" -czf "$RUNNER_TEMP/powermouse-edge.tar.gz" .
+
+      - name: Upload edge bundle artifact
+        if: steps.head.outputs.superseded != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: powermouse-edge
+          path: ${{ runner.temp }}/powermouse-edge.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
   deploy:
     needs: build
+    if: needs.build.outputs.superseded != 'true'
     # the runner's own labels: it is registered without the default ones
     # (self-hosted, linux, x64), so a job asking for those would never start
     runs-on: [divide, deploy]
     timeout-minutes: 15
     outputs:
-      superseded: ${{ steps.head.outputs.superseded || steps.ship.outputs.superseded }}
+      superseded: ${{ steps.head.outputs.superseded }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
@@ -105,44 +119,47 @@ jobs:
             echo superseded=true >>"$GITHUB_OUTPUT"
           fi
 
+      - name: Download edge bundle artifact
+        if: steps.head.outputs.superseded != 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: powermouse-edge
+          path: ${{ runner.temp }}/edge-artifact
+
       - name: Configure SSH
         if: steps.head.outputs.superseded != 'true'
         env:
-          TERP_DEPLOY_KEY: ${{ secrets.TERP_DEPLOY_KEY }}
+          EDGE_HOST: ${{ secrets.EDGE_HOST }}
+          EDGE_HOST_KEY: ${{ secrets.EDGE_HOST_KEY }}
+          EDGE_DEPLOY_SSH_KEY: ${{ secrets.EDGE_DEPLOY_SSH_KEY }}
         run: |
-          if [[ -z "$TERP_DEPLOY_KEY" ]]; then
-            echo "::error::TERP_DEPLOY_KEY secret is not set"
+          if [[ -z "$EDGE_DEPLOY_SSH_KEY" ]]; then
+            echo "::error::EDGE_DEPLOY_SSH_KEY secret is not set"
             exit 1
           fi
-          dir="$RUNNER_TEMP/terp-ssh"
+          host="${EDGE_HOST:-172.16.5.10}"
+          host_key="${EDGE_HOST_KEY:-172.16.5.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF1ZwEkS/GtCytgBFNLTaUBSsZHjFaRFFCtiUaBXZ1Od}"
+          dir="$RUNNER_TEMP/edge-ssh"
           install -d -m 700 "$dir"
-          (umask 077 && printf '%s\n' "$TERP_DEPLOY_KEY" >"$dir/key")
-          echo "$TERP_HOST $TERP_HOST_KEY" >"$dir/known_hosts"
+          (umask 077 && printf '%s\n' "$EDGE_DEPLOY_SSH_KEY" >"$dir/key")
+          printf '%s\n' "$host_key" >"$dir/known_hosts"
+          echo "EDGE_TARGET_HOST=$host" >>"$GITHUB_ENV"
 
-      - name: Deploy ${{ github.sha }} to terp
-        id: ship
+      - name: Deploy ${{ github.sha }} to edge
         if: steps.head.outputs.superseded != 'true'
         run: |
-          dir="$RUNNER_TEMP/terp-ssh"
+          dir="$RUNNER_TEMP/edge-ssh"
+          bundle="$RUNNER_TEMP/edge-artifact/powermouse-edge.tar.gz"
+          test -s "$bundle"
           ssh -F /dev/null -i "$dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o ConnectTimeout=20 -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$dir/known_hosts" \
-            "deploy@$TERP_HOST" deploy "$GITHUB_SHA" && exit 0
-          rc=$?
-          head=$(curl -fsS -m 20 -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/$REPO/commits/master" | jq -er .sha) || exit $rc
-          [[ $head != "$GITHUB_SHA" ]] || exit $rc
-          echo "::notice::superseded by $head; the gate refused this older commit"
-          echo superseded=true >>"$GITHUB_OUTPUT"
+            "deploy-powermouse@$EDGE_TARGET_HOST" <"$bundle"
 
-      - name: Remove the deploy key
+      - name: Clean up deploy key and bundle
         if: always()
-        run: rm -rf "$RUNNER_TEMP/terp-ssh"
+        run: rm -rf "$RUNNER_TEMP/edge-ssh" "$RUNNER_TEMP/edge-artifact"
 
-  # From GitHub's side, as a visitor sees it (the edges to terp, no CDN in
-  # front: Cloudflare's proxy is off); the gate
-  # already health-checked :8081 on terp itself.
   verify:
     needs: deploy
     if: needs.deploy.outputs.superseded != 'true'
