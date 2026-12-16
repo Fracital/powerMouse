@@ -5983,7 +5983,10 @@ function renderCommits(data) {
 }
 async function showCommits() {
 	try {
-		const response = await fetch('/api/commits');
+		const rev = CFG.build?.commit
+			? `?v=${encodeURIComponent(String(CFG.build.commit).slice(0, 12))}`
+			: '';
+		const response = await fetch(`/api/commits${rev}`, { cache: 'no-cache' });
 		const data = commitsData(await response.json());
 		if (!response.ok) {
 			repoLinks(data);
