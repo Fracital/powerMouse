@@ -1159,6 +1159,9 @@ export class ViewportHost {
 	private readonly scopeViewportUnits: boolean;
 	private readonly cssPrefix: string;
 	private readonly rootRoles = new Map<number, string>();
+	private rootOverflowDirty = false;
+	private rootOverflowX = 'auto';
+	private rootOverflowY = 'auto';
 	private readonly nodeTagNames = new Map<number, string>();
 	private readonly inertNodeIds = new Set<number>();
 	private readonly svgNodeIds = new Set<number>();
@@ -1589,6 +1592,12 @@ export class ViewportHost {
 		this.nodeTagNames.clear();
 		this.mediaNodeIds.clear();
 		this.rootRoles.clear();
+		this.rootOverflowDirty = false;
+		this.rootOverflowX = 'auto';
+		this.rootOverflowY = 'auto';
+		this.rootEl.style.removeProperty('overflow-x');
+		this.rootEl.style.removeProperty('overflow-y');
+		this.rootEl.style.setProperty('overflow', 'auto');
 		this.transferredCanvases.clear();
 
 		for (const unbind of this.boundMediaNodes.values()) {
@@ -1935,6 +1944,17 @@ export class ViewportHost {
 			this.pendingFrameId = null;
 		}
 
+		// Hot path of a running game: nothing queued, no sheet or layout change.
+		if (
+			this.pending.length === 0 &&
+			!this.sheetsDirty &&
+			this.dirtyLayoutNodeIds.size === 0 &&
+			this.removedLayoutNodeIds.size === 0 &&
+			this.childViewports.size === 0
+		) {
+			return 0;
+		}
+
 		let applied = 0;
 		const len = this.pending.length;
 		if (len > 0) {
@@ -1965,8 +1985,10 @@ export class ViewportHost {
 
 			if (this.sheetsDirty) {
 				this.sheetsDirty = false;
+				this.rootOverflowDirty = true;
 				this.syncStyleSheets();
 			}
+			this.syncRootOverflow();
 			if (this.geometryCache || this.onLayoutSync) {
 				this.syncDirtyLayouts();
 			} else {
@@ -1976,7 +1998,9 @@ export class ViewportHost {
 			applied = coalescedLen;
 		} else if (this.sheetsDirty) {
 			this.sheetsDirty = false;
+			this.rootOverflowDirty = true;
 			this.syncStyleSheets();
+			this.syncRootOverflow();
 		}
 
 		if (this.childViewports.size > 0) {
@@ -2399,6 +2423,22 @@ export class ViewportHost {
 	}
 
 	private applyCommand(cmd: MutationCommand): void {
+		if (!this.rootOverflowDirty) {
+			if (cmd.op === MUTATION_OP.CREATE_EL) {
+				const t = cmd.tagName.toLowerCase();
+				if (t === 'html' || t === 'body') this.rootOverflowDirty = true;
+			} else if (
+				cmd.op === MUTATION_OP.APPEND ||
+				cmd.op === MUTATION_OP.INSERT_BEFORE
+			) {
+				if (this.rootRoles.has(cmd.childId)) this.rootOverflowDirty = true;
+			} else {
+				const nid = (cmd as { nodeId?: number }).nodeId;
+				if (nid !== undefined && this.rootRoles.has(nid)) {
+					this.rootOverflowDirty = true;
+				}
+			}
+		}
 		switch (cmd.op) {
 			case MUTATION_OP.CREATE_EL: {
 				if (cmd.nodeId === 0) return;
@@ -3121,6 +3161,63 @@ export class ViewportHost {
 			out += `${prop}: ${val}${d.important ? ' !important' : ''};`;
 		}
 		return out;
+	}
+
+	/**
+	 * Propagates the guest `<html>` / `<body>` overflow onto the scroll container
+	 * (`rootEl`), as a browser does for the viewport: the root element's value
+	 * wins unless it is `visible`, then the body's applies. A fullscreen page
+	 * with `overflow: hidden` (a WebGL game) never shows a scrollbar.
+	 */
+	private syncRootOverflow(): void {
+		if (!this.rootOverflowDirty) return;
+		this.rootOverflowDirty = false;
+		if (this.rootRoles.size === 0) return;
+		let htmlEl: HostDOMElementLike | undefined;
+		let bodyEl: HostDOMElementLike | undefined;
+		for (const [id, role] of this.rootRoles) {
+			if (role === this.htmlClass)
+				htmlEl = this.nodes.get(id) as HostDOMElementLike;
+			else if (role === this.bodyClass)
+				bodyEl = this.nodes.get(id) as HostDOMElementLike;
+		}
+		const read = (el: HostDOMElementLike | undefined): [string, string] => {
+			if (!el) return ['visible', 'visible'];
+			try {
+				if (typeof getComputedStyle === 'function') {
+					const cs = getComputedStyle(el as unknown as Element);
+					if (cs.overflowX || cs.overflowY) {
+						return [cs.overflowX || 'visible', cs.overflowY || 'visible'];
+					}
+				}
+			} catch {
+				// fall through to inline style
+			}
+			const st = el.style as unknown as {
+				getPropertyValue?: (name: string) => string;
+			};
+			const get = (n: string): string =>
+				(typeof st.getPropertyValue === 'function'
+					? st.getPropertyValue(n)
+					: '') || '';
+			const both = get('overflow') || 'visible';
+			return [get('overflow-x') || both, get('overflow-y') || both];
+		};
+		let [x, y] = read(htmlEl);
+		if (x === 'visible' && y === 'visible') [x, y] = read(bodyEl);
+		const map = (v: string): string =>
+			v === 'hidden' || v === 'clip'
+				? 'hidden'
+				: v === 'scroll'
+					? 'scroll'
+					: 'auto';
+		const nx = map(x);
+		const ny = map(y);
+		if (nx === this.rootOverflowX && ny === this.rootOverflowY) return;
+		this.rootOverflowX = nx;
+		this.rootOverflowY = ny;
+		this.rootEl.style.setProperty('overflow-x', nx);
+		this.rootEl.style.setProperty('overflow-y', ny);
 	}
 
 	private syncStyleSheets(): void {
@@ -5511,6 +5608,12 @@ export class ViewportHost {
 		this.nodeTagNames.clear();
 		this.mediaNodeIds.clear();
 		this.rootRoles.clear();
+		this.rootOverflowDirty = false;
+		this.rootOverflowX = 'auto';
+		this.rootOverflowY = 'auto';
+		this.rootEl.style.removeProperty('overflow-x');
+		this.rootEl.style.removeProperty('overflow-y');
+		this.rootEl.style.setProperty('overflow', 'auto');
 		this.transferredCanvases.clear();
 
 		for (const unbind of this.boundMediaNodes.values()) {

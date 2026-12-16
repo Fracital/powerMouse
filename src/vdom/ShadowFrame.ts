@@ -633,6 +633,7 @@ export class ShadowFrame {
 	private readonly webSockets = new Map<number, ShadowWebSocketEntry>();
 	private readonly assetBlobCache = new Map<string, Promise<string | null>>();
 	private readonly activeBlobUrls = new Map<string, string>();
+	private readonly pinnedBlobUrls = new Set<string>();
 	private seqCounter = 1;
 	private disposed = false;
 	private readonly stats: ShadowFrameWireStats = {
@@ -1389,6 +1390,7 @@ export class ShadowFrame {
 			}
 		}
 		this.activeBlobUrls.clear();
+		this.pinnedBlobUrls.clear();
 		this.assetBlobCache.clear();
 		this.viewport.clearAssetBlobCache();
 		for (const child of this.children.values()) {
@@ -1454,8 +1456,20 @@ export class ShadowFrame {
 					),
 				);
 				this.activeBlobUrls.set(targetHref, blobUrl);
-				while (this.activeBlobUrls.size > 256) {
-					const oldestKey = this.activeBlobUrls.keys().next().value;
+				if (
+					/^font\//i.test(contentType) ||
+					/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref)
+				) {
+					this.pinnedBlobUrls.add(targetHref);
+				}
+				while (this.activeBlobUrls.size > 1024) {
+					let oldestKey: string | undefined;
+					for (const key of this.activeBlobUrls.keys()) {
+						if (!this.pinnedBlobUrls.has(key)) {
+							oldestKey = key;
+							break;
+						}
+					}
 					if (!oldestKey) break;
 					const oldestBlob = this.activeBlobUrls.get(oldestKey);
 					this.activeBlobUrls.delete(oldestKey);

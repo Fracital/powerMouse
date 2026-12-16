@@ -240,6 +240,205 @@ function getNativeOffscreenCanvasCtor(
 	return null;
 }
 
+/**
+ * The view `data` starting `offset` elements in and holding at most `length`
+ * elements (0 for the rest), as WebGL 2's `srcOffset` / `dstOffset` and
+ * `srcLength` overloads read it. Element units are the view's own; a
+ * DataView counts bytes.
+ */
+export function webGL2OffsetView(
+	data: ArrayBufferView,
+	offset: number,
+	length = 0,
+): ArrayBufferView {
+	const off = Math.max(0, Math.trunc(Number(offset) || 0));
+	const len = Math.max(0, Math.trunc(Number(length) || 0));
+	if (data instanceof DataView) {
+		const start = Math.min(off, data.byteLength);
+		const size =
+			len > 0
+				? Math.min(len, data.byteLength - start)
+				: data.byteLength - start;
+		return new DataView(data.buffer, data.byteOffset + start, size);
+	}
+	const typed = data as unknown as {
+		length: number;
+		subarray(begin: number, end?: number): ArrayBufferView;
+	};
+	if (typeof typed.subarray !== 'function') return data;
+	const start = Math.min(off, typed.length);
+	return len > 0 ? typed.subarray(start, start + len) : typed.subarray(start);
+}
+
+/**
+ * Methods whose WebGL 2 overload takes an ArrayBufferView followed by an
+ * element offset (and for some a length): [name, index of the view, index
+ * of the offset, index of the length or -1]. The virtual context's
+ * implementations predate these overloads and read the view from element
+ * 0, so Emscripten, which always passes the whole heap plus an offset
+ * (`readPixels(..., HEAPU8, ptr)`, `uniform4fv(loc, HEAPF32, ptr >> 2, n)`),
+ * had readPixels write over the start of the wasm memory (krunk.io died with
+ * "Out of bounds memory access") and each uniform upload copy the whole heap.
+ */
+const WEBGL2_OFFSET_OVERLOADS: ReadonlyArray<
+	readonly [string, number, number, number]
+> = [
+	['readPixels', 6, 7, -1],
+	['texImage2D', 8, 9, -1],
+	['texSubImage2D', 8, 9, -1],
+	['texImage3D', 9, 10, -1],
+	['texSubImage3D', 10, 11, -1],
+	['compressedTexImage2D', 6, 7, 8],
+	['compressedTexSubImage2D', 7, 8, 9],
+	['compressedTexImage3D', 7, 8, 9],
+	['compressedTexSubImage3D', 9, 10, 11],
+	...(
+		[
+			'uniform1fv',
+			'uniform2fv',
+			'uniform3fv',
+			'uniform4fv',
+			'uniform1iv',
+			'uniform2iv',
+			'uniform3iv',
+			'uniform4iv',
+			'uniform1uiv',
+			'uniform2uiv',
+			'uniform3uiv',
+			'uniform4uiv',
+		] as const
+	).map((name) => [name, 1, 2, 3] as const),
+	...(
+		[
+			'uniformMatrix2fv',
+			'uniformMatrix3fv',
+			'uniformMatrix4fv',
+			'uniformMatrix2x3fv',
+			'uniformMatrix3x2fv',
+			'uniformMatrix2x4fv',
+			'uniformMatrix4x2fv',
+			'uniformMatrix3x4fv',
+			'uniformMatrix4x3fv',
+		] as const
+	).map((name) => [name, 2, 3, 4] as const),
+];
+
+const offsetOverloadWrappers = new WeakSet<object>();
+
+/**
+ * Gives `proto` own methods that apply the WebGL 2 offset overloads before
+ * calling the inherited implementation. Arguments without an offset (or with
+ * a PBO offset in place of a view) pass through untouched.
+ */
+export function installWebGL2OffsetOverloads(proto: object): void {
+	const rec = proto as Record<string, unknown>;
+	for (const [name, viewIdx, offIdx, lenIdx] of WEBGL2_OFFSET_OVERLOADS) {
+		const original = rec[name];
+		if (typeof original !== 'function') continue;
+		if (offsetOverloadWrappers.has(original)) {
+			continue;
+		}
+		const impl = original as (...args: unknown[]) => unknown;
+		const wrapped = {
+			[name](this: unknown, ...args: unknown[]): unknown {
+				const view = args[viewIdx];
+				if (
+					args.length > offIdx &&
+					view !== null &&
+					typeof view === 'object' &&
+					ArrayBuffer.isView(view)
+				) {
+					const next = args.slice();
+					next[viewIdx] = webGL2OffsetView(
+						view,
+						Number(args[offIdx]),
+						lenIdx >= 0 ? Number(args[lenIdx] ?? 0) : 0,
+					);
+					next.length = offIdx;
+					return impl.apply(this, next);
+				}
+				return impl.apply(this, args);
+			},
+		}[name] as (...args: unknown[]) => unknown;
+		Object.defineProperty(wrapped, 'length', {
+			value: impl.length,
+			configurable: true,
+		});
+		offsetOverloadWrappers.add(wrapped);
+		Object.defineProperty(proto, name, {
+			configurable: true,
+			enumerable: false,
+			writable: true,
+			value: wrapped,
+		});
+	}
+}
+
+installWebGL2OffsetOverloads(VirtualWebGL2RenderingContext.prototype);
+
+// The worker's own WebGL context classes, taken before any guest global
+// replaces them: a context made on a native OffscreenCanvas is one of these.
+const nativeWebGLCtor: unknown = (globalThis as Record<string, unknown>)
+	.WebGLRenderingContext;
+const nativeWebGL2Ctor: unknown = (globalThis as Record<string, unknown>)
+	.WebGL2RenderingContext;
+
+function isInstanceOfCtor(value: unknown, ctor: unknown): boolean {
+	if (typeof ctor !== 'function') return false;
+	try {
+		return Function.prototype[Symbol.hasInstance].call(ctor, value);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * `instanceof` for the guest's WebGLRenderingContext and
+ * WebGL2RenderingContext. A browser's WebGL2 context is not a
+ * WebGLRenderingContext (they are sibling interfaces), but
+ * VirtualWebGL2RenderingContext extends the WebGL1 class, and a native
+ * context from an OffscreenCanvas is an instance of neither virtual class.
+ * Emscripten's GL.createContext keeps a context only when
+ * `("webgl" == type) == (ctx instanceof WebGLRenderingContext)`, so either
+ * mismatch makes every Emscripten game (krunk.io) fail to create its window.
+ */
+export function isWebGLContextOf(value: unknown, version: 1 | 2): boolean {
+	if (value === null || typeof value !== 'object') return false;
+	if (version === 2) {
+		return (
+			isInstanceOfCtor(value, VirtualWebGL2RenderingContext) ||
+			isInstanceOfCtor(value, nativeWebGL2Ctor)
+		);
+	}
+	if (isInstanceOfCtor(value, VirtualWebGL2RenderingContext)) return false;
+	return (
+		isInstanceOfCtor(value, VirtualWebGLRenderingContext) ||
+		isInstanceOfCtor(value, nativeWebGLCtor)
+	);
+}
+
+function defineWebGLHasInstance(ctor: unknown, version: 1 | 2): void {
+	if (typeof ctor !== 'function') return;
+	const own = Object.getOwnPropertyDescriptor(ctor, Symbol.hasInstance);
+	if (own && !own.configurable) return;
+	try {
+		Object.defineProperty(ctor, Symbol.hasInstance, {
+			configurable: true,
+			enumerable: false,
+			writable: false,
+			value: markNative(
+				function hasInstance(value: unknown): boolean {
+					return isWebGLContextOf(value, version);
+				},
+				'[Symbol.hasInstance]',
+				1,
+			),
+		});
+	} catch {
+		// Leave the default instanceof if the class is frozen.
+	}
+}
+
 const moduleCapturedImageDataCtor: typeof ImageData | null =
 	typeof (globalThis as { ImageData?: unknown }).ImageData === 'function' &&
 	(globalThis as { ImageData?: unknown }).ImageData !==
@@ -976,6 +1175,11 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			return this._nativeCtx as AnyCanvasContext;
 		}
 
+		const glOptions =
+			normalizedType === 'webgl' || normalizedType === 'webgl2'
+				? { powerPreference: 'high-performance', ...options }
+				: options;
+
 		const transferred = this._getTransferredOffscreen();
 		if (transferred && typeof transferred.getContext === 'function') {
 			try {
@@ -987,10 +1191,10 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 				}
 				let nativeCtx: unknown = transferred.getContext(
 					contextId as '2d',
-					options as never,
+					glOptions as never,
 				);
 				if (!nativeCtx && contextId === 'experimental-webgl') {
-					nativeCtx = transferred.getContext('webgl', options as never);
+					nativeCtx = transferred.getContext('webgl', glOptions as never);
 				}
 				if (nativeCtx) {
 					this._ctxType = normalizedType;
@@ -3492,17 +3696,22 @@ export function installWorkerGraphicsMediaApis(
 		markNativePrototype(VirtualDOMRect, 'DOMRect');
 		return VirtualDOMRect;
 	});
-	defineLazyProperty(target, 'WebGLRenderingContext', () => {
-		markNativePrototype(VirtualWebGLRenderingContext, 'WebGLRenderingContext');
-		return VirtualWebGLRenderingContext;
-	});
-	defineLazyProperty(target, 'WebGL2RenderingContext', () => {
-		markNativePrototype(
-			VirtualWebGL2RenderingContext,
-			'WebGL2RenderingContext',
-		);
-		return VirtualWebGL2RenderingContext;
-	});
+	// Tag both prototypes now, not when the guest first reads the global: a
+	// WebGL2 context made before that read must not print as WebGL 1.
+	markNativePrototype(VirtualWebGLRenderingContext, 'WebGLRenderingContext');
+	markNativePrototype(VirtualWebGL2RenderingContext, 'WebGL2RenderingContext');
+	defineWebGLHasInstance(VirtualWebGLRenderingContext, 1);
+	defineWebGLHasInstance(VirtualWebGL2RenderingContext, 2);
+	defineLazyProperty(
+		target,
+		'WebGLRenderingContext',
+		() => VirtualWebGLRenderingContext,
+	);
+	defineLazyProperty(
+		target,
+		'WebGL2RenderingContext',
+		() => VirtualWebGL2RenderingContext,
+	);
 	defineLazyProperty(target, 'HTMLCanvasElement', () => {
 		if (bridge || canvasBridge) {
 			const activeBridge = bridge ?? canvasBridge!;

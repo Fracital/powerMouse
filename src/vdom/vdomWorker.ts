@@ -5074,20 +5074,31 @@ export class VdomWorkerRuntime {
 			: Array.isArray(data.entries)
 				? data.entries
 				: [];
+		const docElId = this.doc?.documentElement?.nodeId;
 		for (let i = 0; i < rawEntries.length; i++) {
 			const item = rawEntries[i] as Record<string, unknown> | null;
 			if (!item || typeof item !== 'object') continue;
 			const nodeId = Number(item.nodeId);
 			if (!Number.isFinite(nodeId) || nodeId < 0) continue;
+			const width = Number(item.width) || 0;
+			const height = Number(item.height) || 0;
 			this.geometryCache.writeGeometry(nodeId, {
 				x: Number(item.x) || 0,
 				y: Number(item.y) || 0,
-				width: Number(item.width) || 0,
-				height: Number(item.height) || 0,
+				width,
+				height,
 				scrollTop: Number(item.scrollTop) || 0,
 				scrollLeft: Number(item.scrollLeft) || 0,
 			});
 			this.doc?._onHostLayoutSync(nodeId);
+			if (
+				docElId !== undefined &&
+				nodeId === docElId &&
+				width > 0 &&
+				height > 0
+			) {
+				this.domBridge?.setViewport(Math.round(width), Math.round(height));
+			}
 		}
 	}
 

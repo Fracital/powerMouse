@@ -3102,6 +3102,62 @@ export function installWorkerDomGlobals(
 	installNativeToString(target);
 	const { doc, styleEngine } = options;
 
+	let viewportWidth = options.innerWidth ?? 1280;
+	let viewportHeight = options.innerHeight ?? 720;
+
+	const isFullViewportWidth = (v: string): boolean =>
+		v === '100%' || v === '100vw' || v === '100cqw' || v === '100dvw';
+	const isFullViewportHeight = (v: string): boolean =>
+		v === '100%' || v === '100vh' || v === '100cqh' || v === '100dvh';
+
+	// When a fullscreen fixed/absolute element (like an Emscripten WebGL
+	// canvas with `#canvas { position: fixed; width: 100%; height: 100% }`)
+	// has no inline width/height (including when the page temporarily clears
+	// `style.width = ""` and synchronously calls `getBoundingClientRect()`),
+	// the cached host rect may still reflect the previous inline px size or
+	// pre-CSS 300x150 default. Return the live viewport box instead.
+	const applyFullViewportCssFallback = (
+		nodeId: number,
+		geom: VirtualGeometryMetrics | null,
+	): VirtualGeometryMetrics | null => {
+		const node = doc.getNodeById(nodeId);
+		if (!(node instanceof VirtualElement)) return geom;
+		if (
+			node.style.getPropertyValue('width').trim() !== '' ||
+			node.style.getPropertyValue('height').trim() !== ''
+		) {
+			return geom;
+		}
+		const computed = styleEngine.getComputedStyle(node);
+		const pos = computed.getPropertyValue('position').trim().toLowerCase();
+		const isFixed = pos === 'fixed';
+		const isRootAbs =
+			pos === 'absolute' &&
+			(node.parentNode === doc.body || node.parentNode === doc.documentElement);
+		if (!isFixed && !isRootAbs) return geom;
+		const wVal = computed.getPropertyValue('width').trim().toLowerCase();
+		const hVal = computed.getPropertyValue('height').trim().toLowerCase();
+		if (!isFullViewportWidth(wVal) || !isFullViewportHeight(hVal)) {
+			return geom;
+		}
+		if (
+			geom &&
+			Math.abs(geom.width - viewportWidth) < 1 &&
+			Math.abs(geom.height - viewportHeight) < 1
+		) {
+			return geom;
+		}
+		doc._onHostLayoutSync(nodeId);
+		return {
+			x: geom?.x ?? 0,
+			y: geom?.y ?? 0,
+			width: viewportWidth,
+			height: viewportHeight,
+			scrollTop: geom?.scrollTop ?? 0,
+			scrollLeft: geom?.scrollLeft ?? 0,
+		};
+	};
+
 	let syncCache: Map<
 		number,
 		{ version: number; metrics: VirtualGeometryMetrics | null }
@@ -3116,7 +3172,8 @@ export function installWorkerDomGlobals(
 		let lastSyncVersion = -1;
 		doc.setGeometryReader((nodeId) => {
 			if (!syncLayout) {
-				return cache ? cache.readGeometry(nodeId) : null;
+				const fromCache = cache ? cache.readGeometry(nodeId) : null;
+				return applyFullViewportCssFallback(nodeId, fromCache);
 			}
 			const version = doc._layoutMutationVersion;
 			if (version !== lastSyncVersion) {
@@ -3125,11 +3182,11 @@ export function installWorkerDomGlobals(
 			}
 			const cached = syncCache!.get(nodeId);
 			if (cached && cached.version === version && cached.metrics) {
-				return cached.metrics;
+				return applyFullViewportCssFallback(nodeId, cached.metrics);
 			}
 			const fromCache = cache ? cache.readGeometry(nodeId) : null;
 			if (fromCache && cached && cached.version === version) {
-				return fromCache;
+				return applyFullViewportCssFallback(nodeId, fromCache);
 			}
 			if (!fromCache || !cached || cached.version !== version) {
 				const live = syncLayout(nodeId);
@@ -3144,12 +3201,12 @@ export function installWorkerDomGlobals(
 						scrollTop: live.scrollTop ?? 0,
 						scrollLeft: live.scrollLeft ?? 0,
 					});
-					return live;
+					return applyFullViewportCssFallback(nodeId, live);
 				}
 				syncCache!.set(nodeId, { version, metrics: fromCache });
-				return fromCache;
+				return applyFullViewportCssFallback(nodeId, fromCache);
 			}
-			return fromCache;
+			return applyFullViewportCssFallback(nodeId, fromCache);
 		});
 	}
 
@@ -3162,8 +3219,6 @@ export function installWorkerDomGlobals(
 		target,
 		() => currentUrl,
 	);
-	let viewportWidth = options.innerWidth ?? 1280;
-	let viewportHeight = options.innerHeight ?? 720;
 	let devicePixelRatio = options.devicePixelRatio ?? 1;
 	const colorScheme = options.colorScheme ?? 'light';
 	let scrollX = 0;
