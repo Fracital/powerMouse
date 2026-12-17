@@ -622,9 +622,10 @@ function syncVaultMenuBadges() {
 	const me = VAULT_UI.acctMe;
 	const menuAccount = document.getElementById('menuAccount');
 	if (menuAccount) {
-		const badge = me?.user
-			? `<span class="vaultMenuBadge" data-tone="good">${me.premium ? 'Premium' : 'Signed in'}</span>`
-			: '<span class="vaultMenuBadge">Log in</span>';
+		const badge =
+			me?.user && me.premium
+				? '<span class="vaultMenuBadge" data-tone="good">Premium</span>'
+				: '';
 		const label = me?.user
 			? me.user.name ||
 				(me.username ? `@${me.username}` : '') ||
