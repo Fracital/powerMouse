@@ -424,7 +424,7 @@ describe('ScopedCSS', () => {
 			remapRootSelector(
 				':root, html.dark > body#app, .my-html, [data-body="1"]',
 			),
-			':host, .stomp-html.dark > .stomp-body#app, .my-html, [data-body="1"]',
+			'.stomp-html, .stomp-html.dark > .stomp-body#app, .my-html, [data-body="1"]',
 		);
 
 		const rawCss = `
@@ -447,9 +447,9 @@ describe('ScopedCSS', () => {
 		});
 
 		assert.deepEqual(vp1.imports, ['https://site.test/theme.css']);
-		assert.ok(vp1.css.includes(':host { --accent: #ff0088; }'));
+		assert.ok(vp1.css.includes('.stomp-html { --accent: #ff0088; }'));
 		assert.ok(
-			vp1.css.includes('.stomp-html { font-size: 16px; --stomp-rem: 16px; }'),
+			vp1.css.includes('.stomp-html { font-size: 16px; --vdom-rem: 16px; }'),
 		);
 		assert.ok(vp1.css.includes('url("https://site.test/img/bg.png")'));
 		assert.ok(

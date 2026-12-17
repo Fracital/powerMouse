@@ -1,6 +1,69 @@
 import { openDB, type IDBPDatabase, type OpenDBCallbacks } from 'idb';
 import { storeName } from './profile';
 
+/** True when `error` indicates browser storage quota exhaustion (IDB, Cache API, Web Storage). */
+export function isQuotaExceededError(error: unknown): boolean {
+	if (!error || typeof error !== 'object') return false;
+	const name = String((error as { name?: unknown }).name ?? '');
+	const code = (error as { code?: unknown }).code;
+	return (
+		name === 'QuotaExceededError' ||
+		name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+		code === 22 ||
+		code === 1014
+	);
+}
+
+type QuotaReclaimer = () => Promise<void> | void;
+const quotaReclaimers = new Set<QuotaReclaimer>();
+let reclaimingQuota: Promise<boolean> | null = null;
+
+/**
+ * Register a cache evictor to run when an IndexedDB write hits
+ * `QuotaExceededError`. Returns an unregister function.
+ */
+export function registerQuotaReclaimer(fn: QuotaReclaimer): () => void {
+	quotaReclaimers.add(fn);
+	return () => {
+		quotaReclaimers.delete(fn);
+	};
+}
+
+/**
+ * Reclaim disposable origin storage (Cache API caches) under quota pressure.
+ * Concurrent callers share one in-flight pass.
+ */
+export function reclaimStorageQuota(): Promise<boolean> {
+	if (reclaimingQuota) return reclaimingQuota;
+	reclaimingQuota = (async () => {
+		let reclaimed = false;
+		if (quotaReclaimers.size > 0) {
+			await Promise.allSettled(
+				[...quotaReclaimers].map(async (fn) => {
+					await fn();
+					reclaimed = true;
+				}),
+			);
+		} else if (typeof caches !== 'undefined') {
+			for (const base of [
+				'stomp-http-cache',
+				'stomp-rewrite-cache',
+				'fsrc-v1',
+			]) {
+				try {
+					if (await caches.delete(storeName(base))) reclaimed = true;
+				} catch {
+					// Cache unavailable.
+				}
+			}
+		}
+		return reclaimed;
+	})().finally(() => {
+		reclaimingQuota = null;
+	});
+	return reclaimingQuota;
+}
+
 function isClosingDbError(error: unknown): boolean {
 	if (!error) return false;
 	const name =
@@ -646,6 +709,17 @@ export async function openStoreDB<T = unknown>(
 				db as unknown as Record<string, (...a: unknown[]) => unknown>
 			)[method](...args);
 		} catch (error) {
+			if (
+				(method === 'put' || method === 'add') &&
+				isQuotaExceededError(error)
+			) {
+				if (await reclaimStorageQuota()) {
+					const activeDb = await getActiveDb();
+					return (
+						activeDb as unknown as Record<string, (...a: unknown[]) => unknown>
+					)[method](...args);
+				}
+			}
 			if (!isClosingDbError(error)) {
 				throw error;
 			}

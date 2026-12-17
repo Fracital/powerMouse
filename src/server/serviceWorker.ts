@@ -467,7 +467,7 @@ function registerController(
 	function report(info: RequestInfo) {
 		// a worker's request names the document that made the worker
 		const send = (owner?: string) =>
-			rpc.call('request', owner ? { ...info, owner } : info);
+			rpc.call('request', owner ? { ...info, owner } : info).catch(() => {});
 		const owner = info.client ? requestOwner(info.client) : undefined;
 		if (owner instanceof Promise) owner.then(send, () => send());
 		else send(owner);
@@ -813,7 +813,7 @@ function registerController(
 	port.addEventListener('close', () => forget(ref, 'Controller port closed'));
 
 	server.then(
-		() => rpc.call('ready', { build: BUILD }),
+		() => rpc.call('ready', { build: BUILD }).catch(() => {}),
 		(error) => console.error('Stomp: failed to create server', error),
 	);
 }
@@ -935,7 +935,9 @@ extensionRegistry.channels = () => [...controllers.keys()];
 // store's address, and fetch the icon and the package through its transport
 webStore.prompt = async (directory, request) => {
 	const ref = controllers.get(directory);
-	return ref ? ref.rpc.call('extensionPrompt', request) : 'cancel';
+	return ref
+		? ref.rpc.call('extensionPrompt', request).catch(() => 'cancel' as const)
+		: 'cancel';
 };
 webStore.gesture = async (directory, client) => {
 	const ref = controllers.get(directory);
@@ -2014,18 +2016,24 @@ function handleMessage(event: ExtendableMessageEvent) {
 			return;
 		}
 
-		ref.rpc.call(
-			'initRemoteTransport',
-			ref.transportClients && sender ? { port, client: sender } : port,
-			[port],
-		);
+		ref.rpc
+			.call(
+				'initRemoteTransport',
+				ref.transportClients && sender ? { port, client: sender } : port,
+				[port],
+			)
+			.catch(() => {});
 	} else if (INIT_PAGE_MODULES in data) {
 		// a proxied top's library realm (src/inject/rewriter.ts): its
 		// controller answers on the port, this worker only passes it on (a
 		// compiled module does not cross into or out of a service worker)
 		const { directory } = data[INIT_PAGE_MODULES] as InitPageModulesMessage;
 		const [port] = event.ports;
-		if (port) controllers.get(directory)?.rpc.call('pageModules', port, [port]);
+		if (port)
+			controllers
+				.get(directory)
+				?.rpc.call('pageModules', port, [port])
+				.catch(() => {});
 	}
 }
 

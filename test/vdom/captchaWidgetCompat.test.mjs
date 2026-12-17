@@ -2243,4 +2243,483 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			parentVp.dispose();
 		}
 	});
+
+	test('reCAPTCHA bframe popup positioning stays inside visible viewport with host chrome offset, tall html, bframe resize, and scroll', async () => {
+		const { createShadowFrame } = await import('../../dist/vdom.mjs');
+
+		// Simulate PowerMouse chrome offsets: 240px sidebar + 84px top toolbar,
+		// visible viewport 1040x636, tall scrollable page (2200px).
+		const HOST_ORIGIN_X = 240;
+		const HOST_ORIGIN_Y = 84;
+		const VIEWPORT_W = 1040;
+		const VIEWPORT_H = 636;
+		const DOC_HEIGHT = 2200;
+		// Anchor lives at document coordinates (120, 460) with size 304x78.
+		const ANCHOR_DOC_X = 120;
+		const ANCHOR_DOC_Y = 460;
+		const ANCHOR_W = 304;
+		const ANCHOR_H = 78;
+
+		let currentScrollTop = 0;
+		const currentScrollLeft = 0;
+		const listenersByRoot = new WeakMap();
+
+		const makeStyle = () => {
+			const map = new Map();
+			return {
+				get cssText() {
+					return Array.from(map.entries())
+						.map(([k, v]) => `${k}: ${v}`)
+						.join('; ');
+				},
+				set cssText(val) {
+					map.clear();
+					for (const part of String(val || '').split(';')) {
+						const idx = part.indexOf(':');
+						if (idx === -1) continue;
+						const k = part.slice(0, idx).trim().toLowerCase();
+						const v = part.slice(idx + 1).trim();
+						if (k) map.set(k, v);
+					}
+				},
+				setProperty(k, v) {
+					map.set(String(k).toLowerCase(), String(v));
+				},
+				removeProperty(k) {
+					map.delete(String(k).toLowerCase());
+				},
+				getPropertyValue(k) {
+					return map.get(String(k).toLowerCase()) ?? '';
+				},
+			};
+		};
+
+		const parsePx = (v) => {
+			const m = /^(-?\d+(?:\.\d+)?)px$/i.exec(String(v || '').trim());
+			return m ? Number(m[1]) : null;
+		};
+
+		const makeNode = (nodeType, tagName = '') => {
+			const attrs = new Map();
+			const style = makeStyle();
+			let text = '';
+			const node = {
+				nodeType,
+				tagName: tagName ? tagName.toUpperCase() : '',
+				localName: tagName ? tagName.toLowerCase() : '',
+				className: '',
+				parentNode: null,
+				childNodes: [],
+				style,
+				shadowRoot: null,
+				ownerDocument: null,
+				scrollTop: 0,
+				scrollLeft: 0,
+				get attributes() {
+					return Array.from(attrs.entries()).map(([name, value]) => ({
+						name,
+						value,
+					}));
+				},
+				get textContent() {
+					if (nodeType === 3) return text;
+					return this.childNodes.map((c) => c.textContent).join('');
+				},
+				set textContent(v) {
+					text = String(v ?? '');
+				},
+				setAttribute(k, v) {
+					const lk = String(k).toLowerCase();
+					attrs.set(lk, String(v));
+					if (lk === 'style') style.cssText = String(v);
+					if (lk === 'class') node.className = String(v);
+				},
+				getAttribute(k) {
+					const lk = String(k).toLowerCase();
+					return attrs.has(lk) ? attrs.get(lk) : null;
+				},
+				removeAttribute(k) {
+					attrs.delete(String(k).toLowerCase());
+				},
+				appendChild(c) {
+					if (c.parentNode) c.parentNode.removeChild(c);
+					c.parentNode = this;
+					this.childNodes.push(c);
+					return c;
+				},
+				insertBefore(c, ref) {
+					if (!ref) return this.appendChild(c);
+					if (c.parentNode) c.parentNode.removeChild(c);
+					const idx = this.childNodes.indexOf(ref);
+					c.parentNode = this;
+					if (idx === -1) this.childNodes.push(c);
+					else this.childNodes.splice(idx, 0, c);
+					return c;
+				},
+				removeChild(c) {
+					const idx = this.childNodes.indexOf(c);
+					if (idx !== -1) {
+						this.childNodes.splice(idx, 1);
+						c.parentNode = null;
+					}
+					return c;
+				},
+				get clientWidth() {
+					if (node.className === 'stomp-root') return VIEWPORT_W;
+					if (node.className === 'stomp-html') return VIEWPORT_W;
+					return parsePx(style.getPropertyValue('width')) ?? 0;
+				},
+				get clientHeight() {
+					if (node.className === 'stomp-root') return VIEWPORT_H;
+					if (node.className === 'stomp-html') return DOC_HEIGHT;
+					return parsePx(style.getPropertyValue('height')) ?? 0;
+				},
+				get scrollWidth() {
+					return VIEWPORT_W;
+				},
+				get scrollHeight() {
+					if (
+						node.className === 'stomp-root' ||
+						node.className === 'stomp-html'
+					) {
+						return DOC_HEIGHT;
+					}
+					return this.clientHeight;
+				},
+				getBoundingClientRect() {
+					// Host root viewport sits at (HOST_ORIGIN_X, HOST_ORIGIN_Y)
+					if (node.className === 'stomp-root') {
+						return {
+							x: HOST_ORIGIN_X,
+							y: HOST_ORIGIN_Y,
+							left: HOST_ORIGIN_X,
+							top: HOST_ORIGIN_Y,
+							right: HOST_ORIGIN_X + VIEWPORT_W,
+							bottom: HOST_ORIGIN_Y + VIEWPORT_H,
+							width: VIEWPORT_W,
+							height: VIEWPORT_H,
+						};
+					}
+					if (node.className === 'stomp-html') {
+						const y = HOST_ORIGIN_Y - currentScrollTop;
+						const x = HOST_ORIGIN_X - currentScrollLeft;
+						return {
+							x,
+							y,
+							left: x,
+							top: y,
+							right: x + VIEWPORT_W,
+							bottom: y + DOC_HEIGHT,
+							width: VIEWPORT_W,
+							height: DOC_HEIGHT,
+						};
+					}
+					if (
+						attrs.get('id') === 'recaptcha' ||
+						attrs.get('title') === 'reCAPTCHA'
+					) {
+						// Inert <template> before mountChildViewport has 0x0; once mounted as <div> it has 304x78.
+						const isTemplate = node.localName === 'template';
+						const w = isTemplate ? 0 : ANCHOR_W;
+						const h = isTemplate ? 0 : ANCHOR_H;
+						const x = HOST_ORIGIN_X + ANCHOR_DOC_X - currentScrollLeft;
+						const y = HOST_ORIGIN_Y + ANCHOR_DOC_Y - currentScrollTop;
+						return {
+							x,
+							y,
+							left: x,
+							top: y,
+							right: x + w,
+							bottom: y + h,
+							width: w,
+							height: h,
+						};
+					}
+					// Positioned bframe overlay wrapper div
+					if (attrs.get('id') === 'bframe-overlay') {
+						const docLeft = parsePx(style.getPropertyValue('left')) ?? 0;
+						const docTop = parsePx(style.getPropertyValue('top')) ?? 0;
+						const w = parsePx(style.getPropertyValue('width')) ?? 400;
+						const h = parsePx(style.getPropertyValue('height')) ?? 580;
+						const x = HOST_ORIGIN_X + docLeft - currentScrollLeft;
+						const y = HOST_ORIGIN_Y + docTop - currentScrollTop;
+						return {
+							x,
+							y,
+							left: x,
+							top: y,
+							right: x + w,
+							bottom: y + h,
+							width: w,
+							height: h,
+						};
+					}
+					return {
+						x: HOST_ORIGIN_X,
+						y: HOST_ORIGIN_Y,
+						left: HOST_ORIGIN_X,
+						top: HOST_ORIGIN_Y,
+						right: HOST_ORIGIN_X,
+						bottom: HOST_ORIGIN_Y,
+						width: 0,
+						height: 0,
+					};
+				},
+				attachShadow() {
+					const listeners = new Map();
+					const sr = {
+						mode: 'closed',
+						adoptedStyleSheets: [],
+						childNodes: [],
+						get firstChild() {
+							return this.childNodes[0] ?? null;
+						},
+						appendChild(c) {
+							c.parentNode = sr;
+							sr.childNodes.push(c);
+							return c;
+						},
+						removeChild(c) {
+							const idx = sr.childNodes.indexOf(c);
+							if (idx !== -1) sr.childNodes.splice(idx, 1);
+							c.parentNode = null;
+							return c;
+						},
+						addEventListener(type, fn) {
+							if (!listeners.has(type)) listeners.set(type, []);
+							listeners.get(type).push(fn);
+						},
+						removeEventListener(type, fn) {
+							const list = listeners.get(type);
+							if (!list) return;
+							const idx = list.indexOf(fn);
+							if (idx !== -1) list.splice(idx, 1);
+						},
+					};
+					listenersByRoot.set(sr, listeners);
+					node.shadowRoot = sr;
+					return sr;
+				},
+			};
+			return node;
+		};
+
+		const hostDoc = {
+			head: makeNode(1, 'head'),
+			createElement(tag) {
+				const el = makeNode(1, tag);
+				el.ownerDocument = hostDoc;
+				return el;
+			},
+			createTextNode(t) {
+				const n = makeNode(3);
+				n.textContent = t;
+				n.ownerDocument = hostDoc;
+				return n;
+			},
+			createDocumentFragment() {
+				const f = makeNode(11);
+				f.ownerDocument = hostDoc;
+				return f;
+			},
+			addEventListener() {},
+			removeEventListener() {},
+		};
+
+		const container = hostDoc.createElement('div');
+		const frame = createShadowFrame(container, {
+			tabId: 'recaptcha-pos-test',
+			url: 'https://www.google.com/sorry/index',
+			hostDocument: hostDoc,
+			inProcess: true,
+		});
+
+		try {
+			frame.viewport.setViewportSize(VIEWPORT_W, VIEWPORT_H, 1);
+			frame.loadHTML(
+				`<!doctype html>
+				<html>
+					<body>
+						<div id="recaptcha">
+							<iframe id="anchor-frame" title="reCAPTCHA" width="304" height="78" frameborder="0" scrolling="no" src="https://www.google.com/recaptcha/api2/anchor?k=test"></iframe>
+						</div>
+					</body>
+				</html>`,
+				'https://www.google.com/sorry/index',
+			);
+			frame.viewport.flush();
+
+			// Mount the anchor child viewport (replaces inert <template> with 304x78 <div>)
+			const anchorNodeId = await frame.eval(
+				`document.getElementById('anchor-frame').nodeId`,
+			);
+			const anchorVp = frame.viewport.mountChildViewport(anchorNodeId, {
+				instanceId: 'rc-anchor-child',
+			});
+			assert.ok(anchorVp);
+
+			// 1. Verify viewport dimensions are NOT clobbered by tall 2200px <html>,
+			//    and anchor rect is viewport-relative (NOT shifted by 240x84 host chrome).
+			const initialState = JSON.parse(
+				await frame.eval(`(() => {
+					const anchor = document.getElementById('anchor-frame');
+					const r = anchor.getBoundingClientRect();
+					return JSON.stringify({
+						innerWidth: window.innerWidth,
+						innerHeight: window.innerHeight,
+						docClientW: document.documentElement.clientWidth,
+						docClientH: document.documentElement.clientHeight,
+						scrollY: window.scrollY,
+						pageYOffset: window.pageYOffset,
+						docScrollTop: document.documentElement.scrollTop,
+						scrollingElIsHtml: document.scrollingElement === document.documentElement,
+						anchorRect: { x: r.x, y: r.y, top: r.top, left: r.left, width: r.width, height: r.height },
+					});
+				})()`),
+			);
+
+			assert.equal(initialState.innerWidth, VIEWPORT_W);
+			assert.equal(initialState.innerHeight, VIEWPORT_H);
+			assert.equal(initialState.docClientW, VIEWPORT_W);
+			assert.equal(initialState.docClientH, VIEWPORT_H);
+			assert.equal(initialState.scrollY, 0);
+			assert.equal(initialState.pageYOffset, 0);
+			assert.equal(initialState.docScrollTop, 0);
+			assert.equal(initialState.scrollingElIsHtml, true);
+			assert.deepEqual(initialState.anchorRect, {
+				x: ANCHOR_DOC_X,
+				y: ANCHOR_DOC_Y,
+				top: ANCHOR_DOC_Y,
+				left: ANCHOR_DOC_X,
+				width: ANCHOR_W,
+				height: ANCHOR_H,
+			});
+
+			// 2. Simulate recaptcha__en.js positioning the bframe overlay wrapper div
+			//    at initial 400x580, then resizing to 400x600 and audio 320x250.
+			const positionScript = (bframeW, bframeH) => `(() => {
+				let overlay = document.getElementById('bframe-overlay');
+				if (!overlay) {
+					overlay = document.createElement('div');
+					overlay.id = 'bframe-overlay';
+					overlay.style.position = 'absolute';
+					overlay.style.zIndex = '2000000000';
+					document.body.appendChild(overlay);
+				}
+				const anchor = document.getElementById('anchor-frame');
+				const ar = anchor.getBoundingClientRect();
+				const vw = window.innerWidth || document.documentElement.clientWidth;
+				const vh = window.innerHeight || document.documentElement.clientHeight;
+				const sy = window.pageYOffset || document.scrollingElement.scrollTop || 0;
+				const sx = window.pageXOffset || document.scrollingElement.scrollLeft || 0;
+				const pad = 10;
+				const idealTop = ar.top + sy + ar.height / 2 - ${bframeH} / 2;
+				const minTop = sy + pad;
+				const maxTop = Math.max(minTop, sy + vh - ${bframeH} - pad);
+				const top = Math.round(Math.max(minTop, Math.min(maxTop, idealTop)));
+				const idealLeft = ar.left + sx;
+				const minLeft = sx + pad;
+				const maxLeft = Math.max(minLeft, sx + vw - ${bframeW} - pad);
+				const left = Math.round(Math.max(minLeft, Math.min(maxLeft, idealLeft)));
+				overlay.style.width = '${bframeW}px';
+				overlay.style.height = '${bframeH}px';
+				overlay.style.top = top + 'px';
+				overlay.style.left = left + 'px';
+				const sameTickRect = overlay.getBoundingClientRect();
+				return JSON.stringify({
+					top,
+					left,
+					sy,
+					vw,
+					vh,
+					anchorTop: ar.top,
+					sameTickViewportTop: sameTickRect.top,
+				});
+			})()`;
+
+			const pos580 = JSON.parse(await frame.eval(positionScript(400, 580)));
+			frame.viewport.flush();
+			assert.ok(pos580.top >= 10, `top=${pos580.top} must not be negative`);
+			assert.ok(
+				pos580.top + 580 <= VIEWPORT_H - 10,
+				`bottom=${pos580.top + 580} must stay inside viewport`,
+			);
+			assert.ok(pos580.left >= 10 && pos580.left + 400 <= VIEWPORT_W - 10);
+
+			// Resize bframe from 400x580 -> 400x600
+			const pos600 = JSON.parse(await frame.eval(positionScript(400, 600)));
+			frame.viewport.flush();
+			assert.ok(pos600.top >= 10 && pos600.top + 600 <= VIEWPORT_H - 10);
+
+			// Switch to audio challenge (320x250)
+			const posAudio = JSON.parse(await frame.eval(positionScript(320, 250)));
+			frame.viewport.flush();
+			assert.ok(posAudio.top >= 10 && posAudio.top + 250 <= VIEWPORT_H - 10);
+
+			// 3. Scroll rootEl down by 350px and dispatch host scroll event on rootEl.
+			const rootEl = frame.viewport.getNode(0);
+			currentScrollTop = 350;
+			rootEl.scrollTop = 350;
+			const srListeners = listenersByRoot.get(container.shadowRoot);
+			for (const fn of srListeners.get('scroll') ?? []) {
+				fn({ target: rootEl, bubbles: false, cancelable: false });
+			}
+
+			// Verify scrollY, pageYOffset, documentElement.scrollTop, scrollingElement.scrollTop
+			// all agree and anchorRect.top shifted cleanly by -350.
+			const scrolledState = JSON.parse(
+				await frame.eval(`(() => {
+					const anchor = document.getElementById('anchor-frame');
+					const r = anchor.getBoundingClientRect();
+					return JSON.stringify({
+						scrollY: window.scrollY,
+						pageYOffset: window.pageYOffset,
+						docScrollTop: document.documentElement.scrollTop,
+						scrollingElScrollTop: document.scrollingElement.scrollTop,
+						anchorTop: r.top,
+					});
+				})()`),
+			);
+			assert.equal(scrolledState.scrollY, 350);
+			assert.equal(scrolledState.pageYOffset, 350);
+			assert.equal(scrolledState.docScrollTop, 350);
+			assert.equal(scrolledState.scrollingElScrollTop, 350);
+			assert.equal(scrolledState.anchorTop, ANCHOR_DOC_Y - 350);
+			assert.equal(
+				scrolledState.anchorTop + scrolledState.scrollY,
+				ANCHOR_DOC_Y,
+			);
+
+			// 4. Re-position bframe (400x580) after scrolling 350px:
+			//    must stay inside [350 + 10, 350 + 636 - 580 - 10] and same-tick
+			//    getBoundingClientRect().top must be viewport-relative (top - 350)!
+			const posScrolled = JSON.parse(
+				await frame.eval(positionScript(400, 580)),
+			);
+			frame.viewport.flush();
+			assert.ok(
+				posScrolled.top >= 350 + 10,
+				`scrolled top=${posScrolled.top} must stay >= scrollY + 10`,
+			);
+			assert.ok(
+				posScrolled.top + 580 <= 350 + VIEWPORT_H - 10,
+				`scrolled bottom=${posScrolled.top + 580} must stay <= scrollY + vh - 10`,
+			);
+			assert.equal(posScrolled.sameTickViewportTop, posScrolled.top - 350);
+			assert.ok(
+				posScrolled.sameTickViewportTop >= 10 &&
+					posScrolled.sameTickViewportTop + 580 <= VIEWPORT_H - 10,
+			);
+
+			// Verify measureNodeLayout also returns viewport-relative coords (not host chrome coords).
+			const measuredAnchor = frame.viewport.measureNodeLayout(anchorNodeId);
+			assert.ok(measuredAnchor);
+			assert.equal(measuredAnchor.x, ANCHOR_DOC_X);
+			assert.equal(measuredAnchor.y, ANCHOR_DOC_Y - 350);
+			assert.equal(measuredAnchor.width, ANCHOR_W);
+			assert.equal(measuredAnchor.height, ANCHOR_H);
+		} finally {
+			frame.dispose();
+		}
+	});
 });

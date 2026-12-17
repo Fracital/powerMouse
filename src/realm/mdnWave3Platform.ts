@@ -2704,8 +2704,18 @@ export class VirtualGeolocation {
 		errorCallback?: VirtualPositionErrorCallback | null,
 		options?: VirtualPositionOptions,
 	): void {
+		const invokeError = (err: VirtualGeolocationPositionError): void => {
+			if (typeof errorCallback !== 'function') return;
+			try {
+				errorCallback(err);
+			} catch {
+				// Prevent a throwing guest geolocation error callback (e.g.
+				// speedtest.net's requestWebLocation) from crashing the worker
+				// microtask queue.
+			}
+		};
 		if (this._permission !== 'granted') {
-			errorCallback?.(
+			invokeError(
 				new VirtualGeolocationPositionError(
 					VirtualGeolocationPositionError.PERMISSION_DENIED,
 					'User denied Geolocation.',
@@ -2714,7 +2724,7 @@ export class VirtualGeolocation {
 			return;
 		}
 		if (options?.timeout === 0 && !this._position) {
-			errorCallback?.(
+			invokeError(
 				new VirtualGeolocationPositionError(
 					VirtualGeolocationPositionError.TIMEOUT,
 					'Geolocation request timed out.',
@@ -2723,7 +2733,7 @@ export class VirtualGeolocation {
 			return;
 		}
 		if (!this._position) {
-			errorCallback?.(
+			invokeError(
 				new VirtualGeolocationPositionError(
 					VirtualGeolocationPositionError.POSITION_UNAVAILABLE,
 					'Position unavailable.',
@@ -2731,7 +2741,12 @@ export class VirtualGeolocation {
 			);
 			return;
 		}
-		successCallback(this._position);
+		try {
+			successCallback(this._position);
+		} catch {
+			// Isolate throwing guest geolocation success callbacks from the
+			// microtask queue.
+		}
 	}
 }
 

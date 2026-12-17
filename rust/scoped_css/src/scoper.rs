@@ -168,9 +168,9 @@ impl ScoperState {
                 if let Some(fs) = raw_fs {
                     if let Some(resolved_rem) = resolve_root_font_size_for_rem(fs) {
                         if d.important {
-                            root_rem_decl = format!("--stomp-rem: {} !important;", resolved_rem);
+                            root_rem_decl = format!("--vdom-rem: {} !important;", resolved_rem);
                         } else {
-                            root_rem_decl = format!("--stomp-rem: {};", resolved_rem);
+                            root_rem_decl = format!("--vdom-rem: {};", resolved_rem);
                         }
                     }
                 }
@@ -178,7 +178,7 @@ impl ScoperState {
 
             if self.scope_rem_units && has_rem_hint(value.as_bytes()) {
                 if let Cow::Owned(s) =
-                    scope_rem_units_in_value(&value, "var(--stomp-rem, 16px)")
+                    scope_rem_units_in_value(&value, "var(--vdom-rem, 16px)")
                 {
                     value = Cow::Owned(s);
                 }
@@ -345,7 +345,7 @@ impl ScoperState {
                         }
                         if self.scope_rem_units {
                             if let Cow::Owned(s) =
-                                scope_rem_units_in_value(&raw_block, "var(--stomp-rem, 16px)")
+                                scope_rem_units_in_value(&raw_block, "var(--vdom-rem, 16px)")
                             {
                                 raw_block = Cow::Owned(s);
                             }

@@ -18,13 +18,17 @@ const CLASSIC_TRAILER = '\n;undefined;';
 
 const LOWER_CACHE_MAX_ENTRIES = 256;
 const LOWER_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+const LOWER_CACHE_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+const MAX_RETAINED_LOWERER_WASM_BYTES = 16 * 1024 * 1024;
 
 interface LowerCacheEntry {
 	readonly source: string;
 	readonly result: CompartmentLowerResult;
+	readonly bytes: number;
 }
 
 const lowerCache = new Map<string, LowerCacheEntry>();
+let lowerCacheBytes = 0;
 
 function hashLowerSource(input: string): string {
 	let h1 = 0x811c9dc5;
@@ -42,6 +46,7 @@ function hashLowerSource(input: string): string {
 
 export function clearCompartmentLowerCache(): void {
 	lowerCache.clear();
+	lowerCacheBytes = 0;
 }
 
 export function getCompartmentLowerCacheSize(): number {
@@ -61,6 +66,64 @@ const FLAG_ALLOW_SLOPPY = 1;
 const wasmEncoder = new TextEncoder();
 const wasmDecoder = new TextDecoder();
 
+const CURRENT_SCRIPT_URL = (() => {
+	try {
+		const doc = (
+			globalThis as unknown as {
+				document?: { currentScript?: { src?: string } | null };
+			}
+		).document;
+		return typeof doc?.currentScript?.src === 'string'
+			? doc.currentScript.src
+			: '';
+	} catch {
+		return '';
+	}
+})();
+
+function resolveLowererWasmUrls(): string[] {
+	const out: string[] = [];
+	const add = (candidate: string) => {
+		if (candidate && !out.includes(candidate)) out.push(candidate);
+	};
+	const addRelativeTo = (base: string) => {
+		if (
+			!base ||
+			(!base.startsWith('http://') && !base.startsWith('https://'))
+		) {
+			return;
+		}
+		try {
+			add(new URL('lowerer.wasm', base).href);
+		} catch {
+			// Ignore malformed base URL.
+		}
+	};
+	try {
+		const metaUrl = import.meta.url;
+		if (typeof metaUrl === 'string') addRelativeTo(metaUrl);
+	} catch {
+		// Ignore environments without import.meta.url.
+	}
+	if (CURRENT_SCRIPT_URL) {
+		addRelativeTo(CURRENT_SCRIPT_URL);
+	}
+	const g = globalThis as unknown as {
+		document?: unknown;
+		location?: { href?: string };
+	};
+	if (
+		typeof g.document === 'undefined' &&
+		typeof g.location?.href === 'string'
+	) {
+		addRelativeTo(g.location.href);
+	}
+	add('/stomp/lowerer.wasm');
+	add('/runtime/lowerer.wasm');
+	return out;
+}
+
+let wasmModule: WebAssembly.Module | null = null;
 let wasmExports: LowererWasmExports | null = null;
 let wasmInitAttempted = false;
 let wasmBrowserFetchStarted = false;
@@ -79,13 +142,14 @@ export function initCompartmentLowererWasm(
 							) as ArrayBuffer)
 						: input,
 				);
+	wasmModule = mod;
 	const inst = new WebAssembly.Instance(mod, {});
 	wasmExports = inst.exports as unknown as LowererWasmExports;
 	wasmInitAttempted = true;
 }
 
 export function isCompartmentLowererWasmReady(): boolean {
-	return wasmExports !== null;
+	return wasmExports !== null || wasmModule !== null;
 }
 
 function loadLowererWasmNode(): Uint8Array | null {
@@ -169,7 +233,7 @@ function startBrowserLowererWasmFetch(): void {
 	if (typeof g.fetch !== 'function' || typeof g.WebAssembly !== 'object') {
 		return;
 	}
-	const urls = ['/stomp/lowerer.wasm', './lowerer.wasm', '/lowerer.wasm'];
+	const urls = resolveLowererWasmUrls();
 	void (async () => {
 		for (const url of urls) {
 			try {
@@ -197,6 +261,11 @@ function startBrowserLowererWasmFetch(): void {
 
 function getLowererWasmExports(): LowererWasmExports | null {
 	if (wasmExports !== null) return wasmExports;
+	if (wasmModule !== null) {
+		const inst = new WebAssembly.Instance(wasmModule, {});
+		wasmExports = inst.exports as unknown as LowererWasmExports;
+		return wasmExports;
+	}
 	if (!wasmInitAttempted) {
 		wasmInitAttempted = true;
 		try {
@@ -247,6 +316,9 @@ function lowerWithWasm(
 	} finally {
 		if (ptr !== 0) {
 			ex.dealloc(ptr, len);
+		}
+		if (ex.memory.buffer.byteLength > MAX_RETAINED_LOWERER_WASM_BYTES) {
+			wasmExports = null;
 		}
 	}
 }
@@ -1295,7 +1367,7 @@ interface IdentOccurrence {
 interface ThisOccurrence {
 	readonly token: Token;
 	readonly scope: Scope;
-	readonly afterNew: boolean;
+	readonly needsLeadingSemi: boolean;
 }
 
 interface HoistedFunction {
@@ -1362,15 +1434,29 @@ export function lowerCompartmentScript(
 
 	const finish = (result: CompartmentLowerResult): CompartmentLowerResult => {
 		if (cacheable) {
-			if (
-				lowerCache.size >= LOWER_CACHE_MAX_ENTRIES &&
-				!lowerCache.has(cacheKey)
-			) {
-				const oldest = lowerCache.keys().next().value;
-				if (oldest !== undefined) lowerCache.delete(oldest);
+			const entryBytes = code.length + result.code.length;
+			const prev = lowerCache.get(cacheKey);
+			if (prev) {
+				lowerCacheBytes = Math.max(0, lowerCacheBytes - prev.bytes);
+				lowerCache.delete(cacheKey);
 			}
-			lowerCache.delete(cacheKey);
-			lowerCache.set(cacheKey, { source: code, result });
+			while (
+				lowerCache.size >= LOWER_CACHE_MAX_ENTRIES ||
+				(lowerCache.size > 0 &&
+					lowerCacheBytes + entryBytes > LOWER_CACHE_MAX_TOTAL_BYTES)
+			) {
+				const oldestKey = lowerCache.keys().next().value;
+				if (oldestKey === undefined) break;
+				const oldest = lowerCache.get(oldestKey);
+				lowerCache.delete(oldestKey);
+				if (oldest) {
+					lowerCacheBytes = Math.max(0, lowerCacheBytes - oldest.bytes);
+				}
+			}
+			if (entryBytes <= LOWER_CACHE_MAX_TOTAL_BYTES) {
+				lowerCache.set(cacheKey, { source: code, result, bytes: entryBytes });
+				lowerCacheBytes += entryBytes;
+			}
 		}
 		return result;
 	};
@@ -2176,7 +2262,11 @@ export function lowerCompartmentScript(
 
 		if (t.kind === TokKind.Ident) {
 			if (t.value === 'this') {
-				thisOccurrences.push({ token: t, scope, afterNew });
+				const prevTok = pos > 0 ? tokens[pos - 1] : null;
+				const needsLeadingSemi = Boolean(
+					t.hasNewlineBefore && canAttachCallBefore(prevTok),
+				);
+				thisOccurrences.push({ token: t, scope, needsLeadingSemi });
 				pos++;
 				return;
 			}
@@ -3109,10 +3199,14 @@ export function lowerCompartmentScript(
 	for (let ti = 0; ti < thisOccurrences.length; ti++) {
 		const th = thisOccurrences[ti];
 		if (th.scope.isThisStrict) continue;
+		const emitLeadingSemi =
+			th.needsLeadingSemi && th.token.start !== returnTail?.exprStart;
 		allEdits.push({
 			start: th.token.start,
 			end: th.token.end,
-			text: th.afterNew ? '(__stomp_this__(this))' : '__stomp_this__(this)',
+			text: emitLeadingSemi
+				? ';(__stomp_this__(this))'
+				: '(__stomp_this__(this))',
 		});
 	}
 

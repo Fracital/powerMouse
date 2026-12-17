@@ -563,4 +563,110 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 			'Expected >2MB script to bypass LRU cache (fresh result object)',
 		);
 	});
+
+	test('parenthesizes sloppy this for new this(), new this, new this.Foo(), new this[k](), this?.x, and ASI safety', () => {
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			allowSloppyScripts: true,
+		});
+		try {
+			const res = realm.evaluate(`
+				function Box(v) { this.v = v === undefined ? 42 : v; }
+				function makeSelf(v) { return new this(v); }
+				function makeSelfNoArgs() { return new this; }
+				function makeMember(v) { return new this.Box(v); }
+				function makeComputed(v) { return new this['Box'](v); }
+				function optRead() { return this?.marker; }
+				function asiTest() {
+					var a = 1
+					this.touched = a + 1
+					return this.touched;
+				}
+				const inst1 = makeSelf.call(Box, 7);
+				const inst2 = makeSelfNoArgs.call(Box);
+				const inst3 = makeMember.call({ Box }, 9);
+				const inst4 = makeComputed.call({ Box }, 11);
+				const opt1 = optRead.call({ marker: 'ok' });
+				const opt2 = optRead.call(null);
+				const holder = {};
+				const asi = asiTest.call(holder);
+				JSON.stringify({
+					v1: inst1.v,
+					v2: inst2.v,
+					v3: inst3.v,
+					v4: inst4.v,
+					opt1,
+					opt2: opt2 === undefined,
+					asi,
+					touched: holder.touched,
+				});
+			`);
+			assert.deepEqual(JSON.parse(res), {
+				v1: 7,
+				v2: 42,
+				v3: 9,
+				v4: 11,
+				opt1: 'ok',
+				opt2: true,
+				asi: 2,
+				touched: 2,
+			});
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('window, self, globalThis, and document are always defined across default params, strict/sloppy/bailout, Function, indirect eval, and modules', async () => {
+		for (const allowSloppyScripts of [false, true]) {
+			const realm = new realmMod.StompRealm({
+				isolationMode: 'compartment',
+				allowSloppyScripts,
+				moduleLoader: () =>
+					'export function check(w = window, d = document) { return w === self && w === globalThis && typeof d === "object"; }',
+			});
+			try {
+				const out = realm.evaluate(`
+					function fnDef(w = window, s = self, g = globalThis, d = document) {
+						return w === s && s === g && typeof d === 'object';
+					}
+					const arrowDef = (w = window, { d = document } = window) => w === globalThis && typeof d === 'object';
+					const fnCtor = new Function('w = window', 'return w === self && w === globalThis && typeof document === "object";');
+					const indirectEvalOk = (0, eval)('window === self && window === globalThis && typeof document === "object"');
+					const directEvalOk = eval('window === self && window === globalThis && typeof document === "object"');
+					JSON.stringify({
+						fnDef: fnDef(),
+						arrowDef: arrowDef(),
+						fnCtor: fnCtor(),
+						indirectEvalOk,
+						directEvalOk,
+					});
+				`);
+				assert.deepEqual(JSON.parse(out), {
+					fnDef: true,
+					arrowDef: true,
+					fnCtor: true,
+					indirectEvalOk: true,
+					directEvalOk: true,
+				});
+
+				// Bailout path (with statement) also keeps window/self/globalThis/document defined.
+				if (allowSloppyScripts) {
+					const bailOut = realm.evaluate(`
+						var obj = { k: 1 };
+						var ok = false;
+						with (obj) {
+							ok = window === self && window === globalThis && typeof document === 'object' && k === 1;
+						}
+						ok;
+					`);
+					assert.equal(bailOut, true);
+				}
+
+				const modCheck = await realm.importValue('mod:check', 'check');
+				assert.equal(modCheck(), true);
+			} finally {
+				realm.dispose();
+			}
+		}
+	});
 });

@@ -57,6 +57,8 @@ export interface WorkerPlatformApisOptions {
 	signalingContext?: VirtualRTCSignalingContext;
 	initialPermissions?: Record<string, VirtualPermissionState>;
 	scriptLoader?: (url: string) => string | Promise<string>;
+	resolveBlobUrl?: (url: string) => Blob | undefined;
+	getNavigatorSnapshot?: () => Record<string, unknown>;
 }
 
 export interface WorkerPlatformApisHandle {
@@ -324,6 +326,12 @@ export function installWorkerPlatformApis(
 						...workerOptions,
 						origin: workerOptions?.origin ?? origin,
 						scriptLoader: workerOptions?.scriptLoader ?? defaultScriptLoader,
+						resolveBlobUrl:
+							workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl,
+						navigatorSnapshot:
+							workerOptions?.navigatorSnapshot ??
+							options.getNavigatorSnapshot?.(),
+						fetchFn: workerOptions?.fetchFn ?? options.fetchFn,
 					});
 					if (!activeWorkers) activeWorkers = new Set();
 					activeWorkers.add(this);

@@ -809,6 +809,14 @@ const SAFE_ATTRS = new Set([
 	'loading',
 	'decoding',
 	'sizes',
+	'slot',
+	'part',
+	'exportparts',
+	'is',
+	'open',
+	'dir',
+	'lang',
+	'data-vdom-defined',
 ]);
 
 const SINGLE_URL_ATTRS = new Set([
@@ -1331,6 +1339,14 @@ export function bridgeDocumentToRing(
 					nodeId: ev.nodeId,
 					name: ev.name,
 					value: ev.value,
+				});
+				break;
+			case 'customElementDefined':
+				ring.push({
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: ev.nodeId,
+					name: 'data-vdom-defined',
+					value: '',
 				});
 				break;
 		}
@@ -2143,6 +2159,10 @@ export class ViewportHost {
 	}
 
 	private setResolvedBlobUrl(absUrl: string, blobUrl: string): void {
+		const existing = this.resolvedBlobUrls.get(absUrl);
+		if (existing && existing !== blobUrl) {
+			this.revokeBlobUrlSafe(existing);
+		}
 		if (FONT_ASSET_URL_RE.test(absUrl)) {
 			this.pinnedResolvedBlobUrls.add(absUrl);
 		}
@@ -2157,8 +2177,16 @@ export class ViewportHost {
 					break;
 				}
 			}
+			if (oldestKey === undefined) {
+				oldestKey = this.resolvedBlobUrls.keys().next().value;
+			}
 			if (oldestKey !== undefined) {
+				const evictedBlob = this.resolvedBlobUrls.get(oldestKey);
 				this.resolvedBlobUrls.delete(oldestKey);
+				this.pinnedResolvedBlobUrls.delete(oldestKey);
+				if (evictedBlob && evictedBlob !== blobUrl) {
+					this.revokeBlobUrlSafe(evictedBlob);
+				}
 			}
 		}
 		this.resolvedBlobUrls.set(absUrl, blobUrl);
@@ -2174,7 +2202,12 @@ export class ViewportHost {
 		this.observedLayoutNodeIds.delete(nodeId);
 	}
 
-	clearAssetBlobCache(): void {
+	clearAssetBlobCache(revoke = true): void {
+		if (revoke) {
+			for (const blobUrl of this.resolvedBlobUrls.values()) {
+				this.revokeBlobUrlSafe(blobUrl);
+			}
+		}
 		this.resolvedBlobUrls.clear();
 		this.pinnedResolvedBlobUrls.clear();
 		this.inflightBlobFetches.clear();
@@ -2269,7 +2302,6 @@ export class ViewportHost {
 		this.nodeAttachedMs.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
-		this.revokedBlobUrls.clear();
 
 		const rootAny = this.rootEl as unknown as {
 			firstChild?: HostDOMNodeLike | null;
@@ -2292,6 +2324,11 @@ export class ViewportHost {
 
 		this.nodes.clear();
 		this.shadowRootNodeIds.clear();
+		for (const sr of this.nativeShadowRoots.values()) {
+			if ('adoptedStyleSheets' in sr && Array.isArray(sr.adoptedStyleSheets)) {
+				sr.adoptedStyleSheets = [];
+			}
+		}
 		this.nativeShadowRoots.clear();
 		this.shadowRootSheets.clear();
 		this.shadowRootStyleEls.clear();
@@ -2299,6 +2336,7 @@ export class ViewportHost {
 		this.nodeArray.length = 0;
 		this.setNode(0, this.rootEl, false);
 		this.clearAssetBlobCache();
+		this.revokedBlobUrls.clear();
 
 		const resetCss = this.sheets.get(0);
 		this.sheets.clear();
@@ -2318,6 +2356,7 @@ export class ViewportHost {
 		}
 		this.lastInteractedNodeId = null;
 		this.lastFocusedNodeId = null;
+		this.pendingFocusNodeId = null;
 		this.lastRequestedPointerLockNodeId = null;
 		this.pendingPointerLockRequest = null;
 		this.observedNativePointerRawUpdate = false;
@@ -2776,6 +2815,14 @@ export class ViewportHost {
 			this.setNode(nodeId, container, true);
 			this.inertNodeIds.delete(nodeId);
 			this.dirtyLayoutNodeIds.add(nodeId);
+			this.observedLayoutNodeIds.add(nodeId);
+			if (container.parentNode) {
+				const parentId = this.findNodeId(container.parentNode);
+				if (parentId > 0) {
+					this.dirtyLayoutNodeIds.add(parentId);
+					this.observedLayoutNodeIds.add(parentId);
+				}
+			}
 		} else {
 			targetNode.appendChild(container);
 		}
@@ -2810,6 +2857,13 @@ export class ViewportHost {
 
 		this.childViewports.set(nodeId, childHost);
 		this.childContainers.set(nodeId, container);
+		if (
+			isInertReplacement &&
+			(this.geometryCache || this.onLayoutSync) &&
+			this.dirtyLayoutNodeIds.size > 0
+		) {
+			this.syncDirtyLayouts();
+		}
 		return childHost;
 	}
 
@@ -3065,6 +3119,46 @@ export class ViewportHost {
 		};
 	}
 
+	private fetchAssetBlobUrlDeduped(
+		absUrl: string,
+		highPriority = false,
+	): Promise<string | null> {
+		if (!this.loadAssetBlobUrl || this.disposed) return Promise.resolve(null);
+		const cached = this.resolvedBlobUrls.get(absUrl);
+		if (cached) return Promise.resolve(cached);
+		if (this.failedBlobUrls.has(absUrl)) return Promise.resolve(null);
+		let inflight = this.inflightBlobFetches.get(absUrl);
+		if (!inflight) {
+			inflight = this.loadAssetBlobUrl(absUrl, highPriority)
+				.then((blobUrl) => {
+					if (this.disposed) return null;
+					if (blobUrl) {
+						this.setResolvedBlobUrl(absUrl, blobUrl);
+						return blobUrl;
+					}
+					if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
+						this.failedBlobUrls.clear();
+					}
+					this.failedBlobUrls.add(absUrl);
+					return null;
+				})
+				.catch(() => {
+					if (!this.disposed) {
+						if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
+							this.failedBlobUrls.clear();
+						}
+						this.failedBlobUrls.add(absUrl);
+					}
+					return null;
+				})
+				.finally(() => {
+					this.inflightBlobFetches.delete(absUrl);
+				});
+			this.inflightBlobFetches.set(absUrl, inflight);
+		}
+		return inflight;
+	}
+
 	private async fetchCssAssetBlobs(
 		urls: Set<string>,
 		opts?: {
@@ -3084,27 +3178,14 @@ export class ViewportHost {
 					onAssetResolved?.();
 					return;
 				}
-				if (this.failedBlobUrls.has(absUrl)) return;
-				let inflight = this.inflightBlobFetches.get(absUrl);
-				if (!inflight) {
-					inflight = this.loadAssetBlobUrl!(absUrl, highPriority)
-						.catch(() => null)
-						.finally(() => {
-							this.inflightBlobFetches.delete(absUrl);
-						});
-					this.inflightBlobFetches.set(absUrl, inflight);
-				}
-				const blobUrl = await inflight;
+				const blobUrl = await this.fetchAssetBlobUrlDeduped(
+					absUrl,
+					highPriority,
+				);
 				if (this.disposed) return;
 				if (blobUrl) {
-					this.setResolvedBlobUrl(absUrl, blobUrl);
 					changed = true;
 					onAssetResolved?.();
-				} else {
-					if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
-						this.failedBlobUrls.clear();
-					}
-					this.failedBlobUrls.add(absUrl);
 				}
 			}),
 		);
@@ -3245,11 +3326,19 @@ export class ViewportHost {
 
 	private clearHostFontFaces(): void {
 		if (this.hostFontFaces.size === 0) return;
-		const fonts = (
-			this.hostDoc as unknown as {
-				fonts?: { delete?: (ff: FontFace) => unknown };
-			}
-		).fonts;
+		const fonts =
+			(
+				this.hostDoc as unknown as {
+					fonts?: { delete?: (ff: FontFace) => unknown };
+				}
+			).fonts ??
+			(typeof document !== 'undefined'
+				? (
+						document as unknown as {
+							fonts?: { delete?: (ff: FontFace) => unknown };
+						}
+					).fonts
+				: undefined);
 		if (fonts && typeof fonts.delete === 'function') {
 			for (const ff of this.hostFontFaces.values()) {
 				try {
@@ -3264,14 +3353,25 @@ export class ViewportHost {
 
 	private syncHostFontFaces(combinedCss: string): void {
 		if (typeof FontFace !== 'function') return;
-		const fonts = (
-			this.hostDoc as unknown as {
-				fonts?: {
-					add?: (ff: FontFace) => unknown;
-					delete?: (ff: FontFace) => unknown;
-				};
-			}
-		).fonts;
+		const fonts =
+			(
+				this.hostDoc as unknown as {
+					fonts?: {
+						add?: (ff: FontFace) => unknown;
+						delete?: (ff: FontFace) => unknown;
+					};
+				}
+			).fonts ??
+			(typeof document !== 'undefined'
+				? (
+						document as unknown as {
+							fonts?: {
+								add?: (ff: FontFace) => unknown;
+								delete?: (ff: FontFace) => unknown;
+							};
+						}
+					).fonts
+				: undefined);
 		if (!fonts || typeof fonts.add !== 'function') return;
 		const parsed = parseHoistedFontFaceRules(combinedCss);
 		const activeKeys = new Set<string>();
@@ -3523,7 +3623,12 @@ export class ViewportHost {
 						: isInert
 							? 'template'
 							: tag;
-				const el = this.hostDoc.createElement(hostTag);
+				let el: HostDOMElementLike;
+				try {
+					el = this.hostDoc.createElement(hostTag);
+				} catch {
+					el = this.hostDoc.createElement('div');
+				}
 				if (this.writeNodeIdAttr) {
 					el.setAttribute(this.nodeIdAttr, String(cmd.nodeId));
 				}
@@ -3781,39 +3886,41 @@ export class ViewportHost {
 											attrLower,
 										);
 										const isHighPriorityImg =
+											isSvgHref ||
 											(nodeTag === 'img' &&
+												this.inflightBlobFetches.size < 4 &&
 												(node.getAttribute?.('loading') ?? '').toLowerCase() !==
-													'lazy') ||
-											isSvgHref;
-										void this.loadAssetBlobUrl(absUrl, isHighPriorityImg).then(
-											(blobUrl) => {
-												if (
-													!blobUrl ||
-													this.disposed ||
-													this.attrResolveGen.get(key) !== gen ||
-													this.getNode(cmd.nodeId) !== node
-												) {
-													return;
-												}
-												this.setResolvedBlobUrl(absUrl, blobUrl);
-												if (isSvgHref) {
-													this.setSvgHrefAttr(
-														cmd.nodeId,
-														node,
-														attrLower,
-														blobUrl,
-													);
-												} else {
-													node.setAttribute(outName, blobUrl);
-												}
-												if (
-													attrLower === 'src' &&
-													this.mediaNodeIds.has(cmd.nodeId)
-												) {
-													this.bindMediaElementListeners(cmd.nodeId, node);
-												}
-											},
-										);
+													'lazy');
+										void this.fetchAssetBlobUrlDeduped(
+											absUrl,
+											isHighPriorityImg,
+										).then((blobUrl) => {
+											if (
+												!blobUrl ||
+												this.disposed ||
+												this.attrResolveGen.get(key) !== gen ||
+												this.getNode(cmd.nodeId) !== node
+											) {
+												return;
+											}
+											this.setResolvedBlobUrl(absUrl, blobUrl);
+											if (isSvgHref) {
+												this.setSvgHrefAttr(
+													cmd.nodeId,
+													node,
+													attrLower,
+													blobUrl,
+												);
+											} else {
+												node.setAttribute(outName, blobUrl);
+											}
+											if (
+												attrLower === 'src' &&
+												this.mediaNodeIds.has(cmd.nodeId)
+											) {
+												this.bindMediaElementListeners(cmd.nodeId, node);
+											}
+										});
 										return;
 									}
 								} else {
@@ -3919,9 +4026,7 @@ export class ViewportHost {
 										}
 										const cached = this.resolvedBlobUrls.get(absUrl);
 										if (cached) return `${cached}${desc}`;
-										const blobUrl = await this.loadAssetBlobUrl!(absUrl).catch(
-											() => null,
-										);
+										const blobUrl = await this.fetchAssetBlobUrlDeduped(absUrl);
 										if (blobUrl) {
 											this.setResolvedBlobUrl(absUrl, blobUrl);
 											return `${blobUrl}${desc}`;
@@ -4202,7 +4307,7 @@ export class ViewportHost {
 						this.bumpAttrGen(cmd.nodeId, `style:${propName}`);
 						node.style.removeProperty(propName);
 						if (isHtmlRoot && lowerName === 'font-size') {
-							node.style.removeProperty('--stomp-rem');
+							node.style.removeProperty('--vdom-rem');
 						}
 					} else {
 						const pendingUrls = this.loadAssetBlobUrl
@@ -4216,7 +4321,7 @@ export class ViewportHost {
 								const imp = IMPORTANT_SUFFIX_RE.test(cmd.value)
 									? 'important'
 									: undefined;
-								node.style.setProperty('--stomp-rem', resolvedRem, imp);
+								node.style.setProperty('--vdom-rem', resolvedRem, imp);
 							}
 						}
 						if (pendingUrls && pendingUrls.size > 0) {
@@ -4508,7 +4613,7 @@ export class ViewportHost {
 			if (isHtmlRoot && d.property === 'font-size') {
 				const resolvedRem = resolveRootFontSizeForRem(d.value);
 				if (resolvedRem) {
-					out += ` --stomp-rem: ${resolvedRem}${d.important ? ' !important' : ''};`;
+					out += ` --vdom-rem: ${resolvedRem}${d.important ? ' !important' : ''};`;
 				}
 			}
 		}
@@ -4642,6 +4747,31 @@ export class ViewportHost {
 		this.dirtySheetIds.clear();
 	}
 
+	private getRootOrigin(): { x: number; y: number } {
+		if (typeof this.rootEl.getBoundingClientRect !== 'function') {
+			return { x: 0, y: 0 };
+		}
+		const rect = this.rootEl.getBoundingClientRect() as {
+			x?: number;
+			y?: number;
+			left?: number;
+			top?: number;
+		};
+		const x =
+			typeof rect.x === 'number' && Number.isFinite(rect.x)
+				? rect.x
+				: typeof rect.left === 'number' && Number.isFinite(rect.left)
+					? rect.left
+					: 0;
+		const y =
+			typeof rect.y === 'number' && Number.isFinite(rect.y)
+				? rect.y
+				: typeof rect.top === 'number' && Number.isFinite(rect.top)
+					? rect.top
+					: 0;
+		return { x, y };
+	}
+
 	private syncDirtyLayouts(): void {
 		if (this.removedLayoutNodeIds.size > 0) {
 			for (const removedId of this.removedLayoutNodeIds) {
@@ -4661,6 +4791,9 @@ export class ViewportHost {
 		const hasRect = typeof this.rootEl.getBoundingClientRect === 'function';
 		const needEntries = Boolean(this.onLayoutSync && hasRect);
 		const entries: LayoutSyncEntry[] = [];
+		const { x: originX, y: originY } = hasRect
+			? this.getRootOrigin()
+			: { x: 0, y: 0 };
 
 		const measureId = (nodeId: number): void => {
 			if (nodeId <= 0) return;
@@ -4675,14 +4808,40 @@ export class ViewportHost {
 			if (!hasRect) return;
 			const el = node as HostDOMElementLike;
 			if (typeof el.getBoundingClientRect !== 'function') return;
-			const rect = el.getBoundingClientRect();
-			const scrollTop = el.scrollTop ?? 0;
-			const scrollLeft = el.scrollLeft ?? 0;
+			const rect = el.getBoundingClientRect() as {
+				x?: number;
+				y?: number;
+				left?: number;
+				top?: number;
+				width: number;
+				height: number;
+			};
+			const rawX =
+				typeof rect.x === 'number' && Number.isFinite(rect.x)
+					? rect.x
+					: typeof rect.left === 'number' && Number.isFinite(rect.left)
+						? rect.left
+						: 0;
+			const rawY =
+				typeof rect.y === 'number' && Number.isFinite(rect.y)
+					? rect.y
+					: typeof rect.top === 'number' && Number.isFinite(rect.top)
+						? rect.top
+						: 0;
+			const relX = rawX - originX;
+			const relY = rawY - originY;
+			const isHtmlRoot = this.rootRoles.get(nodeId) === this.htmlClass;
+			const scrollTop = isHtmlRoot
+				? (this.rootEl.scrollTop ?? el.scrollTop ?? 0)
+				: (el.scrollTop ?? 0);
+			const scrollLeft = isHtmlRoot
+				? (this.rootEl.scrollLeft ?? el.scrollLeft ?? 0)
+				: (el.scrollLeft ?? 0);
 			const prev = this.lastLayoutMetrics.get(nodeId);
 			if (
 				prev &&
-				prev.x === rect.x &&
-				prev.y === rect.y &&
+				prev.x === relX &&
+				prev.y === relY &&
 				prev.width === rect.width &&
 				prev.height === rect.height &&
 				prev.scrollTop === scrollTop &&
@@ -4692,8 +4851,8 @@ export class ViewportHost {
 			}
 			const nextEntry: LayoutSyncEntry = {
 				nodeId,
-				x: rect.x,
-				y: rect.y,
+				x: relX,
+				y: relY,
 				width: rect.width,
 				height: rect.height,
 				scrollTop,
@@ -4702,8 +4861,8 @@ export class ViewportHost {
 			this.lastLayoutMetrics.set(nodeId, nextEntry);
 			if (this.geometryCache) {
 				this.geometryCache.writeGeometry(nodeId, {
-					x: rect.x,
-					y: rect.y,
+					x: relX,
+					y: relY,
 					width: rect.width,
 					height: rect.height,
 					scrollTop,
@@ -4746,6 +4905,7 @@ export class ViewportHost {
 	}
 
 	private findNodeId(start: unknown): number {
+		if (start === this.rootEl) return 0;
 		let cur: any = start;
 		while (cur) {
 			const mapped = this.nodeIds.get(cur);
@@ -5361,12 +5521,21 @@ export class ViewportHost {
 		const prev = this.pendingMoveEvents.get(type);
 		if (prev) {
 			prev.nodeId = nodeId;
-			if (Number.isFinite(rawEvent?.clientX)) prev.clientX = rawEvent.clientX;
-			if (Number.isFinite(rawEvent?.clientY)) prev.clientY = rawEvent.clientY;
+			const origin = this.getRootOrigin();
+			if (Number.isFinite(rawEvent?.clientX)) {
+				prev.clientX = rawEvent.clientX - origin.x;
+			}
+			if (Number.isFinite(rawEvent?.clientY)) {
+				prev.clientY = rawEvent.clientY - origin.y;
+			}
 			if (Number.isFinite(rawEvent?.screenX)) prev.screenX = rawEvent.screenX;
 			if (Number.isFinite(rawEvent?.screenY)) prev.screenY = rawEvent.screenY;
-			if (Number.isFinite(rawEvent?.pageX)) prev.pageX = rawEvent.pageX;
-			if (Number.isFinite(rawEvent?.pageY)) prev.pageY = rawEvent.pageY;
+			if (Number.isFinite(rawEvent?.pageX)) {
+				prev.pageX = rawEvent.pageX - origin.x;
+			}
+			if (Number.isFinite(rawEvent?.pageY)) {
+				prev.pageY = rawEvent.pageY - origin.y;
+			}
 			if (movementX !== undefined) {
 				prev.movementX = (prev.movementX ?? 0) + movementX;
 			}
@@ -5394,11 +5563,12 @@ export class ViewportHost {
 					rawEvent?.cancelable ?? type !== 'pointerrawupdate',
 				),
 			};
+			const origin = this.getRootOrigin();
 			if (Number.isFinite(rawEvent?.clientX)) {
-				forwarded.clientX = rawEvent.clientX;
+				forwarded.clientX = rawEvent.clientX - origin.x;
 			}
 			if (Number.isFinite(rawEvent?.clientY)) {
-				forwarded.clientY = rawEvent.clientY;
+				forwarded.clientY = rawEvent.clientY - origin.y;
 			}
 			if (Number.isFinite(rawEvent?.screenX)) {
 				forwarded.screenX = rawEvent.screenX;
@@ -5406,8 +5576,12 @@ export class ViewportHost {
 			if (Number.isFinite(rawEvent?.screenY)) {
 				forwarded.screenY = rawEvent.screenY;
 			}
-			if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
-			if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
+			if (Number.isFinite(rawEvent?.pageX)) {
+				forwarded.pageX = rawEvent.pageX - origin.x;
+			}
+			if (Number.isFinite(rawEvent?.pageY)) {
+				forwarded.pageY = rawEvent.pageY - origin.y;
+			}
 			if (movementX !== undefined) {
 				forwarded.movementX = movementX;
 			}
@@ -5457,11 +5631,12 @@ export class ViewportHost {
 				: -1;
 			forwarded.relatedTargetNodeId = relId >= 0 ? relId : null;
 		}
+		const origin = this.getRootOrigin();
 		if (Number.isFinite(rawEvent?.clientX)) {
-			forwarded.clientX = rawEvent.clientX;
+			forwarded.clientX = rawEvent.clientX - origin.x;
 		}
 		if (Number.isFinite(rawEvent?.clientY)) {
-			forwarded.clientY = rawEvent.clientY;
+			forwarded.clientY = rawEvent.clientY - origin.y;
 		}
 		if (Number.isFinite(rawEvent?.screenX)) {
 			forwarded.screenX = rawEvent.screenX;
@@ -5469,8 +5644,12 @@ export class ViewportHost {
 		if (Number.isFinite(rawEvent?.screenY)) {
 			forwarded.screenY = rawEvent.screenY;
 		}
-		if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
-		if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
+		if (Number.isFinite(rawEvent?.pageX)) {
+			forwarded.pageX = rawEvent.pageX - origin.x;
+		}
+		if (Number.isFinite(rawEvent?.pageY)) {
+			forwarded.pageY = rawEvent.pageY - origin.y;
+		}
 		if (Number.isFinite(rawEvent?.movementX)) {
 			forwarded.movementX = rawEvent.movementX;
 		}
@@ -5811,6 +5990,7 @@ export class ViewportHost {
 						: typeof rawTarget?.checked === 'boolean'
 							? rawTarget.checked
 							: undefined;
+				const origin = this.getRootOrigin();
 				const forwarded: ForwardedViewportEvent = {
 					type,
 					nodeId,
@@ -5825,10 +6005,10 @@ export class ViewportHost {
 					checked: checkedVal,
 					key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
 					clientX: Number.isFinite(rawEvent?.clientX)
-						? rawEvent.clientX
+						? rawEvent.clientX - origin.x
 						: undefined,
 					clientY: Number.isFinite(rawEvent?.clientY)
-						? rawEvent.clientY
+						? rawEvent.clientY - origin.y
 						: undefined,
 					movementX: Number.isFinite(rawEvent?.movementX)
 						? rawEvent.movementX
@@ -5873,8 +6053,12 @@ export class ViewportHost {
 				if (Number.isFinite(rawEvent?.screenY)) {
 					forwarded.screenY = rawEvent.screenY;
 				}
-				if (Number.isFinite(rawEvent?.pageX)) forwarded.pageX = rawEvent.pageX;
-				if (Number.isFinite(rawEvent?.pageY)) forwarded.pageY = rawEvent.pageY;
+				if (Number.isFinite(rawEvent?.pageX)) {
+					forwarded.pageX = rawEvent.pageX - origin.x;
+				}
+				if (Number.isFinite(rawEvent?.pageY)) {
+					forwarded.pageY = rawEvent.pageY - origin.y;
+				}
 				if (Number.isFinite(rawEvent?.button)) {
 					forwarded.button = rawEvent.button;
 				}
@@ -5913,6 +6097,21 @@ export class ViewportHost {
 				}
 				if (this.pendingMoveEvents.size > 0) {
 					this.flushPendingMoveEvents();
+				}
+				if (type === 'scroll' && (this.geometryCache || this.onLayoutSync)) {
+					if (nodeId === 0) {
+						for (const id of this.lastLayoutMetrics.keys()) {
+							this.dirtyLayoutNodeIds.add(id);
+						}
+						for (const [id, role] of this.rootRoles) {
+							if (role === this.htmlClass) {
+								this.dirtyLayoutNodeIds.add(id);
+							}
+						}
+					} else if (nodeId > 0) {
+						this.dirtyLayoutNodeIds.add(nodeId);
+					}
+					this.syncDirtyLayouts();
 				}
 				this.dispatchForwardedEvent(forwarded);
 			}
@@ -6877,20 +7076,22 @@ export class ViewportHost {
 												nodeId,
 												'media_src',
 											);
-											void this.loadAssetBlobUrl(absUrl).then((blobUrl) => {
-												if (
-													!blobUrl ||
-													this.disposed ||
-													this.attrResolveGen.get(key) !== gen ||
-													this.resolveMediaElement(nodeId) !== el
-												) {
-													return;
-												}
-												this.setResolvedBlobUrl(absUrl, blobUrl);
-												this.mediaNodeIds.add(nodeId);
-												this.bindMediaElementListeners(nodeId, el);
-												mediaEl.src = blobUrl;
-											});
+											void this.fetchAssetBlobUrlDeduped(absUrl).then(
+												(blobUrl) => {
+													if (
+														!blobUrl ||
+														this.disposed ||
+														this.attrResolveGen.get(key) !== gen ||
+														this.resolveMediaElement(nodeId) !== el
+													) {
+														return;
+													}
+													this.setResolvedBlobUrl(absUrl, blobUrl);
+													this.mediaNodeIds.add(nodeId);
+													this.bindMediaElementListeners(nodeId, el);
+													mediaEl.src = blobUrl;
+												},
+											);
 											return;
 										}
 									} else {
@@ -7763,14 +7964,65 @@ export class ViewportHost {
 			typeof el.getBoundingClientRect === 'function'
 				? el.getBoundingClientRect()
 				: null;
-		const x = rect?.x ?? rect?.left ?? 0;
-		const y = rect?.y ?? rect?.top ?? 0;
+		const { x: originX, y: originY } =
+			node === this.rootEl ? { x: 0, y: 0 } : this.getRootOrigin();
+		const rawX = rect?.x ?? rect?.left ?? 0;
+		const rawY = rect?.y ?? rect?.top ?? 0;
+		const x = rawX - originX;
+		const y = rawY - originY;
 		const width = rect?.width ?? el.offsetWidth ?? el.clientWidth ?? 0;
 		const height = rect?.height ?? el.offsetHeight ?? el.clientHeight ?? 0;
-		const top = rect?.top ?? y;
-		const left = rect?.left ?? x;
-		const right = rect?.right ?? left + width;
-		const bottom = rect?.bottom ?? top + height;
+		const top = (rect?.top ?? rawY) - originY;
+		const left = (rect?.left ?? rawX) - originX;
+		const right = (rect?.right ?? rawX + width) - originX;
+		const bottom = (rect?.bottom ?? rawY + height) - originY;
+		const isHtmlRoot = this.rootRoles.get(nodeId) === this.htmlClass;
+		const rootElMetrics = this.rootEl as unknown as {
+			clientWidth?: number;
+			clientHeight?: number;
+			scrollWidth?: number;
+			scrollHeight?: number;
+			scrollTop?: number;
+			scrollLeft?: number;
+		};
+		const rootRect =
+			isHtmlRoot && typeof this.rootEl.getBoundingClientRect === 'function'
+				? this.rootEl.getBoundingClientRect()
+				: null;
+		const clientWidth = isHtmlRoot
+			? rootElMetrics.clientWidth && rootElMetrics.clientWidth > 0
+				? rootElMetrics.clientWidth
+				: rootRect && rootRect.width > 0
+					? rootRect.width
+					: (el.clientWidth ?? width)
+			: (el.clientWidth ?? width);
+		const clientHeight = isHtmlRoot
+			? rootElMetrics.clientHeight && rootElMetrics.clientHeight > 0
+				? rootElMetrics.clientHeight
+				: rootRect && rootRect.height > 0
+					? rootRect.height
+					: (el.clientHeight ?? height)
+			: (el.clientHeight ?? height);
+		const scrollWidth = isHtmlRoot
+			? Math.max(
+					el.scrollWidth ?? 0,
+					rootElMetrics.scrollWidth ?? 0,
+					clientWidth,
+				)
+			: (el.scrollWidth ?? el.clientWidth ?? width);
+		const scrollHeight = isHtmlRoot
+			? Math.max(
+					el.scrollHeight ?? 0,
+					rootElMetrics.scrollHeight ?? 0,
+					clientHeight,
+				)
+			: (el.scrollHeight ?? el.clientHeight ?? height);
+		const scrollTop = isHtmlRoot
+			? (rootElMetrics.scrollTop ?? el.scrollTop ?? 0)
+			: (el.scrollTop ?? 0);
+		const scrollLeft = isHtmlRoot
+			? (rootElMetrics.scrollLeft ?? el.scrollLeft ?? 0)
+			: (el.scrollLeft ?? 0);
 		return {
 			x,
 			y,
@@ -7780,12 +8032,12 @@ export class ViewportHost {
 			left,
 			right,
 			bottom,
-			clientWidth: el.clientWidth ?? width,
-			clientHeight: el.clientHeight ?? height,
-			scrollWidth: el.scrollWidth ?? el.clientWidth ?? width,
-			scrollHeight: el.scrollHeight ?? el.clientHeight ?? height,
-			scrollTop: el.scrollTop ?? 0,
-			scrollLeft: el.scrollLeft ?? 0,
+			clientWidth,
+			clientHeight,
+			scrollWidth,
+			scrollHeight,
+			scrollTop,
+			scrollLeft,
 			offsetWidth: el.offsetWidth ?? width,
 			offsetHeight: el.offsetHeight ?? height,
 		};
@@ -7868,7 +8120,6 @@ export class ViewportHost {
 		this.nodeAttachedMs.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
-		this.revokedBlobUrls.clear();
 
 		for (const { type, fn, capture, target } of this.boundListeners) {
 			if (target === 'doc') {
@@ -7892,6 +8143,11 @@ export class ViewportHost {
 
 		this.nodes.clear();
 		this.shadowRootNodeIds.clear();
+		for (const sr of this.nativeShadowRoots.values()) {
+			if ('adoptedStyleSheets' in sr && Array.isArray(sr.adoptedStyleSheets)) {
+				sr.adoptedStyleSheets = [];
+			}
+		}
 		this.nativeShadowRoots.clear();
 		this.shadowRootSheets.clear();
 		this.shadowRootStyleEls.clear();
@@ -7912,6 +8168,7 @@ export class ViewportHost {
 		this.viewportActive = false;
 		this.lastInteractedNodeId = null;
 		this.lastFocusedNodeId = null;
+		this.pendingFocusNodeId = null;
 		this.lastRequestedPointerLockNodeId = null;
 		this.pendingPointerLockRequest = null;
 		this.observedNativePointerRawUpdate = false;
@@ -7919,12 +8176,8 @@ export class ViewportHost {
 		this.removeHostPropertyStyleEl();
 		this.sharedKeyframes.clear();
 		this.sharedFonts.clear();
-		this.resolvedBlobUrls.clear();
-		this.pinnedResolvedBlobUrls.clear();
-		this.inflightBlobFetches.clear();
-		this.failedBlobUrls.clear();
-		this.attrResolveGen.clear();
-		this.nodeAttrKeys.clear();
+		this.clearAssetBlobCache();
+		this.revokedBlobUrls.clear();
 		this.constructedSheets.clear();
 		this.dirtySheetIds.clear();
 		this.lastAdoptedSheets = null;

@@ -225,12 +225,16 @@ export class EdgeBundleClient {
 				throw err;
 			}
 			if (!response.ok) {
+				await response.body?.cancel().catch(() => {});
+				// Only enter global negative backoff when the /_pb endpoint itself is
+				// unavailable (404/405/501/503). A 502 Bad Gateway indicates a single
+				// upstream site failure and should fall back immediately without
+				// stalling or disabling /_pb for other navigations.
 				if (
 					this.backoffMs > 0 &&
 					(response.status === 404 ||
 						response.status === 405 ||
 						response.status === 501 ||
-						response.status === 502 ||
 						response.status === 503)
 				) {
 					this.backoffUntil = Date.now() + this.backoffMs;

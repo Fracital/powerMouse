@@ -3731,15 +3731,19 @@ export class StompController extends EventTarget {
 		rewriteWorkers: string[][];
 	}> {
 		await this.wait();
+		const rpc = this.#rpc;
+		if (this.#closed || !rpc) throw new Error('Controller closed');
 		return {
-			serviceWorker: await this.#rpc!.call('modules', undefined),
+			serviceWorker: await rpc.call('modules', undefined),
 			rewriteWorkers: this.#rewriteWorkers?.held() ?? [],
 		};
 	}
 	/** @internal the public suffix list the service worker answers sites from (its suffix module's), null while tldts answers (tests) */
 	async suffixList(): Promise<{ commit: string; date: string } | null> {
 		await this.wait();
-		return this.#rpc!.call('suffixList', undefined);
+		const rpc = this.#rpc;
+		if (this.#closed || !rpc) throw new Error('Controller closed');
+		return rpc.call('suffixList', undefined);
 	}
 	/** what waits for the worker from here on waits for the next handshake's answer */
 	#expectHandshake() {
@@ -4487,7 +4491,8 @@ export class StompController extends EventTarget {
 			headers.push(['Accept-Language', languages]);
 		if (!has('pragma')) headers.push(['Pragma', 'no-cache']);
 		if (!has('cache-control')) headers.push(['Cache-Control', 'no-cache']);
-		if (!this.isReady || !this.#rpc) return headers;
+		const rpc = this.#rpc;
+		if (!this.isReady || !rpc) return headers;
 		const origin = headers.find(([name]) => name.toLowerCase() === 'origin');
 		// the built-in blocker (docs/adblock.md): a socket never passes the
 		// service worker, where the engine is, so the worker is asked here,
@@ -4495,7 +4500,7 @@ export class StompController extends EventTarget {
 		// no wait of its own). A yes refuses the socket; no answer does not
 		const blocked =
 			this.#adblock || this.#dnrExtensions.size || this.#extensionHub.any
-				? this.#rpc
+				? rpc
 						.call('socket', {
 							url: url.href,
 							source: origin && origin[1] !== 'null' ? origin[1] : '',
@@ -4514,7 +4519,7 @@ export class StompController extends EventTarget {
 			url.protocol === 'ws:' &&
 			!/^\[|^\d+\.\d+\.\d+\.\d+$/.test(url.hostname)
 		) {
-			const upgraded = await this.#rpc
+			const upgraded = await rpc
 				.call('hsts', {
 					url: url.href,
 					...(origin ? { origin: origin[1] } : {}),
@@ -4528,7 +4533,7 @@ export class StompController extends EventTarget {
 			}
 		}
 		// no jar answer: a handshake without cookies
-		const cookie = this.#rpc
+		const cookie = rpc
 			.call('cookies', {
 				op: 'get',
 				url: target.href,
@@ -4843,16 +4848,30 @@ export class StompController extends EventTarget {
 				`StompController: "${String(method)}" requires a service worker (disabled in direct-only mode)`,
 			);
 		}
+		if (this.#closed) {
+			throw new Error('Controller closed');
+		}
 		for (let attempt = 0; ; attempt++) {
 			this.#wake();
 			await this.#ready;
-			const rpc = this.#rpc!;
+			if (this.#closed) {
+				throw new Error('Controller closed');
+			}
+			const rpc = this.#rpc;
+			if (!rpc) {
+				if (attempt >= 3) {
+					throw new Error('Controller closed');
+				}
+				this.#expectHandshake();
+				continue;
+			}
 			try {
 				return await rpc.call(method, args);
 			} catch (error) {
 				// the channel is still the one the call went out on: the worker
 				// itself refused
-				if (attempt >= 3 || (rpc === this.#rpc && this.isReady)) throw error;
+				if (this.#closed || attempt >= 3 || (rpc === this.#rpc && this.isReady))
+					throw error;
 			}
 		}
 	}
@@ -5361,6 +5380,14 @@ export class StompController extends EventTarget {
 	}
 	/** the proxied URL a frame should navigate to in order to load `url` */
 	async route(url: string): Promise<string> {
+		if (this.directOnly) {
+			throw new Error(
+				'StompController: "route" requires a service worker (disabled in direct-only mode)',
+			);
+		}
+		if (this.#closed) {
+			throw new Error('Controller closed');
+		}
 		await this.#ready;
 		return new URL(await this.#call('route', url), this.directory).href;
 	}

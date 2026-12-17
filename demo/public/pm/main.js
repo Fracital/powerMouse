@@ -240,6 +240,54 @@ const JUST_CALL = DIALING_WANTED && !DIAL_FALLBACK;
 // what the page keeps of its own (settings, bookmarks, history): in Tor
 // mode this page's, read through to the normal mode's (pm/profile.js)
 let UI_STORAGE = PMProfile.storage;
+function safeStorageSet(storage, key, value) {
+	try {
+		storage.setItem(key, value);
+		return true;
+	} catch {
+		// Reclaim space under QuotaExceededError and retry once.
+		try {
+			if (storage === UI_STORAGE || storage === localStorage) {
+				if (key !== 'omnibox:visits') {
+					const rawVisits = storage.getItem('omnibox:visits');
+					if (rawVisits) {
+						const parsed = JSON.parse(rawVisits);
+						if (Array.isArray(parsed) && parsed.length > 0) {
+							const trimmed = parsed
+								.slice(0, Math.max(1, Math.floor(parsed.length / 2)))
+								.map((v) => {
+									if (!v || typeof v !== 'object' || !('icon' in v)) return v;
+									const { icon: _drop, ...rest } = v;
+									return rest;
+								});
+							storage.setItem('omnibox:visits', JSON.stringify(trimmed));
+						}
+					}
+				}
+				for (let i = storage.length - 1; i >= 0; i--) {
+					const k = storage.key(i);
+					if (k && k.startsWith('$stomp$held:') && k !== key) {
+						storage.removeItem(k);
+					}
+				}
+			} else if (storage === sessionStorage) {
+				if (typeof BAR_KEY === 'string' && key !== BAR_KEY) {
+					const rawBar = storage.getItem(BAR_KEY);
+					if (rawBar) {
+						const parsed = JSON.parse(rawBar);
+						if (Array.isArray(parsed) && parsed.length > 8) {
+							storage.setItem(BAR_KEY, JSON.stringify(parsed.slice(-8)));
+						}
+					}
+				}
+			}
+			storage.setItem(key, value);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+}
 // Worker mode is stored in the same PMProfile.storage settings store as
 // theme, adblock, and transport (never leaked into the browser URL).
 const WORKER_MODE_KEY = 'stomp-demo:worker-mode';
@@ -406,12 +454,11 @@ function loadShields() {
 	}
 }
 function persistShields() {
-	try {
-		UI_STORAGE.setItem(
-			SHIELDS_KEY,
-			JSON.stringify(controller.shields.all().map(keptShields)),
-		);
-	} catch {}
+	safeStorageSet(
+		UI_STORAGE,
+		SHIELDS_KEY,
+		JSON.stringify(controller.shields.all().map(keptShields)),
+	);
 }
 // With Block ads off the shields are down on every site: each entry goes to
 // the controller with `enabled: false` (and a '*' entry covers the hosts with
@@ -2679,7 +2726,10 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			if (disposed) return;
 			disposed = true;
 			navSeq += 1;
+			historyEntries.length = 0;
+			historyIndex = -1;
 			adapter.shadow?.dispose?.();
+			adapter.shadow = null;
 		},
 	};
 
@@ -3112,11 +3162,32 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 	if (typeof hideVaultAutofill === 'function') hideVaultAutofill();
 	tabs.splice(index, 1);
 	window.__pmAds?.clearFrameSlots?.(tab.frame);
-	tab.frame?.dispose?.();
+	try {
+		tab.calling?.close?.();
+		tab.calling = null;
+	} catch {}
+	try {
+		tab.frame?.dispose?.();
+	} catch {}
+	try {
+		tab.frame?.destroy?.();
+	} catch {}
+	try {
+		tab.shadow?.dispose?.();
+	} catch {}
+	try {
+		if (tab.element?.tagName === 'IFRAME') {
+			tab.element.src = 'about:blank';
+		}
+	} catch {}
+	try {
+		tab.element?.removeEventListener?.('keydown', onBrowserKey, true);
+	} catch {}
 	tab.element.remove();
 	labelFor.get(tab)?.remove();
 	labelFor.delete(tab);
 	requestLogs.delete(tab.frame);
+	blockedCounts.delete(tab.frame);
 	const frames = controller.frames.indexOf(tab.frame);
 	if (frames !== -1) controller.frames.splice(frames, 1);
 	if (tab === activeTab) activeTab = tabs[Math.max(0, index - 1)] || null;
@@ -4213,9 +4284,7 @@ function keepSession() {
 	const text = JSON.stringify(session);
 	if (text === sessionKept) return;
 	sessionKept = text;
-	try {
-		sessionStorage.setItem(SESSION_KEY, text);
-	} catch {}
+	safeStorageSet(sessionStorage, SESSION_KEY, text);
 }
 
 /** the tabs open and the one on show, for a load at a token (restoreTabs) */
@@ -4494,7 +4563,8 @@ function keepBarText(key, text) {
 function editBarTexts(edit) {
 	try {
 		const kept = JSON.parse(sessionStorage.getItem(BAR_KEY));
-		sessionStorage.setItem(
+		safeStorageSet(
+			sessionStorage,
 			BAR_KEY,
 			JSON.stringify(edit(Array.isArray(kept) ? kept : [])),
 		);
@@ -5614,7 +5684,9 @@ pollStatus();
 setInterval(() => {
 	if (!document.hidden) pollStatus();
 }, 10000);
-setInterval(renderUptime, 1000);
+setInterval(() => {
+	if (!document.hidden && browser.classList.contains('hidden')) renderUptime();
+}, 1000);
 document.addEventListener('visibilitychange', () => {
 	if (!document.hidden) renderUptime();
 });
@@ -6597,9 +6669,7 @@ function loadBookmarks() {
 let bookmarks = loadBookmarks();
 
 function saveBookmarks() {
-	try {
-		UI_STORAGE.setItem(BOOKMARKS_KEY, JSON.stringify(bookmarks));
-	} catch {}
+	safeStorageSet(UI_STORAGE, BOOKMARKS_KEY, JSON.stringify(bookmarks));
 	renderBookmarks();
 }
 
@@ -7914,9 +7984,7 @@ function loadAdblockConfig() {
 let adblockConfig = loadAdblockConfig();
 
 function persistAdblockConfig() {
-	try {
-		UI_STORAGE.setItem(ADBLOCK_CONFIG_KEY, JSON.stringify(adblockConfig));
-	} catch {}
+	safeStorageSet(UI_STORAGE, ADBLOCK_CONFIG_KEY, JSON.stringify(adblockConfig));
 }
 
 // whether this config asks for anything but the eight defaults: a fresh visit
@@ -11488,7 +11556,8 @@ async function seedDefaultThemes() {
 					await themes.install(pmThemeOf(themes, theme), {
 						show: theme.enabled,
 					});
-				UI_STORAGE.setItem(
+				safeStorageSet(
+					UI_STORAGE,
 					THEMES_SEEDED_KEY,
 					JSON.stringify([...seededThemes(), id]),
 				);

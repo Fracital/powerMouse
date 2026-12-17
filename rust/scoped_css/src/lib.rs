@@ -298,19 +298,21 @@ mod tests {
     fn test_youtube_rem_and_root_font_size() {
         let css = r#"
             html { font-size: 10px; }
+            html:not(.style-scope) { font-size: 10px; }
             :root { font-size: 62.5%; }
             .title { font-size: 1.4rem; margin: -0.5rem calc(2rem + 4px); }
             @media (min-width: 60rem) { .wide { padding: 1rem; } }
         "#;
         let out = scope_css_core(css, default_cfg());
-        assert!(out.css.contains(".stomp-html { font-size: 10px; --stomp-rem: 10px; }"));
-        assert!(out.css.contains(":host { font-size: 62.5%; --stomp-rem: 10px; }"));
-        assert!(out.css.contains("font-size: calc(1.4 * var(--stomp-rem, 16px));"));
-        assert!(out.css.contains("calc(-0.5 * var(--stomp-rem, 16px))"));
-        assert!(out.css.contains("calc(calc(2 * var(--stomp-rem, 16px)) + 4px)"));
+        assert!(out.css.contains(".stomp-html { font-size: 10px; --vdom-rem: 10px; }"));
+        assert!(out.css.contains(".stomp-html:not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }"));
+        assert!(out.css.contains(".stomp-html { font-size: 62.5%; --vdom-rem: 10px; }"));
+        assert!(out.css.contains("font-size: calc(1.4 * var(--vdom-rem, 16px));"));
+        assert!(out.css.contains("calc(-0.5 * var(--vdom-rem, 16px))"));
+        assert!(out.css.contains("calc(calc(2 * var(--vdom-rem, 16px)) + 4px)"));
         // @media prelude keeps raw 60rem intact!
         assert!(out.css.contains("@media (min-width: 60rem)"));
-        assert!(out.css.contains("padding: calc(1 * var(--stomp-rem, 16px));"));
+        assert!(out.css.contains("padding: calc(1 * var(--vdom-rem, 16px));"));
     }
 
     #[test]

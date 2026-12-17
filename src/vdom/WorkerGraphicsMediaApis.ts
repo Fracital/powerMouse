@@ -78,6 +78,7 @@ import {
 	markNativePrototype,
 } from './nativeSpoof';
 import {
+	markVirtualEventTrusted,
 	VirtualDocument,
 	VirtualElement,
 	VirtualEvent,
@@ -3554,12 +3555,14 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 			: [];
 		queueMicrotask(() => {
 			if (this._disposed) return;
-			const ev = new VirtualMessageEvent('message', {
-				data,
-				origin: this._origin,
-				source: source ?? null,
-				ports,
-			});
+			const ev = markVirtualEventTrusted(
+				new VirtualMessageEvent('message', {
+					data,
+					origin: this._origin,
+					source: source ?? null,
+					ports,
+				}),
+			);
 			if (typeof this.onmessage === 'function') {
 				try {
 					this.onmessage.call(this, ev);
@@ -3802,12 +3805,14 @@ export class VirtualServiceWorkerContainer extends VirtualEventTarget {
 
 		worker._deliverMessage = (data: unknown, ports: unknown[]): void => {
 			if (this._disposed) return;
-			const msgEv = new VirtualMessageEvent('message', {
-				data,
-				origin: this._origin,
-				source: makeClientSnapshot(),
-				ports,
-			}) as VirtualMessageEvent & { waitUntil?: (p: Promise<unknown>) => void };
+			const msgEv = markVirtualEventTrusted(
+				new VirtualMessageEvent('message', {
+					data,
+					origin: this._origin,
+					source: makeClientSnapshot(),
+					ports,
+				}),
+			) as VirtualMessageEvent & { waitUntil?: (p: Promise<unknown>) => void };
 			msgEv.waitUntil = (p: Promise<unknown>): void => {
 				Promise.resolve(p).catch(() => {});
 			};

@@ -4278,12 +4278,16 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		push_uleb128(&mut table_payload, js_func_indices.len() as u32);
 		encode_section(&mut wasm_bytes, SEC_TABLE, &table_payload);
 
-		// Section 5: Memory (min 16 pages = 1 MiB, max 1024 pages = 64 MiB)
+		// Section 5: Memory (min 1 page = 64 KiB for small scripts, or enough pages
+		// to hold static data; grows on demand up to max 1024 pages = 64 MiB)
+		let initial_heap_top = align8(self.static_cursor);
+		let initial_pages = std::cmp::max(1, initial_heap_top.div_ceil(65536));
+		let max_pages = std::cmp::max(1024, initial_pages);
 		let mut mem_payload = Vec::new();
 		push_uleb128(&mut mem_payload, 1);
 		mem_payload.push(0x01);
-		push_uleb128(&mut mem_payload, 16);
-		push_uleb128(&mut mem_payload, 1024);
+		push_uleb128(&mut mem_payload, initial_pages);
+		push_uleb128(&mut mem_payload, max_pages);
 		encode_section(&mut wasm_bytes, SEC_MEMORY, &mem_payload);
 
 		// Section 7: Export
@@ -4327,7 +4331,6 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		encode_section(&mut wasm_bytes, SEC_CODE, &code_payload);
 
 		// Section 11: Data
-		let initial_heap_top = align8(self.static_cursor);
 		let mut header_bytes = Vec::with_capacity(20);
 		header_bytes.extend_from_slice(&initial_heap_top.to_le_bytes());
 		header_bytes.extend_from_slice(&0u32.to_le_bytes());

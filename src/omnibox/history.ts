@@ -22,6 +22,10 @@ export interface HistoryOptions {
 	key?: string;
 	/** the most visits kept (5000, Fracital's cap for a history kept only in the browser) */
 	cap?: number;
+	/** approximate max serialized character budget in storage (512 KiB by default) */
+	maxBytes?: number;
+	/** max length of a persisted data: icon URL (16 KiB by default) */
+	maxIconLength?: number;
 	/** where it is kept; the page's localStorage by default */
 	store?: Store | null;
 }
@@ -52,9 +56,27 @@ let counter = 0;
 const newId = (now: number) =>
 	`${now.toString(36)}${(++counter).toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 
+const DEFAULT_MAX_BYTES = 512 * 1024;
+const DEFAULT_MAX_ICON_LENGTH = 16 * 1024;
+
+const stripIcons = (list: Visit[]): Visit[] =>
+	list.map((v) => {
+		if (!v.icon) return v;
+		return { id: v.id, url: v.url, title: v.title, at: v.at };
+	});
+
 export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 	const key = options.key ?? 'omnibox:visits';
 	const cap = options.cap ?? 5000;
+	const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+	const maxIconLength = options.maxIconLength ?? DEFAULT_MAX_ICON_LENGTH;
+	const fitIcon = (icon: unknown): string | undefined => {
+		const safe = safeIcon(icon);
+		if (!safe) return undefined;
+		if (safe.startsWith('data:') && safe.length > maxIconLength)
+			return undefined;
+		return safe;
+	};
 	const store = (): Store | null => {
 		if (options.store !== undefined) return options.store;
 		try {
@@ -89,13 +111,63 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 		return list;
 	};
 	const save = (list: Visit[]) => {
-		try {
-			const raw = JSON.stringify(list);
-			store()?.setItem(key, raw);
-			cached = { raw, visits: list };
-		} catch {
-			// storage full or unavailable: this visit is not kept
+		const target = store();
+		// Trim oldest visits proactively to stay within our character budget so
+		// omnibox:visits never crowds out other keys in host localStorage.
+		let candidate = list;
+		let raw = JSON.stringify(candidate);
+		if (raw.length > maxBytes) {
+			// First try stripping data: icons before dropping visits.
+			const iconless = stripIcons(candidate);
+			const iconlessRaw = JSON.stringify(iconless);
+			if (iconlessRaw.length <= maxBytes) {
+				candidate = iconless;
+				raw = iconlessRaw;
+			} else {
+				candidate = iconless;
+				raw = iconlessRaw;
+				while (candidate.length > 1 && raw.length > maxBytes) {
+					candidate = candidate.slice(
+						0,
+						Math.max(1, Math.floor(candidate.length * 0.75)),
+					);
+					raw = JSON.stringify(candidate);
+				}
+			}
 		}
+		if (!target) {
+			cached = { raw, visits: candidate };
+			return;
+		}
+		const tryWrite = (next: Visit[], serialized: string): boolean => {
+			try {
+				target.setItem(key, serialized);
+				cached = { raw: serialized, visits: next };
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		if (tryWrite(candidate, raw)) return;
+		// QuotaExceededError (or tight host localStorage): strip icons first, then
+		// LRU-evict oldest visits until the write fits.
+		let evicted = stripIcons(candidate);
+		if (evicted !== candidate) {
+			const evictedRaw = JSON.stringify(evicted);
+			if (evictedRaw !== raw && tryWrite(evicted, evictedRaw)) return;
+		}
+		while (evicted.length > 1) {
+			evicted = evicted.slice(0, Math.floor(evicted.length / 2));
+			if (tryWrite(evicted, JSON.stringify(evicted))) return;
+		}
+		// Even a single visit did not fit: clear our stored key so we do not hold
+		// stale space, and keep the newest list in memory only.
+		try {
+			target.removeItem(key);
+		} catch {
+			// storage unavailable
+		}
+		cached = { raw: null, visits: candidate };
 	};
 
 	return {
@@ -103,7 +175,7 @@ export function visitHistory(options: HistoryOptions = {}): VisitHistory {
 		record(tab, entry, now = Date.now()) {
 			if (!/^https?:\/\//i.test(entry.url)) return;
 			const title = entry.title?.trim() ?? '';
-			const icon = safeIcon(entry.icon);
+			const icon = fitIcon(entry.icon);
 			const list = visits();
 			const lastId = lastByTab.get(tab);
 			const last = lastId ? list.find((v) => v.id === lastId) : undefined;

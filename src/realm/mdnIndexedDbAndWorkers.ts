@@ -97,12 +97,14 @@ function cloneValue<T>(value: T): T {
 export interface VirtualEventInit {
 	bubbles?: boolean;
 	cancelable?: boolean;
+	isTrusted?: boolean;
 }
 
 export class VirtualEvent {
 	readonly type: string;
 	readonly bubbles: boolean;
 	readonly cancelable: boolean;
+	readonly isTrusted: boolean;
 	target: unknown = null;
 	currentTarget: unknown = null;
 	defaultPrevented = false;
@@ -112,6 +114,7 @@ export class VirtualEvent {
 		this.type = String(type);
 		this.bubbles = Boolean(init?.bubbles);
 		this.cancelable = Boolean(init?.cancelable);
+		this.isTrusted = init?.isTrusted ?? true;
 		this.timeStamp = Date.now();
 	}
 
@@ -3360,6 +3363,8 @@ export class VirtualNavigation extends VirtualEventTarget {
 export class VirtualMessageEvent extends VirtualEvent {
 	readonly data: unknown;
 	readonly origin: string;
+	readonly source: unknown;
+	readonly lastEventId: string;
 	readonly ports: ReadonlyArray<VirtualMessagePort>;
 
 	constructor(
@@ -3367,12 +3372,16 @@ export class VirtualMessageEvent extends VirtualEvent {
 		init?: {
 			data?: unknown;
 			origin?: string;
+			source?: unknown;
+			lastEventId?: string;
 			ports?: VirtualMessagePort[];
 		},
 	) {
 		super(type);
 		this.data = init?.data;
 		this.origin = init?.origin ?? '';
+		this.source = init?.source ?? null;
+		this.lastEventId = init?.lastEventId ?? '';
 		this.ports = Object.freeze((init?.ports ?? []).slice());
 	}
 }
@@ -3493,6 +3502,12 @@ export interface VirtualWorkerOptions {
 	scriptSource?: string;
 	/** Custom loader returning worker source text for a resolved script URL. */
 	scriptLoader?: (url: string) => string | Promise<string>;
+	/** Synchronous resolver for blob: URLs so immediate URL.revokeObjectURL() after new Worker(blobUrl) still loads. */
+	resolveBlobUrl?: (url: string) => Blob | undefined;
+	/** Snapshot of creator window.navigator fields to expose as self.navigator inside the worker. */
+	navigatorSnapshot?: Record<string, unknown>;
+	/** Proxied fetch function to wire into the worker StompRealm's network adapter. */
+	fetchFn?: typeof fetch;
 	/** Custom isolated execution hook instead of the default StompRealm backend. */
 	executor?: VirtualWorkerExecutor;
 	/** Extra options forwarded to the backing StompRealm. */
@@ -3500,13 +3515,36 @@ export interface VirtualWorkerOptions {
 }
 
 const WORKER_REALM_BOOTSTRAP = `
-(function initWorkerRealm(onPostMessage, onClose, onError, workerName) {
+(function initWorkerRealm(
+	onPostMessage,
+	onClose,
+	onError,
+	workerName,
+	workerOrigin,
+	workerScriptUrl,
+	navigatorJson,
+	hostSetTimeout,
+	hostClearTimeout,
+	hostSetInterval,
+	hostClearInterval,
+	hostPerfNow,
+	hostGetRandomHex,
+	hostAtob,
+	hostBtoa
+) {
 	const listeners = new Map();
 	self.name = workerName;
+	self.origin = workerOrigin;
+	self.isSecureContext =
+		typeof workerOrigin === 'string' &&
+		(workerOrigin.startsWith('https://') ||
+			workerOrigin.startsWith('http://localhost') ||
+			workerOrigin.startsWith('http://127.0.0.1'));
 	self.onmessage = null;
 	self.onerror = null;
+	self.onmessageerror = null;
 	self.postMessage = function postMessage(data) {
-		onPostMessage(JSON.stringify(data));
+		onPostMessage(data === undefined ? 'undefined' : JSON.stringify(data));
 	};
 	self.close = function close() {
 		onClose();
@@ -3523,10 +3561,130 @@ const WORKER_REALM_BOOTSTRAP = `
 		const idx = list.indexOf(fn);
 		if (idx !== -1) list.splice(idx, 1);
 	};
+	function WorkerGlobalScope() {}
+	function DedicatedWorkerGlobalScope() {}
+	DedicatedWorkerGlobalScope.prototype = Object.create(WorkerGlobalScope.prototype);
+	DedicatedWorkerGlobalScope.prototype.constructor = DedicatedWorkerGlobalScope;
+	self.WorkerGlobalScope = WorkerGlobalScope;
+	self.DedicatedWorkerGlobalScope = DedicatedWorkerGlobalScope;
+	function WorkerNavigator() {}
+	const navData = (() => {
+		try {
+			return JSON.parse(navigatorJson || '{}') || {};
+		} catch {
+			return {};
+		}
+	})();
+	const workerNav = Object.create(WorkerNavigator.prototype);
+	const navDefaults = {
+		userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+		appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+		appName: 'Netscape',
+		appCodeName: 'Mozilla',
+		platform: 'Win32',
+		product: 'Gecko',
+		productSub: '20030107',
+		vendor: 'Google Inc.',
+		language: 'en-US',
+		languages: ['en-US', 'en'],
+		hardwareConcurrency: 8,
+		deviceMemory: 8,
+		maxTouchPoints: 0,
+		onLine: true,
+		webdriver: false,
+	};
+	const mergedNav = Object.assign({}, navDefaults, navData);
+	if (Array.isArray(mergedNav.languages)) {
+		mergedNav.languages = Object.freeze(mergedNav.languages.slice());
+	}
+	for (const k of Object.keys(mergedNav)) {
+		const v = mergedNav[k];
+		Object.defineProperty(WorkerNavigator.prototype, k, {
+			get() { return v; },
+			enumerable: true,
+			configurable: true,
+		});
+	}
+	self.WorkerNavigator = WorkerNavigator;
+	self.navigator = workerNav;
+	function WorkerLocation() {}
+	const locObj = Object.create(WorkerLocation.prototype);
+	let parsedHref = String(workerScriptUrl || workerOrigin || 'about:blank');
+	let proto = 'https:', host = '', hostname = '', port = '', pathname = '/', search = '', hash = '';
+	try {
+		const m = /^([a-z][a-z0-9+.-]*:)(?:\\/\\/([^\\/?#]*))?([^?#]*)(\\?[^#]*)?(#.*)?$/i.exec(parsedHref);
+		if (m) {
+			proto = m[1] || proto;
+			host = m[2] || '';
+			const colon = host.lastIndexOf(':');
+			if (colon !== -1 && !host.endsWith(']')) {
+				hostname = host.slice(0, colon);
+				port = host.slice(colon + 1);
+			} else {
+				hostname = host;
+			}
+			pathname = m[3] || '/';
+			search = m[4] || '';
+			hash = m[5] || '';
+		}
+	} catch {}
+	Object.defineProperties(locObj, {
+		href: { value: parsedHref, enumerable: true },
+		origin: { value: workerOrigin, enumerable: true },
+		protocol: { value: proto, enumerable: true },
+		host: { value: host, enumerable: true },
+		hostname: { value: hostname, enumerable: true },
+		port: { value: port, enumerable: true },
+		pathname: { value: pathname, enumerable: true },
+		search: { value: search, enumerable: true },
+		hash: { value: hash, enumerable: true },
+		toString: { value: function toString() { return parsedHref; } },
+	});
+	self.WorkerLocation = WorkerLocation;
+	self.location = locObj;
+	self.performance = {
+		timeOrigin: Date.now() - hostPerfNow(),
+		now: function now() { return hostPerfNow(); },
+	};
+	self.setTimeout = function setTimeout(fn, ms) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		return hostSetTimeout(cb, Number(ms) || 0);
+	};
+	self.clearTimeout = function clearTimeout(id) { hostClearTimeout(Number(id) || 0); };
+	self.setInterval = function setInterval(fn, ms) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		return hostSetInterval(cb, Number(ms) || 0);
+	};
+	self.clearInterval = function clearInterval(id) { hostClearInterval(Number(id) || 0); };
+	self.atob = function atob(s) { return hostAtob(String(s)); };
+	self.btoa = function btoa(s) { return hostBtoa(String(s)); };
+	self.crypto = {
+		getRandomValues: function getRandomValues(arr) {
+			if (!arr || typeof arr.byteLength !== 'number') {
+				throw new TypeError('Expected TypedArray');
+			}
+			const hex = hostGetRandomHex(arr.byteLength);
+			const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+			for (let i = 0; i < view.length; i++) {
+				view[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) || 0;
+			}
+			return arr;
+		},
+	};
 	return function deliverMessage(serialized) {
 		try {
-			const data = JSON.parse(serialized);
-			const ev = { type: 'message', data };
+			const data = serialized === 'undefined' ? undefined : JSON.parse(serialized);
+			const ev = {
+				type: 'message',
+				data,
+				isTrusted: true,
+				origin: '',
+				source: null,
+				lastEventId: '',
+				ports: [],
+			};
 			if (typeof self.onmessage === 'function') {
 				self.onmessage(ev);
 			}
@@ -3558,6 +3716,10 @@ export class VirtualWorker extends VirtualEventTarget {
 	#deliverToRealm: ((serialized: string) => void) | null = null;
 	#executorHandler: ((data: unknown) => void) | null = null;
 	#executorHandle: VirtualWorkerExecutorHandle | null = null;
+	#pinnedBlob: Blob | undefined = undefined;
+	#timers = new Map<number, ReturnType<typeof setTimeout>>();
+	#intervals = new Map<number, ReturnType<typeof setInterval>>();
+	#nextTimerId = 1;
 
 	constructor(scriptURL: string | URL, options?: VirtualWorkerOptions) {
 		super();
@@ -3581,6 +3743,9 @@ export class VirtualWorker extends VirtualEventTarget {
 			);
 		}
 		this.scriptURL = resolved.href;
+		if (resolved.protocol === 'blob:' && options?.resolveBlobUrl) {
+			this.#pinnedBlob = options.resolveBlobUrl(this.scriptURL);
+		}
 
 		if (options?.executor) {
 			this.#startWithExecutor(options.executor);
@@ -3609,6 +3774,11 @@ export class VirtualWorker extends VirtualEventTarget {
 		this.#pendingMessages = [];
 		this.#deliverToRealm = null;
 		this.#executorHandler = null;
+		this.#pinnedBlob = undefined;
+		for (const t of this.#timers.values()) clearTimeout(t);
+		this.#timers.clear();
+		for (const i of this.#intervals.values()) clearInterval(i);
+		this.#intervals.clear();
 		if (this.#executorHandle) {
 			try {
 				this.#executorHandle.terminate();
@@ -3713,6 +3883,9 @@ export class VirtualWorker extends VirtualEventTarget {
 			if (options?.scriptSource !== undefined) {
 				return options.scriptSource;
 			}
+			if (this.#pinnedBlob) {
+				return await this.#pinnedBlob.text();
+			}
 			if (options?.scriptLoader) {
 				return await options.scriptLoader(this.scriptURL);
 			}
@@ -3728,6 +3901,9 @@ export class VirtualWorker extends VirtualEventTarget {
 				if (this.#terminated) return;
 				const realm = new StompRealm({
 					...options?.realmOptions,
+					...(options?.fetchFn && !options?.realmOptions?.network
+						? { network: { fetch: options.fetchFn } }
+						: {}),
 					origin: this.origin,
 					url: this.scriptURL,
 				});
@@ -3738,23 +3914,52 @@ export class VirtualWorker extends VirtualEventTarget {
 					onClose: () => void,
 					onError: (msg: string) => void,
 					name: string,
+					origin: string,
+					scriptUrl: string,
+					navigatorJson: string,
+					hostSetTimeout: (cb: () => void, ms: number) => number,
+					hostClearTimeout: (id: number) => void,
+					hostSetInterval: (cb: () => void, ms: number) => number,
+					hostClearInterval: (id: number) => void,
+					hostPerfNow: () => number,
+					hostGetRandomHex: (len: number) => string,
+					hostAtob: (s: string) => string,
+					hostBtoa: (s: string) => string,
 				) => (serialized: string) => void;
 
+				let navJson = '{}';
+				if (options?.navigatorSnapshot) {
+					try {
+						navJson = JSON.stringify(options.navigatorSnapshot);
+					} catch {
+						navJson = '{}';
+					}
+				}
+				const startedAt =
+					typeof performance !== 'undefined' &&
+					typeof performance.now === 'function'
+						? performance.now()
+						: Date.now();
 				const deliver = initFn(
 					(serialized: string) => {
 						if (this.#terminated) return;
 						let parsed: unknown;
-						try {
-							parsed = JSON.parse(serialized);
-						} catch {
-							parsed = serialized;
+						if (serialized === 'undefined') {
+							parsed = undefined;
+						} else {
+							try {
+								parsed = JSON.parse(serialized);
+							} catch {
+								parsed = serialized;
+							}
 						}
 						queueMicrotask(() => {
 							if (this.#terminated) return;
 							this.dispatchEvent(
 								new VirtualMessageEvent('message', {
 									data: parsed,
-									origin: this.origin,
+									origin: '',
+									source: null,
 								}),
 							);
 						});
@@ -3766,6 +3971,84 @@ export class VirtualWorker extends VirtualEventTarget {
 						this.#emitError(new Error(msg));
 					},
 					this.name,
+					this.origin,
+					this.scriptURL,
+					navJson,
+					(cb: () => void, ms: number) => {
+						if (this.#terminated) return 0;
+						const id = this.#nextTimerId++;
+						const handle = setTimeout(
+							() => {
+								this.#timers.delete(id);
+								if (this.#terminated) return;
+								try {
+									cb();
+								} catch (err) {
+									this.#emitError(err);
+								}
+							},
+							Math.max(0, ms | 0),
+						);
+						this.#timers.set(id, handle);
+						return id;
+					},
+					(id: number) => {
+						const handle = this.#timers.get(id);
+						if (handle !== undefined) {
+							clearTimeout(handle);
+							this.#timers.delete(id);
+						}
+					},
+					(cb: () => void, ms: number) => {
+						if (this.#terminated) return 0;
+						const id = this.#nextTimerId++;
+						const handle = setInterval(
+							() => {
+								if (this.#terminated) return;
+								try {
+									cb();
+								} catch (err) {
+									this.#emitError(err);
+								}
+							},
+							Math.max(10, ms | 0),
+						);
+						this.#intervals.set(id, handle);
+						return id;
+					},
+					(id: number) => {
+						const handle = this.#intervals.get(id);
+						if (handle !== undefined) {
+							clearInterval(handle);
+							this.#intervals.delete(id);
+						}
+					},
+					() =>
+						typeof performance !== 'undefined' &&
+						typeof performance.now === 'function'
+							? Math.max(0, performance.now() - startedAt)
+							: Math.max(0, Date.now() - startedAt),
+					(len: number) => {
+						const n = Math.max(0, Math.min(65536, len | 0));
+						const bytes = new Uint8Array(n);
+						if (
+							typeof crypto !== 'undefined' &&
+							typeof crypto.getRandomValues === 'function'
+						) {
+							crypto.getRandomValues(bytes);
+						} else {
+							for (let i = 0; i < n; i++) {
+								bytes[i] = Math.floor(Math.random() * 256);
+							}
+						}
+						let hex = '';
+						for (let i = 0; i < n; i++) {
+							hex += bytes[i]!.toString(16).padStart(2, '0');
+						}
+						return hex;
+					},
+					(s: string) => (typeof atob === 'function' ? atob(s) : ''),
+					(s: string) => (typeof btoa === 'function' ? btoa(s) : ''),
 				);
 
 				this.#deliverToRealm = deliver;

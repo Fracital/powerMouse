@@ -64,7 +64,7 @@ export interface ScopeCSSOptions {
 	namespaceCustomProps?: boolean;
 	/** Remap viewport units (`vw`/`vh`/`vmin`/`vmax`/`dvw`/`dvh`) to container query units (default `false`). */
 	scopeViewportUnits?: boolean;
-	/** Remap `rem` units to `calc(N * var(--stomp-rem, 16px))` and emit `--stomp-rem` for root `font-size` (default `true`). */
+	/** Remap `rem` units to `calc(N * var(--vdom-rem, 16px))` and emit `--vdom-rem` for root `font-size` (default `true`). */
 	scopeRemUnits?: boolean;
 	/** Optional URL resolver used specifically for `@font-face` declarations (defaults to `resolveUrl`). */
 	resolveFontUrl?: (rawUrl: string, baseUrl?: string) => string;
@@ -77,7 +77,7 @@ export interface ScopeCSSOptions {
 	/**
 	 * Scope CSS for an inner component ShadowRoot (`attachShadow({ mode: 'open' })`):
 	 * keeps `:host` / `::slotted` selectors intact and does not treat `:host`
-	 * font-size as document `--stomp-rem`, while still namespacing custom
+	 * font-size as document `--vdom-rem`, while still namespacing custom
 	 * properties with the viewport prefix, rewriting URLs/units, and evaluating `@media`.
 	 */
 	shadowRootMode?: boolean;
@@ -222,7 +222,8 @@ const CSS_ANIMATION_KEYWORDS = new Set([
 ]);
 
 const URL_FUNC_RE = /(?:url|-webkit-image-set|image-set)\s*\(/i;
-const REMAP_HINT_RE = /:(?:root|host-context\()|html|body/i;
+const REMAP_HINT_RE = /:(?:root|defined|host-context\()|html|body/i;
+const DEFINED_PSEUDO_HINT_RE = /:defined(?![a-z0-9_-])/i;
 const VIEWPORT_UNIT_HINT_RE = /v[whm]/i;
 const REM_UNIT_HINT_RE = /rem/i;
 const ROOT_FONT_SIZE_KEYWORDS: Record<string, string> = {
@@ -373,9 +374,9 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 		i++;
 	}
 
-	if (parts.length === 0) return input;
+	if (parts.length === 0) return rewriteDefinedPseudo(input);
 	if (lastCopy < len) parts.push(input.slice(lastCopy));
-	return parts.join('');
+	return rewriteDefinedPseudo(parts.join(''));
 }
 
 function stripComments(css: string): string {
@@ -1154,9 +1155,115 @@ export function rewriteCssUrls(
 }
 
 /**
- * Remaps `:root`, `html`, and `body` selectors to `:host`, `.stomp-html`, and
+ * Rewrites `:not(:defined)` and `:defined` pseudo-classes so guest custom
+ * elements upgraded in the worker (marked with `data-vdom-defined` on the host
+ * element, since host `window.customElements` never defines guest tags) match
+ * `:defined` and stop matching `:not(:defined)`.
+ */
+function rewriteDefinedPseudo(selectorText: string): string {
+	if (!DEFINED_PSEUDO_HINT_RE.test(selectorText)) return selectorText;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let i = 0;
+	const len = selectorText.length;
+	let quote = 0;
+	let attrDepth = 0;
+
+	while (i < len) {
+		const c = selectorText.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 92 && i + 1 < len) {
+			i += 2;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (c === 91) {
+			attrDepth++;
+			i++;
+			continue;
+		}
+		if (c === 93) {
+			if (attrDepth > 0) attrDepth--;
+			i++;
+			continue;
+		}
+		if (attrDepth > 0) {
+			i++;
+			continue;
+		}
+
+		const prevCode = i > 0 ? selectorText.charCodeAt(i - 1) : 0;
+		if (c === 58 && prevCode !== 58) {
+			// Match `:not( :defined )`
+			if (
+				i + 5 <= len &&
+				(selectorText.charCodeAt(i + 1) | 32) === 110 &&
+				(selectorText.charCodeAt(i + 2) | 32) === 111 &&
+				(selectorText.charCodeAt(i + 3) | 32) === 116 &&
+				selectorText.charCodeAt(i + 4) === 40
+			) {
+				let j = i + 5;
+				while (j < len && isCssSpaceCode(selectorText.charCodeAt(j))) j++;
+				if (
+					j + 8 <= len &&
+					selectorText.charCodeAt(j) === 58 &&
+					selectorText.slice(j + 1, j + 8).toLowerCase() === 'defined'
+				) {
+					let k = j + 8;
+					while (k < len && isCssSpaceCode(selectorText.charCodeAt(k))) k++;
+					if (k < len && selectorText.charCodeAt(k) === 41) {
+						parts.push(
+							selectorText.slice(lastCopy, i),
+							':not(:defined):not([data-vdom-defined])',
+						);
+						lastCopy = k + 1;
+						i = k + 1;
+						continue;
+					}
+				}
+			}
+			// Match standalone `:defined`
+			if (
+				i + 8 <= len &&
+				selectorText.slice(i + 1, i + 8).toLowerCase() === 'defined'
+			) {
+				const nextCode = i + 8 < len ? selectorText.charCodeAt(i + 8) : 0;
+				if (!isIdentCharCode(nextCode)) {
+					parts.push(
+						selectorText.slice(lastCopy, i),
+						':is(:defined, [data-vdom-defined])',
+					);
+					lastCopy = i + 8;
+					i += 8;
+					continue;
+				}
+			}
+		}
+		i++;
+	}
+
+	if (parts.length === 0) return selectorText;
+	if (lastCopy < len) parts.push(selectorText.slice(lastCopy));
+	return parts.join('');
+}
+
+/**
+ * Remaps `:root`, `html`, and `body` selectors to `.stomp-html` and
  * `.stomp-body` without corrupting class names, IDs, or attribute selectors,
- * and neutralizes `:host-context(...)` so guest CSS cannot probe host ancestors.
+ * neutralizes `:host-context(...)` so guest CSS cannot probe host ancestors,
+ * and rewrites `:defined` / `:not(:defined)` for worker-upgraded custom elements.
  */
 export function remapRootSelector(
 	selectorText: string,
@@ -1288,30 +1395,7 @@ export function remapRootSelector(
 						i += 5;
 						continue;
 					}
-					const compoundedRight =
-						nextCode === 46 ||
-						nextCode === 35 ||
-						nextCode === 91 ||
-						nextCode === 58;
-					const compoundedLeft =
-						prevCode !== 0 &&
-						!isCssSpaceCode(prevCode) &&
-						prevCode !== 44 &&
-						prevCode !== 62 &&
-						prevCode !== 43 &&
-						prevCode !== 126 &&
-						prevCode !== 40;
-					const compounded = compoundedRight || compoundedLeft;
-					let hasChildCombinator = false;
-					if (!compounded && parenDepth === 0) {
-						let k = i + 5;
-						while (k < len && isCssSpaceCode(input.charCodeAt(k))) k++;
-						if (k < len && input.charCodeAt(k) === 62) {
-							hasChildCombinator = true;
-						}
-					}
-					const useHtml = compounded || parenDepth > 0 || hasChildCombinator;
-					parts.push(input.slice(lastCopy, i), useHtml ? htmlSel : ':host');
+					parts.push(input.slice(lastCopy, i), htmlSel);
 					lastCopy = i + 5;
 					i += 5;
 					continue;
@@ -1371,9 +1455,9 @@ export function remapRootSelector(
 		i++;
 	}
 
-	if (parts.length === 0) return input;
+	if (parts.length === 0) return rewriteDefinedPseudo(input);
 	if (lastCopy < len) parts.push(input.slice(lastCopy));
-	return parts.join('');
+	return rewriteDefinedPseudo(parts.join(''));
 }
 
 function unquoteFontFamily(name: string): string {
@@ -1833,7 +1917,7 @@ function formatPxNumber(px: number): string {
 
 /**
  * Resolves a root (`html` / `:root`) `font-size` CSS value to a value suitable
- * for `--stomp-rem`, avoiding cyclic `var(--stomp-rem)` references and
+ * for `--vdom-rem`, avoiding cyclic `var(--vdom-rem)` references and
  * converting relative root units (`%`, `em`, `rem`) against the 16px browser
  * initial font size.
  */
@@ -1864,7 +1948,7 @@ export function resolveRootFontSizeForRem(rawValue: string): string | null {
 		return null;
 	}
 	// If the root font-size uses `rem` inside calc()/clamp()/etc., resolve `rem`
-	// against 16px so `--stomp-rem` never references itself cyclically.
+	// against 16px so `--vdom-rem` never references itself cyclically.
 	if (REM_UNIT_HINT_RE.test(trimmed)) {
 		return scopeRemUnitsInValue(trimmed, '16px');
 	}
@@ -1897,13 +1981,13 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 
 /**
  * Rewrites CSS `rem` length tokens in a declaration value to
- * `calc(<num> * var(--stomp-rem, 16px))` (or `calc(<num> * <remBase>)` when
+ * `calc(<num> * var(--vdom-rem, 16px))` (or `calc(<num> * <remBase>)` when
  * resolving root `font-size` itself), skipping quoted strings, `url(...)`, and
  * identifiers.
  */
 export function scopeRemUnitsInValue(
 	value: string,
-	remBase = 'var(--stomp-rem, 16px)',
+	remBase = 'var(--vdom-rem, 16px)',
 ): string {
 	if (!REM_UNIT_HINT_RE.test(value)) return value;
 	const parts: string[] = [];
@@ -2287,8 +2371,8 @@ export function scopeCSS(
 					const resolvedRem = resolveRootFontSizeForRem(rawFs);
 					if (resolvedRem) {
 						rootRemDecl = d.important
-							? `--stomp-rem: ${resolvedRem} !important;`
-							: `--stomp-rem: ${resolvedRem};`;
+							? `--vdom-rem: ${resolvedRem} !important;`
+							: `--vdom-rem: ${resolvedRem};`;
 					}
 				}
 			}
@@ -2336,7 +2420,7 @@ export function scopeCSS(
 			const rule = list[idx];
 			if (rule.type === 'style') {
 				const scopedSelector = shadowRootMode
-					? rule.selectorText
+					? rewriteDefinedPseudo(rule.selectorText)
 					: remapRootSelector(rule.selectorText, htmlClass, bodyClass);
 				const rootInfo =
 					scopeRemUnits && !shadowRootMode
@@ -2515,7 +2599,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const htmlClass = options.htmlClass ?? 'stomp-html';
 	const bodyClass = options.bodyClass ?? 'stomp-body';
 	return [
-		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --stomp-rem: 16px; }',
+		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }',
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
 		'@layer stomp-reset {',

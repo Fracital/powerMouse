@@ -184,7 +184,7 @@ unsafe extern "C" fn stomp_edge_init(
         let fetcher = HttpFetcher {
             timeout: Duration::from_millis(config.timeout_ms),
             max_body_bytes: config.max_entry_bytes,
-            max_redirects: 5,
+            max_redirects: 10,
             egress_check,
         };
 

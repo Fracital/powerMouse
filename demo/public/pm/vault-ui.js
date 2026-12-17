@@ -1,4 +1,4 @@
-// STomp Account / Sign-In, Brave-inspired Password Manager, and In-Page
+// Unified Fracital Account / Sign-In, Password Manager, and In-Page
 // Autofill + Save-Password Bar. Loaded as a classic script before pm/main.js
 // (matching pm/extensions-page.js) and lazily imports dist/vault.mjs from the
 // active runtime scope (/stomp/vault.mjs in dev/desktop, /runtime/vault.mjs in
@@ -9,9 +9,23 @@ const VAULT_UI = {
 	modPromise: null,
 	client: null,
 	hooks: null,
-	accountMode: 'signin', // 'signin' | 'register' | 'local'
-	needs2fa: false,
+	// Unified Fracital Account state (/api/auth + /api/me)
+	acctLoaded: false,
+	acctMe: null,
+	acctMePromise: null,
+	acctOptions: null,
+	acctOptionsPromise: null,
+	acctMode: 'login', // 'login' | 'register'
+	acctStep: 'choose', // 'choose' | 'email' | 'password' | '2fa' | 'forgot' | 'terbium'
+	acctDraft: { name: '', email: '', password: '' },
+	acctBusy: null,
 	accountMsg: null, // { tone: 'error'|'ok'|'info', text: string }
+	hubFramePromise: null,
+	hubNextId: 0,
+	crossSiteTried: false,
+	// Password Manager state
+	pmSetupMode: null, // null | 'sync' | 'local'
+	pmSetupMsg: null,
 	pmTab: 'passwords', // 'passwords' | 'passkeys' | 'notes' | 'generator' | 'settings'
 	search: '',
 	editor: null, // null | { kind: 'login'|'note', cipher: object|null }
@@ -37,6 +51,13 @@ const VAULT_UI = {
 	savePrompt: null,
 	toastTimer: 0,
 	toastEl: null,
+};
+
+const ACCT_PROVIDERS = {
+	google: { label: 'Google', bg: '#ffffff', fg: '#1f1f1f' },
+	discord: { label: 'Discord', bg: '#5865f2', fg: '#ffffff' },
+	github: { label: 'GitHub', bg: '#24292f', fg: '#ffffff' },
+	microsoft: { label: 'Microsoft', bg: '#2f2f2f', fg: '#ffffff' },
 };
 
 const VAULT_ICONS = {
@@ -74,16 +95,416 @@ function vaultDefaultServerUrl() {
 	return cfg.vaultUrl || '/vault';
 }
 
+function acctBaseUrl() {
+	const cfg = vaultConfig();
+	const raw = typeof cfg.authUrl === 'string' ? cfg.authUrl.trim() : '';
+	return raw.replace(/\/+$/, '');
+}
+
+// ---- Unified Fracital Accounts API (/api/auth + /api/me) -------------------
+
+async function acctFetch(path, init = {}) {
+	const url = `${acctBaseUrl()}${path}`;
+	const headers = {
+		...(init.body ? { 'Content-Type': 'application/json' } : {}),
+		...init.headers,
+	};
+	const res = await fetch(url, {
+		...init,
+		credentials: 'include',
+		headers,
+	});
+	const ct = (res.headers.get('content-type') || '').toLowerCase();
+	if (res.ok && ct.includes('text/html')) {
+		throw Object.assign(
+			new Error('Account service is unavailable right now.'),
+			{
+				status: 502,
+				data: {},
+			},
+		);
+	}
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		const msg =
+			data?.message ||
+			data?.error?.message ||
+			(typeof data?.error === 'string' ? data.error : '') ||
+			`Request failed (${res.status})`;
+		throw Object.assign(new Error(msg), { status: res.status, data });
+	}
+	return data;
+}
+
+const NO_ACCT_OPTIONS = {
+	social: [],
+	lastfm: false,
+	terbium: false,
+	passkeys: false,
+	mail: false,
+	redirectOk: false,
+	hub: null,
+	authHost: null,
+};
+
+function loadAccountOptions() {
+	if (VAULT_UI.acctOptions) return Promise.resolve(VAULT_UI.acctOptions);
+	if (!VAULT_UI.acctOptionsPromise) {
+		VAULT_UI.acctOptionsPromise = acctFetch('/api/me/options')
+			.then((raw) => {
+				const opts = {
+					...NO_ACCT_OPTIONS,
+					...(raw && typeof raw === 'object' ? raw : {}),
+					social: Array.isArray(raw?.social) ? raw.social : [],
+				};
+				VAULT_UI.acctOptions = opts;
+				return opts;
+			})
+			.catch(() => {
+				VAULT_UI.acctOptionsPromise = null;
+				return NO_ACCT_OPTIONS;
+			});
+	}
+	return VAULT_UI.acctOptionsPromise;
+}
+
+function acctBase64url(bytes) {
+	let bin = '';
+	for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+	return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function acctPkcePair() {
+	const verifier = acctBase64url(crypto.getRandomValues(new Uint8Array(32)));
+	const digest = await crypto.subtle.digest(
+		'SHA-256',
+		new TextEncoder().encode(verifier),
+	);
+	return { verifier, challenge: acctBase64url(new Uint8Array(digest)) };
+}
+
+function acctHubFrame() {
+	if (VAULT_UI.hubFramePromise) return VAULT_UI.hubFramePromise;
+	VAULT_UI.hubFramePromise = (async () => {
+		const opts = await loadAccountOptions();
+		const origin = opts?.hub;
+		if (!origin) return null;
+		return new Promise((resolve) => {
+			const iframe = document.createElement('iframe');
+			iframe.src = `${origin}/api/me/hub/frame`;
+			iframe.setAttribute('aria-hidden', 'true');
+			iframe.tabIndex = -1;
+			iframe.style.cssText =
+				'position:fixed;width:0;height:0;border:0;opacity:0;pointer-events:none';
+			const done = (val) => {
+				window.removeEventListener('message', onReady);
+				clearTimeout(timer);
+				if (!val) iframe.remove();
+				resolve(val);
+			};
+			const onReady = (e) => {
+				if (
+					e.origin === origin &&
+					e.source === iframe.contentWindow &&
+					e.data?.type === 'fr:hub' &&
+					e.data.ready &&
+					iframe.contentWindow
+				) {
+					done({ origin, win: iframe.contentWindow });
+				}
+			};
+			const timer = setTimeout(() => done(null), 8000);
+			window.addEventListener('message', onReady);
+			document.documentElement.appendChild(iframe);
+		});
+	})();
+	return VAULT_UI.hubFramePromise;
+}
+
+async function acctHubAsk(op, data = {}) {
+	const frame = await acctHubFrame();
+	if (!frame) return null;
+	const id = ++VAULT_UI.hubNextId;
+	return new Promise((resolve) => {
+		const done = (val) => {
+			window.removeEventListener('message', onReply);
+			clearTimeout(timer);
+			resolve(val);
+		};
+		const onReply = (e) => {
+			if (
+				e.origin === frame.origin &&
+				e.source === frame.win &&
+				e.data?.type === 'fr:hub' &&
+				e.data.id === id
+			) {
+				done(e.data.result ?? null);
+			}
+		};
+		const timer = setTimeout(() => done(null), 8000);
+		window.addEventListener('message', onReply);
+		frame.win.postMessage({ type: 'fr:hub', op, id, ...data }, frame.origin);
+	});
+}
+
+async function acctLinkCrossSite(reason) {
+	const opts = await loadAccountOptions();
+	if (!opts?.hub) return false;
+	const { verifier, challenge } = await acctPkcePair();
+	const issued = await acctFetch('/api/auth/handoff/code', {
+		method: 'POST',
+		body: JSON.stringify({ returnTo: opts.hub, challenge }),
+	}).catch(() => null);
+	if (!issued?.code) return false;
+	const res = await acctHubAsk('link', {
+		code: issued.code,
+		verifier,
+		reason,
+	});
+	return Boolean(res?.linked);
+}
+
+async function acctTryCrossSiteSignIn() {
+	if (VAULT_UI.crossSiteTried) return false;
+	VAULT_UI.crossSiteTried = true;
+	const opts = await loadAccountOptions();
+	if (!opts?.hub) return false;
+	const { verifier, challenge } = await acctPkcePair();
+	const res = await acctHubAsk('bridge', { challenge });
+	if (!res?.code) return false;
+	const redeemed = await acctFetch('/api/auth/handoff/redeem', {
+		method: 'POST',
+		body: JSON.stringify({ code: res.code, verifier }),
+	}).catch(() => null);
+	return Boolean(redeemed?.ok);
+}
+
+async function loadAccountMe(force = false) {
+	if (!force && VAULT_UI.acctMePromise) return VAULT_UI.acctMePromise;
+	VAULT_UI.acctMePromise = acctFetch('/api/me')
+		.then(async (data) => {
+			if (data && data.user) {
+				VAULT_UI.acctMe = data;
+				VAULT_UI.acctLoaded = true;
+				syncVaultMenuBadges();
+				return data;
+			}
+			// Signed out on this origin: attempt silent cross-site sign-in once
+			if (!VAULT_UI.crossSiteTried) {
+				const bridged = await acctTryCrossSiteSignIn().catch(() => false);
+				if (bridged) {
+					const again = await acctFetch('/api/me').catch(() => null);
+					if (again && again.user) {
+						VAULT_UI.acctMe = again;
+						VAULT_UI.acctLoaded = true;
+						syncVaultMenuBadges();
+						return again;
+					}
+				}
+			}
+			VAULT_UI.acctMe = null;
+			VAULT_UI.acctLoaded = true;
+			syncVaultMenuBadges();
+			return null;
+		})
+		.catch(() => {
+			VAULT_UI.acctMe = null;
+			VAULT_UI.acctLoaded = true;
+			VAULT_UI.acctMePromise = null;
+			syncVaultMenuBadges();
+			return null;
+		});
+	return VAULT_UI.acctMePromise;
+}
+
+async function acctSignInEmail(email, password) {
+	await acctFetch('/api/auth/sign-in/email', {
+		method: 'POST',
+		body: JSON.stringify({ email, password, rememberMe: true }),
+	});
+	const me = await loadAccountMe(true);
+	if (me) void acctLinkCrossSite('signin').catch(() => {});
+	return me;
+}
+
+async function acctSignUpEmail(name, email, password) {
+	await acctFetch('/api/auth/sign-up/email', {
+		method: 'POST',
+		body: JSON.stringify({ name, email, password }),
+	});
+	const me = await loadAccountMe(true);
+	if (me) void acctLinkCrossSite('signin').catch(() => {});
+	return me;
+}
+
+async function acctSignOut() {
+	await acctHubAsk('unlink', { off: false }).catch(() => {});
+	await acctFetch('/api/auth/sign-out', {
+		method: 'POST',
+		body: JSON.stringify({}),
+	}).catch(() => {});
+	VAULT_UI.acctMe = null;
+	VAULT_UI.acctMePromise = null;
+	VAULT_UI.acctStep = 'choose';
+	VAULT_UI.acctDraft = { name: '', email: '', password: '' };
+	syncVaultMenuBadges();
+}
+
+async function acctRequestPasswordReset(email) {
+	await acctFetch('/api/auth/request-password-reset', {
+		method: 'POST',
+		body: JSON.stringify({ email, redirectTo: '/?account=reset' }),
+	});
+}
+
+async function acctSendVerificationEmail(email) {
+	await acctFetch('/api/auth/send-verification-email', {
+		method: 'POST',
+		body: JSON.stringify({ email, callbackURL: '/?account=verified' }),
+	});
+}
+
+async function acctTerbiumSignIn(email, password) {
+	await acctFetch('/api/auth/terbium/sign-in', {
+		method: 'POST',
+		body: JSON.stringify({ email, password, mode: 'signin' }),
+	});
+	const me = await loadAccountMe(true);
+	if (me) void acctLinkCrossSite('signin').catch(() => {});
+	return me;
+}
+
+function acctOpenPopup(url = 'about:blank') {
+	const popup = window.open(url, 'acct-auth', 'popup,width=520,height=720');
+	if (!popup) throw new Error('Allow pop-ups to continue.');
+	return popup;
+}
+
+function acctWaitForPopup(popup, type) {
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const cleanup = () => {
+			window.removeEventListener('message', onMessage);
+			clearInterval(closedPoll);
+		};
+		const onMessage = (e) => {
+			if (e.origin !== window.location.origin || e.data?.type !== type) return;
+			settled = true;
+			cleanup();
+			if (e.data.status === 'ok') resolve();
+			else reject(new Error(e.data.message || "Sign-in didn't finish."));
+		};
+		const closedPoll = setInterval(() => {
+			if (!popup.closed || settled) return;
+			settled = true;
+			setTimeout(() => {
+				cleanup();
+				reject(new Error('Sign-in was cancelled.'));
+			}, 600);
+		}, 500);
+		window.addEventListener('message', onMessage);
+	});
+}
+
+async function acctConnectLastfm() {
+	const popup = acctOpenPopup(
+		`${acctBaseUrl()}/api/auth/lastfm/start?mode=signin`,
+	);
+	await acctWaitForPopup(popup, 'fracital:lastfm');
+	const me = await loadAccountMe(true);
+	if (me) void acctLinkCrossSite('signin').catch(() => {});
+	return me;
+}
+
+async function acctConnectSocial(provider) {
+	const popup = acctOpenPopup();
+	const opts = await loadAccountOptions();
+	if (opts?.authHost) {
+		try {
+			const { verifier, challenge } = await acctPkcePair();
+			const params = new URLSearchParams({
+				method: provider,
+				mode: 'signin',
+				return: location.origin,
+				challenge,
+			});
+			popup.location.href = `${opts.authHost}/api/me/hub/signin?${params}`;
+			const result = await new Promise((resolve, reject) => {
+				const channel = new BroadcastChannel('frh');
+				let settled = false;
+				const stop = () => {
+					clearInterval(closedPoll);
+					clearTimeout(timeout);
+				};
+				channel.onmessage = (e) => {
+					if (e.data?.s !== challenge) return;
+					channel.close();
+					stop();
+					if (!settled) {
+						settled = true;
+						resolve(e.data);
+					}
+				};
+				const closedPoll = setInterval(() => {
+					if (popup.closed && document.hasFocus() && !settled) {
+						settled = true;
+						channel.close();
+						stop();
+						reject(new Error('Sign-in was cancelled.'));
+					}
+				}, 1000);
+				const timeout = setTimeout(() => {
+					channel.close();
+					stop();
+					if (!settled) {
+						settled = true;
+						reject(new Error('Sign-in timed out. Try again.'));
+					}
+				}, 10 * 60_000);
+			});
+			if (result.e) throw new Error(result.e);
+			await acctFetch('/api/auth/handoff/redeem', {
+				method: 'POST',
+				body: JSON.stringify({ code: result.c, verifier }),
+			});
+		} finally {
+			if (!popup.closed) popup.close();
+		}
+		const me = await loadAccountMe(true);
+		if (me) void acctLinkCrossSite('signin').catch(() => {});
+		return me;
+	}
+	try {
+		const cb = `${acctBaseUrl()}/api/me/oauth/done?status=ok`;
+		const errCb = `${acctBaseUrl()}/api/me/oauth/done?status=error`;
+		const data = await acctFetch('/api/auth/sign-in/social', {
+			method: 'POST',
+			body: JSON.stringify({
+				provider,
+				callbackURL: cb,
+				errorCallbackURL: errCb,
+				newUserCallbackURL: cb,
+				disableRedirect: true,
+			}),
+		});
+		if (!data?.url) throw new Error("Couldn't start sign-in.");
+		popup.location.href = data.url;
+	} catch (err) {
+		popup.close();
+		throw err;
+	}
+	await acctWaitForPopup(popup, 'fracital:oauth');
+	const me = await loadAccountMe(true);
+	if (me) void acctLinkCrossSite('signin').catch(() => {});
+	return me;
+}
+
 function vaultProfileName() {
 	try {
 		return globalThis.PMProfile?.name || 'default';
 	} catch {
 		return 'default';
 	}
-}
-
-function isDesktopApp() {
-	return Boolean(window.__stompNative);
 }
 
 function vaultToast(message) {
@@ -119,19 +540,6 @@ async function copySecret(text, label = 'Copied') {
 	} catch {
 		vaultToast('Copy failed');
 	}
-}
-
-function formatSyncTime(ts) {
-	if (!ts) return 'Not synced yet';
-	const ms = typeof ts === 'string' ? Date.parse(ts) : Number(ts);
-	if (!Number.isFinite(ms)) return 'Synced';
-	const diff = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-	if (diff < 15) return 'Synced just now';
-	if (diff < 60) return `Synced ${diff}s ago`;
-	const mins = Math.floor(diff / 60);
-	if (mins < 60) return `Synced ${mins}m ago`;
-	const hrs = Math.floor(mins / 60);
-	return `Synced ${hrs}h ago`;
 }
 
 function hostFromUrl(url) {
@@ -209,44 +617,25 @@ function isVaultPageOpen() {
 	);
 }
 
-/** Update toolbar account pill and menu item labels/badges */
+/** Update menu item labels and badges (Account + Password Manager) */
 function syncVaultMenuBadges() {
-	const status = getVaultStatus();
-	const pill = document.getElementById('toolAccount');
-	const avatar = document.getElementById('toolAccountAvatar');
-	if (pill && avatar) {
-		pill.dataset.state = status.state;
-		if (status.state === 'signed_out') {
-			avatar.innerHTML = vaultSvg('account', 15);
-			pill.title = 'STomp Account - Sign In';
-		} else {
-			avatar.textContent = initialsOf(status.email || status.name, 'V');
-			pill.title =
-				status.state === 'unlocked'
-					? `STomp Account (${status.email || 'Local Vault'}, Unlocked)`
-					: `STomp Account (${status.email || 'Local Vault'}, Locked)`;
-		}
-	}
-
+	const me = VAULT_UI.acctMe;
 	const menuAccount = document.getElementById('menuAccount');
 	if (menuAccount) {
-		const badge =
-			status.state === 'unlocked'
-				? `<span class="vaultMenuBadge" data-tone="good">${status.mode === 'local' ? 'Local' : 'Synced'}</span>`
-				: status.state === 'locked'
-					? '<span class="vaultMenuBadge" data-tone="warn">Locked</span>'
-					: '<span class="vaultMenuBadge">Sign in</span>';
-		const label =
-			status.state === 'signed_out'
-				? 'Account'
-				: status.email
-					? status.email.split('@')[0]
-					: 'Account';
+		const badge = me?.user
+			? `<span class="vaultMenuBadge" data-tone="good">${me.premium ? 'Premium' : 'Signed in'}</span>`
+			: '<span class="vaultMenuBadge">Log in</span>';
+		const label = me?.user
+			? me.user.name ||
+				(me.username ? `@${me.username}` : '') ||
+				(me.user.email ? me.user.email.split('@')[0] : 'Account')
+			: 'Account';
 		const arrow = menuAccount.querySelector('.pmSubmenuArrow');
 		menuAccount.innerHTML = `${VAULT_UI.hooks?.shieldIcon ? VAULT_UI.hooks.shieldIcon('account') : vaultSvg('account', 20)}<span>${vaultEscapeHtml(label)}</span>${badge}`;
 		if (arrow) menuAccount.append(arrow);
 	}
 
+	const status = getVaultStatus();
 	const menuPasswords = document.getElementById('menuPasswords');
 	if (menuPasswords) {
 		const badge =
@@ -362,8 +751,19 @@ function createTotpPill(secret) {
 }
 
 // ============================================================================
-// 1. Account / Sign-In Submenu (Hover-expanding in #pmMenu)
+// 1. Unified Fracital Account Submenu (Stepped Log in / Register in #pmMenu)
 // ============================================================================
+
+function openAccountFlow(mode = 'login', step = 'email') {
+	VAULT_UI.acctMode = mode;
+	VAULT_UI.acctStep = step;
+	VAULT_UI.accountMsg = null;
+	const acct = document.getElementById('menuAccount');
+	if (acct) {
+		VAULT_UI.hooks?.openSubmenu?.(acct);
+		VAULT_UI.hooks?.refreshSubmenu?.();
+	}
+}
 
 function buildAccountSubmenu() {
 	const wrap = vaultEl('div', 'vaultSubPanel');
@@ -372,380 +772,628 @@ function buildAccountSubmenu() {
 	// Prevent clicks inside form inputs from propagating and closing popovers
 	wrap.addEventListener('click', (e) => e.stopPropagation());
 
-	const header = vaultEl('div', 'vaultSubHeader');
-	const title = vaultEl('div', 'vaultSubTitle');
-	title.textContent = 'STomp Account';
-	const iso = vaultEl('span', 'vaultIsoPill', 'stomp');
-	iso.title = 'Strict namespace isolation, separate from SystemYA accounts';
-	title.append(iso);
-	header.append(title);
-	wrap.append(header);
-
-	if (!VAULT_UI.mod) {
-		wrap.append(
-			vaultEl('p', 'vaultSubCaption', 'Loading encrypted vault engine…'),
-		);
-		ensureVaultModule().then(() => {
+	if (!VAULT_UI.acctLoaded) {
+		const header = vaultEl('div', 'vaultSubHeader');
+		header.append(vaultEl('div', 'vaultSubTitle', 'Account'));
+		wrap.append(header, vaultEl('p', 'vaultSubCaption', 'Checking session…'));
+		Promise.all([loadAccountMe(), loadAccountOptions()]).then(() => {
 			if (wrap.isConnected) VAULT_UI.hooks?.refreshSubmenu?.();
 		});
 		return [wrap];
 	}
 
-	const client = VAULT_UI.client;
-	const status = client.getStatus();
-	const settings = client.getSettings();
+	const me = VAULT_UI.acctMe;
+	const opts = VAULT_UI.acctOptions;
+	if (!opts) {
+		loadAccountOptions().then(() => {
+			if (wrap.isConnected) VAULT_UI.hooks?.refreshSubmenu?.();
+		});
+	}
 
-	const banner = makeMessageBanner(VAULT_UI.accountMsg);
-	if (banner) wrap.append(banner);
+	const runAcctAction = async (key, fn) => {
+		VAULT_UI.accountMsg = null;
+		VAULT_UI.acctBusy = key;
+		VAULT_UI.hooks?.refreshSubmenu?.();
+		try {
+			await fn();
+		} catch (err) {
+			VAULT_UI.accountMsg = {
+				tone: 'error',
+				text: err?.message || 'Something went wrong.',
+			};
+		} finally {
+			VAULT_UI.acctBusy = null;
+			syncVaultMenuBadges();
+			VAULT_UI.hooks?.refreshSubmenu?.();
+		}
+	};
 
-	if (status.state === 'signed_out') {
+	// ---- Signed-out: Clean stepped Log in / Register flow ----
+	if (!me?.user) {
+		const step = VAULT_UI.acctStep || 'choose';
+		const mode = VAULT_UI.acctMode || 'login';
+		const oauthOk = Boolean(opts && (opts.redirectOk || opts.authHost));
+		const banner = makeMessageBanner(VAULT_UI.accountMsg);
+
+		if (step === 'choose') {
+			const header = vaultEl('div', 'vaultSubHeader');
+			header.append(vaultEl('div', 'vaultSubTitle', 'Account'));
+			wrap.append(header);
+			if (banner) wrap.append(banner);
+
+			wrap.append(
+				vaultEl(
+					'p',
+					'vaultSubCaption',
+					'Log in or create an account to sync across web and desktop.',
+				),
+			);
+
+			const primaryRow = vaultEl('div', 'vaultBtnRow');
+			const loginBtn = vaultEl('button', 'vaultBtn vaultBtnPrimary', 'Log in');
+			loginBtn.type = 'button';
+			loginBtn.addEventListener('click', () => {
+				VAULT_UI.acctMode = 'login';
+				VAULT_UI.acctStep = 'email';
+				VAULT_UI.accountMsg = null;
+				VAULT_UI.hooks?.refreshSubmenu?.();
+			});
+			const regBtn = vaultEl('button', 'vaultBtn', 'Register');
+			regBtn.type = 'button';
+			regBtn.addEventListener('click', () => {
+				VAULT_UI.acctMode = 'register';
+				VAULT_UI.acctStep = 'email';
+				VAULT_UI.accountMsg = null;
+				VAULT_UI.hooks?.refreshSubmenu?.();
+			});
+			primaryRow.append(loginBtn, regBtn);
+			wrap.append(primaryRow);
+
+			const hasProviders = Boolean(
+				opts?.lastfm || (opts?.social?.length && oauthOk) || opts?.terbium,
+			);
+			if (hasProviders) {
+				wrap.append(vaultEl('div', 'vaultDivider', 'or continue with'));
+				if (opts.lastfm) {
+					const lfmBtn = vaultEl(
+						'button',
+						'vaultProviderBtn',
+						VAULT_UI.acctBusy === 'lastfm'
+							? 'Waiting for Last.fm…'
+							: 'Continue with Last.fm',
+					);
+					lfmBtn.type = 'button';
+					lfmBtn.style.background = '#d51007';
+					lfmBtn.style.color = '#ffffff';
+					lfmBtn.style.borderColor = 'transparent';
+					lfmBtn.style.marginBottom = '6px';
+					lfmBtn.disabled = Boolean(VAULT_UI.acctBusy);
+					lfmBtn.addEventListener('click', () =>
+						runAcctAction('lastfm', async () => {
+							await acctConnectLastfm();
+							VAULT_UI.accountMsg = { tone: 'ok', text: 'Signed in.' };
+						}),
+					);
+					wrap.append(lfmBtn);
+				}
+				if (opts.social?.length && oauthOk) {
+					const grid = vaultEl('div', 'vaultProviderGrid');
+					grid.style.gridTemplateColumns = `repeat(${Math.min(opts.social.length, 2)}, minmax(0, 1fr))`;
+					for (const p of opts.social) {
+						const info = ACCT_PROVIDERS[p];
+						if (!info) continue;
+						const pb = vaultEl(
+							'button',
+							'vaultProviderBtn',
+							VAULT_UI.acctBusy === p ? 'Waiting…' : info.label,
+						);
+						pb.type = 'button';
+						pb.style.background = info.bg;
+						pb.style.color = info.fg;
+						pb.style.borderColor = 'transparent';
+						pb.disabled = Boolean(VAULT_UI.acctBusy);
+						pb.addEventListener('click', () =>
+							runAcctAction(p, async () => {
+								await acctConnectSocial(p);
+								VAULT_UI.accountMsg = { tone: 'ok', text: 'Signed in.' };
+							}),
+						);
+						grid.append(pb);
+					}
+					wrap.append(grid);
+				}
+				if (opts.terbium) {
+					const tbBtn = vaultEl('button', 'vaultProviderBtn', 'Terbium');
+					tbBtn.type = 'button';
+					tbBtn.style.background = 'var(--pm-panel-raised)';
+					tbBtn.style.color = 'var(--pm-panel-text)';
+					tbBtn.disabled = Boolean(VAULT_UI.acctBusy);
+					tbBtn.addEventListener('click', () => {
+						VAULT_UI.acctStep = 'terbium';
+						VAULT_UI.accountMsg = null;
+						VAULT_UI.hooks?.refreshSubmenu?.();
+					});
+					wrap.append(tbBtn);
+				}
+			}
+
+			return [wrap];
+		}
+
+		// Stepped top bar with Back button
+		const stepBar = vaultEl('div', 'vaultStepBar');
+		const backBtn = vaultEl('button', 'vaultBackBtn', '← Back');
+		backBtn.type = 'button';
+		backBtn.addEventListener('click', () => {
+			VAULT_UI.accountMsg = null;
+			if (step === 'password') {
+				VAULT_UI.acctStep = 'email';
+			} else if (step === '2fa') {
+				VAULT_UI.acctStep = 'password';
+			} else if (step === 'forgot') {
+				VAULT_UI.acctStep = 'password';
+			} else {
+				VAULT_UI.acctStep = 'choose';
+			}
+			VAULT_UI.hooks?.refreshSubmenu?.();
+		});
+		stepBar.append(backBtn);
+		if (step === 'email' || step === 'password' || step === '2fa') {
+			const stepText =
+				step === 'email'
+					? 'Step 1 of 2'
+					: step === 'password'
+						? 'Step 2 of 2'
+						: 'Step 3 of 3';
+			stepBar.append(vaultEl('span', 'vaultStepBadge', stepText));
+		}
+		wrap.append(stepBar);
+
+		const titleText =
+			step === 'forgot'
+				? 'Reset your password'
+				: step === 'terbium'
+					? 'Sign in with Terbium'
+					: step === '2fa'
+						? 'Two-factor code'
+						: step === 'password'
+							? mode === 'register'
+								? 'Create a password'
+								: 'Enter your password'
+							: mode === 'register'
+								? 'Create account'
+								: 'Log in';
+
+		const header = vaultEl('div', 'vaultSubHeader');
+		header.append(vaultEl('div', 'vaultSubTitle', titleText));
+		wrap.append(header);
+		if (banner) wrap.append(banner);
+
+		const form = document.createElement('form');
+		form.autocomplete = 'on';
+
+		// Step 1: Email (and Name when registering)
+		if (step === 'email') {
+			let nameInput = null;
+			if (mode === 'register') {
+				const nameField = vaultEl('div', 'vaultField');
+				nameField.append(vaultEl('label', 'vaultFieldLabel', 'Name'));
+				nameInput = vaultEl('input', 'vaultInput');
+				nameInput.type = 'text';
+				nameInput.required = true;
+				nameInput.autocomplete = 'name';
+				nameInput.placeholder = 'Your name';
+				nameInput.value = VAULT_UI.acctDraft.name || '';
+				nameField.append(nameInput);
+				form.append(nameField);
+			}
+
+			const emailField = vaultEl('div', 'vaultField');
+			emailField.append(vaultEl('label', 'vaultFieldLabel', 'Email'));
+			const emailInput = vaultEl('input', 'vaultInput');
+			emailInput.type = 'email';
+			emailInput.required = true;
+			emailInput.autocomplete = 'email';
+			emailInput.placeholder = 'you@example.com';
+			emailInput.value = VAULT_UI.acctDraft.email || '';
+			emailField.append(emailInput);
+			form.append(emailField);
+
+			const nextBtn = vaultEl('button', 'vaultBtn vaultBtnPrimary', 'Continue');
+			nextBtn.type = 'submit';
+			nextBtn.style.width = '100%';
+			form.append(nextBtn);
+
+			form.addEventListener('submit', (e) => {
+				e.preventDefault();
+				const email = emailInput.value.trim();
+				const name = nameInput ? nameInput.value.trim() : '';
+				if (!email) {
+					VAULT_UI.accountMsg = { tone: 'error', text: 'Enter your email.' };
+					VAULT_UI.hooks?.refreshSubmenu?.();
+					return;
+				}
+				if (mode === 'register' && !name) {
+					VAULT_UI.accountMsg = { tone: 'error', text: 'Enter your name.' };
+					VAULT_UI.hooks?.refreshSubmenu?.();
+					return;
+				}
+				VAULT_UI.acctDraft.email = email;
+				if (nameInput) VAULT_UI.acctDraft.name = name;
+				VAULT_UI.acctStep = 'password';
+				VAULT_UI.accountMsg = null;
+				VAULT_UI.hooks?.refreshSubmenu?.();
+			});
+
+			wrap.append(form);
+
+			const switchRow = vaultEl('div', 'vaultLinkRow');
+			switchRow.append(
+				document.createTextNode(
+					mode === 'register' ? 'Have an account?' : "Don't have an account?",
+				),
+			);
+			const switchBtn = vaultEl(
+				'button',
+				'vaultLinkBtn',
+				mode === 'register' ? 'Log in' : 'Register',
+			);
+			switchBtn.type = 'button';
+			switchBtn.addEventListener('click', () => {
+				VAULT_UI.acctMode = mode === 'register' ? 'login' : 'register';
+				VAULT_UI.accountMsg = null;
+				VAULT_UI.hooks?.refreshSubmenu?.();
+			});
+			switchRow.append(switchBtn);
+			wrap.append(switchRow);
+
+			setTimeout(() => (nameInput || emailInput).focus(), 0);
+			return [wrap];
+		}
+
+		// Step 2: Password / Create Password
+		if (step === 'password') {
+			const chip = vaultEl('div', 'vaultEmailChip');
+			chip.append(vaultEl('span', '', VAULT_UI.acctDraft.email));
+			wrap.append(chip);
+
+			const pwField = vaultEl('div', 'vaultField');
+			pwField.append(vaultEl('label', 'vaultFieldLabel', 'Password'));
+			const pwRow = vaultEl('div', 'vaultInputRow');
+			const pwInput = vaultEl('input', 'vaultInput');
+			pwInput.type = 'password';
+			pwInput.required = true;
+			pwInput.minLength = mode === 'register' ? 8 : 1;
+			pwInput.autocomplete =
+				mode === 'register' ? 'new-password' : 'current-password';
+			pwInput.placeholder =
+				mode === 'register' ? 'At least 8 characters' : 'Enter password';
+			const eyeBtn = vaultEl('button', 'vaultIconBtn');
+			eyeBtn.type = 'button';
+			eyeBtn.title = 'Show / hide password';
+			eyeBtn.innerHTML = vaultSvg('eye', 15);
+			eyeBtn.addEventListener('click', () => {
+				pwInput.type = pwInput.type === 'password' ? 'text' : 'password';
+			});
+			pwRow.append(pwInput, eyeBtn);
+			pwField.append(pwRow);
+			form.append(pwField);
+
+			if (mode === 'login' && opts?.mail) {
+				const forgotBtn = vaultEl(
+					'button',
+					'vaultForgotBtn',
+					'Forgot password?',
+				);
+				forgotBtn.type = 'button';
+				forgotBtn.addEventListener('click', () => {
+					VAULT_UI.acctStep = 'forgot';
+					VAULT_UI.accountMsg = null;
+					VAULT_UI.hooks?.refreshSubmenu?.();
+				});
+				const forgotWrap = vaultEl('div');
+				forgotWrap.style.display = 'flex';
+				forgotWrap.style.justifyContent = 'flex-end';
+				forgotWrap.append(forgotBtn);
+				form.append(forgotWrap);
+			}
+
+			const submitBtn = vaultEl(
+				'button',
+				'vaultBtn vaultBtnPrimary',
+				VAULT_UI.acctBusy === 'email'
+					? 'Loading…'
+					: mode === 'register'
+						? 'Create account'
+						: 'Log in',
+			);
+			submitBtn.type = 'submit';
+			submitBtn.disabled = Boolean(VAULT_UI.acctBusy);
+			submitBtn.style.width = '100%';
+			form.append(submitBtn);
+
+			form.addEventListener('submit', (e) => {
+				e.preventDefault();
+				const password = pwInput.value;
+				if (mode === 'register' && password.length < 8) {
+					VAULT_UI.accountMsg = {
+						tone: 'error',
+						text: 'Use at least 8 characters.',
+					};
+					VAULT_UI.hooks?.refreshSubmenu?.();
+					return;
+				}
+				VAULT_UI.acctDraft.password = password;
+				runAcctAction('email', async () => {
+					if (mode === 'register') {
+						await acctSignUpEmail(
+							VAULT_UI.acctDraft.name,
+							VAULT_UI.acctDraft.email,
+							password,
+						);
+						VAULT_UI.acctDraft.password = '';
+						VAULT_UI.acctStep = 'choose';
+						VAULT_UI.accountMsg = { tone: 'ok', text: 'Account created.' };
+					} else {
+						await acctSignInEmail(VAULT_UI.acctDraft.email, password);
+						VAULT_UI.acctDraft.password = '';
+						VAULT_UI.acctStep = 'choose';
+						VAULT_UI.accountMsg = { tone: 'ok', text: 'Signed in.' };
+					}
+				});
+			});
+
+			wrap.append(form);
+			setTimeout(() => pwInput.focus(), 0);
+			return [wrap];
+		}
+
+		// Optional Step 3: 2FA Verification (when server requires TOTP)
+		if (step === '2fa') {
+			const codeField = vaultEl('div', 'vaultField');
+			codeField.append(
+				vaultEl('label', 'vaultFieldLabel', 'Authenticator Code'),
+			);
+			const codeInput = vaultEl('input', 'vaultInput');
+			codeInput.type = 'text';
+			codeInput.inputMode = 'numeric';
+			codeInput.required = true;
+			codeInput.placeholder = '6-digit code';
+			codeField.append(codeInput);
+			form.append(codeField);
+
+			const verifyBtn = vaultEl(
+				'button',
+				'vaultBtn vaultBtnPrimary',
+				VAULT_UI.acctBusy === '2fa' ? 'Verifying…' : 'Verify & Log in',
+			);
+			verifyBtn.type = 'submit';
+			verifyBtn.disabled = Boolean(VAULT_UI.acctBusy);
+			verifyBtn.style.width = '100%';
+			form.append(verifyBtn);
+
+			form.addEventListener('submit', (e) => {
+				e.preventDefault();
+				runAcctAction('2fa', async () => {
+					await acctFetch('/api/auth/two-factor/verify-totp', {
+						method: 'POST',
+						body: JSON.stringify({ code: codeInput.value.trim() }),
+					});
+					const refreshed = await loadAccountMe(true);
+					if (refreshed) void acctLinkCrossSite('signin').catch(() => {});
+					VAULT_UI.acctStep = 'choose';
+					VAULT_UI.accountMsg = { tone: 'ok', text: 'Signed in.' };
+				});
+			});
+
+			wrap.append(form);
+			setTimeout(() => codeInput.focus(), 0);
+			return [wrap];
+		}
+
+		// Forgot Password step
+		if (step === 'forgot') {
+			wrap.append(
+				vaultEl(
+					'p',
+					'vaultSubCaption',
+					"We'll email you a link to choose a new password.",
+				),
+			);
+			const emailField = vaultEl('div', 'vaultField');
+			emailField.append(vaultEl('label', 'vaultFieldLabel', 'Email'));
+			const emailInput = vaultEl('input', 'vaultInput');
+			emailInput.type = 'email';
+			emailInput.required = true;
+			emailInput.placeholder = 'you@example.com';
+			emailInput.value = VAULT_UI.acctDraft.email || '';
+			emailField.append(emailInput);
+			form.append(emailField);
+
+			const sendBtn = vaultEl(
+				'button',
+				'vaultBtn vaultBtnPrimary',
+				VAULT_UI.acctBusy === 'forgot' ? 'Sending…' : 'Send reset link',
+			);
+			sendBtn.type = 'submit';
+			sendBtn.disabled = Boolean(VAULT_UI.acctBusy);
+			sendBtn.style.width = '100%';
+			form.append(sendBtn);
+
+			form.addEventListener('submit', (e) => {
+				e.preventDefault();
+				const email = emailInput.value.trim();
+				if (!email) return;
+				VAULT_UI.acctDraft.email = email;
+				runAcctAction('forgot', async () => {
+					await acctRequestPasswordReset(email);
+					VAULT_UI.accountMsg = {
+						tone: 'ok',
+						text: 'If an account uses that email, a reset link is on its way.',
+					};
+				});
+			});
+
+			wrap.append(form);
+			setTimeout(() => emailInput.focus(), 0);
+			return [wrap];
+		}
+
+		// Terbium sign-in step
 		wrap.append(
 			vaultEl(
 				'p',
 				'vaultSubCaption',
-				'Zero-knowledge encrypted sync isolated to STomp (separate from SystemYA).',
+				'Use your Terbium Account email and password.',
 			),
 		);
+		const tbEmailField = vaultEl('div', 'vaultField');
+		tbEmailField.append(vaultEl('label', 'vaultFieldLabel', 'Email'));
+		const tbEmail = vaultEl('input', 'vaultInput');
+		tbEmail.type = 'email';
+		tbEmail.required = true;
+		tbEmail.placeholder = 'you@example.com';
+		tbEmailField.append(tbEmail);
+		form.append(tbEmailField);
 
-		const tabs = vaultEl('div', 'vaultTabs');
-		tabs.setAttribute('role', 'tablist');
-		for (const [id, label] of [
-			['signin', 'Sign In'],
-			['register', 'Create'],
-			['local', 'Local Only'],
-		]) {
-			const b = vaultEl('button', 'vaultTabBtn', label);
-			b.type = 'button';
-			b.setAttribute('role', 'tab');
-			b.setAttribute('aria-selected', String(VAULT_UI.accountMode === id));
-			b.addEventListener('click', () => {
-				VAULT_UI.accountMode = id;
-				VAULT_UI.accountMsg = null;
-				VAULT_UI.needs2fa = false;
-				VAULT_UI.hooks?.refreshSubmenu?.();
-			});
-			tabs.append(b);
-		}
-		wrap.append(tabs);
+		const tbPwField = vaultEl('div', 'vaultField');
+		tbPwField.append(vaultEl('label', 'vaultFieldLabel', 'Password'));
+		const tbPw = vaultEl('input', 'vaultInput');
+		tbPw.type = 'password';
+		tbPw.required = true;
+		tbPw.placeholder = 'Enter password';
+		tbPwField.append(tbPw);
+		form.append(tbPwField);
 
-		const form = document.createElement('form');
-		form.autocomplete = 'off';
-
-		let emailInput = null;
-		let nameInput = null;
-		let serverInput = null;
-		let totpInput = null;
-
-		if (VAULT_UI.accountMode !== 'local') {
-			const emailField = vaultEl('div', 'vaultField');
-			emailField.append(vaultEl('label', 'vaultFieldLabel', 'Email'));
-			emailInput = vaultEl('input', 'vaultInput');
-			emailInput.type = 'email';
-			emailInput.required = true;
-			emailInput.placeholder = 'you@example.com';
-			emailField.append(emailInput);
-			form.append(emailField);
-		}
-
-		if (VAULT_UI.accountMode === 'register') {
-			const nameField = vaultEl('div', 'vaultField');
-			nameField.append(
-				vaultEl('label', 'vaultFieldLabel', 'Display Name (optional)'),
-			);
-			nameInput = vaultEl('input', 'vaultInput');
-			nameInput.type = 'text';
-			nameInput.placeholder = 'Your name';
-			nameField.append(nameInput);
-			form.append(nameField);
-		}
-
-		const pwField = vaultEl('div', 'vaultField');
-		pwField.append(vaultEl('label', 'vaultFieldLabel', 'Master Password'));
-		const pwRow = vaultEl('div', 'vaultInputRow');
-		const pwInput = vaultEl('input', 'vaultInput');
-		pwInput.type = 'password';
-		pwInput.required = true;
-		pwInput.placeholder =
-			VAULT_UI.accountMode === 'signin'
-				? 'Enter master password'
-				: 'Choose a strong master password';
-		const eyeBtn = vaultEl('button', 'vaultIconBtn');
-		eyeBtn.type = 'button';
-		eyeBtn.title = 'Show / hide password';
-		eyeBtn.innerHTML = vaultSvg('eye', 15);
-		eyeBtn.addEventListener('click', () => {
-			pwInput.type = pwInput.type === 'password' ? 'text' : 'password';
-		});
-		pwRow.append(pwInput, eyeBtn);
-		pwField.append(pwRow);
-		form.append(pwField);
-
-		if (VAULT_UI.accountMode === 'signin') {
-			const totpField = vaultEl('div', 'vaultField');
-			totpField.append(
-				vaultEl(
-					'label',
-					'vaultFieldLabel',
-					VAULT_UI.needs2fa
-						? '2FA Authenticator Code (required)'
-						: '2FA Code (optional)',
-				),
-			);
-			totpInput = vaultEl('input', 'vaultInput');
-			totpInput.type = 'text';
-			totpInput.inputMode = 'numeric';
-			totpInput.placeholder = '6-digit TOTP code';
-			totpField.append(totpInput);
-			form.append(totpField);
-		}
-
-		if (VAULT_UI.accountMode !== 'local') {
-			const srvField = vaultEl('div', 'vaultField');
-			srvField.append(vaultEl('label', 'vaultFieldLabel', 'Vault Server URL'));
-			serverInput = vaultEl('input', 'vaultInput');
-			serverInput.type = 'text';
-			serverInput.value = settings.serverUrl || vaultDefaultServerUrl();
-			serverInput.placeholder = '/vault';
-			srvField.append(serverInput);
-			form.append(srvField);
-		}
-
-		const submitBtn = vaultEl(
+		const tbSubmit = vaultEl(
 			'button',
 			'vaultBtn vaultBtnPrimary',
-			VAULT_UI.accountMode === 'register'
-				? 'Create STomp Account'
-				: VAULT_UI.accountMode === 'local'
-					? 'Create Local Encrypted Vault'
-					: 'Sign In',
+			VAULT_UI.acctBusy === 'terbium' ? 'Loading…' : 'Log in',
 		);
-		submitBtn.type = 'submit';
-		submitBtn.style.width = '100%';
-		form.append(submitBtn);
+		tbSubmit.type = 'submit';
+		tbSubmit.disabled = Boolean(VAULT_UI.acctBusy);
+		tbSubmit.style.width = '100%';
+		form.append(tbSubmit);
 
-		form.addEventListener('submit', async (e) => {
+		form.addEventListener('submit', (e) => {
 			e.preventDefault();
-			submitBtn.disabled = true;
-			VAULT_UI.accountMsg = null;
-			try {
-				if (serverInput && serverInput.value.trim()) {
-					client.updateSettings({ serverUrl: serverInput.value.trim() });
-				}
-				if (VAULT_UI.accountMode === 'local') {
-					await client.setupLocalVault(pwInput.value, 'Local Vault');
-					VAULT_UI.accountMsg = {
-						tone: 'ok',
-						text: 'Local encrypted vault ready.',
-					};
-				} else if (VAULT_UI.accountMode === 'register') {
-					await client.register({
-						email: emailInput.value.trim(),
-						masterPassword: pwInput.value,
-						name: nameInput?.value.trim() || undefined,
-					});
-					VAULT_UI.accountMsg = {
-						tone: 'ok',
-						text: 'Account created and synced!',
-					};
-				} else {
-					await client.login({
-						email: emailInput.value.trim(),
-						masterPassword: pwInput.value,
-						twoFactorToken: totpInput?.value.trim() || undefined,
-					});
-					VAULT_UI.needs2fa = false;
-					VAULT_UI.accountMsg = {
-						tone: 'ok',
-						text: 'Signed in & vault unlocked.',
-					};
-				}
-				syncVaultMenuBadges();
-				VAULT_UI.hooks?.refreshSubmenu?.();
-			} catch (err) {
-				if (
-					VAULT_UI.mod?.VaultTwoFactorRequiredError &&
-					err instanceof VAULT_UI.mod.VaultTwoFactorRequiredError
-				) {
-					VAULT_UI.needs2fa = true;
-					VAULT_UI.accountMsg = {
-						tone: 'info',
-						text: 'Two-factor code required. Enter your 6-digit TOTP code.',
-					};
-				} else {
-					VAULT_UI.accountMsg = {
-						tone: 'error',
-						text: err?.message || 'Authentication failed.',
-					};
-				}
-				submitBtn.disabled = false;
-				VAULT_UI.hooks?.refreshSubmenu?.();
-			}
+			runAcctAction('terbium', async () => {
+				await acctTerbiumSignIn(tbEmail.value.trim(), tbPw.value);
+				VAULT_UI.acctStep = 'choose';
+				VAULT_UI.accountMsg = { tone: 'ok', text: 'Signed in.' };
+			});
 		});
-
 		wrap.append(form);
+		setTimeout(() => tbEmail.focus(), 0);
 		return [wrap];
 	}
 
-	// Signed-in or Local Vault Account Card
+	// ---- Signed-in Account Card ----
+	const header = vaultEl('div', 'vaultSubHeader');
+	const title = vaultEl('div', 'vaultSubTitle', 'Account');
+	if (me.premium) {
+		title.append(vaultEl('span', 'vaultIsoPill', 'Premium'));
+	}
+	header.append(title);
+	wrap.append(header);
+
+	const banner = makeMessageBanner(VAULT_UI.accountMsg);
+	if (banner) wrap.append(banner);
+
 	const card = vaultEl('div', 'vaultAccountCard');
-	card.append(
-		vaultEl(
-			'div',
-			'vaultAvatarLg',
-			initialsOf(status.email || status.name, 'V'),
-		),
-	);
+	const avatarWrap = vaultEl('div', 'vaultAvatarLg');
+	const avatarUrl = me.user.image || me.lastfm?.image;
+	if (avatarUrl) {
+		const img = document.createElement('img');
+		img.src = avatarUrl;
+		img.alt = '';
+		img.referrerPolicy = 'no-referrer';
+		avatarWrap.append(img);
+	} else {
+		avatarWrap.textContent = initialsOf(
+			me.user.name || me.username || me.user.email,
+			'A',
+		);
+	}
+	card.append(avatarWrap);
+
 	const meta = vaultEl('div', 'vaultAccountMeta');
 	meta.append(
 		vaultEl(
 			'div',
 			'vaultAccountEmail',
-			status.email ||
-				(status.mode === 'local' ? 'Local Encrypted Vault' : 'STomp Account'),
+			me.user.name || me.username || me.user.email || 'Account',
 		),
 	);
-	const statusLine = vaultEl('div', 'vaultAccountStatus');
-	const stateText =
-		status.state === 'unlocked'
-			? status.mode === 'local'
-				? 'Unlocked · Local'
-				: `Unlocked · ${formatSyncTime(status.lastSyncedAt)}`
-			: 'Vault Locked';
-	statusLine.textContent = stateText;
-	meta.append(statusLine);
+	if (me.username) {
+		meta.append(vaultEl('div', 'vaultAccountHandle', `@${me.username}`));
+	}
+	const subText =
+		me.user.email ||
+		(me.lastfm ? `Last.fm (@${me.lastfm.username})` : 'Signed in');
+	meta.append(vaultEl('div', 'vaultAccountStatus', subText));
 	card.append(meta);
 	wrap.append(card);
 
-	if (status.state === 'locked') {
-		const unlockForm = document.createElement('form');
-		unlockForm.autocomplete = 'off';
-		const pwField = vaultEl('div', 'vaultField');
-		pwField.append(vaultEl('label', 'vaultFieldLabel', 'Master Password'));
-		const pwInput = vaultEl('input', 'vaultInput');
-		pwInput.type = 'password';
-		pwInput.required = true;
-		pwInput.placeholder = 'Enter master password to unlock';
-		pwField.append(pwInput);
-		unlockForm.append(pwField);
-
-		const row = vaultEl('div', 'vaultBtnRow');
-		const unlockBtn = vaultEl(
+	if (me.user.email && !me.user.emailVerified && opts?.mail) {
+		const vCard = vaultEl('div', 'vaultVerifyCard');
+		vCard.append(vaultEl('span', '', 'Verify your email address'));
+		const resendBtn = vaultEl(
 			'button',
-			'vaultBtn vaultBtnPrimary',
-			'Unlock Vault',
+			'vaultBtn vaultBtnSmall',
+			VAULT_UI.acctBusy === 'verify' ? 'Sending…' : 'Resend',
 		);
-		unlockBtn.type = 'submit';
-		const signOutBtn = vaultEl('button', 'vaultBtn vaultBtnDanger', 'Sign Out');
-		signOutBtn.type = 'button';
-		signOutBtn.addEventListener('click', async () => {
-			await client.logout();
-			VAULT_UI.accountMsg = { tone: 'info', text: 'Signed out.' };
-			syncVaultMenuBadges();
-			VAULT_UI.hooks?.refreshSubmenu?.();
-		});
-		row.append(unlockBtn, signOutBtn);
-		unlockForm.append(row);
-
-		unlockForm.addEventListener('submit', async (e) => {
-			e.preventDefault();
-			unlockBtn.disabled = true;
-			VAULT_UI.accountMsg = null;
-			try {
-				await client.unlock(pwInput.value);
-				VAULT_UI.accountMsg = { tone: 'ok', text: 'Vault unlocked.' };
-				syncVaultMenuBadges();
-				VAULT_UI.hooks?.refreshSubmenu?.();
-			} catch (err) {
+		resendBtn.type = 'button';
+		resendBtn.disabled = Boolean(VAULT_UI.acctBusy);
+		resendBtn.addEventListener('click', () =>
+			runAcctAction('verify', async () => {
+				await acctSendVerificationEmail(me.user.email);
 				VAULT_UI.accountMsg = {
-					tone: 'error',
-					text: err?.message || 'Incorrect master password.',
+					tone: 'ok',
+					text: 'Verification email sent. Check your inbox.',
 				};
-				unlockBtn.disabled = false;
-				VAULT_UI.hooks?.refreshSubmenu?.();
-			}
-		});
-		wrap.append(unlockForm);
-	} else {
-		const actions = vaultEl('div', 'vaultBtnRow');
-		actions.style.marginBottom = '10px';
-		if (status.mode === 'remote') {
-			const syncBtn = vaultEl('button', 'vaultBtn vaultBtnPrimary', 'Sync Now');
-			syncBtn.type = 'button';
-			syncBtn.addEventListener('click', async () => {
-				syncBtn.disabled = true;
-				syncBtn.textContent = 'Syncing…';
-				try {
-					await client.sync();
-					VAULT_UI.accountMsg = { tone: 'ok', text: 'Synced just now.' };
-				} catch (err) {
-					VAULT_UI.accountMsg = {
-						tone: 'error',
-						text: err?.message || 'Sync failed.',
-					};
-				}
-				syncVaultMenuBadges();
-				VAULT_UI.hooks?.refreshSubmenu?.();
-			});
-			actions.append(syncBtn);
-		}
-		const lockBtn = vaultEl('button', 'vaultBtn', 'Lock Vault');
-		lockBtn.type = 'button';
-		lockBtn.addEventListener('click', () => {
-			client.lock();
-			VAULT_UI.accountMsg = { tone: 'info', text: 'Vault locked.' };
-			hideVaultAutofill();
-			syncVaultMenuBadges();
-			VAULT_UI.hooks?.refreshSubmenu?.();
-		});
-		const signOutBtn = vaultEl('button', 'vaultBtn vaultBtnDanger', 'Sign Out');
-		signOutBtn.type = 'button';
-		signOutBtn.addEventListener('click', async () => {
-			await client.logout();
-			VAULT_UI.accountMsg = { tone: 'info', text: 'Signed out.' };
-			hideVaultAutofill();
-			syncVaultMenuBadges();
-			VAULT_UI.hooks?.refreshSubmenu?.();
-		});
-		actions.append(lockBtn, signOutBtn);
-		wrap.append(actions);
+			}),
+		);
+		vCard.append(resendBtn);
+		wrap.append(vCard);
 	}
 
-	// Auto-lock timer
-	const autoLockRow = vaultEl('label', 'vaultMetaRow');
-	autoLockRow.append(vaultEl('span', '', 'Auto-lock timer'));
-	const sel = vaultEl('select', 'vaultSelect');
-	for (const [mins, label] of [
-		[1, '1 min'],
-		[5, '5 min'],
-		[15, '15 min'],
-		[30, '30 min'],
-		[60, '1 hour'],
-		[0, 'Never'],
-	]) {
-		const opt = document.createElement('option');
-		opt.value = String(mins);
-		opt.textContent = label;
-		if (Number(settings.autoLockMinutes ?? 15) === mins) opt.selected = true;
-		sel.append(opt);
-	}
-	sel.addEventListener('change', () => {
-		client.setAutoLockMinutes(Number(sel.value));
-		vaultToast(`Auto-lock: ${sel.options[sel.selectedIndex].textContent}`);
+	// Quick link to Password Manager
+	const vaultStatus = getVaultStatus();
+	const pmRow = vaultEl('div', 'vaultMetaRow');
+	const pmLabel =
+		vaultStatus.state === 'unlocked'
+			? `Password Manager (${vaultStatus.cipherCount})`
+			: vaultStatus.state === 'locked'
+				? 'Password Manager (Locked)'
+				: 'Password Manager';
+	pmRow.append(vaultEl('span', '', pmLabel));
+	const pmBtn = vaultEl('button', 'vaultBtn vaultBtnSmall', 'Open');
+	pmBtn.type = 'button';
+	pmBtn.addEventListener('click', () => {
+		const pm = document.getElementById('menuPasswords');
+		if (pm) VAULT_UI.hooks?.openSubmenu?.(pm);
 	});
-	autoLockRow.append(sel);
-	wrap.append(autoLockRow);
+	pmRow.append(pmBtn);
+	wrap.append(pmRow);
 
-	// Desktop / Web persistence indicator
-	const persistRow = vaultEl('div', 'vaultMetaRow');
-	persistRow.append(vaultEl('span', '', 'Storage'));
-	persistRow.append(
-		vaultEl(
-			'span',
-			'vaultIsoPill',
-			isDesktopApp() ? 'Desktop Profile' : 'Encrypted Browser Vault',
-		),
+	const actions = vaultEl('div', 'vaultBtnRow');
+	actions.style.marginTop = '10px';
+	const signOutBtn = vaultEl(
+		'button',
+		'vaultBtn vaultBtnDanger',
+		VAULT_UI.acctBusy === 'signout' ? 'Signing out…' : 'Sign out',
 	);
-	wrap.append(persistRow);
+	signOutBtn.type = 'button';
+	signOutBtn.disabled = Boolean(VAULT_UI.acctBusy);
+	signOutBtn.addEventListener('click', () =>
+		runAcctAction('signout', async () => {
+			await acctSignOut();
+			VAULT_UI.accountMsg = { tone: 'info', text: 'Signed out.' };
+		}),
+	);
+	actions.append(signOutBtn);
+	wrap.append(actions);
 
 	return [wrap];
 }
@@ -787,7 +1435,7 @@ function buildPasswordsSubmenu() {
 				'vaultSubCaption',
 				status.state === 'locked'
 					? `Vault is locked (${status.email || 'Local Vault'}). Unlock to view or autofill passwords.`
-					: 'Sign in to STomp Account or create a local encrypted vault to store passwords, passkeys, and notes.',
+					: 'Store passwords, passkeys, and secure notes in an encrypted vault.',
 			),
 		);
 		if (status.state === 'locked') {
@@ -820,19 +1468,98 @@ function buildPasswordsSubmenu() {
 				}
 			});
 			wrap.append(form);
-		} else {
-			const btn = vaultEl(
+		} else if (VAULT_UI.pmSetupMode === 'local') {
+			const stepBar = vaultEl('div', 'vaultStepBar');
+			const backBtn = vaultEl('button', 'vaultBackBtn', '← Back');
+			backBtn.type = 'button';
+			backBtn.addEventListener('click', () => {
+				VAULT_UI.pmSetupMode = null;
+				VAULT_UI.pmSetupMsg = null;
+				VAULT_UI.hooks?.refreshSubmenu?.();
+			});
+			stepBar.append(backBtn);
+			wrap.append(stepBar);
+
+			const msgBanner = makeMessageBanner(VAULT_UI.pmSetupMsg);
+			if (msgBanner) wrap.append(msgBanner);
+
+			const form = document.createElement('form');
+			form.autocomplete = 'off';
+			const pwField = vaultEl('div', 'vaultField');
+			pwField.append(vaultEl('label', 'vaultFieldLabel', 'Master Password'));
+			const pwInput = vaultEl('input', 'vaultInput');
+			pwInput.type = 'password';
+			pwInput.required = true;
+			pwInput.minLength = 8;
+			pwInput.placeholder = 'Choose a strong master password';
+			pwField.append(pwInput);
+			form.append(pwField);
+
+			const createBtn = vaultEl(
 				'button',
 				'vaultBtn vaultBtnPrimary',
-				'Sign In / Set Up Vault',
+				'Create Local Vault',
 			);
-			btn.type = 'button';
-			btn.style.width = '100%';
-			btn.addEventListener('click', () => {
-				const acct = document.getElementById('menuAccount');
-				if (acct) VAULT_UI.hooks?.openSubmenu?.(acct);
+			createBtn.type = 'submit';
+			createBtn.style.width = '100%';
+			form.append(createBtn);
+
+			form.addEventListener('submit', async (e) => {
+				e.preventDefault();
+				createBtn.disabled = true;
+				VAULT_UI.pmSetupMsg = null;
+				try {
+					await client.setupLocalVault(
+						pwInput.value,
+						VAULT_UI.acctMe?.user?.email || 'Local Vault',
+					);
+					VAULT_UI.pmSetupMode = null;
+					syncVaultMenuBadges();
+					VAULT_UI.hooks?.refreshSubmenu?.();
+				} catch (err) {
+					VAULT_UI.pmSetupMsg = {
+						tone: 'error',
+						text: err?.message || 'Could not create vault.',
+					};
+					createBtn.disabled = false;
+					VAULT_UI.hooks?.refreshSubmenu?.();
+				}
 			});
-			wrap.append(btn);
+			wrap.append(form);
+		} else {
+			if (!VAULT_UI.acctMe?.user) {
+				const row = vaultEl('div', 'vaultBtnRow');
+				const loginBtn = vaultEl(
+					'button',
+					'vaultBtn vaultBtnPrimary',
+					'Log in',
+				);
+				loginBtn.type = 'button';
+				loginBtn.addEventListener('click', () =>
+					openAccountFlow('login', 'email'),
+				);
+				const regBtn = vaultEl('button', 'vaultBtn', 'Register');
+				regBtn.type = 'button';
+				regBtn.addEventListener('click', () =>
+					openAccountFlow('register', 'email'),
+				);
+				row.append(loginBtn, regBtn);
+				wrap.append(row);
+			}
+			const localRow = vaultEl('div', 'vaultLinkRow');
+			const localBtn = vaultEl(
+				'button',
+				'vaultLinkBtn',
+				'Set up local encrypted vault',
+			);
+			localBtn.type = 'button';
+			localBtn.addEventListener('click', () => {
+				VAULT_UI.pmSetupMode = 'local';
+				VAULT_UI.pmSetupMsg = null;
+				VAULT_UI.hooks?.refreshSubmenu?.();
+			});
+			localRow.append(localBtn);
+			wrap.append(localRow);
 		}
 		return [wrap];
 	}
@@ -1371,7 +2098,7 @@ function buildVaultPage() {
 	});
 	const titleEl = vaultEl('h2', 'vaultPageTitle', 'Password Manager');
 	titleEl.id = 'shieldsPageTitle';
-	const isoPill = vaultEl('span', 'vaultIsoPill', 'STomp Vault');
+	const isoPill = vaultEl('span', 'vaultIsoPill', 'Encrypted Vault');
 	titleWrap.append(closeBtn, titleEl, isoPill);
 	top.append(titleWrap);
 
@@ -1427,7 +2154,7 @@ function buildVaultPage() {
 			vaultEl(
 				'h3',
 				'',
-				status.state === 'locked' ? 'Vault Locked' : 'Sign In to STomp Vault',
+				status.state === 'locked' ? 'Vault Locked' : 'Encrypted Password Vault',
 			),
 		);
 		lockCard.append(
@@ -1436,7 +2163,7 @@ function buildVaultPage() {
 				'vaultSubCaption',
 				status.state === 'locked'
 					? `Enter your master password to unlock ${status.email || 'your encrypted vault'}.`
-					: 'Open Account from the menu to sign in, or unlock a local encrypted vault below.',
+					: 'Log in or register your account, or create a local encrypted vault.',
 			),
 		);
 		if (status.state === 'locked') {
@@ -1470,25 +2197,33 @@ function buildVaultPage() {
 			});
 			lockCard.append(form);
 		} else {
-			const btn = vaultEl(
-				'button',
-				'vaultBtn vaultBtnPrimary',
-				'Open Account Sign-In',
-			);
-			btn.type = 'button';
-			btn.addEventListener('click', () => {
+			const row = vaultEl('div', 'vaultBtnRow');
+			const loginBtn = vaultEl('button', 'vaultBtn vaultBtnPrimary', 'Log in');
+			loginBtn.type = 'button';
+			loginBtn.addEventListener('click', () => {
 				VAULT_UI.hooks?.closeShieldsPage?.();
 				const anchor =
-					document.getElementById('toolAccount') ||
 					document.getElementById('toolMenu') ||
 					document.getElementById('settingsTab');
 				if (anchor) {
 					VAULT_UI.hooks?.openMenu?.(anchor);
-					const acct = document.getElementById('menuAccount');
-					if (acct) VAULT_UI.hooks?.openSubmenu?.(acct);
+					openAccountFlow('login', 'email');
 				}
 			});
-			lockCard.append(btn);
+			const regBtn = vaultEl('button', 'vaultBtn', 'Register');
+			regBtn.type = 'button';
+			regBtn.addEventListener('click', () => {
+				VAULT_UI.hooks?.closeShieldsPage?.();
+				const anchor =
+					document.getElementById('toolMenu') ||
+					document.getElementById('settingsTab');
+				if (anchor) {
+					VAULT_UI.hooks?.openMenu?.(anchor);
+					openAccountFlow('register', 'email');
+				}
+			});
+			row.append(loginBtn, regBtn);
+			lockCard.append(row);
 		}
 		wrap.append(lockCard);
 		page.append(wrap);
@@ -2120,14 +2855,14 @@ function showAutofillPopup({ input, form, url, tabElement }) {
 	};
 
 	const head = vaultEl('div', 'vaultAutofillHead');
-	head.append(vaultEl('span', '', 'STomp Vault'));
+	head.append(vaultEl('span', '', 'Password Manager'));
 	head.append(vaultEl('span', '', hostFromUrl(url)));
 	popup.append(head);
 
 	if (status.state === 'locked') {
 		const unlockItem = vaultEl('button', 'vaultAutofillItem');
 		unlockItem.type = 'button';
-		unlockItem.innerHTML = `${vaultSvg('lock', 15)}<span>Unlock STomp Vault to autofill</span>`;
+		unlockItem.innerHTML = `${vaultSvg('lock', 15)}<span>Unlock vault to autofill</span>`;
 		unlockItem.addEventListener('mousedown', (e) => e.preventDefault());
 		unlockItem.addEventListener('click', () => {
 			hideVaultAutofill();
@@ -2291,7 +3026,7 @@ function handleSubmittedCredentials({ url, username, password }) {
 			'vaultSaveBarSub',
 			username
 				? `Account: ${username}`
-				: 'Store encrypted in your STomp Vault.',
+				: 'Store encrypted in your Password Manager.',
 		),
 	);
 
@@ -2429,18 +3164,9 @@ function detachVaultFromTab(tab) {
 function initVaultUI(hooks) {
 	VAULT_UI.hooks = hooks;
 	syncVaultMenuBadges();
-	// Preload vault engine in the background so badges and autofill are ready
+	// Check unified Fracital account session and preload vault engine in background
+	loadAccountMe();
 	ensureVaultModule();
-
-	// Clicking toolbar account pill opens the menu directly into the Account submenu
-	const pill = document.getElementById('toolAccount');
-	if (pill) {
-		pill.addEventListener('click', () => {
-			hooks.openMenu?.(pill);
-			const acct = document.getElementById('menuAccount');
-			if (acct) hooks.openSubmenu?.(acct);
-		});
-	}
 
 	// Dismiss autofill popup on Escape or outside click
 	document.addEventListener(

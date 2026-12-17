@@ -2726,6 +2726,7 @@ export class VdomWorkerRuntime {
 	>();
 	private lastViewportWidth = 0;
 	private lastViewportHeight = 0;
+	private hasAuthoritativeViewport = false;
 	private lastViewportDpr = 1;
 	private hostColorScheme: 'light' | 'dark' = 'light';
 	private hostReducedMotion: 'no-preference' | 'reduce' = 'no-preference';
@@ -3334,6 +3335,12 @@ export class VdomWorkerRuntime {
 								typeof data.selectionEnd === 'number'
 									? data.selectionEnd
 									: undefined,
+							scrollTop:
+								typeof data.scrollTop === 'number' ? data.scrollTop : undefined,
+							scrollLeft:
+								typeof data.scrollLeft === 'number'
+									? data.scrollLeft
+									: undefined,
 						} as ForwardedViewportEvent & Record<string, unknown>);
 				this.handleEvent({
 					type: 'EVENT',
@@ -3449,6 +3456,7 @@ export class VdomWorkerRuntime {
 					(validDpr !== undefined && validDpr !== this.lastViewportDpr);
 				this.lastViewportWidth = width;
 				this.lastViewportHeight = height;
+				this.hasAuthoritativeViewport = true;
 				if (validDpr !== undefined) {
 					this.lastViewportDpr = validDpr;
 				}
@@ -4417,6 +4425,7 @@ export class VdomWorkerRuntime {
 				}
 			},
 			isChildFrame: this.isChildFrame,
+			onFlushMutations: () => this.flushMutations(),
 			parentOrigin: this.parentOrigin,
 			windowName: this.windowName,
 			referrer: this.referrer,
@@ -5552,12 +5561,54 @@ export class VdomWorkerRuntime {
 			}
 		}
 		const blockingSheetPromises: Promise<void>[] = [];
+		const isNonBlockingAdTrackerSheet = (href: string): boolean => {
+			try {
+				const parsed = new URL(href, this.url);
+				const host = parsed.hostname.toLowerCase();
+				return (
+					host === 'doubleclick.net' ||
+					host.endsWith('.doubleclick.net') ||
+					host === 'googlesyndication.com' ||
+					host.endsWith('.googlesyndication.com') ||
+					host === 'googleadservices.com' ||
+					host.endsWith('.googleadservices.com') ||
+					host === 'cookielaw.org' ||
+					host.endsWith('.cookielaw.org') ||
+					host === 'onetrust.com' ||
+					host.endsWith('.onetrust.com') ||
+					host === 'btloader.com' ||
+					host.endsWith('.btloader.com') ||
+					host === 'amazon-adsystem.com' ||
+					host.endsWith('.amazon-adsystem.com') ||
+					host === 'adnxs.com' ||
+					host.endsWith('.adnxs.com') ||
+					host === 'pubmatic.com' ||
+					host.endsWith('.pubmatic.com') ||
+					host === 'rubiconproject.com' ||
+					host.endsWith('.rubiconproject.com') ||
+					host === 'openx.net' ||
+					host.endsWith('.openx.net') ||
+					host === 'id5-sync.com' ||
+					host.endsWith('.id5-sync.com') ||
+					host === 'ad.gt' ||
+					host.endsWith('.ad.gt')
+				);
+			} catch {
+				return false;
+			}
+		};
 		for (let i = 0; i < links.length; i++) {
 			const linkEl = links[i];
 			const sheetPromise = this.maybeLoadStylesheetLink(linkEl, generation);
 			if (sheetPromise) {
 				const media = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
-				if (media !== 'print') {
+				const href = (linkEl.getAttribute('href') ?? '').trim();
+				if (
+					media !== 'print' &&
+					media !== 'speech' &&
+					media !== 'not all' &&
+					!isNonBlockingAdTrackerSheet(href)
+				) {
 					blockingSheetPromises.push(sheetPromise);
 				}
 				continue;
@@ -5634,7 +5685,7 @@ export class VdomWorkerRuntime {
 			this.flushMutations();
 			let gateTimer: ReturnType<typeof setTimeout> | null = null;
 			const gateTimeout = new Promise<void>((resolve) => {
-				gateTimer = setTimeout(resolve, 850);
+				gateTimer = setTimeout(resolve, 500);
 			});
 			void Promise.race([
 				Promise.allSettled(blockingSheetPromises).then(() => undefined),
@@ -5736,34 +5787,26 @@ export class VdomWorkerRuntime {
 			if (srcAttr && scriptEl.hasAttribute('async')) {
 				this.executedScripts.add(scriptEl);
 				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-				void this.loadResource(resolvedUrl, { kind: 'script' }).then(
-					(code) => {
-						if (
-							this.disposed ||
-							generation !== this.loadGeneration ||
-							!this.doc
-						) {
-							return;
-						}
-						this.runScriptElement(scriptEl, code, resolvedUrl);
-						scriptEl.dispatchEvent(
-							new VirtualEvent('load', { bubbles: false, cancelable: false }),
-						);
-						this.flushMutations();
-					},
-					() => {
-						if (
-							this.disposed ||
-							generation !== this.loadGeneration ||
-							!this.doc
-						) {
-							return;
-						}
+				void this.preloadResource(resolvedUrl, 'script').then((res) => {
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					if (!res.ok) {
 						scriptEl.dispatchEvent(
 							new VirtualEvent('error', { bubbles: false, cancelable: false }),
 						);
-					},
-				);
+						return;
+					}
+					this.runScriptElement(scriptEl, res.code, resolvedUrl);
+					scriptEl.dispatchEvent(
+						new VirtualEvent('load', { bubbles: false, cancelable: false }),
+					);
+					this.flushMutations();
+				});
 				continue;
 			}
 
@@ -5928,7 +5971,11 @@ export class VdomWorkerRuntime {
 		this.moduleCache.set(resolvedUrl, exportsObj);
 
 		const runPromise = (async (): Promise<Record<string, unknown>> => {
-			const source = await this.loadResource(resolvedUrl, { kind: 'script' });
+			const res = await this.preloadResource(resolvedUrl, 'script');
+			if (!res.ok) {
+				throw new Error(`Failed to fetch module ${resolvedUrl}`);
+			}
+			const source = res.code;
 			if (this.disposed || generation !== this.loadGeneration || !this.realm) {
 				return exportsObj;
 			}
@@ -6049,22 +6096,23 @@ export class VdomWorkerRuntime {
 	): void {
 		if (srcAttr) {
 			const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-			void this.loadResource(resolvedUrl, { kind: 'script' }).then(
-				(code) =>
-					this.runModuleScriptElement(scriptEl, code, resolvedUrl, generation),
-				() => {
-					if (
-						this.disposed ||
-						generation !== this.loadGeneration ||
-						!this.doc
-					) {
-						return;
-					}
+			void this.preloadResource(resolvedUrl, 'script').then((res) => {
+				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
+					return;
+				}
+				if (!res.ok) {
 					scriptEl.dispatchEvent(
 						new VirtualEvent('error', { bubbles: false, cancelable: false }),
 					);
-				},
-			);
+					return;
+				}
+				return this.runModuleScriptElement(
+					scriptEl,
+					res.code,
+					resolvedUrl,
+					generation,
+				);
+			});
 			return;
 		}
 		const inlineUrl = `${this.url}#inline-module-${this.nextInlineModuleId++}`;
@@ -6287,16 +6335,15 @@ export class VdomWorkerRuntime {
 					}
 					code = res.code;
 				} else {
-					try {
-						code = await this.loadResource(resolvedUrl, { kind: 'script' });
-					} catch {
-						if (
-							this.disposed ||
-							generation !== this.loadGeneration ||
-							!this.doc
-						) {
-							return;
-						}
+					const res = await this.preloadResource(resolvedUrl, 'script');
+					if (
+						this.disposed ||
+						generation !== this.loadGeneration ||
+						!this.doc
+					) {
+						return;
+					}
+					if (!res.ok) {
 						scriptEl.dispatchEvent(
 							new VirtualEvent('error', {
 								bubbles: false,
@@ -6305,6 +6352,7 @@ export class VdomWorkerRuntime {
 						);
 						continue;
 					}
+					code = res.code;
 				}
 				if (this.disposed || generation !== this.loadGeneration || !this.doc) {
 					return;
@@ -6814,26 +6862,26 @@ export class VdomWorkerRuntime {
 			if (!Number.isFinite(nodeId) || nodeId < 0) continue;
 			const width = Number(item.width) || 0;
 			const height = Number(item.height) || 0;
+			const scrollTop = Number(item.scrollTop) || 0;
+			const scrollLeft = Number(item.scrollLeft) || 0;
 			this.geometryCache.writeGeometry(nodeId, {
 				x: Number(item.x) || 0,
 				y: Number(item.y) || 0,
 				width,
 				height,
-				scrollTop: Number(item.scrollTop) || 0,
-				scrollLeft: Number(item.scrollLeft) || 0,
+				scrollTop,
+				scrollLeft,
 			});
 			this.doc?._onHostLayoutSync(nodeId);
-			if (
-				docElId !== undefined &&
-				nodeId === docElId &&
-				width > 0 &&
-				height > 0
-			) {
-				const rw = Math.round(width);
-				const rh = Math.round(height);
-				this.lastViewportWidth = rw;
-				this.lastViewportHeight = rh;
-				this.domBridge?.setViewport(rw, rh);
+			if (docElId !== undefined && nodeId === docElId) {
+				this.domBridge?.setScroll?.(scrollLeft, scrollTop);
+				if (!this.hasAuthoritativeViewport && width > 0 && height > 0) {
+					const rw = Math.round(width);
+					const rh = Math.round(height);
+					this.lastViewportWidth = rw;
+					this.lastViewportHeight = rh;
+					this.domBridge?.setViewport(rw, rh);
+				}
 			}
 		}
 	}
@@ -6894,6 +6942,8 @@ export class VdomWorkerRuntime {
 							selectionStart: (msg as { selectionStart?: number })
 								.selectionStart,
 							selectionEnd: (msg as { selectionEnd?: number }).selectionEnd,
+							scrollTop: (msg as { scrollTop?: number }).scrollTop,
+							scrollLeft: (msg as { scrollLeft?: number }).scrollLeft,
 						}
 					: null;
 
@@ -6925,25 +6975,29 @@ export class VdomWorkerRuntime {
 				typeof ev.scrollLeft === 'number' && Number.isFinite(ev.scrollLeft)
 					? ev.scrollLeft
 					: undefined;
-			if (
-				this.geometryCache &&
-				this.doc.documentElement &&
-				(scrollTop !== undefined || scrollLeft !== undefined)
-			) {
-				const docElId = this.doc.documentElement.nodeId;
-				const prev = this.geometryCache.readGeometry(docElId);
-				this.geometryCache.writeGeometry(docElId, {
-					x: prev?.x ?? 0,
-					y: prev?.y ?? 0,
-					width:
-						prev?.width ??
-						(this.lastViewportWidth > 0 ? this.lastViewportWidth : 1280),
-					height:
-						prev?.height ??
-						(this.lastViewportHeight > 0 ? this.lastViewportHeight : 720),
-					scrollTop: scrollTop ?? prev?.scrollTop ?? 0,
-					scrollLeft: scrollLeft ?? prev?.scrollLeft ?? 0,
-				});
+			if (scrollTop !== undefined || scrollLeft !== undefined) {
+				const docElId = this.doc.documentElement?.nodeId;
+				const prev =
+					this.geometryCache && docElId !== undefined
+						? this.geometryCache.readGeometry(docElId)
+						: null;
+				const nextScrollTop = scrollTop ?? prev?.scrollTop ?? 0;
+				const nextScrollLeft = scrollLeft ?? prev?.scrollLeft ?? 0;
+				if (this.geometryCache && docElId !== undefined) {
+					this.geometryCache.writeGeometry(docElId, {
+						x: prev?.x ?? 0,
+						y: prev?.y ?? 0,
+						width:
+							prev?.width ??
+							(this.lastViewportWidth > 0 ? this.lastViewportWidth : 1280),
+						height:
+							prev?.height ??
+							(this.lastViewportHeight > 0 ? this.lastViewportHeight : 720),
+						scrollTop: nextScrollTop,
+						scrollLeft: nextScrollLeft,
+					});
+				}
+				this.domBridge?.setScroll?.(nextScrollLeft, nextScrollTop);
 			}
 			const scrollEv = new VirtualEvent('scroll', {
 				bubbles: false,
@@ -7587,31 +7641,52 @@ export class VdomWorkerRuntime {
 					parentId: ev.parentId,
 					childId: ev.childId,
 				});
-				const removedIframe = this.iframeNodes.get(ev.childId);
-				if (removedIframe) {
-					if (removedIframe.emitted) {
-						removedIframe.emitted = false;
-						this.widgetRelay?.disposePeer('parent-to-child', ev.childId);
-						this.send(
-							WIRE_OP.CHILD_FRAME_REMOVE,
-							{ parentTabId: this.tabId, nodeId: ev.childId },
-							'STOMP_CHILD_FRAME_REMOVE',
-						);
+				const cleanupRemovedNodeId = (nid: number): void => {
+					const removedIframe = this.iframeNodes.get(nid);
+					if (removedIframe) {
+						if (removedIframe.emitted) {
+							removedIframe.emitted = false;
+							this.widgetRelay?.disposePeer('parent-to-child', nid);
+							this.send(
+								WIRE_OP.CHILD_FRAME_REMOVE,
+								{ parentTabId: this.tabId, nodeId: nid },
+								'STOMP_CHILD_FRAME_REMOVE',
+							);
+						}
+						this.iframeNodes.delete(nid);
 					}
-					this.iframeNodes.delete(ev.childId);
+					const removedSheetId = this.styleSheetIds.get(nid);
+					if (removedSheetId !== undefined) {
+						this.styleEngine?.removeStylesheet(removedSheetId);
+						this.styleSheetIds.delete(nid);
+						this.pushMutation({
+							op: MUTATION_OP.SET_SHEET,
+							sheetId: removedSheetId,
+							cssText: '',
+						});
+					}
+					this.loadedLinkUrls.delete(nid);
+					this.transferredCanvases.delete(nid);
+				};
+				cleanupRemovedNodeId(ev.childId);
+				if (
+					this.styleSheetIds.size > 0 ||
+					this.loadedLinkUrls.size > 0 ||
+					this.iframeNodes.size > 0 ||
+					this.transferredCanvases.size > 0
+				) {
+					const removedNode = this.doc?.getNodeById(ev.childId);
+					if (removedNode && removedNode.childNodes.length > 0) {
+						const stack: VirtualNode[] = [...removedNode.childNodes];
+						while (stack.length > 0) {
+							const cur = stack.pop()!;
+							cleanupRemovedNodeId(cur.nodeId);
+							for (let i = 0; i < cur.childNodes.length; i++) {
+								stack.push(cur.childNodes[i]);
+							}
+						}
+					}
 				}
-				const removedSheetId = this.styleSheetIds.get(ev.childId);
-				if (removedSheetId !== undefined) {
-					this.styleEngine?.removeStylesheet(removedSheetId);
-					this.styleSheetIds.delete(ev.childId);
-					this.pushMutation({
-						op: MUTATION_OP.SET_SHEET,
-						sheetId: removedSheetId,
-						cssText: '',
-					});
-				}
-				this.loadedLinkUrls.delete(ev.childId);
-				this.transferredCanvases.delete(ev.childId);
 				break;
 			}
 			case 'setText': {
@@ -7639,6 +7714,14 @@ export class VdomWorkerRuntime {
 					nodeId: ev.nodeId,
 					name: ev.name,
 					value: ev.value,
+				});
+				break;
+			case 'customElementDefined':
+				this.pushMutation({
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: ev.nodeId,
+					name: 'data-vdom-defined',
+					value: '',
 				});
 				break;
 		}

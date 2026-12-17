@@ -37,6 +37,69 @@ const CLOSING_STYLE_RE = /<\/style/gi;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+const CURRENT_SCRIPT_URL = (() => {
+	try {
+		const doc = (
+			globalThis as unknown as {
+				document?: { currentScript?: { src?: string } | null };
+			}
+		).document;
+		return typeof doc?.currentScript?.src === 'string'
+			? doc.currentScript.src
+			: '';
+	} catch {
+		return '';
+	}
+})();
+
+function resolveScopedCssWasmUrls(explicitUrl?: string): string[] {
+	if (explicitUrl) return [explicitUrl];
+	const out: string[] = [];
+	const add = (candidate: string) => {
+		if (candidate && !out.includes(candidate)) out.push(candidate);
+	};
+	const addRelativeTo = (base: string) => {
+		if (
+			!base ||
+			(!base.startsWith('http://') && !base.startsWith('https://'))
+		) {
+			return;
+		}
+		try {
+			add(new URL('scopedCss.wasm', base).href);
+		} catch {
+			// Ignore malformed base URL.
+		}
+	};
+	try {
+		const metaUrl = import.meta.url;
+		if (typeof metaUrl === 'string') addRelativeTo(metaUrl);
+	} catch {
+		// Ignore environments without import.meta.url.
+	}
+	if (CURRENT_SCRIPT_URL) {
+		addRelativeTo(CURRENT_SCRIPT_URL);
+	}
+	const g = globalThis as unknown as {
+		document?: unknown;
+		location?: { href?: string };
+	};
+	if (
+		typeof g.document === 'undefined' &&
+		typeof g.location?.href === 'string'
+	) {
+		addRelativeTo(g.location.href);
+	}
+	add('/stomp/scopedCss.wasm');
+	add('/runtime/scopedCss.wasm');
+	return out;
+}
+
+const MAX_RETAINED_SCRATCH_BYTES = 256 * 1024;
+const DEFAULT_SCRATCH_BYTES = 64 * 1024;
+const MAX_RETAINED_WASM_MEMORY_BYTES = 16 * 1024 * 1024;
+
+let cachedModule: WebAssembly.Module | null = null;
 let cachedExports: ScopedCssWasmExports | null = null;
 let nodeLoadAttempted = false;
 let browserInitPromise: Promise<boolean> | null = null;
@@ -77,6 +140,7 @@ export function initScopedCssWasm(
 							) as ArrayBuffer)
 						: input,
 				);
+	cachedModule = mod;
 	const inst = new WebAssembly.Instance(mod, {});
 	cachedExports = inst.exports as unknown as ScopedCssWasmExports;
 	return true;
@@ -102,9 +166,7 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 		).fetch;
 		if (typeof fetchFn !== 'function') return false;
 
-		const urls = url
-			? [url]
-			: ['./scopedCss.wasm', '/stomp/scopedCss.wasm', '/scopedCss.wasm'];
+		const urls = resolveScopedCssWasmUrls(url);
 		for (const candidate of urls) {
 			try {
 				const resp = await fetchFn(candidate);
@@ -118,7 +180,9 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 					bytes[2] === 0x73 &&
 					bytes[3] === 0x6d
 				) {
-					const { instance } = await WebAssembly.instantiate(buf, {});
+					const mod = await WebAssembly.compile(buf);
+					cachedModule = mod;
+					const instance = await WebAssembly.instantiate(mod, {});
 					cachedExports = instance.exports as unknown as ScopedCssWasmExports;
 					return true;
 				}
@@ -245,7 +309,7 @@ function encodeMediaEnvFlags(env: MediaQueryEnv): [number, number] {
 }
 
 // Reusable scratch buffer for encoding request packets without per-call churn.
-let reqScratch = new Uint8Array(64 * 1024);
+let reqScratch = new Uint8Array(DEFAULT_SCRATCH_BYTES);
 
 function ensureScratch(needed: number): Uint8Array {
 	if (reqScratch.byteLength < needed) {
@@ -254,6 +318,18 @@ function ensureScratch(needed: number): Uint8Array {
 		reqScratch = new Uint8Array(cap);
 	}
 	return reqScratch;
+}
+
+function maybeShrinkScratch(): void {
+	if (reqScratch.byteLength > MAX_RETAINED_SCRATCH_BYTES) {
+		reqScratch = new Uint8Array(DEFAULT_SCRATCH_BYTES);
+	}
+}
+
+function maybeTrimWasmInstance(ex: ScopedCssWasmExports): void {
+	if (ex.memory.buffer.byteLength > MAX_RETAINED_WASM_MEMORY_BYTES) {
+		cachedExports = null;
+	}
 }
 
 function spliceUrlPatches(
@@ -301,6 +377,10 @@ export function scopeCssWithWasm(
 	parseStylesheetFallback: (rawCss: string) => CSSRuleNode[],
 ): ScopedCSSResult | null {
 	if (wasmDisabled) return null;
+	if (!cachedExports && cachedModule) {
+		const inst = new WebAssembly.Instance(cachedModule, {});
+		cachedExports = inst.exports as unknown as ScopedCssWasmExports;
+	}
 	const ex = cachedExports ?? tryLoadNodeSync();
 	if (!ex) return null;
 
@@ -427,8 +507,12 @@ export function scopeCssWithWasm(
 		status = ex.scope_css(reqPtr, totalLen);
 	} finally {
 		ex.dealloc(reqPtr, totalLen);
+		maybeShrinkScratch();
 	}
-	if (status !== 0) return null;
+	if (status !== 0) {
+		maybeTrimWasmInstance(ex);
+		return null;
+	}
 
 	const oPtr = ex.out_ptr();
 	const oLen = ex.out_len();
@@ -561,5 +645,6 @@ export function scopeCssWithWasm(
 		fonts,
 		hasMediaRules,
 	};
+	maybeTrimWasmInstance(ex);
 	return result;
 }

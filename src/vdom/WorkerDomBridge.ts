@@ -266,6 +266,7 @@ export interface WorkerDomBridgeOptions {
 	) => void;
 	onUrlChange?: (url: string) => void;
 	onTitleChange?: (title: string) => void;
+	onFlushMutations?: () => void;
 	initialCookies?: string;
 	onCookieChange?: (cookieStr: string, rawCookie?: string) => void;
 	onAdSlot?: (slot: WorkerAdSlotInfo) => void;
@@ -340,6 +341,7 @@ export interface WorkerDomBridgeHandle {
 	readonly windowProxy?: unknown;
 	setCurrentScript(script: VirtualElement | null): void;
 	setViewport(width: number, height: number, dpr?: number): void;
+	setScroll?(x: number, y: number): void;
 	setUrl(url: string): void;
 	setHasOpener?(hasOpener: boolean): void;
 	notifyPopupClosed?(popupId: string): void;
@@ -1462,15 +1464,17 @@ function createMessageEvent(
 	source: unknown = null,
 	ports: readonly unknown[] = [],
 ): VirtualMessageEvent {
-	return new VirtualMessageEvent(type, {
-		bubbles: false,
-		cancelable: false,
-		data,
-		origin,
-		source,
-		lastEventId: '',
-		ports: Array.isArray(ports) ? Object.freeze(ports.slice()) : [],
-	});
+	return markVirtualEventTrusted(
+		new VirtualMessageEvent(type, {
+			bubbles: false,
+			cancelable: false,
+			data,
+			origin,
+			source,
+			lastEventId: '',
+			ports: Array.isArray(ports) ? Object.freeze(ports.slice()) : [],
+		}),
+	);
 }
 
 function parseCookieAssignment(
@@ -3543,6 +3547,21 @@ export function installWorkerDomGlobals(
 						scrollTop: live.scrollTop ?? 0,
 						scrollLeft: live.scrollLeft ?? 0,
 					});
+					if (nodeId === doc.documentElement?.nodeId) {
+						scrollX =
+							typeof live.scrollLeft === 'number' &&
+							Number.isFinite(live.scrollLeft) &&
+							live.scrollLeft > 0
+								? live.scrollLeft
+								: 0;
+						scrollY =
+							typeof live.scrollTop === 'number' &&
+							Number.isFinite(live.scrollTop) &&
+							live.scrollTop > 0
+								? live.scrollTop
+								: 0;
+						doc.documentElement._syncHostScroll(scrollX, scrollY);
+					}
 					return applyFullViewportCssFallback(nodeId, live);
 				}
 				syncCache!.set(nodeId, { version, metrics: fromCache });
@@ -4108,6 +4127,7 @@ export function installWorkerDomGlobals(
 		const ctor = customElementDefs.get(el.localName);
 		if (!ctor) return;
 		upgradedElements.add(el);
+		el.ownerDocument?._notifyCustomElementDefined(el);
 		try {
 			Object.setPrototypeOf(el, ctor.prototype);
 			pendingCustomElementStack.push(el);
@@ -4344,7 +4364,14 @@ export function installWorkerDomGlobals(
 				maxTouchPoints: options.maxTouchPoints,
 				devicePixelRatio: options.devicePixelRatio,
 				colorScheme: options.colorScheme,
-				screen: options.screen,
+				screen: options.screen ?? {
+					width: viewportWidth,
+					height: viewportHeight,
+					availWidth: viewportWidth,
+					availHeight: viewportHeight,
+					colorDepth: 24,
+					pixelDepth: 24,
+				},
 				onNavigate: (nextUrl) => {
 					el.setAttribute('src', nextUrl);
 				},
@@ -5536,6 +5563,149 @@ export function installWorkerDomGlobals(
 		collectDocumentStyleSheets(doc),
 	);
 	const boundDocMethods = new WeakMap<Function, unknown>();
+	let activeViewTransition: BridgeViewTransition | null = null;
+
+	class BridgeViewTransition {
+		readonly updateCallbackDone: Promise<void>;
+		readonly ready: Promise<void>;
+		readonly finished: Promise<void>;
+		readonly types: Set<string>;
+		private skipped = false;
+		private readySettled = false;
+		private finishedSettled = false;
+		private rejectReady!: (reason?: unknown) => void;
+
+		constructor(
+			updateCallback?: () => unknown,
+			types?: Iterable<string>,
+			onSettle?: () => void,
+		) {
+			this.types = new Set<string>();
+			if (types) {
+				try {
+					for (const t of types) {
+						if (typeof t === 'string' && t) this.types.add(t);
+					}
+				} catch {
+					// Ignore non-iterable types input.
+				}
+			}
+
+			let resolveUpdate!: () => void;
+			let rejectUpdate!: (reason?: unknown) => void;
+			let resolveReady!: () => void;
+			let resolveFinished!: () => void;
+			let rejectFinished!: (reason?: unknown) => void;
+
+			this.updateCallbackDone = new Promise<void>((res, rej) => {
+				resolveUpdate = res;
+				rejectUpdate = rej;
+			});
+			this.ready = new Promise<void>((res, rej) => {
+				resolveReady = res;
+				this.rejectReady = rej;
+			});
+			this.finished = new Promise<void>((res, rej) => {
+				resolveFinished = res;
+				rejectFinished = rej;
+			});
+			// Prevent unhandled-rejection crashes when callers only await `finished`.
+			this.ready.catch(() => {});
+
+			Promise.resolve()
+				.then(async () => {
+					if (disposed) {
+						this.skipTransition();
+						resolveUpdate();
+						if (!this.finishedSettled) {
+							this.finishedSettled = true;
+							resolveFinished();
+						}
+						return;
+					}
+					try {
+						if (typeof updateCallback === 'function') {
+							let res: unknown;
+							runCallback(() => {
+								res = updateCallback();
+							});
+							if (
+								res !== null &&
+								(typeof res === 'object' || typeof res === 'function') &&
+								typeof (res as PromiseLike<unknown>).then === 'function'
+							) {
+								await res;
+							}
+						}
+						if (!disposed) {
+							options.onFlushMutations?.();
+						}
+						resolveUpdate();
+						if (!this.skipped && !this.readySettled) {
+							this.readySettled = true;
+							resolveReady();
+						}
+						if (!this.finishedSettled) {
+							this.finishedSettled = true;
+							resolveFinished();
+						}
+					} catch (err) {
+						rejectUpdate(err);
+						if (!this.readySettled) {
+							this.readySettled = true;
+							this.rejectReady(err);
+						}
+						if (!this.finishedSettled) {
+							this.finishedSettled = true;
+							rejectFinished(err);
+						}
+					} finally {
+						onSettle?.();
+					}
+				})
+				.catch(() => {});
+		}
+
+		skipTransition(): void {
+			if (this.skipped) return;
+			this.skipped = true;
+			if (!this.readySettled) {
+				this.readySettled = true;
+				this.rejectReady(
+					createBridgeDOMException('Transition was skipped', 'AbortError'),
+				);
+			}
+		}
+	}
+
+	const startViewTransition = (
+		callbackOrOptions?:
+			(() => unknown) | { update?: () => unknown; types?: Iterable<string> },
+	): BridgeViewTransition => {
+		if (activeViewTransition) {
+			activeViewTransition.skipTransition();
+		}
+		let vt: BridgeViewTransition | null = null;
+		const onSettle = (): void => {
+			if (activeViewTransition === vt) {
+				activeViewTransition = null;
+			}
+		};
+		if (typeof callbackOrOptions === 'function') {
+			vt = new BridgeViewTransition(callbackOrOptions, undefined, onSettle);
+		} else if (callbackOrOptions && typeof callbackOrOptions === 'object') {
+			vt = new BridgeViewTransition(
+				callbackOrOptions.update,
+				callbackOrOptions.types,
+				onSettle,
+			);
+		} else {
+			vt = new BridgeViewTransition(undefined, undefined, onSettle);
+		}
+		activeViewTransition = vt;
+		return vt;
+	};
+
 	const docOverrides: Record<string, unknown> = {
 		createElement: (tagName: string) => createElementWithUpgrade(tagName),
 		createElementNS: (ns: string | null, tagName: string) =>
@@ -5575,6 +5745,7 @@ export function installWorkerDomGlobals(
 			return new VirtualNodeIterator(actualRoot, whatToShow, filter);
 		},
 		getSelection,
+		startViewTransition,
 		exitPointerLock: () => doc.exitPointerLock(),
 		webkitExitPointerLock: () => doc.exitPointerLock(),
 		exitFullscreen: () => doc.exitFullscreen(),
@@ -5599,6 +5770,9 @@ export function installWorkerDomGlobals(
 		}
 	}
 
+	const initialDocInternalKeys = new Set<string>(
+		Object.getOwnPropertyNames(doc).filter((k) => k !== 'location'),
+	);
 	const documentProxy = new Proxy(doc, {
 		get(t, prop, receiver) {
 			if (prop === 'URL' || prop === 'documentURI') return currentUrl;
@@ -5610,6 +5784,7 @@ export function installWorkerDomGlobals(
 				return options.getDefaultView ? options.getDefaultView() : windowProxy;
 			}
 			if (prop === 'location') return locationObj;
+			if (prop === 'scrollingElement') return t.documentElement ?? t.body;
 			if (prop === 'scripts') return t.getElementsByTagName('script');
 			if (prop === 'forms') return t.getElementsByTagName('form');
 			if (prop === 'images') return t.getElementsByTagName('img');
@@ -5702,6 +5877,23 @@ export function installWorkerDomGlobals(
 				return true;
 			}
 			return Reflect.has(t, prop);
+		},
+		ownKeys(t) {
+			return Reflect.ownKeys(t).filter((k) => {
+				if (typeof k !== 'string' || !initialDocInternalKeys.has(k)) {
+					return true;
+				}
+				const desc = Reflect.getOwnPropertyDescriptor(t, k);
+				return desc ? desc.configurable === false : false;
+			});
+		},
+		getOwnPropertyDescriptor(t, prop) {
+			if (typeof prop === 'string' && initialDocInternalKeys.has(prop)) {
+				const desc = Reflect.getOwnPropertyDescriptor(t, prop);
+				if (desc && desc.configurable !== false) return undefined;
+				return desc;
+			}
+			return Reflect.getOwnPropertyDescriptor(t, prop);
 		},
 	});
 	markNativeObject(documentProxy, 'HTMLDocument');
@@ -8251,6 +8443,11 @@ export function installWorkerDomGlobals(
 			scrollX = Math.max(0, Number(xOrOpts) || 0);
 			scrollY = Math.max(0, Number(y) || 0);
 		}
+		const docEl = doc.documentElement;
+		if (docEl) {
+			docEl.scrollLeft = scrollX;
+			docEl.scrollTop = scrollY;
+		}
 	};
 
 	const scrollBy = (
@@ -8263,6 +8460,11 @@ export function installWorkerDomGlobals(
 		} else {
 			scrollX = Math.max(0, scrollX + (Number(xOrOpts) || 0));
 			scrollY = Math.max(0, scrollY + (Number(y) || 0));
+		}
+		const docEl = doc.documentElement;
+		if (docEl) {
+			docEl.scrollLeft = scrollX;
+			docEl.scrollTop = scrollY;
 		}
 	};
 
@@ -8846,10 +9048,20 @@ export function installWorkerDomGlobals(
 	defineAccessor(target, 'outerWidth', () => viewportWidth);
 	defineAccessor(target, 'outerHeight', () => viewportHeight);
 	defineAccessor(target, 'devicePixelRatio', () => devicePixelRatio);
-	defineAccessor(target, 'scrollX', () => scrollX);
-	defineAccessor(target, 'scrollY', () => scrollY);
-	defineAccessor(target, 'pageXOffset', () => scrollX);
-	defineAccessor(target, 'pageYOffset', () => scrollY);
+	const readScrollX = (): number => {
+		const docEl = doc.documentElement;
+		if (docEl && docEl._isScrollLeftDirty) return docEl.scrollLeft;
+		return scrollX;
+	};
+	const readScrollY = (): number => {
+		const docEl = doc.documentElement;
+		if (docEl && docEl._isScrollTopDirty) return docEl.scrollTop;
+		return scrollY;
+	};
+	defineAccessor(target, 'scrollX', readScrollX);
+	defineAccessor(target, 'scrollY', readScrollY);
+	defineAccessor(target, 'pageXOffset', readScrollX);
+	defineAccessor(target, 'pageYOffset', readScrollY);
 
 	defineGlobal(target, 'scrollTo', scrollTo);
 	defineGlobal(target, 'scroll', scrollTo);
@@ -9021,12 +9233,14 @@ export function installWorkerDomGlobals(
 						}
 					}
 					const origin = typeof ev.origin === 'string' ? ev.origin : ws._origin;
-					const msgEv = new VirtualMessageEvent('message', {
-						bubbles: false,
-						cancelable: false,
-						data: delivered,
-						origin,
-					});
+					const msgEv = markVirtualEventTrusted(
+						new VirtualMessageEvent('message', {
+							bubbles: false,
+							cancelable: false,
+							data: delivered,
+							origin,
+						}),
+					);
 					if (typeof ws.onmessage === 'function') {
 						ws.onmessage.call(ws, msgEv);
 					}
@@ -9847,6 +10061,7 @@ export function installWorkerDomGlobals(
 		['CDATASection', BridgeCDATASection],
 		['Comment', BridgeComment],
 		['DOMParser', BridgeDOMParser],
+		['ViewTransition', BridgeViewTransition],
 		['XMLSerializer', VirtualXMLSerializer],
 		['XPathEvaluator', BridgeXPathEvaluator],
 		['BroadcastChannel', BridgeBroadcastChannel],
@@ -10003,6 +10218,36 @@ export function installWorkerDomGlobals(
 		url: currentUrl,
 		origin: currentOrigin,
 		fetchFn: boundFetch ?? options.fetchFn,
+		resolveBlobUrl: (blobUrl: string) => objectUrlBlobs.get(blobUrl),
+		getNavigatorSnapshot: () => {
+			const navAny = navigatorObj as Record<string, unknown>;
+			return {
+				userAgent: navigatorObj.userAgent,
+				appVersion: navigatorObj.appVersion,
+				appName: navigatorObj.appName,
+				appCodeName:
+					typeof navAny.appCodeName === 'string'
+						? navAny.appCodeName
+						: 'Mozilla',
+				platform: navigatorObj.platform,
+				product: typeof navAny.product === 'string' ? navAny.product : 'Gecko',
+				productSub:
+					typeof navAny.productSub === 'string'
+						? navAny.productSub
+						: '20030107',
+				vendor: navigatorObj.vendor,
+				language: navigatorObj.language,
+				languages: Array.isArray(navigatorObj.languages)
+					? Array.from(navigatorObj.languages)
+					: [navigatorObj.language],
+				hardwareConcurrency: navigatorObj.hardwareConcurrency,
+				deviceMemory:
+					typeof navAny.deviceMemory === 'number' ? navAny.deviceMemory : 8,
+				maxTouchPoints: navigatorObj.maxTouchPoints,
+				onLine: navigatorObj.onLine,
+				webdriver: navigatorObj.webdriver,
+			};
+		},
 	});
 	const graphicsMediaApis = installWorkerGraphicsMediaApis(target, {
 		url: currentUrl,
@@ -10581,6 +10826,11 @@ export function installWorkerDomGlobals(
 			styleEngine.setMediaEnv({ width, height });
 			queueMicrotask(pollLayoutObservers);
 		},
+		setScroll(x: number, y: number): void {
+			scrollX = Number.isFinite(x) && x > 0 ? x : 0;
+			scrollY = Number.isFinite(y) && y > 0 ? y : 0;
+			doc.documentElement?._syncHostScroll(scrollX, scrollY);
+		},
 		setUrl(url: string): void {
 			updateUrlState(url);
 		},
@@ -10801,6 +11051,8 @@ export function installWorkerDomGlobals(
 			platformApis.dispose();
 			graphicsMediaApis.dispose();
 			doc.setCustomElementHooks(null);
+			activeViewTransition?.skipTransition();
+			activeViewTransition = null;
 			documentSelection = null;
 			windowEvents._clearListeners();
 			activeDomBridgeCount = Math.max(0, activeDomBridgeCount - 1);

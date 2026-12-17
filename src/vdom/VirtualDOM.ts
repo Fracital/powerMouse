@@ -971,7 +971,8 @@ export type DocumentMutationEvent =
 	| { kind: 'insertBefore'; parentId: number; childId: number; refId: number }
 	| { kind: 'remove'; parentId: number; childId: number }
 	| { kind: 'setText'; nodeId: number; data: string }
-	| { kind: 'setStyle'; nodeId: number; name: string; value: string };
+	| { kind: 'setStyle'; nodeId: number; name: string; value: string }
+	| { kind: 'customElementDefined'; nodeId: number };
 
 export interface VirtualGeometryMetrics {
 	x: number;
@@ -2852,6 +2853,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	/** @internal */
 	_shadowRoot: VirtualShadowRoot | null = null;
+	/** @internal */
+	_isCustomElementDefined = false;
 	private readonly attrs = new Map<string, string>();
 	private _classList: VirtualTokenList | null = null;
 	private _style: VirtualStyleDeclaration | null = null;
@@ -3915,6 +3918,26 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	/** @internal */
+	_syncHostScroll(scrollLeft: number, scrollTop: number): void {
+		this._liveScrollLeft =
+			Number.isFinite(scrollLeft) && scrollLeft > 0 ? scrollLeft : 0;
+		this._liveScrollTop =
+			Number.isFinite(scrollTop) && scrollTop > 0 ? scrollTop : 0;
+		this._liveScrollLeftDirty = false;
+		this._liveScrollTopDirty = false;
+	}
+
+	/** @internal */
+	get _isScrollTopDirty(): boolean {
+		return this._liveScrollTopDirty;
+	}
+
+	/** @internal */
+	get _isScrollLeftDirty(): boolean {
+		return this._liveScrollLeftDirty;
+	}
+
+	/** @internal */
 	_clearPendingSameTickGeometry(): void {
 		if (!this._inlineGeom) return;
 		this._inlineGeom.pendingWidth = false;
@@ -4027,12 +4050,44 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 
 			if (g?.pendingLeft && g.left !== undefined) {
-				x = g.left;
+				let nextX = g.left;
+				if (
+					this.style.getPropertyValue('position').trim().toLowerCase() ===
+						'absolute' &&
+					(this.parentNode === this.ownerDocument?.body ||
+						this.parentNode === this.ownerDocument?.documentElement)
+				) {
+					const win = this.ownerDocument?._windowObject as
+						{ scrollX?: number } | null | undefined;
+					if (
+						typeof win?.scrollX === 'number' &&
+						Number.isFinite(win.scrollX)
+					) {
+						nextX = g.left - win.scrollX;
+					}
+				}
+				x = nextX;
 				offsetLeft = g.left;
 				changed = true;
 			}
 			if (g?.pendingTop && g.top !== undefined) {
-				y = g.top;
+				let nextY = g.top;
+				if (
+					this.style.getPropertyValue('position').trim().toLowerCase() ===
+						'absolute' &&
+					(this.parentNode === this.ownerDocument?.body ||
+						this.parentNode === this.ownerDocument?.documentElement)
+				) {
+					const win = this.ownerDocument?._windowObject as
+						{ scrollY?: number } | null | undefined;
+					if (
+						typeof win?.scrollY === 'number' &&
+						Number.isFinite(win.scrollY)
+					) {
+						nextY = g.top - win.scrollY;
+					}
+				}
+				y = nextY;
 				offsetTop = g.top;
 				changed = true;
 			}
@@ -4162,11 +4217,31 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get clientWidth(): number {
 		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (this === this.ownerDocument?.documentElement) {
+			if (typeof geom?.clientWidth === 'number' && geom.clientWidth > 0) {
+				return Math.round(geom.clientWidth);
+			}
+			const win = this.ownerDocument?._windowObject as
+				{ innerWidth?: number } | null | undefined;
+			if (typeof win?.innerWidth === 'number' && win.innerWidth > 0) {
+				return Math.round(win.innerWidth);
+			}
+		}
 		return Math.round(geom?.clientWidth ?? geom?.width ?? 0);
 	}
 
 	get clientHeight(): number {
 		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (this === this.ownerDocument?.documentElement) {
+			if (typeof geom?.clientHeight === 'number' && geom.clientHeight > 0) {
+				return Math.round(geom.clientHeight);
+			}
+			const win = this.ownerDocument?._windowObject as
+				{ innerHeight?: number } | null | undefined;
+			if (typeof win?.innerHeight === 'number' && win.innerHeight > 0) {
+				return Math.round(win.innerHeight);
+			}
+		}
 		return Math.round(geom?.clientHeight ?? geom?.height ?? 0);
 	}
 
@@ -4964,6 +5039,18 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
+	_notifyCustomElementDefined(el: VirtualElement): void {
+		if (el._isCustomElementDefined) return;
+		el._isCustomElementDefined = true;
+		if (el.nodeId > 0) {
+			this._emitMutation({
+				kind: 'customElementDefined',
+				nodeId: el.nodeId,
+			});
+		}
+	}
+
+	/** @internal */
 	_emitMutation(event: DocumentMutationEvent): void {
 		this._layoutMutationVersion++;
 		if (!this.disposed && this.mutationSink) {
@@ -5101,19 +5188,45 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	createElement(tagName: string): VirtualElement {
-		return this.createElementNS('http://www.w3.org/1999/xhtml', tagName);
+		const rawName = String(tagName);
+		if (
+			!rawName ||
+			// eslint-disable-next-line no-misleading-character-class
+			!/^[A-Za-z_\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/.test(
+				rawName,
+			)
+		) {
+			throw createDOMException(
+				`Failed to execute 'createElement' on 'Document': The tag name provided ('${rawName}') is not a valid name.`,
+				'InvalidCharacterError',
+			);
+		}
+		return this.createElementNS('http://www.w3.org/1999/xhtml', rawName);
 	}
 
 	createElementNS(
 		namespaceURI: string | null,
 		qualifiedName: string,
 	): VirtualElement {
+		const rawName = String(qualifiedName);
+		if (
+			!rawName ||
+			// eslint-disable-next-line no-misleading-character-class
+			!/^[A-Za-z_:\u00C0-\u02FF\u0370-\u1FFF\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD][A-Za-z0-9_.:\-\u00B7\u00C0-\u02FF\u0300-\u1FFF\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]*$/.test(
+				rawName,
+			)
+		) {
+			throw createDOMException(
+				`Failed to execute 'createElementNS' on 'Document': The qualified name provided ('${rawName}') contains invalid characters.`,
+				'InvalidCharacterError',
+			);
+		}
 		const id = this.allocateId();
 		const ns =
 			namespaceURI === null || namespaceURI === undefined || namespaceURI === ''
 				? null
 				: String(namespaceURI);
-		const el = new VirtualElement(this, id, qualifiedName, ns);
+		const el = new VirtualElement(this, id, rawName, ns);
 		this.registerDetachedNode(el);
 		this._onElementCreated?.(el);
 		this._emitMutation({
@@ -5234,6 +5347,10 @@ export class VirtualDocument extends VirtualNode {
 			const newId = this.allocateId();
 			(n as { nodeId: number }).nodeId = newId;
 			this.registerDetachedNode(n);
+			if (n instanceof VirtualShadowRoot) {
+				prevDoc?._shadowRoots.delete(n);
+				this._shadowRoots.add(n);
+			}
 			if (n instanceof VirtualElement) {
 				this._emitMutation({
 					kind: 'createElement',
@@ -5246,6 +5363,12 @@ export class VirtualDocument extends VirtualNode {
 						nodeId: newId,
 						name: attrName,
 						value: attrVal,
+					});
+				}
+				if (n._isCustomElementDefined) {
+					this._emitMutation({
+						kind: 'customElementDefined',
+						nodeId: newId,
 					});
 				}
 			} else if (n instanceof VirtualText) {

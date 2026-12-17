@@ -20,6 +20,7 @@
 // (pre-rewrite) body and headers, so the rewriters run on hits as on fetches.
 
 import { storeName } from '../profile';
+import { isQuotaExceededError, registerQuotaReclaimer } from '../storeDB';
 import { fieldList } from './fieldList';
 
 const STORE = 'stomp-http-cache';
@@ -550,6 +551,9 @@ function shortBody(headers: Headers): boolean {
 
 export class HttpCache {
 	private cache?: Promise<Cache | null>;
+	constructor() {
+		registerQuotaReclaimer(() => this.evictUnderPressure());
+	}
 	private open(): Promise<Cache | null> {
 		if (typeof caches === 'undefined') return Promise.resolve(null);
 		return (this.cache ??= caches.open(storeName(STORE)).catch(() => {
@@ -773,7 +777,27 @@ export class HttpCache {
 		HttpCache.hideVaryAll(headers);
 		const cache = await this.open();
 		if (!cache) return;
-		await cache.put(url, entry);
+		try {
+			await cache.put(url, entry);
+		} catch (error) {
+			if (!isQuotaExceededError(error)) throw error;
+			await this.evictUnderPressure();
+			// Retry once when the body is reusable (not an already-consumed stream).
+			if (
+				kept === null ||
+				kept instanceof Blob ||
+				kept instanceof ArrayBuffer
+			) {
+				const retryEntry = new Response(kept, {
+					status: response.status,
+					statusText: response.statusText,
+					headers: fieldList(headers),
+				});
+				await cache.put(url, retryEntry);
+			} else {
+				return;
+			}
+		}
 		listed(url, { at, size });
 		// (the write is done: the entry is not held back while the store is walked)
 		if (listing.entries === null) void this.list();
@@ -995,6 +1019,30 @@ export class HttpCache {
 				if (listing.entries.keys().next().value !== url) continue;
 				listed(url, null);
 				await cache.delete(url).catch(() => false);
+			}
+		} finally {
+			listing.evicting = false;
+		}
+	}
+	/**
+	 * Drop the oldest half of cached entries immediately when the browser's
+	 * origin storage quota is exhausted (even if below BUDGET).
+	 */
+	private async evictUnderPressure(): Promise<void> {
+		if (listing.entries === null) await this.list();
+		if (listing.evicting || listing.entries === null) return;
+		listing.evicting = true;
+		try {
+			const cache = await this.open();
+			if (!cache) return;
+			const keys = [...listing.entries.keys()];
+			const toDrop = Math.max(1, Math.ceil(keys.length / 2));
+			let dropped = 0;
+			for (const url of keys) {
+				if (dropped >= toDrop) break;
+				listed(url, null);
+				await cache.delete(url).catch(() => false);
+				dropped++;
 			}
 		} finally {
 			listing.evicting = false;

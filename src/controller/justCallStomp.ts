@@ -1171,6 +1171,11 @@ export class CalledFrame {
 			frame.dispatchEvent(new Event('stayed'));
 			return;
 		}
+		if (load !== this.#loads || !old.isConnected) {
+			fresh.remove();
+			port.close();
+			return;
+		}
 		// where the answer is from: the page's URL after its redirects, with
 		// the fragment asked for when the last one named none
 		let shown = url;
@@ -1180,10 +1185,17 @@ export class CalledFrame {
 			shown = after.href;
 			// the referrer of its navigations is the route it ended at, on the
 			// origin it is shown from
-			if (shown !== url)
-				routed = got.routed.startsWith(`${at}${prefix}`)
-					? got.routed
-					: on(at, await controller.route(shown));
+			if (shown !== url) {
+				try {
+					routed = got.routed.startsWith(`${at}${prefix}`)
+						? got.routed
+						: on(at, await controller.route(shown));
+				} catch {
+					fresh.remove();
+					port.close();
+					return;
+				}
+			}
 		}
 		if (load !== this.#loads || !old.isConnected) {
 			fresh.remove();

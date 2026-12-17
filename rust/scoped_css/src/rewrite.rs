@@ -411,6 +411,7 @@ fn has_remap_hint(bytes: &[u8]) -> bool {
         let c = bytes[i];
         if c == b':' {
             if match_ascii_lower_at(bytes, i + 1, b"root")
+                || match_ascii_lower_at(bytes, i + 1, b"defined")
                 || match_ascii_lower_at(bytes, i + 1, b"host-context(")
             {
                 return true;
@@ -560,30 +561,55 @@ pub fn remap_root_selector<'a>(
                         i += 5;
                         continue;
                     }
-                    let compounded_right =
-                        matches!(next_code, b'.' | b'#' | b'[' | b':');
-                    let compounded_left = prev_code != 0
-                        && !is_css_space(prev_code)
-                        && !matches!(prev_code, b',' | b'>' | b'+' | b'~' | b'(');
-                    let compounded = compounded_right || compounded_left;
-                    let mut has_child_combinator = false;
-                    if !compounded && paren_depth == 0 {
-                        let mut k = i + 5;
-                        while k < len && is_css_space(bytes[k]) {
-                            k += 1;
-                        }
-                        if k < len && bytes[k] == b'>' {
-                            has_child_combinator = true;
-                        }
-                    }
-                    let use_html = compounded || paren_depth > 0 || has_child_combinator;
                     if out.is_empty() {
                         out.reserve(len + 16);
                     }
                     out.push_str(&s[last_copy..i]);
-                    out.push_str(if use_html { html_sel } else { ":host" });
+                    out.push_str(html_sel);
                     last_copy = i + 5;
                     i += 5;
+                    continue;
+                }
+            }
+
+            // `:not( :defined )`
+            if i + 5 <= len && match_ascii_lower_at(bytes, i + 1, b"not(") {
+                let mut j = i + 5;
+                while j < len && is_css_space(bytes[j]) {
+                    j += 1;
+                }
+                if j + 8 <= len
+                    && bytes[j] == b':'
+                    && match_ascii_lower_at(bytes, j + 1, b"defined")
+                {
+                    let mut k = j + 8;
+                    while k < len && is_css_space(bytes[k]) {
+                        k += 1;
+                    }
+                    if k < len && bytes[k] == b')' {
+                        if out.is_empty() {
+                            out.reserve(len + 32);
+                        }
+                        out.push_str(&s[last_copy..i]);
+                        out.push_str(":not(:defined):not([data-vdom-defined])");
+                        last_copy = k + 1;
+                        i = k + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Standalone `:defined`
+            if i + 8 <= len && match_ascii_lower_at(bytes, i + 1, b"defined") {
+                let next_code = if i + 8 < len { bytes[i + 8] } else { 0 };
+                if !is_ident_char(next_code) {
+                    if out.is_empty() {
+                        out.reserve(len + 32);
+                    }
+                    out.push_str(&s[last_copy..i]);
+                    out.push_str(":is(:defined, [data-vdom-defined])");
+                    last_copy = i + 8;
+                    i += 8;
                     continue;
                 }
             }

@@ -809,6 +809,10 @@ export class ShadowFrame {
 	private readonly pendingEvals = new Map<number, PendingEval>();
 	private readonly webSockets = new Map<number, ShadowWebSocketEntry>();
 	private readonly assetBlobCache = new Map<string, Promise<string | null>>();
+	private readonly inflightBinaryGets = new Map<
+		string,
+		Promise<Awaited<ReturnType<WorkerBinaryFetchFn>>>
+	>();
 	private readonly preloadedEdgeResources = new Map<
 		string,
 		PreloadedEdgeResource
@@ -1364,6 +1368,7 @@ export class ShadowFrame {
 			child.dispose();
 		}
 		this.children.clear();
+		this.childSenders.clear();
 		this.pendingChildren.clear();
 		this.pendingChildWidgetMessages.clear();
 		this.loadedChildNodeIds.clear();
@@ -1429,6 +1434,7 @@ export class ShadowFrame {
 	loadHTML(html: string, url?: string): void {
 		this.navGeneration += 1;
 		this.resetNavAbortController();
+		this.preloadedEdgeResources.clear();
 		this.loadHTMLInternal(html, url, 'push');
 	}
 
@@ -1437,6 +1443,7 @@ export class ShadowFrame {
 		if (this.disposed) return;
 		this.navGeneration += 1;
 		this.resetNavAbortController();
+		this.preloadedEdgeResources.clear();
 		this.clearAssetBlobCache();
 		for (const pending of this.pendingEvals.values()) {
 			pending.reject(new Error('ShadowFrame stopped'));
@@ -1551,6 +1558,7 @@ export class ShadowFrame {
 			pending.reject(new Error('ShadowFrame navigated'));
 		}
 		this.pendingEvals.clear();
+		this.preloadedEdgeResources.clear();
 		this.clearAssetBlobCache();
 		this.urlValue = url;
 		this.originValue = originOf(url);
@@ -2155,6 +2163,7 @@ export class ShadowFrame {
 			child.dispose();
 		}
 		this.children.clear();
+		this.childSenders.clear();
 		this.pendingChildren.clear();
 		this.pendingChildWidgetMessages.clear();
 		this.loadedChildNodeIds.clear();
@@ -2191,6 +2200,7 @@ export class ShadowFrame {
 		this.onDisposeCb?.();
 		this.handle.dispose();
 		this.viewport.dispose();
+		this.preloadedEdgeResources.clear();
 		this.clearAssetBlobCache();
 		if (this.ownsPool) {
 			this.pool.dispose();
@@ -2220,11 +2230,12 @@ export class ShadowFrame {
 		this.activeBlobUrls.clear();
 		this.pinnedBlobUrls.clear();
 		this.assetBlobCache.clear();
+		this.inflightBinaryGets.clear();
 		this.inflightResourceFetches.clear();
 		this.flushEdgeBundleWaiters();
-		this.viewport.clearAssetBlobCache();
+		this.viewport.clearAssetBlobCache(false);
 		for (const child of this.children.values()) {
-			child.viewport.clearAssetBlobCache();
+			child.viewport.clearAssetBlobCache(false);
 		}
 	}
 
@@ -2429,7 +2440,22 @@ export class ShadowFrame {
 						this.drainAssetFetchQueue();
 						return;
 					}
-					fetcher(targetHref)
+					const navSignal = this.navAbortController?.signal;
+					let binPromise = this.inflightBinaryGets.get(targetHref);
+					if (!binPromise) {
+						binPromise = fetcher(
+							targetHref,
+							navSignal
+								? ({ signal: navSignal } as Parameters<WorkerBinaryFetchFn>[1])
+								: undefined,
+						).finally(() => {
+							if (this.inflightBinaryGets.get(targetHref) === binPromise) {
+								this.inflightBinaryGets.delete(targetHref);
+							}
+						});
+						this.inflightBinaryGets.set(targetHref, binPromise);
+					}
+					binPromise
 						.then((res) => {
 							if (
 								this.disposed ||
@@ -2474,9 +2500,13 @@ export class ShadowFrame {
 										break;
 									}
 								}
+								if (!oldestKey) {
+									oldestKey = this.activeBlobUrls.keys().next().value;
+								}
 								if (!oldestKey) break;
 								const oldestBlob = this.activeBlobUrls.get(oldestKey);
 								this.activeBlobUrls.delete(oldestKey);
+								this.pinnedBlobUrls.delete(oldestKey);
 								this.assetBlobCache.delete(oldestKey);
 								if (oldestBlob) {
 									try {
@@ -2554,9 +2584,26 @@ export class ShadowFrame {
 		if (method !== 'GET' && method !== 'HEAD') {
 			return fetcher(url, init);
 		}
+		const hdrs = init?.headers;
+		const hasCustomHeader =
+			hdrs !== undefined &&
+			Object.keys(hdrs).some((k) => {
+				const lower = k.toLowerCase();
+				return (
+					lower !== 'accept' &&
+					lower !== 'accept-language' &&
+					lower !== 'referer'
+				);
+			});
+		const canCoalesce =
+			method === 'GET' && init?.body === undefined && !hasCustomHeader;
+		if (canCoalesce) {
+			const existing = this.inflightBinaryGets.get(url);
+			if (existing) return existing;
+		}
 		const gen = this.blobCacheGen;
 		const highPriority = HIGH_PRIORITY_ASSET_RE.test(url);
-		return new Promise<WorkerBinaryFetchResult>((resolve, reject) => {
+		const pending = new Promise<WorkerBinaryFetchResult>((resolve, reject) => {
 			let settled = false;
 			const task = {
 				gen,
@@ -2606,6 +2653,16 @@ export class ShadowFrame {
 			}
 			this.drainAssetFetchQueue();
 		});
+		if (canCoalesce) {
+			const tracked = pending.finally(() => {
+				if (this.inflightBinaryGets.get(url) === tracked) {
+					this.inflightBinaryGets.delete(url);
+				}
+			});
+			this.inflightBinaryGets.set(url, tracked);
+			return tracked;
+		}
+		return pending;
 	}
 
 	private resolveBinaryResourceLoader(
@@ -3817,12 +3874,42 @@ export class ShadowFrame {
 		}
 		const reqGen = this.navGeneration;
 		const navSignal = this.navAbortController?.signal;
-		void loader(parsedBinUrl.href, {
+		const hasCustomHeader =
+			headers !== undefined &&
+			Object.keys(headers).some((k) => {
+				const lower = k.toLowerCase();
+				return (
+					lower !== 'accept' &&
+					lower !== 'accept-language' &&
+					lower !== 'referer'
+				);
+			});
+		const canCoalesceGet =
+			method.toUpperCase() === 'GET' && body === undefined && !hasCustomHeader;
+		const reqInit = {
 			method,
 			headers,
 			body,
 			...(navSignal ? { signal: navSignal } : {}),
-		} as Parameters<WorkerBinaryFetchFn>[1]).then(
+		} as Parameters<WorkerBinaryFetchFn>[1];
+		let binReqPromise: Promise<Awaited<ReturnType<WorkerBinaryFetchFn>>>;
+		if (canCoalesceGet) {
+			const existing = this.inflightBinaryGets.get(parsedBinUrl.href);
+			if (existing) {
+				binReqPromise = existing;
+			} else {
+				const created = loader(parsedBinUrl.href, reqInit).finally(() => {
+					if (this.inflightBinaryGets.get(parsedBinUrl.href) === created) {
+						this.inflightBinaryGets.delete(parsedBinUrl.href);
+					}
+				});
+				this.inflightBinaryGets.set(parsedBinUrl.href, created);
+				binReqPromise = created;
+			}
+		} else {
+			binReqPromise = loader(parsedBinUrl.href, reqInit);
+		}
+		void binReqPromise.then(
 			(result) => {
 				if (this.disposed || reqGen !== this.navGeneration) return;
 				const rawBody =
@@ -4526,6 +4613,16 @@ export class ShadowFrame {
 				isWidgetBridgeEnvelope(decoded.payload)
 			) {
 				const env = decoded.payload;
+				if (!this.loadedChildNodeIds.has(nodeId)) {
+					this.loadedChildNodeIds.add(nodeId);
+					const queuedOnPost = this.pendingChildWidgetMessages.get(nodeId);
+					if (queuedOnPost && queuedOnPost.length > 0) {
+						this.pendingChildWidgetMessages.delete(nodeId);
+						for (const msg of queuedOnPost) {
+							sendToChild(WIRE_OP.CUSTOM, { ...msg, tabId: childTabId });
+						}
+					}
+				}
 				if (env.direction === 'sibling-to-sibling') {
 					let targetRec: ShadowFrameChildRecord | undefined;
 					if (typeof env.targetNodeId === 'number' && env.targetNodeId > 0) {

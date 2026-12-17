@@ -2,61 +2,6 @@
    Uses PowerMouse's --pm-panel-* design tokens so every theme (Default,
    Light, Dark, SystemYA Light, and Chrome Web Store themes) stays native. */
 
-/* ---- Toolbar account pill ------------------------------------------------ */
-.vaultAccountPill {
-	position: relative;
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 34px;
-	height: 34px;
-	padding: 0;
-	border-radius: 50%;
-}
-.vaultAccountAvatar {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 24px;
-	height: 24px;
-	border-radius: 50%;
-	background: rgba(var(--pm-toolbar-fg-rgb, 255, 255, 255), 0.14);
-	color: var(--pm-toolbar-text, #fff);
-	font-size: 11px;
-	font-weight: 700;
-	line-height: 1;
-	letter-spacing: 0.02em;
-	user-select: none;
-}
-.vaultAccountPill[data-state='unlocked'] .vaultAccountAvatar {
-	background: var(--pm-panel-accent);
-	color: var(--pm-panel-on-accent);
-}
-.vaultAccountDot {
-	position: absolute;
-	right: 3px;
-	bottom: 3px;
-	width: 8px;
-	height: 8px;
-	border-radius: 50%;
-	border: 1.5px solid var(--pm-toolbar, #000);
-	background: var(--pm-panel-text-4, #5e5e62);
-}
-.vaultAccountPill[data-state='unlocked'] .vaultAccountDot {
-	background: var(--pm-panel-good);
-}
-.vaultAccountPill[data-state='locked'] .vaultAccountDot {
-	background: var(--pm-panel-warn);
-}
-.vaultAccountPill[data-state='signed_out'] .vaultAccountDot {
-	display: none;
-}
-@media only screen and (max-width: 599px) {
-	.vaultAccountPill {
-		display: none;
-	}
-}
-
 /* ---- Menu row badges ----------------------------------------------------- */
 .pmMenuItem .vaultMenuBadge {
 	margin-left: auto;
@@ -306,8 +251,8 @@
 }
 .vaultAvatarLg {
 	flex: none;
-	width: 36px;
-	height: 36px;
+	width: 40px;
+	height: 40px;
 	border-radius: 50%;
 	display: flex;
 	align-items: center;
@@ -316,6 +261,13 @@
 	color: var(--pm-panel-on-accent);
 	font-weight: 700;
 	font-size: 15px;
+	overflow: hidden;
+}
+.vaultAvatarLg img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
 }
 .vaultAccountMeta {
 	min-width: 0;
@@ -329,6 +281,14 @@
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
+.vaultAccountHandle {
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--pm-panel-text-2);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 .vaultAccountStatus {
 	font-size: 11.5px;
 	color: var(--pm-panel-text-3);
@@ -336,6 +296,159 @@
 	align-items: center;
 	gap: 6px;
 	flex-wrap: wrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.vaultDivider {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 10px 0 8px;
+	font-size: 11px;
+	color: var(--pm-panel-text-3);
+}
+.vaultDivider::before,
+.vaultDivider::after {
+	content: '';
+	flex: 1 1 0;
+	height: 1px;
+	background: var(--pm-panel-divider);
+}
+.vaultProviderGrid {
+	display: grid;
+	gap: 6px;
+	margin-bottom: 6px;
+}
+.vaultProviderBtn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	width: 100%;
+	padding: 7px 10px;
+	border: 1px solid var(--pm-panel-outline);
+	border-radius: 7px;
+	font: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: filter 0.15s ease;
+}
+.vaultProviderBtn:hover:not(:disabled) {
+	filter: brightness(1.08);
+}
+.vaultProviderBtn:disabled {
+	opacity: 0.55;
+	cursor: default;
+}
+.vaultLinkRow {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	margin-top: 10px;
+	font-size: 12px;
+	color: var(--pm-panel-text-3);
+}
+.vaultLinkBtn {
+	border: none;
+	background: transparent;
+	padding: 0;
+	color: var(--pm-panel-strong);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+.vaultLinkBtn:hover {
+	text-decoration: underline;
+}
+.vaultForgotBtn {
+	align-self: flex-end;
+	margin: -2px 0 8px;
+	border: none;
+	background: transparent;
+	padding: 0;
+	font: inherit;
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--pm-panel-text-3);
+	cursor: pointer;
+}
+.vaultForgotBtn:hover {
+	color: var(--pm-panel-text);
+}
+.vaultVerifyCard {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 8px 10px;
+	margin-bottom: 10px;
+	border-radius: 8px;
+	background: rgba(var(--pm-panel-warn-rgb), 0.14);
+	border: 1px solid rgba(var(--pm-panel-warn-rgb), 0.35);
+	font-size: 11.5px;
+	color: var(--pm-panel-text);
+}
+.vaultAdvanced {
+	margin: 6px 0 10px;
+	font-size: 11.5px;
+	color: var(--pm-panel-text-3);
+}
+.vaultAdvanced > summary {
+	cursor: pointer;
+	user-select: none;
+	padding: 2px 0;
+	color: var(--pm-panel-text-2);
+}
+.vaultAdvanced[open] > summary {
+	margin-bottom: 6px;
+}
+.vaultStepBar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.vaultBackBtn {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	border: none;
+	background: transparent;
+	padding: 2px 4px;
+	margin-left: -4px;
+	border-radius: 6px;
+	color: var(--pm-panel-text-2);
+	font: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+}
+.vaultBackBtn:hover {
+	color: var(--pm-panel-strong);
+	background: rgba(var(--pm-panel-fg-rgb), 0.08);
+}
+.vaultStepBadge {
+	font-size: 11px;
+	color: var(--pm-panel-text-3);
+}
+.vaultEmailChip {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 9px;
+	margin-bottom: 8px;
+	border-radius: 7px;
+	background: var(--pm-panel-sunken);
+	border: 1px solid var(--pm-panel-divider);
+	font-size: 12px;
+	color: var(--pm-panel-strong);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 .vaultMetaRow {
 	display: flex;

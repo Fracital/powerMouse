@@ -224,6 +224,22 @@ export function formatWasmStackTrace(
 const MAX_MODULE_CACHE = 64;
 const compiledModuleCache = new Map<bigint, WebAssembly.Module>();
 
+export function clearCompiledWasmModuleCache(): void {
+	compiledModuleCache.clear();
+}
+
+const memDataViewCache = new WeakMap<ArrayBuffer, DataView>();
+
+function getMemoryDataView(memory: WebAssembly.Memory): DataView {
+	const buf = memory.buffer;
+	let dv = memDataViewCache.get(buf);
+	if (!dv) {
+		dv = new DataView(buf);
+		memDataViewCache.set(buf, dv);
+	}
+	return dv;
+}
+
 function getOrCompileModule(
 	wasmBinary: Uint8Array,
 	wasmHash?: bigint,
@@ -264,7 +280,7 @@ function unboxWasmValToJs(
 		case TAG_HI_BOOL:
 			return payload !== 0;
 		case TAG_HI_STR: {
-			const dv = new DataView(memory.buffer);
+			const dv = getMemoryDataView(memory);
 			const len = dv.getUint32(payload + 4, true);
 			return textDecoder.decode(
 				new Uint8Array(memory.buffer, payload + 8, len),
@@ -325,7 +341,7 @@ function resolveNodeById(
 }
 
 function readShadowStack(memory: WebAssembly.Memory): WasmShadowStackFrame[] {
-	const dv = new DataView(memory.buffer);
+	const dv = getMemoryDataView(memory);
 	const depth = Math.min(dv.getUint32(HDR_STACK_DEPTH, true), SHADOW_STACK_MAX);
 	const frames: WasmShadowStackFrame[] = [];
 	for (let i = 0; i < depth; i++) {
@@ -570,7 +586,7 @@ export function getWasmClosureHandle(
 	runtime: WasmRuntimeInstance,
 	closurePtr: number,
 ): WasmClosureHandle {
-	const dv = new DataView(runtime.memory.buffer);
+	const dv = getMemoryDataView(runtime.memory);
 	const fnTableIdx = dv.getUint32(closurePtr + 4, true);
 	const fnInfo = runtime.debugInfo?.functions[fnTableIdx];
 	const fnSource =

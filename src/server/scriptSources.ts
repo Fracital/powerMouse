@@ -5,6 +5,7 @@
 // the service worker's fsrc/ route when a page actually inspects a function.
 
 import { storeName } from '../profile';
+import { isQuotaExceededError, registerQuotaReclaimer } from '../storeDB';
 
 /** External scripts at or above this byte size omit the inline source holder. */
 export const LAZY_SOURCE_MIN_BYTES = 64 * 1024;
@@ -27,6 +28,18 @@ interface Entry {
 
 const memory = new Map<string, Entry>();
 let memoryBytes = 0;
+
+registerQuotaReclaimer(async () => {
+	if (typeof caches === 'undefined') return;
+	try {
+		const cache = await caches.open(storeName(CACHE_NAME));
+		const keys = await cache.keys();
+		const drop = keys.slice(0, Math.max(1, Math.ceil(keys.length / 2)));
+		await Promise.all(drop.map((req) => cache.delete(req).catch(() => false)));
+	} catch {
+		// Cache unavailable.
+	}
+});
 
 function cacheURL(key: string): string {
 	return `${self.location.origin}/${SOURCE_ROUTE}${key}`;
@@ -66,7 +79,18 @@ export function storeScriptSource(key: string, source: Blob): void {
 	void caches
 		.open(storeName(CACHE_NAME))
 		.then(async (cache) => {
-			await cache.put(cacheURL(key), sourceResponse(source));
+			try {
+				await cache.put(cacheURL(key), sourceResponse(source));
+			} catch (error) {
+				if (!isQuotaExceededError(error)) return;
+				const keys = await cache.keys();
+				if (keys.length === 0) return;
+				const drop = keys.slice(0, Math.max(1, Math.ceil(keys.length / 2)));
+				await Promise.all(
+					drop.map((req) => cache.delete(req).catch(() => false)),
+				);
+				await cache.put(cacheURL(key), sourceResponse(source));
+			}
 			const keys = await cache.keys();
 			if (keys.length > MAX_CACHE_ENTRIES) {
 				const drop = keys.slice(0, keys.length - MAX_CACHE_ENTRIES);

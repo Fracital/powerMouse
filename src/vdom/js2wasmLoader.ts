@@ -49,6 +49,66 @@ export interface RustLiftResult {
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
+const CURRENT_SCRIPT_URL = (() => {
+	try {
+		const doc = (
+			globalThis as unknown as {
+				document?: { currentScript?: { src?: string } | null };
+			}
+		).document;
+		return typeof doc?.currentScript?.src === 'string'
+			? doc.currentScript.src
+			: '';
+	} catch {
+		return '';
+	}
+})();
+
+function resolveJs2WasmUrls(): string[] {
+	const out: string[] = [];
+	const add = (candidate: string) => {
+		if (candidate && !out.includes(candidate)) out.push(candidate);
+	};
+	const addRelativeTo = (base: string) => {
+		if (
+			!base ||
+			(!base.startsWith('http://') && !base.startsWith('https://'))
+		) {
+			return;
+		}
+		try {
+			add(new URL('js2wasm.wasm', base).href);
+		} catch {
+			// Ignore malformed base URL.
+		}
+	};
+	try {
+		const metaUrl = import.meta.url;
+		if (typeof metaUrl === 'string') addRelativeTo(metaUrl);
+	} catch {
+		// Ignore environments without import.meta.url.
+	}
+	if (CURRENT_SCRIPT_URL) {
+		addRelativeTo(CURRENT_SCRIPT_URL);
+	}
+	const g = globalThis as unknown as {
+		document?: unknown;
+		location?: { href?: string };
+	};
+	if (
+		typeof g.document === 'undefined' &&
+		typeof g.location?.href === 'string'
+	) {
+		addRelativeTo(g.location.href);
+	}
+	add('/stomp/js2wasm.wasm');
+	add('/runtime/js2wasm.wasm');
+	return out;
+}
+
+const MAX_RETAINED_WASM_MEMORY_BYTES = 16 * 1024 * 1024;
+
+let cachedModule: WebAssembly.Module | null = null;
 let cachedExports: Js2WasmExports | null = null;
 
 /**
@@ -69,8 +129,23 @@ export function initJs2Wasm(
 							) as ArrayBuffer)
 						: input,
 				);
+	cachedModule = mod;
 	const inst = new WebAssembly.Instance(mod, {});
 	cachedExports = inst.exports as unknown as Js2WasmExports;
+}
+
+/**
+ * Releases the live `js2wasm.wasm` instance (and its grown linear memory) while
+ * keeping the compiled `WebAssembly.Module` cached for fast re-instantiation.
+ */
+export function resetJs2WasmInstance(): void {
+	cachedExports = null;
+}
+
+function maybeTrimWasmInstance(ex: Js2WasmExports): void {
+	if (ex.memory.buffer.byteLength > MAX_RETAINED_WASM_MEMORY_BYTES) {
+		cachedExports = null;
+	}
 }
 
 function loadWasmBytesNode(): Uint8Array | null {
@@ -156,7 +231,7 @@ function loadWasmBytesSyncXhr(): Uint8Array | null {
 	).XMLHttpRequest;
 	if (typeof Xhr !== 'function') return null;
 
-	const urls = ['./js2wasm.wasm', '/stomp/js2wasm.wasm', '/js2wasm.wasm'];
+	const urls = resolveJs2WasmUrls();
 	for (const url of urls) {
 		try {
 			const xhr = new Xhr();
@@ -191,6 +266,11 @@ function loadWasmBytesSyncXhr(): Uint8Array | null {
 
 function getExports(): Js2WasmExports {
 	if (cachedExports) return cachedExports;
+	if (cachedModule) {
+		const inst = new WebAssembly.Instance(cachedModule, {});
+		cachedExports = inst.exports as unknown as Js2WasmExports;
+		return cachedExports;
+	}
 
 	const bytes = loadWasmBytesNode() ?? loadWasmBytesSyncXhr();
 	if (!bytes) {
@@ -259,6 +339,7 @@ export function compileJsWithRust(
 	} finally {
 		if (urlPtr !== 0) ex.dealloc(urlPtr, urlBytes.byteLength);
 		if (srcPtr !== 0) ex.dealloc(srcPtr, srcBytes.byteLength);
+		maybeTrimWasmInstance(ex);
 	}
 }
 
@@ -326,5 +407,6 @@ export function liftScopesWithRust(
 	} finally {
 		if (idPtr !== 0) ex.dealloc(idPtr, idBytes.byteLength);
 		if (srcPtr !== 0) ex.dealloc(srcPtr, srcBytes.byteLength);
+		maybeTrimWasmInstance(ex);
 	}
 }

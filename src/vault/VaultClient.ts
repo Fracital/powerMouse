@@ -180,7 +180,14 @@ export class VaultClient {
 	#storageSet(suffix: string, value: string): void {
 		const base = this.#storageKeyBase(suffix);
 		if (this.#customStorage) {
-			this.#customStorage.setItem(profileStoreName(base, this.#profile), value);
+			try {
+				this.#customStorage.setItem(
+					profileStoreName(base, this.#profile),
+					value,
+				);
+			} catch {
+				// storage quota or restricted context
+			}
 			return;
 		}
 		if (typeof globalThis.localStorage === 'undefined') return;

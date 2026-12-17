@@ -1055,3 +1055,224 @@ test('Reddit live fixes: Tailwind escaped quotes in ScopedCSS (TS + WASM), strea
 		pool.dispose();
 	}
 });
+
+test('Reddit Shreddit posts: named <slot> projection, :not(:defined) host marker, adopted declarative ShadowRoot sheets, and dark-mode :root text color cascade', async () => {
+	// 1. Verify :root -> .stomp-html unification and :not(:defined) / :defined rewriting
+	//    in both TS and Rust WASM ScopedCSS so Reddit dark-mode text color and
+	//    worker-upgraded custom elements match real browser behavior.
+	const redditThemeAndDefinedCss = [
+		'.theme-light,:root{--color-tone-1:#1a1a1b;--color-tone-7:#ffffff;--color-neutral-content:#33464c}',
+		'@media (prefers-color-scheme:dark){:root:not(.theme-light){--color-tone-1:#d7dadc;--color-tone-7:#0e1113;--color-neutral-content:#b7cad4}}',
+		'.theme-dark,.theme-light,:root{background:var(--color-tone-7);color:var(--color-tone-1)}',
+		'shreddit-post:not(:defined){display:none}',
+		'shreddit-post:defined{display:block}',
+	].join('\n');
+
+	for (const useWasm of [false, true]) {
+		setScopedCssWasmEnabled(useWasm);
+		const darkScoped = scopeCSS(redditThemeAndDefinedCss, {
+			instanceId: 'reddit-dark',
+			namespaceCustomProps: true,
+			scopeViewportUnits: true,
+			mediaEnv: {
+				width: 1280,
+				height: 800,
+				colorScheme: 'dark',
+				mediaType: 'screen',
+				dpr: 1,
+			},
+		});
+		// Both :root and :root:not(.theme-light) must target .stomp-html (same element)
+		// so dark-mode --color-tone-1 overrides light-mode --color-tone-1 before color: var(...) resolves.
+		assert.ok(
+			!darkScoped.css.includes(':host'),
+			`useWasm=${useWasm}: bare :root should map to .stomp-html, not :host`,
+		);
+		assert.ok(
+			darkScoped.css.includes('.theme-light,.stomp-html {') &&
+				darkScoped.css.includes('.stomp-html:not(.theme-light) {'),
+			`useWasm=${useWasm}: :root and :root:not(.theme-light) should share .stomp-html`,
+		);
+		assert.ok(
+			darkScoped.css.includes(
+				'shreddit-post:not(:defined):not([data-vdom-defined])',
+			),
+			`useWasm=${useWasm}: :not(:defined) should exclude worker-defined custom elements`,
+		);
+		assert.ok(
+			darkScoped.css.includes(
+				'shreddit-post:is(:defined, [data-vdom-defined])',
+			),
+			`useWasm=${useWasm}: :defined should include worker-defined custom elements`,
+		);
+	}
+
+	// shadowRootMode should also rewrite :not(:defined) / :defined for nested custom elements.
+	const srDefScoped = scopeCSS(
+		':host { color: var(--color-neutral-content); } faceplate-img:not(:defined) { visibility: hidden; }',
+		{
+			instanceId: 'reddit-dark-sr',
+			namespaceCustomProps: true,
+			shadowRootMode: true,
+		},
+	);
+	assert.ok(
+		srDefScoped.css.includes(
+			'faceplate-img:not(:defined):not([data-vdom-defined])',
+		),
+		'shadowRootMode should rewrite :not(:defined)',
+	);
+
+	// 2. End-to-end Worker test: streamed <shreddit-post> with Declarative Shadow DOM
+	//    named <slot>s, Light DOM slotted children, adoptedStyleSheets, and customElements.define.
+	const redditPostsHtml = `<!doctype html>
+<html class="theme-beta" dir="ltr" lang="en">
+<head>
+	<style>
+		.theme-light, :root { --color-tone-1: #1a1a1b; --color-tone-7: #ffffff; }
+		@media (prefers-color-scheme: dark) {
+			:root:not(.theme-light) { --color-tone-1: #d7dadc; --color-tone-7: #0e1113; }
+		}
+		.theme-dark, .theme-light, :root { background: var(--color-tone-7); color: var(--color-tone-1); }
+		shreddit-post:not(:defined) { display: none; }
+		shreddit-post:defined { display: block; }
+	</style>
+	<script>
+		const postSheet = new CSSStyleSheet();
+		postSheet.replaceSync(':host { display: block; color: var(--color-tone-1); }');
+
+		customElements.define('suspense-replace', class extends HTMLElement {
+			connectedCallback() {
+				const root = this.getRootNode();
+				const target = root.querySelector(this.getAttribute('target'));
+				const tpl = root.querySelector(this.getAttribute('template'));
+				if (target && tpl) {
+					const adopted = document.adoptNode(tpl.content);
+					customElements.upgrade(adopted);
+					target.replaceWith(adopted);
+					tpl.remove();
+				}
+				this.remove();
+			}
+		});
+
+		customElements.define('shreddit-post', class extends HTMLElement {
+			connectedCallback() {
+				const sr = this.shadowRoot || this.attachShadow({ mode: 'open' });
+				sr.adoptedStyleSheets = [postSheet];
+			}
+		});
+	</script>
+</head>
+<body>
+	<shreddit-feed>
+		<div id="feed-slot"></div>
+	</shreddit-feed>
+</body>
+</html>
+<template for="feed-slot">
+	<article>
+		<shreddit-post id="post-1" post-title="Real Reddit Post">
+			<template shadowrootmode="open">
+				<div class="post-shell" part="shell">
+					<slot name="credit-bar"></slot>
+					<slot name="title"></slot>
+					<slot name="post-media-container"></slot>
+					<slot name="full-post-link"></slot>
+				</div>
+			</template>
+			<a slot="full-post-link" href="/r/test/comments/1">Full link</a>
+			<span slot="credit-bar">r/programming • 2h ago</span>
+			<a slot="title" href="/r/test/comments/1">Named slot title renders</a>
+			<div slot="post-media-container"><p>Post body content</p></div>
+		</shreddit-post>
+	</article>
+	<hr>
+</template>
+<suspense-replace target="#feed-slot" template="template[for=feed-slot]"></suspense-replace>`;
+
+	const hostDoc = createMockHostDoc();
+	const container = hostDoc.createElement('div');
+	const pool = new WorkerPool({
+		workerFactory: () => new NodeWorkerAdapter(),
+	});
+	const frameErrors = [];
+
+	const frame = createShadowFrame(container, {
+		inProcess: false,
+		instanceId: 'reddit-named-slots',
+		workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+		pool,
+		hostDocument: hostDoc,
+		hostEnv: { colorScheme: 'dark' },
+		fetchHtml: async (url) => ({ html: redditPostsHtml, url, cookies: '' }),
+		fetchResource: async () => '',
+		onError: (err) => frameErrors.push(err),
+	});
+
+	try {
+		await frame.navigate('https://www.reddit.com/');
+		const postHost = await waitFor(
+			() => findHostElementByTag(container, 'SHREDDIT-POST'),
+			5000,
+		);
+		assert.ok(postHost, 'Host DOM should contain <shreddit-post>');
+		assert.equal(frameErrors.length, 0);
+
+		// 1. Host <shreddit-post> must receive data-vdom-defined marker while guest DOM does not see it.
+		assert.equal(
+			postHost.getAttribute('data-vdom-defined'),
+			'',
+			'Upgraded host <shreddit-post> should carry data-vdom-defined attribute',
+		);
+		const guestHasMarker = await frame.eval(
+			`document.getElementById('post-1')?.hasAttribute('data-vdom-defined')`,
+		);
+		assert.equal(
+			guestHasMarker,
+			false,
+			'data-vdom-defined must remain host-only and invisible to guest DOM',
+		);
+
+		// 2. Light DOM slotted children must preserve their slot attributes in ViewportHost.
+		const lightSlotAttrs = postHost.children
+			.map((c) => c.getAttribute('slot'))
+			.filter(Boolean)
+			.sort();
+		assert.deepEqual(lightSlotAttrs, [
+			'credit-bar',
+			'full-post-link',
+			'post-media-container',
+			'title',
+		]);
+
+		// 3. Adopted Declarative ShadowRoot must be mounted with named <slot>s AND synced adoptedStyleSheets.
+		assert.ok(
+			postHost.shadowRoot,
+			'<shreddit-post> should have native open ShadowRoot',
+		);
+		const collectSlots = (node, out = []) => {
+			if (!node) return out;
+			if (node.tagName === 'SLOT') out.push(node.getAttribute('name'));
+			for (const c of node.childNodes || []) collectSlots(c, out);
+			return out;
+		};
+		assert.deepEqual(collectSlots(postHost.shadowRoot).sort(), [
+			'credit-bar',
+			'full-post-link',
+			'post-media-container',
+			'title',
+		]);
+		const srStyle = await waitFor(
+			() => findHostElementByTag(postHost.shadowRoot, 'STYLE'),
+			3000,
+		);
+		assert.ok(
+			srStyle && /--stomp-[a-z0-9-]+-color-tone-1/.test(srStyle.textContent),
+			`Adopted declarative ShadowRoot should receive adoptedStyleSheets, got: ${srStyle?.textContent}`,
+		);
+	} finally {
+		frame.dispose();
+		pool.dispose();
+	}
+});

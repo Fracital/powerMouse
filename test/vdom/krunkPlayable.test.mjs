@@ -1252,7 +1252,22 @@ describe('krunk.io playability & low-latency game rendering', () => {
 				),
 				'Material Icons URL must remain pinned in ViewportHost.resolvedBlobUrls after >512 image assets',
 			);
-			assert.equal(revoked.size, 0, 'font blob URLs must not be revoked');
+			const gameFontBlob = vp.resolvedBlobUrls.get(
+				'https://krunk.io/css/fonts/FrVrKrunkerBold2.ttf',
+			);
+			const materialIconsBlob = vp.resolvedBlobUrls.get(
+				'https://krunk.io/css/fonts/flUhRq6tzZclQEJ-Vdg-IuiaDsNc.woff2',
+			);
+			assert.equal(
+				revoked.has(gameFontBlob),
+				false,
+				'GameFont blob URL must not be revoked',
+			);
+			assert.equal(
+				revoked.has(materialIconsBlob),
+				false,
+				'Material Icons blob URL must not be revoked',
+			);
 
 			shadow.dispose();
 			assert.equal(

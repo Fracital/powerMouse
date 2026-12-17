@@ -29,6 +29,7 @@
 // script of 4 MB or more; and there could be 300, which Discord's 450 to
 // 700 scripts pushed out of each other on every visit.
 import { storeName } from '../profile';
+import { isQuotaExceededError, registerQuotaReclaimer } from '../storeDB';
 import { fieldList } from './fieldList';
 
 const STORE = 'stomp-rewrite-cache';
@@ -56,6 +57,9 @@ export type RewriteCacheOutcome = 'hit' | 'miss' | 'skip';
 
 export class RewriteCache {
 	#store?: Promise<Cache | null>;
+	constructor() {
+		registerQuotaReclaimer(() => this.#evictHalf());
+	}
 	#open(): Promise<Cache | null> {
 		if (typeof caches === 'undefined') return Promise.resolve(null);
 		return (this.#store ??= caches.open(storeName(STORE)).catch(() => {
@@ -333,7 +337,14 @@ export class RewriteCache {
 			const store = await this.#open();
 			if (!store) return;
 			const sizes = await this.#load(store);
-			await store.put(request, response);
+			try {
+				await store.put(request, response);
+			} catch (putError) {
+				if (isQuotaExceededError(putError)) {
+					await this.#evictHalf(store, sizes);
+				}
+				return;
+			}
 			// put again, it is the newest
 			this.#total -= sizes.get(request.url) ?? 0;
 			sizes.delete(request.url);
@@ -351,6 +362,30 @@ export class RewriteCache {
 			}
 		} catch (error) {
 			// a full or unavailable store: the output is simply not kept
+		}
+	}
+	async #evictHalf(
+		existingStore?: Cache,
+		existingSizes?: Map<string, number>,
+	): Promise<void> {
+		try {
+			const store = existingStore ?? (await this.#open());
+			if (!store) return;
+			const sizes = existingSizes ?? (await this.#load(store));
+			const marker = this.#request(GENERATION).url;
+			const toDrop = Math.max(1, Math.ceil(sizes.size / 2));
+			let dropped = 0;
+			for (const [url, kept] of [...sizes]) {
+				if (dropped >= toDrop) break;
+				if (url === marker) continue;
+				sizes.delete(url);
+				this.#keys?.delete(url);
+				this.#total -= kept;
+				await store.delete(url).catch(() => {});
+				dropped++;
+			}
+		} catch {
+			// Ignore eviction errors under quota pressure.
 		}
 	}
 	async #delete(url: string) {

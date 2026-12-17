@@ -562,4 +562,156 @@ mod tests {
             "cross-site subresource Set-Cookie must be stripped"
         );
     }
+
+    #[test]
+    fn http1_handles_103_early_hints_and_latin1_headers() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload; as=style\r\n\r\n",
+        );
+        raw.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n");
+        // Non-UTF-8 Latin-1 byte (0xE9 = é) in a response header value (RFC 9110 obs-text).
+        raw.extend_from_slice(b"X-Cafe: caf\xe9\r\nContent-Length: 14\r\n\r\n<h1>Speed</h1>");
+
+        let resp = crate::fetch::read_http1_response(
+            std::io::Cursor::new(raw),
+            "https://www.speedtest.net/",
+            "GET",
+            1024 * 1024,
+        )
+        .expect("103 + Latin-1 header response must parse");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"<h1>Speed</h1>");
+    }
+
+    #[test]
+    fn http1_handles_chunked_lf_only_and_eof_without_close_notify() {
+        // Chunked with chunk extension and bare LF terminator.
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\nhello\n6\r\n world\r\n0\r\n\r\n";
+        let resp = crate::fetch::read_http1_response(
+            std::io::Cursor::new(&chunked[..]),
+            "https://example.com/",
+            "GET",
+            1024,
+        )
+        .expect("chunked LF-only response must parse");
+        assert_eq!(resp.body, b"hello world");
+
+        // HTTP/1.0 close-delimited reader that raises UnexpectedEof (like TLS without close_notify).
+        struct AbruptTlsReader {
+            data: Vec<u8>,
+            pos: usize,
+        }
+        impl std::io::Read for AbruptTlsReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos >= self.data.len() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "peer closed connection without sending TLS close_notify",
+                    ));
+                }
+                let n = buf.len().min(self.data.len() - self.pos);
+                buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+        let eof_stream = AbruptTlsReader {
+            data: b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<p>ok</p>".to_vec(),
+            pos: 0,
+        };
+        let resp2 = crate::fetch::read_http1_response(
+            eof_stream,
+            "https://example.com/",
+            "GET",
+            1024,
+        )
+        .expect("EOF-delimited body with TLS UnexpectedEof must succeed");
+        assert_eq!(resp2.body, b"<p>ok</p>");
+    }
+
+    #[test]
+    fn http1_handles_zlib_deflate_raw_deflate_empty_gzip_and_head() {
+        use flate2::write::{DeflateEncoder, ZlibEncoder};
+        use flate2::Compression;
+        use std::io::Write;
+
+        // 1. Standard RFC 1950 zlib-wrapped deflate.
+        let mut zenc = ZlibEncoder::new(Vec::new(), Compression::default());
+        zenc.write_all(b"<html>zlib-deflate</html>").unwrap();
+        let zbytes = zenc.finish().unwrap();
+        let mut raw_zlib = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: {}\r\n\r\n",
+            zbytes.len()
+        )
+        .into_bytes();
+        raw_zlib.extend_from_slice(&zbytes);
+        let r1 = crate::fetch::read_http1_response(
+            std::io::Cursor::new(raw_zlib),
+            "https://example.com/",
+            "GET",
+            1024,
+        )
+        .expect("zlib deflate must decode");
+        assert_eq!(r1.body, b"<html>zlib-deflate</html>");
+
+        // 2. Legacy raw RFC 1951 deflate fallback.
+        let mut denc = DeflateEncoder::new(Vec::new(), Compression::default());
+        denc.write_all(b"<html>raw-deflate</html>").unwrap();
+        let dbytes = denc.finish().unwrap();
+        let mut raw_def = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: {}\r\n\r\n",
+            dbytes.len()
+        )
+        .into_bytes();
+        raw_def.extend_from_slice(&dbytes);
+        let r2 = crate::fetch::read_http1_response(
+            std::io::Cursor::new(raw_def),
+            "https://example.com/",
+            "GET",
+            1024,
+        )
+        .expect("raw deflate fallback must decode");
+        assert_eq!(r2.body, b"<html>raw-deflate</html>");
+
+        // 3. Empty body with Content-Encoding: gzip (e.g. 302 redirect) must not fail.
+        let empty_gz = b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Encoding: gzip\r\nContent-Length: 0\r\n\r\n";
+        let r3 = crate::fetch::read_http1_response(
+            std::io::Cursor::new(&empty_gz[..]),
+            "https://example.com/",
+            "GET",
+            1024,
+        )
+        .expect("empty gzip redirect must succeed");
+        assert_eq!(r3.status, 302);
+        assert!(r3.body.is_empty());
+
+        // 4. HEAD request with Content-Length must not hang/fail trying to read a body.
+        let head_resp = b"HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n";
+        let r4 = crate::fetch::read_http1_response(
+            std::io::Cursor::new(&head_resp[..]),
+            "https://example.com/",
+            "HEAD",
+            1024,
+        )
+        .expect("HEAD response with Content-Length must succeed");
+        assert_eq!(r4.status, 200);
+        assert!(r4.body.is_empty());
+
+        // 5. build_http1_request strips unsupported client Accept-Encoding (br/zstd).
+        let url = url::Url::parse("https://www.speedtest.net/").unwrap();
+        let wire = crate::fetch::build_http1_request(
+            &url,
+            &FetchRequest {
+                url: url.as_str().into(),
+                method: "GET".into(),
+                headers: vec![("Accept-Encoding".into(), "gzip, deflate, br, zstd".into())],
+                body: vec![],
+            },
+        );
+        let wire_str = String::from_utf8(wire).unwrap();
+        assert!(wire_str.contains("Accept-Encoding: gzip, deflate, identity\r\n"));
+        assert!(!wire_str.contains("br"));
+        assert!(!wire_str.contains("zstd"));
+    }
 }

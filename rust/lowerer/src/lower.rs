@@ -79,7 +79,7 @@ struct IdentOccurrence {
 struct ThisOccurrence {
 	span: Span,
 	scope: usize,
-	after_new: bool,
+	needs_leading_semi: bool,
 }
 
 struct HoistedFunction {
@@ -443,6 +443,12 @@ impl<'s> Analyzer<'s> {
 	fn walk_formal_parameters(&mut self, params: &FormalParameters<'_>, fn_scope: usize) {
 		for item in &params.items {
 			self.walk_binding_pattern(&item.pattern, fn_scope, BindingStorage::Local, None);
+			if let Some(init) = &item.initializer {
+				let prev_top = self.is_top_level_stmt;
+				self.is_top_level_stmt = false;
+				self.visit_expression(init);
+				self.is_top_level_stmt = prev_top;
+			}
 		}
 		if let Some(rest) = &params.rest {
 			self.walk_binding_pattern(&rest.rest.argument, fn_scope, BindingStorage::Local, None);
@@ -966,10 +972,11 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 				self.record_ident(id.name.as_str(), id.span, self.current_scope, IdentRole::Ref, needs_semi);
 			}
 			Expression::ThisExpression(te) => {
+				let needs_semi = self.asi_guard_starts.contains(&te.span.start);
 				self.this_occurrences.push(ThisOccurrence {
 					span: te.span,
 					scope: self.current_scope,
-					after_new: false,
+					needs_leading_semi: needs_semi,
 				});
 			}
 			Expression::FunctionExpression(func) => {
@@ -1034,15 +1041,7 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 				self.visit_template_literal(&tt.quasi);
 			}
 			Expression::NewExpression(ne) => {
-				if let Expression::ThisExpression(te) = &ne.callee {
-					self.this_occurrences.push(ThisOccurrence {
-						span: te.span,
-						scope: self.current_scope,
-						after_new: true,
-					});
-				} else {
-					self.visit_expression(&ne.callee);
-				}
+				self.visit_expression(&ne.callee);
 				for arg in &ne.arguments {
 					self.visit_argument(arg);
 				}
@@ -1352,10 +1351,12 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 		if analyzer.scopes[th.scope].is_this_strict {
 			continue;
 		}
-		let text = if th.after_new {
-			"(__stomp_this__(this))"
+		let is_return_tail_start = return_tail.is_some_and(|rt| th.span.start == rt.start);
+		let emit_semi = th.needs_leading_semi && !is_return_tail_start;
+		let text = if emit_semi {
+			";(__stomp_this__(this))"
 		} else {
-			"__stomp_this__(this)"
+			"(__stomp_this__(this))"
 		};
 		all_edits.push(Edit::replace(
 			EditSpan::new(th.span.start, th.span.end),
@@ -1533,13 +1534,35 @@ mod tests {
 
 	#[test]
 	fn normalizes_sloppy_this_and_preserves_strict() {
-		let src = "function s() { return this; } function st() { 'use strict'; return this; } new this();";
+		let src = "function s() { return this; } function st() { 'use strict'; return this; } new this(); new this.Foo(); new this['Bar'](); this?.x;";
 		let LowerResult::Lowered(out) = lower_compartment_script(src, true) else {
 			panic!("expected lowered");
 		};
-		assert!(out.contains("return __stomp_this__(this);"), "got: {out}");
+		assert!(out.contains("return (__stomp_this__(this));"), "got: {out}");
 		assert!(out.contains("'use strict'; return this;"), "got: {out}");
 		assert!(out.contains("new (__stomp_this__(this))()"), "got: {out}");
+		assert!(out.contains("new (__stomp_this__(this)).Foo()"), "got: {out}");
+		assert!(out.contains("new (__stomp_this__(this))['Bar']()"), "got: {out}");
+		assert!(out.contains("(__stomp_this__(this))?.x"), "got: {out}");
+	}
+
+	#[test]
+	fn rewrites_free_globals_in_default_formal_parameters() {
+		let src = "function f(w = window, d = document) { return [w, d]; } const g = (a = window, { b = document } = window) => [a, b];\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, true) else {
+			panic!("expected lowered");
+		};
+		assert!(out.contains("function f(w = __stomp_env__.window, d = ('document' in __stomp_lex__?__stomp_lex__:__stomp_env__).document)"), "got: {out}");
+		assert!(out.contains("(a = __stomp_env__.window, { b = ('document' in __stomp_lex__?__stomp_lex__:__stomp_env__).document } = __stomp_env__.window)"), "got: {out}");
+	}
+
+	#[test]
+	fn preserves_asi_before_parenthesized_sloppy_this() {
+		let src = "foo()\nthis.x = 1;\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, true) else {
+			panic!("expected lowered");
+		};
+		assert!(out.contains(";(__stomp_this__(this)).x = 1;"), "got: {out}");
 	}
 
 	#[test]

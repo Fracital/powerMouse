@@ -491,7 +491,6 @@ export class SwEdgeBundleManager {
 				(response.status === 404 ||
 					response.status === 405 ||
 					response.status === 501 ||
-					response.status === 502 ||
 					response.status === 503)
 			) {
 				this.backoffUntil = Date.now() + this.backoffMs;

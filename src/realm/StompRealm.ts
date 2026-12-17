@@ -2072,7 +2072,6 @@ export function createRealmBackend(
 						enumerable: false,
 					});
 				})()`,
-				{ filename: 'stomp-realm-eval.js' },
 			).runInContext(ctx);
 		} catch {
 			// Ignore if eval cannot be wrapped in this context.
@@ -2272,6 +2271,9 @@ export function createRealmBackend(
 				'__stomp_env__',
 				'__stomp_this__',
 				'__stomp_lex__',
+				'window',
+				'self',
+				'globalThis',
 				lowered.code,
 			);
 			PRELOWERED_COMPARTMENT_3ARG_FNS.add(fn);
@@ -2291,12 +2293,18 @@ export function createRealmBackend(
 					env: Record<string, unknown>,
 					normThis: (v: unknown) => unknown,
 					lex: Record<string, unknown>,
+					win: Record<string, unknown>,
+					selfRef: Record<string, unknown>,
+					globalRef: Record<string, unknown>,
 				) => unknown
 			).call(
 				compartmentGlobal,
 				compartmentGlobal,
 				resolveCompartmentThis,
 				lexicalEnv,
+				compartmentGlobal,
+				compartmentGlobal,
+				compartmentGlobal,
 			),
 		);
 
@@ -2306,6 +2314,9 @@ export function createRealmBackend(
 		env: Record<string, unknown>,
 		normThis: (v: unknown) => unknown,
 		lex: Record<string, unknown>,
+		win: Record<string, unknown>,
+		selfRef: Record<string, unknown>,
+		globalRef: Record<string, unknown>,
 	) => (...args: unknown[]) => unknown;
 	interface CompartmentFnCacheEntry {
 		readonly params: string;
@@ -2396,6 +2407,9 @@ export function createRealmBackend(
 				'__stomp_env__',
 				'__stomp_this__',
 				'__stomp_lex__',
+				'window',
+				'self',
+				'globalThis',
 				lowered.code,
 			) as PreloweredFnFactory;
 		} catch (err) {
@@ -2437,6 +2451,9 @@ export function createRealmBackend(
 							compartmentGlobal,
 							resolveCompartmentThis,
 							lexicalEnv,
+							compartmentGlobal,
+							compartmentGlobal,
+							compartmentGlobal,
 						),
 					);
 					return cached.needsThisWrapper
@@ -2487,6 +2504,9 @@ export function createRealmBackend(
 						compartmentGlobal,
 						resolveCompartmentThis,
 						lexicalEnv,
+						compartmentGlobal,
+						compartmentGlobal,
+						compartmentGlobal,
 					),
 				);
 				return needsThisWrapper ? wrapCompartmentFunction(compiled) : compiled;
@@ -2711,7 +2731,13 @@ export function createRealmBackend(
 			if (prelowered) {
 				// Pre-lowered by Estrogen (`__stomp_env__.<name>`): zero `with(Proxy)`
 				// and zero direct `eval` so V8 Maglev/TurboFan JITs natively.
-				const fn = new Function('__stomp_env__', code);
+				const fn = new Function(
+					'__stomp_env__',
+					'window',
+					'self',
+					'globalThis',
+					code,
+				);
 				PRELOWERED_COMPARTMENT_FNS.add(fn);
 				return fn;
 			}
@@ -2733,7 +2759,17 @@ export function createRealmBackend(
 			}
 			if (PRELOWERED_COMPARTMENT_FNS.has(compiled as object)) {
 				return runWithSanitizer(() =>
-					(compiled as (s: Record<string, unknown>) => unknown).call(
+					(
+						compiled as (
+							s: Record<string, unknown>,
+							win: Record<string, unknown>,
+							selfRef: Record<string, unknown>,
+							globalRef: Record<string, unknown>,
+						) => unknown
+					).call(
+						compartmentGlobal,
+						compartmentGlobal,
+						compartmentGlobal,
 						compartmentGlobal,
 						compartmentGlobal,
 					),
@@ -2758,10 +2794,27 @@ export function createRealmBackend(
 		},
 		evalRaw(code: string, filename?: string, prelowered?: boolean): unknown {
 			if (prelowered) {
-				const runner = new Function('__stomp_env__', code) as (
+				const runner = new Function(
+					'__stomp_env__',
+					'window',
+					'self',
+					'globalThis',
+					code,
+				) as (
 					scope: Record<string, unknown>,
+					win: Record<string, unknown>,
+					selfRef: Record<string, unknown>,
+					globalRef: Record<string, unknown>,
 				) => unknown;
-				return runWithSanitizer(() => runner(compartmentGlobal));
+				return runWithSanitizer(() =>
+					runner.call(
+						compartmentGlobal,
+						compartmentGlobal,
+						compartmentGlobal,
+						compartmentGlobal,
+						compartmentGlobal,
+					),
+				);
 			}
 			// Run inside `with (__scope__)` + strict IIFE so global reads/writes hit
 			// the compartment proxy and sloppy `this` never leaks host `globalThis`.

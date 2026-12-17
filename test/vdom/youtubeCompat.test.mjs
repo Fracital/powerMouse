@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { describe, it } from 'node:test';
 import {
 	buildHostResetCSS,
@@ -6,6 +7,7 @@ import {
 	deriveResponseKey,
 	EdgeBundleClient,
 	fnv1a64UrlHash,
+	initScopedCssWasm,
 	installWorkerDomGlobals,
 	MUTATION_OP,
 	PB_ENTRY_TYPE,
@@ -949,49 +951,109 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		}
 	});
 
-	it('rewrites rem units against --stomp-rem and maps html/:root font-size (10px, 62.5%, calc, inline)', () => {
-		// 1. :host reset initializes --stomp-rem: 16px
+	it('rewrites rem units against --vdom-rem and maps html/:root font-size (10px, 62.5%, html:not(.style-scope), calc, inline, estrogen-safe)', () => {
+		// 1. :host reset initializes --vdom-rem: 16px (neutral token not rewritten by estrogen)
 		const reset = buildHostResetCSS();
-		assert.ok(reset.includes('--stomp-rem: 16px;'));
+		assert.ok(reset.includes('--vdom-rem: 16px;'));
+		assert.ok(!reset.includes('--stomp-rem'));
 
-		// 2. YouTube root stylesheet: html { font-size: 10px; } + rem lengths
+		// 1b. Verify demo/estrogen.toml `names` do not match `--vdom-rem`, and
+		// scopedCss.wasm emits `--vdom-rem` with zero `--stomp-rem` occurrences
+		// so estrogen-renamed JS and unrenamed WASM never diverge.
+		const estrogenToml = fs.readFileSync(
+			new URL('../../demo/estrogen.toml', import.meta.url),
+			'utf8',
+		);
+		const namesMatch = /^names\s*=\s*\[([^\]]+)\]/m.exec(estrogenToml);
+		assert.ok(namesMatch, 'expected names list in demo/estrogen.toml');
+		const estrogenNames = [...namesMatch[1].matchAll(/"([^"]+)"/g)].map((m) =>
+			m[1].toLowerCase(),
+		);
+		for (const name of estrogenNames) {
+			assert.ok(
+				!'--vdom-rem'.includes(name),
+				`rem CSS variable --vdom-rem must not contain estrogen-renamed token "${name}"`,
+			);
+		}
+		const wasmBytes = fs.readFileSync(
+			new URL('../../src/wasm/scopedCss.wasm', import.meta.url),
+		);
+		const wasmLatin1 = wasmBytes.toString('latin1');
+		assert.ok(
+			wasmLatin1.includes('--vdom-rem'),
+			'scopedCss.wasm must emit --vdom-rem',
+		);
+		assert.ok(
+			!wasmLatin1.includes('--stomp-rem'),
+			'scopedCss.wasm must not contain estrogen-vulnerable --stomp-rem',
+		);
+		assert.equal(initScopedCssWasm(wasmBytes), true);
+
+		// 2. YouTube root stylesheet: html, html:not(.style-scope), html[typography] + rem lengths
 		const ytScoped = scopeCSS(
 			`
 			html { font-size: 10px; }
+			html:not(.style-scope) { font-size: 10px; }
+			html[typography] { font-size: 62.5%; }
 			.title { font-size: 1.4rem; line-height: 2rem; margin: -0.5rem 1.25rem; }
 			.pad { padding-left: calc(2rem + 4px); }
 			@media (min-width: 40rem) {
 				.title { font-size: 1.6rem; }
 			}
 			`,
-			{ instanceId: 'yt-rem', scopeViewportUnits: true },
+			{
+				instanceId: 'yt-rem',
+				htmlClass: 'vlnhe-html',
+				scopeViewportUnits: true,
+			},
 		);
 		assert.ok(
 			ytScoped.css.includes(
-				'.stomp-html { font-size: 10px; --stomp-rem: 10px; }',
+				'.vlnhe-html { font-size: 10px; --vdom-rem: 10px; }',
 			),
-			`expected --stomp-rem: 10px on .stomp-html, got:\n${ytScoped.css}`,
-		);
-		assert.ok(
-			ytScoped.css.includes('font-size: calc(1.4 * var(--stomp-rem, 16px));'),
-		);
-		assert.ok(
-			ytScoped.css.includes('line-height: calc(2 * var(--stomp-rem, 16px));'),
+			`expected --vdom-rem: 10px on .vlnhe-html, got:\n${ytScoped.css}`,
 		);
 		assert.ok(
 			ytScoped.css.includes(
-				'margin: calc(-0.5 * var(--stomp-rem, 16px)) calc(1.25 * var(--stomp-rem, 16px));',
+				'.vlnhe-html:not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }',
+			),
+			`expected --vdom-rem: 10px on .vlnhe-html:not(.style-scope), got:\n${ytScoped.css}`,
+		);
+		assert.ok(
+			ytScoped.css.includes(
+				'.vlnhe-html[typography] { font-size: 62.5%; --vdom-rem: 10px; }',
+			),
+			`expected --vdom-rem: 10px on .vlnhe-html[typography], got:\n${ytScoped.css}`,
+		);
+		assert.ok(
+			ytScoped.css.includes('font-size: calc(1.4 * var(--vdom-rem, 16px));'),
+		);
+		assert.ok(
+			ytScoped.css.includes('line-height: calc(2 * var(--vdom-rem, 16px));'),
+		);
+		assert.ok(
+			ytScoped.css.includes(
+				'margin: calc(-0.5 * var(--vdom-rem, 16px)) calc(1.25 * var(--vdom-rem, 16px));',
 			),
 		);
 		assert.ok(
 			ytScoped.css.includes(
-				'padding-left: calc(calc(2 * var(--stomp-rem, 16px)) + 4px);',
+				'padding-left: calc(calc(2 * var(--vdom-rem, 16px)) + 4px);',
 			),
 		);
 		// @media prelude keeps 40rem intact while rewriting declarations inside
 		assert.ok(ytScoped.css.includes('@media (min-width: 40rem)'));
 		assert.ok(
-			ytScoped.css.includes('font-size: calc(1.6 * var(--stomp-rem, 16px));'),
+			ytScoped.css.includes('font-size: calc(1.6 * var(--vdom-rem, 16px));'),
+		);
+
+		// 2b. ShadowRoot mode (JS path) uses the exact same --vdom-rem variable
+		const srScoped = scopeCSS('.yt-icon { width: 2.4rem; height: 2.4rem; }', {
+			instanceId: 'yt-sr',
+			shadowRootMode: true,
+		});
+		assert.ok(
+			srScoped.css.includes('width: calc(2.4 * var(--vdom-rem, 16px));'),
 		);
 
 		// 3. Percentage root font-size: 62.5% -> 10px
@@ -999,13 +1061,15 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		assert.equal(resolveRootFontSizeForRem('10px'), '10px');
 		assert.equal(
 			scopeRemUnitsInValue('calc(2rem + 4px)'),
-			'calc(calc(2 * var(--stomp-rem, 16px)) + 4px)',
+			'calc(calc(2 * var(--vdom-rem, 16px)) + 4px)',
 		);
 		const pctScoped = scopeCSS(':root { font-size: 62.5%; }', {
 			instanceId: 'yt-pct',
 		});
 		assert.ok(
-			pctScoped.css.includes(':host { font-size: 62.5%; --stomp-rem: 10px; }'),
+			pctScoped.css.includes(
+				'.stomp-html { font-size: 62.5%; --vdom-rem: 10px; }',
+			),
 		);
 
 		// 4. Inline style on virtual <html> (e.g. YouTube <html style="font-size: 62.5%">)
@@ -1106,11 +1170,11 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			const htmlNode = vh.getNode(1);
 			const divNode = vh.getNode(2);
 			assert.ok(
-				(htmlNode.getAttribute('style') ?? '').includes('--stomp-rem: 10px;'),
+				(htmlNode.getAttribute('style') ?? '').includes('--vdom-rem: 10px;'),
 			);
 			assert.equal(
 				divNode.style.props.get('font-size'),
-				'calc(1.4 * var(--stomp-rem, 16px))',
+				'calc(1.4 * var(--vdom-rem, 16px))',
 			);
 		} finally {
 			vh.dispose();

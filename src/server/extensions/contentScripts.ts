@@ -395,7 +395,11 @@ async function sharedInjection(
 		),
 		{ headers: { 'content-type': 'text/javascript; charset=utf-8' } },
 	);
-	await cache.put(request.url, response.clone());
+	try {
+		await cache.put(request.url, response.clone());
+	} catch {
+		// Cache full or unavailable: still serve the response.
+	}
 	return response;
 }
 
@@ -458,8 +462,13 @@ async function worldModuleResponse(
 			'cache-control': 'max-age=31536000, immutable',
 		},
 	});
-	if (String(loaded.record.generation) === generation)
-		await cache.put(key, response.clone());
+	if (String(loaded.record.generation) === generation) {
+		try {
+			await cache.put(key, response.clone());
+		} catch {
+			// Cache full or unavailable: still serve the response.
+		}
+	}
 	return response;
 }
 
@@ -560,9 +569,14 @@ async function routeResponse(
 			'cache-control': 'max-age=31536000, immutable',
 		},
 	});
-	if (String(loaded.record.generation) === generation)
-		await (
-			await caches.open(scriptCache(loaded.record.id))
-		).put(request.url, response.clone());
+	if (String(loaded.record.generation) === generation) {
+		try {
+			await (
+				await caches.open(scriptCache(loaded.record.id))
+			).put(request.url, response.clone());
+		} catch {
+			// Cache full or unavailable: still serve the response.
+		}
+	}
 	return response;
 }

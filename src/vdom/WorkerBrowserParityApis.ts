@@ -2265,76 +2265,6 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 		defineNativeMethod(navInstance, 'requestMIDIAccess', () =>
 			Promise.reject(new Error('MIDI unavailable')),
 		);
-		defineNativeMethod(
-			navInstance,
-			'requestMediaKeySystemAccess',
-			(keySystem: unknown, supportedConfigurations: unknown) => {
-				const proto = Object.getPrototypeOf(navInstance) as {
-					requestMediaKeySystemAccess?: (
-						ks: unknown,
-						cfgs: unknown,
-					) => Promise<unknown>;
-				} | null;
-				if (
-					proto &&
-					typeof proto.requestMediaKeySystemAccess === 'function' &&
-					proto.requestMediaKeySystemAccess !==
-						navInstance.requestMediaKeySystemAccess
-				) {
-					return proto.requestMediaKeySystemAccess.call(
-						navInstance,
-						keySystem,
-						supportedConfigurations,
-					);
-				}
-				const ks = typeof keySystem === 'string' ? keySystem.trim() : '';
-				const configs = Array.isArray(supportedConfigurations)
-					? supportedConfigurations
-					: [];
-				if (!ks || configs.length === 0) {
-					return Promise.reject(
-						new TypeError(
-							"Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': keySystem and supportedConfigurations must be non-empty.",
-						),
-					);
-				}
-				const firstConfig =
-					configs[0] && typeof configs[0] === 'object'
-						? { ...(configs[0] as Record<string, unknown>) }
-						: {};
-				return Promise.resolve({
-					keySystem: ks,
-					getConfiguration: markNative(
-						() => ({ ...firstConfig }),
-						'getConfiguration',
-						0,
-					),
-					createMediaKeys: markNative(
-						() =>
-							Promise.resolve({
-								createSession: markNative(
-									() => {
-										const BaseET = (EventTargetCtor ??
-											EventTarget) as new () => object;
-										return new BaseET();
-									},
-									'createSession',
-									0,
-								),
-								setServerCertificate: markNative(
-									() => Promise.resolve(true),
-									'setServerCertificate',
-									1,
-								),
-								[Symbol.toStringTag]: 'MediaKeys',
-							}),
-						'createMediaKeys',
-						0,
-					),
-					[Symbol.toStringTag]: 'MediaKeySystemAccess',
-				});
-			},
-		);
 		defineNativeMethod(navInstance, 'registerProtocolHandler', () => {});
 	}
 
@@ -2455,6 +2385,99 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 			if (EventTargetCtor) reparentCtorProto(c, 'Screen', EventTargetCtor);
 			return c;
 		});
+	}
+
+	// Move own string properties from navigator, screen, and history onto their
+	// prototypes (backed by a closure-scoped store) so Object.getOwnPropertyNames
+	// and hasOwnProperty('webdriver') match real Chrome ([]).
+	const hoistSingletonOwnPropsToProto = (
+		instance: Record<string, unknown> | undefined,
+		proto: Record<string, unknown> | undefined,
+	): void => {
+		if (!instance || !proto) return;
+		const backing: Record<string, unknown> = Object.create(null);
+		for (const key of Object.getOwnPropertyNames(instance)) {
+			const desc = Object.getOwnPropertyDescriptor(instance, key);
+			if (!desc || desc.configurable === false) continue;
+			Object.defineProperty(backing, key, desc);
+			if (!desc.get && !desc.set && typeof desc.value === 'function') {
+				Object.defineProperty(proto, key, {
+					value: markNative(
+						desc.value as (...args: unknown[]) => unknown,
+						key,
+						(desc.value as { length?: number }).length ?? 0,
+					),
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				});
+			} else {
+				const getter = markNative(
+					function singletonGetter(this: unknown) {
+						return backing[key];
+					},
+					`get ${key}`,
+					0,
+				);
+				const setter =
+					desc.set || desc.writable
+						? markNative(
+								function singletonSetter(this: unknown, next: unknown) {
+									backing[key] = next;
+								},
+								`set ${key}`,
+								1,
+							)
+						: undefined;
+				Object.defineProperty(proto, key, {
+					get: getter,
+					set: setter,
+					enumerable: true,
+					configurable: true,
+				});
+			}
+			try {
+				delete instance[key];
+			} catch {
+				// Ignore non-deletable properties.
+			}
+		}
+	};
+	if (ctx.navigatorObj) {
+		const navProto = Object.getPrototypeOf(ctx.navigatorObj) as Record<
+			string,
+			unknown
+		> | null;
+		if (navProto && navProto !== Object.prototype) {
+			hoistSingletonOwnPropsToProto(
+				ctx.navigatorObj as Record<string, unknown>,
+				navProto,
+			);
+		}
+	}
+	if (ctx.screenObj) {
+		const screenProto = Object.getPrototypeOf(ctx.screenObj) as Record<
+			string,
+			unknown
+		> | null;
+		if (screenProto && screenProto !== Object.prototype) {
+			hoistSingletonOwnPropsToProto(
+				ctx.screenObj as Record<string, unknown>,
+				screenProto,
+			);
+		}
+	}
+	if (ctx.historyObj) {
+		const histProto = Object.getPrototypeOf(ctx.historyObj) as Record<
+			string,
+			unknown
+		> | null;
+		if (histProto && histProto !== Object.prototype) {
+			hoistSingletonOwnPropsToProto(
+				ctx.historyObj as Record<string, unknown>,
+				histProto,
+			);
+		}
 	}
 
 	// Performance (extends EventTarget)

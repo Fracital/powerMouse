@@ -507,6 +507,9 @@ const pageConfig = {
 	...(externalWisp && { [demoSite ? 'relay' : 'wisp']: externalWisp }),
 	...(process.env.STOMP_PROXY_ORIGIN !== undefined && { proxyOrigin }),
 	...(process.env.STOMP_VAULT_URL && { vaultUrl: process.env.STOMP_VAULT_URL }),
+	...(process.env.STOMP_AUTH_PUBLIC_URL && {
+		authUrl: process.env.STOMP_AUTH_PUBLIC_URL,
+	}),
 	// the in-browser Tor client, Tor mode's transport (docs/tor-over-wisp.md)
 	...(torClient && { torClient: true }),
 	...(process.env.STOMP_TOR_CLIENT === 'stand-in' && { torStandIn: true }),
@@ -663,6 +666,93 @@ app.get('/api/status', (req, res) => {
 		build: servedBuild(),
 	});
 });
+// Unified Fracital Accounts proxy (/api/auth/* and /api/me*): when
+// STOMP_AUTH_URL (or FRACITAL_AUTH_URL) is configured, forward account
+// requests and rewrite Set-Cookie so both web and desktop (stomp-webview)
+// sessions work seamlessly on the same origin.
+const authUpstreamRaw = (
+	process.env.STOMP_AUTH_URL ||
+	process.env.FRACITAL_AUTH_URL ||
+	''
+).trim();
+const authUpstream =
+	authUpstreamRaw && authUpstreamRaw !== '0' && authUpstreamRaw !== 'off'
+		? authUpstreamRaw.replace(/\/+$/, '')
+		: '';
+if (authUpstream) {
+	const authUpstreamOrigin = new URL(authUpstream).origin;
+	app.use(['/api/auth', '/api/me'], async (req, res) => {
+		try {
+			const target = `${authUpstream}${req.originalUrl}`;
+			const headers = new Headers();
+			for (const name of [
+				'accept',
+				'authorization',
+				'content-type',
+				'cookie',
+				'user-agent',
+			]) {
+				const val = req.headers[name];
+				if (typeof val === 'string') headers.set(name, val);
+			}
+			headers.set('origin', authUpstreamOrigin);
+			let body;
+			if (req.method !== 'GET' && req.method !== 'HEAD') {
+				const chunks = [];
+				for await (const chunk of req) chunks.push(chunk);
+				if (chunks.length) body = Buffer.concat(chunks);
+			}
+			const upstream = await fetch(target, {
+				method: req.method,
+				headers,
+				body,
+				redirect: 'manual',
+			});
+			res.status(upstream.status);
+			const isHttps =
+				req.secure ||
+				String(req.headers['x-forwarded-proto'] || '')
+					.split(',')[0]
+					.trim() === 'https';
+			for (const [k, v] of upstream.headers) {
+				const lower = k.toLowerCase();
+				if (
+					lower === 'set-cookie' ||
+					lower === 'content-encoding' ||
+					lower === 'content-length' ||
+					lower === 'transfer-encoding' ||
+					lower === 'connection'
+				) {
+					continue;
+				}
+				res.setHeader(k, v);
+			}
+			const setCookies =
+				typeof upstream.headers.getSetCookie === 'function'
+					? upstream.headers.getSetCookie()
+					: [];
+			if (setCookies.length) {
+				res.setHeader(
+					'Set-Cookie',
+					setCookies.map((c) => {
+						let rewritten = c.replace(/;\s*Domain=[^;]*/gi, '');
+						if (!isHttps) rewritten = rewritten.replace(/;\s*Secure\b/gi, '');
+						return rewritten;
+					}),
+				);
+			}
+			const buf = Buffer.from(await upstream.arrayBuffer());
+			res.send(buf);
+		} catch (err) {
+			res.status(502).json({
+				error:
+					err instanceof Error
+						? err.message
+						: 'Account service is unavailable right now.',
+			});
+		}
+	});
+}
 // the repository's latest commits, for the home page (demo/commits.js): one
 // poller asks GitHub, conditionally and within its rate limit, about once a
 // minute while a page watches, merges this checkout's git log in (what is

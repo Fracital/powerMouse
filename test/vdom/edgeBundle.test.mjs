@@ -990,4 +990,40 @@ test('Worker mode ShadowFrame: bidirectional Cookie/Set-Cookie handoff before sc
 	assert.equal(pb404Calls, 1, 'Second nav must be backed off after 404');
 	assert.equal(fallbackCalls, 2);
 	fallbackFrame.dispose();
+
+	// Verify 502 Bad Gateway from /_pb cancels stream, falls back silently without
+	// stalling navigation, and does NOT poison global negative backoff for other sites.
+	let pb502Calls = 0;
+	let fallback502Calls = 0;
+	const edge502 = new EdgeBundleClient({
+		endpoint: '/_pb',
+		backoffMs: 60_000,
+		fetchImpl: async () => {
+			pb502Calls += 1;
+			return new Response('Bad Gateway', { status: 502 });
+		},
+	});
+	const frame502 = createShadowFrame(hostDoc.createElement('div'), {
+		inProcess: true,
+		hostDocument: hostDoc,
+		edgeBundle: edge502,
+		fetchHtml: async (u) => {
+			fallback502Calls += 1;
+			return { html: `<html><body>Fallback502 ${u}</body></html>`, url: u };
+		},
+	});
+	await frame502.navigate('https://www.speedtest.net/');
+	assert.equal(
+		edge502.isBackedOff(),
+		false,
+		'502 must not trigger global backoff',
+	);
+	await frame502.navigate('https://example.com/after-502');
+	assert.equal(
+		pb502Calls,
+		2,
+		'Subsequent navs must still try /_pb after a site 502',
+	);
+	assert.equal(fallback502Calls, 2);
+	frame502.dispose();
 });
