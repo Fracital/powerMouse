@@ -5790,6 +5790,7 @@ export class StompController extends EventTarget {
 			transport?: ProxyTransport;
 			useNativeBridge?: boolean;
 			signal?: AbortSignal;
+			stream?: boolean;
 			onRedirect?: (nextUrl: string) => void;
 		},
 	): Promise<WorkerBinaryFetchResult> {
@@ -6356,6 +6357,17 @@ export class StompController extends EventTarget {
 				continue;
 			}
 
+			if (reqInit?.stream && res.body instanceof ReadableStream) {
+				return {
+					status: res.status,
+					statusText: res.statusText ?? '',
+					url: currentUrl.href,
+					headers: responseHeaders,
+					body: new Uint8Array(0),
+					bodyStream: res.body,
+				};
+			}
+
 			let rawBytes: Uint8Array;
 			if (res.body instanceof ReadableStream) {
 				if (signal) {
@@ -6674,7 +6686,8 @@ export class StompController extends EventTarget {
 					method: init?.method,
 					headers: init?.headers,
 					body: init?.body,
-					signal: (init as { signal?: AbortSignal } | undefined)?.signal,
+					signal: init?.signal,
+					stream: init?.stream,
 					acceptDefault: '*/*',
 					referer:
 						shadowRef?.url && shadowRef.url !== 'about:blank'

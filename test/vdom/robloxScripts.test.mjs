@@ -66,7 +66,7 @@ describe('Roblox login script execution & compartmentLowerer ASI preservation', 
 		assert.equal(lowered.prelowered, true);
 		assert.match(
 			lowered.code,
-			/;(\('GoogleListener' in __stomp_lex__\?__stomp_lex__:__stomp_env__\))\.GoogleListener\.events/,
+			/;(\('GoogleListener' in __vdom_lex__\?__vdom_lex__:__vdom_env__\))\.GoogleListener\.events/,
 		);
 
 		const realm = new StompRealm({

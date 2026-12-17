@@ -495,9 +495,9 @@ const JS_KEYWORDS = new Set([
 ]);
 
 const RESERVED_INTERNAL_NAMES = new Set([
-	'__stomp_env__',
-	'__stomp_this__',
-	'__stomp_lex__',
+	'__vdom_env__',
+	'__vdom_this__',
+	'__vdom_lex__',
 ]);
 
 const BINARY_OPS = new Set([
@@ -1968,7 +1968,7 @@ export function lowerCompartmentScript(
 			structuralEdits.push({
 				start: classStartTok.start,
 				end: classStartTok.start,
-				text: `__stomp_lex__.${classNameTok.value}=`,
+				text: `__vdom_lex__.${classNameTok.value}=`,
 			});
 			const nextTok = cur();
 			if (!(nextTok.kind === TokKind.Punct && nextTok.value === ';')) {
@@ -3106,8 +3106,8 @@ export function lowerCompartmentScript(
 			const binding = s.bindings.get(name);
 			if (binding !== undefined) {
 				if (binding === 'local') return null;
-				if (binding === 'var') return `__stomp_env__.${name}`;
-				return `__stomp_lex__.${name}`;
+				if (binding === 'var') return `__vdom_env__.${name}`;
+				return `__vdom_lex__.${name}`;
 			}
 			s = s.parent;
 		}
@@ -3115,8 +3115,8 @@ export function lowerCompartmentScript(
 		if (cachedTarget === undefined) {
 			cachedTarget =
 				name === 'globalThis' || name === 'self' || name === 'window'
-					? `__stomp_env__.${name}`
-					: `('${name}' in __stomp_lex__?__stomp_lex__:__stomp_env__).${name}`;
+					? `__vdom_env__.${name}`
+					: `('${name}' in __vdom_lex__?__vdom_lex__:__vdom_env__).${name}`;
 			freeTargetCache.set(name, cachedTarget);
 		}
 		return cachedTarget;
@@ -3131,7 +3131,7 @@ export function lowerCompartmentScript(
 			allEdits.push({
 				start: token.start,
 				end: token.end,
-				text: `__stomp_env__.${token.value}`,
+				text: `__vdom_env__.${token.value}`,
 			});
 			continue;
 		}
@@ -3139,7 +3139,7 @@ export function lowerCompartmentScript(
 			allEdits.push({
 				start: token.start,
 				end: token.end,
-				text: `${token.value}:__stomp_env__.${token.value}`,
+				text: `${token.value}:__vdom_env__.${token.value}`,
 			});
 			continue;
 		}
@@ -3147,7 +3147,7 @@ export function lowerCompartmentScript(
 			allEdits.push({
 				start: token.start,
 				end: token.end,
-				text: `__stomp_lex__.${token.value}`,
+				text: `__vdom_lex__.${token.value}`,
 			});
 			continue;
 		}
@@ -3155,7 +3155,7 @@ export function lowerCompartmentScript(
 			allEdits.push({
 				start: token.start,
 				end: token.end,
-				text: `${token.value}:__stomp_lex__.${token.value}`,
+				text: `${token.value}:__vdom_lex__.${token.value}`,
 			});
 			continue;
 		}
@@ -3205,8 +3205,8 @@ export function lowerCompartmentScript(
 			start: th.token.start,
 			end: th.token.end,
 			text: emitLeadingSemi
-				? ';(__stomp_this__(this))'
-				: '(__stomp_this__(this))',
+				? ';(__vdom_this__(this))'
+				: '(__vdom_this__(this))',
 		});
 	}
 
@@ -3286,12 +3286,12 @@ export function lowerCompartmentScript(
 	for (let fi = 0; fi < hoistedFunctions.length; fi++) {
 		const fn = hoistedFunctions[fi];
 		const renderedFn = renderRange(fn.start, fn.end, true);
-		hoistedPrefixParts.push(`__stomp_env__.${fn.name}=${renderedFn};`);
+		hoistedPrefixParts.push(`__vdom_env__.${fn.name}=${renderedFn};`);
 	}
 	for (let vi = 0; vi < topVarNames.length; vi++) {
 		const varName = topVarNames[vi];
 		hoistedPrefixParts.push(
-			`(${JSON.stringify(varName)} in __stomp_env__||(__stomp_env__.${varName}=void 0));`,
+			`(${JSON.stringify(varName)} in __vdom_env__||(__vdom_env__.${varName}=void 0));`,
 		);
 	}
 

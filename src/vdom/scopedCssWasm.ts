@@ -395,8 +395,8 @@ export function scopeCssWithWasm(
 		options.resolveFontUrl !== undefined ||
 		(options.baseUrl !== undefined && options.baseUrl.length > 0);
 
-	const htmlClass = options.htmlClass ?? 'stomp-html';
-	const bodyClass = options.bodyClass ?? 'stomp-body';
+	const htmlClass = options.htmlClass ?? 'vdom-html';
+	const bodyClass = options.bodyClass ?? 'vdom-body';
 	const keyframes = options.sharedKeyframes ?? new Map<string, string>();
 	const fonts = options.sharedFonts ?? new Map<string, string>();
 

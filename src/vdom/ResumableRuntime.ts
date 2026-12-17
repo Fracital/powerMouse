@@ -353,13 +353,13 @@ function normalizeSubresources(
 }
 
 const INTERNAL_SSR_GLOBAL_KEYS = new Set([
-	'__stomp_fn_table__',
+	'__vdom_fn_table__',
 	'__stomp_fn_sources__',
-	'__stomp_make_closure__',
-	'__stomp_register_fn__',
+	'__vdom_make_closure__',
+	'__vdom_register_fn__',
 	'__stomp_closure__',
-	'__stomp_scope__',
-	'__stomp_env__',
+	'__vdom_scope__',
+	'__vdom_env__',
 	'__stomp_exports__',
 ]);
 

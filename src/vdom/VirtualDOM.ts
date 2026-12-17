@@ -43,7 +43,7 @@ export interface CallSiteLike {
 }
 
 const INTERNAL_STACK_PATTERN =
-	/(?:vdomWorker(?:\.js)?|vdomWorkerOnMessage|VdomWorkerRuntime|WorkerDomBridge|WorkerPlatformApis|WorkerGraphicsMediaApis|StompRealm|VirtualDOM|VirtualEventTarget|ShadowFrame|__stomp_env__|__stomp_this__|__stomp_lex__|node:vm|node:internal|node_modules|ProxyCompartment|new Function|_invokeListeners|handleEventMessage|handleEval|handleMessage|handleLoadHtml|dispatchWireOpcode|runCompartment|runCompiled|compileRaw|evalRaw|compartmentEval|compartmentFunction|sanitizeGuestStackTrace|withScopedStackSanitizer|nativeSpoof|realm\.mjs|vdom\.mjs|\[eval\]-wrapper|\bdispatchEvent\b)/;
+	/(?:vdomWorker(?:\.js)?|vdomWorkerOnMessage|VdomWorkerRuntime|WorkerDomBridge|WorkerPlatformApis|WorkerGraphicsMediaApis|StompRealm|VirtualDOM|VirtualEventTarget|ShadowFrame|__vdom_env__|__vdom_this__|__vdom_lex__|node:vm|node:internal|node_modules|ProxyCompartment|new Function|_invokeListeners|handleEventMessage|handleEval|handleMessage|handleLoadHtml|dispatchWireOpcode|runCompartment|runCompiled|compileRaw|evalRaw|compartmentEval|compartmentFunction|sanitizeGuestStackTrace|withScopedStackSanitizer|nativeSpoof|realm\.mjs|vdom\.mjs|\[eval\]-wrapper|\bdispatchEvent\b)/;
 
 /** @internal */
 export function isInternalStackFrame(line: string): boolean {
@@ -3928,6 +3928,16 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	/** @internal */
+	_setScrollLocal(scrollLeft: number, scrollTop: number): void {
+		this._liveScrollLeft =
+			Number.isFinite(scrollLeft) && scrollLeft > 0 ? scrollLeft : 0;
+		this._liveScrollTop =
+			Number.isFinite(scrollTop) && scrollTop > 0 ? scrollTop : 0;
+		this._liveScrollLeftDirty = true;
+		this._liveScrollTopDirty = true;
+	}
+
+	/** @internal */
 	get _isScrollTopDirty(): boolean {
 		return this._liveScrollTopDirty;
 	}
@@ -4277,8 +4287,17 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	set scrollTop(value: number) {
 		const n = Number(value);
-		this._liveScrollTop = Number.isFinite(n) && n > 0 ? n : 0;
+		const next = Number.isFinite(n) && n > 0 ? n : 0;
+		this._liveScrollTop = next;
 		this._liveScrollTopDirty = true;
+		const doc = this.ownerDocument;
+		if (doc && !doc.isDisposed) {
+			if (this === doc.body && doc.documentElement) {
+				doc.documentElement._liveScrollTop = next;
+				doc.documentElement._liveScrollTopDirty = true;
+			}
+			doc._onScrollTo?.(this.nodeId, undefined, next);
+		}
 	}
 
 	get scrollLeft(): number {
@@ -4293,8 +4312,17 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	set scrollLeft(value: number) {
 		const n = Number(value);
-		this._liveScrollLeft = Number.isFinite(n) && n > 0 ? n : 0;
+		const next = Number.isFinite(n) && n > 0 ? n : 0;
+		this._liveScrollLeft = next;
 		this._liveScrollLeftDirty = true;
+		const doc = this.ownerDocument;
+		if (doc && !doc.isDisposed) {
+			if (this === doc.body && doc.documentElement) {
+				doc.documentElement._liveScrollLeft = next;
+				doc.documentElement._liveScrollLeftDirty = true;
+			}
+			doc._onScrollTo?.(this.nodeId, next, undefined);
+		}
 	}
 
 	animate(
@@ -4799,6 +4827,17 @@ export class VirtualDocument extends VirtualNode {
 		((el: VirtualElement, options?: unknown) => Promise<void>) | null = null;
 	/** @internal */
 	_onExitFullscreen: (() => Promise<void>) | null = null;
+	/** @internal */
+	_onScrollTo:
+		| ((
+				nodeId: number,
+				left: number | undefined,
+				top: number | undefined,
+				behavior?: string,
+		  ) => void)
+		| null = null;
+	/** @internal */
+	_onScrollIntoView: ((nodeId: number, arg?: unknown) => void) | null = null;
 	/** @internal */
 	_windowEventTarget: VirtualEventTarget | null = null;
 	/** @internal */
@@ -5602,6 +5641,8 @@ export class VirtualDocument extends VirtualNode {
 		this._shadowRoots.clear();
 		this._onRequestFullscreen = null;
 		this._onExitFullscreen = null;
+		this._onScrollTo = null;
+		this._onScrollIntoView = null;
 		this._windowEventTarget = null;
 		this._windowObject = null;
 		this._exposedDocument = null;

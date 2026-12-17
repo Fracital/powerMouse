@@ -270,9 +270,9 @@ describe('filterHoistableFontFaces and ViewportHost font hoisting', () => {
 		const fontStyleEl = env.head.children[0];
 		assert.equal(fontStyleEl.getAttribute('data-stomp-fonts'), 'vp-roblox');
 		assert.equal(fontStyleEl.textContent.includes('data:,'), false);
-		assert.ok(fontStyleEl.textContent.includes('stomp-vp-roblox-Builder Sans'));
-		assert.ok(fontStyleEl.textContent.includes('stomp-vp-roblox-RedditSans'));
-		assert.ok(fontStyleEl.textContent.includes('stomp-vp-roblox-gg sans'));
+		assert.ok(fontStyleEl.textContent.includes('vdom-vp-roblox-Builder Sans'));
+		assert.ok(fontStyleEl.textContent.includes('vdom-vp-roblox-RedditSans'));
+		assert.ok(fontStyleEl.textContent.includes('vdom-vp-roblox-gg sans'));
 		assert.ok(fontStyleEl.textContent.includes('blob:https://host.test/'));
 
 		// All three CDN font URLs (including query strings/fragments) were fetched.
@@ -339,14 +339,14 @@ describe('Roblox dark-theme LightningCSS custom property toggle & :root cascade'
 		});
 
 		assert.ok(
-			scoped.css.includes('--stomp-rbx1-lightningcss-light:  ;') ||
-				scoped.css.includes('--stomp-rbx1-lightningcss-light: ;'),
+			scoped.css.includes('--vdom-rbx1-lightningcss-light:  ;') ||
+				scoped.css.includes('--vdom-rbx1-lightningcss-light: ;'),
 			`Expected whitespace-toggle custom property in scoped CSS:\n${scoped.css}`,
 		);
-		assert.ok(scoped.css.includes('--stomp-rbx1-lightningcss-dark: initial;'));
+		assert.ok(scoped.css.includes('--vdom-rbx1-lightningcss-dark: initial;'));
 		assert.ok(
 			scoped.css.includes(
-				'var(--stomp-rbx1-lightningcss-light, var(--stomp-rbx1-light-mode-content-emphasis)) var(--stomp-rbx1-lightningcss-dark, var(--stomp-rbx1-dark-mode-content-emphasis))',
+				'var(--vdom-rbx1-lightningcss-light, var(--vdom-rbx1-light-mode-content-emphasis)) var(--vdom-rbx1-lightningcss-dark, var(--vdom-rbx1-dark-mode-content-emphasis))',
 			),
 		);
 	});
@@ -392,7 +392,7 @@ describe('Roblox dark-theme LightningCSS custom property toggle & :root cascade'
 		sr.appendChild(s1);
 		const root = document.createElement('div');
 		root.className = 'stomp-root';
-		root.innerHTML = '<div class="stomp-html"><div class="stomp-body dark-theme"><div class="rbx-header"><a id="charts" class="text-header">Charts</a><span id="inherited">Inherited</span></div></div></div>';
+		root.innerHTML = '<div class="vdom-html"><div class="vdom-body dark-theme"><div class="rbx-header"><a id="charts" class="text-header">Charts</a><span id="inherited">Inherited</span></div></div></div>';
 		sr.appendChild(root);
 		window.__result = {
 			chartsColor: getComputedStyle(sr.getElementById('charts')).color,

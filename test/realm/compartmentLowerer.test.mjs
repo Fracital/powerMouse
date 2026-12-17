@@ -54,9 +54,9 @@ function runLowered(code, opts = {}, state = {}) {
 	const res = realmMod.lowerCompartmentScript(code, opts);
 	assert.equal(res.prelowered, true, `expected prelowered=true: ${res.reason}`);
 	const fn = new Function(
-		'__stomp_env__',
-		'__stomp_this__',
-		'__stomp_lex__',
+		'__vdom_env__',
+		'__vdom_this__',
+		'__vdom_lex__',
 		res.code,
 	);
 	return {
@@ -167,7 +167,7 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 			clsName: 'InnerCls',
 			hasAsync: true,
 		});
-		// Block-scoped `let loopIdx` inside top-level `for` must not leak to __stomp_lex__
+		// Block-scoped `let loopIdx` inside top-level `for` must not leak to __vdom_lex__
 		runLowered(
 			'for (let loopIdx = 0; loopIdx < 2; loopIdx++) {}\n;undefined;',
 			{},
@@ -176,7 +176,7 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 		assert.equal('loopIdx' in lex, false);
 	});
 
-	test('hoists top-level var/function onto __stomp_env__ and class/let/const onto __stomp_lex__', () => {
+	test('hoists top-level var/function onto __vdom_env__ and class/let/const onto __vdom_lex__', () => {
 		const env = Object.assign(Object.create(null), { JSON });
 		env.globalThis = env;
 		const lex = Object.create(null);
@@ -370,9 +370,9 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 			['import x from "mod";', 'esm-syntax'],
 			['export const a = 1;', 'esm-syntax'],
 			['export default 42;', 'esm-syntax'],
-			['const __stomp_env__ = 1;', 'reserved-internal-name'],
+			['const __vdom_env__ = 1;', 'reserved-internal-name'],
 			[
-				'function f(__stomp_lex__) { return __stomp_lex__; }',
+				'function f(__vdom_lex__) { return __vdom_lex__; }',
 				'reserved-internal-name',
 			],
 			['const s = "unterminated', 'unterminated-string'],
@@ -411,7 +411,7 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 		const env = Object.assign(Object.create(null), { JSON });
 		env.globalThis = env;
 
-		// Top-level `arguments` and `__stomp_env__` / `__stomp_lex__` / `__stomp_this__`
+		// Top-level `arguments` and `__vdom_env__` / `__vdom_lex__` / `__vdom_this__`
 		// must resolve against the compartment environment (undefined), never the host wrapper args!
 		const { result } = runLowered(
 			`
@@ -419,9 +419,9 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 				topArgs: typeof arguments,
 				arrowArgs: typeof (() => arguments)(),
 				fnArgs: (function(a) { return arguments[0]; })(77),
-				envLeak: typeof __stomp_env__,
-				lexLeak: typeof __stomp_lex__,
-				thisLeak: typeof __stomp_this__,
+				envLeak: typeof __vdom_env__,
+				lexLeak: typeof __vdom_lex__,
+				thisLeak: typeof __vdom_this__,
 			});
 		`,
 			{},

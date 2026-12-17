@@ -28,7 +28,7 @@ export interface StompRewriterContext {
 
 export interface StompRewriterOutput {
 	readonly code: string;
-	/** True when the rewriter already lowered free globals to `__stomp_env__.<name>`, skipping `with(Proxy) + eval`. */
+	/** True when the rewriter already lowered free globals to `__vdom_env__.<name>`, skipping `with(Proxy) + eval`. */
 	readonly prelowered?: boolean;
 	/** True when the rewriter already lowered ESM `export`/`import` syntax into `__stomp_exports__`. */
 	readonly moduleLowered?: boolean;
@@ -1392,9 +1392,7 @@ function transformClassicCompartmentScript(
 					const isMethodName = nxt === '(';
 					if (!isPropKey && !isMethodName) {
 						const rep =
-							prev === 'new'
-								? '(__stomp_this__(this))'
-								: '__stomp_this__(this)';
+							prev === 'new' ? '(__vdom_this__(this))' : '__vdom_this__(this)';
 						out.push(src.slice(last, pos), rep);
 						last = we;
 					}
@@ -1484,7 +1482,7 @@ function transformClassicCompartmentScript(
 					edits.push({
 						start: wordStart,
 						end: wordStart,
-						text: `__stomp_lex__.${clsName}=`,
+						text: `__vdom_lex__.${clsName}=`,
 					});
 					if (body[braceEnd + 1] !== ';') {
 						edits.push({
@@ -1831,8 +1829,8 @@ function transformClassicCompartmentScript(
 						end: wordEnd,
 						text:
 							prevToken === 'new'
-								? '(__stomp_this__(this))'
-								: '__stomp_this__(this)',
+								? '(__vdom_this__(this))'
+								: '__vdom_this__(this)',
 					});
 				}
 			}
@@ -1926,7 +1924,7 @@ function transformClassicCompartmentScript(
 	const uniqueLex = Array.from(new Set(lexicalSyncNames));
 	const lexSuffix =
 		hasTrailer && uniqueLex.length > 0
-			? `\n${uniqueLex.map((nm) => `try{__stomp_lex__.${nm}=${nm};}catch{}`).join('')}`
+			? `\n${uniqueLex.map((nm) => `try{__vdom_lex__.${nm}=${nm};}catch{}`).join('')}`
 			: '';
 
 	if (hoistPrefix) {
@@ -2268,9 +2266,9 @@ export function createRealmBackend(
 		if (!lowered.prelowered) return null;
 		try {
 			const fn = new Function(
-				'__stomp_env__',
-				'__stomp_this__',
-				'__stomp_lex__',
+				'__vdom_env__',
+				'__vdom_this__',
+				'__vdom_lex__',
 				'window',
 				'self',
 				'globalThis',
@@ -2404,9 +2402,9 @@ export function createRealmBackend(
 		if (!lowered.prelowered) return null;
 		try {
 			return new Function(
-				'__stomp_env__',
-				'__stomp_this__',
-				'__stomp_lex__',
+				'__vdom_env__',
+				'__vdom_this__',
+				'__vdom_lex__',
 				'window',
 				'self',
 				'globalThis',
@@ -2467,7 +2465,7 @@ export function createRealmBackend(
 			let factory = tryCompilePreloweredFunction(fnExpr, sloppy);
 			if (!factory && !sloppy) {
 				// Retry sloppy pre-lowering for strict-only syntax (e.g. duplicate params, octal literals)
-				// while still isolating `this` via `__stomp_this__(this)` and globals via `__stomp_env__`.
+				// while still isolating `this` via `__vdom_this__(this)` and globals via `__vdom_env__`.
 				const sloppyFactory = tryCompilePreloweredFunction(fnExpr, true);
 				if (sloppyFactory) {
 					factory = sloppyFactory;
@@ -2476,7 +2474,7 @@ export function createRealmBackend(
 			}
 			if (factory) {
 				// In sloppy pre-lowered mode, bare `this` is already normalized via
-				// `__stomp_this__(this)` and explicit `'use strict'` scopes stay strict.
+				// `__vdom_this__(this)` and explicit `'use strict'` scopes stay strict.
 				// In strict pre-lowered mode, if neither params nor body references `this`,
 				// returning `compiled` directly eliminates wrapper indirection and lets V8 inline it.
 				const needsThisWrapper =
@@ -2679,10 +2677,10 @@ export function createRealmBackend(
 			return true;
 		},
 		get(target, prop) {
-			if (prop === '__stomp_lex__') {
+			if (prop === '__vdom_lex__') {
 				return lexicalEnv;
 			}
-			if (prop === '__stomp_this__') {
+			if (prop === '__vdom_this__') {
 				return resolveCompartmentThis;
 			}
 			if (prop === 'eval' && enteringCompartment) {
@@ -2729,10 +2727,10 @@ export function createRealmBackend(
 			prelowered?: boolean,
 		): unknown {
 			if (prelowered) {
-				// Pre-lowered by Estrogen (`__stomp_env__.<name>`): zero `with(Proxy)`
+				// Pre-lowered by Estrogen (`__vdom_env__.<name>`): zero `with(Proxy)`
 				// and zero direct `eval` so V8 Maglev/TurboFan JITs natively.
 				const fn = new Function(
-					'__stomp_env__',
+					'__vdom_env__',
 					'window',
 					'self',
 					'globalThis',
@@ -2795,7 +2793,7 @@ export function createRealmBackend(
 		evalRaw(code: string, filename?: string, prelowered?: boolean): unknown {
 			if (prelowered) {
 				const runner = new Function(
-					'__stomp_env__',
+					'__vdom_env__',
 					'window',
 					'self',
 					'globalThis',

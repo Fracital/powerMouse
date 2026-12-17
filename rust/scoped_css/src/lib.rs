@@ -236,9 +236,9 @@ mod tests {
 
     fn default_cfg() -> ScopeConfig {
         ScopeConfig {
-            prefix: "stomp-vp1".to_string(),
-            html_class: "stomp-html".to_string(),
-            body_class: "stomp-body".to_string(),
+            prefix: "vdom-vp1".to_string(),
+            html_class: "vdom-html".to_string(),
+            body_class: "vdom-body".to_string(),
             namespace_custom_props: false,
             scope_viewport_units: false,
             scope_rem_units: true,
@@ -286,11 +286,11 @@ mod tests {
         let out = scope_css_core(css, default_cfg());
         assert!(out.css.contains("* :not(*) .goog-inline-block"));
         assert!(out.css.contains(":first-child+:not(*) .goog-inline-block"));
-        assert!(out.css.contains(".stomp-body { margin: 0; }"));
-        assert!(out.css.contains("@keyframes stomp-vp1-rc-spin"));
+        assert!(out.css.contains(".vdom-body { margin: 0; }"));
+        assert!(out.css.contains("@keyframes vdom-vp1-rc-spin"));
         assert!(
             out.css
-                .contains("animation: stomp-vp1-rc-spin 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;")
+                .contains("animation: vdom-vp1-rc-spin 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;")
         );
     }
 
@@ -304,9 +304,9 @@ mod tests {
             @media (min-width: 60rem) { .wide { padding: 1rem; } }
         "#;
         let out = scope_css_core(css, default_cfg());
-        assert!(out.css.contains(".stomp-html { font-size: 10px; --vdom-rem: 10px; }"));
-        assert!(out.css.contains(".stomp-html:not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }"));
-        assert!(out.css.contains(".stomp-html { font-size: 62.5%; --vdom-rem: 10px; }"));
+        assert!(out.css.contains(".vdom-html { font-size: 10px; --vdom-rem: 10px; }"));
+        assert!(out.css.contains(".vdom-html:not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }"));
+        assert!(out.css.contains(".vdom-html { font-size: 62.5%; --vdom-rem: 10px; }"));
         assert!(out.css.contains("font-size: calc(1.4 * var(--vdom-rem, 16px));"));
         assert!(out.css.contains("calc(-0.5 * var(--vdom-rem, 16px))"));
         assert!(out.css.contains("calc(calc(2 * var(--vdom-rem, 16px)) + 4px)"));
@@ -326,8 +326,8 @@ mod tests {
         "#;
         let out = scope_css_core(css, cfg);
         assert!(!out.css.contains("@font-face"));
-        assert!(out.font_faces_css.contains("font-family: \"stomp-vp1-MyFont\";"));
-        assert!(out.css.contains("font-family: \"stomp-vp1-MyFont\", sans-serif;"));
+        assert!(out.font_faces_css.contains("font-family: \"vdom-vp1-MyFont\";"));
+        assert!(out.css.contains("font-family: \"vdom-vp1-MyFont\", sans-serif;"));
         assert_eq!(out.url_patches.len(), 2);
         // Verify exact byte offsets!
         let p0 = &out.url_patches[0];

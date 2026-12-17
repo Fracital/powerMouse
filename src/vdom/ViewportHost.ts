@@ -274,9 +274,9 @@ export interface ViewportHostOptions {
 	nodeIdAttr?: string;
 	/** Custom class for the shadow root wrapper (default `'stomp-root'`). */
 	rootClass?: string;
-	/** Custom class for remapped `<html>` (default `'stomp-html'`). */
+	/** Custom class for remapped `<html>` (default `'vdom-html'`). */
 	htmlClass?: string;
-	/** Custom class for remapped `<body>` (default `'stomp-body'`). */
+	/** Custom class for remapped `<body>` (default `'vdom-body'`). */
 	bodyClass?: string;
 	/** Namespace `--foo` custom properties per viewport (default `true`). */
 	namespaceCustomProps?: boolean;
@@ -1506,15 +1506,30 @@ export class ViewportHost {
 			this.pendingSheetRescopes.clear();
 			return;
 		}
+		this.drainPendingSheetRescopes();
+		this.scheduleFlush();
+	};
+
+	private drainPendingSheetRescopes(): void {
+		if (this.pendingRescopeFrameId !== null) {
+			this.cancelFrame(this.pendingRescopeFrameId);
+			this.pendingRescopeFrameId = null;
+		}
+		if (this.disposed || this.pendingSheetRescopes.size === 0) {
+			this.pendingSheetRescopes.clear();
+			return;
+		}
 		const sheetIds = Array.from(this.pendingSheetRescopes);
 		this.pendingSheetRescopes.clear();
 		for (let i = 0; i < sheetIds.length; i++) {
 			const sid = sheetIds[i];
 			if (this.rawSheets.has(sid)) {
-				this.rescopeSheet(sid, 0);
+				this.rescopeSheet(sid, 0, true);
 			}
 		}
-	};
+		this.syncHostFontStyles();
+		this.syncHostPropertyStyles();
+	}
 
 	private readonly shadowRootNodeIds = new Set<number>();
 	private readonly nativeShadowRoots = new Map<number, HostShadowRootLike>();
@@ -1581,8 +1596,8 @@ export class ViewportHost {
 		this.nodeIdAttr = this.writeNodeIdAttr ? options.nodeIdAttr! : NODE_ID_ATTR;
 		this.nodeIdAttrLower = this.nodeIdAttr.toLowerCase();
 		this.rootClass = options.rootClass ?? 'stomp-root';
-		this.htmlClass = options.htmlClass ?? 'stomp-html';
-		this.bodyClass = options.bodyClass ?? 'stomp-body';
+		this.htmlClass = options.htmlClass ?? 'vdom-html';
+		this.bodyClass = options.bodyClass ?? 'vdom-body';
 		this.namespaceCustomProps = options.namespaceCustomProps !== false;
 		this.scopeViewportUnits = options.scopeViewportUnits !== false;
 		this.hostColorScheme = options.colorScheme ?? 'light';
@@ -1960,7 +1975,7 @@ export class ViewportHost {
 		}
 
 		// Measure initial viewport dimensions synchronously when already laid out
-		// so initial `@media` sheets and `--stomp-vw`/`--stomp-vh` match immediately.
+		// so initial `@media` sheets and `--vdom-vw`/`--vdom-vh` match immediately.
 		const initialSize = this.measureHostViewport();
 		if (initialSize.width > 0 && initialSize.height > 0) {
 			this.applyViewportDimensions(
@@ -2033,8 +2048,8 @@ export class ViewportHost {
 			forcedColors: this.hostForcedColors,
 		};
 		this.scopeCssOptions.mediaEnv = this.mediaEnv;
-		this.rootEl.style.setProperty('--stomp-vw', `${width / 100}px`);
-		this.rootEl.style.setProperty('--stomp-vh', `${height / 100}px`);
+		this.rootEl.style.setProperty('--vdom-vw', `${width / 100}px`);
+		this.rootEl.style.setProperty('--vdom-vh', `${height / 100}px`);
 
 		if (this.mediaDependentSheetIds.size > 0) {
 			for (const sid of this.mediaDependentSheetIds) {
@@ -2701,6 +2716,7 @@ export class ViewportHost {
 		if (
 			this.pending.length === 0 &&
 			!this.sheetsDirty &&
+			this.pendingSheetRescopes.size === 0 &&
 			this.dirtyLayoutNodeIds.size === 0 &&
 			this.removedLayoutNodeIds.size === 0 &&
 			this.childViewports.size === 0
@@ -2736,6 +2752,9 @@ export class ViewportHost {
 				this.pendingRemovedNodes.clear();
 			}
 
+			if (this.pendingSheetRescopes.size > 0) {
+				this.drainPendingSheetRescopes();
+			}
 			if (this.sheetsDirty) {
 				this.sheetsDirty = false;
 				this.rootOverflowDirty = true;
@@ -2749,7 +2768,10 @@ export class ViewportHost {
 				this.removedLayoutNodeIds.clear();
 			}
 			applied = coalescedLen;
-		} else if (this.sheetsDirty) {
+		} else if (this.sheetsDirty || this.pendingSheetRescopes.size > 0) {
+			if (this.pendingSheetRescopes.size > 0) {
+				this.drainPendingSheetRescopes();
+			}
 			this.sheetsDirty = false;
 			this.rootOverflowDirty = true;
 			this.syncStyleSheets();
@@ -3202,11 +3224,44 @@ export class ViewportHost {
 		}
 	}
 
-	private rescopeOtherSheetsForSharedMaps(excludeSheetId: number): void {
+	private rescopeOtherSheetsForSharedMaps(
+		excludeSheetId: number,
+		addedFonts?: string[],
+		addedKeyframes?: string[],
+	): void {
 		if (this.disposed) return;
-		for (const existingId of this.rawSheets.keys()) {
+		const filterFonts =
+			addedFonts && addedFonts.length > 0
+				? addedFonts.map((f) => f.toLowerCase())
+				: null;
+		const filterKeyframes =
+			addedKeyframes && addedKeyframes.length > 0 ? addedKeyframes : null;
+		const hasFilter = Boolean(filterFonts || filterKeyframes);
+		for (const [existingId, rawCss] of this.rawSheets) {
 			if (existingId === excludeSheetId) continue;
-			this.rescopeSheet(existingId, 0);
+			if (this.pendingSheetRescopes.has(existingId)) continue;
+			if (hasFilter) {
+				let matched = false;
+				if (filterKeyframes) {
+					for (let i = 0; i < filterKeyframes.length; i++) {
+						if (rawCss.includes(filterKeyframes[i])) {
+							matched = true;
+							break;
+						}
+					}
+				}
+				if (!matched && filterFonts) {
+					const lowerCss = rawCss.toLowerCase();
+					for (let i = 0; i < filterFonts.length; i++) {
+						if (lowerCss.includes(filterFonts[i])) {
+							matched = true;
+							break;
+						}
+					}
+				}
+				if (!matched) continue;
+			}
+			this.scheduleSheetRescope(existingId);
 		}
 	}
 
@@ -3246,7 +3301,11 @@ export class ViewportHost {
 		styleEl.textContent = scoped.css;
 	}
 
-	private rescopeSheet(sheetId: number, remainingPasses = 1): void {
+	private rescopeSheet(
+		sheetId: number,
+		remainingPasses = 1,
+		deferHostSync = false,
+	): void {
 		if (this.disposed) return;
 		const rawCss = this.rawSheets.get(sheetId);
 		if (rawCss === undefined) return;
@@ -3280,9 +3339,11 @@ export class ViewportHost {
 		}
 		this.dirtySheetIds.add(sheetId);
 		this.sheetsDirty = true;
-		this.syncHostFontStyles();
-		this.syncHostPropertyStyles();
-		this.scheduleFlush();
+		if (!deferHostSync) {
+			this.syncHostFontStyles();
+			this.syncHostPropertyStyles();
+			this.scheduleFlush();
+		}
 		if (remainingPasses > 0 && (fontPending.size > 0 || pending.size > 0)) {
 			const allPending = new Set<string>([...fontPending, ...pending]);
 			void this.fetchCssAssetBlobs(allPending, {
@@ -4468,7 +4529,27 @@ export class ViewportHost {
 					this.sharedFonts.size > prevFontsSize ||
 					this.sharedKeyframes.size > prevKeyframesSize
 				) {
-					this.rescopeOtherSheetsForSharedMaps(cmd.sheetId);
+					const addedFonts: string[] = [];
+					if (this.sharedFonts.size > prevFontsSize) {
+						let idx = 0;
+						for (const key of this.sharedFonts.keys()) {
+							if (idx >= prevFontsSize) addedFonts.push(key);
+							idx++;
+						}
+					}
+					const addedKeyframes: string[] = [];
+					if (this.sharedKeyframes.size > prevKeyframesSize) {
+						let idx = 0;
+						for (const key of this.sharedKeyframes.keys()) {
+							if (idx >= prevKeyframesSize) addedKeyframes.push(key);
+							idx++;
+						}
+					}
+					this.rescopeOtherSheetsForSharedMaps(
+						cmd.sheetId,
+						addedFonts,
+						addedKeyframes,
+					);
 				}
 				const hasFontPending = fontPendingUrls && fontPendingUrls.size > 0;
 				const hasOtherPending = pendingUrls && pendingUrls.size > 0;
@@ -4642,6 +4723,10 @@ export class ViewportHost {
 			else if (role === this.bodyClass)
 				bodyEl = this.nodes.get(id) as HostDOMElementLike;
 		}
+		// Temporarily clear propagation suppression before sampling so we always
+		// read the author's true overflow (including transitions back to visible).
+		if (htmlEl) htmlEl.removeAttribute('data-vdom-overflow-propagated');
+		if (bodyEl) bodyEl.removeAttribute('data-vdom-overflow-propagated');
 		const read = (el: HostDOMElementLike | undefined): [string, string] => {
 			if (!el) return ['visible', 'visible'];
 			try {
@@ -4665,7 +4750,20 @@ export class ViewportHost {
 			return [get('overflow-x') || both, get('overflow-y') || both];
 		};
 		let [x, y] = read(htmlEl);
-		if (x === 'visible' && y === 'visible') [x, y] = read(bodyEl);
+		let sourceEl: HostDOMElementLike | undefined;
+		if (x !== 'visible' || y !== 'visible') {
+			sourceEl = htmlEl;
+		} else {
+			[x, y] = read(bodyEl);
+			if (x !== 'visible' || y !== 'visible') {
+				sourceEl = bodyEl;
+			}
+		}
+		// Prevent nested double scrollbars on the propagated html/body box (CSS
+		// Overflow §3.2: the propagated element itself computes to overflow: visible).
+		if (sourceEl) {
+			sourceEl.setAttribute('data-vdom-overflow-propagated', '');
+		}
 		const map = (v: string): string =>
 			v === 'hidden' || v === 'clip'
 				? 'hidden'
@@ -7183,6 +7281,148 @@ export class ViewportHost {
 					} catch {
 						// Ignore if document is not in fullscreen.
 					}
+				}
+				return;
+			}
+			case 'scroll_to': {
+				if (this.pending.length > 0 || this.sheetsDirty) {
+					this.flush();
+				}
+				const nodeId = Number(cmd.nodeId ?? 0);
+				if (!Number.isFinite(nodeId) || nodeId < 0) return;
+				const left =
+					typeof cmd.left === 'number' && Number.isFinite(cmd.left)
+						? Math.max(0, cmd.left)
+						: undefined;
+				const top =
+					typeof cmd.top === 'number' && Number.isFinite(cmd.top)
+						? Math.max(0, cmd.top)
+						: undefined;
+				if (left === undefined && top === undefined) return;
+				let targetEl: HostDOMElementLike | undefined;
+				if (nodeId === 0 || this.rootRoles.get(nodeId) === this.htmlClass) {
+					targetEl = this.rootEl;
+				} else if (this.rootRoles.get(nodeId) === this.bodyClass) {
+					const bodyNode = this.nodes.get(nodeId) as
+						| (HostDOMElementLike & {
+								scrollHeight?: number;
+								clientHeight?: number;
+								scrollWidth?: number;
+								clientWidth?: number;
+						  })
+						| undefined;
+					let bodyIsIndependentScroller = false;
+					if (
+						bodyNode &&
+						!(
+							typeof bodyNode.hasAttribute === 'function' &&
+							bodyNode.hasAttribute('data-vdom-overflow-propagated')
+						)
+					) {
+						let ox = 'visible';
+						let oy = 'visible';
+						try {
+							if (typeof getComputedStyle === 'function') {
+								const cs = getComputedStyle(bodyNode as unknown as Element);
+								ox = cs.overflowX || 'visible';
+								oy = cs.overflowY || 'visible';
+							}
+						} catch {
+							// ignore
+						}
+						const canScroll =
+							ox === 'auto' ||
+							ox === 'scroll' ||
+							oy === 'auto' ||
+							oy === 'scroll';
+						const hasOverflow =
+							(bodyNode.scrollHeight ?? 0) > (bodyNode.clientHeight ?? 0) ||
+							(bodyNode.scrollWidth ?? 0) > (bodyNode.clientWidth ?? 0);
+						bodyIsIndependentScroller = canScroll && hasOverflow;
+					}
+					targetEl = bodyIsIndependentScroller ? bodyNode : this.rootEl;
+				} else {
+					const node = this.nodes.get(nodeId);
+					if (node && node.nodeType === 1) {
+						targetEl = node as HostDOMElementLike;
+					}
+				}
+				if (!targetEl) return;
+				const behavior =
+					typeof cmd.behavior === 'string' ? cmd.behavior : undefined;
+				const scrollable = targetEl as HostDOMElementLike & {
+					scrollTo?: (opts: {
+						left?: number;
+						top?: number;
+						behavior?: string;
+					}) => void;
+				};
+				if (
+					behavior === 'smooth' &&
+					typeof scrollable.scrollTo === 'function'
+				) {
+					try {
+						scrollable.scrollTo({
+							...(left !== undefined ? { left } : {}),
+							...(top !== undefined ? { top } : {}),
+							behavior,
+						});
+						return;
+					} catch {
+						// fall through to direct property assignment
+					}
+				}
+				if (left !== undefined) targetEl.scrollLeft = left;
+				if (top !== undefined) targetEl.scrollTop = top;
+				return;
+			}
+			case 'scroll_into_view': {
+				if (this.pending.length > 0 || this.sheetsDirty) {
+					this.flush();
+				}
+				const nodeId = Number(cmd.nodeId ?? -1);
+				if (!Number.isFinite(nodeId) || nodeId <= 0) return;
+				const node = this.nodes.get(nodeId);
+				if (!node || node.nodeType !== 1) return;
+				const el = node as HostDOMElementLike & {
+					scrollIntoView?: (arg?: unknown) => void;
+				};
+				if (typeof el.scrollIntoView !== 'function') return;
+				try {
+					if (typeof cmd.arg === 'boolean') {
+						el.scrollIntoView(cmd.arg);
+					} else if (cmd.arg && typeof cmd.arg === 'object') {
+						const raw = cmd.arg as Record<string, unknown>;
+						const opts: Record<string, string> = {};
+						if (
+							raw.behavior === 'auto' ||
+							raw.behavior === 'instant' ||
+							raw.behavior === 'smooth'
+						) {
+							opts.behavior = raw.behavior;
+						}
+						if (
+							raw.block === 'start' ||
+							raw.block === 'center' ||
+							raw.block === 'end' ||
+							raw.block === 'nearest'
+						) {
+							opts.block = raw.block;
+						}
+						if (
+							raw.inline === 'start' ||
+							raw.inline === 'center' ||
+							raw.inline === 'end' ||
+							raw.inline === 'nearest'
+						) {
+							opts.inline = raw.inline;
+						}
+						el.scrollIntoView(opts);
+					} else {
+						el.scrollIntoView();
+					}
+				} catch {
+					// Ignore scrollIntoView errors in mock/detached environments.
 				}
 				return;
 			}

@@ -89,7 +89,7 @@ struct HoistedFunction {
 }
 
 fn is_reserved_internal_name(name: &str) -> bool {
-	matches!(name, "__stomp_env__" | "__stomp_this__" | "__stomp_lex__")
+	matches!(name, "__vdom_env__" | "__vdom_this__" | "__vdom_lex__")
 }
 
 fn has_unclosed_delimiter(body: &str) -> bool {
@@ -725,7 +725,7 @@ impl<'s> Analyzer<'s> {
 			if let Some(id) = &cls.id {
 				self.structural_edits.push(Edit::insert(
 					cls.span.start,
-					vec![Piece::from(format!("__stomp_lex__.{}=", id.name.as_str()))],
+					vec![Piece::from(format!("__vdom_lex__.{}=", id.name.as_str()))],
 					-1,
 				));
 				if !is_next_non_ws_semicolon(self.body.as_bytes(), cls.span.end) {
@@ -1178,8 +1178,8 @@ fn resolve_name_target(
 		if let Some(binding) = s.bindings.get(name) {
 			return match binding {
 				BindingStorage::Local => None,
-				BindingStorage::Var => Some(format!("__stomp_env__.{name}")),
-				BindingStorage::Lex => Some(format!("__stomp_lex__.{name}")),
+				BindingStorage::Var => Some(format!("__vdom_env__.{name}")),
+				BindingStorage::Lex => Some(format!("__vdom_lex__.{name}")),
 			};
 		}
 		cur = s.parent;
@@ -1188,9 +1188,9 @@ fn resolve_name_target(
 		return Some(cached.clone());
 	}
 	let target = if matches!(name, "globalThis" | "self" | "window") {
-		format!("__stomp_env__.{name}")
+		format!("__vdom_env__.{name}")
 	} else {
-		format!("('{name}' in __stomp_lex__?__stomp_lex__:__stomp_env__).{name}")
+		format!("('{name}' in __vdom_lex__?__vdom_lex__:__vdom_env__).{name}")
 	};
 	free_cache.insert(name.to_owned(), target.clone());
 	Some(target)
@@ -1283,24 +1283,24 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 		let span = EditSpan::new(occ.span.start, occ.span.end);
 		match occ.role {
 			IdentRole::TopVarTarget => {
-				all_edits.push(Edit::replace(span, vec![Piece::from(format!("__stomp_env__.{}", occ.name))]));
+				all_edits.push(Edit::replace(span, vec![Piece::from(format!("__vdom_env__.{}", occ.name))]));
 				continue;
 			}
 			IdentRole::TopVarShorthand => {
 				all_edits.push(Edit::replace(
 					span,
-					vec![Piece::from(format!("{}:__stomp_env__.{}", occ.name, occ.name))],
+					vec![Piece::from(format!("{}:__vdom_env__.{}", occ.name, occ.name))],
 				));
 				continue;
 			}
 			IdentRole::TopLexTarget => {
-				all_edits.push(Edit::replace(span, vec![Piece::from(format!("__stomp_lex__.{}", occ.name))]));
+				all_edits.push(Edit::replace(span, vec![Piece::from(format!("__vdom_lex__.{}", occ.name))]));
 				continue;
 			}
 			IdentRole::TopLexShorthand => {
 				all_edits.push(Edit::replace(
 					span,
-					vec![Piece::from(format!("{}:__stomp_lex__.{}", occ.name, occ.name))],
+					vec![Piece::from(format!("{}:__vdom_lex__.{}", occ.name, occ.name))],
 				));
 				continue;
 			}
@@ -1354,9 +1354,9 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 		let is_return_tail_start = return_tail.is_some_and(|rt| th.span.start == rt.start);
 		let emit_semi = th.needs_leading_semi && !is_return_tail_start;
 		let text = if emit_semi {
-			";(__stomp_this__(this))"
+			";(__vdom_this__(this))"
 		} else {
-			"(__stomp_this__(this))"
+			"(__vdom_this__(this))"
 		};
 		all_edits.push(Edit::replace(
 			EditSpan::new(th.span.start, th.span.end),
@@ -1399,7 +1399,7 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 		let Ok(rendered_fn) = edits::apply_range(body, EditSpan::new(hf.start, hf.end), edits_for_fn) else {
 			return LowerResult::Bailout("edit-conflict");
 		};
-		hoist_prefix.push_str("__stomp_env__.");
+		hoist_prefix.push_str("__vdom_env__.");
 		hoist_prefix.push_str(&hf.name);
 		hoist_prefix.push('=');
 		hoist_prefix.push_str(&rendered_fn);
@@ -1408,7 +1408,7 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 	for var_name in &analyzer.top_var_names {
 		hoist_prefix.push_str("(\"");
 		hoist_prefix.push_str(var_name);
-		hoist_prefix.push_str("\" in __stomp_env__||(__stomp_env__.");
+		hoist_prefix.push_str("\" in __vdom_env__||(__vdom_env__.");
 		hoist_prefix.push_str(var_name);
 		hoist_prefix.push_str("=void 0));");
 	}
@@ -1461,11 +1461,11 @@ mod tests {
 			panic!("expected lowered");
 		};
 		assert!(out.starts_with("'use strict';\n"));
-		assert!(out.contains("('counter' in __stomp_lex__?__stomp_lex__:__stomp_env__).counter += 5;"));
-		assert!(out.contains("counter:('counter' in __stomp_lex__?__stomp_lex__:__stomp_env__).counter"));
-		assert!(out.contains("new ('Box' in __stomp_lex__?__stomp_lex__:__stomp_env__).Box("));
-		assert!(out.contains("(0,('tag' in __stomp_lex__?__stomp_lex__:__stomp_env__).tag)`a-"));
-		assert!(out.contains("__stomp_env__.globalThis === __stomp_env__.window"));
+		assert!(out.contains("('counter' in __vdom_lex__?__vdom_lex__:__vdom_env__).counter += 5;"));
+		assert!(out.contains("counter:('counter' in __vdom_lex__?__vdom_lex__:__vdom_env__).counter"));
+		assert!(out.contains("new ('Box' in __vdom_lex__?__vdom_lex__:__vdom_env__).Box("));
+		assert!(out.contains("(0,('tag' in __vdom_lex__?__vdom_lex__:__vdom_env__).tag)`a-"));
+		assert!(out.contains("__vdom_env__.globalThis === __vdom_env__.window"));
 		assert!(out.contains("return ("));
 	}
 
@@ -1475,11 +1475,11 @@ mod tests {
 		let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
 			panic!("expected lowered");
 		};
-		assert!(out.starts_with("'use strict';__stomp_env__.greet=function greet() { return (0,('ext' in __stomp_lex__?__stomp_lex__:__stomp_env__).ext)(); };"));
-		assert!(out.contains("(\"a\" in __stomp_env__||(__stomp_env__.a=void 0));"));
-		assert!(out.contains("(\"uninit\" in __stomp_env__||(__stomp_env__.uninit=void 0));"));
-		assert!(out.contains("__stomp_lex__.lx = 1;"));
-		assert!(out.contains("__stomp_lex__.C=class C {};"));
+		assert!(out.starts_with("'use strict';__vdom_env__.greet=function greet() { return (0,('ext' in __vdom_lex__?__vdom_lex__:__vdom_env__).ext)(); };"));
+		assert!(out.contains("(\"a\" in __vdom_env__||(__vdom_env__.a=void 0));"));
+		assert!(out.contains("(\"uninit\" in __vdom_env__||(__vdom_env__.uninit=void 0));"));
+		assert!(out.contains("__vdom_lex__.lx = 1;"));
+		assert!(out.contains("__vdom_lex__.C=class C {};"));
 	}
 
 	#[test]
@@ -1491,8 +1491,8 @@ mod tests {
 			("import x from \"mod\";", "esm-syntax"),
 			("export const a = 1;", "esm-syntax"),
 			("export default 42;", "esm-syntax"),
-			("const __stomp_env__ = 1;", "reserved-internal-name"),
-			("function f(__stomp_lex__) { return __stomp_lex__; }", "reserved-internal-name"),
+			("const __vdom_env__ = 1;", "reserved-internal-name"),
+			("function f(__vdom_lex__) { return __vdom_lex__; }", "reserved-internal-name"),
 			("const s = \"unterminated", "unterminated-string"),
 			("const t = `unterminated", "unterminated-template"),
 			("const r = /unterminated", "unterminated-regex"),
@@ -1527,7 +1527,7 @@ mod tests {
 			panic!("expected lowered");
 		};
 		assert!(
-			out.contains(";('GoogleListener' in __stomp_lex__?__stomp_lex__:__stomp_env__).GoogleListener.events"),
+			out.contains(";('GoogleListener' in __vdom_lex__?__vdom_lex__:__vdom_env__).GoogleListener.events"),
 			"got: {out}"
 		);
 	}
@@ -1538,12 +1538,12 @@ mod tests {
 		let LowerResult::Lowered(out) = lower_compartment_script(src, true) else {
 			panic!("expected lowered");
 		};
-		assert!(out.contains("return (__stomp_this__(this));"), "got: {out}");
+		assert!(out.contains("return (__vdom_this__(this));"), "got: {out}");
 		assert!(out.contains("'use strict'; return this;"), "got: {out}");
-		assert!(out.contains("new (__stomp_this__(this))()"), "got: {out}");
-		assert!(out.contains("new (__stomp_this__(this)).Foo()"), "got: {out}");
-		assert!(out.contains("new (__stomp_this__(this))['Bar']()"), "got: {out}");
-		assert!(out.contains("(__stomp_this__(this))?.x"), "got: {out}");
+		assert!(out.contains("new (__vdom_this__(this))()"), "got: {out}");
+		assert!(out.contains("new (__vdom_this__(this)).Foo()"), "got: {out}");
+		assert!(out.contains("new (__vdom_this__(this))['Bar']()"), "got: {out}");
+		assert!(out.contains("(__vdom_this__(this))?.x"), "got: {out}");
 	}
 
 	#[test]
@@ -1552,8 +1552,8 @@ mod tests {
 		let LowerResult::Lowered(out) = lower_compartment_script(src, true) else {
 			panic!("expected lowered");
 		};
-		assert!(out.contains("function f(w = __stomp_env__.window, d = ('document' in __stomp_lex__?__stomp_lex__:__stomp_env__).document)"), "got: {out}");
-		assert!(out.contains("(a = __stomp_env__.window, { b = ('document' in __stomp_lex__?__stomp_lex__:__stomp_env__).document } = __stomp_env__.window)"), "got: {out}");
+		assert!(out.contains("function f(w = __vdom_env__.window, d = ('document' in __vdom_lex__?__vdom_lex__:__vdom_env__).document)"), "got: {out}");
+		assert!(out.contains("(a = __vdom_env__.window, { b = ('document' in __vdom_lex__?__vdom_lex__:__vdom_env__).document } = __vdom_env__.window)"), "got: {out}");
 	}
 
 	#[test]
@@ -1562,7 +1562,7 @@ mod tests {
 		let LowerResult::Lowered(out) = lower_compartment_script(src, true) else {
 			panic!("expected lowered");
 		};
-		assert!(out.contains(";(__stomp_this__(this)).x = 1;"), "got: {out}");
+		assert!(out.contains(";(__vdom_this__(this)).x = 1;"), "got: {out}");
 	}
 
 	#[test]
@@ -1572,7 +1572,7 @@ mod tests {
 			panic!("expected lowered");
 		};
 		assert!(
-			out.contains("__stomp_lex__.A=class A {};__stomp_lex__.B=class B {};"),
+			out.contains("__vdom_lex__.A=class A {};__vdom_lex__.B=class B {};"),
 			"got: {out}"
 		);
 	}

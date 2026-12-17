@@ -127,28 +127,28 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 		assert.ok(res.css.includes('@layer base, components, utilities;'));
 		assert.ok(
 			res.css.includes(
-				'.stomp-html.theme-dark { --stomp-vp-layer-bg: #1e1f22; }',
+				'.vdom-html.theme-dark { --vdom-vp-layer-bg: #1e1f22; }',
 			),
 		);
 		assert.ok(
 			res.css.includes(
-				'.stomp-body.theme-dark { background: var(--stomp-vp-layer-bg); }',
+				'.vdom-body.theme-dark { background: var(--vdom-vp-layer-bg); }',
 			),
 		);
 		assert.ok(res.css.includes('@layer { .btn { color: white; } }'));
 	});
 
-	test('buildHostResetCSS puts .stomp-html and .stomp-body inside @layer stomp-reset so guest @layer rules win', () => {
+	test('buildHostResetCSS puts .vdom-html and .vdom-body inside @layer stomp-reset so guest @layer rules win', () => {
 		const reset = buildHostResetCSS();
 		assert.ok(reset.includes('@layer stomp-reset {'));
 		assert.ok(
 			reset.includes(
-				'.stomp-html { display: block; width: 100%; height: 100%; min-height: 100%; }',
+				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }',
 			),
 		);
 		assert.ok(
 			reset.includes(
-				'.stomp-body { display: block; width: 100%; min-height: 100%; }',
+				'.vdom-body { display: block; box-sizing: border-box; width: auto; height: auto; }',
 			),
 		);
 	});
@@ -175,9 +175,9 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 			namespaceCustomProps: true,
 		});
 		assert.ok(res.css.includes('.button_F7qvhY {'));
-		assert.ok(res.css.includes('background: var(--stomp-vp-nest-btn-bg);'));
+		assert.ok(res.css.includes('background: var(--vdom-vp-nest-btn-bg);'));
 		assert.ok(res.css.includes('&.primary_F7qvhY {'));
-		assert.ok(res.css.includes('background: var(--stomp-vp-nest-blurple-50);'));
+		assert.ok(res.css.includes('background: var(--vdom-vp-nest-blurple-50);'));
 		assert.ok(res.css.includes('&:hover { opacity: 0.9; }'));
 		assert.ok(res.css.includes('&:focus { outline: 2px solid white; }'));
 		assert.ok(res.css.includes('& .label { font-weight: 600; }'));
@@ -189,23 +189,23 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 	test('remaps :where(), :is(), :not(), :has(), and left/right compounded :root selectors', () => {
 		assert.equal(
 			remapRootSelector(':where(html.theme-dark) .card'),
-			':where(.stomp-html.theme-dark) .card',
+			':where(.vdom-html.theme-dark) .card',
 		);
 		assert.equal(
 			remapRootSelector(':is(:root, body.theme-dark) [class*="theme-"]'),
-			':is(.stomp-html, .stomp-body.theme-dark) [class*="theme-"]',
+			':is(.vdom-html, .vdom-body.theme-dark) [class*="theme-"]',
 		);
 		assert.equal(
 			remapRootSelector('html:has(body.modal-open):not(.reduced)'),
-			'.stomp-html:has(.stomp-body.modal-open):not(.reduced)',
+			'.vdom-html:has(.vdom-body.modal-open):not(.reduced)',
 		);
 		assert.equal(
 			remapRootSelector('.theme-dark:root'),
-			'.theme-dark.stomp-html',
+			'.theme-dark.vdom-html',
 		);
 		assert.equal(
 			remapRootSelector('[data-mui-color-scheme="dark"]:root'),
-			'[data-mui-color-scheme="dark"].stomp-html',
+			'[data-mui-color-scheme="dark"].vdom-html',
 		);
 	});
 
@@ -221,11 +221,11 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 			hoistFontFaces: true,
 		});
 		assert.ok(
-			res.fontFacesCss.includes('font-family: "stomp-vp-discord-gg sans";'),
+			res.fontFacesCss.includes('font-family: "vdom-vp-discord-gg sans";'),
 		);
 		assert.ok(
 			res.css.includes(
-				'--stomp-vp-discord-font-primary: "stomp-vp-discord-gg sans", "Noto Sans", sans-serif;',
+				'--vdom-vp-discord-font-primary: "vdom-vp-discord-gg sans", "Noto Sans", sans-serif;',
 			),
 		);
 	});
@@ -264,10 +264,10 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 			'expected <style data-stomp-properties="vp-tw4"> in head',
 		);
 		assert.ok(
-			propStyle.textContent.includes('@property --stomp-vp-tw4-tw-translate-x'),
+			propStyle.textContent.includes('@property --vdom-vp-tw4-tw-translate-x'),
 		);
 		assert.ok(
-			propStyle.textContent.includes('@property --stomp-vp-tw4-tw-translate-y'),
+			propStyle.textContent.includes('@property --vdom-vp-tw4-tw-translate-y'),
 		);
 
 		host.resetForNavigation('https://fast.com/');
@@ -799,16 +799,14 @@ describe('Krunk WASD PointerLock keyboard forwarding, @font-face hoisting, and p
 		);
 		assert.ok(fontStyleEl.textContent.includes('@font-face'));
 		assert.ok(fontStyleEl.textContent.includes('blob:https://host.test/'));
-		assert.ok(
-			fontStyleEl.textContent.includes('stomp-vp-krunk-fonts-GameFont'),
-		);
+		assert.ok(fontStyleEl.textContent.includes('vdom-vp-krunk-fonts-GameFont'));
 
 		// Sheet 1 must have been rescoped to reference the namespaced font family!
 		const shadowStyle1 = env.shadowRoot.children.find(
 			(el) => el.tagName === 'STYLE' && el.textContent.includes('.hud'),
 		);
 		assert.ok(
-			shadowStyle1?.textContent.includes('stomp-vp-krunk-fonts-GameFont'),
+			shadowStyle1?.textContent.includes('vdom-vp-krunk-fonts-GameFont'),
 			'expected earlier stylesheet to be rescoped after late @font-face discovery',
 		);
 

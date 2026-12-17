@@ -861,16 +861,16 @@ test('Same-tick inline style geometry, hidden/canvas/img dimensions, host metada
 	assert.equal(res.hasFocus, true);
 	assert.doesNotMatch(
 		res.stack,
-		/__stomp_env__|__stomp_this__|__stomp_lex__|vdomWorker\.js|StompRealm/,
+		/__vdom_env__|__vdom_this__|__vdom_lex__|vdomWorker\.js|StompRealm/,
 	);
 
-	// Direct sanitizer check for __stomp_env__, __stomp_this__, __stomp_lex__, vdomWorker.js, StompRealm.
+	// Direct sanitizer check for __vdom_env__, __vdom_this__, __vdom_lex__, vdomWorker.js, StompRealm.
 	const rawLeak = [
 		'Error: boom',
 		'    at guestFn (https://captcha.example/app.js:12:3)',
-		'    at __stomp_env__ (https://host.example/vdomWorker.js:99:1)',
-		'    at __stomp_this__ (https://host.example/vdomWorker.js:100:2)',
-		'    at __stomp_lex__ (https://host.example/vdomWorker.js:101:3)',
+		'    at __vdom_env__ (https://host.example/vdomWorker.js:99:1)',
+		'    at __vdom_this__ (https://host.example/vdomWorker.js:100:2)',
+		'    at __vdom_lex__ (https://host.example/vdomWorker.js:101:3)',
 		'    at StompRealm.evaluate (https://host.example/vdomWorker.js:200:4)',
 	].join('\n');
 	const cleaned = sanitizeGuestStackTrace(
@@ -880,7 +880,7 @@ test('Same-tick inline style geometry, hidden/canvas/img dimensions, host metada
 	assert.match(cleaned, /guestFn \(https:\/\/captcha\.example\/app\.js:12:3\)/);
 	assert.doesNotMatch(
 		cleaned,
-		/__stomp_env__|__stomp_this__|__stomp_lex__|vdomWorker\.js|StompRealm/,
+		/__vdom_env__|__vdom_this__|__vdom_lex__|vdomWorker\.js|StompRealm/,
 	);
 
 	frame.dispose();

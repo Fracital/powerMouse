@@ -27,7 +27,7 @@
  *   registered `(nodeId, eventType, closurePtr)` records and debug metadata.
  * - Restore reuses a compiled `WebAssembly.Module` cache, copies `heapBytes`
  *   straight into client linear memory, restores `heapTop`, and re-binds DOM
- *   listeners to `__stomp_invoke` without re-running `__stomp_main()`.
+ *   listeners to `__vdom_invoke` without re-running `__vdom_main()`.
  */
 
 import { fnv1a64UrlHash } from '../edgeBundleWire';
@@ -108,12 +108,12 @@ export interface WasmDomHost {
 
 export interface WasmRuntimeExports {
 	memory: WebAssembly.Memory;
-	__stomp_main: () => void;
-	__stomp_invoke: (closurePtr: number, arg?: number) => number;
-	__stomp_invoke_val: (closurePtr: number, arg: bigint) => bigint;
-	__stomp_get_heap_top: () => number;
-	__stomp_set_heap_top: (ptr: number) => void;
-	__stomp_alloc_str: (byteLen: number) => number;
+	__vdom_main: () => void;
+	__vdom_invoke: (closurePtr: number, arg?: number) => number;
+	__vdom_invoke_val: (closurePtr: number, arg: bigint) => bigint;
+	__vdom_get_heap_top: () => number;
+	__vdom_set_heap_top: (ptr: number) => void;
+	__vdom_alloc_str: (byteLen: number) => number;
 }
 
 export interface WasmRuntimeInstance {
@@ -305,7 +305,7 @@ function boxJsValToWasm(val: unknown, exports: WasmRuntimeExports): bigint {
 	}
 	if (typeof val === 'string') {
 		const utf8 = textEncoder.encode(val);
-		const ptr = exports.__stomp_alloc_str(utf8.byteLength);
+		const ptr = exports.__vdom_alloc_str(utf8.byteLength);
 		new Uint8Array(exports.memory.buffer, ptr + 8, utf8.byteLength).set(utf8);
 		return (BigInt(TAG_HI_STR) << 32n) | BigInt(ptr >>> 0);
 	}
@@ -375,7 +375,7 @@ export function createVirtualDomWasmHost(
 		if (!target) return;
 		target.addEventListener(record.eventType, (_event: VirtualEvent) => {
 			if (!boundExports) return;
-			boundExports.__stomp_invoke(record.closurePtr, Number.NaN);
+			boundExports.__vdom_invoke(record.closurePtr, Number.NaN);
 		});
 	};
 
@@ -595,7 +595,7 @@ export function getWasmClosureHandle(
 		fnInfo?.name && fnInfo.name !== '<anonymous>' ? fnInfo.name : '';
 
 	const handle = function (...args: number[]): number {
-		return runtime.exports.__stomp_invoke(
+		return runtime.exports.__vdom_invoke(
 			closurePtr,
 			args.length > 0 ? args[0] : Number.NaN,
 		);
@@ -634,10 +634,10 @@ function makeRuntimeHandle(
 		logs: domHost.logs,
 		debugInfo,
 		invoke(closurePtr: number, arg?: number): number {
-			return exports.__stomp_invoke(closurePtr, arg ?? Number.NaN);
+			return exports.__vdom_invoke(closurePtr, arg ?? Number.NaN);
 		},
 		getHeapTop(): number {
-			return exports.__stomp_get_heap_top();
+			return exports.__vdom_get_heap_top();
 		},
 		getWasmClosureHandle(closurePtr: number): WasmClosureHandle {
 			return getWasmClosureHandle(rt, closurePtr);
@@ -676,7 +676,7 @@ export function compileJsToWasm(
 
 /**
  * Instantiate a compiled WASM module against a `VirtualDocument` or `WasmDomHost`
- * and execute its `__stomp_main()` boot entrypoint.
+ * and execute its `__vdom_main()` boot entrypoint.
  */
 export function runWasmRuntime(
 	compiled: CompiledWasmModule | Uint8Array,
@@ -694,7 +694,7 @@ export function runWasmRuntime(
 	domHost.bindInstance(instance, debugInfo);
 
 	const exports = instance.exports as unknown as WasmRuntimeExports;
-	exports.__stomp_main();
+	exports.__vdom_main();
 
 	return makeRuntimeHandle(
 		instance,
@@ -714,7 +714,7 @@ export function snapshotWasmRuntime(
 	runtime: WasmRuntimeInstance,
 	listeners?: ReadonlyArray<WasmListenerRecord>,
 ): WasmHeapSnapshot {
-	const heapTop = runtime.exports.__stomp_get_heap_top();
+	const heapTop = runtime.exports.__vdom_get_heap_top();
 	const heapBytes = new Uint8Array(runtime.memory.buffer, 0, heapTop).slice();
 	const capturedListeners = (listeners ?? runtime.listeners).map((l) => ({
 		nodeId: l.nodeId,
@@ -735,7 +735,7 @@ export function snapshotWasmRuntime(
 
 /**
  * Instantly restore a WASM linear-memory heap snapshot into a fresh client
- * `WebAssembly.Instance` + `VirtualDocument` without re-running `__stomp_main()`.
+ * `WebAssembly.Instance` + `VirtualDocument` without re-running `__vdom_main()`.
  */
 export function restoreWasmRuntime(
 	snapshot: WasmHeapSnapshot,
@@ -754,9 +754,9 @@ export function restoreWasmRuntime(
 		mem.grow(needPages);
 	}
 
-	// Single flat memcpy straight into linear memory, no __stomp_main()!
+	// Single flat memcpy straight into linear memory, no __vdom_main()!
 	new Uint8Array(mem.buffer).set(snapshot.heapBytes, 0);
-	exports.__stomp_set_heap_top(snapshot.heapTop);
+	exports.__vdom_set_heap_top(snapshot.heapTop);
 
 	// Re-bind all DOM listeners to invoke restored WASM closure pointers
 	for (const rec of snapshot.listeners) {

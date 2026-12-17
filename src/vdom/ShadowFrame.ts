@@ -813,6 +813,7 @@ export class ShadowFrame {
 		string,
 		Promise<Awaited<ReturnType<WorkerBinaryFetchFn>>>
 	>();
+	private readonly activeStreamFetchAborts = new Map<number, AbortController>();
 	private readonly preloadedEdgeResources = new Map<
 		string,
 		PreloadedEdgeResource
@@ -2174,6 +2175,14 @@ export class ShadowFrame {
 			// Ignore abort listener errors during dispose.
 		}
 		this.navAbortController = null;
+		for (const ctrl of this.activeStreamFetchAborts.values()) {
+			try {
+				ctrl.abort();
+			} catch {
+				// Ignore abort listener errors during dispose.
+			}
+		}
+		this.activeStreamFetchAborts.clear();
 		this.sendToWorker(WIRE_OP.DISPOSE, { tabId: this.tabId });
 		if (this.worker && this.workerMessageListener) {
 			this.worker.removeEventListener?.('message', this.workerMessageListener);
@@ -3378,6 +3387,17 @@ export class ShadowFrame {
 					this.handleFetchBinaryResourceRequest(frame.payload, (reply) =>
 						this.sendToWorker(WIRE_OP.CUSTOM, reply),
 					);
+				} else if (customKind === 'FETCH_STREAM_ABORT') {
+					const abortReqId = Number(frame.payload.requestId);
+					const ctrl = this.activeStreamFetchAborts.get(abortReqId);
+					if (ctrl) {
+						this.activeStreamFetchAborts.delete(abortReqId);
+						try {
+							ctrl.abort();
+						} catch {
+							// Ignore abort errors.
+						}
+					}
 				} else if (customKind === 'WINDOW_OPEN') {
 					const openReq: WorkerOpenRequest = {
 						url:
@@ -3874,6 +3894,29 @@ export class ShadowFrame {
 		}
 		const reqGen = this.navGeneration;
 		const navSignal = this.navAbortController?.signal;
+		const wantStream = payload.stream === true;
+		const reqAbort = new AbortController();
+		const onNavAbort = () => {
+			try {
+				reqAbort.abort();
+			} catch {
+				// Ignore abort errors.
+			}
+		};
+		if (navSignal) {
+			if (navSignal.aborted) {
+				reqAbort.abort();
+			} else {
+				navSignal.addEventListener('abort', onNavAbort, { once: true });
+			}
+		}
+		this.activeStreamFetchAborts.set(requestId, reqAbort);
+		const cleanupReqAbort = () => {
+			this.activeStreamFetchAborts.delete(requestId);
+			if (navSignal) {
+				navSignal.removeEventListener('abort', onNavAbort);
+			}
+		};
 		const hasCustomHeader =
 			headers !== undefined &&
 			Object.keys(headers).some((k) => {
@@ -3885,15 +3928,24 @@ export class ShadowFrame {
 				);
 			});
 		const canCoalesceGet =
-			method.toUpperCase() === 'GET' && body === undefined && !hasCustomHeader;
+			!wantStream &&
+			method.toUpperCase() === 'GET' &&
+			body === undefined &&
+			!hasCustomHeader;
 		const reqInit = {
 			method,
 			headers,
 			body,
-			...(navSignal ? { signal: navSignal } : {}),
+			signal: reqAbort.signal,
+			...(wantStream ? { stream: true } : {}),
 		} as Parameters<WorkerBinaryFetchFn>[1];
 		let binReqPromise: Promise<Awaited<ReturnType<WorkerBinaryFetchFn>>>;
-		if (canCoalesceGet) {
+		if (wantStream && this.fetchBinaryResource) {
+			// Bypass the image/asset fetch queue for page-initiated fetch()/XHR so
+			// streaming AI Mode / SSE / API requests are never starved behind images
+			// or coalesced onto a single-consumer ReadableStream.
+			binReqPromise = this.fetchBinaryResource(parsedBinUrl.href, reqInit);
+		} else if (canCoalesceGet) {
 			const existing = this.inflightBinaryGets.get(parsedBinUrl.href);
 			if (existing) {
 				binReqPromise = existing;
@@ -3911,12 +3963,114 @@ export class ShadowFrame {
 		}
 		void binReqPromise.then(
 			(result) => {
-				if (this.disposed || reqGen !== this.navGeneration) return;
+				if (
+					this.disposed ||
+					reqGen !== this.navGeneration ||
+					reqAbort.signal.aborted
+				) {
+					cleanupReqAbort();
+					if (
+						result.bodyStream &&
+						typeof result.bodyStream.cancel === 'function'
+					) {
+						result.bodyStream.cancel().catch(() => {});
+					}
+					return;
+				}
+				const statusCode = Number(result.status);
+				if (
+					result.bodyStream &&
+					typeof result.bodyStream.getReader === 'function'
+				) {
+					sendReply({
+						type: 'FETCH_STREAM_START',
+						kind: 'FETCH_STREAM_START',
+						requestId,
+						ok: true,
+						result: {
+							status: Number.isFinite(statusCode) ? statusCode : 200,
+							statusText: String(result.statusText ?? 'OK'),
+							url: String(result.url || resUrl),
+							headers: result.headers ?? {},
+						},
+					});
+					const reader = result.bodyStream.getReader();
+					const onStreamAbort = () => {
+						reader.cancel().catch(() => {});
+					};
+					reqAbort.signal.addEventListener('abort', onStreamAbort, {
+						once: true,
+					});
+					void (async () => {
+						try {
+							while (true) {
+								if (
+									this.disposed ||
+									reqGen !== this.navGeneration ||
+									reqAbort.signal.aborted
+								) {
+									await reader.cancel().catch(() => {});
+									return;
+								}
+								const { done, value } = await reader.read();
+								if (done) break;
+								if (
+									this.disposed ||
+									reqGen !== this.navGeneration ||
+									reqAbort.signal.aborted
+								) {
+									await reader.cancel().catch(() => {});
+									return;
+								}
+								if (value && value.byteLength > 0) {
+									sendReply({
+										type: 'FETCH_STREAM_CHUNK',
+										kind: 'FETCH_STREAM_CHUNK',
+										requestId,
+										chunk: value,
+									});
+								}
+							}
+							if (
+								!this.disposed &&
+								reqGen === this.navGeneration &&
+								!reqAbort.signal.aborted
+							) {
+								sendReply({
+									type: 'FETCH_STREAM_END',
+									kind: 'FETCH_STREAM_END',
+									requestId,
+								});
+							}
+						} catch (err) {
+							if (
+								!this.disposed &&
+								reqGen === this.navGeneration &&
+								!reqAbort.signal.aborted
+							) {
+								sendReply({
+									type: 'FETCH_STREAM_ERROR',
+									kind: 'FETCH_STREAM_ERROR',
+									requestId,
+									error:
+										err instanceof Error
+											? err.message
+											: String(err ?? 'Stream read failed'),
+								});
+							}
+						} finally {
+							reqAbort.signal.removeEventListener('abort', onStreamAbort);
+							reader.releaseLock();
+							cleanupReqAbort();
+						}
+					})();
+					return;
+				}
+				cleanupReqAbort();
 				const rawBody =
 					result.body instanceof Uint8Array
 						? result.body
 						: new Uint8Array(result.body ?? 0);
-				const statusCode = Number(result.status);
 				sendReply({
 					type: 'FETCH_BINARY_RESOURCE_RESULT',
 					kind: 'FETCH_BINARY_RESOURCE_RESULT',
@@ -3932,6 +4086,7 @@ export class ShadowFrame {
 				});
 			},
 			(err) => {
+				cleanupReqAbort();
 				if (this.disposed || reqGen !== this.navGeneration) return;
 				sendReply({
 					type: 'FETCH_BINARY_RESOURCE_RESULT',
@@ -4608,6 +4763,21 @@ export class ShadowFrame {
 				this.handleFetchBinaryResourceRequest(decoded.payload, (reply) =>
 					sendToChild(WIRE_OP.CUSTOM, reply),
 				);
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				(decoded.payload?.type === 'FETCH_STREAM_ABORT' ||
+					decoded.payload?.kind === 'FETCH_STREAM_ABORT')
+			) {
+				const abortReqId = Number(decoded.payload.requestId);
+				const ctrl = this.activeStreamFetchAborts.get(abortReqId);
+				if (ctrl) {
+					this.activeStreamFetchAborts.delete(abortReqId);
+					try {
+						ctrl.abort();
+					} catch {
+						// Ignore abort errors.
+					}
+				}
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
 				isWidgetBridgeEnvelope(decoded.payload)

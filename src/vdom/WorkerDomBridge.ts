@@ -230,6 +230,8 @@ export interface WorkerBinaryFetchResult {
 	url: string;
 	headers: Record<string, string>;
 	body: Uint8Array;
+	/** Optional live incremental body stream for streaming HTTP responses (SSE, chunked AI Mode, `_fmt:prog`). */
+	bodyStream?: ReadableStream<Uint8Array>;
 }
 
 export type WorkerBinaryFetchFn = (
@@ -238,6 +240,8 @@ export type WorkerBinaryFetchFn = (
 		method?: string;
 		headers?: Record<string, string>;
 		body?: string | Uint8Array;
+		signal?: AbortSignal;
+		stream?: boolean;
 	},
 ) => Promise<WorkerBinaryFetchResult>;
 
@@ -3210,6 +3214,7 @@ class BridgeResponse {
 	private _bodyUsed = false;
 	private _decodedText: string | null = null;
 	private _stream: ReadableStream<Uint8Array> | null = null;
+	private _liveStream: ReadableStream<Uint8Array> | null = null;
 
 	constructor(result: WorkerBinaryFetchResult, requestUrl: string) {
 		this._result = result;
@@ -3227,13 +3232,23 @@ class BridgeResponse {
 			result.body instanceof Uint8Array
 				? result.body
 				: new Uint8Array(result.body ?? 0);
+		if (
+			result.bodyStream &&
+			typeof result.bodyStream.getReader === 'function'
+		) {
+			this._liveStream = result.bodyStream;
+			this._stream = result.bodyStream;
+		}
 	}
 
 	get bodyUsed(): boolean {
-		return this._bodyUsed;
+		return this._bodyUsed || Boolean(this._liveStream?.locked);
 	}
 
 	get body(): ReadableStream<Uint8Array> | null {
+		if (this._liveStream) {
+			return this._liveStream;
+		}
 		if (!this._stream && typeof ReadableStream === 'function') {
 			const raw = this._rawBytes;
 			let pulled = false;
@@ -3255,6 +3270,32 @@ class BridgeResponse {
 		return this._stream;
 	}
 
+	private async readLiveStreamBytes(): Promise<Uint8Array<ArrayBuffer>> {
+		const stream = this._liveStream!;
+		const reader = stream.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				if (value && value.byteLength > 0) {
+					chunks.push(value);
+					total += value.byteLength;
+				}
+			}
+		} finally {
+			reader.releaseLock();
+		}
+		const merged = new Uint8Array(total);
+		let offset = 0;
+		for (let i = 0; i < chunks.length; i++) {
+			merged.set(chunks[i], offset);
+			offset += chunks[i].byteLength;
+		}
+		return merged;
+	}
+
 	private copyBuffer(): ArrayBuffer {
 		const b = this._rawBytes;
 		if (b.buffer instanceof ArrayBuffer) {
@@ -3272,7 +3313,7 @@ class BridgeResponse {
 	}
 
 	private consumeBody(): void {
-		if (this._bodyUsed) {
+		if (this._bodyUsed || this._liveStream?.locked) {
 			throw new TypeError(
 				"Failed to execute body read on 'Response': body stream already locked or used",
 			);
@@ -3282,16 +3323,27 @@ class BridgeResponse {
 
 	async arrayBuffer(): Promise<ArrayBuffer> {
 		this.consumeBody();
+		if (this._liveStream) {
+			const bytes = await this.readLiveStreamBytes();
+			return bytes.buffer;
+		}
 		return this.copyBuffer();
 	}
 
 	async bytes(): Promise<Uint8Array<ArrayBuffer>> {
 		this.consumeBody();
+		if (this._liveStream) {
+			return this.readLiveStreamBytes();
+		}
 		return this.copyBytes();
 	}
 
 	async text(): Promise<string> {
 		this.consumeBody();
+		if (this._liveStream) {
+			const bytes = await this.readLiveStreamBytes();
+			return new TextDecoder().decode(bytes);
+		}
 		if (this._decodedText === null) {
 			this._decodedText = new TextDecoder().decode(this._rawBytes);
 		}
@@ -3308,13 +3360,19 @@ class BridgeResponse {
 			this.headers && typeof this.headers.get === 'function'
 				? this.headers.get('content-type') || ''
 				: '';
-		return new Blob([this.copyBytes()], { type: contentType });
+		const bytes = this._liveStream
+			? await this.readLiveStreamBytes()
+			: this.copyBytes();
+		return new Blob([bytes], { type: contentType });
 	}
 
 	async formData(): Promise<FormData> {
 		this.consumeBody();
 		if (typeof Response === 'function') {
-			return new Response(this.copyBuffer(), {
+			const buf = this._liveStream
+				? (await this.readLiveStreamBytes()).buffer
+				: this.copyBuffer();
+			return new Response(buf, {
 				headers: this.headers,
 			}).formData();
 		}
@@ -3322,9 +3380,18 @@ class BridgeResponse {
 	}
 
 	clone(): BridgeResponse {
-		if (this._bodyUsed) {
+		if (this._bodyUsed || this._liveStream?.locked) {
 			throw new TypeError(
 				"Failed to execute 'clone' on 'Response': Response body is already used",
+			);
+		}
+		if (this._liveStream && typeof this._liveStream.tee === 'function') {
+			const [s1, s2] = this._liveStream.tee();
+			this._liveStream = s1;
+			this._stream = s1;
+			return new BridgeResponse(
+				{ ...this._result, bodyStream: s2 },
+				this._requestUrl,
 			);
 		}
 		return new BridgeResponse(this._result, this._requestUrl);
@@ -4043,12 +4110,15 @@ export function installWorkerDomGlobals(
 					method?: string;
 					headers?: Record<string, string>;
 					body?: string | Uint8Array;
-				} = {};
+					signal?: AbortSignal;
+					stream?: boolean;
+				} = { stream: true };
 				if (method !== undefined) reqInit.method = method;
 				if (Object.keys(mergedHeaders).length > 0) {
 					reqInit.headers = mergedHeaders;
 				}
 				if (bodyPayload !== undefined) reqInit.body = bodyPayload;
+				if (signal) reqInit.signal = signal;
 
 				let res: WorkerBinaryFetchResult;
 				if (signal) {
@@ -4404,9 +4474,9 @@ export function installWorkerDomGlobals(
 					const lowered = lowerCompartmentScript(source, { allowSloppy: true });
 					if (lowered.prelowered) {
 						const runner = new Function(
-							'__stomp_env__',
-							'__stomp_this__',
-							'__stomp_lex__',
+							'__vdom_env__',
+							'__vdom_this__',
+							'__vdom_lex__',
 							lowered.code,
 						) as (
 							env: Record<string, unknown>,
@@ -4427,9 +4497,9 @@ export function installWorkerDomGlobals(
 						},
 					});
 					const fallback = new Function(
-						'__stomp_env__',
-						'__stomp_code__',
-						'with (__stomp_env__) { return eval(__stomp_code__); }',
+						'__vdom_env__',
+						'__vdom_code__',
+						'with (__vdom_env__) { return eval(__vdom_code__); }',
 					) as (env: Record<string, unknown>, src: string) => unknown;
 					return fallback.call(childProxy, withProxy, source);
 				},
@@ -5039,6 +5109,30 @@ export function installWorkerDomGlobals(
 			);
 		}
 		return Promise.resolve();
+	};
+	doc._onScrollTo = (nodeId, left, top, behavior) => {
+		if (disposed) return;
+		if (options.mediaBridge) {
+			options.onFlushMutations?.();
+			options.mediaBridge.sendMediaCommand({
+				op: 'scroll_to',
+				nodeId,
+				...(left !== undefined ? { left } : {}),
+				...(top !== undefined ? { top } : {}),
+				...(behavior !== undefined ? { behavior } : {}),
+			});
+		}
+	};
+	doc._onScrollIntoView = (nodeId, arg) => {
+		if (disposed) return;
+		if (options.mediaBridge) {
+			options.onFlushMutations?.();
+			options.mediaBridge.sendMediaCommand({
+				op: 'scroll_into_view',
+				nodeId,
+				...(arg !== undefined ? { arg } : {}),
+			});
+		}
 	};
 
 	const handleForwardedEvent = (ev: Record<string, unknown>): boolean => {
@@ -6558,14 +6652,7 @@ export function installWorkerDomGlobals(
 
 			fn(this.requestUrl, init)
 				.then(async (resp) => {
-					if (this.timeoutId !== null) {
-						ownedTimers.delete(this.timeoutId);
-						clearTimeout(this.timeoutId);
-						this.timeoutId = null;
-					}
-					activeXhrControllers.delete(controller);
-					this.abortController = null;
-					if (disposed) return;
+					if (disposed || controller.signal.aborted) return;
 
 					this.status = resp.status;
 					this.statusText = resp.statusText;
@@ -6577,17 +6664,21 @@ export function installWorkerDomGlobals(
 						});
 					}
 					this.setReadyState(BridgeXMLHttpRequest.HEADERS_RECEIVED);
-					this.setReadyState(BridgeXMLHttpRequest.LOADING);
-					this.emit('progress');
 
 					if (this.responseType === 'arraybuffer') {
+						this.setReadyState(BridgeXMLHttpRequest.LOADING);
+						this.emit('progress');
 						this.response = await resp.arrayBuffer();
 					} else if (this.responseType === 'blob') {
+						this.setReadyState(BridgeXMLHttpRequest.LOADING);
+						this.emit('progress');
 						this.response =
 							typeof resp.blob === 'function'
 								? await resp.blob()
 								: new Blob([await resp.arrayBuffer()]);
 					} else if (this.responseType === 'json') {
+						this.setReadyState(BridgeXMLHttpRequest.LOADING);
+						this.emit('progress');
 						const text = await resp.text();
 						this.responseText = text;
 						try {
@@ -6595,11 +6686,80 @@ export function installWorkerDomGlobals(
 						} catch {
 							this.response = null;
 						}
+					} else if (resp.body && typeof resp.body.getReader === 'function') {
+						const reader = resp.body.getReader();
+						const decoder = new TextDecoder('utf-8');
+						const onAbortRead = () => {
+							reader.cancel().catch(() => {});
+						};
+						controller.signal.addEventListener('abort', onAbortRead, {
+							once: true,
+						});
+						let accumulated = '';
+						let emittedLoading = false;
+						try {
+							while (true) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								if (disposed || controller.signal.aborted) break;
+								if (value && value.byteLength > 0) {
+									const chunkText = decoder.decode(value, { stream: true });
+									if (chunkText.length > 0) {
+										accumulated += chunkText;
+										this.responseText = accumulated;
+										this.response = accumulated;
+										if (!emittedLoading) {
+											emittedLoading = true;
+											this.setReadyState(BridgeXMLHttpRequest.LOADING);
+										} else {
+											this.readyState = BridgeXMLHttpRequest.LOADING;
+											this.emit('readystatechange');
+										}
+										this.emit('progress');
+									}
+								}
+							}
+							if (!disposed && !controller.signal.aborted) {
+								const tail = decoder.decode();
+								if (tail.length > 0) {
+									accumulated += tail;
+									this.responseText = accumulated;
+									this.response = accumulated;
+									if (!emittedLoading) {
+										emittedLoading = true;
+										this.setReadyState(BridgeXMLHttpRequest.LOADING);
+									} else {
+										this.readyState = BridgeXMLHttpRequest.LOADING;
+										this.emit('readystatechange');
+									}
+									this.emit('progress');
+								} else if (!emittedLoading) {
+									this.responseText = accumulated;
+									this.response = accumulated;
+									this.setReadyState(BridgeXMLHttpRequest.LOADING);
+									this.emit('progress');
+								}
+							}
+						} finally {
+							controller.signal.removeEventListener('abort', onAbortRead);
+							reader.releaseLock();
+						}
 					} else {
+						this.setReadyState(BridgeXMLHttpRequest.LOADING);
+						this.emit('progress');
 						const text = await resp.text();
 						this.responseText = text;
 						this.response = text;
 					}
+
+					if (this.timeoutId !== null) {
+						ownedTimers.delete(this.timeoutId);
+						clearTimeout(this.timeoutId);
+						this.timeoutId = null;
+					}
+					activeXhrControllers.delete(controller);
+					this.abortController = null;
+					if (disposed || controller.signal.aborted) return;
 
 					this.setReadyState(BridgeXMLHttpRequest.DONE);
 					this.emit('load');
@@ -8432,40 +8592,66 @@ export function installWorkerDomGlobals(
 	}
 
 	// --- Window helpers ---
+	const readCurrentScrollX = (): number => {
+		const docEl = doc.documentElement;
+		if (docEl && docEl._isScrollLeftDirty) return docEl.scrollLeft;
+		return scrollX;
+	};
+	const readCurrentScrollY = (): number => {
+		const docEl = doc.documentElement;
+		if (docEl && docEl._isScrollTopDirty) return docEl.scrollTop;
+		return scrollY;
+	};
 	const scrollTo = (
-		xOrOpts: number | { left?: number; top?: number } = 0,
+		xOrOpts: number | { left?: number; top?: number; behavior?: string } = 0,
 		y = 0,
 	): void => {
+		let behavior: string | undefined;
 		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
-			if (typeof xOrOpts.left === 'number') scrollX = Math.max(0, xOrOpts.left);
-			if (typeof xOrOpts.top === 'number') scrollY = Math.max(0, xOrOpts.top);
+			scrollX =
+				typeof xOrOpts.left === 'number' && Number.isFinite(xOrOpts.left)
+					? Math.max(0, xOrOpts.left)
+					: readCurrentScrollX();
+			scrollY =
+				typeof xOrOpts.top === 'number' && Number.isFinite(xOrOpts.top)
+					? Math.max(0, xOrOpts.top)
+					: readCurrentScrollY();
+			if (typeof xOrOpts.behavior === 'string') {
+				behavior = xOrOpts.behavior;
+			}
 		} else {
 			scrollX = Math.max(0, Number(xOrOpts) || 0);
 			scrollY = Math.max(0, Number(y) || 0);
 		}
 		const docEl = doc.documentElement;
 		if (docEl) {
-			docEl.scrollLeft = scrollX;
-			docEl.scrollTop = scrollY;
+			docEl._setScrollLocal(scrollX, scrollY);
 		}
+		doc._onScrollTo?.(0, scrollX, scrollY, behavior);
 	};
 
 	const scrollBy = (
-		xOrOpts: number | { left?: number; top?: number } = 0,
+		xOrOpts: number | { left?: number; top?: number; behavior?: string } = 0,
 		y = 0,
 	): void => {
+		const baseX = readCurrentScrollX();
+		const baseY = readCurrentScrollY();
+		let behavior: string | undefined;
 		if (typeof xOrOpts === 'object' && xOrOpts !== null) {
-			scrollX = Math.max(0, scrollX + (Number(xOrOpts.left) || 0));
-			scrollY = Math.max(0, scrollY + (Number(xOrOpts.top) || 0));
+			scrollX = Math.max(0, baseX + (Number(xOrOpts.left) || 0));
+			scrollY = Math.max(0, baseY + (Number(xOrOpts.top) || 0));
+			if (typeof xOrOpts.behavior === 'string') {
+				behavior = xOrOpts.behavior;
+			}
 		} else {
-			scrollX = Math.max(0, scrollX + (Number(xOrOpts) || 0));
-			scrollY = Math.max(0, scrollY + (Number(y) || 0));
+			scrollX = Math.max(0, baseX + (Number(xOrOpts) || 0));
+			scrollY = Math.max(0, baseY + (Number(y) || 0));
 		}
 		const docEl = doc.documentElement;
 		if (docEl) {
-			docEl.scrollLeft = scrollX;
-			docEl.scrollTop = scrollY;
+			docEl._setScrollLocal(scrollX, scrollY);
 		}
+		doc._onScrollTo?.(0, scrollX, scrollY, behavior);
 	};
 
 	const matchMedia = (query: string) => {
@@ -9616,6 +9802,35 @@ export function installWorkerDomGlobals(
 		hostBuiltins.push(['DOMException', DOMException]);
 	}
 	if (typeof ReadableStream !== 'undefined') {
+		if (
+			ReadableStream.prototype &&
+			typeof (ReadableStream.prototype as unknown as Record<symbol, unknown>)[
+				Symbol.asyncIterator
+			] !== 'function'
+		) {
+			Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, {
+				configurable: true,
+				writable: true,
+				value: async function* (
+					this: ReadableStream<unknown>,
+					options?: { preventCancel?: boolean },
+				) {
+					const reader = this.getReader();
+					try {
+						while (true) {
+							const { done, value } = await reader.read();
+							if (done) return;
+							yield value;
+						}
+					} finally {
+						if (!options?.preventCancel) {
+							await reader.cancel().catch(() => {});
+						}
+						reader.releaseLock();
+					}
+				},
+			});
+		}
 		hostBuiltins.push(['ReadableStream', ReadableStream]);
 	}
 	if (typeof WritableStream !== 'undefined') {
@@ -9623,6 +9838,72 @@ export function installWorkerDomGlobals(
 	}
 	if (typeof TransformStream !== 'undefined') {
 		hostBuiltins.push(['TransformStream', TransformStream]);
+	}
+	if (typeof globalThis.TextDecoderStream === 'function') {
+		hostBuiltins.push(['TextDecoderStream', globalThis.TextDecoderStream]);
+	} else if (
+		typeof TransformStream === 'function' &&
+		typeof TextDecoder === 'function'
+	) {
+		class FallbackTextDecoderStream {
+			readonly encoding: string;
+			readonly fatal: boolean;
+			readonly ignoreBOM: boolean;
+			readonly readable: ReadableStream<string>;
+			readonly writable: WritableStream<BufferSource>;
+			constructor(
+				label = 'utf-8',
+				options?: { fatal?: boolean; ignoreBOM?: boolean },
+			) {
+				const decoder = new TextDecoder(label, options);
+				this.encoding = decoder.encoding;
+				this.fatal = decoder.fatal;
+				this.ignoreBOM = decoder.ignoreBOM;
+				const ts = new TransformStream<BufferSource, string>({
+					transform(chunk, controller) {
+						const text = decoder.decode(chunk, { stream: true });
+						if (text.length > 0) controller.enqueue(text);
+					},
+					flush(controller) {
+						const tail = decoder.decode();
+						if (tail.length > 0) controller.enqueue(tail);
+					},
+				});
+				this.readable = ts.readable;
+				this.writable = ts.writable;
+			}
+		}
+		hostBuiltins.push(['TextDecoderStream', FallbackTextDecoderStream]);
+	}
+	if (typeof globalThis.TextEncoderStream === 'function') {
+		hostBuiltins.push(['TextEncoderStream', globalThis.TextEncoderStream]);
+	} else if (
+		typeof TransformStream === 'function' &&
+		typeof TextEncoder === 'function'
+	) {
+		class FallbackTextEncoderStream {
+			readonly encoding = 'utf-8';
+			readonly readable: ReadableStream<Uint8Array>;
+			readonly writable: WritableStream<string>;
+			constructor() {
+				const encoder = new TextEncoder();
+				const ts = new TransformStream<string, Uint8Array>({
+					transform(chunk, controller) {
+						const encoded = encoder.encode(String(chunk));
+						if (encoded.byteLength > 0) controller.enqueue(encoded);
+					},
+				});
+				this.readable = ts.readable;
+				this.writable = ts.writable;
+			}
+		}
+		hostBuiltins.push(['TextEncoderStream', FallbackTextEncoderStream]);
+	}
+	if (typeof globalThis.CompressionStream === 'function') {
+		hostBuiltins.push(['CompressionStream', globalThis.CompressionStream]);
+	}
+	if (typeof globalThis.DecompressionStream === 'function') {
+		hostBuiltins.push(['DecompressionStream', globalThis.DecompressionStream]);
 	}
 	for (const [name, ctor] of hostBuiltins) {
 		defineGlobal(target, name, ctor);
@@ -10955,6 +11236,8 @@ export function installWorkerDomGlobals(
 			doc._onExitPointerLock = null;
 			doc._onRequestFullscreen = null;
 			doc._onExitFullscreen = null;
+			doc._onScrollTo = null;
+			doc._onScrollIntoView = null;
 			unsubMediaEvents?.();
 			unsubWsEvents?.();
 			unsubWsEvents = null;

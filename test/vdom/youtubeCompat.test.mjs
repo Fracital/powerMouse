@@ -1068,7 +1068,7 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		});
 		assert.ok(
 			pctScoped.css.includes(
-				'.stomp-html { font-size: 62.5%; --vdom-rem: 10px; }',
+				'.vdom-html { font-size: 62.5%; --vdom-rem: 10px; }',
 			),
 		);
 
@@ -1474,6 +1474,39 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		} finally {
 			process.getBuiltinModule = origGetBuiltin;
 			runtime?.dispose();
+		}
+	});
+
+	it('WASM binaries (lowerer, scopedCss, js2wasm) contain zero estrogen-renamed or stomp/powermouse strings', () => {
+		const estrogenToml = fs.readFileSync(
+			new URL('../../demo/estrogen.toml', import.meta.url),
+			'utf8',
+		);
+		const namesMatch = /^names\s*=\s*\[([^\]]+)\]/m.exec(estrogenToml);
+		assert.ok(namesMatch, 'expected names list in demo/estrogen.toml');
+		const forbidden = new Set([
+			'stomp',
+			'powermouse',
+			...[...namesMatch[1].matchAll(/"([^"]+)"/g)].map((m) =>
+				m[1].toLowerCase(),
+			),
+		]);
+		const wasmFiles = [
+			'../../src/wasm/lowerer.wasm',
+			'../../src/wasm/scopedCss.wasm',
+			'../../src/wasm/js2wasm.wasm',
+			'../../assets/js2wasm.wasm',
+		];
+		for (const rel of wasmFiles) {
+			const buf = fs.readFileSync(new URL(rel, import.meta.url));
+			const text = buf.toString('latin1').toLowerCase();
+			for (const token of forbidden) {
+				assert.equal(
+					text.includes(token),
+					false,
+					`${rel} must not contain "${token}" (breaks JS <-> WASM ABI under estrogen)`,
+				);
+			}
 		}
 	});
 });

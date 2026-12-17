@@ -995,9 +995,9 @@ describe('Compartment classic-script global persistence and Function binding', (
 
 			// Top-level arguments and internal lowerer bindings cannot leak host/realm internals.
 			assert.equal(realm.evaluate('typeof arguments'), 'undefined');
-			assert.equal(realm.evaluate('typeof __stomp_env__'), 'undefined');
-			assert.equal(realm.evaluate('typeof __stomp_lex__'), 'undefined');
-			assert.equal(realm.evaluate('typeof __stomp_this__'), 'undefined');
+			assert.equal(realm.evaluate('typeof __vdom_env__'), 'undefined');
+			assert.equal(realm.evaluate('typeof __vdom_lex__'), 'undefined');
+			assert.equal(realm.evaluate('typeof __vdom_this__'), 'undefined');
 
 			// Indirect eval and Function remain isolated.
 			assert.equal(realm.evaluate('(0, eval)("typeof process")'), 'undefined');

@@ -735,4 +735,312 @@ describe('Speedtest.net, Google Homepage/Apps, and Google Sign-in in Real Worker
 			pool.dispose();
 		}
 	});
+
+	test('Google AI Mode (udm=50): button click, incremental fetch() + TextDecoderStream + XHR readyState=3 streaming, AbortSignal cancellation, and zero ScopedCSS rescope storm in real Worker mode', async () => {
+		const prevWorker = globalThis.Worker;
+		globalThis.Worker = NodeWorkerAdapter;
+		const pool = new WorkerPool({
+			workerFactory: () => new NodeWorkerAdapter(),
+			maxWorkers: 2,
+		});
+		const hostDoc = createMockHostDoc();
+		const container = hostDoc.createElement('div');
+		hostDoc.body.appendChild(container);
+
+		const encoder = new TextEncoder();
+		let fetchStreamCtrl = null;
+		let xhrStreamCtrl = null;
+		let abortStreamAborted = false;
+		const navigations = [];
+
+		const homeHtml = `<!doctype html><html><head><title>Google</title></head><body>
+			<button id="ai-mode-btn" jsname="Evvtdf" aria-label="AI Mode" type="button">AI Mode</button>
+			<script>
+				document.getElementById('ai-mode-btn').addEventListener('click', function () {
+					location.href = 'https://www.google.com/search?udm=50&q=what+is+webassembly';
+				});
+			</script>
+		</body></html>`;
+
+		const aiModeHtml = `<!doctype html><html><head><title>what is webassembly - Google AI Mode</title>
+			<style>.ai-answer { animation: aiFadeIn 0.2s ease; } @keyframes aiFadeIn { from { opacity: 0; } to { opacity: 1; } }</style>
+		</head><body>
+			<div id="ai-output"></div>
+			<div id="xhr-progress"></div>
+			<div id="abort-status">pending</div>
+			<div id="style-status">pending</div>
+			<script>
+				(async function () {
+					// 1. Inject 25 dynamic <style> tags with distinct @keyframes (Google AI Mode shimmer/sparkle/typing pattern)
+					const t0 = performance.now();
+					for (let i = 0; i < 25; i++) {
+						const st = document.createElement('style');
+						st.textContent = '@keyframes aimAnim' + i + ' { from { opacity: 0; } to { opacity: 1; } } .aim-c' + i + ' { animation: aimAnim' + i + ' 1s linear; }';
+						document.head.appendChild(st);
+					}
+					document.getElementById('style-status').textContent = 'ok:' + Math.round(performance.now() - t0);
+
+					// 2. Streaming fetch() + TextDecoderStream + for await
+					const out = document.getElementById('ai-output');
+					const res = await fetch('/async/folif?udm=50&_fmt:prog');
+					const textStream = res.body.pipeThrough(new TextDecoderStream());
+					let chunks = 0;
+					for await (const chunk of textStream) {
+						chunks++;
+						out.textContent += chunk;
+						out.setAttribute('data-chunks', String(chunks));
+					}
+					out.setAttribute('data-done', '1');
+				})().catch((err) => {
+					document.getElementById('ai-output').textContent = 'ERR:' + (err && err.message ? err.message : String(err));
+				});
+
+				// 3. Progressive XMLHttpRequest (_fmt:prog readyState === 3)
+				(function () {
+					const xhr = new XMLHttpRequest();
+					const loadingSnapshots = [];
+					xhr.onreadystatechange = function () {
+						if (xhr.readyState === 3) {
+							loadingSnapshots.push(xhr.responseText);
+							document.getElementById('xhr-progress').textContent = JSON.stringify(loadingSnapshots);
+						} else if (xhr.readyState === 4) {
+							document.getElementById('xhr-progress').setAttribute('data-done', xhr.responseText);
+						}
+					};
+					xhr.open('GET', '/async/folsrch?udm=50&_fmt:prog', true);
+					xhr.send();
+				})();
+
+				// 4. AbortSignal cancellation of an open streaming fetch()
+				(async function () {
+					const ac = new AbortController();
+					try {
+						const res = await fetch('/async/folif?abort_test=1', { signal: ac.signal });
+						const reader = res.body.getReader();
+						await reader.read();
+						ac.abort();
+						try {
+							await reader.read();
+						} catch {}
+						document.getElementById('abort-status').textContent = 'aborted';
+					} catch (e) {
+						document.getElementById('abort-status').textContent = 'aborted:' + (e && e.name);
+					}
+				})();
+			</script>
+		</body></html>`;
+
+		const frame = createShadowFrame(container, {
+			inProcess: false,
+			workerUrl: 'https://stomp.fracit.al/stomp/vdomWorker.js',
+			pool,
+			hostDocument: hostDoc,
+			fetchHtml: async (url) => {
+				if (url.includes('udm=50')) {
+					return { html: aiModeHtml, url, cookies: '' };
+				}
+				return { html: homeHtml, url: 'https://www.google.com/', cookies: '' };
+			},
+			fetchResource: async () => '',
+			fetchBinaryResource: async (absUrl, init) => {
+				if (absUrl.includes('/async/folif?udm=50')) {
+					const bodyStream = new ReadableStream({
+						start(controller) {
+							fetchStreamCtrl = controller;
+						},
+					});
+					return {
+						status: 200,
+						statusText: 'OK',
+						url: absUrl,
+						headers: { 'content-type': 'text/plain; charset=UTF-8' },
+						body: new Uint8Array(0),
+						bodyStream,
+					};
+				}
+				if (absUrl.includes('/async/folsrch?udm=50')) {
+					const bodyStream = new ReadableStream({
+						start(controller) {
+							xhrStreamCtrl = controller;
+						},
+					});
+					return {
+						status: 200,
+						statusText: 'OK',
+						url: absUrl,
+						headers: { 'content-type': 'text/plain; charset=UTF-8' },
+						body: new Uint8Array(0),
+						bodyStream,
+					};
+				}
+				if (absUrl.includes('abort_test=1')) {
+					const bodyStream = new ReadableStream({
+						start(controller) {
+							controller.enqueue(encoder.encode('first-token'));
+						},
+						cancel() {
+							abortStreamAborted = true;
+						},
+					});
+					if (init?.signal) {
+						init.signal.addEventListener(
+							'abort',
+							() => {
+								abortStreamAborted = true;
+							},
+							{ once: true },
+						);
+					}
+					return {
+						status: 200,
+						statusText: 'OK',
+						url: absUrl,
+						headers: { 'content-type': 'text/event-stream' },
+						body: new Uint8Array(0),
+						bodyStream,
+					};
+				}
+				return {
+					status: 200,
+					statusText: 'OK',
+					url: absUrl,
+					headers: {},
+					body: new Uint8Array(0),
+				};
+			},
+			onNavigate: (nextUrl) => {
+				navigations.push(nextUrl);
+			},
+		});
+
+		try {
+			// Step 1: Load google.com and click the AI Mode button
+			await frame.navigate('https://www.google.com/');
+			const aiBtn = await waitUntil(() =>
+				findEl(container, (n) => n.getAttribute('aria-label') === 'AI Mode'),
+			);
+			assert.ok(aiBtn, 'AI Mode button should render on Google homepage');
+			clickEl(aiBtn);
+			const navTarget = await waitUntil(() =>
+				navigations.find((u) => u.includes('udm=50')),
+			);
+			assert.ok(
+				navTarget && navTarget.includes('udm=50'),
+				`Clicking AI Mode button should navigate to udm=50, got: ${navigations.join(', ')}`,
+			);
+
+			// Step 2: Navigate to Google AI Mode (udm=50)
+			const tNav = Date.now();
+			await frame.navigate(navTarget);
+
+			// Wait for both streaming controllers to be opened
+			await waitUntil(() => Boolean(fetchStreamCtrl && xhrStreamCtrl), 5000);
+			assert.ok(fetchStreamCtrl, 'Streaming fetch(/async/folif) should open');
+			assert.ok(xhrStreamCtrl, 'Streaming XHR(/async/folsrch) should open');
+
+			// Step 3: Enqueue chunk 1 ONLY and verify it renders BEFORE stream closes (proves zero EOF buffering)
+			fetchStreamCtrl.enqueue(encoder.encode('WebAssembly '));
+			const chunk1El = await waitUntil(() => {
+				const el = findEl(
+					container,
+					(n) => n.getAttribute('id') === 'ai-output',
+				);
+				return el && el.textContent.includes('WebAssembly ') ? el : null;
+			});
+			assert.ok(
+				chunk1El,
+				'Chunk 1 of AI Mode fetch() stream must render before EOF',
+			);
+			assert.equal(
+				chunk1El.getAttribute('data-done'),
+				null,
+				'Stream must still be open after chunk 1',
+			);
+
+			// Enqueue chunk 2 & close
+			fetchStreamCtrl.enqueue(
+				encoder.encode('is a binary instruction format.'),
+			);
+			fetchStreamCtrl.close();
+			const doneEl = await waitUntil(() => {
+				const el = findEl(
+					container,
+					(n) => n.getAttribute('id') === 'ai-output',
+				);
+				return el && el.getAttribute('data-done') === '1' ? el : null;
+			});
+			assert.ok(doneEl, 'AI Mode fetch() stream should complete cleanly');
+			assert.equal(
+				doneEl.textContent,
+				'WebAssembly is a binary instruction format.',
+			);
+
+			// Step 4: Verify progressive XHR fires readyState === 3 incrementally before EOF
+			xhrStreamCtrl.enqueue(encoder.encode('prog-1|'));
+			const xhrChunk1 = await waitUntil(() => {
+				const el = findEl(
+					container,
+					(n) => n.getAttribute('id') === 'xhr-progress',
+				);
+				return el && el.textContent.includes('prog-1|') ? el : null;
+			});
+			assert.ok(
+				xhrChunk1,
+				'Progressive XHR must emit readyState === 3 for chunk 1 before EOF',
+			);
+			assert.equal(
+				xhrChunk1.getAttribute('data-done'),
+				null,
+				'XHR must not be DONE while stream is still open',
+			);
+
+			xhrStreamCtrl.enqueue(encoder.encode('prog-2'));
+			xhrStreamCtrl.close();
+			const xhrDone = await waitUntil(() => {
+				const el = findEl(
+					container,
+					(n) => n.getAttribute('id') === 'xhr-progress',
+				);
+				return el && el.getAttribute('data-done') === 'prog-1|prog-2'
+					? el
+					: null;
+			});
+			assert.ok(xhrDone, 'Progressive XHR should finish with full text');
+			const snapshots = JSON.parse(xhrDone.textContent);
+			assert.ok(
+				snapshots.length >= 2 && snapshots[0] === 'prog-1|',
+				`Expected incremental readyState=3 snapshots, got: ${xhrDone.textContent}`,
+			);
+
+			// Step 5: Verify AbortSignal propagated to host and cancelled the open stream
+			const abortedOk = await waitUntil(() => abortStreamAborted, 4000);
+			assert.equal(
+				abortedOk,
+				true,
+				'AbortSignal.abort() in worker must cancel upstream streaming fetch',
+			);
+
+			// Step 6: Verify 25 dynamic @keyframes <style> injections did not cause a lag storm
+			const styleStatusEl = await waitUntil(() => {
+				const el = findEl(
+					container,
+					(n) => n.getAttribute('id') === 'style-status',
+				);
+				return el && el.textContent.startsWith('ok:') ? el : null;
+			});
+			assert.ok(
+				styleStatusEl,
+				'Dynamic @keyframes style injection should succeed',
+			);
+			const elapsedMs = Date.now() - tNav;
+			assert.ok(
+				elapsedMs < 5000,
+				`Google AI Mode load + 25 @keyframes sheets should stay fast (<5000ms), took ${elapsedMs}ms`,
+			);
+		} finally {
+			await frame.destroy();
+			pool.dispose();
+			globalThis.Worker = prevWorker;
+		}
+	});
 });

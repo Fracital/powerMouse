@@ -1796,7 +1796,7 @@ function emitJitExpr(expr: Expr, locals: Set<string>): string {
 			if (expr.name === 'this') return 'this';
 			return locals.has(expr.name)
 				? expr.name
-				: `__stomp_env__[${JSON.stringify(expr.name)}]`;
+				: `__vdom_env__[${JSON.stringify(expr.name)}]`;
 		case 'Unary':
 			return `(${expr.op} ${emitJitExpr(expr.arg, locals)})`;
 		case 'Binary':
@@ -1873,7 +1873,7 @@ function emitJitStmt(
 				return stmt.decls
 					.map(
 						(d) =>
-							`__stomp_env__[${JSON.stringify(d.name)}] = ${d.init ? emitJitExpr(d.init, locals) : 'undefined'};`,
+							`__vdom_env__[${JSON.stringify(d.name)}] = ${d.init ? emitJitExpr(d.init, locals) : 'undefined'};`,
 					)
 					.join(' ');
 			}
@@ -1918,7 +1918,7 @@ function emitJitStmt(
 			for (const p of stmt.params) inner.add(p);
 			collectDeclaredLocals(stmt.body, inner);
 			if (isTopLevel) {
-				return `__stomp_env__[${JSON.stringify(stmt.name)}] = function ${stmt.name}(${stmt.params.join(', ')}) { ${stmt.body.map((s) => emitJitStmt(s, inner)).join(' ')} };`;
+				return `__vdom_env__[${JSON.stringify(stmt.name)}] = function ${stmt.name}(${stmt.params.join(', ')}) { ${stmt.body.map((s) => emitJitStmt(s, inner)).join(' ')} };`;
 			}
 			return `function ${stmt.name}(${stmt.params.join(', ')}) { ${stmt.body.map((s) => emitJitStmt(s, inner)).join(' ')} }`;
 		}
@@ -3582,11 +3582,11 @@ export class BytecodeEngine {
 				compiled = compileJit(src);
 			} else if (typeof env.Function === 'function') {
 				compiled = (env.Function as FunctionConstructor)(
-					'__stomp_env__',
+					'__vdom_env__',
 					src,
 				) as (env: Record<string, unknown>) => unknown;
 			} else {
-				compiled = new Function('__stomp_env__', src) as (
+				compiled = new Function('__vdom_env__', src) as (
 					env: Record<string, unknown>,
 				) => unknown;
 			}

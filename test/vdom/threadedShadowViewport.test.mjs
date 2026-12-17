@@ -375,7 +375,7 @@ test('ScopedCSS & ViewportHost: custom property namespacing, vw/vh -> cqw/cqh sc
 			scopeViewportUnits: true,
 		},
 	);
-	assert.match(scoped.css, /--stomp-tab-99-brand/);
+	assert.match(scoped.css, /--vdom-tab-99-brand/);
 	assert.match(scoped.css, /100cqw/);
 	assert.match(scoped.css, /50cqh/);
 

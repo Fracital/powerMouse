@@ -222,7 +222,7 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 		assert.ok(hoisted.fontFacesCss.includes('@font-face'));
 		assert.ok(
 			hoisted.fontFacesCss.includes(
-				'font-family: "stomp-tab1-Segoe MDL2 Assets"',
+				'font-family: "vdom-tab1-Segoe MDL2 Assets"',
 			),
 		);
 		assert.ok(
@@ -232,12 +232,12 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 		);
 		assert.ok(
 			hoisted.css.includes(
-				'font-family: "stomp-tab1-Segoe MDL2 Assets", sans-serif;',
+				'font-family: "vdom-tab1-Segoe MDL2 Assets", sans-serif;',
 			),
 		);
 		assert.ok(
 			hoisted.css.includes(
-				'font: 16px/1 "stomp-tab1-Segoe MDL2 Assets", sans-serif;',
+				'font: 16px/1 "vdom-tab1-Segoe MDL2 Assets", sans-serif;',
 			),
 		);
 	});
@@ -291,15 +291,15 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 	test('remaps :root, html, body inside :where(), :is(), :root > body, @layer, and attribute selectors', () => {
 		assert.equal(
 			remapRootSelector(':where(:root) svg, :is(:root, body) svg'),
-			':where(.stomp-html) svg, :is(.stomp-html, .stomp-body) svg',
+			':where(.vdom-html) svg, :is(.vdom-html, .vdom-body) svg',
 		);
 		assert.equal(
 			remapRootSelector(':root > body svg[aria-hidden="true"]'),
-			'.stomp-html > .stomp-body svg[aria-hidden="true"]',
+			'.vdom-html > .vdom-body svg[aria-hidden="true"]',
 		);
 		assert.equal(
 			remapRootSelector('html[dir="ltr"] .icon svg, body[data-html="1"] svg'),
-			'.stomp-html[dir="ltr"] .icon svg, .stomp-body[data-html="1"] svg',
+			'.vdom-html[dir="ltr"] .icon svg, .vdom-body[data-html="1"] svg',
 		);
 
 		const layered = scopeCSS(
@@ -317,12 +317,12 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 		assert.ok(layered.css.includes('@layer reset, icons;'));
 		assert.ok(
 			layered.css.includes(
-				'@layer icons { :where(.stomp-html) svg { width: 16px; height: 16px; } }',
+				'@layer icons { :where(.vdom-html) svg { width: 16px; height: 16px; } }',
 			),
 		);
 		assert.ok(
 			layered.css.includes(
-				'@layer { .stomp-html .stomp-body svg.glyph { width: 20px; } }',
+				'@layer { .vdom-html .vdom-body svg.glyph { width: 20px; } }',
 			),
 		);
 	});
@@ -333,12 +333,12 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 		assert.ok(reset.includes('container-type: size'));
 		assert.ok(
 			reset.includes(
-				'.stomp-html { display: block; width: 100%; height: 100%; min-height: 100%; }',
+				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }',
 			),
 		);
 		assert.ok(
 			reset.includes(
-				'.stomp-body { display: block; width: 100%; min-height: 100%; }',
+				'.vdom-body { display: block; box-sizing: border-box; width: auto; height: auto; }',
 			),
 		);
 	});

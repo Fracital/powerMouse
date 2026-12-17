@@ -5,9 +5,9 @@
  * Enables real Edge SSR + Resumable Hydration:
  * 1. `liftScopesForSuspend(source, scriptId)` rewrites guest scripts using the
  *    Rust/OXC `js2wasm.wasm` AST pass so lexical variables live in explicit
- *    heap `ScopeFrame` objects (`{ __stomp_scope__: 1, $parent: parentScope, ...vars }`)
+ *    heap `ScopeFrame` objects (`{ __vdom_scope__: 1, $parent: parentScope, ...vars }`)
  *    and closures register into a deterministic function table
- *    (`__stomp_fn_table__`) tagged with `[SYM_CLOSURE] = { fnId, scope, boundThis }`.
+ *    (`__vdom_fn_table__`) tagged with `[SYM_CLOSURE] = { fnId, scope, boundThis }`.
  * 2. `suspendHeap(options)` performs a 2-pass object-ID graph walk over user
  *    globals, ScopeFrames, closures (including `BytecodeEngine` upvalue
  *    closures), DOM node references (`{ $tag: 'dom', id }`), DOM event listener
@@ -27,12 +27,12 @@ import {
 } from './VirtualDOM';
 
 export const SYM_CLOSURE = Symbol.for('stomp.closure');
-export const STOMP_FN_TABLE_KEY = '__stomp_fn_table__';
+export const STOMP_FN_TABLE_KEY = '__vdom_fn_table__';
 export const STOMP_FN_SOURCES_KEY = '__stomp_fn_sources__';
-export const STOMP_MAKE_CLOSURE_KEY = '__stomp_make_closure__';
-export const STOMP_REGISTER_FN_KEY = '__stomp_register_fn__';
+export const STOMP_MAKE_CLOSURE_KEY = '__vdom_make_closure__';
+export const STOMP_REGISTER_FN_KEY = '__vdom_register_fn__';
 export const STOMP_CLOSURE_META_KEY = '__stomp_closure__';
-export const STOMP_SCOPE_TAG_KEY = '__stomp_scope__';
+export const STOMP_SCOPE_TAG_KEY = '__vdom_scope__';
 export const SSR_NODE_ID_ATTR = 'data-stomp-ssr-node';
 
 export interface ClosureMeta {
@@ -160,7 +160,7 @@ const INTERNAL_GLOBAL_KEYS = new Set([
 	STOMP_REGISTER_FN_KEY,
 	STOMP_CLOSURE_META_KEY,
 	STOMP_SCOPE_TAG_KEY,
-	'__stomp_env__',
+	'__vdom_env__',
 	'__stomp_exports__',
 ]);
 
@@ -313,9 +313,9 @@ export function installHeapSuspendRuntime(
  * Rust/OXC AST-driven scope-lifting transform for guest scripts.
  *
  * Lifts lexical variables in scopes that contain nested functions into explicit
- * heap ScopeFrame objects (`{ __stomp_scope__: 1, $parent: parentScope, ... }`) and
+ * heap ScopeFrame objects (`{ __vdom_scope__: 1, $parent: parentScope, ... }`) and
  * lowers every function/arrow expression into a deterministic registered
- * factory (`__stomp_register_fn__`) + closure wrapper (`__stomp_make_closure__`).
+ * factory (`__vdom_register_fn__`) + closure wrapper (`__vdom_make_closure__`).
  */
 export function liftScopesForSuspend(
 	source: string,
@@ -687,7 +687,7 @@ export function suspendHeap(
 	const fnSources: Record<string, string> = {};
 	const fnQueue = Array.from(referencedFnIds);
 	const visitedFnIds = new Set<string>();
-	const fnIdRefRe = /__stomp_make_closure__\("([^"]+)"/g;
+	const fnIdRefRe = /__vdom_make_closure__\("([^"]+)"/g;
 	while (fnQueue.length > 0) {
 		const fnId = fnQueue.pop()!;
 		if (visitedFnIds.has(fnId)) continue;
@@ -769,7 +769,7 @@ export function buildSsrNodeMap(
 
 /**
  * 2-pass client heap resurrection:
- * - Registers serialized `fnSources` into `__stomp_fn_table__` in the client realm.
+ * - Registers serialized `fnSources` into `__vdom_fn_table__` in the client realm.
  * - Pass 1: allocates all object/array/Map/Set/ScopeFrame/TypedArray/Date/RegExp
  *   shells and resolves `{ $tag: 'dom', id }` to live `VirtualElement`s.
  * - Pass 2: wires cyclic references, instantiates closures bound to their

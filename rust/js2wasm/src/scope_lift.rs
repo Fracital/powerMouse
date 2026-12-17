@@ -1,9 +1,9 @@
 //! OXC-powered AST scope-lifting transform (`lift_scopes_for_suspend`).
 //!
 //! Lifts lexical variables in scopes that contain nested functions into
-//! explicit heap `ScopeFrame` objects (`{ __stomp_scope__: 1, $parent, ... }`)
+//! explicit heap `ScopeFrame` objects (`{ __vdom_scope__: 1, $parent, ... }`)
 //! and lowers every function/arrow expression into a deterministic registered
-//! factory (`__stomp_register_fn__`) + closure wrapper (`__stomp_make_closure__`).
+//! factory (`__vdom_register_fn__`) + closure wrapper (`__vdom_make_closure__`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -15,9 +15,9 @@ use oxc::span::{GetSpan, SourceType, Span};
 
 use crate::json::{json_string, push_json_str};
 
-const STOMP_REGISTER_FN_KEY: &str = "__stomp_register_fn__";
-const STOMP_MAKE_CLOSURE_KEY: &str = "__stomp_make_closure__";
-const STOMP_SCOPE_TAG_KEY: &str = "__stomp_scope__";
+const STOMP_REGISTER_FN_KEY: &str = "__vdom_register_fn__";
+const STOMP_MAKE_CLOSURE_KEY: &str = "__vdom_make_closure__";
+const STOMP_SCOPE_TAG_KEY: &str = "__vdom_scope__";
 
 #[derive(Debug, Clone)]
 pub struct LiftResult {

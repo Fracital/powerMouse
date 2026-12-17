@@ -1998,7 +1998,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 		} = await import('../../dist/vdom.mjs');
 
 		// 1. IE6/IE7 star-html hacks in Closure / reCAPTCHA styles__ltr.css MUST
-		// NOT match <div class="stomp-html"> inside <div class="stomp-root">.
+		// NOT match <div class="vdom-html"> inside <div class="stomp-root">.
 		assert.equal(
 			remapRootSelector('* html .goog-inline-block'),
 			'* :not(*) .goog-inline-block',
@@ -2009,10 +2009,10 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 		);
 		assert.equal(
 			remapRootSelector('*:first-child+html .foo, body'),
-			'*:first-child+:not(*) .foo, .stomp-body',
+			'*:first-child+:not(*) .foo, .vdom-body',
 		);
 		assert.equal(remapRootSelector('* :root .bar'), '* :not(*) .bar');
-		assert.equal(remapRootSelector('html, body'), '.stomp-html, .stomp-body');
+		assert.equal(remapRootSelector('html, body'), '.vdom-html, .vdom-body');
 
 		// 2. Real reCAPTCHA anchor + spinner CSS rules scope cleanly, including
 		// cubic-bezier(...) commas inside animation shorthand.
@@ -2030,20 +2030,20 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			namespaceCustomProps: true,
 			scopeViewportUnits: true,
 		});
-		assert.ok(scoped.css.includes('.stomp-body { margin: 0; }'));
+		assert.ok(scoped.css.includes('.vdom-body { margin: 0; }'));
 		assert.ok(
 			scoped.css.includes('* :not(*) .goog-inline-block { display: inline; }'),
 		);
 		assert.ok(
-			!scoped.css.includes('* .stomp-html .goog-inline-block'),
-			'must never emit * .stomp-html which breaks .goog-inline-block layout',
+			!scoped.css.includes('* .vdom-html .goog-inline-block'),
+			'must never emit * .vdom-html which breaks .goog-inline-block layout',
 		);
 		assert.ok(
 			scoped.css.includes(
-				'animation: stomp-rc-anchor-1-spinner-spin 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;',
+				'animation: vdom-rc-anchor-1-spinner-spin 2.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;',
 			),
 		);
-		assert.ok(scoped.css.includes('@keyframes stomp-rc-anchor-1-spinner-spin'));
+		assert.ok(scoped.css.includes('@keyframes vdom-rc-anchor-1-spinner-spin'));
 
 		// 3. Host reset CSS isolates :host and [data-stomp-child-viewport] from
 		// parent typography/color/alignment leakage.
@@ -2366,12 +2366,12 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 				},
 				get clientWidth() {
 					if (node.className === 'stomp-root') return VIEWPORT_W;
-					if (node.className === 'stomp-html') return VIEWPORT_W;
+					if (node.className === 'vdom-html') return VIEWPORT_W;
 					return parsePx(style.getPropertyValue('width')) ?? 0;
 				},
 				get clientHeight() {
 					if (node.className === 'stomp-root') return VIEWPORT_H;
-					if (node.className === 'stomp-html') return DOC_HEIGHT;
+					if (node.className === 'vdom-html') return DOC_HEIGHT;
 					return parsePx(style.getPropertyValue('height')) ?? 0;
 				},
 				get scrollWidth() {
@@ -2380,7 +2380,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 				get scrollHeight() {
 					if (
 						node.className === 'stomp-root' ||
-						node.className === 'stomp-html'
+						node.className === 'vdom-html'
 					) {
 						return DOC_HEIGHT;
 					}
@@ -2400,7 +2400,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 							height: VIEWPORT_H,
 						};
 					}
-					if (node.className === 'stomp-html') {
+					if (node.className === 'vdom-html') {
 						const y = HOST_ORIGIN_Y - currentScrollTop;
 						const x = HOST_ORIGIN_X - currentScrollLeft;
 						return {

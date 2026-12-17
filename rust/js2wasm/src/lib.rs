@@ -187,9 +187,9 @@ mod tests {
 		let res = lift_scopes_for_suspend(src, "s0");
 		assert!(res.lifted);
 		assert_eq!(res.fn_ids, vec!["s0#fn0", "s0#fn1"]);
-		assert!(res.code.contains("const $s0 = { __stomp_scope__: 1, $parent: null };"));
-		assert!(res.code.contains("__stomp_register_fn__(\"s0#fn0\""));
-		assert!(res.code.contains("__stomp_make_closure__(\"s0#fn0\", $s0, undefined, \"inc\")"));
+		assert!(res.code.contains("const $s0 = { __vdom_scope__: 1, $parent: null };"));
+		assert!(res.code.contains("__vdom_register_fn__(\"s0#fn0\""));
+		assert!(res.code.contains("__vdom_make_closure__(\"s0#fn0\", $s0, undefined, \"inc\")"));
 		assert!(res.code.contains("count: $s0.count"));
 		assert!(res.code.contains("return ($s0.count)"));
 	}

@@ -2617,7 +2617,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 	// Exported Entrypoint Wrappers
 	// -----------------------------------------------------------------------
 
-	fn emit_stomp_main(&mut self, top_func_idx: u32) -> u32 {
+	fn emit_vdom_main(&mut self, top_func_idx: u32) -> u32 {
 		let t = self.add_type(&[], &[]);
 		let mut cb = CodeBuilder::new(0);
 		cb.i32_const(HDR_STACK_DEPTH).i32_const(0).i32_store(0);
@@ -2634,7 +2634,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		self.add_func(t, cb.encode_body())
 	}
 
-	fn emit_stomp_invoke(&mut self) -> u32 {
+	fn emit_vdom_invoke(&mut self) -> u32 {
 		let t = self.add_type(&[T_I32, T_F64], &[T_F64]);
 		let mut cb = CodeBuilder::new(2);
 		let l_arg_val = cb.add_local(T_I64);
@@ -2664,7 +2664,7 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		self.add_func(t, cb.encode_body())
 	}
 
-	fn emit_stomp_invoke_val(&mut self) -> u32 {
+	fn emit_vdom_invoke_val(&mut self) -> u32 {
 		let t = self.add_type(&[T_I32, T_I64], &[T_I64]);
 		let mut cb = CodeBuilder::new(2);
 		cb.local_get(0)
@@ -4212,9 +4212,9 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		}
 
 		// 7. Emit exported entrypoints
-		let fn_main = self.emit_stomp_main(js_func_indices[0]);
-		let fn_invoke = self.emit_stomp_invoke();
-		let fn_invoke_val = self.emit_stomp_invoke_val();
+		let fn_main = self.emit_vdom_main(js_func_indices[0]);
+		let fn_invoke = self.emit_vdom_invoke();
+		let fn_invoke_val = self.emit_vdom_invoke_val();
 		let fn_get_heap_top = self.emit_get_heap_top();
 		let fn_set_heap_top = self.emit_set_heap_top();
 		let fn_alloc_str = self.emit_alloc_str();
@@ -4293,12 +4293,12 @@ impl<'s, 'a> Compiler<'s, 'a> {
 		// Section 7: Export
 		let exports_list: [(&str, u8, u32); 7] = [
 			("memory", 0x02, 0),
-			("__stomp_main", 0x00, fn_main),
-			("__stomp_invoke", 0x00, fn_invoke),
-			("__stomp_invoke_val", 0x00, fn_invoke_val),
-			("__stomp_get_heap_top", 0x00, fn_get_heap_top),
-			("__stomp_set_heap_top", 0x00, fn_set_heap_top),
-			("__stomp_alloc_str", 0x00, fn_alloc_str),
+			("__vdom_main", 0x00, fn_main),
+			("__vdom_invoke", 0x00, fn_invoke),
+			("__vdom_invoke_val", 0x00, fn_invoke_val),
+			("__vdom_get_heap_top", 0x00, fn_get_heap_top),
+			("__vdom_set_heap_top", 0x00, fn_set_heap_top),
+			("__vdom_alloc_str", 0x00, fn_alloc_str),
 		];
 		let mut export_payload = Vec::new();
 		push_uleb128(&mut export_payload, exports_list.len() as u32);

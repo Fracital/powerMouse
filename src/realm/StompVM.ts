@@ -218,7 +218,7 @@ export class Script {
 					vmScript = new vm.Script(rewritten, { filename: this.filename });
 				} else {
 					compiledFn = prelowered
-						? (new Function('__stomp_env__', rewritten) as (
+						? (new Function('__vdom_env__', rewritten) as (
 								scope: Record<string, unknown>,
 							) => unknown)
 						: (new Function(
@@ -391,7 +391,7 @@ export class Script {
 				env = record.vmGlobalThis;
 				compileJit = (src: string) =>
 					record.backend.evalRaw(
-						`(function(__stomp_env__) { ${src} })`,
+						`(function(__vdom_env__) { ${src} })`,
 						`${this.filename}:jit`,
 					) as (e: Record<string, unknown>) => unknown;
 			}

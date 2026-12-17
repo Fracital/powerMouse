@@ -360,8 +360,8 @@ describe('Live viewport resize propagation, matchMedia change events, and @media
 			assert.deepEqual(initialMatches, { desktop: true, band: true });
 
 			const rootEl = env.shadowRoot.children[0];
-			assert.equal(rootEl.style.getPropertyValue('--stomp-vw'), '10.24px');
-			assert.equal(rootEl.style.getPropertyValue('--stomp-vh'), '7.68px');
+			assert.equal(rootEl.style.getPropertyValue('--vdom-vw'), '10.24px');
+			assert.equal(rootEl.style.getPropertyValue('--vdom-vh'), '7.68px');
 
 			let joinedCss = frame.viewport.appliedStyleSheetTexts.join('\n');
 			assert.ok(joinedCss.includes('.panel { display: grid; }'));
@@ -373,8 +373,8 @@ describe('Live viewport resize propagation, matchMedia change events, and @media
 			frame.notifyViewportResize();
 			await flushMicrotasks(10);
 
-			assert.equal(rootEl.style.getPropertyValue('--stomp-vw'), '5px');
-			assert.equal(rootEl.style.getPropertyValue('--stomp-vh'), '8px');
+			assert.equal(rootEl.style.getPropertyValue('--vdom-vw'), '5px');
+			assert.equal(rootEl.style.getPropertyValue('--vdom-vh'), '8px');
 
 			joinedCss = frame.viewport.appliedStyleSheetTexts.join('\n');
 			assert.ok(joinedCss.includes('.panel { display: block; }'));

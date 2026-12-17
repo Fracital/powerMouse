@@ -424,7 +424,7 @@ describe('ScopedCSS', () => {
 			remapRootSelector(
 				':root, html.dark > body#app, .my-html, [data-body="1"]',
 			),
-			'.stomp-html, .stomp-html.dark > .stomp-body#app, .my-html, [data-body="1"]',
+			'.vdom-html, .vdom-html.dark > .vdom-body#app, .my-html, [data-body="1"]',
 		);
 
 		const rawCss = `
@@ -447,24 +447,24 @@ describe('ScopedCSS', () => {
 		});
 
 		assert.deepEqual(vp1.imports, ['https://site.test/theme.css']);
-		assert.ok(vp1.css.includes('.stomp-html { --accent: #ff0088; }'));
+		assert.ok(vp1.css.includes('.vdom-html { --accent: #ff0088; }'));
 		assert.ok(
-			vp1.css.includes('.stomp-html { font-size: 16px; --vdom-rem: 16px; }'),
+			vp1.css.includes('.vdom-html { font-size: 16px; --vdom-rem: 16px; }'),
 		);
 		assert.ok(vp1.css.includes('url("https://site.test/img/bg.png")'));
 		assert.ok(
 			vp1.css.includes('url("https://site.test/app/fonts/brand.woff2")'),
 		);
-		assert.ok(vp1.css.includes('@keyframes stomp-vp1-pulse'));
-		assert.ok(vp1.css.includes('animation: stomp-vp1-pulse 2s ease infinite'));
-		assert.ok(vp1.css.includes('font-family: "stomp-vp1-BrandFont"'));
+		assert.ok(vp1.css.includes('@keyframes vdom-vp1-pulse'));
+		assert.ok(vp1.css.includes('animation: vdom-vp1-pulse 2s ease infinite'));
+		assert.ok(vp1.css.includes('font-family: "vdom-vp1-BrandFont"'));
 		assert.ok(vp1.css.includes('url("data:image/png;base64,AA==")'));
 
 		// Sibling viewport uses its own isolated namespace and never collides.
-		assert.ok(vp2.css.includes('@keyframes stomp-vp2-pulse'));
-		assert.ok(vp2.css.includes('font-family: "stomp-vp2-BrandFont"'));
-		assert.equal(vp1.css.includes('stomp-vp2'), false);
-		assert.equal(vp2.css.includes('stomp-vp1'), false);
+		assert.ok(vp2.css.includes('@keyframes vdom-vp2-pulse'));
+		assert.ok(vp2.css.includes('font-family: "vdom-vp2-BrandFont"'));
+		assert.equal(vp1.css.includes('vdom-vp2'), false);
+		assert.equal(vp2.css.includes('vdom-vp1'), false);
 
 		const reset = buildHostResetCSS();
 		assert.ok(reset.includes('contain: layout style paint'));
@@ -674,7 +674,7 @@ describe('ViewportHost', () => {
 
 		assert.ok(
 			host.appliedStyleSheetTexts.some((s) =>
-				s.includes('.stomp-body { color: teal; }'),
+				s.includes('.vdom-body { color: teal; }'),
 			),
 		);
 		assert.equal(btn.getBoundingClientRect().width, 120);

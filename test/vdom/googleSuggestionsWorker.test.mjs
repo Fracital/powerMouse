@@ -1266,7 +1266,7 @@ describe('Google Search autocomplete suggestions and input/dropdown interactivit
 				'body li[role="option"]:hover, .sbct[aria-selected="true"], form:focus-within textarea:focus-visible { background: #eee; }',
 				{ instanceId: 'g-hover' },
 			);
-			assert.ok(scoped.css.includes('.stomp-body li[role="option"]:hover'));
+			assert.ok(scoped.css.includes('.vdom-body li[role="option"]:hover'));
 			assert.ok(scoped.css.includes('.sbct[aria-selected="true"]'));
 			assert.ok(
 				scoped.css.includes('form:focus-within textarea:focus-visible'),

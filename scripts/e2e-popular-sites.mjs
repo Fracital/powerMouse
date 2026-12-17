@@ -330,7 +330,7 @@ async function probeActiveTab(page, mode, kind) {
 			const getText = () => {
 				if (mode === 'shadow') {
 					const body =
-						root.querySelector('.stomp-body') ||
+						root.querySelector('.vdom-body') ||
 						root.querySelector('.stomp-root') ||
 						root;
 					return (body.innerText || body.textContent || '')
@@ -378,8 +378,7 @@ async function probeActiveTab(page, mode, kind) {
 			let clientWidth = 0;
 			if (mode === 'shadow') {
 				const scroller =
-					root.querySelector('.stomp-html') ||
-					root.querySelector('.stomp-root');
+					root.querySelector('.vdom-html') || root.querySelector('.stomp-root');
 				if (scroller) {
 					scrollWidth = scroller.scrollWidth;
 					clientWidth = scroller.clientWidth;
@@ -516,7 +515,7 @@ async function probeActiveTab(page, mode, kind) {
 				extra.hasSubmit = !!btn;
 				const bodyEl =
 					mode === 'shadow'
-						? root.querySelector('.stomp-body') ||
+						? root.querySelector('.vdom-body') ||
 							root.querySelector('.dark-theme')
 						: doc.body;
 				const headerEl =

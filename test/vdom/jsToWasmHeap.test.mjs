@@ -43,7 +43,7 @@ test('JS-to-WASM AOT compile, server boot, PBv1 ENTRY_WASM_HEAP XOR wire roundtr
 	assert.equal(compiled.wasmBinary[4], 0x01);
 	assert.equal(WebAssembly.validate(compiled.wasmBinary), true);
 
-	// 2. Run __stomp_main() on server VirtualDOM
+	// 2. Run __vdom_main() on server VirtualDOM
 	const serverDoc = parseHTMLDocument(html, { url: 'https://example.com/' });
 	const serverRuntime = runWasmRuntime(compiled, serverDoc);
 	assert.equal(serverRuntime.listeners.length, 1);
@@ -86,7 +86,7 @@ test('JS-to-WASM AOT compile, server boot, PBv1 ENTRY_WASM_HEAP XOR wire roundtr
 	assert.deepEqual(wireSnapshot.heapBytes, snapshot.heapBytes);
 	assert.deepEqual(wireSnapshot.listeners, snapshot.listeners);
 
-	// 5. Restore into a brand-new client VirtualDOM + WebAssembly.Instance WITHOUT calling __stomp_main()
+	// 5. Restore into a brand-new client VirtualDOM + WebAssembly.Instance WITHOUT calling __vdom_main()
 	const clientDoc = parseHTMLDocument(html, { url: 'https://example.com/' });
 	const clientRuntime = restoreWasmRuntime(wireSnapshot, clientDoc);
 	assert.equal(clientRuntime.getHeapTop(), snapshot.heapTop);

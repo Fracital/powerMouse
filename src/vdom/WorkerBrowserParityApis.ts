@@ -1576,7 +1576,30 @@ function installElementProtoParity(
 			}
 		},
 	);
-	defineNativeMethod(elProto, 'scrollIntoView', () => {});
+	defineNativeMethod(
+		elProto,
+		'scrollIntoView',
+		function scrollIntoView(
+			this: {
+				nodeId?: number;
+				ownerDocument?: {
+					isDisposed?: boolean;
+					_onScrollIntoView?: (nodeId: number, arg?: unknown) => void;
+				} | null;
+			},
+			arg?: boolean | Record<string, unknown>,
+		) {
+			const doc = this?.ownerDocument;
+			if (
+				doc &&
+				!doc.isDisposed &&
+				typeof this.nodeId === 'number' &&
+				this.nodeId > 0
+			) {
+				doc._onScrollIntoView?.(this.nodeId, arg);
+			}
+		},
+	);
 	defineNativeMethod(
 		elProto,
 		'webkitMatchesSelector',
@@ -2959,6 +2982,10 @@ export function installWorkerBrowserParityApis(
 		'ReadableStream',
 		'WritableStream',
 		'TransformStream',
+		'TextDecoderStream',
+		'TextEncoderStream',
+		'CompressionStream',
+		'DecompressionStream',
 		'NodeList',
 		'HTMLCollection',
 	]) {

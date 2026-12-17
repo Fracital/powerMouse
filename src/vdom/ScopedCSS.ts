@@ -52,15 +52,15 @@ export interface ScopeCSSOptions {
 	instanceId: string;
 	baseUrl?: string;
 	resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
-	/** Custom class name replacing `html` type selectors (default `'stomp-html'`). */
+	/** Custom class name replacing `html` type selectors (default `'vdom-html'`). */
 	htmlClass?: string;
-	/** Custom class name replacing `body` type selectors (default `'stomp-body'`). */
+	/** Custom class name replacing `body` type selectors (default `'vdom-body'`). */
 	bodyClass?: string;
 	/** Shared per-viewport `@keyframes` map across stylesheets. */
 	sharedKeyframes?: Map<string, string>;
 	/** Shared per-viewport `@font-face` map across stylesheets. */
 	sharedFonts?: Map<string, string>;
-	/** Namespace `--foo` custom properties to `--stomp-<safeId>-foo` (default `false`). */
+	/** Namespace `--foo` custom properties to `--vdom-<safeId>-foo` (default `false`). */
 	namespaceCustomProps?: boolean;
 	/** Remap viewport units (`vw`/`vh`/`vmin`/`vmax`/`dvw`/`dvh`) to container query units (default `false`). */
 	scopeViewportUnits?: boolean;
@@ -1260,15 +1260,15 @@ function rewriteDefinedPseudo(selectorText: string): string {
 }
 
 /**
- * Remaps `:root`, `html`, and `body` selectors to `.stomp-html` and
- * `.stomp-body` without corrupting class names, IDs, or attribute selectors,
+ * Remaps `:root`, `html`, and `body` selectors to `.vdom-html` and
+ * `.vdom-body` without corrupting class names, IDs, or attribute selectors,
  * neutralizes `:host-context(...)` so guest CSS cannot probe host ancestors,
  * and rewrites `:defined` / `:not(:defined)` for worker-upgraded custom elements.
  */
 export function remapRootSelector(
 	selectorText: string,
-	htmlClass = 'stomp-html',
-	bodyClass = 'stomp-body',
+	htmlClass = 'vdom-html',
+	bodyClass = 'vdom-body',
 ): string {
 	const input = decodeCssEscapes(selectorText, false);
 	if (!REMAP_HINT_RE.test(input)) return input;
@@ -1370,7 +1370,7 @@ export function remapRootSelector(
 			// Match `:root` pseudo-class (not `::root`). Inside functional
 			// pseudo-classes (`:is(:root)`, `:where(:root)`), compound selectors
 			// (`:root.dark`, `:root[dir]`), or direct child combinators
-			// (`:root > body`), map to `.stomp-html` so Chromium matches cleanly.
+			// (`:root > body`), map to `.vdom-html` so Chromium matches cleanly.
 			// If preceded by a combinator (`* :root`, `div > :root`, etc.), `:root`
 			// can never match in a real browser, so neutralize it to `:not(*)`.
 			if (matchAsciiLower4(input, i + 1, 114, 111, 111, 116)) {
@@ -1427,7 +1427,7 @@ export function remapRootSelector(
 					// In a real browser `<html>` is the document root and has no parent or
 					// previous sibling element. IE6/IE7 CSS hacks like `* html .goog-inline-block`
 					// or `:first-child+html .goog-inline-block` NEVER match in modern browsers,
-					// but would falsely match `<div class="stomp-html">` inside `.stomp-root`
+					// but would falsely match `<div class="vdom-html">` inside `.stomp-root`
 					// unless neutralized to `:not(*)`.
 					let replacement = isHtml ? htmlSel : bodySel;
 					if (isHtml) {
@@ -1678,7 +1678,7 @@ const VIEWPORT_UNIT_MAP: Record<string, string> = Object.assign(
 );
 
 export function makeSafeCssPrefix(instanceId: string): string {
-	return `stomp-${instanceId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+	return `vdom-${instanceId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
 
 export function namespaceCustomPropertyName(
@@ -2282,8 +2282,8 @@ export function scopeCSS(
 	const propertyChunks: string[] = [];
 	const keyframes = options.sharedKeyframes ?? new Map<string, string>();
 	const fonts = options.sharedFonts ?? new Map<string, string>();
-	const htmlClass = options.htmlClass ?? 'stomp-html';
-	const bodyClass = options.bodyClass ?? 'stomp-body';
+	const htmlClass = options.htmlClass ?? 'vdom-html';
+	const bodyClass = options.bodyClass ?? 'vdom-body';
 	const resolver = options.resolveUrl ?? defaultResolveUrl;
 	const fontResolver = options.resolveFontUrl ?? resolver;
 
@@ -2596,15 +2596,16 @@ export interface HostResetCSSOptions {
 
 export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const rootClass = options.rootClass ?? 'stomp-root';
-	const htmlClass = options.htmlClass ?? 'stomp-html';
-	const bodyClass = options.bodyClass ?? 'stomp-body';
+	const htmlClass = options.htmlClass ?? 'vdom-html';
+	const bodyClass = options.bodyClass ?? 'vdom-body';
 	return [
 		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }',
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
+		`.${htmlClass}[data-vdom-overflow-propagated], .${bodyClass}[data-vdom-overflow-propagated] { overflow: visible !important; }`,
 		'@layer stomp-reset {',
-		`.${htmlClass} { display: block; width: 100%; height: 100%; min-height: 100%; }`,
-		`.${bodyClass} { display: block; width: 100%; min-height: 100%; }`,
+		`.${htmlClass} { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }`,
+		`.${bodyClass} { display: block; box-sizing: border-box; width: auto; height: auto; }`,
 		'}',
 	].join('\n');
 }

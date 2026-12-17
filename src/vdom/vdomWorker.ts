@@ -2768,6 +2768,13 @@ export class VdomWorkerRuntime {
 		number,
 		PendingBinaryResourceFetch
 	>();
+	private readonly pendingStreamFetches = new Map<
+		number,
+		{
+			controller: ReadableStreamDefaultController<Uint8Array> | null;
+			closed: boolean;
+		}
+	>();
 	private nextResourceReqId = 1;
 	private readonly peerPorts = new Map<string, PeerPortEntry>();
 	private nextPeerId = 1;
@@ -3035,7 +3042,11 @@ export class VdomWorkerRuntime {
 		}
 		if (
 			rawObj.type === 'FETCH_RESOURCE_RESULT' ||
-			rawObj.type === 'FETCH_BINARY_RESOURCE_RESULT'
+			rawObj.type === 'FETCH_BINARY_RESOURCE_RESULT' ||
+			rawObj.type === 'FETCH_STREAM_START' ||
+			rawObj.type === 'FETCH_STREAM_CHUNK' ||
+			rawObj.type === 'FETCH_STREAM_END' ||
+			rawObj.type === 'FETCH_STREAM_ERROR'
 		) {
 			if (!this.disposed) {
 				this.handleCustomWireMessage(rawObj);
@@ -3582,6 +3593,120 @@ export class VdomWorkerRuntime {
 			});
 			return;
 		}
+		if (customKind === 'FETCH_STREAM_START') {
+			const requestId = Number(data.requestId);
+			const pending = this.pendingBinaryResourceFetches.get(requestId);
+			if (!pending) return;
+			this.pendingBinaryResourceFetches.delete(requestId);
+			const rawResult = (
+				data.result && typeof data.result === 'object' ? data.result : data
+			) as Record<string, unknown>;
+			const rawHeaders =
+				rawResult.headers && typeof rawResult.headers === 'object'
+					? (rawResult.headers as Record<string, string>)
+					: {};
+			const entry: {
+				controller: ReadableStreamDefaultController<Uint8Array> | null;
+				closed: boolean;
+			} = { controller: null, closed: false };
+			this.pendingStreamFetches.set(requestId, entry);
+			const bodyStream = new ReadableStream<Uint8Array>({
+				start: (controller) => {
+					entry.controller = controller;
+				},
+				cancel: () => {
+					entry.closed = true;
+					this.pendingStreamFetches.delete(requestId);
+					if (!this.disposed) {
+						this.send(
+							WIRE_OP.CUSTOM,
+							{
+								kind: 'FETCH_STREAM_ABORT',
+								type: 'FETCH_STREAM_ABORT',
+								tabId: this.tabId,
+								requestId,
+							},
+							'STOMP_FETCH_STREAM_ABORT',
+						);
+					}
+				},
+			});
+			pending.resolve({
+				status: typeof rawResult.status === 'number' ? rawResult.status : 200,
+				statusText:
+					typeof rawResult.statusText === 'string'
+						? rawResult.statusText
+						: 'OK',
+				url: typeof rawResult.url === 'string' ? rawResult.url : '',
+				headers: rawHeaders,
+				body: new Uint8Array(0),
+				bodyStream,
+			});
+			return;
+		}
+		if (customKind === 'FETCH_STREAM_CHUNK') {
+			const requestId = Number(data.requestId);
+			const entry = this.pendingStreamFetches.get(requestId);
+			if (!entry || entry.closed || !entry.controller) return;
+			const rawChunk = data.chunk;
+			const chunk =
+				rawChunk instanceof Uint8Array
+					? rawChunk
+					: rawChunk instanceof ArrayBuffer
+						? new Uint8Array(rawChunk)
+						: ArrayBuffer.isView(rawChunk)
+							? new Uint8Array(
+									rawChunk.buffer,
+									rawChunk.byteOffset,
+									rawChunk.byteLength,
+								)
+							: null;
+			if (chunk && chunk.byteLength > 0) {
+				try {
+					entry.controller.enqueue(chunk);
+				} catch {
+					entry.closed = true;
+					this.pendingStreamFetches.delete(requestId);
+				}
+			}
+			return;
+		}
+		if (customKind === 'FETCH_STREAM_END') {
+			const requestId = Number(data.requestId);
+			const entry = this.pendingStreamFetches.get(requestId);
+			if (!entry) return;
+			this.pendingStreamFetches.delete(requestId);
+			if (!entry.closed && entry.controller) {
+				entry.closed = true;
+				try {
+					entry.controller.close();
+				} catch {
+					// Already closed/cancelled.
+				}
+			}
+			return;
+		}
+		if (customKind === 'FETCH_STREAM_ERROR') {
+			const requestId = Number(data.requestId);
+			const entry = this.pendingStreamFetches.get(requestId);
+			if (!entry) return;
+			this.pendingStreamFetches.delete(requestId);
+			if (!entry.closed && entry.controller) {
+				entry.closed = true;
+				try {
+					entry.controller.error(
+						new Error(
+							typeof data.error === 'string'
+								? data.error
+								: 'Stream fetch failed',
+						),
+					);
+				} catch {
+					// Already closed/errored.
+				}
+			}
+			return;
+		}
 		if (customKind === 'OPENER_POST_MESSAGE') {
 			const popupId = typeof data.popupId === 'string' ? data.popupId : '';
 			const targetOrigin =
@@ -3723,11 +3848,7 @@ export class VdomWorkerRuntime {
 
 	private async loadBinaryResource(
 		url: string,
-		init?: {
-			method?: string;
-			headers?: Record<string, string>;
-			body?: string | Uint8Array;
-		},
+		init?: Parameters<WorkerBinaryFetchFn>[1],
 	): Promise<WorkerBinaryFetchResult> {
 		if (this.disposed) {
 			throw new Error('VdomWorkerRuntime is disposed');
@@ -3794,7 +3915,64 @@ export class VdomWorkerRuntime {
 		}
 		const requestId = this.nextResourceReqId++;
 		return new Promise<WorkerBinaryFetchResult>((resolve, reject) => {
-			this.pendingBinaryResourceFetches.set(requestId, { resolve, reject });
+			const signal = init?.signal;
+			const sendAbort = () => {
+				if (this.pendingBinaryResourceFetches.has(requestId)) {
+					this.pendingBinaryResourceFetches.delete(requestId);
+				}
+				const streamEntry = this.pendingStreamFetches.get(requestId);
+				if (streamEntry) {
+					this.pendingStreamFetches.delete(requestId);
+					if (!streamEntry.closed && streamEntry.controller) {
+						streamEntry.closed = true;
+						try {
+							const abortErr = new Error('The operation was aborted.');
+							abortErr.name = 'AbortError';
+							streamEntry.controller.error(abortErr);
+						} catch {
+							// Already closed.
+						}
+					}
+				}
+				if (!this.disposed) {
+					this.send(
+						WIRE_OP.CUSTOM,
+						{
+							kind: 'FETCH_STREAM_ABORT',
+							type: 'FETCH_STREAM_ABORT',
+							tabId: this.tabId,
+							requestId,
+						},
+						'STOMP_FETCH_STREAM_ABORT',
+					);
+				}
+				const abortErr = new Error('The operation was aborted.');
+				abortErr.name = 'AbortError';
+				reject(abortErr);
+			};
+			if (signal?.aborted) {
+				sendAbort();
+				return;
+			}
+			const onAbort = signal ? () => sendAbort() : null;
+			if (signal && onAbort) {
+				signal.addEventListener('abort', onAbort, { once: true });
+			}
+			const cleanupSignal = () => {
+				if (signal && onAbort) {
+					signal.removeEventListener('abort', onAbort);
+				}
+			};
+			this.pendingBinaryResourceFetches.set(requestId, {
+				resolve: (res) => {
+					if (!res.bodyStream) cleanupSignal();
+					resolve(res);
+				},
+				reject: (err) => {
+					cleanupSignal();
+					reject(err);
+				},
+			});
 			this.send(
 				WIRE_OP.CUSTOM,
 				{
@@ -3806,6 +3984,7 @@ export class VdomWorkerRuntime {
 					method: init?.method ?? 'GET',
 					headers: init?.headers,
 					body: init?.body,
+					...(init?.stream ? { stream: true } : {}),
 				},
 				'STOMP_FETCH_BINARY_RESOURCE',
 			);
@@ -5416,6 +5595,17 @@ export class VdomWorkerRuntime {
 			pending.reject(new Error('VdomWorkerRuntime navigated'));
 		}
 		this.pendingBinaryResourceFetches.clear();
+		for (const entry of this.pendingStreamFetches.values()) {
+			if (!entry.closed && entry.controller) {
+				entry.closed = true;
+				try {
+					entry.controller.error(new Error('VdomWorkerRuntime navigated'));
+				} catch {
+					// Already closed.
+				}
+			}
+		}
+		this.pendingStreamFetches.clear();
 		this.currentScriptStack.length = 0;
 		this.geometryCache = new LayoutGeometryCache({
 			useSharedArrayBuffer: false,
@@ -7051,6 +7241,34 @@ export class VdomWorkerRuntime {
 		if (!target) return;
 
 		if (target instanceof VirtualElement) {
+			if (ev.type === 'scroll') {
+				const evScrollTop =
+					typeof ev.scrollTop === 'number' && Number.isFinite(ev.scrollTop)
+						? ev.scrollTop
+						: undefined;
+				const evScrollLeft =
+					typeof ev.scrollLeft === 'number' && Number.isFinite(ev.scrollLeft)
+						? ev.scrollLeft
+						: undefined;
+				if (evScrollTop !== undefined || evScrollLeft !== undefined) {
+					const prev = this.geometryCache?.readGeometry(target.nodeId) ?? null;
+					const nextScrollTop =
+						evScrollTop ?? prev?.scrollTop ?? target.scrollTop;
+					const nextScrollLeft =
+						evScrollLeft ?? prev?.scrollLeft ?? target.scrollLeft;
+					if (this.geometryCache) {
+						this.geometryCache.writeGeometry(target.nodeId, {
+							x: prev?.x ?? 0,
+							y: prev?.y ?? 0,
+							width: prev?.width ?? 0,
+							height: prev?.height ?? 0,
+							scrollTop: nextScrollTop,
+							scrollLeft: nextScrollLeft,
+						});
+					}
+					target._syncHostScroll(nextScrollLeft, nextScrollTop);
+				}
+			}
 			if (ev.value !== undefined) {
 				target._syncValueFromHost(ev.value);
 			}
@@ -7938,6 +8156,17 @@ export class VdomWorkerRuntime {
 			pending.reject(new Error('VdomWorkerRuntime session ended'));
 		}
 		this.pendingBinaryResourceFetches.clear();
+		for (const entry of this.pendingStreamFetches.values()) {
+			if (!entry.closed && entry.controller) {
+				entry.closed = true;
+				try {
+					entry.controller.error(new Error('VdomWorkerRuntime session ended'));
+				} catch {
+					// Already closed.
+				}
+			}
+		}
+		this.pendingStreamFetches.clear();
 		this.mutationRing = null;
 		this.geometryCache = null;
 		this.pendingMutationCount = 0;

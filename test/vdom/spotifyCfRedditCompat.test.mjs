@@ -875,7 +875,7 @@ test('Reddit live fixes: Tailwind escaped quotes in ScopedCSS (TS + WASM), strea
 		'shadowRootMode keeps ::slotted',
 	);
 	assert.ok(
-		srScoped.css.includes('--stomp-reddit-sr-color-neutral-content'),
+		srScoped.css.includes('--vdom-reddit-sr-color-neutral-content'),
 		'shadowRootMode namespaces custom properties with viewport prefix',
 	);
 
@@ -1037,7 +1037,7 @@ test('Reddit live fixes: Tailwind escaped quotes in ScopedCSS (TS + WASM), strea
 			assert.ok(
 				styleEl &&
 					styleEl.textContent.includes(':host') &&
-					/--stomp-[a-z0-9-]+-color-neutral-content/.test(styleEl.textContent),
+					/--vdom-[a-z0-9-]+-color-neutral-content/.test(styleEl.textContent),
 				`Each <shreddit-post> ShadowRoot should receive the shared adoptedStyleSheet with namespaced custom properties, got: ${styleEl?.textContent}`,
 			);
 		}
@@ -1057,7 +1057,7 @@ test('Reddit live fixes: Tailwind escaped quotes in ScopedCSS (TS + WASM), strea
 });
 
 test('Reddit Shreddit posts: named <slot> projection, :not(:defined) host marker, adopted declarative ShadowRoot sheets, and dark-mode :root text color cascade', async () => {
-	// 1. Verify :root -> .stomp-html unification and :not(:defined) / :defined rewriting
+	// 1. Verify :root -> .vdom-html unification and :not(:defined) / :defined rewriting
 	//    in both TS and Rust WASM ScopedCSS so Reddit dark-mode text color and
 	//    worker-upgraded custom elements match real browser behavior.
 	const redditThemeAndDefinedCss = [
@@ -1082,16 +1082,16 @@ test('Reddit Shreddit posts: named <slot> projection, :not(:defined) host marker
 				dpr: 1,
 			},
 		});
-		// Both :root and :root:not(.theme-light) must target .stomp-html (same element)
+		// Both :root and :root:not(.theme-light) must target .vdom-html (same element)
 		// so dark-mode --color-tone-1 overrides light-mode --color-tone-1 before color: var(...) resolves.
 		assert.ok(
 			!darkScoped.css.includes(':host'),
-			`useWasm=${useWasm}: bare :root should map to .stomp-html, not :host`,
+			`useWasm=${useWasm}: bare :root should map to .vdom-html, not :host`,
 		);
 		assert.ok(
-			darkScoped.css.includes('.theme-light,.stomp-html {') &&
-				darkScoped.css.includes('.stomp-html:not(.theme-light) {'),
-			`useWasm=${useWasm}: :root and :root:not(.theme-light) should share .stomp-html`,
+			darkScoped.css.includes('.theme-light,.vdom-html {') &&
+				darkScoped.css.includes('.vdom-html:not(.theme-light) {'),
+			`useWasm=${useWasm}: :root and :root:not(.theme-light) should share .vdom-html`,
 		);
 		assert.ok(
 			darkScoped.css.includes(
@@ -1268,7 +1268,7 @@ test('Reddit Shreddit posts: named <slot> projection, :not(:defined) host marker
 			3000,
 		);
 		assert.ok(
-			srStyle && /--stomp-[a-z0-9-]+-color-tone-1/.test(srStyle.textContent),
+			srStyle && /--vdom-[a-z0-9-]+-color-tone-1/.test(srStyle.textContent),
 			`Adopted declarative ShadowRoot should receive adoptedStyleSheets, got: ${srStyle?.textContent}`,
 		);
 	} finally {
