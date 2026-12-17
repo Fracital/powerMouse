@@ -2737,7 +2737,9 @@ export class VdomWorkerRuntime {
 		mql: Record<string, unknown>;
 	}>();
 	private resizeDispatchScheduled = false;
-	private pendingResizeRafId: number | null = null;
+	private pendingResizeRafId: ReturnType<typeof setTimeout> | number | null =
+		null;
+	private pendingResizeUsesRaf = false;
 	private readonly pendingWebStoreCalls = new Map<
 		number,
 		{
@@ -4773,17 +4775,24 @@ export class VdomWorkerRuntime {
 
 	private cancelPendingResizeDispatch(): void {
 		this.resizeDispatchScheduled = false;
-		if (
-			this.pendingResizeRafId !== null &&
-			typeof cancelAnimationFrame === 'function'
-		) {
+		if (this.pendingResizeRafId !== null) {
 			try {
-				cancelAnimationFrame(this.pendingResizeRafId);
+				if (
+					this.pendingResizeUsesRaf &&
+					typeof cancelAnimationFrame === 'function'
+				) {
+					cancelAnimationFrame(this.pendingResizeRafId as number);
+				} else {
+					clearTimeout(
+						this.pendingResizeRafId as ReturnType<typeof setTimeout>,
+					);
+				}
 			} catch {
 				// Ignore cancel errors.
 			}
 		}
 		this.pendingResizeRafId = null;
+		this.pendingResizeUsesRaf = false;
 	}
 
 	private scheduleResizeDispatch(): void {
@@ -4831,10 +4840,15 @@ export class VdomWorkerRuntime {
 			this.notifyMediaQueryLists();
 			this.flushMutations();
 		};
-		if (typeof requestAnimationFrame === 'function') {
+		if (
+			typeof window !== 'undefined' &&
+			typeof requestAnimationFrame === 'function'
+		) {
+			this.pendingResizeUsesRaf = true;
 			this.pendingResizeRafId = requestAnimationFrame(run);
 		} else {
-			queueMicrotask(run);
+			this.pendingResizeUsesRaf = false;
+			this.pendingResizeRafId = setTimeout(run, 16);
 		}
 	}
 

@@ -1042,7 +1042,10 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		}
 
 		if (this._presentRafId === null) {
-			if (typeof globalThis.requestAnimationFrame === 'function') {
+			if (
+				typeof window !== 'undefined' &&
+				typeof globalThis.requestAnimationFrame === 'function'
+			) {
 				const id = globalThis.requestAnimationFrame(() => flush());
 				this._presentRafId = id;
 				this._presentRafCancel = () => {

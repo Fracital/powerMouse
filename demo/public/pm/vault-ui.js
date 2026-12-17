@@ -3164,8 +3164,10 @@ function detachVaultFromTab(tab) {
 function initVaultUI(hooks) {
 	VAULT_UI.hooks = hooks;
 	syncVaultMenuBadges();
-	// Check unified Fracital account session and preload vault engine in background
-	loadAccountMe();
+	// Check unified Fracital account session only when an auth backend is
+	// configured (avoids noisy /api/me 404s on standalone holyWisp deploys;
+	// opening the Account menu still probes on demand).
+	if (acctBaseUrl()) loadAccountMe();
 	ensureVaultModule();
 
 	// Dismiss autofill popup on Escape or outside click

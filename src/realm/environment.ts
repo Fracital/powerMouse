@@ -852,7 +852,15 @@ export class RealmEnvironment {
 	requestAnimationFrame(callback: (timestamp: number) => void): number {
 		if (this.#disposed) return 0;
 		const id = this.#nextRafId++;
-		if (typeof globalThis.requestAnimationFrame === 'function') {
+		// In Chromium, DedicatedWorkerGlobalScope.requestAnimationFrame is driven
+		// by WorkerAnimationFrameProvider and can permanently stop firing after a
+		// long synchronous task or when no OffscreenCanvas is committing frames,
+		// deadlocking guest schedulers (e.g. YouTube's yt.scheduler). Only use
+		// native rAF when running on a real Window; in Workers use a 16ms timer.
+		if (
+			typeof window !== 'undefined' &&
+			typeof globalThis.requestAnimationFrame === 'function'
+		) {
 			const handle = globalThis.requestAnimationFrame((ts) => {
 				this.#rafs.delete(id);
 				if (this.#disposed) return;

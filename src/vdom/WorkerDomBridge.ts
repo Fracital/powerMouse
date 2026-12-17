@@ -10028,13 +10028,20 @@ export function installWorkerDomGlobals(
 		);
 	}
 	if (typeof target.requestAnimationFrame !== 'function') {
+		// In Chromium, DedicatedWorkerGlobalScope.requestAnimationFrame is driven
+		// by WorkerAnimationFrameProvider and can permanently stop firing after a
+		// long synchronous task or when no OffscreenCanvas is committing frames,
+		// deadlocking guest schedulers (e.g. YouTube's yt.scheduler). Only bind
+		// native rAF on a real Window; inside Workers use the 60 Hz timer loop.
+		const hasWindow = typeof window !== 'undefined';
 		const nativeRaf =
+			hasWindow &&
 			typeof globalThis.requestAnimationFrame === 'function' &&
 			typeof globalThis.cancelAnimationFrame === 'function'
 				? globalThis.requestAnimationFrame.bind(globalThis)
 				: null;
 		const nativeCancelRaf =
-			typeof globalThis.cancelAnimationFrame === 'function'
+			hasWindow && typeof globalThis.cancelAnimationFrame === 'function'
 				? globalThis.cancelAnimationFrame.bind(globalThis)
 				: null;
 
