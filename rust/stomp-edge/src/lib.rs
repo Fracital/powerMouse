@@ -396,6 +396,26 @@ mod tests {
     }
 
     #[test]
+    fn css_discovery_handles_multibyte_utf8_without_panicking() {
+        let css = "/* \u{2014} YouTube \u{2605} comment */\n.a::before { content: \"\u{2022}\u{00a0}\u{2192}\"; background-image: url('/assets/icon.svg'); }\n@font-face { font-family: 'YouTube Sans \u{2122}'; src: url('/fonts/yt.woff2') format('woff2'); }\n.b { mask-image: url(/assets/mask.webp); }\n";
+        let res = discover_css_subresources(
+            css.as_bytes(),
+            "https://www.youtube.com/s/desktop/app.css",
+            FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            32,
+        );
+        let urls: Vec<(u8, &str)> = res.iter().map(|r| (r.entry_type, r.url.as_str())).collect();
+        assert_eq!(
+            urls,
+            vec![
+                (ENTRY_ICON, "https://www.youtube.com/assets/icon.svg"),
+                (ENTRY_FONT, "https://www.youtube.com/fonts/yt.woff2"),
+                (ENTRY_ICON, "https://www.youtube.com/assets/mask.webp"),
+            ]
+        );
+    }
+
+    #[test]
     fn cookie_same_site_gating_and_set_cookie_collection() {
         struct RecordingFetcher {
             routes: HashMap<String, FetchResponse>,
@@ -775,5 +795,51 @@ mod tests {
         assert_eq!(fd, -1);
 
         unsafe { destroy(state) };
+    }
+
+    #[test]
+    fn css_discovery_handles_utf8_bom_and_prunes_legacy_ddg_fonts() {
+        let mut css = Vec::from(&b"\xef\xbb\xbf"[..]);
+        css.extend_from_slice(
+            br#":root{--bg:#fff}
+@font-face{
+  font-family:"DuckSansProduct";
+  src:url("/font/DuckSansProduct-Bold.eot");
+  src:url("/font/DuckSansProduct-Bold.eot?#iefix") format("embedded-opentype"),
+      url("/font/DuckSansProduct-Bold.woff2") format("woff2"),
+      url("/font/DuckSansProduct-Bold.woff") format("woff"),
+      url("/font/DuckSansProduct-Bold.ttf") format("truetype"),
+      url("/font/DuckSansProduct-Bold.svg#DuckSansProduct-Bold") format("svg");
+}
+.badge{background-image:url("/assets/icon.svg");}"#,
+        );
+
+        let found = discover_css_subresources(
+            &css,
+            "https://duckduckgo.com/dist/s.css",
+            FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            64,
+        );
+        let urls: Vec<&str> = found.iter().map(|r| r.url.as_str()).collect();
+        assert!(
+            urls.contains(&"https://duckduckgo.com/font/DuckSansProduct-Bold.woff2"),
+            "expected woff2 font to be discovered: {urls:?}"
+        );
+        assert!(
+            urls.contains(&"https://duckduckgo.com/assets/icon.svg"),
+            "expected regular CSS icon svg to be discovered: {urls:?}"
+        );
+        assert!(
+            !urls.iter().any(|u| u.contains(".eot")),
+            "legacy .eot font must not be discovered: {urls:?}"
+        );
+        assert!(
+            !urls.iter().any(|u| u.contains("DuckSansProduct-Bold.svg")),
+            "legacy .svg font fallback must not be discovered: {urls:?}"
+        );
+        assert!(
+            !urls.iter().any(|u| u.ends_with(".ttf") || u.ends_with(".woff")),
+            "redundant .woff/.ttf fallbacks must be skipped when .woff2 exists: {urls:?}"
+        );
     }
 }

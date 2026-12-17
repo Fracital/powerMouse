@@ -7049,13 +7049,29 @@ export class VirtualSVGGeometryElement extends VirtualSVGGraphicsElement {
 }
 
 export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
-	currentScale = 1;
-	readonly currentTranslate = new VirtualDOMPoint(0, 0);
-	private _animationsPaused = false;
-	private _currentTime = 0;
+	private _currentScale?: number;
+	private _currentTranslate?: VirtualDOMPoint;
+	private _animationsPaused?: boolean;
+	private _currentTime?: number;
 
 	constructor(ownerDocument: VirtualDocument, nodeId: number, tagName = 'svg') {
 		super(ownerDocument, nodeId, tagName);
+	}
+
+	get currentScale(): number {
+		return this._currentScale ?? 1;
+	}
+
+	set currentScale(value: number) {
+		const n = Number(value);
+		if (Number.isFinite(n)) this._currentScale = n;
+	}
+
+	get currentTranslate(): VirtualDOMPoint {
+		if (!this._currentTranslate) {
+			this._currentTranslate = new VirtualDOMPoint(0, 0);
+		}
+		return this._currentTranslate;
 	}
 
 	get x(): VirtualSVGAnimatedLength {
@@ -7163,11 +7179,11 @@ export class VirtualSVGSVGElement extends VirtualSVGGraphicsElement {
 	}
 
 	animationsPaused(): boolean {
-		return this._animationsPaused;
+		return Boolean(this._animationsPaused);
 	}
 
 	getCurrentTime(): number {
-		return this._currentTime;
+		return this._currentTime ?? 0;
 	}
 
 	setCurrentTime(seconds: number): void {

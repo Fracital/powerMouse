@@ -382,6 +382,7 @@ export interface WorkerChannelLink {
 export interface SpawnChildFrameOptions {
 	sameOriginShare?: boolean;
 	sameSiteShare?: boolean;
+	shareParentWorker?: boolean;
 	isolation?: WorkerIsolationMode;
 	dedicated?: boolean;
 	siteKey?: string;
@@ -1068,10 +1069,11 @@ export class WorkerPool {
 		const sameOrigin = resolvedChildOrigin === parent.origin;
 		const sameSite = childSiteKey === parent.siteKey;
 		const shouldShare =
-			!dedicated &&
-			(sameOrigin
-				? options?.sameOriginShare !== false
-				: sameSite && options?.sameSiteShare === true);
+			options?.shareParentWorker === true ||
+			(!dedicated &&
+				(sameOrigin
+					? options?.sameOriginShare !== false
+					: sameSite && options?.sameSiteShare === true));
 
 		if (shouldShare) {
 			const parentSlot =

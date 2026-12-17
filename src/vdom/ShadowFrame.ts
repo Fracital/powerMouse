@@ -217,8 +217,10 @@ export interface ShadowFrameOptions {
 	onOpen?: (req: WorkerOpenRequest) => void;
 	/** Called when `document.title` or `<title>` changes. */
 	onTitleChange?: (title: string) => void;
+	/** Called when the page's declared favicon (`<link rel="icon">`) changes. */
+	onIconChange?: (iconUrl: string | null) => void;
 	/** Called when the active page URL changes (navigation or History API). */
-	onUrlChange?: (url: string) => void;
+	onUrlChange?: (url: string, meta?: { replace?: boolean }) => void;
 	/** Called when navigation or document loading begins/finishes. */
 	onLoadStateChange?: (loading: boolean) => void;
 	/** Called when `document.cookie` is mutated inside the virtual realm. */
@@ -271,6 +273,16 @@ export interface ShadowFrameOptions {
 		setCookies: string[],
 		info: { isTopLevel: boolean; topUrl: string },
 	) => Promise<void> | void;
+	/** Optional reader returning the initial `localStorage` snapshot for `origin` before guest scripts run. */
+	getInitialLocalStorage?: (
+		origin: string,
+	) => Record<string, string> | undefined;
+	/** Optional observer notified whenever guest `localStorage` mutates in the worker. */
+	onLocalStorageChange?: (
+		origin: string,
+		key: string | null,
+		value: string | null,
+	) => void;
 }
 
 interface PreloadedEdgeResource {
@@ -733,6 +745,8 @@ export class ShadowFrame {
 	private readonly dedicatedValue: boolean;
 	private titleValue = '';
 	private loadingValue = false;
+	private iconValue: string | null = null;
+	private descriptionValue: string | null = null;
 	private currentCookies: string;
 	private historyEntries: string[] = [];
 	private historyIndex = -1;
@@ -778,7 +792,11 @@ export class ShadowFrame {
 	) => void;
 	private readonly onOpen?: (req: WorkerOpenRequest) => void;
 	private readonly onTitleChange?: (title: string) => void;
-	private readonly onUrlChange?: (url: string) => void;
+	private readonly onIconChange?: (iconUrl: string | null) => void;
+	private readonly onUrlChange?: (
+		url: string,
+		meta?: { replace?: boolean },
+	) => void;
 	private readonly onLoadStateChange?: (loading: boolean) => void;
 	private readonly onCookieChange?: (
 		cookie: string,
@@ -825,6 +843,10 @@ export class ShadowFrame {
 		number,
 		{ src: string; srcdoc: string; name: string }
 	>();
+	private readonly deferredBlankChildren = new Map<
+		number,
+		{ src: string; srcdoc: string; name: string }
+	>();
 	private readonly pendingEvals = new Map<number, PendingEval>();
 	private readonly webSockets = new Map<number, ShadowWebSocketEntry>();
 	private readonly assetBlobCache = new Map<string, Promise<string | null>>();
@@ -849,6 +871,15 @@ export class ShadowFrame {
 		setCookies: string[],
 		info: { isTopLevel: boolean; topUrl: string },
 	) => Promise<void> | void;
+	private readonly getInitialLocalStorage?: (
+		origin: string,
+	) => Record<string, string> | undefined;
+	private readonly onLocalStorageChange?: (
+		origin: string,
+		key: string | null,
+		value: string | null,
+	) => void;
+	private readonly localStorageCache = new Map<string, Map<string, string>>();
 	private activeEdgeBundleNavGen = -1;
 	private activeEdgeBundleWaiters = new Map<
 		string,
@@ -910,6 +941,7 @@ export class ShadowFrame {
 		this.onFrameMessage = options.onFrameMessage;
 		this.onOpen = options.onOpen;
 		this.onTitleChange = options.onTitleChange;
+		this.onIconChange = options.onIconChange;
 		this.onUrlChange = options.onUrlChange;
 		this.onLoadStateChange = options.onLoadStateChange;
 		this.onCookieChange = options.onCookieChange;
@@ -925,6 +957,8 @@ export class ShadowFrame {
 		this.getRequestCookies = options.getRequestCookies;
 		this.getDocumentCookies = options.getDocumentCookies;
 		this.onSetCookies = options.onSetCookies;
+		this.getInitialLocalStorage = options.getInitialLocalStorage;
+		this.onLocalStorageChange = options.onLocalStorageChange;
 		this.namespaceCustomProps = options.namespaceCustomProps ?? true;
 		this.scopeViewportUnits = options.scopeViewportUnits ?? true;
 		this.hostEnv = collectHostEnv(options.hostEnv);
@@ -1059,15 +1093,69 @@ export class ShadowFrame {
 		url = this.urlValue,
 		includeOpener = true,
 	): Record<string, unknown> {
+		const initialLocalStorage = this.readOriginLocalStorageSeed(origin);
 		return {
 			tabId,
 			url,
 			origin,
 			initialCookies: this.currentCookies,
+			...(initialLocalStorage ? { initialLocalStorage } : {}),
 			...(includeOpener && this.openerLink ? { hasOpener: true } : {}),
 			...(this.frameBridge ? { frameBridge: this.frameBridge } : {}),
 			...this.hostEnv,
 		};
+	}
+
+	private readOriginLocalStorageSeed(
+		origin: string,
+	): Record<string, string> | undefined {
+		if (!origin || origin === 'null') return undefined;
+		let bucket = this.localStorageCache.get(origin);
+		if (!bucket && this.getInitialLocalStorage) {
+			const seeded = this.getInitialLocalStorage(origin);
+			if (seeded && typeof seeded === 'object') {
+				bucket = new Map<string, string>();
+				for (const [k, v] of Object.entries(seeded)) {
+					if (typeof v === 'string') bucket.set(k, v);
+				}
+				this.localStorageCache.set(origin, bucket);
+			}
+		}
+		if (!bucket || bucket.size === 0) return undefined;
+		const out: Record<string, string> = {};
+		for (const [k, v] of bucket.entries()) {
+			out[k] = v;
+		}
+		return out;
+	}
+
+	private recordLocalStorageEntry(
+		origin: string,
+		key: string | null,
+		value: string | null,
+	): void {
+		if (!origin || origin === 'null') return;
+		let bucket = this.localStorageCache.get(origin);
+		if (!bucket) {
+			if (this.getInitialLocalStorage) {
+				const seeded = this.getInitialLocalStorage(origin);
+				if (seeded && typeof seeded === 'object') {
+					bucket = new Map<string, string>();
+					for (const [k, v] of Object.entries(seeded)) {
+						if (typeof v === 'string') bucket.set(k, v);
+					}
+				}
+			}
+			if (!bucket) bucket = new Map<string, string>();
+			this.localStorageCache.set(origin, bucket);
+		}
+		if (key === null) {
+			bucket.clear();
+		} else if (value === null) {
+			bucket.delete(key);
+		} else {
+			bucket.set(key, value);
+		}
 	}
 
 	private bindHostVisibility(): void {
@@ -1291,6 +1379,19 @@ export class ShadowFrame {
 		return this.titleValue;
 	}
 
+	get icon(): string | null {
+		return this.iconValue;
+	}
+
+	get description(): string | null {
+		return this.descriptionValue;
+	}
+
+	async fetchBinary(url: string): Promise<WorkerBinaryFetchResult | null> {
+		if (!this.fetchBinaryResource || this.disposed) return null;
+		return this.fetchBinaryResource(url, { method: 'GET' });
+	}
+
 	get loading(): boolean {
 		return this.loadingValue;
 	}
@@ -1392,6 +1493,7 @@ export class ShadowFrame {
 		this.children.clear();
 		this.childSenders.clear();
 		this.pendingChildren.clear();
+		this.deferredBlankChildren.clear();
 		this.pendingChildWidgetMessages.clear();
 		this.loadedChildNodeIds.clear();
 		this.clearAssetBlobCache();
@@ -1438,13 +1540,19 @@ export class ShadowFrame {
 			});
 		}
 		this.titleValue = '';
+		this.iconValue = null;
+		this.descriptionValue = null;
 		if (this.urlValue !== prevUrl) {
 			this.onUrlChange?.(this.urlValue);
 		}
+		const initialLocalStorage = this.readOriginLocalStorageSeed(
+			this.originValue,
+		);
 		this.sendToWorker(WIRE_OP.LOAD_HTML, {
 			html,
 			url: this.urlValue,
 			initialCookies: this.currentCookies,
+			...(initialLocalStorage ? { initialLocalStorage } : {}),
 			...(ssrState ? { ssrState } : {}),
 		});
 		if (!html.trim()) {
@@ -1496,6 +1604,39 @@ export class ShadowFrame {
 			event,
 			detail,
 		});
+	}
+
+	/**
+	 * Writes, removes (`value === null`), or clears (`key === null`) an entry in
+	 * the frame's partitioned `localStorage` for `targetOrigin` (defaults to the
+	 * frame's current origin), surviving guest `delete window.localStorage` and
+	 * persisting across subsequent navigations.
+	 */
+	writeOriginLocalStorage(
+		key: string | null,
+		value: string | null,
+		targetOrigin = this.originValue,
+	): void {
+		if (this.disposed || !targetOrigin || targetOrigin === 'null') return;
+		this.recordLocalStorageEntry(targetOrigin, key, value);
+		this.onLocalStorageChange?.(targetOrigin, key, value);
+		this.sendToWorker(WIRE_OP.CUSTOM, {
+			kind: 'LOCAL_STORAGE_WRITE',
+			type: 'LOCAL_STORAGE_WRITE',
+			origin: targetOrigin,
+			key,
+			value,
+		});
+	}
+
+	/** Reads a cached `localStorage` entry for `targetOrigin` on the host side. */
+	readOriginLocalStorage(
+		key: string,
+		targetOrigin = this.originValue,
+	): string | null {
+		if (!targetOrigin || targetOrigin === 'null') return null;
+		this.readOriginLocalStorageSeed(targetOrigin);
+		return this.localStorageCache.get(targetOrigin)?.get(String(key)) ?? null;
 	}
 
 	private sendViewportResize(
@@ -2222,6 +2363,7 @@ export class ShadowFrame {
 		this.children.clear();
 		this.childSenders.clear();
 		this.pendingChildren.clear();
+		this.deferredBlankChildren.clear();
 		this.pendingChildWidgetMessages.clear();
 		this.loadedChildNodeIds.clear();
 		this.clearCwsFallbackTimers();
@@ -3245,7 +3387,15 @@ export class ShadowFrame {
 				const name =
 					typeof frame.payload.name === 'string' ? frame.payload.name : '';
 				if (Number.isFinite(nodeId)) {
-					this.mountVirtualizedChild(nodeId, src, srcdoc, name);
+					if (
+						this.isolationValue === 'ad' &&
+						this.isBlankChildFrame(src, srcdoc)
+					) {
+						this.deferredBlankChildren.set(nodeId, { src, srcdoc, name });
+					} else {
+						this.deferredBlankChildren.delete(nodeId);
+						this.mountVirtualizedChild(nodeId, src, srcdoc, name);
+					}
 				}
 				break;
 			}
@@ -3261,8 +3411,18 @@ export class ShadowFrame {
 				if (existing) {
 					existing.src = src;
 					if (name) existing.name = name;
+					const childSender = this.childSenders.get(nodeId);
 					const sendChildLoad = (html: string, targetUrl: string) => {
+						if (childSender) {
+							childSender(WIRE_OP.LOAD_HTML, {
+								tabId: existing.tabId,
+								html,
+								url: targetUrl,
+							});
+							return;
+						}
 						const buf = encodeWireFrame(WIRE_OP.LOAD_HTML, {
+							tabId: existing.tabId,
 							html,
 							url: targetUrl,
 						});
@@ -3280,13 +3440,32 @@ export class ShadowFrame {
 						sendChildLoad,
 					);
 				} else if (Number.isFinite(nodeId)) {
-					this.mountVirtualizedChild(nodeId, src, srcdoc, name);
+					const deferred = this.deferredBlankChildren.get(nodeId);
+					if (
+						this.isolationValue === 'ad' &&
+						this.isBlankChildFrame(src, srcdoc)
+					) {
+						this.deferredBlankChildren.set(nodeId, {
+							src,
+							srcdoc,
+							name: name || deferred?.name || '',
+						});
+					} else {
+						this.deferredBlankChildren.delete(nodeId);
+						this.mountVirtualizedChild(
+							nodeId,
+							src,
+							srcdoc,
+							name || deferred?.name || '',
+						);
+					}
 				}
 				break;
 			}
 			case WIRE_OP.CHILD_FRAME_REMOVE: {
 				const nodeId = Number(frame.payload.nodeId);
 				this.pendingChildren.delete(nodeId);
+				this.deferredBlankChildren.delete(nodeId);
 				const existing = this.children.get(nodeId);
 				if (existing) {
 					existing.dispose();
@@ -3313,13 +3492,107 @@ export class ShadowFrame {
 					typeof frame.payload.target === 'string'
 						? frame.payload.target
 						: undefined;
+				const targetNodeId =
+					typeof frame.payload.targetNodeId === 'number' &&
+					Number.isFinite(frame.payload.targetNodeId)
+						? frame.payload.targetNodeId
+						: undefined;
 				if (navUrl) {
-					if (target && target.toLowerCase() === '_blank' && this.onOpen) {
+					const targetLower = target ? target.trim().toLowerCase() : '';
+					if (targetLower === '_blank' && this.onOpen) {
 						this.onOpen({
 							url: navUrl,
 							target: '_blank',
 							features: '',
 							noopener: true,
+							noreferrer: false,
+						});
+						break;
+					}
+					const isNamedTarget =
+						Boolean(target && target.trim()) &&
+						targetLower !== '_self' &&
+						targetLower !== '_top' &&
+						targetLower !== '_parent' &&
+						targetLower !== '_blank';
+					let matchedChild: ShadowFrameChildRecord | undefined;
+					if (targetNodeId !== undefined) {
+						matchedChild = this.children.get(targetNodeId);
+					}
+					if (!matchedChild && isNamedTarget && target) {
+						const trimmedTarget = target.trim();
+						for (const child of this.children.values()) {
+							if (child.name === trimmedTarget) {
+								matchedChild = child;
+								break;
+							}
+						}
+					}
+					if (matchedChild) {
+						if (this.fetchHtml) {
+							const childNodeId = matchedChild.nodeId;
+							const effectiveContentType =
+								contentType ??
+								(method.toUpperCase() === 'POST' && body !== undefined
+									? 'application/x-www-form-urlencoded'
+									: undefined);
+							const headers = effectiveContentType
+								? { 'content-type': effectiveContentType }
+								: undefined;
+							void this.fetchHtml(navUrl, {
+								method,
+								body,
+								headers,
+								childFrame: true,
+							})
+								.then((raw) => {
+									if (this.disposed) return;
+									const activeChild = this.children.get(childNodeId);
+									if (!activeChild) return;
+									const html =
+										typeof raw === 'string' ? raw : String(raw?.html ?? '');
+									const finalUrl =
+										typeof raw === 'object' &&
+										raw &&
+										typeof raw.url === 'string' &&
+										raw.url
+											? raw.url
+											: navUrl;
+									activeChild.src = finalUrl;
+									const childSender = this.childSenders.get(childNodeId);
+									if (childSender) {
+										childSender(WIRE_OP.LOAD_HTML, {
+											tabId: activeChild.tabId,
+											html,
+											url: finalUrl,
+										});
+									} else {
+										const buf = encodeWireFrame(WIRE_OP.LOAD_HTML, {
+											tabId: activeChild.tabId,
+											html,
+											url: finalUrl,
+										});
+										if (activeChild.runtime) {
+											activeChild.runtime.handleMessage(buf);
+										} else if (activeChild.handle) {
+											activeChild.handle.postMessage(buf, [buf]);
+										}
+									}
+								})
+								.catch((err) => {
+									this.onError?.(
+										err instanceof Error ? err : new Error(String(err)),
+									);
+								});
+						}
+						break;
+					}
+					if (isNamedTarget && this.onOpen) {
+						this.onOpen({
+							url: navUrl,
+							target: target!.trim(),
+							features: '',
+							noopener: false,
 							noreferrer: false,
 						});
 						break;
@@ -3604,20 +3877,38 @@ export class ShadowFrame {
 						this.titleValue = nextTitle;
 						this.onTitleChange?.(nextTitle);
 					}
+				} else if (customKind === 'PAGE_META') {
+					const nextIcon =
+						typeof frame.payload.icon === 'string' && frame.payload.icon
+							? frame.payload.icon
+							: null;
+					const nextDesc =
+						typeof frame.payload.description === 'string' &&
+						frame.payload.description
+							? frame.payload.description
+							: null;
+					const iconChanged = nextIcon !== this.iconValue;
+					this.iconValue = nextIcon;
+					this.descriptionValue = nextDesc;
+					if (iconChanged) {
+						this.onIconChange?.(nextIcon);
+					}
 				} else if (customKind === 'URL_CHANGE') {
 					const nextUrl =
 						typeof frame.payload.url === 'string' ? frame.payload.url : '';
+					const replace = Boolean(frame.payload.replace);
 					if (nextUrl && nextUrl !== this.urlValue) {
 						this.urlValue = nextUrl;
 						this.originValue = originOf(nextUrl);
 						this.viewport.setBaseUrl(nextUrl);
+						this.recordHistory(nextUrl, replace ? 'replace' : 'push');
 						if (this.openerLink) {
 							this.openerLink.opener.notifyPopupNavigated(
 								this.openerLink.popupId,
 								nextUrl,
 							);
 						}
-						this.onUrlChange?.(nextUrl);
+						this.onUrlChange?.(nextUrl, { replace });
 					}
 				} else if (customKind === 'COOKIE_CHANGE') {
 					const cookie =
@@ -3630,6 +3921,21 @@ export class ShadowFrame {
 							: undefined;
 					this.currentCookies = cookie;
 					this.onCookieChange?.(cookie, rawCookie);
+				} else if (customKind === 'LOCAL_STORAGE_CHANGE') {
+					const lsOrigin =
+						typeof frame.payload.origin === 'string' && frame.payload.origin
+							? frame.payload.origin
+							: this.originValue;
+					const lsKey =
+						typeof frame.payload.key === 'string' ? frame.payload.key : null;
+					const lsVal =
+						typeof frame.payload.value === 'string'
+							? frame.payload.value
+							: null;
+					if (lsOrigin && lsOrigin !== 'null') {
+						this.recordLocalStorageEntry(lsOrigin, lsKey, lsVal);
+						this.onLocalStorageChange?.(lsOrigin, lsKey, lsVal);
+					}
 				} else if (customKind === 'AD_SLOT') {
 					this.onAdSlot?.(frame.payload.slot ?? frame.payload);
 				} else if (customKind === 'LOAD_STATE') {
@@ -4429,6 +4735,14 @@ export class ShadowFrame {
 		}
 	}
 
+	private isBlankChildFrame(src: string, srcdoc: string): boolean {
+		if (srcdoc && srcdoc.trim().length > 0) return false;
+		const trimmed = src.trim();
+		if (!trimmed) return true;
+		const lower = trimmed.toLowerCase();
+		return lower === 'about:blank' || lower === 'about:srcdoc';
+	}
+
 	private mountVirtualizedChild(
 		nodeId: number,
 		src: string,
@@ -4542,10 +4856,20 @@ export class ShadowFrame {
 						offscreen,
 					});
 				} else if (childHandleRef) {
-					childHandleRef.postMessage(
-						{ opcode: WIRE_OP.CANVAS_TRANSFER, nodeId: childNodeId, offscreen },
-						[offscreen],
-					);
+					const msg = {
+						opcode: WIRE_OP.CANVAS_TRANSFER,
+						tabId: childTabId,
+						nodeId: childNodeId,
+						offscreen,
+					};
+					if (this.pool.getSlotTabCount(childTabId) > 1) {
+						childHandleRef.postMessage(
+							{ __stompTabId: childTabId, data: msg },
+							[offscreen],
+						);
+					} else {
+						childHandleRef.postMessage(msg, [offscreen]);
+					}
 				}
 			},
 		});
@@ -4555,14 +4879,18 @@ export class ShadowFrame {
 		}
 
 		const childSiteKey = extractSchemefulSite(childUrl);
+		const shareAdParentWorker = this.isolationValue === 'ad';
 		const childHandle = this.pool.spawnChildFrame(
 			this.tabId,
 			childTabId,
 			childOrigin,
 			{
-				...(this.useRealWorker ? { sameOriginShare: false } : {}),
+				...(this.useRealWorker && !shareAdParentWorker
+					? { sameOriginShare: false }
+					: {}),
+				...(shareAdParentWorker ? { shareParentWorker: true } : {}),
 				isolation: this.isolationValue,
-				dedicated: this.dedicatedValue,
+				dedicated: shareAdParentWorker ? false : this.dedicatedValue,
 				siteKey: childSiteKey,
 			},
 		);
@@ -4983,6 +5311,7 @@ export class ShadowFrame {
 
 		let childRuntime: VdomWorkerRuntime | null = null;
 		let childWorkerReady = false;
+		let removeChildListener: (() => void) | null = null;
 		if (this.useRealWorker && childWorker) {
 			const childListener = (ev: PoolWorkerMessageEvent) => {
 				const raw = ev.data;
@@ -5026,8 +5355,11 @@ export class ShadowFrame {
 			};
 			if (typeof childWorker.addEventListener === 'function') {
 				childWorker.addEventListener('message', childListener);
+				removeChildListener = () => {
+					childWorker.removeEventListener?.('message', childListener);
+				};
 			} else if (typeof childWorker.onMessage === 'function') {
-				childWorker.onMessage(childListener);
+				removeChildListener = childWorker.onMessage(childListener);
 			}
 			const initialSiblings = this.buildSiblingFramesSnapshot({
 				nodeId,
@@ -5108,9 +5440,10 @@ export class ShadowFrame {
 				if (childRuntime) {
 					childRuntime.dispose();
 				} else {
-					const buf = encodeWireFrame(WIRE_OP.DISPOSE, { tabId: childTabId });
-					childHandle.postMessage(buf, [buf]);
+					sendToChild(WIRE_OP.DISPOSE, { tabId: childTabId });
 				}
+				removeChildListener?.();
+				removeChildListener = null;
 				childHandle.dispose();
 				this.viewport.unmountChildViewport(nodeId);
 			},

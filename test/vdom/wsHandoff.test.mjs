@@ -325,7 +325,7 @@ test('adoptWsHandoff replays bufferedFrames on open, pumps bidirectionally, and 
 	// Queue a send before openTcpStream resolves to verify queuing + flushing.
 	socket.send('{"op":"init"}');
 
-	await new Promise((r) => setTimeout(r, 40));
+	await new Promise((r) => setTimeout(r, 80));
 
 	assert.equal(fallbackCalled, false);
 	assert.equal(openedHost, `${TOKEN_A}${WS_HANDOFF_SENTINEL_SUFFIX}`);
@@ -395,6 +395,57 @@ test('adoptWsHandoff falls back seamlessly when openTcpStream rejects', async ()
 	assert.deepEqual(fallbackSent, ['queued-before-fallback']);
 	socket.close(1000, 'done');
 	assert.equal(fallbackClosed, true);
+});
+
+test('adoptWsHandoff falls back seamlessly on immediate async Wisp close (0x42)', async () => {
+	const channel = new MessageChannel();
+	const edgePort = channel.port1;
+	const clientPort = channel.port2;
+	const fallbackSent = [];
+	let fallbackInvoked = false;
+	let closeFired = false;
+
+	const socket = adoptWsHandoff(
+		{
+			token: TOKEN_B,
+			url: DISCORD_WS_URL,
+			origin: 'https://discord.com',
+			protocol: '',
+			ttlMs: 30_000,
+			bufferedFrames: [{ opcode: WS_HANDOFF_OP_TEXT, data: '{"op":"hello"}' }],
+		},
+		async () => {
+			// Simulate Wisp resolving synchronously, then rejecting asynchronously with 0x42 close.
+			setTimeout(() => {
+				edgePort.postMessage({ type: 'close', reason: 'unreachable' });
+				edgePort.close();
+			}, 10);
+			return clientPort;
+		},
+		() => {
+			throw new Error(
+				'handoff onopen must not fire when Wisp rejects immediately',
+			);
+		},
+		() => {},
+		() => {
+			closeFired = true;
+		},
+		() => {
+			fallbackInvoked = true;
+			return {
+				send: (d) => fallbackSent.push(d),
+				close: () => {},
+			};
+		},
+	);
+
+	socket.send('queued-before-async-close');
+	await new Promise((r) => setTimeout(r, 60));
+
+	assert.equal(fallbackInvoked, true);
+	assert.equal(closeFired, false);
+	assert.deepEqual(fallbackSent, ['queued-before-async-close']);
 });
 
 test('ShadowFrame adopts ENTRY_WS_HANDOFF for Discord /login QR boot with crypto.subtle', async () => {

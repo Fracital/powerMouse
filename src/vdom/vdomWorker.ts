@@ -99,6 +99,7 @@ export interface VdomWorkerInitMessage {
 	html?: string;
 	origin?: string;
 	initialCookies?: string;
+	initialLocalStorage?: Record<string, string>;
 	hasOpener?: boolean;
 	userAgent?: string;
 	language?: string;
@@ -140,6 +141,7 @@ export interface VdomWorkerLoadHtmlMessage {
 	url?: string;
 	html: string;
 	initialCookies?: string;
+	initialLocalStorage?: Record<string, string>;
 	ssrState?: StateHydratePayload;
 }
 
@@ -2655,7 +2657,11 @@ export class VdomWorkerRuntime {
 	private url = 'about:blank';
 	private origin = 'null';
 	private initialCookies = '';
+	private suppressLocalStorageSync = false;
+	private readonly originLocalStorage = new Map<string, Map<string, string>>();
 	private lastEmittedTitle = '';
+	private lastEmittedIcon: string | null = null;
+	private lastEmittedDescription: string | null = null;
 	private initialized = false;
 	private disposed = false;
 	private hasOpener = false;
@@ -3132,6 +3138,11 @@ export class VdomWorkerRuntime {
 						typeof data.initialCookies === 'string'
 							? data.initialCookies
 							: undefined,
+					initialLocalStorage:
+						data.initialLocalStorage &&
+						typeof data.initialLocalStorage === 'object'
+							? (data.initialLocalStorage as Record<string, string>)
+							: undefined,
 					hasOpener:
 						typeof data.hasOpener === 'boolean' ? data.hasOpener : undefined,
 					isChildFrame:
@@ -3219,6 +3230,11 @@ export class VdomWorkerRuntime {
 					initialCookies:
 						typeof data.initialCookies === 'string'
 							? data.initialCookies
+							: undefined,
+					initialLocalStorage:
+						data.initialLocalStorage &&
+						typeof data.initialLocalStorage === 'object'
+							? (data.initialLocalStorage as Record<string, string>)
 							: undefined,
 					ssrState:
 						data.ssrState && typeof data.ssrState === 'object'
@@ -3534,6 +3550,43 @@ export class VdomWorkerRuntime {
 					}
 				}
 				this.flushMutations();
+			}
+			return;
+		}
+		if (customKind === 'LOCAL_STORAGE_WRITE') {
+			const targetOrigin =
+				typeof data.origin === 'string' && data.origin
+					? data.origin
+					: this.origin;
+			if (!targetOrigin || targetOrigin === 'null') return;
+			const key = typeof data.key === 'string' ? data.key : null;
+			const value = typeof data.value === 'string' ? data.value : null;
+			let bucket = this.originLocalStorage.get(targetOrigin);
+			if (!bucket) {
+				bucket = new Map<string, string>();
+				this.originLocalStorage.set(targetOrigin, bucket);
+			}
+			if (key === null) {
+				bucket.clear();
+			} else if (value === null) {
+				bucket.delete(key);
+			} else {
+				bucket.set(key, value);
+			}
+			if (this.realm && targetOrigin === this.origin) {
+				const virtualStore = this.realm.environment.localStorage;
+				this.suppressLocalStorageSync = true;
+				try {
+					if (key === null) {
+						virtualStore.clear();
+					} else if (value === null) {
+						virtualStore.removeItem(key);
+					} else {
+						virtualStore.setItem(key, value);
+					}
+				} finally {
+					this.suppressLocalStorageSync = false;
+				}
 			}
 			return;
 		}
@@ -4082,8 +4135,91 @@ export class VdomWorkerRuntime {
 					? { contentType: info.contentType }
 					: {}),
 				...(info?.target !== undefined ? { target: info.target } : {}),
+				...(info?.targetNodeId !== undefined
+					? { targetNodeId: info.targetNodeId }
+					: {}),
 			},
 			'STOMP_NAVIGATE',
+		);
+	}
+
+	private emitPageMeta(): void {
+		if (this.disposed || !this.doc) return;
+		const baseUrl =
+			this.doc.baseURI && this.doc.baseURI !== 'about:blank'
+				? this.doc.baseURI
+				: this.url;
+		let icon: string | null = null;
+		let touchIcon: string | null = null;
+		const links = this.doc.getElementsByTagName('link');
+		for (let i = 0; i < links.length; i++) {
+			const link = links[i];
+			const rel = (link.getAttribute('rel') ?? '')
+				.toLowerCase()
+				.split(/\s+/)
+				.filter(Boolean);
+			const href = (link.getAttribute('href') ?? '').trim();
+			if (!href || rel.length === 0) continue;
+			const isIcon = rel.includes('icon');
+			const isTouch = !isIcon && rel.includes('apple-touch-icon');
+			if (!isIcon && !isTouch) continue;
+			const resolved = resolveUrlAgainst(href, baseUrl);
+			if (!resolved) continue;
+			if (isIcon) {
+				icon = resolved;
+				break;
+			}
+			if (!touchIcon) {
+				touchIcon = resolved;
+			}
+		}
+		const nextIcon = icon ?? touchIcon;
+
+		let nextDescription: string | null = null;
+		const metas = this.doc.getElementsByTagName('meta');
+		for (let i = 0; i < metas.length; i++) {
+			const meta = metas[i];
+			const name = (meta.getAttribute('name') ?? '').trim().toLowerCase();
+			if (name === 'description') {
+				const content = (meta.getAttribute('content') ?? '').trim();
+				if (content) {
+					nextDescription = content;
+					break;
+				}
+			}
+		}
+		if (!nextDescription) {
+			for (let i = 0; i < metas.length; i++) {
+				const meta = metas[i];
+				const prop = (meta.getAttribute('property') ?? '').trim().toLowerCase();
+				if (prop === 'og:description') {
+					const content = (meta.getAttribute('content') ?? '').trim();
+					if (content) {
+						nextDescription = content;
+						break;
+					}
+				}
+			}
+		}
+
+		if (
+			nextIcon === this.lastEmittedIcon &&
+			nextDescription === this.lastEmittedDescription
+		) {
+			return;
+		}
+		this.lastEmittedIcon = nextIcon;
+		this.lastEmittedDescription = nextDescription;
+		this.send(
+			WIRE_OP.CUSTOM,
+			{
+				kind: 'PAGE_META',
+				type: 'PAGE_META',
+				tabId: this.tabId,
+				icon: nextIcon,
+				description: nextDescription,
+			},
+			'STOMP_PAGE_META',
 		);
 	}
 
@@ -4458,7 +4594,7 @@ export class VdomWorkerRuntime {
 			onFormSubmit: (form, submitter) =>
 				this.submitFormElement(form, submitter),
 			onTitleChange: (title) => this.emitTitleChange(title),
-			onUrlChange: (nextUrl) => {
+			onUrlChange: (nextUrl, meta) => {
 				if (this.disposed) return;
 				this.url = nextUrl;
 				this.origin = deriveOrigin(nextUrl);
@@ -4469,9 +4605,11 @@ export class VdomWorkerRuntime {
 						type: 'URL_CHANGE',
 						tabId: this.tabId,
 						url: nextUrl,
+						...(meta?.replace ? { replace: true } : {}),
 					},
 					'STOMP_URL_CHANGE',
 				);
+				this.emitPageMeta();
 			},
 			onCookieChange: (cookie, rawCookie) => {
 				if (this.disposed) return;
@@ -4671,6 +4809,28 @@ export class VdomWorkerRuntime {
 				});
 				return true;
 			},
+			onChildFrameDocumentWrite: (nodeId, html) => {
+				if (this.disposed) return;
+				const node = this.doc?.getNodeById(nodeId);
+				const name =
+					node instanceof VirtualElement
+						? (node.getAttribute('name') ?? '')
+						: '';
+				let entry = this.iframeNodes.get(nodeId);
+				if (!entry) {
+					entry = { src: '', srcdoc: html, name, emitted: false };
+					this.iframeNodes.set(nodeId, entry);
+				} else {
+					entry.src = '';
+					entry.srcdoc = html;
+					if (name) entry.name = name;
+				}
+				if (entry.emitted || (node && node.isConnected)) {
+					this.flushMutations();
+					entry.emitted = true;
+					this.emitChildFrameNavigate(nodeId, entry);
+				}
+			},
 			onParentPostMessage: (message, targetOriginOrOptions, transfer) => {
 				if (!this.isChildFrame || !this.widgetRelay) return;
 				this.widgetRelay.sendFramePostMessage({
@@ -4683,12 +4843,17 @@ export class VdomWorkerRuntime {
 				});
 			},
 			createChildRealm: (_childUrl, childOrigin) => {
+				const resolvedOrigin = childOrigin || this.origin;
 				try {
-					return new StompRealm({
+					const childRealm = new StompRealm({
 						id: `${this.tabId}:iframe-realm:${++this.childRealmSeq}`,
-						origin: childOrigin || this.origin,
+						origin: resolvedOrigin,
 						allowSloppyScripts: true,
+						onLocalStorageChange: (key, _oldVal, newVal) =>
+							this.handleGuestLocalStorageChange(resolvedOrigin, key, newVal),
 					});
+					this.seedRealmLocalStorage(childRealm, resolvedOrigin);
+					return childRealm;
 				} catch {
 					return null;
 				}
@@ -5428,6 +5593,8 @@ export class VdomWorkerRuntime {
 		this.initialCookies =
 			typeof msg.initialCookies === 'string' ? msg.initialCookies : '';
 		this.lastEmittedTitle = '';
+		this.lastEmittedIcon = null;
+		this.lastEmittedDescription = null;
 		if (typeof msg.hasOpener === 'boolean') {
 			this.hasOpener = msg.hasOpener;
 		}
@@ -5517,17 +5684,24 @@ export class VdomWorkerRuntime {
 		this.geometryCache = new LayoutGeometryCache({
 			useSharedArrayBuffer: false,
 		});
+		if (msg.initialLocalStorage) {
+			this.applySeedLocalStorage(this.origin, msg.initialLocalStorage);
+		}
 		const allowSloppyScripts =
 			typeof WorkerGlobalScope !== 'undefined' &&
 			typeof self !== 'undefined' &&
 			self instanceof WorkerGlobalScope;
+		const initOrigin = this.origin;
 		this.realm = new StompRealm({
 			id: this.instanceId,
-			origin: this.origin,
+			origin: initOrigin,
 			url: this.url,
 			allowSloppyScripts,
 			evalTimeoutMs: this.evalTimeoutMs,
+			onLocalStorageChange: (key, _oldVal, newVal) =>
+				this.handleGuestLocalStorageChange(initOrigin, key, newVal),
 		});
+		this.seedRealmLocalStorage(this.realm, initOrigin);
 		if (this.ssrSuspendMode) {
 			installHeapSuspendRuntime(
 				this.realm.globalThis as Record<string, unknown>,
@@ -5589,6 +5763,8 @@ export class VdomWorkerRuntime {
 		if (!this.initialized || !this.doc || !this.styleEngine) return;
 		this.loadGeneration += 1;
 		this.lastEmittedTitle = '';
+		this.lastEmittedIcon = null;
+		this.lastEmittedDescription = null;
 		if (msg.url) {
 			this.url = msg.url;
 			this.origin = deriveOrigin(msg.url);
@@ -5702,17 +5878,24 @@ export class VdomWorkerRuntime {
 				'STOMP_VALUE_SYNC',
 			);
 		};
+		if (msg.initialLocalStorage) {
+			this.applySeedLocalStorage(this.origin, msg.initialLocalStorage);
+		}
 		const allowSloppyScripts =
 			typeof WorkerGlobalScope !== 'undefined' &&
 			typeof self !== 'undefined' &&
 			self instanceof WorkerGlobalScope;
+		const loadOrigin = this.origin;
 		this.realm = new StompRealm({
 			id: this.instanceId,
-			origin: this.origin,
+			origin: loadOrigin,
 			url: this.url,
 			allowSloppyScripts,
 			evalTimeoutMs: this.evalTimeoutMs,
+			onLocalStorageChange: (key, _oldVal, newVal) =>
+				this.handleGuestLocalStorageChange(loadOrigin, key, newVal),
 		});
+		this.seedRealmLocalStorage(this.realm, loadOrigin);
 		if (this.ssrSuspendMode) {
 			installHeapSuspendRuntime(
 				this.realm.globalThis as Record<string, unknown>,
@@ -5780,6 +5963,7 @@ export class VdomWorkerRuntime {
 		if (this.doc.title) {
 			this.emitTitleChange(this.doc.title);
 		}
+		this.emitPageMeta();
 
 		// Preload scanner pass: kick off parallel fetches for <link rel="stylesheet">,
 		// <link rel="preload" as="script"|"style">, <link rel="modulepreload">, and
@@ -6716,6 +6900,7 @@ export class VdomWorkerRuntime {
 			cancelable: false,
 		});
 		this.windowDispatchEvent?.(loadEvent);
+		this.emitPageMeta();
 		this.flushMutations();
 		if (!this.doc._vdomActiveElement) {
 			const autofocusEl = this.doc.querySelector('[autofocus]');
@@ -7070,6 +7255,41 @@ export class VdomWorkerRuntime {
 				).trim() || 'application/x-www-form-urlencoded';
 		}
 
+		const targetLower = targetAttr.toLowerCase();
+		if (
+			targetAttr &&
+			targetLower !== '_self' &&
+			targetLower !== '_top' &&
+			targetLower !== '_parent' &&
+			targetLower !== '_blank' &&
+			this.doc
+		) {
+			const frames = this.doc.getElementsByTagName('iframe');
+			let namedIframe: VirtualElement | null = null;
+			for (let i = 0; i < frames.length; i++) {
+				if (frames[i].getAttribute('name') === targetAttr) {
+					namedIframe = frames[i];
+					break;
+				}
+			}
+			if (namedIframe) {
+				if (method === 'GET' && !body) {
+					namedIframe.setAttribute('src', targetUrl);
+					this.flushMutations();
+					return;
+				}
+				this.flushMutations();
+				this.emitNavigate(targetUrl, {
+					method,
+					...(body !== undefined ? { body } : {}),
+					...(contentType !== undefined ? { contentType } : {}),
+					target: targetAttr,
+					targetNodeId: namedIframe.nodeId,
+				});
+				return;
+			}
+		}
+
 		this.emitNavigate(targetUrl, {
 			method,
 			...(body !== undefined ? { body } : {}),
@@ -7336,12 +7556,7 @@ export class VdomWorkerRuntime {
 				}
 			}
 			if (ev.checked !== undefined) {
-				if (ev.checked) {
-					target.setAttribute('checked', '');
-				} else {
-					target.removeAttribute('checked');
-				}
-				(target as unknown as { checked?: boolean }).checked = ev.checked;
+				target._syncCheckedFromHost(Boolean(ev.checked));
 			}
 			if (ev.type === 'focus' || ev.type === 'focusin') {
 				this.doc._vdomActiveElement = target;
@@ -8110,6 +8325,7 @@ export class VdomWorkerRuntime {
 		this.send(
 			WIRE_OP.CHILD_FRAME_CREATE,
 			{
+				tabId: this.tabId,
 				parentTabId: this.tabId,
 				nodeId,
 				src: entry.src,
@@ -8127,6 +8343,7 @@ export class VdomWorkerRuntime {
 		this.send(
 			WIRE_OP.CHILD_FRAME_NAVIGATE,
 			{
+				tabId: this.tabId,
 				parentTabId: this.tabId,
 				nodeId,
 				src: entry.src,
@@ -8278,8 +8495,84 @@ export class VdomWorkerRuntime {
 		this.transferredCanvases.clear();
 		this.canvasTransferListeners.clear();
 		this.wsEventListeners.clear();
+		this.originLocalStorage.clear();
 		this.lastEmittedTitle = '';
+		this.lastEmittedIcon = null;
+		this.lastEmittedDescription = null;
 		this.initialized = false;
+	}
+
+	private applySeedLocalStorage(
+		origin: string,
+		entries: Record<string, string>,
+	): void {
+		if (!origin || origin === 'null') return;
+		let bucket = this.originLocalStorage.get(origin);
+		if (!bucket) {
+			bucket = new Map<string, string>();
+			this.originLocalStorage.set(origin, bucket);
+		} else {
+			bucket.clear();
+		}
+		for (const [k, v] of Object.entries(entries)) {
+			if (typeof v === 'string') {
+				bucket.set(k, v);
+			}
+		}
+	}
+
+	private seedRealmLocalStorage(realm: StompRealm, origin: string): void {
+		if (!origin || origin === 'null') return;
+		const bucket = this.originLocalStorage.get(origin);
+		if (!bucket || bucket.size === 0) return;
+		const virtualStore = realm.environment.localStorage;
+		this.suppressLocalStorageSync = true;
+		try {
+			for (const [k, v] of bucket.entries()) {
+				virtualStore.setItem(k, v);
+			}
+		} finally {
+			this.suppressLocalStorageSync = false;
+		}
+	}
+
+	private handleGuestLocalStorageChange(
+		origin: string,
+		key: string | null,
+		newValue: string | null,
+	): void {
+		if (
+			this.suppressLocalStorageSync ||
+			this.disposed ||
+			!origin ||
+			origin === 'null'
+		) {
+			return;
+		}
+		let bucket = this.originLocalStorage.get(origin);
+		if (!bucket) {
+			bucket = new Map<string, string>();
+			this.originLocalStorage.set(origin, bucket);
+		}
+		if (key === null) {
+			bucket.clear();
+		} else if (newValue === null) {
+			bucket.delete(key);
+		} else {
+			bucket.set(key, newValue);
+		}
+		this.send(
+			WIRE_OP.CUSTOM,
+			{
+				kind: 'LOCAL_STORAGE_CHANGE',
+				type: 'LOCAL_STORAGE_CHANGE',
+				tabId: this.tabId,
+				origin,
+				key,
+				value: newValue,
+			},
+			'STOMP_LOCAL_STORAGE_CHANGE',
+		);
 	}
 
 	dispose(): void {

@@ -3135,7 +3135,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 	}
 
-	/** @internal Updates live control value from host ViewportHost without echoing a mutation back. */
+	/** @internal Updates live control value from host ViewportHost without echoing a mutation back or tripping framework own-property value trackers (e.g. React _valueTracker). */
 	_syncValueFromHost(val: string): void {
 		const str = String(val);
 		const doc = this._ownerDocument;
@@ -3144,16 +3144,53 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		try {
 			this._liveValue = str;
 			this._liveValueDirty = true;
-			const rec = this as unknown as {
-				_value?: string;
-				_dirtyValue?: boolean;
-				value?: string;
-			};
-			rec._value = str;
-			rec._dirtyValue = true;
-			rec.value = str;
+			let proto = Object.getPrototypeOf(this);
+			let protoSetter: ((v: string) => void) | undefined;
+			while (proto && proto !== Object.prototype) {
+				const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+				if (desc && typeof desc.set === 'function') {
+					protoSetter = desc.set;
+					break;
+				}
+				proto = Object.getPrototypeOf(proto);
+			}
+			if (protoSetter) {
+				protoSetter.call(this, str);
+			} else {
+				const rec = this as unknown as {
+					_value?: string;
+					_dirtyValue?: boolean;
+				};
+				rec._value = str;
+				rec._dirtyValue = true;
+			}
 		} finally {
 			if (doc) doc._suppressHostValueSync = prevSuppress;
+		}
+	}
+
+	/** @internal Updates live checkedness from host ViewportHost without tripping framework own-property checked trackers (e.g. React _valueTracker). */
+	_syncCheckedFromHost(checked: boolean): void {
+		const next = Boolean(checked);
+		let proto = Object.getPrototypeOf(this);
+		let protoSetter: ((v: boolean) => void) | undefined;
+		while (proto && proto !== Object.prototype) {
+			const desc = Object.getOwnPropertyDescriptor(proto, 'checked');
+			if (desc && typeof desc.set === 'function') {
+				protoSetter = desc.set;
+				break;
+			}
+			proto = Object.getPrototypeOf(proto);
+		}
+		if (protoSetter) {
+			protoSetter.call(this, next);
+		} else {
+			const rec = this as unknown as {
+				_checked?: boolean;
+				_dirtyChecked?: boolean;
+			};
+			rec._checked = next;
+			rec._dirtyChecked = true;
 		}
 	}
 

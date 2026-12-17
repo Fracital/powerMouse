@@ -1758,7 +1758,11 @@ function installDocumentProtoParity(
 		['vlinkColor', ''],
 		['alinkColor', ''],
 		['bgColor', ''],
-		['all', () => []],
+		// Real browsers expose HTMLAllCollection with [[IsHTMLDDA]] so
+		// `Boolean(document.all)` is false and `typeof document.all === 'undefined'`.
+		// Returning a truthy array here breaks `!!document.all` IE detection
+		// (e.g. DuckDuckGo SERP treats the browser as IE).
+		['all', undefined],
 		[
 			'scrollingElement',
 			(self: object) =>

@@ -836,7 +836,10 @@ const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
 const VALID_DATA_FONT_RE =
 	/^data:(?:font\/[a-z0-9.+-]+|application\/(?:font-[a-z0-9.+-]+|x-font-[a-z0-9.+-]+|vnd\.ms-fontobject|octet-stream))(?:;[^,]*)?,(.+)$/i;
 const FONT_ASSET_URL_RE =
-	/(?:\.(?:woff2?|ttf|otf|eot)(?:[?#]|$)|^https?:\/\/fonts\.gstatic\.com\/)/i;
+	/(?:\.(?:woff2?|ttf|otf)(?:[?#]|$)|^https?:\/\/fonts\.gstatic\.com\/)/i;
+const LEGACY_FONT_URL_RE = /\.(?:eot|svg)(?:[?#]|$)/i;
+const LEGACY_FONT_FORMAT_RE =
+	/\bformat\(\s*(?:['"]?(?:embedded-opentype|svg)['"]?)\s*\)/i;
 const IMPORTANT_SUFFIX_RE = /\s*!\s*important\s*$/i;
 
 function isValidFontFaceUrl(rawUrl: string): boolean {
@@ -866,6 +869,7 @@ function isValidFontFaceUrl(rawUrl: string): boolean {
 }
 
 function isFontFaceCandidateValid(candidate: string): boolean {
+	if (LEGACY_FONT_FORMAT_RE.test(candidate)) return false;
 	const len = candidate.length;
 	let i = 0;
 	let quote = 0;
@@ -3129,6 +3133,7 @@ export class ViewportHost {
 	private makeCssUrlResolver(
 		pendingUrls?: Set<string>,
 		baseUrlOverride?: string,
+		isFont = false,
 	): (rawUrl: string, base?: string) => string {
 		const fallbackBase = baseUrlOverride || this.baseUrl;
 		return (rawUrl: string, base?: string): string => {
@@ -3153,6 +3158,9 @@ export class ViewportHost {
 				abs = new URL(rawUrl, effectiveBase).href;
 			} catch {
 				// Leave unparseable strings untouched.
+			}
+			if (isFont && LEGACY_FONT_URL_RE.test(abs)) {
+				return 'data:,';
 			}
 			if (abs.startsWith('http://') || abs.startsWith('https://')) {
 				if (this.loadAssetBlobUrl) {
@@ -3329,7 +3337,7 @@ export class ViewportHost {
 			shadowRootMode: true,
 			baseUrl: effectiveBase,
 			resolveUrl: this.makeCssUrlResolver(pending, effectiveBase),
-			resolveFontUrl: this.makeCssUrlResolver(fontPending, effectiveBase),
+			resolveFontUrl: this.makeCssUrlResolver(fontPending, effectiveBase, true),
 		});
 		styleEl.textContent = scoped.css;
 	}
@@ -3349,7 +3357,7 @@ export class ViewportHost {
 			...this.scopeCssOptions,
 			baseUrl: sheetBaseUrl,
 			resolveUrl: this.makeCssUrlResolver(pending, sheetBaseUrl),
-			resolveFontUrl: this.makeCssUrlResolver(fontPending, sheetBaseUrl),
+			resolveFontUrl: this.makeCssUrlResolver(fontPending, sheetBaseUrl, true),
 		});
 		this.sheets.set(sheetId, scoped.css);
 		if (scoped.hasMediaRules) {
@@ -4566,7 +4574,7 @@ export class ViewportHost {
 						: this.resolveUrl;
 				const fontResolver =
 					this.loadAssetBlobUrl || !this.resolveUrl
-						? this.makeCssUrlResolver(fontPendingUrls, effectiveBase)
+						? this.makeCssUrlResolver(fontPendingUrls, effectiveBase, true)
 						: this.resolveUrl;
 				const prevFontsSize = this.sharedFonts.size;
 				const prevKeyframesSize = this.sharedKeyframes.size;

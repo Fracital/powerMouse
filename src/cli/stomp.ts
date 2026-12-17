@@ -47,6 +47,52 @@ export {
 
 export const STOMP_CLI_VERSION = '4.2.0';
 
+function resolveInstalledCliVersion(): string {
+	try {
+		const fs = getBuiltin<NodeFsLike>('node:fs');
+		const path = getBuiltin<NodePathLike>('node:path');
+		const urlMod = getBuiltin<NodeUrlLike>('node:url');
+		if (
+			typeof import.meta?.url === 'string' &&
+			import.meta.url.startsWith('file:') &&
+			typeof urlMod.fileURLToPath === 'function'
+		) {
+			const rawSelf = urlMod.fileURLToPath(import.meta.url);
+			const selfPath =
+				typeof fs.realpathSync === 'function'
+					? fs.realpathSync(rawSelf)
+					: rawSelf;
+			let dir = path.dirname(selfPath);
+			for (let depth = 0; depth < 4; depth++) {
+				const pkgPath = path.join(dir, 'package.json');
+				if (fs.existsSync(pkgPath)) {
+					const raw = fs.readFileSync(pkgPath, 'utf8');
+					if (typeof raw === 'string') {
+						const parsed = JSON.parse(raw) as {
+							name?: string;
+							version?: string;
+						};
+						if (
+							parsed.name === '@sysce/stomp' &&
+							typeof parsed.version === 'string' &&
+							parsed.version.length > 0
+						) {
+							return parsed.version;
+						}
+					}
+					break;
+				}
+				const parent = path.dirname(dir);
+				if (parent === dir) break;
+				dir = parent;
+			}
+		}
+	} catch {
+		// Fall back to STOMP_CLI_VERSION when running standalone without package.json.
+	}
+	return STOMP_CLI_VERSION;
+}
+
 export interface CliIO {
 	stdout(text: string): void;
 	stderr(text: string): void;
@@ -297,9 +343,10 @@ export function parseFlags(args: string[]): {
 }
 
 function printHelp(io: CliIO): void {
+	const ver = resolveInstalledCliVersion();
 	io.stdout(
 		[
-			`stomp v${STOMP_CLI_VERSION} - Stomp browser, WebView automation & runtime`,
+			`stomp v${ver} - Stomp browser, WebView automation & runtime`,
 			'',
 			'Usage:',
 			'  stomp [open] [url] [--worker] [--attach] [--server URL] [--width W] [--height H] [--title STR] [--profile DIR] [--ephemeral] [--devtools] [--dump-console] [--engine webview|rust]',
@@ -2505,7 +2552,7 @@ function buildVersionJson(io: CliIO): {
 	});
 	return {
 		name: 'stomp',
-		version: STOMP_CLI_VERSION,
+		version: resolveInstalledCliVersion(),
 		bin: resolveSelfBinPath(),
 		webview: webviewRes.binaryPath,
 		webview_available: Boolean(webviewRes.binaryPath),
@@ -2827,7 +2874,7 @@ export async function runCli(
 		if (verFlags.get('json') === true) {
 			io.stdout(`${JSON.stringify(buildVersionJson(io), null, 2)}\n`);
 		} else {
-			io.stdout(`${STOMP_CLI_VERSION}\n`);
+			io.stdout(`${resolveInstalledCliVersion()}\n`);
 		}
 		return 0;
 	}

@@ -21,6 +21,8 @@
 //   /offline.html the demo and STomp in one HTML file (build/offline.html,
 //                which `npm run build` writes, and this server too when it
 //                is missing or another tree's), and /offline.html.sha256
+//   /install.sh  POSIX shell installer for the stomp CLI (only when not
+//                serving STOMP_DEMO_SITE)
 //   /wisp/       wisp server the transports tunnel through (holyWisp, the
 //                server the production edges run, as a child process),
 //                unless STOMP_WISP_URL names an external one
@@ -1003,6 +1005,15 @@ app.get(
 		res.send(`${kept.sha256}  offline.html\n`);
 	}),
 );
+const installScriptPath = join(checkout, 'install.sh');
+if (!demoSite) {
+	app.get('/install.sh', (_req, res) => {
+		if (!existsSync(installScriptPath)) return res.sendStatus(404);
+		res.set('Cache-Control', 'no-cache');
+		res.set('Content-Type', 'text/x-shellscript; charset=utf-8');
+		res.sendFile(installScriptPath, { dotfiles: 'allow' });
+	});
+}
 app.use(
 	express.static(publicDir, {
 		setHeaders: (res, path) =>

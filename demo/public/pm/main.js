@@ -2569,9 +2569,96 @@ async function switchTransport(name) {
 
 // ---- tabs -----------------------------------------------------------------
 
+function createShadowIconPort(shadow) {
+	if (typeof MessageChannel !== 'function' || !shadow) return null;
+	const channel = new MessageChannel();
+	channel.port1.onmessage = async (event) => {
+		const { id, url, describe } = event.data || {};
+		if (describe) {
+			channel.port1.postMessage({
+				id,
+				description:
+					typeof shadow.description === 'string' && shadow.description.trim()
+						? shadow.description.trim()
+						: null,
+			});
+			return;
+		}
+		let picture = null;
+		try {
+			if (
+				typeof url === 'string' &&
+				url &&
+				typeof shadow.fetchBinary === 'function'
+			) {
+				const res = await shadow.fetchBinary(url);
+				if (
+					res &&
+					res.status >= 200 &&
+					res.status < 400 &&
+					res.body?.byteLength
+				) {
+					const contentType = res.headers?.['content-type'] || 'image/x-icon';
+					const blob = new Blob([res.body], { type: contentType });
+					if (typeof createImageBitmap === 'function') {
+						const raw = await createImageBitmap(blob);
+						try {
+							const width = raw.width || 64;
+							const height = raw.height || 64;
+							const scale = Math.min(1, 64 / Math.max(width, height));
+							picture = await createImageBitmap(raw, {
+								resizeWidth: Math.max(1, Math.round(width * scale)),
+								resizeHeight: Math.max(1, Math.round(height * scale)),
+								resizeQuality: 'high',
+							});
+						} finally {
+							raw.close?.();
+						}
+					}
+				}
+			}
+		} catch {}
+		channel.port1.postMessage({ id, picture }, picture ? [picture] : []);
+	};
+	return channel.port2;
+}
+
+function onShadowHostKey(event) {
+	if (shieldsPageOpen() || browser.classList.contains('hidden')) return;
+	if (
+		event.altKey &&
+		!event.ctrlKey &&
+		!event.metaKey &&
+		!event.shiftKey &&
+		(event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+	) {
+		event.preventDefault();
+		if (event.key === 'ArrowLeft') goBack(activeTab);
+		else goForward(activeTab);
+		return;
+	}
+	if (
+		event.key === 'Escape' &&
+		!event.altKey &&
+		!event.ctrlKey &&
+		!event.metaKey &&
+		!event.shiftKey &&
+		escapeFree === event
+	) {
+		const tab = activeTab;
+		if (!tab || !tab.loading) return;
+		setTimeout(() => {
+			if (event.defaultPrevented) return;
+			if (escapeFree === event) escapeFree = null;
+			stopTab(tab, true);
+		}, 0);
+	}
+}
+
 function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 	let currentUrl = '';
 	let currentTitle = '';
+	let currentIcon = null;
 	let loading = false;
 	let disposed = false;
 	let navSeq = 0;
@@ -2605,7 +2692,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				title: currentTitle,
 				canGoBack: this.canGoBack,
 				canGoForward: this.canGoForward,
-				icon: null,
+				icon: currentIcon,
 			};
 		},
 		addEventListener: (type, fn, opts) =>
@@ -2638,6 +2725,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				}
 			}
 			currentUrl = target;
+			currentIcon = null;
 			loading = true;
 			const tab = getTab();
 			if (tab) {
@@ -2679,12 +2767,14 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			if (adapter.shadow.title && adapter.shadow.title.trim()) {
 				currentTitle = adapter.shadow.title.trim();
 			}
+			currentIcon = adapter.shadow.icon || currentIcon;
 			if (disposed || seq !== navSeq) return;
 			loading = false;
 			if (tab) {
 				tab.url = currentUrl;
 				tab.reported = currentUrl;
 				tab.title = currentTitle;
+				tab.icon = currentIcon;
 			}
 			controllerCallbacks.onNavigate(
 				{
@@ -2692,7 +2782,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 					title: currentTitle,
 					canGoBack: this.canGoBack,
 					canGoForward: this.canGoForward,
-					icon: null,
+					icon: currentIcon,
 					onionLocation: null,
 				},
 				adapter,
@@ -2735,6 +2825,10 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 
 	adapter.shadow = controller.createShadowFrame(element, {
 		...(transparent && { transparent: true }),
+		onRequest: (info) => {
+			if (disposed) return;
+			recordRequest({ ...info, frame: adapter });
+		},
 		onNavigate: (navUrl, navInit) => {
 			if (!navUrl) return;
 			const tab = getTab();
@@ -2778,13 +2872,31 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				syncCardBar(tab);
 			}
 		},
-		onUrlChange: (url) => {
+		onIconChange: (icon) => {
+			currentIcon = icon || null;
+			const tab = getTab();
+			if (tab) {
+				tab.icon = currentIcon;
+				syncCardBar(tab);
+				fillIcons();
+				fillDescriptions();
+			}
+		},
+		onUrlChange: (url, meta) => {
 			if (!url) return;
 			currentUrl = String(url);
+			if (meta?.replace && historyIndex >= 0) {
+				historyEntries[historyIndex] = currentUrl;
+			} else if (historyEntries[historyIndex] !== currentUrl) {
+				historyEntries.length = historyIndex + 1;
+				historyEntries.push(currentUrl);
+				historyIndex = historyEntries.length - 1;
+			}
 			const tab = getTab();
 			if (tab) {
 				tab.url = currentUrl;
 				tab.reported = currentUrl;
+				recordUrl(tab);
 				if (tab === activeTab) syncOmnibox();
 				syncCardBar(tab);
 			}
@@ -2841,6 +2953,7 @@ function createTab(id = 0, at = tabs.length, { fromAd = false } = {}) {
 	// there is this page's (Ctrl+R would reload it, every tab with it)
 	if (useShadow) {
 		element.addEventListener('keydown', onBrowserKey, true);
+		element.addEventListener('keydown', onShadowHostKey, true);
 	} else {
 		element.contentWindow?.addEventListener('keydown', onBrowserKey, true);
 	}
@@ -2872,7 +2985,7 @@ function createTab(id = 0, at = tabs.length, { fromAd = false } = {}) {
 		reported: null, // the URL the tab's document last reported
 		onionLocation: null, // validated Onion-Location header advertised by the page
 		icon: null, // the icon the page declared (NavigateInfo.icon)
-		iconPort: null, // its document's port for fetching that icon (ICON_HOOK)
+		iconPort: useShadow ? createShadowIconPort(frame.shadow) : null, // its document's port for fetching that icon (ICON_HOOK)
 		tokenPort: null, // a Discord page's port for its login token (TOKEN_HOOK)
 		passkeyOffer: null, // a passkey sign-in its site waits for (askPasskey)
 		loading: false, // a load is in progress: the bar's Reload is Stop (setLoading)
@@ -3163,6 +3276,14 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 	tabs.splice(index, 1);
 	window.__pmAds?.clearFrameSlots?.(tab.frame);
 	try {
+		tab.tokenPort?.close?.();
+		tab.tokenPort = null;
+	} catch {}
+	try {
+		tab.iconPort?.close?.();
+		tab.iconPort = null;
+	} catch {}
+	try {
 		tab.calling?.close?.();
 		tab.calling = null;
 	} catch {}
@@ -3182,6 +3303,7 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 	} catch {}
 	try {
 		tab.element?.removeEventListener?.('keydown', onBrowserKey, true);
+		tab.element?.removeEventListener?.('keydown', onShadowHostKey, true);
 	} catch {}
 	tab.element.remove();
 	labelFor.get(tab)?.remove();
@@ -3205,7 +3327,8 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 }
 
 function tabTitle(tab) {
-	if (tab.frame.title) return tab.frame.title; // remote frames report it
+	if (tab.frame.title) return tab.frame.title; // remote and shadow frames report it
+	if (tab.title) return tab.title;
 	// (a tab on a slot of the site pool is of another origin: its page
 	// reports its title)
 	const reported = SITE_POOL ? tab.frame.lastNavigate?.title : '';
@@ -4701,15 +4824,65 @@ function isDiscordHost(url) {
 	}
 }
 
+function syncShadowTokenPort(tab) {
+	if (!tab?.shadow) return;
+	const current = pageUrl(tab);
+	let origin = '';
+	if (current && isDiscordHost(current)) {
+		try {
+			origin = new URL(current).origin;
+		} catch {
+			origin = '';
+		}
+	}
+	if (!origin) {
+		if (tab.tokenPort) {
+			try {
+				tab.tokenPort.close?.();
+			} catch {}
+			tab.tokenPort = null;
+			tab.tokenOrigin = '';
+		}
+		return;
+	}
+	if (tab.tokenPort && tab.tokenOrigin === origin) return;
+	if (tab.tokenPort) {
+		try {
+			tab.tokenPort.close?.();
+		} catch {}
+	}
+	const channel = new MessageChannel();
+	const targetOrigin = origin;
+	channel.port1.onmessage = (event) => {
+		const token = event.data && event.data.token;
+		if (typeof token !== 'string' || !tab.shadow) return;
+		const live = pageUrl(tab);
+		if (!live || !isDiscordHost(live)) return;
+		try {
+			if (new URL(live).origin !== targetOrigin) return;
+			tab.shadow.writeOriginLocalStorage?.(
+				'token',
+				JSON.stringify(token),
+				targetOrigin,
+			);
+			void navigate(`${targetOrigin}/channels/@me`, { tab });
+		} catch {}
+	};
+	channel.port1.start?.();
+	tab.tokenPort = channel.port2;
+	tab.tokenOrigin = targetOrigin;
+}
+
 // "Sign in with token" shows only on a Discord page, and only once that page
-// has handed over its port (TOKEN_HOOK): off Discord, or before the port
-// arrives, there is nothing the button could do, so it stays hidden. It
-// refreshes with the toolbar (syncToolbar, so with the star), and again when
-// a port arrives.
+// has handed over its port (TOKEN_HOOK, or syncShadowTokenPort in Worker mode):
+// off Discord, or before the port arrives, there is nothing the button could
+// do, so it stays hidden. It refreshes with the toolbar (syncToolbar, so with
+// the star), and again when a port arrives.
 function syncTokenButton() {
 	const button = $('toolToken');
 	if (!button) return;
 	const tab = activeTab;
+	if (tab?.shadow) syncShadowTokenPort(tab);
 	button.hidden = !tab || !tab.tokenPort || !isDiscordHost(pageUrl(tab));
 	syncPasskeyButton();
 }

@@ -53,11 +53,22 @@ export function parseSuggestions(
 	query: string,
 	limit = 8,
 ): string[] {
-	if (!Array.isArray(json) || !Array.isArray(json[1])) return [];
+	if (!Array.isArray(json)) return [];
+	const items = Array.isArray(json[1])
+		? (json[1] as unknown[])
+		: json.every(
+					(entry) =>
+						entry !== null &&
+						typeof entry === 'object' &&
+						typeof (entry as { phrase?: unknown }).phrase === 'string',
+			  )
+			? (json as unknown[])
+			: null;
+	if (!items) return [];
 	const typed = fold(query);
 	const seen = new Set<string>();
 	const out: string[] = [];
-	for (const item of json[1] as unknown[]) {
+	for (const item of items) {
 		const text =
 			typeof item === 'string'
 				? item

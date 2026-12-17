@@ -5,6 +5,7 @@ vendor = ["transport/**/*.wasm"]
 keep = [
 	"wisp-v2",
 	"/wisp/",
+	"-handoff.stomp.internal",
 	"stomp-demo:",
 	"stomp:debug-transport",
 	# the name the UI shows (About STomp, the version, passkeys): its strings

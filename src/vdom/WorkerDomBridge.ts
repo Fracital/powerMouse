@@ -82,6 +82,19 @@ import {
 	VirtualSVGElement,
 	type VirtualStyleSheet,
 } from './mdnHtmlElements';
+import {
+	VirtualSVGCircleElement,
+	VirtualSVGDefsElement,
+	VirtualSVGGElement,
+	VirtualSVGGraphicsElement,
+	VirtualSVGLineElement,
+	VirtualSVGPathElement,
+	VirtualSVGPolygonElement,
+	VirtualSVGRectElement,
+	VirtualSVGSVGElement,
+	VirtualSVGTextElement,
+	VirtualSVGUseElement,
+} from './mdnWebGlSvg';
 import type { LayoutGeometryCache } from './MutationRing';
 import {
 	installNativeToString,
@@ -142,6 +155,7 @@ export interface WorkerNavigateInfo {
 	body?: string | null;
 	contentType?: string;
 	target?: string;
+	targetNodeId?: number;
 }
 
 export interface WorkerAdSlotInfo {
@@ -283,7 +297,7 @@ export interface WorkerDomBridgeOptions {
 		form: VirtualElement,
 		submitter?: VirtualElement | null,
 	) => void;
-	onUrlChange?: (url: string) => void;
+	onUrlChange?: (url: string, meta?: { replace?: boolean }) => void;
 	onTitleChange?: (title: string) => void;
 	onFlushMutations?: () => void;
 	initialCookies?: string;
@@ -327,6 +341,8 @@ export interface WorkerDomBridgeOptions {
 			string | { targetOrigin?: string; transfer?: readonly unknown[] },
 		transfer?: readonly unknown[],
 	) => boolean;
+	onDocumentWriteClose?: (html: string) => void;
+	onChildFrameDocumentWrite?: (nodeId: number, html: string) => void;
 	onParentPostMessage?: (
 		message: unknown,
 		targetOriginOrOptions?:
@@ -2182,6 +2198,52 @@ class BridgeScreenOrientation extends VirtualEventTarget {
 class BridgeStorage {
 	private readonly _map = new Map<string, string>();
 
+	constructor() {
+		if (typeof Proxy !== 'function') return;
+		return new Proxy(this, {
+			get(target, prop) {
+				if (typeof prop === 'symbol' || prop in target) {
+					const val = Reflect.get(target, prop);
+					return typeof val === 'function' ? val.bind(target) : val;
+				}
+				const item = target.getItem(String(prop));
+				return item === null ? undefined : item;
+			},
+			set(target, prop, value, receiver) {
+				if (typeof prop === 'symbol' || prop in target) {
+					return Reflect.set(target, prop, value, receiver);
+				}
+				target.setItem(String(prop), String(value));
+				return true;
+			},
+			has(target, prop) {
+				if (typeof prop === 'symbol' || prop in target) return prop in target;
+				return target.getItem(String(prop)) !== null;
+			},
+			deleteProperty(target, prop) {
+				if (typeof prop === 'symbol' || prop in target) return true;
+				target.removeItem(String(prop));
+				return true;
+			},
+			ownKeys(target) {
+				return Array.from(target._map.keys());
+			},
+			getOwnPropertyDescriptor(target, prop) {
+				if (typeof prop === 'symbol' || prop in target) {
+					return Reflect.getOwnPropertyDescriptor(target, prop);
+				}
+				const item = target.getItem(String(prop));
+				if (item === null) return undefined;
+				return {
+					value: item,
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				};
+			},
+		});
+	}
+
 	get length(): number {
 		return this._map.size;
 	}
@@ -3868,7 +3930,10 @@ export function installWorkerDomGlobals(
 		options.onCookieChange?.(getCookie(), String(value));
 	};
 
-	const updateUrlState = (nextUrl: string): void => {
+	const updateUrlState = (
+		nextUrl: string,
+		meta?: { replace?: boolean },
+	): void => {
 		const resolved = parseUrlSafe(nextUrl, currentUrl);
 		const changed = resolved.href !== currentUrl;
 		currentUrl = resolved.href;
@@ -3877,7 +3942,7 @@ export function installWorkerDomGlobals(
 		}
 		doc._setUrlAndOrigin(currentUrl, currentOrigin);
 		if (changed) {
-			options.onUrlChange?.(currentUrl);
+			options.onUrlChange?.(currentUrl, meta);
 		}
 	};
 
@@ -4464,6 +4529,11 @@ export function installWorkerDomGlobals(
 				onNavigate: (nextUrl) => {
 					el.setAttribute('src', nextUrl);
 				},
+				onDocumentWriteClose: options.onChildFrameDocumentWrite
+					? (html) => {
+							options.onChildFrameDocumentWrite?.(el.nodeId, html);
+						}
+					: undefined,
 				onClose: () => {
 					if (record) record.closed = true;
 				},
@@ -4894,8 +4964,53 @@ export function installWorkerDomGlobals(
 		return el;
 	};
 
+	const writtenHtmlBuffer: string[] = [];
+	let writeFlushScheduled = false;
+	let writeFlushGen = 0;
+	let emittedWriteSinceOpen = false;
+
+	const emitDocumentWriteClose = (fromClose: boolean): void => {
+		if (disposed || !options.onDocumentWriteClose) {
+			writtenHtmlBuffer.length = 0;
+			return;
+		}
+		let html = '';
+		if (writtenHtmlBuffer.length > 0) {
+			html = writtenHtmlBuffer.join('');
+			writtenHtmlBuffer.length = 0;
+		} else if (fromClose && !emittedWriteSinceOpen) {
+			const hasHeadContent = (doc.head?.childNodes.length ?? 0) > 0;
+			const hasBodyContent = (doc.body?.childNodes.length ?? 0) > 0;
+			if (hasHeadContent || hasBodyContent) {
+				html = doc.documentElement?.outerHTML ?? '';
+			}
+		}
+		if (!html) return;
+		emittedWriteSinceOpen = true;
+		options.onDocumentWriteClose(html);
+	};
+
+	const scheduleDocumentWriteFlush = (): void => {
+		if (disposed || !options.onDocumentWriteClose || writeFlushScheduled) {
+			return;
+		}
+		writeFlushScheduled = true;
+		const gen = ++writeFlushGen;
+		queueMicrotask(() => {
+			if (disposed || gen !== writeFlushGen) return;
+			writeFlushScheduled = false;
+			if (writtenHtmlBuffer.length > 0) {
+				emitDocumentWriteClose(false);
+			}
+		});
+	};
+
 	const writeHtml = (html: string): void => {
 		const raw = String(html ?? '');
+		if (options.onDocumentWriteClose) {
+			writtenHtmlBuffer.push(raw);
+			scheduleDocumentWriteFlush();
+		}
 		const fragment = parseHTMLFragment(raw, doc);
 		let htmlChild: VirtualElement | null = null;
 		for (let i = 0; i < fragment.childNodes.length; i++) {
@@ -4906,6 +5021,13 @@ export function installWorkerDomGlobals(
 			}
 		}
 		if (htmlChild) {
+			const headChild = htmlChild.querySelector('head');
+			const targetHead = doc.head ?? doc.documentElement ?? doc;
+			if (headChild) {
+				while (headChild.firstChild) {
+					targetHead.appendChild(headChild.firstChild);
+				}
+			}
 			const bodyChild = htmlChild.querySelector('body');
 			const targetBody = doc.body ?? doc.documentElement ?? doc;
 			if (bodyChild) {
@@ -4914,7 +5036,12 @@ export function installWorkerDomGlobals(
 				}
 			} else {
 				while (htmlChild.firstChild) {
-					targetBody.appendChild(htmlChild.firstChild);
+					const next = htmlChild.firstChild;
+					if (next === headChild) {
+						htmlChild.removeChild(next);
+						continue;
+					}
+					targetBody.appendChild(next);
 				}
 			}
 			return;
@@ -4924,6 +5051,10 @@ export function installWorkerDomGlobals(
 	};
 
 	const openDocument = (): unknown => {
+		writtenHtmlBuffer.length = 0;
+		writeFlushScheduled = false;
+		writeFlushGen += 1;
+		emittedWriteSinceOpen = false;
 		while (doc.firstChild) {
 			doc.removeChild(doc.firstChild);
 		}
@@ -4939,6 +5070,9 @@ export function installWorkerDomGlobals(
 
 	const closeDocument = (): void => {
 		doc.readyState = 'complete';
+		writeFlushScheduled = false;
+		writeFlushGen += 1;
+		emitDocumentWriteClose(true);
 	};
 
 	let enhanceSubDocument:
@@ -6108,7 +6242,7 @@ export function installWorkerDomGlobals(
 				state: safeClone(state),
 				url: nextUrl,
 			};
-			updateUrlState(nextUrl);
+			updateUrlState(nextUrl, { replace: true });
 		},
 		back() {
 			navigateHistoryIndex(historyIndex - 1);
@@ -6815,8 +6949,13 @@ export function installWorkerDomGlobals(
 	const observedResizeNodeCounts = new Map<number, number>();
 	const activeIntersectionObservers = new Set<BridgeIntersectionObserver>();
 	let observerPollTimer: ReturnType<typeof setInterval> | null = null;
+	let lastObserverPollVersion = -1;
+	let lastObserverPollViewportW = -1;
+	let lastObserverPollViewportH = -1;
+	let observerPollQueued = false;
 
-	const pollLayoutObservers = (): void => {
+	const pollLayoutObservers = (force = false): void => {
+		observerPollQueued = false;
 		if (disposed) {
 			if (observerPollTimer !== null) {
 				clearInterval(observerPollTimer);
@@ -6834,6 +6973,18 @@ export function installWorkerDomGlobals(
 			}
 			return;
 		}
+		const layoutVer = doc._layoutMutationVersion;
+		if (
+			!force &&
+			layoutVer === lastObserverPollVersion &&
+			viewportWidth === lastObserverPollViewportW &&
+			viewportHeight === lastObserverPollViewportH
+		) {
+			return;
+		}
+		lastObserverPollVersion = layoutVer;
+		lastObserverPollViewportW = viewportWidth;
+		lastObserverPollViewportH = viewportHeight;
 		for (const obs of Array.from(activeResizeObservers)) {
 			obs._checkChanges();
 		}
@@ -6842,9 +6993,22 @@ export function installWorkerDomGlobals(
 		}
 	};
 
+	const scheduleLayoutObserverPoll = (): void => {
+		if (
+			disposed ||
+			observerPollQueued ||
+			(activeResizeObservers.size === 0 &&
+				activeIntersectionObservers.size === 0)
+		) {
+			return;
+		}
+		observerPollQueued = true;
+		queueMicrotask(() => pollLayoutObservers(true));
+	};
+
 	const ensureObserverPollTimer = (): void => {
 		if (disposed || observerPollTimer !== null) return;
-		observerPollTimer = setInterval(pollLayoutObservers, 120);
+		observerPollTimer = setInterval(() => pollLayoutObservers(false), 120);
 		if (
 			observerPollTimer &&
 			typeof (observerPollTimer as unknown as { unref?: () => void }).unref ===
@@ -7180,7 +7344,15 @@ export function installWorkerDomGlobals(
 
 		observe(el: VirtualElement): void {
 			if (!el || !(el instanceof VirtualElement)) return;
+			const added = !this.targets.has(el);
 			this.targets.add(el);
+			if (added && el.nodeId > 0) {
+				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
+				observedResizeNodeCounts.set(el.nodeId, prev + 1);
+				if (prev === 0) {
+					options.onObserveLayout?.(el.nodeId, true);
+				}
+			}
 			activeIntersectionObservers.add(this);
 			ensureObserverPollTimer();
 			queueMicrotask(() => {
@@ -7226,7 +7398,15 @@ export function installWorkerDomGlobals(
 		}
 
 		unobserve(el: VirtualElement): void {
-			this.targets.delete(el);
+			if (this.targets.delete(el) && el.nodeId > 0) {
+				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
+				if (prev <= 1) {
+					observedResizeNodeCounts.delete(el.nodeId);
+					options.onObserveLayout?.(el.nodeId, false);
+				} else {
+					observedResizeNodeCounts.set(el.nodeId, prev - 1);
+				}
+			}
 			this.lastStates.delete(el);
 			if (this.targets.size === 0) {
 				activeIntersectionObservers.delete(this);
@@ -7235,6 +7415,17 @@ export function installWorkerDomGlobals(
 		}
 
 		disconnect(): void {
+			for (const el of this.targets) {
+				if (el.nodeId > 0) {
+					const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
+					if (prev <= 1) {
+						observedResizeNodeCounts.delete(el.nodeId);
+						options.onObserveLayout?.(el.nodeId, false);
+					} else {
+						observedResizeNodeCounts.set(el.nodeId, prev - 1);
+					}
+				}
+			}
 			this.targets.clear();
 			this.pending = [];
 			activeIntersectionObservers.delete(this);
@@ -7572,9 +7763,8 @@ export function installWorkerDomGlobals(
 			return;
 		}
 
-		const targetAttr = (anchor.getAttribute('target') ?? '')
-			.trim()
-			.toLowerCase();
+		const rawTarget = (anchor.getAttribute('target') ?? '').trim();
+		const targetAttr = rawTarget.toLowerCase();
 		const relTokens = (anchor.getAttribute('rel') ?? '')
 			.toLowerCase()
 			.split(/\s+/)
@@ -7592,10 +7782,44 @@ export function installWorkerDomGlobals(
 			});
 			return;
 		}
+		if (
+			rawTarget &&
+			targetAttr !== '_self' &&
+			targetAttr !== '_top' &&
+			targetAttr !== '_parent'
+		) {
+			const namedIframe = findNamedChildIframe(rawTarget);
+			if (namedIframe) {
+				namedIframe.setAttribute('src', resolvedUrl.href);
+				return;
+			}
+			if (options.onOpen) {
+				options.onOpen({
+					url: resolvedUrl.href,
+					target: rawTarget,
+					features: '',
+					noopener,
+					noreferrer,
+				});
+				return;
+			}
+		}
 		options.onNavigate?.(resolvedUrl.href, {
 			method: 'GET',
-			target: targetAttr || undefined,
+			target: rawTarget || undefined,
 		});
+	};
+
+	const findNamedChildIframe = (rawTarget: string): VirtualElement | null => {
+		if (!rawTarget) return null;
+		const frames = doc.getElementsByTagName('iframe');
+		for (let i = 0; i < frames.length; i++) {
+			const candidate = frames[i];
+			if (candidate.getAttribute('name') === rawTarget) {
+				return candidate;
+			}
+		}
+		return null;
 	};
 
 	const handleFormSubmission = (
@@ -7620,7 +7844,8 @@ export function installWorkerDomGlobals(
 			}
 			return;
 		}
-		const targetLower = sub.target.toLowerCase();
+		const rawTarget = sub.target.trim();
+		const targetLower = rawTarget.toLowerCase();
 		if (targetLower === '_blank') {
 			const relTokens = (form.getAttribute('rel') ?? '')
 				.toLowerCase()
@@ -7637,11 +7862,43 @@ export function installWorkerDomGlobals(
 			});
 			return;
 		}
+		if (
+			rawTarget &&
+			targetLower !== '_self' &&
+			targetLower !== '_top' &&
+			targetLower !== '_parent'
+		) {
+			const namedIframe = findNamedChildIframe(rawTarget);
+			if (namedIframe) {
+				if (sub.method.toUpperCase() === 'GET' && !sub.body) {
+					namedIframe.setAttribute('src', sub.finalUrl);
+					return;
+				}
+				options.onNavigate?.(sub.finalUrl, {
+					method: sub.method.toUpperCase(),
+					body: sub.body,
+					contentType: sub.contentType,
+					target: rawTarget,
+					targetNodeId: namedIframe.nodeId,
+				});
+				return;
+			}
+			if (options.onOpen && sub.method.toUpperCase() === 'GET' && !sub.body) {
+				options.onOpen({
+					url: sub.finalUrl,
+					target: rawTarget,
+					features: '',
+					noopener: false,
+					noreferrer: false,
+				});
+				return;
+			}
+		}
 		options.onNavigate?.(sub.finalUrl, {
 			method: sub.method.toUpperCase(),
 			body: sub.body,
 			contentType: sub.contentType,
-			target: sub.target || undefined,
+			target: rawTarget || undefined,
 		});
 	};
 
@@ -9741,19 +9998,6 @@ export function installWorkerDomGlobals(
 				if (!raw || typeof raw !== 'object') {
 					raw = new BridgeStorage();
 				} else {
-					try {
-						const proto = Object.getPrototypeOf(raw) as {
-							constructor?: { name?: string };
-						} | null;
-						if (
-							proto === Object.prototype ||
-							proto?.constructor?.name === 'Object'
-						) {
-							Object.setPrototypeOf(raw, BridgeStorage.prototype);
-						}
-					} catch {
-						// Ignore if prototype cannot be changed.
-					}
 					markNativeObject(raw, 'Storage');
 				}
 				cached = raw;
@@ -11117,15 +11361,36 @@ export function installWorkerDomGlobals(
 		['video', VirtualHTMLVideoElement.prototype],
 		['audio', VirtualHTMLAudioElement.prototype],
 	]);
+	const svgBuiltInProtoByTag = new Map<string, object>([
+		['svg', VirtualSVGSVGElement.prototype],
+		['path', VirtualSVGPathElement.prototype],
+		['circle', VirtualSVGCircleElement.prototype],
+		['rect', VirtualSVGRectElement.prototype],
+		['line', VirtualSVGLineElement.prototype],
+		['polygon', VirtualSVGPolygonElement.prototype],
+		['polyline', VirtualSVGPolygonElement.prototype],
+		['g', VirtualSVGGElement.prototype],
+		['defs', VirtualSVGDefsElement.prototype],
+		['use', VirtualSVGUseElement.prototype],
+		['text', VirtualSVGTextElement.prototype],
+		['tspan', VirtualSVGTextElement.prototype],
+		['ellipse', VirtualSVGGraphicsElement.prototype],
+		['image', VirtualSVGGraphicsElement.prototype],
+		['foreignobject', VirtualSVGGraphicsElement.prototype],
+		['symbol', VirtualSVGGraphicsElement.prototype],
+	]);
 	const enhanceBuiltInElement = (el: VirtualElement): void => {
 		if (upgradedElements.has(el)) return;
 		const tag = el.localName;
 		if (tag === 'iframe' && el instanceof VirtualHTMLIFrameElement) return;
-		const targetProto =
-			builtInProtoByTag.get(tag) ??
-			(SVG_TAGS.has(tag)
-				? VirtualSVGElement.prototype
-				: BridgeHTMLElement.prototype);
+		const isSvgNs = el.namespaceURI === 'http://www.w3.org/2000/svg';
+		const targetProto = isSvgNs
+			? (svgBuiltInProtoByTag.get(tag) ?? VirtualSVGElement.prototype)
+			: (builtInProtoByTag.get(tag) ??
+				svgBuiltInProtoByTag.get(tag) ??
+				(SVG_TAGS.has(tag)
+					? VirtualSVGElement.prototype
+					: BridgeHTMLElement.prototype));
 		if (Object.getPrototypeOf(el) !== targetProto) {
 			Object.setPrototypeOf(el, targetProto);
 		}
@@ -11291,15 +11556,10 @@ export function installWorkerDomGlobals(
 			viewportHeight = height;
 			if (dpr !== undefined) devicePixelRatio = dpr;
 			styleEngine.setMediaEnv({ width, height });
-			queueMicrotask(pollLayoutObservers);
+			scheduleLayoutObserverPoll();
 		},
 		notifyLayoutChanged(): void {
-			if (
-				!disposed &&
-				(activeResizeObservers.size > 0 || activeIntersectionObservers.size > 0)
-			) {
-				queueMicrotask(pollLayoutObservers);
-			}
+			scheduleLayoutObserverPoll();
 		},
 		setScroll(x: number, y: number): void {
 			scrollX = Number.isFinite(x) && x > 0 ? x : 0;

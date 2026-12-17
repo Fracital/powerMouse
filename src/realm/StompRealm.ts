@@ -59,6 +59,8 @@ export type StompModuleLoader = (
 export interface StompRealmOptions extends RealmEnvironmentOptions {
 	/** Optional realm identifier used in diagnostics and CDP introspection. */
 	id?: string;
+	/** Optional callback invoked whenever guest `localStorage` mutates (`setItem`, `removeItem`, `clear`, or named property writes). */
+	onLocalStorageChange?: LocalStorageChangeHook;
 	/** Optional JS/module rewriter hook (e.g. Estrogen or rust/rwjs). */
 	rewriter?: StompRewriter;
 	/** Optional module loader for `importValue`. Falls back to virtual `fetch`. */
@@ -222,14 +224,64 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 		}
 	};
 
-	const makeStorage = (kind) => ({
-		get length() { return safeCall(bridge.storageLength, kind); },
-		key(index) { return safeCall(bridge.storageKey, kind, NumberCtor(index)); },
-		getItem(k) { return safeCall(bridge.storageGet, kind, StringCtor(k)); },
-		setItem(k, v) { safeCall(bridge.storageSet, kind, StringCtor(k), StringCtor(v)); },
-		removeItem(k) { safeCall(bridge.storageRemove, kind, StringCtor(k)); },
-		clear() { safeCall(bridge.storageClear, kind); },
-	});
+	const makeStorage = (kind) => {
+		const methods = {
+			get length() { return safeCall(bridge.storageLength, kind); },
+			key(index) { return safeCall(bridge.storageKey, kind, NumberCtor(index)); },
+			getItem(k) { return safeCall(bridge.storageGet, kind, StringCtor(k)); },
+			setItem(k, v) { safeCall(bridge.storageSet, kind, StringCtor(k), StringCtor(v)); },
+			removeItem(k) { safeCall(bridge.storageRemove, kind, StringCtor(k)); },
+			clear() { safeCall(bridge.storageClear, kind); },
+		};
+		if (typeof Proxy !== 'function') return methods;
+		return new Proxy(methods, {
+			get(target, prop, receiver) {
+				if (typeof prop === 'symbol' || prop in target) {
+					return Reflect.get(target, prop, receiver);
+				}
+				const val = safeCall(bridge.storageGet, kind, StringCtor(prop));
+				return val === null ? undefined : val;
+			},
+			set(target, prop, value, receiver) {
+				if (typeof prop === 'symbol' || prop in target) {
+					return Reflect.set(target, prop, value, receiver);
+				}
+				safeCall(bridge.storageSet, kind, StringCtor(prop), StringCtor(value));
+				return true;
+			},
+			has(target, prop) {
+				if (typeof prop === 'symbol' || prop in target) return prop in target;
+				return safeCall(bridge.storageGet, kind, StringCtor(prop)) !== null;
+			},
+			deleteProperty(target, prop) {
+				if (typeof prop === 'symbol' || prop in target) return true;
+				safeCall(bridge.storageRemove, kind, StringCtor(prop));
+				return true;
+			},
+			ownKeys() {
+				const len = safeCall(bridge.storageLength, kind);
+				const keys = [];
+				for (let i = 0; i < len; i++) {
+					const k = safeCall(bridge.storageKey, kind, i);
+					if (typeof k === 'string' && !(k in methods)) keys.push(k);
+				}
+				return keys;
+			},
+			getOwnPropertyDescriptor(target, prop) {
+				if (typeof prop === 'symbol' || prop in target) {
+					return Reflect.getOwnPropertyDescriptor(target, prop);
+				}
+				const val = safeCall(bridge.storageGet, kind, StringCtor(prop));
+				if (val === null) return undefined;
+				return {
+					value: val,
+					writable: true,
+					enumerable: true,
+					configurable: true,
+				};
+			},
+		});
+	};
 
 	const locationObj = {
 		get href() { return safeCall(bridge.locGet, 'href'); },
@@ -385,9 +437,19 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 		);
 	}));
 
-	defineLazyGlobal('setTimeout', () => (fn, delay, ...args) => safeCall(bridge.setTimeout, fn, NumberCtor(delay || 0), args));
+	const wrapTimerHandler = (fn) => {
+		if (typeof fn === 'function') return fn;
+		if (fn === undefined || fn === null) return () => {};
+		const code = StringCtor(fn);
+		return () => {
+			if (typeof g.eval === 'function') {
+				(0, g.eval)(code);
+			}
+		};
+	};
+	defineLazyGlobal('setTimeout', () => (fn, delay, ...args) => safeCall(bridge.setTimeout, wrapTimerHandler(fn), NumberCtor(delay || 0), typeof fn === 'function' ? args : []));
 	defineLazyGlobal('clearTimeout', () => (id) => safeCall(bridge.clearTimeout, NumberCtor(id)));
-	defineLazyGlobal('setInterval', () => (fn, delay, ...args) => safeCall(bridge.setInterval, fn, NumberCtor(delay || 0), args));
+	defineLazyGlobal('setInterval', () => (fn, delay, ...args) => safeCall(bridge.setInterval, wrapTimerHandler(fn), NumberCtor(delay || 0), typeof fn === 'function' ? args : []));
 	defineLazyGlobal('clearInterval', () => (id) => safeCall(bridge.clearInterval, NumberCtor(id)));
 	defineLazyGlobal('queueMicrotask', () => (fn) => safeCall(bridge.queueMicrotask, fn));
 	defineLazyGlobal('requestAnimationFrame', () => (fn) => safeCall(bridge.requestAnimationFrame, fn));
@@ -3021,6 +3083,7 @@ export class StompRealm {
 				options.consoleHook,
 				(key, oldValue, newValue, url) => {
 					this.#broadcastStorageEvent(key, oldValue, newValue, url);
+					options.onLocalStorageChange?.(key, oldValue, newValue, url);
 				},
 			);
 			if (typeof dispatcher === 'function') {

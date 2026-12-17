@@ -2252,6 +2252,36 @@ function classifyRootSelectors(
 	};
 }
 
+const LEGACY_FONT_FACE_CANDIDATE_RE =
+	/\bformat\(\s*['"]?(?:embedded-opentype|svg)['"]?\s*\)|url\(\s*['"]?[^)'"]+\.(?:eot|svg)(?:[?#][^)'"]*)?['"]?\s*\)/i;
+const WOFF2_FONT_FACE_CANDIDATE_RE =
+	/\bformat\(\s*['"]?woff2['"]?\s*\)|url\(\s*['"]?[^)'"]+\.woff2(?:[?#][^)'"]*)?['"]?\s*\)/i;
+const LOCAL_FONT_FACE_CANDIDATE_RE = /^local\(/i;
+
+function pruneLegacyFontFaceSrc(rawValue: string): string {
+	const parts = splitTopLevelByComma(rawValue)
+		.map((part) => part.trim())
+		.filter(Boolean);
+	if (parts.length === 0) return '';
+	const modern = parts.filter(
+		(part) => !LEGACY_FONT_FACE_CANDIDATE_RE.test(part),
+	);
+	if (modern.length === 0) return '';
+	const hasWoff2 = modern.some((part) =>
+		WOFF2_FONT_FACE_CANDIDATE_RE.test(part),
+	);
+	if (hasWoff2) {
+		return modern
+			.filter(
+				(part) =>
+					LOCAL_FONT_FACE_CANDIDATE_RE.test(part) ||
+					WOFF2_FONT_FACE_CANDIDATE_RE.test(part),
+			)
+			.join(', ');
+	}
+	return modern.join(', ');
+}
+
 export function scopeCSS(
 	css: string,
 	options: ScopeCSSOptions,
@@ -2477,8 +2507,30 @@ export function scopeCSS(
 			} else if (rule.name === 'font-face' && rule.declarations) {
 				const decls = rule.declarations;
 				const declParts: string[] = [];
+				let lastSrcIndex = -1;
+				for (let di = 0; di < decls.length; di++) {
+					if (decls[di].property === 'src') lastSrcIndex = di;
+				}
 				for (let di = 0; di < decls.length; di++) {
 					const d = decls[di];
+					if (d.property === 'src') {
+						// Drop earlier IE-only .eot fallback `src:` declarations when a
+						// later `src:` declaration exists (Paul Irish bulletproof syntax).
+						if (
+							di < lastSrcIndex &&
+							/\.eot(?:[?#)'"\s]|$)/i.test(d.value) &&
+							!/\.woff2?(?:[?#)'"\s]|$)/i.test(d.value)
+						) {
+							continue;
+						}
+						const pruned = pruneLegacyFontFaceSrc(d.value);
+						if (!pruned) continue;
+						const value = rewriteCssUrls(pruned, options.baseUrl, fontResolver);
+						declParts.push(
+							d.important ? `src: ${value} !important;` : `src: ${value};`,
+						);
+						continue;
+					}
 					let value = rewriteCssUrls(d.value, options.baseUrl, fontResolver);
 					if (d.property === 'font-family') {
 						const family = unquoteFontFamily(value);

@@ -525,15 +525,15 @@ pub fn discover_html_subresources_with_viewport(
 
 fn strip_css_comments(css: &str) -> String {
     let bytes = css.as_bytes();
-    let mut out = String::with_capacity(css.len());
+    let mut out = Vec::<u8>::with_capacity(bytes.len());
     let mut i = 0;
     let mut quote: u8 = 0;
     while i < bytes.len() {
         let b = bytes[i];
         if quote != 0 {
-            out.push(b as char);
+            out.push(b);
             if b == b'\\' && i + 1 < bytes.len() {
-                out.push(bytes[i + 1] as char);
+                out.push(bytes[i + 1]);
                 i += 2;
                 continue;
             }
@@ -545,7 +545,7 @@ fn strip_css_comments(css: &str) -> String {
         }
         if b == b'"' || b == b'\'' {
             quote = b;
-            out.push(b as char);
+            out.push(b);
             i += 1;
             continue;
         }
@@ -555,13 +555,13 @@ fn strip_css_comments(css: &str) -> String {
                 i += 1;
             }
             i = (i + 2).min(bytes.len());
-            out.push(' ');
+            out.push(b' ');
             continue;
         }
-        out.push(b as char);
+        out.push(b);
         i += 1;
     }
-    out
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Extract the URL argument from `url(...)` starting at `start` (pointing just after `url(`).
@@ -611,7 +611,6 @@ fn classify_css_url_asset(resolved_url: &str, flags: u8) -> Option<u8> {
         || path.ends_with(".woff")
         || path.ends_with(".ttf")
         || path.ends_with(".otf")
-        || path.ends_with(".eot")
     {
         return ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT);
     }
@@ -703,8 +702,8 @@ pub fn discover_css_subresources(
                     if j < bytes.len() {
                         j += 1;
                     }
-                } else if clean[j..].len() >= 4
-                    && clean[j..j + 4].eq_ignore_ascii_case("url(")
+                } else if j + 4 <= bytes.len()
+                    && bytes[j..j + 4].eq_ignore_ascii_case(b"url(")
                 {
                     if let Some((u, next_j)) = extract_css_url_arg(&clean, j + 4) {
                         raw_url = Some(u);
@@ -742,18 +741,44 @@ pub fn discover_css_subresources(
                     let block_end = j.saturating_sub(1);
                     if (flags & FLAG_FONTS) != 0 && block_end > block_start {
                         let block = &clean[block_start..block_end];
+                        let block_bytes = block.as_bytes();
                         let mut k = 0;
-                        while k + 4 <= block.len() && out.len() < max_items {
-                            if block[k..k + 4].eq_ignore_ascii_case("url(") {
+                        let mut woff2_urls: Vec<String> = Vec::new();
+                        let mut other_urls: Vec<String> = Vec::new();
+                        while k + 4 <= block_bytes.len() {
+                            if block_bytes[k..k + 4].eq_ignore_ascii_case(b"url(") {
                                 if let Some((u, next_k)) = extract_css_url_arg(block, k + 4) {
                                     if let Some(resolved) = resolve_http_url(&base, &u) {
-                                        push_res(&mut out, &mut seen, ENTRY_FONT, resolved);
+                                        let path = resolved
+                                            .split(['?', '#'])
+                                            .next()
+                                            .unwrap_or(&resolved)
+                                            .to_ascii_lowercase();
+                                        // Skip legacy IE .eot and iOS .svg font fallbacks.
+                                        if !path.ends_with(".eot") && !path.ends_with(".svg") {
+                                            if path.ends_with(".woff2") {
+                                                woff2_urls.push(resolved);
+                                            } else {
+                                                other_urls.push(resolved);
+                                            }
+                                        }
                                     }
                                     k = next_k;
                                     continue;
                                 }
                             }
                             k += 1;
+                        }
+                        let chosen = if !woff2_urls.is_empty() {
+                            woff2_urls
+                        } else {
+                            other_urls
+                        };
+                        for resolved in chosen {
+                            if out.len() >= max_items {
+                                break;
+                            }
+                            push_res(&mut out, &mut seen, ENTRY_FONT, resolved);
                         }
                     }
                     i = j;
@@ -762,8 +787,11 @@ pub fn discover_css_subresources(
             }
         } else if (flags & (FLAG_ICONS | FLAG_FONTS)) != 0
             && i + 4 <= bytes.len()
-            && clean[i..i + 4].eq_ignore_ascii_case("url(")
-            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
+            && (i == 0
+                || !(bytes[i - 1].is_ascii_alphanumeric()
+                    || bytes[i - 1] == b'-'
+                    || bytes[i - 1] == b'_'))
         {
             if let Some((u, next_i)) = extract_css_url_arg(&clean, i + 4) {
                 if let Some(resolved) = resolve_http_url(&base, &u) {

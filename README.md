@@ -45,6 +45,23 @@ STomp and embed it in your own site:
 
 The sections below are the reference for this commit.
 
+## CLI install
+
+Install the `stomp` CLI on Linux or macOS (`x86_64` and `arm64`) with one
+command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Fracital/powerMouse/master/install.sh | sh
+```
+
+The installer resolves `@sysce/stomp@nightly` from the npm registry, installs
+into `~/.stomp`, writes the `stomp` wrapper into `~/.local/bin` (or
+`/usr/local/bin` when run as root), and downloads a private Node.js v22 LTS
+runtime into `~/.stomp/node` with SHA-256 verification when the host does not
+already have Node.js 22.3 or newer. Pass flags through `sh -s --`, for example
+`--version 4.2.0`, `--bin-dir ~/bin`, or `--standalone-node`. A running local
+`npm run demo` host also serves the script at `http://localhost:8080/install.sh`.
+
 ## Usage
 
 Serve `dist/` (its path is exported from `@sysce/stomp/path` as `stompPath`)

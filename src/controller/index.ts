@@ -1610,6 +1610,8 @@ export class StompController extends EventTarget {
 	holyWispControl: HolyWispControlClient | null = null;
 	#abort = new AbortController();
 	#directCookies = new Map<string, CookieRecord>();
+	#shadowLocalStorage = new Map<string, Map<string, string>>();
+	#shadowLocalStorageLoaded = false;
 	#shadowPool: WorkerPool | null = null;
 	#shadowFrames: ShadowFrame[] = [];
 	#codec: GenericCodec | null = null;
@@ -5360,8 +5362,10 @@ export class StompController extends EventTarget {
 	 * cookie jar is wiped through `cookies.clear(origin)`.
 	 */
 	async forgetStorage(origin: string): Promise<void> {
+		this.#forgetShadowLocalStorage(origin);
 		// the site pool: the site's storage is its slot's
 		this.#sites?.apply('forgetStorage', origin);
+		if (this.directOnly) return;
 		await this.#ready;
 		await this.#call('forgetStorage', origin);
 	}
@@ -5793,8 +5797,39 @@ export class StompController extends EventTarget {
 			signal?: AbortSignal;
 			stream?: boolean;
 			onRedirect?: (nextUrl: string) => void;
+			onRequest?: (info: RequestEvent) => void;
 		},
 	): Promise<WorkerBinaryFetchResult> {
+		const startedAt =
+			typeof performance !== 'undefined' ? performance.now() : Date.now();
+		const emitRequestLog = (
+			status: number,
+			bytes: number | null,
+			finalUrl: string,
+			extra?: { error?: string; kind?: RequestInfo['kind'] },
+		): void => {
+			const now =
+				typeof performance !== 'undefined' ? performance.now() : Date.now();
+			const rawDest = reqInit?.fetchDest ?? 'empty';
+			const destination = rawDest === 'empty' ? 'fetch' : rawDest;
+			const event: RequestEvent = {
+				url: finalUrl,
+				method: (reqInit?.method ?? 'GET').toUpperCase(),
+				destination,
+				status,
+				ms: Math.max(0, Math.round(now - startedAt)),
+				cached: false,
+				bytes,
+				frame: null,
+				...(extra?.error ? { error: extra.error } : {}),
+				...(extra?.kind ? { kind: extra.kind } : {}),
+			};
+			if (reqInit?.onRequest) {
+				reqInit.onRequest(event);
+			} else {
+				this.#onRequest?.(event);
+			}
+		};
 		const signal = reqInit?.signal;
 		const makeAbortError = (): Error => {
 			const err = new Error('The operation was aborted.');
@@ -6226,54 +6261,64 @@ export class StompController extends EventTarget {
 			}
 
 			if (!res) {
-				await ensureTransportReady();
-				throwIfAborted();
-				let transportUrl = currentUrl;
-				const transportHeaders = headers;
-				if (mappedIp !== null) {
-					const rewritten = new URL(currentUrl.href);
-					rewritten.hostname =
-						mappedIp.includes(':') && !mappedIp.startsWith('[')
-							? `[${mappedIp}]`
-							: mappedIp;
-					transportUrl = rewritten;
-					const hasHost = transportHeaders.some(
-						([k]) => k.toLowerCase() === 'host',
-					);
-					if (!hasHost) {
-						transportHeaders.push(['Host', currentUrl.host]);
+				try {
+					await ensureTransportReady();
+					throwIfAborted();
+					let transportUrl = currentUrl;
+					const transportHeaders = headers;
+					if (mappedIp !== null) {
+						const rewritten = new URL(currentUrl.href);
+						rewritten.hostname =
+							mappedIp.includes(':') && !mappedIp.startsWith('[')
+								? `[${mappedIp}]`
+								: mappedIp;
+						transportUrl = rewritten;
+						const hasHost = transportHeaders.some(
+							([k]) => k.toLowerCase() === 'host',
+						);
+						if (!hasHost) {
+							transportHeaders.push(['Host', currentUrl.host]);
+						}
 					}
-				}
-				const reqPromise = activeTransport.request(
-					transportUrl,
-					method,
-					body,
-					transportHeaders,
-					signal,
-				);
-				if (signal) {
-					res = await new Promise<Awaited<typeof reqPromise>>(
-						(resolve, reject) => {
-							if (signal.aborted) {
-								reject(makeAbortError());
-								return;
-							}
-							const onAbort = () => reject(makeAbortError());
-							signal.addEventListener('abort', onAbort, { once: true });
-							reqPromise.then(
-								(val) => {
-									signal.removeEventListener('abort', onAbort);
-									resolve(val);
-								},
-								(err) => {
-									signal.removeEventListener('abort', onAbort);
-									reject(err);
-								},
-							);
-						},
+					const reqPromise = activeTransport.request(
+						transportUrl,
+						method,
+						body,
+						transportHeaders,
+						signal,
 					);
-				} else {
-					res = await reqPromise;
+					if (signal) {
+						res = await new Promise<Awaited<typeof reqPromise>>(
+							(resolve, reject) => {
+								if (signal.aborted) {
+									reject(makeAbortError());
+									return;
+								}
+								const onAbort = () => reject(makeAbortError());
+								signal.addEventListener('abort', onAbort, { once: true });
+								reqPromise.then(
+									(val) => {
+										signal.removeEventListener('abort', onAbort);
+										resolve(val);
+									},
+									(err) => {
+										signal.removeEventListener('abort', onAbort);
+										reject(err);
+									},
+								);
+							},
+						);
+					} else {
+						res = await reqPromise;
+					}
+				} catch (err) {
+					if ((err as { name?: string } | null)?.name !== 'AbortError') {
+						emitRequestLog(0, null, currentUrl.href, {
+							error: err instanceof Error ? err.message : String(err),
+							kind: 'transport',
+						});
+					}
+					throw err;
 				}
 			}
 			throwIfAborted();
@@ -6359,6 +6404,15 @@ export class StompController extends EventTarget {
 			}
 
 			if (reqInit?.stream && res.body instanceof ReadableStream) {
+				const parsedLen = Number.parseInt(
+					responseHeaders['content-length'] ?? '',
+					10,
+				);
+				emitRequestLog(
+					res.status,
+					Number.isFinite(parsedLen) && parsedLen >= 0 ? parsedLen : null,
+					currentUrl.href,
+				);
 				return {
 					status: res.status,
 					statusText: res.statusText ?? '',
@@ -6423,6 +6477,7 @@ export class StompController extends EventTarget {
 				rawBytes = new Uint8Array(0);
 			}
 
+			emitRequestLog(res.status, rawBytes.byteLength, currentUrl.href);
 			return {
 				status: res.status,
 				statusText: res.statusText ?? '',
@@ -6431,6 +6486,9 @@ export class StompController extends EventTarget {
 				body: rawBytes,
 			};
 		}
+		emitRequestLog(500, 0, currentUrl.href, {
+			error: 'Too Many Redirects',
+		});
 		return {
 			status: 500,
 			statusText: 'Too Many Redirects',
@@ -6449,6 +6507,7 @@ export class StompController extends EventTarget {
 			fetchUser?: boolean;
 			transport?: ProxyTransport;
 			onRedirect?: (nextUrl: string) => void;
+			onRequest?: (info: RequestEvent) => void;
 		},
 	): Promise<{ text: string; finalUrl: string; status: number }> {
 		const res = await this.#shadowFetchRaw(targetUrl, reqInit);
@@ -6470,6 +6529,7 @@ export class StompController extends EventTarget {
 		options: ShadowFrameOptions & {
 			transparent?: boolean;
 			transparentDomains?: string[];
+			onRequest?: (info: RequestEvent) => void;
 		} = {},
 	): ShadowFrame {
 		const workerUrl =
@@ -6623,6 +6683,7 @@ export class StompController extends EventTarget {
 					fetchUser:
 						!isChildFrame && (Boolean(reqInit?.userInitiated) || !referer),
 					transport: activeFrameTransport(),
+					onRequest: options.onRequest,
 					onRedirect: (nextUrl) => {
 						if (!isChildFrame) {
 							currentPageUrl = nextUrl;
@@ -6634,7 +6695,7 @@ export class StompController extends EventTarget {
 					currentPageUrl = res.finalUrl;
 					lastCommittedPageUrl = res.finalUrl;
 					if (res.finalUrl && res.finalUrl !== targetUrl) {
-						options.onUrlChange?.(res.finalUrl);
+						options.onUrlChange?.(res.finalUrl, { replace: true });
 					}
 				}
 				const cookies = await readDocumentCookies(res.finalUrl);
@@ -6668,6 +6729,7 @@ export class StompController extends EventTarget {
 					fetchDest,
 					fetchMode: fetchDest === 'empty' ? 'cors' : 'no-cors',
 					transport: activeFrameTransport(),
+					onRequest: options.onRequest,
 					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
 				});
 				if (
@@ -6699,6 +6761,7 @@ export class StompController extends EventTarget {
 					fetchDest: 'empty',
 					fetchMode: 'cors',
 					transport: activeFrameTransport(),
+					onRequest: options.onRequest,
 					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
 				});
 			});
@@ -7051,6 +7114,13 @@ export class StompController extends EventTarget {
 			getRequestCookies: options.getRequestCookies ?? readRequestCookies,
 			getDocumentCookies: options.getDocumentCookies ?? readDocumentCookies,
 			onSetCookies: options.onSetCookies ?? applyShadowSetCookies,
+			getInitialLocalStorage:
+				options.getInitialLocalStorage ??
+				((origin) => this.#readShadowLocalStorage(origin)),
+			onLocalStorageChange: (origin, key, value) => {
+				this.#writeShadowLocalStorage(origin, key, value);
+				options.onLocalStorageChange?.(origin, key, value);
+			},
 			isolation,
 			dedicated: isAdIsolation ? true : options.dedicated,
 			pool: options.pool ?? this.#shadowPool ?? undefined,
@@ -7061,12 +7131,12 @@ export class StompController extends EventTarget {
 			connectWebSocket,
 			openTcpStream,
 			resolveUrl,
-			onUrlChange: (nextUrl) => {
+			onUrlChange: (nextUrl, meta) => {
 				currentPageUrl = nextUrl;
 				if (adSession?.active) {
 					adSession.recordPageNavigation(nextUrl);
 				}
-				options.onUrlChange?.(nextUrl);
+				options.onUrlChange?.(nextUrl, meta);
 			},
 			onWillNavigate: (nextUrl, userInitiated) => {
 				if (adSession?.active) {
@@ -7089,6 +7159,7 @@ export class StompController extends EventTarget {
 				options.onDispose?.();
 			},
 			onTitleChange: options.onTitleChange,
+			onIconChange: options.onIconChange,
 			onCookieChange: (cookie, rawCookie) => {
 				options.onCookieChange?.(cookie, rawCookie);
 				if (this.isReady && currentPageUrl !== 'about:blank') {
@@ -7117,6 +7188,99 @@ export class StompController extends EventTarget {
 		shadowRef = shadow;
 		this.#shadowFrames.push(shadow);
 		return shadow;
+	}
+
+	#loadShadowLocalStorage(): void {
+		if (this.#shadowLocalStorageLoaded) return;
+		this.#shadowLocalStorageLoaded = true;
+		try {
+			if (typeof localStorage === 'undefined') return;
+			const raw = localStorage.getItem(storeName('shadow-local-storage'));
+			if (!raw) return;
+			const parsed = JSON.parse(raw) as Record<string, unknown>;
+			if (!parsed || typeof parsed !== 'object') return;
+			for (const [origin, entries] of Object.entries(parsed)) {
+				if (!origin || !entries || typeof entries !== 'object') continue;
+				const bucket = new Map<string, string>();
+				for (const [k, v] of Object.entries(
+					entries as Record<string, unknown>,
+				)) {
+					if (typeof v === 'string') bucket.set(k, v);
+				}
+				if (bucket.size > 0) this.#shadowLocalStorage.set(origin, bucket);
+			}
+		} catch {
+			// Ignore storage errors in private/restricted contexts.
+		}
+	}
+
+	#saveShadowLocalStorage(): void {
+		try {
+			if (typeof localStorage === 'undefined') return;
+			const payload: Record<string, Record<string, string>> = {};
+			for (const [origin, bucket] of this.#shadowLocalStorage.entries()) {
+				if (bucket.size === 0) continue;
+				const obj: Record<string, string> = {};
+				for (const [k, v] of bucket.entries()) obj[k] = v;
+				payload[origin] = obj;
+			}
+			localStorage.setItem(
+				storeName('shadow-local-storage'),
+				JSON.stringify(payload),
+			);
+		} catch {
+			// Ignore quota or restricted storage errors; in-memory map remains live.
+		}
+	}
+
+	#readShadowLocalStorage(origin: string): Record<string, string> | undefined {
+		if (!origin || origin === 'null') return undefined;
+		this.#loadShadowLocalStorage();
+		const bucket = this.#shadowLocalStorage.get(origin);
+		if (!bucket || bucket.size === 0) return undefined;
+		const out: Record<string, string> = {};
+		for (const [k, v] of bucket.entries()) out[k] = v;
+		return out;
+	}
+
+	#writeShadowLocalStorage(
+		origin: string,
+		key: string | null,
+		value: string | null,
+	): void {
+		if (!origin || origin === 'null') return;
+		this.#loadShadowLocalStorage();
+		let bucket = this.#shadowLocalStorage.get(origin);
+		if (key === null) {
+			this.#shadowLocalStorage.delete(origin);
+		} else if (value === null) {
+			if (!bucket) return;
+			bucket.delete(key);
+			if (bucket.size === 0) this.#shadowLocalStorage.delete(origin);
+		} else {
+			if (!bucket) {
+				bucket = new Map<string, string>();
+				this.#shadowLocalStorage.set(origin, bucket);
+			}
+			bucket.set(key, value);
+		}
+		this.#saveShadowLocalStorage();
+	}
+
+	#forgetShadowLocalStorage(origin: string): void {
+		let normOrigin = origin;
+		try {
+			normOrigin = new URL(origin).origin;
+		} catch {
+			// Keep raw origin string if not parseable.
+		}
+		this.#loadShadowLocalStorage();
+		if (this.#shadowLocalStorage.delete(normOrigin)) {
+			this.#saveShadowLocalStorage();
+		}
+		for (const sf of this.#shadowFrames) {
+			sf.writeOriginLocalStorage(null, null, normOrigin);
+		}
 	}
 
 	#loadDirectExtensions(): void {

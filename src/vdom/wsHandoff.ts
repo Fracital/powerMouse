@@ -191,17 +191,76 @@ export function adoptWsHandoff(
 	let fallbackEntry: AdoptWsHandoffResult | null = null;
 	let closed = false;
 	let closeFired = false;
+	let openFired = false;
+	let receivedData = false;
+	let openTimer: ReturnType<typeof setTimeout> | null = null;
 	let closeCode: number | undefined;
 	let closeReason: string | undefined;
 	const pendingSends: Array<
 		string | ArrayBuffer | ArrayBufferView | Uint8Array | Blob
 	> = [];
 
+	const clearOpenTimer = (): void => {
+		if (openTimer !== null) {
+			clearTimeout(openTimer);
+			openTimer = null;
+		}
+	};
+
 	const fireCloseOnce = (code: number, reason: string): void => {
+		clearOpenTimer();
 		if (closeFired) return;
 		closeFired = true;
 		closed = true;
 		onclose(code, reason);
+	};
+
+	const activateFallback = (): void => {
+		clearOpenTimer();
+		if (closed) {
+			fireCloseOnce(closeCode ?? 1000, closeReason ?? '');
+			return;
+		}
+		if (fallbackEntry) return;
+		const fb = fallback();
+		if (!fb) {
+			fireCloseOnce(1006, 'WebSocket fallback unavailable');
+			return;
+		}
+		fallbackEntry = fb;
+		while (!closed && pendingSends.length > 0) {
+			const next = pendingSends.shift()!;
+			fb.send(next);
+		}
+	};
+
+	const commitOpen = (): void => {
+		if (closed || openFired || !port) return;
+		clearOpenTimer();
+		openFired = true;
+		const activePort = port;
+		onopen(handoff.protocol || '', '');
+		for (const bf of handoff.bufferedFrames) {
+			if (closed) break;
+			const wasClose = replayBufferedFrame(bf, onmessage, (c, r) => {
+				try {
+					activePort.close();
+				} catch {
+					// Ignore.
+				}
+				port = null;
+				fireCloseOnce(c, r);
+			});
+			if (wasClose) return;
+		}
+		while (!closed && port && pendingSends.length > 0) {
+			const next = pendingSends.shift()!;
+			try {
+				sendFrameToPort(port, next);
+			} catch {
+				break;
+			}
+		}
 	};
 
 	const sendFrameToPort = (
@@ -270,7 +329,7 @@ export function adoptWsHandoff(
 			fallbackEntry.send(data);
 			return;
 		}
-		if (port) {
+		if (port && openFired) {
 			try {
 				sendFrameToPort(port, data);
 			} catch {
@@ -284,6 +343,7 @@ export function adoptWsHandoff(
 	const close = (code?: number, reason?: string): void => {
 		if (closed) return;
 		closed = true;
+		clearOpenTimer();
 		closeCode = code;
 		closeReason = reason;
 		pendingSends.length = 0;
@@ -339,10 +399,22 @@ export function adoptWsHandoff(
 						// Ignore.
 					}
 					port = null;
+					// If the Wisp server rejected the handoff stream asynchronously
+					// (e.g. HW_CLOSE_UNREACHABLE 0x42) before open was committed and
+					// before any data arrived, transparently fall back to a normal WS.
+					if (!openFired && !receivedData) {
+						activateFallback();
+						return;
+					}
 					fireCloseOnce(1006, msg.reason ?? '');
 					return;
 				}
 				if (msg.type === 'data') {
+					receivedData = true;
+					if (!openFired) {
+						commitOpen();
+						if (closed) return;
+					}
 					let frames: DecodedHandoffWireFrame[];
 					try {
 						frames = decoder.push(new Uint8Array(msg.data));
@@ -396,48 +468,17 @@ export function adoptWsHandoff(
 				openedPort.start();
 			}
 
-			// Fire `open` immediately and replay buffered frames (e.g. Discord `hello`) on tick 0.
-			onopen(handoff.protocol || '', '');
-			for (const bf of handoff.bufferedFrames) {
-				if (closed) break;
-				const wasClose = replayBufferedFrame(bf, onmessage, (c, r) => {
-					try {
-						openedPort.close();
-					} catch {
-						// Ignore.
-					}
-					port = null;
-					fireCloseOnce(c, r);
-				});
-				if (wasClose) return;
-			}
-
-			// Flush any frames the guest queued before openTcpStream resolved.
-			while (!closed && port && pendingSends.length > 0) {
-				const next = pendingSends.shift()!;
-				try {
-					sendFrameToPort(port, next);
-				} catch {
-					break;
-				}
-			}
+			// Wait briefly for an immediate async Wisp rejection (`close` on 0x42)
+			// before committing `open` + replaying buffered frames, so an outdated
+			// edge or expired token seamlessly falls back instead of closing with 1006.
+			openTimer = setTimeout(() => {
+				openTimer = null;
+				commitOpen();
+			}, 40);
 		},
 		() => {
 			// Seamless fallback to normal proxied WebSocket on rejection/expiry/unsupported transport.
-			if (closed) {
-				fireCloseOnce(closeCode ?? 1000, closeReason ?? '');
-				return;
-			}
-			const fb = fallback();
-			if (!fb) {
-				fireCloseOnce(1006, 'WebSocket fallback unavailable');
-				return;
-			}
-			fallbackEntry = fb;
-			while (!closed && pendingSends.length > 0) {
-				const next = pendingSends.shift()!;
-				fb.send(next);
-			}
+			activateFallback();
 		},
 	);
 
