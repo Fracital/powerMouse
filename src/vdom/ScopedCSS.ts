@@ -3079,7 +3079,7 @@ function compareSpecificity(a: Specificity, b: Specificity): number {
 
 function resolveVarFunctions(
 	value: string,
-	props: Map<string, string>,
+	props: { get(key: string): string | undefined },
 	depth = 0,
 ): string {
 	if (depth > 8 || !value.includes('var(')) return value;
@@ -3105,6 +3105,7 @@ interface CompiledRule {
 	selectorText: string;
 	parsedSelectors: ComplexSelector[];
 	declarations: CSSDeclaration[];
+	hasRelational: boolean;
 }
 
 export interface ComputedStyleResult {
@@ -3117,6 +3118,17 @@ interface SheetRuleIndex {
 	byClass: Map<string, CompiledRule[]>;
 	byTag: Map<string, CompiledRule[]>;
 	universal: CompiledRule[];
+	hasRules: CompiledRule[];
+}
+
+interface CachedStyleNode {
+	sheetGen: number;
+	selfVer: number;
+	parentChildVer: number;
+	ancestorsVer: number;
+	chainVer: number;
+	own: Map<string, string>;
+	parent: CachedStyleNode | null;
 }
 
 function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
@@ -3124,6 +3136,27 @@ function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
 	const byClass = new Map<string, CompiledRule[]>();
 	const byTag = new Map<string, CompiledRule[]>();
 	const universal: CompiledRule[] = [];
+	const hasRules: CompiledRule[] = [];
+
+	// Pass 1: count class frequencies across subject compounds so multi-class
+	// selectors (like Polymer's `.style-scope.ytd-video-renderer`) are bucketed
+	// under their rarest class instead of colliding thousands of rules in one
+	// `.style-scope` bucket.
+	const classFreq = new Map<string, number>();
+	for (let r = 0; r < rules.length; r++) {
+		const rule = rules[r];
+		if (rule.hasRelational) continue;
+		for (let s = 0; s < rule.parsedSelectors.length; s++) {
+			const subject = rule.parsedSelectors[s].compounds[0];
+			if (!subject || subject.ids.length > 0 || subject.classes.length === 0) {
+				continue;
+			}
+			for (let c = 0; c < subject.classes.length; c++) {
+				const cls = subject.classes[c];
+				classFreq.set(cls, (classFreq.get(cls) ?? 0) + 1);
+			}
+		}
+	}
 
 	const pushBucket = (
 		map: Map<string, CompiledRule[]>,
@@ -3142,6 +3175,10 @@ function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
 
 	for (let r = 0; r < rules.length; r++) {
 		const rule = rules[r];
+		if (rule.hasRelational) {
+			hasRules.push(rule);
+			continue;
+		}
 		let addedUniversal = false;
 		for (let s = 0; s < rule.parsedSelectors.length; s++) {
 			const subject = rule.parsedSelectors[s].compounds[0];
@@ -3155,7 +3192,17 @@ function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
 			if (subject.ids.length > 0) {
 				pushBucket(byId, subject.ids[0], rule);
 			} else if (subject.classes.length > 0) {
-				pushBucket(byClass, subject.classes[0], rule);
+				let bestClass = subject.classes[0];
+				let bestCount = classFreq.get(bestClass) ?? 0;
+				for (let c = 1; c < subject.classes.length; c++) {
+					const cls = subject.classes[c];
+					const cnt = classFreq.get(cls) ?? 0;
+					if (cnt < bestCount) {
+						bestClass = cls;
+						bestCount = cnt;
+					}
+				}
+				pushBucket(byClass, bestClass, rule);
 			} else if (subject.tag) {
 				pushBucket(byTag, subject.tag, rule);
 			} else if (!addedUniversal) {
@@ -3165,7 +3212,7 @@ function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
 		}
 	}
 
-	return { byId, byClass, byTag, universal };
+	return { byId, byClass, byTag, universal, hasRules };
 }
 
 export class ScopedStyleEngine {
@@ -3173,7 +3220,10 @@ export class ScopedStyleEngine {
 	private mediaEnv: MediaQueryEnv;
 	private nextSheetId = 1;
 	private nextOrder = 1;
+	private sheetGeneration = 0;
+	private totalHasRules = 0;
 	private readonly mediaEvalCache = new Map<string, boolean>();
+	private readonly styleCache = new WeakMap<VirtualElement, CachedStyleNode>();
 	private readonly sheets = new Map<
 		number,
 		{ scopedCss: string; rules: CompiledRule[]; index: SheetRuleIndex }
@@ -3187,6 +3237,7 @@ export class ScopedStyleEngine {
 	setMediaEnv(env: Partial<MediaQueryEnv>): void {
 		this.mediaEnv = { ...this.mediaEnv, ...env };
 		this.mediaEvalCache.clear();
+		this.sheetGeneration++;
 	}
 
 	addStylesheet(
@@ -3224,6 +3275,7 @@ export class ScopedStyleEngine {
 						selectorText: node.selectorText,
 						parsedSelectors,
 						declarations: node.declarations,
+						hasRelational: node.selectorText.includes(':has('),
 					});
 				} else if (node.name === 'media' && node.block) {
 					compileList(
@@ -3240,16 +3292,27 @@ export class ScopedStyleEngine {
 		};
 		compileList(scoped.rules, null);
 
+		const index = indexCompiledRules(compiled);
+		this.totalHasRules += index.hasRules.length;
 		this.sheets.set(sheetId, {
 			scopedCss: scoped.css,
 			rules: compiled,
-			index: indexCompiledRules(compiled),
+			index,
 		});
+		this.sheetGeneration++;
 		return { sheetId, scoped };
 	}
 
 	removeStylesheet(sheetId: number): boolean {
-		return this.sheets.delete(sheetId);
+		const existing = this.sheets.get(sheetId);
+		if (!existing) return false;
+		this.totalHasRules = Math.max(
+			0,
+			this.totalHasRules - existing.index.hasRules.length,
+		);
+		this.sheets.delete(sheetId);
+		this.sheetGeneration++;
+		return true;
 	}
 
 	getScopedStyleTexts(): string[] {
@@ -3270,7 +3333,10 @@ export class ScopedStyleEngine {
 		return res;
 	}
 
-	getMatchedRules(element: VirtualElement): MatchedRule[] {
+	private matchRulesInternal(
+		element: VirtualElement,
+		includeRelational: boolean,
+	): MatchedRule[] {
 		const matched: MatchedRule[] = [];
 		const elId = element.id;
 		const elTag = element.localName;
@@ -3320,6 +3386,9 @@ export class ScopedStyleEngine {
 			}
 			if (elTag) checkBucket(idx.byTag.get(elTag));
 			if (idx.universal.length > 0) checkBucket(idx.universal);
+			if (includeRelational && idx.hasRules.length > 0) {
+				checkBucket(idx.hasRules);
+			}
 		}
 
 		matched.sort((a, b) => {
@@ -3329,55 +3398,74 @@ export class ScopedStyleEngine {
 		return matched;
 	}
 
-	getComputedStyle(element: VirtualElement): ComputedStyleResult {
-		const map = this.computeStyleMap(element);
-		return {
-			getPropertyValue(property: string): string {
-				const key = property.startsWith('--')
-					? property
-					: property.toLowerCase();
-				return map.get(key) ?? '';
-			},
-			toObject(): Record<string, string> {
-				const obj: Record<string, string> = {};
-				for (const [k, v] of map) obj[k] = v;
-				return obj;
-			},
-		};
+	getMatchedRules(element: VirtualElement): MatchedRule[] {
+		return this.matchRulesInternal(element, true);
 	}
 
-	private computeStyleMap(element: VirtualElement): Map<string, string> {
-		const result = new Map<string, string>();
-
-		// Inherit from parent element chain.
-		if (element.parentElement) {
-			const parentMap = this.computeStyleMap(element.parentElement);
-			for (const [k, v] of parentMap) {
-				if (k.startsWith('--') || INHERITED_PROPERTIES.has(k)) {
-					result.set(k, v);
+	private matchHasRulesOnly(element: VirtualElement): MatchedRule[] | null {
+		if (this.totalHasRules === 0) return null;
+		let matched: MatchedRule[] | null = null;
+		for (const entry of this.sheets.values()) {
+			const bucket = entry.index.hasRules;
+			for (let i = 0; i < bucket.length; i++) {
+				const rule = bucket[i];
+				if (rule.media && !this.evaluateMediaCached(rule.media)) {
+					continue;
+				}
+				let bestSpec: Specificity | null = null;
+				for (let s = 0; s < rule.parsedSelectors.length; s++) {
+					const sel = rule.parsedSelectors[s];
+					if (matchesComplex(element, sel)) {
+						const spec = complexSpecificity(sel);
+						if (!bestSpec || compareSpecificity(spec, bestSpec) > 0) {
+							bestSpec = spec;
+						}
+					}
+				}
+				if (bestSpec) {
+					if (!matched) matched = [];
+					matched.push({
+						sheetId: rule.sheetId,
+						selectorText: rule.selectorText,
+						specificity: bestSpec,
+						order: rule.order,
+						declarations: rule.declarations,
+					});
 				}
 			}
 		}
+		if (matched && matched.length > 1) {
+			matched.sort((a, b) => {
+				const cmp = compareSpecificity(a.specificity, b.specificity);
+				return cmp !== 0 ? cmp : a.order - b.order;
+			});
+		}
+		return matched;
+	}
 
+	private buildOwnStyleMap(
+		element: VirtualElement,
+		includeRelational: boolean,
+	): Map<string, string> {
+		const own = new Map<string, string>();
 		// UA default display.
 		if (HIDDEN_TAGS.has(element.localName)) {
-			result.set('display', 'none');
+			own.set('display', 'none');
 		} else if (BLOCK_TAGS.has(element.localName)) {
-			result.set('display', 'block');
+			own.set('display', 'block');
 		} else {
-			result.set('display', 'inline');
+			own.set('display', 'inline');
 		}
 
-		const matched = this.getMatchedRules(element);
+		const matched = this.matchRulesInternal(element, includeRelational);
 		const importantRules: CSSDeclaration[] = [];
 
-		// Normal author rules (already sorted by specificity, then source order).
 		for (const rule of matched) {
 			for (const decl of rule.declarations) {
 				if (decl.important) {
 					importantRules.push(decl);
 				} else {
-					result.set(decl.property, decl.value);
+					own.set(decl.property, decl.value);
 				}
 			}
 		}
@@ -3391,33 +3479,141 @@ export class ScopedStyleEngine {
 				if (decl.important) {
 					inlineImportant.push(decl);
 				} else {
-					result.set(decl.property, decl.value);
+					own.set(decl.property, decl.value);
 				}
 			}
 		}
 
 		// !important author rules.
 		for (const decl of importantRules) {
-			result.set(decl.property, decl.value);
+			own.set(decl.property, decl.value);
 		}
 
 		// !important inline declarations (highest priority).
 		for (const decl of inlineImportant) {
-			result.set(decl.property, decl.value);
+			own.set(decl.property, decl.value);
 		}
 
-		// Resolve var(...) custom property references.
-		for (const [k, v] of result) {
-			if (v.includes('var(')) {
-				result.set(k, resolveVarFunctions(v, result));
+		return own;
+	}
+
+	private computeStyleNode(element: VirtualElement): CachedStyleNode {
+		const parentEl = element.parentElement;
+		const parentNode = parentEl ? this.computeStyleNode(parentEl) : null;
+		const sheetGen = this.sheetGeneration;
+		const selfVer = element._ownStyleVer;
+		const parentChildVer = parentEl ? parentEl._childListVer : 0;
+		const ancestorsVer = parentNode ? parentNode.chainVer : 0;
+
+		const cached = this.styleCache.get(element);
+		if (
+			cached &&
+			cached.sheetGen === sheetGen &&
+			cached.selfVer === selfVer &&
+			cached.parentChildVer === parentChildVer &&
+			cached.ancestorsVer === ancestorsVer &&
+			cached.parent === parentNode
+		) {
+			if (this.totalHasRules === 0) {
+				return cached;
 			}
+			const hasMatched = this.matchHasRulesOnly(element);
+			if (!hasMatched) {
+				return cached;
+			}
+			// Overlay relational :has() matches without mutating the cached base map.
+			return {
+				...cached,
+				own: this.buildOwnStyleMap(element, true),
+			};
 		}
 
-		return result;
+		const own = this.buildOwnStyleMap(element, false);
+		// Mix ancestor version + own version into a single 32-bit chain token.
+		const chainVer =
+			(((ancestorsVer * 31 + selfVer) | 0) * 31 + parentChildVer + 1) | 0;
+		const nextNode: CachedStyleNode = {
+			sheetGen,
+			selfVer,
+			parentChildVer,
+			ancestorsVer,
+			chainVer,
+			own,
+			parent: parentNode,
+		};
+		this.styleCache.set(element, nextNode);
+
+		if (this.totalHasRules > 0 && this.matchHasRulesOnly(element)) {
+			return {
+				...nextNode,
+				own: this.buildOwnStyleMap(element, true),
+			};
+		}
+		return nextNode;
+	}
+
+	getComputedStyle(element: VirtualElement): ComputedStyleResult {
+		const node = this.computeStyleNode(element);
+		const lookupRaw = (key: string): string | undefined => {
+			const direct = node.own.get(key);
+			if (direct !== undefined) return direct;
+			if (key.startsWith('--') || INHERITED_PROPERTIES.has(key)) {
+				let cur = node.parent;
+				while (cur) {
+					const inherited = cur.own.get(key);
+					if (inherited !== undefined) return inherited;
+					cur = cur.parent;
+				}
+			}
+			return undefined;
+		};
+		const propLookup = { get: lookupRaw };
+		return {
+			getPropertyValue(property: string): string {
+				const key = property.startsWith('--')
+					? property
+					: property.toLowerCase();
+				const raw = lookupRaw(key);
+				if (raw === undefined) return '';
+				return raw.includes('var(')
+					? resolveVarFunctions(raw, propLookup)
+					: raw;
+			},
+			toObject(): Record<string, string> {
+				const chain: CachedStyleNode[] = [];
+				let cur: CachedStyleNode | null = node;
+				while (cur) {
+					chain.push(cur);
+					cur = cur.parent;
+				}
+				const merged = new Map<string, string>();
+				for (let i = chain.length - 1; i >= 0; i--) {
+					const own = chain[i].own;
+					if (i === 0) {
+						for (const [k, v] of own) {
+							merged.set(k, v);
+						}
+					} else {
+						for (const [k, v] of own) {
+							if (k.startsWith('--') || INHERITED_PROPERTIES.has(k)) {
+								merged.set(k, v);
+							}
+						}
+					}
+				}
+				const obj: Record<string, string> = {};
+				for (const [k, v] of merged) {
+					obj[k] = v.includes('var(') ? resolveVarFunctions(v, merged) : v;
+				}
+				return obj;
+			},
+		};
 	}
 
 	clear(): void {
 		this.sheets.clear();
 		this.mediaEvalCache.clear();
+		this.totalHasRules = 0;
+		this.sheetGeneration++;
 	}
 }

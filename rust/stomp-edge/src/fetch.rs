@@ -103,7 +103,7 @@ pub fn is_public_unicast_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn shared_tls_config() -> Arc<ClientConfig> {
+pub(crate) fn shared_tls_config() -> Arc<ClientConfig> {
     static TLS_CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
     TLS_CFG
         .get_or_init(|| {

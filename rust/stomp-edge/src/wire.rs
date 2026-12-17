@@ -27,6 +27,7 @@ pub const ENTRY_CACHE_HIT_ACK: u8 = 0x06;
 pub const ENTRY_DOM_SNAPSHOT: u8 = 0x09;
 pub const ENTRY_STATE_HYDRATE: u8 = 0x0A;
 pub const ENTRY_WASM_HEAP: u8 = 0x0B;
+pub const ENTRY_WS_HANDOFF: u8 = 0x0C;
 pub const ENTRY_TRAILER: u8 = 0xFF;
 
 pub const ENCODING_RAW: u8 = 0;
@@ -499,6 +500,31 @@ mod tests {
         assert_eq!(decoded.entry_type, ENTRY_WASM_HEAP);
         assert_eq!(ENTRY_WASM_HEAP, 11);
         assert_eq!(decoded, wasm_heap);
+        assert_eq!(consumed, wire.len());
+    }
+
+    #[test]
+    fn ws_handoff_entry_wire_roundtrip() {
+        let req_key = [0xABu8; KEY_LEN];
+        let resp_key = response_key(&req_key);
+
+        let handoff = BundleEntry {
+            entry_type: ENTRY_WS_HANDOFF,
+            encoding: ENCODING_RAW,
+            status: 101,
+            url_hash: fnv1a_64_url("wss://remote-auth-gateway.discord.gg/?v=2"),
+            final_url: "wss://remote-auth-gateway.discord.gg/?v=2".to_string(),
+            content_type: "application/json".to_string(),
+            headers: vec![],
+            payload: br#"{"token":"0123456789abcdef0123456789abcdef","url":"wss://remote-auth-gateway.discord.gg/?v=2","origin":"https://discord.com","protocol":"","ttlMs":30000,"bufferedFrames":[{"opcode":1,"data":"{\"op\":\"hello\"}"}]}"#.to_vec(),
+        };
+
+        let wire = encode_response_frame(&handoff, &resp_key);
+        let (decoded, consumed) =
+            decode_response_frame(&wire, &resp_key).expect("decode ws handoff");
+        assert_eq!(decoded.entry_type, ENTRY_WS_HANDOFF);
+        assert_eq!(ENTRY_WS_HANDOFF, 12);
+        assert_eq!(decoded, handoff);
         assert_eq!(consumed, wire.len());
     }
 }

@@ -11,6 +11,7 @@ export {
 	decodeStateHydratePayload,
 	decodeTrailerPayload,
 	decodeWasmHeapPayload,
+	decodeWsHandoffPayload,
 	deriveResponseKey,
 	EdgeBundleClient,
 	encodeDomSnapshotPayload,
@@ -19,10 +20,13 @@ export {
 	encodeStateHydratePayload,
 	encodeTrailerPayload,
 	encodeWasmHeapPayload,
+	encodeWsHandoffPayload,
 	ENTRY_DOM_SNAPSHOT,
 	ENTRY_STATE_HYDRATE,
 	ENTRY_WASM_HEAP,
+	ENTRY_WS_HANDOFF,
 	fnv1a64UrlHash,
+	normalizeWsHandoffUrl,
 	PageBundleStreamDecoder,
 	PB_ALT_ENDPOINT,
 	PB_DEFAULT_ENDPOINT,
@@ -56,7 +60,28 @@ export type {
 	WasmHeapWirePayload,
 	WispPageBundleStreamOptions,
 	WispPageBundleTransport,
+	WsHandoffFrame,
+	WsHandoffPayload,
 } from './EdgeBundleClient';
+export {
+	adoptWsHandoff,
+	decodeClosePayload,
+	encodeClosePayload,
+	encodeHandoffWireFrame,
+	HandoffWireStreamDecoder,
+	WS_HANDOFF_OP_BINARY,
+	WS_HANDOFF_OP_CLOSE,
+	WS_HANDOFF_OP_PING,
+	WS_HANDOFF_OP_PONG,
+	WS_HANDOFF_OP_TEXT,
+	WS_HANDOFF_PORT,
+	WS_HANDOFF_SENTINEL_SUFFIX,
+} from './wsHandoff';
+export type {
+	AdoptWsHandoffResult,
+	DecodedHandoffWireFrame,
+	OpenTcpStreamFn,
+} from './wsHandoff';
 
 export {
 	compileJsToWasm,

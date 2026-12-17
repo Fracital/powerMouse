@@ -1431,4 +1431,72 @@ describe('Demo pm/ads.js Integration', () => {
 			env.cleanup();
 		}
 	});
+
+	test('4. Worker-mode ShadowFrame (container + adapter.shadow) mounts, reveals, and clears slots cleanly', async () => {
+		ensureAdsPresent();
+
+		const env = createMockBrowserEnv({
+			url: 'https://stomp.fracit.al/',
+			withMountShadow: true,
+		});
+		try {
+			const frameEl = env.doc.createElement('div');
+			env.doc.body.appendChild(frameEl);
+			const shadowFrame = {
+				tabId: 'tab-yt-1',
+				container: frameEl,
+				url: 'https://www.youtube.com/results?search_query=cat',
+			};
+			const adapter = {
+				element: frameEl,
+				shadow: shadowFrame,
+				url: 'https://www.youtube.com/results?search_query=cat',
+			};
+			const shadowHost = env.doc.createElement('div');
+			const events = [];
+			const slot = {
+				slotId: 'shadow-slot-42',
+				frameId: 'tab-yt-1',
+				url: 'https://www.youtube.com/results?search_query=cat',
+				kind: 'medium-rect',
+				width: 300,
+				height: 250,
+				source: 'cosmetic',
+				async ensureShadowHost(opts) {
+					events.push({ type: 'ensureShadowHost', opts });
+					return shadowHost;
+				},
+				mount() {},
+				reveal() {
+					events.push({ type: 'reveal' });
+				},
+				collapse() {
+					events.push({ type: 'collapse' });
+				},
+			};
+
+			env.win.__pmAds.setActiveFrame(adapter);
+			env.win.__pmAds.handleAdSlot(slot, shadowFrame);
+			await env.flushTimersUpTo(2500);
+
+			assert.ok(
+				events.some((e) => e.type === 'ensureShadowHost'),
+				'expected ShadowFrame slot to mount via ensureShadowHost',
+			);
+			assert.ok(
+				env.directLoaderCalls.some(
+					(c) => c.method === 'mountShadow' && c.target === shadowHost,
+				),
+				'expected DirectLoader.mountShadow to mount into ShadowFrame host overlay',
+			);
+
+			env.win.__pmAds.clearFrameSlots(adapter);
+			assert.ok(
+				events.some((e) => e.type === 'collapse'),
+				'expected clearFrameSlots(adapter) to match and collapse ShadowFrame slot',
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
 });

@@ -5,8 +5,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::bundler::{bundle_page, BundlerConfig, EdgeCache};
+use crate::bundler::{bundle_page_with_ws, BundlerConfig, EdgeCache};
 use crate::fetch::{EgressCheckFn, HttpFetcher};
+use crate::ws_handoff::WsHandoffPool;
 
 pub const HW_STOMP_EDGE_ABI_VERSION: u32 = 1;
 
@@ -115,6 +116,7 @@ struct PluginState {
     config: BundlerConfig,
     fetcher: HttpFetcher,
     redis_cache: Option<HostRedisCache>,
+    ws_pool: Arc<WsHandoffPool>,
 }
 
 impl PluginState {
@@ -201,6 +203,7 @@ unsafe extern "C" fn stomp_edge_init(
             config,
             fetcher,
             redis_cache,
+            ws_pool: Arc::new(WsHandoffPool::default()),
         });
         state.log(1, "stomp_edge v1 initialized");
         Box::into_raw(state) as *mut c_void
@@ -249,12 +252,14 @@ unsafe extern "C" fn stomp_edge_bundle_page(
         let cache_ref: Option<&dyn EdgeCache> = st.redis_cache.as_ref().map(|c| c as &dyn EdgeCache);
         let ud_addr = emit_ud as usize;
 
-        match bundle_page(
+        match bundle_page_with_ws(
             req_slice,
             &st.config,
             &st.fetcher,
             cache_ref,
             verified_ip,
+            Some(st.ws_pool.clone()),
+            st.fetcher.egress_check.clone(),
             move |chunk, is_final| {
                 emit_fn(
                     ud_addr as *mut c_void,
@@ -302,4 +307,35 @@ static VTABLE: HwStompEdgeV1 = HwStompEdgeV1 {
 #[no_mangle]
 pub extern "C" fn hw_stomp_edge_v1_entry() -> *const HwStompEdgeV1 {
     &VTABLE
+}
+
+/// Optional C-ABI v1 symbol for holyWisp WebSocket handoff adoption.
+///
+/// Claims a single-use pre-dialed WebSocket session by 32-hex-char lowercase `token`,
+/// attaches a non-blocking `AF_UNIX` `SOCK_STREAM` socketpair to the live rustls WS
+/// pump, writes holyWisp's end to `*out_fd`, and returns `0` (or `-1` if invalid,
+/// unknown, expired, or already claimed).
+#[no_mangle]
+pub unsafe extern "C" fn hw_stomp_edge_ws_take_v1(
+    state: *mut c_void,
+    token: *const c_char,
+    out_fd: *mut c_int,
+) -> c_int {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if state.is_null() || token.is_null() || out_fd.is_null() {
+            return -1;
+        }
+        let Ok(tok) = CStr::from_ptr(token).to_str() else {
+            return -1;
+        };
+        let st = &*(state as *const PluginState);
+        match st.ws_pool.take_fd(tok) {
+            Ok(fd) => {
+                *out_fd = fd;
+                0
+            }
+            Err(()) => -1,
+        }
+    }));
+    res.unwrap_or(-1)
 }

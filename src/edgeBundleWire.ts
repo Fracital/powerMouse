@@ -39,12 +39,14 @@ export const PB_ENTRY_TYPE = {
 	DOM_SNAPSHOT: 0x09,
 	STATE_HYDRATE: 0x0a,
 	WASM_HEAP: 0x0b,
+	WS_HANDOFF: 0x0c,
 	TRAILER: 0xff,
 } as const;
 
 export const ENTRY_DOM_SNAPSHOT = PB_ENTRY_TYPE.DOM_SNAPSHOT;
 export const ENTRY_STATE_HYDRATE = PB_ENTRY_TYPE.STATE_HYDRATE;
 export const ENTRY_WASM_HEAP = PB_ENTRY_TYPE.WASM_HEAP;
+export const ENTRY_WS_HANDOFF = PB_ENTRY_TYPE.WS_HANDOFF;
 
 export type PageBundleEntryType =
 	(typeof PB_ENTRY_TYPE)[keyof typeof PB_ENTRY_TYPE];
@@ -169,12 +171,33 @@ export interface WasmHeapWirePayload {
 	debugInfo?: unknown;
 }
 
+export interface WsHandoffFrame {
+	opcode: number;
+	/** UTF-8 text for opcode 1, or base64 for binary opcode 2. */
+	data?: string;
+	encoding?: 'base64';
+	/** Close status code when opcode === 8. */
+	code?: number;
+	/** Close reason when opcode === 8. */
+	reason?: string;
+}
+
+export interface WsHandoffPayload {
+	token: string;
+	url: string;
+	origin: string;
+	protocol: string;
+	bufferedFrames: WsHandoffFrame[];
+	ttlMs: number;
+}
+
 export interface PageBundleDecodeResult {
 	entries: PageBundleEntry[];
 	htmlEntry: PageBundleEntry | null;
 	domSnapshotEntry: PageBundleEntry | null;
 	stateHydrateEntry: PageBundleEntry | null;
 	wasmHeapEntry: PageBundleEntry | null;
+	wsHandoffEntries: PageBundleEntry[];
 	trailer: PageBundleTrailerStats | null;
 }
 
@@ -1017,6 +1040,7 @@ export async function decodePageBundleStream(
 	let domSnapshotEntry: PageBundleEntry | null = null;
 	let stateHydrateEntry: PageBundleEntry | null = null;
 	let wasmHeapEntry: PageBundleEntry | null = null;
+	const wsHandoffEntries: PageBundleEntry[] = [];
 	let trailer: PageBundleTrailerStats | null = null;
 
 	const emit = async (decoded: PageBundleEntry[]): Promise<void> => {
@@ -1036,6 +1060,9 @@ export async function decodePageBundleStream(
 			}
 			if (entry.entryType === PB_ENTRY_TYPE.WASM_HEAP && !wasmHeapEntry) {
 				wasmHeapEntry = entry;
+			}
+			if (entry.entryType === PB_ENTRY_TYPE.WS_HANDOFF) {
+				wsHandoffEntries.push(entry);
 			}
 			if (entry.entryType === PB_ENTRY_TYPE.TRAILER && entry.trailer) {
 				trailer = entry.trailer;
@@ -1081,8 +1108,68 @@ export async function decodePageBundleStream(
 		domSnapshotEntry,
 		stateHydrateEntry,
 		wasmHeapEntry,
+		wsHandoffEntries,
 		trailer,
 	};
+}
+
+const WS_HANDOFF_TOKEN_RE = /^[0-9a-f]{32}$/;
+
+/** Normalize a WebSocket URL for handoff lookup (lowercase scheme/host, strip hash). */
+export function normalizeWsHandoffUrl(raw: string): string | null {
+	try {
+		const parsed = new URL(raw);
+		if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') {
+			return null;
+		}
+		parsed.hash = '';
+		return parsed.href;
+	} catch {
+		return null;
+	}
+}
+
+export function encodeWsHandoffPayload(payload: WsHandoffPayload): Uint8Array {
+	return textEncoder.encode(JSON.stringify(payload));
+}
+
+export function decodeWsHandoffPayload(bytes: Uint8Array): WsHandoffPayload {
+	const parsed = JSON.parse(textDecoder.decode(bytes)) as Record<
+		string,
+		unknown
+	>;
+	if (!parsed || typeof parsed !== 'object') {
+		throw new RangeError('Invalid WS handoff payload');
+	}
+	const token = typeof parsed.token === 'string' ? parsed.token : '';
+	if (!WS_HANDOFF_TOKEN_RE.test(token)) {
+		throw new RangeError('Invalid WS handoff token');
+	}
+	const url = typeof parsed.url === 'string' ? parsed.url : '';
+	if (!normalizeWsHandoffUrl(url)) {
+		throw new RangeError('Invalid WS handoff url');
+	}
+	const origin = typeof parsed.origin === 'string' ? parsed.origin : '';
+	const protocol = typeof parsed.protocol === 'string' ? parsed.protocol : '';
+	const rawTtl = Number(parsed.ttlMs);
+	const ttlMs =
+		Number.isFinite(rawTtl) && rawTtl > 0 ? Math.min(rawTtl, 120_000) : 30_000;
+	const bufferedFrames: WsHandoffFrame[] = [];
+	if (Array.isArray(parsed.bufferedFrames)) {
+		for (const item of parsed.bufferedFrames) {
+			if (!item || typeof item !== 'object') continue;
+			const rec = item as Record<string, unknown>;
+			const opcode = Number(rec.opcode);
+			if (!Number.isInteger(opcode)) continue;
+			const frame: WsHandoffFrame = { opcode };
+			if (typeof rec.data === 'string') frame.data = rec.data;
+			if (rec.encoding === 'base64') frame.encoding = 'base64';
+			if (typeof rec.code === 'number') frame.code = rec.code;
+			if (typeof rec.reason === 'string') frame.reason = rec.reason;
+			bufferedFrames.push(frame);
+		}
+	}
+	return { token, url, origin, protocol, bufferedFrames, ttlMs };
 }
 
 /**

@@ -492,10 +492,13 @@ export class RealmEnvironment {
 		number,
 		{ kind: 'timeout' | 'interval'; handle: ReturnType<typeof setTimeout> }
 	>();
-	readonly #rafs = new Map<
-		number,
-		{ native: boolean; handle: number | ReturnType<typeof setTimeout> }
-	>();
+	readonly #rafs = new Map<number, (timestamp: number) => void>();
+	#rafNativeHandle: number | null = null;
+	#rafTimerHandle: ReturnType<typeof setTimeout> | null = null;
+	#rafWatchdogHandle: ReturnType<typeof setTimeout> | null = null;
+	#rafProbeHandle: number | null = null;
+	#workerRafStalled = false;
+	#nextRafDeadlineMs = 0;
 	readonly #activeAborts = new Set<AbortController>();
 	readonly #activeConnections = new Set<CloseableConnection>();
 
@@ -849,53 +852,154 @@ export class RealmEnvironment {
 		});
 	}
 
-	requestAnimationFrame(callback: (timestamp: number) => void): number {
-		if (this.#disposed) return 0;
-		const id = this.#nextRafId++;
-		// In Chromium, DedicatedWorkerGlobalScope.requestAnimationFrame is driven
-		// by WorkerAnimationFrameProvider and can permanently stop firing after a
-		// long synchronous task or when no OffscreenCanvas is committing frames,
-		// deadlocking guest schedulers (e.g. YouTube's yt.scheduler). Only use
-		// native rAF when running on a real Window; in Workers use a 16ms timer.
+	#perfNow(): number {
+		return typeof performance !== 'undefined' &&
+			typeof performance.now === 'function'
+			? performance.now()
+			: Date.now();
+	}
+
+	#cancelScheduledRafHandles(): void {
 		if (
-			typeof window !== 'undefined' &&
-			typeof globalThis.requestAnimationFrame === 'function'
+			this.#rafNativeHandle !== null &&
+			typeof globalThis.cancelAnimationFrame === 'function'
 		) {
-			const handle = globalThis.requestAnimationFrame((ts) => {
-				this.#rafs.delete(id);
-				if (this.#disposed) return;
-				try {
-					callback(ts);
-				} catch {
-					// Isolate guest rAF exceptions from host event loop.
+			try {
+				globalThis.cancelAnimationFrame(this.#rafNativeHandle);
+			} catch {
+				// Ignore cancel errors.
+			}
+		}
+		this.#rafNativeHandle = null;
+		if (this.#rafTimerHandle !== null) {
+			globalThis.clearTimeout(this.#rafTimerHandle);
+			this.#rafTimerHandle = null;
+		}
+		if (this.#rafWatchdogHandle !== null) {
+			globalThis.clearTimeout(this.#rafWatchdogHandle);
+			this.#rafWatchdogHandle = null;
+		}
+	}
+
+	#armWorkerRafRecoveryProbe(): void {
+		if (
+			this.#disposed ||
+			this.#rafProbeHandle !== null ||
+			typeof globalThis.requestAnimationFrame !== 'function'
+		) {
+			return;
+		}
+		try {
+			this.#rafProbeHandle = globalThis.requestAnimationFrame(() => {
+				this.#rafProbeHandle = null;
+				if (!this.#disposed) {
+					this.#workerRafStalled = false;
 				}
 			});
-			this.#rafs.set(id, { native: true, handle });
-		} else {
-			const handle = globalThis.setTimeout(() => {
-				this.#rafs.delete(id);
-				if (this.#disposed) return;
-				try {
-					callback(
-						typeof performance !== 'undefined' ? performance.now() : Date.now(),
-					);
-				} catch {
-					// Isolate guest rAF exceptions from host event loop.
-				}
-			}, 16);
-			this.#rafs.set(id, { native: false, handle });
+		} catch {
+			this.#rafProbeHandle = null;
 		}
+	}
+
+	#flushRafTick(frameTs: number, fromNative: boolean): void {
+		if (fromNative) {
+			this.#rafNativeHandle = null;
+			if (this.#rafWatchdogHandle !== null) {
+				globalThis.clearTimeout(this.#rafWatchdogHandle);
+				this.#rafWatchdogHandle = null;
+			}
+		} else {
+			this.#rafTimerHandle = null;
+		}
+		if (this.#disposed) {
+			this.#rafs.clear();
+			return;
+		}
+		const ts =
+			typeof frameTs === 'number' && Number.isFinite(frameTs)
+				? frameTs
+				: this.#perfNow();
+		this.#nextRafDeadlineMs = this.#perfNow() + 1000 / 60;
+		const batch = Array.from(this.#rafs.values());
+		this.#rafs.clear();
+		for (let i = 0; i < batch.length; i++) {
+			if (this.#disposed) break;
+			try {
+				batch[i](ts);
+			} catch {
+				// Isolate guest rAF exceptions from host event loop.
+			}
+		}
+	}
+
+	#scheduleRafTick(): void {
+		if (
+			this.#disposed ||
+			this.#rafs.size === 0 ||
+			this.#rafNativeHandle !== null ||
+			this.#rafTimerHandle !== null
+		) {
+			return;
+		}
+		const hasNativeRaf = typeof globalThis.requestAnimationFrame === 'function';
+		if (typeof window !== 'undefined' && hasNativeRaf) {
+			this.#rafNativeHandle = globalThis.requestAnimationFrame((ts) =>
+				this.#flushRafTick(ts, true),
+			);
+			return;
+		}
+		// In Chromium Web Workers, DedicatedWorkerGlobalScope.requestAnimationFrame
+		// provides true display-rate vsync (60/120/144Hz) for OffscreenCanvas games,
+		// but WorkerAnimationFrameProvider can stall after long synchronous scripts
+		// (e.g. YouTube's desktop_polymer.js). Race native Worker rAF against a
+		// 50ms watchdog: if native rAF stalls, switch immediately to a
+		// deadline-paced 60 Hz timer and arm a passive recovery probe.
+		if (hasNativeRaf && !this.#workerRafStalled) {
+			this.#rafNativeHandle = globalThis.requestAnimationFrame((ts) =>
+				this.#flushRafTick(ts, true),
+			);
+			this.#rafWatchdogHandle = globalThis.setTimeout(() => {
+				this.#rafWatchdogHandle = null;
+				if (this.#disposed) return;
+				if (
+					this.#rafNativeHandle !== null &&
+					typeof globalThis.cancelAnimationFrame === 'function'
+				) {
+					try {
+						globalThis.cancelAnimationFrame(this.#rafNativeHandle);
+					} catch {
+						// Ignore cancel errors.
+					}
+				}
+				this.#rafNativeHandle = null;
+				this.#workerRafStalled = true;
+				this.#armWorkerRafRecoveryProbe();
+				this.#flushRafTick(this.#perfNow(), false);
+			}, 50);
+			return;
+		}
+		const now = this.#perfNow();
+		const remaining =
+			this.#nextRafDeadlineMs > 0 ? this.#nextRafDeadlineMs - now : 0;
+		const delay = remaining > 0 ? Math.min(17, Math.round(remaining)) : 0;
+		this.#rafTimerHandle = globalThis.setTimeout(
+			() => this.#flushRafTick(this.#perfNow(), false),
+			delay,
+		);
+	}
+
+	requestAnimationFrame(callback: (timestamp: number) => void): number {
+		if (this.#disposed || typeof callback !== 'function') return 0;
+		const id = this.#nextRafId++;
+		this.#rafs.set(id, callback);
+		this.#scheduleRafTick();
 		return id;
 	}
 
 	cancelAnimationFrame(id: number): void {
-		const entry = this.#rafs.get(id);
-		if (!entry) return;
-		this.#rafs.delete(id);
-		if (entry.native && typeof globalThis.cancelAnimationFrame === 'function') {
-			globalThis.cancelAnimationFrame(entry.handle as number);
-		} else {
-			globalThis.clearTimeout(entry.handle as ReturnType<typeof setTimeout>);
+		if (!this.#rafs.delete(id)) return;
+		if (this.#rafs.size === 0) {
+			this.#cancelScheduledRafHandles();
 		}
 	}
 
@@ -933,16 +1037,18 @@ export class RealmEnvironment {
 		}
 		this.#timers.clear();
 
-		for (const entry of this.#rafs.values()) {
-			if (
-				entry.native &&
-				typeof globalThis.cancelAnimationFrame === 'function'
-			) {
-				globalThis.cancelAnimationFrame(entry.handle as number);
-			} else {
-				globalThis.clearTimeout(entry.handle as ReturnType<typeof setTimeout>);
+		this.#cancelScheduledRafHandles();
+		if (
+			this.#rafProbeHandle !== null &&
+			typeof globalThis.cancelAnimationFrame === 'function'
+		) {
+			try {
+				globalThis.cancelAnimationFrame(this.#rafProbeHandle);
+			} catch {
+				// Ignore cancel errors.
 			}
 		}
+		this.#rafProbeHandle = null;
 		this.#rafs.clear();
 
 		for (const controller of this.#activeAborts) {

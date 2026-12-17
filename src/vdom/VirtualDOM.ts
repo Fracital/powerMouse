@@ -1291,6 +1291,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 	_nextSibling: VirtualNode | null = null;
 	/** @internal */
 	_childIndex = -1;
+	/** @internal */
+	_ownStyleVer = 0;
+	/** @internal */
+	_childListVer = 0;
+	/** @internal */
+	_needsHostRecreate = false;
 
 	protected constructor(ownerDocument: VirtualDocument | null, nodeId: number) {
 		super();
@@ -1540,6 +1546,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			}
 			if (prevSibling) prevSibling._nextSibling = moving[0];
 			if (nextSibling) nextSibling._prevSibling = moving[moving.length - 1];
+			const wasEmpty = this._childNodes.length === 0;
 			if (refIndex === this._childNodes.length) {
 				for (let i = 0; i < moving.length; i++) {
 					moving[i]._childIndex = refIndex + i;
@@ -1549,6 +1556,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				this._childNodes.splice(refIndex, 0, ...moving);
 				this._reindexChildren(refIndex);
 			}
+			this._childListVer++;
+			if (wasEmpty && this._childNodes.length > 0) this._ownStyleVer++;
 
 			if (this.isConnected) {
 				for (const child of moving) {
@@ -1635,6 +1644,7 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		node._nextSibling = nextSibling;
 		if (prevSibling) prevSibling._nextSibling = node;
 		if (nextSibling) nextSibling._prevSibling = node;
+		const wasEmpty = this._childNodes.length === 0;
 		if (refIndex === this._childNodes.length) {
 			node._childIndex = refIndex;
 			this._childNodes.push(node);
@@ -1642,6 +1652,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			this._childNodes.splice(refIndex, 0, node);
 			this._reindexChildren(refIndex);
 		}
+		this._childListVer++;
+		if (wasEmpty) this._ownStyleVer++;
 
 		if (this.isConnected) {
 			doc._onSubtreeConnected(node);
@@ -1724,6 +1736,8 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		child._childIndex = -1;
 		child._parentNode = null;
 		this._reindexChildren(idx);
+		this._childListVer++;
+		if (this._childNodes.length === 0) this._ownStyleVer++;
 
 		if (wasConnected) {
 			doc._onSubtreeDisconnected(child);
@@ -3446,6 +3460,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 
 		this.attrs.set(key, next);
+		this._ownStyleVer++;
+		if (this._parentNode && this._nextSibling) {
+			this._parentNode._childListVer++;
+		}
 		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
 			this._eventHandlers.delete(key.slice(2));
 		}
@@ -3524,6 +3542,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this._forceHidePopover(true);
 		}
 		this.attrs.delete(key);
+		this._ownStyleVer++;
+		if (this._parentNode && this._nextSibling) {
+			this._parentNode._childListVer++;
+		}
 		if (key.length > 2 && key.startsWith('on') && this._eventHandlers) {
 			this._eventHandlers.delete(key.slice(2));
 		}
@@ -4862,6 +4884,7 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_onAdSlotCandidate: ((el: VirtualElement) => void) | null = null;
 	private _lastEmittedTitle = '';
+	private readonly pendingRemovedFromHost = new Set<VirtualNode>();
 	private disposed = false;
 
 	constructor(options: VirtualDocumentOptions = {}) {
@@ -5111,6 +5134,7 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_onHostLayoutSync(nodeId: number): void {
+		this._layoutMutationVersion++;
 		const node = this.getNodeById(nodeId);
 		if (node instanceof VirtualElement) {
 			node._clearPendingSameTickGeometry();
@@ -5550,8 +5574,49 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
+	/** @internal Mark detached nodes as destroyed on the host after a mutation flush. */
+	_markPendingRemovedDestroyedOnHost(): void {
+		if (this.pendingRemovedFromHost.size === 0) return;
+		for (const node of this.pendingRemovedFromHost) {
+			if (!node.isConnected) {
+				node._needsHostRecreate = true;
+			}
+		}
+		this.pendingRemovedFromHost.clear();
+	}
+
+	/** @internal */
 	_onSubtreeConnected(node: VirtualNode): void {
+		this.pendingRemovedFromHost.delete(node);
 		this.promoteNodeToConnected(node);
+		const recreate = node._needsHostRecreate;
+		if (recreate) {
+			node._needsHostRecreate = false;
+			if (node instanceof VirtualElement) {
+				this._emitMutation({
+					kind: 'createElement',
+					nodeId: node.nodeId,
+					tagName: node.localName,
+				});
+				for (const k of node.getAttributeNames()) {
+					const v = node.getAttribute(k);
+					if (v !== null) {
+						this._emitMutation({
+							kind: 'setAttribute',
+							nodeId: node.nodeId,
+							name: k,
+							value: v,
+						});
+					}
+				}
+			} else if (node instanceof VirtualText) {
+				this._emitMutation({
+					kind: 'createText',
+					nodeId: node.nodeId,
+					data: node.data,
+				});
+			}
+		}
 		const inLight = node._isInLightDocument();
 		if (node instanceof VirtualElement) {
 			if (inLight) {
@@ -5572,7 +5637,21 @@ export class VirtualDocument extends VirtualNode {
 			});
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
+			this.pendingRemovedFromHost.delete(node._shadowRoot);
 			this.promoteNodeToConnected(node._shadowRoot);
+			if (node._shadowRoot._needsHostRecreate || recreate) {
+				node._shadowRoot._needsHostRecreate = false;
+				this._emitMutation({
+					kind: 'createElement',
+					nodeId: node._shadowRoot.nodeId,
+					tagName: '#shadow-root',
+				});
+				this._emitMutation({
+					kind: 'append',
+					parentId: node.nodeId,
+					childId: node._shadowRoot.nodeId,
+				});
+			}
 			for (const shadowChild of node._shadowRoot._childNodes) {
 				this._onSubtreeConnected(shadowChild);
 				this._emitMutation({
@@ -5587,6 +5666,7 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_onSubtreeDisconnected(node: VirtualNode): void {
 		this.demoteNodeToDetached(node);
+		this.pendingRemovedFromHost.add(node);
 		if (node instanceof VirtualElement) {
 			const id = node.id;
 			if (id) this._updateIdIndex(node, id, null);
@@ -5610,6 +5690,7 @@ export class VirtualDocument extends VirtualNode {
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
 			this.demoteNodeToDetached(node._shadowRoot);
+			this.pendingRemovedFromHost.add(node._shadowRoot);
 			for (const shadowChild of node._shadowRoot._childNodes) {
 				this._onSubtreeDisconnected(shadowChild);
 			}

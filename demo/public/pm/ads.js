@@ -400,12 +400,25 @@
 		return false;
 	}
 
+	function frameElement(frame) {
+		return frame?.element || frame?.container || null;
+	}
+
+	function sameFrame(a, b) {
+		if (!a || !b) return false;
+		return (
+			a === b || (a.shadow && a.shadow === b) || (b.shadow && b.shadow === a)
+		);
+	}
+
 	function isFrameActive(frame) {
 		if (document.hidden) return false;
 		if (!frame) return true;
-		const el = frame.element;
+		const el = frameElement(frame);
 		if (!el || !el.isConnected) return false;
-		if (activeFrames.has(frame)) return true;
+		for (const active of activeFrames) {
+			if (sameFrame(active, frame)) return true;
+		}
 		return !el.classList.contains('hidden') && !el.inert;
 	}
 
@@ -453,7 +466,7 @@
 	function pruneStaleSlots() {
 		const now = Date.now();
 		for (const entry of activeSlotsByTag.values()) {
-			const el = entry.frame?.element;
+			const el = frameElement(entry.frame);
 			const disconnected = Boolean(entry.frame && (!el || !el.isConnected));
 			const navigatedAway = Boolean(
 				entry.frame?.url && entry.frame.url !== entry.slot.url,
@@ -592,7 +605,7 @@
 					.catch(() => disposeSlot(entry, true));
 			};
 
-			const targetEl = entry.frame?.element;
+			const targetEl = frameElement(entry.frame);
 			if (targetEl && typeof IntersectionObserver === 'function') {
 				const io = new IntersectionObserver(
 					(entries) => {
@@ -692,7 +705,7 @@
 		pruneStaleSlots();
 		for (const entry of activeSlotsByTag.values()) {
 			if (entry.dead) continue;
-			if (entry.frame === frame) {
+			if (sameFrame(entry.frame, frame)) {
 				if (!entry.mounted && isAdsEnabled()) scheduleSlotMount(entry);
 			} else {
 				cancelSlotPending(entry);
@@ -719,12 +732,13 @@
 
 	function clearFrameSlots(frame) {
 		if (!frame) return;
+		const frameEl = frameElement(frame);
 		for (const entry of [...activeSlotsByTag.values()]) {
-			if (entry.frame !== frame) continue;
+			if (!sameFrame(entry.frame, frame)) continue;
 			pageSlotCounts.delete(entry.pageKey);
-			disposeSlot(entry, Boolean(frame.element?.isConnected));
+			disposeSlot(entry, Boolean(frameEl?.isConnected));
 		}
-		if (!frame.element?.isConnected) {
+		if (!frameEl?.isConnected) {
 			activeFrames.delete(frame);
 		}
 	}

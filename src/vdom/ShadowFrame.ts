@@ -11,12 +11,15 @@ import {
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodeStateHydratePayload,
+	decodeWsHandoffPayload,
 	EdgeBundleClient,
+	normalizeWsHandoffUrl,
 	PB_ENTRY_TYPE,
 	type DomSnapshotPayload,
 	type EdgeBundleClientOptions,
 	type PageBundleEntry,
 	type StateHydratePayload,
+	type WsHandoffPayload,
 } from './EdgeBundleClient';
 import { buildViewportRequestHeaders } from './ResumableRuntime';
 import {
@@ -73,6 +76,11 @@ import {
 	preserveUrlFragment,
 	WIDGET_BRIDGE_KIND,
 } from './workerWidgetBridge';
+import {
+	adoptWsHandoff,
+	type AdoptWsHandoffResult,
+	type OpenTcpStreamFn,
+} from './wsHandoff';
 
 export type {
 	WorkerDialogHandler as SyncDialogHandler,
@@ -188,6 +196,8 @@ export interface ShadowFrameOptions {
 	fetchBinaryResource?: WorkerBinaryFetchFn;
 	/** Optional WebSocket connector used by guest `new WebSocket(...)` inside the virtual realm. */
 	connectWebSocket?: ShadowWebSocketConnector;
+	/** Optional raw Wisp TCP stream opener used to adopt `ENTRY_WS_HANDOFF` live sockets. */
+	openTcpStream?: OpenTcpStreamFn;
 	/** Called when the guest triggers navigation (e.g. `<a href>` click, `<form>` submit, `location.href`). */
 	onNavigate?: (
 		url: string,
@@ -275,7 +285,7 @@ interface PreloadedEdgeResource {
 const MAX_PRELOADED_EDGE_RESOURCES = 512;
 const edgeTextDecoder = new TextDecoder();
 
-const MAX_CONCURRENT_ASSET_FETCHES = 12;
+const MAX_CONCURRENT_ASSET_FETCHES = 16;
 const HIGH_PRIORITY_ASSET_RE =
 	/(?:\.(?:woff2?|ttf|otf|eot|css|svg|ico)(?:[?#]|$)|^https?:\/\/fonts\.g(?:static|oogleapis)\.com\/)/i;
 
@@ -707,6 +717,10 @@ export class ShadowFrame {
 	readonly container: HostElementLike;
 	readonly viewport: ViewportHost;
 
+	get element(): HostElementLike {
+		return this.container;
+	}
+
 	get renderMode(): RenderMode {
 		return 'shadow';
 	}
@@ -742,6 +756,11 @@ export class ShadowFrame {
 	private readonly fetchResource?: VdomResourceLoader;
 	private readonly fetchBinaryResource?: WorkerBinaryFetchFn;
 	private readonly connectWebSocket?: ShadowWebSocketConnector;
+	private readonly openTcpStream?: OpenTcpStreamFn;
+	private readonly pendingWsHandoffs = new Map<
+		string,
+		{ payload: WsHandoffPayload; expiresAt: number }
+	>();
 	private readonly onNavigate?: (
 		url: string,
 		info?: {
@@ -885,6 +904,7 @@ export class ShadowFrame {
 		this.fetchResource = options.fetchResource;
 		this.fetchBinaryResource = options.fetchBinaryResource;
 		this.connectWebSocket = options.connectWebSocket;
+		this.openTcpStream = options.openTcpStream;
 		this.onNavigate = options.onNavigate;
 		this.frameBridge = options.frameBridge;
 		this.onFrameMessage = options.onFrameMessage;
@@ -1365,6 +1385,7 @@ export class ShadowFrame {
 			}
 		}
 		this.webSockets.clear();
+		this.pendingWsHandoffs.clear();
 		for (const child of this.children.values()) {
 			child.dispose();
 		}
@@ -1560,6 +1581,7 @@ export class ShadowFrame {
 		}
 		this.pendingEvals.clear();
 		this.preloadedEdgeResources.clear();
+		this.pendingWsHandoffs.clear();
 		this.clearAssetBlobCache();
 		this.urlValue = url;
 		this.originValue = originOf(url);
@@ -1790,6 +1812,14 @@ export class ShadowFrame {
 								}
 								if (pendingSsrState) {
 									await flushPendingSsrSnapshot();
+								}
+								return;
+							}
+							if (entry.entryType === PB_ENTRY_TYPE.WS_HANDOFF) {
+								try {
+									this.registerWsHandoff(decodeWsHandoffPayload(entry.payload));
+								} catch {
+									// Ignore malformed WS handoff entry.
 								}
 								return;
 							}
@@ -2137,6 +2167,31 @@ export class ShadowFrame {
 		}
 	}
 
+	/** Register a server-handshaken WebSocket handoff entry (from `ENTRY_WS_HANDOFF = 12`). */
+	registerWsHandoff(payload: WsHandoffPayload): void {
+		const norm = normalizeWsHandoffUrl(payload.url);
+		if (!norm) return;
+		if (this.pendingWsHandoffs.size >= 32) {
+			const oldest = this.pendingWsHandoffs.keys().next().value;
+			if (oldest !== undefined) this.pendingWsHandoffs.delete(oldest);
+		}
+		this.pendingWsHandoffs.set(norm, {
+			payload,
+			expiresAt: Date.now() + payload.ttlMs,
+		});
+	}
+
+	/** Atomically consume an unexpired WebSocket handoff matching `url`. */
+	consumeWsHandoff(url: string, now = Date.now()): WsHandoffPayload | null {
+		const norm = normalizeWsHandoffUrl(url);
+		if (!norm) return null;
+		const rec = this.pendingWsHandoffs.get(norm);
+		if (!rec) return null;
+		this.pendingWsHandoffs.delete(norm);
+		if (now >= rec.expiresAt) return null;
+		return rec.payload;
+	}
+
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
@@ -2160,6 +2215,7 @@ export class ShadowFrame {
 			}
 		}
 		this.webSockets.clear();
+		this.pendingWsHandoffs.clear();
 		for (const child of this.children.values()) {
 			child.dispose();
 		}
@@ -3379,7 +3435,17 @@ export class ShadowFrame {
 						: typeof frame.payload.kind === 'string'
 							? frame.payload.kind
 							: '';
-				if (customKind === 'FETCH_RESOURCE') {
+				if (customKind === 'OBSERVE_LAYOUT') {
+					const nodeId = Number(frame.payload.nodeId);
+					if (Number.isFinite(nodeId) && nodeId > 0) {
+						this.viewport.observeLayout(nodeId);
+					}
+				} else if (customKind === 'UNOBSERVE_LAYOUT') {
+					const nodeId = Number(frame.payload.nodeId);
+					if (Number.isFinite(nodeId) && nodeId > 0) {
+						this.viewport.unobserveLayout(nodeId);
+					}
+				} else if (customKind === 'FETCH_RESOURCE') {
 					this.handleFetchResourceRequest(frame.payload, (reply) =>
 						this.sendToWorker(WIRE_OP.CUSTOM, reply),
 					);
@@ -4210,71 +4276,96 @@ export class ShadowFrame {
 				return;
 			}
 
-			if (this.connectWebSocket) {
-				const pageOrigin = originOverride ?? this.originValue;
-				const reqHeaders: [string, string][] = [];
-				if (pageOrigin && pageOrigin !== 'null') {
-					reqHeaders.push(['origin', pageOrigin]);
+			const openNormalWebSocket = (): AdoptWsHandoffResult | null => {
+				if (this.connectWebSocket) {
+					const pageOrigin = originOverride ?? this.originValue;
+					const reqHeaders: [string, string][] = [];
+					if (pageOrigin && pageOrigin !== 'null') {
+						reqHeaders.push(['origin', pageOrigin]);
+					}
+					try {
+						const [send, close] = this.connectWebSocket(
+							wsUrl,
+							protocols,
+							reqHeaders,
+							onopen,
+							onmessage,
+							onclose,
+							onerror,
+						);
+						const entry: AdoptWsHandoffResult = { send, close };
+						sockets.set(wsId, entry);
+						return entry;
+					} catch (err) {
+						const msg =
+							err instanceof Error
+								? err.message
+								: String(err ?? 'WebSocket connect failed');
+						onerror(msg);
+						onclose(1006, msg);
+						return null;
+					}
+				}
+
+				if (typeof globalThis.WebSocket !== 'function') {
+					onerror('WebSocket is not available');
+					onclose(1006, 'WebSocket unavailable');
+					return null;
 				}
 				try {
-					const [send, close] = this.connectWebSocket(
-						wsUrl,
-						protocols,
-						reqHeaders,
-						onopen,
-						onmessage,
-						onclose,
-						onerror,
-					);
-					sockets.set(wsId, { send, close });
+					const ws =
+						protocols.length > 0
+							? new globalThis.WebSocket(wsUrl, protocols)
+							: new globalThis.WebSocket(wsUrl);
+					ws.binaryType = 'arraybuffer';
+					ws.onopen = () => onopen(ws.protocol, ws.extensions);
+					ws.onmessage = (ev) =>
+						onmessage(ev.data as string | ArrayBuffer | Blob | Uint8Array);
+					ws.onerror = () => onerror('WebSocket error');
+					ws.onclose = (ev) => onclose(ev.code, ev.reason);
+					const entry: AdoptWsHandoffResult = {
+						send: (data) => {
+							if (ws.readyState === 1) {
+								ws.send(data as string | ArrayBuffer);
+							}
+						},
+						close: (code, reason) => {
+							try {
+								if (code !== undefined) ws.close(code, reason);
+								else ws.close();
+							} catch {
+								// Ignore close errors.
+							}
+						},
+					};
+					sockets.set(wsId, entry);
+					return entry;
 				} catch (err) {
 					const msg =
 						err instanceof Error
 							? err.message
-							: String(err ?? 'WebSocket connect failed');
+							: String(err ?? 'WebSocket error');
 					onerror(msg);
 					onclose(1006, msg);
+					return null;
 				}
+			};
+
+			const handoff = this.openTcpStream ? this.consumeWsHandoff(wsUrl) : null;
+			if (handoff && this.openTcpStream) {
+				const adopted = adoptWsHandoff(
+					handoff,
+					this.openTcpStream,
+					onopen,
+					onmessage,
+					onclose,
+					openNormalWebSocket,
+				);
+				sockets.set(wsId, adopted);
 				return;
 			}
 
-			if (typeof globalThis.WebSocket !== 'function') {
-				onerror('WebSocket is not available');
-				onclose(1006, 'WebSocket unavailable');
-				return;
-			}
-			try {
-				const ws =
-					protocols.length > 0
-						? new globalThis.WebSocket(wsUrl, protocols)
-						: new globalThis.WebSocket(wsUrl);
-				ws.binaryType = 'arraybuffer';
-				ws.onopen = () => onopen(ws.protocol, ws.extensions);
-				ws.onmessage = (ev) =>
-					onmessage(ev.data as string | ArrayBuffer | Blob | Uint8Array);
-				ws.onerror = () => onerror('WebSocket error');
-				ws.onclose = (ev) => onclose(ev.code, ev.reason);
-				sockets.set(wsId, {
-					send: (data) => {
-						if (ws.readyState === 1) {
-							ws.send(data as string | ArrayBuffer);
-						}
-					},
-					close: (code, reason) => {
-						try {
-							if (code !== undefined) ws.close(code, reason);
-							else ws.close();
-						} catch {
-							// Ignore close errors.
-						}
-					},
-				});
-			} catch (err) {
-				const msg =
-					err instanceof Error ? err.message : String(err ?? 'WebSocket error');
-				onerror(msg);
-				onclose(1006, msg);
-			}
+			openNormalWebSocket();
 			return;
 		}
 

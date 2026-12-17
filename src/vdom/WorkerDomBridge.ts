@@ -153,7 +153,22 @@ export interface WorkerAdSlotInfo {
 	className: string;
 }
 
+const YOUTUBE_AD_SLOT_TAGS = new Set([
+	'ytd-ad-slot-renderer',
+	'ad-slot-renderer',
+	'ytd-in-feed-ad-layout-renderer',
+	'ytd-promoted-sparkles-web-renderer',
+	'ytd-display-ad-renderer',
+	'ytd-banner-promo-renderer',
+	'ytd-action-companion-ad-renderer',
+	'ytd-promoted-video-renderer',
+	'ytd-compact-promoted-video-renderer',
+	'ytm-promoted-sparkles-web-renderer',
+]);
+
 export function detectAdSlotElement(el: VirtualElement): string | null {
+	if (YOUTUBE_AD_SLOT_TAGS.has(el.localName)) return el.localName;
+	if (el.hasAttribute('data-stomp-ad-slot')) return '[data-stomp-ad-slot]';
 	if (el.hasAttribute('data-ad-slot')) return '[data-ad-slot]';
 	if (el.hasAttribute('data-ad-client')) return '[data-ad-client]';
 	if (el.hasAttribute('data-ad')) return '[data-ad]';
@@ -320,6 +335,7 @@ export interface WorkerDomBridgeOptions {
 	) => void;
 	createChildRealm?: (url: string, origin: string) => StompRealm | null;
 	onBroadcast?: (channel: string, data: unknown) => void;
+	onObserveLayout?: (nodeId: number, observe: boolean) => void;
 	onDialog?: WorkerDialogHandler;
 	opener?: unknown;
 	parent?: unknown;
@@ -345,6 +361,7 @@ export interface WorkerDomBridgeHandle {
 	readonly windowProxy?: unknown;
 	setCurrentScript(script: VirtualElement | null): void;
 	setViewport(width: number, height: number, dpr?: number): void;
+	notifyLayoutChanged?(): void;
 	setScroll?(x: number, y: number): void;
 	setUrl(url: string): void;
 	setHasOpener?(hasOpener: boolean): void;
@@ -3535,9 +3552,11 @@ export function installWorkerDomGlobals(
 	): VirtualGeometryMetrics | null => {
 		const node = doc.getNodeById(nodeId);
 		if (!(node instanceof VirtualElement)) return geom;
+		const inlineW = node.style.getPropertyValue('width').trim().toLowerCase();
+		const inlineH = node.style.getPropertyValue('height').trim().toLowerCase();
 		if (
-			node.style.getPropertyValue('width').trim() !== '' ||
-			node.style.getPropertyValue('height').trim() !== ''
+			(inlineW !== '' && !isFullViewportWidth(inlineW)) ||
+			(inlineH !== '' && !isFullViewportHeight(inlineH))
 		) {
 			return geom;
 		}
@@ -4779,7 +4798,9 @@ export function installWorkerDomGlobals(
 				el.localName === 'canvas' &&
 				(name === 'width' || name === 'height')
 			) {
-				const backing = canvasBackings.get(el);
+				const backing =
+					canvasBackings.get(el) ??
+					(resolveWorkerCanvasCtor?.() ? getCanvasBacking(el) : undefined);
 				if (backing) {
 					const fallback = name === 'width' ? 300 : 150;
 					backing[name] =
@@ -6791,6 +6812,7 @@ export function installWorkerDomGlobals(
 
 	// --- Observers ---
 	const activeResizeObservers = new Set<BridgeResizeObserver>();
+	const observedResizeNodeCounts = new Map<number, number>();
 	const activeIntersectionObservers = new Set<BridgeIntersectionObserver>();
 	let observerPollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -6950,7 +6972,15 @@ export function installWorkerDomGlobals(
 
 		observe(el: VirtualElement): void {
 			if (!el || !(el instanceof VirtualElement)) return;
+			const isNew = !this.targets.has(el);
 			this.targets.add(el);
+			if (isNew && el.nodeId > 0) {
+				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
+				observedResizeNodeCounts.set(el.nodeId, prev + 1);
+				if (prev === 0) {
+					options.onObserveLayout?.(el.nodeId, true);
+				}
+			}
 			activeResizeObservers.add(this);
 			ensureObserverPollTimer();
 			queueMicrotask(() => {
@@ -6987,7 +7017,15 @@ export function installWorkerDomGlobals(
 		}
 
 		unobserve(el: VirtualElement): void {
-			this.targets.delete(el);
+			if (this.targets.delete(el) && el.nodeId > 0) {
+				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
+				if (prev <= 1) {
+					observedResizeNodeCounts.delete(el.nodeId);
+					options.onObserveLayout?.(el.nodeId, false);
+				} else {
+					observedResizeNodeCounts.set(el.nodeId, prev - 1);
+				}
+			}
 			this.lastSizes.delete(el);
 			if (this.targets.size === 0) {
 				activeResizeObservers.delete(this);
@@ -6996,6 +7034,17 @@ export function installWorkerDomGlobals(
 		}
 
 		disconnect(): void {
+			for (const el of this.targets) {
+				if (el.nodeId > 0) {
+					const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
+					if (prev <= 1) {
+						observedResizeNodeCounts.delete(el.nodeId);
+						options.onObserveLayout?.(el.nodeId, false);
+					} else {
+						observedResizeNodeCounts.set(el.nodeId, prev - 1);
+					}
+				}
+			}
 			this.targets.clear();
 			activeResizeObservers.delete(this);
 			maybeStopObserverPollTimer();
@@ -8153,6 +8202,24 @@ export function installWorkerDomGlobals(
 				);
 			},
 		},
+		srcset: {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement): string {
+				return this.getAttribute('srcset') ?? '';
+			},
+			set(this: VirtualElement, value: string) {
+				const str = String(value);
+				VirtualElement.prototype.setAttribute.call(this, 'srcset', str);
+				if (!(this.getAttribute('src') ?? '').trim()) {
+					const firstCandidate =
+						str.trim().split(/\s+/, 1)[0]?.replace(/,+$/, '') ?? '';
+					if (firstCandidate) {
+						startImageLoad(this, firstCandidate);
+					}
+				}
+			},
+		},
 		setAttribute: {
 			configurable: true,
 			writable: true,
@@ -8164,8 +8231,18 @@ export function installWorkerDomGlobals(
 			): void {
 				const str = String(value);
 				VirtualElement.prototype.setAttribute.call(this, name, str);
-				if (String(name).toLowerCase() === 'src') {
+				const lower = String(name).toLowerCase();
+				if (lower === 'src') {
 					startImageLoad(this, str);
+				} else if (
+					lower === 'srcset' &&
+					!(this.getAttribute('src') ?? '').trim()
+				) {
+					const firstCandidate =
+						str.trim().split(/\s+/, 1)[0]?.replace(/,+$/, '') ?? '';
+					if (firstCandidate) {
+						startImageLoad(this, firstCandidate);
+					}
 				}
 			}, 'setAttribute'),
 		},
@@ -10079,50 +10156,137 @@ export function installWorkerDomGlobals(
 			);
 		} else {
 			const FRAME_MS = 1000 / 60;
+			const workerNativeRaf =
+				typeof globalThis.requestAnimationFrame === 'function'
+					? globalThis.requestAnimationFrame.bind(globalThis)
+					: null;
+			const workerNativeCancelRaf =
+				typeof globalThis.cancelAnimationFrame === 'function'
+					? globalThis.cancelAnimationFrame.bind(globalThis)
+					: null;
 			let nextRafId = 1;
 			let nextFrameTargetMs = 0;
 			let frameTimer: ReturnType<typeof setTimeout> | null = null;
+			let nativeFrameHandle: number | null = null;
+			let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+			let recoveryProbeHandle: number | null = null;
+			let workerRafStalled = false;
 			const pendingRafCallbacks = new Map<number, (ts: number) => void>();
 
-			rafTeardownHooks.push(() => {
+			const cancelScheduledFrame = (): void => {
+				if (nativeFrameHandle !== null && workerNativeCancelRaf) {
+					try {
+						workerNativeCancelRaf(nativeFrameHandle);
+					} catch {
+						// Ignore cancel errors.
+					}
+				}
+				nativeFrameHandle = null;
 				if (frameTimer !== null) {
 					ownedTimers.delete(frameTimer);
 					clearTimeout(frameTimer);
 					frameTimer = null;
 				}
+				if (watchdogTimer !== null) {
+					ownedTimers.delete(watchdogTimer);
+					clearTimeout(watchdogTimer);
+					watchdogTimer = null;
+				}
+			};
+
+			rafTeardownHooks.push(() => {
+				cancelScheduledFrame();
+				if (recoveryProbeHandle !== null && workerNativeCancelRaf) {
+					try {
+						workerNativeCancelRaf(recoveryProbeHandle);
+					} catch {
+						// Ignore cancel errors.
+					}
+				}
+				recoveryProbeHandle = null;
 				pendingRafCallbacks.clear();
 			});
 
-			const scheduleNextFrame = (): void => {
-				if (disposed || frameTimer !== null || pendingRafCallbacks.size === 0) {
-					return;
-				}
-				const now = perfNow();
-				if (nextFrameTargetMs <= now) {
-					nextFrameTargetMs = now + FRAME_MS;
-				}
-				const delay = Math.max(0, Math.round(nextFrameTargetMs - now));
-				frameTimer = setTimeout(() => {
+			const flushFrame = (frameTs: number, fromNative: boolean): void => {
+				if (fromNative) {
+					nativeFrameHandle = null;
+					if (watchdogTimer !== null) {
+						ownedTimers.delete(watchdogTimer);
+						clearTimeout(watchdogTimer);
+						watchdogTimer = null;
+					}
+				} else {
 					const timer = frameTimer;
 					frameTimer = null;
 					if (timer !== null) ownedTimers.delete(timer);
-					if (disposed) {
-						pendingRafCallbacks.clear();
-						return;
-					}
-					const frameTs = perfNow();
-					nextFrameTargetMs = frameTs + FRAME_MS;
-					const batch = Array.from(pendingRafCallbacks.values());
+				}
+				if (disposed) {
 					pendingRafCallbacks.clear();
-					for (let i = 0; i < batch.length; i++) {
-						if (disposed) break;
-						try {
-							runCallback(() => batch[i](frameTs));
-						} catch {
-							// Isolate per-callback exceptions from remaining frame callbacks.
-						}
+					return;
+				}
+				const ts =
+					typeof frameTs === 'number' && Number.isFinite(frameTs)
+						? frameTs
+						: perfNow();
+				nextFrameTargetMs = perfNow() + FRAME_MS;
+				const batch = Array.from(pendingRafCallbacks.values());
+				pendingRafCallbacks.clear();
+				for (let i = 0; i < batch.length; i++) {
+					if (disposed) break;
+					try {
+						runCallback(() => batch[i](ts));
+					} catch {
+						// Isolate per-callback exceptions from remaining frame callbacks.
 					}
-				}, delay);
+				}
+			};
+
+			const scheduleNextFrame = (): void => {
+				if (
+					disposed ||
+					frameTimer !== null ||
+					nativeFrameHandle !== null ||
+					pendingRafCallbacks.size === 0
+				) {
+					return;
+				}
+				if (workerNativeRaf && !workerRafStalled) {
+					nativeFrameHandle = workerNativeRaf((ts: number) =>
+						flushFrame(ts, true),
+					);
+					watchdogTimer = setTimeout(() => {
+						const wd = watchdogTimer;
+						watchdogTimer = null;
+						if (wd !== null) ownedTimers.delete(wd);
+						if (disposed) return;
+						if (nativeFrameHandle !== null && workerNativeCancelRaf) {
+							try {
+								workerNativeCancelRaf(nativeFrameHandle);
+							} catch {
+								// Ignore cancel errors.
+							}
+						}
+						nativeFrameHandle = null;
+						workerRafStalled = true;
+						if (recoveryProbeHandle === null) {
+							try {
+								recoveryProbeHandle = workerNativeRaf(() => {
+									recoveryProbeHandle = null;
+									if (!disposed) workerRafStalled = false;
+								});
+							} catch {
+								recoveryProbeHandle = null;
+							}
+						}
+						flushFrame(perfNow(), false);
+					}, 50);
+					ownedTimers.add(watchdogTimer);
+					return;
+				}
+				const now = perfNow();
+				const remaining = nextFrameTargetMs > 0 ? nextFrameTargetMs - now : 0;
+				const delay = remaining > 0 ? Math.min(17, Math.round(remaining)) : 0;
+				frameTimer = setTimeout(() => flushFrame(perfNow(), false), delay);
 				ownedTimers.add(frameTimer);
 			};
 
@@ -10147,10 +10311,8 @@ export function installWorkerDomGlobals(
 				markNative(
 					(id: number) => {
 						pendingRafCallbacks.delete(Number(id));
-						if (pendingRafCallbacks.size === 0 && frameTimer !== null) {
-							ownedTimers.delete(frameTimer);
-							clearTimeout(frameTimer);
-							frameTimer = null;
+						if (pendingRafCallbacks.size === 0) {
+							cancelScheduledFrame();
 						}
 					},
 					'cancelAnimationFrame',
@@ -11013,10 +11175,27 @@ export function installWorkerDomGlobals(
 		};
 	}
 	const reportedAdSlots = new WeakSet<VirtualElement>();
+	const hasAdSlotAncestor = (el: VirtualElement): boolean => {
+		let cur: VirtualNode | null = el.parentNode;
+		while (cur) {
+			if (cur instanceof VirtualShadowRoot) {
+				cur = cur.host;
+				continue;
+			}
+			if (cur instanceof VirtualElement) {
+				if (reportedAdSlots.has(cur) || detectAdSlotElement(cur) !== null) {
+					return true;
+				}
+			}
+			cur = cur.parentNode;
+		}
+		return false;
+	};
 	const checkAdSlot = (el: VirtualElement): void => {
 		if (!options.onAdSlot || reportedAdSlots.has(el)) return;
 		const selector = detectAdSlotElement(el);
 		if (!selector) return;
+		if (hasAdSlotAncestor(el)) return;
 		reportedAdSlots.add(el);
 		options.onAdSlot({
 			element: el,
@@ -11113,6 +11292,14 @@ export function installWorkerDomGlobals(
 			if (dpr !== undefined) devicePixelRatio = dpr;
 			styleEngine.setMediaEnv({ width, height });
 			queueMicrotask(pollLayoutObservers);
+		},
+		notifyLayoutChanged(): void {
+			if (
+				!disposed &&
+				(activeResizeObservers.size > 0 || activeIntersectionObservers.size > 0)
+			) {
+				queueMicrotask(pollLayoutObservers);
+			}
 		},
 		setScroll(x: number, y: number): void {
 			scrollX = Number.isFinite(x) && x > 0 ? x : 0;

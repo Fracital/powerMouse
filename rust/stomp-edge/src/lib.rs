@@ -5,8 +5,12 @@ pub mod bundler;
 pub mod discover;
 pub mod fetch;
 pub mod wire;
+pub mod ws_handoff;
 
-pub use abi::{hw_stomp_edge_v1_entry, HwStompEdgeHostV1, HwStompEdgeV1, HW_STOMP_EDGE_ABI_VERSION};
+pub use abi::{
+    hw_stomp_edge_v1_entry, hw_stomp_edge_ws_take_v1, HwStompEdgeHostV1, HwStompEdgeV1,
+    HW_STOMP_EDGE_ABI_VERSION,
+};
 
 #[cfg(test)]
 mod tests {
@@ -713,5 +717,63 @@ mod tests {
         assert!(wire_str.contains("Accept-Encoding: gzip, deflate, identity\r\n"));
         assert!(!wire_str.contains("br"));
         assert!(!wire_str.contains("zstd"));
+    }
+
+    #[test]
+    fn c_abi_ws_take_v1_rejects_invalid_and_unknown_tokens() {
+        let vt = unsafe { &*hw_stomp_edge_v1_entry() };
+        let init = vt.init.unwrap();
+        let destroy = vt.destroy.unwrap();
+        let mut err = [0u8; 256];
+        let state = unsafe {
+            init(
+                std::ptr::null(),
+                std::ptr::null(),
+                err.as_mut_ptr() as *mut c_char,
+                err.len(),
+            )
+        };
+        assert!(!state.is_null());
+
+        let mut fd: c_int = -1;
+        // Null state / token / out_fd
+        assert_eq!(
+            unsafe {
+                crate::hw_stomp_edge_ws_take_v1(
+                    std::ptr::null_mut(),
+                    c"0123456789abcdef0123456789abcdef".as_ptr(),
+                    &mut fd,
+                )
+            },
+            -1
+        );
+        assert_eq!(
+            unsafe { crate::hw_stomp_edge_ws_take_v1(state, std::ptr::null(), &mut fd) },
+            -1
+        );
+        assert_eq!(
+            unsafe {
+                crate::hw_stomp_edge_ws_take_v1(
+                    state,
+                    c"0123456789abcdef0123456789abcdef".as_ptr(),
+                    std::ptr::null_mut(),
+                )
+            },
+            -1
+        );
+        // Valid format but unknown token
+        assert_eq!(
+            unsafe {
+                crate::hw_stomp_edge_ws_take_v1(
+                    state,
+                    c"0123456789abcdef0123456789abcdef".as_ptr(),
+                    &mut fd,
+                )
+            },
+            -1
+        );
+        assert_eq!(fd, -1);
+
+        unsafe { destroy(state) };
     }
 }

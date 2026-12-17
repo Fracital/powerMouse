@@ -974,79 +974,84 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		return entry.getLocalTransferredCanvas?.(rawNodeId) ?? null;
 	}
 
+	private _flushBitmapPresent(): void {
+		if (this._presentRafCancel) {
+			const cancel = this._presentRafCancel;
+			this._presentRafCancel = null;
+			this._presentRafId = null;
+			cancel();
+		} else {
+			this._presentRafId = null;
+		}
+		if (!this._presentDirty || !this._isWorkerNativeOffscreen) return;
+		const currentEntry = canvasBridgeMap.get(this);
+		if (!currentEntry || currentEntry.isDisposed()) return;
+		const presenterBridge = currentEntry.canvasBridge ?? currentEntry.bridge;
+		if (typeof presenterBridge.presentBitmap !== 'function') return;
+		const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+		if (
+			typeof rawNodeId !== 'number' ||
+			!Number.isFinite(rawNodeId) ||
+			rawNodeId <= 0
+		) {
+			return;
+		}
+		const offscreen = this._nativeOffscreen;
+		if (
+			!offscreen ||
+			typeof offscreen.transferToImageBitmap !== 'function' ||
+			offscreen.width <= 0 ||
+			offscreen.height <= 0
+		) {
+			return;
+		}
+		this._presentDirty = false;
+		try {
+			const bitmap = offscreen.transferToImageBitmap();
+			if (bitmap) {
+				if (currentEntry.isDisposed()) {
+					try {
+						bitmap.close?.();
+					} catch {
+						// Ignore close errors on disposed bitmap.
+					}
+					return;
+				}
+				presenterBridge.presentBitmap(rawNodeId, bitmap);
+			}
+		} catch {
+			// Ignore transferToImageBitmap failures on detached/zero-sized surfaces.
+		}
+	}
+
 	private _scheduleBitmapPresent(): void {
 		if (!this._isWorkerNativeOffscreen) return;
+		if (
+			this._presentDirty &&
+			(this._presentMicrotaskQueued || this._presentRafId !== null)
+		) {
+			return;
+		}
 		this._presentDirty = true;
 		const entry = canvasBridgeMap.get(this);
 		if (!entry || entry.isDisposed()) return;
 		const targetBridge = entry.canvasBridge ?? entry.bridge;
 		if (typeof targetBridge.presentBitmap !== 'function') return;
 
-		const flush = (): void => {
-			if (this._presentRafCancel) {
-				const cancel = this._presentRafCancel;
-				this._presentRafCancel = null;
-				this._presentRafId = null;
-				cancel();
-			} else {
-				this._presentRafId = null;
-			}
-			if (!this._presentDirty || !this._isWorkerNativeOffscreen) return;
-			const currentEntry = canvasBridgeMap.get(this);
-			if (!currentEntry || currentEntry.isDisposed()) return;
-			const presenterBridge = currentEntry.canvasBridge ?? currentEntry.bridge;
-			if (typeof presenterBridge.presentBitmap !== 'function') return;
-			const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
-			if (
-				typeof rawNodeId !== 'number' ||
-				!Number.isFinite(rawNodeId) ||
-				rawNodeId <= 0
-			) {
-				return;
-			}
-			const offscreen = this._nativeOffscreen;
-			if (
-				!offscreen ||
-				typeof offscreen.transferToImageBitmap !== 'function' ||
-				offscreen.width <= 0 ||
-				offscreen.height <= 0
-			) {
-				return;
-			}
-			this._presentDirty = false;
-			try {
-				const bitmap = offscreen.transferToImageBitmap();
-				if (bitmap) {
-					if (currentEntry.isDisposed()) {
-						try {
-							bitmap.close?.();
-						} catch {
-							// Ignore close errors on disposed bitmap.
-						}
-						return;
-					}
-					presenterBridge.presentBitmap(rawNodeId, bitmap);
-				}
-			} catch {
-				// Ignore transferToImageBitmap failures on detached/zero-sized surfaces.
-			}
-		};
-
 		const isWebGL = this._ctxType === 'webgl' || this._ctxType === 'webgl2';
 		if (isWebGL && !this._presentMicrotaskQueued) {
 			this._presentMicrotaskQueued = true;
 			queueMicrotask(() => {
 				this._presentMicrotaskQueued = false;
-				flush();
+				this._flushBitmapPresent();
 			});
 		}
 
 		if (this._presentRafId === null) {
-			if (
-				typeof window !== 'undefined' &&
-				typeof globalThis.requestAnimationFrame === 'function'
-			) {
-				const id = globalThis.requestAnimationFrame(() => flush());
+			if (typeof globalThis.requestAnimationFrame === 'function') {
+				const id = globalThis.requestAnimationFrame(() =>
+					this._flushBitmapPresent(),
+				);
 				this._presentRafId = id;
 				this._presentRafCancel = () => {
 					if (typeof globalThis.cancelAnimationFrame === 'function') {
@@ -1054,7 +1059,7 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 					}
 				};
 			} else if (!isWebGL) {
-				const timer = setTimeout(() => flush(), 0);
+				const timer = setTimeout(() => this._flushBitmapPresent(), 0);
 				this._presentRafId = timer as unknown as number;
 				this._presentRafCancel = () => clearTimeout(timer);
 			}
@@ -1075,42 +1080,59 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _attachDirtyFramePresenter(nativeCtx: unknown): void {
 		if (!nativeCtx || typeof nativeCtx !== 'object') return;
 		const ctxObj = nativeCtx as Record<string, unknown>;
-		const schedulePresent = (): void => {
-			this._scheduleBitmapPresent();
-		};
 		for (const method of NATIVE_CANVAS_DRAW_METHODS) {
 			const orig = ctxObj[method];
 			if (typeof orig !== 'function') continue;
+			const origFn = orig as (...a: unknown[]) => unknown;
 			try {
-				Object.defineProperty(ctxObj, method, {
-					configurable: true,
-					writable: true,
-					value: function wrappedPresentDraw(
-						this: unknown,
-						...args: unknown[]
-					): unknown {
-						if (method === 'drawImage' && args.length > 0) {
-							const unwrapped = unwrapNativeDrawImageSource(args[0]);
-							if (unwrapped.skip) return undefined;
-							if (unwrapped.nativeSource !== args[0]) {
-								const nextArgs = args.slice();
-								nextArgs[0] = unwrapped.nativeSource;
-								const res = (orig as (...a: unknown[]) => unknown).apply(
-									this,
-									nextArgs,
-								);
-								schedulePresent();
+				if (method === 'drawImage') {
+					Object.defineProperty(ctxObj, method, {
+						configurable: true,
+						writable: true,
+						value: (function (canvasEl: WorkerHTMLCanvasElement) {
+							return function wrappedPresentDrawImage(
+								this: unknown,
+								...args: unknown[]
+							): unknown {
+								if (args.length > 0) {
+									const unwrapped = unwrapNativeDrawImageSource(args[0]);
+									if (unwrapped.skip) return undefined;
+									if (unwrapped.nativeSource !== args[0]) {
+										const nextArgs = args.slice();
+										nextArgs[0] = unwrapped.nativeSource;
+										const res = origFn.apply(this, nextArgs);
+										if (!canvasEl._presentDirty) {
+											canvasEl._scheduleBitmapPresent();
+										}
+										return res;
+									}
+								}
+								const res = origFn.apply(this, args);
+								if (!canvasEl._presentDirty) {
+									canvasEl._scheduleBitmapPresent();
+								}
 								return res;
-							}
-						}
-						const res = (orig as (...a: unknown[]) => unknown).apply(
-							this,
-							args,
-						);
-						schedulePresent();
-						return res;
-					},
-				});
+							};
+						})(this),
+					});
+				} else {
+					Object.defineProperty(ctxObj, method, {
+						configurable: true,
+						writable: true,
+						value: (function (canvasEl: WorkerHTMLCanvasElement) {
+							return function wrappedPresentDraw(
+								this: unknown,
+								...args: unknown[]
+							): unknown {
+								const res = origFn.apply(this, args);
+								if (!canvasEl._presentDirty) {
+									canvasEl._scheduleBitmapPresent();
+								}
+								return res;
+							};
+						})(this),
+					});
+				}
 			} catch {
 				// Ignore non-configurable properties on native context objects.
 			}
@@ -1242,10 +1264,13 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 					) {
 						let nativeCtx: unknown = workerOffscreen.getContext(
 							contextId as '2d',
-							options as never,
+							glOptions as never,
 						);
 						if (!nativeCtx && contextId === 'experimental-webgl') {
-							nativeCtx = workerOffscreen.getContext('webgl', options as never);
+							nativeCtx = workerOffscreen.getContext(
+								'webgl',
+								glOptions as never,
+							);
 						}
 						if (nativeCtx) {
 							this._ctxType = normalizedType;
@@ -1662,10 +1687,10 @@ function createTimeRanges(ranges: Array<[number, number]>): VirtualTimeRanges {
 }
 
 export class VirtualSourceBuffer extends VirtualEventTarget {
-	mode: 'segments' | 'sequence' = 'segments';
-	timestampOffset = 0;
-	appendWindowStart = 0;
-	appendWindowEnd = Infinity;
+	private _mode: 'segments' | 'sequence' = 'segments';
+	private _timestampOffset = 0;
+	private _appendWindowStart = 0;
+	private _appendWindowEnd = Infinity;
 
 	onupdatestart: ((ev: VirtualEvent) => void) | null = null;
 	onupdate: ((ev: VirtualEvent) => void) | null = null;
@@ -1675,12 +1700,84 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 
 	readonly _sbId: number;
 	private _updating = false;
+	private _localUpdateStartPending = 0;
 	private _mimeType: string;
 	private _ranges: Array<[number, number]> = [];
 	private _totalBytes = 0;
 	private _bridge: WorkerMediaBridge | null = null;
 	private _msId = 0;
 	private _bridgeUnsub: (() => void) | null = null;
+
+	get mode(): 'segments' | 'sequence' {
+		return this._mode;
+	}
+	set mode(value: 'segments' | 'sequence') {
+		if (value !== 'segments' && value !== 'sequence') return;
+		this._mode = value;
+		if (this._bridge) {
+			this._bridge.sendMediaCommand({
+				type: 'ms_sb_prop',
+				msId: this._msId,
+				sbId: this._sbId,
+				prop: 'mode',
+				value,
+			});
+		}
+	}
+
+	get timestampOffset(): number {
+		return this._timestampOffset;
+	}
+	set timestampOffset(value: number) {
+		const num = Number(value);
+		if (!Number.isFinite(num)) return;
+		this._timestampOffset = num;
+		if (this._bridge) {
+			this._bridge.sendMediaCommand({
+				type: 'ms_sb_prop',
+				msId: this._msId,
+				sbId: this._sbId,
+				prop: 'timestampOffset',
+				value: num,
+			});
+		}
+	}
+
+	get appendWindowStart(): number {
+		return this._appendWindowStart;
+	}
+	set appendWindowStart(value: number) {
+		const num = Number(value);
+		if (!Number.isFinite(num) || num < 0) return;
+		this._appendWindowStart = num;
+		if (this._bridge) {
+			this._bridge.sendMediaCommand({
+				type: 'ms_sb_prop',
+				msId: this._msId,
+				sbId: this._sbId,
+				prop: 'appendWindowStart',
+				value: num,
+			});
+		}
+	}
+
+	get appendWindowEnd(): number {
+		return this._appendWindowEnd;
+	}
+	set appendWindowEnd(value: number) {
+		const num = Number(value);
+		if (num !== Infinity && (!Number.isFinite(num) || num <= 0)) return;
+		this._appendWindowEnd = num;
+		if (this._bridge) {
+			this._bridge.sendMediaCommand({
+				type: 'ms_sb_prop',
+				msId: this._msId,
+				sbId: this._sbId,
+				prop: 'appendWindowEnd',
+				value: num,
+			});
+		}
+	}
 
 	constructor(mimeType = '', bridge?: WorkerMediaBridge, msId = 0) {
 		super();
@@ -1700,7 +1797,11 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 				switch (evType) {
 					case 'updatestart':
 						this._updating = true;
-						this._emit('updatestart');
+						if (this._localUpdateStartPending > 0) {
+							this._localUpdateStartPending--;
+						} else {
+							this._emit('updatestart');
+						}
 						break;
 					case 'update':
 						this._updating = false;
@@ -1765,6 +1866,7 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 							new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
 						);
 			this._updating = true;
+			this._localUpdateStartPending++;
 			this._emit('updatestart');
 			this._bridge.sendMediaCommand(
 				{
@@ -1821,6 +1923,7 @@ export class VirtualSourceBuffer extends VirtualEventTarget {
 		}
 		if (this._bridge) {
 			this._updating = true;
+			this._localUpdateStartPending++;
 			this._emit('updatestart');
 			this._bridge.sendMediaCommand({
 				type: 'ms_remove',
@@ -2288,6 +2391,42 @@ function ensureMediaProtoHooksInstalled(): void {
 			});
 		}
 	};
+
+	const mediaSrcObjectByEl = new WeakMap<VirtualHTMLMediaElement, unknown>();
+
+	Object.defineProperty(proto, 'srcObject', {
+		configurable: true,
+		enumerable: true,
+		get(this: VirtualHTMLMediaElement): unknown {
+			return mediaSrcObjectByEl.get(this) ?? null;
+		},
+		set(this: VirtualHTMLMediaElement, value: unknown): void {
+			mediaSrcObjectByEl.set(this, value ?? null);
+			const session = getMediaSessionForEl(this);
+			if (!session || this.nodeId <= 0) return;
+			const state = syncedMediaStateByEl.get(this);
+			if (state) {
+				state.currentTime = 0;
+				state.ended = false;
+				state.readyState = 0;
+				state.buffered = [];
+			}
+			if (value instanceof VirtualMediaSource) {
+				session.bridge.sendMediaCommand({
+					type: 'media_attach_ms',
+					nodeId: this.nodeId,
+					msId: value._msId,
+				});
+			} else if (value === null || value === undefined) {
+				session.bridge.sendMediaCommand({
+					type: 'media_set_prop',
+					nodeId: this.nodeId,
+					prop: 'src',
+					value: '',
+				});
+			}
+		},
+	});
 
 	Object.defineProperty(proto, 'src', {
 		configurable: true,
@@ -4057,6 +4196,28 @@ export function installWorkerGraphicsMediaApis(
 				if (disposed) return;
 				if (Number.isFinite(nodeId) && nodeId > 0 && offscreen) {
 					transferredCanvases.set(nodeId, offscreen);
+					// Sync initial width/height from the virtual <canvas> element so
+					// attributes set before CANVAS_TRANSFER arrived (which ViewportHost
+					// skips on transferred canvases to avoid InvalidStateError) take
+					// effect immediately on the OffscreenCanvas.
+					try {
+						const curDoc = getDocument();
+						const el = curDoc?.getNodeById?.(nodeId);
+						if (el instanceof VirtualElement && el.localName === 'canvas') {
+							const wAttr = el.getAttribute('width');
+							const hAttr = el.getAttribute('height');
+							if (wAttr !== null && Number.isFinite(Number(wAttr))) {
+								const w = Math.max(0, Math.trunc(Number(wAttr)));
+								if (offscreen.width !== w) offscreen.width = w;
+							}
+							if (hAttr !== null && Number.isFinite(Number(hAttr))) {
+								const h = Math.max(0, Math.trunc(Number(hAttr)));
+								if (offscreen.height !== h) offscreen.height = h;
+							}
+						}
+					} catch {
+						// Ignore if OffscreenCanvas cannot be resized yet.
+					}
 				}
 			});
 		}

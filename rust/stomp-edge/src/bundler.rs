@@ -4,18 +4,23 @@
 use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::discover::{
     discover_css_subresources, discover_html_subresources_with_viewport, parse_viewport_hints,
     DiscoveredResource,
 };
-use crate::fetch::{FetchRequest, FetchResponse, Fetcher};
+use crate::fetch::{EgressCheckFn, FetchRequest, FetchResponse, Fetcher};
 use crate::wire::{
     decode_request, encode_response_frame, encode_trailer_payload, fnv1a_64_url, response_key,
     BundleEntry, TrailerStats, ENCODING_RAW, ENTRY_CACHE_HIT_ACK, ENTRY_CSS, ENTRY_FONT,
-    ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, FLAG_CSS, FLAG_FONTS, FLAG_ICONS,
+    ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, ENTRY_WS_HANDOFF, FLAG_CSS, FLAG_FONTS,
+    FLAG_ICONS,
+};
+use crate::ws_handoff::{
+    pre_dial_targets_for_url, WsHandoffAnnouncement, WsHandoffPool, DEFAULT_DIAL_TIMEOUT,
+    FIRST_FRAME_WAIT,
 };
 
 #[derive(Debug, Clone)]
@@ -366,10 +371,61 @@ where
     F: Fetcher,
     E: FnMut(&[u8], bool) -> i32 + Send,
 {
+    bundle_page_with_ws(req_buf, config, fetcher, cache, client_ip, None, None, emit_chunk)
+}
+
+pub fn bundle_page_with_ws<F, E>(
+    req_buf: &[u8],
+    config: &BundlerConfig,
+    fetcher: &F,
+    cache: Option<&dyn EdgeCache>,
+    client_ip: Option<&str>,
+    ws_pool: Option<Arc<WsHandoffPool>>,
+    ws_egress_check: Option<EgressCheckFn>,
+    emit_chunk: E,
+) -> Result<TrailerStats, String>
+where
+    F: Fetcher,
+    E: FnMut(&[u8], bool) -> i32 + Send,
+{
     let started = Instant::now();
     let req = decode_request(req_buf).map_err(|e| format!("decode request failed: {e}"))?;
     let resp_key = response_key(&req.key);
     let client_cache: HashSet<u64> = req.cache_hashes.iter().copied().collect();
+
+    // 0. Kick off server-side WebSocket pre-dialing in parallel with the primary HTML
+    //    fetch (e.g. Discord `/login` -> `wss://remote-auth-gateway.discord.gg/?v=2`)
+    //    so TLS + WS Upgrade + initial `hello` frame overlap with HTML/JS/CSS bundling.
+    let req_ua: Option<String> = req
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+        .map(|(_, v)| v.clone());
+    let mut ws_handles: Vec<std::thread::JoinHandle<Option<WsHandoffAnnouncement>>> = Vec::new();
+    let initial_ws_targets = pre_dial_targets_for_url(&req.url);
+    if let Some(pool) = ws_pool.as_ref() {
+        let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
+            .max(Duration::from_millis(1000))
+            .min(DEFAULT_DIAL_TIMEOUT);
+        for target in &initial_ws_targets {
+            let p = pool.clone();
+            let ws_url = target.ws_url.clone();
+            let origin = target.origin.clone();
+            let ua = req_ua.clone();
+            let egress = ws_egress_check.clone();
+            ws_handles.push(std::thread::spawn(move || {
+                p.pre_dial(
+                    &ws_url,
+                    &origin,
+                    ua.as_deref(),
+                    egress.as_ref(),
+                    dial_timeout,
+                    FIRST_FRAME_WAIT,
+                )
+                .ok()
+            }));
+        }
+    }
 
     let emit_mu = Mutex::new(emit_chunk);
     let aborted = AtomicBool::new(false);
@@ -424,6 +480,34 @@ where
     // Emit HTML immediately so the browser can start hydrating on RTT 1.
     if !emit_entry(&doc_entry, false) {
         return Err("client aborted during HTML emit".into());
+    }
+
+    // If the primary request redirected to a page with WS pre-dial targets (e.g. `/` -> `/login`)
+    // that weren't started for `req.url`, kick them off now in parallel with subresources.
+    if ws_handles.is_empty() && doc_final_url != req.url {
+        if let Some(pool) = ws_pool.as_ref() {
+            let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
+                .max(Duration::from_millis(1000))
+                .min(DEFAULT_DIAL_TIMEOUT);
+            for target in pre_dial_targets_for_url(&doc_final_url) {
+                let p = pool.clone();
+                let ws_url = target.ws_url;
+                let origin = target.origin;
+                let ua = req_ua.clone();
+                let egress = ws_egress_check.clone();
+                ws_handles.push(std::thread::spawn(move || {
+                    p.pre_dial(
+                        &ws_url,
+                        &origin,
+                        ua.as_deref(),
+                        egress.as_ref(),
+                        dial_timeout,
+                        FIRST_FRAME_WAIT,
+                    )
+                    .ok()
+                }));
+            }
+        }
     }
 
     // 2. Discover subresources from HTML (only if primary response looks like HTML or 2xx).
@@ -624,6 +708,28 @@ where
                 });
             }
         });
+    }
+
+    // 4.5. Emit any completed server-side WebSocket handoff announcements (ENTRY_WS_HANDOFF = 12).
+    if !ws_handles.is_empty() && !aborted.load(Ordering::Relaxed) {
+        for handle in ws_handles {
+            if let Ok(Some(ann)) = handle.join() {
+                let payload = ann.to_json_bytes();
+                let entry = BundleEntry {
+                    entry_type: ENTRY_WS_HANDOFF,
+                    encoding: ENCODING_RAW,
+                    status: 101,
+                    url_hash: fnv1a_64_url(&ann.url),
+                    final_url: ann.url,
+                    content_type: "application/json".to_owned(),
+                    headers: Vec::new(),
+                    payload,
+                };
+                if !emit_entry(&entry, false) {
+                    break;
+                }
+            }
+        }
     }
 
     // 5. Emit final trailer frame.

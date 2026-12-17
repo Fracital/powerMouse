@@ -29,6 +29,7 @@ export {
 	decodeStateHydratePayload,
 	decodeTrailerPayload,
 	decodeWasmHeapPayload,
+	decodeWsHandoffPayload,
 	deriveResponseKey,
 	encodeDomSnapshotPayload,
 	encodePageBundleFrame,
@@ -36,10 +37,13 @@ export {
 	encodeStateHydratePayload,
 	encodeTrailerPayload,
 	encodeWasmHeapPayload,
+	encodeWsHandoffPayload,
 	ENTRY_DOM_SNAPSHOT,
 	ENTRY_STATE_HYDRATE,
 	ENTRY_WASM_HEAP,
+	ENTRY_WS_HANDOFF,
 	fnv1a64UrlHash,
+	normalizeWsHandoffUrl,
 	PageBundleStreamDecoder,
 	PB_ALT_ENDPOINT,
 	PB_DEFAULT_ENDPOINT,
@@ -68,6 +72,8 @@ export {
 	type StateHydratePayload,
 	type WasmHeapWireListener,
 	type WasmHeapWirePayload,
+	type WsHandoffFrame,
+	type WsHandoffPayload,
 } from '../edgeBundleWire';
 
 const U64_MASK = 0xffffffffffffffffn;

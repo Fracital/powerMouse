@@ -414,7 +414,10 @@ pub fn discover_html_subresources_with_viewport(
                     if (flags & FLAG_ICONS) != 0 {
                         entry_type = Some(ENTRY_ICON);
                     }
-                } else if rel_tokens.contains(&"preload") || rel_tokens.contains(&"modulepreload") {
+                } else if rel_tokens.contains(&"preload")
+                    || rel_tokens.contains(&"modulepreload")
+                    || rel_tokens.contains(&"prefetch")
+                {
                     let as_attr = find_attr(&attrs, "as").unwrap_or("").to_ascii_lowercase();
                     if rel_tokens.contains(&"modulepreload") || as_attr == "script" {
                         if (flags & FLAG_JS) != 0 {

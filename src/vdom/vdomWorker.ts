@@ -2681,6 +2681,13 @@ export class VdomWorkerRuntime {
 	private geometryCache: LayoutGeometryCache | null = null;
 	private pendingMutationCount = 0;
 	private flushScheduled = false;
+	private readonly pendingAdSlots: Array<{
+		nodeId: number;
+		selector: string;
+		tagName: string;
+		id: string;
+		className: string;
+	}> = [];
 	private isParsingHtml = false;
 	private loadGeneration = 0;
 	private readonly currentScriptStack: VirtualElement[] = [];
@@ -4483,22 +4490,26 @@ export class VdomWorkerRuntime {
 			},
 			onAdSlot: (slot) => {
 				if (this.disposed) return;
-				this.send(
-					WIRE_OP.CUSTOM,
-					{
-						kind: 'AD_SLOT',
-						type: 'AD_SLOT',
-						tabId: this.tabId,
-						slot: {
-							nodeId: slot.nodeId,
-							selector: slot.selector,
-							tagName: slot.tagName,
-							id: slot.id,
-							className: slot.className,
-						},
-					},
-					'STOMP_AD_SLOT',
-				);
+				this.pendingAdSlots.push({
+					nodeId: slot.nodeId,
+					selector: slot.selector,
+					tagName: slot.tagName,
+					id: slot.id,
+					className: slot.className,
+				});
+				if (!this.isParsingHtml) {
+					if (this.pendingMutationCount === 0) {
+						this.drainPendingAdSlots();
+					} else if (!this.flushScheduled) {
+						this.flushScheduled = true;
+						queueMicrotask(() => {
+							this.flushScheduled = false;
+							if (!this.disposed) {
+								this.flushMutations();
+							}
+						});
+					}
+				}
 			},
 			onOpen: (req) => this.emitOpen(req),
 			hasOpener: this.hasOpener,
@@ -4607,6 +4618,17 @@ export class VdomWorkerRuntime {
 			},
 			isChildFrame: this.isChildFrame,
 			onFlushMutations: () => this.flushMutations(),
+			onObserveLayout: (nodeId, observe) => {
+				if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						type: observe ? 'OBSERVE_LAYOUT' : 'UNOBSERVE_LAYOUT',
+						nodeId,
+					},
+					observe ? 'OBSERVE_LAYOUT' : 'UNOBSERVE_LAYOUT',
+				);
+			},
 			parentOrigin: this.parentOrigin,
 			windowName: this.windowName,
 			referrer: this.referrer,
@@ -4848,7 +4870,11 @@ export class VdomWorkerRuntime {
 			this.pendingResizeRafId = requestAnimationFrame(run);
 		} else {
 			this.pendingResizeUsesRaf = false;
-			this.pendingResizeRafId = setTimeout(run, 16);
+			this.pendingResizeRafId = null;
+			queueMicrotask(() => {
+				if (!this.resizeDispatchScheduled) return;
+				run();
+			});
 		}
 	}
 
@@ -5633,6 +5659,7 @@ export class VdomWorkerRuntime {
 		}
 		this.pendingMutationCount = 0;
 		this.flushScheduled = false;
+		this.pendingAdSlots.length = 0;
 		this.mutationRing?.flushTransferable();
 		this.transferredCanvases.clear();
 		this.canvasTransferListeners.clear();
@@ -7088,6 +7115,9 @@ export class VdomWorkerRuntime {
 				}
 			}
 		}
+		if (rawEntries.length > 0) {
+			this.domBridge?.notifyLayoutChanged?.();
+		}
 	}
 
 	private handleEvent(msg: VdomWorkerEventMessage): void {
@@ -7734,8 +7764,28 @@ export class VdomWorkerRuntime {
 		return sheetId;
 	}
 
+	private drainPendingAdSlots(): void {
+		if (this.disposed || this.pendingAdSlots.length === 0) return;
+		const slots = this.pendingAdSlots.splice(0, this.pendingAdSlots.length);
+		for (const slot of slots) {
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'AD_SLOT',
+					type: 'AD_SLOT',
+					tabId: this.tabId,
+					slot,
+				},
+				'STOMP_AD_SLOT',
+			);
+		}
+	}
+
 	flushMutations(): number {
-		if (!this.mutationRing || this.pendingMutationCount === 0) return 0;
+		if (!this.mutationRing || this.pendingMutationCount === 0) {
+			this.drainPendingAdSlots();
+			return 0;
+		}
 		const count = this.pendingMutationCount;
 		this.pendingMutationCount = 0;
 		this.flushScheduled = false;
@@ -7748,13 +7798,18 @@ export class VdomWorkerRuntime {
 					: { tabId: this.tabId, mode: 'sab', count },
 				'STOMP_MUTATIONS',
 			);
+			this.drainPendingAdSlots();
 			return count;
 		}
 
 		const buffer = this.mutationRing.flushTransferable();
-		if (!buffer) return 0;
+		if (!buffer) {
+			this.drainPendingAdSlots();
+			return 0;
+		}
 		// Pass raw Uint8Array so WireProtocol skips TLV and LZ4-compresses directly.
 		this.send(WIRE_OP.MUTATIONS, new Uint8Array(buffer), 'STOMP_MUTATIONS');
+		this.drainPendingAdSlots();
 		return count;
 	}
 
@@ -8185,6 +8240,7 @@ export class VdomWorkerRuntime {
 		this.geometryCache = null;
 		this.pendingMutationCount = 0;
 		this.flushScheduled = false;
+		this.pendingAdSlots.length = 0;
 		this.iframeNodes.clear();
 		this.emittedShadowRoots.clear();
 		this.widgetRelay?.dispose();

@@ -1453,13 +1453,19 @@ export class ViewportHost {
 	private readonly svgNodeIds = new Set<number>();
 	private readonly svgHrefMirrorNodeIds = new Set<number>();
 	private readonly mediaNodeIds = new Set<number>();
+	private readonly canvasNodeIds = new Set<number>();
 	private readonly transferredCanvases = new Set<number>();
+	private cachedMoveOrigin: { x: number; y: number } | null = null;
 	private readonly boundMediaNodes = new Map<number, () => void>();
 	private readonly mediaSources = new Map<number, MediaSource>();
 	private readonly mediaSourceCleanups = new Map<number, Array<() => void>>();
 	private readonly mediaSourceBlobUrls = new Map<number, string>();
 	private readonly revokedBlobUrls = new Set<string>();
 	private readonly nodeAttachedMs = new Map<number, number>();
+	private readonly pendingMediaCommands = new Map<
+		number,
+		Array<Record<string, unknown>>
+	>();
 	private readonly audioContexts = new Map<number, HostAudioContextEntry>();
 	private hasUserGesture = false;
 	private readonly sourceBuffers = new Map<
@@ -1475,6 +1481,7 @@ export class ViewportHost {
 	private readonly childViewports = new Map<number, ViewportHost>();
 	private readonly childContainers = new Map<number, HostDOMElementLike>();
 	private readonly hostOverlays = new Map<string, HostOverlayHandle>();
+	private readonly collapsedNodeIds = new Set<number>();
 	private hostOverlayLayer: HostDOMElementLike | null = null;
 	private readonly sharedKeyframes = new Map<string, string>();
 	private readonly sharedFonts = new Map<string, string>();
@@ -2074,9 +2081,29 @@ export class ViewportHost {
 				);
 			}
 		}
+		this.cachedMoveOrigin = null;
 		if (notifyCallback) {
-			this.onViewportResize?.(width, height, effectiveDpr);
+			// Re-measure mounted <canvas> elements, their ancestor containers, and
+			// document roots so percentage/flex/grid/viewport-sized canvases and
+			// ResizeObserver targets receive fresh rects BEFORE VIEWPORT_RESIZE.
+			for (const rootId of this.rootRoles.keys()) {
+				this.dirtyLayoutNodeIds.add(rootId);
+			}
+			for (const canvasId of this.canvasNodeIds) {
+				this.dirtyLayoutNodeIds.add(canvasId);
+				let cur = this.getNode(canvasId)?.parentNode ?? null;
+				let depth = 0;
+				while (cur && depth < 16) {
+					const parentId = this.nodeIds.get(cur);
+					if (parentId !== undefined && parentId > 0) {
+						this.dirtyLayoutNodeIds.add(parentId);
+					}
+					cur = cur.parentNode ?? null;
+					depth++;
+				}
+			}
 			this.syncDirtyLayouts();
+			this.onViewportResize?.(width, height, effectiveDpr);
 		}
 	}
 
@@ -2264,6 +2291,7 @@ export class ViewportHost {
 			overlay.dispose();
 		}
 		this.hostOverlays.clear();
+		this.collapsedNodeIds.clear();
 		if (this.hostOverlayLayer && this.hostOverlayLayer.parentNode) {
 			this.hostOverlayLayer.parentNode.removeChild(this.hostOverlayLayer);
 		}
@@ -2279,6 +2307,8 @@ export class ViewportHost {
 		this.svgHrefMirrorNodeIds.clear();
 		this.nodeTagNames.clear();
 		this.mediaNodeIds.clear();
+		this.canvasNodeIds.clear();
+		this.cachedMoveOrigin = null;
 		this.rootRoles.clear();
 		this.rootOverflowDirty = false;
 		this.rootOverflowX = this.defaultRootOverflow;
@@ -2315,6 +2345,7 @@ export class ViewportHost {
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
 		this.nodeAttachedMs.clear();
+		this.pendingMediaCommands.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 
@@ -3038,7 +3069,9 @@ export class ViewportHost {
 		this.svgNodeIds.delete(id);
 		this.svgHrefMirrorNodeIds.delete(id);
 		this.mediaNodeIds.delete(id);
+		this.canvasNodeIds.delete(id);
 		this.nodeAttachedMs.delete(id);
+		this.pendingMediaCommands.delete(id);
 		const unbind = this.boundMediaNodes.get(id);
 		if (unbind) {
 			unbind();
@@ -3653,6 +3686,16 @@ export class ViewportHost {
 					if (tag === 'video' || tag === 'audio') {
 						this.mediaNodeIds.add(cmd.nodeId);
 						this.bindMediaElementListeners(cmd.nodeId, el);
+						const queued = this.pendingMediaCommands.get(cmd.nodeId);
+						if (queued && queued.length > 0) {
+							this.pendingMediaCommands.delete(cmd.nodeId);
+							for (const pendingCmd of queued) {
+								this.handleMediaCommand(pendingCmd);
+							}
+						}
+					}
+					if (tag === 'canvas') {
+						this.canvasNodeIds.add(cmd.nodeId);
 					}
 					if (
 						tag === 'canvas' &&
@@ -3777,6 +3820,9 @@ export class ViewportHost {
 						isHtmlRoot,
 					);
 					node.setAttribute(rawName, safeStyle);
+					if (this.collapsedNodeIds.has(cmd.nodeId)) {
+						node.style.setProperty('display', 'none', 'important');
+					}
 					if (this.childViewports.has(cmd.nodeId)) {
 						if (!/(?:^|;)\s*display\s*:/i.test(safeStyle)) {
 							node.style.setProperty('display', 'block');
@@ -3907,6 +3953,15 @@ export class ViewportHost {
 						const compactLower =
 							stripAsciiControlAndSpace(outValue).toLowerCase();
 						if (
+							attrLower === 'src' &&
+							compactLower.startsWith('blob:') &&
+							this.nodeAttachedMs.has(cmd.nodeId)
+						) {
+							// Preserve the host MediaSource blob URL attached via media_attach_ms;
+							// never overwrite it with the worker's synthetic blob: URL from SET_ATTR.
+							return;
+						}
+						if (
 							!compactLower.startsWith('blob:') &&
 							!compactLower.startsWith('data:') &&
 							!compactLower.startsWith('#')
@@ -3949,7 +4004,7 @@ export class ViewportHost {
 										const isHighPriorityImg =
 											isSvgHref ||
 											(nodeTag === 'img' &&
-												this.inflightBlobFetches.size < 4 &&
+												this.inflightBlobFetches.size < 12 &&
 												(node.getAttribute?.('loading') ?? '').toLowerCase() !==
 													'lazy');
 										void this.fetchAssetBlobUrlDeduped(
@@ -4077,6 +4132,11 @@ export class ViewportHost {
 									)
 									.join(', ');
 							} else {
+								const isHighPrioritySrcset =
+									nodeTag === 'img' &&
+									this.inflightBlobFetches.size < 12 &&
+									(node.getAttribute?.('loading') ?? '').toLowerCase() !==
+										'lazy';
 								void Promise.all(
 									candidates.map(async ({ absUrl, desc }) => {
 										if (
@@ -4087,7 +4147,10 @@ export class ViewportHost {
 										}
 										const cached = this.resolvedBlobUrls.get(absUrl);
 										if (cached) return `${cached}${desc}`;
-										const blobUrl = await this.fetchAssetBlobUrlDeduped(absUrl);
+										const blobUrl = await this.fetchAssetBlobUrlDeduped(
+											absUrl,
+											isHighPrioritySrcset,
+										);
 										if (blobUrl) {
 											this.setResolvedBlobUrl(absUrl, blobUrl);
 											return `${blobUrl}${desc}`;
@@ -4183,6 +4246,9 @@ export class ViewportHost {
 					if (attrLower === 'media') {
 						this.sourceMediaAttrs.delete(cmd.nodeId);
 					}
+					if (attrLower === 'src') {
+						this.nodeAttachedMs.delete(cmd.nodeId);
+					}
 					const outName = this.svgNodeIds.has(cmd.nodeId)
 						? (SVG_CANONICAL_ATTRS.get(attrLower) ?? rawName)
 						: rawName;
@@ -4205,6 +4271,12 @@ export class ViewportHost {
 						}
 					} else {
 						node.removeAttribute(outName);
+						if (
+							attrLower === 'style' &&
+							this.collapsedNodeIds.has(cmd.nodeId)
+						) {
+							node.style.setProperty('display', 'none', 'important');
+						}
 						if (this.childViewports.has(cmd.nodeId)) {
 							if (attrLower === 'style') {
 								node.style.setProperty('display', 'block');
@@ -5061,6 +5133,7 @@ export class ViewportHost {
 	}
 
 	private flushPendingMoveEvents(): void {
+		this.cachedMoveOrigin = null;
 		if (this.pendingMoveFrameId !== null) {
 			this.cancelFrame(this.pendingMoveFrameId);
 			this.pendingMoveFrameId = null;
@@ -5619,7 +5692,8 @@ export class ViewportHost {
 		const prev = this.pendingMoveEvents.get(type);
 		if (prev) {
 			prev.nodeId = nodeId;
-			const origin = this.getRootOrigin();
+			const origin =
+				this.cachedMoveOrigin ?? (this.cachedMoveOrigin = this.getRootOrigin());
 			if (Number.isFinite(rawEvent?.clientX)) {
 				prev.clientX = rawEvent.clientX - origin.x;
 			}
@@ -5661,7 +5735,8 @@ export class ViewportHost {
 					rawEvent?.cancelable ?? type !== 'pointerrawupdate',
 				),
 			};
-			const origin = this.getRootOrigin();
+			const origin =
+				this.cachedMoveOrigin ?? (this.cachedMoveOrigin = this.getRootOrigin());
 			if (Number.isFinite(rawEvent?.clientX)) {
 				forwarded.clientX = rawEvent.clientX - origin.x;
 			}
@@ -6208,6 +6283,27 @@ export class ViewportHost {
 						}
 					} else if (nodeId > 0) {
 						this.dirtyLayoutNodeIds.add(nodeId);
+						const scrolledNode = this.getNode(nodeId) as
+							| (HostDOMElementLike & {
+									contains?: (other: unknown) => boolean;
+							  })
+							| undefined;
+						if (scrolledNode && typeof scrolledNode.contains === 'function') {
+							for (const id of this.lastLayoutMetrics.keys()) {
+								if (id === nodeId) continue;
+								const candidate = this.getNode(id);
+								if (candidate && scrolledNode.contains(candidate)) {
+									this.dirtyLayoutNodeIds.add(id);
+								}
+							}
+							for (const id of this.observedLayoutNodeIds) {
+								if (id === nodeId) continue;
+								const candidate = this.getNode(id);
+								if (candidate && scrolledNode.contains(candidate)) {
+									this.dirtyLayoutNodeIds.add(id);
+								}
+							}
+						}
 					}
 					this.syncDirtyLayouts();
 				}
@@ -6507,13 +6603,16 @@ export class ViewportHost {
 
 		let mountedInline = false;
 		if (options.replaceNodeId !== undefined) {
-			const existing = this.getNode(options.replaceNodeId);
-			if (existing && existing.parentNode) {
-				slotEl.style.setProperty('display', 'block');
-				existing.parentNode.insertBefore(slotEl, existing);
-				existing.parentNode.removeChild(existing);
-				mountedInline = true;
+			const existing = this.getNode(options.replaceNodeId) as
+				HostDOMElementLike | undefined;
+			if (!existing || !existing.parentNode) {
+				nestedViewport?.dispose();
+				return null;
 			}
+			slotEl.style.setProperty('display', 'block');
+			existing.parentNode.insertBefore(slotEl, existing);
+			this.collapseNode(options.replaceNodeId);
+			mountedInline = true;
 		}
 
 		if (!mountedInline) {
@@ -6565,6 +6664,21 @@ export class ViewportHost {
 		const existing = this.hostOverlays.get(slotId);
 		if (!existing) return false;
 		existing.dispose();
+		return true;
+	}
+
+	/**
+	 * Collapses (hides with `display: none !important`) a mirrored guest node
+	 * inside the closed ShadowRoot (e.g. a blocked, overflowed, or replaced ad
+	 * slot) while keeping the node in its parent so later DOM mutations never
+	 * fail with NotFoundError.
+	 */
+	collapseNode(nodeId: number): boolean {
+		if (this.disposed || nodeId <= 0) return false;
+		this.collapsedNodeIds.add(nodeId);
+		const existing = this.getNode(nodeId) as HostDOMElementLike | undefined;
+		if (!existing || existing.nodeType !== 1) return false;
+		existing.style.setProperty('display', 'none', 'important');
 		return true;
 	}
 
@@ -6788,6 +6902,25 @@ export class ViewportHost {
 				break;
 			}
 		}
+	}
+
+	private queuePendingMediaCommand(
+		nodeId: number,
+		cmd: Record<string, unknown>,
+	): void {
+		let queue = this.pendingMediaCommands.get(nodeId);
+		if (!queue) {
+			if (this.pendingMediaCommands.size >= 64) {
+				const oldest = this.pendingMediaCommands.keys().next().value;
+				if (oldest !== undefined) this.pendingMediaCommands.delete(oldest);
+			}
+			queue = [];
+			this.pendingMediaCommands.set(nodeId, queue);
+		}
+		if (queue.length >= 32) {
+			queue.shift();
+		}
+		queue.push(cmd);
 	}
 
 	handleMediaCommand(cmd: Record<string, unknown>): void {
@@ -7052,12 +7185,62 @@ export class ViewportHost {
 				}
 				return;
 			}
+			case 'ms_sb_prop': {
+				const sbId = Number(cmd.sbId);
+				const entry = this.sourceBuffers.get(sbId);
+				if (!entry) return;
+				const prop = String(cmd.prop ?? '');
+				const val = cmd.value;
+				const op = (): void => {
+					const sbAny = entry.sb as unknown as Record<string, unknown>;
+					switch (prop) {
+						case 'mode':
+							if (val === 'segments' || val === 'sequence') {
+								sbAny.mode = val;
+							}
+							break;
+						case 'timestampOffset': {
+							const n = Number(val);
+							if (Number.isFinite(n)) sbAny.timestampOffset = n;
+							break;
+						}
+						case 'appendWindowStart': {
+							const n = Number(val);
+							if (Number.isFinite(n) && n >= 0) sbAny.appendWindowStart = n;
+							break;
+						}
+						case 'appendWindowEnd': {
+							const n = Number(val);
+							if (n === Infinity || (Number.isFinite(n) && n > 0)) {
+								sbAny.appendWindowEnd = n;
+							}
+							break;
+						}
+					}
+				};
+				if (entry.sb.updating || entry.queue.length > 0) {
+					entry.queue.push(op);
+				} else {
+					try {
+						op();
+					} catch {
+						// Ignore InvalidStateError if SourceBuffer is updating or detached.
+					}
+				}
+				return;
+			}
 			case 'media_attach_ms': {
 				const nodeId = Number(cmd.nodeId);
 				const msId = Number(cmd.msId);
 				const blobUrl = this.mediaSourceBlobUrls.get(msId);
 				const el = this.resolveMediaElement(nodeId);
-				if (!el || !blobUrl) return;
+				if (!el) {
+					if (Number.isFinite(nodeId) && nodeId > 0 && blobUrl) {
+						this.queuePendingMediaCommand(nodeId, cmd);
+					}
+					return;
+				}
+				if (!blobUrl) return;
 				this.bumpAttrGen(nodeId, 'media_src');
 				this.bumpAttrGen(nodeId, 'src');
 				this.nodeAttachedMs.set(nodeId, msId);
@@ -7069,7 +7252,12 @@ export class ViewportHost {
 			case 'media_play': {
 				const nodeId = Number(cmd.nodeId);
 				const el = this.resolveMediaElement(nodeId);
-				if (!el) return;
+				if (!el) {
+					if (Number.isFinite(nodeId) && nodeId > 0) {
+						this.queuePendingMediaCommand(nodeId, cmd);
+					}
+					return;
+				}
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
 				const mediaEl = el as unknown as { play?: () => Promise<void> };
@@ -7081,7 +7269,12 @@ export class ViewportHost {
 			case 'media_pause': {
 				const nodeId = Number(cmd.nodeId);
 				const el = this.resolveMediaElement(nodeId);
-				if (!el) return;
+				if (!el) {
+					if (Number.isFinite(nodeId) && nodeId > 0) {
+						this.queuePendingMediaCommand(nodeId, cmd);
+					}
+					return;
+				}
 				const mediaEl = el as unknown as { pause?: () => void };
 				if (typeof mediaEl.pause === 'function') {
 					mediaEl.pause();
@@ -7092,7 +7285,13 @@ export class ViewportHost {
 				const nodeId = Number(cmd.nodeId);
 				const el = this.resolveMediaElement(nodeId);
 				const time = Number(cmd.currentTime ?? cmd.time);
-				if (!el || !Number.isFinite(time)) return;
+				if (!el) {
+					if (Number.isFinite(nodeId) && nodeId > 0 && Number.isFinite(time)) {
+						this.queuePendingMediaCommand(nodeId, cmd);
+					}
+					return;
+				}
+				if (!Number.isFinite(time)) return;
 				(el as unknown as { currentTime: number }).currentTime = Math.max(
 					0,
 					time,
@@ -7102,7 +7301,12 @@ export class ViewportHost {
 			case 'media_load': {
 				const nodeId = Number(cmd.nodeId);
 				const el = this.resolveMediaElement(nodeId);
-				if (!el) return;
+				if (!el) {
+					if (Number.isFinite(nodeId) && nodeId > 0) {
+						this.queuePendingMediaCommand(nodeId, cmd);
+					}
+					return;
+				}
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
 				const mediaEl = el as unknown as { load?: () => void };
@@ -7114,7 +7318,12 @@ export class ViewportHost {
 			case 'media_set_prop': {
 				const nodeId = Number(cmd.nodeId);
 				const el = this.resolveMediaElement(nodeId);
-				if (!el) return;
+				if (!el) {
+					if (Number.isFinite(nodeId) && nodeId > 0) {
+						this.queuePendingMediaCommand(nodeId, cmd);
+					}
+					return;
+				}
 				const prop = String(cmd.prop ?? cmd.name ?? '');
 				const val = cmd.value;
 				const mediaEl = el as unknown as Record<string, unknown>;
@@ -8310,6 +8519,7 @@ export class ViewportHost {
 			overlay.dispose();
 		}
 		this.hostOverlays.clear();
+		this.collapsedNodeIds.clear();
 		this.hostOverlayLayer = null;
 
 		for (const child of this.childViewports.values()) {
@@ -8322,6 +8532,8 @@ export class ViewportHost {
 		this.svgHrefMirrorNodeIds.clear();
 		this.nodeTagNames.clear();
 		this.mediaNodeIds.clear();
+		this.canvasNodeIds.clear();
+		this.cachedMoveOrigin = null;
 		this.rootRoles.clear();
 		this.rootOverflowDirty = false;
 		this.rootOverflowX = this.defaultRootOverflow;
@@ -8358,6 +8570,7 @@ export class ViewportHost {
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
 		this.nodeAttachedMs.clear();
+		this.pendingMediaCommands.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 

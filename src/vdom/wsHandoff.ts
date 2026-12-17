@@ -1,0 +1,445 @@
+/**
+ * Client-side adoption of server-handshaken WebSockets (`ENTRY_WS_HANDOFF = 12`)
+ * over holyWisp TCP streams (`<32-hex-token>.ws-handoff.stomp.internal:443`).
+ *
+ * Wire framing over the Wisp TCP stream (bidirectional):
+ *   `[opcode: u8][len: u32 LE][payload: len bytes]`
+ *   where opcode:
+ *     1 = text (UTF-8)
+ *     2 = binary
+ *     8 = close (`[code: u16 BE][reason UTF-8]`, or empty)
+ *     9 = ping
+ *    10 = pong
+ */
+
+import type { WsHandoffFrame, WsHandoffPayload } from '../edgeBundleWire';
+import type { StreamMessage } from '../transport/messages';
+
+export const WS_HANDOFF_SENTINEL_SUFFIX = '.ws-handoff.stomp.internal';
+export const WS_HANDOFF_PORT = 443;
+
+export const WS_HANDOFF_OP_TEXT = 1;
+export const WS_HANDOFF_OP_BINARY = 2;
+export const WS_HANDOFF_OP_CLOSE = 8;
+export const WS_HANDOFF_OP_PING = 9;
+export const WS_HANDOFF_OP_PONG = 10;
+
+const MAX_WIRE_FRAME_BYTES = 4 * 1024 * 1024;
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+export type OpenTcpStreamFn = (
+	host: string,
+	port: number,
+) => Promise<MessagePort>;
+
+export interface DecodedHandoffWireFrame {
+	opcode: number;
+	payload: Uint8Array;
+}
+
+export function encodeHandoffWireFrame(
+	opcode: number,
+	payload: Uint8Array,
+): ArrayBuffer {
+	const buf = new ArrayBuffer(5 + payload.byteLength);
+	const out = new Uint8Array(buf);
+	const view = new DataView(buf);
+	out[0] = opcode & 0xff;
+	view.setUint32(1, payload.byteLength >>> 0, true);
+	out.set(payload, 5);
+	return buf;
+}
+
+export function encodeClosePayload(code?: number, reason?: string): Uint8Array {
+	if (code === undefined) return new Uint8Array(0);
+	const reasonBytes = reason ? textEncoder.encode(reason) : new Uint8Array(0);
+	const out = new Uint8Array(2 + reasonBytes.byteLength);
+	new DataView(out.buffer).setUint16(0, code & 0xffff, false);
+	out.set(reasonBytes, 2);
+	return out;
+}
+
+export function decodeClosePayload(payload: Uint8Array): {
+	code: number;
+	reason: string;
+} {
+	if (payload.byteLength < 2) {
+		return { code: 1005, reason: '' };
+	}
+	const code = new DataView(
+		payload.buffer,
+		payload.byteOffset,
+		payload.byteLength,
+	).getUint16(0, false);
+	const reason =
+		payload.byteLength > 2 ? textDecoder.decode(payload.subarray(2)) : '';
+	return { code, reason };
+}
+
+export class HandoffWireStreamDecoder {
+	private pending = new Uint8Array(0);
+
+	push(chunk: Uint8Array): DecodedHandoffWireFrame[] {
+		if (chunk.byteLength === 0) return [];
+		let buf: Uint8Array;
+		if (this.pending.byteLength === 0) {
+			buf = chunk;
+		} else {
+			buf = new Uint8Array(this.pending.byteLength + chunk.byteLength);
+			buf.set(this.pending, 0);
+			buf.set(chunk, this.pending.byteLength);
+		}
+
+		const frames: DecodedHandoffWireFrame[] = [];
+		let offset = 0;
+
+		while (offset + 5 <= buf.byteLength) {
+			const opcode = buf[offset];
+			const len = new DataView(
+				buf.buffer,
+				buf.byteOffset + offset + 1,
+				4,
+			).getUint32(0, true);
+			if (len > MAX_WIRE_FRAME_BYTES) {
+				throw new RangeError(`WS handoff frame exceeds max size (${len})`);
+			}
+			if (offset + 5 + len > buf.byteLength) {
+				break;
+			}
+			const payload = buf.slice(offset + 5, offset + 5 + len);
+			frames.push({ opcode, payload });
+			offset += 5 + len;
+		}
+
+		this.pending =
+			offset < buf.byteLength ? buf.slice(offset) : new Uint8Array(0);
+		return frames;
+	}
+}
+
+function decodeBase64ToArrayBuffer(b64: string): ArrayBuffer {
+	if (typeof atob === 'function') {
+		const bin = atob(b64);
+		const out = new Uint8Array(bin.length);
+		for (let i = 0; i < bin.length; i++) {
+			out[i] = bin.charCodeAt(i);
+		}
+		return out.buffer;
+	}
+	const alphabet =
+		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	const clean = b64.replace(/[^A-Za-z0-9+/]/g, '');
+	const outLen = Math.floor((clean.length * 3) / 4);
+	const out = new Uint8Array(outLen);
+	let o = 0;
+	for (let i = 0; i < clean.length; i += 4) {
+		const c0 = alphabet.indexOf(clean[i]);
+		const c1 = alphabet.indexOf(clean[i + 1]);
+		const c2 = i + 2 < clean.length ? alphabet.indexOf(clean[i + 2]) : -1;
+		const c3 = i + 3 < clean.length ? alphabet.indexOf(clean[i + 3]) : -1;
+		if (c0 < 0 || c1 < 0) break;
+		out[o++] = (c0 << 2) | (c1 >> 4);
+		if (c2 >= 0 && o < outLen) out[o++] = ((c1 & 0x0f) << 4) | (c2 >> 2);
+		if (c3 >= 0 && o < outLen) out[o++] = ((c2 & 0x03) << 6) | c3;
+	}
+	return out.buffer;
+}
+
+function replayBufferedFrame(
+	frame: WsHandoffFrame,
+	onmessage: (data: string | ArrayBuffer) => void,
+	onclose: (code: number, reason: string) => void,
+): boolean {
+	if (frame.opcode === WS_HANDOFF_OP_TEXT) {
+		onmessage(frame.data ?? '');
+		return false;
+	}
+	if (frame.opcode === WS_HANDOFF_OP_BINARY) {
+		onmessage(decodeBase64ToArrayBuffer(frame.data ?? ''));
+		return false;
+	}
+	if (frame.opcode === WS_HANDOFF_OP_CLOSE) {
+		onclose(frame.code ?? 1005, frame.reason ?? '');
+		return true;
+	}
+	return false;
+}
+
+export interface AdoptWsHandoffResult {
+	send: (
+		data: string | ArrayBuffer | ArrayBufferView | Uint8Array | Blob,
+	) => void;
+	close: (code?: number, reason?: string) => void;
+}
+
+/**
+ * Adopt a pre-handshaken live WebSocket via holyWisp TCP stream.
+ * If adoption fails (expired/rejected token or unsupported transport),
+ * seamlessly invokes `fallback()` and forwards any queued sends/closes.
+ */
+export function adoptWsHandoff(
+	handoff: WsHandoffPayload,
+	openTcpStream: OpenTcpStreamFn,
+	onopen: (protocol: string, extensions: string) => void,
+	onmessage: (data: string | ArrayBuffer | Blob | Uint8Array) => void,
+	onclose: (code: number, reason: string) => void,
+	fallback: () => AdoptWsHandoffResult | null,
+): AdoptWsHandoffResult {
+	let port: MessagePort | null = null;
+	let fallbackEntry: AdoptWsHandoffResult | null = null;
+	let closed = false;
+	let closeFired = false;
+	let closeCode: number | undefined;
+	let closeReason: string | undefined;
+	const pendingSends: Array<
+		string | ArrayBuffer | ArrayBufferView | Uint8Array | Blob
+	> = [];
+
+	const fireCloseOnce = (code: number, reason: string): void => {
+		if (closeFired) return;
+		closeFired = true;
+		closed = true;
+		onclose(code, reason);
+	};
+
+	const sendFrameToPort = (
+		targetPort: MessagePort,
+		data: string | ArrayBuffer | ArrayBufferView | Uint8Array | Blob,
+	): void => {
+		if (typeof data === 'string') {
+			const encoded = encodeHandoffWireFrame(
+				WS_HANDOFF_OP_TEXT,
+				textEncoder.encode(data),
+			);
+			targetPort.postMessage(
+				{ type: 'data', data: encoded } satisfies StreamMessage,
+				[encoded],
+			);
+			return;
+		}
+		if (data instanceof ArrayBuffer) {
+			const encoded = encodeHandoffWireFrame(
+				WS_HANDOFF_OP_BINARY,
+				new Uint8Array(data),
+			);
+			targetPort.postMessage(
+				{ type: 'data', data: encoded } satisfies StreamMessage,
+				[encoded],
+			);
+			return;
+		}
+		if (ArrayBuffer.isView(data)) {
+			const view = new Uint8Array(
+				data.buffer,
+				data.byteOffset,
+				data.byteLength,
+			);
+			const encoded = encodeHandoffWireFrame(WS_HANDOFF_OP_BINARY, view);
+			targetPort.postMessage(
+				{ type: 'data', data: encoded } satisfies StreamMessage,
+				[encoded],
+			);
+			return;
+		}
+		if (typeof Blob !== 'undefined' && data instanceof Blob) {
+			void data.arrayBuffer().then((ab) => {
+				if (closed || !port) return;
+				const encoded = encodeHandoffWireFrame(
+					WS_HANDOFF_OP_BINARY,
+					new Uint8Array(ab),
+				);
+				try {
+					port.postMessage(
+						{ type: 'data', data: encoded } satisfies StreamMessage,
+						[encoded],
+					);
+				} catch {
+					// Ignore send on closed port.
+				}
+			});
+		}
+	};
+
+	const send = (
+		data: string | ArrayBuffer | ArrayBufferView | Uint8Array | Blob,
+	): void => {
+		if (closed) return;
+		if (fallbackEntry) {
+			fallbackEntry.send(data);
+			return;
+		}
+		if (port) {
+			try {
+				sendFrameToPort(port, data);
+			} catch {
+				// Ignore send on closed port.
+			}
+			return;
+		}
+		pendingSends.push(data);
+	};
+
+	const close = (code?: number, reason?: string): void => {
+		if (closed) return;
+		closed = true;
+		closeCode = code;
+		closeReason = reason;
+		pendingSends.length = 0;
+		if (fallbackEntry) {
+			fallbackEntry.close(code, reason);
+			return;
+		}
+		if (port) {
+			try {
+				const frame = encodeHandoffWireFrame(
+					WS_HANDOFF_OP_CLOSE,
+					encodeClosePayload(code ?? 1000, reason ?? ''),
+				);
+				port.postMessage(
+					{ type: 'data', data: frame } satisfies StreamMessage,
+					[frame],
+				);
+				port.postMessage({ type: 'close' } satisfies StreamMessage);
+				port.close();
+			} catch {
+				// Ignore close errors.
+			}
+			port = null;
+			fireCloseOnce(code ?? 1000, reason ?? '');
+		}
+	};
+
+	const host = `${handoff.token}${WS_HANDOFF_SENTINEL_SUFFIX}`;
+	void openTcpStream(host, WS_HANDOFF_PORT).then(
+		(openedPort) => {
+			if (closed) {
+				try {
+					openedPort.postMessage({ type: 'close' } satisfies StreamMessage);
+					openedPort.close();
+				} catch {
+					// Ignore close errors.
+				}
+				fireCloseOnce(closeCode ?? 1000, closeReason ?? '');
+				return;
+			}
+
+			port = openedPort;
+			const decoder = new HandoffWireStreamDecoder();
+
+			openedPort.onmessage = (ev: MessageEvent<StreamMessage>) => {
+				if (closed) return;
+				const msg = ev.data;
+				if (!msg || typeof msg !== 'object') return;
+				if (msg.type === 'close') {
+					try {
+						openedPort.close();
+					} catch {
+						// Ignore.
+					}
+					port = null;
+					fireCloseOnce(1006, msg.reason ?? '');
+					return;
+				}
+				if (msg.type === 'data') {
+					let frames: DecodedHandoffWireFrame[];
+					try {
+						frames = decoder.push(new Uint8Array(msg.data));
+					} catch {
+						try {
+							openedPort.postMessage({ type: 'close' } satisfies StreamMessage);
+							openedPort.close();
+						} catch {
+							// Ignore.
+						}
+						port = null;
+						fireCloseOnce(1002, 'Protocol error');
+						return;
+					}
+					for (const frame of frames) {
+						if (closed) break;
+						if (frame.opcode === WS_HANDOFF_OP_TEXT) {
+							onmessage(textDecoder.decode(frame.payload));
+						} else if (frame.opcode === WS_HANDOFF_OP_BINARY) {
+							const copy = new Uint8Array(frame.payload.byteLength);
+							copy.set(frame.payload);
+							onmessage(copy.buffer);
+						} else if (frame.opcode === WS_HANDOFF_OP_PING) {
+							const pong = encodeHandoffWireFrame(
+								WS_HANDOFF_OP_PONG,
+								frame.payload,
+							);
+							try {
+								openedPort.postMessage(
+									{ type: 'data', data: pong } satisfies StreamMessage,
+									[pong],
+								);
+							} catch {
+								// Ignore.
+							}
+						} else if (frame.opcode === WS_HANDOFF_OP_CLOSE) {
+							const { code, reason } = decodeClosePayload(frame.payload);
+							try {
+								openedPort.close();
+							} catch {
+								// Ignore.
+							}
+							port = null;
+							fireCloseOnce(code, reason);
+							break;
+						}
+					}
+				}
+			};
+			if (typeof openedPort.start === 'function') {
+				openedPort.start();
+			}
+
+			// Fire `open` immediately and replay buffered frames (e.g. Discord `hello`) on tick 0.
+			onopen(handoff.protocol || '', '');
+			for (const bf of handoff.bufferedFrames) {
+				if (closed) break;
+				const wasClose = replayBufferedFrame(bf, onmessage, (c, r) => {
+					try {
+						openedPort.close();
+					} catch {
+						// Ignore.
+					}
+					port = null;
+					fireCloseOnce(c, r);
+				});
+				if (wasClose) return;
+			}
+
+			// Flush any frames the guest queued before openTcpStream resolved.
+			while (!closed && port && pendingSends.length > 0) {
+				const next = pendingSends.shift()!;
+				try {
+					sendFrameToPort(port, next);
+				} catch {
+					break;
+				}
+			}
+		},
+		() => {
+			// Seamless fallback to normal proxied WebSocket on rejection/expiry/unsupported transport.
+			if (closed) {
+				fireCloseOnce(closeCode ?? 1000, closeReason ?? '');
+				return;
+			}
+			const fb = fallback();
+			if (!fb) {
+				fireCloseOnce(1006, 'WebSocket fallback unavailable');
+				return;
+			}
+			fallbackEntry = fb;
+			while (!closed && pendingSends.length > 0) {
+				const next = pendingSends.shift()!;
+				fb.send(next);
+			}
+		},
+	);
+
+	return { send, close };
+}

@@ -17,7 +17,9 @@ import {
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodeStateHydratePayload,
+	decodeWsHandoffPayload,
 	encodePageBundleRequest,
+	normalizeWsHandoffUrl,
 	PageBundleStreamDecoder,
 	PB_DEFAULT_ENDPOINT,
 	PB_DEFAULT_FLAGS,
@@ -25,6 +27,7 @@ import {
 	type DomSnapshotPayload,
 	type PageBundleEntry,
 	type StateHydratePayload,
+	type WsHandoffPayload,
 } from '../edgeBundleWire';
 import { registrableDomain } from '../partition';
 import { getPublicSuffix } from '../suffix';
@@ -290,6 +293,10 @@ export class SwEdgeBundleManager {
 	private activeStreams = 0;
 	private readonly subresources = new Map<string, SwPreloadedEntry>();
 	private readonly redirectHtml = new Map<string, SwPreloadedEntry>();
+	private readonly wsHandoffs = new Map<
+		string,
+		{ payload: WsHandoffPayload; expiresAt: number }
+	>();
 	private readonly waiters = new Map<
 		string,
 		Array<(entry: SwPreloadedEntry | null) => void>
@@ -332,7 +339,34 @@ export class SwEdgeBundleManager {
 	clear(): void {
 		this.subresources.clear();
 		this.redirectHtml.clear();
+		this.wsHandoffs.clear();
 		this.flushAllWaiters();
+	}
+
+	/** Peek an unexpired server-handshaken WebSocket handoff for `url` without consuming it. */
+	peekWsHandoff(url: string, now = Date.now()): WsHandoffPayload | null {
+		const norm = normalizeWsHandoffUrl(url);
+		if (!norm) return null;
+		const rec = this.wsHandoffs.get(norm);
+		if (!rec) return null;
+		if (now >= rec.expiresAt) {
+			this.wsHandoffs.delete(norm);
+			return null;
+		}
+		return rec.payload;
+	}
+
+	/** Atomically consume an unexpired server-handshaken WebSocket handoff for `url`. */
+	consumeWsHandoff(url: string, now = Date.now()): WsHandoffPayload | null {
+		const norm = normalizeWsHandoffUrl(url);
+		if (!norm) return null;
+		const rec = this.wsHandoffs.get(norm);
+		if (!rec) return null;
+		this.wsHandoffs.delete(norm);
+		if (now >= rec.expiresAt) {
+			return null;
+		}
+		return rec.payload;
 	}
 
 	/**
@@ -640,6 +674,26 @@ export class SwEdgeBundleManager {
 				}
 				if (pendingSsrState) {
 					await flushPendingSsrSnapshot();
+				}
+				return;
+			}
+
+			if (entry.entryType === PB_ENTRY_TYPE.WS_HANDOFF) {
+				try {
+					const handoff = decodeWsHandoffPayload(entry.payload);
+					const norm = normalizeWsHandoffUrl(handoff.url);
+					if (norm) {
+						if (this.wsHandoffs.size >= 64) {
+							const oldest = this.wsHandoffs.keys().next().value;
+							if (oldest !== undefined) this.wsHandoffs.delete(oldest);
+						}
+						this.wsHandoffs.set(norm, {
+							payload: handoff,
+							expiresAt: Date.now() + handoff.ttlMs,
+						});
+					}
+				} catch {
+					// Ignore malformed WS handoff payload.
 				}
 				return;
 			}

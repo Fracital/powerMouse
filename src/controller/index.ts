@@ -169,6 +169,7 @@ import serveTransport, {
 	type DecorateHandshake,
 } from '../transport/serveTransport';
 import { withSharedWorker } from '../transport/sharedWorker';
+import StreamTransport from '../transport/StreamTransport';
 import TransparentHttpTransport, {
 	AdSessionTracker,
 } from '../transport/transparentHttp';
@@ -6936,11 +6937,18 @@ export class StompController extends EventTarget {
 
 		const initOnAdSlot = this.#init.onAdSlot;
 		const optionsOnAdSlot = options.onAdSlot;
+		const classifySlotKind = (w: number, h: number): AdSlotKind => {
+			if (w >= 728 && h > 160) return 'billboard';
+			if (w >= 728 && h <= 160) return 'leaderboard';
+			if (w >= 300 && w <= 420 && h >= 500) return 'half-page';
+			if (w >= 336 && w < 728 && h >= 240) return 'large-rect';
+			if (w >= 160 && w < 300 && h >= 400) return 'skyscraper';
+			return 'medium-rect';
+		};
 		const onAdSlot =
 			optionsOnAdSlot || initOnAdSlot
 				? (rawSlot: unknown) => {
-						optionsOnAdSlot?.(rawSlot);
-						if (!initOnAdSlot || !rawSlot || typeof rawSlot !== 'object') {
+						if (!rawSlot || typeof rawSlot !== 'object') {
 							return;
 						}
 						const rec = rawSlot as {
@@ -6953,13 +6961,16 @@ export class StompController extends EventTarget {
 							shadowRef && nodeId > 0
 								? shadowRef.viewport.measureNodeLayout(nodeId)
 								: null;
-						const width = measured?.width || 300;
-						const height = measured?.height || 250;
+						const width =
+							measured && measured.width >= 120 ? measured.width : 300;
+						const height =
+							measured && measured.height >= 50 ? measured.height : 250;
+						const kind = classifySlotKind(width, height);
 						const handle: AdSlotHandle = {
 							slotId,
 							frameId: shadowRef?.tabId ?? '',
 							url: currentPageUrl,
-							kind: 'medium-rect',
+							kind,
 							width,
 							height,
 							source: 'cosmetic',
@@ -6974,16 +6985,43 @@ export class StompController extends EventTarget {
 										height: opts?.height ?? height,
 									},
 								});
-								return overlay
-									? (overlay.element as unknown as HTMLElement)
-									: null;
+								if (!overlay) return null;
+								if (opts?.waitForReady) {
+									overlay.element.style.setProperty(
+										'opacity',
+										'0',
+										'important',
+									);
+									overlay.element.style.setProperty(
+										'pointer-events',
+										'none',
+										'important',
+									);
+								}
+								return overlay.element as unknown as HTMLElement;
 							},
-							reveal: () => {},
+							reveal: () => {
+								const overlay = shadowRef?.viewport.getHostOverlay(slotId);
+								if (!overlay) return;
+								overlay.element.style.setProperty('opacity', '1', 'important');
+								overlay.element.style.setProperty(
+									'pointer-events',
+									'auto',
+									'important',
+								);
+							},
 							collapse: () => {
 								shadowRef?.viewport.unmountHostOverlay(slotId);
+								if (nodeId > 0) {
+									shadowRef?.viewport.collapseNode(nodeId);
+								}
 							},
 						};
-						initOnAdSlot(handle, shadowRef as unknown as Frame);
+						if (optionsOnAdSlot) {
+							optionsOnAdSlot(handle);
+						} else if (initOnAdSlot) {
+							initOnAdSlot(handle, shadowRef as unknown as Frame);
+						}
 						this.dispatchEvent(new CustomEvent('adslot', { detail: handle }));
 					}
 				: undefined;
@@ -6995,6 +7033,14 @@ export class StompController extends EventTarget {
 		const isolation: WorkerIsolationMode = isAdIsolation
 			? 'ad'
 			: (options.isolation ?? 'site');
+
+		const openTcpStream =
+			options.openTcpStream ??
+			(async (host: string, port: number): Promise<MessagePort> => {
+				await this.#transportUp;
+				const st = new StreamTransport(this.shareTransport());
+				return st.stream('tcp', host, port, false);
+			});
 
 		const shadow = createShadowFrame(container, {
 			...options,
@@ -7013,6 +7059,7 @@ export class StompController extends EventTarget {
 			fetchResource,
 			fetchBinaryResource,
 			connectWebSocket,
+			openTcpStream,
 			resolveUrl,
 			onUrlChange: (nextUrl) => {
 				currentPageUrl = nextUrl;
