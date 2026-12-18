@@ -3641,7 +3641,7 @@ export function installWorkerDomGlobals(
 		) {
 			return geom;
 		}
-		doc._onHostLayoutSync(nodeId);
+		doc._onHostLayoutSync(nodeId, false);
 		return {
 			x: geom?.x ?? 0,
 			y: geom?.y ?? 0,
@@ -3685,7 +3685,17 @@ export function installWorkerDomGlobals(
 			if (!fromCache || !cached || cached.version !== version) {
 				const live = syncLayout(nodeId);
 				if (live) {
-					doc._onHostLayoutSync(nodeId);
+					const prev = cached?.metrics ?? fromCache;
+					doc._onHostLayoutSync(
+						nodeId,
+						!prev ||
+							prev.x !== live.x ||
+							prev.y !== live.y ||
+							prev.width !== live.width ||
+							prev.height !== live.height ||
+							(prev.scrollTop ?? 0) !== (live.scrollTop ?? 0) ||
+							(prev.scrollLeft ?? 0) !== (live.scrollLeft ?? 0),
+					);
 					syncCache!.set(nodeId, { version, metrics: live });
 					cache?.writeGeometry(nodeId, {
 						x: live.x,

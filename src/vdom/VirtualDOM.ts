@@ -5170,8 +5170,12 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	/** @internal */
-	_onHostLayoutSync(nodeId: number): void {
-		this._layoutMutationVersion++;
+	_onHostLayoutSync(nodeId: number, changed = true): void {
+		// Bump only when the host's geometry really changed: a sync read runs
+		// inside the ResizeObserver/IntersectionObserver poll, so an unconditional
+		// bump re-arms the poll every 120ms and drops the geometry cache it just
+		// filled (layout thrash, visible as flicker on Google sign-in).
+		if (changed) this._layoutMutationVersion++;
 		const node = this.getNodeById(nodeId);
 		if (node instanceof VirtualElement) {
 			node._clearPendingSameTickGeometry();
