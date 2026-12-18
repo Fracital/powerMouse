@@ -1451,7 +1451,7 @@ function transformClassicCompartmentScript(
 				let we = pos + 1;
 				while (we < len && IDENT_CHAR_RE.test(src[we])) we++;
 				const w = src.slice(pos, we);
-				if (w === 'this' && prev !== '.' && prev !== '?.') {
+				if (w === 'this' && prev !== '.' && prev !== '?.' && prev !== '#') {
 					const nxt = nextNonWsChar(we);
 					const isPropKey = nxt === ':' && (prev === '{' || prev === ',');
 					const isMethodName = nxt === '(';
@@ -1882,7 +1882,8 @@ function transformClassicCompartmentScript(
 				rewriteSloppyThis &&
 				word === 'this' &&
 				prevToken !== '.' &&
-				prevToken !== '?.'
+				prevToken !== '?.' &&
+				prevToken !== '#'
 			) {
 				const nextCh = body[skipWsAndComments(wordEnd).pos] ?? '';
 				const isPropKey =
@@ -2344,6 +2345,14 @@ export function createRealmBackend(
 			PRELOWERED_COMPARTMENT_3ARG_FNS.add(fn);
 			return fn;
 		} catch (err) {
+			if (
+				err instanceof SyntaxError ||
+				(err &&
+					typeof err === 'object' &&
+					(err as { name?: unknown }).name === 'SyntaxError')
+			) {
+				return null;
+			}
 			if (!sloppy && isStrictOnlySyntaxError(err)) {
 				return null;
 			}

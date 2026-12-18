@@ -84,6 +84,7 @@ const adblockToggle = $('adblock');
 const torToggle = $('tor');
 const javascriptToggle = $('javascript');
 const workerModeToggle = $('workerMode');
+const quickLoadToggle = $('quickLoad');
 const omni = $('omni');
 const mainForm = $('mainForm');
 // The home screen puts the caret in its address box, as Chrome's new tab
@@ -293,23 +294,6 @@ function safeStorageSet(storage, key, value) {
 const WORKER_MODE_KEY = 'stomp-demo:worker-mode';
 const LEGACY_WORKER_MODE_KEY = 'pm:workerMode';
 let WORKER_MODE = (() => {
-	const query = new URLSearchParams(location.search);
-	const legacyEngine = query.get('engine');
-	if (legacyEngine !== null) {
-		const clean = new URL(location.href);
-		clean.searchParams.delete('engine');
-		try {
-			history.replaceState(history.state, '', clean.href);
-		} catch {}
-		if (legacyEngine === 'shadow' || legacyEngine === 'iframe') {
-			const on = legacyEngine === 'shadow';
-			try {
-				UI_STORAGE.setItem(WORKER_MODE_KEY, on ? '1' : '0');
-				UI_STORAGE.removeItem(LEGACY_WORKER_MODE_KEY);
-			} catch {}
-			return on;
-		}
-	}
 	try {
 		const raw = UI_STORAGE.getItem(WORKER_MODE_KEY);
 		if (raw === '1') return true;
@@ -324,6 +308,20 @@ let WORKER_MODE = (() => {
 	return CFG.renderMode === 'shadow';
 })();
 const isShadowEngine = () => WORKER_MODE;
+// Experimental server-side state resuming (PB_FLAG.SSR), separate from fast
+// /_pb network asset bundling. Stored via the same settings store as renderMode.
+const QUICK_LOAD_KEY = 'stomp-demo:quick-load';
+let QUICK_LOAD = (() => {
+	try {
+		const raw = UI_STORAGE.getItem(QUICK_LOAD_KEY);
+		if (raw === '1') return true;
+		if (raw === '0') return false;
+	} catch {}
+	return Boolean(CFG.quickLoad);
+})();
+try {
+	CFG.quickLoad = QUICK_LOAD;
+} catch {}
 const DIAL = JUST_CALL && CFG.dial ? CFG.dial : null;
 if (DIAL && !ASSETS.callPage) ASSETS.callPage = DIAL.page;
 let ISOLATED =
@@ -2215,6 +2213,7 @@ async function startController(name) {
 			serviceWorker: false,
 			directOnly: true,
 			renderMode: 'shadow',
+			quickLoad: Boolean(CFG.quickLoad),
 			transport: transportFor(name),
 			directory: DIRECTORY,
 			...(PROFILE && { profile: PROFILE }),
@@ -2285,6 +2284,7 @@ async function startController(name) {
 			// controller only (justCallStomp)
 			...(JUST_CALL && { dialing: true }),
 			renderMode: shadowMode ? 'shadow' : 'iframe',
+			quickLoad: Boolean(CFG.quickLoad),
 			// ?carrierhost=0: this visit's transport opens its own carrier
 			...(new URLSearchParams(location.search).get('carrierhost') === '0' && {
 				carrierHost: false,
@@ -2831,6 +2831,11 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 
 	adapter.shadow = controller.createShadowFrame(element, {
 		...(transparent && { transparent: true }),
+		edgeBundle: {
+			enabled: true,
+			endpoint: '/_pb',
+			readyState: Boolean(CFG.quickLoad),
+		},
 		onRequest: (info) => {
 			if (disposed) return;
 			recordRequest({ ...info, frame: adapter });
@@ -5768,6 +5773,21 @@ if (workerModeToggle) {
 	workerModeToggle.checked = isShadowEngine();
 	workerModeToggle.addEventListener('change', () => {
 		switchWorkerMode(workerModeToggle.checked);
+	});
+}
+if (quickLoadToggle) {
+	quickLoadToggle.checked = Boolean(CFG.quickLoad);
+	quickLoadToggle.addEventListener('change', () => {
+		const enabled = Boolean(quickLoadToggle.checked);
+		QUICK_LOAD = enabled;
+		try {
+			CFG.quickLoad = enabled;
+		} catch {}
+		safeStorageSet(UI_STORAGE, QUICK_LOAD_KEY, enabled ? '1' : '0');
+		controller?.setQuickLoad?.(enabled);
+		for (const tab of tabs) {
+			tab.shadow?.setQuickLoad?.(enabled);
+		}
 	});
 }
 $('proxyConnectionBtn')?.addEventListener('click', () => {

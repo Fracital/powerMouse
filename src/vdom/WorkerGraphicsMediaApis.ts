@@ -4736,10 +4736,17 @@ export function installWorkerGraphicsMediaApis(
 		return VirtualFileReader;
 	});
 	defineLazyProperty(target, 'CompressionStream', () => {
+		// Keep native constructors so fetch().body and native ReadableStream work with pipeThrough.
+		if (typeof globalThis.CompressionStream === 'function') {
+			return globalThis.CompressionStream;
+		}
 		markNativePrototype(VirtualCompressionStream, 'CompressionStream');
 		return VirtualCompressionStream;
 	});
 	defineLazyProperty(target, 'DecompressionStream', () => {
+		if (typeof globalThis.DecompressionStream === 'function') {
+			return globalThis.DecompressionStream;
+		}
 		markNativePrototype(VirtualDecompressionStream, 'DecompressionStream');
 		return VirtualDecompressionStream;
 	});

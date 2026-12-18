@@ -145,9 +145,9 @@ export interface EdgeBundleClientOptions {
 	 */
 	gzip?: boolean;
 	/**
-	 * Ask the edge for verified ready-state snapshots (`PB_FLAG.SSR`). On by
-	 * default so Discord QR and homepage shells paint on first bundle delivery;
-	 * set `false` to opt out.
+	 * Ask the edge for verified ready-state snapshots (`PB_FLAG.SSR`). Off by
+	 * default so experimental server-side state resuming is opt-in and separate
+	 * from fast network asset bundling (`PB_DEFAULT_FLAGS`); set `true` to opt in.
 	 */
 	readyState?: boolean;
 	preloadedCache?: PreloadedResourceCacheLike;
@@ -167,7 +167,7 @@ export class EdgeBundleClient {
 	private readonly defaultFlags: number;
 	private readonly brotli: boolean;
 	private readonly gzip: boolean;
-	private readonly readyState: boolean;
+	private readyState: boolean;
 	private readonly preloadedCache?: PreloadedResourceCacheLike;
 	private readonly backoffMs: number;
 	private backoffUntil = 0;
@@ -180,9 +180,19 @@ export class EdgeBundleClient {
 		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
 		this.brotli = options.brotli !== false;
 		this.gzip = options.gzip !== false;
-		this.readyState = options.readyState !== false;
+		this.readyState = options.readyState === true;
 		this.preloadedCache = options.preloadedCache;
 		this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
+	}
+
+	/** Enable or disable experimental ready-state resuming (`PB_FLAG.SSR`). */
+	setReadyState(enabled: boolean): void {
+		this.readyState = Boolean(enabled);
+	}
+
+	/** Whether experimental ready-state resuming (`PB_FLAG.SSR`) is enabled. */
+	isReadyStateEnabled(): boolean {
+		return this.readyState;
 	}
 
 	private withCompressionFlags(flags: number): number {

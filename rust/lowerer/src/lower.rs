@@ -159,6 +159,14 @@ fn has_use_strict_directive(directives: &[Directive<'_>]) -> bool {
 	directives.iter().any(|d| d.directive.as_str() == "use strict")
 }
 
+fn is_unwrappable_all_base(expr: &Expression<'_>) -> bool {
+	let mut cur = expr;
+	while let Expression::ParenthesizedExpression(paren) = cur {
+		cur = &paren.expression;
+	}
+	matches!(cur, Expression::Super(_) | Expression::ImportMeta(_))
+}
+
 fn extract_all_member<'a>(
 	mut expr: &'a Expression<'a>,
 ) -> Option<(&'a Expression<'a>, bool, bool)> {
@@ -172,6 +180,9 @@ fn extract_all_member<'a>(
 					ChainElement::StaticMemberExpression(me)
 						if me.property.name.as_str() == "all" =>
 					{
+						if is_unwrappable_all_base(&me.object) {
+							return None;
+						}
 						return Some((&me.object, me.optional, true));
 					}
 					ChainElement::ComputedMemberExpression(cme)
@@ -180,12 +191,18 @@ fn extract_all_member<'a>(
 							Expression::StringLiteral(sl) if sl.value.as_str() == Some("all")
 						) =>
 					{
+						if is_unwrappable_all_base(&cme.object) {
+							return None;
+						}
 						return Some((&cme.object, cme.optional, true));
 					}
 					_ => return None,
 				}
 			}
 			Expression::StaticMemberExpression(me) if me.property.name.as_str() == "all" => {
+				if is_unwrappable_all_base(&me.object) {
+					return None;
+				}
 				return Some((&me.object, me.optional, false));
 			}
 			Expression::ComputedMemberExpression(cme)
@@ -194,6 +211,9 @@ fn extract_all_member<'a>(
 					Expression::StringLiteral(sl) if sl.value.as_str() == Some("all")
 				) =>
 			{
+				if is_unwrappable_all_base(&cme.object) {
+					return None;
+				}
 				return Some((&cme.object, cme.optional, false));
 			}
 			_ => return None,
@@ -1105,21 +1125,23 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 					if let Some((obj, optional, is_chain)) = extract_all_member(&ue.argument) {
 						let obj_span = obj.span();
 						let typeof_end = ue.span.start + 6;
-						let prefix = if is_chain || optional {
-							"((__a=>__a==null||__a===__vdom_env__.document?void 0:__a.all)("
-						} else {
-							"((__a=>__a===__vdom_env__.document?void 0:__a.all)("
-						};
-						self.structural_edits.push(Edit::replace(
-							EditSpan::new(typeof_end, obj_span.start),
-							vec![Piece::from(prefix)],
-						));
-						self.structural_edits.push(Edit::replace(
-							EditSpan::new(obj_span.end, ue.span.end),
-							vec![Piece::from("))")],
-						));
-						self.visit_expression(obj);
-						return;
+						if obj_span.start >= typeof_end && ue.span.end >= obj_span.end {
+							let prefix = if is_chain || optional {
+								"((__a=>__a==null||__a===__vdom_env__.document?void 0:__a.all)("
+							} else {
+								"((__a=>__a===__vdom_env__.document?void 0:__a.all)("
+							};
+							self.structural_edits.push(Edit::replace(
+								EditSpan::new(typeof_end, obj_span.start),
+								vec![Piece::from(prefix)],
+							));
+							self.structural_edits.push(Edit::replace(
+								EditSpan::new(obj_span.end, ue.span.end),
+								vec![Piece::from("))")],
+							));
+							self.visit_expression(obj);
+							return;
+						}
 					}
 				}
 				self.visit_expression(&ue.argument);
@@ -1666,5 +1688,20 @@ mod tests {
 			tail_out.starts_with("return (typeof((__a=>__a===__vdom_env__.document?void 0:__a.all)("),
 			"got: {tail_out}"
 		);
+	}
+
+	#[test]
+	fn skips_typeof_all_rewrite_for_super_and_import_meta() {
+		let src = "class A extends B { m() { return typeof super.all; } }\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
+			panic!("expected lowered");
+		};
+		assert!(out.contains("typeof super.all"), "got: {out}");
+		assert!(!out.contains("(super)"), "must not pass super as arg: {out}");
+
+		let meta_src = "typeof import.meta.all\n;undefined;";
+		if let LowerResult::Lowered(meta_out) = lower_compartment_script(meta_src, false) {
+			assert!(meta_out.contains("typeof import.meta.all"), "got: {meta_out}");
+		}
 	}
 }

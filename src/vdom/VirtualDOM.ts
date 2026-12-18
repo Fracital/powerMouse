@@ -2500,13 +2500,28 @@ function createStyleProxy(element: VirtualElement): VirtualStyleDeclaration {
 	});
 }
 
+const DOMStringMapPrototype: Record<PropertyKey, unknown> = Object.create(
+	Object.prototype,
+	{
+		[Symbol.toStringTag]: {
+			value: 'DOMStringMap',
+			configurable: true,
+		},
+	},
+);
+
 function createDatasetProxy(element: VirtualElement): Record<string, string> {
-	return new Proxy<Record<string, string>>(Object.create(null), {
-		get(_target, prop) {
-			if (typeof prop !== 'string') return undefined;
-			const attr = `data-${camelToKebab(prop)}`;
-			const val = element.getAttribute(attr);
-			return val === null ? undefined : val;
+	// Inherit from Object.prototype with DOMStringMap toStringTag so methods like
+	// dataset.hasOwnProperty(...) work without breaking Object.keys or ownKeys.
+	const target = Object.create(DOMStringMapPrototype) as Record<string, string>;
+	return new Proxy<Record<string, string>>(target, {
+		get(obj, prop, receiver) {
+			if (typeof prop === 'string') {
+				const attr = `data-${camelToKebab(prop)}`;
+				const val = element.getAttribute(attr);
+				if (val !== null) return val;
+			}
+			return Reflect.get(obj, prop, receiver);
 		},
 		set(_target, prop, value) {
 			if (typeof prop !== 'string') return false;
@@ -2520,9 +2535,14 @@ function createDatasetProxy(element: VirtualElement): Record<string, string> {
 			element.removeAttribute(attr);
 			return true;
 		},
-		has(_target, prop) {
-			if (typeof prop !== 'string') return false;
-			return element.hasAttribute(`data-${camelToKebab(prop)}`);
+		has(obj, prop) {
+			if (
+				typeof prop === 'string' &&
+				element.hasAttribute(`data-${camelToKebab(prop)}`)
+			) {
+				return true;
+			}
+			return Reflect.has(obj, prop);
 		},
 		ownKeys() {
 			return element
@@ -4711,15 +4731,51 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	setPointerCapture(pointerId: number): void {
 		const id = Math.trunc(Number(pointerId));
+		const doc = this._ownerDocument;
+		const prev = doc?._pointerCaptureTargets.get(id) ?? null;
+		if (prev && prev !== this) {
+			prev.releasePointerCapture(id);
+		}
 		if (!this._capturedPointers) {
 			this._capturedPointers = new Set();
 		}
+		const alreadyCaptured = this._capturedPointers.has(id);
 		this._capturedPointers.add(id);
+		doc?._pointerCaptureTargets.set(id, this);
+		if (!alreadyCaptured) {
+			if (doc?._onSetPointerCapture) {
+				doc._onSetPointerCapture(this, id);
+			} else {
+				const ev = new VirtualEvent('gotpointercapture', {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+				});
+				Object.defineProperty(ev, 'pointerId', { value: id, enumerable: true });
+				this.dispatchEvent(ev);
+			}
+		}
 	}
 
 	releasePointerCapture(pointerId: number): void {
-		if (!this._capturedPointers) return;
-		this._capturedPointers.delete(Math.trunc(Number(pointerId)));
+		const id = Math.trunc(Number(pointerId));
+		if (!this._capturedPointers?.has(id)) return;
+		this._capturedPointers.delete(id);
+		const doc = this._ownerDocument;
+		if (doc?._pointerCaptureTargets.get(id) === this) {
+			doc._pointerCaptureTargets.delete(id);
+		}
+		if (doc?._onReleasePointerCapture) {
+			doc._onReleasePointerCapture(this, id);
+		} else {
+			const ev = new VirtualEvent('lostpointercapture', {
+				bubbles: true,
+				cancelable: false,
+				composed: true,
+			});
+			Object.defineProperty(ev, 'pointerId', { value: id, enumerable: true });
+			this.dispatchEvent(ev);
+		}
 	}
 
 	hasPointerCapture(pointerId: number): boolean {
@@ -4949,12 +5005,20 @@ export class VirtualDocument extends VirtualNode {
 	/** @internal */
 	_pointerLockElement: VirtualElement | null = null;
 	/** @internal */
+	_pointerCaptureTargets = new Map<number, VirtualElement>();
+	/** @internal */
 	_fullscreenElement: VirtualElement | null = null;
 	/** @internal */
 	_onRequestPointerLock:
 		((el: VirtualElement, options?: unknown) => Promise<void>) | null = null;
 	/** @internal */
 	_onExitPointerLock: (() => void) | null = null;
+	/** @internal */
+	_onSetPointerCapture:
+		((el: VirtualElement, pointerId: number) => void) | null = null;
+	/** @internal */
+	_onReleasePointerCapture:
+		((el: VirtualElement, pointerId: number) => void) | null = null;
 	/** @internal */
 	_onRequestFullscreen:
 		((el: VirtualElement, options?: unknown) => Promise<void>) | null = null;
@@ -5845,9 +5909,12 @@ export class VirtualDocument extends VirtualNode {
 		this._onFocusChange = null;
 		this._onValueChange = null;
 		this._pointerLockElement = null;
+		this._pointerCaptureTargets.clear();
 		this._fullscreenElement = null;
 		this._onRequestPointerLock = null;
 		this._onExitPointerLock = null;
+		this._onSetPointerCapture = null;
+		this._onReleasePointerCapture = null;
 		this._onShadowAdoptedStyleSheetsChange = null;
 		this._shadowRoots.clear();
 		this._onRequestFullscreen = null;

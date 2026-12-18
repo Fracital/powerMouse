@@ -661,6 +661,8 @@ test('ShadowFrame accepts ready_js ReadyStatePayload, skips executedScripts, and
 			pendingTimers: [],
 			heap: {
 				version: 1,
+				resumable: false,
+				pureDataScripts: [skippedKey],
 				objects: [
 					{
 						k: 'obj',

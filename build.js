@@ -2175,6 +2175,11 @@ async function copyAssets() {
 		await copyFile(js2Wasm, 'dist/js2wasm.wasm');
 		copied.push('dist/js2wasm.wasm');
 	}
+	const vdomCoreWasm = resolve('src/wasm/vdomCore.wasm');
+	if (existsSync(vdomCoreWasm)) {
+		await copyFile(vdomCoreWasm, 'dist/vdomCore.wasm');
+		copied.push('dist/vdomCore.wasm');
+	}
 	return copied;
 }
 await copyAssets();

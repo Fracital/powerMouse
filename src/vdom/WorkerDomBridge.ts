@@ -3415,7 +3415,7 @@ class BridgeResponse {
 	}
 
 	clone(): BridgeResponse {
-		if (this._bodyUsed || this._liveStream?.locked) {
+		if (this._bodyUsed || this._liveStream?.locked || this._stream?.locked) {
 			throw new TypeError(
 				"Failed to execute 'clone' on 'Response': Response body is already used",
 			);
@@ -3457,6 +3457,11 @@ async function resolveWasmSourceBuffer(
 		throw new TypeError(
 			`HTTP error! status: ${String((res as { status?: unknown }).status ?? '')}`,
 		);
+	}
+	// Read from a clone so a failing compile/instantiate leaves the caller's
+	// Response readable for non-streaming fallback paths (e.g. libdiscore-wasm).
+	if (typeof res.clone === 'function' && !res.bodyUsed) {
+		return await res.clone().arrayBuffer();
 	}
 	return await res.arrayBuffer();
 }
@@ -5194,6 +5199,46 @@ export function installWorkerDomGlobals(
 			);
 		}
 	};
+	doc._onSetPointerCapture = (el, pointerId) => {
+		if (disposed) return;
+		if (options.mediaBridge) {
+			options.mediaBridge.sendMediaCommand({
+				op: 'SET_POINTER_CAPTURE',
+				nodeId: el.nodeId,
+				pointerId,
+			});
+		}
+		el.dispatchEvent(
+			markVirtualEventTrusted(
+				new VirtualPointerEvent('gotpointercapture', {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+					pointerId,
+				}),
+			),
+		);
+	};
+	doc._onReleasePointerCapture = (el, pointerId) => {
+		if (disposed) return;
+		if (options.mediaBridge) {
+			options.mediaBridge.sendMediaCommand({
+				op: 'RELEASE_POINTER_CAPTURE',
+				nodeId: el.nodeId,
+				pointerId,
+			});
+		}
+		el.dispatchEvent(
+			markVirtualEventTrusted(
+				new VirtualPointerEvent('lostpointercapture', {
+					bubbles: true,
+					cancelable: false,
+					composed: true,
+					pointerId,
+				}),
+			),
+		);
+	};
 	doc._onRequestFullscreen = (el, opts) => {
 		if (disposed) return Promise.resolve();
 		if (options.mediaBridge) {
@@ -5434,6 +5479,62 @@ export function installWorkerDomGlobals(
 		}
 
 		if (
+			type === 'touchstart' ||
+			type === 'touchmove' ||
+			type === 'touchend' ||
+			type === 'touchcancel'
+		) {
+			const touchTarget =
+				nodeId > 0
+					? (doc.getNodeById(nodeId) ?? doc.body ?? doc)
+					: (doc.body ?? doc);
+			const hydrateTouches = (list: unknown): unknown[] => {
+				if (!Array.isArray(list)) return [];
+				return list.map((item) => {
+					if (!item || typeof item !== 'object') return item;
+					const t = item as Record<string, unknown>;
+					const tNodeId =
+						typeof t.targetNodeId === 'number' && t.targetNodeId > 0
+							? t.targetNodeId
+							: -1;
+					const resolvedTarget =
+						tNodeId > 0
+							? (doc.getNodeById(tNodeId) ?? touchTarget)
+							: touchTarget;
+					return {
+						identifier: typeof t.identifier === 'number' ? t.identifier : 0,
+						target: resolvedTarget,
+						clientX: typeof t.clientX === 'number' ? t.clientX : 0,
+						clientY: typeof t.clientY === 'number' ? t.clientY : 0,
+						pageX: typeof t.pageX === 'number' ? t.pageX : 0,
+						pageY: typeof t.pageY === 'number' ? t.pageY : 0,
+						screenX: typeof t.screenX === 'number' ? t.screenX : 0,
+						screenY: typeof t.screenY === 'number' ? t.screenY : 0,
+						radiusX: typeof t.radiusX === 'number' ? t.radiusX : 0,
+						radiusY: typeof t.radiusY === 'number' ? t.radiusY : 0,
+						rotationAngle:
+							typeof t.rotationAngle === 'number' ? t.rotationAngle : 0,
+						force: typeof t.force === 'number' ? t.force : 0,
+					};
+				});
+			};
+			const vTouchEvent = new BridgeTouchEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				view: windowProxy,
+				touches: hydrateTouches(ev.touches),
+				targetTouches: hydrateTouches(ev.targetTouches),
+				changedTouches: hydrateTouches(ev.changedTouches),
+				ctrlKey: typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined,
+				shiftKey: typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined,
+				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
+				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
+			});
+			return touchTarget.dispatchEvent(vTouchEvent);
+		}
+
+		if (
 			BRIDGE_POINTER_EVENT_TYPES.has(type) ||
 			BRIDGE_MOUSE_EVENT_TYPES.has(type)
 		) {
@@ -5443,8 +5544,18 @@ export function installWorkerDomGlobals(
 				type === 'mouseleave' ||
 				type === 'pointerenter' ||
 				type === 'pointerleave';
+			const capturedTarget =
+				isPointer &&
+				(type === 'pointermove' ||
+					type === 'pointerrawupdate' ||
+					type === 'pointerup' ||
+					type === 'pointercancel') &&
+				typeof ev.pointerId === 'number'
+					? (doc._pointerCaptureTargets.get(Math.trunc(ev.pointerId)) ?? null)
+					: null;
 			const pointerTarget =
 				doc._pointerLockElement ??
+				capturedTarget ??
 				(nodeId > 0
 					? (doc.getNodeById(nodeId) ?? doc.body ?? doc)
 					: (doc.body ?? doc));
@@ -5523,6 +5634,15 @@ export function installWorkerDomGlobals(
 				? new VirtualPointerEvent(type, init)
 				: new VirtualMouseEvent(type, init);
 			const result = pointerTarget.dispatchEvent(vEvent);
+
+			// Per Pointer Events spec, release implicit capture after pointerup/pointercancel.
+			if (
+				capturedTarget &&
+				(type === 'pointerup' || type === 'pointercancel') &&
+				typeof ev.pointerId === 'number'
+			) {
+				capturedTarget.releasePointerCapture(Math.trunc(ev.pointerId));
+			}
 
 			// Spec-compliant non-bubbling enter/leave synthesis from over/out:
 			// - mouseover/pointerover -> mouseenter/pointerenter (outermost to innermost)

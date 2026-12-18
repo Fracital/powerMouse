@@ -182,6 +182,7 @@ import TransportWorker from '../transport/TransportWorker';
 import type { AdmitSession } from '../transport/webTransportHost';
 import { watchCarrier, type CarrierInfo } from '../transport/wispWebTransport';
 import { userAgentIdentity } from '../userAgent';
+import { EdgeBundleClient } from '../vdom/EdgeBundleClient';
 import {
 	createShadowFrame,
 	DEFAULT_AD_RENDER_MODE,
@@ -510,6 +511,12 @@ export interface ControllerInit {
 	 * iframe rendering.
 	 */
 	renderMode?: RenderMode;
+	/**
+	 * Enables experimental server-side ready-state resuming (`PB_FLAG.SSR`).
+	 * Disabled by default; fast 1-RTT `/_pb` network asset bundling stays on
+	 * separately regardless of this flag.
+	 */
+	quickLoad?: boolean;
 	/**
 	 * Just call stomp (`justCallStomp()`, experimental): the host may dial
 	 * frames, writing each document into a constant call page
@@ -1614,6 +1621,7 @@ export class StompController extends EventTarget {
 	#shadowLocalStorageLoaded = false;
 	#shadowPool: WorkerPool | null = null;
 	#shadowFrames: ShadowFrame[] = [];
+	#quickLoad = false;
 	#shadowContainers = new WeakMap<ShadowFrame, Element>();
 	#shadowSchemeObserver: MutationObserver | null = null;
 	#shadowSchemeMql: MediaQueryList | null = null;
@@ -1992,6 +2000,7 @@ export class StompController extends EventTarget {
 		super();
 		this.#init = init;
 		this.renderMode = init.renderMode ?? DEFAULT_RENDER_MODE;
+		this.#quickLoad = init.quickLoad === true;
 		const directOnly =
 			init.serviceWorker === false ||
 			init.directOnly === true ||
@@ -4197,11 +4206,12 @@ export class StompController extends EventTarget {
 		const rewritePorts = this.#rewriteWorkers?.ports() ?? [];
 		transfer.push(...rewritePorts);
 
-		const message: ControllerInitMessage = {
+		const message: ControllerInitMessage & { quickLoad?: boolean } = {
 			directory: this.config.directory,
 			config: this.config,
 			build: BUILD,
 			token: this.#token,
+			quickLoad: this.#quickLoad,
 			...(standby ? { standby: true } : {}),
 			...(rewritePorts.length
 				? {
@@ -4235,6 +4245,38 @@ export class StompController extends EventTarget {
 		this.serviceworker.postMessage({ [CONTROLLER_INIT]: message }, transfer);
 		// what the pages' client hints carry before any page reported it
 		if (!standby) this.#postClientHints();
+	}
+	/** Whether experimental server-side ready-state resuming (`PB_FLAG.SSR`) is enabled. */
+	isQuickLoadEnabled(): boolean {
+		return this.#quickLoad;
+	}
+	/**
+	 * Enable or disable experimental ready-state resuming (`PB_FLAG.SSR`) live
+	 * on all ShadowFrames and the Service Worker, keeping fast `/_pb` network
+	 * asset bundling enabled.
+	 */
+	setQuickLoad(enabled: boolean): void {
+		const next = Boolean(enabled);
+		this.#quickLoad = next;
+		for (const sf of this.#shadowFrames) {
+			sf.setQuickLoad(next);
+		}
+		this.#postQuickLoad();
+	}
+	#postQuickLoad(): void {
+		if (this.directOnly || !this.serviceworker || !this.config.directory) {
+			return;
+		}
+		try {
+			this.serviceworker.postMessage({
+				'stomp:quick-load': {
+					directory: this.config.directory,
+					enabled: this.#quickLoad,
+				},
+			});
+		} catch {
+			// No active worker yet: the next handshake carries quickLoad.
+		}
 	}
 	/**
 	 * The worker answered a navigation to `routed` with no document (a 204,
@@ -7143,8 +7185,13 @@ export class StompController extends EventTarget {
 				: {}),
 			edgeBundle:
 				options.edgeBundle === undefined
-					? { enabled: true, endpoint: '/_pb' }
-					: options.edgeBundle,
+					? { enabled: true, endpoint: '/_pb', readyState: this.#quickLoad }
+					: options.edgeBundle instanceof EdgeBundleClient
+						? options.edgeBundle
+						: {
+								...options.edgeBundle,
+								readyState: options.edgeBundle.readyState ?? this.#quickLoad,
+							},
 			getRequestCookies: options.getRequestCookies ?? readRequestCookies,
 			getDocumentCookies: options.getDocumentCookies ?? readDocumentCookies,
 			onSetCookies: options.onSetCookies ?? applyShadowSetCookies,

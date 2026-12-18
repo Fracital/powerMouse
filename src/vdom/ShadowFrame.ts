@@ -43,6 +43,7 @@ import {
 	type HostMediaPreferences,
 	type MeasuredNodeLayout,
 } from './ViewportHost';
+import { sendWasmModulesToWorker } from './wasmModules';
 import {
 	decodeWireFrame,
 	encodeWireFrame,
@@ -1253,6 +1254,9 @@ export class ShadowFrame {
 				cacheManifest:
 					options.edgeBundle.cacheManifest ?? new ClientCacheManifest(2048),
 				defaultFlags: options.edgeBundle.defaultFlags,
+				brotli: options.edgeBundle.brotli,
+				gzip: options.edgeBundle.gzip,
+				readyState: options.edgeBundle.readyState,
 				backoffMs: options.edgeBundle.backoffMs,
 			});
 		} else {
@@ -1823,6 +1827,7 @@ export class ShadowFrame {
 			worker.onMessage(listener);
 		}
 		this.sendToWorker(WIRE_OP.INIT, this.buildInitPayload(this.originValue));
+		sendWasmModulesToWorker(this.handle, this.tabId);
 		if (this.dialogBuffer) {
 			this.handle.postMessage({
 				type: 'SYNC_DIALOG_INIT',
@@ -3103,6 +3108,16 @@ export class ShadowFrame {
 		this.pendingWsHandoffs.delete(norm);
 		if (now >= rec.expiresAt) return null;
 		return rec.payload;
+	}
+
+	/** Enable or disable experimental ready-state resuming (`PB_FLAG.SSR`) without disabling `/_pb` asset bundling. */
+	setQuickLoad(enabled: boolean): void {
+		this.edgeBundleClient?.setReadyState(Boolean(enabled));
+	}
+
+	/** Whether experimental ready-state resuming (`PB_FLAG.SSR`) is enabled on this frame's edge bundle client. */
+	isQuickLoadEnabled(): boolean {
+		return this.edgeBundleClient?.isReadyStateEnabled() ?? false;
 	}
 
 	dispose(): void {

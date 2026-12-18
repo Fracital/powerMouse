@@ -1,0 +1,201 @@
+//! Zero-dependency Rust/WASM core utilities for STomp VDOM:
+//! - Fast raw LZ4 block compress/decompress (`lz4_compress`, `lz4_decompress`)
+//! - Fast HTML5 flat-buffer tokenizer (`tokenize_html`)
+//!
+//! Exports a single-call linear-memory `wasm32-unknown-unknown` ABI matching
+//! `rust/scoped_css` and `rust/lowerer` (`alloc`, `dealloc`, `out_ptr`, `out_len`).
+
+#![allow(clippy::missing_safety_doc)]
+
+pub mod html;
+pub mod lz4;
+
+use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
+use std::cell::RefCell;
+
+thread_local! {
+	static OUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alloc(len: usize) -> *mut u8 {
+	if len == 0 {
+		return std::ptr::null_mut();
+	}
+	let Ok(layout) = Layout::from_size_align(len, 1) else {
+		return std::ptr::null_mut();
+	};
+	unsafe { std_alloc(layout) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
+	if len == 0 || ptr.is_null() {
+		return;
+	}
+	if let Ok(layout) = Layout::from_size_align(len, 1) {
+		unsafe { std_dealloc(ptr, layout) };
+	}
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn out_ptr() -> *const u8 {
+	OUT_BUF.with(|b| b.borrow().as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn out_len() -> usize {
+	OUT_BUF.with(|b| b.borrow().len())
+}
+
+/// Compresses `ptr..ptr+len` as a raw LZ4 block into `OUT_BUF`.
+/// Returns `0` on success.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lz4_compress(ptr: *const u8, len: usize) -> i32 {
+	let src = if len == 0 || ptr.is_null() {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(ptr, len) }
+	};
+	let compressed = lz4::compress_block(src);
+	OUT_BUF.with(|b| *b.borrow_mut() = compressed);
+	0
+}
+
+/// Decompresses raw LZ4 block `ptr..ptr+len` into `OUT_BUF` up to `max_output_bytes`.
+/// Returns `0` on success, `-1` on malformed input or overflow.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lz4_decompress(
+	ptr: *const u8,
+	len: usize,
+	max_output_bytes: usize,
+) -> i32 {
+	let src = if len == 0 || ptr.is_null() {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(ptr, len) }
+	};
+	match lz4::decompress_block(src, max_output_bytes) {
+		Some(decompressed) => {
+			OUT_BUF.with(|b| *b.borrow_mut() = decompressed);
+			0
+		}
+		None => {
+			OUT_BUF.with(|b| b.borrow_mut().clear());
+			-1
+		}
+	}
+}
+
+/// Tokenizes UTF-8 HTML at `ptr..ptr+len` into `OUT_BUF` using the flat binary format.
+/// Returns `0` on success, `-1` on invalid UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tokenize_html(ptr: *const u8, len: usize) -> i32 {
+	let bytes = if len == 0 || ptr.is_null() {
+		&[]
+	} else {
+		unsafe { std::slice::from_raw_parts(ptr, len) }
+	};
+	let Ok(src) = std::str::from_utf8(bytes) else {
+		OUT_BUF.with(|b| b.borrow_mut().clear());
+		return -1;
+	};
+	let tokens = html::tokenize_html(src);
+	OUT_BUF.with(|b| *b.borrow_mut() = tokens);
+	0
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{html, lz4};
+
+	fn read_u16(b: &[u8], off: usize) -> u16 {
+		u16::from_le_bytes([b[off], b[off + 1]])
+	}
+
+	fn read_u32(b: &[u8], off: usize) -> u32 {
+		u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+	}
+
+	#[test]
+	fn lz4_roundtrip_empty_small_and_repetitive() {
+		for sample in [
+			b"".as_slice(),
+			b"hello".as_slice(),
+			b"hello world! ".repeat(200).as_slice(),
+			b"{\"op\":\"SET_ATTR\",\"nodeId\":42,\"value\":\"https://example.com/a/b/c\"}".repeat(80).as_slice(),
+		] {
+			let comp = lz4::compress_block(sample);
+			let dec = lz4::decompress_block(&comp, sample.len().max(1024)).expect("decompress ok");
+			assert_eq!(dec.as_slice(), sample);
+			if sample.len() > 512 {
+				assert!(comp.len() < sample.len(), "expected compression for repetitive input");
+			}
+		}
+	}
+
+	#[test]
+	fn lz4_rejects_corrupt_and_overflow() {
+		assert!(lz4::decompress_block(&[0x0f, 0x00, 0x00], 64).is_none());
+		let sample = b"abcd".repeat(100);
+		let comp = lz4::compress_block(&sample);
+		assert!(lz4::decompress_block(&comp, 32).is_none());
+	}
+
+	#[test]
+	fn html_tokenizer_handles_rawtext_script_attrs_and_comments() {
+		let input = "<!DOCTYPE html><!--hi--><div ID=\"app\" disabled data-x='1<2'><span>ok</span><script>if(a<b){x=\"</div>\";}</script></div>";
+		let buf = html::tokenize_html(input);
+		let count = read_u32(&buf, 0);
+		assert!(count >= 8, "expected at least 8 tokens, got {count}");
+		let mut p = 4usize;
+		let mut kinds = Vec::new();
+		let mut script_text = String::new();
+		let mut prev_start = String::new();
+		while p < buf.len() {
+			let kind = buf[p];
+			p += 1;
+			kinds.push(kind);
+			match kind {
+				html::TOK_DOCTYPE => {
+					let n = read_u16(&buf, p) as usize;
+					p += 2 + n;
+				}
+				html::TOK_COMMENT => {
+					let n = read_u32(&buf, p) as usize;
+					p += 4 + n;
+				}
+				html::TOK_START_TAG => {
+					let n = read_u16(&buf, p) as usize;
+					p += 2;
+					prev_start = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					p += n + 1;
+					let ac = read_u16(&buf, p) as usize;
+					p += 2;
+					for _ in 0..ac {
+						let kl = read_u16(&buf, p) as usize;
+						p += 2 + kl;
+						let vl = read_u32(&buf, p) as usize;
+						p += 4 + vl;
+					}
+				}
+				html::TOK_END_TAG => {
+					let n = read_u16(&buf, p) as usize;
+					p += 2 + n;
+				}
+				html::TOK_TEXT => {
+					let n = read_u32(&buf, p) as usize;
+					p += 4;
+					if prev_start == "script" {
+						script_text = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					}
+					p += n;
+				}
+				_ => panic!("unknown kind {kind}"),
+			}
+		}
+		assert_eq!(script_text, "if(a<b){x=\"</div>\";}");
+		assert_eq!(kinds[0], html::TOK_DOCTYPE);
+		assert_eq!(kinds[1], html::TOK_COMMENT);
+	}
+}

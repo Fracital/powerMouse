@@ -110,7 +110,7 @@ export interface SwEdgeBundleOptions {
 	brotli?: boolean;
 	/** Ask the edge for Gzip-packed entries as fallback (default true). */
 	gzip?: boolean;
-	/** Ask the edge for verified ready-state snapshots (`PB_FLAG.SSR`, default true). */
+	/** Ask the edge for verified ready-state snapshots (`PB_FLAG.SSR`, default false). */
 	readyState?: boolean;
 	viewport?: SwViewportIdentity;
 }
@@ -543,7 +543,7 @@ export class SwEdgeBundleManager {
 	private readonly defaultFlags: number;
 	private readonly brotli: boolean;
 	private readonly gzip: boolean;
-	private readonly readyState: boolean;
+	private readyState: boolean;
 	private readonly defaultViewport?: SwViewportIdentity;
 
 	private backoffUntil = 0;
@@ -573,8 +573,18 @@ export class SwEdgeBundleManager {
 		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
 		this.brotli = options.brotli !== false;
 		this.gzip = options.gzip !== false;
-		this.readyState = options.readyState !== false;
+		this.readyState = options.readyState === true;
 		this.defaultViewport = options.viewport;
+	}
+
+	/** Enable or disable experimental ready-state resuming (`PB_FLAG.SSR`). */
+	setReadyState(enabled: boolean): void {
+		this.readyState = Boolean(enabled);
+	}
+
+	/** Whether experimental ready-state resuming (`PB_FLAG.SSR`) is enabled. */
+	isReadyStateEnabled(): boolean {
+		return this.readyState;
 	}
 
 	isBackedOff(now = Date.now()): boolean {

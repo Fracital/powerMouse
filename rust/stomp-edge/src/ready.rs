@@ -34,12 +34,16 @@ use crate::wire::{
 /// Largest snapshot HTML a client accepts (matches `READY_MAX_SNAPSHOT_BYTES` in
 /// `src/readyStateWire.ts`).
 pub const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+/// Cap on snapshots that inline external stylesheets or data URIs so a small
+/// HTML document never bloats into a multi-megabyte `DOM_SNAPSHOT`.
+pub const MAX_INLINED_SNAPSHOT_BYTES: usize = 512 * 1024;
+const MAX_SNAPSHOT_BLOAT_FACTOR: usize = 8;
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_INPUT_HTML_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_DOM_NODES: usize = 200_000;
 pub const MAX_STYLESHEET_BYTES: usize = 1024 * 1024;
 pub const MAX_STYLESHEETS: usize = 320;
-pub const MAX_INLINED_CSS_BYTES: usize = 1_400_000;
+pub const MAX_INLINED_CSS_BYTES: usize = 256 * 1024;
 pub const MAX_INLINE_IMAGE_BYTES: usize = 96 * 1024;
 pub const MAX_INLINE_IMAGES: usize = 48;
 const READY_STATE_VERSION: u32 = 1;
@@ -234,15 +238,32 @@ pub fn host_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
+fn is_duckduckgo_serp_query(u: &Url) -> bool {
+    u.query_pairs()
+        .any(|(k, _)| k.eq_ignore_ascii_case("q") || k.eq_ignore_ascii_case("ia"))
+}
+
+fn rule_allows_url(r: &ReadyRule, u: &Url) -> bool {
+    if r.name == "duckduckgo-home" {
+        let path = u.path();
+        if !(path.is_empty() || path == "/") || is_duckduckgo_serp_query(u) {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn match_rule<'a>(rules: &'a [ReadyRule], raw_url: &str) -> Option<&'a ReadyRule> {
     let u = Url::parse(raw_url).ok()?;
     if u.scheme() != "https" && u.scheme() != "http" {
         return None;
     }
     let host = u.host_str()?;
-    rules
-        .iter()
-        .find(|r| host_matches(r.host, host) && u.path().starts_with(r.path_prefix))
+    rules.iter().find(|r| {
+        host_matches(r.host, host)
+            && u.path().starts_with(r.path_prefix)
+            && rule_allows_url(r, &u)
+    })
 }
 
 /// Exact-root matching for bundler ready rules: a rule with `path_prefix == "/"`
@@ -256,7 +277,7 @@ pub fn match_exact_ready_rule<'a>(rules: &'a [ReadyRule], raw_url: &str) -> Opti
     let host = u.host_str()?;
     let path = u.path();
     rules.iter().find(|r| {
-        if !host_matches(r.host, host) {
+        if !host_matches(r.host, host) || !rule_allows_url(r, &u) {
             return false;
         }
         if r.path_prefix == "/" {
@@ -989,6 +1010,7 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
         "",
         input.now_ms,
         inlined,
+        input.html.len(),
         start,
     )
 }
@@ -1104,8 +1126,9 @@ pub(crate) fn prepare_bundled_dom(
 
     let mut inlined = 0u32;
     let mut inlined_css_bytes = 0usize;
+    let css_budget = MAX_INLINED_CSS_BYTES.min(html.len().saturating_mul(6).max(64 * 1024));
     for (link, base_src, body) in font_links.into_iter().chain(regular_links) {
-        if inlined_css_bytes.saturating_add(body.len()) > MAX_INLINED_CSS_BYTES {
+        if inlined_css_bytes.saturating_add(body.len()) > css_budget {
             continue;
         }
         let css = String::from_utf8_lossy(body).into_owned();
@@ -1222,6 +1245,7 @@ pub fn capture_bundled_ready_with_scheme(
         color_scheme,
         now_ms,
         inlined,
+        html.len(),
         start,
     )
 }
@@ -1250,6 +1274,7 @@ fn finalize_tree_bundle(
     color_scheme: &str,
     now_ms: u64,
     inlined: u32,
+    raw_html_len: usize,
     start: Instant,
 ) -> CaptureOutcome {
     let empty_scripts: [String; 0] = [];
@@ -1267,7 +1292,7 @@ fn finalize_tree_bundle(
         dom_mutations: 0,
         has_ssr_fired: false,
     };
-    finalize_tree_bundle_with_state(
+    finalize_tree_bundle_with_state_and_raw_len(
         root,
         rule,
         url,
@@ -1276,12 +1301,14 @@ fn finalize_tree_bundle(
         color_scheme,
         now_ms,
         inlined,
+        raw_html_len,
         start,
         &state,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(crate) fn finalize_tree_bundle_with_state(
     root: Handle,
     rule: &ReadyRule,
@@ -1291,6 +1318,35 @@ pub(crate) fn finalize_tree_bundle_with_state(
     color_scheme: &str,
     now_ms: u64,
     inlined: u32,
+    start: Instant,
+    ssr: &SsrStatePayload<'_>,
+) -> CaptureOutcome {
+    finalize_tree_bundle_with_state_and_raw_len(
+        root,
+        rule,
+        url,
+        viewport_width,
+        user_agent,
+        color_scheme,
+        now_ms,
+        inlined,
+        0,
+        start,
+        ssr,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
+    root: Handle,
+    rule: &ReadyRule,
+    url: &str,
+    viewport_width: u32,
+    user_agent: &str,
+    color_scheme: &str,
+    now_ms: u64,
+    inlined: u32,
+    raw_html_len: usize,
     start: Instant,
     ssr: &SsrStatePayload<'_>,
 ) -> CaptureOutcome {
@@ -1341,9 +1397,13 @@ pub(crate) fn finalize_tree_bundle_with_state(
     walk(&root, &mut |n| match tag_of(n).as_deref() {
         Some("title") if title.is_empty() => title = text_content(n).trim().to_string(),
         Some("style") => {
-            let t = text_content(n);
-            if !t.trim().is_empty() {
-                styles.push(t.trim().to_string());
+            // Skip edge-inlined `<style data-ready-src>` nodes so their CSS is not
+            // duplicated verbatim in both `html` and `inlineStyles`.
+            if attr_of(n, "data-ready-src").is_none() {
+                let t = text_content(n);
+                if !t.trim().is_empty() {
+                    styles.push(t.trim().to_string());
+                }
             }
         }
         Some("meta") => {
@@ -1389,7 +1449,16 @@ pub(crate) fn finalize_tree_bundle_with_state(
     {
         return fb(Fallback::Unsupported("serialize failed".into()));
     }
-    if html_out.len() > MAX_SNAPSHOT_BYTES {
+    let inlined_cap = if raw_html_len > 0 {
+        MAX_INLINED_SNAPSHOT_BYTES.min(
+            raw_html_len
+                .saturating_mul(MAX_SNAPSHOT_BLOAT_FACTOR)
+                .max(128 * 1024),
+        )
+    } else {
+        MAX_INLINED_SNAPSHOT_BYTES
+    };
+    if html_out.len() > MAX_SNAPSHOT_BYTES || (inlined > 0 && html_out.len() > inlined_cap) {
         return fb(Fallback::SnapshotTooLarge);
     }
     let html_str = String::from_utf8_lossy(&html_out).into_owned();
@@ -1459,7 +1528,10 @@ pub(crate) fn finalize_tree_bundle_with_state(
         )
         .as_bytes(),
     );
-    if snapshot.len() > MAX_SNAPSHOT_BYTES || state.len() > MAX_STATE_BYTES {
+    if snapshot.len() > MAX_SNAPSHOT_BYTES
+        || state.len() > MAX_STATE_BYTES
+        || (inlined > 0 && snapshot.len() > inlined_cap)
+    {
         return fb(Fallback::SnapshotTooLarge);
     }
 
@@ -1998,5 +2070,86 @@ mod tests {
         ));
         let snap = String::from_utf8(out.snapshot_json).unwrap();
         assert!(snap.contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn duckduckgo_serp_urls_do_not_match_duckduckgo_home() {
+        assert_eq!(
+            match_exact_ready_rule(DEFAULT_RULES, "https://duckduckgo.com/").map(|r| r.name),
+            Some("duckduckgo-home")
+        );
+        assert_eq!(
+            match_rule(DEFAULT_RULES, "https://duckduckgo.com/").map(|r| r.name),
+            Some("duckduckgo-home")
+        );
+        assert_eq!(
+            match_exact_ready_rule(DEFAULT_RULES, "https://duckduckgo.com/?t=h_").map(|r| r.name),
+            Some("duckduckgo-home")
+        );
+        for serp_url in [
+            "https://duckduckgo.com/?q=tiktok",
+            "https://duckduckgo.com/?ia=web",
+            "https://duckduckgo.com/?Q=tiktok",
+            "https://duckduckgo.com/?q=",
+            "https://duckduckgo.com/?t=h_&q=test&ia=web",
+            "https://duckduckgo.com/search?q=test",
+        ] {
+            assert!(
+                match_exact_ready_rule(DEFAULT_RULES, serp_url).is_none(),
+                "exact matcher matched SERP URL: {serp_url}"
+            );
+            assert!(
+                match_rule(DEFAULT_RULES, serp_url).is_none(),
+                "prefix matcher matched SERP URL: {serp_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn inlined_snapshot_bloat_cap_falls_back_and_skips_duplicate_inline_styles() {
+        let rule = match_exact_ready_rule(DEFAULT_RULES, "https://www.youtube.com/").unwrap();
+        // 33 KB HTML with one small inlined stylesheet + oversized inline image data URI
+        // must fall back cleanly instead of emitting a bloated snapshot.
+        let mut html = String::from("<html><head><link rel=\"stylesheet\" href=\"/a.css\"></head><body>");
+        html.push_str(&"a".repeat(33 * 1024));
+        html.push_str("<img src=\"/big.png\"></body></html>");
+        let css = vec![("https://www.youtube.com/a.css".into(), b"body{color:red}".to_vec())];
+        // Normal snapshot must not duplicate `<style data-ready-src>` in `inlineStyles`.
+        let small = ready(capture_bundled_ready(
+            rule,
+            "https://www.youtube.com/",
+            html.as_bytes(),
+            &css,
+            &[],
+            1280,
+            "Chrome/134",
+            1,
+        ));
+        let snap = String::from_utf8(small.snapshot_json).unwrap();
+        assert!(snap.contains("data-ready-src"));
+        assert!(snap.contains("\"inlineStyles\":[]"));
+
+        // Over MAX_INLINED_SNAPSHOT_BYTES after inlining several 96 KiB data-URI images.
+        let mut bloat_html = String::from("<html><head><link rel=\"stylesheet\" href=\"/a.css\"></head><body>");
+        let mut imgs = Vec::new();
+        for i in 0..8 {
+            let u = format!("https://www.youtube.com/img{i}.png");
+            bloat_html.push_str(&format!("<img src=\"/img{i}.png\">"));
+            imgs.push((u, "image/png".into(), vec![b'P'; 90 * 1024]));
+        }
+        bloat_html.push_str("</body></html>");
+        match capture_bundled_ready(
+            rule,
+            "https://www.youtube.com/",
+            bloat_html.as_bytes(),
+            &css,
+            &imgs,
+            1280,
+            "Chrome/134",
+            1,
+        ) {
+            CaptureOutcome::Fallback { reason, .. } => assert_eq!(reason, Fallback::SnapshotTooLarge),
+            _ => panic!("expected SnapshotTooLarge fallback on bloated inlined snapshot"),
+        }
     }
 }

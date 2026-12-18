@@ -1,3 +1,5 @@
+import { lz4CompressWasm, lz4DecompressWasm } from './vdomCoreWasm';
+
 // Lightweight zero-JSON binary wire protocol for worker-to-host and
 // worker-to-worker MessagePort / postMessage communication.
 //
@@ -12,6 +14,7 @@ export const WIRE_VERSION = 1;
 export const WIRE_HEADER_BYTES = 12;
 
 export const WIRE_FLAG_HAS_PORTS = 1 << 1;
+export const WIRE_FLAG_LZ4 = 1 << 2;
 
 export const WIRE_OP = {
 	INIT: 0x01,
@@ -98,6 +101,8 @@ export interface WireEncodeOptions {
 	seq?: number;
 	/** Set WIRE_FLAG_HAS_PORTS in header. */
 	hasPorts?: boolean;
+	/** Opt-in LZ4 block compression via `vdomCore.wasm` when smaller than raw. */
+	compress?: boolean;
 }
 
 export interface WireFrame<T = unknown> {
@@ -568,11 +573,20 @@ export function encodeWireFrame(
 
 	if (opcode === WIRE_OP.MUTATIONS && payload instanceof Uint8Array) {
 		const rawLen = payload.byteLength;
-		const frame = new Uint8Array(WIRE_HEADER_BYTES + rawLen);
+		let body: Uint8Array = payload;
+		let outFlags = flags;
+		if (opts.compress && rawLen >= 256) {
+			const compressed = lz4CompressWasm(payload);
+			if (compressed && compressed.byteLength < rawLen) {
+				body = compressed;
+				outFlags |= WIRE_FLAG_LZ4;
+			}
+		}
+		const frame = new Uint8Array(WIRE_HEADER_BYTES + body.byteLength);
 		frame[0] = WIRE_MAGIC_0;
 		frame[1] = WIRE_MAGIC_1;
 		frame[2] = WIRE_VERSION;
-		frame[3] = flags;
+		frame[3] = outFlags;
 		frame[4] = opcode;
 		frame[5] = 0;
 		frame[6] = seq & 0xff;
@@ -581,7 +595,7 @@ export function encodeWireFrame(
 		frame[9] = (rawLen >>> 8) & 0xff;
 		frame[10] = (rawLen >>> 16) & 0xff;
 		frame[11] = (rawLen >>> 24) & 0xff;
-		frame.set(payload, WIRE_HEADER_BYTES);
+		frame.set(body, WIRE_HEADER_BYTES);
 		return frame.buffer;
 	}
 
@@ -650,15 +664,25 @@ export function decodeWireFrame<T = unknown>(
 		(bytes[8] | (bytes[9] << 8) | (bytes[10] << 16) | (bytes[11] << 24)) >>> 0;
 
 	const bodySlice = bytes.subarray(WIRE_HEADER_BYTES);
-	if (bodySlice.length !== rawLen) {
-		throw new RangeError('WireProtocol: payload length mismatch');
+	let decodedBody: Uint8Array;
+	if ((flags & WIRE_FLAG_LZ4) !== 0) {
+		const inflated = lz4DecompressWasm(bodySlice, Math.max(rawLen, 1024));
+		if (!inflated || inflated.byteLength !== rawLen) {
+			throw new RangeError('WireProtocol: LZ4 decompression mismatch');
+		}
+		decodedBody = inflated;
+	} else {
+		if (bodySlice.length !== rawLen) {
+			throw new RangeError('WireProtocol: payload length mismatch');
+		}
+		decodedBody = bodySlice;
 	}
 
 	let payload: unknown;
 	if (opcode === WIRE_OP.MUTATIONS) {
-		payload = bodySlice.slice();
+		payload = (flags & WIRE_FLAG_LZ4) !== 0 ? decodedBody : decodedBody.slice();
 	} else {
-		const reader = new BinaryReader(bodySlice);
+		const reader = new BinaryReader(decodedBody);
 		payload = reader.readValue();
 	}
 

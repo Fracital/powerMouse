@@ -7,6 +7,7 @@
 // DedicatedWorkerGlobalScope.
 
 import { fnv1a64UrlHash, type StateHydratePayload } from '../edgeBundleWire';
+import { initCompartmentLowererWasm } from '../realm/compartmentLowerer';
 import { StompRealm } from '../realm/StompRealm';
 import {
 	buildSsrNodeMap,
@@ -31,6 +32,8 @@ import {
 	evaluateMediaQuery as evaluateCssMediaQuery,
 	ScopedStyleEngine,
 } from './ScopedCSS';
+import { initScopedCssWasm } from './scopedCssWasm';
+import { initVdomCoreWasm } from './vdomCoreWasm';
 import type { ForwardedViewportEvent } from './ViewportHost';
 import {
 	markVirtualEventTrusted,
@@ -137,6 +140,14 @@ export interface VdomWorkerSyncLayoutInitMessage {
 	syncLayoutBuffer?: SharedArrayBuffer;
 }
 
+export interface VdomWorkerWasmModulesMessage {
+	type: 'STOMP_WASM_MODULES';
+	tabId?: string;
+	lowerer?: WebAssembly.Module;
+	scopedCss?: WebAssembly.Module;
+	vdomCore?: WebAssembly.Module;
+}
+
 export interface VdomWorkerLoadHtmlMessage {
 	type: 'LOAD_HTML';
 	url?: string;
@@ -240,6 +251,7 @@ export type VdomWorkerInboundMessage =
 	| VdomWorkerInitMessage
 	| VdomWorkerSyncDialogInitMessage
 	| VdomWorkerSyncLayoutInitMessage
+	| VdomWorkerWasmModulesMessage
 	| VdomWorkerLoadHtmlMessage
 	| VdomWorkerEvalMessage
 	| VdomWorkerEventMessage
@@ -2645,6 +2657,61 @@ function buildTrustedDomEvent(
 	return markVirtualEventTrusted(event);
 }
 
+const SSR_SPA_ROOT_SELECTOR = '#app-mount, #root, [id^="mount_"]';
+
+function hasResumableHeapState(heap: unknown): boolean {
+	if (!heap || typeof heap !== 'object') return false;
+	const rec = heap as Record<string, unknown>;
+	if (rec.truncated === true) return false;
+	if (rec.resumable === true) return true;
+	if (Array.isArray(rec.scopes) && rec.scopes.length > 0) return true;
+	if (Array.isArray(rec.closures) && rec.closures.length > 0) return true;
+	if (
+		rec.fnSources &&
+		typeof rec.fnSources === 'object' &&
+		Object.keys(rec.fnSources as Record<string, unknown>).length > 0
+	) {
+		return true;
+	}
+	return false;
+}
+
+function getSkipScriptKeysFromState(
+	state: StateHydratePayload | null | undefined,
+): string[] {
+	if (
+		!state ||
+		!Array.isArray(state.executedScripts) ||
+		state.executedScripts.length === 0
+	) {
+		return [];
+	}
+	const heap = state.heap as Record<string, unknown> | undefined;
+	if (heap && typeof heap === 'object' && heap.truncated === true) {
+		return [];
+	}
+	if (hasResumableHeapState(heap)) {
+		return state.executedScripts;
+	}
+	if (heap && typeof heap === 'object' && Array.isArray(heap.pureDataScripts)) {
+		const allowed = new Set(
+			heap.pureDataScripts.filter((k): k is string => typeof k === 'string'),
+		);
+		return state.executedScripts.filter((k) => allowed.has(k));
+	}
+	return [];
+}
+
+function clearSsrSpaRootChildren(doc: VirtualDocument): void {
+	const roots = doc.querySelectorAll(SSR_SPA_ROOT_SELECTOR);
+	for (let i = 0; i < roots.length; i++) {
+		const root = roots[i];
+		while (root.firstChild) {
+			root.removeChild(root.firstChild);
+		}
+	}
+}
+
 export class VdomWorkerRuntime {
 	private readonly wireTarget: WireMessageTarget;
 	private readonly useWireProtocol: boolean;
@@ -2885,8 +2952,8 @@ export class VdomWorkerRuntime {
 			this.ssrLoadFired = true;
 		}
 
-		// 1. Mark server-executed scripts as skipped.
-		for (const key of state.executedScripts) {
+		// 1. Mark only resumable-heap or explicitly verified pure-data scripts as skipped.
+		for (const key of getSkipScriptKeysFromState(state)) {
 			this.skipScriptKeys.add(key);
 		}
 
@@ -3123,6 +3190,34 @@ export class VdomWorkerRuntime {
 			case 'SYNC_LAYOUT_INIT':
 				if (isSharedArrayBuffer(msg.syncLayoutBuffer)) {
 					this.syncLayoutBuffer = msg.syncLayoutBuffer;
+				}
+				break;
+			case 'STOMP_WASM_MODULES':
+				if (
+					typeof WebAssembly !== 'undefined' &&
+					typeof WebAssembly.Module === 'function'
+				) {
+					if (msg.lowerer instanceof WebAssembly.Module) {
+						try {
+							initCompartmentLowererWasm(msg.lowerer);
+						} catch {
+							// Keep existing loader fallback.
+						}
+					}
+					if (msg.scopedCss instanceof WebAssembly.Module) {
+						try {
+							initScopedCssWasm(msg.scopedCss);
+						} catch {
+							// Keep existing loader fallback.
+						}
+					}
+					if (msg.vdomCore instanceof WebAssembly.Module) {
+						try {
+							initVdomCoreWasm(msg.vdomCore);
+						} catch {
+							// Keep existing loader fallback.
+						}
+					}
 				}
 				break;
 			case 'LOAD_HTML':
@@ -5935,15 +6030,8 @@ export class VdomWorkerRuntime {
 		this.ssrBudgetExceeded = false;
 		this.lastResumeResult = null;
 		this.pendingSsrState = msg.ssrState ?? null;
-		const ssrHeapTruncated = Boolean(
-			msg.ssrState?.heap &&
-			typeof msg.ssrState.heap === 'object' &&
-			(msg.ssrState.heap as SerializedHeapSnapshot).truncated === true,
-		);
-		if (msg.ssrState?.executedScripts && !ssrHeapTruncated) {
-			for (const key of msg.ssrState.executedScripts) {
-				this.skipScriptKeys.add(key);
-			}
+		for (const key of getSkipScriptKeysFromState(msg.ssrState)) {
+			this.skipScriptKeys.add(key);
 		}
 		this.orderedDynamicScripts.length = 0;
 		this.preloadedBlockingScripts = new WeakMap<
@@ -6111,10 +6199,18 @@ export class VdomWorkerRuntime {
 		} finally {
 			this.isParsingHtml = false;
 		}
+		let hadResumableHeap = false;
 		if (this.pendingSsrState) {
 			const toHydrate = this.pendingSsrState;
 			this.pendingSsrState = null;
+			hadResumableHeap = hasResumableHeapState(toHydrate.heap);
 			this.applyHydrationState(toHydrate);
+		}
+		if (
+			!hadResumableHeap &&
+			this.doc.documentElement?.getAttribute('data-stomp-ssr') === '1'
+		) {
+			clearSsrSpaRootChildren(this.doc);
 		}
 		if (this.doc.title) {
 			this.emitTitleChange(this.doc.title);
@@ -6752,8 +6848,12 @@ export class VdomWorkerRuntime {
 	private reportGuestScriptError(err: unknown, filename?: string): void {
 		const message =
 			err instanceof Error ? err.message : String(err ?? 'Script error');
+		const resolvedFilename = filename ?? this.url;
 		if (typeof console !== 'undefined' && typeof console.error === 'function') {
-			console.error('[vdomWorker] guest script error:', err);
+			console.error(
+				`[vdomWorker] guest script error (${resolvedFilename}):`,
+				err,
+			);
 		}
 		if (!this.disposed && this.windowDispatchEvent) {
 			const errorEvent = new VirtualEvent('error', {
@@ -6762,7 +6862,7 @@ export class VdomWorkerRuntime {
 			});
 			const rec = errorEvent as unknown as Record<string, unknown>;
 			rec.message = message;
-			rec.filename = filename ?? this.url;
+			rec.filename = resolvedFilename;
 			rec.error = err;
 			try {
 				this.windowDispatchEvent(errorEvent);

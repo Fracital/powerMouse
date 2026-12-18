@@ -317,6 +317,22 @@ export type {
 } from './WorkerPool';
 
 export {
+	decodeVdomHtmlTokens,
+	getVdomCoreWasmModule,
+	initVdomCoreWasm,
+	isVdomCoreWasmReady,
+	lz4CompressWasm,
+	lz4DecompressWasm,
+	preloadVdomCoreWasm,
+	tokenizeHtmlWasm,
+	VDOM_TOK_COMMENT,
+	VDOM_TOK_DOCTYPE,
+	VDOM_TOK_END_TAG,
+	VDOM_TOK_START_TAG,
+	VDOM_TOK_TEXT,
+} from './vdomCoreWasm';
+export type { VdomHtmlToken } from './vdomCoreWasm';
+export {
 	decodeWireFrame,
 	encodeWireFrame,
 	isWireFrame,
@@ -327,6 +343,7 @@ export {
 	SYNC_LAYOUT_IDX_STATE,
 	SYNC_LAYOUT_STATE,
 	WIRE_FLAG_HAS_PORTS,
+	WIRE_FLAG_LZ4,
 	WIRE_HEADER_BYTES,
 	WIRE_MAGIC_0,
 	WIRE_MAGIC_1,

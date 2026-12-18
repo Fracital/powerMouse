@@ -40,6 +40,21 @@ import {
 	syncIframePresentationAttribute,
 } from './workerWidgetBridge';
 
+export interface ForwardedTouchPoint {
+	identifier: number;
+	clientX?: number;
+	clientY?: number;
+	pageX?: number;
+	pageY?: number;
+	screenX?: number;
+	screenY?: number;
+	radiusX?: number;
+	radiusY?: number;
+	rotationAngle?: number;
+	force?: number;
+	targetNodeId?: number;
+}
+
 export interface ForwardedViewportEvent {
 	type: string;
 	nodeId: number;
@@ -87,6 +102,9 @@ export interface ForwardedViewportEvent {
 	data?: string | null;
 	scrollTop?: number;
 	scrollLeft?: number;
+	touches?: ForwardedTouchPoint[];
+	targetTouches?: ForwardedTouchPoint[];
+	changedTouches?: ForwardedTouchPoint[];
 }
 
 export interface LayoutSyncEntry {
@@ -404,7 +422,12 @@ const DEFAULT_FORWARDED_EVENTS = [
 	'pointerout',
 	'pointerenter',
 	'pointerleave',
+	'pointercancel',
 	'pointerrawupdate',
+	'touchstart',
+	'touchmove',
+	'touchend',
+	'touchcancel',
 	'keydown',
 	'keyup',
 	'keypress',
@@ -1682,6 +1705,11 @@ export class ViewportHost {
 		nodeId: number;
 		options?: unknown;
 	} | null = null;
+	private activeMouseDrag = false;
+	private activeMouseButtonDown = false;
+	private activeDragNodeId: number | null = null;
+	private readonly activeCapturedPointers = new Map<number, number>();
+	private activeTouchDragNodeId: number | null = null;
 	private observedNativePointerRawUpdate = false;
 	private resizeObserver: ResizeObserver | null = null;
 	private windowResizeCleanup: (() => void) | null = null;
@@ -1888,6 +1916,23 @@ export class ViewportHost {
 			this.boundListeners.push({ type, fn, capture: false });
 		}
 
+		// Prevent native HTML5 ghost-image drag on non-explicitly draggable nodes
+		// (e.g. puzzle captcha <img> pieces and slider handles) so move events continue.
+		const handleDragStart = (ev: any): void => {
+			if (this.disposed) return;
+			if (!this.isExplicitlyDraggableTarget(ev?.target)) {
+				if (typeof ev?.preventDefault === 'function') {
+					ev.preventDefault();
+				}
+			}
+		};
+		this.shadowRoot.addEventListener('dragstart', handleDragStart, true);
+		this.boundListeners.push({
+			type: 'dragstart',
+			fn: handleDragStart,
+			capture: true,
+		});
+
 		if (typeof this.hostDoc.addEventListener === 'function') {
 			const handlePointerLockChange = (ev: any): void => {
 				if (this.disposed) return;
@@ -2066,6 +2111,36 @@ export class ViewportHost {
 				[
 					'mouseup',
 					(ev: any) => this.handleHostDocumentPointerEvent('mouseup', ev),
+					false,
+					true,
+				],
+				[
+					'pointerup',
+					(ev: any) => this.handleHostDocumentPointerEvent('pointerup', ev),
+					false,
+					true,
+				],
+				[
+					'pointercancel',
+					(ev: any) => this.handleHostDocumentPointerEvent('pointercancel', ev),
+					false,
+					true,
+				],
+				[
+					'touchmove',
+					(ev: any) => this.handleHostDocumentTouchEvent('touchmove', ev),
+					true,
+					true,
+				],
+				[
+					'touchend',
+					(ev: any) => this.handleHostDocumentTouchEvent('touchend', ev),
+					false,
+					true,
+				],
+				[
+					'touchcancel',
+					(ev: any) => this.handleHostDocumentTouchEvent('touchcancel', ev),
 					false,
 					true,
 				],
@@ -2792,6 +2867,11 @@ export class ViewportHost {
 		this.pendingFocusNodeId = null;
 		this.lastRequestedPointerLockNodeId = null;
 		this.pendingPointerLockRequest = null;
+		this.activeMouseDrag = false;
+		this.activeMouseButtonDown = false;
+		this.activeDragNodeId = null;
+		this.activeCapturedPointers.clear();
+		this.activeTouchDragNodeId = null;
 		this.observedNativePointerRawUpdate = false;
 		this.removeHostFontStyleEl();
 		this.removeHostPropertyStyleEl();
@@ -6243,9 +6323,19 @@ export class ViewportHost {
 		nodeId: number,
 		rawEvent: any,
 	): void {
+		const isPointer = type.startsWith('pointer');
+		const incomingPointerId =
+			isPointer && Number.isFinite(rawEvent?.pointerId)
+				? Math.trunc(rawEvent.pointerId)
+				: undefined;
 		const { movementX, movementY } = this.extractMoveDeltas(type, rawEvent);
 		const prev = this.pendingMoveEvents.get(type);
 		if (prev) {
+			const samePointer =
+				!isPointer ||
+				incomingPointerId === undefined ||
+				prev.pointerId === undefined ||
+				prev.pointerId === incomingPointerId;
 			prev.nodeId = nodeId;
 			const origin =
 				this.cachedMoveOrigin ?? (this.cachedMoveOrigin = this.getRootOrigin());
@@ -6264,13 +6354,35 @@ export class ViewportHost {
 				prev.pageY = rawEvent.pageY - origin.y;
 			}
 			if (movementX !== undefined) {
-				prev.movementX = (prev.movementX ?? 0) + movementX;
+				prev.movementX = samePointer
+					? (prev.movementX ?? 0) + movementX
+					: movementX;
+			} else if (!samePointer) {
+				prev.movementX = undefined;
 			}
 			if (movementY !== undefined) {
-				prev.movementY = (prev.movementY ?? 0) + movementY;
+				prev.movementY = samePointer
+					? (prev.movementY ?? 0) + movementY
+					: movementY;
+			} else if (!samePointer) {
+				prev.movementY = undefined;
 			}
 			if (Number.isFinite(rawEvent?.button)) prev.button = rawEvent.button;
 			if (Number.isFinite(rawEvent?.buttons)) prev.buttons = rawEvent.buttons;
+			if (isPointer) {
+				if (incomingPointerId !== undefined) {
+					prev.pointerId = incomingPointerId;
+				}
+				if (typeof rawEvent?.pointerType === 'string') {
+					prev.pointerType = rawEvent.pointerType;
+				}
+				if (typeof rawEvent?.isPrimary === 'boolean') {
+					prev.isPrimary = rawEvent.isPrimary;
+				}
+				if (Number.isFinite(rawEvent?.pressure)) {
+					prev.pressure = rawEvent.pressure;
+				}
+			}
 			if (typeof rawEvent?.ctrlKey === 'boolean') {
 				prev.ctrlKey = rawEvent.ctrlKey;
 			}
@@ -6319,6 +6431,20 @@ export class ViewportHost {
 			if (Number.isFinite(rawEvent?.button)) forwarded.button = rawEvent.button;
 			if (Number.isFinite(rawEvent?.buttons)) {
 				forwarded.buttons = rawEvent.buttons;
+			}
+			if (isPointer) {
+				if (incomingPointerId !== undefined) {
+					forwarded.pointerId = incomingPointerId;
+				}
+				if (typeof rawEvent?.pointerType === 'string') {
+					forwarded.pointerType = rawEvent.pointerType;
+				}
+				if (typeof rawEvent?.isPrimary === 'boolean') {
+					forwarded.isPrimary = rawEvent.isPrimary;
+				}
+				if (Number.isFinite(rawEvent?.pressure)) {
+					forwarded.pressure = rawEvent.pressure;
+				}
 			}
 			if (typeof rawEvent?.ctrlKey === 'boolean') {
 				forwarded.ctrlKey = rawEvent.ctrlKey;
@@ -6437,15 +6563,172 @@ export class ViewportHost {
 		}
 	}
 
-	private handleHostDocumentPointerEvent(type: string, rawEvent: any): void {
-		if (this.disposed || !this.isPointerLockActive()) return;
+	private isExplicitlyDraggableTarget(rawTarget: any): boolean {
+		let cur: any = rawTarget;
+		while (cur && cur !== this.shadowRoot) {
+			if (typeof cur.getAttribute === 'function') {
+				const attr = cur.getAttribute('draggable');
+				if (typeof attr === 'string') {
+					const normalized = attr.trim().toLowerCase();
+					if (normalized === 'true') return true;
+					if (normalized === 'false') return false;
+				}
+			}
+			if (cur === this.rootEl) break;
+			cur = cur.parentNode ?? null;
+		}
+		return false;
+	}
+
+	private serializeTouchList(
+		list: any,
+		origin: { x: number; y: number },
+	): ForwardedTouchPoint[] {
+		const out: ForwardedTouchPoint[] = [];
+		const len = Number(list?.length ?? 0);
+		if (!Number.isFinite(len) || len <= 0) return out;
+		for (let i = 0; i < len; i++) {
+			const t = list[i];
+			if (!t || typeof t !== 'object') continue;
+			const pt: ForwardedTouchPoint = {
+				identifier: Number.isFinite(t.identifier) ? t.identifier : 0,
+			};
+			if (Number.isFinite(t.clientX)) pt.clientX = t.clientX - origin.x;
+			if (Number.isFinite(t.clientY)) pt.clientY = t.clientY - origin.y;
+			if (Number.isFinite(t.pageX)) pt.pageX = t.pageX - origin.x;
+			if (Number.isFinite(t.pageY)) pt.pageY = t.pageY - origin.y;
+			if (Number.isFinite(t.screenX)) pt.screenX = t.screenX;
+			if (Number.isFinite(t.screenY)) pt.screenY = t.screenY;
+			if (Number.isFinite(t.radiusX)) pt.radiusX = t.radiusX;
+			if (Number.isFinite(t.radiusY)) pt.radiusY = t.radiusY;
+			if (Number.isFinite(t.rotationAngle)) pt.rotationAngle = t.rotationAngle;
+			if (Number.isFinite(t.force)) pt.force = t.force;
+			if (t.target) {
+				const tid = this.findNodeId(t.target);
+				if (tid >= 0) pt.targetNodeId = tid;
+			}
+			out.push(pt);
+		}
+		return out;
+	}
+
+	private buildForwardedTouchEvent(
+		type: string,
+		nodeId: number,
+		rawEvent: any,
+	): ForwardedViewportEvent {
+		const origin = this.getRootOrigin();
+		const forwarded: ForwardedViewportEvent = {
+			type,
+			nodeId,
+			bubbles: Boolean(rawEvent?.bubbles ?? true),
+			cancelable: Boolean(rawEvent?.cancelable ?? type !== 'touchcancel'),
+			touches: this.serializeTouchList(rawEvent?.touches, origin),
+			targetTouches: this.serializeTouchList(rawEvent?.targetTouches, origin),
+			changedTouches: this.serializeTouchList(rawEvent?.changedTouches, origin),
+		};
+		if (typeof rawEvent?.ctrlKey === 'boolean') {
+			forwarded.ctrlKey = rawEvent.ctrlKey;
+		}
+		if (typeof rawEvent?.shiftKey === 'boolean') {
+			forwarded.shiftKey = rawEvent.shiftKey;
+		}
+		if (typeof rawEvent?.altKey === 'boolean') {
+			forwarded.altKey = rawEvent.altKey;
+		}
+		if (typeof rawEvent?.metaKey === 'boolean') {
+			forwarded.metaKey = rawEvent.metaKey;
+		}
+		return forwarded;
+	}
+
+	private clearDragStateOnRelease(type: string, rawEvent: any): void {
+		if (type === 'mouseup') {
+			this.activeMouseButtonDown = false;
+			this.activeMouseDrag = false;
+			if (this.activeCapturedPointers.size === 0) {
+				this.activeDragNodeId = null;
+			}
+			return;
+		}
+		if (type === 'pointerup' || type === 'pointercancel') {
+			if (Number.isFinite(rawEvent?.pointerId)) {
+				this.activeCapturedPointers.delete(Math.trunc(rawEvent.pointerId));
+			}
+			if (
+				!this.activeMouseButtonDown &&
+				this.activeCapturedPointers.size === 0
+			) {
+				this.activeMouseDrag = false;
+				this.activeDragNodeId = null;
+			}
+		}
+	}
+
+	private handleHostDocumentTouchEvent(type: string, rawEvent: any): void {
+		if (this.disposed || this.activeTouchDragNodeId === null) return;
 		if (rawEvent && typeof rawEvent === 'object') {
 			if (this.forwardedPointerEvents.has(rawEvent)) return;
 			this.forwardedPointerEvents.add(rawEvent);
 		}
-		const lockedNodeId = this.getActivePointerLockNodeId();
+		const targetNodeId = this.nodes.has(this.activeTouchDragNodeId)
+			? this.activeTouchDragNodeId
+			: 0;
+		if (this.pendingMoveEvents.size > 0) {
+			this.flushPendingMoveEvents();
+		}
+		this.dispatchForwardedEvent(
+			this.buildForwardedTouchEvent(type, targetNodeId, rawEvent),
+		);
+		if (
+			(type === 'touchend' || type === 'touchcancel') &&
+			(!rawEvent?.touches || Number(rawEvent.touches.length) === 0)
+		) {
+			this.activeTouchDragNodeId = null;
+		}
+	}
+
+	private handleHostDocumentPointerEvent(type: string, rawEvent: any): void {
+		if (this.disposed) return;
+		const pointerLockActive = this.isPointerLockActive();
+		const isDragEvent =
+			type === 'mousemove' ||
+			type === 'pointermove' ||
+			type === 'pointerrawupdate' ||
+			type === 'mouseup' ||
+			type === 'pointerup' ||
+			type === 'pointercancel';
+		const dragActive =
+			isDragEvent &&
+			(this.activeMouseDrag || this.activeCapturedPointers.size > 0);
+		if (!pointerLockActive && !dragActive) return;
+		if (rawEvent && typeof rawEvent === 'object') {
+			if (this.forwardedPointerEvents.has(rawEvent)) return;
+			this.forwardedPointerEvents.add(rawEvent);
+		}
+		const pointerId =
+			type.startsWith('pointer') && Number.isFinite(rawEvent?.pointerId)
+				? Math.trunc(rawEvent.pointerId)
+				: null;
+		const capturedNodeId =
+			pointerId !== null
+				? (this.activeCapturedPointers.get(pointerId) ?? null)
+				: null;
+		const lockedNodeId = pointerLockActive
+			? this.getActivePointerLockNodeId()
+			: null;
 		const targetNodeId =
 			(lockedNodeId !== null && lockedNodeId > 0 ? lockedNodeId : null) ??
+			(capturedNodeId !== null &&
+			capturedNodeId >= 0 &&
+			this.nodes.has(capturedNodeId)
+				? capturedNodeId
+				: null) ??
+			(!pointerLockActive &&
+			this.activeDragNodeId !== null &&
+			this.nodes.has(this.activeDragNodeId)
+				? this.activeDragNodeId
+				: null) ??
 			(this.lastRequestedPointerLockNodeId !== null &&
 			this.nodes.has(this.lastRequestedPointerLockNodeId)
 				? this.lastRequestedPointerLockNodeId
@@ -6471,6 +6754,7 @@ export class ViewportHost {
 			rawEvent,
 		);
 		this.dispatchForwardedEvent(forwarded);
+		this.clearDragStateOnRelease(type, rawEvent);
 		if (AUDIO_GESTURE_EVENTS.has(type)) {
 			this.notifyAudioUserGesture();
 		}
@@ -6547,8 +6831,13 @@ export class ViewportHost {
 		const nodeId = this.findNodeId(rawTarget);
 		if (type === 'pointerdown' || type === 'mousedown') {
 			this.viewportActive = true;
+			this.activeMouseDrag = true;
+			if (type === 'mousedown') {
+				this.activeMouseButtonDown = true;
+			}
 			if (nodeId >= 0) {
 				this.lastInteractedNodeId = nodeId;
+				this.activeDragNodeId = nodeId;
 			}
 			this.ensureShadowTargetFocusable(rawTarget, nodeId);
 			if (
@@ -6558,6 +6847,12 @@ export class ViewportHost {
 			) {
 				const pending = this.pendingPointerLockRequest;
 				this.requestPointerLockForNode(pending.nodeId, pending.options, true);
+			}
+		} else if (type === 'touchstart') {
+			this.viewportActive = true;
+			if (nodeId >= 0) {
+				this.lastInteractedNodeId = nodeId;
+				this.activeTouchDragNodeId = nodeId;
 			}
 		} else if (type === 'click') {
 			if (
@@ -6603,7 +6898,52 @@ export class ViewportHost {
 					if (rawEvent && typeof rawEvent === 'object') {
 						this.forwardedPointerEvents.add(rawEvent);
 					}
-					this.enqueueMoveEvent(type, nodeId, rawEvent);
+					const pointerId =
+						type.startsWith('pointer') && Number.isFinite(rawEvent?.pointerId)
+							? Math.trunc(rawEvent.pointerId)
+							: null;
+					const capturedNodeId =
+						pointerId !== null
+							? (this.activeCapturedPointers.get(pointerId) ?? null)
+							: null;
+					const resolvedNodeId =
+						capturedNodeId !== null && this.nodes.has(capturedNodeId)
+							? capturedNodeId
+							: nodeId;
+					this.enqueueMoveEvent(type, resolvedNodeId, rawEvent);
+				}
+			} else if (
+				type === 'touchstart' ||
+				type === 'touchmove' ||
+				type === 'touchend' ||
+				type === 'touchcancel'
+			) {
+				if (!(
+					rawEvent &&
+					typeof rawEvent === 'object' &&
+					this.forwardedPointerEvents.has(rawEvent)
+				)) {
+					if (rawEvent && typeof rawEvent === 'object') {
+						this.forwardedPointerEvents.add(rawEvent);
+					}
+					if (this.pendingMoveEvents.size > 0) {
+						this.flushPendingMoveEvents();
+					}
+					const targetNodeId =
+						type !== 'touchstart' &&
+						this.activeTouchDragNodeId !== null &&
+						this.nodes.has(this.activeTouchDragNodeId)
+							? this.activeTouchDragNodeId
+							: nodeId;
+					this.dispatchForwardedEvent(
+						this.buildForwardedTouchEvent(type, targetNodeId, rawEvent),
+					);
+				}
+				if (
+					(type === 'touchend' || type === 'touchcancel') &&
+					(!rawEvent?.touches || Number(rawEvent.touches.length) === 0)
+				) {
+					this.activeTouchDragNodeId = null;
 				}
 			} else if (
 				type === 'keydown' ||
@@ -6639,6 +6979,7 @@ export class ViewportHost {
 				type === 'mouseleave' ||
 				type === 'pointerdown' ||
 				type === 'pointerup' ||
+				type === 'pointercancel' ||
 				type === 'pointerover' ||
 				type === 'pointerout' ||
 				type === 'pointerenter' ||
@@ -6681,10 +7022,25 @@ export class ViewportHost {
 					if (this.pendingMoveEvents.size > 0) {
 						this.flushPendingMoveEvents();
 					}
+					const pointerId =
+						type.startsWith('pointer') && Number.isFinite(rawEvent?.pointerId)
+							? Math.trunc(rawEvent.pointerId)
+							: null;
+					const capturedNodeId =
+						pointerId !== null
+							? (this.activeCapturedPointers.get(pointerId) ?? null)
+							: null;
+					const resolvedNodeId =
+						capturedNodeId !== null &&
+						this.nodes.has(capturedNodeId) &&
+						(type === 'pointerup' || type === 'pointercancel')
+							? capturedNodeId
+							: nodeId;
 					this.dispatchForwardedEvent(
-						this.buildForwardedPointerEvent(type, nodeId, rawEvent),
+						this.buildForwardedPointerEvent(type, resolvedNodeId, rawEvent),
 					);
 				}
+				this.clearDragStateOnRelease(type, rawEvent);
 			} else {
 				const target =
 					rawTarget?.nodeType === 3
@@ -7990,6 +8346,62 @@ export class ViewportHost {
 				}
 				return;
 			}
+			case 'SET_POINTER_CAPTURE': {
+				const nodeId = Number(cmd.nodeId);
+				const pointerId = Math.trunc(Number(cmd.pointerId));
+				if (
+					!Number.isFinite(nodeId) ||
+					nodeId < 0 ||
+					!Number.isFinite(pointerId)
+				) {
+					return;
+				}
+				this.activeCapturedPointers.set(pointerId, nodeId);
+				const el = this.nodes.get(nodeId) as
+					| (HostDOMElementLike & {
+							setPointerCapture?: (id: number) => void;
+					  })
+					| undefined;
+				if (el && typeof el.setPointerCapture === 'function') {
+					try {
+						el.setPointerCapture(pointerId);
+					} catch {
+						// Ignore NotFoundError/InvalidPointerId on synthetic or inactive pointers.
+					}
+				}
+				return;
+			}
+			case 'RELEASE_POINTER_CAPTURE': {
+				const nodeId = Number(cmd.nodeId);
+				const pointerId = Math.trunc(Number(cmd.pointerId));
+				if (!Number.isFinite(pointerId)) return;
+				const current = this.activeCapturedPointers.get(pointerId);
+				if (
+					!Number.isFinite(nodeId) ||
+					current === undefined ||
+					current === nodeId
+				) {
+					this.activeCapturedPointers.delete(pointerId);
+				}
+				const targetId =
+					Number.isFinite(nodeId) && nodeId >= 0 ? nodeId : current;
+				const el =
+					targetId !== undefined
+						? (this.nodes.get(targetId) as
+								| (HostDOMElementLike & {
+										releasePointerCapture?: (id: number) => void;
+								  })
+								| undefined)
+						: undefined;
+				if (el && typeof el.releasePointerCapture === 'function') {
+					try {
+						el.releasePointerCapture(pointerId);
+					} catch {
+						// Ignore NotFoundError when native capture is already released.
+					}
+				}
+				return;
+			}
 			case 'pointer_lock': {
 				const nodeId = Number(cmd.nodeId);
 				this.requestPointerLockForNode(nodeId, cmd.options, false);
@@ -9179,6 +9591,11 @@ export class ViewportHost {
 		this.pendingFocusNodeId = null;
 		this.lastRequestedPointerLockNodeId = null;
 		this.pendingPointerLockRequest = null;
+		this.activeMouseDrag = false;
+		this.activeMouseButtonDown = false;
+		this.activeDragNodeId = null;
+		this.activeCapturedPointers.clear();
+		this.activeTouchDragNodeId = null;
 		this.observedNativePointerRawUpdate = false;
 		this.removeHostFontStyleEl();
 		this.removeHostPropertyStyleEl();

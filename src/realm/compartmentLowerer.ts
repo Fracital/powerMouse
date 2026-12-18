@@ -2454,7 +2454,23 @@ export function lowerCompartmentScript(
 				const argStartIdx = pos;
 				parseUnary(scope);
 				const argEndIdx = pos - 1;
-				if (argEndIdx >= argStartIdx + 2) {
+				const firstArg = tokens[argStartIdx];
+				// Do not wrap unary expressions (e.g. `typeof !x.all`) or unwrappable
+				// bases (`super.all`, `import.meta.all`).
+				const skipBase =
+					!firstArg ||
+					(firstArg.kind === TokKind.Ident &&
+						(firstArg.value === 'super' ||
+							firstArg.value === 'import' ||
+							TYPEOF_SKIP_BASES.has(firstArg.value))) ||
+					(firstArg.kind === TokKind.Punct &&
+						(firstArg.value === '!' ||
+							firstArg.value === '~' ||
+							firstArg.value === '+' ||
+							firstArg.value === '-' ||
+							firstArg.value === '++' ||
+							firstArg.value === '--'));
+				if (!skipBase && argEndIdx >= argStartIdx + 2) {
 					let memberDotIdx = -1;
 					const lastTok = tokens[argEndIdx];
 					const prev1 = tokens[argEndIdx - 1];
@@ -3534,6 +3550,68 @@ export function rewriteTypeofDocumentAll(code: string): string {
 					: innerEnd - 2;
 		}
 		if (memberDotIdx <= innerStart) continue;
+
+		// Verify `[innerStart..memberDotIdx)` is a single member/optional chain
+		// and does not start with an unwrappable base (`super`, `import.meta`) or
+		// contain lower-precedence operators such as `=`, `&&`, `||`, `?`, or `,`.
+		const baseTok = tokens[innerStart];
+		let walkPos = -1;
+		if (baseTok.kind === TokKind.Ident) {
+			if (
+				baseTok.value === 'super' ||
+				baseTok.value === 'import' ||
+				TYPEOF_SKIP_BASES.has(baseTok.value)
+			) {
+				continue;
+			}
+			walkPos = innerStart + 1;
+		} else if (baseTok.kind === TokKind.Punct && baseTok.value === '(') {
+			const close = parenMatches.get(innerStart);
+			if (close !== undefined && close < memberDotIdx) {
+				walkPos = close + 1;
+			}
+		} else if (baseTok.kind === TokKind.Punct && baseTok.value === '[') {
+			const closeBracket = skipBalancedBrackets(tokens, innerStart);
+			if (closeBracket >= 0 && closeBracket < memberDotIdx) {
+				walkPos = closeBracket + 1;
+			}
+		}
+		if (walkPos < 0) continue;
+		while (walkPos < memberDotIdx) {
+			const p = tokens[walkPos];
+			if (p.kind !== TokKind.Punct) break;
+			if (p.value === '.' || p.value === '?.') {
+				const next = tokens[walkPos + 1];
+				if (!next) break;
+				if (next.kind === TokKind.Ident || next.kind === TokKind.PrivateIdent) {
+					walkPos += 2;
+					continue;
+				}
+				if (
+					p.value === '?.' &&
+					next.kind === TokKind.Punct &&
+					(next.value === '[' || next.value === '(')
+				) {
+					walkPos++;
+					continue;
+				}
+				break;
+			}
+			if (p.value === '[') {
+				const closeBracket = skipBalancedBrackets(tokens, walkPos);
+				if (closeBracket < 0) break;
+				walkPos = closeBracket + 1;
+				continue;
+			}
+			if (p.value === '(') {
+				const closeParen = parenMatches.get(walkPos);
+				if (closeParen === undefined) break;
+				walkPos = closeParen + 1;
+				continue;
+			}
+			break;
+		}
+		if (walkPos !== memberDotIdx) continue;
 
 		let hasOptional = false;
 		for (let k = innerStart; k <= memberDotIdx; k++) {

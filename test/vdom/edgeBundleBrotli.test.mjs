@@ -609,7 +609,7 @@ test('SW SwEdgeBundleManager negotiates compression, inflates Brotli/Gzip frames
 	);
 });
 
-test('EdgeBundleClient and SwEdgeBundleManager enable PB_FLAG.SSR and browser identity headers by default with opt-out', async () => {
+test('EdgeBundleClient and SwEdgeBundleManager keep PB_FLAG.SSR off by default while asset flags and Brotli stay on, and toggle via setReadyState', async () => {
 	const requests = [];
 	const respondEmptyBundle = async (_endpoint, init) => {
 		const req = decodePageBundleRequest(new Uint8Array(init.body));
@@ -648,16 +648,36 @@ test('EdgeBundleClient and SwEdgeBundleManager enable PB_FLAG.SSR and browser id
 		return new Response(frames, { status: 200 });
 	};
 
-	const clientDefault = new EdgeBundleClient({ fetchImpl: respondEmptyBundle });
-	await clientDefault.fetchBundle({ url: 'https://www.youtube.com/' });
-	assert.equal((requests[0].flags & PB_FLAG.SSR) !== 0, true);
+	const assetMask = PB_FLAG.JS | PB_FLAG.CSS | PB_FLAG.FONTS | PB_FLAG.ICONS;
 
-	const clientOptOut = new EdgeBundleClient({
+	const clientDefault = new EdgeBundleClient({ fetchImpl: respondEmptyBundle });
+	assert.equal(clientDefault.isReadyStateEnabled(), false);
+	await clientDefault.fetchBundle({ url: 'https://www.youtube.com/' });
+	assert.equal(requests[0].flags & PB_FLAG.SSR, 0);
+	assert.equal(requests[0].flags & assetMask, assetMask);
+	assert.equal((requests[0].flags & PB_FLAG.BROTLI) !== 0, true);
+
+	clientDefault.setReadyState(true);
+	assert.equal(clientDefault.isReadyStateEnabled(), true);
+	await clientDefault.fetchBundle({ url: 'https://www.youtube.com/' });
+	assert.equal((requests[1].flags & PB_FLAG.SSR) !== 0, true);
+	assert.equal(requests[1].flags & assetMask, assetMask);
+	assert.equal((requests[1].flags & PB_FLAG.BROTLI) !== 0, true);
+
+	clientDefault.setReadyState(false);
+	assert.equal(clientDefault.isReadyStateEnabled(), false);
+	await clientDefault.fetchBundle({ url: 'https://www.youtube.com/' });
+	assert.equal(requests[2].flags & PB_FLAG.SSR, 0);
+	assert.equal(requests[2].flags & assetMask, assetMask);
+	assert.equal((requests[2].flags & PB_FLAG.BROTLI) !== 0, true);
+
+	const clientOptIn = new EdgeBundleClient({
 		fetchImpl: respondEmptyBundle,
-		readyState: false,
+		readyState: true,
 	});
-	await clientOptOut.fetchBundle({ url: 'https://www.youtube.com/' });
-	assert.equal(requests[1].flags & PB_FLAG.SSR, 0);
+	assert.equal(clientOptIn.isReadyStateEnabled(), true);
+	await clientOptIn.fetchBundle({ url: 'https://www.youtube.com/' });
+	assert.equal((requests[3].flags & PB_FLAG.SSR) !== 0, true);
 
 	const swDefault = new SwEdgeBundleManager({
 		fetchImpl: respondEmptyBundle,
@@ -672,6 +692,7 @@ test('EdgeBundleClient and SwEdgeBundleManager enable PB_FLAG.SSR and browser id
 			acceptLanguage: 'en-US,en;q=0.9',
 		},
 	});
+	assert.equal(swDefault.isReadyStateEnabled(), false);
 	const nav = await swDefault.fetchNavigation({
 		url: new URL('https://discord.com/login'),
 		method: 'GET',
@@ -682,9 +703,11 @@ test('EdgeBundleClient and SwEdgeBundleManager enable PB_FLAG.SSR and browser id
 	});
 	assert.ok(nav);
 	await nav.background;
-	assert.equal((requests[2].flags & PB_FLAG.SSR) !== 0, true);
+	assert.equal(requests[4].flags & PB_FLAG.SSR, 0);
+	assert.equal(requests[4].flags & assetMask, assetMask);
+	assert.equal((requests[4].flags & PB_FLAG.BROTLI) !== 0, true);
 	const hdrMap = new Map(
-		requests[2].headers.map(([k, v]) => [k.toLowerCase(), v]),
+		requests[4].headers.map(([k, v]) => [k.toLowerCase(), v]),
 	);
 	assert.match(hdrMap.get('user-agent') || '', /Chrome\/134/);
 	assert.equal(hdrMap.get('sec-ch-viewport-width'), '1440');
@@ -694,4 +717,20 @@ test('EdgeBundleClient and SwEdgeBundleManager enable PB_FLAG.SSR and browser id
 		hdrMap.get('x-stomp-viewport'),
 		'1440x900;dpr=2;sw=2560;sh=1440',
 	);
+
+	swDefault.setReadyState(true);
+	assert.equal(swDefault.isReadyStateEnabled(), true);
+	const navOn = await swDefault.fetchNavigation({
+		url: new URL('https://discord.com/login'),
+		method: 'GET',
+		requestHeaders: new Headers(),
+		cookies: { get: async () => ({ header: () => '' }), set: async () => {} },
+		cookieContext: {},
+		allowCookies: false,
+	});
+	assert.ok(navOn);
+	await navOn.background;
+	assert.equal((requests[5].flags & PB_FLAG.SSR) !== 0, true);
+	assert.equal(requests[5].flags & assetMask, assetMask);
+	assert.equal((requests[5].flags & PB_FLAG.BROTLI) !== 0, true);
 });

@@ -14,7 +14,7 @@ use rquickjs::{Context, Ctx, Function, Runtime};
 use url::Url;
 
 use crate::ready::{
-    attr_of, elapsed_ms, finalize_tree_bundle_with_state, json_str, parent_of,
+    attr_of, elapsed_ms, finalize_tree_bundle_with_state_and_raw_len, json_str, parent_of,
     prepare_bundled_dom, resolve_attr_url, selector_matches, tag_of, text_content, walk,
     CaptureOutcome, Fallback, ReadyRule, SsrStatePayload,
 };
@@ -44,6 +44,7 @@ struct DomBridgeState {
     ptr_to_id: HashMap<usize, u32>,
     id_to_handle: HashMap<u32, Handle>,
     mutations: u32,
+    spa_root_element_mounted: bool,
     cookies: Vec<String>,
     cookie_kv: Vec<(String, String)>,
     local_storage: Vec<(String, String)>,
@@ -58,6 +59,7 @@ impl DomBridgeState {
             ptr_to_id: HashMap::new(),
             id_to_handle: HashMap::new(),
             mutations: 0,
+            spa_root_element_mounted: false,
             cookies: Vec::new(),
             cookie_kv: Vec::new(),
             local_storage: Vec::new(),
@@ -153,6 +155,269 @@ fn serialize_inner_html(node: &Handle) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+fn is_spa_root_element(node: &Handle) -> bool {
+    let Some(id) = attr_of(node, "id") else {
+        return false;
+    };
+    id == "app-mount" || id == "root" || id.starts_with("mount_")
+}
+
+fn has_spa_root_ancestor(node: &Handle) -> bool {
+    let mut cur = Some(node.clone());
+    while let Some(n) = cur {
+        if is_spa_root_element(&n) {
+            return true;
+        }
+        cur = parent_of(&n);
+    }
+    false
+}
+
+fn subtree_contains_element(node: &Handle) -> bool {
+    if matches!(node.data, NodeData::Element { .. }) {
+        return true;
+    }
+    for ch in node.children.borrow().iter() {
+        if subtree_contains_element(ch) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_top_level_lexical_decl(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut brace_depth = 0i32;
+    let mut paren_depth = 0i32;
+    let mut bracket_depth = 0i32;
+    let mut tpl_stack: Vec<i32> = Vec::new();
+    let mut prev_tok = "";
+
+    let is_regex_preceder = |p: &str| {
+        p.is_empty()
+            || matches!(
+                p,
+                "(" | "[" | "{" | "," | ";" | ":" | "?" | "!" | "~" | "&" | "|" | "^" | "+"
+                    | "-" | "*" | "/" | "%" | "<" | ">" | "=" | "return" | "throw" | "case"
+                    | "delete" | "void" | "typeof" | "yield" | "await" | "in" | "instanceof"
+                    | "new" | "else" | "do" | "of"
+            )
+    };
+
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len {
+            if bytes[i + 1] == b'/' {
+                i += 2;
+                while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(len);
+                continue;
+            }
+            if is_regex_preceder(prev_tok) {
+                i += 1;
+                let mut in_class = false;
+                while i < len {
+                    let c = bytes[i];
+                    if c == b'\\' {
+                        i = (i + 2).min(len);
+                        continue;
+                    }
+                    if c == b'\n' || c == b'\r' {
+                        break;
+                    }
+                    if c == b'[' {
+                        in_class = true;
+                    } else if c == b']' && in_class {
+                        in_class = false;
+                    } else if c == b'/' && !in_class {
+                        i += 1;
+                        while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                            i += 1;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                prev_tok = "lit";
+                continue;
+            }
+        }
+        if b == b'\'' || b == b'"' {
+            let q = b;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            prev_tok = "lit";
+            continue;
+        }
+        if b == b'`' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(len);
+                    continue;
+                }
+                if bytes[i] == b'`' {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == b'$' && i + 1 < len && bytes[i + 1] == b'{' {
+                    tpl_stack.push(brace_depth);
+                    brace_depth += 1;
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            prev_tok = "lit";
+            continue;
+        }
+        if b == b'{' {
+            brace_depth += 1;
+            prev_tok = "{";
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            if tpl_stack.last().copied() == Some(brace_depth - 1) {
+                tpl_stack.pop();
+                brace_depth -= 1;
+                i += 1;
+                while i < len {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(len);
+                        continue;
+                    }
+                    if bytes[i] == b'`' {
+                        i += 1;
+                        prev_tok = "lit";
+                        break;
+                    }
+                    if bytes[i] == b'$' && i + 1 < len && bytes[i + 1] == b'{' {
+                        tpl_stack.push(brace_depth);
+                        brace_depth += 1;
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            if brace_depth > 0 {
+                brace_depth -= 1;
+            }
+            prev_tok = "}";
+            i += 1;
+            continue;
+        }
+        if b == b'(' {
+            paren_depth += 1;
+            prev_tok = "(";
+            i += 1;
+            continue;
+        }
+        if b == b')' {
+            if paren_depth > 0 {
+                paren_depth -= 1;
+            }
+            prev_tok = ")";
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            bracket_depth += 1;
+            prev_tok = "[";
+            i += 1;
+            continue;
+        }
+        if b == b']' {
+            if bracket_depth > 0 {
+                bracket_depth -= 1;
+            }
+            prev_tok = "]";
+            i += 1;
+            continue;
+        }
+        if b == b'?' && i + 1 < len && bytes[i + 1] == b'.' {
+            prev_tok = "?.";
+            i += 2;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+            let st = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
+            {
+                i += 1;
+            }
+            let word = &code[st..i];
+            if brace_depth == 0
+                && paren_depth == 0
+                && bracket_depth == 0
+                && tpl_stack.is_empty()
+                && !matches!(prev_tok, "." | "?.")
+            {
+                if matches!(word, "let" | "const" | "class") {
+                    return true;
+                }
+                if word == "function" && matches!(prev_tok, "" | ";" | "}" | "async") {
+                    return true;
+                }
+            }
+            prev_tok = word;
+            continue;
+        }
+        prev_tok = match b {
+            b'.' => ".",
+            b';' => ";",
+            b',' => ",",
+            b':' => ":",
+            b'=' => "=",
+            b'?' => "?",
+            b'!' => "!",
+            b'~' => "~",
+            b'&' => "&",
+            b'|' => "|",
+            b'^' => "^",
+            b'+' => "+",
+            b'-' => "-",
+            b'*' => "*",
+            b'/' => "/",
+            b'%' => "%",
+            b'<' => "<",
+            b'>' => ">",
+            _ => "op",
+        };
+        i += 1;
+    }
+    false
+}
+
 fn replace_children_from_html(state: &mut DomBridgeState, parent: &Handle, html: &str) {
     {
         let mut kids = parent.children.borrow_mut();
@@ -176,10 +441,15 @@ fn replace_children_from_html(state: &mut DomBridgeState, parent: &Handle, html:
     } else {
         Vec::new()
     };
+    let has_el_child = extracted.iter().any(subtree_contains_element);
     let mut kids = parent.children.borrow_mut();
     for ch in extracted {
         ch.parent.set(Some(Rc::downgrade(parent)));
         kids.push(ch);
+    }
+    drop(kids);
+    if has_el_child && has_spa_root_ancestor(parent) {
+        state.spa_root_element_mounted = true;
     }
     state.mutations = state.mutations.saturating_add(1);
 }
@@ -592,17 +862,38 @@ fn install_bridge<'js>(
             if ref_id >= 0 {
                 if let Some(ref_node) = s.get(ref_id as u32) {
                     if let Some(pos) = kids.iter().position(|c| Rc::ptr_eq(c, &ref_node)) {
-                        kids.insert(pos, child);
+                        kids.insert(pos, child.clone());
                         drop(kids);
+                        if has_spa_root_ancestor(&parent) && subtree_contains_element(&child) {
+                            s.spa_root_element_mounted = true;
+                        }
                         s.mutations = s.mutations.saturating_add(1);
                         return true;
                     }
                 }
             }
-            kids.push(child);
+            kids.push(child.clone());
             drop(kids);
+            if has_spa_root_ancestor(&parent) && subtree_contains_element(&child) {
+                s.spa_root_element_mounted = true;
+            }
             s.mutations = s.mutations.saturating_add(1);
             true
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("beginScript", move || {
+            st.borrow_mut().spa_root_element_mounted = false;
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("takeSpaRootMounted", move || -> bool {
+            let mut s = st.borrow_mut();
+            let v = s.spa_root_element_mounted;
+            s.spa_root_element_mounted = false;
+            v
         });
     }
     {
@@ -1361,13 +1652,45 @@ const DOM_SHIM_JS: &str = r##"(function() {
     };
   }
 
-  class NoopObserver {
-    constructor() {}
-    observe() {}
+  let scriptTimerOps = 0;
+  let scriptObserverOps = 0;
+  let scriptPromiseOps = 0;
+  const getOwnPropNames = Object.getOwnPropertyNames;
+  const getOwnPropSyms = Object.getOwnPropertySymbols;
+  const getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  const isArr = Array.isArray;
+  const NativeSet = Set;
+  const NativeMap = Map;
+
+  class TrackedObserver {
+    constructor() { scriptObserverOps++; }
+    observe() { scriptObserverOps++; }
     unobserve() {}
     disconnect() {}
     takeRecords() { return []; }
   }
+
+  if (typeof Promise === 'function' && Promise.prototype) {
+    for (const m of ['then', 'catch', 'finally']) {
+      const orig = Promise.prototype[m];
+      if (typeof orig === 'function') {
+        Object.defineProperty(Promise.prototype, m, {
+          value: function(...args) {
+            scriptPromiseOps++;
+            return orig.apply(this, args);
+          },
+          writable: true,
+          configurable: true,
+          enumerable: false,
+        });
+      }
+    }
+  }
+  const origQueueMicrotask = typeof globalThis.queueMicrotask === 'function' ? globalThis.queueMicrotask : null;
+  globalThis.queueMicrotask = (fn) => {
+    scriptPromiseOps++;
+    if (origQueueMicrotask) return origQueueMicrotask.call(globalThis, fn);
+  };
 
   const startTime = Date.now();
   globalThis.window = globalThis;
@@ -1381,9 +1704,9 @@ const DOM_SHIM_JS: &str = r##"(function() {
   globalThis.Node = function Node() {};
   globalThis.Event = Event;
   globalThis.CustomEvent = CustomEvent;
-  globalThis.MutationObserver = NoopObserver;
-  globalThis.ResizeObserver = NoopObserver;
-  globalThis.IntersectionObserver = NoopObserver;
+  globalThis.MutationObserver = TrackedObserver;
+  globalThis.ResizeObserver = TrackedObserver;
+  globalThis.IntersectionObserver = TrackedObserver;
   globalThis.location = {
     get href() { return u.href; },
     get origin() { return u.origin; },
@@ -1431,6 +1754,7 @@ const DOM_SHIM_JS: &str = r##"(function() {
   globalThis.atob = (s) => B.atob(String(s));
   globalThis.btoa = (s) => B.btoa(String(s));
   globalThis.setTimeout = (fn, ms = 0, ...args) => {
+    scriptTimerOps++;
     const id = nextTimerId++;
     timers.push({ id, kind: 'timeout', delayMs: Math.max(0, Number(ms) || 0), fn, args, cleared: false });
     return id;
@@ -1440,6 +1764,7 @@ const DOM_SHIM_JS: &str = r##"(function() {
     if (t) t.cleared = true;
   };
   globalThis.setInterval = (fn, ms = 0, ...args) => {
+    scriptTimerOps++;
     const id = nextTimerId++;
     timers.push({ id, kind: 'interval', delayMs: Math.max(0, Number(ms) || 0), fn, args, cleared: false });
     return id;
@@ -1448,7 +1773,10 @@ const DOM_SHIM_JS: &str = r##"(function() {
     const t = timers.find((x) => x.id === id);
     if (t) t.cleared = true;
   };
-  globalThis.requestAnimationFrame = (fn) => globalThis.setTimeout(() => fn(Date.now() - startTime), 16);
+  globalThis.requestAnimationFrame = (fn) => {
+    scriptTimerOps++;
+    return globalThis.setTimeout(() => fn(Date.now() - startTime), 16);
+  };
   globalThis.cancelAnimationFrame = (id) => globalThis.clearTimeout(id);
   globalThis.addEventListener = (type, fn, opts) => addListener(winListeners, 1, String(type), fn, opts);
   globalThis.removeEventListener = (type, fn, opts) => remListener(winListeners, 1, String(type), fn, opts);
@@ -1459,11 +1787,37 @@ const DOM_SHIM_JS: &str = r##"(function() {
   };
 
   // Internal snapshot helper invoked by Rust after scripts finish.
-  const baseline = new Set(Object.getOwnPropertyNames(globalThis));
-  const cleanGlobalKeys = new Set();
+  const INTERNAL_KEYS = new NativeSet([
+    '__stomp_tier1_begin_script',
+    '__stomp_tier1_commit_script',
+    '__stomp_tier1_finalize',
+  ]);
+  const WATCHED_PROTOTYPES = [
+    Object.prototype,
+    Array.prototype,
+    Function.prototype,
+    String.prototype,
+    Number.prototype,
+    Boolean.prototype,
+    RegExp.prototype,
+    Date.prototype,
+    Promise.prototype,
+    globalThis.navigator,
+    globalThis.screen,
+    globalThis.performance,
+    globalThis.console,
+  ].filter((o) => o && typeof o === 'object');
+  const MAX_WATCHED_OBJECTS = 2048;
+  const baseline = new NativeSet(getOwnPropNames(globalThis));
+  const cleanGlobalKeys = new NativeSet();
   const pendingTimerOut = [];
   let prevNodeListenerCount = 0;
   let prevWinListenerCount = 0;
+  let prevObjSnapshots = new NativeMap();
+  let prevMapSnapshots = new NativeMap();
+  let prevSetSnapshots = new NativeMap();
+  let prevGlobalSnap = new NativeMap();
+  let snapshotTruncated = false;
 
   function totalListeners(map) {
     let n = 0;
@@ -1473,17 +1827,103 @@ const DOM_SHIM_JS: &str = r##"(function() {
     return n;
   }
 
+  function snapshotOwnDescriptors(obj, skipKeys) {
+    const snap = new NativeMap();
+    const names = getOwnPropNames(obj);
+    for (let i = 0; i < names.length; i++) {
+      const k = names[i];
+      if (skipKeys && skipKeys.has(k)) continue;
+      const d = getOwnPropDesc(obj, k);
+      if (d) snap.set(k, { hasVal: 'value' in d, value: d.value, get: d.get, set: d.set });
+    }
+    const syms = getOwnPropSyms(obj);
+    for (let i = 0; i < syms.length; i++) {
+      const s = syms[i];
+      const d = getOwnPropDesc(obj, s);
+      if (d) snap.set(s, { hasVal: 'value' in d, value: d.value, get: d.get, set: d.set });
+    }
+    return snap;
+  }
+
+  function captureStateSnapshot() {
+    prevObjSnapshots = new NativeMap();
+    prevMapSnapshots = new NativeMap();
+    prevSetSnapshots = new NativeMap();
+    snapshotTruncated = false;
+    prevGlobalSnap = snapshotOwnDescriptors(globalThis, INTERNAL_KEYS);
+
+    const queue = [];
+    const seen = new NativeSet();
+    const enqueue = (o) => {
+      if (!o || typeof o !== 'object') return;
+      if (o.__stompNodeId !== undefined) return;
+      if (seen.has(o)) return;
+      if (seen.size >= MAX_WATCHED_OBJECTS) {
+        snapshotTruncated = true;
+        return;
+      }
+      seen.add(o);
+      queue.push(o);
+    };
+
+    for (let i = 0; i < WATCHED_PROTOTYPES.length; i++) enqueue(WATCHED_PROTOTYPES[i]);
+    enqueue(docObj);
+    for (const k of cleanGlobalKeys) {
+      const d = getOwnPropDesc(globalThis, k);
+      if (d && 'value' in d) enqueue(d.value);
+    }
+    for (const [, rec] of prevGlobalSnap.entries()) {
+      if (rec.hasVal && rec.value && typeof rec.value === 'object' && rec.value !== globalThis) {
+        enqueue(rec.value);
+      }
+    }
+
+    let qi = 0;
+    while (qi < queue.length && !snapshotTruncated) {
+      const obj = queue[qi++];
+      const skip = obj === docObj ? new NativeSet(['currentScript']) : null;
+      const snap = snapshotOwnDescriptors(obj, skip);
+      prevObjSnapshots.set(obj, snap);
+      if (obj instanceof NativeMap) {
+        prevMapSnapshots.set(obj, [...obj.entries()]);
+        for (const [mk, mv] of obj.entries()) {
+          if (mk && typeof mk === 'object') enqueue(mk);
+          if (mv && typeof mv === 'object') enqueue(mv);
+        }
+      } else if (obj instanceof NativeSet) {
+        prevSetSnapshots.set(obj, [...obj.values()]);
+        for (const sv of obj.values()) {
+          if (sv && typeof sv === 'object') enqueue(sv);
+        }
+      }
+      if (obj !== globalThis && !WATCHED_PROTOTYPES.includes(obj) && obj !== docObj) {
+        for (const rec of snap.values()) {
+          if (rec.hasVal && rec.value && typeof rec.value === 'object' && rec.value !== globalThis) {
+            enqueue(rec.value);
+          }
+        }
+      }
+    }
+  }
+
   globalThis.__stomp_tier1_begin_script = (scriptId) => {
     docObj.currentScript = scriptId >= 0 ? wrapNode(scriptId) : null;
     prevNodeListenerCount = totalListeners(nodeListeners);
     prevWinListenerCount = totalListeners(winListeners);
+    scriptTimerOps = 0;
+    scriptObserverOps = 0;
+    scriptPromiseOps = 0;
+    B.beginScript();
+    captureStateSnapshot();
   };
-  globalThis.__stomp_tier1_commit_script = (ok, key) => {
+  globalThis.__stomp_tier1_commit_script = (ok, key, hasLexDecl) => {
     docObj.currentScript = null;
-    const nowKeys = Object.getOwnPropertyNames(globalThis);
+    const spaRootMounted = Boolean(B.takeSpaRootMounted());
+    const nowKeys = getOwnPropNames(globalThis);
     const addedHere = [];
-    for (const k of nowKeys) {
-      if (!baseline.has(k) && k !== '__stomp_tier1_begin_script' && k !== '__stomp_tier1_commit_script' && k !== '__stomp_tier1_finalize') {
+    for (let i = 0; i < nowKeys.length; i++) {
+      const k = nowKeys[i];
+      if (!baseline.has(k) && !INTERNAL_KEYS.has(k) && !prevGlobalSnap.has(k)) {
         addedHere.push(k);
       }
     }
@@ -1505,25 +1945,129 @@ const DOM_SHIM_JS: &str = r##"(function() {
       }
       if (v.__stompNodeId !== undefined) return;
       if (v === globalThis || v === docObj) return;
-      if (v instanceof Date || v instanceof RegExp || v instanceof URL) return;
       if (seen.has(v)) return;
       seen.add(v);
-      if (Array.isArray(v)) {
-        for (let i = 0; i < v.length; i++) visitCheck(v[i], seen);
-      } else if (v instanceof Map) {
-        for (const [mk, mv] of v.entries()) { visitCheck(mk, seen); visitCheck(mv, seen); }
-      } else if (v instanceof Set) {
-        for (const sv of v.values()) visitCheck(sv, seen);
-      } else {
-        for (const pk of Object.keys(v)) visitCheck(v[pk], seen);
+      const names = getOwnPropNames(v);
+      for (let i = 0; i < names.length; i++) {
+        const pk = names[i];
+        const d = getOwnPropDesc(v, pk);
+        if (!d) continue;
+        if (d.get !== undefined || d.set !== undefined) {
+          hasClosure = true;
+          return;
+        }
+        if (isArr(v) && pk === 'length') continue;
+        if (!(v instanceof Date || v instanceof RegExp || v instanceof URL)) {
+          visitCheck(d.value, seen);
+        } else if (typeof d.value === 'function') {
+          hasClosure = true;
+        }
+        if (hasClosure) return;
+      }
+      const syms = getOwnPropSyms(v);
+      for (let i = 0; i < syms.length; i++) {
+        const d = getOwnPropDesc(v, syms[i]);
+        if (!d) continue;
+        if (d.get !== undefined || d.set !== undefined) {
+          hasClosure = true;
+          return;
+        }
+        visitCheck(d.value, seen);
+        if (hasClosure) return;
+      }
+      if (v instanceof NativeMap) {
+        for (const [mk, mv] of v.entries()) {
+          visitCheck(mk, seen);
+          visitCheck(mv, seen);
+          if (hasClosure) return;
+        }
+      } else if (v instanceof NativeSet) {
+        for (const sv of v.values()) {
+          visitCheck(sv, seen);
+          if (hasClosure) return;
+        }
       }
     };
-    const seen = new Set();
-    for (const k of addedHere) {
-      visitCheck(globalThis[k], seen);
+    const seen = new NativeSet();
+    const curGlobalSnap = snapshotOwnDescriptors(globalThis, INTERNAL_KEYS);
+    for (const [k, rec] of curGlobalSnap.entries()) {
+      const prev = prevGlobalSnap.get(k);
+      if (!prev || prev.hasVal !== rec.hasVal || !Object.is(prev.value, rec.value) || prev.get !== rec.get || prev.set !== rec.set) {
+        if (rec.get !== undefined || rec.set !== undefined) {
+          hasClosure = true;
+          break;
+        }
+        visitCheck(rec.value, seen);
+        if (hasClosure) break;
+      }
     }
+    if (!hasClosure) {
+      for (const [obj, prevSnap] of prevObjSnapshots.entries()) {
+        const skip = obj === docObj ? new NativeSet(['currentScript']) : null;
+        const curSnap = snapshotOwnDescriptors(obj, skip);
+        for (const [k, rec] of curSnap.entries()) {
+          const prev = prevSnap.get(k);
+          if (!prev || prev.hasVal !== rec.hasVal || !Object.is(prev.value, rec.value) || prev.get !== rec.get || prev.set !== rec.set) {
+            if (rec.get !== undefined || rec.set !== undefined) {
+              hasClosure = true;
+              break;
+            }
+            visitCheck(rec.value, seen);
+            if (hasClosure) break;
+          }
+        }
+        if (hasClosure) break;
+      }
+    }
+    if (!hasClosure) {
+      for (const [m, prevEntries] of prevMapSnapshots.entries()) {
+        const curEntries = [...m.entries()];
+        if (curEntries.length !== prevEntries.length) {
+          for (const [mk, mv] of curEntries) {
+            visitCheck(mk, seen);
+            visitCheck(mv, seen);
+            if (hasClosure) break;
+          }
+        } else {
+          for (let i = 0; i < curEntries.length; i++) {
+            if (!Object.is(curEntries[i][0], prevEntries[i][0]) || !Object.is(curEntries[i][1], prevEntries[i][1])) {
+              visitCheck(curEntries[i][0], seen);
+              visitCheck(curEntries[i][1], seen);
+              if (hasClosure) break;
+            }
+          }
+        }
+        if (hasClosure) break;
+      }
+    }
+    if (!hasClosure) {
+      for (const [s, prevVals] of prevSetSnapshots.entries()) {
+        const curVals = [...s.values()];
+        if (curVals.length !== prevVals.length) {
+          for (const sv of curVals) {
+            visitCheck(sv, seen);
+            if (hasClosure) break;
+          }
+        } else {
+          for (let i = 0; i < curVals.length; i++) {
+            if (!Object.is(curVals[i], prevVals[i])) {
+              visitCheck(curVals[i], seen);
+              if (hasClosure) break;
+            }
+          }
+        }
+        if (hasClosure) break;
+      }
+    }
+
     if (
+      hasLexDecl ||
       hasClosure ||
+      snapshotTruncated ||
+      spaRootMounted ||
+      scriptTimerOps > 0 ||
+      scriptObserverOps > 0 ||
+      scriptPromiseOps > 0 ||
       curNodeListenerCount > prevNodeListenerCount ||
       curWinListenerCount > prevWinListenerCount
     ) {
@@ -1533,7 +2077,7 @@ const DOM_SHIM_JS: &str = r##"(function() {
     return { resummable: true, key };
   };
 
-  globalThis.__stomp_tier1_finalize = (allScriptsRan) => {
+  globalThis.__stomp_tier1_finalize = (allScriptsRan, pureDataScriptsJson) => {
     readyStateVal = 'interactive';
     if (allScriptsRan) {
       docObj.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
@@ -1634,8 +2178,15 @@ const DOM_SHIM_JS: &str = r##"(function() {
       const pv = plainVal(v, new Set());
       if (pv !== undefined) plainGlobals[k] = pv;
     }
+    let pureDataScripts = [];
+    try {
+      const parsed = JSON.parse(String(pureDataScriptsJson || '[]'));
+      if (isArr(parsed)) pureDataScripts = parsed;
+    } catch (_) {}
     const heap = {
       version: 1,
+      resumable: false,
+      pureDataScripts,
       objects,
       globals: heapGlobals,
       fnSources: {},
@@ -1820,31 +2371,41 @@ pub fn capture_tier1_bundled(
                 .map_err(|e| format!("{e:?}"))?;
             let _: () = begin_fn.call((script_id,)).map_err(|e| format!("{e:?}"))?;
 
+            let has_lex = has_top_level_lexical_decl(code);
             let run_ok = ctx.eval::<rquickjs::Value, _>(code.as_str()).is_ok();
             let commit_fn: Function = ctx
                 .globals()
                 .get("__stomp_tier1_commit_script")
                 .map_err(|e| format!("{e:?}"))?;
             let res_obj: rquickjs::Object = commit_fn
-                .call((run_ok, key.as_str()))
+                .call((run_ok, key.as_str(), has_lex))
                 .map_err(|e| format!("{e:?}"))?;
             let resummable: bool = res_obj.get("resummable").unwrap_or(false);
             if run_ok {
                 scripts_executed_count += 1;
             }
-            if run_ok && resummable {
+            if run_ok && resummable && !has_lex {
                 executed_scripts.push(key.clone());
             } else {
                 all_clean = false;
             }
         }
 
+        let mut pure_json = String::from("[");
+        for (i, k) in executed_scripts.iter().enumerate() {
+            if i > 0 {
+                pure_json.push(',');
+            }
+            pure_json.push_str(&js_escape_json_str(k));
+        }
+        pure_json.push(']');
+
         let fin_fn: Function = ctx
             .globals()
             .get("__stomp_tier1_finalize")
             .map_err(|e| format!("{e:?}"))?;
         let fin_json: String = fin_fn
-            .call((all_clean,))
+            .call((all_clean, pure_json.as_str()))
             .map_err(|e| format!("{e:?}"))?;
         Ok(fin_json)
     });
@@ -1904,7 +2465,7 @@ pub fn capture_tier1_bundled(
     let _ = selector_matches;
     let _ = MAX_TIMER_CALLBACKS_MS;
 
-    finalize_tree_bundle_with_state(
+    finalize_tree_bundle_with_state_and_raw_len(
         root,
         rule,
         url,
@@ -1913,6 +2474,7 @@ pub fn capture_tier1_bundled(
         color_scheme,
         now_ms,
         inlined,
+        html.len(),
         start,
         &ssr,
     )
@@ -1997,4 +2559,107 @@ fn extract_json_object_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
 fn extract_json_array_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let val = find_json_field_value_start(json, key)?;
     slice_balanced(val, b'[', b']')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ready::{match_exact_ready_rule, ReadyBundle, DEFAULT_RULES};
+
+    fn run_tier1(html: &str) -> ReadyBundle {
+        let rule = match_exact_ready_rule(DEFAULT_RULES, "https://discord.com/login").unwrap();
+        match capture_tier1_bundled(
+            rule,
+            "https://discord.com/login",
+            html.as_bytes(),
+            &[],
+            &[],
+            &[],
+            1280,
+            720,
+            1.0,
+            "Chrome/134",
+            "dark",
+            1000,
+        ) {
+            CaptureOutcome::Ready(b) => *b,
+            CaptureOutcome::Fallback { reason, .. } => panic!("unexpected fallback: {reason:?}"),
+        }
+    }
+
+    fn state_str(b: &ReadyBundle) -> String {
+        String::from_utf8(b.state_json.clone()).unwrap()
+    }
+
+    #[test]
+    fn pure_json_script_is_marked_resummable_and_listed_in_pure_data_scripts() {
+        let html = r#"<!doctype html><html><head><script>window.GLOBAL_ENV = { API_VERSION: 9, FLAGS: [1, 2] };</script></head><body><div id="app-mount"></div></body></html>"#;
+        let b = run_tier1(html);
+        let st = state_str(&b);
+        assert!(st.contains("\"executedScripts\":[\"inline:"), "got: {st}");
+        assert!(st.contains("\"pureDataScripts\":[\"inline:"), "got: {st}");
+        assert!(st.contains("\"resumable\":false"), "got: {st}");
+        assert!(st.contains("GLOBAL_ENV"), "got: {st}");
+    }
+
+    #[test]
+    fn mutating_existing_global_with_function_is_not_resummable() {
+        let html = r#"<!doctype html><html><head>
+            <script>window.CFG = { ok: true };</script>
+            <script>window.CFG.onReady = function() { return 1; };</script>
+        </head><body></body></html>"#;
+        let b = run_tier1(html);
+        let st = state_str(&b);
+        let exec = extract_json_array_field(&st, "executedScripts").unwrap();
+        assert_eq!(exec.matches("inline:").count(), 1, "got: {st}");
+
+        let nav_html = r#"<!doctype html><html><head>
+            <script>window.navigator.customHook = function() {};</script>
+        </head><body></body></html>"#;
+        let nav_st = state_str(&run_tier1(nav_html));
+        assert!(nav_st.contains("\"executedScripts\":[]"), "got: {nav_st}");
+    }
+
+    #[test]
+    fn listeners_timers_observers_and_promises_are_not_resummable() {
+        for script in [
+            "window.addEventListener('load', function() {});",
+            "document.addEventListener('DOMContentLoaded', function() {});",
+            "setTimeout(function() {}, 100);",
+            "setInterval(function() {}, 500);",
+            "requestAnimationFrame(function() {});",
+            "new MutationObserver(function() {}).observe(document.body, { childList: true });",
+            "Promise.resolve(1).then(function(x) { return x; });",
+            "queueMicrotask(function() {});",
+            "const helper = function() { return 1; };",
+            "let counter = 0;",
+            "fetch('/api/me');",
+            "throw new Error('boom');",
+        ] {
+            let html = format!("<!doctype html><html><head></head><body><script>{script}</script></body></html>");
+            let st = state_str(&run_tier1(&html));
+            assert!(
+                st.contains("\"executedScripts\":[]") && st.contains("\"pureDataScripts\":[]"),
+                "script must not be resummable: {script}\ngot: {st}"
+            );
+        }
+    }
+
+    #[test]
+    fn spa_root_element_mounts_are_not_resummable() {
+        for (root_id, body_js) in [
+            ("app-mount", "var el = document.createElement('input'); document.getElementById('app-mount').appendChild(el);"),
+            ("root", "document.getElementById('root').innerHTML = '<form><input></form>';"),
+            ("mount_0_0", "var d = document.createElement('div'); document.getElementById('mount_0_0').insertBefore(d, null);"),
+        ] {
+            let html = format!(
+                "<!doctype html><html><body><div id=\"{root_id}\"></div><script>{body_js}</script></body></html>"
+            );
+            let st = state_str(&run_tier1(&html));
+            assert!(
+                st.contains("\"executedScripts\":[]") && st.contains("\"pureDataScripts\":[]"),
+                "SPA root mount on #{root_id} must not be resummable\ngot: {st}"
+            );
+        }
+    }
 }

@@ -136,6 +136,7 @@ import createServer, {
 	slotHome,
 	StompServer,
 } from './createServer';
+import { swEdgeBundle } from './edgeBundle';
 import { errorReportScript, hostErrorPage } from './errorPage';
 import { extensionCommand } from './extensions/api';
 import { extensionRegistry } from './extensions/registry';
@@ -343,6 +344,8 @@ function portModules(port: MessagePort): () => void {
 	return drop;
 }
 
+const QUICK_LOAD_MSG = 'stomp:quick-load';
+
 function registerController(
 	{
 		directory,
@@ -358,7 +361,8 @@ function registerController(
 		slots,
 		pooled,
 		token,
-	}: ControllerInitMessage,
+		quickLoad,
+	}: ControllerInitMessage & { quickLoad?: boolean },
 	ports: MessagePort[],
 	client?: string,
 ) {
@@ -441,6 +445,9 @@ function registerController(
 	// a controller bundle from before addresses sends no scope: its directory
 	// is the scope
 	const config: Config = { ...given, scope: given.scope || given.directory };
+	if (typeof quickLoad === 'boolean') {
+		swEdgeBundle.setReadyState(quickLoad);
+	}
 	// a URL under the scope is already a route: routeURL unwraps it
 	addRouteScope(location.origin, config.scope);
 	// the site pool: the hub's and every slot's origin are the proxy's too
@@ -1946,6 +1953,21 @@ function handleMessage(event: ExtendableMessageEvent) {
 		const { directory } = data[CONTROLLER_CLOSE] as ControllerCloseMessage;
 		const ref = controllers.get(directory);
 		if (ref && ref.owner === sender) closeController(ref);
+	} else if (QUICK_LOAD_MSG in data) {
+		const message = data[QUICK_LOAD_MSG] as {
+			directory?: unknown;
+			enabled?: unknown;
+		};
+		if (
+			!message ||
+			typeof message.directory !== 'string' ||
+			typeof message.enabled !== 'boolean'
+		)
+			return;
+		const ref = controllers.get(message.directory);
+		if (ref && ref.owner === sender) {
+			swEdgeBundle.setReadyState(message.enabled);
+		}
 	} else if (BLOCKER_SERVE in data) {
 		// the hub of a site pool: from the registering tab
 		// only, a port on which a slot's worker asks this worker's engine
