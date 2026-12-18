@@ -600,14 +600,15 @@ test('Spotify boot path: Error.prepareStackTrace Sentry wrapping, documentPictur
 			window.documentPictureInPicture.removeEventListener('enter', onPipEnter);
 			results.pipOk = pipFired;
 
-			// 3. EME navigator.requestMediaKeySystemAccess must resolve with MediaKeySystemAccess
-			const access = await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [
-				{ initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] },
-			]);
-			const keys = await access.createMediaKeys();
-			const session = keys.createSession();
-			await session.generateRequest('cenc', new Uint8Array([1, 2, 3]));
-			results.emeOk = access.keySystem === 'com.widevine.alpha' && typeof session.sessionId === 'string' && session.sessionId.length > 0;
+			// 3. EME navigator.requestMediaKeySystemAccess rejects unsupported key systems cleanly with NotSupportedError
+			try {
+				await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [
+					{ initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }] },
+				]);
+				results.emeOk = false;
+			} catch (err) {
+				results.emeOk = err && err.name === 'NotSupportedError';
+			}
 
 			// 4. Text.prototype.nodeValue and Comment.prototype.nodeValue (html-dom-parser)
 			const parsed = new DOMParser().parseFromString('<p>Hello Spotify<!--note--></p>', 'text/html');

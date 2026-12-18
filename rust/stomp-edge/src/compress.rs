@@ -63,10 +63,22 @@ fn is_text_type(entry_type: u8) -> bool {
     )
 }
 
+fn brotli_lgwin(len: usize) -> u32 {
+    len.max(1)
+        .next_power_of_two()
+        .trailing_zeros()
+        .clamp(10, LGWIN as u32)
+}
+
 pub fn brotli_compress(data: &[u8], quality: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() / 3 + 64);
     {
-        let mut w = brotli::CompressorWriter::new(&mut out, 32 * 1024, quality.clamp(0, 11), LGWIN as u32);
+        let mut w = brotli::CompressorWriter::new(
+            &mut out,
+            32 * 1024,
+            quality.clamp(0, 11),
+            brotli_lgwin(data.len()),
+        );
         // Writing to a Vec cannot fail.
         let _ = w.write_all(data);
         let _ = w.flush();
@@ -144,10 +156,16 @@ pub fn compress_entry_with(entry: &BundleEntry, codec: EntryCodec) -> Option<Bun
     if packed.len() * 100 > entry.payload.len() * (100 - min_saving_pct) {
         return None;
     }
-    let mut out = entry.clone();
-    out.encoding = encoding;
-    out.payload = packed;
-    Some(out)
+    Some(BundleEntry {
+        entry_type: entry.entry_type,
+        encoding,
+        status: entry.status,
+        url_hash: entry.url_hash,
+        final_url: entry.final_url.clone(),
+        content_type: entry.content_type.clone(),
+        headers: entry.headers.clone(),
+        payload: packed,
+    })
 }
 
 /// Return a copy of `entry` with its payload Brotli-packed when that is worth
@@ -161,16 +179,30 @@ pub fn decompress_entry(entry: &BundleEntry) -> Result<BundleEntry, &'static str
     match entry.encoding {
         ENCODING_RAW => Ok(entry.clone()),
         ENCODING_GZIP => {
-            let mut out = entry.clone();
-            out.payload = gzip_decompress_capped(&entry.payload, MAX_DECODED_ENTRY_BYTES)?;
-            out.encoding = ENCODING_RAW;
-            Ok(out)
+            let payload = gzip_decompress_capped(&entry.payload, MAX_DECODED_ENTRY_BYTES)?;
+            Ok(BundleEntry {
+                entry_type: entry.entry_type,
+                encoding: ENCODING_RAW,
+                status: entry.status,
+                url_hash: entry.url_hash,
+                final_url: entry.final_url.clone(),
+                content_type: entry.content_type.clone(),
+                headers: entry.headers.clone(),
+                payload,
+            })
         }
         ENCODING_BROTLI => {
-            let mut out = entry.clone();
-            out.payload = brotli_decompress_capped(&entry.payload, MAX_DECODED_ENTRY_BYTES)?;
-            out.encoding = ENCODING_RAW;
-            Ok(out)
+            let payload = brotli_decompress_capped(&entry.payload, MAX_DECODED_ENTRY_BYTES)?;
+            Ok(BundleEntry {
+                entry_type: entry.entry_type,
+                encoding: ENCODING_RAW,
+                status: entry.status,
+                url_hash: entry.url_hash,
+                final_url: entry.final_url.clone(),
+                content_type: entry.content_type.clone(),
+                headers: entry.headers.clone(),
+                payload,
+            })
         }
         _ => Err("unsupported entry encoding"),
     }

@@ -397,34 +397,40 @@ pub fn encode_response_frame(entry: &BundleEntry, resp_key: &[u8; KEY_LEN]) -> V
     let ct_len = ct_bytes.len().min(u16::MAX as usize);
     let hdr_cnt = entry.headers.len().min(u16::MAX as usize);
 
-    let mut frame = Vec::with_capacity(24 + url_len + ct_len + entry.payload.len());
-    frame.push(entry.entry_type);
-    frame.push(entry.encoding);
-    frame.extend_from_slice(&entry.status.to_le_bytes());
-    frame.extend_from_slice(&entry.url_hash.to_le_bytes());
-    frame.extend_from_slice(&(url_len as u16).to_le_bytes());
-    frame.extend_from_slice(&url_bytes[..url_len]);
-    frame.extend_from_slice(&(ct_len as u16).to_le_bytes());
-    frame.extend_from_slice(&ct_bytes[..ct_len]);
-    frame.extend_from_slice(&(hdr_cnt as u16).to_le_bytes());
+    let mut hdr_bytes_len = 0usize;
+    for (k, v) in entry.headers.iter().take(hdr_cnt) {
+        let kl = k.len().min(u16::MAX as usize);
+        let vl = v.len().min(u16::MAX as usize);
+        hdr_bytes_len += 4 + kl + vl;
+    }
+    let frame_len =
+        1 + 1 + 2 + 8 + 2 + url_len + 2 + ct_len + 2 + hdr_bytes_len + 4 + entry.payload.len();
+
+    let mut out = Vec::with_capacity(4 + frame_len);
+    out.extend_from_slice(&(frame_len as u32).to_le_bytes());
+    out.push(entry.entry_type);
+    out.push(entry.encoding);
+    out.extend_from_slice(&entry.status.to_le_bytes());
+    out.extend_from_slice(&entry.url_hash.to_le_bytes());
+    out.extend_from_slice(&(url_len as u16).to_le_bytes());
+    out.extend_from_slice(&url_bytes[..url_len]);
+    out.extend_from_slice(&(ct_len as u16).to_le_bytes());
+    out.extend_from_slice(&ct_bytes[..ct_len]);
+    out.extend_from_slice(&(hdr_cnt as u16).to_le_bytes());
     for (k, v) in entry.headers.iter().take(hdr_cnt) {
         let kb = k.as_bytes();
         let vb = v.as_bytes();
         let kl = kb.len().min(u16::MAX as usize);
         let vl = vb.len().min(u16::MAX as usize);
-        frame.extend_from_slice(&(kl as u16).to_le_bytes());
-        frame.extend_from_slice(&kb[..kl]);
-        frame.extend_from_slice(&(vl as u16).to_le_bytes());
-        frame.extend_from_slice(&vb[..vl]);
+        out.extend_from_slice(&(kl as u16).to_le_bytes());
+        out.extend_from_slice(&kb[..kl]);
+        out.extend_from_slice(&(vl as u16).to_le_bytes());
+        out.extend_from_slice(&vb[..vl]);
     }
-    frame.extend_from_slice(&(entry.payload.len() as u32).to_le_bytes());
-    frame.extend_from_slice(&entry.payload);
+    out.extend_from_slice(&(entry.payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&entry.payload);
 
-    xor_mask_in_place(&mut frame, resp_key);
-
-    let mut out = Vec::with_capacity(4 + frame.len());
-    out.extend_from_slice(&(frame.len() as u32).to_le_bytes());
-    out.extend_from_slice(&frame);
+    xor_mask_in_place(&mut out[4..], resp_key);
     out
 }
 

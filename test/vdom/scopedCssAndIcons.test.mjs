@@ -19,14 +19,29 @@ await esbuild.build({
 	logLevel: 'silent',
 });
 
+const cssBundlePath = `${outDir}scoped-css-only-bundle.mjs`;
+await esbuild.build({
+	entryPoints: [`${root}src/vdom/ScopedCSS.ts`],
+	bundle: true,
+	format: 'esm',
+	platform: 'node',
+	target: 'es2022',
+	outfile: cssBundlePath,
+	logLevel: 'silent',
+});
+const { evaluateMediaQuery } = await import(pathToFileURL(cssBundlePath).href);
+
 const vdom = await import(pathToFileURL(bundlePath).href);
 const {
 	MUTATION_OP,
+	ScopedStyleEngine,
 	ViewportHost,
+	VirtualDocument,
 	buildHostResetCSS,
 	remapRootSelector,
 	rewriteCssUrls,
 	scopeCSS,
+	setScopedCssWasmEnabled,
 } = vdom;
 
 function createMockHostEnvironment() {
@@ -291,15 +306,15 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 	test('remaps :root, html, body inside :where(), :is(), :root > body, @layer, and attribute selectors', () => {
 		assert.equal(
 			remapRootSelector(':where(:root) svg, :is(:root, body) svg'),
-			':where(.vdom-html) svg, :is(.vdom-html, .vdom-body) svg',
+			':where(.vdom-html) svg, :is(.vdom-html, div:where(.vdom-body)) svg',
 		);
 		assert.equal(
 			remapRootSelector(':root > body svg[aria-hidden="true"]'),
-			'.vdom-html > .vdom-body svg[aria-hidden="true"]',
+			'.vdom-html > div:where(.vdom-body) svg[aria-hidden="true"]',
 		);
 		assert.equal(
 			remapRootSelector('html[dir="ltr"] .icon svg, body[data-html="1"] svg'),
-			'.vdom-html[dir="ltr"] .icon svg, .vdom-body[data-html="1"] svg',
+			'div:where(.vdom-html)[dir="ltr"] .icon svg, div:where(.vdom-body)[data-html="1"] svg',
 		);
 
 		const layered = scopeCSS(
@@ -322,7 +337,7 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 		);
 		assert.ok(
 			layered.css.includes(
-				'@layer { .vdom-html .vdom-body svg.glyph { width: 20px; } }',
+				'@layer { div:where(.vdom-html) div:where(.vdom-body) svg.glyph { width: 20px; } }',
 			),
 		);
 	});
@@ -704,5 +719,187 @@ describe('ViewportHost font hoisting, CDN base URLs, SVG icons, and event/naviga
 		assert.equal(kd.which, 13);
 
 		host.dispose();
+	});
+});
+
+describe('Dark mode, specificity preservation, WASM ABI parity, and lazy ScopedStyleEngine', () => {
+	test('JS and WASM paths match on specificity, color-scheme, ABI flags, media queries, and edge cases', () => {
+		const specCss = `
+			html { color: red; }
+			body { color: blue; }
+			html.dark { color: white; }
+			body#app { color: green; }
+			html[dir="rtl"] { direction: rtl; }
+			*|html { margin: 0; }
+			*|body { padding: 0; }
+			:root { --accent: pink; }
+			:is(html, body) { box-sizing: border-box; }
+			@container style(--theme: dark) { .card { color: var(--fg-accent); } }
+			@keyframes pulse { from { --progress: 0; opacity: var(--a); } to { --progress: 1; } }
+			@starting-style { .popover { opacity: 0; } }
+			@scope (html.dark) to (body > .footer) { .item { color: white; } }
+			html { font-size: 10px; @media (min-width: 700px) { font-size: 12px; } }
+		`;
+		const mediaCss = `
+			:root { color-scheme: light dark; }
+			.only-scheme { color-scheme: only dark light; }
+			.ld { color: light-dark(black, white); }
+			@media (color-gamut: p3) and (prefers-contrast: more) and (prefers-reduced-transparency: reduce) and (inverted-colors: inverted) {
+				.hdr { opacity: 1; }
+			}
+			@media (min-width: calc(768px + 1px)) { .calc-ok { display: block; } }
+			@media (min-width: calc(800px + 1px)) { .calc-no { display: none; } }
+			@media not (unknown-feature: foo) { .unk { display: none; } }
+			@media (prefers-color-scheme) { .has-pcs { display: block; } }
+		`;
+		const shadowCss = `
+			:host-context(html[dark]) .item { color: white; }
+			:host-context(:root.dark) .item2 { color: gray; }
+			@media (color-gamut: p3) { .p3-shadow { color: color(display-p3 1 0 0); } }
+		`;
+		const env = {
+			width: 800,
+			height: 600,
+			dpr: 2,
+			colorScheme: 'dark',
+			mediaType: 'screen',
+			prefersContrast: 'more',
+			prefersReducedTransparency: 'reduce',
+			invertedColors: 'inverted',
+			colorGamut: 'p3',
+		};
+
+		try {
+			for (const useWasm of [true, false]) {
+				setScopedCssWasmEnabled(useWasm);
+				const spec = scopeCSS(specCss, {
+					instanceId: 'parity',
+					namespaceCustomProps: true,
+				});
+				assert.ok(
+					spec.css.includes('div:where(.vdom-html) { color: red; }'),
+					`useWasm=${useWasm}`,
+				);
+				assert.ok(spec.css.includes('div:where(.vdom-body) { color: blue; }'));
+				assert.ok(
+					spec.css.includes('div:where(.vdom-html).dark { color: white; }'),
+				);
+				assert.ok(
+					spec.css.includes('div:where(.vdom-body)#app { color: green; }'),
+				);
+				assert.ok(
+					spec.css.includes(
+						'div:where(.vdom-html)[dir="rtl"] { direction: rtl; }',
+					),
+				);
+				assert.ok(spec.css.includes('div:where(.vdom-html) { margin: 0; }'));
+				assert.ok(spec.css.includes('div:where(.vdom-body) { padding: 0; }'));
+				assert.ok(
+					spec.css.includes('.vdom-html { --vdom-parity-accent: pink; }'),
+				);
+				assert.ok(
+					spec.css.includes(
+						':is(div:where(.vdom-html), div:where(.vdom-body))',
+					),
+				);
+				assert.ok(
+					spec.css.includes('@container style(--vdom-parity-theme: dark)'),
+					`useWasm=${useWasm}: ${spec.css}`,
+				);
+				assert.ok(
+					spec.css.includes('--vdom-parity-progress: 0;'),
+					`useWasm=${useWasm}: ${spec.css}`,
+				);
+				assert.ok(
+					spec.css.includes('@starting-style { .popover { opacity: 0; } }'),
+				);
+				assert.ok(
+					spec.css.includes(
+						'@scope (div:where(.vdom-html).dark) to (div:where(.vdom-body) > .footer)',
+					),
+				);
+				assert.ok(spec.css.includes('font-size: 12px; --vdom-rem: 12px;'));
+
+				const mc = scopeCSS(mediaCss, {
+					instanceId: 'parity-m',
+					mediaEnv: env,
+				});
+				assert.equal(mc.hasMediaRules, true);
+				assert.ok(mc.css.includes('color-scheme: dark;'));
+				assert.ok(mc.css.includes('color-scheme: only dark;'));
+				assert.ok(mc.css.includes('.hdr { opacity: 1; }'));
+				assert.ok(mc.css.includes('.calc-ok { display: block; }'));
+				assert.ok(!mc.css.includes('.calc-no'));
+				assert.ok(!mc.css.includes('.unk'));
+				assert.ok(mc.css.includes('.has-pcs { display: block; }'));
+
+				const sr = scopeCSS(shadowCss, {
+					instanceId: 'parity-sr',
+					shadowRootMode: true,
+					mediaEnv: env,
+				});
+				assert.ok(
+					sr.css.includes(':host-context(div:where(.vdom-html)[dark]) .item'),
+				);
+				assert.ok(sr.css.includes(':host-context(.vdom-html.dark) .item2'));
+				assert.ok(sr.css.includes('.p3-shadow'));
+			}
+		} finally {
+			setScopedCssWasmEnabled(true);
+		}
+
+		// Non-ASCII custom property name in var()
+		const nonAscii = scopeCSS('.t { color: var(--色); }', {
+			instanceId: 'uni',
+			namespaceCustomProps: true,
+		});
+		assert.ok(nonAscii.css.includes('var(--vdom-uni-色)'));
+
+		// Default :host color-scheme is light, explicit colorScheme is honored
+		assert.ok(buildHostResetCSS().includes('color-scheme: light;'));
+		assert.ok(
+			buildHostResetCSS({ colorScheme: 'dark' }).includes(
+				'color-scheme: dark;',
+			),
+		);
+
+		// evaluateMediaQuery parity checks
+		assert.equal(evaluateMediaQuery('(prefers-color-scheme)', env), true);
+		assert.equal(evaluateMediaQuery('not (unknown-feature: foo)', env), false);
+		assert.equal(
+			evaluateMediaQuery(
+				'only\t\nscreen and (min-width: calc(768px + 1px))',
+				env,
+			),
+			true,
+		);
+		assert.equal(evaluateMediaQuery('not\t\nscreen', env), false);
+	});
+
+	test('ScopedStyleEngine compiles lazily and resolves nested parens in var() fallbacks', () => {
+		const doc = new VirtualDocument('https://example.com');
+		const div = doc.createElement('div');
+		div.setAttribute('class', 'box');
+		doc.appendChild(div);
+
+		const engine = new ScopedStyleEngine('lazy-vp');
+		// addStylesheet stores raw CSS without compiling immediately.
+		const added = engine.addStylesheet(`
+			.box {
+				background: var(--bg, rgb(1, 2, 3));
+				color: var(--fg, var(--fallback-fg, rgb(4, 5, 6)));
+			}
+		`);
+		assert.equal(typeof added.sheetId, 'number');
+
+		const cs = engine.getComputedStyle(div);
+		assert.equal(cs.getPropertyValue('background'), 'rgb(1, 2, 3)');
+		assert.equal(cs.getPropertyValue('color'), 'rgb(4, 5, 6)');
+
+		assert.equal(engine.removeStylesheet(added.sheetId), true);
+		assert.equal(
+			engine.getComputedStyle(div).getPropertyValue('background'),
+			'',
+		);
 	});
 });

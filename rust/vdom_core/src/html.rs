@@ -35,10 +35,7 @@ fn is_tag_name_char(b: u8) -> bool {
 
 #[inline]
 fn is_rawtext_tag(lower_name: &[u8]) -> bool {
-	matches!(
-		lower_name,
-		b"script" | b"style" | b"textarea" | b"title" | b"xmp" | b"iframe" | b"noembed" | b"noframes"
-	)
+	matches!(lower_name, b"script" | b"style" | b"textarea" | b"title")
 }
 
 #[inline]
@@ -96,6 +93,10 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 
 	let mut i = 0usize;
 	let mut text_start = 0usize;
+	let mut attrs: Vec<(usize, usize, usize, usize)> = Vec::new();
+	let mut lower_name: Vec<u8> = Vec::new();
+	// Tracks active namespace integration scopes: 1 = <svg>, 2 = <foreignObject>.
+	let mut ns_scopes: Vec<u8> = Vec::new();
 
 	let flush_text = |out: &mut Vec<u8>, count: &mut u32, start: usize, end: usize| {
 		if end > start {
@@ -161,6 +162,18 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 			continue;
 		}
 
+		// Other <!...> declarations or <?...> processing instructions: skip to '>'.
+		if i + 1 < n && (bytes[i + 1] == b'!' || bytes[i + 1] == b'?') {
+			flush_text(&mut out, &mut token_count, text_start, i);
+			let mut p = i + 2;
+			while p < n && bytes[p] != b'>' {
+				p += 1;
+			}
+			i = if p < n { p + 1 } else { n };
+			text_start = i;
+			continue;
+		}
+
 		// End tag: </name ...>
 		if i + 2 < n && bytes[i + 1] == b'/' && is_tag_name_start(bytes[i + 2]) {
 			flush_text(&mut out, &mut token_count, text_start, i);
@@ -179,11 +192,26 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 				continue;
 			}
 			let name_len = (name_end - name_start).min(u16::MAX as usize);
+			lower_name.clear();
+			lower_name.extend(
+				bytes[name_start..name_start + name_len]
+					.iter()
+					.map(|b| b.to_ascii_lowercase()),
+			);
+			if !ns_scopes.is_empty() {
+				if lower_name.as_slice() == b"svg" {
+					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == 1) {
+						ns_scopes.truncate(pos);
+					}
+				} else if lower_name.as_slice() == b"foreignobject" {
+					if let Some(pos) = ns_scopes.iter().rposition(|&s| s == 2) {
+						ns_scopes.truncate(pos);
+					}
+				}
+			}
 			out.push(TOK_END_TAG);
 			push_u16(&mut out, name_len as u16);
-			for &b in &bytes[name_start..name_start + name_len] {
-				out.push(b.to_ascii_lowercase());
-			}
+			out.extend_from_slice(&lower_name[..name_len]);
 			token_count = token_count.saturating_add(1);
 			i = p + 1;
 			text_start = i;
@@ -198,7 +226,7 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 				p += 1;
 			}
 			let name_end = p;
-			let mut attrs: Vec<(usize, usize, usize, usize)> = Vec::new();
+			attrs.clear();
 			let mut self_closing = false;
 			let mut closed = false;
 
@@ -276,17 +304,19 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 
 			flush_text(&mut out, &mut token_count, text_start, i);
 
-			let lower_name: Vec<u8> = bytes[name_start..name_end]
-				.iter()
-				.map(|b| b.to_ascii_lowercase())
-				.collect();
+			lower_name.clear();
+			lower_name.extend(
+				bytes[name_start..name_end]
+					.iter()
+					.map(|b| b.to_ascii_lowercase()),
+			);
 			let name_len = lower_name.len().min(u16::MAX as usize);
 			out.push(TOK_START_TAG);
 			push_u16(&mut out, name_len as u16);
 			out.extend_from_slice(&lower_name[..name_len]);
 			out.push(if self_closing { 1 } else { 0 });
 			push_u16(&mut out, attrs.len() as u16);
-			for (ks, ke, vs, ve) in attrs {
+			for &(ks, ke, vs, ve) in &attrs {
 				let klen = (ke - ks).min(u16::MAX as usize);
 				push_u16(&mut out, klen as u16);
 				for &b in &bytes[ks..ks + klen] {
@@ -297,7 +327,17 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 			}
 			token_count = token_count.saturating_add(1);
 
-			if !self_closing && is_rawtext_tag(&lower_name) {
+			let in_svg = ns_scopes.last().copied() == Some(1);
+			if !self_closing {
+				if lower_name.as_slice() == b"svg" {
+					ns_scopes.push(1);
+				} else if in_svg && lower_name.as_slice() == b"foreignobject" {
+					ns_scopes.push(2);
+				}
+			}
+
+			let is_svg_title = in_svg && lower_name.as_slice() == b"title";
+			if !self_closing && !is_svg_title && is_rawtext_tag(&lower_name) {
 				if let Some((end_tag_start, end_tag_after)) = find_rawtext_end(bytes, p, &lower_name) {
 					flush_text(&mut out, &mut token_count, p, end_tag_start);
 					out.push(TOK_END_TAG);

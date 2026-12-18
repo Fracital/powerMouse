@@ -124,10 +124,208 @@ fn parse_number_and_unit(s: &str, allow_neg: bool) -> Option<(f64, &str)> {
     Some((num, &s[i..]))
 }
 
+fn parse_calc_expr(input: &str) -> Option<f64> {
+    struct CalcParser<'a> {
+        bytes: &'a [u8],
+        src: &'a str,
+        pos: usize,
+    }
+
+    impl<'a> CalcParser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len() && is_css_space(self.bytes[self.pos]) {
+                self.pos += 1;
+            }
+        }
+
+        fn parse_add_sub(&mut self) -> Option<f64> {
+            let mut left = self.parse_mul_div()?;
+            loop {
+                self.skip_ws();
+                if self.pos >= self.bytes.len() {
+                    break;
+                }
+                let op = self.bytes[self.pos];
+                if op == b'+' || op == b'-' {
+                    self.pos += 1;
+                    let right = self.parse_mul_div()?;
+                    left = if op == b'+' {
+                        left + right
+                    } else {
+                        left - right
+                    };
+                } else {
+                    break;
+                }
+            }
+            Some(left)
+        }
+
+        fn parse_mul_div(&mut self) -> Option<f64> {
+            let mut left = self.parse_unary()?;
+            loop {
+                self.skip_ws();
+                if self.pos >= self.bytes.len() {
+                    break;
+                }
+                let op = self.bytes[self.pos];
+                if op == b'*' || op == b'/' {
+                    self.pos += 1;
+                    let right = self.parse_unary()?;
+                    if op == b'/' {
+                        if right == 0.0 || !right.is_finite() {
+                            return None;
+                        }
+                        left /= right;
+                    } else {
+                        left *= right;
+                    }
+                } else {
+                    break;
+                }
+            }
+            Some(left)
+        }
+
+        fn parse_unary(&mut self) -> Option<f64> {
+            self.skip_ws();
+            if self.pos < self.bytes.len() {
+                if self.bytes[self.pos] == b'+' {
+                    self.pos += 1;
+                    return self.parse_unary();
+                }
+                if self.bytes[self.pos] == b'-' {
+                    self.pos += 1;
+                    return Some(-self.parse_unary()?);
+                }
+            }
+            self.parse_primary()
+        }
+
+        fn parse_primary(&mut self) -> Option<f64> {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                return None;
+            }
+            if self.bytes[self.pos] == b'(' {
+                self.pos += 1;
+                let val = self.parse_add_sub()?;
+                self.skip_ws();
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == b')' {
+                    self.pos += 1;
+                    return Some(val);
+                }
+                return None;
+            }
+            // Nested math functions: calc(), min(), max(), clamp()
+            let fn_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+                self.pos += 1;
+            }
+            if self.pos > fn_start {
+                let fn_name = &self.src[fn_start..self.pos];
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == b'(' {
+                    self.pos += 1;
+                    let mut args = Vec::new();
+                    loop {
+                        args.push(self.parse_add_sub()?);
+                        self.skip_ws();
+                        if self.pos >= self.bytes.len() {
+                            return None;
+                        }
+                        if self.bytes[self.pos] == b',' {
+                            self.pos += 1;
+                            continue;
+                        }
+                        if self.bytes[self.pos] == b')' {
+                            self.pos += 1;
+                            break;
+                        }
+                        return None;
+                    }
+                    let val = match fn_name {
+                        "calc" if args.len() == 1 => args[0],
+                        "min" if !args.is_empty() => {
+                            args.into_iter().fold(f64::INFINITY, f64::min)
+                        }
+                        "max" if !args.is_empty() => {
+                            args.into_iter().fold(f64::NEG_INFINITY, f64::max)
+                        }
+                        "clamp" if args.len() == 3 => args[1].min(args[2]).max(args[0]),
+                        _ => return None,
+                    };
+                    return if val.is_finite() { Some(val) } else { None };
+                }
+                return None;
+            }
+
+            // Number with optional length unit
+            let num_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                self.pos += 1;
+            }
+            let has_int = self.pos > num_start;
+            let mut has_frac = false;
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
+                let fstart = self.pos + 1;
+                let mut k = fstart;
+                while k < self.bytes.len() && self.bytes[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > fstart {
+                    has_frac = true;
+                    self.pos = k;
+                }
+            }
+            if !has_int && !has_frac {
+                return None;
+            }
+            let num = self.src[num_start..self.pos].parse::<f64>().ok()?;
+            let unit_start = self.pos;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+                self.pos += 1;
+            }
+            let unit = &self.src[unit_start..self.pos];
+            let factor = match unit {
+                "" | "px" => 1.0,
+                "em" | "rem" | "pc" => 16.0,
+                "pt" => 96.0 / 72.0,
+                "in" => 96.0,
+                "cm" => 96.0 / 2.54,
+                "mm" => 96.0 / 25.4,
+                _ => return None,
+            };
+            let val = num * factor;
+            if val.is_finite() { Some(val) } else { None }
+        }
+    }
+
+    let mut parser = CalcParser {
+        bytes: input.as_bytes(),
+        src: input,
+        pos: 0,
+    };
+    let val = parser.parse_add_sub()?;
+    parser.skip_ws();
+    if parser.pos == parser.bytes.len() && val.is_finite() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
 fn parse_media_length_px(raw: &str) -> Option<f64> {
     let s = trim_css(raw);
     if s == "0" {
         return Some(0.0);
+    }
+    if (s.starts_with("calc(")
+        || s.starts_with("min(")
+        || s.starts_with("max(")
+        || s.starts_with("clamp("))
+        && s.ends_with(')')
+    {
+        return parse_calc_expr(s);
     }
     let (num, unit) = parse_number_and_unit(s, true)?;
     match unit {
@@ -248,7 +446,17 @@ fn pointer_str(p: u8) -> &'static str {
     }
 }
 
-fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
+fn strip_leading_keyword<'a>(s: &'a str, kw: &str, allow_paren: bool) -> Option<&'a str> {
+    let rest = s.strip_prefix(kw)?;
+    let first = *rest.as_bytes().first()?;
+    if is_css_space(first) || (allow_paren && first == b'(') {
+        Some(trim_css(rest))
+    } else {
+        None
+    }
+}
+
+fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> Option<bool> {
     let dpr = if env.dpr > 0.0 { env.dpr } else { 1.0 };
     let ops = find_range_ops(inner);
 
@@ -262,10 +470,12 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
                 resolve_range_feature_metric(feat, left_val, env),
                 resolve_range_feature_metric(feat, right_val, env),
             ) {
-                return compare_media_numbers(t1, ops[0].2, a1)
-                    && compare_media_numbers(a2, ops[1].2, t2);
+                return Some(
+                    compare_media_numbers(t1, ops[0].2, a1)
+                        && compare_media_numbers(a2, ops[1].2, t2),
+                );
             }
-            return false;
+            return None;
         }
     }
 
@@ -274,16 +484,12 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
         let lhs = trim_css(&inner[..ops[0].0]);
         let rhs = trim_css(&inner[ops[0].1..]);
         if is_lower_ident(lhs) && !rhs.is_empty() {
-            if let Some((actual, target)) = resolve_range_feature_metric(lhs, rhs, env) {
-                return compare_media_numbers(actual, ops[0].2, target);
-            }
-            return false;
+            return resolve_range_feature_metric(lhs, rhs, env)
+                .map(|(actual, target)| compare_media_numbers(actual, ops[0].2, target));
         }
         if !lhs.is_empty() && is_lower_ident(rhs) {
-            if let Some((actual, target)) = resolve_range_feature_metric(rhs, lhs, env) {
-                return compare_media_numbers(target, ops[0].2, actual);
-            }
-            return false;
+            return resolve_range_feature_metric(rhs, lhs, env)
+                .map(|(actual, target)| compare_media_numbers(target, ops[0].2, actual));
         }
     }
 
@@ -294,52 +500,61 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
             let val = trim_css(&inner[colon_idx + 1..]);
             return match name {
                 "min-width" | "min-device-width" => {
-                    parse_media_length_px(val).is_some_and(|px| env.width >= px)
+                    parse_media_length_px(val).map(|px| env.width >= px)
                 }
                 "max-width" | "max-device-width" => {
-                    parse_media_length_px(val).is_some_and(|px| env.width <= px)
+                    parse_media_length_px(val).map(|px| env.width <= px)
                 }
                 "width" | "device-width" => {
-                    parse_media_length_px(val).is_some_and(|px| (env.width - px).abs() <= 1e-6)
+                    parse_media_length_px(val).map(|px| (env.width - px).abs() <= 1e-6)
                 }
                 "min-height" | "min-device-height" => {
-                    parse_media_length_px(val).is_some_and(|px| env.height >= px)
+                    parse_media_length_px(val).map(|px| env.height >= px)
                 }
                 "max-height" | "max-device-height" => {
-                    parse_media_length_px(val).is_some_and(|px| env.height <= px)
+                    parse_media_length_px(val).map(|px| env.height <= px)
                 }
                 "height" | "device-height" => {
-                    parse_media_length_px(val).is_some_and(|px| (env.height - px).abs() <= 1e-6)
+                    parse_media_length_px(val).map(|px| (env.height - px).abs() <= 1e-6)
                 }
                 "min-aspect-ratio" | "min-device-aspect-ratio" => {
-                    env.height > 0.0
-                        && parse_media_ratio(val)
-                            .is_some_and(|r| env.width / env.height >= r - 1e-6)
+                    if env.height <= 0.0 {
+                        return Some(false);
+                    }
+                    parse_media_ratio(val).map(|r| env.width / env.height >= r - 1e-6)
                 }
                 "max-aspect-ratio" | "max-device-aspect-ratio" => {
-                    env.height > 0.0
-                        && parse_media_ratio(val)
-                            .is_some_and(|r| env.width / env.height <= r + 1e-6)
+                    if env.height <= 0.0 {
+                        return Some(false);
+                    }
+                    parse_media_ratio(val).map(|r| env.width / env.height <= r + 1e-6)
                 }
                 "aspect-ratio" | "device-aspect-ratio" => {
-                    env.height > 0.0
-                        && parse_media_ratio(val)
-                            .is_some_and(|r| (env.width / env.height - r).abs() <= 1e-4)
+                    if env.height <= 0.0 {
+                        return Some(false);
+                    }
+                    parse_media_ratio(val).map(|r| (env.width / env.height - r).abs() <= 1e-4)
                 }
-                "resolution" => parse_media_resolution_dppx(val, false)
-                    .is_some_and(|t| (dpr - t).abs() <= 1e-4),
-                "min-resolution" => parse_media_resolution_dppx(val, false)
-                    .is_some_and(|t| dpr + 1e-6 >= t),
-                "max-resolution" => parse_media_resolution_dppx(val, false)
-                    .is_some_and(|t| dpr <= t + 1e-6),
-                "-webkit-min-device-pixel-ratio" => parse_media_resolution_dppx(val, true)
-                    .is_some_and(|t| dpr + 1e-6 >= t),
-                "-webkit-max-device-pixel-ratio" => parse_media_resolution_dppx(val, true)
-                    .is_some_and(|t| dpr <= t + 1e-6),
-                "-webkit-device-pixel-ratio" => parse_media_resolution_dppx(val, true)
-                    .is_some_and(|t| (dpr - t).abs() <= 1e-4),
+                "resolution" => {
+                    parse_media_resolution_dppx(val, false).map(|t| (dpr - t).abs() <= 1e-4)
+                }
+                "min-resolution" => {
+                    parse_media_resolution_dppx(val, false).map(|t| dpr + 1e-6 >= t)
+                }
+                "max-resolution" => {
+                    parse_media_resolution_dppx(val, false).map(|t| dpr <= t + 1e-6)
+                }
+                "-webkit-min-device-pixel-ratio" => {
+                    parse_media_resolution_dppx(val, true).map(|t| dpr + 1e-6 >= t)
+                }
+                "-webkit-max-device-pixel-ratio" => {
+                    parse_media_resolution_dppx(val, true).map(|t| dpr <= t + 1e-6)
+                }
+                "-webkit-device-pixel-ratio" => {
+                    parse_media_resolution_dppx(val, true).map(|t| (dpr - t).abs() <= 1e-4)
+                }
                 "prefers-color-scheme" => {
-                    val == if env.is_dark { "dark" } else { "light" }
+                    Some(val == if env.is_dark { "dark" } else { "light" })
                 }
                 "orientation" => {
                     let actual = if env.width >= env.height {
@@ -347,16 +562,16 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
                     } else {
                         "portrait"
                     };
-                    val == actual
+                    Some(val == actual)
                 }
-                "forced-colors" => val == if env.forced_colors { "active" } else { "none" },
-                "prefers-reduced-motion" => {
+                "forced-colors" => Some(val == if env.forced_colors { "active" } else { "none" }),
+                "prefers-reduced-motion" => Some(
                     val == if env.reduced_motion {
                         "reduce"
                     } else {
                         "no-preference"
-                    }
-                }
+                    },
+                ),
                 "prefers-contrast" => {
                     let actual = match env.prefers_contrast {
                         1 => "more",
@@ -364,36 +579,36 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
                         3 => "custom",
                         _ => "no-preference",
                     };
-                    val == actual
+                    Some(val == actual)
                 }
-                "prefers-reduced-transparency" => {
+                "prefers-reduced-transparency" => Some(
                     val == if env.prefers_reduced_transparency {
                         "reduce"
                     } else {
                         "no-preference"
-                    }
-                }
-                "inverted-colors" => {
+                    },
+                ),
+                "inverted-colors" => Some(
                     val == if env.inverted_colors {
                         "inverted"
                     } else {
                         "none"
-                    }
-                }
-                "pointer" => val == pointer_str(env.pointer),
-                "any-pointer" => val == pointer_str(env.any_pointer),
-                "hover" => val == if env.hover_none { "none" } else { "hover" },
-                "any-hover" => val == if env.any_hover_none { "none" } else { "hover" },
-                "color-gamut" => match val {
+                    },
+                ),
+                "pointer" => Some(val == pointer_str(env.pointer)),
+                "any-pointer" => Some(val == pointer_str(env.any_pointer)),
+                "hover" => Some(val == if env.hover_none { "none" } else { "hover" }),
+                "any-hover" => Some(val == if env.any_hover_none { "none" } else { "hover" }),
+                "color-gamut" => Some(match val {
                     "srgb" => true,
                     "p3" => env.color_gamut >= 1,
                     "rec2020" => env.color_gamut >= 2,
                     _ => false,
-                },
-                "display-mode" => val == "browser",
-                "scripting" => val == "enabled",
-                "update" => val == "fast",
-                _ => false,
+                }),
+                "display-mode" => Some(val == "browser"),
+                "scripting" => Some(val == "enabled"),
+                "update" => Some(val == "fast"),
+                _ => None,
             };
         }
     }
@@ -401,65 +616,79 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
     // Boolean feature
     if is_lower_ident(inner) {
         return match inner {
-            "color" => true,
-            "hover" => !env.hover_none,
-            "any-hover" => !env.any_hover_none,
-            "pointer" => env.pointer != 2,
-            "any-pointer" => env.any_pointer != 2,
-            "width" | "device-width" => env.width > 0.0,
-            "height" | "device-height" => env.height > 0.0,
-            "aspect-ratio" | "device-aspect-ratio" => env.width > 0.0 && env.height > 0.0,
-            "resolution" => dpr > 0.0,
-            "prefers-reduced-motion" => env.reduced_motion,
-            "forced-colors" => env.forced_colors,
-            "prefers-contrast" => env.prefers_contrast != 0,
-            "prefers-reduced-transparency" => env.prefers_reduced_transparency,
-            "inverted-colors" => env.inverted_colors,
-            "color-gamut" => true,
-            _ => false,
+            "color" => Some(true),
+            "hover" => Some(!env.hover_none),
+            "any-hover" => Some(!env.any_hover_none),
+            "pointer" => Some(env.pointer != 2),
+            "any-pointer" => Some(env.any_pointer != 2),
+            "width" | "device-width" => Some(env.width > 0.0),
+            "height" | "device-height" => Some(env.height > 0.0),
+            "aspect-ratio" | "device-aspect-ratio" => Some(env.width > 0.0 && env.height > 0.0),
+            "resolution" => Some(dpr > 0.0),
+            "prefers-color-scheme" => Some(true),
+            "prefers-reduced-motion" => Some(env.reduced_motion),
+            "forced-colors" => Some(env.forced_colors),
+            "prefers-contrast" => Some(env.prefers_contrast != 0),
+            "prefers-reduced-transparency" => Some(env.prefers_reduced_transparency),
+            "inverted-colors" => Some(env.inverted_colors),
+            "color-gamut" => Some(true),
+            _ => None,
         };
     }
 
-    false
+    None
 }
 
-fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> bool {
+fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> Option<bool> {
     let trimmed = trim_css(expr);
     if trimmed.is_empty() {
-        return true;
+        return Some(true);
     }
 
     let or_branches = split_top_level_by_keyword(trimmed, "or");
     if or_branches.len() > 1 {
-        return or_branches
-            .iter()
-            .any(|b| evaluate_media_condition(b, env));
+        let mut saw_unknown = false;
+        for b in &or_branches {
+            match evaluate_media_condition(b, env) {
+                Some(true) => return Some(true),
+                None => saw_unknown = true,
+                Some(false) => {}
+            }
+        }
+        return if saw_unknown { None } else { Some(false) };
     }
 
     let and_terms = split_top_level_by_keyword(trimmed, "and");
     if and_terms.len() > 1 {
-        return and_terms.iter().all(|t| evaluate_media_condition(t, env));
+        let mut saw_unknown = false;
+        for t in &and_terms {
+            match evaluate_media_condition(t, env) {
+                Some(false) => return Some(false),
+                None => saw_unknown = true,
+                Some(true) => {}
+            }
+        }
+        return if saw_unknown { None } else { Some(true) };
     }
 
-    if trimmed.starts_with("not ") || trimmed.starts_with("not(") {
-        return !evaluate_media_condition(trim_css(&trimmed[3..]), env);
+    if let Some(rest) = strip_leading_keyword(trimmed, "not", true) {
+        return evaluate_media_condition(rest, env).map(|b| !b);
     }
 
     match trimmed {
-        "all" => return true,
-        "screen" => return !env.is_print,
-        "print" => return env.is_print,
-        "speech" | "tty" | "tv" | "braille" => return false,
+        "all" => return Some(true),
+        "screen" => return Some(!env.is_print),
+        "print" => return Some(env.is_print),
+        "speech" | "tty" | "tv" | "braille" => return Some(false),
         _ => {}
     }
 
     if let Some(inner) = strip_outer_parens(trimmed) {
         if inner.is_empty() {
-            return false;
+            return None;
         }
         if inner.starts_with('(')
-            || inner.starts_with("not ")
-            || inner.starts_with("not(")
+            || strip_leading_keyword(inner, "not", true).is_some()
             || split_top_level_by_keyword(inner, "or").len() > 1
             || split_top_level_by_keyword(inner, "and").len() > 1
         {
@@ -468,7 +697,7 @@ fn evaluate_media_condition(expr: &str, env: &MediaEnv) -> bool {
         return evaluate_media_feature(inner, env);
     }
 
-    false
+    None
 }
 
 fn evaluate_single_media(query: &str, env: &MediaEnv) -> bool {
@@ -477,14 +706,9 @@ fn evaluate_single_media(query: &str, env: &MediaEnv) -> bool {
         return true;
     }
 
-    let without_only = if let Some(rest) = trimmed.strip_prefix("only ") {
-        trim_css(rest)
-    } else {
-        trimmed
-    };
+    let without_only = strip_leading_keyword(trimmed, "only", false).unwrap_or(trimmed);
 
-    if let Some(rest_raw) = without_only.strip_prefix("not ") {
-        let rest = trim_css(rest_raw);
+    if let Some(rest) = strip_leading_keyword(without_only, "not", false) {
         let is_media_type = ["all", "screen", "print", "speech", "tty", "tv", "braille"]
             .iter()
             .any(|&mt| {
@@ -493,11 +717,11 @@ fn evaluate_single_media(query: &str, env: &MediaEnv) -> bool {
                         && rest.as_bytes().get(mt.len()).is_some_and(|&b| is_css_space(b)))
             });
         if is_media_type {
-            return !evaluate_media_condition(rest, env);
+            return evaluate_media_condition(rest, env) == Some(false);
         }
     }
 
-    evaluate_media_condition(without_only, env)
+    evaluate_media_condition(without_only, env) == Some(true)
 }
 
 pub fn evaluate_media_query(query: &str, env: &MediaEnv) -> bool {

@@ -336,6 +336,8 @@ interface PreloadedEdgeResource {
 }
 
 const MAX_PRELOADED_EDGE_RESOURCES = 512;
+const MAX_PRELOADED_EDGE_BYTES = 32 * 1024 * 1024;
+const MAX_ACTIVE_BLOB_URLS = 1024;
 const EDGE_BUNDLE_MANIFEST_WAIT_MS = 150;
 const EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS = 600;
 const edgeTextDecoder = new TextDecoder();
@@ -851,6 +853,14 @@ function defaultWorkerUrl(): string | undefined {
 	}
 }
 
+function deriveWorkerScope(workerUrl?: string): string | undefined {
+	if (!workerUrl) return undefined;
+	const clean = workerUrl.split(/[?#]/, 1)[0];
+	const slash = clean.lastIndexOf('/');
+	if (slash === -1) return undefined;
+	return clean.slice(0, slash + 1);
+}
+
 function allocateDialogBuffer(): SharedArrayBuffer | null {
 	if (typeof SharedArrayBuffer !== 'function') return null;
 	try {
@@ -1025,6 +1035,7 @@ export class ShadowFrame {
 	private workerMessageListener: ((ev: PoolWorkerMessageEvent) => void) | null =
 		null;
 	private readonly useRealWorker: boolean;
+	private readonly workerScope?: string;
 	private workerReady = false;
 	private hasLoadedHtml = false;
 	private blobCacheGen = 0;
@@ -1133,6 +1144,8 @@ export class ShadowFrame {
 		string,
 		PreloadedEdgeResource
 	>();
+	private readonly preloadedEdgeRefs = new Map<PreloadedEdgeResource, number>();
+	private preloadedEdgeBytes = 0;
 	private readonly edgeBundleClient: EdgeBundleClient | null;
 	private readonly getRequestCookies?: (
 		url: string,
@@ -1239,7 +1252,14 @@ export class ShadowFrame {
 		this.onLocalStorageChange = options.onLocalStorageChange;
 		this.namespaceCustomProps = options.namespaceCustomProps ?? true;
 		this.scopeViewportUnits = options.scopeViewportUnits ?? true;
-		this.hostEnv = collectHostEnv(options.hostEnv);
+		const containerColorScheme = options.hostEnv?.colorScheme
+			? null
+			: readContainerExplicitColorScheme(container);
+		this.hostEnv = collectHostEnv(
+			containerColorScheme
+				? { ...options.hostEnv, colorScheme: containerColorScheme }
+				: options.hostEnv,
+		);
 		if (options.edgeBundle instanceof EdgeBundleClient) {
 			this.edgeBundleClient = options.edgeBundle;
 		} else if (
@@ -1273,6 +1293,7 @@ export class ShadowFrame {
 					? (absUrl, highPriority) =>
 							this.loadAssetBlobUrl(absUrl, highPriority)
 					: undefined,
+			ownsAssetBlobUrls: false,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
 			colorScheme: this.hostEnv.colorScheme,
@@ -1330,6 +1351,7 @@ export class ShadowFrame {
 			!options.inProcess && typeof Worker === 'function'
 				? (options.workerUrl ?? defaultWorkerUrl())
 				: undefined;
+		this.workerScope = deriveWorkerScope(resolvedWorkerUrl);
 		const useRealWorker =
 			!options.inProcess &&
 			typeof resolvedWorkerUrl === 'string' &&
@@ -1360,6 +1382,9 @@ export class ShadowFrame {
 			this.inProcessRuntime = null;
 			this.dialogBuffer = allocateDialogBuffer();
 			this.syncLayoutBuffer = allocateLayoutBuffer();
+			if (this.syncLayoutBuffer) {
+				this.viewport.setSyncLayoutActive(true);
+			}
 			this.attachRealWorker(this.worker);
 		} else {
 			// In-process VdomWorkerRuntime still communicates strictly over binary
@@ -1826,8 +1851,8 @@ export class ShadowFrame {
 		} else if (typeof worker.onMessage === 'function') {
 			worker.onMessage(listener);
 		}
+		sendWasmModulesToWorker(this.handle, this.tabId, this.workerScope);
 		this.sendToWorker(WIRE_OP.INIT, this.buildInitPayload(this.originValue));
-		sendWasmModulesToWorker(this.handle, this.tabId);
 		if (this.dialogBuffer) {
 			this.handle.postMessage({
 				type: 'SYNC_DIALOG_INIT',
@@ -2045,7 +2070,19 @@ export class ShadowFrame {
 		}
 	}
 
+	private abortActiveStreamFetches(): void {
+		for (const ctrl of this.activeStreamFetchAborts.values()) {
+			try {
+				ctrl.abort();
+			} catch {
+				// Ignore abort listener errors during navigation/stop/dispose.
+			}
+		}
+		this.activeStreamFetchAborts.clear();
+	}
+
 	private resetPageStateForNavigation(preserveWsHandoffs = false): void {
+		this.abortActiveStreamFetches();
 		for (const pending of this.pendingEvals.values()) {
 			pending.reject(new Error('ShadowFrame navigated'));
 		}
@@ -2129,6 +2166,7 @@ export class ShadowFrame {
 		this.descriptionValue = null;
 		this.themeColorValue = null;
 		this.pageColorSchemeValue = null;
+		this.viewport.setPageColorScheme(null);
 		if (prevThemeColor !== null) {
 			this.onThemeColorChange?.(null);
 		}
@@ -2154,10 +2192,11 @@ export class ShadowFrame {
 	loadHTML(html: string, url?: string): void {
 		this.navGeneration += 1;
 		this.resetNavAbortController();
-		this.preloadedEdgeResources.clear();
+		this.clearPreloadedEdgeResources();
 		this.activeBundleManifest.clear();
 		this.activeBundleManifestReceived = false;
 		this.flushManifestWaiters(true);
+		this.flushEdgeBundleWaiters();
 		this.loadHTMLInternal(html, url, 'push');
 	}
 
@@ -2166,7 +2205,8 @@ export class ShadowFrame {
 		if (this.disposed) return;
 		this.navGeneration += 1;
 		this.resetNavAbortController();
-		this.preloadedEdgeResources.clear();
+		this.abortActiveStreamFetches();
+		this.clearPreloadedEdgeResources();
 		this.activeBundleManifest.clear();
 		this.activeBundleManifestReceived = false;
 		this.flushManifestWaiters(true);
@@ -2317,7 +2357,7 @@ export class ShadowFrame {
 			pending.reject(new Error('ShadowFrame navigated'));
 		}
 		this.pendingEvals.clear();
-		this.preloadedEdgeResources.clear();
+		this.clearPreloadedEdgeResources();
 		this.activeBundleManifest.clear();
 		this.activeBundleManifestReceived = false;
 		this.flushManifestWaiters(true);
@@ -2622,6 +2662,7 @@ export class ShadowFrame {
 						);
 						if (snapPayload.colorScheme) {
 							this.pageColorSchemeValue = snapPayload.colorScheme;
+							this.viewport.setPageColorScheme(snapPayload.colorScheme);
 						}
 						if (
 							snapPayload.themeColor &&
@@ -3162,14 +3203,7 @@ export class ShadowFrame {
 			// Ignore abort listener errors during dispose.
 		}
 		this.navAbortController = null;
-		for (const ctrl of this.activeStreamFetchAborts.values()) {
-			try {
-				ctrl.abort();
-			} catch {
-				// Ignore abort listener errors during dispose.
-			}
-		}
-		this.activeStreamFetchAborts.clear();
+		this.abortActiveStreamFetches();
 		this.sendToWorker(WIRE_OP.DISPOSE, { tabId: this.tabId });
 		if (this.worker && this.workerMessageListener) {
 			this.worker.removeEventListener?.('message', this.workerMessageListener);
@@ -3195,12 +3229,12 @@ export class ShadowFrame {
 		this.historyIndex = -1;
 		this.onDisposeCb?.();
 		this.handle.dispose();
-		this.viewport.dispose();
-		this.preloadedEdgeResources.clear();
+		this.clearPreloadedEdgeResources();
 		this.activeBundleManifest.clear();
 		this.activeBundleManifestReceived = false;
 		this.flushManifestWaiters(true);
 		this.clearAssetBlobCache();
+		this.viewport.dispose();
 		if (this.ownsPool) {
 			this.pool.dispose();
 		}
@@ -3260,29 +3294,68 @@ export class ShadowFrame {
 		this.dispose();
 	}
 
+	private clearPreloadedEdgeResources(): void {
+		this.preloadedEdgeResources.clear();
+		this.preloadedEdgeRefs.clear();
+		this.preloadedEdgeBytes = 0;
+	}
+
+	private deletePreloadedEdgeResource(key: string): void {
+		const prev = this.preloadedEdgeResources.get(key);
+		if (!prev) return;
+		this.preloadedEdgeResources.delete(key);
+		const refs = (this.preloadedEdgeRefs.get(prev) ?? 1) - 1;
+		if (refs <= 0) {
+			this.preloadedEdgeRefs.delete(prev);
+			this.preloadedEdgeBytes = Math.max(
+				0,
+				this.preloadedEdgeBytes - prev.body.byteLength,
+			);
+		} else {
+			this.preloadedEdgeRefs.set(prev, refs);
+		}
+	}
+
 	private storePreloadedEdgeResource(
 		targetHref: string,
 		record: PreloadedEdgeResource,
 	): void {
 		if (!targetHref) return;
+		const wakeWaiters = () => {
+			const waiters = this.activeEdgeBundleWaiters.get(targetHref);
+			if (waiters) {
+				this.activeEdgeBundleWaiters.delete(targetHref);
+				for (const resolve of waiters) {
+					resolve(record);
+				}
+			}
+		};
+		if (record.body.byteLength > MAX_PRELOADED_EDGE_BYTES) {
+			wakeWaiters();
+			return;
+		}
 		if (this.preloadedEdgeResources.has(targetHref)) {
-			this.preloadedEdgeResources.delete(targetHref);
-		} else if (
-			this.preloadedEdgeResources.size >= MAX_PRELOADED_EDGE_RESOURCES
+			this.deletePreloadedEdgeResource(targetHref);
+		}
+		const addedBytes = this.preloadedEdgeRefs.has(record)
+			? 0
+			: record.body.byteLength;
+		while (
+			this.preloadedEdgeResources.size > 0 &&
+			(this.preloadedEdgeResources.size >= MAX_PRELOADED_EDGE_RESOURCES ||
+				this.preloadedEdgeBytes + addedBytes > MAX_PRELOADED_EDGE_BYTES)
 		) {
 			const oldest = this.preloadedEdgeResources.keys().next().value;
-			if (oldest !== undefined) {
-				this.preloadedEdgeResources.delete(oldest);
-			}
+			if (oldest === undefined) break;
+			this.deletePreloadedEdgeResource(oldest);
 		}
 		this.preloadedEdgeResources.set(targetHref, record);
-		const waiters = this.activeEdgeBundleWaiters.get(targetHref);
-		if (waiters) {
-			this.activeEdgeBundleWaiters.delete(targetHref);
-			for (const resolve of waiters) {
-				resolve(record);
-			}
+		const nextRefs = (this.preloadedEdgeRefs.get(record) ?? 0) + 1;
+		this.preloadedEdgeRefs.set(record, nextRefs);
+		if (nextRefs === 1) {
+			this.preloadedEdgeBytes += record.body.byteLength;
 		}
+		wakeWaiters();
 	}
 
 	private hydrateEdgeBundleEntry(entry: PageBundleEntry): void {
@@ -3456,6 +3529,33 @@ export class ShadowFrame {
 		return this.waitForEdgeBundleResource(rawUrl);
 	}
 
+	private evictActiveBlobUrlsIfNeeded(): void {
+		while (this.activeBlobUrls.size > MAX_ACTIVE_BLOB_URLS) {
+			let oldestKey: string | undefined;
+			for (const key of this.activeBlobUrls.keys()) {
+				if (!this.pinnedBlobUrls.has(key)) {
+					oldestKey = key;
+					break;
+				}
+			}
+			if (!oldestKey) {
+				oldestKey = this.activeBlobUrls.keys().next().value;
+			}
+			if (!oldestKey) break;
+			const oldestBlob = this.activeBlobUrls.get(oldestKey);
+			this.activeBlobUrls.delete(oldestKey);
+			this.pinnedBlobUrls.delete(oldestKey);
+			this.assetBlobCache.delete(oldestKey);
+			if (oldestBlob) {
+				try {
+					URL.revokeObjectURL(oldestBlob);
+				} catch {
+					// Ignore revoke errors on eviction.
+				}
+			}
+		}
+	}
+
 	private seedEdgeBlobUrl(
 		targetHref: string,
 		record: PreloadedEdgeResource,
@@ -3476,9 +3576,10 @@ export class ShadowFrame {
 		}
 		try {
 			const mime = inferAssetMimeType(targetHref, record.contentType || '');
-			const copy = new Uint8Array(record.body.byteLength);
-			copy.set(record.body);
-			const blob = new Blob([copy], mime ? { type: mime } : undefined);
+			const blob = new Blob(
+				[record.body as BlobPart],
+				mime ? { type: mime } : undefined,
+			);
 			const blobUrl = URL.createObjectURL(blob);
 			this.activeBlobUrls.set(targetHref, blobUrl);
 			if (
@@ -3489,6 +3590,7 @@ export class ShadowFrame {
 				this.pinnedBlobUrls.add(targetHref);
 			}
 			this.assetBlobCache.set(targetHref, Promise.resolve(blobUrl));
+			this.evictActiveBlobUrlsIfNeeded();
 			this.viewport.preloadAssetBlobUrl(targetHref, blobUrl);
 			return blobUrl;
 		} catch {
@@ -3624,30 +3726,7 @@ export class ShadowFrame {
 								) {
 									this.pinnedBlobUrls.add(targetHref);
 								}
-								while (this.activeBlobUrls.size > 1024) {
-									let oldestKey: string | undefined;
-									for (const key of this.activeBlobUrls.keys()) {
-										if (!this.pinnedBlobUrls.has(key)) {
-											oldestKey = key;
-											break;
-										}
-									}
-									if (!oldestKey) {
-										oldestKey = this.activeBlobUrls.keys().next().value;
-									}
-									if (!oldestKey) break;
-									const oldestBlob = this.activeBlobUrls.get(oldestKey);
-									this.activeBlobUrls.delete(oldestKey);
-									this.pinnedBlobUrls.delete(oldestKey);
-									this.assetBlobCache.delete(oldestKey);
-									if (oldestBlob) {
-										try {
-											URL.revokeObjectURL(oldestBlob);
-										} catch {
-											// Ignore revoke errors on eviction.
-										}
-									}
-								}
+								this.evictActiveBlobUrlsIfNeeded();
 								finish(blobUrl);
 							})
 							.catch(() => {
@@ -4304,11 +4383,7 @@ export class ShadowFrame {
 			case WIRE_OP.MUTATIONS: {
 				const bytes = frame.payload as unknown as Uint8Array;
 				if (bytes instanceof Uint8Array && bytes.byteLength > 0) {
-					const ab = bytes.buffer.slice(
-						bytes.byteOffset,
-						bytes.byteOffset + bytes.byteLength,
-					) as ArrayBuffer;
-					this.viewport.enqueueTransferable(ab);
+					this.viewport.enqueueTransferable(bytes);
 					this.viewport.flush();
 					if (this.pendingChildren.size > 0) {
 						for (const [nodeId, spec] of Array.from(
@@ -4865,10 +4940,15 @@ export class ShadowFrame {
 							: null;
 					const iconChanged = nextIcon !== this.iconValue;
 					const themeColorChanged = nextThemeColor !== this.themeColorValue;
+					const pageColorSchemeChanged =
+						nextPageColorScheme !== this.pageColorSchemeValue;
 					this.iconValue = nextIcon;
 					this.descriptionValue = nextDesc;
 					this.themeColorValue = nextThemeColor;
 					this.pageColorSchemeValue = nextPageColorScheme;
+					if (pageColorSchemeChanged) {
+						this.viewport.setPageColorScheme(nextPageColorScheme);
+					}
 					if (iconChanged) {
 						this.onIconChange?.(nextIcon);
 					}
@@ -6009,11 +6089,7 @@ export class ShadowFrame {
 				decoded.payload instanceof Uint8Array &&
 				decoded.payload.byteLength > 0
 			) {
-				const ab = decoded.payload.buffer.slice(
-					decoded.payload.byteOffset,
-					decoded.payload.byteOffset + decoded.payload.byteLength,
-				) as ArrayBuffer;
-				childViewport.enqueueTransferable(ab);
+				childViewport.enqueueTransferable(decoded.payload);
 				childViewport.flush();
 			} else if (
 				decoded.opcode === WIRE_OP.NAVIGATE &&
@@ -6390,6 +6466,10 @@ export class ShadowFrame {
 				name,
 				origin: childOrigin,
 			});
+			if (childSyncLayoutBuffer) {
+				childViewport.setSyncLayoutActive(true);
+			}
+			sendWasmModulesToWorker(childHandle, childTabId, this.workerScope);
 			sendToChild(WIRE_OP.INIT, {
 				...this.buildInitPayload(childOrigin, childTabId, childUrl, false),
 				isChildFrame: true,

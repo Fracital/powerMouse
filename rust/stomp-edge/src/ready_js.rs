@@ -14,9 +14,9 @@ use rquickjs::{Context, Ctx, Function, Runtime};
 use url::Url;
 
 use crate::ready::{
-    attr_of, elapsed_ms, finalize_tree_bundle_with_state_and_raw_len, json_str, parent_of,
-    prepare_bundled_dom, resolve_attr_url, selector_matches, tag_of, text_content, walk,
-    CaptureOutcome, Fallback, ReadyRule, SsrStatePayload,
+    attr_of, elapsed_ms, finalize_tree_bundle, finalize_tree_bundle_with_state_and_raw_len,
+    json_str, parent_of, prepare_bundled_dom, resolve_attr_url, selector_matches, tag_of,
+    text_content, walk, CaptureOutcome, Fallback, ReadyRule, SsrStatePayload, Tier,
 };
 use crate::wire::fnv1a_64;
 
@@ -43,6 +43,7 @@ struct DomBridgeState {
     next_id: u32,
     ptr_to_id: HashMap<usize, u32>,
     id_to_handle: HashMap<u32, Handle>,
+    fragment_ids: HashSet<u32>,
     mutations: u32,
     spa_root_element_mounted: bool,
     cookies: Vec<String>,
@@ -58,6 +59,7 @@ impl DomBridgeState {
             next_id: 1,
             ptr_to_id: HashMap::new(),
             id_to_handle: HashMap::new(),
+            fragment_ids: HashSet::new(),
             mutations: 0,
             spa_root_element_mounted: false,
             cookies: Vec::new(),
@@ -787,11 +789,24 @@ fn install_bridge<'js>(
     }
     {
         let st = state.clone();
+        reg!("createFragment", move || -> u32 {
+            let mut s = st.borrow_mut();
+            let node = Node::new(NodeData::Document);
+            let id = s.intern(&node);
+            s.fragment_ids.insert(id);
+            id
+        });
+    }
+    {
+        let st = state.clone();
         reg!("nodeInfo", move |id: u32| -> String {
             let mut s = st.borrow_mut();
             let Some(node) = s.get(id) else {
                 return "null".into();
             };
+            if s.fragment_ids.contains(&id) {
+                return "{\"nodeType\":11,\"nodeName\":\"#document-fragment\",\"tagName\":null,\"parentId\":-1}".into();
+            }
             let parent_id = parent_of(&node).map(|p| s.intern(&p) as i32).unwrap_or(-1);
             match &node.data {
                 NodeData::Document => {
@@ -850,21 +865,38 @@ fn install_bridge<'js>(
             if Rc::ptr_eq(&parent, &child) {
                 return false;
             }
-            // Detach from any previous parent.
-            if let Some(old_parent) = parent_of(&child) {
-                old_parent
-                    .children
-                    .borrow_mut()
-                    .retain(|c| !Rc::ptr_eq(c, &child));
+            let is_frag = s.fragment_ids.contains(&child_id);
+            let to_insert: Vec<Handle> = if is_frag {
+                let mut fkids = child.children.borrow_mut();
+                let drained: Vec<Handle> = fkids.drain(..).collect();
+                for ch in &drained {
+                    ch.parent.set(Some(Rc::downgrade(&parent)));
+                }
+                drained
+            } else {
+                // Detach from any previous parent.
+                if let Some(old_parent) = parent_of(&child) {
+                    old_parent
+                        .children
+                        .borrow_mut()
+                        .retain(|c| !Rc::ptr_eq(c, &child));
+                }
+                child.parent.set(Some(Rc::downgrade(&parent)));
+                vec![child]
+            };
+            if to_insert.is_empty() {
+                return true;
             }
-            child.parent.set(Some(Rc::downgrade(&parent)));
+            let mounted_el = to_insert.iter().any(subtree_contains_element);
             let mut kids = parent.children.borrow_mut();
             if ref_id >= 0 {
                 if let Some(ref_node) = s.get(ref_id as u32) {
                     if let Some(pos) = kids.iter().position(|c| Rc::ptr_eq(c, &ref_node)) {
-                        kids.insert(pos, child.clone());
+                        for (off, ch) in to_insert.into_iter().enumerate() {
+                            kids.insert(pos + off, ch);
+                        }
                         drop(kids);
-                        if has_spa_root_ancestor(&parent) && subtree_contains_element(&child) {
+                        if has_spa_root_ancestor(&parent) && mounted_el {
                             s.spa_root_element_mounted = true;
                         }
                         s.mutations = s.mutations.saturating_add(1);
@@ -872,9 +904,9 @@ fn install_bridge<'js>(
                     }
                 }
             }
-            kids.push(child.clone());
+            kids.extend(to_insert);
             drop(kids);
-            if has_spa_root_ancestor(&parent) && subtree_contains_element(&child) {
+            if has_spa_root_ancestor(&parent) && mounted_el {
                 s.spa_root_element_mounted = true;
             }
             s.mutations = s.mutations.saturating_add(1);
@@ -920,7 +952,8 @@ fn install_bridge<'js>(
         reg!("getAttr", move |id: u32, name: String| -> Option<String> {
             let s = st.borrow();
             let node = s.get(id)?;
-            attr_of(&node, &name)
+            let key = name.to_ascii_lowercase();
+            attr_of(&node, &key)
         });
     }
     {
@@ -1617,7 +1650,7 @@ const DOM_SHIM_JS: &str = r##"(function() {
     createElementNS(ns, tag) { return wrapNode(B.createEl(String(ns || ''), String(tag))); },
     createTextNode(txt) { return wrapNode(B.createText(String(txt ?? ''))); },
     createComment(txt) { return wrapNode(B.createComment(String(txt ?? ''))); },
-    createDocumentFragment() { return this.createElement('stomp-fragment'); },
+    createDocumentFragment() { return wrapNode(B.createFragment()); },
     addEventListener(type, fn, opts) { addListener(nodeListeners, 0, String(type), fn, opts); },
     removeEventListener(type, fn, opts) { remListener(nodeListeners, 0, String(type), fn, opts); },
     dispatchEvent(ev) {
@@ -1906,10 +1939,12 @@ const DOM_SHIM_JS: &str = r##"(function() {
     }
   }
 
+  let timerStartIdx = 0;
   globalThis.__stomp_tier1_begin_script = (scriptId) => {
     docObj.currentScript = scriptId >= 0 ? wrapNode(scriptId) : null;
     prevNodeListenerCount = totalListeners(nodeListeners);
     prevWinListenerCount = totalListeners(winListeners);
+    timerStartIdx = timers.length;
     scriptTimerOps = 0;
     scriptObserverOps = 0;
     scriptPromiseOps = 0;
@@ -2071,6 +2106,9 @@ const DOM_SHIM_JS: &str = r##"(function() {
       curNodeListenerCount > prevNodeListenerCount ||
       curWinListenerCount > prevWinListenerCount
     ) {
+      for (let i = timerStartIdx; i < timers.length; i++) {
+        timers[i].cleared = true;
+      }
       return { resummable: false, key };
     }
     for (const k of addedHere) cleanGlobalKeys.add(k);
@@ -2243,6 +2281,20 @@ pub fn capture_tier1_bundled(
         elapsed_ms: elapsed_ms(start),
     };
 
+    if rule.tier == Tier::Static && rule.ready_expr.is_none() {
+        return crate::ready::capture_bundled_ready_with_scheme(
+            rule,
+            url,
+            html,
+            bundled_css,
+            bundled_images,
+            viewport_width,
+            user_agent,
+            color_scheme,
+            now_ms,
+        );
+    }
+
     let (dom, inlined) = match prepare_bundled_dom(url, html, bundled_css, bundled_images) {
         Ok(ok) => ok,
         Err(reason) => return fb(reason),
@@ -2312,16 +2364,17 @@ pub fn capture_tier1_bundled(
     }
 
     if exec_queue.is_empty() {
-        return crate::ready::capture_bundled_ready_with_scheme(
+        return finalize_tree_bundle(
+            root,
             rule,
             url,
-            html,
-            bundled_css,
-            bundled_images,
             viewport_width,
             user_agent,
             color_scheme,
             now_ms,
+            inlined,
+            html.len(),
+            start,
         );
     }
 
@@ -2417,16 +2470,17 @@ pub fn capture_tier1_bundled(
     let fin_json = match serialized_result {
         Ok(j) => j,
         Err(_) => {
-            return crate::ready::capture_bundled_ready_with_scheme(
+            return finalize_tree_bundle(
+                root,
                 rule,
                 url,
-                html,
-                bundled_css,
-                bundled_images,
                 viewport_width,
                 user_agent,
                 color_scheme,
                 now_ms,
+                inlined,
+                html.len(),
+                start,
             );
         }
     };
@@ -2484,6 +2538,7 @@ fn find_json_field_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> 
     let needle = format!("\"{key}\"");
     let bytes = json.as_bytes();
     let mut i = 0usize;
+    let mut depth = 0usize;
     let mut in_str = false;
     while i < bytes.len() {
         let b = bytes[i];
@@ -2498,8 +2553,18 @@ fn find_json_field_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> 
             i += 1;
             continue;
         }
+        if b == b'{' || b == b'[' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if b == b'}' || b == b']' {
+            depth = depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
         if b == b'"' {
-            if json[i..].starts_with(&needle) {
+            if depth == 1 && json[i..].starts_with(&needle) {
                 let rest = &json[i + needle.len()..];
                 let trimmed = rest.trim_start();
                 if let Some(after_colon) = trimmed.strip_prefix(':') {

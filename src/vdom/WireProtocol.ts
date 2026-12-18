@@ -155,7 +155,12 @@ function decodeUtf8Slice(
 }
 
 // Reusable scratch buffer so small/medium encodes avoid per-call allocations.
-let scratchBuf = new Uint8Array(4096);
+const DEFAULT_SCRATCH_BYTES = 4096;
+const MAX_RETAINED_SCRATCH_BYTES = 256 * 1024;
+const MAX_INTERNED_STRING_LEN = 256;
+const GENERAL_COMPRESS_MIN_BYTES = 4096;
+
+let scratchBuf = new Uint8Array(DEFAULT_SCRATCH_BYTES);
 let scratchView = new DataView(scratchBuf.buffer);
 const sharedStrings = new Map<string, number>();
 
@@ -164,9 +169,18 @@ function ensureScratch(need: number): void {
 	let next = scratchBuf.length * 2;
 	while (next < need) next *= 2;
 	const grown = new Uint8Array(next);
-	grown.set(scratchBuf, 0);
+	if (wPos > 0) {
+		grown.set(scratchBuf.subarray(0, wPos), 0);
+	}
 	scratchBuf = grown;
 	scratchView = new DataView(scratchBuf.buffer);
+}
+
+function shrinkScratch(): void {
+	if (scratchBuf.length > MAX_RETAINED_SCRATCH_BYTES) {
+		scratchBuf = new Uint8Array(DEFAULT_SCRATCH_BYTES);
+		scratchView = new DataView(scratchBuf.buffer);
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -208,15 +222,17 @@ function writeBytesRaw(bytes: Uint8Array): void {
 }
 
 function writeStringInterned(s: string): void {
-	const existing = sharedStrings.get(s);
-	if (existing !== undefined) {
-		writeU8(TAG.STRING_REF);
-		writeVarUint(existing);
-		return;
-	}
-	const id = sharedStrings.size;
-	sharedStrings.set(s, id);
 	const len = s.length;
+	if (len <= MAX_INTERNED_STRING_LEN) {
+		const existing = sharedStrings.get(s);
+		if (existing !== undefined) {
+			writeU8(TAG.STRING_REF);
+			writeVarUint(existing);
+			return;
+		}
+		const id = sharedStrings.size;
+		sharedStrings.set(s, id);
+	}
 	writeU8(TAG.STRING);
 	if (len <= SHORT_ASCII_MAX) {
 		ensureScratch(wPos + 1 + len);
@@ -430,7 +446,9 @@ class BinaryReader {
 		}
 		const s = decodeUtf8Slice(this.buf, this.pos, len);
 		this.pos += len;
-		this.strings.push(s);
+		if (s.length <= MAX_INTERNED_STRING_LEN) {
+			this.strings.push(s);
+		}
 		return s;
 	}
 
@@ -456,7 +474,9 @@ class BinaryReader {
 				}
 				const s = decodeUtf8Slice(this.buf, this.pos, len);
 				this.pos += len;
-				this.strings.push(s);
+				if (s.length <= MAX_INTERNED_STRING_LEN) {
+					this.strings.push(s);
+				}
 				return s;
 			}
 			case TAG.STRING_REF: {
@@ -575,7 +595,7 @@ export function encodeWireFrame(
 		const rawLen = payload.byteLength;
 		let body: Uint8Array = payload;
 		let outFlags = flags;
-		if (opts.compress && rawLen >= 256) {
+		if (opts.compress === true && rawLen >= 256) {
 			const compressed = lz4CompressWasm(payload);
 			if (compressed && compressed.byteLength < rawLen) {
 				body = compressed;
@@ -601,20 +621,47 @@ export function encodeWireFrame(
 
 	sharedStrings.clear();
 	wPos = WIRE_HEADER_BYTES;
-	writeValue(payload);
+	try {
+		writeValue(payload);
 
-	const totalLen = wPos;
-	const rawLen = totalLen - WIRE_HEADER_BYTES;
-	scratchBuf[0] = WIRE_MAGIC_0;
-	scratchBuf[1] = WIRE_MAGIC_1;
-	scratchBuf[2] = WIRE_VERSION;
-	scratchBuf[3] = flags;
-	scratchBuf[4] = opcode;
-	scratchBuf[5] = 0;
-	scratchView.setUint16(6, seq, true);
-	scratchView.setUint32(8, rawLen, true);
+		const totalLen = wPos;
+		const rawLen = totalLen - WIRE_HEADER_BYTES;
+		if (opts.compress === true && rawLen >= GENERAL_COMPRESS_MIN_BYTES) {
+			const rawBody = scratchBuf.subarray(WIRE_HEADER_BYTES, totalLen);
+			const compressed = lz4CompressWasm(rawBody);
+			if (compressed && compressed.byteLength < rawLen) {
+				const frame = new Uint8Array(WIRE_HEADER_BYTES + compressed.byteLength);
+				frame[0] = WIRE_MAGIC_0;
+				frame[1] = WIRE_MAGIC_1;
+				frame[2] = WIRE_VERSION;
+				frame[3] = flags | WIRE_FLAG_LZ4;
+				frame[4] = opcode;
+				frame[5] = 0;
+				frame[6] = seq & 0xff;
+				frame[7] = (seq >>> 8) & 0xff;
+				frame[8] = rawLen & 0xff;
+				frame[9] = (rawLen >>> 8) & 0xff;
+				frame[10] = (rawLen >>> 16) & 0xff;
+				frame[11] = (rawLen >>> 24) & 0xff;
+				frame.set(compressed, WIRE_HEADER_BYTES);
+				return frame.buffer;
+			}
+		}
 
-	return scratchBuf.buffer.slice(0, totalLen);
+		scratchBuf[0] = WIRE_MAGIC_0;
+		scratchBuf[1] = WIRE_MAGIC_1;
+		scratchBuf[2] = WIRE_VERSION;
+		scratchBuf[3] = flags;
+		scratchBuf[4] = opcode;
+		scratchBuf[5] = 0;
+		scratchView.setUint16(6, seq, true);
+		scratchView.setUint32(8, rawLen, true);
+
+		return scratchBuf.buffer.slice(0, totalLen);
+	} finally {
+		sharedStrings.clear();
+		shrinkScratch();
+	}
 }
 
 /**

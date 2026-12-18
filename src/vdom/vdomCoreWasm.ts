@@ -15,6 +15,7 @@ interface VdomCoreWasmExports {
 	dealloc: (ptr: number, len: number) => void;
 	out_ptr: () => number;
 	out_len: () => number;
+	clear_out?: () => void;
 	lz4_compress: (ptr: number, len: number) => number;
 	lz4_decompress: (ptr: number, len: number, maxOutputBytes: number) => number;
 	tokenize_html: (ptr: number, len: number) => number;
@@ -191,25 +192,28 @@ export function preloadVdomCoreWasm(): Promise<boolean> {
 	wasmFetchPromise = (async () => {
 		const nodeBytes = loadVdomCoreWasmNode();
 		if (nodeBytes) {
+			if (wasmExports !== null) return true;
 			return initVdomCoreWasm(nodeBytes);
 		}
 		if (
 			typeof globalThis.fetch !== 'function' ||
 			typeof WebAssembly !== 'object'
 		) {
-			return false;
+			return wasmExports !== null;
 		}
 		for (const url of resolveVdomCoreWasmUrls()) {
 			try {
 				const resp = await globalThis.fetch(url);
+				if (wasmExports !== null) return true;
 				if (!resp.ok) continue;
 				const buf = await resp.arrayBuffer();
+				if (wasmExports !== null) return true;
 				if (initVdomCoreWasm(buf)) return true;
 			} catch {
 				// Try next candidate URL.
 			}
 		}
-		return false;
+		return wasmExports !== null;
 	})();
 	return wasmFetchPromise;
 }
@@ -253,6 +257,7 @@ export function lz4CompressWasm(input: Uint8Array): Uint8Array | null {
 		return copyOut(ex);
 	} finally {
 		if (len > 0) ex.dealloc(ptr, len);
+		ex.clear_out?.();
 	}
 }
 
@@ -274,6 +279,7 @@ export function lz4DecompressWasm(
 		return copyOut(ex);
 	} finally {
 		if (len > 0) ex.dealloc(ptr, len);
+		ex.clear_out?.();
 	}
 }
 
@@ -296,6 +302,7 @@ export function tokenizeHtmlWasm(html: string): Uint8Array | null {
 		return copyOut(ex);
 	} finally {
 		if (len > 0) ex.dealloc(ptr, len);
+		ex.clear_out?.();
 	}
 }
 
@@ -307,53 +314,203 @@ export interface VdomHtmlToken {
 	text?: string;
 }
 
+const SHORT_ASCII_MAX = 48;
+
+function decodeTokenSlice(buf: Uint8Array, start: number, len: number): string {
+	if (len === 0) return '';
+	if (len <= SHORT_ASCII_MAX) {
+		let out = '';
+		let i = 0;
+		const end4 = len & ~3;
+		for (; i < end4; i += 4) {
+			const b0 = buf[start + i];
+			const b1 = buf[start + i + 1];
+			const b2 = buf[start + i + 2];
+			const b3 = buf[start + i + 3];
+			if ((b0 | b1 | b2 | b3) > 0x7f) {
+				return textDecoder.decode(buf.subarray(start, start + len));
+			}
+			out += String.fromCharCode(b0, b1, b2, b3);
+		}
+		for (; i < len; i++) {
+			const b = buf[start + i];
+			if (b > 0x7f) {
+				return textDecoder.decode(buf.subarray(start, start + len));
+			}
+			out += String.fromCharCode(b);
+		}
+		return out;
+	}
+	return textDecoder.decode(buf.subarray(start, start + len));
+}
+
+export interface VdomHtmlTokenCursor {
+	kind: number;
+	selfClosing: boolean;
+	attrCount: number;
+	attrKey: string;
+	attrVal: string;
+	readName(): string;
+	readText(): string;
+	nextAttr(): boolean;
+}
+
+/**
+ * Iterates the flat binary token stream returned by `tokenizeHtmlWasm` using a
+ * single reused cursor object (zero per-token JS object or attr-array allocation).
+ */
+export function forEachVdomHtmlToken(
+	buf: Uint8Array,
+	visitor: (cursor: VdomHtmlTokenCursor) => void,
+): number {
+	const totalLen = buf.byteLength;
+	if (totalLen < 4) return 0;
+	const view = new DataView(buf.buffer, buf.byteOffset, totalLen);
+	const count = view.getUint32(0, true);
+	let p = 4;
+	let outIdx = 0;
+	let sliceStart = 0;
+	let sliceLen = 0;
+	let attrRemaining = 0;
+	let attrPos = 0;
+
+	const cursor: VdomHtmlTokenCursor = {
+		kind: 0,
+		selfClosing: false,
+		attrCount: 0,
+		attrKey: '',
+		attrVal: '',
+		readName(): string {
+			return decodeTokenSlice(buf, sliceStart, sliceLen);
+		},
+		readText(): string {
+			return decodeTokenSlice(buf, sliceStart, sliceLen);
+		},
+		nextAttr(): boolean {
+			if (attrRemaining <= 0) return false;
+			if (attrPos + 2 > totalLen) {
+				attrRemaining = 0;
+				return false;
+			}
+			const kl = view.getUint16(attrPos, true);
+			attrPos += 2;
+			if (attrPos + kl + 4 > totalLen) {
+				attrRemaining = 0;
+				return false;
+			}
+			cursor.attrKey = decodeTokenSlice(buf, attrPos, kl);
+			attrPos += kl;
+			const vl = view.getUint32(attrPos, true);
+			attrPos += 4;
+			if (attrPos + vl > totalLen) {
+				attrRemaining = 0;
+				return false;
+			}
+			cursor.attrVal = decodeTokenSlice(buf, attrPos, vl);
+			attrPos += vl;
+			attrRemaining--;
+			return true;
+		},
+	};
+
+	while (p < totalLen && outIdx < count) {
+		const kind = buf[p++];
+		cursor.kind = kind;
+		cursor.selfClosing = false;
+		cursor.attrCount = 0;
+		attrRemaining = 0;
+
+		if (kind === VDOM_TOK_START_TAG) {
+			if (p + 2 > totalLen) break;
+			const nameLen = view.getUint16(p, true);
+			p += 2;
+			if (p + nameLen + 3 > totalLen) break;
+			sliceStart = p;
+			sliceLen = nameLen;
+			p += nameLen;
+			cursor.selfClosing = buf[p++] === 1;
+			const attrCount = view.getUint16(p, true);
+			p += 2;
+			cursor.attrCount = attrCount;
+			attrRemaining = attrCount;
+			attrPos = p;
+			// Pre-compute next token offset so visitor need not consume all attrs.
+			let skip = p;
+			let ok = true;
+			for (let a = 0; a < attrCount; a++) {
+				if (skip + 2 > totalLen) {
+					ok = false;
+					break;
+				}
+				const kl = view.getUint16(skip, true);
+				skip += 2 + kl;
+				if (skip + 4 > totalLen) {
+					ok = false;
+					break;
+				}
+				const vl = view.getUint32(skip, true);
+				skip += 4 + vl;
+				if (skip > totalLen) {
+					ok = false;
+					break;
+				}
+			}
+			if (!ok) break;
+			p = skip;
+		} else if (kind === VDOM_TOK_END_TAG || kind === VDOM_TOK_DOCTYPE) {
+			if (p + 2 > totalLen) break;
+			const nameLen = view.getUint16(p, true);
+			p += 2;
+			if (p + nameLen > totalLen) break;
+			sliceStart = p;
+			sliceLen = nameLen;
+			p += nameLen;
+		} else if (kind === VDOM_TOK_TEXT || kind === VDOM_TOK_COMMENT) {
+			if (p + 4 > totalLen) break;
+			const textLen = view.getUint32(p, true);
+			p += 4;
+			if (p + textLen > totalLen) break;
+			sliceStart = p;
+			sliceLen = textLen;
+			p += textLen;
+		} else {
+			break;
+		}
+
+		visitor(cursor);
+		outIdx++;
+	}
+	return outIdx;
+}
+
 /** Decodes the binary token stream returned by `tokenizeHtmlWasm`. */
 export function decodeVdomHtmlTokens(buf: Uint8Array): VdomHtmlToken[] {
 	if (buf.byteLength < 4) return [];
 	const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 	const count = view.getUint32(0, true);
 	const tokens: VdomHtmlToken[] = new Array(count);
-	let p = 4;
 	let outIdx = 0;
-	while (p < buf.byteLength && outIdx < count) {
-		const kind = buf[p++];
+	forEachVdomHtmlToken(buf, (tok) => {
+		const kind = tok.kind;
 		if (kind === VDOM_TOK_START_TAG) {
-			const nameLen = view.getUint16(p, true);
-			p += 2;
-			const name = textDecoder.decode(buf.subarray(p, p + nameLen));
-			p += nameLen;
-			const selfClosing = buf[p++] === 1;
-			const attrCount = view.getUint16(p, true);
-			p += 2;
-			const attrs: Array<[string, string]> = new Array(attrCount);
-			for (let a = 0; a < attrCount; a++) {
-				const kl = view.getUint16(p, true);
-				p += 2;
-				const key = textDecoder.decode(buf.subarray(p, p + kl));
-				p += kl;
-				const vl = view.getUint32(p, true);
-				p += 4;
-				const val = textDecoder.decode(buf.subarray(p, p + vl));
-				p += vl;
-				attrs[a] = [key, val];
+			const attrs: Array<[string, string]> = new Array(tok.attrCount);
+			let a = 0;
+			while (tok.nextAttr()) {
+				attrs[a++] = [tok.attrKey, tok.attrVal];
 			}
-			tokens[outIdx++] = { kind, name, selfClosing, attrs };
+			attrs.length = a;
+			tokens[outIdx++] = {
+				kind,
+				name: tok.readName(),
+				selfClosing: tok.selfClosing,
+				attrs,
+			};
 		} else if (kind === VDOM_TOK_END_TAG || kind === VDOM_TOK_DOCTYPE) {
-			const nameLen = view.getUint16(p, true);
-			p += 2;
-			const name = textDecoder.decode(buf.subarray(p, p + nameLen));
-			p += nameLen;
-			tokens[outIdx++] = { kind, name };
+			tokens[outIdx++] = { kind, name: tok.readName() };
 		} else if (kind === VDOM_TOK_TEXT || kind === VDOM_TOK_COMMENT) {
-			const textLen = view.getUint32(p, true);
-			p += 4;
-			const text = textDecoder.decode(buf.subarray(p, p + textLen));
-			p += textLen;
-			tokens[outIdx++] = { kind, text };
-		} else {
-			break;
+			tokens[outIdx++] = { kind, text: tok.readText() };
 		}
-	}
+	});
 	tokens.length = outIdx;
 	return tokens;
 }

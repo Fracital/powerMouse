@@ -37,7 +37,6 @@ pub const MAX_SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
 /// Cap on snapshots that inline external stylesheets or data URIs so a small
 /// HTML document never bloats into a multi-megabyte `DOM_SNAPSHOT`.
 pub const MAX_INLINED_SNAPSHOT_BYTES: usize = 512 * 1024;
-const MAX_SNAPSHOT_BLOAT_FACTOR: usize = 8;
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_INPUT_HTML_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_DOM_NODES: usize = 200_000;
@@ -776,8 +775,28 @@ fn parse_css_url_call(css: &str, after_open: usize) -> Option<(String, usize)> {
     }
 }
 
-/// Rewrite relative `url(...)` paths inside an inlined stylesheet against `base_url`
-/// so relative backgrounds, icons, and fonts resolve cleanly inside `<style data-ready-src>`.
+fn is_skipped_stylesheet_link(node: &Handle) -> bool {
+    if attr_of(node, "disabled").is_some() {
+        return true;
+    }
+    if let Some(rel) = attr_of(node, "rel") {
+        let lower = rel.to_ascii_lowercase();
+        if lower.split_ascii_whitespace().any(|t| t == "alternate") {
+            return true;
+        }
+    }
+    if let Some(media) = attr_of(node, "media") {
+        let m = media.trim().to_ascii_lowercase();
+        if m == "print" || m == "only print" {
+            return true;
+        }
+    }
+    false
+}
+
+/// Rewrite relative `url(...)`, bare `@import "..."`, and quoted `image-set("...")` paths
+/// inside an inlined stylesheet against `base_url` so relative backgrounds, imports, icons,
+/// and fonts resolve cleanly inside `<style data-ready-src>`.
 pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
     let Ok(base) = Url::parse(base_url) else {
         return css.to_owned();
@@ -787,6 +806,15 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
     let mut i = 0usize;
     let mut last_copied = 0usize;
 
+    let push_escaped_url = |dst: &mut String, resolved: &str| {
+        for ch in resolved.chars() {
+            if ch == '"' || ch == '\\' {
+                dst.push('\\');
+            }
+            dst.push(ch);
+        }
+    };
+
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
@@ -795,6 +823,129 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
                 i += 1;
             }
             i = (i + 2).min(bytes.len());
+            continue;
+        }
+        // Bare `@import "path.css"` or `@import 'path.css'`
+        if b == b'@'
+            && i + 7 <= bytes.len()
+            && bytes[i + 1..i + 7].eq_ignore_ascii_case(b"import")
+            && bytes
+                .get(i + 7)
+                .is_some_and(|c| c.is_ascii_whitespace() || *c == b'"' || *c == b'\'')
+        {
+            let mut j = i + 7;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                let q = bytes[j];
+                let str_start = j + 1;
+                let mut k = str_start;
+                while k < bytes.len() && bytes[k] != q {
+                    if bytes[k] == b'\\' && k + 1 < bytes.len() {
+                        k += 2;
+                    } else {
+                        k += 1;
+                    }
+                }
+                if k < bytes.len() {
+                    let raw = &css[str_start..k];
+                    if let Some(resolved) = resolve_css_ref(&base, raw) {
+                        out.push_str(&css[last_copied..j]);
+                        out.push('"');
+                        push_escaped_url(&mut out, &resolved);
+                        out.push('"');
+                        last_copied = k + 1;
+                    }
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+        // Quoted URL items inside `image-set("a.webp" 1x, ...)` / `-webkit-image-set(...)`
+        if (i + 18 <= bytes.len()
+            && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
+            && is_css_fn_boundary(bytes, i))
+            || (i + 10 <= bytes.len()
+                && bytes[i..i + 10].eq_ignore_ascii_case(b"image-set(")
+                && is_css_fn_boundary(bytes, i))
+        {
+            let fn_len = if bytes[i..].len() >= 18
+                && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
+            {
+                18
+            } else {
+                10
+            };
+            let mut j = i + fn_len;
+            let mut depth = 1usize;
+            while j < bytes.len() && depth > 0 {
+                let cj = bytes[j];
+                if cj == b'(' {
+                    depth += 1;
+                    j += 1;
+                } else if cj == b')' {
+                    depth -= 1;
+                    j += 1;
+                } else if depth == 1 && (cj == b'"' || cj == b'\'') {
+                    let q = cj;
+                    let str_start = j + 1;
+                    let mut k = str_start;
+                    while k < bytes.len() && bytes[k] != q {
+                        if bytes[k] == b'\\' && k + 1 < bytes.len() {
+                            k += 2;
+                        } else {
+                            k += 1;
+                        }
+                    }
+                    if k < bytes.len() {
+                        let raw = &css[str_start..k];
+                        if let Some(resolved) = resolve_css_ref(&base, raw) {
+                            out.push_str(&css[last_copied..j]);
+                            out.push('"');
+                            push_escaped_url(&mut out, &resolved);
+                            out.push('"');
+                            last_copied = k + 1;
+                        }
+                        j = k + 1;
+                    } else {
+                        break;
+                    }
+                } else if cj == b'"' || cj == b'\'' {
+                    let q = cj;
+                    j += 1;
+                    while j < bytes.len() && bytes[j] != q {
+                        if bytes[j] == b'\\' && j + 1 < bytes.len() {
+                            j += 2;
+                        } else {
+                            j += 1;
+                        }
+                    }
+                    if j < bytes.len() {
+                        j += 1;
+                    }
+                } else if depth == 1
+                    && j + 4 <= bytes.len()
+                    && bytes[j..j + 4].eq_ignore_ascii_case(b"url(")
+                    && is_css_fn_boundary(bytes, j)
+                {
+                    if let Some((raw_arg, end_idx)) = parse_css_url_call(css, j + 4) {
+                        if let Some(resolved) = resolve_css_ref(&base, &raw_arg) {
+                            out.push_str(&css[last_copied..j]);
+                            out.push_str("url(\"");
+                            push_escaped_url(&mut out, &resolved);
+                            out.push_str("\")");
+                            last_copied = end_idx;
+                            j = end_idx;
+                            continue;
+                        }
+                    }
+                    j += 1;
+                } else {
+                    j += 1;
+                }
+            }
+            i = j;
             continue;
         }
         if b == b'"' || b == b'\'' {
@@ -820,12 +971,7 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
                 if let Some(resolved) = resolve_css_ref(&base, &raw_arg) {
                     out.push_str(&css[last_copied..i]);
                     out.push_str("url(\"");
-                    for ch in resolved.chars() {
-                        if ch == '"' || ch == '\\' {
-                            out.push('\\');
-                        }
-                        out.push(ch);
-                    }
+                    push_escaped_url(&mut out, &resolved);
                     out.push_str("\")");
                     last_copied = end_idx;
                     i = end_idx;
@@ -843,12 +989,18 @@ pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
     out
 }
 
-fn new_style_node(css: &str, src: &str) -> Handle {
+fn new_style_node(css: &str, src: &str, media: Option<&str>) -> Handle {
     let name = QualName::new(None, ns!(html), local_name!("style"));
-    let attrs = vec![Attribute {
+    let mut attrs = vec![Attribute {
         name: QualName::new(None, ns!(), "data-ready-src".into()),
         value: StrTendril::from(src),
     }];
+    if let Some(m) = media.map(str::trim).filter(|m| !m.is_empty()) {
+        attrs.push(Attribute {
+            name: QualName::new(None, ns!(), "media".into()),
+            value: StrTendril::from(m),
+        });
+    }
     let node = Node::new(NodeData::Element {
         name,
         attrs: RefCell::new(attrs),
@@ -957,6 +1109,7 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
             && attr_of(n, "rel")
                 .map(|r| r.to_ascii_lowercase().split_ascii_whitespace().any(|t| t == "stylesheet"))
                 .unwrap_or(false)
+            && !is_skipped_stylesheet_link(n)
             && attr_of(n, "href").is_some()
         {
             links.push(n.clone());
@@ -975,6 +1128,7 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
             // No Cookie, Authorization or visitor headers ever.
             headers: vec![("Accept".into(), "text/css,*/*;q=0.1".into())],
             body: Vec::new(),
+            deadline: Some(deadline),
         };
         let Ok(resp) = guarded.fetch(&req) else {
             // A sheet that cannot be had stays a link; the client loads it.
@@ -992,8 +1146,9 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
         } else {
             resp.final_url.as_str()
         };
+        let media = attr_of(link, "media");
         if let Some(parent) = parent_of(link) {
-            replace_child(&parent, link, new_style_node(&css, base_src));
+            replace_child(&parent, link, new_style_node(&css, base_src, media.as_deref()));
             inlined += 1;
         }
     }
@@ -1097,7 +1252,9 @@ pub(crate) fn prepare_bundled_dom(
             if let Some(rel) = attr_of(n, "rel") {
                 let lower = rel.to_ascii_lowercase();
                 if lower.split_ascii_whitespace().any(|t| t == "stylesheet") {
-                    style_links.push(n.clone());
+                    if !is_skipped_stylesheet_link(n) {
+                        style_links.push(n.clone());
+                    }
                 } else if lower
                     .split_ascii_whitespace()
                     .any(|t| t == "icon" || t == "shortcut")
@@ -1132,9 +1289,10 @@ pub(crate) fn prepare_bundled_dom(
             continue;
         }
         let css = String::from_utf8_lossy(body).into_owned();
+        let media = attr_of(&link, "media");
         if let Some(parent) = parent_of(&link) {
             inlined_css_bytes += body.len();
-            replace_child(&parent, &link, new_style_node(&css, base_src));
+            replace_child(&parent, &link, new_style_node(&css, base_src, media.as_deref()));
             inlined += 1;
         }
     }
@@ -1265,7 +1423,7 @@ pub(crate) struct SsrStatePayload<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finalize_tree_bundle(
+pub(crate) fn finalize_tree_bundle(
     root: Handle,
     rule: &ReadyRule,
     url: &str,
@@ -1449,15 +1607,9 @@ pub(crate) fn finalize_tree_bundle_with_state_and_raw_len(
     {
         return fb(Fallback::Unsupported("serialize failed".into()));
     }
-    let inlined_cap = if raw_html_len > 0 {
-        MAX_INLINED_SNAPSHOT_BYTES.min(
-            raw_html_len
-                .saturating_mul(MAX_SNAPSHOT_BLOAT_FACTOR)
-                .max(128 * 1024),
-        )
-    } else {
-        MAX_INLINED_SNAPSHOT_BYTES
-    };
+    let inlined_cap = raw_html_len
+        .saturating_add(MAX_INLINED_SNAPSHOT_BYTES)
+        .min(MAX_SNAPSHOT_BYTES);
     if html_out.len() > MAX_SNAPSHOT_BYTES || (inlined > 0 && html_out.len() > inlined_cap) {
         return fb(Fallback::SnapshotTooLarge);
     }
@@ -1796,6 +1948,7 @@ mod tests {
             method: "GET".into(),
             headers: vec![],
             body: vec![],
+            deadline: None,
         });
         assert!(matches!(r, Err(FetchError::EgressBlocked(_))));
         assert!(m.calls.lock().unwrap().is_empty());

@@ -1,16 +1,27 @@
 //! HTTP/1.1 + HTTPS (rustls) fetcher with mandatory SSRF egress checking before connect,
-//! plus a clean `Fetcher` trait for deterministic unit testing.
+//! keep-alive connection pooling, DNS caching, Brotli decoding/pass-through, and deadline
+//! enforcement, plus a clean `Fetcher` trait for deterministic unit testing.
 
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use url::Url;
+
+const DNS_CACHE_TTL: Duration = Duration::from_secs(45);
+const DNS_CACHE_MAX_ENTRIES: usize = 512;
+const POOL_IDLE_TTL: Duration = Duration::from_secs(30);
+const POOL_MAX_IDLE_PER_KEY: usize = 8;
+const POOL_MAX_IDLE_TOTAL: usize = 128;
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
+const MAX_RESPONSE_HEADERS: usize = 256;
+const MAX_TRAILER_LINES: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct FetchRequest {
@@ -18,6 +29,7 @@ pub struct FetchRequest {
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    pub deadline: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +68,17 @@ impl std::error::Error for FetchError {}
 
 pub trait Fetcher: Send + Sync {
     fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse, FetchError>;
+
+    /// Optional hook allowing callers to keep upstream `Content-Encoding: br` bytes
+    /// untouched without a decompress -> recompress cycle.
+    fn fetch_with_passthrough(
+        &self,
+        req: &FetchRequest,
+        allow_raw_br: bool,
+    ) -> Result<FetchResponse, FetchError> {
+        let _ = allow_raw_br;
+        self.fetch(req)
+    }
 }
 
 /// Callback for SSRF egress validation: returns `true` if connecting to `ip` is permitted.
@@ -121,6 +144,249 @@ pub(crate) fn shared_tls_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+type DnsKey = (String, u16);
+type PoolKey = (String, String, u16);
+
+struct PooledEntry {
+    conn: PooledConn,
+    peer_addr: SocketAddr,
+    idle_since: Instant,
+}
+
+enum PooledConn {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl PooledConn {
+    fn set_timeouts(&self, timeout: Duration) {
+        let tcp = match self {
+            PooledConn::Plain(t) => t,
+            PooledConn::Tls(s) => &s.sock,
+        };
+        let _ = tcp.set_read_timeout(Some(timeout));
+        let _ = tcp.set_write_timeout(Some(timeout));
+        let _ = tcp.set_nodelay(true);
+    }
+}
+
+impl Read for PooledConn {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            PooledConn::Plain(t) => t.read(buf),
+            PooledConn::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for PooledConn {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            PooledConn::Plain(t) => t.write(buf),
+            PooledConn::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            PooledConn::Plain(t) => t.flush(),
+            PooledConn::Tls(s) => s.flush(),
+        }
+    }
+}
+
+fn dns_cache() -> &'static Mutex<HashMap<DnsKey, (Instant, Vec<SocketAddr>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<DnsKey, (Instant, Vec<SocketAddr>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn conn_pool() -> &'static Mutex<HashMap<PoolKey, VecDeque<PooledEntry>>> {
+    static POOL: OnceLock<Mutex<HashMap<PoolKey, VecDeque<PooledEntry>>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pool_take(
+    key: &PoolKey,
+    check_egress: impl Fn(&SocketAddr) -> bool,
+) -> Option<(PooledConn, SocketAddr)> {
+    let now = Instant::now();
+    let mut pool = conn_pool().lock().unwrap_or_else(|e| e.into_inner());
+    let bucket = pool.get_mut(key)?;
+    while let Some(entry) = bucket.pop_front() {
+        if now.saturating_duration_since(entry.idle_since) >= POOL_IDLE_TTL {
+            continue;
+        }
+        if !check_egress(&entry.peer_addr) {
+            continue;
+        }
+        if bucket.is_empty() {
+            pool.remove(key);
+        }
+        return Some((entry.conn, entry.peer_addr));
+    }
+    pool.remove(key);
+    None
+}
+
+fn pool_put(key: PoolKey, conn: PooledConn, peer_addr: SocketAddr) {
+    let now = Instant::now();
+    let mut pool = conn_pool().lock().unwrap_or_else(|e| e.into_inner());
+    pool.retain(|_, bucket| {
+        bucket.retain(|e| now.saturating_duration_since(e.idle_since) < POOL_IDLE_TTL);
+        !bucket.is_empty()
+    });
+    let total: usize = pool.values().map(|b| b.len()).sum();
+    if total >= POOL_MAX_IDLE_TOTAL {
+        if let Some(evict_key) = pool
+            .iter()
+            .filter_map(|(k, b)| b.front().map(|e| (k.clone(), e.idle_since)))
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| k)
+        {
+            if let Some(b) = pool.get_mut(&evict_key) {
+                b.pop_front();
+                if b.is_empty() {
+                    pool.remove(&evict_key);
+                }
+            }
+        }
+    }
+    let bucket = pool.entry(key).or_default();
+    while bucket.len() >= POOL_MAX_IDLE_PER_KEY {
+        bucket.pop_front();
+    }
+    bucket.push_back(PooledEntry {
+        conn,
+        peer_addr,
+        idle_since: now,
+    });
+}
+
+fn remaining_timeout(base: Duration, deadline: Option<Instant>) -> Result<Duration, FetchError> {
+    let Some(dl) = deadline else {
+        return Ok(base);
+    };
+    let now = Instant::now();
+    if now >= dl {
+        return Err(FetchError::ConnectFailed("request deadline exceeded".into()));
+    }
+    Ok(base.min(dl.saturating_duration_since(now)))
+}
+
+fn is_stale_conn_error(err: &FetchError) -> bool {
+    match err {
+        FetchError::ProtocolError(s) => {
+            s.contains("empty response")
+                || s.contains("UnexpectedEof")
+                || s.contains("unexpected eof")
+                || s.contains("connection reset")
+                || s.contains("broken pipe")
+        }
+        FetchError::ConnectFailed(s) => {
+            let l = s.to_ascii_lowercase();
+            l.contains("broken pipe")
+                || l.contains("connection reset")
+                || l.contains("connection aborted")
+                || l.contains("eof")
+        }
+        _ => false,
+    }
+}
+
+/// Merge `Set-Cookie` headers into an existing `Cookie` header value for a same-origin hop.
+pub(crate) fn merge_set_cookies_into_cookie_header(
+    existing: Option<&str>,
+    set_cookies: &[String],
+    target_url: &Url,
+) -> Option<String> {
+    if set_cookies.is_empty() {
+        return existing.map(|s| s.to_owned());
+    }
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    if let Some(raw) = existing {
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let name = k.trim();
+                if !name.is_empty() {
+                    pairs.push((name.to_owned(), v.trim().to_owned()));
+                }
+            }
+        }
+    }
+    let req_path = target_url.path();
+    let req_host = target_url
+        .host_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_https = target_url.scheme() == "https";
+
+    for sc in set_cookies {
+        let mut segments = sc.split(';');
+        let Some(first) = segments.next() else { continue };
+        let Some((name_raw, val_raw)) = first.split_once('=') else { continue };
+        let name = name_raw.trim();
+        let val = val_raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let mut expired = false;
+        let mut secure = false;
+        let mut domain_ok = true;
+        let mut path_ok = true;
+        for attr in segments {
+            let a = attr.trim();
+            if a.eq_ignore_ascii_case("secure") {
+                secure = true;
+            } else if let Some((ak, av)) = a.split_once('=') {
+                let ak = ak.trim().to_ascii_lowercase();
+                let av = av.trim();
+                if ak == "max-age" {
+                    if let Ok(secs) = av.parse::<i64>() {
+                        if secs <= 0 {
+                            expired = true;
+                        }
+                    }
+                } else if ak == "domain" {
+                    let dom = av.trim_start_matches('.').to_ascii_lowercase();
+                    if !dom.is_empty()
+                        && req_host != dom
+                        && !req_host.ends_with(&format!(".{dom}"))
+                    {
+                        domain_ok = false;
+                    }
+                } else if ak == "path" {
+                    if av.starts_with('/') && !req_path.starts_with(av) {
+                        path_ok = false;
+                    }
+                }
+            }
+        }
+        if !domain_ok || !path_ok || (secure && !is_https) {
+            continue;
+        }
+        if expired {
+            pairs.retain(|(k, _)| k != name);
+        } else if let Some(slot) = pairs.iter_mut().find(|(k, _)| k == name) {
+            slot.1 = val.to_owned();
+        } else {
+            pairs.push((name.to_owned(), val.to_owned()));
+        }
+    }
+
+    if pairs.is_empty() {
+        None
+    } else {
+        Some(
+            pairs
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+}
+
 pub struct HttpFetcher {
     pub timeout: Duration,
     pub max_body_bytes: usize,
@@ -149,17 +415,38 @@ impl HttpFetcher {
         }
     }
 
-    fn fetch_once(&self, url: &Url, req: &FetchRequest) -> Result<FetchResponse, FetchError> {
-        let scheme = url.scheme();
-        if scheme != "http" && scheme != "https" {
-            return Err(FetchError::InvalidUrl(format!("unsupported scheme {scheme}")));
+    fn resolve_allowed_addrs(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, FetchError> {
+        let host_lower = host.to_ascii_lowercase();
+        let key = (host_lower.clone(), port);
+        let now = Instant::now();
+
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            let addr = SocketAddr::new(ip, port);
+            if !self.check_egress(&addr) {
+                return Err(FetchError::EgressBlocked(format!(
+                    "{host} is a blocked address"
+                )));
+            }
+            return Ok(vec![addr]);
         }
-        let host = url
-            .host_str()
-            .ok_or_else(|| FetchError::InvalidUrl("missing host".into()))?;
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| FetchError::InvalidUrl("missing port".into()))?;
+
+        {
+            let mut cache = dns_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((expires_at, cached)) = cache.get(&key) {
+                if now < *expires_at {
+                    let allowed: Vec<SocketAddr> = cached
+                        .iter()
+                        .copied()
+                        .filter(|addr| self.check_egress(addr))
+                        .collect();
+                    if !allowed.is_empty() {
+                        return Ok(allowed);
+                    }
+                } else {
+                    cache.remove(&key);
+                }
+            }
+        }
 
         let addrs: Vec<SocketAddr> = (host, port)
             .to_socket_addrs()
@@ -182,17 +469,44 @@ impl HttpFetcher {
         // does not stall or fail primary fetches before trying IPv4.
         allowed_addrs.sort_by_key(|addr| if addr.is_ipv4() { 0u8 } else { 1u8 });
 
+        {
+            let mut cache = dns_cache().lock().unwrap_or_else(|e| e.into_inner());
+            cache.retain(|_, (exp, _)| now < *exp);
+            if cache.len() >= DNS_CACHE_MAX_ENTRIES {
+                if let Some(evict_key) = cache
+                    .iter()
+                    .min_by_key(|(_, (exp, _))| *exp)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&evict_key);
+                }
+            }
+            cache.insert(key, (now + DNS_CACHE_TTL, allowed_addrs.clone()));
+        }
+
+        Ok(allowed_addrs)
+    }
+
+    fn dial_conn(
+        &self,
+        scheme: &str,
+        host: &str,
+        port: u16,
+        deadline: Option<Instant>,
+    ) -> Result<(PooledConn, SocketAddr), FetchError> {
+        let allowed_addrs = self.resolve_allowed_addrs(host, port)?;
         let mut last_err = None;
         let mut connected = None;
-        let per_addr_timeout = if allowed_addrs.len() > 1 {
-            (self.timeout / 2).max(Duration::from_millis(2500))
-        } else {
-            self.timeout
-        };
         for target in &allowed_addrs {
+            let rem = remaining_timeout(self.timeout, deadline)?;
+            let per_addr_timeout = if allowed_addrs.len() > 1 {
+                rem.min((self.timeout / 2).max(Duration::from_millis(2500)))
+            } else {
+                rem
+            };
             match TcpStream::connect_timeout(target, per_addr_timeout) {
                 Ok(tcp) => {
-                    connected = Some(tcp);
+                    connected = Some((tcp, *target));
                     break;
                 }
                 Err(e) => {
@@ -200,57 +514,121 @@ impl HttpFetcher {
                 }
             }
         }
-        let tcp = connected.ok_or_else(|| {
+        let (tcp, peer_addr) = connected.ok_or_else(|| {
             FetchError::ConnectFailed(last_err.unwrap_or_else(|| format!("connect {host} failed")))
         })?;
-        let _ = tcp.set_read_timeout(Some(self.timeout));
-        let _ = tcp.set_write_timeout(Some(self.timeout));
+        let io_timeout = remaining_timeout(self.timeout, deadline)?;
+        let _ = tcp.set_read_timeout(Some(io_timeout));
+        let _ = tcp.set_write_timeout(Some(io_timeout));
         let _ = tcp.set_nodelay(true);
-
-        let wire_req = build_http1_request(url, req);
-        let method = if req.method.is_empty() {
-            "GET"
-        } else {
-            req.method.as_str()
-        };
 
         if scheme == "https" {
             let server_name = ServerName::try_from(host.to_owned())
                 .map_err(|_| FetchError::InvalidUrl(format!("invalid TLS SNI {host}")))?;
             let conn = ClientConnection::new(shared_tls_config(), server_name)
                 .map_err(|e| FetchError::ConnectFailed(format!("tls init: {e}")))?;
-            let mut stream = StreamOwned::new(conn, tcp);
-            stream
-                .write_all(&wire_req)
-                .map_err(|e| FetchError::ConnectFailed(format!("tls write: {e}")))?;
-            stream
-                .flush()
-                .map_err(|e| FetchError::ConnectFailed(format!("tls flush: {e}")))?;
-            read_http1_response(stream, url.as_str(), method, self.max_body_bytes)
+            Ok((PooledConn::Tls(Box::new(StreamOwned::new(conn, tcp))), peer_addr))
         } else {
-            let mut stream = tcp;
-            stream
-                .write_all(&wire_req)
-                .map_err(|e| FetchError::ConnectFailed(format!("tcp write: {e}")))?;
-            stream
-                .flush()
-                .map_err(|e| FetchError::ConnectFailed(format!("tcp flush: {e}")))?;
-            read_http1_response(stream, url.as_str(), method, self.max_body_bytes)
+            Ok((PooledConn::Plain(tcp), peer_addr))
         }
     }
-}
 
-impl Fetcher for HttpFetcher {
-    fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse, FetchError> {
+    fn fetch_once_inner(
+        &self,
+        url: &Url,
+        req: &FetchRequest,
+        allow_raw_br: bool,
+    ) -> Result<FetchResponse, FetchError> {
+        let scheme = url.scheme();
+        if scheme != "http" && scheme != "https" {
+            return Err(FetchError::InvalidUrl(format!("unsupported scheme {scheme}")));
+        }
+        let host = url
+            .host_str()
+            .ok_or_else(|| FetchError::InvalidUrl("missing host".into()))?;
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| FetchError::InvalidUrl("missing port".into()))?;
+
+        let pool_key = (scheme.to_owned(), host.to_ascii_lowercase(), port);
+        let method = if req.method.is_empty() {
+            "GET"
+        } else {
+            req.method.as_str()
+        };
+        let can_retry_stale =
+            method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD");
+        let wire_req = build_http1_request(url, req);
+
+        for attempt in 0..2 {
+            let pooled = if attempt == 0 {
+                pool_take(&pool_key, |addr| self.check_egress(addr))
+            } else {
+                None
+            };
+            let reused = pooled.is_some();
+            let (mut conn, peer_addr) = match pooled {
+                Some(pair) => {
+                    let io_timeout = remaining_timeout(self.timeout, req.deadline)?;
+                    pair.0.set_timeouts(io_timeout);
+                    pair
+                }
+                None => self.dial_conn(scheme, host, port, req.deadline)?,
+            };
+
+            let write_res = conn.write_all(&wire_req).and_then(|_| conn.flush());
+            if let Err(e) = write_res {
+                let err = FetchError::ConnectFailed(format!("write: {e}"));
+                if reused && can_retry_stale && attempt == 0 && is_stale_conn_error(&err) {
+                    continue;
+                }
+                return Err(err);
+            }
+
+            if let Ok(io_timeout) = remaining_timeout(self.timeout, req.deadline) {
+                conn.set_timeouts(io_timeout);
+            }
+
+            match read_http1_response_inner(
+                conn,
+                url.as_str(),
+                method,
+                self.max_body_bytes,
+                allow_raw_br,
+            ) {
+                Ok((resp, keep_conn)) => {
+                    if let Some(c) = keep_conn {
+                        pool_put(pool_key, c, peer_addr);
+                    }
+                    return Ok(resp);
+                }
+                Err(err) => {
+                    if reused && can_retry_stale && attempt == 0 && is_stale_conn_error(&err) {
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
+        Err(FetchError::ConnectFailed(format!("connect {host} failed")))
+    }
+
+    fn fetch_with_mode(
+        &self,
+        req: &FetchRequest,
+        allow_raw_br: bool,
+    ) -> Result<FetchResponse, FetchError> {
         let mut current_url =
             Url::parse(&req.url).map_err(|e| FetchError::InvalidUrl(e.to_string()))?;
         let mut current_req = req.clone();
-        // Collect Set-Cookie headers across redirects, tagged with each hop's origin
-        // so we only carry over cookies belonging to the final origin (never cross-origin).
+        let is_primary_nav = current_req.headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("sec-fetch-dest") && v.eq_ignore_ascii_case("document")
+        });
         let mut redirect_cookies: Vec<(url::Origin, String)> = Vec::new();
 
         for _ in 0..=self.max_redirects {
-            let mut resp = self.fetch_once(&current_url, &current_req)?;
+            let mut resp = self.fetch_once_inner(&current_url, &current_req, allow_raw_br)?;
             if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
                 if let Some((_, loc)) = resp
                     .headers
@@ -258,21 +636,80 @@ impl Fetcher for HttpFetcher {
                     .find(|(k, _)| k.eq_ignore_ascii_case("location"))
                 {
                     let hop_origin = current_url.origin();
-                    for (k, v) in &resp.headers {
-                        if k.eq_ignore_ascii_case("set-cookie") {
-                            redirect_cookies.push((hop_origin.clone(), v.clone()));
-                        }
-                    }
                     let next_url = current_url
                         .join(loc.trim())
                         .map_err(|e| FetchError::InvalidUrl(e.to_string()))?;
-                    // Never leak Cookie or Authorization across a cross-origin redirect.
-                    if next_url.origin() != hop_origin {
+                    let same_origin = next_url.origin() == hop_origin;
+
+                    // On primary navigation cross-origin redirects, return the 3xx directly
+                    // so the SW/browser fetches the destination origin with its real cookies.
+                    if is_primary_nav && !same_origin {
+                        if !redirect_cookies.is_empty() {
+                            let mut carried: Vec<(String, String)> = redirect_cookies
+                                .into_iter()
+                                .filter(|(origin, _)| *origin == hop_origin)
+                                .map(|(_, v)| ("Set-Cookie".to_owned(), v))
+                                .collect();
+                            if !carried.is_empty() {
+                                carried.extend(resp.headers);
+                                resp.headers = carried;
+                            }
+                        }
+                        return Ok(resp);
+                    }
+
+                    let hop_set_cookies: Vec<String> = resp
+                        .headers
+                        .iter()
+                        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+                        .map(|(_, v)| v.clone())
+                        .collect();
+                    for v in &hop_set_cookies {
+                        redirect_cookies.push((hop_origin.clone(), v.clone()));
+                    }
+
+                    if !same_origin {
+                        // Never leak Cookie or Authorization across a cross-origin redirect.
                         current_req.headers.retain(|(k, _)| {
                             !k.eq_ignore_ascii_case("cookie")
                                 && !k.eq_ignore_ascii_case("authorization")
                         });
+                    } else if !hop_set_cookies.is_empty() {
+                        let existing_cookie = current_req
+                            .headers
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                            .map(|(_, v)| v.clone());
+                        current_req
+                            .headers
+                            .retain(|(k, _)| !k.eq_ignore_ascii_case("cookie"));
+                        if let Some(merged) = merge_set_cookies_into_cookie_header(
+                            existing_cookie.as_deref(),
+                            &hop_set_cookies,
+                            &next_url,
+                        ) {
+                            current_req.headers.push(("Cookie".into(), merged));
+                        }
                     }
+
+                    // Recompute Sec-Fetch-Site for the redirect hop.
+                    let next_site = crate::bundler::compute_sec_fetch_site(
+                        Some(current_url.as_str()),
+                        next_url.as_str(),
+                    );
+                    let mut updated_site = false;
+                    for (k, v) in &mut current_req.headers {
+                        if k.eq_ignore_ascii_case("sec-fetch-site") {
+                            *v = next_site.to_owned();
+                            updated_site = true;
+                        }
+                    }
+                    if !updated_site {
+                        current_req
+                            .headers
+                            .push(("Sec-Fetch-Site".into(), next_site.to_owned()));
+                    }
+
                     if resp.status == 303
                         || ((resp.status == 301 || resp.status == 302)
                             && current_req.method.eq_ignore_ascii_case("POST"))
@@ -308,6 +745,20 @@ impl Fetcher for HttpFetcher {
     }
 }
 
+impl Fetcher for HttpFetcher {
+    fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse, FetchError> {
+        self.fetch_with_mode(req, false)
+    }
+
+    fn fetch_with_passthrough(
+        &self,
+        req: &FetchRequest,
+        allow_raw_br: bool,
+    ) -> Result<FetchResponse, FetchError> {
+        self.fetch_with_mode(req, allow_raw_br)
+    }
+}
+
 pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     let mut path = url.path().to_owned();
     if path.is_empty() {
@@ -330,14 +781,14 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     };
     let _ = write!(out, "{method} {path} HTTP/1.1\r\n");
     let _ = write!(out, "Host: {host_hdr}\r\n");
-    let _ = write!(out, "Connection: close\r\n");
+    let _ = write!(out, "Connection: keep-alive\r\n");
 
     let mut has_ua = false;
     let mut has_content_len = false;
     for (k, v) in &req.headers {
         let lower = k.to_ascii_lowercase();
-        // Always control hop-by-hop headers and Accept-Encoding so upstream never sends
-        // unsupported encodings (e.g. br/zstd) that we cannot decompress.
+        // Always control hop-by-hop headers and Accept-Encoding so upstream sends only
+        // encodings we can decode or pass through (br, gzip, deflate, identity).
         if lower == "host"
             || lower == "connection"
             || lower == "transfer-encoding"
@@ -361,7 +812,7 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
             "User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36\r\n"
         );
     }
-    let _ = write!(out, "Accept-Encoding: gzip, deflate, identity\r\n");
+    let _ = write!(out, "Accept-Encoding: br, gzip, deflate, identity\r\n");
     if !req.body.is_empty() && !has_content_len {
         let _ = write!(out, "Content-Length: {}\r\n", req.body.len());
     }
@@ -370,29 +821,73 @@ pub(crate) fn build_http1_request(url: &Url, req: &FetchRequest) -> Vec<u8> {
     out
 }
 
-/// Read a single `\n`-terminated line tolerating non-UTF-8 (ISO-8859-1 / obs-text) bytes.
-fn read_line_lossy<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<Option<String>> {
+/// Read a single `\n`-terminated line up to `max_bytes`, tolerating non-UTF-8 (ISO-8859-1 / obs-text) bytes.
+fn read_line_lossy_capped<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<Option<String>, FetchError> {
     buf.clear();
-    let n = reader.read_until(b'\n', buf)?;
-    if n == 0 {
-        return Ok(None);
+    loop {
+        let available = reader
+            .fill_buf()
+            .map_err(|e| FetchError::ProtocolError(format!("read line: {e}")))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some(String::from_utf8_lossy(buf).into_owned()));
+        }
+        let nl_pos = available.iter().position(|&b| b == b'\n');
+        let take = match nl_pos {
+            Some(pos) => pos + 1,
+            None => available.len(),
+        };
+        if buf.len().saturating_add(take) > max_bytes {
+            return Err(FetchError::ProtocolError("header line exceeds limit".into()));
+        }
+        buf.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if nl_pos.is_some() {
+            return Ok(Some(String::from_utf8_lossy(buf).into_owned()));
+        }
     }
-    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
 }
 
+#[cfg(test)]
 pub(crate) fn read_http1_response<R: Read>(
     stream: R,
     final_url: &str,
     method: &str,
     max_body_bytes: usize,
 ) -> Result<FetchResponse, FetchError> {
+    let (resp, _) = read_http1_response_inner(stream, final_url, method, max_body_bytes, false)?;
+    Ok(resp)
+}
+
+fn read_http1_response_inner<R: Read>(
+    stream: R,
+    final_url: &str,
+    method: &str,
+    max_body_bytes: usize,
+    allow_raw_br: bool,
+) -> Result<(FetchResponse, Option<R>), FetchError> {
     let mut reader = BufReader::new(stream);
     let mut line_buf = Vec::with_capacity(256);
 
-    let (status, headers, content_type, content_length, is_chunked, content_encoding) = loop {
+    let (
+        http_is_11,
+        status,
+        mut headers,
+        content_type,
+        content_length,
+        is_chunked,
+        content_encoding,
+        conn_close,
+        conn_keep_alive,
+    ) = loop {
         let status_line = loop {
-            let Some(line) = read_line_lossy(&mut reader, &mut line_buf)
-                .map_err(|e| FetchError::ProtocolError(format!("read status: {e}")))?
+            let Some(line) = read_line_lossy_capped(&mut reader, &mut line_buf, MAX_HEADER_LINE_BYTES)?
             else {
                 return Err(FetchError::ProtocolError("empty response".into()));
             };
@@ -401,9 +896,11 @@ pub(crate) fn read_http1_response<R: Read>(
                 break line;
             }
         };
-        let status: u16 = status_line
-            .split_whitespace()
-            .nth(1)
+        let mut status_parts = status_line.split_whitespace();
+        let http_ver = status_parts.next().unwrap_or("");
+        let http_is_11 = http_ver.eq_ignore_ascii_case("HTTP/1.1");
+        let status: u16 = status_parts
+            .next()
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| FetchError::ProtocolError(format!("bad status line: {status_line}")))?;
 
@@ -412,16 +909,20 @@ pub(crate) fn read_http1_response<R: Read>(
         let mut content_length: Option<usize> = None;
         let mut is_chunked = false;
         let mut content_encoding = String::new();
+        let mut conn_close = false;
+        let mut conn_keep_alive = false;
 
         loop {
-            let Some(line) = read_line_lossy(&mut reader, &mut line_buf)
-                .map_err(|e| FetchError::ProtocolError(format!("read header: {e}")))?
+            let Some(line) = read_line_lossy_capped(&mut reader, &mut line_buf, MAX_HEADER_LINE_BYTES)?
             else {
                 break;
             };
             let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
             if trimmed.is_empty() {
                 break;
+            }
+            if headers.len() >= MAX_RESPONSE_HEADERS {
+                return Err(FetchError::ProtocolError("too many response headers".into()));
             }
             if let Some((k, v)) = trimmed.split_once(':') {
                 let k = k.trim().to_owned();
@@ -439,6 +940,14 @@ pub(crate) fn read_http1_response<R: Read>(
                     is_chunked = true;
                 } else if lower == "content-encoding" {
                     content_encoding = v.to_ascii_lowercase();
+                } else if lower == "connection" {
+                    let lv = v.to_ascii_lowercase();
+                    if lv.contains("close") {
+                        conn_close = true;
+                    }
+                    if lv.contains("keep-alive") {
+                        conn_keep_alive = true;
+                    }
                 }
                 headers.push((k, v));
             }
@@ -450,12 +959,15 @@ pub(crate) fn read_http1_response<R: Read>(
             continue;
         }
         break (
+            http_is_11,
             status,
             headers,
             content_type,
             content_length,
             is_chunked,
             content_encoding,
+            conn_close,
+            conn_keep_alive,
         );
     };
 
@@ -464,23 +976,18 @@ pub(crate) fn read_http1_response<R: Read>(
         || status == 304
         || (100..200).contains(&status);
 
-    let raw_body = if no_body {
-        Vec::new()
+    let (raw_body, body_framed_cleanly) = if no_body {
+        (Vec::new(), true)
     } else if is_chunked {
         read_chunked_body(&mut reader, max_body_bytes)?
     } else if let Some(cl) = content_length {
         if cl > max_body_bytes {
             return Err(FetchError::BodyTooLarge);
         }
-        let mut buf = vec![0u8; cl];
-        if cl > 0 {
-            reader
-                .read_exact(&mut buf)
-                .map_err(|e| FetchError::ProtocolError(format!("read body: {e}")))?;
-        }
-        buf
+        let body = read_exact_incremental(&mut reader, cl)?;
+        (body, true)
     } else {
-        read_eof_body(&mut reader, max_body_bytes)?
+        (read_eof_body(&mut reader, max_body_bytes)?, false)
     };
 
     let has_redirect_loc = matches!(status, 301 | 302 | 303 | 307 | 308)
@@ -488,19 +995,65 @@ pub(crate) fn read_http1_response<R: Read>(
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("location"));
 
-    let body = match decompress_body(raw_body, &content_encoding, max_body_bytes) {
-        Ok(b) => b,
-        Err(_) if has_redirect_loc => Vec::new(),
-        Err(e) => return Err(e),
+    let pass_through_br =
+        allow_raw_br && !raw_body.is_empty() && content_encoding.trim() == "br";
+    let body = if pass_through_br {
+        raw_body
+    } else {
+        // Strip Content-Encoding when we decompress below (bundler also cleans it).
+        match decompress_body(raw_body, &content_encoding, max_body_bytes) {
+            Ok(b) => b,
+            Err(_) if has_redirect_loc => Vec::new(),
+            Err(e) => return Err(e),
+        }
+    };
+    if !pass_through_br && !content_encoding.is_empty() {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"));
+    }
+
+    let can_keep_alive = status != 101
+        && body_framed_cleanly
+        && !conn_close
+        && (http_is_11 || conn_keep_alive)
+        && reader.buffer().is_empty();
+    let keep_conn = if can_keep_alive {
+        Some(reader.into_inner())
+    } else {
+        None
     };
 
-    Ok(FetchResponse {
-        status,
-        final_url: final_url.to_owned(),
-        content_type,
-        headers,
-        body,
-    })
+    Ok((
+        FetchResponse {
+            status,
+            final_url: final_url.to_owned(),
+            content_type,
+            headers,
+            body,
+        },
+        keep_conn,
+    ))
+}
+
+/// Grow body buffer incrementally so an untrusted `Content-Length` never triggers a huge
+/// upfront allocation before bytes actually arrive.
+fn read_exact_incremental<R: Read>(reader: &mut R, len: usize) -> Result<Vec<u8>, FetchError> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(len.min(64 * 1024));
+    let mut scratch = [0u8; 16 * 1024];
+    while out.len() < len {
+        let want = (len - out.len()).min(scratch.len());
+        match reader.read(&mut scratch[..want]) {
+            Ok(0) => {
+                return Err(FetchError::ProtocolError("read body: unexpected eof".into()));
+            }
+            Ok(n) => out.extend_from_slice(&scratch[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(FetchError::ProtocolError(format!("read body: {e}"))),
+        }
+    }
+    Ok(out)
 }
 
 /// Read an EOF-delimited HTTP/1.0 or Connection: close body, tolerating TLS peers that
@@ -528,15 +1081,16 @@ fn read_eof_body<R: Read>(reader: &mut R, max_body_bytes: usize) -> Result<Vec<u
 fn read_chunked_body<R: BufRead>(
     reader: &mut R,
     max_body_bytes: usize,
-) -> Result<Vec<u8>, FetchError> {
+) -> Result<(Vec<u8>, bool), FetchError> {
     let mut out = Vec::new();
     let mut line_buf = Vec::with_capacity(64);
+    let mut clean_end = false;
     loop {
-        let size_line = match read_line_lossy(reader, &mut line_buf) {
+        let size_line = match read_line_lossy_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES) {
             Ok(Some(l)) => l,
             Ok(None) => break,
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(FetchError::ProtocolError(format!("chunk size: {e}"))),
+            Err(FetchError::ProtocolError(ref msg)) if msg.contains("UnexpectedEof") => break,
+            Err(e) => return Err(e),
         };
         let trimmed = size_line.trim();
         if trimmed.is_empty() {
@@ -546,21 +1100,34 @@ fn read_chunked_body<R: BufRead>(
         let chunk_len = usize::from_str_radix(hex, 16)
             .map_err(|_| FetchError::ProtocolError(format!("bad chunk len: {hex}")))?;
         if chunk_len == 0 {
+            // Drain optional trailer headers and final CRLF so keep-alive connections stay aligned.
+            clean_end = true;
+            for _ in 0..=MAX_TRAILER_LINES {
+                match read_line_lossy_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES) {
+                    Ok(Some(tl)) => {
+                        if tl.trim_end_matches(&['\r', '\n'][..]).is_empty() {
+                            break;
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        clean_end = false;
+                        break;
+                    }
+                }
+            }
             break;
         }
         if out.len().saturating_add(chunk_len) > max_body_bytes {
             return Err(FetchError::BodyTooLarge);
         }
-        let old_len = out.len();
-        out.resize(old_len + chunk_len, 0);
-        reader
-            .read_exact(&mut out[old_len..])
-            .map_err(|e| FetchError::ProtocolError(format!("chunk data: {e}")))?;
+        let chunk = read_exact_incremental(reader, chunk_len)?;
+        out.extend_from_slice(&chunk);
         // Consume the trailing CRLF (or bare LF) after the chunk payload.
-        line_buf.clear();
-        let _ = reader.read_until(b'\n', &mut line_buf);
+        if read_line_lossy_capped(reader, &mut line_buf, 64).is_err() {
+            break;
+        }
     }
-    Ok(out)
+    Ok((out, clean_end))
 }
 
 fn decompress_body(
@@ -571,7 +1138,17 @@ fn decompress_body(
     if raw.is_empty() {
         return Ok(raw);
     }
-    if encoding.contains("gzip") {
+    if encoding.contains("br") {
+        let mut dec =
+            brotli::Decompressor::new(&raw[..], 32 * 1024).take((max_body_bytes + 1) as u64);
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out)
+            .map_err(|e| FetchError::ProtocolError(format!("brotli decode: {e}")))?;
+        if out.len() > max_body_bytes {
+            return Err(FetchError::BodyTooLarge);
+        }
+        Ok(out)
+    } else if encoding.contains("gzip") {
         let mut dec = MultiGzDecoder::new(&raw[..]).take((max_body_bytes + 1) as u64);
         let mut out = Vec::new();
         dec.read_to_end(&mut out)
@@ -607,5 +1184,183 @@ fn decompress_body(
         }
     } else {
         Ok(raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn decodes_brotli_and_passes_through_raw_br_when_requested() {
+        let raw_js = b"console.log('brotli hello world!'.repeat(20));";
+        let compressed = crate::compress::brotli_compress(raw_js, 5);
+        let mut wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Encoding: br\r\nContent-Length: {}\r\n\r\n",
+            compressed.len()
+        )
+        .into_bytes();
+        wire.extend_from_slice(&compressed);
+
+        let (decoded, _) =
+            read_http1_response_inner(io::Cursor::new(&wire), "https://example.com/a.js", "GET", 1024 * 1024, false)
+                .unwrap();
+        assert_eq!(decoded.body, raw_js);
+        assert!(!decoded
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
+
+        let (passthrough, _) =
+            read_http1_response_inner(io::Cursor::new(&wire), "https://example.com/a.js", "GET", 1024 * 1024, true)
+                .unwrap();
+        assert_eq!(passthrough.body, compressed);
+        assert!(passthrough
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("content-encoding") && v.eq_ignore_ascii_case("br")));
+    }
+
+    #[test]
+    fn keep_alive_pool_reuses_connection_and_drains_chunked_trailers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut reader = BufReader::new(sock.try_clone().unwrap());
+            for idx in 0..2 {
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let n = reader.read_line(&mut line).unwrap();
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                }
+                let body = if idx == 0 { "first" } else { "second" };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n{:x}\r\n{body}\r\n0\r\nX-Trailer: ok\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(resp.as_bytes()).unwrap();
+                sock.flush().unwrap();
+            }
+        });
+
+        let fetcher = HttpFetcher {
+            timeout: Duration::from_secs(2),
+            max_body_bytes: 1024 * 1024,
+            max_redirects: 3,
+            egress_check: Some(Arc::new(|_| true)),
+        };
+        let url = format!("http://127.0.0.1:{}/item", addr.port());
+        let r1 = fetcher
+            .fetch(&FetchRequest {
+                url: url.clone(),
+                method: "GET".into(),
+                headers: vec![],
+                body: vec![],
+                deadline: None,
+            })
+            .unwrap();
+        assert_eq!(r1.body, b"first");
+        let r2 = fetcher
+            .fetch(&FetchRequest {
+                url,
+                method: "GET".into(),
+                headers: vec![],
+                body: vec![],
+                deadline: None,
+            })
+            .unwrap();
+        assert_eq!(r2.body, b"second");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn primary_nav_stops_on_cross_origin_redirect_and_merges_same_origin_cookies() {
+        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_url = format!("http://127.0.0.1:{}/dest", target_addr.port());
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+        let dest_clone = target_url.clone();
+        let server = std::thread::spawn(move || {
+            // Hop 1: same-origin redirect setting sid=hop1
+            let (mut s1, _) = origin_listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s1.read(&mut buf).unwrap();
+            s1.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: /step2\r\nSet-Cookie: sid=hop1; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .unwrap();
+            // Hop 2: verify merged Cookie: sid=hop1 and redirect cross-origin to target_addr
+            let (mut s2, _) = origin_listener.accept().unwrap();
+            let n2 = s2.read(&mut buf).unwrap();
+            let req2 = String::from_utf8_lossy(&buf[..n2]);
+            assert!(
+                req2.contains("Cookie:") && req2.contains("sid=hop1"),
+                "same-origin redirect must merge Set-Cookie into next hop: {req2}"
+            );
+            let resp2 = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {dest_clone}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            s2.write_all(resp2.as_bytes()).unwrap();
+        });
+
+        let fetcher = HttpFetcher {
+            timeout: Duration::from_secs(2),
+            max_body_bytes: 1024 * 1024,
+            max_redirects: 5,
+            egress_check: Some(Arc::new(|_| true)),
+        };
+        let resp = fetcher
+            .fetch(&FetchRequest {
+                url: format!("http://127.0.0.1:{}/start", origin_addr.port()),
+                method: "GET".into(),
+                headers: vec![("Sec-Fetch-Dest".into(), "document".into())],
+                body: vec![],
+                deadline: None,
+            })
+            .unwrap();
+        assert_eq!(resp.status, 302);
+        let loc = resp
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+            .map(|(_, v)| v.as_str());
+        assert_eq!(loc, Some(target_url.as_str()));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn enforces_header_line_cap_and_header_count_cap() {
+        let long_line = format!(
+            "HTTP/1.1 200 OK\r\nX-Big: {}\r\n\r\n",
+            "a".repeat(MAX_HEADER_LINE_BYTES + 16)
+        );
+        assert!(read_http1_response(
+            io::Cursor::new(long_line.into_bytes()),
+            "https://example.com/",
+            "GET",
+            1024
+        )
+        .is_err());
+
+        let mut many_hdrs = String::from("HTTP/1.1 200 OK\r\n");
+        for i in 0..=MAX_RESPONSE_HEADERS {
+            many_hdrs.push_str(&format!("X-H{i}: v\r\n"));
+        }
+        many_hdrs.push_str("\r\n");
+        assert!(read_http1_response(
+            io::Cursor::new(many_hdrs.into_bytes()),
+            "https://example.com/",
+            "GET",
+            1024
+        )
+        .is_err());
     }
 }

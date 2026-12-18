@@ -372,10 +372,12 @@ test('ScopedCSS preserves var() font custom props, remaps :host-context(html[dar
 		shadowRootMode: true,
 	});
 	assert.ok(shadowScoped.css.includes('var(--base-font, Roboto)'));
-	assert.ok(shadowScoped.css.includes(':host-context(.vdom-html[dark])'));
+	assert.ok(
+		shadowScoped.css.includes(':host-context(div:where(.vdom-html)[dark])'),
+	);
 
 	const resetCss = buildHostResetCSS();
-	assert.ok(resetCss.includes('color-scheme: inherit'));
+	assert.ok(resetCss.includes('color-scheme: light'));
 
 	assert.equal(
 		evaluateMediaQuery('(prefers-contrast: more)', { prefersContrast: 'more' }),

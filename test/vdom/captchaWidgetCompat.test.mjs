@@ -2009,10 +2009,13 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 		);
 		assert.equal(
 			remapRootSelector('*:first-child+html .foo, body'),
-			'*:first-child+:not(*) .foo, .vdom-body',
+			'*:first-child+:not(*) .foo, div:where(.vdom-body)',
 		);
 		assert.equal(remapRootSelector('* :root .bar'), '* :not(*) .bar');
-		assert.equal(remapRootSelector('html, body'), '.vdom-html, .vdom-body');
+		assert.equal(
+			remapRootSelector('html, body'),
+			'div:where(.vdom-html), div:where(.vdom-body)',
+		);
 
 		// 2. Real reCAPTCHA anchor + spinner CSS rules scope cleanly, including
 		// cubic-bezier(...) commas inside animation shorthand.
@@ -2030,7 +2033,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 			namespaceCustomProps: true,
 			scopeViewportUnits: true,
 		});
-		assert.ok(scoped.css.includes('.vdom-body { margin: 0; }'));
+		assert.ok(scoped.css.includes('div:where(.vdom-body) { margin: 0; }'));
 		assert.ok(
 			scoped.css.includes('* :not(*) .goog-inline-block { display: inline; }'),
 		);

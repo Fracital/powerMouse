@@ -137,9 +137,9 @@ mod tests {
             vec![
                 (ENTRY_CSS, "https://example.com/css/main.css?v=1&x=2"),
                 (ENTRY_FONT, "https://example.com/fonts/a.woff2"),
+                (ENTRY_JS, "https://example.com/js/app.js"),
                 (ENTRY_ICON, "https://example.com/favicon.ico"),
                 (ENTRY_ICON, "https://cdn.example.com/logo.png"),
-                (ENTRY_JS, "https://example.com/js/app.js"),
             ]
         );
 
@@ -319,6 +319,7 @@ mod tests {
             method: "GET".into(),
             headers: vec![],
             body: vec![],
+            deadline: None,
         };
         let err = fetcher.fetch(&req).expect_err("loopback must be blocked");
         assert!(matches!(err, FetchError::EgressBlocked(_)));
@@ -391,12 +392,12 @@ mod tests {
                 (ENTRY_CSS, "https://discord.com/assets/login.css"),
                 (ENTRY_FONT, "https://discord.com/assets/gg-sans.woff2"),
                 (ENTRY_CSS, "https://discord.com/assets/app.css"),
+                (ENTRY_JS, "https://discord.com/assets/web.chunk.mjs"),
+                (ENTRY_JS, "https://discord.com/assets/boot.js"),
                 (ENTRY_ICON, "https://discord.com/assets/ec2c34cadd4b5f4594415127380a85e6.ico"),
                 (ENTRY_ICON, "https://discord.com/assets/qr-logo.svg"),
-                (ENTRY_ICON, "https://discord.com/assets/login-bg.webp"),
-                (ENTRY_JS, "https://discord.com/assets/boot.js"),
-                (ENTRY_JS, "https://discord.com/assets/web.chunk.mjs"),
                 (ENTRY_JS, "https://discord.com/assets/vendor.js"),
+                (ENTRY_ICON, "https://discord.com/assets/login-bg.webp"),
             ]
         );
     }
@@ -414,8 +415,8 @@ mod tests {
         assert_eq!(
             urls,
             vec![
-                (ENTRY_ICON, "https://www.youtube.com/assets/icon.svg"),
                 (ENTRY_FONT, "https://www.youtube.com/fonts/yt.woff2"),
+                (ENTRY_ICON, "https://www.youtube.com/assets/icon.svg"),
                 (ENTRY_ICON, "https://www.youtube.com/assets/mask.webp"),
             ]
         );
@@ -545,7 +546,10 @@ mod tests {
         };
         assert!(has_cookie("https://app.example.co.uk/login"));
         assert!(has_cookie("https://app.example.co.uk/same-origin.js"));
-        assert!(has_cookie("https://cdn.example.co.uk/same-site.js"));
+        assert!(
+            !has_cookie("https://cdn.example.co.uk/same-site.js"),
+            "same-site subresource must NOT receive document Cookie"
+        );
         assert!(
             !has_cookie("https://evil.co.uk/cross-site-psl.js"),
             "multi-label public suffix sibling must NOT receive client Cookie"
@@ -729,7 +733,7 @@ mod tests {
         assert_eq!(r4.status, 200);
         assert!(r4.body.is_empty());
 
-        // 5. build_http1_request strips unsupported client Accept-Encoding (br/zstd).
+        // 5. build_http1_request advertises br/gzip/deflate/identity and strips unsupported zstd.
         let url = url::Url::parse("https://www.speedtest.net/").unwrap();
         let wire = crate::fetch::build_http1_request(
             &url,
@@ -738,11 +742,11 @@ mod tests {
                 method: "GET".into(),
                 headers: vec![("Accept-Encoding".into(), "gzip, deflate, br, zstd".into())],
                 body: vec![],
+                deadline: None,
             },
         );
         let wire_str = String::from_utf8(wire).unwrap();
-        assert!(wire_str.contains("Accept-Encoding: gzip, deflate, identity\r\n"));
-        assert!(!wire_str.contains("br"));
+        assert!(wire_str.contains("Accept-Encoding: br, gzip, deflate, identity\r\n"));
         assert!(!wire_str.contains("zstd"));
     }
 

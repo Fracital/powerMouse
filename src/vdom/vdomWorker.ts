@@ -7,7 +7,10 @@
 // DedicatedWorkerGlobalScope.
 
 import { fnv1a64UrlHash, type StateHydratePayload } from '../edgeBundleWire';
-import { initCompartmentLowererWasm } from '../realm/compartmentLowerer';
+import {
+	initCompartmentLowererWasm,
+	isCompartmentLowererWasmReady,
+} from '../realm/compartmentLowerer';
 import { StompRealm } from '../realm/StompRealm';
 import {
 	buildSsrNodeMap,
@@ -28,6 +31,7 @@ import {
 	VirtualWheelEvent,
 } from './mdnEvents';
 import { LayoutGeometryCache, MUTATION_OP, MutationRing } from './MutationRing';
+import { markNative } from './nativeSpoof';
 import {
 	evaluateMediaQuery as evaluateCssMediaQuery,
 	ScopedStyleEngine,
@@ -41,6 +45,7 @@ import {
 	VirtualDocument,
 	VirtualElement,
 	VirtualEvent,
+	VirtualEventTarget,
 	VirtualNode,
 	VirtualShadowRoot,
 	type DocumentMutationEvent,
@@ -117,6 +122,14 @@ export interface VdomWorkerInitMessage {
 	colorScheme?: 'light' | 'dark';
 	reducedMotion?: 'no-preference' | 'reduce';
 	forcedColors?: 'none' | 'active';
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	invertedColors?: 'none' | 'inverted';
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
+	hover?: 'hover' | 'none';
+	anyHover?: 'hover' | 'none';
+	pointer?: 'fine' | 'coarse' | 'none';
+	anyPointer?: 'fine' | 'coarse' | 'none';
 	isChildFrame?: boolean;
 	parentOrigin?: string;
 	childFrameNodeId?: number;
@@ -237,6 +250,14 @@ export interface VdomWorkerMediaEnvUpdateMessage {
 	colorScheme?: 'light' | 'dark';
 	reducedMotion?: 'no-preference' | 'reduce';
 	forcedColors?: 'none' | 'active';
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	invertedColors?: 'none' | 'inverted';
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
+	hover?: 'hover' | 'none';
+	anyHover?: 'hover' | 'none';
+	pointer?: 'fine' | 'coarse' | 'none';
+	anyPointer?: 'fine' | 'coarse' | 'none';
 	width?: number;
 	height?: number;
 	dpr?: number;
@@ -340,6 +361,7 @@ interface PendingResourceFetch {
 interface PendingBinaryResourceFetch {
 	resolve: (result: WorkerBinaryFetchResult) => void;
 	reject: (error: Error) => void;
+	cleanupSignal?: () => void;
 }
 
 type PreloadedScriptResult = { ok: true; code: string } | { ok: false };
@@ -1827,6 +1849,214 @@ function rewriteImportClause(
 	return `await __import(${specLit});`;
 }
 
+const MAX_PRELOADED_RESOURCES = 128;
+const MAX_PRELOADED_RESOURCE_BYTES = 8 * 1024 * 1024;
+
+function applyPrecompiledWasmModules(msg: {
+	lowerer?: unknown;
+	scopedCss?: unknown;
+	vdomCore?: unknown;
+}): void {
+	if (
+		typeof WebAssembly === 'undefined' ||
+		typeof WebAssembly.Module !== 'function'
+	) {
+		return;
+	}
+	if (
+		msg.lowerer instanceof WebAssembly.Module &&
+		!isCompartmentLowererWasmReady()
+	) {
+		try {
+			initCompartmentLowererWasm(msg.lowerer);
+		} catch {
+			// Keep existing loader fallback.
+		}
+	}
+	if (msg.scopedCss instanceof WebAssembly.Module) {
+		try {
+			initScopedCssWasm(msg.scopedCss);
+		} catch {
+			// Keep existing loader fallback.
+		}
+	}
+	if (msg.vdomCore instanceof WebAssembly.Module) {
+		try {
+			initVdomCoreWasm(msg.vdomCore);
+		} catch {
+			// Keep existing loader fallback.
+		}
+	}
+}
+
+function wrapCssWithMedia(cssText: string, mediaAttr: string): string {
+	const media = mediaAttr.trim();
+	if (!media || media.toLowerCase() === 'all') return cssText;
+	return `@media ${media} {\n${cssText}\n}`;
+}
+
+function parseCssImportPrelude(rawPrelude: string): {
+	layer: string | null;
+	supports: string | null;
+	media: string;
+} {
+	let rest = rawPrelude.trim();
+	let layer: string | null = null;
+	let supports: string | null = null;
+
+	const layerFnMatch = /^layer\s*\(([^)]*)\)/i.exec(rest);
+	if (layerFnMatch) {
+		layer = layerFnMatch[1].trim();
+		rest = rest.slice(layerFnMatch[0].length).trim();
+	} else {
+		const layerBareMatch = /^layer(?:\s+|$)/i.exec(rest);
+		if (layerBareMatch) {
+			layer = '';
+			rest = rest.slice(layerBareMatch[0].length).trim();
+		}
+	}
+
+	if (/^supports\s*\(/i.test(rest)) {
+		const openIdx = rest.indexOf('(');
+		let depth = 0;
+		let closeIdx = -1;
+		for (let i = openIdx; i < rest.length; i++) {
+			if (rest[i] === '(') depth++;
+			else if (rest[i] === ')') {
+				depth--;
+				if (depth === 0) {
+					closeIdx = i;
+					break;
+				}
+			}
+		}
+		if (closeIdx > openIdx) {
+			supports = rest.slice(openIdx, closeIdx + 1).trim();
+			rest = rest.slice(closeIdx + 1).trim();
+		}
+	}
+
+	return { layer, supports, media: rest };
+}
+
+class VirtualMediaQueryList extends VirtualEventTarget {
+	readonly media: string;
+	private readonly _evaluate: (q: string) => boolean;
+	private _onchange: ((ev: unknown) => void) | null = null;
+	private readonly _legacyListeners = new Map<
+		(ev: unknown) => void,
+		(ev: VirtualEvent) => void
+	>();
+
+	constructor(media: string, evaluate: (q: string) => boolean) {
+		super();
+		this.media = media;
+		this._evaluate = evaluate;
+	}
+
+	get matches(): boolean {
+		return this._evaluate(this.media);
+	}
+
+	get onchange(): ((ev: unknown) => void) | null {
+		return this._onchange;
+	}
+
+	set onchange(fn: ((ev: unknown) => void) | null) {
+		if (this._onchange) {
+			this.removeEventListener('change', this._onchange);
+		}
+		this._onchange = typeof fn === 'function' ? fn : null;
+		if (this._onchange) {
+			this.addEventListener('change', this._onchange);
+		}
+	}
+
+	addListener(fn: unknown): void {
+		if (typeof fn !== 'function') return;
+		const cb = fn as (ev: unknown) => void;
+		if (this._legacyListeners.has(cb)) return;
+		this._legacyListeners.set(cb, cb);
+		this.addEventListener('change', cb);
+	}
+
+	removeListener(fn: unknown): void {
+		if (typeof fn !== 'function') return;
+		const cb = fn as (ev: unknown) => void;
+		const wrapped = this._legacyListeners.get(cb);
+		if (!wrapped) return;
+		this._legacyListeners.delete(cb);
+		this.removeEventListener('change', wrapped);
+	}
+}
+Object.defineProperty(VirtualMediaQueryList.prototype, Symbol.toStringTag, {
+	value: 'MediaQueryList',
+	configurable: true,
+});
+
+function createObservableAdoptedStyleSheets(
+	initial: unknown[],
+	onMutate: () => void,
+): unknown[] {
+	const backing = [...initial];
+	const mutatingMethods = new Set([
+		'push',
+		'pop',
+		'shift',
+		'unshift',
+		'splice',
+		'sort',
+		'reverse',
+		'fill',
+		'copyWithin',
+	]);
+	return new Proxy(backing, {
+		get(target, prop, receiver) {
+			if (typeof prop === 'string' && mutatingMethods.has(prop)) {
+				const orig = Reflect.get(target, prop, target);
+				if (typeof orig === 'function') {
+					return (...args: unknown[]) => {
+						const res = (orig as (...a: unknown[]) => unknown).apply(
+							target,
+							args,
+						);
+						onMutate();
+						return res;
+					};
+				}
+			}
+			return Reflect.get(target, prop, receiver);
+		},
+		set(target, prop, value, receiver) {
+			const ok = Reflect.set(target, prop, value, receiver);
+			if (
+				ok &&
+				(prop === 'length' || (typeof prop === 'string' && /^\d+$/.test(prop)))
+			) {
+				onMutate();
+			}
+			return ok;
+		},
+		deleteProperty(target, prop) {
+			const ok = Reflect.deleteProperty(target, prop);
+			if (ok) onMutate();
+			return ok;
+		},
+	});
+}
+
+function toSheetArray(value: unknown): unknown[] {
+	if (
+		value &&
+		typeof value === 'object' &&
+		typeof (value as { [Symbol.iterator]?: unknown })[Symbol.iterator] ===
+			'function'
+	) {
+		return Array.from(value as Iterable<unknown>);
+	}
+	return [];
+}
+
 const CHROME_WEB_STORE_ORIGIN = 'https://chromewebstore.google.com';
 const CSS_IMPORT_RULE_RE =
 	/@import\s+(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)|"([^"]+)"|'([^']+)')([^;]*);/gi;
@@ -2819,8 +3049,11 @@ export class VdomWorkerRuntime {
 	>();
 	private readonly preloadedResources = new Map<
 		string,
-		Promise<PreloadedScriptResult>
+		{ promise: Promise<PreloadedScriptResult>; bytes: number }
 	>();
+	private preloadedResourceBytes = 0;
+	private nextShadowSheetId = 0x40000000;
+	private activeRenderGateTimer: ReturnType<typeof setTimeout> | null = null;
 	private lastViewportWidth = 0;
 	private lastViewportHeight = 0;
 	private hasAuthoritativeViewport = false;
@@ -2828,11 +3061,21 @@ export class VdomWorkerRuntime {
 	private hostColorScheme: 'light' | 'dark' = 'light';
 	private hostReducedMotion: 'no-preference' | 'reduce' = 'no-preference';
 	private hostForcedColors: 'none' | 'active' = 'none';
+	private hostPrefersContrast: 'no-preference' | 'more' | 'less' | 'custom' =
+		'no-preference';
+	private hostPrefersReducedTransparency: 'no-preference' | 'reduce' =
+		'no-preference';
+	private hostInvertedColors: 'none' | 'inverted' = 'none';
+	private hostColorGamut: 'srgb' | 'p3' | 'rec2020' = 'srgb';
+	private hostHover: 'hover' | 'none' = 'hover';
+	private hostAnyHover: 'hover' | 'none' = 'hover';
+	private hostPointer: 'fine' | 'coarse' | 'none' = 'fine';
+	private hostAnyPointer: 'fine' | 'coarse' | 'none' = 'fine';
 	private installedMatchMediaFn: ((query: string) => unknown) | null = null;
 	private readonly activeMediaQueryLists = new Set<{
 		media: string;
 		lastMatches: boolean;
-		mql: Record<string, unknown>;
+		mqlRef: WeakRef<VirtualMediaQueryList>;
 	}>();
 	private resizeDispatchScheduled = false;
 	private pendingResizeRafId: ReturnType<typeof setTimeout> | number | null =
@@ -2873,6 +3116,7 @@ export class VdomWorkerRuntime {
 		{
 			controller: ReadableStreamDefaultController<Uint8Array> | null;
 			closed: boolean;
+			cleanupSignal?: () => void;
 		}
 	>();
 	private nextResourceReqId = 1;
@@ -3193,32 +3437,7 @@ export class VdomWorkerRuntime {
 				}
 				break;
 			case 'STOMP_WASM_MODULES':
-				if (
-					typeof WebAssembly !== 'undefined' &&
-					typeof WebAssembly.Module === 'function'
-				) {
-					if (msg.lowerer instanceof WebAssembly.Module) {
-						try {
-							initCompartmentLowererWasm(msg.lowerer);
-						} catch {
-							// Keep existing loader fallback.
-						}
-					}
-					if (msg.scopedCss instanceof WebAssembly.Module) {
-						try {
-							initScopedCssWasm(msg.scopedCss);
-						} catch {
-							// Keep existing loader fallback.
-						}
-					}
-					if (msg.vdomCore instanceof WebAssembly.Module) {
-						try {
-							initVdomCoreWasm(msg.vdomCore);
-						} catch {
-							// Keep existing loader fallback.
-						}
-					}
-				}
+				applyPrecompiledWasmModules(msg);
 				break;
 			case 'LOAD_HTML':
 				this.handleLoadHtml(msg);
@@ -3349,6 +3568,48 @@ export class VdomWorkerRuntime {
 					forcedColors:
 						data.forcedColors === 'active' || data.forcedColors === 'none'
 							? data.forcedColors
+							: undefined,
+					prefersContrast:
+						data.prefersContrast === 'no-preference' ||
+						data.prefersContrast === 'more' ||
+						data.prefersContrast === 'less' ||
+						data.prefersContrast === 'custom'
+							? data.prefersContrast
+							: undefined,
+					prefersReducedTransparency:
+						data.prefersReducedTransparency === 'reduce' ||
+						data.prefersReducedTransparency === 'no-preference'
+							? data.prefersReducedTransparency
+							: undefined,
+					invertedColors:
+						data.invertedColors === 'inverted' || data.invertedColors === 'none'
+							? data.invertedColors
+							: undefined,
+					colorGamut:
+						data.colorGamut === 'srgb' ||
+						data.colorGamut === 'p3' ||
+						data.colorGamut === 'rec2020'
+							? data.colorGamut
+							: undefined,
+					hover:
+						data.hover === 'hover' || data.hover === 'none'
+							? data.hover
+							: undefined,
+					anyHover:
+						data.anyHover === 'hover' || data.anyHover === 'none'
+							? data.anyHover
+							: undefined,
+					pointer:
+						data.pointer === 'fine' ||
+						data.pointer === 'coarse' ||
+						data.pointer === 'none'
+							? data.pointer
+							: undefined,
+					anyPointer:
+						data.anyPointer === 'fine' ||
+						data.anyPointer === 'coarse' ||
+						data.anyPointer === 'none'
+							? data.anyPointer
 							: undefined,
 				});
 				break;
@@ -3681,6 +3942,80 @@ export class VdomWorkerRuntime {
 					changed = true;
 				}
 			}
+			if (
+				data.prefersContrast === 'no-preference' ||
+				data.prefersContrast === 'more' ||
+				data.prefersContrast === 'less' ||
+				data.prefersContrast === 'custom'
+			) {
+				if (data.prefersContrast !== this.hostPrefersContrast) {
+					this.hostPrefersContrast = data.prefersContrast;
+					changed = true;
+				}
+			}
+			if (
+				data.prefersReducedTransparency === 'reduce' ||
+				data.prefersReducedTransparency === 'no-preference'
+			) {
+				if (
+					data.prefersReducedTransparency !==
+					this.hostPrefersReducedTransparency
+				) {
+					this.hostPrefersReducedTransparency = data.prefersReducedTransparency;
+					changed = true;
+				}
+			}
+			if (
+				data.invertedColors === 'inverted' ||
+				data.invertedColors === 'none'
+			) {
+				if (data.invertedColors !== this.hostInvertedColors) {
+					this.hostInvertedColors = data.invertedColors;
+					changed = true;
+				}
+			}
+			if (
+				data.colorGamut === 'srgb' ||
+				data.colorGamut === 'p3' ||
+				data.colorGamut === 'rec2020'
+			) {
+				if (data.colorGamut !== this.hostColorGamut) {
+					this.hostColorGamut = data.colorGamut;
+					changed = true;
+				}
+			}
+			if (data.hover === 'hover' || data.hover === 'none') {
+				if (data.hover !== this.hostHover) {
+					this.hostHover = data.hover;
+					changed = true;
+				}
+			}
+			if (data.anyHover === 'hover' || data.anyHover === 'none') {
+				if (data.anyHover !== this.hostAnyHover) {
+					this.hostAnyHover = data.anyHover;
+					changed = true;
+				}
+			}
+			if (
+				data.pointer === 'fine' ||
+				data.pointer === 'coarse' ||
+				data.pointer === 'none'
+			) {
+				if (data.pointer !== this.hostPointer) {
+					this.hostPointer = data.pointer;
+					changed = true;
+				}
+			}
+			if (
+				data.anyPointer === 'fine' ||
+				data.anyPointer === 'coarse' ||
+				data.anyPointer === 'none'
+			) {
+				if (data.anyPointer !== this.hostAnyPointer) {
+					this.hostAnyPointer = data.anyPointer;
+					changed = true;
+				}
+			}
 			const rawWidth = Number(data.width);
 			const rawHeight = Number(data.height);
 			const rawDpr = Number(data.dpr ?? data.devicePixelRatio);
@@ -3714,6 +4049,14 @@ export class VdomWorkerRuntime {
 				colorScheme: this.hostColorScheme,
 				reducedMotion: this.hostReducedMotion,
 				forcedColors: this.hostForcedColors,
+				prefersContrast: this.hostPrefersContrast,
+				prefersReducedTransparency: this.hostPrefersReducedTransparency,
+				invertedColors: this.hostInvertedColors,
+				colorGamut: this.hostColorGamut,
+				hover: this.hostHover,
+				anyHover: this.hostAnyHover,
+				pointer: this.hostPointer,
+				anyPointer: this.hostAnyPointer,
 			});
 			if (
 				changed &&
@@ -3872,7 +4215,12 @@ export class VdomWorkerRuntime {
 			const entry: {
 				controller: ReadableStreamDefaultController<Uint8Array> | null;
 				closed: boolean;
-			} = { controller: null, closed: false };
+				cleanupSignal?: () => void;
+			} = {
+				controller: null,
+				closed: false,
+				cleanupSignal: pending.cleanupSignal,
+			};
 			this.pendingStreamFetches.set(requestId, entry);
 			const bodyStream = new ReadableStream<Uint8Array>({
 				start: (controller) => {
@@ -3880,6 +4228,8 @@ export class VdomWorkerRuntime {
 				},
 				cancel: () => {
 					entry.closed = true;
+					entry.cleanupSignal?.();
+					entry.cleanupSignal = undefined;
 					this.pendingStreamFetches.delete(requestId);
 					if (!this.disposed) {
 						this.send(
@@ -3940,6 +4290,8 @@ export class VdomWorkerRuntime {
 			const entry = this.pendingStreamFetches.get(requestId);
 			if (!entry) return;
 			this.pendingStreamFetches.delete(requestId);
+			entry.cleanupSignal?.();
+			entry.cleanupSignal = undefined;
 			if (!entry.closed && entry.controller) {
 				entry.closed = true;
 				try {
@@ -3955,6 +4307,8 @@ export class VdomWorkerRuntime {
 			const entry = this.pendingStreamFetches.get(requestId);
 			if (!entry) return;
 			this.pendingStreamFetches.delete(requestId);
+			entry.cleanupSignal?.();
+			entry.cleanupSignal = undefined;
 			if (!entry.closed && entry.controller) {
 				entry.closed = true;
 				try {
@@ -4187,6 +4541,8 @@ export class VdomWorkerRuntime {
 				const streamEntry = this.pendingStreamFetches.get(requestId);
 				if (streamEntry) {
 					this.pendingStreamFetches.delete(requestId);
+					streamEntry.cleanupSignal?.();
+					streamEntry.cleanupSignal = undefined;
 					if (!streamEntry.closed && streamEntry.controller) {
 						streamEntry.closed = true;
 						try {
@@ -4236,6 +4592,7 @@ export class VdomWorkerRuntime {
 					cleanupSignal();
 					reject(err);
 				},
+				cleanupSignal,
 			});
 			this.send(
 				WIRE_OP.CUSTOM,
@@ -5225,11 +5582,13 @@ export class VdomWorkerRuntime {
 	private scheduleResizeDispatch(): void {
 		if (this.resizeDispatchScheduled) return;
 		this.resizeDispatchScheduled = true;
+		const generation = this.loadGeneration;
 		const run = (): void => {
 			this.resizeDispatchScheduled = false;
 			this.pendingResizeRafId = null;
 			if (
 				this.disposed ||
+				generation !== this.loadGeneration ||
 				!this.initialized ||
 				!this.doc ||
 				this.doc.isDisposed
@@ -5286,6 +5645,11 @@ export class VdomWorkerRuntime {
 	private notifyMediaQueryLists(): void {
 		if (this.activeMediaQueryLists.size === 0) return;
 		for (const entry of Array.from(this.activeMediaQueryLists)) {
+			const mql = entry.mqlRef.deref();
+			if (!mql) {
+				this.activeMediaQueryLists.delete(entry);
+				continue;
+			}
 			const nextMatches = this.evaluateMediaQuery(entry.media);
 			if (nextMatches === entry.lastMatches) continue;
 			entry.lastMatches = nextMatches;
@@ -5295,13 +5659,10 @@ export class VdomWorkerRuntime {
 			}) as VirtualEvent & { media: string; matches: boolean };
 			changeEv.media = entry.media;
 			changeEv.matches = nextMatches;
-			const dispatchFn = entry.mql.dispatchEvent;
-			if (typeof dispatchFn === 'function') {
-				try {
-					(dispatchFn as (ev: unknown) => boolean)(changeEv);
-				} catch {
-					// Ignore guest MediaQueryList listener errors.
-				}
+			try {
+				mql.dispatchEvent(changeEv);
+			} catch {
+				// Ignore guest MediaQueryList listener errors.
 			}
 		}
 	}
@@ -5318,6 +5679,14 @@ export class VdomWorkerRuntime {
 			dpr,
 			reducedMotion: this.hostReducedMotion,
 			forcedColors: this.hostForcedColors,
+			prefersContrast: this.hostPrefersContrast,
+			prefersReducedTransparency: this.hostPrefersReducedTransparency,
+			invertedColors: this.hostInvertedColors,
+			colorGamut: this.hostColorGamut,
+			hover: this.hostHover,
+			anyHover: this.hostAnyHover,
+			pointer: this.hostPointer,
+			anyPointer: this.hostAnyPointer,
 		});
 	}
 
@@ -5337,63 +5706,31 @@ export class VdomWorkerRuntime {
 			}
 			g.MediaQueryListEvent = VirtualMediaQueryListEvent;
 		}
+		if (typeof g.MediaQueryList !== 'function') {
+			g.MediaQueryList = VirtualMediaQueryList;
+		}
 		const evaluate = (q: string) => this.evaluateMediaQuery(q);
-		const matchMediaFn = (query: string) => {
-			const media = String(query ?? '');
-			const listeners = new Set<(ev: unknown) => void>();
-			const mql: Record<string, unknown> = {
-				media,
-				get matches() {
-					return evaluate(media);
-				},
-				onchange: null as ((ev: unknown) => void) | null,
-				addEventListener: (type: string, fn: unknown) => {
-					if (type === 'change' && typeof fn === 'function') {
-						listeners.add(fn as (ev: unknown) => void);
+		const matchMediaFn = markNative(
+			(query: string) => {
+				const media = String(query ?? '');
+				const mql = new VirtualMediaQueryList(media, evaluate);
+				for (const existing of this.activeMediaQueryLists) {
+					if (!existing.mqlRef.deref()) {
+						this.activeMediaQueryLists.delete(existing);
 					}
-				},
-				removeEventListener: (type: string, fn: unknown) => {
-					if (type === 'change' && typeof fn === 'function') {
-						listeners.delete(fn as (ev: unknown) => void);
-					}
-				},
-				addListener: (fn: unknown) => {
-					if (typeof fn === 'function') {
-						listeners.add(fn as (ev: unknown) => void);
-					}
-				},
-				removeListener: (fn: unknown) => {
-					if (typeof fn === 'function') {
-						listeners.delete(fn as (ev: unknown) => void);
-					}
-				},
-				dispatchEvent: (ev: unknown) => {
-					if (typeof mql.onchange === 'function') {
-						try {
-							(mql.onchange as (e: unknown) => void)(ev);
-						} catch {
-							// ignore listener errors
-						}
-					}
-					for (const fn of Array.from(listeners)) {
-						try {
-							fn(ev);
-						} catch {
-							// ignore listener errors
-						}
-					}
-					return true;
-				},
-			};
-			if (this.activeMediaQueryLists.size < 2048) {
-				this.activeMediaQueryLists.add({
-					media,
-					lastMatches: evaluate(media),
-					mql,
-				});
-			}
-			return mql;
-		};
+				}
+				if (this.activeMediaQueryLists.size < 2048) {
+					this.activeMediaQueryLists.add({
+						media,
+						lastMatches: evaluate(media),
+						mqlRef: new WeakRef(mql),
+					});
+				}
+				return mql;
+			},
+			'matchMedia',
+			1,
+		);
 		this.installedMatchMediaFn = matchMediaFn;
 		g.matchMedia = matchMediaFn;
 	}
@@ -5459,7 +5796,9 @@ export class VdomWorkerRuntime {
 		if (bindings) {
 			for (const [srId, entry] of Array.from(bindings.entries())) {
 				if (!activeTargets.has(srId) || !trimmed) {
-					this.styleEngine.removeStylesheet(entry.sheetId);
+					if (srId === 0) {
+						this.styleEngine.removeStylesheet(entry.sheetId);
+					}
 					this.pushMutation({
 						op: MUTATION_OP.SET_SHEET,
 						sheetId: entry.sheetId,
@@ -5483,18 +5822,27 @@ export class VdomWorkerRuntime {
 			const existing = bindings.get(srId);
 			if (existing && existing.css === css) continue;
 			if (existing) {
-				this.styleEngine.removeStylesheet(existing.sheetId);
+				if (srId === 0) {
+					this.styleEngine.removeStylesheet(existing.sheetId);
+				}
 				this.pushMutation({
 					op: MUTATION_OP.SET_SHEET,
 					sheetId: existing.sheetId,
 					cssText: '',
 				});
 			}
-			const { sheetId } = this.styleEngine.addStylesheet(css, {
-				baseUrl: this.url,
-				namespaceCustomProps: true,
-				scopeViewportUnits: true,
-			});
+			let sheetId: number;
+			if (srId > 0) {
+				// ShadowRoot adopted sheets stay scoped to the shadow tree and must not
+				// pollute the global light-DOM styleEngine.
+				sheetId = this.nextShadowSheetId++;
+			} else {
+				sheetId = this.styleEngine.addStylesheet(css, {
+					baseUrl: this.url,
+					namespaceCustomProps: true,
+					scopeViewportUnits: true,
+				}).sheetId;
+			}
 			bindings.set(srId, { sheetId, css });
 			const emittedCss = srId > 0 ? `/*@stomp-sr:${srId}*/\n${css}` : css;
 			this.pushMutation({
@@ -5522,8 +5870,10 @@ export class VdomWorkerRuntime {
 		)) {
 			const activeTargets = targets.get(sheet);
 			if (!activeTargets || activeTargets.size === 0) {
-				for (const entry of bindings.values()) {
-					this.styleEngine.removeStylesheet(entry.sheetId);
+				for (const [srId, entry] of bindings.entries()) {
+					if (srId === 0) {
+						this.styleEngine.removeStylesheet(entry.sheetId);
+					}
 					this.pushMutation({
 						op: MUTATION_OP.SET_SHEET,
 						sheetId: entry.sheetId,
@@ -5542,15 +5892,20 @@ export class VdomWorkerRuntime {
 	private installAdoptedStyleSheetsBridge(g: Record<string, unknown>): void {
 		const doc = this.doc;
 		if (!doc) return;
-		let adoptedList: unknown[] = Array.isArray(doc.adoptedStyleSheets)
-			? [...doc.adoptedStyleSheets]
-			: [];
+		const notifyAdopted = () => this.syncAdoptedStyleSheets();
+		let adoptedList: unknown[] = createObservableAdoptedStyleSheets(
+			Array.isArray(doc.adoptedStyleSheets) ? doc.adoptedStyleSheets : [],
+			notifyAdopted,
+		);
 		Object.defineProperty(doc, 'adoptedStyleSheets', {
 			configurable: true,
 			enumerable: true,
 			get: () => adoptedList,
 			set: (value: unknown) => {
-				adoptedList = Array.isArray(value) ? [...value] : [];
+				adoptedList = createObservableAdoptedStyleSheets(
+					toSheetArray(value),
+					notifyAdopted,
+				);
 				this.syncAdoptedStyleSheets();
 			},
 		});
@@ -5885,6 +6240,46 @@ export class VdomWorkerRuntime {
 			msg.forcedColors === 'active' || msg.forcedColors === 'none'
 				? msg.forcedColors
 				: 'none';
+		this.hostPrefersContrast =
+			msg.prefersContrast === 'no-preference' ||
+			msg.prefersContrast === 'more' ||
+			msg.prefersContrast === 'less' ||
+			msg.prefersContrast === 'custom'
+				? msg.prefersContrast
+				: 'no-preference';
+		this.hostPrefersReducedTransparency =
+			msg.prefersReducedTransparency === 'reduce' ||
+			msg.prefersReducedTransparency === 'no-preference'
+				? msg.prefersReducedTransparency
+				: 'no-preference';
+		this.hostInvertedColors =
+			msg.invertedColors === 'inverted' || msg.invertedColors === 'none'
+				? msg.invertedColors
+				: 'none';
+		this.hostColorGamut =
+			msg.colorGamut === 'srgb' ||
+			msg.colorGamut === 'p3' ||
+			msg.colorGamut === 'rec2020'
+				? msg.colorGamut
+				: 'srgb';
+		this.hostHover =
+			msg.hover === 'hover' || msg.hover === 'none' ? msg.hover : 'hover';
+		this.hostAnyHover =
+			msg.anyHover === 'hover' || msg.anyHover === 'none'
+				? msg.anyHover
+				: 'hover';
+		this.hostPointer =
+			msg.pointer === 'fine' ||
+			msg.pointer === 'coarse' ||
+			msg.pointer === 'none'
+				? msg.pointer
+				: 'fine';
+		this.hostAnyPointer =
+			msg.anyPointer === 'fine' ||
+			msg.anyPointer === 'coarse' ||
+			msg.anyPointer === 'none'
+				? msg.anyPointer
+				: 'fine';
 		this.hostMeta = {
 			...(msg.userAgent !== undefined ? { userAgent: msg.userAgent } : {}),
 			...(msg.language !== undefined ? { language: msg.language } : {}),
@@ -5921,6 +6316,14 @@ export class VdomWorkerRuntime {
 			dpr: this.lastViewportDpr,
 			reducedMotion: this.hostReducedMotion,
 			forcedColors: this.hostForcedColors,
+			prefersContrast: this.hostPrefersContrast,
+			prefersReducedTransparency: this.hostPrefersReducedTransparency,
+			invertedColors: this.hostInvertedColors,
+			colorGamut: this.hostColorGamut,
+			hover: this.hostHover,
+			anyHover: this.hostAnyHover,
+			pointer: this.hostPointer,
+			anyPointer: this.hostAnyPointer,
 		});
 		this.geometryCache = new LayoutGeometryCache({
 			useSharedArrayBuffer: false,
@@ -6039,6 +6442,11 @@ export class VdomWorkerRuntime {
 			PreloadedBlockingScript
 		>();
 		this.preloadedResources.clear();
+		this.preloadedResourceBytes = 0;
+		if (this.activeRenderGateTimer !== null) {
+			clearTimeout(this.activeRenderGateTimer);
+			this.activeRenderGateTimer = null;
+		}
 		for (const pending of this.pendingWebStoreCalls.values()) {
 			pending.reject(new Error('VdomWorkerRuntime navigated'));
 		}
@@ -6356,15 +6764,24 @@ export class VdomWorkerRuntime {
 				'STOMP_RENDER_GATE',
 			);
 			this.flushMutations();
-			let gateTimer: ReturnType<typeof setTimeout> | null = null;
+			if (this.activeRenderGateTimer !== null) {
+				clearTimeout(this.activeRenderGateTimer);
+				this.activeRenderGateTimer = null;
+			}
 			const gateTimeout = new Promise<void>((resolve) => {
-				gateTimer = setTimeout(resolve, 500);
+				this.activeRenderGateTimer = setTimeout(() => {
+					this.activeRenderGateTimer = null;
+					resolve();
+				}, 500);
 			});
 			void Promise.race([
 				Promise.allSettled(blockingSheetPromises).then(() => undefined),
 				gateTimeout,
 			]).then(() => {
-				if (gateTimer !== null) clearTimeout(gateTimer);
+				if (this.activeRenderGateTimer !== null) {
+					clearTimeout(this.activeRenderGateTimer);
+					this.activeRenderGateTimer = null;
+				}
 				if (this.disposed || generation !== this.loadGeneration) return;
 				this.flushMutations();
 				this.send(
@@ -6878,17 +7295,56 @@ export class VdomWorkerRuntime {
 	): Promise<PreloadedScriptResult> {
 		const key = `${kind}\0${url}`;
 		const existing = this.preloadedResources.get(key);
-		if (existing) return existing;
+		if (existing) {
+			// Refresh LRU position.
+			this.preloadedResources.delete(key);
+			this.preloadedResources.set(key, existing);
+			return existing.promise;
+		}
+		const record = {
+			promise: null as unknown as Promise<PreloadedScriptResult>,
+			bytes: 0,
+		};
+		const evictIfNeeded = (): void => {
+			while (
+				this.preloadedResources.size > MAX_PRELOADED_RESOURCES ||
+				(this.preloadedResourceBytes > MAX_PRELOADED_RESOURCE_BYTES &&
+					this.preloadedResources.size > 1)
+			) {
+				const oldest = this.preloadedResources.entries().next();
+				if (oldest.done) break;
+				const [oldKey, oldRec] = oldest.value;
+				this.preloadedResources.delete(oldKey);
+				this.preloadedResourceBytes = Math.max(
+					0,
+					this.preloadedResourceBytes - oldRec.bytes,
+				);
+			}
+		};
 		const pending = this.loadResource(url, { kind }).then(
-			(code) => ({ ok: true as const, code }),
+			(code) => {
+				if (this.preloadedResources.get(key) === record) {
+					const bytes = code.length * 2;
+					record.bytes = bytes;
+					this.preloadedResourceBytes += bytes;
+					evictIfNeeded();
+				}
+				return { ok: true as const, code };
+			},
 			() => {
-				if (this.preloadedResources.get(key) === pending) {
+				if (this.preloadedResources.get(key) === record) {
 					this.preloadedResources.delete(key);
+					this.preloadedResourceBytes = Math.max(
+						0,
+						this.preloadedResourceBytes - record.bytes,
+					);
 				}
 				return { ok: false as const };
 			},
 		);
-		this.preloadedResources.set(key, pending);
+		record.promise = pending;
+		this.preloadedResources.set(key, record);
+		evictIfNeeded();
 		return pending;
 	}
 
@@ -6947,9 +7403,20 @@ export class VdomWorkerRuntime {
 					depth + 1,
 				);
 				const rewritten = rewriteRelativeCssUrls(nested, entry.url);
-				return entry.media
-					? `@media ${entry.media} {\n${rewritten}\n}`
-					: rewritten;
+				const { layer, supports, media } = parseCssImportPrelude(entry.media);
+				let wrapped = rewritten;
+				if (layer !== null) {
+					wrapped = layer
+						? `@layer ${layer} {\n${wrapped}\n}`
+						: `@layer {\n${wrapped}\n}`;
+				}
+				if (supports !== null) {
+					wrapped = `@supports ${supports} {\n${wrapped}\n}`;
+				}
+				if (media) {
+					wrapped = `@media ${media} {\n${wrapped}\n}`;
+				}
+				return wrapped;
 			}),
 		);
 		let out = '';
@@ -7368,7 +7835,7 @@ export class VdomWorkerRuntime {
 				}
 				const rawCssText = res.code;
 				if (!rawCssText.trim()) return;
-				const cssText = rawCssText.includes('@import')
+				const importedCss = rawCssText.includes('@import')
 					? await this.resolveCssImports(
 							rawCssText,
 							resolvedUrl,
@@ -7377,6 +7844,10 @@ export class VdomWorkerRuntime {
 							0,
 						)
 					: rawCssText;
+				const cssText = wrapCssWithMedia(
+					importedCss,
+					linkEl.getAttribute('media') ?? '',
+				);
 				if (
 					this.disposed ||
 					generation !== this.loadGeneration ||
@@ -8296,6 +8767,7 @@ export class VdomWorkerRuntime {
 					: { tabId: this.tabId, mode: 'sab', count },
 				'STOMP_MUTATIONS',
 			);
+			this.doc?._markPendingRemovedDestroyedOnHost();
 			this.drainPendingAdSlots();
 			return count;
 		}
@@ -8307,6 +8779,7 @@ export class VdomWorkerRuntime {
 		}
 		// Pass raw Uint8Array so WireProtocol skips TLV and LZ4-compresses directly.
 		this.send(WIRE_OP.MUTATIONS, new Uint8Array(buffer), 'STOMP_MUTATIONS');
+		this.doc?._markPendingRemovedDestroyedOnHost();
 		this.drainPendingAdSlots();
 		return count;
 	}
@@ -8470,6 +8943,7 @@ export class VdomWorkerRuntime {
 					}
 					this.loadedLinkUrls.delete(nid);
 					this.transferredCanvases.delete(nid);
+					this.domBridge?.releaseCanvas?.(nid);
 				};
 				cleanupRemovedNodeId(ev.childId);
 				if (
@@ -8681,12 +9155,14 @@ export class VdomWorkerRuntime {
 			}
 			ancestor = ancestor.parentNode;
 		}
-		const css = inert ? '' : styleEl.textContent;
+		const rawCss = inert ? '' : styleEl.textContent;
+		const css = rawCss.trim()
+			? wrapCssWithMedia(rawCss, styleEl.getAttribute('media') ?? '')
+			: rawCss;
 		const prevSheetId = this.styleSheetIds.get(styleEl.nodeId);
 		if (!css.trim()) {
 			if (prevSheetId !== undefined) {
 				this.styleEngine.removeStylesheet(prevSheetId);
-				this.styleSheetIds.delete(styleEl.nodeId);
 				this.pushMutation({
 					op: MUTATION_OP.SET_SHEET,
 					sheetId: prevSheetId,
@@ -8732,6 +9208,10 @@ export class VdomWorkerRuntime {
 
 	private teardownSession(): void {
 		this.loadGeneration += 1;
+		if (this.activeRenderGateTimer !== null) {
+			clearTimeout(this.activeRenderGateTimer);
+			this.activeRenderGateTimer = null;
+		}
 		this.activeMediaQueryLists.clear();
 		this.cancelPendingResizeDispatch();
 		if (this.domBridge) {
@@ -8798,6 +9278,7 @@ export class VdomWorkerRuntime {
 			PreloadedBlockingScript
 		>();
 		this.preloadedResources.clear();
+		this.preloadedResourceBytes = 0;
 		for (const pending of this.pendingWebStoreCalls.values()) {
 			pending.reject(new Error('VdomWorkerRuntime session ended'));
 		}
@@ -9022,6 +9503,16 @@ if (
 	function dispatchWorkerMessage(event: MessageEvent): void {
 		const raw = event.data;
 		const ports = event.ports as unknown as MessagePortLike[];
+		// Initialize precompiled WASM modules before tab lookup so modules that
+		// arrive ahead of INIT are never dropped in multiplexed worker mode.
+		if (
+			raw &&
+			typeof raw === 'object' &&
+			(raw as Record<string, unknown>).type === 'STOMP_WASM_MODULES'
+		) {
+			applyPrecompiledWasmModules(raw as Record<string, unknown>);
+			return;
+		}
 		if (raw && typeof raw === 'object' && '__stompTabId' in raw) {
 			const env = raw as { __stompTabId: unknown; data: unknown };
 			const targetTabId =

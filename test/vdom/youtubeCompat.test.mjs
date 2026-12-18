@@ -1009,21 +1009,21 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 		);
 		assert.ok(
 			ytScoped.css.includes(
-				'.vlnhe-html { font-size: 10px; --vdom-rem: 10px; }',
+				'div:where(.vlnhe-html) { font-size: 10px; --vdom-rem: 10px; }',
 			),
-			`expected --vdom-rem: 10px on .vlnhe-html, got:\n${ytScoped.css}`,
+			`expected --vdom-rem: 10px on div:where(.vlnhe-html), got:\n${ytScoped.css}`,
 		);
 		assert.ok(
 			ytScoped.css.includes(
-				'.vlnhe-html:not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }',
+				'div:where(.vlnhe-html):not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }',
 			),
-			`expected --vdom-rem: 10px on .vlnhe-html:not(.style-scope), got:\n${ytScoped.css}`,
+			`expected --vdom-rem: 10px on div:where(.vlnhe-html):not(.style-scope), got:\n${ytScoped.css}`,
 		);
 		assert.ok(
 			ytScoped.css.includes(
-				'.vlnhe-html[typography] { font-size: 62.5%; --vdom-rem: 10px; }',
+				'div:where(.vlnhe-html)[typography] { font-size: 62.5%; --vdom-rem: 10px; }',
 			),
-			`expected --vdom-rem: 10px on .vlnhe-html[typography], got:\n${ytScoped.css}`,
+			`expected --vdom-rem: 10px on div:where(.vlnhe-html)[typography], got:\n${ytScoped.css}`,
 		);
 		assert.ok(
 			ytScoped.css.includes('font-size: calc(1.4 * var(--vdom-rem, 16px));'),

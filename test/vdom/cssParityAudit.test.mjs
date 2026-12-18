@@ -127,12 +127,12 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 		assert.ok(res.css.includes('@layer base, components, utilities;'));
 		assert.ok(
 			res.css.includes(
-				'.vdom-html.theme-dark { --vdom-vp-layer-bg: #1e1f22; }',
+				'div:where(.vdom-html).theme-dark { --vdom-vp-layer-bg: #1e1f22; }',
 			),
 		);
 		assert.ok(
 			res.css.includes(
-				'.vdom-body.theme-dark { background: var(--vdom-vp-layer-bg); }',
+				'div:where(.vdom-body).theme-dark { background: var(--vdom-vp-layer-bg); }',
 			),
 		);
 		assert.ok(res.css.includes('@layer { .btn { color: white; } }'));
@@ -189,15 +189,15 @@ describe('ScopedCSS @layer, CSS nesting, root selectors, @property hoisting, and
 	test('remaps :where(), :is(), :not(), :has(), and left/right compounded :root selectors', () => {
 		assert.equal(
 			remapRootSelector(':where(html.theme-dark) .card'),
-			':where(.vdom-html.theme-dark) .card',
+			':where(div:where(.vdom-html).theme-dark) .card',
 		);
 		assert.equal(
 			remapRootSelector(':is(:root, body.theme-dark) [class*="theme-"]'),
-			':is(.vdom-html, .vdom-body.theme-dark) [class*="theme-"]',
+			':is(.vdom-html, div:where(.vdom-body).theme-dark) [class*="theme-"]',
 		);
 		assert.equal(
 			remapRootSelector('html:has(body.modal-open):not(.reduced)'),
-			'.vdom-html:has(.vdom-body.modal-open):not(.reduced)',
+			'div:where(.vdom-html):has(div:where(.vdom-body).modal-open):not(.reduced)',
 		);
 		assert.equal(
 			remapRootSelector('.theme-dark:root'),

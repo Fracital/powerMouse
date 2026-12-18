@@ -56,6 +56,24 @@ export function trackUploadListeners(
 		global.AbortSignal?.prototype ?? {},
 		'aborted',
 	)?.get;
+	const isUnloadDisallowed = () => {
+		const doc = (
+			global as {
+				document?: {
+					featurePolicy?: { allowsFeature?: (feature: string) => boolean };
+					permissionsPolicy?: { allowsFeature?: (feature: string) => boolean };
+				};
+			}
+		).document;
+		try {
+			return (
+				doc?.featurePolicy?.allowsFeature?.('unload') === false ||
+				doc?.permissionsPolicy?.allowsFeature?.('unload') === false
+			);
+		} catch {
+			return false;
+		}
+	};
 	for (const [method, add] of [
 		['addEventListener', true],
 		['removeEventListener', false],
@@ -68,7 +86,12 @@ export function trackUploadListeners(
 						? listeners.get(self)
 						: undefined;
 				if (!own || client?.hookRuns) {
-					if (add && reportProne && args[0] === 'unload') reportProne();
+					if (add && args[0] === 'unload') {
+						// Skip registering native unload listeners when Permissions Policy
+						// disables unload so Blink does not attribute a violation to injectDocument.js.
+						if (isUnloadDisallowed()) return undefined;
+						if (reportProne) reportProne();
+					}
 					return Reflect.apply(target, self, args);
 				}
 				const key = keyOf(args);

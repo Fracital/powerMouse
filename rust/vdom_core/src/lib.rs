@@ -13,6 +13,8 @@ pub mod lz4;
 use std::alloc::{Layout, alloc as std_alloc, dealloc as std_dealloc};
 use std::cell::RefCell;
 
+const MAX_RETAINED_OUT_CAP: usize = 256 * 1024;
+
 thread_local! {
 	static OUT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
@@ -46,6 +48,19 @@ pub extern "C" fn out_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn out_len() -> usize {
 	OUT_BUF.with(|b| b.borrow().len())
+}
+
+/// Clears `OUT_BUF` and releases its backing allocation if capacity exceeded 256 KB.
+#[unsafe(no_mangle)]
+pub extern "C" fn clear_out() {
+	OUT_BUF.with(|b| {
+		let mut buf = b.borrow_mut();
+		if buf.capacity() > MAX_RETAINED_OUT_CAP {
+			*buf = Vec::new();
+		} else {
+			buf.clear();
+		}
+	});
 }
 
 /// Compresses `ptr..ptr+len` as a raw LZ4 block into `OUT_BUF`.
@@ -197,5 +212,83 @@ mod tests {
 		assert_eq!(script_text, "if(a<b){x=\"</div>\";}");
 		assert_eq!(kinds[0], html::TOK_DOCTYPE);
 		assert_eq!(kinds[1], html::TOK_COMMENT);
+	}
+
+	#[test]
+	fn html_tokenizer_svg_title_and_rawtext_parity() {
+		let input = "<svg><title><span>ok</span></title><foreignObject><title><b>raw</b></title></foreignObject></svg><iframe><div>x</div></iframe>";
+		let buf = html::tokenize_html(input);
+		let mut p = 4usize;
+		let mut events = Vec::new();
+		while p < buf.len() {
+			let kind = buf[p];
+			p += 1;
+			match kind {
+				html::TOK_START_TAG => {
+					let n = read_u16(&buf, p) as usize;
+					p += 2;
+					let name = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					p += n + 1;
+					let ac = read_u16(&buf, p) as usize;
+					p += 2;
+					for _ in 0..ac {
+						let kl = read_u16(&buf, p) as usize;
+						p += 2 + kl;
+						let vl = read_u32(&buf, p) as usize;
+						p += 4 + vl;
+					}
+					events.push(format!("+<{name}>"));
+				}
+				html::TOK_END_TAG => {
+					let n = read_u16(&buf, p) as usize;
+					p += 2;
+					let name = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					p += n;
+					events.push(format!("-</{name}>"));
+				}
+				html::TOK_TEXT => {
+					let n = read_u32(&buf, p) as usize;
+					p += 4;
+					let text = String::from_utf8(buf[p..p + n].to_vec()).unwrap();
+					p += n;
+					events.push(format!("T:{text}"));
+				}
+				_ => panic!("unexpected kind {kind}"),
+			}
+		}
+		assert_eq!(
+			events,
+			vec![
+				"+<svg>",
+				"+<title>",
+				"+<span>",
+				"T:ok",
+				"-</span>",
+				"-</title>",
+				"+<foreignobject>",
+				"+<title>",
+				"T:<b>raw</b>",
+				"-</title>",
+				"-</foreignobject>",
+				"-</svg>",
+				"+<iframe>",
+				"+<div>",
+				"T:x",
+				"-</div>",
+				"-</iframe>",
+			]
+		);
+	}
+
+	#[test]
+	fn clear_out_shrinks_oversized_buffer() {
+		let big = vec![0x41u8; 300 * 1024];
+		super::OUT_BUF.with(|b| *b.borrow_mut() = big);
+		assert_eq!(super::out_len(), 300 * 1024);
+		super::clear_out();
+		assert_eq!(super::out_len(), 0);
+		super::OUT_BUF.with(|b| {
+			assert!(b.borrow().capacity() <= super::MAX_RETAINED_OUT_CAP);
+		});
 	}
 }

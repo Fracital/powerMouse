@@ -2030,7 +2030,7 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 		defineNativeMethod(p, 'requestMIDIAccess', () =>
 			Promise.reject(new Error('MIDI unavailable')),
 		);
-		const createMediaKeySystemAccessStub = (
+		const requestMediaKeySystemAccessStub = (
 			keySystem: unknown,
 			supportedConfigurations: unknown,
 		): Promise<unknown> => {
@@ -2045,118 +2045,19 @@ function installSingletonPrototypes(ctx: BrowserParityContext): void {
 					),
 				);
 			}
-			const firstConfig =
-				configs[0] && typeof configs[0] === 'object'
-					? { ...(configs[0] as Record<string, unknown>) }
-					: {};
-			const createSession = markNative(
-				() => {
-					const BaseET = (EventTargetCtor ?? EventTarget) as new () => object;
-					const sessionTarget = new BaseET();
-					let sessionId = '';
-					Object.defineProperties(sessionTarget, {
-						sessionId: {
-							get: () => sessionId,
-							enumerable: true,
-							configurable: true,
-						},
-						expiration: {
-							value: Number.NaN,
-							enumerable: true,
-							configurable: true,
-						},
-						closed: {
-							value: new Promise<void>(() => {}),
-							enumerable: true,
-							configurable: true,
-						},
-						keyStatuses: {
-							value: new Map(),
-							enumerable: true,
-							configurable: true,
-						},
-						onkeystatuseschange: {
-							value: null,
-							writable: true,
-							enumerable: true,
-							configurable: true,
-						},
-						onmessage: {
-							value: null,
-							writable: true,
-							enumerable: true,
-							configurable: true,
-						},
-						generateRequest: {
-							value: markNative(
-								() => {
-									sessionId = `stomp-eme-${Math.random().toString(36).slice(2, 10)}`;
-									return Promise.resolve();
-								},
-								'generateRequest',
-								2,
-							),
-							configurable: true,
-						},
-						load: {
-							value: markNative(() => Promise.resolve(false), 'load', 1),
-							configurable: true,
-						},
-						update: {
-							value: markNative(() => Promise.resolve(), 'update', 1),
-							configurable: true,
-						},
-						close: {
-							value: markNative(() => Promise.resolve(), 'close', 0),
-							configurable: true,
-						},
-						remove: {
-							value: markNative(() => Promise.resolve(), 'remove', 0),
-							configurable: true,
-						},
-						[Symbol.toStringTag]: {
-							value: 'MediaKeySession',
-							configurable: true,
-						},
-					});
-					return sessionTarget;
-				},
-				'createSession',
-				0,
-			);
-			const mediaKeys = {
-				createSession,
-				setServerCertificate: markNative(
-					() => Promise.resolve(true),
-					'setServerCertificate',
-					1,
-				),
-				getStatusForPolicy: markNative(
-					() => Promise.resolve('usable'),
-					'getStatusForPolicy',
-					0,
-				),
-				[Symbol.toStringTag]: 'MediaKeys',
-			};
-			return Promise.resolve({
-				keySystem: ks,
-				getConfiguration: markNative(
-					() => ({ ...firstConfig }),
-					'getConfiguration',
-					0,
-				),
-				createMediaKeys: markNative(
-					() => Promise.resolve(mediaKeys),
-					'createMediaKeys',
-					0,
-				),
-				[Symbol.toStringTag]: 'MediaKeySystemAccess',
-			});
+			const DomExCtor = (target.DOMException ??
+				(typeof DOMException === 'function' ? DOMException : undefined)) as
+				(new (message?: string, name?: string) => Error) | undefined;
+			const msg = `Unsupported keySystem or supportedConfigurations ('${ks}').`;
+			const err = DomExCtor
+				? new DomExCtor(msg, 'NotSupportedError')
+				: Object.assign(new Error(msg), { name: 'NotSupportedError' });
+			return Promise.reject(err);
 		};
 		defineNativeMethod(
 			p,
 			'requestMediaKeySystemAccess',
-			createMediaKeySystemAccessStub,
+			requestMediaKeySystemAccessStub,
 		);
 		defineNativeMethod(p, 'registerProtocolHandler', () => {});
 		markNativePrototype(Navigator, 'Navigator');
@@ -3548,104 +3449,12 @@ export function installWorkerBrowserParityApis(
 
 	// 6. Missing non-constructor window globals
 	if (!cachedWinStaticDescs) {
-		let idleSeq = 1;
-		const idleTimers = new Map<number, ReturnType<typeof setTimeout>>();
 		const d: PropertyDescriptorMap = {
 			event: {
 				get: markNative(() => undefined, 'get event', 0),
 				enumerable: true,
 				configurable: true,
 			},
-			scheduler: {
-				value: {
-					postTask: markNative(
-						(cb: () => unknown) => Promise.resolve().then(cb),
-						'postTask',
-						1,
-					),
-					yield: markNative(() => Promise.resolve(), 'yield', 0),
-					[Symbol.toStringTag]: 'Scheduler',
-				},
-				writable: true,
-				enumerable: true,
-				configurable: true,
-			},
-			documentPictureInPicture: {
-				value: (() => {
-					const BaseET = (target.EventTarget ??
-						EventTarget) as new () => object;
-					const pip = new BaseET() as Record<string | symbol, unknown>;
-					Object.defineProperties(pip, {
-						window: {
-							value: null,
-							writable: true,
-							enumerable: true,
-							configurable: true,
-						},
-						onenter: {
-							value: null,
-							writable: true,
-							enumerable: true,
-							configurable: true,
-						},
-						requestWindow: {
-							value: markNative(
-								() => Promise.reject(new Error('Document PiP unavailable')),
-								'requestWindow',
-								0,
-							),
-							writable: true,
-							enumerable: true,
-							configurable: true,
-						},
-						[Symbol.toStringTag]: {
-							value: 'DocumentPictureInPicture',
-							configurable: true,
-						},
-					});
-					return pip;
-				})(),
-				writable: true,
-				enumerable: true,
-				configurable: true,
-			},
-			Temporal: {
-				value: { [Symbol.toStringTag]: 'Temporal' },
-				writable: true,
-				enumerable: false,
-				configurable: true,
-			},
-			requestIdleCallback: methodDesc(
-				'requestIdleCallback',
-				(
-					cb: (deadline: {
-						didTimeout: boolean;
-						timeRemaining: () => number;
-					}) => void,
-				) => {
-					const id = idleSeq++;
-					const timer = setTimeout(() => {
-						idleTimers.delete(id);
-						if (typeof cb === 'function') {
-							cb({ didTimeout: false, timeRemaining: () => 50 });
-						}
-					}, 0);
-					idleTimers.set(id, timer);
-					return id;
-				},
-				1,
-			),
-			cancelIdleCallback: methodDesc(
-				'cancelIdleCallback',
-				(id: number) => {
-					const timer = idleTimers.get(id);
-					if (timer !== undefined) {
-						clearTimeout(timer);
-						idleTimers.delete(id);
-					}
-				},
-				1,
-			),
 			reportError: methodDesc('reportError', () => {}, 1),
 			captureEvents: methodDesc('captureEvents', () => {}, 0),
 			releaseEvents: methodDesc('releaseEvents', () => {}, 0),
@@ -3672,6 +3481,159 @@ export function installWorkerBrowserParityApis(
 		cachedWinStaticDescs = d;
 	}
 	applyMissingDescriptors(target, cachedWinStaticDescs);
+
+	// Instantiate mutable per-realm globals so realms never share scheduler,
+	// documentPictureInPicture, or idle callback timers.
+	let idleSeq = 1;
+	const idleTimers = new Map<number, ReturnType<typeof setTimeout>>();
+	const makeAbortReason = (sig: AbortSignal): unknown => {
+		if (sig.reason !== undefined) return sig.reason;
+		const DomExCtor = (target.DOMException ??
+			(typeof DOMException === 'function' ? DOMException : undefined)) as
+			(new (message?: string, name?: string) => Error) | undefined;
+		const msg = 'The task was aborted.';
+		return DomExCtor
+			? new DomExCtor(msg, 'AbortError')
+			: Object.assign(new Error(msg), { name: 'AbortError' });
+	};
+	const perRealmWinDescs: PropertyDescriptorMap = {
+		scheduler: {
+			value: {
+				postTask: markNative(
+					(
+						cb: () => unknown,
+						taskOptions?: { delay?: number; signal?: AbortSignal },
+					) => {
+						const signal = taskOptions?.signal;
+						if (signal?.aborted) {
+							return Promise.reject(makeAbortReason(signal));
+						}
+						const rawDelay = Number(taskOptions?.delay ?? 0);
+						const delay =
+							Number.isFinite(rawDelay) && rawDelay > 0 ? rawDelay : 0;
+						if (delay > 0 || signal) {
+							return new Promise<unknown>((resolve, reject) => {
+								let settled = false;
+								let timer: ReturnType<typeof setTimeout> | null = null;
+								const cleanup = () => {
+									if (signal) {
+										signal.removeEventListener('abort', onAbort);
+									}
+								};
+								const onAbort = () => {
+									if (settled) return;
+									settled = true;
+									if (timer !== null) {
+										clearTimeout(timer);
+										timer = null;
+									}
+									cleanup();
+									reject(makeAbortReason(signal!));
+								};
+								if (signal) {
+									signal.addEventListener('abort', onAbort, { once: true });
+								}
+								const run = () => {
+									if (settled) return;
+									settled = true;
+									timer = null;
+									cleanup();
+									try {
+										resolve(cb());
+									} catch (err) {
+										reject(err);
+									}
+								};
+								if (delay > 0) {
+									timer = setTimeout(run, delay);
+								} else {
+									queueMicrotask(run);
+								}
+							});
+						}
+						return Promise.resolve().then(cb);
+					},
+					'postTask',
+					1,
+				),
+				yield: markNative(() => Promise.resolve(), 'yield', 0),
+				[Symbol.toStringTag]: 'Scheduler',
+			},
+			writable: true,
+			enumerable: true,
+			configurable: true,
+		},
+		documentPictureInPicture: {
+			value: (() => {
+				const BaseET = (target.EventTarget ?? EventTarget) as new () => object;
+				const pip = new BaseET() as Record<string | symbol, unknown>;
+				Object.defineProperties(pip, {
+					window: {
+						value: null,
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					},
+					onenter: {
+						value: null,
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					},
+					requestWindow: {
+						value: markNative(
+							() => Promise.reject(new Error('Document PiP unavailable')),
+							'requestWindow',
+							0,
+						),
+						writable: true,
+						enumerable: true,
+						configurable: true,
+					},
+					[Symbol.toStringTag]: {
+						value: 'DocumentPictureInPicture',
+						configurable: true,
+					},
+				});
+				return pip;
+			})(),
+			writable: true,
+			enumerable: true,
+			configurable: true,
+		},
+		requestIdleCallback: methodDesc(
+			'requestIdleCallback',
+			(
+				cb: (deadline: {
+					didTimeout: boolean;
+					timeRemaining: () => number;
+				}) => void,
+			) => {
+				const id = idleSeq++;
+				const timer = setTimeout(() => {
+					idleTimers.delete(id);
+					if (typeof cb === 'function') {
+						cb({ didTimeout: false, timeRemaining: () => 50 });
+					}
+				}, 0);
+				idleTimers.set(id, timer);
+				return id;
+			},
+			1,
+		),
+		cancelIdleCallback: methodDesc(
+			'cancelIdleCallback',
+			(id: number) => {
+				const timer = idleTimers.get(id);
+				if (timer !== undefined) {
+					clearTimeout(timer);
+					idleTimers.delete(id);
+				}
+			},
+			1,
+		),
+	};
+	applyMissingDescriptors(target, perRealmWinDescs);
 	defineLazyProperty(
 		target,
 		'clientInformation',

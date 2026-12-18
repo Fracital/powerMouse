@@ -121,7 +121,19 @@ fn brotli_client_gets_packed_text_and_raw_woff2() {
     let (packed, packed_chunks) = run(BASE | FLAG_BROTLI, 5);
     assert_eq!(raw.len(), packed.len());
     let mut saw_js = false;
-    for (r, p) in raw.iter().zip(packed.iter()) {
+    let raw_by_key: HashMap<_, _> = raw
+        .iter()
+        .filter(|e| e.entry_type != stomp_edge::wire::ENTRY_MANIFEST)
+        .map(|e| ((e.entry_type, e.final_url.as_str()), e))
+        .collect();
+    for p in &packed {
+        if p.entry_type == stomp_edge::wire::ENTRY_MANIFEST {
+            continue;
+        }
+        let r = raw_by_key
+            .get(&(p.entry_type, p.final_url.as_str()))
+            .copied()
+            .expect("matching raw entry");
         match p.entry_type {
             ENTRY_HTML | ENTRY_JS => {
                 assert_eq!(p.encoding, ENCODING_BROTLI, "type {}", p.entry_type);
@@ -148,7 +160,19 @@ fn gzip_flag_packs_when_brotli_unset_and_brotli_wins_when_both_set() {
     let (raw, raw_chunks) = run_with(BASE, 5, 6);
     let (gz, gz_chunks) = run_with(BASE | FLAG_GZIP, 5, 6);
     assert_eq!(raw.len(), gz.len());
-    for (r, p) in raw.iter().zip(gz.iter()) {
+    let raw_by_key: HashMap<_, _> = raw
+        .iter()
+        .filter(|e| e.entry_type != stomp_edge::wire::ENTRY_MANIFEST)
+        .map(|e| ((e.entry_type, e.final_url.as_str()), e))
+        .collect();
+    for p in &gz {
+        if p.entry_type == stomp_edge::wire::ENTRY_MANIFEST {
+            continue;
+        }
+        let r = raw_by_key
+            .get(&(p.entry_type, p.final_url.as_str()))
+            .copied()
+            .expect("matching raw entry");
         match p.entry_type {
             ENTRY_HTML | ENTRY_JS => assert_eq!(p.encoding, ENCODING_GZIP),
             ENTRY_FONT | ENTRY_TRAILER => assert_eq!(p.encoding, ENCODING_RAW),

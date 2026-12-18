@@ -444,12 +444,13 @@ fn has_remap_hint(bytes: &[u8]) -> bool {
     false
 }
 
-/// Remap `:root`, `html`, `body` selectors and neutralize `:host-context(...)`
-/// and combinator-preceded `* html` / `:first-child+html` IE6/IE7 hacks.
+/// Remap `:root`, `html`, `body` (including `*|html` / `*|body`) selectors and neutralize
+/// `:host-context(...)` and combinator-preceded `* html` / `:first-child+html` IE6/IE7 hacks.
 pub fn remap_root_selector<'a>(
     selector_text: &'a str,
     html_sel: &str,
-    body_sel: &str,
+    html_type_sel: &str,
+    body_type_sel: &str,
 ) -> Cow<'a, str> {
     let decoded = decode_css_escapes(selector_text, false);
     let bytes = decoded.as_bytes();
@@ -633,37 +634,52 @@ pub fn remap_root_selector<'a>(
             }
         }
 
-        // `html` and `body` type selectors
+        // `html` and `body` type selectors (with optional universal `*|` namespace prefix)
         let lower = c | 32;
-        if (lower == b'h' || lower == b'b')
-            && (prev_code == 0
-                || is_css_space(prev_code)
-                || matches!(prev_code, b',' | b'>' | b'+' | b'~' | b'('))
-        {
-            let is_html = lower == b'h' && match_ascii_lower_at(bytes, i, b"html");
-            let is_body = !is_html && lower == b'b' && match_ascii_lower_at(bytes, i, b"body");
-            if is_html || is_body {
-                let after_code = if i + 4 < len { bytes[i + 4] } else { 0 };
-                if after_code != b'|' && !is_ident_char(after_code) {
-                    let mut replacement = if is_html { html_sel } else { body_sel };
-                    if is_html {
-                        let mut k_prev = i;
-                        while k_prev > 0 && is_css_space(bytes[k_prev - 1]) {
-                            k_prev -= 1;
+        if lower == b'h' || lower == b'b' {
+            let has_universal_ns = i >= 2 && bytes[i - 1] == b'|' && bytes[i - 2] == b'*';
+            let replace_start = if has_universal_ns { i - 2 } else { i };
+            let boundary_prev = if replace_start > 0 {
+                bytes[replace_start - 1]
+            } else {
+                0
+            };
+            if boundary_prev == 0
+                || is_css_space(boundary_prev)
+                || matches!(boundary_prev, b',' | b'>' | b'+' | b'~' | b'(')
+            {
+                let is_html = lower == b'h' && match_ascii_lower_at(bytes, i, b"html");
+                let is_body = !is_html && lower == b'b' && match_ascii_lower_at(bytes, i, b"body");
+                if is_html || is_body {
+                    let after_code = if i + 4 < len { bytes[i + 4] } else { 0 };
+                    if after_code != b'|' && !is_ident_char(after_code) {
+                        let mut replacement = if is_html {
+                            html_type_sel
+                        } else {
+                            body_type_sel
+                        };
+                        if is_html {
+                            let mut k_prev = replace_start;
+                            while k_prev > 0 && is_css_space(bytes[k_prev - 1]) {
+                                k_prev -= 1;
+                            }
+                            let non_space_prev = if k_prev > 0 { bytes[k_prev - 1] } else { 0 };
+                            if non_space_prev != 0
+                                && non_space_prev != b','
+                                && non_space_prev != b'('
+                            {
+                                replacement = ":not(*)";
+                            }
                         }
-                        let non_space_prev = if k_prev > 0 { bytes[k_prev - 1] } else { 0 };
-                        if non_space_prev != 0 && non_space_prev != b',' && non_space_prev != b'(' {
-                            replacement = ":not(*)";
+                        if out.is_empty() {
+                            out.reserve(len + 32);
                         }
+                        out.push_str(&s[last_copy..replace_start]);
+                        out.push_str(replacement);
+                        last_copy = i + 4;
+                        i += 4;
+                        continue;
                     }
-                    if out.is_empty() {
-                        out.reserve(len + 16);
-                    }
-                    out.push_str(&s[last_copy..i]);
-                    out.push_str(replacement);
-                    last_copy = i + 4;
-                    i += 4;
-                    continue;
                 }
             }
         }
@@ -681,12 +697,13 @@ pub fn remap_root_selector<'a>(
 }
 
 /// Remap `:host-context(html...)` and `:host-context(:root...)` selectors in
-/// ShadowRoot CSS to `:host-context(.vdom-html...)` and rewrite `:defined` /
-/// `:not(:defined)` pseudo-classes.
+/// ShadowRoot CSS to `:host-context(div:where(.vdom-html)...)` /
+/// `:host-context(.vdom-html...)` and rewrite `:defined` / `:not(:defined)` pseudo-classes.
 pub fn remap_shadow_root_selector<'a>(
     selector_text: &'a str,
     html_sel: &str,
-    body_sel: &str,
+    html_type_sel: &str,
+    body_type_sel: &str,
 ) -> Cow<'a, str> {
     let decoded = decode_css_escapes(selector_text, false);
     let bytes = decoded.as_bytes();
@@ -768,7 +785,8 @@ pub fn remap_shadow_root_selector<'a>(
                 }
                 if depth == 0 {
                     let inner = &s[i + 14..j - 1];
-                    let remapped_inner = remap_root_selector(inner, html_sel, body_sel);
+                    let remapped_inner =
+                        remap_root_selector(inner, html_sel, html_type_sel, body_type_sel);
                     if out.is_empty() {
                         out.reserve(len + 16);
                     }
@@ -832,6 +850,426 @@ pub fn remap_shadow_root_selector<'a>(
     }
     if last_copy < len {
         out.push_str(&s[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+/// Remap selectors inside `@scope (<start>) to (<end>)` prelude parentheses.
+pub fn remap_scope_prelude<'a>(
+    prelude: &'a str,
+    html_sel: &str,
+    html_type_sel: &str,
+    body_type_sel: &str,
+) -> Cow<'a, str> {
+    let bytes = prelude.as_bytes();
+    if !bytes.contains(&b'(') || !has_remap_hint(bytes) {
+        return Cow::Borrowed(prelude);
+    }
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == b'(' {
+            let mut j = i + 1;
+            let mut depth: u32 = 1;
+            let mut iq: u8 = 0;
+            while j < len && depth > 0 {
+                let ic = bytes[j];
+                if iq != 0 {
+                    if ic == b'\\' && j + 1 < len {
+                        j += 2;
+                        continue;
+                    }
+                    if ic == iq {
+                        iq = 0;
+                    }
+                } else if ic == b'"' || ic == b'\'' {
+                    iq = ic;
+                } else if ic == b'(' {
+                    depth += 1;
+                } else if ic == b')' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                let inner = &prelude[i + 1..j - 1];
+                let remapped = remap_root_selector(inner, html_sel, html_type_sel, body_type_sel);
+                if matches!(remapped, Cow::Owned(_)) {
+                    if out.is_empty() {
+                        out.reserve(len + 32);
+                    }
+                    out.push_str(&prelude[last_copy..i + 1]);
+                    out.push_str(&remapped);
+                    out.push(')');
+                    last_copy = j;
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if out.is_empty() && last_copy == 0 {
+        return Cow::Borrowed(prelude);
+    }
+    if last_copy < len {
+        out.push_str(&prelude[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+#[inline]
+fn is_custom_prop_ident_byte(b: u8) -> bool {
+    is_ident_char(b) || b >= 0x80
+}
+
+pub fn namespace_custom_properties_in_container_prelude<'a>(
+    prelude: &'a str,
+    full_prefix: &str,
+) -> Cow<'a, str> {
+    if !prelude.contains("--") || !prelude.contains('(') {
+        return Cow::Borrowed(prelude);
+    }
+    let bytes = prelude.as_bytes();
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if (c | 32) == b's'
+            && match_ascii_lower_at(bytes, i, b"style(")
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            let body_start = i + 6;
+            let mut j = body_start;
+            let mut depth: u32 = 1;
+            let mut iq: u8 = 0;
+            while j < len && depth > 0 {
+                let ic = bytes[j];
+                if iq != 0 {
+                    if ic == b'\\' && j + 1 < len {
+                        j += 2;
+                        continue;
+                    }
+                    if ic == iq {
+                        iq = 0;
+                    }
+                } else if ic == b'"' || ic == b'\'' {
+                    iq = ic;
+                } else if ic == b'(' {
+                    depth += 1;
+                } else if ic == b')' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                let body = &prelude[body_start..j - 1];
+                let rewritten = namespace_style_query_body(body, full_prefix);
+                if rewritten != body {
+                    if out.is_empty() {
+                        out.reserve(len + 16);
+                    }
+                    out.push_str(&prelude[last_copy..body_start]);
+                    out.push_str(&rewritten);
+                    out.push(')');
+                    last_copy = j;
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return Cow::Borrowed(prelude);
+    }
+    if last_copy < len {
+        out.push_str(&prelude[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+fn namespace_style_query_body(body: &str, full_prefix: &str) -> String {
+    let bytes = body.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len + 16);
+    let mut quote: u8 = 0;
+    let mut paren_stack: Vec<bool> = vec![false]; // after_colon per paren level
+    let mut i = 0;
+    let mut last_copy = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == b'(' {
+            paren_stack.push(false);
+            i += 1;
+            continue;
+        }
+        if c == b')' {
+            if paren_stack.len() > 1 {
+                paren_stack.pop();
+            }
+            i += 1;
+            continue;
+        }
+        if c == b':' {
+            if let Some(top) = paren_stack.last_mut() {
+                *top = true;
+            }
+            i += 1;
+            continue;
+        }
+        let after_colon = paren_stack.last().copied().unwrap_or(false);
+        // var(--prop) anywhere inside style query value or lhs
+        if (c | 32) == b'v'
+            && i + 3 < len
+            && (bytes[i + 1] | 32) == b'a'
+            && (bytes[i + 2] | 32) == b'r'
+            && bytes[i + 3] == b'('
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            let mut j = i + 4;
+            while j < len && is_css_space(bytes[j]) {
+                j += 1;
+            }
+            if j + 1 < len && bytes[j] == b'-' && bytes[j + 1] == b'-' {
+                let name_start = j;
+                j += 2;
+                while j < len && is_custom_prop_ident_byte(bytes[j]) {
+                    j += 1;
+                }
+                if j - name_start > 2 {
+                    let prop_name = &body[name_start..j];
+                    if !prop_name.starts_with(full_prefix) {
+                        out.push_str(&body[last_copy..name_start]);
+                        out.push_str(full_prefix);
+                        out.push_str(&prop_name[2..]);
+                        last_copy = j;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        // Custom property name in declaration/boolean position (`--prop: ...` or `--prop`)
+        if !after_colon && c == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+            let prev = if i > 0 { bytes[i - 1] } else { 0 };
+            if prev == 0 || is_css_space(prev) || prev == b'(' {
+                let name_start = i;
+                let mut j = i + 2;
+                while j < len && is_custom_prop_ident_byte(bytes[j]) {
+                    j += 1;
+                }
+                if j - name_start > 2 {
+                    let prop_name = &body[name_start..j];
+                    if !prop_name.starts_with(full_prefix) {
+                        out.push_str(&body[last_copy..name_start]);
+                        out.push_str(full_prefix);
+                        out.push_str(&prop_name[2..]);
+                        last_copy = j;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if last_copy < len {
+        out.push_str(&body[last_copy..]);
+    }
+    out
+}
+
+/// Namespace both custom property declarations (`--x: ...`) and `var(--x)` references
+/// inside a `@keyframes` raw block.
+pub fn namespace_custom_properties_in_keyframes_block<'a>(
+    raw_block: &'a str,
+    full_prefix: &str,
+) -> Cow<'a, str> {
+    if !raw_block.contains("--") {
+        return Cow::Borrowed(raw_block);
+    }
+    let bytes = raw_block.as_bytes();
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+    let mut brace_depth: u32 = 0;
+    let mut at_decl_start = false;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == b'{' {
+            brace_depth += 1;
+            at_decl_start = true;
+            i += 1;
+            continue;
+        }
+        if c == b'}' {
+            if brace_depth > 0 {
+                brace_depth -= 1;
+            }
+            at_decl_start = false;
+            i += 1;
+            continue;
+        }
+        if c == b';' && brace_depth > 0 {
+            at_decl_start = true;
+            i += 1;
+            continue;
+        }
+        if brace_depth > 0 && at_decl_start {
+            if is_css_space(c) {
+                i += 1;
+                continue;
+            }
+            at_decl_start = false;
+            if c == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
+                let name_start = i;
+                let mut j = i + 2;
+                while j < len && is_custom_prop_ident_byte(bytes[j]) {
+                    j += 1;
+                }
+                let mut k = j;
+                while k < len && is_css_space(bytes[k]) {
+                    k += 1;
+                }
+                if j - name_start > 2 && k < len && bytes[k] == b':' {
+                    let prop_name = &raw_block[name_start..j];
+                    if !prop_name.starts_with(full_prefix) {
+                        if out.is_empty() {
+                            out.reserve(len + 16);
+                        }
+                        out.push_str(&raw_block[last_copy..name_start]);
+                        out.push_str(full_prefix);
+                        out.push_str(&prop_name[2..]);
+                        last_copy = j;
+                    }
+                    i = k + 1;
+                    continue;
+                }
+                i = j;
+                continue;
+            }
+        }
+        // Also rewrite var(--prop) anywhere inside the block.
+        if (c | 32) == b'v'
+            && i + 3 < len
+            && (bytes[i + 1] | 32) == b'a'
+            && (bytes[i + 2] | 32) == b'r'
+            && bytes[i + 3] == b'('
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+        {
+            let mut j = i + 4;
+            while j < len && is_css_space(bytes[j]) {
+                j += 1;
+            }
+            if j + 1 < len && bytes[j] == b'-' && bytes[j + 1] == b'-' {
+                let name_start = j;
+                j += 2;
+                while j < len && is_custom_prop_ident_byte(bytes[j]) {
+                    j += 1;
+                }
+                if j - name_start > 2 {
+                    let prop_name = &raw_block[name_start..j];
+                    if !prop_name.starts_with(full_prefix) {
+                        if out.is_empty() {
+                            out.reserve(len + 16);
+                        }
+                        out.push_str(&raw_block[last_copy..name_start]);
+                        out.push_str(full_prefix);
+                        out.push_str(&prop_name[2..]);
+                        last_copy = j;
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return Cow::Borrowed(raw_block);
+    }
+    if last_copy < len {
+        out.push_str(&raw_block[last_copy..]);
     }
     Cow::Owned(out)
 }
@@ -993,7 +1431,7 @@ pub fn namespace_custom_properties_in_value<'a>(
             if j + 1 < len && bytes[j] == b'-' && bytes[j + 1] == b'-' {
                 let name_start = j;
                 j += 2;
-                while j < len && is_ident_char(bytes[j]) {
+                while j < len && is_custom_prop_ident_byte(bytes[j]) {
                     j += 1;
                 }
                 if j - name_start > 2 {

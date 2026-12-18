@@ -4,6 +4,7 @@
 // touching host globals. Zero side effects on module import.
 
 import { lowerCompartmentScript } from '../realm/compartmentLowerer';
+import { VirtualCookieJar } from '../realm/environment';
 import { VirtualSelection } from '../realm/mdnWave3Platform';
 import {
 	registerCompartmentStackSanitizer,
@@ -274,6 +275,11 @@ export type WorkerBinaryFetchFn = (
 		method?: string;
 		headers?: Record<string, string>;
 		body?: string | Uint8Array;
+		credentials?: RequestCredentials;
+		redirect?: RequestRedirect;
+		mode?: RequestMode;
+		referrer?: string;
+		referrerPolicy?: ReferrerPolicy;
 		signal?: AbortSignal;
 		stream?: boolean;
 	},
@@ -306,6 +312,7 @@ export interface WorkerDomBridgeOptions {
 	onTitleChange?: (title: string) => void;
 	onFlushMutations?: () => void;
 	initialCookies?: string;
+	cookieJar?: VirtualCookieJar;
 	onCookieChange?: (cookieStr: string, rawCookie?: string) => void;
 	onAdSlot?: (slot: WorkerAdSlotInfo) => void;
 	onOpen?: (req: WorkerOpenRequest) => void;
@@ -406,6 +413,7 @@ export interface WorkerDomBridgeHandle {
 	getParentWindowProxy?(): unknown;
 	getSiblingWindowProxy?(nodeId: number): unknown;
 	handleForwardedEvent?(ev: Record<string, unknown>): boolean;
+	releaseCanvas?(nodeId: number): void;
 	dispose(): void;
 }
 
@@ -430,6 +438,10 @@ export interface ResizeObserverEntryLike {
 		readonly blockSize: number;
 	}>;
 	readonly contentBoxSize: ReadonlyArray<{
+		readonly inlineSize: number;
+		readonly blockSize: number;
+	}>;
+	readonly devicePixelContentBoxSize?: ReadonlyArray<{
 		readonly inlineSize: number;
 		readonly blockSize: number;
 	}>;
@@ -3174,65 +3186,154 @@ function deriveBridgeLegacyKeyCode(key?: string, code?: string): number {
 	return 0;
 }
 
+const bridgeIdlHandlerStore = new WeakMap<
+	object,
+	Map<string, (ev: VirtualEvent) => void>
+>();
+
+function installBridgeIdlHandler(proto: object, eventName: string): void {
+	const prop = `on${eventName}`;
+	Object.defineProperty(proto, prop, {
+		configurable: true,
+		enumerable: true,
+		get(this: object) {
+			return bridgeIdlHandlerStore.get(this)?.get(eventName) ?? null;
+		},
+		set(this: VirtualEventTarget, next: unknown) {
+			let map = bridgeIdlHandlerStore.get(this);
+			const prev = map?.get(eventName);
+			if (prev) {
+				this.removeEventListener(eventName, prev);
+				map!.delete(eventName);
+			}
+			if (typeof next === 'function') {
+				const fn = next as (ev: VirtualEvent) => void;
+				if (!map) {
+					map = new Map();
+					bridgeIdlHandlerStore.set(this, map);
+				}
+				map.set(eventName, fn);
+				this.addEventListener(eventName, fn);
+			}
+		},
+	});
+}
+
 function normalizeFetchHeaders(
 	headersInit?: HeadersInit,
 ): Record<string, string> {
-	const out: Record<string, string> = {};
-	if (!headersInit) return out;
+	const byLower = new Map<string, [string, string]>();
+	if (!headersInit) return {};
+	const put = (k: string, v: string) => {
+		byLower.set(k.toLowerCase(), [k, v]);
+	};
 	if (typeof Headers === 'function' && headersInit instanceof Headers) {
 		headersInit.forEach((v, k) => {
-			out[k] = v;
+			put(k, v);
 		});
-		return out;
-	}
-	if (Array.isArray(headersInit)) {
+	} else if (Array.isArray(headersInit)) {
 		for (const pair of headersInit) {
 			if (Array.isArray(pair) && pair.length >= 2) {
-				out[String(pair[0])] = String(pair[1]);
+				put(String(pair[0]), String(pair[1]));
 			}
 		}
-		return out;
-	}
-	if (typeof headersInit === 'object') {
+	} else if (typeof headersInit === 'object') {
 		const rec = headersInit as Record<string, unknown>;
 		if (typeof (rec as { forEach?: unknown }).forEach === 'function') {
 			(
 				rec as { forEach: (cb: (v: string, k: string) => void) => void }
 			).forEach((v, k) => {
-				out[k] = String(v);
+				put(k, String(v));
 			});
-			return out;
+		} else {
+			for (const [k, v] of Object.entries(rec)) {
+				if (v !== undefined) put(k, String(v));
+			}
 		}
-		for (const [k, v] of Object.entries(rec)) {
-			if (v !== undefined) out[k] = String(v);
-		}
+	}
+	const out: Record<string, string> = {};
+	for (const [, [k, v]] of byLower) {
+		out[k] = v;
 	}
 	return out;
 }
 
+function mergeFetchHeadersCaseInsensitive(
+	...sources: Array<Record<string, string> | undefined>
+): Record<string, string> {
+	const byLower = new Map<string, [string, string]>();
+	for (const src of sources) {
+		if (!src) continue;
+		for (const [k, v] of Object.entries(src)) {
+			byLower.set(k.toLowerCase(), [k, v]);
+		}
+	}
+	const out: Record<string, string> = {};
+	for (const [, [k, v]] of byLower) {
+		out[k] = v;
+	}
+	return out;
+}
+
+function hasHeaderCaseInsensitive(
+	headers: Record<string, string>,
+	name: string,
+): boolean {
+	const target = name.toLowerCase();
+	for (const k of Object.keys(headers)) {
+		if (k.toLowerCase() === target) return true;
+	}
+	return false;
+}
+
 async function normalizeFetchBody(
 	body: BodyInit,
-): Promise<string | Uint8Array> {
-	if (typeof body === 'string') return body;
-	if (body instanceof Uint8Array) return body;
-	if (body instanceof ArrayBuffer) return new Uint8Array(body);
+): Promise<{ body: string | Uint8Array; contentType?: string }> {
+	if (typeof body === 'string') {
+		return { body, contentType: 'text/plain;charset=UTF-8' };
+	}
+	if (body instanceof Uint8Array) return { body };
+	if (body instanceof ArrayBuffer) return { body: new Uint8Array(body) };
 	if (ArrayBuffer.isView(body)) {
-		return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+		return {
+			body: new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
+		};
 	}
 	if (typeof Blob !== 'undefined' && body instanceof Blob) {
-		return new Uint8Array(await body.arrayBuffer());
+		return {
+			body: new Uint8Array(await body.arrayBuffer()),
+			contentType: body.type || undefined,
+		};
 	}
 	if (
 		typeof URLSearchParams !== 'undefined' &&
 		body instanceof URLSearchParams
 	) {
-		return body.toString();
+		return {
+			body: body.toString(),
+			contentType: 'application/x-www-form-urlencoded;charset=UTF-8',
+		};
+	}
+	if (typeof FormData !== 'undefined' && body instanceof FormData) {
+		if (typeof Response === 'function') {
+			const res = new Response(body);
+			return {
+				body: new Uint8Array(await res.arrayBuffer()),
+				contentType: res.headers.get('content-type') || undefined,
+			};
+		}
 	}
 	if (typeof Response === 'function') {
-		return new Uint8Array(await new Response(body).arrayBuffer());
+		const res = new Response(body);
+		return {
+			body: new Uint8Array(await res.arrayBuffer()),
+			contentType: res.headers.get('content-type') || undefined,
+		};
 	}
-	return String(body);
+	return { body: String(body), contentType: 'text/plain;charset=UTF-8' };
 }
+
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 class BridgeResponse {
 	readonly status: number;
@@ -3277,10 +3378,17 @@ class BridgeResponse {
 	}
 
 	get bodyUsed(): boolean {
-		return this._bodyUsed || Boolean(this._liveStream?.locked);
+		return (
+			this._bodyUsed ||
+			Boolean(this._liveStream?.locked) ||
+			Boolean(this._stream?.locked)
+		);
 	}
 
 	get body(): ReadableStream<Uint8Array> | null {
+		if (NULL_BODY_STATUSES.has(this.status)) {
+			return null;
+		}
 		if (this._liveStream) {
 			return this._liveStream;
 		}
@@ -3858,12 +3966,18 @@ export function installWorkerDomGlobals(
 		Boolean(priorDoc) &&
 		typeof priorDoc === 'object' &&
 		'cookie' in (priorDoc as object);
+	const cookieJar = options.cookieJar ?? new VirtualCookieJar();
 	const fallbackCookies = new Map<string, string>();
 	if (options.initialCookies) {
 		for (const part of String(options.initialCookies).split(';')) {
 			const trimmed = part.trim();
 			if (!trimmed) continue;
 			parseCookieAssignment(fallbackCookies, trimmed);
+			try {
+				cookieJar.setCookie(trimmed, parseUrlSafe(currentUrl), false);
+			} catch {
+				// Ignore unparseable seed cookies.
+			}
 			if (hasPriorCookie && priorDoc) {
 				try {
 					priorDoc.cookie = trimmed;
@@ -3886,19 +4000,25 @@ export function installWorkerDomGlobals(
 	};
 
 	const setCookie = (value: string): void => {
+		const raw = String(value);
+		try {
+			cookieJar.setCookie(raw, parseUrlSafe(currentUrl), false);
+		} catch {
+			// Ignore malformed cookie strings in the jar mirror.
+		}
 		let wrotePrior = false;
 		if (hasPriorCookie && priorDoc) {
 			try {
-				priorDoc.cookie = String(value);
+				priorDoc.cookie = raw;
 				wrotePrior = true;
 			} catch {
 				// Fall back to in-memory cookie map if prior document throws.
 			}
 		}
 		if (!wrotePrior) {
-			parseCookieAssignment(fallbackCookies, String(value));
+			parseCookieAssignment(fallbackCookies, raw);
 		}
-		options.onCookieChange?.(getCookie(), String(value));
+		options.onCookieChange?.(getCookie(), raw);
 	};
 
 	const updateUrlState = (
@@ -3955,6 +4075,57 @@ export function installWorkerDomGlobals(
 	}
 	Object.freeze(ancestorOriginsObj);
 
+	const isSameDocumentHashNav = (
+		rawInput: string,
+		resolvedUrl: string,
+	): boolean => {
+		const prev = parseUrlSafe(currentUrl);
+		const next = parseUrlSafe(resolvedUrl);
+		if (
+			prev.origin !== next.origin ||
+			prev.pathname !== next.pathname ||
+			prev.search !== next.search
+		) {
+			return false;
+		}
+		return prev.hash !== next.hash || rawInput.trim().startsWith('#');
+	};
+
+	const applySameDocumentHashNav = (
+		resolvedUrl: string,
+		replace: boolean,
+	): void => {
+		const oldURL = currentUrl;
+		if (replace) {
+			historyStack[historyIndex] = {
+				state: historyStack[historyIndex]?.state ?? null,
+				url: resolvedUrl,
+			};
+		} else if (resolvedUrl !== oldURL) {
+			historyStack.length = historyIndex + 1;
+			historyStack.push({ state: null, url: resolvedUrl });
+			historyIndex = historyStack.length - 1;
+		}
+		updateUrlState(resolvedUrl, replace ? { replace: true } : undefined);
+		if (resolvedUrl !== oldURL) {
+			windowEvents.dispatchEvent(
+				new VirtualPopStateEvent('popstate', {
+					bubbles: false,
+					cancelable: false,
+					state: historyStack[historyIndex]?.state ?? null,
+				}),
+			);
+			windowEvents.dispatchEvent(
+				new VirtualHashChangeEvent('hashchange', {
+					bubbles: false,
+					cancelable: false,
+					oldURL,
+					newURL: currentUrl,
+				}),
+			);
+		}
+	};
+
 	const locationObj: Record<string, unknown> = existingLocation ?? {
 		get ancestorOrigins() {
 			return ancestorOriginsObj;
@@ -3963,7 +4134,12 @@ export function installWorkerDomGlobals(
 			return currentUrl;
 		},
 		set href(v: string) {
-			const resolved = parseUrlSafe(String(v), currentUrl).href;
+			const raw = String(v);
+			const resolved = parseUrlSafe(raw, currentUrl).href;
+			if (isSameDocumentHashNav(raw, resolved)) {
+				applySameDocumentHashNav(resolved, false);
+				return;
+			}
 			updateUrlState(resolved);
 			options.onNavigate?.(resolved);
 		},
@@ -4046,12 +4222,22 @@ export function installWorkerDomGlobals(
 			);
 		},
 		assign(url: string) {
-			const resolved = parseUrlSafe(String(url), getBaseUri()).href;
+			const raw = String(url);
+			const resolved = parseUrlSafe(raw, getBaseUri()).href;
+			if (isSameDocumentHashNav(raw, resolved)) {
+				applySameDocumentHashNav(resolved, false);
+				return;
+			}
 			updateUrlState(resolved);
 			options.onNavigate?.(resolved);
 		},
 		replace(url: string) {
-			const resolved = parseUrlSafe(String(url), getBaseUri()).href;
+			const raw = String(url);
+			const resolved = parseUrlSafe(raw, getBaseUri()).href;
+			if (isSameDocumentHashNav(raw, resolved)) {
+				applySameDocumentHashNav(resolved, true);
+				return;
+			}
 			updateUrlState(resolved);
 			options.onNavigate?.(resolved);
 		},
@@ -4124,26 +4310,34 @@ export function installWorkerDomGlobals(
 								method?: string;
 								headers?: HeadersInit;
 								body?: unknown;
+								credentials?: RequestCredentials;
+								redirect?: RequestRedirect;
+								mode?: RequestMode;
+								referrer?: string;
+								referrerPolicy?: ReferrerPolicy;
 								signal?: AbortSignal;
 								arrayBuffer?: () => Promise<ArrayBuffer>;
 								clone?: () => { arrayBuffer?: () => Promise<ArrayBuffer> };
 							})
 						: null;
 				const signal = init?.signal ?? inputReq?.signal;
+				const getAbortReason = (sig: AbortSignal) =>
+					sig.reason ??
+					createBridgeDOMException('The operation was aborted.', 'AbortError');
 				if (signal?.aborted) {
-					throw createBridgeDOMException(
-						'The operation was aborted.',
-						'AbortError',
-					);
+					throw getAbortReason(signal);
 				}
 				const method = init?.method ?? inputReq?.method;
-				const mergedHeaders: Record<string, string> = {
-					...normalizeFetchHeaders(inputReq?.headers),
-					...normalizeFetchHeaders(init?.headers),
-				};
+				const mergedHeaders = mergeFetchHeadersCaseInsensitive(
+					normalizeFetchHeaders(inputReq?.headers),
+					normalizeFetchHeaders(init?.headers),
+				);
 				let bodyPayload: string | Uint8Array | undefined;
+				let inferredContentType: string | undefined;
 				if (init?.body !== undefined && init?.body !== null) {
-					bodyPayload = await normalizeFetchBody(init.body);
+					const normalized = await normalizeFetchBody(init.body);
+					bodyPayload = normalized.body;
+					inferredContentType = normalized.contentType;
 				} else if (
 					inputReq &&
 					inputReq.body !== undefined &&
@@ -4161,10 +4355,26 @@ export function installWorkerDomGlobals(
 						}
 					}
 				}
+				if (
+					inferredContentType &&
+					!hasHeaderCaseInsensitive(mergedHeaders, 'content-type')
+				) {
+					mergedHeaders['content-type'] = inferredContentType;
+				}
+				const credentials = init?.credentials ?? inputReq?.credentials;
+				const redirect = init?.redirect ?? inputReq?.redirect;
+				const mode = init?.mode ?? inputReq?.mode;
+				const referrer = init?.referrer ?? inputReq?.referrer;
+				const referrerPolicy = init?.referrerPolicy ?? inputReq?.referrerPolicy;
 				const reqInit: {
 					method?: string;
 					headers?: Record<string, string>;
 					body?: string | Uint8Array;
+					credentials?: RequestCredentials;
+					redirect?: RequestRedirect;
+					mode?: RequestMode;
+					referrer?: string;
+					referrerPolicy?: ReferrerPolicy;
 					signal?: AbortSignal;
 					stream?: boolean;
 				} = { stream: true };
@@ -4173,6 +4383,13 @@ export function installWorkerDomGlobals(
 					reqInit.headers = mergedHeaders;
 				}
 				if (bodyPayload !== undefined) reqInit.body = bodyPayload;
+				if (credentials !== undefined) reqInit.credentials = credentials;
+				if (redirect !== undefined) reqInit.redirect = redirect;
+				if (mode !== undefined) reqInit.mode = mode;
+				if (referrer !== undefined) reqInit.referrer = referrer;
+				if (referrerPolicy !== undefined) {
+					reqInit.referrerPolicy = referrerPolicy;
+				}
 				if (signal) reqInit.signal = signal;
 
 				let res: WorkerBinaryFetchResult;
@@ -4183,12 +4400,7 @@ export function installWorkerDomGlobals(
 							binaryFetch(resolvedUrl, reqInit),
 							new Promise<never>((_resolve, reject) => {
 								onAbort = () => {
-									reject(
-										createBridgeDOMException(
-											'The operation was aborted.',
-											'AbortError',
-										),
-									);
+									reject(getAbortReason(signal));
 								};
 								signal.addEventListener('abort', onAbort, { once: true });
 							}),
@@ -6279,7 +6491,7 @@ export function installWorkerDomGlobals(
 			return historyStack.length;
 		},
 		get state() {
-			return safeClone(historyStack[historyIndex]?.state ?? null);
+			return historyStack[historyIndex]?.state ?? null;
 		},
 		get scrollRestoration() {
 			return scrollRestoration;
@@ -6710,6 +6922,27 @@ export function installWorkerDomGlobals(
 	markNativeObject(performanceObj, 'Performance');
 
 	// --- XMLHttpRequest backed by fetchFn ---
+	class BridgeXMLHttpRequestUpload extends VirtualEventTarget {
+		declare onloadstart: ((ev: VirtualEvent) => void) | null;
+		declare onprogress: ((ev: VirtualEvent) => void) | null;
+		declare onabort: ((ev: VirtualEvent) => void) | null;
+		declare onerror: ((ev: VirtualEvent) => void) | null;
+		declare onload: ((ev: VirtualEvent) => void) | null;
+		declare ontimeout: ((ev: VirtualEvent) => void) | null;
+		declare onloadend: ((ev: VirtualEvent) => void) | null;
+	}
+	for (const evName of [
+		'loadstart',
+		'progress',
+		'abort',
+		'error',
+		'load',
+		'timeout',
+		'loadend',
+	] as const) {
+		installBridgeIdlHandler(BridgeXMLHttpRequestUpload.prototype, evName);
+	}
+
 	class BridgeXMLHttpRequest extends VirtualEventTarget {
 		static readonly UNSENT = 0;
 		static readonly OPENED = 1;
@@ -6729,20 +6962,21 @@ export function installWorkerDomGlobals(
 		responseURL = '';
 		responseText = '';
 		response: unknown = '';
-		responseType: '' | 'text' | 'json' | 'arraybuffer' | 'blob' = '';
+		responseType: '' | 'text' | 'json' | 'arraybuffer' | 'blob' | 'document' =
+			'';
 		responseXML: VirtualDocument | null = null;
 		timeout = 0;
 		withCredentials = false;
-		readonly upload = new VirtualEventTarget();
+		readonly upload = new BridgeXMLHttpRequestUpload();
 
-		onreadystatechange: ((ev: VirtualEvent) => void) | null = null;
-		onload: ((ev: VirtualEvent) => void) | null = null;
-		onerror: ((ev: VirtualEvent) => void) | null = null;
-		onabort: ((ev: VirtualEvent) => void) | null = null;
-		ontimeout: ((ev: VirtualEvent) => void) | null = null;
-		onprogress: ((ev: VirtualEvent) => void) | null = null;
-		onloadstart: ((ev: VirtualEvent) => void) | null = null;
-		onloadend: ((ev: VirtualEvent) => void) | null = null;
+		declare onreadystatechange: ((ev: VirtualEvent) => void) | null;
+		declare onload: ((ev: VirtualEvent) => void) | null;
+		declare onerror: ((ev: VirtualEvent) => void) | null;
+		declare onabort: ((ev: VirtualEvent) => void) | null;
+		declare ontimeout: ((ev: VirtualEvent) => void) | null;
+		declare onprogress: ((ev: VirtualEvent) => void) | null;
+		declare onloadstart: ((ev: VirtualEvent) => void) | null;
+		declare onloadend: ((ev: VirtualEvent) => void) | null;
 
 		private method = 'GET';
 		private requestUrl = '';
@@ -6751,15 +6985,40 @@ export function installWorkerDomGlobals(
 		private abortController: AbortController | null = null;
 		private timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-		private emit(type: string): void {
-			const ev = new VirtualEvent(type, { bubbles: false, cancelable: false });
-			const handler = (
-				this as unknown as Record<string, ((e: VirtualEvent) => void) | null>
-			)[`on${type}`];
-			if (typeof handler === 'function') {
-				handler.call(this, ev);
-			}
+		private emit(
+			type: string,
+			progress?: {
+				loaded?: number;
+				total?: number;
+				lengthComputable?: boolean;
+			},
+		): void {
+			const isProgress =
+				type === 'loadstart' ||
+				type === 'progress' ||
+				type === 'abort' ||
+				type === 'error' ||
+				type === 'load' ||
+				type === 'timeout' ||
+				type === 'loadend';
+			const ev = isProgress
+				? new VirtualProgressEvent(type, {
+						bubbles: false,
+						cancelable: false,
+						lengthComputable: Boolean(progress?.lengthComputable),
+						loaded: progress?.loaded ?? 0,
+						total: progress?.total ?? 0,
+					})
+				: new VirtualEvent(type, { bubbles: false, cancelable: false });
 			this.dispatchEvent(ev);
+		}
+
+		private clearPendingTimeout(): void {
+			if (this.timeoutId !== null) {
+				ownedTimers.delete(this.timeoutId);
+				clearTimeout(this.timeoutId);
+				this.timeoutId = null;
+			}
 		}
 
 		private setReadyState(state: number): void {
@@ -6768,6 +7027,12 @@ export function installWorkerDomGlobals(
 		}
 
 		open(method: string, url: string | URL): void {
+			this.clearPendingTimeout();
+			if (this.abortController) {
+				this.abortController.abort();
+				activeXhrControllers.delete(this.abortController);
+				this.abortController = null;
+			}
 			this.method = String(method).toUpperCase();
 			this.requestUrl = parseUrlSafe(String(url), getBaseUri()).href;
 			this.requestHeaders.clear();
@@ -6906,29 +7171,83 @@ export function installWorkerDomGlobals(
 							this.responseHeaders.set(k.toLowerCase(), v);
 						});
 					}
+					const contentLengthHeader =
+						this.responseHeaders.get('content-length');
+					const totalBytes =
+						contentLengthHeader !== undefined &&
+						Number.isFinite(Number(contentLengthHeader)) &&
+						Number(contentLengthHeader) > 0
+							? Number(contentLengthHeader)
+							: 0;
+					const hasTotal = totalBytes > 0;
+					let loadedBytes = 0;
 					this.setReadyState(BridgeXMLHttpRequest.HEADERS_RECEIVED);
 
 					if (this.responseType === 'arraybuffer') {
 						this.setReadyState(BridgeXMLHttpRequest.LOADING);
-						this.emit('progress');
-						this.response = await resp.arrayBuffer();
+						const buf = await resp.arrayBuffer();
+						loadedBytes = buf.byteLength;
+						this.response = buf;
+						this.emit('progress', {
+							loaded: loadedBytes,
+							total: hasTotal ? totalBytes : loadedBytes,
+							lengthComputable: hasTotal || loadedBytes > 0,
+						});
 					} else if (this.responseType === 'blob') {
 						this.setReadyState(BridgeXMLHttpRequest.LOADING);
-						this.emit('progress');
-						this.response =
+						const blob =
 							typeof resp.blob === 'function'
 								? await resp.blob()
 								: new Blob([await resp.arrayBuffer()]);
+						loadedBytes = blob.size;
+						this.response = blob;
+						this.emit('progress', {
+							loaded: loadedBytes,
+							total: hasTotal ? totalBytes : loadedBytes,
+							lengthComputable: hasTotal || loadedBytes > 0,
+						});
 					} else if (this.responseType === 'json') {
 						this.setReadyState(BridgeXMLHttpRequest.LOADING);
-						this.emit('progress');
 						const text = await resp.text();
+						loadedBytes = new TextEncoder().encode(text).byteLength;
 						this.responseText = text;
 						try {
 							this.response = JSON.parse(text);
 						} catch {
 							this.response = null;
 						}
+						this.emit('progress', {
+							loaded: loadedBytes,
+							total: hasTotal ? totalBytes : loadedBytes,
+							lengthComputable: hasTotal || loadedBytes > 0,
+						});
+					} else if (this.responseType === 'document') {
+						this.setReadyState(BridgeXMLHttpRequest.LOADING);
+						const text = await resp.text();
+						loadedBytes = new TextEncoder().encode(text).byteLength;
+						this.responseText = text;
+						const ct = (this.responseHeaders.get('content-type') || 'text/html')
+							.split(';')[0]
+							.trim()
+							.toLowerCase();
+						const parseMime =
+							ct === 'text/xml' ||
+							ct === 'application/xml' ||
+							ct === 'image/svg+xml' ||
+							ct === 'application/xhtml+xml'
+								? ct
+								: 'text/html';
+						const parsedDoc = new BridgeDOMParser().parseFromString(
+							text,
+							parseMime,
+						);
+						this.responseXML = parsedDoc;
+						this.response = parsedDoc;
+						this.emit('progress', {
+							loaded: loadedBytes,
+							total: hasTotal ? totalBytes : loadedBytes,
+							lengthComputable: hasTotal || loadedBytes > 0,
+						});
 					} else if (resp.body && typeof resp.body.getReader === 'function') {
 						const reader = resp.body.getReader();
 						const decoder = new TextDecoder('utf-8');
@@ -6946,6 +7265,7 @@ export function installWorkerDomGlobals(
 								if (done) break;
 								if (disposed || controller.signal.aborted) break;
 								if (value && value.byteLength > 0) {
+									loadedBytes += value.byteLength;
 									const chunkText = decoder.decode(value, { stream: true });
 									if (chunkText.length > 0) {
 										accumulated += chunkText;
@@ -6958,7 +7278,11 @@ export function installWorkerDomGlobals(
 											this.readyState = BridgeXMLHttpRequest.LOADING;
 											this.emit('readystatechange');
 										}
-										this.emit('progress');
+										this.emit('progress', {
+											loaded: loadedBytes,
+											total: totalBytes,
+											lengthComputable: hasTotal,
+										});
 									}
 								}
 							}
@@ -6975,12 +7299,20 @@ export function installWorkerDomGlobals(
 										this.readyState = BridgeXMLHttpRequest.LOADING;
 										this.emit('readystatechange');
 									}
-									this.emit('progress');
+									this.emit('progress', {
+										loaded: loadedBytes,
+										total: hasTotal ? totalBytes : loadedBytes,
+										lengthComputable: hasTotal,
+									});
 								} else if (!emittedLoading) {
 									this.responseText = accumulated;
 									this.response = accumulated;
 									this.setReadyState(BridgeXMLHttpRequest.LOADING);
-									this.emit('progress');
+									this.emit('progress', {
+										loaded: loadedBytes,
+										total: hasTotal ? totalBytes : loadedBytes,
+										lengthComputable: hasTotal,
+									});
 								}
 							}
 						} finally {
@@ -6989,24 +7321,30 @@ export function installWorkerDomGlobals(
 						}
 					} else {
 						this.setReadyState(BridgeXMLHttpRequest.LOADING);
-						this.emit('progress');
 						const text = await resp.text();
+						loadedBytes = new TextEncoder().encode(text).byteLength;
 						this.responseText = text;
 						this.response = text;
+						this.emit('progress', {
+							loaded: loadedBytes,
+							total: hasTotal ? totalBytes : loadedBytes,
+							lengthComputable: hasTotal || loadedBytes > 0,
+						});
 					}
 
-					if (this.timeoutId !== null) {
-						ownedTimers.delete(this.timeoutId);
-						clearTimeout(this.timeoutId);
-						this.timeoutId = null;
-					}
+					this.clearPendingTimeout();
 					activeXhrControllers.delete(controller);
 					this.abortController = null;
 					if (disposed || controller.signal.aborted) return;
 
+					const finalProgress = {
+						loaded: loadedBytes,
+						total: hasTotal ? totalBytes : loadedBytes,
+						lengthComputable: hasTotal || loadedBytes > 0,
+					};
 					this.setReadyState(BridgeXMLHttpRequest.DONE);
-					this.emit('load');
-					this.emit('loadend');
+					this.emit('load', finalProgress);
+					this.emit('loadend', finalProgress);
 				})
 				.catch(() => {
 					if (this.timeoutId !== null) {
@@ -7030,6 +7368,19 @@ export function installWorkerDomGlobals(
 					this.emit('loadend');
 				});
 		}
+	}
+
+	for (const evName of [
+		'readystatechange',
+		'load',
+		'error',
+		'abort',
+		'timeout',
+		'progress',
+		'loadstart',
+		'loadend',
+	] as const) {
+		installBridgeIdlHandler(BridgeXMLHttpRequest.prototype, evName);
 	}
 
 	// --- Observers ---
@@ -7129,6 +7480,10 @@ export function installWorkerDomGlobals(
 			readonly inlineSize: number;
 			readonly blockSize: number;
 		}>;
+		declare readonly devicePixelContentBoxSize: ReadonlyArray<{
+			readonly inlineSize: number;
+			readonly blockSize: number;
+		}>;
 
 		constructor(init: ResizeObserverEntryLike) {
 			this._init = init;
@@ -7173,6 +7528,7 @@ export function installWorkerDomGlobals(
 		'contentRect',
 		'borderBoxSize',
 		'contentBoxSize',
+		'devicePixelContentBoxSize',
 	] as const) {
 		Object.defineProperty(BridgeResizeObserverEntry.prototype, prop, {
 			configurable: true,
@@ -7214,11 +7570,17 @@ export function installWorkerDomGlobals(
 				inlineSize: rect.width,
 				blockSize: rect.height,
 			});
+			const dpr = devicePixelRatio > 0 ? devicePixelRatio : 1;
+			const devicePixelBox = Object.freeze({
+				inlineSize: Math.round(rect.width * dpr),
+				blockSize: Math.round(rect.height * dpr),
+			});
 			return new BridgeResizeObserverEntry({
 				target: el,
 				contentRect: rect,
 				borderBoxSize: Object.freeze([box]),
 				contentBoxSize: Object.freeze([box]),
+				devicePixelContentBoxSize: Object.freeze([devicePixelBox]),
 			});
 		}
 
@@ -7311,7 +7673,13 @@ export function installWorkerDomGlobals(
 				const disp = cur.style.getPropertyValue('display').trim().toLowerCase();
 				if (disp === 'none') return true;
 			}
-			cur = cur.parentNode;
+			if (cur.parentNode) {
+				cur = cur.parentNode;
+			} else if (cur instanceof VirtualShadowRoot) {
+				cur = cur.host;
+			} else {
+				cur = null;
+			}
 		}
 		return false;
 	};
@@ -7347,9 +7715,20 @@ export function installWorkerDomGlobals(
 			this.root = init.root ?? null;
 			this.rootMargin = init.rootMargin ?? '0px 0px 0px 0px';
 			const rawThreshold = init.threshold ?? 0;
-			this.thresholds = Object.freeze(
-				Array.isArray(rawThreshold) ? rawThreshold.slice() : [rawThreshold],
-			);
+			const normalizedThresholds = (
+				Array.isArray(rawThreshold) ? rawThreshold : [rawThreshold]
+			).map((t) => {
+				const num = Number(t);
+				if (!Number.isFinite(num) || num < 0 || num > 1) {
+					throw new RangeError(
+						"Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1.",
+					);
+				}
+				return num;
+			});
+			if (normalizedThresholds.length === 0) normalizedThresholds.push(0);
+			normalizedThresholds.sort((a, b) => a - b);
+			this.thresholds = Object.freeze(normalizedThresholds);
 		}
 
 		private computeEntry(el: VirtualElement): BridgeIntersectionObserverEntry {
@@ -7461,13 +7840,30 @@ export function installWorkerDomGlobals(
 		_checkChanges(): void {
 			if (disposed || this.targets.size === 0) return;
 			const changed: BridgeIntersectionObserverEntry[] = [];
+			const crossesThreshold = (
+				prevRatio: number,
+				nextRatio: number,
+			): boolean => {
+				for (const t of this.thresholds) {
+					if (
+						(prevRatio < t && nextRatio >= t) ||
+						(prevRatio >= t && nextRatio < t)
+					) {
+						return true;
+					}
+					if (t === 0 && (prevRatio === 0) !== (nextRatio === 0)) {
+						return true;
+					}
+				}
+				return false;
+			};
 			for (const el of Array.from(this.targets)) {
 				const entry = this.computeEntry(el);
 				const prev = this.lastStates.get(el);
 				if (
 					!prev ||
 					prev.intersecting !== entry.isIntersecting ||
-					Math.abs(prev.ratio - entry.intersectionRatio) > 0.01
+					crossesThreshold(prev.ratio, entry.intersectionRatio)
 				) {
 					this.lastStates.set(el, {
 						intersecting: entry.isIntersecting,
@@ -9220,9 +9616,18 @@ export function installWorkerDomGlobals(
 		static revokeObjectURL(url: string): void {
 			objectUrlBlobs.delete(String(url));
 		}
+
+		static parse(url: string | URL, base?: string | URL): BridgeURL | null {
+			try {
+				return new BridgeURL(url, base);
+			} catch {
+				return null;
+			}
+		}
 	}
 	markNative(BridgeURL.createObjectURL, 'createObjectURL', 1);
 	markNative(BridgeURL.revokeObjectURL, 'revokeObjectURL', 1);
+	markNative(BridgeURL.parse, 'parse', 1);
 	const urlProtoDescs = Object.getOwnPropertyDescriptors(URL.prototype);
 	for (const key of Object.keys(urlProtoDescs)) {
 		if (
@@ -9774,13 +10179,12 @@ export function installWorkerDomGlobals(
 					ws.readyState = 1;
 					if (typeof ev.protocol === 'string') ws.protocol = ev.protocol;
 					if (typeof ev.extensions === 'string') ws.extensions = ev.extensions;
-					const openEv = new VirtualEvent('open', {
-						bubbles: false,
-						cancelable: false,
-					});
-					if (typeof ws.onopen === 'function') {
-						ws.onopen.call(ws, openEv);
-					}
+					const openEv = markVirtualEventTrusted(
+						new VirtualEvent('open', {
+							bubbles: false,
+							cancelable: false,
+						}),
+					);
 					ws.dispatchEvent(openEv);
 				} else if (type === 'message') {
 					if (ws.readyState !== 1 && ws.readyState !== 2) return;
@@ -9850,18 +10254,14 @@ export function installWorkerDomGlobals(
 							origin,
 						}),
 					);
-					if (typeof ws.onmessage === 'function') {
-						ws.onmessage.call(ws, msgEv);
-					}
 					ws.dispatchEvent(msgEv);
 				} else if (type === 'error') {
-					const errEv = new VirtualEvent('error', {
-						bubbles: false,
-						cancelable: false,
-					});
-					if (typeof ws.onerror === 'function') {
-						ws.onerror.call(ws, errEv);
-					}
+					const errEv = markVirtualEventTrusted(
+						new VirtualEvent('error', {
+							bubbles: false,
+							cancelable: false,
+						}),
+					);
 					ws.dispatchEvent(errEv);
 				} else if (type === 'close') {
 					if (ws.readyState === 3 && !openWebSockets.has(wsId)) return;
@@ -9871,16 +10271,15 @@ export function installWorkerDomGlobals(
 					const reason = typeof ev.reason === 'string' ? ev.reason : '';
 					const wasClean =
 						typeof ev.wasClean === 'boolean' ? ev.wasClean : code === 1000;
-					const closeEv = new VirtualCloseEvent('close', {
-						bubbles: false,
-						cancelable: false,
-						code,
-						reason,
-						wasClean,
-					});
-					if (typeof ws.onclose === 'function') {
-						ws.onclose.call(ws, closeEv);
-					}
+					const closeEv = markVirtualEventTrusted(
+						new VirtualCloseEvent('close', {
+							bubbles: false,
+							cancelable: false,
+							code,
+							reason,
+							wasClean,
+						}),
+					);
 					ws.dispatchEvent(closeEv);
 				}
 			});
@@ -9900,10 +10299,12 @@ export function installWorkerDomGlobals(
 			extensions = '';
 			protocol = '';
 			private _binaryType: 'blob' | 'arraybuffer' = 'blob';
-			onopen: ((ev: VirtualEvent) => void) | null = null;
-			onmessage: ((ev: VirtualEvent) => void) | null = null;
-			onerror: ((ev: VirtualEvent) => void) | null = null;
-			onclose: ((ev: VirtualEvent) => void) | null = null;
+			private _sendQueue: Promise<void> = Promise.resolve();
+			private _pendingAsyncSends = 0;
+			declare onopen: ((ev: VirtualEvent) => void) | null;
+			declare onmessage: ((ev: VirtualEvent) => void) | null;
+			declare onerror: ((ev: VirtualEvent) => void) | null;
+			declare onclose: ((ev: VirtualEvent) => void) | null;
 
 			constructor(url: string | URL, protocols?: string | string[]) {
 				super();
@@ -9982,12 +10383,30 @@ export function installWorkerDomGlobals(
 					);
 				}
 				if (this.readyState !== 1) return;
+				const dispatchPayload = (
+					payload: string | Uint8Array,
+					size: number,
+				): void => {
+					if (this._pendingAsyncSends > 0) {
+						this.bufferedAmount += size;
+						this._pendingAsyncSends++;
+						this._sendQueue = this._sendQueue.then(() => {
+							this._pendingAsyncSends--;
+							this.bufferedAmount = Math.max(0, this.bufferedAmount - size);
+							if (!disposed && this.readyState === 1) {
+								wsBridge.send(this._wsId, payload);
+							}
+						});
+						return;
+					}
+					wsBridge.send(this._wsId, payload);
+				};
 				if (typeof data === 'string') {
-					wsBridge.send(this._wsId, data);
+					dispatchPayload(data, new TextEncoder().encode(data).byteLength);
 					return;
 				}
 				if (data instanceof Uint8Array) {
-					wsBridge.send(this._wsId, data);
+					dispatchPayload(data, data.byteLength);
 					return;
 				}
 				if (
@@ -9995,25 +10414,42 @@ export function installWorkerDomGlobals(
 					(typeof SharedArrayBuffer !== 'undefined' &&
 						data instanceof SharedArrayBuffer)
 				) {
-					wsBridge.send(this._wsId, new Uint8Array(data));
+					const view = new Uint8Array(data);
+					dispatchPayload(view, view.byteLength);
 					return;
 				}
 				if (ArrayBuffer.isView(data)) {
-					wsBridge.send(
-						this._wsId,
-						new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+					const view = new Uint8Array(
+						data.buffer,
+						data.byteOffset,
+						data.byteLength,
 					);
+					dispatchPayload(view, view.byteLength);
 					return;
 				}
 				if (typeof Blob !== 'undefined' && data instanceof Blob) {
-					void data.arrayBuffer().then((buf) => {
-						if (!disposed && this.readyState === 1) {
-							wsBridge.send(this._wsId, new Uint8Array(buf));
-						}
-					});
+					const size = data.size;
+					this.bufferedAmount += size;
+					this._pendingAsyncSends++;
+					this._sendQueue = this._sendQueue
+						.then(() => data.arrayBuffer())
+						.then(
+							(buf) => {
+								this._pendingAsyncSends--;
+								this.bufferedAmount = Math.max(0, this.bufferedAmount - size);
+								if (!disposed && this.readyState === 1) {
+									wsBridge.send(this._wsId, new Uint8Array(buf));
+								}
+							},
+							() => {
+								this._pendingAsyncSends--;
+								this.bufferedAmount = Math.max(0, this.bufferedAmount - size);
+							},
+						);
 					return;
 				}
-				wsBridge.send(this._wsId, String(data));
+				const str = String(data);
+				dispatchPayload(str, new TextEncoder().encode(str).byteLength);
 			}
 
 			close(code?: number, reason?: string): void {
@@ -10060,6 +10496,9 @@ export function installWorkerDomGlobals(
 			});
 		}
 
+		for (const evName of ['open', 'message', 'error', 'close'] as const) {
+			installBridgeIdlHandler(BridgeWebSocket.prototype, evName);
+		}
 		defineGlobal(target, 'WebSocket', BridgeWebSocket);
 		markNativePrototype(BridgeWebSocket, 'WebSocket');
 	}
@@ -10146,13 +10585,22 @@ export function installWorkerDomGlobals(
 							return ctrl.signal;
 						}
 					}
-					const onAbort = (sig: AbortSignal) => () => {
-						if (!ctrl.signal.aborted) {
-							ctrl.abort(sig.reason);
+					const listeners: Array<{ sig: AbortSignal; fn: () => void }> = [];
+					const cleanup = () => {
+						for (const item of listeners) {
+							item.sig.removeEventListener('abort', item.fn);
 						}
+						listeners.length = 0;
 					};
 					for (const sig of list) {
-						sig.addEventListener('abort', onAbort(sig), { once: true });
+						const fn = () => {
+							cleanup();
+							if (!ctrl.signal.aborted) {
+								ctrl.abort(sig.reason);
+							}
+						};
+						listeners.push({ sig, fn });
+						sig.addEventListener('abort', fn, { once: true });
 					}
 					return ctrl.signal;
 				},
@@ -10165,7 +10613,8 @@ export function installWorkerDomGlobals(
 				value: function timeout(ms: number): AbortSignal {
 					const ctrl = new AbortController();
 					const delay = Math.max(0, Number(ms) || 0);
-					setTimeout(() => {
+					const timer = setTimeout(() => {
+						ownedTimers.delete(timer);
 						if (!ctrl.signal.aborted) {
 							ctrl.abort(
 								createBridgeDOMException(
@@ -10175,6 +10624,13 @@ export function installWorkerDomGlobals(
 							);
 						}
 					}, delay);
+					ownedTimers.add(timer);
+					if (
+						typeof (timer as unknown as { unref?: () => void }).unref ===
+						'function'
+					) {
+						(timer as unknown as { unref: () => void }).unref();
+					}
 					return ctrl.signal;
 				},
 			});
@@ -10200,6 +10656,12 @@ export function installWorkerDomGlobals(
 				} else {
 					super(input, init);
 				}
+			}
+
+			override clone(): Request {
+				const cloned = super.clone();
+				Object.setPrototypeOf(cloned, BridgeRequest.prototype);
+				return cloned;
 			}
 		}
 		hostBuiltins.push(['Request', BridgeRequest]);
@@ -10999,7 +11461,9 @@ export function installWorkerDomGlobals(
 	// FontFace, CSS, Selection, Range, TreeWalker, NodeIterator, and XPathResult.
 	const platformApis = installWorkerPlatformApis(target, {
 		url: currentUrl,
+		getUrl: () => currentUrl,
 		origin: currentOrigin,
+		cookieJar,
 		fetchFn: boundFetch ?? options.fetchFn,
 		resolveBlobUrl: (blobUrl: string) => objectUrlBlobs.get(blobUrl),
 		getNavigatorSnapshot: () => {
@@ -11722,12 +12186,6 @@ export function installWorkerDomGlobals(
 				sourceOrigin,
 				entry?.proxy ?? null,
 			);
-			const onmsg = (
-				target as { onmessage?: ((e: VirtualEvent) => void) | null }
-			).onmessage;
-			if (typeof onmsg === 'function') {
-				onmsg.call(windowProxy, ev);
-			}
 			windowEvents.dispatchEvent(ev);
 		},
 		dispatchOpenerMessage(data: unknown, sourceOrigin = currentOrigin): void {
@@ -11739,12 +12197,6 @@ export function installWorkerDomGlobals(
 				sourceOrigin,
 				source,
 			);
-			const onmsg = (
-				target as { onmessage?: ((e: VirtualEvent) => void) | null }
-			).onmessage;
-			if (typeof onmsg === 'function') {
-				onmsg.call(windowProxy, ev);
-			}
 			windowEvents.dispatchEvent(ev);
 		},
 		resolveBlobUrl(url: string): Blob | undefined {
@@ -11772,12 +12224,6 @@ export function installWorkerDomGlobals(
 				source,
 				ports,
 			);
-			const onmsg = (
-				target as { onmessage?: ((e: VirtualEvent) => void) | null }
-			).onmessage;
-			if (typeof onmsg === 'function') {
-				onmsg.call(windowProxy, ev);
-			}
 			windowEvents.dispatchEvent(ev);
 		},
 		getIFrameContentWindowById(nodeId: number): unknown {
@@ -11802,6 +12248,9 @@ export function installWorkerDomGlobals(
 			);
 		},
 		handleForwardedEvent,
+		releaseCanvas(nodeId: number): void {
+			graphicsMediaApis.releaseCanvas?.(nodeId);
+		},
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;

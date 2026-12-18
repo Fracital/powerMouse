@@ -174,9 +174,13 @@ pub fn decompress_block(src: &[u8], max_output_bytes: usize) -> Option<Vec<u8>> 
 		}
 
 		let start = out.len() - offset;
-		for i in 0..match_len {
-			let byte = out[start + i];
-			out.push(byte);
+		if offset >= match_len {
+			out.extend_from_within(start..start + match_len);
+		} else {
+			for i in 0..match_len {
+				let byte = out[start + i];
+				out.push(byte);
+			}
 		}
 	}
 

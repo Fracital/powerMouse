@@ -424,7 +424,7 @@ describe('ScopedCSS', () => {
 			remapRootSelector(
 				':root, html.dark > body#app, .my-html, [data-body="1"]',
 			),
-			'.vdom-html, .vdom-html.dark > .vdom-body#app, .my-html, [data-body="1"]',
+			'.vdom-html, div:where(.vdom-html).dark > div:where(.vdom-body)#app, .my-html, [data-body="1"]',
 		);
 
 		const rawCss = `
@@ -449,7 +449,9 @@ describe('ScopedCSS', () => {
 		assert.deepEqual(vp1.imports, ['https://site.test/theme.css']);
 		assert.ok(vp1.css.includes('.vdom-html { --accent: #ff0088; }'));
 		assert.ok(
-			vp1.css.includes('.vdom-html { font-size: 16px; --vdom-rem: 16px; }'),
+			vp1.css.includes(
+				'div:where(.vdom-html) { font-size: 16px; --vdom-rem: 16px; }',
+			),
 		);
 		assert.ok(vp1.css.includes('url("https://site.test/img/bg.png")'));
 		assert.ok(
@@ -674,7 +676,7 @@ describe('ViewportHost', () => {
 
 		assert.ok(
 			host.appliedStyleSheetTexts.some((s) =>
-				s.includes('.vdom-body { color: teal; }'),
+				s.includes('div:where(.vdom-body) { color: teal; }'),
 			),
 		);
 		assert.equal(btn.getBoundingClientRect().width, 120);

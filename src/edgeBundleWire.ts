@@ -1386,7 +1386,8 @@ export function pbBrotliSupported(): boolean {
 
 /**
  * Set `PB_FLAG.BROTLI` and `PB_FLAG.GZIP` on request flags when enabled and
- * decodable in the current realm, clearing unsupported bits.
+ * immediately decodable in the current realm (native or already-ready WASM),
+ * falling back to zero-latency native `GZIP` until Brotli WASM is ready.
  */
 export function applyCompressionFlags(
 	baseFlags: number,
@@ -1396,8 +1397,16 @@ export function applyCompressionFlags(
 	let flags = baseFlags;
 	const askBrotli = wantBrotli || (flags & PB_FLAG.BROTLI) !== 0;
 	const askGzip = wantGzip || (flags & PB_FLAG.GZIP) !== 0;
+	const brotliReadyNow =
+		brotliDecoderPreference === 'none'
+			? false
+			: brotliDecoderPreference === 'native'
+				? pbNativeBrotliSupported()
+				: brotliDecoderPreference === 'wasm'
+					? isBrotliDecWasmReady()
+					: pbNativeBrotliSupported() || isBrotliDecWasmReady();
 	flags =
-		askBrotli && pbBrotliSupported()
+		askBrotli && brotliReadyNow
 			? flags | PB_FLAG.BROTLI
 			: flags & ~PB_FLAG.BROTLI;
 	flags =
@@ -1486,10 +1495,13 @@ export async function inflatePageBundleEntry(
 
 /**
  * Incremental streaming decoder for concatenated `u32 frame_len + masked_frame` chunks.
+ * Uses a chunk queue instead of repeated buffer concatenation to stay O(N).
  */
 export class PageBundleStreamDecoder {
 	private readonly responseKey: Uint8Array;
-	private pending: Uint8Array = new Uint8Array(0);
+	private chunks: Uint8Array[] = [];
+	private headOffset = 0;
+	private bufferedBytes = 0;
 
 	constructor(responseKey: Uint8Array) {
 		if (responseKey.length !== PB_KEY_LEN) {
@@ -1500,42 +1512,95 @@ export class PageBundleStreamDecoder {
 		this.responseKey = new Uint8Array(responseKey);
 	}
 
+	private peekU32LE(): number {
+		const b0 = this.peekByte(0);
+		const b1 = this.peekByte(1);
+		const b2 = this.peekByte(2);
+		const b3 = this.peekByte(3);
+		return (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) >>> 0;
+	}
+
+	private peekByte(index: number): number {
+		let rem = index;
+		for (let i = 0; i < this.chunks.length; i++) {
+			const c = this.chunks[i];
+			const start = i === 0 ? this.headOffset : 0;
+			const avail = c.byteLength - start;
+			if (rem < avail) {
+				return c[start + rem];
+			}
+			rem -= avail;
+		}
+		return 0;
+	}
+
+	private skip(count: number): void {
+		let rem = count;
+		this.bufferedBytes -= count;
+		while (rem > 0 && this.chunks.length > 0) {
+			const head = this.chunks[0];
+			const avail = head.byteLength - this.headOffset;
+			if (rem < avail) {
+				this.headOffset += rem;
+				return;
+			}
+			rem -= avail;
+			this.chunks.shift();
+			this.headOffset = 0;
+		}
+	}
+
+	private readSlice(count: number): Uint8Array {
+		if (count === 0) return new Uint8Array(0);
+		const head = this.chunks[0];
+		const headAvail = head.byteLength - this.headOffset;
+		if (headAvail >= count) {
+			const slice = head.subarray(this.headOffset, this.headOffset + count);
+			this.skip(count);
+			return slice;
+		}
+		const out = new Uint8Array(count);
+		let outPos = 0;
+		let rem = count;
+		while (rem > 0 && this.chunks.length > 0) {
+			const c = this.chunks[0];
+			const start = this.headOffset;
+			const take = Math.min(rem, c.byteLength - start);
+			out.set(c.subarray(start, start + take), outPos);
+			outPos += take;
+			rem -= take;
+			if (start + take >= c.byteLength) {
+				this.chunks.shift();
+				this.headOffset = 0;
+			} else {
+				this.headOffset = start + take;
+			}
+		}
+		this.bufferedBytes -= count;
+		return out;
+	}
+
 	push(chunk: Uint8Array): PageBundleEntry[] {
 		if (chunk.byteLength === 0) return [];
-		let buf: Uint8Array;
-		if (this.pending.byteLength === 0) {
-			buf = chunk;
-		} else {
-			buf = new Uint8Array(this.pending.byteLength + chunk.byteLength);
-			buf.set(this.pending, 0);
-			buf.set(chunk, this.pending.byteLength);
-		}
+		this.chunks.push(chunk);
+		this.bufferedBytes += chunk.byteLength;
 
 		const entries: PageBundleEntry[] = [];
-		let offset = 0;
-
-		while (offset + 4 <= buf.byteLength) {
-			const view = new DataView(buf.buffer, buf.byteOffset + offset, 4);
-			const frameLen = view.getUint32(0, true);
-			if (offset + 4 + frameLen > buf.byteLength) {
+		while (this.bufferedBytes >= 4) {
+			const frameLen = this.peekU32LE();
+			if (this.bufferedBytes < 4 + frameLen) {
 				break;
 			}
-			const frameSlice = buf.subarray(offset + 4, offset + 4 + frameLen);
+			this.skip(4);
+			const frameSlice = this.readSlice(frameLen);
 			entries.push(decodePageBundleFrame(frameSlice, this.responseKey));
-			offset += 4 + frameLen;
-		}
-
-		if (offset < buf.byteLength) {
-			this.pending = buf.slice(offset);
-		} else {
-			this.pending = new Uint8Array(0);
 		}
 
 		return entries;
 	}
 
 	get pendingBytes(): number {
-		return this.pending.byteLength;
+		return this.bufferedBytes;
 	}
 }
 
@@ -1547,6 +1612,11 @@ function isReadableStream(src: unknown): src is ReadableStream<Uint8Array> {
 	);
 }
 
+export interface DecodePageBundleStreamOptions {
+	/** Retain decoded entries in the returned `entries` array (default true). */
+	retainEntries?: boolean;
+}
+
 /**
  * Decode a Page Bundle v1 response stream, invoking `onEntry` as each frame arrives.
  */
@@ -1554,7 +1624,9 @@ export async function decodePageBundleStream(
 	source: ReadableStream<Uint8Array> | AsyncIterable<Uint8Array> | Uint8Array,
 	responseKey: Uint8Array,
 	onEntry?: (entry: PageBundleEntry) => void | Promise<void>,
+	options?: DecodePageBundleStreamOptions,
 ): Promise<PageBundleDecodeResult> {
+	const retainEntries = options?.retainEntries !== false;
 	const decoder = new PageBundleStreamDecoder(responseKey);
 	const entries: PageBundleEntry[] = [];
 	let htmlEntry: PageBundleEntry | null = null;
@@ -1567,7 +1639,9 @@ export async function decodePageBundleStream(
 	const emit = async (decoded: PageBundleEntry[]): Promise<void> => {
 		for (const wireEntry of decoded) {
 			const entry = await inflatePageBundleEntry(wireEntry);
-			entries.push(entry);
+			if (retainEntries) {
+				entries.push(entry);
+			}
 			if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlEntry) {
 				htmlEntry = entry;
 			}
@@ -1976,4 +2050,13 @@ export function buildBrowserIdentityHeaders(
 		]);
 	}
 	return headers;
+}
+
+// Kick off Brotli WASM init eagerly in realms without native DecompressionStream('brotli').
+if (
+	typeof globalThis.fetch === 'function' &&
+	!pbNativeBrotliSupported() &&
+	!isBrotliDecWasmReady()
+) {
+	void initBrotliDecWasmAsync().catch(() => {});
 }

@@ -10,6 +10,7 @@
 //!     9 = ping
 //!    10 = pong
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_int, c_short, c_ulong, c_void};
 use std::io::{self, Read, Write};
@@ -61,12 +62,46 @@ struct PollFd {
     revents: c_short,
 }
 
+const EFD_NONBLOCK: c_int = 0o4000;
+const EFD_CLOEXEC: c_int = 0o2000000;
+
 extern "C" {
     fn socketpair(domain: c_int, ty: c_int, protocol: c_int, sv: *mut c_int) -> c_int;
+    fn eventfd(initval: u32, flags: c_int) -> c_int;
     fn poll(fds: *mut PollFd, nfds: c_ulong, timeout: c_int) -> c_int;
     fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     fn close(fd: c_int) -> c_int;
+}
+
+struct WakeFd(OwnedFd);
+
+impl WakeFd {
+    fn new() -> io::Result<Self> {
+        let fd = unsafe { eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(OwnedFd(fd)))
+    }
+
+    fn raw(&self) -> RawFd {
+        self.0.raw()
+    }
+
+    fn signal(&self) {
+        let val: u64 = 1;
+        unsafe {
+            let _ = write(self.0.raw(), &val as *const u64 as *const c_void, 8);
+        }
+    }
+
+    fn drain(&self) {
+        let mut buf = [0u8; 8];
+        unsafe {
+            let _ = read(self.0.raw(), buf.as_mut_ptr() as *mut c_void, 8);
+        }
+    }
 }
 
 struct OwnedFd(RawFd);
@@ -108,12 +143,19 @@ fn create_nonblocking_socketpair() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((OwnedFd(sv[0]), OwnedFd(sv[1])))
 }
 
-/// Cryptographic random bytes from `/dev/urandom`, falling back to a monotonic mix if unavailable.
-pub fn random_bytes<const N: usize>() -> [u8; N] {
-    let mut out = [0u8; N];
+fn seed_prng_state() -> [u64; 2] {
+    let mut seed = [0u8; 16];
     if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        if f.read_exact(&mut out).is_ok() {
-            return out;
+        if f.read_exact(&mut seed).is_ok() {
+            let s0 = u64::from_le_bytes([
+                seed[0], seed[1], seed[2], seed[3], seed[4], seed[5], seed[6], seed[7],
+            ]);
+            let s1 = u64::from_le_bytes([
+                seed[8], seed[9], seed[10], seed[11], seed[12], seed[13], seed[14], seed[15],
+            ]);
+            if (s0 | s1) != 0 {
+                return [s0, s1];
+            }
         }
     }
     static COUNTER: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
@@ -122,12 +164,39 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
     let pid = std::process::id() as u64;
-    let mut state = nanos ^ (pid.rotate_left(17)) ^ COUNTER.fetch_add(1, Ordering::Relaxed);
-    for b in &mut out {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        *b = (state & 0xff) as u8;
+    let c = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let s0 = nanos ^ pid.rotate_left(17) ^ c;
+    let s1 = nanos.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ c.rotate_left(31) ^ 0x94d0_49bb_1331_11eb;
+    [s0 | 1, s1 | 1]
+}
+
+fn next_prng_u64() -> u64 {
+    thread_local! {
+        static STATE: Cell<[u64; 2]> = Cell::new(seed_prng_state());
+    }
+    STATE.with(|st| {
+        // xorshift128+ seeded once per thread from /dev/urandom.
+        let mut s = st.get();
+        let mut x = s[0];
+        let y = s[1];
+        s[0] = y;
+        x ^= x << 23;
+        s[1] = x ^ y ^ (x >> 17) ^ (y >> 26);
+        let out = s[1].wrapping_add(y);
+        st.set(s);
+        out
+    })
+}
+
+/// Fast random bytes from a thread-local PRNG seeded once per thread from `/dev/urandom`.
+pub fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        let bytes = next_prng_u64().to_le_bytes();
+        let take = (N - i).min(8);
+        out[i..i + take].copy_from_slice(&bytes[..take]);
+        i += take;
     }
     out
 }
@@ -608,6 +677,7 @@ struct HandoffSession {
     expires_at: Instant,
     shared: Arc<(Mutex<SessionShared>, Condvar)>,
     shutdown: Arc<AtomicBool>,
+    wake: Option<Arc<WakeFd>>,
 }
 
 impl HandoffSession {
@@ -639,6 +709,10 @@ impl HandoffSession {
         }
         guard.attached_fd = Some(edge_fd);
         cv.notify_all();
+        drop(guard);
+        if let Some(ref w) = self.wake {
+            w.signal();
+        }
         Ok(())
     }
 
@@ -646,6 +720,9 @@ impl HandoffSession {
         self.shutdown.store(true, Ordering::Release);
         let (_, cv) = &*self.shared;
         cv.notify_all();
+        if let Some(ref w) = self.wake {
+            w.signal();
+        }
     }
 }
 
@@ -732,6 +809,7 @@ fn push_json_escaped(out: &mut String, s: &str) {
 /// Bounded, TTL-enforced, single-use handoff registry owned by `PluginState`.
 pub struct WsHandoffPool {
     entries: Mutex<HashMap<String, Arc<HandoffSession>>>,
+    active_threads: Mutex<Vec<(Arc<HandoffSession>, std::thread::JoinHandle<()>)>>,
     ttl: Duration,
     max_entries: usize,
 }
@@ -746,9 +824,17 @@ impl WsHandoffPool {
     pub fn new(ttl: Duration, max_entries: usize) -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            active_threads: Mutex::new(Vec::new()),
             ttl,
             max_entries: max_entries.max(1),
         }
+    }
+
+    fn track_thread(&self, session: Arc<HandoffSession>, handle: Option<std::thread::JoinHandle<()>>) {
+        let Some(h) = handle else { return };
+        let mut list = self.active_threads.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|(_, existing)| !existing.is_finished());
+        list.push((session, h));
     }
 
     pub fn len(&self) -> usize {
@@ -811,7 +897,9 @@ impl WsHandoffPool {
     ) -> Result<WsHandoffAnnouncement, String> {
         let (stream, protocol, leftover) =
             dial_upstream_ws(ws_url, origin, user_agent, egress_check, dial_timeout)?;
-        let session = spawn_session(self.ttl, stream, Rfc6455Decoder::new(leftover), Vec::new());
+        let (session, handle) =
+            spawn_session(self.ttl, stream, Rfc6455Decoder::new(leftover), Vec::new());
+        self.track_thread(session.clone(), handle);
         let token = self
             .insert_session(session.clone())
             .ok_or_else(|| "handoff pool token allocation failed".to_owned())?;
@@ -837,7 +925,9 @@ impl WsHandoffPool {
         buffered_frames: Vec<WsFrame>,
     ) -> Result<WsHandoffAnnouncement, String> {
         let protocol = conn.protocol;
-        let session = spawn_session(self.ttl, conn.stream, conn.rfc_dec, buffered_frames.clone());
+        let (session, handle) =
+            spawn_session(self.ttl, conn.stream, conn.rfc_dec, buffered_frames.clone());
+        self.track_thread(session.clone(), handle);
         let token = self
             .insert_session(session)
             .ok_or_else(|| "handoff pool token allocation failed".to_owned())?;
@@ -880,9 +970,21 @@ impl WsHandoffPool {
     }
 
     pub fn shutdown_all(&self) {
-        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, sess) in map.drain() {
+        {
+            let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            for (_, sess) in map.drain() {
+                sess.signal_shutdown();
+            }
+        }
+        let active: Vec<(Arc<HandoffSession>, std::thread::JoinHandle<()>)> = {
+            let mut list = self.active_threads.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *list)
+        };
+        for (sess, _) in &active {
             sess.signal_shutdown();
+        }
+        for (_, handle) in active {
+            let _ = handle.join();
         }
     }
 }
@@ -1003,7 +1105,7 @@ fn spawn_session(
     stream: UpstreamStream,
     rfc_dec: Rfc6455Decoder,
     seeded: Vec<WsFrame>,
-) -> Arc<HandoffSession> {
+) -> (Arc<HandoffSession>, Option<std::thread::JoinHandle<()>>) {
     let expires_at = Instant::now() + ttl;
     let buffered_bytes = seeded.iter().map(|f| f.payload.len()).sum();
     let delivered_cursor = seeded.len();
@@ -1018,19 +1120,22 @@ fn spawn_session(
         Condvar::new(),
     ));
     let shutdown = Arc::new(AtomicBool::new(false));
+    let wake = WakeFd::new().ok().map(Arc::new);
     let session = Arc::new(HandoffSession {
         expires_at,
         shared: shared.clone(),
         shutdown: shutdown.clone(),
+        wake: wake.clone(),
     });
 
-    let _ = std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("stomp-ws-handoff".into())
         .spawn(move || {
-            run_session_loop(stream, rfc_dec, expires_at, shared, shutdown);
-        });
+            run_session_loop(stream, rfc_dec, expires_at, shared, shutdown, wake);
+        })
+        .ok();
 
-    session
+    (session, handle)
 }
 
 fn run_session_loop(
@@ -1039,6 +1144,7 @@ fn run_session_loop(
     expires_at: Instant,
     shared: Arc<(Mutex<SessionShared>, Condvar)>,
     shutdown: Arc<AtomicBool>,
+    wake: Option<Arc<WakeFd>>,
 ) {
     let _ = upstream.set_nonblocking(true);
     let mut wire_dec = HandoffWireDecoder::new();
@@ -1202,12 +1308,17 @@ fn run_session_loop(
             }
         }
 
-        // Poll upstream fd and (if attached) edge_fd.
+        // Poll upstream fd, wake eventfd (for zero-lag adoption/shutdown), and (if attached) edge_fd.
         let mut pfds = [
             PollFd {
                 fd: upstream.raw_fd(),
                 events: if upstream_eof { 0 } else { POLLIN }
                     | if upstream.wants_write() { POLLOUT } else { 0 },
+                revents: 0,
+            },
+            PollFd {
+                fd: wake.as_ref().map_or(-1, |w| w.raw()),
+                events: if wake.is_some() { POLLIN } else { 0 },
                 revents: 0,
             },
             PollFd {
@@ -1220,8 +1331,9 @@ fn run_session_loop(
                 revents: 0,
             },
         ];
-        let nfds = if edge_fd.is_some() { 2 } else { 1 };
-        let rc = unsafe { poll(pfds.as_mut_ptr(), nfds, 40) };
+        let nfds = if edge_fd.is_some() { 3 } else { 2 };
+        let poll_ms = if wake.is_some() { 250 } else { 40 };
+        let rc = unsafe { poll(pfds.as_mut_ptr(), nfds, poll_ms) };
         if rc < 0 {
             let err = io::Error::last_os_error();
             if err.kind() == io::ErrorKind::Interrupted {
@@ -1231,6 +1343,12 @@ fn run_session_loop(
         }
         if rc == 0 {
             continue;
+        }
+
+        if let Some(ref w) = wake {
+            if (pfds[1].revents & POLLIN) != 0 {
+                w.drain();
+            }
         }
 
         // Handle upstream readability/errors.
@@ -1253,10 +1371,10 @@ fn run_session_loop(
 
         // Handle edge_fd readability/EOF from holyWisp.
         if let Some(ref fd) = edge_fd {
-            if (pfds[1].revents & (POLLNVAL | POLLERR)) != 0 {
+            if (pfds[2].revents & (POLLNVAL | POLLERR)) != 0 {
                 break;
             }
-            if (pfds[1].revents & (POLLIN | POLLHUP)) != 0 {
+            if (pfds[2].revents & (POLLIN | POLLHUP)) != 0 {
                 let mut edge_eof = false;
                 loop {
                     let n = unsafe {

@@ -91,6 +91,7 @@ export {
 
 const U64_MASK = 0xffffffffffffffffn;
 const DEFAULT_BACKOFF_MS = 60_000;
+const TRANSIENT_BACKOFF_STEPS_MS = [2_000, 5_000, 15_000, 60_000];
 
 export interface PreloadedResourceCacheLike {
 	set(
@@ -171,6 +172,7 @@ export class EdgeBundleClient {
 	private readonly preloadedCache?: PreloadedResourceCacheLike;
 	private readonly backoffMs: number;
 	private backoffUntil = 0;
+	private consecutiveFailures = 0;
 
 	constructor(options: EdgeBundleClientOptions = {}) {
 		this.endpoint = options.endpoint ?? PB_DEFAULT_ENDPOINT;
@@ -213,6 +215,20 @@ export class EdgeBundleClient {
 
 	resetBackoff(): void {
 		this.backoffUntil = 0;
+		this.consecutiveFailures = 0;
+	}
+
+	private recordTransientBackoff(): void {
+		if (this.backoffMs <= 0) return;
+		const step =
+			TRANSIENT_BACKOFF_STEPS_MS[
+				Math.min(
+					this.consecutiveFailures,
+					TRANSIENT_BACKOFF_STEPS_MS.length - 1,
+				)
+			];
+		this.consecutiveFailures += 1;
+		this.backoffUntil = Date.now() + Math.min(step, this.backoffMs);
 	}
 
 	async fetchBundle(
@@ -300,28 +316,29 @@ export class EdgeBundleClient {
 				});
 			} catch (err) {
 				if (this.backoffMs > 0 && !request.signal?.aborted) {
-					this.backoffUntil = Date.now() + this.backoffMs;
+					this.recordTransientBackoff();
 				}
 				throw err;
 			}
 			if (!response.ok) {
 				await response.body?.cancel().catch(() => {});
 				// Only enter global negative backoff when the /_pb endpoint itself is
-				// unavailable (404/405/501/503). A 502 Bad Gateway indicates a single
-				// upstream site failure and should fall back immediately without
-				// stalling or disabling /_pb for other navigations.
-				if (
-					this.backoffMs > 0 &&
-					(response.status === 404 ||
+				// unavailable (404/405/501/503). Transient 503 steps 2s -> 5s -> 15s -> 60s.
+				if (this.backoffMs > 0) {
+					if (
+						response.status === 404 ||
 						response.status === 405 ||
-						response.status === 501 ||
-						response.status === 503)
-				) {
-					this.backoffUntil = Date.now() + this.backoffMs;
+						response.status === 501
+					) {
+						this.backoffUntil = Date.now() + this.backoffMs;
+					} else if (response.status === 503) {
+						this.recordTransientBackoff();
+					}
 				}
 				throw new Error(`Edge bundle HTTP ${response.status} from ${endpoint}`);
 			}
 			this.backoffUntil = 0;
+			this.consecutiveFailures = 0;
 			if (response.body) {
 				streamSource = response.body;
 			} else {
@@ -363,6 +380,7 @@ export class EdgeBundleClient {
 					await onEntry(entry);
 				}
 			},
+			onEntry ? { retainEntries: false } : undefined,
 		);
 	}
 }

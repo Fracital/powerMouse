@@ -478,7 +478,7 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
 
             if matches!(
                 name.as_str(),
-                "media" | "supports" | "layer" | "container" | "scope"
+                "media" | "supports" | "layer" | "container" | "scope" | "starting-style"
             ) {
                 rules.push(CssRule::At(CssAtRule {
                     name,

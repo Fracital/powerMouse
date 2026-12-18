@@ -8,6 +8,16 @@ import {
 	parseSelectorList,
 	type SelectorElement,
 } from './SelectorEngine';
+import {
+	forEachVdomHtmlToken,
+	isVdomCoreWasmReady,
+	tokenizeHtmlWasm,
+	VDOM_TOK_COMMENT,
+	VDOM_TOK_DOCTYPE,
+	VDOM_TOK_END_TAG,
+	VDOM_TOK_START_TAG,
+	VDOM_TOK_TEXT,
+} from './vdomCoreWasm';
 
 export const NODE_TYPE = {
 	ELEMENT_NODE: 1,
@@ -1590,15 +1600,22 @@ export abstract class VirtualNode extends VirtualEventTarget {
 					if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
 				}
 			}
-			const root = this.getRootNode();
-			if (root instanceof VirtualShadowRoot) {
-				for (const child of moving) {
-					if (child instanceof VirtualElement) {
-						if (child.localName === 'slot') {
-							scheduleSlotChangeEvent(child);
-						} else {
-							for (const s of getElementsByTagNameIn(child, 'slot')) {
-								scheduleSlotChangeEvent(s);
+			if (doc._inHtmlParseDepth === 0) {
+				const root =
+					this instanceof VirtualShadowRoot
+						? this
+						: doc._shadowRoots.size > 0
+							? this.getRootNode()
+							: null;
+				if (root instanceof VirtualShadowRoot) {
+					for (const child of moving) {
+						if (child instanceof VirtualElement) {
+							if (child.localName === 'slot') {
+								scheduleSlotChangeEvent(child);
+							} else if (child._childNodes.length > 0) {
+								for (const s of getElementsByTagNameIn(child, 'slot')) {
+									scheduleSlotChangeEvent(s);
+								}
 							}
 						}
 					}
@@ -1682,8 +1699,17 @@ export abstract class VirtualNode extends VirtualEventTarget {
 						: null;
 			if (sn !== null) notifyShadowSlotsForName(this._shadowRoot, sn);
 		}
-		if (node instanceof VirtualElement) {
-			const root = this.getRootNode();
+		if (
+			node instanceof VirtualElement &&
+			doc._inHtmlParseDepth === 0 &&
+			(node.localName === 'slot' || node._childNodes.length > 0)
+		) {
+			const root =
+				this instanceof VirtualShadowRoot
+					? this
+					: doc._shadowRoots.size > 0
+						? this.getRootNode()
+						: null;
 			if (root instanceof VirtualShadowRoot) {
 				if (node.localName === 'slot') {
 					scheduleSlotChangeEvent(node);
@@ -1779,6 +1805,13 @@ export abstract class VirtualNode extends VirtualEventTarget {
 		}
 
 		return child;
+	}
+
+	/** @internal */
+	_removeAllChildren(): void {
+		while (this._childNodes.length > 0) {
+			this.removeChild(this._childNodes[this._childNodes.length - 1]);
+		}
 	}
 
 	replaceChild<T extends VirtualNode>(newChild: VirtualNode, oldChild: T): T {
@@ -2178,9 +2211,7 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	}
 
 	set innerHTML(html: string) {
-		while (this.childNodes.length > 0) {
-			this.removeChild(this.childNodes[0]);
-		}
+		this._removeAllChildren();
 		const fragment = parseHTMLFragment(html, this.ownerDocument!);
 		this.appendChild(fragment);
 	}
@@ -2998,9 +3029,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._shadowRoot._declarative &&
 				this._shadowRoot.mode === init.mode
 			) {
-				while (this._shadowRoot.childNodes.length > 0) {
-					this._shadowRoot.removeChild(this._shadowRoot.childNodes[0]);
-				}
+				this._shadowRoot._removeAllChildren();
 				this._shadowRoot._declarative = false;
 				return this._shadowRoot;
 			}
@@ -3522,10 +3551,20 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	hasClass(token: string): boolean {
 		const raw = this.attrs.get('class');
-		if (!raw) return false;
-		const trimmed = raw.trim();
-		if (!trimmed) return false;
-		return trimmed.split(/\s+/).includes(token);
+		if (!raw || !token) return false;
+		const tLen = token.length;
+		const rLen = raw.length;
+		if (tLen > rLen) return false;
+		let idx = raw.indexOf(token);
+		while (idx !== -1) {
+			const beforeOk = idx === 0 || isAsciiSpace(raw.charCodeAt(idx - 1));
+			const afterIdx = idx + tLen;
+			const afterOk =
+				afterIdx === rLen || isAsciiSpace(raw.charCodeAt(afterIdx));
+			if (beforeOk && afterOk) return true;
+			idx = raw.indexOf(token, idx + 1);
+		}
+		return false;
 	}
 
 	getAttribute(name: string): string | null {
@@ -3572,6 +3611,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, next);
+		}
+		if (key === 'href' && this.localName === 'base' && this.isConnected) {
+			this.ownerDocument?._markBaseElementDirty();
 		}
 		if (key === 'style') {
 			if (this._style) {
@@ -3655,6 +3697,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 		if (key === 'id' && this._isInLightDocument()) {
 			this.ownerDocument?._updateIdIndex(this, prev, null);
+		}
+		if (key === 'href' && this.localName === 'base' && this.isConnected) {
+			this.ownerDocument?._markBaseElementDirty();
 		}
 		if (key === 'style') {
 			if (this._style) {
@@ -3811,9 +3856,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			return;
 		}
 		if (this.localName === 'template' && this.content) {
-			while (this.content.childNodes.length > 0) {
-				this.content.removeChild(this.content.childNodes[0]);
-			}
+			this.content._removeAllChildren();
 			const tplDoc =
 				this.content._ownerDocument ??
 				this.ownerDocument!._getTemplateContentsOwnerDocument();
@@ -3821,9 +3864,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this.content.appendChild(fragment);
 			return;
 		}
-		while (this.childNodes.length > 0) {
-			this.removeChild(this.childNodes[0]);
-		}
+		this._removeAllChildren();
 		const ctxNs =
 			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
 		const fragment = parseHTMLFragment(html, this.ownerDocument!, ctxNs);
@@ -5053,7 +5094,11 @@ export class VirtualDocument extends VirtualNode {
 	_onInertDocumentCreated: ((subDoc: VirtualDocument) => void) | null = null;
 	/** @internal Depth counter > 0 while parsing/cloning inert `<template>` contents (suppresses custom element upgrades per HTML spec). */
 	_inertTemplateDepth = 0;
+	/** @internal Depth counter > 0 while inside `parseHTMLInto` / `parseHTMLTokensInto`. */
+	_inHtmlParseDepth = 0;
 	private _templateContentsOwnerDoc: VirtualDocument | null = null;
+	private _baseElement: VirtualElement | null = null;
+	private _baseElementDirty = false;
 	/** @internal */
 	_onTitleChange: ((title: string) => void) | null = null;
 	/** @internal */
@@ -5085,8 +5130,38 @@ export class VirtualDocument extends VirtualNode {
 		}
 	}
 
+	/** @internal */
+	_markBaseElementDirty(): void {
+		this._baseElementDirty = true;
+	}
+
+	private _findFirstBaseElement(): VirtualElement | null {
+		const stack: VirtualNode[] = [];
+		const kids = this._childNodes;
+		for (let i = kids.length - 1; i >= 0; i--) {
+			const c = kids[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(c);
+		}
+		while (stack.length > 0) {
+			const el = stack.pop() as VirtualElement;
+			if (el.localName === 'base' && el.hasAttribute('href')) {
+				return el;
+			}
+			const children = el._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const c = children[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(c);
+			}
+		}
+		return null;
+	}
+
 	override get baseURI(): string {
-		const baseEl = this.querySelector('base[href]');
+		if (this._baseElementDirty) {
+			this._baseElement = this._findFirstBaseElement();
+			this._baseElementDirty = false;
+		}
+		const baseEl = this._baseElement;
 		const raw = baseEl?.getAttribute('href');
 		if (raw !== null && raw !== undefined) {
 			const trimmed = raw.trim();
@@ -5237,8 +5312,8 @@ export class VirtualDocument extends VirtualNode {
 	): VirtualShadowRoot {
 		const id = this.allocateId();
 		const sr = new VirtualShadowRoot(this, id, host, init);
-		this._shadowRoots.add(sr);
 		if (host.isConnected) {
+			this._shadowRoots.add(sr);
 			this.nodesById.set(id, sr);
 		} else {
 			this.registerDetachedNode(sr);
@@ -5463,12 +5538,28 @@ export class VirtualDocument extends VirtualNode {
 				'InvalidCharacterError',
 			);
 		}
-		const id = this.allocateId();
 		const ns =
 			namespaceURI === null || namespaceURI === undefined || namespaceURI === ''
 				? null
 				: String(namespaceURI);
-		const el = new VirtualElement(this, id, rawName, ns);
+		return this._createElementTrusted(rawName, ns);
+	}
+
+	/**
+	 * Creates an element without re-running the XML name validation regex.
+	 * Callers must pass an already-validated tag name.
+	 * @internal
+	 */
+	_createElementTrusted(
+		localTagLower: string,
+		namespaceURI: string | null,
+	): VirtualElement {
+		const id = this.allocateId();
+		const ns =
+			namespaceURI === null || namespaceURI === undefined || namespaceURI === ''
+				? null
+				: namespaceURI;
+		const el = new VirtualElement(this, id, localTagLower, ns);
 		this.registerDetachedNode(el);
 		this._emitMutation({
 			kind: 'createElement',
@@ -5591,7 +5682,9 @@ export class VirtualDocument extends VirtualNode {
 			this.registerDetachedNode(n);
 			if (n instanceof VirtualShadowRoot) {
 				prevDoc?._shadowRoots.delete(n);
-				this._shadowRoots.add(n);
+				if (n.host.isConnected) {
+					this._shadowRoots.add(n);
+				}
 			}
 			if (n instanceof VirtualElement) {
 				this._emitMutation({
@@ -5678,6 +5771,11 @@ export class VirtualDocument extends VirtualNode {
 		return new VirtualMutationObserver(callback);
 	}
 
+	/** @internal */
+	_getIdMatches(id: string): readonly VirtualElement[] | undefined {
+		return this.idIndex.get(id);
+	}
+
 	getElementById(id: string): VirtualElement | null {
 		if (!id) return null;
 		const list = this.idIndex.get(id);
@@ -5701,9 +5799,7 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	parseHTML(html: string): this {
-		while (this.childNodes.length > 0) {
-			this.removeChild(this.childNodes[0]);
-		}
+		this._removeAllChildren();
 		parseHTMLDocumentInto(html, this);
 		return this;
 	}
@@ -5806,6 +5902,9 @@ export class VirtualDocument extends VirtualNode {
 		if (node instanceof VirtualElement && inLight) {
 			const id = node.id;
 			if (id) this._updateIdIndex(node, null, id);
+			if (node.localName === 'base' && node.hasAttribute('href')) {
+				this._baseElementDirty = true;
+			}
 		}
 		const initialChildren =
 			node._childNodes.length > 0 ? node._childNodes.slice() : null;
@@ -5821,6 +5920,7 @@ export class VirtualDocument extends VirtualNode {
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
 			this.pendingRemovedFromHost.delete(node._shadowRoot);
+			this._shadowRoots.add(node._shadowRoot);
 			this.promoteNodeToConnected(node._shadowRoot);
 			if (node._shadowRoot._needsHostRecreate || recreate) {
 				node._shadowRoot._needsHostRecreate = false;
@@ -5863,6 +5963,13 @@ export class VirtualDocument extends VirtualNode {
 		if (node instanceof VirtualElement) {
 			const id = node.id;
 			if (id) this._updateIdIndex(node, id, null);
+			if (
+				node.localName === 'base' &&
+				(this._baseElement === node || node.hasAttribute('href'))
+			) {
+				if (this._baseElement === node) this._baseElement = null;
+				this._baseElementDirty = true;
+			}
 			if (this._vdomActiveElement === node) {
 				this._vdomActiveElement = null;
 				if (!this._suppressHostFocusSync && node.nodeId > 0) {
@@ -5883,6 +5990,7 @@ export class VirtualDocument extends VirtualNode {
 			this._onSubtreeDisconnected(child);
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
+			this._shadowRoots.delete(node._shadowRoot);
 			this.demoteNodeToDetached(node._shadowRoot);
 			this.pendingRemovedFromHost.add(node._shadowRoot);
 			for (const shadowChild of node._shadowRoot._childNodes) {
@@ -5969,6 +6077,9 @@ export class VirtualDocument extends VirtualNode {
 		this.nodesById.clear();
 		this.detachedNodesById.clear();
 		this.detachedStrongFallback.clear();
+		this.pendingRemovedFromHost.clear();
+		this._baseElement = null;
+		this._baseElementDirty = false;
 		this._activeObserverCount = 0;
 	}
 }
@@ -6148,21 +6259,113 @@ function replaceWithText(node: VirtualNode, value: string): void {
 	}
 }
 
+function isSimpleIdentChar(c: number): boolean {
+	return (
+		(c >= 97 && c <= 122) ||
+		(c >= 65 && c <= 90) ||
+		(c >= 48 && c <= 57) ||
+		c === 95 ||
+		c === 45
+	);
+}
+
+// Fast classifier: 1 = #id, 2 = .class, 3 = tag (lowercased).
+function classifySimpleSelector(
+	selector: string,
+): { kind: 1 | 2 | 3; value: string } | null {
+	const len = selector.length;
+	if (len === 0) return null;
+	const first = selector.charCodeAt(0);
+	if (first === 35 || first === 46) {
+		if (len < 2) return null;
+		const c1 = selector.charCodeAt(1);
+		if (!isSimpleIdentChar(c1)) return null;
+		for (let i = 2; i < len; i++) {
+			if (!isSimpleIdentChar(selector.charCodeAt(i))) return null;
+		}
+		return { kind: first === 35 ? 1 : 2, value: selector.slice(1) };
+	}
+	if ((first >= 97 && first <= 122) || (first >= 65 && first <= 90)) {
+		let hasUpper = first >= 65 && first <= 90;
+		for (let i = 1; i < len; i++) {
+			const c = selector.charCodeAt(i);
+			if (c >= 65 && c <= 90) {
+				hasUpper = true;
+			} else if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45)) {
+				return null;
+			}
+		}
+		return { kind: 3, value: hasUpper ? selector.toLowerCase() : selector };
+	}
+	return null;
+}
+
 function querySelectorIn(
 	root: VirtualNode,
 	selector: string,
 ): VirtualElement | null {
+	const simple = classifySimpleSelector(selector);
+	if (simple !== null) {
+		if (simple.kind === 1) {
+			const id = simple.value;
+			if (root instanceof VirtualDocument) {
+				const list = root._getIdMatches(id);
+				return list && list.length > 0 ? list[0] : null;
+			}
+			const doc = root.ownerDocument;
+			if (doc && root._isInLightDocument()) {
+				const list = doc._getIdMatches(id);
+				if (!list || list.length === 0) return null;
+				for (let i = 0; i < list.length; i++) {
+					const el = list[i];
+					if (el !== root && root.contains(el)) return el;
+				}
+				return null;
+			}
+		}
+		const stack: VirtualElement[] = [];
+		const kids = root._childNodes;
+		for (let i = kids.length - 1; i >= 0; i--) {
+			const c = kids[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+				stack.push(c as VirtualElement);
+		}
+		const kind = simple.kind;
+		const val = simple.value;
+		while (stack.length > 0) {
+			const el = stack.pop()!;
+			if (
+				(kind === 1 && el.id === val) ||
+				(kind === 2 && el.hasClass(val)) ||
+				(kind === 3 && el.localName === val)
+			) {
+				return el;
+			}
+			const children = el._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const c = children[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					stack.push(c as VirtualElement);
+				}
+			}
+		}
+		return null;
+	}
 	const parsed = parseSelectorList(selector);
-	const stack: VirtualNode[] = [];
-	for (let i = root.childNodes.length - 1; i >= 0; i--) {
-		stack.push(root.childNodes[i]);
+	const stack: VirtualElement[] = [];
+	const kids = root._childNodes;
+	for (let i = kids.length - 1; i >= 0; i--) {
+		const c = kids[i];
+		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(c as VirtualElement);
 	}
 	while (stack.length > 0) {
-		const node = stack.pop()!;
-		if (node instanceof VirtualElement) {
-			if (matchesParsedList(node, parsed)) return node;
-			for (let i = node.childNodes.length - 1; i >= 0; i--) {
-				stack.push(node.childNodes[i]);
+		const el = stack.pop()!;
+		if (matchesParsedList(el, parsed)) return el;
+		const children = el._childNodes;
+		for (let i = children.length - 1; i >= 0; i--) {
+			const c = children[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				stack.push(c as VirtualElement);
 			}
 		}
 	}
@@ -6173,18 +6376,71 @@ function querySelectorAllIn(
 	root: VirtualNode,
 	selector: string,
 ): VirtualElement[] {
+	const simple = classifySimpleSelector(selector);
+	if (simple !== null) {
+		if (simple.kind === 1) {
+			const id = simple.value;
+			if (root instanceof VirtualDocument) {
+				const list = root._getIdMatches(id);
+				return list && list.length > 0 ? list.slice() : [];
+			}
+			const doc = root.ownerDocument;
+			if (doc && root._isInLightDocument()) {
+				const list = doc._getIdMatches(id);
+				if (!list || list.length === 0) return [];
+				const out: VirtualElement[] = [];
+				for (let i = 0; i < list.length; i++) {
+					const el = list[i];
+					if (el !== root && root.contains(el)) out.push(el);
+				}
+				return out;
+			}
+		}
+		const out: VirtualElement[] = [];
+		const stack: VirtualElement[] = [];
+		const kids = root._childNodes;
+		for (let i = kids.length - 1; i >= 0; i--) {
+			const c = kids[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE)
+				stack.push(c as VirtualElement);
+		}
+		const kind = simple.kind;
+		const val = simple.value;
+		while (stack.length > 0) {
+			const el = stack.pop()!;
+			if (
+				(kind === 1 && el.id === val) ||
+				(kind === 2 && el.hasClass(val)) ||
+				(kind === 3 && el.localName === val)
+			) {
+				out.push(el);
+			}
+			const children = el._childNodes;
+			for (let i = children.length - 1; i >= 0; i--) {
+				const c = children[i];
+				if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+					stack.push(c as VirtualElement);
+				}
+			}
+		}
+		return out;
+	}
 	const parsed = parseSelectorList(selector);
 	const out: VirtualElement[] = [];
-	const stack: VirtualNode[] = [];
-	for (let i = root.childNodes.length - 1; i >= 0; i--) {
-		stack.push(root.childNodes[i]);
+	const stack: VirtualElement[] = [];
+	const kids = root._childNodes;
+	for (let i = kids.length - 1; i >= 0; i--) {
+		const c = kids[i];
+		if (c.nodeType === NODE_TYPE.ELEMENT_NODE) stack.push(c as VirtualElement);
 	}
 	while (stack.length > 0) {
-		const node = stack.pop()!;
-		if (node instanceof VirtualElement) {
-			if (matchesParsedList(node, parsed)) out.push(node);
-			for (let i = node.childNodes.length - 1; i >= 0; i--) {
-				stack.push(node.childNodes[i]);
+		const el = stack.pop()!;
+		if (matchesParsedList(el, parsed)) out.push(el);
+		const children = el._childNodes;
+		for (let i = children.length - 1; i >= 0; i--) {
+			const c = children[i];
+			if (c.nodeType === NODE_TYPE.ELEMENT_NODE) {
+				stack.push(c as VirtualElement);
 			}
 		}
 	}
@@ -6324,7 +6580,11 @@ function decodeEntities(text: string): string {
 	);
 }
 
+const ESCAPE_TEXT_RE = /[&<>]/;
+const ESCAPE_ATTR_RE = /[&"<>]/;
+
 function escapeText(text: string): string {
+	if (!ESCAPE_TEXT_RE.test(text)) return text;
 	return text
 		.replace(/&/g, '&amp;')
 		.replace(/</g, '&lt;')
@@ -6332,6 +6592,7 @@ function escapeText(text: string): string {
 }
 
 function escapeAttr(value: string): string {
+	if (!ESCAPE_ATTR_RE.test(value)) return value;
 	return value
 		.replace(/&/g, '&amp;')
 		.replace(/"/g, '&quot;')
@@ -6339,47 +6600,64 @@ function escapeAttr(value: string): string {
 		.replace(/>/g, '&gt;');
 }
 
-export function serializeNode(node: VirtualNode): string {
+function serializeNodeTo(node: VirtualNode, parts: string[]): void {
 	if (node instanceof VirtualText) {
 		const parent = node.parentElement;
 		if (parent && parent.localName === 'script') {
-			return node.data.replace(/<\/script/gi, '<\\/script');
+			parts.push(node.data.replace(/<\/script/gi, '<\\/script'));
+			return;
 		}
 		if (parent && parent.localName === 'style') {
-			return node.data.replace(/<\/style/gi, '<\\/style');
+			parts.push(node.data.replace(/<\/style/gi, '<\\/style'));
+			return;
 		}
-		return escapeText(node.data);
+		parts.push(escapeText(node.data));
+		return;
 	}
 	if (node instanceof VirtualComment) {
 		const safe = node.data.replace(/--!?>/g, '--&gt;');
-		return `<!--${safe}-->`;
+		parts.push('<!--', safe, '-->');
+		return;
 	}
 	if (node instanceof VirtualElement) {
-		let out = `<${node.localName}`;
+		const name = node.localName;
+		parts.push('<', name);
 		for (const [k, v] of node._attrMap) {
-			out += ` ${k}="${escapeAttr(v)}"`;
+			parts.push(' ', k, '="', escapeAttr(v), '"');
 		}
-		out += '>';
-		if (VOID_ELEMENTS.has(node.localName)) {
-			return out;
+		parts.push('>');
+		if (VOID_ELEMENTS.has(name)) {
+			return;
 		}
-		if (node.localName === 'template' && node.content) {
-			out += serializeChildren(node.content);
-		} else {
-			out += serializeChildren(node);
+		const children =
+			name === 'template' && node.content
+				? node.content._childNodes
+				: node._childNodes;
+		for (let i = 0; i < children.length; i++) {
+			serializeNodeTo(children[i], parts);
 		}
-		out += `</${node.localName}>`;
-		return out;
+		parts.push('</', name, '>');
+		return;
 	}
-	return serializeChildren(node);
+	const children = node._childNodes;
+	for (let i = 0; i < children.length; i++) {
+		serializeNodeTo(children[i], parts);
+	}
+}
+
+export function serializeNode(node: VirtualNode): string {
+	const parts: string[] = [];
+	serializeNodeTo(node, parts);
+	return parts.join('');
 }
 
 export function serializeChildren(node: VirtualNode): string {
-	let out = '';
-	for (const child of node.childNodes) {
-		out += serializeNode(child);
+	const parts: string[] = [];
+	const children = node._childNodes;
+	for (let i = 0; i < children.length; i++) {
+		serializeNodeTo(children[i], parts);
 	}
-	return out;
+	return parts.join('');
 }
 
 export function parseHTMLFragment(
@@ -6508,6 +6786,168 @@ function isAttrNameStop(c: number): boolean {
 	return isAsciiSpace(c) || c === 61 || c === 47 || c === 62;
 }
 
+const WASM_TOKENIZE_MIN_CHARS = 4096;
+
+function findRawTextEnd(html: string, start: number, tagLower: string): number {
+	const len = html.length;
+	const tlen = tagLower.length;
+	let i = start;
+	while (i < len) {
+		const lt = html.indexOf('<', i);
+		if (lt < 0 || lt + 2 + tlen > len) return len;
+		if (html.charCodeAt(lt + 1) === 47) {
+			let matched = true;
+			for (let k = 0; k < tlen; k++) {
+				let c = html.charCodeAt(lt + 2 + k);
+				if (c >= 65 && c <= 90) c += 32;
+				if (c !== tagLower.charCodeAt(k)) {
+					matched = false;
+					break;
+				}
+			}
+			if (matched) {
+				const afterIdx = lt + 2 + tlen;
+				if (afterIdx < len) {
+					const after = html.charCodeAt(afterIdx);
+					if (after === 62 || after === 47 || isAsciiSpace(after)) {
+						return lt;
+					}
+				}
+			}
+		}
+		i = lt + 1;
+	}
+	return len;
+}
+
+function parseHTMLTokensInto(
+	tokenBuf: Uint8Array,
+	container: VirtualNode,
+	doc: VirtualDocument,
+	contextNamespace?: string | null,
+): void {
+	const stack: VirtualNode[] = [container];
+	let templateDepth = 0;
+	let shadowDepth =
+		container instanceof VirtualShadowRoot ||
+		(doc._shadowRoots.size > 0 &&
+			container.getRootNode() instanceof VirtualShadowRoot)
+			? 1
+			: 0;
+	doc._inHtmlParseDepth++;
+	try {
+		forEachVdomHtmlToken(tokenBuf, (tok) => {
+			const kind = tok.kind;
+			if (kind === VDOM_TOK_DOCTYPE) return;
+
+			const current = stack[stack.length - 1];
+			const target =
+				current instanceof VirtualElement &&
+				current.localName === 'template' &&
+				current.content
+					? current.content
+					: current;
+
+			if (kind === VDOM_TOK_TEXT) {
+				const raw = tok.readText();
+				const isRawScriptOrStyle =
+					current instanceof VirtualElement &&
+					(current.localName === 'script' || current.localName === 'style');
+				const text = isRawScriptOrStyle ? raw : decodeEntities(raw);
+				if (text) target.appendChild(doc.createTextNode(text));
+				return;
+			}
+
+			if (kind === VDOM_TOK_COMMENT) {
+				target.appendChild(doc.createComment(tok.readText()));
+				return;
+			}
+
+			if (kind === VDOM_TOK_END_TAG) {
+				const tagName = tok.readName();
+				for (let i = stack.length - 1; i >= 1; i--) {
+					const node = stack[i];
+					if (
+						(node instanceof VirtualElement && node.localName === tagName) ||
+						(tagName === 'template' && node instanceof VirtualShadowRoot)
+					) {
+						for (let j = stack.length - 1; j >= i; j--) {
+							const popped = stack[j];
+							if (
+								popped instanceof VirtualElement &&
+								popped.localName === 'template'
+							) {
+								templateDepth--;
+							} else if (popped instanceof VirtualShadowRoot) {
+								shadowDepth--;
+							}
+						}
+						stack.length = i;
+						break;
+					}
+				}
+				return;
+			}
+
+			if (kind === VDOM_TOK_START_TAG) {
+				const tagName = tok.readName();
+				const inSvg =
+					tagName === 'svg' ||
+					(current instanceof VirtualElement
+						? current.namespaceURI === SVG_NS &&
+							current.localName !== 'foreignobject'
+						: current === container && contextNamespace === SVG_NS);
+				const elDoc =
+					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+				const el = elDoc._createElementTrusted(
+					tagName,
+					inSvg ? SVG_NS : HTML_NS,
+				);
+				while (tok.nextAttr()) {
+					const attrName = tok.attrKey;
+					if (attrName) {
+						el.setAttribute(attrName, decodeEntities(tok.attrVal));
+					}
+				}
+				// Declarative Shadow DOM: <template shadowrootmode="open|closed">
+				if (tagName === 'template' && el.hasAttribute('shadowrootmode')) {
+					const srMode = (el.getAttribute('shadowrootmode') ?? '')
+						.trim()
+						.toLowerCase();
+					if (
+						(srMode === 'open' || srMode === 'closed') &&
+						current instanceof VirtualElement &&
+						current._shadowRoot === null
+					) {
+						const sr = current.attachShadow({
+							mode: srMode,
+							delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
+							clonable: el.hasAttribute('shadowrootclonable'),
+							serializable: el.hasAttribute('shadowrootserializable'),
+							_declarative: true,
+						});
+						if (!tok.selfClosing) {
+							stack.push(sr);
+							shadowDepth++;
+						}
+						return;
+					}
+				}
+				target.appendChild(el);
+				if (shadowDepth > 0 && tagName === 'slot') {
+					scheduleSlotChangeEvent(el);
+				}
+				if (!tok.selfClosing && !VOID_ELEMENTS.has(tagName)) {
+					stack.push(el);
+					if (tagName === 'template') templateDepth++;
+				}
+			}
+		});
+	} finally {
+		doc._inHtmlParseDepth--;
+	}
+}
+
 function parseHTMLInto(
 	html: string,
 	container: VirtualNode,
@@ -6515,220 +6955,252 @@ function parseHTMLInto(
 	contextNamespace?: string | null,
 ): void {
 	html = String(html ?? '');
-	const stack: VirtualNode[] = [container];
 	const len = html.length;
-	let lower: string | null = null;
+	if (len >= WASM_TOKENIZE_MIN_CHARS && isVdomCoreWasmReady()) {
+		const tokenBuf = tokenizeHtmlWasm(html);
+		if (tokenBuf) {
+			parseHTMLTokensInto(tokenBuf, container, doc, contextNamespace);
+			return;
+		}
+	}
+
+	const stack: VirtualNode[] = [container];
+	let templateDepth = 0;
+	let shadowDepth =
+		container instanceof VirtualShadowRoot ||
+		(doc._shadowRoots.size > 0 &&
+			container.getRootNode() instanceof VirtualShadowRoot)
+			? 1
+			: 0;
 	let pos = 0;
+	doc._inHtmlParseDepth++;
+	try {
+		while (pos < len) {
+			const current = stack[stack.length - 1];
+			const target =
+				current instanceof VirtualElement &&
+				current.localName === 'template' &&
+				current.content
+					? current.content
+					: current;
 
-	while (pos < len) {
-		const current = stack[stack.length - 1];
-		const target =
-			current instanceof VirtualElement &&
-			current.localName === 'template' &&
-			current.content
-				? current.content
-				: current;
-
-		if (
-			current instanceof VirtualElement &&
-			RAW_TEXT_ELEMENTS.has(current.localName) &&
-			(current.namespaceURI !== SVG_NS || current.localName !== 'title')
-		) {
-			const closeTag = `</${current.localName}`;
-			if (lower === null) lower = html.toLowerCase();
-			let endIdx = lower.indexOf(closeTag, pos);
-			if (endIdx < 0) endIdx = len;
-			if (endIdx > pos) {
-				const raw = html.slice(pos, endIdx);
-				const data =
-					current.localName === 'textarea' || current.localName === 'title'
-						? decodeEntities(raw)
-						: raw;
-				current.appendChild(doc.createTextNode(data));
+			if (
+				current instanceof VirtualElement &&
+				RAW_TEXT_ELEMENTS.has(current.localName) &&
+				(current.namespaceURI !== SVG_NS || current.localName !== 'title')
+			) {
+				const endIdx = findRawTextEnd(html, pos, current.localName);
+				if (endIdx > pos) {
+					const raw = html.slice(pos, endIdx);
+					const data =
+						current.localName === 'textarea' || current.localName === 'title'
+							? decodeEntities(raw)
+							: raw;
+					current.appendChild(doc.createTextNode(data));
+				}
+				if (endIdx < len) {
+					const gt = html.indexOf('>', endIdx);
+					pos = gt >= 0 ? gt + 1 : len;
+					stack.pop();
+				} else {
+					pos = len;
+				}
+				continue;
 			}
-			if (endIdx < len) {
-				const gt = html.indexOf('>', endIdx);
-				pos = gt >= 0 ? gt + 1 : len;
-				stack.pop();
-			} else {
-				pos = len;
-			}
-			continue;
-		}
 
-		const lt = html.indexOf('<', pos);
-		if (lt < 0) {
-			const text = decodeEntities(html.slice(pos));
-			if (text) target.appendChild(doc.createTextNode(text));
-			break;
-		}
-
-		if (lt > pos) {
-			const text = decodeEntities(html.slice(pos, lt));
-			if (text) target.appendChild(doc.createTextNode(text));
-			pos = lt;
-		}
-
-		const nextCode = html.charCodeAt(pos + 1);
-
-		// Comment: <!-- ... -->
-		if (
-			nextCode === 33 &&
-			html.charCodeAt(pos + 2) === 45 &&
-			html.charCodeAt(pos + 3) === 45
-		) {
-			const end = html.indexOf('-->', pos + 4);
-			if (end < 0) {
-				target.appendChild(doc.createComment(html.slice(pos + 4)));
+			const lt = html.indexOf('<', pos);
+			if (lt < 0) {
+				const text = decodeEntities(html.slice(pos));
+				if (text) target.appendChild(doc.createTextNode(text));
 				break;
 			}
-			target.appendChild(doc.createComment(html.slice(pos + 4, end)));
-			pos = end + 3;
-			continue;
-		}
 
-		// DOCTYPE or processing instruction: <! ... > / <? ... >
-		if (nextCode === 33 || nextCode === 63) {
-			const gt = html.indexOf('>', pos + 2);
-			pos = gt >= 0 ? gt + 1 : len;
-			continue;
-		}
+			if (lt > pos) {
+				const text = decodeEntities(html.slice(pos, lt));
+				if (text) target.appendChild(doc.createTextNode(text));
+				pos = lt;
+			}
 
-		// Closing tag: </tag>
-		if (nextCode === 47) {
-			const gt = html.indexOf('>', pos + 2);
-			const endPos = gt >= 0 ? gt : len;
-			const tagName = html
-				.slice(pos + 2, endPos)
-				.trim()
-				.toLowerCase();
-			pos = gt >= 0 ? gt + 1 : len;
-			for (let i = stack.length - 1; i >= 1; i--) {
-				const node = stack[i];
-				if (
-					(node instanceof VirtualElement && node.localName === tagName) ||
-					(tagName === 'template' && node instanceof VirtualShadowRoot)
-				) {
-					stack.length = i;
+			const nextCode = html.charCodeAt(pos + 1);
+
+			// Comment: <!-- ... -->
+			if (
+				nextCode === 33 &&
+				html.charCodeAt(pos + 2) === 45 &&
+				html.charCodeAt(pos + 3) === 45
+			) {
+				const end = html.indexOf('-->', pos + 4);
+				if (end < 0) {
+					target.appendChild(doc.createComment(html.slice(pos + 4)));
 					break;
 				}
-			}
-			continue;
-		}
-
-		// Opening tag: <tag attr="val" ...>
-		let p = pos + 1;
-		while (p < len && isTagNameChar(html.charCodeAt(p))) {
-			p++;
-		}
-		if (p === pos + 1) {
-			// Bare '<' in text.
-			target.appendChild(doc.createTextNode('<'));
-			pos++;
-			continue;
-		}
-
-		const tagName = html.slice(pos + 1, p).toLowerCase();
-		const inSvg =
-			tagName === 'svg' ||
-			(current instanceof VirtualElement
-				? current.namespaceURI === SVG_NS &&
-					current.localName !== 'foreignobject'
-				: current === container && contextNamespace === SVG_NS);
-		const inInertTemplate = stack.some(
-			(s) => s instanceof VirtualElement && s.localName === 'template',
-		);
-		const elDoc = inInertTemplate
-			? doc._getTemplateContentsOwnerDocument()
-			: doc;
-		const el = inSvg
-			? elDoc.createElementNS(SVG_NS, tagName)
-			: elDoc.createElement(tagName);
-		let selfClosing = false;
-
-		while (p < len) {
-			while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
-			if (p >= len) break;
-			const ch = html.charCodeAt(p);
-			if (ch === 62) {
-				p++;
-				break;
-			}
-			if (ch === 47 && html.charCodeAt(p + 1) === 62) {
-				selfClosing = true;
-				p += 2;
-				break;
-			}
-
-			const nameStart = p;
-			while (p < len && !isAttrNameStop(html.charCodeAt(p))) {
-				p++;
-			}
-			const attrName = html.slice(nameStart, p).toLowerCase();
-			if (!attrName) {
-				p++;
+				target.appendChild(doc.createComment(html.slice(pos + 4, end)));
+				pos = end + 3;
 				continue;
 			}
 
-			while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
-			let attrValue = '';
-			if (p < len && html.charCodeAt(p) === 61) {
-				p++;
-				while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
-				const qCode = p < len ? html.charCodeAt(p) : 0;
-				if (qCode === 34 || qCode === 39) {
-					const q = qCode === 34 ? '"' : "'";
-					p++;
-					const valStart = p;
-					const endQ = html.indexOf(q, p);
-					if (endQ < 0) {
-						attrValue = decodeEntities(html.slice(valStart));
-						p = len;
-					} else {
-						attrValue = decodeEntities(html.slice(valStart, endQ));
-						p = endQ + 1;
-					}
-				} else {
-					const valStart = p;
-					while (p < len) {
-						const vc = html.charCodeAt(p);
-						if (isAsciiSpace(vc) || vc === 62) break;
-						p++;
-					}
-					attrValue = decodeEntities(html.slice(valStart, p));
-				}
+			// DOCTYPE or processing instruction: <! ... > / <? ... >
+			if (nextCode === 33 || nextCode === 63) {
+				const gt = html.indexOf('>', pos + 2);
+				pos = gt >= 0 ? gt + 1 : len;
+				continue;
 			}
-			el.setAttribute(attrName, attrValue);
-		}
 
-		pos = p;
-		// Declarative Shadow DOM: <template shadowrootmode="open|closed">
-		if (tagName === 'template' && el.hasAttribute('shadowrootmode')) {
-			const srMode = (el.getAttribute('shadowrootmode') ?? '')
-				.trim()
-				.toLowerCase();
+			// Closing tag: </tag>
+			if (nextCode === 47) {
+				const gt = html.indexOf('>', pos + 2);
+				const endPos = gt >= 0 ? gt : len;
+				const tagName = html
+					.slice(pos + 2, endPos)
+					.trim()
+					.toLowerCase();
+				pos = gt >= 0 ? gt + 1 : len;
+				for (let i = stack.length - 1; i >= 1; i--) {
+					const node = stack[i];
+					if (
+						(node instanceof VirtualElement && node.localName === tagName) ||
+						(tagName === 'template' && node instanceof VirtualShadowRoot)
+					) {
+						for (let j = stack.length - 1; j >= i; j--) {
+							const popped = stack[j];
+							if (
+								popped instanceof VirtualElement &&
+								popped.localName === 'template'
+							) {
+								templateDepth--;
+							} else if (popped instanceof VirtualShadowRoot) {
+								shadowDepth--;
+							}
+						}
+						stack.length = i;
+						break;
+					}
+				}
+				continue;
+			}
+
+			// Opening tag: <tag attr="val" ...>
+			let p = pos + 1;
+			const firstTagChar = p < len ? html.charCodeAt(p) : 0;
 			if (
-				(srMode === 'open' || srMode === 'closed') &&
-				current instanceof VirtualElement &&
-				current._shadowRoot === null
+				(firstTagChar >= 97 && firstTagChar <= 122) ||
+				(firstTagChar >= 65 && firstTagChar <= 90)
 			) {
-				const sr = current.attachShadow({
-					mode: srMode,
-					delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
-					clonable: el.hasAttribute('shadowrootclonable'),
-					serializable: el.hasAttribute('shadowrootserializable'),
-					_declarative: true,
-				});
-				if (!selfClosing) {
-					stack.push(sr);
+				p++;
+				while (p < len && isTagNameChar(html.charCodeAt(p))) {
+					p++;
 				}
+			}
+			if (p === pos + 1) {
+				// Bare '<' in text.
+				target.appendChild(doc.createTextNode('<'));
+				pos++;
 				continue;
 			}
+
+			const tagName = html.slice(pos + 1, p).toLowerCase();
+			const inSvg =
+				tagName === 'svg' ||
+				(current instanceof VirtualElement
+					? current.namespaceURI === SVG_NS &&
+						current.localName !== 'foreignobject'
+					: current === container && contextNamespace === SVG_NS);
+			const elDoc =
+				templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+			const el = elDoc._createElementTrusted(tagName, inSvg ? SVG_NS : HTML_NS);
+			let selfClosing = false;
+
+			while (p < len) {
+				while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
+				if (p >= len) break;
+				const ch = html.charCodeAt(p);
+				if (ch === 62) {
+					p++;
+					break;
+				}
+				if (ch === 47 && html.charCodeAt(p + 1) === 62) {
+					selfClosing = true;
+					p += 2;
+					break;
+				}
+
+				const nameStart = p;
+				while (p < len && !isAttrNameStop(html.charCodeAt(p))) {
+					p++;
+				}
+				const attrName = html.slice(nameStart, p).toLowerCase();
+				if (!attrName) {
+					p++;
+					continue;
+				}
+
+				while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
+				let attrValue = '';
+				if (p < len && html.charCodeAt(p) === 61) {
+					p++;
+					while (p < len && isAsciiSpace(html.charCodeAt(p))) p++;
+					const qCode = p < len ? html.charCodeAt(p) : 0;
+					if (qCode === 34 || qCode === 39) {
+						const q = qCode === 34 ? '"' : "'";
+						p++;
+						const valStart = p;
+						const endQ = html.indexOf(q, p);
+						if (endQ < 0) {
+							attrValue = decodeEntities(html.slice(valStart));
+							p = len;
+						} else {
+							attrValue = decodeEntities(html.slice(valStart, endQ));
+							p = endQ + 1;
+						}
+					} else {
+						const valStart = p;
+						while (p < len) {
+							const vc = html.charCodeAt(p);
+							if (isAsciiSpace(vc) || vc === 62) break;
+							p++;
+						}
+						attrValue = decodeEntities(html.slice(valStart, p));
+					}
+				}
+				el.setAttribute(attrName, attrValue);
+			}
+
+			pos = p;
+			// Declarative Shadow DOM: <template shadowrootmode="open|closed">
+			if (tagName === 'template' && el.hasAttribute('shadowrootmode')) {
+				const srMode = (el.getAttribute('shadowrootmode') ?? '')
+					.trim()
+					.toLowerCase();
+				if (
+					(srMode === 'open' || srMode === 'closed') &&
+					current instanceof VirtualElement &&
+					current._shadowRoot === null
+				) {
+					const sr = current.attachShadow({
+						mode: srMode,
+						delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
+						clonable: el.hasAttribute('shadowrootclonable'),
+						serializable: el.hasAttribute('shadowrootserializable'),
+						_declarative: true,
+					});
+					if (!selfClosing) {
+						stack.push(sr);
+						shadowDepth++;
+					}
+					continue;
+				}
+			}
+			target.appendChild(el);
+			if (shadowDepth > 0 && tagName === 'slot') {
+				scheduleSlotChangeEvent(el);
+			}
+			if (!selfClosing && !VOID_ELEMENTS.has(tagName)) {
+				stack.push(el);
+				if (tagName === 'template') templateDepth++;
+			}
 		}
-		target.appendChild(el);
-		if (!selfClosing && !VOID_ELEMENTS.has(tagName)) {
-			stack.push(el);
-		}
+	} finally {
+		doc._inHtmlParseDepth--;
 	}
 }
 

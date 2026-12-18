@@ -29,6 +29,7 @@ import {
 } from '../realm/mdnWebAudioRtc';
 import { VirtualStorageManager } from '../realm/mdnWebPlatform';
 import {
+	encodeRgbaToPng,
 	VirtualCanvasRenderingContext2D,
 	VirtualDOMMatrix,
 	VirtualDOMPoint,
@@ -118,6 +119,7 @@ export interface WorkerGraphicsMediaApisOptions {
 }
 
 export interface WorkerGraphicsMediaApisHandle {
+	releaseCanvas?(nodeId: number): void;
 	dispose(): void;
 }
 
@@ -440,6 +442,279 @@ function defineWebGLHasInstance(ctor: unknown, version: 1 | 2): void {
 	}
 }
 
+function defineCanvas2DHasInstance(ctor: unknown): void {
+	if (typeof ctor !== 'function') return;
+	const own = Object.getOwnPropertyDescriptor(ctor, Symbol.hasInstance);
+	if (own && !own.configurable) return;
+	try {
+		const nativeOffscreenCtxProto = (
+			globalThis as {
+				OffscreenCanvasRenderingContext2D?: { prototype?: object };
+			}
+		).OffscreenCanvasRenderingContext2D?.prototype;
+		const proto = (ctor as { prototype: object }).prototype;
+		Object.defineProperty(ctor, Symbol.hasInstance, {
+			configurable: true,
+			enumerable: false,
+			writable: false,
+			value: markNative(
+				function hasInstance(value: unknown): boolean {
+					if (!value || typeof value !== 'object') return false;
+					if (Object.prototype.isPrototypeOf.call(proto, value)) return true;
+					if (
+						nativeOffscreenCtxProto &&
+						Object.prototype.isPrototypeOf.call(nativeOffscreenCtxProto, value)
+					) {
+						return true;
+					}
+					const tag = (value as { [Symbol.toStringTag]?: unknown })[
+						Symbol.toStringTag
+					];
+					return (
+						tag === 'OffscreenCanvasRenderingContext2D' ||
+						tag === 'CanvasRenderingContext2D'
+					);
+				},
+				'[Symbol.hasInstance]',
+				1,
+			),
+		});
+	} catch {
+		// Leave default instanceof if class is frozen.
+	}
+}
+
+const idlHandlerStore = new WeakMap<
+	object,
+	Map<string, (ev: VirtualEvent) => void>
+>();
+
+function installIdlEventHandler(proto: object, eventName: string): void {
+	const prop = `on${eventName}`;
+	Object.defineProperty(proto, prop, {
+		configurable: true,
+		enumerable: true,
+		get(this: object) {
+			return idlHandlerStore.get(this)?.get(eventName) ?? null;
+		},
+		set(this: VirtualEventTarget, next: unknown) {
+			let map = idlHandlerStore.get(this);
+			const prev = map?.get(eventName);
+			if (prev) {
+				this.removeEventListener(eventName, prev);
+				map!.delete(eventName);
+			}
+			if (typeof next === 'function') {
+				const fn = next as (ev: VirtualEvent) => void;
+				if (!map) {
+					map = new Map();
+					idlHandlerStore.set(this, map);
+				}
+				map.set(eventName, fn);
+				this.addEventListener(eventName, fn);
+			}
+		},
+	});
+}
+
+function bindCanvasProperty(nativeCtx: unknown, canvasEl: object): void {
+	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	try {
+		Object.defineProperty(nativeCtx, 'canvas', {
+			configurable: true,
+			enumerable: true,
+			get: () => canvasEl,
+		});
+	} catch {
+		// Ignore non-configurable canvas properties on exotic contexts.
+	}
+}
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+	if (typeof btoa === 'function') {
+		let binary = '';
+		const chunk = 0x8000;
+		for (let i = 0; i < bytes.length; i += chunk) {
+			binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+		}
+		return btoa(binary);
+	}
+	const bufCtor = (
+		globalThis as {
+			Buffer?: {
+				from: (
+					buf: ArrayBufferLike,
+					offset?: number,
+					length?: number,
+				) => { toString: (enc: string) => string };
+			};
+		}
+	).Buffer;
+	if (bufCtor) {
+		return bufCtor
+			.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+			.toString('base64');
+	}
+	return '';
+}
+
+function readNativeOffscreenPixelsToDataUrl(
+	offscreen: OffscreenCanvas,
+	nativeCtx: unknown,
+	ctxType: string | null,
+): string | null {
+	const w = Math.max(0, Math.trunc(Number(offscreen.width) || 0));
+	const h = Math.max(0, Math.trunc(Number(offscreen.height) || 0));
+	if (w === 0 || h === 0) return 'data:,';
+	const directToDataUrl = (
+		offscreen as unknown as { toDataURL?: (t?: string) => string }
+	).toDataURL;
+	if (typeof directToDataUrl === 'function') {
+		return directToDataUrl.call(offscreen, 'image/png');
+	}
+	if (
+		ctxType === '2d' &&
+		nativeCtx &&
+		typeof (nativeCtx as { getImageData?: unknown }).getImageData === 'function'
+	) {
+		try {
+			const img = (
+				nativeCtx as {
+					getImageData: (
+						sx: number,
+						sy: number,
+						sw: number,
+						sh: number,
+					) => { data: Uint8ClampedArray };
+				}
+			).getImageData(0, 0, w, h);
+			const png = encodeRgbaToPng(w, h, img.data);
+			return `data:image/png;base64,${encodeBytesToBase64(png)}`;
+		} catch {
+			return null;
+		}
+	}
+	if (
+		(ctxType === 'webgl' || ctxType === 'webgl2') &&
+		nativeCtx &&
+		typeof (nativeCtx as { readPixels?: unknown }).readPixels === 'function'
+	) {
+		try {
+			const gl = nativeCtx as {
+				RGBA?: number;
+				UNSIGNED_BYTE?: number;
+				readPixels: (
+					x: number,
+					y: number,
+					width: number,
+					height: number,
+					format: number,
+					type: number,
+					pixels: Uint8Array,
+				) => void;
+			};
+			const raw = new Uint8Array(w * h * 4);
+			gl.readPixels(
+				0,
+				0,
+				w,
+				h,
+				gl.RGBA ?? 0x1908,
+				gl.UNSIGNED_BYTE ?? 0x1401,
+				raw,
+			);
+			const flipped = new Uint8ClampedArray(w * h * 4);
+			const rowBytes = w * 4;
+			for (let y = 0; y < h; y++) {
+				const srcOff = (h - 1 - y) * rowBytes;
+				const dstOff = y * rowBytes;
+				flipped.set(raw.subarray(srcOff, srcOff + rowBytes), dstOff);
+			}
+			const png = encodeRgbaToPng(w, h, flipped);
+			return `data:image/png;base64,${encodeBytesToBase64(png)}`;
+		} catch {
+			return null;
+		}
+	}
+	return null;
+}
+
+const MAX_ACTIVE_WEBGL_CONTEXTS = 12;
+interface PooledWebGLContextEntry {
+	ref: WeakRef<object>;
+	lost: boolean;
+}
+const activeWebGLContextPool: PooledWebGLContextEntry[] = [];
+const webGLContextPoolEntryMap = new WeakMap<object, PooledWebGLContextEntry>();
+const canvasWebGLSetMap = new WeakMap<object, Set<WeakRef<object>>>();
+const webGLContextFinalizer =
+	typeof FinalizationRegistry === 'function'
+		? new FinalizationRegistry<WeakRef<object>>((ctxRef) => {
+				const ctx = ctxRef.deref();
+				if (ctx) loseNativeWebGLContext(ctx);
+			})
+		: null;
+
+function loseNativeWebGLContext(nativeCtx: unknown): void {
+	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	const entry = webGLContextPoolEntryMap.get(nativeCtx);
+	if (entry) {
+		if (entry.lost) return;
+		entry.lost = true;
+		const idx = activeWebGLContextPool.indexOf(entry);
+		if (idx >= 0) activeWebGLContextPool.splice(idx, 1);
+	}
+	try {
+		const ext = (
+			nativeCtx as {
+				getExtension?: (name: string) => { loseContext?: () => void } | null;
+			}
+		).getExtension?.('WEBGL_lose_context');
+		ext?.loseContext?.();
+	} catch {
+		// Ignore context loss errors on already-disposed contexts.
+	}
+}
+
+function trackNativeWebGLContext(
+	owner: object,
+	nativeCtx: unknown,
+	instanceSet?: Set<WeakRef<object>>,
+): void {
+	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	const ctxObj = nativeCtx as object;
+	for (let i = activeWebGLContextPool.length - 1; i >= 0; i--) {
+		const item = activeWebGLContextPool[i];
+		if (item.lost || !item.ref.deref()) {
+			activeWebGLContextPool.splice(i, 1);
+		}
+	}
+	let entry = webGLContextPoolEntryMap.get(ctxObj);
+	if (entry && !entry.lost) {
+		const idx = activeWebGLContextPool.indexOf(entry);
+		if (idx >= 0) activeWebGLContextPool.splice(idx, 1);
+		activeWebGLContextPool.push(entry);
+		return;
+	}
+	while (activeWebGLContextPool.length >= MAX_ACTIVE_WEBGL_CONTEXTS) {
+		const evicted = activeWebGLContextPool.shift();
+		if (evicted && !evicted.lost) {
+			const oldCtx = evicted.ref.deref();
+			if (oldCtx) {
+				loseNativeWebGLContext(oldCtx);
+			} else {
+				evicted.lost = true;
+			}
+		}
+	}
+	const ref = new WeakRef(ctxObj);
+	entry = { ref, lost: false };
+	webGLContextPoolEntryMap.set(ctxObj, entry);
+	activeWebGLContextPool.push(entry);
+	instanceSet?.add(ref);
+	webGLContextFinalizer?.register(owner, ref, owner);
+}
+
 const moduleCapturedImageDataCtor: typeof ImageData | null =
 	typeof (globalThis as { ImageData?: unknown }).ImageData === 'function' &&
 	(globalThis as { ImageData?: unknown }).ImageData !==
@@ -465,8 +740,32 @@ const workerCanvasNativeCtorMap = new WeakMap<
 >();
 const workerCanvasByDocAndNodeId = new WeakMap<
 	VirtualDocument,
-	Map<number, WorkerHTMLCanvasElement>
+	Map<number, WeakRef<WorkerHTMLCanvasElement>>
 >();
+
+function pruneDeadCanvasRefs(
+	byId: Map<number, WeakRef<WorkerHTMLCanvasElement>>,
+): void {
+	for (const [id, ref] of byId) {
+		if (!ref.deref()) {
+			byId.delete(id);
+		}
+	}
+}
+
+export function releaseWorkerCanvas(
+	doc: VirtualDocument,
+	nodeId: number,
+): void {
+	const byId = workerCanvasByDocAndNodeId.get(doc);
+	if (!byId) return;
+	const ref = byId.get(nodeId);
+	byId.delete(nodeId);
+	const canvas = ref?.deref();
+	if (canvas) {
+		canvas.releaseNativeContext();
+	}
+}
 
 interface ResolvedWebGLTexSource {
 	source: unknown;
@@ -611,9 +910,14 @@ function resolveWebGLTexSource(source: unknown): ResolvedWebGLTexSource {
 
 	if (source instanceof VirtualElement && source.localName === 'canvas') {
 		const ownerDoc = source.ownerDocument;
-		const backing = ownerDoc
-			? workerCanvasByDocAndNodeId.get(ownerDoc)?.get(source.nodeId)
+		const docCanvases = ownerDoc
+			? workerCanvasByDocAndNodeId.get(ownerDoc)
 			: undefined;
+		const ref = docCanvases?.get(source.nodeId);
+		const backing = ref?.deref();
+		if (ref && !backing) {
+			docCanvases?.delete(source.nodeId);
+		}
 		if (backing) {
 			return resolveWebGLTexSource(backing);
 		}
@@ -929,11 +1233,42 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _presentDirty = false;
 	private _presentMicrotaskQueued = false;
 	private _presentCancelRegistered = false;
+	private _presentCancelFn: (() => void) | null = null;
 	private _presentRafId: number | null = null;
 	private _presentRafCancel: (() => void) | null = null;
+	private _transferredControl = false;
 
 	getNativeOffscreen(): OffscreenCanvas | null {
 		return this._nativeOffscreen;
+	}
+
+	releaseNativeContext(): void {
+		this._presentDirty = false;
+		this._presentMicrotaskQueued = false;
+		this._presentRafCancel?.();
+		this._presentRafId = null;
+		this._presentRafCancel = null;
+		this._presentCancelFn = null;
+		if (
+			this._nativeCtx &&
+			(this._ctxType === 'webgl' || this._ctxType === 'webgl2')
+		) {
+			loseNativeWebGLContext(this._nativeCtx);
+		}
+		webGLContextFinalizer?.unregister(this);
+		const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+		if (
+			typeof rawNodeId === 'number' &&
+			Number.isFinite(rawNodeId) &&
+			rawNodeId > 0
+		) {
+			const resolveDoc = workerCanvasDocMap.get(this);
+			if (resolveDoc) {
+				workerCanvasByDocAndNodeId.get(resolveDoc())?.delete(rawNodeId);
+			}
+		}
+		this._nativeCtx = null;
+		this._nativeOffscreen = null;
 	}
 
 	private _registerForDocLookup(): void {
@@ -950,10 +1285,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		const doc = resolveDoc();
 		let byId = workerCanvasByDocAndNodeId.get(doc);
 		if (!byId) {
-			byId = new Map<number, WorkerHTMLCanvasElement>();
+			byId = new Map<number, WeakRef<WorkerHTMLCanvasElement>>();
 			workerCanvasByDocAndNodeId.set(doc, byId);
+		} else if (byId.size > 64) {
+			pruneDeadCanvasRefs(byId);
 		}
-		byId.set(rawNodeId, this);
+		byId.set(rawNodeId, new WeakRef(this));
 	}
 
 	private _getTransferredOffscreen(): OffscreenCanvas | null {
@@ -1067,13 +1404,15 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 
 		if (!this._presentCancelRegistered) {
 			this._presentCancelRegistered = true;
-			entry.registerCancel?.(() => {
+			const cancelFn = () => {
 				this._presentDirty = false;
 				this._presentMicrotaskQueued = false;
 				this._presentRafCancel?.();
 				this._presentRafId = null;
 				this._presentRafCancel = null;
-			});
+			};
+			this._presentCancelFn = cancelFn;
+			entry.registerCancel?.(cancelFn);
 		}
 	}
 
@@ -1228,6 +1567,7 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 					this._nativeCtx = nativeCtx;
 					this._isWorkerNativeOffscreen = false;
 					this._registerForDocLookup();
+					bindCanvasProperty(nativeCtx, this);
 					if (normalizedType === '2d') {
 						wrapNativeDrawImage(nativeCtx);
 					} else if (
@@ -1235,6 +1575,11 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 						normalizedType === 'webgl2'
 					) {
 						wrapNativeWebGLTexMethods(nativeCtx);
+						trackNativeWebGLContext(
+							this,
+							nativeCtx,
+							canvasWebGLSetMap.get(this),
+						);
 					}
 					return nativeCtx as unknown as AnyCanvasContext;
 				}
@@ -1278,9 +1623,15 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 							this._nativeCtx = nativeCtx;
 							this._isWorkerNativeOffscreen = true;
 							this._registerForDocLookup();
+							bindCanvasProperty(nativeCtx, this);
 							this._attachDirtyFramePresenter(nativeCtx);
 							if (normalizedType === 'webgl' || normalizedType === 'webgl2') {
 								wrapNativeWebGLTexMethods(nativeCtx);
+								trackNativeWebGLContext(
+									this,
+									nativeCtx,
+									canvasWebGLSetMap.get(this),
+								);
 							}
 							return nativeCtx as unknown as AnyCanvasContext;
 						}
@@ -1315,6 +1666,98 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			return this._glCtx;
 		}
 		return null;
+	}
+
+	override toDataURL(type = 'image/png', quality?: number): string {
+		if (this._nativeOffscreen) {
+			const encoded = readNativeOffscreenPixelsToDataUrl(
+				this._nativeOffscreen,
+				this._nativeCtx,
+				this._ctxType,
+			);
+			if (encoded !== null) return encoded;
+		}
+		return VirtualHTMLCanvasElement.prototype.toDataURL.call(
+			this,
+			type,
+			quality,
+		);
+	}
+
+	override toBlob(
+		callback: (blob: Blob | null) => void,
+		type = 'image/png',
+		quality?: number,
+	): void {
+		if (
+			this._nativeOffscreen &&
+			typeof this._nativeOffscreen.convertToBlob === 'function'
+		) {
+			if (
+				this._nativeOffscreen.width <= 0 ||
+				this._nativeOffscreen.height <= 0
+			) {
+				callback(null);
+				return;
+			}
+			this._nativeOffscreen.convertToBlob({ type, quality }).then(
+				(blob) => callback(blob),
+				() => callback(null),
+			);
+			return;
+		}
+		VirtualHTMLCanvasElement.prototype.toBlob.call(
+			this,
+			callback,
+			type,
+			quality,
+		);
+	}
+
+	override convertToBlob(options?: {
+		type?: string;
+		quality?: number;
+	}): Promise<Blob> {
+		if (
+			this._nativeOffscreen &&
+			typeof this._nativeOffscreen.convertToBlob === 'function'
+		) {
+			return this._nativeOffscreen.convertToBlob(options);
+		}
+		return VirtualHTMLCanvasElement.prototype.convertToBlob.call(this, options);
+	}
+
+	override transferToImageBitmap(): VirtualImageBitmap {
+		if (
+			this._nativeOffscreen &&
+			typeof this._nativeOffscreen.transferToImageBitmap === 'function'
+		) {
+			return this._nativeOffscreen.transferToImageBitmap() as unknown as VirtualImageBitmap;
+		}
+		return VirtualHTMLCanvasElement.prototype.transferToImageBitmap.call(this);
+	}
+
+	override transferControlToOffscreen(): VirtualOffscreenCanvas {
+		if (this._transferredControl || this._ctxType !== null || this._nativeCtx) {
+			throw new VirtualDOMException(
+				'Cannot transfer control from a canvas that already has a context or was transferred.',
+				'InvalidStateError',
+			);
+		}
+		this._transferredControl = true;
+		const transferred =
+			this._nativeOffscreen ?? this._getTransferredOffscreen();
+		if (transferred) {
+			const wrapped = new WorkerOffscreenCanvas(
+				transferred.width,
+				transferred.height,
+			);
+			(
+				wrapped as unknown as { _nativeOffscreen: OffscreenCanvas }
+			)._nativeOffscreen = transferred;
+			return wrapped;
+		}
+		return new WorkerOffscreenCanvas(this.width, this.height);
 	}
 }
 
@@ -1446,6 +1889,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 					this._ctxType = normalizedType;
 					this._nativeCtx = nativeCtx;
 					this._usedVirtualFallback = false;
+					bindCanvasProperty(nativeCtx, this);
 					if (normalizedType === '2d') {
 						wrapNativeDrawImage(nativeCtx);
 					} else if (
@@ -1453,6 +1897,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 						normalizedType === 'webgl2'
 					) {
 						wrapNativeWebGLTexMethods(nativeCtx);
+						trackNativeWebGLContext(this, nativeCtx);
 					}
 					return nativeCtx as unknown as AnyCanvasContext;
 				}
@@ -1968,8 +2413,8 @@ export class VirtualSourceBufferList
 	extends VirtualEventTarget
 	implements Iterable<VirtualSourceBuffer>
 {
-	onaddsourcebuffer: ((ev: VirtualEvent) => void) | null = null;
-	onremovesourcebuffer: ((ev: VirtualEvent) => void) | null = null;
+	declare onaddsourcebuffer: ((ev: VirtualEvent) => void) | null;
+	declare onremovesourcebuffer: ((ev: VirtualEvent) => void) | null;
 	private _items: VirtualSourceBuffer[] = [];
 
 	get length(): number {
@@ -1982,7 +2427,6 @@ export class VirtualSourceBufferList
 		this._items.push(sb);
 		(this as unknown as Record<number, VirtualSourceBuffer>)[idx] = sb;
 		const ev = new VirtualEvent('addsourcebuffer');
-		this.onaddsourcebuffer?.(ev);
 		this.dispatchEvent(ev);
 	}
 
@@ -1999,7 +2443,6 @@ export class VirtualSourceBufferList
 			this._items.length
 		];
 		const ev = new VirtualEvent('removesourcebuffer');
-		this.onremovesourcebuffer?.(ev);
 		this.dispatchEvent(ev);
 		return true;
 	}
@@ -2008,13 +2451,14 @@ export class VirtualSourceBufferList
 		return this._items[Symbol.iterator]();
 	}
 }
+installIdlEventHandler(VirtualSourceBufferList.prototype, 'addsourcebuffer');
+installIdlEventHandler(VirtualSourceBufferList.prototype, 'removesourcebuffer');
 
 const MSE_CONTAINER_MIME_RE =
 	/^(video|audio)\/(mp4|webm|ogg|mpeg|aac|flac|wav)$/i;
 const MSE_VIDEO_CODECS_MP4_RE =
-	/^(avc[13]\.[0-9a-f]{4,6}|h264|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*|hev1\.[0-9A-Za-z.]+|hvc1\.[0-9A-Za-z.]+|mp4v\.[0-9A-Za-z.]+)$/i;
-const MSE_AUDIO_CODECS_MP4_RE =
-	/^(mp4a(?:\.[0-9a-f]+)*|aac|opus|flac|ac-3|ec-3|alac|mp3)$/i;
+	/^(avc[13]\.[0-9a-f]{4,6}|h264|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*|mp4v\.[0-9A-Za-z.]+)$/i;
+const MSE_AUDIO_CODECS_MP4_RE = /^(mp4a(?:\.[0-9a-f]+)*|aac|opus|flac|mp3)$/i;
 const MSE_VIDEO_CODECS_WEBM_RE =
 	/^(vp8(?:\.[0-9]+)*|vp0?9(?:\.[0-9]+)*|av0?1(?:\.[0-9A-Za-z]+)*)$/i;
 const MSE_AUDIO_CODECS_WEBM_RE = /^(opus|vorbis)$/i;
@@ -2022,6 +2466,7 @@ const MSE_VIDEO_CODECS_OGG_RE = /^(theora|vp8)$/i;
 const MSE_AUDIO_CODECS_OGG_RE = /^(vorbis|opus|flac)$/i;
 const MSE_AUDIO_CODECS_STANDALONE_RE =
 	/^(mp4a(?:\.[0-9a-f]+)*|aac|mp3|mpeg|flac|opus|pcm)$/i;
+const MSE_CODEC_REQUIRED_CONTAINERS = new Set(['mp4', 'webm', 'ogg']);
 
 function isSupportedMseMime(mimeType: string): boolean {
 	if (typeof mimeType !== 'string') return false;
@@ -2031,13 +2476,18 @@ function isSupportedMseMime(mimeType: string): boolean {
 	const essence = (semiIdx === -1 ? trimmed : trimmed.slice(0, semiIdx)).trim();
 	const containerMatch = MSE_CONTAINER_MIME_RE.exec(essence);
 	if (!containerMatch) return false;
-	if (semiIdx === -1) return true;
 
 	const kind = containerMatch[1].toLowerCase();
 	const subtype = containerMatch[2].toLowerCase();
+	const requiresCodecs = MSE_CODEC_REQUIRED_CONTAINERS.has(subtype);
+	if (semiIdx === -1) {
+		return !requiresCodecs;
+	}
+
 	const rawParams = trimmed.slice(semiIdx + 1).trim();
 	if (!rawParams) return false;
 
+	let sawCodecs = false;
 	const parts = rawParams.split(';');
 	for (const part of parts) {
 		const eqIdx = part.indexOf('=');
@@ -2051,6 +2501,7 @@ function isSupportedMseMime(mimeType: string): boolean {
 			val = val.slice(1, -1).trim();
 		}
 		if (key !== 'codecs') continue;
+		sawCodecs = true;
 		if (!val) return false;
 		const codecs = val.split(',').map((c) => c.trim());
 		if (codecs.some((c) => !c)) return false;
@@ -2083,6 +2534,7 @@ function isSupportedMseMime(mimeType: string): boolean {
 			}
 		}
 	}
+	if (requiresCodecs && !sawCodecs) return false;
 	return true;
 }
 
@@ -2097,9 +2549,9 @@ export class VirtualMediaSource extends VirtualEventTarget {
 	readonly sourceBuffers = new VirtualSourceBufferList();
 	readonly activeSourceBuffers = new VirtualSourceBufferList();
 
-	onsourceopen: ((ev: VirtualEvent) => void) | null = null;
-	onsourceended: ((ev: VirtualEvent) => void) | null = null;
-	onsourceclose: ((ev: VirtualEvent) => void) | null = null;
+	declare onsourceopen: ((ev: VirtualEvent) => void) | null;
+	declare onsourceended: ((ev: VirtualEvent) => void) | null;
+	declare onsourceclose: ((ev: VirtualEvent) => void) | null;
 
 	private _readyState: 'closed' | 'open' | 'ended' = 'closed';
 	private _duration = Number.NaN;
@@ -2125,17 +2577,14 @@ export class VirtualMediaSource extends VirtualEventTarget {
 				if (evType === 'sourceopen') {
 					this._endedFired = false;
 					const e = new VirtualEvent('sourceopen');
-					this.onsourceopen?.(e);
 					this.dispatchEvent(e);
 				} else if (evType === 'sourceended') {
 					if (this._endedFired) return;
 					this._endedFired = true;
 					const e = new VirtualEvent('sourceended');
-					this.onsourceended?.(e);
 					this.dispatchEvent(e);
 				} else if (evType === 'sourceclose') {
 					const e = new VirtualEvent('sourceclose');
-					this.onsourceclose?.(e);
 					this.dispatchEvent(e);
 				}
 			});
@@ -2225,7 +2674,6 @@ export class VirtualMediaSource extends VirtualEventTarget {
 		if (!this._endedFired) {
 			this._endedFired = true;
 			const ev = new VirtualEvent('sourceended');
-			this.onsourceended?.(ev);
 			this.dispatchEvent(ev);
 		}
 	}
@@ -2843,13 +3291,14 @@ export class VirtualEventSource extends VirtualEventTarget {
 	readonly url: string;
 	readonly withCredentials: boolean;
 
-	onopen: ((ev: VirtualEvent) => void) | null = null;
-	onmessage: ((ev: VirtualMessageEvent) => void) | null = null;
-	onerror: ((ev: VirtualEvent) => void) | null = null;
+	declare onopen: ((ev: VirtualEvent) => void) | null;
+	declare onmessage: ((ev: VirtualMessageEvent) => void) | null;
+	declare onerror: ((ev: VirtualEvent) => void) | null;
 
 	private _readyState: 0 | 1 | 2 = 0;
 	private _abortController: AbortController | null = null;
 	private _lastEventId = '';
+	private _retryMs = 3000;
 	private _origin: string;
 	private _fetchFn: typeof fetch | undefined;
 	private _onCloseCallback?: (instance: VirtualEventSource) => void;
@@ -2898,13 +3347,11 @@ export class VirtualEventSource extends VirtualEventTarget {
 
 	private _fireError(): void {
 		const ev = new VirtualEvent('error');
-		this.onerror?.(ev);
 		this.dispatchEvent(ev);
 	}
 
 	private _fireOpen(): void {
 		const ev = new VirtualEvent('open');
-		this.onopen?.(ev);
 		this.dispatchEvent(ev);
 	}
 
@@ -2914,9 +3361,6 @@ export class VirtualEventSource extends VirtualEventTarget {
 			origin: this._origin,
 			lastEventId: this._lastEventId,
 		});
-		if (eventType === 'message') {
-			this.onmessage?.(ev);
-		}
 		this.dispatchEvent(ev);
 	}
 
@@ -2999,6 +3443,8 @@ export class VirtualEventSource extends VirtualEventTarget {
 						dataLines.push(val);
 					} else if (field === 'id' && !val.includes('\0')) {
 						this._lastEventId = val;
+					} else if (field === 'retry' && /^\d+$/.test(val)) {
+						this._retryMs = Number.parseInt(val, 10);
 					}
 				}
 			}
@@ -3018,6 +3464,12 @@ export class VirtualEventSource extends VirtualEventTarget {
 		}
 	}
 }
+installIdlEventHandler(VirtualMediaSource.prototype, 'sourceopen');
+installIdlEventHandler(VirtualMediaSource.prototype, 'sourceended');
+installIdlEventHandler(VirtualMediaSource.prototype, 'sourceclose');
+installIdlEventHandler(VirtualEventSource.prototype, 'open');
+installIdlEventHandler(VirtualEventSource.prototype, 'message');
+installIdlEventHandler(VirtualEventSource.prototype, 'error');
 
 // ---------------------------------------------------------------------------
 // VisualViewport
@@ -4132,7 +4584,8 @@ export function installWorkerGraphicsMediaApis(
 	const activeEventSources = new Set<VirtualEventSource>();
 	const activeMediaSources = new Set<VirtualMediaSource>();
 	const activeAudioContexts = new Set<VirtualAudioContext>();
-	const activeCanvasPresenterCancels = new Set<() => void>();
+	const activeCanvasPresenterCancels = new Set<WeakRef<() => void>>();
+	const instanceWebGLContexts = new Set<WeakRef<object>>();
 	const pendingAudioDecodes = new Map<
 		number,
 		{
@@ -4149,7 +4602,10 @@ export function installWorkerGraphicsMediaApis(
 	const getLocalTransferredCanvas = (nodeId: number): OffscreenCanvas | null =>
 		transferredCanvases.get(nodeId) ?? null;
 	const registerCanvasPresenterCancel = (cancel: () => void): void => {
-		activeCanvasPresenterCancels.add(cancel);
+		for (const ref of activeCanvasPresenterCancels) {
+			if (!ref.deref()) activeCanvasPresenterCancels.delete(ref);
+		}
+		activeCanvasPresenterCancels.add(new WeakRef(cancel));
 	};
 
 	const emitMediaCommand = (
@@ -4441,6 +4897,7 @@ export function installWorkerGraphicsMediaApis(
 	const nextNodeId = (): number => ++fallbackNodeId;
 
 	// --- Graphics ---
+	defineCanvas2DHasInstance(VirtualCanvasRenderingContext2D);
 	defineLazyProperty(target, 'CanvasRenderingContext2D', () => {
 		markNativePrototype(
 			VirtualCanvasRenderingContext2D,
@@ -4502,6 +4959,7 @@ export function installWorkerGraphicsMediaApis(
 					super(width, height);
 					workerCanvasDocMap.set(this, getDocument);
 					workerCanvasNativeCtorMap.set(this, capturedNativeOffscreenCtor);
+					canvasWebGLSetMap.set(this, instanceWebGLContexts);
 					canvasBridgeMap.set(this, {
 						bridge: activeBridge,
 						canvasBridge,
@@ -4520,6 +4978,7 @@ export function installWorkerGraphicsMediaApis(
 				super(width, height);
 				workerCanvasDocMap.set(this, getDocument);
 				workerCanvasNativeCtorMap.set(this, capturedNativeOffscreenCtor);
+				canvasWebGLSetMap.set(this, instanceWebGLContexts);
 			}
 		}
 		markNativePrototype(ScopedHTMLCanvasElement, 'HTMLCanvasElement');
@@ -4637,7 +5096,7 @@ export function installWorkerGraphicsMediaApis(
 					const timer = setTimeout(() => {
 						pendingAudioDecodes.delete(bufferId);
 						resolve(null);
-					}, 250);
+					}, 15000);
 					if (
 						typeof (timer as unknown as { unref?: () => void }).unref ===
 						'function'
@@ -4947,10 +5406,19 @@ export function installWorkerGraphicsMediaApis(
 	}
 
 	return {
+		releaseCanvas(nodeId: number): void {
+			transferredCanvases.delete(nodeId);
+			const curDoc = getDocument();
+			if (curDoc) {
+				releaseWorkerCanvas(curDoc, nodeId);
+			}
+		},
 		dispose(): void {
 			if (disposed) return;
 			disposed = true;
-			for (const cancel of activeCanvasPresenterCancels) {
+			for (const ref of activeCanvasPresenterCancels) {
+				const cancel = ref.deref();
+				if (!cancel) continue;
 				try {
 					cancel();
 				} catch {
@@ -4958,6 +5426,13 @@ export function installWorkerGraphicsMediaApis(
 				}
 			}
 			activeCanvasPresenterCancels.clear();
+			for (const ref of instanceWebGLContexts) {
+				const ctx = ref.deref();
+				if (ctx) {
+					loseNativeWebGLContext(ctx);
+				}
+			}
+			instanceWebGLContexts.clear();
 			for (const pending of pendingAudioDecodes.values()) {
 				clearTimeout(pending.timer);
 				pending.resolve(null);

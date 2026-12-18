@@ -378,9 +378,9 @@ function decodeCssEscapes(input: string, decodeAll = false): string {
 		i++;
 	}
 
-	if (parts.length === 0) return rewriteDefinedPseudo(input);
+	if (parts.length === 0) return input;
 	if (lastCopy < len) parts.push(input.slice(lastCopy));
-	return rewriteDefinedPseudo(parts.join(''));
+	return parts.join('');
 }
 
 function stripComments(css: string): string {
@@ -787,7 +787,8 @@ function parseStylesheetClean(clean: string): CSSRuleNode[] {
 				name === 'supports' ||
 				name === 'layer' ||
 				name === 'container' ||
-				name === 'scope'
+				name === 'scope' ||
+				name === 'starting-style'
 			) {
 				rules.push({
 					type: 'at-rule',
@@ -1277,7 +1278,8 @@ export function remapRootSelector(
 	const input = decodeCssEscapes(selectorText, false);
 	if (!REMAP_HINT_RE.test(input)) return input;
 	const htmlSel = `.${htmlClass}`;
-	const bodySel = `.${bodyClass}`;
+	const htmlTypeSel = `div:where(.${htmlClass})`;
+	const bodyTypeSel = `div:where(.${bodyClass})`;
 	const parts: string[] = [];
 	let lastCopy = 0;
 	let i = 0;
@@ -1407,51 +1409,59 @@ export function remapRootSelector(
 			}
 		}
 
-		// Match type selectors `html` and `body` only when not preceded by `.`, `#`, `:`, `-`, or an ident char.
+		// Match type selectors `html` and `body` (with optional `*|` universal namespace prefix).
 		const lower = c | 32;
-		if (
-			(lower === 104 || lower === 98) &&
-			(prevCode === 0 ||
-				isCssSpaceCode(prevCode) ||
-				prevCode === 44 ||
-				prevCode === 62 ||
-				prevCode === 43 ||
-				prevCode === 126 ||
-				prevCode === 40)
-		) {
-			const isHtml =
-				lower === 104 && matchAsciiLower4(input, i, 104, 116, 109, 108);
-			const isBody =
-				!isHtml &&
-				lower === 98 &&
-				matchAsciiLower4(input, i, 98, 111, 100, 121);
-			if (isHtml || isBody) {
-				const afterCode = i + 4 < len ? input.charCodeAt(i + 4) : 0;
-				if (afterCode !== 124 && !isIdentCharCode(afterCode)) {
-					// In a real browser `<html>` is the document root and has no parent or
-					// previous sibling element. IE6/IE7 CSS hacks like `* html .goog-inline-block`
-					// or `:first-child+html .goog-inline-block` NEVER match in modern browsers,
-					// but would falsely match `<div class="vdom-html">` inside `.stomp-root`
-					// unless neutralized to `:not(*)`.
-					let replacement = isHtml ? htmlSel : bodySel;
-					if (isHtml) {
-						let kPrev = i - 1;
-						while (kPrev >= 0 && isCssSpaceCode(input.charCodeAt(kPrev))) {
-							kPrev--;
+		if (lower === 104 || lower === 98) {
+			const hasUniversalNs =
+				i >= 2 &&
+				input.charCodeAt(i - 1) === 124 &&
+				input.charCodeAt(i - 2) === 42;
+			const replaceStart = hasUniversalNs ? i - 2 : i;
+			const boundaryPrev =
+				replaceStart > 0 ? input.charCodeAt(replaceStart - 1) : 0;
+			if (
+				boundaryPrev === 0 ||
+				isCssSpaceCode(boundaryPrev) ||
+				boundaryPrev === 44 ||
+				boundaryPrev === 62 ||
+				boundaryPrev === 43 ||
+				boundaryPrev === 126 ||
+				boundaryPrev === 40
+			) {
+				const isHtml =
+					lower === 104 && matchAsciiLower4(input, i, 104, 116, 109, 108);
+				const isBody =
+					!isHtml &&
+					lower === 98 &&
+					matchAsciiLower4(input, i, 98, 111, 100, 121);
+				if (isHtml || isBody) {
+					const afterCode = i + 4 < len ? input.charCodeAt(i + 4) : 0;
+					if (afterCode !== 124 && !isIdentCharCode(afterCode)) {
+						// In a real browser `<html>` is the document root and has no parent or
+						// previous sibling element. IE6/IE7 CSS hacks like `* html .goog-inline-block`
+						// or `:first-child+html .goog-inline-block` NEVER match in modern browsers,
+						// but would falsely match `<div class="vdom-html">` inside `.stomp-root`
+						// unless neutralized to `:not(*)`.
+						let replacement = isHtml ? htmlTypeSel : bodyTypeSel;
+						if (isHtml) {
+							let kPrev = replaceStart - 1;
+							while (kPrev >= 0 && isCssSpaceCode(input.charCodeAt(kPrev))) {
+								kPrev--;
+							}
+							const nonSpacePrev = kPrev >= 0 ? input.charCodeAt(kPrev) : 0;
+							if (
+								nonSpacePrev !== 0 &&
+								nonSpacePrev !== 44 &&
+								nonSpacePrev !== 40
+							) {
+								replacement = ':not(*)';
+							}
 						}
-						const nonSpacePrev = kPrev >= 0 ? input.charCodeAt(kPrev) : 0;
-						if (
-							nonSpacePrev !== 0 &&
-							nonSpacePrev !== 44 &&
-							nonSpacePrev !== 40
-						) {
-							replacement = ':not(*)';
-						}
+						parts.push(input.slice(lastCopy, replaceStart), replacement);
+						lastCopy = i + 4;
+						i += 4;
+						continue;
 					}
-					parts.push(input.slice(lastCopy, i), replacement);
-					lastCopy = i + 4;
-					i += 4;
-					continue;
 				}
 			}
 		}
@@ -1850,7 +1860,12 @@ export function namespaceCustomPropertiesInValue(
 			) {
 				const nameStart = j;
 				j += 2;
-				while (j < len && isIdentCharCode(value.charCodeAt(j))) j++;
+				while (
+					j < len &&
+					(isIdentCharCode(value.charCodeAt(j)) || value.charCodeAt(j) >= 0x80)
+				) {
+					j++;
+				}
 				if (j - nameStart > 2) {
 					const propName = value.slice(nameStart, j);
 					if (!propName.startsWith(fullPrefix)) {
@@ -1871,6 +1886,380 @@ export function namespaceCustomPropertiesInValue(
 	if (parts.length === 0) return value;
 	if (lastCopy < len) parts.push(value.slice(lastCopy));
 	return parts.join('');
+}
+
+function isCustomPropIdentCode(c: number): boolean {
+	return isIdentCharCode(c) || c >= 0x80;
+}
+
+function remapScopePrelude(
+	prelude: string,
+	htmlClass: string,
+	bodyClass: string,
+): string {
+	if (!prelude.includes('(') || !REMAP_HINT_RE.test(prelude)) return prelude;
+	const parts: string[] = [];
+	const len = prelude.length;
+	let lastCopy = 0;
+	let i = 0;
+	let quote = 0;
+	while (i < len) {
+		const c = prelude.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (c === 40) {
+			let j = i + 1;
+			let depth = 1;
+			let iq = 0;
+			while (j < len && depth > 0) {
+				const ic = prelude.charCodeAt(j);
+				if (iq !== 0) {
+					if (ic === 92 && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (ic === iq) iq = 0;
+				} else if (ic === 34 || ic === 39) {
+					iq = ic;
+				} else if (ic === 40) {
+					depth++;
+				} else if (ic === 41) {
+					depth--;
+				}
+				j++;
+			}
+			if (depth === 0) {
+				const inner = prelude.slice(i + 1, j - 1);
+				const remapped = remapRootSelector(inner, htmlClass, bodyClass);
+				if (remapped !== inner) {
+					parts.push(prelude.slice(lastCopy, i + 1), remapped, ')');
+					lastCopy = j;
+				}
+				i = j;
+				continue;
+			}
+		}
+		i++;
+	}
+	if (parts.length === 0) return prelude;
+	if (lastCopy < len) parts.push(prelude.slice(lastCopy));
+	return parts.join('');
+}
+
+function namespaceStyleQueryBody(body: string, fullPrefix: string): string {
+	const len = body.length;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let quote = 0;
+	const parenStack: boolean[] = [false];
+	let i = 0;
+	while (i < len) {
+		const c = body.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (c === 40) {
+			parenStack.push(false);
+			i++;
+			continue;
+		}
+		if (c === 41) {
+			if (parenStack.length > 1) parenStack.pop();
+			i++;
+			continue;
+		}
+		if (c === 58) {
+			parenStack[parenStack.length - 1] = true;
+			i++;
+			continue;
+		}
+		const afterColon = parenStack[parenStack.length - 1];
+		if (
+			(c | 32) === 118 &&
+			i + 3 < len &&
+			(body.charCodeAt(i + 1) | 32) === 97 &&
+			(body.charCodeAt(i + 2) | 32) === 114 &&
+			body.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(body.charCodeAt(i - 1)))
+		) {
+			let j = i + 4;
+			while (j < len && isCssSpaceCode(body.charCodeAt(j))) j++;
+			if (
+				j + 1 < len &&
+				body.charCodeAt(j) === 45 &&
+				body.charCodeAt(j + 1) === 45
+			) {
+				const nameStart = j;
+				j += 2;
+				while (j < len && isCustomPropIdentCode(body.charCodeAt(j))) j++;
+				if (j - nameStart > 2) {
+					const propName = body.slice(nameStart, j);
+					if (!propName.startsWith(fullPrefix)) {
+						parts.push(
+							body.slice(lastCopy, nameStart),
+							`${fullPrefix}${propName.slice(2)}`,
+						);
+						lastCopy = j;
+					}
+				}
+				i = j;
+				continue;
+			}
+		}
+		if (
+			!afterColon &&
+			c === 45 &&
+			i + 1 < len &&
+			body.charCodeAt(i + 1) === 45
+		) {
+			const prev = i > 0 ? body.charCodeAt(i - 1) : 0;
+			if (prev === 0 || isCssSpaceCode(prev) || prev === 40) {
+				const nameStart = i;
+				let j = i + 2;
+				while (j < len && isCustomPropIdentCode(body.charCodeAt(j))) j++;
+				if (j - nameStart > 2) {
+					const propName = body.slice(nameStart, j);
+					if (!propName.startsWith(fullPrefix)) {
+						parts.push(
+							body.slice(lastCopy, nameStart),
+							`${fullPrefix}${propName.slice(2)}`,
+						);
+						lastCopy = j;
+					}
+				}
+				i = j;
+				continue;
+			}
+		}
+		i++;
+	}
+	if (parts.length === 0) return body;
+	if (lastCopy < len) parts.push(body.slice(lastCopy));
+	return parts.join('');
+}
+
+function namespaceCustomPropertiesInContainerPrelude(
+	prelude: string,
+	prefix: string,
+): string {
+	if (!prelude.includes('--') || !prelude.includes('(')) return prelude;
+	const fullPrefix = `--${prefix}-`;
+	const len = prelude.length;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let quote = 0;
+	let i = 0;
+	while (i < len) {
+		const c = prelude.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (
+			(c | 32) === 115 &&
+			i + 6 <= len &&
+			prelude.slice(i, i + 6).toLowerCase() === 'style(' &&
+			(i === 0 || !isIdentCharCode(prelude.charCodeAt(i - 1)))
+		) {
+			const bodyStart = i + 6;
+			let j = bodyStart;
+			let depth = 1;
+			let iq = 0;
+			while (j < len && depth > 0) {
+				const ic = prelude.charCodeAt(j);
+				if (iq !== 0) {
+					if (ic === 92 && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (ic === iq) iq = 0;
+				} else if (ic === 34 || ic === 39) {
+					iq = ic;
+				} else if (ic === 40) {
+					depth++;
+				} else if (ic === 41) {
+					depth--;
+				}
+				j++;
+			}
+			if (depth === 0) {
+				const body = prelude.slice(bodyStart, j - 1);
+				const rewritten = namespaceStyleQueryBody(body, fullPrefix);
+				if (rewritten !== body) {
+					parts.push(prelude.slice(lastCopy, bodyStart), rewritten, ')');
+					lastCopy = j;
+				}
+				i = j;
+				continue;
+			}
+		}
+		i++;
+	}
+	if (parts.length === 0) return prelude;
+	if (lastCopy < len) parts.push(prelude.slice(lastCopy));
+	return parts.join('');
+}
+
+function namespaceCustomPropertiesInKeyframesBlock(
+	rawBlock: string,
+	prefix: string,
+): string {
+	if (!rawBlock.includes('--')) return rawBlock;
+	const fullPrefix = `--${prefix}-`;
+	const len = rawBlock.length;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let quote = 0;
+	let braceDepth = 0;
+	let atDeclStart = false;
+	let i = 0;
+	while (i < len) {
+		const c = rawBlock.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (c === 123) {
+			braceDepth++;
+			atDeclStart = true;
+			i++;
+			continue;
+		}
+		if (c === 125) {
+			if (braceDepth > 0) braceDepth--;
+			atDeclStart = false;
+			i++;
+			continue;
+		}
+		if (c === 59 && braceDepth > 0) {
+			atDeclStart = true;
+			i++;
+			continue;
+		}
+		if (braceDepth > 0 && atDeclStart) {
+			if (isCssSpaceCode(c)) {
+				i++;
+				continue;
+			}
+			atDeclStart = false;
+			if (c === 45 && i + 1 < len && rawBlock.charCodeAt(i + 1) === 45) {
+				const nameStart = i;
+				let j = i + 2;
+				while (j < len && isCustomPropIdentCode(rawBlock.charCodeAt(j))) j++;
+				let k = j;
+				while (k < len && isCssSpaceCode(rawBlock.charCodeAt(k))) k++;
+				if (j - nameStart > 2 && k < len && rawBlock.charCodeAt(k) === 58) {
+					const propName = rawBlock.slice(nameStart, j);
+					if (!propName.startsWith(fullPrefix)) {
+						parts.push(
+							rawBlock.slice(lastCopy, nameStart),
+							`${fullPrefix}${propName.slice(2)}`,
+						);
+						lastCopy = j;
+					}
+					i = k + 1;
+					continue;
+				}
+				i = j;
+				continue;
+			}
+		}
+		if (
+			(c | 32) === 118 &&
+			i + 3 < len &&
+			(rawBlock.charCodeAt(i + 1) | 32) === 97 &&
+			(rawBlock.charCodeAt(i + 2) | 32) === 114 &&
+			rawBlock.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(rawBlock.charCodeAt(i - 1)))
+		) {
+			let j = i + 4;
+			while (j < len && isCssSpaceCode(rawBlock.charCodeAt(j))) j++;
+			if (
+				j + 1 < len &&
+				rawBlock.charCodeAt(j) === 45 &&
+				rawBlock.charCodeAt(j + 1) === 45
+			) {
+				const nameStart = j;
+				j += 2;
+				while (j < len && isCustomPropIdentCode(rawBlock.charCodeAt(j))) j++;
+				if (j - nameStart > 2) {
+					const propName = rawBlock.slice(nameStart, j);
+					if (!propName.startsWith(fullPrefix)) {
+						parts.push(
+							rawBlock.slice(lastCopy, nameStart),
+							`${fullPrefix}${propName.slice(2)}`,
+						);
+						lastCopy = j;
+					}
+				}
+				i = j;
+				continue;
+			}
+		}
+		i++;
+	}
+	if (parts.length === 0) return rawBlock;
+	if (lastCopy < len) parts.push(rawBlock.slice(lastCopy));
+	return parts.join('');
+}
+
+const LIGHT_DARK_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])light-dark\(/i;
+
+function checkColorSchemeDual(value: string): boolean | null {
+	let hasLight = false;
+	let hasDark = false;
+	let hasOnly = false;
+	const tokens = value.trim().split(/\s+/);
+	for (let i = 0; i < tokens.length; i++) {
+		const lower = tokens[i].toLowerCase();
+		if (lower === 'light') hasLight = true;
+		else if (lower === 'dark') hasDark = true;
+		else if (lower === 'only') hasOnly = true;
+	}
+	return hasLight && hasDark ? hasOnly : null;
 }
 
 export function scopeViewportUnitsInValue(value: string): string {
@@ -2400,26 +2789,14 @@ export function scopeCSS(
 ): ScopedCSSResult {
 	const prefix = makeSafeCssPrefix(options.instanceId);
 	const shadowRootMode = options.shadowRootMode === true;
-	const env = options.mediaEnv;
-	const needsJsMediaEval =
-		env !== undefined &&
-		((env.prefersContrast !== undefined &&
-			env.prefersContrast !== 'no-preference') ||
-			(env.prefersReducedTransparency !== undefined &&
-				env.prefersReducedTransparency !== 'no-preference') ||
-			(env.invertedColors !== undefined && env.invertedColors !== 'none') ||
-			(env.colorGamut !== undefined && env.colorGamut !== 'srgb'));
-	const wasmResult =
-		shadowRootMode || needsJsMediaEval
-			? null
-			: scopeCssWithWasm(
-					css,
-					options,
-					prefix,
-					defaultResolveUrl,
-					isUnsafeCssUrl,
-					parseStylesheet,
-				);
+	const wasmResult = scopeCssWithWasm(
+		css,
+		options,
+		prefix,
+		defaultResolveUrl,
+		isUnsafeCssUrl,
+		parseStylesheet,
+	);
 	if (wasmResult !== null) {
 		return wasmResult;
 	}
@@ -2499,6 +2876,19 @@ export function scopeCSS(
 					? namespaceCustomPropertyName(prop, prefix)
 					: prop;
 			let value = d.value;
+			if (LIGHT_DARK_FUNC_RE.test(value)) {
+				hasMediaRules = true;
+			}
+			if (prop === 'color-scheme') {
+				const hasOnly = checkColorSchemeDual(value);
+				if (hasOnly !== null) {
+					hasMediaRules = true;
+					if (mediaEnv) {
+						const scheme = mediaEnv.colorScheme === 'dark' ? 'dark' : 'light';
+						value = hasOnly ? `only ${scheme}` : scheme;
+					}
+				}
+			}
 			if (value.indexOf('(') >= 0) {
 				value = rewriteCssUrls(value, options.baseUrl, resolver);
 				if (namespaceCustomProps && value.indexOf('--') >= 0) {
@@ -2566,7 +2956,12 @@ export function scopeCSS(
 	}
 
 	// Second pass: rewrite selectors, URLs, animation names, and font families.
-	function emitRules(list: CSSRuleNode[]): string {
+	function emitRules(
+		list: CSSRuleNode[],
+		inheritedRootRemInline = false,
+		inheritedRootSelectors?: string[],
+		inheritedRootRemDecls?: string[],
+	): string {
 		const chunks: string[] = [];
 		for (let idx = 0; idx < list.length; idx++) {
 			const rule = list[idx];
@@ -2579,16 +2974,21 @@ export function scopeCSS(
 						? classifyRootSelectors(scopedSelector, htmlClass)
 						: { allRoot: false, rootSelectors: [] };
 				const extraRootRemDecls: string[] = [];
+				const needExtra =
+					!rootInfo.allRoot && rootInfo.rootSelectors.length > 0;
 				const declStr = emitDecls(
 					rule.declarations,
 					rootInfo.allRoot,
-					!rootInfo.allRoot && rootInfo.rootSelectors.length > 0
-						? extraRootRemDecls
-						: undefined,
+					needExtra ? extraRootRemDecls : undefined,
 				);
 				const nestedStr =
 					rule.nestedRules && rule.nestedRules.length > 0
-						? emitRules(rule.nestedRules)
+						? emitRules(
+								rule.nestedRules,
+								rootInfo.allRoot,
+								needExtra ? rootInfo.rootSelectors : undefined,
+								needExtra ? extraRootRemDecls : undefined,
+							)
 						: '';
 				if (declStr && nestedStr) {
 					chunks.push(`${scopedSelector} { ${declStr} ${nestedStr} }`);
@@ -2616,8 +3016,14 @@ export function scopeCSS(
 					options.baseUrl,
 					resolver,
 				);
+				if (LIGHT_DARK_FUNC_RE.test(rawBlock)) {
+					hasMediaRules = true;
+				}
 				if (namespaceCustomProps) {
-					rawBlock = namespaceCustomPropertiesInValue(rawBlock, prefix);
+					rawBlock = namespaceCustomPropertiesInKeyframesBlock(
+						rawBlock,
+						prefix,
+					);
 				}
 				if (scopeViewportUnits) {
 					rawBlock = scopeViewportUnitsInValue(rawBlock);
@@ -2676,33 +3082,89 @@ export function scopeCSS(
 					if (!evaluateMediaQuery(rule.prelude, mediaEnv)) {
 						continue;
 					}
-					const declStr = rule.declarations ? emitDecls(rule.declarations) : '';
-					const innerCss = rule.block ? emitRules(rule.block) : '';
+					const declStr = rule.declarations
+						? emitDecls(
+								rule.declarations,
+								inheritedRootRemInline,
+								inheritedRootRemDecls,
+							)
+						: '';
+					const innerCss = rule.block
+						? emitRules(
+								rule.block,
+								inheritedRootRemInline,
+								inheritedRootSelectors,
+								inheritedRootRemDecls,
+							)
+						: '';
 					const body =
 						declStr && innerCss
 							? `${declStr} ${innerCss}`
 							: declStr || innerCss;
 					if (body) chunks.push(body);
 				} else {
-					const declStr = rule.declarations ? emitDecls(rule.declarations) : '';
-					const innerCss = rule.block ? emitRules(rule.block) : '';
-					const body =
+					const localExtraRem: string[] = [];
+					const declStr = rule.declarations
+						? emitDecls(
+								rule.declarations,
+								inheritedRootRemInline,
+								inheritedRootSelectors ? localExtraRem : undefined,
+							)
+						: '';
+					const innerCss = rule.block
+						? emitRules(
+								rule.block,
+								inheritedRootRemInline,
+								inheritedRootSelectors,
+								inheritedRootSelectors ? localExtraRem : undefined,
+							)
+						: '';
+					let body =
 						declStr && innerCss
 							? `${declStr} ${innerCss}`
 							: declStr || innerCss;
+					if (localExtraRem.length > 0 && inheritedRootSelectors) {
+						const extraRule = `${inheritedRootSelectors.join(', ')} { ${localExtraRem.join(' ')} }`;
+						body = body ? `${body} ${extraRule}` : extraRule;
+					}
 					const head = rule.prelude
 						? `@${rule.name} ${rule.prelude}`
 						: `@${rule.name}`;
 					chunks.push(`${head} { ${body} }`);
 				}
 			} else if (rule.block || rule.declarations) {
-				const declStr = rule.declarations ? emitDecls(rule.declarations) : '';
-				const innerCss = rule.block ? emitRules(rule.block) : '';
-				const body =
+				const prelude =
+					rule.name === 'scope' && rule.prelude
+						? remapScopePrelude(rule.prelude, htmlClass, bodyClass)
+						: rule.name === 'container' && namespaceCustomProps && rule.prelude
+							? namespaceCustomPropertiesInContainerPrelude(
+									rule.prelude,
+									prefix,
+								)
+							: rule.prelude;
+				const localExtraRem: string[] = [];
+				const declStr = rule.declarations
+					? emitDecls(
+							rule.declarations,
+							inheritedRootRemInline,
+							inheritedRootSelectors ? localExtraRem : undefined,
+						)
+					: '';
+				const innerCss = rule.block
+					? emitRules(
+							rule.block,
+							inheritedRootRemInline,
+							inheritedRootSelectors,
+							inheritedRootSelectors ? localExtraRem : undefined,
+						)
+					: '';
+				let body =
 					declStr && innerCss ? `${declStr} ${innerCss}` : declStr || innerCss;
-				const head = rule.prelude
-					? `@${rule.name} ${rule.prelude}`
-					: `@${rule.name}`;
+				if (localExtraRem.length > 0 && inheritedRootSelectors) {
+					const extraRule = `${inheritedRootSelectors.join(', ')} { ${localExtraRem.join(' ')} }`;
+					body = body ? `${body} ${extraRule}` : extraRule;
+				}
+				const head = prelude ? `@${rule.name} ${prelude}` : `@${rule.name}`;
 				chunks.push(`${head} { ${body} }`);
 			} else if (rule.rawBlock !== null) {
 				const prelude =
@@ -2766,14 +3228,14 @@ export interface HostResetCSSOptions {
 	rootClass?: string;
 	htmlClass?: string;
 	bodyClass?: string;
-	colorScheme?: 'light' | 'dark' | 'inherit';
+	colorScheme?: 'light' | 'dark' | 'inherit' | 'normal';
 }
 
 export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const rootClass = options.rootClass ?? 'stomp-root';
 	const htmlClass = options.htmlClass ?? 'vdom-html';
 	const bodyClass = options.bodyClass ?? 'vdom-body';
-	const colorScheme = options.colorScheme ?? 'inherit';
+	const colorScheme = options.colorScheme ?? 'light';
 	return [
 		`:host { all: initial; color-scheme: ${colorScheme}; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }`,
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
@@ -2872,9 +3334,185 @@ function stripOuterParens(input: string): string | null {
 	return depth === 0 ? s.slice(1, -1).trim() : null;
 }
 
+function parseCalcExpr(input: string): number | null {
+	let pos = 0;
+	const len = input.length;
+
+	const skipWs = () => {
+		while (pos < len && isCssSpaceCode(input.charCodeAt(pos))) pos++;
+	};
+
+	const parseAddSub = (): number | null => {
+		let left = parseMulDiv();
+		if (left === null) return null;
+		while (true) {
+			skipWs();
+			if (pos >= len) break;
+			const op = input.charCodeAt(pos);
+			if (op === 43 || op === 45) {
+				pos++;
+				const right = parseMulDiv();
+				if (right === null) return null;
+				left = op === 43 ? left + right : left - right;
+			} else {
+				break;
+			}
+		}
+		return left;
+	};
+
+	const parseMulDiv = (): number | null => {
+		let left = parseUnary();
+		if (left === null) return null;
+		while (true) {
+			skipWs();
+			if (pos >= len) break;
+			const op = input.charCodeAt(pos);
+			if (op === 42 || op === 47) {
+				pos++;
+				const right = parseUnary();
+				if (right === null) return null;
+				if (op === 47) {
+					if (right === 0 || !Number.isFinite(right)) return null;
+					left /= right;
+				} else {
+					left *= right;
+				}
+			} else {
+				break;
+			}
+		}
+		return left;
+	};
+
+	const parseUnary = (): number | null => {
+		skipWs();
+		if (pos < len) {
+			const c = input.charCodeAt(pos);
+			if (c === 43) {
+				pos++;
+				return parseUnary();
+			}
+			if (c === 45) {
+				pos++;
+				const v = parseUnary();
+				return v === null ? null : -v;
+			}
+		}
+		return parsePrimary();
+	};
+
+	const parsePrimary = (): number | null => {
+		skipWs();
+		if (pos >= len) return null;
+		if (input.charCodeAt(pos) === 40) {
+			pos++;
+			const val = parseAddSub();
+			if (val === null) return null;
+			skipWs();
+			if (pos < len && input.charCodeAt(pos) === 41) {
+				pos++;
+				return val;
+			}
+			return null;
+		}
+		const fnStart = pos;
+		while (pos < len && isAsciiAlphaCode(input.charCodeAt(pos))) pos++;
+		if (pos > fnStart) {
+			const fnName = input.slice(fnStart, pos);
+			if (pos < len && input.charCodeAt(pos) === 40) {
+				pos++;
+				const args: number[] = [];
+				while (true) {
+					const a = parseAddSub();
+					if (a === null) return null;
+					args.push(a);
+					skipWs();
+					if (pos >= len) return null;
+					const ch = input.charCodeAt(pos);
+					if (ch === 44) {
+						pos++;
+						continue;
+					}
+					if (ch === 41) {
+						pos++;
+						break;
+					}
+					return null;
+				}
+				let val: number;
+				if (fnName === 'calc' && args.length === 1) val = args[0];
+				else if (fnName === 'min' && args.length > 0) val = Math.min(...args);
+				else if (fnName === 'max' && args.length > 0) val = Math.max(...args);
+				else if (fnName === 'clamp' && args.length === 3) {
+					val = Math.max(args[0], Math.min(args[1], args[2]));
+				} else return null;
+				return Number.isFinite(val) ? val : null;
+			}
+			return null;
+		}
+
+		const numStart = pos;
+		while (
+			pos < len &&
+			input.charCodeAt(pos) >= 48 &&
+			input.charCodeAt(pos) <= 57
+		) {
+			pos++;
+		}
+		const hasInt = pos > numStart;
+		let hasFrac = false;
+		if (pos < len && input.charCodeAt(pos) === 46) {
+			const fstart = pos + 1;
+			let k = fstart;
+			while (
+				k < len &&
+				input.charCodeAt(k) >= 48 &&
+				input.charCodeAt(k) <= 57
+			) {
+				k++;
+			}
+			if (k > fstart) {
+				hasFrac = true;
+				pos = k;
+			}
+		}
+		if (!hasInt && !hasFrac) return null;
+		const num = Number.parseFloat(input.slice(numStart, pos));
+		if (!Number.isFinite(num)) return null;
+		const unitStart = pos;
+		while (pos < len && isAsciiAlphaCode(input.charCodeAt(pos))) pos++;
+		const unit = input.slice(unitStart, pos).toLowerCase();
+		let factor: number;
+		if (unit === '' || unit === 'px') factor = 1;
+		else if (unit === 'em' || unit === 'rem' || unit === 'pc') factor = 16;
+		else if (unit === 'pt') factor = 96 / 72;
+		else if (unit === 'in') factor = 96;
+		else if (unit === 'cm') factor = 96 / 2.54;
+		else if (unit === 'mm') factor = 96 / 25.4;
+		else return null;
+		const val = num * factor;
+		return Number.isFinite(val) ? val : null;
+	};
+
+	const val = parseAddSub();
+	if (val === null) return null;
+	skipWs();
+	return pos === len && Number.isFinite(val) ? val : null;
+}
+
 function parseMediaLengthPx(raw: string): number | null {
-	const s = raw.trim();
+	const s = raw.trim().toLowerCase();
 	if (s === '0') return 0;
+	if (
+		(s.startsWith('calc(') ||
+			s.startsWith('min(') ||
+			s.startsWith('max(') ||
+			s.startsWith('clamp(')) &&
+		s.endsWith(')')
+	) {
+		return parseCalcExpr(s);
+	}
 	const m = /^(-?\d+(?:\.\d+)?|\.\d+)(px|em|rem|pt|in|cm|mm|pc)?$/i.exec(s);
 	if (!m) return null;
 	const num = Number.parseFloat(m[1]);
@@ -2973,7 +3611,24 @@ function resolveRangeFeatureMetric(
 	return null;
 }
 
-function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
+function stripLeadingMediaKeyword(
+	s: string,
+	kw: 'not' | 'only',
+	allowParen: boolean,
+): string | null {
+	if (!s.startsWith(kw)) return null;
+	if (s.length <= kw.length) return null;
+	const next = s.charCodeAt(kw.length);
+	if (isCssSpaceCode(next) || (allowParen && next === 40)) {
+		return s.slice(kw.length).trim();
+	}
+	return null;
+}
+
+function evaluateMediaFeature(
+	inner: string,
+	env: MediaQueryEnv,
+): boolean | null {
 	const rawDpr = env.dpr ?? env.devicePixelRatio;
 	const dpr = rawDpr !== undefined && rawDpr > 0 ? rawDpr : 1;
 	const reducedMotion = env.reducedMotion ?? 'no-preference';
@@ -2999,7 +3654,7 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 		const rightVal = doubleRange[5].trim();
 		const m1 = resolveRangeFeatureMetric(feat, leftVal, env);
 		const m2 = resolveRangeFeatureMetric(feat, rightVal, env);
-		if (!m1 || !m2) return false;
+		if (!m1 || !m2) return null;
 		return (
 			compareMediaNumbers(m1.target, op1, m1.actual) &&
 			compareMediaNumbers(m2.actual, op2, m2.target)
@@ -3010,7 +3665,7 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 	const leftRange = /^([a-z-]+)\s*(<=|>=|<|>|=)\s*(.+)$/.exec(inner);
 	if (leftRange) {
 		const m = resolveRangeFeatureMetric(leftRange[1], leftRange[3].trim(), env);
-		if (!m) return false;
+		if (!m) return null;
 		return compareMediaNumbers(m.actual, leftRange[2], m.target);
 	}
 
@@ -3022,7 +3677,7 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 			rightRange[1].trim(),
 			env,
 		);
-		if (!m) return false;
+		if (!m) return null;
 		return compareMediaNumbers(m.target, rightRange[2], m.actual);
 	}
 
@@ -3033,75 +3688,68 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 		const val = inner.slice(colonIdx + 1).trim();
 		if (name === 'min-width' || name === 'min-device-width') {
 			const px = parseMediaLengthPx(val);
-			return px !== null && env.width >= px;
+			return px === null ? null : env.width >= px;
 		}
 		if (name === 'max-width' || name === 'max-device-width') {
 			const px = parseMediaLengthPx(val);
-			return px !== null && env.width <= px;
+			return px === null ? null : env.width <= px;
 		}
 		if (name === 'width' || name === 'device-width') {
 			const px = parseMediaLengthPx(val);
-			return px !== null && Math.abs(env.width - px) <= 1e-6;
+			return px === null ? null : Math.abs(env.width - px) <= 1e-6;
 		}
 		if (name === 'min-height' || name === 'min-device-height') {
 			const px = parseMediaLengthPx(val);
-			return px !== null && env.height >= px;
+			return px === null ? null : env.height >= px;
 		}
 		if (name === 'max-height' || name === 'max-device-height') {
 			const px = parseMediaLengthPx(val);
-			return px !== null && env.height <= px;
+			return px === null ? null : env.height <= px;
 		}
 		if (name === 'height' || name === 'device-height') {
 			const px = parseMediaLengthPx(val);
-			return px !== null && Math.abs(env.height - px) <= 1e-6;
+			return px === null ? null : Math.abs(env.height - px) <= 1e-6;
 		}
 		if (name === 'min-aspect-ratio' || name === 'min-device-aspect-ratio') {
+			if (env.height <= 0) return false;
 			const ratio = parseMediaRatio(val);
-			return (
-				ratio !== null &&
-				env.height > 0 &&
-				env.width / env.height >= ratio - 1e-6
-			);
+			return ratio === null ? null : env.width / env.height >= ratio - 1e-6;
 		}
 		if (name === 'max-aspect-ratio' || name === 'max-device-aspect-ratio') {
+			if (env.height <= 0) return false;
 			const ratio = parseMediaRatio(val);
-			return (
-				ratio !== null &&
-				env.height > 0 &&
-				env.width / env.height <= ratio + 1e-6
-			);
+			return ratio === null ? null : env.width / env.height <= ratio + 1e-6;
 		}
 		if (name === 'aspect-ratio' || name === 'device-aspect-ratio') {
+			if (env.height <= 0) return false;
 			const ratio = parseMediaRatio(val);
-			return (
-				ratio !== null &&
-				env.height > 0 &&
-				Math.abs(env.width / env.height - ratio) <= 1e-4
-			);
+			return ratio === null
+				? null
+				: Math.abs(env.width / env.height - ratio) <= 1e-4;
 		}
 		if (name === 'resolution') {
 			const target = parseMediaResolutionDppx(val, false);
-			return target !== null && Math.abs(dpr - target) <= 1e-4;
+			return target === null ? null : Math.abs(dpr - target) <= 1e-4;
 		}
 		if (name === 'min-resolution') {
 			const target = parseMediaResolutionDppx(val, false);
-			return target !== null && dpr + 1e-6 >= target;
+			return target === null ? null : dpr + 1e-6 >= target;
 		}
 		if (name === 'max-resolution') {
 			const target = parseMediaResolutionDppx(val, false);
-			return target !== null && dpr <= target + 1e-6;
+			return target === null ? null : dpr <= target + 1e-6;
 		}
 		if (name === '-webkit-min-device-pixel-ratio') {
 			const target = parseMediaResolutionDppx(val, true);
-			return target !== null && dpr + 1e-6 >= target;
+			return target === null ? null : dpr + 1e-6 >= target;
 		}
 		if (name === '-webkit-max-device-pixel-ratio') {
 			const target = parseMediaResolutionDppx(val, true);
-			return target !== null && dpr <= target + 1e-6;
+			return target === null ? null : dpr <= target + 1e-6;
 		}
 		if (name === '-webkit-device-pixel-ratio') {
 			const target = parseMediaResolutionDppx(val, true);
-			return target !== null && Math.abs(dpr - target) <= 1e-4;
+			return target === null ? null : Math.abs(dpr - target) <= 1e-4;
 		}
 		if (name === 'prefers-color-scheme') {
 			return val === env.colorScheme;
@@ -3152,7 +3800,7 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 		if (name === 'update') {
 			return val === 'fast';
 		}
-		return false;
+		return null;
 	}
 
 	// Boolean feature context: e.g. (hover), (pointer), (color), (width)
@@ -3168,6 +3816,7 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 			return env.width > 0 && env.height > 0;
 		}
 		if (inner === 'resolution') return dpr > 0;
+		if (inner === 'prefers-color-scheme') return true;
 		if (inner === 'prefers-reduced-motion') return reducedMotion === 'reduce';
 		if (inner === 'forced-colors') return forcedColors === 'active';
 		if (inner === 'prefers-contrast') {
@@ -3178,34 +3827,45 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 		}
 		if (inner === 'inverted-colors') return invertedColors === 'inverted';
 		if (inner === 'color-gamut') return true;
-		return false;
+		return null;
 	}
 
-	return false;
+	return null;
 }
 
-function evaluateMediaCondition(expr: string, env: MediaQueryEnv): boolean {
+function evaluateMediaCondition(
+	expr: string,
+	env: MediaQueryEnv,
+): boolean | null {
 	const trimmed = expr.trim();
 	if (!trimmed) return true;
 
 	const orBranches = splitTopLevelByKeyword(trimmed, 'or');
 	if (orBranches.length > 1) {
+		let sawUnknown = false;
 		for (const branch of orBranches) {
-			if (evaluateMediaCondition(branch, env)) return true;
+			const res = evaluateMediaCondition(branch, env);
+			if (res === true) return true;
+			if (res === null) sawUnknown = true;
 		}
-		return false;
+		return sawUnknown ? null : false;
 	}
 
 	const andTerms = splitTopLevelByKeyword(trimmed, 'and');
 	if (andTerms.length > 1) {
+		let sawUnknown = false;
 		for (const term of andTerms) {
-			if (!evaluateMediaCondition(term, env)) return false;
+			const res = evaluateMediaCondition(term, env);
+			if (res === false) return false;
+			if (res === null) sawUnknown = true;
 		}
-		return true;
+		return sawUnknown ? null : true;
 	}
 
-	if (trimmed.startsWith('not ') || trimmed.startsWith('not(')) {
-		return !evaluateMediaCondition(trimmed.slice(3).trim(), env);
+	const notRest = stripLeadingMediaKeyword(trimmed, 'not', true);
+	if (notRest !== null) {
+		const res = evaluateMediaCondition(notRest, env);
+		return res === null ? null : !res;
 	}
 
 	if (trimmed === 'all') return true;
@@ -3222,12 +3882,11 @@ function evaluateMediaCondition(expr: string, env: MediaQueryEnv): boolean {
 
 	const inner = stripOuterParens(trimmed);
 	if (inner !== null) {
-		if (!inner) return false;
+		if (!inner) return null;
 		// Check if parenthesized group contains compound condition (`not (...)`, `(...) and (...)`, `(...) or (...)`)
 		if (
 			inner.startsWith('(') ||
-			inner.startsWith('not ') ||
-			inner.startsWith('not(') ||
+			stripLeadingMediaKeyword(inner, 'not', true) !== null ||
 			splitTopLevelByKeyword(inner, 'or').length > 1 ||
 			splitTopLevelByKeyword(inner, 'and').length > 1
 		) {
@@ -3236,30 +3895,29 @@ function evaluateMediaCondition(expr: string, env: MediaQueryEnv): boolean {
 		return evaluateMediaFeature(inner, env);
 	}
 
-	return false;
+	return null;
 }
 
 function evaluateSingleMedia(query: string, env: MediaQueryEnv): boolean {
 	const trimmed = query.trim();
 	if (!trimmed || trimmed === 'all') return true;
 
-	// Strip optional `only ` modifier
-	const withoutOnly = trimmed.startsWith('only ')
-		? trimmed.slice(5).trim()
-		: trimmed;
+	// Strip optional `only` modifier (arbitrary CSS whitespace)
+	const withoutOnly =
+		stripLeadingMediaKeyword(trimmed, 'only', false) ?? trimmed;
 
 	// In CSS Media Queries, `not <media-type> [and <condition>]` negates the
 	// entire media query, whereas `not (<condition>)` negates just that condition.
-	if (withoutOnly.startsWith('not ')) {
-		const rest = withoutOnly.slice(4).trim();
+	const notRest = stripLeadingMediaKeyword(withoutOnly, 'not', false);
+	if (notRest !== null) {
 		const mediaTypePrefix =
-			/^(all|screen|print|speech|tty|tv|braille)(?=\s|$)/.exec(rest);
+			/^(all|screen|print|speech|tty|tv|braille)(?=\s|$)/.exec(notRest);
 		if (mediaTypePrefix) {
-			return !evaluateMediaCondition(rest, env);
+			return evaluateMediaCondition(notRest, env) === false;
 		}
 	}
 
-	return evaluateMediaCondition(withoutOnly, env);
+	return evaluateMediaCondition(withoutOnly, env) === true;
 }
 
 export function evaluateMediaQuery(query: string, env: MediaQueryEnv): boolean {
@@ -3288,19 +3946,85 @@ function resolveVarFunctions(
 	depth = 0,
 ): string {
 	if (depth > 8 || !value.includes('var(')) return value;
-	return value.replace(
-		/var\(\s*(--[A-Za-z0-9_-]+)\s*(?:,\s*([^)]+))?\)/g,
-		(_m, varName: string, fallback: string | undefined) => {
-			const resolved = props.get(varName);
-			if (resolved !== undefined) {
-				return resolveVarFunctions(resolved, props, depth + 1);
+	const parts: string[] = [];
+	const len = value.length;
+	let lastCopy = 0;
+	let i = 0;
+	let quote = 0;
+	while (i < len) {
+		const c = value.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
 			}
-			if (fallback !== undefined) {
-				return resolveVarFunctions(fallback.trim(), props, depth + 1);
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (
+			(c | 32) === 118 &&
+			i + 3 < len &&
+			(value.charCodeAt(i + 1) | 32) === 97 &&
+			(value.charCodeAt(i + 2) | 32) === 114 &&
+			value.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(value.charCodeAt(i - 1)))
+		) {
+			let j = i + 4;
+			let parenDepth = 1;
+			let innerQuote = 0;
+			let commaIdx = -1;
+			while (j < len && parenDepth > 0) {
+				const ic = value.charCodeAt(j);
+				if (innerQuote !== 0) {
+					if (ic === 92 && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (ic === innerQuote) innerQuote = 0;
+				} else if (ic === 34 || ic === 39) {
+					innerQuote = ic;
+				} else if (ic === 40) {
+					parenDepth++;
+				} else if (ic === 41) {
+					parenDepth--;
+					if (parenDepth === 0) break;
+				} else if (ic === 44 && parenDepth === 1 && commaIdx < 0) {
+					commaIdx = j;
+				}
+				j++;
 			}
-			return '';
-		},
-	);
+			if (parenDepth === 0) {
+				const varName = (
+					commaIdx >= 0 ? value.slice(i + 4, commaIdx) : value.slice(i + 4, j)
+				).trim();
+				if (varName.startsWith('--') && varName.length > 2) {
+					const fallback =
+						commaIdx >= 0 ? value.slice(commaIdx + 1, j).trim() : undefined;
+					const resolved = props.get(varName);
+					let replacement = '';
+					if (resolved !== undefined) {
+						replacement = resolveVarFunctions(resolved, props, depth + 1);
+					} else if (fallback !== undefined) {
+						replacement = resolveVarFunctions(fallback, props, depth + 1);
+					}
+					parts.push(value.slice(lastCopy, i), replacement);
+					lastCopy = j + 1;
+					i = j + 1;
+					continue;
+				}
+			}
+		}
+		i++;
+	}
+	if (parts.length === 0) return value;
+	if (lastCopy < len) parts.push(value.slice(lastCopy));
+	return parts.join('');
 }
 
 interface CompiledRule {
@@ -3420,6 +4144,20 @@ function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
 	return { byId, byClass, byTag, universal, hasRules };
 }
 
+interface SheetEntry {
+	sheetId: number;
+	rawCss: string;
+	options: {
+		baseUrl?: string;
+		resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+		namespaceCustomProps?: boolean;
+		scopeViewportUnits?: boolean;
+	};
+	scoped: ScopedCSSResult | null;
+	rules: CompiledRule[] | null;
+	index: SheetRuleIndex | null;
+}
+
 export class ScopedStyleEngine {
 	readonly instanceId: string;
 	private mediaEnv: MediaQueryEnv;
@@ -3429,10 +4167,7 @@ export class ScopedStyleEngine {
 	private totalHasRules = 0;
 	private readonly mediaEvalCache = new Map<string, boolean>();
 	private readonly styleCache = new WeakMap<VirtualElement, CachedStyleNode>();
-	private readonly sheets = new Map<
-		number,
-		{ scopedCss: string; rules: CompiledRule[]; index: SheetRuleIndex }
-	>();
+	private readonly sheets = new Map<number, SheetEntry>();
 
 	constructor(instanceId: string, mediaEnv: Partial<MediaQueryEnv> = {}) {
 		this.instanceId = instanceId;
@@ -3445,22 +4180,24 @@ export class ScopedStyleEngine {
 		this.sheetGeneration++;
 	}
 
-	addStylesheet(
-		css: string,
-		options: {
-			baseUrl?: string;
-			resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
-			namespaceCustomProps?: boolean;
-			scopeViewportUnits?: boolean;
-		} = {},
-	): { sheetId: number; scoped: ScopedCSSResult } {
-		const sheetId = this.nextSheetId++;
-		const scoped = scopeCSS(css, {
+	private ensureSheetCompiled(entry: SheetEntry): {
+		scoped: ScopedCSSResult;
+		rules: CompiledRule[];
+		index: SheetRuleIndex;
+	} {
+		if (entry.scoped !== null && entry.rules !== null && entry.index !== null) {
+			return {
+				scoped: entry.scoped,
+				rules: entry.rules,
+				index: entry.index,
+			};
+		}
+		const scoped = scopeCSS(entry.rawCss, {
 			instanceId: this.instanceId,
-			baseUrl: options.baseUrl,
-			resolveUrl: options.resolveUrl,
-			namespaceCustomProps: options.namespaceCustomProps,
-			scopeViewportUnits: options.scopeViewportUnits,
+			baseUrl: entry.options.baseUrl,
+			resolveUrl: entry.options.resolveUrl,
+			namespaceCustomProps: entry.options.namespaceCustomProps,
+			scopeViewportUnits: entry.options.scopeViewportUnits,
 		});
 
 		const compiled: CompiledRule[] = [];
@@ -3474,7 +4211,7 @@ export class ScopedStyleEngine {
 						continue;
 					}
 					compiled.push({
-						sheetId,
+						sheetId: entry.sheetId,
 						order: this.nextOrder++,
 						media,
 						selectorText: node.selectorText,
@@ -3499,22 +4236,58 @@ export class ScopedStyleEngine {
 
 		const index = indexCompiledRules(compiled);
 		this.totalHasRules += index.hasRules.length;
-		this.sheets.set(sheetId, {
-			scopedCss: scoped.css,
-			rules: compiled,
-			index,
-		});
+		entry.scoped = scoped;
+		entry.rules = compiled;
+		entry.index = index;
+		return { scoped, rules: compiled, index };
+	}
+
+	private ensureAllSheetsCompiled(): void {
+		for (const entry of this.sheets.values()) {
+			if (entry.index === null) {
+				this.ensureSheetCompiled(entry);
+			}
+		}
+	}
+
+	addStylesheet(
+		css: string,
+		options: {
+			baseUrl?: string;
+			resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
+			namespaceCustomProps?: boolean;
+			scopeViewportUnits?: boolean;
+		} = {},
+	): { sheetId: number; scoped: ScopedCSSResult } {
+		const sheetId = this.nextSheetId++;
+		const entry: SheetEntry = {
+			sheetId,
+			rawCss: css,
+			options,
+			scoped: null,
+			rules: null,
+			index: null,
+		};
+		this.sheets.set(sheetId, entry);
 		this.sheetGeneration++;
-		return { sheetId, scoped };
+		const getScoped = () => this.ensureSheetCompiled(entry).scoped;
+		return {
+			sheetId,
+			get scoped(): ScopedCSSResult {
+				return getScoped();
+			},
+		};
 	}
 
 	removeStylesheet(sheetId: number): boolean {
 		const existing = this.sheets.get(sheetId);
 		if (!existing) return false;
-		this.totalHasRules = Math.max(
-			0,
-			this.totalHasRules - existing.index.hasRules.length,
-		);
+		if (existing.index !== null) {
+			this.totalHasRules = Math.max(
+				0,
+				this.totalHasRules - existing.index.hasRules.length,
+			);
+		}
 		this.sheets.delete(sheetId);
 		this.sheetGeneration++;
 		return true;
@@ -3523,7 +4296,7 @@ export class ScopedStyleEngine {
 	getScopedStyleTexts(): string[] {
 		const out: string[] = [];
 		for (const entry of this.sheets.values()) {
-			out.push(entry.scopedCss);
+			out.push(this.ensureSheetCompiled(entry).scoped.css);
 		}
 		return out;
 	}
@@ -3581,7 +4354,7 @@ export class ScopedStyleEngine {
 		};
 
 		for (const entry of this.sheets.values()) {
-			const idx = entry.index;
+			const idx = this.ensureSheetCompiled(entry).index;
 			if (elId) checkBucket(idx.byId.get(elId));
 			if (classList) {
 				for (let c = 0; c < classList.length; c++) {
@@ -3598,7 +4371,10 @@ export class ScopedStyleEngine {
 
 		matched.sort((a, b) => {
 			const cmp = compareSpecificity(a.specificity, b.specificity);
-			return cmp !== 0 ? cmp : a.order - b.order;
+			if (cmp !== 0) return cmp;
+			return a.sheetId !== b.sheetId
+				? a.sheetId - b.sheetId
+				: a.order - b.order;
 		});
 		return matched;
 	}
@@ -3611,7 +4387,7 @@ export class ScopedStyleEngine {
 		if (this.totalHasRules === 0) return null;
 		let matched: MatchedRule[] | null = null;
 		for (const entry of this.sheets.values()) {
-			const bucket = entry.index.hasRules;
+			const bucket = this.ensureSheetCompiled(entry).index.hasRules;
 			for (let i = 0; i < bucket.length; i++) {
 				const rule = bucket[i];
 				if (rule.media && !this.evaluateMediaCached(rule.media)) {
@@ -3642,7 +4418,10 @@ export class ScopedStyleEngine {
 		if (matched && matched.length > 1) {
 			matched.sort((a, b) => {
 				const cmp = compareSpecificity(a.specificity, b.specificity);
-				return cmp !== 0 ? cmp : a.order - b.order;
+				if (cmp !== 0) return cmp;
+				return a.sheetId !== b.sheetId
+					? a.sheetId - b.sheetId
+					: a.order - b.order;
 			});
 		}
 		return matched;
@@ -3703,6 +4482,7 @@ export class ScopedStyleEngine {
 	}
 
 	private computeStyleNode(element: VirtualElement): CachedStyleNode {
+		this.ensureAllSheetsCompiled();
 		const parentEl = element.parentElement;
 		const parentNode = parentEl ? this.computeStyleNode(parentEl) : null;
 		const sheetGen = this.sheetGeneration;

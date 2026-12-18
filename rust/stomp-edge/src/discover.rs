@@ -139,47 +139,186 @@ pub fn parse_color_scheme_hint(headers: &[(String, String)]) -> Option<&'static 
     None
 }
 
-/// Select the best candidate URL from an HTML `srcset` attribute for `viewport`.
-pub fn select_srcset_candidate(srcset: &str, viewport: ViewportHints) -> Option<String> {
-    let mut width_candidates: Vec<(f32, String)> = Vec::new();
-    let mut density_candidates: Vec<(f32, String)> = Vec::new();
+/// Parse an HTML5 `srcset` attribute into `(url, width_opt, density_opt)` candidates,
+/// preserving commas inside URLs (e.g. `/cdn-cgi/image/w=800,q=80/https://example.com/a.jpg 800w`).
+fn parse_srcset_candidates(srcset: &str) -> Vec<(String, Option<f32>, Option<f32>)> {
+    let bytes = srcset.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut out = Vec::new();
 
-    for raw_item in srcset.split(',') {
-        let item = raw_item.trim();
-        if item.is_empty() {
+    while i < len {
+        while i < len && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let url_start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let raw_url = &srcset[url_start..i];
+        if raw_url.ends_with(',') {
+            let trimmed = raw_url.trim_end_matches(',');
+            if !trimmed.is_empty() {
+                out.push((trimmed.to_owned(), None, Some(1.0)));
+            }
             continue;
         }
-        let mut parts = item.split_whitespace();
-        let Some(url) = parts.next() else {
-            continue;
-        };
-        if url.is_empty() {
+        if raw_url.is_empty() {
             continue;
         }
-        if let Some(desc) = parts.next() {
-            let lower = desc.to_ascii_lowercase();
-            if let Some(w_str) = lower.strip_suffix('w') {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let desc_start = i;
+        let mut paren_depth = 0usize;
+        while i < len {
+            let b = bytes[i];
+            if b == b'(' {
+                paren_depth += 1;
+            } else if b == b')' && paren_depth > 0 {
+                paren_depth -= 1;
+            } else if b == b',' && paren_depth == 0 {
+                break;
+            }
+            i += 1;
+        }
+        let desc = srcset[desc_start..i].trim();
+        if i < len && bytes[i] == b',' {
+            i += 1;
+        }
+        let mut w_opt = None;
+        let mut x_opt = None;
+        if !desc.is_empty() {
+            let first = desc.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            if let Some(w_str) = first.strip_suffix('w') {
                 if let Ok(w) = w_str.parse::<f32>() {
                     if w > 0.0 {
-                        width_candidates.push((w, url.to_owned()));
-                        continue;
+                        w_opt = Some(w);
                     }
                 }
-            } else if let Some(x_str) = lower.strip_suffix('x') {
+            } else if let Some(x_str) = first.strip_suffix('x') {
                 if let Ok(x) = x_str.parse::<f32>() {
                     if x > 0.0 {
-                        density_candidates.push((x, url.to_owned()));
-                        continue;
+                        x_opt = Some(x);
                     }
                 }
             }
         }
-        density_candidates.push((1.0, url.to_owned()));
+        if w_opt.is_none() && x_opt.is_none() {
+            x_opt = Some(1.0);
+        }
+        out.push((raw_url.to_owned(), w_opt, x_opt));
+    }
+    out
+}
+
+fn parse_css_length_px(raw: &str, viewport: ViewportHints) -> Option<f32> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    let vw = viewport.width as f32;
+    if let Some(inner) = s.strip_prefix("calc(").and_then(|t| t.strip_suffix(')')) {
+        // Handle simple `calc(100vw - 32px)` / `calc(50vw + 16px)` expressions.
+        if let Some((lhs, rhs)) = inner.split_once(" - ") {
+            if let (Some(a), Some(b)) = (parse_css_length_px(lhs, viewport), parse_css_length_px(rhs, viewport)) {
+                return Some((a - b).max(1.0));
+            }
+        } else if let Some((lhs, rhs)) = inner.split_once(" + ") {
+            if let (Some(a), Some(b)) = (parse_css_length_px(lhs, viewport), parse_css_length_px(rhs, viewport)) {
+                return Some((a + b).max(1.0));
+            }
+        }
+        return None;
+    }
+    if let Some(num) = s.strip_suffix("px") {
+        return num.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0);
+    }
+    if let Some(num) = s.strip_suffix("vw") {
+        return num
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v * vw / 100.0).max(1.0));
+    }
+    if let Some(num) = s.strip_suffix("rem").or_else(|| s.strip_suffix("em")) {
+        return num
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| (v * 16.0).max(1.0));
+    }
+    None
+}
+
+fn estimate_sizes_width_px(sizes: &str, viewport: ViewportHints, color_scheme: &str) -> f32 {
+    let vw = viewport.width as f32;
+    for raw_item in sizes.split(',') {
+        let item = raw_item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        // Split trailing source-size-value from optional media condition (ending with ')').
+        let (cond, len_str) = if item.starts_with('(') {
+            let mut depth = 0usize;
+            let mut split_at = None;
+            for (idx, ch) in item.char_indices() {
+                if ch == '(' {
+                    depth += 1;
+                } else if ch == ')' && depth > 0 {
+                    depth -= 1;
+                    if depth == 0 {
+                        split_at = Some(idx + 1);
+                    }
+                }
+            }
+            if let Some(pos) = split_at {
+                (item[..pos].trim(), item[pos..].trim())
+            } else {
+                ("", item)
+            }
+        } else {
+            ("", item)
+        };
+        if !cond.is_empty() && !matches_picture_media_with_scheme(cond, viewport, color_scheme) {
+            continue;
+        }
+        if let Some(px) = parse_css_length_px(len_str, viewport) {
+            return px.min(vw * 2.0);
+        }
+    }
+    vw
+}
+
+/// Select the best candidate URL from an HTML `srcset` attribute for `viewport` and optional `sizes`.
+pub fn select_srcset_candidate_with_sizes(
+    srcset: &str,
+    sizes: Option<&str>,
+    viewport: ViewportHints,
+    color_scheme: &str,
+) -> Option<String> {
+    let mut width_candidates: Vec<(f32, String)> = Vec::new();
+    let mut density_candidates: Vec<(f32, String)> = Vec::new();
+
+    for (url, w_opt, x_opt) in parse_srcset_candidates(srcset) {
+        if let Some(w) = w_opt {
+            width_candidates.push((w, url));
+        } else if let Some(x) = x_opt {
+            density_candidates.push((x, url));
+        }
     }
 
     if !width_candidates.is_empty() {
         width_candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let target_w = (viewport.width as f32) * viewport.dpr.max(1.0);
+        let css_w = sizes
+            .map(|sz| estimate_sizes_width_px(sz, viewport, color_scheme))
+            .unwrap_or(viewport.width as f32);
+        let target_w = css_w * viewport.dpr.max(1.0);
         if let Some((_, url)) = width_candidates.iter().find(|(w, _)| *w >= target_w) {
             return Some(url.clone());
         }
@@ -198,35 +337,97 @@ pub fn select_srcset_candidate(srcset: &str, viewport: ViewportHints) -> Option<
     None
 }
 
-fn matches_picture_media(media: &str, viewport: ViewportHints) -> bool {
+/// Select the best candidate URL from an HTML `srcset` attribute for `viewport`.
+pub fn select_srcset_candidate(srcset: &str, viewport: ViewportHints) -> Option<String> {
+    select_srcset_candidate_with_sizes(srcset, None, viewport, "")
+}
+
+fn parse_media_length_px(rest: &str) -> Option<f32> {
+    let s = rest.trim_start();
+    let num_end = s
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(s.len());
+    if num_end == 0 {
+        return None;
+    }
+    let val = s[..num_end].parse::<f32>().ok()?;
+    let unit_rest = s[num_end..].trim_start();
+    if unit_rest.starts_with("rem") || unit_rest.starts_with("em") {
+        Some(val * 16.0)
+    } else {
+        Some(val)
+    }
+}
+
+fn matches_picture_media_with_scheme(
+    media: &str,
+    viewport: ViewportHints,
+    color_scheme: &str,
+) -> bool {
     let lower = media.trim().to_ascii_lowercase();
     if lower.is_empty() || lower == "all" || lower == "screen" {
         return true;
     }
+    if lower == "print" || lower == "not all" || lower == "only print" {
+        return false;
+    }
+    if !color_scheme.is_empty() {
+        if let Some(idx) = lower.find("prefers-color-scheme:") {
+            let rest = lower[idx + 21..].trim_start();
+            let want_dark = rest.starts_with("dark");
+            let want_light = rest.starts_with("light");
+            if want_dark && !color_scheme.eq_ignore_ascii_case("dark") {
+                return false;
+            }
+            if want_light && !color_scheme.eq_ignore_ascii_case("light") {
+                return false;
+            }
+        }
+    }
     let vw = viewport.width as f32;
     if let Some(idx) = lower.find("min-width:") {
-        let rest = lower[idx + 10..].trim_start();
-        let num_end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or(rest.len());
-        if let Ok(min_w) = rest[..num_end].parse::<f32>() {
+        if let Some(min_w) = parse_media_length_px(&lower[idx + 10..]) {
             if vw < min_w {
                 return false;
             }
         }
     }
     if let Some(idx) = lower.find("max-width:") {
-        let rest = lower[idx + 10..].trim_start();
-        let num_end = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .unwrap_or(rest.len());
-        if let Ok(max_w) = rest[..num_end].parse::<f32>() {
+        if let Some(max_w) = parse_media_length_px(&lower[idx + 10..]) {
             if vw > max_w {
                 return false;
             }
         }
     }
     true
+}
+
+#[allow(dead_code)]
+fn matches_picture_media(media: &str, viewport: ViewportHints) -> bool {
+    matches_picture_media_with_scheme(media, viewport, "")
+}
+
+fn is_supported_picture_type(mime: &str) -> bool {
+    let t = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    t.is_empty()
+        || matches!(
+            t.as_str(),
+            "image/avif"
+                | "image/webp"
+                | "image/apng"
+                | "image/png"
+                | "image/jpeg"
+                | "image/jpg"
+                | "image/gif"
+                | "image/svg+xml"
+                | "image/bmp"
+                | "image/x-icon"
+        )
+}
+
+fn is_print_media_attr(media: &str) -> bool {
+    let l = media.trim().to_ascii_lowercase();
+    l == "print" || l == "only print"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -504,6 +705,122 @@ pub fn discover_embedded_media_urls(html: &[u8], doc_url: &str, max_urls: usize)
     out
 }
 
+/// Discover preload/modulepreload subresources from HTTP `Link` response headers.
+pub fn discover_link_header_subresources(
+    headers: &[(String, String)],
+    doc_url: &str,
+    flags: u8,
+    max_items: usize,
+) -> Vec<DiscoveredResource> {
+    if max_items == 0 || flags == 0 {
+        return Vec::new();
+    }
+    let Ok(base) = Url::parse(doc_url) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("link") {
+            continue;
+        }
+        // Split comma-separated Link entries while ignoring commas inside `<...>` or `"..."`.
+        let mut start = 0usize;
+        let mut in_angle = false;
+        let mut in_quote = false;
+        let bytes = v.as_bytes();
+        let mut segments = Vec::new();
+        for (idx, &b) in bytes.iter().enumerate() {
+            if in_angle {
+                if b == b'>' {
+                    in_angle = false;
+                }
+            } else if in_quote {
+                if b == b'"' {
+                    in_quote = false;
+                }
+            } else if b == b'<' {
+                in_angle = true;
+            } else if b == b'"' {
+                in_quote = true;
+            } else if b == b',' {
+                segments.push(&v[start..idx]);
+                start = idx + 1;
+            }
+        }
+        segments.push(&v[start..]);
+
+        for seg in segments {
+            if out.len() >= max_items {
+                return out;
+            }
+            let s = seg.trim();
+            let Some(after_lt) = s.strip_prefix('<') else { continue };
+            let Some(gt_idx) = after_lt.find('>') else { continue };
+            let raw_url = after_lt[..gt_idx].trim();
+            let params_str = &after_lt[gt_idx + 1..];
+
+            let mut rel = String::new();
+            let mut as_attr = String::new();
+            let mut crossorigin = CrossOriginMode::None;
+            for p in params_str.split(';') {
+                let pt = p.trim();
+                if pt.is_empty() {
+                    continue;
+                }
+                if let Some((pk, pv)) = pt.split_once('=') {
+                    let pk = pk.trim().to_ascii_lowercase();
+                    let pv = pv.trim().trim_matches('"').to_ascii_lowercase();
+                    if pk == "rel" {
+                        rel = pv;
+                    } else if pk == "as" {
+                        as_attr = pv;
+                    } else if pk == "crossorigin" {
+                        crossorigin = if pv == "use-credentials" {
+                            CrossOriginMode::UseCredentials
+                        } else {
+                            CrossOriginMode::Anonymous
+                        };
+                    }
+                } else if pt.eq_ignore_ascii_case("crossorigin") {
+                    crossorigin = CrossOriginMode::Anonymous;
+                }
+            }
+
+            let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
+            let is_module = rel_tokens.contains(&"modulepreload");
+            if !is_module && !rel_tokens.contains(&"preload") {
+                continue;
+            }
+            let entry_type = if is_module || as_attr == "script" {
+                ((flags & FLAG_JS) != 0).then_some(ENTRY_JS)
+            } else if as_attr == "style" {
+                ((flags & FLAG_CSS) != 0).then_some(ENTRY_CSS)
+            } else if as_attr == "font" {
+                ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT)
+            } else if as_attr == "image" {
+                ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON)
+            } else {
+                None
+            };
+            if let Some(et) = entry_type {
+                if let Some(resolved) = resolve_http_url(&base, raw_url) {
+                    if seen.insert(resolved.clone()) {
+                        out.push(DiscoveredResource {
+                            entry_type: et,
+                            url: resolved,
+                            crossorigin,
+                            is_module,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Discover subresources referenced in an HTML document according to `flags` and requester `viewport`.
 pub fn discover_html_subresources_with_viewport(
     html: &[u8],
@@ -511,6 +828,18 @@ pub fn discover_html_subresources_with_viewport(
     flags: u8,
     max_items: usize,
     viewport: ViewportHints,
+) -> Vec<DiscoveredResource> {
+    discover_html_subresources_with_options(html, doc_url, flags, max_items, viewport, "")
+}
+
+/// Discover subresources referenced in an HTML document with viewport and color scheme hints.
+pub fn discover_html_subresources_with_options(
+    html: &[u8],
+    doc_url: &str,
+    flags: u8,
+    max_items: usize,
+    viewport: ViewportHints,
+    color_scheme: &str,
 ) -> Vec<DiscoveredResource> {
     if max_items == 0 {
         return Vec::new();
@@ -530,6 +859,9 @@ pub fn discover_html_subresources_with_viewport(
     let mut next_order = 0usize;
     let mut i = 0;
     let len = html.len();
+    let mut seen_base_href = false;
+    let mut in_picture = false;
+    let mut picture_source_matched = false;
 
     let push_res = |candidates: &mut Vec<Candidate>,
                     seen: &mut HashMap<String, usize>,
@@ -585,8 +917,23 @@ pub fn discover_html_subresources_with_viewport(
             continue;
         }
 
-        // Skip closing tags, doctype, processing instructions
-        if i + 1 >= len || html[i + 1] == b'/' || html[i + 1] == b'!' || html[i + 1] == b'?' {
+        // Track closing </picture> so picture source matching resets cleanly.
+        if i + 2 < len && html[i + 1] == b'/' {
+            let cs = i + 2;
+            let mut ce = cs;
+            while ce < len && is_ident_byte(html[ce]) {
+                ce += 1;
+            }
+            if html[cs..ce].eq_ignore_ascii_case(b"picture") {
+                in_picture = false;
+                picture_source_matched = false;
+            }
+            i = ce;
+            continue;
+        }
+
+        // Skip doctype, processing instructions
+        if i + 1 >= len || html[i + 1] == b'!' || html[i + 1] == b'?' {
             i += 1;
             continue;
         }
@@ -618,12 +965,35 @@ pub fn discover_html_subresources_with_viewport(
         }
 
         match tag_name.as_str() {
+            "noscript" | "template" | "textarea" => {
+                // Skip content inside non-rendered containers so hidden fallback resources
+                // are not bundled eagerly.
+                let close_pat = format!("</{tag_name}");
+                if let Some(close) = find_ascii_case_insensitive(html, i, close_pat.as_bytes()) {
+                    if let Some(gt) = find_tag_end(html, close + close_pat.len()) {
+                        i = gt + 1;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+                continue;
+            }
+            "picture" => {
+                in_picture = true;
+                picture_source_matched = false;
+                continue;
+            }
             "base" => {
-                let attrs = get_attrs(&mut parsed_attrs, attr_slice);
-                if let Some(href) = find_attr(attrs, "href") {
-                    if let Ok(new_base) = base.join(href.trim()) {
-                        if matches!(new_base.scheme(), "http" | "https") {
-                            base = new_base;
+                if !seen_base_href {
+                    let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                    if let Some(href) = find_attr(attrs, "href") {
+                        if let Ok(new_base) = base.join(href.trim()) {
+                            if matches!(new_base.scheme(), "http" | "https") {
+                                base = new_base;
+                                seen_base_href = true;
+                            }
                         }
                     }
                 }
@@ -631,59 +1001,82 @@ pub fn discover_html_subresources_with_viewport(
             "link" => {
                 let attrs = get_attrs(&mut parsed_attrs, attr_slice);
                 let rel = find_attr(attrs, "rel").unwrap_or("").to_ascii_lowercase();
+                let media = find_attr(attrs, "media").unwrap_or("");
+                let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
+                if rel_tokens.contains(&"alternate") && rel_tokens.contains(&"stylesheet") {
+                    continue;
+                }
+                let crossorigin = parse_crossorigin_attr(attrs);
+                let is_module = rel_tokens.contains(&"modulepreload");
                 let href = find_attr(attrs, "href").unwrap_or("");
-                if !href.is_empty() {
-                    let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
-                    let mut entry_type = None;
-                    let mut prio = 3u8;
-                    let crossorigin = parse_crossorigin_attr(attrs);
-                    let is_module = rel_tokens.contains(&"modulepreload");
-                    if rel_tokens.contains(&"stylesheet") {
-                        if (flags & FLAG_CSS) != 0 {
-                            entry_type = Some(ENTRY_CSS);
-                            prio = 0;
+                let mut entry_type = None;
+                let mut prio = 2u8;
+                let mut resolved_url: Option<String> = None;
+
+                if rel_tokens.contains(&"stylesheet") {
+                    if (flags & FLAG_CSS) != 0 && !is_print_media_attr(media) && !href.is_empty() {
+                        entry_type = Some(ENTRY_CSS);
+                        prio = 0;
+                    }
+                } else if rel_tokens.contains(&"icon")
+                    || rel_tokens.contains(&"mask-icon")
+                    || rel_tokens.contains(&"apple-touch-icon")
+                    || rel_tokens.contains(&"apple-touch-icon-precomposed")
+                    || rel_tokens.contains(&"manifest")
+                {
+                    if (flags & FLAG_ICONS) != 0 && !href.is_empty() {
+                        entry_type = Some(ENTRY_ICON);
+                        prio = 2;
+                    }
+                } else if rel_tokens.contains(&"preload") || is_module {
+                    // Notice: rel="prefetch" is intentionally excluded from 1-RTT critical bundling.
+                    let as_attr = find_attr(attrs, "as").unwrap_or("").to_ascii_lowercase();
+                    if is_module || as_attr == "script" {
+                        if (flags & FLAG_JS) != 0 && !href.is_empty() {
+                            entry_type = Some(ENTRY_JS);
+                            prio = if is_module { 1 } else { 3 };
                         }
-                    } else if rel_tokens.contains(&"icon")
-                        || rel_tokens.contains(&"mask-icon")
-                        || rel_tokens.contains(&"apple-touch-icon")
-                        || rel_tokens.contains(&"apple-touch-icon-precomposed")
-                    {
-                        if (flags & FLAG_ICONS) != 0 {
-                            entry_type = Some(ENTRY_ICON);
-                            prio = 1;
-                        }
-                    } else if rel_tokens.contains(&"preload") || is_module {
-                        // Notice: rel="prefetch" is intentionally excluded from 1-RTT critical bundling.
-                        let as_attr = find_attr(attrs, "as").unwrap_or("").to_ascii_lowercase();
-                        if is_module || as_attr == "script" {
-                            if (flags & FLAG_JS) != 0 {
-                                entry_type = Some(ENTRY_JS);
-                                prio = 3;
+                    } else if as_attr == "style" && (flags & FLAG_CSS) != 0 && !is_print_media_attr(media) && !href.is_empty() {
+                        entry_type = Some(ENTRY_CSS);
+                        prio = 0;
+                    } else if as_attr == "font" && (flags & FLAG_FONTS) != 0 && !href.is_empty() {
+                        entry_type = Some(ENTRY_FONT);
+                        prio = 0;
+                    } else if as_attr == "image" && (flags & FLAG_ICONS) != 0 {
+                        entry_type = Some(ENTRY_ICON);
+                        prio = 2;
+                        if let Some(imagesrcset) = find_attr(attrs, "imagesrcset") {
+                            let imagesizes = find_attr(attrs, "imagesizes");
+                            if let Some(chosen) = select_srcset_candidate_with_sizes(
+                                imagesrcset,
+                                imagesizes,
+                                viewport,
+                                color_scheme,
+                            ) {
+                                resolved_url = resolve_http_url(&base, &chosen);
                             }
-                        } else if as_attr == "style" && (flags & FLAG_CSS) != 0 {
-                            entry_type = Some(ENTRY_CSS);
-                            prio = 0;
-                        } else if as_attr == "font" && (flags & FLAG_FONTS) != 0 {
-                            entry_type = Some(ENTRY_FONT);
-                            prio = 0;
-                        } else if as_attr == "image" && (flags & FLAG_ICONS) != 0 {
-                            entry_type = Some(ENTRY_ICON);
-                            prio = 1;
                         }
                     }
-                    if let Some(et) = entry_type {
-                        if let Some(resolved) = resolve_http_url(&base, href) {
-                            push_res(
-                                &mut candidates,
-                                &mut seen,
-                                &mut next_order,
-                                prio,
-                                et,
-                                resolved,
-                                crossorigin,
-                                is_module,
-                            );
+                }
+                if let Some(et) = entry_type {
+                    let target = resolved_url.or_else(|| {
+                        if href.is_empty() {
+                            None
+                        } else {
+                            resolve_http_url(&base, href)
                         }
+                    });
+                    if let Some(resolved) = target {
+                        push_res(
+                            &mut candidates,
+                            &mut seen,
+                            &mut next_order,
+                            prio,
+                            et,
+                            resolved,
+                            crossorigin,
+                            is_module,
+                        );
                     }
                 }
             }
@@ -704,7 +1097,7 @@ pub fn discover_html_subresources_with_viewport(
                                     &mut candidates,
                                     &mut seen,
                                     &mut next_order,
-                                    2,
+                                    1,
                                     ENTRY_JS,
                                     resolved,
                                     crossorigin,
@@ -734,7 +1127,7 @@ pub fn discover_html_subresources_with_viewport(
                             candidate_cap,
                         );
                         for r in css_sub {
-                            let prio = if r.entry_type == ENTRY_ICON { 1 } else { 0 };
+                            let prio = if r.entry_type == ENTRY_ICON { 3 } else { 0 };
                             push_res(
                                 &mut candidates,
                                 &mut seen,
@@ -755,23 +1148,35 @@ pub fn discover_html_subresources_with_viewport(
                 }
             }
             "source" => {
-                if (flags & FLAG_ICONS) != 0 {
+                if (flags & FLAG_ICONS) != 0 && (!in_picture || !picture_source_matched) {
                     let attrs = get_attrs(&mut parsed_attrs, attr_slice);
                     if let Some(srcset) = find_attr(attrs, "srcset") {
                         let media = find_attr(attrs, "media").unwrap_or("");
-                        if matches_picture_media(media, viewport) {
-                            if let Some(chosen) = select_srcset_candidate(srcset, viewport) {
+                        let type_attr = find_attr(attrs, "type").unwrap_or("");
+                        let sizes = find_attr(attrs, "sizes");
+                        if is_supported_picture_type(type_attr)
+                            && matches_picture_media_with_scheme(media, viewport, color_scheme)
+                        {
+                            if let Some(chosen) = select_srcset_candidate_with_sizes(
+                                srcset,
+                                sizes,
+                                viewport,
+                                color_scheme,
+                            ) {
                                 if let Some(resolved) = resolve_http_url(&base, &chosen) {
                                     push_res(
                                         &mut candidates,
                                         &mut seen,
                                         &mut next_order,
-                                        1,
+                                        3,
                                         ENTRY_ICON,
                                         resolved,
                                         CrossOriginMode::None,
                                         false,
                                     );
+                                    if in_picture {
+                                        picture_source_matched = true;
+                                    }
                                 }
                             }
                         }
@@ -783,11 +1188,18 @@ pub fn discover_html_subresources_with_viewport(
                     let attrs = get_attrs(&mut parsed_attrs, attr_slice);
                     let crossorigin = parse_crossorigin_attr(attrs);
                     let loading = find_attr(attrs, "loading").unwrap_or("").to_ascii_lowercase();
-                    // Skip generic below-the-fold lazy images on `src`, while still eagerly
-                    // discovering `data-src` / `data-lazy-src` for instant ad/hero hydration.
-                    if loading != "lazy" {
+                    // Skip img src when an earlier <picture><source> already matched.
+                    if loading != "lazy" && !(in_picture && picture_source_matched) {
+                        let sizes = find_attr(attrs, "sizes");
                         let chosen = find_attr(attrs, "srcset")
-                            .and_then(|ss| select_srcset_candidate(ss, viewport))
+                            .and_then(|ss| {
+                                select_srcset_candidate_with_sizes(
+                                    ss,
+                                    sizes,
+                                    viewport,
+                                    color_scheme,
+                                )
+                            })
                             .or_else(|| find_attr(attrs, "src").map(|s| s.to_owned()));
                         if let Some(src) = chosen {
                             if let Some(resolved) = resolve_http_url(&base, &src) {
@@ -795,7 +1207,7 @@ pub fn discover_html_subresources_with_viewport(
                                     &mut candidates,
                                     &mut seen,
                                     &mut next_order,
-                                    1,
+                                    3,
                                     ENTRY_ICON,
                                     resolved,
                                     crossorigin,
@@ -804,20 +1216,41 @@ pub fn discover_html_subresources_with_viewport(
                             }
                         }
                     }
-                    for lazy_attr in ["data-src", "data-lazy-src"] {
-                        if let Some(src) = find_attr(attrs, lazy_attr) {
-                            if let Some(resolved) = resolve_http_url(&base, src) {
-                                push_res(
-                                    &mut candidates,
-                                    &mut seen,
-                                    &mut next_order,
-                                    1,
-                                    ENTRY_ICON,
-                                    resolved,
-                                    crossorigin,
-                                    false,
-                                );
+                    if !(in_picture && picture_source_matched) {
+                        for lazy_attr in ["data-src", "data-lazy-src"] {
+                            if let Some(src) = find_attr(attrs, lazy_attr) {
+                                if let Some(resolved) = resolve_http_url(&base, src) {
+                                    push_res(
+                                        &mut candidates,
+                                        &mut seen,
+                                        &mut next_order,
+                                        3,
+                                        ENTRY_ICON,
+                                        resolved,
+                                        crossorigin,
+                                        false,
+                                    );
+                                }
                             }
+                        }
+                    }
+                }
+            }
+            "video" => {
+                if (flags & FLAG_ICONS) != 0 {
+                    let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                    if let Some(poster) = find_attr(attrs, "poster") {
+                        if let Some(resolved) = resolve_http_url(&base, poster) {
+                            push_res(
+                                &mut candidates,
+                                &mut seen,
+                                &mut next_order,
+                                3,
+                                ENTRY_ICON,
+                                resolved,
+                                parse_crossorigin_attr(attrs),
+                                false,
+                            );
                         }
                     }
                 }
@@ -832,7 +1265,7 @@ pub fn discover_html_subresources_with_viewport(
                                     &mut candidates,
                                     &mut seen,
                                     &mut next_order,
-                                    1,
+                                    3,
                                     ENTRY_ICON,
                                     resolved,
                                     CrossOriginMode::None,
@@ -878,7 +1311,7 @@ pub fn discover_html_subresources_with_viewport(
                         candidate_cap,
                     );
                     for r in style_sub {
-                        let prio = if r.entry_type == ENTRY_ICON { 1 } else { 0 };
+                        let prio = if r.entry_type == ENTRY_ICON { 3 } else { 0 };
                         push_res(
                             &mut candidates,
                             &mut seen,
@@ -901,7 +1334,7 @@ pub fn discover_html_subresources_with_viewport(
                 &mut candidates,
                 &mut seen,
                 &mut next_order,
-                1,
+                2,
                 ENTRY_ICON,
                 media_url,
                 CrossOriginMode::None,
@@ -1080,7 +1513,32 @@ fn is_image_css_property(prop: &str) -> bool {
         || prop == "content"
         || prop == "list-style-image"
         || prop == "list-style"
+        || prop == "cursor"
+        || prop.starts_with("--")
         || prop.starts_with("border-image")
+}
+
+fn is_latin_font_face_block(block: &str, url: &str) -> bool {
+    let lower_block = block.to_ascii_lowercase();
+    if let Some(ur_idx) = lower_block.find("unicode-range") {
+        let rest = &lower_block[ur_idx..];
+        let end = rest.find(';').unwrap_or(rest.len());
+        let range = &rest[..end];
+        if range.contains("u+0000")
+            || range.contains("u+00-ff")
+            || range.contains("u+0020")
+            || range.contains("u+0-ff")
+            || range.contains("u+0000-00ff")
+        {
+            return true;
+        }
+        return false;
+    }
+    let lower_url = url.to_ascii_lowercase();
+    if lower_url.contains("latin") && !lower_url.contains("latin-ext") {
+        return true;
+    }
+    false
 }
 
 fn is_css_fn_boundary(bytes: &[u8], i: usize) -> bool {
@@ -1206,6 +1664,8 @@ pub fn discover_css_subresources(
     let clean = strip_css_comments(&text);
     let bytes = clean.as_bytes();
     let mut out = Vec::new();
+    let mut latin_fonts: Vec<DiscoveredResource> = Vec::new();
+    let mut other_fonts: Vec<DiscoveredResource> = Vec::new();
     let mut seen = HashSet::new();
     let mut i = 0;
     let mut decl_start = 0usize;
@@ -1349,10 +1809,19 @@ pub fn discover_css_subresources(
                             other_urls
                         };
                         for resolved in chosen {
-                            if out.len() >= max_items {
-                                break;
+                            if seen.insert(resolved.clone()) {
+                                let entry = DiscoveredResource {
+                                    entry_type: ENTRY_FONT,
+                                    url: resolved.clone(),
+                                    crossorigin: CrossOriginMode::None,
+                                    is_module: false,
+                                };
+                                if is_latin_font_face_block(block, &resolved) {
+                                    latin_fonts.push(entry);
+                                } else {
+                                    other_fonts.push(entry);
+                                }
                             }
-                            push_res(&mut out, &mut seen, ENTRY_FONT, resolved);
                         }
                     }
                     decl_start = j;
@@ -1403,6 +1872,60 @@ pub fn discover_css_subresources(
             }
         }
         i += 1;
+    }
+
+    // Emit latin @font-face subsets before non-latin subsets while preserving max_items cap.
+    if !latin_fonts.is_empty() || !other_fonts.is_empty() {
+        let mut combined = Vec::with_capacity((out.len() + latin_fonts.len() + other_fonts.len()).min(max_items));
+        let mut css_imports = Vec::new();
+        let mut rest_assets = Vec::new();
+        for r in out {
+            if r.entry_type == ENTRY_CSS {
+                css_imports.push(r);
+            } else {
+                rest_assets.push(r);
+            }
+        }
+        for r in css_imports
+            .into_iter()
+            .chain(latin_fonts)
+            .chain(other_fonts)
+            .chain(rest_assets)
+        {
+            if combined.len() >= max_items {
+                break;
+            }
+            combined.push(r);
+        }
+        return combined;
+    }
+
+    // Emit latin @font-face subsets before non-latin subsets while preserving max_items cap.
+    if !latin_fonts.is_empty() || !other_fonts.is_empty() {
+        let mut combined = Vec::with_capacity(
+            (out.len() + latin_fonts.len() + other_fonts.len()).min(max_items),
+        );
+        let mut css_imports = Vec::new();
+        let mut rest_assets = Vec::new();
+        for r in out {
+            if r.entry_type == ENTRY_CSS {
+                css_imports.push(r);
+            } else {
+                rest_assets.push(r);
+            }
+        }
+        for r in css_imports
+            .into_iter()
+            .chain(latin_fonts)
+            .chain(other_fonts)
+            .chain(rest_assets)
+        {
+            if combined.len() >= max_items {
+                break;
+            }
+            combined.push(r);
+        }
+        return combined;
     }
 
     out
@@ -1483,5 +2006,112 @@ mod tests {
         assert!(urls.contains(&"https://yt3.ggpht.com/set2"));
         assert!(urls.contains(&"https://example.com/fallback-set"));
         assert!(!urls.iter().any(|u| u.contains("image/webp")));
+    }
+
+    #[test]
+    fn srcset_comma_urls_sizes_picture_skips_and_priorities() {
+        let vp = ViewportHints {
+            width: 800,
+            height: 600,
+            dpr: 1.0,
+            screen_width: 800,
+            screen_height: 600,
+        };
+        let ss = "/cdn-cgi/image/w=400,q=80/https://example.com/a.jpg 400w, /cdn-cgi/image/w=800,q=80/https://example.com/a.jpg 800w, /cdn-cgi/image/w=1600,q=80/https://example.com/a.jpg 1600w";
+        assert_eq!(
+            select_srcset_candidate_with_sizes(ss, Some("50vw"), vp, "").as_deref(),
+            Some("/cdn-cgi/image/w=400,q=80/https://example.com/a.jpg")
+        );
+
+        let html = br#"<html><head>
+            <base href="https://example.com/base1/">
+            <base href="https://evil.example/base2/">
+            <link rel="stylesheet" media="print" href="print.css">
+            <link rel="alternate stylesheet" href="alt.css">
+            <link rel="manifest" href="manifest.webmanifest">
+            <link rel="preload" as="image" imagesrcset="hero-400.webp 400w, hero-800.webp 800w" imagesizes="800px">
+            <link rel="modulepreload" href="mod.mjs">
+            <script src="app.js"></script>
+        </head><body>
+            <noscript><img src="noscript.png"></noscript>
+            <template><img src="template.png"></template>
+            <textarea><img src="textarea.png"></textarea>
+            <picture>
+                <source media="(prefers-color-scheme: dark)" type="image/avif" srcset="pic-dark.avif 1x">
+                <source media="(prefers-color-scheme: light)" type="image/webp" srcset="pic-light.webp 1x">
+                <img src="pic-fallback.jpg">
+            </picture>
+            <img src="body.png">
+            <video poster="poster.jpg"></video>
+        </body></html>"#;
+
+        let res = discover_html_subresources_with_options(
+            html,
+            "https://example.com/page",
+            FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            64,
+            vp,
+            "dark",
+        );
+        let urls: Vec<&str> = res.iter().map(|r| r.url.as_str()).collect();
+        assert!(!urls.iter().any(|u| u.contains("evil.example")));
+        assert!(!urls.iter().any(|u| u.contains("print.css") || u.contains("alt.css")));
+        assert!(!urls.iter().any(|u| u.contains("noscript.png") || u.contains("template.png") || u.contains("textarea.png")));
+        assert!(urls.contains(&"https://example.com/base1/manifest.webmanifest"));
+        assert!(urls.contains(&"https://example.com/base1/hero-800.webp"));
+        assert!(urls.contains(&"https://example.com/base1/pic-dark.avif"));
+        assert!(!urls.iter().any(|u| u.contains("pic-light.webp") || u.contains("pic-fallback.jpg")));
+        assert!(urls.contains(&"https://example.com/base1/poster.jpg"));
+
+        // Scripts and modulepreload must appear before <img>.
+        let mod_pos = urls.iter().position(|u| u.ends_with("/mod.mjs")).unwrap();
+        let js_pos = urls.iter().position(|u| u.ends_with("/app.js")).unwrap();
+        let img_pos = urls.iter().position(|u| u.ends_with("/body.png")).unwrap();
+        assert!(mod_pos < img_pos && js_pos < img_pos);
+
+        // Link header discovery
+        let hdrs = vec![(
+            "Link".into(),
+            "</hdr.css>; rel=preload; as=style, </hdr.mjs>; rel=modulepreload; crossorigin".into(),
+        )];
+        let link_res = discover_link_header_subresources(
+            &hdrs,
+            "https://example.com/page",
+            FLAG_CSS | FLAG_JS,
+            16,
+        );
+        assert_eq!(link_res.len(), 2);
+        assert_eq!(link_res[0].entry_type, ENTRY_CSS);
+        assert_eq!(link_res[1].entry_type, ENTRY_JS);
+        assert_eq!(link_res[1].crossorigin, CrossOriginMode::Anonymous);
+        assert!(link_res[1].is_module);
+
+        // CSS cursor, custom property, and latin font prioritization
+        let css = br#"
+        @font-face {
+            font-family: "Inter";
+            src: url("/fonts/cyrillic.woff2") format("woff2");
+            unicode-range: U+0301, U+0400-045F;
+        }
+        @font-face {
+            font-family: "Inter";
+            src: url("/fonts/latin.woff2") format("woff2");
+            unicode-range: U+0000-00FF;
+        }
+        :root { --bg: url(/api/custom-bg); }
+        .cur { cursor: url(/api/cur), auto; }
+        "#;
+        let css_res = discover_css_subresources(
+            css,
+            "https://example.com/s.css",
+            FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            16,
+        );
+        let css_urls: Vec<&str> = css_res.iter().map(|r| r.url.as_str()).collect();
+        let lat_pos = css_urls.iter().position(|u| u.ends_with("/latin.woff2")).unwrap();
+        let cyr_pos = css_urls.iter().position(|u| u.ends_with("/cyrillic.woff2")).unwrap();
+        assert!(lat_pos < cyr_pos);
+        assert!(css_urls.contains(&"https://example.com/api/custom-bg"));
+        assert!(css_urls.contains(&"https://example.com/api/cur"));
     }
 }

@@ -15,6 +15,7 @@ import type {
 	ScopeCSSOptions,
 	ScopedCSSResult,
 } from './ScopedCSS';
+import { getOrLoadPrecompiledWasmModule } from './wasmModules';
 
 interface ScopedCssWasmExports {
 	memory: WebAssembly.Memory;
@@ -151,11 +152,29 @@ export function initScopedCssWasm(
  * environments. Safe to call multiple times; deduplicates in-flight loads.
  */
 export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
-	if (cachedExports) return Promise.resolve(true);
+	if (isScopedCssWasmReady() || cachedExports !== null) {
+		return Promise.resolve(true);
+	}
 	if (tryLoadNodeSync()) return Promise.resolve(true);
 	if (browserInitPromise) return browserInitPromise;
 
 	browserInitPromise = (async () => {
+		const isHostThread =
+			typeof (globalThis as unknown as { document?: unknown }).document !==
+			'undefined';
+		if (!url && isHostThread) {
+			try {
+				const sharedMod = await getOrLoadPrecompiledWasmModule('scopedCss');
+				if (cachedExports !== null) return true;
+				if (sharedMod) {
+					initScopedCssWasm(sharedMod);
+					return true;
+				}
+			} catch {
+				// Fall through to direct fetch candidates.
+			}
+		}
+
 		const fetchFn = (
 			globalThis as unknown as {
 				fetch?: (input: string) => Promise<{
@@ -168,10 +187,13 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 
 		const urls = resolveScopedCssWasmUrls(url);
 		for (const candidate of urls) {
+			if (cachedExports !== null) return true;
 			try {
 				const resp = await fetchFn(candidate);
+				if (cachedExports !== null) return true;
 				if (!resp.ok) continue;
 				const buf = await resp.arrayBuffer();
+				if (cachedExports !== null) return true;
 				const bytes = new Uint8Array(buf);
 				if (
 					bytes.byteLength > 8 &&
@@ -181,8 +203,10 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 					bytes[3] === 0x6d
 				) {
 					const mod = await WebAssembly.compile(buf);
-					cachedModule = mod;
+					if (cachedExports !== null) return true;
 					const instance = await WebAssembly.instantiate(mod, {});
+					if (cachedExports !== null) return true;
+					cachedModule = mod;
 					cachedExports = instance.exports as unknown as ScopedCssWasmExports;
 					return true;
 				}
@@ -190,7 +214,7 @@ export function initScopedCssWasmAsync(url?: string): Promise<boolean> {
 				// Try next candidate URL.
 			}
 		}
-		return false;
+		return cachedExports !== null;
 	})();
 
 	return browserInitPromise;
@@ -238,6 +262,7 @@ function loadWasmBytesNode(): Uint8Array | null {
 				candidates.push(
 					pathMod.resolve(here, 'scopedCss.wasm'),
 					pathMod.resolve(here, '../wasm/scopedCss.wasm'),
+					pathMod.resolve(here, '../../src/wasm/scopedCss.wasm'),
 					pathMod.resolve(here, '../../assets/scopedCss.wasm'),
 					pathMod.resolve(here, '../../dist/scopedCss.wasm'),
 				);
@@ -250,8 +275,8 @@ function loadWasmBytesNode(): Uint8Array | null {
 	if (typeof proc.cwd === 'function') {
 		const cwd = proc.cwd();
 		candidates.push(
-			pathMod.resolve(cwd, 'dist/scopedCss.wasm'),
 			pathMod.resolve(cwd, 'src/wasm/scopedCss.wasm'),
+			pathMod.resolve(cwd, 'dist/scopedCss.wasm'),
 			pathMod.resolve(cwd, 'assets/scopedCss.wasm'),
 		);
 	}
@@ -290,7 +315,22 @@ function encodePointerCode(p?: 'fine' | 'coarse' | 'none'): number {
 	return 0;
 }
 
-function encodeMediaEnvFlags(env: MediaQueryEnv): [number, number] {
+function encodeContrastCode(
+	c?: 'no-preference' | 'more' | 'less' | 'custom',
+): number {
+	if (c === 'more') return 1;
+	if (c === 'less') return 2;
+	if (c === 'custom') return 3;
+	return 0;
+}
+
+function encodeColorGamutCode(g?: 'srgb' | 'p3' | 'rec2020'): number {
+	if (g === 'rec2020') return 2;
+	if (g === 'p3') return 1;
+	return 0;
+}
+
+function encodeMediaEnvFlags(env: MediaQueryEnv): [number, number, number] {
 	const hover = env.hover ?? 'hover';
 	const anyHover = env.anyHover ?? hover;
 	const pointer = env.pointer ?? 'fine';
@@ -304,8 +344,15 @@ function encodeMediaEnvFlags(env: MediaQueryEnv): [number, number] {
 	if (hover === 'none') mf |= 1 << 4;
 	if (anyHover === 'none') mf |= 1 << 6;
 
-	const pf = encodePointerCode(pointer) | (encodePointerCode(anyPointer) << 2);
-	return [mf, pf];
+	let pf =
+		encodePointerCode(pointer) |
+		(encodePointerCode(anyPointer) << 2) |
+		(encodeContrastCode(env.prefersContrast) << 4);
+	if (env.prefersReducedTransparency === 'reduce') pf |= 1 << 6;
+	if (env.invertedColors === 'inverted') pf |= 1 << 7;
+
+	const gf = encodeColorGamutCode(env.colorGamut);
+	return [mf, pf, gf];
 }
 
 // Reusable scratch buffer for encoding request packets without per-call churn.
@@ -427,7 +474,7 @@ export function scopeCssWithWasm(
 
 	const totalLen =
 		4 + // flags
-		(mediaEnv ? 26 : 0) +
+		(mediaEnv ? 27 : 0) +
 		4 +
 		prefixBytes.byteLength +
 		4 +
@@ -452,6 +499,7 @@ export function scopeCssWithWasm(
 	if (hoistProperties) flags |= 16;
 	if (mediaEnv) flags |= 32;
 	if (hasCustomResolver) flags |= 64;
+	if (options.shadowRootMode === true) flags |= 128;
 	view.setUint32(pos, flags, true);
 	pos += 4;
 
@@ -464,9 +512,10 @@ export function scopeCssWithWasm(
 		pos += 8;
 		view.setFloat64(pos, dpr, true);
 		pos += 8;
-		const [mf, pf] = encodeMediaEnvFlags(mediaEnv);
+		const [mf, pf, gf] = encodeMediaEnvFlags(mediaEnv);
 		buf[pos++] = mf;
 		buf[pos++] = pf;
+		buf[pos++] = gf;
 	}
 
 	const writeBytesField = (b: Uint8Array) => {

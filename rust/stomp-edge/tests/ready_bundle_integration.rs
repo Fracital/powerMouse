@@ -163,8 +163,8 @@ fn youtube_home_bundles_ready_snapshot_strips_internal_headers_and_keeps_cookies
         .any(|(k, v)| k.eq_ignore_ascii_case("set-cookie") && v.contains("VISITOR_INFO1_LIVE")));
     let snap_json = String::from_utf8(snap_entry.payload.clone()).unwrap();
     assert!(snap_json.contains("data-ready-src"));
-    assert!(snap_json.contains("data:image/png;base64,"));
     assert!(!snap_json.contains("stomp-yt-ready-shell"));
+    assert!(entries.iter().any(|e| e.entry_type == stomp_edge::wire::ENTRY_ICON && e.status == 200));
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn ready_js_suspends_cyclic_globals_dom_refs_storage_and_executed_scripts() {
         localStorage.setItem("theme", "night");
     </script></body></html>"#;
     let routes: HashMap<_, _> = [route(
-        "https://www.google.com/",
+        "https://discord.com/login",
         "text/html; charset=utf-8",
         html.to_vec(),
         vec![],
@@ -274,7 +274,7 @@ fn ready_js_suspends_cyclic_globals_dom_refs_storage_and_executed_scripts() {
     .into_iter()
     .collect();
 
-    let (entries, _) = run_bundle("https://www.google.com/", vec![], routes);
+    let (entries, _) = run_bundle("https://discord.com/login", vec![], routes);
     let snap = entries
         .iter()
         .find(|e| e.entry_type == ENTRY_DOM_SNAPSHOT)
@@ -333,5 +333,8 @@ fn google_reddit_and_fracital_ad_frame_ready_rules() {
         .find(|e| e.entry_type == ENTRY_DOM_SNAPSHOT)
         .expect("fracital ad DOM_SNAPSHOT");
     let snap_str = String::from_utf8(snap.payload.clone()).unwrap();
-    assert!(snap_str.contains("data:image/png;base64,"));
+    assert!(snap_str.contains("data-stomp-ssr"));
+    assert!(ad_entries
+        .iter()
+        .any(|e| e.final_url == "https://rev.iq/creative.png" && e.status == 200));
 }

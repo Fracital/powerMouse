@@ -7,6 +7,9 @@
  * ensuring every worker runs Rust/WASM from script #1 and stylesheet #1.
  */
 
+import { initScopedCssWasm } from './scopedCssWasm';
+import { initVdomCoreWasm } from './vdomCoreWasm';
+
 export interface PrecompiledVdomWasmModules {
 	lowerer?: WebAssembly.Module;
 	scopedCss?: WebAssembly.Module;
@@ -19,7 +22,19 @@ const WASM_FILES: Array<[keyof PrecompiledVdomWasmModules, string]> = [
 	['vdomCore', 'vdomCore.wasm'],
 ];
 
+const WASM_FILENAMES: Record<keyof PrecompiledVdomWasmModules, string> = {
+	lowerer: 'lowerer.wasm',
+	scopedCss: 'scopedCss.wasm',
+	vdomCore: 'vdomCore.wasm',
+};
+
 const compiledModules: PrecompiledVdomWasmModules = {};
+const modulePromises: Partial<
+	Record<
+		keyof PrecompiledVdomWasmModules,
+		Promise<WebAssembly.Module | undefined>
+	>
+> = {};
 let loadPromise: Promise<PrecompiledVdomWasmModules> | null = null;
 
 function resolveCandidateUrls(filename: string, scope?: string): string[] {
@@ -82,6 +97,43 @@ async function fetchAndCompile(
 }
 
 /**
+ * Returns the compiled `WebAssembly.Module` for `key`, reusing any cached
+ * module or in-flight host-thread fetch/compile promise.
+ */
+export function getOrLoadPrecompiledWasmModule(
+	key: keyof PrecompiledVdomWasmModules,
+	scope?: string,
+): Promise<WebAssembly.Module | undefined> {
+	if (compiledModules[key]) return Promise.resolve(compiledModules[key]);
+	const existing = modulePromises[key];
+	if (existing) return existing;
+	const filename = WASM_FILENAMES[key];
+	const promise = fetchAndCompile(filename, scope).then((mod) => {
+		if (mod) {
+			compiledModules[key] = mod;
+			if (key === 'scopedCss') {
+				try {
+					initScopedCssWasm(mod);
+				} catch {
+					// Ignore if instantiation fails on host thread.
+				}
+			} else if (key === 'vdomCore') {
+				try {
+					initVdomCoreWasm(mod);
+				} catch {
+					// Ignore if instantiation fails on host thread.
+				}
+			}
+		} else {
+			delete modulePromises[key];
+		}
+		return mod;
+	});
+	modulePromises[key] = promise;
+	return promise;
+}
+
+/**
  * Fetches and compiles `lowerer.wasm`, `scopedCss.wasm`, and `vdomCore.wasm`
  * once per host page. Safe to call concurrently from multiple tabs.
  */
@@ -91,11 +143,7 @@ export function loadPrecompiledVdomWasmModules(
 	if (loadPromise) return loadPromise;
 	loadPromise = (async () => {
 		await Promise.all(
-			WASM_FILES.map(async ([key, filename]) => {
-				if (compiledModules[key]) return;
-				const mod = await fetchAndCompile(filename, scope);
-				if (mod) compiledModules[key] = mod;
-			}),
+			WASM_FILES.map(([key]) => getOrLoadPrecompiledWasmModule(key, scope)),
 		);
 		return compiledModules;
 	})();

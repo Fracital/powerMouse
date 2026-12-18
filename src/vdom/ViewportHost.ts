@@ -318,6 +318,17 @@ export interface ViewportHostOptions {
 	scopeViewportUnits?: boolean;
 	/** Host preferred color scheme for viewport-scoped `@media` evaluation. */
 	colorScheme?: 'light' | 'dark';
+	/**
+	 * When false, `ViewportHost` never calls `URL.revokeObjectURL` for blob URLs
+	 * returned by `loadAssetBlobUrl` or seeded via `preloadAssetBlobUrl` (the
+	 * caller owns revocation). Defaults to true.
+	 */
+	ownsAssetBlobUrls?: boolean;
+	/**
+	 * When true, a SharedArrayBuffer layout bridge is active, so eager per-frame
+	 * `syncDirtyLayouts()` reads are bounded.
+	 */
+	syncLayoutActive?: boolean;
 	/** Host reduced motion preference for viewport-scoped `@media` evaluation. */
 	reducedMotion?: 'no-preference' | 'reduce';
 	/** Host forced colors preference for viewport-scoped `@media` evaluation. */
@@ -1488,6 +1499,48 @@ export function bridgeDocumentToRing(
 
 const MAX_NODE_ARRAY_LENGTH = 16384;
 const MAX_RESOLVED_BLOB_URLS = 512;
+const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
+
+function sanitizeColorSchemeValue(
+	raw: string | null | undefined,
+): string | null {
+	if (typeof raw !== 'string') return null;
+	const tokens = raw
+		.trim()
+		.toLowerCase()
+		.split(/\s+/)
+		.filter(
+			(t) => t === 'light' || t === 'dark' || t === 'only' || t === 'normal',
+		);
+	if (tokens.length === 0) return null;
+	return tokens.join(' ');
+}
+
+function isTransparentCssBg(color: string, image: string): boolean {
+	const img = image.trim().toLowerCase();
+	if (img && img !== 'none') return false;
+	const c = color.trim().toLowerCase();
+	if (!c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)') return true;
+	const slashIdx = c.indexOf('/');
+	if (slashIdx !== -1) {
+		const alphaRaw = c
+			.slice(slashIdx + 1)
+			.replace(/\)\s*$/, '')
+			.trim();
+		const alpha = alphaRaw.endsWith('%')
+			? Number.parseFloat(alphaRaw) / 100
+			: Number.parseFloat(alphaRaw);
+		if (Number.isFinite(alpha) && alpha === 0) return true;
+	}
+	if (c.startsWith('rgba(') || c.startsWith('hsla(')) {
+		const parts = c.slice(5, -1).split(',');
+		if (parts.length === 4) {
+			const alpha = Number.parseFloat(parts[3]);
+			if (Number.isFinite(alpha) && alpha === 0) return true;
+		}
+	}
+	return false;
+}
 
 export class ViewportHost {
 	readonly instanceId: string;
@@ -1520,6 +1573,10 @@ export class ViewportHost {
 	private readonly dirtySheetIds = new Set<number>();
 	private readonly fallbackStyleNodes = new Map<number, HostDOMElementLike>();
 	private readonly resolvedBlobUrls = new Map<string, string>();
+	private readonly borrowedBlobUrls = new Set<string>();
+	private readonly ownsAssetBlobUrls: boolean;
+	private blobCacheGen = 0;
+	private syncLayoutActive = false;
 	private readonly pinnedResolvedBlobUrls = new Set<string>();
 	private readonly inflightBlobFetches = new Map<
 		string,
@@ -1547,6 +1604,7 @@ export class ViewportHost {
 		target?: 'shadow' | 'doc';
 	}> = [];
 	private pending: MutationCommand[] = [];
+	private pendingNeedsCoalesce = false;
 	private readonly scheduleFrame: (cb: () => void) => number;
 	private readonly cancelFrame: (id: number) => void;
 	private readonly resolveUrl?: (rawUrl: string, baseUrl?: string) => string;
@@ -1581,6 +1639,10 @@ export class ViewportHost {
 	private readonly rootRoles = new Map<number, string>();
 	private readonly defaultRootOverflow: string;
 	private rootOverflowDirty = false;
+	private rootBackgroundDirty = false;
+	private overflowPropagatedNodeId: number | null = null;
+	private lastRootBgColor = '';
+	private lastRootBgImage = '';
 	private rootOverflowX = 'auto';
 	private rootOverflowY = 'auto';
 	private readonly nodeTagNames = new Map<number, string>();
@@ -1675,6 +1737,7 @@ export class ViewportHost {
 
 	private readonly shadowRootNodeIds = new Set<number>();
 	private readonly nativeShadowRoots = new Map<number, HostShadowRootLike>();
+	private readonly hostNodeShadowRootId = new Map<number, number>();
 	private readonly shadowRootSheets = new Map<number, Map<number, string>>();
 	private readonly shadowRootStyleEls = new Map<
 		number,
@@ -1721,6 +1784,7 @@ export class ViewportHost {
 	private readonly sourceMediaAttrs = new Map<number, string>();
 	private hostColorScheme: 'light' | 'dark';
 	private hasExplicitColorScheme: boolean;
+	private pageColorScheme: string | null = null;
 	private hostReducedMotion: 'no-preference' | 'reduce';
 	private hostForcedColors: 'none' | 'active';
 	private hostPrefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
@@ -1740,6 +1804,8 @@ export class ViewportHost {
 		this.baseUrl = options.baseUrl;
 		this.resolveUrl = options.resolveUrl;
 		this.loadAssetBlobUrl = options.loadAssetBlobUrl;
+		this.ownsAssetBlobUrls = options.ownsAssetBlobUrls !== false;
+		this.syncLayoutActive = options.syncLayoutActive === true;
 		this.virtualDocument = options.virtualDocument;
 		this.geometryCache = options.geometryCache;
 		this.onLayoutSync = options.onLayoutSync;
@@ -1855,28 +1921,10 @@ export class ViewportHost {
 		this.setNode(0, this.rootEl, false);
 
 		// Apply host reset stylesheet via adoptedStyleSheets when supported.
-		this.sheets.set(
-			0,
-			buildHostResetCSS({
-				rootClass: this.rootClass,
-				htmlClass: this.htmlClass,
-				bodyClass: this.bodyClass,
-				colorScheme: this.hasExplicitColorScheme
-					? this.hostColorScheme
-					: 'inherit',
-			}),
-		);
-		if (this.hasExplicitColorScheme) {
-			try {
-				(
-					this.hostEl as unknown as {
-						style?: { setProperty?: (k: string, v: string) => void };
-					}
-				).style?.setProperty?.('color-scheme', this.hostColorScheme);
-			} catch {
-				// Ignore read-only host style errors.
-			}
-		}
+		// Manage color-scheme via @layer stomp-reset :host without touching
+		// inline hostEl.style so host CSS rules (e.g. :root[data-pm-page-scheme])
+		// continue to toggle live.
+		this.sheets.set(0, this.buildResetSheetCss());
 		this.dirtySheetIds.add(0);
 		this.syncStyleSheets();
 
@@ -2203,14 +2251,62 @@ export class ViewportHost {
 
 		// Measure initial viewport dimensions synchronously when already laid out
 		// so initial `@media` sheets and `--vdom-vw`/`--vdom-vh` match immediately.
+		// Even when 0x0/hidden, seed mediaEnv so color-scheme and preference
+		// queries evaluate accurately from the first stylesheet.
 		const initialSize = this.measureHostViewport();
+		const initialDpr = this.getHostDpr();
 		if (initialSize.width > 0 && initialSize.height > 0) {
 			this.applyViewportDimensions(
 				initialSize.width,
 				initialSize.height,
-				this.getHostDpr(),
+				initialDpr,
 				false,
 			);
+		} else {
+			this.mediaEnv = this.buildMediaEnv(1280, 720, initialDpr);
+			this.scopeCssOptions.mediaEnv = this.mediaEnv;
+		}
+	}
+
+	private buildResetSheetCss(): string {
+		const hostScheme = this.hasExplicitColorScheme
+			? this.hostColorScheme
+			: 'inherit';
+		const effectiveScheme = this.pageColorScheme ?? hostScheme;
+		let css = buildHostResetCSS({
+			rootClass: this.rootClass,
+			htmlClass: this.htmlClass,
+			bodyClass: this.bodyClass,
+			colorScheme: hostScheme,
+		});
+		css = css.replace(
+			`:host { all: initial; color-scheme: ${hostScheme};`,
+			`:host { all: initial; color-scheme: revert-layer;`,
+		);
+		css = css.replace(
+			'@layer stomp-reset {',
+			`@layer stomp-reset {\n:host { color-scheme: ${effectiveScheme}; }`,
+		);
+		return css;
+	}
+
+	/** Applies `<meta name="color-scheme">` via the ShadowRoot `@layer stomp-reset` `:host` rule. */
+	setPageColorScheme(scheme: string | null): void {
+		if (this.disposed) return;
+		const next = sanitizeColorSchemeValue(scheme);
+		if (next === this.pageColorScheme) return;
+		this.pageColorScheme = next;
+		this.sheets.set(0, this.buildResetSheetCss());
+		this.dirtySheetIds.add(0);
+		this.sheetsDirty = true;
+		this.syncStyleSheets();
+	}
+
+	/** Marks whether an active SharedArrayBuffer layout bridge handles on-demand layout reads. */
+	setSyncLayoutActive(active: boolean): void {
+		this.syncLayoutActive = active;
+		for (const child of this.childViewports.values()) {
+			child.setSyncLayoutActive(active);
 		}
 	}
 
@@ -2471,24 +2567,7 @@ export class ViewportHost {
 		this.scopeCssOptions.mediaEnv = this.mediaEnv;
 
 		if (colorSchemeChanged) {
-			this.sheets.set(
-				0,
-				buildHostResetCSS({
-					rootClass: this.rootClass,
-					htmlClass: this.htmlClass,
-					bodyClass: this.bodyClass,
-					colorScheme: this.hostColorScheme,
-				}),
-			);
-			try {
-				(
-					this.hostEl as unknown as {
-						style?: { setProperty?: (k: string, v: string) => void };
-					}
-				).style?.setProperty?.('color-scheme', this.hostColorScheme);
-			} catch {
-				// Ignore read-only host style errors.
-			}
+			this.sheets.set(0, this.buildResetSheetCss());
 			this.dirtySheetIds.add(0);
 			this.sheetsDirty = true;
 			this.syncStyleSheets();
@@ -2622,19 +2701,34 @@ export class ViewportHost {
 		for (let i = 0; i < commands.length; i++) {
 			this.pending.push(commands[i]);
 		}
+		this.pendingNeedsCoalesce = true;
+		this.scheduleFlush();
+	}
+
+	private enqueuePreCoalesced(commands: MutationCommand[]): void {
+		if (this.disposed || commands.length === 0) return;
+		if (this.pending.length === 0) {
+			this.pending = commands;
+			this.pendingNeedsCoalesce = false;
+		} else {
+			for (let i = 0; i < commands.length; i++) {
+				this.pending.push(commands[i]);
+			}
+			this.pendingNeedsCoalesce = true;
+		}
 		this.scheduleFlush();
 	}
 
 	enqueueFromRing(ring: MutationRing): void {
 		if (this.disposed) return;
 		const batch = ring.drain();
-		if (batch.length > 0) this.enqueue(batch);
+		if (batch.length > 0) this.enqueuePreCoalesced(batch);
 	}
 
-	enqueueTransferable(buffer: ArrayBuffer): void {
+	enqueueTransferable(buffer: ArrayBuffer | Uint8Array): void {
 		if (this.disposed) return;
 		const batch = decodeMutationBatch(buffer);
-		if (batch.length > 0) this.enqueue(batch);
+		if (batch.length > 0) this.enqueuePreCoalesced(batch);
 	}
 
 	private scheduleFlush(): void {
@@ -2662,10 +2756,21 @@ export class ViewportHost {
 		}
 	}
 
-	private setResolvedBlobUrl(absUrl: string, blobUrl: string): void {
+	private setResolvedBlobUrl(
+		absUrl: string,
+		blobUrl: string,
+		owned = this.ownsAssetBlobUrls,
+	): void {
 		const existing = this.resolvedBlobUrls.get(absUrl);
 		if (existing && existing !== blobUrl) {
-			this.revokeBlobUrlSafe(existing);
+			if (!this.borrowedBlobUrls.has(existing)) {
+				this.revokeBlobUrlSafe(existing);
+			}
+		}
+		if (!owned) {
+			this.borrowedBlobUrls.add(blobUrl);
+		} else {
+			this.borrowedBlobUrls.delete(blobUrl);
 		}
 		if (FONT_ASSET_URL_RE.test(absUrl)) {
 			this.pinnedResolvedBlobUrls.add(absUrl);
@@ -2688,7 +2793,11 @@ export class ViewportHost {
 				const evictedBlob = this.resolvedBlobUrls.get(oldestKey);
 				this.resolvedBlobUrls.delete(oldestKey);
 				this.pinnedResolvedBlobUrls.delete(oldestKey);
-				if (evictedBlob && evictedBlob !== blobUrl) {
+				if (
+					evictedBlob &&
+					evictedBlob !== blobUrl &&
+					!this.borrowedBlobUrls.has(evictedBlob)
+				) {
 					this.revokeBlobUrlSafe(evictedBlob);
 				}
 			}
@@ -2707,12 +2816,16 @@ export class ViewportHost {
 	}
 
 	clearAssetBlobCache(revoke = true): void {
+		this.blobCacheGen += 1;
 		if (revoke) {
 			for (const blobUrl of this.resolvedBlobUrls.values()) {
-				this.revokeBlobUrlSafe(blobUrl);
+				if (!this.borrowedBlobUrls.has(blobUrl)) {
+					this.revokeBlobUrlSafe(blobUrl);
+				}
 			}
 		}
 		this.resolvedBlobUrls.clear();
+		this.borrowedBlobUrls.clear();
 		this.pinnedResolvedBlobUrls.clear();
 		this.inflightBlobFetches.clear();
 		this.failedBlobUrls.clear();
@@ -2721,10 +2834,14 @@ export class ViewportHost {
 	}
 
 	/** Seeds a pre-resolved `blob:` URL (e.g. from `EdgeBundleClient`) into the asset cache. */
-	preloadAssetBlobUrl(absUrl: string, blobUrl: string): void {
+	preloadAssetBlobUrl(
+		absUrl: string,
+		blobUrl: string,
+		owned = this.ownsAssetBlobUrls,
+	): void {
 		if (!absUrl || !blobUrl) return;
 		this.failedBlobUrls.delete(absUrl);
-		this.setResolvedBlobUrl(absUrl, blobUrl);
+		this.setResolvedBlobUrl(absUrl, blobUrl, owned);
 	}
 
 	resetForNavigation(newBaseUrl?: string): void {
@@ -2737,9 +2854,22 @@ export class ViewportHost {
 			this.cancelFrame(this.pendingMoveFrameId);
 			this.pendingMoveFrameId = null;
 		}
+		if (this.pendingRescopeFrameId !== null) {
+			this.cancelFrame(this.pendingRescopeFrameId);
+			this.pendingRescopeFrameId = null;
+		}
+		this.pendingSheetRescopes.clear();
 		this.pendingMoveEvents.clear();
+		for (const cancel of this.microtaskCancels.values()) {
+			try {
+				cancel();
+			} catch {
+				// Ignore cancel errors during reset/dispose.
+			}
+		}
 		this.microtaskCancels.clear();
 		this.pending.length = 0;
+		this.pendingNeedsCoalesce = false;
 		this.pendingAppends.clear();
 		this.pendingChildParent.clear();
 		this.pendingRemovedNodes.clear();
@@ -2773,10 +2903,16 @@ export class ViewportHost {
 		this.cachedMoveOrigin = null;
 		this.rootRoles.clear();
 		this.rootOverflowDirty = false;
+		this.rootBackgroundDirty = false;
+		this.overflowPropagatedNodeId = null;
+		this.lastRootBgColor = '';
+		this.lastRootBgImage = '';
 		this.rootOverflowX = this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.removeProperty('overflow-x');
 		this.rootEl.style.removeProperty('overflow-y');
+		this.rootEl.style.removeProperty('background-color');
+		this.rootEl.style.removeProperty('background-image');
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
@@ -2838,6 +2974,7 @@ export class ViewportHost {
 			}
 		}
 		this.nativeShadowRoots.clear();
+		this.hostNodeShadowRootId.clear();
 		this.shadowRootSheets.clear();
 		this.shadowRootStyleEls.clear();
 		this.sheetShadowRootIds.clear();
@@ -2846,22 +2983,15 @@ export class ViewportHost {
 		this.clearAssetBlobCache();
 		this.revokedBlobUrls.clear();
 
-		const resetCss = this.sheets.get(0);
+		this.pageColorScheme = null;
 		this.sheets.clear();
-		if (resetCss !== undefined) {
-			this.sheets.set(0, resetCss);
-		}
+		this.sheets.set(0, this.buildResetSheetCss());
 		this.rawSheets.clear();
 		this.sheetBaseUrls.clear();
 		this.mediaDependentSheetIds.clear();
 		this.sourceMediaAttrs.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
-		this.pendingSheetRescopes.clear();
-		if (this.pendingRescopeFrameId !== null) {
-			this.cancelFrame(this.pendingRescopeFrameId);
-			this.pendingRescopeFrameId = null;
-		}
 		this.lastInteractedNodeId = null;
 		this.lastFocusedNodeId = null;
 		this.pendingFocusNodeId = null;
@@ -2942,7 +3072,14 @@ export class ViewportHost {
 		}
 		if (this.sheetsDirty || this.dirtySheetIds.size > 0) {
 			this.sheetsDirty = false;
+			this.rootOverflowDirty = true;
+			this.rootBackgroundDirty = true;
 			this.syncStyleSheets();
+		}
+		this.syncRootOverflow();
+		this.syncRootBackground();
+		if (this.geometryCache || this.onLayoutSync) {
+			this.syncDirtyLayouts();
 		}
 		this.rootEl.style.removeProperty('visibility');
 		if (this.pendingFocusNodeId !== null) {
@@ -3232,8 +3369,10 @@ export class ViewportHost {
 		const len = this.pending.length;
 		if (len > 0) {
 			const batch = this.pending;
+			const needsCoalesce = this.pendingNeedsCoalesce;
 			this.pending = [];
-			const coalesced = coalesceMutationBatch(batch);
+			this.pendingNeedsCoalesce = false;
+			const coalesced = needsCoalesce ? coalesceMutationBatch(batch) : batch;
 			const coalescedLen = coalesced.length;
 
 			if (
@@ -3262,14 +3401,18 @@ export class ViewportHost {
 			if (this.sheetsDirty) {
 				this.sheetsDirty = false;
 				this.rootOverflowDirty = true;
+				this.rootBackgroundDirty = true;
 				this.syncStyleSheets();
 			}
-			this.syncRootOverflow();
-			if (this.geometryCache || this.onLayoutSync) {
-				this.syncDirtyLayouts();
-			} else {
-				this.dirtyLayoutNodeIds.clear();
-				this.removedLayoutNodeIds.clear();
+			if (!this.renderBlocked) {
+				this.syncRootOverflow();
+				this.syncRootBackground();
+				if (this.geometryCache || this.onLayoutSync) {
+					this.syncDirtyLayouts();
+				} else {
+					this.dirtyLayoutNodeIds.clear();
+					this.removedLayoutNodeIds.clear();
+				}
 			}
 			applied = coalescedLen;
 		} else if (this.sheetsDirty || this.pendingSheetRescopes.size > 0) {
@@ -3278,8 +3421,12 @@ export class ViewportHost {
 			}
 			this.sheetsDirty = false;
 			this.rootOverflowDirty = true;
+			this.rootBackgroundDirty = true;
 			this.syncStyleSheets();
-			this.syncRootOverflow();
+			if (!this.renderBlocked) {
+				this.syncRootOverflow();
+				this.syncRootBackground();
+			}
 		}
 
 		if (this.childViewports.size > 0) {
@@ -3371,6 +3518,8 @@ export class ViewportHost {
 			baseUrl: this.baseUrl,
 			resolveUrl: this.resolveUrl,
 			loadAssetBlobUrl: this.loadAssetBlobUrl,
+			ownsAssetBlobUrls: this.ownsAssetBlobUrls,
+			syncLayoutActive: this.syncLayoutActive,
 			hostDocument: this.hostDoc,
 			scheduleFrame: this.scheduleFrame,
 			cancelFrame: this.cancelFrame,
@@ -3515,9 +3664,15 @@ export class ViewportHost {
 		return { key, gen };
 	}
 
-	private cleanupRemovedNodeId(id: number): void {
+	private cleanupRemovedNodeId(id: number): boolean {
+		let removedShadowRootSheets = false;
 		this.nodes.delete(id);
 		this.recentUserValues.delete(id);
+		this.collapsedNodeIds.delete(id);
+		if (this.overflowPropagatedNodeId === id) {
+			this.overflowPropagatedNodeId = null;
+			this.rootOverflowDirty = true;
+		}
 		if (id >= 0 && id < this.nodeArray.length) {
 			this.nodeArray[id] = undefined;
 			if (id === this.nodeArray.length - 1) {
@@ -3557,35 +3712,105 @@ export class ViewportHost {
 		this.removedLayoutNodeIds.add(id);
 		this.pendingAppends.delete(id);
 		this.pendingChildParent.delete(id);
+		const nativeSr = this.nativeShadowRoots.get(id);
+		if (nativeSr) {
+			if (
+				'adoptedStyleSheets' in nativeSr &&
+				Array.isArray(nativeSr.adoptedStyleSheets)
+			) {
+				nativeSr.adoptedStyleSheets = [];
+			}
+			this.nativeShadowRoots.delete(id);
+		}
+		this.shadowRootNodeIds.delete(id);
+		const srSheets = this.shadowRootSheets.get(id);
+		if (srSheets) {
+			for (const sid of srSheets.keys()) {
+				this.sheetShadowRootIds.delete(sid);
+				this.sheetFontFaces.delete(sid);
+				this.sheetProperties.delete(sid);
+				this.sheetBaseUrls.delete(sid);
+			}
+			this.shadowRootSheets.delete(id);
+			removedShadowRootSheets = true;
+		}
+		this.shadowRootStyleEls.delete(id);
+		if (this.sheetShadowRootIds.size > 0) {
+			for (const [sid, ownerSrId] of this.sheetShadowRootIds) {
+				if (ownerSrId === id) {
+					this.sheetShadowRootIds.delete(sid);
+					this.sheetFontFaces.delete(sid);
+					this.sheetProperties.delete(sid);
+					this.sheetBaseUrls.delete(sid);
+					removedShadowRootSheets = true;
+				}
+			}
+		}
 		if (this.childViewports.has(id)) {
 			this.unmountChildViewport(id);
 		}
+		return removedShadowRootSheets;
 	}
 
 	private cleanupRemovedSubtree(
 		rootId: number,
 		rootNode: HostDOMNodeLike,
 	): void {
-		const stack: HostDOMNodeLike[] = [rootNode];
+		let removedShadowRootSheets = false;
+		const stack: Array<{ node: HostDOMNodeLike; forcedId?: number }> = [
+			{ node: rootNode, forcedId: rootId },
+		];
 		while (stack.length > 0) {
-			const cur = stack.pop()!;
+			const entry = stack.pop()!;
+			const cur = entry.node;
 			const id =
-				cur === rootNode
-					? rootId
+				entry.forcedId !== undefined
+					? entry.forcedId
 					: (this.nodeIds.get(cur) ?? this.textNodeIds.get(cur));
-			this.nodeIds.delete(cur);
-			this.textNodeIds.delete(cur);
 			if (id !== undefined && id > 0) {
-				this.cleanupRemovedNodeId(id);
+				const attachedSrId = this.hostNodeShadowRootId.get(id);
+				if (attachedSrId !== undefined) {
+					this.hostNodeShadowRootId.delete(id);
+					const attachedSr =
+						(this.nativeShadowRoots.get(attachedSrId) as unknown as
+							HostDOMNodeLike | undefined) ?? this.nodes.get(attachedSrId);
+					if (attachedSr) {
+						stack.push({ node: attachedSr, forcedId: attachedSrId });
+					} else if (this.cleanupRemovedNodeId(attachedSrId)) {
+						removedShadowRootSheets = true;
+					}
+				}
+				const nativeSr = this.nativeShadowRoots.get(id);
+				if (nativeSr && nativeSr !== (cur as unknown as HostShadowRootLike)) {
+					const srChildren = (
+						nativeSr as { childNodes?: ArrayLike<HostDOMNodeLike> }
+					).childNodes;
+					if (srChildren && srChildren.length > 0) {
+						for (let i = srChildren.length - 1; i >= 0; i--) {
+							stack.push({ node: srChildren[i] });
+						}
+					}
+				}
 			}
 			const children =
 				(cur as { childNodes?: ArrayLike<HostDOMNodeLike> }).childNodes ??
 				(cur as { children?: ArrayLike<HostDOMNodeLike> }).children;
 			if (children && children.length > 0) {
 				for (let i = children.length - 1; i >= 0; i--) {
-					stack.push(children[i]);
+					stack.push({ node: children[i] });
 				}
 			}
+			this.nodeIds.delete(cur);
+			this.textNodeIds.delete(cur);
+			if (id !== undefined && id > 0) {
+				if (this.cleanupRemovedNodeId(id)) {
+					removedShadowRootSheets = true;
+				}
+			}
+		}
+		if (removedShadowRootSheets) {
+			this.syncHostFontStyles();
+			this.syncHostPropertyStyles();
 		}
 	}
 
@@ -3678,24 +3903,36 @@ export class ViewportHost {
 		if (this.isBlobUrlFailed(absUrl)) return Promise.resolve(null);
 		let inflight = this.inflightBlobFetches.get(absUrl);
 		if (!inflight) {
+			const gen = this.blobCacheGen;
 			inflight = this.loadAssetBlobUrl(absUrl, highPriority)
 				.then((blobUrl) => {
-					if (this.disposed) return null;
+					if (this.disposed || gen !== this.blobCacheGen) {
+						if (
+							blobUrl &&
+							this.ownsAssetBlobUrls &&
+							!this.borrowedBlobUrls.has(blobUrl)
+						) {
+							this.revokeBlobUrlSafe(blobUrl);
+						}
+						return null;
+					}
 					if (blobUrl) {
-						this.setResolvedBlobUrl(absUrl, blobUrl);
+						this.setResolvedBlobUrl(absUrl, blobUrl, this.ownsAssetBlobUrls);
 						return blobUrl;
 					}
 					this.markBlobUrlFailed(absUrl);
 					return null;
 				})
 				.catch(() => {
-					if (!this.disposed) {
+					if (!this.disposed && gen === this.blobCacheGen) {
 						this.markBlobUrlFailed(absUrl);
 					}
 					return null;
 				})
 				.finally(() => {
-					this.inflightBlobFetches.delete(absUrl);
+					if (this.inflightBlobFetches.get(absUrl) === inflight) {
+						this.inflightBlobFetches.delete(absUrl);
+					}
 				});
 			this.inflightBlobFetches.set(absUrl, inflight);
 		}
@@ -3881,6 +4118,14 @@ export class ViewportHost {
 		deferHostSync = false,
 	): void {
 		if (this.disposed) return;
+		if (
+			this.pendingSheetRescopes.delete(sheetId) &&
+			this.pendingSheetRescopes.size === 0 &&
+			this.pendingRescopeFrameId !== null
+		) {
+			this.cancelFrame(this.pendingRescopeFrameId);
+			this.pendingRescopeFrameId = null;
+		}
 		const rawCss = this.rawSheets.get(sheetId);
 		if (rawCss === undefined) return;
 		const sheetBaseUrl = this.sheetBaseUrls.get(sheetId) ?? this.baseUrl;
@@ -3927,8 +4172,13 @@ export class ViewportHost {
 				highPriority: true,
 				onAssetResolved: () => this.scheduleSheetRescope(sheetId),
 			}).then((changed) => {
-				if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
-					this.rescopeSheet(sheetId, remainingPasses - 1);
+				if (
+					changed &&
+					!this.disposed &&
+					this.rawSheets.has(sheetId) &&
+					!this.pendingSheetRescopes.has(sheetId)
+				) {
+					this.scheduleSheetRescope(sheetId);
 				}
 			});
 		}
@@ -4101,6 +4351,15 @@ export class ViewportHost {
 		const combined = this.loadAssetBlobUrl
 			? filterHoistableFontFaces(rawCombined, true)
 			: rawCombined;
+		if (combined === this.lastHostFontCss) {
+			if (
+				!combined ||
+				(this.hostFontStyleEl && this.hostFontStyleEl.parentNode) ||
+				!this.hostDoc.head
+			) {
+				return;
+			}
+		}
 		this.syncHostFontFaces(combined);
 		if (!combined) {
 			this.lastHostFontCss = '';
@@ -4111,13 +4370,6 @@ export class ViewportHost {
 		}
 		const head = this.hostDoc.head ?? null;
 		if (!head) return;
-		if (
-			this.hostFontStyleEl &&
-			this.hostFontStyleEl.parentNode &&
-			this.lastHostFontCss === combined
-		) {
-			return;
-		}
 		if (!this.hostFontStyleEl) {
 			const styleEl = this.hostDoc.createElement('style');
 			styleEl.setAttribute('data-stomp-fonts', this.instanceId);
@@ -4255,19 +4507,55 @@ export class ViewportHost {
 	}
 
 	private applyCommand(cmd: MutationCommand): void {
-		if (!this.rootOverflowDirty) {
+		if (!this.rootOverflowDirty || !this.rootBackgroundDirty) {
 			if (cmd.op === MUTATION_OP.CREATE_EL) {
 				const t = cmd.tagName.toLowerCase();
-				if (t === 'html' || t === 'body') this.rootOverflowDirty = true;
+				if (t === 'html' || t === 'body') {
+					this.rootOverflowDirty = true;
+					this.rootBackgroundDirty = true;
+				}
 			} else if (
 				cmd.op === MUTATION_OP.APPEND ||
 				cmd.op === MUTATION_OP.INSERT_BEFORE
 			) {
-				if (this.rootRoles.has(cmd.childId)) this.rootOverflowDirty = true;
+				if (this.rootRoles.has(cmd.childId)) {
+					this.rootOverflowDirty = true;
+					this.rootBackgroundDirty = true;
+				}
 			} else {
 				const nid = (cmd as { nodeId?: number }).nodeId;
 				if (nid !== undefined && this.rootRoles.has(nid)) {
-					this.rootOverflowDirty = true;
+					if (cmd.op === MUTATION_OP.SET_STYLE) {
+						const prop = cmd.name.toLowerCase();
+						if (prop === 'all' || prop.startsWith('overflow')) {
+							this.rootOverflowDirty = true;
+						}
+						if (prop === 'all' || prop.startsWith('background')) {
+							this.rootBackgroundDirty = true;
+						}
+					} else if (
+						cmd.op === MUTATION_OP.SET_ATTR ||
+						cmd.op === MUTATION_OP.REMOVE_ATTR
+					) {
+						const attr = cmd.name.toLowerCase();
+						if (attr === 'style') {
+							this.rootOverflowDirty = true;
+							this.rootBackgroundDirty = true;
+						} else if (attr === 'bgcolor' || attr === 'background') {
+							this.rootBackgroundDirty = true;
+						} else if (
+							!attr.startsWith('aria-') &&
+							!attr.startsWith('data-vdom-') &&
+							attr !== 'title' &&
+							attr !== 'lang'
+						) {
+							this.rootOverflowDirty = true;
+							this.rootBackgroundDirty = true;
+						}
+					} else {
+						this.rootOverflowDirty = true;
+						this.rootBackgroundDirty = true;
+					}
 				}
 			}
 		}
@@ -4976,6 +5264,7 @@ export class ViewportHost {
 								}
 							}
 							this.nativeShadowRoots.set(cmd.childId, nativeSr);
+							this.hostNodeShadowRootId.set(cmd.parentId, cmd.childId);
 							this.setNode(
 								cmd.childId,
 								nativeSr as unknown as HostDOMNodeLike,
@@ -5278,8 +5567,13 @@ export class ViewportHost {
 							highPriority: true,
 							onAssetResolved: () => this.scheduleSheetRescope(sheetId),
 						}).then((changed) => {
-							if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
-								this.rescopeSheet(sheetId, 0);
+							if (
+								changed &&
+								!this.disposed &&
+								this.rawSheets.has(sheetId) &&
+								!this.pendingSheetRescopes.has(sheetId)
+							) {
+								this.scheduleSheetRescope(sheetId);
 							}
 						});
 					}
@@ -5288,8 +5582,13 @@ export class ViewportHost {
 							highPriority: false,
 							onAssetResolved: () => this.scheduleSheetRescope(sheetId),
 						}).then((changed) => {
-							if (changed && !this.disposed && this.rawSheets.has(sheetId)) {
-								this.rescopeSheet(sheetId, 1);
+							if (
+								changed &&
+								!this.disposed &&
+								this.rawSheets.has(sheetId) &&
+								!this.pendingSheetRescopes.has(sheetId)
+							) {
+								this.scheduleSheetRescope(sheetId);
 							}
 						});
 					}
@@ -5415,25 +5714,34 @@ export class ViewportHost {
 	 * with `overflow: hidden` (a WebGL game) never shows a scrollbar.
 	 */
 	private syncRootOverflow(): void {
-		if (!this.rootOverflowDirty) return;
+		if (this.renderBlocked || !this.rootOverflowDirty) return;
 		this.rootOverflowDirty = false;
 		// Respect explicit `scrolling="no"` (rootOverflow === 'hidden') on child
 		// iframe viewports so fixed-size widgets (e.g. 304x78 reCAPTCHA) never
 		// spawn scrollbars.
 		if (this.defaultRootOverflow === 'hidden') return;
 		if (this.rootRoles.size === 0) return;
+		let htmlId: number | null = null;
+		let bodyId: number | null = null;
 		let htmlEl: HostDOMElementLike | undefined;
 		let bodyEl: HostDOMElementLike | undefined;
 		for (const [id, role] of this.rootRoles) {
-			if (role === this.htmlClass)
+			if (role === this.htmlClass) {
+				htmlId = id;
 				htmlEl = this.nodes.get(id) as HostDOMElementLike;
-			else if (role === this.bodyClass)
+			} else if (role === this.bodyClass) {
+				bodyId = id;
 				bodyEl = this.nodes.get(id) as HostDOMElementLike;
+			}
 		}
-		// Temporarily clear propagation suppression before sampling so we always
-		// read the author's true overflow (including transitions back to visible).
-		if (htmlEl) htmlEl.removeAttribute('data-vdom-overflow-propagated');
-		if (bodyEl) bodyEl.removeAttribute('data-vdom-overflow-propagated');
+		// Only clear the suppression attribute on the single previously-propagated
+		// element before sampling so we avoid redundant DOM writes on both html/body.
+		if (this.overflowPropagatedNodeId !== null) {
+			const prevEl = this.nodes.get(this.overflowPropagatedNodeId) as
+				HostDOMElementLike | undefined;
+			prevEl?.removeAttribute('data-vdom-overflow-propagated');
+			this.overflowPropagatedNodeId = null;
+		}
 		const read = (el: HostDOMElementLike | undefined): [string, string] => {
 			if (!el) return ['visible', 'visible'];
 			try {
@@ -5458,18 +5766,22 @@ export class ViewportHost {
 		};
 		let [x, y] = read(htmlEl);
 		let sourceEl: HostDOMElementLike | undefined;
+		let sourceId: number | null = null;
 		if (x !== 'visible' || y !== 'visible') {
 			sourceEl = htmlEl;
+			sourceId = htmlId;
 		} else {
 			[x, y] = read(bodyEl);
 			if (x !== 'visible' || y !== 'visible') {
 				sourceEl = bodyEl;
+				sourceId = bodyId;
 			}
 		}
 		// Prevent nested double scrollbars on the propagated html/body box (CSS
 		// Overflow §3.2: the propagated element itself computes to overflow: visible).
-		if (sourceEl) {
+		if (sourceEl && sourceId !== null) {
 			sourceEl.setAttribute('data-vdom-overflow-propagated', '');
+			this.overflowPropagatedNodeId = sourceId;
 		}
 		const map = (v: string): string =>
 			v === 'hidden' || v === 'clip'
@@ -5484,6 +5796,88 @@ export class ViewportHost {
 		this.rootOverflowY = ny;
 		this.rootEl.style.setProperty('overflow-x', nx);
 		this.rootEl.style.setProperty('overflow-y', ny);
+	}
+
+	/**
+	 * Propagates the guest `<html>` (or `<body>` fallback) background onto
+	 * `rootEl` per CSS Backgrounds & Borders Level 3 section 2.11.2.
+	 */
+	private syncRootBackground(): void {
+		if (this.renderBlocked || !this.rootBackgroundDirty) return;
+		this.rootBackgroundDirty = false;
+		if (this.rootRoles.size === 0) return;
+		let htmlEl: HostDOMElementLike | undefined;
+		let bodyEl: HostDOMElementLike | undefined;
+		for (const [id, role] of this.rootRoles) {
+			if (role === this.htmlClass)
+				htmlEl = this.nodes.get(id) as HostDOMElementLike;
+			else if (role === this.bodyClass)
+				bodyEl = this.nodes.get(id) as HostDOMElementLike;
+		}
+		const readBg = (el: HostDOMElementLike | undefined): [string, string] => {
+			if (!el) return ['', ''];
+			try {
+				if (typeof getComputedStyle === 'function') {
+					const cs = getComputedStyle(el as unknown as Element);
+					if (cs.backgroundColor || cs.backgroundImage) {
+						return [cs.backgroundColor || '', cs.backgroundImage || ''];
+					}
+				}
+			} catch {
+				// Fall through to inline style.
+			}
+			const st = el.style as unknown as {
+				getPropertyValue?: (name: string) => string;
+			};
+			const get = (n: string): string =>
+				(typeof st.getPropertyValue === 'function'
+					? st.getPropertyValue(n)
+					: '') || '';
+			let bgColor = get('background-color');
+			let bgImage = get('background-image');
+			if (!bgColor && !bgImage) {
+				const shorthand = get('background').trim();
+				if (shorthand) {
+					if (/url\(|gradient\(/i.test(shorthand)) {
+						bgImage = shorthand;
+					} else {
+						bgColor = shorthand;
+					}
+				}
+			}
+			if (!bgColor && el === bodyEl) {
+				bgColor = el.getAttribute?.('bgcolor') ?? '';
+			}
+			return [bgColor, bgImage];
+		};
+		let [nextColor, nextImage] = readBg(htmlEl);
+		if (isTransparentCssBg(nextColor, nextImage)) {
+			[nextColor, nextImage] = readBg(bodyEl);
+		}
+		if (isTransparentCssBg(nextColor, nextImage)) {
+			nextColor = '';
+			nextImage = '';
+		} else if (nextImage.trim().toLowerCase() === 'none') {
+			nextImage = '';
+		}
+		if (
+			nextColor === this.lastRootBgColor &&
+			nextImage === this.lastRootBgImage
+		) {
+			return;
+		}
+		this.lastRootBgColor = nextColor;
+		this.lastRootBgImage = nextImage;
+		if (nextColor) {
+			this.rootEl.style.setProperty('background-color', nextColor);
+		} else {
+			this.rootEl.style.removeProperty('background-color');
+		}
+		if (nextImage) {
+			this.rootEl.style.setProperty('background-image', nextImage);
+		} else {
+			this.rootEl.style.removeProperty('background-image');
+		}
 	}
 
 	private syncStyleSheets(): void {
@@ -5578,6 +5972,7 @@ export class ViewportHost {
 	}
 
 	private syncDirtyLayouts(): void {
+		if (this.renderBlocked) return;
 		if (this.removedLayoutNodeIds.size > 0) {
 			for (const removedId of this.removedLayoutNodeIds) {
 				this.geometryCache?.clearGeometry(removedId);
@@ -5679,12 +6074,22 @@ export class ViewportHost {
 			}
 		};
 
-		for (const nodeId of this.dirtyLayoutNodeIds) {
+		for (const nodeId of this.observedLayoutNodeIds) {
 			measureId(nodeId);
 		}
-		for (const nodeId of this.observedLayoutNodeIds) {
-			if (!this.dirtyLayoutNodeIds.has(nodeId)) {
+		if (this.syncLayoutActive) {
+			let count = 0;
+			for (const nodeId of this.dirtyLayoutNodeIds) {
+				if (this.observedLayoutNodeIds.has(nodeId)) continue;
 				measureId(nodeId);
+				count++;
+				if (count >= MAX_EAGER_LAYOUT_READS_WITH_SAB) break;
+			}
+		} else {
+			for (const nodeId of this.dirtyLayoutNodeIds) {
+				if (!this.observedLayoutNodeIds.has(nodeId)) {
+					measureId(nodeId);
+				}
 			}
 		}
 		this.dirtyLayoutNodeIds.clear();
@@ -9470,9 +9875,22 @@ export class ViewportHost {
 			this.cancelFrame(this.pendingMoveFrameId);
 			this.pendingMoveFrameId = null;
 		}
+		if (this.pendingRescopeFrameId !== null) {
+			this.cancelFrame(this.pendingRescopeFrameId);
+			this.pendingRescopeFrameId = null;
+		}
+		this.pendingSheetRescopes.clear();
 		this.pendingMoveEvents.clear();
+		for (const cancel of this.microtaskCancels.values()) {
+			try {
+				cancel();
+			} catch {
+				// Ignore cancel errors during reset/dispose.
+			}
+		}
 		this.microtaskCancels.clear();
 		this.pending.length = 0;
+		this.pendingNeedsCoalesce = false;
 		this.pendingAppends.clear();
 		this.pendingChildParent.clear();
 		this.pendingRemovedNodes.clear();
@@ -9503,10 +9921,16 @@ export class ViewportHost {
 		this.cachedMoveOrigin = null;
 		this.rootRoles.clear();
 		this.rootOverflowDirty = false;
+		this.rootBackgroundDirty = false;
+		this.overflowPropagatedNodeId = null;
+		this.lastRootBgColor = '';
+		this.lastRootBgImage = '';
 		this.rootOverflowX = this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.removeProperty('overflow-x');
 		this.rootEl.style.removeProperty('overflow-y');
+		this.rootEl.style.removeProperty('background-color');
+		this.rootEl.style.removeProperty('background-image');
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
@@ -9569,6 +9993,7 @@ export class ViewportHost {
 			}
 		}
 		this.nativeShadowRoots.clear();
+		this.hostNodeShadowRootId.clear();
 		this.shadowRootSheets.clear();
 		this.shadowRootStyleEls.clear();
 		this.sheetShadowRootIds.clear();
@@ -9580,11 +10005,6 @@ export class ViewportHost {
 		this.sourceMediaAttrs.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
-		this.pendingSheetRescopes.clear();
-		if (this.pendingRescopeFrameId !== null) {
-			this.cancelFrame(this.pendingRescopeFrameId);
-			this.pendingRescopeFrameId = null;
-		}
 		this.viewportActive = false;
 		this.lastInteractedNodeId = null;
 		this.lastFocusedNodeId = null;

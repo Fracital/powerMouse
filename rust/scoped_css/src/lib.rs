@@ -123,6 +123,7 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
         let dpr = r.read_f64()?;
         let mf = r.read_u8()?;
         let pf = r.read_u8()?;
+        let gf = r.read_u8()?;
         Some(MediaEnv {
             width,
             height,
@@ -134,7 +135,7 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
             prefers_contrast: (pf >> 4) & 3,
             prefers_reduced_transparency: ((pf >> 6) & 1) != 0,
             inverted_colors: ((pf >> 7) & 1) != 0,
-            color_gamut: 0,
+            color_gamut: gf & 3,
             hover_none: ((mf >> 4) & 3) == 1,
             any_hover_none: ((mf >> 6) & 3) == 1,
             pointer: pf & 3,
@@ -293,7 +294,7 @@ mod tests {
         let out = scope_css_core(css, default_cfg());
         assert!(out.css.contains("* :not(*) .goog-inline-block"));
         assert!(out.css.contains(":first-child+:not(*) .goog-inline-block"));
-        assert!(out.css.contains(".vdom-body { margin: 0; }"));
+        assert!(out.css.contains("div:where(.vdom-body) { margin: 0; }"));
         assert!(out.css.contains("@keyframes vdom-vp1-rc-spin"));
         assert!(
             out.css
@@ -311,8 +312,8 @@ mod tests {
             @media (min-width: 60rem) { .wide { padding: 1rem; } }
         "#;
         let out = scope_css_core(css, default_cfg());
-        assert!(out.css.contains(".vdom-html { font-size: 10px; --vdom-rem: 10px; }"));
-        assert!(out.css.contains(".vdom-html:not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }"));
+        assert!(out.css.contains("div:where(.vdom-html) { font-size: 10px; --vdom-rem: 10px; }"));
+        assert!(out.css.contains("div:where(.vdom-html):not(.style-scope) { font-size: 10px; --vdom-rem: 10px; }"));
         assert!(out.css.contains(".vdom-html { font-size: 62.5%; --vdom-rem: 10px; }"));
         assert!(out.css.contains("font-size: calc(1.4 * var(--vdom-rem, 16px));"));
         assert!(out.css.contains("calc(-0.5 * var(--vdom-rem, 16px))"));
@@ -443,8 +444,131 @@ mod tests {
             :host(:not(:defined)) { display: none; }
         "#;
         let sr_out = scope_css_core(sr_css, sr_cfg);
-        assert!(sr_out.css.contains(":host-context(.vdom-html[dark]) .item"));
+        assert!(sr_out.css.contains(":host-context(div:where(.vdom-html)[dark]) .item"));
         assert!(sr_out.css.contains(":host-context(.vdom-html.dark) .item2"));
         assert!(sr_out.css.contains(":host(:not(:defined):not([data-vdom-defined]))"));
+    }
+
+    #[test]
+    fn test_specificity_color_scheme_media_and_edge_cases() {
+        // 1. Specificity preservation for html/body/:root/*|html/*|body
+        let spec_css = r#"
+            html { color: red; }
+            body { color: blue; }
+            html.dark { color: white; }
+            body#app { color: green; }
+            html[dir="rtl"] { direction: rtl; }
+            *|html { margin: 0; }
+            *|body { padding: 0; }
+            :root { --accent: pink; }
+            :is(html, body) { box-sizing: border-box; }
+        "#;
+        let out = scope_css_core(spec_css, default_cfg());
+        assert!(out.css.contains("div:where(.vdom-html) { color: red; }"));
+        assert!(out.css.contains("div:where(.vdom-body) { color: blue; }"));
+        assert!(out.css.contains("div:where(.vdom-html).dark { color: white; }"));
+        assert!(out.css.contains("div:where(.vdom-body)#app { color: green; }"));
+        assert!(out.css.contains("div:where(.vdom-html)[dir=\"rtl\"] { direction: rtl; }"));
+        assert!(out.css.contains("div:where(.vdom-html) { margin: 0; }"));
+        assert!(out.css.contains("div:where(.vdom-body) { padding: 0; }"));
+        assert!(out.css.contains(".vdom-html { --accent: pink; }"));
+        assert!(out.css.contains(":is(div:where(.vdom-html), div:where(.vdom-body))"));
+
+        // 2. color-scheme: light dark / dark light / only light dark and light-dark()
+        let mut dark_cfg = default_cfg();
+        dark_cfg.media_env = Some(MediaEnv {
+            width: 800.0,
+            height: 600.0,
+            dpr: 1.0,
+            is_dark: true,
+            is_print: false,
+            reduced_motion: false,
+            forced_colors: false,
+            prefers_contrast: 0,
+            prefers_reduced_transparency: false,
+            inverted_colors: false,
+            color_gamut: 1,
+            hover_none: false,
+            any_hover_none: false,
+            pointer: 0,
+            any_pointer: 0,
+        });
+        let cs_out = scope_css_core(
+            ":root { color-scheme: light dark; } .b { color-scheme: only dark light; }",
+            dark_cfg,
+        );
+        assert!(cs_out.has_media_rules);
+        assert!(cs_out.css.contains("color-scheme: dark;"));
+        assert!(cs_out.css.contains("color-scheme: only dark;"));
+
+        let ld_out = scope_css_core(".x { color: light-dark(black, white); }", default_cfg());
+        assert!(ld_out.has_media_rules);
+
+        // 3. media.rs fixes: boolean prefers-color-scheme, 3-valued not (unknown), whitespace, calc()
+        let env = MediaEnv {
+            width: 800.0,
+            height: 600.0,
+            dpr: 1.0,
+            is_dark: false,
+            is_print: false,
+            reduced_motion: false,
+            forced_colors: false,
+            prefers_contrast: 0,
+            prefers_reduced_transparency: false,
+            inverted_colors: false,
+            color_gamut: 1,
+            hover_none: false,
+            any_hover_none: false,
+            pointer: 0,
+            any_pointer: 0,
+        };
+        assert!(media::evaluate_media_query("(prefers-color-scheme)", &env));
+        assert!(!media::evaluate_media_query("not (unknown-feature: foo)", &env));
+        assert!(media::evaluate_media_query("only\t\nscreen and (min-width: calc(768px + 1px))", &env));
+        assert!(!media::evaluate_media_query("not\t\nscreen", &env));
+        assert!(!media::evaluate_media_query("(min-width: calc(800px + 1px))", &env));
+        assert!(media::evaluate_media_query("(color-gamut: p3)", &env));
+
+        // 4. @container style(--prop), @keyframes custom props, non-ASCII var(), @starting-style, @scope, nested @media --vdom-rem
+        let mut ns_cfg = default_cfg();
+        ns_cfg.namespace_custom_props = true;
+        let edge_css = r#"
+            @container style(--theme: dark) { .card { color: var(--fg-日本語); } }
+            @keyframes pulse { from { --progress: 0; opacity: var(--a); } to { --progress: 1; } }
+            @starting-style { .popover { opacity: 0; } }
+            @scope (html.dark) to (body > .footer) { .item { color: white; } }
+            html { font-size: 10px; @media (min-width: 700px) { font-size: 12px; } }
+        "#;
+        let edge_out = scope_css_core(edge_css, ns_cfg);
+        assert!(edge_out.css.contains("@container style(--vdom-vp1-theme: dark)"));
+        assert!(edge_out.css.contains("var(--vdom-vp1-fg-日本語)"));
+        assert!(edge_out.css.contains("--vdom-vp1-progress: 0;"));
+        assert!(edge_out.css.contains("var(--vdom-vp1-a)"));
+        assert!(edge_out.css.contains("@starting-style { .popover { opacity: 0; } }"));
+        assert!(edge_out.css.contains("@scope (div:where(.vdom-html).dark) to (div:where(.vdom-body) > .footer)"));
+        assert!(edge_out.css.contains("font-size: 12px; --vdom-rem: 12px;"));
+
+        // 5. ABI round-trip with shadow_root_mode (128) and color_gamut = p3 (1)
+        let mut req = Vec::new();
+        let flags: u32 = 4 | 32 | 128; // scope_rem_units | has_media_env | shadow_root_mode
+        write_u32(&mut req, flags);
+        req.extend_from_slice(&800.0f64.to_le_bytes());
+        req.extend_from_slice(&600.0f64.to_le_bytes());
+        req.extend_from_slice(&2.0f64.to_le_bytes());
+        req.push(1); // is_dark
+        req.push(1 << 4); // prefers_contrast = more
+        req.push(1); // color_gamut = p3
+        write_str(&mut req, "vdom-abi");
+        write_str(&mut req, "vdom-html");
+        write_str(&mut req, "vdom-body");
+        write_u32(&mut req, 0);
+        write_u32(&mut req, 0);
+        write_str(
+            &mut req,
+            ":host-context(html[dark]) { color: white; } @media (color-gamut: p3) and (prefers-contrast: more) { .p3 { opacity: 1; } }",
+        );
+        let decoded = decode_and_scope(&req).expect("ABI decode failed");
+        assert!(decoded.css.contains(":host-context(div:where(.vdom-html)[dark])"));
+        assert!(decoded.css.contains(".p3 { opacity: 1; }"));
     }
 }

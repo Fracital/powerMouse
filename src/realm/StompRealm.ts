@@ -2704,6 +2704,11 @@ export function createRealmBackend(
 		'structuredClone',
 		'atob',
 		'btoa',
+		'Float16Array',
+		'Iterator',
+		'SuppressedError',
+		'DisposableStack',
+		'AsyncDisposableStack',
 	]) {
 		const val = (globalThis as Record<string, unknown>)[optGlobal];
 		if (val !== undefined) {
@@ -2734,7 +2739,7 @@ export function createRealmBackend(
 				return receiver;
 			}
 			if (prop in target) {
-				return Reflect.get(target, prop, target);
+				return Reflect.get(target, prop, receiver);
 			}
 			if (
 				typeof prop === 'string' &&
@@ -2743,6 +2748,42 @@ export function createRealmBackend(
 				return intrinsics[prop];
 			}
 			return undefined;
+		},
+		getOwnPropertyDescriptor(target, prop) {
+			const own = Reflect.getOwnPropertyDescriptor(target, prop);
+			if (own !== undefined) {
+				return own;
+			}
+			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+				return {
+					value: compartmentGlobal,
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				};
+			}
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(intrinsics, prop)
+			) {
+				return {
+					value: intrinsics[prop],
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				};
+			}
+			return undefined;
+		},
+		ownKeys(target) {
+			const keys = new Set<string | symbol>(Reflect.ownKeys(target));
+			keys.add('globalThis');
+			keys.add('self');
+			keys.add('window');
+			for (const k of Object.keys(intrinsics)) {
+				keys.add(k);
+			}
+			return Array.from(keys);
 		},
 		set(target, prop, value) {
 			return Reflect.set(target, prop, value, target);

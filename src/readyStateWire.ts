@@ -19,6 +19,8 @@ export const READY_MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 /** Largest hydration state payload a client accepts from a ready bundle. */
 export const READY_MAX_STATE_BYTES = 1024 * 1024;
 export const READY_MAX_PAYLOAD_BYTES = 4096;
+/** Tolerated browser/edge clock skew when evaluating snapshot TTL. */
+export const READY_CLOCK_SKEW_MS = 20_000;
 
 export type ReadyFiredBy = 'selector' | 'expr' | 'networkIdle' | 'load';
 
@@ -48,11 +50,20 @@ export async function readyBundleDigest(
 	snapshotBytes: Uint8Array,
 	stateBytes: Uint8Array,
 ): Promise<string> {
+	if (
+		typeof globalThis.crypto === 'undefined' ||
+		!globalThis.crypto.subtle ||
+		typeof globalThis.crypto.subtle.digest !== 'function'
+	) {
+		throw new Error('crypto.subtle unavailable');
+	}
 	const joined = new Uint8Array(snapshotBytes.length + 1 + stateBytes.length);
 	joined.set(snapshotBytes, 0);
 	joined[snapshotBytes.length] = 0;
 	joined.set(stateBytes, snapshotBytes.length + 1);
-	const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', joined));
+	const hash = new Uint8Array(
+		await globalThis.crypto.subtle.digest('SHA-256', joined),
+	);
 	let hex = '';
 	for (const b of hash) hex += b.toString(16).padStart(2, '0');
 	return hex;
@@ -144,8 +155,15 @@ export async function verifyReadyBundle(
 	if (stateBytes.byteLength > READY_MAX_STATE_BYTES) {
 		return { ok: false, reason: 'state too large' };
 	}
-	if (now - meta.capturedAt > meta.ttlMs) {
+	if (now - meta.capturedAt > meta.ttlMs + READY_CLOCK_SKEW_MS) {
 		return { ok: false, reason: 'expired' };
+	}
+	if (
+		typeof globalThis.crypto === 'undefined' ||
+		!globalThis.crypto.subtle ||
+		typeof globalThis.crypto.subtle.digest !== 'function'
+	) {
+		return { ok: false, reason: 'crypto.subtle unavailable' };
 	}
 	const digest = await readyBundleDigest(snapshotBytes, stateBytes);
 	if (digest !== meta.digest) {

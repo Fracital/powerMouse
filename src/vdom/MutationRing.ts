@@ -51,13 +51,18 @@ const IDX_DROPPED = 3;
 
 const SHORT_ASCII_MAX = 48;
 
+const DEFAULT_BATCH_SCRATCH_BYTES = 8192;
+const DEFAULT_SAB_DRAIN_SCRATCH_BYTES = 4096;
+const DEFAULT_COALESCE_SKIP_BYTES = 1024;
+const MAX_RETAINED_SCRATCH_BYTES = 256 * 1024;
+
 let sharedEncoder: TextEncoder | null = null;
 let sharedDecoder: TextDecoder | null = null;
 const shortAsciiScratchA = new Uint8Array(SHORT_ASCII_MAX);
 const shortAsciiScratchB = new Uint8Array(SHORT_ASCII_MAX);
-let batchScratch = new Uint8Array(8192);
-let sabDrainScratch = new Uint8Array(4096);
-let coalesceSkipScratch = new Uint8Array(1024);
+let batchScratch = new Uint8Array(DEFAULT_BATCH_SCRATCH_BYTES);
+let sabDrainScratch = new Uint8Array(DEFAULT_SAB_DRAIN_SCRATCH_BYTES);
+let coalesceSkipScratch = new Uint8Array(DEFAULT_COALESCE_SKIP_BYTES);
 
 const coalesceTextLastIdx = new Map<number, number>();
 const coalesceSheetLastIdx = new Map<number, number>();
@@ -139,98 +144,113 @@ export function coalesceMutationBatch(
 	const len = commands.length;
 	if (len <= 1) return commands as MutationCommand[];
 
-	if (len > coalesceSkipScratch.length) {
-		let next = coalesceSkipScratch.length * 2;
-		while (next < len) next *= 2;
-		coalesceSkipScratch = new Uint8Array(next);
-	}
-	coalesceSkipScratch.fill(0, 0, len);
+	try {
+		if (len > coalesceSkipScratch.length) {
+			let next = coalesceSkipScratch.length * 2;
+			while (next < len) next *= 2;
+			coalesceSkipScratch = new Uint8Array(next);
+		}
+		coalesceSkipScratch.fill(0, 0, len);
 
-	let dropped = 0;
-	for (let i = 0; i < len; i++) {
-		const cmd = commands[i];
-		switch (cmd.op) {
-			case MUTATION_OP.SET_ATTR:
-			case MUTATION_OP.REMOVE_ATTR: {
-				if (
-					trackCoalesceKeyedOp(
-						commands,
-						i,
-						cmd.nodeId,
-						cmd.name,
-						coalesceAttrFirst,
-						coalesceAttrMulti,
-					)
-				) {
-					dropped++;
+		let dropped = 0;
+		for (let i = 0; i < len; i++) {
+			const cmd = commands[i];
+			switch (cmd.op) {
+				case MUTATION_OP.SET_ATTR:
+				case MUTATION_OP.REMOVE_ATTR: {
+					if (
+						trackCoalesceKeyedOp(
+							commands,
+							i,
+							cmd.nodeId,
+							cmd.name,
+							coalesceAttrFirst,
+							coalesceAttrMulti,
+						)
+					) {
+						dropped++;
+					}
+					break;
 				}
-				break;
-			}
-			case MUTATION_OP.SET_TEXT: {
-				const prev = coalesceTextLastIdx.get(cmd.nodeId);
-				if (prev !== undefined) {
-					coalesceSkipScratch[prev] = 1;
-					dropped++;
+				case MUTATION_OP.SET_TEXT: {
+					const prev = coalesceTextLastIdx.get(cmd.nodeId);
+					if (prev !== undefined) {
+						coalesceSkipScratch[prev] = 1;
+						dropped++;
+					}
+					coalesceTextLastIdx.set(cmd.nodeId, i);
+					break;
 				}
-				coalesceTextLastIdx.set(cmd.nodeId, i);
-				break;
-			}
-			case MUTATION_OP.SET_STYLE: {
-				if (
-					trackCoalesceKeyedOp(
-						commands,
-						i,
-						cmd.nodeId,
-						cmd.name,
-						coalesceStyleFirst,
-						coalesceStyleMulti,
-					)
-				) {
-					dropped++;
+				case MUTATION_OP.SET_STYLE: {
+					if (
+						trackCoalesceKeyedOp(
+							commands,
+							i,
+							cmd.nodeId,
+							cmd.name,
+							coalesceStyleFirst,
+							coalesceStyleMulti,
+						)
+					) {
+						dropped++;
+					}
+					break;
 				}
-				break;
-			}
-			case MUTATION_OP.SET_SHEET: {
-				const prev = coalesceSheetLastIdx.get(cmd.sheetId);
-				if (prev !== undefined) {
-					coalesceSkipScratch[prev] = 1;
-					dropped++;
+				case MUTATION_OP.SET_SHEET: {
+					const prev = coalesceSheetLastIdx.get(cmd.sheetId);
+					if (prev !== undefined) {
+						coalesceSkipScratch[prev] = 1;
+						dropped++;
+					}
+					coalesceSheetLastIdx.set(cmd.sheetId, i);
+					break;
 				}
-				coalesceSheetLastIdx.set(cmd.sheetId, i);
-				break;
-			}
-			case MUTATION_OP.CREATE_EL:
-			case MUTATION_OP.CREATE_TEXT:
-			case MUTATION_OP.APPEND:
-			case MUTATION_OP.INSERT_BEFORE:
-			case MUTATION_OP.REMOVE:
-			default: {
-				resetCoalesceMaps();
-				break;
+				case MUTATION_OP.CREATE_EL:
+				case MUTATION_OP.CREATE_TEXT:
+				case MUTATION_OP.APPEND:
+				case MUTATION_OP.INSERT_BEFORE:
+				case MUTATION_OP.REMOVE:
+				default: {
+					resetCoalesceMaps();
+					break;
+				}
 			}
 		}
-	}
 
-	resetCoalesceMaps();
-	if (dropped === 0) return commands as MutationCommand[];
+		resetCoalesceMaps();
+		if (dropped === 0) return commands as MutationCommand[];
 
-	const out = new Array<MutationCommand>(len - dropped);
-	let outIdx = 0;
-	for (let i = 0; i < len; i++) {
-		if (coalesceSkipScratch[i] === 0) {
-			out[outIdx++] = commands[i];
+		const out = new Array<MutationCommand>(len - dropped);
+		let outIdx = 0;
+		for (let i = 0; i < len; i++) {
+			if (coalesceSkipScratch[i] === 0) {
+				out[outIdx++] = commands[i];
+			}
+		}
+		return out;
+	} finally {
+		resetCoalesceMaps();
+		if (coalesceSkipScratch.length > MAX_RETAINED_SCRATCH_BYTES) {
+			coalesceSkipScratch = new Uint8Array(DEFAULT_COALESCE_SKIP_BYTES);
 		}
 	}
-	return out;
 }
 
-function ensureBatchScratch(need: number): void {
+function ensureBatchScratch(need: number, copyLen: number): void {
 	if (need <= batchScratch.length) return;
 	let next = batchScratch.length * 2;
 	while (next < need) next *= 2;
 	const grown = new Uint8Array(next);
-	grown.set(batchScratch, 0);
+	if (copyLen > 0) {
+		grown.set(batchScratch.subarray(0, copyLen), 0);
+	}
 	batchScratch = grown;
+}
+
+function shrinkBatchScratch(): void {
+	if (batchScratch.length > MAX_RETAINED_SCRATCH_BYTES) {
+		batchScratch = new Uint8Array(DEFAULT_BATCH_SCRATCH_BYTES);
+	}
 }
 
 function ensureSabDrainScratch(need: number): void {
@@ -238,6 +258,12 @@ function ensureSabDrainScratch(need: number): void {
 	let next = sabDrainScratch.length * 2;
 	while (next < need) next *= 2;
 	sabDrainScratch = new Uint8Array(next);
+}
+
+function shrinkSabDrainScratch(): void {
+	if (sabDrainScratch.length > MAX_RETAINED_SCRATCH_BYTES) {
+		sabDrainScratch = new Uint8Array(DEFAULT_SAB_DRAIN_SCRATCH_BYTES);
+	}
 }
 
 function estimateCommandPayloadBytes(cmd: MutationCommand): number {
@@ -333,7 +359,7 @@ function decodeUtf8Slice(
 function writeBatchStr(pos: number, str: string): number {
 	const len = str.length;
 	if (len <= SHORT_ASCII_MAX) {
-		ensureBatchScratch(pos + 4 + len);
+		ensureBatchScratch(pos + 4 + len, pos);
 		const start = pos + 4;
 		let i = 0;
 		for (; i < len; i++) {
@@ -348,7 +374,7 @@ function writeBatchStr(pos: number, str: string): number {
 	}
 	if (!sharedEncoder) sharedEncoder = new TextEncoder();
 	const maxBytes = len * 3;
-	ensureBatchScratch(pos + 4 + maxBytes);
+	ensureBatchScratch(pos + 4 + maxBytes, pos);
 	const res = sharedEncoder.encodeInto(str, batchScratch.subarray(pos + 4));
 	const byteLen = res.written ?? 0;
 	writeU32LE(batchScratch, pos, byteLen);
@@ -358,42 +384,42 @@ function writeBatchStr(pos: number, str: string): number {
 function writeBatchCommand(pos: number, cmd: MutationCommand): number {
 	switch (cmd.op) {
 		case MUTATION_OP.CREATE_EL: {
-			ensureBatchScratch(pos + 5);
+			ensureBatchScratch(pos + 5, pos);
 			batchScratch[pos] = cmd.op;
 			writeU32LE(batchScratch, pos + 1, cmd.nodeId);
 			return writeBatchStr(pos + 5, cmd.tagName);
 		}
 		case MUTATION_OP.CREATE_TEXT:
 		case MUTATION_OP.SET_TEXT: {
-			ensureBatchScratch(pos + 5);
+			ensureBatchScratch(pos + 5, pos);
 			batchScratch[pos] = cmd.op;
 			writeU32LE(batchScratch, pos + 1, cmd.nodeId);
 			return writeBatchStr(pos + 5, cmd.text);
 		}
 		case MUTATION_OP.SET_ATTR:
 		case MUTATION_OP.SET_STYLE: {
-			ensureBatchScratch(pos + 5);
+			ensureBatchScratch(pos + 5, pos);
 			batchScratch[pos] = cmd.op;
 			writeU32LE(batchScratch, pos + 1, cmd.nodeId);
 			const next = writeBatchStr(pos + 5, cmd.name);
 			return writeBatchStr(next, cmd.value);
 		}
 		case MUTATION_OP.REMOVE_ATTR: {
-			ensureBatchScratch(pos + 5);
+			ensureBatchScratch(pos + 5, pos);
 			batchScratch[pos] = cmd.op;
 			writeU32LE(batchScratch, pos + 1, cmd.nodeId);
 			return writeBatchStr(pos + 5, cmd.name);
 		}
 		case MUTATION_OP.APPEND:
 		case MUTATION_OP.REMOVE: {
-			ensureBatchScratch(pos + 9);
+			ensureBatchScratch(pos + 9, pos);
 			batchScratch[pos] = cmd.op;
 			writeU32LE(batchScratch, pos + 1, cmd.parentId);
 			writeU32LE(batchScratch, pos + 5, cmd.childId);
 			return pos + 9;
 		}
 		case MUTATION_OP.INSERT_BEFORE: {
-			ensureBatchScratch(pos + 13);
+			ensureBatchScratch(pos + 13, pos);
 			batchScratch[pos] = cmd.op;
 			writeU32LE(batchScratch, pos + 1, cmd.parentId);
 			writeU32LE(batchScratch, pos + 5, cmd.childId);
@@ -401,7 +427,7 @@ function writeBatchCommand(pos: number, cmd: MutationCommand): number {
 			return pos + 13;
 		}
 		case MUTATION_OP.SET_SHEET: {
-			ensureBatchScratch(pos + 5);
+			ensureBatchScratch(pos + 5, pos);
 			batchScratch[pos] = cmd.op;
 			writeU32LE(batchScratch, pos + 1, cmd.sheetId);
 			return writeBatchStr(pos + 5, cmd.cssText);
@@ -605,26 +631,32 @@ export function encodeMutationBatch(
 ): ArrayBuffer {
 	const coalesced = coalesceMutationBatch(commands);
 	const count = coalesced.length;
-	ensureBatchScratch(4);
-	writeU32LE(batchScratch, 0, count);
-	let pos = 4;
-	for (let i = 0; i < count; i++) {
-		ensureBatchScratch(pos + 4);
-		const lenPos = pos;
-		const cmdStart = pos + 4;
-		pos = writeBatchCommand(cmdStart, coalesced[i]);
-		writeU32LE(batchScratch, lenPos, pos - cmdStart);
+	try {
+		ensureBatchScratch(4, 0);
+		writeU32LE(batchScratch, 0, count);
+		let pos = 4;
+		for (let i = 0; i < count; i++) {
+			ensureBatchScratch(pos + 4, pos);
+			const lenPos = pos;
+			const cmdStart = pos + 4;
+			pos = writeBatchCommand(cmdStart, coalesced[i]);
+			writeU32LE(batchScratch, lenPos, pos - cmdStart);
+		}
+		return batchScratch.buffer.slice(0, pos);
+	} finally {
+		shrinkBatchScratch();
 	}
-	return batchScratch.buffer.slice(0, pos);
 }
 
-export function decodeMutationBatch(buffer: ArrayBuffer): MutationCommand[] {
-	if (buffer.byteLength < 4) return [];
-	const u8 = new Uint8Array(buffer);
+export function decodeMutationBatch(
+	buffer: ArrayBuffer | Uint8Array,
+): MutationCommand[] {
+	const u8 = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+	const totalBytes = u8.byteLength;
+	if (totalBytes < 4) return [];
 	const count = readU32LE(u8, 0);
 	const out: MutationCommand[] = [];
 	let offset = 4;
-	const totalBytes = u8.length;
 	for (let i = 0; i < count && offset + 4 <= totalBytes; i++) {
 		const len = readU32LE(u8, offset);
 		offset += 4;
@@ -732,58 +764,62 @@ export class MutationRing {
 		const header = this.header!;
 		const ring = this.ring!;
 		const cap = this.capacity;
-		const payloadLen = writeBatchCommand(0, cmd);
-		const frameSize = 4 + payloadLen;
+		try {
+			const payloadLen = writeBatchCommand(0, cmd);
+			const frameSize = 4 + payloadLen;
 
-		// Keep 1 byte free to distinguish full from empty in the SPSC ring.
-		if (frameSize >= cap - 1) {
-			Atomics.add(header, IDX_DROPPED, 1);
-			return false;
-		}
-
-		const write = Atomics.load(header, IDX_WRITE);
-		const read = Atomics.load(header, IDX_READ);
-		const used = (write - read + cap) % cap;
-		const free = cap - 1 - used;
-
-		if (frameSize > free) {
-			Atomics.add(header, IDX_DROPPED, 1);
-			return false;
-		}
-
-		let pos = write;
-		if (pos + frameSize <= cap) {
-			ring[pos] = payloadLen & 0xff;
-			ring[pos + 1] = (payloadLen >>> 8) & 0xff;
-			ring[pos + 2] = (payloadLen >>> 16) & 0xff;
-			ring[pos + 3] = (payloadLen >>> 24) & 0xff;
-			ring.set(batchScratch.subarray(0, payloadLen), pos + 4);
-			pos += frameSize;
-			if (pos === cap) pos = 0;
-		} else {
-			ring[pos] = payloadLen & 0xff;
-			pos = (pos + 1) % cap;
-			ring[pos] = (payloadLen >>> 8) & 0xff;
-			pos = (pos + 1) % cap;
-			ring[pos] = (payloadLen >>> 16) & 0xff;
-			pos = (pos + 1) % cap;
-			ring[pos] = (payloadLen >>> 24) & 0xff;
-			pos = (pos + 1) % cap;
-
-			const tailSpace = cap - pos;
-			if (payloadLen <= tailSpace) {
-				ring.set(batchScratch.subarray(0, payloadLen), pos);
-				pos = (pos + payloadLen) % cap;
-			} else {
-				ring.set(batchScratch.subarray(0, tailSpace), pos);
-				ring.set(batchScratch.subarray(tailSpace, payloadLen), 0);
-				pos = payloadLen - tailSpace;
+			// Keep 1 byte free to distinguish full from empty in the SPSC ring.
+			if (frameSize >= cap - 1) {
+				Atomics.add(header, IDX_DROPPED, 1);
+				return false;
 			}
-		}
 
-		Atomics.store(header, IDX_WRITE, pos);
-		Atomics.notify(header, IDX_WRITE, 1);
-		return true;
+			const write = Atomics.load(header, IDX_WRITE);
+			const read = Atomics.load(header, IDX_READ);
+			const used = (write - read + cap) % cap;
+			const free = cap - 1 - used;
+
+			if (frameSize > free) {
+				Atomics.add(header, IDX_DROPPED, 1);
+				return false;
+			}
+
+			let pos = write;
+			if (pos + frameSize <= cap) {
+				ring[pos] = payloadLen & 0xff;
+				ring[pos + 1] = (payloadLen >>> 8) & 0xff;
+				ring[pos + 2] = (payloadLen >>> 16) & 0xff;
+				ring[pos + 3] = (payloadLen >>> 24) & 0xff;
+				ring.set(batchScratch.subarray(0, payloadLen), pos + 4);
+				pos += frameSize;
+				if (pos === cap) pos = 0;
+			} else {
+				ring[pos] = payloadLen & 0xff;
+				pos = (pos + 1) % cap;
+				ring[pos] = (payloadLen >>> 8) & 0xff;
+				pos = (pos + 1) % cap;
+				ring[pos] = (payloadLen >>> 16) & 0xff;
+				pos = (pos + 1) % cap;
+				ring[pos] = (payloadLen >>> 24) & 0xff;
+				pos = (pos + 1) % cap;
+
+				const tailSpace = cap - pos;
+				if (payloadLen <= tailSpace) {
+					ring.set(batchScratch.subarray(0, payloadLen), pos);
+					pos = (pos + payloadLen) % cap;
+				} else {
+					ring.set(batchScratch.subarray(0, tailSpace), pos);
+					ring.set(batchScratch.subarray(tailSpace, payloadLen), 0);
+					pos = payloadLen - tailSpace;
+				}
+			}
+
+			Atomics.store(header, IDX_WRITE, pos);
+			Atomics.notify(header, IDX_WRITE, 1);
+			return true;
+		} finally {
+			shrinkBatchScratch();
+		}
 	}
 
 	drain(): MutationCommand[] {
@@ -827,23 +863,24 @@ export class MutationRing {
 					read = write;
 					break;
 				}
-				ensureSabDrainScratch(payloadLen);
 				const tailSpace = cap - read;
 				if (payloadLen <= tailSpace) {
-					sabDrainScratch.set(ring.subarray(read, read + payloadLen), 0);
+					out.push(decodeMutationAt(ring, read, payloadLen));
 					read = (read + payloadLen) % cap;
 				} else {
+					ensureSabDrainScratch(payloadLen);
 					sabDrainScratch.set(ring.subarray(read, cap), 0);
 					sabDrainScratch.set(
 						ring.subarray(0, payloadLen - tailSpace),
 						tailSpace,
 					);
 					read = payloadLen - tailSpace;
+					out.push(decodeMutationAt(sabDrainScratch, 0, payloadLen));
 				}
-				out.push(decodeMutationAt(sabDrainScratch, 0, payloadLen));
 			}
 		} finally {
 			Atomics.store(header, IDX_READ, read);
+			shrinkSabDrainScratch();
 		}
 		return coalesceMutationBatch(out);
 	}

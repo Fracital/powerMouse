@@ -236,10 +236,13 @@ function startBrowserLowererWasmFetch(): void {
 	const urls = resolveLowererWasmUrls();
 	void (async () => {
 		for (const url of urls) {
+			if (wasmExports !== null) return;
 			try {
 				const resp = await g.fetch!(url);
+				if (wasmExports !== null) return;
 				if (!resp.ok) continue;
 				const buf = await resp.arrayBuffer();
+				if (wasmExports !== null) return;
 				const bytes = new Uint8Array(buf);
 				if (
 					bytes.byteLength > 8 &&
@@ -249,7 +252,7 @@ function startBrowserLowererWasmFetch(): void {
 					bytes[3] === 0x6d
 				) {
 					const mod = await WebAssembly.compile(bytes);
-					initCompartmentLowererWasm(mod);
+					if (wasmExports === null) initCompartmentLowererWasm(mod);
 					return;
 				}
 			} catch {

@@ -9,11 +9,13 @@ use crate::media::{MediaEnv, evaluate_media_query};
 use crate::parser::{CssDeclaration, CssRule, parse_stylesheet_clean};
 use crate::rewrite::{
     UrlPatch, classify_root_selectors, extract_font_size_from_shorthand, extract_import_url,
-    has_rem_hint, namespace_custom_properties_in_value, namespace_custom_property_name,
-    remap_root_selector, remap_shadow_root_selector, resolve_root_font_size_for_rem,
-    rewrite_animation_value, rewrite_font_family_value, rewrite_font_shorthand_value,
-    scope_rem_units_in_value, scope_viewport_units_in_value, split_top_level_by_comma,
-    unquote_font_family, write_value_with_urls,
+    has_rem_hint, namespace_custom_properties_in_container_prelude,
+    namespace_custom_properties_in_keyframes_block, namespace_custom_properties_in_value,
+    namespace_custom_property_name, remap_root_selector, remap_scope_prelude,
+    remap_shadow_root_selector, resolve_root_font_size_for_rem, rewrite_animation_value,
+    rewrite_font_family_value, rewrite_font_shorthand_value, scope_rem_units_in_value,
+    scope_viewport_units_in_value, split_top_level_by_comma, unquote_font_family,
+    write_value_with_urls,
 };
 use crate::scanner::{
     decode_css_escapes, is_ident_char, is_unsafe_css_url, match_ascii_lower_at,
@@ -196,11 +198,49 @@ pub struct ScopeOutput {
     pub has_media_rules: bool,
 }
 
+fn has_light_dark_func(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 11 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 11 <= bytes.len() {
+        if (i == 0 || !is_ident_char(bytes[i - 1]))
+            && match_ascii_lower_at(bytes, i, b"light-dark(")
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn check_color_scheme_dual(value: &str) -> Option<bool> {
+    let mut has_light = false;
+    let mut has_dark = false;
+    let mut has_only = false;
+    for tok in value.split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')) {
+        if tok.eq_ignore_ascii_case("light") {
+            has_light = true;
+        } else if tok.eq_ignore_ascii_case("dark") {
+            has_dark = true;
+        } else if tok.eq_ignore_ascii_case("only") {
+            has_only = true;
+        }
+    }
+    if has_light && has_dark {
+        Some(has_only)
+    } else {
+        None
+    }
+}
+
 struct ScoperState {
     prefix: String,
     full_custom_prefix: String,
     html_sel: String,
-    body_sel: String,
+    html_type_sel: String,
+    body_type_sel: String,
     namespace_custom_props: bool,
     scope_viewport_units: bool,
     scope_rem_units: bool,
@@ -293,6 +333,24 @@ impl ScoperState {
             };
 
             let mut value: Cow<'_, str> = Cow::Borrowed(d.value);
+
+            if has_light_dark_func(&value) {
+                self.has_media_rules = true;
+            }
+            if prop == "color-scheme" {
+                if let Some(has_only) = check_color_scheme_dual(&value) {
+                    self.has_media_rules = true;
+                    if let Some(env) = self.media_env {
+                        let resolved = match (has_only, env.is_dark) {
+                            (true, true) => "only dark",
+                            (true, false) => "only light",
+                            (false, true) => "dark",
+                            (false, false) => "light",
+                        };
+                        value = Cow::Borrowed(resolved);
+                    }
+                }
+            }
 
             if self.namespace_custom_props && value.contains("--") && value.contains('(') {
                 if let Cow::Owned(s) =
@@ -397,6 +455,16 @@ impl ScoperState {
     }
 
     fn emit_rules(&mut self, list: &[CssRule<'_>]) -> bool {
+        self.emit_rules_ctx(list, false, None, None)
+    }
+
+    fn emit_rules_ctx(
+        &mut self,
+        list: &[CssRule<'_>],
+        inherited_root_rem_inline: bool,
+        inherited_root_selectors: Option<&[String]>,
+        mut inherited_root_rem_decls: Option<&mut Vec<String>>,
+    ) -> bool {
         let mut emitted_any = false;
 
         for rule in list {
@@ -408,9 +476,19 @@ impl ScoperState {
                     emitted_any = true;
 
                     let scoped_selector = if self.shadow_root_mode {
-                        remap_shadow_root_selector(st.selector_text, &self.html_sel, &self.body_sel)
+                        remap_shadow_root_selector(
+                            st.selector_text,
+                            &self.html_sel,
+                            &self.html_type_sel,
+                            &self.body_type_sel,
+                        )
                     } else {
-                        remap_root_selector(st.selector_text, &self.html_sel, &self.body_sel)
+                        remap_root_selector(
+                            st.selector_text,
+                            &self.html_sel,
+                            &self.html_type_sel,
+                            &self.body_type_sel,
+                        )
                     };
                     let (all_root, root_selectors): (bool, Vec<String>) =
                         if self.scope_rem_units && !self.shadow_root_mode {
@@ -444,7 +522,20 @@ impl ScoperState {
                         if has_decls {
                             self.css.push(' ');
                         }
-                        let nested_emitted = self.emit_rules(&st.nested_rules);
+                        let nested_emitted = self.emit_rules_ctx(
+                            &st.nested_rules,
+                            all_root,
+                            if need_extra {
+                                Some(&root_selectors)
+                            } else {
+                                None
+                            },
+                            if need_extra {
+                                Some(&mut extra_root_rem_decls)
+                            } else {
+                                None
+                            },
+                        );
                         if !nested_emitted && has_decls {
                             self.css.truncate(sep_pos);
                         }
@@ -487,8 +578,11 @@ impl ScoperState {
                             .to_string();
                         let mut raw_block: Cow<'_, str> =
                             Cow::Borrowed(at.raw_block.unwrap_or(""));
+                        if has_light_dark_func(&raw_block) {
+                            self.has_media_rules = true;
+                        }
                         if self.namespace_custom_props {
-                            if let Cow::Owned(s) = namespace_custom_properties_in_value(
+                            if let Cow::Owned(s) = namespace_custom_properties_in_keyframes_block(
                                 &raw_block,
                                 &self.full_custom_prefix,
                             ) {
@@ -639,7 +733,11 @@ impl ScoperState {
                             }
                             let body_start = self.css.len();
                             let has_decls = if let Some(decls) = &at.declarations {
-                                self.emit_decls(decls, false, None);
+                                self.emit_decls(
+                                    decls,
+                                    inherited_root_rem_inline,
+                                    inherited_root_rem_decls.as_deref_mut(),
+                                );
                                 self.css.len() > body_start
                             } else {
                                 false
@@ -649,7 +747,12 @@ impl ScoperState {
                                 if has_decls {
                                     self.css.push(' ');
                                 }
-                                let ok = self.emit_rules(block);
+                                let ok = self.emit_rules_ctx(
+                                    block,
+                                    inherited_root_rem_inline,
+                                    inherited_root_selectors,
+                                    inherited_root_rem_decls.as_deref_mut(),
+                                );
                                 if !ok && has_decls {
                                     self.css.truncate(b_sep);
                                 }
@@ -674,20 +777,60 @@ impl ScoperState {
                             }
                             self.css.push_str(" { ");
                             let body_start = self.css.len();
+                            let mut local_extra_rem = Vec::new();
                             let has_decls = if let Some(decls) = &at.declarations {
-                                self.emit_decls(decls, false, None);
+                                self.emit_decls(
+                                    decls,
+                                    inherited_root_rem_inline,
+                                    if inherited_root_selectors.is_some() {
+                                        Some(&mut local_extra_rem)
+                                    } else {
+                                        None
+                                    },
+                                );
                                 self.css.len() > body_start
                             } else {
                                 false
                             };
+                            let mut has_block = false;
                             if let Some(block) = &at.block {
                                 let b_sep = self.css.len();
                                 if has_decls {
                                     self.css.push(' ');
                                 }
-                                let ok = self.emit_rules(block);
-                                if !ok && has_decls {
+                                has_block = self.emit_rules_ctx(
+                                    block,
+                                    inherited_root_rem_inline,
+                                    inherited_root_selectors,
+                                    if inherited_root_selectors.is_some() {
+                                        Some(&mut local_extra_rem)
+                                    } else {
+                                        None
+                                    },
+                                );
+                                if !has_block && has_decls {
                                     self.css.truncate(b_sep);
+                                }
+                            }
+                            if !local_extra_rem.is_empty() {
+                                if let Some(sels) = inherited_root_selectors {
+                                    if has_decls || has_block {
+                                        self.css.push(' ');
+                                    }
+                                    for (i, sel) in sels.iter().enumerate() {
+                                        if i > 0 {
+                                            self.css.push_str(", ");
+                                        }
+                                        push_escape_closing_style(&mut self.css, sel);
+                                    }
+                                    self.css.push_str(" { ");
+                                    for (i, decl) in local_extra_rem.iter().enumerate() {
+                                        if i > 0 {
+                                            self.css.push(' ');
+                                        }
+                                        push_escape_closing_style(&mut self.css, decl);
+                                    }
+                                    self.css.push_str(" }");
                                 }
                             }
                             self.css.push_str(" }");
@@ -697,28 +840,87 @@ impl ScoperState {
                             self.css.push('\n');
                         }
                         emitted_any = true;
+                        let prelude: Cow<'_, str> = if at.name == "scope" && !at.prelude.is_empty()
+                        {
+                            remap_scope_prelude(
+                                at.prelude,
+                                &self.html_sel,
+                                &self.html_type_sel,
+                                &self.body_type_sel,
+                            )
+                        } else if at.name == "container"
+                            && self.namespace_custom_props
+                            && !at.prelude.is_empty()
+                        {
+                            namespace_custom_properties_in_container_prelude(
+                                at.prelude,
+                                &self.full_custom_prefix,
+                            )
+                        } else {
+                            Cow::Borrowed(at.prelude)
+                        };
                         self.css.push('@');
                         self.css.push_str(&at.name);
-                        if !at.prelude.is_empty() {
+                        if !prelude.is_empty() {
                             self.css.push(' ');
-                            push_escape_closing_style(&mut self.css, at.prelude);
+                            push_escape_closing_style(&mut self.css, &prelude);
                         }
                         self.css.push_str(" { ");
                         let body_start = self.css.len();
+                        let mut local_extra_rem = Vec::new();
                         let has_decls = if let Some(decls) = &at.declarations {
-                            self.emit_decls(decls, false, None);
+                            self.emit_decls(
+                                decls,
+                                inherited_root_rem_inline,
+                                if inherited_root_selectors.is_some() {
+                                    Some(&mut local_extra_rem)
+                                } else {
+                                    None
+                                },
+                            );
                             self.css.len() > body_start
                         } else {
                             false
                         };
+                        let mut has_block = false;
                         if let Some(block) = &at.block {
                             let b_sep = self.css.len();
                             if has_decls {
                                 self.css.push(' ');
                             }
-                            let ok = self.emit_rules(block);
-                            if !ok && has_decls {
+                            has_block = self.emit_rules_ctx(
+                                block,
+                                inherited_root_rem_inline,
+                                inherited_root_selectors,
+                                if inherited_root_selectors.is_some() {
+                                    Some(&mut local_extra_rem)
+                                } else {
+                                    None
+                                },
+                            );
+                            if !has_block && has_decls {
                                 self.css.truncate(b_sep);
+                            }
+                        }
+                        if !local_extra_rem.is_empty() {
+                            if let Some(sels) = inherited_root_selectors {
+                                if has_decls || has_block {
+                                    self.css.push(' ');
+                                }
+                                for (i, sel) in sels.iter().enumerate() {
+                                    if i > 0 {
+                                        self.css.push_str(", ");
+                                    }
+                                    push_escape_closing_style(&mut self.css, sel);
+                                }
+                                self.css.push_str(" { ");
+                                for (i, decl) in local_extra_rem.iter().enumerate() {
+                                    if i > 0 {
+                                        self.css.push(' ');
+                                    }
+                                    push_escape_closing_style(&mut self.css, decl);
+                                }
+                                self.css.push_str(" }");
                             }
                         }
                         self.css.push_str(" }");
@@ -833,13 +1035,15 @@ pub fn scope_css_core(raw_css: &str, config: ScopeConfig) -> ScopeOutput {
 
     let full_custom_prefix = format!("--{}-", config.prefix);
     let html_sel = format!(".{}", config.html_class);
-    let body_sel = format!(".{}", config.body_class);
+    let html_type_sel = format!("div:where(.{})", config.html_class);
+    let body_type_sel = format!("div:where(.{})", config.body_class);
 
     let mut state = ScoperState {
         prefix: config.prefix,
         full_custom_prefix,
         html_sel,
-        body_sel,
+        html_type_sel,
+        body_type_sel,
         namespace_custom_props: config.namespace_custom_props,
         scope_viewport_units: config.scope_viewport_units,
         scope_rem_units: config.scope_rem_units,

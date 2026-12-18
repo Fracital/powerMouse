@@ -47,6 +47,7 @@ import { markNative, markNativePrototype } from './nativeSpoof';
 
 export interface WorkerPlatformApisOptions {
 	url: string;
+	getUrl?: () => string;
 	origin: string;
 	fetchFn?: typeof fetch;
 	idbRegistry?: IDBOriginRegistry;
@@ -194,6 +195,10 @@ export function installWorkerPlatformApis(
 	options: WorkerPlatformApisOptions,
 ): WorkerPlatformApisHandle {
 	const { url, origin } = resolveSafeUrlAndOrigin(options.url, options.origin);
+	const getCurrentUrl = (): string => {
+		const live = options.getUrl?.();
+		return live ? resolveSafeUrlAndOrigin(live, origin).url : url;
+	};
 	const installed: InstalledProperty[] = [];
 
 	let disposed = false;
@@ -297,7 +302,7 @@ export function installWorkerPlatformApis(
 		'cookieStore',
 		() => {
 			markNativePrototype(VirtualCookieStore, 'CookieStore');
-			return new VirtualCookieStore(url, options.cookieJar);
+			return new VirtualCookieStore(getCurrentUrl(), options.cookieJar);
 		},
 		installed,
 	);
@@ -306,7 +311,7 @@ export function installWorkerPlatformApis(
 		'navigation',
 		() => {
 			markNativePrototype(VirtualNavigation, 'Navigation');
-			return new VirtualNavigation(url);
+			return new VirtualNavigation(getCurrentUrl());
 		},
 		installed,
 	);
@@ -355,18 +360,29 @@ export function installWorkerPlatformApis(
 			class ScopedSharedWorker extends VirtualSharedWorker {
 				constructor(
 					scriptURL: string | URL,
-					workerOptions?: VirtualSharedWorkerOptions,
+					workerOptions?: VirtualSharedWorkerOptions & {
+						resolveBlobUrl?: (url: string) => Blob | undefined;
+						navigatorSnapshot?: Record<string, unknown>;
+						fetchFn?: typeof fetch;
+					},
 				) {
 					const registry =
 						workerOptions?.registry ??
 						options.sharedWorkerRegistry ??
 						(ownedSharedWorkerRegistry ??= new SharedWorkerRegistry());
-					super(scriptURL, {
+					const forwardedOptions = {
 						...workerOptions,
 						origin: workerOptions?.origin ?? origin,
 						registry,
 						scriptLoader: workerOptions?.scriptLoader ?? defaultScriptLoader,
-					});
+						resolveBlobUrl:
+							workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl,
+						navigatorSnapshot:
+							workerOptions?.navigatorSnapshot ??
+							options.getNavigatorSnapshot?.(),
+						fetchFn: workerOptions?.fetchFn ?? options.fetchFn,
+					};
+					super(scriptURL, forwardedOptions as VirtualSharedWorkerOptions);
 				}
 			}
 			markNativePrototype(ScopedSharedWorker, 'SharedWorker');
