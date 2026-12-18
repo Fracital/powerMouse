@@ -14,11 +14,13 @@
 
 import { BareResponse } from '@mercuryworkshop/proxy-transports';
 import {
+	applyCompressionFlags,
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodeStateHydratePayload,
 	decodeWsHandoffPayload,
 	encodePageBundleRequest,
+	inflatePageBundleEntry,
 	normalizeWsHandoffUrl,
 	PageBundleStreamDecoder,
 	PB_DEFAULT_ENDPOINT,
@@ -30,6 +32,7 @@ import {
 	type WsHandoffPayload,
 } from '../edgeBundleWire';
 import { registrableDomain } from '../partition';
+import { decodeReadyStatePayload, verifyReadyBundle } from '../readyStateWire';
 import { getPublicSuffix } from '../suffix';
 import type Cookies from './Cookies';
 import type { CookieRequestContext, PublicSuffix } from './Cookies';
@@ -79,6 +82,10 @@ export interface SwEdgeBundleOptions {
 	waitTimeoutMs?: number;
 	publicSuffix?: PublicSuffix;
 	defaultFlags?: number;
+	/** Ask the edge for Brotli-packed entries when decodable (default true). */
+	brotli?: boolean;
+	/** Ask the edge for Gzip-packed entries as fallback (default true). */
+	gzip?: boolean;
 	viewport?: { width: number; height: number; dpr?: number };
 }
 
@@ -283,6 +290,8 @@ export class SwEdgeBundleManager {
 	private readonly waitTimeoutMs: number;
 	private readonly publicSuffix: PublicSuffix;
 	private readonly defaultFlags: number;
+	private readonly brotli: boolean;
+	private readonly gzip: boolean;
 	private readonly defaultViewport?: {
 		width: number;
 		height: number;
@@ -313,6 +322,8 @@ export class SwEdgeBundleManager {
 		this.waitTimeoutMs = options.waitTimeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
 		this.publicSuffix = options.publicSuffix ?? getPublicSuffix;
 		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
+		this.brotli = options.brotli !== false;
+		this.gzip = options.gzip !== false;
 		this.defaultViewport = options.viewport;
 	}
 
@@ -497,7 +508,7 @@ export class SwEdgeBundleManager {
 		const encoded = encodePageBundleRequest({
 			url: opts.url.href,
 			method: methodUpper,
-			flags: this.defaultFlags,
+			flags: applyCompressionFlags(this.defaultFlags, this.brotli, this.gzip),
 			headers: wireHeaders,
 			cacheHashes: this.cacheManifest.getHashes(),
 		});
@@ -540,9 +551,11 @@ export class SwEdgeBundleManager {
 		let topFinalUrl = opts.url;
 		let pendingSsrSnapshot: {
 			entry: PageBundleEntry;
-			payload: DomSnapshotPayload;
+			payload: DomSnapshotPayload | null;
 		} | null = null;
 		let pendingSsrState: StateHydratePayload | null = null;
+		let pendingSsrStateBytes: Uint8Array | null = null;
+		let pendingReadyMarker: Uint8Array | null = null;
 
 		let resolveHtml!: (value: SwNavigationBundleResult | null) => void;
 		const htmlPromise = new Promise<SwNavigationBundleResult | null>(
@@ -631,31 +644,78 @@ export class SwEdgeBundleManager {
 		const flushPendingSsrSnapshot = async (): Promise<void> => {
 			if (htmlResolved || !pendingSsrSnapshot) return;
 			const snap = pendingSsrSnapshot;
-			const state = pendingSsrState;
+			let state = pendingSsrState;
 			pendingSsrSnapshot = null;
+			if (pendingReadyMarker) {
+				const marker = pendingReadyMarker;
+				pendingReadyMarker = null;
+				const verdict = await verifyReadyBundle(
+					marker,
+					snap.entry.payload,
+					pendingSsrStateBytes ?? new Uint8Array(0),
+				);
+				if (!verdict.ok) {
+					pendingSsrState = null;
+					pendingSsrStateBytes = null;
+					return;
+				}
+				if (pendingSsrStateBytes && !state) {
+					try {
+						state = decodeStateHydratePayload(pendingSsrStateBytes);
+					} catch {
+						pendingSsrState = null;
+						pendingSsrStateBytes = null;
+						return;
+					}
+				}
+			}
+			let snapPayload = snap.payload;
+			if (!snapPayload) {
+				try {
+					snapPayload = decodeDomSnapshotPayload(snap.entry.payload);
+				} catch {
+					pendingSsrState = null;
+					pendingSsrStateBytes = null;
+					return;
+				}
+			}
 			const hydratedHtml = injectSwSsrHydrationBootstrap(
-				snap.payload.html,
+				snapPayload.html,
 				state,
 			);
 			await emitResolvedHtmlEntry(
 				snap.entry,
 				swTextEncoder.encode(hydratedHtml),
-				snap.payload.finalUrl || snap.entry.finalUrl || opts.url.href,
+				snapPayload.finalUrl || snap.entry.finalUrl || opts.url.href,
 				state?.cookies,
 			);
 		};
 
-		const handleEntry = async (entry: PageBundleEntry): Promise<void> => {
+		const handleEntry = async (rawEntry: PageBundleEntry): Promise<void> => {
+			const entry = await inflatePageBundleEntry(rawEntry);
 			if (entry.entryType === PB_ENTRY_TYPE.CACHE_HIT_ACK) {
 				this.cacheManifest.touch(entry.urlHash);
 				return;
 			}
 
-			if (entry.entryType === PB_ENTRY_TYPE.STATE_HYDRATE) {
+			if (entry.entryType === PB_ENTRY_TYPE.READY_STATE) {
 				try {
-					pendingSsrState = decodeStateHydratePayload(entry.payload);
+					decodeReadyStatePayload(entry.payload);
+					pendingReadyMarker = entry.payload;
 				} catch {
-					// Ignore malformed state payload.
+					// Invalid marker leaves snapshot unverified so fallback HTML loads.
+				}
+				return;
+			}
+
+			if (entry.entryType === PB_ENTRY_TYPE.STATE_HYDRATE) {
+				pendingSsrStateBytes = entry.payload;
+				if (!pendingReadyMarker) {
+					try {
+						pendingSsrState = decodeStateHydratePayload(entry.payload);
+					} catch {
+						// Ignore malformed state payload.
+					}
 				}
 				if (pendingSsrSnapshot && !htmlResolved) {
 					await flushPendingSsrSnapshot();
@@ -664,6 +724,16 @@ export class SwEdgeBundleManager {
 			}
 
 			if (entry.entryType === PB_ENTRY_TYPE.DOM_SNAPSHOT && !htmlResolved) {
+				if (pendingReadyMarker) {
+					pendingSsrSnapshot = {
+						entry,
+						payload: null,
+					};
+					if (pendingSsrStateBytes !== null) {
+						await flushPendingSsrSnapshot();
+					}
+					return;
+				}
 				try {
 					pendingSsrSnapshot = {
 						entry,
@@ -708,7 +778,7 @@ export class SwEdgeBundleManager {
 			if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlResolved) {
 				if (pendingSsrSnapshot) {
 					await flushPendingSsrSnapshot();
-					return;
+					if (htmlResolved as boolean) return;
 				}
 				await emitResolvedHtmlEntry(
 					entry,

@@ -17,6 +17,10 @@ pub const FLAG_FONTS: u8 = 1 << 2;
 pub const FLAG_ICONS: u8 = 1 << 3;
 pub const FLAG_SCOPE_CSS: u8 = 1 << 4;
 pub const FLAG_SSR: u8 = 1 << 5;
+/// Client can decode `ENCODING_BROTLI` entries; the edge compresses only when set.
+pub const FLAG_BROTLI: u8 = 1 << 6;
+/// Client can decode `ENCODING_GZIP` entries when Brotli is unavailable.
+pub const FLAG_GZIP: u8 = 1 << 7;
 
 pub const ENTRY_HTML: u8 = 0x01;
 pub const ENTRY_CSS: u8 = 0x02;
@@ -28,9 +32,15 @@ pub const ENTRY_DOM_SNAPSHOT: u8 = 0x09;
 pub const ENTRY_STATE_HYDRATE: u8 = 0x0A;
 pub const ENTRY_WASM_HEAP: u8 = 0x0B;
 pub const ENTRY_WS_HANDOFF: u8 = 0x0C;
+/// Ready-state marker: which predicate fired and when (see docs/page-bundle-ready-state.md).
+pub const ENTRY_READY_STATE: u8 = 0x0D;
 pub const ENTRY_TRAILER: u8 = 0xFF;
 
 pub const ENCODING_RAW: u8 = 0;
+/// Payload is a gzip stream; decoded length is capped by the receiver.
+pub const ENCODING_GZIP: u8 = 1;
+/// Payload is a Brotli stream; decoded length is capped by the receiver.
+pub const ENCODING_BROTLI: u8 = 2;
 
 pub const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 pub const FNV1A_64_PRIME: u64 = 0x0000_0100_0000_01b3;

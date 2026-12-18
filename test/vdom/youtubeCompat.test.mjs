@@ -1495,6 +1495,7 @@ describe('YouTube & interactive DOM compatibility (Worker/Shadow mode)', () => {
 			'../../src/wasm/lowerer.wasm',
 			'../../src/wasm/scopedCss.wasm',
 			'../../src/wasm/js2wasm.wasm',
+			'../../src/wasm/brotliDec.wasm',
 			'../../assets/js2wasm.wasm',
 		];
 		for (const rel of wasmFiles) {

@@ -2165,6 +2165,11 @@ async function copyAssets() {
 		await copyFile(scopedCssWasm, 'dist/scopedCss.wasm');
 		copied.push('dist/scopedCss.wasm');
 	}
+	const brotliDecWasm = resolve('src/wasm/brotliDec.wasm');
+	if (existsSync(brotliDecWasm)) {
+		await copyFile(brotliDecWasm, 'dist/brotliDec.wasm');
+		copied.push('dist/brotliDec.wasm');
+	}
 	return copied;
 }
 await copyAssets();

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<title>Fake login</title>
+		<link rel="stylesheet" href="/app.css" />
+		<link rel="stylesheet" href="/cookie.css" />
+		<link rel="stylesheet" href="https://evil.test/track.css" />
+		<style>
+			.inline {
+				color: red;
+			}
+		</style>
+	</head>
+	<body>
+		<form id="login" class="auth">
+			<input name="user" /><input name="pass" type="password" />
+			<div class="qr-box" id="qr"></div>
+			<a href="javascript:alert(1)">trouble?</a>
+			<iframe srcdoc="<script>alert(2)</script>"></iframe>
+		</form>
+		<script>
+			// Tier 1 fixture: the QR svg exists only after an async tick.
+			Promise.resolve().then(function () {
+				setTimeout(function () {
+					var ns = 'http://www.w3.org/2000/svg';
+					var svg = document.createElementNS(ns, 'svg');
+					svg.setAttribute('data-ready-qr', '1');
+					svg.setAttribute('viewBox', '0 0 4 4');
+					document.getElementById('qr').appendChild(svg);
+				}, 10);
+			});
+		</script>
+	</body>
+</html>

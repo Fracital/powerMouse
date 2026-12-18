@@ -1053,6 +1053,7 @@ const keptFiles = [
 	'rewriteWorker.js',
 	'vdomWorker.js',
 	'blocker.wasm',
+	'brotliDec.wasm',
 	'Controller.js',
 	'SearchBuilder.js',
 	'omnibox.js',

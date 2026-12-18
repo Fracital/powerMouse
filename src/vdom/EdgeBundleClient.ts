@@ -7,6 +7,7 @@
  */
 
 import {
+	applyCompressionFlags,
 	ClientCacheManifest,
 	decodePageBundleStream,
 	encodePageBundleRequest,
@@ -21,6 +22,7 @@ import {
 } from '../edgeBundleWire';
 
 export {
+	applyCompressionFlags,
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodePageBundleFrame,
@@ -39,15 +41,22 @@ export {
 	encodeWasmHeapPayload,
 	encodeWsHandoffPayload,
 	ENTRY_DOM_SNAPSHOT,
+	ENTRY_READY_STATE,
 	ENTRY_STATE_HYDRATE,
 	ENTRY_WASM_HEAP,
 	ENTRY_WS_HANDOFF,
 	fnv1a64UrlHash,
+	inflatePageBundleEntry,
 	normalizeWsHandoffUrl,
 	PageBundleStreamDecoder,
+	pbBrotliSupported,
+	pbGzipSupported,
+	pbNativeBrotliSupported,
 	PB_ALT_ENDPOINT,
 	PB_DEFAULT_ENDPOINT,
 	PB_DEFAULT_FLAGS,
+	PB_ENCODING_BROTLI,
+	PB_ENCODING_GZIP,
 	PB_ENCODING_RAW,
 	PB_ENTRY_TYPE,
 	PB_FLAG,
@@ -119,6 +128,18 @@ export interface EdgeBundleClientOptions {
 	wispTransport?: WispPageBundleTransport;
 	cacheManifest?: ClientCacheManifest;
 	defaultFlags?: number;
+	/**
+	 * Ask the edge for Brotli-packed entries (sets `PB_FLAG.BROTLI`). On by
+	 * default when native `DecompressionStream('brotli')` or `brotliDec.wasm`
+	 * is available; set `false` to opt out.
+	 */
+	brotli?: boolean;
+	/**
+	 * Ask the edge for Gzip-packed entries as fallback when Brotli is unavailable
+	 * (`PB_FLAG.GZIP`). On by default when `DecompressionStream('gzip')` exists;
+	 * set `false` to opt out.
+	 */
+	gzip?: boolean;
 	preloadedCache?: PreloadedResourceCacheLike;
 	/** Negative backoff duration (ms) after 404/503/network error (default 60000; 0 disables). */
 	backoffMs?: number;
@@ -134,6 +155,8 @@ export class EdgeBundleClient {
 	private readonly fetchImpl: typeof fetch;
 	private readonly wispTransport?: WispPageBundleTransport;
 	private readonly defaultFlags: number;
+	private readonly brotli: boolean;
+	private readonly gzip: boolean;
 	private readonly preloadedCache?: PreloadedResourceCacheLike;
 	private readonly backoffMs: number;
 	private backoffUntil = 0;
@@ -144,8 +167,14 @@ export class EdgeBundleClient {
 		this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
 		this.wispTransport = options.wispTransport;
 		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
+		this.brotli = options.brotli !== false;
+		this.gzip = options.gzip !== false;
 		this.preloadedCache = options.preloadedCache;
 		this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
+	}
+
+	private withCompressionFlags(flags: number): number {
+		return applyCompressionFlags(flags, this.brotli, this.gzip);
 	}
 
 	/** Whether HTTP `/_pb` is currently in negative backoff after a 404/503/network error. */
@@ -193,7 +222,7 @@ export class EdgeBundleClient {
 
 		const encoded = encodePageBundleRequest({
 			...request,
-			flags: request.flags ?? this.defaultFlags,
+			flags: this.withCompressionFlags(request.flags ?? this.defaultFlags),
 			cacheHashes: mergedHashes,
 		});
 

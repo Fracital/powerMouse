@@ -11,12 +11,15 @@ use crate::discover::{
     discover_css_subresources, discover_html_subresources_with_viewport, parse_viewport_hints,
     DiscoveredResource,
 };
+use crate::compress::{
+    compress_entry_with, EntryCodec, DEFAULT_BROTLI_QUALITY, DEFAULT_GZIP_LEVEL,
+};
 use crate::fetch::{EgressCheckFn, FetchRequest, FetchResponse, Fetcher};
 use crate::wire::{
     decode_request, encode_response_frame, encode_trailer_payload, fnv1a_64_url, response_key,
     BundleEntry, TrailerStats, ENCODING_RAW, ENTRY_CACHE_HIT_ACK, ENTRY_CSS, ENTRY_FONT,
-    ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, ENTRY_WS_HANDOFF, FLAG_CSS, FLAG_FONTS,
-    FLAG_ICONS,
+    ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, ENTRY_WS_HANDOFF, FLAG_BROTLI, FLAG_CSS,
+    FLAG_FONTS, FLAG_GZIP, FLAG_ICONS,
 };
 use crate::ws_handoff::{
     pre_dial_targets_for_url, WsHandoffAnnouncement, WsHandoffPool, DEFAULT_DIAL_TIMEOUT,
@@ -32,6 +35,10 @@ pub struct BundlerConfig {
     pub max_entry_bytes: usize,
     pub max_bundle_bytes: usize,
     pub redis_ttl_ms: u64,
+    /// Brotli quality for entries when the client sets `FLAG_BROTLI` (0 turns it off).
+    pub brotli_quality: u32,
+    /// Gzip level for entries when `FLAG_GZIP` is negotiated without Brotli (0 turns it off).
+    pub gzip_level: u32,
 }
 
 impl Default for BundlerConfig {
@@ -44,6 +51,8 @@ impl Default for BundlerConfig {
             max_entry_bytes: 4 * 1024 * 1024,
             max_bundle_bytes: 8 * 1024 * 1024,
             redis_ttl_ms: 300_000,
+            brotli_quality: DEFAULT_BROTLI_QUALITY,
+            gzip_level: DEFAULT_GZIP_LEVEL,
         }
     }
 }
@@ -72,6 +81,12 @@ impl BundlerConfig {
         }
         if let Some(v) = extract_json_u64(json, "redis_ttl_ms") {
             cfg.redis_ttl_ms = v.clamp(1000, 86_400_000);
+        }
+        if let Some(v) = extract_json_u64(json, "brotli_quality") {
+            cfg.brotli_quality = (v as u32).min(11);
+        }
+        if let Some(v) = extract_json_u64(json, "gzip_level") {
+            cfg.gzip_level = (v as u32).min(9);
         }
         cfg
     }
@@ -427,6 +442,15 @@ where
         }
     }
 
+    // Negotiate entry codec: prefer Brotli when both are offered, fall back
+    // to Gzip when only FLAG_GZIP is set, else Raw.
+    let entry_codec = if (req.flags & FLAG_BROTLI) != 0 && config.brotli_quality > 0 {
+        EntryCodec::Brotli(config.brotli_quality)
+    } else if (req.flags & FLAG_GZIP) != 0 && config.gzip_level > 0 {
+        EntryCodec::Gzip(config.gzip_level)
+    } else {
+        EntryCodec::Raw
+    };
     let emit_mu = Mutex::new(emit_chunk);
     let aborted = AtomicBool::new(false);
     let total_entries = AtomicU16::new(0);
@@ -438,7 +462,9 @@ where
         if aborted.load(Ordering::Relaxed) && !is_final {
             return false;
         }
-        let frame = encode_response_frame(entry, &resp_key);
+        // Compress before masking, outside the emit lock, so entries pack in parallel.
+        let packed = compress_entry_with(entry, entry_codec);
+        let frame = encode_response_frame(packed.as_ref().unwrap_or(entry), &resp_key);
         let rc = {
             let mut guard = emit_mu.lock().unwrap_or_else(|e| e.into_inner());
             (*guard)(&frame, is_final)

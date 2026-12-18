@@ -2,8 +2,11 @@
 
 pub mod abi;
 pub mod bundler;
+pub mod compress;
 pub mod discover;
 pub mod fetch;
+#[cfg(feature = "ready")]
+pub mod ready;
 pub mod wire;
 pub mod ws_handoff;
 

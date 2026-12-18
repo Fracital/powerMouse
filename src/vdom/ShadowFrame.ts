@@ -8,6 +8,11 @@
 
 import { suggestUrlTypo } from '../omnibox/typoSuggest';
 import {
+	decodeReadyStatePayload,
+	verifyReadyBundle,
+	type ReadyStatePayload,
+} from '../readyStateWire';
+import {
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodeStateHydratePayload,
@@ -771,6 +776,10 @@ export class ShadowFrame {
 	private readonly fetchBinaryResource?: WorkerBinaryFetchFn;
 	private readonly connectWebSocket?: ShadowWebSocketConnector;
 	private readonly openTcpStream?: OpenTcpStreamFn;
+	/** Marker of the last ready-state bundle this frame accepted, for metrics and tests. */
+	private acceptedReadyMeta: ReadyStatePayload | null = null;
+	/** Why the last ready-state bundle was dropped for the plain HTML entry. */
+	private rejectedReadyReason: string | null = null;
 	private readonly pendingWsHandoffs = new Map<
 		string,
 		{ payload: WsHandoffPayload; expiresAt: number }
@@ -1723,6 +1732,8 @@ export class ShadowFrame {
 		this.pendingEvals.clear();
 		this.preloadedEdgeResources.clear();
 		this.pendingWsHandoffs.clear();
+		this.acceptedReadyMeta = null;
+		this.rejectedReadyReason = null;
 		this.clearAssetBlobCache();
 		this.urlValue = url;
 		this.originValue = originOf(url);
@@ -1851,18 +1862,60 @@ export class ShadowFrame {
 					}
 					let pendingSsrSnapshot: {
 						entry: PageBundleEntry;
-						payload: DomSnapshotPayload;
+						payload: DomSnapshotPayload | null;
 					} | null = null;
 					let pendingSsrState: StateHydratePayload | null = null;
+					let pendingSsrStateBytes: Uint8Array | null = null;
+					let pendingReadyMarker: Uint8Array | null = null;
 
 					const flushPendingSsrSnapshot = async (): Promise<void> => {
 						if (htmlLoaded || !pendingSsrSnapshot) return;
 						const snap = pendingSsrSnapshot;
-						const state = pendingSsrState;
+						let state = pendingSsrState;
 						pendingSsrSnapshot = null;
+						if (pendingReadyMarker) {
+							// A ready-state snapshot paints only when its marker, size caps
+							// and digest check out. Verify before parsing JSON so tampered
+							// payloads fail cleanly and load the plain HTML fallback.
+							const marker = pendingReadyMarker;
+							pendingReadyMarker = null;
+							const verdict = await verifyReadyBundle(
+								marker,
+								snap.entry.payload,
+								pendingSsrStateBytes ?? new Uint8Array(0),
+							);
+							if (!verdict.ok) {
+								this.rejectedReadyReason = verdict.reason;
+								pendingSsrState = null;
+								pendingSsrStateBytes = null;
+								return;
+							}
+							if (pendingSsrStateBytes && !state) {
+								try {
+									state = decodeStateHydratePayload(pendingSsrStateBytes);
+								} catch (err) {
+									this.rejectedReadyReason = `state: ${(err as Error).message}`;
+									pendingSsrState = null;
+									pendingSsrStateBytes = null;
+									return;
+								}
+							}
+							this.acceptedReadyMeta = verdict.meta;
+							this.rejectedReadyReason = null;
+						}
+						let snapPayload = snap.payload;
+						if (!snapPayload) {
+							try {
+								snapPayload = decodeDomSnapshotPayload(snap.entry.payload);
+							} catch (err) {
+								this.rejectedReadyReason = `snapshot: ${(err as Error).message}`;
+								pendingSsrState = null;
+								pendingSsrStateBytes = null;
+								return;
+							}
+						}
 						htmlLoaded = true;
-						const finalUrl =
-							snap.payload.finalUrl || snap.entry.finalUrl || url;
+						const finalUrl = snapPayload.finalUrl || snap.entry.finalUrl || url;
 						bundleTopUrl = finalUrl;
 						const setCookies = [
 							...extractSetCookies(snap.entry.headers),
@@ -1902,7 +1955,7 @@ export class ShadowFrame {
 							await applySubresourceCookies(buffered);
 						}
 						this.loadHTMLInternal(
-							snap.payload.html,
+							snapPayload.html,
 							finalUrl,
 							'none',
 							state ?? undefined,
@@ -1928,11 +1981,23 @@ export class ShadowFrame {
 							) {
 								return;
 							}
-							if (entry.entryType === PB_ENTRY_TYPE.STATE_HYDRATE) {
+							if (entry.entryType === PB_ENTRY_TYPE.READY_STATE) {
 								try {
-									pendingSsrState = decodeStateHydratePayload(entry.payload);
-								} catch {
-									// Ignore malformed hydration state.
+									decodeReadyStatePayload(entry.payload);
+									pendingReadyMarker = entry.payload;
+								} catch (err) {
+									this.rejectedReadyReason = `marker: ${(err as Error).message}`;
+								}
+								return;
+							}
+							if (entry.entryType === PB_ENTRY_TYPE.STATE_HYDRATE) {
+								pendingSsrStateBytes = entry.payload;
+								if (!pendingReadyMarker) {
+									try {
+										pendingSsrState = decodeStateHydratePayload(entry.payload);
+									} catch {
+										// Ignore malformed hydration state.
+									}
 								}
 								if (pendingSsrSnapshot && !htmlLoaded) {
 									await flushPendingSsrSnapshot();
@@ -1943,6 +2008,16 @@ export class ShadowFrame {
 								entry.entryType === PB_ENTRY_TYPE.DOM_SNAPSHOT &&
 								!htmlLoaded
 							) {
+								if (pendingReadyMarker) {
+									pendingSsrSnapshot = {
+										entry,
+										payload: null,
+									};
+									if (pendingSsrStateBytes !== null) {
+										await flushPendingSsrSnapshot();
+									}
+									return;
+								}
 								try {
 									pendingSsrSnapshot = {
 										entry,
@@ -1973,7 +2048,9 @@ export class ShadowFrame {
 							if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlLoaded) {
 								if (pendingSsrSnapshot) {
 									await flushPendingSsrSnapshot();
-									return;
+									// A rejected ready bundle leaves the page unpainted: this
+									// HTML entry is the fallback.
+									if (htmlLoaded as boolean) return;
 								}
 								htmlLoaded = true;
 								const html = edgeTextDecoder.decode(entry.payload);
@@ -2306,6 +2383,16 @@ export class ShadowFrame {
 		} else if (this.fetchHtml) {
 			void this.navigate(url).catch(() => {});
 		}
+	}
+
+	/** Marker of the last accepted ready-state bundle (`ENTRY_READY_STATE = 13`), or null. */
+	getReadyStateMeta(): ReadyStatePayload | null {
+		return this.acceptedReadyMeta;
+	}
+
+	/** Reason the last ready-state bundle was dropped for the plain HTML entry, or null. */
+	getReadyStateRejection(): string | null {
+		return this.rejectedReadyReason;
 	}
 
 	/** Register a server-handshaken WebSocket handoff entry (from `ENTRY_WS_HANDOFF = 12`). */

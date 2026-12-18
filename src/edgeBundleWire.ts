@@ -24,6 +24,10 @@ export const PB_FLAG = {
 	ICONS: 1 << 3,
 	SCOPE_CSS: 1 << 4,
 	SSR: 1 << 5,
+	/** Client can decode `PB_ENCODING_BROTLI` entries (docs/page-bundle-compression.md). */
+	BROTLI: 1 << 6,
+	/** Client can decode `PB_ENCODING_GZIP` entries when Brotli is unavailable. */
+	GZIP: 1 << 7,
 } as const;
 
 export const PB_DEFAULT_FLAGS =
@@ -40,6 +44,8 @@ export const PB_ENTRY_TYPE = {
 	STATE_HYDRATE: 0x0a,
 	WASM_HEAP: 0x0b,
 	WS_HANDOFF: 0x0c,
+	/** Ready-state marker (see src/readyStateWire.ts). Ids 0x07 and 0x08 stay free. */
+	READY_STATE: 0x0d,
 	TRAILER: 0xff,
 } as const;
 
@@ -47,11 +53,18 @@ export const ENTRY_DOM_SNAPSHOT = PB_ENTRY_TYPE.DOM_SNAPSHOT;
 export const ENTRY_STATE_HYDRATE = PB_ENTRY_TYPE.STATE_HYDRATE;
 export const ENTRY_WASM_HEAP = PB_ENTRY_TYPE.WASM_HEAP;
 export const ENTRY_WS_HANDOFF = PB_ENTRY_TYPE.WS_HANDOFF;
+export const ENTRY_READY_STATE = PB_ENTRY_TYPE.READY_STATE;
 
 export type PageBundleEntryType =
 	(typeof PB_ENTRY_TYPE)[keyof typeof PB_ENTRY_TYPE];
 
 export const PB_ENCODING_RAW = 0;
+/** Payload is a Gzip stream. */
+export const PB_ENCODING_GZIP = 1;
+/** Payload is a Brotli stream. */
+export const PB_ENCODING_BROTLI = 2;
+/** Most bytes one entry may inflate to; a larger stream is a decompression bomb. */
+export const PB_MAX_DECODED_ENTRY_BYTES = 32 * 1024 * 1024;
 
 const FNV1A_64_OFFSET_BASIS = 0xcbf29ce484222325n;
 const FNV1A_64_PRIME = 0x100000001b3n;
@@ -963,6 +976,474 @@ export function decodePageBundleFrame(
 	return entry;
 }
 
+interface BrotliDecExports {
+	memory: WebAssembly.Memory;
+	alloc: (len: number) => number;
+	dealloc: (ptr: number, len: number) => void;
+	decompress: (inPtr: number, inLen: number, maxOut: number) => number;
+	out_ptr: () => number;
+	out_len: () => number;
+	reset_out: () => void;
+}
+
+const MAX_RETAINED_WASM_MEMORY_BYTES = 32 * 1024 * 1024;
+const BROTLI_WASM_FILENAME = 'brotliDec.wasm';
+
+const CURRENT_SCRIPT_URL = (() => {
+	try {
+		const doc = (
+			globalThis as unknown as {
+				document?: { currentScript?: { src?: string } | null };
+			}
+		).document;
+		return typeof doc?.currentScript?.src === 'string'
+			? doc.currentScript.src
+			: '';
+	} catch {
+		return '';
+	}
+})();
+
+let explicitWasmUrl: string | undefined;
+let cachedWasmModule: WebAssembly.Module | null = null;
+let cachedWasmExports: BrotliDecExports | null = null;
+let nodeWasmLoadAttempted = false;
+let wasmInitPromise: Promise<boolean> | null = null;
+
+export function setBrotliDecWasmUrl(url: string | undefined): void {
+	explicitWasmUrl = url;
+}
+
+export function resetBrotliDecWasmForTest(): void {
+	cachedWasmModule = null;
+	cachedWasmExports = null;
+	nodeWasmLoadAttempted = false;
+	wasmInitPromise = null;
+	explicitWasmUrl = undefined;
+}
+
+export function isBrotliDecWasmAvailable(): boolean {
+	if (cachedWasmExports !== null) return true;
+	return (
+		typeof WebAssembly === 'object' &&
+		typeof WebAssembly.compile === 'function' &&
+		typeof WebAssembly.instantiate === 'function'
+	);
+}
+
+export function isBrotliDecWasmReady(): boolean {
+	return cachedWasmExports !== null;
+}
+
+function resolveBrotliDecWasmUrls(overrideUrl?: string): string[] {
+	const direct = overrideUrl ?? explicitWasmUrl;
+	if (direct) return [direct];
+	const out: string[] = [];
+	const add = (candidate: string) => {
+		if (candidate && !out.includes(candidate)) out.push(candidate);
+	};
+	const addRelativeTo = (base: string) => {
+		if (
+			!base ||
+			(!base.startsWith('http://') && !base.startsWith('https://'))
+		) {
+			return;
+		}
+		try {
+			add(new URL(BROTLI_WASM_FILENAME, base).href);
+		} catch {
+			// Ignore malformed base URL.
+		}
+	};
+	try {
+		const metaUrl = import.meta.url;
+		if (typeof metaUrl === 'string') addRelativeTo(metaUrl);
+	} catch {
+		// Ignore environments without import.meta.url.
+	}
+	if (CURRENT_SCRIPT_URL) {
+		addRelativeTo(CURRENT_SCRIPT_URL);
+	}
+	const g = globalThis as unknown as {
+		document?: unknown;
+		location?: { href?: string };
+	};
+	if (
+		typeof g.document === 'undefined' &&
+		typeof g.location?.href === 'string'
+	) {
+		addRelativeTo(g.location.href);
+	}
+	add(`/stomp/${BROTLI_WASM_FILENAME}`);
+	add(`/runtime/${BROTLI_WASM_FILENAME}`);
+	return out;
+}
+
+function loadBrotliWasmBytesNode(): Uint8Array | null {
+	const proc = (
+		globalThis as unknown as {
+			process?: {
+				getBuiltinModule?: (id: string) => unknown;
+				cwd?: () => string;
+			};
+		}
+	).process;
+	if (!proc || typeof proc.getBuiltinModule !== 'function') {
+		return null;
+	}
+	const fs = proc.getBuiltinModule('node:fs') as
+		| {
+				existsSync?: (p: string) => boolean;
+				readFileSync?: (p: string) => Uint8Array;
+		  }
+		| undefined;
+	const pathMod = proc.getBuiltinModule('node:path') as
+		| {
+				resolve?: (...paths: string[]) => string;
+				dirname?: (p: string) => string;
+		  }
+		| undefined;
+	const urlMod = proc.getBuiltinModule('node:url') as
+		| {
+				fileURLToPath?: (u: string) => string;
+		  }
+		| undefined;
+	if (!fs?.existsSync || !fs?.readFileSync || !pathMod?.resolve) {
+		return null;
+	}
+
+	const candidates: string[] = [];
+	try {
+		const metaUrl = import.meta.url;
+		if (metaUrl && metaUrl.startsWith('file:') && urlMod?.fileURLToPath) {
+			const here = pathMod.dirname?.(urlMod.fileURLToPath(metaUrl));
+			if (here) {
+				candidates.push(
+					pathMod.resolve(here, BROTLI_WASM_FILENAME),
+					pathMod.resolve(here, `wasm/${BROTLI_WASM_FILENAME}`),
+					pathMod.resolve(here, `../wasm/${BROTLI_WASM_FILENAME}`),
+					pathMod.resolve(here, `../dist/${BROTLI_WASM_FILENAME}`),
+					pathMod.resolve(here, `../../dist/${BROTLI_WASM_FILENAME}`),
+				);
+			}
+		}
+	} catch {
+		// Ignore environments without file: import.meta.url.
+	}
+
+	if (typeof proc.cwd === 'function') {
+		const cwd = proc.cwd();
+		candidates.push(
+			pathMod.resolve(cwd, `dist/${BROTLI_WASM_FILENAME}`),
+			pathMod.resolve(cwd, `src/wasm/${BROTLI_WASM_FILENAME}`),
+		);
+	}
+
+	for (const candidate of candidates) {
+		if (fs.existsSync(candidate)) {
+			const raw = fs.readFileSync(candidate);
+			return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+		}
+	}
+	return null;
+}
+
+function tryLoadBrotliWasmNodeSync(): BrotliDecExports | null {
+	if (cachedWasmExports) return cachedWasmExports;
+	if (nodeWasmLoadAttempted) return null;
+	nodeWasmLoadAttempted = true;
+	const bytes = loadBrotliWasmBytesNode();
+	if (!bytes) return null;
+	try {
+		initBrotliDecWasm(bytes);
+		return cachedWasmExports;
+	} catch {
+		return null;
+	}
+}
+
+export function initBrotliDecWasm(
+	input?: Uint8Array | ArrayBuffer | WebAssembly.Module,
+): boolean {
+	if (!input) {
+		return tryLoadBrotliWasmNodeSync() !== null;
+	}
+	const mod =
+		input instanceof WebAssembly.Module
+			? input
+			: new WebAssembly.Module(
+					input instanceof Uint8Array
+						? (input.buffer.slice(
+								input.byteOffset,
+								input.byteOffset + input.byteLength,
+							) as ArrayBuffer)
+						: input,
+				);
+	cachedWasmModule = mod;
+	const inst = new WebAssembly.Instance(mod, {});
+	cachedWasmExports = inst.exports as unknown as BrotliDecExports;
+	return true;
+}
+
+export function initBrotliDecWasmAsync(url?: string): Promise<boolean> {
+	if (cachedWasmExports) return Promise.resolve(true);
+	if (tryLoadBrotliWasmNodeSync()) return Promise.resolve(true);
+	if (wasmInitPromise) return wasmInitPromise;
+
+	wasmInitPromise = (async () => {
+		const fetchFn = (
+			globalThis as unknown as {
+				fetch?: (input: string) => Promise<{
+					ok: boolean;
+					arrayBuffer: () => Promise<ArrayBuffer>;
+				}>;
+			}
+		).fetch;
+		if (typeof fetchFn !== 'function') return false;
+
+		const urls = resolveBrotliDecWasmUrls(url);
+		for (const candidate of urls) {
+			try {
+				const resp = await fetchFn(candidate);
+				if (!resp.ok) continue;
+				const buf = await resp.arrayBuffer();
+				const bytes = new Uint8Array(buf);
+				if (
+					bytes.byteLength <= 8 ||
+					bytes[0] !== 0x00 ||
+					bytes[1] !== 0x61 ||
+					bytes[2] !== 0x73 ||
+					bytes[3] !== 0x6d
+				) {
+					continue;
+				}
+				const mod = await WebAssembly.compile(buf);
+				cachedWasmModule = mod;
+				const instance = await WebAssembly.instantiate(mod, {});
+				cachedWasmExports = instance.exports as unknown as BrotliDecExports;
+				return true;
+			} catch {
+				// Try next candidate URL.
+			}
+		}
+		wasmInitPromise = null;
+		return false;
+	})();
+
+	return wasmInitPromise;
+}
+
+/**
+ * Lazy-loaded WASM Brotli decoder fallback for realms lacking native
+ * `DecompressionStream('brotli')` (e.g. Chromium).
+ */
+export async function decompressBrotliWasm(
+	compressed: Uint8Array,
+	maxBytes = PB_MAX_DECODED_ENTRY_BYTES,
+): Promise<Uint8Array> {
+	let exp = cachedWasmExports ?? tryLoadBrotliWasmNodeSync();
+	if (!exp) {
+		const ok = await initBrotliDecWasmAsync();
+		exp = ok ? cachedWasmExports : null;
+	}
+	if (!exp) {
+		throw new Error('Brotli WASM decoder unavailable');
+	}
+
+	const inLen = compressed.byteLength >>> 0;
+	let inPtr = 0;
+	if (inLen > 0) {
+		inPtr = exp.alloc(inLen) >>> 0;
+		if (inPtr === 0) {
+			throw new RangeError('Brotli WASM input allocation failed');
+		}
+		new Uint8Array(exp.memory.buffer, inPtr, inLen).set(compressed);
+	}
+
+	let rc: number;
+	try {
+		rc = exp.decompress(inPtr, inLen, maxBytes >>> 0) | 0;
+	} finally {
+		if (inPtr !== 0) {
+			exp.dealloc(inPtr, inLen);
+		}
+	}
+
+	if (rc === -2) {
+		exp.reset_out();
+		throw new RangeError(`Page bundle entry inflates past ${maxBytes} bytes`);
+	}
+	if (rc !== 0) {
+		exp.reset_out();
+		throw new Error(`Invalid brotli stream (code ${rc})`);
+	}
+
+	const outLen = exp.out_len() >>> 0;
+	const outPtr = exp.out_ptr() >>> 0;
+	const payload = new Uint8Array(outLen);
+	if (outLen > 0) {
+		payload.set(new Uint8Array(exp.memory.buffer, outPtr, outLen));
+	}
+	exp.reset_out();
+
+	if (
+		exp.memory.buffer.byteLength > MAX_RETAINED_WASM_MEMORY_BYTES &&
+		cachedWasmModule
+	) {
+		try {
+			const fresh = new WebAssembly.Instance(cachedWasmModule, {});
+			cachedWasmExports = fresh.exports as unknown as BrotliDecExports;
+		} catch {
+			// Keep existing instance if re-instantiation fails.
+		}
+	}
+
+	return payload;
+}
+
+export type BrotliDecoderPreference = 'auto' | 'native' | 'wasm' | 'none';
+
+let nativeBrotliSupported: boolean | undefined;
+let gzipSupported: boolean | undefined;
+let brotliDecoderPreference: BrotliDecoderPreference = 'auto';
+
+export function setBrotliDecoderPreferenceForTest(
+	pref: BrotliDecoderPreference,
+): void {
+	brotliDecoderPreference = pref;
+}
+
+function probeDecompressionStream(format: string): boolean {
+	try {
+		new DecompressionStream(format as CompressionFormat);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Whether native `DecompressionStream('brotli')` works in this realm. */
+export function pbNativeBrotliSupported(): boolean {
+	if (nativeBrotliSupported !== undefined) return nativeBrotliSupported;
+	nativeBrotliSupported = probeDecompressionStream('brotli');
+	return nativeBrotliSupported;
+}
+
+/** Whether native `DecompressionStream('gzip')` works in this realm. */
+export function pbGzipSupported(): boolean {
+	if (gzipSupported !== undefined) return gzipSupported;
+	gzipSupported = probeDecompressionStream('gzip');
+	return gzipSupported;
+}
+
+/** Whether this realm can decode `PB_ENCODING_BROTLI` entries (native or lazy WASM). */
+export function pbBrotliSupported(): boolean {
+	if (brotliDecoderPreference === 'none') return false;
+	if (brotliDecoderPreference === 'native') return pbNativeBrotliSupported();
+	if (brotliDecoderPreference === 'wasm') return isBrotliDecWasmAvailable();
+	return pbNativeBrotliSupported() || isBrotliDecWasmAvailable();
+}
+
+/**
+ * Set `PB_FLAG.BROTLI` and `PB_FLAG.GZIP` on request flags when enabled and
+ * decodable in the current realm, clearing unsupported bits.
+ */
+export function applyCompressionFlags(
+	baseFlags: number,
+	wantBrotli: boolean,
+	wantGzip: boolean,
+): number {
+	let flags = baseFlags;
+	const askBrotli = wantBrotli || (flags & PB_FLAG.BROTLI) !== 0;
+	const askGzip = wantGzip || (flags & PB_FLAG.GZIP) !== 0;
+	flags =
+		askBrotli && pbBrotliSupported()
+			? flags | PB_FLAG.BROTLI
+			: flags & ~PB_FLAG.BROTLI;
+	flags =
+		askGzip && pbGzipSupported() ? flags | PB_FLAG.GZIP : flags & ~PB_FLAG.GZIP;
+	return flags;
+}
+
+async function inflateWithDecompressionStream(
+	format: string,
+	compressed: Uint8Array,
+	maxBytes: number,
+): Promise<Uint8Array> {
+	const ds = new DecompressionStream(format as CompressionFormat);
+	const writer = ds.writable.getWriter();
+	// Not awaited: a write waits for the reader below, which starts after it.
+	const written = writer
+		.write(compressed as unknown as BufferSource)
+		.then(() => writer.close());
+	written.catch(() => {});
+	const reader = ds.readable.getReader();
+	const parts: Uint8Array[] = [];
+	let total = 0;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			total += value.byteLength;
+			if (total > maxBytes) {
+				throw new RangeError(
+					`Page bundle entry inflates past ${maxBytes} bytes`,
+				);
+			}
+			parts.push(value);
+		}
+		await written;
+	} catch (err) {
+		await reader.cancel().catch(() => {});
+		throw err;
+	}
+	const payload = new Uint8Array(total);
+	let at = 0;
+	for (const part of parts) {
+		payload.set(part, at);
+		at += part.byteLength;
+	}
+	return payload;
+}
+
+/**
+ * Inflate a Gzip or Brotli entry back to a raw one. Raw entries pass through,
+ * unknown encodings throw, and an entry expanding past `maxBytes` aborts.
+ */
+export async function inflatePageBundleEntry(
+	entry: PageBundleEntry,
+	maxBytes = PB_MAX_DECODED_ENTRY_BYTES,
+): Promise<PageBundleEntry> {
+	if (entry.encoding === PB_ENCODING_RAW) return entry;
+	if (entry.encoding === PB_ENCODING_GZIP) {
+		if (!pbGzipSupported()) {
+			throw new Error(
+				'Gzip page bundle entry but DecompressionStream is unavailable',
+			);
+		}
+		const payload = await inflateWithDecompressionStream(
+			'gzip',
+			entry.payload,
+			maxBytes,
+		);
+		return { ...entry, encoding: PB_ENCODING_RAW, payload };
+	}
+	if (entry.encoding === PB_ENCODING_BROTLI) {
+		if (brotliDecoderPreference === 'none') {
+			throw new Error('Brotli page bundle entry decoder disabled');
+		}
+		const useNative =
+			brotliDecoderPreference !== 'wasm' && pbNativeBrotliSupported();
+		const payload = useNative
+			? await inflateWithDecompressionStream('brotli', entry.payload, maxBytes)
+			: await decompressBrotliWasm(entry.payload, maxBytes);
+		return { ...entry, encoding: PB_ENCODING_RAW, payload };
+	}
+	throw new RangeError(
+		`Unsupported page bundle entry encoding ${entry.encoding}`,
+	);
+}
+
 /**
  * Incremental streaming decoder for concatenated `u32 frame_len + masked_frame` chunks.
  */
@@ -1044,7 +1525,8 @@ export async function decodePageBundleStream(
 	let trailer: PageBundleTrailerStats | null = null;
 
 	const emit = async (decoded: PageBundleEntry[]): Promise<void> => {
-		for (const entry of decoded) {
+		for (const wireEntry of decoded) {
+			const entry = await inflatePageBundleEntry(wireEntry);
 			entries.push(entry);
 			if (entry.entryType === PB_ENTRY_TYPE.HTML && !htmlEntry) {
 				htmlEntry = entry;
