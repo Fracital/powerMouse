@@ -13,6 +13,7 @@ import {
 	type ReadyStatePayload,
 } from '../readyStateWire';
 import {
+	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodeStateHydratePayload,
@@ -1820,28 +1821,60 @@ export class ShadowFrame {
 					const bundleHeaders: Record<string, string> = {
 						...(fetchInit.headers ?? {}),
 					};
-					const hasViewportHeader = Object.keys(bundleHeaders).some(
-						(k) => k.toLowerCase() === 'x-stomp-viewport',
+					const vw =
+						this.lastViewportWidth > 0
+							? this.lastViewportWidth
+							: (this.hostEnv?.screen?.width ?? 1280);
+					const vh =
+						this.lastViewportHeight > 0
+							? this.lastViewportHeight
+							: (this.hostEnv?.screen?.height ?? 720);
+					const vdpr =
+						this.lastViewportDpr > 0
+							? this.lastViewportDpr
+							: (this.hostEnv?.devicePixelRatio ?? 1);
+					const sw = this.hostEnv?.screen?.width ?? vw;
+					const sh = this.hostEnv?.screen?.height ?? vh;
+					const lowerKeys = new Set(
+						Object.keys(bundleHeaders).map((k) => k.toLowerCase()),
 					);
-					if (!hasViewportHeader) {
-						const vw =
-							this.lastViewportWidth > 0
-								? this.lastViewportWidth
-								: (this.hostEnv?.screen?.width ?? 1280);
-						const vh =
-							this.lastViewportHeight > 0
-								? this.lastViewportHeight
-								: (this.hostEnv?.screen?.height ?? 720);
-						const vdpr =
-							this.lastViewportDpr > 0
-								? this.lastViewportDpr
-								: (this.hostEnv?.devicePixelRatio ?? 1);
+					const identityHeaders = buildBrowserIdentityHeaders({
+						userAgent: this.hostEnv?.userAgent,
+						acceptLanguage:
+							this.hostEnv?.languages && this.hostEnv.languages.length > 0
+								? this.hostEnv.languages
+										.slice(0, 6)
+										.map((l, idx) =>
+											idx === 0
+												? l
+												: `${l};q=${Math.max(0.1, 1 - idx * 0.1).toFixed(1)}`,
+										)
+										.join(',')
+								: this.hostEnv?.language,
+						viewportWidth: vw,
+						viewportHeight: vh,
+						dpr: vdpr,
+						screenWidth: sw,
+						screenHeight: sh,
+					});
+					for (const [hk, hv] of identityHeaders) {
+						if (!lowerKeys.has(hk.toLowerCase())) {
+							bundleHeaders[hk] = hv;
+							lowerKeys.add(hk.toLowerCase());
+						}
+					}
+					if (!lowerKeys.has('x-stomp-viewport')) {
 						for (const [hk, hv] of buildViewportRequestHeaders({
 							width: vw,
 							height: vh,
 							dpr: vdpr,
+							screenWidth: sw,
+							screenHeight: sh,
 						})) {
-							bundleHeaders[hk] = hv;
+							if (!lowerKeys.has(hk.toLowerCase())) {
+								bundleHeaders[hk] = hv;
+								lowerKeys.add(hk.toLowerCase());
+							}
 						}
 					}
 					const hasCookieHeader = Object.keys(bundleHeaders).some(

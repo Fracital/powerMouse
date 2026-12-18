@@ -49,6 +49,9 @@ export interface SsrViewportConfig {
 	width: number;
 	height: number;
 	dpr: number;
+	screenWidth?: number;
+	screenHeight?: number;
+	colorScheme?: 'dark' | 'light';
 }
 
 export const DEFAULT_SSR_VIEWPORT: SsrViewportConfig = {
@@ -128,15 +131,32 @@ export function buildViewportRequestHeaders(
 		Math.min(8, Number(viewport.dpr ?? DEFAULT_SSR_VIEWPORT.dpr) || 1),
 	);
 	const dprText = Number.isInteger(dpr) ? String(dpr) : dpr.toFixed(2);
-	return [
-		['x-stomp-viewport', `${width}x${height};dpr=${dprText}`],
+	let vpHeader = `${width}x${height};dpr=${dprText}`;
+	if (
+		viewport.screenWidth !== undefined &&
+		viewport.screenHeight !== undefined
+	) {
+		const sw = Math.max(100, Math.min(16384, Math.round(viewport.screenWidth)));
+		const sh = Math.max(
+			100,
+			Math.min(16384, Math.round(viewport.screenHeight)),
+		);
+		vpHeader += `;sw=${sw};sh=${sh}`;
+	}
+	const out: Array<[string, string]> = [
+		['x-stomp-viewport', vpHeader],
 		['Sec-CH-Viewport-Width', String(width)],
+		['Sec-CH-Viewport-Height', String(height)],
 		['Sec-CH-DPR', dprText],
 	];
+	if (viewport.colorScheme) {
+		out.push(['Sec-CH-Prefers-Color-Scheme', viewport.colorScheme]);
+	}
+	return out;
 }
 
 /**
- * Parse requester viewport dimensions & DPR from Page Bundle request headers.
+ * Parse requester viewport dimensions, screen resolution & DPR from Page Bundle request headers.
  */
 export function parseViewportRequestHeaders(
 	headers: ReadonlyArray<readonly [string, string]>,
@@ -154,6 +174,18 @@ export function parseViewportRequestHeaders(
 					if (Number.isFinite(d) && d > 0 && d <= 8) out.dpr = d;
 					continue;
 				}
+				const swMatch = /^sw=(\d+)$/i.exec(p);
+				if (swMatch) {
+					const sw = Number(swMatch[1]);
+					if (sw >= 100 && sw <= 16384) out.screenWidth = sw;
+					continue;
+				}
+				const shMatch = /^sh=(\d+)$/i.exec(p);
+				if (shMatch) {
+					const sh = Number(shMatch[1]);
+					if (sh >= 100 && sh <= 16384) out.screenHeight = sh;
+					continue;
+				}
 				const dimMatch = /^(\d+)x(\d+)$/i.exec(p);
 				if (dimMatch) {
 					const w = Number(dimMatch[1]);
@@ -164,15 +196,35 @@ export function parseViewportRequestHeaders(
 					}
 				}
 			}
+		} else if (key === 'x-stomp-screen') {
+			const dimMatch = /^(\d+)x(\d+)$/i.exec(val);
+			if (dimMatch) {
+				const sw = Number(dimMatch[1]);
+				const sh = Number(dimMatch[2]);
+				if (sw >= 100 && sw <= 16384 && sh >= 100 && sh <= 16384) {
+					out.screenWidth = sw;
+					out.screenHeight = sh;
+				}
+			}
 		} else if (key === 'sec-ch-viewport-width') {
 			const w = Number(val);
 			if (Number.isFinite(w) && w >= 100 && w <= 16384) {
 				out.width = Math.round(w);
 			}
+		} else if (key === 'sec-ch-viewport-height') {
+			const h = Number(val);
+			if (Number.isFinite(h) && h >= 100 && h <= 16384) {
+				out.height = Math.round(h);
+			}
 		} else if (key === 'sec-ch-dpr' || key === 'dpr') {
 			const d = Number(val);
 			if (Number.isFinite(d) && d > 0 && d <= 8) {
 				out.dpr = d;
+			}
+		} else if (key === 'sec-ch-prefers-color-scheme') {
+			const scheme = val.toLowerCase();
+			if (scheme === 'dark' || scheme === 'light') {
+				out.colorScheme = scheme;
 			}
 		}
 	}

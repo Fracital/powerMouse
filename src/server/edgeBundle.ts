@@ -15,6 +15,7 @@
 import { BareResponse } from '@mercuryworkshop/proxy-transports';
 import {
 	applyCompressionFlags,
+	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodeStateHydratePayload,
@@ -26,6 +27,7 @@ import {
 	PB_DEFAULT_ENDPOINT,
 	PB_DEFAULT_FLAGS,
 	PB_ENTRY_TYPE,
+	PB_FLAG,
 	type DomSnapshotPayload,
 	type PageBundleEntry,
 	type StateHydratePayload,
@@ -51,6 +53,10 @@ const FORWARDED_NAV_HEADERS = new Set([
 	'sec-ch-ua',
 	'sec-ch-ua-mobile',
 	'sec-ch-ua-platform',
+	'sec-ch-viewport-width',
+	'sec-ch-viewport-height',
+	'sec-ch-dpr',
+	'sec-ch-prefers-color-scheme',
 	'sec-fetch-site',
 	'sec-fetch-mode',
 	'sec-fetch-dest',
@@ -73,6 +79,20 @@ export interface SwPreloadedEntry {
 	storedAt: number;
 }
 
+export interface SwViewportIdentity {
+	width: number;
+	height: number;
+	dpr?: number;
+	screenWidth?: number;
+	screenHeight?: number;
+	userAgent?: string;
+	acceptLanguage?: string;
+	secChUa?: string;
+	secChUaMobile?: string;
+	secChUaPlatform?: string;
+	colorScheme?: 'dark' | 'light';
+}
+
 export interface SwEdgeBundleOptions {
 	endpoint?: string;
 	fetchImpl?: typeof fetch;
@@ -86,7 +106,9 @@ export interface SwEdgeBundleOptions {
 	brotli?: boolean;
 	/** Ask the edge for Gzip-packed entries as fallback (default true). */
 	gzip?: boolean;
-	viewport?: { width: number; height: number; dpr?: number };
+	/** Ask the edge for verified ready-state snapshots (`PB_FLAG.SSR`, default true). */
+	readyState?: boolean;
+	viewport?: SwViewportIdentity;
 }
 
 export interface SwNavigationBundleOptions {
@@ -99,7 +121,7 @@ export interface SwNavigationBundleOptions {
 	partitionKey?: string;
 	signal?: AbortSignal;
 	waitUntil?: (promise: Promise<unknown>) => void;
-	viewport?: { width: number; height: number; dpr?: number };
+	viewport?: SwViewportIdentity;
 }
 
 export interface SwNavigationBundleResult {
@@ -292,11 +314,8 @@ export class SwEdgeBundleManager {
 	private readonly defaultFlags: number;
 	private readonly brotli: boolean;
 	private readonly gzip: boolean;
-	private readonly defaultViewport?: {
-		width: number;
-		height: number;
-		dpr?: number;
-	};
+	private readonly readyState: boolean;
+	private readonly defaultViewport?: SwViewportIdentity;
 
 	private backoffUntil = 0;
 	private activeStreams = 0;
@@ -324,6 +343,7 @@ export class SwEdgeBundleManager {
 		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
 		this.brotli = options.brotli !== false;
 		this.gzip = options.gzip !== false;
+		this.readyState = options.readyState !== false;
 		this.defaultViewport = options.viewport;
 	}
 
@@ -477,21 +497,32 @@ export class SwEdgeBundleManager {
 		}
 
 		const wireHeaders: Array<[string, string]> = [];
+		const seenHeaders = new Set<string>();
 		opts.requestHeaders.forEach((value, name) => {
 			const lower = name.toLowerCase();
 			if (FORWARDED_NAV_HEADERS.has(lower) && value) {
 				wireHeaders.push([name, value]);
+				seenHeaders.add(lower);
 			}
 		});
 		const vp = opts.viewport ?? this.defaultViewport;
-		if (vp && vp.width >= 100 && vp.height >= 100) {
-			const dpr = vp.dpr && vp.dpr > 0 ? vp.dpr : 1;
-			wireHeaders.push([
-				'x-stomp-viewport',
-				`${Math.round(vp.width)}x${Math.round(vp.height)};dpr=${dpr}`,
-			]);
-			wireHeaders.push(['Sec-CH-Viewport-Width', String(Math.round(vp.width))]);
-			wireHeaders.push(['Sec-CH-DPR', String(dpr)]);
+		for (const [hk, hv] of buildBrowserIdentityHeaders({
+			userAgent: vp?.userAgent,
+			acceptLanguage: vp?.acceptLanguage,
+			secChUa: vp?.secChUa,
+			secChUaMobile: vp?.secChUaMobile,
+			secChUaPlatform: vp?.secChUaPlatform,
+			colorScheme: vp?.colorScheme,
+			viewportWidth: vp?.width,
+			viewportHeight: vp?.height,
+			dpr: vp?.dpr,
+			screenWidth: vp?.screenWidth,
+			screenHeight: vp?.screenHeight,
+		})) {
+			if (!seenHeaders.has(hk.toLowerCase())) {
+				wireHeaders.push([hk, hv]);
+				seenHeaders.add(hk.toLowerCase());
+			}
 		}
 
 		// Read matching cookies from STomp's CookieStore using the exact same rules
@@ -505,10 +536,13 @@ export class SwEdgeBundleManager {
 			}
 		}
 
+		const baseFlags = this.readyState
+			? this.defaultFlags | PB_FLAG.SSR
+			: this.defaultFlags;
 		const encoded = encodePageBundleRequest({
 			url: opts.url.href,
 			method: methodUpper,
-			flags: applyCompressionFlags(this.defaultFlags, this.brotli, this.gzip),
+			flags: applyCompressionFlags(baseFlags, this.brotli, this.gzip),
 			headers: wireHeaders,
 			cacheHashes: this.cacheManifest.getHashes(),
 		});

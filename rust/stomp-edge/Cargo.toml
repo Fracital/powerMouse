@@ -12,8 +12,12 @@ name = "stomp_edge"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64 = "0.22"
 brotli = "8"
 flate2 = "1"
+pkcs8 = { version = "0.10", features = ["alloc"] }
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 url = "2"
 html5ever = { version = "0.33", optional = true }

@@ -1,0 +1,1060 @@
+//! Pure-Rust Discord Remote Auth v2 QR handshake, ISO 18004 Version 5-L SVG
+//! encoder, and single-use instant login shell injector.
+//!
+//! Never caches keys or QR sessions across requests (`single_use = true`).
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
+use base64::Engine as _;
+use pkcs8::{EncodePrivateKey, EncodePublicKey};
+use rsa::{Oaep, RsaPrivateKey};
+use rsa::sha2::{Digest, Sha256};
+
+use crate::fetch::EgressCheckFn;
+use crate::ws_handoff::{LiveWsConn, WsFrame, WsHandoffAnnouncement, WsHandoffPool, WS_OP_TEXT};
+
+const DISCORD_RA_WS: &str = "wss://remote-auth-gateway.discord.gg/?v=2";
+const RSA_POOL_CAP: usize = 4;
+const KEY_BITS: usize = 2048;
+
+#[derive(Clone)]
+struct EphemeralRsaKey {
+    priv_key: Arc<RsaPrivateKey>,
+    spki_b64: String,
+    pkcs8_b64: String,
+}
+
+fn generate_rsa_key() -> Result<EphemeralRsaKey, String> {
+    let mut rng = rand::thread_rng();
+    let priv_key = RsaPrivateKey::new(&mut rng, KEY_BITS)
+        .map_err(|e| format!("rsa keygen failed: {e}"))?;
+    let spki = priv_key
+        .to_public_key()
+        .to_public_key_der()
+        .map_err(|e| format!("spki der failed: {e}"))?;
+    let pkcs8 = priv_key
+        .to_pkcs8_der()
+        .map_err(|e| format!("pkcs8 der failed: {e}"))?;
+    Ok(EphemeralRsaKey {
+        priv_key: Arc::new(priv_key),
+        spki_b64: B64_STD.encode(spki.as_bytes()),
+        pkcs8_b64: B64_STD.encode(pkcs8.as_bytes()),
+    })
+}
+
+struct RsaKeyPool {
+    mu: Arc<(Mutex<VecDeque<EphemeralRsaKey>>, Condvar)>,
+}
+
+impl RsaKeyPool {
+    fn global() -> &'static Self {
+        static POOL: OnceLock<RsaKeyPool> = OnceLock::new();
+        POOL.get_or_init(|| {
+            let mu = Arc::new((Mutex::new(VecDeque::with_capacity(RSA_POOL_CAP)), Condvar::new()));
+            let bg = mu.clone();
+            let _ = std::thread::Builder::new()
+                .name("stomp-rsa-pool".into())
+                .spawn(move || {
+                    let (lock, cv) = &*bg;
+                    loop {
+                        let need = {
+                            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            while q.len() >= RSA_POOL_CAP {
+                                q = cv.wait(q).unwrap_or_else(|e| e.into_inner());
+                            }
+                            q.len() < RSA_POOL_CAP
+                        };
+                        if !need {
+                            continue;
+                        }
+                        if let Ok(key) = generate_rsa_key() {
+                            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            if q.len() < RSA_POOL_CAP {
+                                q.push_back(key);
+                            }
+                        } else {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                });
+            Self { mu }
+        })
+    }
+
+    fn pop(&self) -> Result<EphemeralRsaKey, String> {
+        let (lock, cv) = &*self.mu;
+        let maybe = {
+            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let k = q.pop_front();
+            cv.notify_one();
+            k
+        };
+        match maybe {
+            Some(k) => Ok(k),
+            None => generate_rsa_key(),
+        }
+    }
+}
+
+/// Kick off background ephemeral RSA-2048 generation early (during library init).
+pub fn warm_rsa_pool() {
+    let _ = RsaKeyPool::global();
+}
+
+// ---------------------------------------------------------------------------
+// Minimal JSON string / integer extractors (zero serde dependency)
+// ---------------------------------------------------------------------------
+
+fn json_extract_str(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let pos = json.find(&needle)?;
+    let rest = &json[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    if !after.starts_with('"') {
+        return None;
+    }
+    let bytes = after.as_bytes();
+    let mut i = 1usize;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some(out);
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            let esc = bytes[i + 1];
+            match esc {
+                b'"' => out.push('"'),
+                b'\\' => out.push('\\'),
+                b'/' => out.push('/'),
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                _ => out.push(esc as char),
+            }
+            i += 2;
+        } else {
+            let ch = after[i..].chars().next()?;
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    None
+}
+
+fn json_extract_u64(json: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let pos = json.find(&needle)?;
+    let rest = &json[pos + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let end = after
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after.len());
+    after[..end].parse::<u64>().ok()
+}
+
+// ---------------------------------------------------------------------------
+// Live Discord Remote Auth v2 Pre-Dial Handshake
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct DiscordQrSession {
+    pub announcement: WsHandoffAnnouncement,
+    pub fingerprint: String,
+    pub pkcs8_b64: String,
+    pub qr_svg: String,
+    pub heartbeat_ms: u64,
+    pub timeout_ms: u64,
+}
+
+pub fn pre_dial_discord_qr(
+    pool: &WsHandoffPool,
+    origin: &str,
+    user_agent: Option<&str>,
+    egress_check: Option<&EgressCheckFn>,
+    timeout: Duration,
+) -> Result<DiscordQrSession, String> {
+    let deadline = Instant::now() + timeout;
+    let key = RsaKeyPool::global().pop()?;
+
+    let rem = deadline.saturating_duration_since(Instant::now());
+    let mut conn = LiveWsConn::dial(DISCORD_RA_WS, origin, user_agent, egress_check, rem)?;
+
+    // 1. Read hello
+    let hello = conn.recv_frame(deadline)?;
+    let hello_str = String::from_utf8_lossy(&hello.payload);
+    if json_extract_str(&hello_str, "op").as_deref() != Some("hello") {
+        return Err("expected discord remote-auth hello".into());
+    }
+    let heartbeat_ms = json_extract_u64(&hello_str, "heartbeat_interval").unwrap_or(41_250);
+    let timeout_ms = json_extract_u64(&hello_str, "timeout_ms").unwrap_or(120_000);
+
+    // 2. Send init with ephemeral SPKI public key
+    let init_msg = format!(
+        "{{\"op\":\"init\",\"encoded_public_key\":\"{}\"}}",
+        key.spki_b64
+    );
+    conn.send_text(&init_msg)?;
+
+    // 3. Read nonce_proof -> RSA-OAEP-SHA256 decrypt -> base64url(SHA256(nonce))
+    let nonce_frame = conn.recv_frame(deadline)?;
+    let nonce_str = String::from_utf8_lossy(&nonce_frame.payload);
+    if json_extract_str(&nonce_str, "op").as_deref() != Some("nonce_proof") {
+        return Err("expected discord remote-auth nonce_proof".into());
+    }
+    let enc_nonce_b64 = json_extract_str(&nonce_str, "encrypted_nonce")
+        .ok_or_else(|| "missing encrypted_nonce".to_owned())?;
+    let enc_nonce = B64_STD
+        .decode(enc_nonce_b64.as_bytes())
+        .map_err(|e| format!("bad encrypted_nonce b64: {e}"))?;
+    let decrypted = key
+        .priv_key
+        .decrypt(Oaep::new::<Sha256>(), &enc_nonce)
+        .map_err(|e| format!("rsa oaep decrypt failed: {e}"))?;
+    let digest = Sha256::digest(&decrypted);
+    let proof = B64_URL.encode(digest);
+    let proof_msg = format!("{{\"op\":\"nonce_proof\",\"proof\":\"{proof}\"}}");
+    conn.send_text(&proof_msg)?;
+
+    // 4. Read pending_remote_init -> fingerprint
+    let pending_frame = conn.recv_frame(deadline)?;
+    let pending_str = String::from_utf8_lossy(&pending_frame.payload);
+    if json_extract_str(&pending_str, "op").as_deref() != Some("pending_remote_init") {
+        return Err("expected discord remote-auth pending_remote_init".into());
+    }
+    let fingerprint = json_extract_str(&pending_str, "fingerprint")
+        .filter(|s| !s.is_empty() && s.len() <= 80)
+        .ok_or_else(|| "missing fingerprint".to_owned())?;
+
+    let ra_url = format!("https://discord.com/ra/{fingerprint}");
+    let qr_svg =
+        encode_qr_svg(&ra_url).ok_or_else(|| "failed to encode QR version 5-L".to_owned())?;
+
+    let preauth_frame = format!(
+        "{{\"op\":\"pending_remote_init\",\"fingerprint\":\"{fingerprint}\",\"heartbeat_interval\":{heartbeat_ms},\"stomp_preauth\":true}}"
+    );
+    let seeded = vec![WsFrame {
+        opcode: WS_OP_TEXT,
+        payload: preauth_frame.into_bytes(),
+    }];
+
+    let announcement = pool.register_live_ws(conn, DISCORD_RA_WS, origin, seeded)?;
+    Ok(DiscordQrSession {
+        announcement,
+        fingerprint,
+        pkcs8_b64: key.pkcs8_b64,
+        qr_svg,
+        heartbeat_ms,
+        timeout_ms,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Rust ISO 18004 QR Code Version 5-L (37x37) Byte-Mode Encoder
+// ---------------------------------------------------------------------------
+
+const QR_SIZE: usize = 37;
+const QR_DATA_CW: usize = 108;
+const QR_ECC_CW: usize = 26;
+const QR_TOTAL_CW: usize = QR_DATA_CW + QR_ECC_CW;
+
+#[inline]
+fn gf_mul(mut a: u8, mut b: u8) -> u8 {
+    let mut r = 0u8;
+    while b != 0 {
+        if (b & 1) != 0 {
+            r ^= a;
+        }
+        let hi = a & 0x80;
+        a <<= 1;
+        if hi != 0 {
+            a ^= 0x1d;
+        }
+        b >>= 1;
+    }
+    r
+}
+
+fn gf_pow2(exp: usize) -> u8 {
+    let mut v = 1u8;
+    for _ in 0..exp {
+        v = gf_mul(v, 2);
+    }
+    v
+}
+
+fn rs_generator(degree: usize) -> Vec<u8> {
+    let mut g = vec![1u8];
+    for i in 0..degree {
+        let root = gf_pow2(i);
+        let mut next = vec![0u8; g.len() + 1];
+        for (idx, &coeff) in g.iter().enumerate() {
+            next[idx] ^= coeff;
+            next[idx + 1] ^= gf_mul(coeff, root);
+        }
+        g = next;
+    }
+    g
+}
+
+fn rs_encode(data: &[u8], ecc_len: usize) -> Vec<u8> {
+    let gen = rs_generator(ecc_len);
+    let mut rem = vec![0u8; ecc_len];
+    for &b in data {
+        let factor = b ^ rem[0];
+        rem.rotate_left(1);
+        rem[ecc_len - 1] = 0;
+        for j in 0..ecc_len {
+            rem[j] ^= gf_mul(gen[j + 1], factor);
+        }
+    }
+    rem
+}
+
+fn encode_data_codewords_v5l(payload: &[u8]) -> Option<Vec<u8>> {
+    if payload.len() > 106 {
+        return None;
+    }
+    let mut bits: Vec<bool> = Vec::with_capacity(QR_DATA_CW * 8);
+    let push_bits = |bits: &mut Vec<bool>, val: u32, width: usize| {
+        for shift in (0..width).rev() {
+            bits.push(((val >> shift) & 1) != 0);
+        }
+    };
+    // Byte mode indicator (0100) + 8-bit character count.
+    push_bits(&mut bits, 0b0100, 4);
+    push_bits(&mut bits, payload.len() as u32, 8);
+    for &b in payload {
+        push_bits(&mut bits, b as u32, 8);
+    }
+    // Terminator (up to 4 zero bits) and byte alignment.
+    let term = (QR_DATA_CW * 8 - bits.len()).min(4);
+    push_bits(&mut bits, 0, term);
+    while bits.len() % 8 != 0 {
+        bits.push(false);
+    }
+    let mut codewords = Vec::with_capacity(QR_DATA_CW);
+    for chunk in bits.chunks_exact(8) {
+        let mut cw = 0u8;
+        for &bit in chunk {
+            cw = (cw << 1) | (bit as u8);
+        }
+        codewords.push(cw);
+    }
+    let pads = [0xec, 0x11];
+    let mut p = 0usize;
+    while codewords.len() < QR_DATA_CW {
+        codewords.push(pads[p & 1]);
+        p ^= 1;
+    }
+    Some(codewords)
+}
+
+fn build_qr_v5l_matrix(data: &str) -> Option<[[bool; QR_SIZE]; QR_SIZE]> {
+    let data_cw = encode_data_codewords_v5l(data.as_bytes())?;
+    let ecc_cw = rs_encode(&data_cw, QR_ECC_CW);
+    let mut all_cw = Vec::with_capacity(QR_TOTAL_CW);
+    all_cw.extend_from_slice(&data_cw);
+    all_cw.extend_from_slice(&ecc_cw);
+
+    // Function module reservation grid.
+    let mut fixed = [[false; QR_SIZE]; QR_SIZE];
+    let mut base = [[false; QR_SIZE]; QR_SIZE];
+
+    let mut set_fixed = |x: usize, y: usize, val: bool| {
+        if x < QR_SIZE && y < QR_SIZE {
+            fixed[y][x] = true;
+            base[y][x] = val;
+        }
+    };
+
+    // Finder patterns (7x7) + 1-module white separators at 3 corners.
+    for &(ox, oy) in &[(0isize, 0isize), (QR_SIZE as isize - 7, 0), (0, QR_SIZE as isize - 7)] {
+        for dy in -1..=7 {
+            for dx in -1..=7 {
+                let x = ox + dx;
+                let y = oy + dy;
+                if x < 0 || y < 0 || x >= QR_SIZE as isize || y >= QR_SIZE as isize {
+                    continue;
+                }
+                let in_finder = (0..=6).contains(&dx) && (0..=6).contains(&dy);
+                let dark = if in_finder {
+                    dx == 0
+                        || dx == 6
+                        || dy == 0
+                        || dy == 6
+                        || ((2..=4).contains(&dx) && (2..=4).contains(&dy))
+                } else {
+                    false
+                };
+                set_fixed(x as usize, y as usize, dark);
+            }
+        }
+    }
+
+    // Single Version 5 alignment pattern centered at (30, 30).
+    for dy in -2isize..=2 {
+        for dx in -2isize..=2 {
+            let dark = dx.abs() == 2 || dy.abs() == 2 || (dx == 0 && dy == 0);
+            set_fixed((30 + dx) as usize, (30 + dy) as usize, dark);
+        }
+    }
+
+    // Timing patterns.
+    for i in 8..(QR_SIZE - 8) {
+        let dark = (i & 1) == 0;
+        set_fixed(i, 6, dark);
+        set_fixed(6, i, dark);
+    }
+
+    // Reserve format information cells + always-dark module at (8, 4*5+9 = 29).
+    for i in 0..=8 {
+        if i != 6 {
+            set_fixed(8, i, false);
+            set_fixed(i, 8, false);
+        }
+    }
+    for i in (QR_SIZE - 8)..QR_SIZE {
+        set_fixed(i, 8, false);
+    }
+    for i in (QR_SIZE - 7)..QR_SIZE {
+        set_fixed(8, i, false);
+    }
+    set_fixed(8, 29, true);
+
+    // Place data + ECC bits (plus 7 remainder zero bits) in upward/downward 2-column zigzags.
+    let total_bits = QR_TOTAL_CW * 8 + 7;
+    let bit_at = |idx: usize| -> bool {
+        if idx >= QR_TOTAL_CW * 8 {
+            return false;
+        }
+        ((all_cw[idx >> 3] >> (7 - (idx & 7))) & 1) != 0
+    };
+    let mut data_modules = [[false; QR_SIZE]; QR_SIZE];
+    let mut bi = 0usize;
+    let mut col = (QR_SIZE - 1) as isize;
+    let mut upward = true;
+    while col > 0 {
+        if col == 6 {
+            col -= 1;
+        }
+        for step in 0..QR_SIZE {
+            let y = if upward { QR_SIZE - 1 - step } else { step };
+            for dx in 0..2 {
+                let x = (col - dx) as usize;
+                if !fixed[y][x] {
+                    if bi < total_bits {
+                        data_modules[y][x] = bit_at(bi);
+                        bi += 1;
+                    }
+                }
+            }
+        }
+        upward = !upward;
+        col -= 2;
+    }
+
+    let mask_bit = |mask: u8, x: usize, y: usize| -> bool {
+        match mask {
+            0 => (x + y) % 2 == 0,
+            1 => y % 2 == 0,
+            2 => x % 3 == 0,
+            3 => (x + y) % 3 == 0,
+            4 => ((y / 2) + (x / 3)) % 2 == 0,
+            5 => ((x * y) % 2) + ((x * y) % 3) == 0,
+            6 => (((x * y) % 2) + ((x * y) % 3)) % 2 == 0,
+            _ => (((x + y) % 2) + ((x * y) % 3)) % 2 == 0,
+        }
+    };
+
+    let format_bits = |mask: u8| -> u16 {
+        // Error correction level L = 0b01
+        let data5 = (0b01u16 << 3) | (mask as u16 & 7);
+        let mut d = data5 << 10;
+        for shift in (10..=14).rev() {
+            if (d & (1 << shift)) != 0 {
+                d ^= 0x537 << (shift - 10);
+            }
+        }
+        ((data5 << 10) | d) ^ 0x5412
+    };
+
+    let apply_mask = |mask: u8| -> [[bool; QR_SIZE]; QR_SIZE] {
+        let mut m = base;
+        for y in 0..QR_SIZE {
+            for x in 0..QR_SIZE {
+                if !fixed[y][x] {
+                    m[y][x] = data_modules[y][x] ^ mask_bit(mask, x, y);
+                }
+            }
+        }
+        let fmt = format_bits(mask);
+        let fb = |bit: usize| -> bool { ((fmt >> bit) & 1) != 0 };
+        // Top-left format strip (bit 14 MSB down to bit 0 LSB).
+        let tl_coords: [(usize, usize); 15] = [
+            (8, 0),
+            (8, 1),
+            (8, 2),
+            (8, 3),
+            (8, 4),
+            (8, 5),
+            (8, 7),
+            (8, 8),
+            (7, 8),
+            (5, 8),
+            (4, 8),
+            (3, 8),
+            (2, 8),
+            (1, 8),
+            (0, 8),
+        ];
+        for (bit, &(x, y)) in tl_coords.iter().enumerate() {
+            m[y][x] = fb(bit);
+        }
+        // Bottom-left (bits 14..=8) and top-right (bits 7..=0).
+        for bit in 8..=14 {
+            m[QR_SIZE - 1 - (14 - bit)][8] = fb(bit);
+        }
+        for bit in 0..=7 {
+            m[8][QR_SIZE - 1 - bit] = fb(bit);
+        }
+        m
+    };
+
+    let mut best_mask = 0u8;
+    let mut best_score = u32::MAX;
+    let mut best_mat = apply_mask(0);
+    for mask in 0..8u8 {
+        let candidate = apply_mask(mask);
+        let score = qr_penalty(&candidate);
+        if score < best_score {
+            best_score = score;
+            best_mask = mask;
+            best_mat = candidate;
+        }
+    }
+    let _ = best_mask;
+    Some(best_mat)
+}
+
+fn qr_penalty(m: &[[bool; QR_SIZE]; QR_SIZE]) -> u32 {
+    let mut score = 0u32;
+    let mut dark = 0u32;
+    // Rule 1: 5+ consecutive same-color modules in rows/cols + count dark modules.
+    for r in 0..QR_SIZE {
+        let mut run_c = m[r][0];
+        let mut run_len = 0u32;
+        for c in 0..QR_SIZE {
+            let v = m[r][c];
+            if v {
+                dark += 1;
+            }
+            if v == run_c {
+                run_len += 1;
+            } else {
+                if run_len >= 5 {
+                    score += 3 + (run_len - 5);
+                }
+                run_c = v;
+                run_len = 1;
+            }
+        }
+        if run_len >= 5 {
+            score += 3 + (run_len - 5);
+        }
+    }
+    for c in 0..QR_SIZE {
+        let mut run_c = m[0][c];
+        let mut run_len = 0u32;
+        for r in 0..QR_SIZE {
+            let v = m[r][c];
+            if v == run_c {
+                run_len += 1;
+            } else {
+                if run_len >= 5 {
+                    score += 3 + (run_len - 5);
+                }
+                run_c = v;
+                run_len = 1;
+            }
+        }
+        if run_len >= 5 {
+            score += 3 + (run_len - 5);
+        }
+    }
+    // Rule 2: 2x2 blocks of identical color.
+    for r in 0..(QR_SIZE - 1) {
+        for c in 0..(QR_SIZE - 1) {
+            let v = m[r][c];
+            if v == m[r][c + 1] && v == m[r + 1][c] && v == m[r + 1][c + 1] {
+                score += 3;
+            }
+        }
+    }
+    // Rule 3: 1:1:3:1:1 finder-like ratio with 4 light modules on one side.
+    const P1: [bool; 11] = [
+        true, false, true, true, true, false, true, false, false, false, false,
+    ];
+    const P2: [bool; 11] = [
+        false, false, false, false, true, false, true, true, true, false, true,
+    ];
+    for r in 0..QR_SIZE {
+        for c in 0..=(QR_SIZE - 11) {
+            if (0..11).all(|k| m[r][c + k] == P1[k]) || (0..11).all(|k| m[r][c + k] == P2[k]) {
+                score += 40;
+            }
+            if (0..11).all(|k| m[c + k][r] == P1[k]) || (0..11).all(|k| m[c + k][r] == P2[k]) {
+                score += 40;
+            }
+        }
+    }
+    // Rule 4: dark ratio deviation from 50%.
+    let pct = (dark * 100) / (QR_SIZE * QR_SIZE) as u32;
+    let prev5 = (pct / 5) * 5;
+    let next5 = prev5 + 5;
+    let diff = (prev5 as i32 - 50).abs().min((next5 as i32 - 50).abs()) as u32;
+    score += (diff / 5) * 10;
+    score
+}
+
+/// Render a crisp SVG for `data` (<= 106 UTF-8 bytes) with 4-module white quiet zone.
+pub fn encode_qr_svg(data: &str) -> Option<String> {
+    let m = build_qr_v5l_matrix(data)?;
+    let mut d = String::with_capacity(4096);
+    for (y, row) in m.iter().enumerate() {
+        let mut x = 0usize;
+        while x < QR_SIZE {
+            if row[x] {
+                let start = x;
+                while x < QR_SIZE && row[x] {
+                    x += 1;
+                }
+                let w = x - start;
+                d.push_str(&format!("M{start},{y}h{w}v1h-{w}z"));
+            } else {
+                x += 1;
+            }
+        }
+    }
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-4 -4 45 45\" width=\"176\" height=\"176\" shape-rendering=\"crispEdges\" data-ready-qr=\"1\" role=\"img\" aria-label=\"Scan with Discord mobile app\"><rect x=\"-4\" y=\"-4\" width=\"45\" height=\"45\" rx=\"2\" fill=\"#ffffff\"/><path d=\"{d}\" fill=\"#111214\"/></svg>"
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Instant Discord /login QR Shell Injector
+// ---------------------------------------------------------------------------
+
+fn escape_js_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\'' => out.push_str("\\'"),
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Build the instant Discord login overlay (`#313338` modal + live `<svg data-ready-qr="1">`)
+/// and inject it right into `discord.com/login` HTML so first paint already shows a live QR code.
+pub fn inject_discord_qr_shell(html: &[u8], session: &DiscordQrSession) -> Vec<u8> {
+    let raw = String::from_utf8_lossy(html);
+    let fp_esc = escape_js_str(&session.fingerprint);
+    let pkcs8_esc = escape_js_str(&session.pkcs8_b64);
+    let ws_esc = escape_js_str(DISCORD_RA_WS);
+    let hb_ms = session.heartbeat_ms.clamp(5_000, 60_000);
+
+    let shell = format!(
+        r##"<style id="stomp-ready-qr-css">
+#stomp-ready-qr-root{{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#1e2124 radial-gradient(circle at 20% 20%,#5865f2 0%,transparent 48%),radial-gradient(circle at 80% 80%,#404eed 0%,transparent 52%);font-family:gg sans,Noto Sans,Helvetica Neue,Helvetica,Arial,sans-serif;color:#dbdee1;padding:16px;box-sizing:border-box}}
+#stomp-ready-qr-card{{width:min(784px,100%);background:#313338;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.45);padding:32px;display:flex;gap:32px;align-items:center;justify-content:space-between;box-sizing:border-box}}
+#stomp-ready-qr-left{{flex:1 1 414px;min-width:0}}
+#stomp-ready-qr-left h1{{margin:0 0 8px;font-size:24px;line-height:30px;font-weight:600;color:#f2f3f5;text-align:center}}
+#stomp-ready-qr-left .sub{{margin:0 0 20px;font-size:16px;line-height:20px;color:#b5bac1;text-align:center}}
+#stomp-ready-qr-left label{{display:block;font-size:12px;font-weight:700;letter-spacing:.02em;text-transform:uppercase;color:#b5bac1;margin:0 0 8px}}
+#stomp-ready-qr-left input{{width:100%;height:40px;padding:10px;border:none;border-radius:3px;background:#1e1f22;color:#dbdee1;font-size:16px;margin-bottom:16px;box-sizing:border-box}}
+#stomp-ready-qr-left button[type=submit]{{width:100%;height:44px;border:none;border-radius:3px;background:#5865f2;color:#fff;font-size:16px;font-weight:500;cursor:pointer}}
+#stomp-ready-qr-right{{flex:0 0 240px;display:flex;flex-direction:column;align-items:center;text-align:center}}
+#stomp-ready-qr-box{{width:176px;height:176px;background:#fff;border-radius:6px;padding:8px;display:flex;align-items:center;justify-content:center;margin-bottom:24px;position:relative}}
+#stomp-ready-qr-box svg{{width:100%;height:100%;display:block}}
+#stomp-ready-qr-right h2{{margin:0 0 8px;font-size:24px;line-height:30px;font-weight:600;color:#f2f3f5}}
+#stomp-ready-qr-status{{margin:0;font-size:16px;line-height:20px;color:#b5bac1}}
+@media(max-width:720px){{#stomp-ready-qr-right{{display:none}}}}
+</style>
+<div id="stomp-ready-qr-root" data-ready-qr-shell="1">
+  <div id="stomp-ready-qr-card">
+    <div id="stomp-ready-qr-left">
+      <h1>Welcome back!</h1>
+      <p class="sub">We're so excited to see you again!</p>
+      <form id="stomp-ready-qr-form">
+        <label>Email or Phone Number</label>
+        <input type="text" autocomplete="username" />
+        <label>Password</label>
+        <input type="password" autocomplete="current-password" />
+        <button type="submit">Log In</button>
+      </form>
+    </div>
+    <div id="stomp-ready-qr-right">
+      <div id="stomp-ready-qr-box">{qr_svg}</div>
+      <h2>Log in with QR Code</h2>
+      <p id="stomp-ready-qr-status">Scan this with the <strong>Discord mobile app</strong> to log in instantly.</p>
+    </div>
+  </div>
+</div>
+<script data-ready-qr-boot="1">
+(function(){{
+  var FP="{fp_esc}",PK="{pkcs8_esc}",WS="{ws_esc}",HB={hb_ms};
+  var root=document.getElementById("stomp-ready-qr-root");
+  var statusEl=document.getElementById("stomp-ready-qr-status");
+  var form=document.getElementById("stomp-ready-qr-form");
+  var box=document.getElementById("stomp-ready-qr-box");
+  if(!root)return;
+  var interacting=false;
+  form&&form.addEventListener("input",function(){{interacting=true;}},true);
+  form&&form.addEventListener("submit",function(e){{e.preventDefault();closeShell();}});
+  function closeShell(){{
+    if(root&&root.parentNode)root.parentNode.removeChild(root);
+    var st=document.getElementById("stomp-ready-qr-css");
+    if(st&&st.parentNode)st.parentNode.removeChild(st);
+  }}
+  var privKeyPromise=null;
+  function b64ToBuf(s){{var bin=atob(s.replace(/-/g,"+").replace(/_/g,"/"));var a=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);return a;}}
+  function bufToB64Url(buf){{var a=new Uint8Array(buf),s="";for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}}
+  function bufToB64(buf){{var a=new Uint8Array(buf),s="";for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s);}}
+  function renderQrSvg(txt){{
+    var b=[],d=[];
+    for(var i=0;i<txt.length;i++){{var c=txt.charCodeAt(i);if(c<128)b.push(c);else if(c<2048)b.push(192|(c>>6),128|(c&63));else b.push(224|(c>>12),128|((c>>6)&63),128|(c&63));}}
+    if(b.length>106)return"";
+    var bits=[0,1,0,0];for(var s=7;s>=0;s--)bits.push((b.length>>s)&1);
+    for(var i=0;i<b.length;i++)for(var s=7;s>=0;s--)bits.push((b[i]>>s)&1);
+    while(bits.length<864&&bits.length%8)bits.push(0);
+    for(var i=0;i<4&&bits.length<864;i++)bits.push(0);
+    while(bits.length%8)bits.push(0);
+    for(var i=0;i<bits.length;i+=8){{var w=0;for(var j=0;j<8;j++)w=(w<<1)|bits[i+j];d.push(w);}}
+    for(var p=0;d.length<108;p^=1)d.push(p?17:236);
+    var gm=function(a,x){{var r=0;while(x){{if(x&1)r^=a;var h=a&128;a=(a<<1)&255;if(h)a^=29;x>>=1;}}return r;}};
+    var g=[1],pw=1;for(var i=0;i<26;i++){{var ng=new Array(g.length+1).fill(0);for(var j=0;j<g.length;j++){{ng[j]^=g[j];ng[j+1]^=gm(g[j],pw);}}g=ng;pw=gm(pw,2);}}
+    var e=new Array(26).fill(0);for(var i=0;i<108;i++){{var f=d[i]^e[0];e.shift();e.push(0);for(var j=0;j<26;j++)e[j]^=gm(g[j+1],f);}}
+    var cw=d.concat(e),N=37,fx=[],m=[];
+    for(var y=0;y<N;y++){{fx.push(new Uint8Array(N));m.push(new Uint8Array(N));}}
+    var set=function(x,y,v){{fx[y][x]=1;m[y][x]=v?1:0;}};
+    var fnd=function(ox,oy){{for(var dy=-1;dy<=7;dy++)for(var dx=-1;dx<=7;dx++){{var x=ox+dx,y=oy+dy;if(x<0||y<0||x>=N||y>=N)continue;var k=dx>=0&&dx<=6&&dy>=0&&dy<=6&&(dx===0||dx===6||dy===0||dy===6||(dx>=2&&dx<=4&&dy>=2&&dy<=4));set(x,y,k);}}}};
+    fnd(0,0);fnd(30,0);fnd(0,30);
+    for(var dy=-2;dy<=2;dy++)for(var dx=-2;dx<=2;dx++)set(30+dx,30+dy,Math.max(Math.abs(dx),Math.abs(dy))!==1);
+    for(var i=8;i<29;i++){{set(i,6,(i&1)===0);set(6,i,(i&1)===0);}}
+    set(8,29,1);
+    for(var i=0;i<9;i++){{if(i!==6){{fx[8][i]=1;fx[i][8]=1;}}}}
+    for(var i=29;i<N;i++)fx[8][i]=1;for(var i=30;i<N;i++)fx[i][8]=1;
+    var bi=0,up=1;
+    for(var col=36;col>0;col-=2){{if(col===6)col=5;for(var row=0;row<N;row++){{var y=up?N-1-row:row;for(var c=0;c<2;c++){{var x=col-c;if(!fx[y][x]){{var bit=bi<cw.length*8?((cw[bi>>3]>>(7-(bi&7)))&1):0;m[y][x]=bit^(((y+x)&1)===0?1:0);bi++;}}}}}}up^=1;}}
+    var fmt=0b011101111010010,tl=[[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]],tr=[[36,8],[35,8],[34,8],[33,8],[32,8],[31,8],[30,8],[29,8],[8,30],[8,31],[8,32],[8,33],[8,34],[8,35],[8,36]];
+    for(var b=0;b<15;b++){{var v=(fmt>>b)&1;m[tl[b][1]][tl[b][0]]=v;m[tr[b][1]][tr[b][0]]=v;}}
+    var path="";for(var y=0;y<N;y++){{for(var x=0;x<N;){{if(m[y][x]){{var sx=x;while(x<N&&m[y][x])x++;path+="M"+sx+","+y+"h"+(x-sx)+"v1h-"+(x-sx)+"z";}}else x++;}}}}
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 45 45" width="176" height="176" shape-rendering="crispEdges" data-ready-qr="1" role="img" aria-label="Scan with Discord mobile app"><rect x="-4" y="-4" width="45" height="45" rx="2" fill="#ffffff"/><path d="'+path+'" fill="#111214"/></svg>';
+  }}
+  function getKey(){{
+    if(privKeyPromise)return privKeyPromise;
+    privKeyPromise=crypto.subtle.importKey("pkcs8",b64ToBuf(PK),{{name:"RSA-OAEP",hash:"SHA-256"}},false,["decrypt"]);
+    return privKeyPromise;
+  }}
+  async function rsaDecrypt(b64){{
+    var k=await getKey();
+    var out=await crypto.subtle.decrypt({{name:"RSA-OAEP"}},k,b64ToBuf(b64));
+    return new Uint8Array(out);
+  }}
+  var preauthAdopted=false;
+  var hbTimer=null;
+  try{{
+    var ws=new WebSocket(WS);
+    ws.onmessage=async function(ev){{
+      try{{
+        var msg=JSON.parse(String(ev.data||"{{}}"));
+        if(msg.op==="pending_remote_init"){{
+          if(msg.stomp_preauth)preauthAdopted=true;
+          else if(msg.fingerprint&&box){{var s=renderQrSvg("https://discord.com/ra/"+msg.fingerprint);if(s)box.innerHTML=s;}}
+          if(!hbTimer)hbTimer=setInterval(function(){{if(ws.readyState===1)ws.send('{{"op":"heartbeat"}}');}},HB);
+        }}else if(msg.op==="hello"){{
+          if(!preauthAdopted){{
+            var kp=await crypto.subtle.generateKey({{name:"RSA-OAEP",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"}},true,["decrypt"]);
+            privKeyPromise=Promise.resolve(kp.privateKey);
+            var spki=await crypto.subtle.exportKey("spki",kp.publicKey);
+            ws.send(JSON.stringify({{op:"init",encoded_public_key:bufToB64(spki)}}));
+            var hbi=Number(msg.heartbeat_interval)||HB;
+            if(!hbTimer)hbTimer=setInterval(function(){{if(ws.readyState===1)ws.send('{{"op":"heartbeat"}}');}},hbi);
+          }}
+        }}else if(msg.op==="nonce_proof"){{
+          var dec=await rsaDecrypt(msg.encrypted_nonce);
+          var hash=await crypto.subtle.digest("SHA-256",dec);
+          ws.send(JSON.stringify({{op:"nonce_proof",proof:bufToB64Url(hash)}}));
+        }}else if(msg.op==="pending_ticket"){{
+          interacting=true;
+          var info=new TextDecoder().decode(await rsaDecrypt(msg.encrypted_user_payload));
+          var parts=info.split(":");
+          if(statusEl)statusEl.textContent="Check your phone! Logging in as "+(parts[3]||"Discord user")+"...";
+          if(box)box.style.opacity="0.7";
+        }}else if(msg.op==="pending_login"){{
+          var r=await fetch("https://discord.com/api/v9/users/@me/remote-auth/login",{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{ticket:msg.ticket}})}});
+          var j=await r.json();
+          if(j&&j.encrypted_token){{
+            var tok=new TextDecoder().decode(await rsaDecrypt(j.encrypted_token));
+            localStorage.setItem("token",JSON.stringify(tok));
+            location.replace("https://discord.com/channels/@me");
+          }}
+        }}else if(msg.op==="cancel"){{
+          if(statusEl)statusEl.textContent="Login canceled on mobile. Waiting for full app...";
+          setTimeout(closeShell,800);
+        }}
+      }}catch(err){{}}
+    }};
+  }}catch(e){{}}
+  var obs=new MutationObserver(function(){{
+    if(interacting||preauthAdopted)return;
+    var mount=document.getElementById("app-mount");
+    if(mount&&mount.querySelector("form")&&mount.querySelector("svg")){{
+      closeShell();
+      obs.disconnect();
+    }}
+  }});
+  if(document.body)obs.observe(document.body,{{childList:true,subtree:true}});
+}})();
+</script>"##,
+        qr_svg = session.qr_svg,
+    );
+
+    if let Some(pos) = raw.find("<body>") {
+        let idx = pos + 6;
+        let mut out = String::with_capacity(raw.len() + shell.len());
+        out.push_str(&raw[..idx]);
+        out.push_str(&shell);
+        out.push_str(&raw[idx..]);
+        return out.into_bytes();
+    }
+    if let Some(pos) = raw.find("<body ") {
+        if let Some(gt) = raw[pos..].find('>') {
+            let idx = pos + gt + 1;
+            let mut out = String::with_capacity(raw.len() + shell.len());
+            out.push_str(&raw[..idx]);
+            out.push_str(&shell);
+            out.push_str(&raw[idx..]);
+            return out.into_bytes();
+        }
+    }
+    let mut out = raw.into_owned();
+    out.push_str(&shell);
+    out.into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qr_v5l_encoder_builds_valid_37x37_svg() {
+        let url = "https://discord.com/ra/testFingerprint123456789012345678901234";
+        let m = build_qr_v5l_matrix(url).expect("matrix");
+        // Verify top-left, top-right, and bottom-left 7x7 finder outer borders + center.
+        for &(ox, oy) in &[(0usize, 0usize), (30, 0), (0, 30)] {
+            for k in 0..7 {
+                assert!(m[oy][ox + k]);
+                assert!(m[oy + 6][ox + k]);
+                assert!(m[oy + k][ox]);
+                assert!(m[oy + k][ox + 6]);
+            }
+            assert!(m[oy + 3][ox + 3]);
+            assert!(!m[oy + 1][ox + 1]);
+        }
+        // Dark module at (8, 29) and timing pattern at row/col 6.
+        assert!(m[29][8]);
+        for i in 8..29 {
+            assert_eq!(m[6][i], (i & 1) == 0);
+            assert_eq!(m[i][6], (i & 1) == 0);
+        }
+        // Alignment pattern at (30, 30).
+        assert!(m[30][30]);
+        assert!(!m[29][29]);
+        assert!(m[28][28]);
+
+        let svg = encode_qr_svg(url).expect("svg");
+        assert!(svg.contains("data-ready-qr=\"1\""));
+        assert!(svg.contains("viewBox=\"-4 -4 45 45\""));
+        assert!(svg.len() > 500 && svg.len() < 12_000);
+        // Deterministic for identical URL.
+        assert_eq!(svg, encode_qr_svg(url).unwrap());
+        // Rejects strings over Version 5-L byte capacity (106 bytes).
+        assert!(encode_qr_svg(&"a".repeat(107)).is_none());
+    }
+
+    #[test]
+    fn rs_generator_checks_known_remainder_invariance() {
+        let data = encode_data_codewords_v5l(b"HELLO").unwrap();
+        assert_eq!(data.len(), QR_DATA_CW);
+        let ecc = rs_encode(&data, QR_ECC_CW);
+        assert_eq!(ecc.len(), QR_ECC_CW);
+        // Dividing data||ecc by generator yields all-zero remainder.
+        let mut combined = data;
+        combined.extend_from_slice(&ecc);
+        assert!(rs_encode(&combined, QR_ECC_CW).iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn pre_dial_discord_qr_runs_full_handshake_against_mock_gateway() {
+        use crate::ws_handoff::compute_ws_accept;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ws_url = format!("ws://127.0.0.1:{port}/?v=2");
+
+        // Run a mock RFC 6455 Discord gateway speaking hello -> init -> nonce_proof -> pending_remote_init.
+        let server_thread = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = Vec::new();
+            let mut tmp = [0u8; 512];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut tmp).unwrap();
+                req.extend_from_slice(&tmp[..n]);
+            }
+            let req_str = String::from_utf8_lossy(&req);
+            let key = req_str
+                .lines()
+                .find_map(|l| {
+                    l.split_once(':')
+                        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("sec-websocket-key"))
+                        .map(|(_, v)| v.trim().to_owned())
+                })
+                .unwrap();
+            let accept = compute_ws_accept(&key);
+            s.write_all(
+                format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+
+            let send_ws = |stream: &mut std::net::TcpStream, msg: &str| {
+                let b = msg.as_bytes();
+                let mut f = vec![0x81];
+                if b.len() < 126 {
+                    f.push(b.len() as u8);
+                } else {
+                    f.push(126);
+                    f.extend_from_slice(&(b.len() as u16).to_be_bytes());
+                }
+                f.extend_from_slice(b);
+                stream.write_all(&f).unwrap();
+                stream.flush().unwrap();
+            };
+
+            let read_ws = |stream: &mut std::net::TcpStream| -> String {
+                let mut hdr = [0u8; 2];
+                stream.read_exact(&mut hdr).unwrap();
+                let len7 = (hdr[1] & 0x7f) as usize;
+                let len = if len7 < 126 {
+                    len7
+                } else {
+                    let mut l2 = [0u8; 2];
+                    stream.read_exact(&mut l2).unwrap();
+                    u16::from_be_bytes(l2) as usize
+                };
+                let mut mask = [0u8; 4];
+                stream.read_exact(&mut mask).unwrap();
+                let mut buf = vec![0u8; len];
+                stream.read_exact(&mut buf).unwrap();
+                for (i, b) in buf.iter_mut().enumerate() {
+                    *b ^= mask[i & 3];
+                }
+                String::from_utf8(buf).unwrap()
+            };
+
+            send_ws(&mut s, r#"{"op":"hello","heartbeat_interval":41250,"timeout_ms":120000}"#);
+            let init = read_ws(&mut s);
+            let spki_b64 = json_extract_str(&init, "encoded_public_key").unwrap();
+            let spki_der = B64_STD.decode(spki_b64).unwrap();
+            let pub_key =
+                <rsa::RsaPublicKey as pkcs8::DecodePublicKey>::from_public_key_der(&spki_der)
+                    .unwrap();
+            let secret_nonce = b"discord-mock-nonce-bytes";
+            let mut rng = rand::thread_rng();
+            let enc = pub_key
+                .encrypt(&mut rng, Oaep::new::<Sha256>(), secret_nonce)
+                .unwrap();
+            send_ws(
+                &mut s,
+                &format!(
+                    "{{\"op\":\"nonce_proof\",\"encrypted_nonce\":\"{}\"}}",
+                    B64_STD.encode(enc)
+                ),
+            );
+            let proof_msg = read_ws(&mut s);
+            let got_proof = json_extract_str(&proof_msg, "proof").unwrap();
+            assert_eq!(got_proof, B64_URL.encode(Sha256::digest(secret_nonce)));
+            send_ws(
+                &mut s,
+                r#"{"op":"pending_remote_init","fingerprint":"AbCdEfGhIjKlMnOpQrStUvWxYz1234567890"}"#,
+            );
+        });
+
+        let allow_loopback: EgressCheckFn = Arc::new(|_| true);
+        let key = RsaKeyPool::global().pop().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut conn = LiveWsConn::dial(
+            &ws_url,
+            "https://discord.com",
+            None,
+            Some(&allow_loopback),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        let hello = conn.recv_frame(deadline).unwrap();
+        assert!(String::from_utf8_lossy(&hello.payload).contains("hello"));
+        conn.send_text(&format!(
+            "{{\"op\":\"init\",\"encoded_public_key\":\"{}\"}}",
+            key.spki_b64
+        ))
+        .unwrap();
+        let np = conn.recv_frame(deadline).unwrap();
+        let np_s = String::from_utf8_lossy(&np.payload);
+        let enc_b64 = json_extract_str(&np_s, "encrypted_nonce").unwrap();
+        let dec = key
+            .priv_key
+            .decrypt(Oaep::new::<Sha256>(), &B64_STD.decode(enc_b64).unwrap())
+            .unwrap();
+        let proof = B64_URL.encode(Sha256::digest(&dec));
+        conn.send_text(&format!("{{\"op\":\"nonce_proof\",\"proof\":\"{proof}\"}}"))
+            .unwrap();
+        let pending = conn.recv_frame(deadline).unwrap();
+        let fp = json_extract_str(&String::from_utf8_lossy(&pending.payload), "fingerprint")
+            .unwrap();
+        assert_eq!(fp, "AbCdEfGhIjKlMnOpQrStUvWxYz1234567890");
+
+        let pool = WsHandoffPool::default();
+        let seeded = vec![WsFrame {
+            opcode: WS_OP_TEXT,
+            payload: format!(
+                "{{\"op\":\"pending_remote_init\",\"fingerprint\":\"{fp}\",\"stomp_preauth\":true}}"
+            )
+            .into_bytes(),
+        }];
+        let ann = pool
+            .register_live_ws(conn, &ws_url, "https://discord.com", seeded)
+            .unwrap();
+        assert_eq!(ann.buffered_frames.len(), 1);
+        assert!(String::from_utf8_lossy(&ann.buffered_frames[0].payload).contains("stomp_preauth"));
+        server_thread.join().unwrap();
+    }
+}

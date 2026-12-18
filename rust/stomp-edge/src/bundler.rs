@@ -6,21 +6,28 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+#[cfg(feature = "ready")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::compress::{
+    compress_entry_with, EntryCodec, DEFAULT_BROTLI_QUALITY, DEFAULT_GZIP_LEVEL,
+};
+use crate::discord_qr::{pre_dial_discord_qr, DiscordQrSession};
 use crate::discover::{
     discover_css_subresources, discover_html_subresources_with_viewport, parse_viewport_hints,
     DiscoveredResource,
 };
-use crate::compress::{
-    compress_entry_with, EntryCodec, DEFAULT_BROTLI_QUALITY, DEFAULT_GZIP_LEVEL,
-};
 use crate::fetch::{EgressCheckFn, FetchRequest, FetchResponse, Fetcher};
+#[cfg(feature = "ready")]
+use crate::ready;
 use crate::wire::{
     decode_request, encode_response_frame, encode_trailer_payload, fnv1a_64_url, response_key,
-    BundleEntry, TrailerStats, ENCODING_RAW, ENTRY_CACHE_HIT_ACK, ENTRY_CSS, ENTRY_FONT,
-    ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, ENTRY_WS_HANDOFF, FLAG_BROTLI, FLAG_CSS,
-    FLAG_FONTS, FLAG_GZIP, FLAG_ICONS,
+    BundleEntry, TrailerStats, ENCODING_RAW, ENTRY_CACHE_HIT_ACK, ENTRY_CSS,
+    ENTRY_FONT, ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, ENTRY_WS_HANDOFF, FLAG_BROTLI,
+    FLAG_CSS, FLAG_FONTS, FLAG_GZIP, FLAG_ICONS, FLAG_SSR,
 };
+#[cfg(feature = "ready")]
+use crate::wire::ENTRY_DOM_SNAPSHOT;
 use crate::ws_handoff::{
     pre_dial_targets_for_url, WsHandoffAnnouncement, WsHandoffPool, DEFAULT_DIAL_TIMEOUT,
     FIRST_FRAME_WAIT,
@@ -44,12 +51,12 @@ pub struct BundlerConfig {
 impl Default for BundlerConfig {
     fn default() -> Self {
         Self {
-            max_subresources: 64,
-            max_workers: 16,
+            max_subresources: 128,
+            max_workers: 24,
             timeout_ms: 8000,
             subresource_timeout_ms: 4000,
             max_entry_bytes: 4 * 1024 * 1024,
-            max_bundle_bytes: 8 * 1024 * 1024,
+            max_bundle_bytes: 16 * 1024 * 1024,
             redis_ttl_ms: 300_000,
             brotli_quality: DEFAULT_BROTLI_QUALITY,
             gzip_level: DEFAULT_GZIP_LEVEL,
@@ -62,7 +69,7 @@ impl BundlerConfig {
     pub fn from_json_str(json: &str) -> Self {
         let mut cfg = Self::default();
         if let Some(v) = extract_json_u64(json, "max_subresources") {
-            cfg.max_subresources = (v as usize).clamp(1, 256);
+            cfg.max_subresources = (v as usize).clamp(1, 512);
         }
         if let Some(v) = extract_json_u64(json, "max_workers") {
             cfg.max_workers = (v as usize).clamp(1, 32);
@@ -258,6 +265,66 @@ pub(crate) fn compute_sec_fetch_site(initiator_url: Option<&str>, target_url: &s
     }
 }
 
+fn is_internal_bundle_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("x-stomp-viewport") || name.eq_ignore_ascii_case("x-stomp-screen")
+}
+
+fn is_discord_login_url(raw_url: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    (u.scheme() == "https" || u.scheme() == "http")
+        && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("discord.com"))
+        && u.path().starts_with("/login")
+}
+
+enum PreDialOutcome {
+    Qr(DiscordQrSession),
+    Raw(WsHandoffAnnouncement),
+}
+
+fn spawn_ws_pre_dial(
+    target_url: &str,
+    want_qr_handshake: bool,
+    pool: &Arc<WsHandoffPool>,
+    req_ua: Option<&str>,
+    ws_egress_check: Option<&EgressCheckFn>,
+    dial_timeout: Duration,
+) -> Vec<std::thread::JoinHandle<Option<PreDialOutcome>>> {
+    let mut handles = Vec::new();
+    let targets = pre_dial_targets_for_url(target_url);
+    for target in targets {
+        let p = pool.clone();
+        let ws_url = target.ws_url;
+        let origin = target.origin;
+        let ua = req_ua.map(str::to_owned);
+        let egress = ws_egress_check.cloned();
+        let use_qr = want_qr_handshake
+            && is_discord_login_url(target_url)
+            && ws_url.contains("remote-auth-gateway.discord.gg");
+        handles.push(std::thread::spawn(move || {
+            if use_qr {
+                if let Ok(sess) =
+                    pre_dial_discord_qr(&p, &origin, ua.as_deref(), egress.as_ref(), dial_timeout)
+                {
+                    return Some(PreDialOutcome::Qr(sess));
+                }
+            }
+            p.pre_dial(
+                &ws_url,
+                &origin,
+                ua.as_deref(),
+                egress.as_ref(),
+                dial_timeout,
+                FIRST_FRAME_WAIT,
+            )
+            .ok()
+            .map(PreDialOutcome::Raw)
+        }));
+    }
+    handles
+}
+
 fn sanitize_and_stamp_request_headers(
     headers: &[(String, String)],
     target_url: &str,
@@ -265,7 +332,7 @@ fn sanitize_and_stamp_request_headers(
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = headers
         .iter()
-        .filter(|(k, _)| !is_spoofable_ip_header(k))
+        .filter(|(k, _)| !is_spoofable_ip_header(k) && !is_internal_bundle_header(k))
         .cloned()
         .collect();
     let referer = out
@@ -317,6 +384,10 @@ fn subresource_request_headers_for(
             || lower == "sec-ch-ua"
             || lower == "sec-ch-ua-mobile"
             || lower == "sec-ch-ua-platform"
+            || lower == "sec-ch-viewport-width"
+            || lower == "sec-ch-viewport-height"
+            || lower == "sec-ch-dpr"
+            || lower == "sec-ch-prefers-color-scheme"
         {
             out.push((k.clone(), v.clone()));
         } else if lower == "cookie" && site != "cross-site" {
@@ -416,30 +487,21 @@ where
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
         .map(|(_, v)| v.clone());
-    let mut ws_handles: Vec<std::thread::JoinHandle<Option<WsHandoffAnnouncement>>> = Vec::new();
-    let initial_ws_targets = pre_dial_targets_for_url(&req.url);
+    let viewport = parse_viewport_hints(&req.headers);
+    let want_ssr = (req.flags & FLAG_SSR) != 0;
+    let mut ws_handles: Vec<std::thread::JoinHandle<Option<PreDialOutcome>>> = Vec::new();
     if let Some(pool) = ws_pool.as_ref() {
         let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
             .max(Duration::from_millis(1000))
             .min(DEFAULT_DIAL_TIMEOUT);
-        for target in &initial_ws_targets {
-            let p = pool.clone();
-            let ws_url = target.ws_url.clone();
-            let origin = target.origin.clone();
-            let ua = req_ua.clone();
-            let egress = ws_egress_check.clone();
-            ws_handles.push(std::thread::spawn(move || {
-                p.pre_dial(
-                    &ws_url,
-                    &origin,
-                    ua.as_deref(),
-                    egress.as_ref(),
-                    dial_timeout,
-                    FIRST_FRAME_WAIT,
-                )
-                .ok()
-            }));
-        }
+        ws_handles = spawn_ws_pre_dial(
+            &req.url,
+            want_ssr,
+            pool,
+            req_ua.as_deref(),
+            ws_egress_check.as_ref(),
+            dial_timeout,
+        );
     }
 
     // Negotiate entry codec: prefer Brotli when both are offered, fall back
@@ -492,6 +554,7 @@ where
 
     let doc_final_url = doc_resp.final_url.clone();
     total_bundle_bytes.fetch_add(doc_resp.body.len(), Ordering::Relaxed);
+    let doc_clean_headers = clean_response_headers(&doc_resp.headers, true);
     let doc_entry = BundleEntry {
         entry_type: ENTRY_HTML,
         encoding: ENCODING_RAW,
@@ -499,12 +562,24 @@ where
         url_hash: fnv1a_64_url(&doc_final_url),
         final_url: doc_final_url.clone(),
         content_type: doc_resp.content_type.clone(),
-        headers: clean_response_headers(&doc_resp.headers, true),
+        headers: doc_clean_headers.clone(),
         payload: doc_resp.body.clone(),
     };
 
-    // Emit HTML immediately so the browser can start hydrating on RTT 1.
-    if !emit_entry(&doc_entry, false) {
+    let is_html = doc_resp.content_type.is_empty()
+        || doc_resp.content_type.to_ascii_lowercase().contains("html");
+    #[cfg(feature = "ready")]
+    let ready_rule = if want_ssr && is_html && (200..300).contains(&doc_resp.status) {
+        ready::match_exact_ready_rule(ready::DEFAULT_RULES, &doc_final_url)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "ready"))]
+    let ready_rule: Option<()> = None;
+
+    // Emit HTML immediately for non-ready routes so the browser starts hydrating on RTT 1;
+    // ready routes wait until collected CSS/images/QR complete and emit WS_HANDOFF -> READY -> HTML fallback.
+    if ready_rule.is_none() && !emit_entry(&doc_entry, false) {
         return Err("client aborted during HTML emit".into());
     }
 
@@ -515,36 +590,23 @@ where
             let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
                 .max(Duration::from_millis(1000))
                 .min(DEFAULT_DIAL_TIMEOUT);
-            for target in pre_dial_targets_for_url(&doc_final_url) {
-                let p = pool.clone();
-                let ws_url = target.ws_url;
-                let origin = target.origin;
-                let ua = req_ua.clone();
-                let egress = ws_egress_check.clone();
-                ws_handles.push(std::thread::spawn(move || {
-                    p.pre_dial(
-                        &ws_url,
-                        &origin,
-                        ua.as_deref(),
-                        egress.as_ref(),
-                        dial_timeout,
-                        FIRST_FRAME_WAIT,
-                    )
-                    .ok()
-                }));
-            }
+            ws_handles = spawn_ws_pre_dial(
+                &doc_final_url,
+                want_ssr,
+                pool,
+                req_ua.as_deref(),
+                ws_egress_check.as_ref(),
+                dial_timeout,
+            );
         }
     }
 
     // 2. Discover subresources from HTML (only if primary response looks like HTML or 2xx).
-    let is_html = doc_resp.content_type.is_empty()
-        || doc_resp.content_type.to_ascii_lowercase().contains("html");
     let mut seen_urls: HashSet<String> = HashSet::new();
     seen_urls.insert(doc_final_url.clone());
 
     let mut to_fetch: Vec<DiscoveredResource> = Vec::new();
     if is_html && (200..400).contains(&doc_resp.status) && req.flags != 0 {
-        let viewport = parse_viewport_hints(&req.headers);
         let mut discovered = discover_html_subresources_with_viewport(
             &doc_resp.body,
             &doc_final_url,
@@ -586,8 +648,37 @@ where
         }
     }
 
-    // 3. Parallel fetch of discovered subresources, collecting nested CSS resources.
+    // 3. Parallel fetch of discovered subresources, collecting nested CSS resources
+    //    and (when a ready-state rule applies) small CSS/image assets for instant frame-0 inlining.
     let nested_css_resources: Mutex<Vec<DiscoveredResource>> = Mutex::new(Vec::new());
+    let ready_css: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+    let ready_imgs: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
+    let collect_ready_assets = ready_rule.is_some();
+    let collect_asset = |entry: &BundleEntry| {
+        if !collect_ready_assets || !(200..300).contains(&entry.status) || entry.payload.is_empty() {
+            return;
+        }
+        if entry.entry_type == ENTRY_CSS && entry.payload.len() <= 256 * 1024 {
+            let mut g = ready_css.lock().unwrap_or_else(|e| e.into_inner());
+            if g.len() < 24 {
+                g.push((entry.final_url.clone(), entry.payload.clone()));
+            }
+        } else if entry.entry_type == ENTRY_ICON && entry.payload.len() <= 96 * 1024 {
+            let mime = entry
+                .content_type
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if mime.starts_with("image/") {
+                let mut g = ready_imgs.lock().unwrap_or_else(|e| e.into_inner());
+                if g.len() < 48 {
+                    g.push((entry.final_url.clone(), mime, entry.payload.clone()));
+                }
+            }
+        }
+    };
 
     if !to_fetch.is_empty() && !aborted.load(Ordering::Relaxed) {
         let worker_count = config.max_workers.min(to_fetch.len()).max(1);
@@ -602,6 +693,7 @@ where
                 let emit_ref = &emit_entry;
                 let aborted_ref = &aborted;
                 let bundle_bytes_ref = &total_bundle_bytes;
+                let collect_ref = &collect_asset;
 
                 s.spawn(move || loop {
                     if aborted_ref.load(Ordering::Relaxed)
@@ -643,6 +735,7 @@ where
                                 n.extend(css_subs);
                             }
                         }
+                        collect_ref(&entry);
                         if !emit_ref(&entry, false) {
                             break;
                         }
@@ -702,6 +795,7 @@ where
                 let emit_ref = &emit_entry;
                 let aborted_ref = &aborted;
                 let bundle_bytes_ref = &total_bundle_bytes;
+                let collect_ref = &collect_asset;
 
                 s.spawn(move || loop {
                     if aborted_ref.load(Ordering::Relaxed)
@@ -727,6 +821,7 @@ where
                         config,
                         bundle_bytes_ref,
                     ) {
+                        collect_ref(&entry);
                         if !emit_ref(&entry, false) {
                             break;
                         }
@@ -736,10 +831,20 @@ where
         });
     }
 
-    // 4.5. Emit any completed server-side WebSocket handoff announcements (ENTRY_WS_HANDOFF = 12).
+    // 4.5. Emit any completed server-side WebSocket handoff announcements (ENTRY_WS_HANDOFF = 12)
+    //      BEFORE any ready snapshot so inline scripts adopting a pre-dialed socket find it registered.
+    let mut _qr_session: Option<DiscordQrSession> = None;
     if !ws_handles.is_empty() && !aborted.load(Ordering::Relaxed) {
         for handle in ws_handles {
-            if let Ok(Some(ann)) = handle.join() {
+            if let Ok(Some(outcome)) = handle.join() {
+                let ann = match outcome {
+                    PreDialOutcome::Qr(sess) => {
+                        let a = sess.announcement.clone();
+                        _qr_session = Some(sess);
+                        a
+                    }
+                    PreDialOutcome::Raw(ann) => ann,
+                };
                 let payload = ann.to_json_bytes();
                 let entry = BundleEntry {
                     entry_type: ENTRY_WS_HANDOFF,
@@ -754,6 +859,63 @@ where
                 if !emit_entry(&entry, false) {
                     break;
                 }
+            }
+        }
+    }
+
+    // 4.6. Emit Ready-State snapshot (READY_STATE -> STATE_HYDRATE -> DOM_SNAPSHOT) when matched,
+    //      preserving Set-Cookie and primary status/headers on DOM_SNAPSHOT, then emit HTML fallback.
+    #[cfg(feature = "ready")]
+    if let Some(rule) = ready_rule {
+        if !aborted.load(Ordering::Relaxed) {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let ua_str = req_ua.as_deref().unwrap_or("");
+            let ready_bundle = if rule.name == "discord-login-qr" {
+                _qr_session.as_ref().and_then(|sess| {
+                    ready::discord_qr_ready_bundle(
+                        &doc_final_url,
+                        &doc_resp.body,
+                        sess,
+                        viewport.width,
+                        ua_str,
+                        now_ms,
+                    )
+                })
+            } else {
+                let css_list = ready_css.into_inner().unwrap_or_else(|e| e.into_inner());
+                let img_list = ready_imgs.into_inner().unwrap_or_else(|e| e.into_inner());
+                match ready::capture_bundled_ready(
+                    rule,
+                    &doc_final_url,
+                    &doc_resp.body,
+                    &css_list,
+                    &img_list,
+                    viewport.width,
+                    ua_str,
+                    now_ms,
+                ) {
+                    ready::CaptureOutcome::Ready(b) => Some(*b),
+                    ready::CaptureOutcome::Fallback { .. } => None,
+                }
+            };
+            if let Some(bundle) = ready_bundle {
+                for mut re in ready::bundle_entries(&doc_final_url, &bundle) {
+                    if re.entry_type == ENTRY_DOM_SNAPSHOT {
+                        re.status = doc_resp.status;
+                        let mut merged_headers = doc_clean_headers.clone();
+                        merged_headers.extend(re.headers);
+                        re.headers = merged_headers;
+                    }
+                    if !emit_entry(&re, false) {
+                        break;
+                    }
+                }
+            }
+            if !aborted.load(Ordering::Relaxed) {
+                let _ = emit_entry(&doc_entry, false);
             }
         }
     }

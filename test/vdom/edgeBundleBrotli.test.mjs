@@ -608,3 +608,90 @@ test('SW SwEdgeBundleManager negotiates compression, inflates Brotli/Gzip frames
 		new TextDecoder().decode(plainFallback),
 	);
 });
+
+test('EdgeBundleClient and SwEdgeBundleManager enable PB_FLAG.SSR and browser identity headers by default with opt-out', async () => {
+	const requests = [];
+	const respondEmptyBundle = async (_endpoint, init) => {
+		const req = decodePageBundleRequest(new Uint8Array(init.body));
+		requests.push(req);
+		const htmlPayload = enc.encode('<html><body>ok</body></html>');
+		const frames = concat([
+			encodePageBundleFrame(
+				{
+					entryType: PB_ENTRY_TYPE.HTML,
+					encoding: PB_ENCODING_RAW,
+					status: 200,
+					urlHash: 1n,
+					finalUrl: req.url,
+					contentType: 'text/html',
+					payload: htmlPayload,
+				},
+				req.responseKey,
+			),
+			encodePageBundleFrame(
+				{
+					entryType: PB_ENTRY_TYPE.TRAILER,
+					encoding: PB_ENCODING_RAW,
+					status: 200,
+					urlHash: 0n,
+					finalUrl: '',
+					contentType: '',
+					payload: encodeTrailerPayload({
+						totalEntries: 1,
+						edgeElapsedMs: 1,
+						skippedCached: 0,
+					}),
+				},
+				req.responseKey,
+			),
+		]);
+		return new Response(frames, { status: 200 });
+	};
+
+	const clientDefault = new EdgeBundleClient({ fetchImpl: respondEmptyBundle });
+	await clientDefault.fetchBundle({ url: 'https://www.youtube.com/' });
+	assert.equal((requests[0].flags & PB_FLAG.SSR) !== 0, true);
+
+	const clientOptOut = new EdgeBundleClient({
+		fetchImpl: respondEmptyBundle,
+		readyState: false,
+	});
+	await clientOptOut.fetchBundle({ url: 'https://www.youtube.com/' });
+	assert.equal(requests[1].flags & PB_FLAG.SSR, 0);
+
+	const swDefault = new SwEdgeBundleManager({
+		fetchImpl: respondEmptyBundle,
+		viewport: {
+			width: 1440,
+			height: 900,
+			dpr: 2,
+			screenWidth: 2560,
+			screenHeight: 1440,
+			userAgent:
+				'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+			acceptLanguage: 'en-US,en;q=0.9',
+		},
+	});
+	const nav = await swDefault.fetchNavigation({
+		url: new URL('https://discord.com/login'),
+		method: 'GET',
+		requestHeaders: new Headers(),
+		cookies: { get: async () => ({ header: () => '' }), set: async () => {} },
+		cookieContext: {},
+		allowCookies: false,
+	});
+	assert.ok(nav);
+	await nav.background;
+	assert.equal((requests[2].flags & PB_FLAG.SSR) !== 0, true);
+	const hdrMap = new Map(
+		requests[2].headers.map(([k, v]) => [k.toLowerCase(), v]),
+	);
+	assert.match(hdrMap.get('user-agent') || '', /Chrome\/134/);
+	assert.equal(hdrMap.get('sec-ch-viewport-width'), '1440');
+	assert.equal(hdrMap.get('sec-ch-viewport-height'), '900');
+	assert.equal(hdrMap.get('sec-ch-dpr'), '2');
+	assert.equal(
+		hdrMap.get('x-stomp-viewport'),
+		'1440x900;dpr=2;sw=2560;sh=1440',
+	);
+});

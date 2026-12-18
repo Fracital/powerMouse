@@ -8,12 +8,14 @@
 
 import {
 	applyCompressionFlags,
+	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
 	decodePageBundleStream,
 	encodePageBundleRequest,
 	PB_DEFAULT_ENDPOINT,
 	PB_DEFAULT_FLAGS,
 	PB_ENTRY_TYPE,
+	PB_FLAG,
 	PB_WISP_EXT_TYPE,
 	PB_WISP_STREAM_TYPE,
 	type PageBundleDecodeResult,
@@ -23,6 +25,7 @@ import {
 
 export {
 	applyCompressionFlags,
+	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
 	decodePageBundleFrame,
@@ -83,6 +86,7 @@ export {
 	type WasmHeapWirePayload,
 	type WsHandoffFrame,
 	type WsHandoffPayload,
+	type BrowserIdentityInput,
 } from '../edgeBundleWire';
 
 const U64_MASK = 0xffffffffffffffffn;
@@ -140,6 +144,12 @@ export interface EdgeBundleClientOptions {
 	 * set `false` to opt out.
 	 */
 	gzip?: boolean;
+	/**
+	 * Ask the edge for verified ready-state snapshots (`PB_FLAG.SSR`). On by
+	 * default so Discord QR and homepage shells paint on first bundle delivery;
+	 * set `false` to opt out.
+	 */
+	readyState?: boolean;
 	preloadedCache?: PreloadedResourceCacheLike;
 	/** Negative backoff duration (ms) after 404/503/network error (default 60000; 0 disables). */
 	backoffMs?: number;
@@ -157,6 +167,7 @@ export class EdgeBundleClient {
 	private readonly defaultFlags: number;
 	private readonly brotli: boolean;
 	private readonly gzip: boolean;
+	private readonly readyState: boolean;
 	private readonly preloadedCache?: PreloadedResourceCacheLike;
 	private readonly backoffMs: number;
 	private backoffUntil = 0;
@@ -169,12 +180,20 @@ export class EdgeBundleClient {
 		this.defaultFlags = options.defaultFlags ?? PB_DEFAULT_FLAGS;
 		this.brotli = options.brotli !== false;
 		this.gzip = options.gzip !== false;
+		this.readyState = options.readyState !== false;
 		this.preloadedCache = options.preloadedCache;
 		this.backoffMs = options.backoffMs ?? DEFAULT_BACKOFF_MS;
 	}
 
 	private withCompressionFlags(flags: number): number {
 		return applyCompressionFlags(flags, this.brotli, this.gzip);
+	}
+
+	private resolveRequestFlags(explicitFlags?: number): number {
+		const base =
+			explicitFlags ??
+			(this.readyState ? this.defaultFlags | PB_FLAG.SSR : this.defaultFlags);
+		return this.withCompressionFlags(base);
 	}
 
 	/** Whether HTTP `/_pb` is currently in negative backoff after a 404/503/network error. */
@@ -220,9 +239,25 @@ export class EdgeBundleClient {
 			}
 		}
 
+		const mergedHeaders: Array<[string, string]> = Array.isArray(
+			request.headers,
+		)
+			? request.headers.map(([k, v]) => [k, v])
+			: request.headers
+				? Object.entries(request.headers)
+				: [];
+		const haveHeader = new Set(mergedHeaders.map(([k]) => k.toLowerCase()));
+		for (const [hk, hv] of buildBrowserIdentityHeaders()) {
+			if (!haveHeader.has(hk.toLowerCase())) {
+				mergedHeaders.push([hk, hv]);
+				haveHeader.add(hk.toLowerCase());
+			}
+		}
+
 		const encoded = encodePageBundleRequest({
 			...request,
-			flags: this.withCompressionFlags(request.flags ?? this.defaultFlags),
+			headers: mergedHeaders,
+			flags: this.resolveRequestFlags(request.flags),
 			cacheHashes: mergedHashes,
 		});
 

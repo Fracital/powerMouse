@@ -1749,3 +1749,191 @@ export class ClientCacheManifest {
 		return limit < all.length ? all.slice(0, limit) : all;
 	}
 }
+
+export interface BrowserIdentityInput {
+	userAgent?: string;
+	acceptLanguage?: string;
+	secChUa?: string;
+	secChUaMobile?: string;
+	secChUaPlatform?: string;
+	colorScheme?: 'dark' | 'light';
+	viewportWidth?: number;
+	viewportHeight?: number;
+	dpr?: number;
+	screenWidth?: number;
+	screenHeight?: number;
+	includeInternalViewport?: boolean;
+}
+
+function clampInt(
+	val: unknown,
+	fallback: number,
+	min: number,
+	max: number,
+): number {
+	const n = typeof val === 'number' ? val : Number(val);
+	if (!Number.isFinite(n)) return fallback;
+	return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function deriveClientHintsFromUa(ua: string): {
+	secChUa?: string;
+	secChUaMobile?: string;
+	secChUaPlatform?: string;
+} {
+	if (!ua) return {};
+	const mobile = /\bMobile\b|\bAndroid\b/i.test(ua) ? '?1' : '?0';
+	let platform: string | undefined;
+	if (/Windows NT/i.test(ua)) platform = '"Windows"';
+	else if (/Android/i.test(ua)) platform = '"Android"';
+	else if (/CrOS/i.test(ua)) platform = '"Chrome OS"';
+	else if (/iPhone|iPad|iPod/i.test(ua)) platform = '"iOS"';
+	else if (/Mac OS X|Macintosh/i.test(ua)) platform = '"macOS"';
+	else if (/Linux|X11/i.test(ua)) platform = '"Linux"';
+
+	const edg = /\bEdg\/(\d+)/.exec(ua);
+	const chrome = /\b(?:Chrome|CriOS)\/(\d+)/.exec(ua);
+	let secChUa: string | undefined;
+	if (edg) {
+		const v = edg[1];
+		secChUa = `"Microsoft Edge";v="${v}", "Chromium";v="${v}", "Not?A_Brand";v="99"`;
+	} else if (chrome && !/\bOPR\/|\bSamsungBrowser\//.test(ua)) {
+		const v = chrome[1];
+		secChUa = `"Chromium";v="${v}", "Google Chrome";v="${v}", "Not?A_Brand";v="99"`;
+	}
+	return { secChUa, secChUaMobile: mobile, secChUaPlatform: platform };
+}
+
+/**
+ * Build upstream-faithful browser identity, Client Hints, and viewport headers
+ * from explicit overrides or the active Window/Worker/ServiceWorker navigator/screen.
+ */
+export function buildBrowserIdentityHeaders(
+	opts: BrowserIdentityInput = {},
+): Array<[string, string]> {
+	const g = globalThis as unknown as {
+		navigator?: {
+			userAgent?: string;
+			language?: string;
+			languages?: readonly string[];
+			userAgentData?: {
+				brands?: ReadonlyArray<{ brand: string; version: string }>;
+				mobile?: boolean;
+				platform?: string;
+			};
+		};
+		screen?: { width?: number; height?: number };
+		innerWidth?: number;
+		innerHeight?: number;
+		devicePixelRatio?: number;
+		matchMedia?: (query: string) => { matches: boolean };
+	};
+	const nav = g.navigator;
+	const rawNavUa =
+		typeof nav?.userAgent === 'string' && !nav.userAgent.startsWith('Node.js')
+			? nav.userAgent
+			: '';
+	const userAgent = (opts.userAgent ?? rawNavUa).trim();
+
+	let acceptLanguage = opts.acceptLanguage?.trim() || '';
+	if (!acceptLanguage && nav) {
+		const langs = Array.isArray(nav.languages) ? nav.languages : [];
+		if (langs.length > 0) {
+			acceptLanguage = langs
+				.slice(0, 6)
+				.map((l, idx) =>
+					idx === 0 ? l : `${l};q=${Math.max(0.1, 1 - idx * 0.1).toFixed(1)}`,
+				)
+				.join(',');
+		} else if (typeof nav.language === 'string' && nav.language) {
+			acceptLanguage = nav.language;
+		}
+	}
+
+	const derived = deriveClientHintsFromUa(userAgent);
+	const uad = nav?.userAgentData;
+	let secChUa = opts.secChUa?.trim() || '';
+	if (!secChUa && Array.isArray(uad?.brands) && uad.brands.length > 0) {
+		secChUa = uad.brands
+			.map(
+				(b) =>
+					`"${b.brand.replace(/"/g, '')}";v="${b.version.replace(/"/g, '')}"`,
+			)
+			.join(', ');
+	}
+	if (!secChUa && derived.secChUa) secChUa = derived.secChUa;
+
+	const secChUaMobile =
+		opts.secChUaMobile?.trim() ||
+		(typeof uad?.mobile === 'boolean'
+			? uad.mobile
+				? '?1'
+				: '?0'
+			: undefined) ||
+		derived.secChUaMobile;
+
+	const secChUaPlatform =
+		opts.secChUaPlatform?.trim() ||
+		(typeof uad?.platform === 'string' && uad.platform
+			? `"${uad.platform.replace(/"/g, '')}"`
+			: undefined) ||
+		derived.secChUaPlatform;
+
+	const fallbackVw =
+		clampInt(g.innerWidth, 0, 100, 16384) ||
+		clampInt(g.screen?.width, 1280, 100, 16384);
+	const fallbackVh =
+		clampInt(g.innerHeight, 0, 100, 16384) ||
+		clampInt(g.screen?.height, 720, 100, 16384);
+	const vw = clampInt(opts.viewportWidth, fallbackVw, 100, 16384);
+	const vh = clampInt(opts.viewportHeight, fallbackVh, 100, 16384);
+	const rawSw = opts.screenWidth ?? g.screen?.width;
+	const rawSh = opts.screenHeight ?? g.screen?.height;
+	const hasExplicitScreen =
+		rawSw !== undefined &&
+		rawSh !== undefined &&
+		Number.isFinite(Number(rawSw)) &&
+		Number.isFinite(Number(rawSh));
+	const sw = hasExplicitScreen ? clampInt(rawSw, vw, 100, 16384) : undefined;
+	const sh = hasExplicitScreen ? clampInt(rawSh, vh, 100, 16384) : undefined;
+	const rawDpr = opts.dpr ?? g.devicePixelRatio ?? 1;
+	const dpr =
+		typeof rawDpr === 'number' &&
+		Number.isFinite(rawDpr) &&
+		rawDpr > 0 &&
+		rawDpr <= 8
+			? rawDpr
+			: 1;
+	const dprText = Number.isInteger(dpr) ? String(dpr) : dpr.toFixed(2);
+
+	let colorScheme = opts.colorScheme;
+	if (!colorScheme && typeof g.matchMedia === 'function') {
+		try {
+			colorScheme = g.matchMedia('(prefers-color-scheme: dark)').matches
+				? 'dark'
+				: 'light';
+		} catch {
+			// ignore matchMedia errors
+		}
+	}
+
+	const headers: Array<[string, string]> = [];
+	if (userAgent) headers.push(['User-Agent', userAgent]);
+	if (acceptLanguage) headers.push(['Accept-Language', acceptLanguage]);
+	if (secChUa) headers.push(['Sec-CH-UA', secChUa]);
+	if (secChUaMobile) headers.push(['Sec-CH-UA-Mobile', secChUaMobile]);
+	if (secChUaPlatform) headers.push(['Sec-CH-UA-Platform', secChUaPlatform]);
+	if (colorScheme) headers.push(['Sec-CH-Prefers-Color-Scheme', colorScheme]);
+	headers.push(['Sec-CH-Viewport-Width', String(vw)]);
+	headers.push(['Sec-CH-Viewport-Height', String(vh)]);
+	headers.push(['Sec-CH-DPR', dprText]);
+	if (opts.includeInternalViewport !== false) {
+		const screenPart =
+			sw !== undefined && sh !== undefined ? `;sw=${sw};sh=${sh}` : '';
+		headers.push([
+			'x-stomp-viewport',
+			`${vw}x${vh};dpr=${dprText}${screenPart}`,
+		]);
+	}
+	return headers;
+}

@@ -198,6 +198,7 @@ unsafe extern "C" fn stomp_edge_init(
             }
         });
 
+        crate::discord_qr::warm_rsa_pool();
         let state = Box::new(PluginState {
             host: host_copy,
             config,

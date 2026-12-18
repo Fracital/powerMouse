@@ -101,7 +101,7 @@ const JUNK_PATTERN =
 
 const SIZE_ATTR = /^(\d{2,4})x(\d{2,4})$/i;
 const MAX_CONTENT_TEXT = 180;
-const SCAN_DEBOUNCE_MS = 100;
+const SCAN_DEBOUNCE_MS = 25;
 const SELECTOR_BATCH = 48;
 
 interface IabSlot {

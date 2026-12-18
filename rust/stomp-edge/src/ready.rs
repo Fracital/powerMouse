@@ -12,10 +12,12 @@
 //! rules cannot ask for any. See docs/page-bundle-ready-state.md.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
 use html5ever::serialize::{serialize, SerializeOpts};
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{local_name, ns, parse_document, Attribute, ParseOpts, QualName};
@@ -37,6 +39,8 @@ pub const MAX_INPUT_HTML_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_DOM_NODES: usize = 200_000;
 pub const MAX_STYLESHEET_BYTES: usize = 1024 * 1024;
 pub const MAX_STYLESHEETS: usize = 24;
+pub const MAX_INLINE_IMAGE_BYTES: usize = 96 * 1024;
+pub const MAX_INLINE_IMAGES: usize = 48;
 const READY_STATE_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +94,80 @@ pub const DEFAULT_RULES: &[ReadyRule] = &[
         egress_hosts: &["discord.com", "discordapp.com", "discordapp.net"],
     },
     ReadyRule {
+        name: "youtube-home",
+        host: "www.youtube.com",
+        path_prefix: "/",
+        tier: Tier::Static,
+        ready_selector: Some("body"),
+        ready_expr: None,
+        network_idle_ms: Some(0),
+        max_wait_ms: 800,
+        capture_cookies: false,
+        single_use: false,
+        ttl_ms: 30_000,
+        egress_hosts: &[
+            "youtube.com",
+            "ytimg.com",
+            "ggpht.com",
+            "gstatic.com",
+            "googleapis.com",
+        ],
+    },
+    ReadyRule {
+        name: "google-home",
+        host: "www.google.com",
+        path_prefix: "/",
+        tier: Tier::Static,
+        ready_selector: Some("body"),
+        ready_expr: None,
+        network_idle_ms: Some(0),
+        max_wait_ms: 800,
+        capture_cookies: false,
+        single_use: false,
+        ttl_ms: 30_000,
+        egress_hosts: &["google.com", "gstatic.com", "googleapis.com"],
+    },
+    ReadyRule {
+        name: "reddit-home",
+        host: "www.reddit.com",
+        path_prefix: "/",
+        tier: Tier::Static,
+        // Require real Reddit feed shell so anti-bot js_challenge pages fall back untouched.
+        ready_selector: Some("shreddit-app"),
+        ready_expr: None,
+        network_idle_ms: Some(0),
+        max_wait_ms: 800,
+        capture_cookies: false,
+        single_use: false,
+        ttl_ms: 30_000,
+        egress_hosts: &[
+            "reddit.com",
+            "redditstatic.com",
+            "redditmedia.com",
+            "redd.it",
+        ],
+    },
+    ReadyRule {
+        name: "fracital-ad-frame",
+        host: "fracit.al",
+        path_prefix: "/_/v",
+        tier: Tier::Static,
+        ready_selector: Some("body"),
+        ready_expr: None,
+        network_idle_ms: Some(0),
+        max_wait_ms: 800,
+        capture_cookies: false,
+        single_use: false,
+        ttl_ms: 15_000,
+        egress_hosts: &[
+            "fracit.al",
+            "rev.iq",
+            "doubleclick.net",
+            "googlesyndication.com",
+            "2mdn.net",
+        ],
+    },
+    ReadyRule {
         name: "static-dom-loaded",
         host: "*.static.example",
         path_prefix: "/",
@@ -123,6 +201,28 @@ pub fn match_rule<'a>(rules: &'a [ReadyRule], raw_url: &str) -> Option<&'a Ready
     rules
         .iter()
         .find(|r| host_matches(r.host, host) && u.path().starts_with(r.path_prefix))
+}
+
+/// Exact-root matching for bundler ready rules: a rule with `path_prefix == "/"`
+/// matches only `/` (or empty path) so subpaths such as `/watch` or `/search`
+/// continue streaming plain HTML without homepage shells.
+pub fn match_exact_ready_rule<'a>(rules: &'a [ReadyRule], raw_url: &str) -> Option<&'a ReadyRule> {
+    let u = Url::parse(raw_url).ok()?;
+    if u.scheme() != "https" && u.scheme() != "http" {
+        return None;
+    }
+    let host = u.host_str()?;
+    let path = u.path();
+    rules.iter().find(|r| {
+        if !host_matches(r.host, host) {
+            return false;
+        }
+        if r.path_prefix == "/" {
+            path.is_empty() || path == "/"
+        } else {
+            path.starts_with(r.path_prefix)
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -674,16 +774,326 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
         return fb(Fallback::Deadline);
     }
 
+    finalize_tree_bundle(
+        root,
+        input.rule,
+        input.url,
+        input.viewport_width,
+        input.user_agent,
+        input.now_ms,
+        inlined,
+        start,
+    )
+}
+
+fn resolve_attr_url(page: &Url, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("blob:")
+        || is_script_url(trimmed)
+    {
+        return None;
+    }
+    page.join(trimmed).ok().map(|u| u.to_string())
+}
+
+fn image_data_uri(content_type: &str, bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > MAX_INLINE_IMAGE_BYTES {
+        return None;
+    }
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !mime.starts_with("image/") {
+        return None;
+    }
+    Some(format!("data:{mime};base64,{}", B64.encode(bytes)))
+}
+
+fn inject_after_body_open(html: &[u8], snippet: &str) -> Vec<u8> {
+    let raw = String::from_utf8_lossy(html);
+    if let Some(pos) = raw.find("<body>") {
+        let idx = pos + 6;
+        let mut out = String::with_capacity(raw.len() + snippet.len());
+        out.push_str(&raw[..idx]);
+        out.push_str(snippet);
+        out.push_str(&raw[idx..]);
+        return out.into_bytes();
+    }
+    if let Some(pos) = raw.find("<body ") {
+        if let Some(gt) = raw[pos..].find('>') {
+            let idx = pos + gt + 1;
+            let mut out = String::with_capacity(raw.len() + snippet.len());
+            out.push_str(&raw[..idx]);
+            out.push_str(snippet);
+            out.push_str(&raw[idx..]);
+            return out.into_bytes();
+        }
+    }
+    let mut out = raw.into_owned();
+    out.push_str(snippet);
+    out.into_bytes()
+}
+
+fn inject_youtube_ready_shell(html: &[u8]) -> Vec<u8> {
+    if String::from_utf8_lossy(html).contains("stomp-yt-ready-shell") {
+        return html.to_vec();
+    }
+    let shell = r##"<style id="stomp-yt-ready-css">
+#stomp-yt-ready-shell{position:fixed;inset:0;z-index:2147482000;background:#ffffff;color:#0f0f0f;font-family:Roboto,Arial,sans-serif;pointer-events:none}
+html[dark] #stomp-yt-ready-shell{background:#0f0f0f;color:#f1f1f1}
+@media(prefers-color-scheme:dark){#stomp-yt-ready-shell{background:#0f0f0f;color:#f1f1f1}}
+#stomp-yt-ready-bar{height:56px;padding:0 16px;display:flex;align-items:center;justify-content:space-between}
+#stomp-yt-ready-left{display:flex;align-items:center;gap:18px}
+#stomp-yt-ready-guide{position:fixed;top:56px;left:0;width:72px;bottom:0;display:flex;flex-direction:column;align-items:center;gap:14px;padding-top:12px}
+.stomp-yt-nav{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:10px;opacity:.88}
+#stomp-yt-ready-search{width:min(540px,46vw);height:40px;border-radius:20px;border:1px solid rgba(128,128,128,.35)}
+#stomp-yt-ready-grid{margin:72px 24px 0 92px;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:16px}
+.stomp-yt-card{display:flex;flex-direction:column;gap:10px}
+.stomp-yt-thumb{width:100%;aspect-ratio:16/9;border-radius:12px;background:rgba(128,128,128,.16)}
+.stomp-yt-line{height:14px;border-radius:6px;background:rgba(128,128,128,.16)}
+.stomp-yt-line.short{width:62%}
+</style>
+<div id="stomp-yt-ready-shell" data-yt-ready-shell="1" aria-hidden="true">
+  <div id="stomp-yt-ready-bar">
+    <div id="stomp-yt-ready-left">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M21 6H3V5h18v1zm0 5H3v1h18v-1zm0 6H3v1h18v-1z"/></svg>
+      <svg viewBox="0 0 90 20" width="90" height="20" role="img" aria-label="YouTube" data-ready-logo="youtube"><g><path d="M27.973 3.123A3.578 3.578 0 0 0 25.464.597C23.252 0 14.379 0 14.379 0S5.506 0 3.293.597A3.578 3.578 0 0 0 .784 3.123C.19 5.35.19 10 .19 10s0 4.65.594 6.877a3.578 3.578 0 0 0 2.509 2.526C5.506 20 14.379 20 14.379 20s8.873 0 11.085-.597a3.578 3.578 0 0 0 2.509-2.526C28.567 14.65 28.567 10 28.567 10s0-4.65-.594-6.877z" fill="#FF0000"/><path d="M11.425 14.285 18.848 10l-7.423-4.285v8.57z" fill="#FFFFFF"/><path d="M34.602 13.004 31.37 1.418h2.815l1.132 5.252c.285 1.295.495 2.398.627 3.314h.076c.104-.65.314-1.744.628-3.295l1.17-5.27h2.814L37.36 13.003v5.565h-2.758v-5.565zM41.36 16.43c-.645-.433-1.084-1.06-1.312-1.884-.229-.823-.342-1.884-.342-3.185v-1.825c0-1.34.132-2.426.39-3.26.256-.834.721-1.462 1.387-1.884.666-.423 1.541-.634 2.625-.634 1.046 0 1.884.211 2.521.644.637.433 1.084 1.06 1.331 1.884.248.823.372 1.903.372 3.231v1.825c0 1.302-.114 2.372-.352 3.195-.238.824-.685 1.452-1.331 1.884-.647.433-1.503.65-2.578.65-1.103 0-1.978-.217-2.625-.65zm3.748-1.903c.152-.433.228-1.142.228-2.12V8.423c0-.968-.076-1.668-.228-2.1-.152-.433-.447-.649-.875-.649-.418 0-.704.216-.856.649-.152.432-.228 1.132-.228 2.1v3.984c0 .978.076 1.687.228 2.12.152.433.438.649.856.649.428 0 .723-.216.875-.649z" fill="currentColor"/></g></svg>
+    </div>
+    <div id="stomp-yt-ready-search"></div>
+    <div style="width:96px"></div>
+  </div>
+  <nav id="stomp-yt-ready-guide">
+    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 3 4 9v12h5v-7h6v7h5V9z"/></svg><span>Home</span></div>
+    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M10 14.65v-5.3L15 12l-5 2.65zm7.77-4.33-1.2-.5L18 9.06c1.84-.96 2.53-3.23 1.56-5.06s-3.24-2.53-5.07-1.56L6 6.94c-1.29.68-2.07 2.04-2 3.49.07 1.42.93 2.67 2.22 3.25.03.01 1.2.5 1.2.5L6 14.93c-1.83.97-2.53 3.24-1.56 5.07.97 1.83 3.24 2.53 5.07 1.56l8.5-4.5c1.29-.68 2.06-2.04 1.99-3.49-.07-1.42-.94-2.68-2.23-3.25z"/></svg><span>Shorts</span></div>
+    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M20 7H4V6h16v1zm2 2v12H2V9h20zm-7 6-5-3.27v6.53L15 15zM17 3H7v1h10V3z"/></svg><span>Subscriptions</span></div>
+    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 12c4.42 0 8 2.24 8 5v3H4v-3c0-2.76 3.58-5 8-5z"/></svg><span>You</span></div>
+  </nav>
+  <div id="stomp-yt-ready-grid">
+    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
+    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
+    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
+    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
+  </div>
+</div>
+<script data-yt-ready-boot="1">
+(function(){
+  var rm=function(){
+    var s=document.getElementById("stomp-yt-ready-shell");if(s&&s.parentNode)s.parentNode.removeChild(s);
+    var c=document.getElementById("stomp-yt-ready-css");if(c&&c.parentNode)c.parentNode.removeChild(c);
+  };
+  var ready=function(){
+    var g=document.querySelector("ytd-rich-item-renderer,ytd-video-renderer");
+    var l=document.querySelector("ytd-masthead #logo-icon svg");
+    return Boolean(g&&l);
+  };
+  if(ready()){rm();return;}
+  var obs=new MutationObserver(function(){if(ready()){rm();obs.disconnect();}});
+  if(document.body)obs.observe(document.body,{childList:true,subtree:true});
+  setTimeout(function(){rm();obs.disconnect();},4500);
+})();
+</script>"##;
+    inject_after_body_open(html, shell)
+}
+
+/// Build a Tier 0 `ReadyBundle` using already-fetched HTML + bundled CSS/image payloads
+/// (zero extra upstream HTTP requests) so frame 0 paints full styles, logos, and creative images.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_bundled_ready(
+    rule: &ReadyRule,
+    url: &str,
+    html: &[u8],
+    bundled_css: &[(String, Vec<u8>)],
+    bundled_images: &[(String, String, Vec<u8>)],
+    viewport_width: u32,
+    user_agent: &str,
+    now_ms: u64,
+) -> CaptureOutcome {
+    let start = Instant::now();
+    let fb = |reason: Fallback| CaptureOutcome::Fallback {
+        reason,
+        elapsed_ms: elapsed_ms(start),
+    };
+    if html.len() > MAX_INPUT_HTML_BYTES {
+        return fb(Fallback::InputTooLarge);
+    }
+    let Ok(page) = Url::parse(url) else {
+        return fb(Fallback::Unsupported("bad url".into()));
+    };
+
+    let prepared = if rule.name == "youtube-home" {
+        inject_youtube_ready_shell(html)
+    } else {
+        html.to_vec()
+    };
+
+    let dom = parse_document(RcDom::default(), ParseOpts::default())
+        .from_utf8()
+        .one(&prepared[..]);
+    let root = dom.document.clone();
+
+    let mut nodes = 0usize;
+    walk(&root, &mut |_| nodes += 1);
+    if nodes > MAX_DOM_NODES {
+        return fb(Fallback::TooManyNodes);
+    }
+
+    let css_map: HashMap<&str, &[u8]> = bundled_css
+        .iter()
+        .filter(|(_, b)| !b.is_empty() && b.len() <= MAX_STYLESHEET_BYTES)
+        .map(|(u, b)| (u.as_str(), b.as_slice()))
+        .collect();
+    let img_map: HashMap<&str, String> = bundled_images
+        .iter()
+        .filter_map(|(u, ct, b)| image_data_uri(ct, b).map(|uri| (u.as_str(), uri)))
+        .collect();
+
+    let mut style_links: Vec<Handle> = Vec::new();
+    let mut icon_links: Vec<Handle> = Vec::new();
+    let mut imgs: Vec<Handle> = Vec::new();
+    walk(&root, &mut |n| match tag_of(n).as_deref() {
+        Some("link") if attr_of(n, "href").is_some() => {
+            if let Some(rel) = attr_of(n, "rel") {
+                let lower = rel.to_ascii_lowercase();
+                if lower.split_ascii_whitespace().any(|t| t == "stylesheet") {
+                    style_links.push(n.clone());
+                } else if lower
+                    .split_ascii_whitespace()
+                    .any(|t| t == "icon" || t == "shortcut")
+                {
+                    icon_links.push(n.clone());
+                }
+            }
+        }
+        Some("img") => imgs.push(n.clone()),
+        _ => {}
+    });
+
+    let mut inlined = 0u32;
+    for link in style_links.into_iter().take(MAX_STYLESHEETS) {
+        let Some(href) = attr_of(&link, "href") else { continue };
+        let Some(resolved) = resolve_attr_url(&page, &href) else { continue };
+        let Some(body) = css_map.get(resolved.as_str()) else { continue };
+        let css = String::from_utf8_lossy(body).into_owned();
+        if let Some(parent) = parent_of(&link) {
+            replace_child(&parent, &link, new_style_node(&css, &resolved));
+            inlined += 1;
+        }
+    }
+
+    let mut images_inlined = 0usize;
+    for img in imgs {
+        if images_inlined >= MAX_INLINE_IMAGES {
+            break;
+        }
+        let candidate = attr_of(&img, "data-src")
+            .or_else(|| attr_of(&img, "data-lazy-src"))
+            .or_else(|| attr_of(&img, "src"));
+        let Some(raw) = candidate else { continue };
+        let Some(resolved) = resolve_attr_url(&page, &raw) else { continue };
+        let Some(data_uri) = img_map.get(resolved.as_str()) else { continue };
+        if let NodeData::Element { attrs, .. } = &img.data {
+            let mut a = attrs.borrow_mut();
+            a.retain(|at| {
+                let l = &*at.name.local;
+                l != "src" && l != "srcset" && l != "loading"
+            });
+            a.push(Attribute {
+                name: QualName::new(None, ns!(), "src".into()),
+                value: StrTendril::from(data_uri.as_str()),
+            });
+            images_inlined += 1;
+        }
+    }
+
+    for link in icon_links.into_iter().take(4) {
+        let Some(href) = attr_of(&link, "href") else { continue };
+        let Some(resolved) = resolve_attr_url(&page, &href) else { continue };
+        let Some(data_uri) = img_map.get(resolved.as_str()) else { continue };
+        if let NodeData::Element { attrs, .. } = &link.data {
+            let mut a = attrs.borrow_mut();
+            for at in a.iter_mut() {
+                if &*at.name.local == "href" {
+                    at.value = StrTendril::from(data_uri.as_str());
+                }
+            }
+        }
+    }
+
+    finalize_tree_bundle(
+        root,
+        rule,
+        url,
+        viewport_width,
+        user_agent,
+        now_ms,
+        inlined,
+        start,
+    )
+}
+
+/// Wrap the live `DiscordQrSession` overlay + boot script inside a verified single-use `ReadyBundle`.
+pub fn discord_qr_ready_bundle(
+    url: &str,
+    html: &[u8],
+    session: &crate::discord_qr::DiscordQrSession,
+    viewport_width: u32,
+    user_agent: &str,
+    now_ms: u64,
+) -> Option<ReadyBundle> {
+    let rule = DEFAULT_RULES
+        .iter()
+        .find(|r| r.name == "discord-login-qr")?;
+    let start = Instant::now();
+    if html.len() > MAX_INPUT_HTML_BYTES {
+        return None;
+    }
+    let injected = crate::discord_qr::inject_discord_qr_shell(html, session);
+    let dom = parse_document(RcDom::default(), ParseOpts::default())
+        .from_utf8()
+        .one(&injected[..]);
+    let root = dom.document.clone();
+    let mut nodes = 0usize;
+    walk(&root, &mut |_| nodes += 1);
+    if nodes > MAX_DOM_NODES {
+        return None;
+    }
+    match finalize_tree_bundle(root, rule, url, viewport_width, user_agent, now_ms, 0, start) {
+        CaptureOutcome::Ready(b) => Some(*b),
+        CaptureOutcome::Fallback { .. } => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_tree_bundle(
+    root: Handle,
+    rule: &ReadyRule,
+    url: &str,
+    viewport_width: u32,
+    user_agent: &str,
+    now_ms: u64,
+    inlined: u32,
+    start: Instant,
+) -> CaptureOutcome {
+    let fb = |reason: Fallback| CaptureOutcome::Fallback {
+        reason,
+        elapsed_ms: elapsed_ms(start),
+    };
+
     // Predicate: the network is idle here by construction (every fetch above
     // finished); the selector is tested on the finished tree.
     let mut fired_by: Vec<&'static str> = Vec::new();
-    if let Some(sel) = input.rule.ready_selector {
+    if let Some(sel) = rule.ready_selector {
         if !selector_matches(&root, sel) {
             return fb(Fallback::PredicateNotMet);
         }
         fired_by.push("selector");
     }
-    if input.rule.network_idle_ms.is_some() {
+    if rule.network_idle_ms.is_some() {
         fired_by.push("networkIdle");
     }
     if fired_by.is_empty() {
@@ -751,7 +1161,7 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
     snapshot.extend_from_slice(b",\"title\":");
     json_str(&mut snapshot, &title);
     snapshot.extend_from_slice(b",\"finalUrl\":");
-    json_str(&mut snapshot, input.url);
+    json_str(&mut snapshot, url);
     snapshot.extend_from_slice(b",\"executedScripts\":[],\"inlineStyles\":[");
     for (i, s) in styles.iter().enumerate() {
         if i > 0 {
@@ -775,13 +1185,13 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
     let digest = bundle_digest(&snapshot, &state);
     let elapsed = elapsed_ms(start);
     let meta = ReadyMeta {
-        rule: input.rule.name,
+        rule: rule.name,
         fired_by: fired_by.clone(),
         elapsed_ms: elapsed,
         node_count,
-        single_use: input.rule.single_use,
-        captured_at_ms: input.now_ms,
-        ttl_ms: input.rule.ttl_ms,
+        single_use: rule.single_use,
+        captured_at_ms: now_ms,
+        ttl_ms: rule.ttl_ms,
         digest_hex: digest,
     };
     let mut ready: Vec<u8> = Vec::new();
@@ -803,14 +1213,14 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
     );
 
     // Shareable only when nothing single-use or cookie-bearing is in it.
-    let cacheable = !input.rule.single_use && !input.rule.capture_cookies;
+    let cacheable = !rule.single_use && !rule.capture_cookies;
     CaptureOutcome::Ready(Box::new(ReadyBundle {
         meta,
         snapshot_json: snapshot,
         state_json: state,
         ready_json: ready,
         cacheable,
-        cache_key: cache_key(input.rule, input.url, input.viewport_width, input.user_agent),
+        cache_key: cache_key(rule, url, viewport_width, user_agent),
         stylesheets_inlined: inlined,
     }))
 }
@@ -1164,5 +1574,139 @@ mod tests {
             }
         }
         assert!(worst < 200, "tier 0 fixture capture took {worst} ms");
+    }
+
+    #[test]
+    fn exact_ready_rules_match_homepages_only() {
+        assert_eq!(
+            match_exact_ready_rule(DEFAULT_RULES, "https://www.youtube.com/")
+                .map(|r| r.name),
+            Some("youtube-home")
+        );
+        assert!(match_exact_ready_rule(DEFAULT_RULES, "https://www.youtube.com/watch?v=1").is_none());
+        assert_eq!(
+            match_exact_ready_rule(DEFAULT_RULES, "https://www.google.com/?hl=en")
+                .map(|r| r.name),
+            Some("google-home")
+        );
+        assert!(match_exact_ready_rule(DEFAULT_RULES, "https://www.google.com/search?q=hi").is_none());
+        assert_eq!(
+            match_exact_ready_rule(DEFAULT_RULES, "https://www.reddit.com/")
+                .map(|r| r.name),
+            Some("reddit-home")
+        );
+        assert_eq!(
+            match_exact_ready_rule(DEFAULT_RULES, "https://fracit.al/_/v?slot=box")
+                .map(|r| r.name),
+            Some("fracital-ad-frame")
+        );
+        assert_eq!(
+            match_exact_ready_rule(DEFAULT_RULES, "https://discord.com/login")
+                .map(|r| r.name),
+            Some("discord-login-qr")
+        );
+    }
+
+    #[test]
+    fn bundled_ready_inlines_css_eager_images_and_youtube_shell() {
+        let yt_rule = match_exact_ready_rule(DEFAULT_RULES, "https://www.youtube.com/").unwrap();
+        let html = br#"<html><head><title>YouTube</title><link rel="stylesheet" href="/s.css"><link rel="icon" href="/fav.png"></head><body><img loading="lazy" data-src="/thumb.png" srcset="/thumb2.png 2x"><div id="app"></div></body></html>"#;
+        let css = vec![("https://www.youtube.com/s.css".into(), b"body{color:#fff}".to_vec())];
+        let imgs = vec![
+            ("https://www.youtube.com/thumb.png".into(), "image/png".into(), b"\x89PNG\r\n\x1a\n".to_vec()),
+            ("https://www.youtube.com/fav.png".into(), "image/png".into(), b"\x89PNGfav".to_vec()),
+        ];
+        let out = ready(capture_bundled_ready(
+            yt_rule,
+            "https://www.youtube.com/",
+            html,
+            &css,
+            &imgs,
+            1440,
+            "Chrome/134",
+            1700,
+        ));
+        let snap = String::from_utf8(out.snapshot_json.clone()).unwrap();
+        assert!(snap.contains("data-ready-src"));
+        assert!(snap.contains("data:image/png;base64,"));
+        assert!(!snap.contains("loading=\\\"lazy\\\""));
+        assert!(snap.contains("stomp-yt-ready-shell"));
+        assert!(snap.contains("data-ready-logo"));
+        assert_eq!(out.meta.digest_hex, bundle_digest(&out.snapshot_json, &out.state_json));
+
+        let ad_rule = match_exact_ready_rule(DEFAULT_RULES, "https://fracit.al/_/v?slot=box").unwrap();
+        let ad_html = br#"<html><body><img data-lazy-src="https://rev.iq/ad.webp" loading="lazy"></body></html>"#;
+        let ad_imgs = vec![("https://rev.iq/ad.webp".into(), "image/webp".into(), b"RIFF0000WEBP".to_vec())];
+        let ad_out = ready(capture_bundled_ready(
+            ad_rule,
+            "https://fracit.al/_/v?slot=box",
+            ad_html,
+            &[],
+            &ad_imgs,
+            300,
+            "Chrome/134",
+            1700,
+        ));
+        let ad_snap = String::from_utf8(ad_out.snapshot_json).unwrap();
+        assert!(ad_snap.contains("data:image/webp;base64,"));
+    }
+
+    #[test]
+    fn reddit_js_challenge_falls_back_while_shreddit_app_succeeds() {
+        let rule = match_exact_ready_rule(DEFAULT_RULES, "https://www.reddit.com/").unwrap();
+        let challenge = b"<html><body><div id=\"challenge\">js_challenge</div></body></html>";
+        match capture_bundled_ready(rule, "https://www.reddit.com/", challenge, &[], &[], 1280, "Chrome/134", 1) {
+            CaptureOutcome::Fallback { reason, .. } => assert_eq!(reason, Fallback::PredicateNotMet),
+            _ => panic!("challenge HTML must fall back untouched"),
+        }
+        let home = b"<html><body><shreddit-app><img src=\"https://www.redditstatic.com/logo.png\"></shreddit-app></body></html>";
+        let out = ready(capture_bundled_ready(
+            rule,
+            "https://www.reddit.com/",
+            home,
+            &[],
+            &[("https://www.redditstatic.com/logo.png".into(), "image/png".into(), b"PNGDATA".to_vec())],
+            1280,
+            "Chrome/134",
+            1,
+        ));
+        let snap = String::from_utf8(out.snapshot_json).unwrap();
+        assert!(snap.contains("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn discord_qr_ready_bundle_is_single_use_and_verified() {
+        let ann = crate::ws_handoff::WsHandoffAnnouncement {
+            token: "tok".into(),
+            url: "wss://remote-auth-gateway.discord.gg/?v=2".into(),
+            origin: "https://discord.com".into(),
+            protocol: String::new(),
+            ttl_ms: 20_000,
+            buffered_frames: vec![],
+        };
+        let session = crate::discord_qr::DiscordQrSession {
+            announcement: ann,
+            fingerprint: "abcDEF123456".into(),
+            pkcs8_b64: "MIIBVQIBADAN".into(),
+            qr_svg: crate::discord_qr::encode_qr_svg("https://discord.com/ra/abcDEF123456").unwrap(),
+            heartbeat_ms: 41_250,
+            timeout_ms: 120_000,
+        };
+        let b = discord_qr_ready_bundle(
+            "https://discord.com/login",
+            b"<html><body><div id=\"app-mount\"></div></body></html>",
+            &session,
+            1280,
+            "Chrome/134",
+            999,
+        )
+        .expect("discord qr ready bundle");
+        assert!(b.meta.single_use);
+        assert!(!b.cacheable);
+        assert_eq!(b.meta.rule, "discord-login-qr");
+        assert_eq!(b.meta.digest_hex, bundle_digest(&b.snapshot_json, &b.state_json));
+        let snap = String::from_utf8(b.snapshot_json).unwrap();
+        assert!(snap.contains("data-ready-qr"));
+        assert!(snap.contains("stomp-ready-qr-root"));
     }
 }

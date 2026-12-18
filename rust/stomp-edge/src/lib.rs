@@ -3,6 +3,7 @@
 pub mod abi;
 pub mod bundler;
 pub mod compress;
+pub mod discord_qr;
 pub mod discover;
 pub mod fetch;
 #[cfg(feature = "ready")]
@@ -133,10 +134,10 @@ mod tests {
             urls,
             vec![
                 (ENTRY_CSS, "https://example.com/css/main.css?v=1&x=2"),
-                (ENTRY_ICON, "https://example.com/favicon.ico"),
-                (ENTRY_JS, "https://example.com/js/app.js"),
                 (ENTRY_FONT, "https://example.com/fonts/a.woff2"),
+                (ENTRY_ICON, "https://example.com/favicon.ico"),
                 (ENTRY_ICON, "https://cdn.example.com/logo.png"),
+                (ENTRY_JS, "https://example.com/js/app.js"),
             ]
         );
 
@@ -385,15 +386,15 @@ mod tests {
         assert_eq!(
             urls,
             vec![
-                (ENTRY_ICON, "https://discord.com/assets/ec2c34cadd4b5f4594415127380a85e6.ico"),
-                (ENTRY_JS, "https://discord.com/assets/web.chunk.mjs"),
-                (ENTRY_JS, "https://discord.com/assets/vendor.js"),
                 (ENTRY_CSS, "https://discord.com/assets/login.css"),
                 (ENTRY_FONT, "https://discord.com/assets/gg-sans.woff2"),
-                (ENTRY_ICON, "https://discord.com/assets/qr-logo.svg"),
                 (ENTRY_CSS, "https://discord.com/assets/app.css"),
-                (ENTRY_JS, "https://discord.com/assets/boot.js"),
+                (ENTRY_ICON, "https://discord.com/assets/ec2c34cadd4b5f4594415127380a85e6.ico"),
+                (ENTRY_ICON, "https://discord.com/assets/qr-logo.svg"),
                 (ENTRY_ICON, "https://discord.com/assets/login-bg.webp"),
+                (ENTRY_JS, "https://discord.com/assets/boot.js"),
+                (ENTRY_JS, "https://discord.com/assets/web.chunk.mjs"),
+                (ENTRY_JS, "https://discord.com/assets/vendor.js"),
             ]
         );
     }
@@ -519,8 +520,8 @@ mod tests {
         let wire_req = encode_request(&req).unwrap();
 
         let cfg = BundlerConfig::default();
-        assert_eq!(cfg.max_workers, 16);
-        assert_eq!(cfg.max_bundle_bytes, 8 * 1024 * 1024);
+        assert_eq!(cfg.max_workers, 24);
+        assert_eq!(cfg.max_bundle_bytes, 16 * 1024 * 1024);
 
         let mut chunks: Vec<Vec<u8>> = Vec::new();
         bundle_page(&wire_req, &cfg, &fetcher, None, None, |chunk, _| {
@@ -844,5 +845,32 @@ mod tests {
             !urls.iter().any(|u| u.ends_with(".ttf") || u.ends_with(".woff")),
             "redundant .woff/.ttf fallbacks must be skipped when .woff2 exists: {urls:?}"
         );
+    }
+
+    #[test]
+    fn html_discovery_prioritizes_css_past_preloads_skips_prefetch_and_finds_yt_media() {
+        let mut html = String::from("<html><head>");
+        for i in 0..100 {
+            html.push_str(&format!(
+                "<link rel=\"preload\" as=\"script\" href=\"/pre{i}.js\">"
+            ));
+        }
+        for i in 0..10 {
+            html.push_str(&format!("<link rel=\"stylesheet\" href=\"/s{i}.css\">"));
+        }
+        html.push_str("<link rel=\"prefetch\" href=\"/future.js\">");
+        html.push_str("</head><body><script>var d={\"t\":\"https:\\/\\/i.ytimg.com\\/vi\\/dQw4w9WgXcQ\\/hq720.jpg\"};</script></body></html>");
+        let res = discover_html_subresources(
+            html.as_bytes(),
+            "https://www.youtube.com/",
+            FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            32,
+        );
+        let css_count = res.iter().filter(|r| r.entry_type == ENTRY_CSS).count();
+        assert_eq!(css_count, 10);
+        assert!(!res.iter().any(|r| r.url.ends_with("/future.js")));
+        assert!(res
+            .iter()
+            .any(|r| r.url == "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg"));
     }
 }

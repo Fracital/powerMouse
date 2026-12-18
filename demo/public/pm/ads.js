@@ -14,8 +14,8 @@
 	const REVEALED_TTL_MS = 30 * 60_000;
 	const MAX_TRACKED_SLOTS = 64;
 	const MAX_PAGE_SLOTS = 2;
-	const STAGGER_BASE_MS = 1200;
-	const STAGGER_STEP_MS = 2500;
+	const STAGGER_BASE_MS = 0;
+	const STAGGER_STEP_MS = 100;
 
 	const DIRECT_AD_PREFETCH_URLS = [
 		'https://js.rev.iq/fracit.al',
@@ -205,6 +205,56 @@
 		if (maxWidth) q.set('mw', String(Math.round(maxWidth)));
 		if (tag) q.set('t', tag);
 		return `https://${CANONICAL_AD_HOST}${AD_FRAME_PATH}?${q.toString()}`;
+	}
+
+	function renderInstantAdFrameHtml({ slot, tag }) {
+		const cleanSlot = /^[a-z0-9-]+$/i.test(String(slot || ''))
+			? String(slot)
+			: 'box';
+		const cleanTag = /^[a-z0-9_-]{1,32}$/i.test(String(tag || ''))
+			? String(tag)
+			: '';
+		return (
+			'<!doctype html><html lang="en"><head><meta charset="utf-8" />' +
+			'<meta name="viewport" content="width=device-width, initial-scale=1.0" />' +
+			'<meta name="color-scheme" content="dark" /><base target="_blank" />' +
+			`<link rel="preconnect" href="https://js.rev.iq" crossorigin />` +
+			`<link rel="preconnect" href="https://securepubads.g.doubleclick.net" crossorigin />` +
+			'<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}' +
+			'#v-wrap{width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}' +
+			'#v-wrap>div{width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden}' +
+			'#v-wrap img,#v-wrap iframe,#v-wrap video{max-width:100%;max-height:100%}</style>' +
+			'<script>(function(){' +
+			'var TAG=' +
+			JSON.stringify(cleanTag) +
+			';var SLOT=' +
+			JSON.stringify(cleanSlot) +
+			';var live=false;' +
+			'var emit=function(st,ex){var p=Object.assign({__frAd:true,state:st,tag:TAG},ex||{});' +
+			'try{if(typeof window.__frAdBridge==="function"){window.__frAdBridge(p);return;}}catch(e){}' +
+			'try{var t=window.top&&window.top!==window?window.top:window.parent;if(t&&t!==window)t.postMessage(p,"*");}catch(e){}};' +
+			'var markPlaying=function(k){if(live)return;live=true;emit("playing",{kind:k||"display"});};' +
+			'var checkPainted=function(){try{' +
+			'var imgs=document.querySelectorAll("img");for(var i=0;i<imgs.length;i++){var im=imgs[i];if(im.complete&&im.naturalWidth>=48&&im.naturalHeight>=32){markPlaying("image");return;}if(!im.__frB){im.__frB=1;im.addEventListener("load",function(){if(this.naturalWidth>=48)markPlaying("image");},{once:true});}}' +
+			'var frs=document.querySelectorAll("iframe,video,canvas");for(var j=0;j<frs.length;j++){var r=frs[j].getBoundingClientRect?frs[j].getBoundingClientRect():null;if(r&&r.width>=80&&r.height>=40){markPlaying("frame");return;}}' +
+			'}catch(e){}};' +
+			'window.__frRevErr=function(){emit("empty",{reason:"rev-error"});};' +
+			'document.addEventListener("DOMContentLoaded",function(){' +
+			'checkPainted();' +
+			'var obs=new MutationObserver(checkPainted);' +
+			'if(document.body)obs.observe(document.body,{childList:true,subtree:true,attributes:true});' +
+			'},{once:true});' +
+			'var g=(window.googletag=window.googletag||{});g.cmd=g.cmd||[];' +
+			'g.cmd.push(function(){try{var p=g.pubads&&g.pubads();if(p&&p.addEventListener){' +
+			'p.addEventListener("slotRenderEnded",function(ev){if(ev&&ev.isEmpty)emit("empty",{slot:SLOT});else{markPlaying("gpt");}});' +
+			'p.addEventListener("impressionViewable",function(){markPlaying("gpt");});' +
+			'}}catch(e){}});' +
+			'})();</script>' +
+			'</head><body><div id="v-wrap">' +
+			`<div data-ad="${cleanSlot}"></div>` +
+			`<script src="https://js.rev.iq/${CANONICAL_AD_HOST}" async onerror="window.__frRevErr&&window.__frRevErr()"></script>` +
+			'</div></body></html>'
+		);
 	}
 
 	function mapStompSlotKind(kind) {
@@ -585,7 +635,12 @@
 							return null;
 						}
 						entry.mounted = true;
+						const adHtml = renderInstantAdFrameHtml({
+							slot: entry.revSlot,
+							tag: entry.tag,
+						});
 						return loader.mountShadow(host, adUrl, {
+							html: adHtml,
 							preload: true,
 							workerUrl: vdomWorkerUrl,
 							// Dedicated worker per slot; cookies (__gads, __gpi, CMP),
@@ -745,6 +800,9 @@
 
 	function bindController(ctrl) {
 		boundController = ctrl || null;
+		if (boundController && isAdsEnabled()) {
+			void bootDirectLoader().catch(() => {});
+		}
 	}
 
 	window.__pmAds = {

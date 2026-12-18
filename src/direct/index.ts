@@ -21,6 +21,12 @@ import {
 	type HolyWispTransportOptions,
 } from '../transport/holywisp';
 import {
+	buildBrowserIdentityHeaders,
+	decodeDomSnapshotPayload,
+	EdgeBundleClient,
+	PB_ENTRY_TYPE,
+} from '../vdom/EdgeBundleClient';
+import {
 	createShadowFrame,
 	type ShadowFrame,
 	type ShadowFrameOptions,
@@ -133,6 +139,10 @@ export interface DirectLoaderOptions {
 	onError?: (err: DirectErrorEvent) => void;
 	/** Custom headers merged onto every upstream request (e.g. `X-Real-IP`, `User-Agent`) */
 	defaultHeaders?: Record<string, string>;
+	/** Optional `/_pb` endpoint for 1-RTT pre-bundled HTML + creative image fetching */
+	edgeBundleEndpoint?: string;
+	/** Set `false` to disable `/_pb` 1-RTT pre-bundling on remote `mountShadow` URLs (default: true when same-origin HTTP(S) `/_pb` exists) */
+	useEdgeBundle?: boolean;
 }
 
 export interface DirectLoaderSyncOptions extends Omit<
@@ -149,6 +159,10 @@ export interface DirectMountOptions {
 	referrer?: string;
 	/** Pre-fetch and inline external `<script src>` / `<link rel="stylesheet">` in parallel (default: true) */
 	preload?: boolean;
+	/** Override `/_pb` endpoint for this mount */
+	edgeBundleEndpoint?: string;
+	/** Set `false` to bypass `/_pb` 1-RTT bundling for this mount */
+	useEdgeBundle?: boolean;
 }
 
 export interface DirectMountTiming {
@@ -456,6 +470,9 @@ class DirectLoaderImpl implements DirectLoader {
 	private onRequest?: (info: DirectRequestInfo) => void;
 	private onError?: (err: DirectErrorEvent) => void;
 	private defaultHeaders: Record<string, string>;
+	private edgeBundleEndpoint?: string;
+	private useEdgeBundle: boolean;
+	private edgeBundleClient: EdgeBundleClient | null = null;
 	private windowOrigins = new WeakMap<Window, string>();
 	private windowLocations = new WeakMap<Window, DirectLocation>();
 	private windowEvals = new WeakMap<Window, (code: unknown) => unknown>();
@@ -495,7 +512,25 @@ class DirectLoaderImpl implements DirectLoader {
 		this.onFrameInit = options.onFrameInit;
 		this.onRequest = options.onRequest;
 		this.onError = options.onError;
-		this.defaultHeaders = options.defaultHeaders ?? {};
+		const mergedDefaultHeaders: Record<string, string> = {};
+		const seenDefaultKeys = new Set<string>();
+		if (options.defaultHeaders) {
+			for (const [k, v] of Object.entries(options.defaultHeaders)) {
+				mergedDefaultHeaders[k] = v;
+				seenDefaultKeys.add(k.toLowerCase());
+			}
+		}
+		for (const [k, v] of buildBrowserIdentityHeaders({
+			includeInternalViewport: false,
+		})) {
+			if (!seenDefaultKeys.has(k.toLowerCase())) {
+				mergedDefaultHeaders[k] = v;
+				seenDefaultKeys.add(k.toLowerCase());
+			}
+		}
+		this.defaultHeaders = mergedDefaultHeaders;
+		this.edgeBundleEndpoint = options.edgeBundleEndpoint;
+		this.useEdgeBundle = options.useEdgeBundle !== false;
 		this.cache = new DirectCache(options.cacheMaxBytes);
 
 		this.bridge = {
@@ -1638,6 +1673,154 @@ class DirectLoaderImpl implements DirectLoader {
 		return frame;
 	}
 
+	private collectShadowHostEnv(): ShadowFrameOptions['hostEnv'] {
+		const g = globalThis as unknown as {
+			navigator?: {
+				userAgent?: string;
+				language?: string;
+				languages?: readonly string[];
+				platform?: string;
+				hardwareConcurrency?: number;
+				deviceMemory?: number;
+				maxTouchPoints?: number;
+			};
+			screen?: {
+				width?: number;
+				height?: number;
+				availWidth?: number;
+				availHeight?: number;
+				colorDepth?: number;
+				pixelDepth?: number;
+			};
+			devicePixelRatio?: number;
+		};
+		const nav = g.navigator;
+		const scr = g.screen;
+		const isBrowserUa =
+			typeof nav?.userAgent === 'string' &&
+			nav.userAgent.length > 0 &&
+			!nav.userAgent.startsWith('Node.js');
+		return {
+			...(isBrowserUa ? { userAgent: nav?.userAgent } : {}),
+			...(typeof nav?.language === 'string' && nav.language
+				? { language: nav.language }
+				: {}),
+			...(Array.isArray(nav?.languages) && nav.languages.length > 0
+				? { languages: Array.from(nav.languages) }
+				: {}),
+			...(typeof nav?.platform === 'string' && nav.platform
+				? { platform: nav.platform }
+				: {}),
+			...(typeof nav?.hardwareConcurrency === 'number'
+				? { hardwareConcurrency: nav.hardwareConcurrency }
+				: {}),
+			...(typeof nav?.deviceMemory === 'number'
+				? { deviceMemory: nav.deviceMemory }
+				: {}),
+			...(typeof nav?.maxTouchPoints === 'number'
+				? { maxTouchPoints: nav.maxTouchPoints }
+				: {}),
+			...(typeof g.devicePixelRatio === 'number' && g.devicePixelRatio > 0
+				? { devicePixelRatio: g.devicePixelRatio }
+				: {}),
+			...(scr && typeof scr.width === 'number' && typeof scr.height === 'number'
+				? {
+						screen: {
+							width: scr.width,
+							height: scr.height,
+							availWidth: scr.availWidth ?? scr.width,
+							availHeight: scr.availHeight ?? scr.height,
+							colorDepth: scr.colorDepth ?? 24,
+							pixelDepth: scr.pixelDepth ?? 24,
+						},
+					}
+				: {}),
+		};
+	}
+
+	private warmHtmlAssets(
+		html: string,
+		baseUrl: string,
+		signal: AbortSignal,
+	): void {
+		if (!html) return;
+		const seen = new Set<string>();
+		let count = 0;
+		const attrVal = (attrs: string, name: string): string | null => {
+			const re = new RegExp(
+				`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+				'i',
+			);
+			const m = re.exec(attrs);
+			return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : null;
+		};
+		const pushUrl = (
+			kind: 'script' | 'style' | 'raw',
+			raw: string | null,
+			isMod = false,
+		): void => {
+			if (!raw || count >= 24) return;
+			const lower = raw.toLowerCase();
+			if (
+				lower.startsWith('data:') ||
+				lower.startsWith('blob:') ||
+				lower.startsWith('javascript:')
+			) {
+				return;
+			}
+			const resolved = resolveMaybe(raw, baseUrl);
+			if (!resolved || seen.has(resolved)) return;
+			seen.add(resolved);
+			count++;
+			if (kind === 'script') {
+				void this.fetchScript(resolved, isMod, signal).catch(() => {});
+			} else if (kind === 'style') {
+				void this.fetchStylesheet(resolved, signal).catch(() => {});
+			} else {
+				void this.fetchRaw(resolved, { method: 'GET', signal }).catch(() => {});
+			}
+		};
+		const tagRe = /<(script|link|img)\b([^>]*)>/gi;
+		let m: RegExpExecArray | null;
+		while ((m = tagRe.exec(html)) !== null && count < 24) {
+			const tag = m[1]!.toLowerCase();
+			const attrs = m[2] || '';
+			if (tag === 'script') {
+				const isMod = (attrVal(attrs, 'type') || '').toLowerCase() === 'module';
+				pushUrl('script', attrVal(attrs, 'src'), isMod);
+			} else if (tag === 'link') {
+				const rel = (attrVal(attrs, 'rel') || '').toLowerCase();
+				if (rel.includes('stylesheet')) {
+					pushUrl('style', attrVal(attrs, 'href'));
+				}
+			} else if (tag === 'img') {
+				pushUrl(
+					'raw',
+					attrVal(attrs, 'data-src') ||
+						attrVal(attrs, 'data-lazy-src') ||
+						attrVal(attrs, 'src'),
+				);
+			}
+		}
+	}
+
+	private getEdgeBundleClient(endpoint?: string): EdgeBundleClient | null {
+		const ep = endpoint ?? this.edgeBundleEndpoint;
+		const gLoc = (globalThis as unknown as { location?: { protocol?: string } })
+			.location;
+		const defaultAvailable =
+			gLoc?.protocol === 'http:' || gLoc?.protocol === 'https:';
+		const resolvedEp = ep ?? (defaultAvailable ? '/_pb' : undefined);
+		if (!resolvedEp) return null;
+		if (
+			!this.edgeBundleClient ||
+			this.edgeBundleClient.endpoint !== resolvedEp
+		) {
+			this.edgeBundleClient = new EdgeBundleClient({ endpoint: resolvedEp });
+		}
+		return this.edgeBundleClient;
+	}
+
 	async mountShadow(
 		container: HostElementLike,
 		url: string,
@@ -1684,10 +1867,94 @@ class DirectLoaderImpl implements DirectLoader {
 			targetUrl: string,
 			signal: AbortSignal,
 			preloadedHtml?: string,
+			loadOptions?: DirectShadowMountOptions,
 		): Promise<{ html: string; finalUrl: string }> => {
 			const resolvedUrl = resolveMaybe(targetUrl, currentUrl) ?? targetUrl;
 			if (typeof preloadedHtml === 'string') {
 				return { html: preloadedHtml, finalUrl: resolvedUrl };
+			}
+			const wantBundle =
+				loadOptions?.useEdgeBundle !== false && this.useEdgeBundle;
+			const pbClient = wantBundle
+				? this.getEdgeBundleClient(
+						loadOptions?.edgeBundleEndpoint ?? options?.edgeBundleEndpoint,
+					)
+				: null;
+			if (pbClient && !pbClient.isBackedOff()) {
+				try {
+					let bundleHtml: string | null = null;
+					let bundleUrl = resolvedUrl;
+					const headers: Record<string, string> = {
+						...this.defaultHeaders,
+						accept: 'text/html,application/xhtml+xml,*/*;q=0.9',
+					};
+					const ck = getCookiesForUrl(resolvedUrl);
+					if (ck) headers['Cookie'] = ck;
+					await pbClient.fetchBundle(
+						{ url: resolvedUrl, method: 'GET', headers, signal },
+						async (entry) => {
+							const entryUrl = entry.finalUrl || bundleUrl;
+							for (const [hk, hv] of entry.headers) {
+								if (hk.toLowerCase() === 'set-cookie' && hv) {
+									try {
+										this.cookies.setFromHeader(new URL(entryUrl), hv, false);
+									} catch {
+										// ignore malformed cookie URL
+									}
+								}
+							}
+							if (entry.entryType === PB_ENTRY_TYPE.DOM_SNAPSHOT) {
+								try {
+									const snap = decodeDomSnapshotPayload(entry.payload);
+									if (snap.html) {
+										bundleHtml = snap.html;
+										bundleUrl = snap.finalUrl || entryUrl;
+									}
+								} catch {
+									// Fallback to ENTRY_HTML when snapshot fails to decode.
+								}
+							} else if (
+								entry.entryType === PB_ENTRY_TYPE.HTML &&
+								bundleHtml === null
+							) {
+								bundleHtml = textDecoder.decode(entry.payload);
+								bundleUrl = entryUrl;
+							} else if (
+								entry.entryType === PB_ENTRY_TYPE.CSS ||
+								entry.entryType === PB_ENTRY_TYPE.JS ||
+								entry.entryType === PB_ENTRY_TYPE.FONT ||
+								entry.entryType === PB_ENTRY_TYPE.ICON
+							) {
+								if (
+									entry.status >= 200 &&
+									entry.status < 400 &&
+									entry.finalUrl
+								) {
+									const hObj: Record<string, string> = {};
+									for (const [hk, hv] of entry.headers) {
+										hObj[hk.toLowerCase()] = hv;
+									}
+									this.cache.set(entry.finalUrl, {
+										url: entry.finalUrl,
+										status: entry.status,
+										statusText: 'OK',
+										contentType:
+											entry.contentType || 'application/octet-stream',
+										headers: hObj,
+										bytes: entry.payload,
+										size: entry.payload.byteLength,
+										expiresAt: 0,
+									});
+								}
+							}
+						},
+					);
+					if (bundleHtml !== null) {
+						return { html: bundleHtml, finalUrl: bundleUrl };
+					}
+				} catch {
+					// Fall back transparently to direct transport fetch.
+				}
 			}
 			const { entry } = await this.fetchNetwork(resolvedUrl, {
 				method: 'GET',
@@ -1726,9 +1993,17 @@ class DirectLoaderImpl implements DirectLoader {
 		};
 
 		const t0 = performance.now();
-		const initialLoaded = await fetchHtmlText(url, ac.signal, options?.html);
+		const initialLoaded = await fetchHtmlText(
+			url,
+			ac.signal,
+			options?.html,
+			options,
+		);
 		const tHtml = performance.now();
 		currentUrl = initialLoaded.finalUrl;
+		if (options?.preload !== false) {
+			this.warmHtmlAssets(initialLoaded.html, currentUrl, ac.signal);
+		}
 
 		const onOpenHandler = options?.onOpen ?? this.onOpen;
 		const frameBridgeName = options?.frameBridge ?? this.frameBridge;
@@ -1745,6 +2020,7 @@ class DirectLoaderImpl implements DirectLoader {
 			workerUrl: options?.workerUrl,
 			inProcess: options?.inProcess,
 			hostDocument: options?.hostDocument,
+			hostEnv: this.collectShadowHostEnv(),
 			initialCookies: getCookiesForUrl(currentUrl),
 			onCookieChange: (cookie: string, rawCookie?: string) => {
 				ingestCookiesForUrl(currentUrl, cookie, rawCookie);
@@ -1860,9 +2136,13 @@ class DirectLoaderImpl implements DirectLoader {
 				targetUrl,
 				ac.signal,
 				loadOptions?.html,
+				loadOptions,
 			);
 			const loadTHtml = performance.now();
 			currentUrl = loaded.finalUrl;
+			if (loadOptions?.preload !== false && options?.preload !== false) {
+				this.warmHtmlAssets(loaded.html, currentUrl, ac.signal);
+			}
 			shadowFrame.loadHTML(loaded.html, currentUrl);
 			const loadTMount = performance.now();
 			return {

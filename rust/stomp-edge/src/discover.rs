@@ -1,6 +1,6 @@
 //! Fast HTML and CSS subresource discovery with URL resolution and deduplication.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use url::Url;
 
 use crate::wire::{ENTRY_CSS, ENTRY_FONT, ENTRY_ICON, ENTRY_JS, FLAG_CSS, FLAG_FONTS, FLAG_ICONS, FLAG_JS};
@@ -10,6 +10,8 @@ pub struct ViewportHints {
     pub width: u32,
     pub height: u32,
     pub dpr: f32,
+    pub screen_width: u32,
+    pub screen_height: u32,
 }
 
 impl Default for ViewportHints {
@@ -18,14 +20,19 @@ impl Default for ViewportHints {
             width: 1280,
             height: 720,
             dpr: 1.0,
+            screen_width: 1280,
+            screen_height: 720,
         }
     }
 }
 
-/// Parse requester viewport dimensions & DPR from encrypted Page Bundle request headers
-/// (`x-stomp-viewport: <w>x<h>;dpr=<dpr>`, `Sec-CH-Viewport-Width`, `Sec-CH-DPR`).
+/// Parse requester viewport dimensions, screen resolution & DPR from encrypted Page Bundle
+/// request headers (`x-stomp-viewport: <w>x<h>;dpr=<dpr>;sw=<sw>;sh=<sh>`, `x-stomp-screen`,
+/// `Sec-CH-Viewport-Width`, `Sec-CH-Viewport-Height`, `Sec-CH-DPR`).
 pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
     let mut hints = ViewportHints::default();
+    let mut explicit_sw = false;
+    let mut explicit_sh = false;
     for (k, v) in headers {
         let lower = k.to_ascii_lowercase();
         if lower == "x-stomp-viewport" {
@@ -41,19 +48,68 @@ pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
                             hints.dpr = d;
                         }
                     }
+                } else if let Some(sw_str) = p
+                    .strip_prefix("sw=")
+                    .or_else(|| p.strip_prefix("SW="))
+                {
+                    if let Ok(sw) = sw_str.trim().parse::<u32>() {
+                        if (100..=16384).contains(&sw) {
+                            hints.screen_width = sw;
+                            explicit_sw = true;
+                        }
+                    }
+                } else if let Some(sh_str) = p
+                    .strip_prefix("sh=")
+                    .or_else(|| p.strip_prefix("SH="))
+                {
+                    if let Ok(sh) = sh_str.trim().parse::<u32>() {
+                        if (100..=16384).contains(&sh) {
+                            hints.screen_height = sh;
+                            explicit_sh = true;
+                        }
+                    }
                 } else if let Some((w_str, h_str)) = p.split_once('x').or_else(|| p.split_once('X')) {
                     if let (Ok(w), Ok(h)) = (w_str.trim().parse::<u32>(), h_str.trim().parse::<u32>()) {
-                        if w >= 100 && w <= 16384 && h >= 100 && h <= 16384 {
+                        if (100..=16384).contains(&w) && (100..=16384).contains(&h) {
                             hints.width = w;
                             hints.height = h;
+                            if !explicit_sw {
+                                hints.screen_width = w;
+                            }
+                            if !explicit_sh {
+                                hints.screen_height = h;
+                            }
                         }
+                    }
+                }
+            }
+        } else if lower == "x-stomp-screen" {
+            if let Some((w_str, h_str)) = v.trim().split_once('x').or_else(|| v.trim().split_once('X')) {
+                if let (Ok(sw), Ok(sh)) = (w_str.trim().parse::<u32>(), h_str.trim().parse::<u32>()) {
+                    if (100..=16384).contains(&sw) && (100..=16384).contains(&sh) {
+                        hints.screen_width = sw;
+                        hints.screen_height = sh;
+                        explicit_sw = true;
+                        explicit_sh = true;
                     }
                 }
             }
         } else if lower == "sec-ch-viewport-width" {
             if let Ok(w) = v.trim().parse::<u32>() {
-                if w >= 100 && w <= 16384 {
+                if (100..=16384).contains(&w) {
                     hints.width = w;
+                    if !explicit_sw {
+                        hints.screen_width = w;
+                    }
+                }
+            }
+        } else if lower == "sec-ch-viewport-height" {
+            if let Ok(h) = v.trim().parse::<u32>() {
+                if (100..=16384).contains(&h) {
+                    hints.height = h;
+                    if !explicit_sh {
+                        hints.screen_height = h;
+                    }
                 }
             }
         } else if lower == "sec-ch-dpr" || lower == "dpr" {
@@ -317,6 +373,87 @@ pub fn discover_html_subresources(
     )
 }
 
+const DISCOVER_MAX_CANDIDATES: usize = 2048;
+const DISCOVER_MAX_EMBEDDED_MEDIA: usize = 16;
+
+fn unescape_json_url(raw: &str) -> String {
+    raw.replace("\\/", "/").replace("\\u0026", "&").replace("\\u003d", "=")
+}
+
+/// Extract above-the-fold thumbnail/avatar URLs embedded in SSR JSON (e.g.
+/// YouTube `ytInitialData`, Google inline data, Reddit media URLs) so they
+/// bundle in RTT 1 even when rendered by JS.
+pub fn discover_embedded_media_urls(html: &[u8], doc_url: &str, max_urls: usize) -> Vec<String> {
+    let Ok(base) = Url::parse(doc_url) else {
+        return Vec::new();
+    };
+    let cap = max_urls.min(DISCOVER_MAX_EMBEDDED_MEDIA);
+    if cap == 0 {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(html);
+    let prefixes = [
+        "https://i.ytimg.com/vi/",
+        "https:\\/\\/i.ytimg.com\\/vi\\/",
+        "https://i9.ytimg.com/vi/",
+        "https:\\/\\/i9.ytimg.com\\/vi\\/",
+        "https://yt3.ggpht.com/",
+        "https:\\/\\/yt3.ggpht.com\\/",
+        "https://www.gstatic.com/images/",
+        "https:\\/\\/www.gstatic.com\\/images\\/",
+        "https://preview.redd.it/",
+        "https:\\/\\/preview.redd.it\\/",
+        "https://i.redd.it/",
+        "https:\\/\\/i.redd.it\\/",
+        "https://styles.redditmedia.com/",
+        "https:\\/\\/styles.redditmedia.com\\/",
+        "https://www.redditstatic.com/",
+        "https:\\/\\/www.redditstatic.com\\/",
+    ];
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut pos = 0usize;
+    let bytes = text.as_bytes();
+    while pos < bytes.len() && out.len() < cap {
+        let Some(rel) = text[pos..].find("https:") else {
+            break;
+        };
+        let abs = pos + rel;
+        let slice = &text[abs..];
+        if prefixes.iter().any(|p| slice.starts_with(p)) {
+            let mut end = 0usize;
+            for (idx, ch) in slice.char_indices() {
+                if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch.is_whitespace() {
+                    end = idx;
+                    break;
+                }
+                if idx > 1024 {
+                    end = idx;
+                    break;
+                }
+                end = idx + ch.len_utf8();
+            }
+            let raw = unescape_json_url(&slice[..end]);
+            let lower = raw.to_ascii_lowercase();
+            if !lower.contains("generate_204")
+                && !lower.contains(".js")
+                && !lower.contains(".css")
+                && !lower.contains(".json")
+            {
+                if let Some(resolved) = resolve_http_url(&base, &raw) {
+                    if seen.insert(resolved.clone()) {
+                        out.push(resolved);
+                    }
+                }
+            }
+            pos = abs + end.max(6);
+        } else {
+            pos = abs + 6;
+        }
+    }
+    out
+}
+
 /// Discover subresources referenced in an HTML document according to `flags` and requester `viewport`.
 pub fn discover_html_subresources_with_viewport(
     html: &[u8],
@@ -325,25 +462,53 @@ pub fn discover_html_subresources_with_viewport(
     max_items: usize,
     viewport: ViewportHints,
 ) -> Vec<DiscoveredResource> {
+    if max_items == 0 {
+        return Vec::new();
+    }
     let mut base = match Url::parse(doc_url) {
         Ok(u) => u,
         Err(_) => return Vec::new(),
     };
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    struct Candidate {
+        priority: u8,
+        order: usize,
+        res: DiscoveredResource,
+    }
+    let candidate_cap = max_items.max(DISCOVER_MAX_CANDIDATES);
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut next_order = 0usize;
     let mut i = 0;
     let len = html.len();
 
-    let push_res = |out: &mut Vec<DiscoveredResource>,
-                    seen: &mut HashSet<String>,
+    let push_res = |candidates: &mut Vec<Candidate>,
+                    seen: &mut HashMap<String, usize>,
+                    next_order: &mut usize,
+                    priority: u8,
                     entry_type: u8,
                     url: String| {
-        if out.len() < max_items && seen.insert(url.clone()) {
-            out.push(DiscoveredResource { entry_type, url });
+        if let Some(&idx) = seen.get(&url) {
+            if priority < candidates[idx].priority {
+                candidates[idx].priority = priority;
+                candidates[idx].res.entry_type = entry_type;
+            }
+            return;
         }
+        if candidates.len() >= candidate_cap {
+            return;
+        }
+        let idx = candidates.len();
+        seen.insert(url.clone(), idx);
+        let order = *next_order;
+        *next_order += 1;
+        candidates.push(Candidate {
+            priority,
+            order,
+            res: DiscoveredResource { entry_type, url },
+        });
     };
 
-    while i < len && out.len() < max_items {
+    while i < len {
         let Some(rel_lt) = html[i..].iter().position(|&b| b == b'<') else {
             break;
         };
@@ -403,9 +568,11 @@ pub fn discover_html_subresources_with_viewport(
                 }
                 let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
                 let mut entry_type = None;
+                let mut prio = 3u8;
                 if rel_tokens.contains(&"stylesheet") {
                     if (flags & FLAG_CSS) != 0 {
                         entry_type = Some(ENTRY_CSS);
+                        prio = 0;
                     }
                 } else if rel_tokens.contains(&"icon")
                     || rel_tokens.contains(&"apple-touch-icon")
@@ -413,27 +580,30 @@ pub fn discover_html_subresources_with_viewport(
                 {
                     if (flags & FLAG_ICONS) != 0 {
                         entry_type = Some(ENTRY_ICON);
+                        prio = 1;
                     }
-                } else if rel_tokens.contains(&"preload")
-                    || rel_tokens.contains(&"modulepreload")
-                    || rel_tokens.contains(&"prefetch")
-                {
+                } else if rel_tokens.contains(&"preload") || rel_tokens.contains(&"modulepreload") {
+                    // Notice: rel="prefetch" is intentionally excluded from 1-RTT critical bundling.
                     let as_attr = find_attr(&attrs, "as").unwrap_or("").to_ascii_lowercase();
                     if rel_tokens.contains(&"modulepreload") || as_attr == "script" {
                         if (flags & FLAG_JS) != 0 {
                             entry_type = Some(ENTRY_JS);
+                            prio = 3;
                         }
                     } else if as_attr == "style" && (flags & FLAG_CSS) != 0 {
                         entry_type = Some(ENTRY_CSS);
+                        prio = 0;
                     } else if as_attr == "font" && (flags & FLAG_FONTS) != 0 {
                         entry_type = Some(ENTRY_FONT);
+                        prio = 0;
                     } else if as_attr == "image" && (flags & FLAG_ICONS) != 0 {
                         entry_type = Some(ENTRY_ICON);
+                        prio = 1;
                     }
                 }
                 if let Some(et) = entry_type {
                     if let Some(resolved) = resolve_http_url(&base, href) {
-                        push_res(&mut out, &mut seen, et, resolved);
+                        push_res(&mut candidates, &mut seen, &mut next_order, prio, et, resolved);
                     }
                 }
             }
@@ -448,7 +618,14 @@ pub fn discover_html_subresources_with_viewport(
                             || script_type.contains("ecmascript");
                         if executable {
                             if let Some(resolved) = resolve_http_url(&base, src) {
-                                push_res(&mut out, &mut seen, ENTRY_JS, resolved);
+                                push_res(
+                                    &mut candidates,
+                                    &mut seen,
+                                    &mut next_order,
+                                    2,
+                                    ENTRY_JS,
+                                    resolved,
+                                );
                             }
                         }
                     }
@@ -470,10 +647,18 @@ pub fn discover_html_subresources_with_viewport(
                             css_slice,
                             base.as_str(),
                             flags,
-                            max_items.saturating_sub(out.len()),
+                            candidate_cap,
                         );
                         for r in css_sub {
-                            push_res(&mut out, &mut seen, r.entry_type, r.url);
+                            let prio = if r.entry_type == ENTRY_ICON { 1 } else { 0 };
+                            push_res(
+                                &mut candidates,
+                                &mut seen,
+                                &mut next_order,
+                                prio,
+                                r.entry_type,
+                                r.url,
+                            );
                         }
                     }
                     if let Some(gt) = find_tag_end(html, close + 7) {
@@ -491,7 +676,14 @@ pub fn discover_html_subresources_with_viewport(
                         if matches_picture_media(media, viewport) {
                             if let Some(chosen) = select_srcset_candidate(srcset, viewport) {
                                 if let Some(resolved) = resolve_http_url(&base, &chosen) {
-                                    push_res(&mut out, &mut seen, ENTRY_ICON, resolved);
+                                    push_res(
+                                        &mut candidates,
+                                        &mut seen,
+                                        &mut next_order,
+                                        1,
+                                        ENTRY_ICON,
+                                        resolved,
+                                    );
                                 }
                             }
                         }
@@ -502,16 +694,37 @@ pub fn discover_html_subresources_with_viewport(
                 if (flags & FLAG_ICONS) != 0 {
                     let attrs = parse_attributes(attr_slice);
                     let loading = find_attr(&attrs, "loading").unwrap_or("").to_ascii_lowercase();
-                    // Skip below-the-fold lazy images so they never stall 1-RTT bundling.
-                    if loading == "lazy" {
-                        continue;
+                    // Skip generic below-the-fold lazy images on `src`, while still eagerly
+                    // discovering `data-src` / `data-lazy-src` for instant ad/hero hydration.
+                    if loading != "lazy" {
+                        let chosen = find_attr(&attrs, "srcset")
+                            .and_then(|ss| select_srcset_candidate(ss, viewport))
+                            .or_else(|| find_attr(&attrs, "src").map(|s| s.to_owned()));
+                        if let Some(src) = chosen {
+                            if let Some(resolved) = resolve_http_url(&base, &src) {
+                                push_res(
+                                    &mut candidates,
+                                    &mut seen,
+                                    &mut next_order,
+                                    1,
+                                    ENTRY_ICON,
+                                    resolved,
+                                );
+                            }
+                        }
                     }
-                    let chosen = find_attr(&attrs, "srcset")
-                        .and_then(|ss| select_srcset_candidate(ss, viewport))
-                        .or_else(|| find_attr(&attrs, "src").map(|s| s.to_owned()));
-                    if let Some(src) = chosen {
-                        if let Some(resolved) = resolve_http_url(&base, &src) {
-                            push_res(&mut out, &mut seen, ENTRY_ICON, resolved);
+                    for lazy_attr in ["data-src", "data-lazy-src"] {
+                        if let Some(src) = find_attr(&attrs, lazy_attr) {
+                            if let Some(resolved) = resolve_http_url(&base, src) {
+                                push_res(
+                                    &mut candidates,
+                                    &mut seen,
+                                    &mut next_order,
+                                    1,
+                                    ENTRY_ICON,
+                                    resolved,
+                                );
+                            }
                         }
                     }
                 }
@@ -520,7 +733,22 @@ pub fn discover_html_subresources_with_viewport(
         }
     }
 
-    out
+    if (flags & FLAG_ICONS) != 0 {
+        for media_url in discover_embedded_media_urls(html, base.as_str(), DISCOVER_MAX_EMBEDDED_MEDIA) {
+            push_res(
+                &mut candidates,
+                &mut seen,
+                &mut next_order,
+                1,
+                ENTRY_ICON,
+                media_url,
+            );
+        }
+    }
+
+    candidates.sort_by_key(|c| (c.priority, c.order));
+    candidates.truncate(max_items);
+    candidates.into_iter().map(|c| c.res).collect()
 }
 
 fn strip_css_comments(css: &str) -> String {

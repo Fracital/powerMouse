@@ -29,7 +29,10 @@ fn hex(b: &[u8]) -> String {
 
 fn main() {
     let html = include_bytes!("../tests/fixtures/ready_login.html");
-    let rule = &DEFAULT_RULES[1];
+    let rule = DEFAULT_RULES
+        .iter()
+        .find(|r| r.name == "static-dom-loaded")
+        .expect("static-dom-loaded rule");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

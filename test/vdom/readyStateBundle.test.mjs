@@ -21,6 +21,7 @@ await esbuild.build({
 			export * from './src/vdom/index.ts';
 			export * from './src/readyStateWire.ts';
 			export * from './src/edgeBundleWire.ts';
+			export { createDirectLoader } from './src/direct/index.ts';
 		`,
 		resolveDir: root,
 		loader: 'ts',
@@ -35,11 +36,14 @@ await esbuild.build({
 
 const m = await import(pathToFileURL(bundlePath).href);
 const {
+	buildBrowserIdentityHeaders,
+	createDirectLoader,
 	createShadowFrame,
 	decodePageBundleRequest,
 	encodePageBundleFrame,
 	encodeTrailerPayload,
 	PB_ENTRY_TYPE,
+	PB_FLAG,
 	READY_MAX_SNAPSHOT_BYTES,
 	READY_MAX_STATE_BYTES,
 	buildReadyStateEntry,
@@ -458,3 +462,110 @@ test(
 		}
 	},
 );
+
+test('buildBrowserIdentityHeaders encodes UA, Client Hints, and screen resolution cleanly', () => {
+	const full = buildBrowserIdentityHeaders({
+		userAgent:
+			'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+		acceptLanguage: 'en-US,en;q=0.9',
+		viewportWidth: 1440,
+		viewportHeight: 900,
+		dpr: 2,
+		screenWidth: 2560,
+		screenHeight: 1440,
+		colorScheme: 'dark',
+	});
+	const map = new Map(full.map(([k, v]) => [k.toLowerCase(), v]));
+	assert.match(map.get('user-agent') || '', /Chrome\/134/);
+	assert.equal(map.get('accept-language'), 'en-US,en;q=0.9');
+	assert.equal(map.get('sec-ch-ua-platform'), '"Windows"');
+	assert.equal(map.get('sec-ch-ua-mobile'), '?0');
+	assert.match(map.get('sec-ch-ua') || '', /"Google Chrome";v="134"/);
+	assert.equal(map.get('sec-ch-viewport-width'), '1440');
+	assert.equal(map.get('sec-ch-viewport-height'), '900');
+	assert.equal(map.get('sec-ch-dpr'), '2');
+	assert.equal(map.get('sec-ch-prefers-color-scheme'), 'dark');
+	assert.equal(map.get('x-stomp-viewport'), '1440x900;dpr=2;sw=2560;sh=1440');
+
+	const clean = buildBrowserIdentityHeaders({
+		viewportWidth: 800,
+		viewportHeight: 600,
+		includeInternalViewport: false,
+	});
+	assert.equal(
+		clean.some(([k]) => k.toLowerCase() === 'x-stomp-viewport'),
+		false,
+	);
+});
+
+test('DirectLoader forwards browser UA/screen Client Hints and eagerly warms ad assets', async () => {
+	const seen = [];
+	const transport = {
+		ready: true,
+		async init() {},
+		async request(url, _method, _body, headers) {
+			seen.push({ url: url.href, headers: Array.from(headers) });
+			const encoder = new TextEncoder();
+			const bodyBytes = url.pathname.endsWith('.js')
+				? encoder.encode('window.__sdkReady = true;')
+				: url.pathname.endsWith('.png')
+					? Uint8Array.from([0x89, 0x50, 0x4e, 0x47])
+					: encoder.encode('<html><body>ok</body></html>');
+			return {
+				status: 200,
+				statusText: 'OK',
+				headers: {
+					'content-type': url.pathname.endsWith('.js')
+						? 'application/javascript'
+						: url.pathname.endsWith('.png')
+							? 'image/png'
+							: 'text/html',
+				},
+				body: new ReadableStream({
+					start(ctrl) {
+						ctrl.enqueue(bodyBytes);
+						ctrl.close();
+					},
+				}),
+			};
+		},
+	};
+
+	const loader = await createDirectLoader({
+		transport,
+		workerRewriter: false,
+		defaultHeaders: {
+			'User-Agent':
+				'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+		},
+	});
+	const hostDoc = makeMinimalHostDoc();
+	const hostEl = hostDoc.createElement('div');
+	const frame = await loader.mountShadow(
+		hostEl,
+		'https://fracit.al/_/v?slot=box',
+		{
+			inProcess: true,
+			useEdgeBundle: false,
+			hostDocument: hostDoc,
+			html: '<html><body><script src="https://js.rev.iq/fracit.al" async></script><img loading="lazy" data-src="https://rev.iq/banner.png"></body></html>',
+		},
+	);
+	try {
+		await new Promise((r) => setTimeout(r, 40));
+		const urls = seen.map((s) => s.url);
+		assert.equal(urls.includes('https://js.rev.iq/fracit.al'), true);
+		assert.equal(urls.includes('https://rev.iq/banner.png'), true);
+		const firstHdrs = new Map(
+			seen[0].headers.map(([k, v]) => [k.toLowerCase(), v]),
+		);
+		assert.match(firstHdrs.get('user-agent') || '', /Chrome\/134/);
+		assert.ok(firstHdrs.get('sec-ch-viewport-width'));
+		assert.ok(firstHdrs.get('sec-ch-viewport-height'));
+		assert.equal(firstHdrs.has('x-stomp-viewport'), false);
+		assert.equal((PB_FLAG.SSR & PB_FLAG.SSR) !== 0, true);
+	} finally {
+		frame.destroy();
+		loader.dispose();
+	}
+});

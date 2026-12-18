@@ -811,15 +811,36 @@ impl WsHandoffPool {
     ) -> Result<WsHandoffAnnouncement, String> {
         let (stream, protocol, leftover) =
             dial_upstream_ws(ws_url, origin, user_agent, egress_check, dial_timeout)?;
-        let session = spawn_session(
-            self.ttl,
-            stream,
-            leftover,
-        );
+        let session = spawn_session(self.ttl, stream, Rfc6455Decoder::new(leftover), Vec::new());
         let token = self
             .insert_session(session.clone())
             .ok_or_else(|| "handoff pool token allocation failed".to_owned())?;
         let buffered_frames = session.snapshot_buffered_frames(first_frame_wait);
+        Ok(WsHandoffAnnouncement {
+            token,
+            url: ws_url.to_owned(),
+            origin: origin.to_owned(),
+            protocol,
+            buffered_frames,
+            ttl_ms: self.ttl.as_millis().min(u64::MAX as u128) as u64,
+        })
+    }
+
+    /// Register an already-dialed and partially-handshaken upstream WebSocket
+    /// (for example Discord Remote Auth v2 after receiving `pending_remote_init`),
+    /// seeding `buffered_frames` for immediate replay upon client adoption.
+    pub fn register_live_ws(
+        &self,
+        conn: LiveWsConn,
+        ws_url: &str,
+        origin: &str,
+        buffered_frames: Vec<WsFrame>,
+    ) -> Result<WsHandoffAnnouncement, String> {
+        let protocol = conn.protocol;
+        let session = spawn_session(self.ttl, conn.stream, conn.rfc_dec, buffered_frames.clone());
+        let token = self
+            .insert_session(session)
+            .ok_or_else(|| "handoff pool token allocation failed".to_owned())?;
         Ok(WsHandoffAnnouncement {
             token,
             url: ws_url.to_owned(),
@@ -872,17 +893,125 @@ impl Drop for WsHandoffPool {
     }
 }
 
+/// Handshaken upstream WebSocket held open prior to inserting into `WsHandoffPool`.
+pub struct LiveWsConn {
+    stream: UpstreamStream,
+    rfc_dec: Rfc6455Decoder,
+    protocol: String,
+}
+
+impl LiveWsConn {
+    pub fn dial(
+        ws_url: &str,
+        origin: &str,
+        user_agent: Option<&str>,
+        egress_check: Option<&EgressCheckFn>,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let (stream, protocol, leftover) =
+            dial_upstream_ws(ws_url, origin, user_agent, egress_check, timeout)?;
+        let _ = stream.set_nonblocking(true);
+        Ok(Self {
+            stream,
+            rfc_dec: Rfc6455Decoder::new(leftover),
+            protocol,
+        })
+    }
+
+    pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        let frame = encode_rfc6455_client_frame(WS_OP_TEXT, text.as_bytes());
+        self.stream
+            .queue_write(&frame)
+            .map_err(|e| format!("ws queue write: {e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self.stream.wants_write() {
+            self.stream
+                .flush_nonblocking()
+                .map_err(|e| format!("ws flush: {e}"))?;
+            if !self.stream.wants_write() {
+                break;
+            }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err("ws write timed out".into());
+            }
+            let mut pfd = [PollFd {
+                fd: self.stream.raw_fd(),
+                events: POLLOUT,
+                revents: 0,
+            }];
+            let _ = unsafe { poll(pfd.as_mut_ptr(), 1, rem.as_millis().min(100) as c_int) };
+        }
+        Ok(())
+    }
+
+    pub fn recv_frame(&mut self, deadline: Instant) -> Result<WsFrame, String> {
+        let mut scratch = Vec::with_capacity(4096);
+        loop {
+            while let Some(frame) = self
+                .rfc_dec
+                .next_frame()
+                .map_err(|e| format!("ws decode: {e}"))?
+            {
+                if frame.opcode == WS_OP_PING {
+                    let pong = encode_rfc6455_client_frame(WS_OP_PONG, &frame.payload);
+                    let _ = self.stream.queue_write(&pong);
+                    let _ = self.stream.flush_nonblocking();
+                    continue;
+                }
+                if frame.opcode == WS_OP_CLOSE {
+                    return Err("ws closed by upstream".into());
+                }
+                return Ok(frame);
+            }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Err("ws frame read timed out".into());
+            }
+            let mut pfd = [PollFd {
+                fd: self.stream.raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            }];
+            let rc = unsafe { poll(pfd.as_mut_ptr(), 1, rem.as_millis().min(50) as c_int) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(format!("ws poll: {err}"));
+            }
+            if rc > 0 {
+                scratch.clear();
+                let eof = self
+                    .stream
+                    .read_available(&mut scratch)
+                    .map_err(|e| format!("ws read: {e}"))?;
+                if !scratch.is_empty() {
+                    self.rfc_dec.push(&scratch);
+                }
+                if eof && scratch.is_empty() {
+                    return Err("ws eof during handshake".into());
+                }
+            }
+        }
+    }
+}
+
 fn spawn_session(
     ttl: Duration,
     stream: UpstreamStream,
-    leftover: Vec<u8>,
+    rfc_dec: Rfc6455Decoder,
+    seeded: Vec<WsFrame>,
 ) -> Arc<HandoffSession> {
     let expires_at = Instant::now() + ttl;
+    let buffered_bytes = seeded.iter().map(|f| f.payload.len()).sum();
+    let delivered_cursor = seeded.len();
     let shared = Arc::new((
         Mutex::new(SessionShared {
-            buffered: Vec::new(),
-            buffered_bytes: 0,
-            delivered_cursor: 0,
+            buffered: seeded,
+            buffered_bytes,
+            delivered_cursor,
             attached_fd: None,
             closed: false,
         }),
@@ -898,7 +1027,7 @@ fn spawn_session(
     let _ = std::thread::Builder::new()
         .name("stomp-ws-handoff".into())
         .spawn(move || {
-            run_session_loop(stream, leftover, expires_at, shared, shutdown);
+            run_session_loop(stream, rfc_dec, expires_at, shared, shutdown);
         });
 
     session
@@ -906,13 +1035,12 @@ fn spawn_session(
 
 fn run_session_loop(
     mut upstream: UpstreamStream,
-    leftover: Vec<u8>,
+    mut rfc_dec: Rfc6455Decoder,
     expires_at: Instant,
     shared: Arc<(Mutex<SessionShared>, Condvar)>,
     shutdown: Arc<AtomicBool>,
 ) {
     let _ = upstream.set_nonblocking(true);
-    let mut rfc_dec = Rfc6455Decoder::new(leftover);
     let mut wire_dec = HandoffWireDecoder::new();
     let mut edge_fd: Option<OwnedFd> = None;
     let mut edge_write_buf: VecDeque<u8> = VecDeque::new();
