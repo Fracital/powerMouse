@@ -117,6 +117,7 @@ export interface WorkerGraphicsMediaApisOptions {
 	fetchFn?: typeof fetch;
 	mediaBridge?: WorkerMediaBridge;
 	canvasBridge?: WorkerCanvasBridge;
+	hostMseCodecs?: Record<string, boolean>;
 }
 
 export interface WorkerGraphicsMediaApisHandle {
@@ -2590,6 +2591,93 @@ const MSE_AUDIO_CODECS_STANDALONE_RE =
 	/^(mp4a(?:\.[0-9a-f]+)*|aac|mp3|mpeg|flac|opus|pcm)$/i;
 const MSE_CODEC_REQUIRED_CONTAINERS = new Set(['mp4', 'webm', 'ogg']);
 
+let hostMseCodecsMap: Record<string, boolean> | null = null;
+let hostMseFamilySupport: Map<string, boolean> | null = null;
+
+function mseCodecFamilyKey(essence: string, codec: string): string | null {
+	const c = codec.trim().toLowerCase();
+	if (essence === 'video/mp4') {
+		if (c.startsWith('avc1') || c.startsWith('avc3') || c === 'h264') {
+			return 'video/mp4:avc1';
+		}
+		if (c.startsWith('av01') || c.startsWith('av1')) return 'video/mp4:av01';
+		if (c.startsWith('vp09') || c.startsWith('vp9')) return 'video/mp4:vp9';
+	} else if (essence === 'video/webm') {
+		if (c.startsWith('vp09') || c.startsWith('vp9')) return 'video/webm:vp9';
+		if (c.startsWith('vp8')) return 'video/webm:vp8';
+		if (c.startsWith('av01') || c.startsWith('av1')) return 'video/webm:av01';
+	} else if (essence === 'audio/mp4') {
+		if (c.startsWith('mp4a') || c === 'aac') return 'audio/mp4:mp4a';
+	} else if (essence === 'audio/webm') {
+		if (c === 'opus') return 'audio/webm:opus';
+		if (c === 'vorbis') return 'audio/webm:vorbis';
+	}
+	return null;
+}
+
+function normalizeMimeLookupKey(mime: string): string {
+	return mime.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function extractMseCodecs(mimeType: string): {
+	essence: string;
+	codecs: string[];
+} | null {
+	const semiIdx = mimeType.indexOf(';');
+	const essence = (semiIdx === -1 ? mimeType : mimeType.slice(0, semiIdx))
+		.trim()
+		.toLowerCase();
+	if (semiIdx === -1) return { essence, codecs: [] };
+	const codecs: string[] = [];
+	const parts = mimeType.slice(semiIdx + 1).split(';');
+	for (const part of parts) {
+		const eqIdx = part.indexOf('=');
+		if (eqIdx === -1) continue;
+		const key = part.slice(0, eqIdx).trim().toLowerCase();
+		if (key !== 'codecs') continue;
+		let val = part.slice(eqIdx + 1).trim();
+		if (
+			(val.startsWith('"') && val.endsWith('"')) ||
+			(val.startsWith("'") && val.endsWith("'"))
+		) {
+			val = val.slice(1, -1).trim();
+		}
+		if (val) {
+			for (const c of val.split(',')) {
+				const t = c.trim();
+				if (t) codecs.push(t);
+			}
+		}
+	}
+	return { essence, codecs };
+}
+
+export function setHostMseCodecs(
+	codecs: Record<string, boolean> | null | undefined,
+): void {
+	if (!codecs || typeof codecs !== 'object') {
+		hostMseCodecsMap = null;
+		hostMseFamilySupport = null;
+		return;
+	}
+	const exact: Record<string, boolean> = {};
+	const families = new Map<string, boolean>();
+	for (const [rawMime, rawSupported] of Object.entries(codecs)) {
+		const supported = Boolean(rawSupported);
+		exact[normalizeMimeLookupKey(rawMime)] = supported;
+		const parsed = extractMseCodecs(rawMime);
+		if (!parsed) continue;
+		for (const codec of parsed.codecs) {
+			const fam = mseCodecFamilyKey(parsed.essence, codec);
+			if (!fam) continue;
+			// True if any probed profile in this family is supported on the host.
+			families.set(fam, (families.get(fam) ?? false) || supported);
+		}
+	}
+	hostMseCodecsMap = exact;
+	hostMseFamilySupport = families;
+}
+
 function isSupportedMseMime(mimeType: string): boolean {
 	if (typeof mimeType !== 'string') return false;
 	const trimmed = mimeType.trim();
@@ -2610,6 +2698,7 @@ function isSupportedMseMime(mimeType: string): boolean {
 	if (!rawParams) return false;
 
 	let sawCodecs = false;
+	const parsedCodecs: string[] = [];
 	const parts = rawParams.split(';');
 	for (const part of parts) {
 		const eqIdx = part.indexOf('=');
@@ -2628,6 +2717,7 @@ function isSupportedMseMime(mimeType: string): boolean {
 		const codecs = val.split(',').map((c) => c.trim());
 		if (codecs.some((c) => !c)) return false;
 		for (const codec of codecs) {
+			parsedCodecs.push(codec);
 			if (subtype === 'mp4') {
 				const ok =
 					kind === 'video'
@@ -2657,6 +2747,32 @@ function isSupportedMseMime(mimeType: string): boolean {
 		}
 	}
 	if (requiresCodecs && !sawCodecs) return false;
+	const nativeMs = (
+		globalThis as {
+			MediaSource?: { isTypeSupported?: (mime: string) => boolean };
+		}
+	).MediaSource;
+	if (nativeMs && typeof nativeMs.isTypeSupported === 'function') {
+		try {
+			if (!nativeMs.isTypeSupported(trimmed)) return false;
+		} catch {
+			return false;
+		}
+	}
+	if (hostMseCodecsMap) {
+		const exactKey = normalizeMimeLookupKey(trimmed);
+		if (Object.prototype.hasOwnProperty.call(hostMseCodecsMap, exactKey)) {
+			if (!hostMseCodecsMap[exactKey]) return false;
+		} else if (hostMseFamilySupport) {
+			const lowerEssence = essence.toLowerCase();
+			for (let i = 0; i < parsedCodecs.length; i++) {
+				const fam = mseCodecFamilyKey(lowerEssence, parsedCodecs[i]);
+				if (fam && hostMseFamilySupport.get(fam) === false) {
+					return false;
+				}
+			}
+		}
+	}
 	return true;
 }
 
@@ -4697,6 +4813,9 @@ export function installWorkerGraphicsMediaApis(
 ): WorkerGraphicsMediaApisHandle {
 	const bridge = mediaBridge ?? options.mediaBridge;
 	const canvasBridge = options.canvasBridge ?? bridge;
+	if (options.hostMseCodecs !== undefined) {
+		setHostMseCodecs(options.hostMseCodecs);
+	}
 	const capturedNativeOffscreenCtor = getNativeOffscreenCanvasCtor();
 	let disposed = false;
 	let fallbackDoc: VirtualDocument | null = null;

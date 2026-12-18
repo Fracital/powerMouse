@@ -438,4 +438,279 @@ describe('YouTube homepage, images/srcset, inner-scroll IO, and MSE video playba
 		for (const r of resolvers) r();
 		vp.dispose();
 	});
+
+	it('queues ms_add_sb and ms_append until sourceopen fires without dropping video chunks', () => {
+		const origMs = globalThis.MediaSource;
+		const origCreateObjUrl = URL.createObjectURL;
+		const origRevokeObjUrl = URL.revokeObjectURL;
+		const createdMs = [];
+		const addedMimes = [];
+		const appendedChunks = [];
+
+		class FakeSourceBuffer {
+			constructor(mime) {
+				this.mime = mime;
+				this.updating = false;
+				this.buffered = { length: 0, start: () => 0, end: () => 0 };
+				this.listeners = new Map();
+			}
+			addEventListener(type, fn) {
+				if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+				this.listeners.get(type).add(fn);
+			}
+			removeEventListener(type, fn) {
+				this.listeners.get(type)?.delete(fn);
+			}
+			appendBuffer(bytes) {
+				appendedChunks.push({ mime: this.mime, bytes: Array.from(bytes) });
+			}
+		}
+
+		class FakeMediaSource {
+			constructor() {
+				this.readyState = 'closed';
+				this.duration = NaN;
+				this.listeners = new Map();
+				createdMs.push(this);
+			}
+			addEventListener(type, fn) {
+				if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+				this.listeners.get(type).add(fn);
+			}
+			removeEventListener(type, fn) {
+				this.listeners.get(type)?.delete(fn);
+			}
+			addSourceBuffer(mime) {
+				if (this.readyState !== 'open') {
+					throw new Error('InvalidStateError: MediaSource is not open');
+				}
+				addedMimes.push(mime);
+				return new FakeSourceBuffer(mime);
+			}
+			endOfStream() {
+				this.readyState = 'ended';
+			}
+			fireOpen() {
+				this.readyState = 'open';
+				for (const fn of this.listeners.get('sourceopen') ?? []) fn();
+			}
+		}
+
+		globalThis.MediaSource = FakeMediaSource;
+		URL.createObjectURL = () => 'blob:fake-ms';
+		URL.revokeObjectURL = () => {};
+
+		const { hostDoc, container } = makeMockHostDoc();
+		const mediaEvents = [];
+		const vp = new ViewportHost(container, {
+			hostDocument: hostDoc,
+			instanceId: 'yt-ms-queue-test',
+			baseUrl: 'https://www.youtube.com/shorts',
+			onMediaEvent: (ev) => mediaEvents.push(ev),
+		});
+
+		try {
+			vp.handleMediaCommand({ type: 'ms_create', msId: 7 });
+			const lastMs = createdMs[0];
+			assert.ok(lastMs);
+			assert.equal(lastMs.readyState, 'closed');
+
+			vp.handleMediaCommand({
+				type: 'ms_add_sb',
+				msId: 7,
+				sbId: 11,
+				mimeType: 'video/webm; codecs="vp9"',
+			});
+			vp.handleMediaCommand({
+				type: 'ms_append',
+				sbId: 11,
+				data: new Uint8Array([1, 2, 3, 4]),
+			});
+			vp.handleMediaCommand({
+				type: 'ms_duration',
+				msId: 7,
+				duration: 42,
+			});
+
+			assert.equal(addedMimes.length, 0);
+			assert.equal(appendedChunks.length, 0);
+			assert.equal(
+				mediaEvents.some((e) => e.type === 'error'),
+				false,
+				'must not emit InvalidStateError while closed',
+			);
+
+			lastMs.fireOpen();
+			assert.deepEqual(addedMimes, ['video/webm; codecs="vp9"']);
+			assert.deepEqual(appendedChunks, [
+				{ mime: 'video/webm; codecs="vp9"', bytes: [1, 2, 3, 4] },
+			]);
+			assert.equal(lastMs.duration, 42);
+			assert.equal(
+				mediaEvents.some((e) => e.type === 'error'),
+				false,
+			);
+		} finally {
+			vp.dispose();
+			globalThis.MediaSource = origMs;
+			URL.createObjectURL = origCreateObjUrl;
+			URL.revokeObjectURL = origRevokeObjUrl;
+		}
+	});
+
+	it('does not discard dirtyLayoutNodeIds past 64 with syncLayoutActive and prioritizes dirty mediaNodeIds', () => {
+		const { hostDoc, container } = makeMockHostDoc();
+		const syncedIds = [];
+		const scheduledFrames = [];
+		const vp = new ViewportHost(container, {
+			hostDocument: hostDoc,
+			instanceId: 'yt-layout-budget-test',
+			baseUrl: 'https://www.youtube.com/shorts',
+			onLayoutSync: (entries) => {
+				for (const e of entries) syncedIds.push(e.nodeId);
+			},
+			scheduleFrame: (cb) => {
+				scheduledFrames.push(cb);
+				return scheduledFrames.length;
+			},
+			cancelFrame: () => {},
+		});
+
+		try {
+			vp.setSyncLayoutActive(true);
+			const batch = [];
+			for (let i = 1; i <= 80; i++) {
+				batch.push({ op: MUTATION_OP.CREATE_EL, nodeId: i, tagName: 'div' });
+				batch.push({ op: MUTATION_OP.APPEND, parentId: 0, childId: i });
+			}
+			// Media element added at nodeId 81 (well past the 64 eager budget)
+			batch.push({ op: MUTATION_OP.CREATE_EL, nodeId: 81, tagName: 'video' });
+			batch.push({ op: MUTATION_OP.APPEND, parentId: 80, childId: 81 });
+			vp.enqueue(batch);
+			vp.flush();
+			vp.handleMediaCommand({ type: 'media_play', nodeId: 81 });
+			// Advance past the initial mount frame so the style batch runs as a fresh frame.
+			while (scheduledFrames.length > 0) {
+				scheduledFrames.shift()();
+			}
+
+			// Dirty all 80 divs + the video element with updated rects so lastLayoutMetrics emits.
+			syncedIds.length = 0;
+			const styleBatch = [];
+			for (let i = 1; i <= 81; i++) {
+				vp.getNode(i).rect = {
+					x: 0,
+					y: i,
+					left: 0,
+					top: i,
+					width: 320,
+					height: 180,
+				};
+			}
+			for (let i = 1; i <= 80; i++) {
+				styleBatch.push({
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: i,
+					name: 'opacity',
+					value: '1',
+				});
+			}
+			styleBatch.push({
+				op: MUTATION_OP.SET_STYLE,
+				nodeId: 81,
+				name: 'opacity',
+				value: '1',
+			});
+			vp.enqueue(styleBatch);
+			vp.flush();
+
+			assert.ok(
+				syncedIds.includes(81),
+				'dirty media nodeId 81 must be measured in the first frame',
+			);
+			assert.ok(
+				syncedIds.includes(80),
+				'direct parent container 80 of dirty media node must be prioritized',
+			);
+			assert.ok(
+				syncedIds.length < 81,
+				'first frame must stay bounded by per-frame budget',
+			);
+
+			// Drain deferred animation frames and confirm zero dirty nodes were lost.
+			let safety = 0;
+			while (scheduledFrames.length > 0 && safety++ < 10) {
+				const cb = scheduledFrames.shift();
+				cb();
+			}
+			const seen = new Set(syncedIds);
+			for (let i = 1; i <= 81; i++) {
+				assert.ok(seen.has(i), `nodeId ${i} must not be dropped past #64`);
+			}
+		} finally {
+			vp.dispose();
+		}
+	});
+
+	it('resumes playing video after DOM reparenting and leaves paused video paused', () => {
+		const { hostDoc, container } = makeMockHostDoc();
+		const vp = new ViewportHost(container, {
+			hostDocument: hostDoc,
+			instanceId: 'yt-reparent-test',
+			baseUrl: 'https://www.youtube.com/shorts',
+		});
+
+		try {
+			vp.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'div' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'div' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 4, tagName: 'video' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 5, tagName: 'video' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 2 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 3 },
+				{ op: MUTATION_OP.APPEND, parentId: 3, childId: 4 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 5 },
+			]);
+			vp.flush();
+
+			const playingVideo = vp.getNode(4);
+			const pausedVideo = vp.getNode(5);
+			let playingCalls = 0;
+			let pausedCalls = 0;
+			playingVideo.paused = false;
+			playingVideo.ended = false;
+			playingVideo.play = () => {
+				playingCalls++;
+				return Promise.resolve();
+			};
+			pausedVideo.paused = true;
+			pausedVideo.ended = false;
+			pausedVideo.play = () => {
+				pausedCalls++;
+				return Promise.resolve();
+			};
+
+			vp.handleMediaCommand({ type: 'media_play', nodeId: 4 });
+			vp.handleMediaCommand({ type: 'media_play', nodeId: 5 });
+			playingCalls = 0;
+			pausedCalls = 0;
+
+			// Reparent wrapper div #3 (containing playing video #4) into #2
+			vp.enqueue([{ op: MUTATION_OP.APPEND, parentId: 2, childId: 3 }]);
+			vp.flush();
+			assert.equal(playingCalls, 1);
+			assert.equal(pausedCalls, 0);
+
+			// Reparent paused video #5 directly via INSERT_BEFORE into #2
+			vp.enqueue([
+				{ op: MUTATION_OP.INSERT_BEFORE, parentId: 2, childId: 5, refId: 3 },
+			]);
+			vp.flush();
+			assert.equal(pausedCalls, 0);
+		} finally {
+			vp.dispose();
+		}
+	});
 });

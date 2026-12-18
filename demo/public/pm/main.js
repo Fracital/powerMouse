@@ -2859,7 +2859,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 	adapter.shadow = controller.createShadowFrame(element, {
 		...(transparent && { transparent: true }),
 		edgeBundle: {
-			enabled: true,
+			enabled: !TOR_REQUESTED,
 			endpoint: '/_pb',
 			readyState: Boolean(CFG.quickLoad),
 		},

@@ -384,6 +384,7 @@ export interface WorkerDomBridgeOptions {
 	deviceMemory?: number;
 	maxTouchPoints?: number;
 	screen?: HostScreenMetadata;
+	hostMseCodecs?: Record<string, boolean>;
 }
 
 export interface WorkerDomBridgeHandle {
@@ -11555,6 +11556,7 @@ export function installWorkerDomGlobals(
 		origin: currentOrigin,
 		fetchFn: boundFetch ?? options.fetchFn,
 		mediaBridge: options.mediaBridge,
+		hostMseCodecs: options.hostMseCodecs,
 	});
 	if (typeof options.deviceMemory === 'number' && options.deviceMemory > 0) {
 		try {

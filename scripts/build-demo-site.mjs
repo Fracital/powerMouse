@@ -532,9 +532,20 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 	rmSync(finalOut, { recursive: true, force: true });
 	mkdirSync(finalOut, { recursive: true });
 	cpSync(join(out, 'public'), finalOut, { recursive: true });
-	for (const dir of ['runtime', 'transport', 'fallback', 'tor', 'examples']) {
+	for (const dir of ['runtime', 'transport', 'fallback', 'examples']) {
 		const from = join(out, dir);
 		if (existsSync(from)) renameSync(from, join(finalOut, dir));
+	}
+	const torFrom = join(out, 'tor');
+	if (existsSync(torFrom)) {
+		mkdirSync(join(finalOut, 'tor-client'), { recursive: true });
+		renameSync(torFrom, join(finalOut, 'tor-client', 'tor'));
+	}
+	// Real directory copy (no symlinks) because holyWisp opens path components
+	// with O_NOFOLLOW. SW-mode Tor loads its worker and assets from /runtime-tor/.
+	const runtimeDir = join(finalOut, 'runtime');
+	if (existsSync(runtimeDir)) {
+		cpSync(runtimeDir, join(finalOut, 'runtime-tor'), { recursive: true });
 	}
 	// Hash each transport directory so a new estrogen build never collides with
 	// a browser's 1-hour HTTP cache of the previous build's /transport/index.mjs
@@ -594,6 +605,7 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 		http3: true,
 		webTransport: true,
 		shieldsDefaults: true,
+		torClient: { wasm: '/tor-client/tor/client_bg.wasm' },
 		version: pkg.version,
 		...(protectedBuild && { build: protectedBuild }),
 		transports: transportConfig,

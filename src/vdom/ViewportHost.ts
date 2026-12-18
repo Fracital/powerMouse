@@ -1745,6 +1745,12 @@ export class ViewportHost {
 	private readonly mediaSources = new Map<number, MediaSource>();
 	private readonly mediaSourceCleanups = new Map<number, Array<() => void>>();
 	private readonly mediaSourceBlobUrls = new Map<number, string>();
+	private readonly pendingMsOpenOps = new Map<number, Array<() => void>>();
+	private readonly pendingSbIds = new Set<number>();
+	private readonly pendingSbCommands = new Map<
+		number,
+		Array<Record<string, unknown>>
+	>();
 	private readonly revokedBlobUrls = new Set<string>();
 	private readonly nodeAttachedMs = new Map<number, number>();
 	private readonly pendingMediaCommands = new Map<
@@ -3117,6 +3123,9 @@ export class ViewportHost {
 		}
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
+		this.pendingMsOpenOps.clear();
+		this.pendingSbIds.clear();
+		this.pendingSbCommands.clear();
 		this.nodeAttachedMs.clear();
 		this.pendingMediaCommands.clear();
 		this.recentUserValues.clear();
@@ -5742,7 +5751,9 @@ export class ViewportHost {
 					? this.maybePromoteSvgTitle(cmd.parentId, cmd.childId, child)
 					: undefined;
 				if (parent && targetChild && this.canInsertChild(parent, targetChild)) {
+					const resumeMedia = this.collectPlayingMediaToResume(targetChild);
 					parent.appendChild(targetChild);
+					this.resumePlayingMedia(resumeMedia);
 					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
 					if (cmd.childId > 0) this.dirtyLayoutNodeIds.add(cmd.childId);
 				}
@@ -5761,11 +5772,13 @@ export class ViewportHost {
 						rawRef && rawRef.parentNode === parent && rawRef !== child
 							? rawRef
 							: null;
+					const resumeMedia = this.collectPlayingMediaToResume(child);
 					if (safeRef) {
 						parent.insertBefore(child, safeRef);
 					} else {
 						parent.appendChild(child);
 					}
+					this.resumePlayingMedia(resumeMedia);
 					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
 					if (cmd.childId > 0) this.dirtyLayoutNodeIds.add(cmd.childId);
 				}
@@ -6657,11 +6670,46 @@ export class ViewportHost {
 		}
 		if (this.syncLayoutActive) {
 			let count = 0;
-			for (const nodeId of this.dirtyLayoutNodeIds) {
-				if (this.observedLayoutNodeIds.has(nodeId)) continue;
+			// Prioritize active media elements and their direct parent container
+			// so <video> and #shorts-player never read stale 0x0 geometry.
+			if (this.mediaNodeIds.size > 0 && this.dirtyLayoutNodeIds.size > 0) {
+				const priorityIds: number[] = [];
+				for (const mediaId of this.mediaNodeIds) {
+					if (this.dirtyLayoutNodeIds.has(mediaId)) {
+						priorityIds.push(mediaId);
+					}
+					const mediaNode = this.getNode(mediaId);
+					const parentId = mediaNode?.parentNode
+						? this.nodeIds.get(mediaNode.parentNode)
+						: undefined;
+					if (
+						parentId !== undefined &&
+						parentId > 0 &&
+						this.dirtyLayoutNodeIds.has(parentId)
+					) {
+						priorityIds.push(parentId);
+					}
+				}
+				for (const nodeId of priorityIds) {
+					if (!this.dirtyLayoutNodeIds.has(nodeId)) continue;
+					this.dirtyLayoutNodeIds.delete(nodeId);
+					if (this.observedLayoutNodeIds.has(nodeId)) continue;
+					measureId(nodeId);
+					count++;
+				}
+			}
+			for (const nodeId of Array.from(this.dirtyLayoutNodeIds)) {
+				if (this.observedLayoutNodeIds.has(nodeId)) {
+					this.dirtyLayoutNodeIds.delete(nodeId);
+					continue;
+				}
+				if (count >= MAX_EAGER_LAYOUT_READS_WITH_SAB) break;
+				this.dirtyLayoutNodeIds.delete(nodeId);
 				measureId(nodeId);
 				count++;
-				if (count >= MAX_EAGER_LAYOUT_READS_WITH_SAB) break;
+			}
+			if (this.dirtyLayoutNodeIds.size > 0) {
+				this.layoutSyncDeferred = true;
 			}
 		} else {
 			for (const nodeId of this.dirtyLayoutNodeIds) {
@@ -6669,8 +6717,8 @@ export class ViewportHost {
 					measureId(nodeId);
 				}
 			}
+			this.dirtyLayoutNodeIds.clear();
 		}
-		this.dirtyLayoutNodeIds.clear();
 
 		if (needEntries && entries.length > 0) {
 			this.onLayoutSync!(entries);
@@ -8774,6 +8822,118 @@ export class ViewportHost {
 		});
 	}
 
+	private collectPlayingMediaToResume(
+		movedNode: HostDOMNodeLike,
+	): Array<{ play?: () => Promise<void> }> {
+		if (this.mediaNodeIds.size === 0 || !movedNode.parentNode) return [];
+		const out: Array<{ play?: () => Promise<void> }> = [];
+		const movedContains = (
+			movedNode as unknown as {
+				contains?: (other: HostDOMNodeLike) => boolean;
+			}
+		).contains;
+		for (const mediaId of this.mediaNodeIds) {
+			const mediaNode = this.getNode(mediaId);
+			if (!mediaNode) continue;
+			const isMatch =
+				mediaNode === movedNode ||
+				(typeof movedContains === 'function' &&
+					movedContains.call(movedNode, mediaNode));
+			if (!isMatch) continue;
+			const mediaEl = mediaNode as unknown as {
+				paused?: boolean;
+				ended?: boolean;
+				play?: () => Promise<void>;
+			};
+			if (
+				!mediaEl.paused &&
+				!mediaEl.ended &&
+				typeof mediaEl.play === 'function'
+			) {
+				out.push(mediaEl);
+			}
+		}
+		return out;
+	}
+
+	private resumePlayingMedia(
+		elements: Array<{ play?: () => Promise<void> }>,
+	): void {
+		for (let i = 0; i < elements.length; i++) {
+			const mediaEl = elements[i];
+			if (typeof mediaEl.play === 'function') {
+				try {
+					void Promise.resolve(mediaEl.play()).catch(() => {});
+				} catch {
+					// Ignore play() rejections during DOM reparenting.
+				}
+			}
+		}
+	}
+
+	private attachSourceBufferNow(
+		msId: number,
+		sbId: number,
+		mimeType: string,
+		ms: MediaSource,
+	): void {
+		let sb: SourceBuffer;
+		try {
+			sb = ms.addSourceBuffer(mimeType);
+		} catch (err) {
+			this.pendingSbIds.delete(sbId);
+			this.pendingSbCommands.delete(sbId);
+			this.onMediaEvent?.({
+				kind: 'sb',
+				msId,
+				sbId,
+				type: 'error',
+				message: err instanceof Error ? err.message : String(err),
+				buffered: [],
+			});
+			return;
+		}
+		const entry = {
+			sb,
+			queue: [] as Array<() => void>,
+			msId,
+			sbId,
+			cleanup: [] as Array<() => void>,
+		};
+		this.sourceBuffers.set(sbId, entry);
+		this.pendingSbIds.delete(sbId);
+		for (const evType of [
+			'updatestart',
+			'update',
+			'updateend',
+			'error',
+			'abort',
+		] as const) {
+			const fn = (): void => {
+				if (this.disposed) return;
+				this.onMediaEvent?.({
+					kind: 'sb',
+					msId,
+					sbId,
+					type: evType,
+					buffered: this.extractBufferedRanges(sb),
+				});
+				if (evType === 'updateend' || evType === 'abort') {
+					this.flushSourceBufferQueue(entry);
+				}
+			};
+			sb.addEventListener(evType, fn);
+			entry.cleanup.push(() => sb.removeEventListener(evType, fn));
+		}
+		const queued = this.pendingSbCommands.get(sbId);
+		if (queued) {
+			this.pendingSbCommands.delete(sbId);
+			for (let i = 0; i < queued.length; i++) {
+				this.handleMediaCommand(queued[i]);
+			}
+		}
+	}
+
 	private flushSourceBufferQueue(entry: {
 		sb: SourceBuffer;
 		queue: Array<() => void>;
@@ -8842,6 +9002,7 @@ export class ViewportHost {
 					for (const unbind of prevCleanups) unbind();
 					this.mediaSourceCleanups.delete(msId);
 				}
+				this.pendingMsOpenOps.delete(msId);
 				const ms = new MediaSource();
 				this.mediaSources.set(msId, ms);
 				const blobUrl = URL.createObjectURL(ms);
@@ -8854,6 +9015,15 @@ export class ViewportHost {
 				] as const) {
 					const fn = (): void => {
 						if (this.disposed) return;
+						if (evType === 'sourceopen') {
+							const ops = this.pendingMsOpenOps.get(msId);
+							if (ops) {
+								this.pendingMsOpenOps.delete(msId);
+								for (let i = 0; i < ops.length; i++) {
+									ops[i]();
+								}
+							}
+						}
 						this.onMediaEvent?.({
 							kind: 'ms',
 							msId,
@@ -8873,57 +9043,33 @@ export class ViewportHost {
 				const mimeType = String(cmd.mimeType ?? '');
 				const ms = this.mediaSources.get(msId);
 				if (!ms || !Number.isFinite(sbId) || !mimeType) return;
-				let sb: SourceBuffer;
-				try {
-					sb = ms.addSourceBuffer(mimeType);
-				} catch (err) {
-					this.onMediaEvent?.({
-						kind: 'sb',
-						msId,
-						sbId,
-						type: 'error',
-						message: err instanceof Error ? err.message : String(err),
-						buffered: [],
-					});
+				if (ms.readyState !== 'open') {
+					this.pendingSbIds.add(sbId);
+					let ops = this.pendingMsOpenOps.get(msId);
+					if (!ops) {
+						ops = [];
+						this.pendingMsOpenOps.set(msId, ops);
+					}
+					ops.push(() => this.attachSourceBufferNow(msId, sbId, mimeType, ms));
 					return;
 				}
-				const entry = {
-					sb,
-					queue: [] as Array<() => void>,
-					msId,
-					sbId,
-					cleanup: [] as Array<() => void>,
-				};
-				this.sourceBuffers.set(sbId, entry);
-				for (const evType of [
-					'updatestart',
-					'update',
-					'updateend',
-					'error',
-					'abort',
-				] as const) {
-					const fn = (): void => {
-						if (this.disposed) return;
-						this.onMediaEvent?.({
-							kind: 'sb',
-							msId,
-							sbId,
-							type: evType,
-							buffered: this.extractBufferedRanges(sb),
-						});
-						if (evType === 'updateend' || evType === 'abort') {
-							this.flushSourceBufferQueue(entry);
-						}
-					};
-					sb.addEventListener(evType, fn);
-					entry.cleanup.push(() => sb.removeEventListener(evType, fn));
-				}
+				this.attachSourceBufferNow(msId, sbId, mimeType, ms);
 				return;
 			}
 			case 'ms_append': {
 				const sbId = Number(cmd.sbId);
 				const entry = this.sourceBuffers.get(sbId);
-				if (!entry) return;
+				if (!entry) {
+					if (this.pendingSbIds.has(sbId)) {
+						let list = this.pendingSbCommands.get(sbId);
+						if (!list) {
+							list = [];
+							this.pendingSbCommands.set(sbId, list);
+						}
+						list.push(cmd);
+					}
+					return;
+				}
 				const raw = cmd.data;
 				let bytes: Uint8Array | null = null;
 				if (raw instanceof Uint8Array) {
@@ -8961,7 +9107,18 @@ export class ViewportHost {
 				const entry = this.sourceBuffers.get(sbId);
 				const start = Number(cmd.start);
 				const end = Number(cmd.end);
-				if (!entry || !Number.isFinite(start) || !Number.isFinite(end)) return;
+				if (!entry) {
+					if (this.pendingSbIds.has(sbId)) {
+						let list = this.pendingSbCommands.get(sbId);
+						if (!list) {
+							list = [];
+							this.pendingSbCommands.set(sbId, list);
+						}
+						list.push(cmd);
+					}
+					return;
+				}
+				if (!Number.isFinite(start) || !Number.isFinite(end)) return;
 				const op = (): void => {
 					entry.sb.remove(start, end);
 				};
@@ -8987,6 +9144,15 @@ export class ViewportHost {
 				const msId = Number(cmd.msId);
 				const ms = this.mediaSources.get(msId);
 				if (!ms) return;
+				if (ms.readyState === 'closed') {
+					let ops = this.pendingMsOpenOps.get(msId);
+					if (!ops) {
+						ops = [];
+						this.pendingMsOpenOps.set(msId, ops);
+					}
+					ops.push(() => this.handleMediaCommand(cmd));
+					return;
+				}
 				const errReason =
 					cmd.error === 'network' || cmd.error === 'decode'
 						? cmd.error
@@ -9024,6 +9190,15 @@ export class ViewportHost {
 				const ms = this.mediaSources.get(msId);
 				const duration = Number(cmd.duration);
 				if (!ms || Number.isNaN(duration) || duration < 0) return;
+				if (ms.readyState === 'closed') {
+					let ops = this.pendingMsOpenOps.get(msId);
+					if (!ops) {
+						ops = [];
+						this.pendingMsOpenOps.set(msId, ops);
+					}
+					ops.push(() => this.handleMediaCommand(cmd));
+					return;
+				}
 				try {
 					ms.duration = duration;
 				} catch {
@@ -9034,7 +9209,17 @@ export class ViewportHost {
 			case 'ms_abort': {
 				const sbId = Number(cmd.sbId);
 				const entry = this.sourceBuffers.get(sbId);
-				if (!entry) return;
+				if (!entry) {
+					if (this.pendingSbIds.has(sbId)) {
+						let list = this.pendingSbCommands.get(sbId);
+						if (!list) {
+							list = [];
+							this.pendingSbCommands.set(sbId, list);
+						}
+						list.push(cmd);
+					}
+					return;
+				}
 				entry.queue.length = 0;
 				try {
 					entry.sb.abort();
@@ -9046,6 +9231,8 @@ export class ViewportHost {
 			case 'ms_remove_sb': {
 				const msId = Number(cmd.msId);
 				const sbId = Number(cmd.sbId);
+				this.pendingSbIds.delete(sbId);
+				this.pendingSbCommands.delete(sbId);
 				const entry = this.sourceBuffers.get(sbId);
 				const ms = this.mediaSources.get(msId);
 				if (entry) {
@@ -9066,7 +9253,18 @@ export class ViewportHost {
 				const sbId = Number(cmd.sbId);
 				const mimeType = String(cmd.mimeType ?? '');
 				const entry = this.sourceBuffers.get(sbId);
-				if (!entry || !mimeType) return;
+				if (!entry) {
+					if (this.pendingSbIds.has(sbId)) {
+						let list = this.pendingSbCommands.get(sbId);
+						if (!list) {
+							list = [];
+							this.pendingSbCommands.set(sbId, list);
+						}
+						list.push(cmd);
+					}
+					return;
+				}
+				if (!mimeType) return;
 				const sbAny = entry.sb as SourceBuffer & {
 					changeType?: (t: string) => void;
 				};
@@ -9082,7 +9280,17 @@ export class ViewportHost {
 			case 'ms_sb_prop': {
 				const sbId = Number(cmd.sbId);
 				const entry = this.sourceBuffers.get(sbId);
-				if (!entry) return;
+				if (!entry) {
+					if (this.pendingSbIds.has(sbId)) {
+						let list = this.pendingSbCommands.get(sbId);
+						if (!list) {
+							list = [];
+							this.pendingSbCommands.set(sbId, list);
+						}
+						list.push(cmd);
+					}
+					return;
+				}
 				const prop = String(cmd.prop ?? '');
 				const val = cmd.value;
 				const op = (): void => {
@@ -10582,6 +10790,9 @@ export class ViewportHost {
 		}
 		this.mediaSourceBlobUrls.clear();
 		this.mediaSources.clear();
+		this.pendingMsOpenOps.clear();
+		this.pendingSbIds.clear();
+		this.pendingSbCommands.clear();
 		this.nodeAttachedMs.clear();
 		this.pendingMediaCommands.clear();
 		this.recentUserValues.clear();

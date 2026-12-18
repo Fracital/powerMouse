@@ -160,6 +160,51 @@ export interface ShadowHostEnv {
 	anyPointer?: 'fine' | 'coarse' | 'none';
 	userAgentData?: ShadowHostUserAgentData;
 	timeZone?: string;
+	hostMseCodecs?: Record<string, boolean>;
+}
+
+const HOST_MSE_PROBE_MIMES = [
+	'video/mp4; codecs="avc1.42E01E"',
+	'video/mp4; codecs="avc1.4d401e"',
+	'video/mp4; codecs="avc1.640028"',
+	'video/mp4; codecs="av01.0.04M.08"',
+	'video/mp4; codecs="av01.0.08M.08"',
+	'video/mp4; codecs="vp09.00.10.08"',
+	'video/webm; codecs="vp9"',
+	'video/webm; codecs="vp8"',
+	'video/webm; codecs="vp09.00.10.08"',
+	'video/webm; codecs="av01.0.04M.08"',
+	'audio/mp4; codecs="mp4a.40.2"',
+	'audio/webm; codecs="opus"',
+	'audio/webm; codecs="vorbis"',
+] as const;
+
+let cachedHostMseCodecs: Record<string, boolean> | null | undefined;
+
+function probeHostMseCodecs(): Record<string, boolean> | undefined {
+	if (cachedHostMseCodecs !== undefined) {
+		return cachedHostMseCodecs ?? undefined;
+	}
+	const ms = (
+		globalThis as {
+			MediaSource?: { isTypeSupported?: (mime: string) => boolean };
+		}
+	).MediaSource;
+	if (!ms || typeof ms.isTypeSupported !== 'function') {
+		cachedHostMseCodecs = null;
+		return undefined;
+	}
+	const map: Record<string, boolean> = {};
+	for (let i = 0; i < HOST_MSE_PROBE_MIMES.length; i++) {
+		const mime = HOST_MSE_PROBE_MIMES[i];
+		try {
+			map[mime] = Boolean(ms.isTypeSupported(mime));
+		} catch {
+			map[mime] = false;
+		}
+	}
+	cachedHostMseCodecs = map;
+	return map;
 }
 
 export interface ShadowOpenerHooks {
@@ -1503,6 +1548,7 @@ export class ShadowFrame {
 		includeOpener = true,
 	): Record<string, unknown> {
 		const initialLocalStorage = this.readOriginLocalStorageSeed(origin);
+		const hostMseCodecs = this.hostEnv.hostMseCodecs ?? probeHostMseCodecs();
 		return {
 			tabId,
 			url,
@@ -1512,6 +1558,7 @@ export class ShadowFrame {
 			...(includeOpener && this.openerLink ? { hasOpener: true } : {}),
 			...(this.frameBridge ? { frameBridge: this.frameBridge } : {}),
 			...this.hostEnv,
+			...(hostMseCodecs ? { hostMseCodecs } : {}),
 		};
 	}
 

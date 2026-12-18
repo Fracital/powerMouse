@@ -120,6 +120,7 @@ export interface VdomWorkerInitMessage {
 	maxTouchPoints?: number;
 	devicePixelRatio?: number;
 	screen?: HostScreenMetadata;
+	hostMseCodecs?: Record<string, boolean>;
 	colorScheme?: 'light' | 'dark';
 	reducedMotion?: 'no-preference' | 'reduce';
 	forcedColors?: 'none' | 'active';
@@ -2995,6 +2996,7 @@ export class VdomWorkerRuntime {
 		maxTouchPoints?: number;
 		devicePixelRatio?: number;
 		screen?: HostScreenMetadata;
+		hostMseCodecs?: Record<string, boolean>;
 	} = {};
 
 	private realm: StompRealm | null = null;
@@ -3564,6 +3566,10 @@ export class VdomWorkerRuntime {
 					screen:
 						data.screen && typeof data.screen === 'object'
 							? (data.screen as HostScreenMetadata)
+							: undefined,
+					hostMseCodecs:
+						data.hostMseCodecs && typeof data.hostMseCodecs === 'object'
+							? (data.hostMseCodecs as Record<string, boolean>)
 							: undefined,
 					colorScheme:
 						data.colorScheme === 'dark' || data.colorScheme === 'light'
@@ -5486,6 +5492,9 @@ export class VdomWorkerRuntime {
 			...(this.hostMeta.screen !== undefined
 				? { screen: this.hostMeta.screen }
 				: {}),
+			...(this.hostMeta.hostMseCodecs !== undefined
+				? { hostMseCodecs: this.hostMeta.hostMseCodecs }
+				: {}),
 		});
 
 		this.realm.installGlobals((g) => {
@@ -6349,6 +6358,11 @@ export class VdomWorkerRuntime {
 				? { devicePixelRatio: msg.devicePixelRatio }
 				: {}),
 			...(msg.screen !== undefined ? { screen: msg.screen } : {}),
+			...(msg.hostMseCodecs !== undefined &&
+			typeof msg.hostMseCodecs === 'object' &&
+			msg.hostMseCodecs !== null
+				? { hostMseCodecs: msg.hostMseCodecs }
+				: {}),
 		};
 		if (isSharedArrayBuffer(msg.dialogBuffer)) {
 			this.dialogBuffer = msg.dialogBuffer;

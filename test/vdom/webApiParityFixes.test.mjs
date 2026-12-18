@@ -939,3 +939,59 @@ test('style and computed style proxies support in operator for CSS properties an
 		bridge.dispose();
 	}
 });
+
+test('VirtualMediaSource.isTypeSupported respects hostMseCodecs rejection of unsupported video codecs', async () => {
+	const mod = await loadBundledModule(
+		`export { VirtualMediaSource, setHostMseCodecs } from './src/vdom/WorkerGraphicsMediaApis.ts';`,
+		'hostMseCodecsParity.mjs',
+	);
+	try {
+		mod.setHostMseCodecs({
+			'video/mp4; codecs="av01.0.04M.08"': false,
+			'video/mp4; codecs="av01.0.08M.08"': false,
+			'video/webm; codecs="av01.0.04M.08"': false,
+			'video/webm; codecs="vp9"': true,
+			'video/mp4; codecs="avc1.42E01E"': true,
+			'video/mp4; codecs="avc1.640028"': false,
+			'audio/webm; codecs="opus"': true,
+		});
+		assert.equal(
+			mod.VirtualMediaSource.isTypeSupported(
+				'video/mp4; codecs="av01.0.04M.08"',
+			),
+			false,
+		);
+		assert.equal(
+			mod.VirtualMediaSource.isTypeSupported(
+				'video/mp4; codecs="av01.0.05M.08"',
+			),
+			false,
+		);
+		assert.equal(
+			mod.VirtualMediaSource.isTypeSupported(
+				'video/webm; codecs="av01.0.12M.08"',
+			),
+			false,
+		);
+		assert.equal(
+			mod.VirtualMediaSource.isTypeSupported('video/webm; codecs="vp9"'),
+			true,
+		);
+		assert.equal(
+			mod.VirtualMediaSource.isTypeSupported(
+				'video/webm; codecs="vp09.00.10.08"',
+			),
+			true,
+		);
+		assert.equal(
+			mod.VirtualMediaSource.isTypeSupported('video/mp4; codecs="avc1.4d401f"'),
+			true,
+		);
+		assert.equal(
+			mod.VirtualMediaSource.isTypeSupported('audio/webm; codecs="opus"'),
+			true,
+		);
+	} finally {
+		mod.setHostMseCodecs(null);
+	}
+});
