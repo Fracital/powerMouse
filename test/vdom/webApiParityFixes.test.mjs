@@ -868,3 +868,74 @@ test('BridgeHTMLCanvasElement binds gl.canvas to DOM element, syncs setAttribute
 		if (origCaf !== undefined) globalThis.cancelAnimationFrame = origCaf;
 	}
 });
+
+test('style and computed style proxies support in operator for CSS properties and document.fonts returns per-document VirtualFontFaceSet', async () => {
+	const mod = await loadBundledModule(
+		`export { installWorkerDomGlobals } from './src/vdom/WorkerDomBridge.ts';
+		export { VirtualDocument } from './src/vdom/VirtualDOM.ts';
+		export { ScopedStyleEngine } from './src/vdom/ScopedCSS.ts';`,
+		'styleHasAndFontsParity.mjs',
+	);
+
+	const doc1 = new mod.VirtualDocument({ url: 'https://example.test/' });
+	const styleEngine = new mod.ScopedStyleEngine('t-fonts');
+	const target = { EventTarget };
+	const bridge = mod.installWorkerDomGlobals(target, {
+		doc: doc1,
+		styleEngine,
+		url: 'https://example.test/',
+		origin: 'https://example.test',
+	});
+
+	try {
+		const doc = target.document;
+		const div = doc.createElement('div');
+		assert.equal('transform' in div.style, true);
+		assert.equal('opacity' in div.style, true);
+		assert.equal('webkitTransform' in div.style, true);
+		assert.equal('cssFloat' in div.style, true);
+		assert.equal('MozTransform' in div.style, false);
+		assert.equal('msTransform' in div.style, false);
+		assert.equal('nonExistentPropFoo' in div.style, false);
+
+		div.style.cssFloat = 'left';
+		assert.equal(div.style.getPropertyValue('float'), 'left');
+		assert.equal(div.style.cssFloat, 'left');
+		assert.ok(div.getAttribute('style')?.includes('float: left;'));
+
+		div.style.opacity = '0';
+		assert.equal(div.style.opacity, '0');
+		div.style.opacity = null;
+		assert.equal(div.style.opacity, '');
+		assert.equal(div.style.getPropertyValue('opacity'), '');
+
+		const cs = target.getComputedStyle(div);
+		assert.equal('transform' in cs, true);
+		assert.equal('cssFloat' in cs, true);
+		assert.equal('webkitTransform' in cs, true);
+		assert.equal('MozTransform' in cs, false);
+		assert.equal('nonExistentPropFoo' in cs, false);
+
+		assert.ok(doc.fonts instanceof target.FontFaceSet);
+		assert.equal(doc.fonts.status, 'loaded');
+		assert.equal(await doc.fonts.ready, doc.fonts);
+		assert.equal(doc.fonts, doc.fonts);
+
+		const doc2 = new mod.VirtualDocument({ url: 'https://other.test/' });
+		const target2 = { EventTarget };
+		const bridge2 = mod.installWorkerDomGlobals(target2, {
+			doc: doc2,
+			styleEngine: new mod.ScopedStyleEngine('t-fonts-2'),
+			url: 'https://other.test/',
+			origin: 'https://other.test',
+		});
+		try {
+			assert.ok(target2.document.fonts instanceof target2.FontFaceSet);
+			assert.notEqual(target2.document.fonts, doc.fonts);
+		} finally {
+			bridge2.dispose();
+		}
+	} finally {
+		bridge.dispose();
+	}
+});

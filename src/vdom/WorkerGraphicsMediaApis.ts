@@ -45,6 +45,7 @@ import {
 	VirtualCSS,
 	VirtualCSSStyleSheet,
 	VirtualFontFace,
+	VirtualFontFaceSet,
 	VirtualPerformanceObserver,
 } from './mdnCssomObservers';
 import {
@@ -5377,6 +5378,10 @@ export function installWorkerGraphicsMediaApis(
 	defineLazyProperty(target, 'FontFace', () => {
 		markNativePrototype(VirtualFontFace, 'FontFace');
 		return VirtualFontFace;
+	});
+	defineLazyProperty(target, 'FontFaceSet', () => {
+		markNativePrototype(VirtualFontFaceSet, 'FontFaceSet');
+		return VirtualFontFaceSet;
 	});
 	defineLazyProperty(target, 'CSSStyleSheet', () => {
 		markNativePrototype(VirtualCSSStyleSheet, 'CSSStyleSheet');

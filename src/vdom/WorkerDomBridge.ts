@@ -113,6 +113,7 @@ import {
 	formatGuestCallSites,
 	installGlobalEventHandlerProperties,
 	isInternalStackFrame,
+	isKnownCssStyleProperty,
 	markVirtualEventTrusted,
 	NODE_TYPE,
 	parseHTMLDocument,
@@ -1361,7 +1362,12 @@ function defineAccessor(
 
 function camelToKebab(name: string): string {
 	if (name.startsWith('--')) return name;
-	return name.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+	if (name === 'cssFloat') return 'float';
+	const kebab = name.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
+	if (kebab.startsWith('webkit-')) {
+		return `-${kebab}`;
+	}
+	return kebab;
 }
 
 function parseUrlSafe(raw: string, base?: string): URL {
@@ -1410,6 +1416,17 @@ function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
 	markNativeObject(base, 'CSSStyleDeclaration');
 
 	return new Proxy(base, {
+		has(t, prop) {
+			if (prop in t) return true;
+			if (typeof prop === 'string') {
+				const idx = Number(prop);
+				if (Number.isInteger(idx) && idx >= 0 && idx < keys.length) {
+					return true;
+				}
+				return isKnownCssStyleProperty(prop);
+			}
+			return false;
+		},
 		get(t, prop, receiver) {
 			if (prop in t) {
 				return Reflect.get(t, prop, receiver);

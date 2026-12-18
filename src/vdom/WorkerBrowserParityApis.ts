@@ -4,11 +4,14 @@
 // window properties, event handler attributes, and prototype descriptors via
 // lazy getters and compact descriptor tables for sub-millisecond boot time.
 
+import { VirtualFontFaceSet } from './mdnCssomObservers';
 import {
 	markNative,
 	markNativeObject,
 	markNativePrototype,
 } from './nativeSpoof';
+
+const documentFontFaceSets = new WeakMap<object, VirtualFontFaceSet>();
 
 export interface BrowserParityContext {
 	readonly target: Record<string, unknown>;
@@ -1803,7 +1806,17 @@ function installDocumentProtoParity(
 		['fullscreenElement', null],
 		['adoptedStyleSheets', () => []],
 		['pictureInPictureElement', null],
-		['fonts', () => ctx.target.fonts ?? null],
+		[
+			'fonts',
+			(self: object) => {
+				let set = documentFontFaceSets.get(self);
+				if (!set) {
+					set = new VirtualFontFaceSet();
+					documentFontFaceSets.set(self, set);
+				}
+				return set;
+			},
+		],
 		['fragmentDirective', () => ({})],
 	];
 	for (const [k, fb] of simpleDocProps) {
