@@ -89,21 +89,25 @@ export default class TransportWorker {
 		descriptor: TransportModule,
 		transfer: Transferable[] = [],
 	): Promise<void> {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timeout = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() =>
+					reject(
+						new Error(
+							`the transport worker did not start within ${BOOT_TIMEOUT_MS} ms`,
+						),
+					),
+				BOOT_TIMEOUT_MS,
+			);
+		});
 		return Promise.race([
 			this.#rpc.call('init', descriptor, transfer),
 			this.#failed,
-			new Promise<never>((_, reject) =>
-				setTimeout(
-					() =>
-						reject(
-							new Error(
-								`the transport worker did not start within ${BOOT_TIMEOUT_MS} ms`,
-							),
-						),
-					BOOT_TIMEOUT_MS,
-				),
-			),
-		]);
+			timeout,
+		]).finally(() => {
+			clearTimeout(timer);
+		});
 	}
 	/** replace the transport; in-flight requests finish on the old one */
 	setTransport(

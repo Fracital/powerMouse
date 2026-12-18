@@ -176,7 +176,6 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 
 		// End tag: </name ...>
 		if i + 2 < n && bytes[i + 1] == b'/' && is_tag_name_start(bytes[i + 2]) {
-			flush_text(&mut out, &mut token_count, text_start, i);
 			let name_start = i + 2;
 			let mut p = name_start;
 			while p < n && is_tag_name_char(bytes[p]) {
@@ -187,10 +186,11 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 				p += 1;
 			}
 			if p >= n {
-				// Unclosed end tag: treat as text.
-				i += 1;
+				// Unclosed end tag: treat as text without flushing prior text twice.
+				i = n;
 				continue;
 			}
+			flush_text(&mut out, &mut token_count, text_start, i);
 			let name_len = (name_end - name_start).min(u16::MAX as usize);
 			lower_name.clear();
 			lower_name.extend(

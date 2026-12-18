@@ -172,6 +172,16 @@ export default class WorkerModule extends Module<Client> {
 					if (failsToParse(moduleClient, source))
 						return Reflect.construct(target, args, newTarget);
 					checkOrigin('SharedWorker', source);
+					const resolved = moduleClient.encodingParse(
+						source,
+						moduleClient.baseHref,
+					);
+					if (requestRefused(moduleClient, 'worker-src', resolved)) {
+						args[0] = trustedScriptURL(
+							routeRefused(new StompURL(resolved, moduleClient.url)),
+						);
+						return Reflect.construct(target, args, newTarget);
+					}
 					// (a deferred part, as the Worker's)
 					return workerStartParts.start!().startSharedWorker(
 						start,
@@ -192,16 +202,29 @@ export default class WorkerModule extends Module<Client> {
 			worklet.prototype.addModule = proxyModule.wrapFunction(
 				worklet.prototype.addModule,
 				(target, that, args) => {
-					if (args.length)
-						args[0] = routeJS(
-							new StompURL(
-								new URL(String(args[0]), moduleClient.baseHref),
+					if (args.length) {
+						let resolved: URL;
+						try {
+							resolved = new URL(String(args[0]), moduleClient.baseHref);
+						} catch {
+							return global.Promise.reject(
+								withStack(
+									new global.DOMException(
+										`Failed to execute 'addModule' on 'Worklet': The URL '${String(args[0])}' is invalid.`,
+										'SyntaxError',
+									),
+								),
+							);
+						}
+						if (resolved.protocol !== 'blob:') {
+							args[0] = routeJS(
+								new StompURL(resolved, moduleClient.url),
 								moduleClient.url,
-							),
-							moduleClient.url,
-							moduleClient.config,
-							'workletModule',
-						);
+								moduleClient.config,
+								'workletModule',
+							);
+						}
+					}
 					return Reflect.apply(target, that, args);
 				},
 			);

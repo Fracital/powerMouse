@@ -661,4 +661,210 @@ test('vdomWorker static contracts: STOMP_WASM_MODULES order, cleanupSignal, _mar
 	// AudioContext.decodeAudioData timeout raised to 15000ms
 	assert.ok(graphicsSrc.includes('}, 15000);'));
 	assert.ok(!graphicsSrc.includes('}, 250);'));
+
+	// edgeBundleHash split keeps vdomWorker free of edgeBundleWire runtime import
+	assert.ok(
+		vdomWorkerSrc.includes(
+			"import { fnv1a64UrlHash } from '../edgeBundleHash';",
+		),
+	);
+	assert.ok(
+		vdomWorkerSrc.includes(
+			"import type { StateHydratePayload } from '../edgeBundleWire';",
+		),
+	);
+
+	// CSSStyleSheet.prototype hooked once per realm (no per-instance Proxy)
+	assert.ok(vdomWorkerSrc.includes('cssStyleSheetProtoCallbacks'));
+	assert.ok(!vdomWorkerSrc.includes('new Proxy(BaseCtor,'));
+
+	// insertRule/deleteRule batch via scheduleAdoptedSheetSync and drain in flushMutations
+	assert.ok(vdomWorkerSrc.includes('scheduleAdoptedSheetSync('));
+	assert.ok(vdomWorkerSrc.includes('drainPendingAdoptedSheetSyncs()'));
+
+	// Post-parse mutations coalesce on short timer instead of queueMicrotask
+	assert.ok(vdomWorkerSrc.includes('MUTATION_FLUSH_COALESCE_MS = 4'));
+	assert.ok(vdomWorkerSrc.includes('scheduleMutationFlush()'));
+	const pushMutIdx = vdomWorkerSrc.indexOf('private pushMutation(');
+	const pushMutBody = vdomWorkerSrc.slice(pushMutIdx, pushMutIdx + 500);
+	assert.ok(pushMutBody.includes('this.scheduleMutationFlush()'));
+	assert.ok(!pushMutBody.includes('queueMicrotask('));
+});
+
+test('BridgeHTMLCanvasElement binds gl.canvas to DOM element, syncs setAttribute dimensions, prioritizes WebGL LRU eviction, and batches WebGL presentBitmap', async () => {
+	const mod = await loadBundledModule(
+		`export { installWorkerDomGlobals } from './src/vdom/WorkerDomBridge.ts';
+		export { VirtualDocument } from './src/vdom/VirtualDOM.ts';
+		export { ScopedStyleEngine } from './src/vdom/ScopedCSS.ts';`,
+		'canvasParityFixes.mjs',
+	);
+
+	const lostIds = [];
+	const presented = [];
+	let nextGlId = 1;
+	const createdOffscreens = [];
+	const origOffscreen = globalThis.OffscreenCanvas;
+	const origRaf = globalThis.requestAnimationFrame;
+	const origCaf = globalThis.cancelAnimationFrame;
+
+	class FakeOffscreenCanvas {
+		constructor(w, h) {
+			this.width = w;
+			this.height = h;
+			this._ctx = null;
+			this._drawOps = [];
+			createdOffscreens.push(this);
+		}
+		getContext(type) {
+			if (type === '2d') {
+				this._ctx = {
+					[Symbol.toStringTag]: 'OffscreenCanvasRenderingContext2D',
+					getImageData: () => ({
+						data: new Uint8ClampedArray(this.width * this.height * 4).fill(255),
+					}),
+				};
+				return this._ctx;
+			}
+			if (type === 'webgl' || type === 'webgl2') {
+				const id = nextGlId++;
+				const drawOps = this._drawOps;
+				this._ctx = {
+					id,
+					clear() {
+						drawOps.push('clear');
+					},
+					drawArrays() {
+						drawOps.push('drawArrays');
+					},
+					getExtension(name) {
+						if (name === 'WEBGL_lose_context') {
+							return {
+								loseContext() {
+									lostIds.push(id);
+								},
+							};
+						}
+						return null;
+					},
+				};
+				return this._ctx;
+			}
+			return null;
+		}
+		transferToImageBitmap() {
+			return {
+				width: this.width,
+				height: this.height,
+				ops: this._drawOps.slice(),
+			};
+		}
+	}
+
+	globalThis.OffscreenCanvas = FakeOffscreenCanvas;
+	delete globalThis.requestAnimationFrame;
+	delete globalThis.cancelAnimationFrame;
+
+	const doc = new mod.VirtualDocument({ url: 'https://example.test/' });
+	const styleEngine = new mod.ScopedStyleEngine('t-canvas');
+	const target = { EventTarget };
+	const bridge = mod.installWorkerDomGlobals(target, {
+		doc,
+		styleEngine,
+		url: 'https://example.test/',
+		origin: 'https://example.test',
+		mediaBridge: {
+			sendMediaCommand() {},
+			onMediaEvent: () => () => {},
+			presentBitmap(nodeId, bitmap) {
+				presented.push({ nodeId, bitmap });
+			},
+		},
+	});
+
+	try {
+		const htmlEl = doc.documentElement ?? doc.createElement('html');
+		if (!doc.documentElement) doc.appendChild(htmlEl);
+		const bodyEl = doc.body ?? doc.createElement('body');
+		if (!doc.body) htmlEl.appendChild(bodyEl);
+
+		// 1. gl.canvas === domCanvas & setAttribute('width'|'height') sync
+		const hero = target.document.createElement('canvas');
+		hero.width = 800;
+		hero.height = 600;
+		bodyEl.appendChild(hero);
+		const heroGl = hero.getContext('webgl');
+		assert.equal(heroGl.canvas, hero);
+		assert.equal(heroGl.canvas.style, hero.style);
+		assert.equal(typeof heroGl.canvas.getBoundingClientRect, 'function');
+		assert.equal(typeof heroGl.canvas.addEventListener, 'function');
+
+		const heroOffscreen = createdOffscreens[createdOffscreens.length - 1];
+		assert.equal(heroOffscreen.width, 800);
+		assert.equal(heroOffscreen.height, 600);
+		hero.setAttribute('width', '640');
+		hero.setAttribute('height', '480');
+		assert.equal(hero.width, 640);
+		assert.equal(hero.height, 480);
+		assert.equal(heroOffscreen.width, 640);
+		assert.equal(heroOffscreen.height, 480);
+		hero.setAttribute('width', '320px');
+		assert.equal(hero.width, 320);
+		assert.equal(heroOffscreen.width, 320);
+
+		// 2. WebGL presentBitmap batches synchronous clear+draw into a single same-frame microtask
+		heroGl.clear();
+		heroGl.drawArrays();
+		assert.equal(presented.length, 0);
+		await Promise.resolve();
+		assert.equal(presented.length, 1);
+		assert.deepEqual(presented[0].bitmap.ops, ['clear', 'drawArrays']);
+
+		// 3. WebGL LRU eviction evicts detached and 1x1 probe canvases before hero
+		const detachedProbe = target.document.createElement('canvas');
+		detachedProbe.width = 300;
+		detachedProbe.height = 150;
+		const detachedGl = detachedProbe.getContext('webgl');
+		assert.equal(detachedGl.canvas, detachedProbe);
+
+		const tinyProbe = target.document.createElement('canvas');
+		tinyProbe.width = 1;
+		tinyProbe.height = 1;
+		bodyEl.appendChild(tinyProbe);
+		const tinyGl = tinyProbe.getContext('webgl');
+		assert.equal(tinyGl.canvas, tinyProbe);
+
+		const fillers = [];
+		for (let i = 0; i < 11; i++) {
+			const c = target.document.createElement('canvas');
+			c.width = 256;
+			c.height = 256;
+			bodyEl.appendChild(c);
+			const gl = c.getContext('webgl');
+			assert.equal(gl.canvas, c);
+			fillers.push({ c, gl });
+		}
+		assert.equal(lostIds.includes(detachedGl.id), true);
+		assert.equal(lostIds.includes(tinyGl.id), true);
+		assert.equal(lostIds.includes(heroGl.id), false);
+
+		// 4. Touching hero refreshes recency so idle connected filler evicts first
+		heroGl.clear();
+		const extra = target.document.createElement('canvas');
+		extra.width = 256;
+		extra.height = 256;
+		bodyEl.appendChild(extra);
+		const extraGl = extra.getContext('webgl');
+		assert.equal(extraGl.canvas, extra);
+		assert.equal(lostIds.includes(heroGl.id), false);
+		assert.equal(lostIds.includes(fillers[0].gl.id), true);
+	} finally {
+		bridge.dispose();
+		if (origOffscreen === undefined) {
+			delete globalThis.OffscreenCanvas;
+		} else {
+			globalThis.OffscreenCanvas = origOffscreen;
+		}
+		if (origRaf !== undefined) globalThis.requestAnimationFrame = origRaf;
+		if (origCaf !== undefined) globalThis.cancelAnimationFrame = origCaf;
+	}
 });

@@ -336,58 +336,80 @@
 		dispatchBridgeMessage(data);
 	});
 
-	async function bootDirectLoader() {
+	async function bootDirectLoader(opts) {
 		if (DISABLED_BY_ENV) return null;
 		if (directLoader) return directLoader;
 		if (directLoaderPromise) return directLoaderPromise;
 
+		const needWasm = !opts || opts.needWasm !== false;
+
 		directLoaderPromise = (async () => {
 			const paths = resolveStompAssets();
-			const [directMod, ctrlMod, sharedWasm] = await Promise.all([
+			const [directMod, sharedWasm] = await Promise.all([
 				import(paths.directModule),
-				import(paths.controllerModule),
 				boundController && typeof boundController.getWasmModule === 'function'
 					? boundController.getWasmModule().catch(() => undefined)
 					: Promise.resolve(undefined),
 			]);
 
+			// Reuse the controller's transport worker and Wisp connection first;
+			// fall back to window.StompController.createDirectTransport so we
+			// avoid importing a duplicate 1.94 MB controller.mjs bundle.
 			let transport = null;
-			if (typeof ctrlMod.createDirectTransport === 'function') {
+			if (
+				boundController &&
+				boundController.isReady &&
+				typeof boundController.directTransport === 'function'
+			) {
 				try {
-					const c = cfg();
-					transport = await ctrlMod.createDirectTransport({
-						worker: paths.transportWorker,
-						transport: {
-							module: paths.holywispModule,
-							options: [{ wisp: paths.wispUrl, wisp_v2: true }],
-							webTransport:
-								c.webTransport !== undefined ? c.webTransport : true,
-							transparentDomains: AD_TRANSPARENT_DOMAINS,
-						},
+					transport = boundController.directTransport({
+						transparentDomains: AD_TRANSPARENT_DOMAINS,
 					});
 				} catch {
 					transport = null;
 				}
 			}
 
-			if (
-				!transport &&
-				boundController &&
-				boundController.isReady &&
-				typeof boundController.directTransport === 'function'
-			) {
-				transport = boundController.directTransport({
-					transparentDomains: AD_TRANSPARENT_DOMAINS,
-				});
+			if (!transport) {
+				let createDirect =
+					typeof window.StompController?.createDirectTransport === 'function'
+						? window.StompController.createDirectTransport
+						: null;
+				if (!createDirect) {
+					const ctrlMod = await import(paths.controllerModule).catch(
+						() => null,
+					);
+					if (ctrlMod && typeof ctrlMod.createDirectTransport === 'function') {
+						createDirect = ctrlMod.createDirectTransport;
+					}
+				}
+				if (createDirect) {
+					try {
+						const c = cfg();
+						transport = await createDirect({
+							worker: paths.transportWorker,
+							transport: {
+								module: paths.holywispModule,
+								options: [{ wisp: paths.wispUrl, wisp_v2: true }],
+								webTransport:
+									c.webTransport !== undefined ? c.webTransport : true,
+								transparentDomains: AD_TRANSPARENT_DOMAINS,
+							},
+						});
+					} catch {
+						transport = null;
+					}
+				}
 			}
 
 			if (!transport) {
 				throw new Error('Ad DirectLoader transport unavailable');
 			}
 
+			const wasmSource = sharedWasm || (needWasm ? paths.coreWasm : undefined);
 			const loader = await directMod.createDirectLoader({
 				transport,
-				wasm: sharedWasm || paths.coreWasm,
+				...(wasmSource ? { wasm: wasmSource } : {}),
 				obfuscateDom: true,
 				frameBridge: '__frAdBridge',
 				onFrameMessage: (data) => {
@@ -573,6 +595,14 @@
 		const delayMs =
 			STAGGER_BASE_MS +
 			Math.min(entry.staggerIndex, MAX_PAGE_SLOTS - 1) * STAGGER_STEP_MS;
+
+		if (
+			typeof entry.slot.ensureShadowHost === 'function' &&
+			isAdsEnabled() &&
+			!isBlockedForUrl(entry.slot.url)
+		) {
+			void bootDirectLoader().catch(() => {});
+		}
 
 		entry.timer = setTimeout(() => {
 			entry.timer = null;
@@ -800,9 +830,6 @@
 
 	function bindController(ctrl) {
 		boundController = ctrl || null;
-		if (boundController && isAdsEnabled()) {
-			void bootDirectLoader().catch(() => {});
-		}
 	}
 
 	window.__pmAds = {

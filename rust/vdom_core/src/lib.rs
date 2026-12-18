@@ -281,6 +281,18 @@ mod tests {
 	}
 
 	#[test]
+	fn html_tokenizer_unclosed_end_tag_no_duplicate_text() {
+		let input = "hello</foo";
+		let buf = html::tokenize_html(input);
+		let count = read_u32(&buf, 0);
+		assert_eq!(count, 1, "expected single text token");
+		assert_eq!(buf[4], html::TOK_TEXT);
+		let text_len = read_u32(&buf, 5) as usize;
+		assert_eq!(&buf[9..9 + text_len], b"hello</foo");
+		assert_eq!(9 + text_len, buf.len());
+	}
+
+	#[test]
 	fn clear_out_shrinks_oversized_buffer() {
 		let big = vec![0x41u8; 300 * 1024];
 		super::OUT_BUF.with(|b| *b.borrow_mut() = big);

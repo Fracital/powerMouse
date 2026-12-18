@@ -60,6 +60,7 @@ interface LowererWasmExports {
 	lower: (ptr: number, len: number, flags: number) => number;
 	out_ptr: () => number;
 	out_len: () => number;
+	clear_out?: () => void;
 }
 
 const FLAG_ALLOW_SLOPPY = 1;
@@ -296,13 +297,14 @@ function lowerWithWasm(
 	if (len > 0 && ptr === 0) {
 		return null;
 	}
+	let oLen = 0;
 	try {
 		if (len > 0) {
 			new Uint8Array(ex.memory.buffer, ptr, len).set(srcBytes);
 		}
 		const status = ex.lower(ptr, len, allowSloppy ? FLAG_ALLOW_SLOPPY : 0);
 		const oPtr = ex.out_ptr();
-		const oLen = ex.out_len();
+		oLen = ex.out_len();
 		const outText =
 			oLen > 0
 				? wasmDecoder.decode(new Uint8Array(ex.memory.buffer, oPtr, oLen))
@@ -319,6 +321,9 @@ function lowerWithWasm(
 	} finally {
 		if (ptr !== 0) {
 			ex.dealloc(ptr, len);
+		}
+		if (oLen > 256 * 1024) {
+			ex.clear_out?.();
 		}
 		if (ex.memory.buffer.byteLength > MAX_RETAINED_LOWERER_WASM_BYTES) {
 			wasmExports = null;

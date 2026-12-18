@@ -537,6 +537,7 @@ interface StoredDatabaseData {
 	version: number;
 	stores: Map<string, StoredObjectStoreData>;
 	connections: Set<VirtualIDBDatabase>;
+	waiters: Array<() => void>;
 }
 
 function snapshotStoreData(
@@ -1175,6 +1176,7 @@ export class VirtualIDBObjectStore {
 				}
 			}
 
+			this.transaction._ensureStoreSnapshot(this.#data.name);
 			if (existingIdx !== -1) {
 				this.#data.records[existingIdx] = { key: recordKey, value: cloned };
 			} else {
@@ -1288,6 +1290,7 @@ export class VirtualIDBObjectStore {
 		}
 		const req = new VirtualIDBRequest<undefined>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
+			this.transaction._ensureStoreSnapshot(this.#data.name);
 			this.#data.records = this.#data.records.filter(
 				(r) => !range.includes(r.key),
 			);
@@ -1300,6 +1303,7 @@ export class VirtualIDBObjectStore {
 		this.#assertWritable();
 		const req = new VirtualIDBRequest<undefined>(this, this.transaction);
 		this.transaction._enqueueRequest(req, () => {
+			this.transaction._ensureStoreSnapshot(this.#data.name);
 			this.#data.records = [];
 			return undefined;
 		});
@@ -1364,6 +1368,7 @@ export class VirtualIDBObjectStore {
 			}
 		}
 
+		this.transaction._ensureStoreSnapshot(this.#data.name);
 		this.#data.indexes.set(indexName, def);
 		return new VirtualIDBIndex(this, def);
 	}
@@ -1382,6 +1387,7 @@ export class VirtualIDBObjectStore {
 				'NotFoundError',
 			);
 		}
+		this.transaction._ensureStoreSnapshot(this.#data.name);
 		this.#data.indexes.delete(indexName);
 	}
 
@@ -1457,6 +1463,7 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 	readonly #storeScope: Set<string>;
 	readonly #dbData: StoredDatabaseData;
 	readonly #rollbackStores: Map<string, StoredObjectStoreData> | null;
+	readonly #createdStores: Set<string> | null;
 	readonly #rollbackVersion: number;
 	#state: 'active' | 'committing' | 'finished' | 'aborted' = 'active';
 	#pendingCount = 0;
@@ -1482,15 +1489,41 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 		this.#rollbackVersion = dbData.version;
 
 		if (mode === 'readwrite' || mode === 'versionchange') {
+			// Copy-on-write: snapshot only stores in scope when first mutated.
 			this.#rollbackStores = new Map();
-			for (const [name, store] of dbData.stores.entries()) {
-				this.#rollbackStores.set(name, snapshotStoreData(store));
-			}
+			this.#createdStores = new Set();
 		} else {
 			this.#rollbackStores = null;
+			this.#createdStores = null;
 		}
 
 		this.#scheduleAutoCommit();
+	}
+
+	/** @internal */
+	_ensureStoreSnapshot(storeName: string): void {
+		if (this.#rollbackStores === null || this.#createdStores === null) return;
+		if (
+			this.#rollbackStores.has(storeName) ||
+			this.#createdStores.has(storeName)
+		) {
+			return;
+		}
+		if (this.mode !== 'versionchange' && !this.#storeScope.has(storeName)) {
+			return;
+		}
+		const store = this.#dbData.stores.get(storeName);
+		if (store) {
+			this.#rollbackStores.set(storeName, snapshotStoreData(store));
+		}
+	}
+
+	/** @internal */
+	_recordCreatedStore(storeName: string): void {
+		if (this.#rollbackStores === null || this.#createdStores === null) return;
+		if (!this.#rollbackStores.has(storeName)) {
+			this.#createdStores.add(storeName);
+		}
 	}
 
 	get objectStoreNames(): VirtualDOMStringList {
@@ -1506,9 +1539,13 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 
 	objectStore(name: string): VirtualIDBObjectStore {
 		const storeName = String(name);
-		if (this.#state === 'finished' || this.#state === 'aborted') {
+		if (
+			this.#state === 'committing' ||
+			this.#state === 'finished' ||
+			this.#state === 'aborted'
+		) {
 			throw createDOMException(
-				'The transaction has finished.',
+				'The transaction is no longer active.',
 				'InvalidStateError',
 			);
 		}
@@ -1530,6 +1567,12 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 
 	/** @internal */
 	_enqueueRequest<T>(request: VirtualIDBRequest<T>, task: () => T): void {
+		if (this.#state === 'committing') {
+			throw createDOMException(
+				'The transaction is committing and no longer accepts requests.',
+				'InvalidStateError',
+			);
+		}
 		if (this.#state === 'aborted' || this.#state === 'finished') {
 			throw createDOMException(
 				'The transaction is no longer active.',
@@ -1564,6 +1607,12 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 					return;
 				}
 			}
+			if (this.#state === 'committing') {
+				if (this.#pendingCount === 0) {
+					this.#completeInternal();
+				}
+				return;
+			}
 			this.#scheduleAutoCommit();
 		});
 	}
@@ -1592,13 +1641,10 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 		}
 		this.#state = 'committing';
 		queueMicrotask(() => {
-			if (this.#state === 'aborted' || this.#state === 'finished') return;
-			if (this.#pendingCount > 0) {
-				this.#state = 'active';
-				this.#scheduleAutoCommit();
-				return;
+			if (this.#state !== 'committing') return;
+			if (this.#pendingCount === 0) {
+				this.#completeInternal();
 			}
-			this.#completeInternal();
 		});
 	}
 
@@ -1625,7 +1671,11 @@ export class VirtualIDBTransaction extends VirtualEventTarget {
 		this.#state = 'aborted';
 		this.#error = error;
 		if (this.#rollbackStores !== null) {
-			this.#dbData.stores.clear();
+			if (this.#createdStores !== null) {
+				for (const name of this.#createdStores) {
+					this.#dbData.stores.delete(name);
+				}
+			}
 			for (const [k, v] of this.#rollbackStores.entries()) {
 				this.#dbData.stores.set(k, v);
 			}
@@ -1712,6 +1762,7 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 			records: [],
 			indexes: new Map(),
 		};
+		this.#versionChangeTx._recordCreatedStore(storeName);
 		this.#dbData.stores.set(storeName, storeData);
 		return new VirtualIDBObjectStore(this.#versionChangeTx, storeData);
 	}
@@ -1730,6 +1781,7 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 				'NotFoundError',
 			);
 		}
+		this.#versionChangeTx._ensureStoreSnapshot(storeName);
 		this.#dbData.stores.delete(storeName);
 	}
 
@@ -1782,6 +1834,15 @@ export class VirtualIDBDatabase extends VirtualEventTarget {
 		if (this.#closed) return;
 		this.#closed = true;
 		this.#dbData.connections.delete(this);
+		if (
+			this.#dbData.connections.size === 0 &&
+			this.#dbData.waiters.length > 0
+		) {
+			const nextWaiter = this.#dbData.waiters.shift();
+			if (nextWaiter) {
+				queueMicrotask(nextWaiter);
+			}
+		}
 	}
 }
 
@@ -1830,7 +1891,7 @@ export class VirtualIDBFactory {
 		}
 
 		const req = new VirtualIDBOpenDBRequest();
-		queueMicrotask(() => {
+		const runOpen = (): void => {
 			const originMap = this.#registry.getOriginMap(this.origin);
 			const existing = originMap.get(dbName);
 			const oldVersion = existing ? existing.version : 0;
@@ -1855,6 +1916,7 @@ export class VirtualIDBFactory {
 					version: 0,
 					stores: new Map(),
 					connections: new Set(),
+					waiters: [],
 				};
 				originMap.set(dbName, dbData);
 				created = true;
@@ -1877,6 +1939,10 @@ export class VirtualIDBFactory {
 							newVersion: targetVersion,
 						}),
 					);
+					if (dbData.connections.size > 0) {
+						dbData.waiters.push(runOpen);
+						return;
+					}
 				}
 			}
 
@@ -1897,13 +1963,32 @@ export class VirtualIDBFactory {
 			db._setVersionChangeTransaction(tx);
 			req.transaction = tx;
 
+			const cleanupResultProp = (): void => {
+				try {
+					delete (req as unknown as Record<string, unknown>).result;
+				} catch {
+					// Ignore if already deleted.
+				}
+			};
+
+			// Keep req.result bound to db until the versionchange transaction finishes.
+			Object.defineProperty(req, 'result', {
+				configurable: true,
+				get: () => db,
+			});
+
+			let settled = false;
 			tx.addEventListener('complete', () => {
+				settled = true;
+				cleanupResultProp();
 				db._setVersionChangeTransaction(null);
 				req.transaction = null;
 				req._resolve(db);
 			});
 
 			tx.addEventListener('abort', () => {
+				settled = true;
+				cleanupResultProp();
 				db._setVersionChangeTransaction(null);
 				req.transaction = null;
 				db.close();
@@ -1921,19 +2006,26 @@ export class VirtualIDBFactory {
 				);
 			});
 
-			// Expose the database connection as req.result during upgradeneeded.
-			Object.defineProperty(req, 'result', {
-				configurable: true,
-				get: () => db,
-			});
-			req.dispatchEvent(
-				new VirtualIDBVersionChangeEvent('upgradeneeded', {
-					oldVersion,
-					newVersion: targetVersion,
-				}),
-			);
-			delete (req as unknown as Record<string, unknown>).result;
-		});
+			try {
+				req.dispatchEvent(
+					new VirtualIDBVersionChangeEvent('upgradeneeded', {
+						oldVersion,
+						newVersion: targetVersion,
+					}),
+				);
+			} catch (err) {
+				if (!settled) {
+					cleanupResultProp();
+					try {
+						tx.abort();
+					} catch {
+						// Ignore if already aborted/finished.
+					}
+				}
+				throw err;
+			}
+		};
+		queueMicrotask(runOpen);
 
 		return req;
 	}
@@ -1941,7 +2033,7 @@ export class VirtualIDBFactory {
 	deleteDatabase(name: string): VirtualIDBOpenDBRequest {
 		const dbName = String(name);
 		const req = new VirtualIDBOpenDBRequest();
-		queueMicrotask(() => {
+		const runDelete = (): void => {
 			const originMap = this.#registry.getOriginMap(this.origin);
 			const existing = originMap.get(dbName);
 			const oldVersion = existing ? existing.version : 0;
@@ -1961,11 +2053,20 @@ export class VirtualIDBFactory {
 							newVersion: null,
 						}),
 					);
+					if (existing.connections.size > 0) {
+						existing.waiters.push(runDelete);
+						return;
+					}
 				}
 				originMap.delete(dbName);
+				const remaining = existing.waiters.splice(0);
+				for (const w of remaining) {
+					queueMicrotask(w);
+				}
 			}
 			req._resolve(undefined);
-		});
+		};
+		queueMicrotask(runDelete);
 		return req;
 	}
 
@@ -3514,6 +3615,211 @@ export interface VirtualWorkerOptions {
 	realmOptions?: Omit<StompRealmOptions, 'origin' | 'url'>;
 }
 
+// ---------------------------------------------------------------------------
+// Structured-clone / binary-safe string codec for cross-realm worker messages
+// Handles undefined, NaN/Inf/-Inf/-0, BigInt, Date, RegExp, ArrayBuffer,
+// TypedArrays/DataView, Map, Set, Array, plain objects, and cyclic graphs.
+// ---------------------------------------------------------------------------
+
+const STRUCTURED_MSG_CODEC_SOURCE = `
+(function createStructuredMsgCodec() {
+	const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+	const B64_LUT = new Uint8Array(128);
+	for (let i = 0; i < B64_CHARS.length; i++) B64_LUT[B64_CHARS.charCodeAt(i)] = i;
+	function bytesToBase64(bytes) {
+		let out = '';
+		const len = bytes.length;
+		for (let i = 0; i < len; i += 3) {
+			const b0 = bytes[i];
+			const b1 = i + 1 < len ? bytes[i + 1] : 0;
+			const b2 = i + 2 < len ? bytes[i + 2] : 0;
+			out += B64_CHARS[b0 >> 2];
+			out += B64_CHARS[((b0 & 3) << 4) | (b1 >> 4)];
+			out += i + 1 < len ? B64_CHARS[((b1 & 15) << 2) | (b2 >> 6)] : '=';
+			out += i + 2 < len ? B64_CHARS[b2 & 63] : '=';
+		}
+		return out;
+	}
+	function base64ToBytes(str) {
+		const len = str.length;
+		let pad = 0;
+		if (len > 0 && str.charCodeAt(len - 1) === 61) pad++;
+		if (len > 1 && str.charCodeAt(len - 2) === 61) pad++;
+		const outLen = Math.max(0, (len * 3) / 4 - pad) | 0;
+		const out = new Uint8Array(outLen);
+		let o = 0;
+		for (let i = 0; i < len; i += 4) {
+			const c0 = B64_LUT[str.charCodeAt(i)] || 0;
+			const c1 = B64_LUT[str.charCodeAt(i + 1)] || 0;
+			const c2 = B64_LUT[str.charCodeAt(i + 2)] || 0;
+			const c3 = B64_LUT[str.charCodeAt(i + 3)] || 0;
+			if (o < outLen) out[o++] = (c0 << 2) | (c1 >> 4);
+			if (o < outLen) out[o++] = ((c1 & 15) << 4) | (c2 >> 2);
+			if (o < outLen) out[o++] = ((c2 & 3) << 6) | c3;
+		}
+		return out;
+	}
+	const TYPED_CTORS = {
+		Int8Array: typeof Int8Array === 'function' ? Int8Array : null,
+		Uint8Array: typeof Uint8Array === 'function' ? Uint8Array : null,
+		Uint8ClampedArray: typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : null,
+		Int16Array: typeof Int16Array === 'function' ? Int16Array : null,
+		Uint16Array: typeof Uint16Array === 'function' ? Uint16Array : null,
+		Int32Array: typeof Int32Array === 'function' ? Int32Array : null,
+		Uint32Array: typeof Uint32Array === 'function' ? Uint32Array : null,
+		Float32Array: typeof Float32Array === 'function' ? Float32Array : null,
+		Float64Array: typeof Float64Array === 'function' ? Float64Array : null,
+		BigInt64Array: typeof BigInt64Array === 'function' ? BigInt64Array : null,
+		BigUint64Array: typeof BigUint64Array === 'function' ? BigUint64Array : null,
+		DataView: typeof DataView === 'function' ? DataView : null,
+	};
+	function getViewTag(v) {
+		const tag = Object.prototype.toString.call(v);
+		const name = tag.slice(8, -1);
+		return Object.prototype.hasOwnProperty.call(TYPED_CTORS, name) ? name : 'Uint8Array';
+	}
+	function encode(value) {
+		const nodes = [];
+		const seen = new Map();
+		function walk(v) {
+			if (v === undefined) return ['u'];
+			if (v === null || typeof v === 'boolean' || typeof v === 'string') return v;
+			if (typeof v === 'number') {
+				if (Number.isNaN(v)) return ['n', 'NaN'];
+				if (v === Infinity) return ['n', 'Inf'];
+				if (v === -Infinity) return ['n', '-Inf'];
+				if (Object.is(v, -0)) return ['n', '-0'];
+				return v;
+			}
+			if (typeof v === 'bigint') return ['b', v.toString()];
+			if (typeof v !== 'object') return ['u'];
+			const existing = seen.get(v);
+			if (existing !== undefined) return ['$', existing];
+			const tag = Object.prototype.toString.call(v);
+			if (tag === '[object Date]') {
+				const t = v.getTime();
+				return ['d', Number.isNaN(t) ? 'NaN' : t];
+			}
+			if (tag === '[object RegExp]') {
+				return ['r', v.source, v.flags];
+			}
+			if (tag === '[object ArrayBuffer]') {
+				return ['ab', bytesToBase64(new Uint8Array(v))];
+			}
+			if (typeof ArrayBuffer === 'function' && ArrayBuffer.isView(v)) {
+				const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+				return ['ta', getViewTag(v), bytesToBase64(bytes)];
+			}
+			const id = nodes.length;
+			seen.set(v, id);
+			if (Array.isArray(v)) {
+				const node = { t: 'A', e: [] };
+				nodes.push(node);
+				for (let i = 0; i < v.length; i++) {
+					node.e.push(i in v ? walk(v[i]) : ['h']);
+				}
+				return ['$', id];
+			}
+			if (tag === '[object Map]') {
+				const node = { t: 'M', e: [] };
+				nodes.push(node);
+				for (const [mk, mv] of v.entries()) {
+					node.e.push([walk(mk), walk(mv)]);
+				}
+				return ['$', id];
+			}
+			if (tag === '[object Set]') {
+				const node = { t: 'S', e: [] };
+				nodes.push(node);
+				for (const sv of v.values()) {
+					node.e.push(walk(sv));
+				}
+				return ['$', id];
+			}
+			const node = { t: 'O', e: [] };
+			nodes.push(node);
+			for (const k of Object.keys(v)) {
+				node.e.push([k, walk(v[k])]);
+			}
+			return ['$', id];
+		}
+		const r = walk(value);
+		return JSON.stringify({ r, n: nodes });
+	}
+	function decode(str) {
+		const env = JSON.parse(str);
+		const rawNodes = env.n || [];
+		const built = new Array(rawNodes.length);
+		for (let i = 0; i < rawNodes.length; i++) {
+			const rn = rawNodes[i];
+			if (rn.t === 'A') built[i] = new Array(rn.e.length);
+			else if (rn.t === 'M') built[i] = new Map();
+			else if (rn.t === 'S') built[i] = new Set();
+			else built[i] = {};
+		}
+		function revive(ref) {
+			if (!Array.isArray(ref)) return ref;
+			const kind = ref[0];
+			if (kind === 'u') return undefined;
+			if (kind === '$') return built[ref[1]];
+			if (kind === 'n') {
+				if (ref[1] === 'NaN') return NaN;
+				if (ref[1] === 'Inf') return Infinity;
+				if (ref[1] === '-Inf') return -Infinity;
+				if (ref[1] === '-0') return -0;
+				return Number(ref[1]);
+			}
+			if (kind === 'b') return BigInt(ref[1]);
+			if (kind === 'd') return new Date(ref[1] === 'NaN' ? NaN : ref[1]);
+			if (kind === 'r') return new RegExp(ref[1], ref[2]);
+			if (kind === 'ab') return base64ToBytes(ref[1]).buffer;
+			if (kind === 'ta') {
+				const bytes = base64ToBytes(ref[2]);
+				const Ctor = TYPED_CTORS[ref[1]];
+				if (!Ctor) return bytes;
+				if (ref[1] === 'DataView') return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+				if (ref[1] === 'Uint8Array') return bytes;
+				return new Ctor(bytes.buffer, bytes.byteOffset, (bytes.byteLength / Ctor.BYTES_PER_ELEMENT) | 0);
+			}
+			return undefined;
+		}
+		for (let i = 0; i < rawNodes.length; i++) {
+			const rn = rawNodes[i];
+			const obj = built[i];
+			if (rn.t === 'A') {
+				for (let j = 0; j < rn.e.length; j++) {
+					const item = rn.e[j];
+					if (!(Array.isArray(item) && item[0] === 'h')) {
+						obj[j] = revive(item);
+					}
+				}
+			} else if (rn.t === 'M') {
+				for (let j = 0; j < rn.e.length; j++) {
+					obj.set(revive(rn.e[j][0]), revive(rn.e[j][1]));
+				}
+			} else if (rn.t === 'S') {
+				for (let j = 0; j < rn.e.length; j++) {
+					obj.add(revive(rn.e[j]));
+				}
+			} else {
+				for (let j = 0; j < rn.e.length; j++) {
+					obj[rn.e[j][0]] = revive(rn.e[j][1]);
+				}
+			}
+		}
+		return revive(env.r);
+	}
+	return { encode, decode };
+})()
+`;
+
+const HOST_STRUCTURED_CODEC = new Function(
+	`return (${STRUCTURED_MSG_CODEC_SOURCE});`,
+)() as {
+	encode: (value: unknown) => string;
+	decode: (serialized: string) => unknown;
+};
+
 const WORKER_REALM_BOOTSTRAP = `
 (function initWorkerRealm(
 	onPostMessage,
@@ -3532,6 +3838,7 @@ const WORKER_REALM_BOOTSTRAP = `
 	hostAtob,
 	hostBtoa
 ) {
+	const msgCodec = ${STRUCTURED_MSG_CODEC_SOURCE};
 	const listeners = new Map();
 	self.name = workerName;
 	self.origin = workerOrigin;
@@ -3544,7 +3851,7 @@ const WORKER_REALM_BOOTSTRAP = `
 	self.onerror = null;
 	self.onmessageerror = null;
 	self.postMessage = function postMessage(data) {
-		onPostMessage(data === undefined ? 'undefined' : JSON.stringify(data));
+		onPostMessage(msgCodec.encode(data));
 	};
 	self.close = function close() {
 		onClose();
@@ -3675,7 +3982,7 @@ const WORKER_REALM_BOOTSTRAP = `
 	};
 	return function deliverMessage(serialized) {
 		try {
-			const data = serialized === 'undefined' ? undefined : JSON.parse(serialized);
+			const data = msgCodec.decode(serialized);
 			const ev = {
 				type: 'message',
 				data,
@@ -3801,7 +4108,7 @@ export class VirtualWorker extends VirtualEventTarget {
 			if (this.#terminated) return;
 			if (this.#deliverToRealm) {
 				try {
-					this.#deliverToRealm(JSON.stringify(data));
+					this.#deliverToRealm(HOST_STRUCTURED_CODEC.encode(data));
 				} catch (err) {
 					this.#emitError(err);
 				}
@@ -3944,14 +4251,10 @@ export class VirtualWorker extends VirtualEventTarget {
 					(serialized: string) => {
 						if (this.#terminated) return;
 						let parsed: unknown;
-						if (serialized === 'undefined') {
-							parsed = undefined;
-						} else {
-							try {
-								parsed = JSON.parse(serialized);
-							} catch {
-								parsed = serialized;
-							}
+						try {
+							parsed = HOST_STRUCTURED_CODEC.decode(serialized);
+						} catch {
+							parsed = serialized;
 						}
 						queueMicrotask(() => {
 							if (this.#terminated) return;
@@ -4102,6 +4405,10 @@ export class SharedWorkerRegistry {
 		this.#instances.set(key, instance);
 	}
 
+	delete(key: string): boolean {
+		return this.#instances.delete(key);
+	}
+
 	terminateAll(): void {
 		for (const inst of this.#instances.values()) {
 			inst.terminate();
@@ -4117,37 +4424,241 @@ export interface VirtualSharedWorkerOptions {
 	registry?: SharedWorkerRegistry;
 	scriptSource?: string;
 	scriptLoader?: (url: string) => string | Promise<string>;
+	resolveBlobUrl?: (url: string) => Blob | undefined;
+	navigatorSnapshot?: Record<string, unknown>;
+	fetchFn?: typeof fetch;
 	executor?: VirtualSharedWorkerExecutor;
 	realmOptions?: Omit<StompRealmOptions, 'origin' | 'url'>;
 }
 
 const SHARED_WORKER_REALM_BOOTSTRAP = `
-(function initSharedWorkerRealm(onPortPost, onError, workerName) {
+(function initSharedWorkerRealm(
+	onPortPost,
+	onPortClose,
+	onError,
+	workerName,
+	workerOrigin,
+	workerScriptUrl,
+	navigatorJson,
+	hostSetTimeout,
+	hostClearTimeout,
+	hostSetInterval,
+	hostClearInterval,
+	hostPerfNow,
+	hostGetRandomHex,
+	hostAtob,
+	hostBtoa
+) {
+	const msgCodec = ${STRUCTURED_MSG_CODEC_SOURCE};
+	const scopeListeners = new Map();
 	self.name = workerName;
+	self.origin = workerOrigin;
+	self.isSecureContext =
+		typeof workerOrigin === 'string' &&
+		(workerOrigin.startsWith('https://') ||
+			workerOrigin.startsWith('http://localhost') ||
+			workerOrigin.startsWith('http://127.0.0.1'));
 	self.onconnect = null;
+	self.onerror = null;
+	self.addEventListener = function addEventListener(type, fn) {
+		if (typeof fn !== 'function') return;
+		const list = scopeListeners.get(type) || [];
+		if (!list.includes(fn)) list.push(fn);
+		scopeListeners.set(type, list);
+	};
+	self.removeEventListener = function removeEventListener(type, fn) {
+		const list = scopeListeners.get(type);
+		if (!list) return;
+		const idx = list.indexOf(fn);
+		if (idx !== -1) list.splice(idx, 1);
+	};
+	function WorkerGlobalScope() {}
+	function SharedWorkerGlobalScope() {}
+	SharedWorkerGlobalScope.prototype = Object.create(WorkerGlobalScope.prototype);
+	SharedWorkerGlobalScope.prototype.constructor = SharedWorkerGlobalScope;
+	self.WorkerGlobalScope = WorkerGlobalScope;
+	self.SharedWorkerGlobalScope = SharedWorkerGlobalScope;
+	function WorkerNavigator() {}
+	const navData = (() => {
+		try {
+			return JSON.parse(navigatorJson || '{}') || {};
+		} catch {
+			return {};
+		}
+	})();
+	const workerNav = Object.create(WorkerNavigator.prototype);
+	const navDefaults = {
+		userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+		appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+		appName: 'Netscape',
+		appCodeName: 'Mozilla',
+		platform: 'Win32',
+		product: 'Gecko',
+		productSub: '20030107',
+		vendor: 'Google Inc.',
+		language: 'en-US',
+		languages: ['en-US', 'en'],
+		hardwareConcurrency: 8,
+		deviceMemory: 8,
+		maxTouchPoints: 0,
+		onLine: true,
+		webdriver: false,
+	};
+	const mergedNav = Object.assign({}, navDefaults, navData);
+	if (Array.isArray(mergedNav.languages)) {
+		mergedNav.languages = Object.freeze(mergedNav.languages.slice());
+	}
+	for (const k of Object.keys(mergedNav)) {
+		const v = mergedNav[k];
+		Object.defineProperty(WorkerNavigator.prototype, k, {
+			get() { return v; },
+			enumerable: true,
+			configurable: true,
+		});
+	}
+	self.WorkerNavigator = WorkerNavigator;
+	self.navigator = workerNav;
+	function WorkerLocation() {}
+	const locObj = Object.create(WorkerLocation.prototype);
+	const parsedHref = String(workerScriptUrl || workerOrigin || 'about:blank');
+	let proto = 'https:', host = '', hostname = '', portNum = '', pathname = '/', search = '', hash = '';
+	try {
+		const m = /^([a-z][a-z0-9+.-]*:)(?:\\/\\/([^\\/?#]*))?([^?#]*)(\\?[^#]*)?(#.*)?$/i.exec(parsedHref);
+		if (m) {
+			proto = m[1] || proto;
+			host = m[2] || '';
+			const colon = host.lastIndexOf(':');
+			if (colon !== -1 && !host.endsWith(']')) {
+				hostname = host.slice(0, colon);
+				portNum = host.slice(colon + 1);
+			} else {
+				hostname = host;
+			}
+			pathname = m[3] || '/';
+			search = m[4] || '';
+			hash = m[5] || '';
+		}
+	} catch {}
+	Object.defineProperties(locObj, {
+		href: { value: parsedHref, enumerable: true },
+		origin: { value: workerOrigin, enumerable: true },
+		protocol: { value: proto, enumerable: true },
+		host: { value: host, enumerable: true },
+		hostname: { value: hostname, enumerable: true },
+		port: { value: portNum, enumerable: true },
+		pathname: { value: pathname, enumerable: true },
+		search: { value: search, enumerable: true },
+		hash: { value: hash, enumerable: true },
+		toString: { value: function toString() { return parsedHref; } },
+	});
+	self.WorkerLocation = WorkerLocation;
+	self.location = locObj;
+	self.performance = {
+		timeOrigin: Date.now() - hostPerfNow(),
+		now: function now() { return hostPerfNow(); },
+	};
+	self.setTimeout = function setTimeout(fn, ms) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		return hostSetTimeout(cb, Number(ms) || 0);
+	};
+	self.clearTimeout = function clearTimeout(id) { hostClearTimeout(Number(id) || 0); };
+	self.setInterval = function setInterval(fn, ms) {
+		const args = Array.prototype.slice.call(arguments, 2);
+		const cb = typeof fn === 'function' ? () => fn.apply(self, args) : () => (0, eval)(String(fn));
+		return hostSetInterval(cb, Number(ms) || 0);
+	};
+	self.clearInterval = function clearInterval(id) { hostClearInterval(Number(id) || 0); };
+	self.atob = function atob(s) { return hostAtob(String(s)); };
+	self.btoa = function btoa(s) { return hostBtoa(String(s)); };
+	self.crypto = {
+		getRandomValues: function getRandomValues(arr) {
+			if (!arr || typeof arr.byteLength !== 'number') {
+				throw new TypeError('Expected TypedArray');
+			}
+			const hex = hostGetRandomHex(arr.byteLength);
+			const view = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+			for (let i = 0; i < view.length; i++) {
+				view[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16) || 0;
+			}
+			return arr;
+		},
+	};
 	const ports = new Map();
+	function dispatchPortEvent(entry, ev) {
+		try {
+			if (typeof entry.onmessage === 'function') {
+				entry.onmessage(ev);
+			}
+			for (const fn of entry.listeners.slice()) {
+				fn(ev);
+			}
+		} catch (err) {
+			onError(err instanceof Error ? err.message : String(err));
+		}
+	}
 	return {
 		connect: function connect(portId) {
-			const listeners = [];
-			const port = {
+			const entry = {
 				onmessage: null,
-				postMessage(data) {
-					onPortPost(portId, JSON.stringify(data));
+				listeners: [],
+				started: false,
+				closed: false,
+				queue: [],
+			};
+			const port = {
+				get onmessage() {
+					return entry.onmessage;
 				},
-				start() {},
+				set onmessage(fn) {
+					entry.onmessage = typeof fn === 'function' ? fn : null;
+					if (entry.onmessage) {
+						port.start();
+					}
+				},
+				postMessage(data) {
+					if (entry.closed) return;
+					onPortPost(portId, msgCodec.encode(data));
+				},
+				start() {
+					if (entry.closed || entry.started) return;
+					entry.started = true;
+					const pending = entry.queue.splice(0);
+					for (const ev of pending) {
+						dispatchPortEvent(entry, ev);
+					}
+				},
 				close() {
+					if (entry.closed) return;
+					entry.closed = true;
+					entry.queue = [];
+					entry.listeners = [];
 					ports.delete(portId);
+					onPortClose(portId);
 				},
 				addEventListener(type, fn) {
-					if (type === 'message' && typeof fn === 'function') {
-						listeners.push(fn);
+					if (type === 'message' && typeof fn === 'function' && !entry.listeners.includes(fn)) {
+						entry.listeners.push(fn);
+					}
+				},
+				removeEventListener(type, fn) {
+					if (type === 'message') {
+						const idx = entry.listeners.indexOf(fn);
+						if (idx !== -1) entry.listeners.splice(idx, 1);
 					}
 				},
 			};
-			ports.set(portId, { port, listeners });
+			ports.set(portId, entry);
+			const connectEv = { type: 'connect', ports: [port], source: port };
 			try {
 				if (typeof self.onconnect === 'function') {
-					self.onconnect({ type: 'connect', ports: [port] });
+					self.onconnect(connectEv);
+				}
+				const list = scopeListeners.get('connect');
+				if (list) {
+					for (const fn of list.slice()) {
+						fn(connectEv);
+					}
 				}
 			} catch (err) {
 				onError(err instanceof Error ? err.message : String(err));
@@ -4155,16 +4666,15 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 		},
 		deliver: function deliver(portId, serialized) {
 			const entry = ports.get(portId);
-			if (!entry) return;
+			if (!entry || entry.closed) return;
 			try {
-				const data = JSON.parse(serialized);
-				const ev = { type: 'message', data };
-				if (typeof entry.port.onmessage === 'function') {
-					entry.port.onmessage(ev);
+				const data = msgCodec.decode(serialized);
+				const ev = { type: 'message', data, isTrusted: true, origin: '', source: null, ports: [] };
+				if (!entry.started) {
+					entry.queue.push(ev);
+					return;
 				}
-				for (const fn of entry.listeners.slice()) {
-					fn(ev);
-				}
+				dispatchPortEvent(entry, ev);
 			} catch (err) {
 				onError(err instanceof Error ? err.message : String(err));
 			}
@@ -4210,8 +4720,13 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 		const key = registry.getKey(this.origin, this.scriptURL, this.name);
 		let instance = registry.get(key);
 
+		const pinnedBlob =
+			resolved.protocol === 'blob:' && options?.resolveBlobUrl
+				? options.resolveBlobUrl(this.scriptURL)
+				: undefined;
+
 		if (!instance) {
-			instance = this.#createInstance(key, options);
+			instance = this.#createInstance(key, registry, options, pinnedBlob);
 			registry.set(key, instance);
 		}
 
@@ -4228,10 +4743,15 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 
 	#createInstance(
 		key: string,
+		registry: SharedWorkerRegistry,
 		options?: VirtualSharedWorkerOptions,
+		pinnedBlob?: Blob,
 	): SharedWorkerInstance {
 		let realm: StompRealm | null = null;
 		let handle: VirtualWorkerExecutorHandle | null = null;
+		const timers = new Map<number, ReturnType<typeof setTimeout>>();
+		const intervals = new Map<number, ReturnType<typeof setInterval>>();
+		let nextTimerId = 1;
 
 		const instance: SharedWorkerInstance = {
 			key,
@@ -4250,6 +4770,10 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 				this.terminated = true;
 				this.pendingPorts = [];
 				this.connectHandlers = [];
+				for (const t of timers.values()) clearTimeout(t);
+				timers.clear();
+				for (const i of intervals.values()) clearInterval(i);
+				intervals.clear();
 				handle?.terminate();
 				handle = null;
 				realm?.dispose();
@@ -4268,6 +4792,20 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 			}
 		};
 
+		const failAndEvict = (err: unknown) => {
+			if (registry.get(key) === instance) {
+				registry.delete(key);
+			}
+			instance.terminate();
+			this.dispatchEvent(
+				new VirtualErrorEvent('error', {
+					message: err instanceof Error ? err.message : String(err),
+					filename: this.scriptURL,
+					error: err,
+				}),
+			);
+		};
+
 		if (options?.executor) {
 			const ctx: VirtualSharedWorkerExecutorContext = {
 				scriptURL: this.scriptURL,
@@ -4283,21 +4821,16 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 					handle = h ?? null;
 					markReady();
 				})
-				.catch((err) => {
-					this.dispatchEvent(
-						new VirtualErrorEvent('error', {
-							message: err instanceof Error ? err.message : String(err),
-							filename: this.scriptURL,
-							error: err,
-						}),
-					);
-				});
+				.catch(failAndEvict);
 			return instance;
 		}
 
 		const loadSource = async (): Promise<string> => {
 			if (options?.scriptSource !== undefined) {
 				return options.scriptSource;
+			}
+			if (pinnedBlob) {
+				return await pinnedBlob.text();
 			}
 			if (options?.scriptLoader) {
 				return await options.scriptLoader(this.scriptURL);
@@ -4314,6 +4847,9 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 				if (instance.terminated) return;
 				realm = new StompRealm({
 					...options?.realmOptions,
+					...(options?.fetchFn && !options?.realmOptions?.network
+						? { network: { fetch: options.fetchFn } }
+						: {}),
 					origin: this.origin,
 					url: this.scriptURL,
 				});
@@ -4325,15 +4861,73 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 				const workerPorts = new Map<number, VirtualMessagePort>();
 
 				const registerBridge = realm.evaluate(`
-					(function(onPortPost, onError, workerName) {
-						const api = (${SHARED_WORKER_REALM_BOOTSTRAP})(onPortPost, onError, workerName);
+					(function(
+						onPortPost,
+						onPortClose,
+						onError,
+						workerName,
+						workerOrigin,
+						workerScriptUrl,
+						navigatorJson,
+						hostSetTimeout,
+						hostClearTimeout,
+						hostSetInterval,
+						hostClearInterval,
+						hostPerfNow,
+						hostGetRandomHex,
+						hostAtob,
+						hostBtoa
+					) {
+						const api = (${SHARED_WORKER_REALM_BOOTSTRAP})(
+							onPortPost,
+							onPortClose,
+							onError,
+							workerName,
+							workerOrigin,
+							workerScriptUrl,
+							navigatorJson,
+							hostSetTimeout,
+							hostClearTimeout,
+							hostSetInterval,
+							hostClearInterval,
+							hostPerfNow,
+							hostGetRandomHex,
+							hostAtob,
+							hostBtoa
+						);
 						globalThis.__stomp_sw_api__ = api;
 					})
 				`) as (
 					onPortPost: (portId: number, serialized: string) => void,
+					onPortClose: (portId: number) => void,
 					onError: (msg: string) => void,
 					workerName: string,
+					workerOrigin: string,
+					workerScriptUrl: string,
+					navigatorJson: string,
+					hostSetTimeout: (cb: () => void, ms: number) => number,
+					hostClearTimeout: (id: number) => void,
+					hostSetInterval: (cb: () => void, ms: number) => number,
+					hostClearInterval: (id: number) => void,
+					hostPerfNow: () => number,
+					hostGetRandomHex: (len: number) => string,
+					hostAtob: (s: string) => string,
+					hostBtoa: (s: string) => string,
 				) => void;
+
+				let navJson = '{}';
+				if (options?.navigatorSnapshot) {
+					try {
+						navJson = JSON.stringify(options.navigatorSnapshot);
+					} catch {
+						navJson = '{}';
+					}
+				}
+				const startedAt =
+					typeof performance !== 'undefined' &&
+					typeof performance.now === 'function'
+						? performance.now()
+						: Date.now();
 
 				registerBridge(
 					(portId: number, serialized: string) => {
@@ -4341,11 +4935,18 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 						if (!workerPort) return;
 						let parsed: unknown;
 						try {
-							parsed = JSON.parse(serialized);
+							parsed = HOST_STRUCTURED_CODEC.decode(serialized);
 						} catch {
 							parsed = serialized;
 						}
 						workerPort.postMessage(parsed);
+					},
+					(portId: number) => {
+						const workerPort = workerPorts.get(portId);
+						if (!workerPort) return;
+						workerPorts.delete(portId);
+						workerPort.onmessage = null;
+						workerPort.close();
 					},
 					(msg: string) => {
 						this.dispatchEvent(
@@ -4357,6 +4958,96 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 						);
 					},
 					this.name,
+					this.origin,
+					this.scriptURL,
+					navJson,
+					(cb: () => void, ms: number) => {
+						if (instance.terminated) return 0;
+						const id = nextTimerId++;
+						const timerHandle = setTimeout(
+							() => {
+								timers.delete(id);
+								if (instance.terminated) return;
+								try {
+									cb();
+								} catch (err) {
+									this.dispatchEvent(
+										new VirtualErrorEvent('error', {
+											message: err instanceof Error ? err.message : String(err),
+											filename: this.scriptURL,
+											error: err,
+										}),
+									);
+								}
+							},
+							Math.max(0, ms | 0),
+						);
+						timers.set(id, timerHandle);
+						return id;
+					},
+					(id: number) => {
+						const timerHandle = timers.get(id);
+						if (timerHandle !== undefined) {
+							clearTimeout(timerHandle);
+							timers.delete(id);
+						}
+					},
+					(cb: () => void, ms: number) => {
+						if (instance.terminated) return 0;
+						const id = nextTimerId++;
+						const intervalHandle = setInterval(
+							() => {
+								if (instance.terminated) return;
+								try {
+									cb();
+								} catch (err) {
+									this.dispatchEvent(
+										new VirtualErrorEvent('error', {
+											message: err instanceof Error ? err.message : String(err),
+											filename: this.scriptURL,
+											error: err,
+										}),
+									);
+								}
+							},
+							Math.max(10, ms | 0),
+						);
+						intervals.set(id, intervalHandle);
+						return id;
+					},
+					(id: number) => {
+						const intervalHandle = intervals.get(id);
+						if (intervalHandle !== undefined) {
+							clearInterval(intervalHandle);
+							intervals.delete(id);
+						}
+					},
+					() =>
+						typeof performance !== 'undefined' &&
+						typeof performance.now === 'function'
+							? Math.max(0, performance.now() - startedAt)
+							: Math.max(0, Date.now() - startedAt),
+					(len: number) => {
+						const n = Math.max(0, Math.min(65536, len | 0));
+						const bytes = new Uint8Array(n);
+						if (
+							typeof crypto !== 'undefined' &&
+							typeof crypto.getRandomValues === 'function'
+						) {
+							crypto.getRandomValues(bytes);
+						} else {
+							for (let i = 0; i < n; i++) {
+								bytes[i] = Math.floor(Math.random() * 256);
+							}
+						}
+						let hex = '';
+						for (let i = 0; i < n; i++) {
+							hex += bytes[i]!.toString(16).padStart(2, '0');
+						}
+						return hex;
+					},
+					(s: string) => (typeof atob === 'function' ? atob(s) : ''),
+					(s: string) => (typeof btoa === 'function' ? btoa(s) : ''),
 				);
 
 				const connectInRealm = realm.evaluate(
@@ -4373,23 +5064,17 @@ export class VirtualSharedWorker extends VirtualEventTarget {
 					const portId = nextPortId++;
 					workerPorts.set(portId, workerPort);
 					connectInRealm(portId);
-					workerPort.onmessage = (ev: VirtualMessageEvent) => {
-						if (instance.terminated) return;
-						deliverInRealm(portId, JSON.stringify(ev.data));
-					};
+					if (workerPorts.has(portId)) {
+						workerPort.onmessage = (ev: VirtualMessageEvent) => {
+							if (instance.terminated || !workerPorts.has(portId)) return;
+							deliverInRealm(portId, HOST_STRUCTURED_CODEC.encode(ev.data));
+						};
+					}
 				});
 
 				markReady();
 			})
-			.catch((err) => {
-				this.dispatchEvent(
-					new VirtualErrorEvent('error', {
-						message: err instanceof Error ? err.message : String(err),
-						filename: this.scriptURL,
-						error: err,
-					}),
-				);
-			});
+			.catch(failAndEvict);
 
 		return instance;
 	}

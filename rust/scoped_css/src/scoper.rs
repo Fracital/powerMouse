@@ -235,6 +235,131 @@ fn check_color_scheme_dual(value: &str) -> Option<bool> {
     }
 }
 
+fn has_var_func(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.len() < 4 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        if (i == 0 || !is_ident_char(bytes[i - 1])) && match_ascii_lower_at(bytes, i, b"var(") {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Checks `color-scheme` values for dual `light dark` keywords both standalone
+/// and inside `var(--name, light dark)` fallbacks. Returns `(has_dual, rewritten)`.
+fn resolve_color_scheme_dual(value: &str, is_dark: Option<bool>) -> (bool, Option<String>) {
+    if !has_var_func(value) {
+        if let Some(has_only) = check_color_scheme_dual(value) {
+            let rewritten = is_dark.map(|dark| match (has_only, dark) {
+                (true, true) => "only dark".to_string(),
+                (true, false) => "only light".to_string(),
+                (false, true) => "dark".to_string(),
+                (false, false) => "light".to_string(),
+            });
+            return (true, rewritten);
+        }
+        return (false, None);
+    }
+
+    let bytes = value.as_bytes();
+    let len = bytes.len();
+    let mut found_dual = false;
+    let mut changed = false;
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if c == b'"' || c == b'\'' {
+            let q = c;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if i + 4 <= len
+            && (i == 0 || !is_ident_char(bytes[i - 1]))
+            && match_ascii_lower_at(bytes, i, b"var(")
+        {
+            let mut depth = 1usize;
+            let mut comma = None;
+            let mut j = i + 4;
+            let mut q: u8 = 0;
+            while j < len && depth > 0 {
+                let b = bytes[j];
+                if q != 0 {
+                    if b == b'\\' && j + 1 < len {
+                        j += 2;
+                        continue;
+                    }
+                    if b == q {
+                        q = 0;
+                    }
+                    j += 1;
+                    continue;
+                }
+                if b == b'"' || b == b'\'' {
+                    q = b;
+                } else if b == b'(' {
+                    depth += 1;
+                } else if b == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                } else if b == b',' && depth == 1 && comma.is_none() {
+                    comma = Some(j);
+                }
+                j += 1;
+            }
+            if depth == 0 {
+                if let Some(comma_idx) = comma {
+                    let fb_raw = &value[comma_idx + 1..j];
+                    let lead_ws = fb_raw.len() - fb_raw.trim_start().len();
+                    let fb_trimmed = fb_raw[lead_ws..].trim_end();
+                    let fb_start = comma_idx + 1 + lead_ws;
+                    let fb_end = fb_start + fb_trimmed.len();
+                    let (sub_dual, sub_rewritten) = resolve_color_scheme_dual(fb_trimmed, is_dark);
+                    if sub_dual {
+                        found_dual = true;
+                        if let Some(rep) = sub_rewritten {
+                            out.push_str(&value[last_copy..fb_start]);
+                            out.push_str(&rep);
+                            last_copy = fb_end;
+                            changed = true;
+                        }
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if changed {
+        out.push_str(&value[last_copy..]);
+        (found_dual, Some(out))
+    } else {
+        (found_dual, None)
+    }
+}
+
 struct ScoperState {
     prefix: String,
     full_custom_prefix: String,
@@ -338,16 +463,12 @@ impl ScoperState {
                 self.has_media_rules = true;
             }
             if prop == "color-scheme" {
-                if let Some(has_only) = check_color_scheme_dual(&value) {
+                let (is_dual, rewritten) =
+                    resolve_color_scheme_dual(&value, self.media_env.map(|e| e.is_dark));
+                if is_dual {
                     self.has_media_rules = true;
-                    if let Some(env) = self.media_env {
-                        let resolved = match (has_only, env.is_dark) {
-                            (true, true) => "only dark",
-                            (true, false) => "only light",
-                            (false, true) => "dark",
-                            (false, false) => "light",
-                        };
-                        value = Cow::Borrowed(resolved);
+                    if let Some(resolved) = rewritten {
+                        value = Cow::Owned(resolved);
                     }
                 }
             }

@@ -472,13 +472,37 @@ pub fn parse_stylesheet_clean<'a>(clean: &'a str) -> Vec<CssRule<'a>> {
                 continue;
             }
 
+            if name == "scope" {
+                let mut child_decls = Vec::new();
+                let mut child_nested = Vec::new();
+                let close_idx = parse_style_body(clean, j, &mut child_decls, &mut child_nested);
+                pos = close_idx + 1;
+                let block = if !child_nested.is_empty() || child_decls.is_empty() {
+                    Some(child_nested)
+                } else {
+                    None
+                };
+                rules.push(CssRule::At(CssAtRule {
+                    name,
+                    prelude,
+                    block,
+                    raw_block: None,
+                    declarations: if child_decls.is_empty() {
+                        None
+                    } else {
+                        Some(child_decls)
+                    },
+                }));
+                continue;
+            }
+
             let close_idx = find_matching_brace(bytes, j);
             let inner = &clean[j + 1..close_idx];
             pos = close_idx + 1;
 
             if matches!(
                 name.as_str(),
-                "media" | "supports" | "layer" | "container" | "scope" | "starting-style"
+                "media" | "supports" | "layer" | "container" | "starting-style"
             ) {
                 rules.push(CssRule::At(CssAtRule {
                     name,

@@ -7,30 +7,28 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
 import { createShadowFrame, EdgeBundleClient } from '../../dist/vdom.mjs';
-import {
-	ClientCacheManifest,
-	decodePageBundleStream,
-	deriveResponseKey,
-	encodePageBundleRequest,
-	fnv1a64UrlHash,
-	PB_ALT_ENDPOINT,
-	PB_DEFAULT_ENDPOINT,
-	PB_ENCODING_RAW,
-	PB_ENTRY_TYPE,
-	PB_FLAG,
-	PB_KEY_LEN,
-	PB_RESP_XOR_MASK,
-	PB_WIRE_VERSION,
-	PB_WISP_EXT_TYPE,
-	PB_WISP_STREAM_TYPE,
-	xorMaskInPlace,
-} from '../../src/edgeBundleWire.ts';
 
 let swTempDir;
 let Cookies;
 let forScript;
 let SwEdgeBundleManager;
 let getPublicSuffix;
+let ClientCacheManifest;
+let decodePageBundleStream;
+let deriveResponseKey;
+let encodePageBundleRequest;
+let fnv1a64UrlHash;
+let PB_ALT_ENDPOINT;
+let PB_DEFAULT_ENDPOINT;
+let PB_ENCODING_RAW;
+let PB_ENTRY_TYPE;
+let PB_FLAG;
+let PB_KEY_LEN;
+let PB_RESP_XOR_MASK;
+let PB_WIRE_VERSION;
+let PB_WISP_EXT_TYPE;
+let PB_WISP_STREAM_TYPE;
+let xorMaskInPlace;
 
 before(async () => {
 	swTempDir = mkdtempSync(join(tmpdir(), 'stomp-sw-edge-bundle-'));
@@ -38,6 +36,24 @@ before(async () => {
 	await esbuild.build({
 		stdin: {
 			contents: `
+				export {
+					ClientCacheManifest,
+					decodePageBundleStream,
+					deriveResponseKey,
+					encodePageBundleRequest,
+					fnv1a64UrlHash,
+					PB_ALT_ENDPOINT,
+					PB_DEFAULT_ENDPOINT,
+					PB_ENCODING_RAW,
+					PB_ENTRY_TYPE,
+					PB_FLAG,
+					PB_KEY_LEN,
+					PB_RESP_XOR_MASK,
+					PB_WIRE_VERSION,
+					PB_WISP_EXT_TYPE,
+					PB_WISP_STREAM_TYPE,
+					xorMaskInPlace,
+				} from './src/edgeBundleWire.ts';
 				export { default as Cookies, forScript } from './src/server/Cookies.ts';
 				export { SwEdgeBundleManager } from './src/server/edgeBundle.ts';
 				export { getPublicSuffix } from './src/suffix.ts';
@@ -56,6 +72,22 @@ before(async () => {
 	forScript = mod.forScript;
 	SwEdgeBundleManager = mod.SwEdgeBundleManager;
 	getPublicSuffix = mod.getPublicSuffix;
+	ClientCacheManifest = mod.ClientCacheManifest;
+	decodePageBundleStream = mod.decodePageBundleStream;
+	deriveResponseKey = mod.deriveResponseKey;
+	encodePageBundleRequest = mod.encodePageBundleRequest;
+	fnv1a64UrlHash = mod.fnv1a64UrlHash;
+	PB_ALT_ENDPOINT = mod.PB_ALT_ENDPOINT;
+	PB_DEFAULT_ENDPOINT = mod.PB_DEFAULT_ENDPOINT;
+	PB_ENCODING_RAW = mod.PB_ENCODING_RAW;
+	PB_ENTRY_TYPE = mod.PB_ENTRY_TYPE;
+	PB_FLAG = mod.PB_FLAG;
+	PB_KEY_LEN = mod.PB_KEY_LEN;
+	PB_RESP_XOR_MASK = mod.PB_RESP_XOR_MASK;
+	PB_WIRE_VERSION = mod.PB_WIRE_VERSION;
+	PB_WISP_EXT_TYPE = mod.PB_WISP_EXT_TYPE;
+	PB_WISP_STREAM_TYPE = mod.PB_WISP_STREAM_TYPE;
+	xorMaskInPlace = mod.xorMaskInPlace;
 });
 
 after(() => {

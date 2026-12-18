@@ -16,16 +16,26 @@ import {
 	ViewportHost,
 	VirtualDocument,
 } from '../../dist/vdom.mjs';
-import {
-	deriveResponseKey,
-	encodeManifestPayload,
-	fnv1a64UrlHash,
-	PB_ENTRY_TYPE,
-} from '../../src/edgeBundleWire.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const outDir = `${root}test/out/`;
 mkdirSync(outDir, { recursive: true });
+const wireBundlePath = `${outDir}parity-edge-bundle-wire.mjs`;
+await esbuild.build({
+	entryPoints: [`${root}src/edgeBundleWire.ts`],
+	bundle: true,
+	format: 'esm',
+	platform: 'node',
+	target: 'es2022',
+	outfile: wireBundlePath,
+	logLevel: 'silent',
+});
+const {
+	deriveResponseKey,
+	encodeManifestPayload,
+	fnv1a64UrlHash,
+	PB_ENTRY_TYPE,
+} = await import(pathToFileURL(wireBundlePath).href);
 const cssBundlePath = `${outDir}parity-scoped-css.mjs`;
 await esbuild.build({
 	entryPoints: [`${root}src/vdom/ScopedCSS.ts`],

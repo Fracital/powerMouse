@@ -294,3 +294,147 @@ test('VirtualDOM: WASM parseHTML >= 4KB parity on SVG, template, entities, comme
 	assert.equal(after.childNodes.length, 1);
 	assert.equal(after.textContent, 'only');
 });
+
+test('VirtualAnimation: applies final keyframe on fill forwards/both, reverse, property-indexed, and commitStyles', () => {
+	const doc = new VirtualDocument({ url: 'https://example.com/' });
+	doc.parseHTML(
+		'<html><body><div id="hero" style="opacity: 0;"></div></body></html>',
+	);
+	const mutations = [];
+	doc.setMutationSink((m) => mutations.push(m));
+	const hero = doc.getElementById('hero');
+
+	// Array keyframes with fill: 'forwards'
+	const anim1 = hero.animate([{ opacity: 0 }, { opacity: 1 }], {
+		duration: 300,
+		fill: 'forwards',
+	});
+	anim1.finish();
+	assert.equal(hero.style.getPropertyValue('opacity'), '1');
+	assert.ok(
+		mutations.some(
+			(m) =>
+				m.kind === 'setStyle' &&
+				m.nodeId === hero.nodeId &&
+				m.name === 'opacity' &&
+				m.value === '1',
+		),
+	);
+
+	// Property-indexed keyframes with fill: 'both' and camelCase CSS prop
+	const anim2 = hero.animate(
+		{
+			opacity: [0.2, 0.9],
+			backgroundColor: ['rgb(0, 0, 0)', 'rgb(255, 0, 0)'],
+			transform: ['translateY(20px)', 'translateY(0px)'],
+		},
+		{ duration: 0, fill: 'both' },
+	);
+	assert.equal(anim2.playState, 'finished');
+	assert.equal(hero.style.getPropertyValue('opacity'), '0.9');
+	assert.equal(
+		hero.style.getPropertyValue('background-color'),
+		'rgb(255, 0, 0)',
+	);
+	assert.equal(hero.style.getPropertyValue('transform'), 'translateY(0px)');
+
+	// Direction: 'reverse' selects start keyframe
+	const anim3 = hero.animate([{ opacity: 0.25 }, { opacity: 1 }], {
+		duration: 100,
+		fill: 'forwards',
+		direction: 'reverse',
+	});
+	anim3.finish();
+	assert.equal(hero.style.getPropertyValue('opacity'), '0.25');
+
+	// Direction: 'alternate-reverse' with 1 iteration selects start keyframe
+	const anim4 = hero.animate([{ opacity: 0.1 }, { opacity: 0.8 }], {
+		duration: 100,
+		fill: 'forwards',
+		direction: 'alternate-reverse',
+		iterations: 1,
+	});
+	anim4.finish();
+	assert.equal(hero.style.getPropertyValue('opacity'), '0.1');
+
+	// fill: 'none' does not apply on finish, commitStyles() applies and emits mutation
+	mutations.length = 0;
+	const anim5 = hero.animate([{ opacity: 0 }, { opacity: 0.75 }], {
+		duration: 100,
+		fill: 'none',
+	});
+	anim5.finish();
+	assert.equal(hero.style.getPropertyValue('opacity'), '0.1');
+	anim5.commitStyles();
+	assert.equal(hero.style.getPropertyValue('opacity'), '0.75');
+	assert.ok(
+		mutations.some(
+			(m) =>
+				m.kind === 'setStyle' &&
+				m.nodeId === hero.nodeId &&
+				m.name === 'opacity' &&
+				m.value === '0.75',
+		),
+	);
+});
+
+test('VirtualShadowRoot.adoptedStyleSheets: ObservableArray mutators and iterable setter notify', () => {
+	const doc = new VirtualDocument({ url: 'https://example.com/' });
+	doc.parseHTML('<html><body><x-widget></x-widget></body></html>');
+	const notified = [];
+	doc.setShadowAdoptedStyleSheetsHook((sr) => notified.push(sr));
+	const sr = doc.querySelector('x-widget').attachShadow({ mode: 'open' });
+
+	const s1 = { id: 1 };
+	const s2 = { id: 2 };
+	const s3 = { id: 3 };
+	const s4 = { id: 4 };
+
+	const ref = sr.adoptedStyleSheets;
+	sr.adoptedStyleSheets.push(s1, s2);
+	assert.equal(notified.length, 1);
+	assert.deepEqual([...sr.adoptedStyleSheets], [s1, s2]);
+
+	sr.adoptedStyleSheets.pop();
+	assert.equal(notified.length, 2);
+
+	sr.adoptedStyleSheets.unshift(s3);
+	assert.equal(notified.length, 3);
+
+	sr.adoptedStyleSheets.shift();
+	assert.equal(notified.length, 4);
+
+	sr.adoptedStyleSheets.splice(0, 1, s2, s4);
+	assert.equal(notified.length, 5);
+
+	sr.adoptedStyleSheets.reverse();
+	assert.equal(notified.length, 6);
+
+	sr.adoptedStyleSheets.sort((a, b) => a.id - b.id);
+	assert.equal(notified.length, 7);
+
+	sr.adoptedStyleSheets[0] = s3;
+	assert.equal(notified.length, 8);
+	assert.equal(sr.adoptedStyleSheets[0], s3);
+
+	sr.adoptedStyleSheets = new Set([s1, s4]);
+	assert.equal(notified.length, 9);
+	assert.equal(sr.adoptedStyleSheets, ref);
+	assert.deepEqual([...sr.adoptedStyleSheets], [s1, s4]);
+});
+
+test('HTML edge cases: unclosed end tag at EOF and SVG innerHTML >= 4KB title', () => {
+	const toks = decodeVdomHtmlTokens(tokenizeHtmlWasm('hello</foo'));
+	assert.equal(toks.length, 1);
+	assert.equal(toks[0].kind, VDOM_TOK_TEXT);
+	assert.equal(toks[0].text, 'hello</foo');
+
+	const doc = new VirtualDocument({ url: 'https://example.com/' });
+	doc.parseHTML('<html><body><svg id="s"></svg></body></html>');
+	const svg = doc.getElementById('s');
+	const pad = '<g></g>'.repeat(700);
+	svg.innerHTML = `<title><span>svg-tip</span></title>${pad}`;
+	const title = svg.querySelector('title');
+	assert.ok(title);
+	assert.equal(title.querySelector('span')?.textContent, 'svg-tip');
+});

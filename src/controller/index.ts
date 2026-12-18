@@ -1853,6 +1853,8 @@ export class StompController extends EventTarget {
 	static readonly DEFAULT_ASSETS: Readonly<Required<Assets>> = DEFAULT_ASSETS;
 	/** just call stomp (./justCallStomp.ts), for a classic-script host */
 	static readonly justCallStomp = justCallStomp;
+	/** standalone direct transport helper for classic-script hosts (avoids importing controller.mjs) */
+	static readonly createDirectTransport = createDirectTransport;
 	/**
 	 * Delete every store of a profile on this origin (src/controller/profiles.ts):
 	 * its service worker, databases, caches, keys and directories. For a
@@ -3095,19 +3097,54 @@ export class StompController extends EventTarget {
 			// an empty resolution never gets here (takeWorker rejects it);
 			// a missing worker still must not throw on a later turn
 			if (!this.serviceworker) return;
+			const waitForWorker = async (worker: ServiceWorker) => {
+				const deadline = Date.now() + REGISTER_WAIT_MS;
+				let current: ServiceWorker | null | undefined = worker;
+				while (current && Date.now() < deadline) {
+					if ((current.state as ServiceWorkerState) === 'activated') {
+						this.serviceworker = current;
+						return;
+					}
+					if (current.state === 'redundant') {
+						const replacement =
+							this.#registration?.active ||
+							this.#registration?.waiting ||
+							this.#registration?.installing;
+						if (!replacement || replacement === current) break;
+						current = replacement;
+						this.serviceworker = replacement;
+						continue;
+					}
+					try {
+						await Promise.race([
+							activated(current),
+							sleep(Math.max(0, deadline - Date.now())),
+						]);
+					} catch {
+						// current became redundant; loop re-reads the registration
+						continue;
+					}
+					if ((current.state as ServiceWorkerState) === 'activated') {
+						this.serviceworker = current;
+						return;
+					}
+				}
+				const active = this.#registration?.active;
+				if (active && this.serviceworker.state !== 'activated')
+					this.serviceworker = active;
+			};
 			if (
-				['installing', 'installed', 'activating'].includes(
+				['installing', 'installed', 'activating', 'redundant'].includes(
 					this.serviceworker.state,
 				)
 			)
-				Promise.race([
-					activated(this.serviceworker).catch(() => {}),
-					sleep(REGISTER_WAIT_MS),
-				]).then(() => {
-					const active = this.#registration?.active;
-					if (active && this.serviceworker.state !== 'activated')
-						this.serviceworker = active;
-					this.#handshake();
+				waitForWorker(this.serviceworker).then(() => {
+					if (this.serviceworker && this.serviceworker.state !== 'redundant')
+						this.#handshake();
+					else if (this.#registration?.active) {
+						this.serviceworker = this.#registration.active;
+						this.#handshake();
+					}
 				});
 			else this.#handshake();
 			// a worker that activates after this handshake (a deploy the

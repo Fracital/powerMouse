@@ -298,7 +298,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			assert.equal(frame.pageColorScheme, 'light dark');
 			assert.ok(
 				frame.viewport.appliedStyleSheetTexts[0].includes(
-					'@layer stomp-reset {\n:host { color-scheme: light dark; }',
+					'@layer stomp-reset {\n:host { color-scheme: dark; }',
 				),
 			);
 		} finally {
@@ -578,6 +578,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			host.preloadAssetBlobUrl(
 				'https://example.com/borrowed.png',
 				'blob:borrowed-1',
+				false,
 			);
 			host.clearAssetBlobCache(true);
 
@@ -594,6 +595,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			host.preloadAssetBlobUrl(
 				'https://example.com/borrowed-lru.png',
 				'blob:borrowed-lru',
+				false,
 			);
 			for (let i = 0; i < 520; i++) {
 				host.preloadAssetBlobUrl(
@@ -848,6 +850,505 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 		} finally {
 			globalThis.Worker = origWorker;
 			globalThis.fetch = origFetch;
+		}
+	});
+
+	test('syncRootBackground sets/clears data-vdom-bg-propagated and propagates image sub-properties', () => {
+		const env = createMockHostEnvironment();
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-bg-prop',
+			hostDocument: env.hostDoc,
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		try {
+			const rootEl = env.hostEl.shadowRoot.childNodes[0];
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'html' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'body' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 2,
+					name: 'background-color',
+					value: 'rgb(255, 255, 255)',
+				},
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 2,
+					name: 'background-image',
+					value: 'url("https://example.com/bg.png")',
+				},
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 2,
+					name: 'background-position',
+					value: 'center center',
+				},
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 2,
+					name: 'background-size',
+					value: 'cover',
+				},
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 2,
+					name: 'background-repeat',
+					value: 'no-repeat',
+				},
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 2,
+					name: 'background-attachment',
+					value: 'fixed',
+				},
+			]);
+			host.flush();
+			const htmlEl = host.getNode(1);
+			const bodyEl = host.getNode(2);
+			assert.equal(bodyEl.hasAttribute('data-vdom-bg-propagated'), true);
+			assert.equal(htmlEl.hasAttribute('data-vdom-bg-propagated'), false);
+			assert.equal(
+				rootEl.style.getPropertyValue('background-color'),
+				'rgb(255, 255, 255)',
+			);
+			assert.equal(rootEl.style.getPropertyValue('background-size'), 'cover');
+			assert.equal(
+				rootEl.style.getPropertyValue('background-position'),
+				'center center',
+			);
+			assert.equal(
+				rootEl.style.getPropertyValue('background-repeat'),
+				'no-repeat',
+			);
+			assert.equal(
+				rootEl.style.getPropertyValue('background-attachment'),
+				'fixed',
+			);
+
+			// html wins and moves data-vdom-bg-propagated from body to html.
+			host.enqueue([
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 1,
+					name: 'background-color',
+					value: 'rgb(10, 20, 30)',
+				},
+			]);
+			host.flush();
+			assert.equal(htmlEl.hasAttribute('data-vdom-bg-propagated'), true);
+			assert.equal(bodyEl.hasAttribute('data-vdom-bg-propagated'), false);
+			assert.equal(rootEl.style.getPropertyValue('background-image'), '');
+			assert.equal(rootEl.style.getPropertyValue('background-size'), '');
+
+			host.resetForNavigation('https://example.com/');
+			assert.equal(host.bgPropagatedNodeId, null);
+			assert.equal(rootEl.style.getPropertyValue('background-color'), '');
+			assert.equal(rootEl.style.getPropertyValue('background-size'), '');
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('dual color-scheme resolves to hostColorScheme preserving only in reset sheet and inline styles', () => {
+		const env = createMockHostEnvironment();
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-dual-scheme',
+			hostDocument: env.hostDoc,
+			colorScheme: 'dark',
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		try {
+			host.setPageColorScheme('only light dark');
+			assert.ok(
+				host.appliedStyleSheetTexts[0].includes(
+					'@layer stomp-reset {\n:host { color-scheme: only dark; }',
+				),
+			);
+
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'div' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 2 },
+				{
+					op: MUTATION_OP.SET_STYLE,
+					nodeId: 1,
+					name: 'color-scheme',
+					value: 'light dark',
+				},
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 2,
+					name: 'style',
+					value: 'color-scheme: only light dark;',
+				},
+			]);
+			host.flush();
+			assert.equal(
+				host.getNode(1).style.getPropertyValue('color-scheme'),
+				'dark',
+			);
+			assert.equal(
+				host.getNode(2).getAttribute('style'),
+				'color-scheme: only dark;',
+			);
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('replaceTransferredCanvas copies all attributes from previous canvas', () => {
+		const env = createMockHostEnvironment();
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-canvas-attrs',
+			hostDocument: env.hostDoc,
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		try {
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'canvas' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'id', value: 'gl-canvas' },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'width', value: '640' },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'height', value: '360' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 1,
+					name: 'data-testid',
+					value: 'hero-canvas',
+				},
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'tabindex', value: '0' },
+			]);
+			host.flush();
+			const prev = host.getNode(1);
+			// Expose a DOM-like NamedNodeMap array on the mock canvas.
+			prev.attributes = Array.from(prev.attrs.entries()).map(
+				([name, value]) => ({
+					name,
+					value,
+					namespaceURI: null,
+				}),
+			);
+			const replaced = host.replaceTransferredCanvas(1, prev);
+			assert.equal(replaced.getAttribute('id'), 'gl-canvas');
+			assert.equal(replaced.getAttribute('width'), '640');
+			assert.equal(replaced.getAttribute('height'), '360');
+			assert.equal(replaced.getAttribute('data-testid'), 'hero-canvas');
+			assert.equal(replaced.getAttribute('tabindex'), '0');
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('source src async blob resolution triggers parent video load() and autoplay play()', async () => {
+		const env = createMockHostEnvironment();
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-video-source',
+			baseUrl: 'https://example.com/',
+			hostDocument: env.hostDoc,
+			loadAssetBlobUrl: async () => 'blob:https://host.test/video-1',
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		try {
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'video' },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'source' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+			]);
+			host.flush();
+			const videoEl = host.getNode(1);
+			let loadCalls = 0;
+			let playCalls = 0;
+			videoEl.autoplay = true;
+			videoEl.load = () => {
+				loadCalls += 1;
+			};
+			videoEl.play = async () => {
+				playCalls += 1;
+			};
+
+			host.enqueue([
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 2,
+					name: 'src',
+					value: 'https://example.com/clip.mp4',
+				},
+			]);
+			host.flush();
+			await new Promise((r) => setTimeout(r, 15));
+			assert.equal(
+				host.getNode(2).getAttribute('src'),
+				'blob:https://host.test/video-1',
+			);
+			assert.equal(loadCalls, 1);
+			assert.equal(playCalls, 1);
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('srcset fetches only the single best candidate, skips non-matching source media, and defers offscreen lazy images', async () => {
+		const env = createMockHostEnvironment({ width: 400, height: 800 });
+		const fetched = [];
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-srcset-best',
+			baseUrl: 'https://example.com/',
+			hostDocument: env.hostDoc,
+			loadAssetBlobUrl: async (url) => {
+				fetched.push(url);
+				return `blob:https://host.test/${encodeURIComponent(url)}`;
+			},
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		host.applyViewportDimensions(400, 800, 2, false);
+		try {
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'img' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 1, name: 'width', value: '300' },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 1,
+					name: 'srcset',
+					value:
+						'https://example.com/a-300.jpg 300w, https://example.com/a-600.jpg 600w, https://example.com/a-1200.jpg 1200w',
+				},
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'source' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 2 },
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 2,
+					name: 'media',
+					value: '(min-width: 9999px)',
+				},
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 2,
+					name: 'srcset',
+					value:
+						'https://example.com/wide-1.jpg 1x, https://example.com/wide-2.jpg 2x',
+				},
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'img' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 3 },
+				{ op: MUTATION_OP.SET_ATTR, nodeId: 3, name: 'loading', value: 'lazy' },
+			]);
+			host.flush();
+			// Position node 3 well below the fold before assigning srcset.
+			host.getNode(3).getBoundingClientRect = () => ({
+				x: 0,
+				y: 3000,
+				left: 0,
+				top: 3000,
+				bottom: 3200,
+				width: 200,
+				height: 200,
+			});
+			host.enqueue([
+				{
+					op: MUTATION_OP.SET_ATTR,
+					nodeId: 3,
+					name: 'srcset',
+					value:
+						'https://example.com/lazy-1.jpg 1x, https://example.com/lazy-2.jpg 2x',
+				},
+			]);
+			host.flush();
+			await new Promise((r) => setTimeout(r, 15));
+			assert.deepEqual(fetched, ['https://example.com/a-600.jpg']);
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('ShadowRoot sheet tracking skips redundant textContent writes and rescopes only media-dependent sheets', () => {
+		const env = createMockHostEnvironment({ width: 800, height: 600 });
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-sr-media',
+			hostDocument: env.hostDoc,
+			scheduleFrame: () => 1,
+			cancelFrame: () => {},
+		});
+		try {
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: '#shadow-root' },
+				{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+				{
+					op: MUTATION_OP.SET_SHEET,
+					sheetId: 10,
+					cssText: '/*@stomp-sr:2*/\n.static { color: blue; }',
+				},
+				{
+					op: MUTATION_OP.SET_SHEET,
+					sheetId: 11,
+					cssText:
+						'/*@stomp-sr:2*/\n@media (min-width: 900px) { .wide { color: red; } }',
+				},
+			]);
+			host.flush();
+			assert.equal(host.mediaDependentShadowSheets.has(10), false);
+			assert.equal(host.mediaDependentShadowSheets.has(11), true);
+
+			const rescopedIds = [];
+			const origApply = host.applyShadowRootSheet.bind(host);
+			host.applyShadowRootSheet = (srId, sid, css, passes, defer) => {
+				rescopedIds.push({ sid, defer });
+				return origApply(srId, sid, css, passes, defer);
+			};
+
+			host.applyViewportDimensions(1024, 768, 1, false);
+			assert.deepEqual(rescopedIds, [{ sid: 11, defer: true }]);
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('syncDirtyLayouts throttles to once per frame and round-robins observedLayoutNodeIds capped at 64', () => {
+		const env = createMockHostEnvironment();
+		const scheduled = [];
+		let nextFrameId = 1;
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-layout-rr',
+			hostDocument: env.hostDoc,
+			onLayoutSync: () => {},
+			scheduleFrame: (cb) => {
+				const id = nextFrameId++;
+				scheduled.push({ id, cb });
+				return id;
+			},
+			cancelFrame: (id) => {
+				const idx = scheduled.findIndex((s) => s.id === id);
+				if (idx !== -1) scheduled.splice(idx, 1);
+			},
+		});
+		try {
+			const cmds = [];
+			for (let id = 1; id <= 100; id++) {
+				cmds.push({ op: MUTATION_OP.CREATE_EL, nodeId: id, tagName: 'div' });
+				cmds.push({ op: MUTATION_OP.APPEND, parentId: 0, childId: id });
+			}
+			host.enqueue(cmds);
+			host.flush();
+			for (let id = 1; id <= 100; id++) {
+				host.observedLayoutNodeIds.add(id);
+				host.getNode(id).rectReads = 0;
+			}
+			// Advance one frame to clear throttle state without looping.
+			const resetCb = scheduled.shift();
+			if (resetCb) resetCb.cb();
+			for (let id = 1; id <= 100; id++) {
+				host.getNode(id).rectReads = 0;
+			}
+			// Clear the throttle scheduled by resetCb and reset cursor to 0.
+			const clearCb = scheduled.shift();
+			if (clearCb) {
+				host.layoutSyncThrottleFrameId = null;
+				host.layoutSyncRanThisFrame = false;
+			}
+			host.observedLayoutCursor = 0;
+			for (let id = 1; id <= 100; id++) {
+				host.getNode(id).rectReads = 0;
+			}
+
+			// First sync in frame reads exactly 64 observed nodes.
+			host.syncDirtyLayouts();
+			let readsFrame1 = 0;
+			for (let id = 1; id <= 100; id++) {
+				readsFrame1 += host.getNode(id).rectReads;
+			}
+			assert.equal(readsFrame1, 64);
+
+			// Second sync in SAME frame is throttled to 0 additional reads.
+			host.syncDirtyLayouts();
+			let readsSameFrame = 0;
+			for (let id = 1; id <= 100; id++) {
+				readsSameFrame += host.getNode(id).rectReads;
+			}
+			assert.equal(readsSameFrame, 64);
+
+			// Next frame advances the round-robin cursor to cover remaining nodes (65..100).
+			const nextFrameCb = scheduled.shift();
+			assert.ok(nextFrameCb);
+			nextFrameCb.cb();
+			assert.ok(host.getNode(65).rectReads > 0);
+			assert.ok(host.getNode(100).rectReads > 0);
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('ShadowFrame batches WIRE_OP.MUTATIONS via rAF instead of sync flush and resets activeAssetFetches per gen', () => {
+		const env = createMockHostEnvironment();
+		const frame = new ShadowFrame(env.hostEl, {
+			hostDocument: env.hostDoc,
+			inProcess: true,
+			url: 'https://example.com/',
+		});
+		try {
+			let flushCalls = 0;
+			const origFlush = frame.viewport.flush.bind(frame.viewport);
+			frame.viewport.flush = () => {
+				flushCalls += 1;
+				return origFlush();
+			};
+			const batch = encodeMutationBatch([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+			]);
+			frame.handleWorkerInbound(encodeWireFrame(WIRE_OP.MUTATIONS, batch));
+			assert.equal(flushCalls, 0);
+
+			// activeAssetFetches resets on clearAssetBlobCache and ignores stale gen decrements.
+			const oldGen = frame.blobCacheGen;
+			frame.incrementActiveAssetFetches(oldGen);
+			frame.incrementActiveAssetFetches(oldGen);
+			assert.equal(frame.activeAssetFetches, 2);
+			frame.clearAssetBlobCache();
+			assert.equal(frame.activeAssetFetches, 0);
+			frame.incrementActiveAssetFetches(frame.blobCacheGen);
+			assert.equal(frame.activeAssetFetches, 1);
+			frame.decrementActiveAssetFetches(oldGen);
+			assert.equal(frame.activeAssetFetches, 1);
+		} finally {
+			frame.dispose();
+		}
+	});
+
+	test('flush skips drainPendingSheetRescopes while pendingRescopeFrameId is active', () => {
+		const env = createMockHostEnvironment();
+		let drainCalls = 0;
+		const host = new ViewportHost(env.hostEl, {
+			instanceId: 'vp-no-sync-rescope',
+			hostDocument: env.hostDoc,
+			scheduleFrame: () => 99,
+			cancelFrame: () => {},
+		});
+		try {
+			const origDrain = host.drainPendingSheetRescopes.bind(host);
+			host.drainPendingSheetRescopes = () => {
+				drainCalls += 1;
+				return origDrain();
+			};
+			host.pendingSheetRescopes.add(1);
+			host.pendingRescopeFrameId = 99;
+			host.enqueue([
+				{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+			]);
+			host.flush();
+			assert.equal(drainCalls, 0);
+		} finally {
+			host.dispose();
 		}
 	});
 });

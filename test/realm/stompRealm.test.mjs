@@ -1208,4 +1208,102 @@ describe('Compartment classic-script global persistence and Function binding', (
 			realmProxy.dispose();
 		}
 	});
+
+	test('strict new Function preserves undefined/null this and compartmentGlobal invariants hold', () => {
+		const realm = new realmMod.StompRealm({ isolationMode: 'compartment' });
+		try {
+			assert.equal(
+				realm.evaluate(
+					'new Function("\'use strict\'; return this")() === undefined',
+				),
+				true,
+			);
+			assert.equal(
+				realm.evaluate(
+					'new Function("\'use strict\'; return this").call(null) === null',
+				),
+				true,
+			);
+			assert.equal(
+				realm.evaluate(
+					'new Function(\'"use strict"; return this\')() === undefined',
+				),
+				true,
+			);
+			assert.equal(
+				realm.evaluate('new Function("return this")() === globalThis'),
+				true,
+			);
+
+			for (const name of ['NaN', 'Infinity', 'undefined']) {
+				const ok = realm.evaluate(
+					`const d = Object.getOwnPropertyDescriptor(globalThis, ${JSON.stringify(name)}); d && d.writable === false && d.configurable === false;`,
+				);
+				assert.equal(ok, true, `${name} must be non-writable/non-configurable`);
+			}
+
+			assert.equal(
+				realm.evaluate(
+					'const o = Object.create(globalThis); o.window === globalThis && o.self === globalThis && o.globalThis === globalThis;',
+				),
+				true,
+			);
+
+			assert.equal(
+				realm.evaluate(
+					'delete window.Array && !("Array" in window) && window.Array === undefined && !Object.keys(window).includes("Array");',
+				),
+				true,
+			);
+		} finally {
+			realm.dispose();
+		}
+	});
+
+	test('importValue deduplicates in-flight loads and supports re-exports and destructured export const', async () => {
+		let loadCount = 0;
+		const modules = {
+			'./base.js': 'export const a = 1, b = 2; export default 99;',
+			'./reexport.js':
+				"export { a, b as beta } from './base.js'; export * as baseNs from './base.js'; export const { x, y: z } = { x: 10, y: 20 }; export const [p, , q] = [3, 4, 5];",
+			'./star.js': "export * from './base.js';",
+			'./once.js': () => {
+				loadCount++;
+				return new Promise((res) =>
+					setTimeout(() => res('export const val = 42;'), 15),
+				);
+			},
+		};
+		const realm = new realmMod.StompRealm({
+			isolationMode: 'compartment',
+			moduleLoader: async (spec) => {
+				const entry = modules[spec];
+				if (typeof entry === 'function') return await entry();
+				if (typeof entry === 'string') return entry;
+				throw new Error(`missing module: ${spec}`);
+			},
+		});
+		try {
+			const [v1, v2] = await Promise.all([
+				realm.importValue('./once.js', 'val'),
+				realm.importValue('./once.js', 'val'),
+			]);
+			assert.equal(v1, 42);
+			assert.equal(v2, 42);
+			assert.equal(loadCount, 1);
+
+			assert.equal(await realm.importValue('./reexport.js', 'a'), 1);
+			assert.equal(await realm.importValue('./reexport.js', 'beta'), 2);
+			assert.equal(await realm.importValue('./reexport.js', 'x'), 10);
+			assert.equal(await realm.importValue('./reexport.js', 'z'), 20);
+			assert.equal(await realm.importValue('./reexport.js', 'p'), 3);
+			assert.equal(await realm.importValue('./reexport.js', 'q'), 5);
+
+			assert.equal(await realm.importValue('./star.js', 'a'), 1);
+			assert.equal(await realm.importValue('./star.js', 'b'), 2);
+			await assert.rejects(() => realm.importValue('./star.js', 'default'));
+		} finally {
+			realm.dispose();
+		}
+	});
 });

@@ -3,7 +3,7 @@
 //!
 //! Exports both a native Rust library (`lower_compartment_script`) and a
 //! single-call linear-memory `wasm32-unknown-unknown` ABI (`alloc`, `dealloc`,
-//! `lower`, `out_ptr`, `out_len`).
+//! `lower`, `out_ptr`, `out_len`, `clear_out`).
 
 #![allow(clippy::missing_safety_doc)]
 
@@ -50,6 +50,18 @@ pub extern "C" fn out_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn out_len() -> usize {
 	OUT_BUF.with(|buf| buf.borrow().len())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn clear_out() {
+	OUT_BUF.with(|buf| {
+		let mut b = buf.borrow_mut();
+		if b.capacity() > 256 * 1024 {
+			*b = Vec::new();
+		} else {
+			b.clear();
+		}
+	});
 }
 
 /// Lower a UTF-8 compartment script at `ptr..ptr+len`.

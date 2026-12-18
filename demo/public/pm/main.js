@@ -93,6 +93,11 @@ const mainForm = $('mainForm');
 // a coarse pointer) Home, the tab manager closing and a new tab leave it be.
 const TOUCH_ONLY = matchMedia('(hover: none) and (pointer: coarse)');
 function focusHomeAddress() {
+	if (
+		typeof menuPopover !== 'undefined' &&
+		(menuPopover.isOpen() || subMenuOpen())
+	)
+		return;
 	if (!TOUCH_ONLY.matches) mainForm.url.focus();
 }
 
@@ -2372,14 +2377,28 @@ async function boot() {
 }
 
 let torSwitching = false;
+let switchingPromise = null;
+let userNavigatedDuringSwitch = false;
 async function switchTorMode(enable, { preserveTabs = true } = {}) {
-	if (torSwitching) return;
+	if (torSwitching || workerModeSwitching) return;
 	if (enable && !TOR_CLIENT) {
 		torToggle.checked = TOR_REQUESTED;
 		setStatus(TOR_UNAVAILABLE, true);
 		return;
 	}
 	torSwitching = true;
+	let resolveSwitch;
+	const releaseSwitch = () => {
+		if (!resolveSwitch) return;
+		const done = resolveSwitch;
+		resolveSwitch = null;
+		switchingPromise = null;
+		done();
+	};
+	switchingPromise = new Promise((resolve) => {
+		resolveSwitch = resolve;
+	});
+	userNavigatedDuringSwitch = false;
 	torToggle.disabled = true;
 	const wasBrowsing = !browser.classList.contains('hidden');
 	const savedTabs = preserveTabs
@@ -2402,8 +2421,10 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 		tabs.length = 0;
 		activeTab = null;
 		closedTabs.length = 0;
-		if (wasBrowsing && !savedTabs.length) showLanding();
+		if (wasBrowsing && !savedTabs.length && !userNavigatedDuringSwitch)
+			showLanding();
 		controller?.close?.();
+		controller = null;
 		if (torSession.release) {
 			torSession.release();
 			torSession.release = null;
@@ -2478,7 +2499,9 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 		applyAdblockConfigOnBoot();
 		watchExtensions();
 
-		if (savedTabs.length) {
+		const shouldRestore = savedTabs.length && !userNavigatedDuringSwitch;
+		releaseSwitch();
+		if (shouldRestore) {
 			let shown = null;
 			let shownUrl = '';
 			for (const entry of savedTabs) {
@@ -2500,13 +2523,16 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 			void navigate(shownUrl, { tab: shown });
 		}
 	} catch (error) {
-		if (wasBrowsing && !tabs.length) showLanding();
+		if (wasBrowsing && !tabs.length && !userNavigatedDuringSwitch)
+			showLanding();
 		badge('Error', error.message, 'red');
 		console.error(error);
 		setStatus(`Error: ${error.message}`, true);
 	} finally {
+		releaseSwitch();
 		torSwitching = false;
 		torToggle.disabled = !TOR_CLIENT && !TOR_REQUESTED;
+		if (subMenuOpen() && subMenuOwner?.id === 'menuProxy') cancelSubmenuClose();
 		if (shieldsPageOpen()) {
 			if (shieldsPage.dataset.view === 'connection') buildConnectionPage();
 			else if (shieldsPage.dataset.view === 'settings') buildSettingsPage();
@@ -2549,6 +2575,7 @@ async function switchAdblock(on) {
 		setStatus(`Adblock failed: ${error.message}`, true);
 	} finally {
 		adblockToggle.disabled = false;
+		if (subMenuOpen() && subMenuOwner?.id === 'menuProxy') cancelSubmenuClose();
 	}
 }
 
@@ -4162,17 +4189,22 @@ async function navigate(
 			? extensions.resolveUrl(typed)
 			: SEARCH.query(typed),
 	);
-	if (!controller && !vibeShown()) {
-		// still booting (service worker, transport module): a press must switch
-		// to the browser view at once, not get dropped. Show the view now and
-		// open the tab once the controller is up; the frame loads in view.
+	if ((!controller || switchingPromise) && !vibeShown()) {
+		// still booting or switching modes (service worker, transport module):
+		// a press must switch to the browser view at once, not get dropped.
+		// Show the view now and open the tab once the controller is up; the
+		// frame loads in view.
 		pressedEarly = true; // it wins over a page the fragment names
+		if (switchingPromise && (userInitiated || pressedEarly)) {
+			userNavigatedDuringSwitch = true;
+		}
 		showBrowser();
 		syncToolbar(); // no tab yet: nothing to go back to
 		omni.url.value = url;
 		setStatus('Loading…');
+		while (switchingPromise) await switchingPromise.catch(() => {});
 		await booted.catch(() => {});
-		if (!controller) return; // boot failed; the status line says why
+		if (!controller) return; // boot/switch failed; the status line says why
 		if (browser.classList.contains('hidden')) return; // the user went home
 	}
 	// a site opened from the tab manager (a dock link, a page's popup) shows
@@ -4180,6 +4212,10 @@ async function navigate(
 	// full screen while the bar is still hidden
 	if (vibeShown()) {
 		// vibeOS's window of the tab shows it: the view stays as it is
+		if (switchingPromise && (userInitiated || pressedEarly)) {
+			userNavigatedDuringSwitch = true;
+		}
+		while (switchingPromise) await switchingPromise.catch(() => {});
 		await booted.catch(() => {});
 		if (!controller) return;
 		if (!into) {
@@ -5538,6 +5574,18 @@ async function switchWorkerMode(enable) {
 		return;
 	}
 	workerModeSwitching = true;
+	let resolveSwitch;
+	const releaseSwitch = () => {
+		if (!resolveSwitch) return;
+		const done = resolveSwitch;
+		resolveSwitch = null;
+		switchingPromise = null;
+		done();
+	};
+	switchingPromise = new Promise((resolve) => {
+		resolveSwitch = resolve;
+	});
+	userNavigatedDuringSwitch = false;
 	if (workerModeToggle) {
 		workerModeToggle.disabled = true;
 		workerModeToggle.checked = next;
@@ -5554,8 +5602,6 @@ async function switchWorkerMode(enable) {
 		}))
 		.filter((entry) => entry.url);
 	try {
-		closeSubmenu();
-		closePopovers();
 		setStatus(
 			next ? 'Switching to Workers mode…' : 'Switching to Iframe mode…',
 		);
@@ -5615,7 +5661,8 @@ async function switchWorkerMode(enable) {
 				el.remove();
 			}
 		}
-		if (wasBrowsing && !savedTabs.length) showLanding();
+		if (wasBrowsing && !savedTabs.length && !userNavigatedDuringSwitch)
+			showLanding();
 
 		// Dispose the previous controller completely (SW RPC, TransportWorker,
 		// RewriteWorkers, WorkerPool, ShadowFrames, timers, listeners).
@@ -5731,7 +5778,9 @@ async function switchWorkerMode(enable) {
 		applyAdblockConfigOnBoot();
 		watchExtensions();
 
-		if (savedTabs.length) {
+		const shouldRestore = savedTabs.length && !userNavigatedDuringSwitch;
+		releaseSwitch();
+		if (shouldRestore) {
 			let shown = null;
 			let shownUrl = '';
 			for (const entry of savedTabs) {
@@ -5751,22 +5800,25 @@ async function switchWorkerMode(enable) {
 			activateTab(shown);
 			if (wasBrowsing) showBrowser();
 			void navigate(shownUrl, { tab: shown });
-		} else {
+		} else if (!userNavigatedDuringSwitch) {
 			syncToolbar();
 		}
 	} catch (error) {
 		WORKER_MODE = prevMode;
 		if (workerModeToggle) workerModeToggle.checked = WORKER_MODE;
-		if (wasBrowsing && !tabs.length) showLanding();
+		if (wasBrowsing && !tabs.length && !userNavigatedDuringSwitch)
+			showLanding();
 		badge('Error', error.message, 'red');
 		console.error(error);
 		setStatus(`Error: ${error.message}`, true);
 	} finally {
+		releaseSwitch();
 		workerModeSwitching = false;
 		if (workerModeToggle) {
 			workerModeToggle.disabled = false;
 			workerModeToggle.checked = WORKER_MODE;
 		}
+		if (subMenuOpen() && subMenuOwner?.id === 'menuProxy') cancelSubmenuClose();
 	}
 }
 if (workerModeToggle) {
@@ -9294,7 +9346,14 @@ function listenPopovers() {
 	addEventListener('blur', () =>
 		setTimeout(() => {
 			if (document.hasFocus() || !popoverStack.length) return;
+			if (workerModeSwitching || torSwitching) return;
 			const active = document.activeElement;
+			if (
+				subMenuOpen() &&
+				subMenuOwner?.id === 'menuProxy' &&
+				active?.tagName === 'IFRAME'
+			)
+				return;
 			if (
 				(active?.tagName === 'IFRAME' || active?.tagName === 'SELECT') &&
 				(subMenu.contains(active) ||
@@ -9356,6 +9415,20 @@ subMenu.addEventListener('pointerenter', (event) => {
 	if (event.pointerType === 'touch') return;
 	cancelSubmenuClose();
 });
+subMenu.addEventListener(
+	'pointerdown',
+	(event) => {
+		if (event.target?.closest?.('#proxySettings')) cancelSubmenuClose();
+	},
+	true,
+);
+subMenu.addEventListener(
+	'click',
+	(event) => {
+		if (event.target?.closest?.('#proxySettings')) cancelSubmenuClose();
+	},
+	true,
+);
 subMenu.addEventListener('pointerleave', (event) => {
 	if (event.pointerType === 'touch') return;
 	if (!subMenu.contains(document.activeElement)) scheduleSubmenuClose();
@@ -11232,6 +11305,12 @@ async function showExtPopup(id, { byUser = true } = {}) {
 
 /** another tab: its popup and any menu close (Chrome's do) */
 function extTabChanged() {
+	if (
+		workerModeSwitching ||
+		torSwitching ||
+		(subMenuOpen() && subMenuOwner?.id === 'menuProxy')
+	)
+		return;
 	closePopovers();
 }
 

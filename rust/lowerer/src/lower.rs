@@ -32,6 +32,7 @@ enum ScopeKind {
 	For,
 	Catch,
 	Class,
+	StaticBlock,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,11 +223,14 @@ fn extract_all_member<'a>(
 }
 
 fn is_direct_eval_callee(expr: &Expression<'_>) -> bool {
-	let mut cur = expr;
-	while let Expression::ParenthesizedExpression(paren) = cur {
-		cur = &paren.expression;
+	matches!(unwrap_parens(expr), Expression::Identifier(id) if id.name.as_str() == "eval")
+}
+
+fn unwrap_parens<'a>(mut expr: &'a Expression<'a>) -> &'a Expression<'a> {
+	while let Expression::ParenthesizedExpression(paren) = expr {
+		expr = &paren.expression;
 	}
-	matches!(cur, Expression::Identifier(id) if id.name.as_str() == "eval")
+	expr
 }
 
 fn prev_stmt_can_attach_asi(prev: &Statement<'_>, body: &[u8]) -> bool {
@@ -354,7 +358,11 @@ impl<'s> Analyzer<'s> {
 		while let Some(id) = cur {
 			if matches!(
 				self.scopes[id].kind,
-				ScopeKind::Script | ScopeKind::Function | ScopeKind::Method | ScopeKind::Arrow
+				ScopeKind::Script
+					| ScopeKind::Function
+					| ScopeKind::Method
+					| ScopeKind::Arrow
+					| ScopeKind::StaticBlock
 			) {
 				return id;
 			}
@@ -613,9 +621,10 @@ impl<'s> Analyzer<'s> {
 				&& bytes[decl.span.end as usize - 1] == b';';
 
 			if drop_whole_var_stmt {
+				let repl = if !in_for_header && !has_semi { ";" } else { "" };
 				self.structural_edits.push(Edit::replace(
 					EditSpan::new(decl.span.start, last_end),
-					vec![Piece::from("")],
+					vec![Piece::from(repl)],
 				));
 			} else {
 				let needs_asi_guard = !in_for_header && self.asi_guard_starts.contains(&decl.span.start);
@@ -646,7 +655,7 @@ impl<'s> Analyzer<'s> {
 				}
 			}
 
-			if is_top_level && !in_for_header && !has_semi {
+			if is_top_level && !in_for_header && !has_semi && !drop_whole_var_stmt {
 				let _ = role;
 				self.structural_edits
 					.push(Edit::insert(last_end, vec![Piece::from(";")], 3));
@@ -715,10 +724,8 @@ impl<'s> Analyzer<'s> {
 		}
 
 		let class_scope = self.push_scope(ScopeKind::Class, Some(true));
-		if !is_decl {
-			if let Some(id) = &cls.id {
-				self.bind_name(class_scope, id.name.as_str(), BindingStorage::Local);
-			}
+		if let Some(id) = &cls.id {
+			self.bind_name(class_scope, id.name.as_str(), BindingStorage::Local);
 		}
 
 		for elem in &cls.body.body {
@@ -727,7 +734,7 @@ impl<'s> Analyzer<'s> {
 			}
 			match elem {
 				ClassElement::StaticBlock(sb) => {
-					self.push_scope(ScopeKind::Block, Some(true));
+					self.push_scope(ScopeKind::StaticBlock, Some(true));
 					self.walk_statement_list(&sb.body, false);
 					self.pop_scope();
 				}
@@ -891,9 +898,43 @@ impl<'s> Analyzer<'s> {
 			_ => {}
 		}
 	}
+	fn handle_call_expression<'a>(&mut self, call: &CallExpression<'a>) {
+		if !call.optional && is_direct_eval_callee(&call.callee) {
+			self.bail("direct-eval");
+			return;
+		}
+		if let Expression::Identifier(id) = unwrap_parens(&call.callee) {
+			let needs_semi = self.asi_guard_starts.contains(&id.span.start);
+			self.record_ident(
+				id.name.as_str(),
+				id.span,
+				self.current_scope,
+				IdentRole::CallCallee,
+				needs_semi,
+			);
+		} else {
+			self.visit_expression(&call.callee);
+		}
+		for arg in &call.arguments {
+			self.visit_argument(arg);
+		}
+	}
 }
 
 impl<'a> Visit<'a> for Analyzer<'_> {
+	fn visit_chain_element(&mut self, elem: &ChainElement<'a>) {
+		if self.bailout_reason.is_some() {
+			return;
+		}
+		match elem {
+			ChainElement::CallExpression(call) => {
+				self.handle_call_expression(call);
+			}
+			_ => {
+				walk::walk_chain_element(self, elem);
+			}
+		}
+	}
 	fn visit_statement(&mut self, stmt: &Statement<'a>) {
 		if self.bailout_reason.is_some() {
 			return;
@@ -1067,28 +1108,10 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 				self.pop_scope();
 			}
 			Expression::CallExpression(call) => {
-				if !call.optional && is_direct_eval_callee(&call.callee) {
-					self.bail("direct-eval");
-					return;
-				}
-				if let Expression::Identifier(id) = &call.callee {
-					let needs_semi = self.asi_guard_starts.contains(&id.span.start);
-					self.record_ident(
-						id.name.as_str(),
-						id.span,
-						self.current_scope,
-						IdentRole::CallCallee,
-						needs_semi,
-					);
-				} else {
-					self.visit_expression(&call.callee);
-				}
-				for arg in &call.arguments {
-					self.visit_argument(arg);
-				}
+				self.handle_call_expression(call);
 			}
 			Expression::TaggedTemplateExpression(tt) => {
-				if let Expression::Identifier(id) = &tt.tag {
+				if let Expression::Identifier(id) = unwrap_parens(&tt.tag) {
 					let needs_semi = self.asi_guard_starts.contains(&id.span.start);
 					self.record_ident(
 						id.name.as_str(),
@@ -1110,7 +1133,7 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 			}
 			Expression::UnaryExpression(ue) => {
 				if ue.operator == UnaryOperator::Delete {
-					if let Expression::Identifier(id) = &ue.argument {
+					if let Expression::Identifier(id) = unwrap_parens(&ue.argument) {
 						self.record_ident(
 							id.name.as_str(),
 							id.span,
@@ -1190,7 +1213,10 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 			Expression::PrivateFieldExpression(m) => {
 				self.visit_expression(&m.object);
 			}
-			Expression::NewTarget(_) | Expression::ImportMeta(_) | Expression::Super(_) => {}
+			Expression::ImportMeta(_) => {
+				self.bail("esm-syntax");
+			}
+			Expression::NewTarget(_) | Expression::Super(_) => {}
 			_ => {
 				walk::walk_expression(self, expr);
 			}
@@ -1295,24 +1321,18 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 		..ParseOptions::default()
 	};
 
-	let mut ret = Parser::new(&allocator, body, SourceType::script())
+	let ret = Parser::new(&allocator, body, SourceType::script())
 		.with_options(parse_opts)
 		.parse();
 
-	// Classic scripts don't allow `import.meta` in strict script parsing, but
-	// `compartmentLowerer` allows `import.meta` (while still bailing on `import`/`export` decls).
+	// `import.meta` is invalid inside `new Function(...)`; bail out cleanly as esm-syntax.
 	if !ret.diagnostics.is_empty()
 		&& ret
 			.diagnostics
 			.iter()
 			.all(|e| e.to_string().contains("import.meta"))
 	{
-		let ret_unambig = Parser::new(&allocator, body, SourceType::unambiguous())
-			.with_options(parse_opts)
-			.parse();
-		if ret_unambig.diagnostics.is_empty() {
-			ret = ret_unambig;
-		}
+		return LowerResult::Bailout("esm-syntax");
 	}
 
 	if !ret.diagnostics.is_empty() {
@@ -1590,19 +1610,26 @@ mod tests {
 	}
 
 	#[test]
-	fn allows_indirect_eval_dynamic_import_and_import_meta() {
+	fn allows_indirect_eval_and_dynamic_import_and_bails_import_meta() {
 		for src in [
 			"(0, eval)(\"1 + 1\")",
 			"obj.eval(\"1\")",
 			"eval?.(\"1\")",
 			"const m = import(\"./mod.js\");",
-			"const u = import.meta.url;",
 			"const o = { eval: 1, with: 2, export: 3, import: 4 };",
 			"obj.with + obj.export + obj.import",
 		] {
 			let res = lower_compartment_script(src, false);
 			assert!(matches!(res, LowerResult::Lowered(_)), "unexpected bailout for {src}: {res:?}");
 		}
+		assert_eq!(
+			lower_compartment_script("const u = import.meta.url;", false),
+			LowerResult::Bailout("esm-syntax")
+		);
+		assert_eq!(
+			lower_compartment_script("typeof import.meta.all\n;undefined;", false),
+			LowerResult::Bailout("esm-syntax")
+		);
 	}
 
 	#[test]
@@ -1691,17 +1718,110 @@ mod tests {
 	}
 
 	#[test]
-	fn skips_typeof_all_rewrite_for_super_and_import_meta() {
+	fn skips_typeof_all_rewrite_for_super() {
 		let src = "class A extends B { m() { return typeof super.all; } }\n;undefined;";
 		let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
 			panic!("expected lowered");
 		};
 		assert!(out.contains("typeof super.all"), "got: {out}");
 		assert!(!out.contains("(super)"), "must not pass super as arg: {out}");
+	}
 
-		let meta_src = "typeof import.meta.all\n;undefined;";
-		if let LowerResult::Lowered(meta_out) = lower_compartment_script(meta_src, false) {
-			assert!(meta_out.contains("typeof import.meta.all"), "got: {meta_out}");
-		}
+	#[test]
+	fn crit5_unwraps_parens_and_handles_optional_call_chain() {
+		let src = "(foo)(); ((bar))(); (tag)`hello`; foo?.(); (baz)?.(1); obj.m?.();\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
+			panic!("expected lowered");
+		};
+		assert!(
+			out.contains("((0,('foo' in __vdom_lex__?__vdom_lex__:__vdom_env__).foo))();"),
+			"paren call failed: {out}"
+		);
+		assert!(
+			out.contains("(((0,('bar' in __vdom_lex__?__vdom_lex__:__vdom_env__).bar)))();"),
+			"nested paren call failed: {out}"
+		);
+		assert!(
+			out.contains("((0,('tag' in __vdom_lex__?__vdom_lex__:__vdom_env__).tag))`hello`;"),
+			"paren tagged template failed: {out}"
+		);
+		assert!(
+			out.contains("(0,('foo' in __vdom_lex__?__vdom_lex__:__vdom_env__).foo)?.();"),
+			"optional call failed: {out}"
+		);
+		assert!(
+			out.contains("((0,('baz' in __vdom_lex__?__vdom_lex__:__vdom_env__).baz))?.(1);"),
+			"paren optional call failed: {out}"
+		);
+		assert!(
+			out.contains("('obj' in __vdom_lex__?__vdom_lex__:__vdom_env__).obj.m?.();"),
+			"member optional call should preserve receiver: {out}"
+		);
+
+		assert_eq!(
+			lower_compartment_script("delete (foo);", false),
+			LowerResult::Bailout("delete-unqualified")
+		);
+		let LowerResult::Lowered(del_sloppy) = lower_compartment_script("delete (foo);\n;undefined;", true) else {
+			panic!("expected sloppy delete lowered");
+		};
+		assert!(
+			del_sloppy.contains("delete (('foo' in __vdom_lex__?__vdom_lex__:__vdom_env__).foo);"),
+			"sloppy paren delete failed: {del_sloppy}"
+		);
+		let LowerResult::Lowered(local_opt) = lower_compartment_script("function f(g) { return g?.(); }\n;undefined;", false) else {
+			panic!("expected local optional call lowered");
+		};
+		assert!(
+			local_opt.contains("return g?.();"),
+			"local optional call should not be rewritten: {local_opt}"
+		);
+	}
+
+	#[test]
+	fn single_statement_uninit_var_without_semi_emits_empty_stmt() {
+		let LowerResult::Lowered(if_out) = lower_compartment_script("if (cond) var x\nfoo()\n;undefined;", false) else {
+			panic!("expected lowered");
+		};
+		assert!(
+			if_out.contains("if (('cond' in __vdom_lex__?__vdom_lex__:__vdom_env__).cond) ;\n")
+				&& if_out.contains("(0,('foo' in __vdom_lex__?__vdom_lex__:__vdom_env__).foo)()"),
+			"if uninit var failed: {if_out}"
+		);
+
+		let LowerResult::Lowered(else_out) = lower_compartment_script("if (cond) var x\nelse bar()\n;undefined;", false) else {
+			panic!("expected lowered");
+		};
+		assert!(
+			else_out.contains(") ;\nelse (0,"),
+			"if-else uninit var failed: {else_out}"
+		);
+
+		let LowerResult::Lowered(while_out) = lower_compartment_script("while (c) var x\nfoo()\n;undefined;", false) else {
+			panic!("expected lowered");
+		};
+		assert!(
+			while_out.contains("while (('c' in __vdom_lex__?__vdom_lex__:__vdom_env__).c) ;\n")
+				&& while_out.contains("(0,('foo' in __vdom_lex__?__vdom_lex__:__vdom_env__).foo)()"),
+			"while uninit var failed: {while_out}"
+		);
+
+		let LowerResult::Lowered(top_no_semi) = lower_compartment_script("var x\n;undefined;", false) else {
+			panic!("expected lowered");
+		};
+		assert!(top_no_semi.contains("(\"x\" in __vdom_env__||(__vdom_env__.x=void 0));"), "got: {top_no_semi}");
+		assert!(top_no_semi.ends_with("\n;"), "expected single empty stmt, got: {top_no_semi}");
+	}
+
+	#[test]
+	fn class_self_ref_and_static_block_var_stay_local() {
+		let src = "class C { static x = C; static { var s = 1; C.init(s); } }\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
+			panic!("expected lowered");
+		};
+		assert!(out.contains("__vdom_lex__.C=class C {"), "got: {out}");
+		assert!(out.contains("static x = C;"), "class self-ref should stay local: {out}");
+		assert!(out.contains("static { var s = 1; C.init(s); }"), "static block var and self-ref should stay local: {out}");
+		assert!(!out.contains("__vdom_env__.s"), "static block var must not hoist to __vdom_env__: {out}");
 	}
 }

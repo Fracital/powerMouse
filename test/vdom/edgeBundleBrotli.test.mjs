@@ -5,23 +5,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import esbuild from 'esbuild';
 import { EdgeBundleClient } from '../../dist/vdom.mjs';
-import {
-	decodePageBundleRequest,
-	decodePageBundleStream,
-	deriveResponseKey,
-	encodePageBundleFrame,
-	encodeTrailerPayload,
-	inflatePageBundleEntry,
-	PB_ENCODING_BROTLI,
-	PB_ENCODING_GZIP,
-	PB_ENCODING_RAW,
-	PB_ENTRY_TYPE,
-	PB_FLAG,
-	pbBrotliSupported,
-	pbGzipSupported,
-	resetBrotliDecWasmForTest,
-	setBrotliDecoderPreferenceForTest,
-} from '../../src/edgeBundleWire.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const outDir = `${root}test/out/`;
@@ -31,6 +14,24 @@ const swBundlePath = `${outDir}sw-edge-bundle-compression.mjs`;
 await esbuild.build({
 	stdin: {
 		contents: `
+			export {
+				decodePageBundleRequest,
+				decodePageBundleStream,
+				deriveResponseKey,
+				encodePageBundleFrame,
+				encodeTrailerPayload,
+				inflatePageBundleEntry,
+				PB_ENCODING_BROTLI,
+				PB_ENCODING_GZIP,
+				PB_ENCODING_RAW,
+				PB_ENTRY_TYPE,
+				PB_FLAG,
+				pbBrotliSupported,
+				pbGzipSupported,
+				pbNativeBrotliSupported,
+				resetBrotliDecWasmForTest,
+				setBrotliDecoderPreferenceForTest,
+			} from './src/edgeBundleWire.ts';
 			export { SwEdgeBundleManager } from './src/server/edgeBundle.ts';
 			export {
 				encodeReadyStatePayload,
@@ -47,8 +48,26 @@ await esbuild.build({
 	outfile: swBundlePath,
 	logLevel: 'silent',
 });
-const { SwEdgeBundleManager, encodeReadyStatePayload, readyBundleDigest } =
-	await import(pathToFileURL(swBundlePath).href);
+const {
+	decodePageBundleRequest,
+	decodePageBundleStream,
+	deriveResponseKey,
+	encodePageBundleFrame,
+	encodeTrailerPayload,
+	inflatePageBundleEntry,
+	PB_ENCODING_BROTLI,
+	PB_ENCODING_GZIP,
+	PB_ENCODING_RAW,
+	PB_ENTRY_TYPE,
+	PB_FLAG,
+	pbBrotliSupported,
+	pbGzipSupported,
+	resetBrotliDecWasmForTest,
+	setBrotliDecoderPreferenceForTest,
+	SwEdgeBundleManager,
+	encodeReadyStatePayload,
+	readyBundleDigest,
+} = await import(pathToFileURL(swBundlePath).href);
 
 const key = new Uint8Array(16).map((_, i) => i * 7 + 3);
 const respKey = deriveResponseKey(key);
@@ -338,7 +357,7 @@ test('Chromium simulation (DecompressionStream throws on brotli): WASM fallback 
 	};
 	try {
 		const wire = await import(
-			`../../src/edgeBundleWire.ts?chromium=${Date.now()}`
+			`${pathToFileURL(swBundlePath).href}?chromium=${Date.now()}`
 		);
 		const dist = await import(`../../dist/vdom.mjs?chromium=${Date.now()}`);
 		assert.equal(wire.pbNativeBrotliSupported(), false);
@@ -385,7 +404,10 @@ test('without DecompressionStream or WebAssembly, client drops both flags and re
 	};
 	globalThis.WebAssembly = undefined;
 	try {
-		const wire = await import(`../../src/edgeBundleWire.ts?nobr=${Date.now()}`);
+		const wire = await import(
+			`${pathToFileURL(swBundlePath).href}?nobr=${Date.now()}`
+		);
+		wire.resetBrotliDecWasmForTest();
 		const dist = await import(`../../dist/vdom.mjs?nobr=${Date.now()}`);
 		assert.equal(wire.pbBrotliSupported(), false);
 		assert.equal(wire.pbGzipSupported(), false);

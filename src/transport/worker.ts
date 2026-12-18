@@ -15,6 +15,7 @@ import { H3_WORKER_NAME, serveH3 } from './http3/h3Thread';
 import { jarChanged, serveJar } from './jarServer';
 import {
 	KEEPALIVE_MS,
+	TRANSPORT_GONE,
 	TRANSPORT_WORKER_RPC,
 	TransportModule,
 	WorkerBound,
@@ -81,6 +82,7 @@ function disposeTransport(previous: ProxyTransport | undefined): void {
 
 function transportWorker() {
 	let transport: ProxyTransport | undefined;
+	const decorateCleanups = new Set<() => void>();
 	/** settles once the first transport exists; serve() waits for it */
 	let first!: () => void;
 	const ready = new Promise<void>((resolve) => (first = resolve));
@@ -136,7 +138,6 @@ function transportWorker() {
 				);
 			},
 			serveDecorated: async ({ port, decorate }) => {
-				await ready;
 				// the handshake headers are asked of whoever sent the port (a
 				// slot's controller)
 				const asked = new RpcHelper<Record<never, never>, WorkerToController>(
@@ -144,10 +145,46 @@ function transportWorker() {
 					TRANSPORT_WORKER_RPC,
 					(data, transfer) => decorate.postMessage(data, transfer),
 				);
-				decorate.addEventListener('message', (event) =>
-					asked.receive(event.data),
-				);
+				let closed = false;
+				const onDecorateMessage = (event: MessageEvent) =>
+					asked.receive(event.data);
+				const onPortMessage = (event: MessageEvent) => {
+					if (
+						typeof event.data === 'object' &&
+						event.data !== null &&
+						TRANSPORT_GONE in event.data
+					) {
+						cleanup();
+					}
+				};
+				const cleanup = () => {
+					if (closed) return;
+					closed = true;
+					decorateCleanups.delete(cleanup);
+					decorate.removeEventListener('message', onDecorateMessage);
+					decorate.removeEventListener('close', cleanup);
+					port.removeEventListener('close', cleanup);
+					port.removeEventListener('message', onPortMessage);
+					asked.abort('Decorate port closed');
+					try {
+						decorate.close();
+					} catch {
+						// already closed
+					}
+				};
+				decorateCleanups.add(cleanup);
+				decorate.addEventListener('message', onDecorateMessage);
+				decorate.addEventListener('close', cleanup);
+				port.addEventListener('close', cleanup);
+				port.addEventListener('message', onPortMessage);
 				decorate.start();
+				try {
+					await ready;
+				} catch (error) {
+					cleanup();
+					throw error;
+				}
+				if (closed) return;
 				serveTransport(
 					port,
 					() => transport!,
@@ -161,6 +198,7 @@ function transportWorker() {
 			connectionLost: async () => connectionLost(transport),
 			carrierHost: async (port) => useCarrierHost(port),
 			goodbye: async () => {
+				for (const cleanup of [...decorateCleanups]) cleanup();
 				goodbyeAll();
 				if (transport) {
 					disposeTransport(transport);

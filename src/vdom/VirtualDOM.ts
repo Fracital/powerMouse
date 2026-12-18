@@ -2123,6 +2123,24 @@ export class VirtualDocumentFragment extends VirtualNode {
 	}
 }
 
+const OBSERVABLE_ARRAY_MUTATORS = new Set([
+	'push',
+	'pop',
+	'splice',
+	'unshift',
+	'shift',
+	'reverse',
+	'sort',
+	'fill',
+	'copyWithin',
+]);
+
+function isArrayIndexKey(prop: string | symbol): boolean {
+	if (typeof prop !== 'string') return false;
+	const n = Number(prop);
+	return Number.isInteger(n) && n >= 0 && n < 0xffffffff && String(n) === prop;
+}
+
 export class VirtualShadowRoot extends VirtualDocumentFragment {
 	readonly mode: 'open' | 'closed';
 	readonly host: VirtualElement;
@@ -2132,7 +2150,8 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	readonly serializable: boolean;
 	/** @internal */
 	_declarative: boolean;
-	private _adoptedStyleSheets: unknown[] = [];
+	private _adoptedStyleSheetsRaw: unknown[] = [];
+	private _adoptedStyleSheets: unknown[];
 
 	constructor(
 		ownerDocument: VirtualDocument,
@@ -2148,19 +2167,88 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 		this.clonable = Boolean(init.clonable);
 		this.serializable = Boolean(init.serializable);
 		this._declarative = Boolean(init._declarative);
+		let suppress = 0;
+		const notify = () => {
+			this._ownerDocument?._notifyShadowAdoptedStyleSheetsChange(this);
+		};
+		this._adoptedStyleSheets = new Proxy(this._adoptedStyleSheetsRaw, {
+			get(target, prop, receiver) {
+				if (typeof prop === 'string' && OBSERVABLE_ARRAY_MUTATORS.has(prop)) {
+					const fn = (
+						target as unknown as Record<string, (...args: unknown[]) => unknown>
+					)[prop];
+					return (...args: unknown[]) => {
+						const prevLen = target.length;
+						suppress++;
+						let res: unknown;
+						try {
+							res = fn.apply(target, args);
+						} finally {
+							suppress--;
+						}
+						if (suppress === 0) {
+							if (
+								(prop === 'push' || prop === 'unshift') &&
+								args.length === 0
+							) {
+								return res;
+							}
+							if ((prop === 'pop' || prop === 'shift') && prevLen === 0) {
+								return res;
+							}
+							notify();
+						}
+						return res;
+					};
+				}
+				return Reflect.get(target, prop, receiver);
+			},
+			set(target, prop, value, receiver) {
+				if (prop === 'length') {
+					const prevLen = target.length;
+					const ok = Reflect.set(target, prop, value, receiver);
+					if (ok && suppress === 0 && target.length !== prevLen) {
+						notify();
+					}
+					return ok;
+				}
+				if (isArrayIndexKey(prop)) {
+					const had = Object.prototype.hasOwnProperty.call(target, prop);
+					const prev = target[Number(prop)];
+					const ok = Reflect.set(target, prop, value, receiver);
+					if (ok && suppress === 0 && (!had || !Object.is(prev, value))) {
+						notify();
+					}
+					return ok;
+				}
+				return Reflect.set(target, prop, value, receiver);
+			},
+			deleteProperty(target, prop) {
+				const had =
+					isArrayIndexKey(prop) &&
+					Object.prototype.hasOwnProperty.call(target, prop);
+				const ok = Reflect.deleteProperty(target, prop);
+				if (ok && suppress === 0 && had) {
+					notify();
+				}
+				return ok;
+			},
+		});
 	}
 
 	get adoptedStyleSheets(): unknown[] {
 		return this._adoptedStyleSheets;
 	}
 
-	set adoptedStyleSheets(value: unknown[]) {
-		this._adoptedStyleSheets = Array.isArray(value)
+	set adoptedStyleSheets(value: Iterable<unknown>) {
+		const next = Array.isArray(value)
 			? [...value]
 			: value &&
 				  typeof (value as Iterable<unknown>)[Symbol.iterator] === 'function'
 				? Array.from(value as Iterable<unknown>)
 				: [];
+		this._adoptedStyleSheetsRaw.length = 0;
+		this._adoptedStyleSheetsRaw.push(...next);
 		this._ownerDocument?._notifyShadowAdoptedStyleSheetsChange(this);
 	}
 
@@ -2658,6 +2746,54 @@ export interface VirtualKeyframeEffectOptions {
 	pseudoElement?: string | null;
 }
 
+const KEYFRAME_META_KEYS = new Set(['offset', 'easing', 'composite']);
+
+function expandKeyframes(
+	keyframes: Record<string, unknown>[] | Record<string, unknown> | null,
+): Record<string, unknown>[] {
+	if (!keyframes) return [];
+	if (Array.isArray(keyframes)) {
+		return keyframes
+			.filter(
+				(k): k is Record<string, unknown> =>
+					Boolean(k) && typeof k === 'object',
+			)
+			.map((k) => ({ ...k }));
+	}
+	if (typeof keyframes !== 'object') return [];
+	const entries = Object.entries(keyframes);
+	let maxLen = 0;
+	for (const [k, v] of entries) {
+		if (!KEYFRAME_META_KEYS.has(k) && Array.isArray(v) && v.length > maxLen) {
+			maxLen = v.length;
+		}
+	}
+	if (maxLen === 0) {
+		return [{ ...keyframes }];
+	}
+	const out: Record<string, unknown>[] = [];
+	for (let i = 0; i < maxLen; i++) {
+		const frame: Record<string, unknown> = {};
+		for (const [k, v] of entries) {
+			if (Array.isArray(v)) {
+				if (v.length === 0) continue;
+				if (v.length === maxLen) {
+					frame[k] = v[i];
+				} else if (maxLen === 1) {
+					frame[k] = v[0];
+				} else if (!KEYFRAME_META_KEYS.has(k)) {
+					const idx = Math.round((i / (maxLen - 1)) * (v.length - 1));
+					frame[k] = v[idx];
+				}
+			} else if (v !== undefined) {
+				frame[k] = v;
+			}
+		}
+		out.push(frame);
+	}
+	return out;
+}
+
 export class VirtualKeyframeEffect {
 	target: VirtualElement | null;
 	pseudoElement: string | null = null;
@@ -2714,15 +2850,39 @@ export class VirtualKeyframeEffect {
 	setKeyframes(
 		keyframes: Record<string, unknown>[] | Record<string, unknown> | null,
 	): void {
-		if (!keyframes) {
-			this._keyframes = [];
-		} else if (Array.isArray(keyframes)) {
-			this._keyframes = keyframes.map((k) => ({ ...k }));
-		} else if (typeof keyframes === 'object') {
-			this._keyframes = [{ ...keyframes }];
-		} else {
-			this._keyframes = [];
+		this._keyframes = expandKeyframes(keyframes);
+	}
+
+	/** @internal */
+	_getBoundaryKeyframe(useStart: boolean): Record<string, unknown> | null {
+		const frames = this._keyframes;
+		const n = frames.length;
+		if (n === 0) return null;
+		if (n === 1) return frames[0];
+		let chosenIdx = useStart ? 0 : n - 1;
+		let chosenOffset = useStart ? Infinity : -Infinity;
+		for (let i = 0; i < n; i++) {
+			const rawOffset = frames[i].offset;
+			const offset =
+				typeof rawOffset === 'number' && Number.isFinite(rawOffset)
+					? rawOffset
+					: i === 0
+						? 0
+						: i === n - 1
+							? 1
+							: null;
+			if (offset === null) continue;
+			if (useStart) {
+				if (offset < chosenOffset) {
+					chosenOffset = offset;
+					chosenIdx = i;
+				}
+			} else if (offset >= chosenOffset) {
+				chosenOffset = offset;
+				chosenIdx = i;
+			}
 		}
+		return frames[chosenIdx];
 	}
 
 	getTiming(): Record<string, unknown> {
@@ -2779,6 +2939,48 @@ export class VirtualAnimation extends VirtualEventTarget {
 		this._scheduleAutoFinish();
 	}
 
+	private _shouldFillForwards(): boolean {
+		const fill = this.effect?.getTiming().fill;
+		return fill === 'forwards' || fill === 'both';
+	}
+
+	private _isFinalReversed(): boolean {
+		const timing = this.effect?.getTiming();
+		const direction =
+			typeof timing?.direction === 'string' ? timing.direction : 'normal';
+		const rawIter = timing?.iterations;
+		const iter =
+			typeof rawIter === 'number' && Number.isFinite(rawIter)
+				? Math.max(0, rawIter)
+				: 1;
+		let reversed = false;
+		if (direction === 'reverse') {
+			reversed = true;
+		} else if (direction === 'alternate') {
+			reversed = iter > 0 && iter % 2 === 0;
+		} else if (direction === 'alternate-reverse') {
+			reversed = !(iter > 0 && iter % 2 === 0);
+		}
+		if (this.playbackRate < 0) {
+			reversed = !reversed;
+		}
+		return reversed;
+	}
+
+	private _applyKeyframeStyles(useStart: boolean): void {
+		const effect = this.effect;
+		const target = effect?.target;
+		if (!effect || !target) return;
+		const frame = effect._getBoundaryKeyframe(useStart);
+		if (!frame) return;
+		for (const [key, val] of Object.entries(frame)) {
+			if (KEYFRAME_META_KEYS.has(key)) continue;
+			if (typeof val !== 'string' && typeof val !== 'number') continue;
+			const cssProp = key.startsWith('--') ? key : camelToKebab(key);
+			target.style.setProperty(cssProp, String(val));
+		}
+	}
+
 	private _scheduleAutoFinish(): void {
 		if (this._finishTimer !== null) {
 			clearTimeout(this._finishTimer);
@@ -2791,6 +2993,9 @@ export class VirtualAnimation extends VirtualEventTarget {
 				: 0;
 		if (duration === 0) {
 			this.playState = 'finished';
+			if (this._shouldFillForwards()) {
+				this._applyKeyframeStyles(this._isFinalReversed());
+			}
 			return;
 		}
 		this.playState = 'running';
@@ -2857,6 +3062,9 @@ export class VirtualAnimation extends VirtualEventTarget {
 		if (typeof rawDuration === 'number' && Number.isFinite(rawDuration)) {
 			this.currentTime = rawDuration;
 		}
+		if (this._shouldFillForwards()) {
+			this._applyKeyframeStyles(this._isFinalReversed());
+		}
 		if (this._resolveFinished) {
 			const res = this._resolveFinished;
 			this._resolveFinished = null;
@@ -2868,6 +3076,19 @@ export class VirtualAnimation extends VirtualEventTarget {
 			this.onfinish.call(this, ev);
 		}
 		this.dispatchEvent(ev);
+	}
+
+	commitStyles(): void {
+		if (!this.effect?.target) return;
+		const rawDuration = this.effect.getTiming().duration;
+		const duration =
+			typeof rawDuration === 'number' && Number.isFinite(rawDuration)
+				? Math.max(0, rawDuration)
+				: 0;
+		const reversed = this._isFinalReversed();
+		const atStart =
+			this.playState === 'paused' && duration > 0 && this.currentTime === 0;
+		this._applyKeyframeStyles(atStart ? !reversed : reversed);
 	}
 
 	cancel(): void {
@@ -2897,10 +3118,6 @@ export class VirtualAnimation extends VirtualEventTarget {
 
 	persist(): void {
 		this.replaceState = 'persisted';
-	}
-
-	commitStyles(): void {
-		// No-op in virtual DOM without computed style keyframes.
 	}
 
 	updatePlaybackRate(rate: number): void {
@@ -6956,7 +7173,11 @@ function parseHTMLInto(
 ): void {
 	html = String(html ?? '');
 	const len = html.length;
-	if (len >= WASM_TOKENIZE_MIN_CHARS && isVdomCoreWasmReady()) {
+	if (
+		len >= WASM_TOKENIZE_MIN_CHARS &&
+		contextNamespace !== SVG_NS &&
+		isVdomCoreWasmReady()
+	) {
 		const tokenBuf = tokenizeHtmlWasm(html);
 		if (tokenBuf) {
 			parseHTMLTokensInto(tokenBuf, container, doc, contextNamespace);

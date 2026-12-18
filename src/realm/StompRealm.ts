@@ -821,9 +821,119 @@ const COMPARTMENT_FALLBACK_META = new WeakMap<
 	object,
 	{
 		rawCode: string;
+		filename?: string;
 		sloppyRunner?: (scope: Record<string, unknown>) => unknown;
 	}
 >();
+
+const NON_WRITABLE_INTRINSICS = new Set(['NaN', 'Infinity', 'undefined']);
+
+function hasUseStrictDirective(source: string): boolean {
+	let i = 0;
+	const len = source.length;
+	while (i < len) {
+		while (i < len) {
+			const c = source.charCodeAt(i);
+			if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) {
+				i++;
+				continue;
+			}
+			if (c === 47 && i + 1 < len) {
+				const n = source.charCodeAt(i + 1);
+				if (n === 47) {
+					i += 2;
+					while (
+						i < len &&
+						source.charCodeAt(i) !== 10 &&
+						source.charCodeAt(i) !== 13
+					) {
+						i++;
+					}
+					continue;
+				}
+				if (n === 42) {
+					i += 2;
+					while (
+						i + 1 < len &&
+						!(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)
+					) {
+						i++;
+					}
+					i += 2;
+					continue;
+				}
+			}
+			break;
+		}
+		if (i >= len) return false;
+		const quote = source.charCodeAt(i);
+		if (quote !== 39 && quote !== 34) return false;
+		const start = i + 1;
+		i = start;
+		let escaped = false;
+		while (i < len && source.charCodeAt(i) !== quote) {
+			const c = source.charCodeAt(i);
+			if (c === 92) {
+				escaped = true;
+				i += 2;
+				continue;
+			}
+			if (c === 10 || c === 13) return false;
+			i++;
+		}
+		if (i >= len) return false;
+		const directiveText = source.slice(start, i);
+		i++;
+		let sawSep = false;
+		while (i < len) {
+			const c = source.charCodeAt(i);
+			if (c === 32 || c === 9 || c === 11 || c === 12) {
+				i++;
+				continue;
+			}
+			if (c === 10 || c === 13 || c === 59) {
+				sawSep = true;
+				i++;
+				continue;
+			}
+			if (c === 47 && i + 1 < len) {
+				const n = source.charCodeAt(i + 1);
+				if (n === 47) {
+					i += 2;
+					while (
+						i < len &&
+						source.charCodeAt(i) !== 10 &&
+						source.charCodeAt(i) !== 13
+					) {
+						i++;
+					}
+					continue;
+				}
+				if (n === 42) {
+					i += 2;
+					while (
+						i + 1 < len &&
+						!(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)
+					) {
+						i++;
+					}
+					i += 2;
+					continue;
+				}
+			}
+			break;
+		}
+		if (!sawSep && i < len) return false;
+		if (!escaped && directiveText === 'use strict') return true;
+	}
+	return false;
+}
+
+function appendSourceUrl(code: string, filename?: string): string {
+	if (!filename || /\/\/[#@]\s*sourceURL=/.test(code)) return code;
+	const sanitized = filename.replace(/[\r\n]/g, '');
+	return `${code}\n//# sourceURL=${sanitized}`;
+}
 
 const STRICT_ONLY_SYNTAX_ERROR_RE =
 	/Strict mode code may not include a with statement|Octal literals are not allowed|Delete of an unqualified identifier|Duplicate parameter name|Unexpected eval or arguments in strict mode/i;
@@ -2249,6 +2359,22 @@ export function createRealmBackend(
 	const backing: Record<string, unknown> =
 		initialSandbox ?? Object.create(null);
 	const lexicalEnv: Record<string, unknown> = Object.create(null);
+	const deletedIntrinsics = new Set<PropertyKey>();
+
+	for (const [name, value] of [
+		['NaN', NaN],
+		['Infinity', Infinity],
+		['undefined', undefined],
+	] as const) {
+		if (!Object.prototype.hasOwnProperty.call(backing, name)) {
+			Object.defineProperty(backing, name, {
+				value,
+				writable: false,
+				enumerable: false,
+				configurable: false,
+			});
+		}
+	}
 
 	let enteringCompartment = false;
 	const runWithSanitizer = <T>(fn: () => T): T => {
@@ -2305,8 +2431,12 @@ export function createRealmBackend(
 	const buildCompartmentRunner = (
 		transformed: string,
 		forceStrict: boolean,
+		filename?: string,
 	): ((scope: Record<string, unknown>) => unknown) => {
-		const payload = forceStrict ? `'use strict';\n${transformed}` : transformed;
+		const payload = appendSourceUrl(
+			forceStrict ? `'use strict';\n${transformed}` : transformed,
+			filename,
+		);
 		return new Function(
 			'__scope__',
 			`with (__scope__) { return eval(${JSON.stringify(payload)}); }`,
@@ -2328,6 +2458,7 @@ export function createRealmBackend(
 	const tryCompilePrelowered = (
 		code: string,
 		sloppy: boolean,
+		filename?: string,
 	): object | null => {
 		if (!prelowerCompartment) return null;
 		const lowered = lowerCompartmentScript(code, { allowSloppy: sloppy });
@@ -2340,7 +2471,7 @@ export function createRealmBackend(
 				'window',
 				'self',
 				'globalThis',
-				lowered.code,
+				appendSourceUrl(lowered.code, filename),
 			);
 			PRELOWERED_COMPARTMENT_3ARG_FNS.add(fn);
 			return fn;
@@ -2397,6 +2528,7 @@ export function createRealmBackend(
 		readonly body: string;
 		readonly factory: PreloweredFnFactory;
 		readonly sloppy: boolean;
+		readonly strictBody: boolean;
 		readonly needsThisWrapper: boolean;
 	}
 	const compartmentFnCache = new Map<string, CompartmentFnCacheEntry>();
@@ -2404,13 +2536,14 @@ export function createRealmBackend(
 	const runCompartmentWithProxy = (
 		code: string,
 		forceStrict: boolean,
+		filename?: string,
 	): unknown => {
 		const normalized = rewriteTypeofDocumentAll(code);
 		const transformed = transformClassicCompartmentScript(
 			normalized,
 			!forceStrict,
 		);
-		const runner = buildCompartmentRunner(transformed, forceStrict);
+		const runner = buildCompartmentRunner(transformed, forceStrict, filename);
 		try {
 			return runCompartmentRunner(runner);
 		} catch (err) {
@@ -2420,7 +2553,7 @@ export function createRealmBackend(
 					true,
 				);
 				return runCompartmentRunner(
-					buildCompartmentRunner(sloppyTransformed, false),
+					buildCompartmentRunner(sloppyTransformed, false, filename),
 				);
 			}
 			throw err;
@@ -2430,12 +2563,13 @@ export function createRealmBackend(
 	const runCompartment = (
 		code: string,
 		forceStrict = !allowSloppyScripts,
+		filename?: string,
 	): unknown => {
-		const preloweredFn = tryCompilePrelowered(code, !forceStrict);
+		const preloweredFn = tryCompilePrelowered(code, !forceStrict, filename);
 		if (preloweredFn) {
 			return runPrelowered3Arg(preloweredFn);
 		}
-		return runCompartmentWithProxy(code, forceStrict);
+		return runCompartmentWithProxy(code, forceStrict, filename);
 	};
 
 	const compartmentEval = (src: unknown): unknown => {
@@ -2452,6 +2586,7 @@ export function createRealmBackend(
 
 	const wrapCompartmentFunction = (
 		compiled: (...args: unknown[]) => unknown,
+		isStrict = false,
 	): ((...args: unknown[]) => unknown) => {
 		const wrappedFn = function (
 			this: unknown,
@@ -2460,8 +2595,11 @@ export function createRealmBackend(
 			if (new.target) {
 				return Reflect.construct(compiled, callArgs, new.target);
 			}
-			const callThis =
-				this === undefined || this === null || this === globalThis
+			const callThis = isStrict
+				? this === globalThis
+					? compartmentGlobal
+					: this
+				: this === undefined || this === null || this === globalThis
 					? compartmentGlobal
 					: this;
 			return Reflect.apply(compiled, callThis, callArgs);
@@ -2538,12 +2676,13 @@ export function createRealmBackend(
 						),
 					);
 					return cached.needsThisWrapper
-						? wrapCompartmentFunction(compiled)
+						? wrapCompartmentFunction(compiled, cached.strictBody)
 						: compiled;
 				}
 			}
 
 			const fnExpr = `(function(${params}\n) {\n${body}\n})`;
+			const bodyIsStrict = hasUseStrictDirective(body);
 			let sloppy = allowSloppyScripts;
 			let factory = tryCompilePreloweredFunction(fnExpr, sloppy);
 			if (!factory && !sloppy) {
@@ -2558,10 +2697,10 @@ export function createRealmBackend(
 			if (factory) {
 				// In sloppy pre-lowered mode, bare `this` is already normalized via
 				// `__vdom_this__(this)` and explicit `'use strict'` scopes stay strict.
-				// In strict pre-lowered mode, if neither params nor body references `this`,
-				// returning `compiled` directly eliminates wrapper indirection and lets V8 inline it.
-				const needsThisWrapper =
-					!sloppy && (body.includes('this') || params.includes('this'));
+				// In strict pre-lowered mode, wrap only when `this` appears; when the
+				// user body itself declares `'use strict'`, preserve `undefined`/`null`.
+				const refsThis = body.includes('this') || params.includes('this');
+				const needsThisWrapper = bodyIsStrict ? refsThis : !sloppy && refsThis;
 				if (cacheable) {
 					if (
 						compartmentFnCache.size >= COMPARTMENT_FN_CACHE_MAX &&
@@ -2576,6 +2715,7 @@ export function createRealmBackend(
 						body,
 						factory,
 						sloppy,
+						strictBody: bodyIsStrict,
 						needsThisWrapper,
 					});
 				}
@@ -2590,12 +2730,15 @@ export function createRealmBackend(
 						compartmentGlobal,
 					),
 				);
-				return needsThisWrapper ? wrapCompartmentFunction(compiled) : compiled;
+				return needsThisWrapper
+					? wrapCompartmentFunction(compiled, bodyIsStrict)
+					: compiled;
 			}
 		}
 
 		// Seamless fallback to `with (__scope__)` for `prelowerCompartment: false`,
 		// direct `eval(...)`, `with (...)`, or SyntaxError validation.
+		const bodyIsStrict = hasUseStrictDirective(body);
 		let compiled: (...args: unknown[]) => unknown;
 		if (allowSloppyScripts) {
 			compiled = runCompartmentWithProxy(
@@ -2618,7 +2761,7 @@ export function createRealmBackend(
 				) as (...args: unknown[]) => unknown;
 			}
 		}
-		return wrapCompartmentFunction(compiled);
+		return wrapCompartmentFunction(compiled, bodyIsStrict);
 	};
 	Object.defineProperty(compartmentFunction, 'prototype', {
 		value: Function.prototype,
@@ -2728,6 +2871,7 @@ export function createRealmBackend(
 			}
 			if (
 				typeof prop === 'string' &&
+				!deletedIntrinsics.has(prop) &&
 				Object.prototype.hasOwnProperty.call(intrinsics, prop)
 			) {
 				return true;
@@ -2736,13 +2880,14 @@ export function createRealmBackend(
 		},
 		get(target, prop, receiver) {
 			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
-				return receiver;
+				return compartmentGlobal;
 			}
 			if (prop in target) {
 				return Reflect.get(target, prop, receiver);
 			}
 			if (
 				typeof prop === 'string' &&
+				!deletedIntrinsics.has(prop) &&
 				Object.prototype.hasOwnProperty.call(intrinsics, prop)
 			) {
 				return intrinsics[prop];
@@ -2764,13 +2909,15 @@ export function createRealmBackend(
 			}
 			if (
 				typeof prop === 'string' &&
+				!deletedIntrinsics.has(prop) &&
 				Object.prototype.hasOwnProperty.call(intrinsics, prop)
 			) {
+				const isLocked = NON_WRITABLE_INTRINSICS.has(prop);
 				return {
 					value: intrinsics[prop],
-					writable: true,
+					writable: !isLocked,
 					enumerable: false,
-					configurable: true,
+					configurable: !isLocked,
 				};
 			}
 			return undefined;
@@ -2781,14 +2928,28 @@ export function createRealmBackend(
 			keys.add('self');
 			keys.add('window');
 			for (const k of Object.keys(intrinsics)) {
-				keys.add(k);
+				if (!deletedIntrinsics.has(k)) {
+					keys.add(k);
+				}
 			}
 			return Array.from(keys);
 		},
 		set(target, prop, value) {
-			return Reflect.set(target, prop, value, target);
+			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+				return false;
+			}
+			return Reflect.set(target, prop, value, compartmentGlobal);
 		},
 		deleteProperty(target, prop) {
+			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+				return false;
+			}
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(intrinsics, prop)
+			) {
+				deletedIntrinsics.add(prop);
+			}
 			return Reflect.deleteProperty(target, prop);
 		},
 	});
@@ -2818,10 +2979,11 @@ export function createRealmBackend(
 				return lexicalEnv[prop];
 			}
 			if (prop in target) {
-				return Reflect.get(target, prop, target);
+				return Reflect.get(target, prop, compartmentGlobal);
 			}
 			if (
 				typeof prop === 'string' &&
+				!deletedIntrinsics.has(prop) &&
 				Object.prototype.hasOwnProperty.call(intrinsics, prop)
 			) {
 				return intrinsics[prop];
@@ -2833,9 +2995,21 @@ export function createRealmBackend(
 				lexicalEnv[prop] = value;
 				return true;
 			}
-			return Reflect.set(target, prop, value, target);
+			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+				return false;
+			}
+			return Reflect.set(target, prop, value, compartmentGlobal);
 		},
 		deleteProperty(target, prop) {
+			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+				return false;
+			}
+			if (
+				typeof prop === 'string' &&
+				Object.prototype.hasOwnProperty.call(intrinsics, prop)
+			) {
+				deletedIntrinsics.add(prop);
+			}
 			return Reflect.deleteProperty(target, prop);
 		},
 	});
@@ -2845,11 +3019,7 @@ export function createRealmBackend(
 		globalObject: compartmentGlobal,
 		TypeErrorCtor: TypeError,
 		SyntaxErrorCtor: SyntaxError,
-		compileRaw(
-			code: string,
-			_filename?: string,
-			prelowered?: boolean,
-		): unknown {
+		compileRaw(code: string, filename?: string, prelowered?: boolean): unknown {
 			if (prelowered) {
 				// Pre-lowered by Estrogen (`__vdom_env__.<name>`): zero `with(Proxy)`
 				// and zero direct `eval` so V8 Maglev/TurboFan JITs natively.
@@ -2858,13 +3028,13 @@ export function createRealmBackend(
 					'window',
 					'self',
 					'globalThis',
-					code,
+					appendSourceUrl(code, filename),
 				);
 				PRELOWERED_COMPARTMENT_FNS.add(fn);
 				return fn;
 			}
 			const strict = !allowSloppyScripts;
-			const preloweredFn = tryCompilePrelowered(code, !strict);
+			const preloweredFn = tryCompilePrelowered(code, !strict, filename);
 			if (preloweredFn) {
 				return preloweredFn;
 			}
@@ -2873,9 +3043,12 @@ export function createRealmBackend(
 				normalized,
 				!strict,
 			);
-			const runner = buildCompartmentRunner(transformed, strict);
+			const runner = buildCompartmentRunner(transformed, strict, filename);
 			if (strict) {
-				COMPARTMENT_FALLBACK_META.set(runner, { rawCode: normalized });
+				COMPARTMENT_FALLBACK_META.set(runner, {
+					rawCode: normalized,
+					filename,
+				});
 			}
 			return runner;
 		},
@@ -2911,6 +3084,7 @@ export function createRealmBackend(
 					const sloppyFn = buildCompartmentRunner(
 						transformClassicCompartmentScript(meta.rawCode, true),
 						false,
+						meta.filename,
 					);
 					meta.sloppyRunner = sloppyFn;
 					return runCompartmentRunner(sloppyFn);
@@ -2925,7 +3099,7 @@ export function createRealmBackend(
 					'window',
 					'self',
 					'globalThis',
-					code,
+					appendSourceUrl(code, filename),
 				) as (
 					scope: Record<string, unknown>,
 					win: Record<string, unknown>,
@@ -2944,8 +3118,7 @@ export function createRealmBackend(
 			}
 			// Run inside `with (__scope__)` + strict IIFE so global reads/writes hit
 			// the compartment proxy and sloppy `this` never leaks host `globalThis`.
-			void filename;
-			return runCompartment(code);
+			return runCompartment(code, !allowSloppyScripts, filename);
 		},
 		createWrappedFunction(invoke, name, length) {
 			const wrapped = (...args: BoundaryValue[]): BoundaryValue =>
@@ -3002,14 +3175,372 @@ export function createRealmBackend(
 	};
 }
 
-/**
- * Lightweight ESM export rewriter for string modules evaluated in a realm
- * (supports `export const/let/var/function/class`, `export default`, and
- * `export { a, b as c }`, including single-line semicolon-separated minified code).
- */
-function transformModuleSource(source: string): string {
+function isIdentChar(code: number): boolean {
+	return (
+		(code >= 65 && code <= 90) ||
+		(code >= 97 && code <= 122) ||
+		(code >= 48 && code <= 57) ||
+		code === 95 ||
+		code === 36
+	);
+}
+
+function skipWsAndComments(src: string, i: number): number {
+	const len = src.length;
+	while (i < len) {
+		const c = src.charCodeAt(i);
+		if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) {
+			i++;
+			continue;
+		}
+		if (c === 47 && i + 1 < len) {
+			const n = src.charCodeAt(i + 1);
+			if (n === 47) {
+				i += 2;
+				while (
+					i < len &&
+					src.charCodeAt(i) !== 10 &&
+					src.charCodeAt(i) !== 13
+				) {
+					i++;
+				}
+				continue;
+			}
+			if (n === 42) {
+				i += 2;
+				while (
+					i + 1 < len &&
+					!(src.charCodeAt(i) === 42 && src.charCodeAt(i + 1) === 47)
+				) {
+					i++;
+				}
+				i += 2;
+				continue;
+			}
+		}
+		break;
+	}
+	return i;
+}
+
+function skipQuoted(src: string, i: number): number {
+	const len = src.length;
+	const q = src.charCodeAt(i);
+	i++;
+	while (i < len) {
+		const c = src.charCodeAt(i);
+		if (c === 92) {
+			i += 2;
+			continue;
+		}
+		if (q === 96 && c === 36 && i + 1 < len && src.charCodeAt(i + 1) === 123) {
+			i += 2;
+			let depth = 1;
+			while (i < len && depth > 0) {
+				const tc = src.charCodeAt(i);
+				if (tc === 39 || tc === 34 || tc === 96) {
+					i = skipQuoted(src, i);
+					continue;
+				}
+				if (
+					tc === 47 &&
+					i + 1 < len &&
+					(src.charCodeAt(i + 1) === 47 || src.charCodeAt(i + 1) === 42)
+				) {
+					i = skipWsAndComments(src, i);
+					continue;
+				}
+				if (tc === 123) depth++;
+				else if (tc === 125) depth--;
+				i++;
+			}
+			continue;
+		}
+		if (c === q) return i + 1;
+		i++;
+	}
+	return len;
+}
+
+function readIdentAt(
+	src: string,
+	i: number,
+): { name: string; next: number } | null {
+	const c = src.charCodeAt(i);
+	if (!(
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		c === 95 ||
+		c === 36
+	)) {
+		return null;
+	}
+	let j = i + 1;
+	while (j < src.length && isIdentChar(src.charCodeAt(j))) j++;
+	return { name: src.slice(i, j), next: j };
+}
+
+function skipInitializerExpr(src: string, i: number): number {
+	const len = src.length;
+	let paren = 0;
+	let bracket = 0;
+	let brace = 0;
+	while (i < len) {
+		const c = src.charCodeAt(i);
+		if (c === 39 || c === 34 || c === 96) {
+			i = skipQuoted(src, i);
+			continue;
+		}
+		if (
+			c === 47 &&
+			i + 1 < len &&
+			(src.charCodeAt(i + 1) === 47 || src.charCodeAt(i + 1) === 42)
+		) {
+			i = skipWsAndComments(src, i);
+			continue;
+		}
+		if (c === 40) paren++;
+		else if (c === 41) {
+			if (paren === 0) return i;
+			paren--;
+		} else if (c === 91) bracket++;
+		else if (c === 93) {
+			if (bracket === 0) return i;
+			bracket--;
+		} else if (c === 123) brace++;
+		else if (c === 125) {
+			if (brace === 0) return i;
+			brace--;
+		} else if (paren === 0 && bracket === 0 && brace === 0) {
+			if (c === 44 || c === 59) return i;
+			if (c === 10 || c === 13) {
+				const afterNl = skipWsAndComments(src, i + 1);
+				if (afterNl >= len) return i;
+				const nc = src.charCodeAt(afterNl);
+				const kw = readIdentAt(src, afterNl);
+				if (
+					kw &&
+					(kw.name === 'export' ||
+						kw.name === 'import' ||
+						kw.name === 'const' ||
+						kw.name === 'let' ||
+						kw.name === 'var' ||
+						kw.name === 'function' ||
+						kw.name === 'class' ||
+						kw.name === 'return' ||
+						kw.name === 'if' ||
+						kw.name === 'for' ||
+						kw.name === 'while' ||
+						kw.name === 'throw' ||
+						kw.name === 'try')
+				) {
+					return i;
+				}
+				if (nc === 125) return i;
+			}
+		}
+		i++;
+	}
+	return len;
+}
+
+function parseBindingPatternNames(
+	src: string,
+	i: number,
+	out: string[],
+): number {
+	const len = src.length;
+	i = skipWsAndComments(src, i);
+	if (i >= len) return i;
+	const ch = src.charCodeAt(i);
+	if (ch === 123) {
+		// Object destructuring: `{ a, b: c, d = 1, [k]: v, ...rest }`
+		i++;
+		while (i < len) {
+			i = skipWsAndComments(src, i);
+			if (i >= len) break;
+			if (src.charCodeAt(i) === 125) return i + 1;
+			if (src.startsWith('...', i)) {
+				i = parseBindingPatternNames(src, i + 3, out);
+				i = skipWsAndComments(src, i);
+				if (src.charCodeAt(i) === 44) i++;
+				continue;
+			}
+			let keyIdent: string | null = null;
+			if (src.charCodeAt(i) === 91) {
+				let depth = 1;
+				i++;
+				while (i < len && depth > 0) {
+					const tc = src.charCodeAt(i);
+					if (tc === 39 || tc === 34 || tc === 96) {
+						i = skipQuoted(src, i);
+						continue;
+					}
+					if (tc === 91) depth++;
+					else if (tc === 93) depth--;
+					i++;
+				}
+			} else if (src.charCodeAt(i) === 39 || src.charCodeAt(i) === 34) {
+				i = skipQuoted(src, i);
+			} else {
+				const id = readIdentAt(src, i);
+				if (id) {
+					keyIdent = id.name;
+					i = id.next;
+				} else {
+					while (
+						i < len &&
+						src.charCodeAt(i) !== 58 &&
+						src.charCodeAt(i) !== 44 &&
+						src.charCodeAt(i) !== 125
+					) {
+						i++;
+					}
+				}
+			}
+			i = skipWsAndComments(src, i);
+			if (src.charCodeAt(i) === 58) {
+				i = parseBindingPatternNames(src, i + 1, out);
+			} else if (keyIdent) {
+				out.push(keyIdent);
+			}
+			i = skipWsAndComments(src, i);
+			if (
+				src.charCodeAt(i) === 61 &&
+				src.charCodeAt(i + 1) !== 61 &&
+				src.charCodeAt(i + 1) !== 62
+			) {
+				i = skipInitializerExpr(src, i + 1);
+			}
+			i = skipWsAndComments(src, i);
+			if (src.charCodeAt(i) === 44) i++;
+		}
+		return i;
+	}
+	if (ch === 91) {
+		// Array destructuring: `[a, , b = 1, ...rest]`
+		i++;
+		while (i < len) {
+			i = skipWsAndComments(src, i);
+			if (i >= len) break;
+			if (src.charCodeAt(i) === 93) return i + 1;
+			if (src.charCodeAt(i) === 44) {
+				i++;
+				continue;
+			}
+			if (src.startsWith('...', i)) {
+				i = parseBindingPatternNames(src, i + 3, out);
+			} else {
+				i = parseBindingPatternNames(src, i, out);
+			}
+			i = skipWsAndComments(src, i);
+			if (
+				src.charCodeAt(i) === 61 &&
+				src.charCodeAt(i + 1) !== 61 &&
+				src.charCodeAt(i + 1) !== 62
+			) {
+				i = skipInitializerExpr(src, i + 1);
+			}
+			i = skipWsAndComments(src, i);
+			if (src.charCodeAt(i) === 44) i++;
+		}
+		return i;
+	}
+	const id = readIdentAt(src, i);
+	if (id) {
+		out.push(id.name);
+		return id.next;
+	}
+	return i;
+}
+
+function extractExportedDeclNames(
+	src: string,
+	startAfterKind: number,
+): string[] {
+	const names: string[] = [];
+	let i = startAfterKind;
+	const len = src.length;
+	while (i < len) {
+		i = parseBindingPatternNames(src, i, names);
+		i = skipWsAndComments(src, i);
+		if (i >= len || src.charCodeAt(i) === 59) break;
+		if (
+			src.charCodeAt(i) === 61 &&
+			src.charCodeAt(i + 1) !== 61 &&
+			src.charCodeAt(i + 1) !== 62
+		) {
+			i = skipInitializerExpr(src, i + 1);
+		}
+		i = skipWsAndComments(src, i);
+		if (src.charCodeAt(i) === 44) {
+			i++;
+			continue;
+		}
+		break;
+	}
+	return names;
+}
+
+interface ParsedReexport {
+	specifier: string;
+	kind: 'named' | 'all' | 'namespace';
+	bindings?: Array<{ imported: string; exported: string }>;
+	namespaceName?: string;
+}
+
+function parseModuleExports(source: string): {
+	code: string;
+	reexports: ParsedReexport[];
+} {
 	const exportedNames: Array<{ local: string; exported: string }> = [];
+	const reexports: ParsedReexport[] = [];
 	let body = source;
+
+	// `export * as ns from './b.js'`
+	body = body.replace(
+		/(^|[\n;])\s*export\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*(['"])([^'"]+)\3\s*;?/g,
+		(_m, lead: string, ns: string, _q: string, spec: string) => {
+			const idx = reexports.length;
+			reexports.push({ specifier: spec, kind: 'namespace', namespaceName: ns });
+			return `${lead}__stomp_exports__[${JSON.stringify(ns)}] = __stomp_reexports__[${idx}];`;
+		},
+	);
+
+	// `export * from './b.js'`
+	body = body.replace(
+		/(^|[\n;])\s*export\s*\*\s*from\s*(['"])([^'"]+)\2\s*;?/g,
+		(_m, lead: string, _q: string, spec: string) => {
+			const idx = reexports.length;
+			reexports.push({ specifier: spec, kind: 'all' });
+			return `${lead}for (const __k of Object.keys(__stomp_reexports__[${idx}])) { if (__k !== 'default') __stomp_exports__[__k] = __stomp_reexports__[${idx}][__k]; }`;
+		},
+	);
+
+	// `export { a, b as c } from './b.js'`
+	body = body.replace(
+		/(^|[\n;])\s*export\s*\{([^}]+)\}\s*from\s*(['"])([^'"]+)\3\s*;?/g,
+		(_m, lead: string, specList: string, _q: string, spec: string) => {
+			const bindings: Array<{ imported: string; exported: string }> = [];
+			for (const item of specList.split(',')) {
+				const trimmed = item.trim();
+				if (!trimmed) continue;
+				const parts = trimmed.split(/\s+as\s+/);
+				const imported = parts[0].trim();
+				const exported = (parts[1] ?? parts[0]).trim();
+				bindings.push({ imported, exported });
+			}
+			const idx = reexports.length;
+			reexports.push({ specifier: spec, kind: 'named', bindings });
+			const stmts = bindings
+				.map(
+					(b) =>
+						`__stomp_exports__[${JSON.stringify(b.exported)}] = __stomp_reexports__[${idx}][${JSON.stringify(b.imported)}];`,
+				)
+				.join(' ');
+			return `${lead}${stmts}`;
+		},
+	);
 
 	// `export default ...`
 	body = body.replace(
@@ -3041,18 +3572,21 @@ function transformModuleSource(source: string): string {
 		},
 	);
 
-	// `export const|let|var name = ...`
+	// `export const|let|var ...` (supports multi-declarator and destructuring)
 	body = body.replace(
-		/(^|[\n;])\s*export\s+(const|let|var)\s+([A-Za-z_$][\w$]*)/g,
-		(_m, lead: string, kind: string, name: string) => {
-			exportedNames.push({ local: name, exported: name });
-			return `${lead}${kind} ${name}`;
+		/(^|[\n;])\s*export\s+(const|let|var)(?=[\s{[])/g,
+		(match, lead: string, kind: string, offset: number, full: string) => {
+			const afterKind = offset + match.length;
+			for (const name of extractExportedDeclNames(full, afterKind)) {
+				exportedNames.push({ local: name, exported: name });
+			}
+			return `${lead}${kind}`;
 		},
 	);
 
-	// `export { a, b as c }`
+	// `export { a, b as c }` (local exports only; re-exports already handled above)
 	body = body.replace(
-		/(^|[\n;])\s*export\s*\{([^}]+)\}\s*;?/g,
+		/(^|[\n;])\s*export\s*\{([^}]+)\}(?!\s*from\b)\s*;?/g,
 		(_m, lead: string, specList: string) => {
 			for (const item of specList.split(',')) {
 				const trimmed = item.trim();
@@ -3073,7 +3607,17 @@ function transformModuleSource(source: string): string {
 		)
 		.join('\n');
 
-	return `(function(__stomp_exports__) {\n'use strict';\n${body}\n${assignments}\nreturn __stomp_exports__;\n})(Object.create(null))`;
+	if (reexports.length > 0) {
+		return {
+			code: `(function(__stomp_exports__, __stomp_reexports__) {\n'use strict';\n${body}\n${assignments}\nreturn __stomp_exports__;\n})`,
+			reexports,
+		};
+	}
+
+	return {
+		code: `(function(__stomp_exports__) {\n'use strict';\n${body}\n${assignments}\nreturn __stomp_exports__;\n})(Object.create(null))`,
+		reexports,
+	};
 }
 
 let nextRealmSeq = 1;
@@ -3110,12 +3654,18 @@ export class StompRealm {
 	#dispatchStorageEvent: StorageEventDispatcher | null = null;
 	readonly #compileCache = new Map<
 		string,
-		{ code: string; prelowered: boolean; compiled?: unknown }
+		{
+			sourceText: string;
+			code: string;
+			prelowered: boolean;
+			reexports?: ParsedReexport[];
+			compiled?: unknown;
+		}
 	>();
 	// L1 direct-string fast-path cache for short scripts (<= 4 KiB): skips
 	// hashContent() and wrapper object allocation on repeat evaluate() calls.
 	readonly #l1EvalCache = new Map<string, unknown>();
-	readonly #moduleCache = new Map<string, Record<string, unknown>>();
+	readonly #moduleCache = new Map<string, Promise<Record<string, unknown>>>();
 
 	#disposed = false;
 	#evaluations = 0;
@@ -3356,13 +3906,9 @@ export class StompRealm {
 		const binding = String(bindingName);
 		this.#imports++;
 
-		let exportsRecord = this.#moduleCache.get(spec);
-		if (!exportsRecord) {
-			exportsRecord = await this.#loadModule(spec);
-			if (this.#disposed) {
-				throw new TypeError(`StompRealm "${this.id}" has been disposed`);
-			}
-			this.#moduleCache.set(spec, exportsRecord);
+		const exportsRecord = await this.#getModuleRecord(spec);
+		if (this.#disposed) {
+			throw new TypeError(`StompRealm "${this.id}" has been disposed`);
 		}
 
 		if (!Object.prototype.hasOwnProperty.call(exportsRecord, binding)) {
@@ -3475,10 +4021,20 @@ export class StompRealm {
 	#prepareSource(
 		sourceText: string,
 		ctx: StompRewriterContext,
-	): { code: string; prelowered: boolean; compiled?: unknown } {
-		const cacheKey = `${ctx.type}:${ctx.specifier ?? ''}:${hashContent(sourceText)}`;
+	): {
+		sourceText: string;
+		code: string;
+		prelowered: boolean;
+		reexports?: ParsedReexport[];
+		compiled?: unknown;
+	} {
+		const cacheKey = `${ctx.type}:${ctx.specifier ?? ''}:${sourceText.length}:${hashContent(sourceText)}`;
 		const cached = this.#compileCache.get(cacheKey);
-		if (cached !== undefined) {
+		if (
+			cached !== undefined &&
+			cached.sourceText.length === sourceText.length &&
+			cached.sourceText === sourceText
+		) {
 			this.#cacheHits++;
 			return cached;
 		}
@@ -3487,6 +4043,7 @@ export class StompRealm {
 		let prepared = sourceText;
 		let prelowered = false;
 		let moduleLowered = false;
+		let reexports: ParsedReexport[] | undefined;
 		if (this.#rewriter) {
 			const out = normalizeRewriterResult(this.#rewriter(prepared, ctx));
 			prepared = out.code;
@@ -3494,7 +4051,11 @@ export class StompRealm {
 			moduleLowered = out.moduleLowered === true;
 		}
 		if (ctx.type === 'module' && !moduleLowered) {
-			prepared = transformModuleSource(prepared);
+			const parsed = parseModuleExports(prepared);
+			prepared = parsed.code;
+			if (parsed.reexports.length > 0) {
+				reexports = parsed.reexports;
+			}
 		}
 
 		if (this.#compileCache.size >= this.#maxCacheEntries) {
@@ -3503,12 +4064,52 @@ export class StompRealm {
 				this.#compileCache.delete(oldest);
 			}
 		}
-		const entry: { code: string; prelowered: boolean; compiled?: unknown } = {
+		const entry: {
+			sourceText: string;
+			code: string;
+			prelowered: boolean;
+			reexports?: ParsedReexport[];
+			compiled?: unknown;
+		} = {
+			sourceText,
 			code: prepared,
 			prelowered,
+			...(reexports ? { reexports } : {}),
 		};
 		this.#compileCache.set(cacheKey, entry);
 		return entry;
+	}
+
+	#getModuleRecord(specifier: string): Promise<Record<string, unknown>> {
+		let pending = this.#moduleCache.get(specifier);
+		if (!pending) {
+			pending = this.#loadModule(specifier);
+			this.#moduleCache.set(specifier, pending);
+			pending.catch(() => {
+				if (this.#moduleCache.get(specifier) === pending) {
+					this.#moduleCache.delete(specifier);
+				}
+			});
+		}
+		return pending;
+	}
+
+	#resolveReexportSpecifier(from: string, parentSpecifier: string): string {
+		if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(from)) {
+			return from;
+		}
+		if (
+			this.#moduleLoader &&
+			!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(parentSpecifier)
+		) {
+			return from;
+		}
+		try {
+			const base = new URL(parentSpecifier, this.environment.location.href);
+			return new URL(from, base).href;
+		} catch {
+			return from;
+		}
 	}
 
 	async #loadModule(specifier: string): Promise<Record<string, unknown>> {
@@ -3561,6 +4162,28 @@ export class StompRealm {
 			);
 		} catch (thrown) {
 			throw this.#membrane.toHostError(thrown);
+		}
+		if (wrapped.reexports && typeof result === 'function') {
+			const resolvedReexports = await Promise.all(
+				wrapped.reexports.map((re) =>
+					this.#getModuleRecord(
+						this.#resolveReexportSpecifier(re.specifier, specifier),
+					),
+				),
+			);
+			if (this.#disposed) {
+				throw new TypeError(`StompRealm "${this.id}" has been disposed`);
+			}
+			try {
+				result = (
+					result as (
+						exportsObj: Record<string, unknown>,
+						reexportsArr: Record<string, unknown>[],
+					) => unknown
+				)(Object.create(null), resolvedReexports);
+			} catch (thrown) {
+				throw this.#membrane.toHostError(thrown);
+			}
 		}
 		if (typeof result !== 'object' || result === null) {
 			throw new TypeError(`Module "${specifier}" failed to produce exports`);

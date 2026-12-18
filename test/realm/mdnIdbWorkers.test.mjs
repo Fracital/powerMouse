@@ -689,4 +689,198 @@ describe('Worker & SharedWorker isolation', () => {
 			registry.terminateAll();
 		}
 	});
+
+	test('VirtualIDBTransaction commit rejects new requests and VirtualIDBFactory waits for close on upgrade/delete', async () => {
+		const registry = new mod.IDBOriginRegistry();
+		const idb = new mod.VirtualIDBFactory('https://idb-wait.example', registry);
+
+		const open1 = idb.open('waitdb', 1);
+		let resultDuringUpgrade = null;
+		open1.onupgradeneeded = (ev) => {
+			const db = ev.target.result;
+			db.createObjectStore('items', { keyPath: 'id' });
+			const putReq = open1.transaction
+				.objectStore('items')
+				.put({ id: 1, v: 'a' });
+			putReq.onsuccess = () => {
+				resultDuringUpgrade = open1.result;
+			};
+		};
+		const db1 = await reqToPromise(open1);
+		assert.equal(resultDuringUpgrade, db1);
+
+		const tx = db1.transaction('items', 'readwrite');
+		const pReq = tx.objectStore('items').put({ id: 2, v: 'b' });
+		const done = txToPromise(tx);
+		tx.commit();
+		assert.throws(
+			() => tx.objectStore('items'),
+			(err) => err.name === 'InvalidStateError',
+		);
+		await reqToPromise(pReq);
+		await done;
+
+		let versionChangeFired = false;
+		let blockedFired = false;
+		let upgraded = false;
+		db1.onversionchange = () => {
+			versionChangeFired = true;
+		};
+		const open2 = idb.open('waitdb', 2);
+		open2.onblocked = () => {
+			blockedFired = true;
+		};
+		open2.onupgradeneeded = () => {
+			upgraded = true;
+		};
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(versionChangeFired, true);
+		assert.equal(blockedFired, true);
+		assert.equal(upgraded, false);
+		db1.close();
+		const db2 = await reqToPromise(open2);
+		assert.equal(upgraded, true);
+		assert.equal(db2.version, 2);
+
+		let delBlocked = false;
+		let delDone = false;
+		db2.onversionchange = () => {};
+		const delReq = idb.deleteDatabase('waitdb');
+		delReq.onblocked = () => {
+			delBlocked = true;
+		};
+		const delPromise = reqToPromise(delReq).then(() => {
+			delDone = true;
+		});
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(delBlocked, true);
+		assert.equal(delDone, false);
+		db2.close();
+		await delPromise;
+		assert.equal(delDone, true);
+		assert.deepEqual(await idb.databases(), []);
+	});
+
+	test('VirtualWorker and VirtualSharedWorker pass structured/binary/cyclic messages and handle connect listeners, queueing, blob URLs, close cleanup, and failed load eviction', async () => {
+		const blobUrl = 'blob:https://w.example/test-shared-worker';
+		const blobMap = new Map([
+			[
+				blobUrl,
+				new Blob(
+					[
+						`
+						self.addEventListener('connect', (ev) => {
+							const port = ev.ports[0];
+							const handler = (me) => {
+								if (me.data && me.data.cmd === 'close') {
+									port.postMessage({ closed: true });
+									port.close();
+									return;
+								}
+								if (me.data && me.data.cmd === 'meta') {
+									port.postMessage({
+										ua: navigator.userAgent,
+										hasCrypto: typeof crypto.getRandomValues === 'function',
+										hasPerf: typeof performance.now === 'function',
+										b64: btoa('ok'),
+										raw: atob('b2s='),
+									});
+									return;
+								}
+								port.postMessage(me.data);
+							};
+							port.addEventListener('message', handler);
+							const ignored = () => { throw new Error('should be removed'); };
+							port.addEventListener('message', ignored);
+							port.removeEventListener('message', ignored);
+							port.start();
+						});
+						`,
+					],
+					{ type: 'application/javascript' },
+				),
+			],
+		]);
+		const registry = new mod.SharedWorkerRegistry();
+		try {
+			const sw = new mod.VirtualSharedWorker(blobUrl, {
+				origin: 'https://w.example',
+				registry,
+				resolveBlobUrl: (u) => blobMap.get(u),
+				navigatorSnapshot: { userAgent: 'StompTestUA/1.0' },
+			});
+			// Revoke immediately after construction to verify synchronous pinning.
+			blobMap.delete(blobUrl);
+
+			const meta = await new Promise((resolveMsg) => {
+				sw.port.onmessage = (ev) => resolveMsg(ev.data);
+				sw.port.postMessage({ cmd: 'meta' });
+			});
+			assert.equal(meta.ua, 'StompTestUA/1.0');
+			assert.equal(meta.hasCrypto, true);
+			assert.equal(meta.hasPerf, true);
+			assert.equal(meta.b64, 'b2s=');
+			assert.equal(meta.raw, 'ok');
+
+			const payload = {
+				undef: undefined,
+				big: 9007199254740993n,
+				bytes: new Uint8Array([1, 2, 3, 255]),
+				buf: new Uint8Array([9, 8, 7]).buffer,
+				date: new Date(1700000000000),
+				map: new Map([['k', 42]]),
+				set: new Set(['a', 'b']),
+			};
+			payload.self = payload;
+
+			const echoed = await new Promise((resolveMsg) => {
+				sw.port.onmessage = (ev) => resolveMsg(ev.data);
+				sw.port.postMessage(payload);
+			});
+			assert.equal(echoed.undef, undefined);
+			assert.equal('undef' in echoed, true);
+			assert.equal(echoed.big, 9007199254740993n);
+			assert.deepEqual(Array.from(echoed.bytes), [1, 2, 3, 255]);
+			assert.deepEqual(Array.from(new Uint8Array(echoed.buf)), [9, 8, 7]);
+			assert.equal(echoed.date.getTime(), 1700000000000);
+			assert.equal(echoed.map.get('k'), 42);
+			assert.equal(echoed.set.has('b'), true);
+			assert.equal(echoed.self, echoed);
+
+			// Failed load evicts instance from registry so subsequent retry succeeds.
+			let attempts = 0;
+			const failUrl = 'https://w.example/flaky.js';
+			const swFail = new mod.VirtualSharedWorker(failUrl, {
+				origin: 'https://w.example',
+				registry,
+				scriptLoader: async () => {
+					attempts++;
+					if (attempts === 1) throw new Error('boom');
+					return 'self.onconnect = (e) => { const p = e.ports[0]; p.onmessage = () => p.postMessage("recovered"); };';
+				},
+			});
+			await new Promise((res) => {
+				swFail.onerror = () => res();
+			});
+			assert.equal(
+				registry.get(registry.getKey('https://w.example', failUrl, '')),
+				undefined,
+			);
+			const swRetry = new mod.VirtualSharedWorker(failUrl, {
+				origin: 'https://w.example',
+				registry,
+				scriptLoader: async () => {
+					attempts++;
+					return 'self.onconnect = (e) => { const p = e.ports[0]; p.onmessage = () => p.postMessage("recovered"); };';
+				},
+			});
+			const retryRes = await new Promise((resolveMsg) => {
+				swRetry.port.onmessage = (ev) => resolveMsg(ev.data);
+				swRetry.port.postMessage('ping');
+			});
+			assert.equal(retryRes, 'recovered');
+		} finally {
+			registry.terminateAll();
+		}
+	});
 });

@@ -256,6 +256,39 @@ fn parse_css_length_px(raw: &str, viewport: ViewportHints) -> Option<f32> {
     None
 }
 
+fn split_trailing_sizes_length(item: &str) -> Option<usize> {
+    if item.ends_with(')') {
+        // Walk balanced parens backward so trailing calc(...), min(...), max(...), clamp(...)
+        // are kept together with their function name before splitting the media condition prefix.
+        let bytes = item.as_bytes();
+        let mut depth = 0usize;
+        let mut open_idx = None;
+        for (idx, &b) in bytes.iter().enumerate().rev() {
+            if b == b')' {
+                depth += 1;
+            } else if b == b'(' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    open_idx = Some(idx);
+                    break;
+                }
+            }
+        }
+        let open = open_idx?;
+        let mut start = open;
+        while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'-') {
+            start -= 1;
+        }
+        if start == open {
+            // Bare parenthesized group with no function name is not a CSS length token.
+            return None;
+        }
+        return Some(start);
+    }
+    item.rfind(|c: char| c.is_ascii_whitespace())
+        .map(|ws| ws + 1)
+}
+
 fn estimate_sizes_width_px(sizes: &str, viewport: ViewportHints, color_scheme: &str) -> f32 {
     let vw = viewport.width as f32;
     for raw_item in sizes.split(',') {
@@ -263,27 +296,9 @@ fn estimate_sizes_width_px(sizes: &str, viewport: ViewportHints, color_scheme: &
         if item.is_empty() {
             continue;
         }
-        // Split trailing source-size-value from optional media condition (ending with ')').
-        let (cond, len_str) = if item.starts_with('(') {
-            let mut depth = 0usize;
-            let mut split_at = None;
-            for (idx, ch) in item.char_indices() {
-                if ch == '(' {
-                    depth += 1;
-                } else if ch == ')' && depth > 0 {
-                    depth -= 1;
-                    if depth == 0 {
-                        split_at = Some(idx + 1);
-                    }
-                }
-            }
-            if let Some(pos) = split_at {
-                (item[..pos].trim(), item[pos..].trim())
-            } else {
-                ("", item)
-            }
-        } else {
-            ("", item)
+        let (cond, len_str) = match split_trailing_sizes_length(item) {
+            Some(pos) => (item[..pos].trim(), item[pos..].trim()),
+            None => ("", item),
         };
         if !cond.is_empty() && !matches_picture_media_with_scheme(cond, viewport, color_scheme) {
             continue;
@@ -2113,5 +2128,28 @@ mod tests {
         assert!(lat_pos < cyr_pos);
         assert!(css_urls.contains(&"https://example.com/api/custom-bg"));
         assert!(css_urls.contains(&"https://example.com/api/cur"));
+    }
+
+    #[test]
+    fn estimate_sizes_handles_compound_media_and_trailing_calc() {
+        let vp = ViewportHints {
+            width: 1000,
+            height: 800,
+            dpr: 1.0,
+            screen_width: 1000,
+            screen_height: 800,
+        };
+        let w1 = estimate_sizes_width_px(
+            "(min-width: 600px) and (max-width: 1200px) calc(50vw - 20px), 100vw",
+            vp,
+            "light",
+        );
+        assert!((w1 - 480.0).abs() < 0.5, "expected 480px, got {w1}");
+
+        let w2 = estimate_sizes_width_px("not all 100px, calc(100vw - 100px)", vp, "light");
+        assert!((w2 - 900.0).abs() < 0.5, "expected 900px, got {w2}");
+
+        let w3 = estimate_sizes_width_px("(max-width: 500px) 100vw, (min-width: 800px) 320px, 640px", vp, "light");
+        assert!((w3 - 320.0).abs() < 0.5, "expected 320px, got {w3}");
     }
 }

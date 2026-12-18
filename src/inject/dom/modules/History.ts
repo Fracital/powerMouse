@@ -273,7 +273,8 @@ export default class HistoryModule extends Module<DocumentClient> {
 			const entries = allEntries();
 			const index = (queued > 0 ? landing : indexOf(current)) + delta;
 			if (index < 0 || index >= entries.length) {
-				if (sites && native) Reflect.apply(native, that, []);
+				if (sites && native)
+					Reflect.apply(native, that, name === 'go' ? [delta] : []);
 				return;
 			}
 			const result = traverse(entries[index].key);
@@ -295,26 +296,72 @@ export default class HistoryModule extends Module<DocumentClient> {
 			(target, that) => step(that, 1, 'forward', target),
 		);
 
+		const realLocation = global.location;
+		const realReplace = realLocation.replace;
 		prototype.go = proxyModule.wrapFunction(
 			prototype.go,
 			(target, that, args) => {
 				// go() and go(0) reload the document
 				const delta = args.length ? Number(args[0]) : 0;
-				if (delta === 0 || Number.isNaN(delta))
+				if (delta === 0 || Number.isNaN(delta)) {
+					// match Location.reload(): an inline document (javascript: URL)
+					// is served once by the worker, so reloading it in place fails
+					if (that === global.history) {
+						const named = moduleClient.namedBase;
+						if (
+							typeof named === 'string' &&
+							/^https?:/i.test(named) &&
+							realLocation.pathname.startsWith(
+								`${moduleClient.directory}inline:`,
+							)
+						) {
+							const routed = routeHTML(
+								new StompURL(
+									new URL(moduleClient.location.toString()),
+									moduleClient.url,
+								),
+								moduleClient.url,
+								moduleClient.config,
+								false,
+								moduleClient.nestedRoute,
+							);
+							const fragments = moduleClient.getModule(FragmentModule);
+							Reflect.apply(realReplace, realLocation, [
+								fragments ? fragments.live(routed) : routed,
+							]);
+							return;
+						}
+					}
 					return Reflect.apply(target, that, [0]);
-				step(that, Math.trunc(delta), 'go');
+				}
+				step(that, Math.trunc(delta), 'go', target);
 			},
 		);
 
-		Reflect.defineProperty(prototype, 'length', {
-			...lengthDescriptor,
-			get: proxyModule.wrapFunction(lengthDescriptor.get!, (target, that) => {
+		const prototypeLengthGet = proxyModule.wrapFunction(
+			lengthDescriptor.get!,
+			(target, that) => {
 				// the native getter first: it throws for anything but a History
-				Reflect.apply(target, that, []);
+				const nativeLength = Reflect.apply(target, that, []);
+				// another window's History, borrowed across realms: delegate to its
+				// own getter rather than reporting this window's entries
+				if (that !== global.history) {
+					const own = Reflect.getOwnPropertyDescriptor(
+						Reflect.getPrototypeOf(that) ?? {},
+						'length',
+					)?.get;
+					if (typeof own === 'function' && own !== prototypeLengthGet)
+						return Reflect.apply(own, that, []);
+					return nativeLength;
+				}
 				// (the site pool: and the frame's entries in other slots, which
 				// the browser lists to nobody here)
 				return allEntries().length + this.client.pool[Pool.HistoryAcross];
-			}),
+			},
+		);
+		Reflect.defineProperty(prototype, 'length', {
+			...lengthDescriptor,
+			get: prototypeLengthGet,
 		});
 
 		if (!entryProto || !nativeEntryURL) return;

@@ -6,7 +6,8 @@
 // transfers. Importing this module is side-effect-free outside
 // DedicatedWorkerGlobalScope.
 
-import { fnv1a64UrlHash, type StateHydratePayload } from '../edgeBundleWire';
+import { fnv1a64UrlHash } from '../edgeBundleHash';
+import type { StateHydratePayload } from '../edgeBundleWire';
 import {
 	initCompartmentLowererWasm,
 	isCompartmentLowererWasmReady,
@@ -2942,6 +2943,11 @@ function clearSsrSpaRootChildren(doc: VirtualDocument): void {
 	}
 }
 
+export const cssStyleSheetProtoCallbacks = new WeakMap<
+	object,
+	(sheet: object, batch: boolean) => void
+>();
+
 export class VdomWorkerRuntime {
 	private readonly wireTarget: WireMessageTarget;
 	private readonly useWireProtocol: boolean;
@@ -3001,6 +3007,8 @@ export class VdomWorkerRuntime {
 	private geometryCache: LayoutGeometryCache | null = null;
 	private pendingMutationCount = 0;
 	private flushScheduled = false;
+	private flushTimer: ReturnType<typeof setTimeout> | null = null;
+	private static readonly MUTATION_FLUSH_COALESCE_MS = 4;
 	private readonly pendingAdSlots: Array<{
 		nodeId: number;
 		selector: string;
@@ -3033,6 +3041,7 @@ export class VdomWorkerRuntime {
 		object,
 		Map<number, { sheetId: number; css: string }>
 	>();
+	private readonly pendingAdoptedSheetSyncs = new Set<object>();
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
 	private orderedDynamicScripts: Array<{
@@ -5236,13 +5245,7 @@ export class VdomWorkerRuntime {
 					if (this.pendingMutationCount === 0) {
 						this.drainPendingAdSlots();
 					} else if (!this.flushScheduled) {
-						this.flushScheduled = true;
-						queueMicrotask(() => {
-							this.flushScheduled = false;
-							if (!this.disposed) {
-								this.flushMutations();
-							}
-						});
+						this.scheduleMutationFlush();
 					}
 				}
 			},
@@ -5853,13 +5856,32 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private scheduleAdoptedSheetSync(sheet: object): void {
+		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
+		this.pendingAdoptedSheetSyncs.add(sheet);
+		this.scheduleMutationFlush();
+	}
+
+	private drainPendingAdoptedSheetSyncs(): void {
+		if (this.pendingAdoptedSheetSyncs.size === 0) return;
+		const sheets = Array.from(this.pendingAdoptedSheetSyncs);
+		this.pendingAdoptedSheetSyncs.clear();
+		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
+		const targets = this.collectAllAdoptedSheetTargets();
+		for (const sheet of sheets) {
+			const activeTargets = targets.get(sheet);
+			if (!activeTargets || activeTargets.size === 0) continue;
+			this.syncAdoptedSheetForTargets(sheet, activeTargets);
+		}
+	}
+
 	private syncSingleAdoptedSheet(sheet: object): void {
+		this.pendingAdoptedSheetSyncs.delete(sheet);
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
 		const targets = this.collectAllAdoptedSheetTargets();
 		const activeTargets = targets.get(sheet);
 		if (!activeTargets || activeTargets.size === 0) return;
 		this.syncAdoptedSheetForTargets(sheet, activeTargets);
-		this.flushMutations();
 	}
 
 	private syncAdoptedStyleSheets(): void {
@@ -5916,55 +5938,84 @@ export class VdomWorkerRuntime {
 		const BaseCtor = g.CSSStyleSheet as
 			(new (...args: unknown[]) => Record<string, unknown>) | undefined;
 		if (typeof BaseCtor !== 'function') return;
-		const onSheetMutated = (sheet: object) => {
-			this.syncSingleAdoptedSheet(sheet);
-		};
-		const WrappedCSSStyleSheet = new Proxy(BaseCtor, {
-			construct(target, args, newTarget) {
-				const inst = Reflect.construct(target, args, newTarget) as Record<
-					string,
-					unknown
-				>;
-				for (const methodName of [
-					'replaceSync',
-					'insertRule',
-					'deleteRule',
-					'addRule',
-					'removeRule',
-				]) {
-					const orig = inst[methodName];
-					if (typeof orig === 'function') {
-						inst[methodName] = (...mArgs: unknown[]) => {
-							const res = (orig as (...a: unknown[]) => unknown).apply(
-								inst,
-								mArgs,
-							);
-							onSheetMutated(inst);
-							return res;
-						};
-					}
-				}
-				const origReplace = inst.replace;
-				if (typeof origReplace === 'function') {
-					inst.replace = (...mArgs: unknown[]) => {
-						const res = (origReplace as (...a: unknown[]) => unknown).apply(
-							inst,
-							mArgs,
-						);
-						if (res && typeof (res as Promise<unknown>).then === 'function') {
-							return (res as Promise<unknown>).then((v) => {
-								onSheetMutated(inst);
-								return v;
-							});
-						}
-						onSheetMutated(inst);
-						return res;
-					};
-				}
-				return inst;
-			},
+		const proto = BaseCtor.prototype as Record<string, unknown> | undefined;
+		if (!proto || typeof proto !== 'object') return;
+		const alreadyHooked = cssStyleSheetProtoCallbacks.has(proto);
+		cssStyleSheetProtoCallbacks.set(proto, (sheet, batch) => {
+			if (batch) {
+				this.scheduleAdoptedSheetSync(sheet);
+			} else {
+				this.syncSingleAdoptedSheet(sheet);
+			}
 		});
-		g.CSSStyleSheet = WrappedCSSStyleSheet;
+		if (alreadyHooked) return;
+
+		// Hook CSSStyleSheet.prototype once per realm instead of wrapping every
+		// constructed instance in a Proxy.
+		for (const methodName of [
+			'replaceSync',
+			'insertRule',
+			'deleteRule',
+			'addRule',
+			'removeRule',
+		]) {
+			const orig = proto[methodName];
+			if (typeof orig !== 'function') continue;
+			const batch = methodName !== 'replaceSync';
+			const origFn = orig as (...a: unknown[]) => unknown;
+			const wrapped = markNative(
+				function (this: unknown, ...mArgs: unknown[]): unknown {
+					const res = origFn.apply(this, mArgs);
+					if (this && typeof this === 'object') {
+						cssStyleSheetProtoCallbacks.get(proto)?.(this, batch);
+					}
+					return res;
+				},
+				methodName,
+				origFn.length,
+			);
+			try {
+				Object.defineProperty(proto, methodName, {
+					configurable: true,
+					writable: true,
+					value: wrapped,
+				});
+			} catch {
+				// Ignore non-configurable prototype properties.
+			}
+		}
+		const origReplace = proto.replace;
+		if (typeof origReplace === 'function') {
+			const origReplaceFn = origReplace as (...a: unknown[]) => unknown;
+			const wrappedReplace = markNative(
+				function (this: unknown, ...mArgs: unknown[]): unknown {
+					const res = origReplaceFn.apply(this, mArgs);
+					if (res && typeof (res as Promise<unknown>).then === 'function') {
+						return (res as Promise<unknown>).then((v) => {
+							if (this && typeof this === 'object') {
+								cssStyleSheetProtoCallbacks.get(proto)?.(this, false);
+							}
+							return v;
+						});
+					}
+					if (this && typeof this === 'object') {
+						cssStyleSheetProtoCallbacks.get(proto)?.(this, false);
+					}
+					return res;
+				},
+				'replace',
+				origReplaceFn.length,
+			);
+			try {
+				Object.defineProperty(proto, 'replace', {
+					configurable: true,
+					writable: true,
+					value: wrappedReplace,
+				});
+			} catch {
+				// Ignore non-configurable prototype properties.
+			}
+		}
 	}
 
 	private installLinkRelListSupportsPatch(): void {
@@ -6425,6 +6476,7 @@ export class VdomWorkerRuntime {
 		this.emittedShadowRoots.clear();
 		this.styleSheetIds.clear();
 		this.adoptedSheetBindings.clear();
+		this.pendingAdoptedSheetSyncs.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();
@@ -6486,7 +6538,8 @@ export class VdomWorkerRuntime {
 			this.domBridge = null;
 		}
 		this.pendingMutationCount = 0;
-		this.flushScheduled = false;
+		this.cancelScheduledFlush();
+		this.pendingAdoptedSheetSyncs.clear();
 		this.pendingAdSlots.length = 0;
 		this.mutationRing?.flushTransferable();
 		this.transferredCanvases.clear();
@@ -8750,14 +8803,41 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private cancelScheduledFlush(): void {
+		if (this.flushTimer !== null) {
+			clearTimeout(this.flushTimer);
+			this.flushTimer = null;
+		}
+		this.flushScheduled = false;
+	}
+
+	private scheduleMutationFlush(): void {
+		if (this.flushScheduled || this.disposed) return;
+		this.flushScheduled = true;
+		this.flushTimer = setTimeout(() => {
+			this.flushTimer = null;
+			this.flushScheduled = false;
+			if (
+				!this.disposed &&
+				(this.pendingMutationCount > 0 ||
+					this.pendingAdoptedSheetSyncs.size > 0 ||
+					this.pendingAdSlots.length > 0)
+			) {
+				this.flushMutations();
+			}
+		}, VdomWorkerRuntime.MUTATION_FLUSH_COALESCE_MS);
+	}
+
 	flushMutations(): number {
+		this.drainPendingAdoptedSheetSyncs();
 		if (!this.mutationRing || this.pendingMutationCount === 0) {
+			this.cancelScheduledFlush();
 			this.drainPendingAdSlots();
 			return 0;
 		}
 		const count = this.pendingMutationCount;
 		this.pendingMutationCount = 0;
-		this.flushScheduled = false;
+		this.cancelScheduledFlush();
 
 		if (this.mutationRing.mode === 'sab') {
 			this.send(
@@ -8789,13 +8869,7 @@ export class VdomWorkerRuntime {
 		if (this.mutationRing.push(cmd)) {
 			this.pendingMutationCount++;
 			if (!this.isParsingHtml && !this.flushScheduled) {
-				this.flushScheduled = true;
-				queueMicrotask(() => {
-					this.flushScheduled = false;
-					if (!this.disposed && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					}
-				});
+				this.scheduleMutationFlush();
 			}
 		}
 	}
@@ -9256,7 +9330,8 @@ export class VdomWorkerRuntime {
 		this.mutationRing = null;
 		this.geometryCache = null;
 		this.pendingMutationCount = 0;
-		this.flushScheduled = false;
+		this.cancelScheduledFlush();
+		this.pendingAdoptedSheetSyncs.clear();
 		this.pendingAdSlots.length = 0;
 		this.iframeNodes.clear();
 		this.emittedShadowRoots.clear();
@@ -9264,6 +9339,7 @@ export class VdomWorkerRuntime {
 		this.widgetRelay = null;
 		this.styleSheetIds.clear();
 		this.adoptedSheetBindings.clear();
+		this.pendingAdoptedSheetSyncs.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();

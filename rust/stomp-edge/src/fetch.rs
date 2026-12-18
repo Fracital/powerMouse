@@ -7,7 +7,7 @@ use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use rustls::pki_types::ServerName;
@@ -212,7 +212,7 @@ fn pool_take(
     let now = Instant::now();
     let mut pool = conn_pool().lock().unwrap_or_else(|e| e.into_inner());
     let bucket = pool.get_mut(key)?;
-    while let Some(entry) = bucket.pop_front() {
+    while let Some(entry) = bucket.pop_back() {
         if now.saturating_duration_since(entry.idle_since) >= POOL_IDLE_TTL {
             continue;
         }
@@ -276,11 +276,14 @@ fn remaining_timeout(base: Duration, deadline: Option<Instant>) -> Result<Durati
 fn is_stale_conn_error(err: &FetchError) -> bool {
     match err {
         FetchError::ProtocolError(s) => {
-            s.contains("empty response")
-                || s.contains("UnexpectedEof")
-                || s.contains("unexpected eof")
-                || s.contains("connection reset")
-                || s.contains("broken pipe")
+            let l = s.to_ascii_lowercase();
+            l.contains("empty response")
+                || l.contains("close_notify")
+                || l.contains("unexpectedeof")
+                || l.contains("unexpected eof")
+                || l.contains("connection reset")
+                || l.contains("broken pipe")
+                || l.contains("connection aborted")
         }
         FetchError::ConnectFailed(s) => {
             let l = s.to_ascii_lowercase();
@@ -291,6 +294,101 @@ fn is_stale_conn_error(err: &FetchError) -> bool {
         }
         _ => false,
     }
+}
+
+fn parse_http_month(mon: &str) -> Option<u32> {
+    match mon.to_ascii_lowercase().as_str() {
+        "jan" => Some(1),
+        "feb" => Some(2),
+        "mar" => Some(3),
+        "apr" => Some(4),
+        "may" => Some(5),
+        "jun" => Some(6),
+        "jul" => Some(7),
+        "aug" => Some(8),
+        "sep" => Some(9),
+        "oct" => Some(10),
+        "nov" => Some(11),
+        "dec" => Some(12),
+        _ => None,
+    }
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let m = m as i64;
+    let d = d as i64;
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_hms(s: &str) -> Option<(i64, i64, i64)> {
+    let mut parts = s.split(':');
+    let hh = parts.next()?.parse::<i64>().ok()?;
+    let mm = parts.next()?.parse::<i64>().ok()?;
+    let ss = parts.next()?.parse::<i64>().ok()?;
+    if parts.next().is_some() || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    Some((hh, mm, ss))
+}
+
+fn parse_http_date_unix_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let tokens: Vec<&str> = s.split_whitespace().collect();
+    let (day, month, year, hms) = if tokens.len() >= 5 {
+        let tok1 = tokens[1];
+        if tok1.contains('-') {
+            // RFC 850: Sunday, 06-Nov-94 08:49:37 GMT
+            let mut dmy = tok1.split('-');
+            let d = dmy.next()?.parse::<u32>().ok()?;
+            let m = parse_http_month(dmy.next()?)?;
+            let mut y = dmy.next()?.parse::<i64>().ok()?;
+            if y < 100 {
+                y += if y >= 70 { 1900 } else { 2000 };
+            }
+            (d, m, y, tokens[2])
+        } else if tok1.bytes().all(|b| b.is_ascii_digit()) {
+            // IMF-fixdate: Sun, 06 Nov 1994 08:49:37 GMT
+            let d = tok1.parse::<u32>().ok()?;
+            let m = parse_http_month(tokens[2])?;
+            let y = tokens[3].parse::<i64>().ok()?;
+            (d, m, y, tokens[4])
+        } else {
+            // asctime: Sun Nov  6 08:49:37 1994
+            let m = parse_http_month(tok1)?;
+            let d = tokens[2].parse::<u32>().ok()?;
+            let y = tokens[4].parse::<i64>().ok()?;
+            (d, m, y, tokens[3])
+        }
+    } else if tokens.len() == 4 {
+        // IMF-fixdate without weekday or compact variant: 06 Nov 1994 08:49:37
+        if let Ok(d) = tokens[0].parse::<u32>() {
+            let m = parse_http_month(tokens[1])?;
+            let y = tokens[2].parse::<i64>().ok()?;
+            (d, m, y, tokens[3])
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    if !(1..=31).contains(&day) || !(1..=12).contains(&month) {
+        return None;
+    }
+    let (hh, mm, ss) = parse_hms(hms)?;
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hh * 3_600 + mm * 60 + ss)
+}
+
+fn is_http_date_expired(raw: &str, now_unix_secs: i64) -> bool {
+    let Some(ts) = parse_http_date_unix_secs(raw) else {
+        return false;
+    };
+    ts <= now_unix_secs
 }
 
 /// Merge `Set-Cookie` headers into an existing `Cookie` header value for a same-origin hop.
@@ -320,6 +418,10 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
         .unwrap_or("")
         .to_ascii_lowercase();
     let is_https = target_url.scheme() == "https";
+    let now_unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
 
     for sc in set_cookies {
         let mut segments = sc.split(';');
@@ -330,7 +432,8 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
         if name.is_empty() {
             continue;
         }
-        let mut expired = false;
+        let mut max_age_expired: Option<bool> = None;
+        let mut expires_expired = false;
         let mut secure = false;
         let mut domain_ok = true;
         let mut path_ok = true;
@@ -343,9 +446,11 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
                 let av = av.trim();
                 if ak == "max-age" {
                     if let Ok(secs) = av.parse::<i64>() {
-                        if secs <= 0 {
-                            expired = true;
-                        }
+                        max_age_expired = Some(secs <= 0);
+                    }
+                } else if ak == "expires" {
+                    if is_http_date_expired(av, now_unix_secs) {
+                        expires_expired = true;
                     }
                 } else if ak == "domain" {
                     let dom = av.trim_start_matches('.').to_ascii_lowercase();
@@ -356,12 +461,19 @@ pub(crate) fn merge_set_cookies_into_cookie_header(
                         domain_ok = false;
                     }
                 } else if ak == "path" {
-                    if av.starts_with('/') && !req_path.starts_with(av) {
-                        path_ok = false;
+                    if av.starts_with('/') {
+                        let path_match = req_path == av
+                            || (av.ends_with('/') && req_path.starts_with(av))
+                            || (req_path.starts_with(av)
+                                && req_path.as_bytes().get(av.len()) == Some(&b'/'));
+                        if !path_match {
+                            path_ok = false;
+                        }
                     }
                 }
             }
         }
+        let expired = max_age_expired.unwrap_or(expires_expired);
         if !domain_ok || !path_ok || (secure && !is_https) {
             continue;
         }
@@ -585,9 +697,8 @@ impl HttpFetcher {
                 return Err(err);
             }
 
-            if let Ok(io_timeout) = remaining_timeout(self.timeout, req.deadline) {
-                conn.set_timeouts(io_timeout);
-            }
+            let io_timeout = remaining_timeout(self.timeout, req.deadline)?;
+            conn.set_timeouts(io_timeout);
 
             match read_http1_response_inner(
                 conn,
@@ -939,7 +1050,15 @@ fn read_http1_response_inner<R: Read>(
                 {
                     is_chunked = true;
                 } else if lower == "content-encoding" {
-                    content_encoding = v.to_ascii_lowercase();
+                    let lv = v.to_ascii_lowercase();
+                    if !lv.is_empty() {
+                        if content_encoding.is_empty() {
+                            content_encoding = lv;
+                        } else {
+                            content_encoding.push_str(", ");
+                            content_encoding.push_str(&lv);
+                        }
+                    }
                 } else if lower == "connection" {
                     let lv = v.to_ascii_lowercase();
                     if lv.contains("close") {
@@ -1088,8 +1207,11 @@ fn read_chunked_body<R: BufRead>(
     loop {
         let size_line = match read_line_lossy_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES) {
             Ok(Some(l)) => l,
-            Ok(None) => break,
-            Err(FetchError::ProtocolError(ref msg)) if msg.contains("UnexpectedEof") => break,
+            Ok(None) => {
+                return Err(FetchError::ProtocolError(
+                    "chunked body truncated: unexpected eof before terminating chunk".into(),
+                ));
+            }
             Err(e) => return Err(e),
         };
         let trimmed = size_line.trim();
@@ -1101,16 +1223,15 @@ fn read_chunked_body<R: BufRead>(
             .map_err(|_| FetchError::ProtocolError(format!("bad chunk len: {hex}")))?;
         if chunk_len == 0 {
             // Drain optional trailer headers and final CRLF so keep-alive connections stay aligned.
-            clean_end = true;
             for _ in 0..=MAX_TRAILER_LINES {
                 match read_line_lossy_capped(reader, &mut line_buf, MAX_HEADER_LINE_BYTES) {
                     Ok(Some(tl)) => {
                         if tl.trim_end_matches(&['\r', '\n'][..]).is_empty() {
+                            clean_end = true;
                             break;
                         }
                     }
                     Ok(None) | Err(_) => {
-                        clean_end = false;
                         break;
                     }
                 }
@@ -1123,22 +1244,25 @@ fn read_chunked_body<R: BufRead>(
         let chunk = read_exact_incremental(reader, chunk_len)?;
         out.extend_from_slice(&chunk);
         // Consume the trailing CRLF (or bare LF) after the chunk payload.
-        if read_line_lossy_capped(reader, &mut line_buf, 64).is_err() {
-            break;
+        match read_line_lossy_capped(reader, &mut line_buf, 64) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err(FetchError::ProtocolError(
+                    "chunked body truncated: unexpected eof after chunk payload".into(),
+                ));
+            }
+            Err(e) => return Err(e),
         }
     }
     Ok((out, clean_end))
 }
 
-fn decompress_body(
+fn decompress_single_layer(
     raw: Vec<u8>,
-    encoding: &str,
+    layer: &str,
     max_body_bytes: usize,
 ) -> Result<Vec<u8>, FetchError> {
-    if raw.is_empty() {
-        return Ok(raw);
-    }
-    if encoding.contains("br") {
+    if layer == "br" {
         let mut dec =
             brotli::Decompressor::new(&raw[..], 32 * 1024).take((max_body_bytes + 1) as u64);
         let mut out = Vec::new();
@@ -1148,7 +1272,7 @@ fn decompress_body(
             return Err(FetchError::BodyTooLarge);
         }
         Ok(out)
-    } else if encoding.contains("gzip") {
+    } else if layer == "gzip" || layer == "x-gzip" {
         let mut dec = MultiGzDecoder::new(&raw[..]).take((max_body_bytes + 1) as u64);
         let mut out = Vec::new();
         dec.read_to_end(&mut out)
@@ -1157,7 +1281,7 @@ fn decompress_body(
             return Err(FetchError::BodyTooLarge);
         }
         Ok(out)
-    } else if encoding.contains("deflate") {
+    } else if layer == "deflate" {
         // RFC 9110 §8.4.2 specifies zlib-wrapped deflate; fall back to raw RFC 1951 deflate
         // for legacy servers that omit the zlib header.
         let mut zlib_out = Vec::new();
@@ -1185,6 +1309,26 @@ fn decompress_body(
     } else {
         Ok(raw)
     }
+}
+
+fn decompress_body(
+    raw: Vec<u8>,
+    encoding: &str,
+    max_body_bytes: usize,
+) -> Result<Vec<u8>, FetchError> {
+    if raw.is_empty() {
+        return Ok(raw);
+    }
+    let layers: Vec<&str> = encoding
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "identity")
+        .collect();
+    let mut data = raw;
+    for layer in layers.into_iter().rev() {
+        data = decompress_single_layer(data, layer, max_body_bytes)?;
+    }
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -1362,5 +1506,114 @@ mod tests {
             1024
         )
         .is_err());
+    }
+
+    #[test]
+    fn chunked_decoder_rejects_truncation_and_marks_excess_trailers_unclean() {
+        // EOF before terminating 0 chunk must error instead of returning a truncated 200 OK.
+        let truncated = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n";
+        assert!(read_http1_response_inner(
+            io::Cursor::new(&truncated[..]),
+            "https://example.com/",
+            "GET",
+            1024,
+            false
+        )
+        .is_err());
+
+        // Excess trailers (> MAX_TRAILER_LINES) without empty terminator line must not keep-alive.
+        let mut excess = String::from("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n");
+        for i in 0..=(MAX_TRAILER_LINES + 2) {
+            excess.push_str(&format!("X-T{i}: v\r\n"));
+        }
+        let (resp, keep_conn) = read_http1_response_inner(
+            io::Cursor::new(excess.into_bytes()),
+            "https://example.com/",
+            "GET",
+            1024,
+            false,
+        )
+        .unwrap();
+        assert_eq!(resp.body, b"hello");
+        assert!(keep_conn.is_none());
+
+        // Clean terminating CRLF allows keep-alive.
+        let clean = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\nX-End: ok\r\n\r\n";
+        let (resp2, keep_conn2) = read_http1_response_inner(
+            io::Cursor::new(&clean[..]),
+            "https://example.com/",
+            "GET",
+            1024,
+            false,
+        )
+        .unwrap();
+        assert_eq!(resp2.body, b"hello");
+        assert!(keep_conn2.is_some());
+    }
+
+    #[test]
+    fn decodes_stacked_content_encodings_in_reverse_order() {
+        let plain = b"stacked encoding payload ".repeat(16);
+        let mut gz_buf = Vec::new();
+        {
+            let mut enc = flate2::write::GzEncoder::new(&mut gz_buf, flate2::Compression::default());
+            enc.write_all(&plain).unwrap();
+            enc.finish().unwrap();
+        }
+        let double_packed = crate::compress::brotli_compress(&gz_buf, 4);
+        let mut wire = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Encoding: br\r\nContent-Length: {}\r\n\r\n",
+            double_packed.len()
+        )
+        .into_bytes();
+        wire.extend_from_slice(&double_packed);
+
+        let (resp, _) = read_http1_response_inner(
+            io::Cursor::new(&wire),
+            "https://example.com/data",
+            "GET",
+            1024 * 1024,
+            true,
+        )
+        .unwrap();
+        assert_eq!(resp.body, plain);
+        assert!(!resp
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-encoding")));
+    }
+
+    #[test]
+    fn cookie_merge_enforces_path_boundary_and_expires() {
+        let target_api2 = Url::parse("https://example.com/api2").unwrap();
+        let target_api_sub = Url::parse("https://example.com/api/items").unwrap();
+        let sc = vec![
+            "p=1; Path=/api".to_owned(),
+            "old=bye; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT".to_owned(),
+            "keep=ok; Path=/; Expires=Wed, 01 Jan 2099 00:00:00 GMT".to_owned(),
+            "override=yes; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=3600".to_owned(),
+        ];
+
+        let merged_api2 = merge_set_cookies_into_cookie_header(Some("old=1"), &sc, &target_api2)
+            .unwrap_or_default();
+        assert!(!merged_api2.contains("p=1"), "Path=/api must not match /api2: {merged_api2}");
+        assert!(!merged_api2.contains("old="), "expired cookie must be dropped: {merged_api2}");
+        assert!(merged_api2.contains("keep=ok"));
+        assert!(merged_api2.contains("override=yes"));
+
+        let merged_sub = merge_set_cookies_into_cookie_header(None, &sc, &target_api_sub)
+            .unwrap_or_default();
+        assert!(merged_sub.contains("p=1"), "Path=/api must match /api/items: {merged_sub}");
+        assert!(merged_sub.contains("keep=ok"));
+    }
+
+    #[test]
+    fn stale_conn_error_matches_case_insensitive_patterns() {
+        assert!(is_stale_conn_error(&FetchError::ProtocolError("TLS CLOSE_NOTIFY".into())));
+        assert!(is_stale_conn_error(&FetchError::ProtocolError("Connection Reset by peer".into())));
+        assert!(is_stale_conn_error(&FetchError::ProtocolError("Broken Pipe".into())));
+        assert!(is_stale_conn_error(&FetchError::ProtocolError("Connection Aborted".into())));
+        assert!(is_stale_conn_error(&FetchError::ProtocolError("read body: Unexpected EOF".into())));
+        assert!(!is_stale_conn_error(&FetchError::ProtocolError("bad status line".into())));
     }
 }

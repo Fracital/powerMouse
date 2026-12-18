@@ -4678,6 +4678,9 @@ function genericForward(
 							},
 							allowCookies: credentials && !shieldBlocksCookie,
 							partitionKey,
+							signal: serverRequest.signal,
+							bypassCacheManifest:
+								cacheMode === 'reload' || cacheMode === 'no-store',
 							waitUntil: context?.waitUntil,
 							viewport: {
 								...viewportDisplay,
@@ -4697,6 +4700,7 @@ function genericForward(
 						!navigation &&
 						cacheMode !== 'reload' &&
 						cacheMode !== 'no-store' &&
+						!requestHeaders.has('range') &&
 						!(
 							(rewriter.isolated || !!ownerPolicy) &&
 							(serverRequest.destination === 'worker' ||
@@ -4718,6 +4722,8 @@ function genericForward(
 									initiator !== null &&
 									siteBetween(initiator, url.url) !== 'cross-site',
 								embedderPolicy: ownerPolicy?.policy ?? null,
+								partitionKey,
+								withCookies: credentials && !shieldBlocksCookie,
 							},
 						);
 					}

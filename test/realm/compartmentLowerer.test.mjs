@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -22,6 +22,9 @@ before(async () => {
 		target: 'es2022',
 	});
 	realmMod = await import(pathToFileURL(outFile).href);
+	realmMod.initCompartmentLowererWasm(
+		readFileSync(resolve('src/wasm/lowerer.wasm')),
+	);
 });
 
 after(() => {
@@ -388,13 +391,12 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 			assert.equal(res.reason, expectedReason);
 		}
 
-		// Indirect eval, dynamic import, import.meta, and keyword property keys do NOT bail out.
+		// Indirect eval, dynamic import, and keyword property keys do NOT bail out.
 		for (const okSrc of [
 			'(0, eval)("1 + 1")',
 			'obj.eval("1")',
 			'eval?.("1")',
 			'const m = import("./mod.js");',
-			'const u = import.meta.url;',
 			'const o = { eval: 1, with: 2, export: 3, import: 4 };',
 			'obj.with + obj.export + obj.import',
 		]) {
@@ -405,6 +407,13 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 				`unexpected bailout for ${okSrc}: ${res.reason}`,
 			);
 		}
+
+		// import.meta bails out as esm-syntax so StompRealm does not emit invalid new Function syntax.
+		const metaRes = realmMod.lowerCompartmentScript(
+			'const u = import.meta.url;',
+		);
+		assert.equal(metaRes.prelowered, false);
+		assert.equal(metaRes.reason, 'esm-syntax');
 	});
 
 	test('prevents top-level arguments and internal wrapper parameter leakage', () => {
@@ -704,5 +713,80 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 				`expected no rewrite for ${untouched}`,
 			);
 		}
+	});
+
+	test('CRIT-5 parens/optional-call, uninit var semi, class self-ref, and static block var', () => {
+		const env = Object.assign(Object.create(null), {
+			Math,
+			Array,
+			Object,
+			JSON,
+			Number,
+			String,
+			Boolean,
+			RegExp,
+			Error,
+			TypeError,
+			foo() {
+				return this === undefined ? 'strict-ok' : 'leaked';
+			},
+			tag(strings) {
+				return this === undefined ? strings[0] : 'leaked';
+			},
+			deletable: 123,
+		});
+		env.globalThis = env;
+		env.self = env;
+		env.window = env;
+
+		const out = runLowered(
+			'JSON.stringify([ (foo)(), foo?.(), (tag)`hi` ])',
+			{},
+			{ env },
+		).result;
+		assert.deepEqual(JSON.parse(out), ['strict-ok', 'strict-ok', 'hi']);
+
+		const delStrict = realmMod.lowerCompartmentScript('delete (deletable);');
+		assert.equal(delStrict.prelowered, false);
+		assert.equal(delStrict.reason, 'delete-unqualified');
+
+		runLowered('delete (deletable);', { allowSloppy: true }, { env });
+		assert.equal('deletable' in env, false);
+
+		const ifRes = realmMod.lowerCompartmentScript(
+			'if (false) var u1\n"after-if"\n;undefined;',
+		);
+		assert.equal(ifRes.prelowered, true);
+		assert.equal(
+			runLowered(
+				'let r = ""; if (false) var u1\nr = "after-if"; r',
+				{},
+				{ env },
+			).result,
+			'after-if',
+		);
+		assert.equal(
+			runLowered(
+				'let r = ""; if (false) var u2\nelse r = "in-else"; r',
+				{},
+				{ env },
+			).result,
+			'in-else',
+		);
+		assert.equal(
+			runLowered(
+				'let n = 0; let r = ""; while (n++ < 1) var u3\nr = "after-while"; r',
+				{},
+				{ env },
+			).result,
+			'after-while',
+		);
+
+		const clsOut = runLowered(
+			'class C { static selfRef = C; static { var localS = 41; C.val = localS + 1; } } JSON.stringify([C.selfRef === C, C.val, "localS" in globalThis])',
+			{},
+			{ env },
+		).result;
+		assert.deepEqual(JSON.parse(clsOut), [true, 42, false]);
 	});
 });

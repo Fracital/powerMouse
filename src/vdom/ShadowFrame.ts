@@ -356,6 +356,97 @@ function normalizeEdgeBundleUrl(rawUrl: string, baseUrl?: string): string {
 }
 
 const MAX_CONCURRENT_ASSET_FETCHES = 16;
+const ASSET_FETCH_TIMEOUT_MS = 20_000;
+const RESOURCE_FETCH_TIMEOUT_MS = 20_000;
+const STREAM_IDLE_READ_TIMEOUT_MS = 30_000;
+
+function unrefTimerIfPossible(timer: ReturnType<typeof setTimeout>): void {
+	if (
+		typeof timer === 'object' &&
+		timer !== null &&
+		typeof (timer as { unref?: () => void }).unref === 'function'
+	) {
+		(timer as { unref: () => void }).unref();
+	}
+}
+
+function createLinkedAbortTimeout(
+	parentSignal: AbortSignal | undefined,
+	timeoutMs: number,
+): {
+	controller: AbortController;
+	timedOut: () => boolean;
+	cleanup: () => void;
+} {
+	const controller = new AbortController();
+	let isTimedOut = false;
+	const onParentAbort = () => {
+		try {
+			controller.abort();
+		} catch {
+			// Ignore abort listener errors.
+		}
+	};
+	if (parentSignal) {
+		if (parentSignal.aborted) {
+			onParentAbort();
+		} else {
+			parentSignal.addEventListener('abort', onParentAbort, { once: true });
+		}
+	}
+	const timer = setTimeout(() => {
+		isTimedOut = true;
+		try {
+			controller.abort();
+		} catch {
+			// Ignore abort listener errors.
+		}
+	}, timeoutMs);
+	unrefTimerIfPossible(timer);
+	return {
+		controller,
+		timedOut: () => isTimedOut,
+		cleanup: () => {
+			clearTimeout(timer);
+			if (parentSignal) {
+				parentSignal.removeEventListener('abort', onParentAbort);
+			}
+		},
+	};
+}
+
+function raceWithAbort<T>(
+	promise: Promise<T>,
+	signal: AbortSignal,
+	reasonFn: () => string,
+): Promise<T> {
+	if (signal.aborted) {
+		return Promise.reject(new Error(reasonFn()));
+	}
+	return new Promise<T>((resolve, reject) => {
+		let settled = false;
+		const onAbort = () => {
+			if (settled) return;
+			settled = true;
+			reject(new Error(reasonFn()));
+		};
+		signal.addEventListener('abort', onAbort, { once: true });
+		promise.then(
+			(val) => {
+				if (settled) return;
+				settled = true;
+				signal.removeEventListener('abort', onAbort);
+				resolve(val);
+			},
+			(err) => {
+				if (settled) return;
+				settled = true;
+				signal.removeEventListener('abort', onAbort);
+				reject(err);
+			},
+		);
+	});
+}
 const HIGH_PRIORITY_ASSET_RE =
 	/(?:\.(?:woff2?|ttf|otf|eot|css|svg|ico)(?:[?#]|$)|^https?:\/\/fonts\.g(?:static|oogleapis)\.com\/)/i;
 
@@ -3242,6 +3333,7 @@ export class ShadowFrame {
 
 	private clearAssetBlobCache(): void {
 		this.blobCacheGen += 1;
+		this.activeAssetFetches = 0;
 		while (this.highPriorityAssetQueue.length > 0) {
 			this.highPriorityAssetQueue.shift()?.cancel();
 		}
@@ -3272,6 +3364,16 @@ export class ShadowFrame {
 		}
 	}
 
+	private incrementActiveAssetFetches(gen: number): void {
+		if (gen !== this.blobCacheGen) return;
+		this.activeAssetFetches += 1;
+	}
+
+	private decrementActiveAssetFetches(gen: number): void {
+		if (gen !== this.blobCacheGen) return;
+		this.activeAssetFetches = Math.max(0, this.activeAssetFetches - 1);
+	}
+
 	private drainAssetFetchQueue(): void {
 		while (
 			!this.disposed &&
@@ -3284,7 +3386,7 @@ export class ShadowFrame {
 				next.cancel();
 				continue;
 			}
-			this.activeAssetFetches += 1;
+			this.incrementActiveAssetFetches(next.gen);
 			next.run();
 		}
 	}
@@ -3662,34 +3764,40 @@ export class ShadowFrame {
 						finish(null);
 					},
 					run: () => {
+						let slotReleased = false;
+						const releaseSlot = () => {
+							if (slotReleased) return;
+							slotReleased = true;
+							this.decrementActiveAssetFetches(gen);
+							this.drainAssetFetchQueue();
+						};
 						if (this.disposed || gen !== this.blobCacheGen) {
-							this.activeAssetFetches = Math.max(
-								0,
-								this.activeAssetFetches - 1,
-							);
 							evictIfCurrent();
 							finish(null);
-							this.drainAssetFetchQueue();
+							releaseSlot();
 							return;
 						}
-						const navSignal = this.navAbortController?.signal;
+						const linked = createLinkedAbortTimeout(
+							this.navAbortController?.signal,
+							ASSET_FETCH_TIMEOUT_MS,
+						);
 						let binPromise = this.inflightBinaryGets.get(targetHref);
 						if (!binPromise) {
-							binPromise = fetcher(
-								targetHref,
-								navSignal
-									? ({
-											signal: navSignal,
-										} as Parameters<WorkerBinaryFetchFn>[1])
-									: undefined,
-							).finally(() => {
-								if (this.inflightBinaryGets.get(targetHref) === binPromise) {
+							const started = fetcher(targetHref, {
+								signal: linked.controller.signal,
+							} as Parameters<WorkerBinaryFetchFn>[1]).finally(() => {
+								if (this.inflightBinaryGets.get(targetHref) === started) {
 									this.inflightBinaryGets.delete(targetHref);
 								}
 							});
-							this.inflightBinaryGets.set(targetHref, binPromise);
+							this.inflightBinaryGets.set(targetHref, started);
+							binPromise = started;
 						}
-						binPromise
+						raceWithAbort(binPromise, linked.controller.signal, () =>
+							linked.timedOut()
+								? 'Asset fetch timed out'
+								: 'Navigation cancelled asset fetch',
+						)
 							.then((res) => {
 								if (
 									this.disposed ||
@@ -3734,11 +3842,8 @@ export class ShadowFrame {
 								finish(null);
 							})
 							.finally(() => {
-								this.activeAssetFetches = Math.max(
-									0,
-									this.activeAssetFetches - 1,
-								);
-								this.drainAssetFetchQueue();
+								linked.cleanup();
+								releaseSlot();
 							});
 					},
 				};
@@ -3836,16 +3941,34 @@ export class ShadowFrame {
 					reject(new Error('Navigation cancelled binary asset fetch'));
 				},
 				run: () => {
+					let slotReleased = false;
+					const releaseSlot = () => {
+						if (slotReleased) return;
+						slotReleased = true;
+						this.decrementActiveAssetFetches(gen);
+						this.drainAssetFetchQueue();
+					};
 					if (this.disposed || gen !== this.blobCacheGen) {
-						this.activeAssetFetches = Math.max(0, this.activeAssetFetches - 1);
 						if (!settled) {
 							settled = true;
 							reject(new Error('Navigation cancelled binary asset fetch'));
 						}
-						this.drainAssetFetchQueue();
+						releaseSlot();
 						return;
 					}
-					fetcher(url, init)
+					const linked = createLinkedAbortTimeout(
+						init?.signal ?? this.navAbortController?.signal,
+						ASSET_FETCH_TIMEOUT_MS,
+					);
+					const nextInit = {
+						...init,
+						signal: linked.controller.signal,
+					} as Parameters<WorkerBinaryFetchFn>[1];
+					raceWithAbort(fetcher(url, nextInit), linked.controller.signal, () =>
+						linked.timedOut()
+							? 'Binary asset fetch timed out'
+							: 'Navigation cancelled binary asset fetch',
+					)
 						.then(
 							(res) => {
 								if (!settled) {
@@ -3861,11 +3984,8 @@ export class ShadowFrame {
 							},
 						)
 						.finally(() => {
-							this.activeAssetFetches = Math.max(
-								0,
-								this.activeAssetFetches - 1,
-							);
-							this.drainAssetFetchQueue();
+							linked.cleanup();
+							releaseSlot();
 						});
 				},
 			};
@@ -4384,8 +4504,8 @@ export class ShadowFrame {
 				const bytes = frame.payload as unknown as Uint8Array;
 				if (bytes instanceof Uint8Array && bytes.byteLength > 0) {
 					this.viewport.enqueueTransferable(bytes);
-					this.viewport.flush();
 					if (this.pendingChildren.size > 0) {
+						this.viewport.flush();
 						for (const [nodeId, spec] of Array.from(
 							this.pendingChildren.entries(),
 						)) {
@@ -4420,6 +4540,7 @@ export class ShadowFrame {
 				break;
 			}
 			case WIRE_OP.CHILD_FRAME_CREATE: {
+				this.viewport.flush();
 				const nodeId = Number(frame.payload.nodeId);
 				const src =
 					typeof frame.payload.src === 'string' ? frame.payload.src : '';
@@ -4492,6 +4613,7 @@ export class ShadowFrame {
 							name: name || deferred?.name || '',
 						});
 					} else {
+						this.viewport.flush();
 						this.deferredBlankChildren.delete(nodeId);
 						this.mountVirtualizedChild(
 							nodeId,
@@ -4689,12 +4811,14 @@ export class ShadowFrame {
 				break;
 			}
 			case WIRE_OP.MEDIA_CMD: {
+				this.viewport.flush();
 				if (frame.payload && typeof frame.payload === 'object') {
 					this.viewport.handleMediaCommand(frame.payload);
 				}
 				break;
 			}
 			case WIRE_OP.CANVAS_FRAME: {
+				this.viewport.flush();
 				const p = frame.payload;
 				if (p && typeof p === 'object') {
 					const nodeId = Number(p.nodeId);
@@ -4750,6 +4874,7 @@ export class ShadowFrame {
 							? frame.payload.kind
 							: '';
 				if (customKind === 'OBSERVE_LAYOUT') {
+					this.viewport.flush();
 					const nodeId = Number(frame.payload.nodeId);
 					if (Number.isFinite(nodeId) && nodeId > 0) {
 						this.viewport.observeLayout(nodeId);
@@ -4999,12 +5124,15 @@ export class ShadowFrame {
 						this.onLocalStorageChange?.(lsOrigin, lsKey, lsVal);
 					}
 				} else if (customKind === 'AD_SLOT') {
+					this.viewport.flush();
 					this.onAdSlot?.(frame.payload.slot ?? frame.payload);
 				} else if (customKind === 'LOAD_STATE') {
 					this.setLoading(Boolean(frame.payload.loading));
 				} else if (customKind === 'RENDER_GATE') {
+					if (!frame.payload.blocked) this.viewport.flush();
 					this.viewport.setRenderBlocked(Boolean(frame.payload.blocked));
 				} else if (customKind === 'FOCUS_CMD') {
+					this.viewport.flush();
 					const focusNodeId = Number(frame.payload.nodeId);
 					if (Number.isFinite(focusNodeId) && focusNodeId > 0) {
 						this.viewport.applyFocusCommand(
@@ -5169,13 +5297,26 @@ export class ShadowFrame {
 			const reqGen = this.navGeneration;
 			const navSignal = this.navAbortController?.signal;
 			if (!pending) {
-				pending = networkLoader(parsedResUrl.href, {
-					kind: resourceKind,
-					method,
-					headers,
-					body,
-					...(navSignal ? { signal: navSignal } : {}),
-				} as Parameters<VdomResourceLoader>[1]);
+				const linked = createLinkedAbortTimeout(
+					navSignal,
+					RESOURCE_FETCH_TIMEOUT_MS,
+				);
+				pending = raceWithAbort(
+					networkLoader(parsedResUrl.href, {
+						kind: resourceKind,
+						method,
+						headers,
+						body,
+						signal: linked.controller.signal,
+					} as Parameters<VdomResourceLoader>[1]),
+					linked.controller.signal,
+					() =>
+						linked.timedOut()
+							? 'Resource fetch timed out'
+							: 'Navigation cancelled resource fetch',
+				).finally(() => {
+					linked.cleanup();
+				});
 				if (dedupeKey) {
 					this.inflightResourceFetches.set(dedupeKey, pending);
 					void pending.finally(() => {
@@ -5437,12 +5578,45 @@ export class ShadowFrame {
 							},
 						});
 						const reader = result.bodyStream.getReader();
+						let idleTimedOut = false;
 						const onStreamAbort = () => {
 							reader.cancel().catch(() => {});
 						};
 						reqAbort.signal.addEventListener('abort', onStreamAbort, {
 							once: true,
 						});
+						const readWithIdleTimeout = () =>
+							new Promise<ReadableStreamReadResult<Uint8Array>>(
+								(resolve, reject) => {
+									let settled = false;
+									const idleTimer = setTimeout(() => {
+										if (settled) return;
+										settled = true;
+										idleTimedOut = true;
+										try {
+											reqAbort.abort();
+										} catch {
+											// Ignore abort errors.
+										}
+										reject(new Error('Stream idle read timeout'));
+									}, STREAM_IDLE_READ_TIMEOUT_MS);
+									unrefTimerIfPossible(idleTimer);
+									reader.read().then(
+										(chunkRes) => {
+											if (settled) return;
+											settled = true;
+											clearTimeout(idleTimer);
+											resolve(chunkRes);
+										},
+										(err) => {
+											if (settled) return;
+											settled = true;
+											clearTimeout(idleTimer);
+											reject(err);
+										},
+									);
+								},
+							);
 						void (async () => {
 							try {
 								while (true) {
@@ -5454,7 +5628,7 @@ export class ShadowFrame {
 										await reader.cancel().catch(() => {});
 										return;
 									}
-									const { done, value } = await reader.read();
+									const { done, value } = await readWithIdleTimeout();
 									if (done) break;
 									if (
 										this.disposed ||
@@ -5488,7 +5662,7 @@ export class ShadowFrame {
 								if (
 									!this.disposed &&
 									reqGen === this.navGeneration &&
-									!reqAbort.signal.aborted
+									(!reqAbort.signal.aborted || idleTimedOut)
 								) {
 									sendReply({
 										type: 'FETCH_STREAM_ERROR',
@@ -6090,7 +6264,6 @@ export class ShadowFrame {
 				decoded.payload.byteLength > 0
 			) {
 				childViewport.enqueueTransferable(decoded.payload);
-				childViewport.flush();
 			} else if (
 				decoded.opcode === WIRE_OP.NAVIGATE &&
 				decoded.payload &&

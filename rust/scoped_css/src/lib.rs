@@ -494,12 +494,30 @@ mod tests {
             any_pointer: 0,
         });
         let cs_out = scope_css_core(
-            ":root { color-scheme: light dark; } .b { color-scheme: only dark light; }",
+            ":root { color-scheme: light dark; } .b { color-scheme: only dark light; } .c { color-scheme: var(--cs, light dark); } .d { color-scheme: var(--a, var(--b, only light dark)); }",
             dark_cfg,
         );
         assert!(cs_out.has_media_rules);
         assert!(cs_out.css.contains("color-scheme: dark;"));
         assert!(cs_out.css.contains("color-scheme: only dark;"));
+        assert!(cs_out.css.contains("color-scheme: var(--cs, dark);"));
+        assert!(cs_out.css.contains("color-scheme: var(--a, var(--b, only dark));"));
+
+        let cs_no_env = scope_css_core(".c { color-scheme: var(--cs, light dark); }", default_cfg());
+        assert!(cs_no_env.has_media_rules);
+        assert!(cs_no_env.css.contains("color-scheme: var(--cs, light dark);"));
+
+        let scope_direct = scope_css_core(
+            "@scope (.card) { color: red; p { color: blue; } }",
+            default_cfg(),
+        );
+        assert!(
+            scope_direct
+                .css
+                .contains("@scope (.card) { color: red; p { color: blue; } }"),
+            "got: {}",
+            scope_direct.css
+        );
 
         let ld_out = scope_css_core(".x { color: light-dark(black, white); }", default_cfg());
         assert!(ld_out.has_media_rules);

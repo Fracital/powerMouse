@@ -8,6 +8,10 @@
  * implemented by `rust/stomp-edge` (`libstomp_edge.so`) and `holyWisp`.
  */
 
+import { fnv1a64UrlHash } from './edgeBundleHash';
+
+export { fnv1a64UrlHash };
+
 export const PB_WIRE_VERSION = 1;
 export const PB_KEY_LEN = 16;
 export const PB_RESP_XOR_MASK = 0x5a;
@@ -68,8 +72,6 @@ export const PB_ENCODING_BROTLI = 2;
 /** Most bytes one entry may inflate to; a larger stream is a decompression bomb. */
 export const PB_MAX_DECODED_ENTRY_BYTES = 32 * 1024 * 1024;
 
-const FNV1A_64_OFFSET_BASIS = 0xcbf29ce484222325n;
-const FNV1A_64_PRIME = 0x100000001b3n;
 const U64_MASK = 0xffffffffffffffffn;
 
 const textEncoder = new TextEncoder();
@@ -224,20 +226,6 @@ export interface CachedManifestRecord {
 	entryType?: number;
 	contentType?: string;
 	updatedAt: number;
-}
-
-/**
- * Standard FNV-1a 64-bit hash over UTF-8 bytes of `url`.
- * Bit-exact with Rust `stomp_edge::wire::fnv1a_64_url`.
- */
-export function fnv1a64UrlHash(url: string): bigint {
-	const bytes = textEncoder.encode(url);
-	let hash = FNV1A_64_OFFSET_BASIS;
-	for (let i = 0; i < bytes.length; i++) {
-		hash ^= BigInt(bytes[i]);
-		hash = (hash * FNV1A_64_PRIME) & U64_MASK;
-	}
-	return hash;
 }
 
 /**
@@ -1044,26 +1032,48 @@ const CURRENT_SCRIPT_URL = (() => {
 	}
 })();
 
+interface SharedBrotliWasmState {
+	module: WebAssembly.Module | null;
+	exports: BrotliDecExports | null;
+	promise: Promise<boolean> | null;
+}
+
+const BROTLI_WASM_SHARED_KEY = Symbol.for('stomp.brotliDecWasm');
+
+function getSharedBrotliWasmState(): SharedBrotliWasmState {
+	const g = globalThis as Record<PropertyKey, unknown>;
+	const existing = g[BROTLI_WASM_SHARED_KEY] as
+		SharedBrotliWasmState | undefined;
+	if (existing && typeof existing === 'object') {
+		return existing;
+	}
+	const created: SharedBrotliWasmState = {
+		module: null,
+		exports: null,
+		promise: null,
+	};
+	g[BROTLI_WASM_SHARED_KEY] = created;
+	return created;
+}
+
 let explicitWasmUrl: string | undefined;
-let cachedWasmModule: WebAssembly.Module | null = null;
-let cachedWasmExports: BrotliDecExports | null = null;
 let nodeWasmLoadAttempted = false;
-let wasmInitPromise: Promise<boolean> | null = null;
 
 export function setBrotliDecWasmUrl(url: string | undefined): void {
 	explicitWasmUrl = url;
 }
 
 export function resetBrotliDecWasmForTest(): void {
-	cachedWasmModule = null;
-	cachedWasmExports = null;
+	const shared = getSharedBrotliWasmState();
+	shared.module = null;
+	shared.exports = null;
+	shared.promise = null;
 	nodeWasmLoadAttempted = false;
-	wasmInitPromise = null;
 	explicitWasmUrl = undefined;
 }
 
 export function isBrotliDecWasmAvailable(): boolean {
-	if (cachedWasmExports !== null) return true;
+	if (getSharedBrotliWasmState().exports !== null) return true;
 	return (
 		typeof WebAssembly === 'object' &&
 		typeof WebAssembly.compile === 'function' &&
@@ -1072,7 +1082,7 @@ export function isBrotliDecWasmAvailable(): boolean {
 }
 
 export function isBrotliDecWasmReady(): boolean {
-	return cachedWasmExports !== null;
+	return getSharedBrotliWasmState().exports !== null;
 }
 
 function resolveBrotliDecWasmUrls(overrideUrl?: string): string[] {
@@ -1114,8 +1124,8 @@ function resolveBrotliDecWasmUrls(overrideUrl?: string): string[] {
 	) {
 		addRelativeTo(g.location.href);
 	}
-	add(`/stomp/${BROTLI_WASM_FILENAME}`);
 	add(`/runtime/${BROTLI_WASM_FILENAME}`);
+	add(`/stomp/${BROTLI_WASM_FILENAME}`);
 	return out;
 }
 
@@ -1189,14 +1199,15 @@ function loadBrotliWasmBytesNode(): Uint8Array | null {
 }
 
 function tryLoadBrotliWasmNodeSync(): BrotliDecExports | null {
-	if (cachedWasmExports) return cachedWasmExports;
+	const shared = getSharedBrotliWasmState();
+	if (shared.exports) return shared.exports;
 	if (nodeWasmLoadAttempted) return null;
 	nodeWasmLoadAttempted = true;
 	const bytes = loadBrotliWasmBytesNode();
 	if (!bytes) return null;
 	try {
 		initBrotliDecWasm(bytes);
-		return cachedWasmExports;
+		return shared.exports;
 	} catch {
 		return null;
 	}
@@ -1208,6 +1219,7 @@ export function initBrotliDecWasm(
 	if (!input) {
 		return tryLoadBrotliWasmNodeSync() !== null;
 	}
+	const shared = getSharedBrotliWasmState();
 	const mod =
 		input instanceof WebAssembly.Module
 			? input
@@ -1219,18 +1231,20 @@ export function initBrotliDecWasm(
 							) as ArrayBuffer)
 						: input,
 				);
-	cachedWasmModule = mod;
+	shared.module = mod;
 	const inst = new WebAssembly.Instance(mod, {});
-	cachedWasmExports = inst.exports as unknown as BrotliDecExports;
+	shared.exports = inst.exports as unknown as BrotliDecExports;
 	return true;
 }
 
 export function initBrotliDecWasmAsync(url?: string): Promise<boolean> {
-	if (cachedWasmExports) return Promise.resolve(true);
+	const shared = getSharedBrotliWasmState();
+	if (shared.exports) return Promise.resolve(true);
 	if (tryLoadBrotliWasmNodeSync()) return Promise.resolve(true);
-	if (wasmInitPromise) return wasmInitPromise;
+	if (shared.promise) return shared.promise;
 
-	wasmInitPromise = (async () => {
+	let initPromise: Promise<boolean> | null = null;
+	initPromise = (async () => {
 		const fetchFn = (
 			globalThis as unknown as {
 				fetch?: (input: string) => Promise<{
@@ -1258,19 +1272,22 @@ export function initBrotliDecWasmAsync(url?: string): Promise<boolean> {
 					continue;
 				}
 				const mod = await WebAssembly.compile(buf);
-				cachedWasmModule = mod;
+				shared.module = mod;
 				const instance = await WebAssembly.instantiate(mod, {});
-				cachedWasmExports = instance.exports as unknown as BrotliDecExports;
+				shared.exports = instance.exports as unknown as BrotliDecExports;
 				return true;
 			} catch {
 				// Try next candidate URL.
 			}
 		}
-		wasmInitPromise = null;
+		if (shared.promise === initPromise) {
+			shared.promise = null;
+		}
 		return false;
 	})();
 
-	return wasmInitPromise;
+	shared.promise = initPromise;
+	return initPromise;
 }
 
 /**
@@ -1281,10 +1298,11 @@ export async function decompressBrotliWasm(
 	compressed: Uint8Array,
 	maxBytes = PB_MAX_DECODED_ENTRY_BYTES,
 ): Promise<Uint8Array> {
-	let exp = cachedWasmExports ?? tryLoadBrotliWasmNodeSync();
+	const shared = getSharedBrotliWasmState();
+	let exp = shared.exports ?? tryLoadBrotliWasmNodeSync();
 	if (!exp) {
 		const ok = await initBrotliDecWasmAsync();
-		exp = ok ? cachedWasmExports : null;
+		exp = ok ? shared.exports : null;
 	}
 	if (!exp) {
 		throw new Error('Brotli WASM decoder unavailable');
@@ -1328,11 +1346,11 @@ export async function decompressBrotliWasm(
 
 	if (
 		exp.memory.buffer.byteLength > MAX_RETAINED_WASM_MEMORY_BYTES &&
-		cachedWasmModule
+		shared.module
 	) {
 		try {
-			const fresh = new WebAssembly.Instance(cachedWasmModule, {});
-			cachedWasmExports = fresh.exports as unknown as BrotliDecExports;
+			const fresh = new WebAssembly.Instance(shared.module, {});
+			shared.exports = fresh.exports as unknown as BrotliDecExports;
 		} catch {
 			// Keep existing instance if re-instantiation fails.
 		}
@@ -1405,6 +1423,15 @@ export function applyCompressionFlags(
 				: brotliDecoderPreference === 'wasm'
 					? isBrotliDecWasmReady()
 					: pbNativeBrotliSupported() || isBrotliDecWasmReady();
+	if (
+		askBrotli &&
+		!brotliReadyNow &&
+		brotliDecoderPreference !== 'none' &&
+		brotliDecoderPreference !== 'native' &&
+		typeof globalThis.fetch === 'function'
+	) {
+		void initBrotliDecWasmAsync().catch(() => {});
+	}
 	flags =
 		askBrotli && brotliReadyNow
 			? flags | PB_FLAG.BROTLI
@@ -2050,13 +2077,4 @@ export function buildBrowserIdentityHeaders(
 		]);
 	}
 	return headers;
-}
-
-// Kick off Brotli WASM init eagerly in realms without native DecompressionStream('brotli').
-if (
-	typeof globalThis.fetch === 'function' &&
-	!pbNativeBrotliSupported() &&
-	!isBrotliDecWasmReady()
-) {
-	void initBrotliDecWasmAsync().catch(() => {});
 }

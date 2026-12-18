@@ -517,6 +517,9 @@ function installIdlEventHandler(proto: object, eventName: string): void {
 	});
 }
 
+export const canvasHostElementMap = new WeakMap<object, object>();
+const canvasHostToBackingMap = new WeakMap<object, VirtualCanvasPixelSource>();
+
 function bindCanvasProperty(nativeCtx: unknown, canvasEl: object): void {
 	if (!nativeCtx || typeof nativeCtx !== 'object') return;
 	try {
@@ -642,6 +645,7 @@ function readNativeOffscreenPixelsToDataUrl(
 const MAX_ACTIVE_WEBGL_CONTEXTS = 12;
 interface PooledWebGLContextEntry {
 	ref: WeakRef<object>;
+	ownerRef: WeakRef<object>;
 	lost: boolean;
 }
 const activeWebGLContextPool: PooledWebGLContextEntry[] = [];
@@ -654,6 +658,34 @@ const webGLContextFinalizer =
 				if (ctx) loseNativeWebGLContext(ctx);
 			})
 		: null;
+
+function getWebGLContextEvictionTier(entry: PooledWebGLContextEntry): number {
+	const owner = entry.ownerRef.deref();
+	if (!owner) return 0;
+	const hostEl = canvasHostElementMap.get(owner) as
+		{ isConnected?: boolean; width?: number; height?: number } | undefined;
+	if (hostEl && hostEl.isConnected === false) return 0;
+	const sizeEl = owner as { width?: number; height?: number };
+	const w = Number(sizeEl.width ?? hostEl?.width ?? 0);
+	const h = Number(sizeEl.height ?? hostEl?.height ?? 0);
+	if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 1 || h <= 1) {
+		return 1;
+	}
+	return 2;
+}
+
+function touchNativeWebGLContext(nativeCtx: unknown): void {
+	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	const entry = webGLContextPoolEntryMap.get(nativeCtx);
+	if (!entry || entry.lost) return;
+	const lastIdx = activeWebGLContextPool.length - 1;
+	if (lastIdx >= 0 && activeWebGLContextPool[lastIdx] === entry) return;
+	const idx = activeWebGLContextPool.indexOf(entry);
+	if (idx >= 0) {
+		activeWebGLContextPool.splice(idx, 1);
+		activeWebGLContextPool.push(entry);
+	}
+}
 
 function loseNativeWebGLContext(nativeCtx: unknown): void {
 	if (!nativeCtx || typeof nativeCtx !== 'object') return;
@@ -691,13 +723,25 @@ function trackNativeWebGLContext(
 	}
 	let entry = webGLContextPoolEntryMap.get(ctxObj);
 	if (entry && !entry.lost) {
-		const idx = activeWebGLContextPool.indexOf(entry);
-		if (idx >= 0) activeWebGLContextPool.splice(idx, 1);
-		activeWebGLContextPool.push(entry);
+		touchNativeWebGLContext(ctxObj);
 		return;
 	}
 	while (activeWebGLContextPool.length >= MAX_ACTIVE_WEBGL_CONTEXTS) {
-		const evicted = activeWebGLContextPool.shift();
+		// Evict detached canvases first (tier 0), then tiny/zero-sized probes
+		// (tier 1), and only then the least recently used connected canvas (tier 2).
+		let evictIdx = 0;
+		let evictTier = getWebGLContextEvictionTier(activeWebGLContextPool[0]);
+		if (evictTier > 0) {
+			for (let i = 1; i < activeWebGLContextPool.length; i++) {
+				const tier = getWebGLContextEvictionTier(activeWebGLContextPool[i]);
+				if (tier < evictTier) {
+					evictTier = tier;
+					evictIdx = i;
+					if (evictTier === 0) break;
+				}
+			}
+		}
+		const [evicted] = activeWebGLContextPool.splice(evictIdx, 1);
 		if (evicted && !evicted.lost) {
 			const oldCtx = evicted.ref.deref();
 			if (oldCtx) {
@@ -708,7 +752,7 @@ function trackNativeWebGLContext(
 		}
 	}
 	const ref = new WeakRef(ctxObj);
-	entry = { ref, lost: false };
+	entry = { ref, ownerRef: new WeakRef(owner), lost: false };
 	webGLContextPoolEntryMap.set(ctxObj, entry);
 	activeWebGLContextPool.push(entry);
 	instanceSet?.add(ref);
@@ -1256,7 +1300,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			loseNativeWebGLContext(this._nativeCtx);
 		}
 		webGLContextFinalizer?.unregister(this);
-		const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+		const hostEl = canvasHostElementMap.get(this) as
+			{ nodeId?: unknown } | undefined;
+		const rawNodeId =
+			typeof hostEl?.nodeId === 'number' && hostEl.nodeId > 0
+				? hostEl.nodeId
+				: (this as unknown as { nodeId?: unknown }).nodeId;
 		if (
 			typeof rawNodeId === 'number' &&
 			Number.isFinite(rawNodeId) &&
@@ -1272,7 +1321,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	}
 
 	private _registerForDocLookup(): void {
-		const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+		const hostEl = canvasHostElementMap.get(this) as
+			{ nodeId?: unknown } | undefined;
+		const rawNodeId =
+			typeof hostEl?.nodeId === 'number' && hostEl.nodeId > 0
+				? hostEl.nodeId
+				: (this as unknown as { nodeId?: unknown }).nodeId;
 		if (
 			typeof rawNodeId !== 'number' ||
 			!Number.isFinite(rawNodeId) ||
@@ -1296,7 +1350,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _getTransferredOffscreen(): OffscreenCanvas | null {
 		const entry = canvasBridgeMap.get(this);
 		if (!entry || entry.isDisposed()) return null;
-		const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+		const hostEl = canvasHostElementMap.get(this) as
+			{ nodeId?: unknown } | undefined;
+		const rawNodeId =
+			typeof hostEl?.nodeId === 'number' && hostEl.nodeId > 0
+				? hostEl.nodeId
+				: (this as unknown as { nodeId?: unknown }).nodeId;
 		if (
 			typeof rawNodeId !== 'number' ||
 			!Number.isFinite(rawNodeId) ||
@@ -1325,7 +1384,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		if (!currentEntry || currentEntry.isDisposed()) return;
 		const presenterBridge = currentEntry.canvasBridge ?? currentEntry.bridge;
 		if (typeof presenterBridge.presentBitmap !== 'function') return;
-		const rawNodeId = (this as unknown as { nodeId?: unknown }).nodeId;
+		const hostEl = canvasHostElementMap.get(this) as
+			{ nodeId?: unknown } | undefined;
+		const rawNodeId =
+			typeof hostEl?.nodeId === 'number' && hostEl.nodeId > 0
+				? hostEl.nodeId
+				: (this as unknown as { nodeId?: unknown }).nodeId;
 		if (
 			typeof rawNodeId !== 'number' ||
 			!Number.isFinite(rawNodeId) ||
@@ -1343,6 +1407,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			return;
 		}
 		this._presentDirty = false;
+		if (
+			this._nativeCtx &&
+			(this._ctxType === 'webgl' || this._ctxType === 'webgl2')
+		) {
+			touchNativeWebGLContext(this._nativeCtx);
+		}
 		try {
 			const bitmap = offscreen.transferToImageBitmap();
 			if (bitmap) {
@@ -1363,6 +1433,10 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 
 	private _scheduleBitmapPresent(): void {
 		if (!this._isWorkerNativeOffscreen) return;
+		const isWebGL = this._ctxType === 'webgl' || this._ctxType === 'webgl2';
+		if (isWebGL && this._nativeCtx) {
+			touchNativeWebGLContext(this._nativeCtx);
+		}
 		if (
 			this._presentDirty &&
 			(this._presentMicrotaskQueued || this._presentRafId !== null)
@@ -1375,7 +1449,9 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		const targetBridge = entry.canvasBridge ?? entry.bridge;
 		if (typeof targetBridge.presentBitmap !== 'function') return;
 
-		const isWebGL = this._ctxType === 'webgl' || this._ctxType === 'webgl2';
+		// WebGL contexts with preserveDrawingBuffer: false clear their drawing
+		// buffer between frames, so flush in a same-frame microtask (after all
+		// synchronous clear/draw calls in this turn and before compositor clear).
 		if (isWebGL && !this._presentMicrotaskQueued) {
 			this._presentMicrotaskQueued = true;
 			queueMicrotask(() => {
@@ -1537,6 +1613,9 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		if (this._ctxType && this._ctxType !== normalizedType) return null;
 
 		if (this._nativeCtx && this._ctxType === normalizedType) {
+			if (normalizedType === 'webgl' || normalizedType === 'webgl2') {
+				touchNativeWebGLContext(this._nativeCtx);
+			}
 			return this._nativeCtx as AnyCanvasContext;
 		}
 
@@ -1567,7 +1646,14 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 					this._nativeCtx = nativeCtx;
 					this._isWorkerNativeOffscreen = false;
 					this._registerForDocLookup();
-					bindCanvasProperty(nativeCtx, this);
+					const hostEl = canvasHostElementMap.get(this);
+					if (hostEl) {
+						canvasHostToBackingMap.set(
+							hostEl,
+							this as unknown as VirtualCanvasPixelSource,
+						);
+					}
+					bindCanvasProperty(nativeCtx, hostEl ?? this);
 					if (normalizedType === '2d') {
 						wrapNativeDrawImage(nativeCtx);
 					} else if (
@@ -1623,7 +1709,14 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 							this._nativeCtx = nativeCtx;
 							this._isWorkerNativeOffscreen = true;
 							this._registerForDocLookup();
-							bindCanvasProperty(nativeCtx, this);
+							const hostEl = canvasHostElementMap.get(this);
+							if (hostEl) {
+								canvasHostToBackingMap.set(
+									hostEl,
+									this as unknown as VirtualCanvasPixelSource,
+								);
+							}
+							bindCanvasProperty(nativeCtx, hostEl ?? this);
 							this._attachDirtyFramePresenter(nativeCtx);
 							if (normalizedType === 'webgl' || normalizedType === 'webgl2') {
 								wrapNativeWebGLTexMethods(nativeCtx);
@@ -1645,16 +1738,33 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		if (contextId === '2d') {
 			this._ctxType = '2d';
 			this._registerForDocLookup();
-			return VirtualHTMLCanvasElement.prototype.getContext.call(
+			const ctx2d = VirtualHTMLCanvasElement.prototype.getContext.call(
 				this,
 				'2d',
 				options,
 			);
+			const hostEl = canvasHostElementMap.get(this);
+			if (hostEl) {
+				canvasHostToBackingMap.set(
+					hostEl,
+					this as unknown as VirtualCanvasPixelSource,
+				);
+			}
+			bindCanvasProperty(ctx2d, hostEl ?? this);
+			return ctx2d;
 		}
 		if (contextId === 'webgl' || contextId === 'experimental-webgl') {
 			this._ctxType = 'webgl';
 			if (!this._glCtx) {
 				this._glCtx = new VirtualWebGLRenderingContext(this, options);
+				const hostEl = canvasHostElementMap.get(this);
+				if (hostEl) {
+					canvasHostToBackingMap.set(
+						hostEl,
+						this as unknown as VirtualCanvasPixelSource,
+					);
+				}
+				bindCanvasProperty(this._glCtx, hostEl ?? this);
 			}
 			return this._glCtx;
 		}
@@ -1662,6 +1772,14 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			this._ctxType = 'webgl2';
 			if (!this._glCtx) {
 				this._glCtx = new VirtualWebGL2RenderingContext(this, options);
+				const hostEl = canvasHostElementMap.get(this);
+				if (hostEl) {
+					canvasHostToBackingMap.set(
+						hostEl,
+						this as unknown as VirtualCanvasPixelSource,
+					);
+				}
+				bindCanvasProperty(this._glCtx, hostEl ?? this);
 			}
 			return this._glCtx;
 		}
@@ -1867,6 +1985,9 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		if (this._ctxType && this._ctxType !== normalizedType) return null;
 
 		if (this._nativeCtx && this._ctxType === normalizedType) {
+			if (normalizedType === 'webgl' || normalizedType === 'webgl2') {
+				touchNativeWebGLContext(this._nativeCtx);
+			}
 			return this._nativeCtx as AnyCanvasContext;
 		}
 
@@ -3174,7 +3295,12 @@ function scheduleCanvasFrameFlush(
 	isDisposed: () => boolean,
 ): void {
 	if (typeof bridge.sendCanvasFrame !== 'function') return;
-	const rawNodeId = (canvas as unknown as { nodeId?: unknown }).nodeId;
+	const hostEl = canvasHostElementMap.get(canvas) as
+		{ nodeId?: unknown } | undefined;
+	const rawNodeId =
+		typeof hostEl?.nodeId === 'number' && hostEl.nodeId > 0
+			? hostEl.nodeId
+			: (canvas as unknown as { nodeId?: unknown }).nodeId;
 	if (
 		typeof rawNodeId !== 'number' ||
 		!Number.isFinite(rawNodeId) ||
@@ -3245,13 +3371,10 @@ function ensureCanvasProtoHooksInstalled(): void {
 						}
 					}
 					const res = orig.apply(this, args);
-					const entry = canvasBridgeMap.get(this.canvas);
+					const canvas = canvasHostToBackingMap.get(this.canvas) ?? this.canvas;
+					const entry = canvasBridgeMap.get(canvas);
 					if (entry && !entry.isDisposed()) {
-						scheduleCanvasFrameFlush(
-							this.canvas,
-							entry.bridge,
-							entry.isDisposed,
-						);
+						scheduleCanvasFrameFlush(canvas, entry.bridge, entry.isDisposed);
 					}
 					return res;
 				};
@@ -3262,9 +3385,10 @@ function ensureCanvasProtoHooksInstalled(): void {
 			...args: unknown[]
 		): unknown {
 			const res = orig.apply(this, args);
-			const entry = canvasBridgeMap.get(this.canvas);
+			const canvas = canvasHostToBackingMap.get(this.canvas) ?? this.canvas;
+			const entry = canvasBridgeMap.get(canvas);
 			if (entry && !entry.isDisposed()) {
-				scheduleCanvasFrameFlush(this.canvas, entry.bridge, entry.isDisposed);
+				scheduleCanvasFrameFlush(canvas, entry.bridge, entry.isDisposed);
 			}
 			return res;
 		};

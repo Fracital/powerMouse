@@ -1500,6 +1500,89 @@ export function bridgeDocumentToRing(
 const MAX_NODE_ARRAY_LENGTH = 16384;
 const MAX_RESOLVED_BLOB_URLS = 512;
 const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
+const MAX_OBSERVED_LAYOUT_READS_PER_FRAME = 64;
+
+function resolveDualColorScheme(
+	raw: string,
+	hostScheme: 'light' | 'dark',
+): string {
+	const tokens = raw.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	if (tokens.length === 0) return raw;
+	let hasOnly = false;
+	let hasLight = false;
+	let hasDark = false;
+	for (let i = 0; i < tokens.length; i++) {
+		const t = tokens[i];
+		if (t === 'only') hasOnly = true;
+		else if (t === 'light') hasLight = true;
+		else if (t === 'dark') hasDark = true;
+		else return raw;
+	}
+	if (!hasLight || !hasDark) return raw;
+	return hasOnly ? `only ${hostScheme}` : hostScheme;
+}
+
+interface ResolvedSrcsetCandidate {
+	rawToken: string;
+	absUrl: string;
+	desc: string;
+}
+
+function selectBestSrcsetCandidate(
+	candidates: ResolvedSrcsetCandidate[],
+	dpr: number,
+	targetWidth: number,
+): ResolvedSrcsetCandidate | null {
+	if (candidates.length === 0) return null;
+	if (candidates.length === 1) return candidates[0];
+	const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+	const safeWidth =
+		Number.isFinite(targetWidth) && targetWidth > 0 ? targetWidth : 1280;
+	const widthCandidates: Array<{
+		item: ResolvedSrcsetCandidate;
+		w: number;
+	}> = [];
+	const densityCandidates: Array<{
+		item: ResolvedSrcsetCandidate;
+		x: number;
+	}> = [];
+	for (let i = 0; i < candidates.length; i++) {
+		const item = candidates[i];
+		const d = item.desc.trim().toLowerCase();
+		if (d.endsWith('w')) {
+			const w = Number.parseFloat(d.slice(0, -1));
+			if (Number.isFinite(w) && w > 0) {
+				widthCandidates.push({ item, w });
+				continue;
+			}
+		}
+		if (d.endsWith('x')) {
+			const x = Number.parseFloat(d.slice(0, -1));
+			if (Number.isFinite(x) && x > 0) {
+				densityCandidates.push({ item, x });
+				continue;
+			}
+		}
+		densityCandidates.push({ item, x: 1 });
+	}
+	if (widthCandidates.length > 0) {
+		const desiredPx = Math.max(1, safeWidth * safeDpr);
+		widthCandidates.sort((a, b) => a.w - b.w);
+		for (let i = 0; i < widthCandidates.length; i++) {
+			if (widthCandidates[i].w >= desiredPx) {
+				return widthCandidates[i].item;
+			}
+		}
+		return widthCandidates[widthCandidates.length - 1].item;
+	}
+	densityCandidates.sort((a, b) => a.x - b.x);
+	for (let i = 0; i < densityCandidates.length; i++) {
+		if (densityCandidates[i].x >= safeDpr) {
+			return densityCandidates[i].item;
+		}
+	}
+	return densityCandidates[densityCandidates.length - 1].item;
+}
 
 function sanitizeColorSchemeValue(
 	raw: string | null | undefined,
@@ -1641,8 +1724,13 @@ export class ViewportHost {
 	private rootOverflowDirty = false;
 	private rootBackgroundDirty = false;
 	private overflowPropagatedNodeId: number | null = null;
+	private bgPropagatedNodeId: number | null = null;
 	private lastRootBgColor = '';
 	private lastRootBgImage = '';
+	private lastRootBgPosition = '';
+	private lastRootBgSize = '';
+	private lastRootBgRepeat = '';
+	private lastRootBgAttachment = '';
 	private rootOverflowX = 'auto';
 	private rootOverflowY = 'auto';
 	private readonly nodeTagNames = new Map<number, string>();
@@ -1698,6 +1786,12 @@ export class ViewportHost {
 	};
 	private readonly onScheduledFrame = (): void => {
 		this.pendingFrameId = null;
+		if (this.layoutSyncThrottleFrameId !== null) {
+			this.cancelFrame(this.layoutSyncThrottleFrameId);
+			this.layoutSyncThrottleFrameId = null;
+		}
+		this.layoutSyncRanThisFrame = false;
+		this.layoutSyncDeferred = false;
 		this.flush();
 	};
 	private readonly onScheduledMoveFrame = (): void => {
@@ -1712,6 +1806,24 @@ export class ViewportHost {
 		}
 		this.drainPendingSheetRescopes();
 		this.scheduleFlush();
+	};
+
+	private readonly onLayoutSyncThrottleFrame = (): void => {
+		this.layoutSyncThrottleFrameId = null;
+		this.layoutSyncRanThisFrame = false;
+		const shouldRun =
+			this.layoutSyncDeferred ||
+			this.dirtyLayoutNodeIds.size > 0 ||
+			this.removedLayoutNodeIds.size > 0;
+		this.layoutSyncDeferred = false;
+		if (
+			shouldRun &&
+			!this.disposed &&
+			!this.renderBlocked &&
+			(this.geometryCache || this.onLayoutSync)
+		) {
+			this.syncDirtyLayouts();
+		}
 	};
 
 	private drainPendingSheetRescopes(): void {
@@ -1748,6 +1860,12 @@ export class ViewportHost {
 	private pendingMoveFrameId: number | null = null;
 	private pendingRescopeFrameId: number | null = null;
 	private readonly pendingSheetRescopes = new Set<number>();
+	private layoutSyncRanThisFrame = false;
+	private layoutSyncDeferred = false;
+	private layoutSyncThrottleFrameId: number | null = null;
+	private observedLayoutCursor = 0;
+	private hostFontStylesDirty = false;
+	private hostPropertyStylesDirty = false;
 	private viewportActive = false;
 	private lastInteractedNodeId: number | null = null;
 	private lastFocusedNodeId: number | null = null;
@@ -1781,7 +1899,14 @@ export class ViewportHost {
 	private lastReportedViewportDpr = 0;
 	private mediaEnv: MediaQueryEnv | null = null;
 	private readonly mediaDependentSheetIds = new Set<number>();
+	private readonly mediaDependentShadowSheets = new Set<number>();
 	private readonly sourceMediaAttrs = new Map<number, string>();
+	private readonly skippedSourceSrcsets = new Map<
+		number,
+		{ attrName: string; rawValue: string }
+	>();
+	private lazyImgObserver: IntersectionObserver | null = null;
+	private readonly pendingLazyImages = new Map<object, () => void>();
 	private hostColorScheme: 'light' | 'dark';
 	private hasExplicitColorScheme: boolean;
 	private pageColorScheme: string | null = null;
@@ -2272,7 +2397,10 @@ export class ViewportHost {
 		const hostScheme = this.hasExplicitColorScheme
 			? this.hostColorScheme
 			: 'inherit';
-		const effectiveScheme = this.pageColorScheme ?? hostScheme;
+		const rawEffectiveScheme = this.pageColorScheme ?? hostScheme;
+		const effectiveScheme = this.hasExplicitColorScheme
+			? resolveDualColorScheme(rawEffectiveScheme, this.hostColorScheme)
+			: rawEffectiveScheme;
 		let css = buildHostResetCSS({
 			rootClass: this.rootClass,
 			htmlClass: this.htmlClass,
@@ -2379,27 +2507,55 @@ export class ViewportHost {
 	}
 
 	private rescopeMediaDependentState(): void {
+		let rescopedAny = false;
 		if (this.mediaDependentSheetIds.size > 0) {
 			for (const sid of this.mediaDependentSheetIds) {
-				this.rescopeSheet(sid, 0);
+				this.rescopeSheet(sid, 0, true);
+				rescopedAny = true;
 			}
 		}
-		if (this.shadowRootSheets.size > 0) {
+		if (
+			this.shadowRootSheets.size > 0 &&
+			this.mediaDependentShadowSheets.size > 0
+		) {
 			for (const [srNodeId, srMap] of this.shadowRootSheets) {
 				if (!this.nativeShadowRoots.has(srNodeId)) continue;
 				for (const [sid, rawCss] of srMap) {
-					this.applyShadowRootSheet(srNodeId, sid, rawCss);
+					if (!this.mediaDependentShadowSheets.has(sid)) continue;
+					this.applyShadowRootSheet(srNodeId, sid, rawCss, 0, true);
+					rescopedAny = true;
 				}
 			}
+		}
+		if (
+			rescopedAny ||
+			this.hostFontStylesDirty ||
+			this.hostPropertyStylesDirty
+		) {
+			this.syncHostFontStyles();
+			this.syncHostPropertyStyles();
 		}
 		if (this.sourceMediaAttrs.size > 0 && this.mediaEnv) {
 			for (const [nodeId, rawMedia] of this.sourceMediaAttrs.entries()) {
 				const el = this.getNode(nodeId) as HostDOMElementLike | undefined;
 				if (!el || el.nodeType !== 1) continue;
-				el.setAttribute(
-					'media',
-					evaluateMediaQuery(rawMedia, this.mediaEnv) ? 'all' : 'not all',
-				);
+				const matches = evaluateMediaQuery(rawMedia, this.mediaEnv);
+				el.setAttribute('media', matches ? 'all' : 'not all');
+				if (matches) {
+					const skipped = this.skippedSourceSrcsets.get(nodeId);
+					if (skipped) {
+						this.skippedSourceSrcsets.delete(nodeId);
+						this.applySrcsetAttr(
+							nodeId,
+							el,
+							'source',
+							skipped.attrName.toLowerCase(),
+							skipped.attrName,
+							skipped.rawValue,
+							this.inertNodeIds.has(nodeId),
+						);
+					}
+				}
 			}
 		}
 	}
@@ -2452,7 +2608,7 @@ export class ViewportHost {
 					depth++;
 				}
 			}
-			this.syncDirtyLayouts();
+			this.syncDirtyLayouts(true);
 			this.onViewportResize?.(width, height, effectiveDpr);
 		}
 	}
@@ -2858,7 +3014,17 @@ export class ViewportHost {
 			this.cancelFrame(this.pendingRescopeFrameId);
 			this.pendingRescopeFrameId = null;
 		}
+		if (this.layoutSyncThrottleFrameId !== null) {
+			this.cancelFrame(this.layoutSyncThrottleFrameId);
+			this.layoutSyncThrottleFrameId = null;
+		}
+		this.layoutSyncRanThisFrame = false;
+		this.layoutSyncDeferred = false;
+		this.observedLayoutCursor = 0;
+		this.hostFontStylesDirty = false;
+		this.hostPropertyStylesDirty = false;
 		this.pendingSheetRescopes.clear();
+		this.disconnectLazyImgObserver();
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
 			try {
@@ -2905,14 +3071,23 @@ export class ViewportHost {
 		this.rootOverflowDirty = false;
 		this.rootBackgroundDirty = false;
 		this.overflowPropagatedNodeId = null;
+		this.bgPropagatedNodeId = null;
 		this.lastRootBgColor = '';
 		this.lastRootBgImage = '';
+		this.lastRootBgPosition = '';
+		this.lastRootBgSize = '';
+		this.lastRootBgRepeat = '';
+		this.lastRootBgAttachment = '';
 		this.rootOverflowX = this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.removeProperty('overflow-x');
 		this.rootEl.style.removeProperty('overflow-y');
 		this.rootEl.style.removeProperty('background-color');
 		this.rootEl.style.removeProperty('background-image');
+		this.rootEl.style.removeProperty('background-position');
+		this.rootEl.style.removeProperty('background-size');
+		this.rootEl.style.removeProperty('background-repeat');
+		this.rootEl.style.removeProperty('background-attachment');
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
@@ -2989,7 +3164,9 @@ export class ViewportHost {
 		this.rawSheets.clear();
 		this.sheetBaseUrls.clear();
 		this.mediaDependentSheetIds.clear();
+		this.mediaDependentShadowSheets.clear();
 		this.sourceMediaAttrs.clear();
+		this.skippedSourceSrcsets.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
 		this.lastInteractedNodeId = null;
@@ -3357,7 +3534,10 @@ export class ViewportHost {
 		if (
 			this.pending.length === 0 &&
 			!this.sheetsDirty &&
-			this.pendingSheetRescopes.size === 0 &&
+			!this.hostFontStylesDirty &&
+			!this.hostPropertyStylesDirty &&
+			(this.pendingSheetRescopes.size === 0 ||
+				this.pendingRescopeFrameId !== null) &&
 			this.dirtyLayoutNodeIds.size === 0 &&
 			this.removedLayoutNodeIds.size === 0 &&
 			this.childViewports.size === 0
@@ -3395,7 +3575,10 @@ export class ViewportHost {
 				this.pendingRemovedNodes.clear();
 			}
 
-			if (this.pendingSheetRescopes.size > 0) {
+			if (
+				this.pendingSheetRescopes.size > 0 &&
+				this.pendingRescopeFrameId === null
+			) {
 				this.drainPendingSheetRescopes();
 			}
 			if (this.sheetsDirty) {
@@ -3403,29 +3586,57 @@ export class ViewportHost {
 				this.rootOverflowDirty = true;
 				this.rootBackgroundDirty = true;
 				this.syncStyleSheets();
+			} else {
+				if (this.hostFontStylesDirty) {
+					this.syncHostFontStyles();
+				}
+				if (this.hostPropertyStylesDirty) {
+					this.syncHostPropertyStyles();
+				}
 			}
 			if (!this.renderBlocked) {
 				this.syncRootOverflow();
 				this.syncRootBackground();
 				if (this.geometryCache || this.onLayoutSync) {
-					this.syncDirtyLayouts();
+					this.syncDirtyLayouts(
+						this.dirtyLayoutNodeIds.size > 0 ||
+							this.removedLayoutNodeIds.size > 0,
+					);
 				} else {
 					this.dirtyLayoutNodeIds.clear();
 					this.removedLayoutNodeIds.clear();
 				}
 			}
 			applied = coalescedLen;
-		} else if (this.sheetsDirty || this.pendingSheetRescopes.size > 0) {
-			if (this.pendingSheetRescopes.size > 0) {
+		} else if (
+			this.sheetsDirty ||
+			this.hostFontStylesDirty ||
+			this.hostPropertyStylesDirty ||
+			(this.pendingSheetRescopes.size > 0 &&
+				this.pendingRescopeFrameId === null)
+		) {
+			if (
+				this.pendingSheetRescopes.size > 0 &&
+				this.pendingRescopeFrameId === null
+			) {
 				this.drainPendingSheetRescopes();
 			}
-			this.sheetsDirty = false;
-			this.rootOverflowDirty = true;
-			this.rootBackgroundDirty = true;
-			this.syncStyleSheets();
-			if (!this.renderBlocked) {
-				this.syncRootOverflow();
-				this.syncRootBackground();
+			if (this.sheetsDirty) {
+				this.sheetsDirty = false;
+				this.rootOverflowDirty = true;
+				this.rootBackgroundDirty = true;
+				this.syncStyleSheets();
+				if (!this.renderBlocked) {
+					this.syncRootOverflow();
+					this.syncRootBackground();
+				}
+			} else {
+				if (this.hostFontStylesDirty) {
+					this.syncHostFontStyles();
+				}
+				if (this.hostPropertyStylesDirty) {
+					this.syncHostPropertyStyles();
+				}
 			}
 		}
 
@@ -3666,12 +3877,27 @@ export class ViewportHost {
 
 	private cleanupRemovedNodeId(id: number): boolean {
 		let removedShadowRootSheets = false;
+		const removedNode = this.nodes.get(id);
+		if (removedNode && this.pendingLazyImages.has(removedNode)) {
+			this.pendingLazyImages.delete(removedNode);
+			try {
+				this.lazyImgObserver?.unobserve(removedNode as unknown as Element);
+			} catch {
+				// Ignore unobserve errors on detached/mock nodes.
+			}
+		}
+		this.sourceMediaAttrs.delete(id);
+		this.skippedSourceSrcsets.delete(id);
 		this.nodes.delete(id);
 		this.recentUserValues.delete(id);
 		this.collapsedNodeIds.delete(id);
 		if (this.overflowPropagatedNodeId === id) {
 			this.overflowPropagatedNodeId = null;
 			this.rootOverflowDirty = true;
+		}
+		if (this.bgPropagatedNodeId === id) {
+			this.bgPropagatedNodeId = null;
+			this.rootBackgroundDirty = true;
 		}
 		if (id >= 0 && id < this.nodeArray.length) {
 			this.nodeArray[id] = undefined;
@@ -3727,6 +3953,7 @@ export class ViewportHost {
 		if (srSheets) {
 			for (const sid of srSheets.keys()) {
 				this.sheetShadowRootIds.delete(sid);
+				this.mediaDependentShadowSheets.delete(sid);
 				this.sheetFontFaces.delete(sid);
 				this.sheetProperties.delete(sid);
 				this.sheetBaseUrls.delete(sid);
@@ -3739,6 +3966,7 @@ export class ViewportHost {
 			for (const [sid, ownerSrId] of this.sheetShadowRootIds) {
 				if (ownerSrId === id) {
 					this.sheetShadowRootIds.delete(sid);
+					this.mediaDependentShadowSheets.delete(sid);
 					this.sheetFontFaces.delete(sid);
 					this.sheetProperties.delete(sid);
 					this.sheetBaseUrls.delete(sid);
@@ -4023,11 +4251,246 @@ export class ViewportHost {
 		}
 	}
 
+	private disconnectLazyImgObserver(): void {
+		if (this.lazyImgObserver) {
+			try {
+				this.lazyImgObserver.disconnect();
+			} catch {
+				// Ignore disconnect errors on mock observers.
+			}
+			this.lazyImgObserver = null;
+		}
+		this.pendingLazyImages.clear();
+	}
+
+	private shouldDeferLazyImage(node: HostDOMElementLike): boolean {
+		if ((node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy') {
+			return false;
+		}
+		const hasObserver = typeof IntersectionObserver === 'function';
+		try {
+			if (
+				typeof node.getBoundingClientRect === 'function' &&
+				typeof this.rootEl.getBoundingClientRect === 'function'
+			) {
+				const elRect = node.getBoundingClientRect() as {
+					x?: number;
+					y?: number;
+					top?: number;
+					bottom?: number;
+					width: number;
+					height: number;
+				};
+				const rootRect = this.rootEl.getBoundingClientRect() as {
+					x?: number;
+					y?: number;
+					top?: number;
+					width: number;
+					height: number;
+				};
+				const elTop = elRect.top ?? elRect.y ?? 0;
+				const elBottom = elRect.bottom ?? elTop + elRect.height;
+				const rootTop = rootRect.top ?? rootRect.y ?? 0;
+				const vpH =
+					this.lastReportedViewportH ||
+					this.mediaEnv?.height ||
+					(rootRect.height > 0 ? rootRect.height : 720);
+				if (
+					elRect.width > 0 ||
+					elRect.height > 0 ||
+					elTop !== 0 ||
+					elBottom !== 0
+				) {
+					return elTop > rootTop + vpH + 200;
+				}
+			}
+		} catch {
+			// Fall through to IntersectionObserver check.
+		}
+		return hasObserver;
+	}
+
+	private scheduleLazyImageFetch(
+		node: HostDOMElementLike,
+		startFetch: () => void,
+	): void {
+		if (typeof IntersectionObserver !== 'function') {
+			this.pendingLazyImages.set(node, startFetch);
+			return;
+		}
+		if (!this.lazyImgObserver) {
+			try {
+				this.lazyImgObserver = new IntersectionObserver(
+					(entries) => {
+						if (this.disposed) return;
+						for (let i = 0; i < entries.length; i++) {
+							const entry = entries[i];
+							if (!entry.isIntersecting) continue;
+							const target = entry.target;
+							const cb = this.pendingLazyImages.get(target);
+							if (!cb) continue;
+							this.pendingLazyImages.delete(target);
+							try {
+								this.lazyImgObserver?.unobserve(target);
+							} catch {
+								// Ignore unobserve errors.
+							}
+							cb();
+						}
+					},
+					{
+						root:
+							this.rootEl &&
+							(this.rootEl as { nodeType?: number }).nodeType === 1
+								? (this.rootEl as unknown as Element)
+								: null,
+						rootMargin: '200px 0px',
+					},
+				);
+			} catch {
+				this.pendingLazyImages.set(node, startFetch);
+				return;
+			}
+		}
+		this.pendingLazyImages.set(node, startFetch);
+		try {
+			this.lazyImgObserver.observe(node as unknown as Element);
+		} catch {
+			this.pendingLazyImages.delete(node);
+			startFetch();
+		}
+	}
+
+	private applySrcsetAttr(
+		nodeId: number,
+		node: HostDOMElementLike,
+		nodeTag: string | undefined,
+		attrLower: string,
+		outName: string,
+		rawValue: string,
+		isInertNode: boolean,
+	): string | null {
+		if (!isSafeSrcsetAttrValue(rawValue)) return null;
+		if (isInertNode && !this.resolveUrl) return null;
+		if (!rawValue.trim()) return '';
+		if (nodeTag === 'source') {
+			const rawMedia = this.sourceMediaAttrs.get(nodeId);
+			if (
+				rawMedia &&
+				this.mediaEnv &&
+				!evaluateMediaQuery(rawMedia, this.mediaEnv)
+			) {
+				this.skippedSourceSrcsets.set(nodeId, { attrName: outName, rawValue });
+				return null;
+			}
+			const mediaAttr = (node.getAttribute?.('media') ?? '')
+				.trim()
+				.toLowerCase();
+			if (mediaAttr === 'not all') {
+				this.skippedSourceSrcsets.set(nodeId, { attrName: outName, rawValue });
+				return null;
+			}
+		}
+		const parsed = parseSrcsetCandidates(rawValue);
+		const candidates: ResolvedSrcsetCandidate[] = parsed.map(
+			({ rawToken, desc }) => ({
+				rawToken,
+				absUrl: this.resolveAbsUrl(rawToken),
+				desc,
+			}),
+		);
+		if (this.loadAssetBlobUrl) {
+			const dpr = this.mediaEnv?.dpr ?? this.lastReportedViewportDpr ?? 1;
+			let targetWidth =
+				this.mediaEnv?.width ?? this.lastReportedViewportW ?? 1280;
+			const widthAttr = Number.parseFloat(node.getAttribute?.('width') ?? '');
+			if (Number.isFinite(widthAttr) && widthAttr > 0) {
+				targetWidth = widthAttr;
+			} else if (typeof node.getBoundingClientRect === 'function') {
+				try {
+					const rect = node.getBoundingClientRect();
+					if (rect.width > 0) targetWidth = rect.width;
+				} catch {
+					// Ignore rect read failures on detached nodes.
+				}
+			}
+			const best = selectBestSrcsetCandidate(candidates, dpr, targetWidth);
+			if (!best) return null;
+			const isInline =
+				!best.absUrl.startsWith('http://') &&
+				!best.absUrl.startsWith('https://');
+			if (isInline) {
+				return `${best.absUrl}${best.desc}`;
+			}
+			const cached = this.resolvedBlobUrls.get(best.absUrl);
+			if (cached) {
+				return `${cached}${best.desc}`;
+			}
+			const { key, gen } = this.bumpAttrGen(nodeId, attrLower);
+			const startFetch = () => {
+				if (
+					this.disposed ||
+					this.attrResolveGen.get(key) !== gen ||
+					this.getNode(nodeId) !== node
+				) {
+					return;
+				}
+				const isHighPrioritySrcset =
+					nodeTag === 'img' &&
+					this.inflightBlobFetches.size < 12 &&
+					(node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy';
+				void this.fetchAssetBlobUrlDeduped(
+					best.absUrl,
+					isHighPrioritySrcset,
+				).then((blobUrl) => {
+					if (
+						!blobUrl ||
+						this.disposed ||
+						this.attrResolveGen.get(key) !== gen ||
+						this.getNode(nodeId) !== node
+					) {
+						return;
+					}
+					this.setResolvedBlobUrl(best.absUrl, blobUrl);
+					node.setAttribute(outName, `${blobUrl}${best.desc}`);
+				});
+			};
+			if (nodeTag === 'img' && this.shouldDeferLazyImage(node)) {
+				this.scheduleLazyImageFetch(node, startFetch);
+			} else {
+				startFetch();
+			}
+			return null;
+		}
+		if (this.resolveUrl) {
+			const mapped = candidates
+				.map(({ rawToken, desc }) => {
+					const next = this.resolveUrl!(rawToken, this.baseUrl);
+					if (!next || next === 'about:invalid' || !isSafeUrlAttrValue(next)) {
+						return null;
+					}
+					return `${next}${desc}`;
+				})
+				.filter((item): item is string => Boolean(item));
+			if (mapped.length === 0) return null;
+			return mapped.join(', ');
+		}
+		const inlineOnly = candidates
+			.filter(
+				({ absUrl }) =>
+					!absUrl.startsWith('http://') && !absUrl.startsWith('https://'),
+			)
+			.map(({ absUrl, desc }) => `${absUrl}${desc}`);
+		if (inlineOnly.length === 0) return null;
+		return inlineOnly.join(', ');
+	}
+
 	private applyShadowRootSheet(
 		srNodeId: number,
 		sheetId: number,
 		cssText: string,
 		remainingPasses = 1,
+		deferHostSync = false,
 	): void {
 		const nativeSr = this.nativeShadowRoots.get(srNodeId);
 		if (!nativeSr) return;
@@ -4065,7 +4528,14 @@ export class ViewportHost {
 			resolveUrl: resolver,
 			resolveFontUrl: fontResolver,
 		});
-		styleEl.textContent = scoped.css;
+		if (scoped.hasMediaRules) {
+			this.mediaDependentShadowSheets.add(sheetId);
+		} else {
+			this.mediaDependentShadowSheets.delete(sheetId);
+		}
+		if (styleEl.textContent !== scoped.css) {
+			styleEl.textContent = scoped.css;
+		}
 
 		const hoistableFonts = scoped.fontFacesCss
 			? filterHoistableFontFaces(
@@ -4073,18 +4543,39 @@ export class ViewportHost {
 					Boolean(this.loadAssetBlobUrl),
 				)
 			: '';
+		const prevFonts = this.sheetFontFaces.get(sheetId);
+		let fontsChanged = false;
 		if (hoistableFonts) {
-			this.sheetFontFaces.set(sheetId, hoistableFonts);
+			if (prevFonts !== hoistableFonts) {
+				this.sheetFontFaces.set(sheetId, hoistableFonts);
+				fontsChanged = true;
+			}
 		} else if (!fontPending || fontPending.size === 0) {
-			this.sheetFontFaces.delete(sheetId);
+			if (prevFonts !== undefined) {
+				this.sheetFontFaces.delete(sheetId);
+				fontsChanged = true;
+			}
 		}
+		const prevProps = this.sheetProperties.get(sheetId);
+		let propsChanged = false;
 		if (scoped.propertiesCss) {
-			this.sheetProperties.set(sheetId, scoped.propertiesCss);
-		} else {
+			if (prevProps !== scoped.propertiesCss) {
+				this.sheetProperties.set(sheetId, scoped.propertiesCss);
+				propsChanged = true;
+			}
+		} else if (prevProps !== undefined) {
 			this.sheetProperties.delete(sheetId);
+			propsChanged = true;
 		}
-		this.syncHostFontStyles();
-		this.syncHostPropertyStyles();
+		if (fontsChanged) {
+			this.hostFontStylesDirty = true;
+		}
+		if (propsChanged) {
+			this.hostPropertyStylesDirty = true;
+		}
+		if (!deferHostSync && (fontsChanged || propsChanged)) {
+			this.scheduleFlush();
+		}
 
 		const hasPending =
 			(pending !== undefined && pending.size > 0) ||
@@ -4333,6 +4824,7 @@ export class ViewportHost {
 	}
 
 	private syncHostFontStyles(): void {
+		this.hostFontStylesDirty = false;
 		if (this.sheetFontFaces.size === 0) {
 			if (
 				this.hostFontStyleEl ||
@@ -4398,6 +4890,7 @@ export class ViewportHost {
 	}
 
 	private syncHostPropertyStyles(): void {
+		this.hostPropertyStylesDirty = false;
 		if (this.sheetProperties.size === 0) {
 			if (this.hostPropertyStyleEl) {
 				this.removeHostPropertyStyleEl();
@@ -4911,42 +5404,89 @@ export class ViewportHost {
 											cmd.nodeId,
 											attrLower,
 										);
-										const isHighPriorityImg =
-											isSvgHref ||
-											(nodeTag === 'img' &&
-												this.inflightBlobFetches.size < 12 &&
-												(node.getAttribute?.('loading') ?? '').toLowerCase() !==
-													'lazy');
-										void this.fetchAssetBlobUrlDeduped(
-											absUrl,
-											isHighPriorityImg,
-										).then((blobUrl) => {
+										const startFetch = () => {
 											if (
-												!blobUrl ||
 												this.disposed ||
 												this.attrResolveGen.get(key) !== gen ||
 												this.getNode(cmd.nodeId) !== node
 											) {
 												return;
 											}
-											this.setResolvedBlobUrl(absUrl, blobUrl);
-											if (isSvgHref) {
-												this.setSvgHrefAttr(
-													cmd.nodeId,
-													node,
-													attrLower,
-													blobUrl,
-												);
-											} else {
-												node.setAttribute(outName, blobUrl);
-											}
-											if (
-												attrLower === 'src' &&
-												this.mediaNodeIds.has(cmd.nodeId)
-											) {
-												this.bindMediaElementListeners(cmd.nodeId, node);
-											}
-										});
+											const isHighPriorityImg =
+												isSvgHref ||
+												(nodeTag === 'img' &&
+													this.inflightBlobFetches.size < 12 &&
+													(
+														node.getAttribute?.('loading') ?? ''
+													).toLowerCase() !== 'lazy');
+											void this.fetchAssetBlobUrlDeduped(
+												absUrl,
+												isHighPriorityImg,
+											).then((blobUrl) => {
+												if (
+													!blobUrl ||
+													this.disposed ||
+													this.attrResolveGen.get(key) !== gen ||
+													this.getNode(cmd.nodeId) !== node
+												) {
+													return;
+												}
+												this.setResolvedBlobUrl(absUrl, blobUrl);
+												if (isSvgHref) {
+													this.setSvgHrefAttr(
+														cmd.nodeId,
+														node,
+														attrLower,
+														blobUrl,
+													);
+												} else {
+													node.setAttribute(outName, blobUrl);
+												}
+												if (
+													attrLower === 'src' &&
+													this.mediaNodeIds.has(cmd.nodeId)
+												) {
+													this.bindMediaElementListeners(cmd.nodeId, node);
+												} else if (
+													attrLower === 'src' &&
+													nodeTag === 'source'
+												) {
+													const parentEl = node.parentNode as
+														| (HostDOMElementLike & {
+																tagName?: string;
+																load?: () => void;
+																play?: () => Promise<unknown> | void;
+																autoplay?: boolean;
+														  })
+														| null;
+													const parentTag = parentEl?.tagName?.toLowerCase();
+													if (parentTag === 'video' || parentTag === 'audio') {
+														try {
+															parentEl?.load?.();
+															if (
+																parentEl?.autoplay &&
+																typeof parentEl.play === 'function'
+															) {
+																void Promise.resolve(parentEl.play()).catch(
+																	() => {},
+																);
+															}
+														} catch {
+															// Ignore media load/play errors on mock or detached elements.
+														}
+													}
+												}
+											});
+										};
+										if (
+											attrLower === 'src' &&
+											nodeTag === 'img' &&
+											this.shouldDeferLazyImage(node)
+										) {
+											this.scheduleLazyImageFetch(node, startFetch);
+										} else {
+											startFetch();
+										}
 										return;
 									}
 								} else {
@@ -5018,100 +5558,17 @@ export class ViewportHost {
 						}
 					}
 				} else if (attrLower === 'srcset' || attrLower === 'imagesrcset') {
-					if (!isSafeSrcsetAttrValue(cmd.value)) return;
-					if (isInertNode && !this.resolveUrl) return;
-					if (cmd.value.trim()) {
-						const parsed = parseSrcsetCandidates(cmd.value);
-						const candidates = parsed.map(({ rawToken, desc }) => ({
-							rawToken,
-							absUrl: this.resolveAbsUrl(rawToken),
-							desc,
-						}));
-						if (this.loadAssetBlobUrl) {
-							const { key, gen } = this.bumpAttrGen(cmd.nodeId, attrLower);
-							const allCachedOrInline = candidates.every(({ absUrl }) =>
-								!absUrl.startsWith('http://') && !absUrl.startsWith('https://')
-									? true
-									: this.resolvedBlobUrls.has(absUrl),
-							);
-							if (allCachedOrInline) {
-								outValue = candidates
-									.map(
-										({ absUrl, desc }) =>
-											`${this.resolvedBlobUrls.get(absUrl) ?? absUrl}${desc}`,
-									)
-									.join(', ');
-							} else {
-								const isHighPrioritySrcset =
-									nodeTag === 'img' &&
-									this.inflightBlobFetches.size < 12 &&
-									(node.getAttribute?.('loading') ?? '').toLowerCase() !==
-										'lazy';
-								void Promise.all(
-									candidates.map(async ({ absUrl, desc }) => {
-										if (
-											!absUrl.startsWith('http://') &&
-											!absUrl.startsWith('https://')
-										) {
-											return `${absUrl}${desc}`;
-										}
-										const cached = this.resolvedBlobUrls.get(absUrl);
-										if (cached) return `${cached}${desc}`;
-										const blobUrl = await this.fetchAssetBlobUrlDeduped(
-											absUrl,
-											isHighPrioritySrcset,
-										);
-										if (blobUrl) {
-											this.setResolvedBlobUrl(absUrl, blobUrl);
-											return `${blobUrl}${desc}`;
-										}
-										return null;
-									}),
-								).then((resolvedList) => {
-									if (
-										this.disposed ||
-										this.attrResolveGen.get(key) !== gen ||
-										this.getNode(cmd.nodeId) !== node
-									) {
-										return;
-									}
-									const kept = resolvedList.filter((item): item is string =>
-										Boolean(item),
-									);
-									if (kept.length > 0) {
-										node.setAttribute(outName, kept.join(', '));
-									}
-								});
-								return;
-							}
-						} else if (this.resolveUrl) {
-							const mapped = candidates
-								.map(({ rawToken, desc }) => {
-									const next = this.resolveUrl!(rawToken, this.baseUrl);
-									if (
-										!next ||
-										next === 'about:invalid' ||
-										!isSafeUrlAttrValue(next)
-									) {
-										return null;
-									}
-									return `${next}${desc}`;
-								})
-								.filter((item): item is string => Boolean(item));
-							if (mapped.length === 0) return;
-							outValue = mapped.join(', ');
-						} else {
-							const inlineOnly = candidates
-								.filter(
-									({ absUrl }) =>
-										!absUrl.startsWith('http://') &&
-										!absUrl.startsWith('https://'),
-								)
-								.map(({ absUrl, desc }) => `${absUrl}${desc}`);
-							if (inlineOnly.length === 0) return;
-							outValue = inlineOnly.join(', ');
-						}
-					}
+					const resolvedSrcset = this.applySrcsetAttr(
+						cmd.nodeId,
+						node,
+						nodeTag,
+						attrLower,
+						outName,
+						cmd.value,
+						isInertNode,
+					);
+					if (resolvedSrcset === null) return;
+					outValue = resolvedSrcset;
 				}
 				if (outValue === 'about:invalid') return;
 				if (isSvgHref) {
@@ -5420,12 +5877,15 @@ export class ViewportHost {
 				if (targetSrId !== undefined && targetSrId > 0) {
 					if (!cleanCss.trim()) {
 						this.sheetShadowRootIds.delete(cmd.sheetId);
+						this.mediaDependentShadowSheets.delete(cmd.sheetId);
 						this.sheetBaseUrls.delete(cmd.sheetId);
 						this.shadowRootSheets.get(targetSrId)?.delete(cmd.sheetId);
-						this.sheetFontFaces.delete(cmd.sheetId);
-						this.sheetProperties.delete(cmd.sheetId);
-						this.syncHostFontStyles();
-						this.syncHostPropertyStyles();
+						if (this.sheetFontFaces.delete(cmd.sheetId)) {
+							this.hostFontStylesDirty = true;
+						}
+						if (this.sheetProperties.delete(cmd.sheetId)) {
+							this.hostPropertyStylesDirty = true;
+						}
 						const srStyleMap = this.shadowRootStyleEls.get(targetSrId);
 						const existingEl = srStyleMap?.get(cmd.sheetId);
 						if (existingEl) {
@@ -5639,6 +6099,9 @@ export class ViewportHost {
 		value = scopeRemUnitsInValue(value);
 		if (propName) {
 			const propLower = propName.toLowerCase();
+			if (this.hasExplicitColorScheme && propLower === 'color-scheme') {
+				value = resolveDualColorScheme(value, this.hostColorScheme);
+			}
 			if (this.sharedFonts.size > 0) {
 				if (propLower === 'font-family') {
 					value = rewriteFontFamilyValue(value, this.sharedFonts);
@@ -5675,6 +6138,7 @@ export class ViewportHost {
 			!this.scopeViewportUnits &&
 			!isHtmlRoot &&
 			!/rem/i.test(rawStyle) &&
+			!(this.hasExplicitColorScheme && /color-scheme/i.test(rawStyle)) &&
 			this.sharedFonts.size === 0 &&
 			this.sharedKeyframes.size === 0
 		) {
@@ -5806,21 +6270,57 @@ export class ViewportHost {
 		if (this.renderBlocked || !this.rootBackgroundDirty) return;
 		this.rootBackgroundDirty = false;
 		if (this.rootRoles.size === 0) return;
+		let htmlId: number | null = null;
+		let bodyId: number | null = null;
 		let htmlEl: HostDOMElementLike | undefined;
 		let bodyEl: HostDOMElementLike | undefined;
 		for (const [id, role] of this.rootRoles) {
-			if (role === this.htmlClass)
+			if (role === this.htmlClass) {
+				htmlId = id;
 				htmlEl = this.nodes.get(id) as HostDOMElementLike;
-			else if (role === this.bodyClass)
+			} else if (role === this.bodyClass) {
+				bodyId = id;
 				bodyEl = this.nodes.get(id) as HostDOMElementLike;
+			}
 		}
-		const readBg = (el: HostDOMElementLike | undefined): [string, string] => {
-			if (!el) return ['', ''];
+		if (this.bgPropagatedNodeId !== null) {
+			const prevEl = this.nodes.get(this.bgPropagatedNodeId) as
+				HostDOMElementLike | undefined;
+			prevEl?.removeAttribute('data-vdom-bg-propagated');
+			this.bgPropagatedNodeId = null;
+		}
+		const readBg = (
+			el: HostDOMElementLike | undefined,
+		): {
+			color: string;
+			image: string;
+			position: string;
+			size: string;
+			repeat: string;
+			attachment: string;
+		} => {
+			if (!el) {
+				return {
+					color: '',
+					image: '',
+					position: '',
+					size: '',
+					repeat: '',
+					attachment: '',
+				};
+			}
 			try {
 				if (typeof getComputedStyle === 'function') {
 					const cs = getComputedStyle(el as unknown as Element);
 					if (cs.backgroundColor || cs.backgroundImage) {
-						return [cs.backgroundColor || '', cs.backgroundImage || ''];
+						return {
+							color: cs.backgroundColor || '',
+							image: cs.backgroundImage || '',
+							position: cs.backgroundPosition || '',
+							size: cs.backgroundSize || '',
+							repeat: cs.backgroundRepeat || '',
+							attachment: cs.backgroundAttachment || '',
+						};
 					}
 				}
 			} catch {
@@ -5835,6 +6335,10 @@ export class ViewportHost {
 					: '') || '';
 			let bgColor = get('background-color');
 			let bgImage = get('background-image');
+			const bgPosition = get('background-position');
+			const bgSize = get('background-size');
+			const bgRepeat = get('background-repeat');
+			const bgAttachment = get('background-attachment');
 			if (!bgColor && !bgImage) {
 				const shorthand = get('background').trim();
 				if (shorthand) {
@@ -5848,36 +6352,80 @@ export class ViewportHost {
 			if (!bgColor && el === bodyEl) {
 				bgColor = el.getAttribute?.('bgcolor') ?? '';
 			}
-			return [bgColor, bgImage];
+			return {
+				color: bgColor,
+				image: bgImage,
+				position: bgPosition,
+				size: bgSize,
+				repeat: bgRepeat,
+				attachment: bgAttachment,
+			};
 		};
-		let [nextColor, nextImage] = readBg(htmlEl);
-		if (isTransparentCssBg(nextColor, nextImage)) {
-			[nextColor, nextImage] = readBg(bodyEl);
+		let picked = readBg(htmlEl);
+		let sourceEl: HostDOMElementLike | undefined;
+		let sourceId: number | null = null;
+		if (!isTransparentCssBg(picked.color, picked.image)) {
+			sourceEl = htmlEl;
+			sourceId = htmlId;
+		} else {
+			picked = readBg(bodyEl);
+			if (!isTransparentCssBg(picked.color, picked.image)) {
+				sourceEl = bodyEl;
+				sourceId = bodyId;
+			}
 		}
-		if (isTransparentCssBg(nextColor, nextImage)) {
+		let nextColor = picked.color;
+		let nextImage = picked.image;
+		let nextPosition = '';
+		let nextSize = '';
+		let nextRepeat = '';
+		let nextAttachment = '';
+		if (!sourceEl || isTransparentCssBg(nextColor, nextImage)) {
 			nextColor = '';
 			nextImage = '';
+			sourceEl = undefined;
+			sourceId = null;
 		} else if (nextImage.trim().toLowerCase() === 'none') {
 			nextImage = '';
+		} else {
+			nextPosition = picked.position;
+			nextSize = picked.size;
+			nextRepeat = picked.repeat;
+			nextAttachment = picked.attachment;
+		}
+		if (sourceEl && sourceId !== null) {
+			sourceEl.setAttribute('data-vdom-bg-propagated', '');
+			this.bgPropagatedNodeId = sourceId;
 		}
 		if (
 			nextColor === this.lastRootBgColor &&
-			nextImage === this.lastRootBgImage
+			nextImage === this.lastRootBgImage &&
+			nextPosition === this.lastRootBgPosition &&
+			nextSize === this.lastRootBgSize &&
+			nextRepeat === this.lastRootBgRepeat &&
+			nextAttachment === this.lastRootBgAttachment
 		) {
 			return;
 		}
 		this.lastRootBgColor = nextColor;
 		this.lastRootBgImage = nextImage;
-		if (nextColor) {
-			this.rootEl.style.setProperty('background-color', nextColor);
-		} else {
-			this.rootEl.style.removeProperty('background-color');
-		}
-		if (nextImage) {
-			this.rootEl.style.setProperty('background-image', nextImage);
-		} else {
-			this.rootEl.style.removeProperty('background-image');
-		}
+		this.lastRootBgPosition = nextPosition;
+		this.lastRootBgSize = nextSize;
+		this.lastRootBgRepeat = nextRepeat;
+		this.lastRootBgAttachment = nextAttachment;
+		const setOrRemove = (prop: string, val: string): void => {
+			if (val) {
+				this.rootEl.style.setProperty(prop, val);
+			} else {
+				this.rootEl.style.removeProperty(prop);
+			}
+		};
+		setOrRemove('background-color', nextColor);
+		setOrRemove('background-image', nextImage);
+		setOrRemove('background-position', nextPosition);
+		setOrRemove('background-size', nextSize);
+		setOrRemove('background-repeat', nextRepeat);
+		setOrRemove('background-attachment', nextAttachment);
 	}
 
 	private syncStyleSheets(): void {
@@ -5971,8 +6519,12 @@ export class ViewportHost {
 		return { x, y };
 	}
 
-	private syncDirtyLayouts(): void {
+	private syncDirtyLayouts(force = false): void {
 		if (this.renderBlocked) return;
+		if (!force && this.layoutSyncRanThisFrame) {
+			this.layoutSyncDeferred = true;
+			return;
+		}
 		if (this.removedLayoutNodeIds.size > 0) {
 			for (const removedId of this.removedLayoutNodeIds) {
 				this.geometryCache?.clearGeometry(removedId);
@@ -5986,6 +6538,13 @@ export class ViewportHost {
 			this.observedLayoutNodeIds.size === 0
 		) {
 			return;
+		}
+
+		this.layoutSyncRanThisFrame = true;
+		if (this.layoutSyncThrottleFrameId === null && !this.disposed) {
+			this.layoutSyncThrottleFrameId = this.scheduleFrame(
+				this.onLayoutSyncThrottleFrame,
+			);
 		}
 
 		const hasRect = typeof this.rootEl.getBoundingClientRect === 'function';
@@ -6074,8 +6633,27 @@ export class ViewportHost {
 			}
 		};
 
-		for (const nodeId of this.observedLayoutNodeIds) {
-			measureId(nodeId);
+		if (this.observedLayoutNodeIds.size > MAX_OBSERVED_LAYOUT_READS_PER_FRAME) {
+			const ids = Array.from(this.observedLayoutNodeIds);
+			const total = ids.length;
+			const start = this.observedLayoutCursor % total;
+			const count = Math.min(
+				MAX_OBSERVED_LAYOUT_READS_PER_FRAME,
+				total - start,
+			);
+			for (let i = 0; i < count; i++) {
+				measureId(ids[start + i]);
+			}
+			const nextIdx = start + count;
+			this.observedLayoutCursor = nextIdx >= total ? 0 : nextIdx;
+			if (this.observedLayoutCursor !== 0) {
+				this.layoutSyncDeferred = true;
+			}
+		} else {
+			for (const nodeId of this.observedLayoutNodeIds) {
+				measureId(nodeId);
+			}
+			this.observedLayoutCursor = 0;
 		}
 		if (this.syncLayoutActive) {
 			let count = 0;
@@ -7621,7 +8199,7 @@ export class ViewportHost {
 							}
 						}
 					}
-					this.syncDirtyLayouts();
+					this.syncDirtyLayouts(true);
 				}
 				this.dispatchForwardedEvent(forwarded);
 			}
@@ -9573,16 +10151,41 @@ export class ViewportHost {
 		prevCanvas: HostDOMElementLike,
 	): HostDOMElementLike {
 		const fresh = this.hostDoc.createElement('canvas');
-		const idAttr = prevCanvas.getAttribute('id');
-		if (idAttr !== null) fresh.setAttribute('id', idAttr);
-		if (prevCanvas.className) {
-			setElementClassName(fresh, prevCanvas.className);
+		const prevAttrs = (
+			prevCanvas as {
+				attributes?: ArrayLike<{
+					name: string;
+					value: string;
+					namespaceURI?: string | null;
+				}>;
+			}
+		).attributes;
+		if (prevAttrs && prevAttrs.length > 0) {
+			for (let i = 0; i < prevAttrs.length; i++) {
+				const attr = prevAttrs[i];
+				if (!attr || !attr.name) continue;
+				try {
+					if (attr.namespaceURI && typeof fresh.setAttributeNS === 'function') {
+						fresh.setAttributeNS(attr.namespaceURI, attr.name, attr.value);
+					} else {
+						fresh.setAttribute(attr.name, attr.value);
+					}
+				} catch {
+					// Ignore invalid or read-only attribute names on replacement canvas.
+				}
+			}
 		} else {
-			const clsAttr = prevCanvas.getAttribute('class');
-			if (clsAttr !== null) fresh.setAttribute('class', clsAttr);
+			const idAttr = prevCanvas.getAttribute('id');
+			if (idAttr !== null) fresh.setAttribute('id', idAttr);
+			if (prevCanvas.className) {
+				setElementClassName(fresh, prevCanvas.className);
+			} else {
+				const clsAttr = prevCanvas.getAttribute('class');
+				if (clsAttr !== null) fresh.setAttribute('class', clsAttr);
+			}
+			const styleAttr = prevCanvas.getAttribute('style');
+			if (styleAttr !== null) fresh.setAttribute('style', styleAttr);
 		}
-		const styleAttr = prevCanvas.getAttribute('style');
-		if (styleAttr !== null) fresh.setAttribute('style', styleAttr);
 		const prevStyle = prevCanvas.style as HostDOMStyleLike & {
 			cssText?: string;
 		};
@@ -9879,7 +10482,17 @@ export class ViewportHost {
 			this.cancelFrame(this.pendingRescopeFrameId);
 			this.pendingRescopeFrameId = null;
 		}
+		if (this.layoutSyncThrottleFrameId !== null) {
+			this.cancelFrame(this.layoutSyncThrottleFrameId);
+			this.layoutSyncThrottleFrameId = null;
+		}
+		this.layoutSyncRanThisFrame = false;
+		this.layoutSyncDeferred = false;
+		this.observedLayoutCursor = 0;
+		this.hostFontStylesDirty = false;
+		this.hostPropertyStylesDirty = false;
 		this.pendingSheetRescopes.clear();
+		this.disconnectLazyImgObserver();
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
 			try {
@@ -9923,14 +10536,23 @@ export class ViewportHost {
 		this.rootOverflowDirty = false;
 		this.rootBackgroundDirty = false;
 		this.overflowPropagatedNodeId = null;
+		this.bgPropagatedNodeId = null;
 		this.lastRootBgColor = '';
 		this.lastRootBgImage = '';
+		this.lastRootBgPosition = '';
+		this.lastRootBgSize = '';
+		this.lastRootBgRepeat = '';
+		this.lastRootBgAttachment = '';
 		this.rootOverflowX = this.defaultRootOverflow;
 		this.rootOverflowY = this.defaultRootOverflow;
 		this.rootEl.style.removeProperty('overflow-x');
 		this.rootEl.style.removeProperty('overflow-y');
 		this.rootEl.style.removeProperty('background-color');
 		this.rootEl.style.removeProperty('background-image');
+		this.rootEl.style.removeProperty('background-position');
+		this.rootEl.style.removeProperty('background-size');
+		this.rootEl.style.removeProperty('background-repeat');
+		this.rootEl.style.removeProperty('background-attachment');
 		this.rootEl.style.setProperty('overflow', this.defaultRootOverflow);
 		this.recentOverOutInTurn.clear();
 		this.transferredCanvases.clear();
@@ -10002,7 +10624,9 @@ export class ViewportHost {
 		this.rawSheets.clear();
 		this.sheetBaseUrls.clear();
 		this.mediaDependentSheetIds.clear();
+		this.mediaDependentShadowSheets.clear();
 		this.sourceMediaAttrs.clear();
+		this.skippedSourceSrcsets.clear();
 		this.sheetFontFaces.clear();
 		this.sheetProperties.clear();
 		this.viewportActive = false;
@@ -10051,7 +10675,9 @@ export class ViewportHost {
 			this.windowResizeCleanup = null;
 		}
 		this.mediaDependentSheetIds.clear();
+		this.mediaDependentShadowSheets.clear();
 		this.sourceMediaAttrs.clear();
+		this.skippedSourceSrcsets.clear();
 		this.fallbackStyleNodes.clear();
 	}
 }

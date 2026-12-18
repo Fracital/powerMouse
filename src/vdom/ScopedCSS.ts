@@ -121,6 +121,7 @@ export interface MatchedRule {
 	selectorText: string;
 	specificity: Specificity;
 	order: number;
+	layerOrder?: number;
 	declarations: CSSDeclaration[];
 }
 
@@ -778,6 +779,25 @@ function parseStylesheetClean(clean: string): CSSRuleNode[] {
 				continue;
 			}
 
+			if (name === 'scope') {
+				const childDecls: CSSDeclaration[] = [];
+				const childNested: CSSRuleNode[] = [];
+				const closeIdx = parseStyleBody(clean, j, childDecls, childNested);
+				pos = closeIdx + 1;
+				rules.push({
+					type: 'at-rule',
+					name,
+					prelude,
+					block:
+						childNested.length > 0 || childDecls.length === 0
+							? childNested
+							: null,
+					rawBlock: null,
+					declarations: childDecls.length > 0 ? childDecls : null,
+				});
+				continue;
+			}
+
 			const closeIdx = findMatchingBrace(clean, j);
 			const inner = clean.slice(j + 1, closeIdx);
 			pos = closeIdx + 1;
@@ -787,7 +807,6 @@ function parseStylesheetClean(clean: string): CSSRuleNode[] {
 				name === 'supports' ||
 				name === 'layer' ||
 				name === 'container' ||
-				name === 'scope' ||
 				name === 'starting-style'
 			) {
 				rules.push({
@@ -2248,6 +2267,8 @@ function namespaceCustomPropertiesInKeyframesBlock(
 
 const LIGHT_DARK_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])light-dark\(/i;
 
+const VAR_FUNC_RE = /(?:^|[^a-zA-Z0-9_-])var\(/i;
+
 function checkColorSchemeDual(value: string): boolean | null {
 	let hasLight = false;
 	let hasDark = false;
@@ -2260,6 +2281,110 @@ function checkColorSchemeDual(value: string): boolean | null {
 		else if (lower === 'only') hasOnly = true;
 	}
 	return hasLight && hasDark ? hasOnly : null;
+}
+
+function resolveColorSchemeDual(
+	value: string,
+	isDark: boolean | null,
+): { isDual: boolean; value: string } {
+	if (!VAR_FUNC_RE.test(value)) {
+		const hasOnly = checkColorSchemeDual(value);
+		if (hasOnly !== null) {
+			if (isDark === null) return { isDual: true, value };
+			const scheme = isDark ? 'dark' : 'light';
+			return { isDual: true, value: hasOnly ? `only ${scheme}` : scheme };
+		}
+		return { isDual: false, value };
+	}
+
+	const len = value.length;
+	let foundDual = false;
+	let changed = false;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let i = 0;
+
+	while (i < len) {
+		const c = value.charCodeAt(i);
+		if (c === 34 || c === 39) {
+			const q = c;
+			i++;
+			while (i < len) {
+				if (value.charCodeAt(i) === 92 && i + 1 < len) {
+					i += 2;
+					continue;
+				}
+				if (value.charCodeAt(i) === q) {
+					i++;
+					break;
+				}
+				i++;
+			}
+			continue;
+		}
+		if (
+			(c | 32) === 118 &&
+			i + 3 < len &&
+			(value.charCodeAt(i + 1) | 32) === 97 &&
+			(value.charCodeAt(i + 2) | 32) === 114 &&
+			value.charCodeAt(i + 3) === 40 &&
+			(i === 0 || !isIdentCharCode(value.charCodeAt(i - 1)))
+		) {
+			let depth = 1;
+			let comma = -1;
+			let j = i + 4;
+			let q = 0;
+			while (j < len && depth > 0) {
+				const b = value.charCodeAt(j);
+				if (q !== 0) {
+					if (b === 92 && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (b === q) q = 0;
+					j++;
+					continue;
+				}
+				if (b === 34 || b === 39) q = b;
+				else if (b === 40) depth++;
+				else if (b === 41) {
+					depth--;
+					if (depth === 0) break;
+				} else if (b === 44 && depth === 1 && comma < 0) {
+					comma = j;
+				}
+				j++;
+			}
+			if (depth === 0) {
+				if (comma >= 0) {
+					const fbRaw = value.slice(comma + 1, j);
+					const fbTrimStart = fbRaw.trimStart();
+					const leadWs = fbRaw.length - fbTrimStart.length;
+					const fbTrimmed = fbTrimStart.trimEnd();
+					const fbStart = comma + 1 + leadWs;
+					const fbEnd = fbStart + fbTrimmed.length;
+					const sub = resolveColorSchemeDual(fbTrimmed, isDark);
+					if (sub.isDual) {
+						foundDual = true;
+						if (sub.value !== fbTrimmed) {
+							parts.push(value.slice(lastCopy, fbStart), sub.value);
+							lastCopy = fbEnd;
+							changed = true;
+						}
+					}
+				}
+				i = j + 1;
+				continue;
+			}
+		}
+		i++;
+	}
+
+	if (changed) {
+		parts.push(value.slice(lastCopy));
+		return { isDual: foundDual, value: parts.join('') };
+	}
+	return { isDual: foundDual, value };
 }
 
 export function scopeViewportUnitsInValue(value: string): string {
@@ -2880,13 +3005,13 @@ export function scopeCSS(
 				hasMediaRules = true;
 			}
 			if (prop === 'color-scheme') {
-				const hasOnly = checkColorSchemeDual(value);
-				if (hasOnly !== null) {
+				const dual = resolveColorSchemeDual(
+					value,
+					mediaEnv ? mediaEnv.colorScheme === 'dark' : null,
+				);
+				if (dual.isDual) {
 					hasMediaRules = true;
-					if (mediaEnv) {
-						const scheme = mediaEnv.colorScheme === 'dark' ? 'dark' : 'light';
-						value = hasOnly ? `only ${scheme}` : scheme;
-					}
+					value = dual.value;
 				}
 			}
 			if (value.indexOf('(') >= 0) {
@@ -3241,6 +3366,7 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
 		`.${htmlClass}[data-vdom-overflow-propagated], .${bodyClass}[data-vdom-overflow-propagated] { overflow: visible !important; }`,
+		`.${htmlClass}[data-vdom-bg-propagated], .${bodyClass}[data-vdom-bg-propagated] { background: none !important; }`,
 		'@layer stomp-reset {',
 		`.${htmlClass} { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }`,
 		`.${bodyClass} { display: block; box-sizing: border-box; width: auto; height: auto; }`,
@@ -4027,10 +4153,117 @@ function resolveVarFunctions(
 	return parts.join('');
 }
 
+function extractScopeRootSelector(prelude: string): string | null {
+	const trimmed = prelude.trim();
+	if (!trimmed.startsWith('(')) return null;
+	let depth = 0;
+	let quote = 0;
+	for (let i = 0; i < trimmed.length; i++) {
+		const c = trimmed.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < trimmed.length) {
+				i++;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			continue;
+		}
+		if (c === 40) depth++;
+		else if (c === 41) {
+			depth--;
+			if (depth === 0) {
+				const inner = trimmed.slice(1, i).trim();
+				return inner || null;
+			}
+		}
+	}
+	return null;
+}
+
+function replaceAmpersand(
+	selector: string,
+	replacement: string,
+): { text: string; replaced: boolean } {
+	let out = '';
+	let quote = 0;
+	let replaced = false;
+	for (let i = 0; i < selector.length; i++) {
+		const c = selector.charCodeAt(i);
+		if (quote !== 0) {
+			out += selector[i];
+			if (c === 92 && i + 1 < selector.length) {
+				out += selector[++i];
+				continue;
+			}
+			if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			out += selector[i];
+			continue;
+		}
+		if (c === 38) {
+			out += replacement;
+			replaced = true;
+			continue;
+		}
+		out += selector[i];
+	}
+	return { text: out, replaced };
+}
+
+function resolveNestedSelector(
+	parentSelector: string,
+	childSelector: string,
+	isScope = false,
+): string {
+	const parentList = splitTopLevelByComma(parentSelector)
+		.map((s) => s.trim())
+		.filter(Boolean);
+	if (parentList.length === 0) return childSelector;
+	const wrappedParent =
+		parentList.length > 1 ? `:is(${parentList.join(', ')})` : parentList[0];
+	const childList = splitTopLevelByComma(childSelector)
+		.map((s) => s.trim())
+		.filter(Boolean);
+	const out: string[] = [];
+	for (const rawChild of childList) {
+		const child = isScope
+			? rawChild.replace(/:scope(?![a-zA-Z0-9_-])/gi, wrappedParent)
+			: rawChild;
+		if (child !== rawChild) {
+			out.push(child);
+			continue;
+		}
+		const amp = replaceAmpersand(child, wrappedParent);
+		if (amp.replaced) {
+			out.push(amp.text);
+		} else {
+			out.push(`${wrappedParent} ${child}`);
+		}
+	}
+	return out.join(', ');
+}
+
+function compareMatchedRules(a: MatchedRule, b: MatchedRule): number {
+	const la = a.layerOrder ?? Number.POSITIVE_INFINITY;
+	const lb = b.layerOrder ?? Number.POSITIVE_INFINITY;
+	if (la !== lb) return la - lb;
+	const cmp = compareSpecificity(a.specificity, b.specificity);
+	if (cmp !== 0) return cmp;
+	return a.sheetId !== b.sheetId ? a.sheetId - b.sheetId : a.order - b.order;
+}
+
 interface CompiledRule {
 	sheetId: number;
 	order: number;
 	media: string | null;
+	layerOrder: number;
 	selectorText: string;
 	parsedSelectors: ComplexSelector[];
 	declarations: CSSDeclaration[];
@@ -4163,11 +4396,24 @@ export class ScopedStyleEngine {
 	private mediaEnv: MediaQueryEnv;
 	private nextSheetId = 1;
 	private nextOrder = 1;
+	private nextLayerRank = 1;
 	private sheetGeneration = 0;
 	private totalHasRules = 0;
+	private readonly layerOrder = new Map<string, number>();
 	private readonly mediaEvalCache = new Map<string, boolean>();
 	private readonly styleCache = new WeakMap<VirtualElement, CachedStyleNode>();
 	private readonly sheets = new Map<number, SheetEntry>();
+
+	private registerLayer(name: string): number {
+		if (!name) {
+			return this.nextLayerRank++;
+		}
+		const existing = this.layerOrder.get(name);
+		if (existing !== undefined) return existing;
+		const rank = this.nextLayerRank++;
+		this.layerOrder.set(name, rank);
+		return rank;
+	}
 
 	constructor(instanceId: string, mediaEnv: Partial<MediaQueryEnv> = {}) {
 		this.instanceId = instanceId;
@@ -4201,38 +4447,139 @@ export class ScopedStyleEngine {
 		});
 
 		const compiled: CompiledRule[] = [];
-		const compileList = (list: CSSRuleNode[], media: string | null): void => {
+		const pushRule = (
+			selectorText: string,
+			declarations: CSSDeclaration[],
+			media: string | null,
+			layerOrder: number,
+		): void => {
+			if (declarations.length === 0) return;
+			let parsedSelectors: ComplexSelector[];
+			try {
+				parsedSelectors = parseSelectorList(selectorText);
+			} catch {
+				return;
+			}
+			compiled.push({
+				sheetId: entry.sheetId,
+				order: this.nextOrder++,
+				media,
+				layerOrder,
+				selectorText,
+				parsedSelectors,
+				declarations,
+				hasRelational: selectorText.includes(':has('),
+			});
+		};
+		const compileList = (
+			list: CSSRuleNode[],
+			media: string | null,
+			layerRank: number,
+			layerPrefix: string | null,
+			parentSelector: string | null,
+			parentIsScope: boolean,
+		): void => {
 			for (const node of list) {
 				if (node.type === 'style') {
-					let parsedSelectors: ComplexSelector[];
-					try {
-						parsedSelectors = parseSelectorList(node.selectorText);
-					} catch {
-						continue;
+					const rawSel = node.selectorText.trim();
+					const effectiveSel = parentSelector
+						? resolveNestedSelector(parentSelector, rawSel, parentIsScope)
+						: rawSel;
+					pushRule(effectiveSel, node.declarations, media, layerRank);
+					if (node.nestedRules && node.nestedRules.length > 0) {
+						compileList(
+							node.nestedRules,
+							media,
+							layerRank,
+							layerPrefix,
+							effectiveSel,
+							false,
+						);
 					}
-					compiled.push({
-						sheetId: entry.sheetId,
-						order: this.nextOrder++,
-						media,
-						selectorText: node.selectorText,
-						parsedSelectors,
-						declarations: node.declarations,
-						hasRelational: node.selectorText.includes(':has('),
-					});
-				} else if (node.name === 'media' && node.block) {
-					compileList(
-						node.block,
-						media ? `${media} and ${node.prelude}` : node.prelude,
-					);
+				} else if (node.name === 'media' && (node.block || node.declarations)) {
+					const nextMedia = media
+						? `${media} and ${node.prelude}`
+						: node.prelude;
+					if (parentSelector && node.declarations) {
+						pushRule(parentSelector, node.declarations, nextMedia, layerRank);
+					}
+					if (node.block) {
+						compileList(
+							node.block,
+							nextMedia,
+							layerRank,
+							layerPrefix,
+							parentSelector,
+							parentIsScope,
+						);
+					}
+				} else if (node.name === 'layer') {
+					if (node.block) {
+						const rawName = node.prelude.trim();
+						let nextPrefix = layerPrefix;
+						let nextRank: number;
+						if (rawName) {
+							const fullName = layerPrefix
+								? `${layerPrefix}.${rawName}`
+								: rawName;
+							nextPrefix = fullName;
+							nextRank = this.registerLayer(fullName);
+						} else {
+							nextRank = this.registerLayer('');
+						}
+						compileList(
+							node.block,
+							media,
+							nextRank,
+							nextPrefix,
+							parentSelector,
+							parentIsScope,
+						);
+					} else if (node.prelude.trim()) {
+						for (const raw of splitTopLevelByComma(node.prelude)) {
+							const trimmed = raw.trim();
+							if (!trimmed) continue;
+							const fullName = layerPrefix
+								? `${layerPrefix}.${trimmed}`
+								: trimmed;
+							this.registerLayer(fullName);
+						}
+					}
 				} else if (
-					(node.name === 'supports' || node.name === 'layer') &&
-					node.block
+					(node.name === 'supports' ||
+						node.name === 'scope' ||
+						node.name === 'container' ||
+						node.name === 'starting-style') &&
+					(node.block || node.declarations)
 				) {
-					compileList(node.block, media);
+					const isScope = node.name === 'scope';
+					const scopeSel = isScope
+						? (extractScopeRootSelector(node.prelude) ?? parentSelector)
+						: parentSelector;
+					if (scopeSel && node.declarations) {
+						pushRule(scopeSel, node.declarations, media, layerRank);
+					}
+					if (node.block) {
+						compileList(
+							node.block,
+							media,
+							layerRank,
+							layerPrefix,
+							scopeSel,
+							isScope,
+						);
+					}
 				}
 			}
 		};
-		compileList(scoped.rules, null);
+		compileList(
+			scoped.rules,
+			null,
+			Number.POSITIVE_INFINITY,
+			null,
+			null,
+			false,
+		);
 
 		const index = indexCompiledRules(compiled);
 		this.totalHasRules += index.hasRules.length;
@@ -4347,6 +4694,7 @@ export class ScopedStyleEngine {
 						selectorText: rule.selectorText,
 						specificity: bestSpec,
 						order: rule.order,
+						layerOrder: rule.layerOrder,
 						declarations: rule.declarations,
 					});
 				}
@@ -4369,13 +4717,7 @@ export class ScopedStyleEngine {
 			}
 		}
 
-		matched.sort((a, b) => {
-			const cmp = compareSpecificity(a.specificity, b.specificity);
-			if (cmp !== 0) return cmp;
-			return a.sheetId !== b.sheetId
-				? a.sheetId - b.sheetId
-				: a.order - b.order;
-		});
+		matched.sort(compareMatchedRules);
 		return matched;
 	}
 
@@ -4410,19 +4752,14 @@ export class ScopedStyleEngine {
 						selectorText: rule.selectorText,
 						specificity: bestSpec,
 						order: rule.order,
+						layerOrder: rule.layerOrder,
 						declarations: rule.declarations,
 					});
 				}
 			}
 		}
 		if (matched && matched.length > 1) {
-			matched.sort((a, b) => {
-				const cmp = compareSpecificity(a.specificity, b.specificity);
-				if (cmp !== 0) return cmp;
-				return a.sheetId !== b.sheetId
-					? a.sheetId - b.sheetId
-					: a.order - b.order;
-			});
+			matched.sort(compareMatchedRules);
 		}
 		return matched;
 	}
@@ -4442,12 +4779,16 @@ export class ScopedStyleEngine {
 		}
 
 		const matched = this.matchRulesInternal(element, includeRelational);
-		const importantRules: CSSDeclaration[] = [];
+		const importantRules: Array<{
+			decl: CSSDeclaration;
+			layerOrder: number;
+		}> = [];
 
 		for (const rule of matched) {
+			const ruleLayer = rule.layerOrder ?? Number.POSITIVE_INFINITY;
 			for (const decl of rule.declarations) {
 				if (decl.important) {
-					importantRules.push(decl);
+					importantRules.push({ decl, layerOrder: ruleLayer });
 				} else {
 					own.set(decl.property, decl.value);
 				}
@@ -4468,9 +4809,16 @@ export class ScopedStyleEngine {
 			}
 		}
 
-		// !important author rules.
-		for (const decl of importantRules) {
-			own.set(decl.property, decl.value);
+		// !important author rules (CSS Cascade 5: earlier layers beat later layers,
+		// and layered !important beats unlayered !important).
+		if (importantRules.length > 1) {
+			importantRules.sort((a, b) => {
+				if (a.layerOrder !== b.layerOrder) return b.layerOrder - a.layerOrder;
+				return 0;
+			});
+		}
+		for (const entry of importantRules) {
+			own.set(entry.decl.property, entry.decl.value);
 		}
 
 		// !important inline declarations (highest priority).

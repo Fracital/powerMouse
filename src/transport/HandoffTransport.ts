@@ -36,6 +36,18 @@ const REPLAYABLE = new Set(['GET', 'HEAD', 'OPTIONS']);
 export default class HandoffTransport implements ProxyTransport {
 	/** requests and connects waiting for their answer on this registration's port */
 	#inFlight = 0;
+	#settleWaiters = new Set<() => void>();
+	#inc() {
+		this.#inFlight++;
+	}
+	#dec() {
+		if (this.#inFlight > 0) this.#inFlight--;
+		if (this.#inFlight === 0 && this.#settleWaiters.size > 0) {
+			const waiters = [...this.#settleWaiters];
+			this.#settleWaiters.clear();
+			for (const wake of waiters) wake();
+		}
+	}
 	constructor(
 		readonly remote: RemoteTransport,
 		/** the transport of the controller that took the address, when one did and can take this request */
@@ -54,9 +66,12 @@ export default class HandoffTransport implements ProxyTransport {
 	close(reason: string) {
 		this.remote.close(reason);
 	}
-	/** resolves once nothing waits for an answer on this registration's port, looked at every `ms` */
-	async settled(ms = 50): Promise<void> {
-		while (this.#inFlight) await new Promise((wake) => setTimeout(wake, ms));
+	/** resolves once nothing waits for an answer on this registration's port */
+	settled(): Promise<void> {
+		if (!this.#inFlight) return Promise.resolve();
+		return new Promise((resolve) => {
+			this.#settleWaiters.add(resolve);
+		});
 	}
 	/** (socketPool.ts) wherever the request went */
 	requeue(id: string, op: 'cancel' | 'raise') {
@@ -73,24 +88,34 @@ export default class HandoffTransport implements ProxyTransport {
 		headers: RawHeaders,
 		signal: AbortSignal | undefined,
 	): Promise<TransferrableResponse> {
-		this.#inFlight++;
+		this.#inc();
+		let counted = true;
+		const release = () => {
+			if (!counted) return;
+			counted = false;
+			this.#dec();
+		};
+		let originalError: unknown;
 		try {
 			return await this.remote.request(remote, method, body, headers, signal);
 		} catch (error) {
+			originalError = error;
 			if (
 				!HANDED_OVER.has((error as Error)?.message) ||
 				!REPLAYABLE.has(method.toUpperCase()) ||
-				(body !== null && body !== undefined)
+				(body !== null && body !== undefined) ||
+				signal?.aborted
 			)
 				throw error;
-			const next = await this.successor();
-			if (!next) throw error;
-			this.#handedTo = next;
-			if (!next.ready) await next.init();
-			return await next.request(remote, method, body, headers, signal);
 		} finally {
-			this.#inFlight--;
+			release();
 		}
+		const next = await this.successor();
+		if (!next || signal?.aborted) throw originalError;
+		this.#handedTo = next;
+		if (!next.ready) await next.init();
+		if (signal?.aborted) throw originalError;
+		return await next.request(remote, method, body, headers, signal);
 	}
 	connect(
 		url: URL,
@@ -104,30 +129,35 @@ export default class HandoffTransport implements ProxyTransport {
 		(data: WebSocketDataType) => void,
 		(code: number, reason: string) => void,
 	] {
-		this.#inFlight++;
+		this.#inc();
 		let waiting = true;
 		const answered = () => {
 			if (!waiting) return;
 			waiting = false;
-			this.#inFlight--;
+			this.#dec();
 		};
-		return this.remote.connect(
-			url,
-			protocols,
-			requestHeaders,
-			(protocol, extensions) => {
-				answered();
-				onopen(protocol, extensions);
-			},
-			onmessage,
-			(code, reason) => {
-				answered();
-				onclose(code, reason);
-			},
-			(error) => {
-				answered();
-				onerror(error);
-			},
-		);
+		try {
+			return this.remote.connect(
+				url,
+				protocols,
+				requestHeaders,
+				(protocol, extensions) => {
+					answered();
+					onopen(protocol, extensions);
+				},
+				onmessage,
+				(code, reason) => {
+					answered();
+					onclose(code, reason);
+				},
+				(error) => {
+					answered();
+					onerror(error);
+				},
+			);
+		} catch (error) {
+			answered();
+			throw error;
+		}
 	}
 }

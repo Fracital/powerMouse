@@ -6,6 +6,7 @@ import {
 	assetName,
 	Config,
 	ConfigCodec,
+	DEFAULT_ASSETS,
 	sealedFromHost,
 	type BundleAsset,
 } from '../config';
@@ -117,6 +118,7 @@ import {
 	callable,
 	calledEvent,
 	callPage,
+	callPageResponse,
 	isCall,
 	isCallPage,
 	useDialers,
@@ -2739,9 +2741,20 @@ async function heldForRevive(
 	return answerFor(event, pathname) ?? unclaimed(event.request, pathname);
 }
 
+async function heldCallPage(
+	event: FetchEvent,
+	pathname: string,
+	deadline?: number,
+): Promise<Response> {
+	await registered(() => !!callPageResponse(pathname), deadline);
+	return callPageResponse(pathname) ?? fetch(event.request);
+}
+
 /** resolves once `there()` holds (looked at with every registration), or when the revive window ends */
-async function registered(there: () => boolean): Promise<void> {
-	const deadline = reviveFrom + REVIVE_HOLD_MS;
+async function registered(
+	there: () => boolean,
+	deadline = reviveFrom + REVIVE_HOLD_MS,
+): Promise<void> {
 	while (!there() && Date.now() < deadline)
 		await new Promise<void>((resolve) => {
 			const wake = () => {
@@ -2749,7 +2762,7 @@ async function registered(there: () => boolean): Promise<void> {
 				clearTimeout(timer);
 				resolve();
 			};
-			const timer = setTimeout(wake, deadline - Date.now());
+			const timer = setTimeout(wake, Math.max(0, deadline - Date.now()));
 			registrationWaiters.add(wake);
 		});
 }
@@ -3317,8 +3330,29 @@ function sourceFetch(event: FetchEvent, pathname: string): boolean {
 function dispatch(event: FetchEvent) {
 	const { pathname, search } = new URL(event.request.url);
 	if (callPage(event, pathname)) return;
+	const scope = scopePathname();
+	const isDefaultCallPage = pathname === `${scope}${DEFAULT_ASSETS.callPage}`;
+	// hold call page navigations while no controller has handshaked yet so
+	// they do not fall through to a host 404 during SW activation/revive
+	if (
+		!controllers.size &&
+		event.request.mode === 'navigate' &&
+		event.request.method === 'GET' &&
+		pathname.startsWith(scope) &&
+		pathname.endsWith('.html') &&
+		(Date.now() - reviveFrom < REVIVE_HOLD_MS || isDefaultCallPage)
+	) {
+		event.respondWith(
+			heldCallPage(
+				event,
+				pathname,
+				isDefaultCallPage ? Date.now() + REVIVE_HOLD_MS : undefined,
+			),
+		);
+		return;
+	}
 	// the host's own (SYNC_RELAY_ROUTE), which no controller's address is
-	if (pathname.startsWith(`${scopePathname()}${SYNC_RELAY_ROUTE}/`)) return;
+	if (pathname.startsWith(`${scope}${SYNC_RELAY_ROUTE}/`)) return;
 	if (documentBundle(event, pathname, search)) return;
 	if (syncProbe(event, pathname)) return;
 	if (sourceFetch(event, pathname)) return;

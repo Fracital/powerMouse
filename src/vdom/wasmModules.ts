@@ -28,14 +28,65 @@ const WASM_FILENAMES: Record<keyof PrecompiledVdomWasmModules, string> = {
 	vdomCore: 'vdomCore.wasm',
 };
 
-const compiledModules: PrecompiledVdomWasmModules = {};
-const modulePromises: Partial<
-	Record<
-		keyof PrecompiledVdomWasmModules,
-		Promise<WebAssembly.Module | undefined>
-	>
-> = {};
-let loadPromise: Promise<PrecompiledVdomWasmModules> | null = null;
+const WASM_CACHE_SYMBOL = Symbol.for('stomp.vdomWasmModules');
+
+interface VdomWasmModuleCache {
+	compiledModules: PrecompiledVdomWasmModules;
+	modulePromises: Partial<
+		Record<
+			keyof PrecompiledVdomWasmModules,
+			Promise<WebAssembly.Module | undefined>
+		>
+	>;
+	loadPromise: Promise<PrecompiledVdomWasmModules> | null;
+}
+
+function getSharedWasmCache(): VdomWasmModuleCache {
+	const host = globalThis as Record<symbol, unknown>;
+	const existing = host[WASM_CACHE_SYMBOL] as VdomWasmModuleCache | undefined;
+	if (existing && typeof existing === 'object') {
+		return existing;
+	}
+	const created: VdomWasmModuleCache = {
+		compiledModules: {},
+		modulePromises: {},
+		loadPromise: null,
+	};
+	host[WASM_CACHE_SYMBOL] = created;
+	return created;
+}
+
+const localInited = new Set<keyof PrecompiledVdomWasmModules>();
+
+function initModuleLocally(
+	key: keyof PrecompiledVdomWasmModules,
+	mod: WebAssembly.Module | undefined,
+): void {
+	if (!mod || localInited.has(key)) return;
+	if (key === 'scopedCss') {
+		try {
+			initScopedCssWasm(mod);
+			localInited.add(key);
+		} catch {
+			// Ignore if instantiation fails on host thread.
+		}
+	} else if (key === 'vdomCore') {
+		try {
+			initVdomCoreWasm(mod);
+			localInited.add(key);
+		} catch {
+			// Ignore if instantiation fails on host thread.
+		}
+	} else {
+		localInited.add(key);
+	}
+}
+
+function initCachedModulesLocally(mods: PrecompiledVdomWasmModules): void {
+	for (const [key] of WASM_FILES) {
+		initModuleLocally(key, mods[key]);
+	}
+}
 
 function resolveCandidateUrls(filename: string, scope?: string): string[] {
 	const out: string[] = [];
@@ -104,32 +155,29 @@ export function getOrLoadPrecompiledWasmModule(
 	key: keyof PrecompiledVdomWasmModules,
 	scope?: string,
 ): Promise<WebAssembly.Module | undefined> {
-	if (compiledModules[key]) return Promise.resolve(compiledModules[key]);
-	const existing = modulePromises[key];
-	if (existing) return existing;
+	const cache = getSharedWasmCache();
+	if (cache.compiledModules[key]) {
+		initModuleLocally(key, cache.compiledModules[key]);
+		return Promise.resolve(cache.compiledModules[key]);
+	}
+	const existing = cache.modulePromises[key];
+	if (existing) {
+		return existing.then((mod) => {
+			initModuleLocally(key, mod);
+			return mod;
+		});
+	}
 	const filename = WASM_FILENAMES[key];
 	const promise = fetchAndCompile(filename, scope).then((mod) => {
 		if (mod) {
-			compiledModules[key] = mod;
-			if (key === 'scopedCss') {
-				try {
-					initScopedCssWasm(mod);
-				} catch {
-					// Ignore if instantiation fails on host thread.
-				}
-			} else if (key === 'vdomCore') {
-				try {
-					initVdomCoreWasm(mod);
-				} catch {
-					// Ignore if instantiation fails on host thread.
-				}
-			}
+			cache.compiledModules[key] = mod;
+			initModuleLocally(key, mod);
 		} else {
-			delete modulePromises[key];
+			delete cache.modulePromises[key];
 		}
 		return mod;
 	});
-	modulePromises[key] = promise;
+	cache.modulePromises[key] = promise;
 	return promise;
 }
 
@@ -140,19 +188,25 @@ export function getOrLoadPrecompiledWasmModule(
 export function loadPrecompiledVdomWasmModules(
 	scope?: string,
 ): Promise<PrecompiledVdomWasmModules> {
-	if (loadPromise) return loadPromise;
-	loadPromise = (async () => {
+	const cache = getSharedWasmCache();
+	if (cache.loadPromise) {
+		return cache.loadPromise.then((mods) => {
+			initCachedModulesLocally(mods);
+			return mods;
+		});
+	}
+	cache.loadPromise = (async () => {
 		await Promise.all(
 			WASM_FILES.map(([key]) => getOrLoadPrecompiledWasmModule(key, scope)),
 		);
-		return compiledModules;
+		return cache.compiledModules;
 	})();
-	return loadPromise;
+	return cache.loadPromise;
 }
 
 /** Returns any already-compiled modules synchronously (non-blocking). */
 export function getCachedVdomWasmModules(): PrecompiledVdomWasmModules {
-	return compiledModules;
+	return getSharedWasmCache().compiledModules;
 }
 
 /**
@@ -178,11 +232,13 @@ export function sendWasmModulesToWorker(
 			// Ignore terminated worker errors.
 		}
 	};
+	const { compiledModules } = getSharedWasmCache();
 	if (
 		compiledModules.lowerer &&
 		compiledModules.scopedCss &&
 		compiledModules.vdomCore
 	) {
+		initCachedModulesLocally(compiledModules);
 		post(compiledModules);
 		return;
 	}

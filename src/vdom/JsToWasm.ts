@@ -30,7 +30,7 @@
  *   listeners to `__vdom_invoke` without re-running `__vdom_main()`.
  */
 
-import { fnv1a64UrlHash } from '../edgeBundleWire';
+import { fnv1a64UrlHash } from '../edgeBundleHash';
 import { SSR_NODE_ID_ATTR } from './HeapSuspend';
 import { compileJsWithRust, initJs2Wasm } from './js2wasmLoader';
 import {
@@ -154,6 +154,9 @@ const TAG_HI_UNDEF = 0xfff80001;
 const TAG_HI_NULL = 0xfff80002;
 const TAG_HI_BOOL = 0xfff80003;
 const TAG_HI_STR = 0xfff80004;
+const TAG_HI_OBJ = 0xfff80005;
+const TAG_HI_ARR = 0xfff80006;
+const TAG_HI_CLOSURE = 0xfff80007;
 const TAG_HI_DOM = 0xfff80008;
 
 const VAL_UNDEF = 0xfff8000100000000n;
@@ -267,6 +270,9 @@ function unboxWasmValToJs(
 	val: bigint,
 	memory: WebAssembly.Memory,
 	doc: VirtualDocument,
+	exports?: WasmRuntimeExports | null,
+	debugInfo?: WasmDebugInfo,
+	seen?: Map<number, unknown>,
 ): unknown {
 	const u = val & 0xffffffffffffffffn;
 	const tagHi = Number((u >> 32n) & 0xffffffffn);
@@ -285,6 +291,90 @@ function unboxWasmValToJs(
 			return textDecoder.decode(
 				new Uint8Array(memory.buffer, payload + 8, len),
 			);
+		}
+		case TAG_HI_OBJ: {
+			const dv = getMemoryDataView(memory);
+			if (payload === 0 || payload + 16 > dv.byteLength) return {};
+			const memo = seen ?? new Map<number, unknown>();
+			if (memo.has(payload)) return memo.get(payload);
+			const count = dv.getUint32(payload + 4, true);
+			const entriesPtr = dv.getUint32(payload + 12, true);
+			const obj: Record<string, unknown> = {};
+			memo.set(payload, obj);
+			for (let i = 0; i < count; i++) {
+				const entryPtr = entriesPtr + i * 16;
+				if (entryPtr + 16 > dv.byteLength) break;
+				const keyStrPtr = dv.getUint32(entryPtr, true);
+				if (keyStrPtr === 0 || keyStrPtr + 8 > dv.byteLength) continue;
+				const keyLen = dv.getUint32(keyStrPtr + 4, true);
+				if (keyStrPtr + 8 + keyLen > dv.byteLength) continue;
+				const key = textDecoder.decode(
+					new Uint8Array(memory.buffer, keyStrPtr + 8, keyLen),
+				);
+				const entryVal = dv.getBigUint64(entryPtr + 8, true);
+				obj[key] = unboxWasmValToJs(
+					entryVal,
+					memory,
+					doc,
+					exports,
+					debugInfo,
+					memo,
+				);
+			}
+			return obj;
+		}
+		case TAG_HI_ARR: {
+			const dv = getMemoryDataView(memory);
+			if (payload === 0 || payload + 16 > dv.byteLength) return [];
+			const memo = seen ?? new Map<number, unknown>();
+			if (memo.has(payload)) return memo.get(payload);
+			const len = dv.getUint32(payload + 4, true);
+			const itemsPtr = dv.getUint32(payload + 12, true);
+			const arr: unknown[] = new Array(len);
+			memo.set(payload, arr);
+			for (let i = 0; i < len; i++) {
+				const itemPtr = itemsPtr + i * 8;
+				if (itemPtr + 8 > dv.byteLength) break;
+				arr[i] = unboxWasmValToJs(
+					dv.getBigUint64(itemPtr, true),
+					memory,
+					doc,
+					exports,
+					debugInfo,
+					memo,
+				);
+			}
+			return arr;
+		}
+		case TAG_HI_CLOSURE: {
+			const dv = getMemoryDataView(memory);
+			const fnTableIdx =
+				payload !== 0 && payload + 8 <= dv.byteLength
+					? dv.getUint32(payload + 4, true)
+					: 0;
+			const fnInfo = debugInfo?.functions[fnTableIdx];
+			const fnSource =
+				fnInfo?.source ?? `function () { [wasm closure #${fnTableIdx}] }`;
+			const fnName =
+				fnInfo?.name && fnInfo.name !== '<anonymous>' ? fnInfo.name : '';
+			const handle = function (...args: number[]): number {
+				if (!exports) return Number.NaN;
+				return exports.__vdom_invoke(
+					payload,
+					args.length > 0 ? args[0] : Number.NaN,
+				);
+			} as unknown as WasmClosureHandle;
+			Object.defineProperties(handle, {
+				name: { value: fnName, configurable: true },
+				closurePtr: { value: payload, enumerable: true },
+				fnTableIdx: { value: fnTableIdx, enumerable: true },
+				toString: {
+					value: () => fnSource,
+					configurable: true,
+					writable: true,
+				},
+			});
+			return handle;
 		}
 		case TAG_HI_DOM:
 			return resolveNodeById(doc, payload);
@@ -498,7 +588,13 @@ export function createVirtualDomWasmHost(
 					global_set: (namePtr: number, nameLen: number, val: bigint): void => {
 						if (!boundExports) return;
 						const name = readUtf8(namePtr, nameLen);
-						globals[name] = unboxWasmValToJs(val, boundExports.memory, doc);
+						globals[name] = unboxWasmValToJs(
+							val,
+							boundExports.memory,
+							doc,
+							boundExports,
+							boundDebugInfo,
+						);
 					},
 					global_call: (
 						namePtr: number,
@@ -510,8 +606,20 @@ export function createVirtualDomWasmHost(
 						const name = readUtf8(namePtr, nameLen);
 						const fn = globals[name];
 						if (typeof fn !== 'function') return VAL_UNDEF;
-						const a0 = unboxWasmValToJs(arg0, boundExports.memory, doc);
-						const a1 = unboxWasmValToJs(arg1, boundExports.memory, doc);
+						const a0 = unboxWasmValToJs(
+							arg0,
+							boundExports.memory,
+							doc,
+							boundExports,
+							boundDebugInfo,
+						);
+						const a1 = unboxWasmValToJs(
+							arg1,
+							boundExports.memory,
+							doc,
+							boundExports,
+							boundDebugInfo,
+						);
 						const callArgs: unknown[] = [];
 						if (arg1 !== VAL_UNDEF) {
 							callArgs.push(a0, a1);

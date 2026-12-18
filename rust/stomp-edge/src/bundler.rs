@@ -6,7 +6,7 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BinaryHeap, HashSet};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 #[cfg(feature = "ready")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -563,14 +563,17 @@ fn is_internal_bundle_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("x-stomp-viewport") || name.eq_ignore_ascii_case("x-stomp-screen")
 }
 
+const WS_POST_SUB_GRACE_MS: u64 = 150;
+
 fn spawn_ws_pre_dial(
     target_url: &str,
     pool: &Arc<WsHandoffPool>,
     req_ua: Option<&str>,
     ws_egress_check: Option<&EgressCheckFn>,
     dial_timeout: Duration,
-) -> Vec<std::thread::JoinHandle<Option<WsHandoffAnnouncement>>> {
-    let mut handles = Vec::new();
+    tx: &mpsc::Sender<Option<WsHandoffAnnouncement>>,
+) -> usize {
+    let mut spawned = 0usize;
     let targets = pre_dial_targets_for_url(target_url);
     for target in targets {
         let p = pool.clone();
@@ -578,19 +581,23 @@ fn spawn_ws_pre_dial(
         let origin = target.origin;
         let ua = req_ua.map(str::to_owned);
         let egress = ws_egress_check.cloned();
-        handles.push(std::thread::spawn(move || {
-            p.pre_dial(
-                &ws_url,
-                &origin,
-                ua.as_deref(),
-                egress.as_ref(),
-                dial_timeout,
-                FIRST_FRAME_WAIT,
-            )
-            .ok()
-        }));
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let res = p
+                .pre_dial(
+                    &ws_url,
+                    &origin,
+                    ua.as_deref(),
+                    egress.as_ref(),
+                    dial_timeout,
+                    FIRST_FRAME_WAIT,
+                )
+                .ok();
+            let _ = tx.send(res);
+        });
+        spawned += 1;
     }
-    handles
+    spawned
 }
 
 fn sanitize_and_stamp_request_headers(
@@ -839,17 +846,19 @@ where
     let viewport = parse_viewport_hints(&req.headers);
     let color_scheme = parse_color_scheme_hint(&req.headers).unwrap_or("");
     let want_ssr = (req.flags & FLAG_SSR) != 0;
-    let mut ws_handles: Vec<std::thread::JoinHandle<Option<WsHandoffAnnouncement>>> = Vec::new();
+    let (ws_tx, ws_rx) = mpsc::channel::<Option<WsHandoffAnnouncement>>();
+    let mut ws_pending: usize = 0;
     if let Some(pool) = ws_pool.as_ref() {
         let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
             .max(Duration::from_millis(1000))
             .min(DEFAULT_DIAL_TIMEOUT);
-        ws_handles = spawn_ws_pre_dial(
+        ws_pending = spawn_ws_pre_dial(
             &req.url,
             pool,
             req_ua.as_deref(),
             ws_egress_check.as_ref(),
             dial_timeout,
+            &ws_tx,
         );
     }
 
@@ -962,20 +971,22 @@ where
     let is_html = doc_resp.content_type.is_empty()
         || doc_resp.content_type.to_ascii_lowercase().contains("html");
 
-    if ws_handles.is_empty() && doc_final_url != req.url {
+    if ws_pending == 0 && doc_final_url != req.url {
         if let Some(pool) = ws_pool.as_ref() {
             let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
                 .max(Duration::from_millis(1000))
                 .min(DEFAULT_DIAL_TIMEOUT);
-            ws_handles = spawn_ws_pre_dial(
+            ws_pending = spawn_ws_pre_dial(
                 &doc_final_url,
                 pool,
                 req_ua.as_deref(),
                 ws_egress_check.as_ref(),
                 dial_timeout,
+                &ws_tx,
             );
         }
     }
+    drop(ws_tx);
 
     // 2. Discover subresources from HTTP Link headers + HTML.
     let mut seen_urls: HashSet<String> = HashSet::new();
@@ -1065,17 +1076,21 @@ where
             return Err("client aborted during HTML emit".into());
         }
         // Emit any already-completed WS handoff immediately after HTML without waiting.
-        let mut still_running = Vec::new();
-        for h in ws_handles.drain(..) {
-            if h.is_finished() {
-                if let Ok(Some(ann)) = h.join() {
-                    let _ = emit_ws_announcement(ann);
+        while ws_pending > 0 {
+            match ws_rx.try_recv() {
+                Ok(maybe_ann) => {
+                    ws_pending -= 1;
+                    if let Some(ann) = maybe_ann {
+                        let _ = emit_ws_announcement(ann);
+                    }
                 }
-            } else {
-                still_running.push(h);
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    ws_pending = 0;
+                    break;
+                }
             }
         }
-        ws_handles = still_running;
         let _ = emit_manifest(&wave1_manifest_urls);
         for ack in &cache_hit_acks {
             if !emit_entry(ack, false) {
@@ -1093,13 +1108,14 @@ where
     let ready_imgs: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
     let ready_js_files: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
     let collect_ready_assets = ready_rule.is_some();
+    let ready_collecting = AtomicBool::new(collect_ready_assets);
     #[cfg(feature = "ready")]
     let collect_ready_imgs = collect_ready_assets && !img_data_csp_blocked;
     #[cfg(not(feature = "ready"))]
     let collect_ready_imgs = false;
 
     let collect_asset = |req_url: &str, entry: &BundleEntry| {
-        if !collect_ready_assets
+        if !ready_collecting.load(Ordering::Relaxed)
             || !(200..300).contains(&entry.status)
             || entry.payload.is_empty()
             || entry.encoding != ENCODING_RAW
@@ -1264,40 +1280,78 @@ where
         Condvar::new(),
     );
 
+    let sub_done = AtomicBool::new(false);
     std::thread::scope(|s| {
-        // Forward any in-flight WS handoffs immediately once HTML is emitted (without waiting
-        // for subresource workers to finish).
-        let pending_ws = std::mem::take(&mut ws_handles);
-        let ws_forwarders: Vec<_> = pending_ws
-            .into_iter()
-            .map(|h| {
-                let gate_ref = &html_emitted_gate;
-                let emit_ws_ref = &emit_ws_announcement;
-                let aborted_ref = &aborted;
-                s.spawn(move || {
-                    if let Ok(Some(ann)) = h.join() {
-                        let (mu, cv) = gate_ref;
-                        let mut emitted = mu.lock().unwrap_or_else(|e| e.into_inner());
-                        while !*emitted && !aborted_ref.load(Ordering::Relaxed) {
-                            emitted = cv.wait(emitted).unwrap_or_else(|e| e.into_inner());
-                        }
-                        drop(emitted);
-                        if !aborted_ref.load(Ordering::Relaxed) {
-                            let _ = emit_ws_ref(ann);
+        // Forward in-flight WS handoffs immediately once HTML is emitted without letting a slow
+        // dial hold ENTRY_TRAILER open past a short post-subresource grace or client abort.
+        let ws_forwarder = if ws_pending > 0 {
+            let gate_ref = &html_emitted_gate;
+            let emit_ws_ref = &emit_ws_announcement;
+            let aborted_ref = &aborted;
+            let sub_done_ref = &sub_done;
+            Some(s.spawn(move || {
+                let mut remaining = ws_pending;
+                {
+                    let (mu, cv) = gate_ref;
+                    let mut emitted = mu.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*emitted && !aborted_ref.load(Ordering::Relaxed) {
+                        let (next, _) = cv
+                            .wait_timeout(emitted, Duration::from_millis(25))
+                            .unwrap_or_else(|e| e.into_inner());
+                        emitted = next;
+                        if sub_done_ref.load(Ordering::Acquire) {
+                            break;
                         }
                     }
-                })
-            })
-            .collect();
+                }
+                let mut grace_deadline: Option<Instant> = None;
+                while remaining > 0 && !aborted_ref.load(Ordering::Relaxed) {
+                    if sub_done_ref.load(Ordering::Acquire) {
+                        let dl = *grace_deadline.get_or_insert_with(|| {
+                            (Instant::now() + Duration::from_millis(WS_POST_SUB_GRACE_MS))
+                                .min(sub_deadline)
+                        });
+                        if Instant::now() >= dl {
+                            while remaining > 0 {
+                                match ws_rx.try_recv() {
+                                    Ok(maybe_ann) => {
+                                        remaining -= 1;
+                                        if let Some(ann) = maybe_ann {
+                                            let _ = emit_ws_ref(ann);
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    match ws_rx.recv_timeout(Duration::from_millis(25)) {
+                        Ok(maybe_ann) => {
+                            remaining -= 1;
+                            if let Some(ann) = maybe_ann {
+                                let _ = emit_ws_ref(ann);
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            }))
+        } else {
+            None
+        };
 
         if initial_total == 0 {
             if collect_ready_assets {
+                ready_collecting.store(false, Ordering::Release);
                 emit_ready_and_html(&[], &[], &[]);
             }
         } else {
             let worker_count = config.max_workers.min(initial_total.max(1)).max(1);
             let ready_deadline =
                 (Instant::now() + Duration::from_millis(READY_INLINE_BUDGET_MS)).min(sub_deadline);
+            let mut worker_handles = Vec::with_capacity(worker_count);
 
             for _ in 0..worker_count {
                 let queue_pair_ref = &queue_pair;
@@ -1305,15 +1359,15 @@ where
                 let doc_set_cookies_ref = &doc_set_cookies;
                 let doc_url_ref = &doc_final_url;
                 let emit_ref = &emit_entry;
-                let emit_manifest_ref = &emit_manifest;
                 let aborted_ref = &aborted;
                 let bundle_bytes_ref = &total_bundle_bytes;
                 let collect_ref = &collect_asset;
+                let ready_collecting_ref = &ready_collecting;
                 let gate_ref = &gate_pair;
                 let client_cache_ref = &client_cache;
                 let skipped_cached_ref = &skipped_cached;
 
-                s.spawn(move || loop {
+                worker_handles.push(s.spawn(move || loop {
                     if aborted_ref.load(Ordering::Relaxed)
                         || Instant::now() >= sub_deadline
                         || bundle_bytes_ref.load(Ordering::Relaxed) >= config.max_bundle_bytes
@@ -1379,6 +1433,7 @@ where
                         entry_codec,
                         Some(sub_deadline),
                         bundle_bytes_ref,
+                        ready_collecting_ref.load(Ordering::Acquire),
                     );
 
                     // Discover nested CSS @import (depth <= 2), @font-face, and CSS icons immediately.
@@ -1449,17 +1504,46 @@ where
                     }
 
                     if !new_manifest_urls.is_empty() {
-                        let (mu, _) = gate_ref;
-                        let can_emit = mu.lock().unwrap_or_else(|e| e.into_inner()).html_emitted;
-                        if can_emit {
-                            let _ = emit_manifest_ref(&new_manifest_urls);
+                        let payload = encode_manifest_payload(&new_manifest_urls);
+                        if !payload.is_empty() {
+                            let manifest_entry = BundleEntry {
+                                entry_type: ENTRY_MANIFEST,
+                                encoding: ENCODING_RAW,
+                                status: 200,
+                                url_hash: fnv1a_64_url(doc_url_ref),
+                                final_url: doc_url_ref.to_owned(),
+                                content_type: "text/plain; charset=utf-8".into(),
+                                headers: Vec::new(),
+                                payload,
+                            };
+                            let emit_now = {
+                                let (mu, _) = gate_ref;
+                                let mut g = mu.lock().unwrap_or_else(|e| e.into_inner());
+                                if g.html_emitted {
+                                    Some(manifest_entry)
+                                } else {
+                                    g.buffered.push(manifest_entry);
+                                    None
+                                }
+                            };
+                            if let Some(m) = emit_now {
+                                let _ = emit_ref(&m, false);
+                            }
                         }
                     }
-                    for ack in &new_cache_acks {
-                        let (mu, _) = gate_ref;
-                        let can_emit = mu.lock().unwrap_or_else(|e| e.into_inner()).html_emitted;
-                        if can_emit {
-                            if !emit_ref(ack, false) {
+                    for ack in new_cache_acks {
+                        let emit_now = {
+                            let (mu, _) = gate_ref;
+                            let mut g = mu.lock().unwrap_or_else(|e| e.into_inner());
+                            if g.html_emitted {
+                                Some(ack)
+                            } else {
+                                g.buffered.push(ack);
+                                None
+                            }
+                        };
+                        if let Some(a) = emit_now {
+                            if !emit_ref(&a, false) {
                                 break;
                             }
                         }
@@ -1488,7 +1572,7 @@ where
                             break;
                         }
                     }
-                });
+                }));
             }
 
             if collect_ready_assets {
@@ -1509,6 +1593,8 @@ where
                     }
                 }
 
+                // Stop post-Ready asset collection before taking snapshots.
+                ready_collecting.store(false, Ordering::Release);
                 // Use std::mem::take to avoid cloning collected CSS/image/JS payloads.
                 let css_snap = std::mem::take(&mut *ready_css.lock().unwrap_or_else(|e| e.into_inner()));
                 let img_snap = std::mem::take(&mut *ready_imgs.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1527,9 +1613,14 @@ where
                     }
                 }
             }
+
+            for wh in worker_handles {
+                let _ = wh.join();
+            }
         }
 
-        for wf in ws_forwarders {
+        sub_done.store(true, Ordering::Release);
+        if let Some(wf) = ws_forwarder {
             let _ = wf.join();
         }
     });
@@ -1581,6 +1672,7 @@ fn fetch_or_cache_subresource<F: Fetcher>(
     entry_codec: EntryCodec,
     deadline: Option<Instant>,
     total_bundle_bytes: &AtomicUsize,
+    ready_collecting_now: bool,
 ) -> BundleEntry {
     let url_hash = fnv1a_64_url(&res.url);
     let cache_key = if let Some(origin) = header_value(headers, "origin") {
@@ -1623,7 +1715,8 @@ fn fetch_or_cache_subresource<F: Fetcher>(
     }
 
     let allow_raw_br = matches!(entry_codec, EntryCodec::Brotli(_))
-        && matches!(res.entry_type, ENTRY_JS | ENTRY_FONT | ENTRY_ICON);
+        && (res.entry_type == ENTRY_FONT
+            || (!ready_collecting_now && matches!(res.entry_type, ENTRY_JS | ENTRY_ICON)));
     let req = FetchRequest {
         url: res.url.clone(),
         method: "GET".into(),
@@ -1988,5 +2081,111 @@ mod tests {
         assert!(elapsed < 250, "ENTRY_HTML stalled for {elapsed}ms");
         assert!(frames.iter().any(|e| e.entry_type == ENTRY_DOM_SNAPSHOT));
         assert!(frames.iter().any(|e| e.entry_type == ENTRY_MANIFEST));
+    }
+
+    #[test]
+    fn ready_buffers_nested_css_manifest_and_acks_and_decodes_js_for_ready() {
+        struct NestedCssFetcher {
+            js_passthrough_flags: Mutex<Vec<bool>>,
+        }
+        impl Fetcher for NestedCssFetcher {
+            fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse, FetchError> {
+                self.fetch_with_passthrough(req, false)
+            }
+            fn fetch_with_passthrough(
+                &self,
+                req: &FetchRequest,
+                allow_raw_br: bool,
+            ) -> Result<FetchResponse, FetchError> {
+                if req.url.ends_with("/app.js") {
+                    self.js_passthrough_flags.lock().unwrap().push(allow_raw_br);
+                    return Ok(FetchResponse {
+                        status: 200,
+                        final_url: req.url.clone(),
+                        content_type: "application/javascript".into(),
+                        headers: vec![],
+                        body: b"window.__ready_js = 1;".to_vec(),
+                    });
+                }
+                if req.url == "https://duckduckgo.com/" {
+                    return Ok(FetchResponse {
+                        status: 200,
+                        final_url: req.url.clone(),
+                        content_type: "text/html".into(),
+                        headers: vec![],
+                        body: br#"<html><head>
+                            <link rel="stylesheet" href="https://duckduckgo.com/base.css">
+                            <script src="https://duckduckgo.com/app.js"></script>
+                        </head><body>ok</body></html>"#
+                            .to_vec(),
+                    });
+                }
+                if req.url.ends_with("/base.css") {
+                    std::thread::sleep(Duration::from_millis(40));
+                    return Ok(FetchResponse {
+                        status: 200,
+                        final_url: req.url.clone(),
+                        content_type: "text/css".into(),
+                        headers: vec![],
+                        body: br#"@import url("/nested.css"); @font-face { font-family: "F"; src: url("/cached.woff2"); }"#.to_vec(),
+                    });
+                }
+                Ok(FetchResponse {
+                    status: 200,
+                    final_url: req.url.clone(),
+                    content_type: "text/css".into(),
+                    headers: vec![],
+                    body: b"body{color:#222}".to_vec(),
+                })
+            }
+        }
+
+        let cached_font_hash = fnv1a_64_url("https://duckduckgo.com/cached.woff2");
+        let key = [0x44u8; 16];
+        let req = PageBundleRequest {
+            key,
+            version: WIRE_VERSION,
+            flags: FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS | FLAG_SSR | FLAG_BROTLI,
+            url: "https://duckduckgo.com/".into(),
+            method: "GET".into(),
+            headers: vec![],
+            cache_hashes: vec![cached_font_hash],
+            body: vec![],
+        };
+        let wire_req = encode_request(&req).unwrap();
+        let rkey = response_key(&key);
+        let fetcher = NestedCssFetcher {
+            js_passthrough_flags: Mutex::new(Vec::new()),
+        };
+        let mut manifest_urls = Vec::new();
+        let mut ack_hashes = Vec::new();
+        bundle_page(
+            &wire_req,
+            &BundlerConfig::default(),
+            &fetcher,
+            None,
+            None,
+            |c, _| {
+                let (e, _) = decode_response_frame(c, &rkey).unwrap();
+                if e.entry_type == ENTRY_MANIFEST {
+                    manifest_urls.extend(decode_manifest_payload(&e.payload).unwrap());
+                } else if e.entry_type == ENTRY_CACHE_HIT_ACK {
+                    ack_hashes.push(e.url_hash);
+                }
+                0
+            },
+        )
+        .unwrap();
+
+        assert!(
+            manifest_urls.iter().any(|u| u.ends_with("/nested.css")),
+            "nested @import must be emitted in buffered ENTRY_MANIFEST: {manifest_urls:?}"
+        );
+        assert!(
+            ack_hashes.contains(&cached_font_hash),
+            "nested @font-face cache hit ack must be buffered and emitted: {ack_hashes:?}"
+        );
+        let js_flags = fetcher.js_passthrough_flags.lock().unwrap();
+        assert_eq!(js_flags.as_slice(), &[false], "ENTRY_JS must not pass through raw brotli during ready collection");
     }
 }

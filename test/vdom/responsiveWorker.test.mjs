@@ -503,25 +503,26 @@ describe('Responsive images (srcset & <picture><source>)', () => {
 			assert.equal(sources.length, 1);
 			assert.equal(imgs.length, 1);
 
-			// All candidate URLs were fetched through loadAssetBlobUrl (zero external URL leaks)
+			// Only the single best DPR/width-matched candidate is fetched through loadAssetBlobUrl (zero external URL leaks)
 			assert.equal(
 				sources[0].getAttribute('srcset'),
-				'blob:https://host.local/desktop-1x 1x, blob:https://host.local/desktop-2x 2x',
+				'blob:https://host.local/desktop-1x 1x',
 			);
 			assert.equal(
 				imgs[0].getAttribute('srcset'),
-				'blob:https://host.local/hero-400 400w, blob:https://host.local/hero-800 800w',
+				'blob:https://host.local/hero-800 800w',
 			);
 			assert.equal(
 				imgs[0].getAttribute('src'),
 				'blob:https://host.local/fallback',
 			);
 			assert.ok(
-				fetchedUrls.includes('https://cdn.example/w_400,c_scale/hero.jpg'),
-			);
-			assert.ok(
 				fetchedUrls.includes('https://cdn.example/w_800,c_scale/hero.jpg'),
 			);
+			assert.ok(
+				!fetchedUrls.includes('https://cdn.example/w_400,c_scale/hero.jpg'),
+			);
+			assert.ok(!fetchedUrls.includes('https://img.example/desktop-2x.webp'));
 
 			// <source media="(width >= 800px)"> evaluates against container width (1024 -> all, 500 -> not all)
 			assert.equal(sources[0].getAttribute('media'), 'all');

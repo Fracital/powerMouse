@@ -147,6 +147,7 @@ import {
 import { createRestrictedWindowProxy } from './WindowProxy';
 import { installWorkerBrowserParityApis } from './WorkerBrowserParityApis';
 import {
+	canvasHostElementMap,
 	installWorkerGraphicsMediaApis,
 	registerMediaSourceObjectUrl,
 	VirtualMediaSource,
@@ -5051,16 +5052,7 @@ export function installWorkerDomGlobals(
 				el.localName === 'canvas' &&
 				(name === 'width' || name === 'height')
 			) {
-				const backing =
-					canvasBackings.get(el) ??
-					(resolveWorkerCanvasCtor?.() ? getCanvasBacking(el) : undefined);
-				if (backing) {
-					const fallback = name === 'width' ? 300 : 150;
-					backing[name] =
-						newValue !== null && Number.isFinite(Number(newValue))
-							? Math.max(0, Math.trunc(Number(newValue)))
-							: fallback;
-				}
+				syncCanvasBackingDimension(el, name, newValue);
 			}
 			if (!upgradedElements.has(el)) return;
 			const observed = customElementObserved.get(el.localName);
@@ -9230,33 +9222,78 @@ export function installWorkerDomGlobals(
 		| (() => (new (w?: number, h?: number) => VirtualHTMLCanvasElement) | null)
 		| null = null;
 
+	const parseCanvasAttrDim = (raw: string | null, fallback: number): number => {
+		if (raw === null) return fallback;
+		const parsed = Number.parseInt(raw.trim(), 10);
+		return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+	};
+
+	const syncCanvasBackingDimension = (
+		el: VirtualElement,
+		name: 'width' | 'height',
+		newValue: string | null,
+	): void => {
+		const backing =
+			canvasBackings.get(el) ??
+			(resolveWorkerCanvasCtor?.() ? getCanvasBacking(el) : undefined);
+		if (!backing) return;
+		const fallback = name === 'width' ? 300 : 150;
+		const nextDim = parseCanvasAttrDim(newValue, fallback);
+		backing[name] = nextDim;
+		const nativeOffscreen = (
+			backing as VirtualHTMLCanvasElement & {
+				getNativeOffscreen?: () => OffscreenCanvas | null;
+			}
+		).getNativeOffscreen?.();
+		if (nativeOffscreen && nativeOffscreen[name] !== nextDim) {
+			try {
+				nativeOffscreen[name] = nextDim;
+			} catch {
+				// Ignore if offscreen cannot be resized.
+			}
+		}
+	};
+
 	const getCanvasBacking = (el: VirtualElement): VirtualHTMLCanvasElement => {
 		let backing = canvasBackings.get(el);
-		if (backing) return backing;
+		if (backing) {
+			if (el.nodeId > 0) {
+				(backing as VirtualHTMLCanvasElement & { nodeId?: number }).nodeId =
+					el.nodeId;
+			}
+			return backing;
+		}
 		const Ctor = resolveWorkerCanvasCtor?.();
 		if (!Ctor) {
 			throw new TypeError('HTMLCanvasElement backing is not initialized');
 		}
-		const wAttr = el.getAttribute('width');
-		const hAttr = el.getAttribute('height');
-		const w =
-			wAttr !== null && Number.isFinite(Number(wAttr))
-				? Math.max(0, Math.trunc(Number(wAttr)))
-				: 300;
-		const h =
-			hAttr !== null && Number.isFinite(Number(hAttr))
-				? Math.max(0, Math.trunc(Number(hAttr)))
-				: 150;
+		const w = parseCanvasAttrDim(el.getAttribute('width'), 300);
+		const h = parseCanvasAttrDim(el.getAttribute('height'), 150);
 		backing = new Ctor(w, h);
 		(backing as VirtualHTMLCanvasElement & { nodeId?: number }).nodeId =
 			el.nodeId;
 		canvasBackings.set(el, backing);
+		canvasHostElementMap.set(backing, el);
 		return backing;
 	};
 
 	class BridgeHTMLCanvasElement extends BridgeHTMLElement {
 		constructor(ownerDocument?: VirtualDocument, nodeId?: number) {
 			super(ownerDocument ?? doc, nodeId ?? -1, 'canvas');
+		}
+
+		override setAttribute(name: string, value: string): void {
+			const key = name.toLowerCase();
+			if (syncingCanvasAttr || (key !== 'width' && key !== 'height')) {
+				super.setAttribute(name, value);
+				return;
+			}
+			const strVal = String(value);
+			const prev = this.getAttribute(key);
+			super.setAttribute(name, strVal);
+			if (prev !== strVal && this.ownerDocument !== doc) {
+				syncCanvasBackingDimension(this, key, strVal);
+			}
 		}
 
 		get width(): number {

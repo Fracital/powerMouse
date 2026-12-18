@@ -130,21 +130,34 @@ export function initScopedCssWasm(
 	if (!input) {
 		return tryLoadNodeSync() !== null;
 	}
-	const mod =
-		input instanceof WebAssembly.Module
-			? input
-			: new WebAssembly.Module(
-					input instanceof Uint8Array
-						? (input.buffer.slice(
-								input.byteOffset,
-								input.byteOffset + input.byteLength,
-							) as ArrayBuffer)
-						: input,
-				);
-	cachedModule = mod;
-	const inst = new WebAssembly.Instance(mod, {});
-	cachedExports = inst.exports as unknown as ScopedCssWasmExports;
-	return true;
+	try {
+		const mod =
+			input instanceof WebAssembly.Module
+				? input
+				: new WebAssembly.Module(
+						input instanceof Uint8Array
+							? (input.buffer.slice(
+									input.byteOffset,
+									input.byteOffset + input.byteLength,
+								) as ArrayBuffer)
+							: input,
+					);
+		const inst = new WebAssembly.Instance(mod, {});
+		const exp = inst.exports as unknown as Partial<ScopedCssWasmExports>;
+		if (
+			typeof exp.alloc !== 'function' ||
+			typeof exp.dealloc !== 'function' ||
+			typeof exp.scope_css !== 'function' ||
+			!(exp.memory instanceof WebAssembly.Memory)
+		) {
+			return false;
+		}
+		cachedModule = mod;
+		cachedExports = exp as ScopedCssWasmExports;
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 /**

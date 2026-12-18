@@ -105,9 +105,19 @@ export function initVdomCoreWasm(
 								) as ArrayBuffer)
 							: input,
 					);
-		wasmModule = mod;
 		const inst = new WebAssembly.Instance(mod, {});
-		wasmExports = inst.exports as unknown as VdomCoreWasmExports;
+		const exp = inst.exports as unknown as Partial<VdomCoreWasmExports>;
+		if (
+			typeof exp.alloc !== 'function' ||
+			typeof exp.dealloc !== 'function' ||
+			typeof exp.tokenize_html !== 'function' ||
+			!(exp.memory instanceof WebAssembly.Memory)
+		) {
+			wasmInitAttempted = true;
+			return false;
+		}
+		wasmModule = mod;
+		wasmExports = exp as VdomCoreWasmExports;
 		wasmInitAttempted = true;
 		return true;
 	} catch {

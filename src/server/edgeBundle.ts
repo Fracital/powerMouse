@@ -45,6 +45,8 @@ const DEFAULT_BACKOFF_MS = 60_000;
 const TRANSIENT_BACKOFF_STEPS_MS = [2_000, 5_000, 15_000, 60_000];
 const DEFAULT_CACHE_TTL_MS = 60_000;
 const DEFAULT_HTML_TTL_MS = 15_000;
+const MAX_REDIRECT_HTML_ENTRIES = 16;
+const SWEEP_INTERVAL_MS = 5_000;
 const DEFAULT_MAX_ENTRIES = 512;
 const DEFAULT_MAX_CACHE_BYTES = 32 * 1024 * 1024;
 const DEFAULT_WAIT_TIMEOUT_MS = 600;
@@ -83,6 +85,7 @@ export interface SwPreloadedEntry {
 	headers: Array<[string, string]>;
 	payload: Uint8Array;
 	storedAt: number;
+	cacheUrl?: string;
 }
 
 export interface SwViewportIdentity {
@@ -127,6 +130,7 @@ export interface SwNavigationBundleOptions {
 	allowCookies: boolean;
 	partitionKey?: string;
 	signal?: AbortSignal;
+	bypassCacheManifest?: boolean;
 	waitUntil?: (promise: Promise<unknown>) => void;
 	viewport?: SwViewportIdentity;
 }
@@ -147,6 +151,8 @@ export interface SwMatchSubresourceOptions {
 	policyOrigin?: string | null;
 	sameSite?: boolean;
 	embedderPolicy?: 'unsafe-none' | 'credentialless' | 'require-corp' | null;
+	partitionKey?: string;
+	withCookies?: boolean;
 }
 
 interface NavStreamState {
@@ -172,6 +178,14 @@ function normalizeCacheUrl(
 	} catch {
 		return null;
 	}
+}
+
+function subresourceCacheKey(
+	normKey: string,
+	partitionKey = '',
+	withCookies = false,
+): string {
+	return `${partitionKey}\0${withCookies ? '1' : '0'}\0${normKey}`;
 }
 
 function stripSetCookieHeaders(
@@ -556,6 +570,8 @@ export class SwEdgeBundleManager {
 	private consecutiveFailures = 0;
 	private activeStreams = 0;
 	private subresourceBytes = 0;
+	private lastSweepAt = 0;
+	private readonly payloadRefs = new Map<Uint8Array, number>();
 	private readonly activeNavigations = new Set<NavStreamState>();
 	private readonly subresources = new Map<string, SwPreloadedEntry>();
 	private readonly redirectHtml = new Map<string, SwPreloadedEntry>();
@@ -636,7 +652,9 @@ export class SwEdgeBundleManager {
 
 	clear(): void {
 		this.subresources.clear();
+		this.payloadRefs.clear();
 		this.subresourceBytes = 0;
+		this.lastSweepAt = 0;
 		this.redirectHtml.clear();
 		this.wsHandoffs.clear();
 		for (const nav of this.activeNavigations) {
@@ -701,8 +719,13 @@ export class SwEdgeBundleManager {
 	): Promise<BareResponse | null> {
 		const norm = normalizeCacheUrl(url);
 		if (!norm) return null;
+		const key = subresourceCacheKey(
+			norm.key,
+			opts?.partitionKey ?? '',
+			opts?.withCookies === true,
+		);
 
-		const immediate = this.getFreshSubresource(norm.key);
+		const immediate = this.getFreshSubresource(key);
 		if (immediate) {
 			return isEntryCompatibleWithPolicy(immediate, opts)
 				? buildBareResponseFromEntry(immediate, method)
@@ -720,7 +743,7 @@ export class SwEdgeBundleManager {
 		const startedAt = Date.now();
 		const hasInManifest = (): boolean => {
 			for (const nav of this.activeNavigations) {
-				if (nav.manifestUrls.has(norm.key)) return true;
+				if (nav.manifestUrls.has(key)) return true;
 			}
 			return false;
 		};
@@ -762,7 +785,7 @@ export class SwEdgeBundleManager {
 				}
 			});
 
-			const afterManifest = this.getFreshSubresource(norm.key);
+			const afterManifest = this.getFreshSubresource(key);
 			if (afterManifest) {
 				return isEntryCompatibleWithPolicy(afterManifest, opts)
 					? buildBareResponseFromEntry(afterManifest, method)
@@ -775,7 +798,7 @@ export class SwEdgeBundleManager {
 
 		const remainingMs = Math.max(0, waitCap - (Date.now() - startedAt));
 		if (remainingMs <= 0) {
-			const hit = this.getFreshSubresource(norm.key);
+			const hit = this.getFreshSubresource(key);
 			return hit && isEntryCompatibleWithPolicy(hit, opts)
 				? buildBareResponseFromEntry(hit, method)
 				: null;
@@ -790,19 +813,19 @@ export class SwEdgeBundleManager {
 				resolve(entry);
 			};
 			const timer = setTimeout(() => {
-				const list = this.waiters.get(norm.key);
+				const list = this.waiters.get(key);
 				if (list) {
 					const idx = list.indexOf(finish);
 					if (idx !== -1) list.splice(idx, 1);
-					if (list.length === 0) this.waiters.delete(norm.key);
+					if (list.length === 0) this.waiters.delete(key);
 				}
 				finish(null);
 			}, remainingMs);
 
-			let list = this.waiters.get(norm.key);
+			let list = this.waiters.get(key);
 			if (!list) {
 				list = [];
-				this.waiters.set(norm.key, list);
+				this.waiters.set(key, list);
 			}
 			list.push(finish);
 		});
@@ -891,7 +914,9 @@ export class SwEdgeBundleManager {
 			method: methodUpper,
 			flags: applyCompressionFlags(baseFlags, this.brotli, this.gzip),
 			headers: wireHeaders,
-			cacheHashes: this.cacheManifest.getHashes(),
+			cacheHashes: opts.bypassCacheManifest
+				? []
+				: this.cacheManifest.getHashes(),
 		});
 
 		let response: Response;
@@ -956,10 +981,12 @@ export class SwEdgeBundleManager {
 		};
 		this.activeNavigations.add(navState);
 
+		const navPartitionKey = opts.partitionKey ?? '';
 		const emitResolvedHtmlEntry = async (
 			entry: PageBundleEntry,
 			payloadBytes: Uint8Array,
 			finalUrlStr: string,
+			forceHtmlContentType: boolean,
 			extraCookies?: readonly string[],
 		): Promise<void> => {
 			if (htmlResolved) return;
@@ -972,17 +999,30 @@ export class SwEdgeBundleManager {
 			}
 			topFinalUrl = parsedFinal;
 
-			const cleanHeaders = (
-				await applyBundledEntrySetCookies(
-					entry,
-					parsedFinal,
-					opts.cookies,
-					this.publicSuffix,
-					opts.allowCookies,
-					opts.partitionKey,
-				)
-			).filter(([k]) => k.toLowerCase() !== 'content-type');
-			cleanHeaders.push(['content-type', 'text/html; charset=utf-8']);
+			const appliedHeaders = await applyBundledEntrySetCookies(
+				entry,
+				parsedFinal,
+				opts.cookies,
+				this.publicSuffix,
+				opts.allowCookies,
+				opts.partitionKey,
+			);
+			let cleanHeaders: Array<[string, string]>;
+			let resolvedContentType: string;
+			if (forceHtmlContentType) {
+				cleanHeaders = appliedHeaders.filter(
+					([k]) => k.toLowerCase() !== 'content-type',
+				);
+				resolvedContentType = 'text/html; charset=utf-8';
+				cleanHeaders.push(['content-type', resolvedContentType]);
+			} else {
+				cleanHeaders = appliedHeaders;
+				const headerCt = getEntryHeader(cleanHeaders, 'content-type');
+				resolvedContentType = headerCt || entry.contentType || '';
+				if (!headerCt && resolvedContentType) {
+					cleanHeaders.push(['content-type', resolvedContentType]);
+				}
+			}
 			if (opts.allowCookies && extraCookies && extraCookies.length > 0) {
 				for (const rawCookie of extraCookies) {
 					await opts.cookies
@@ -998,7 +1038,7 @@ export class SwEdgeBundleManager {
 				status: safeStatus,
 				finalUrl: parsedFinal.href,
 				origin: parsedFinal.origin,
-				contentType: 'text/html; charset=utf-8',
+				contentType: resolvedContentType,
 				headers: cleanHeaders,
 				payload: payloadBytes,
 				storedAt: Date.now(),
@@ -1010,7 +1050,7 @@ export class SwEdgeBundleManager {
 				if (parsedFinal.origin === opts.url.origin) {
 					const normFinal = normalizeCacheUrl(parsedFinal.href);
 					if (normFinal) {
-						this.redirectHtml.set(normFinal.key, htmlPreloaded);
+						this.storeRedirectHtml(normFinal.key, htmlPreloaded);
 					}
 				}
 				const redirectHeaders: Array<[string, string]> = [
@@ -1093,6 +1133,7 @@ export class SwEdgeBundleManager {
 				snap.entry,
 				swTextEncoder.encode(hydratedHtml),
 				finalTargetUrl,
+				true,
 				state?.cookies,
 			);
 		};
@@ -1109,7 +1150,13 @@ export class SwEdgeBundleManager {
 					const urls = decodeManifestPayload(entry.payload);
 					for (const u of urls) {
 						const norm = normalizeCacheUrl(u);
-						if (norm) navState.manifestUrls.add(norm.key);
+						if (norm) {
+							const withCookies =
+								opts.allowCookies && norm.origin === topFinalUrl.origin;
+							navState.manifestUrls.add(
+								subresourceCacheKey(norm.key, navPartitionKey, withCookies),
+							);
+						}
 					}
 				} catch {
 					// Ignore malformed manifest payload.
@@ -1207,6 +1254,7 @@ export class SwEdgeBundleManager {
 					entry,
 					entry.payload,
 					entry.finalUrl || opts.url.href,
+					false,
 				);
 				return;
 			}
@@ -1221,12 +1269,26 @@ export class SwEdgeBundleManager {
 					// Wake SW waiters immediately on miss/error status entries instead of stalling 600ms.
 					if (entry.finalUrl) {
 						const missNorm = normalizeCacheUrl(entry.finalUrl);
-						if (missNorm) this.wakeWaiters(missNorm.key, null);
+						if (missNorm) {
+							const missCookies =
+								opts.allowCookies && missNorm.origin === topFinalUrl.origin;
+							this.wakeWaiters(
+								subresourceCacheKey(missNorm.key, navPartitionKey, missCookies),
+								null,
+							);
+						}
 					}
 					const reqUrl = getEntryHeader(entry.headers, 'x-stomp-request-url');
 					if (reqUrl) {
 						const reqNorm = normalizeCacheUrl(reqUrl);
-						if (reqNorm) this.wakeWaiters(reqNorm.key, null);
+						if (reqNorm) {
+							const reqCookies =
+								opts.allowCookies && reqNorm.origin === topFinalUrl.origin;
+							this.wakeWaiters(
+								subresourceCacheKey(reqNorm.key, navPartitionKey, reqCookies),
+								null,
+							);
+						}
 					}
 					return;
 				}
@@ -1257,6 +1319,7 @@ export class SwEdgeBundleManager {
 					contentType: entry.contentType,
 				});
 
+				const storedAt = Date.now();
 				const record: SwPreloadedEntry = {
 					entryType: entry.entryType,
 					status: entry.status,
@@ -1265,9 +1328,17 @@ export class SwEdgeBundleManager {
 					contentType: entry.contentType,
 					headers: storedHeaders,
 					payload: entry.payload,
-					storedAt: Date.now(),
+					storedAt,
+					cacheUrl: norm.href,
 				};
-				this.storeSubresource(norm.key, record);
+				const entryWithCookies =
+					opts.allowCookies && norm.origin === topFinalUrl.origin;
+				const primaryKey = subresourceCacheKey(
+					norm.key,
+					navPartitionKey,
+					entryWithCookies,
+				);
+				this.storeSubresource(primaryKey, record);
 				if (requestUrlHeader) {
 					const reqNorm = normalizeCacheUrl(requestUrlHeader);
 					if (reqNorm && reqNorm.key !== norm.key) {
@@ -1276,7 +1347,17 @@ export class SwEdgeBundleManager {
 							entryType: entry.entryType,
 							contentType: entry.contentType,
 						});
-						this.storeSubresource(reqNorm.key, record);
+						const reqWithCookies =
+							opts.allowCookies && reqNorm.origin === topFinalUrl.origin;
+						const aliasKey = subresourceCacheKey(
+							reqNorm.key,
+							navPartitionKey,
+							reqWithCookies,
+						);
+						this.storeSubresource(aliasKey, {
+							...record,
+							cacheUrl: reqNorm.href,
+						});
 					}
 				}
 			}
@@ -1333,20 +1414,48 @@ export class SwEdgeBundleManager {
 		return htmlPromise;
 	}
 
+	private storeRedirectHtml(key: string, entry: SwPreloadedEntry): void {
+		const now = Date.now();
+		for (const [k, existing] of this.redirectHtml.entries()) {
+			if (now - existing.storedAt > DEFAULT_HTML_TTL_MS) {
+				this.redirectHtml.delete(k);
+			}
+		}
+		if (this.redirectHtml.has(key)) {
+			this.redirectHtml.delete(key);
+		}
+		while (this.redirectHtml.size >= MAX_REDIRECT_HTML_ENTRIES) {
+			const oldest = this.redirectHtml.keys().next().value;
+			if (oldest === undefined) break;
+			this.redirectHtml.delete(oldest);
+		}
+		this.redirectHtml.set(key, entry);
+	}
+
 	private deleteSubresource(key: string, syncManifest = true): void {
 		const prev = this.subresources.get(key);
 		if (!prev) return;
 		this.subresources.delete(key);
-		this.subresourceBytes = Math.max(
-			0,
-			this.subresourceBytes - prev.payload.byteLength,
-		);
-		if (syncManifest && prev.finalUrl) {
-			this.cacheManifest.delete(prev.finalUrl);
+		const refs = (this.payloadRefs.get(prev.payload) ?? 1) - 1;
+		if (refs <= 0) {
+			this.payloadRefs.delete(prev.payload);
+			this.subresourceBytes = Math.max(
+				0,
+				this.subresourceBytes - prev.payload.byteLength,
+			);
+		} else {
+			this.payloadRefs.set(prev.payload, refs);
+		}
+		if (syncManifest) {
+			const manifestUrl = prev.cacheUrl || prev.finalUrl;
+			if (manifestUrl) {
+				this.cacheManifest.delete(manifestUrl);
+			}
 		}
 	}
 
 	private sweepExpiredSubresources(now = Date.now()): void {
+		this.lastSweepAt = now;
 		for (const [key, entry] of this.subresources.entries()) {
 			if (now - entry.storedAt > this.cacheTtlMs) {
 				this.deleteSubresource(key, true);
@@ -1379,14 +1488,22 @@ export class SwEdgeBundleManager {
 
 	private storeSubresource(key: string, entry: SwPreloadedEntry): void {
 		const incomingBytes = entry.payload.byteLength;
+		const existingRefs = this.payloadRefs.get(entry.payload) ?? 0;
+		const addedBytes = existingRefs === 0 ? incomingBytes : 0;
 		if (this.subresources.has(key)) {
 			this.deleteSubresource(key, false);
 		} else {
-			this.sweepExpiredSubresources();
+			const now = Date.now();
+			const overCapacity =
+				this.subresources.size >= this.maxEntries ||
+				this.subresourceBytes + addedBytes > this.maxCacheBytes;
+			if (overCapacity || now - this.lastSweepAt >= SWEEP_INTERVAL_MS) {
+				this.sweepExpiredSubresources(now);
+			}
 			while (
 				this.subresources.size > 0 &&
 				(this.subresources.size >= this.maxEntries ||
-					this.subresourceBytes + incomingBytes > this.maxCacheBytes)
+					this.subresourceBytes + addedBytes > this.maxCacheBytes)
 			) {
 				const oldest = this.subresources.keys().next().value;
 				if (oldest === undefined) break;
@@ -1395,7 +1512,11 @@ export class SwEdgeBundleManager {
 		}
 		if (incomingBytes <= this.maxCacheBytes) {
 			this.subresources.set(key, entry);
-			this.subresourceBytes += incomingBytes;
+			const nextRefs = this.payloadRefs.get(entry.payload) ?? 0;
+			if (nextRefs === 0) {
+				this.subresourceBytes += incomingBytes;
+			}
+			this.payloadRefs.set(entry.payload, nextRefs + 1);
 		}
 
 		this.wakeWaiters(key, entry);

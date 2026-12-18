@@ -348,6 +348,11 @@ describe('ScopedCSS font hoisting, URL rewriting, and selector remapping', () =>
 		assert.ok(reset.includes('container-type: size'));
 		assert.ok(
 			reset.includes(
+				'.vdom-html[data-vdom-bg-propagated], .vdom-body[data-vdom-bg-propagated] { background: none !important; }',
+			),
+		);
+		assert.ok(
+			reset.includes(
 				'.vdom-html { display: flow-root; box-sizing: border-box; width: 100%; min-height: 100%; margin: 0; padding: 0; }',
 			),
 		);
@@ -743,6 +748,8 @@ describe('Dark mode, specificity preservation, WASM ABI parity, and lazy ScopedS
 		const mediaCss = `
 			:root { color-scheme: light dark; }
 			.only-scheme { color-scheme: only dark light; }
+			.var-scheme { color-scheme: var(--cs, light dark); }
+			.nested-var-scheme { color-scheme: var(--a, var(--b, only light dark)); }
 			.ld { color: light-dark(black, white); }
 			@media (color-gamut: p3) and (prefers-contrast: more) and (prefers-reduced-transparency: reduce) and (inverted-colors: inverted) {
 				.hdr { opacity: 1; }
@@ -827,6 +834,24 @@ describe('Dark mode, specificity preservation, WASM ABI parity, and lazy ScopedS
 				assert.equal(mc.hasMediaRules, true);
 				assert.ok(mc.css.includes('color-scheme: dark;'));
 				assert.ok(mc.css.includes('color-scheme: only dark;'));
+				assert.ok(
+					mc.css.includes('color-scheme: var(--cs, dark);'),
+					`useWasm=${useWasm}: ${mc.css}`,
+				);
+				assert.ok(
+					mc.css.includes('color-scheme: var(--a, var(--b, only dark));'),
+					`useWasm=${useWasm}: ${mc.css}`,
+				);
+				const scopeDirect = scopeCSS(
+					'@scope (.card) { color: red; p { color: blue; } }',
+					{ instanceId: 'scope-direct' },
+				);
+				assert.ok(
+					scopeDirect.css.includes(
+						'@scope (.card) { color: red; p { color: blue; } }',
+					),
+					`useWasm=${useWasm}: ${scopeDirect.css}`,
+				);
 				assert.ok(mc.css.includes('.hdr { opacity: 1; }'));
 				assert.ok(mc.css.includes('.calc-ok { display: block; }'));
 				assert.ok(!mc.css.includes('.calc-no'));
@@ -901,5 +926,51 @@ describe('Dark mode, specificity preservation, WASM ABI parity, and lazy ScopedS
 			engine.getComputedStyle(div).getPropertyValue('background'),
 			'',
 		);
+	});
+
+	test('ScopedStyleEngine orders @layer before unlayered rules and recurses into nested, @scope, and @container blocks', () => {
+		const doc = new VirtualDocument('https://example.com');
+		const card = doc.createElement('div');
+		card.setAttribute('class', 'card');
+		const p = doc.createElement('p');
+		const btn = doc.createElement('button');
+		btn.setAttribute('class', 'btn active');
+		card.appendChild(p);
+		card.appendChild(btn);
+		doc.appendChild(card);
+
+		const engine = new ScopedStyleEngine('layer-nest-vp');
+		engine.addStylesheet(`
+			@layer base, theme;
+			@layer theme {
+				div.card.card { color: green; background: white !important; }
+			}
+			@layer base {
+				.card { color: blue; background: black !important; }
+			}
+			.card { color: red; background: gray !important; }
+			@scope (.card) {
+				padding: 8px;
+				p { font-size: 14px; }
+			}
+			@container (min-width: 100px) {
+				.btn {
+					display: inline-flex;
+					&.active { opacity: 0.9; }
+				}
+			}
+		`);
+
+		const cardCs = engine.getComputedStyle(card);
+		assert.equal(cardCs.getPropertyValue('color'), 'red');
+		assert.equal(cardCs.getPropertyValue('background'), 'black');
+		assert.equal(cardCs.getPropertyValue('padding'), '8px');
+		assert.equal(
+			engine.getComputedStyle(p).getPropertyValue('font-size'),
+			'14px',
+		);
+		const btnCs = engine.getComputedStyle(btn);
+		assert.equal(btnCs.getPropertyValue('display'), 'inline-flex');
+		assert.equal(btnCs.getPropertyValue('opacity'), '0.9');
 	});
 });

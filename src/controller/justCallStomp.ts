@@ -409,6 +409,27 @@ async function encoded(
 	};
 }
 
+/**
+ * Detect when a same-origin iframe loaded a non-call-page document (such as a
+ * host 404 page served while the service worker was still activating) so the
+ * caller retries right away instead of waiting PAGE_WAIT_MS for a handshake.
+ */
+function isForeignCallDocument(frame: HTMLIFrameElement): boolean {
+	try {
+		const doc = frame.contentDocument;
+		if (!doc) return false;
+		if (doc.title && doc.title.trim()) return true;
+		if (doc.body && doc.body.textContent && doc.body.textContent.trim())
+			return true;
+		if (doc.body && doc.body.children.length > 0) return true;
+		const scripts = doc.scripts;
+		if (!scripts || scripts.length !== 1 || scripts[0].src) return true;
+		return false;
+	} catch {
+		return false;
+	}
+}
+
 function pageLoad(element: HTMLIFrameElement): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const timer = setTimeout(
@@ -1035,7 +1056,7 @@ export class CalledFrame {
 							},
 						),
 					);
-					if (loaded) {
+					if (loaded && !(at === ownOrigin() && isForeignCallDocument(fresh))) {
 						await until(controller.measureGeometry());
 						pending.routed = routed;
 						// (a file: page's frames, offline.html's, are of an origin
@@ -1057,9 +1078,15 @@ export class CalledFrame {
 							}),
 						);
 					}
-					if (!heard && at === ownOrigin())
-						throw new Error('The call page did not take the call');
-					if (heard && 'failed' in heard) {
+					if (!heard && at === ownOrigin()) {
+						if (
+							refusals < REFUSED_RETRIES &&
+							(how.method ?? 'GET') === 'GET' &&
+							!how.body
+						)
+							again = true;
+						else throw new Error('The call page did not take the call');
+					} else if (heard && 'failed' in heard) {
 						// (a GET, which no refused or failed call sent twice could
 						// change: nothing else is called again)
 						if (
@@ -1087,6 +1114,7 @@ export class CalledFrame {
 							setTimeout(resolve, REFUSED_WAIT_MS * refusals),
 						),
 					);
+					await until(controller.wait().catch(() => {}));
 					continue;
 				}
 				if (!heard) {
