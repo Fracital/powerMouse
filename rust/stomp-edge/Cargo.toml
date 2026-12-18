@@ -27,10 +27,10 @@ rquickjs = { version = "0.15", optional = true }
 webpki-roots = "1"
 
 [features]
-default = ["ready"]
+default = ["ready", "ready-js"]
 # Ready-state page capture, Tier 0 (src/ready.rs): static DOM snapshot, no JS.
 ready = ["dep:html5ever", "dep:markup5ever_rcdom", "dep:sha2"]
-# Tier 1 spike (src/ready_js.rs): QuickJS with a Rust-backed DOM.
+# Tier 1 execution (src/ready_js.rs): QuickJS with a Rust-backed DOM.
 ready-js = ["ready", "dep:rquickjs"]
 
 [profile.release]

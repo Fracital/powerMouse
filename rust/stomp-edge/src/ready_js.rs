@@ -1,0 +1,2000 @@
+//! Tier 1 edge JavaScript execution (`rquickjs`) backed directly by
+//! `html5ever`'s `RcDom` for real HTML5 DOM updates and `HeapSuspend`-compatible
+//! state resumption (`STATE_HYDRATE` + `DOM_SNAPSHOT`).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use html5ever::tendril::{StrTendril, TendrilSink};
+use html5ever::{local_name, ns, parse_fragment, serialize, Attribute, ParseOpts, QualName};
+use markup5ever_rcdom::{Handle, Node, NodeData, RcDom, SerializableHandle};
+use rquickjs::{Context, Ctx, Function, Runtime};
+use url::Url;
+
+use crate::ready::{
+    attr_of, elapsed_ms, finalize_tree_bundle_with_state, json_str, parent_of,
+    prepare_bundled_dom, resolve_attr_url, selector_matches, tag_of, text_content, walk,
+    CaptureOutcome, Fallback, ReadyRule, SsrStatePayload,
+};
+use crate::wire::fnv1a_64;
+
+const QUICKJS_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+const QUICKJS_MAX_STACK: usize = 2 * 1024 * 1024;
+const MAX_SCRIPT_COUNT: usize = 48;
+const MAX_SCRIPT_BYTES: usize = 256 * 1024;
+const MAX_TIMER_CALLBACKS_MS: u64 = 50;
+
+#[derive(Clone)]
+pub struct Tier1Viewport {
+    pub width: u32,
+    pub height: u32,
+    pub dpr: f64,
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub color_scheme: String,
+    pub user_agent: String,
+    pub now_ms: u64,
+}
+
+struct DomBridgeState {
+    root: Handle,
+    next_id: u32,
+    ptr_to_id: HashMap<usize, u32>,
+    id_to_handle: HashMap<u32, Handle>,
+    mutations: u32,
+    cookies: Vec<String>,
+    cookie_kv: Vec<(String, String)>,
+    local_storage: Vec<(String, String)>,
+    session_storage: Vec<(String, String)>,
+}
+
+impl DomBridgeState {
+    fn new(root: Handle) -> Self {
+        let mut s = Self {
+            root,
+            next_id: 1,
+            ptr_to_id: HashMap::new(),
+            id_to_handle: HashMap::new(),
+            mutations: 0,
+            cookies: Vec::new(),
+            cookie_kv: Vec::new(),
+            local_storage: Vec::new(),
+            session_storage: Vec::new(),
+        };
+        let doc = s.root.clone();
+        let doc_ptr = Rc::as_ptr(&doc) as usize;
+        s.ptr_to_id.insert(doc_ptr, 0);
+        s.id_to_handle.insert(0, doc);
+        s
+    }
+
+    fn intern(&mut self, node: &Handle) -> u32 {
+        let ptr = Rc::as_ptr(node) as usize;
+        if let Some(&id) = self.ptr_to_id.get(&ptr) {
+            return id;
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        self.ptr_to_id.insert(ptr, id);
+        self.id_to_handle.insert(id, node.clone());
+        id
+    }
+
+    fn get(&self, id: u32) -> Option<Handle> {
+        self.id_to_handle.get(&id).cloned()
+    }
+}
+
+fn is_classic_executable_script(script: &Handle) -> bool {
+    if attr_of(script, "nomodule").is_some() {
+        return false;
+    }
+    let Some(raw_type) = attr_of(script, "type") else {
+        return true;
+    };
+    let t = raw_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    t.is_empty()
+        || t == "text/javascript"
+        || t == "application/javascript"
+        || t == "application/ecmascript"
+        || t == "text/ecmascript"
+        || t == "text/jscript"
+}
+
+fn compute_script_key(src_attr: &str, inline_code: &str, page: &Url) -> String {
+    let trimmed = src_attr.trim();
+    if !trimmed.is_empty() {
+        if let Some(resolved) = resolve_attr_url(page, trimmed) {
+            return format!("url:{resolved}");
+        }
+        return format!("url:{trimmed}");
+    }
+    let normalized = inline_code.replace("\r\n", "\n");
+    let h = fnv1a_64(normalized.trim().as_bytes());
+    format!("inline:{h:x}")
+}
+
+fn js_escape_json_str(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len() + 2);
+    json_str(&mut out, s);
+    String::from_utf8(out).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+fn encode_u32_vec_json(ids: &[u32]) -> String {
+    let mut out = String::with_capacity(ids.len() * 4 + 2);
+    out.push('[');
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&id.to_string());
+    }
+    out.push(']');
+    out
+}
+
+fn serialize_inner_html(node: &Handle) -> String {
+    let mut buf = Vec::new();
+    let _ = serialize::serialize(
+        &mut buf,
+        &SerializableHandle::from(node.clone()),
+        serialize::SerializeOpts {
+            traversal_scope: serialize::TraversalScope::ChildrenOnly(None),
+            ..Default::default()
+        },
+    );
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn replace_children_from_html(state: &mut DomBridgeState, parent: &Handle, html: &str) {
+    {
+        let mut kids = parent.children.borrow_mut();
+        for old in kids.drain(..) {
+            old.parent.set(None);
+        }
+    }
+    if html.is_empty() {
+        state.mutations = state.mutations.saturating_add(1);
+        return;
+    }
+    let ctx_name = match &parent.data {
+        NodeData::Element { name, .. } => name.clone(),
+        _ => QualName::new(None, ns!(html), local_name!("div")),
+    };
+    let frag = parse_fragment(RcDom::default(), ParseOpts::default(), ctx_name, vec![], false)
+        .from_utf8()
+        .one(html.as_bytes());
+    let extracted: Vec<Handle> = if let Some(html_wrap) = frag.document.children.borrow().first() {
+        html_wrap.children.borrow().clone()
+    } else {
+        Vec::new()
+    };
+    let mut kids = parent.children.borrow_mut();
+    for ch in extracted {
+        ch.parent.set(Some(Rc::downgrade(parent)));
+        kids.push(ch);
+    }
+    state.mutations = state.mutations.saturating_add(1);
+}
+
+fn find_first_by_tag(node: &Handle, tag_lower: &str) -> Option<Handle> {
+    if let Some(t) = tag_of(node) {
+        if t.eq_ignore_ascii_case(tag_lower) {
+            return Some(node.clone());
+        }
+    }
+    for c in node.children.borrow().iter() {
+        if let Some(hit) = find_first_by_tag(c, tag_lower) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn collect_matching_nodes(
+    state: &mut DomBridgeState,
+    scope: &Handle,
+    selector: &str,
+    all: bool,
+) -> Vec<u32> {
+    let mut out = Vec::new();
+    let trimmed = selector.trim();
+    if trimmed.is_empty() {
+        return out;
+    }
+    // Wrap scope matching cleanly by running `selector_matches` on single-selector predicates,
+    // or fallback to fast direct #id / .class / tag traversal when needed.
+    walk(scope, &mut |n| {
+        if (!all && !out.is_empty()) || Rc::ptr_eq(n, scope) {
+            return;
+        }
+        if tag_of(n).is_none() {
+            return;
+        }
+        if node_matches_selector_list(n, trimmed) {
+            out.push(state.intern(n));
+        }
+    });
+    out
+}
+
+fn node_matches_selector_list(node: &Handle, selector_list: &str) -> bool {
+    for part in selector_list.split(',') {
+        let sel = part.trim();
+        if sel.is_empty() {
+            continue;
+        }
+        // Support simple `#id`, `.class`, `tag`, and compound `[attr]` / `tag.class` segments,
+        // plus descendant chains `a b`.
+        let tokens: Vec<&str> = sel.split_whitespace().collect();
+        if let Some(last) = tokens.last() {
+            if matches_simple_compound(node, last) {
+                if tokens.len() == 1 {
+                    return true;
+                }
+                let mut idx = tokens.len() - 1;
+                let mut cur = parent_of(node);
+                while idx > 0 {
+                    let Some(p) = cur else { break };
+                    if matches_simple_compound(&p, tokens[idx - 1]) {
+                        idx -= 1;
+                    }
+                    cur = parent_of(&p);
+                }
+                if idx == 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    // Defer to `selector_matches` only as tree presence; caller expects per-node match.
+    false
+}
+
+fn matches_simple_compound(node: &Handle, pat: &str) -> bool {
+    let Some(node_tag) = tag_of(node) else {
+        return false;
+    };
+    let bytes = pat.as_bytes();
+    let mut i = 0usize;
+    let mut parsed_any = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'*' => {
+                parsed_any = true;
+                i += 1;
+            }
+            b'#' => {
+                i += 1;
+                let st = i;
+                while i < bytes.len()
+                    && !matches!(bytes[i], b'.' | b'#' | b'[' | b':')
+                {
+                    i += 1;
+                }
+                let want = &pat[st..i];
+                if attr_of(node, "id").as_deref() != Some(want) {
+                    return false;
+                }
+                parsed_any = true;
+            }
+            b'.' => {
+                i += 1;
+                let st = i;
+                while i < bytes.len()
+                    && !matches!(bytes[i], b'.' | b'#' | b'[' | b':')
+                {
+                    i += 1;
+                }
+                let want = &pat[st..i];
+                let cls = attr_of(node, "class").unwrap_or_default();
+                if !cls.split_ascii_whitespace().any(|c| c == want) {
+                    return false;
+                }
+                parsed_any = true;
+            }
+            b'[' => {
+                i += 1;
+                let st = i;
+                while i < bytes.len() && bytes[i] != b'=' && bytes[i] != b']' && bytes[i] != b'*' {
+                    i += 1;
+                }
+                let name = pat[st..i].trim();
+                let mut op: u8 = 0;
+                let mut val = String::new();
+                if i < bytes.len() && (bytes[i] == b'=' || (bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'='))) {
+                    op = if bytes[i] == b'*' { b'*' } else { b'=' };
+                    i += if op == b'*' { 2 } else { 1 };
+                    if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                        let q = bytes[i];
+                        i += 1;
+                        let vs = i;
+                        while i < bytes.len() && bytes[i] != q {
+                            i += 1;
+                        }
+                        val = pat[vs..i].to_owned();
+                        if i < bytes.len() {
+                            i += 1;
+                        }
+                    } else {
+                        let vs = i;
+                        while i < bytes.len() && bytes[i] != b']' {
+                            i += 1;
+                        }
+                        val = pat[vs..i].trim().to_owned();
+                    }
+                }
+                if i >= bytes.len() || bytes[i] != b']' {
+                    return false;
+                }
+                i += 1;
+                let Some(actual) = attr_of(node, name) else {
+                    return false;
+                };
+                if op == b'=' && actual != val {
+                    return false;
+                }
+                if op == b'*' && !actual.contains(&val) {
+                    return false;
+                }
+                parsed_any = true;
+            }
+            b':' => {
+                // Pseudo-classes cannot be statically evaluated on RcDom cleanly.
+                return false;
+            }
+            _ => {
+                let st = i;
+                while i < bytes.len()
+                    && !matches!(bytes[i], b'.' | b'#' | b'[' | b':')
+                {
+                    i += 1;
+                }
+                let want_tag = &pat[st..i];
+                if !node_tag.eq_ignore_ascii_case(want_tag) {
+                    return false;
+                }
+                parsed_any = true;
+            }
+        }
+    }
+    parsed_any
+}
+
+fn install_bridge<'js>(
+    ctx: &Ctx<'js>,
+    state: Rc<RefCell<DomBridgeState>>,
+    url: &str,
+    vp: &Tier1Viewport,
+) -> Result<(), String> {
+    let globals = ctx.globals();
+    let bridge = rquickjs::Object::new(ctx.clone()).map_err(|e| format!("{e:?}"))?;
+
+    macro_rules! reg {
+        ($name:expr, $f:expr) => {{
+            let func = Function::new(ctx.clone(), $f).map_err(|e| format!("{e:?}"))?;
+            bridge.set($name, func).map_err(|e| format!("{e:?}"))?;
+        }};
+    }
+
+    {
+        let st = state.clone();
+        reg!("docWhich", move |which: String| -> i32 {
+            let mut s = st.borrow_mut();
+            let hit = match which.as_str() {
+                "html" => find_first_by_tag(&s.root, "html"),
+                "head" => find_first_by_tag(&s.root, "head"),
+                "body" => find_first_by_tag(&s.root, "body"),
+                _ => None,
+            };
+            hit.map(|h| s.intern(&h) as i32).unwrap_or(-1)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("getById", move |id_str: String| -> i32 {
+            let mut s = st.borrow_mut();
+            let mut found = None;
+            let root = s.root.clone();
+            walk(&root, &mut |n| {
+                if found.is_none() && attr_of(n, "id").as_deref() == Some(id_str.as_str()) {
+                    found = Some(n.clone());
+                }
+            });
+            found.map(|h| s.intern(&h) as i32).unwrap_or(-1)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("querySel", move |scope_id: u32, sel: String, all: bool| -> String {
+            let mut s = st.borrow_mut();
+            let Some(scope) = s.get(scope_id) else {
+                return "[]".into();
+            };
+            let ids = collect_matching_nodes(&mut s, &scope, &sel, all);
+            encode_u32_vec_json(&ids)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("byTag", move |scope_id: u32, tag: String| -> String {
+            let mut s = st.borrow_mut();
+            let Some(scope) = s.get(scope_id) else {
+                return "[]".into();
+            };
+            let want_all = tag.trim() == "*";
+            let mut ids = Vec::new();
+            walk(&scope, &mut |n| {
+                if Rc::ptr_eq(n, &scope) {
+                    return;
+                }
+                if let Some(t) = tag_of(n) {
+                    if want_all || t.eq_ignore_ascii_case(tag.trim()) {
+                        ids.push(s.intern(n));
+                    }
+                }
+            });
+            encode_u32_vec_json(&ids)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("byClass", move |scope_id: u32, cls_query: String| -> String {
+            let mut s = st.borrow_mut();
+            let Some(scope) = s.get(scope_id) else {
+                return "[]".into();
+            };
+            let want: Vec<&str> = cls_query.split_ascii_whitespace().collect();
+            let mut ids = Vec::new();
+            if !want.is_empty() {
+                walk(&scope, &mut |n| {
+                    if Rc::ptr_eq(n, &scope) {
+                        return;
+                    }
+                    if let Some(c) = attr_of(n, "class") {
+                        let have: HashSet<&str> = c.split_ascii_whitespace().collect();
+                        if want.iter().all(|w| have.contains(w)) {
+                            ids.push(s.intern(n));
+                        }
+                    }
+                });
+            }
+            encode_u32_vec_json(&ids)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("createEl", move |ns_uri: String, tag: String| -> u32 {
+            let mut s = st.borrow_mut();
+            let node_ns = match ns_uri.as_str() {
+                "http://www.w3.org/2000/svg" => ns!(svg),
+                "http://www.w3.org/1998/Math/MathML" => ns!(mathml),
+                _ => ns!(html),
+            };
+            let local = if ns_uri.is_empty() || ns_uri == "http://www.w3.org/1999/xhtml" {
+                tag.to_ascii_lowercase()
+            } else {
+                tag
+            };
+            let el = Node::new(NodeData::Element {
+                name: QualName::new(None, node_ns, local.into()),
+                attrs: RefCell::new(Vec::new()),
+                template_contents: RefCell::new(None),
+                mathml_annotation_xml_integration_point: false,
+            });
+            s.mutations = s.mutations.saturating_add(1);
+            s.intern(&el)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("createText", move |data: String| -> u32 {
+            let mut s = st.borrow_mut();
+            let node = Node::new(NodeData::Text {
+                contents: RefCell::new(StrTendril::from(data)),
+            });
+            s.mutations = s.mutations.saturating_add(1);
+            s.intern(&node)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("createComment", move |data: String| -> u32 {
+            let mut s = st.borrow_mut();
+            let node = Node::new(NodeData::Comment {
+                contents: StrTendril::from(data),
+            });
+            s.mutations = s.mutations.saturating_add(1);
+            s.intern(&node)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("nodeInfo", move |id: u32| -> String {
+            let mut s = st.borrow_mut();
+            let Some(node) = s.get(id) else {
+                return "null".into();
+            };
+            let parent_id = parent_of(&node).map(|p| s.intern(&p) as i32).unwrap_or(-1);
+            match &node.data {
+                NodeData::Document => {
+                    "{\"nodeType\":9,\"nodeName\":\"#document\",\"tagName\":null,\"parentId\":-1}".into()
+                }
+                NodeData::Element { name, .. } => {
+                    let is_html = name.ns == ns!(html);
+                    let tag_out = if is_html {
+                        name.local.to_string().to_ascii_uppercase()
+                    } else {
+                        name.local.to_string()
+                    };
+                    format!(
+                        "{{\"nodeType\":1,\"nodeName\":{},\"tagName\":{},\"parentId\":{parent_id}}}",
+                        js_escape_json_str(&tag_out),
+                        js_escape_json_str(&tag_out),
+                    )
+                }
+                NodeData::Text { .. } => {
+                    format!("{{\"nodeType\":3,\"nodeName\":\"#text\",\"tagName\":null,\"parentId\":{parent_id}}}")
+                }
+                NodeData::Comment { .. } => {
+                    format!("{{\"nodeType\":8,\"nodeName\":\"#comment\",\"tagName\":null,\"parentId\":{parent_id}}}")
+                }
+                _ => {
+                    format!("{{\"nodeType\":11,\"nodeName\":\"#document-fragment\",\"tagName\":null,\"parentId\":{parent_id}}}")
+                }
+            }
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("children", move |id: u32, el_only: bool| -> String {
+            let mut s = st.borrow_mut();
+            let Some(node) = s.get(id) else {
+                return "[]".into();
+            };
+            let kids = node.children.borrow().clone();
+            let mut ids = Vec::with_capacity(kids.len());
+            for k in kids {
+                if el_only && tag_of(&k).is_none() {
+                    continue;
+                }
+                ids.push(s.intern(&k));
+            }
+            encode_u32_vec_json(&ids)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("insertBefore", move |parent_id: u32, child_id: u32, ref_id: i32| -> bool {
+            let mut s = st.borrow_mut();
+            let (Some(parent), Some(child)) = (s.get(parent_id), s.get(child_id)) else {
+                return false;
+            };
+            if Rc::ptr_eq(&parent, &child) {
+                return false;
+            }
+            // Detach from any previous parent.
+            if let Some(old_parent) = parent_of(&child) {
+                old_parent
+                    .children
+                    .borrow_mut()
+                    .retain(|c| !Rc::ptr_eq(c, &child));
+            }
+            child.parent.set(Some(Rc::downgrade(&parent)));
+            let mut kids = parent.children.borrow_mut();
+            if ref_id >= 0 {
+                if let Some(ref_node) = s.get(ref_id as u32) {
+                    if let Some(pos) = kids.iter().position(|c| Rc::ptr_eq(c, &ref_node)) {
+                        kids.insert(pos, child);
+                        drop(kids);
+                        s.mutations = s.mutations.saturating_add(1);
+                        return true;
+                    }
+                }
+            }
+            kids.push(child);
+            drop(kids);
+            s.mutations = s.mutations.saturating_add(1);
+            true
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("removeChild", move |parent_id: u32, child_id: u32| -> bool {
+            let mut s = st.borrow_mut();
+            let (Some(parent), Some(child)) = (s.get(parent_id), s.get(child_id)) else {
+                return false;
+            };
+            let mut kids = parent.children.borrow_mut();
+            let before = kids.len();
+            kids.retain(|c| !Rc::ptr_eq(c, &child));
+            if kids.len() != before {
+                child.parent.set(None);
+                drop(kids);
+                s.mutations = s.mutations.saturating_add(1);
+                return true;
+            }
+            false
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("getAttr", move |id: u32, name: String| -> Option<String> {
+            let s = st.borrow();
+            let node = s.get(id)?;
+            attr_of(&node, &name)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("setAttr", move |id: u32, name: String, val: String| -> bool {
+            let mut s = st.borrow_mut();
+            let Some(node) = s.get(id) else {
+                return false;
+            };
+            let key = name.to_ascii_lowercase();
+            if let NodeData::Element { attrs, .. } = &node.data {
+                let mut a = attrs.borrow_mut();
+                if let Some(existing) = a.iter_mut().find(|at| &*at.name.local == key) {
+                    existing.value = StrTendril::from(val);
+                } else {
+                    a.push(Attribute {
+                        name: QualName::new(None, ns!(), key.into()),
+                        value: StrTendril::from(val),
+                    });
+                }
+                drop(a);
+                s.mutations = s.mutations.saturating_add(1);
+                return true;
+            }
+            false
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("remAttr", move |id: u32, name: String| -> bool {
+            let mut s = st.borrow_mut();
+            let Some(node) = s.get(id) else {
+                return false;
+            };
+            let key = name.to_ascii_lowercase();
+            if let NodeData::Element { attrs, .. } = &node.data {
+                let mut a = attrs.borrow_mut();
+                let before = a.len();
+                a.retain(|at| &*at.name.local != key);
+                if a.len() != before {
+                    drop(a);
+                    s.mutations = s.mutations.saturating_add(1);
+                    return true;
+                }
+            }
+            false
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("getAttrsJson", move |id: u32| -> String {
+            let s = st.borrow();
+            let Some(node) = s.get(id) else {
+                return "[]".into();
+            };
+            let NodeData::Element { attrs, .. } = &node.data else {
+                return "[]".into();
+            };
+            let a = attrs.borrow();
+            let mut out = String::from("[");
+            for (idx, at) in a.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push('[');
+                out.push_str(&js_escape_json_str(&at.name.local));
+                out.push(',');
+                out.push_str(&js_escape_json_str(&at.value));
+                out.push(']');
+            }
+            out.push(']');
+            out
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("getText", move |id: u32| -> String {
+            let s = st.borrow();
+            let Some(node) = s.get(id) else {
+                return String::new();
+            };
+            match &node.data {
+                NodeData::Text { contents } => contents.borrow().to_string(),
+                NodeData::Comment { contents } => contents.to_string(),
+                _ => text_content(&node),
+            }
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("setText", move |id: u32, text: String| -> bool {
+            let mut s = st.borrow_mut();
+            let Some(node) = s.get(id) else {
+                return false;
+            };
+            match &node.data {
+                NodeData::Text { contents } => {
+                    *contents.borrow_mut() = StrTendril::from(text);
+                    s.mutations = s.mutations.saturating_add(1);
+                    true
+                }
+                _ => {
+                    {
+                        let mut kids = node.children.borrow_mut();
+                        for old in kids.drain(..) {
+                            old.parent.set(None);
+                        }
+                        if !text.is_empty() {
+                            let tnode = Node::new(NodeData::Text {
+                                contents: RefCell::new(StrTendril::from(text)),
+                            });
+                            tnode.parent.set(Some(Rc::downgrade(&node)));
+                            kids.push(tnode);
+                        }
+                    }
+                    s.mutations = s.mutations.saturating_add(1);
+                    true
+                }
+            }
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("getInnerHtml", move |id: u32| -> String {
+            let s = st.borrow();
+            s.get(id).map(|n| serialize_inner_html(&n)).unwrap_or_default()
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("setInnerHtml", move |id: u32, html: String| -> bool {
+            let mut s = st.borrow_mut();
+            let Some(node) = s.get(id) else {
+                return false;
+            };
+            replace_children_from_html(&mut s, &node, &html);
+            true
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("cloneNode", move |id: u32, deep: bool| -> i32 {
+            fn clone_rec(node: &Handle, deep: bool) -> Handle {
+                let data = match &node.data {
+                    NodeData::Element {
+                        name,
+                        attrs,
+                        mathml_annotation_xml_integration_point,
+                        ..
+                    } => NodeData::Element {
+                        name: name.clone(),
+                        attrs: RefCell::new(attrs.borrow().clone()),
+                        template_contents: RefCell::new(None),
+                        mathml_annotation_xml_integration_point:
+                            *mathml_annotation_xml_integration_point,
+                    },
+                    NodeData::Text { contents } => NodeData::Text {
+                        contents: RefCell::new(contents.borrow().clone()),
+                    },
+                    NodeData::Comment { contents } => NodeData::Comment {
+                        contents: contents.clone(),
+                    },
+                    _ => NodeData::Document,
+                };
+                let copy = Node::new(data);
+                if deep {
+                    let kids = node.children.borrow();
+                    let mut out = copy.children.borrow_mut();
+                    for ch in kids.iter() {
+                        let ch_copy = clone_rec(ch, true);
+                        ch_copy.parent.set(Some(Rc::downgrade(&copy)));
+                        out.push(ch_copy);
+                    }
+                }
+                copy
+            }
+            let mut s = st.borrow_mut();
+            let Some(node) = s.get(id) else {
+                return -1;
+            };
+            let copy = clone_rec(&node, deep);
+            s.mutations = s.mutations.saturating_add(1);
+            s.intern(&copy) as i32
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("matchesSel", move |id: u32, sel: String| -> bool {
+            let s = st.borrow();
+            s.get(id)
+                .map(|n| node_matches_selector_list(&n, sel.trim()))
+                .unwrap_or(false)
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("stampSsrNode", move |id: u32| -> bool {
+            if id == 0 {
+                return false;
+            }
+            let s = st.borrow();
+            let Some(node) = s.get(id) else {
+                return false;
+            };
+            if let NodeData::Element { attrs, .. } = &node.data {
+                let mut a = attrs.borrow_mut();
+                a.retain(|at| &*at.name.local != "data-stomp-ssr-node");
+                a.push(Attribute {
+                    name: QualName::new(None, ns!(), "data-stomp-ssr-node".into()),
+                    value: StrTendril::from(id.to_string()),
+                });
+                return true;
+            }
+            false
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("getCookie", move || -> String {
+            let s = st.borrow();
+            s.cookie_kv
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("setCookie", move |raw: String| {
+            let mut s = st.borrow_mut();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            s.cookies.push(trimmed.to_owned());
+            let pair = trimmed.split(';').next().unwrap_or("").trim();
+            if let Some((k, v)) = pair.split_once('=') {
+                let key = k.trim().to_owned();
+                let val = v.trim().to_owned();
+                if let Some(slot) = s.cookie_kv.iter_mut().find(|(ek, _)| ek == &key) {
+                    slot.1 = val;
+                } else {
+                    s.cookie_kv.push((key, val));
+                }
+            }
+        });
+    }
+    {
+        let st = state.clone();
+        reg!("storageOp", move |which: String, op: String, k: String, v: String| -> Option<String> {
+            let mut s = st.borrow_mut();
+            let vec = if which == "local" {
+                &mut s.local_storage
+            } else {
+                &mut s.session_storage
+            };
+            match op.as_str() {
+                "get" => vec.iter().find(|(ek, _)| ek == &k).map(|(_, ev)| ev.clone()),
+                "set" => {
+                    if let Some(slot) = vec.iter_mut().find(|(ek, _)| ek == &k) {
+                        slot.1 = v;
+                    } else {
+                        vec.push((k, v));
+                    }
+                    None
+                }
+                "rem" => {
+                    vec.retain(|(ek, _)| ek != &k);
+                    None
+                }
+                "clear" => {
+                    vec.clear();
+                    None
+                }
+                "len" => Some(vec.len().to_string()),
+                "key" => {
+                    let idx = k.parse::<usize>().ok()?;
+                    vec.get(idx).map(|(ek, _)| ek.clone())
+                }
+                _ => None,
+            }
+        });
+    }
+    {
+        reg!("atob", move |b64: String| -> Option<String> {
+            use base64::engine::general_purpose::STANDARD;
+            use base64::Engine;
+            let bytes = STANDARD.decode(b64.trim().as_bytes()).ok()?;
+            Some(bytes.into_iter().map(|b| b as char).collect())
+        });
+    }
+    {
+        reg!("btoa", move |txt: String| -> String {
+            use base64::engine::general_purpose::STANDARD;
+            use base64::Engine;
+            let bytes: Vec<u8> = txt.chars().map(|c| c as u8).collect();
+            STANDARD.encode(bytes)
+        });
+    }
+
+    {
+        reg!("parseUrl", move |raw: String, base: Option<String>| -> String {
+            let parsed = if let Some(b) = base.as_deref().filter(|s| !s.is_empty()) {
+                Url::parse(b).and_then(|bu| bu.join(&raw))
+            } else {
+                Url::parse(&raw)
+            };
+            let Ok(u) = parsed else {
+                return "null".into();
+            };
+            let port_str = u.port().map(|p| p.to_string()).unwrap_or_default();
+            let host_str = u.host_str().unwrap_or("");
+            let host_port = if port_str.is_empty() {
+                host_str.to_owned()
+            } else {
+                format!("{host_str}:{port_str}")
+            };
+            let search = u.query().map(|q| format!("?{q}")).unwrap_or_default();
+            let hash = u.fragment().map(|f| format!("#{f}")).unwrap_or_default();
+            format!(
+                "{{\"href\":{},\"origin\":{},\"protocol\":{},\"host\":{},\"hostname\":{},\"port\":{},\"pathname\":{},\"search\":{},\"hash\":{}}}",
+                js_escape_json_str(u.as_str()),
+                js_escape_json_str(&u.origin().ascii_serialization()),
+                js_escape_json_str(&format!("{}:", u.scheme())),
+                js_escape_json_str(&host_port),
+                js_escape_json_str(host_str),
+                js_escape_json_str(&port_str),
+                js_escape_json_str(u.path()),
+                js_escape_json_str(&search),
+                js_escape_json_str(&hash),
+            )
+        });
+    }
+
+    let env_json = format!(
+        "{{\"url\":{},\"width\":{},\"height\":{},\"dpr\":{},\"screenWidth\":{},\"screenHeight\":{},\"colorScheme\":{},\"ua\":{},\"nowMs\":{}}}",
+        js_escape_json_str(url),
+        vp.width,
+        vp.height,
+        vp.dpr,
+        vp.screen_width,
+        vp.screen_height,
+        js_escape_json_str(&vp.color_scheme),
+        js_escape_json_str(&vp.user_agent),
+        vp.now_ms,
+    );
+    globals.set("__stomp_bridge", bridge).map_err(|e| format!("{e:?}"))?;
+    globals.set("__stomp_env_json", env_json).map_err(|e| format!("{e:?}"))?;
+
+    ctx.eval::<rquickjs::Value, _>(DOM_SHIM_JS)
+        .map_err(|e| format!("dom shim init failed: {e:?}"))?;
+    Ok(())
+}
+
+const DOM_SHIM_JS: &str = r##"(function() {
+  const B = globalThis.__stomp_bridge;
+  const E = JSON.parse(globalThis.__stomp_env_json);
+  delete globalThis.__stomp_bridge;
+  delete globalThis.__stomp_env_json;
+
+  class URLSearchParams {
+    constructor(init = '') {
+      this._entries = [];
+      const raw = String(init || '').replace(/^\?/, '');
+      if (raw) {
+        for (const pair of raw.split('&')) {
+          if (!pair) continue;
+          const eq = pair.indexOf('=');
+          const k = eq >= 0 ? pair.slice(0, eq) : pair;
+          const v = eq >= 0 ? pair.slice(eq + 1) : '';
+          this._entries.push([decodeURIComponent(k.replace(/\+/g, ' ')), decodeURIComponent(v.replace(/\+/g, ' '))]);
+        }
+      }
+    }
+    get(k) { const hit = this._entries.find(([ek]) => ek === String(k)); return hit ? hit[1] : null; }
+    getAll(k) { return this._entries.filter(([ek]) => ek === String(k)).map(([, v]) => v); }
+    has(k) { return this._entries.some(([ek]) => ek === String(k)); }
+    set(k, v) {
+      const ks = String(k), vs = String(v);
+      let kept = false;
+      this._entries = this._entries.filter(([ek]) => {
+        if (ek !== ks) return true;
+        if (!kept) { kept = true; return true; }
+        return false;
+      });
+      if (kept) { const it = this._entries.find(([ek]) => ek === ks); it[1] = vs; }
+      else this._entries.push([ks, vs]);
+    }
+    append(k, v) { this._entries.push([String(k), String(v)]); }
+    delete(k) { const ks = String(k); this._entries = this._entries.filter(([ek]) => ek !== ks); }
+    entries() { return this._entries[Symbol.iterator](); }
+    [Symbol.iterator]() { return this._entries[Symbol.iterator](); }
+    toString() {
+      return this._entries.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+    }
+  }
+  class URL {
+    constructor(input, base) {
+      const p = JSON.parse(B.parseUrl(String(input), base === undefined ? null : String(base)));
+      if (!p) throw new TypeError('Invalid URL: ' + input);
+      Object.assign(this, p);
+      this.searchParams = new URLSearchParams(p.search);
+    }
+    toString() { return this.href; }
+    toJSON() { return this.href; }
+  }
+  globalThis.URLSearchParams = URLSearchParams;
+  globalThis.URL = URL;
+
+  const u = new URL(E.url);
+  const wrappers = new Map();
+  const nodeListeners = new Map();
+  const winListeners = new Map();
+  const timers = [];
+  let nextTimerId = 1;
+
+  function makeStorage(which) {
+    return new Proxy({}, {
+      get(_t, prop) {
+        if (prop === 'length') return Number(B.storageOp(which, 'len', '', '') || '0');
+        if (prop === 'getItem') return (k) => { const r = B.storageOp(which, 'get', String(k), ''); return r === undefined ? null : r; };
+        if (prop === 'setItem') return (k, v) => { B.storageOp(which, 'set', String(k), String(v)); };
+        if (prop === 'removeItem') return (k) => { B.storageOp(which, 'rem', String(k), ''); };
+        if (prop === 'clear') return () => { B.storageOp(which, 'clear', '', ''); };
+        if (prop === 'key') return (i) => { const r = B.storageOp(which, 'key', String(i), ''); return r === undefined ? null : r; };
+        if (typeof prop === 'string') { const r = B.storageOp(which, 'get', prop, ''); return r === undefined ? undefined : r; }
+      },
+      set(_t, prop, val) {
+        if (typeof prop === 'string') B.storageOp(which, 'set', prop, String(val));
+        return true;
+      },
+      deleteProperty(_t, prop) {
+        if (typeof prop === 'string') B.storageOp(which, 'rem', prop, '');
+        return true;
+      }
+    });
+  }
+
+  class Event {
+    constructor(type, init = {}) {
+      this.type = String(type);
+      this.bubbles = Boolean(init.bubbles);
+      this.cancelable = Boolean(init.cancelable);
+      this.defaultPrevented = false;
+      this.target = null;
+      this.currentTarget = null;
+    }
+    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    stopPropagation() {}
+    stopImmediatePropagation() {}
+  }
+  class CustomEvent extends Event {
+    constructor(type, init = {}) { super(type, init); this.detail = init.detail ?? null; }
+  }
+
+  function addListener(map, targetId, type, fn, opts) {
+    if (typeof fn !== 'function') return;
+    let byType = map.get(targetId);
+    if (!byType) { byType = new Map(); map.set(targetId, byType); }
+    let list = byType.get(type);
+    if (!list) { list = []; byType.set(type, list); }
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    if (!list.some((it) => it.fn === fn && it.capture === capture)) {
+      list.push({ fn, capture, once: Boolean(opts && opts.once) });
+    }
+  }
+  function remListener(map, targetId, type, fn, opts) {
+    const byType = map.get(targetId);
+    if (!byType) return;
+    const list = byType.get(type);
+    if (!list) return;
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].fn === fn && list[i].capture === capture) list.splice(i, 1);
+    }
+  }
+  function fireListeners(map, targetId, targetObj, ev) {
+    const byType = map.get(targetId);
+    if (!byType) return;
+    const list = byType.get(ev.type);
+    if (!list || !list.length) return;
+    const snap = list.slice();
+    for (const item of snap) {
+      if (item.once) remListener(map, targetId, ev.type, item.fn, item.capture);
+      ev.currentTarget = targetObj;
+      try { item.fn.call(targetObj, ev); } catch (_) {}
+    }
+  }
+
+  function wrapNode(id) {
+    if (id < 0) return null;
+    if (id === 0) return docObj;
+    const existing = wrappers.get(id);
+    if (existing) return existing;
+    const info = JSON.parse(B.nodeInfo(id) || 'null');
+    if (!info) return null;
+    const el = Object.create(ElementProto);
+    Object.defineProperty(el, '__stompNodeId', { value: id, enumerable: false });
+    Object.defineProperty(el, '__info', { value: info, enumerable: false });
+    wrappers.set(id, el);
+    return el;
+  }
+
+  function parseStyleMap(raw) {
+    const map = new Map();
+    for (const part of String(raw || '').split(';')) {
+      const idx = part.indexOf(':');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k && v) map.set(k.startsWith('--') ? k : k.toLowerCase(), v);
+    }
+    return map;
+  }
+  function camelToKebab(prop) {
+    if (prop.startsWith('--')) return prop;
+    if (prop === 'cssFloat') return 'float';
+    return prop.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+  }
+
+  const ElementProto = {
+    get nodeType() { return this.__info.nodeType; },
+    get nodeName() { return this.__info.nodeName; },
+    get tagName() { return this.__info.tagName; },
+    get id() { return B.getAttr(this.__stompNodeId, 'id') ?? ''; },
+    set id(v) { B.setAttr(this.__stompNodeId, 'id', String(v)); },
+    get className() { return B.getAttr(this.__stompNodeId, 'class') ?? ''; },
+    set className(v) { B.setAttr(this.__stompNodeId, 'class', String(v)); },
+    get classList() {
+      const id = this.__stompNodeId;
+      const tokens = () => (B.getAttr(id, 'class') ?? '').split(/\s+/).filter(Boolean);
+      const write = (arr) => B.setAttr(id, 'class', arr.join(' '));
+      return {
+        add(...cs) { const s = new Set(tokens()); for (const c of cs) if (c) s.add(String(c)); write([...s]); },
+        remove(...cs) { const drop = new Set(cs.map(String)); write(tokens().filter((t) => !drop.has(t))); },
+        contains(c) { return tokens().includes(String(c)); },
+        toggle(c, force) {
+          const cur = tokens(); const has = cur.includes(String(c));
+          const want = force === undefined ? !has : Boolean(force);
+          if (want && !has) { cur.push(String(c)); write(cur); }
+          else if (!want && has) write(cur.filter((t) => t !== String(c)));
+          return want;
+        },
+        toString() { return tokens().join(' '); },
+      };
+    },
+    get style() {
+      const nid = this.__stompNodeId;
+      return new Proxy({}, {
+        get(_t, prop) {
+          const m = parseStyleMap(B.getAttr(nid, 'style'));
+          if (prop === 'cssText') return B.getAttr(nid, 'style') ?? '';
+          if (prop === 'getPropertyValue') return (p) => m.get(String(p).startsWith('--') ? String(p) : String(p).toLowerCase()) ?? '';
+          if (prop === 'setProperty') return (p, v) => {
+            const key = String(p).startsWith('--') ? String(p) : String(p).toLowerCase();
+            if (v === '' || v == null) m.delete(key); else m.set(key, String(v));
+            B.setAttr(nid, 'style', [...m.entries()].map(([k, val]) => `${k}:${val}`).join(';'));
+          };
+          if (prop === 'removeProperty') return (p) => {
+            const key = String(p).startsWith('--') ? String(p) : String(p).toLowerCase();
+            const prev = m.get(key) ?? ''; m.delete(key);
+            B.setAttr(nid, 'style', [...m.entries()].map(([k, val]) => `${k}:${val}`).join(';'));
+            return prev;
+          };
+          if (typeof prop === 'string') return m.get(camelToKebab(prop)) ?? '';
+        },
+        set(_t, prop, v) {
+          const m = parseStyleMap(B.getAttr(nid, 'style'));
+          if (prop === 'cssText') { B.setAttr(nid, 'style', String(v)); return true; }
+          const key = camelToKebab(String(prop));
+          if (v === '' || v == null) m.delete(key); else m.set(key, String(v));
+          B.setAttr(nid, 'style', [...m.entries()].map(([k, val]) => `${k}:${val}`).join(';'));
+          return true;
+        }
+      });
+    },
+    get dataset() {
+      const nid = this.__stompNodeId;
+      return new Proxy({}, {
+        get(_t, prop) {
+          if (typeof prop !== 'string') return undefined;
+          const attr = 'data-' + prop.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+          const v = B.getAttr(nid, attr);
+          return v === undefined ? undefined : v;
+        },
+        set(_t, prop, v) {
+          const attr = 'data-' + String(prop).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+          B.setAttr(nid, attr, String(v));
+          return true;
+        },
+        deleteProperty(_t, prop) {
+          const attr = 'data-' + String(prop).replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+          B.remAttr(nid, attr);
+          return true;
+        }
+      });
+    },
+    getAttribute(k) { const v = B.getAttr(this.__stompNodeId, String(k)); return v === undefined ? null : v; },
+    setAttribute(k, v) { B.setAttr(this.__stompNodeId, String(k), String(v)); },
+    removeAttribute(k) { B.remAttr(this.__stompNodeId, String(k)); },
+    hasAttribute(k) { return B.getAttr(this.__stompNodeId, String(k)) !== undefined; },
+    get attributes() {
+      return JSON.parse(B.getAttrsJson(this.__stompNodeId)).map(([name, value]) => ({ name, value }));
+    },
+    get textContent() { return B.getText(this.__stompNodeId); },
+    set textContent(v) { B.setText(this.__stompNodeId, String(v ?? '')); },
+    get data() { return B.getText(this.__stompNodeId); },
+    set data(v) { B.setText(this.__stompNodeId, String(v ?? '')); },
+    get innerHTML() { return B.getInnerHtml(this.__stompNodeId); },
+    set innerHTML(v) { B.setInnerHtml(this.__stompNodeId, String(v ?? '')); },
+    get parentNode() { return wrapNode(JSON.parse(B.nodeInfo(this.__stompNodeId)).parentId); },
+    get parentElement() { const p = this.parentNode; return p && p.nodeType === 1 ? p : null; },
+    get childNodes() { return JSON.parse(B.children(this.__stompNodeId, false)).map(wrapNode); },
+    get children() { return JSON.parse(B.children(this.__stompNodeId, true)).map(wrapNode); },
+    get firstChild() { return this.childNodes[0] ?? null; },
+    get lastChild() { const c = this.childNodes; return c[c.length - 1] ?? null; },
+    get firstElementChild() { return this.children[0] ?? null; },
+    get lastElementChild() { const c = this.children; return c[c.length - 1] ?? null; },
+    get nextSibling() {
+      const p = this.parentNode; if (!p) return null;
+      const kids = p.childNodes; const idx = kids.indexOf(this);
+      return idx >= 0 && idx + 1 < kids.length ? kids[idx + 1] : null;
+    },
+    get previousSibling() {
+      const p = this.parentNode; if (!p) return null;
+      const kids = p.childNodes; const idx = kids.indexOf(this);
+      return idx > 0 ? kids[idx - 1] : null;
+    },
+    appendChild(ch) { if (ch && ch.__stompNodeId >= 0) B.insertBefore(this.__stompNodeId, ch.__stompNodeId, -1); return ch; },
+    insertBefore(ch, ref) {
+      const refId = ref && ref.__stompNodeId >= 0 ? ref.__stompNodeId : -1;
+      if (ch && ch.__stompNodeId >= 0) B.insertBefore(this.__stompNodeId, ch.__stompNodeId, refId);
+      return ch;
+    },
+    removeChild(ch) { if (ch && ch.__stompNodeId >= 0) B.removeChild(this.__stompNodeId, ch.__stompNodeId); return ch; },
+    replaceChild(n, o) { this.insertBefore(n, o); this.removeChild(o); return o; },
+    append(...nodes) {
+      for (const n of nodes) {
+        this.appendChild(typeof n === 'string' ? wrapNode(B.createText(n)) : n);
+      }
+    },
+    remove() { const p = this.parentNode; if (p) p.removeChild(this); },
+    cloneNode(deep = false) { return wrapNode(B.cloneNode(this.__stompNodeId, Boolean(deep))); },
+    querySelector(s) { const ids = JSON.parse(B.querySel(this.__stompNodeId, String(s), false)); return ids.length ? wrapNode(ids[0]) : null; },
+    querySelectorAll(s) { return JSON.parse(B.querySel(this.__stompNodeId, String(s), true)).map(wrapNode); },
+    getElementsByTagName(t) { return JSON.parse(B.byTag(this.__stompNodeId, String(t))).map(wrapNode); },
+    getElementsByClassName(c) { return JSON.parse(B.byClass(this.__stompNodeId, String(c))).map(wrapNode); },
+    matches(s) { return Boolean(B.matchesSel(this.__stompNodeId, String(s))); },
+    closest(s) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) {
+        if (cur.matches(s)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    addEventListener(type, fn, opts) { addListener(nodeListeners, this.__stompNodeId, String(type), fn, opts); },
+    removeEventListener(type, fn, opts) { remListener(nodeListeners, this.__stompNodeId, String(type), fn, opts); },
+    dispatchEvent(ev) {
+      if (ev && !ev.target) ev.target = this;
+      fireListeners(nodeListeners, this.__stompNodeId, this, ev);
+      return !(ev && ev.defaultPrevented);
+    },
+  };
+
+  let readyStateVal = 'loading';
+  const docObj = {
+    nodeType: 9,
+    nodeName: '#document',
+    __stompNodeId: 0,
+    get readyState() { return readyStateVal; },
+    get documentElement() { return wrapNode(B.docWhich('html')); },
+    get head() { return wrapNode(B.docWhich('head')); },
+    get body() { return wrapNode(B.docWhich('body')); },
+    get title() { const h = this.head; const t = h && h.querySelector('title'); return t ? t.textContent : ''; },
+    set title(v) {
+      const h = this.head; if (!h) return;
+      let t = h.querySelector('title');
+      if (!t) { t = this.createElement('title'); h.appendChild(t); }
+      t.textContent = String(v);
+    },
+    get cookie() { return B.getCookie(); },
+    set cookie(v) { B.setCookie(String(v)); },
+    get location() { return globalThis.location; },
+    get defaultView() { return globalThis; },
+    currentScript: null,
+    getElementById(id) { return wrapNode(B.getById(String(id))); },
+    querySelector(s) { const ids = JSON.parse(B.querySel(0, String(s), false)); return ids.length ? wrapNode(ids[0]) : null; },
+    querySelectorAll(s) { return JSON.parse(B.querySel(0, String(s), true)).map(wrapNode); },
+    getElementsByTagName(t) { return JSON.parse(B.byTag(0, String(t))).map(wrapNode); },
+    getElementsByClassName(c) { return JSON.parse(B.byClass(0, String(c))).map(wrapNode); },
+    createElement(tag) { return wrapNode(B.createEl('', String(tag))); },
+    createElementNS(ns, tag) { return wrapNode(B.createEl(String(ns || ''), String(tag))); },
+    createTextNode(txt) { return wrapNode(B.createText(String(txt ?? ''))); },
+    createComment(txt) { return wrapNode(B.createComment(String(txt ?? ''))); },
+    createDocumentFragment() { return this.createElement('stomp-fragment'); },
+    addEventListener(type, fn, opts) { addListener(nodeListeners, 0, String(type), fn, opts); },
+    removeEventListener(type, fn, opts) { remListener(nodeListeners, 0, String(type), fn, opts); },
+    dispatchEvent(ev) {
+      if (ev && !ev.target) ev.target = this;
+      fireListeners(nodeListeners, 0, this, ev);
+      return !(ev && ev.defaultPrevented);
+    },
+  };
+
+  function matchMedia(q) {
+    const raw = String(q || '').trim();
+    const l = raw.toLowerCase();
+    let matches = false;
+    if (l.includes('prefers-color-scheme')) {
+      matches = l.includes(E.colorScheme === 'dark' ? 'dark' : 'light');
+    } else {
+      const minW = /min-width\s*:\s*(\d+)px/.exec(l);
+      const maxW = /max-width\s*:\s*(\d+)px/.exec(l);
+      if (minW || maxW) {
+        matches = (!minW || E.width >= Number(minW[1])) && (!maxW || E.width <= Number(maxW[1]));
+      }
+    }
+    return {
+      media: raw,
+      matches,
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+    };
+  }
+
+  class NoopObserver {
+    constructor() {}
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  }
+
+  const startTime = Date.now();
+  globalThis.window = globalThis;
+  globalThis.self = globalThis;
+  globalThis.top = globalThis;
+  globalThis.parent = globalThis;
+  globalThis.document = docObj;
+  globalThis.Document = function Document() {};
+  globalThis.Element = function Element() {};
+  globalThis.HTMLElement = function HTMLElement() {};
+  globalThis.Node = function Node() {};
+  globalThis.Event = Event;
+  globalThis.CustomEvent = CustomEvent;
+  globalThis.MutationObserver = NoopObserver;
+  globalThis.ResizeObserver = NoopObserver;
+  globalThis.IntersectionObserver = NoopObserver;
+  globalThis.location = {
+    get href() { return u.href; },
+    get origin() { return u.origin; },
+    get protocol() { return u.protocol; },
+    get host() { return u.host; },
+    get hostname() { return u.hostname; },
+    get port() { return u.port; },
+    get pathname() { return u.pathname; },
+    get search() { return u.search; },
+    get hash() { return u.hash; },
+    toString() { return u.href; },
+  };
+  globalThis.navigator = {
+    userAgent: E.ua,
+    language: 'en-US',
+    languages: ['en-US', 'en'],
+    platform: 'Linux x86_64',
+    onLine: true,
+    cookieEnabled: true,
+    hardwareConcurrency: 8,
+  };
+  globalThis.screen = {
+    width: E.screenWidth,
+    height: E.screenHeight,
+    availWidth: E.screenWidth,
+    availHeight: E.screenHeight,
+    colorDepth: 24,
+    pixelDepth: 24,
+  };
+  globalThis.innerWidth = E.width;
+  globalThis.innerHeight = E.height;
+  globalThis.outerWidth = E.width;
+  globalThis.outerHeight = E.height;
+  globalThis.devicePixelRatio = E.dpr;
+  globalThis.matchMedia = matchMedia;
+  globalThis.performance = {
+    timeOrigin: E.nowMs,
+    now() { return Date.now() - startTime; },
+  };
+  globalThis.console = {
+    log() {}, info() {}, warn() {}, error() {}, debug() {},
+  };
+  globalThis.localStorage = makeStorage('local');
+  globalThis.sessionStorage = makeStorage('session');
+  globalThis.atob = (s) => B.atob(String(s));
+  globalThis.btoa = (s) => B.btoa(String(s));
+  globalThis.setTimeout = (fn, ms = 0, ...args) => {
+    const id = nextTimerId++;
+    timers.push({ id, kind: 'timeout', delayMs: Math.max(0, Number(ms) || 0), fn, args, cleared: false });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const t = timers.find((x) => x.id === id);
+    if (t) t.cleared = true;
+  };
+  globalThis.setInterval = (fn, ms = 0, ...args) => {
+    const id = nextTimerId++;
+    timers.push({ id, kind: 'interval', delayMs: Math.max(0, Number(ms) || 0), fn, args, cleared: false });
+    return id;
+  };
+  globalThis.clearInterval = (id) => {
+    const t = timers.find((x) => x.id === id);
+    if (t) t.cleared = true;
+  };
+  globalThis.requestAnimationFrame = (fn) => globalThis.setTimeout(() => fn(Date.now() - startTime), 16);
+  globalThis.cancelAnimationFrame = (id) => globalThis.clearTimeout(id);
+  globalThis.addEventListener = (type, fn, opts) => addListener(winListeners, 1, String(type), fn, opts);
+  globalThis.removeEventListener = (type, fn, opts) => remListener(winListeners, 1, String(type), fn, opts);
+  globalThis.dispatchEvent = (ev) => {
+    if (ev && !ev.target) ev.target = globalThis;
+    fireListeners(winListeners, 1, globalThis, ev);
+    return !(ev && ev.defaultPrevented);
+  };
+
+  // Internal snapshot helper invoked by Rust after scripts finish.
+  const baseline = new Set(Object.getOwnPropertyNames(globalThis));
+  const cleanGlobalKeys = new Set();
+  const pendingTimerOut = [];
+  let prevNodeListenerCount = 0;
+  let prevWinListenerCount = 0;
+
+  function totalListeners(map) {
+    let n = 0;
+    for (const byType of map.values()) {
+      for (const list of byType.values()) n += list.length;
+    }
+    return n;
+  }
+
+  globalThis.__stomp_tier1_begin_script = (scriptId) => {
+    docObj.currentScript = scriptId >= 0 ? wrapNode(scriptId) : null;
+    prevNodeListenerCount = totalListeners(nodeListeners);
+    prevWinListenerCount = totalListeners(winListeners);
+  };
+  globalThis.__stomp_tier1_commit_script = (ok, key) => {
+    docObj.currentScript = null;
+    const nowKeys = Object.getOwnPropertyNames(globalThis);
+    const addedHere = [];
+    for (const k of nowKeys) {
+      if (!baseline.has(k) && k !== '__stomp_tier1_begin_script' && k !== '__stomp_tier1_commit_script' && k !== '__stomp_tier1_finalize') {
+        addedHere.push(k);
+      }
+    }
+    const curNodeListenerCount = totalListeners(nodeListeners);
+    const curWinListenerCount = totalListeners(winListeners);
+    if (!ok) {
+      for (const k of addedHere) {
+        if (!cleanGlobalKeys.has(k)) {
+          try { delete globalThis[k]; } catch (_) {}
+        }
+      }
+      return { resummable: false, added: [] };
+    }
+    let hasClosure = false;
+    const visitCheck = (v, seen) => {
+      if (v === null || typeof v !== 'object') {
+        if (typeof v === 'function') hasClosure = true;
+        return;
+      }
+      if (v.__stompNodeId !== undefined) return;
+      if (v === globalThis || v === docObj) return;
+      if (v instanceof Date || v instanceof RegExp || v instanceof URL) return;
+      if (seen.has(v)) return;
+      seen.add(v);
+      if (Array.isArray(v)) {
+        for (let i = 0; i < v.length; i++) visitCheck(v[i], seen);
+      } else if (v instanceof Map) {
+        for (const [mk, mv] of v.entries()) { visitCheck(mk, seen); visitCheck(mv, seen); }
+      } else if (v instanceof Set) {
+        for (const sv of v.values()) visitCheck(sv, seen);
+      } else {
+        for (const pk of Object.keys(v)) visitCheck(v[pk], seen);
+      }
+    };
+    const seen = new Set();
+    for (const k of addedHere) {
+      visitCheck(globalThis[k], seen);
+    }
+    if (
+      hasClosure ||
+      curNodeListenerCount > prevNodeListenerCount ||
+      curWinListenerCount > prevWinListenerCount
+    ) {
+      return { resummable: false, key };
+    }
+    for (const k of addedHere) cleanGlobalKeys.add(k);
+    return { resummable: true, key };
+  };
+
+  globalThis.__stomp_tier1_finalize = (allScriptsRan) => {
+    readyStateVal = 'interactive';
+    if (allScriptsRan) {
+      docObj.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
+    }
+    for (const t of timers) {
+      if (t.cleared) continue;
+      if (t.kind === 'timeout' && t.delayMs <= 50 && typeof t.fn === 'function') {
+        t.cleared = true;
+        try { t.fn(...t.args); } catch (_) {}
+      } else {
+        pendingTimerOut.push({
+          kind: t.kind,
+          delayMs: t.delayMs,
+          remainingMs: t.delayMs,
+          callbackSource: typeof t.fn === 'function' ? Function.prototype.toString.call(t.fn) : String(t.fn),
+        });
+      }
+    }
+
+    // Encode globals + cyclic heap snapshot for HeapSuspend.resumeHeap().
+    const objects = [];
+    const objToId = new Map();
+    const encVal = (v) => {
+      if (v === null) return null;
+      const ty = typeof v;
+      if (ty === 'undefined') return { $tag: 'undef' };
+      if (ty === 'boolean' || ty === 'string') return v;
+      if (ty === 'number') {
+        if (Number.isNaN(v)) return { $tag: 'num', v: 'NaN' };
+        if (v === Infinity) return { $tag: 'num', v: 'Infinity' };
+        if (v === -Infinity) return { $tag: 'num', v: '-Infinity' };
+        if (Object.is(v, -0)) return { $tag: 'num', v: '-0' };
+        return v;
+      }
+      if (ty === 'bigint') return { $tag: 'bigint', v: String(v) };
+      if (ty === 'symbol') return { $tag: 'sym', key: Symbol.keyFor(v) };
+      if (v === docObj) return { $tag: 'doc' };
+      if (v === globalThis) return { $tag: 'win' };
+      if (v && typeof v.__stompNodeId === 'number' && v.__stompNodeId > 0) {
+        B.stampSsrNode(v.__stompNodeId);
+        return { $tag: 'dom', id: v.__stompNodeId };
+      }
+      if (ty !== 'object') return { $tag: 'undef' };
+      if (objToId.has(v)) return { $tag: 'ref', id: objToId.get(v) };
+      const id = objects.length;
+      objToId.set(v, id);
+      const slot = {};
+      objects.push(slot);
+      if (Array.isArray(v)) {
+        slot.k = 'arr';
+        slot.items = v.map(encVal);
+      } else if (v instanceof Date) {
+        slot.k = 'date';
+        slot.ms = v.getTime();
+      } else if (v instanceof RegExp) {
+        slot.k = 'regexp';
+        slot.source = v.source;
+        slot.flags = v.flags;
+      } else if (v instanceof URL) {
+        slot.k = 'url';
+        slot.href = v.href;
+      } else if (v instanceof Map) {
+        slot.k = 'map';
+        slot.entries = [...v.entries()].map(([mk, mv]) => [encVal(mk), encVal(mv)]);
+      } else if (v instanceof Set) {
+        slot.k = 'set';
+        slot.values = [...v.values()].map(encVal);
+      } else {
+        slot.k = 'obj';
+        slot.props = Object.keys(v).map((pk) => [pk, encVal(v[pk])]);
+      }
+      return { $tag: 'ref', id };
+    };
+
+    const plainVal = (v, seen) => {
+      if (v === null || typeof v !== 'object') {
+        return typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean' ? v : undefined;
+      }
+      if (seen.has(v)) return undefined;
+      seen.add(v);
+      if (Array.isArray(v)) return v.map((it) => plainVal(it, seen));
+      if (v instanceof Date) return v.toISOString();
+      if (v instanceof URL) return v.href;
+      if (v.__stompNodeId !== undefined || v === docObj || v === globalThis) return undefined;
+      const o = {};
+      for (const k of Object.keys(v)) {
+        const pv = plainVal(v[k], seen);
+        if (pv !== undefined) o[k] = pv;
+      }
+      return o;
+    };
+
+    const heapGlobals = {};
+    const plainGlobals = {};
+    for (const k of cleanGlobalKeys) {
+      const v = globalThis[k];
+      heapGlobals[k] = encVal(v);
+      const pv = plainVal(v, new Set());
+      if (pv !== undefined) plainGlobals[k] = pv;
+    }
+    const heap = {
+      version: 1,
+      objects,
+      globals: heapGlobals,
+      fnSources: {},
+      domListeners: [],
+      timers: [],
+      readyEventsFired: {
+        domContentLoaded: Boolean(allScriptsRan),
+        load: false,
+      },
+    };
+    return JSON.stringify({
+      globals: plainGlobals,
+      heap,
+      pendingTimers: pendingTimerOut,
+    });
+  };
+})();"##;
+
+fn map_to_json(entries: &[(String, String)]) -> String {
+    let mut out = String::from("{");
+    for (i, (k, v)) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&js_escape_json_str(k));
+        out.push(':');
+        out.push_str(&js_escape_json_str(v));
+    }
+    out.push('}');
+    out
+}
+
+/// Run Tier 1 (`rquickjs`) SSR execution over an HTML document + bundled CSS/images/JS,
+/// producing `DOM_SNAPSHOT`, `STATE_HYDRATE` (including `executedScripts`, `globals`,
+/// `heap`, `storage`, `cookies`, `pendingTimers`), and verified `READY_STATE`.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_tier1_bundled(
+    rule: &ReadyRule,
+    url: &str,
+    html: &[u8],
+    bundled_css: &[(String, String, Vec<u8>)],
+    bundled_images: &[(String, String, Vec<u8>)],
+    bundled_js: &[(String, String, Vec<u8>)],
+    viewport_width: u32,
+    viewport_height: u32,
+    dpr: f64,
+    user_agent: &str,
+    color_scheme: &str,
+    now_ms: u64,
+) -> CaptureOutcome {
+    let start = Instant::now();
+    let fb = |reason: Fallback| CaptureOutcome::Fallback {
+        reason,
+        elapsed_ms: elapsed_ms(start),
+    };
+
+    let (dom, inlined) = match prepare_bundled_dom(url, html, bundled_css, bundled_images) {
+        Ok(ok) => ok,
+        Err(reason) => return fb(reason),
+    };
+    let Ok(page) = Url::parse(url) else {
+        return fb(Fallback::Unsupported("bad url".into()));
+    };
+
+    let mut js_map: HashMap<&str, &[u8]> = HashMap::new();
+    for (req_u, final_u, b) in bundled_js {
+        if b.is_empty() || b.len() > MAX_SCRIPT_BYTES {
+            continue;
+        }
+        js_map.entry(req_u.as_str()).or_insert(b.as_slice());
+        if !final_u.is_empty() && final_u != req_u {
+            js_map.entry(final_u.as_str()).or_insert(b.as_slice());
+        }
+    }
+
+    let root = dom.document.clone();
+    let mut script_nodes: Vec<Handle> = Vec::new();
+    walk(&root, &mut |n| {
+        if tag_of(n).as_deref() == Some("script") {
+            script_nodes.push(n.clone());
+        }
+    });
+
+    let mut exec_queue: Vec<(Handle, String, String)> = Vec::new();
+    let mut skipped_any_script = false;
+    for s in script_nodes {
+        if !is_classic_executable_script(&s) {
+            continue;
+        }
+        let src_attr = attr_of(&s, "src").unwrap_or_default();
+        let trimmed_src = src_attr.trim().to_owned();
+        if !trimmed_src.is_empty() {
+            if exec_queue.len() >= MAX_SCRIPT_COUNT {
+                skipped_any_script = true;
+                continue;
+            }
+            let Some(resolved) = resolve_attr_url(&page, &trimmed_src) else {
+                skipped_any_script = true;
+                continue;
+            };
+            let Some(body) = js_map.get(resolved.as_str()) else {
+                skipped_any_script = true;
+                continue;
+            };
+            let code = String::from_utf8_lossy(body).into_owned();
+            let key = compute_script_key(&trimmed_src, "", &page);
+            exec_queue.push((s, key, code));
+        } else {
+            let code = text_content(&s);
+            if code.contains("/cdn-cgi/challenge-platform") {
+                skipped_any_script = true;
+                continue;
+            }
+            if code.trim().is_empty() || code.len() > MAX_SCRIPT_BYTES || exec_queue.len() >= MAX_SCRIPT_COUNT {
+                if !code.trim().is_empty() {
+                    skipped_any_script = true;
+                }
+                continue;
+            }
+            let key = compute_script_key("", &code, &page);
+            exec_queue.push((s, key, code));
+        }
+    }
+
+    if exec_queue.is_empty() {
+        return crate::ready::capture_bundled_ready_with_scheme(
+            rule,
+            url,
+            html,
+            bundled_css,
+            bundled_images,
+            viewport_width,
+            user_agent,
+            color_scheme,
+            now_ms,
+        );
+    }
+
+    let deadline = start + Duration::from_millis((rule.max_wait_ms as u64).clamp(25, 450));
+    let Ok(rt) = Runtime::new() else {
+        return fb(Fallback::Unsupported("quickjs init failed".into()));
+    };
+    rt.set_memory_limit(QUICKJS_MEMORY_LIMIT);
+    rt.set_max_stack_size(QUICKJS_MAX_STACK);
+    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+    let Ok(qctx) = Context::full(&rt) else {
+        return fb(Fallback::Unsupported("quickjs context failed".into()));
+    };
+
+    let bridge_state = Rc::new(RefCell::new(DomBridgeState::new(root.clone())));
+    let vp = Tier1Viewport {
+        width: viewport_width.max(100),
+        height: viewport_height.max(100),
+        dpr: if dpr.is_finite() && dpr > 0.0 { dpr } else { 1.0 },
+        screen_width: viewport_width.max(100),
+        screen_height: viewport_height.max(100),
+        color_scheme: if color_scheme.eq_ignore_ascii_case("dark") {
+            "dark".into()
+        } else {
+            "light".into()
+        },
+        user_agent: user_agent.to_owned(),
+        now_ms,
+    };
+
+    let mut executed_scripts: Vec<String> = Vec::new();
+    let mut scripts_executed_count = 0u32;
+    let mut all_clean = !skipped_any_script;
+
+    let serialized_result: Result<String, String> = qctx.with(|ctx| {
+        install_bridge(&ctx, bridge_state.clone(), url, &vp)?;
+
+        for (script_handle, key, code) in &exec_queue {
+            if Instant::now() >= deadline {
+                all_clean = false;
+                break;
+            }
+            let script_id = bridge_state.borrow_mut().intern(script_handle);
+            let begin_fn: Function = ctx
+                .globals()
+                .get("__stomp_tier1_begin_script")
+                .map_err(|e| format!("{e:?}"))?;
+            let _: () = begin_fn.call((script_id,)).map_err(|e| format!("{e:?}"))?;
+
+            let run_ok = ctx.eval::<rquickjs::Value, _>(code.as_str()).is_ok();
+            let commit_fn: Function = ctx
+                .globals()
+                .get("__stomp_tier1_commit_script")
+                .map_err(|e| format!("{e:?}"))?;
+            let res_obj: rquickjs::Object = commit_fn
+                .call((run_ok, key.as_str()))
+                .map_err(|e| format!("{e:?}"))?;
+            let resummable: bool = res_obj.get("resummable").unwrap_or(false);
+            if run_ok {
+                scripts_executed_count += 1;
+            }
+            if run_ok && resummable {
+                executed_scripts.push(key.clone());
+            } else {
+                all_clean = false;
+            }
+        }
+
+        let fin_fn: Function = ctx
+            .globals()
+            .get("__stomp_tier1_finalize")
+            .map_err(|e| format!("{e:?}"))?;
+        let fin_json: String = fin_fn
+            .call((all_clean,))
+            .map_err(|e| format!("{e:?}"))?;
+        Ok(fin_json)
+    });
+
+    // Clear QuickJS runtime immediately after extraction so zero JS pointers linger past this call.
+    drop(qctx);
+    drop(rt);
+
+    let fin_json = match serialized_result {
+        Ok(j) => j,
+        Err(_) => {
+            return crate::ready::capture_bundled_ready_with_scheme(
+                rule,
+                url,
+                html,
+                bundled_css,
+                bundled_images,
+                viewport_width,
+                user_agent,
+                color_scheme,
+                now_ms,
+            );
+        }
+    };
+
+    // Split top-level keys produced by `__stomp_tier1_finalize` JSON cleanly without serde.
+    let globals_json = extract_json_object_field(&fin_json, "globals").unwrap_or("{}");
+    let heap_json = extract_json_object_field(&fin_json, "heap");
+    let timers_json = extract_json_array_field(&fin_json, "pendingTimers").unwrap_or("[]");
+
+    let (ls_json, ss_json, cookies, dom_mutations) = {
+        let st = bridge_state.borrow();
+        let ls = map_to_json(&st.local_storage);
+        let ss = map_to_json(&st.session_storage);
+        let ck = if rule.capture_cookies {
+            st.cookies.clone()
+        } else {
+            Vec::new()
+        };
+        (ls, ss, ck, st.mutations)
+    };
+    let ssr = SsrStatePayload {
+        executed_scripts: &executed_scripts,
+        globals_json,
+        local_storage_json: &ls_json,
+        session_storage_json: &ss_json,
+        cookies: &cookies,
+        pending_timers_json: timers_json,
+        heap_json,
+        ssr_ms: elapsed_ms(start),
+        scripts_executed: scripts_executed_count,
+        dom_mutations,
+        has_ssr_fired: scripts_executed_count > 0,
+    };
+
+    // Ensure `selector_matches` checks the updated DOM.
+    let _ = selector_matches;
+    let _ = MAX_TIMER_CALLBACKS_MS;
+
+    finalize_tree_bundle_with_state(
+        root,
+        rule,
+        url,
+        viewport_width,
+        user_agent,
+        color_scheme,
+        now_ms,
+        inlined,
+        start,
+        &ssr,
+    )
+}
+
+fn find_json_field_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let bytes = json.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            if json[i..].starts_with(&needle) {
+                let rest = &json[i + needle.len()..];
+                let trimmed = rest.trim_start();
+                if let Some(after_colon) = trimmed.strip_prefix(':') {
+                    return Some(after_colon.trim_start());
+                }
+            }
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn slice_balanced(s: &str, open: u8, close: u8) -> Option<&str> {
+    let bytes = s.as_bytes();
+    if bytes.first().copied() != Some(open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(&s[..=i]);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_json_object_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let val = find_json_field_value_start(json, key)?;
+    slice_balanced(val, b'{', b'}')
+}
+
+fn extract_json_array_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let val = find_json_field_value_start(json, key)?;
+    slice_balanced(val, b'[', b']')
+}

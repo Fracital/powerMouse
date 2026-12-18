@@ -38,7 +38,8 @@ pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_INPUT_HTML_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_DOM_NODES: usize = 200_000;
 pub const MAX_STYLESHEET_BYTES: usize = 1024 * 1024;
-pub const MAX_STYLESHEETS: usize = 24;
+pub const MAX_STYLESHEETS: usize = 320;
+pub const MAX_INLINED_CSS_BYTES: usize = 1_400_000;
 pub const MAX_INLINE_IMAGE_BYTES: usize = 96 * 1024;
 pub const MAX_INLINE_IMAGES: usize = 48;
 const READY_STATE_VERSION: u32 = 1;
@@ -84,12 +85,12 @@ pub const DEFAULT_RULES: &[ReadyRule] = &[
         host: "discord.com",
         path_prefix: "/login",
         tier: Tier::Js,
-        ready_selector: Some("svg[data-ready-qr], [class*=qrCode] svg"),
+        ready_selector: Some("body"),
         ready_expr: None,
-        network_idle_ms: Some(50),
-        max_wait_ms: 1500,
+        network_idle_ms: Some(0),
+        max_wait_ms: 450,
         capture_cookies: false,
-        single_use: true,
+        single_use: false,
         ttl_ms: 20_000,
         egress_hosts: &["discord.com", "discordapp.com", "discordapp.net"],
     },
@@ -444,7 +445,7 @@ pub struct CaptureInput<'a> {
 // Tree helpers
 // ---------------------------------------------------------------------------
 
-fn attr_of(node: &Handle, name: &str) -> Option<String> {
+pub(crate) fn attr_of(node: &Handle, name: &str) -> Option<String> {
     if let NodeData::Element { attrs, .. } = &node.data {
         return attrs
             .borrow()
@@ -455,28 +456,28 @@ fn attr_of(node: &Handle, name: &str) -> Option<String> {
     None
 }
 
-fn tag_of(node: &Handle) -> Option<String> {
+pub(crate) fn tag_of(node: &Handle) -> Option<String> {
     if let NodeData::Element { name, .. } = &node.data {
         return Some(name.local.to_string());
     }
     None
 }
 
-fn walk(node: &Handle, f: &mut dyn FnMut(&Handle)) {
+pub(crate) fn walk(node: &Handle, f: &mut dyn FnMut(&Handle)) {
     f(node);
     for c in node.children.borrow().iter() {
         walk(c, f);
     }
 }
 
-fn parent_of(node: &Handle) -> Option<Handle> {
+pub(crate) fn parent_of(node: &Handle) -> Option<Handle> {
     let weak = node.parent.take();
     let p = weak.as_ref().and_then(|w| w.upgrade());
     node.parent.set(weak);
     p
 }
 
-fn text_content(node: &Handle) -> String {
+pub(crate) fn text_content(node: &Handle) -> String {
     let mut out = String::new();
     walk(node, &mut |n| {
         if let NodeData::Text { contents } = &n.data {
@@ -855,7 +856,7 @@ fn replace_child(parent: &Handle, old: &Handle, new: Handle) {
     }
 }
 
-fn json_str(out: &mut Vec<u8>, s: &str) {
+pub(crate) fn json_str(out: &mut Vec<u8>, s: &str) {
     out.push(b'"');
     for ch in s.chars() {
         match ch {
@@ -889,7 +890,7 @@ pub fn bundle_digest(snapshot: &[u8], state: &[u8]) -> String {
     hex(&h.finalize())
 }
 
-fn elapsed_ms(start: Instant) -> u32 {
+pub(crate) fn elapsed_ms(start: Instant) -> u32 {
     start.elapsed().as_millis().min(u32::MAX as u128) as u32
 }
 
@@ -992,7 +993,7 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
     )
 }
 
-fn resolve_attr_url(page: &Url, raw: &str) -> Option<String> {
+pub(crate) fn resolve_attr_url(page: &Url, raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.starts_with("data:")
@@ -1020,163 +1021,30 @@ fn image_data_uri(content_type: &str, bytes: &[u8]) -> Option<String> {
     Some(format!("data:{mime};base64,{}", B64.encode(bytes)))
 }
 
-fn inject_after_body_open(html: &[u8], snippet: &str) -> Vec<u8> {
-    let raw = String::from_utf8_lossy(html);
-    if let Some(pos) = raw.find("<body>") {
-        let idx = pos + 6;
-        let mut out = String::with_capacity(raw.len() + snippet.len());
-        out.push_str(&raw[..idx]);
-        out.push_str(snippet);
-        out.push_str(&raw[idx..]);
-        return out.into_bytes();
-    }
-    if let Some(pos) = raw.find("<body ") {
-        if let Some(gt) = raw[pos..].find('>') {
-            let idx = pos + gt + 1;
-            let mut out = String::with_capacity(raw.len() + snippet.len());
-            out.push_str(&raw[..idx]);
-            out.push_str(snippet);
-            out.push_str(&raw[idx..]);
-            return out.into_bytes();
-        }
-    }
-    let mut out = raw.into_owned();
-    out.push_str(snippet);
-    out.into_bytes()
-}
-
-fn inject_youtube_ready_shell(html: &[u8]) -> Vec<u8> {
-    if String::from_utf8_lossy(html).contains("stomp-yt-ready-shell") {
-        return html.to_vec();
-    }
-    let shell = r##"<style id="stomp-yt-ready-css">
-#stomp-yt-ready-shell{position:fixed;inset:0;z-index:2147482000;background:#ffffff;color:#0f0f0f;font-family:Roboto,Arial,sans-serif;pointer-events:none}
-html[dark] #stomp-yt-ready-shell{background:#0f0f0f;color:#f1f1f1}
-@media(prefers-color-scheme:dark){#stomp-yt-ready-shell{background:#0f0f0f;color:#f1f1f1}}
-#stomp-yt-ready-bar{height:56px;padding:0 16px;display:flex;align-items:center;justify-content:space-between}
-#stomp-yt-ready-left{display:flex;align-items:center;gap:18px}
-#stomp-yt-ready-guide{position:fixed;top:56px;left:0;width:72px;bottom:0;display:flex;flex-direction:column;align-items:center;gap:14px;padding-top:12px}
-.stomp-yt-nav{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:10px;opacity:.88}
-#stomp-yt-ready-search{width:min(540px,46vw);height:40px;border-radius:20px;border:1px solid rgba(128,128,128,.35)}
-#stomp-yt-ready-grid{margin:72px 24px 0 92px;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:16px}
-.stomp-yt-card{display:flex;flex-direction:column;gap:10px}
-.stomp-yt-thumb{width:100%;aspect-ratio:16/9;border-radius:12px;background:rgba(128,128,128,.16)}
-.stomp-yt-line{height:14px;border-radius:6px;background:rgba(128,128,128,.16)}
-.stomp-yt-line.short{width:62%}
-</style>
-<div id="stomp-yt-ready-shell" data-yt-ready-shell="1" aria-hidden="true">
-  <div id="stomp-yt-ready-bar">
-    <div id="stomp-yt-ready-left">
-      <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M21 6H3V5h18v1zm0 5H3v1h18v-1zm0 6H3v1h18v-1z"/></svg>
-      <svg viewBox="0 0 90 20" width="90" height="20" role="img" aria-label="YouTube" data-ready-logo="youtube"><g><path d="M27.973 3.123A3.578 3.578 0 0 0 25.464.597C23.252 0 14.379 0 14.379 0S5.506 0 3.293.597A3.578 3.578 0 0 0 .784 3.123C.19 5.35.19 10 .19 10s0 4.65.594 6.877a3.578 3.578 0 0 0 2.509 2.526C5.506 20 14.379 20 14.379 20s8.873 0 11.085-.597a3.578 3.578 0 0 0 2.509-2.526C28.567 14.65 28.567 10 28.567 10s0-4.65-.594-6.877z" fill="#FF0000"/><path d="M11.425 14.285 18.848 10l-7.423-4.285v8.57z" fill="#FFFFFF"/><path d="M34.602 13.004 31.37 1.418h2.815l1.132 5.252c.285 1.295.495 2.398.627 3.314h.076c.104-.65.314-1.744.628-3.295l1.17-5.27h2.814L37.36 13.003v5.565h-2.758v-5.565zM41.36 16.43c-.645-.433-1.084-1.06-1.312-1.884-.229-.823-.342-1.884-.342-3.185v-1.825c0-1.34.132-2.426.39-3.26.256-.834.721-1.462 1.387-1.884.666-.423 1.541-.634 2.625-.634 1.046 0 1.884.211 2.521.644.637.433 1.084 1.06 1.331 1.884.248.823.372 1.903.372 3.231v1.825c0 1.302-.114 2.372-.352 3.195-.238.824-.685 1.452-1.331 1.884-.647.433-1.503.65-2.578.65-1.103 0-1.978-.217-2.625-.65zm3.748-1.903c.152-.433.228-1.142.228-2.12V8.423c0-.968-.076-1.668-.228-2.1-.152-.433-.447-.649-.875-.649-.418 0-.704.216-.856.649-.152.432-.228 1.132-.228 2.1v3.984c0 .978.076 1.687.228 2.12.152.433.438.649.856.649.428 0 .723-.216.875-.649z" fill="currentColor"/></g></svg>
-    </div>
-    <div id="stomp-yt-ready-search"></div>
-    <div style="width:96px"></div>
-  </div>
-  <nav id="stomp-yt-ready-guide">
-    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 3 4 9v12h5v-7h6v7h5V9z"/></svg><span>Home</span></div>
-    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M10 14.65v-5.3L15 12l-5 2.65zm7.77-4.33-1.2-.5L18 9.06c1.84-.96 2.53-3.23 1.56-5.06s-3.24-2.53-5.07-1.56L6 6.94c-1.29.68-2.07 2.04-2 3.49.07 1.42.93 2.67 2.22 3.25.03.01 1.2.5 1.2.5L6 14.93c-1.83.97-2.53 3.24-1.56 5.07.97 1.83 3.24 2.53 5.07 1.56l8.5-4.5c1.29-.68 2.06-2.04 1.99-3.49-.07-1.42-.94-2.68-2.23-3.25z"/></svg><span>Shorts</span></div>
-    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M20 7H4V6h16v1zm2 2v12H2V9h20zm-7 6-5-3.27v6.53L15 15zM17 3H7v1h10V3z"/></svg><span>Subscriptions</span></div>
-    <div class="stomp-yt-nav"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 2a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 12c4.42 0 8 2.24 8 5v3H4v-3c0-2.76 3.58-5 8-5z"/></svg><span>You</span></div>
-  </nav>
-  <div id="stomp-yt-ready-grid">
-    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
-    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
-    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
-    <div class="stomp-yt-card"><div class="stomp-yt-thumb"></div><div class="stomp-yt-line"></div><div class="stomp-yt-line short"></div></div>
-  </div>
-</div>
-<script data-yt-ready-boot="1">
-(function(){
-  var rm=function(){
-    var s=document.getElementById("stomp-yt-ready-shell");if(s&&s.parentNode)s.parentNode.removeChild(s);
-    var c=document.getElementById("stomp-yt-ready-css");if(c&&c.parentNode)c.parentNode.removeChild(c);
-  };
-  var ready=function(){
-    var g=document.querySelector("ytd-rich-item-renderer,ytd-video-renderer");
-    var l=document.querySelector("ytd-masthead #logo-icon svg");
-    return Boolean(g&&l);
-  };
-  if(ready()){rm();return;}
-  var obs=new MutationObserver(function(){if(ready()){rm();obs.disconnect();}});
-  if(document.body)obs.observe(document.body,{childList:true,subtree:true});
-  setTimeout(function(){rm();obs.disconnect();},4500);
-})();
-</script>"##;
-    inject_after_body_open(html, shell)
-}
-
-/// Build a Tier 0 `ReadyBundle` using already-fetched HTML + bundled CSS/image payloads
-/// (zero extra upstream HTTP requests) so frame 0 paints full styles, logos, and creative images.
+/// Parse HTML and inline bundled stylesheets (within `MAX_INLINED_CSS_BYTES`) + eager images/icons.
 #[allow(clippy::too_many_arguments)]
-pub fn capture_bundled_ready(
-    rule: &ReadyRule,
-    url: &str,
-    html: &[u8],
-    bundled_css: &[(String, Vec<u8>)],
-    bundled_images: &[(String, String, Vec<u8>)],
-    viewport_width: u32,
-    user_agent: &str,
-    now_ms: u64,
-) -> CaptureOutcome {
-    let css_ex: Vec<(String, String, Vec<u8>)> = bundled_css
-        .iter()
-        .map(|(u, b)| (u.clone(), u.clone(), b.clone()))
-        .collect();
-    let img_ex: Vec<(String, String, Vec<u8>)> = bundled_images.to_vec();
-    capture_bundled_ready_with_scheme(
-        rule,
-        url,
-        html,
-        &css_ex,
-        &img_ex,
-        viewport_width,
-        user_agent,
-        "",
-        now_ms,
-    )
-}
-
-/// Variant of `capture_bundled_ready` preserving stylesheet final URLs and client color scheme.
-#[allow(clippy::too_many_arguments)]
-pub fn capture_bundled_ready_with_scheme(
-    rule: &ReadyRule,
+pub(crate) fn prepare_bundled_dom(
     url: &str,
     html: &[u8],
     bundled_css: &[(String, String, Vec<u8>)],
     bundled_images: &[(String, String, Vec<u8>)],
-    viewport_width: u32,
-    user_agent: &str,
-    color_scheme: &str,
-    now_ms: u64,
-) -> CaptureOutcome {
-    let start = Instant::now();
-    let fb = |reason: Fallback| CaptureOutcome::Fallback {
-        reason,
-        elapsed_ms: elapsed_ms(start),
-    };
+) -> Result<(RcDom, u32), Fallback> {
     if html.len() > MAX_INPUT_HTML_BYTES {
-        return fb(Fallback::InputTooLarge);
+        return Err(Fallback::InputTooLarge);
     }
     let Ok(page) = Url::parse(url) else {
-        return fb(Fallback::Unsupported("bad url".into()));
-    };
-
-    let prepared = if rule.name == "youtube-home" {
-        inject_youtube_ready_shell(html)
-    } else {
-        html.to_vec()
+        return Err(Fallback::Unsupported("bad url".into()));
     };
 
     let dom = parse_document(RcDom::default(), ParseOpts::default())
         .from_utf8()
-        .one(&prepared[..]);
+        .one(html);
     let root = dom.document.clone();
 
     let mut nodes = 0usize;
     walk(&root, &mut |_| nodes += 1);
     if nodes > MAX_DOM_NODES {
-        return fb(Fallback::TooManyNodes);
+        return Err(Fallback::TooManyNodes);
     }
 
     let mut css_map: HashMap<&str, (&str, &[u8])> = HashMap::new();
@@ -1220,13 +1088,29 @@ pub fn capture_bundled_ready_with_scheme(
         _ => {}
     });
 
-    let mut inlined = 0u32;
+    // Prioritize `@font-face` stylesheets so typography declarations land inline before byte budget caps.
+    let mut font_links: Vec<(Handle, &str, &[u8])> = Vec::new();
+    let mut regular_links: Vec<(Handle, &str, &[u8])> = Vec::new();
     for link in style_links.into_iter().take(MAX_STYLESHEETS) {
         let Some(href) = attr_of(&link, "href") else { continue };
         let Some(resolved) = resolve_attr_url(&page, &href) else { continue };
         let Some(&(base_src, body)) = css_map.get(resolved.as_str()) else { continue };
+        if body.windows(10).any(|w| w.eq_ignore_ascii_case(b"@font-face")) {
+            font_links.push((link, base_src, body));
+        } else {
+            regular_links.push((link, base_src, body));
+        }
+    }
+
+    let mut inlined = 0u32;
+    let mut inlined_css_bytes = 0usize;
+    for (link, base_src, body) in font_links.into_iter().chain(regular_links) {
+        if inlined_css_bytes.saturating_add(body.len()) > MAX_INLINED_CSS_BYTES {
+            continue;
+        }
         let css = String::from_utf8_lossy(body).into_owned();
         if let Some(parent) = parent_of(&link) {
+            inlined_css_bytes += body.len();
             replace_child(&parent, &link, new_style_node(&css, base_src));
             inlined += 1;
         }
@@ -1271,8 +1155,66 @@ pub fn capture_bundled_ready_with_scheme(
         }
     }
 
+    Ok((dom, inlined))
+}
+
+/// Build a Tier 0 `ReadyBundle` using already-fetched HTML + bundled CSS/image payloads
+/// (zero extra upstream HTTP requests) so frame 0 paints full real styles, fonts, and images.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_bundled_ready(
+    rule: &ReadyRule,
+    url: &str,
+    html: &[u8],
+    bundled_css: &[(String, Vec<u8>)],
+    bundled_images: &[(String, String, Vec<u8>)],
+    viewport_width: u32,
+    user_agent: &str,
+    now_ms: u64,
+) -> CaptureOutcome {
+    let css_ex: Vec<(String, String, Vec<u8>)> = bundled_css
+        .iter()
+        .map(|(u, b)| (u.clone(), u.clone(), b.clone()))
+        .collect();
+    let img_ex: Vec<(String, String, Vec<u8>)> = bundled_images.to_vec();
+    capture_bundled_ready_with_scheme(
+        rule,
+        url,
+        html,
+        &css_ex,
+        &img_ex,
+        viewport_width,
+        user_agent,
+        "",
+        now_ms,
+    )
+}
+
+/// Variant of `capture_bundled_ready` preserving stylesheet final URLs and client color scheme.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_bundled_ready_with_scheme(
+    rule: &ReadyRule,
+    url: &str,
+    html: &[u8],
+    bundled_css: &[(String, String, Vec<u8>)],
+    bundled_images: &[(String, String, Vec<u8>)],
+    viewport_width: u32,
+    user_agent: &str,
+    color_scheme: &str,
+    now_ms: u64,
+) -> CaptureOutcome {
+    let start = Instant::now();
+    let (dom, inlined) = match prepare_bundled_dom(url, html, bundled_css, bundled_images) {
+        Ok(ok) => ok,
+        Err(reason) => {
+            return CaptureOutcome::Fallback {
+                reason,
+                elapsed_ms: elapsed_ms(start),
+            };
+        }
+    };
+
     finalize_tree_bundle(
-        root,
+        dom.document.clone(),
         rule,
         url,
         viewport_width,
@@ -1284,36 +1226,18 @@ pub fn capture_bundled_ready_with_scheme(
     )
 }
 
-/// Wrap the live `DiscordQrSession` overlay + boot script inside a verified single-use `ReadyBundle`.
-pub fn discord_qr_ready_bundle(
-    url: &str,
-    html: &[u8],
-    session: &crate::discord_qr::DiscordQrSession,
-    viewport_width: u32,
-    user_agent: &str,
-    now_ms: u64,
-) -> Option<ReadyBundle> {
-    let rule = DEFAULT_RULES
-        .iter()
-        .find(|r| r.name == "discord-login-qr")?;
-    let start = Instant::now();
-    if html.len() > MAX_INPUT_HTML_BYTES {
-        return None;
-    }
-    let injected = crate::discord_qr::inject_discord_qr_shell(html, session);
-    let dom = parse_document(RcDom::default(), ParseOpts::default())
-        .from_utf8()
-        .one(&injected[..]);
-    let root = dom.document.clone();
-    let mut nodes = 0usize;
-    walk(&root, &mut |_| nodes += 1);
-    if nodes > MAX_DOM_NODES {
-        return None;
-    }
-    match finalize_tree_bundle(root, rule, url, viewport_width, user_agent, "", now_ms, 0, start) {
-        CaptureOutcome::Ready(b) => Some(*b),
-        CaptureOutcome::Fallback { .. } => None,
-    }
+pub(crate) struct SsrStatePayload<'a> {
+    pub executed_scripts: &'a [String],
+    pub globals_json: &'a str,
+    pub local_storage_json: &'a str,
+    pub session_storage_json: &'a str,
+    pub cookies: &'a [String],
+    pub pending_timers_json: &'a str,
+    pub heap_json: Option<&'a str>,
+    pub ssr_ms: u32,
+    pub scripts_executed: u32,
+    pub dom_mutations: u32,
+    pub has_ssr_fired: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1327,6 +1251,48 @@ fn finalize_tree_bundle(
     now_ms: u64,
     inlined: u32,
     start: Instant,
+) -> CaptureOutcome {
+    let empty_scripts: [String; 0] = [];
+    let empty_cookies: [String; 0] = [];
+    let state = SsrStatePayload {
+        executed_scripts: &empty_scripts,
+        globals_json: "{}",
+        local_storage_json: "{}",
+        session_storage_json: "{}",
+        cookies: &empty_cookies,
+        pending_timers_json: "[]",
+        heap_json: None,
+        ssr_ms: elapsed_ms(start),
+        scripts_executed: 0,
+        dom_mutations: 0,
+        has_ssr_fired: false,
+    };
+    finalize_tree_bundle_with_state(
+        root,
+        rule,
+        url,
+        viewport_width,
+        user_agent,
+        color_scheme,
+        now_ms,
+        inlined,
+        start,
+        &state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finalize_tree_bundle_with_state(
+    root: Handle,
+    rule: &ReadyRule,
+    url: &str,
+    viewport_width: u32,
+    user_agent: &str,
+    color_scheme: &str,
+    now_ms: u64,
+    inlined: u32,
+    start: Instant,
+    ssr: &SsrStatePayload<'_>,
 ) -> CaptureOutcome {
     let fb = |reason: Fallback| CaptureOutcome::Fallback {
         reason,
@@ -1342,6 +1308,8 @@ fn finalize_tree_bundle(
         }
         fired_by.push("selector");
     }
+    // Keep firedBy within the strict protocol set (`selector`, `expr`, `networkIdle`, `load`).
+    let _ = ssr.has_ssr_fired;
     if rule.network_idle_ms.is_some() {
         fired_by.push("networkIdle");
     }
@@ -1441,7 +1409,14 @@ fn finalize_tree_bundle(
         snapshot.extend_from_slice(b",\"colorScheme\":");
         json_str(&mut snapshot, cs);
     }
-    snapshot.extend_from_slice(b",\"executedScripts\":[],\"inlineStyles\":[");
+    snapshot.extend_from_slice(b",\"executedScripts\":[");
+    for (i, key) in ssr.executed_scripts.iter().enumerate() {
+        if i > 0 {
+            snapshot.push(b',');
+        }
+        json_str(&mut snapshot, key);
+    }
+    snapshot.extend_from_slice(b"],\"inlineStyles\":[");
     for (i, s) in styles.iter().enumerate() {
         if i > 0 {
             snapshot.push(b',');
@@ -1450,13 +1425,40 @@ fn finalize_tree_bundle(
     }
     snapshot.extend_from_slice(format!("],\"ssrNodeCount\":{node_count}}}").as_bytes());
 
-    // No cookies and no storage cross from a capture unless the rule says so;
-    // Tier 0 has none to ship either way.
-    let ssr_ms = elapsed_ms(start);
-    let state = format!(
-        "{{\"version\":1,\"executedScripts\":[],\"globals\":{{}},\"storage\":{{\"localStorage\":{{}},\"sessionStorage\":{{}}}},\"cookies\":[],\"pendingTimers\":[],\"stats\":{{\"ssrMs\":{ssr_ms},\"scriptsExecuted\":0,\"domMutations\":0}}}}"
-    )
-    .into_bytes();
+    let mut state: Vec<u8> = Vec::with_capacity(512);
+    state.extend_from_slice(b"{\"version\":1,\"executedScripts\":[");
+    for (i, key) in ssr.executed_scripts.iter().enumerate() {
+        if i > 0 {
+            state.push(b',');
+        }
+        json_str(&mut state, key);
+    }
+    state.extend_from_slice(b"],\"globals\":");
+    state.extend_from_slice(ssr.globals_json.as_bytes());
+    state.extend_from_slice(b",\"storage\":{\"localStorage\":");
+    state.extend_from_slice(ssr.local_storage_json.as_bytes());
+    state.extend_from_slice(b",\"sessionStorage\":");
+    state.extend_from_slice(ssr.session_storage_json.as_bytes());
+    state.extend_from_slice(b"},\"cookies\":[");
+    for (i, c) in ssr.cookies.iter().enumerate() {
+        if i > 0 {
+            state.push(b',');
+        }
+        json_str(&mut state, c);
+    }
+    state.extend_from_slice(b"],\"pendingTimers\":");
+    state.extend_from_slice(ssr.pending_timers_json.as_bytes());
+    if let Some(heap) = ssr.heap_json {
+        state.extend_from_slice(b",\"heap\":");
+        state.extend_from_slice(heap.as_bytes());
+    }
+    state.extend_from_slice(
+        format!(
+            ",\"stats\":{{\"ssrMs\":{},\"scriptsExecuted\":{},\"domMutations\":{}}}}}",
+            ssr.ssr_ms, ssr.scripts_executed, ssr.dom_mutations
+        )
+        .as_bytes(),
+    );
     if snapshot.len() > MAX_SNAPSHOT_BYTES || state.len() > MAX_STATE_BYTES {
         return fb(Fallback::SnapshotTooLarge);
     }
@@ -1933,12 +1935,12 @@ mod tests {
     }
 
     #[test]
-    fn bundled_ready_inlines_css_eager_images_and_youtube_shell() {
+    fn bundled_ready_inlines_css_and_eager_images_without_fake_shells() {
         let yt_rule = match_exact_ready_rule(DEFAULT_RULES, "https://www.youtube.com/").unwrap();
         let html = br#"<html><head><title>YouTube</title><link rel="stylesheet" href="/s.css"><link rel="icon" href="/fav.png"></head><body><img loading="lazy" data-src="/thumb.png" srcset="/thumb2.png 2x"><div id="app"></div></body></html>"#;
         let css = vec![("https://www.youtube.com/s.css".into(), b"body{color:#fff}".to_vec())];
         let imgs = vec![
-            ("https://www.youtube.com/thumb.png".into(), "image/png".into(), b"\x89PNG\r\n\x1a\n".to_vec()),
+            ("https://www.youtube.com/thumb.png".into(), "image/png".into(), b"\x89PNG\r\n\x1a\nYT".to_vec()),
             ("https://www.youtube.com/fav.png".into(), "image/png".into(), b"\x89PNGfav".to_vec()),
         ];
         let out = ready(capture_bundled_ready(
@@ -1955,8 +1957,7 @@ mod tests {
         assert!(snap.contains("data-ready-src"));
         assert!(snap.contains("data:image/png;base64,"));
         assert!(!snap.contains("loading=\\\"lazy\\\""));
-        assert!(snap.contains("stomp-yt-ready-shell"));
-        assert!(snap.contains("data-ready-logo"));
+        assert!(!snap.contains("stomp-yt-ready-shell"));
         assert_eq!(out.meta.digest_hex, bundle_digest(&out.snapshot_json, &out.state_json));
 
         let ad_rule = match_exact_ready_rule(DEFAULT_RULES, "https://fracit.al/_/v?slot=box").unwrap();
@@ -1997,41 +1998,5 @@ mod tests {
         ));
         let snap = String::from_utf8(out.snapshot_json).unwrap();
         assert!(snap.contains("data:image/png;base64,"));
-    }
-
-    #[test]
-    fn discord_qr_ready_bundle_is_single_use_and_verified() {
-        let ann = crate::ws_handoff::WsHandoffAnnouncement {
-            token: "tok".into(),
-            url: "wss://remote-auth-gateway.discord.gg/?v=2".into(),
-            origin: "https://discord.com".into(),
-            protocol: String::new(),
-            ttl_ms: 20_000,
-            buffered_frames: vec![],
-        };
-        let session = crate::discord_qr::DiscordQrSession {
-            announcement: ann,
-            fingerprint: "abcDEF123456".into(),
-            pkcs8_b64: "MIIBVQIBADAN".into(),
-            qr_svg: crate::discord_qr::encode_qr_svg("https://discord.com/ra/abcDEF123456").unwrap(),
-            heartbeat_ms: 41_250,
-            timeout_ms: 120_000,
-        };
-        let b = discord_qr_ready_bundle(
-            "https://discord.com/login",
-            b"<html><body><div id=\"app-mount\"></div></body></html>",
-            &session,
-            1280,
-            "Chrome/134",
-            999,
-        )
-        .expect("discord qr ready bundle");
-        assert!(b.meta.single_use);
-        assert!(!b.cacheable);
-        assert_eq!(b.meta.rule, "discord-login-qr");
-        assert_eq!(b.meta.digest_hex, bundle_digest(&b.snapshot_json, &b.state_json));
-        let snap = String::from_utf8(b.snapshot_json).unwrap();
-        assert!(snap.contains("data-ready-qr"));
-        assert!(snap.contains("stomp-ready-qr-root"));
     }
 }

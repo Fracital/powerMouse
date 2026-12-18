@@ -12,7 +12,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::compress::{
     compress_entry_with, EntryCodec, DEFAULT_BROTLI_QUALITY, DEFAULT_GZIP_LEVEL,
 };
-use crate::discord_qr::{pre_dial_discord_qr, DiscordQrSession};
 use crate::discover::{
     discover_css_subresources, discover_html_subresources_with_viewport, parse_color_scheme_hint,
     parse_viewport_hints, CrossOriginMode, DiscoveredResource,
@@ -20,6 +19,8 @@ use crate::discover::{
 use crate::fetch::{EgressCheckFn, FetchRequest, FetchResponse, Fetcher};
 #[cfg(feature = "ready")]
 use crate::ready;
+#[cfg(feature = "ready-js")]
+use crate::ready_js;
 use crate::wire::{
     decode_request, encode_manifest_payload, encode_response_frame, encode_trailer_payload,
     fnv1a_64_url, response_key, strip_url_hash, BundleEntry, TrailerStats, ENCODING_RAW,
@@ -52,12 +53,12 @@ pub struct BundlerConfig {
 impl Default for BundlerConfig {
     fn default() -> Self {
         Self {
-            max_subresources: 128,
+            max_subresources: 640,
             max_workers: 24,
             timeout_ms: 8000,
             subresource_timeout_ms: 4000,
             max_entry_bytes: 4 * 1024 * 1024,
-            max_bundle_bytes: 16 * 1024 * 1024,
+            max_bundle_bytes: 32 * 1024 * 1024,
             redis_ttl_ms: 300_000,
             brotli_quality: DEFAULT_BROTLI_QUALITY,
             gzip_level: DEFAULT_GZIP_LEVEL,
@@ -70,10 +71,10 @@ impl BundlerConfig {
     pub fn from_json_str(json: &str) -> Self {
         let mut cfg = Self::default();
         if let Some(v) = extract_json_u64(json, "max_subresources") {
-            cfg.max_subresources = (v as usize).clamp(1, 512);
+            cfg.max_subresources = (v as usize).clamp(1, 1024);
         }
         if let Some(v) = extract_json_u64(json, "max_workers") {
-            cfg.max_workers = (v as usize).clamp(1, 32);
+            cfg.max_workers = (v as usize).clamp(1, 64);
         }
         if let Some(v) = extract_json_u64(json, "timeout_ms") {
             cfg.timeout_ms = v.clamp(250, 60_000);
@@ -409,28 +410,13 @@ fn is_internal_bundle_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("x-stomp-viewport") || name.eq_ignore_ascii_case("x-stomp-screen")
 }
 
-fn is_discord_login_url(raw_url: &str) -> bool {
-    let Ok(u) = url::Url::parse(raw_url) else {
-        return false;
-    };
-    (u.scheme() == "https" || u.scheme() == "http")
-        && u.host_str().is_some_and(|h| h.eq_ignore_ascii_case("discord.com"))
-        && u.path().starts_with("/login")
-}
-
-enum PreDialOutcome {
-    Qr(DiscordQrSession),
-    Raw(WsHandoffAnnouncement),
-}
-
 fn spawn_ws_pre_dial(
     target_url: &str,
-    want_qr_handshake: bool,
     pool: &Arc<WsHandoffPool>,
     req_ua: Option<&str>,
     ws_egress_check: Option<&EgressCheckFn>,
     dial_timeout: Duration,
-) -> Vec<std::thread::JoinHandle<Option<PreDialOutcome>>> {
+) -> Vec<std::thread::JoinHandle<Option<WsHandoffAnnouncement>>> {
     let mut handles = Vec::new();
     let targets = pre_dial_targets_for_url(target_url);
     for target in targets {
@@ -439,17 +425,7 @@ fn spawn_ws_pre_dial(
         let origin = target.origin;
         let ua = req_ua.map(str::to_owned);
         let egress = ws_egress_check.cloned();
-        let use_qr = want_qr_handshake
-            && is_discord_login_url(target_url)
-            && ws_url.contains("remote-auth-gateway.discord.gg");
         handles.push(std::thread::spawn(move || {
-            if use_qr {
-                if let Ok(sess) =
-                    pre_dial_discord_qr(&p, &origin, ua.as_deref(), egress.as_ref(), dial_timeout)
-                {
-                    return Some(PreDialOutcome::Qr(sess));
-                }
-            }
             p.pre_dial(
                 &ws_url,
                 &origin,
@@ -459,7 +435,6 @@ fn spawn_ws_pre_dial(
                 FIRST_FRAME_WAIT,
             )
             .ok()
-            .map(PreDialOutcome::Raw)
         }));
     }
     handles
@@ -645,14 +620,13 @@ where
     let viewport = parse_viewport_hints(&req.headers);
     let color_scheme = parse_color_scheme_hint(&req.headers).unwrap_or("");
     let want_ssr = (req.flags & FLAG_SSR) != 0;
-    let mut ws_handles: Vec<std::thread::JoinHandle<Option<PreDialOutcome>>> = Vec::new();
+    let mut ws_handles: Vec<std::thread::JoinHandle<Option<WsHandoffAnnouncement>>> = Vec::new();
     if let Some(pool) = ws_pool.as_ref() {
         let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
             .max(Duration::from_millis(1000))
             .min(DEFAULT_DIAL_TIMEOUT);
         ws_handles = spawn_ws_pre_dial(
             &req.url,
-            want_ssr,
             pool,
             req_ua.as_deref(),
             ws_egress_check.as_ref(),
@@ -755,7 +729,6 @@ where
                 .min(DEFAULT_DIAL_TIMEOUT);
             ws_handles = spawn_ws_pre_dial(
                 &doc_final_url,
-                want_ssr,
                 pool,
                 req_ua.as_deref(),
                 ws_egress_check.as_ref(),
@@ -830,23 +803,13 @@ where
 
     let wave1_manifest_urls: Vec<String> = to_fetch.iter().map(|r| r.url.clone()).collect();
 
-    let mut _qr_session: Option<DiscordQrSession> = None;
     let mut ws_joined = false;
-    let emit_ws_handoffs = |handles: Vec<std::thread::JoinHandle<Option<PreDialOutcome>>>,
-                                qr_out: &mut Option<DiscordQrSession>| {
+    let emit_ws_handoffs = |handles: Vec<std::thread::JoinHandle<Option<WsHandoffAnnouncement>>>| {
         if handles.is_empty() || aborted.load(Ordering::Relaxed) {
             return;
         }
         for handle in handles {
-            if let Ok(Some(outcome)) = handle.join() {
-                let ann = match outcome {
-                    PreDialOutcome::Qr(sess) => {
-                        let a = sess.announcement.clone();
-                        *qr_out = Some(sess);
-                        a
-                    }
-                    PreDialOutcome::Raw(ann) => ann,
-                };
+            if let Ok(Some(ann)) = handle.join() {
                 let payload = ann.to_json_bytes();
                 let entry = BundleEntry {
                     entry_type: ENTRY_WS_HANDOFF,
@@ -865,13 +828,7 @@ where
         }
     };
 
-    #[cfg(feature = "ready")]
-    let is_discord_qr_rule = ready_rule.is_some_and(|r| r.name == "discord-login-qr");
-    #[cfg(not(feature = "ready"))]
-    let is_discord_qr_rule = false;
-
-    // Emit HTML + manifest immediately for non-ready routes, and emit WS_HANDOFF + QR shell
-    // immediately for discord-login-qr without waiting for Wave-1/Wave-2 JS chunks.
+    // Emit HTML + manifest immediately for non-ready routes.
     if ready_rule.is_none() {
         if !emit_entry(&doc_entry, false) {
             return Err("client aborted during HTML emit".into());
@@ -882,62 +839,26 @@ where
                 break;
             }
         }
-    } else if is_discord_qr_rule {
-        ws_joined = true;
-        emit_ws_handoffs(std::mem::take(&mut ws_handles), &mut _qr_session);
-        #[cfg(feature = "ready")]
-        if !aborted.load(Ordering::Relaxed) {
-            let now_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let ua_str = req_ua.as_deref().unwrap_or("");
-            if let Some(bundle) = _qr_session.as_ref().and_then(|sess| {
-                ready::discord_qr_ready_bundle(
-                    &doc_final_url,
-                    &doc_resp.body,
-                    sess,
-                    viewport.width,
-                    ua_str,
-                    now_ms,
-                )
-            }) {
-                for mut re in ready::bundle_entries(&doc_final_url, &bundle) {
-                    if re.entry_type == ENTRY_DOM_SNAPSHOT {
-                        re.status = doc_resp.status;
-                        let mut merged_headers = doc_clean_headers.clone();
-                        merged_headers.extend(re.headers);
-                        re.headers = merged_headers;
-                    }
-                    if !emit_entry(&re, false) {
-                        break;
-                    }
-                }
-            }
-        }
-        if !aborted.load(Ordering::Relaxed) {
-            let _ = emit_entry(&doc_entry, false);
-            let _ = emit_manifest(&wave1_manifest_urls);
-            for ack in &cache_hit_acks {
-                if !emit_entry(ack, false) {
-                    break;
-                }
-            }
-        }
     }
 
     // 3. Parallel fetch of discovered subresources, collecting nested CSS resources
-    //    and (when a CSS/icon ready rule applies) holding HTML at most 225ms for critical CSS/icons.
+    //    and (when a ready rule applies) holding HTML at most 225ms for critical CSS/icons.
     let nested_css_resources: Mutex<Vec<DiscoveredResource>> = Mutex::new(Vec::new());
     let ready_css: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
     let ready_imgs: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
-    let collect_ready_assets = ready_rule.is_some() && !is_discord_qr_rule;
+    let ready_js_files: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
+    let collect_ready_assets = ready_rule.is_some();
     let collect_asset = |req_url: &str, entry: &BundleEntry| {
         if !collect_ready_assets || !(200..300).contains(&entry.status) || entry.payload.is_empty() {
             return;
         }
-        if entry.entry_type == ENTRY_CSS && entry.payload.len() <= 256 * 1024 {
+        if entry.entry_type == ENTRY_CSS && entry.payload.len() <= 1024 * 1024 {
             let mut g = ready_css.lock().unwrap_or_else(|e| e.into_inner());
+            if g.len() < 320 {
+                g.push((req_url.to_owned(), entry.final_url.clone(), entry.payload.clone()));
+            }
+        } else if entry.entry_type == ENTRY_JS && entry.payload.len() <= 256 * 1024 {
+            let mut g = ready_js_files.lock().unwrap_or_else(|e| e.into_inner());
             if g.len() < 24 {
                 g.push((req_url.to_owned(), entry.final_url.clone(), entry.payload.clone()));
             }
@@ -990,7 +911,8 @@ where
         );
 
         let emit_ready_and_html = |css_snapshot: &[(String, String, Vec<u8>)],
-                                   img_snapshot: &[(String, String, Vec<u8>)]| {
+                                   img_snapshot: &[(String, String, Vec<u8>)],
+                                   js_snapshot: &[(String, String, Vec<u8>)]| {
             #[cfg(feature = "ready")]
             if let Some(rule) = ready_rule {
                 if !aborted.load(Ordering::Relaxed) {
@@ -999,7 +921,24 @@ where
                         .unwrap_or_default()
                         .as_millis() as u64;
                     let ua_str = req_ua.as_deref().unwrap_or("");
-                    if let ready::CaptureOutcome::Ready(bundle) =
+                    #[cfg(feature = "ready-js")]
+                    let outcome = ready_js::capture_tier1_bundled(
+                        rule,
+                        &doc_final_url,
+                        &doc_resp.body,
+                        css_snapshot,
+                        img_snapshot,
+                        js_snapshot,
+                        viewport.width,
+                        viewport.height,
+                        viewport.dpr as f64,
+                        ua_str,
+                        color_scheme,
+                        now_ms,
+                    );
+                    #[cfg(not(feature = "ready-js"))]
+                    let outcome = {
+                        let _ = js_snapshot;
                         ready::capture_bundled_ready_with_scheme(
                             rule,
                             &doc_final_url,
@@ -1011,7 +950,8 @@ where
                             color_scheme,
                             now_ms,
                         )
-                    {
+                    };
+                    if let ready::CaptureOutcome::Ready(bundle) = outcome {
                         for mut re in ready::bundle_entries(&doc_final_url, &bundle) {
                             if re.entry_type == ENTRY_DOM_SNAPSHOT {
                                 re.status = doc_resp.status;
@@ -1040,9 +980,9 @@ where
         if ordered_fetch.is_empty() {
             if !ws_joined {
                 ws_joined = true;
-                emit_ws_handoffs(std::mem::take(&mut ws_handles), &mut _qr_session);
+                emit_ws_handoffs(std::mem::take(&mut ws_handles));
             }
-            emit_ready_and_html(&[], &[]);
+            emit_ready_and_html(&[], &[], &[]);
         } else {
             let worker_count = config.max_workers.min(ordered_fetch.len()).max(1);
             let queue = Mutex::new(VecDeque::from(ordered_fetch));
@@ -1162,11 +1102,12 @@ where
 
                 let css_snap = ready_css.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 let img_snap = ready_imgs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let js_snap = ready_js_files.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if !ws_joined {
                     ws_joined = true;
-                    emit_ws_handoffs(std::mem::take(&mut ws_handles), &mut _qr_session);
+                    emit_ws_handoffs(std::mem::take(&mut ws_handles));
                 }
-                emit_ready_and_html(&css_snap, &img_snap);
+                emit_ready_and_html(&css_snap, &img_snap, &js_snap);
 
                 let buffered = {
                     let (mu, _) = &gate_pair;
@@ -1244,17 +1185,20 @@ where
         });
     }
 
-    // 4. Second wave: CSS @import and @font-face subresources.
+    // 4. Second wave: CSS @import and @font-face subresources (dedicated budget so fonts never starve).
     let mut wave2: Vec<DiscoveredResource> = Vec::new();
-    let remaining_budget = config
-        .max_subresources
-        .saturating_sub(seen_urls.len().saturating_sub(1));
-    if remaining_budget > 0 && !aborted.load(Ordering::Relaxed) {
-        let nested = nested_css_resources
+    let wave2_budget = config.max_subresources.min(128).max(64);
+    if wave2_budget > 0 && !aborted.load(Ordering::Relaxed) {
+        let mut nested = nested_css_resources
             .into_inner()
             .unwrap_or_else(|e| e.into_inner());
+        nested.sort_by_key(|r| match r.entry_type {
+            ENTRY_FONT => 0u8,
+            ENTRY_CSS => 1u8,
+            _ => 2u8,
+        });
         for res in nested {
-            if wave2.len() >= remaining_budget {
+            if wave2.len() >= wave2_budget {
                 break;
             }
             if !seen_urls.insert(res.url.clone()) {
@@ -1333,7 +1277,7 @@ where
 
     // 4.5. Emit any remaining server-side WebSocket handoff announcements if not already emitted.
     if !ws_joined && !ws_handles.is_empty() && !aborted.load(Ordering::Relaxed) {
-        emit_ws_handoffs(ws_handles, &mut _qr_session);
+        emit_ws_handoffs(ws_handles);
     }
 
     // 5. Emit final trailer frame.

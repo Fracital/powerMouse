@@ -549,3 +549,226 @@ test('document.all keeps !!document.all false, typeof undefined, and false === c
 		frame.dispose();
 	}
 });
+
+test('ViewportHost skips unresolved https font URLs while loading and retains previous FontFace until replacement loads', async () => {
+	const origFontFace = globalThis.FontFace;
+	const createdFaces = [];
+	let resolveSecondLoad = null;
+	class MockFontFace {
+		constructor(family, source, descriptors) {
+			this.family = family;
+			this.source = source;
+			this.descriptors = descriptors;
+		}
+		load() {
+			if (this.source.includes('blob:https://host.test/v2')) {
+				return new Promise((res) => {
+					resolveSecondLoad = () => res(this);
+				});
+			}
+			return Promise.resolve(this);
+		}
+	}
+	globalThis.FontFace = MockFontFace;
+	const { hostDoc, hostEl } = makeMockDom();
+	hostDoc.fonts = new Set();
+	let nextBlob = 'blob:https://host.test/v1';
+	const vp = new ViewportHost(hostEl, {
+		instanceId: 'vp-font-flicker',
+		hostDocument: hostDoc,
+		baseUrl: 'https://discord.com/login',
+		loadAssetBlobUrl: async () => nextBlob,
+	});
+	try {
+		vp.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 1,
+				cssText:
+					'@font-face{font-family:"gg sans";font-weight:400;src:url("/assets/gg.woff2") format("woff2")}',
+			},
+		]);
+		// Before blob resolution, no unresolved https:// FontFace may register on hostDoc.fonts.
+		assert.equal(hostDoc.fonts.size, 0);
+
+		await new Promise((r) => setTimeout(r, 40));
+		assert.equal(hostDoc.fonts.size, 1);
+		const firstFace = [...hostDoc.fonts][0];
+		assert.match(firstFace.source, /blob:https:\/\/host\.test\/v1/);
+
+		// Now update the font to a new blob URL whose load() settles asynchronously.
+		nextBlob = 'blob:https://host.test/v2';
+		vp.enqueue([
+			{
+				op: MUTATION_OP.SET_SHEET,
+				sheetId: 1,
+				cssText:
+					'@font-face{font-family:"gg sans";font-weight:400;src:url("/assets/gg-v2.woff2") format("woff2")}',
+			},
+		]);
+		await new Promise((r) => setTimeout(r, 40));
+		createdFaces.push(...hostDoc.fonts);
+		// Both firstFace and replacement must remain in hostDoc.fonts until replacement load() settles.
+		assert.equal(hostDoc.fonts.size, 2);
+		assert.ok(hostDoc.fonts.has(firstFace));
+		resolveSecondLoad();
+		await new Promise((r) => setTimeout(r, 15));
+		assert.equal(hostDoc.fonts.size, 1);
+		assert.ok(!hostDoc.fonts.has(firstFace));
+	} finally {
+		vp.dispose();
+		assert.equal(hostDoc.fonts.size, 0);
+		globalThis.FontFace = origFontFace;
+	}
+});
+
+test('ShadowFrame accepts ready_js ReadyStatePayload, skips executedScripts, and restores cyclic heap + DOM refs', async () => {
+	const origGetBuiltin = process.getBuiltinModule;
+	process.getBuiltinModule = () => undefined;
+	const { hostDoc, hostEl } = makeMockDom();
+	const encoder = new TextEncoder();
+	const skippedScript =
+		'window.__SSR_CALLS__ = (window.__SSR_CALLS__ || 0) + 1; window.__GLOBAL_ENV = { v: 9 };';
+	const scriptHash = fnv1a64UrlHash(skippedScript.trim()).toString(16);
+	const skippedKey = `inline:${scriptHash}`;
+
+	const snapJsonBytes = encoder.encode(
+		JSON.stringify({
+			version: 1,
+			html:
+				'<!DOCTYPE html><html data-stomp-ssr="1"><head><title>SSR Test</title></head><body><div id="mount" data-stomp-ssr-node="1">Hydrated</div><script>' +
+				skippedScript +
+				'</script><script>window.__CLIENT_ONLY__ = true;</script></body></html>',
+			title: 'SSR Test',
+			finalUrl: 'https://discord.com/login',
+			executedScripts: [skippedKey],
+			inlineStyles: [],
+			ssrNodeCount: 5,
+		}),
+	);
+	const stateJsonBytes = encoder.encode(
+		JSON.stringify({
+			version: 1,
+			executedScripts: [skippedKey],
+			globals: {
+				__GLOBAL_ENV: { v: 9 },
+			},
+			storage: {
+				localStorage: { ssrKey: 'ok' },
+				sessionStorage: {},
+			},
+			cookies: [],
+			pendingTimers: [],
+			heap: {
+				version: 1,
+				objects: [
+					{
+						k: 'obj',
+						props: [
+							['v', 9],
+							['mountEl', { $tag: 'dom', id: 1 }],
+							['self', { $tag: 'ref', id: 0 }],
+						],
+					},
+				],
+				globals: {
+					__GLOBAL_ENV: { $tag: 'ref', id: 0 },
+					__SSR_CALLS__: 1,
+				},
+				fnSources: {},
+				domListeners: [],
+				timers: [],
+				readyEventsFired: { domContentLoaded: false, load: false },
+			},
+			stats: { ssrMs: 3, scriptsExecuted: 1, domMutations: 2 },
+		}),
+	);
+
+	const joined = new Uint8Array(
+		snapJsonBytes.length + 1 + stateJsonBytes.length,
+	);
+	joined.set(snapJsonBytes, 0);
+	joined[snapJsonBytes.length] = 0;
+	joined.set(stateJsonBytes, snapJsonBytes.length + 1);
+	const digestArr = new Uint8Array(
+		await crypto.subtle.digest('SHA-256', joined),
+	);
+	const digestHex = [...digestArr]
+		.map((b) => b.toString(16).padStart(2, '0'))
+		.join('');
+	const readyBytes = encoder.encode(
+		JSON.stringify({
+			version: 1,
+			rule: 'discord-login-qr',
+			firedBy: ['selector', 'networkIdle'],
+			elapsedMs: 4,
+			nodeCount: 5,
+			singleUse: false,
+			capturedAt: Date.now(),
+			ttlMs: 20000,
+			digest: digestHex,
+		}),
+	);
+
+	const edgeClient = new EdgeBundleClient({
+		endpoint: '/_pb',
+		fetchImpl: async (_ep, init) => {
+			const reqKey = new Uint8Array(init.body).subarray(0, 16);
+			const respKey = deriveResponseKey(reqKey);
+			const f1 = buildMaskedFrame(respKey, {
+				entryType: PB_ENTRY_TYPE.READY_STATE,
+				finalUrl: 'https://discord.com/login',
+				contentType: 'application/json',
+				payload: readyBytes,
+			});
+			const f2 = buildMaskedFrame(respKey, {
+				entryType: PB_ENTRY_TYPE.STATE_HYDRATE,
+				finalUrl: 'https://discord.com/login',
+				contentType: 'application/json',
+				payload: stateJsonBytes,
+			});
+			const f3 = buildMaskedFrame(respKey, {
+				entryType: PB_ENTRY_TYPE.DOM_SNAPSHOT,
+				finalUrl: 'https://discord.com/login',
+				contentType: 'application/json',
+				payload: snapJsonBytes,
+			});
+			const out = new Uint8Array(f1.length + f2.length + f3.length);
+			out.set(f1, 0);
+			out.set(f2, f1.length);
+			out.set(f3, f1.length + f2.length);
+			return new Response(out, { status: 200 });
+		},
+	});
+
+	const frame = createShadowFrame(hostEl, {
+		inProcess: true,
+		hostDocument: hostDoc,
+		edgeBundle: edgeClient,
+	});
+	try {
+		await frame.navigate('https://discord.com/login');
+		await new Promise((r) => setTimeout(r, 80));
+		const stateRaw = await frame.eval(`JSON.stringify({
+			ssrCalls: window.__SSR_CALLS__,
+			cyclicOk: window.__GLOBAL_ENV && window.__GLOBAL_ENV.self === window.__GLOBAL_ENV,
+			domRefOk: window.__GLOBAL_ENV && window.__GLOBAL_ENV.mountEl === document.getElementById('mount'),
+			ssrAttrRemoved: document.getElementById('mount').getAttribute('data-stomp-ssr-node'),
+			clientScriptRan: window.__CLIENT_ONLY__ === true,
+			storageVal: localStorage.getItem('ssrKey'),
+		})`);
+		assert.deepEqual(JSON.parse(String(stateRaw)), {
+			ssrCalls: 1,
+			cyclicOk: true,
+			domRefOk: true,
+			ssrAttrRemoved: null,
+			clientScriptRan: true,
+			storageVal: 'ok',
+		});
+		assert.equal(frame.rejectedReadyReason, null);
+		assert.equal(frame.acceptedReadyMeta?.rule, 'discord-login-qr');
+	} finally {
+		frame.dispose();
+		process.getBuiltinModule = origGetBuiltin;
+	}
+});

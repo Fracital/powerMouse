@@ -1027,7 +1027,12 @@ function sanitizeFontFaceSrcValue(rawValue: string): string | null {
 	return kept.length > 0 ? kept.join(', ') : null;
 }
 
-export function filterHoistableFontFaces(fontFacesCss: string): string {
+const UNRESOLVED_FONT_HTTP_URL_RE = /url\(\s*['"]?\s*https?:\/\//i;
+
+export function filterHoistableFontFaces(
+	fontFacesCss: string,
+	skipUnresolvedHttp = false,
+): string {
 	if (!fontFacesCss) return '';
 	const keptRules: string[] = [];
 	const len = fontFacesCss.length;
@@ -1066,7 +1071,10 @@ export function filterHoistableFontFaces(fontFacesCss: string): string {
 			const d = decls[di];
 			if (d.property === 'src') {
 				const sanitized = sanitizeFontFaceSrcValue(d.value);
-				if (sanitized !== null) {
+				if (
+					sanitized !== null &&
+					(!skipUnresolvedHttp || !UNRESOLVED_FONT_HTTP_URL_RE.test(sanitized))
+				) {
 					hasValidSrc = true;
 					keptDecls.push(
 						d.important
@@ -1091,6 +1099,7 @@ export function filterHoistableFontFaces(fontFacesCss: string): string {
 
 interface ParsedHoistedFontFace {
 	key: string;
+	descKey: string;
 	family: string;
 	src: string;
 	descriptors: FontFaceDescriptors;
@@ -1176,8 +1185,9 @@ function parseHoistedFontFaceRules(
 			}
 		}
 		if (family && src) {
-			const key = `${family}\0${src}\0${descriptors.style ?? ''}\0${descriptors.weight ?? ''}\0${descriptors.stretch ?? ''}\0${descriptors.unicodeRange ?? ''}`;
-			out.push({ key, family, src, descriptors });
+			const descKey = `${family}\0${descriptors.style ?? ''}\0${descriptors.weight ?? ''}\0${descriptors.stretch ?? ''}\0${descriptors.unicodeRange ?? ''}`;
+			const key = `${descKey}\0${src}`;
+			out.push({ key, descKey, family, src, descriptors });
 		}
 	}
 	return out;
@@ -1477,7 +1487,11 @@ export class ViewportHost {
 	private readonly sheetFontFaces = new Map<number, string>();
 	private readonly sheetProperties = new Map<number, string>();
 	private hostFontStyleEl: HostDOMElementLike | null = null;
-	private readonly hostFontFaces = new Map<string, FontFace>();
+	private readonly hostFontFaces = new Map<
+		string,
+		{ ff: FontFace; descKey: string }
+	>();
+	private readonly supersededFontFaces = new Set<FontFace>();
 	private hostPropertyStyleEl: HostDOMElementLike | null = null;
 	private readonly constructedSheets = new Map<number, CSSStyleSheet>();
 	private readonly dirtySheetIds = new Set<number>();
@@ -3737,11 +3751,14 @@ export class ViewportHost {
 		styleEl.textContent = scoped.css;
 
 		const hoistableFonts = scoped.fontFacesCss
-			? filterHoistableFontFaces(scoped.fontFacesCss)
+			? filterHoistableFontFaces(
+					scoped.fontFacesCss,
+					Boolean(this.loadAssetBlobUrl),
+				)
 			: '';
 		if (hoistableFonts) {
 			this.sheetFontFaces.set(sheetId, hoistableFonts);
-		} else {
+		} else if (!fontPending || fontPending.size === 0) {
 			this.sheetFontFaces.delete(sheetId);
 		}
 		if (scoped.propertiesCss) {
@@ -3802,11 +3819,14 @@ export class ViewportHost {
 			this.mediaDependentSheetIds.delete(sheetId);
 		}
 		const hoistableFonts = scoped.fontFacesCss
-			? filterHoistableFontFaces(scoped.fontFacesCss)
+			? filterHoistableFontFaces(
+					scoped.fontFacesCss,
+					Boolean(this.loadAssetBlobUrl),
+				)
 			: '';
 		if (hoistableFonts) {
 			this.sheetFontFaces.set(sheetId, hoistableFonts);
-		} else {
+		} else if (!fontPending || fontPending.size === 0) {
 			this.sheetFontFaces.delete(sheetId);
 		}
 		if (scoped.propertiesCss) {
@@ -3862,35 +3882,10 @@ export class ViewportHost {
 		}
 	}
 
-	private clearHostFontFaces(): void {
-		if (this.hostFontFaces.size === 0) return;
-		const fonts =
-			(
-				this.hostDoc as unknown as {
-					fonts?: { delete?: (ff: FontFace) => unknown };
-				}
-			).fonts ??
-			(typeof document !== 'undefined'
-				? (
-						document as unknown as {
-							fonts?: { delete?: (ff: FontFace) => unknown };
-						}
-					).fonts
-				: undefined);
-		if (fonts && typeof fonts.delete === 'function') {
-			for (const ff of this.hostFontFaces.values()) {
-				try {
-					fonts.delete(ff);
-				} catch {
-					// Ignore FontFaceSet cleanup errors.
-				}
-			}
-		}
-		this.hostFontFaces.clear();
-	}
-
-	private syncHostFontFaces(combinedCss: string): void {
-		if (typeof FontFace !== 'function') return;
+	private getHostFontFaceSet(): {
+		add?: (ff: FontFace) => unknown;
+		delete?: (ff: FontFace) => unknown;
+	} | null {
 		const fonts =
 			(
 				this.hostDoc as unknown as {
@@ -3910,30 +3905,83 @@ export class ViewportHost {
 						}
 					).fonts
 				: undefined);
+		return fonts ?? null;
+	}
+
+	private clearHostFontFaces(): void {
+		if (this.hostFontFaces.size === 0 && this.supersededFontFaces.size === 0) {
+			return;
+		}
+		const fonts = this.getHostFontFaceSet();
+		if (fonts && typeof fonts.delete === 'function') {
+			for (const entry of this.hostFontFaces.values()) {
+				try {
+					fonts.delete(entry.ff);
+				} catch {
+					// Ignore FontFaceSet cleanup errors.
+				}
+			}
+			for (const ff of this.supersededFontFaces) {
+				try {
+					fonts.delete(ff);
+				} catch {
+					// Ignore FontFaceSet cleanup errors.
+				}
+			}
+		}
+		this.hostFontFaces.clear();
+		this.supersededFontFaces.clear();
+	}
+
+	private syncHostFontFaces(combinedCss: string): void {
+		if (typeof FontFace !== 'function') return;
+		const fonts = this.getHostFontFaceSet();
 		if (!fonts || typeof fonts.add !== 'function') return;
 		const parsed = parseHoistedFontFaceRules(combinedCss);
 		const activeKeys = new Set<string>();
+		const pendingReplacementsByDescKey = new Map<string, Promise<unknown>>();
 		for (let i = 0; i < parsed.length; i++) {
 			const entry = parsed[i];
+			if (
+				this.loadAssetBlobUrl &&
+				UNRESOLVED_FONT_HTTP_URL_RE.test(entry.src)
+			) {
+				continue;
+			}
 			activeKeys.add(entry.key);
 			if (this.hostFontFaces.has(entry.key)) continue;
 			try {
 				const ff = new FontFace(entry.family, entry.src, entry.descriptors);
 				fonts.add(ff);
-				this.hostFontFaces.set(entry.key, ff);
+				this.hostFontFaces.set(entry.key, { ff, descKey: entry.descKey });
 				if (typeof ff.load === 'function') {
-					void ff.load().catch(() => {});
+					const loadPromise = ff.load().catch(() => {});
+					pendingReplacementsByDescKey.set(entry.descKey, loadPromise);
+					void loadPromise;
 				}
 			} catch {
 				// Ignore invalid FontFace descriptors; <style data-stomp-fonts> remains as fallback.
 			}
 		}
-		for (const [key, ff] of this.hostFontFaces.entries()) {
+		for (const [key, entry] of this.hostFontFaces.entries()) {
 			if (!activeKeys.has(key)) {
 				this.hostFontFaces.delete(key);
-				if (typeof fonts.delete === 'function') {
+				const waitLoad = pendingReplacementsByDescKey.get(entry.descKey);
+				if (waitLoad && !this.disposed) {
+					this.supersededFontFaces.add(entry.ff);
+					void waitLoad.finally(() => {
+						this.supersededFontFaces.delete(entry.ff);
+						if (typeof fonts.delete === 'function') {
+							try {
+								fonts.delete(entry.ff);
+							} catch {
+								// Ignore FontFaceSet delete errors.
+							}
+						}
+					});
+				} else if (typeof fonts.delete === 'function') {
 					try {
-						fonts.delete(ff);
+						fonts.delete(entry.ff);
 					} catch {
 						// Ignore FontFaceSet delete errors.
 					}
@@ -3956,7 +4004,11 @@ export class ViewportHost {
 
 	private syncHostFontStyles(): void {
 		if (this.sheetFontFaces.size === 0) {
-			if (this.hostFontStyleEl || this.hostFontFaces.size > 0) {
+			if (
+				this.hostFontStyleEl ||
+				this.hostFontFaces.size > 0 ||
+				this.supersededFontFaces.size > 0
+			) {
 				this.removeHostFontStyleEl();
 			}
 			return;
@@ -3965,12 +4017,18 @@ export class ViewportHost {
 		for (const css of this.sheetFontFaces.values()) {
 			if (css) parts.push(css);
 		}
-		const combined = parts.join('\n');
+		const rawCombined = parts.join('\n');
+		const combined = this.loadAssetBlobUrl
+			? filterHoistableFontFaces(rawCombined, true)
+			: rawCombined;
+		this.syncHostFontFaces(combined);
 		if (!combined) {
-			this.removeHostFontStyleEl();
+			this.lastHostFontCss = '';
+			if (this.hostFontStyleEl && this.hostFontStyleEl.textContent !== '') {
+				this.hostFontStyleEl.textContent = '';
+			}
 			return;
 		}
-		this.syncHostFontFaces(combined);
 		const head = this.hostDoc.head ?? null;
 		if (!head) return;
 		if (
@@ -5077,11 +5135,14 @@ export class ViewportHost {
 					this.mediaDependentSheetIds.delete(cmd.sheetId);
 				}
 				const hoistableFonts = scoped.fontFacesCss
-					? filterHoistableFontFaces(scoped.fontFacesCss)
+					? filterHoistableFontFaces(
+							scoped.fontFacesCss,
+							Boolean(this.loadAssetBlobUrl),
+						)
 					: '';
 				if (hoistableFonts) {
 					this.sheetFontFaces.set(cmd.sheetId, hoistableFonts);
-				} else {
+				} else if (!fontPendingUrls || fontPendingUrls.size === 0) {
 					this.sheetFontFaces.delete(cmd.sheetId);
 				}
 				if (scoped.propertiesCss) {

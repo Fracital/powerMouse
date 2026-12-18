@@ -8,6 +8,8 @@ pub mod discover;
 pub mod fetch;
 #[cfg(feature = "ready")]
 pub mod ready;
+#[cfg(feature = "ready-js")]
+pub mod ready_js;
 pub mod wire;
 pub mod ws_handoff;
 
@@ -521,7 +523,8 @@ mod tests {
 
         let cfg = BundlerConfig::default();
         assert_eq!(cfg.max_workers, 24);
-        assert_eq!(cfg.max_bundle_bytes, 16 * 1024 * 1024);
+        assert_eq!(cfg.max_subresources, 640);
+        assert_eq!(cfg.max_bundle_bytes, 32 * 1024 * 1024);
 
         let mut chunks: Vec<Vec<u8>> = Vec::new();
         bundle_page(&wire_req, &cfg, &fetcher, None, None, |chunk, _| {

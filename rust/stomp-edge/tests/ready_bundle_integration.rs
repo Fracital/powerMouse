@@ -164,7 +164,135 @@ fn youtube_home_bundles_ready_snapshot_strips_internal_headers_and_keeps_cookies
     let snap_json = String::from_utf8(snap_entry.payload.clone()).unwrap();
     assert!(snap_json.contains("data-ready-src"));
     assert!(snap_json.contains("data:image/png;base64,"));
-    assert!(snap_json.contains("stomp-yt-ready-shell"));
+    assert!(!snap_json.contains("stomp-yt-ready-shell"));
+}
+
+#[test]
+fn discord_login_runs_tier1_quickjs_state_without_fake_shell_and_preserves_wave2_fonts() {
+    let mut links = String::new();
+    for i in 0..140 {
+        links.push_str(&format!("<link rel=\"stylesheet\" href=\"/assets/{i}.css\">"));
+    }
+    let html = format!(
+        "<!doctype html><html><head><title>Discord</title>\
+         <script>window.GLOBAL_ENV = {{ API_ENDPOINT: \"//discord.com/api\", API_VERSION: 9 }};</script>\
+         {links}</head><body><div id=\"app-mount\"></div>\
+         <script defer src=\"/assets/web.js\"></script></body></html>"
+    );
+    let mut routes: HashMap<String, FetchResponse> = HashMap::new();
+    routes.insert(
+        "https://discord.com/login".into(),
+        FetchResponse {
+            status: 200,
+            final_url: "https://discord.com/login".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: vec![],
+            body: html.into_bytes(),
+        },
+    );
+    for i in 0..140 {
+        let body = if i == 139 {
+            b"@font-face{font-family:gg sans;src:url('/assets/ggsans.woff2') format('woff2')}".to_vec()
+        } else {
+            b"body{margin:0}".to_vec()
+        };
+        routes.insert(
+            format!("https://discord.com/assets/{i}.css"),
+            FetchResponse {
+                status: 200,
+                final_url: format!("https://discord.com/assets/{i}.css"),
+                content_type: "text/css".into(),
+                headers: vec![],
+                body,
+            },
+        );
+    }
+    routes.insert(
+        "https://discord.com/assets/ggsans.woff2".into(),
+        FetchResponse {
+            status: 200,
+            final_url: "https://discord.com/assets/ggsans.woff2".into(),
+            content_type: "font/woff2".into(),
+            headers: vec![],
+            body: b"wOF2MOCKFONT".to_vec(),
+        },
+    );
+    routes.insert(
+        "https://discord.com/assets/web.js".into(),
+        FetchResponse {
+            status: 200,
+                final_url: "https://discord.com/assets/web.js".into(),
+            content_type: "application/javascript".into(),
+            headers: vec![],
+            body: b"window.__webpack__ = true;".to_vec(),
+        },
+    );
+
+    let (entries, _) = run_bundle("https://discord.com/login", vec![], routes);
+    let snap = entries
+        .iter()
+        .find(|e| e.entry_type == ENTRY_DOM_SNAPSHOT)
+        .expect("discord DOM_SNAPSHOT");
+    let snap_str = String::from_utf8(snap.payload.clone()).unwrap();
+    assert!(!snap_str.contains("stomp-ready-qr-root"), "must not inject fake QR overlay");
+    assert!(snap_str.contains("gg sans"), "must inline @font-face CSS from past index 128");
+
+    let hydrate = entries
+        .iter()
+        .find(|e| e.entry_type == ENTRY_STATE_HYDRATE)
+        .expect("discord STATE_HYDRATE");
+    let hyd_str = String::from_utf8(hydrate.payload.clone()).unwrap();
+    assert!(hyd_str.contains("GLOBAL_ENV"));
+    assert!(hyd_str.contains("//discord.com/api"));
+    assert!(hyd_str.contains("inline:"), "executedScripts must include GLOBAL_ENV inline script");
+
+    assert!(
+        entries
+            .iter()
+            .any(|e| e.final_url == "https://discord.com/assets/ggsans.woff2"),
+        "Wave 2 font must not be starved past 128 Wave 1 entries"
+    );
+}
+
+#[test]
+fn ready_js_suspends_cyclic_globals_dom_refs_storage_and_executed_scripts() {
+    let html = br#"<!doctype html><html><head><title>SSR App</title></head><body><div id="root"></div><script>
+        var box = document.getElementById("root");
+        box.textContent = "Hydrated On Edge";
+        box.setAttribute("data-ready", "yes");
+        var cyclic = { label: "v1", el: box };
+        cyclic.self = cyclic;
+        window.__STATE__ = cyclic;
+        localStorage.setItem("theme", "night");
+    </script></body></html>"#;
+    let routes: HashMap<_, _> = [route(
+        "https://www.google.com/",
+        "text/html; charset=utf-8",
+        html.to_vec(),
+        vec![],
+    )]
+    .into_iter()
+    .collect();
+
+    let (entries, _) = run_bundle("https://www.google.com/", vec![], routes);
+    let snap = entries
+        .iter()
+        .find(|e| e.entry_type == ENTRY_DOM_SNAPSHOT)
+        .expect("DOM_SNAPSHOT");
+    let snap_str = String::from_utf8(snap.payload.clone()).unwrap();
+    assert!(snap_str.contains("Hydrated On Edge"));
+    assert!(snap_str.contains("data-ready"));
+    assert!(snap_str.contains("data-stomp-ssr-node"));
+
+    let hyd = entries
+        .iter()
+        .find(|e| e.entry_type == ENTRY_STATE_HYDRATE)
+        .expect("STATE_HYDRATE");
+    let hyd_str = String::from_utf8(hyd.payload.clone()).unwrap();
+    assert!(hyd_str.contains("__STATE__"));
+    assert!(hyd_str.contains("\"$tag\":\"dom\""));
+    assert!(hyd_str.contains("\"localStorage\":{\"theme\":\"night\"}"));
+    assert!(hyd_str.contains("\"domContentLoaded\":true"));
 }
 
 #[test]
