@@ -159,6 +159,48 @@ fn has_use_strict_directive(directives: &[Directive<'_>]) -> bool {
 	directives.iter().any(|d| d.directive.as_str() == "use strict")
 }
 
+fn extract_all_member<'a>(
+	mut expr: &'a Expression<'a>,
+) -> Option<(&'a Expression<'a>, bool, bool)> {
+	loop {
+		match expr {
+			Expression::ParenthesizedExpression(paren) => {
+				expr = &paren.expression;
+			}
+			Expression::ChainExpression(chain) => {
+				match &chain.expression {
+					ChainElement::StaticMemberExpression(me)
+						if me.property.name.as_str() == "all" =>
+					{
+						return Some((&me.object, me.optional, true));
+					}
+					ChainElement::ComputedMemberExpression(cme)
+						if matches!(
+							&cme.expression,
+							Expression::StringLiteral(sl) if sl.value.as_str() == Some("all")
+						) =>
+					{
+						return Some((&cme.object, cme.optional, true));
+					}
+					_ => return None,
+				}
+			}
+			Expression::StaticMemberExpression(me) if me.property.name.as_str() == "all" => {
+				return Some((&me.object, me.optional, false));
+			}
+			Expression::ComputedMemberExpression(cme)
+				if matches!(
+					&cme.expression,
+					Expression::StringLiteral(sl) if sl.value.as_str() == Some("all")
+				) =>
+			{
+				return Some((&cme.object, cme.optional, false));
+			}
+			_ => return None,
+		}
+	}
+}
+
 fn is_direct_eval_callee(expr: &Expression<'_>) -> bool {
 	let mut cur = expr;
 	while let Expression::ParenthesizedExpression(paren) = cur {
@@ -1059,6 +1101,27 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 						return;
 					}
 				}
+				if ue.operator == UnaryOperator::Typeof {
+					if let Some((obj, optional, is_chain)) = extract_all_member(&ue.argument) {
+						let obj_span = obj.span();
+						let typeof_end = ue.span.start + 6;
+						let prefix = if is_chain || optional {
+							"((__a=>__a==null||__a===__vdom_env__.document?void 0:__a.all)("
+						} else {
+							"((__a=>__a===__vdom_env__.document?void 0:__a.all)("
+						};
+						self.structural_edits.push(Edit::replace(
+							EditSpan::new(typeof_end, obj_span.start),
+							vec![Piece::from(prefix)],
+						));
+						self.structural_edits.push(Edit::replace(
+							EditSpan::new(obj_span.end, ue.span.end),
+							vec![Piece::from("))")],
+						));
+						self.visit_expression(obj);
+						return;
+					}
+				}
 				self.visit_expression(&ue.argument);
 			}
 			Expression::ObjectExpression(obj) => {
@@ -1574,6 +1637,34 @@ mod tests {
 		assert!(
 			out.contains("__vdom_lex__.A=class A {};__vdom_lex__.B=class B {};"),
 			"got: {out}"
+		);
+	}
+
+	#[test]
+	fn lowers_typeof_document_all_preserving_other_objects_and_return_tail() {
+		let src = "var a = typeof document.all, b = typeof window.document['all'], c = typeof obj?.all, d = typeof a?.b.all;\ntypeof document.all\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, true) else {
+			panic!("expected lowered");
+		};
+		assert!(
+			out.contains("typeof((__a=>__a===__vdom_env__.document?void 0:__a.all)(('document' in __vdom_lex__?__vdom_lex__:__vdom_env__).document))"),
+			"got: {out}"
+		);
+		assert!(
+			out.contains("typeof((__a=>__a===__vdom_env__.document?void 0:__a.all)(__vdom_env__.window.document))"),
+			"got: {out}"
+		);
+		assert!(
+			out.contains("typeof((__a=>__a==null||__a===__vdom_env__.document?void 0:__a.all)(('obj' in __vdom_lex__?__vdom_lex__:__vdom_env__).obj))"),
+			"got: {out}"
+		);
+		// Also test return_tail around typeof document.all without ;undefined; trailer!
+		let LowerResult::Lowered(tail_out) = lower_compartment_script("typeof document.all", true) else {
+			panic!("expected return tail lowered");
+		};
+		assert!(
+			tail_out.starts_with("return (typeof((__a=>__a===__vdom_env__.document?void 0:__a.all)("),
+			"got: {tail_out}"
 		);
 	}
 }

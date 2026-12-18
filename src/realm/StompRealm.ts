@@ -3,7 +3,10 @@
 // Proxy compartment in Workers), content-hash compilation caching, virtualized
 // environment hooks, and zero side effects on module import.
 
-import { lowerCompartmentScript } from './compartmentLowerer';
+import {
+	lowerCompartmentScript,
+	rewriteTypeofDocumentAll,
+} from './compartmentLowerer';
 import {
 	RealmEnvironment,
 	type RealmEnvironmentOptions,
@@ -2148,7 +2151,7 @@ export function createRealmBackend(
 			TypeErrorCtor,
 			SyntaxErrorCtor,
 			compileRaw(code: string, filename = 'stomp-realm.js'): unknown {
-				return new vm.Script(code, { filename });
+				return new vm.Script(rewriteTypeofDocumentAll(code), { filename });
 			},
 			runCompiled(compiled: unknown): unknown {
 				return (
@@ -2161,7 +2164,9 @@ export function createRealmBackend(
 				).runInContext(ctx, runOpts);
 			},
 			evalRaw(code: string, filename = 'stomp-realm.js'): unknown {
-				const script = new vm.Script(code, { filename });
+				const script = new vm.Script(rewriteTypeofDocumentAll(code), {
+					filename,
+				});
 				return script.runInContext(ctx, runOpts);
 			},
 			createWrappedFunction(invoke, name, length) {
@@ -2215,7 +2220,7 @@ export function createRealmBackend(
 			TypeErrorCtor: win.TypeError,
 			SyntaxErrorCtor: win.SyntaxError,
 			evalRaw(code: string): unknown {
-				return win.eval(code);
+				return win.eval(rewriteTypeofDocumentAll(code));
 			},
 			createWrappedFunction(invoke, name, length) {
 				return wrapperFactory(invoke, name, length);
@@ -2391,13 +2396,20 @@ export function createRealmBackend(
 		code: string,
 		forceStrict: boolean,
 	): unknown => {
-		const transformed = transformClassicCompartmentScript(code, !forceStrict);
+		const normalized = rewriteTypeofDocumentAll(code);
+		const transformed = transformClassicCompartmentScript(
+			normalized,
+			!forceStrict,
+		);
 		const runner = buildCompartmentRunner(transformed, forceStrict);
 		try {
 			return runCompartmentRunner(runner);
 		} catch (err) {
 			if (forceStrict && isStrictOnlySyntaxError(err)) {
-				const sloppyTransformed = transformClassicCompartmentScript(code, true);
+				const sloppyTransformed = transformClassicCompartmentScript(
+					normalized,
+					true,
+				);
 				return runCompartmentRunner(
 					buildCompartmentRunner(sloppyTransformed, false),
 				);
@@ -2806,10 +2818,14 @@ export function createRealmBackend(
 			if (preloweredFn) {
 				return preloweredFn;
 			}
-			const transformed = transformClassicCompartmentScript(code, !strict);
+			const normalized = rewriteTypeofDocumentAll(code);
+			const transformed = transformClassicCompartmentScript(
+				normalized,
+				!strict,
+			);
 			const runner = buildCompartmentRunner(transformed, strict);
 			if (strict) {
-				COMPARTMENT_FALLBACK_META.set(runner, { rawCode: code });
+				COMPARTMENT_FALLBACK_META.set(runner, { rawCode: normalized });
 			}
 			return runner;
 		},

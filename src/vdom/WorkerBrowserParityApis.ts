@@ -1760,9 +1760,10 @@ function installDocumentProtoParity(
 		['bgColor', ''],
 		// Real browsers expose HTMLAllCollection with [[IsHTMLDDA]] so
 		// `Boolean(document.all)` is false and `typeof document.all === 'undefined'`.
-		// Returning a truthy array here breaks `!!document.all` IE detection
-		// (e.g. DuckDuckGo SERP treats the browser as IE).
-		['all', undefined],
+		// Returning `undefined` breaks `x === document.all` checks used in Google
+		// Polymer Resin (`D || D === document.all`), while `NaN` keeps `!!document.all`
+		// falsy and `undefined === document.all` / `null === document.all` false.
+		['all', Number.NaN],
 		[
 			'scrollingElement',
 			(self: object) =>

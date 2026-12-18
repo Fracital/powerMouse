@@ -502,3 +502,50 @@ test('ShadowFrame uses ENTRY_MANIFEST for 0ms dynamic bypass, preserves WS hando
 		process.getBuiltinModule = origGetBuiltin;
 	}
 });
+
+test('document.all keeps !!document.all false, typeof undefined, and false === comparisons (Polymer Resin fix)', async () => {
+	const { hostDoc, hostEl } = makeMockDom();
+	const frame = createShadowFrame(hostEl, {
+		inProcess: true,
+		hostDocument: hostDoc,
+	});
+	try {
+		frame.loadHTML(
+			'<!doctype html><html><body></body></html>',
+			'https://www.youtube.com/',
+		);
+		const raw = await frame.eval(`JSON.stringify((() => {
+			const resin = (d) => (d || d === document.all ? 'zClosurez' : d);
+			const localObj = { all: NaN };
+			return {
+				boolAll: !!document.all,
+				typeofDocAll: typeof document.all,
+				typeofWindowDocAll: typeof window.document.all,
+				typeofBracketAll: typeof document['all'],
+				hasAllProp: 'all' in document,
+				eqUndef: undefined === document.all,
+				eqNull: null === document.all,
+				eqFalse: false === document.all,
+				typeofLocalAll: typeof localObj.all,
+				resinUndef: resin(undefined) === undefined,
+				resinNull: resin(null) === null,
+			};
+		})())`);
+		const res = JSON.parse(String(raw));
+		assert.deepEqual(res, {
+			boolAll: false,
+			typeofDocAll: 'undefined',
+			typeofWindowDocAll: 'undefined',
+			typeofBracketAll: 'undefined',
+			hasAllProp: true,
+			eqUndef: false,
+			eqNull: false,
+			eqFalse: false,
+			typeofLocalAll: 'number',
+			resinUndef: true,
+			resinNull: true,
+		});
+	} finally {
+		frame.dispose();
+	}
+});

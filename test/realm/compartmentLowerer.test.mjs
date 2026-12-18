@@ -669,4 +669,40 @@ describe('compartmentLowerer static lexical pre-lowering', () => {
 			}
 		}
 	});
+
+	test('rewriteTypeofDocumentAll and lowerCompartmentScript normalize typeof document.all safely', () => {
+		const cases = [
+			'typeof document.all',
+			'typeof window.document.all',
+			"typeof document['all']",
+			'typeof (document.all)',
+			'typeof document?.all',
+			"typeof (window?.document)?.['all']",
+		];
+		for (const expr of cases) {
+			const rewritten = realmMod.rewriteTypeofDocumentAll(expr);
+			assert.notEqual(rewritten, expr, `expected rewrite for ${expr}`);
+			assert.match(rewritten, /globalThis\.document/);
+
+			const lowered = realmMod.lowerCompartmentScript(expr, {
+				allowSloppy: true,
+			});
+			assert.equal(lowered.prelowered, true);
+			assert.match(lowered.code, /__vdom_env__\.document/);
+		}
+
+		for (const untouched of [
+			'typeof document.all.length',
+			'const s = "typeof document.all";',
+			'// typeof document.all\nconst ok = 1;',
+			'const o = { typeof: document.all };',
+			"typeof ['all']",
+		]) {
+			assert.equal(
+				realmMod.rewriteTypeofDocumentAll(untouched),
+				untouched,
+				`expected no rewrite for ${untouched}`,
+			);
+		}
+	});
 });

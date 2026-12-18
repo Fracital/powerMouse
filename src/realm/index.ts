@@ -6,6 +6,7 @@ export {
 	initCompartmentLowererWasm,
 	isCompartmentLowererWasmReady,
 	lowerCompartmentScript,
+	rewriteTypeofDocumentAll,
 	type CompartmentLowerOptions,
 	type CompartmentLowerResult,
 } from './compartmentLowerer';

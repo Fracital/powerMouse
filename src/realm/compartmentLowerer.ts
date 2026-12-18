@@ -2450,6 +2450,66 @@ export function lowerCompartmentScript(
 				pos++;
 				return;
 			}
+			if (op === 'typeof') {
+				const argStartIdx = pos;
+				parseUnary(scope);
+				const argEndIdx = pos - 1;
+				if (argEndIdx >= argStartIdx + 2) {
+					let memberDotIdx = -1;
+					const lastTok = tokens[argEndIdx];
+					const prev1 = tokens[argEndIdx - 1];
+					const prev2 = tokens[argEndIdx - 2];
+					if (
+						lastTok.kind === TokKind.Ident &&
+						lastTok.value === 'all' &&
+						prev1.kind === TokKind.Punct &&
+						(prev1.value === '.' || prev1.value === '?.')
+					) {
+						memberDotIdx = argEndIdx - 1;
+					} else if (
+						argEndIdx >= argStartIdx + 3 &&
+						lastTok.kind === TokKind.Punct &&
+						lastTok.value === ']' &&
+						prev1.kind === TokKind.String &&
+						(prev1.value === "'all'" || prev1.value === '"all"') &&
+						prev2.kind === TokKind.Punct &&
+						prev2.value === '['
+					) {
+						const maybeOpt = tokens[argEndIdx - 3];
+						memberDotIdx =
+							maybeOpt?.kind === TokKind.Punct && maybeOpt.value === '?.'
+								? argEndIdx - 3
+								: argEndIdx - 2;
+					}
+					if (memberDotIdx > argStartIdx) {
+						let hasOptional = false;
+						for (let k = argStartIdx; k <= memberDotIdx; k++) {
+							if (
+								tokens[k].kind === TokKind.Punct &&
+								tokens[k].value === '?.'
+							) {
+								hasOptional = true;
+								break;
+							}
+						}
+						const objEnd = tokens[memberDotIdx - 1].end;
+						const prefix = hasOptional
+							? '((__a=>__a==null||__a===__vdom_env__.document?void 0:__a.all)('
+							: '((__a=>__a===__vdom_env__.document?void 0:__a.all)(';
+						structuralEdits.push({
+							start: t.end,
+							end: tokens[argStartIdx].start,
+							text: prefix,
+						});
+						structuralEdits.push({
+							start: objEnd,
+							end: lastTok.end,
+							text: '))',
+						});
+					}
+				}
+				return;
+			}
 			parseUnary(scope);
 			return;
 		}
@@ -3304,4 +3364,211 @@ export function lowerCompartmentScript(
 
 	const finalCode = `${strictInject}${directivePrefix}${hoistPrefix}${renderedBody}`;
 	return finish({ code: finalCode, prelowered: true });
+}
+
+const TYPEOF_SKIP_BASES = new Set([
+	'typeof',
+	'void',
+	'delete',
+	'new',
+	'await',
+	'yield',
+	'throw',
+	'return',
+	'case',
+	'in',
+	'instanceof',
+	'of',
+	'else',
+]);
+
+function skipBalancedBrackets(tokens: Token[], openIdx: number): number {
+	const limit = tokens.length - 1;
+	let depth = 0;
+	for (let j = openIdx; j < limit; j++) {
+		const tok = tokens[j];
+		if (tok.kind === TokKind.TemplateHead) {
+			depth++;
+		} else if (tok.kind === TokKind.TemplateTail) {
+			if (depth > 0) depth--;
+		} else if (tok.kind === TokKind.Punct) {
+			const v = tok.value;
+			if (v === '[' || v === '(' || v === '{') {
+				depth++;
+			} else if (v === ']' || v === ')' || v === '}') {
+				depth--;
+				if (depth === 0 && v === ']') {
+					return j;
+				}
+				if (depth < 0) return -1;
+			}
+		}
+	}
+	return -1;
+}
+
+/**
+ * Rewrites `typeof <expr>.all` / `typeof <expr>['all']` so fallback backends
+ * (`node:vm`, hidden `iframe`, and `with(__scope__)`) still report `'undefined'`
+ * when the guest `document` exposes `Number.NaN` for `document.all`.
+ */
+export function rewriteTypeofDocumentAll(code: string): string {
+	if (!code.includes('typeof') || !code.includes('all')) {
+		return code;
+	}
+	const { tokens, parenMatches, error } = tokenize(code);
+	if (error || tokens.length === 0) {
+		return code;
+	}
+	const edits: TextEdit[] = [];
+	const limit = tokens.length - 1;
+
+	for (let i = 0; i < limit; i++) {
+		const t = tokens[i];
+		if (t.kind !== TokKind.Ident || t.value !== 'typeof') continue;
+		if (t.afterDot) continue;
+		if (i > 0 && tokens[i - 1].kind === TokKind.Punct) {
+			const pv = tokens[i - 1].value;
+			if (pv === '.' || pv === '?.') continue;
+		}
+		const argStart = i + 1;
+		if (argStart >= limit) break;
+		const first = tokens[argStart];
+		if (first.kind === TokKind.Punct && first.value === ':') continue;
+
+		let pos: number;
+		if (first.kind === TokKind.Ident) {
+			if (TYPEOF_SKIP_BASES.has(first.value)) continue;
+			pos = argStart + 1;
+		} else if (first.kind === TokKind.Punct && first.value === '(') {
+			const close = parenMatches.get(argStart);
+			if (close === undefined) continue;
+			pos = close + 1;
+		} else {
+			continue;
+		}
+
+		while (pos < limit) {
+			const p = tokens[pos];
+			if (p.kind !== TokKind.Punct) break;
+			if (p.value === '.' || p.value === '?.') {
+				const next = tokens[pos + 1];
+				if (!next) break;
+				if (next.kind === TokKind.Ident || next.kind === TokKind.PrivateIdent) {
+					pos += 2;
+					continue;
+				}
+				if (
+					p.value === '?.' &&
+					next.kind === TokKind.Punct &&
+					(next.value === '[' || next.value === '(')
+				) {
+					pos++;
+					continue;
+				}
+				break;
+			}
+			if (p.value === '[') {
+				const closeBracket = skipBalancedBrackets(tokens, pos);
+				if (closeBracket < 0) break;
+				pos = closeBracket + 1;
+				continue;
+			}
+			if (p.value === '(') {
+				const closeParen = parenMatches.get(pos);
+				if (closeParen === undefined) break;
+				pos = closeParen + 1;
+				continue;
+			}
+			break;
+		}
+
+		const argEnd = pos - 1;
+		if (argEnd < argStart + 2) continue;
+		const after = tokens[pos];
+		if (
+			after &&
+			(after.kind === TokKind.TemplateNoSub ||
+				after.kind === TokKind.TemplateHead ||
+				(after.kind === TokKind.Punct &&
+					(after.value === '++' || after.value === '--')))
+		) {
+			continue;
+		}
+
+		let innerStart = argStart;
+		let innerEnd = argEnd;
+		while (
+			innerStart + 2 <= innerEnd &&
+			parenMatches.get(innerStart) === innerEnd
+		) {
+			innerStart++;
+			innerEnd--;
+		}
+		if (innerEnd < innerStart + 2) continue;
+
+		const lastTok = tokens[innerEnd];
+		const prev1 = tokens[innerEnd - 1];
+		const prev2 = tokens[innerEnd - 2];
+		let memberDotIdx = -1;
+		if (
+			lastTok.kind === TokKind.Ident &&
+			lastTok.value === 'all' &&
+			prev1.kind === TokKind.Punct &&
+			(prev1.value === '.' || prev1.value === '?.')
+		) {
+			memberDotIdx = innerEnd - 1;
+		} else if (
+			innerEnd >= innerStart + 3 &&
+			lastTok.kind === TokKind.Punct &&
+			lastTok.value === ']' &&
+			prev1.kind === TokKind.String &&
+			(prev1.value === "'all'" || prev1.value === '"all"') &&
+			prev2.kind === TokKind.Punct &&
+			prev2.value === '['
+		) {
+			const maybeOpt = tokens[innerEnd - 3];
+			memberDotIdx =
+				maybeOpt.kind === TokKind.Punct && maybeOpt.value === '?.'
+					? innerEnd - 3
+					: innerEnd - 2;
+		}
+		if (memberDotIdx <= innerStart) continue;
+
+		let hasOptional = false;
+		for (let k = innerStart; k <= memberDotIdx; k++) {
+			if (tokens[k].kind === TokKind.Punct && tokens[k].value === '?.') {
+				hasOptional = true;
+				break;
+			}
+		}
+
+		const prefix = hasOptional
+			? '((__a=>__a==null||__a===globalThis.document?void 0:__a.all)('
+			: '((__a=>__a===globalThis.document?void 0:__a.all)(';
+		edits.push({
+			start: t.end,
+			end: tokens[innerStart].start,
+			text: prefix,
+		});
+		edits.push({
+			start: tokens[memberDotIdx - 1].end,
+			end: tokens[argEnd].end,
+			text: '))',
+		});
+	}
+
+	if (edits.length === 0) return code;
+	edits.sort((a, b) => a.start - b.start || a.end - b.end);
+	const out: string[] = [];
+	let cursor = 0;
+	for (let k = 0; k < edits.length; k++) {
+		const edit = edits[k];
+		if (edit.start < cursor) continue;
+		if (edit.start > cursor) out.push(code.slice(cursor, edit.start));
+		out.push(edit.text);
+		cursor = edit.end;
+	}
+	if (cursor < code.length) out.push(code.slice(cursor));
+	return out.join('');
 }
