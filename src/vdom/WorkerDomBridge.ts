@@ -102,7 +102,11 @@ import {
 	markNativeObject,
 	markNativePrototype,
 } from './nativeSpoof';
-import { ScopedStyleEngine, type ComputedStyleResult } from './ScopedCSS';
+import {
+	evaluateMediaQuery,
+	ScopedStyleEngine,
+	type ComputedStyleResult,
+} from './ScopedCSS';
 import {
 	EVENT_PHASE,
 	formatGuestCallSites,
@@ -129,6 +133,7 @@ import {
 	VirtualRadioNodeList,
 	VirtualShadowRoot,
 	VirtualStyleDeclaration,
+	VirtualSVGAnimatedString,
 	VirtualText,
 	VirtualToggleEvent,
 	VirtualTokenList,
@@ -1406,55 +1411,6 @@ function createComputedStyleProxy(computed: ComputedStyleResult): unknown {
 			return undefined;
 		},
 	});
-}
-
-function evaluateMediaString(
-	query: string,
-	width: number,
-	height: number,
-	colorScheme: 'light' | 'dark',
-): boolean {
-	const parts = query.split(',');
-	for (const rawPart of parts) {
-		const part = rawPart.trim().toLowerCase();
-		if (!part || part === 'all') return true;
-		const negated = part.startsWith('not ');
-		const body = negated ? part.slice(4).trim() : part.replace(/^only\s+/, '');
-		const clauses = body.split(/\s+and\s+/);
-		let ok = true;
-		for (const rawClause of clauses) {
-			const c = rawClause.trim();
-			if (!c || c === 'all' || c === 'screen') continue;
-			if (c === 'print') {
-				ok = false;
-				continue;
-			}
-			const feat = /^\(\s*([a-z-]+)\s*:\s*([^)]+)\s*\)$/.exec(c);
-			if (!feat) continue;
-			const name = feat[1];
-			const val = feat[2].trim();
-			if (name === 'min-width') {
-				const px = Number.parseFloat(val);
-				if (Number.isFinite(px) && width < px) ok = false;
-			} else if (name === 'max-width') {
-				const px = Number.parseFloat(val);
-				if (Number.isFinite(px) && width > px) ok = false;
-			} else if (name === 'min-height') {
-				const px = Number.parseFloat(val);
-				if (Number.isFinite(px) && height < px) ok = false;
-			} else if (name === 'max-height') {
-				const px = Number.parseFloat(val);
-				if (Number.isFinite(px) && height > px) ok = false;
-			} else if (name === 'prefers-color-scheme') {
-				if (val !== colorScheme) ok = false;
-			} else if (name === 'orientation') {
-				const actual = width >= height ? 'landscape' : 'portrait';
-				if (val !== actual) ok = false;
-			}
-		}
-		if (negated ? !ok : ok) return true;
-	}
-	return false;
 }
 
 function makeEmptyRect(): VirtualDOMRect {
@@ -4964,14 +4920,9 @@ export function installWorkerDomGlobals(
 		tagName: string,
 		namespaceURI?: string | null,
 	): VirtualElement => {
-		const el =
-			namespaceURI !== undefined
-				? doc.createElementNS(namespaceURI, tagName)
-				: doc.createElement(tagName);
-		if (customElementDefs.has(el.localName)) {
-			upgradeElement(el);
-		}
-		return el;
+		return namespaceURI !== undefined
+			? doc.createElementNS(namespaceURI, tagName)
+			: doc.createElement(tagName);
 	};
 
 	const writtenHtmlBuffer: string[] = [];
@@ -5106,14 +5057,21 @@ export function installWorkerDomGlobals(
 			return created;
 		},
 		createDocument(
-			_namespaceURI: string | null,
+			namespaceURI: string | null,
 			qualifiedName?: string | null,
+			_doctype?: unknown,
 		): VirtualDocument {
 			const created = new VirtualDocument({ url: 'about:blank' });
 			created._inertParentDoc = doc;
 			enhanceSubDocument?.(created);
 			if (qualifiedName) {
-				created.appendChild(created.createElement(qualifiedName));
+				const ns =
+					namespaceURI === null ||
+					namespaceURI === undefined ||
+					namespaceURI === ''
+						? null
+						: String(namespaceURI);
+				created.appendChild(created.createElementNS(ns, String(qualifiedName)));
 			}
 			return created;
 		},
@@ -9004,12 +8962,13 @@ export function installWorkerDomGlobals(
 		const mql = {
 			media,
 			get matches() {
-				return evaluateMediaString(
-					media,
-					viewportWidth,
-					viewportHeight,
+				return evaluateMediaQuery(media, {
+					width: viewportWidth,
+					height: viewportHeight,
 					colorScheme,
-				);
+					mediaType: 'screen',
+					dpr: devicePixelRatio,
+				});
 			},
 			onchange: null as ((ev: VirtualEvent) => void) | null,
 			addEventListener: mqlEvents.addEventListener.bind(mqlEvents),
@@ -11389,6 +11348,36 @@ export function installWorkerDomGlobals(
 		['foreignobject', VirtualSVGGraphicsElement.prototype],
 		['symbol', VirtualSVGGraphicsElement.prototype],
 	]);
+	if (
+		!Object.prototype.hasOwnProperty.call(
+			VirtualSVGElement.prototype,
+			'className',
+		)
+	) {
+		const svgClassNameCache = new WeakMap<
+			VirtualElement,
+			VirtualSVGAnimatedString
+		>();
+		Object.defineProperty(VirtualSVGElement.prototype, 'className', {
+			configurable: true,
+			enumerable: true,
+			get(this: VirtualElement) {
+				let anim = svgClassNameCache.get(this);
+				if (!anim) {
+					anim = new VirtualSVGAnimatedString(this);
+					svgClassNameCache.set(this, anim);
+				}
+				return anim;
+			},
+			set(this: VirtualElement, value: unknown) {
+				if (value instanceof VirtualSVGAnimatedString) {
+					this.setAttribute('class', value.baseVal);
+					return;
+				}
+				this.setAttribute('class', String(value ?? ''));
+			},
+		});
+	}
 	const enhanceBuiltInElement = (el: VirtualElement): void => {
 		if (upgradedElements.has(el)) return;
 		const tag = el.localName;
@@ -11478,7 +11467,10 @@ export function installWorkerDomGlobals(
 			selector,
 			tagName: el.tagName,
 			id: el.id,
-			className: el.className,
+			className:
+				typeof el.className === 'string'
+					? el.className
+					: (el.getAttribute('class') ?? ''),
 		});
 	};
 	if (options.onAdSlot) {

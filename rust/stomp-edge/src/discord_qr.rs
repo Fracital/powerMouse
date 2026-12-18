@@ -668,18 +668,159 @@ fn escape_js_str(s: &str) -> String {
     out
 }
 
+fn escape_html_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn find_ascii_ci(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || start + needle.len() > haystack.len() {
+        return None;
+    }
+    let end = haystack.len() - needle.len();
+    let mut i = start;
+    while i <= end {
+        if haystack[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extract the CSP `nonce` attribute value from the first `<script ... nonce="...">`
+/// or `<style ... nonce="...">` element in the HTML document.
+pub fn extract_csp_nonce(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(rel_lt) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
+        let pos = i + rel_lt;
+        let is_script = pos + 7 <= bytes.len()
+            && bytes[pos..pos + 7].eq_ignore_ascii_case(b"<script")
+            && bytes.get(pos + 7).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>');
+        let is_style = pos + 6 <= bytes.len()
+            && bytes[pos..pos + 6].eq_ignore_ascii_case(b"<style")
+            && bytes.get(pos + 6).is_some_and(|b| b.is_ascii_whitespace() || *b == b'>');
+        if !is_script && !is_style {
+            i = pos + 1;
+            continue;
+        }
+        let mut cur = pos + if is_script { 7 } else { 6 };
+        let mut quote: u8 = 0;
+        let mut tag_end = None;
+        while cur < bytes.len() {
+            let b = bytes[cur];
+            if quote != 0 {
+                if b == quote {
+                    quote = 0;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = b;
+            } else if b == b'>' {
+                tag_end = Some(cur);
+                break;
+            }
+            cur += 1;
+        }
+        let Some(end) = tag_end else {
+            break;
+        };
+        let attr_slice = &bytes[pos + if is_script { 7 } else { 6 }..end];
+        let mut a = 0usize;
+        while a < attr_slice.len() {
+            while a < attr_slice.len() && (attr_slice[a].is_ascii_whitespace() || attr_slice[a] == b'/') {
+                a += 1;
+            }
+            if a >= attr_slice.len() {
+                break;
+            }
+            let name_start = a;
+            while a < attr_slice.len()
+                && !attr_slice[a].is_ascii_whitespace()
+                && attr_slice[a] != b'='
+                && attr_slice[a] != b'/'
+            {
+                a += 1;
+            }
+            let attr_name = &attr_slice[name_start..a];
+            while a < attr_slice.len() && attr_slice[a].is_ascii_whitespace() {
+                a += 1;
+            }
+            let mut val: Option<String> = None;
+            if a < attr_slice.len() && attr_slice[a] == b'=' {
+                a += 1;
+                while a < attr_slice.len() && attr_slice[a].is_ascii_whitespace() {
+                    a += 1;
+                }
+                if a < attr_slice.len() && (attr_slice[a] == b'"' || attr_slice[a] == b'\'') {
+                    let q = attr_slice[a];
+                    a += 1;
+                    let v_start = a;
+                    while a < attr_slice.len() && attr_slice[a] != q {
+                        a += 1;
+                    }
+                    val = Some(String::from_utf8_lossy(&attr_slice[v_start..a]).into_owned());
+                    if a < attr_slice.len() {
+                        a += 1;
+                    }
+                } else {
+                    let v_start = a;
+                    while a < attr_slice.len() && !attr_slice[a].is_ascii_whitespace() {
+                        a += 1;
+                    }
+                    val = Some(String::from_utf8_lossy(&attr_slice[v_start..a]).into_owned());
+                }
+            }
+            if attr_name.eq_ignore_ascii_case(b"nonce") {
+                if let Some(raw_nonce) = val {
+                    let unescaped = raw_nonce
+                        .replace("&amp;", "&")
+                        .replace("&quot;", "\"")
+                        .replace("&#39;", "'")
+                        .replace("&apos;", "'");
+                    let trimmed = unescaped.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        i = end + 1;
+    }
+    None
+}
+
 /// Build the instant Discord login overlay (`#313338` modal + live `<svg data-ready-qr="1">`)
 /// and inject it right into `discord.com/login` HTML so first paint already shows a live QR code.
 pub fn inject_discord_qr_shell(html: &[u8], session: &DiscordQrSession) -> Vec<u8> {
     let raw = String::from_utf8_lossy(html);
+    if raw.contains("stomp-ready-qr-root") {
+        return raw.into_owned().into_bytes();
+    }
     let fp_esc = escape_js_str(&session.fingerprint);
     let pkcs8_esc = escape_js_str(&session.pkcs8_b64);
     let ws_esc = escape_js_str(DISCORD_RA_WS);
     let hb_ms = session.heartbeat_ms.clamp(5_000, 60_000);
+    let nonce_attr = extract_csp_nonce(&raw)
+        .map(|n| format!(" nonce=\"{}\"", escape_html_attr(&n)))
+        .unwrap_or_default();
 
     let shell = format!(
-        r##"<style id="stomp-ready-qr-css">
-#stomp-ready-qr-root{{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#1e2124 radial-gradient(circle at 20% 20%,#5865f2 0%,transparent 48%),radial-gradient(circle at 80% 80%,#404eed 0%,transparent 52%);font-family:gg sans,Noto Sans,Helvetica Neue,Helvetica,Arial,sans-serif;color:#dbdee1;padding:16px;box-sizing:border-box}}
+        r##"<style id="stomp-ready-qr-css"{nonce_attr}>
+#stomp-ready-qr-root{{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background-color:#1e2124;background-image:radial-gradient(circle at 20% 20%,#5865f2 0%,transparent 48%),radial-gradient(circle at 80% 80%,#404eed 0%,transparent 52%);font-family:gg sans,Noto Sans,Helvetica Neue,Helvetica,Arial,sans-serif;color:#dbdee1;padding:16px;box-sizing:border-box}}
 #stomp-ready-qr-card{{width:min(784px,100%);background:#313338;border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.45);padding:32px;display:flex;gap:32px;align-items:center;justify-content:space-between;box-sizing:border-box}}
 #stomp-ready-qr-left{{flex:1 1 414px;min-width:0}}
 #stomp-ready-qr-left h1{{margin:0 0 8px;font-size:24px;line-height:30px;font-weight:600;color:#f2f3f5;text-align:center}}
@@ -714,22 +855,75 @@ pub fn inject_discord_qr_shell(html: &[u8], session: &DiscordQrSession) -> Vec<u
     </div>
   </div>
 </div>
-<script data-ready-qr-boot="1">
+<script data-ready-qr-boot="1"{nonce_attr}>
 (function(){{
+  if(window.__stompDiscordQrBooted)return;
+  window.__stompDiscordQrBooted=true;
+  var roots=document.querySelectorAll("#stomp-ready-qr-root");
+  for(var ri=1;ri<roots.length;ri++){{if(roots[ri].parentNode)roots[ri].parentNode.removeChild(roots[ri]);}}
+  var root=roots[0]||null;
+  if(!root)return;
   var FP="{fp_esc}",PK="{pkcs8_esc}",WS="{ws_esc}",HB={hb_ms};
-  var root=document.getElementById("stomp-ready-qr-root");
   var statusEl=document.getElementById("stomp-ready-qr-status");
   var form=document.getElementById("stomp-ready-qr-form");
   var box=document.getElementById("stomp-ready-qr-box");
-  if(!root)return;
-  var interacting=false;
-  form&&form.addEventListener("input",function(){{interacting=true;}},true);
-  form&&form.addEventListener("submit",function(e){{e.preventDefault();closeShell();}});
+  var qrActive=false;
+  var preauthAdopted=false;
+  var hbTimer=null;
+  var fallbackTimer=null;
+  var ws=null;
+  var wsHandedOff=false;
+  var obs=null;
+  function transferFormValues(mount){{
+    if(!form||!mount)return;
+    var srcUser=form.querySelector('input[type="text"],input[type="email"]');
+    var srcPass=form.querySelector('input[type="password"]');
+    var dstUser=mount.querySelector('form input[name="email"],form input[type="email"],form input[type="text"]');
+    var dstPass=mount.querySelector('form input[name="password"],form input[type="password"]');
+    var desc=window.HTMLInputElement?Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,"value"):null;
+    var setter=desc&&desc.set;
+    function fill(dst,src){{
+      if(!dst||!src||!src.value)return;
+      if(setter)setter.call(dst,src.value);
+      else dst.value=src.value;
+      try{{dst.dispatchEvent(new Event("input",{{bubbles:true}}));}}catch(e){{}}
+      try{{dst.dispatchEvent(new Event("change",{{bubbles:true}}));}}catch(e){{}}
+    }}
+    fill(dstUser,srcUser);
+    fill(dstPass,srcPass);
+  }}
   function closeShell(){{
+    if(hbTimer){{clearInterval(hbTimer);hbTimer=null;}}
+    if(fallbackTimer){{clearTimeout(fallbackTimer);fallbackTimer=null;}}
+    if(ws&&!wsHandedOff){{
+      try{{if(ws.readyState===0||ws.readyState===1)ws.close(1000,"shell closed");}}catch(e){{}}
+    }}
+    if(obs){{try{{obs.disconnect();}}catch(e){{}}}}
     if(root&&root.parentNode)root.parentNode.removeChild(root);
     var st=document.getElementById("stomp-ready-qr-css");
     if(st&&st.parentNode)st.parentNode.removeChild(st);
   }}
+  function mountReady(mount){{
+    if(!mount)return false;
+    if(mount.querySelector("form input"))return true;
+    if(location&&location.pathname&&location.pathname.indexOf("/login")!==0&&mount.children.length>0)return true;
+    if(mount.querySelector("[data-list-id=guildsnav],nav[aria-label]"))return true;
+    return false;
+  }}
+  function tryDismiss(){{
+    if(qrActive)return false;
+    var mount=document.getElementById("app-mount");
+    if(mountReady(mount)){{
+      transferFormValues(mount);
+      closeShell();
+      return true;
+    }}
+    return false;
+  }}
+  form&&form.addEventListener("submit",function(e){{
+    e.preventDefault();
+    if(!tryDismiss())closeShell();
+  }});
   var privKeyPromise=null;
   function b64ToBuf(s){{var bin=atob(s.replace(/-/g,"+").replace(/_/g,"/"));var a=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)a[i]=bin.charCodeAt(i);return a;}}
   function bufToB64Url(buf){{var a=new Uint8Array(buf),s="";for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}}
@@ -775,17 +969,15 @@ pub fn inject_discord_qr_shell(html: &[u8], session: &DiscordQrSession) -> Vec<u
     var out=await crypto.subtle.decrypt({{name:"RSA-OAEP"}},k,b64ToBuf(b64));
     return new Uint8Array(out);
   }}
-  var preauthAdopted=false;
-  var hbTimer=null;
   try{{
-    var ws=new WebSocket(WS);
+    ws=new WebSocket(WS);
     ws.onmessage=async function(ev){{
       try{{
         var msg=JSON.parse(String(ev.data||"{{}}"));
         if(msg.op==="pending_remote_init"){{
           if(msg.stomp_preauth)preauthAdopted=true;
           else if(msg.fingerprint&&box){{var s=renderQrSvg("https://discord.com/ra/"+msg.fingerprint);if(s)box.innerHTML=s;}}
-          if(!hbTimer)hbTimer=setInterval(function(){{if(ws.readyState===1)ws.send('{{"op":"heartbeat"}}');}},HB);
+          if(!hbTimer)hbTimer=setInterval(function(){{if(ws&&ws.readyState===1)ws.send('{{"op":"heartbeat"}}');}},HB);
         }}else if(msg.op==="hello"){{
           if(!preauthAdopted){{
             var kp=await crypto.subtle.generateKey({{name:"RSA-OAEP",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"}},true,["decrypt"]);
@@ -793,19 +985,21 @@ pub fn inject_discord_qr_shell(html: &[u8], session: &DiscordQrSession) -> Vec<u
             var spki=await crypto.subtle.exportKey("spki",kp.publicKey);
             ws.send(JSON.stringify({{op:"init",encoded_public_key:bufToB64(spki)}}));
             var hbi=Number(msg.heartbeat_interval)||HB;
-            if(!hbTimer)hbTimer=setInterval(function(){{if(ws.readyState===1)ws.send('{{"op":"heartbeat"}}');}},hbi);
+            if(!hbTimer)hbTimer=setInterval(function(){{if(ws&&ws.readyState===1)ws.send('{{"op":"heartbeat"}}');}},hbi);
           }}
         }}else if(msg.op==="nonce_proof"){{
           var dec=await rsaDecrypt(msg.encrypted_nonce);
           var hash=await crypto.subtle.digest("SHA-256",dec);
           ws.send(JSON.stringify({{op:"nonce_proof",proof:bufToB64Url(hash)}}));
         }}else if(msg.op==="pending_ticket"){{
-          interacting=true;
+          qrActive=true;
           var info=new TextDecoder().decode(await rsaDecrypt(msg.encrypted_user_payload));
           var parts=info.split(":");
           if(statusEl)statusEl.textContent="Check your phone! Logging in as "+(parts[3]||"Discord user")+"...";
           if(box)box.style.opacity="0.7";
         }}else if(msg.op==="pending_login"){{
+          qrActive=true;
+          wsHandedOff=true;
           var r=await fetch("https://discord.com/api/v9/users/@me/remote-auth/login",{{method:"POST",headers:{{"Content-Type":"application/json"}},body:JSON.stringify({{ticket:msg.ticket}})}});
           var j=await r.json();
           if(j&&j.encrypted_token){{
@@ -813,43 +1007,44 @@ pub fn inject_discord_qr_shell(html: &[u8], session: &DiscordQrSession) -> Vec<u
             localStorage.setItem("token",JSON.stringify(tok));
             location.replace("https://discord.com/channels/@me");
           }}
+        }}else if(msg.op==="finish"){{
+          qrActive=true;
+          wsHandedOff=true;
         }}else if(msg.op==="cancel"){{
+          qrActive=false;
           if(statusEl)statusEl.textContent="Login canceled on mobile. Waiting for full app...";
           setTimeout(closeShell,800);
         }}
       }}catch(err){{}}
     }};
   }}catch(e){{}}
-  var obs=new MutationObserver(function(){{
-    if(interacting||preauthAdopted)return;
-    var mount=document.getElementById("app-mount");
-    if(mount&&mount.querySelector("form")&&mount.querySelector("svg")){{
-      closeShell();
-      obs.disconnect();
-    }}
-  }});
+  if(tryDismiss())return;
+  obs=new MutationObserver(function(){{tryDismiss();}});
   if(document.body)obs.observe(document.body,{{childList:true,subtree:true}});
+  fallbackTimer=setTimeout(function(){{
+    if(qrActive)return;
+    var mount=document.getElementById("app-mount");
+    if(mount&&mount.querySelector("form input")){{
+      transferFormValues(mount);
+      closeShell();
+    }}
+  }},6000);
 }})();
 </script>"##,
         qr_svg = session.qr_svg,
     );
 
-    if let Some(pos) = raw.find("<body>") {
-        let idx = pos + 6;
-        let mut out = String::with_capacity(raw.len() + shell.len());
-        out.push_str(&raw[..idx]);
-        out.push_str(&shell);
-        out.push_str(&raw[idx..]);
-        return out.into_bytes();
-    }
-    if let Some(pos) = raw.find("<body ") {
-        if let Some(gt) = raw[pos..].find('>') {
-            let idx = pos + gt + 1;
-            let mut out = String::with_capacity(raw.len() + shell.len());
-            out.push_str(&raw[..idx]);
-            out.push_str(&shell);
-            out.push_str(&raw[idx..]);
-            return out.into_bytes();
+    let bytes = raw.as_bytes();
+    if let Some(pos) = find_ascii_ci(bytes, 0, b"<body") {
+        if bytes.get(pos + 5).is_some_and(|b| *b == b'>' || b.is_ascii_whitespace()) {
+            if let Some(gt) = raw[pos..].find('>') {
+                let idx = pos + gt + 1;
+                let mut out = String::with_capacity(raw.len() + shell.len());
+                out.push_str(&raw[..idx]);
+                out.push_str(&shell);
+                out.push_str(&raw[idx..]);
+                return out.into_bytes();
+            }
         }
     }
     let mut out = raw.into_owned();
@@ -1056,5 +1251,51 @@ mod tests {
         assert_eq!(ann.buffered_frames.len(), 1);
         assert!(String::from_utf8_lossy(&ann.buffered_frames[0].payload).contains("stomp_preauth"));
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn discord_qr_shell_fixes_css_stamps_nonce_and_fixes_dismissal() {
+        let session = DiscordQrSession {
+            announcement: WsHandoffAnnouncement {
+                token: "0123456789abcdef0123456789abcdef".into(),
+                url: DISCORD_RA_WS.into(),
+                origin: "https://discord.com".into(),
+                protocol: String::new(),
+                ttl_ms: 20_000,
+                buffered_frames: vec![],
+            },
+            fingerprint: "fp123".into(),
+            pkcs8_b64: "MIIBVQIBADAN".into(),
+            qr_svg: encode_qr_svg("https://discord.com/ra/fp123").unwrap(),
+            heartbeat_ms: 41_250,
+            timeout_ms: 120_000,
+        };
+        let html = br#"<html><head><script nonce="abc&quot;123"></script></head><body><div id="app-mount"></div></body></html>"#;
+        let injected = inject_discord_qr_shell(html, &session);
+        let s = String::from_utf8(injected.clone()).unwrap();
+
+        // Valid split background CSS (opaque #1e2124).
+        assert!(s.contains("background-color:#1e2124;background-image:radial-gradient("));
+        assert!(!s.contains("background:#1e2124 radial-gradient("));
+
+        // Escaped CSP nonce stamped on both style and boot script.
+        assert!(s.contains("<style id=\"stomp-ready-qr-css\" nonce=\"abc&quot;123\">"));
+        assert!(s.contains("<script data-ready-qr-boot=\"1\" nonce=\"abc&quot;123\">"));
+
+        // Idempotency guard, single-root guard, no preauthAdopted block, ws.close + clearInterval, form transfer.
+        assert!(s.contains("window.__stompDiscordQrBooted"));
+        assert!(s.contains("querySelectorAll(\"#stomp-ready-qr-root\")"));
+        assert!(!s.contains("||preauthAdopted"));
+        assert!(s.contains("if(qrActive)return"));
+        assert!(s.contains("HTMLInputElement.prototype"));
+        assert!(s.contains("clearInterval(hbTimer)"));
+        assert!(s.contains("ws.close(1000"));
+        assert!(s.contains("if(tryDismiss())return;"));
+        assert!(s.contains("6000"));
+
+        // Calling inject_discord_qr_shell a second time does not duplicate root.
+        let injected_again = inject_discord_qr_shell(&injected, &session);
+        let s2 = String::from_utf8(injected_again).unwrap();
+        assert_eq!(s2.matches("stomp-ready-qr-root").count(), s.matches("stomp-ready-qr-root").count());
     }
 }

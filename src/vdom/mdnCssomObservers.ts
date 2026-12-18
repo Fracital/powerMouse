@@ -4,11 +4,13 @@
 // isolated Stomp VirtualDOM execution. Zero side effects on import.
 
 import {
+	evaluateMediaQuery,
 	parseDeclarations,
 	parseStylesheet,
 	type CSSAtRuleNode,
 	type CSSRuleNode,
 	type CSSStyleRuleNode,
+	type MediaQueryEnv,
 	type ViewportMediaEnv,
 } from './ScopedCSS';
 import {
@@ -1090,9 +1092,14 @@ export interface VirtualViewportMediaEnv extends ViewportMediaEnv {
 	devicePixelRatio?: number;
 	pointer?: 'none' | 'coarse' | 'fine';
 	hover?: 'none' | 'hover';
+	forcedColors?: 'none' | 'active';
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	invertedColors?: 'none' | 'inverted';
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
 }
 
-const DEFAULT_MQ_ENV: Required<VirtualViewportMediaEnv> = {
+const DEFAULT_MQ_ENV: MediaQueryEnv = {
 	width: 1280,
 	height: 720,
 	colorScheme: 'light',
@@ -1103,160 +1110,14 @@ const DEFAULT_MQ_ENV: Required<VirtualViewportMediaEnv> = {
 	hover: 'hover',
 };
 
-function parseCssLengthPx(raw: string): number | null {
-	const match = raw.trim().match(/^(-?\d+(?:\.\d+)?)(px|em|rem)?$/i);
-	if (!match) return null;
-	const num = Number(match[1]);
-	const unit = (match[2] ?? 'px').toLowerCase();
-	if (unit === 'em' || unit === 'rem') return num * 16;
-	return num;
-}
-
-function evaluateMediaFeature(
-	expr: string,
-	env: Required<VirtualViewportMediaEnv>,
-): boolean {
-	const clean = expr.trim().toLowerCase();
-
-	// Modern range syntax: e.g. "width >= 600px" or "width < 800px"
-	const rangeMatch = clean.match(
-		/^(width|height)\s*(<=|>=|<|>|=)\s*(-?\d+(?:\.\d+)?(?:px|em|rem)?)$/,
-	);
-	if (rangeMatch) {
-		const actual = rangeMatch[1] === 'width' ? env.width : env.height;
-		const op = rangeMatch[2];
-		const target = parseCssLengthPx(rangeMatch[3]);
-		if (target === null) return false;
-		if (op === '<=') return actual <= target;
-		if (op === '>=') return actual >= target;
-		if (op === '<') return actual < target;
-		if (op === '>') return actual > target;
-		return actual === target;
-	}
-
-	const colonIdx = clean.indexOf(':');
-	if (colonIdx === -1) {
-		// Boolean feature query, e.g. "(color)" or "(hover)"
-		if (clean === 'color') return true;
-		if (clean === 'hover') return env.hover === 'hover';
-		if (clean === 'pointer') return env.pointer !== 'none';
-		return false;
-	}
-
-	const feature = clean.slice(0, colonIdx).trim();
-	const val = clean.slice(colonIdx + 1).trim();
-
-	switch (feature) {
-		case 'min-width': {
-			const px = parseCssLengthPx(val);
-			return px !== null && env.width >= px;
-		}
-		case 'max-width': {
-			const px = parseCssLengthPx(val);
-			return px !== null && env.width <= px;
-		}
-		case 'width': {
-			const px = parseCssLengthPx(val);
-			return px !== null && env.width === px;
-		}
-		case 'min-height': {
-			const px = parseCssLengthPx(val);
-			return px !== null && env.height >= px;
-		}
-		case 'max-height': {
-			const px = parseCssLengthPx(val);
-			return px !== null && env.height <= px;
-		}
-		case 'height': {
-			const px = parseCssLengthPx(val);
-			return px !== null && env.height === px;
-		}
-		case 'orientation':
-			if (val === 'portrait') return env.height >= env.width;
-			if (val === 'landscape') return env.width > env.height;
-			return false;
-		case 'prefers-color-scheme':
-			return val === env.colorScheme;
-		case 'prefers-reduced-motion':
-			return val === env.reducedMotion;
-		case 'pointer':
-			return val === env.pointer;
-		case 'hover':
-			return val === env.hover;
-		case 'min-resolution': {
-			const m = val.match(/^(\d+(?:\.\d+)?)(dppx|x|dpi)$/);
-			if (!m) return false;
-			const num = Number(m[1]);
-			const dppx = m[2] === 'dpi' ? num / 96 : num;
-			return env.devicePixelRatio >= dppx;
-		}
-		case 'max-resolution': {
-			const m = val.match(/^(\d+(?:\.\d+)?)(dppx|x|dpi)$/);
-			if (!m) return false;
-			const num = Number(m[1]);
-			const dppx = m[2] === 'dpi' ? num / 96 : num;
-			return env.devicePixelRatio <= dppx;
-		}
-		default:
-			return false;
-	}
-}
-
 export function evaluateMediaQueryString(
 	query: string,
 	viewport: Partial<VirtualViewportMediaEnv> = {},
 ): boolean {
-	const env: Required<VirtualViewportMediaEnv> = {
+	return evaluateMediaQuery(String(query ?? ''), {
 		...DEFAULT_MQ_ENV,
 		...viewport,
-	};
-	const trimmed = String(query ?? '').trim();
-	if (!trimmed) return true;
-
-	const branches = trimmed.split(',');
-	for (const rawBranch of branches) {
-		let branch = rawBranch.trim();
-		if (!branch) continue;
-
-		let negate = false;
-		if (/^not\s+/i.test(branch)) {
-			negate = true;
-			branch = branch.replace(/^not\s+/i, '').trim();
-		} else if (/^only\s+/i.test(branch)) {
-			branch = branch.replace(/^only\s+/i, '').trim();
-		}
-
-		const parts = branch.split(/\s+and\s+/i);
-		let ok = true;
-		for (const part of parts) {
-			const p = part.trim();
-			if (!p) continue;
-			if (p.startsWith('(') && p.endsWith(')')) {
-				if (!evaluateMediaFeature(p.slice(1, -1), env)) {
-					ok = false;
-					break;
-				}
-			} else {
-				const lower = p.toLowerCase();
-				if (lower === 'all') {
-					continue;
-				} else if (lower === 'screen' || lower === 'print') {
-					if (env.mediaType !== lower) {
-						ok = false;
-						break;
-					}
-				} else {
-					ok = false;
-					break;
-				}
-			}
-		}
-
-		if (negate) ok = !ok;
-		if (ok) return true;
-	}
-
-	return false;
+	});
 }
 
 export class VirtualMediaQueryListEvent extends VirtualEvent {

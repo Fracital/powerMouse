@@ -290,6 +290,7 @@ import {
 	applyMeta,
 	browserPolicy,
 	criticalRetry,
+	getCurrentViewportAndDisplay,
 	hintsDocument,
 	persistAcceptCH,
 	recordDocument as recordHintsDocument,
@@ -4661,6 +4662,9 @@ function genericForward(
 						cacheMode !== 'only-if-cached' &&
 						!requestHeaders.has('authorization')
 					) {
+						const viewportDisplay = getCurrentViewportAndDisplay(
+							rewriter.directory,
+						);
 						const bundled = await swEdgeBundle.fetchNavigation({
 							url: url.url,
 							method: serverRequest.method,
@@ -4675,6 +4679,16 @@ function genericForward(
 							allowCookies: credentials && !shieldBlocksCookie,
 							partitionKey,
 							waitUntil: context?.waitUntil,
+							viewport: {
+								...viewportDisplay,
+								...(rewriter.identity
+									? {
+											userAgent: rewriter.identity.userAgent,
+											secChUaMobile: rewriter.identity.mobile ? '?1' : '?0',
+											secChUaPlatform: `"${rewriter.identity.uaPlatform}"`,
+										}
+									: {}),
+							},
 						});
 						if (bundled) {
 							edgeUpstream = bundled.response;
@@ -4682,11 +4696,29 @@ function genericForward(
 					} else if (
 						!navigation &&
 						cacheMode !== 'reload' &&
-						cacheMode !== 'no-store'
+						cacheMode !== 'no-store' &&
+						!(
+							(rewriter.isolated || !!ownerPolicy) &&
+							(serverRequest.destination === 'worker' ||
+								serverRequest.destination === 'sharedworker')
+						)
 					) {
 						edgeUpstream = await swEdgeBundle.matchSubresource(
 							url.url.href,
 							serverRequest.method,
+							{
+								corsChecked,
+								corsOrigin,
+								credentialsIncluded,
+								crossOrigin,
+								policyMode,
+								policyOrigin,
+								sameSite:
+									policyOrigin !== 'null' &&
+									initiator !== null &&
+									siteBetween(initiator, url.url) !== 'cross-site',
+								embedderPolicy: ownerPolicy?.policy ?? null,
+							},
 						);
 					}
 				}

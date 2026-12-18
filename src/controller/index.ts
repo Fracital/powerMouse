@@ -1614,6 +1614,10 @@ export class StompController extends EventTarget {
 	#shadowLocalStorageLoaded = false;
 	#shadowPool: WorkerPool | null = null;
 	#shadowFrames: ShadowFrame[] = [];
+	#shadowContainers = new WeakMap<ShadowFrame, Element>();
+	#shadowSchemeObserver: MutationObserver | null = null;
+	#shadowSchemeMql: MediaQueryList | null = null;
+	#shadowSchemeListener: (() => void) | null = null;
 	#codec: GenericCodec | null = null;
 	#codecPromise: Promise<void> | null = null;
 	#wispUrl?: string;
@@ -4803,6 +4807,20 @@ export class StompController extends EventTarget {
 			}
 		}
 		this.#shadowFrames.length = 0;
+		this.#shadowSchemeObserver?.disconnect();
+		this.#shadowSchemeObserver = null;
+		if (this.#shadowSchemeMql && this.#shadowSchemeListener) {
+			try {
+				this.#shadowSchemeMql.removeEventListener(
+					'change',
+					this.#shadowSchemeListener,
+				);
+			} catch {
+				// Ignore matchMedia cleanup errors.
+			}
+		}
+		this.#shadowSchemeMql = null;
+		this.#shadowSchemeListener = null;
 		if (this.#shadowPool) {
 			this.#shadowPool.dispose();
 			this.#shadowPool = null;
@@ -7105,8 +7123,24 @@ export class StompController extends EventTarget {
 				return st.stream('tcp', host, port, false);
 			});
 
+		const detectedColorScheme =
+			options.hostEnv?.colorScheme ??
+			(typeof Element === 'function' &&
+			container instanceof Element &&
+			container.ownerDocument
+				? frameColorScheme(container)
+				: undefined);
+
 		const shadow = createShadowFrame(container, {
 			...options,
+			...(detectedColorScheme
+				? {
+						hostEnv: {
+							...options.hostEnv,
+							colorScheme: detectedColorScheme,
+						},
+					}
+				: {}),
 			edgeBundle:
 				options.edgeBundle === undefined
 					? { enabled: true, endpoint: '/_pb' }
@@ -7187,7 +7221,61 @@ export class StompController extends EventTarget {
 		});
 		shadowRef = shadow;
 		this.#shadowFrames.push(shadow);
+		if (typeof Element === 'function' && container instanceof Element) {
+			this.#shadowContainers.set(shadow, container);
+			this.#ensureShadowSchemeWatcher();
+		}
 		return shadow;
+	}
+
+	#syncShadowColorSchemes(): void {
+		for (const sf of this.#shadowFrames) {
+			const el = this.#shadowContainers.get(sf);
+			if (!el || !el.ownerDocument) continue;
+			sf.setMediaPreferences({ colorScheme: frameColorScheme(el) });
+		}
+	}
+
+	#ensureShadowSchemeWatcher(): void {
+		if (
+			!this.#shadowSchemeObserver &&
+			typeof MutationObserver === 'function' &&
+			typeof document !== 'undefined' &&
+			document.documentElement
+		) {
+			const observer = new MutationObserver(() => {
+				this.#syncShadowColorSchemes();
+			});
+			observer.observe(document.documentElement, {
+				attributes: true,
+				attributeFilter: [
+					'style',
+					'class',
+					'data-pm-page-scheme',
+					'data-pm-theme',
+				],
+			});
+			this.#shadowSchemeObserver = observer;
+		}
+		if (
+			!this.#shadowSchemeMql &&
+			typeof window !== 'undefined' &&
+			typeof window.matchMedia === 'function'
+		) {
+			try {
+				const mql = window.matchMedia('(prefers-color-scheme: dark)');
+				const listener = () => {
+					this.#syncShadowColorSchemes();
+				};
+				if (typeof mql.addEventListener === 'function') {
+					mql.addEventListener('change', listener);
+					this.#shadowSchemeMql = mql;
+					this.#shadowSchemeListener = listener;
+				}
+			} catch {
+				// Ignore matchMedia setup errors.
+			}
+		}
 	}
 
 	#loadShadowLocalStorage(): void {

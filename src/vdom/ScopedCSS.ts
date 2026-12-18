@@ -106,6 +106,10 @@ export interface MediaQueryEnv extends ViewportMediaEnv {
 	devicePixelRatio?: number;
 	reducedMotion?: 'no-preference' | 'reduce';
 	forcedColors?: 'none' | 'active';
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	invertedColors?: 'none' | 'inverted';
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
 	hover?: 'hover' | 'none';
 	anyHover?: 'hover' | 'none';
 	pointer?: 'fine' | 'coarse' | 'none';
@@ -1460,6 +1464,111 @@ export function remapRootSelector(
 	return rewriteDefinedPseudo(parts.join(''));
 }
 
+/**
+ * Remaps `:host-context(html...)` and `:host-context(:root...)` selectors in
+ * ShadowRoot CSS to `:host-context(.vdom-html...)` so dark-mode and attribute
+ * selectors on `<html>` match inside the hosted viewport, while rewriting
+ * `:defined` / `:not(:defined)` for worker-upgraded custom elements.
+ */
+export function remapShadowRootSelector(
+	selectorText: string,
+	htmlClass = 'vdom-html',
+	bodyClass = 'vdom-body',
+): string {
+	const input = decodeCssEscapes(selectorText, false);
+	if (!REMAP_HINT_RE.test(input)) return input;
+	const parts: string[] = [];
+	let lastCopy = 0;
+	let i = 0;
+	const len = input.length;
+	let quote = 0;
+	let attrDepth = 0;
+
+	while (i < len) {
+		const c = input.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < len) {
+				i += 2;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			i++;
+			continue;
+		}
+		if (c === 92 && i + 1 < len) {
+			i += 2;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			i++;
+			continue;
+		}
+		if (c === 91) {
+			attrDepth++;
+			i++;
+			continue;
+		}
+		if (c === 93) {
+			if (attrDepth > 0) attrDepth--;
+			i++;
+			continue;
+		}
+		if (attrDepth > 0) {
+			i++;
+			continue;
+		}
+
+		const prevCode = i > 0 ? input.charCodeAt(i - 1) : 0;
+		if (
+			c === 58 &&
+			prevCode !== 58 &&
+			i + 14 <= len &&
+			matchAsciiLower4(input, i + 1, 104, 111, 115, 116) &&
+			input.charCodeAt(i + 5) === 45 &&
+			matchAsciiLower4(input, i + 6, 99, 111, 110, 116) &&
+			(input.charCodeAt(i + 10) | 32) === 101 &&
+			(input.charCodeAt(i + 11) | 32) === 120 &&
+			(input.charCodeAt(i + 12) | 32) === 116 &&
+			input.charCodeAt(i + 13) === 40
+		) {
+			let j = i + 14;
+			let depth = 1;
+			let innerQuote = 0;
+			while (j < len && depth > 0) {
+				const ic = input.charCodeAt(j);
+				if (innerQuote !== 0) {
+					if (ic === 92 && j + 1 < len) {
+						j += 2;
+						continue;
+					}
+					if (ic === innerQuote) innerQuote = 0;
+				} else if (ic === 34 || ic === 39) {
+					innerQuote = ic;
+				} else if (ic === 40) {
+					depth++;
+				} else if (ic === 41) {
+					depth--;
+				}
+				j++;
+			}
+			if (depth === 0) {
+				const inner = input.slice(i + 14, j - 1);
+				const remappedInner = remapRootSelector(inner, htmlClass, bodyClass);
+				parts.push(input.slice(lastCopy, i), `:host-context(${remappedInner})`);
+				lastCopy = j;
+				i = j;
+				continue;
+			}
+		}
+		i++;
+	}
+
+	if (parts.length === 0) return rewriteDefinedPseudo(input);
+	if (lastCopy < len) parts.push(input.slice(lastCopy));
+	return rewriteDefinedPseudo(parts.join(''));
+}
+
 function unquoteFontFamily(name: string): string {
 	const t = name.trim();
 	if (
@@ -1577,12 +1686,15 @@ export function rewriteFontFamilyValue(
 	fontMap: Map<string, string>,
 ): string {
 	if (fontMap.size === 0) return value;
-	const parts = value.split(',');
+	const parts = splitTopLevelByComma(value);
 	return parts
 		.map((part) => {
-			const raw = unquoteFontFamily(part);
+			const trimmed = part.trim();
+			if (!trimmed) return trimmed;
+			if (/^var\(/i.test(trimmed)) return trimmed;
+			const raw = unquoteFontFamily(trimmed);
 			const mapped = fontMap.get(raw.toLowerCase());
-			return mapped ? `"${mapped}"` : part.trim();
+			return mapped ? `"${mapped}"` : trimmed;
 		})
 		.join(', ');
 }
@@ -2288,16 +2400,26 @@ export function scopeCSS(
 ): ScopedCSSResult {
 	const prefix = makeSafeCssPrefix(options.instanceId);
 	const shadowRootMode = options.shadowRootMode === true;
-	const wasmResult = shadowRootMode
-		? null
-		: scopeCssWithWasm(
-				css,
-				options,
-				prefix,
-				defaultResolveUrl,
-				isUnsafeCssUrl,
-				parseStylesheet,
-			);
+	const env = options.mediaEnv;
+	const needsJsMediaEval =
+		env !== undefined &&
+		((env.prefersContrast !== undefined &&
+			env.prefersContrast !== 'no-preference') ||
+			(env.prefersReducedTransparency !== undefined &&
+				env.prefersReducedTransparency !== 'no-preference') ||
+			(env.invertedColors !== undefined && env.invertedColors !== 'none') ||
+			(env.colorGamut !== undefined && env.colorGamut !== 'srgb'));
+	const wasmResult =
+		shadowRootMode || needsJsMediaEval
+			? null
+			: scopeCssWithWasm(
+					css,
+					options,
+					prefix,
+					defaultResolveUrl,
+					isUnsafeCssUrl,
+					parseStylesheet,
+				);
 	if (wasmResult !== null) {
 		return wasmResult;
 	}
@@ -2450,7 +2572,7 @@ export function scopeCSS(
 			const rule = list[idx];
 			if (rule.type === 'style') {
 				const scopedSelector = shadowRootMode
-					? rewriteDefinedPseudo(rule.selectorText)
+					? remapShadowRootSelector(rule.selectorText, htmlClass, bodyClass)
 					: remapRootSelector(rule.selectorText, htmlClass, bodyClass);
 				const rootInfo =
 					scopeRemUnits && !shadowRootMode
@@ -2644,14 +2766,16 @@ export interface HostResetCSSOptions {
 	rootClass?: string;
 	htmlClass?: string;
 	bodyClass?: string;
+	colorScheme?: 'light' | 'dark' | 'inherit';
 }
 
 export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 	const rootClass = options.rootClass ?? 'stomp-root';
 	const htmlClass = options.htmlClass ?? 'vdom-html';
 	const bodyClass = options.bodyClass ?? 'vdom-body';
+	const colorScheme = options.colorScheme ?? 'inherit';
 	return [
-		':host { all: initial; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }',
+		`:host { all: initial; color-scheme: ${colorScheme}; display: block; width: 100%; height: 100%; box-sizing: border-box; contain: layout style paint; isolation: isolate; --vdom-rem: 16px; }`,
 		`.${rootClass} { display: block; position: relative; width: 100%; height: 100%; box-sizing: border-box; overflow: auto; contain: layout style paint; isolation: isolate; container-type: size; }`,
 		'[data-stomp-child-viewport] { color: initial; font: initial; line-height: initial; letter-spacing: initial; word-spacing: initial; text-align: initial; text-indent: initial; text-transform: initial; white-space: initial; direction: initial; visibility: initial; cursor: initial; }',
 		`.${htmlClass}[data-vdom-overflow-propagated], .${bodyClass}[data-vdom-overflow-propagated] { overflow: visible !important; }`,
@@ -2665,10 +2789,20 @@ export function buildHostResetCSS(options: HostResetCSSOptions = {}): string {
 function splitTopLevelByComma(input: string): string[] {
 	const out: string[] = [];
 	let depth = 0;
+	let quote = 0;
 	let start = 0;
 	for (let i = 0; i < input.length; i++) {
 		const c = input.charCodeAt(i);
-		if (c === 40) depth++;
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < input.length) {
+				i++;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 34 || c === 39) quote = c;
+		else if (c === 40) depth++;
 		else if (c === 41 && depth > 0) depth--;
 		else if (c === 44 && depth === 0) {
 			out.push(input.slice(start, i));
@@ -2844,6 +2978,11 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 	const dpr = rawDpr !== undefined && rawDpr > 0 ? rawDpr : 1;
 	const reducedMotion = env.reducedMotion ?? 'no-preference';
 	const forcedColors = env.forcedColors ?? 'none';
+	const prefersContrast = env.prefersContrast ?? 'no-preference';
+	const prefersReducedTransparency =
+		env.prefersReducedTransparency ?? 'no-preference';
+	const invertedColors = env.invertedColors ?? 'none';
+	const colorGamut = env.colorGamut ?? 'srgb';
 	const hover = env.hover ?? 'hover';
 	const anyHover = env.anyHover ?? hover;
 	const pointer = env.pointer ?? 'fine';
@@ -2978,10 +3117,13 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 			return val === reducedMotion;
 		}
 		if (name === 'prefers-contrast') {
-			return val === 'no-preference';
+			return val === prefersContrast;
+		}
+		if (name === 'prefers-reduced-transparency') {
+			return val === prefersReducedTransparency;
 		}
 		if (name === 'inverted-colors') {
-			return val === 'none';
+			return val === invertedColors;
 		}
 		if (name === 'pointer') {
 			return val === pointer;
@@ -2996,7 +3138,10 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 			return val === anyHover;
 		}
 		if (name === 'color-gamut') {
-			return val === 'srgb';
+			if (val === 'srgb') return true;
+			if (val === 'p3') return colorGamut === 'p3' || colorGamut === 'rec2020';
+			if (val === 'rec2020') return colorGamut === 'rec2020';
+			return false;
 		}
 		if (name === 'display-mode') {
 			return val === 'browser';
@@ -3025,6 +3170,14 @@ function evaluateMediaFeature(inner: string, env: MediaQueryEnv): boolean {
 		if (inner === 'resolution') return dpr > 0;
 		if (inner === 'prefers-reduced-motion') return reducedMotion === 'reduce';
 		if (inner === 'forced-colors') return forcedColors === 'active';
+		if (inner === 'prefers-contrast') {
+			return prefersContrast !== 'no-preference';
+		}
+		if (inner === 'prefers-reduced-transparency') {
+			return prefersReducedTransparency === 'reduce';
+		}
+		if (inner === 'inverted-colors') return invertedColors === 'inverted';
+		if (inner === 'color-gamut') return true;
 		return false;
 	}
 

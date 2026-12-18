@@ -246,6 +246,22 @@ export interface HostOverlayHandle {
 	dispose(): void;
 }
 
+export interface HostMediaPreferences {
+	colorScheme?: 'light' | 'dark';
+	reducedMotion?: 'no-preference' | 'reduce';
+	forcedColors?: 'none' | 'active';
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	invertedColors?: 'none' | 'inverted';
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
+	hover?: 'hover' | 'none';
+	anyHover?: 'hover' | 'none';
+	pointer?: 'fine' | 'coarse' | 'none';
+	anyPointer?: 'fine' | 'coarse' | 'none';
+	dpr?: number;
+	devicePixelRatio?: number;
+}
+
 export interface ViewportHostOptions {
 	instanceId: string;
 	baseUrl?: string;
@@ -288,6 +304,22 @@ export interface ViewportHostOptions {
 	reducedMotion?: 'no-preference' | 'reduce';
 	/** Host forced colors preference for viewport-scoped `@media` evaluation. */
 	forcedColors?: 'none' | 'active';
+	/** Optional host contrast preference for viewport-scoped `@media` evaluation. */
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	/** Optional host reduced-transparency preference for viewport-scoped `@media` evaluation. */
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	/** Optional host inverted-colors preference for viewport-scoped `@media` evaluation. */
+	invertedColors?: 'none' | 'inverted';
+	/** Optional host color gamut for viewport-scoped `@media` evaluation. */
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
+	/** Optional primary hover capability. */
+	hover?: 'hover' | 'none';
+	/** Optional any-hover capability. */
+	anyHover?: 'hover' | 'none';
+	/** Optional primary pointer capability. */
+	pointer?: 'fine' | 'coarse' | 'none';
+	/** Optional any-pointer capability. */
+	anyPointer?: 'fine' | 'coarse' | 'none';
 	/** Initial `overflow` CSS value for `rootEl` (default `'auto'`; child iframes with `scrolling="no"` pass `'hidden'`). */
 	rootOverflow?: string;
 	scheduleFrame?: (cb: () => void) => number;
@@ -500,6 +532,9 @@ const SAFE_TAGS = new Set([
 	'feturbulence',
 	'animatemotion',
 	'animatetransform',
+	'desc',
+	'metadata',
+	'view',
 ]);
 
 const SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
@@ -652,6 +687,9 @@ const SVG_TAGS = new Set([
 	'feturbulence',
 	'animatemotion',
 	'animatetransform',
+	'desc',
+	'metadata',
+	'view',
 ]);
 
 const SVG_CANONICAL_TAGS = new Map<string, string>([
@@ -832,7 +870,11 @@ const SINGLE_URL_ATTRS = new Set([
 	'manifest',
 ]);
 
-const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i;
+const SAFE_DATA_IMAGE_RE =
+	/^data:image\/(?:(?:png|jpeg|jpg|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;[^,]*)?;base64,|svg\+xml(?:;[a-z0-9.+_-]+(?:=[^;,]+)?)*(?:;base64)?,)/i;
+const SVG_DATA_UNSAFE_RE =
+	/<\s*\/?\s*script\b|(?:^|[\s"'<>/])on[a-z]+\s*=|(?:javascript|vbscript)\s*:/i;
+const FAILED_BLOB_URL_TTL_MS = 5000;
 const VALID_DATA_FONT_RE =
 	/^data:(?:font\/[a-z0-9.+-]+|application\/(?:font-[a-z0-9.+-]+|x-font-[a-z0-9.+-]+|vnd\.ms-fontobject|octet-stream))(?:;[^,]*)?,(.+)$/i;
 const FONT_ASSET_URL_RE =
@@ -1157,8 +1199,60 @@ function stripAsciiControlAndSpace(input: string): string {
 	return out;
 }
 
+function isSafeDataImageUrl(compact: string, rawTrimmed: string): boolean {
+	if (!SAFE_DATA_IMAGE_RE.test(compact)) return false;
+	if (!compact.toLowerCase().startsWith('data:image/svg+xml')) {
+		return true;
+	}
+	const commaIdx = rawTrimmed.indexOf(',');
+	if (commaIdx < 0) return false;
+	const header = rawTrimmed.slice(0, commaIdx).toLowerCase();
+	const payload = rawTrimmed.slice(commaIdx + 1);
+	let decoded: string;
+	if (header.includes(';base64')) {
+		const b64 = stripAsciiControlAndSpace(payload);
+		try {
+			const globalBuf = (
+				globalThis as unknown as {
+					Buffer?: {
+						from: (
+							s: string,
+							enc: string,
+						) => { toString: (enc: string) => string };
+					};
+				}
+			).Buffer;
+			if (typeof atob === 'function') {
+				decoded = atob(b64);
+			} else if (globalBuf) {
+				decoded = globalBuf.from(b64, 'base64').toString('utf8');
+			} else {
+				return false;
+			}
+		} catch {
+			return false;
+		}
+	} else {
+		try {
+			decoded = decodeURIComponent(payload);
+		} catch {
+			decoded = payload;
+		}
+	}
+	// Strip ASCII control characters (except tab/newline/CR) before pattern checks.
+	let sanitizedCheck = '';
+	for (let i = 0; i < decoded.length; i++) {
+		const c = decoded.charCodeAt(i);
+		if (c >= 0x20 || c === 9 || c === 10 || c === 13) {
+			sanitizedCheck += decoded[i];
+		}
+	}
+	return !SVG_DATA_UNSAFE_RE.test(sanitizedCheck);
+}
+
 function isSafeUrlAttrValue(raw: string): boolean {
-	const compact = stripAsciiControlAndSpace(raw);
+	const trimmed = raw.trim();
+	const compact = stripAsciiControlAndSpace(trimmed);
 	if (!compact || compact.charCodeAt(0) === 35) return true;
 	if (compact.startsWith('https:') || compact.startsWith('http:')) {
 		return true;
@@ -1181,7 +1275,7 @@ function isSafeUrlAttrValue(raw: string): boolean {
 		);
 	}
 	if (lower.startsWith('data:')) {
-		return SAFE_DATA_IMAGE_RE.test(lower);
+		return isSafeDataImageUrl(compact, trimmed);
 	}
 	// Relative URL: no colon before the first '/', '?', or '#'.
 	const colonIdx = lower.indexOf(':');
@@ -1394,7 +1488,7 @@ export class ViewportHost {
 		string,
 		Promise<string | null>
 	>();
-	private readonly failedBlobUrls = new Set<string>();
+	private readonly failedBlobUrls = new Map<string, number>();
 	private readonly attrResolveGen = new Map<string, number>();
 	private readonly nodeAttrKeys = new Map<number, Set<string>>();
 	private readonly dirtyLayoutNodeIds = new Set<number>();
@@ -1583,9 +1677,19 @@ export class ViewportHost {
 	private mediaEnv: MediaQueryEnv | null = null;
 	private readonly mediaDependentSheetIds = new Set<number>();
 	private readonly sourceMediaAttrs = new Map<number, string>();
-	private readonly hostColorScheme: 'light' | 'dark';
-	private readonly hostReducedMotion: 'no-preference' | 'reduce';
-	private readonly hostForcedColors: 'none' | 'active';
+	private hostColorScheme: 'light' | 'dark';
+	private hasExplicitColorScheme: boolean;
+	private hostReducedMotion: 'no-preference' | 'reduce';
+	private hostForcedColors: 'none' | 'active';
+	private hostPrefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	private hostPrefersReducedTransparency?: 'no-preference' | 'reduce';
+	private hostInvertedColors?: 'none' | 'inverted';
+	private hostColorGamut?: 'srgb' | 'p3' | 'rec2020';
+	private hostHover?: 'hover' | 'none';
+	private hostAnyHover?: 'hover' | 'none';
+	private hostPointer?: 'fine' | 'coarse' | 'none';
+	private hostAnyPointer?: 'fine' | 'coarse' | 'none';
+	private hostDprOverride?: number;
 	private disposed = false;
 
 	constructor(hostElement: HostElementLike, options: ViewportHostOptions) {
@@ -1611,9 +1715,18 @@ export class ViewportHost {
 		this.bodyClass = options.bodyClass ?? 'vdom-body';
 		this.namespaceCustomProps = options.namespaceCustomProps !== false;
 		this.scopeViewportUnits = options.scopeViewportUnits !== false;
+		this.hasExplicitColorScheme = options.colorScheme !== undefined;
 		this.hostColorScheme = options.colorScheme ?? 'light';
 		this.hostReducedMotion = options.reducedMotion ?? 'no-preference';
 		this.hostForcedColors = options.forcedColors ?? 'none';
+		this.hostPrefersContrast = options.prefersContrast;
+		this.hostPrefersReducedTransparency = options.prefersReducedTransparency;
+		this.hostInvertedColors = options.invertedColors;
+		this.hostColorGamut = options.colorGamut;
+		this.hostHover = options.hover;
+		this.hostAnyHover = options.anyHover;
+		this.hostPointer = options.pointer;
+		this.hostAnyPointer = options.anyPointer;
 		this.cssPrefix = makeSafeCssPrefix(this.instanceId);
 		this.scopeCssOptions = {
 			instanceId: this.instanceId,
@@ -1706,8 +1819,22 @@ export class ViewportHost {
 				rootClass: this.rootClass,
 				htmlClass: this.htmlClass,
 				bodyClass: this.bodyClass,
+				colorScheme: this.hasExplicitColorScheme
+					? this.hostColorScheme
+					: 'inherit',
 			}),
 		);
+		if (this.hasExplicitColorScheme) {
+			try {
+				(
+					this.hostEl as unknown as {
+						style?: { setProperty?: (k: string, v: string) => void };
+					}
+				).style?.setProperty?.('color-scheme', this.hostColorScheme);
+			} catch {
+				// Ignore read-only host style errors.
+			}
+		}
 		this.dirtySheetIds.add(0);
 		this.syncStyleSheets();
 
@@ -2030,38 +2157,43 @@ export class ViewportHost {
 		return measureEl(this.hostEl);
 	}
 
-	private applyViewportDimensions(
+	private buildMediaEnv(
 		width: number,
 		height: number,
 		dpr: number,
-		notifyCallback: boolean,
-	): void {
-		if (this.disposed || width <= 0 || height <= 0) return;
-		const effectiveDpr =
-			Number.isFinite(dpr) && dpr > 0 ? dpr : this.getHostDpr();
-		if (
-			width === this.lastReportedViewportW &&
-			height === this.lastReportedViewportH &&
-			effectiveDpr === this.lastReportedViewportDpr
-		) {
-			return;
-		}
-		this.lastReportedViewportW = width;
-		this.lastReportedViewportH = height;
-		this.lastReportedViewportDpr = effectiveDpr;
-		this.mediaEnv = {
+	): MediaQueryEnv {
+		return {
 			width,
 			height,
 			colorScheme: this.hostColorScheme,
 			mediaType: 'screen',
-			dpr: effectiveDpr,
+			dpr,
 			reducedMotion: this.hostReducedMotion,
 			forcedColors: this.hostForcedColors,
+			...(this.hostPrefersContrast !== undefined
+				? { prefersContrast: this.hostPrefersContrast }
+				: {}),
+			...(this.hostPrefersReducedTransparency !== undefined
+				? { prefersReducedTransparency: this.hostPrefersReducedTransparency }
+				: {}),
+			...(this.hostInvertedColors !== undefined
+				? { invertedColors: this.hostInvertedColors }
+				: {}),
+			...(this.hostColorGamut !== undefined
+				? { colorGamut: this.hostColorGamut }
+				: {}),
+			...(this.hostHover !== undefined ? { hover: this.hostHover } : {}),
+			...(this.hostAnyHover !== undefined
+				? { anyHover: this.hostAnyHover }
+				: {}),
+			...(this.hostPointer !== undefined ? { pointer: this.hostPointer } : {}),
+			...(this.hostAnyPointer !== undefined
+				? { anyPointer: this.hostAnyPointer }
+				: {}),
 		};
-		this.scopeCssOptions.mediaEnv = this.mediaEnv;
-		this.rootEl.style.setProperty('--vdom-vw', `${width / 100}px`);
-		this.rootEl.style.setProperty('--vdom-vh', `${height / 100}px`);
+	}
 
+	private rescopeMediaDependentState(): void {
 		if (this.mediaDependentSheetIds.size > 0) {
 			for (const sid of this.mediaDependentSheetIds) {
 				this.rescopeSheet(sid, 0);
@@ -2075,7 +2207,7 @@ export class ViewportHost {
 				}
 			}
 		}
-		if (this.sourceMediaAttrs.size > 0) {
+		if (this.sourceMediaAttrs.size > 0 && this.mediaEnv) {
 			for (const [nodeId, rawMedia] of this.sourceMediaAttrs.entries()) {
 				const el = this.getNode(nodeId) as HostDOMElementLike | undefined;
 				if (!el || el.nodeType !== 1) continue;
@@ -2085,6 +2217,35 @@ export class ViewportHost {
 				);
 			}
 		}
+	}
+
+	private applyViewportDimensions(
+		width: number,
+		height: number,
+		dpr: number,
+		notifyCallback: boolean,
+	): void {
+		if (this.disposed || width <= 0 || height <= 0) return;
+		const effectiveDpr =
+			Number.isFinite(dpr) && dpr > 0
+				? dpr
+				: (this.hostDprOverride ?? this.getHostDpr());
+		if (
+			width === this.lastReportedViewportW &&
+			height === this.lastReportedViewportH &&
+			effectiveDpr === this.lastReportedViewportDpr
+		) {
+			return;
+		}
+		this.lastReportedViewportW = width;
+		this.lastReportedViewportH = height;
+		this.lastReportedViewportDpr = effectiveDpr;
+		this.mediaEnv = this.buildMediaEnv(width, height, effectiveDpr);
+		this.scopeCssOptions.mediaEnv = this.mediaEnv;
+		this.rootEl.style.setProperty('--vdom-vw', `${width / 100}px`);
+		this.rootEl.style.setProperty('--vdom-vh', `${height / 100}px`);
+
+		this.rescopeMediaDependentState();
 		this.cachedMoveOrigin = null;
 		if (notifyCallback) {
 			// Re-measure mounted <canvas> elements, their ancestor containers, and
@@ -2117,6 +2278,214 @@ export class ViewportHost {
 		dpr?: number,
 	): void {
 		this.applyViewportDimensions(width, height, dpr ?? this.getHostDpr(), true);
+	}
+
+	/** Explicitly updates host media preferences and rescopes `@media`-dependent sheets and `:host` color-scheme. */
+	setMediaPreferences(prefs: HostMediaPreferences): void {
+		if (this.disposed || !prefs) return;
+		let changed = false;
+		let colorSchemeChanged = false;
+		if (
+			(prefs.colorScheme === 'light' || prefs.colorScheme === 'dark') &&
+			(!this.hasExplicitColorScheme ||
+				prefs.colorScheme !== this.hostColorScheme)
+		) {
+			this.hostColorScheme = prefs.colorScheme;
+			this.hasExplicitColorScheme = true;
+			changed = true;
+			colorSchemeChanged = true;
+		}
+		if (
+			(prefs.reducedMotion === 'no-preference' ||
+				prefs.reducedMotion === 'reduce') &&
+			prefs.reducedMotion !== this.hostReducedMotion
+		) {
+			this.hostReducedMotion = prefs.reducedMotion;
+			changed = true;
+		}
+		if (
+			(prefs.forcedColors === 'none' || prefs.forcedColors === 'active') &&
+			prefs.forcedColors !== this.hostForcedColors
+		) {
+			this.hostForcedColors = prefs.forcedColors;
+			changed = true;
+		}
+		if (
+			prefs.prefersContrast !== undefined &&
+			prefs.prefersContrast !== this.hostPrefersContrast
+		) {
+			this.hostPrefersContrast = prefs.prefersContrast;
+			changed = true;
+		}
+		if (
+			prefs.prefersReducedTransparency !== undefined &&
+			prefs.prefersReducedTransparency !== this.hostPrefersReducedTransparency
+		) {
+			this.hostPrefersReducedTransparency = prefs.prefersReducedTransparency;
+			changed = true;
+		}
+		if (
+			prefs.invertedColors !== undefined &&
+			prefs.invertedColors !== this.hostInvertedColors
+		) {
+			this.hostInvertedColors = prefs.invertedColors;
+			changed = true;
+		}
+		if (
+			prefs.colorGamut !== undefined &&
+			prefs.colorGamut !== this.hostColorGamut
+		) {
+			this.hostColorGamut = prefs.colorGamut;
+			changed = true;
+		}
+		if (prefs.hover !== undefined && prefs.hover !== this.hostHover) {
+			this.hostHover = prefs.hover;
+			changed = true;
+		}
+		if (prefs.anyHover !== undefined && prefs.anyHover !== this.hostAnyHover) {
+			this.hostAnyHover = prefs.anyHover;
+			changed = true;
+		}
+		if (prefs.pointer !== undefined && prefs.pointer !== this.hostPointer) {
+			this.hostPointer = prefs.pointer;
+			changed = true;
+		}
+		if (
+			prefs.anyPointer !== undefined &&
+			prefs.anyPointer !== this.hostAnyPointer
+		) {
+			this.hostAnyPointer = prefs.anyPointer;
+			changed = true;
+		}
+		const rawDpr = prefs.dpr ?? prefs.devicePixelRatio;
+		if (
+			typeof rawDpr === 'number' &&
+			Number.isFinite(rawDpr) &&
+			rawDpr > 0 &&
+			rawDpr !== this.lastReportedViewportDpr
+		) {
+			this.hostDprOverride = rawDpr;
+			this.lastReportedViewportDpr = rawDpr;
+			changed = true;
+		}
+		if (!changed) return;
+
+		const w =
+			this.lastReportedViewportW > 0 ? this.lastReportedViewportW : 1280;
+		const h = this.lastReportedViewportH > 0 ? this.lastReportedViewportH : 720;
+		const dpr =
+			this.hostDprOverride ??
+			(this.lastReportedViewportDpr > 0
+				? this.lastReportedViewportDpr
+				: this.getHostDpr());
+		this.mediaEnv = this.buildMediaEnv(w, h, dpr);
+		this.scopeCssOptions.mediaEnv = this.mediaEnv;
+
+		if (colorSchemeChanged) {
+			this.sheets.set(
+				0,
+				buildHostResetCSS({
+					rootClass: this.rootClass,
+					htmlClass: this.htmlClass,
+					bodyClass: this.bodyClass,
+					colorScheme: this.hostColorScheme,
+				}),
+			);
+			try {
+				(
+					this.hostEl as unknown as {
+						style?: { setProperty?: (k: string, v: string) => void };
+					}
+				).style?.setProperty?.('color-scheme', this.hostColorScheme);
+			} catch {
+				// Ignore read-only host style errors.
+			}
+			this.dirtySheetIds.add(0);
+			this.sheetsDirty = true;
+			this.syncStyleSheets();
+		}
+
+		this.rescopeMediaDependentState();
+		for (const child of this.childViewports.values()) {
+			child.setMediaPreferences(prefs);
+		}
+	}
+
+	/** Handles `MEDIA_ENV_UPDATE` control messages by updating live media preferences. */
+	handleMediaEnvUpdate(msg: Record<string, unknown>): boolean {
+		if (this.disposed || !msg || typeof msg !== 'object') return false;
+		const kind = msg.kind ?? msg.type;
+		if (kind !== undefined && kind !== 'MEDIA_ENV_UPDATE') return false;
+		const rawEnv =
+			msg.mediaEnv && typeof msg.mediaEnv === 'object'
+				? (msg.mediaEnv as Record<string, unknown>)
+				: msg;
+		const prefs: HostMediaPreferences = {};
+		if (rawEnv.colorScheme === 'light' || rawEnv.colorScheme === 'dark') {
+			prefs.colorScheme = rawEnv.colorScheme;
+		}
+		if (
+			rawEnv.reducedMotion === 'no-preference' ||
+			rawEnv.reducedMotion === 'reduce'
+		) {
+			prefs.reducedMotion = rawEnv.reducedMotion;
+		}
+		if (rawEnv.forcedColors === 'none' || rawEnv.forcedColors === 'active') {
+			prefs.forcedColors = rawEnv.forcedColors;
+		}
+		if (
+			rawEnv.prefersContrast === 'no-preference' ||
+			rawEnv.prefersContrast === 'more' ||
+			rawEnv.prefersContrast === 'less' ||
+			rawEnv.prefersContrast === 'custom'
+		) {
+			prefs.prefersContrast = rawEnv.prefersContrast;
+		}
+		if (
+			rawEnv.prefersReducedTransparency === 'no-preference' ||
+			rawEnv.prefersReducedTransparency === 'reduce'
+		) {
+			prefs.prefersReducedTransparency = rawEnv.prefersReducedTransparency;
+		}
+		if (
+			rawEnv.invertedColors === 'none' ||
+			rawEnv.invertedColors === 'inverted'
+		) {
+			prefs.invertedColors = rawEnv.invertedColors;
+		}
+		if (
+			rawEnv.colorGamut === 'srgb' ||
+			rawEnv.colorGamut === 'p3' ||
+			rawEnv.colorGamut === 'rec2020'
+		) {
+			prefs.colorGamut = rawEnv.colorGamut;
+		}
+		if (rawEnv.hover === 'hover' || rawEnv.hover === 'none') {
+			prefs.hover = rawEnv.hover;
+		}
+		if (rawEnv.anyHover === 'hover' || rawEnv.anyHover === 'none') {
+			prefs.anyHover = rawEnv.anyHover;
+		}
+		if (
+			rawEnv.pointer === 'fine' ||
+			rawEnv.pointer === 'coarse' ||
+			rawEnv.pointer === 'none'
+		) {
+			prefs.pointer = rawEnv.pointer;
+		}
+		if (
+			rawEnv.anyPointer === 'fine' ||
+			rawEnv.anyPointer === 'coarse' ||
+			rawEnv.anyPointer === 'none'
+		) {
+			prefs.anyPointer = rawEnv.anyPointer;
+		}
+		const dpr = rawEnv.dpr ?? rawEnv.devicePixelRatio;
+		if (typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0) {
+			prefs.dpr = dpr;
+		}
+		this.setMediaPreferences(prefs);
+		return true;
 	}
 
 	/** Explicitly updates the viewport dimensions, rescoping `@media` sheets and notifying listeners. */
@@ -2633,7 +3002,10 @@ export class ViewportHost {
 			}
 			if (count === 1) {
 				const cid = childIds[0];
-				const child = this.getNode(cid);
+				const rawChild = this.getNode(cid);
+				const child = rawChild
+					? this.maybePromoteSvgTitle(parentId, cid, rawChild)
+					: undefined;
 				if (child && this.canInsertChild(parent, child)) {
 					this.pendingRemovedNodes.delete(cid);
 					this.dirtyLayoutNodeIds.add(cid);
@@ -2644,7 +3016,10 @@ export class ViewportHost {
 				let appended = 0;
 				for (let i = 0; i < count; i++) {
 					const cid = childIds[i];
-					const child = this.getNode(cid);
+					const rawChild = this.getNode(cid);
+					const child = rawChild
+						? this.maybePromoteSvgTitle(parentId, cid, rawChild)
+						: undefined;
 					if (child && this.canInsertChild(parent, child)) {
 						this.pendingRemovedNodes.delete(cid);
 						this.dirtyLayoutNodeIds.add(cid);
@@ -3130,6 +3505,23 @@ export class ViewportHost {
 		}
 	}
 
+	private isBlobUrlFailed(absUrl: string): boolean {
+		const failedAt = this.failedBlobUrls.get(absUrl);
+		if (failedAt === undefined) return false;
+		if (Date.now() - failedAt >= FAILED_BLOB_URL_TTL_MS) {
+			this.failedBlobUrls.delete(absUrl);
+			return false;
+		}
+		return true;
+	}
+
+	private markBlobUrlFailed(absUrl: string): void {
+		if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
+			this.failedBlobUrls.clear();
+		}
+		this.failedBlobUrls.set(absUrl, Date.now());
+	}
+
 	private makeCssUrlResolver(
 		pendingUrls?: Set<string>,
 		baseUrlOverride?: string,
@@ -3166,7 +3558,7 @@ export class ViewportHost {
 				if (this.loadAssetBlobUrl) {
 					const cached = this.resolvedBlobUrls.get(abs);
 					if (cached) return cached;
-					if (!this.failedBlobUrls.has(abs)) {
+					if (!this.isBlobUrlFailed(abs)) {
 						pendingUrls?.add(abs);
 					}
 					return 'data:,';
@@ -3189,7 +3581,7 @@ export class ViewportHost {
 		if (!this.loadAssetBlobUrl || this.disposed) return Promise.resolve(null);
 		const cached = this.resolvedBlobUrls.get(absUrl);
 		if (cached) return Promise.resolve(cached);
-		if (this.failedBlobUrls.has(absUrl)) return Promise.resolve(null);
+		if (this.isBlobUrlFailed(absUrl)) return Promise.resolve(null);
 		let inflight = this.inflightBlobFetches.get(absUrl);
 		if (!inflight) {
 			inflight = this.loadAssetBlobUrl(absUrl, highPriority)
@@ -3199,18 +3591,12 @@ export class ViewportHost {
 						this.setResolvedBlobUrl(absUrl, blobUrl);
 						return blobUrl;
 					}
-					if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
-						this.failedBlobUrls.clear();
-					}
-					this.failedBlobUrls.add(absUrl);
+					this.markBlobUrlFailed(absUrl);
 					return null;
 				})
 				.catch(() => {
 					if (!this.disposed) {
-						if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
-							this.failedBlobUrls.clear();
-						}
-						this.failedBlobUrls.add(absUrl);
+						this.markBlobUrlFailed(absUrl);
 					}
 					return null;
 				})
@@ -3310,6 +3696,7 @@ export class ViewportHost {
 		srNodeId: number,
 		sheetId: number,
 		cssText: string,
+		remainingPasses = 1,
 	): void {
 		const nativeSr = this.nativeShadowRoots.get(srNodeId);
 		if (!nativeSr) return;
@@ -3330,16 +3717,65 @@ export class ViewportHost {
 			srStyleMap.set(sheetId, styleEl);
 		}
 		const effectiveBase = this.sheetBaseUrls.get(sheetId) ?? this.baseUrl;
-		const pending = new Set<string>();
-		const fontPending = new Set<string>();
+		const pending = this.loadAssetBlobUrl ? new Set<string>() : undefined;
+		const fontPending = this.loadAssetBlobUrl ? new Set<string>() : undefined;
+		const resolver =
+			this.loadAssetBlobUrl || !this.resolveUrl
+				? this.makeCssUrlResolver(pending, effectiveBase)
+				: this.resolveUrl;
+		const fontResolver =
+			this.loadAssetBlobUrl || !this.resolveUrl
+				? this.makeCssUrlResolver(fontPending, effectiveBase, true)
+				: this.resolveUrl;
 		const scoped = scopeCSS(cssText, {
 			...this.scopeCssOptions,
 			shadowRootMode: true,
 			baseUrl: effectiveBase,
-			resolveUrl: this.makeCssUrlResolver(pending, effectiveBase),
-			resolveFontUrl: this.makeCssUrlResolver(fontPending, effectiveBase, true),
+			resolveUrl: resolver,
+			resolveFontUrl: fontResolver,
 		});
 		styleEl.textContent = scoped.css;
+
+		const hoistableFonts = scoped.fontFacesCss
+			? filterHoistableFontFaces(scoped.fontFacesCss)
+			: '';
+		if (hoistableFonts) {
+			this.sheetFontFaces.set(sheetId, hoistableFonts);
+		} else {
+			this.sheetFontFaces.delete(sheetId);
+		}
+		if (scoped.propertiesCss) {
+			this.sheetProperties.set(sheetId, scoped.propertiesCss);
+		} else {
+			this.sheetProperties.delete(sheetId);
+		}
+		this.syncHostFontStyles();
+		this.syncHostPropertyStyles();
+
+		const hasPending =
+			(pending !== undefined && pending.size > 0) ||
+			(fontPending !== undefined && fontPending.size > 0);
+		if (remainingPasses > 0 && hasPending) {
+			const allPending = new Set<string>([
+				...(fontPending ?? []),
+				...(pending ?? []),
+			]);
+			void this.fetchCssAssetBlobs(allPending, {
+				highPriority: true,
+			}).then((changed) => {
+				if (changed && !this.disposed) {
+					const latestCss = this.shadowRootSheets.get(srNodeId)?.get(sheetId);
+					if (latestCss !== undefined && this.nativeShadowRoots.has(srNodeId)) {
+						this.applyShadowRootSheet(
+							srNodeId,
+							sheetId,
+							latestCss,
+							remainingPasses - 1,
+						);
+					}
+				}
+			});
+		}
 	}
 
 	private rescopeSheet(
@@ -3638,6 +4074,46 @@ export class ViewportHost {
 		} else {
 			node.removeAttribute(rawName);
 		}
+	}
+
+	private maybePromoteSvgTitle(
+		parentId: number,
+		childId: number,
+		child: HostDOMNodeLike,
+	): HostDOMNodeLike {
+		if (
+			this.nodeTagNames.get(childId) !== 'title' ||
+			this.svgNodeIds.has(childId) ||
+			!this.svgNodeIds.has(parentId) ||
+			this.nodeTagNames.get(parentId) === 'foreignobject' ||
+			typeof this.hostDoc.createElementNS !== 'function' ||
+			child.nodeType !== 1
+		) {
+			return child;
+		}
+		const svgTitle = this.hostDoc.createElementNS(SVG_NAMESPACE, 'title');
+		const htmlTitle = child as HostDOMElementLike & {
+			attributes?: ArrayLike<{ name: string; value: string }>;
+			firstChild?: HostDOMNodeLike | null;
+		};
+		if (htmlTitle.attributes) {
+			for (let i = 0; i < htmlTitle.attributes.length; i++) {
+				const attr = htmlTitle.attributes[i];
+				svgTitle.setAttribute(attr.name, attr.value);
+			}
+		} else if (this.writeNodeIdAttr) {
+			svgTitle.setAttribute(this.nodeIdAttr, String(childId));
+		}
+		if (htmlTitle.firstChild !== undefined) {
+			while (htmlTitle.firstChild) {
+				svgTitle.appendChild(htmlTitle.firstChild);
+			}
+		} else if (htmlTitle.textContent) {
+			svgTitle.textContent = htmlTitle.textContent;
+		}
+		this.svgNodeIds.add(childId);
+		this.setNode(childId, svgTitle, true);
+		return svgTitle;
 	}
 
 	private applyCommand(cmd: MutationCommand): void {
@@ -4378,8 +4854,11 @@ export class ViewportHost {
 						}
 					}
 				}
-				if (parent && child && this.canInsertChild(parent, child)) {
-					parent.appendChild(child);
+				const targetChild = child
+					? this.maybePromoteSvgTitle(cmd.parentId, cmd.childId, child)
+					: undefined;
+				if (parent && targetChild && this.canInsertChild(parent, targetChild)) {
+					parent.appendChild(targetChild);
 					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
 					if (cmd.childId > 0) this.dirtyLayoutNodeIds.add(cmd.childId);
 				}
@@ -4388,7 +4867,10 @@ export class ViewportHost {
 			case MUTATION_OP.INSERT_BEFORE: {
 				this.pendingRemovedNodes.delete(cmd.childId);
 				const parent = this.getNode(cmd.parentId);
-				const child = this.getNode(cmd.childId);
+				const rawChild = this.getNode(cmd.childId);
+				const child = rawChild
+					? this.maybePromoteSvgTitle(cmd.parentId, cmd.childId, rawChild)
+					: undefined;
 				const rawRef = cmd.refId > 0 ? (this.getNode(cmd.refId) ?? null) : null;
 				if (parent && child && this.canInsertChild(parent, child)) {
 					const safeRef =
@@ -4513,6 +4995,10 @@ export class ViewportHost {
 						this.sheetShadowRootIds.delete(cmd.sheetId);
 						this.sheetBaseUrls.delete(cmd.sheetId);
 						this.shadowRootSheets.get(targetSrId)?.delete(cmd.sheetId);
+						this.sheetFontFaces.delete(cmd.sheetId);
+						this.sheetProperties.delete(cmd.sheetId);
+						this.syncHostFontStyles();
+						this.syncHostPropertyStyles();
 						const srStyleMap = this.shadowRootStyleEls.get(targetSrId);
 						const existingEl = srStyleMap?.get(cmd.sheetId);
 						if (existingEl) {

@@ -168,6 +168,24 @@ pub const DEFAULT_RULES: &[ReadyRule] = &[
         ],
     },
     ReadyRule {
+        name: "duckduckgo-home",
+        host: "*.duckduckgo.com",
+        path_prefix: "/",
+        tier: Tier::Static,
+        ready_selector: Some("body"),
+        ready_expr: None,
+        network_idle_ms: Some(0),
+        max_wait_ms: 250,
+        capture_cookies: false,
+        single_use: false,
+        ttl_ms: 30_000,
+        egress_hosts: &[
+            "duckduckgo.com",
+            "external-content.duckduckgo.com",
+            "links.duckduckgo.com",
+        ],
+    },
+    ReadyRule {
         name: "static-dom-loaded",
         host: "*.static.example",
         path_prefix: "/",
@@ -182,6 +200,29 @@ pub const DEFAULT_RULES: &[ReadyRule] = &[
         egress_hosts: &[],
     },
 ];
+
+pub static GENERAL_FAST_INLINE_RULE: ReadyRule = ReadyRule {
+    name: "general-fast-inline",
+    host: "*",
+    path_prefix: "/",
+    tier: Tier::Static,
+    ready_selector: Some("body"),
+    ready_expr: None,
+    network_idle_ms: Some(0),
+    max_wait_ms: 250,
+    capture_cookies: false,
+    single_use: false,
+    ttl_ms: 15_000,
+    egress_hosts: &[],
+};
+
+pub fn general_ready_rule(raw_url: &str) -> Option<&'static ReadyRule> {
+    let u = Url::parse(raw_url).ok()?;
+    if u.scheme() != "https" && u.scheme() != "http" {
+        return None;
+    }
+    Some(&GENERAL_FAST_INLINE_RULE)
+}
 
 pub fn host_matches(pattern: &str, host: &str) -> bool {
     let p = pattern.to_ascii_lowercase();
@@ -294,23 +335,41 @@ pub fn ua_class(ua: &str) -> &'static str {
     }
 }
 
+pub fn color_scheme_class(color_scheme: &str) -> &'static str {
+    let l = color_scheme.trim().to_ascii_lowercase();
+    if l == "dark" {
+        "dark"
+    } else if l == "light" {
+        "light"
+    } else {
+        "auto"
+    }
+}
+
 /// Cache key of a ready snapshot. The inputs are the whole signature on
 /// purpose: no cookie, header, token or client address can reach the key.
 /// The fragment and userinfo are dropped; the query string picks the page and
-/// stays.
-pub fn cache_key(rule: &ReadyRule, url: &str, viewport_width: u32, user_agent: &str) -> String {
+/// stays. Includes `color_scheme` so dark and light ready caches never collide.
+pub fn cache_key(
+    rule: &ReadyRule,
+    url: &str,
+    viewport_width: u32,
+    user_agent: &str,
+    color_scheme: &str,
+) -> String {
     let mut u = match Url::parse(url) {
         Ok(u) => u,
-        Err(_) => return format!("rs1|{}|invalid", rule.name),
+        Err(_) => return format!("rs2|{}|invalid", rule.name),
     };
     u.set_fragment(None);
     let _ = u.set_username("");
     let _ = u.set_password(None);
     format!(
-        "rs1|{}|{}|{}|{}",
+        "rs2|{}|{}|{}|{}|{}",
         rule.name,
         viewport_class(viewport_width),
         ua_class(user_agent),
+        color_scheme_class(color_scheme),
         u.as_str()
     )
 }
@@ -624,6 +683,144 @@ fn sanitize_tree(root: &Handle) -> u32 {
 // Capture
 // ---------------------------------------------------------------------------
 
+fn is_css_fn_boundary(bytes: &[u8], i: usize) -> bool {
+    i == 0
+        || !(bytes[i - 1].is_ascii_alphanumeric()
+            || bytes[i - 1] == b'-'
+            || bytes[i - 1] == b'_')
+}
+
+fn resolve_css_ref(base: &Url, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:")
+        || trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("blob:")
+        || trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("javascript:")
+        || trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("mailto:")
+    {
+        return None;
+    }
+    let resolved = base.join(trimmed).ok()?;
+    match resolved.scheme() {
+        "http" | "https" => Some(resolved.into()),
+        _ => None,
+    }
+}
+
+fn parse_css_url_call(css: &str, after_open: usize) -> Option<(String, usize)> {
+    let bytes = css.as_bytes();
+    let mut i = after_open;
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return None;
+    }
+    if bytes[i] == b'"' || bytes[i] == b'\'' {
+        let q = bytes[i];
+        i += 1;
+        let start = i;
+        while i < bytes.len() && bytes[i] != q {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let raw = css[start..i].to_owned();
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b')' {
+            Some((raw, i + 1))
+        } else {
+            None
+        }
+    } else {
+        let start = i;
+        while i < bytes.len() && bytes[i] != b')' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let raw = css[start..i].trim().to_owned();
+        Some((raw, i + 1))
+    }
+}
+
+/// Rewrite relative `url(...)` paths inside an inlined stylesheet against `base_url`
+/// so relative backgrounds, icons, and fonts resolve cleanly inside `<style data-ready-src>`.
+pub fn absolutize_css_urls(css: &str, base_url: &str) -> String {
+    let Ok(base) = Url::parse(base_url) else {
+        return css.to_owned();
+    };
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len() + 64);
+    let mut i = 0usize;
+    let mut last_copied = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            let q = b;
+            i += 1;
+            while i < bytes.len() && bytes[i] != q {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 4 <= bytes.len()
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
+            && is_css_fn_boundary(bytes, i)
+        {
+            if let Some((raw_arg, end_idx)) = parse_css_url_call(css, i + 4) {
+                if let Some(resolved) = resolve_css_ref(&base, &raw_arg) {
+                    out.push_str(&css[last_copied..i]);
+                    out.push_str("url(\"");
+                    for ch in resolved.chars() {
+                        if ch == '"' || ch == '\\' {
+                            out.push('\\');
+                        }
+                        out.push(ch);
+                    }
+                    out.push_str("\")");
+                    last_copied = end_idx;
+                    i = end_idx;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if last_copied == 0 {
+        return css.to_owned();
+    }
+    out.push_str(&css[last_copied..]);
+    out
+}
+
 fn new_style_node(css: &str, src: &str) -> Handle {
     let name = QualName::new(None, ns!(html), local_name!("style"));
     let attrs = vec![Attribute {
@@ -636,8 +833,11 @@ fn new_style_node(css: &str, src: &str) -> Handle {
         template_contents: RefCell::new(None),
         mathml_annotation_xml_integration_point: false,
     });
+    let absolutized = absolutize_css_urls(css, src);
     // A literal "</style" in the sheet would end the element early.
-    let safe = css.replace("</style", "<\\/style").replace("</STYLE", "<\\/STYLE");
+    let safe = absolutized
+        .replace("</style", "<\\/style")
+        .replace("</STYLE", "<\\/STYLE");
     let text = Node::new(NodeData::Text {
         contents: RefCell::new(StrTendril::from(safe)),
     });
@@ -765,8 +965,13 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
             continue;
         }
         let css = String::from_utf8_lossy(&resp.body).into_owned();
+        let base_src = if resp.final_url.is_empty() {
+            abs.as_str()
+        } else {
+            resp.final_url.as_str()
+        };
         if let Some(parent) = parent_of(link) {
-            replace_child(&parent, link, new_style_node(&css, abs.as_str()));
+            replace_child(&parent, link, new_style_node(&css, base_src));
             inlined += 1;
         }
     }
@@ -780,6 +985,7 @@ pub fn capture_tier0(input: &CaptureInput<'_>) -> CaptureOutcome {
         input.url,
         input.viewport_width,
         input.user_agent,
+        "",
         input.now_ms,
         inlined,
         start,
@@ -913,6 +1119,37 @@ pub fn capture_bundled_ready(
     user_agent: &str,
     now_ms: u64,
 ) -> CaptureOutcome {
+    let css_ex: Vec<(String, String, Vec<u8>)> = bundled_css
+        .iter()
+        .map(|(u, b)| (u.clone(), u.clone(), b.clone()))
+        .collect();
+    let img_ex: Vec<(String, String, Vec<u8>)> = bundled_images.to_vec();
+    capture_bundled_ready_with_scheme(
+        rule,
+        url,
+        html,
+        &css_ex,
+        &img_ex,
+        viewport_width,
+        user_agent,
+        "",
+        now_ms,
+    )
+}
+
+/// Variant of `capture_bundled_ready` preserving stylesheet final URLs and client color scheme.
+#[allow(clippy::too_many_arguments)]
+pub fn capture_bundled_ready_with_scheme(
+    rule: &ReadyRule,
+    url: &str,
+    html: &[u8],
+    bundled_css: &[(String, String, Vec<u8>)],
+    bundled_images: &[(String, String, Vec<u8>)],
+    viewport_width: u32,
+    user_agent: &str,
+    color_scheme: &str,
+    now_ms: u64,
+) -> CaptureOutcome {
     let start = Instant::now();
     let fb = |reason: Fallback| CaptureOutcome::Fallback {
         reason,
@@ -942,11 +1179,21 @@ pub fn capture_bundled_ready(
         return fb(Fallback::TooManyNodes);
     }
 
-    let css_map: HashMap<&str, &[u8]> = bundled_css
-        .iter()
-        .filter(|(_, b)| !b.is_empty() && b.len() <= MAX_STYLESHEET_BYTES)
-        .map(|(u, b)| (u.as_str(), b.as_slice()))
-        .collect();
+    let mut css_map: HashMap<&str, (&str, &[u8])> = HashMap::new();
+    for (req_u, final_u, b) in bundled_css {
+        if b.is_empty() || b.len() > MAX_STYLESHEET_BYTES {
+            continue;
+        }
+        let base_u = if final_u.is_empty() {
+            req_u.as_str()
+        } else {
+            final_u.as_str()
+        };
+        css_map.entry(req_u.as_str()).or_insert((base_u, b.as_slice()));
+        if !final_u.is_empty() && final_u != req_u {
+            css_map.entry(final_u.as_str()).or_insert((base_u, b.as_slice()));
+        }
+    }
     let img_map: HashMap<&str, String> = bundled_images
         .iter()
         .filter_map(|(u, ct, b)| image_data_uri(ct, b).map(|uri| (u.as_str(), uri)))
@@ -977,10 +1224,10 @@ pub fn capture_bundled_ready(
     for link in style_links.into_iter().take(MAX_STYLESHEETS) {
         let Some(href) = attr_of(&link, "href") else { continue };
         let Some(resolved) = resolve_attr_url(&page, &href) else { continue };
-        let Some(body) = css_map.get(resolved.as_str()) else { continue };
+        let Some(&(base_src, body)) = css_map.get(resolved.as_str()) else { continue };
         let css = String::from_utf8_lossy(body).into_owned();
         if let Some(parent) = parent_of(&link) {
-            replace_child(&parent, &link, new_style_node(&css, &resolved));
+            replace_child(&parent, &link, new_style_node(&css, base_src));
             inlined += 1;
         }
     }
@@ -1030,6 +1277,7 @@ pub fn capture_bundled_ready(
         url,
         viewport_width,
         user_agent,
+        color_scheme,
         now_ms,
         inlined,
         start,
@@ -1062,7 +1310,7 @@ pub fn discord_qr_ready_bundle(
     if nodes > MAX_DOM_NODES {
         return None;
     }
-    match finalize_tree_bundle(root, rule, url, viewport_width, user_agent, now_ms, 0, start) {
+    match finalize_tree_bundle(root, rule, url, viewport_width, user_agent, "", now_ms, 0, start) {
         CaptureOutcome::Ready(b) => Some(*b),
         CaptureOutcome::Fallback { .. } => None,
     }
@@ -1075,6 +1323,7 @@ fn finalize_tree_bundle(
     url: &str,
     viewport_width: u32,
     user_agent: &str,
+    color_scheme: &str,
     now_ms: u64,
     inlined: u32,
     start: Instant,
@@ -1119,12 +1368,34 @@ fn finalize_tree_bundle(
     let mut html_out: Vec<u8> = b"<!DOCTYPE html>".to_vec();
     let mut title = String::new();
     let mut styles: Vec<String> = Vec::new();
+    let mut theme_color: Option<String> = None;
+    let mut color_scheme_meta: Option<String> = None;
     walk(&root, &mut |n| match tag_of(n).as_deref() {
         Some("title") if title.is_empty() => title = text_content(n).trim().to_string(),
         Some("style") => {
             let t = text_content(n);
             if !t.trim().is_empty() {
                 styles.push(t.trim().to_string());
+            }
+        }
+        Some("meta") => {
+            if let Some(meta_name) = attr_of(n, "name") {
+                let lower = meta_name.trim().to_ascii_lowercase();
+                if lower == "theme-color" && theme_color.is_none() {
+                    if let Some(c) = attr_of(n, "content") {
+                        let trimmed = c.trim();
+                        if !trimmed.is_empty() {
+                            theme_color = Some(trimmed.to_owned());
+                        }
+                    }
+                } else if lower == "color-scheme" && color_scheme_meta.is_none() {
+                    if let Some(c) = attr_of(n, "content") {
+                        let trimmed = c.trim();
+                        if !trimmed.is_empty() {
+                            color_scheme_meta = Some(trimmed.to_owned());
+                        }
+                    }
+                }
             }
         }
         _ => {}
@@ -1162,6 +1433,14 @@ fn finalize_tree_bundle(
     json_str(&mut snapshot, &title);
     snapshot.extend_from_slice(b",\"finalUrl\":");
     json_str(&mut snapshot, url);
+    if let Some(tc) = theme_color.as_deref() {
+        snapshot.extend_from_slice(b",\"themeColor\":");
+        json_str(&mut snapshot, tc);
+    }
+    if let Some(cs) = color_scheme_meta.as_deref() {
+        snapshot.extend_from_slice(b",\"colorScheme\":");
+        json_str(&mut snapshot, cs);
+    }
     snapshot.extend_from_slice(b",\"executedScripts\":[],\"inlineStyles\":[");
     for (i, s) in styles.iter().enumerate() {
         if i > 0 {
@@ -1214,13 +1493,18 @@ fn finalize_tree_bundle(
 
     // Shareable only when nothing single-use or cookie-bearing is in it.
     let cacheable = !rule.single_use && !rule.capture_cookies;
+    let effective_scheme = if !color_scheme.trim().is_empty() {
+        color_scheme
+    } else {
+        color_scheme_meta.as_deref().unwrap_or("")
+    };
     CaptureOutcome::Ready(Box::new(ReadyBundle {
         meta,
         snapshot_json: snapshot,
         state_json: state,
         ready_json: ready,
         cacheable,
-        cache_key: cache_key(rule, url, viewport_width, user_agent),
+        cache_key: cache_key(rule, url, viewport_width, user_agent, effective_scheme),
         stylesheets_inlined: inlined,
     }))
 }
@@ -1511,22 +1795,63 @@ mod tests {
     #[test]
     fn cache_key_excludes_visitor_state() {
         let rule = static_rule();
-        let a = cache_key(&rule, "https://x.static.example/p?q=1#frag", 1440, "Chrome/1");
-        let b = cache_key(&rule, "https://u:p@x.static.example/p?q=1", 1500, "Chrome/2");
+        let a = cache_key(&rule, "https://x.static.example/p?q=1#frag", 1440, "Chrome/1", "dark");
+        let b = cache_key(&rule, "https://u:p@x.static.example/p?q=1", 1500, "Chrome/2", "dark");
         assert_eq!(a, b);
+        assert!(a.starts_with("rs2|"));
         assert!(!a.contains("frag") && !a.contains("u:p"));
         assert_ne!(
             a,
-            cache_key(&rule, "https://x.static.example/p?q=1", 400, "Chrome/1")
+            cache_key(&rule, "https://x.static.example/p?q=1", 400, "Chrome/1", "dark")
         );
         assert_ne!(
             a,
-            cache_key(&rule, "https://x.static.example/p?q=2", 1440, "Chrome/1")
+            cache_key(&rule, "https://x.static.example/p?q=2", 1440, "Chrome/1", "dark")
         );
         assert_ne!(
             a,
-            cache_key(&rule, "https://x.static.example/p?q=1", 1440, "Firefox/1")
+            cache_key(&rule, "https://x.static.example/p?q=1", 1440, "Firefox/1", "dark")
         );
+        assert_ne!(
+            a,
+            cache_key(&rule, "https://x.static.example/p?q=1", 1440, "Chrome/1", "light")
+        );
+    }
+
+    #[test]
+    fn absolutizes_css_urls_and_preserves_theme_color_and_color_scheme_meta() {
+        let css = "body{background:url('../img/bg.png');mask-image:url(/icons/m.svg)}@font-face{src:url(fonts/inter.woff2)}.keep{background:url(data:image/png;base64,AAA)}";
+        let abs = absolutize_css_urls(css, "https://cdn.example.com/assets/css/app.css");
+        assert!(abs.contains("url(\"https://cdn.example.com/assets/img/bg.png\")"));
+        assert!(abs.contains("url(\"https://cdn.example.com/icons/m.svg\")"));
+        assert!(abs.contains("url(\"https://cdn.example.com/assets/css/fonts/inter.woff2\")"));
+        assert!(abs.contains("url(data:image/png;base64,AAA)"));
+
+        let rule = match_exact_ready_rule(DEFAULT_RULES, "https://duckduckgo.com/").unwrap();
+        assert_eq!(rule.name, "duckduckgo-home");
+        let html = br##"<html><head><meta name="theme-color" content="#1c1c1c"><meta name="color-scheme" content="dark light"><link rel="stylesheet" href="/css/theme.css"></head><body><main>DDG</main></body></html>"##;
+        let bundled_css = vec![(
+            "https://duckduckgo.com/css/theme.css".into(),
+            b".hero{background-image:url('../img/logo.svg')}".to_vec(),
+        )];
+        let out = ready(capture_bundled_ready(
+            rule,
+            "https://duckduckgo.com/",
+            html,
+            &bundled_css,
+            &[],
+            1280,
+            "Chrome/134",
+            1,
+        ));
+        let snap = String::from_utf8(out.snapshot_json).unwrap();
+        assert!(snap.contains("https://duckduckgo.com/img/logo.svg"));
+        assert!(snap.contains("theme-color"));
+        assert!(snap.contains("#1c1c1c"));
+        assert!(snap.contains("color-scheme"));
+        assert!(snap.contains("dark light"));
+        assert!(snap.contains("\"themeColor\":\"#1c1c1c\""));
+        assert!(snap.contains("\"colorScheme\":\"dark light\""));
     }
 
     #[test]

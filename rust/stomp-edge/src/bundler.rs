@@ -4,7 +4,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 #[cfg(feature = "ready")]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,17 +14,18 @@ use crate::compress::{
 };
 use crate::discord_qr::{pre_dial_discord_qr, DiscordQrSession};
 use crate::discover::{
-    discover_css_subresources, discover_html_subresources_with_viewport, parse_viewport_hints,
-    DiscoveredResource,
+    discover_css_subresources, discover_html_subresources_with_viewport, parse_color_scheme_hint,
+    parse_viewport_hints, CrossOriginMode, DiscoveredResource,
 };
 use crate::fetch::{EgressCheckFn, FetchRequest, FetchResponse, Fetcher};
 #[cfg(feature = "ready")]
 use crate::ready;
 use crate::wire::{
-    decode_request, encode_response_frame, encode_trailer_payload, fnv1a_64_url, response_key,
-    BundleEntry, TrailerStats, ENCODING_RAW, ENTRY_CACHE_HIT_ACK, ENTRY_CSS,
-    ENTRY_FONT, ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_TRAILER, ENTRY_WS_HANDOFF, FLAG_BROTLI,
-    FLAG_CSS, FLAG_FONTS, FLAG_GZIP, FLAG_ICONS, FLAG_SSR,
+    decode_request, encode_manifest_payload, encode_response_frame, encode_trailer_payload,
+    fnv1a_64_url, response_key, strip_url_hash, BundleEntry, TrailerStats, ENCODING_RAW,
+    ENTRY_CACHE_HIT_ACK, ENTRY_CSS, ENTRY_FONT, ENTRY_HTML, ENTRY_ICON, ENTRY_JS, ENTRY_MANIFEST,
+    ENTRY_TRAILER, ENTRY_WS_HANDOFF, FLAG_BROTLI, FLAG_CSS, FLAG_FONTS, FLAG_GZIP, FLAG_ICONS,
+    FLAG_SSR,
 };
 #[cfg(feature = "ready")]
 use crate::wire::ENTRY_DOM_SNAPSHOT;
@@ -116,18 +117,124 @@ pub trait EdgeCache: Send + Sync {
     fn set(&self, key: &str, val: &[u8], ttl_ms: u64);
 }
 
-/// Serialize/deserialize a cached subresource `(content_type, body)` in edge Redis.
-fn encode_cached_subresource(ct: &str, body: &[u8]) -> Vec<u8> {
+const CACHED_SUBRESOURCE_MAGIC: &[u8; 6] = b"STPB2\0";
+#[cfg(feature = "ready")]
+const READY_INLINE_BUDGET_MS: u64 = 225;
+
+fn is_cache_preserved_header(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "access-control-allow-origin"
+            | "access-control-allow-credentials"
+            | "cross-origin-resource-policy"
+            | "cache-control"
+            | "vary"
+            | "etag"
+            | "last-modified"
+    )
+}
+
+fn is_redis_cacheable_headers(headers: &[(String, String)]) -> bool {
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("cache-control") {
+            let l = v.to_ascii_lowercase();
+            if l.contains("no-store") || l.contains("private") {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Serialize/deserialize a cached subresource `(final_url, content_type, headers, body)` in edge Redis.
+fn encode_cached_subresource(
+    final_url: &str,
+    ct: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Vec<u8> {
+    let preserved: Vec<(&str, &str)> = headers
+        .iter()
+        .filter(|(k, _)| is_cache_preserved_header(&k.to_ascii_lowercase()))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .take(u16::MAX as usize)
+        .collect();
+    let url_b = final_url.as_bytes();
+    let url_l = url_b.len().min(u16::MAX as usize);
     let ctb = ct.as_bytes();
     let ctl = ctb.len().min(u16::MAX as usize);
-    let mut out = Vec::with_capacity(2 + ctl + body.len());
+
+    let mut out = Vec::with_capacity(12 + url_l + ctl + preserved.len() * 32 + body.len());
+    out.extend_from_slice(CACHED_SUBRESOURCE_MAGIC);
+    out.extend_from_slice(&(url_l as u16).to_le_bytes());
+    out.extend_from_slice(&url_b[..url_l]);
     out.extend_from_slice(&(ctl as u16).to_le_bytes());
     out.extend_from_slice(&ctb[..ctl]);
+    out.extend_from_slice(&(preserved.len() as u16).to_le_bytes());
+    for (k, v) in preserved {
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        let kl = kb.len().min(u16::MAX as usize);
+        let vl = vb.len().min(u16::MAX as usize);
+        out.extend_from_slice(&(kl as u16).to_le_bytes());
+        out.extend_from_slice(&kb[..kl]);
+        out.extend_from_slice(&(vl as u16).to_le_bytes());
+        out.extend_from_slice(&vb[..vl]);
+    }
     out.extend_from_slice(body);
     out
 }
 
-fn decode_cached_subresource(raw: &[u8]) -> Option<(String, Vec<u8>)> {
+fn decode_cached_subresource(
+    raw: &[u8],
+    fallback_url: &str,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+    if raw.starts_with(CACHED_SUBRESOURCE_MAGIC) {
+        let mut pos = CACHED_SUBRESOURCE_MAGIC.len();
+        if raw.len() < pos + 6 {
+            return None;
+        }
+        let url_len = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
+        pos += 2;
+        if raw.len() < pos + url_len + 4 {
+            return None;
+        }
+        let final_url = String::from_utf8(raw[pos..pos + url_len].to_vec()).ok()?;
+        pos += url_len;
+        let ctl = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
+        pos += 2;
+        if raw.len() < pos + ctl + 2 {
+            return None;
+        }
+        let ct = String::from_utf8(raw[pos..pos + ctl].to_vec()).ok()?;
+        pos += ctl;
+        let hdr_cnt = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
+        pos += 2;
+        let mut headers = Vec::with_capacity(hdr_cnt.min(64));
+        for _ in 0..hdr_cnt {
+            if raw.len() < pos + 2 {
+                return None;
+            }
+            let kl = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
+            pos += 2;
+            if raw.len() < pos + kl + 2 {
+                return None;
+            }
+            let k = String::from_utf8(raw[pos..pos + kl].to_vec()).ok()?;
+            pos += kl;
+            let vl = u16::from_le_bytes([raw[pos], raw[pos + 1]]) as usize;
+            pos += 2;
+            if raw.len() < pos + vl {
+                return None;
+            }
+            let v = String::from_utf8(raw[pos..pos + vl].to_vec()).ok()?;
+            pos += vl;
+            headers.push((k, v));
+        }
+        let body = raw[pos..].to_vec();
+        return Some((final_url, ct, headers, body));
+    }
+
     if raw.len() < 2 {
         return None;
     }
@@ -137,7 +244,7 @@ fn decode_cached_subresource(raw: &[u8]) -> Option<(String, Vec<u8>)> {
     }
     let ct = String::from_utf8(raw[2..2 + ctl].to_vec()).ok()?;
     let body = raw[2 + ctl..].to_vec();
-    Some((ct, body))
+    Some((fallback_url.to_owned(), ct, Vec::new(), body))
 }
 
 fn is_spoofable_ip_header(name: &str) -> bool {
@@ -156,6 +263,39 @@ fn has_header(headers: &[(String, String)], lower_name: &str) -> bool {
     headers
         .iter()
         .any(|(k, _)| k.eq_ignore_ascii_case(lower_name))
+}
+
+fn header_value<'a>(headers: &'a [(String, String)], lower_name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(lower_name))
+        .map(|(_, v)| v.as_str())
+}
+
+#[cfg(feature = "ready")]
+fn has_strict_inline_style_csp(headers: &[(String, String)]) -> bool {
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("content-security-policy") {
+            continue;
+        }
+        let mut style_dir: Option<&str> = None;
+        let mut default_dir: Option<&str> = None;
+        for dir in v.split(';') {
+            let trimmed = dir.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("style-src ") || lower == "style-src" {
+                style_dir = Some(trimmed);
+            } else if lower.starts_with("default-src ") || lower == "default-src" {
+                default_dir = Some(trimmed);
+            }
+        }
+        if let Some(active) = style_dir.or(default_dir) {
+            if !active.to_ascii_lowercase().contains("'unsafe-inline'") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn origin_of(url: &str) -> Option<(String, String, u16)> {
@@ -390,11 +530,17 @@ fn subresource_request_headers_for(
             || lower == "sec-ch-prefers-color-scheme"
         {
             out.push((k.clone(), v.clone()));
-        } else if lower == "cookie" && site != "cross-site" {
-            out.push((k.clone(), v.clone()));
+        } else if lower == "cookie" {
+            let allow_cookie = match res.crossorigin {
+                CrossOriginMode::Anonymous => site == "same-origin",
+                CrossOriginMode::UseCredentials | CrossOriginMode::None => site != "cross-site",
+            };
+            if allow_cookie {
+                out.push((k.clone(), v.clone()));
+            }
         }
     }
-    let (dest, mode, accept) = match res.entry_type {
+    let (dest, default_mode, accept) = match res.entry_type {
         ENTRY_CSS => ("style", "no-cors", "text/css,*/*;q=0.1"),
         ENTRY_JS => ("script", "no-cors", "*/*"),
         ENTRY_FONT => ("font", "cors", "*/*"),
@@ -404,6 +550,14 @@ fn subresource_request_headers_for(
             "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
         ),
         _ => ("empty", "cors", "*/*"),
+    };
+    let mode = if default_mode == "cors"
+        || res.is_module
+        || res.crossorigin != CrossOriginMode::None
+    {
+        "cors"
+    } else {
+        default_mode
     };
     out.push(("Accept".into(), accept.into()));
     out.push(("Sec-Fetch-Dest".into(), dest.into()));
@@ -440,6 +594,7 @@ fn clean_response_headers(
                 && l != "connection"
                 && l != "keep-alive"
                 && l != "content-length"
+                && l != "x-stomp-request-url"
         })
         .cloned()
         .collect()
@@ -488,6 +643,7 @@ where
         .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
         .map(|(_, v)| v.clone());
     let viewport = parse_viewport_hints(&req.headers);
+    let color_scheme = parse_color_scheme_hint(&req.headers).unwrap_or("");
     let want_ssr = (req.flags & FLAG_SSR) != 0;
     let mut ws_handles: Vec<std::thread::JoinHandle<Option<PreDialOutcome>>> = Vec::new();
     if let Some(pool) = ws_pool.as_ref() {
@@ -535,7 +691,7 @@ where
             aborted.store(true, Ordering::Relaxed);
             return false;
         }
-        if entry.entry_type != ENTRY_TRAILER {
+        if entry.entry_type != ENTRY_TRAILER && entry.entry_type != ENTRY_MANIFEST {
             total_entries.fetch_add(1, Ordering::Relaxed);
         }
         true
@@ -566,25 +722,32 @@ where
         payload: doc_resp.body.clone(),
     };
 
+    let emit_manifest = |urls: &[String]| -> bool {
+        if urls.is_empty() {
+            return true;
+        }
+        let payload = encode_manifest_payload(urls);
+        if payload.is_empty() {
+            return true;
+        }
+        let entry = BundleEntry {
+            entry_type: ENTRY_MANIFEST,
+            encoding: ENCODING_RAW,
+            status: 200,
+            url_hash: fnv1a_64_url(&doc_final_url),
+            final_url: doc_final_url.clone(),
+            content_type: "text/plain; charset=utf-8".into(),
+            headers: Vec::new(),
+            payload,
+        };
+        emit_entry(&entry, false)
+    };
+
     let is_html = doc_resp.content_type.is_empty()
         || doc_resp.content_type.to_ascii_lowercase().contains("html");
-    #[cfg(feature = "ready")]
-    let ready_rule = if want_ssr && is_html && (200..300).contains(&doc_resp.status) {
-        ready::match_exact_ready_rule(ready::DEFAULT_RULES, &doc_final_url)
-    } else {
-        None
-    };
-    #[cfg(not(feature = "ready"))]
-    let ready_rule: Option<()> = None;
-
-    // Emit HTML immediately for non-ready routes so the browser starts hydrating on RTT 1;
-    // ready routes wait until collected CSS/images/QR complete and emit WS_HANDOFF -> READY -> HTML fallback.
-    if ready_rule.is_none() && !emit_entry(&doc_entry, false) {
-        return Err("client aborted during HTML emit".into());
-    }
 
     // If the primary request redirected to a page with WS pre-dial targets (e.g. `/` -> `/login`)
-    // that weren't started for `req.url`, kick them off now in parallel with subresources.
+    // that weren't started for `req.url`, kick them off now in parallel with discovery.
     if ws_handles.is_empty() && doc_final_url != req.url {
         if let Some(pool) = ws_pool.as_ref() {
             let dial_timeout = Duration::from_millis(config.subresource_timeout_ms.min(4000))
@@ -601,11 +764,12 @@ where
         }
     }
 
-    // 2. Discover subresources from HTML (only if primary response looks like HTML or 2xx).
+    // 2. Discover subresources from HTML (only if primary response looks like HTML or 2xx/3xx).
     let mut seen_urls: HashSet<String> = HashSet::new();
     seen_urls.insert(doc_final_url.clone());
 
     let mut to_fetch: Vec<DiscoveredResource> = Vec::new();
+    let mut cache_hit_acks: Vec<BundleEntry> = Vec::new();
     if is_html && (200..400).contains(&doc_resp.status) && req.flags != 0 {
         let mut discovered = discover_html_subresources_with_viewport(
             &doc_resp.body,
@@ -628,7 +792,7 @@ where
             }
             let h = fnv1a_64_url(&res.url);
             if client_cache.contains(&h) {
-                let ack = BundleEntry {
+                cache_hit_acks.push(BundleEntry {
                     entry_type: ENTRY_CACHE_HIT_ACK,
                     encoding: ENCODING_RAW,
                     status: 304,
@@ -637,10 +801,7 @@ where
                     content_type: String::new(),
                     headers: Vec::new(),
                     payload: Vec::new(),
-                };
-                if !emit_entry(&ack, false) {
-                    break;
-                }
+                });
                 skipped_cached.fetch_add(1, Ordering::Relaxed);
             } else {
                 to_fetch.push(res);
@@ -648,20 +809,137 @@ where
         }
     }
 
+    #[cfg(feature = "ready")]
+    let ready_rule: Option<&'static ready::ReadyRule> =
+        if want_ssr && is_html && (200..300).contains(&doc_resp.status) {
+            ready::match_exact_ready_rule(ready::DEFAULT_RULES, &doc_final_url).or_else(|| {
+                let has_css_or_icon = to_fetch
+                    .iter()
+                    .any(|r| r.entry_type == ENTRY_CSS || r.entry_type == ENTRY_ICON);
+                if has_css_or_icon && !has_strict_inline_style_csp(&doc_clean_headers) {
+                    ready::general_ready_rule(&doc_final_url)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+    #[cfg(not(feature = "ready"))]
+    let ready_rule: Option<()> = None;
+
+    let wave1_manifest_urls: Vec<String> = to_fetch.iter().map(|r| r.url.clone()).collect();
+
+    let mut _qr_session: Option<DiscordQrSession> = None;
+    let mut ws_joined = false;
+    let emit_ws_handoffs = |handles: Vec<std::thread::JoinHandle<Option<PreDialOutcome>>>,
+                                qr_out: &mut Option<DiscordQrSession>| {
+        if handles.is_empty() || aborted.load(Ordering::Relaxed) {
+            return;
+        }
+        for handle in handles {
+            if let Ok(Some(outcome)) = handle.join() {
+                let ann = match outcome {
+                    PreDialOutcome::Qr(sess) => {
+                        let a = sess.announcement.clone();
+                        *qr_out = Some(sess);
+                        a
+                    }
+                    PreDialOutcome::Raw(ann) => ann,
+                };
+                let payload = ann.to_json_bytes();
+                let entry = BundleEntry {
+                    entry_type: ENTRY_WS_HANDOFF,
+                    encoding: ENCODING_RAW,
+                    status: 101,
+                    url_hash: fnv1a_64_url(&ann.url),
+                    final_url: ann.url,
+                    content_type: "application/json".to_owned(),
+                    headers: Vec::new(),
+                    payload,
+                };
+                if !emit_entry(&entry, false) {
+                    break;
+                }
+            }
+        }
+    };
+
+    #[cfg(feature = "ready")]
+    let is_discord_qr_rule = ready_rule.is_some_and(|r| r.name == "discord-login-qr");
+    #[cfg(not(feature = "ready"))]
+    let is_discord_qr_rule = false;
+
+    // Emit HTML + manifest immediately for non-ready routes, and emit WS_HANDOFF + QR shell
+    // immediately for discord-login-qr without waiting for Wave-1/Wave-2 JS chunks.
+    if ready_rule.is_none() {
+        if !emit_entry(&doc_entry, false) {
+            return Err("client aborted during HTML emit".into());
+        }
+        let _ = emit_manifest(&wave1_manifest_urls);
+        for ack in &cache_hit_acks {
+            if !emit_entry(ack, false) {
+                break;
+            }
+        }
+    } else if is_discord_qr_rule {
+        ws_joined = true;
+        emit_ws_handoffs(std::mem::take(&mut ws_handles), &mut _qr_session);
+        #[cfg(feature = "ready")]
+        if !aborted.load(Ordering::Relaxed) {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let ua_str = req_ua.as_deref().unwrap_or("");
+            if let Some(bundle) = _qr_session.as_ref().and_then(|sess| {
+                ready::discord_qr_ready_bundle(
+                    &doc_final_url,
+                    &doc_resp.body,
+                    sess,
+                    viewport.width,
+                    ua_str,
+                    now_ms,
+                )
+            }) {
+                for mut re in ready::bundle_entries(&doc_final_url, &bundle) {
+                    if re.entry_type == ENTRY_DOM_SNAPSHOT {
+                        re.status = doc_resp.status;
+                        let mut merged_headers = doc_clean_headers.clone();
+                        merged_headers.extend(re.headers);
+                        re.headers = merged_headers;
+                    }
+                    if !emit_entry(&re, false) {
+                        break;
+                    }
+                }
+            }
+        }
+        if !aborted.load(Ordering::Relaxed) {
+            let _ = emit_entry(&doc_entry, false);
+            let _ = emit_manifest(&wave1_manifest_urls);
+            for ack in &cache_hit_acks {
+                if !emit_entry(ack, false) {
+                    break;
+                }
+            }
+        }
+    }
+
     // 3. Parallel fetch of discovered subresources, collecting nested CSS resources
-    //    and (when a ready-state rule applies) small CSS/image assets for instant frame-0 inlining.
+    //    and (when a CSS/icon ready rule applies) holding HTML at most 225ms for critical CSS/icons.
     let nested_css_resources: Mutex<Vec<DiscoveredResource>> = Mutex::new(Vec::new());
-    let ready_css: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+    let ready_css: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
     let ready_imgs: Mutex<Vec<(String, String, Vec<u8>)>> = Mutex::new(Vec::new());
-    let collect_ready_assets = ready_rule.is_some();
-    let collect_asset = |entry: &BundleEntry| {
+    let collect_ready_assets = ready_rule.is_some() && !is_discord_qr_rule;
+    let collect_asset = |req_url: &str, entry: &BundleEntry| {
         if !collect_ready_assets || !(200..300).contains(&entry.status) || entry.payload.is_empty() {
             return;
         }
         if entry.entry_type == ENTRY_CSS && entry.payload.len() <= 256 * 1024 {
             let mut g = ready_css.lock().unwrap_or_else(|e| e.into_inner());
             if g.len() < 24 {
-                g.push((entry.final_url.clone(), entry.payload.clone()));
+                g.push((req_url.to_owned(), entry.final_url.clone(), entry.payload.clone()));
             }
         } else if entry.entry_type == ENTRY_ICON && entry.payload.len() <= 96 * 1024 {
             let mime = entry
@@ -674,13 +952,236 @@ where
             if mime.starts_with("image/") {
                 let mut g = ready_imgs.lock().unwrap_or_else(|e| e.into_inner());
                 if g.len() < 48 {
-                    g.push((entry.final_url.clone(), mime, entry.payload.clone()));
+                    g.push((entry.final_url.clone(), mime.clone(), entry.payload.clone()));
+                    if req_url != entry.final_url && g.len() < 48 {
+                        g.push((req_url.to_owned(), mime, entry.payload.clone()));
+                    }
                 }
             }
         }
     };
 
-    if !to_fetch.is_empty() && !aborted.load(Ordering::Relaxed) {
+    if collect_ready_assets {
+        let mut ready_batch: Vec<DiscoveredResource> = Vec::new();
+        let mut other_batch: Vec<DiscoveredResource> = Vec::new();
+        for r in to_fetch {
+            if r.entry_type == ENTRY_CSS || r.entry_type == ENTRY_ICON {
+                ready_batch.push(r);
+            } else {
+                other_batch.push(r);
+            }
+        }
+        let pending_ready_count = ready_batch.len();
+        ready_batch.extend(other_batch);
+        let ordered_fetch = ready_batch;
+
+        struct ReadyGate {
+            pending_ready: usize,
+            html_emitted: bool,
+            buffered: Vec<BundleEntry>,
+        }
+        let gate_pair = (
+            Mutex::new(ReadyGate {
+                pending_ready: pending_ready_count,
+                html_emitted: false,
+                buffered: Vec::new(),
+            }),
+            Condvar::new(),
+        );
+
+        let emit_ready_and_html = |css_snapshot: &[(String, String, Vec<u8>)],
+                                   img_snapshot: &[(String, String, Vec<u8>)]| {
+            #[cfg(feature = "ready")]
+            if let Some(rule) = ready_rule {
+                if !aborted.load(Ordering::Relaxed) {
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    let ua_str = req_ua.as_deref().unwrap_or("");
+                    if let ready::CaptureOutcome::Ready(bundle) =
+                        ready::capture_bundled_ready_with_scheme(
+                            rule,
+                            &doc_final_url,
+                            &doc_resp.body,
+                            css_snapshot,
+                            img_snapshot,
+                            viewport.width,
+                            ua_str,
+                            color_scheme,
+                            now_ms,
+                        )
+                    {
+                        for mut re in ready::bundle_entries(&doc_final_url, &bundle) {
+                            if re.entry_type == ENTRY_DOM_SNAPSHOT {
+                                re.status = doc_resp.status;
+                                let mut merged_headers = doc_clean_headers.clone();
+                                merged_headers.extend(re.headers);
+                                re.headers = merged_headers;
+                            }
+                            if !emit_entry(&re, false) {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if !aborted.load(Ordering::Relaxed) {
+                let _ = emit_entry(&doc_entry, false);
+                let _ = emit_manifest(&wave1_manifest_urls);
+                for ack in &cache_hit_acks {
+                    if !emit_entry(ack, false) {
+                        break;
+                    }
+                }
+            }
+        };
+
+        if ordered_fetch.is_empty() {
+            if !ws_joined {
+                ws_joined = true;
+                emit_ws_handoffs(std::mem::take(&mut ws_handles), &mut _qr_session);
+            }
+            emit_ready_and_html(&[], &[]);
+        } else {
+            let worker_count = config.max_workers.min(ordered_fetch.len()).max(1);
+            let queue = Mutex::new(VecDeque::from(ordered_fetch));
+            let ready_deadline =
+                (Instant::now() + Duration::from_millis(READY_INLINE_BUDGET_MS)).min(sub_deadline);
+
+            std::thread::scope(|s| {
+                for _ in 0..worker_count {
+                    let queue_ref = &queue;
+                    let doc_headers_ref = &req.headers;
+                    let doc_url_ref = &doc_final_url;
+                    let nested_ref = &nested_css_resources;
+                    let emit_ref = &emit_entry;
+                    let aborted_ref = &aborted;
+                    let bundle_bytes_ref = &total_bundle_bytes;
+                    let collect_ref = &collect_asset;
+                    let gate_ref = &gate_pair;
+
+                    s.spawn(move || loop {
+                        if aborted_ref.load(Ordering::Relaxed)
+                            || Instant::now() >= sub_deadline
+                            || bundle_bytes_ref.load(Ordering::Relaxed) >= config.max_bundle_bytes
+                        {
+                            let (mu, cv) = gate_ref;
+                            let mut g = mu.lock().unwrap_or_else(|e| e.into_inner());
+                            if g.pending_ready > 0 {
+                                g.pending_ready = 0;
+                                cv.notify_all();
+                            }
+                            break;
+                        }
+                        let item = {
+                            let mut q = queue_ref.lock().unwrap_or_else(|e| e.into_inner());
+                            q.pop_front()
+                        };
+                        let Some(res) = item else { break };
+                        let is_ready_item =
+                            res.entry_type == ENTRY_CSS || res.entry_type == ENTRY_ICON;
+
+                        let sub_headers = subresource_request_headers_for(
+                            doc_headers_ref,
+                            doc_url_ref,
+                            &res,
+                            client_ip,
+                        );
+                        let fetched = fetch_or_cache_subresource(
+                            &res,
+                            doc_url_ref,
+                            &sub_headers,
+                            fetcher,
+                            cache,
+                            config,
+                            bundle_bytes_ref,
+                        );
+                        if let Some(ref entry) = fetched {
+                            if res.entry_type == ENTRY_CSS
+                                && (req.flags & (FLAG_CSS | FLAG_FONTS | FLAG_ICONS)) != 0
+                                && (200..400).contains(&entry.status)
+                            {
+                                let css_subs = discover_css_subresources(
+                                    &entry.payload,
+                                    &entry.final_url,
+                                    req.flags,
+                                    config.max_subresources,
+                                );
+                                if !css_subs.is_empty() {
+                                    let mut n = nested_ref.lock().unwrap_or_else(|e| e.into_inner());
+                                    n.extend(css_subs);
+                                }
+                            }
+                            collect_ref(&res.url, entry);
+                        }
+
+                        let mut emit_now = None;
+                        {
+                            let (mu, cv) = gate_ref;
+                            let mut g = mu.lock().unwrap_or_else(|e| e.into_inner());
+                            if is_ready_item && g.pending_ready > 0 {
+                                g.pending_ready -= 1;
+                                if g.pending_ready == 0 {
+                                    cv.notify_all();
+                                }
+                            }
+                            if let Some(entry) = fetched {
+                                if g.html_emitted {
+                                    emit_now = Some(entry);
+                                } else {
+                                    g.buffered.push(entry);
+                                }
+                            }
+                        }
+                        if let Some(entry) = emit_now {
+                            if !emit_ref(&entry, false) {
+                                break;
+                            }
+                        }
+                    });
+                }
+
+                // Wait at most READY_INLINE_BUDGET_MS (225ms) for critical CSS/icons,
+                // then immediately emit ready snapshot + HTML + manifest so page load never stalls.
+                {
+                    let (mu, cv) = &gate_pair;
+                    let mut g = mu.lock().unwrap_or_else(|e| e.into_inner());
+                    while g.pending_ready > 0 && !aborted.load(Ordering::Relaxed) {
+                        let now = Instant::now();
+                        if now >= ready_deadline {
+                            break;
+                        }
+                        let wait_for = ready_deadline.saturating_duration_since(now);
+                        let (next_g, _) = cv
+                            .wait_timeout(g, wait_for)
+                            .unwrap_or_else(|e| e.into_inner());
+                        g = next_g;
+                    }
+                }
+
+                let css_snap = ready_css.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let img_snap = ready_imgs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if !ws_joined {
+                    ws_joined = true;
+                    emit_ws_handoffs(std::mem::take(&mut ws_handles), &mut _qr_session);
+                }
+                emit_ready_and_html(&css_snap, &img_snap);
+
+                let buffered = {
+                    let (mu, _) = &gate_pair;
+                    let mut g = mu.lock().unwrap_or_else(|e| e.into_inner());
+                    g.html_emitted = true;
+                    std::mem::take(&mut g.buffered)
+                };
+                for entry in buffered {
+                    if !emit_entry(&entry, false) {
+                        break;
+                    }
+                }
+            });
+        }
+    } else if !to_fetch.is_empty() && !aborted.load(Ordering::Relaxed) {
         let worker_count = config.max_workers.min(to_fetch.len()).max(1);
         let queue = Mutex::new(VecDeque::from(to_fetch));
 
@@ -693,7 +1194,6 @@ where
                 let emit_ref = &emit_entry;
                 let aborted_ref = &aborted;
                 let bundle_bytes_ref = &total_bundle_bytes;
-                let collect_ref = &collect_asset;
 
                 s.spawn(move || loop {
                     if aborted_ref.load(Ordering::Relaxed)
@@ -735,7 +1235,6 @@ where
                                 n.extend(css_subs);
                             }
                         }
-                        collect_ref(&entry);
                         if !emit_ref(&entry, false) {
                             break;
                         }
@@ -784,6 +1283,9 @@ where
     }
 
     if !wave2.is_empty() && !aborted.load(Ordering::Relaxed) {
+        let wave2_manifest_urls: Vec<String> = wave2.iter().map(|r| r.url.clone()).collect();
+        let _ = emit_manifest(&wave2_manifest_urls);
+
         let worker_count = config.max_workers.min(wave2.len()).max(1);
         let queue = Mutex::new(VecDeque::from(wave2));
 
@@ -795,7 +1297,6 @@ where
                 let emit_ref = &emit_entry;
                 let aborted_ref = &aborted;
                 let bundle_bytes_ref = &total_bundle_bytes;
-                let collect_ref = &collect_asset;
 
                 s.spawn(move || loop {
                     if aborted_ref.load(Ordering::Relaxed)
@@ -821,7 +1322,6 @@ where
                         config,
                         bundle_bytes_ref,
                     ) {
-                        collect_ref(&entry);
                         if !emit_ref(&entry, false) {
                             break;
                         }
@@ -831,93 +1331,9 @@ where
         });
     }
 
-    // 4.5. Emit any completed server-side WebSocket handoff announcements (ENTRY_WS_HANDOFF = 12)
-    //      BEFORE any ready snapshot so inline scripts adopting a pre-dialed socket find it registered.
-    let mut _qr_session: Option<DiscordQrSession> = None;
-    if !ws_handles.is_empty() && !aborted.load(Ordering::Relaxed) {
-        for handle in ws_handles {
-            if let Ok(Some(outcome)) = handle.join() {
-                let ann = match outcome {
-                    PreDialOutcome::Qr(sess) => {
-                        let a = sess.announcement.clone();
-                        _qr_session = Some(sess);
-                        a
-                    }
-                    PreDialOutcome::Raw(ann) => ann,
-                };
-                let payload = ann.to_json_bytes();
-                let entry = BundleEntry {
-                    entry_type: ENTRY_WS_HANDOFF,
-                    encoding: ENCODING_RAW,
-                    status: 101,
-                    url_hash: fnv1a_64_url(&ann.url),
-                    final_url: ann.url,
-                    content_type: "application/json".to_owned(),
-                    headers: Vec::new(),
-                    payload,
-                };
-                if !emit_entry(&entry, false) {
-                    break;
-                }
-            }
-        }
-    }
-
-    // 4.6. Emit Ready-State snapshot (READY_STATE -> STATE_HYDRATE -> DOM_SNAPSHOT) when matched,
-    //      preserving Set-Cookie and primary status/headers on DOM_SNAPSHOT, then emit HTML fallback.
-    #[cfg(feature = "ready")]
-    if let Some(rule) = ready_rule {
-        if !aborted.load(Ordering::Relaxed) {
-            let now_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let ua_str = req_ua.as_deref().unwrap_or("");
-            let ready_bundle = if rule.name == "discord-login-qr" {
-                _qr_session.as_ref().and_then(|sess| {
-                    ready::discord_qr_ready_bundle(
-                        &doc_final_url,
-                        &doc_resp.body,
-                        sess,
-                        viewport.width,
-                        ua_str,
-                        now_ms,
-                    )
-                })
-            } else {
-                let css_list = ready_css.into_inner().unwrap_or_else(|e| e.into_inner());
-                let img_list = ready_imgs.into_inner().unwrap_or_else(|e| e.into_inner());
-                match ready::capture_bundled_ready(
-                    rule,
-                    &doc_final_url,
-                    &doc_resp.body,
-                    &css_list,
-                    &img_list,
-                    viewport.width,
-                    ua_str,
-                    now_ms,
-                ) {
-                    ready::CaptureOutcome::Ready(b) => Some(*b),
-                    ready::CaptureOutcome::Fallback { .. } => None,
-                }
-            };
-            if let Some(bundle) = ready_bundle {
-                for mut re in ready::bundle_entries(&doc_final_url, &bundle) {
-                    if re.entry_type == ENTRY_DOM_SNAPSHOT {
-                        re.status = doc_resp.status;
-                        let mut merged_headers = doc_clean_headers.clone();
-                        merged_headers.extend(re.headers);
-                        re.headers = merged_headers;
-                    }
-                    if !emit_entry(&re, false) {
-                        break;
-                    }
-                }
-            }
-            if !aborted.load(Ordering::Relaxed) {
-                let _ = emit_entry(&doc_entry, false);
-            }
-        }
+    // 4.5. Emit any remaining server-side WebSocket handoff announcements if not already emitted.
+    if !ws_joined && !ws_handles.is_empty() && !aborted.load(Ordering::Relaxed) {
+        emit_ws_handoffs(ws_handles, &mut _qr_session);
     }
 
     // 5. Emit final trailer frame.
@@ -951,13 +1367,19 @@ fn fetch_or_cache_subresource<F: Fetcher>(
     total_bundle_bytes: &AtomicUsize,
 ) -> Option<BundleEntry> {
     let url_hash = fnv1a_64_url(&res.url);
-    let cache_key = format!("stomp:pb:v1:{url_hash:016x}");
+    let cache_key = if let Some(origin) = header_value(headers, "origin") {
+        format!("stomp:pb:v2:{url_hash:016x}:{:016x}", fnv1a_64_url(origin))
+    } else {
+        format!("stomp:pb:v2:{url_hash:016x}")
+    };
     let req_had_cookie = has_header(headers, "cookie");
 
     if !req_had_cookie {
         if let Some(c) = cache {
             if let Some(raw) = c.get(&cache_key) {
-                if let Some((ct, body)) = decode_cached_subresource(&raw) {
+                if let Some((final_url, ct, mut cached_headers, body)) =
+                    decode_cached_subresource(&raw, &res.url)
+                {
                     if body.len() > config.max_entry_bytes {
                         return None;
                     }
@@ -966,14 +1388,17 @@ fn fetch_or_cache_subresource<F: Fetcher>(
                         total_bundle_bytes.fetch_sub(body.len(), Ordering::Relaxed);
                         return None;
                     }
+                    if strip_url_hash(&res.url) != strip_url_hash(&final_url) {
+                        cached_headers.push(("x-stomp-request-url".into(), res.url.clone()));
+                    }
                     return Some(BundleEntry {
                         entry_type: res.entry_type,
                         encoding: ENCODING_RAW,
                         status: 200,
-                        url_hash,
-                        final_url: res.url.clone(),
+                        url_hash: fnv1a_64_url(&final_url),
+                        final_url,
                         content_type: ct,
-                        headers: Vec::new(),
+                        headers: cached_headers,
                         payload: body,
                     });
                 }
@@ -999,16 +1424,30 @@ fn fetch_or_cache_subresource<F: Fetcher>(
     let final_hash = fnv1a_64_url(&resp.final_url);
     let resp_has_set_cookie = has_header(&resp.headers, "set-cookie");
 
-    if resp.status == 200 && !req_had_cookie && !resp_has_set_cookie {
+    // Only forward Set-Cookie headers on same-origin / same-site subresource responses.
+    let final_site = compute_sec_fetch_site(Some(doc_url), &resp.final_url);
+    let allow_set_cookie = final_site != "cross-site";
+    let mut cleaned_headers = clean_response_headers(&resp.headers, allow_set_cookie);
+
+    if resp.status == 200
+        && !req_had_cookie
+        && !resp_has_set_cookie
+        && is_redis_cacheable_headers(&cleaned_headers)
+    {
         if let Some(c) = cache {
-            let encoded = encode_cached_subresource(&resp.content_type, &resp.body);
+            let encoded = encode_cached_subresource(
+                &resp.final_url,
+                &resp.content_type,
+                &cleaned_headers,
+                &resp.body,
+            );
             c.set(&cache_key, &encoded, config.redis_ttl_ms);
         }
     }
 
-    // Only forward Set-Cookie headers on same-origin / same-site subresource responses.
-    let final_site = compute_sec_fetch_site(Some(doc_url), &resp.final_url);
-    let allow_set_cookie = final_site != "cross-site";
+    if strip_url_hash(&res.url) != strip_url_hash(&resp.final_url) {
+        cleaned_headers.push(("x-stomp-request-url".into(), res.url.clone()));
+    }
 
     Some(BundleEntry {
         entry_type: res.entry_type,
@@ -1017,7 +1456,226 @@ fn fetch_or_cache_subresource<F: Fetcher>(
         url_hash: final_hash,
         final_url: resp.final_url,
         content_type: resp.content_type,
-        headers: clean_response_headers(&resp.headers, allow_set_cookie),
+        headers: cleaned_headers,
         payload: resp.body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fetch::FetchError;
+    use crate::wire::{decode_manifest_payload, decode_response_frame, encode_request, PageBundleRequest, FLAG_JS, WIRE_VERSION};
+    use std::collections::HashMap;
+
+    struct MapCache(Mutex<HashMap<String, Vec<u8>>>);
+
+    impl EdgeCache for MapCache {
+        fn get(&self, key: &str) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().get(key).cloned()
+        }
+        fn set(&self, key: &str, val: &[u8], _ttl_ms: u64) {
+            self.0.lock().unwrap().insert(key.to_owned(), val.to_vec());
+        }
+    }
+
+    #[test]
+    fn subresource_cors_headers_cache_preservation_and_redirect_request_url() {
+        struct Mock {
+            reqs: Mutex<Vec<FetchRequest>>,
+        }
+        impl Fetcher for Mock {
+            fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse, FetchError> {
+                self.reqs.lock().unwrap().push(req.clone());
+                match req.url.as_str() {
+                    "https://app.example/page" => Ok(FetchResponse {
+                        status: 200,
+                        final_url: "https://app.example/page".into(),
+                        content_type: "text/html".into(),
+                        headers: vec![],
+                        body: br#"<html><head>
+                            <script type="module" src="https://cdn.example/mod.mjs"></script>
+                            <link rel="stylesheet" href="https://app.example/redir.css" crossorigin="anonymous">
+                        </head><body>ok</body></html>"#
+                            .to_vec(),
+                    }),
+                    "https://cdn.example/mod.mjs" => Ok(FetchResponse {
+                        status: 200,
+                        final_url: "https://cdn.example/mod.mjs".into(),
+                        content_type: "application/javascript".into(),
+                        headers: vec![
+                            ("Access-Control-Allow-Origin".into(), "https://app.example".into()),
+                            ("Access-Control-Allow-Credentials".into(), "true".into()),
+                            ("Cross-Origin-Resource-Policy".into(), "cross-origin".into()),
+                            ("Cache-Control".into(), "public, max-age=600".into()),
+                            ("Vary".into(), "Origin".into()),
+                            ("ETag".into(), "\"v1\"".into()),
+                            ("Last-Modified".into(), "Wed, 21 Oct 2015 07:28:00 GMT".into()),
+                        ],
+                        body: b"export const x = 1;".to_vec(),
+                    }),
+                    "https://app.example/redir.css" => Ok(FetchResponse {
+                        status: 200,
+                        final_url: "https://cdn.example/final.css".into(),
+                        content_type: "text/css".into(),
+                        headers: vec![("Access-Control-Allow-Origin".into(), "*".into())],
+                        body: b"body{margin:0}".to_vec(),
+                    }),
+                    _ => Err(FetchError::ConnectFailed("not mocked".into())),
+                }
+            }
+        }
+
+        let cache = MapCache(Mutex::new(HashMap::new()));
+        let fetcher = Mock { reqs: Mutex::new(Vec::new()) };
+        let key = [0x55u8; 16];
+        let req = PageBundleRequest {
+            key,
+            version: WIRE_VERSION,
+            flags: FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            url: "https://app.example/page".into(),
+            method: "GET".into(),
+            headers: vec![],
+            cache_hashes: vec![],
+            body: vec![],
+        };
+        let wire_req = encode_request(&req).unwrap();
+
+        let mut frames1 = Vec::new();
+        bundle_page(&wire_req, &BundlerConfig::default(), &fetcher, Some(&cache), None, |c, _| {
+            frames1.push(c.to_vec());
+            0
+        })
+        .unwrap();
+
+        // Module and crossorigin CSS must have been fetched with Sec-Fetch-Mode: cors and Origin.
+        let reqs = fetcher.reqs.lock().unwrap();
+        let mod_req = reqs.iter().find(|r| r.url == "https://cdn.example/mod.mjs").unwrap();
+        assert!(mod_req.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("sec-fetch-mode") && v == "cors"));
+        assert!(mod_req.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("origin") && v == "https://app.example"));
+        drop(reqs);
+
+        let rkey = response_key(&key);
+        let entries1: Vec<_> = frames1.iter().map(|f| decode_response_frame(f, &rkey).unwrap().0).collect();
+        // ENTRY_MANIFEST emitted right after ENTRY_HTML.
+        assert_eq!(entries1[0].entry_type, ENTRY_HTML);
+        assert_eq!(entries1[1].entry_type, ENTRY_MANIFEST);
+        let manifest_urls = decode_manifest_payload(&entries1[1].payload).unwrap();
+        assert!(manifest_urls.contains(&"https://cdn.example/mod.mjs".to_string()));
+        assert!(manifest_urls.contains(&"https://app.example/redir.css".to_string()));
+
+        // Redirected CSS carries x-stomp-request-url.
+        let css_entry = entries1.iter().find(|e| e.entry_type == ENTRY_CSS).unwrap();
+        assert_eq!(css_entry.final_url, "https://cdn.example/final.css");
+        assert!(css_entry
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-stomp-request-url") && v == "https://app.example/redir.css"));
+
+        // Second bundle hits Redis cache and still preserves ACAO/ACAW/CORP/Cache-Control/Vary/ETag/Last-Modified.
+        let fetcher2 = Mock { reqs: Mutex::new(Vec::new()) };
+        let mut frames2 = Vec::new();
+        bundle_page(&wire_req, &BundlerConfig::default(), &fetcher2, Some(&cache), None, |c, _| {
+            frames2.push(c.to_vec());
+            0
+        })
+        .unwrap();
+        assert_eq!(fetcher2.reqs.lock().unwrap().len(), 1, "only HTML should hit network");
+        let entries2: Vec<_> = frames2.iter().map(|f| decode_response_frame(f, &rkey).unwrap().0).collect();
+        let mod2 = entries2.iter().find(|e| e.final_url == "https://cdn.example/mod.mjs").unwrap();
+        for expected in [
+            "access-control-allow-origin",
+            "access-control-allow-credentials",
+            "cross-origin-resource-policy",
+            "cache-control",
+            "vary",
+            "etag",
+            "last-modified",
+        ] {
+            assert!(
+                mod2.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(expected)),
+                "missing preserved header {expected} from Redis cache"
+            );
+        }
+        let css2 = entries2.iter().find(|e| e.entry_type == ENTRY_CSS).unwrap();
+        assert_eq!(css2.final_url, "https://cdn.example/final.css");
+        assert!(css2
+            .headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("x-stomp-request-url") && v == "https://app.example/redir.css"));
+    }
+
+    #[cfg(feature = "ready")]
+    #[test]
+    fn ready_state_inlining_respects_tight_budget_without_stalling_html() {
+        struct SlowSubFetcher;
+        impl Fetcher for SlowSubFetcher {
+            fn fetch(&self, req: &FetchRequest) -> Result<FetchResponse, FetchError> {
+                if req.url == "https://duckduckgo.com/" {
+                    return Ok(FetchResponse {
+                        status: 200,
+                        final_url: "https://duckduckgo.com/".into(),
+                        content_type: "text/html".into(),
+                        headers: vec![],
+                        body: br#"<html><head><link rel="stylesheet" href="/fast.css"><link rel="stylesheet" href="/slow.css"></head><body><main>Search</main></body></html>"#.to_vec(),
+                    });
+                }
+                if req.url == "https://duckduckgo.com/fast.css" {
+                    return Ok(FetchResponse {
+                        status: 200,
+                        final_url: "https://duckduckgo.com/fast.css".into(),
+                        content_type: "text/css".into(),
+                        headers: vec![],
+                        body: b"body{background:#111}".to_vec(),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(650));
+                Ok(FetchResponse {
+                    status: 200,
+                    final_url: req.url.clone(),
+                    content_type: "text/css".into(),
+                    headers: vec![],
+                    body: b"body{color:#fff}".to_vec(),
+                })
+            }
+        }
+
+        let key = [0x33u8; 16];
+        let req = PageBundleRequest {
+            key,
+            version: WIRE_VERSION,
+            flags: FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS | FLAG_SSR,
+            url: "https://duckduckgo.com/".into(),
+            method: "GET".into(),
+            headers: vec![],
+            cache_hashes: vec![],
+            body: vec![],
+        };
+        let wire_req = encode_request(&req).unwrap();
+        let rkey = response_key(&key);
+        let started = Instant::now();
+        let html_at_ms = Mutex::new(None::<u128>);
+        let mut frames = Vec::new();
+        bundle_page(
+            &wire_req,
+            &BundlerConfig::default(),
+            &SlowSubFetcher,
+            None,
+            None,
+            |c, _| {
+                let (e, _) = decode_response_frame(c, &rkey).unwrap();
+                if e.entry_type == ENTRY_HTML {
+                    *html_at_ms.lock().unwrap() = Some(started.elapsed().as_millis());
+                }
+                frames.push(e);
+                0
+            },
+        )
+        .unwrap();
+
+        let elapsed = html_at_ms.lock().unwrap().expect("ENTRY_HTML emitted");
+        assert!(elapsed < 450, "ENTRY_HTML stalled for {elapsed}ms");
+        assert!(frames.iter().any(|e| e.entry_type == ENTRY_DOM_SNAPSHOT));
+        assert!(frames.iter().any(|e| e.entry_type == ENTRY_MANIFEST));
+    }
 }

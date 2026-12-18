@@ -52,6 +52,28 @@ export interface SsrViewportConfig {
 	screenWidth?: number;
 	screenHeight?: number;
 	colorScheme?: 'dark' | 'light';
+	reducedMotion?: 'no-preference' | 'reduce';
+	forcedColors?: 'none' | 'active';
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	invertedColors?: 'none' | 'inverted';
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
+	hover?: 'hover' | 'none';
+	anyHover?: 'hover' | 'none';
+	pointer?: 'fine' | 'coarse' | 'none';
+	anyPointer?: 'fine' | 'coarse' | 'none';
+}
+
+export interface SsrHostEnvConfig {
+	userAgent?: string;
+	language?: string;
+	languages?: readonly string[];
+	platform?: string;
+	hardwareConcurrency?: number;
+	deviceMemory?: number;
+	maxTouchPoints?: number;
+	userAgentData?: unknown;
+	timeZone?: string;
 }
 
 export const DEFAULT_SSR_VIEWPORT: SsrViewportConfig = {
@@ -80,6 +102,8 @@ export interface ServerRenderOptions {
 	maxHtmlBytes?: number;
 	/** Requester viewport dimensions + DPR propagated to window/screen/matchMedia/IntersectionObserver. */
 	viewport?: Partial<SsrViewportConfig>;
+	/** Optional host identity/locale environment forwarded into SSR INIT. */
+	hostEnv?: SsrHostEnvConfig;
 	/** Enable AST scope-lifting + 2-pass cyclic heap suspension (default true). */
 	enableHeapSuspend?: boolean;
 	/** Optional fallback loader for subresources not pre-bundled in `subresources`. */
@@ -151,6 +175,15 @@ export function buildViewportRequestHeaders(
 	];
 	if (viewport.colorScheme) {
 		out.push(['Sec-CH-Prefers-Color-Scheme', viewport.colorScheme]);
+	}
+	if (viewport.reducedMotion) {
+		out.push(['Sec-CH-Prefers-Reduced-Motion', viewport.reducedMotion]);
+	}
+	if (viewport.prefersReducedTransparency) {
+		out.push([
+			'Sec-CH-Prefers-Reduced-Transparency',
+			viewport.prefersReducedTransparency,
+		]);
 	}
 	return out;
 }
@@ -225,6 +258,16 @@ export function parseViewportRequestHeaders(
 			const scheme = val.toLowerCase();
 			if (scheme === 'dark' || scheme === 'light') {
 				out.colorScheme = scheme;
+			}
+		} else if (key === 'sec-ch-prefers-reduced-motion') {
+			const motion = val.toLowerCase();
+			if (motion === 'reduce' || motion === 'no-preference') {
+				out.reducedMotion = motion;
+			}
+		} else if (key === 'sec-ch-prefers-reduced-transparency') {
+			const transparency = val.toLowerCase();
+			if (transparency === 'reduce' || transparency === 'no-preference') {
+				out.prefersReducedTransparency = transparency;
 			}
 		}
 	}
@@ -435,6 +478,44 @@ export async function renderPageServerSide(
 		width: options.viewport?.width ?? DEFAULT_SSR_VIEWPORT.width,
 		height: options.viewport?.height ?? DEFAULT_SSR_VIEWPORT.height,
 		dpr: options.viewport?.dpr ?? DEFAULT_SSR_VIEWPORT.dpr,
+		...(options.viewport?.screenWidth !== undefined
+			? { screenWidth: options.viewport.screenWidth }
+			: {}),
+		...(options.viewport?.screenHeight !== undefined
+			? { screenHeight: options.viewport.screenHeight }
+			: {}),
+		...(options.viewport?.colorScheme
+			? { colorScheme: options.viewport.colorScheme }
+			: {}),
+		...(options.viewport?.reducedMotion
+			? { reducedMotion: options.viewport.reducedMotion }
+			: {}),
+		...(options.viewport?.forcedColors
+			? { forcedColors: options.viewport.forcedColors }
+			: {}),
+		...(options.viewport?.prefersContrast
+			? { prefersContrast: options.viewport.prefersContrast }
+			: {}),
+		...(options.viewport?.prefersReducedTransparency
+			? {
+					prefersReducedTransparency:
+						options.viewport.prefersReducedTransparency,
+				}
+			: {}),
+		...(options.viewport?.invertedColors
+			? { invertedColors: options.viewport.invertedColors }
+			: {}),
+		...(options.viewport?.colorGamut
+			? { colorGamut: options.viewport.colorGamut }
+			: {}),
+		...(options.viewport?.hover ? { hover: options.viewport.hover } : {}),
+		...(options.viewport?.anyHover
+			? { anyHover: options.viewport.anyHover }
+			: {}),
+		...(options.viewport?.pointer ? { pointer: options.viewport.pointer } : {}),
+		...(options.viewport?.anyPointer
+			? { anyPointer: options.viewport.anyPointer }
+			: {}),
 	};
 
 	const subresourceMap = normalizeSubresources(options.subresources);
@@ -572,22 +653,47 @@ export async function renderPageServerSide(
 
 	let budgetTimer: ReturnType<typeof setTimeout> | null = null;
 	try {
-		// 1. Initialize virtual realm with exact requester screen/viewport + DPR.
-		runtime.handleMessage({
+		// 1. Initialize virtual realm with exact requester screen/viewport + DPR + media env.
+		const screenW = viewport.screenWidth ?? viewport.width;
+		const screenH = viewport.screenHeight ?? viewport.height;
+		const initMsg: Record<string, unknown> = {
 			type: 'INIT',
 			tabId: `ssr-${startedAt}`,
 			url: options.url,
 			initialCookies: options.initialCookies ?? '',
 			devicePixelRatio: viewport.dpr,
 			screen: {
-				width: viewport.width,
-				height: viewport.height,
-				availWidth: viewport.width,
-				availHeight: viewport.height,
+				width: screenW,
+				height: screenH,
+				availWidth: screenW,
+				availHeight: screenH,
 				colorDepth: 24,
 				pixelDepth: 24,
 			},
-		});
+			...(viewport.colorScheme ? { colorScheme: viewport.colorScheme } : {}),
+			...(viewport.reducedMotion
+				? { reducedMotion: viewport.reducedMotion }
+				: {}),
+			...(viewport.forcedColors ? { forcedColors: viewport.forcedColors } : {}),
+			...(viewport.prefersContrast
+				? { prefersContrast: viewport.prefersContrast }
+				: {}),
+			...(viewport.prefersReducedTransparency
+				? { prefersReducedTransparency: viewport.prefersReducedTransparency }
+				: {}),
+			...(viewport.invertedColors
+				? { invertedColors: viewport.invertedColors }
+				: {}),
+			...(viewport.colorGamut ? { colorGamut: viewport.colorGamut } : {}),
+			...(viewport.hover ? { hover: viewport.hover } : {}),
+			...(viewport.anyHover ? { anyHover: viewport.anyHover } : {}),
+			...(viewport.pointer ? { pointer: viewport.pointer } : {}),
+			...(viewport.anyPointer ? { anyPointer: viewport.anyPointer } : {}),
+			...(options.hostEnv ?? {}),
+		};
+		runtime.handleMessage(
+			initMsg as unknown as Parameters<typeof runtime.handleMessage>[0],
+		);
 
 		// Sync viewport dimensions immediately so innerWidth/innerHeight/matchMedia/IntersectionObserver match.
 		runtime.handleMessage(

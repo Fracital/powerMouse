@@ -23,6 +23,8 @@
 //                is missing or another tree's), and /offline.html.sha256
 //   /install.sh  POSIX shell installer for the stomp CLI (only when not
 //                serving STOMP_DEMO_SITE)
+//   /install.ps1 PowerShell installer for the stomp CLI on Windows (only when
+//                not serving STOMP_DEMO_SITE)
 //   /wisp/       wisp server the transports tunnel through (holyWisp, the
 //                server the production edges run, as a child process),
 //                unless STOMP_WISP_URL names an external one
@@ -1006,12 +1008,19 @@ app.get(
 	}),
 );
 const installScriptPath = join(checkout, 'install.sh');
+const installPs1ScriptPath = join(checkout, 'install.ps1');
 if (!demoSite) {
 	app.get('/install.sh', (_req, res) => {
 		if (!existsSync(installScriptPath)) return res.sendStatus(404);
 		res.set('Cache-Control', 'no-cache');
 		res.set('Content-Type', 'text/x-shellscript; charset=utf-8');
 		res.sendFile(installScriptPath, { dotfiles: 'allow' });
+	});
+	app.get('/install.ps1', (_req, res) => {
+		if (!existsSync(installPs1ScriptPath)) return res.sendStatus(404);
+		res.set('Cache-Control', 'no-cache');
+		res.set('Content-Type', 'text/plain; charset=utf-8');
+		res.sendFile(installPs1ScriptPath, { dotfiles: 'allow' });
 	});
 }
 app.use(

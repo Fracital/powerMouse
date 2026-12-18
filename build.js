@@ -2170,6 +2170,11 @@ async function copyAssets() {
 		await copyFile(brotliDecWasm, 'dist/brotliDec.wasm');
 		copied.push('dist/brotliDec.wasm');
 	}
+	const js2Wasm = resolve('src/wasm/js2wasm.wasm');
+	if (existsSync(js2Wasm)) {
+		await copyFile(js2Wasm, 'dist/js2wasm.wasm');
+		copied.push('dist/js2wasm.wasm');
+	}
 	return copied;
 }
 await copyAssets();

@@ -49,15 +49,33 @@ impl LiftResult {
 	}
 }
 
+fn hash_source_hex8(source: &str) -> String {
+	let mut h: u32 = 0x811c_9dc5;
+	for &b in source.as_bytes() {
+		h ^= b as u32;
+		h = h.wrapping_mul(0x0100_0193);
+	}
+	format!("{h:08x}")
+}
+
 #[derive(Debug, Clone)]
 struct ScopeInfo {
 	var_name: String,
 	parent: Option<usize>,
 	bindings: HashSet<String>,
+	ordered_bindings: Vec<String>,
 	has_nested_function: bool,
 	is_function_scope: bool,
 	is_program: bool,
 	lifted: bool,
+}
+
+impl ScopeInfo {
+	fn add_binding(&mut self, name: String) {
+		if self.bindings.insert(name.clone()) {
+			self.ordered_bindings.push(name);
+		}
+	}
 }
 
 #[derive(Debug, Clone)]
@@ -147,11 +165,12 @@ struct ScopeAnalyzer {
 }
 
 impl ScopeAnalyzer {
-	fn new() -> Self {
+	fn new(root_var_name: String) -> Self {
 		let root = ScopeInfo {
-			var_name: "$s0".to_owned(),
+			var_name: root_var_name,
 			parent: None,
 			bindings: HashSet::new(),
+			ordered_bindings: Vec::new(),
 			has_nested_function: false,
 			is_function_scope: false,
 			is_program: true,
@@ -170,6 +189,7 @@ impl ScopeAnalyzer {
 			var_name: format!("$s{id}"),
 			parent: Some(parent),
 			bindings: HashSet::new(),
+			ordered_bindings: Vec::new(),
 			has_nested_function: false,
 			is_function_scope,
 			is_program: false,
@@ -199,21 +219,21 @@ impl ScopeAnalyzer {
 
 	fn analyze_fn<'a>(&mut self, func: &Function<'a>, span: Span, is_decl: bool) {
 		let cur = self.current_scope;
-		if is_decl && let Some(id) = &func.id {
-			self.scopes[cur].bindings.insert(id.name.as_str().to_owned());
+		// Top-level FunctionDeclarations (cur == 0) stay bound onto globalThis
+		// so cross-script globals and suspendHeap global scanning see them.
+		if is_decl && cur != 0 && let Some(id) = &func.id {
+			self.scopes[cur].add_binding(id.name.as_str().to_owned());
 		}
 		self.mark_ancestors_have_nested_fn(cur);
 		let fn_scope = self.make_scope(cur, true);
 		self.node_scopes.insert((span.start, span.end), fn_scope);
 		if !is_decl && let Some(id) = &func.id {
-			self.scopes[fn_scope]
-				.bindings
-				.insert(id.name.as_str().to_owned());
+			self.scopes[fn_scope].add_binding(id.name.as_str().to_owned());
 		}
 		let mut names = Vec::new();
 		collect_formal_params_names(&func.params, &mut names);
 		for n in names {
-			self.scopes[fn_scope].bindings.insert(n);
+			self.scopes[fn_scope].add_binding(n);
 		}
 		let saved = self.current_scope;
 		self.current_scope = fn_scope;
@@ -233,13 +253,47 @@ impl ScopeAnalyzer {
 		let mut names = Vec::new();
 		collect_formal_params_names(&arrow.params, &mut names);
 		for n in names {
-			self.scopes[fn_scope].bindings.insert(n);
+			self.scopes[fn_scope].add_binding(n);
 		}
 		let saved = self.current_scope;
 		self.current_scope = fn_scope;
 		walk::walk_formal_parameters(self, &arrow.params);
 		walk::walk_arrow_function_body(self, &arrow.body);
 		self.current_scope = saved;
+	}
+
+	fn analyze_block<'a>(&mut self, block: &BlockStatement<'a>) {
+		let cur = self.current_scope;
+		let block_scope = self.make_scope(cur, false);
+		self.node_scopes
+			.insert((block.span.start, block.span.end), block_scope);
+		self.current_scope = block_scope;
+		for stmt in &block.body {
+			self.visit_statement(stmt);
+		}
+		self.current_scope = cur;
+	}
+
+	fn analyze_catch<'a>(&mut self, catch: &CatchClause<'a>) {
+		let cur = self.current_scope;
+		let catch_scope = self.make_scope(cur, false);
+		self.node_scopes
+			.insert((catch.span.start, catch.span.end), catch_scope);
+		if let Some(param) = &catch.param {
+			let mut names = Vec::new();
+			collect_binding_pattern_names(&param.pattern, &mut names);
+			for n in names {
+				self.scopes[catch_scope].add_binding(n);
+			}
+		}
+		self.current_scope = catch_scope;
+		if let Some(param) = &catch.param {
+			walk::walk_binding_pattern(self, &param.pattern);
+		}
+		for stmt in &catch.body.body {
+			self.visit_statement(stmt);
+		}
+		self.current_scope = cur;
 	}
 }
 
@@ -250,12 +304,17 @@ impl<'a> Visit<'a> for ScopeAnalyzer {
 		} else {
 			self.current_scope
 		};
+		// Keep program-level `var` declarations on globalThis rather than $s0_<hash>.
+		let is_top_var = decl.kind == VariableDeclarationKind::Var && target_scope == 0;
 		for d in &decl.declarations {
-			let mut names = Vec::new();
-			collect_binding_pattern_names(&d.id, &mut names);
-			for n in names {
-				self.scopes[target_scope].bindings.insert(n);
+			if !is_top_var {
+				let mut names = Vec::new();
+				collect_binding_pattern_names(&d.id, &mut names);
+				for n in names {
+					self.scopes[target_scope].add_binding(n);
+				}
 			}
+			walk::walk_binding_pattern(self, &d.id);
 			if let Some(init) = &d.init {
 				self.visit_expression(init);
 			}
@@ -270,13 +329,95 @@ impl<'a> Visit<'a> for ScopeAnalyzer {
 			Statement::ClassDeclaration(cls) => {
 				if let Some(id) = &cls.id {
 					self.scopes[self.current_scope]
-						.bindings
-						.insert(id.name.as_str().to_owned());
+						.add_binding(id.name.as_str().to_owned());
 				}
 				walk::walk_class(self, cls);
 			}
+			Statement::BlockStatement(block) => {
+				self.analyze_block(block);
+			}
+			Statement::TryStatement(try_stmt) => {
+				self.analyze_block(&try_stmt.block);
+				if let Some(handler) = &try_stmt.handler {
+					self.analyze_catch(handler);
+				}
+				if let Some(finalizer) = &try_stmt.finalizer {
+					self.analyze_block(finalizer);
+				}
+			}
+			Statement::ForStatement(for_stmt) => {
+				let has_lexical_init = matches!(
+					&for_stmt.init,
+					Some(ForStatementInit::VariableDeclaration(decl))
+						if decl.kind != VariableDeclarationKind::Var
+				);
+				if has_lexical_init {
+					let cur = self.current_scope;
+					let for_scope = self.make_scope(cur, false);
+					self.node_scopes
+						.insert((for_stmt.span.start, for_stmt.span.end), for_scope);
+					self.current_scope = for_scope;
+					if let Some(init) = &for_stmt.init {
+						walk::walk_for_statement_init(self, init);
+					}
+					if let Some(test) = &for_stmt.test {
+						self.visit_expression(test);
+					}
+					if let Some(update) = &for_stmt.update {
+						self.visit_expression(update);
+					}
+					self.visit_statement(&for_stmt.body);
+					self.current_scope = cur;
+				} else {
+					walk::walk_statement(self, stmt);
+				}
+			}
+			Statement::ForInStatement(for_in) => {
+				let has_lexical_left = matches!(
+					&for_in.left,
+					ForStatementLeft::VariableDeclaration(decl)
+						if decl.kind != VariableDeclarationKind::Var
+				);
+				if has_lexical_left {
+					let cur = self.current_scope;
+					let for_scope = self.make_scope(cur, false);
+					self.node_scopes
+						.insert((for_in.span.start, for_in.span.end), for_scope);
+					self.current_scope = for_scope;
+					walk::walk_for_statement_left(self, &for_in.left);
+					self.visit_expression(&for_in.right);
+					self.visit_statement(&for_in.body);
+					self.current_scope = cur;
+				} else {
+					walk::walk_statement(self, stmt);
+				}
+			}
+			Statement::ForOfStatement(for_of) => {
+				let has_lexical_left = matches!(
+					&for_of.left,
+					ForStatementLeft::VariableDeclaration(decl)
+						if decl.kind != VariableDeclarationKind::Var
+				);
+				if has_lexical_left {
+					let cur = self.current_scope;
+					let for_scope = self.make_scope(cur, false);
+					self.node_scopes
+						.insert((for_of.span.start, for_of.span.end), for_scope);
+					self.current_scope = for_scope;
+					walk::walk_for_statement_left(self, &for_of.left);
+					self.visit_expression(&for_of.right);
+					self.visit_statement(&for_of.body);
+					self.current_scope = cur;
+				} else {
+					walk::walk_statement(self, stmt);
+				}
+			}
 			_ => walk::walk_statement(self, stmt),
 		}
+	}
+
+	fn visit_function(&mut self, func: &Function<'a>, _flags: oxc::syntax::scope::ScopeFlags) {
+		self.analyze_fn(func, func.span, false);
 	}
 
 	fn visit_expression(&mut self, expr: &Expression<'a>) {
@@ -413,6 +554,104 @@ impl<'s> LiftCtx<'s> {
 		)
 	}
 
+	fn rewrite_class_slice(
+		&mut self,
+		cls: &Class<'_>,
+		lexical_scope: usize,
+		active_lifted: Option<usize>,
+	) -> String {
+		let span = cls.span;
+		let mut local_patches = Vec::new();
+		{
+			let mut rw = NodeRewriter {
+				ctx: self,
+				lexical_scope,
+				active_lifted,
+				patches: &mut local_patches,
+			};
+			walk::walk_class(&mut rw, cls);
+		}
+		apply_patches(
+			self.source,
+			span.start as usize,
+			span.end as usize,
+			&local_patches,
+		)
+	}
+
+	fn rewrite_stmt_slice(
+		&mut self,
+		stmt: &Statement<'_>,
+		lexical_scope: usize,
+		active_lifted: Option<usize>,
+	) -> String {
+		let span = stmt.span();
+		let mut local_patches = Vec::new();
+		{
+			let mut rw = NodeRewriter {
+				ctx: self,
+				lexical_scope,
+				active_lifted,
+				patches: &mut local_patches,
+			};
+			rw.visit_statement(stmt);
+		}
+		apply_patches(
+			self.source,
+			span.start as usize,
+			span.end as usize,
+			&local_patches,
+		)
+	}
+
+	fn rewrite_block_inner(
+		&mut self,
+		stmts: &[Statement<'_>],
+		start: usize,
+		end: usize,
+		lexical_scope: usize,
+		active_lifted: Option<usize>,
+	) -> (Vec<String>, String) {
+		let mut body_patches = Vec::new();
+		let mut hoisted_decls = Vec::new();
+		for stmt in stmts {
+			if let Statement::FunctionDeclaration(func) = stmt
+				&& let Some(id) = &func.id
+			{
+				let decl_name = id.name.as_str();
+				let (_, closure_expr) =
+					self.lift_function_node(func, lexical_scope, active_lifted);
+				let target_ref = self
+					.resolve_lifted_ref(decl_name, lexical_scope, active_lifted)
+					.unwrap_or_else(|| decl_name.to_owned());
+				let lhs = if target_ref == decl_name {
+					format!("var {decl_name}")
+				} else {
+					target_ref
+				};
+				hoisted_decls.push(format!("{lhs} = {closure_expr};"));
+				body_patches.push(Patch {
+					start: func.span.start as usize,
+					end: func.span.end as usize,
+					text: String::new(),
+				});
+			} else {
+				let mut rw = NodeRewriter {
+					ctx: self,
+					lexical_scope,
+					active_lifted,
+					patches: &mut body_patches,
+				};
+				rw.visit_statement(stmt);
+			}
+		}
+		let inner_text = if end >= start {
+			apply_patches(self.source, start, end, &body_patches)
+		} else {
+			String::new()
+		};
+		(hoisted_decls, inner_text)
+	}
 	fn rewrite_rest_param_slice(
 		&mut self,
 		rest: &FormalParameterRest<'_>,
@@ -513,7 +752,7 @@ impl<'s> LiftCtx<'s> {
 		body_block: Option<&FunctionBody<'_>>,
 		body_expr: Option<&Expression<'_>>,
 		parent_lexical_scope: usize,
-		parent_active_lifted: Option<usize>,
+		_parent_active_lifted: Option<usize>,
 	) -> (String, String) {
 		let fn_id = format!("{}#fn{}", self.script_id, self.fn_seq);
 		self.fn_seq += 1;
@@ -525,32 +764,133 @@ impl<'s> LiftCtx<'s> {
 			.map(|idx| self.scopes[idx].var_name.clone())
 			.unwrap_or_else(|| "$sP".to_owned());
 
-		let mut param_texts: Vec<String> = Vec::with_capacity(params.items.len() + 2);
-		param_texts.push(outer_param_name.clone());
-		let mut param_names: Vec<String> = Vec::new();
-		for p in &params.items {
-			collect_binding_pattern_names(&p.pattern, &mut param_names);
-			param_texts.push(self.rewrite_param_slice(
-				p,
-				parent_lexical_scope,
-				parent_active_lifted,
-			));
-		}
-		if let Some(rest) = &params.rest {
-			collect_binding_pattern_names(&rest.rest.argument, &mut param_names);
-			param_texts.push(self.rewrite_rest_param_slice(
-				rest,
-				parent_lexical_scope,
-				parent_active_lifted,
-			));
-		}
-
 		let fn_scope_lifted = self.scopes[fn_scope].lifted;
 		let fn_scope_var = self.scopes[fn_scope].var_name.clone();
 		let body_active_lifted = if fn_scope_lifted {
 			Some(fn_scope)
 		} else {
 			outer_param_scope
+		};
+
+		let mut param_texts: Vec<String> = Vec::with_capacity(params.items.len() + 2);
+		param_texts.push(outer_param_name.clone());
+		let mut param_names: Vec<String> = Vec::new();
+		let mut param_init_stmts: Vec<String> = Vec::new();
+
+		if fn_scope_lifted {
+			for (idx, p) in params.items.iter().enumerate() {
+				if let BindingPattern::BindingIdentifier(id) = &p.pattern
+					&& p.initializer.is_none()
+				{
+					let name = id.name.as_str().to_owned();
+					param_names.push(name.clone());
+					param_texts.push(name);
+				} else {
+					let synth = format!("__p{idx}");
+					param_texts.push(synth.clone());
+					if let Some(init_expr) = &p.initializer {
+						let rhs = self.rewrite_expr_slice(
+							init_expr,
+							fn_scope,
+							body_active_lifted,
+						);
+						if let BindingPattern::BindingIdentifier(id) = &p.pattern {
+							let lhs = self
+								.resolve_lifted_ref(
+									id.name.as_str(),
+									fn_scope,
+									body_active_lifted,
+								)
+								.unwrap_or_else(|| id.name.as_str().to_owned());
+							param_init_stmts.push(format!(
+								"{lhs} = {synth} === void 0 ? ({rhs}) : {synth};"
+							));
+						} else {
+							let lhs = self.emit_lifted_pattern(
+								&p.pattern,
+								fn_scope,
+								body_active_lifted,
+							);
+							param_init_stmts.push(format!(
+								"({lhs} = {synth} === void 0 ? ({rhs}) : {synth});"
+							));
+						}
+					} else if let BindingPattern::AssignmentPattern(ap) = &p.pattern {
+						let rhs = self.rewrite_expr_slice(
+							&ap.right,
+							fn_scope,
+							body_active_lifted,
+						);
+						if let BindingPattern::BindingIdentifier(id) = &ap.left {
+							let lhs = self
+								.resolve_lifted_ref(
+									id.name.as_str(),
+									fn_scope,
+									body_active_lifted,
+								)
+								.unwrap_or_else(|| id.name.as_str().to_owned());
+							param_init_stmts.push(format!(
+								"{lhs} = {synth} === void 0 ? ({rhs}) : {synth};"
+							));
+						} else {
+							let lhs = self.emit_lifted_pattern(
+								&ap.left,
+								fn_scope,
+								body_active_lifted,
+							);
+							param_init_stmts.push(format!(
+								"({lhs} = {synth} === void 0 ? ({rhs}) : {synth});"
+							));
+						}
+					} else {
+						let lhs = self.emit_lifted_pattern(
+							&p.pattern,
+							fn_scope,
+							body_active_lifted,
+						);
+						param_init_stmts.push(format!("({lhs} = {synth});"));
+					}
+				}
+			}
+			if let Some(rest) = &params.rest {
+				if let BindingPattern::BindingIdentifier(id) = &rest.rest.argument {
+					let name = id.name.as_str().to_owned();
+					param_names.push(name.clone());
+					param_texts.push(format!("...{name}"));
+				} else {
+					let synth = format!("__p{}", params.items.len());
+					param_texts.push(format!("...{synth}"));
+					let lhs = self.emit_lifted_pattern(
+						&rest.rest.argument,
+						fn_scope,
+						body_active_lifted,
+					);
+					param_init_stmts.push(format!("({lhs} = {synth});"));
+				}
+			}
+		} else {
+			for p in &params.items {
+				collect_binding_pattern_names(&p.pattern, &mut param_names);
+				param_texts.push(self.rewrite_param_slice(
+					p,
+					fn_scope,
+					body_active_lifted,
+				));
+			}
+			if let Some(rest) = &params.rest {
+				collect_binding_pattern_names(&rest.rest.argument, &mut param_names);
+				param_texts.push(self.rewrite_rest_param_slice(
+					rest,
+					fn_scope,
+					body_active_lifted,
+				));
+			}
+		}
+
+		let param_init_text = if param_init_stmts.is_empty() {
+			String::new()
+		} else {
+			format!("{}\n", param_init_stmts.join("\n"))
 		};
 
 		let body_code = if let Some(expr) = body_expr {
@@ -567,55 +907,21 @@ impl<'s> LiftCtx<'s> {
 					format!(", {}", param_names.join(", "))
 				};
 				format!(
-					"{{ const {fn_scope_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}{extra} }}; return ({expr_text}); }}"
+					"{{ const {fn_scope_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}{extra} }};\n{param_init_text}return ({expr_text}); }}"
 				)
 			} else {
 				format!("{{ return ({expr_text}); }}")
 			}
 		} else if let Some(body) = body_block {
-			let mut body_patches = Vec::new();
-			let mut hoisted_decls = Vec::new();
-			for stmt in &body.statements {
-				if let Statement::FunctionDeclaration(func) = stmt
-					&& let Some(id) = &func.id
-				{
-					let decl_name = id.name.as_str();
-					let (_, closure_expr) = self.lift_function_node(
-						func,
-						fn_scope,
-						body_active_lifted,
-					);
-					let target_ref = self
-						.resolve_lifted_ref(decl_name, fn_scope, body_active_lifted)
-						.unwrap_or_else(|| decl_name.to_owned());
-					let lhs = if target_ref == decl_name {
-						format!("var {decl_name}")
-					} else {
-						target_ref
-					};
-					hoisted_decls.push(format!("{lhs} = {closure_expr};"));
-					body_patches.push(Patch {
-						start: func.span.start as usize,
-						end: func.span.end as usize,
-						text: String::new(),
-					});
-				} else {
-					let mut rw = NodeRewriter {
-						ctx: self,
-						lexical_scope: fn_scope,
-						active_lifted: body_active_lifted,
-						patches: &mut body_patches,
-					};
-					rw.visit_statement(stmt);
-				}
-			}
 			let inner_start = (body.span.start as usize).saturating_add(1);
 			let inner_end = (body.span.end as usize).saturating_sub(1);
-			let inner_text = if inner_end >= inner_start {
-				apply_patches(self.source, inner_start, inner_end, &body_patches)
-			} else {
-				String::new()
-			};
+			let (hoisted_decls, inner_text) = self.rewrite_block_inner(
+				&body.statements,
+				inner_start,
+				inner_end,
+				fn_scope,
+				body_active_lifted,
+			);
 			let scope_init = if fn_scope_lifted {
 				let parent_expr = if outer_param_scope.is_some() {
 					outer_param_name.as_str()
@@ -638,7 +944,7 @@ impl<'s> LiftCtx<'s> {
 			} else {
 				format!("{}\n", hoisted_decls.join("\n"))
 			};
-			format!("{{\n{scope_init}{hoist_text}{inner_text}\n}}")
+			format!("{{\n{scope_init}{param_init_text}{hoist_text}{inner_text}\n}}")
 		} else {
 			"{}".to_owned()
 		};
@@ -732,7 +1038,8 @@ impl<'s> LiftCtx<'s> {
 		} else {
 			lexical_scope
 		};
-		if !self.scopes[target_scope].lifted {
+		let is_top_var = decl.kind == VariableDeclarationKind::Var && target_scope == 0;
+		if is_top_var || !self.scopes[target_scope].lifted {
 			let mut rw = NodeRewriter {
 				ctx: self,
 				lexical_scope,
@@ -740,6 +1047,7 @@ impl<'s> LiftCtx<'s> {
 				patches,
 			};
 			for d in &decl.declarations {
+				walk::walk_binding_pattern(&mut rw, &d.id);
 				if let Some(init) = &d.init {
 					rw.visit_expression(init);
 				}
@@ -844,13 +1152,53 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					);
 					let text = match ref_expr {
 						Some(r) => format!("{r} = {closure_expr};"),
-						None => format!("var {decl_name} = {closure_expr};"),
+						None => {
+							if self.lexical_scope == 0 {
+								format!(
+									"var {decl_name} = (globalThis.{decl_name} = {closure_expr});"
+								)
+							} else {
+								format!("var {decl_name} = {closure_expr};")
+							}
+						}
 					};
 					self.patches.push(Patch {
 						start: func.span.start as usize,
 						end: func.span.end as usize,
 						text,
 					});
+				}
+			}
+			Statement::ClassDeclaration(cls) => {
+				if let Some(id) = &cls.id
+					&& let Some(ref_expr) = self.ctx.resolve_lifted_ref(
+						id.name.as_str(),
+						self.lexical_scope,
+						self.active_lifted,
+					)
+				{
+					let cls_text =
+						self.ctx
+							.rewrite_class_slice(cls, self.lexical_scope, self.active_lifted);
+					self.patches.push(Patch {
+						start: cls.span.start as usize,
+						end: cls.span.end as usize,
+						text: format!("{ref_expr} = ({cls_text});"),
+					});
+					return;
+				}
+				walk::walk_class(self, cls);
+			}
+			Statement::BlockStatement(block) => {
+				self.visit_block_statement(block);
+			}
+			Statement::TryStatement(try_stmt) => {
+				self.visit_block_statement(&try_stmt.block);
+				if let Some(handler) = &try_stmt.handler {
+					self.visit_catch_clause(handler);
+				}
+				if let Some(finalizer) = &try_stmt.finalizer {
+					self.visit_block_statement(finalizer);
 				}
 			}
 			Statement::VariableDeclaration(decl) => {
@@ -864,6 +1212,118 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 				);
 			}
 			Statement::ForStatement(for_stmt) => {
+				if let Some(f_scope) = self
+					.ctx
+					.node_scopes
+					.get(&(for_stmt.span.start, for_stmt.span.end))
+					.copied()
+				{
+					if self.ctx.scopes[f_scope].lifted {
+						let f_var = self.ctx.scopes[f_scope].var_name.clone();
+						let parent_expr = self
+							.active_lifted
+							.map(|i| self.ctx.scopes[i].var_name.as_str())
+							.unwrap_or("null")
+							.to_owned();
+						let init_text = if let Some(ForStatementInit::VariableDeclaration(decl)) =
+							&for_stmt.init
+						{
+							let mut exprs: Vec<String> =
+								Vec::with_capacity(decl.declarations.len());
+							for d in &decl.declarations {
+								let lhs = self.ctx.emit_lifted_pattern(
+									&d.id,
+									f_scope,
+									Some(f_scope),
+								);
+								if let Some(init) = &d.init {
+									let rhs = self.ctx.rewrite_expr_slice(
+										init,
+										f_scope,
+										Some(f_scope),
+									);
+									exprs.push(format!("({lhs} = {rhs})"));
+								} else if matches!(d.id, BindingPattern::BindingIdentifier(_)) {
+									exprs.push(format!("({lhs} = void 0)"));
+								}
+							}
+							if exprs.is_empty() {
+								format!(
+									"let {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }}"
+								)
+							} else {
+								format!(
+									"let {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }}, __for_init_{f_scope} = ({})",
+									exprs.join(", ")
+								)
+							}
+						} else {
+							format!(
+								"let {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }}"
+							)
+						};
+						let test_text = for_stmt
+							.test
+							.as_ref()
+							.map(|t| {
+								self.ctx
+									.rewrite_expr_slice(t, f_scope, Some(f_scope))
+							})
+							.unwrap_or_default();
+						let clone_props: Vec<String> = self.ctx.scopes[f_scope]
+							.ordered_bindings
+							.iter()
+							.map(|b| format!("{b}: {f_var}.{b}"))
+							.collect();
+						let clone_expr = if clone_props.is_empty() {
+							format!(
+								"({f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }})"
+							)
+						} else {
+							format!(
+								"({f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {} }})",
+								clone_props.join(", ")
+							)
+						};
+						let update_text = if let Some(upd) = &for_stmt.update {
+							let upd_text = self.ctx.rewrite_expr_slice(
+								upd,
+								f_scope,
+								Some(f_scope),
+							);
+							format!("{clone_expr}, ({upd_text})")
+						} else {
+							clone_expr
+						};
+						let body_text = self.ctx.rewrite_stmt_slice(
+							&for_stmt.body,
+							f_scope,
+							Some(f_scope),
+						);
+						self.patches.push(Patch {
+							start: for_stmt.span.start as usize,
+							end: for_stmt.span.end as usize,
+							text: format!(
+								"for ({init_text}; {test_text}; {update_text}) {body_text}"
+							),
+						});
+						return;
+					}
+					let saved = self.lexical_scope;
+					self.lexical_scope = f_scope;
+					if let Some(init) = &for_stmt.init {
+						walk::walk_for_statement_init(self, init);
+					}
+					if let Some(test) = &for_stmt.test {
+						self.visit_expression(test);
+					}
+					if let Some(update) = &for_stmt.update {
+						self.visit_expression(update);
+					}
+					self.visit_statement(&for_stmt.body);
+					self.lexical_scope = saved;
+					return;
+				}
 				if let Some(init) = &for_stmt.init {
 					match init {
 						ForStatementInit::VariableDeclaration(decl) => {
@@ -888,6 +1348,65 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 				self.visit_statement(&for_stmt.body);
 			}
 			Statement::ForInStatement(for_in) => {
+				if let Some(f_scope) = self
+					.ctx
+					.node_scopes
+					.get(&(for_in.span.start, for_in.span.end))
+					.copied()
+				{
+					if self.ctx.scopes[f_scope].lifted
+						&& let ForStatementLeft::VariableDeclaration(decl) = &for_in.left
+						&& let Some(d0) = decl.declarations.first()
+					{
+						let iter_var = format!("__it_{f_scope}");
+						let f_var = self.ctx.scopes[f_scope].var_name.clone();
+						let parent_expr = self
+							.active_lifted
+							.map(|i| self.ctx.scopes[i].var_name.as_str())
+							.unwrap_or("null")
+							.to_owned();
+						let right_text = self.ctx.rewrite_expr_slice(
+							&for_in.right,
+							self.lexical_scope,
+							self.active_lifted,
+						);
+						let init_stmt = if let BindingPattern::BindingIdentifier(id) = &d0.id {
+							let bname = id.name.as_str();
+							format!(
+								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {bname}: {iter_var} }};"
+							)
+						} else {
+							let lhs = self.ctx.emit_lifted_pattern(
+								&d0.id,
+								f_scope,
+								Some(f_scope),
+							);
+							format!(
+								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n({lhs} = {iter_var});"
+							)
+						};
+						let body_text = self.ctx.rewrite_stmt_slice(
+							&for_in.body,
+							f_scope,
+							Some(f_scope),
+						);
+						self.patches.push(Patch {
+							start: for_in.span.start as usize,
+							end: for_in.span.end as usize,
+							text: format!(
+								"for (const {iter_var} in {right_text}) {{\n{init_stmt}\n{body_text}\n}}"
+							),
+						});
+						return;
+					}
+					let saved = self.lexical_scope;
+					self.lexical_scope = f_scope;
+					walk::walk_for_statement_left(self, &for_in.left);
+					self.visit_expression(&for_in.right);
+					self.visit_statement(&for_in.body);
+					self.lexical_scope = saved;
+					return;
+				}
 				match &for_in.left {
 					ForStatementLeft::VariableDeclaration(decl) => {
 						self.ctx.rewrite_var_decl(
@@ -905,6 +1424,66 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 				self.visit_statement(&for_in.body);
 			}
 			Statement::ForOfStatement(for_of) => {
+				if let Some(f_scope) = self
+					.ctx
+					.node_scopes
+					.get(&(for_of.span.start, for_of.span.end))
+					.copied()
+				{
+					if self.ctx.scopes[f_scope].lifted
+						&& let ForStatementLeft::VariableDeclaration(decl) = &for_of.left
+						&& let Some(d0) = decl.declarations.first()
+					{
+						let iter_var = format!("__it_{f_scope}");
+						let f_var = self.ctx.scopes[f_scope].var_name.clone();
+						let parent_expr = self
+							.active_lifted
+							.map(|i| self.ctx.scopes[i].var_name.as_str())
+							.unwrap_or("null")
+							.to_owned();
+						let right_text = self.ctx.rewrite_expr_slice(
+							&for_of.right,
+							self.lexical_scope,
+							self.active_lifted,
+						);
+						let init_stmt = if let BindingPattern::BindingIdentifier(id) = &d0.id {
+							let bname = id.name.as_str();
+							format!(
+								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {bname}: {iter_var} }};"
+							)
+						} else {
+							let lhs = self.ctx.emit_lifted_pattern(
+								&d0.id,
+								f_scope,
+								Some(f_scope),
+							);
+							format!(
+								"const {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n({lhs} = {iter_var});"
+							)
+						};
+						let body_text = self.ctx.rewrite_stmt_slice(
+							&for_of.body,
+							f_scope,
+							Some(f_scope),
+						);
+						let await_kw = if for_of.r#await { "await " } else { "" };
+						self.patches.push(Patch {
+							start: for_of.span.start as usize,
+							end: for_of.span.end as usize,
+							text: format!(
+								"for {await_kw}(const {iter_var} of {right_text}) {{\n{init_stmt}\n{body_text}\n}}"
+							),
+						});
+						return;
+					}
+					let saved = self.lexical_scope;
+					self.lexical_scope = f_scope;
+					walk::walk_for_statement_left(self, &for_of.left);
+					self.visit_expression(&for_of.right);
+					self.visit_statement(&for_of.body);
+					self.lexical_scope = saved;
+					return;
+				}
 				match &for_of.left {
 					ForStatementLeft::VariableDeclaration(decl) => {
 						self.ctx.rewrite_var_decl(
@@ -925,6 +1504,192 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 		}
 	}
 
+	fn visit_block_statement(&mut self, block: &BlockStatement<'ast>) {
+		if let Some(b_scope) = self
+			.ctx
+			.node_scopes
+			.get(&(block.span.start, block.span.end))
+			.copied()
+		{
+			if self.ctx.scopes[b_scope].lifted {
+				let b_var = self.ctx.scopes[b_scope].var_name.clone();
+				let parent_expr = self
+					.active_lifted
+					.map(|i| self.ctx.scopes[i].var_name.as_str())
+					.unwrap_or("null")
+					.to_owned();
+				let inner_start = (block.span.start as usize).saturating_add(1);
+				let inner_end = (block.span.end as usize).saturating_sub(1);
+				let (hoisted_decls, inner_text) = self.ctx.rewrite_block_inner(
+					&block.body,
+					inner_start,
+					inner_end,
+					b_scope,
+					Some(b_scope),
+				);
+				let hoist_text = if hoisted_decls.is_empty() {
+					String::new()
+				} else {
+					format!("{}\n", hoisted_decls.join("\n"))
+				};
+				self.patches.push(Patch {
+					start: block.span.start as usize,
+					end: block.span.end as usize,
+					text: format!(
+						"{{\nconst {b_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n{hoist_text}{inner_text}\n}}"
+					),
+				});
+				return;
+			}
+			let saved = self.lexical_scope;
+			self.lexical_scope = b_scope;
+			for stmt in &block.body {
+				self.visit_statement(stmt);
+			}
+			self.lexical_scope = saved;
+			return;
+		}
+		walk::walk_block_statement(self, block);
+	}
+
+	fn visit_catch_clause(&mut self, catch: &CatchClause<'ast>) {
+		if let Some(c_scope) = self
+			.ctx
+			.node_scopes
+			.get(&(catch.span.start, catch.span.end))
+			.copied()
+		{
+			if self.ctx.scopes[c_scope].lifted {
+				let c_var = self.ctx.scopes[c_scope].var_name.clone();
+				let parent_expr = self
+					.active_lifted
+					.map(|i| self.ctx.scopes[i].var_name.as_str())
+					.unwrap_or("null")
+					.to_owned();
+				let (header, init_stmt) = if let Some(param) = &catch.param {
+					let synth = format!("__err_{c_scope}");
+					let init = if let BindingPattern::BindingIdentifier(id) = &param.pattern {
+						let bname = id.name.as_str();
+						format!(
+							"const {c_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}, {bname}: {synth} }};\n"
+						)
+					} else {
+						let lhs = self.ctx.emit_lifted_pattern(
+							&param.pattern,
+							c_scope,
+							Some(c_scope),
+						);
+						format!(
+							"const {c_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n({lhs} = {synth});\n"
+						)
+					};
+					(format!("catch ({synth})"), init)
+				} else {
+					(
+						"catch".to_owned(),
+						format!(
+							"const {c_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr} }};\n"
+						),
+					)
+				};
+				let inner_start = (catch.body.span.start as usize).saturating_add(1);
+				let inner_end = (catch.body.span.end as usize).saturating_sub(1);
+				let (hoisted_decls, inner_text) = self.ctx.rewrite_block_inner(
+					&catch.body.body,
+					inner_start,
+					inner_end,
+					c_scope,
+					Some(c_scope),
+				);
+				let hoist_text = if hoisted_decls.is_empty() {
+					String::new()
+				} else {
+					format!("{}\n", hoisted_decls.join("\n"))
+				};
+				self.patches.push(Patch {
+					start: catch.span.start as usize,
+					end: catch.span.end as usize,
+					text: format!("{header} {{\n{init_stmt}{hoist_text}{inner_text}\n}}"),
+				});
+				return;
+			}
+			let saved = self.lexical_scope;
+			self.lexical_scope = c_scope;
+			for stmt in &catch.body.body {
+				self.visit_statement(stmt);
+			}
+			self.lexical_scope = saved;
+			return;
+		}
+		walk::walk_catch_clause(self, catch);
+	}
+
+	fn visit_function(&mut self, func: &Function<'ast>, _flags: oxc::syntax::scope::ScopeFlags) {
+		if let Some(f_scope) = self
+			.ctx
+			.node_scopes
+			.get(&(func.span.start, func.span.end))
+			.copied()
+		{
+			let lifted = self.ctx.scopes[f_scope].lifted;
+			let active = if lifted {
+				Some(f_scope)
+			} else {
+				self.active_lifted
+			};
+			let saved_lex = self.lexical_scope;
+			let saved_act = self.active_lifted;
+			self.lexical_scope = f_scope;
+			self.active_lifted = active;
+			if lifted {
+				if let Some(body) = &func.body {
+					let f_var = self.ctx.scopes[f_scope].var_name.clone();
+					let parent_expr = saved_act
+						.map(|i| self.ctx.scopes[i].var_name.as_str())
+						.unwrap_or("null")
+						.to_owned();
+					let mut param_names = Vec::new();
+					collect_formal_params_names(&func.params, &mut param_names);
+					let extra = if param_names.is_empty() {
+						String::new()
+					} else {
+						format!(", {}", param_names.join(", "))
+					};
+					let inner_start = (body.span.start as usize).saturating_add(1);
+					let inner_end = (body.span.end as usize).saturating_sub(1);
+					let (hoisted_decls, inner_text) = self.ctx.rewrite_block_inner(
+						&body.statements,
+						inner_start,
+						inner_end,
+						f_scope,
+						Some(f_scope),
+					);
+					let hoist_text = if hoisted_decls.is_empty() {
+						String::new()
+					} else {
+						format!("{}\n", hoisted_decls.join("\n"))
+					};
+					self.patches.push(Patch {
+						start: body.span.start as usize,
+						end: body.span.end as usize,
+						text: format!(
+							"{{\nconst {f_var} = {{ {STOMP_SCOPE_TAG_KEY}: 1, $parent: {parent_expr}{extra} }};\n{hoist_text}{inner_text}\n}}"
+						),
+					});
+				}
+			} else {
+				walk::walk_formal_parameters(self, &func.params);
+				if let Some(body) = &func.body {
+					walk::walk_function_body(self, body);
+				}
+			}
+			self.lexical_scope = saved_lex;
+			self.active_lifted = saved_act;
+			return;
+		}
+		walk::walk_function(self, func, _flags);
+	}
+
 	fn visit_object_property(&mut self, prop: &ObjectProperty<'ast>) {
 		if prop.shorthand {
 			if let Expression::Identifier(id) = &prop.value {
@@ -940,6 +1705,34 @@ impl<'a, 's, 'ast> Visit<'ast> for NodeRewriter<'a, 's> {
 					});
 				}
 			}
+			return;
+		}
+		if prop.method
+			&& let Expression::FunctionExpression(func) = &prop.value
+		{
+			let (_, closure_expr) =
+				self.ctx
+					.lift_function_node(func, self.lexical_scope, self.active_lifted);
+			let key_text = if prop.computed {
+				if let Some(expr) = prop.key.as_expression() {
+					format!(
+						"[{}]",
+						self.ctx
+							.rewrite_expr_slice(expr, self.lexical_scope, self.active_lifted)
+					)
+				} else {
+					let s = prop.key.span();
+					format!("[{}]", &self.ctx.source[s.start as usize..s.end as usize])
+				}
+			} else {
+				let s = prop.key.span();
+				self.ctx.source[s.start as usize..s.end as usize].to_owned()
+			};
+			self.patches.push(Patch {
+				start: prop.span.start as usize,
+				end: prop.span.end as usize,
+				text: format!("{key_text}: {closure_expr}"),
+			});
 			return;
 		}
 		walk::walk_object_property(self, prop);
@@ -1020,7 +1813,8 @@ pub fn lift_scopes_for_suspend(source: &str, script_id: &str) -> LiftResult {
 	let program = &ret.program;
 
 	// Pass 1: Scope analysis
-	let mut analyzer = ScopeAnalyzer::new();
+	let root_var_name = format!("$s0_{}", hash_source_hex8(source));
+	let mut analyzer = ScopeAnalyzer::new(root_var_name);
 	for stmt in &program.body {
 		analyzer.visit_statement(stmt);
 	}
@@ -1035,7 +1829,7 @@ pub fn lift_scopes_for_suspend(source: &str, script_id: &str) -> LiftResult {
 	}
 
 	for scope in &mut analyzer.scopes {
-		if scope.has_nested_function && (!scope.bindings.is_empty() || scope.is_program) {
+		if scope.has_nested_function && !scope.bindings.is_empty() {
 			scope.lifted = true;
 		}
 	}
@@ -1065,8 +1859,11 @@ pub fn lift_scopes_for_suspend(source: &str, script_id: &str) -> LiftResult {
 			let decl_name = id.name.as_str();
 			let (_, closure_expr) = ctx.lift_function_node(func, 0, root_active);
 			let ref_expr = ctx.resolve_lifted_ref(decl_name, 0, root_active);
-			let lhs = ref_expr.unwrap_or_else(|| format!("var {decl_name}"));
-			root_hoisted_decls.push(format!("{lhs} = {closure_expr};"));
+			let stmt_text = match ref_expr {
+				Some(lhs) => format!("{lhs} = {closure_expr};"),
+				None => format!("var {decl_name} = (globalThis.{decl_name} = {closure_expr});"),
+			};
+			root_hoisted_decls.push(stmt_text);
 			root_patches.push(Patch {
 				start: func.span.start as usize,
 				end: func.span.end as usize,

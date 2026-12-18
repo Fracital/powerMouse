@@ -40,15 +40,17 @@ export const PB_ENTRY_TYPE = {
 	FONT: 0x04,
 	ICON: 0x05,
 	CACHE_HIT_ACK: 0x06,
+	MANIFEST: 0x07,
 	DOM_SNAPSHOT: 0x09,
 	STATE_HYDRATE: 0x0a,
 	WASM_HEAP: 0x0b,
 	WS_HANDOFF: 0x0c,
-	/** Ready-state marker (see src/readyStateWire.ts). Ids 0x07 and 0x08 stay free. */
+	/** Ready-state marker (see src/readyStateWire.ts). Id 0x08 stays free. */
 	READY_STATE: 0x0d,
 	TRAILER: 0xff,
 } as const;
 
+export const ENTRY_MANIFEST = PB_ENTRY_TYPE.MANIFEST;
 export const ENTRY_DOM_SNAPSHOT = PB_ENTRY_TYPE.DOM_SNAPSHOT;
 export const ENTRY_STATE_HYDRATE = PB_ENTRY_TYPE.STATE_HYDRATE;
 export const ENTRY_WASM_HEAP = PB_ENTRY_TYPE.WASM_HEAP;
@@ -121,6 +123,8 @@ export interface DomSnapshotPayload {
 	html: string;
 	title: string;
 	finalUrl: string;
+	themeColor?: string;
+	colorScheme?: string;
 	executedScripts: string[];
 	inlineStyles: string[];
 	ssrNodeCount: number;
@@ -456,6 +460,12 @@ export function decodeDomSnapshotPayload(
 		html: typeof raw.html === 'string' ? raw.html : '',
 		title: typeof raw.title === 'string' ? raw.title : '',
 		finalUrl: typeof raw.finalUrl === 'string' ? raw.finalUrl : '',
+		...(typeof raw.themeColor === 'string' && raw.themeColor
+			? { themeColor: raw.themeColor }
+			: {}),
+		...(typeof raw.colorScheme === 'string' && raw.colorScheme
+			? { colorScheme: raw.colorScheme }
+			: {}),
 		executedScripts: Array.isArray(raw.executedScripts)
 			? raw.executedScripts.map((s) => String(s))
 			: [],
@@ -464,6 +474,36 @@ export function decodeDomSnapshotPayload(
 			: [],
 		ssrNodeCount: typeof raw.ssrNodeCount === 'number' ? raw.ssrNodeCount : 0,
 	};
+}
+
+/**
+ * Encode `ENTRY_MANIFEST` (`0x07`) payload as UTF-8 newline-separated URLs with `#hash` stripped.
+ */
+export function encodeManifestPayload(urls: ReadonlyArray<string>): Uint8Array {
+	const cleaned: string[] = [];
+	for (const raw of urls) {
+		const trimmed = raw.trim();
+		const hashIdx = trimmed.indexOf('#');
+		const norm = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+		if (norm) cleaned.push(norm);
+	}
+	return textEncoder.encode(cleaned.join('\n'));
+}
+
+/**
+ * Decode `ENTRY_MANIFEST` (`0x07`) payload into normalized URLs with `#hash` stripped.
+ */
+export function decodeManifestPayload(bytes: Uint8Array): string[] {
+	const text = textDecoder.decode(bytes);
+	const out: string[] = [];
+	for (const line of text.split('\n')) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		const hashIdx = trimmed.indexOf('#');
+		const norm = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+		if (norm) out.push(norm);
+	}
+	return out;
 }
 
 export function encodeStateHydratePayload(

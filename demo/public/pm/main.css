@@ -1335,10 +1335,12 @@ body:not(.recents) .frames > .frame.hidden {
    mode. Under a frame is Canvas in that scheme: a page whose own scheme is
    the frame's has a transparent canvas, which is Chrome's (white, or #121212
    dark) only over that; with another scheme Chrome paints the page's own */
-:root[data-pm-page-scheme='light'] iframe {
+:root[data-pm-page-scheme='light'] iframe,
+:root[data-pm-page-scheme='light'] .frame[data-render-engine='shadow'] {
 	color-scheme: light;
 }
-:root[data-pm-page-scheme='dark'] iframe {
+:root[data-pm-page-scheme='dark'] iframe,
+:root[data-pm-page-scheme='dark'] .frame[data-render-engine='shadow'] {
 	color-scheme: dark;
 }
 

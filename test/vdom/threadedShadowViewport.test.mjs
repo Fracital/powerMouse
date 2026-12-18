@@ -2043,7 +2043,10 @@ test('ShadowFrame: POST form navigation passthrough, target=_blank forwarding, a
 			'utf8',
 		);
 		assert.match(controllerTs, /preservedContentType/);
-		assert.match(controllerTs, /options\.onUrlChange\?\.\(res\.finalUrl\)/);
+		assert.match(
+			controllerTs,
+			/options\.onUrlChange\?\.\(res\.finalUrl(?:,\s*\{\s*replace:\s*true\s*\})?\)/,
+		);
 	} finally {
 		frame.dispose();
 	}

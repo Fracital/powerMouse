@@ -212,10 +212,11 @@ async function synthetic(over = {}) {
 }
 
 test('READY_STATE is entry id 13 and the free ids stay free', () => {
+	assert.equal(PB_ENTRY_TYPE.MANIFEST, 0x07);
 	assert.equal(PB_ENTRY_TYPE.READY_STATE, 0x0d);
 	const used = Object.values(PB_ENTRY_TYPE);
 	assert.equal(new Set(used).size, used.length);
-	assert.ok(!used.includes(0x07) && !used.includes(0x08));
+	assert.ok(!used.includes(0x08));
 });
 
 test('a well formed ready bundle verifies and the marker round trips', async () => {

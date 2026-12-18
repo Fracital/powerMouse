@@ -123,6 +123,22 @@ pub fn parse_viewport_hints(headers: &[(String, String)]) -> ViewportHints {
     hints
 }
 
+/// Extract preferred color scheme (`"dark"` or `"light"`) from Client Hints headers.
+pub fn parse_color_scheme_hint(headers: &[(String, String)]) -> Option<&'static str> {
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("sec-ch-prefers-color-scheme") {
+            let trimmed = v.trim();
+            if trimmed.eq_ignore_ascii_case("dark") {
+                return Some("dark");
+            }
+            if trimmed.eq_ignore_ascii_case("light") {
+                return Some("light");
+            }
+        }
+    }
+    None
+}
+
 /// Select the best candidate URL from an HTML `srcset` attribute for `viewport`.
 pub fn select_srcset_candidate(srcset: &str, viewport: ViewportHints) -> Option<String> {
     let mut width_candidates: Vec<(f32, String)> = Vec::new();
@@ -213,10 +229,41 @@ fn matches_picture_media(media: &str, viewport: ViewportHints) -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrossOriginMode {
+    #[default]
+    None,
+    Anonymous,
+    UseCredentials,
+}
+
+impl CrossOriginMode {
+    fn rank(self) -> u8 {
+        match self {
+            CrossOriginMode::None => 0,
+            CrossOriginMode::Anonymous => 1,
+            CrossOriginMode::UseCredentials => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredResource {
     pub entry_type: u8,
     pub url: String,
+    pub crossorigin: CrossOriginMode,
+    pub is_module: bool,
+}
+
+fn parse_crossorigin_attr(attrs: &[(String, String)]) -> CrossOriginMode {
+    let Some(val) = find_attr(attrs, "crossorigin") else {
+        return CrossOriginMode::None;
+    };
+    if val.trim().eq_ignore_ascii_case("use-credentials") {
+        CrossOriginMode::UseCredentials
+    } else {
+        CrossOriginMode::Anonymous
+    }
 }
 
 fn unescape_html_attr(raw: &str) -> String {
@@ -244,9 +291,12 @@ fn resolve_http_url(base: &Url, raw: &str) -> Option<String> {
     {
         return None;
     }
-    let resolved = base.join(trimmed).ok()?;
+    let mut resolved = base.join(trimmed).ok()?;
     match resolved.scheme() {
-        "http" | "https" => Some(resolved.into()),
+        "http" | "https" => {
+            resolved.set_fragment(None);
+            Some(resolved.into())
+        }
         _ => None,
     }
 }
@@ -486,12 +536,18 @@ pub fn discover_html_subresources_with_viewport(
                     next_order: &mut usize,
                     priority: u8,
                     entry_type: u8,
-                    url: String| {
+                    url: String,
+                    crossorigin: CrossOriginMode,
+                    is_module: bool| {
         if let Some(&idx) = seen.get(&url) {
             if priority < candidates[idx].priority {
                 candidates[idx].priority = priority;
                 candidates[idx].res.entry_type = entry_type;
             }
+            if crossorigin.rank() > candidates[idx].res.crossorigin.rank() {
+                candidates[idx].res.crossorigin = crossorigin;
+            }
+            candidates[idx].res.is_module |= is_module;
             return;
         }
         if candidates.len() >= candidate_cap {
@@ -504,7 +560,12 @@ pub fn discover_html_subresources_with_viewport(
         candidates.push(Candidate {
             priority,
             order,
-            res: DiscoveredResource { entry_type, url },
+            res: DiscoveredResource {
+                entry_type,
+                url,
+                crossorigin,
+                is_module,
+            },
         });
     };
 
@@ -548,10 +609,18 @@ pub fn discover_html_subresources_with_viewport(
         let attr_slice = &html[name_end..tag_end];
         i = tag_end + 1;
 
+        let mut parsed_attrs: Option<Vec<(String, String)>> = None;
+        fn get_attrs<'a>(
+            parsed_attrs: &'a mut Option<Vec<(String, String)>>,
+            attr_slice: &[u8],
+        ) -> &'a [(String, String)] {
+            parsed_attrs.get_or_insert_with(|| parse_attributes(attr_slice))
+        }
+
         match tag_name.as_str() {
             "base" => {
-                let attrs = parse_attributes(attr_slice);
-                if let Some(href) = find_attr(&attrs, "href") {
+                let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                if let Some(href) = find_attr(attrs, "href") {
                     if let Ok(new_base) = base.join(href.trim()) {
                         if matches!(new_base.scheme(), "http" | "https") {
                             base = new_base;
@@ -560,63 +629,76 @@ pub fn discover_html_subresources_with_viewport(
                 }
             }
             "link" => {
-                let attrs = parse_attributes(attr_slice);
-                let rel = find_attr(&attrs, "rel").unwrap_or("").to_ascii_lowercase();
-                let href = find_attr(&attrs, "href").unwrap_or("");
-                if href.is_empty() {
-                    continue;
-                }
-                let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
-                let mut entry_type = None;
-                let mut prio = 3u8;
-                if rel_tokens.contains(&"stylesheet") {
-                    if (flags & FLAG_CSS) != 0 {
-                        entry_type = Some(ENTRY_CSS);
-                        prio = 0;
-                    }
-                } else if rel_tokens.contains(&"icon")
-                    || rel_tokens.contains(&"apple-touch-icon")
-                    || rel_tokens.contains(&"apple-touch-icon-precomposed")
-                {
-                    if (flags & FLAG_ICONS) != 0 {
-                        entry_type = Some(ENTRY_ICON);
-                        prio = 1;
-                    }
-                } else if rel_tokens.contains(&"preload") || rel_tokens.contains(&"modulepreload") {
-                    // Notice: rel="prefetch" is intentionally excluded from 1-RTT critical bundling.
-                    let as_attr = find_attr(&attrs, "as").unwrap_or("").to_ascii_lowercase();
-                    if rel_tokens.contains(&"modulepreload") || as_attr == "script" {
-                        if (flags & FLAG_JS) != 0 {
-                            entry_type = Some(ENTRY_JS);
-                            prio = 3;
+                let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                let rel = find_attr(attrs, "rel").unwrap_or("").to_ascii_lowercase();
+                let href = find_attr(attrs, "href").unwrap_or("");
+                if !href.is_empty() {
+                    let rel_tokens: Vec<&str> = rel.split_whitespace().collect();
+                    let mut entry_type = None;
+                    let mut prio = 3u8;
+                    let crossorigin = parse_crossorigin_attr(attrs);
+                    let is_module = rel_tokens.contains(&"modulepreload");
+                    if rel_tokens.contains(&"stylesheet") {
+                        if (flags & FLAG_CSS) != 0 {
+                            entry_type = Some(ENTRY_CSS);
+                            prio = 0;
                         }
-                    } else if as_attr == "style" && (flags & FLAG_CSS) != 0 {
-                        entry_type = Some(ENTRY_CSS);
-                        prio = 0;
-                    } else if as_attr == "font" && (flags & FLAG_FONTS) != 0 {
-                        entry_type = Some(ENTRY_FONT);
-                        prio = 0;
-                    } else if as_attr == "image" && (flags & FLAG_ICONS) != 0 {
-                        entry_type = Some(ENTRY_ICON);
-                        prio = 1;
+                    } else if rel_tokens.contains(&"icon")
+                        || rel_tokens.contains(&"mask-icon")
+                        || rel_tokens.contains(&"apple-touch-icon")
+                        || rel_tokens.contains(&"apple-touch-icon-precomposed")
+                    {
+                        if (flags & FLAG_ICONS) != 0 {
+                            entry_type = Some(ENTRY_ICON);
+                            prio = 1;
+                        }
+                    } else if rel_tokens.contains(&"preload") || is_module {
+                        // Notice: rel="prefetch" is intentionally excluded from 1-RTT critical bundling.
+                        let as_attr = find_attr(attrs, "as").unwrap_or("").to_ascii_lowercase();
+                        if is_module || as_attr == "script" {
+                            if (flags & FLAG_JS) != 0 {
+                                entry_type = Some(ENTRY_JS);
+                                prio = 3;
+                            }
+                        } else if as_attr == "style" && (flags & FLAG_CSS) != 0 {
+                            entry_type = Some(ENTRY_CSS);
+                            prio = 0;
+                        } else if as_attr == "font" && (flags & FLAG_FONTS) != 0 {
+                            entry_type = Some(ENTRY_FONT);
+                            prio = 0;
+                        } else if as_attr == "image" && (flags & FLAG_ICONS) != 0 {
+                            entry_type = Some(ENTRY_ICON);
+                            prio = 1;
+                        }
                     }
-                }
-                if let Some(et) = entry_type {
-                    if let Some(resolved) = resolve_http_url(&base, href) {
-                        push_res(&mut candidates, &mut seen, &mut next_order, prio, et, resolved);
+                    if let Some(et) = entry_type {
+                        if let Some(resolved) = resolve_http_url(&base, href) {
+                            push_res(
+                                &mut candidates,
+                                &mut seen,
+                                &mut next_order,
+                                prio,
+                                et,
+                                resolved,
+                                crossorigin,
+                                is_module,
+                            );
+                        }
                     }
                 }
             }
             "script" => {
-                let attrs = parse_attributes(attr_slice);
                 if (flags & FLAG_JS) != 0 {
-                    if let Some(src) = find_attr(&attrs, "src") {
-                        let script_type = find_attr(&attrs, "type").unwrap_or("").to_ascii_lowercase();
+                    let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                    if let Some(src) = find_attr(attrs, "src") {
+                        let script_type = find_attr(attrs, "type").unwrap_or("").to_ascii_lowercase();
+                        let is_module = script_type == "module";
                         let executable = script_type.is_empty()
-                            || script_type == "module"
+                            || is_module
                             || script_type.contains("javascript")
                             || script_type.contains("ecmascript");
                         if executable {
+                            let crossorigin = parse_crossorigin_attr(attrs);
                             if let Some(resolved) = resolve_http_url(&base, src) {
                                 push_res(
                                     &mut candidates,
@@ -625,6 +707,8 @@ pub fn discover_html_subresources_with_viewport(
                                     2,
                                     ENTRY_JS,
                                     resolved,
+                                    crossorigin,
+                                    is_module,
                                 );
                             }
                         }
@@ -658,6 +742,8 @@ pub fn discover_html_subresources_with_viewport(
                                 prio,
                                 r.entry_type,
                                 r.url,
+                                r.crossorigin,
+                                r.is_module,
                             );
                         }
                     }
@@ -670,9 +756,9 @@ pub fn discover_html_subresources_with_viewport(
             }
             "source" => {
                 if (flags & FLAG_ICONS) != 0 {
-                    let attrs = parse_attributes(attr_slice);
-                    if let Some(srcset) = find_attr(&attrs, "srcset") {
-                        let media = find_attr(&attrs, "media").unwrap_or("");
+                    let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                    if let Some(srcset) = find_attr(attrs, "srcset") {
+                        let media = find_attr(attrs, "media").unwrap_or("");
                         if matches_picture_media(media, viewport) {
                             if let Some(chosen) = select_srcset_candidate(srcset, viewport) {
                                 if let Some(resolved) = resolve_http_url(&base, &chosen) {
@@ -683,6 +769,8 @@ pub fn discover_html_subresources_with_viewport(
                                         1,
                                         ENTRY_ICON,
                                         resolved,
+                                        CrossOriginMode::None,
+                                        false,
                                     );
                                 }
                             }
@@ -692,14 +780,15 @@ pub fn discover_html_subresources_with_viewport(
             }
             "img" => {
                 if (flags & FLAG_ICONS) != 0 {
-                    let attrs = parse_attributes(attr_slice);
-                    let loading = find_attr(&attrs, "loading").unwrap_or("").to_ascii_lowercase();
+                    let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                    let crossorigin = parse_crossorigin_attr(attrs);
+                    let loading = find_attr(attrs, "loading").unwrap_or("").to_ascii_lowercase();
                     // Skip generic below-the-fold lazy images on `src`, while still eagerly
                     // discovering `data-src` / `data-lazy-src` for instant ad/hero hydration.
                     if loading != "lazy" {
-                        let chosen = find_attr(&attrs, "srcset")
+                        let chosen = find_attr(attrs, "srcset")
                             .and_then(|ss| select_srcset_candidate(ss, viewport))
-                            .or_else(|| find_attr(&attrs, "src").map(|s| s.to_owned()));
+                            .or_else(|| find_attr(attrs, "src").map(|s| s.to_owned()));
                         if let Some(src) = chosen {
                             if let Some(resolved) = resolve_http_url(&base, &src) {
                                 push_res(
@@ -709,12 +798,14 @@ pub fn discover_html_subresources_with_viewport(
                                     1,
                                     ENTRY_ICON,
                                     resolved,
+                                    crossorigin,
+                                    false,
                                 );
                             }
                         }
                     }
                     for lazy_attr in ["data-src", "data-lazy-src"] {
-                        if let Some(src) = find_attr(&attrs, lazy_attr) {
+                        if let Some(src) = find_attr(attrs, lazy_attr) {
                             if let Some(resolved) = resolve_http_url(&base, src) {
                                 push_res(
                                     &mut candidates,
@@ -723,6 +814,29 @@ pub fn discover_html_subresources_with_viewport(
                                     1,
                                     ENTRY_ICON,
                                     resolved,
+                                    crossorigin,
+                                    false,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            "image" | "use" => {
+                if (flags & FLAG_ICONS) != 0 {
+                    let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+                    for attr_name in ["href", "xlink:href"] {
+                        if let Some(href) = find_attr(attrs, attr_name) {
+                            if let Some(resolved) = resolve_http_url(&base, href) {
+                                push_res(
+                                    &mut candidates,
+                                    &mut seen,
+                                    &mut next_order,
+                                    1,
+                                    ENTRY_ICON,
+                                    resolved,
+                                    CrossOriginMode::None,
+                                    false,
                                 );
                             }
                         }
@@ -730,6 +844,54 @@ pub fn discover_html_subresources_with_viewport(
                 }
             }
             _ => {}
+        }
+
+        // Scan inline `style="..."` and legacy `background="..."` on any element.
+        let need_style = (flags & (FLAG_ICONS | FLAG_FONTS | FLAG_CSS)) != 0
+            && find_ascii_case_insensitive(attr_slice, 0, b"style").is_some();
+        let need_bg = (flags & FLAG_ICONS) != 0
+            && find_ascii_case_insensitive(attr_slice, 0, b"background").is_some();
+        if need_style || need_bg {
+            let attrs = get_attrs(&mut parsed_attrs, attr_slice);
+            if need_bg {
+                if let Some(bg) = find_attr(attrs, "background") {
+                    if let Some(resolved) = resolve_http_url(&base, bg) {
+                        push_res(
+                            &mut candidates,
+                            &mut seen,
+                            &mut next_order,
+                            1,
+                            ENTRY_ICON,
+                            resolved,
+                            CrossOriginMode::None,
+                            false,
+                        );
+                    }
+                }
+            }
+            if need_style {
+                if let Some(style_val) = find_attr(attrs, "style") {
+                    let style_sub = discover_css_subresources(
+                        style_val.as_bytes(),
+                        base.as_str(),
+                        flags,
+                        candidate_cap,
+                    );
+                    for r in style_sub {
+                        let prio = if r.entry_type == ENTRY_ICON { 1 } else { 0 };
+                        push_res(
+                            &mut candidates,
+                            &mut seen,
+                            &mut next_order,
+                            prio,
+                            r.entry_type,
+                            r.url,
+                            r.crossorigin,
+                            r.is_module,
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -742,6 +904,8 @@ pub fn discover_html_subresources_with_viewport(
                 1,
                 ENTRY_ICON,
                 media_url,
+                CrossOriginMode::None,
+                false,
             );
         }
     }
@@ -829,7 +993,24 @@ fn extract_css_url_arg(s: &str, start: usize) -> Option<(String, usize)> {
     }
 }
 
-fn classify_css_url_asset(resolved_url: &str, flags: u8) -> Option<u8> {
+fn is_extensionless_image_cdn(resolved_url: &str) -> bool {
+    let Ok(u) = Url::parse(resolved_url) else {
+        return false;
+    };
+    let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+    let path = u.path().to_ascii_lowercase();
+    host == "yt3.ggpht.com"
+        || host.ends_with(".ggpht.com")
+        || host == "lh3.googleusercontent.com"
+        || (host.ends_with(".googleusercontent.com") && !path.ends_with(".js") && !path.ends_with(".css"))
+        || path.starts_with("/_next/image")
+}
+
+fn classify_css_url_asset_with_context(
+    resolved_url: &str,
+    flags: u8,
+    in_image_context: bool,
+) -> Option<u8> {
     let path = resolved_url
         .split(['?', '#'])
         .next()
@@ -842,6 +1023,15 @@ fn classify_css_url_asset(resolved_url: &str, flags: u8) -> Option<u8> {
     {
         return ((flags & FLAG_FONTS) != 0).then_some(ENTRY_FONT);
     }
+    if path.ends_with(".eot")
+        || path.ends_with(".css")
+        || path.ends_with(".js")
+        || path.ends_with(".mjs")
+        || path.ends_with(".json")
+        || path.ends_with(".map")
+    {
+        return None;
+    }
     if path.ends_with(".svg")
         || path.ends_with(".png")
         || path.ends_with(".webp")
@@ -850,10 +1040,155 @@ fn classify_css_url_asset(resolved_url: &str, flags: u8) -> Option<u8> {
         || path.ends_with(".gif")
         || path.ends_with(".ico")
         || path.ends_with(".avif")
+        || path.ends_with(".bmp")
+        || path.ends_with(".apng")
     {
         return ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON);
     }
+    if in_image_context || is_extensionless_image_cdn(resolved_url) {
+        return ((flags & FLAG_ICONS) != 0).then_some(ENTRY_ICON);
+    }
     None
+}
+
+#[allow(dead_code)]
+fn classify_css_url_asset(resolved_url: &str, flags: u8) -> Option<u8> {
+    classify_css_url_asset_with_context(resolved_url, flags, false)
+}
+
+fn current_css_prop(clean: &str, decl_start: usize, pos: usize) -> Option<String> {
+    if decl_start >= pos || pos > clean.len() {
+        return None;
+    }
+    let slice = &clean[decl_start..pos];
+    let colon = slice.find(':')?;
+    let prop = slice[..colon].trim();
+    if prop.is_empty()
+        || !prop
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(prop.to_ascii_lowercase())
+}
+
+fn is_image_css_property(prop: &str) -> bool {
+    prop.starts_with("background")
+        || prop.starts_with("mask")
+        || prop.starts_with("-webkit-mask")
+        || prop == "content"
+        || prop == "list-style-image"
+        || prop == "list-style"
+        || prop.starts_with("border-image")
+}
+
+fn is_css_fn_boundary(bytes: &[u8], i: usize) -> bool {
+    i == 0
+        || !(bytes[i - 1].is_ascii_alphanumeric()
+            || bytes[i - 1] == b'-'
+            || bytes[i - 1] == b'_')
+}
+
+fn parse_image_set_items(
+    clean: &str,
+    start_after_paren: usize,
+    base: &Url,
+    flags: u8,
+    max_items: usize,
+    out: &mut Vec<DiscoveredResource>,
+    seen: &mut HashSet<String>,
+) -> usize {
+    let bytes = clean.as_bytes();
+    let mut i = start_after_paren;
+    let mut depth = 1usize;
+
+    while i < bytes.len() && depth > 0 {
+        let b = bytes[i];
+        if b == b'(' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if b == b')' {
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if depth == 1 && (b == b'"' || b == b'\'') {
+            let q = b;
+            i += 1;
+            let s_start = i;
+            while i < bytes.len() && bytes[i] != q {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let raw_str = &clean[s_start..i];
+            if i < bytes.len() {
+                i += 1;
+            }
+            if out.len() < max_items && (flags & (FLAG_ICONS | FLAG_FONTS)) != 0 {
+                if let Some(resolved) = resolve_http_url(base, raw_str) {
+                    if let Some(et) = classify_css_url_asset_with_context(&resolved, flags, true) {
+                        if seen.insert(resolved.clone()) {
+                            out.push(DiscoveredResource {
+                                entry_type: et,
+                                url: resolved,
+                                crossorigin: CrossOriginMode::None,
+                                is_module: false,
+                            });
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            // Skip quoted string inside nested function such as type("image/webp").
+            let q = b;
+            i += 1;
+            while i < bytes.len() && bytes[i] != q {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        if depth == 1
+            && i + 4 <= bytes.len()
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
+            && is_css_fn_boundary(bytes, i)
+        {
+            if let Some((u, next_i)) = extract_css_url_arg(clean, i + 4) {
+                if out.len() < max_items && (flags & (FLAG_ICONS | FLAG_FONTS)) != 0 {
+                    if let Some(resolved) = resolve_http_url(base, &u) {
+                        if let Some(et) = classify_css_url_asset_with_context(&resolved, flags, true) {
+                            if seen.insert(resolved.clone()) {
+                                out.push(DiscoveredResource {
+                                    entry_type: et,
+                                    url: resolved,
+                                    crossorigin: CrossOriginMode::None,
+                                    is_module: false,
+                                });
+                            }
+                        }
+                    }
+                }
+                i = next_i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    i
 }
 
 /// Discover `@import` stylesheets, `@font-face` `url(...)` fonts, and critical CSS `url(...)` icons/images.
@@ -873,18 +1208,29 @@ pub fn discover_css_subresources(
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut i = 0;
+    let mut decl_start = 0usize;
 
     let push_res = |out: &mut Vec<DiscoveredResource>,
                     seen: &mut HashSet<String>,
                     entry_type: u8,
                     url: String| {
         if out.len() < max_items && seen.insert(url.clone()) {
-            out.push(DiscoveredResource { entry_type, url });
+            out.push(DiscoveredResource {
+                entry_type,
+                url,
+                crossorigin: CrossOriginMode::None,
+                is_module: false,
+            });
         }
     };
 
     while i < bytes.len() && out.len() < max_items {
-        // Skip quoted strings outside url(...) so e.g. content: "url(a.png)" is not mistaken for an asset.
+        if bytes[i] == b';' || bytes[i] == b'{' || bytes[i] == b'}' {
+            decl_start = i + 1;
+            i += 1;
+            continue;
+        }
+        // Skip quoted strings outside url(...) / image-set(...) so e.g. content: "url(a.png)" is not mistaken for an asset.
         if bytes[i] == b'"' || bytes[i] == b'\'' {
             let q = bytes[i];
             i += 1;
@@ -1009,21 +1355,46 @@ pub fn discover_css_subresources(
                             push_res(&mut out, &mut seen, ENTRY_FONT, resolved);
                         }
                     }
+                    decl_start = j;
                     i = j;
                     continue;
                 }
             }
         } else if (flags & (FLAG_ICONS | FLAG_FONTS)) != 0
+            && ((i + 18 <= bytes.len()
+                && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
+                && is_css_fn_boundary(bytes, i))
+                || (i + 10 <= bytes.len()
+                    && bytes[i..i + 10].eq_ignore_ascii_case(b"image-set(")
+                    && is_css_fn_boundary(bytes, i)))
+        {
+            let fn_len = if bytes[i..].len() >= 18
+                && bytes[i..i + 18].eq_ignore_ascii_case(b"-webkit-image-set(")
+            {
+                18
+            } else {
+                10
+            };
+            i = parse_image_set_items(
+                &clean,
+                i + fn_len,
+                &base,
+                flags,
+                max_items,
+                &mut out,
+                &mut seen,
+            );
+            continue;
+        } else if (flags & (FLAG_ICONS | FLAG_FONTS)) != 0
             && i + 4 <= bytes.len()
             && bytes[i..i + 4].eq_ignore_ascii_case(b"url(")
-            && (i == 0
-                || !(bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'-'
-                    || bytes[i - 1] == b'_'))
+            && is_css_fn_boundary(bytes, i)
         {
+            let in_img_ctx = current_css_prop(&clean, decl_start, i)
+                .is_some_and(|p| is_image_css_property(&p));
             if let Some((u, next_i)) = extract_css_url_arg(&clean, i + 4) {
                 if let Some(resolved) = resolve_http_url(&base, &u) {
-                    if let Some(et) = classify_css_url_asset(&resolved, flags) {
+                    if let Some(et) = classify_css_url_asset_with_context(&resolved, flags, in_img_ctx) {
                         push_res(&mut out, &mut seen, et, resolved);
                     }
                 }
@@ -1035,4 +1406,82 @@ pub fn discover_css_subresources(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_discovery_scans_inline_style_background_svg_and_mask_icon() {
+        let html = br##"<html><head>
+            <link rel="mask-icon" href="/safari-pinned.svg" color="#ff0000">
+            <link rel="stylesheet" href="/app.css" crossorigin="anonymous">
+            <script type="module" src="/esm.mjs"></script>
+            <script src="/cred.js" crossorigin="use-credentials"></script>
+        </head>
+        <body background="/legacy-bg.png">
+            <div style="background-image: url('/hero.webp'); mask-image: url(https://yt3.ggpht.com/avatar123)"></div>
+            <svg><image href="/svg-img.png" /><use xlink:href="/icons.svg#arrow" /></svg>
+        </body></html>"##;
+
+        let res = discover_html_subresources(
+            html,
+            "https://example.com/page",
+            FLAG_JS | FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            64,
+        );
+        let has_url = |u: &str| res.iter().any(|r| r.url == u);
+        assert!(has_url("https://example.com/safari-pinned.svg"));
+        assert!(has_url("https://example.com/legacy-bg.png"));
+        assert!(has_url("https://example.com/hero.webp"));
+        assert!(has_url("https://yt3.ggpht.com/avatar123"));
+        assert!(has_url("https://example.com/svg-img.png"));
+        assert!(has_url("https://example.com/icons.svg"));
+
+        let css_res = res.iter().find(|r| r.url == "https://example.com/app.css").unwrap();
+        assert_eq!(css_res.crossorigin, CrossOriginMode::Anonymous);
+        assert!(!css_res.is_module);
+
+        let mod_res = res.iter().find(|r| r.url == "https://example.com/esm.mjs").unwrap();
+        assert!(mod_res.is_module);
+
+        let cred_res = res.iter().find(|r| r.url == "https://example.com/cred.js").unwrap();
+        assert_eq!(cred_res.crossorigin, CrossOriginMode::UseCredentials);
+        assert!(!cred_res.is_module);
+    }
+
+    #[test]
+    fn css_discovery_keeps_extensionless_cdns_and_parses_image_set() {
+        let css = br#"
+        .avatar { background-image: url("https://yt3.ggpht.com/ytc/AIdro_kXYZ"); }
+        .photo { background: url(https://lh3.googleusercontent.com/abc123); }
+        .next { list-style-image: url("/_next/image?url=%2Fhero.png&w=640&q=75"); }
+        .mask { mask-image: url(/api/mask?id=9); }
+        .icon::before { content: url(/api/badge); }
+        .set {
+            background-image: image-set(
+                "https://lh3.googleusercontent.com/set1" 1x,
+                "https://yt3.ggpht.com/set2" 2x,
+                url("/fallback-set") type("image/webp") 3x
+            );
+        }
+        "#;
+        let res = discover_css_subresources(
+            css,
+            "https://example.com/static/main.css",
+            FLAG_CSS | FLAG_FONTS | FLAG_ICONS,
+            32,
+        );
+        let urls: Vec<&str> = res.iter().map(|r| r.url.as_str()).collect();
+        assert!(urls.contains(&"https://yt3.ggpht.com/ytc/AIdro_kXYZ"));
+        assert!(urls.contains(&"https://lh3.googleusercontent.com/abc123"));
+        assert!(urls.contains(&"https://example.com/_next/image?url=%2Fhero.png&w=640&q=75"));
+        assert!(urls.contains(&"https://example.com/api/mask?id=9"));
+        assert!(urls.contains(&"https://example.com/api/badge"));
+        assert!(urls.contains(&"https://lh3.googleusercontent.com/set1"));
+        assert!(urls.contains(&"https://yt3.ggpht.com/set2"));
+        assert!(urls.contains(&"https://example.com/fallback-set"));
+        assert!(!urls.iter().any(|u| u.contains("image/webp")));
+    }
 }

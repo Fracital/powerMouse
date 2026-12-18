@@ -30,10 +30,27 @@ pub fn unquote_font_family(name: &str) -> &str {
 pub fn split_top_level_by_comma(input: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let bytes = input.as_bytes();
+    let len = bytes.len();
     let mut depth: u32 = 0;
+    let mut quote: u8 = 0;
     let mut start = 0;
-    for (i, &c) in bytes.iter().enumerate() {
-        if c == b'(' {
+    let mut i = 0;
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+        } else if c == b'(' {
             depth += 1;
         } else if c == b')' && depth > 0 {
             depth -= 1;
@@ -41,6 +58,7 @@ pub fn split_top_level_by_comma(input: &str) -> Vec<&str> {
             out.push(&input[start..i]);
             start = i + 1;
         }
+        i += 1;
     }
     out.push(&input[start..]);
     out
@@ -650,6 +668,162 @@ pub fn remap_root_selector<'a>(
             }
         }
 
+        i += 1;
+    }
+
+    if out.is_empty() && last_copy == 0 {
+        return decoded;
+    }
+    if last_copy < len {
+        out.push_str(&s[last_copy..]);
+    }
+    Cow::Owned(out)
+}
+
+/// Remap `:host-context(html...)` and `:host-context(:root...)` selectors in
+/// ShadowRoot CSS to `:host-context(.vdom-html...)` and rewrite `:defined` /
+/// `:not(:defined)` pseudo-classes.
+pub fn remap_shadow_root_selector<'a>(
+    selector_text: &'a str,
+    html_sel: &str,
+    body_sel: &str,
+) -> Cow<'a, str> {
+    let decoded = decode_css_escapes(selector_text, false);
+    let bytes = decoded.as_bytes();
+    if !has_remap_hint(bytes) {
+        return decoded;
+    }
+    let s = decoded.as_ref();
+    let len = bytes.len();
+    let mut out = String::new();
+    let mut last_copy = 0;
+    let mut i = 0;
+    let mut quote: u8 = 0;
+    let mut attr_depth: u32 = 0;
+
+    while i < len {
+        let c = bytes[i];
+        if quote != 0 {
+            if c == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if c == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'\\' && i + 1 < len {
+            i += 2;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            quote = c;
+            i += 1;
+            continue;
+        }
+        if c == b'[' {
+            attr_depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == b']' {
+            if attr_depth > 0 {
+                attr_depth -= 1;
+            }
+            i += 1;
+            continue;
+        }
+        if attr_depth > 0 {
+            i += 1;
+            continue;
+        }
+
+        let prev_code = if i > 0 { bytes[i - 1] } else { 0 };
+        if c == b':' && prev_code != b':' {
+            // Remap `html` / `:root` / `body` inside `:host-context(...)`
+            if i + 14 <= len && match_ascii_lower_at(bytes, i + 1, b"host-context(") {
+                let mut j = i + 14;
+                let mut depth: u32 = 1;
+                let mut inner_quote: u8 = 0;
+                while j < len && depth > 0 {
+                    let ic = bytes[j];
+                    if inner_quote != 0 {
+                        if ic == b'\\' && j + 1 < len {
+                            j += 2;
+                            continue;
+                        }
+                        if ic == inner_quote {
+                            inner_quote = 0;
+                        }
+                    } else if ic == b'"' || ic == b'\'' {
+                        inner_quote = ic;
+                    } else if ic == b'(' {
+                        depth += 1;
+                    } else if ic == b')' {
+                        depth -= 1;
+                    }
+                    j += 1;
+                }
+                if depth == 0 {
+                    let inner = &s[i + 14..j - 1];
+                    let remapped_inner = remap_root_selector(inner, html_sel, body_sel);
+                    if out.is_empty() {
+                        out.reserve(len + 16);
+                    }
+                    out.push_str(&s[last_copy..i]);
+                    out.push_str(":host-context(");
+                    out.push_str(&remapped_inner);
+                    out.push(')');
+                    last_copy = j;
+                    i = j;
+                    continue;
+                }
+            }
+
+            // `:not( :defined )`
+            if i + 5 <= len && match_ascii_lower_at(bytes, i + 1, b"not(") {
+                let mut j = i + 5;
+                while j < len && is_css_space(bytes[j]) {
+                    j += 1;
+                }
+                if j + 8 <= len
+                    && bytes[j] == b':'
+                    && match_ascii_lower_at(bytes, j + 1, b"defined")
+                {
+                    let mut k = j + 8;
+                    while k < len && is_css_space(bytes[k]) {
+                        k += 1;
+                    }
+                    if k < len && bytes[k] == b')' {
+                        if out.is_empty() {
+                            out.reserve(len + 32);
+                        }
+                        out.push_str(&s[last_copy..i]);
+                        out.push_str(":not(:defined):not([data-vdom-defined])");
+                        last_copy = k + 1;
+                        i = k + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Standalone `:defined`
+            if i + 8 <= len && match_ascii_lower_at(bytes, i + 1, b"defined") {
+                let next_code = if i + 8 < len { bytes[i + 8] } else { 0 };
+                if !is_ident_char(next_code) {
+                    if out.is_empty() {
+                        out.reserve(len + 32);
+                    }
+                    out.push_str(&s[last_copy..i]);
+                    out.push_str(":is(:defined, [data-vdom-defined])");
+                    last_copy = i + 8;
+                    i += 8;
+                    continue;
+                }
+            }
+        }
         i += 1;
     }
 
@@ -1416,13 +1590,19 @@ pub fn rewrite_font_family_value<'a>(
     if font_map.is_empty() {
         return Cow::Borrowed(value);
     }
+    let parts = split_top_level_by_comma(value);
     let mut out = String::with_capacity(value.len() + 16);
     let mut key_buf = String::new();
-    for (idx, part) in value.split(',').enumerate() {
+    for (idx, part) in parts.iter().enumerate() {
         if idx > 0 {
             out.push_str(", ");
         }
-        let raw = unquote_font_family(part);
+        let trimmed = trim_css(part);
+        if trimmed.len() >= 4 && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"var(") {
+            out.push_str(trimmed);
+            continue;
+        }
+        let raw = unquote_font_family(trimmed);
         key_buf.clear();
         key_buf.push_str(raw);
         key_buf.make_ascii_lowercase();
@@ -1431,7 +1611,7 @@ pub fn rewrite_font_family_value<'a>(
             out.push_str(mapped);
             out.push('"');
         } else {
-            out.push_str(trim_css(part));
+            out.push_str(trimmed);
         }
     }
     Cow::Owned(out)

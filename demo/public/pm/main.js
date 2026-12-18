@@ -2659,6 +2659,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 	let currentUrl = '';
 	let currentTitle = '';
 	let currentIcon = null;
+	let currentThemeColor = null;
 	let loading = false;
 	let disposed = false;
 	let navSeq = 0;
@@ -2768,6 +2769,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				currentTitle = adapter.shadow.title.trim();
 			}
 			currentIcon = adapter.shadow.icon || currentIcon;
+			currentThemeColor = adapter.shadow.themeColor || null;
 			if (disposed || seq !== navSeq) return;
 			loading = false;
 			if (tab) {
@@ -2775,6 +2777,10 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				tab.reported = currentUrl;
 				tab.title = currentTitle;
 				tab.icon = currentIcon;
+				tab.themeColor = currentThemeColor;
+				if (tab === activeTab) {
+					globalThis.PMTheme?.paintTitleBar?.(currentThemeColor);
+				}
 			}
 			controllerCallbacks.onNavigate(
 				{
@@ -2882,6 +2888,16 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 				fillDescriptions();
 			}
 		},
+		onThemeColorChange: (themeColor) => {
+			currentThemeColor = themeColor || null;
+			const tab = getTab();
+			if (tab) {
+				tab.themeColor = currentThemeColor;
+				if (tab === activeTab) {
+					globalThis.PMTheme?.paintTitleBar?.(currentThemeColor);
+				}
+			}
+		},
 		onUrlChange: (url, meta) => {
 			if (!url) return;
 			currentUrl = String(url);
@@ -2985,6 +3001,7 @@ function createTab(id = 0, at = tabs.length, { fromAd = false } = {}) {
 		reported: null, // the URL the tab's document last reported
 		onionLocation: null, // validated Onion-Location header advertised by the page
 		icon: null, // the icon the page declared (NavigateInfo.icon)
+		themeColor: null, // the page's <meta name="theme-color"> for the app title bar
 		iconPort: useShadow ? createShadowIconPort(frame.shadow) : null, // its document's port for fetching that icon (ICON_HOOK)
 		tokenPort: null, // a Discord page's port for its login token (TOKEN_HOOK)
 		passkeyOffer: null, // a passkey sign-in its site waits for (askPasskey)
@@ -3185,6 +3202,7 @@ function useTab(tab) {
 	// the tab chrome.tabs.query({ active: true }) answers, and whose badges
 	// the extensions' buttons show
 	if (controller) controller.activeTab = tab.shadow ? null : tab.frame;
+	globalThis.PMTheme?.paintTitleBar?.(tab?.themeColor ?? null);
 	syncExtensions();
 }
 
@@ -3313,7 +3331,10 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 	const frames = controller.frames.indexOf(tab.frame);
 	if (frames !== -1) controller.frames.splice(frames, 1);
 	if (tab === activeTab) activeTab = tabs[Math.max(0, index - 1)] || null;
-	if (!activeTab) controller.activeTab = null;
+	if (!activeTab) {
+		controller.activeTab = null;
+		globalThis.PMTheme?.paintTitleBar?.(null);
+	}
 	keepTabs();
 	if (vibeShown()) return void tabChanged(tab);
 	if (stayInRecents) {

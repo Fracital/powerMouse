@@ -28,6 +28,7 @@ pub const ENTRY_JS: u8 = 0x03;
 pub const ENTRY_FONT: u8 = 0x04;
 pub const ENTRY_ICON: u8 = 0x05;
 pub const ENTRY_CACHE_HIT_ACK: u8 = 0x06;
+pub const ENTRY_MANIFEST: u8 = 0x07;
 pub const ENTRY_DOM_SNAPSHOT: u8 = 0x09;
 pub const ENTRY_STATE_HYDRATE: u8 = 0x0A;
 pub const ENTRY_WASM_HEAP: u8 = 0x0B;
@@ -82,6 +83,41 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
 #[inline]
 pub fn fnv1a_64_url(url: &str) -> u64 {
     fnv1a_64(url.as_bytes())
+}
+
+/// Strip `#fragment` from a URL before manifest indexing or comparison.
+#[inline]
+pub fn strip_url_hash(url: &str) -> &str {
+    url.split('#').next().unwrap_or(url)
+}
+
+/// Encode `ENTRY_MANIFEST` payload as UTF-8 newline-separated normalized URLs.
+pub fn encode_manifest_payload(urls: &[String]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for raw in urls {
+        let norm = strip_url_hash(raw.trim());
+        if norm.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(norm.as_bytes());
+    }
+    out
+}
+
+/// Decode `ENTRY_MANIFEST` UTF-8 newline-separated URLs with `#fragment` stripped.
+pub fn decode_manifest_payload(bytes: &[u8]) -> Result<Vec<String>, WireError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| WireError::InvalidUtf8)?;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let norm = strip_url_hash(line.trim());
+        if !norm.is_empty() {
+            out.push(norm.to_owned());
+        }
+    }
+    Ok(out)
 }
 
 /// Derive the per-response XOR key `R[j] = K[j] ^ 0x5A`.
@@ -536,5 +572,45 @@ mod tests {
         assert_eq!(ENTRY_WS_HANDOFF, 12);
         assert_eq!(decoded, handoff);
         assert_eq!(consumed, wire.len());
+    }
+
+    #[test]
+    fn manifest_entry_wire_roundtrip() {
+        let req_key = [0xCDu8; KEY_LEN];
+        let resp_key = response_key(&req_key);
+
+        let urls = vec![
+            "https://duckduckgo.com/dist/app.css#top".to_string(),
+            "https://duckduckgo.com/dist/app.js".to_string(),
+            "https://duckduckgo.com/favicon.ico#v2".to_string(),
+        ];
+        let payload = encode_manifest_payload(&urls);
+        let manifest = BundleEntry {
+            entry_type: ENTRY_MANIFEST,
+            encoding: ENCODING_RAW,
+            status: 200,
+            url_hash: fnv1a_64_url("https://duckduckgo.com/"),
+            final_url: "https://duckduckgo.com/".to_string(),
+            content_type: "text/plain; charset=utf-8".to_string(),
+            headers: vec![],
+            payload,
+        };
+
+        let wire = encode_response_frame(&manifest, &resp_key);
+        let (decoded, consumed) =
+            decode_response_frame(&wire, &resp_key).expect("decode manifest");
+        assert_eq!(decoded.entry_type, ENTRY_MANIFEST);
+        assert_eq!(ENTRY_MANIFEST, 7);
+        assert_eq!(consumed, wire.len());
+
+        let decoded_urls = decode_manifest_payload(&decoded.payload).expect("manifest urls");
+        assert_eq!(
+            decoded_urls,
+            vec![
+                "https://duckduckgo.com/dist/app.css".to_string(),
+                "https://duckduckgo.com/dist/app.js".to_string(),
+                "https://duckduckgo.com/favicon.ico".to_string(),
+            ]
+        );
     }
 }

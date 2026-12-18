@@ -626,6 +626,30 @@ let display: Display | null = null;
 /** the viewport of the latest top-level document that reported one, per controller address */
 const topViewports = new Map<string, [number, number]>();
 
+export interface ViewportAndDisplay {
+	width: number;
+	height: number;
+	dpr: number;
+	colorScheme: 'light' | 'dark';
+	reducedMotion: 'no-preference' | 'reduce';
+	reducedTransparency: 'no-preference' | 'reduce';
+}
+
+/** Latest reported viewport and display preferences for a controller directory. */
+export function getCurrentViewportAndDisplay(
+	directory: string,
+): ViewportAndDisplay {
+	const vp = topViewports.get(directory);
+	return {
+		width: vp?.[0] ?? 1280,
+		height: vp?.[1] ?? 720,
+		dpr: display?.dpr ?? 1,
+		colorScheme: display?.colorScheme ?? 'light',
+		reducedMotion: display?.reducedMotion ?? 'no-preference',
+		reducedTransparency: display?.reducedTransparency ?? 'no-preference',
+	};
+}
+
 /** a document (or the controller) told the worker what it sees */
 export function recordReport(
 	directory: string,

@@ -12,6 +12,12 @@ pub struct MediaEnv {
     pub is_print: bool,
     pub reduced_motion: bool,
     pub forced_colors: bool,
+    /// 0 = no-preference, 1 = more, 2 = less, 3 = custom
+    pub prefers_contrast: u8,
+    pub prefers_reduced_transparency: bool,
+    pub inverted_colors: bool,
+    /// 0 = srgb, 1 = p3, 2 = rec2020
+    pub color_gamut: u8,
     pub hover_none: bool,
     pub any_hover_none: bool,
     /// 0 = fine, 1 = coarse, 2 = none
@@ -351,13 +357,39 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
                         "no-preference"
                     }
                 }
-                "prefers-contrast" => val == "no-preference",
-                "inverted-colors" => val == "none",
+                "prefers-contrast" => {
+                    let actual = match env.prefers_contrast {
+                        1 => "more",
+                        2 => "less",
+                        3 => "custom",
+                        _ => "no-preference",
+                    };
+                    val == actual
+                }
+                "prefers-reduced-transparency" => {
+                    val == if env.prefers_reduced_transparency {
+                        "reduce"
+                    } else {
+                        "no-preference"
+                    }
+                }
+                "inverted-colors" => {
+                    val == if env.inverted_colors {
+                        "inverted"
+                    } else {
+                        "none"
+                    }
+                }
                 "pointer" => val == pointer_str(env.pointer),
                 "any-pointer" => val == pointer_str(env.any_pointer),
                 "hover" => val == if env.hover_none { "none" } else { "hover" },
                 "any-hover" => val == if env.any_hover_none { "none" } else { "hover" },
-                "color-gamut" => val == "srgb",
+                "color-gamut" => match val {
+                    "srgb" => true,
+                    "p3" => env.color_gamut >= 1,
+                    "rec2020" => env.color_gamut >= 2,
+                    _ => false,
+                },
                 "display-mode" => val == "browser",
                 "scripting" => val == "enabled",
                 "update" => val == "fast",
@@ -380,6 +412,10 @@ fn evaluate_media_feature(inner: &str, env: &MediaEnv) -> bool {
             "resolution" => dpr > 0.0,
             "prefers-reduced-motion" => env.reduced_motion,
             "forced-colors" => env.forced_colors,
+            "prefers-contrast" => env.prefers_contrast != 0,
+            "prefers-reduced-transparency" => env.prefers_reduced_transparency,
+            "inverted-colors" => env.inverted_colors,
+            "color-gamut" => true,
             _ => false,
         };
     }

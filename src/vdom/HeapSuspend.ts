@@ -64,7 +64,14 @@ export type HeapValue =
 	| { $tag: 'ref'; id: number };
 
 export type HeapObjectRecord =
-	| { k: 'obj'; props: Array<[string, HeapValue]>; isScope?: boolean }
+	| {
+			k: 'obj';
+			props: Array<[string, HeapValue]>;
+			isScope?: boolean;
+			nullProto?: boolean;
+			protoName?: string;
+			protoRef?: HeapValue;
+	  }
 	| { k: 'arr'; items: HeapValue[] }
 	| { k: 'map'; entries: Array<[HeapValue, HeapValue]> }
 	| { k: 'set'; values: HeapValue[] }
@@ -80,6 +87,7 @@ export type HeapObjectRecord =
 			scope: HeapValue;
 			boundThis?: HeapValue;
 			name?: string;
+			fnProto?: HeapValue;
 	  }
 	| {
 			k: 'bc_closure';
@@ -95,6 +103,8 @@ export interface SerializedDomListener {
 	capture: boolean;
 	once: boolean;
 	passive: boolean;
+	/** True when captured from an IDL `on*` `_eventHandlers` slot rather than `addEventListener`. */
+	isHandler?: boolean;
 }
 
 export interface SerializedHeapTimer {
@@ -112,6 +122,11 @@ export interface SerializedHeapSnapshot {
 	fnSources: Record<string, string>;
 	domListeners: SerializedDomListener[];
 	timers: SerializedHeapTimer[];
+	truncated?: boolean;
+	readyEventsFired?: {
+		domContentLoaded: boolean;
+		load: boolean;
+	};
 }
 
 export interface TrackedTimerRecord {
@@ -151,6 +166,7 @@ export interface ResumeHeapResult {
 	resurrectedListeners: number;
 	resurrectedTimers: number;
 	registeredFunctions: number;
+	truncated?: boolean;
 }
 
 const INTERNAL_GLOBAL_KEYS = new Set([
@@ -162,6 +178,18 @@ const INTERNAL_GLOBAL_KEYS = new Set([
 	STOMP_SCOPE_TAG_KEY,
 	'__vdom_env__',
 	'__stomp_exports__',
+	'__stomp_intrinsics__',
+]);
+
+const ERROR_SUBCLASS_NAMES = new Set([
+	'Error',
+	'TypeError',
+	'RangeError',
+	'ReferenceError',
+	'SyntaxError',
+	'URIError',
+	'EvalError',
+	'AggregateError',
 ]);
 
 const TYPED_ARRAY_CTORS = [
@@ -389,12 +417,49 @@ export function suspendHeap(
 		baselineGlobalKeys,
 		pendingTimers = [],
 		now = Date.now(),
-		maxObjects = 4096,
+		maxObjects = 16384,
 	} = options;
 
 	const objects: HeapObjectRecord[] = [];
 	const seen = new Map<object, number>();
 	const referencedFnIds = new Set<string>();
+	const pendingFnProtos: Array<{
+		rec: Extract<HeapObjectRecord, { k: 'closure' }>;
+		proto: object;
+	}> = [];
+	let truncated = false;
+
+	const guestObjProto = (
+		globalObject.Object as { prototype?: object } | undefined
+	)?.prototype;
+	const isPlainObjectProto = (p: object): boolean => {
+		if (p === Object.prototype || p === guestObjProto) return true;
+		try {
+			return (
+				Object.getPrototypeOf(p) === null &&
+				(p as { constructor?: { name?: string } }).constructor?.name ===
+					'Object' &&
+				typeof (p as { hasOwnProperty?: unknown }).hasOwnProperty === 'function'
+			);
+		} catch {
+			return false;
+		}
+	};
+	const builtinProtoMap = new Map<object, string>();
+	for (const key of baselineGlobalKeys) {
+		if (key === 'Object') continue;
+		try {
+			const ctor = globalObject[key];
+			if (typeof ctor === 'function') {
+				const proto = (ctor as { prototype?: unknown }).prototype;
+				if (proto && typeof proto === 'object' && !builtinProtoMap.has(proto)) {
+					builtinProtoMap.set(proto, key);
+				}
+			}
+		} catch {
+			// Ignore inaccessible baseline constructors.
+		}
+	}
 
 	const fnSourcesTable =
 		(globalObject[STOMP_FN_SOURCES_KEY] as
@@ -436,6 +501,7 @@ export function suspendHeap(
 			return { $tag: 'ref', id: existing };
 		}
 		if (objects.length >= maxObjects) {
+			truncated = true;
 			return { $tag: 'undef' };
 		}
 
@@ -456,6 +522,10 @@ export function suspendHeap(
 				rec.scope = encodeValue(meta.scope);
 				if (meta.boundThis !== undefined) {
 					rec.boundThis = encodeValue(meta.boundThis);
+				}
+				const fnProto = (val as { prototype?: unknown }).prototype;
+				if (fnProto && typeof fnProto === 'object') {
+					pendingFnProtos.push({ rec, proto: fnProto });
 				}
 				return { $tag: 'ref', id };
 			}
@@ -568,12 +638,30 @@ export function suspendHeap(
 		const id = objects.length;
 		seen.set(objRef, id);
 		const isScope = rawObj[STOMP_SCOPE_TAG_KEY] === 1;
+		let objProto: object | null;
+		try {
+			objProto = Object.getPrototypeOf(rawObj);
+		} catch {
+			objProto = Object.prototype;
+		}
+		const isNullProto = objProto === null;
+		const isDefaultPlainProto =
+			objProto !== null && isPlainObjectProto(objProto);
+		const builtinProtoName =
+			objProto !== null && !isDefaultPlainProto
+				? builtinProtoMap.get(objProto)
+				: undefined;
 		const rec: HeapObjectRecord = {
 			k: 'obj',
 			props: [],
 			...(isScope ? { isScope: true } : {}),
+			...(isNullProto ? { nullProto: true } : {}),
+			...(builtinProtoName ? { protoName: builtinProtoName } : {}),
 		};
 		objects.push(rec);
+		if (objProto !== null && !isDefaultPlainProto && !builtinProtoName) {
+			rec.protoRef = encodeValue(objProto);
+		}
 		let keys: string[];
 		try {
 			keys = Object.keys(rawObj);
@@ -612,44 +700,98 @@ export function suspendHeap(
 		globals[key] = encodeValue(val);
 	}
 
-	// 2. Capture all serializable DOM event listeners on every VirtualNode (and document).
+	// 2. Capture all serializable DOM event listeners and IDL `on*` handlers on
+	// window (-1), document (0), and every VirtualNode (including ShadowRoots).
 	const domListeners: SerializedDomListener[] = [];
 	const collectListenersFrom = (
-		target: { _getEventListeners?: VirtualDocument['_getEventListeners'] },
+		target: {
+			_getEventListeners?: VirtualDocument['_getEventListeners'];
+			_eventHandlers?: Map<string, unknown> | null;
+		},
 		nodeId: number,
 	): void => {
-		if (typeof target._getEventListeners !== 'function') return;
-		const list = target._getEventListeners();
-		for (const entry of list) {
-			if (
-				!getClosureMeta(entry.listener) &&
-				!getBytecodeClosureMeta(entry.listener)
-			) {
-				continue;
+		if (typeof target._getEventListeners === 'function') {
+			const list = target._getEventListeners();
+			for (const entry of list) {
+				if (
+					!getClosureMeta(entry.listener) &&
+					!getBytecodeClosureMeta(entry.listener)
+				) {
+					continue;
+				}
+				const encoded = encodeValue(entry.listener);
+				if (
+					encoded &&
+					typeof encoded === 'object' &&
+					'$tag' in encoded &&
+					encoded.$tag === 'ref'
+				) {
+					domListeners.push({
+						nodeId,
+						type: entry.type,
+						listener: encoded,
+						capture: entry.capture,
+						once: entry.once,
+						passive: entry.passive,
+					});
+				}
 			}
-			const encoded = encodeValue(entry.listener);
-			if (
-				encoded &&
-				typeof encoded === 'object' &&
-				'$tag' in encoded &&
-				encoded.$tag === 'ref'
-			) {
-				domListeners.push({
-					nodeId,
-					type: entry.type,
-					listener: encoded,
-					capture: entry.capture,
-					once: entry.once,
-					passive: entry.passive,
-				});
+		}
+		if (target._eventHandlers instanceof Map) {
+			for (const [evType, handler] of target._eventHandlers.entries()) {
+				if (
+					typeof handler !== 'function' ||
+					(!getClosureMeta(handler) && !getBytecodeClosureMeta(handler))
+				) {
+					continue;
+				}
+				const encoded = encodeValue(handler);
+				if (
+					encoded &&
+					typeof encoded === 'object' &&
+					'$tag' in encoded &&
+					encoded.$tag === 'ref'
+				) {
+					domListeners.push({
+						nodeId,
+						type: evType,
+						listener: encoded,
+						capture: false,
+						once: false,
+						passive: false,
+						isHandler: true,
+					});
+				}
 			}
 		}
 	};
 
+	const windowTarget =
+		(
+			doc as unknown as {
+				_windowEventTarget?: {
+					_getEventListeners?: VirtualDocument['_getEventListeners'];
+					_eventHandlers?: Map<string, unknown> | null;
+				} | null;
+			}
+		)._windowEventTarget ??
+		(typeof (globalObject as { _getEventListeners?: unknown })
+			._getEventListeners === 'function'
+			? (globalObject as unknown as {
+					_getEventListeners?: VirtualDocument['_getEventListeners'];
+					_eventHandlers?: Map<string, unknown> | null;
+				})
+			: null);
+	if (windowTarget) {
+		collectListenersFrom(windowTarget, -1);
+	}
 	collectListenersFrom(doc, 0);
 	const walkDom = (node: VirtualNode): void => {
 		if (node.nodeId > 0) {
 			collectListenersFrom(node, node.nodeId);
+		}
+		if (node instanceof VirtualElement && node._shadowRoot) {
+			walkDom(node._shadowRoot);
 		}
 		const children = node.childNodes;
 		for (let i = 0; i < children.length; i++) {
@@ -683,6 +825,19 @@ export function suspendHeap(
 		}
 	}
 
+	// 3b. Link closure `.prototype` objects when referenced by instances or populated.
+	for (const { rec, proto } of pendingFnProtos) {
+		let hasOwnKeys: boolean;
+		try {
+			hasOwnKeys = Object.keys(proto).length > 0;
+		} catch {
+			hasOwnKeys = false;
+		}
+		if (seen.has(proto) || hasOwnKeys) {
+			rec.fnProto = encodeValue(proto);
+		}
+	}
+
 	// 4. Collect transitive `fnSources` referenced by any serialized closure (including nested closures created later).
 	const fnSources: Record<string, string> = {};
 	const fnQueue = Array.from(referencedFnIds);
@@ -705,6 +860,18 @@ export function suspendHeap(
 		}
 	}
 
+	const docState = doc as unknown as {
+		readyState?: string;
+		_ssrDomContentLoadedFired?: boolean;
+		_ssrLoadFired?: boolean;
+	};
+	const domContentLoadedFired =
+		Boolean(docState._ssrDomContentLoadedFired) ||
+		docState.readyState === 'interactive' ||
+		docState.readyState === 'complete';
+	const loadFired =
+		Boolean(docState._ssrLoadFired) || docState.readyState === 'complete';
+
 	return {
 		version: 1,
 		objects,
@@ -712,6 +879,15 @@ export function suspendHeap(
 		fnSources,
 		domListeners,
 		timers,
+		...(truncated ? { truncated: true } : {}),
+		...(domContentLoadedFired || loadFired
+			? {
+					readyEventsFired: {
+						domContentLoaded: domContentLoadedFired,
+						load: loadFired,
+					},
+				}
+			: {}),
 	};
 }
 
@@ -720,16 +896,22 @@ export function suspendHeap(
 // ---------------------------------------------------------------------------
 
 /**
- * Stamp `data-stomp-ssr-node="<nodeId>"` onto every element in `doc` so client
- * resurrection can map serialized `{ $tag: 'dom', id }` references back to the
- * exact live `VirtualElement` instances after parsing the SSR HTML snapshot.
+ * Stamp `data-stomp-ssr-node="<nodeId>"` onto every element in `doc` (including
+ * elements inside open/closed ShadowRoots) so client resurrection can map
+ * serialized `{ $tag: 'dom', id }` references back to exact live `VirtualElement`
+ * instances after parsing the SSR HTML snapshot.
  */
 export function stampSsrNodeIds(doc: VirtualDocument): number {
 	let count = 0;
 	const walk = (node: VirtualNode): void => {
-		if (node instanceof VirtualElement && node.nodeId > 0) {
-			node.setAttribute(SSR_NODE_ID_ATTR, String(node.nodeId));
-			count += 1;
+		if (node instanceof VirtualElement) {
+			if (node.nodeId > 0) {
+				node.setAttribute(SSR_NODE_ID_ATTR, String(node.nodeId));
+				count += 1;
+			}
+			if (node._shadowRoot) {
+				walk(node._shadowRoot);
+			}
 		}
 		const children = node.childNodes;
 		for (let i = 0; i < children.length; i++) {
@@ -742,7 +924,9 @@ export function stampSsrNodeIds(doc: VirtualDocument): number {
 
 /**
  * Build a map from server `ssrNodeId` -> live client `VirtualElement` by
- * scanning `data-stomp-ssr-node` attributes in the parsed client document.
+ * scanning `data-stomp-ssr-node` attributes in the parsed client document
+ * (including open/closed ShadowRoots) and stripping the internal attribute
+ * from every element once mapped.
  */
 export function buildSsrNodeMap(
 	doc: VirtualDocument,
@@ -756,6 +940,10 @@ export function buildSsrNodeMap(
 				if (Number.isInteger(id) && id > 0) {
 					map.set(id, node);
 				}
+				node.removeAttribute(SSR_NODE_ID_ATTR);
+			}
+			if (node._shadowRoot) {
+				walk(node._shadowRoot);
 			}
 		}
 		const children = node.childNodes;
@@ -771,10 +959,11 @@ export function buildSsrNodeMap(
  * 2-pass client heap resurrection:
  * - Registers serialized `fnSources` into `__vdom_fn_table__` in the client realm.
  * - Pass 1: allocates all object/array/Map/Set/ScopeFrame/TypedArray/Date/RegExp
- *   shells and resolves `{ $tag: 'dom', id }` to live `VirtualElement`s.
- * - Pass 2: wires cyclic references, instantiates closures bound to their
- *   resurrected `ScopeFrame`, populates user globals, re-attaches all DOM event
- *   listeners, and re-arms pending timers with remaining ms.
+ *   shells using the guest realm's intrinsics and resolves `{ $tag: 'dom', id }`
+ *   to live `VirtualElement`s.
+ * - Pass 2: wires cyclic references, prototypes, instantiates closures bound to
+ *   their resurrected `ScopeFrame`, populates user globals, re-attaches all DOM
+ *   event listeners / `on*` handlers, and re-arms pending timers with remaining ms.
  */
 export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 	const {
@@ -784,6 +973,18 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 		heap,
 		scheduleTimer,
 	} = options;
+
+	const ssrNodeMap = buildSsrNodeMap(doc);
+	if (heap.truncated) {
+		return {
+			resurrectedObjects: 0,
+			resurrectedGlobals: 0,
+			resurrectedListeners: 0,
+			resurrectedTimers: 0,
+			registeredFunctions: 0,
+			truncated: true,
+		};
+	}
 
 	installHeapSuspendRuntime(globalObject, evalInRealm);
 
@@ -801,7 +1002,6 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 		}
 	}
 
-	const ssrNodeMap = buildSsrNodeMap(doc);
 	const makeClosure = globalObject[STOMP_MAKE_CLOSURE_KEY] as (
 		fnId: string,
 		scope: Record<string, unknown> | null,
@@ -809,40 +1009,137 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 		name?: string,
 	) => (...args: unknown[]) => unknown;
 
+	const g = globalObject as Record<string, unknown>;
+	let intr: Record<string, unknown> = g;
+	try {
+		evalInRealm(
+			`(function(g) {
+				g.__stomp_intrinsics__ = {
+					Object: typeof Object === 'function' ? Object : g.Object,
+					Array: typeof Array === 'function' ? Array : g.Array,
+					Map: typeof Map === 'function' ? Map : g.Map,
+					Set: typeof Set === 'function' ? Set : g.Set,
+					Date: typeof Date === 'function' ? Date : g.Date,
+					RegExp: typeof RegExp === 'function' ? RegExp : g.RegExp,
+					URL: typeof URL === 'function' ? URL : g.URL,
+					Error: typeof Error === 'function' ? Error : g.Error,
+					TypeError: typeof TypeError === 'function' ? TypeError : g.TypeError,
+					RangeError: typeof RangeError === 'function' ? RangeError : g.RangeError,
+					ReferenceError: typeof ReferenceError === 'function' ? ReferenceError : g.ReferenceError,
+					SyntaxError: typeof SyntaxError === 'function' ? SyntaxError : g.SyntaxError,
+					URIError: typeof URIError === 'function' ? URIError : g.URIError,
+					EvalError: typeof EvalError === 'function' ? EvalError : g.EvalError,
+					AggregateError: typeof AggregateError === 'function' ? AggregateError : g.AggregateError,
+					ArrayBuffer: typeof ArrayBuffer === 'function' ? ArrayBuffer : g.ArrayBuffer,
+					Int8Array: typeof Int8Array === 'function' ? Int8Array : g.Int8Array,
+					Uint8Array: typeof Uint8Array === 'function' ? Uint8Array : g.Uint8Array,
+					Uint8ClampedArray: typeof Uint8ClampedArray === 'function' ? Uint8ClampedArray : g.Uint8ClampedArray,
+					Int16Array: typeof Int16Array === 'function' ? Int16Array : g.Int16Array,
+					Uint16Array: typeof Uint16Array === 'function' ? Uint16Array : g.Uint16Array,
+					Int32Array: typeof Int32Array === 'function' ? Int32Array : g.Int32Array,
+					Uint32Array: typeof Uint32Array === 'function' ? Uint32Array : g.Uint32Array,
+					Float32Array: typeof Float32Array === 'function' ? Float32Array : g.Float32Array,
+					Float64Array: typeof Float64Array === 'function' ? Float64Array : g.Float64Array,
+					BigInt64Array: typeof BigInt64Array === 'function' ? BigInt64Array : g.BigInt64Array,
+					BigUint64Array: typeof BigUint64Array === 'function' ? BigUint64Array : g.BigUint64Array,
+				};
+			})(globalThis);`,
+			'stomp-resume-intrinsics.js',
+		);
+		if (g.__stomp_intrinsics__ && typeof g.__stomp_intrinsics__ === 'object') {
+			intr = g.__stomp_intrinsics__ as Record<string, unknown>;
+		}
+		delete g.__stomp_intrinsics__;
+	} catch {
+		// Fall back to globalObject / host intrinsics if evalInRealm fails.
+	}
+
+	const RealmObject = (
+		typeof intr.Object === 'function' ? intr.Object : Object
+	) as ObjectConstructor;
+	const RealmArray = (
+		typeof intr.Array === 'function' ? intr.Array : Array
+	) as ArrayConstructor;
+	const RealmMap = (
+		typeof intr.Map === 'function' ? intr.Map : Map
+	) as MapConstructor;
+	const RealmSet = (
+		typeof intr.Set === 'function' ? intr.Set : Set
+	) as SetConstructor;
+	const RealmDate = (
+		typeof intr.Date === 'function' ? intr.Date : Date
+	) as DateConstructor;
+	const RealmRegExp = (
+		typeof intr.RegExp === 'function' ? intr.RegExp : RegExp
+	) as RegExpConstructor;
+	const RealmURL = (
+		typeof intr.URL === 'function' ? intr.URL : URL
+	) as typeof URL;
+	const RealmError = (
+		typeof intr.Error === 'function' ? intr.Error : Error
+	) as ErrorConstructor;
+	const RealmArrayBuffer = (
+		typeof intr.ArrayBuffer === 'function' ? intr.ArrayBuffer : ArrayBuffer
+	) as ArrayBufferConstructor;
+	const RealmUint8Array = (
+		typeof intr.Uint8Array === 'function' ? intr.Uint8Array : Uint8Array
+	) as Uint8ArrayConstructor;
+
 	const shells = new Array<unknown>(heap.objects.length);
 
-	// Pass 1: Allocate all non-closure shells first so ScopeFrame objects exist
-	// before closures capture them.
+	// Pass 1: Allocate all non-closure shells from guest intrinsics first so
+	// ScopeFrame objects exist before closures capture them.
 	for (let i = 0; i < heap.objects.length; i++) {
 		const rec = heap.objects[i];
 		switch (rec.k) {
-			case 'obj':
-				shells[i] = {};
+			case 'obj': {
+				const protoCtor = rec.protoName
+					? (intr[rec.protoName] ?? g[rec.protoName])
+					: undefined;
+				if (rec.nullProto) {
+					shells[i] = RealmObject.create(null);
+				} else if (
+					typeof protoCtor === 'function' &&
+					(protoCtor as { prototype?: unknown }).prototype &&
+					typeof (protoCtor as { prototype?: unknown }).prototype === 'object'
+				) {
+					shells[i] = RealmObject.create(
+						(protoCtor as { prototype: object }).prototype,
+					);
+				} else {
+					shells[i] = new RealmObject();
+				}
 				break;
+			}
 			case 'arr':
-				shells[i] = [];
+				shells[i] = new RealmArray();
 				break;
 			case 'map':
-				shells[i] = new Map();
+				shells[i] = new RealmMap();
 				break;
 			case 'set':
-				shells[i] = new Set();
+				shells[i] = new RealmSet();
 				break;
 			case 'date':
-				shells[i] = new Date(rec.ms);
+				shells[i] = new RealmDate(rec.ms);
 				break;
 			case 'regexp':
-				shells[i] = new RegExp(rec.source, rec.flags);
+				shells[i] = new RealmRegExp(rec.source, rec.flags);
 				break;
 			case 'url':
 				try {
-					shells[i] = new URL(rec.href);
+					shells[i] = new RealmURL(rec.href);
 				} catch {
 					shells[i] = rec.href;
 				}
 				break;
 			case 'err': {
-				const err = new Error(rec.message);
+				const SubCtor =
+					ERROR_SUBCLASS_NAMES.has(rec.name) &&
+					typeof intr[rec.name] === 'function'
+						? (intr[rec.name] as ErrorConstructor)
+						: RealmError;
+				const err = new SubCtor(rec.message);
 				err.name = rec.name;
 				if (rec.stack) err.stack = rec.stack;
 				shells[i] = err;
@@ -850,28 +1147,27 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 			}
 			case 'buf': {
 				const bytes = base64ToBytes(rec.b64);
-				const buf = new ArrayBuffer(bytes.byteLength);
-				new Uint8Array(buf).set(bytes);
+				const buf = new RealmArrayBuffer(bytes.byteLength);
+				new RealmUint8Array(buf).set(bytes);
 				shells[i] = buf;
 				break;
 			}
 			case 'ta': {
 				const bytes = base64ToBytes(rec.b64);
-				const buf = new ArrayBuffer(bytes.byteLength);
-				new Uint8Array(buf).set(bytes);
+				const buf = new RealmArrayBuffer(bytes.byteLength);
+				new RealmUint8Array(buf).set(bytes);
 				const ctorName = TYPED_ARRAY_CTORS.includes(
 					rec.ctor as (typeof TYPED_ARRAY_CTORS)[number],
 				)
 					? rec.ctor
 					: 'Uint8Array';
 				const Ctor = (
-					globalThis as unknown as Record<
-						string,
-						new (b: ArrayBuffer) => ArrayBufferView
-					>
-				)[ctorName];
+					typeof intr[ctorName] === 'function'
+						? intr[ctorName]
+						: (globalThis as unknown as Record<string, unknown>)[ctorName]
+				) as (new (b: ArrayBuffer) => ArrayBufferView) | undefined;
 				shells[i] =
-					typeof Ctor === 'function' ? new Ctor(buf) : new Uint8Array(buf);
+					typeof Ctor === 'function' ? new Ctor(buf) : new RealmUint8Array(buf);
 				break;
 			}
 			case 'closure':
@@ -932,7 +1228,7 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 		}
 	}
 
-	// Pass 2: Populate properties, array items, Map entries, Set values (wires all cycles!).
+	// Pass 2: Populate properties, prototypes, array items, Map entries, Set values (wires all cycles!).
 	for (let i = 0; i < heap.objects.length; i++) {
 		const rec = heap.objects[i];
 		switch (rec.k) {
@@ -940,6 +1236,35 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 				const target = shells[i] as Record<string, unknown>;
 				for (const [k, v] of rec.props) {
 					target[k] = resolveValue(v);
+				}
+				if (rec.protoRef !== undefined) {
+					const resolvedProto = resolveValue(rec.protoRef);
+					if (resolvedProto && typeof resolvedProto === 'object') {
+						try {
+							RealmObject.setPrototypeOf(target, resolvedProto);
+						} catch {
+							// Ignore non-extensible or cyclic prototype assignment errors.
+						}
+					}
+				}
+				break;
+			}
+			case 'closure': {
+				if (rec.fnProto !== undefined) {
+					const fnTarget = shells[i] as { prototype?: unknown } | undefined;
+					const resolvedProto = resolveValue(rec.fnProto);
+					if (fnTarget && resolvedProto && typeof resolvedProto === 'object') {
+						try {
+							fnTarget.prototype = resolvedProto;
+							RealmObject.defineProperty(resolvedProto, 'constructor', {
+								value: fnTarget,
+								configurable: true,
+								writable: true,
+							});
+						} catch {
+							// Ignore non-writable prototype or constructor.
+						}
+					}
 				}
 				break;
 			}
@@ -978,14 +1303,59 @@ export function resumeHeap(options: ResumeHeapOptions): ResumeHeapResult {
 		}
 	}
 
-	// Re-attach all serialized DOM event listeners to their exact live VirtualNodes.
+	// Re-attach all serialized DOM event listeners and IDL handlers to their exact live targets.
+	const windowTarget =
+		(
+			doc as unknown as {
+				_windowEventTarget?: {
+					addEventListener: VirtualDocument['addEventListener'];
+					_setEventHandler?: (type: string, handler: unknown) => void;
+				} | null;
+			}
+		)._windowEventTarget ??
+		(typeof (globalObject as { addEventListener?: unknown })
+			.addEventListener === 'function'
+			? (globalObject as unknown as {
+					addEventListener: VirtualDocument['addEventListener'];
+					_setEventHandler?: (type: string, handler: unknown) => void;
+				})
+			: null);
+	const readyFired = heap.readyEventsFired;
 	let resurrectedListeners = 0;
 	for (const entry of heap.domListeners) {
+		if (
+			entry.nodeId <= 0 &&
+			((entry.type === 'DOMContentLoaded' && readyFired?.domContentLoaded) ||
+				(entry.type === 'load' && readyFired?.load))
+		) {
+			continue;
+		}
 		const listener = resolveValue(entry.listener);
 		if (typeof listener !== 'function') continue;
 		const target =
-			entry.nodeId === 0 ? doc : (ssrNodeMap.get(entry.nodeId) ?? null);
+			entry.nodeId === -1
+				? windowTarget
+				: entry.nodeId === 0
+					? doc
+					: (ssrNodeMap.get(entry.nodeId) ?? null);
 		if (!target) continue;
+		if (entry.isHandler) {
+			const withSetter = target as {
+				_setEventHandler?: (type: string, handler: unknown) => void;
+			};
+			if (typeof withSetter._setEventHandler === 'function') {
+				withSetter._setEventHandler(entry.type, listener);
+				resurrectedListeners += 1;
+			} else if (entry.nodeId === -1) {
+				try {
+					globalObject[`on${entry.type}`] = listener;
+					resurrectedListeners += 1;
+				} catch {
+					// Ignore non-writable handler slot.
+				}
+			}
+			continue;
+		}
 		target.addEventListener(entry.type, listener as VirtualEventListener, {
 			capture: entry.capture,
 			once: entry.once,

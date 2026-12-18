@@ -6,6 +6,7 @@
 // (zero JSON serialization) and mounting virtualized child `<iframe>` elements
 // recursively as nested closed ShadowRoot child viewports.
 
+import { decodeManifestPayload } from '../edgeBundleWire';
 import { suggestUrlTypo } from '../omnibox/typoSuggest';
 import {
 	decodeReadyStatePayload,
@@ -39,6 +40,7 @@ import {
 	type HostDocumentLike,
 	type HostElementLike,
 	type HostInteractEvent,
+	type HostMediaPreferences,
 	type MeasuredNodeLayout,
 } from './ViewportHost';
 import {
@@ -114,6 +116,25 @@ export type ShadowWebSocketConnector = (
 	(code?: number, reason?: string) => void,
 ];
 
+export interface ShadowHostUserAgentBrand {
+	brand: string;
+	version: string;
+}
+
+export interface ShadowHostUserAgentData {
+	brands?: readonly ShadowHostUserAgentBrand[];
+	mobile?: boolean;
+	platform?: string;
+	architecture?: string;
+	bitness?: string;
+	formFactors?: readonly string[];
+	fullVersionList?: readonly ShadowHostUserAgentBrand[];
+	model?: string;
+	platformVersion?: string;
+	uaFullVersion?: string;
+	wow64?: boolean;
+}
+
 export interface ShadowHostEnv {
 	userAgent?: string;
 	language?: string;
@@ -127,6 +148,17 @@ export interface ShadowHostEnv {
 	colorScheme?: 'light' | 'dark';
 	reducedMotion?: 'no-preference' | 'reduce';
 	forcedColors?: 'none' | 'active';
+	prefersContrast?: 'no-preference' | 'more' | 'less' | 'custom';
+	prefersReducedTransparency?: 'no-preference' | 'reduce';
+	reducedTransparency?: 'no-preference' | 'reduce';
+	invertedColors?: 'none' | 'inverted';
+	colorGamut?: 'srgb' | 'p3' | 'rec2020';
+	hover?: 'hover' | 'none';
+	anyHover?: 'hover' | 'none';
+	pointer?: 'fine' | 'coarse' | 'none';
+	anyPointer?: 'fine' | 'coarse' | 'none';
+	userAgentData?: ShadowHostUserAgentData;
+	timeZone?: string;
 }
 
 export interface ShadowOpenerHooks {
@@ -225,6 +257,8 @@ export interface ShadowFrameOptions {
 	onTitleChange?: (title: string) => void;
 	/** Called when the page's declared favicon (`<link rel="icon">`) changes. */
 	onIconChange?: (iconUrl: string | null) => void;
+	/** Called when the page's `<meta name="theme-color">` changes. */
+	onThemeColorChange?: (themeColor: string | null) => void;
 	/** Called when the active page URL changes (navigation or History API). */
 	onUrlChange?: (url: string, meta?: { replace?: boolean }) => void;
 	/** Called when navigation or document loading begins/finishes. */
@@ -301,7 +335,22 @@ interface PreloadedEdgeResource {
 }
 
 const MAX_PRELOADED_EDGE_RESOURCES = 512;
+const EDGE_BUNDLE_MANIFEST_WAIT_MS = 150;
+const EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS = 600;
 const edgeTextDecoder = new TextDecoder();
+
+function normalizeEdgeBundleUrl(rawUrl: string, baseUrl?: string): string {
+	const trimmed = String(rawUrl ?? '').trim();
+	if (!trimmed) return '';
+	try {
+		const parsed = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
+		parsed.hash = '';
+		return parsed.href;
+	} catch {
+		const hashIdx = trimmed.indexOf('#');
+		return hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+	}
+}
 
 const MAX_CONCURRENT_ASSET_FETCHES = 16;
 const HIGH_PRIORITY_ASSET_RE =
@@ -409,6 +458,233 @@ function toTransferableArrayBuffer(data: unknown): ArrayBuffer | null {
 
 const dialogEncoder = new TextEncoder();
 
+interface HostNavigatorUADataLike {
+	brands?: ReadonlyArray<{ brand: string; version: string }>;
+	mobile?: boolean;
+	platform?: string;
+	getHighEntropyValues?: (
+		hints: readonly string[],
+	) => Promise<Record<string, unknown>>;
+}
+
+const HIGH_ENTROPY_UA_HINTS = [
+	'architecture',
+	'bitness',
+	'formFactors',
+	'fullVersionList',
+	'model',
+	'platformVersion',
+	'uaFullVersion',
+	'wow64',
+] as const;
+
+function sanitizeBrandList(
+	raw: unknown,
+): ShadowHostUserAgentBrand[] | undefined {
+	if (!Array.isArray(raw)) return undefined;
+	const out: ShadowHostUserAgentBrand[] = [];
+	for (const item of raw) {
+		if (
+			item &&
+			typeof item === 'object' &&
+			typeof (item as { brand?: unknown }).brand === 'string' &&
+			typeof (item as { version?: unknown }).version === 'string'
+		) {
+			out.push({
+				brand: (item as { brand: string }).brand,
+				version: (item as { version: string }).version,
+			});
+		}
+	}
+	return out.length > 0 ? out : undefined;
+}
+
+function cloneUserAgentData(
+	raw: ShadowHostUserAgentData | HostNavigatorUADataLike | undefined,
+): ShadowHostUserAgentData | undefined {
+	if (!raw || typeof raw !== 'object') return undefined;
+	const rec = raw as ShadowHostUserAgentData;
+	const out: ShadowHostUserAgentData = {};
+	const brands = sanitizeBrandList(rec.brands);
+	if (brands) out.brands = brands;
+	if (typeof rec.mobile === 'boolean') out.mobile = rec.mobile;
+	if (typeof rec.platform === 'string' && rec.platform) {
+		out.platform = rec.platform;
+	}
+	if (typeof rec.architecture === 'string') out.architecture = rec.architecture;
+	if (typeof rec.bitness === 'string') out.bitness = rec.bitness;
+	if (Array.isArray(rec.formFactors)) {
+		out.formFactors = rec.formFactors.map((f) => String(f));
+	}
+	const fullVersionList = sanitizeBrandList(rec.fullVersionList);
+	if (fullVersionList) out.fullVersionList = fullVersionList;
+	if (typeof rec.model === 'string') out.model = rec.model;
+	if (typeof rec.platformVersion === 'string') {
+		out.platformVersion = rec.platformVersion;
+	}
+	if (typeof rec.uaFullVersion === 'string') {
+		out.uaFullVersion = rec.uaFullVersion;
+	}
+	if (typeof rec.wow64 === 'boolean') out.wow64 = rec.wow64;
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function hostMatchMediaQuery(query: string): boolean {
+	if (typeof globalThis.matchMedia !== 'function') return false;
+	try {
+		return Boolean(globalThis.matchMedia(query)?.matches);
+	} catch {
+		return false;
+	}
+}
+
+function collectHostMediaPrefs(
+	override?: ShadowHostEnv,
+): Partial<ShadowHostEnv> {
+	const out: Partial<ShadowHostEnv> = {};
+	const hasMatchMedia = typeof globalThis.matchMedia === 'function';
+	if (override?.colorScheme === 'dark' || override?.colorScheme === 'light') {
+		out.colorScheme = override.colorScheme;
+	} else if (hasMatchMedia) {
+		out.colorScheme = hostMatchMediaQuery('(prefers-color-scheme: dark)')
+			? 'dark'
+			: 'light';
+	}
+	if (
+		override?.reducedMotion === 'reduce' ||
+		override?.reducedMotion === 'no-preference'
+	) {
+		out.reducedMotion = override.reducedMotion;
+	} else if (hasMatchMedia) {
+		out.reducedMotion = hostMatchMediaQuery('(prefers-reduced-motion: reduce)')
+			? 'reduce'
+			: 'no-preference';
+	}
+	if (
+		override?.forcedColors === 'active' ||
+		override?.forcedColors === 'none'
+	) {
+		out.forcedColors = override.forcedColors;
+	} else if (hasMatchMedia) {
+		out.forcedColors = hostMatchMediaQuery('(forced-colors: active)')
+			? 'active'
+			: 'none';
+	}
+	if (
+		override?.prefersContrast === 'no-preference' ||
+		override?.prefersContrast === 'more' ||
+		override?.prefersContrast === 'less' ||
+		override?.prefersContrast === 'custom'
+	) {
+		out.prefersContrast = override.prefersContrast;
+	} else if (hasMatchMedia) {
+		if (hostMatchMediaQuery('(prefers-contrast: more)')) {
+			out.prefersContrast = 'more';
+		} else if (hostMatchMediaQuery('(prefers-contrast: less)')) {
+			out.prefersContrast = 'less';
+		} else if (hostMatchMediaQuery('(prefers-contrast: custom)')) {
+			out.prefersContrast = 'custom';
+		} else {
+			out.prefersContrast = 'no-preference';
+		}
+	}
+	const overrideRt =
+		override?.prefersReducedTransparency ?? override?.reducedTransparency;
+	if (overrideRt === 'reduce' || overrideRt === 'no-preference') {
+		out.prefersReducedTransparency = overrideRt;
+	} else if (hasMatchMedia) {
+		out.prefersReducedTransparency = hostMatchMediaQuery(
+			'(prefers-reduced-transparency: reduce)',
+		)
+			? 'reduce'
+			: 'no-preference';
+	}
+	if (
+		override?.invertedColors === 'inverted' ||
+		override?.invertedColors === 'none'
+	) {
+		out.invertedColors = override.invertedColors;
+	} else if (hasMatchMedia) {
+		out.invertedColors = hostMatchMediaQuery('(inverted-colors: inverted)')
+			? 'inverted'
+			: 'none';
+	}
+	if (
+		override?.colorGamut === 'srgb' ||
+		override?.colorGamut === 'p3' ||
+		override?.colorGamut === 'rec2020'
+	) {
+		out.colorGamut = override.colorGamut;
+	} else if (hasMatchMedia) {
+		if (hostMatchMediaQuery('(color-gamut: rec2020)')) {
+			out.colorGamut = 'rec2020';
+		} else if (hostMatchMediaQuery('(color-gamut: p3)')) {
+			out.colorGamut = 'p3';
+		} else if (hostMatchMediaQuery('(color-gamut: srgb)')) {
+			out.colorGamut = 'srgb';
+		}
+	}
+	if (override?.hover === 'hover' || override?.hover === 'none') {
+		out.hover = override.hover;
+	} else if (hasMatchMedia) {
+		if (hostMatchMediaQuery('(hover: hover)')) out.hover = 'hover';
+		else if (hostMatchMediaQuery('(hover: none)')) out.hover = 'none';
+	}
+	if (override?.anyHover === 'hover' || override?.anyHover === 'none') {
+		out.anyHover = override.anyHover;
+	} else if (hasMatchMedia) {
+		if (hostMatchMediaQuery('(any-hover: hover)')) out.anyHover = 'hover';
+		else if (hostMatchMediaQuery('(any-hover: none)')) out.anyHover = 'none';
+	}
+	if (
+		override?.pointer === 'fine' ||
+		override?.pointer === 'coarse' ||
+		override?.pointer === 'none'
+	) {
+		out.pointer = override.pointer;
+	} else if (hasMatchMedia) {
+		if (hostMatchMediaQuery('(pointer: fine)')) out.pointer = 'fine';
+		else if (hostMatchMediaQuery('(pointer: coarse)')) out.pointer = 'coarse';
+		else if (hostMatchMediaQuery('(pointer: none)')) out.pointer = 'none';
+	}
+	if (
+		override?.anyPointer === 'fine' ||
+		override?.anyPointer === 'coarse' ||
+		override?.anyPointer === 'none'
+	) {
+		out.anyPointer = override.anyPointer;
+	} else if (hasMatchMedia) {
+		if (hostMatchMediaQuery('(any-pointer: fine)')) out.anyPointer = 'fine';
+		else if (hostMatchMediaQuery('(any-pointer: coarse)'))
+			out.anyPointer = 'coarse';
+		else if (hostMatchMediaQuery('(any-pointer: none)'))
+			out.anyPointer = 'none';
+	}
+	return out;
+}
+
+function readContainerExplicitColorScheme(
+	container: HostElementLike,
+): 'light' | 'dark' | null {
+	try {
+		const doc = (container as unknown as { ownerDocument?: Document })
+			?.ownerDocument;
+		const view = doc?.defaultView;
+		if (!view || typeof view.getComputedStyle !== 'function') return null;
+		const raw = view.getComputedStyle(
+			container as unknown as Element,
+		)?.colorScheme;
+		if (!raw) return null;
+		const names = raw.trim().split(/\s+/);
+		const dark = names.includes('dark');
+		const light = names.includes('light');
+		if (dark !== light) return dark ? 'dark' : 'light';
+	} catch {
+		// Ignore detached or non-DOM container errors.
+	}
+	return null;
+}
+
 function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 	const nav =
 		typeof navigator !== 'undefined'
@@ -420,6 +696,7 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 					hardwareConcurrency?: number;
 					deviceMemory?: number;
 					maxTouchPoints?: number;
+					userAgentData?: HostNavigatorUADataLike;
 				})
 			: undefined;
 	const isBrowserNav =
@@ -526,42 +803,24 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 	) {
 		out.screen = screenMeta;
 	}
-	const hostMatchMedia =
-		typeof globalThis.matchMedia === 'function'
-			? (q: string): boolean => {
-					try {
-						return Boolean(globalThis.matchMedia(q)?.matches);
-					} catch {
-						return false;
-					}
-				}
-			: null;
-	if (override?.colorScheme === 'dark' || override?.colorScheme === 'light') {
-		out.colorScheme = override.colorScheme;
-	} else if (hostMatchMedia) {
-		out.colorScheme = hostMatchMedia('(prefers-color-scheme: dark)')
-			? 'dark'
-			: 'light';
+	Object.assign(out, collectHostMediaPrefs(override));
+	const userAgentData = cloneUserAgentData(
+		override?.userAgentData ?? (isBrowserNav ? nav?.userAgentData : undefined),
+	);
+	if (userAgentData) {
+		out.userAgentData = userAgentData;
 	}
-	if (
-		override?.reducedMotion === 'reduce' ||
-		override?.reducedMotion === 'no-preference'
-	) {
-		out.reducedMotion = override.reducedMotion;
-	} else if (hostMatchMedia) {
-		out.reducedMotion = hostMatchMedia('(prefers-reduced-motion: reduce)')
-			? 'reduce'
-			: 'no-preference';
-	}
-	if (
-		override?.forcedColors === 'active' ||
-		override?.forcedColors === 'none'
-	) {
-		out.forcedColors = override.forcedColors;
-	} else if (hostMatchMedia) {
-		out.forcedColors = hostMatchMedia('(forced-colors: active)')
-			? 'active'
-			: 'none';
+	if (typeof override?.timeZone === 'string' && override.timeZone) {
+		out.timeZone = override.timeZone;
+	} else {
+		try {
+			const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+			if (typeof tz === 'string' && tz) {
+				out.timeZone = tz;
+			}
+		} catch {
+			// Ignore Intl timezone lookup errors.
+		}
 	}
 	return out;
 }
@@ -753,6 +1012,8 @@ export class ShadowFrame {
 	private loadingValue = false;
 	private iconValue: string | null = null;
 	private descriptionValue: string | null = null;
+	private themeColorValue: string | null = null;
+	private pageColorSchemeValue: string | null = null;
 	private currentCookies: string;
 	private historyEntries: string[] = [];
 	private historyIndex = -1;
@@ -803,6 +1064,7 @@ export class ShadowFrame {
 	private readonly onOpen?: (req: WorkerOpenRequest) => void;
 	private readonly onTitleChange?: (title: string) => void;
 	private readonly onIconChange?: (iconUrl: string | null) => void;
+	private readonly onThemeColorChange?: (themeColor: string | null) => void;
 	private readonly onUrlChange?: (
 		url: string,
 		meta?: { replace?: boolean },
@@ -838,6 +1100,7 @@ export class ShadowFrame {
 		hooks?: ShadowOpenerHooks;
 	} | null = null;
 	private visibilityCleanup: (() => void) | null = null;
+	private mediaEnvCleanup: (() => void) | null = null;
 
 	private readonly children = new Map<number, ShadowFrameChildRecord>();
 	private readonly childSenders = new Map<
@@ -891,6 +1154,9 @@ export class ShadowFrame {
 	) => void;
 	private readonly localStorageCache = new Map<string, Map<string, string>>();
 	private activeEdgeBundleNavGen = -1;
+	private readonly activeBundleManifest = new Set<string>();
+	private activeBundleManifestReceived = false;
+	private activeManifestWaiters: Array<(cancel?: boolean) => void> = [];
 	private activeEdgeBundleWaiters = new Map<
 		string,
 		Array<(entry: PreloadedEdgeResource | null) => void>
@@ -952,6 +1218,7 @@ export class ShadowFrame {
 		this.onOpen = options.onOpen;
 		this.onTitleChange = options.onTitleChange;
 		this.onIconChange = options.onIconChange;
+		this.onThemeColorChange = options.onThemeColorChange;
 		this.onUrlChange = options.onUrlChange;
 		this.onLoadStateChange = options.onLoadStateChange;
 		this.onCookieChange = options.onCookieChange;
@@ -1007,6 +1274,14 @@ export class ShadowFrame {
 			colorScheme: this.hostEnv.colorScheme,
 			reducedMotion: this.hostEnv.reducedMotion,
 			forcedColors: this.hostEnv.forcedColors,
+			prefersContrast: this.hostEnv.prefersContrast,
+			prefersReducedTransparency: this.hostEnv.prefersReducedTransparency,
+			invertedColors: this.hostEnv.invertedColors,
+			colorGamut: this.hostEnv.colorGamut,
+			hover: this.hostEnv.hover,
+			anyHover: this.hostEnv.anyHover,
+			pointer: this.hostEnv.pointer,
+			anyPointer: this.hostEnv.anyPointer,
 			onEvent: (ev) => this.forwardEventToWorker(ev),
 			onLayoutSync: (entries) => {
 				if (this.disposed || entries.length === 0) return;
@@ -1095,6 +1370,10 @@ export class ShadowFrame {
 			this.sendViewportResize(initialVp.width, initialVp.height, initialVp.dpr);
 		}
 		this.bindHostVisibility();
+		this.bindHostMediaListeners();
+		if (!options.hostEnv?.userAgentData) {
+			this.probeHighEntropyUserAgentData();
+		}
 	}
 
 	private buildInitPayload(
@@ -1190,6 +1469,276 @@ export class ShadowFrame {
 		this.visibilityCleanup = () => {
 			docLike.removeEventListener?.('visibilitychange', onVis);
 		};
+	}
+
+	private probeHighEntropyUserAgentData(): void {
+		const nav =
+			typeof navigator !== 'undefined'
+				? (navigator as unknown as {
+						userAgent?: string;
+						userAgentData?: HostNavigatorUADataLike;
+					})
+				: undefined;
+		if (
+			typeof nav?.userAgent !== 'string' ||
+			!nav.userAgent ||
+			nav.userAgent.startsWith('Node.js')
+		) {
+			return;
+		}
+		const uad = nav.userAgentData;
+		if (!uad || typeof uad.getHighEntropyValues !== 'function') return;
+		try {
+			void uad
+				.getHighEntropyValues([...HIGH_ENTROPY_UA_HINTS])
+				.then((high) => {
+					if (this.disposed || !high || typeof high !== 'object') return;
+					const merged = cloneUserAgentData({
+						...(this.hostEnv.userAgentData ?? {}),
+						...high,
+					} as ShadowHostUserAgentData);
+					if (merged) {
+						this.hostEnv.userAgentData = merged;
+					}
+				})
+				.catch(() => {});
+		} catch {
+			// Ignore high-entropy Client Hints probe errors.
+		}
+	}
+
+	private bindHostMediaListeners(): void {
+		if (typeof globalThis.matchMedia !== 'function') return;
+		const queries = [
+			'(prefers-color-scheme: dark)',
+			'(prefers-reduced-motion: reduce)',
+			'(forced-colors: active)',
+			'(prefers-contrast: more)',
+			'(prefers-contrast: less)',
+			'(prefers-contrast: custom)',
+			'(prefers-reduced-transparency: reduce)',
+			'(inverted-colors: inverted)',
+			'(color-gamut: rec2020)',
+			'(color-gamut: p3)',
+			'(color-gamut: srgb)',
+			'(hover: hover)',
+			'(any-hover: hover)',
+			'(pointer: fine)',
+			'(pointer: coarse)',
+			'(any-pointer: fine)',
+			'(any-pointer: coarse)',
+		];
+		const cleanups: Array<() => void> = [];
+		const onMediaChange = () => {
+			if (this.disposed) return;
+			const next = collectHostMediaPrefs();
+			const explicitScheme = readContainerExplicitColorScheme(this.container);
+			if (explicitScheme) {
+				next.colorScheme = explicitScheme;
+			}
+			this.setMediaPreferences(next);
+		};
+		for (const q of queries) {
+			try {
+				const mql = globalThis.matchMedia(q);
+				if (!mql) continue;
+				if (typeof mql.addEventListener === 'function') {
+					mql.addEventListener('change', onMediaChange);
+					cleanups.push(() => {
+						try {
+							mql.removeEventListener('change', onMediaChange);
+						} catch {
+							// Ignore listener cleanup errors.
+						}
+					});
+				} else if (typeof mql.addListener === 'function') {
+					mql.addListener(onMediaChange);
+					cleanups.push(() => {
+						try {
+							mql.removeListener(onMediaChange);
+						} catch {
+							// Ignore listener cleanup errors.
+						}
+					});
+				}
+			} catch {
+				// Ignore invalid media query errors in restricted environments.
+			}
+		}
+		if (cleanups.length > 0) {
+			this.mediaEnvCleanup = () => {
+				for (const fn of cleanups) fn();
+			};
+		}
+	}
+
+	/**
+	 * Updates live host media preferences on `ShadowFrame`, `ViewportHost`, and `vdomWorker`
+	 * via `MEDIA_ENV_UPDATE` without reloading the page.
+	 */
+	setMediaPreferences(
+		prefs: Partial<ShadowHostEnv> & {
+			width?: number;
+			height?: number;
+			dpr?: number;
+		},
+	): void {
+		if (this.disposed || !prefs) return;
+		let changed = false;
+		const viewportPrefs: HostMediaPreferences = {};
+
+		if (
+			(prefs.colorScheme === 'light' || prefs.colorScheme === 'dark') &&
+			prefs.colorScheme !== this.hostEnv.colorScheme
+		) {
+			this.hostEnv.colorScheme = prefs.colorScheme;
+			viewportPrefs.colorScheme = prefs.colorScheme;
+			changed = true;
+		}
+		if (
+			(prefs.reducedMotion === 'no-preference' ||
+				prefs.reducedMotion === 'reduce') &&
+			prefs.reducedMotion !== this.hostEnv.reducedMotion
+		) {
+			this.hostEnv.reducedMotion = prefs.reducedMotion;
+			viewportPrefs.reducedMotion = prefs.reducedMotion;
+			changed = true;
+		}
+		if (
+			(prefs.forcedColors === 'none' || prefs.forcedColors === 'active') &&
+			prefs.forcedColors !== this.hostEnv.forcedColors
+		) {
+			this.hostEnv.forcedColors = prefs.forcedColors;
+			viewportPrefs.forcedColors = prefs.forcedColors;
+			changed = true;
+		}
+		if (
+			prefs.prefersContrast !== undefined &&
+			prefs.prefersContrast !== this.hostEnv.prefersContrast
+		) {
+			this.hostEnv.prefersContrast = prefs.prefersContrast;
+			viewportPrefs.prefersContrast = prefs.prefersContrast;
+			changed = true;
+		}
+		const rt = prefs.prefersReducedTransparency ?? prefs.reducedTransparency;
+		if (rt !== undefined && rt !== this.hostEnv.prefersReducedTransparency) {
+			this.hostEnv.prefersReducedTransparency = rt;
+			viewportPrefs.prefersReducedTransparency = rt;
+			changed = true;
+		}
+		if (
+			prefs.invertedColors !== undefined &&
+			prefs.invertedColors !== this.hostEnv.invertedColors
+		) {
+			this.hostEnv.invertedColors = prefs.invertedColors;
+			viewportPrefs.invertedColors = prefs.invertedColors;
+			changed = true;
+		}
+		if (
+			prefs.colorGamut !== undefined &&
+			prefs.colorGamut !== this.hostEnv.colorGamut
+		) {
+			this.hostEnv.colorGamut = prefs.colorGamut;
+			viewportPrefs.colorGamut = prefs.colorGamut;
+			changed = true;
+		}
+		if (prefs.hover !== undefined && prefs.hover !== this.hostEnv.hover) {
+			this.hostEnv.hover = prefs.hover;
+			viewportPrefs.hover = prefs.hover;
+			changed = true;
+		}
+		if (
+			prefs.anyHover !== undefined &&
+			prefs.anyHover !== this.hostEnv.anyHover
+		) {
+			this.hostEnv.anyHover = prefs.anyHover;
+			viewportPrefs.anyHover = prefs.anyHover;
+			changed = true;
+		}
+		if (prefs.pointer !== undefined && prefs.pointer !== this.hostEnv.pointer) {
+			this.hostEnv.pointer = prefs.pointer;
+			viewportPrefs.pointer = prefs.pointer;
+			changed = true;
+		}
+		if (
+			prefs.anyPointer !== undefined &&
+			prefs.anyPointer !== this.hostEnv.anyPointer
+		) {
+			this.hostEnv.anyPointer = prefs.anyPointer;
+			viewportPrefs.anyPointer = prefs.anyPointer;
+			changed = true;
+		}
+		const rawDpr = prefs.dpr ?? prefs.devicePixelRatio;
+		if (
+			typeof rawDpr === 'number' &&
+			Number.isFinite(rawDpr) &&
+			rawDpr > 0 &&
+			rawDpr !== this.hostEnv.devicePixelRatio
+		) {
+			this.hostEnv.devicePixelRatio = rawDpr;
+			viewportPrefs.dpr = rawDpr;
+			changed = true;
+		}
+		const hasSize =
+			typeof prefs.width === 'number' &&
+			prefs.width > 0 &&
+			typeof prefs.height === 'number' &&
+			prefs.height > 0;
+		if (!changed && !hasSize) return;
+
+		if (Object.keys(viewportPrefs).length > 0) {
+			this.viewport.setMediaPreferences(viewportPrefs);
+		}
+		const workerMsg: Record<string, unknown> = {
+			kind: 'MEDIA_ENV_UPDATE',
+			type: 'MEDIA_ENV_UPDATE',
+			...(this.hostEnv.colorScheme
+				? { colorScheme: this.hostEnv.colorScheme }
+				: {}),
+			...(this.hostEnv.reducedMotion
+				? { reducedMotion: this.hostEnv.reducedMotion }
+				: {}),
+			...(this.hostEnv.forcedColors
+				? { forcedColors: this.hostEnv.forcedColors }
+				: {}),
+			...(this.hostEnv.prefersContrast
+				? { prefersContrast: this.hostEnv.prefersContrast }
+				: {}),
+			...(this.hostEnv.prefersReducedTransparency
+				? {
+						prefersReducedTransparency: this.hostEnv.prefersReducedTransparency,
+					}
+				: {}),
+			...(this.hostEnv.invertedColors
+				? { invertedColors: this.hostEnv.invertedColors }
+				: {}),
+			...(this.hostEnv.colorGamut
+				? { colorGamut: this.hostEnv.colorGamut }
+				: {}),
+			...(this.hostEnv.hover ? { hover: this.hostEnv.hover } : {}),
+			...(this.hostEnv.anyHover ? { anyHover: this.hostEnv.anyHover } : {}),
+			...(this.hostEnv.pointer ? { pointer: this.hostEnv.pointer } : {}),
+			...(this.hostEnv.anyPointer
+				? { anyPointer: this.hostEnv.anyPointer }
+				: {}),
+			...(hasSize
+				? { width: Math.round(prefs.width!), height: Math.round(prefs.height!) }
+				: {}),
+			...(this.hostEnv.devicePixelRatio !== undefined
+				? {
+						dpr: this.hostEnv.devicePixelRatio,
+						devicePixelRatio: this.hostEnv.devicePixelRatio,
+					}
+				: {}),
+		};
+		this.sendToWorker(WIRE_OP.CUSTOM, workerMsg);
+		for (const [nodeId, sendChild] of this.childSenders.entries()) {
+			const child = this.children.get(nodeId);
+			sendChild(WIRE_OP.CUSTOM, {
+				...workerMsg,
+				...(child ? { tabId: child.tabId } : {}),
+			});
+		}
 	}
 
 	private createInProcessRuntime(): VdomWorkerRuntime {
@@ -1397,6 +1946,14 @@ export class ShadowFrame {
 		return this.descriptionValue;
 	}
 
+	get themeColor(): string | null {
+		return this.themeColorValue;
+	}
+
+	get pageColorScheme(): string | null {
+		return this.pageColorSchemeValue;
+	}
+
 	async fetchBinary(url: string): Promise<WorkerBinaryFetchResult | null> {
 		if (!this.fetchBinaryResource || this.disposed) return null;
 		return this.fetchBinaryResource(url, { method: 'GET' });
@@ -1483,7 +2040,7 @@ export class ShadowFrame {
 		}
 	}
 
-	private resetPageStateForNavigation(): void {
+	private resetPageStateForNavigation(preserveWsHandoffs = false): void {
 		for (const pending of this.pendingEvals.values()) {
 			pending.reject(new Error('ShadowFrame navigated'));
 		}
@@ -1496,7 +2053,9 @@ export class ShadowFrame {
 			}
 		}
 		this.webSockets.clear();
-		this.pendingWsHandoffs.clear();
+		if (!preserveWsHandoffs) {
+			this.pendingWsHandoffs.clear();
+		}
 		for (const child of this.children.values()) {
 			child.dispose();
 		}
@@ -1515,11 +2074,16 @@ export class ShadowFrame {
 		url: string | undefined,
 		recordMode: 'push' | 'replace' | 'none',
 		ssrState?: StateHydratePayload,
+		options?: {
+			preserveWsHandoffs?: boolean;
+			preHtmlEntries?: PageBundleEntry[];
+		},
 	): void {
 		if (this.disposed) return;
 		const wasLoaded = this.hasLoadedHtml;
 		this.hasLoadedHtml = true;
 		const prevUrl = this.urlValue;
+		const prevThemeColor = this.themeColorValue;
 		if (url) {
 			this.urlValue = url;
 			this.originValue = originOf(url);
@@ -1534,10 +2098,16 @@ export class ShadowFrame {
 			this.activeBlobUrls.size > 0 ||
 			this.assetBlobCache.size > 0
 		) {
-			this.resetPageStateForNavigation();
+			this.resetPageStateForNavigation(Boolean(options?.preserveWsHandoffs));
 		}
 		if (this.siteKeyValue !== this.workerSiteKey) {
 			this.migrateWorkerToSite(this.siteKeyValue, this.originValue);
+		}
+		if (options?.preHtmlEntries && options.preHtmlEntries.length > 0) {
+			for (const buffered of options.preHtmlEntries) {
+				this.hydrateEdgeBundleEntry(buffered);
+			}
+			options.preHtmlEntries.length = 0;
 		}
 		if (this.lastViewportWidth > 0 && this.lastViewportHeight > 0) {
 			this.sendToWorker(WIRE_OP.CUSTOM, {
@@ -1552,6 +2122,11 @@ export class ShadowFrame {
 		this.titleValue = '';
 		this.iconValue = null;
 		this.descriptionValue = null;
+		this.themeColorValue = null;
+		this.pageColorSchemeValue = null;
+		if (prevThemeColor !== null) {
+			this.onThemeColorChange?.(null);
+		}
 		if (this.urlValue !== prevUrl) {
 			this.onUrlChange?.(this.urlValue);
 		}
@@ -1575,6 +2150,9 @@ export class ShadowFrame {
 		this.navGeneration += 1;
 		this.resetNavAbortController();
 		this.preloadedEdgeResources.clear();
+		this.activeBundleManifest.clear();
+		this.activeBundleManifestReceived = false;
+		this.flushManifestWaiters(true);
 		this.loadHTMLInternal(html, url, 'push');
 	}
 
@@ -1584,6 +2162,9 @@ export class ShadowFrame {
 		this.navGeneration += 1;
 		this.resetNavAbortController();
 		this.preloadedEdgeResources.clear();
+		this.activeBundleManifest.clear();
+		this.activeBundleManifestReceived = false;
+		this.flushManifestWaiters(true);
 		this.clearAssetBlobCache();
 		for (const pending of this.pendingEvals.values()) {
 			pending.reject(new Error('ShadowFrame stopped'));
@@ -1732,6 +2313,9 @@ export class ShadowFrame {
 		}
 		this.pendingEvals.clear();
 		this.preloadedEdgeResources.clear();
+		this.activeBundleManifest.clear();
+		this.activeBundleManifestReceived = false;
+		this.flushManifestWaiters(true);
 		this.pendingWsHandoffs.clear();
 		this.acceptedReadyMeta = null;
 		this.rejectedReadyReason = null;
@@ -1838,6 +2422,26 @@ export class ShadowFrame {
 					const lowerKeys = new Set(
 						Object.keys(bundleHeaders).map((k) => k.toLowerCase()),
 					);
+					const uad = this.hostEnv?.userAgentData;
+					const secChUa =
+						Array.isArray(uad?.brands) && uad.brands.length > 0
+							? uad.brands
+									.map(
+										(b) =>
+											`"${b.brand.replace(/"/g, '')}";v="${b.version.replace(/"/g, '')}"`,
+									)
+									.join(', ')
+							: undefined;
+					const secChUaMobile =
+						typeof uad?.mobile === 'boolean'
+							? uad.mobile
+								? '?1'
+								: '?0'
+							: undefined;
+					const secChUaPlatform =
+						typeof uad?.platform === 'string' && uad.platform
+							? `"${uad.platform.replace(/"/g, '')}"`
+							: undefined;
 					const identityHeaders = buildBrowserIdentityHeaders({
 						userAgent: this.hostEnv?.userAgent,
 						acceptLanguage:
@@ -1851,6 +2455,12 @@ export class ShadowFrame {
 										)
 										.join(',')
 								: this.hostEnv?.language,
+						...(secChUa ? { secChUa } : {}),
+						...(secChUaMobile ? { secChUaMobile } : {}),
+						...(secChUaPlatform ? { secChUaPlatform } : {}),
+						...(this.hostEnv?.colorScheme
+							? { colorScheme: this.hostEnv.colorScheme }
+							: {}),
 						viewportWidth: vw,
 						viewportHeight: vh,
 						dpr: vdpr,
@@ -1870,6 +2480,10 @@ export class ShadowFrame {
 							dpr: vdpr,
 							screenWidth: sw,
 							screenHeight: sh,
+							colorScheme: this.hostEnv?.colorScheme,
+							reducedMotion: this.hostEnv?.reducedMotion,
+							prefersReducedTransparency:
+								this.hostEnv?.prefersReducedTransparency,
 						})) {
 							if (!lowerKeys.has(hk.toLowerCase())) {
 								bundleHeaders[hk] = hv;
@@ -1987,16 +2601,30 @@ export class ShadowFrame {
 						for (const buffered of preHtmlEntries) {
 							await applySubresourceCookies(buffered);
 						}
+						if (
+							this.disposed ||
+							myNavGen !== this.navGeneration ||
+							navSignal.aborted
+						) {
+							return;
+						}
 						this.loadHTMLInternal(
 							snapPayload.html,
 							finalUrl,
 							'none',
 							state ?? undefined,
+							{ preserveWsHandoffs: true, preHtmlEntries },
 						);
-						for (const buffered of preHtmlEntries) {
-							this.hydrateEdgeBundleEntry(buffered);
+						if (snapPayload.colorScheme) {
+							this.pageColorSchemeValue = snapPayload.colorScheme;
 						}
-						preHtmlEntries.length = 0;
+						if (
+							snapPayload.themeColor &&
+							snapPayload.themeColor !== this.themeColorValue
+						) {
+							this.themeColorValue = snapPayload.themeColor;
+							this.onThemeColorChange?.(snapPayload.themeColor);
+						}
 					};
 
 					await this.edgeBundleClient.fetchBundle(
@@ -2064,6 +2692,20 @@ export class ShadowFrame {
 								}
 								return;
 							}
+							if (entry.entryType === PB_ENTRY_TYPE.MANIFEST) {
+								try {
+									const urls = decodeManifestPayload(entry.payload);
+									for (const u of urls) {
+										const norm = normalizeEdgeBundleUrl(u, bundleTopUrl);
+										if (norm) this.activeBundleManifest.add(norm);
+									}
+								} catch {
+									// Ignore malformed manifest payload.
+								}
+								this.activeBundleManifestReceived = true;
+								this.flushManifestWaiters();
+								return;
+							}
 							if (entry.entryType === PB_ENTRY_TYPE.WS_HANDOFF) {
 								try {
 									this.registerWsHandoff(decodeWsHandoffPayload(entry.payload));
@@ -2073,6 +2715,8 @@ export class ShadowFrame {
 								return;
 							}
 							if (entry.entryType === PB_ENTRY_TYPE.TRAILER) {
+								this.activeBundleManifestReceived = true;
+								this.flushManifestWaiters();
 								if (pendingSsrSnapshot && !htmlLoaded) {
 									await flushPendingSsrSnapshot();
 								}
@@ -2123,11 +2767,17 @@ export class ShadowFrame {
 								for (const buffered of preHtmlEntries) {
 									await applySubresourceCookies(buffered);
 								}
-								this.loadHTMLInternal(html, finalUrl, 'none');
-								for (const buffered of preHtmlEntries) {
-									this.hydrateEdgeBundleEntry(buffered);
+								if (
+									this.disposed ||
+									myNavGen !== this.navGeneration ||
+									navSignal.aborted
+								) {
+									return;
 								}
-								preHtmlEntries.length = 0;
+								this.loadHTMLInternal(html, finalUrl, 'none', undefined, {
+									preserveWsHandoffs: true,
+									preHtmlEntries,
+								});
 								return;
 							}
 							if (
@@ -2176,6 +2826,8 @@ export class ShadowFrame {
 				} finally {
 					if (this.activeEdgeBundleNavGen === myNavGen) {
 						this.activeEdgeBundleNavGen = -1;
+						this.activeBundleManifestReceived = true;
+						this.flushManifestWaiters();
 						this.flushEdgeBundleWaiters();
 					}
 				}
@@ -2458,6 +3110,8 @@ export class ShadowFrame {
 		this.disposed = true;
 		this.visibilityCleanup?.();
 		this.visibilityCleanup = null;
+		this.mediaEnvCleanup?.();
+		this.mediaEnvCleanup = null;
 		if (this.openerLink) {
 			const link = this.openerLink;
 			this.openerLink = null;
@@ -2528,6 +3182,9 @@ export class ShadowFrame {
 		this.handle.dispose();
 		this.viewport.dispose();
 		this.preloadedEdgeResources.clear();
+		this.activeBundleManifest.clear();
+		this.activeBundleManifestReceived = false;
+		this.flushManifestWaiters(true);
 		this.clearAssetBlobCache();
 		if (this.ownsPool) {
 			this.pool.dispose();
@@ -2588,23 +3245,11 @@ export class ShadowFrame {
 		this.dispose();
 	}
 
-	private hydrateEdgeBundleEntry(entry: PageBundleEntry): void {
-		if (this.disposed || !entry.finalUrl) return;
-		if (entry.status < 200 || entry.status >= 400) return;
-		let targetHref = entry.finalUrl;
-		try {
-			targetHref = new URL(entry.finalUrl, this.urlValue).href;
-		} catch {
-			// Keep raw URL if relative resolution fails.
-		}
-		const record: PreloadedEdgeResource = {
-			status: entry.status,
-			url: targetHref,
-			contentType: entry.contentType,
-			headers: entry.headers,
-			body: entry.payload,
-			entryType: entry.entryType,
-		};
+	private storePreloadedEdgeResource(
+		targetHref: string,
+		record: PreloadedEdgeResource,
+	): void {
+		if (!targetHref) return;
 		if (this.preloadedEdgeResources.has(targetHref)) {
 			this.preloadedEdgeResources.delete(targetHref);
 		} else if (
@@ -2623,6 +3268,39 @@ export class ShadowFrame {
 				resolve(record);
 			}
 		}
+	}
+
+	private hydrateEdgeBundleEntry(entry: PageBundleEntry): void {
+		if (this.disposed || !entry.finalUrl) return;
+		if (entry.status < 200 || entry.status >= 400) return;
+		const targetHref = normalizeEdgeBundleUrl(entry.finalUrl, this.urlValue);
+		if (!targetHref) return;
+		let reqHref = '';
+		const cleanHeaders: Array<[string, string]> = [];
+		for (const [k, v] of entry.headers) {
+			if (k.toLowerCase() === 'x-stomp-request-url') {
+				if (v && !reqHref) {
+					reqHref = normalizeEdgeBundleUrl(v, this.urlValue);
+				}
+			} else {
+				cleanHeaders.push([k, v]);
+			}
+		}
+		const record: PreloadedEdgeResource = {
+			status: entry.status,
+			url: targetHref,
+			contentType: entry.contentType,
+			headers: cleanHeaders,
+			body: entry.payload,
+			entryType: entry.entryType,
+		};
+		this.storePreloadedEdgeResource(targetHref, record);
+		if (reqHref && reqHref !== targetHref) {
+			this.storePreloadedEdgeResource(reqHref, record);
+		}
+		if (this.activeManifestWaiters.length > 0) {
+			this.flushManifestWaiters();
+		}
 
 		if (
 			(entry.entryType === PB_ENTRY_TYPE.FONT ||
@@ -2632,7 +3310,21 @@ export class ShadowFrame {
 			typeof URL !== 'undefined' &&
 			typeof URL.createObjectURL === 'function'
 		) {
-			this.seedEdgeBlobUrl(targetHref, record);
+			const blobUrl = this.seedEdgeBlobUrl(targetHref, record);
+			if (blobUrl && reqHref && reqHref !== targetHref) {
+				this.assetBlobCache.set(reqHref, Promise.resolve(blobUrl));
+				this.viewport.preloadAssetBlobUrl(reqHref, blobUrl);
+			}
+		}
+	}
+
+	private flushManifestWaiters(cancelAll = false): void {
+		if (this.activeManifestWaiters.length === 0) return;
+		const waiters = cancelAll
+			? this.activeManifestWaiters.splice(0, this.activeManifestWaiters.length)
+			: [...this.activeManifestWaiters];
+		for (const wake of waiters) {
+			wake(cancelAll);
 		}
 	}
 
@@ -2647,22 +3339,106 @@ export class ShadowFrame {
 		}
 	}
 
-	private waitForEdgeBundleResource(
-		targetHref: string,
+	private getPreloadedEdgeResource(
+		rawUrl: string,
+	): PreloadedEdgeResource | undefined {
+		const targetHref = normalizeEdgeBundleUrl(rawUrl, this.urlValue);
+		if (!targetHref) return undefined;
+		return this.preloadedEdgeResources.get(targetHref);
+	}
+
+	private async waitForEdgeBundleResource(
+		rawUrl: string,
 	): Promise<PreloadedEdgeResource | null> {
+		const targetHref = normalizeEdgeBundleUrl(rawUrl, this.urlValue);
+		if (!targetHref) return null;
 		const immediate = this.preloadedEdgeResources.get(targetHref);
-		if (immediate) return Promise.resolve(immediate);
+		if (immediate) return immediate;
 		if (this.activeEdgeBundleNavGen !== this.navGeneration) {
-			return Promise.resolve(null);
+			return null;
+		}
+		const startedAt = Date.now();
+		if (!this.activeBundleManifest.has(targetHref)) {
+			if (this.activeBundleManifestReceived) {
+				return null;
+			}
+			await new Promise<void>((resolve) => {
+				let settled = false;
+				const finish = () => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timer);
+					const idx = this.activeManifestWaiters.indexOf(onManifest);
+					if (idx !== -1) this.activeManifestWaiters.splice(idx, 1);
+					resolve();
+				};
+				const onManifest = (cancel?: boolean) => {
+					if (
+						cancel ||
+						this.disposed ||
+						this.activeBundleManifest.has(targetHref) ||
+						this.activeBundleManifestReceived ||
+						this.preloadedEdgeResources.has(targetHref) ||
+						this.activeEdgeBundleNavGen !== this.navGeneration
+					) {
+						finish();
+					}
+				};
+				const timer = setTimeout(finish, EDGE_BUNDLE_MANIFEST_WAIT_MS);
+				this.activeManifestWaiters.push(onManifest);
+			});
+			const afterManifest = this.preloadedEdgeResources.get(targetHref);
+			if (afterManifest) return afterManifest;
+			if (
+				this.disposed ||
+				this.activeEdgeBundleNavGen !== this.navGeneration ||
+				!this.activeBundleManifest.has(targetHref)
+			) {
+				return null;
+			}
+		}
+		const remainingMs = Math.max(
+			0,
+			EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS - (Date.now() - startedAt),
+		);
+		if (remainingMs <= 0) {
+			return this.preloadedEdgeResources.get(targetHref) ?? null;
 		}
 		return new Promise<PreloadedEdgeResource | null>((resolve) => {
+			let settled = false;
+			const finish = (entry: PreloadedEdgeResource | null) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				const list = this.activeEdgeBundleWaiters.get(targetHref);
+				if (list) {
+					const idx = list.indexOf(finish);
+					if (idx !== -1) list.splice(idx, 1);
+					if (list.length === 0) {
+						this.activeEdgeBundleWaiters.delete(targetHref);
+					}
+				}
+				resolve(entry);
+			};
+			const timer = setTimeout(() => finish(null), remainingMs);
 			let list = this.activeEdgeBundleWaiters.get(targetHref);
 			if (!list) {
 				list = [];
 				this.activeEdgeBundleWaiters.set(targetHref, list);
 			}
-			list.push(resolve);
+			list.push(finish);
 		});
+	}
+
+	private async lookupEdgeBundleResource(
+		rawUrl: string,
+	): Promise<PreloadedEdgeResource | null> {
+		const immediate = this.getPreloadedEdgeResource(rawUrl);
+		if (immediate) return immediate;
+		if (this.activeEdgeBundleNavGen !== this.navGeneration) {
+			return null;
+		}
+		return this.waitForEdgeBundleResource(rawUrl);
 	}
 
 	private seedEdgeBlobUrl(
@@ -2726,15 +3502,18 @@ export class ShadowFrame {
 		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
 			return Promise.resolve(null);
 		}
-		const targetHref = parsed.href;
+		const targetHref = normalizeEdgeBundleUrl(parsed.href);
 		const existing = this.assetBlobCache.get(targetHref);
 		if (existing) return existing;
-		const preloaded = this.preloadedEdgeResources.get(targetHref);
+		const preloaded = this.getPreloadedEdgeResource(targetHref);
 		if (preloaded) {
 			const seeded = this.seedEdgeBlobUrl(targetHref, preloaded);
 			if (seeded) return Promise.resolve(seeded);
 		}
-		if (!this.fetchBinaryResource) {
+		const canWaitForBundle =
+			this.edgeBundleClient !== null &&
+			this.activeEdgeBundleNavGen === this.navGeneration;
+		if (!this.fetchBinaryResource && !canWaitForBundle) {
 			return Promise.resolve(null);
 		}
 		const gen = this.blobCacheGen;
@@ -2753,117 +3532,148 @@ export class ShadowFrame {
 				settled = true;
 				resolve(val);
 			};
-			const task = {
-				gen,
-				cancel: () => {
+			const startNetworkFetch = () => {
+				if (!fetcher) {
 					evictIfCurrent();
 					finish(null);
-				},
-				run: () => {
-					if (this.disposed || gen !== this.blobCacheGen) {
-						this.activeAssetFetches = Math.max(0, this.activeAssetFetches - 1);
+					return;
+				}
+				const task = {
+					gen,
+					cancel: () => {
 						evictIfCurrent();
 						finish(null);
-						this.drainAssetFetchQueue();
-						return;
-					}
-					const navSignal = this.navAbortController?.signal;
-					let binPromise = this.inflightBinaryGets.get(targetHref);
-					if (!binPromise) {
-						binPromise = fetcher(
-							targetHref,
-							navSignal
-								? ({ signal: navSignal } as Parameters<WorkerBinaryFetchFn>[1])
-								: undefined,
-						).finally(() => {
-							if (this.inflightBinaryGets.get(targetHref) === binPromise) {
-								this.inflightBinaryGets.delete(targetHref);
-							}
-						});
-						this.inflightBinaryGets.set(targetHref, binPromise);
-					}
-					binPromise
-						.then((res) => {
-							if (
-								this.disposed ||
-								gen !== this.blobCacheGen ||
-								res.status < 200 ||
-								res.status >= 400
-							) {
-								evictIfCurrent();
-								finish(null);
-								return;
-							}
-							let rawContentType = '';
-							for (const [k, v] of Object.entries(res.headers ?? {})) {
-								if (k.toLowerCase() === 'content-type') {
-									rawContentType = v;
-									break;
-								}
-							}
-							const contentType = inferAssetMimeType(
-								targetHref,
-								rawContentType,
-							);
-							const blobUrl = URL.createObjectURL(
-								new Blob(
-									[res.body as BlobPart],
-									contentType ? { type: contentType } : undefined,
-								),
-							);
-							this.activeBlobUrls.set(targetHref, blobUrl);
-							if (
-								/^font\//i.test(contentType) ||
-								/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
-								/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
-							) {
-								this.pinnedBlobUrls.add(targetHref);
-							}
-							while (this.activeBlobUrls.size > 1024) {
-								let oldestKey: string | undefined;
-								for (const key of this.activeBlobUrls.keys()) {
-									if (!this.pinnedBlobUrls.has(key)) {
-										oldestKey = key;
-										break;
-									}
-								}
-								if (!oldestKey) {
-									oldestKey = this.activeBlobUrls.keys().next().value;
-								}
-								if (!oldestKey) break;
-								const oldestBlob = this.activeBlobUrls.get(oldestKey);
-								this.activeBlobUrls.delete(oldestKey);
-								this.pinnedBlobUrls.delete(oldestKey);
-								this.assetBlobCache.delete(oldestKey);
-								if (oldestBlob) {
-									try {
-										URL.revokeObjectURL(oldestBlob);
-									} catch {
-										// Ignore revoke errors on eviction.
-									}
-								}
-							}
-							finish(blobUrl);
-						})
-						.catch(() => {
-							evictIfCurrent();
-							finish(null);
-						})
-						.finally(() => {
+					},
+					run: () => {
+						if (this.disposed || gen !== this.blobCacheGen) {
 							this.activeAssetFetches = Math.max(
 								0,
 								this.activeAssetFetches - 1,
 							);
+							evictIfCurrent();
+							finish(null);
 							this.drainAssetFetchQueue();
-						});
-				},
+							return;
+						}
+						const navSignal = this.navAbortController?.signal;
+						let binPromise = this.inflightBinaryGets.get(targetHref);
+						if (!binPromise) {
+							binPromise = fetcher(
+								targetHref,
+								navSignal
+									? ({
+											signal: navSignal,
+										} as Parameters<WorkerBinaryFetchFn>[1])
+									: undefined,
+							).finally(() => {
+								if (this.inflightBinaryGets.get(targetHref) === binPromise) {
+									this.inflightBinaryGets.delete(targetHref);
+								}
+							});
+							this.inflightBinaryGets.set(targetHref, binPromise);
+						}
+						binPromise
+							.then((res) => {
+								if (
+									this.disposed ||
+									gen !== this.blobCacheGen ||
+									res.status < 200 ||
+									res.status >= 400
+								) {
+									evictIfCurrent();
+									finish(null);
+									return;
+								}
+								let rawContentType = '';
+								for (const [k, v] of Object.entries(res.headers ?? {})) {
+									if (k.toLowerCase() === 'content-type') {
+										rawContentType = v;
+										break;
+									}
+								}
+								const contentType = inferAssetMimeType(
+									targetHref,
+									rawContentType,
+								);
+								const blobUrl = URL.createObjectURL(
+									new Blob(
+										[res.body as BlobPart],
+										contentType ? { type: contentType } : undefined,
+									),
+								);
+								this.activeBlobUrls.set(targetHref, blobUrl);
+								if (
+									/^font\//i.test(contentType) ||
+									/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
+									/^https?:\/\/fonts\.gstatic\.com\//i.test(targetHref)
+								) {
+									this.pinnedBlobUrls.add(targetHref);
+								}
+								while (this.activeBlobUrls.size > 1024) {
+									let oldestKey: string | undefined;
+									for (const key of this.activeBlobUrls.keys()) {
+										if (!this.pinnedBlobUrls.has(key)) {
+											oldestKey = key;
+											break;
+										}
+									}
+									if (!oldestKey) {
+										oldestKey = this.activeBlobUrls.keys().next().value;
+									}
+									if (!oldestKey) break;
+									const oldestBlob = this.activeBlobUrls.get(oldestKey);
+									this.activeBlobUrls.delete(oldestKey);
+									this.pinnedBlobUrls.delete(oldestKey);
+									this.assetBlobCache.delete(oldestKey);
+									if (oldestBlob) {
+										try {
+											URL.revokeObjectURL(oldestBlob);
+										} catch {
+											// Ignore revoke errors on eviction.
+										}
+									}
+								}
+								finish(blobUrl);
+							})
+							.catch(() => {
+								evictIfCurrent();
+								finish(null);
+							})
+							.finally(() => {
+								this.activeAssetFetches = Math.max(
+									0,
+									this.activeAssetFetches - 1,
+								);
+								this.drainAssetFetchQueue();
+							});
+					},
+				};
+				if (highPriority) {
+					this.highPriorityAssetQueue.push(task);
+				} else {
+					this.normalAssetQueue.push(task);
+				}
+				this.drainAssetFetchQueue();
 			};
-			if (highPriority) {
-				this.highPriorityAssetQueue.push(task);
+			if (canWaitForBundle) {
+				void this.lookupEdgeBundleResource(targetHref).then((hit) => {
+					if (this.disposed || gen !== this.blobCacheGen) {
+						evictIfCurrent();
+						finish(null);
+						return;
+					}
+					if (hit) {
+						const seeded = this.seedEdgeBlobUrl(targetHref, hit);
+						if (seeded) {
+							finish(seeded);
+							return;
+						}
+					}
+					startNetworkFetch();
+				});
 			} else {
-				this.normalAssetQueue.push(task);
+				startNetworkFetch();
 			}
-			this.drainAssetFetchQueue();
 		});
 		this.assetBlobCache.set(targetHref, pending);
 		return pending;
@@ -2882,15 +3692,7 @@ export class ShadowFrame {
 		return async (url: string, init) => {
 			const method = (init?.method ?? 'GET').toUpperCase();
 			if (method === 'GET' && init?.body === undefined) {
-				let targetHref = url;
-				try {
-					targetHref = new URL(url, this.urlValue).href;
-				} catch {
-					// Keep raw URL if relative resolution fails.
-				}
-				const hit =
-					this.preloadedEdgeResources.get(targetHref) ??
-					(await this.waitForEdgeBundleResource(targetHref));
+				const hit = await this.lookupEdgeBundleResource(url);
 				if (hit) {
 					return edgeTextDecoder.decode(hit.body);
 				}
@@ -2994,9 +3796,38 @@ export class ShadowFrame {
 
 	private resolveBinaryResourceLoader(
 		allowNativeFetch = false,
+		checkPreloaded = true,
 	): WorkerBinaryFetchFn | undefined {
+		const wrapPreloaded = (
+			baseFn: WorkerBinaryFetchFn,
+		): WorkerBinaryFetchFn => {
+			if (!this.edgeBundleClient || !checkPreloaded) return baseFn;
+			return async (url, init) => {
+				const method = (init?.method ?? 'GET').toUpperCase();
+				if (method === 'GET' && init?.body === undefined) {
+					const hit = await this.lookupEdgeBundleResource(url);
+					if (hit) {
+						const headers: Record<string, string> = {};
+						for (const [k, v] of hit.headers) {
+							headers[k.toLowerCase()] = v;
+						}
+						if (hit.contentType && !headers['content-type']) {
+							headers['content-type'] = hit.contentType;
+						}
+						return {
+							status: hit.status,
+							statusText: 'OK',
+							url: hit.url,
+							headers,
+							body: hit.body,
+						};
+					}
+				}
+				return baseFn(url, init);
+			};
+		};
 		if (this.fetchBinaryResource) {
-			return (url, init) => this.enqueueBinaryFetch(url, init);
+			return wrapPreloaded((url, init) => this.enqueueBinaryFetch(url, init));
 		}
 		const textLoader = this.resolveResourceLoader();
 		if (textLoader) {
@@ -4007,11 +4838,27 @@ export class ShadowFrame {
 						frame.payload.description
 							? frame.payload.description
 							: null;
+					const nextThemeColor =
+						typeof frame.payload.themeColor === 'string' &&
+						frame.payload.themeColor
+							? frame.payload.themeColor
+							: null;
+					const nextPageColorScheme =
+						typeof frame.payload.pageColorScheme === 'string' &&
+						frame.payload.pageColorScheme
+							? frame.payload.pageColorScheme
+							: null;
 					const iconChanged = nextIcon !== this.iconValue;
+					const themeColorChanged = nextThemeColor !== this.themeColorValue;
 					this.iconValue = nextIcon;
 					this.descriptionValue = nextDesc;
+					this.themeColorValue = nextThemeColor;
+					this.pageColorSchemeValue = nextPageColorScheme;
 					if (iconChanged) {
 						this.onIconChange?.(nextIcon);
+					}
+					if (themeColorChanged) {
+						this.onThemeColorChange?.(nextThemeColor);
 					}
 				} else if (customKind === 'URL_CHANGE') {
 					const nextUrl =
@@ -4195,8 +5042,80 @@ export class ShadowFrame {
 				? (payload.headers as Record<string, string>)
 				: undefined;
 		const body = typeof payload.body === 'string' ? payload.body : undefined;
+		const dispatchNetworkFetch = () => {
+			const networkLoader: VdomResourceLoader | undefined = this.fetchResource
+				? this.fetchResource
+				: this.fetchHtml
+					? async (u: string) => {
+							const raw = await this.fetchHtml!(u);
+							return typeof raw === 'string' ? raw : String(raw?.html ?? '');
+						}
+					: loader;
+			if (!networkLoader) {
+				sendReply({
+					kind: 'FETCH_RESOURCE_RESULT',
+					requestId,
+					ok: false,
+					error: 'No fetchResource loader configured',
+				});
+				return;
+			}
+			const canDedupe =
+				method === 'GET' &&
+				(resourceKind === 'stylesheet' || resourceKind === 'script') &&
+				!headers &&
+				body === undefined;
+			const dedupeKey = canDedupe
+				? `${this.blobCacheGen}\0${resourceKind}\0${parsedResUrl.href}`
+				: '';
+			let pending = dedupeKey
+				? this.inflightResourceFetches.get(dedupeKey)
+				: undefined;
+			const reqGen = this.navGeneration;
+			const navSignal = this.navAbortController?.signal;
+			if (!pending) {
+				pending = networkLoader(parsedResUrl.href, {
+					kind: resourceKind,
+					method,
+					headers,
+					body,
+					...(navSignal ? { signal: navSignal } : {}),
+				} as Parameters<VdomResourceLoader>[1]);
+				if (dedupeKey) {
+					this.inflightResourceFetches.set(dedupeKey, pending);
+					void pending.finally(() => {
+						if (this.inflightResourceFetches.get(dedupeKey) === pending) {
+							this.inflightResourceFetches.delete(dedupeKey);
+						}
+					});
+				}
+			}
+			void pending.then(
+				(text) => {
+					if (this.disposed || reqGen !== this.navGeneration) return;
+					sendReply({
+						kind: 'FETCH_RESOURCE_RESULT',
+						requestId,
+						ok: true,
+						text: String(text ?? ''),
+					});
+				},
+				(err) => {
+					if (this.disposed || reqGen !== this.navGeneration) return;
+					sendReply({
+						kind: 'FETCH_RESOURCE_RESULT',
+						requestId,
+						ok: false,
+						error:
+							err instanceof Error
+								? err.message
+								: String(err ?? 'Resource fetch failed'),
+					});
+				},
+			);
+		};
 		if (method === 'GET' && body === undefined) {
-			const preloaded = this.preloadedEdgeResources.get(parsedResUrl.href);
+			const preloaded = this.getPreloadedEdgeResource(parsedResUrl.href);
 			if (preloaded) {
 				sendReply({
 					kind: 'FETCH_RESOURCE_RESULT',
@@ -4219,73 +5138,12 @@ export class ShadowFrame {
 						});
 						return;
 					}
-					this.handleFetchResourceRequest(payload, sendReply);
+					dispatchNetworkFetch();
 				});
 				return;
 			}
 		}
-		if (!loader) {
-			sendReply({
-				kind: 'FETCH_RESOURCE_RESULT',
-				requestId,
-				ok: false,
-				error: 'No fetchResource loader configured',
-			});
-			return;
-		}
-		const canDedupe =
-			method === 'GET' &&
-			(resourceKind === 'stylesheet' || resourceKind === 'script') &&
-			!headers &&
-			body === undefined;
-		const dedupeKey = canDedupe
-			? `${this.blobCacheGen}\0${resourceKind}\0${parsedResUrl.href}`
-			: '';
-		let pending = dedupeKey
-			? this.inflightResourceFetches.get(dedupeKey)
-			: undefined;
-		const reqGen = this.navGeneration;
-		const navSignal = this.navAbortController?.signal;
-		if (!pending) {
-			pending = loader(parsedResUrl.href, {
-				kind: resourceKind,
-				method,
-				headers,
-				body,
-				...(navSignal ? { signal: navSignal } : {}),
-			} as Parameters<VdomResourceLoader>[1]);
-			if (dedupeKey) {
-				this.inflightResourceFetches.set(dedupeKey, pending);
-				void pending.finally(() => {
-					if (this.inflightResourceFetches.get(dedupeKey) === pending) {
-						this.inflightResourceFetches.delete(dedupeKey);
-					}
-				});
-			}
-		}
-		void pending.then(
-			(text) => {
-				if (this.disposed || reqGen !== this.navGeneration) return;
-				sendReply({
-					kind: 'FETCH_RESOURCE_RESULT',
-					requestId,
-					ok: true,
-					text: String(text ?? ''),
-				});
-			},
-			(err) => {
-				if (this.disposed || reqGen !== this.navGeneration) return;
-				sendReply({
-					kind: 'FETCH_RESOURCE_RESULT',
-					requestId,
-					ok: false,
-					error:
-						err instanceof Error
-							? err.message
-							: String(err ?? 'Resource fetch failed'),
-				});
-			},
-		);
+		dispatchNetworkFetch();
 	}
 
 	private handleFetchBinaryResourceRequest(
@@ -4294,7 +5152,7 @@ export class ShadowFrame {
 	): void {
 		const requestId = Number(payload.requestId);
 		const resUrl = typeof payload.url === 'string' ? payload.url : '';
-		const loader = this.resolveBinaryResourceLoader(true);
+		const loader = this.resolveBinaryResourceLoader(true, false);
 		if (!resUrl) {
 			sendReply({
 				type: 'FETCH_BINARY_RESOURCE_RESULT',
@@ -4350,133 +5208,219 @@ export class ShadowFrame {
 			copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
 			body = copy;
 		}
-		if (method.toUpperCase() === 'GET' && body === undefined) {
-			const preloaded = this.preloadedEdgeResources.get(parsedBinUrl.href);
-			if (preloaded) {
-				const hdrObj: Record<string, string> = {};
-				for (const [k, v] of preloaded.headers) {
-					hdrObj[k.toLowerCase()] = v;
-				}
-				if (preloaded.contentType && !hdrObj['content-type']) {
-					hdrObj['content-type'] = preloaded.contentType;
-				}
-				sendReply({
-					type: 'FETCH_BINARY_RESOURCE_RESULT',
-					kind: 'FETCH_BINARY_RESOURCE_RESULT',
-					requestId,
-					ok: true,
-					status: preloaded.status,
-					statusText: 'OK',
-					url: preloaded.url,
-					headers: hdrObj,
-					body: preloaded.body,
-				});
-				return;
+		const replyPreloadedBinary = (preloaded: PreloadedEdgeResource) => {
+			const hdrObj: Record<string, string> = {};
+			for (const [k, v] of preloaded.headers) {
+				hdrObj[k.toLowerCase()] = v;
 			}
-		}
-		if (!loader) {
+			if (preloaded.contentType && !hdrObj['content-type']) {
+				hdrObj['content-type'] = preloaded.contentType;
+			}
 			sendReply({
 				type: 'FETCH_BINARY_RESOURCE_RESULT',
 				kind: 'FETCH_BINARY_RESOURCE_RESULT',
 				requestId,
-				ok: false,
-				error: 'No fetchBinaryResource loader configured',
+				ok: true,
+				status: preloaded.status,
+				statusText: 'OK',
+				url: preloaded.url,
+				headers: hdrObj,
+				body: preloaded.body,
 			});
-			return;
-		}
-		const reqGen = this.navGeneration;
-		const navSignal = this.navAbortController?.signal;
-		const wantStream = payload.stream === true;
-		const reqAbort = new AbortController();
-		const onNavAbort = () => {
-			try {
-				reqAbort.abort();
-			} catch {
-				// Ignore abort errors.
-			}
 		};
-		if (navSignal) {
-			if (navSignal.aborted) {
-				reqAbort.abort();
-			} else {
-				navSignal.addEventListener('abort', onNavAbort, { once: true });
-			}
-		}
-		this.activeStreamFetchAborts.set(requestId, reqAbort);
-		const cleanupReqAbort = () => {
-			this.activeStreamFetchAborts.delete(requestId);
-			if (navSignal) {
-				navSignal.removeEventListener('abort', onNavAbort);
-			}
-		};
-		const hasCustomHeader =
-			headers !== undefined &&
-			Object.keys(headers).some((k) => {
-				const lower = k.toLowerCase();
-				return (
-					lower !== 'accept' &&
-					lower !== 'accept-language' &&
-					lower !== 'referer'
-				);
-			});
-		const canCoalesceGet =
-			!wantStream &&
-			method.toUpperCase() === 'GET' &&
-			body === undefined &&
-			!hasCustomHeader;
-		const reqInit = {
-			method,
-			headers,
-			body,
-			signal: reqAbort.signal,
-			...(wantStream ? { stream: true } : {}),
-		} as Parameters<WorkerBinaryFetchFn>[1];
-		let binReqPromise: Promise<Awaited<ReturnType<WorkerBinaryFetchFn>>>;
-		if (wantStream && this.fetchBinaryResource) {
-			// Bypass the image/asset fetch queue for page-initiated fetch()/XHR so
-			// streaming AI Mode / SSE / API requests are never starved behind images
-			// or coalesced onto a single-consumer ReadableStream.
-			binReqPromise = this.fetchBinaryResource(parsedBinUrl.href, reqInit);
-		} else if (canCoalesceGet) {
-			const existing = this.inflightBinaryGets.get(parsedBinUrl.href);
-			if (existing) {
-				binReqPromise = existing;
-			} else {
-				const created = loader(parsedBinUrl.href, reqInit).finally(() => {
-					if (this.inflightBinaryGets.get(parsedBinUrl.href) === created) {
-						this.inflightBinaryGets.delete(parsedBinUrl.href);
-					}
+		const dispatchBinaryNetworkFetch = () => {
+			if (!loader) {
+				sendReply({
+					type: 'FETCH_BINARY_RESOURCE_RESULT',
+					kind: 'FETCH_BINARY_RESOURCE_RESULT',
+					requestId,
+					ok: false,
+					error: 'No fetchBinaryResource loader configured',
 				});
-				this.inflightBinaryGets.set(parsedBinUrl.href, created);
-				binReqPromise = created;
+				return;
 			}
-		} else {
-			binReqPromise = loader(parsedBinUrl.href, reqInit);
-		}
-		void binReqPromise.then(
-			(result) => {
-				if (
-					this.disposed ||
-					reqGen !== this.navGeneration ||
-					reqAbort.signal.aborted
-				) {
-					cleanupReqAbort();
+			const reqGen = this.navGeneration;
+			const navSignal = this.navAbortController?.signal;
+			const wantStream = payload.stream === true;
+			const reqAbort = new AbortController();
+			const onNavAbort = () => {
+				try {
+					reqAbort.abort();
+				} catch {
+					// Ignore abort errors.
+				}
+			};
+			if (navSignal) {
+				if (navSignal.aborted) {
+					reqAbort.abort();
+				} else {
+					navSignal.addEventListener('abort', onNavAbort, { once: true });
+				}
+			}
+			this.activeStreamFetchAborts.set(requestId, reqAbort);
+			const cleanupReqAbort = () => {
+				this.activeStreamFetchAborts.delete(requestId);
+				if (navSignal) {
+					navSignal.removeEventListener('abort', onNavAbort);
+				}
+			};
+			const hasCustomHeader =
+				headers !== undefined &&
+				Object.keys(headers).some((k) => {
+					const lower = k.toLowerCase();
+					return (
+						lower !== 'accept' &&
+						lower !== 'accept-language' &&
+						lower !== 'referer'
+					);
+				});
+			const canCoalesceGet =
+				!wantStream &&
+				method.toUpperCase() === 'GET' &&
+				body === undefined &&
+				!hasCustomHeader;
+			const reqInit = {
+				method,
+				headers,
+				body,
+				signal: reqAbort.signal,
+				...(wantStream ? { stream: true } : {}),
+			} as Parameters<WorkerBinaryFetchFn>[1];
+			let binReqPromise: Promise<Awaited<ReturnType<WorkerBinaryFetchFn>>>;
+			if (wantStream && this.fetchBinaryResource) {
+				// Bypass the image/asset fetch queue for page-initiated fetch()/XHR so
+				// streaming AI Mode / SSE / API requests are never starved behind images
+				// or coalesced onto a single-consumer ReadableStream.
+				binReqPromise = this.fetchBinaryResource(parsedBinUrl.href, reqInit);
+			} else if (canCoalesceGet) {
+				const existing = this.inflightBinaryGets.get(parsedBinUrl.href);
+				if (existing) {
+					binReqPromise = existing;
+				} else {
+					const created = loader(parsedBinUrl.href, reqInit).finally(() => {
+						if (this.inflightBinaryGets.get(parsedBinUrl.href) === created) {
+							this.inflightBinaryGets.delete(parsedBinUrl.href);
+						}
+					});
+					this.inflightBinaryGets.set(parsedBinUrl.href, created);
+					binReqPromise = created;
+				}
+			} else {
+				binReqPromise = loader(parsedBinUrl.href, reqInit);
+			}
+			void binReqPromise.then(
+				(result) => {
+					if (
+						this.disposed ||
+						reqGen !== this.navGeneration ||
+						reqAbort.signal.aborted
+					) {
+						cleanupReqAbort();
+						if (
+							result.bodyStream &&
+							typeof result.bodyStream.cancel === 'function'
+						) {
+							result.bodyStream.cancel().catch(() => {});
+						}
+						return;
+					}
+					const statusCode = Number(result.status);
 					if (
 						result.bodyStream &&
-						typeof result.bodyStream.cancel === 'function'
+						typeof result.bodyStream.getReader === 'function'
 					) {
-						result.bodyStream.cancel().catch(() => {});
+						sendReply({
+							type: 'FETCH_STREAM_START',
+							kind: 'FETCH_STREAM_START',
+							requestId,
+							ok: true,
+							result: {
+								status: Number.isFinite(statusCode) ? statusCode : 200,
+								statusText: String(result.statusText ?? 'OK'),
+								url: String(result.url || resUrl),
+								headers: result.headers ?? {},
+							},
+						});
+						const reader = result.bodyStream.getReader();
+						const onStreamAbort = () => {
+							reader.cancel().catch(() => {});
+						};
+						reqAbort.signal.addEventListener('abort', onStreamAbort, {
+							once: true,
+						});
+						void (async () => {
+							try {
+								while (true) {
+									if (
+										this.disposed ||
+										reqGen !== this.navGeneration ||
+										reqAbort.signal.aborted
+									) {
+										await reader.cancel().catch(() => {});
+										return;
+									}
+									const { done, value } = await reader.read();
+									if (done) break;
+									if (
+										this.disposed ||
+										reqGen !== this.navGeneration ||
+										reqAbort.signal.aborted
+									) {
+										await reader.cancel().catch(() => {});
+										return;
+									}
+									if (value && value.byteLength > 0) {
+										sendReply({
+											type: 'FETCH_STREAM_CHUNK',
+											kind: 'FETCH_STREAM_CHUNK',
+											requestId,
+											chunk: value,
+										});
+									}
+								}
+								if (
+									!this.disposed &&
+									reqGen === this.navGeneration &&
+									!reqAbort.signal.aborted
+								) {
+									sendReply({
+										type: 'FETCH_STREAM_END',
+										kind: 'FETCH_STREAM_END',
+										requestId,
+									});
+								}
+							} catch (err) {
+								if (
+									!this.disposed &&
+									reqGen === this.navGeneration &&
+									!reqAbort.signal.aborted
+								) {
+									sendReply({
+										type: 'FETCH_STREAM_ERROR',
+										kind: 'FETCH_STREAM_ERROR',
+										requestId,
+										error:
+											err instanceof Error
+												? err.message
+												: String(err ?? 'Stream read failed'),
+									});
+								}
+							} finally {
+								reqAbort.signal.removeEventListener('abort', onStreamAbort);
+								reader.releaseLock();
+								cleanupReqAbort();
+							}
+						})();
+						return;
 					}
-					return;
-				}
-				const statusCode = Number(result.status);
-				if (
-					result.bodyStream &&
-					typeof result.bodyStream.getReader === 'function'
-				) {
+					cleanupReqAbort();
+					const rawBody =
+						result.body instanceof Uint8Array
+							? result.body
+							: new Uint8Array(result.body ?? 0);
 					sendReply({
-						type: 'FETCH_STREAM_START',
-						kind: 'FETCH_STREAM_START',
+						type: 'FETCH_BINARY_RESOURCE_RESULT',
+						kind: 'FETCH_BINARY_RESOURCE_RESULT',
 						requestId,
 						ok: true,
 						result: {
@@ -4484,114 +5428,46 @@ export class ShadowFrame {
 							statusText: String(result.statusText ?? 'OK'),
 							url: String(result.url || resUrl),
 							headers: result.headers ?? {},
+							body: rawBody,
 						},
 					});
-					const reader = result.bodyStream.getReader();
-					const onStreamAbort = () => {
-						reader.cancel().catch(() => {});
-					};
-					reqAbort.signal.addEventListener('abort', onStreamAbort, {
-						once: true,
+				},
+				(err) => {
+					cleanupReqAbort();
+					if (this.disposed || reqGen !== this.navGeneration) return;
+					sendReply({
+						type: 'FETCH_BINARY_RESOURCE_RESULT',
+						kind: 'FETCH_BINARY_RESOURCE_RESULT',
+						requestId,
+						ok: false,
+						error:
+							err instanceof Error
+								? err.message
+								: String(err ?? 'Binary resource fetch failed'),
 					});
-					void (async () => {
-						try {
-							while (true) {
-								if (
-									this.disposed ||
-									reqGen !== this.navGeneration ||
-									reqAbort.signal.aborted
-								) {
-									await reader.cancel().catch(() => {});
-									return;
-								}
-								const { done, value } = await reader.read();
-								if (done) break;
-								if (
-									this.disposed ||
-									reqGen !== this.navGeneration ||
-									reqAbort.signal.aborted
-								) {
-									await reader.cancel().catch(() => {});
-									return;
-								}
-								if (value && value.byteLength > 0) {
-									sendReply({
-										type: 'FETCH_STREAM_CHUNK',
-										kind: 'FETCH_STREAM_CHUNK',
-										requestId,
-										chunk: value,
-									});
-								}
-							}
-							if (
-								!this.disposed &&
-								reqGen === this.navGeneration &&
-								!reqAbort.signal.aborted
-							) {
-								sendReply({
-									type: 'FETCH_STREAM_END',
-									kind: 'FETCH_STREAM_END',
-									requestId,
-								});
-							}
-						} catch (err) {
-							if (
-								!this.disposed &&
-								reqGen === this.navGeneration &&
-								!reqAbort.signal.aborted
-							) {
-								sendReply({
-									type: 'FETCH_STREAM_ERROR',
-									kind: 'FETCH_STREAM_ERROR',
-									requestId,
-									error:
-										err instanceof Error
-											? err.message
-											: String(err ?? 'Stream read failed'),
-								});
-							}
-						} finally {
-							reqAbort.signal.removeEventListener('abort', onStreamAbort);
-							reader.releaseLock();
-							cleanupReqAbort();
-						}
-					})();
-					return;
-				}
-				cleanupReqAbort();
-				const rawBody =
-					result.body instanceof Uint8Array
-						? result.body
-						: new Uint8Array(result.body ?? 0);
-				sendReply({
-					type: 'FETCH_BINARY_RESOURCE_RESULT',
-					kind: 'FETCH_BINARY_RESOURCE_RESULT',
-					requestId,
-					ok: true,
-					result: {
-						status: Number.isFinite(statusCode) ? statusCode : 200,
-						statusText: String(result.statusText ?? 'OK'),
-						url: String(result.url || resUrl),
-						headers: result.headers ?? {},
-						body: rawBody,
-					},
+				},
+			);
+		};
+		if (method.toUpperCase() === 'GET' && body === undefined) {
+			const preloaded = this.getPreloadedEdgeResource(parsedBinUrl.href);
+			if (preloaded) {
+				replyPreloadedBinary(preloaded);
+				return;
+			}
+			if (this.activeEdgeBundleNavGen === this.navGeneration) {
+				const reqGen = this.navGeneration;
+				void this.waitForEdgeBundleResource(parsedBinUrl.href).then((hit) => {
+					if (this.disposed || reqGen !== this.navGeneration) return;
+					if (hit) {
+						replyPreloadedBinary(hit);
+						return;
+					}
+					dispatchBinaryNetworkFetch();
 				});
-			},
-			(err) => {
-				cleanupReqAbort();
-				if (this.disposed || reqGen !== this.navGeneration) return;
-				sendReply({
-					type: 'FETCH_BINARY_RESOURCE_RESULT',
-					kind: 'FETCH_BINARY_RESOURCE_RESULT',
-					requestId,
-					ok: false,
-					error:
-						err instanceof Error
-							? err.message
-							: String(err ?? 'Binary resource fetch failed'),
-				});
-			},
-		);
+				return;
+			}
+		}
+		dispatchBinaryNetworkFetch();
 	}
 
 	private handleWsCommand(
@@ -4950,11 +5826,24 @@ export class ShadowFrame {
 			baseUrl: childUrl,
 			hostDocument: this.hostDocument,
 			resolveUrl: this.resolveUrl,
-			loadAssetBlobUrl: this.fetchBinaryResource
-				? (absUrl, highPriority) => this.loadAssetBlobUrl(absUrl, highPriority)
-				: undefined,
+			loadAssetBlobUrl:
+				this.fetchBinaryResource || this.edgeBundleClient
+					? (absUrl, highPriority) =>
+							this.loadAssetBlobUrl(absUrl, highPriority)
+					: undefined,
 			namespaceCustomProps: this.namespaceCustomProps,
 			scopeViewportUnits: this.scopeViewportUnits,
+			colorScheme: this.hostEnv.colorScheme,
+			reducedMotion: this.hostEnv.reducedMotion,
+			forcedColors: this.hostEnv.forcedColors,
+			prefersContrast: this.hostEnv.prefersContrast,
+			prefersReducedTransparency: this.hostEnv.prefersReducedTransparency,
+			invertedColors: this.hostEnv.invertedColors,
+			colorGamut: this.hostEnv.colorGamut,
+			hover: this.hostEnv.hover,
+			anyHover: this.hostEnv.anyHover,
+			pointer: this.hostEnv.pointer,
+			anyPointer: this.hostEnv.anyPointer,
 			onEvent: (ev) => {
 				if (this.disposed) return;
 				sendToChild(WIRE_OP.EVENT, ev);

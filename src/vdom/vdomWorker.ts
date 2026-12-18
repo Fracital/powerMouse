@@ -9,6 +9,7 @@
 import { fnv1a64UrlHash, type StateHydratePayload } from '../edgeBundleWire';
 import { StompRealm } from '../realm/StompRealm';
 import {
+	buildSsrNodeMap,
 	installHeapSuspendRuntime,
 	liftScopesForSuspend,
 	resumeHeap,
@@ -220,6 +221,17 @@ export interface VdomWorkerPortConnectMessage {
 	targetOrigin?: string;
 }
 
+export interface VdomWorkerMediaEnvUpdateMessage {
+	type: 'MEDIA_ENV_UPDATE';
+	colorScheme?: 'light' | 'dark';
+	reducedMotion?: 'no-preference' | 'reduce';
+	forcedColors?: 'none' | 'active';
+	width?: number;
+	height?: number;
+	dpr?: number;
+	devicePixelRatio?: number;
+}
+
 export interface VdomWorkerDisposeMessage {
 	type: 'DISPOSE';
 }
@@ -234,6 +246,7 @@ export type VdomWorkerInboundMessage =
 	| VdomWorkerLayoutSyncMessage
 	| VdomWorkerPortConnectMessage
 	| VdomWorkerCanvasTransferMessage
+	| VdomWorkerMediaEnvUpdateMessage
 	| VdomWorkerDisposeMessage;
 
 export interface VdomPeerPayload {
@@ -2662,6 +2675,10 @@ export class VdomWorkerRuntime {
 	private lastEmittedTitle = '';
 	private lastEmittedIcon: string | null = null;
 	private lastEmittedDescription: string | null = null;
+	private lastEmittedThemeColor: string | null = null;
+	private lastEmittedPageColorScheme: string | null = null;
+	private ssrDomContentLoadedFired = false;
+	private ssrLoadFired = false;
 	private initialized = false;
 	private disposed = false;
 	private hasOpener = false;
@@ -2744,6 +2761,7 @@ export class VdomWorkerRuntime {
 	private hostColorScheme: 'light' | 'dark' = 'light';
 	private hostReducedMotion: 'no-preference' | 'reduce' = 'no-preference';
 	private hostForcedColors: 'none' | 'active' = 'none';
+	private installedMatchMediaFn: ((query: string) => unknown) | null = null;
 	private readonly activeMediaQueryLists = new Set<{
 		media: string;
 		lastMatches: boolean;
@@ -2852,6 +2870,20 @@ export class VdomWorkerRuntime {
 	applyHydrationState(state: StateHydratePayload): ResumeHeapResult | null {
 		if (!this.realm || !this.doc) return null;
 		const globalObj = this.realm.globalThis as Record<string, unknown>;
+		const rawHeap = state.heap as SerializedHeapSnapshot | undefined;
+		const heapTruncated = Boolean(
+			rawHeap && typeof rawHeap === 'object' && rawHeap.truncated === true,
+		);
+		if (heapTruncated) {
+			buildSsrNodeMap(this.doc);
+			return null;
+		}
+		if (rawHeap?.readyEventsFired?.domContentLoaded) {
+			this.ssrDomContentLoadedFired = true;
+		}
+		if (rawHeap?.readyEventsFired?.load) {
+			this.ssrLoadFired = true;
+		}
 
 		// 1. Mark server-executed scripts as skipped.
 		for (const key of state.executedScripts) {
@@ -3107,6 +3139,9 @@ export class VdomWorkerRuntime {
 				break;
 			case 'PORT_CONNECT':
 				this.handlePortConnect(msg, ports);
+				break;
+			case 'MEDIA_ENV_UPDATE':
+				this.handleCustomWireMessage(msg as unknown as Record<string, unknown>);
 				break;
 			case 'DISPOSE':
 				this.dispose();
@@ -3515,14 +3550,86 @@ export class VdomWorkerRuntime {
 				}
 				if (
 					changed &&
-					data.initial !== true &&
 					this.initialized &&
 					this.doc &&
 					!this.doc.isDisposed &&
 					!this.disposed
 				) {
-					this.scheduleResizeDispatch();
+					this.emitPageMeta();
+					if (data.initial !== true) {
+						this.scheduleResizeDispatch();
+					}
 				}
+			}
+			return;
+		}
+		if (customKind === 'MEDIA_ENV_UPDATE') {
+			let changed = false;
+			if (data.colorScheme === 'dark' || data.colorScheme === 'light') {
+				if (data.colorScheme !== this.hostColorScheme) {
+					this.hostColorScheme = data.colorScheme;
+					changed = true;
+				}
+			}
+			if (
+				data.reducedMotion === 'reduce' ||
+				data.reducedMotion === 'no-preference'
+			) {
+				if (data.reducedMotion !== this.hostReducedMotion) {
+					this.hostReducedMotion = data.reducedMotion;
+					changed = true;
+				}
+			}
+			if (data.forcedColors === 'active' || data.forcedColors === 'none') {
+				if (data.forcedColors !== this.hostForcedColors) {
+					this.hostForcedColors = data.forcedColors;
+					changed = true;
+				}
+			}
+			const rawWidth = Number(data.width);
+			const rawHeight = Number(data.height);
+			const rawDpr = Number(data.dpr ?? data.devicePixelRatio);
+			const width =
+				Number.isFinite(rawWidth) && rawWidth > 0 ? Math.round(rawWidth) : 0;
+			const height =
+				Number.isFinite(rawHeight) && rawHeight > 0 ? Math.round(rawHeight) : 0;
+			const dpr = Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : undefined;
+			if (width > 0 && height > 0) {
+				if (
+					width !== this.lastViewportWidth ||
+					height !== this.lastViewportHeight
+				) {
+					this.lastViewportWidth = width;
+					this.lastViewportHeight = height;
+					this.hasAuthoritativeViewport = true;
+					changed = true;
+				}
+			}
+			if (dpr !== undefined && dpr !== this.lastViewportDpr) {
+				this.lastViewportDpr = dpr;
+				changed = true;
+			}
+			if (width > 0 && height > 0) {
+				this.domBridge?.setViewport(width, height, dpr);
+			}
+			this.styleEngine?.setMediaEnv({
+				...(width > 0 ? { width } : {}),
+				...(height > 0 ? { height } : {}),
+				dpr: this.lastViewportDpr,
+				colorScheme: this.hostColorScheme,
+				reducedMotion: this.hostReducedMotion,
+				forcedColors: this.hostForcedColors,
+			});
+			if (
+				changed &&
+				this.initialized &&
+				this.doc &&
+				!this.doc.isDisposed &&
+				!this.disposed
+			) {
+				this.notifyMediaQueryLists();
+				this.emitPageMeta();
+				this.flushMutations();
 			}
 			return;
 		}
@@ -4176,15 +4283,47 @@ export class VdomWorkerRuntime {
 		const nextIcon = icon ?? touchIcon;
 
 		let nextDescription: string | null = null;
+		let nextThemeColor: string | null = null;
+		let nextPageColorScheme: string | null = null;
+		const realmMatchMedia = (
+			this.realm?.globalThis as
+				{ matchMedia?: (q: string) => { matches?: boolean } } | undefined
+		)?.matchMedia;
+		const evalMetaMedia = (media: string): boolean => {
+			if (!media) return true;
+			if (
+				typeof realmMatchMedia === 'function' &&
+				realmMatchMedia !== this.installedMatchMediaFn
+			) {
+				try {
+					return Boolean(realmMatchMedia(media)?.matches);
+				} catch {
+					return false;
+				}
+			}
+			return this.evaluateMediaQuery(media);
+		};
 		const metas = this.doc.getElementsByTagName('meta');
 		for (let i = 0; i < metas.length; i++) {
 			const meta = metas[i];
 			const name = (meta.getAttribute('name') ?? '').trim().toLowerCase();
-			if (name === 'description') {
+			if (name === 'description' && !nextDescription) {
 				const content = (meta.getAttribute('content') ?? '').trim();
 				if (content) {
 					nextDescription = content;
-					break;
+				}
+			} else if (name === 'theme-color' && nextThemeColor === null) {
+				const content = (meta.getAttribute('content') ?? '').trim();
+				if (content) {
+					const media = (meta.getAttribute('media') ?? '').trim();
+					if (evalMetaMedia(media)) {
+						nextThemeColor = content;
+					}
+				}
+			} else if (name === 'color-scheme' && nextPageColorScheme === null) {
+				const content = (meta.getAttribute('content') ?? '').trim();
+				if (content) {
+					nextPageColorScheme = content;
 				}
 			}
 		}
@@ -4204,12 +4343,16 @@ export class VdomWorkerRuntime {
 
 		if (
 			nextIcon === this.lastEmittedIcon &&
-			nextDescription === this.lastEmittedDescription
+			nextDescription === this.lastEmittedDescription &&
+			nextThemeColor === this.lastEmittedThemeColor &&
+			nextPageColorScheme === this.lastEmittedPageColorScheme
 		) {
 			return;
 		}
 		this.lastEmittedIcon = nextIcon;
 		this.lastEmittedDescription = nextDescription;
+		this.lastEmittedThemeColor = nextThemeColor;
+		this.lastEmittedPageColorScheme = nextPageColorScheme;
 		this.send(
 			WIRE_OP.CUSTOM,
 			{
@@ -4218,6 +4361,8 @@ export class VdomWorkerRuntime {
 				tabId: this.tabId,
 				icon: nextIcon,
 				description: nextDescription,
+				themeColor: nextThemeColor,
+				pageColorScheme: nextPageColorScheme,
 			},
 			'STOMP_PAGE_META',
 		);
@@ -5154,6 +5299,7 @@ export class VdomWorkerRuntime {
 			}
 			return mql;
 		};
+		this.installedMatchMediaFn = matchMediaFn;
 		g.matchMedia = matchMediaFn;
 	}
 
@@ -5765,6 +5911,11 @@ export class VdomWorkerRuntime {
 		this.lastEmittedTitle = '';
 		this.lastEmittedIcon = null;
 		this.lastEmittedDescription = null;
+		this.lastEmittedThemeColor = null;
+		this.lastEmittedPageColorScheme = null;
+		this.ssrDomContentLoadedFired = false;
+		this.ssrLoadFired = false;
+		this.installedMatchMediaFn = null;
 		if (msg.url) {
 			this.url = msg.url;
 			this.origin = deriveOrigin(msg.url);
@@ -5784,7 +5935,12 @@ export class VdomWorkerRuntime {
 		this.ssrBudgetExceeded = false;
 		this.lastResumeResult = null;
 		this.pendingSsrState = msg.ssrState ?? null;
-		if (msg.ssrState?.executedScripts) {
+		const ssrHeapTruncated = Boolean(
+			msg.ssrState?.heap &&
+			typeof msg.ssrState.heap === 'object' &&
+			(msg.ssrState.heap as SerializedHeapSnapshot).truncated === true,
+		);
+		if (msg.ssrState?.executedScripts && !ssrHeapTruncated) {
 			for (const key of msg.ssrState.executedScripts) {
 				this.skipScriptKeys.add(key);
 			}
@@ -6046,11 +6202,17 @@ export class VdomWorkerRuntime {
 			if (rawCss && rawCss.includes('@import')) {
 				const styleSheetId = this.styleSheetIds.get(styleEl.nodeId);
 				if (styleSheetId !== undefined) {
+					const readySrc = (
+						styleEl.getAttribute('data-ready-src') ?? ''
+					).trim();
+					const styleBaseUrl = readySrc
+						? resolveUrlAgainst(readySrc, this.url)
+						: this.url;
 					void this.resolveCssImports(
 						rawCss,
-						this.url,
+						styleBaseUrl,
 						generation,
-						new Set([this.url]),
+						new Set([styleBaseUrl]),
 						0,
 					).then((resolvedCss) => {
 						if (
@@ -6064,7 +6226,7 @@ export class VdomWorkerRuntime {
 						}
 						this.styleEngine.removeStylesheet(styleSheetId);
 						const { sheetId } = this.styleEngine.addStylesheet(resolvedCss, {
-							baseUrl: this.url,
+							baseUrl: styleBaseUrl,
 							namespaceCustomProps: true,
 							scopeViewportUnits: true,
 						});
@@ -6074,7 +6236,7 @@ export class VdomWorkerRuntime {
 							sheetId: styleSheetId,
 							cssText: '',
 						});
-						const safeBase = this.url.replace(/\*\//g, '%2A/');
+						const safeBase = styleBaseUrl.replace(/\*\//g, '%2A/');
 						this.pushMutation({
 							op: MUTATION_OP.SET_SHEET,
 							sheetId,
@@ -6480,6 +6642,15 @@ export class VdomWorkerRuntime {
 		) {
 			return;
 		}
+		const srcAttr = (scriptEl.getAttribute('src') ?? '').trim();
+		const scriptKey = computeSsrScriptKey(
+			srcAttr,
+			srcAttr ? '' : code,
+			this.url,
+		);
+		if (this.skipScriptKeys.has(scriptKey)) {
+			return;
+		}
 		// Module scripts have document.currentScript === null per HTML spec.
 		this.domBridge?.setCurrentScript(null);
 		const exportsObj: Record<string, unknown> = {};
@@ -6493,6 +6664,7 @@ export class VdomWorkerRuntime {
 				generation,
 				ancestors,
 			);
+			this.executedScriptKeys.add(scriptKey);
 			if (scriptEl.hasAttribute('src')) {
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
@@ -6822,16 +6994,20 @@ export class VdomWorkerRuntime {
 		if (this.skipScriptKeys.has(scriptKey)) {
 			return;
 		}
-		this.executedScriptKeys.add(scriptKey);
 		let execCode = code;
 		if (this.ssrSuspendMode) {
-			installHeapSuspendRuntime(
-				this.realm.globalThis as Record<string, unknown>,
-				(c) => this.realm?.evaluate(`${c}\n;undefined;`),
-			);
-			const lifted = liftScopesForSuspend(code, scriptKey);
-			if (lifted.lifted) {
-				execCode = lifted.code;
+			try {
+				installHeapSuspendRuntime(
+					this.realm.globalThis as Record<string, unknown>,
+					(c) => this.realm?.evaluate(`${c}\n;undefined;`),
+				);
+				const lifted = liftScopesForSuspend(code, scriptKey);
+				if (lifted.lifted) {
+					execCode = lifted.code;
+				}
+			} catch {
+				// Fall back to original source when js2wasm.wasm is unavailable.
+				execCode = code;
 			}
 		}
 		this.currentScriptStack.push(scriptEl);
@@ -6842,6 +7018,7 @@ export class VdomWorkerRuntime {
 			// expression returns a DOM node/object does not trigger StompRealm's
 			// TC39 ShadowRealm non-callable return value boundary check.
 			this.realm.evaluate(`${execCode}\n;undefined;`);
+			this.executedScriptKeys.add(scriptKey);
 		} catch (err) {
 			const message =
 				err instanceof Error ? err.message : String(err ?? 'Script error');
@@ -6887,19 +7064,25 @@ export class VdomWorkerRuntime {
 		}
 		const docRec = this.doc as unknown as Record<string, unknown>;
 		docRec.readyState = 'interactive';
-		const dclEvent = new VirtualEvent('DOMContentLoaded', {
-			bubbles: true,
-			cancelable: false,
-		});
-		this.doc.dispatchEvent(dclEvent);
-		this.windowDispatchEvent?.(dclEvent);
+		docRec._ssrDomContentLoadedFired = true;
+		if (!this.ssrDomContentLoadedFired) {
+			const dclEvent = new VirtualEvent('DOMContentLoaded', {
+				bubbles: true,
+				cancelable: false,
+			});
+			this.doc.dispatchEvent(dclEvent);
+			this.windowDispatchEvent?.(dclEvent);
+		}
 
 		docRec.readyState = 'complete';
-		const loadEvent = new VirtualEvent('load', {
-			bubbles: false,
-			cancelable: false,
-		});
-		this.windowDispatchEvent?.(loadEvent);
+		docRec._ssrLoadFired = true;
+		if (!this.ssrLoadFired) {
+			const loadEvent = new VirtualEvent('load', {
+				bubbles: false,
+				cancelable: false,
+			});
+			this.windowDispatchEvent?.(loadEvent);
+		}
 		this.emitPageMeta();
 		this.flushMutations();
 		if (!this.doc._vdomActiveElement) {
@@ -8104,18 +8287,36 @@ export class VdomWorkerRuntime {
 							(attrLower === 'href' || attrLower === 'rel')
 						) {
 							this.maybeLoadStylesheetLink(node, this.loadGeneration);
+						} else if (
+							node.localName === 'style' &&
+							attrLower === 'data-ready-src'
+						) {
+							this.syncStyleElement(node);
+						} else if (node.localName === 'meta') {
+							this.emitPageMeta();
 						}
 					}
 				}
 				break;
 			}
-			case 'removeAttribute':
+			case 'removeAttribute': {
 				this.pushMutation({
 					op: MUTATION_OP.REMOVE_ATTR,
 					nodeId: ev.nodeId,
 					name: ev.name,
 				});
+				if (!this.isParsingHtml) {
+					const node = this.doc?.getNodeById(ev.nodeId);
+					if (
+						node instanceof VirtualElement &&
+						node.isConnected &&
+						node.localName === 'meta'
+					) {
+						this.emitPageMeta();
+					}
+				}
 				break;
+			}
 			case 'append': {
 				this.ensureParentShadowRootEmitted(ev.parentId);
 				this.pushMutation({
@@ -8187,6 +8388,16 @@ export class VdomWorkerRuntime {
 								stack.push(cur.childNodes[i]);
 							}
 						}
+					}
+				}
+				if (!this.isParsingHtml) {
+					const removedNode = this.doc?.getNodeById(ev.childId);
+					if (
+						removedNode instanceof VirtualElement &&
+						(removedNode.localName === 'meta' ||
+							removedNode.getElementsByTagName('meta').length > 0)
+					) {
+						this.emitPageMeta();
 					}
 				}
 				break;
@@ -8305,6 +8516,8 @@ export class VdomWorkerRuntime {
 					this.maybeExecuteDynamicScript(node);
 				} else if (node.localName === 'link') {
 					this.maybeLoadStylesheetLink(node, this.loadGeneration);
+				} else if (node.localName === 'meta') {
+					this.emitPageMeta();
 				}
 			}
 			if (node._shadowRoot) {
@@ -8391,17 +8604,24 @@ export class VdomWorkerRuntime {
 				cssText: '',
 			});
 		}
+		const readySrc = (styleEl.getAttribute('data-ready-src') ?? '').trim();
+		const styleBaseUrl = readySrc
+			? resolveUrlAgainst(readySrc, this.url)
+			: this.url;
 		const { sheetId } = this.styleEngine.addStylesheet(css, {
-			baseUrl: this.url,
+			baseUrl: styleBaseUrl,
 			namespaceCustomProps: true,
 			scopeViewportUnits: true,
 		});
 		this.styleSheetIds.set(styleEl.nodeId, sheetId);
 		const rootNode = styleEl.getRootNode();
-		let emittedCss = css;
+		let emittedCss =
+			styleBaseUrl && styleBaseUrl !== this.url
+				? `/*@stomp-base:${styleBaseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
+				: css;
 		if (rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0) {
 			this.ensureShadowRootEmitted(rootNode);
-			emittedCss = `/*@stomp-sr:${rootNode.nodeId}*/\n${css}`;
+			emittedCss = `/*@stomp-sr:${rootNode.nodeId}*/\n${emittedCss}`;
 		}
 		this.pushMutation({
 			op: MUTATION_OP.SET_SHEET,
@@ -8499,6 +8719,11 @@ export class VdomWorkerRuntime {
 		this.lastEmittedTitle = '';
 		this.lastEmittedIcon = null;
 		this.lastEmittedDescription = null;
+		this.lastEmittedThemeColor = null;
+		this.lastEmittedPageColorScheme = null;
+		this.ssrDomContentLoadedFired = false;
+		this.ssrLoadFired = false;
+		this.installedMatchMediaFn = null;
 		this.initialized = false;
 	}
 

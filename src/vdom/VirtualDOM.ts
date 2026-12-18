@@ -2356,7 +2356,8 @@ export class VirtualStyleDeclaration {
 		for (const part of parts) {
 			const colon = part.indexOf(':');
 			if (colon < 0) continue;
-			const name = part.slice(0, colon).trim().toLowerCase();
+			const rawName = part.slice(0, colon).trim();
+			const name = rawName.startsWith('--') ? rawName : rawName.toLowerCase();
 			let val = part.slice(colon + 1).trim();
 			if (!name || !val) continue;
 			let important = false;
@@ -2856,6 +2857,34 @@ export class VirtualAnimation extends VirtualEventTarget {
 	}
 }
 
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+export class VirtualSVGAnimatedString {
+	readonly [Symbol.toStringTag] = 'SVGAnimatedString';
+	private readonly el: VirtualElement;
+
+	constructor(el: VirtualElement) {
+		this.el = el;
+	}
+
+	get baseVal(): string {
+		return this.el.getAttribute('class') ?? '';
+	}
+
+	set baseVal(value: string) {
+		this.el.setAttribute('class', String(value ?? ''));
+	}
+
+	get animVal(): string {
+		return this.el.getAttribute('class') ?? '';
+	}
+
+	toString(): string {
+		return this.baseVal;
+	}
+}
+
 export class VirtualElement extends VirtualNode implements SelectorElement {
 	readonly nodeType = NODE_TYPE.ELEMENT_NODE;
 	readonly localName: string;
@@ -2871,6 +2900,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	_isCustomElementDefined = false;
 	private readonly attrs = new Map<string, string>();
 	private _classList: VirtualTokenList | null = null;
+	private _svgClassName: VirtualSVGAnimatedString | null = null;
 	private _style: VirtualStyleDeclaration | null = null;
 	private _dataset: Record<string, string> | null = null;
 	private _liveValue = '';
@@ -2892,11 +2922,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		ownerDocument: VirtualDocument,
 		nodeId: number,
 		tagName: string,
-		namespaceURI: string | null = 'http://www.w3.org/1999/xhtml',
+		namespaceURI: string | null = HTML_NS,
 	) {
 		super(ownerDocument, nodeId);
-		this.localName = tagName.toLowerCase();
-		this.tagName = tagName.toUpperCase();
+		const colon = tagName.indexOf(':');
+		const local = colon >= 0 ? tagName.slice(colon + 1) : tagName;
+		this.localName = local.toLowerCase();
+		this.tagName = namespaceURI === HTML_NS ? tagName.toUpperCase() : tagName;
 		this.nodeName = this.tagName;
 		this._namespaceURI = namespaceURI;
 		if (this.localName === 'template') {
@@ -3075,12 +3107,26 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this.setAttribute('id', value);
 	}
 
-	get className(): string {
+	// SVGElement overrides className with SVGAnimatedString, so the base getter uses any.
+	get className(): any {
+		if (this._namespaceURI === SVG_NS) {
+			if (!this._svgClassName) {
+				this._svgClassName = new VirtualSVGAnimatedString(this);
+			}
+			return this._svgClassName;
+		}
 		return this.attrs.get('class') ?? '';
 	}
 
-	set className(value: string) {
-		this.setAttribute('class', value);
+	set className(value: any) {
+		if (
+			this._namespaceURI === SVG_NS &&
+			value instanceof VirtualSVGAnimatedString
+		) {
+			this.setAttribute('class', value.baseVal);
+			return;
+		}
+		this.setAttribute('class', String(value ?? ''));
 	}
 
 	get value(): string {
@@ -3758,7 +3804,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		while (this.childNodes.length > 0) {
 			this.removeChild(this.childNodes[0]);
 		}
-		const fragment = parseHTMLFragment(html, this.ownerDocument!);
+		const ctxNs =
+			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
+		const fragment = parseHTMLFragment(html, this.ownerDocument!, ctxNs);
 		this.appendChild(fragment);
 	}
 
@@ -3768,7 +3816,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	set outerHTML(html: string) {
 		if (!this.parentNode) return;
-		const fragment = parseHTMLFragment(html, this.ownerDocument!);
+		const ctxEl =
+			this.parentNode instanceof VirtualElement ? this.parentNode : null;
+		const ctxNs = ctxEl
+			? ctxEl.localName === 'foreignobject'
+				? HTML_NS
+				: ctxEl.namespaceURI
+			: null;
+		const fragment = parseHTMLFragment(html, this.ownerDocument!, ctxNs);
 		this.parentNode.insertBefore(fragment, this);
 		this.parentNode.removeChild(this);
 	}
@@ -3778,21 +3833,39 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const doc = this.ownerDocument!;
 		if (pos === 'beforebegin') {
 			if (!this.parentNode) return;
-			this.parentNode.insertBefore(parseHTMLFragment(html, doc), this);
+			const ctxEl =
+				this.parentNode instanceof VirtualElement ? this.parentNode : null;
+			const ctxNs = ctxEl
+				? ctxEl.localName === 'foreignobject'
+					? HTML_NS
+					: ctxEl.namespaceURI
+				: null;
+			this.parentNode.insertBefore(parseHTMLFragment(html, doc, ctxNs), this);
 			return;
 		}
 		if (pos === 'afterbegin') {
-			this.insertBefore(parseHTMLFragment(html, doc), this.firstChild);
+			const ctxNs =
+				this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
+			this.insertBefore(parseHTMLFragment(html, doc, ctxNs), this.firstChild);
 			return;
 		}
 		if (pos === 'beforeend') {
-			this.appendChild(parseHTMLFragment(html, doc));
+			const ctxNs =
+				this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
+			this.appendChild(parseHTMLFragment(html, doc, ctxNs));
 			return;
 		}
 		if (pos === 'afterend') {
 			if (!this.parentNode) return;
+			const ctxEl =
+				this.parentNode instanceof VirtualElement ? this.parentNode : null;
+			const ctxNs = ctxEl
+				? ctxEl.localName === 'foreignobject'
+					? HTML_NS
+					: ctxEl.namespaceURI
+				: null;
 			this.parentNode.insertBefore(
-				parseHTMLFragment(html, doc),
+				parseHTMLFragment(html, doc, ctxNs),
 				this.nextSibling,
 			);
 			return;
@@ -3965,7 +4038,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		for (const part of splitCssDeclarations(raw)) {
 			const colon = part.indexOf(':');
 			if (colon < 0) continue;
-			const name = part.slice(0, colon).trim().toLowerCase();
+			const rawName = part.slice(0, colon).trim();
+			const name = rawName.startsWith('--') ? rawName : rawName.toLowerCase();
 			let val = part.slice(colon + 1).trim();
 			if (!name || !val) continue;
 			if (/!\s*important$/i.test(val)) {
@@ -5332,12 +5406,12 @@ export class VirtualDocument extends VirtualNode {
 				: String(namespaceURI);
 		const el = new VirtualElement(this, id, rawName, ns);
 		this.registerDetachedNode(el);
-		this._onElementCreated?.(el);
 		this._emitMutation({
 			kind: 'createElement',
 			nodeId: id,
 			tagName: el.localName,
 		});
+		this._onElementCreated?.(el);
 		return el;
 	}
 
@@ -5650,6 +5724,12 @@ export class VirtualDocument extends VirtualNode {
 						});
 					}
 				}
+				if (node._isCustomElementDefined) {
+					this._emitMutation({
+						kind: 'customElementDefined',
+						nodeId: node.nodeId,
+					});
+				}
 			} else if (node instanceof VirtualText) {
 				this._emitMutation({
 					kind: 'createText',
@@ -5659,23 +5739,21 @@ export class VirtualDocument extends VirtualNode {
 			}
 		}
 		const inLight = node._isInLightDocument();
-		if (node instanceof VirtualElement) {
-			if (inLight) {
-				const id = node.id;
-				if (id) this._updateIdIndex(node, null, id);
-			}
-			if (!this.disposed) {
-				this.customElementHooks?.onConnected?.(node);
-				this._onAdSlotCandidate?.(node);
-			}
+		if (node instanceof VirtualElement && inLight) {
+			const id = node.id;
+			if (id) this._updateIdIndex(node, null, id);
 		}
-		for (const child of node._childNodes) {
-			this._onSubtreeConnected(child);
-			this._emitMutation({
-				kind: 'append',
-				parentId: node.nodeId,
-				childId: child.nodeId,
-			});
+		const initialChildren =
+			node._childNodes.length > 0 ? node._childNodes.slice() : null;
+		if (initialChildren) {
+			for (const child of initialChildren) {
+				this._onSubtreeConnected(child);
+				this._emitMutation({
+					kind: 'append',
+					parentId: node.nodeId,
+					childId: child.nodeId,
+				});
+			}
 		}
 		if (node instanceof VirtualElement && node._shadowRoot) {
 			this.pendingRemovedFromHost.delete(node._shadowRoot);
@@ -5693,14 +5771,24 @@ export class VirtualDocument extends VirtualNode {
 					childId: node._shadowRoot.nodeId,
 				});
 			}
-			for (const shadowChild of node._shadowRoot._childNodes) {
-				this._onSubtreeConnected(shadowChild);
-				this._emitMutation({
-					kind: 'append',
-					parentId: node._shadowRoot.nodeId,
-					childId: shadowChild.nodeId,
-				});
+			const initialShadowChildren =
+				node._shadowRoot._childNodes.length > 0
+					? node._shadowRoot._childNodes.slice()
+					: null;
+			if (initialShadowChildren) {
+				for (const shadowChild of initialShadowChildren) {
+					this._onSubtreeConnected(shadowChild);
+					this._emitMutation({
+						kind: 'append',
+						parentId: node._shadowRoot.nodeId,
+						childId: shadowChild.nodeId,
+					});
+				}
 			}
+		}
+		if (node instanceof VirtualElement && !this.disposed) {
+			this.customElementHooks?.onConnected?.(node);
+			this._onAdSlotCandidate?.(node);
 		}
 	}
 
@@ -5713,8 +5801,9 @@ export class VirtualDocument extends VirtualNode {
 			if (id) this._updateIdIndex(node, id, null);
 			if (this._vdomActiveElement === node) {
 				this._vdomActiveElement = null;
-				this._onFocusChange = null;
-				this._onValueChange = null;
+				if (!this._suppressHostFocusSync && node.nodeId > 0) {
+					this._onFocusChange?.(node.nodeId, false);
+				}
 			}
 			if (this._pointerLockElement === node) {
 				this._pointerLockElement = null;
@@ -6229,9 +6318,10 @@ export function serializeChildren(node: VirtualNode): string {
 export function parseHTMLFragment(
 	html: string,
 	doc: VirtualDocument,
+	contextNamespace?: string | null,
 ): VirtualDocumentFragment {
 	const fragment = doc.createDocumentFragment();
-	parseHTMLInto(html, fragment, doc);
+	parseHTMLInto(html, fragment, doc, contextNamespace);
 	return fragment;
 }
 
@@ -6355,6 +6445,7 @@ function parseHTMLInto(
 	html: string,
 	container: VirtualNode,
 	doc: VirtualDocument,
+	contextNamespace?: string | null,
 ): void {
 	html = String(html ?? '');
 	const stack: VirtualNode[] = [container];
@@ -6373,7 +6464,8 @@ function parseHTMLInto(
 
 		if (
 			current instanceof VirtualElement &&
-			RAW_TEXT_ELEMENTS.has(current.localName)
+			RAW_TEXT_ELEMENTS.has(current.localName) &&
+			(current.namespaceURI !== SVG_NS || current.localName !== 'title')
 		) {
 			const closeTag = `</${current.localName}`;
 			if (lower === null) lower = html.toLowerCase();
@@ -6472,9 +6564,10 @@ function parseHTMLInto(
 		const tagName = html.slice(pos + 1, p).toLowerCase();
 		const inSvg =
 			tagName === 'svg' ||
-			(current instanceof VirtualElement &&
-				current.namespaceURI === 'http://www.w3.org/2000/svg' &&
-				current.localName !== 'foreignobject');
+			(current instanceof VirtualElement
+				? current.namespaceURI === SVG_NS &&
+					current.localName !== 'foreignobject'
+				: current === container && contextNamespace === SVG_NS);
 		const inInertTemplate = stack.some(
 			(s) => s instanceof VirtualElement && s.localName === 'template',
 		);
@@ -6482,7 +6575,7 @@ function parseHTMLInto(
 			? doc._getTemplateContentsOwnerDocument()
 			: doc;
 		const el = inSvg
-			? elDoc.createElementNS('http://www.w3.org/2000/svg', tagName)
+			? elDoc.createElementNS(SVG_NS, tagName)
 			: elDoc.createElement(tagName);
 		let selfClosing = false;
 

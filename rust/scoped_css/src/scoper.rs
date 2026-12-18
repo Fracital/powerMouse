@@ -10,13 +10,164 @@ use crate::parser::{CssDeclaration, CssRule, parse_stylesheet_clean};
 use crate::rewrite::{
     UrlPatch, classify_root_selectors, extract_font_size_from_shorthand, extract_import_url,
     has_rem_hint, namespace_custom_properties_in_value, namespace_custom_property_name,
-    remap_root_selector, resolve_root_font_size_for_rem, rewrite_animation_value,
-    rewrite_font_family_value, rewrite_font_shorthand_value, scope_rem_units_in_value,
-    scope_viewport_units_in_value, unquote_font_family, write_value_with_urls,
+    remap_root_selector, remap_shadow_root_selector, resolve_root_font_size_for_rem,
+    rewrite_animation_value, rewrite_font_family_value, rewrite_font_shorthand_value,
+    scope_rem_units_in_value, scope_viewport_units_in_value, split_top_level_by_comma,
+    unquote_font_family, write_value_with_urls,
 };
 use crate::scanner::{
-    decode_css_escapes, is_unsafe_css_url, push_escape_closing_style, strip_comments, trim_css,
+    decode_css_escapes, is_ident_char, is_unsafe_css_url, match_ascii_lower_at,
+    push_escape_closing_style, strip_comments, trim_css,
 };
+
+fn has_format_arg(part: &str, targets: &[&str]) -> bool {
+    let bytes = part.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i + 7 <= len {
+        if (i == 0 || !is_ident_char(bytes[i - 1])) && match_ascii_lower_at(bytes, i, b"format(")
+        {
+            let mut j = i + 7;
+            let mut quote: u8 = 0;
+            while j < len {
+                let c = bytes[j];
+                if quote != 0 {
+                    if c == b'\\' && j + 1 < len {
+                        j += 2;
+                        continue;
+                    }
+                    if c == quote {
+                        quote = 0;
+                    }
+                } else if c == b'"' || c == b'\'' {
+                    quote = c;
+                } else if c == b')' {
+                    break;
+                }
+                j += 1;
+            }
+            if j < len {
+                let inner = unquote_font_family(trim_css(&part[i + 7..j]));
+                if targets.iter().any(|t| inner.eq_ignore_ascii_case(t)) {
+                    return true;
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn has_url_ext(part: &str, exts: &[&str]) -> bool {
+    let bytes = part.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i + 4 <= len {
+        if (i == 0 || !is_ident_char(bytes[i - 1])) && match_ascii_lower_at(bytes, i, b"url(") {
+            let mut j = i + 4;
+            let mut quote: u8 = 0;
+            while j < len {
+                let c = bytes[j];
+                if quote != 0 {
+                    if c == b'\\' && j + 1 < len {
+                        j += 2;
+                        continue;
+                    }
+                    if c == quote {
+                        quote = 0;
+                    }
+                } else if c == b'"' || c == b'\'' {
+                    quote = c;
+                } else if c == b')' {
+                    break;
+                }
+                j += 1;
+            }
+            if j < len {
+                let inner = unquote_font_family(trim_css(&part[i + 4..j]));
+                let path = match inner.find(['?', '#']) {
+                    Some(pos) => &inner[..pos],
+                    None => inner,
+                };
+                for ext in exts {
+                    if path.len() > ext.len()
+                        && path[path.len() - ext.len()..].eq_ignore_ascii_case(ext)
+                    {
+                        return true;
+                    }
+                }
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn contains_ext_token(lower: &str, ext: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(ext) {
+        let end = start + rel + ext.len();
+        if end == bytes.len()
+            || matches!(
+                bytes[end],
+                b'?' | b'#' | b')' | b'\'' | b'"' | b' ' | b'\t' | b'\n' | b'\r'
+            )
+        {
+            return true;
+        }
+        start += rel + ext.len();
+    }
+    false
+}
+
+fn is_paul_irish_eot_src(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    contains_ext_token(&lower, ".eot")
+        && !contains_ext_token(&lower, ".woff")
+        && !contains_ext_token(&lower, ".woff2")
+}
+
+fn prune_legacy_font_face_src(raw_value: &str) -> Option<String> {
+    let parts: Vec<&str> = split_top_level_by_comma(raw_value)
+        .into_iter()
+        .map(trim_css)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let modern: Vec<&str> = parts
+        .into_iter()
+        .filter(|part| {
+            !has_format_arg(part, &["embedded-opentype", "svg"])
+                && !has_url_ext(part, &[".eot", ".svg"])
+        })
+        .collect();
+    if modern.is_empty() {
+        return None;
+    }
+    let is_woff2 =
+        |part: &&str| -> bool { has_format_arg(part, &["woff2"]) || has_url_ext(part, &[".woff2"]) };
+    if modern.iter().any(is_woff2) {
+        let kept: Vec<&str> = modern
+            .into_iter()
+            .filter(|part| {
+                (part.len() >= 6 && part.as_bytes()[..6].eq_ignore_ascii_case(b"local("))
+                    || is_woff2(part)
+            })
+            .collect();
+        if kept.is_empty() {
+            return None;
+        }
+        return Some(kept.join(", "));
+    }
+    Some(modern.join(", "))
+}
 
 pub struct ScopeConfig {
     pub prefix: String,
@@ -28,6 +179,7 @@ pub struct ScopeConfig {
     pub hoist_font_faces: bool,
     pub hoist_properties: bool,
     pub record_url_patches: bool,
+    pub shadow_root_mode: bool,
     pub media_env: Option<MediaEnv>,
     pub shared_keyframes: HashMap<String, String>,
     pub shared_fonts: HashMap<String, String>,
@@ -55,6 +207,7 @@ struct ScoperState {
     hoist_font_faces: bool,
     hoist_properties: bool,
     record_url_patches: bool,
+    shadow_root_mode: bool,
     media_env: Option<MediaEnv>,
     keyframes: HashMap<String, String>,
     fonts: HashMap<String, String>,
@@ -254,17 +407,21 @@ impl ScoperState {
                     }
                     emitted_any = true;
 
-                    let scoped_selector =
-                        remap_root_selector(st.selector_text, &self.html_sel, &self.body_sel);
-                    let (all_root, root_selectors): (bool, Vec<String>) = if self.scope_rem_units {
-                        let c = classify_root_selectors(&scoped_selector, &self.html_sel);
-                        (
-                            c.all_root,
-                            c.root_selectors.into_iter().map(|s| s.to_string()).collect(),
-                        )
+                    let scoped_selector = if self.shadow_root_mode {
+                        remap_shadow_root_selector(st.selector_text, &self.html_sel, &self.body_sel)
                     } else {
-                        (false, Vec::new())
+                        remap_root_selector(st.selector_text, &self.html_sel, &self.body_sel)
                     };
+                    let (all_root, root_selectors): (bool, Vec<String>) =
+                        if self.scope_rem_units && !self.shadow_root_mode {
+                            let c = classify_root_selectors(&scoped_selector, &self.html_sel);
+                            (
+                                c.all_root,
+                                c.root_selectors.into_iter().map(|s| s.to_string()).collect(),
+                            )
+                        } else {
+                            (false, Vec::new())
+                        };
                     let mut extra_root_rem_decls = Vec::new();
                     let need_extra = !all_root && !root_selectors.is_empty();
 
@@ -372,11 +529,49 @@ impl ScoperState {
                         let font_start = self.font_faces_css.len();
                         let patch_start = self.url_patches.len();
 
-                        self.font_faces_css.push_str("@font-face { ");
+                        let mut last_src_index: Option<usize> = None;
                         for (di, d) in decls.iter().enumerate() {
-                            if di > 0 {
+                            if d.property == "src" {
+                                last_src_index = Some(di);
+                            }
+                        }
+
+                        self.font_faces_css.push_str("@font-face { ");
+                        let mut emitted_decl = false;
+                        for (di, d) in decls.iter().enumerate() {
+                            if d.property == "src" {
+                                if last_src_index.is_some_and(|last| di < last)
+                                    && is_paul_irish_eot_src(d.value)
+                                {
+                                    continue;
+                                }
+                                let Some(pruned) = prune_legacy_font_face_src(d.value) else {
+                                    continue;
+                                };
+                                if emitted_decl {
+                                    self.font_faces_css.push(' ');
+                                }
+                                emitted_decl = true;
+                                self.font_faces_css.push_str("src: ");
+                                write_value_with_urls(
+                                    &mut self.font_faces_css,
+                                    1,
+                                    1,
+                                    &pruned,
+                                    self.record_url_patches,
+                                    &mut self.url_patches,
+                                );
+                                if d.important {
+                                    self.font_faces_css.push_str(" !important;");
+                                } else {
+                                    self.font_faces_css.push(';');
+                                }
+                                continue;
+                            }
+                            if emitted_decl {
                                 self.font_faces_css.push(' ');
                             }
+                            emitted_decl = true;
                             push_escape_closing_style(&mut self.font_faces_css, &d.property);
                             self.font_faces_css.push_str(": ");
                             if d.property == "font-family" {
@@ -651,6 +846,7 @@ pub fn scope_css_core(raw_css: &str, config: ScopeConfig) -> ScopeOutput {
         hoist_font_faces: config.hoist_font_faces,
         hoist_properties: config.hoist_properties,
         record_url_patches: config.record_url_patches,
+        shadow_root_mode: config.shadow_root_mode,
         media_env: config.media_env,
         keyframes: config.shared_keyframes,
         fonts: config.shared_fonts,

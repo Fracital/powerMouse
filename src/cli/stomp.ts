@@ -357,6 +357,7 @@ function printHelp(io: CliIO): void {
 			'  stomp hosts [list | add <host> <ip> | remove <host>] [--json]',
 			'  stomp listeners [--json]',
 			'  stomp install [--prefix <dir>] [--json]',
+			'  stomp completion [bash|zsh|fish|powershell] [--install] [--prefix <dir>] [--json]',
 			'  stomp test [--filter <pattern>] [--webview] [--headful]',
 			'  stomp suite <name> [--server URL]',
 			'  stomp driver [--ephemeral | --profile DIR] [--width W] [--height H] [--headful]',
@@ -2745,6 +2746,828 @@ async function handleListeners(
 	return 0;
 }
 
+export type CompletionShell = 'bash' | 'zsh' | 'fish' | 'powershell';
+
+export interface ShellCompletionInstallResult {
+	ok: boolean;
+	shell: CompletionShell;
+	completionPath: string;
+	rcFilesUpdated: string[];
+	rcFilesSkipped: boolean;
+}
+
+/** Generates a Bash 3.2+ compatible completion script for the stomp CLI. */
+export function generateBashCompletion(): string {
+	return [
+		'# bash completion for stomp (Bash 3.2+ compatible)',
+		'_stomp_completions() {',
+		'  COMPREPLY=()',
+		'  local cur prev prev2 cmd i word',
+		'  cur="${COMP_WORDS[COMP_CWORD]}"',
+		'  prev=""',
+		'  prev2=""',
+		'  if [ "$COMP_CWORD" -gt 0 ]; then',
+		'    prev="${COMP_WORDS[COMP_CWORD-1]}"',
+		'  fi',
+		'  if [ "$COMP_CWORD" -gt 1 ]; then',
+		'    prev2="${COMP_WORDS[COMP_CWORD-2]}"',
+		'  fi',
+		'',
+		'  local top_cmds="open screenshot eval bench runtime hosts listeners install completion completions test suite driver check run dev fetch help version -h --help -v --version"',
+		'  local open_flags="--worker --attach --server --width --height --title --profile --ephemeral --devtools --dump-console --engine -h --help"',
+		'',
+		'  if [ "$COMP_CWORD" -eq 1 ]; then',
+		'    case "$cur" in',
+		'      --*=*)',
+		'        ;;',
+		'      -*)',
+		'        COMPREPLY=( $(compgen -W "-h --help -v --version $open_flags" -- "$cur") )',
+		'        return 0',
+		'        ;;',
+		'      *)',
+		'        COMPREPLY=( $(compgen -W "$top_cmds" -- "$cur") )',
+		'        return 0',
+		'        ;;',
+		'    esac',
+		'  fi',
+		'',
+		'  cmd=""',
+		'  i=1',
+		'  while [ "$i" -lt "$COMP_CWORD" ]; do',
+		'    word="${COMP_WORDS[$i]}"',
+		'    case "$word" in',
+		'      open|screenshot|eval|bench|runtime|hosts|listeners|install|completion|completions|test|suite|driver|check|run|dev|fetch|help|version)',
+		'        cmd="$word"',
+		'        break',
+		'        ;;',
+		'      --worker|--attach|--ephemeral|--devtools|--dump-console|--headful|--vm|--json|--webview|--no-cache|--all|--html|--install|-h|--help|-v|--version)',
+		'        ;;',
+		'      --*=*)',
+		'        ;;',
+		'      --*)',
+		'        if [ $((i + 1)) -lt "$COMP_CWORD" ] && [ "${COMP_WORDS[$((i + 1))]}" = "=" ]; then',
+		'          i=$((i + 2))',
+		'        else',
+		'          i=$((i + 1))',
+		'        fi',
+		'        ;;',
+		'      *)',
+		'        cmd="open"',
+		'        break',
+		'        ;;',
+		'    esac',
+		'    i=$((i + 1))',
+		'  done',
+		'  if [ -z "$cmd" ]; then',
+		'    cmd="open"',
+		'  fi',
+		'',
+		'  local val_flag="" val_cur="$cur" val_prefix=""',
+		'  case "$cur" in',
+		'    --*=*)',
+		'      val_flag="${cur%%=*}"',
+		'      val_cur="${cur#*=}"',
+		'      val_prefix="${val_flag}="',
+		'      ;;',
+		'    *)',
+		'      if [ "$prev" = "=" ] && [ -n "$prev2" ]; then',
+		'        case "$prev2" in',
+		'          --*)',
+		'            val_flag="$prev2"',
+		'            val_cur="$cur"',
+		'            val_prefix=""',
+		'            ;;',
+		'        esac',
+		'      elif [ -n "$prev" ]; then',
+		'        case "$prev" in',
+		'          --*)',
+		'            val_flag="$prev"',
+		'            val_cur="$cur"',
+		'            val_prefix=""',
+		'            ;;',
+		'        esac',
+		'      fi',
+		'      ;;',
+		'  esac',
+		'',
+		'  case "$val_flag" in',
+		'    --engine)',
+		'      if [ "$cmd" = "bench" ]; then',
+		'        COMPREPLY=( $(compgen -P "$val_prefix" -W "shadow iframe both" -- "$val_cur") )',
+		'      else',
+		'        COMPREPLY=( $(compgen -P "$val_prefix" -W "webview rust" -- "$val_cur") )',
+		'      fi',
+		'      return 0',
+		'      ;;',
+		'    --mode)',
+		'      COMPREPLY=( $(compgen -P "$val_prefix" -W "tiered bytecode native" -- "$val_cur") )',
+		'      return 0',
+		'      ;;',
+		'    --out)',
+		"      local IFS=$'\\n'",
+		'      COMPREPLY=( $(compgen -P "$val_prefix" -f -- "$val_cur") )',
+		'      return 0',
+		'      ;;',
+		'    --profile|--prefix|--cache-dir)',
+		"      local IFS=$'\\n'",
+		'      COMPREPLY=( $(compgen -P "$val_prefix" -d -- "$val_cur") )',
+		'      return 0',
+		'      ;;',
+		'    --server|--width|--height|--title|--wait-ms|--wait-selector|--timeout-ms|--rounds|--js|--filter|--attr|--hot-threshold|--iterations)',
+		'      return 0',
+		'      ;;',
+		'  esac',
+		'',
+		'  local cmd_flags=""',
+		'  case "$cmd" in',
+		'    open) cmd_flags="$open_flags" ;;',
+		'    screenshot) cmd_flags="--out --width --height --wait-ms --wait-selector --timeout-ms --server --headful -h --help" ;;',
+		'    eval) cmd_flags="--js --wait-ms --wait-selector --timeout-ms --server --headful -h --help" ;;',
+		'    bench) cmd_flags="--rounds --engine --json --vm --headful -h --help" ;;',
+		'    runtime) cmd_flags="--json -h --help" ;;',
+		'    hosts) cmd_flags="--json -h --help" ;;',
+		'    listeners) cmd_flags="--json -h --help" ;;',
+		'    install) cmd_flags="--prefix --json -h --help" ;;',
+		'    completion|completions) cmd_flags="--install --prefix --json -h --help" ;;',
+		'    test) cmd_flags="--filter --webview --headful -h --help" ;;',
+		'    suite) cmd_flags="--server -h --help" ;;',
+		'    driver) cmd_flags="--ephemeral --profile --width --height --headful -h --help" ;;',
+		'    check) cmd_flags="--webview -h --help" ;;',
+		'    run) cmd_flags="--mode --cache-dir --no-cache --json -h --help" ;;',
+		'    dev) cmd_flags="--mode -h --help" ;;',
+		'    fetch) cmd_flags="--all --html --attr -h --help" ;;',
+		'    version) cmd_flags="--json -h --help" ;;',
+		'    help) cmd_flags="-h --help" ;;',
+		'  esac',
+		'',
+		'  case "$cur" in',
+		'    -*)',
+		'      COMPREPLY=( $(compgen -W "$cmd_flags" -- "$cur") )',
+		'      return 0',
+		'      ;;',
+		'  esac',
+		'',
+		'  case "$cmd" in',
+		'    hosts)',
+		'      local has_action=0',
+		'      i=1',
+		'      while [ "$i" -lt "$COMP_CWORD" ]; do',
+		'        case "${COMP_WORDS[$i]}" in',
+		'          list|ls|add|set|remove|rm|delete) has_action=1; break ;;',
+		'        esac',
+		'        i=$((i + 1))',
+		'      done',
+		'      if [ "$has_action" -eq 0 ]; then',
+		'        COMPREPLY=( $(compgen -W "list add remove" -- "$cur") )',
+		'      else',
+		'        COMPREPLY=( $(compgen -W "$cmd_flags" -- "$cur") )',
+		'      fi',
+		'      return 0',
+		'      ;;',
+		'    completion|completions)',
+		'      local has_shell=0',
+		'      i=1',
+		'      while [ "$i" -lt "$COMP_CWORD" ]; do',
+		'        case "${COMP_WORDS[$i]}" in',
+		'          bash|zsh|fish|powershell) has_shell=1; break ;;',
+		'        esac',
+		'        i=$((i + 1))',
+		'      done',
+		'      if [ "$has_shell" -eq 0 ]; then',
+		'        COMPREPLY=( $(compgen -W "bash zsh fish powershell" -- "$cur") )',
+		'      else',
+		'        COMPREPLY=( $(compgen -W "$cmd_flags" -- "$cur") )',
+		'      fi',
+		'      return 0',
+		'      ;;',
+		'    suite)',
+		'      if [ -d "./test/suites" ]; then',
+		'        local suites="" f',
+		'        for f in ./test/suites/*.mjs; do',
+		'          [ -e "$f" ] || continue',
+		'          f="${f##*/}"',
+		'          f="${f%.mjs}"',
+		'          suites="${suites} ${f}"',
+		'        done',
+		'        COMPREPLY=( $(compgen -W "$suites" -- "$cur") )',
+		'      fi',
+		'      return 0',
+		'      ;;',
+		'    run|dev)',
+		"      local IFS=$'\\n'",
+		'      COMPREPLY=( $(compgen -f -- "$cur") )',
+		'      return 0',
+		'      ;;',
+		'    *)',
+		'      COMPREPLY=( $(compgen -W "$cmd_flags" -- "$cur") )',
+		'      return 0',
+		'      ;;',
+		'  esac',
+		'}',
+		'complete -F _stomp_completions stomp',
+		'',
+	].join('\n');
+}
+
+/** Generates a Zsh completion script for the stomp CLI. */
+export function generateZshCompletion(): string {
+	return [
+		'#compdef stomp',
+		'',
+		'_stomp_suites() {',
+		'  if [[ -d ./test/suites ]]; then',
+		'    local -a suites',
+		'    suites=(./test/suites/*.mjs(N:t:r))',
+		'    _describe "suite" suites',
+		'  fi',
+		'}',
+		'',
+		'_stomp() {',
+		'  local -a top_commands',
+		'  top_commands=(',
+		'    "open:Start PowerMouse server and open WebView"',
+		'    "screenshot:Capture a PNG screenshot"',
+		'    "eval:Evaluate JS in the target page"',
+		'    "bench:Run WebView or VM benchmark"',
+		'    "runtime:Inspect discovered holyWisp runtime"',
+		'    "hosts:List, add, or remove host mappings"',
+		'    "listeners:List active holyWisp listeners"',
+		'    "install:Install stomp binary and completions"',
+		'    "completion:Generate or install shell completions"',
+		'    "completions:Alias for completion"',
+		'    "test:Run unit tests and optional WebView smoke check"',
+		'    "suite:Run a named test suite"',
+		'    "driver:Launch WebView in WebDriver mode"',
+		'    "check:Run formatting, build, lint, prose, and tests"',
+		'    "run:Run a JS file through StompVM"',
+		'    "dev:Watch and HMR-reload a JS file"',
+		'    "fetch:Fetch a URL with OfflineBrowser"',
+		'    "help:Show help message"',
+		'    "version:Show CLI version"',
+		'  )',
+		'',
+		'  if (( CURRENT == 2 )); then',
+		'    if [[ "${words[2]}" == -* ]]; then',
+		'      _arguments -s \\',
+		'        "--worker[Use shadow worker engine]" \\',
+		'        "--attach[Attach to running holyWisp runtime]" \\',
+		'        "--server[Server URL]:url:" \\',
+		'        "--width[Window width]:width:" \\',
+		'        "--height[Window height]:height:" \\',
+		'        "--title[Window title]:title:" \\',
+		'        "--profile[Profile directory]:dir:_directories" \\',
+		'        "--ephemeral[Use ephemeral profile]" \\',
+		'        "--devtools[Open DevTools]" \\',
+		'        "--dump-console[Print console output]" \\',
+		'        "--engine[Select engine]:engine:(webview rust)" \\',
+		'        "-h[Show help]" "--help[Show help]" \\',
+		'        "-v[Show version]" "--version[Show version]"',
+		'      return',
+		'    fi',
+		'    _describe "command" top_commands',
+		'    return',
+		'  fi',
+		'',
+		'  local subcmd="${words[2]}"',
+		'  case "$subcmd" in',
+		'    open)',
+		'      _arguments "--worker" "--attach" "--server:url:" "--width:w:" "--height:h:" "--title:title:" "--profile:dir:_directories" "--ephemeral" "--devtools" "--dump-console" "--engine:engine:(webview rust)" "-h" "--help" "*:url:"',
+		'      ;;',
+		'    screenshot)',
+		'      _arguments "--out:file:_files" "--width:w:" "--height:h:" "--wait-ms:ms:" "--wait-selector:css:" "--timeout-ms:ms:" "--server:url:" "--headful" "-h" "--help" "*:target:"',
+		'      ;;',
+		'    eval)',
+		'      _arguments "--js:expr:" "--wait-ms:ms:" "--wait-selector:css:" "--timeout-ms:ms:" "--server:url:" "--headful" "-h" "--help" "*:target:"',
+		'      ;;',
+		'    bench)',
+		'      _arguments "--rounds:n:" "--engine:engine:(shadow iframe both)" "--json" "--vm" "--headful" "-h" "--help"',
+		'      ;;',
+		'    runtime|listeners)',
+		'      _arguments "--json" "-h" "--help"',
+		'      ;;',
+		'    hosts)',
+		'      _arguments "--json" "-h" "--help" "1:action:(list add remove)" "*:arg:"',
+		'      ;;',
+		'    install)',
+		'      _arguments "--prefix:dir:_directories" "--json" "-h" "--help"',
+		'      ;;',
+		'    completion|completions)',
+		'      _arguments "--install" "--prefix:dir:_directories" "--json" "-h" "--help" "1:shell:(bash zsh fish powershell)"',
+		'      ;;',
+		'    test)',
+		'      _arguments "--filter:pattern:" "--webview" "--headful" "-h" "--help"',
+		'      ;;',
+		'    suite)',
+		'      _arguments "--server:url:" "-h" "--help" "1:suite:_stomp_suites"',
+		'      ;;',
+		'    driver)',
+		'      _arguments "--ephemeral" "--profile:dir:_directories" "--width:w:" "--height:h:" "--headful" "-h" "--help"',
+		'      ;;',
+		'    check)',
+		'      _arguments "--webview" "-h" "--help"',
+		'      ;;',
+		'    run)',
+		'      _arguments "--mode:mode:(tiered bytecode native)" "--cache-dir:dir:_directories" "--no-cache" "--json" "-h" "--help" "1:file:_files"',
+		'      ;;',
+		'    dev)',
+		'      _arguments "--mode:mode:(tiered bytecode native)" "-h" "--help" "1:file:_files"',
+		'      ;;',
+		'    fetch)',
+		'      _arguments "--all" "--html" "--attr:name:" "-h" "--help" "1:url:" "2:selector:"',
+		'      ;;',
+		'  esac',
+		'}',
+		'',
+		'compdef _stomp stomp',
+		'',
+	].join('\n');
+}
+
+/** Generates a Fish completion script for the stomp CLI. */
+export function generateFishCompletion(): string {
+	return [
+		'# fish completion for stomp',
+		'set -l stomp_cmds open screenshot eval bench runtime hosts listeners install completion completions test suite driver check run dev fetch help version',
+		'',
+		'complete -c stomp -f',
+		'complete -c stomp -n "__fish_use_subcommand" -a "$stomp_cmds"',
+		'complete -c stomp -n "__fish_use_subcommand" -s h -l help -d "Show help message"',
+		'complete -c stomp -n "__fish_use_subcommand" -s v -l version -d "Show CLI version"',
+		'',
+		'# open / global app flags',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l worker',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l attach',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l server -r',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l width -r',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l height -r',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l title -r',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l profile -r -a "(__fish_complete_directories)"',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l ephemeral',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l devtools',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l dump-console',
+		'complete -c stomp -n "__fish_use_subcommand; or __fish_seen_subcommand_from open" -l engine -r -f -a "webview rust"',
+		'',
+		'# screenshot',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l out -r -F',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l width -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l height -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l wait-ms -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l wait-selector -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l timeout-ms -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l server -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from screenshot" -l headful',
+		'',
+		'# eval',
+		'complete -c stomp -n "__fish_seen_subcommand_from eval" -l js -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from eval" -l wait-ms -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from eval" -l wait-selector -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from eval" -l timeout-ms -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from eval" -l server -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from eval" -l headful',
+		'',
+		'# bench',
+		'complete -c stomp -n "__fish_seen_subcommand_from bench" -l rounds -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from bench" -l engine -r -f -a "shadow iframe both"',
+		'complete -c stomp -n "__fish_seen_subcommand_from bench" -l json',
+		'complete -c stomp -n "__fish_seen_subcommand_from bench" -l vm',
+		'complete -c stomp -n "__fish_seen_subcommand_from bench" -l headful',
+		'',
+		'# runtime / hosts / listeners',
+		'complete -c stomp -n "__fish_seen_subcommand_from runtime hosts listeners" -l json',
+		'complete -c stomp -n "__fish_seen_subcommand_from hosts; and not __fish_seen_subcommand_from list add remove" -a "list add remove"',
+		'',
+		'# install',
+		'complete -c stomp -n "__fish_seen_subcommand_from install" -l prefix -r -a "(__fish_complete_directories)"',
+		'complete -c stomp -n "__fish_seen_subcommand_from install" -l json',
+		'',
+		'# completion / completions',
+		'complete -c stomp -n "__fish_seen_subcommand_from completion completions; and not __fish_seen_subcommand_from bash zsh fish powershell" -a "bash zsh fish powershell"',
+		'complete -c stomp -n "__fish_seen_subcommand_from completion completions" -l install',
+		'complete -c stomp -n "__fish_seen_subcommand_from completion completions" -l prefix -r -a "(__fish_complete_directories)"',
+		'complete -c stomp -n "__fish_seen_subcommand_from completion completions" -l json',
+		'',
+		'# test / suite / driver / check',
+		'complete -c stomp -n "__fish_seen_subcommand_from test" -l filter -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from test" -l webview',
+		'complete -c stomp -n "__fish_seen_subcommand_from test" -l headful',
+		'complete -c stomp -n "__fish_seen_subcommand_from suite" -l server -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from suite" -a "(test -d ./test/suites; and printf \'%s\\n\' ./test/suites/*.mjs | sed \'s|.*/||; s|\\.mjs$||\')"',
+		'complete -c stomp -n "__fish_seen_subcommand_from driver" -l ephemeral',
+		'complete -c stomp -n "__fish_seen_subcommand_from driver" -l profile -r -a "(__fish_complete_directories)"',
+		'complete -c stomp -n "__fish_seen_subcommand_from driver" -l width -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from driver" -l height -r',
+		'complete -c stomp -n "__fish_seen_subcommand_from driver" -l headful',
+		'complete -c stomp -n "__fish_seen_subcommand_from check" -l webview',
+		'',
+		'# run / dev / fetch',
+		'complete -c stomp -n "__fish_seen_subcommand_from run dev" -l mode -r -f -a "tiered bytecode native"',
+		'complete -c stomp -n "__fish_seen_subcommand_from run" -l cache-dir -r -a "(__fish_complete_directories)"',
+		'complete -c stomp -n "__fish_seen_subcommand_from run" -l no-cache',
+		'complete -c stomp -n "__fish_seen_subcommand_from run" -l json',
+		'complete -c stomp -n "__fish_seen_subcommand_from run dev" -F',
+		'complete -c stomp -n "__fish_seen_subcommand_from fetch" -l all',
+		'complete -c stomp -n "__fish_seen_subcommand_from fetch" -l html',
+		'complete -c stomp -n "__fish_seen_subcommand_from fetch" -l attr -r',
+		'',
+	].join('\n');
+}
+
+/** Generates a PowerShell Native ArgumentCompleter script for the stomp CLI. */
+export function generatePowershellCompletion(): string {
+	return [
+		'# PowerShell completion for stomp (PowerShell 5.1+ / 7+)',
+		"Register-ArgumentCompleter -Native -CommandName @('stomp', 'stomp.cmd', 'stomp.exe') -ScriptBlock {",
+		'  param($wordToComplete, $commandAst, $cursorPosition)',
+		'  $tokens = @()',
+		'  if ($null -ne $commandAst -and $null -ne $commandAst.CommandElements) {',
+		'    foreach ($el in $commandAst.CommandElements) {',
+		'      $tokens += $el.Extent.Text',
+		'    }',
+		'  }',
+		'  $topCommands = @(',
+		"    'open', 'screenshot', 'eval', 'bench', 'runtime', 'hosts', 'listeners',",
+		"    'install', 'completion', 'completions', 'test', 'suite', 'driver',",
+		"    'check', 'run', 'dev', 'fetch', 'help', 'version', '-h', '--help', '-v', '--version'",
+		'  )',
+		'  $openFlags = @(',
+		"    '--worker', '--attach', '--server', '--width', '--height', '--title',",
+		"    '--profile', '--ephemeral', '--devtools', '--dump-console', '--engine', '-h', '--help'",
+		'  )',
+		'  $cmdFlagMap = @{',
+		'    open = $openFlags',
+		"    screenshot = @('--out', '--width', '--height', '--wait-ms', '--wait-selector', '--timeout-ms', '--server', '--headful', '-h', '--help')",
+		"    eval = @('--js', '--wait-ms', '--wait-selector', '--timeout-ms', '--server', '--headful', '-h', '--help')",
+		"    bench = @('--rounds', '--engine', '--json', '--vm', '--headful', '-h', '--help')",
+		"    runtime = @('--json', '-h', '--help')",
+		"    hosts = @('--json', '-h', '--help')",
+		"    listeners = @('--json', '-h', '--help')",
+		"    install = @('--prefix', '--json', '-h', '--help')",
+		"    completion = @('--install', '--prefix', '--json', '-h', '--help')",
+		"    completions = @('--install', '--prefix', '--json', '-h', '--help')",
+		"    test = @('--filter', '--webview', '--headful', '-h', '--help')",
+		"    suite = @('--server', '-h', '--help')",
+		"    driver = @('--ephemeral', '--profile', '--width', '--height', '--headful', '-h', '--help')",
+		"    check = @('--webview', '-h', '--help')",
+		"    run = @('--mode', '--cache-dir', '--no-cache', '--json', '-h', '--help')",
+		"    dev = @('--mode', '-h', '--help')",
+		"    fetch = @('--all', '--html', '--attr', '-h', '--help')",
+		"    version = @('--json', '-h', '--help')",
+		"    help = @('-h', '--help')",
+		'  }',
+		'  $subCmd = $null',
+		'  $prior = @()',
+		'  if ($tokens.Count -gt 1) {',
+		'    $limit = if ([string]::IsNullOrEmpty($wordToComplete)) { $tokens.Count - 1 } else { $tokens.Count - 2 }',
+		'    for ($i = 1; $i -le $limit; $i++) {',
+		'      $t = $tokens[$i]',
+		'      $prior += $t',
+		'      if ($null -eq $subCmd -and $cmdFlagMap.ContainsKey($t)) {',
+		'        $subCmd = $t',
+		'      }',
+		'    }',
+		'  }',
+		'  if ($null -eq $subCmd -and $prior.Count -eq 0) {',
+		'    $pool = if ($wordToComplete -like "-*") { @("-h", "--help", "-v", "--version") + $openFlags } else { $topCommands }',
+		'    $out = @()',
+		'    foreach ($item in $pool) {',
+		'      if ($item -like "$wordToComplete*") {',
+		"        $out += [System.Management.Automation.CompletionResult]::new($item, $item, 'ParameterValue', $item)",
+		'      }',
+		'    }',
+		'    return $out',
+		'  }',
+		'  if ($null -eq $subCmd) { $subCmd = "open" }',
+		'  $prev = if ($prior.Count -gt 0) { $prior[$prior.Count - 1] } else { "" }',
+		'  $valFlag = $null',
+		'  $valCur = $wordToComplete',
+		'  $valPrefix = ""',
+		'  if ($wordToComplete -match "^(--[^=]+)=(.*)$") {',
+		'    $valFlag = $Matches[1]',
+		'    $valCur = $Matches[2]',
+		'    $valPrefix = "$valFlag="',
+		'  } elseif ($prev -like "--*") {',
+		'    $valFlag = $prev',
+		'  }',
+		'  if ($valFlag -eq "--engine") {',
+		'    $vals = if ($subCmd -eq "bench") { @("shadow", "iframe", "both") } else { @("webview", "rust") }',
+		'    $out = @()',
+		'    foreach ($item in $vals) {',
+		'      if ($item -like "$valCur*") {',
+		'        $res = "$valPrefix$item"',
+		"        $out += [System.Management.Automation.CompletionResult]::new($res, $res, 'ParameterValue', $res)",
+		'      }',
+		'    }',
+		'    return $out',
+		'  }',
+		'  if ($valFlag -eq "--mode") {',
+		'    $out = @()',
+		'    foreach ($item in @("tiered", "bytecode", "native")) {',
+		'      if ($item -like "$valCur*") {',
+		'        $res = "$valPrefix$item"',
+		"        $out += [System.Management.Automation.CompletionResult]::new($res, $res, 'ParameterValue', $res)",
+		'      }',
+		'    }',
+		'    return $out',
+		'  }',
+		'  if ($wordToComplete -like "-*") {',
+		'    $out = @()',
+		'    foreach ($item in $cmdFlagMap[$subCmd]) {',
+		'      if ($item -like "$wordToComplete*") {',
+		"        $out += [System.Management.Automation.CompletionResult]::new($item, $item, 'ParameterName', $item)",
+		'      }',
+		'    }',
+		'    return $out',
+		'  }',
+		'  if ($subCmd -eq "hosts") {',
+		'    $hasAction = $false',
+		'    foreach ($p in $prior) { if ($p -in @("list", "add", "remove")) { $hasAction = $true; break } }',
+		'    if (-not $hasAction) {',
+		'      $out = @()',
+		'      foreach ($item in @("list", "add", "remove")) {',
+		'        if ($item -like "$wordToComplete*") {',
+		"          $out += [System.Management.Automation.CompletionResult]::new($item, $item, 'ParameterValue', $item)",
+		'        }',
+		'      }',
+		'      return $out',
+		'    }',
+		'  }',
+		'  if ($subCmd -eq "completion" -or $subCmd -eq "completions") {',
+		'    $hasShell = $false',
+		'    foreach ($p in $prior) { if ($p -in @("bash", "zsh", "fish", "powershell")) { $hasShell = $true; break } }',
+		'    if (-not $hasShell) {',
+		'      $out = @()',
+		'      foreach ($item in @("bash", "zsh", "fish", "powershell")) {',
+		'        if ($item -like "$wordToComplete*") {',
+		"          $out += [System.Management.Automation.CompletionResult]::new($item, $item, 'ParameterValue', $item)",
+		'        }',
+		'      }',
+		'      return $out',
+		'    }',
+		'  }',
+		'  if ($subCmd -eq "suite" -and (Test-Path "./test/suites")) {',
+		'    $out = @()',
+		'    foreach ($file in (Get-ChildItem -Path "./test/suites" -Filter "*.mjs")) {',
+		'      $name = $file.BaseName',
+		'      if ($name -like "$wordToComplete*") {',
+		"        $out += [System.Management.Automation.CompletionResult]::new($name, $name, 'ParameterValue', $name)",
+		'      }',
+		'    }',
+		'    return $out',
+		'  }',
+		'  return @()',
+		'}',
+		'',
+	].join('\n');
+}
+
+function normalizeCompletionShell(raw: string | undefined): CompletionShell {
+	const value = (raw ?? 'bash').trim().toLowerCase();
+	if (value === 'pwsh' || value === 'ps1') return 'powershell';
+	if (
+		value === 'bash' ||
+		value === 'zsh' ||
+		value === 'fish' ||
+		value === 'powershell'
+	) {
+		return value;
+	}
+	throw new Error(
+		`Unknown shell "${raw ?? ''}". Expected bash, zsh, fish, or powershell.`,
+	);
+}
+
+function generateCompletionForShell(shell: CompletionShell): string {
+	switch (shell) {
+		case 'bash':
+			return generateBashCompletion();
+		case 'zsh':
+			return generateZshCompletion();
+		case 'fish':
+			return generateFishCompletion();
+		case 'powershell':
+			return generatePowershellCompletion();
+	}
+}
+
+function upsertMarkedBlock(
+	fs: NodeFsLike,
+	path: NodePathLike,
+	filePath: string,
+	startMarker: string,
+	endMarker: string,
+	blockBody: string,
+): boolean {
+	const dir = path.dirname(filePath);
+	if (!fs.existsSync(dir)) {
+		fs.mkdirSync(dir, { recursive: true });
+	}
+	const existing = fs.existsSync(filePath)
+		? (fs.readFileSync(filePath, 'utf8') as string)
+		: '';
+	const fullBlock = `${startMarker}\n${blockBody}\n${endMarker}`;
+	const startIdx = existing.indexOf(startMarker);
+	const endIdx = startIdx !== -1 ? existing.indexOf(endMarker, startIdx) : -1;
+
+	let nextContent: string;
+	if (startIdx !== -1 && endIdx !== -1) {
+		const before = existing.slice(0, startIdx);
+		const after = existing.slice(endIdx + endMarker.length);
+		nextContent = `${before}${fullBlock}${after}`;
+	} else {
+		const sep =
+			existing.length === 0 ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
+		nextContent = `${existing}${sep}${fullBlock}\n`;
+	}
+
+	if (nextContent === existing) {
+		return false;
+	}
+	fs.writeFileSync(filePath, nextContent);
+	return true;
+}
+
+/** Installs shell completion script and idempotently wires interactive RC files. */
+export function installShellCompletion(
+	options: {
+		shell?: string;
+		prefix?: string;
+		io?: CliIO;
+	} = {},
+): ShellCompletionInstallResult {
+	const fs = getBuiltin<NodeFsLike>('node:fs');
+	const path = getBuiltin<NodePathLike>('node:path');
+	const os = getBuiltin<NodeOsLike>('node:os');
+	const io = options.io ?? defaultCliIO();
+	const shell = normalizeCompletionShell(options.shell);
+
+	const homeDir =
+		io.env.HOME ||
+		io.env.USERPROFILE ||
+		(typeof os.homedir === 'function' ? os.homedir() : '') ||
+		io.cwd();
+	const prefix = path.resolve(
+		io.cwd(),
+		options.prefix ?? path.join(homeDir, '.local'),
+	);
+
+	let completionPath: string;
+	if (shell === 'bash') {
+		completionPath = path.join(
+			prefix,
+			'share',
+			'bash-completion',
+			'completions',
+			'stomp',
+		);
+	} else if (shell === 'zsh') {
+		completionPath = path.join(
+			prefix,
+			'share',
+			'zsh',
+			'site-functions',
+			'_stomp',
+		);
+	} else if (shell === 'fish') {
+		completionPath = options.prefix
+			? path.join(prefix, 'share', 'fish', 'vendor_completions.d', 'stomp.fish')
+			: path.join(homeDir, '.config', 'fish', 'completions', 'stomp.fish');
+	} else {
+		completionPath = path.join(
+			prefix,
+			'share',
+			'stomp',
+			'completions',
+			'stomp.ps1',
+		);
+	}
+
+	fs.mkdirSync(path.dirname(completionPath), { recursive: true });
+	fs.writeFileSync(completionPath, generateCompletionForShell(shell));
+
+	const rcFilesUpdated: string[] = [];
+	const skipRc = io.env.STOMP_NO_COMPLETIONS === '1';
+
+	if (!skipRc) {
+		const posixPath = completionPath.replace(/\\/g, '/');
+		if (shell === 'bash') {
+			const startMarker = '# >>> stomp bash completion >>>';
+			const endMarker = '# <<< stomp bash completion <<<';
+			const block = `[[ -n "\${BASH_VERSION:-}" && -r "${posixPath}" ]] && . "${posixPath}"`;
+			const bashrcPath = path.join(homeDir, '.bashrc');
+			if (
+				upsertMarkedBlock(fs, path, bashrcPath, startMarker, endMarker, block)
+			) {
+				rcFilesUpdated.push(bashrcPath);
+			}
+			if (os.platform() === 'darwin') {
+				const bashProfilePath = path.join(homeDir, '.bash_profile');
+				if (fs.existsSync(bashProfilePath)) {
+					const bpText = fs.readFileSync(bashProfilePath, 'utf8') as string;
+					if (!/\.bashrc\b/.test(bpText)) {
+						if (
+							upsertMarkedBlock(
+								fs,
+								path,
+								bashProfilePath,
+								startMarker,
+								endMarker,
+								block,
+							)
+						) {
+							rcFilesUpdated.push(bashProfilePath);
+						}
+					}
+				}
+			}
+		} else if (shell === 'zsh') {
+			const compDir = path.dirname(completionPath).replace(/\\/g, '/');
+			const startMarker = '# >>> stomp zsh completion >>>';
+			const endMarker = '# <<< stomp zsh completion <<<';
+			const block = `fpath=("${compDir}" $fpath)\nautoload -Uz compinit && compinit -C`;
+			const zshrcPath = path.join(homeDir, '.zshrc');
+			if (
+				upsertMarkedBlock(fs, path, zshrcPath, startMarker, endMarker, block)
+			) {
+				rcFilesUpdated.push(zshrcPath);
+			}
+		} else if (shell === 'powershell') {
+			const psProfile =
+				io.env.POWERSHELL_PROFILE ||
+				(os.platform() === 'win32'
+					? path.join(
+							homeDir,
+							'Documents',
+							'PowerShell',
+							'Microsoft.PowerShell_profile.ps1',
+						)
+					: path.join(
+							homeDir,
+							'.config',
+							'powershell',
+							'Microsoft.PowerShell_profile.ps1',
+						));
+			const startMarker = '# >>> stomp powershell completion >>>';
+			const endMarker = '# <<< stomp powershell completion <<<';
+			const escapedPsPath = completionPath.replace(/'/g, "''");
+			const block = `if (Test-Path -LiteralPath '${escapedPsPath}') { . '${escapedPsPath}' }`;
+			if (
+				upsertMarkedBlock(fs, path, psProfile, startMarker, endMarker, block)
+			) {
+				rcFilesUpdated.push(psProfile);
+			}
+		}
+	}
+
+	return {
+		ok: true,
+		shell,
+		completionPath,
+		rcFilesUpdated,
+		rcFilesSkipped: skipRc,
+	};
+}
+
+async function handleCompletion(
+	positional: string[],
+	flags: Map<string, string | boolean>,
+	io: CliIO,
+): Promise<number> {
+	const shell = normalizeCompletionShell(positional[0]);
+	const asJson = flags.get('json') === true;
+	const doInstall = flags.get('install') === true;
+
+	if (!doInstall) {
+		const script = generateCompletionForShell(shell);
+		if (asJson) {
+			io.stdout(`${JSON.stringify({ ok: true, shell, script }, null, 2)}\n`);
+		} else {
+			io.stdout(script);
+		}
+		return 0;
+	}
+
+	const result = installShellCompletion({
+		shell,
+		prefix: getStringFlag(flags, 'prefix'),
+		io,
+	});
+	if (asJson) {
+		io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+		return 0;
+	}
+
+	io.stdout(
+		`Installed ${result.shell} completion to ${result.completionPath}\n`,
+	);
+	for (const rc of result.rcFilesUpdated) {
+		io.stdout(`Updated ${rc}\n`);
+	}
+	if (result.shell === 'bash' && !result.rcFilesSkipped) {
+		io.stdout('Reload your shell or run: source ~/.bashrc\n');
+	}
+	return 0;
+}
+
 async function handleInstall(
 	flags: Map<string, string | boolean>,
 	io: CliIO,
@@ -2755,9 +3578,9 @@ async function handleInstall(
 	const asJson = flags.get('json') === true;
 
 	const homeDir =
-		(typeof os.homedir === 'function' ? os.homedir() : '') ||
 		io.env.HOME ||
 		io.env.USERPROFILE ||
+		(typeof os.homedir === 'function' ? os.homedir() : '') ||
 		io.cwd();
 	const prefix = path.resolve(
 		io.cwd(),
@@ -2827,6 +3650,16 @@ async function handleInstall(
 		installedWebview = destWebview;
 	}
 
+	let bashCompletionPath: string | null = null;
+	if (io.env.STOMP_NO_COMPLETIONS !== '1') {
+		const compResult = installShellCompletion({
+			shell: 'bash',
+			prefix,
+			io,
+		});
+		bashCompletionPath = compResult.completionPath;
+	}
+
 	const summary = {
 		ok: true,
 		prefix,
@@ -2834,6 +3667,7 @@ async function handleInstall(
 		cli_target: cliSource,
 		webview: installedWebview,
 		webview_rebuilt: webviewRes.rebuilt,
+		bash_completion: bashCompletionPath,
 		...(webviewRes.buildError ? { webview_note: webviewRes.buildError } : {}),
 	};
 
@@ -2852,6 +3686,9 @@ async function handleInstall(
 		io.stdout(
 			`  webview: not installed (${webviewRes.buildError ?? 'binary unavailable'})\n`,
 		);
+	}
+	if (bashCompletionPath) {
+		io.stdout(`  bash_completion: ${bashCompletionPath}\n`);
 	}
 	return 0;
 }
@@ -2907,6 +3744,9 @@ export async function runCli(
 				return await handleListeners(flags, io);
 			case 'install':
 				return await handleInstall(flags, io);
+			case 'completion':
+			case 'completions':
+				return await handleCompletion(positional, flags, io);
 			case 'test':
 				return await handleTest(flags, io);
 			case 'suite':

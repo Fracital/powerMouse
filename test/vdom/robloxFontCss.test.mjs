@@ -250,7 +250,8 @@ describe('filterHoistableFontFaces and ViewportHost font hoisting', () => {
 				sheetId: 1,
 				cssText: [
 					'/*@stomp-base:https://css.rbxcdn.com/Builder.css*/',
-					'@font-face { font-family: "Builder Sans"; src: url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff2?v=2") format("woff2"), url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff?v=broken") format("woff"); font-weight: 100; }',
+					'@font-face { font-family: "Builder Sans"; src: url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff2?v=2") format("woff2"), url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff?v=legacy") format("woff"); font-weight: 100; }',
+					'@font-face { font-family: "Builder Sans Broken"; src: url("https://cdn.foundation.roblox.com/current/fonts/builder-sans/BuilderSans-Thin.woff?v=broken") format("woff"); font-weight: 300; }',
 					'@font-face { font-family: "RedditSans"; src: url("https://www.redditstatic.com/fonts/RedditSans.ttf?hash=abc") format("truetype"); }',
 					'@font-face { font-family: "gg sans"; src: url("https://discord.com/assets/gg-sans.otf#subset") format("opentype"); }',
 					'.hero { background: url("https://images.rbxcdn.com/slow-bg.png"); }',
@@ -301,6 +302,11 @@ describe('filterHoistableFontFaces and ViewportHost font hoisting', () => {
 		const brokenFetchCountAfter = fetched.filter((u) =>
 			u.includes('v=broken'),
 		).length;
+		assert.equal(
+			fetched.some((u) => u.includes('v=legacy')),
+			false,
+			'Legacy .woff fallback beside .woff2 is pruned cleanly',
+		);
 		assert.equal(brokenFetchCountBefore, 1);
 		assert.equal(brokenFetchCountAfter, 1);
 		assert.equal(fontStyleEl.textContent.includes('data:,'), false);

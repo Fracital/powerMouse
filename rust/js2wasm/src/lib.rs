@@ -187,11 +187,59 @@ mod tests {
 		let res = lift_scopes_for_suspend(src, "s0");
 		assert!(res.lifted);
 		assert_eq!(res.fn_ids, vec!["s0#fn0", "s0#fn1"]);
-		assert!(res.code.contains("const $s0 = { __vdom_scope__: 1, $parent: null };"));
+		assert!(res.code.contains("const $s0_"));
+		assert!(res.code.contains(" = { __vdom_scope__: 1, $parent: null };"));
 		assert!(res.code.contains("__vdom_register_fn__(\"s0#fn0\""));
-		assert!(res.code.contains("__vdom_make_closure__(\"s0#fn0\", $s0, undefined, \"inc\")"));
-		assert!(res.code.contains("count: $s0.count"));
-		assert!(res.code.contains("return ($s0.count)"));
+		assert!(res.code.contains("var inc = (globalThis.inc = __vdom_make_closure__(\"s0#fn0\", $s0_"));
+		assert!(res.code.contains("undefined, \"inc\")"));
+		assert!(res.code.contains("count: $s0_"));
+		assert!(res.code.contains("return ($s0_"));
+	}
+
+	#[test]
+	fn lift_scopes_unique_root_var_and_top_level_globals() {
+		let src1 = "let a = 1; var g = 10; function f1() { return a + g; }";
+		let src2 = "let a = 2; var g = 20; function f2() { return a + g; }";
+		let r1 = lift_scopes_for_suspend(src1, "s1");
+		let r2 = lift_scopes_for_suspend(src2, "s2");
+		assert!(r1.lifted && r2.lifted);
+		let s0_1 = r1.code.lines().find(|l| l.starts_with("const $s0_")).unwrap();
+		let s0_2 = r2.code.lines().find(|l| l.starts_with("const $s0_")).unwrap();
+		assert_ne!(s0_1, s0_2);
+		assert!(r1.code.contains("var g = 10;"));
+		assert!(r1.code.contains("var f1 = (globalThis.f1 = __vdom_make_closure__"));
+		assert!(!r1.code.contains(".g"));
+	}
+
+	#[test]
+	fn lift_scopes_block_for_catch_and_param_defaults() {
+		let src = r#"
+			let x = 100;
+			{
+				let x = 1;
+				const f = () => x;
+			}
+			const loopFns = [];
+			for (let i = 0; i < 3; i++) {
+				loopFns.push(() => i);
+			}
+			try {
+				throw new Error("e");
+			} catch (err) {
+				const getErr = () => err;
+			}
+			function withDef(a = 5, b = a + 1, c = () => a + b) {
+				return c();
+			}
+		"#;
+		let res = lift_scopes_for_suspend(src, "s3");
+		assert!(res.lifted);
+		assert!(res.code.contains("const $s1 = { __vdom_scope__: 1, $parent: $s0_"));
+		assert!(res.code.contains("for (let $s3 = { __vdom_scope__: 1, $parent: $s0_"));
+		assert!(res.code.contains("catch (__err_"));
+		assert!(res.code.contains(".b = __p1 === void 0 ? ($s"), "code:\n{}", res.code);
+		assert!(res.code.contains(".a + 1) : __p1;"));
+		assert!(res.code.contains(".c = __p2 === void 0 ? (__vdom_make_closure__"));
 	}
 
 	#[test]

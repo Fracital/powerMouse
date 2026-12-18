@@ -115,6 +115,7 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
     let hoist_properties = (flags & 16) != 0;
     let has_media_env = (flags & 32) != 0;
     let record_url_patches = (flags & 64) != 0;
+    let shadow_root_mode = (flags & 128) != 0;
 
     let media_env = if has_media_env {
         let width = r.read_f64()?;
@@ -130,6 +131,10 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
             is_print: (mf & 2) != 0,
             reduced_motion: (mf & 4) != 0,
             forced_colors: (mf & 8) != 0,
+            prefers_contrast: (pf >> 4) & 3,
+            prefers_reduced_transparency: ((pf >> 6) & 1) != 0,
+            inverted_colors: ((pf >> 7) & 1) != 0,
+            color_gamut: 0,
             hover_none: ((mf >> 4) & 3) == 1,
             any_hover_none: ((mf >> 6) & 3) == 1,
             pointer: pf & 3,
@@ -171,6 +176,7 @@ fn decode_and_scope(req: &[u8]) -> Option<ScopeOutput> {
         hoist_font_faces,
         hoist_properties,
         record_url_patches,
+        shadow_root_mode,
         media_env,
         shared_keyframes,
         shared_fonts,
@@ -245,6 +251,7 @@ mod tests {
             hoist_font_faces: false,
             hoist_properties: false,
             record_url_patches: false,
+            shadow_root_mode: false,
             media_env: None,
             shared_keyframes: HashMap::new(),
             shared_fonts: HashMap::new(),
@@ -368,6 +375,10 @@ mod tests {
             is_print: false,
             reduced_motion: false,
             forced_colors: false,
+            prefers_contrast: 1,
+            prefers_reduced_transparency: true,
+            inverted_colors: true,
+            color_gamut: 1,
             hover_none: false,
             any_hover_none: false,
             pointer: 0,
@@ -377,11 +388,63 @@ mod tests {
             @media (min-width: 600px) and (max-width: 1000px) { .a { color: green; } }
             @media (min-width: 1200px) { .b { color: red; } }
             @media (prefers-color-scheme: dark) { .c { color: white; } }
+            @media (prefers-contrast: more) { .d { color: black; } }
+            @media (prefers-reduced-transparency: reduce) { .e { opacity: 1; } }
+            @media (inverted-colors: inverted) { .f { filter: invert(1); } }
+            @media (color-gamut: p3) { .g { color: color(display-p3 1 0 0); } }
+            @media (color-gamut: rec2020) { .h { color: red; } }
+            @media (hover: hover) and (pointer: fine) { .i { cursor: pointer; } }
         "#;
         let out = scope_css_core(css, cfg);
         assert!(out.has_media_rules);
         assert!(out.css.contains(".a { color: green; }"));
         assert!(!out.css.contains(".b"));
         assert!(out.css.contains(".c { color: white; }"));
+        assert!(out.css.contains(".d { color: black; }"));
+        assert!(out.css.contains(".e { opacity: 1; }"));
+        assert!(out.css.contains(".f { filter: invert(1); }"));
+        assert!(out.css.contains(".g {"));
+        assert!(!out.css.contains(".h"));
+        assert!(out.css.contains(".i { cursor: pointer; }"));
+    }
+
+    #[test]
+    fn test_font_family_var_and_shadow_host_context_and_eot_prune() {
+        let css = r#"
+            @font-face {
+                font-family: "Inter";
+                src: url("/fonts/inter.eot");
+                src: url("/fonts/inter.eot?#iefix") format("embedded-opentype"), url("/fonts/inter.woff2") format("woff2"), url("/fonts/inter.ttf") format("truetype");
+            }
+            .x {
+                --my-font: var(--base-font, "Inter", sans-serif), "Inter";
+                font-family: var(--my-font), "Inter", sans-serif;
+            }
+        "#;
+        let out = scope_css_core(css, default_cfg());
+        assert!(!out.font_faces_css.contains(".eot"));
+        assert!(!out.font_faces_css.contains("embedded-opentype"));
+        assert!(!out.font_faces_css.contains(".ttf"));
+        assert!(out.font_faces_css.contains("/fonts/inter.woff2"));
+        assert!(
+            out.css
+                .contains("--my-font: var(--base-font, \"Inter\", sans-serif), \"vdom-vp1-Inter\";")
+        );
+        assert!(
+            out.css
+                .contains("font-family: var(--my-font), \"vdom-vp1-Inter\", sans-serif;")
+        );
+
+        let mut sr_cfg = default_cfg();
+        sr_cfg.shadow_root_mode = true;
+        let sr_css = r#"
+            :host-context(html[dark]) .item { color: white; }
+            :host-context(:root.dark) .item2 { color: gray; }
+            :host(:not(:defined)) { display: none; }
+        "#;
+        let sr_out = scope_css_core(sr_css, sr_cfg);
+        assert!(sr_out.css.contains(":host-context(.vdom-html[dark]) .item"));
+        assert!(sr_out.css.contains(":host-context(.vdom-html.dark) .item2"));
+        assert!(sr_out.css.contains(":host(:not(:defined):not([data-vdom-defined]))"));
     }
 }

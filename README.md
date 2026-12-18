@@ -47,20 +47,39 @@ The sections below are the reference for this commit.
 
 ## CLI install
 
-Install the `stomp` CLI on Linux or macOS (`x86_64` and `arm64`) with one
-command:
+Install the `stomp` CLI on Linux, macOS, Windows (Git Bash/MSYS2/Cygwin), or
+FreeBSD/OpenBSD (`x86_64`, `arm64`, and Linux `armv7l`) with one command:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Fracital/powerMouse/master/install.sh | sh
 ```
 
-The installer resolves `@sysce/stomp@nightly` from the npm registry, installs
-into `~/.stomp`, writes the `stomp` wrapper into `~/.local/bin` (or
-`/usr/local/bin` when run as root), and downloads a private Node.js v22 LTS
-runtime into `~/.stomp/node` with SHA-256 verification when the host does not
-already have Node.js 22.3 or newer. Pass flags through `sh -s --`, for example
-`--version 4.2.0`, `--bin-dir ~/bin`, or `--standalone-node`. A running local
-`npm run demo` host also serves the script at `http://localhost:8080/install.sh`.
+On Windows PowerShell (5.1 or 7+):
+
+```powershell
+irm https://raw.githubusercontent.com/Fracital/powerMouse/master/install.ps1 | iex
+```
+
+The installers resolve `@sysce/stomp@nightly` from the npm registry, install
+the package under `~/.stomp` (`%LOCALAPPDATA%\stomp` on Windows), place the
+`stomp` launcher in `~/.local/bin` (or `/usr/local/bin` as root, or
+`%LOCALAPPDATA%\stomp\bin` added to User `PATH` on Windows), and bootstrap a
+SHA-256 verified Node.js v22.14.0 runtime when Node 22.3+ is not present. Pass
+flags through `sh -s --`, for example `--version 4.2.0`, `--prefix ~/.local`,
+`--bin-dir ~/bin`, `--standalone-node`, or `--no-completions`. On Windows, set
+`STOMP_VERSION`, `STOMP_INSTALL_DIR`, or `STOMP_NO_COMPLETIONS=1`. A running
+local `npm run demo` host also serves `/install.sh` and `/install.ps1` at
+`http://localhost:8080/install.sh` and `http://localhost:8080/install.ps1`.
+
+`install.sh` and `stomp install` also configure Bash tab-completion in
+`<prefix>/share/bash-completion/completions/stomp` and `~/.bashrc` (and
+`install.ps1` configures PowerShell tab-completion in `$PROFILE`) unless
+`STOMP_NO_COMPLETIONS=1` is set. Generate or install completions for any shell
+with:
+
+```sh
+stomp completion [bash|zsh|fish|powershell] [--install] [--prefix <dir>] [--json]
+```
 
 ## Usage
 

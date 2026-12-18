@@ -915,18 +915,27 @@
 	const titleBar = document.querySelector('meta[name="theme-color"]');
 	let lastTitleBarKey = '';
 	let titleBarRaf = 0;
-	function paintTitleBar(force = false) {
+	let pageThemeColor = null;
+	function paintTitleBar(forceOrColor = false) {
+		if (typeof forceOrColor === 'string' || forceOrColor === null) {
+			pageThemeColor = forceOrColor ? forceOrColor.trim() || null : null;
+			return paintTitleBar(true);
+		}
+		const force = Boolean(forceOrColor);
 		if (!titleBar) return;
 		const browser = document.getElementById('browser');
 		const bar =
 			root.classList.contains('opening') ||
 			(browser && !browser.classList.contains('hidden'));
-		const key = `${bar ? 1 : 0}:${applying}:${root.dataset.pmTheme ?? ''}:${root.hasAttribute('data-pm-custom') ? 1 : 0}`;
+		const overrideColor = bar ? pageThemeColor : null;
+		const key = `${bar ? 1 : 0}:${applying}:${root.dataset.pmTheme ?? ''}:${root.hasAttribute('data-pm-custom') ? 1 : 0}:${overrideColor ?? ''}`;
 		if (!force && key === lastTitleBarKey) return;
 		lastTitleBarKey = key;
-		const color = getComputedStyle(root)
-			.getPropertyValue(bar ? '--pm-toolbar' : '--pm-page')
-			.trim();
+		const color =
+			overrideColor ||
+			getComputedStyle(root)
+				.getPropertyValue(bar ? '--pm-toolbar' : '--pm-page')
+				.trim();
 		if (color && titleBar.content !== color) titleBar.content = color;
 	}
 	function schedulePaintTitleBar() {
@@ -1203,6 +1212,7 @@
 		pageMode: () => mode,
 		setPageMode,
 		pageScheme,
+		paintTitleBar,
 		addEventListener: events.addEventListener.bind(events),
 		removeEventListener: events.removeEventListener.bind(events),
 		TOKENS,

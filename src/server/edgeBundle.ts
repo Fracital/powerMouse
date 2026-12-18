@@ -18,9 +18,11 @@ import {
 	buildBrowserIdentityHeaders,
 	ClientCacheManifest,
 	decodeDomSnapshotPayload,
+	decodeManifestPayload,
 	decodeStateHydratePayload,
 	decodeWsHandoffPayload,
 	encodePageBundleRequest,
+	fnv1a64UrlHash,
 	inflatePageBundleEntry,
 	normalizeWsHandoffUrl,
 	PageBundleStreamDecoder,
@@ -43,7 +45,9 @@ const DEFAULT_BACKOFF_MS = 60_000;
 const DEFAULT_CACHE_TTL_MS = 60_000;
 const DEFAULT_HTML_TTL_MS = 15_000;
 const DEFAULT_MAX_ENTRIES = 512;
-const DEFAULT_WAIT_TIMEOUT_MS = 2_500;
+const DEFAULT_WAIT_TIMEOUT_MS = 600;
+const MAX_WAIT_TIMEOUT_MS = 600;
+const MANIFEST_WAIT_CAP_MS = 150;
 
 const FORWARDED_NAV_HEADERS = new Set([
 	'accept',
@@ -131,6 +135,23 @@ export interface SwNavigationBundleResult {
 	background: Promise<void>;
 }
 
+export interface SwMatchSubresourceOptions {
+	corsChecked?: boolean;
+	corsOrigin?: string | null;
+	credentialsIncluded?: boolean;
+	crossOrigin?: boolean;
+	policyMode?: string;
+	policyOrigin?: string | null;
+	sameSite?: boolean;
+	embedderPolicy?: 'unsafe-none' | 'credentialless' | 'require-corp' | null;
+}
+
+interface NavStreamState {
+	manifestReceived: boolean;
+	manifestUrls: Set<string>;
+	manifestWaiters: Array<() => void>;
+}
+
 function normalizeCacheUrl(
 	raw: string,
 ): { key: string; origin: string; href: string } | null {
@@ -213,6 +234,8 @@ export function buildBareResponseFromEntry(
 	entry: SwPreloadedEntry,
 	method = 'GET',
 ): BareResponse {
+	const safeStatus =
+		entry.status >= 200 && entry.status <= 599 ? entry.status : 200;
 	const rawHeaders: Array<[string, string]> = entry.headers.map(([k, v]) => [
 		k,
 		v,
@@ -225,7 +248,7 @@ export function buildBareResponseFromEntry(
 	}
 
 	const isEmpty =
-		method.toUpperCase() === 'HEAD' || STATUS_EMPTY.has(entry.status);
+		method.toUpperCase() === 'HEAD' || STATUS_EMPTY.has(safeStatus);
 	let body: Uint8Array<ArrayBuffer> | undefined;
 	if (!isEmpty) {
 		const copy = new Uint8Array(entry.payload.byteLength);
@@ -234,13 +257,85 @@ export function buildBareResponseFromEntry(
 	}
 
 	const response = new BareResponse(body, {
-		status: entry.status,
+		status: safeStatus,
 		statusText: '',
 		headers: rawHeaders,
 	});
 	response.url = entry.finalUrl;
 	response.rawHeaders = rawHeaders;
 	return response;
+}
+
+function getEntryHeader(
+	headers: ReadonlyArray<readonly [string, string]>,
+	lowerName: string,
+): string | null {
+	const vals: string[] = [];
+	for (const [k, v] of headers) {
+		if (k.toLowerCase() === lowerName) vals.push(v);
+	}
+	return vals.length > 0 ? vals.join(', ') : null;
+}
+
+function isEntryCompatibleWithPolicy(
+	entry: SwPreloadedEntry,
+	opts?: SwMatchSubresourceOptions,
+): boolean {
+	if (entry.status < 200 || entry.status > 599) {
+		return false;
+	}
+	if (!opts) return true;
+
+	if (opts.corsChecked && opts.corsOrigin) {
+		const allowOrigin = getEntryHeader(
+			entry.headers,
+			'access-control-allow-origin',
+		);
+		if (allowOrigin === null) return false;
+		if (allowOrigin === '*' && !opts.credentialsIncluded) {
+			// wildcard without credentials passes
+		} else if (
+			allowOrigin === opts.corsOrigin &&
+			(!opts.credentialsIncluded ||
+				getEntryHeader(entry.headers, 'access-control-allow-credentials') ===
+					'true')
+		) {
+			// exact origin + credentials match passes
+		} else {
+			return false;
+		}
+	}
+
+	if (opts.crossOrigin && opts.policyMode === 'no-cors') {
+		const corp =
+			getEntryHeader(entry.headers, 'cross-origin-resource-policy')?.trim() ??
+			null;
+		const policyOrigin = opts.policyOrigin ?? null;
+		if (policyOrigin !== null) {
+			if (corp === 'same-origin' && policyOrigin !== entry.origin) {
+				return false;
+			}
+			if (
+				corp === 'same-site' &&
+				(policyOrigin === 'null' ||
+					!opts.sameSite ||
+					(entry.finalUrl.startsWith('https:') &&
+						!policyOrigin.startsWith('https:')))
+			) {
+				return false;
+			}
+		}
+		if (opts.embedderPolicy === 'require-corp') {
+			if (!(
+				corp === 'cross-origin' ||
+				(corp === 'same-site' && !!opts.sameSite)
+			)) {
+				return false;
+			}
+		}
+	}
+
+	return true;
 }
 
 const swTextEncoder = new TextEncoder();
@@ -254,16 +349,146 @@ function escapeInlineScriptJson(value: unknown): string {
 		.replace(/\u2029/g, '\\u2029');
 }
 
+function decodeBasicHtmlAttr(raw: string): string {
+	return raw
+		.replace(/&amp;/gi, '&')
+		.replace(/&quot;/gi, '"')
+		.replace(/&#39;|&apos;/gi, "'")
+		.replace(/&lt;/gi, '<')
+		.replace(/&gt;/gi, '>');
+}
+
+function readScriptAttr(attrs: string, attrName: string): string | null {
+	const re = new RegExp(
+		`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`,
+		'i',
+	);
+	const m = re.exec(attrs);
+	return m ? decodeBasicHtmlAttr(m[1] ?? m[2] ?? m[3] ?? '') : null;
+}
+
+/**
+ * Return false when `state.heap` holds closures, DOM event listeners, timers,
+ * or non-JSON globals that SW iframe mode cannot resurrect directly.
+ */
+export function swCanHydrateSsrState(
+	state: StateHydratePayload | null,
+): boolean {
+	if (!state) return true;
+	if (Array.isArray(state.pendingTimers) && state.pendingTimers.length > 0) {
+		return false;
+	}
+	if (!state.heap || typeof state.heap !== 'object') {
+		return true;
+	}
+	const heap = state.heap as Record<string, unknown>;
+	if (Array.isArray(heap.domListeners) && heap.domListeners.length > 0) {
+		return false;
+	}
+	if (Array.isArray(heap.timers) && heap.timers.length > 0) {
+		return false;
+	}
+	if (
+		heap.fnSources &&
+		typeof heap.fnSources === 'object' &&
+		Object.keys(heap.fnSources as Record<string, unknown>).length > 0
+	) {
+		return false;
+	}
+	if (Array.isArray(heap.objects)) {
+		for (const item of heap.objects) {
+			if (!item || typeof item !== 'object') continue;
+			const k = (item as Record<string, unknown>).k;
+			if (k === 'closure' || k === 'scope' || k === 'bc') {
+				return false;
+			}
+		}
+	}
+	if (heap.globals && typeof heap.globals === 'object') {
+		const plainGlobals = state.globals ?? {};
+		for (const key of Object.keys(heap.globals as Record<string, unknown>)) {
+			if (!(key in plainGlobals)) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+function neutralizeExecutedScripts(
+	html: string,
+	executedScripts: ReadonlyArray<string>,
+	baseUrl?: string,
+): string {
+	if (!executedScripts || executedScripts.length === 0) return html;
+	const executedSet = new Set(executedScripts);
+	return html.replace(
+		/<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+		(full, attrs: string, body: string) => {
+			const typeAttr =
+				readScriptAttr(attrs, 'type')?.trim().toLowerCase() ?? '';
+			if (
+				typeAttr === 'x-stomp-executed' ||
+				typeAttr === 'application/json' ||
+				typeAttr === 'application/ld+json' ||
+				typeAttr === 'importmap'
+			) {
+				return full;
+			}
+			const srcAttr = readScriptAttr(attrs, 'src')?.trim() ?? '';
+			let matched = false;
+			if (srcAttr) {
+				if (executedSet.has(`url:${srcAttr}`)) {
+					matched = true;
+				} else if (baseUrl) {
+					try {
+						const abs = new URL(srcAttr, baseUrl).href;
+						if (executedSet.has(`url:${abs}`)) matched = true;
+					} catch {
+						// ignore invalid URL
+					}
+				}
+			} else {
+				const normalized = body.replace(/\r\n/g, '\n').trim();
+				const inlineKey = `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
+				if (executedSet.has(inlineKey)) {
+					matched = true;
+				}
+			}
+			if (!matched) return full;
+
+			const hasType = /\btype\s*=/i.test(attrs);
+			const nextAttrs = hasType
+				? attrs.replace(
+						/\btype\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i,
+						'type="x-stomp-executed"',
+					)
+				: ` type="x-stomp-executed"${attrs}`;
+			return `<script${nextAttrs}>${body}</script>`;
+		},
+	);
+}
+
 /**
  * Inject a compact inline hydration bootstrap into a server-rendered DOM
  * snapshot HTML for Service Worker mode so `window` globals, `localStorage`,
- * `sessionStorage`, and `document.cookie` are hydrated before client scripts run.
+ * `sessionStorage`, and `document.cookie` are hydrated before client scripts run,
+ * while neutralizing scripts already executed during SSR.
  */
 export function injectSwSsrHydrationBootstrap(
 	html: string,
 	state: StateHydratePayload | null,
+	baseUrl?: string,
 ): string {
 	if (!state) return html;
+	if (!swCanHydrateSsrState(state)) return html;
+
+	const neutralizedHtml = neutralizeExecutedScripts(
+		html,
+		state.executedScripts ?? [],
+		baseUrl,
+	);
+
 	const hasGlobals = state.globals && Object.keys(state.globals).length > 0;
 	const hasLocal =
 		state.storage?.localStorage &&
@@ -273,7 +498,7 @@ export function injectSwSsrHydrationBootstrap(
 		Object.keys(state.storage.sessionStorage).length > 0;
 	const hasCookies = Array.isArray(state.cookies) && state.cookies.length > 0;
 	if (!hasGlobals && !hasLocal && !hasSession && !hasCookies) {
-		return html;
+		return neutralizedHtml;
 	}
 	const payload = escapeInlineScriptJson({
 		g: hasGlobals ? state.globals : undefined,
@@ -289,17 +514,21 @@ export function injectSwSsrHydrationBootstrap(
 		`if(d.c){for(var i=0;i<d.c.length;i++){try{document.cookie=d.c[i];}catch(e){}}}` +
 		`})(${payload});</script>`;
 
-	const headMatch = /<head\b[^>]*>/i.exec(html);
+	const headMatch = /<head\b[^>]*>/i.exec(neutralizedHtml);
 	if (headMatch) {
 		const idx = headMatch.index + headMatch[0].length;
-		return html.slice(0, idx) + bootstrap + html.slice(idx);
+		return (
+			neutralizedHtml.slice(0, idx) + bootstrap + neutralizedHtml.slice(idx)
+		);
 	}
-	const htmlMatch = /<html\b[^>]*>/i.exec(html);
+	const htmlMatch = /<html\b[^>]*>/i.exec(neutralizedHtml);
 	if (htmlMatch) {
 		const idx = htmlMatch.index + htmlMatch[0].length;
-		return html.slice(0, idx) + bootstrap + html.slice(idx);
+		return (
+			neutralizedHtml.slice(0, idx) + bootstrap + neutralizedHtml.slice(idx)
+		);
 	}
-	return bootstrap + html;
+	return bootstrap + neutralizedHtml;
 }
 
 export class SwEdgeBundleManager {
@@ -319,6 +548,7 @@ export class SwEdgeBundleManager {
 
 	private backoffUntil = 0;
 	private activeStreams = 0;
+	private readonly activeNavigations = new Set<NavStreamState>();
 	private readonly subresources = new Map<string, SwPreloadedEntry>();
 	private readonly redirectHtml = new Map<string, SwPreloadedEntry>();
 	private readonly wsHandoffs = new Map<
@@ -371,6 +601,11 @@ export class SwEdgeBundleManager {
 		this.subresources.clear();
 		this.redirectHtml.clear();
 		this.wsHandoffs.clear();
+		for (const nav of this.activeNavigations) {
+			nav.manifestReceived = true;
+			this.wakeManifestWaiters(nav);
+		}
+		this.activeNavigations.clear();
 		this.flushAllWaiters();
 	}
 
@@ -418,22 +653,94 @@ export class SwEdgeBundleManager {
 
 	/**
 	 * Look up a pre-populated subresource from the SW edge bundle cache.
-	 * If a `/_pb` stream is still in flight, waits briefly for the entry to arrive.
+	 * Only waits when `url` is declared in an active navigation's `ENTRY_MANIFEST`
+	 * (or up to 150ms while waiting for the manifest), capped at 600ms total.
 	 */
 	async matchSubresource(
 		url: string,
 		method = 'GET',
+		opts?: SwMatchSubresourceOptions,
 	): Promise<BareResponse | null> {
 		const norm = normalizeCacheUrl(url);
 		if (!norm) return null;
 
 		const immediate = this.getFreshSubresource(norm.key);
 		if (immediate) {
-			return buildBareResponseFromEntry(immediate, method);
+			return isEntryCompatibleWithPolicy(immediate, opts)
+				? buildBareResponseFromEntry(immediate, method)
+				: null;
 		}
 
-		if (this.activeStreams <= 0 || this.waitTimeoutMs <= 0) {
+		const waitCap = Math.min(this.waitTimeoutMs, MAX_WAIT_TIMEOUT_MS);
+		if (
+			(this.activeStreams <= 0 && this.activeNavigations.size === 0) ||
+			waitCap <= 0
+		) {
 			return null;
+		}
+
+		const startedAt = Date.now();
+		const hasInManifest = (): boolean => {
+			for (const nav of this.activeNavigations) {
+				if (nav.manifestUrls.has(norm.key)) return true;
+			}
+			return false;
+		};
+		const hasPendingManifest = (): boolean => {
+			for (const nav of this.activeNavigations) {
+				if (!nav.manifestReceived) return true;
+			}
+			return false;
+		};
+
+		if (!hasInManifest()) {
+			if (!hasPendingManifest()) {
+				return null;
+			}
+			const manifestBudget = Math.min(MANIFEST_WAIT_CAP_MS, waitCap);
+			await new Promise<void>((resolve) => {
+				let settled = false;
+				const listeners: Array<{ nav: NavStreamState; fn: () => void }> = [];
+				const finish = () => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timer);
+					for (const { nav, fn } of listeners) {
+						const idx = nav.manifestWaiters.indexOf(fn);
+						if (idx !== -1) nav.manifestWaiters.splice(idx, 1);
+					}
+					resolve();
+				};
+				const timer = setTimeout(finish, manifestBudget);
+				for (const nav of this.activeNavigations) {
+					if (nav.manifestReceived) continue;
+					const fn = () => {
+						if (hasInManifest() || !hasPendingManifest()) {
+							finish();
+						}
+					};
+					nav.manifestWaiters.push(fn);
+					listeners.push({ nav, fn });
+				}
+			});
+
+			const afterManifest = this.getFreshSubresource(norm.key);
+			if (afterManifest) {
+				return isEntryCompatibleWithPolicy(afterManifest, opts)
+					? buildBareResponseFromEntry(afterManifest, method)
+					: null;
+			}
+			if (!hasInManifest()) {
+				return null;
+			}
+		}
+
+		const remainingMs = Math.max(0, waitCap - (Date.now() - startedAt));
+		if (remainingMs <= 0) {
+			const hit = this.getFreshSubresource(norm.key);
+			return hit && isEntryCompatibleWithPolicy(hit, opts)
+				? buildBareResponseFromEntry(hit, method)
+				: null;
 		}
 
 		const awaited = await new Promise<SwPreloadedEntry | null>((resolve) => {
@@ -452,7 +759,7 @@ export class SwEdgeBundleManager {
 					if (list.length === 0) this.waiters.delete(norm.key);
 				}
 				finish(null);
-			}, this.waitTimeoutMs);
+			}, remainingMs);
 
 			let list = this.waiters.get(norm.key);
 			if (!list) {
@@ -462,7 +769,9 @@ export class SwEdgeBundleManager {
 			list.push(finish);
 		});
 
-		return awaited ? buildBareResponseFromEntry(awaited, method) : null;
+		return awaited && isEntryCompatibleWithPolicy(awaited, opts)
+			? buildBareResponseFromEntry(awaited, method)
+			: null;
 	}
 
 	/**
@@ -599,6 +908,12 @@ export class SwEdgeBundleManager {
 		);
 
 		this.activeStreams += 1;
+		const navState: NavStreamState = {
+			manifestReceived: false,
+			manifestUrls: new Set<string>(),
+			manifestWaiters: [],
+		};
+		this.activeNavigations.add(navState);
 
 		const emitResolvedHtmlEntry = async (
 			entry: PageBundleEntry,
@@ -632,9 +947,11 @@ export class SwEdgeBundleManager {
 				}
 			}
 
+			const safeStatus =
+				entry.status >= 200 && entry.status <= 599 ? entry.status : 200;
 			const htmlPreloaded: SwPreloadedEntry = {
 				entryType: PB_ENTRY_TYPE.HTML,
-				status: entry.status || 200,
+				status: safeStatus,
 				finalUrl: parsedFinal.href,
 				origin: parsedFinal.origin,
 				contentType: 'text/html; charset=utf-8',
@@ -713,14 +1030,22 @@ export class SwEdgeBundleManager {
 					return;
 				}
 			}
+			if (!swCanHydrateSsrState(state)) {
+				pendingSsrState = null;
+				pendingSsrStateBytes = null;
+				return;
+			}
+			const finalTargetUrl =
+				snapPayload.finalUrl || snap.entry.finalUrl || opts.url.href;
 			const hydratedHtml = injectSwSsrHydrationBootstrap(
 				snapPayload.html,
 				state,
+				finalTargetUrl,
 			);
 			await emitResolvedHtmlEntry(
 				snap.entry,
 				swTextEncoder.encode(hydratedHtml),
-				snapPayload.finalUrl || snap.entry.finalUrl || opts.url.href,
+				finalTargetUrl,
 				state?.cookies,
 			);
 		};
@@ -729,6 +1054,21 @@ export class SwEdgeBundleManager {
 			const entry = await inflatePageBundleEntry(rawEntry);
 			if (entry.entryType === PB_ENTRY_TYPE.CACHE_HIT_ACK) {
 				this.cacheManifest.touch(entry.urlHash);
+				return;
+			}
+
+			if (entry.entryType === PB_ENTRY_TYPE.MANIFEST) {
+				try {
+					const urls = decodeManifestPayload(entry.payload);
+					for (const u of urls) {
+						const norm = normalizeCacheUrl(u);
+						if (norm) navState.manifestUrls.add(norm.key);
+					}
+				} catch {
+					// Ignore malformed manifest payload.
+				}
+				navState.manifestReceived = true;
+				this.wakeManifestWaiters(navState);
 				return;
 			}
 
@@ -803,6 +1143,8 @@ export class SwEdgeBundleManager {
 			}
 
 			if (entry.entryType === PB_ENTRY_TYPE.TRAILER) {
+				navState.manifestReceived = true;
+				this.wakeManifestWaiters(navState);
 				if (pendingSsrSnapshot && !htmlResolved) {
 					await flushPendingSsrSnapshot();
 				}
@@ -842,6 +1184,15 @@ export class SwEdgeBundleManager {
 					opts.allowCookies,
 					opts.partitionKey,
 				);
+				let requestUrlHeader: string | null = null;
+				const storedHeaders: Array<[string, string]> = [];
+				for (const [k, v] of cleanHeaders) {
+					if (k.toLowerCase() === 'x-stomp-request-url') {
+						if (v && !requestUrlHeader) requestUrlHeader = v;
+					} else {
+						storedHeaders.push([k, v]);
+					}
+				}
 
 				this.cacheManifest.addHash(entry.urlHash, {
 					url: norm.href,
@@ -855,11 +1206,22 @@ export class SwEdgeBundleManager {
 					finalUrl: norm.href,
 					origin: norm.origin,
 					contentType: entry.contentType,
-					headers: cleanHeaders,
+					headers: storedHeaders,
 					payload: entry.payload,
 					storedAt: Date.now(),
 				};
 				this.storeSubresource(norm.key, record);
+				if (requestUrlHeader) {
+					const reqNorm = normalizeCacheUrl(requestUrlHeader);
+					if (reqNorm && reqNorm.key !== norm.key) {
+						this.cacheManifest.addHash(fnv1a64UrlHash(reqNorm.href), {
+							url: reqNorm.href,
+							entryType: entry.entryType,
+							contentType: entry.contentType,
+						});
+						this.storeSubresource(reqNorm.key, record);
+					}
+				}
 			}
 		};
 
@@ -896,6 +1258,9 @@ export class SwEdgeBundleManager {
 				if (pendingSsrSnapshot && !htmlResolved) {
 					await flushPendingSsrSnapshot().catch(() => {});
 				}
+				navState.manifestReceived = true;
+				this.wakeManifestWaiters(navState);
+				this.activeNavigations.delete(navState);
 				this.activeStreams = Math.max(0, this.activeStreams - 1);
 				if (this.activeStreams === 0) {
 					this.flushAllWaiters();
@@ -942,6 +1307,12 @@ export class SwEdgeBundleManager {
 				resolve(entry);
 			}
 		}
+	}
+
+	private wakeManifestWaiters(nav: NavStreamState): void {
+		if (nav.manifestWaiters.length === 0) return;
+		const list = nav.manifestWaiters.splice(0);
+		for (const fn of list) fn();
 	}
 
 	private flushAllWaiters(): void {
