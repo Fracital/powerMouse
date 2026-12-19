@@ -3585,7 +3585,19 @@ function genericForward(
 			// script, a 1x1 image), answered here and rewritten like the
 			// origin's own answer would be
 			const resBody = decision.resource.body;
-			const resType = decision.resource.type;
+			let resType = decision.resource.type;
+			const baseType = resType.split(';')[0].trim().toLowerCase();
+			if (baseType === 'text/plain' || !baseType) {
+				if (
+					serverRequest.destination === 'script' ||
+					serverRequest.destination === 'worker' ||
+					serverRequest.destination === 'sharedworker'
+				) {
+					resType = 'text/javascript; charset=utf-8';
+				} else if (serverRequest.destination === 'style') {
+					resType = 'text/css; charset=utf-8';
+				}
+			}
 			const standHeaders = new Headers({
 				'content-type': resType,
 				'cache-control': 'no-store',

@@ -4,15 +4,15 @@ import {
 	REWRITE_WARM_BLOCKER,
 } from '../transport/messages';
 
-/** rewrite workers when the host does not say: 1 on Firefox (4 GiB SpiderMonkey WASM guard regions) and on low-spec devices (<= 4 cores or <= 4 GB RAM), else half the cores up to 6 */
+/** rewrite workers when the host does not say: 1 on Firefox (4 GiB SpiderMonkey WASM guard regions) and on low-spec devices (<= 2 cores or <= 2 GB RAM), else half the cores clamped to 2..6 */
 export function defaultRewriteWorkers(): number {
 	const ua = typeof navigator === 'object' ? navigator.userAgent || '' : '';
 	if (/firefox/i.test(ua)) return 1;
 	const cores = navigator.hardwareConcurrency || 2;
 	const memory = (navigator as Navigator & { deviceMemory?: number })
 		.deviceMemory;
-	if (cores <= 4 || (typeof memory === 'number' && memory <= 4)) return 1;
-	return Math.min(6, Math.max(1, Math.floor(cores / 2)));
+	if (cores <= 2 || (typeof memory === 'number' && memory <= 2)) return 1;
+	return Math.min(6, Math.max(2, Math.floor(cores / 2)));
 }
 
 /** how long the service worker waits for a rewrite worker's answer before rewriting itself, when the host does not say */
