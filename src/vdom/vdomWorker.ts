@@ -9008,6 +9008,11 @@ export class VdomWorkerRuntime {
 						scrollLeft: nextScrollLeft,
 					});
 				}
+				this.doc.documentElement?._syncHostScroll(
+					nextScrollLeft,
+					nextScrollTop,
+				);
+				this.doc.body?._syncHostScroll(nextScrollLeft, nextScrollTop);
 				this.domBridge?.setScroll?.(nextScrollLeft, nextScrollTop);
 			}
 			const scrollEv = new VirtualEvent('scroll', {
@@ -9089,6 +9094,17 @@ export class VdomWorkerRuntime {
 						});
 					}
 					target._syncHostScroll(nextScrollLeft, nextScrollTop);
+					if (target === this.doc.documentElement || target === this.doc.body) {
+						if (target === this.doc.documentElement) {
+							this.doc.body?._syncHostScroll(nextScrollLeft, nextScrollTop);
+						} else {
+							this.doc.documentElement?._syncHostScroll(
+								nextScrollLeft,
+								nextScrollTop,
+							);
+						}
+						this.domBridge?.setScroll?.(nextScrollLeft, nextScrollTop);
+					}
 				}
 				this.domBridge?.notifyLayoutChanged?.();
 			}
@@ -9118,12 +9134,12 @@ export class VdomWorkerRuntime {
 				target._syncCheckedFromHost(Boolean(ev.checked));
 			}
 			if (ev.type === 'focus' || ev.type === 'focusin') {
-				this.doc._vdomActiveElement = target;
+				this.doc._setActiveElement(target);
 			} else if (
 				(ev.type === 'blur' || ev.type === 'focusout') &&
 				this.doc._vdomActiveElement === target
 			) {
-				this.doc._vdomActiveElement = null;
+				this.doc._setActiveElement(null);
 			}
 		}
 

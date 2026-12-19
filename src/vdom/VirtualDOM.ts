@@ -4058,7 +4058,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			}
 			return;
 		}
-		doc._vdomActiveElement = this;
+		doc._setActiveElement(this);
 		if (!doc._suppressHostFocusSync && this.nodeId > 0) {
 			doc._onFocusChange?.(this.nodeId, true);
 		}
@@ -4074,7 +4074,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		const doc = this._ownerDocument;
 		if (!doc) return;
 		if (doc._vdomActiveElement !== this) return;
-		doc._vdomActiveElement = null;
+		doc._setActiveElement(null);
 		if (!doc._suppressHostFocusSync && this.nodeId > 0) {
 			doc._onFocusChange?.(this.nodeId, false);
 		}
@@ -4258,6 +4258,14 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		}
 	}
 
+	/** @internal Invalidates ScopedStyleEngine cached styles for this element and following siblings. */
+	_invalidateStyleState(): void {
+		this._ownStyleVer++;
+		if (this._parentNode && this._nextSibling) {
+			this._parentNode._childListVer++;
+		}
+	}
+
 	get checked(): boolean {
 		return this._liveCheckedDirty
 			? this._liveChecked
@@ -4265,8 +4273,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	set checked(val: boolean) {
-		this._liveChecked = Boolean(val);
+		const prev = this.checked;
+		const next = Boolean(val);
+		this._liveChecked = next;
 		this._liveCheckedDirty = true;
+		if (prev !== next) {
+			this._invalidateStyleState();
+		}
 	}
 
 	get selected(): boolean {
@@ -4276,8 +4289,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	set selected(val: boolean) {
-		this._liveSelected = Boolean(val);
+		const prev = this.selected;
+		const next = Boolean(val);
+		this._liveSelected = next;
 		this._liveSelectedDirty = true;
+		if (prev !== next) {
+			this._invalidateStyleState();
+		}
 	}
 
 	get disabled(): boolean {
@@ -5849,6 +5867,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 		this._popoverOpen = true;
 		this._popoverInvoker = source;
+		this._invalidateStyleState();
 		if (state === 'auto' && doc) {
 			let stack = docAutoPopoverStacks.get(doc);
 			if (!stack) {
@@ -5915,6 +5934,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 		this._popoverOpen = false;
 		this._popoverInvoker = null;
+		this._invalidateStyleState();
 		if (stack) {
 			const idx = stack.indexOf(this);
 			if (idx >= 0) stack.splice(idx, 1);
@@ -6404,6 +6424,24 @@ export class VirtualDocument extends VirtualNode {
 	getAnimations(): VirtualAnimation[] {
 		const root = this.documentElement;
 		return root ? root.getAnimations({ subtree: true }) : [];
+	}
+
+	/** @internal Updates activeElement and invalidates :focus / :focus-within style caches. */
+	_setActiveElement(next: VirtualElement | null): void {
+		const prev = this._vdomActiveElement;
+		if (prev === next) return;
+		this._vdomActiveElement = next;
+		const invalidateFocusChain = (el: VirtualElement | null): void => {
+			let cur: VirtualNode | null = el;
+			while (cur) {
+				if (cur instanceof VirtualElement) {
+					cur._invalidateStyleState();
+				}
+				cur = cur._parentNode;
+			}
+		};
+		invalidateFocusChain(prev);
+		invalidateFocusChain(next);
 	}
 
 	get activeElement(): VirtualElement | null {
@@ -7422,7 +7460,7 @@ export class VirtualDocument extends VirtualNode {
 				this._baseElementDirty = true;
 			}
 			if (this._vdomActiveElement === node) {
-				this._vdomActiveElement = null;
+				this._setActiveElement(null);
 				if (!this._suppressHostFocusSync && node.nodeId > 0) {
 					this._onFocusChange?.(node.nodeId, false);
 				}

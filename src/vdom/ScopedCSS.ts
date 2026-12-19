@@ -4337,12 +4337,17 @@ function compareSpecificity(a: Specificity, b: Specificity): number {
 	return a[2] - b[2];
 }
 
+function hasVarFunction(value: string): boolean {
+	if (value.includes('var(')) return true;
+	return value.length >= 6 && /var\(/i.test(value);
+}
+
 function resolveVarFunctions(
 	value: string,
 	props: { get(key: string): string | undefined },
 	depth = 0,
 ): string {
-	if (depth > 8 || !value.includes('var(')) return value;
+	if (depth > 8 || !hasVarFunction(value)) return value;
 	const parts: string[] = [];
 	const len = value.length;
 	let lastCopy = 0;
@@ -5713,14 +5718,14 @@ export class ScopedStyleEngine {
 				if (rawFs === undefined) {
 					const rawFont = n.own.get('font');
 					if (rawFont !== undefined) {
-						const resolvedFont = rawFont.includes('var(')
+						const resolvedFont = hasVarFunction(rawFont)
 							? resolveVarFunctions(rawFont, {
 									get: (k) => lookupRawFromNode(n, k),
 								})
 							: rawFont;
 						rawFs = extractFontSizeFromShorthand(resolvedFont) ?? undefined;
 					}
-				} else if (rawFs.includes('var(')) {
+				} else if (hasVarFunction(rawFs)) {
 					rawFs = resolveVarFunctions(rawFs, {
 						get: (k) => lookupRawFromNode(n, k),
 					});
@@ -5765,7 +5770,7 @@ export class ScopedStyleEngine {
 				}
 				const rawFont = declaringNode.own.get('font');
 				if (rawFont !== undefined) {
-					const resolvedFont = rawFont.includes('var(')
+					const resolvedFont = hasVarFunction(rawFont)
 						? resolveVarFunctions(rawFont, {
 								get: (k) => lookupRawFromNode(declaringNode!, k),
 							})
@@ -5781,7 +5786,7 @@ export class ScopedStyleEngine {
 			if (rawLh === undefined || !declaringNode) {
 				return 'normal';
 			}
-			const resolvedRaw = rawLh.includes('var(')
+			const resolvedRaw = hasVarFunction(rawLh)
 				? resolveVarFunctions(rawLh, {
 						get: (k) => lookupRawFromNode(declaringNode!, k),
 					})
@@ -5865,7 +5870,7 @@ export class ScopedStyleEngine {
 			const resolvedDisplay =
 				rawDisplay === undefined
 					? getDefaultDisplay(element.localName)
-					: rawDisplay.includes('var(')
+					: hasVarFunction(rawDisplay)
 						? resolveVarFunctions(rawDisplay, propLookup)
 						: rawDisplay;
 			const displayLower = resolvedDisplay.trim().toLowerCase();
@@ -5890,7 +5895,7 @@ export class ScopedStyleEngine {
 			const boxSizing = (
 				rawBoxSizing === undefined
 					? 'content-box'
-					: rawBoxSizing.includes('var(')
+					: hasVarFunction(rawBoxSizing)
 						? resolveVarFunctions(rawBoxSizing, propLookup)
 						: rawBoxSizing
 			)
@@ -5903,18 +5908,59 @@ export class ScopedStyleEngine {
 				propName: string,
 				rawToken: string,
 			): number => {
-				const resolvedToken = rawToken.includes('var(')
+				const resolvedToken = hasVarFunction(rawToken)
 					? resolveVarFunctions(rawToken, propLookup)
 					: rawToken;
 				const computedToken = resolveComputedProperty(propName, resolvedToken);
 				const num = Number.parseFloat(computedToken);
 				return Number.isFinite(num) && num > 0 ? num : 0;
 			};
+			const splitBoxShorthandTokens = (shorthand: string): string[] => {
+				const out: string[] = [];
+				let depth = 0;
+				let quote = 0;
+				let start = -1;
+				for (let i = 0; i < shorthand.length; i++) {
+					const ch = shorthand.charCodeAt(i);
+					if (quote !== 0) {
+						if (ch === 92 && i + 1 < shorthand.length) {
+							i++;
+							continue;
+						}
+						if (ch === quote) quote = 0;
+						continue;
+					}
+					if (ch === 34 || ch === 39) {
+						if (start < 0) start = i;
+						quote = ch;
+						continue;
+					}
+					if (ch === 40) {
+						if (start < 0) start = i;
+						depth++;
+						continue;
+					}
+					if (ch === 41) {
+						if (depth > 0) depth--;
+						continue;
+					}
+					if (depth === 0 && isCssSpaceCode(ch)) {
+						if (start >= 0) {
+							out.push(shorthand.slice(start, i));
+							start = -1;
+						}
+						continue;
+					}
+					if (start < 0) start = i;
+				}
+				if (start >= 0) out.push(shorthand.slice(start));
+				return out;
+			};
 			const pickBoxSideToken = (
 				shorthand: string,
 				side: 'top' | 'right' | 'bottom' | 'left',
 			): string | null => {
-				const parts = shorthand.trim().split(/\s+/).filter(Boolean);
+				const parts = splitBoxShorthandTokens(shorthand);
 				if (parts.length === 0) return null;
 				if (parts.length === 1) return parts[0];
 				if (parts.length === 2) {
@@ -5938,7 +5984,7 @@ export class ScopedStyleEngine {
 				if (rawLong !== undefined) return resolveLenTokenPx(prop, rawLong);
 				const rawShort = lookupRaw('padding');
 				if (rawShort !== undefined) {
-					const resolvedShort = rawShort.includes('var(')
+					const resolvedShort = hasVarFunction(rawShort)
 						? resolveVarFunctions(rawShort, propLookup)
 						: rawShort;
 					const tok = pickBoxSideToken(resolvedShort, side);
@@ -5953,17 +5999,18 @@ export class ScopedStyleEngine {
 				const rawLong = lookupRaw(prop);
 				if (rawLong !== undefined) return resolveLenTokenPx(prop, rawLong);
 				const extractBorderWidth = (raw: string): number => {
-					const resolved = raw.includes('var(')
+					const resolved = hasVarFunction(raw)
 						? resolveVarFunctions(raw, propLookup)
 						: raw;
 					const lower = resolved.trim().toLowerCase();
 					if (lower === 'none' || lower === 'hidden' || lower === '0') return 0;
-					for (const tok of resolved.trim().split(/\s+/)) {
+					for (const tok of splitBoxShorthandTokens(resolved)) {
 						const t = tok.toLowerCase();
 						if (t === 'thin') return 1;
 						if (t === 'medium') return 3;
 						if (t === 'thick') return 5;
 						if (
+							t.startsWith('calc(') ||
 							/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|pc|in|cm|mm|q)$/.test(
 								t,
 							)
@@ -5977,7 +6024,7 @@ export class ScopedStyleEngine {
 				if (rawSide !== undefined) return extractBorderWidth(rawSide);
 				const rawBw = lookupRaw('border-width');
 				if (rawBw !== undefined) {
-					const resolvedBw = rawBw.includes('var(')
+					const resolvedBw = hasVarFunction(rawBw)
 						? resolveVarFunctions(rawBw, propLookup)
 						: rawBw;
 					const tok = pickBoxSideToken(resolvedBw, side);
@@ -6022,7 +6069,7 @@ export class ScopedStyleEngine {
 						? CSS_INITIAL_VALUES[key]
 						: '';
 				}
-				const resolved = raw.includes('var(')
+				const resolved = hasVarFunction(raw)
 					? resolveVarFunctions(raw, propLookup)
 					: raw;
 				if (
@@ -6058,7 +6105,7 @@ export class ScopedStyleEngine {
 				}
 				const obj: Record<string, string> = {};
 				for (const [k, v] of merged) {
-					const resolved = v.includes('var(')
+					const resolved = hasVarFunction(v)
 						? resolveVarFunctions(v, merged)
 						: v;
 					obj[k] = resolveComputedProperty(k, resolved);

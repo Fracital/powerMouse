@@ -5,9 +5,10 @@
 //! `src/realm/compartmentLowerer.ts` while using OXC's parser and `edits`
 //! span-splicer for 10-30x faster cold lowering.
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
-use edits::{Edit, Piece, Span as EditSpan};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::*;
 use oxc::ast_visit::{Visit, walk};
@@ -15,6 +16,378 @@ use oxc::parser::{ParseOptions, Parser};
 use oxc::span::{GetSpan, SourceType, Span};
 
 const CLASSIC_TRAILER: &str = "\n;undefined;";
+
+#[derive(Clone, Copy)]
+enum NameRef {
+	Source(u32, u32),
+	Escaped(u32),
+}
+
+impl NameRef {
+	#[inline]
+	fn from_span(body: &str, name: &str, span: Span, escaped: &mut Vec<String>) -> Self {
+		let s = span.start as usize;
+		let e = span.end as usize;
+		if e - s == name.len() && body.as_bytes().get(s..e) == Some(name.as_bytes()) {
+			Self::Source(span.start, span.end)
+		} else {
+			let idx = escaped.len() as u32;
+			escaped.push(name.to_owned());
+			Self::Escaped(idx)
+		}
+	}
+
+	#[inline]
+	fn as_str<'b>(self, body: &'b str, escaped: &'b [String]) -> &'b str {
+		match self {
+			Self::Source(s, e) => &body[s as usize..e as usize],
+			Self::Escaped(i) => escaped[i as usize].as_str(),
+		}
+	}
+}
+
+#[derive(Clone, Copy)]
+enum ResolvedTarget {
+	Env(NameRef),
+	Lex(NameRef),
+	FreeChecked(NameRef),
+}
+
+impl ResolvedTarget {
+	#[inline]
+	fn starts_with_paren(self) -> bool {
+		matches!(self, Self::FreeChecked(_))
+	}
+
+	#[inline]
+	fn rendered_len(self, body: &str, escaped: &[String]) -> usize {
+		match self {
+			Self::Env(n) | Self::Lex(n) => 13 + n.as_str(body, escaped).len(),
+			Self::FreeChecked(n) => 47 + n.as_str(body, escaped).len() * 2,
+		}
+	}
+
+	#[inline]
+	fn push_to(self, body: &str, escaped: &[String], out: &mut String) {
+		match self {
+			Self::Env(n) => {
+				out.push_str("__vdom_env__.");
+				out.push_str(n.as_str(body, escaped));
+			}
+			Self::Lex(n) => {
+				out.push_str("__vdom_lex__.");
+				out.push_str(n.as_str(body, escaped));
+			}
+			Self::FreeChecked(n) => {
+				let name = n.as_str(body, escaped);
+				out.push_str("('");
+				out.push_str(name);
+				out.push_str("' in __vdom_lex__?__vdom_lex__:__vdom_env__).");
+				out.push_str(name);
+			}
+		}
+	}
+}
+
+#[derive(Clone, Copy)]
+enum EditText {
+	Static(&'static str),
+	TopVar(NameRef),
+	TopVarShorthand(NameRef),
+	TopLex(NameRef),
+	TopLexShorthand(NameRef),
+	ClassAssign(NameRef),
+	Target {
+		target: ResolvedTarget,
+		shorthand_key: Option<NameRef>,
+		call_callee: bool,
+		leading_semi: bool,
+	},
+}
+
+impl EditText {
+	#[inline]
+	fn len(self, body: &str, escaped: &[String]) -> usize {
+		match self {
+			Self::Static(s) => s.len(),
+			Self::TopVar(n) | Self::TopLex(n) => 13 + n.as_str(body, escaped).len(),
+			Self::TopVarShorthand(n) | Self::TopLexShorthand(n) => {
+				14 + n.as_str(body, escaped).len() * 2
+			}
+			Self::ClassAssign(n) => 14 + n.as_str(body, escaped).len(),
+			Self::Target {
+				target,
+				shorthand_key,
+				call_callee,
+				leading_semi,
+			} => {
+				let mut n = target.rendered_len(body, escaped);
+				if let Some(k) = shorthand_key {
+					n += k.as_str(body, escaped).len() + 1;
+				}
+				if call_callee {
+					n += if leading_semi { 5 } else { 4 };
+				} else if leading_semi {
+					n += 1;
+				}
+				n
+			}
+		}
+	}
+
+	#[inline]
+	fn push_to(self, body: &str, escaped: &[String], out: &mut String) {
+		match self {
+			Self::Static(s) => out.push_str(s),
+			Self::TopVar(n) => {
+				out.push_str("__vdom_env__.");
+				out.push_str(n.as_str(body, escaped));
+			}
+			Self::TopVarShorthand(n) => {
+				let name = n.as_str(body, escaped);
+				out.push_str(name);
+				out.push_str(":__vdom_env__.");
+				out.push_str(name);
+			}
+			Self::TopLex(n) => {
+				out.push_str("__vdom_lex__.");
+				out.push_str(n.as_str(body, escaped));
+			}
+			Self::TopLexShorthand(n) => {
+				let name = n.as_str(body, escaped);
+				out.push_str(name);
+				out.push_str(":__vdom_lex__.");
+				out.push_str(name);
+			}
+			Self::ClassAssign(n) => {
+				out.push_str("__vdom_lex__.");
+				out.push_str(n.as_str(body, escaped));
+				out.push('=');
+			}
+			Self::Target {
+				target,
+				shorthand_key,
+				call_callee,
+				leading_semi,
+			} => {
+				if let Some(k) = shorthand_key {
+					out.push_str(k.as_str(body, escaped));
+					out.push(':');
+					target.push_to(body, escaped, out);
+				} else if call_callee {
+					out.push_str(if leading_semi { ";(0," } else { "(0," });
+					target.push_to(body, escaped, out);
+					out.push(')');
+				} else {
+					if leading_semi {
+						out.push(';');
+					}
+					target.push_to(body, escaped, out);
+				}
+			}
+		}
+	}
+}
+
+#[derive(Clone, Copy)]
+struct CompactEdit {
+	start: u32,
+	end: u32,
+	order: i16,
+	is_insert: bool,
+	text: EditText,
+}
+
+impl CompactEdit {
+	#[inline]
+	fn replace(start: u32, end: u32, text: EditText) -> Self {
+		Self {
+			start,
+			end,
+			order: 0,
+			is_insert: false,
+			text,
+		}
+	}
+
+	#[inline]
+	fn insert(at: u32, text: EditText, order: i16) -> Self {
+		Self {
+			start: at,
+			end: at,
+			order,
+			is_insert: true,
+			text,
+		}
+	}
+}
+
+#[inline]
+fn compare_edits(a: &CompactEdit, b: &CompactEdit) -> Ordering {
+	a.start.cmp(&b.start).then_with(|| match (a.is_insert, b.is_insert) {
+		(true, true) => a.order.cmp(&b.order),
+		// Insert at the start of a replace comes before the replace.
+		(true, false) => Ordering::Less,
+		(false, true) => Ordering::Greater,
+		(false, false) => b.end.cmp(&a.end),
+	})
+}
+
+fn apply_compact_edits(
+	source: &str,
+	escaped: &[String],
+	range_start: u32,
+	range_end: u32,
+	mut edits: Vec<CompactEdit>,
+	prefix_parts: &[&str],
+) -> Result<String, ()> {
+	if range_end < range_start || range_end as usize > source.len() {
+		return Err(());
+	}
+	for e in &edits {
+		if e.end < e.start || e.start < range_start || e.end > range_end {
+			return Err(());
+		}
+	}
+	edits.sort_by(compare_edits);
+
+	// Validate no crossing or nested replaces and compute exact output length in one pass.
+	let mut cursor = range_start;
+	let mut out_len: usize = prefix_parts.iter().map(|p| p.len()).sum::<usize>()
+		+ (range_end - range_start) as usize;
+	for e in &edits {
+		if e.start < cursor {
+			return Err(());
+		}
+		out_len = out_len - (e.end - e.start) as usize + e.text.len(source, escaped);
+		cursor = e.end;
+	}
+
+	let mut out = String::with_capacity(out_len);
+	for p in prefix_parts {
+		out.push_str(p);
+	}
+	cursor = range_start;
+	for e in &edits {
+		if e.start > cursor {
+			out.push_str(&source[cursor as usize..e.start as usize]);
+		}
+		e.text.push_to(source, escaped, &mut out);
+		cursor = e.end;
+	}
+	if range_end > cursor {
+		out.push_str(&source[cursor as usize..range_end as usize]);
+	}
+	Ok(out)
+}
+
+/// Fast non-cryptographic FNV-1a hasher for internal AST/scope tables.
+struct FastHasher(u64);
+
+impl Default for FastHasher {
+	#[inline]
+	fn default() -> Self {
+		Self(0xcbf29ce484222325)
+	}
+}
+
+impl Hasher for FastHasher {
+	#[inline]
+	fn finish(&self) -> u64 {
+		self.0
+	}
+
+	#[inline]
+	fn write(&mut self, bytes: &[u8]) {
+		let mut h = self.0;
+		for &b in bytes {
+			h ^= b as u64;
+			h = h.wrapping_mul(0x100000001b3);
+		}
+		self.0 = h;
+	}
+
+	#[inline]
+	fn write_u8(&mut self, i: u8) {
+		self.0 ^= i as u64;
+		self.0 = self.0.wrapping_mul(0x100000001b3);
+	}
+
+	#[inline]
+	fn write_u32(&mut self, i: u32) {
+		self.0 ^= i as u64;
+		self.0 = self.0.wrapping_mul(0x517cc1b727220a95);
+	}
+}
+
+type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
+type FastHashSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
+
+const SMALL_BINDINGS_CAP: usize = 8;
+
+enum ScopeBindings<'a> {
+	Small {
+		len: u8,
+		entries: [(&'a str, BindingStorage); SMALL_BINDINGS_CAP],
+	},
+	Large(Box<FastHashMap<&'a str, BindingStorage>>),
+}
+
+impl<'a> ScopeBindings<'a> {
+	#[inline]
+	fn new() -> Self {
+		Self::Small {
+			len: 0,
+			entries: [("", BindingStorage::Local); SMALL_BINDINGS_CAP],
+		}
+	}
+
+	#[inline]
+	fn get(&self, name: &str) -> Option<BindingStorage> {
+		match self {
+			Self::Small { len, entries } => {
+				for &(k, v) in &entries[..*len as usize] {
+					if k == name {
+						return Some(v);
+					}
+				}
+				None
+			}
+			Self::Large(map) => map.get(name).copied(),
+		}
+	}
+
+	#[inline]
+	fn insert_if_absent(&mut self, name: &'a str, storage: BindingStorage) {
+		match self {
+			Self::Small { len, entries } => {
+				let n = *len as usize;
+				for &(k, _) in &entries[..n] {
+					if k == name {
+						return;
+					}
+				}
+				if n < SMALL_BINDINGS_CAP {
+					entries[n] = (name, storage);
+					*len = (n + 1) as u8;
+				} else {
+					let mut map = FastHashMap::with_capacity_and_hasher(
+						SMALL_BINDINGS_CAP * 2,
+						BuildHasherDefault::default(),
+					);
+					for &(k, v) in &entries[..] {
+						map.insert(k, v);
+					}
+					map.insert(name, storage);
+					*self = Self::Large(Box::new(map));
+				}
+			}
+			Self::Large(map) => {
+				map.entry(name).or_insert(storage);
+			}
+		}
+	}
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LowerResult {
@@ -42,10 +415,10 @@ enum BindingStorage {
 	Lex,
 }
 
-struct Scope {
+struct Scope<'a> {
 	kind: ScopeKind,
 	parent: Option<usize>,
-	bindings: HashMap<String, BindingStorage>,
+	bindings: ScopeBindings<'a>,
 	is_strict: bool,
 	is_this_strict: bool,
 	has_arguments_binding: bool,
@@ -69,22 +442,22 @@ enum TopTargetRole {
 	TopLex,
 }
 
-struct IdentOccurrence {
-	name: String,
+struct IdentOccurrence<'a> {
+	name: &'a str,
 	span: Span,
-	scope: usize,
+	scope: u32,
 	role: IdentRole,
 	needs_leading_semi: bool,
 }
 
 struct ThisOccurrence {
 	span: Span,
-	scope: usize,
+	scope: u32,
 	needs_leading_semi: bool,
 }
 
-struct HoistedFunction {
-	name: String,
+struct HoistedFunction<'a> {
+	name: &'a str,
 	start: u32,
 	end: u32,
 }
@@ -168,9 +541,9 @@ fn is_unwrappable_all_base(expr: &Expression<'_>) -> bool {
 	matches!(cur, Expression::Super(_) | Expression::ImportMeta(_))
 }
 
-fn extract_all_member<'a>(
-	mut expr: &'a Expression<'a>,
-) -> Option<(&'a Expression<'a>, bool, bool)> {
+fn extract_all_member<'r, 'a>(
+	mut expr: &'r Expression<'a>,
+) -> Option<(&'r Expression<'a>, bool, bool)> {
 	loop {
 		match expr {
 			Expression::ParenthesizedExpression(paren) => {
@@ -226,7 +599,7 @@ fn is_direct_eval_callee(expr: &Expression<'_>) -> bool {
 	matches!(unwrap_parens(expr), Expression::Identifier(id) if id.name.as_str() == "eval")
 }
 
-fn unwrap_parens<'a>(mut expr: &'a Expression<'a>) -> &'a Expression<'a> {
+fn unwrap_parens<'r, 'a>(mut expr: &'r Expression<'a>) -> &'r Expression<'a> {
 	while let Expression::ParenthesizedExpression(paren) = expr {
 		expr = &paren.expression;
 	}
@@ -264,29 +637,30 @@ fn is_next_non_ws_semicolon(body: &[u8], offset: u32) -> bool {
 	false
 }
 
-struct Analyzer<'s> {
-	body: &'s str,
-	scopes: Vec<Scope>,
+struct Analyzer<'a> {
+	body: &'a str,
+	scopes: Vec<Scope<'a>>,
 	current_scope: usize,
-	ident_occurrences: Vec<IdentOccurrence>,
+	ident_occurrences: Vec<IdentOccurrence<'a>>,
 	this_occurrences: Vec<ThisOccurrence>,
-	hoisted_functions: Vec<HoistedFunction>,
-	top_var_names: Vec<String>,
-	seen_top_var_names: HashSet<String>,
-	structural_edits: Vec<Edit>,
-	asi_guard_starts: HashSet<u32>,
+	hoisted_functions: Vec<HoistedFunction<'a>>,
+	top_var_names: Vec<&'a str>,
+	seen_top_var_names: FastHashSet<&'a str>,
+	structural_edits: Vec<CompactEdit>,
+	escaped_names: Vec<String>,
+	asi_guard_starts: FastHashSet<u32>,
 	bailout_reason: Option<&'static str>,
 	has_reserved_internal_decl: bool,
 	is_top_level_stmt: bool,
 }
 
-impl<'s> Analyzer<'s> {
-	fn new(body: &'s str, allow_sloppy: bool, has_top_use_strict: bool) -> Self {
+impl<'a> Analyzer<'a> {
+	fn new(body: &'a str, allow_sloppy: bool, has_top_use_strict: bool) -> Self {
 		let is_strict = !allow_sloppy || has_top_use_strict;
 		let script_scope = Scope {
 			kind: ScopeKind::Script,
 			parent: None,
-			bindings: HashMap::new(),
+			bindings: ScopeBindings::new(),
 			is_strict,
 			is_this_strict: is_strict,
 			has_arguments_binding: false,
@@ -299,9 +673,10 @@ impl<'s> Analyzer<'s> {
 			this_occurrences: Vec::new(),
 			hoisted_functions: Vec::new(),
 			top_var_names: Vec::new(),
-			seen_top_var_names: HashSet::new(),
+			seen_top_var_names: FastHashSet::default(),
 			structural_edits: Vec::new(),
-			asi_guard_starts: HashSet::new(),
+			escaped_names: Vec::new(),
+			asi_guard_starts: FastHashSet::default(),
 			bailout_reason: None,
 			has_reserved_internal_decl: false,
 			is_top_level_stmt: false,
@@ -336,7 +711,7 @@ impl<'s> Analyzer<'s> {
 		let scope = Scope {
 			kind,
 			parent: Some(parent_idx),
-			bindings: HashMap::new(),
+			bindings: ScopeBindings::new(),
 			is_strict,
 			is_this_strict,
 			has_arguments_binding: matches!(kind, ScopeKind::Function | ScopeKind::Method),
@@ -371,30 +746,33 @@ impl<'s> Analyzer<'s> {
 		0
 	}
 
-	fn bind_name(&mut self, scope_id: usize, name: &str, storage: BindingStorage) {
+	#[inline]
+	fn has_asi_guard(&self, offset: u32) -> bool {
+		!self.asi_guard_starts.is_empty() && self.asi_guard_starts.contains(&offset)
+	}
+
+	fn bind_name(&mut self, scope_id: usize, name: &'a str, storage: BindingStorage) {
 		if is_reserved_internal_name(name) {
 			self.has_reserved_internal_decl = true;
 		}
-		self.scopes[scope_id]
-			.bindings
-			.entry(name.to_owned())
-			.or_insert(storage);
-		if storage == BindingStorage::Var && self.seen_top_var_names.insert(name.to_owned()) {
-			self.top_var_names.push(name.to_owned());
+		self.scopes[scope_id].bindings.insert_if_absent(name, storage);
+		if storage == BindingStorage::Var && self.seen_top_var_names.insert(name) {
+			self.top_var_names.push(name);
 		}
 	}
 
-	fn record_ident(&mut self, name: &str, span: Span, scope: usize, role: IdentRole, needs_leading_semi: bool) {
+	#[inline]
+	fn record_ident(&mut self, name: &'a str, span: Span, scope: usize, role: IdentRole, needs_leading_semi: bool) {
 		self.ident_occurrences.push(IdentOccurrence {
-			name: name.to_owned(),
+			name,
 			span,
-			scope,
+			scope: scope as u32,
 			role,
 			needs_leading_semi,
 		});
 	}
 
-	fn mark_statement_list_asi(&mut self, stmts: &[Statement<'_>]) {
+	fn mark_statement_list_asi(&mut self, stmts: &[Statement<'a>]) {
 		let bytes = self.body.as_bytes();
 		for i in 1..stmts.len() {
 			if prev_stmt_can_attach_asi(&stmts[i - 1], bytes) {
@@ -403,7 +781,7 @@ impl<'s> Analyzer<'s> {
 		}
 	}
 
-	fn walk_statement_list(&mut self, stmts: &[Statement<'_>], top_level: bool) {
+	fn walk_statement_list(&mut self, stmts: &[Statement<'a>], top_level: bool) {
 		self.mark_statement_list_asi(stmts);
 		for stmt in stmts {
 			if self.bailout_reason.is_some() {
@@ -418,7 +796,7 @@ impl<'s> Analyzer<'s> {
 
 	fn walk_binding_pattern(
 		&mut self,
-		pattern: &BindingPattern<'_>,
+		pattern: &BindingPattern<'a>,
 		target_scope: usize,
 		storage: BindingStorage,
 		top_target_role: Option<TopTargetRole>,
@@ -510,7 +888,7 @@ impl<'s> Analyzer<'s> {
 		}
 	}
 
-	fn walk_formal_parameters(&mut self, params: &FormalParameters<'_>, fn_scope: usize) {
+	fn walk_formal_parameters(&mut self, params: &FormalParameters<'a>, fn_scope: usize) {
 		for item in &params.items {
 			self.walk_binding_pattern(&item.pattern, fn_scope, BindingStorage::Local, None);
 			if let Some(init) = &item.initializer {
@@ -527,7 +905,7 @@ impl<'s> Analyzer<'s> {
 
 	fn walk_var_decl(
 		&mut self,
-		decl: &VariableDeclaration<'_>,
+		decl: &VariableDeclaration<'a>,
 		is_top_level: bool,
 		in_for_header: bool,
 		is_for_in_of: bool,
@@ -588,16 +966,17 @@ impl<'s> Analyzer<'s> {
 					if role == TopTargetRole::TopVar {
 						if !drop_whole_var_stmt {
 							let s = d.id.span();
-							self.structural_edits.push(Edit::replace(
-								EditSpan::new(s.start, s.end),
-								vec![Piece::from("void 0")],
+							self.structural_edits.push(CompactEdit::replace(
+								s.start,
+								s.end,
+								EditText::Static("void 0"),
 							));
 						}
 					} else {
 						// Uninitialized top-level `let x;`
 						let end = d.id.span().end;
 						self.structural_edits
-							.push(Edit::insert(end, vec![Piece::from("=void 0")], 1));
+							.push(CompactEdit::insert(end, EditText::Static("=void 0"), 1));
 					}
 				} else if has_init && starts_with_brace && !in_for_header {
 					needs_outer_parens = true;
@@ -622,25 +1001,27 @@ impl<'s> Analyzer<'s> {
 
 			if drop_whole_var_stmt {
 				let repl = if !in_for_header && !has_semi { ";" } else { "" };
-				self.structural_edits.push(Edit::replace(
-					EditSpan::new(decl.span.start, last_end),
-					vec![Piece::from(repl)],
+				self.structural_edits.push(CompactEdit::replace(
+					decl.span.start,
+					last_end,
+					EditText::Static(repl),
 				));
 			} else {
-				let needs_asi_guard = !in_for_header && self.asi_guard_starts.contains(&decl.span.start);
+				let needs_asi_guard = !in_for_header && self.has_asi_guard(decl.span.start);
 				let count = decl.declarations.len();
 				if !in_for_header && (count > 1 || needs_outer_parens) {
-					self.structural_edits.push(Edit::replace(
-						EditSpan::new(decl.span.start, first_start),
-						vec![Piece::from("")],
-					));
-					self.structural_edits.push(Edit::insert(
+					self.structural_edits.push(CompactEdit::replace(
+						decl.span.start,
 						first_start,
-						vec![Piece::from(if needs_asi_guard { ";(" } else { "(" })],
+						EditText::Static(""),
+					));
+					self.structural_edits.push(CompactEdit::insert(
+						first_start,
+						EditText::Static(if needs_asi_guard { ";(" } else { "(" }),
 						-2,
 					));
 					self.structural_edits
-						.push(Edit::insert(last_end, vec![Piece::from(")")], 2));
+						.push(CompactEdit::insert(last_end, EditText::Static(")"), 2));
 				} else {
 					let starts_with_bracket = matches!(first_decl.id, BindingPattern::ArrayPattern(_));
 					let kw_repl = if needs_asi_guard && starts_with_bracket {
@@ -648,9 +1029,10 @@ impl<'s> Analyzer<'s> {
 					} else {
 						""
 					};
-					self.structural_edits.push(Edit::replace(
-						EditSpan::new(decl.span.start, first_start),
-						vec![Piece::from(kw_repl)],
+					self.structural_edits.push(CompactEdit::replace(
+						decl.span.start,
+						first_start,
+						EditText::Static(kw_repl),
 					));
 				}
 			}
@@ -658,12 +1040,12 @@ impl<'s> Analyzer<'s> {
 			if is_top_level && !in_for_header && !has_semi && !drop_whole_var_stmt {
 				let _ = role;
 				self.structural_edits
-					.push(Edit::insert(last_end, vec![Piece::from(";")], 3));
+					.push(CompactEdit::insert(last_end, EditText::Static(";"), 3));
 			}
 		}
 	}
 
-	fn walk_function_node(&mut self, func: &Function<'_>, is_decl: bool, is_top_level: bool) {
+	fn walk_function_node(&mut self, func: &Function<'a>, is_decl: bool, is_top_level: bool) {
 		if is_decl {
 			if let Some(id) = &func.id {
 				if is_top_level {
@@ -695,7 +1077,7 @@ impl<'s> Analyzer<'s> {
 		if is_decl && is_top_level {
 			if let Some(id) = &func.id {
 				self.hoisted_functions.push(HoistedFunction {
-					name: id.name.as_str().to_owned(),
+					name: id.name.as_str(),
 					start: func.span.start,
 					end: func.span.end,
 				});
@@ -703,7 +1085,7 @@ impl<'s> Analyzer<'s> {
 		}
 	}
 
-	fn walk_class_node(&mut self, cls: &Class<'_>, is_decl: bool, is_top_level: bool) {
+	fn walk_class_node(&mut self, cls: &Class<'a>, is_decl: bool, is_top_level: bool) {
 		if is_decl {
 			if let Some(id) = &cls.id {
 				let storage = if is_top_level {
@@ -792,26 +1174,27 @@ impl<'s> Analyzer<'s> {
 
 		if is_decl && is_top_level {
 			if let Some(id) = &cls.id {
-				self.structural_edits.push(Edit::insert(
+				let nref = NameRef::from_span(self.body, id.name.as_str(), id.span, &mut self.escaped_names);
+				self.structural_edits.push(CompactEdit::insert(
 					cls.span.start,
-					vec![Piece::from(format!("__vdom_lex__.{}=", id.name.as_str()))],
+					EditText::ClassAssign(nref),
 					-1,
 				));
 				if !is_next_non_ws_semicolon(self.body.as_bytes(), cls.span.end) {
 					self.structural_edits
-						.push(Edit::insert(cls.span.end, vec![Piece::from(";")], -5));
+						.push(CompactEdit::insert(cls.span.end, EditText::Static(";"), -5));
 				}
 			}
 		}
 	}
 
-	fn walk_assignment_target(&mut self, target: &AssignmentTarget<'_>) {
+	fn walk_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
 		if self.bailout_reason.is_some() {
 			return;
 		}
 		match target {
 			AssignmentTarget::AssignmentTargetIdentifier(id) => {
-				let needs_semi = self.asi_guard_starts.contains(&id.span.start);
+				let needs_semi = self.has_asi_guard(id.span.start);
 				self.record_ident(id.name.as_str(), id.span, self.current_scope, IdentRole::Ref, needs_semi);
 			}
 			AssignmentTarget::ComputedMemberExpression(m) => {
@@ -865,7 +1248,7 @@ impl<'s> Analyzer<'s> {
 		}
 	}
 
-	fn walk_assignment_target_maybe_default(&mut self, target: &AssignmentTargetMaybeDefault<'_>) {
+	fn walk_assignment_target_maybe_default(&mut self, target: &AssignmentTargetMaybeDefault<'a>) {
 		match target {
 			AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(d) => {
 				self.walk_assignment_target(&d.binding);
@@ -879,10 +1262,10 @@ impl<'s> Analyzer<'s> {
 		}
 	}
 
-	fn walk_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'_>) {
+	fn walk_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
 		match target {
 			SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
-				let needs_semi = self.asi_guard_starts.contains(&id.span.start);
+				let needs_semi = self.has_asi_guard(id.span.start);
 				self.record_ident(id.name.as_str(), id.span, self.current_scope, IdentRole::Ref, needs_semi);
 			}
 			SimpleAssignmentTarget::ComputedMemberExpression(m) => {
@@ -898,13 +1281,13 @@ impl<'s> Analyzer<'s> {
 			_ => {}
 		}
 	}
-	fn handle_call_expression<'a>(&mut self, call: &CallExpression<'a>) {
+	fn handle_call_expression(&mut self, call: &CallExpression<'a>) {
 		if !call.optional && is_direct_eval_callee(&call.callee) {
 			self.bail("direct-eval");
 			return;
 		}
 		if let Expression::Identifier(id) = unwrap_parens(&call.callee) {
-			let needs_semi = self.asi_guard_starts.contains(&id.span.start);
+			let needs_semi = self.has_asi_guard(id.span.start);
 			self.record_ident(
 				id.name.as_str(),
 				id.span,
@@ -921,7 +1304,7 @@ impl<'s> Analyzer<'s> {
 	}
 }
 
-impl<'a> Visit<'a> for Analyzer<'_> {
+impl<'a> Visit<'a> for Analyzer<'a> {
 	fn visit_chain_element(&mut self, elem: &ChainElement<'a>) {
 		if self.bailout_reason.is_some() {
 			return;
@@ -1071,14 +1454,14 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 		}
 		match expr {
 			Expression::Identifier(id) => {
-				let needs_semi = self.asi_guard_starts.contains(&id.span.start);
+				let needs_semi = self.has_asi_guard(id.span.start);
 				self.record_ident(id.name.as_str(), id.span, self.current_scope, IdentRole::Ref, needs_semi);
 			}
 			Expression::ThisExpression(te) => {
-				let needs_semi = self.asi_guard_starts.contains(&te.span.start);
+				let needs_semi = self.has_asi_guard(te.span.start);
 				self.this_occurrences.push(ThisOccurrence {
 					span: te.span,
-					scope: self.current_scope,
+					scope: self.current_scope as u32,
 					needs_leading_semi: needs_semi,
 				});
 			}
@@ -1112,7 +1495,7 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 			}
 			Expression::TaggedTemplateExpression(tt) => {
 				if let Expression::Identifier(id) = unwrap_parens(&tt.tag) {
-					let needs_semi = self.asi_guard_starts.contains(&id.span.start);
+					let needs_semi = self.has_asi_guard(id.span.start);
 					self.record_ident(
 						id.name.as_str(),
 						id.span,
@@ -1154,13 +1537,15 @@ impl<'a> Visit<'a> for Analyzer<'_> {
 							} else {
 								"((__a=>__a===__vdom_env__.document?void 0:__a.all)("
 							};
-							self.structural_edits.push(Edit::replace(
-								EditSpan::new(typeof_end, obj_span.start),
-								vec![Piece::from(prefix)],
+							self.structural_edits.push(CompactEdit::replace(
+								typeof_end,
+								obj_span.start,
+								EditText::Static(prefix),
 							));
-							self.structural_edits.push(Edit::replace(
-								EditSpan::new(obj_span.end, ue.span.end),
-								vec![Piece::from("))")],
+							self.structural_edits.push(CompactEdit::replace(
+								obj_span.end,
+								ue.span.end,
+								EditText::Static("))"),
 							));
 							self.visit_expression(obj);
 							return;
@@ -1274,12 +1659,15 @@ fn find_return_tail(body: &str, stmts: &[Statement<'_>]) -> Result<Option<Span>,
 	}
 }
 
+#[inline]
 fn resolve_name_target(
-	scopes: &[Scope],
-	free_cache: &mut HashMap<String, String>,
+	scopes: &[Scope<'_>],
+	body: &str,
 	name: &str,
+	span: Span,
 	scope_id: usize,
-) -> Option<String> {
+	escaped: &mut Vec<String>,
+) -> Option<ResolvedTarget> {
 	let mut cur = Some(scope_id);
 	while let Some(id) = cur {
 		let s = &scopes[id];
@@ -1289,22 +1677,18 @@ fn resolve_name_target(
 		if let Some(binding) = s.bindings.get(name) {
 			return match binding {
 				BindingStorage::Local => None,
-				BindingStorage::Var => Some(format!("__vdom_env__.{name}")),
-				BindingStorage::Lex => Some(format!("__vdom_lex__.{name}")),
+				BindingStorage::Var => Some(ResolvedTarget::Env(NameRef::from_span(body, name, span, escaped))),
+				BindingStorage::Lex => Some(ResolvedTarget::Lex(NameRef::from_span(body, name, span, escaped))),
 			};
 		}
 		cur = s.parent;
 	}
-	if let Some(cached) = free_cache.get(name) {
-		return Some(cached.clone());
-	}
-	let target = if matches!(name, "globalThis" | "self" | "window") {
-		format!("__vdom_env__.{name}")
+	let nref = NameRef::from_span(body, name, span, escaped);
+	if matches!(name, "globalThis" | "self" | "window") {
+		Some(ResolvedTarget::Env(nref))
 	} else {
-		format!("('{name}' in __vdom_lex__?__vdom_lex__:__vdom_env__).{name}")
-	};
-	free_cache.insert(name.to_owned(), target.clone());
-	Some(target)
+		Some(ResolvedTarget::FreeChecked(nref))
+	}
 }
 
 pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
@@ -1315,221 +1699,240 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 		code
 	};
 
-	let allocator = Allocator::default();
-	let parse_opts = ParseOptions {
-		preserve_parens: true,
-		..ParseOptions::default()
-	};
-
-	let ret = Parser::new(&allocator, body, SourceType::script())
-		.with_options(parse_opts)
-		.parse();
-
-	// `import.meta` is invalid inside `new Function(...)`; bail out cleanly as esm-syntax.
-	if !ret.diagnostics.is_empty()
-		&& ret
-			.diagnostics
-			.iter()
-			.all(|e| e.to_string().contains("import.meta"))
-	{
-		return LowerResult::Bailout("esm-syntax");
-	}
-
-	if !ret.diagnostics.is_empty() {
-		// Check if any parsed statement is an ESM import/export declaration first.
-		for stmt in &ret.program.body {
-			if matches!(
-				stmt,
-				Statement::ImportDeclaration(_)
-					| Statement::ExportAllDeclaration(_)
-					| Statement::ExportDefaultDeclaration(_)
-					| Statement::ExportNamedDeclaration(_)
-			) {
-				return LowerResult::Bailout("esm-syntax");
-			}
-		}
-		let diag = &ret.diagnostics[0];
-		let err_offset = diag.labels.first().map(|l| l.offset() as usize);
-		let msg = diag.to_string();
-		return LowerResult::Bailout(classify_parse_error(&msg, body, err_offset));
-	}
-
-	let program = &ret.program;
-	let has_top_use_strict = has_use_strict_directive(&program.directives);
-	let directive_end_offset = program
-		.directives
-		.last()
-		.map(|d| d.span.end)
-		.unwrap_or(0);
-
-	let mut analyzer = Analyzer::new(body, allow_sloppy, has_top_use_strict);
-	analyzer.walk_statement_list(&program.body, true);
-
-	if let Some(reason) = analyzer.bailout_reason {
-		return LowerResult::Bailout(reason);
-	}
-	if analyzer.has_reserved_internal_decl {
-		return LowerResult::Bailout("reserved-internal-name");
-	}
-
-	let return_tail = if has_trailer {
-		None
-	} else {
-		match find_return_tail(body, &program.body) {
-			Ok(tail) => tail,
-			Err(reason) => return LowerResult::Bailout(reason),
-		}
-	};
-
-	let mut all_edits = analyzer.structural_edits;
-	let mut free_cache: HashMap<String, String> = HashMap::new();
-
-	for occ in &analyzer.ident_occurrences {
-		let span = EditSpan::new(occ.span.start, occ.span.end);
-		match occ.role {
-			IdentRole::TopVarTarget => {
-				all_edits.push(Edit::replace(span, vec![Piece::from(format!("__vdom_env__.{}", occ.name))]));
-				continue;
-			}
-			IdentRole::TopVarShorthand => {
-				all_edits.push(Edit::replace(
-					span,
-					vec![Piece::from(format!("{}:__vdom_env__.{}", occ.name, occ.name))],
-				));
-				continue;
-			}
-			IdentRole::TopLexTarget => {
-				all_edits.push(Edit::replace(span, vec![Piece::from(format!("__vdom_lex__.{}", occ.name))]));
-				continue;
-			}
-			IdentRole::TopLexShorthand => {
-				all_edits.push(Edit::replace(
-					span,
-					vec![Piece::from(format!("{}:__vdom_lex__.{}", occ.name, occ.name))],
-				));
-				continue;
-			}
-			_ => {}
-		}
-
-		let Some(target) = resolve_name_target(&analyzer.scopes, &mut free_cache, &occ.name, occ.scope) else {
-			continue;
+	let (has_top_use_strict, directive_end_offset, hoist_prefix, body_edits, escaped_names) = {
+		let allocator = Allocator::default();
+		let parse_opts = ParseOptions {
+			preserve_parens: true,
+			..ParseOptions::default()
 		};
 
-		if occ.role == IdentRole::DeleteTarget && (!allow_sloppy || analyzer.scopes[occ.scope].is_strict) {
-			return LowerResult::Bailout("delete-unqualified");
+		let ret = Parser::new(&allocator, body, SourceType::script())
+			.with_options(parse_opts)
+			.parse();
+
+		// `import.meta` is invalid inside `new Function(...)`; bail out cleanly as esm-syntax.
+		if !ret.diagnostics.is_empty()
+			&& ret
+				.diagnostics
+				.iter()
+				.all(|e| e.to_string().contains("import.meta"))
+		{
+			return LowerResult::Bailout("esm-syntax");
 		}
 
-		let is_return_tail_start = return_tail.is_some_and(|rt| occ.span.start == rt.start);
-		match occ.role {
-			IdentRole::ShorthandProp => {
-				all_edits.push(Edit::replace(
-					span,
-					vec![Piece::from(format!("{}:{target}", occ.name))],
-				));
+		if !ret.diagnostics.is_empty() {
+			// Check if any parsed statement is an ESM import/export declaration first.
+			for stmt in &ret.program.body {
+				if matches!(
+					stmt,
+					Statement::ImportDeclaration(_)
+						| Statement::ExportAllDeclaration(_)
+						| Statement::ExportDefaultDeclaration(_)
+						| Statement::ExportNamedDeclaration(_)
+				) {
+					return LowerResult::Bailout("esm-syntax");
+				}
 			}
-			IdentRole::CallCallee => {
-				let emit_semi = occ.needs_leading_semi && !is_return_tail_start;
-				let prefix = if emit_semi { ";(0," } else { "(0," };
-				all_edits.push(Edit::replace(
-					span,
-					vec![Piece::from(format!("{prefix}{target})"))],
-				));
+			let diag = &ret.diagnostics[0];
+			let err_offset = diag.labels.first().map(|l| l.offset() as usize);
+			let msg = diag.to_string();
+			return LowerResult::Bailout(classify_parse_error(&msg, body, err_offset));
+		}
+
+		let program = &ret.program;
+		let has_top_use_strict = has_use_strict_directive(&program.directives);
+		let directive_end_offset = program
+			.directives
+			.last()
+			.map(|d| d.span.end)
+			.unwrap_or(0);
+
+		let mut analyzer = Analyzer::new(body, allow_sloppy, has_top_use_strict);
+		analyzer.walk_statement_list(&program.body, true);
+
+		if let Some(reason) = analyzer.bailout_reason {
+			return LowerResult::Bailout(reason);
+		}
+		if analyzer.has_reserved_internal_decl {
+			return LowerResult::Bailout("reserved-internal-name");
+		}
+
+		let return_tail = if has_trailer {
+			None
+		} else {
+			match find_return_tail(body, &program.body) {
+				Ok(tail) => tail,
+				Err(reason) => return LowerResult::Bailout(reason),
 			}
-			IdentRole::Ref | IdentRole::DeleteTarget => {
-				let emit_semi = occ.needs_leading_semi && target.starts_with('(') && !is_return_tail_start;
-				let text = if emit_semi {
-					format!(";{target}")
+		};
+
+		let mut all_edits = analyzer.structural_edits;
+		let mut escaped_names = analyzer.escaped_names;
+
+		for occ in &analyzer.ident_occurrences {
+			let start = occ.span.start;
+			let end = occ.span.end;
+			match occ.role {
+				IdentRole::TopVarTarget => {
+					let nref = NameRef::from_span(body, occ.name, occ.span, &mut escaped_names);
+					all_edits.push(CompactEdit::replace(start, end, EditText::TopVar(nref)));
+					continue;
+				}
+				IdentRole::TopVarShorthand => {
+					let nref = NameRef::from_span(body, occ.name, occ.span, &mut escaped_names);
+					all_edits.push(CompactEdit::replace(start, end, EditText::TopVarShorthand(nref)));
+					continue;
+				}
+				IdentRole::TopLexTarget => {
+					let nref = NameRef::from_span(body, occ.name, occ.span, &mut escaped_names);
+					all_edits.push(CompactEdit::replace(start, end, EditText::TopLex(nref)));
+					continue;
+				}
+				IdentRole::TopLexShorthand => {
+					let nref = NameRef::from_span(body, occ.name, occ.span, &mut escaped_names);
+					all_edits.push(CompactEdit::replace(start, end, EditText::TopLexShorthand(nref)));
+					continue;
+				}
+				_ => {}
+			}
+
+			let scope_id = occ.scope as usize;
+			let Some(target) = resolve_name_target(
+				&analyzer.scopes,
+				body,
+				occ.name,
+				occ.span,
+				scope_id,
+				&mut escaped_names,
+			) else {
+				continue;
+			};
+
+			if occ.role == IdentRole::DeleteTarget && (!allow_sloppy || analyzer.scopes[scope_id].is_strict) {
+				return LowerResult::Bailout("delete-unqualified");
+			}
+
+			let is_return_tail_start = return_tail.is_some_and(|rt| start == rt.start);
+			match occ.role {
+				IdentRole::ShorthandProp => {
+					let key_ref = NameRef::from_span(body, occ.name, occ.span, &mut escaped_names);
+					all_edits.push(CompactEdit::replace(
+						start,
+						end,
+						EditText::Target {
+							target,
+							shorthand_key: Some(key_ref),
+							call_callee: false,
+							leading_semi: false,
+						},
+					));
+				}
+				IdentRole::CallCallee => {
+					let emit_semi = occ.needs_leading_semi && !is_return_tail_start;
+					all_edits.push(CompactEdit::replace(
+						start,
+						end,
+						EditText::Target {
+							target,
+							shorthand_key: None,
+							call_callee: true,
+							leading_semi: emit_semi,
+						},
+					));
+				}
+				IdentRole::Ref | IdentRole::DeleteTarget => {
+					let emit_semi = occ.needs_leading_semi && target.starts_with_paren() && !is_return_tail_start;
+					all_edits.push(CompactEdit::replace(
+						start,
+						end,
+						EditText::Target {
+							target,
+							shorthand_key: None,
+							call_callee: false,
+							leading_semi: emit_semi,
+						},
+					));
+				}
+				IdentRole::TopVarTarget
+				| IdentRole::TopVarShorthand
+				| IdentRole::TopLexTarget
+				| IdentRole::TopLexShorthand => unreachable!(),
+			}
+		}
+
+		for th in &analyzer.this_occurrences {
+			if analyzer.scopes[th.scope as usize].is_this_strict {
+				continue;
+			}
+			let is_return_tail_start = return_tail.is_some_and(|rt| th.span.start == rt.start);
+			let emit_semi = th.needs_leading_semi && !is_return_tail_start;
+			let text = if emit_semi {
+				";(__vdom_this__(this))"
+			} else {
+				"(__vdom_this__(this))"
+			};
+			all_edits.push(CompactEdit::replace(
+				th.span.start,
+				th.span.end,
+				EditText::Static(text),
+			));
+		}
+
+		if let Some(rt) = return_tail {
+			all_edits.push(CompactEdit::insert(rt.start, EditText::Static("return ("), -10));
+			all_edits.push(CompactEdit::insert(rt.end, EditText::Static(")"), 10));
+		}
+
+		let hoisted = analyzer.hoisted_functions;
+		let mut hoist_prefix = String::new();
+		let body_edits = if hoisted.is_empty() {
+			all_edits
+		} else {
+			let mut hoisted_edits: Vec<Vec<CompactEdit>> = vec![Vec::new(); hoisted.len()];
+			let mut body_edits: Vec<CompactEdit> = Vec::with_capacity(all_edits.len() + hoisted.len());
+
+			for edit in all_edits {
+				let idx = hoisted.partition_point(|hf| hf.end <= edit.start);
+				if idx < hoisted.len() && edit.start >= hoisted[idx].start && edit.end <= hoisted[idx].end {
+					hoisted_edits[idx].push(edit);
 				} else {
-					target
-				};
-				all_edits.push(Edit::replace(span, vec![Piece::from(text)]));
+					body_edits.push(edit);
+				}
 			}
-			IdentRole::TopVarTarget
-			| IdentRole::TopVarShorthand
-			| IdentRole::TopLexTarget
-			| IdentRole::TopLexShorthand => unreachable!(),
-		}
-	}
 
-	for th in &analyzer.this_occurrences {
-		if analyzer.scopes[th.scope].is_this_strict {
-			continue;
-		}
-		let is_return_tail_start = return_tail.is_some_and(|rt| th.span.start == rt.start);
-		let emit_semi = th.needs_leading_semi && !is_return_tail_start;
-		let text = if emit_semi {
-			";(__vdom_this__(this))"
-		} else {
-			"(__vdom_this__(this))"
+			for hf in &hoisted {
+				body_edits.push(CompactEdit::replace(hf.start, hf.end, EditText::Static(";")));
+			}
+
+			for (hf, edits_for_fn) in hoisted.iter().zip(hoisted_edits.into_iter()) {
+				let Ok(rendered_fn) = apply_compact_edits(body, &escaped_names, hf.start, hf.end, edits_for_fn, &[]) else {
+					return LowerResult::Bailout("edit-conflict");
+				};
+				hoist_prefix.push_str("__vdom_env__.");
+				hoist_prefix.push_str(hf.name);
+				hoist_prefix.push('=');
+				hoist_prefix.push_str(&rendered_fn);
+				hoist_prefix.push(';');
+			}
+			body_edits
 		};
-		all_edits.push(Edit::replace(
-			EditSpan::new(th.span.start, th.span.end),
-			vec![Piece::from(text)],
-		));
-	}
 
-	if let Some(rt) = return_tail {
-		all_edits.push(Edit::insert(rt.start, vec![Piece::from("return (")], -10));
-		all_edits.push(Edit::insert(rt.end, vec![Piece::from(")")], 10));
-	}
-
-	// Partition edits into:
-	// - edits inside each top-level hoisted function (disjoint, sorted by start)
-	// - edits in the outer body (outside hoisted functions)
-	let hoisted = analyzer.hoisted_functions;
-	let mut hoisted_edits: Vec<Vec<Edit>> = vec![Vec::new(); hoisted.len()];
-	let mut body_edits: Vec<Edit> = Vec::with_capacity(all_edits.len() + hoisted.len());
-
-	for edit in all_edits {
-		let es = edit.span();
-		// Binary search for a hoisted function containing `es`
-		let idx = hoisted.partition_point(|hf| hf.end <= es.start);
-		if idx < hoisted.len() && es.start >= hoisted[idx].start && es.end <= hoisted[idx].end {
-			hoisted_edits[idx].push(edit);
-		} else {
-			body_edits.push(edit);
+		for var_name in &analyzer.top_var_names {
+			hoist_prefix.push_str("(\"");
+			hoist_prefix.push_str(var_name);
+			hoist_prefix.push_str("\" in __vdom_env__||(__vdom_env__.");
+			hoist_prefix.push_str(var_name);
+			hoist_prefix.push_str("=void 0));");
 		}
-	}
+		if !hoist_prefix.is_empty() {
+			hoist_prefix.push('\n');
+		}
 
-	for hf in &hoisted {
-		body_edits.push(Edit::replace(
-			EditSpan::new(hf.start, hf.end),
-			vec![Piece::from(";")],
-		));
-	}
-
-	let mut hoist_prefix = String::new();
-	for (hf, edits_for_fn) in hoisted.iter().zip(hoisted_edits.into_iter()) {
-		let Ok(rendered_fn) = edits::apply_range(body, EditSpan::new(hf.start, hf.end), edits_for_fn) else {
-			return LowerResult::Bailout("edit-conflict");
-		};
-		hoist_prefix.push_str("__vdom_env__.");
-		hoist_prefix.push_str(&hf.name);
-		hoist_prefix.push('=');
-		hoist_prefix.push_str(&rendered_fn);
-		hoist_prefix.push(';');
-	}
-	for var_name in &analyzer.top_var_names {
-		hoist_prefix.push_str("(\"");
-		hoist_prefix.push_str(var_name);
-		hoist_prefix.push_str("\" in __vdom_env__||(__vdom_env__.");
-		hoist_prefix.push_str(var_name);
-		hoist_prefix.push_str("=void 0));");
-	}
-	if !hoist_prefix.is_empty() {
-		hoist_prefix.push('\n');
-	}
-
-	let rendered_body = match edits::apply_range(
-		body,
-		EditSpan::new(directive_end_offset, body.len() as u32),
-		body_edits,
-	) {
-		Ok(s) => s,
-		Err(_) => return LowerResult::Bailout("edit-conflict"),
+		(has_top_use_strict, directive_end_offset, hoist_prefix, body_edits, escaped_names)
 	};
 
+	// `allocator`, `ret`, and `analyzer` are now completely dropped before allocating
+	// the output string in `apply_compact_edits`, allowing WASM linear memory reuse.
 	let directive_prefix = &body[..directive_end_offset as usize];
 	let strict_inject = if !allow_sloppy && !has_top_use_strict {
 		"'use strict';\n"
@@ -1537,15 +1940,19 @@ pub fn lower_compartment_script(code: &str, allow_sloppy: bool) -> LowerResult {
 		""
 	};
 
-	let mut final_code = String::with_capacity(
-		strict_inject.len() + directive_prefix.len() + hoist_prefix.len() + rendered_body.len(),
-	);
-	final_code.push_str(strict_inject);
-	final_code.push_str(directive_prefix);
-	final_code.push_str(&hoist_prefix);
-	final_code.push_str(&rendered_body);
+	let rendered_body = match apply_compact_edits(
+		body,
+		&escaped_names,
+		directive_end_offset,
+		body.len() as u32,
+		body_edits,
+		&[strict_inject, directive_prefix, &hoist_prefix],
+	) {
+		Ok(s) => s,
+		Err(_) => return LowerResult::Bailout("edit-conflict"),
+	};
 
-	LowerResult::Lowered(final_code)
+	LowerResult::Lowered(rendered_body)
 }
 
 #[cfg(test)]
@@ -1823,5 +2230,28 @@ mod tests {
 		assert!(out.contains("static x = C;"), "class self-ref should stay local: {out}");
 		assert!(out.contains("static { var s = 1; C.init(s); }"), "static block var and self-ref should stay local: {out}");
 		assert!(!out.contains("__vdom_env__.s"), "static block var must not hoist to __vdom_env__: {out}");
+	}
+
+	#[test]
+	fn scope_bindings_promotes_past_small_cap_to_fast_hashmap() {
+		let src = "function big(a,b,c,d,e,f,g,h,i,j,k) { var l=1,m=2; return a+b+c+d+e+f+g+h+i+j+k+l+m+freeGlobal; }\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
+			panic!("expected lowered");
+		};
+		assert!(
+			out.contains("return a+b+c+d+e+f+g+h+i+j+k+l+m+('freeGlobal' in __vdom_lex__?__vdom_lex__:__vdom_env__).freeGlobal;"),
+			"got: {out}"
+		);
+	}
+
+	#[test]
+	fn handles_unicode_escaped_identifiers_via_escaped_name_ref() {
+		let src = "var \\u0061 = 1; \\u0061 + \\u0062;\n;undefined;";
+		let LowerResult::Lowered(out) = lower_compartment_script(src, false) else {
+			panic!("expected lowered");
+		};
+		assert!(out.contains("(\"a\" in __vdom_env__||(__vdom_env__.a=void 0));"), "got: {out}");
+		assert!(out.contains("__vdom_env__.a = 1;"), "got: {out}");
+		assert!(out.contains("__vdom_env__.a + ('b' in __vdom_lex__?__vdom_lex__:__vdom_env__).b;"), "got: {out}");
 	}
 }

@@ -8463,6 +8463,8 @@ export function installWorkerDomGlobals(
 			VirtualElement,
 			ReturnType<typeof setTimeout>
 		>();
+		private readonly pendingInitialTargets = new Set<VirtualElement>();
+		private initialDeliverTimer: ReturnType<typeof setTimeout> | null = null;
 		private pending: IntersectionObserverEntryLike[] = [];
 		private rootObserved = false;
 
@@ -8657,46 +8659,53 @@ export function installWorkerDomGlobals(
 			}
 		}
 
-		observe(el: VirtualElement): void {
-			if (!el || !(el instanceof VirtualElement)) return;
-			this.retainRootLayout();
-			const added = !this.targets.has(el);
-			this.targets.add(el);
-			if (added && el.nodeId > 0) {
-				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
-				observedResizeNodeCounts.set(el.nodeId, prev + 1);
-				if (prev === 0) {
-					options.onObserveLayout?.(el.nodeId, true);
-				}
+		private deliverInitialFallback(el: VirtualElement): void {
+			if (disposed || !this.targets.has(el) || this.lastStates.has(el)) return;
+			const geomNow = doc._readGeometry(el.nodeId);
+			const measuredNow = geomNow !== null;
+			const entry = this.computeEntry(el, geomNow);
+			const areaZero =
+				entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
+			this.lastStates.set(el, {
+				intersecting: entry.isIntersecting,
+				ratio: entry.intersectionRatio,
+				measured: measuredNow,
+				areaZero,
+			});
+			try {
+				this.callback([entry], this);
+			} catch {
+				// Isolate IntersectionObserver callback errors.
 			}
-			activeIntersectionObservers.add(this);
-			ensureObserverPollTimer();
-			const deliverInitial = (force: boolean): void => {
-				if (disposed || !this.targets.has(el)) return;
+		}
+
+		private flushInitialDeliveries(): void {
+			this.initialDeliverTimer = null;
+			if (disposed || this.pendingInitialTargets.size === 0) return;
+			const batch = Array.from(this.pendingInitialTargets);
+			this.pendingInitialTargets.clear();
+			const rootMeasuredNow =
+				!(this.root instanceof VirtualElement) ||
+				doc._readGeometry(this.root.nodeId) !== null;
+			const delivered: BridgeIntersectionObserverEntry[] = [];
+			let cachedRootBounds: VirtualDOMRect | undefined;
+			for (let i = 0; i < batch.length; i++) {
+				const el = batch[i];
+				if (!this.targets.has(el) || this.lastStates.has(el)) continue;
 				const timer = this.pendingInitialTimers.get(el);
 				if (timer !== undefined) {
 					clearTimeout(timer);
 					this.pendingInitialTimers.delete(el);
 				}
-				if (this.lastStates.has(el)) return;
 				const geomNow = doc._readGeometry(el.nodeId);
 				const measuredNow = geomNow !== null;
-				const rootMeasuredNow =
-					!(this.root instanceof VirtualElement) ||
-					doc._readGeometry(this.root.nodeId) !== null;
-				if (
-					(!measuredNow || !rootMeasuredNow) &&
-					!force &&
-					options.onObserveLayout
-				) {
+				if ((!measuredNow || !rootMeasuredNow) && options.onObserveLayout) {
 					// Wait for the next host LAYOUT_SYNC flush (which calls
 					// _checkChanges and clears this timer) before falling back to
 					// an unmeasured 0x0 entry after 500ms.
 					const fallback = setTimeout(() => {
 						this.pendingInitialTimers.delete(el);
-						if (!this.lastStates.has(el)) {
-							deliverInitial(true);
-						}
+						this.deliverInitialFallback(el);
 					}, 500);
 					if (
 						typeof (fallback as unknown as { unref?: () => void }).unref ===
@@ -8705,9 +8714,10 @@ export function installWorkerDomGlobals(
 						(fallback as unknown as { unref: () => void }).unref();
 					}
 					this.pendingInitialTimers.set(el, fallback);
-					return;
+					continue;
 				}
-				const entry = this.computeEntry(el, geomNow);
+				const entry = this.computeEntry(el, geomNow, cachedRootBounds);
+				cachedRootBounds = entry.rootBounds;
 				const areaZero =
 					entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
 				this.lastStates.set(el, {
@@ -8716,13 +8726,50 @@ export function installWorkerDomGlobals(
 					measured: measuredNow,
 					areaZero,
 				});
+				delivered.push(entry);
+			}
+			if (delivered.length > 0) {
 				try {
-					this.callback([entry], this);
+					this.callback(delivered, this);
 				} catch {
 					// Isolate IntersectionObserver callback errors.
 				}
-			};
-			queueMicrotask(() => deliverInitial(false));
+			}
+		}
+
+		observe(el: VirtualElement): void {
+			if (!el || !(el instanceof VirtualElement)) return;
+			this.retainRootLayout();
+			const added = !this.targets.has(el);
+			if (!added) return;
+			this.targets.add(el);
+			if (el.nodeId > 0) {
+				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
+				observedResizeNodeCounts.set(el.nodeId, prev + 1);
+				if (prev === 0) {
+					options.onObserveLayout?.(el.nodeId, true);
+				}
+			}
+			activeIntersectionObservers.add(this);
+			ensureObserverPollTimer();
+			// Per W3C IntersectionObserver, initial observations are delivered
+			// asynchronously in a rendering task (macrotask), never in a
+			// microtask, even when host LAYOUT_SYNC has already populated
+			// geometry (e.g. YouTube /watch #related cards 0..3).
+			this.pendingInitialTargets.add(el);
+			if (this.initialDeliverTimer === null) {
+				this.initialDeliverTimer = setTimeout(() => {
+					this.flushInitialDeliveries();
+				}, 0);
+				if (
+					typeof (this.initialDeliverTimer as unknown as { unref?: () => void })
+						.unref === 'function'
+				) {
+					(
+						this.initialDeliverTimer as unknown as { unref: () => void }
+					).unref();
+				}
+			}
 		}
 
 		_checkChanges(): void {
@@ -8753,6 +8800,9 @@ export function installWorkerDomGlobals(
 				const geom = doc._readGeometry(el.nodeId);
 				const measured = geom !== null;
 				const prev = this.lastStates.get(el);
+				if (!prev && this.pendingInitialTargets.has(el)) {
+					continue;
+				}
 				if (
 					!prev &&
 					this.pendingInitialTimers.has(el) &&
@@ -8797,6 +8847,14 @@ export function installWorkerDomGlobals(
 		}
 
 		unobserve(el: VirtualElement): void {
+			this.pendingInitialTargets.delete(el);
+			if (
+				this.pendingInitialTargets.size === 0 &&
+				this.initialDeliverTimer !== null
+			) {
+				clearTimeout(this.initialDeliverTimer);
+				this.initialDeliverTimer = null;
+			}
 			const timer = this.pendingInitialTimers.get(el);
 			if (timer !== undefined) {
 				clearTimeout(timer);
@@ -8819,6 +8877,11 @@ export function installWorkerDomGlobals(
 		}
 
 		disconnect(): void {
+			if (this.initialDeliverTimer !== null) {
+				clearTimeout(this.initialDeliverTimer);
+				this.initialDeliverTimer = null;
+			}
+			this.pendingInitialTargets.clear();
 			for (const timer of this.pendingInitialTimers.values()) {
 				clearTimeout(timer);
 			}

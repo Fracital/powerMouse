@@ -158,6 +158,40 @@ export function hashContent(input: string): string {
 		.padStart(8, '0')}`;
 }
 
+const FAST_HASH_THRESHOLD = 65536;
+const FAST_HASH_WINDOWS = 64;
+const FAST_HASH_WINDOW_LEN = 128;
+
+/**
+ * O(1)-bounded content hash for internal cache keys where collisions are
+ * verified via exact string equality (`cached.sourceText === sourceText`).
+ * Avoids scanning multi-megabyte bundles character-by-character on every call.
+ */
+function hashContentFast(input: string): string {
+	const len = input.length;
+	if (len <= FAST_HASH_THRESHOLD) {
+		return hashContent(input);
+	}
+	let h1 = 0x811c9dc5 ^ len;
+	let h2 = 0x050c5d1f ^ (len >>> 16);
+	const maxStart = len - FAST_HASH_WINDOW_LEN;
+	const step = Math.max(1, Math.floor(maxStart / (FAST_HASH_WINDOWS - 1)));
+	for (let w = 0; w < FAST_HASH_WINDOWS; w++) {
+		const start = w === FAST_HASH_WINDOWS - 1 ? maxStart : w * step;
+		const end = start + FAST_HASH_WINDOW_LEN;
+		for (let i = start; i < end; i++) {
+			const ch = input.charCodeAt(i);
+			h1 ^= ch & 0xff;
+			h1 = Math.imul(h1, 0x01000193);
+			h2 ^= (ch >>> 8) ^ (i & 0xff);
+			h2 = Math.imul(h2, 0x01000193);
+		}
+	}
+	return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+		.toString(16)
+		.padStart(8, '0')}`;
+}
+
 export type StorageEventDispatcher = (
 	key: string | null,
 	oldValue: string | null,
@@ -992,9 +1026,225 @@ function hasUseStrictDirective(source: string): boolean {
 }
 
 function appendSourceUrl(code: string, filename?: string): string {
-	if (!filename || /\/\/[#@]\s*sourceURL=/.test(code)) return code;
+	if (!filename) return code;
+	if (code.indexOf('sourceURL=') !== -1 && /\/\/[#@]\s*sourceURL=/.test(code)) {
+		return code;
+	}
 	const sanitized = filename.replace(/[\r\n]/g, '');
 	return `${code}\n//# sourceURL=${sanitized}`;
+}
+
+function isIdentStartCode(c: number): boolean {
+	return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+
+function isIdentCharCode(c: number): boolean {
+	return (
+		(c >= 65 && c <= 90) ||
+		(c >= 97 && c <= 122) ||
+		(c >= 48 && c <= 57) ||
+		c === 95 ||
+		c === 36
+	);
+}
+
+/**
+ * Fast pre-filter for `rewriteTypeofDocumentAll(code)`.
+ * Avoids running the full pure-JS tokenizer over multi-megabyte bundles when
+ * no `typeof` unary operand can possibly reference `.all`, `['all']`, or `["all"]`.
+ */
+function fastRewriteTypeofDocumentAll(code: string): string {
+	let pos = code.indexOf('typeof');
+	if (pos === -1 || code.indexOf('all') === -1) {
+		return code;
+	}
+	const len = code.length;
+	while (pos !== -1) {
+		const before = pos > 0 ? code.charCodeAt(pos - 1) : 0;
+		const afterPos = pos + 6;
+		const after = afterPos < len ? code.charCodeAt(afterPos) : 0;
+		if (
+			!isIdentCharCode(before) &&
+			before !== 46 && // '.'
+			!isIdentCharCode(after)
+		) {
+			let p = afterPos;
+			let paren = 0;
+			let bracket = 0;
+			let brace = 0;
+			const limit = Math.min(len, afterPos + 4096);
+			let sawDot = false;
+			while (p < limit) {
+				const c = code.charCodeAt(p);
+				if (
+					c === 32 ||
+					c === 9 ||
+					c === 10 ||
+					c === 13 ||
+					c === 11 ||
+					c === 12
+				) {
+					p++;
+					continue;
+				}
+				if (c === 47 && p + 1 < limit) {
+					const n = code.charCodeAt(p + 1);
+					if (n === 47) {
+						p += 2;
+						while (
+							p < limit &&
+							code.charCodeAt(p) !== 10 &&
+							code.charCodeAt(p) !== 13
+						) {
+							p++;
+						}
+						continue;
+					}
+					if (n === 42) {
+						p += 2;
+						while (
+							p + 1 < limit &&
+							!(code.charCodeAt(p) === 42 && code.charCodeAt(p + 1) === 47)
+						) {
+							p++;
+						}
+						p += 2;
+						continue;
+					}
+				}
+				if (c === 40) {
+					paren++;
+					sawDot = false;
+					p++;
+					continue;
+				}
+				if (c === 41) {
+					if (paren === 0) break;
+					paren--;
+					sawDot = false;
+					p++;
+					continue;
+				}
+				if (c === 91) {
+					bracket++;
+					sawDot = false;
+					p++;
+					continue;
+				}
+				if (c === 93) {
+					if (bracket === 0) break;
+					bracket--;
+					sawDot = false;
+					p++;
+					continue;
+				}
+				if (c === 123) {
+					if (paren === 0 && bracket === 0 && brace === 0) break;
+					brace++;
+					sawDot = false;
+					p++;
+					continue;
+				}
+				if (c === 125) {
+					if (brace === 0) break;
+					brace--;
+					sawDot = false;
+					p++;
+					continue;
+				}
+				if (c === 46) {
+					sawDot = true;
+					p++;
+					continue;
+				}
+				if (c === 63 && p + 1 < limit && code.charCodeAt(p + 1) === 46) {
+					sawDot = true;
+					p += 2;
+					continue;
+				}
+				if (c === 39 || c === 34) {
+					if (
+						bracket > 0 &&
+						p + 4 < len &&
+						code.charCodeAt(p + 1) === 97 && // 'a'
+						code.charCodeAt(p + 2) === 108 && // 'l'
+						code.charCodeAt(p + 3) === 108 && // 'l'
+						code.charCodeAt(p + 4) === c
+					) {
+						return rewriteTypeofDocumentAll(code);
+					}
+					const q = c;
+					p++;
+					while (p < limit) {
+						const sc = code.charCodeAt(p);
+						if (sc === 92) {
+							p += 2;
+							continue;
+						}
+						if (sc === q) {
+							p++;
+							break;
+						}
+						p++;
+					}
+					sawDot = false;
+					continue;
+				}
+				if (isIdentStartCode(c)) {
+					const wStart = p;
+					p++;
+					while (p < limit && isIdentCharCode(code.charCodeAt(p))) p++;
+					if (
+						sawDot &&
+						p - wStart === 3 &&
+						code.charCodeAt(wStart) === 97 && // 'a'
+						code.charCodeAt(wStart + 1) === 108 && // 'l'
+						code.charCodeAt(wStart + 2) === 108 // 'l'
+					) {
+						return rewriteTypeofDocumentAll(code);
+					}
+					sawDot = false;
+					continue;
+				}
+				if (paren === 0 && bracket === 0 && brace === 0) {
+					// Binary operator or statement boundary terminates typeof unary operand.
+					if (
+						c === 59 || // ;
+						c === 44 || // ,
+						c === 61 || // =
+						c === 63 || // ?
+						c === 58 || // :
+						c === 38 || // &
+						c === 124 || // |
+						c === 60 || // <
+						c === 62 || // >
+						c === 43 || // +
+						c === 45 || // -
+						c === 42 || // *
+						c === 47 || // /
+						c === 37 || // %
+						c === 94 || // ^
+						c === 33 || // !
+						c === 126 // ~
+					) {
+						break;
+					}
+				}
+				sawDot = false;
+				p++;
+			}
+			// If scan hit the 4096-char cap without closing, conservatively run exact pass.
+			if (
+				p >= limit &&
+				limit < len &&
+				(paren > 0 || bracket > 0 || brace > 0)
+			) {
+				return rewriteTypeofDocumentAll(code);
+			}
+		}
+		pos = code.indexOf('typeof', afterPos);
+	}
+	return code;
 }
 
 const STRICT_ONLY_SYNTAX_ERROR_RE =
@@ -1011,8 +1261,17 @@ function isStrictOnlySyntaxError(err: unknown): boolean {
 }
 
 const CLASSIC_TRAILER = '\n;undefined;';
-const IDENT_START_RE = /[A-Za-z_$]/;
-const IDENT_CHAR_RE = /[A-Za-z0-9_$]/;
+let sharedCompartmentWithEval:
+	((scope: Record<string, unknown>) => unknown) | null = null;
+function getCompartmentWithEval(): (scope: Record<string, unknown>) => unknown {
+	if (!sharedCompartmentWithEval) {
+		sharedCompartmentWithEval = new Function(
+			'__scope__',
+			'with (__scope__) { return eval(__stomp_eval_src__); }',
+		) as (scope: Record<string, unknown>) => unknown;
+	}
+	return sharedCompartmentWithEval;
+}
 const REGEX_PRECEDERS = new Set([
 	'(',
 	'[',
@@ -1294,7 +1553,7 @@ function transformClassicCompartmentScript(
 				else if (c === ']' && inClass) inClass = false;
 				else if (c === '/' && !inClass) {
 					p++;
-					while (p < n && IDENT_CHAR_RE.test(body[p])) p++;
+					while (p < n && isIdentCharCode(body.charCodeAt(p))) p++;
 					return p;
 				}
 				p++;
@@ -1388,7 +1647,7 @@ function transformClassicCompartmentScript(
 				else if (rc === ']' && inClass) inClass = false;
 				else if (rc === '/' && !inClass) {
 					p++;
-					while (p < n && IDENT_CHAR_RE.test(body[p])) p++;
+					while (p < n && isIdentCharCode(body.charCodeAt(p))) p++;
 					break;
 				}
 				p++;
@@ -1428,9 +1687,9 @@ function transformClassicCompartmentScript(
 				p++;
 				continue;
 			}
-			if (IDENT_START_RE.test(c)) {
+			if (isIdentStartCode(body.charCodeAt(p))) {
 				let we = p + 1;
-				while (we < n && IDENT_CHAR_RE.test(body[we])) we++;
+				while (we < n && isIdentCharCode(body.charCodeAt(we))) we++;
 				localPrev = body.slice(p, we);
 				p = we;
 				continue;
@@ -1606,7 +1865,7 @@ function transformClassicCompartmentScript(
 					else if (rc === ']' && inClass) inClass = false;
 					else if (rc === '/' && !inClass) {
 						pos++;
-						while (pos < len && IDENT_CHAR_RE.test(src[pos])) pos++;
+						while (pos < len && isIdentCharCode(src.charCodeAt(pos))) pos++;
 						break;
 					}
 					pos++;
@@ -1619,9 +1878,9 @@ function transformClassicCompartmentScript(
 				pos += 2;
 				continue;
 			}
-			if (IDENT_START_RE.test(c)) {
+			if (isIdentStartCode(src.charCodeAt(pos))) {
 				let we = pos + 1;
-				while (we < len && IDENT_CHAR_RE.test(src[we])) we++;
+				while (we < len && isIdentCharCode(src.charCodeAt(we))) we++;
 				const w = src.slice(pos, we);
 				if (w === 'this' && prev !== '.' && prev !== '?.' && prev !== '#') {
 					const nxt = nextNonWsChar(we);
@@ -1652,9 +1911,9 @@ function transformClassicCompartmentScript(
 	): number => {
 		let p = skipWsAndComments(afterFnKw).pos;
 		if (body[p] === '*') p = skipWsAndComments(p + 1).pos;
-		if (p >= n || !IDENT_START_RE.test(body[p])) return -1;
+		if (p >= n || !isIdentStartCode(body.charCodeAt(p))) return -1;
 		let fnEnd = p + 1;
-		while (fnEnd < n && IDENT_CHAR_RE.test(body[fnEnd])) fnEnd++;
+		while (fnEnd < n && isIdentCharCode(body.charCodeAt(fnEnd))) fnEnd++;
 		const fnName = body.slice(p, fnEnd);
 		const parenStart = skipWsAndComments(fnEnd).pos;
 		const parenEnd = skipBalancedGroup(parenStart, '(', ')');
@@ -1672,9 +1931,9 @@ function transformClassicCompartmentScript(
 
 	const tryRewriteClassDecl = (wordStart: number, wordEnd: number): number => {
 		const namePos = skipWsAndComments(wordEnd).pos;
-		if (namePos >= n || !IDENT_START_RE.test(body[namePos])) return -1;
+		if (namePos >= n || !isIdentStartCode(body.charCodeAt(namePos))) return -1;
 		let nameEnd = namePos + 1;
-		while (nameEnd < n && IDENT_CHAR_RE.test(body[nameEnd])) nameEnd++;
+		while (nameEnd < n && isIdentCharCode(body.charCodeAt(nameEnd))) nameEnd++;
 		const clsName = body.slice(namePos, nameEnd);
 		let p = skipWsAndComments(nameEnd).pos;
 		let pDepth = 0;
@@ -1736,9 +1995,9 @@ function transformClassicCompartmentScript(
 				localPrev = '}';
 				continue;
 			}
-			if (IDENT_START_RE.test(c)) {
+			if (isIdentStartCode(body.charCodeAt(p))) {
 				let we = p + 1;
-				while (we < n && IDENT_CHAR_RE.test(body[we])) we++;
+				while (we < n && isIdentCharCode(body.charCodeAt(we))) we++;
 				localPrev = body.slice(p, we);
 				p = we;
 				continue;
@@ -1869,10 +2128,11 @@ function transformClassicCompartmentScript(
 			continue;
 		}
 
-		if (IDENT_START_RE.test(ch)) {
+		if (isIdentStartCode(body.charCodeAt(i))) {
 			const wordStart = i;
 			let wordEnd = i + 1;
-			while (wordEnd < n && IDENT_CHAR_RE.test(body[wordEnd])) wordEnd++;
+			while (wordEnd < n && isIdentCharCode(body.charCodeAt(wordEnd)))
+				wordEnd++;
 			const word = body.slice(wordStart, wordEnd);
 
 			if (
@@ -1907,7 +2167,7 @@ function transformClassicCompartmentScript(
 						body.startsWith('function', afterAsync.pos)
 					) {
 						const afterFn = afterAsync.pos + 8;
-						if (afterFn >= n || !IDENT_CHAR_RE.test(body[afterFn])) {
+						if (afterFn >= n || !isIdentCharCode(body.charCodeAt(afterFn))) {
 							const hoistedEnd = tryHoistFunctionDecl(wordStart, afterFn);
 							if (hoistedEnd !== -1) {
 								prevToken = '}';
@@ -1937,13 +2197,14 @@ function transformClassicCompartmentScript(
 					let safeToRewrite = true;
 					while (p < n) {
 						p = skipWsAndComments(p).pos;
-						if (p >= n || !IDENT_START_RE.test(body[p])) {
+						if (p >= n || !isIdentStartCode(body.charCodeAt(p))) {
 							safeToRewrite = false;
 							break;
 						}
 						const idStart = p;
 						let idEnd = p + 1;
-						while (idEnd < n && IDENT_CHAR_RE.test(body[idEnd])) idEnd++;
+						while (idEnd < n && isIdentCharCode(body.charCodeAt(idEnd)))
+							idEnd++;
 						const ident = body.slice(idStart, idEnd);
 						p = skipWsAndComments(idEnd, true).pos;
 						if (p < n && body[p] === '=' && body[p + 1] !== '=') {
@@ -2014,9 +2275,9 @@ function transformClassicCompartmentScript(
 									p += 2;
 									continue;
 								}
-								if (IDENT_START_RE.test(rc)) {
+								if (isIdentStartCode(body.charCodeAt(p))) {
 									let re = p + 1;
-									while (re < n && IDENT_CHAR_RE.test(body[re])) re++;
+									while (re < n && isIdentCharCode(body.charCodeAt(re))) re++;
 									rhsLastTok = body.slice(p, re);
 									p = re;
 									continue;
@@ -2042,9 +2303,10 @@ function transformClassicCompartmentScript(
 					}
 				} else if (hasTrailer && (word === 'const' || word === 'let')) {
 					const namePos = skipWsAndComments(wordEnd).pos;
-					if (namePos < n && IDENT_START_RE.test(body[namePos])) {
+					if (namePos < n && isIdentStartCode(body.charCodeAt(namePos))) {
 						let nameEnd = namePos + 1;
-						while (nameEnd < n && IDENT_CHAR_RE.test(body[nameEnd])) nameEnd++;
+						while (nameEnd < n && isIdentCharCode(body.charCodeAt(nameEnd)))
+							nameEnd++;
 						lexicalSyncNames.push(body.slice(namePos, nameEnd));
 					}
 				}
@@ -2147,14 +2409,22 @@ function transformClassicCompartmentScript(
 	}
 
 	edits.sort((a, b) => a.start - b.start);
-	let rewritten = '';
-	let cursor = 0;
-	for (const edit of edits) {
-		if (edit.start < cursor) continue;
-		rewritten += body.slice(cursor, edit.start) + edit.text;
-		cursor = edit.end;
+	let rewritten: string;
+	if (edits.length === 0) {
+		rewritten = body;
+	} else {
+		const chunks: string[] = [];
+		let cursor = 0;
+		for (let ei = 0; ei < edits.length; ei++) {
+			const edit = edits[ei];
+			if (edit.start < cursor) continue;
+			if (edit.start > cursor) chunks.push(body.slice(cursor, edit.start));
+			if (edit.text.length > 0) chunks.push(edit.text);
+			cursor = edit.end;
+		}
+		if (cursor < body.length) chunks.push(body.slice(cursor));
+		rewritten = chunks.join('');
 	}
-	rewritten += body.slice(cursor);
 
 	const hoistPrefix =
 		hoistedFunctionDecls.length > 0 ? `${hoistedFunctionDecls.join('')}\n` : '';
@@ -2323,8 +2593,8 @@ export function createRealmBackend(
 			globalObject: ctx,
 			TypeErrorCtor,
 			SyntaxErrorCtor,
-			compileRaw(code: string, filename = 'stomp-realm.js'): unknown {
-				return new vm.Script(rewriteTypeofDocumentAll(code), { filename });
+			compileRaw(code: string, filename?: string): unknown {
+				return new vm.Script(fastRewriteTypeofDocumentAll(code), { filename });
 			},
 			runCompiled(compiled: unknown): unknown {
 				return (
@@ -2337,7 +2607,7 @@ export function createRealmBackend(
 				).runInContext(ctx, runOpts);
 			},
 			evalRaw(code: string, filename = 'stomp-realm.js'): unknown {
-				const script = new vm.Script(rewriteTypeofDocumentAll(code), {
+				const script = new vm.Script(fastRewriteTypeofDocumentAll(code), {
 					filename,
 				});
 				return script.runInContext(ctx, runOpts);
@@ -2393,7 +2663,7 @@ export function createRealmBackend(
 			TypeErrorCtor: win.TypeError,
 			SyntaxErrorCtor: win.SyntaxError,
 			evalRaw(code: string): unknown {
-				return win.eval(rewriteTypeofDocumentAll(code));
+				return win.eval(fastRewriteTypeofDocumentAll(code));
 			},
 			createWrappedFunction(invoke, name, length) {
 				return wrapperFactory(invoke, name, length);
@@ -2439,8 +2709,10 @@ export function createRealmBackend(
 	}
 
 	let enteringCompartment = false;
+	let pendingEvalPayload: string | null = null;
+	const stackSanitizers = getCompartmentStackSanitizers();
 	const runWithSanitizer = <T>(fn: () => T): T => {
-		const sanitizer = getCompartmentStackSanitizers().get(compartmentGlobal);
+		const sanitizer = stackSanitizers.get(compartmentGlobal);
 		if (!sanitizer) return fn();
 		const ErrorObj = Error as unknown as {
 			prepareStackTrace?: (
@@ -2499,21 +2771,30 @@ export function createRealmBackend(
 			forceStrict ? `'use strict';\n${transformed}` : transformed,
 			filename,
 		);
-		return new Function(
-			'__scope__',
-			`with (__scope__) { return eval(${JSON.stringify(payload)}); }`,
-		) as (scope: Record<string, unknown>) => unknown;
+		return function runWithScope(
+			this: unknown,
+			scope: Record<string, unknown>,
+		) {
+			const prevPayload = pendingEvalPayload;
+			pendingEvalPayload = payload;
+			try {
+				return getCompartmentWithEval().call(this, scope);
+			} finally {
+				pendingEvalPayload = prevPayload;
+			}
+		};
 	};
 
 	const runCompartmentRunner = (
 		runner: (scope: Record<string, unknown>) => unknown,
 	): unknown =>
 		runWithSanitizer(() => {
+			const prevEntering = enteringCompartment;
 			enteringCompartment = true;
 			try {
 				return runner.call(compartmentGlobal, withScopeProxy);
 			} finally {
-				enteringCompartment = false;
+				enteringCompartment = prevEntering;
 			}
 		});
 
@@ -2600,7 +2881,7 @@ export function createRealmBackend(
 		forceStrict: boolean,
 		filename?: string,
 	): unknown => {
-		const normalized = rewriteTypeofDocumentAll(code);
+		const normalized = fastRewriteTypeofDocumentAll(code);
 		const transformed = transformClassicCompartmentScript(
 			normalized,
 			!forceStrict,
@@ -2721,7 +3002,7 @@ export function createRealmBackend(
 			const cacheable = totalLen <= COMPARTMENT_FN_CACHE_MAX_BYTES;
 			let cacheKey = '';
 			if (cacheable) {
-				cacheKey = `${allowSloppyScripts ? '1' : '0'}:${params.length}:${body.length}:${hashContent(`${params}\0${body}`)}`;
+				cacheKey = `${allowSloppyScripts ? '1' : '0'}:${params.length}:${body.length}:${hashContentFast(`${params}\0${body}`)}`;
 				const cached = compartmentFnCache.get(cacheKey);
 				if (cached && cached.params === params && cached.body === body) {
 					compartmentFnCache.delete(cacheKey);
@@ -2923,141 +3204,164 @@ export function createRealmBackend(
 	const resolveCompartmentThis = (v: unknown): unknown =>
 		v === globalThis ? compartmentGlobal : v;
 
-	const compartmentGlobal: Record<string, unknown> = new Proxy(backing, {
-		has(target, prop) {
-			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
-				return true;
-			}
-			if (Reflect.has(target, prop)) {
-				return true;
-			}
-			if (
-				typeof prop === 'string' &&
-				!deletedIntrinsics.has(prop) &&
-				Object.prototype.hasOwnProperty.call(intrinsics, prop)
-			) {
-				return true;
-			}
-			return false;
-		},
-		get(target, prop, receiver) {
-			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
-				return compartmentGlobal;
-			}
-			if (prop in target) {
-				return Reflect.get(target, prop, receiver);
-			}
-			if (
-				typeof prop === 'string' &&
-				!deletedIntrinsics.has(prop) &&
-				Object.prototype.hasOwnProperty.call(intrinsics, prop)
-			) {
-				return intrinsics[prop];
-			}
-			return undefined;
-		},
-		getOwnPropertyDescriptor(target, prop) {
-			const own = Reflect.getOwnPropertyDescriptor(target, prop);
-			if (own !== undefined) {
-				return own;
-			}
-			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
-				return {
-					value: compartmentGlobal,
-					writable: true,
-					enumerable: false,
-					configurable: true,
-				};
-			}
-			if (
-				typeof prop === 'string' &&
-				!deletedIntrinsics.has(prop) &&
-				Object.prototype.hasOwnProperty.call(intrinsics, prop)
-			) {
-				const isLocked = NON_WRITABLE_INTRINSICS.has(prop);
-				return {
-					value: intrinsics[prop],
-					writable: !isLocked,
-					enumerable: false,
-					configurable: !isLocked,
-				};
-			}
-			return undefined;
-		},
-		ownKeys(target) {
-			const keys = new Set<string | symbol>(Reflect.ownKeys(target));
-			keys.add('globalThis');
-			keys.add('self');
-			keys.add('window');
-			for (const k of Object.keys(intrinsics)) {
-				if (!deletedIntrinsics.has(k)) {
-					keys.add(k);
-				}
-			}
-			return Array.from(keys);
-		},
-		defineProperty(target, prop, desc) {
-			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
-				return Reflect.defineProperty(target, prop, desc);
-			}
-			const own = Reflect.getOwnPropertyDescriptor(target, prop);
-			const isSyntheticSelf =
-				prop === 'globalThis' || prop === 'self' || prop === 'window';
-			const isSyntheticIntrinsic =
-				typeof prop === 'string' &&
-				!deletedIntrinsics.has(prop) &&
-				Object.prototype.hasOwnProperty.call(intrinsics, prop);
-			if (own === undefined && (isSyntheticSelf || isSyntheticIntrinsic)) {
-				// OrdinarySetWithOwnDescriptor sees the synthetic descriptor returned by
-				// getOwnPropertyDescriptor and forwards a partial `{ value }` descriptor
-				// to [[DefineOwnProperty]]. Without merging the synthetic defaults here,
-				// backing[prop] would be created with writable/enumerable/configurable
-				// all defaulted to false, causing the next assignment to fail with
-				// "'set' on proxy: trap returned falsish".
-				const baseValue = isSyntheticSelf
-					? compartmentGlobal
-					: intrinsics[prop as string];
-				const isAccessor = 'get' in desc || 'set' in desc;
-				const fullDesc: PropertyDescriptor = isAccessor
-					? {
-							get: desc.get,
-							set: desc.set,
-							enumerable: desc.enumerable ?? false,
-							configurable: desc.configurable ?? true,
-						}
-					: {
-							value: 'value' in desc ? desc.value : baseValue,
-							writable: desc.writable ?? true,
-							enumerable: desc.enumerable ?? false,
-							configurable: desc.configurable ?? true,
+	const useDirectGlobal = initialSandbox === undefined;
+	if (useDirectGlobal) {
+		for (const selfKey of ['globalThis', 'self', 'window'] as const) {
+			Object.defineProperty(backing, selfKey, {
+				value: backing,
+				writable: true,
+				enumerable: false,
+				configurable: true,
+			});
+		}
+		for (const key of Object.keys(intrinsics)) {
+			if (NON_WRITABLE_INTRINSICS.has(key)) continue;
+			Object.defineProperty(backing, key, {
+				value: intrinsics[key],
+				writable: true,
+				enumerable: false,
+				configurable: true,
+			});
+		}
+	}
+
+	const compartmentGlobal: Record<string, unknown> = useDirectGlobal
+		? backing
+		: new Proxy(backing, {
+				has(target, prop) {
+					if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+						return true;
+					}
+					if (Reflect.has(target, prop)) {
+						return true;
+					}
+					if (
+						typeof prop === 'string' &&
+						!deletedIntrinsics.has(prop) &&
+						Object.prototype.hasOwnProperty.call(intrinsics, prop)
+					) {
+						return true;
+					}
+					return false;
+				},
+				get(target, prop, receiver) {
+					if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+						return compartmentGlobal;
+					}
+					if (prop in target) {
+						return Reflect.get(target, prop, receiver);
+					}
+					if (
+						typeof prop === 'string' &&
+						!deletedIntrinsics.has(prop) &&
+						Object.prototype.hasOwnProperty.call(intrinsics, prop)
+					) {
+						return intrinsics[prop];
+					}
+					return undefined;
+				},
+				getOwnPropertyDescriptor(target, prop) {
+					const own = Reflect.getOwnPropertyDescriptor(target, prop);
+					if (own !== undefined) {
+						return own;
+					}
+					if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+						return {
+							value: compartmentGlobal,
+							writable: true,
+							enumerable: false,
+							configurable: true,
 						};
-				return Reflect.defineProperty(target, prop, fullDesc);
-			}
-			const ok = Reflect.defineProperty(target, prop, desc);
-			if (ok && typeof prop === 'string') {
-				deletedIntrinsics.delete(prop);
-			}
-			return ok;
-		},
-		set(target, prop, value) {
-			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
-				return false;
-			}
-			return Reflect.set(target, prop, value, compartmentGlobal);
-		},
-		deleteProperty(target, prop) {
-			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
-				return false;
-			}
-			if (
-				typeof prop === 'string' &&
-				Object.prototype.hasOwnProperty.call(intrinsics, prop)
-			) {
-				deletedIntrinsics.add(prop);
-			}
-			return Reflect.deleteProperty(target, prop);
-		},
-	});
+					}
+					if (
+						typeof prop === 'string' &&
+						!deletedIntrinsics.has(prop) &&
+						Object.prototype.hasOwnProperty.call(intrinsics, prop)
+					) {
+						const isLocked = NON_WRITABLE_INTRINSICS.has(prop);
+						return {
+							value: intrinsics[prop],
+							writable: !isLocked,
+							enumerable: false,
+							configurable: !isLocked,
+						};
+					}
+					return undefined;
+				},
+				ownKeys(target) {
+					const keys = new Set<string | symbol>(Reflect.ownKeys(target));
+					keys.add('globalThis');
+					keys.add('self');
+					keys.add('window');
+					for (const k of Object.keys(intrinsics)) {
+						if (!deletedIntrinsics.has(k)) {
+							keys.add(k);
+						}
+					}
+					return Array.from(keys);
+				},
+				defineProperty(target, prop, desc) {
+					if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+						return Reflect.defineProperty(target, prop, desc);
+					}
+					const own = Reflect.getOwnPropertyDescriptor(target, prop);
+					const isSyntheticSelf =
+						prop === 'globalThis' || prop === 'self' || prop === 'window';
+					const isSyntheticIntrinsic =
+						typeof prop === 'string' &&
+						!deletedIntrinsics.has(prop) &&
+						Object.prototype.hasOwnProperty.call(intrinsics, prop);
+					if (own === undefined && (isSyntheticSelf || isSyntheticIntrinsic)) {
+						// OrdinarySetWithOwnDescriptor sees the synthetic descriptor returned by
+						// getOwnPropertyDescriptor and forwards a partial `{ value }` descriptor
+						// to [[DefineOwnProperty]]. Without merging the synthetic defaults here,
+						// backing[prop] would be created with writable/enumerable/configurable
+						// all defaulted to false, causing the next assignment to fail with
+						// "'set' on proxy: trap returned falsish".
+						const baseValue = isSyntheticSelf
+							? compartmentGlobal
+							: intrinsics[prop as string];
+						const isAccessor = 'get' in desc || 'set' in desc;
+						const fullDesc: PropertyDescriptor = isAccessor
+							? {
+									get: desc.get,
+									set: desc.set,
+									enumerable: desc.enumerable ?? false,
+									configurable: desc.configurable ?? true,
+								}
+							: {
+									value: 'value' in desc ? desc.value : baseValue,
+									writable: desc.writable ?? true,
+									enumerable: desc.enumerable ?? false,
+									configurable: desc.configurable ?? true,
+								};
+						return Reflect.defineProperty(target, prop, fullDesc);
+					}
+					const ok = Reflect.defineProperty(target, prop, desc);
+					if (ok && typeof prop === 'string') {
+						deletedIntrinsics.delete(prop);
+					}
+					return ok;
+				},
+				set(target, prop, value) {
+					if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+						return false;
+					}
+					return Reflect.set(target, prop, value, compartmentGlobal);
+				},
+				deleteProperty(target, prop) {
+					if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+						return false;
+					}
+					if (
+						typeof prop === 'string' &&
+						Object.prototype.hasOwnProperty.call(intrinsics, prop)
+					) {
+						deletedIntrinsics.add(prop);
+					}
+					return Reflect.deleteProperty(target, prop);
+				},
+			});
 
 	// Separate lexical `with` proxy so bare identifier lookups stay captured
 	// inside the compartment while `'X' in globalThis` remains accurate.
@@ -3077,11 +3381,19 @@ export function createRealmBackend(
 				enteringCompartment = false;
 				return eval;
 			}
-			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
-				return compartmentGlobal;
+			if (prop === '__stomp_eval_src__' && pendingEvalPayload !== null) {
+				const src = pendingEvalPayload;
+				pendingEvalPayload = null;
+				return src;
 			}
 			if (typeof prop === 'string' && prop in lexicalEnv) {
 				return lexicalEnv[prop];
+			}
+			if (useDirectGlobal) {
+				return prop in target ? target[prop as string] : undefined;
+			}
+			if (prop === 'globalThis' || prop === 'self' || prop === 'window') {
+				return compartmentGlobal;
 			}
 			if (prop in target) {
 				return Reflect.get(target, prop, compartmentGlobal);
@@ -3110,6 +3422,7 @@ export function createRealmBackend(
 				return false;
 			}
 			if (
+				!useDirectGlobal &&
 				typeof prop === 'string' &&
 				Object.prototype.hasOwnProperty.call(intrinsics, prop)
 			) {
@@ -3143,7 +3456,7 @@ export function createRealmBackend(
 			if (preloweredFn) {
 				return preloweredFn;
 			}
-			const normalized = rewriteTypeofDocumentAll(code);
+			const normalized = fastRewriteTypeofDocumentAll(code);
 			const transformed = transformClassicCompartmentScript(
 				normalized,
 				!strict,
@@ -4140,7 +4453,7 @@ export class StompRealm {
 		reexports?: ParsedReexport[];
 		compiled?: unknown;
 	} {
-		const cacheKey = `${ctx.type}:${ctx.specifier ?? ''}:${sourceText.length}:${hashContent(sourceText)}`;
+		const cacheKey = `${ctx.type}:${ctx.specifier ?? ''}:${sourceText.length}:${hashContentFast(sourceText)}`;
 		const cached = this.#compileCache.get(cacheKey);
 		if (
 			cached !== undefined &&
