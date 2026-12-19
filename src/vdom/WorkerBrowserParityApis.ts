@@ -1664,7 +1664,6 @@ function installHtmlElementProtoParity(
 			nonce: createAttrAccessorDesc('nonce'),
 			autofocus: createAttrAccessorDesc('autofocus', 'boolean'),
 			autocorrect: createSafePropAccessorDesc('autocorrect', false),
-			offsetParent: createSafePropAccessorDesc('offsetParent', null),
 			click: {
 				value: markNative(
 					function click(this: { dispatchEvent?: (e: unknown) => boolean }) {
@@ -1712,6 +1711,13 @@ function installHtmlElementProtoParity(
 		cachedHtmlDescs = descs;
 	}
 	applyMissingDescriptors(htmlProto, cachedHtmlDescs);
+	if (!('offsetParent' in htmlProto)) {
+		defineIfMissing(
+			htmlProto,
+			'offsetParent',
+			createSafePropAccessorDesc('offsetParent', null),
+		);
+	}
 }
 
 function installDocumentProtoParity(

@@ -301,6 +301,9 @@ export interface WorkerDomBridgeOptions {
 	doc: VirtualDocument;
 	styleEngine: ScopedStyleEngine;
 	geometryCache?: LayoutGeometryCache;
+	getExtendedLayout?: (
+		nodeId: number,
+	) => Partial<VirtualGeometryMetrics> | undefined;
 	syncLayout?: (nodeId: number) => VirtualGeometryMetrics | null;
 	mediaBridge?: WorkerMediaBridge;
 	url: string;
@@ -3925,6 +3928,28 @@ export function installWorkerDomGlobals(
 	if (options.syncLayout || options.geometryCache) {
 		const cache = options.geometryCache ?? null;
 		const syncLayout = options.syncLayout ?? null;
+		const getExtendedLayout = options.getExtendedLayout ?? null;
+		const mergeExtendedLayout = (
+			nodeId: number,
+			geom: VirtualGeometryMetrics | null,
+		): VirtualGeometryMetrics | null => {
+			if (!geom || !getExtendedLayout) return geom;
+			const ext = getExtendedLayout(nodeId);
+			if (!ext) return geom;
+			return {
+				...geom,
+				offsetTop: geom.offsetTop ?? ext.offsetTop,
+				offsetLeft: geom.offsetLeft ?? ext.offsetLeft,
+				offsetParentNodeId:
+					geom.offsetParentNodeId !== undefined
+						? geom.offsetParentNodeId
+						: ext.offsetParentNodeId,
+				scrollWidth: geom.scrollWidth ?? ext.scrollWidth,
+				scrollHeight: geom.scrollHeight ?? ext.scrollHeight,
+				clientWidth: geom.clientWidth ?? ext.clientWidth,
+				clientHeight: geom.clientHeight ?? ext.clientHeight,
+			};
+		};
 		syncCache = new Map<
 			number,
 			{ version: number; metrics: VirtualGeometryMetrics | null }
@@ -3933,7 +3958,10 @@ export function installWorkerDomGlobals(
 		doc.setGeometryReader((nodeId) => {
 			if (!syncLayout) {
 				const fromCache = cache ? cache.readGeometry(nodeId) : null;
-				return applyFullViewportCssFallback(nodeId, fromCache);
+				return applyFullViewportCssFallback(
+					nodeId,
+					mergeExtendedLayout(nodeId, fromCache),
+				);
 			}
 			const version = doc._layoutMutationVersion;
 			if (version !== lastSyncVersion) {
@@ -3942,11 +3970,17 @@ export function installWorkerDomGlobals(
 			}
 			const cached = syncCache!.get(nodeId);
 			if (cached && cached.version === version && cached.metrics) {
-				return applyFullViewportCssFallback(nodeId, cached.metrics);
+				return applyFullViewportCssFallback(
+					nodeId,
+					mergeExtendedLayout(nodeId, cached.metrics),
+				);
 			}
 			const fromCache = cache ? cache.readGeometry(nodeId) : null;
 			if (fromCache && cached && cached.version === version) {
-				return applyFullViewportCssFallback(nodeId, fromCache);
+				return applyFullViewportCssFallback(
+					nodeId,
+					mergeExtendedLayout(nodeId, fromCache),
+				);
 			}
 			if (!fromCache || !cached || cached.version !== version) {
 				const live = syncLayout(nodeId);
@@ -3988,10 +4022,14 @@ export function installWorkerDomGlobals(
 					}
 					return applyFullViewportCssFallback(nodeId, live);
 				}
+				const merged = mergeExtendedLayout(nodeId, fromCache);
 				syncCache!.set(nodeId, { version, metrics: fromCache });
-				return applyFullViewportCssFallback(nodeId, fromCache);
+				return applyFullViewportCssFallback(nodeId, merged);
 			}
-			return applyFullViewportCssFallback(nodeId, fromCache);
+			return applyFullViewportCssFallback(
+				nodeId,
+				mergeExtendedLayout(nodeId, fromCache),
+			);
 		});
 	}
 

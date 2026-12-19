@@ -5322,6 +5322,7 @@ export class VdomWorkerRuntime {
 			doc: this.doc,
 			styleEngine: this.styleEngine,
 			geometryCache: this.geometryCache ?? undefined,
+			getExtendedLayout: (nodeId) => this.hostExtendedLayout.get(nodeId),
 			syncLayout,
 			mediaBridge,
 			url: this.url,

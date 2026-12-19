@@ -1160,10 +1160,23 @@ export class VirtualHTMLElement extends VirtualElement {
 			const tag = ancestor.localName;
 			if (tag === 'body') return ancestor;
 			if (tag === 'html') return null;
-			const pos = ancestor.style
-				.getPropertyValue('position')
-				.trim()
-				.toLowerCase();
+			let pos = '';
+			try {
+				const win = doc?._windowObject as {
+					getComputedStyle?: (el: VirtualElement) => {
+						position?: string;
+					} | null;
+				} | null;
+				const computedPos = win?.getComputedStyle?.(ancestor)?.position;
+				if (typeof computedPos === 'string') {
+					pos = computedPos.trim().toLowerCase();
+				}
+			} catch {
+				// Fall back to inline style below.
+			}
+			if (!pos) {
+				pos = ancestor.style.getPropertyValue('position').trim().toLowerCase();
+			}
 			if (pos && pos !== 'static') return ancestor;
 			if (tag === 'td' || tag === 'th' || tag === 'table') return ancestor;
 			ancestor = ancestor.parentElement;

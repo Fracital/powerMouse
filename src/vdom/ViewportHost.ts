@@ -1816,7 +1816,12 @@ export class ViewportHost {
 		Array<Record<string, unknown>>
 	>();
 	private readonly revokedBlobUrls = new Set<string>();
+	private static readonly MAX_DETACHED_MEDIA_NODES = 16;
 	private readonly nodeAttachedMs = new Map<number, number>();
+	private readonly detachedMediaNodes = new Map<
+		number,
+		{ el: HostDOMElementLike; msId: number; at: number }
+	>();
 	private readonly pendingMediaCommands = new Map<
 		number,
 		Array<Record<string, unknown>>
@@ -3307,6 +3312,7 @@ export class ViewportHost {
 		this.pendingSbIds.clear();
 		this.pendingSbCommands.clear();
 		this.nodeAttachedMs.clear();
+		this.detachedMediaNodes.clear();
 		this.pendingMediaCommands.clear();
 		this.pendingMsAttachCommands.clear();
 		this.pendingPlayMediaNodeIds.clear();
@@ -3661,7 +3667,8 @@ export class ViewportHost {
 			}
 			if (count === 1) {
 				const cid = childIds[0];
-				const rawChild = this.getNode(cid);
+				const rawChild =
+					this.getNode(cid) ?? this.restoreDetachedMediaNode(cid);
 				const child = rawChild
 					? this.maybePromoteSvgTitle(parentId, cid, rawChild)
 					: undefined;
@@ -3675,7 +3682,8 @@ export class ViewportHost {
 				let appended = 0;
 				for (let i = 0; i < count; i++) {
 					const cid = childIds[i];
-					const rawChild = this.getNode(cid);
+					const rawChild =
+						this.getNode(cid) ?? this.restoreDetachedMediaNode(cid);
 					const child = rawChild
 						? this.maybePromoteSvgTitle(parentId, cid, rawChild)
 						: undefined;
@@ -4253,6 +4261,69 @@ export class ViewportHost {
 		return removedShadowRootSheets;
 	}
 
+	private disposeDetachedMediaEntry(id: number): void {
+		const entry = this.detachedMediaNodes.get(id);
+		if (!entry) return;
+		this.detachedMediaNodes.delete(id);
+		this.cleanupRemovedNodeId(id);
+	}
+
+	private parkDetachedMediaNode(
+		id: number,
+		el: HostDOMElementLike,
+		msId: number,
+	): void {
+		if (this.detachedMediaNodes.has(id)) {
+			this.detachedMediaNodes.delete(id);
+		}
+		while (
+			this.detachedMediaNodes.size >= ViewportHost.MAX_DETACHED_MEDIA_NODES
+		) {
+			const oldestKey = this.detachedMediaNodes.keys().next().value;
+			if (oldestKey === undefined) break;
+			this.disposeDetachedMediaEntry(oldestKey);
+		}
+		this.detachedMediaNodes.set(id, { el, msId, at: Date.now() });
+		this.nodes.delete(id);
+		if (id >= 0 && id < this.nodeArray.length) {
+			this.nodeArray[id] = undefined;
+			if (id === this.nodeArray.length - 1) {
+				let end = this.nodeArray.length;
+				while (end > 0 && this.nodeArray[end - 1] === undefined) {
+					end--;
+				}
+				this.nodeArray.length = end;
+			}
+		}
+		this.dirtyLayoutNodeIds.delete(id);
+		this.priorityLayoutNodeIds.delete(id);
+		this.observedLayoutNodeIds.delete(id);
+		this.lastLayoutMetrics.delete(id);
+		this.removedLayoutNodeIds.add(id);
+		this.pendingAppends.delete(id);
+		this.pendingChildParent.delete(id);
+	}
+
+	private restoreDetachedMediaNode(
+		nodeId: number,
+	): HostDOMElementLike | undefined {
+		const entry = this.detachedMediaNodes.get(nodeId);
+		if (!entry) return undefined;
+		this.detachedMediaNodes.delete(nodeId);
+		const el = entry.el;
+		this.setNode(nodeId, el, true);
+		this.nodeAttachedMs.set(nodeId, entry.msId);
+		this.mediaNodeIds.add(nodeId);
+		if (!this.nodeTagNames.has(nodeId)) {
+			const tag = (
+				el as unknown as { tagName?: string }
+			).tagName?.toLowerCase();
+			if (tag) this.nodeTagNames.set(nodeId, tag);
+		}
+		this.bindMediaElementListeners(nodeId, el);
+		return el;
+	}
+
 	private cleanupRemovedSubtree(
 		rootId: number,
 		rootNode: HostDOMNodeLike,
@@ -4304,7 +4375,15 @@ export class ViewportHost {
 			this.nodeIds.delete(cur);
 			this.textNodeIds.delete(cur);
 			if (id !== undefined && id > 0) {
-				if (this.cleanupRemovedNodeId(id)) {
+				const activeMsId = this.nodeAttachedMs.get(id);
+				const tag =
+					this.nodeTagNames.get(id) ??
+					(cur.nodeType === 1
+						? (cur as unknown as { tagName?: string }).tagName?.toLowerCase()
+						: undefined);
+				if (activeMsId !== undefined && (tag === 'video' || tag === 'audio')) {
+					this.parkDetachedMediaNode(id, cur as HostDOMElementLike, activeMsId);
+				} else if (this.cleanupRemovedNodeId(id)) {
 					removedShadowRootSheets = true;
 				}
 			}
@@ -5520,6 +5599,9 @@ export class ViewportHost {
 			return;
 		}
 		if (!this.isPopupOrMenuElement(nodeId, node)) return;
+		if (this.pendingAppends.size > 0) {
+			this.flushAllPendingAppends();
+		}
 		this.flushSubtreeLayout(nodeId, node);
 	}
 
@@ -5647,6 +5729,21 @@ export class ViewportHost {
 				}
 				const tag = rawTag.toLowerCase();
 				if (SAFE_TAGS.has(tag)) {
+					if (tag === 'video' || tag === 'audio') {
+						const parked = this.restoreDetachedMediaNode(cmd.nodeId);
+						if (parked) {
+							this.nodeTagNames.set(cmd.nodeId, tag);
+							this.dirtyLayoutNodeIds.add(cmd.nodeId);
+							const queued = this.pendingMediaCommands.get(cmd.nodeId);
+							if (queued && queued.length > 0) {
+								this.pendingMediaCommands.delete(cmd.nodeId);
+								for (const pendingCmd of queued) {
+									this.handleMediaCommand(pendingCmd);
+								}
+							}
+							return;
+						}
+					}
 					const el = SVG_TAGS.has(tag)
 						? typeof this.hostDoc.createElementNS === 'function'
 							? this.hostDoc.createElementNS(
@@ -6333,7 +6430,9 @@ export class ViewportHost {
 			case MUTATION_OP.APPEND: {
 				this.pendingRemovedNodes.delete(cmd.childId);
 				const parent = this.getNode(cmd.parentId);
-				const child = this.getNode(cmd.childId);
+				const child =
+					this.getNode(cmd.childId) ??
+					this.restoreDetachedMediaNode(cmd.childId);
 				if (parent && child && this.shadowRootNodeIds.has(cmd.childId)) {
 					if (this.nativeShadowRoots.has(cmd.childId)) {
 						return;
@@ -6429,7 +6528,9 @@ export class ViewportHost {
 			case MUTATION_OP.INSERT_BEFORE: {
 				this.pendingRemovedNodes.delete(cmd.childId);
 				const parent = this.getNode(cmd.parentId);
-				const rawChild = this.getNode(cmd.childId);
+				const rawChild =
+					this.getNode(cmd.childId) ??
+					this.restoreDetachedMediaNode(cmd.childId);
 				const child = rawChild
 					? this.maybePromoteSvgTitle(cmd.parentId, cmd.childId, rawChild)
 					: undefined;
@@ -6565,6 +6666,13 @@ export class ViewportHost {
 						) {
 							this.syncChildViewportOverflow(cmd.nodeId, node);
 						}
+					}
+					if (
+						lowerName === 'display' ||
+						lowerName === 'visibility' ||
+						lowerName === 'hidden'
+					) {
+						this.maybeFlushPopupLayout(cmd.nodeId, node, 'style');
 					}
 				}
 				return;
@@ -11870,6 +11978,7 @@ export class ViewportHost {
 		this.pendingSbIds.clear();
 		this.pendingSbCommands.clear();
 		this.nodeAttachedMs.clear();
+		this.detachedMediaNodes.clear();
 		this.pendingMediaCommands.clear();
 		this.pendingMsAttachCommands.clear();
 		this.pendingPlayMediaNodeIds.clear();
