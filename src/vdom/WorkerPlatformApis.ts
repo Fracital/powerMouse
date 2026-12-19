@@ -338,6 +338,27 @@ export function installWorkerPlatformApis(
 			const isNativeMessagePort = (val: unknown): val is MessagePort =>
 				typeof MessagePort !== 'undefined' && val instanceof MessagePort;
 
+			const isWorkerOffscreenCanvasLike = (
+				val: unknown,
+			): val is { getNativeOffscreen: () => OffscreenCanvas | null } => {
+				if (!val || typeof val !== 'object') return false;
+				if ('tagName' in val) return false;
+				return (
+					typeof (val as { getNativeOffscreen?: unknown })
+						.getNativeOffscreen === 'function'
+				);
+			};
+
+			const transferredNativePorts = new WeakSet<MessagePort>();
+
+			const markTransferredPorts = (transfers: Transferable[]): void => {
+				for (const item of transfers) {
+					if (isNativeMessagePort(item)) {
+						transferredNativePorts.add(item);
+					}
+				}
+			};
+
 			const bridgeVirtualPortToNative = (
 				vPort: VirtualMessagePort,
 				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
@@ -346,7 +367,10 @@ export function installWorkerPlatformApis(
 			): MessagePort => {
 				const existing = bridgedPorts.get(vPort);
 				if (existing) {
-					if (!nativeTransfers.includes(existing)) {
+					if (
+						!transferredNativePorts.has(existing) &&
+						!nativeTransfers.includes(existing)
+					) {
 						nativeTransfers.push(existing);
 					}
 					return existing;
@@ -374,6 +398,7 @@ export function installWorkerPlatformApis(
 					);
 					if (transfers.length > 0) {
 						ch.port1.postMessage(data, transfers);
+						markTransferredPorts(transfers);
 					} else {
 						ch.port1.postMessage(data);
 					}
@@ -411,6 +436,7 @@ export function installWorkerPlatformApis(
 					);
 					if (transfers.length > 0) {
 						nPort.postMessage(data, transfers);
+						markTransferredPorts(transfers);
 					} else {
 						nPort.postMessage(data);
 					}
@@ -433,6 +459,11 @@ export function installWorkerPlatformApis(
 						nativeToVirtualPorts,
 						nativeTransfers,
 					);
+				}
+				if (isWorkerOffscreenCanvasLike(val)) {
+					const native = val.getNativeOffscreen();
+					if (native && typeof native === 'object') return native;
+					return val;
 				}
 				if (!val || typeof val !== 'object') return val;
 				if (seen.has(val)) return seen.get(val);
@@ -598,14 +629,31 @@ export function installWorkerPlatformApis(
 							this.bridgedPorts,
 							this.nativeToVirtualPorts,
 						);
-						this.dispatchEvent(
-							new MessageEvent('message', {
-								data,
-								origin: ev.origin,
-								lastEventId: ev.lastEventId,
-								ports: ev.ports ? [...ev.ports] : [],
-							}),
-						);
+						const bridgedPorts = ev.ports
+							? Array.from(ev.ports, (port) =>
+									isNativeMessagePort(port)
+										? bridgeNativePortToVirtual(
+												port,
+												this.bridgedPorts,
+												this.nativeToVirtualPorts,
+											)
+										: port,
+								)
+							: [];
+						const msgEvent = new MessageEvent('message', {
+							data,
+							origin: ev.origin,
+							lastEventId: ev.lastEventId,
+							ports: [],
+						});
+						if (bridgedPorts.length > 0) {
+							Object.defineProperty(msgEvent, 'ports', {
+								value: Object.freeze(bridgedPorts),
+								enumerable: true,
+								configurable: true,
+							});
+						}
+						this.dispatchEvent(msgEvent);
 					};
 					this.nativeWorker.onmessageerror = (ev) => {
 						if (this.terminated) return;
@@ -744,6 +792,15 @@ export function installWorkerPlatformApis(
 								this.nativeToVirtualPorts,
 								nativeTransfers,
 							);
+						} else if (isWorkerOffscreenCanvasLike(item)) {
+							const native = item.getNativeOffscreen();
+							if (
+								native &&
+								typeof native === 'object' &&
+								!nativeTransfers.includes(native as Transferable)
+							) {
+								nativeTransfers.push(native as Transferable);
+							}
 						} else if (item && typeof item === 'object') {
 							if (!nativeTransfers.includes(item as Transferable)) {
 								nativeTransfers.push(item as Transferable);
@@ -752,6 +809,7 @@ export function installWorkerPlatformApis(
 					}
 					if (nativeTransfers.length > 0) {
 						this.nativeWorker.postMessage(payload, nativeTransfers);
+						markTransferredPorts(nativeTransfers);
 					} else {
 						this.nativeWorker.postMessage(payload);
 					}

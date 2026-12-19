@@ -532,13 +532,13 @@ class BridgePageTransitionEvent extends VirtualEvent {
 	}
 }
 
-interface BridgeAnimationEventInit extends VirtualEventInit {
+export interface BridgeAnimationEventInit extends VirtualEventInit {
 	animationName?: string;
 	elapsedTime?: number;
 	pseudoElement?: string;
 }
 
-class BridgeAnimationEvent extends VirtualEvent {
+export class BridgeAnimationEvent extends VirtualEvent {
 	readonly animationName: string;
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
@@ -554,13 +554,13 @@ class BridgeAnimationEvent extends VirtualEvent {
 	}
 }
 
-interface BridgeTransitionEventInit extends VirtualEventInit {
+export interface BridgeTransitionEventInit extends VirtualEventInit {
 	propertyName?: string;
 	elapsedTime?: number;
 	pseudoElement?: string;
 }
 
-class BridgeTransitionEvent extends VirtualEvent {
+export class BridgeTransitionEvent extends VirtualEvent {
 	readonly propertyName: string;
 	readonly elapsedTime: number;
 	readonly pseudoElement: string;
@@ -1311,11 +1311,18 @@ function createBridgeDOMException(message: string, name: string): Error {
 	return err;
 }
 
-function safeClone<T>(value: T): T {
+function safeClone<T>(
+	value: T,
+	seen = new WeakMap<object, unknown>(),
+	isRoot = true,
+): T {
 	if (value === null || value === undefined || typeof value !== 'object') {
 		return value;
 	}
-	if (typeof structuredClone === 'function') {
+	if (seen.has(value as object)) {
+		return seen.get(value as object) as T;
+	}
+	if (isRoot && typeof structuredClone === 'function') {
 		try {
 			return structuredClone(value);
 		} catch {
@@ -1324,11 +1331,35 @@ function safeClone<T>(value: T): T {
 	}
 	if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
 	if (Array.isArray(value)) {
-		return value.map((item) => safeClone(item)) as unknown as T;
+		const out: unknown[] = [];
+		seen.set(value as object, out);
+		for (let i = 0; i < value.length; i++) {
+			try {
+				out[i] = safeClone(value[i], seen, false);
+			} catch {
+				out[i] = undefined;
+			}
+		}
+		return out as unknown as T;
 	}
 	const out: Record<string, unknown> = {};
-	for (const key of Object.keys(value as Record<string, unknown>)) {
-		out[key] = safeClone((value as Record<string, unknown>)[key]);
+	seen.set(value as object, out);
+	let keys: string[];
+	try {
+		keys = Object.keys(value as Record<string, unknown>);
+	} catch {
+		return out as T;
+	}
+	for (const key of keys) {
+		try {
+			out[key] = safeClone(
+				(value as Record<string, unknown>)[key],
+				seen,
+				false,
+			);
+		} catch {
+			// Skip properties whose getter throws or cannot be cloned.
+		}
 	}
 	return out as T;
 }
@@ -3261,6 +3292,19 @@ const BRIDGE_MOUSE_EVENT_TYPES = new Set([
 ]);
 
 const BRIDGE_KEY_EVENT_TYPES = new Set(['keydown', 'keyup', 'keypress']);
+const BRIDGE_TRANSITION_EVENT_TYPES = new Set([
+	'transitionrun',
+	'transitionstart',
+	'transitionend',
+	'transitioncancel',
+]);
+const BRIDGE_ANIMATION_EVENT_TYPES = new Set([
+	'animationstart',
+	'animationiteration',
+	'animationend',
+	'animationcancel',
+]);
+const BRIDGE_TOGGLE_EVENT_TYPES = new Set(['beforetoggle', 'toggle']);
 
 function deriveBridgeLegacyKeyCode(key?: string, code?: string): number {
 	if (code) {
@@ -6225,6 +6269,51 @@ export function installWorkerDomGlobals(
 			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
+		if (BRIDGE_TRANSITION_EVENT_TYPES.has(type)) {
+			const vEvent = new BridgeTransitionEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				propertyName:
+					typeof ev.propertyName === 'string' ? ev.propertyName : '',
+				elapsedTime:
+					typeof ev.elapsedTime === 'number' && Number.isFinite(ev.elapsedTime)
+						? ev.elapsedTime
+						: 0,
+				pseudoElement:
+					typeof ev.pseudoElement === 'string' ? ev.pseudoElement : '',
+			});
+			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
+		}
+
+		if (BRIDGE_ANIMATION_EVENT_TYPES.has(type)) {
+			const vEvent = new BridgeAnimationEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				animationName:
+					typeof ev.animationName === 'string' ? ev.animationName : '',
+				elapsedTime:
+					typeof ev.elapsedTime === 'number' && Number.isFinite(ev.elapsedTime)
+						? ev.elapsedTime
+						: 0,
+				pseudoElement:
+					typeof ev.pseudoElement === 'string' ? ev.pseudoElement : '',
+			});
+			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
+		}
+
+		if (BRIDGE_TOGGLE_EVENT_TYPES.has(type)) {
+			const vEvent = new VirtualToggleEvent(type, {
+				bubbles,
+				cancelable,
+				composed,
+				oldState: typeof ev.oldState === 'string' ? ev.oldState : '',
+				newState: typeof ev.newState === 'string' ? ev.newState : '',
+			});
+			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
+		}
+
 		if (type === 'selectionchange') {
 			const res = eventTarget.dispatchEvent(
 				new VirtualEvent('selectionchange', {
@@ -6694,8 +6783,14 @@ export function installWorkerDomGlobals(
 				}
 				nextUrl = resolved.href;
 			}
+			let clonedState: unknown;
+			try {
+				clonedState = safeClone(state);
+			} catch {
+				clonedState = null;
+			}
 			historyStack.length = historyIndex + 1;
-			historyStack.push({ state: safeClone(state), url: nextUrl });
+			historyStack.push({ state: clonedState, url: nextUrl });
 			historyIndex = historyStack.length - 1;
 			updateUrlState(nextUrl);
 		},
@@ -6715,8 +6810,14 @@ export function installWorkerDomGlobals(
 				}
 				nextUrl = resolved.href;
 			}
+			let clonedState: unknown;
+			try {
+				clonedState = safeClone(state);
+			} catch {
+				clonedState = null;
+			}
 			historyStack[historyIndex] = {
-				state: safeClone(state),
+				state: clonedState,
 				url: nextUrl,
 			};
 			updateUrlState(nextUrl, { replace: true });

@@ -112,6 +112,12 @@ export interface ForwardedViewportEvent {
 	data?: string | null;
 	scrollTop?: number;
 	scrollLeft?: number;
+	propertyName?: string;
+	animationName?: string;
+	elapsedTime?: number;
+	pseudoElement?: string;
+	newState?: string;
+	oldState?: string;
 	touches?: ForwardedTouchPoint[];
 	targetTouches?: ForwardedTouchPoint[];
 	changedTouches?: ForwardedTouchPoint[];
@@ -476,6 +482,16 @@ const DEFAULT_FORWARDED_EVENTS = [
 	'focus',
 	'blur',
 	'scroll',
+	'transitionrun',
+	'transitionstart',
+	'transitionend',
+	'transitioncancel',
+	'animationstart',
+	'animationiteration',
+	'animationend',
+	'animationcancel',
+	'beforetoggle',
+	'toggle',
 ];
 
 const NODE_ID_ATTR = 'data-stomp-nid';
@@ -3499,40 +3515,7 @@ export class ViewportHost {
 			if (open) {
 				node.showPopover?.();
 				if (nodeId > 0) {
-					this.dirtyLayoutNodeIds.add(nodeId);
-					this.priorityLayoutNodeIds.add(nodeId);
-					const queue: HostDOMNodeLike[] = [node];
-					let visited = 0;
-					while (queue.length > 0 && visited < 64) {
-						const cur = queue.shift() as
-							| (HostDOMNodeLike & {
-									children?: ArrayLike<HostDOMElementLike>;
-							  })
-							| undefined;
-						if (!cur) continue;
-						visited += 1;
-						const curId = this.nodeIds.get(cur);
-						if (curId !== undefined && curId > 0) {
-							this.dirtyLayoutNodeIds.add(curId);
-							this.priorityLayoutNodeIds.add(curId);
-						}
-						const children = cur.children;
-						if (children && typeof children.length === 'number') {
-							for (
-								let i = 0;
-								i < children.length && visited + queue.length < 64;
-								i++
-							) {
-								queue.push(children[i]);
-							}
-						}
-					}
-					if (
-						!this.renderBlocked &&
-						(this.geometryCache || this.onLayoutSync)
-					) {
-						this.syncDirtyLayouts(true);
-					}
+					this.flushSubtreeLayout(nodeId, node);
 				}
 			} else {
 				node.hidePopover?.();
@@ -5474,6 +5457,72 @@ export class ViewportHost {
 		setElementClassName(node, nextClass, this.svgNodeIds.has(nodeId));
 	}
 
+	private isPopupOrMenuElement(
+		nodeId: number,
+		node: HostDOMElementLike,
+	): boolean {
+		const tag = this.nodeTagNames.get(nodeId) ?? '';
+		if (tag === 'g-popup' || tag === 'g-menu') return true;
+		if (typeof node.getAttribute !== 'function') return false;
+		if (node.getAttribute('role') === 'menu') return true;
+		const jsaction = node.getAttribute('jsaction');
+		if (jsaction !== null && jsaction !== undefined) return true;
+		const ariaHasPopup = node.getAttribute('aria-haspopup');
+		if (ariaHasPopup !== null && ariaHasPopup !== undefined) return true;
+		return false;
+	}
+
+	private flushSubtreeLayout(nodeId: number, node: HostDOMElementLike): void {
+		this.dirtyLayoutNodeIds.add(nodeId);
+		this.priorityLayoutNodeIds.add(nodeId);
+		const queue: HostDOMNodeLike[] = [node];
+		let visited = 0;
+		while (queue.length > 0 && visited < 64) {
+			const cur = queue.shift() as
+				| (HostDOMNodeLike & {
+						children?: ArrayLike<HostDOMElementLike>;
+				  })
+				| undefined;
+			if (!cur) continue;
+			visited += 1;
+			const curId = this.nodeIds.get(cur);
+			if (curId !== undefined && curId > 0) {
+				this.dirtyLayoutNodeIds.add(curId);
+				this.priorityLayoutNodeIds.add(curId);
+			}
+			const children = cur.children;
+			if (children && typeof children.length === 'number') {
+				for (
+					let i = 0;
+					i < children.length && visited + queue.length < 64;
+					i++
+				) {
+					queue.push(children[i]);
+				}
+			}
+		}
+		if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
+			this.syncDirtyLayouts(true);
+		}
+	}
+
+	private maybeFlushPopupLayout(
+		nodeId: number,
+		node: HostDOMElementLike,
+		attrLower: string,
+	): void {
+		if (
+			attrLower !== 'hidden' &&
+			attrLower !== 'aria-expanded' &&
+			attrLower !== 'class' &&
+			attrLower !== 'style'
+		) {
+			return;
+		}
+		if (!this.isPopupOrMenuElement(nodeId, node)) return;
+		this.flushSubtreeLayout(nodeId, node);
+	}
+
 	private removeClassAttr(
 		nodeId: number,
 		node: HostDOMElementLike,
@@ -5704,6 +5753,7 @@ export class ViewportHost {
 				if (rawName === this.nodeIdAttr) return;
 				if (rawName === 'class') {
 					this.applyClassAttr(cmd.nodeId, node, cmd.value);
+					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 					return;
 				}
 				const attrLower = rawName.toLowerCase();
@@ -5742,6 +5792,7 @@ export class ViewportHost {
 				}
 				if (attrLower === 'class') {
 					this.applyClassAttr(cmd.nodeId, node, cmd.value);
+					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 					return;
 				}
 				if (attrLower === 'style') {
@@ -5755,6 +5806,7 @@ export class ViewportHost {
 						isHtmlRoot,
 					);
 					node.setAttribute(rawName, safeStyle);
+					this.maybeFlushPopupLayout(cmd.nodeId, node, 'style');
 					if (this.collapsedNodeIds.has(cmd.nodeId)) {
 						node.style.setProperty('display', 'none', 'important');
 					}
@@ -5855,6 +5907,7 @@ export class ViewportHost {
 						return;
 					}
 					node.setAttribute(outName, cmd.value);
+					this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 					if (
 						this.childViewports.has(cmd.nodeId) &&
 						(attrLower === 'width' ||
@@ -6168,6 +6221,7 @@ export class ViewportHost {
 				} else {
 					node.setAttribute(outName, outValue);
 				}
+				this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 				if (attrLower === 'src' && nodeTag === 'img') {
 					this.bindHostImageLoadListeners(cmd.nodeId, node, outValue);
 				}
@@ -6184,6 +6238,7 @@ export class ViewportHost {
 				if (rawName === this.nodeIdAttr) return;
 				if (rawName === 'class') {
 					this.removeClassAttr(cmd.nodeId, node, rawName);
+					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 					return;
 				}
 				const attrLower = rawName.toLowerCase();
@@ -6196,6 +6251,7 @@ export class ViewportHost {
 				}
 				if (attrLower === 'class') {
 					this.removeClassAttr(cmd.nodeId, node, rawName);
+					this.maybeFlushPopupLayout(cmd.nodeId, node, 'class');
 				} else {
 					if (
 						SINGLE_URL_ATTRS.has(attrLower) ||
@@ -6233,6 +6289,7 @@ export class ViewportHost {
 						}
 					} else {
 						node.removeAttribute(outName);
+						this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
 						if (
 							attrLower === 'style' &&
 							this.collapsedNodeIds.has(cmd.nodeId)
@@ -8488,7 +8545,10 @@ export class ViewportHost {
 			try {
 				const path = rawEvent.composedPath();
 				if (Array.isArray(path)) {
-					return path.includes(this.shadowRoot);
+					return (
+						path.includes(this.shadowRoot) ||
+						(Boolean(this.hostEl) && path.includes(this.hostEl))
+					);
 				}
 			} catch {
 				// Fall through to target check.
@@ -8496,6 +8556,7 @@ export class ViewportHost {
 		}
 		return (
 			rawEvent?.target === this.shadowRoot ||
+			(Boolean(this.hostEl) && rawEvent?.target === this.hostEl) ||
 			(Boolean(rawEvent?.target) && this.nodeIds.has(rawEvent.target))
 		);
 	}
@@ -9049,6 +9110,24 @@ export class ViewportHost {
 				}
 				if (Number.isFinite(rawEvent?.deltaMode)) {
 					forwarded.deltaMode = rawEvent.deltaMode;
+				}
+				if (typeof rawEvent?.propertyName === 'string') {
+					forwarded.propertyName = rawEvent.propertyName;
+				}
+				if (typeof rawEvent?.animationName === 'string') {
+					forwarded.animationName = rawEvent.animationName;
+				}
+				if (Number.isFinite(rawEvent?.elapsedTime)) {
+					forwarded.elapsedTime = rawEvent.elapsedTime;
+				}
+				if (typeof rawEvent?.pseudoElement === 'string') {
+					forwarded.pseudoElement = rawEvent.pseudoElement;
+				}
+				if (typeof rawEvent?.newState === 'string') {
+					forwarded.newState = rawEvent.newState;
+				}
+				if (typeof rawEvent?.oldState === 'string') {
+					forwarded.oldState = rawEvent.oldState;
 				}
 				if (this.pendingMoveEvents.size > 0) {
 					this.flushPendingMoveEvents();
@@ -10225,10 +10304,12 @@ export class ViewportHost {
 					return;
 				}
 				const elWithSrc = el as unknown as { src: string };
-				if (
-					this.nodeAttachedMs.get(nodeId) === msId &&
-					elWithSrc.src === blobUrl
-				) {
+				if (elWithSrc.src === blobUrl) {
+					if (this.nodeAttachedMs.get(nodeId) !== msId) {
+						this.nodeAttachedMs.set(nodeId, msId);
+						this.mediaNodeIds.add(nodeId);
+						this.bindMediaElementListeners(nodeId, el);
+					}
 					return;
 				}
 				this.bumpAttrGen(nodeId, 'media_src');

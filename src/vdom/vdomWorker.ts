@@ -52,6 +52,7 @@ import {
 	VirtualEventTarget,
 	VirtualNode,
 	VirtualShadowRoot,
+	VirtualToggleEvent,
 	type DocumentMutationEvent,
 	type VirtualGeometryMetrics,
 } from './VirtualDOM';
@@ -74,9 +75,11 @@ import {
 } from './WireProtocol';
 import {
 	bindWorkerDomToRealm,
+	BridgeAnimationEvent,
 	BridgeClipboardEvent,
 	BridgeDataTransfer,
 	BridgeDragEvent,
+	BridgeTransitionEvent,
 	type HostScreenMetadata,
 	type WorkerBinaryFetchFn,
 	type WorkerBinaryFetchResult,
@@ -2619,6 +2622,19 @@ const DRAG_EVENT_TYPES = new Set([
 	'drop',
 ]);
 const CLIPBOARD_EVENT_TYPES = new Set(['copy', 'cut', 'paste']);
+const TRANSITION_EVENT_TYPES = new Set([
+	'transitionrun',
+	'transitionstart',
+	'transitionend',
+	'transitioncancel',
+]);
+const ANIMATION_EVENT_TYPES = new Set([
+	'animationstart',
+	'animationiteration',
+	'animationend',
+	'animationcancel',
+]);
+const TOGGLE_EVENT_TYPES = new Set(['beforetoggle', 'toggle']);
 
 function buildTrustedDomEvent(
 	ev: ForwardedViewportEvent & Record<string, unknown>,
@@ -2873,6 +2889,41 @@ function buildTrustedDomEvent(
 			composed,
 			view,
 			relatedTarget,
+		});
+	} else if (TRANSITION_EVENT_TYPES.has(type)) {
+		event = new BridgeTransitionEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			propertyName: typeof ev.propertyName === 'string' ? ev.propertyName : '',
+			elapsedTime:
+				typeof ev.elapsedTime === 'number' && Number.isFinite(ev.elapsedTime)
+					? ev.elapsedTime
+					: 0,
+			pseudoElement:
+				typeof ev.pseudoElement === 'string' ? ev.pseudoElement : '',
+		});
+	} else if (ANIMATION_EVENT_TYPES.has(type)) {
+		event = new BridgeAnimationEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			animationName:
+				typeof ev.animationName === 'string' ? ev.animationName : '',
+			elapsedTime:
+				typeof ev.elapsedTime === 'number' && Number.isFinite(ev.elapsedTime)
+					? ev.elapsedTime
+					: 0,
+			pseudoElement:
+				typeof ev.pseudoElement === 'string' ? ev.pseudoElement : '',
+		});
+	} else if (TOGGLE_EVENT_TYPES.has(type)) {
+		event = new VirtualToggleEvent(type, {
+			bubbles,
+			cancelable,
+			composed,
+			oldState: typeof ev.oldState === 'string' ? ev.oldState : '',
+			newState: typeof ev.newState === 'string' ? ev.newState : '',
 		});
 	} else if (
 		clientX !== undefined ||
