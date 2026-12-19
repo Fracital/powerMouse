@@ -3708,6 +3708,8 @@ export interface VirtualWorkerOptions {
 	scriptSource?: string;
 	/** Custom loader returning worker source text for a resolved script URL. */
 	scriptLoader?: (url: string) => string | Promise<string>;
+	/** Optional synchronous loader used by self.importScripts() inside VirtualWorker. */
+	syncScriptLoader?: (url: string) => string;
 	/** Synchronous resolver for blob: URLs so immediate URL.revokeObjectURL() after new Worker(blobUrl) still loads. */
 	resolveBlobUrl?: (url: string) => Blob | undefined;
 	/** Snapshot of creator window.navigator fields to expose as self.navigator inside the worker. */
@@ -4009,7 +4011,8 @@ const WORKER_REALM_BOOTSTRAP = `
 	hostPerfNow,
 	hostGetRandomHex,
 	hostAtob,
-	hostBtoa
+	hostBtoa,
+	hostImportScripts
 ) {
 	const msgCodec = ${STRUCTURED_MSG_CODEC_SOURCE};
 	const listeners = new Map();
@@ -4044,6 +4047,29 @@ const WORKER_REALM_BOOTSTRAP = `
 	};
 	self.close = function close() {
 		onClose();
+	};
+	self.importScripts = function importScripts() {
+		if (arguments.length === 0) return;
+		const urls = [];
+		for (let i = 0; i < arguments.length; i++) {
+			urls.push(String(arguments[i]));
+		}
+		if (typeof hostImportScripts !== 'function') {
+			const err = new Error(
+				"Failed to execute 'importScripts' on 'WorkerGlobalScope': no synchronous script loader is configured.",
+			);
+			err.name = 'NetworkError';
+			throw err;
+		}
+		const errMsg = hostImportScripts(JSON.stringify(urls));
+		if (typeof errMsg === 'string' && errMsg.length > 0) {
+			const colon = errMsg.indexOf(':');
+			const name = colon !== -1 ? errMsg.slice(0, colon) : 'NetworkError';
+			const message = colon !== -1 ? errMsg.slice(colon + 1) : errMsg;
+			const err = new Error(message);
+			err.name = name || 'NetworkError';
+			throw err;
+		}
 	};
 	self.addEventListener = function addEventListener(type, fn) {
 		if (typeof fn !== 'function') return;
@@ -4458,6 +4484,7 @@ export class VirtualWorker extends VirtualEventTarget {
 					hostGetRandomHex: (len: number) => string,
 					hostAtob: (s: string) => string,
 					hostBtoa: (s: string) => string,
+					hostImportScripts: (urlsJson: string) => string,
 				) => (serialized: string) => void;
 
 				let navJson = '{}';
@@ -4581,6 +4608,60 @@ export class VirtualWorker extends VirtualEventTarget {
 					},
 					(s: string) => (typeof atob === 'function' ? atob(s) : ''),
 					(s: string) => (typeof btoa === 'function' ? btoa(s) : ''),
+					(urlsJson: string) => {
+						if (this.#terminated) return '';
+						let rawUrls: string[] = [];
+						try {
+							const parsed = JSON.parse(urlsJson);
+							if (Array.isArray(parsed)) {
+								rawUrls = parsed.map((u) => String(u));
+							}
+						} catch {
+							return "SyntaxError:Failed to execute 'importScripts' on 'WorkerGlobalScope': Invalid URL list.";
+						}
+						const resolvedUrls: string[] = [];
+						for (const raw of rawUrls) {
+							try {
+								resolvedUrls.push(new URL(raw, this.scriptURL).href);
+							} catch {
+								return `SyntaxError:Failed to execute 'importScripts' on 'WorkerGlobalScope': The URL '${raw}' is invalid.`;
+							}
+						}
+						const sources: string[] = [];
+						for (const resolvedUrl of resolvedUrls) {
+							try {
+								let loaded: unknown;
+								if (typeof options?.syncScriptLoader === 'function') {
+									loaded = options.syncScriptLoader(resolvedUrl);
+								} else if (typeof options?.scriptLoader === 'function') {
+									loaded = options.scriptLoader(resolvedUrl);
+								} else {
+									return `NetworkError:Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${resolvedUrl}' failed to load (no synchronous script loader).`;
+								}
+								if (typeof loaded === 'string') {
+									sources.push(loaded);
+								} else {
+									if (
+										loaded &&
+										typeof (loaded as Promise<unknown>).catch === 'function'
+									) {
+										(loaded as Promise<unknown>).catch(() => {});
+									}
+									return `NetworkError:Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${resolvedUrl}' failed to load (loader is asynchronous).`;
+								}
+							} catch (err) {
+								const msg = err instanceof Error ? err.message : String(err);
+								const name =
+									err instanceof Error && err.name ? err.name : 'NetworkError';
+								return `${name}:Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '${resolvedUrl}' failed to load (${msg}).`;
+							}
+						}
+						for (const chunk of sources) {
+							if (this.#terminated || !this.#realm) break;
+							this.#realm.evaluate(`${chunk}\n;undefined;`);
+						}
+						return '';
+					},
 				);
 
 				this.#deliverToRealm = deliver;

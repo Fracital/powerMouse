@@ -59,6 +59,7 @@ export interface WorkerPlatformApisOptions {
 	signalingContext?: VirtualRTCSignalingContext;
 	initialPermissions?: Record<string, VirtualPermissionState>;
 	scriptLoader?: (url: string) => string | Promise<string>;
+	syncScriptLoader?: (url: string) => string;
 	resolveBlobUrl?: (url: string) => Blob | undefined;
 	getNavigatorSnapshot?: () => Record<string, unknown>;
 }
@@ -1046,6 +1047,8 @@ export function installWorkerPlatformApis(
 						...workerOptions,
 						origin: workerOptions?.origin ?? origin,
 						scriptLoader: workerOptions?.scriptLoader ?? defaultScriptLoader,
+						syncScriptLoader:
+							workerOptions?.syncScriptLoader ?? options.syncScriptLoader,
 						resolveBlobUrl:
 							workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl,
 						navigatorSnapshot:

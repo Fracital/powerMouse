@@ -4578,6 +4578,7 @@ export function installWorkerDomGlobals(
 								method?: string;
 								headers?: HeadersInit;
 								body?: unknown;
+								bodyUsed?: boolean;
 								credentials?: RequestCredentials;
 								redirect?: RequestRedirect;
 								mode?: RequestMode;
@@ -4602,24 +4603,38 @@ export function installWorkerDomGlobals(
 				);
 				let bodyPayload: string | Uint8Array | undefined;
 				let inferredContentType: string | undefined;
+				const upperMethod =
+					typeof method === 'string' ? method.toUpperCase() : 'GET';
 				if (init?.body !== undefined && init?.body !== null) {
 					const normalized = await normalizeFetchBody(init.body);
 					bodyPayload = normalized.body;
 					inferredContentType = normalized.contentType;
 				} else if (
 					inputReq &&
-					inputReq.body !== undefined &&
-					inputReq.body !== null &&
-					method !== 'GET' &&
-					method !== 'HEAD'
+					upperMethod !== 'GET' &&
+					upperMethod !== 'HEAD' &&
+					inputReq.bodyUsed !== true &&
+					(inputReq.body !== null || !('body' in inputReq))
 				) {
-					const cloned =
-						typeof inputReq.clone === 'function' ? inputReq.clone() : inputReq;
-					if (typeof cloned.arrayBuffer === 'function') {
+					// Firefox does not expose Request.prototype.body (returns undefined
+					// and `'body' in req` is false), so probe clone().arrayBuffer() for
+					// non-GET/HEAD requests instead of dropping the body.
+					const hasExplicitBody =
+						inputReq.body !== undefined && inputReq.body !== null;
+					if (hasExplicitBody || !('body' in inputReq)) {
 						try {
-							bodyPayload = new Uint8Array(await cloned.arrayBuffer());
+							const cloned =
+								typeof inputReq.clone === 'function'
+									? inputReq.clone()
+									: inputReq;
+							if (typeof cloned.arrayBuffer === 'function') {
+								const bytes = new Uint8Array(await cloned.arrayBuffer());
+								if (hasExplicitBody || bytes.byteLength > 0) {
+									bodyPayload = bytes;
+								}
+							}
 						} catch {
-							// Ignore already-consumed Request bodies.
+							// Ignore already-consumed or non-cloneable Request bodies.
 						}
 					}
 				}

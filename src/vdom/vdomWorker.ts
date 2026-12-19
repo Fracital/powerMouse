@@ -5103,6 +5103,8 @@ export class VdomWorkerRuntime {
 					if (!this.syncLayoutBuffer || this.disposed) return null;
 					if (this.mutationRing && this.pendingMutationCount > 0) {
 						this.flushMutations();
+					} else {
+						this.drainPendingAdoptedSheetSyncs();
 					}
 					const ctrl = new Int32Array(this.syncLayoutBuffer, 0, 16);
 					const payload = new Uint8Array(
@@ -5498,7 +5500,11 @@ export class VdomWorkerRuntime {
 			onObserveLayout: (nodeId, observe) => {
 				if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
 				if (observe) {
-					this.flushMutations();
+					if (this.mutationRing && this.pendingMutationCount > 0) {
+						this.flushMutations();
+					} else {
+						this.drainPendingAdoptedSheetSyncs();
+					}
 				}
 				this.send(
 					WIRE_OP.CUSTOM,
@@ -5568,7 +5574,11 @@ export class VdomWorkerRuntime {
 					if (name) entry.name = name;
 				}
 				if (entry.emitted || (node && node.isConnected)) {
-					this.flushMutations();
+					if (this.mutationRing && this.pendingMutationCount > 0) {
+						this.flushMutations();
+					} else {
+						this.drainPendingAdoptedSheetSyncs();
+					}
 					entry.emitted = true;
 					this.emitChildFrameNavigate(nodeId, entry);
 				}
@@ -6965,7 +6975,11 @@ export class VdomWorkerRuntime {
 							sheetId,
 							cssText: `/*@stomp-base:${safeBase}*/\n${resolvedCss}`,
 						});
+						if (this.mutationRing && this.pendingMutationCount > 0) {
 						this.flushMutations();
+					} else {
+						this.drainPendingAdoptedSheetSyncs();
+					}
 					});
 				}
 			}
@@ -7121,7 +7135,11 @@ export class VdomWorkerRuntime {
 					scriptEl.dispatchEvent(
 						new VirtualEvent('load', { bubbles: false, cancelable: false }),
 					);
-					this.flushMutations();
+					if (this.mutationRing && this.pendingMutationCount > 0) {
+						this.flushMutations();
+					} else {
+						this.drainPendingAdoptedSheetSyncs();
+					}
 				});
 				continue;
 			}
@@ -8023,7 +8041,11 @@ export class VdomWorkerRuntime {
 					scriptEl.dispatchEvent(
 						new VirtualEvent('error', { bubbles: false, cancelable: false }),
 					);
-					this.flushMutations();
+					if (this.mutationRing && this.pendingMutationCount > 0) {
+						this.flushMutations();
+					} else {
+						this.drainPendingAdoptedSheetSyncs();
+					}
 					return;
 				}
 				const code = res.code;
@@ -8319,7 +8341,11 @@ export class VdomWorkerRuntime {
 			if (namedIframe) {
 				if (method === 'GET' && !body) {
 					namedIframe.setAttribute('src', targetUrl);
-					this.flushMutations();
+					if (this.mutationRing && this.pendingMutationCount > 0) {
+						this.flushMutations();
+					} else {
+						this.drainPendingAdoptedSheetSyncs();
+					}
 					return;
 				}
 				this.flushMutations();
@@ -9224,6 +9250,30 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private markSubtreeLayoutDirty(nodeId: number, maxNodes = 64): void {
+		const mark = this.domBridge?.markLayoutDirty;
+		if (!mark || nodeId <= 0) return;
+		mark(nodeId);
+		const root = this.doc?.getNodeById(nodeId);
+		if (!(root instanceof VirtualElement)) return;
+		const queue: VirtualElement[] = [root];
+		let marked = 1;
+		while (queue.length > 0 && marked < maxNodes) {
+			const cur = queue.shift()!;
+			const children = cur.children;
+			for (let i = 0; i < children.length && marked < maxNodes; i++) {
+				const child = children[i];
+				if (child instanceof VirtualElement && child.nodeId > 0) {
+					mark(child.nodeId);
+					marked++;
+					if (child.children.length > 0) {
+						queue.push(child);
+					}
+				}
+			}
+		}
+	}
+
 	private onDocumentMutation(ev: DocumentMutationEvent): void {
 		if (!this.isParsingHtml) {
 			this.ssrMutationCount += 1;
@@ -9241,6 +9291,10 @@ export class VdomWorkerRuntime {
 						attrLower === 'height' ||
 						attrLower === 'hidden' ||
 						attrLower === 'open' ||
+						attrLower === 'aria-hidden' ||
+						attrLower === 'aria-expanded' ||
+						attrLower === 'active' ||
+						attrLower === 'is-active' ||
 						attrLower === 'src' ||
 						attrLower === 'srcset' ||
 						attrLower === 'colspan' ||
@@ -9249,7 +9303,7 @@ export class VdomWorkerRuntime {
 						attrLower === 'rows' ||
 						attrLower === 'cols'
 					) {
-						this.domBridge.markLayoutDirty(ev.nodeId);
+						this.markSubtreeLayoutDirty(ev.nodeId);
 					} else {
 						this.domBridge.markLayoutCleanVersion?.();
 					}
@@ -9259,7 +9313,7 @@ export class VdomWorkerRuntime {
 				case 'insertBefore':
 				case 'remove':
 					this.domBridge.markLayoutDirty(ev.parentId);
-					this.domBridge.markLayoutDirty(ev.childId);
+					this.markSubtreeLayoutDirty(ev.childId);
 					break;
 				case 'setText': {
 					const textNode = this.doc?.getNodeById(ev.nodeId);

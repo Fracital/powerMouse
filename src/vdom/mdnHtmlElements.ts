@@ -1189,35 +1189,42 @@ export class VirtualHTMLElement extends VirtualElement {
 			geom.offsetParentNodeId !== undefined
 		) {
 			const id = geom.offsetParentNodeId;
-			if (id === null || id <= 0) return null;
-			const node = doc?.getNodeById(id) ?? null;
-			if (!(node instanceof VirtualElement)) return null;
-			let ancestor: VirtualElement | null = this.parentElement;
-			let isActualAncestor = false;
-			while (ancestor) {
-				if (ancestor === node) {
-					isActualAncestor = true;
-					break;
+			if (id === null || id <= 0) {
+				const staleHiddenOffsetParent =
+					!this._isHiddenInTree() && this._hasPendingDisplayShowInTree();
+				if (!staleHiddenOffsetParent) {
+					return null;
 				}
-				const tag = ancestor.localName;
-				if (tag === 'body' || tag === 'html') break;
-				const pos = this._getComputedPosition(ancestor, doc);
-				if (
-					pos === 'absolute' ||
-					pos === 'relative' ||
-					pos === 'fixed' ||
-					pos === 'sticky'
-				) {
-					return ancestor;
+			} else {
+				const node = doc?.getNodeById(id) ?? null;
+				if (!(node instanceof VirtualElement)) return null;
+				let ancestor: VirtualElement | null = this.parentElement;
+				let isActualAncestor = false;
+				while (ancestor) {
+					if (ancestor === node) {
+						isActualAncestor = true;
+						break;
+					}
+					const tag = ancestor.localName;
+					if (tag === 'body' || tag === 'html') break;
+					const pos = this._getComputedPosition(ancestor, doc);
+					if (
+						pos === 'absolute' ||
+						pos === 'relative' ||
+						pos === 'fixed' ||
+						pos === 'sticky'
+					) {
+						return ancestor;
+					}
+					ancestor = ancestor.parentElement;
 				}
-				ancestor = ancestor.parentElement;
+				if (isActualAncestor) {
+					return node;
+				}
+				// Cached offsetParentNodeId is stale (no longer an ancestor of this
+				// element after a reparent before the next host layout sync); fall
+				// through to the CSSOM View spec ancestor walk below.
 			}
-			if (isActualAncestor) {
-				return node;
-			}
-			// Cached offsetParentNodeId is stale (no longer an ancestor of this
-			// element after a reparent before the next host layout sync); fall
-			// through to the CSSOM View spec ancestor walk below.
 		}
 		// CSSOM View spec fallback when host layout geometry is unavailable.
 		const selfTag = this.localName;
