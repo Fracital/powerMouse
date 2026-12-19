@@ -153,7 +153,7 @@ describe('CAPTCHA & Widget Bridge Compatibility (workerWidgetBridge)', async () 
 		copyIframePresentationAttributes(hcSrc, hcDst);
 		assert.equal(hcDst.style.getPropertyValue('width'), '302px');
 		assert.equal(hcDst.style.getPropertyValue('height'), '76px');
-		assert.equal(hcDst.style.getPropertyValue('display'), 'block');
+		assert.equal(hcDst.style.getPropertyValue('display'), '');
 
 		// Dynamic attribute update after mount (e.g. width/height set later)
 		const dynDst = createFakeElement({});

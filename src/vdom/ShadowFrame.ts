@@ -5309,6 +5309,14 @@ export class ShadowFrame {
 				if (existing) {
 					existing.src = src;
 					if (name) existing.name = name;
+					const willReload =
+						Boolean(srcdoc) ||
+						!src.trim() ||
+						/^about:/i.test(src.trim()) ||
+						Boolean(this.fetchHtml);
+					if (willReload) {
+						this.loadedChildNodeIds.delete(nodeId);
+					}
 					const childSender = this.childSenders.get(nodeId);
 					const sendChildLoad = (html: string, targetUrl: string) => {
 						if (childSender) {
@@ -5365,6 +5373,8 @@ export class ShadowFrame {
 				const nodeId = Number(frame.payload.nodeId);
 				this.pendingChildren.delete(nodeId);
 				this.deferredBlankChildren.delete(nodeId);
+				this.pendingChildWidgetMessages.delete(nodeId);
+				this.loadedChildNodeIds.delete(nodeId);
 				const existing = this.children.get(nodeId);
 				if (existing) {
 					existing.dispose();
@@ -5686,8 +5696,12 @@ export class ShadowFrame {
 						const childRec = this.children.get(targetNodeId);
 						const isFrameInit =
 							frame.payload.kind === WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
+						const hasQueued =
+							(this.pendingChildWidgetMessages.get(targetNodeId)?.length ?? 0) >
+							0;
 						const readyToDeliver =
 							Boolean(sender && childRec) &&
+							!hasQueued &&
 							(!isFrameInit || this.loadedChildNodeIds.has(targetNodeId));
 						if (readyToDeliver && sender && childRec) {
 							sender(WIRE_OP.CUSTOM, {
@@ -7365,8 +7379,12 @@ export class ShadowFrame {
 						const targetSender = this.childSenders.get(targetRec.nodeId);
 						const isFrameInit =
 							env.kind === WIDGET_BRIDGE_KIND.FRAME_POST_MESSAGE;
+						const hasQueued =
+							(this.pendingChildWidgetMessages.get(targetRec.nodeId)?.length ??
+								0) > 0;
 						const readyToDeliver =
 							Boolean(targetSender) &&
+							!hasQueued &&
 							(!isFrameInit || this.loadedChildNodeIds.has(targetRec.nodeId));
 						if (readyToDeliver && targetSender) {
 							targetSender(WIRE_OP.CUSTOM, {

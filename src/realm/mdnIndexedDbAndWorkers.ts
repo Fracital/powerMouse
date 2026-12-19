@@ -51,6 +51,9 @@ function isPreservedValue(value: unknown): boolean {
 			value instanceof SharedArrayBuffer) ||
 		(typeof MessagePort !== 'undefined' && value instanceof MessagePort) ||
 		value instanceof VirtualMessagePort ||
+		Object.prototype.toString.call(value) === '[object OffscreenCanvas]' ||
+		(typeof OffscreenCanvas !== 'undefined' &&
+			value instanceof OffscreenCanvas) ||
 		(ArrayBuffer.isView(value) &&
 			typeof SharedArrayBuffer !== 'undefined' &&
 			value.buffer instanceof SharedArrayBuffer)

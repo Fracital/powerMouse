@@ -398,6 +398,14 @@ interface IframeTrackEntry {
 	emitted: boolean;
 }
 
+interface PendingIFramePostMessage {
+	message: unknown;
+	sourceOrigin: string;
+	targetOriginOrOptions?:
+		string | { targetOrigin?: string; transfer?: readonly unknown[] };
+	transfer?: readonly unknown[];
+}
+
 interface PeerPortEntry {
 	peerId: string;
 	peerOrigin?: string;
@@ -3176,7 +3184,12 @@ export class VdomWorkerRuntime {
 	private readonly currentScriptStack: VirtualElement[] = [];
 	private currentScriptExecGen = 0;
 
+	private static readonly MAX_PENDING_IFRAME_POST_MESSAGES = 64;
 	private readonly iframeNodes = new Map<number, IframeTrackEntry>();
+	private readonly pendingIFramePostMessages = new Map<
+		number,
+		PendingIFramePostMessage[]
+	>();
 	private readonly emittedShadowRoots = new Set<number>();
 	private isChildFrame = false;
 	private parentOrigin = '';
@@ -5638,8 +5651,43 @@ export class VdomWorkerRuntime {
 				targetOriginOrOptions,
 				transfer,
 			) => {
-				const entry = this.iframeNodes.get(nodeId);
-				if (!entry?.emitted || !this.widgetRelay) return false;
+				if (this.disposed || !this.widgetRelay) return false;
+				let entry = this.iframeNodes.get(nodeId);
+				if (!entry) {
+					const node = this.doc?.getNodeById(nodeId);
+					if (node instanceof VirtualElement && node.localName === 'iframe') {
+						entry = {
+							src: node.getAttribute('src') ?? '',
+							srcdoc: node.getAttribute('srcdoc') ?? '',
+							name: node.getAttribute('name') ?? '',
+							emitted: false,
+						};
+						this.iframeNodes.set(nodeId, entry);
+					}
+				}
+				if (!entry) return false;
+				if (!entry.emitted) {
+					const parsed = parsePostMessageArgs(targetOriginOrOptions, transfer);
+					let queue = this.pendingIFramePostMessages.get(nodeId);
+					if (!queue) {
+						queue = [];
+						this.pendingIFramePostMessages.set(nodeId, queue);
+					}
+					if (
+						queue.length < VdomWorkerRuntime.MAX_PENDING_IFRAME_POST_MESSAGES
+					) {
+						queue.push({
+							message: safeCloneWidgetPayload(message),
+							sourceOrigin: this.origin,
+							targetOriginOrOptions: parsed.targetOrigin,
+							transfer:
+								parsed.transfer.length > 0
+									? Array.from(parsed.transfer)
+									: undefined,
+						});
+					}
+					return true;
+				}
 				this.widgetRelay.sendFramePostMessage({
 					direction: 'parent-to-child',
 					nodeId,
@@ -5667,9 +5715,13 @@ export class VdomWorkerRuntime {
 					if (name) entry.name = name;
 				}
 				if (entry.emitted || (node && node.isConnected)) {
+					const wasEmitted = entry.emitted;
 					this.flushMutationsOrSheets();
 					entry.emitted = true;
 					this.emitChildFrameNavigate(nodeId, entry);
+					if (!wasEmitted) {
+						this.flushPendingIFramePostMessages(nodeId);
+					}
 				}
 			},
 			onParentPostMessage: (message, targetOriginOrOptions, transfer) => {
@@ -6940,6 +6992,7 @@ export class VdomWorkerRuntime {
 			this.initialCookies = msg.initialCookies;
 		}
 		this.iframeNodes.clear();
+		this.pendingIFramePostMessages.clear();
 		this.emittedShadowRoots.clear();
 		this.styleSheetIds.clear();
 		this.adoptedSheetBindings.clear();
@@ -9844,7 +9897,7 @@ export class VdomWorkerRuntime {
 					nodeId: ev.nodeId,
 					tagName: ev.tagName,
 				});
-				if (ev.tagName === 'iframe') {
+				if (ev.tagName === 'iframe' && !this.iframeNodes.has(ev.nodeId)) {
 					this.iframeNodes.set(ev.nodeId, {
 						src: '',
 						srcdoc: '',
@@ -9878,7 +9931,7 @@ export class VdomWorkerRuntime {
 						const node = this.doc?.getNodeById(ev.nodeId);
 						if (iframeEntry.emitted) {
 							this.emitChildFrameNavigate(ev.nodeId, iframeEntry);
-						} else if (node && node.parentNode !== null) {
+						} else if (node && node.isConnected) {
 							this.emitChildFrameCreate(ev.nodeId, iframeEntry);
 						}
 					}
@@ -9959,6 +10012,7 @@ export class VdomWorkerRuntime {
 					childId: ev.childId,
 				});
 				const cleanupRemovedNodeId = (nid: number): void => {
+					this.pendingIFramePostMessages.delete(nid);
 					const removedIframe = this.iframeNodes.get(nid);
 					if (removedIframe) {
 						if (removedIframe.emitted) {
@@ -9993,16 +10047,34 @@ export class VdomWorkerRuntime {
 					this.styleSheetIds.size > 0 ||
 					this.loadedLinkUrls.size > 0 ||
 					this.iframeNodes.size > 0 ||
+					this.pendingIFramePostMessages.size > 0 ||
 					this.transferredCanvases.size > 0
 				) {
 					const removedNode = this.doc?.getNodeById(ev.childId);
-					if (removedNode && removedNode.childNodes.length > 0) {
+					if (removedNode) {
 						const stack: VirtualNode[] = [...removedNode.childNodes];
+						if (
+							removedNode instanceof VirtualElement &&
+							removedNode._shadowRoot
+						) {
+							for (
+								let i = 0;
+								i < removedNode._shadowRoot.childNodes.length;
+								i++
+							) {
+								stack.push(removedNode._shadowRoot.childNodes[i]);
+							}
+						}
 						while (stack.length > 0) {
 							const cur = stack.pop()!;
 							cleanupRemovedNodeId(cur.nodeId);
 							for (let i = 0; i < cur.childNodes.length; i++) {
 								stack.push(cur.childNodes[i]);
+							}
+							if (cur instanceof VirtualElement && cur._shadowRoot) {
+								for (let i = 0; i < cur._shadowRoot.childNodes.length; i++) {
+									stack.push(cur._shadowRoot.childNodes[i]);
+								}
 							}
 						}
 					}
@@ -10123,7 +10195,7 @@ export class VdomWorkerRuntime {
 				entry.src = node.getAttribute('src') ?? entry.src;
 				entry.srcdoc = node.getAttribute('srcdoc') ?? entry.srcdoc;
 				entry.name = node.getAttribute('name') ?? entry.name;
-				if (!entry.emitted) {
+				if (!entry.emitted && node.isConnected) {
 					this.emitChildFrameCreate(node.nodeId, entry);
 				}
 			} else if (node.localName === 'style') {
@@ -10164,6 +10236,28 @@ export class VdomWorkerRuntime {
 			},
 			'STOMP_CHILD_FRAME',
 		);
+		this.flushPendingIFramePostMessages(nodeId);
+	}
+
+	private flushPendingIFramePostMessages(nodeId: number): void {
+		const queued = this.pendingIFramePostMessages.get(nodeId);
+		if (!queued || queued.length === 0) {
+			this.pendingIFramePostMessages.delete(nodeId);
+			return;
+		}
+		this.pendingIFramePostMessages.delete(nodeId);
+		if (this.disposed || !this.widgetRelay) return;
+		for (let i = 0; i < queued.length; i++) {
+			const item = queued[i];
+			this.widgetRelay.sendFramePostMessage({
+				direction: 'parent-to-child',
+				nodeId,
+				message: item.message,
+				sourceOrigin: item.sourceOrigin,
+				targetOriginOrOptions: item.targetOriginOrOptions,
+				transfer: item.transfer,
+			});
+		}
 	}
 
 	private emitChildFrameNavigate(
@@ -10313,6 +10407,7 @@ export class VdomWorkerRuntime {
 		this.pendingAdoptedSheetSyncs.clear();
 		this.pendingAdSlots.length = 0;
 		this.iframeNodes.clear();
+		this.pendingIFramePostMessages.clear();
 		this.emittedShadowRoots.clear();
 		this.widgetRelay?.dispose();
 		this.widgetRelay = null;

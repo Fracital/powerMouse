@@ -7370,14 +7370,24 @@ export class StompController extends EventTarget {
 			container.ownerDocument
 				? frameColorScheme(container)
 				: undefined);
+		const configuredUserAgent =
+			options.hostEnv?.userAgent ??
+			(typeof this.config.userAgent === 'string' && this.config.userAgent
+				? this.config.userAgent
+				: undefined);
 
 		const shadow = createShadowFrame(container, {
 			...options,
-			...(detectedColorScheme
+			...(detectedColorScheme || configuredUserAgent
 				? {
 						hostEnv: {
 							...options.hostEnv,
-							colorScheme: detectedColorScheme,
+							...(detectedColorScheme
+								? { colorScheme: detectedColorScheme }
+								: {}),
+							...(configuredUserAgent
+								? { userAgent: configuredUserAgent }
+								: {}),
 						},
 					}
 				: {}),

@@ -193,6 +193,96 @@ function defineLazyProperty(
 }
 
 const MAX_PREFETCHED_IMPORT_SCRIPTS = 16;
+const MAX_NATIVE_MODULE_WORKER_GRAPH = 64;
+
+/**
+ * Rewrites static ES module `import` / `export ... from` specifiers and
+ * `import.meta.url` inside a module worker script so a same-origin HTTP(S)
+ * module worker fetched via the proxied loader can execute natively inside
+ * a nested `new Worker(blobUrl, { type: 'module' })` without hitting the
+ * host origin for relative module imports or `import.meta.url`.
+ *
+ * Returns `{ code, dependencies }` where `dependencies` are resolved HTTP(S)
+ * module URLs (plus `dynamicImportDetected` if a non-literal dynamic import
+ * is present).
+ */
+export function rewriteModuleWorkerSpecifiers(
+	source: string,
+	moduleUrl: string,
+	resolveSpecifier: (specifier: string, importerUrl: string) => string | null,
+): string {
+	const metaUrlJson = JSON.stringify(moduleUrl);
+	const replaceSpec = (spec: string): string => {
+		const mapped = resolveSpecifier(spec, moduleUrl);
+		return mapped ?? spec;
+	};
+	// 1. Static import/export-from clauses:
+	//    import ... from 'spec'
+	//    export ... from 'spec'
+	//    import 'spec'
+	let out = source.replace(
+		/(\b(?:import|export)\b[^;'"`]*?\bfrom\s*)(["'])([^"']+)\2/g,
+		(_m, prefix: string, quote: string, spec: string) =>
+			`${prefix}${quote}${replaceSpec(spec)}${quote}`,
+	);
+	out = out.replace(
+		/(^|[;{}\n\r]\s*)(import\s*)(["'])([^"']+)\3/g,
+		(_m, lead: string, kw: string, quote: string, spec: string) =>
+			`${lead}${kw}${quote}${replaceSpec(spec)}${quote}`,
+	);
+	// 2. Static string-literal dynamic imports: import('spec') / import("spec")
+	out = out.replace(
+		/(\bimport\s*\(\s*)(["'])([^"']+)\2(\s*\))/g,
+		(_m, open: string, quote: string, spec: string, close: string) =>
+			`${open}${quote}${replaceSpec(spec)}${quote}${close}`,
+	);
+	// 3. import.meta.url -> resolved HTTP(S) module URL string literal
+	out = out.replace(/\bimport\.meta\.url\b/g, metaUrlJson);
+	return out;
+}
+
+/**
+ * Extracts static and string-literal dynamic ES module specifiers from source,
+ * resolved against `moduleUrl`.
+ */
+export function discoverModuleWorkerDependencies(
+	source: string,
+	moduleUrl: string,
+): string[] {
+	const deps: string[] = [];
+	const seen = new Set<string>();
+	const add = (raw: string): void => {
+		const trimmed = raw.trim();
+		if (!trimmed) return;
+		try {
+			const resolved = new URL(trimmed, moduleUrl);
+			if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+				return;
+			}
+			const href = resolved.href;
+			if (!seen.has(href)) {
+				seen.add(href);
+				deps.push(href);
+			}
+		} catch {
+			// Ignore malformed/bare specifiers.
+		}
+	};
+	const fromRe = /\b(?:import|export)\b[^;'"`]*?\bfrom\s*(["'])([^"']+)\1/g;
+	let m: RegExpExecArray | null;
+	while ((m = fromRe.exec(source)) !== null) {
+		if (m[2]) add(m[2]);
+	}
+	const bareImportRe = /(?:^|[;{}\n\r]\s*)import\s*(["'])([^"']+)\1/g;
+	while ((m = bareImportRe.exec(source)) !== null) {
+		if (m[2]) add(m[2]);
+	}
+	const dynRe = /\bimport\s*\(\s*(["'])([^"']+)\1\s*\)/g;
+	while ((m = dynRe.exec(source)) !== null) {
+		if (m[2]) add(m[2]);
+	}
+	return deps;
+}
 
 /**
  * Discovers statically known `importScripts(...)` target URLs inside a classic
@@ -732,8 +822,12 @@ export function installWorkerPlatformApis(
 			class NativeNestedWorkerWrapper extends EventTarget {
 				readonly scriptURL: string;
 				readonly name: string;
-				private readonly nativeWorker: Worker;
-				private readonly nativeBlobUrl: string;
+				private nativeWorker: Worker | null = null;
+				private readonly ownedBlobUrls: string[] = [];
+				private pendingPosts: Array<{
+					data: unknown;
+					transfer?: unknown;
+				}> = [];
 				private fetchProxyPort: MessagePort | null = null;
 				private readonly bridgedPorts = new Map<
 					VirtualMessagePort,
@@ -753,7 +847,9 @@ export function installWorkerPlatformApis(
 
 				constructor(
 					scriptURL: string,
-					blob: Blob,
+					blobOrLoader:
+						| Blob
+						| (() => Promise<{ entryBlob: Blob; extraBlobUrls: string[] }>),
 					workerOptions?: VirtualWorkerOptions,
 					fetchFn?: typeof fetch,
 					creatorUrl?: string,
@@ -761,6 +857,53 @@ export function installWorkerPlatformApis(
 					super();
 					this.scriptURL = scriptURL;
 					this.name = workerOptions?.name ?? '';
+					if (typeof blobOrLoader === 'function') {
+						Promise.resolve()
+							.then(() => blobOrLoader())
+							.then(({ entryBlob, extraBlobUrls }) => {
+								for (const u of extraBlobUrls) {
+									this.ownedBlobUrls.push(u);
+								}
+								if (this.terminated) {
+									this.revokeOwnedBlobUrls();
+									return;
+								}
+								try {
+									this.startNativeWorker(
+										entryBlob,
+										workerOptions,
+										fetchFn,
+										creatorUrl,
+									);
+									const queued = this.pendingPosts.splice(0);
+									for (const item of queued) {
+										if (this.terminated) break;
+										this.deliverPostMessage(item.data, item.transfer);
+									}
+								} catch (err) {
+									this.emitErrorEvent(err);
+								}
+							})
+							.catch((err) => {
+								if (this.terminated) return;
+								this.emitErrorEvent(err);
+							});
+					} else {
+						this.startNativeWorker(
+							blobOrLoader,
+							workerOptions,
+							fetchFn,
+							creatorUrl,
+						);
+					}
+				}
+
+				private startNativeWorker(
+					blob: Blob,
+					workerOptions?: VirtualWorkerOptions,
+					fetchFn?: typeof fetch,
+					creatorUrl?: string,
+				): void {
 					const useFetchProxy =
 						typeof fetchFn === 'function' &&
 						typeof MessageChannel === 'function';
@@ -784,11 +927,13 @@ export function installWorkerPlatformApis(
 									],
 									{ type: blob.type || 'text/javascript' },
 								);
-					this.nativeBlobUrl = URL.createObjectURL(workerBlob);
+					const nativeBlobUrl = URL.createObjectURL(workerBlob);
+					this.ownedBlobUrls.push(nativeBlobUrl);
 					const nativeOpts: WorkerOptions = {};
 					if (workerOptions?.type === 'module') nativeOpts.type = 'module';
 					if (workerOptions?.name) nativeOpts.name = workerOptions.name;
-					this.nativeWorker = new Worker(this.nativeBlobUrl, nativeOpts);
+					const worker = new Worker(nativeBlobUrl, nativeOpts);
+					this.nativeWorker = worker;
 					if (useFetchProxy && fetchFn) {
 						const ch = new MessageChannel();
 						this.fetchProxyPort = ch.port1;
@@ -866,12 +1011,11 @@ export function installWorkerPlatformApis(
 								});
 						};
 						port.start();
-						this.nativeWorker.postMessage(
-							{ [FETCH_PORT_MSG_KEY]: true, port: ch.port2 },
-							[ch.port2],
-						);
+						worker.postMessage({ [FETCH_PORT_MSG_KEY]: true, port: ch.port2 }, [
+							ch.port2,
+						]);
 					}
-					this.nativeWorker.onmessage = (ev) => {
+					worker.onmessage = (ev) => {
 						if (this.terminated) return;
 						const data = rewriteNativeToVirtual(
 							ev.data,
@@ -904,7 +1048,7 @@ export function installWorkerPlatformApis(
 						}
 						this.dispatchEvent(msgEvent);
 					};
-					this.nativeWorker.onmessageerror = (ev) => {
+					worker.onmessageerror = (ev) => {
 						if (this.terminated) return;
 						this.dispatchEvent(
 							new MessageEvent('messageerror', {
@@ -913,7 +1057,7 @@ export function installWorkerPlatformApis(
 							}),
 						);
 					};
-					this.nativeWorker.onerror = (ev) => {
+					worker.onerror = (ev) => {
 						if (this.terminated) return;
 						const errorEvent = new ErrorEvent('error', {
 							message: ev.message,
@@ -922,20 +1066,48 @@ export function installWorkerPlatformApis(
 							colno: ev.colno,
 							error: ev.error,
 						});
-						const hadHandler =
-							this.onerrorHandler !== null || this.errorListeners.size > 0;
-						this.dispatchEvent(errorEvent);
-						if (
-							!hadHandler &&
-							typeof console !== 'undefined' &&
-							typeof console.error === 'function'
-						) {
-							console.error(
-								`[NativeNestedWorker] unhandled worker error (${this.scriptURL}):`,
-								ev.message || ev.error || errorEvent,
-							);
-						}
+						this.dispatchErrorEvent(errorEvent, ev.message || ev.error);
 					};
+				}
+
+				private emitErrorEvent(err: unknown): void {
+					const message = err instanceof Error ? err.message : String(err);
+					const errorEvent = new ErrorEvent('error', {
+						message,
+						filename: this.scriptURL,
+						error: err,
+					});
+					this.dispatchErrorEvent(errorEvent, err);
+				}
+
+				private dispatchErrorEvent(
+					errorEvent: ErrorEvent,
+					rawError: unknown,
+				): void {
+					const hadHandler =
+						this.onerrorHandler !== null || this.errorListeners.size > 0;
+					this.dispatchEvent(errorEvent);
+					if (
+						!hadHandler &&
+						typeof console !== 'undefined' &&
+						typeof console.error === 'function'
+					) {
+						console.error(
+							`[NativeNestedWorker] unhandled worker error (${this.scriptURL}):`,
+							rawError || errorEvent,
+						);
+					}
+				}
+
+				private revokeOwnedBlobUrls(): void {
+					const urls = this.ownedBlobUrls.splice(0);
+					for (const u of urls) {
+						try {
+							URL.revokeObjectURL(u);
+						} catch {
+							// Ignore revoke errors.
+						}
+					}
 				}
 
 				override addEventListener(
@@ -1019,6 +1191,16 @@ export function installWorkerPlatformApis(
 
 				postMessage(data: unknown, transfer?: unknown): void {
 					if (this.terminated) return;
+					if (!this.nativeWorker) {
+						this.pendingPosts.push({ data, transfer });
+						return;
+					}
+					this.deliverPostMessage(data, transfer);
+				}
+
+				private deliverPostMessage(data: unknown, transfer?: unknown): void {
+					const worker = this.nativeWorker;
+					if (this.terminated || !worker) return;
 					const nativeTransfers: Transferable[] = [];
 					const payload = rewriteVirtualToNative(
 						data,
@@ -1057,16 +1239,17 @@ export function installWorkerPlatformApis(
 						}
 					}
 					if (nativeTransfers.length > 0) {
-						this.nativeWorker.postMessage(payload, nativeTransfers);
+						worker.postMessage(payload, nativeTransfers);
 						markTransferredPorts(nativeTransfers);
 					} else {
-						this.nativeWorker.postMessage(payload);
+						worker.postMessage(payload);
 					}
 				}
 
 				terminate(): void {
 					if (this.terminated) return;
 					this.terminated = true;
+					this.pendingPosts.length = 0;
 					activeWorkers?.delete(this as unknown as VirtualWorker);
 					if (this.fetchProxyPort) {
 						try {
@@ -1080,17 +1263,93 @@ export function installWorkerPlatformApis(
 					this.bridgedPorts.clear();
 					this.nativeToVirtualPorts.clear();
 					this.errorListeners.clear();
+					const worker = this.nativeWorker;
+					this.nativeWorker = null;
 					try {
-						this.nativeWorker.terminate();
+						worker?.terminate();
 					} finally {
-						try {
-							URL.revokeObjectURL(this.nativeBlobUrl);
-						} catch {
-							// Ignore revoke errors.
-						}
+						this.revokeOwnedBlobUrls();
 					}
 				}
 			}
+
+			const buildHttpModuleWorkerBlobs = async (
+				entryUrl: string,
+				loader: (url: string) => string | Promise<string>,
+			): Promise<{ entryBlob: Blob; extraBlobUrls: string[] }> => {
+				const sources = new Map<string, string>();
+				const queue: string[] = [entryUrl];
+				while (queue.length > 0) {
+					const targetUrl = queue.shift()!;
+					if (sources.has(targetUrl)) continue;
+					if (sources.size >= MAX_NATIVE_MODULE_WORKER_GRAPH) {
+						break;
+					}
+					const source = await loader(targetUrl);
+					sources.set(targetUrl, source);
+					const deps = discoverModuleWorkerDependencies(source, targetUrl);
+					for (const depUrl of deps) {
+						if (!sources.has(depUrl)) {
+							queue.push(depUrl);
+						}
+					}
+				}
+
+				const blobUrlsByModuleUrl = new Map<string, string>();
+				const extraBlobUrls: string[] = [];
+				const visiting = new Set<string>();
+
+				const materialize = (modUrl: string): Blob => {
+					const rawSource = sources.get(modUrl) ?? '';
+					visiting.add(modUrl);
+					const rewritten = rewriteModuleWorkerSpecifiers(
+						rawSource,
+						modUrl,
+						(specifier, importerUrl) => {
+							let resolvedHref: string;
+							try {
+								const parsed = new URL(specifier, importerUrl);
+								if (
+									parsed.protocol !== 'http:' &&
+									parsed.protocol !== 'https:'
+								) {
+									return null;
+								}
+								resolvedHref = parsed.href;
+							} catch {
+								return null;
+							}
+							if (!sources.has(resolvedHref) || visiting.has(resolvedHref)) {
+								return null;
+							}
+							let depBlobUrl = blobUrlsByModuleUrl.get(resolvedHref);
+							if (!depBlobUrl) {
+								const depBlob = materialize(resolvedHref);
+								depBlobUrl = URL.createObjectURL(depBlob);
+								blobUrlsByModuleUrl.set(resolvedHref, depBlobUrl);
+								extraBlobUrls.push(depBlobUrl);
+							}
+							return depBlobUrl;
+						},
+					);
+					visiting.delete(modUrl);
+					return new Blob([rewritten], { type: 'text/javascript' });
+				};
+
+				try {
+					const entryBlob = materialize(entryUrl);
+					return { entryBlob, extraBlobUrls };
+				} catch (err) {
+					for (const u of extraBlobUrls) {
+						try {
+							URL.revokeObjectURL(u);
+						} catch {
+							// Ignore revoke errors on cleanup.
+						}
+					}
+					throw err;
+				}
+			};
 
 			class ScopedWorker extends VirtualWorker {
 				constructor(
@@ -1098,6 +1357,8 @@ export function installWorkerPlatformApis(
 					workerOptions?: VirtualWorkerOptions,
 				) {
 					const urlStr = String(scriptURL);
+					const baseScriptLoader =
+						workerOptions?.scriptLoader ?? defaultScriptLoader;
 					if (
 						canUseNativeNestedWorker &&
 						urlStr.trim().toLowerCase().startsWith('blob:')
@@ -1131,8 +1392,66 @@ export function installWorkerPlatformApis(
 							}
 						}
 					}
-					const baseScriptLoader =
-						workerOptions?.scriptLoader ?? defaultScriptLoader;
+					if (
+						canUseNativeNestedWorker &&
+						workerOptions?.type === 'module' &&
+						!workerOptions?.executor &&
+						workerOptions?.scriptSource === undefined &&
+						typeof baseScriptLoader === 'function'
+					) {
+						const creatorOrigin = workerOptions?.origin ?? origin;
+						let resolvedUrl: URL | null = null;
+						try {
+							resolvedUrl = new URL(urlStr, getCurrentUrl());
+						} catch {
+							// Invalid URL falls through to VirtualWorker.
+						}
+						if (
+							resolvedUrl &&
+							(resolvedUrl.protocol === 'http:' ||
+								resolvedUrl.protocol === 'https:')
+						) {
+							if (resolvedUrl.origin !== creatorOrigin) {
+								const err =
+									typeof DOMException === 'function'
+										? new DOMException(
+												`Failed to construct 'Worker': Script at '${resolvedUrl.href}' cannot be accessed from origin '${creatorOrigin}'.`,
+												'SecurityError',
+											)
+										: Object.assign(
+												new Error(
+													`Failed to construct 'Worker': Script at '${resolvedUrl.href}' cannot be accessed from origin '${creatorOrigin}'.`,
+												),
+												{ name: 'SecurityError' },
+											);
+								throw err;
+							}
+							try {
+								const entryHref = resolvedUrl.href;
+								const wrapper = new NativeNestedWorkerWrapper(
+									entryHref,
+									() => buildHttpModuleWorkerBlobs(entryHref, baseScriptLoader),
+									workerOptions,
+									workerOptions?.fetchFn ?? options.fetchFn,
+									entryHref,
+								);
+								if (!activeWorkers) activeWorkers = new Set();
+								activeWorkers.add(wrapper as unknown as VirtualWorker);
+								return wrapper as unknown as ScopedWorker;
+							} catch (err) {
+								if (
+									typeof console !== 'undefined' &&
+									typeof console.error === 'function'
+								) {
+									console.error(
+										`[ScopedWorker] native nested module Worker failed for ${urlStr}, falling back to VirtualWorker:`,
+										err,
+									);
+								}
+								// Fall back to VirtualWorker when native nested module Worker is blocked.
+							}
+						}
+					}
 					const baseSyncScriptLoader =
 						workerOptions?.syncScriptLoader ?? options.syncScriptLoader;
 					let effectiveScriptLoader = baseScriptLoader;

@@ -427,11 +427,6 @@ export function copyIframePresentationAttributes(
 
 	if (explicitStyle) {
 		targetEl.setAttribute('style', explicitStyle);
-		if (!/(?:^|;)\s*display\s*:/i.test(explicitStyle)) {
-			targetEl.style.setProperty('display', 'block');
-		}
-	} else {
-		targetEl.style.setProperty('display', 'block');
 	}
 
 	for (const item of deferredPresentation) {

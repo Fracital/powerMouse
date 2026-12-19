@@ -2989,6 +2989,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 		},
 		onNavigate: (navUrl, navInit) => {
 			if (!navUrl) return;
+			if (/^\s*javascript:/i.test(String(navUrl))) return;
 			const tab = getTab();
 			const openNewTab = navInit?.target === '_blank';
 			if (!tab && !openNewTab) return;
@@ -3009,7 +3010,7 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			});
 		},
 		onOpen: (req) => {
-			if (req?.url) {
+			if (req?.url && !/^\s*javascript:/i.test(String(req.url))) {
 				void navigate(req.url, {
 					newTab: true,
 					...(transparent && { fromAd: true }),
