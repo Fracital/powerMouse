@@ -4075,12 +4075,41 @@ export function installWorkerDomGlobals(
 	// `style.width = ""` and synchronously calls `getBoundingClientRect()`),
 	// the cached host rect may still reflect the previous inline px size or
 	// pre-CSS 300x150 default. Return the live viewport box instead.
+	// Fast-path: only check `canvas` / `video` / `iframe` / direct root children
+	// (or elements already marked `position: fixed`/`absolute` inline) so routine
+	// `IntersectionObserver`/`ResizeObserver` geometry polls on 150+ normal DOM
+	// nodes (e.g. YouTube thumbnails, lockups) do NOT invoke expensive full-tree
+	// `styleEngine.getComputedStyle(node)` on every `_readGeometry()` call!
 	const applyFullViewportCssFallback = (
 		nodeId: number,
 		geom: VirtualGeometryMetrics | null,
 	): VirtualGeometryMetrics | null => {
 		const node = doc.getNodeById(nodeId);
 		if (!(node instanceof VirtualElement)) return geom;
+		if (
+			geom &&
+			Math.abs(geom.width - viewportWidth) < 1 &&
+			Math.abs(geom.height - viewportHeight) < 1
+		) {
+			return geom;
+		}
+		const tag = node.localName;
+		const isRootChild =
+			node.parentNode === doc.body || node.parentNode === doc.documentElement;
+		const inlinePos = node.style
+			.getPropertyValue('position')
+			.trim()
+			.toLowerCase();
+		if (
+			tag !== 'canvas' &&
+			tag !== 'video' &&
+			tag !== 'iframe' &&
+			!isRootChild &&
+			inlinePos !== 'fixed' &&
+			inlinePos !== 'absolute'
+		) {
+			return geom;
+		}
 		const inlineW = node.style.getPropertyValue('width').trim().toLowerCase();
 		const inlineH = node.style.getPropertyValue('height').trim().toLowerCase();
 		if (
@@ -4092,20 +4121,11 @@ export function installWorkerDomGlobals(
 		const computed = styleEngine.getComputedStyle(node);
 		const pos = computed.getPropertyValue('position').trim().toLowerCase();
 		const isFixed = pos === 'fixed';
-		const isRootAbs =
-			pos === 'absolute' &&
-			(node.parentNode === doc.body || node.parentNode === doc.documentElement);
+		const isRootAbs = pos === 'absolute' && isRootChild;
 		if (!isFixed && !isRootAbs) return geom;
 		const wVal = computed.getPropertyValue('width').trim().toLowerCase();
 		const hVal = computed.getPropertyValue('height').trim().toLowerCase();
 		if (!isFullViewportWidth(wVal) || !isFullViewportHeight(hVal)) {
-			return geom;
-		}
-		if (
-			geom &&
-			Math.abs(geom.width - viewportWidth) < 1 &&
-			Math.abs(geom.height - viewportHeight) < 1
-		) {
 			return geom;
 		}
 		doc._onHostLayoutSync(nodeId, false);
@@ -5630,8 +5650,12 @@ export function installWorkerDomGlobals(
 		namespaceURI?: string | null,
 	): VirtualElement => {
 		return namespaceURI !== undefined
-			? doc.createElementNS(namespaceURI, tagName)
-			: doc.createElement(tagName);
+			? VirtualDocument.prototype.createElementNS.call(
+					doc,
+					namespaceURI,
+					tagName,
+				)
+			: VirtualDocument.prototype.createElement.call(doc, tagName);
 	};
 
 	const writtenHtmlBuffer: string[] = [];
@@ -6851,9 +6875,10 @@ export function installWorkerDomGlobals(
 		},
 		getSelection,
 		startViewTransition,
-		exitPointerLock: () => doc.exitPointerLock(),
-		webkitExitPointerLock: () => doc.exitPointerLock(),
-		exitFullscreen: () => doc.exitFullscreen(),
+		exitPointerLock: () => VirtualDocument.prototype.exitPointerLock.call(doc),
+		webkitExitPointerLock: () =>
+			VirtualDocument.prototype.exitPointerLock.call(doc),
+		exitFullscreen: () => VirtualDocument.prototype.exitFullscreen.call(doc),
 		fullscreenEnabled: true,
 		hasFocus: () => !disposed && docHasFocus,
 		compatMode: 'CSS1Compat',
@@ -6908,7 +6933,11 @@ export function installWorkerDomGlobals(
 			if (prop === 'fullscreenEnabled') return true;
 			if (
 				typeof prop === 'string' &&
-				Object.prototype.hasOwnProperty.call(docOverrides, prop)
+				Object.prototype.hasOwnProperty.call(docOverrides, prop) &&
+				!(
+					Object.prototype.hasOwnProperty.call(t, prop) &&
+					!initialDocInternalKeys.has(prop)
+				)
 			) {
 				return docOverrides[prop];
 			}
@@ -8445,58 +8474,84 @@ export function installWorkerDomGlobals(
 			this.thresholds = Object.freeze(normalizedThresholds);
 		}
 
-		private computeEntry(el: VirtualElement): BridgeIntersectionObserverEntry {
-			const boundingClientRect = el.getBoundingClientRect();
-			const baseRootBounds =
-				this.root instanceof VirtualElement
-					? this.root.getBoundingClientRect()
-					: makeViewportRect(viewportWidth, viewportHeight);
-			let rootBounds = baseRootBounds;
-			const rawMargin = (this.rootMargin || '').trim();
-			if (rawMargin && rawMargin !== '0px 0px 0px 0px' && rawMargin !== '0px') {
-				const parts = rawMargin.split(/\s+/).filter(Boolean);
-				const resolveMargin = (tok: string, refSize: number): number => {
-					if (tok.endsWith('%')) {
-						const pct = Number.parseFloat(tok.slice(0, -1));
-						return Number.isFinite(pct) ? (pct / 100) * refSize : 0;
-					}
-					const px = Number.parseFloat(tok);
-					return Number.isFinite(px) ? px : 0;
-				};
-				const mTop = resolveMargin(parts[0] ?? '0px', baseRootBounds.height);
-				const mRight = resolveMargin(
-					parts[1] ?? parts[0] ?? '0px',
-					baseRootBounds.width,
-				);
-				const mBottom = resolveMargin(
-					parts[2] ?? parts[0] ?? '0px',
-					baseRootBounds.height,
-				);
-				const mLeft = resolveMargin(
-					parts[3] ?? parts[1] ?? parts[0] ?? '0px',
-					baseRootBounds.width,
-				);
-				const left = baseRootBounds.left - mLeft;
-				const top = baseRootBounds.top - mTop;
-				const right = baseRootBounds.right + mRight;
-				const bottom = baseRootBounds.bottom + mBottom;
-				const width = Math.max(0, right - left);
-				const height = Math.max(0, bottom - top);
-				rootBounds = {
-					x: left,
-					y: top,
-					left,
-					top,
-					right: left + width,
-					bottom: top + height,
-					width,
-					height,
-				};
+		private computeEntry(
+			el: VirtualElement,
+			geomOverride?: VirtualGeometryMetrics | null,
+			rootBoundsOverride?: VirtualDOMRect,
+		): BridgeIntersectionObserverEntry {
+			const hasMeasuredGeom =
+				geomOverride !== undefined
+					? geomOverride !== null
+					: doc._readGeometry(el.nodeId) !== null;
+			const boundingClientRect =
+				geomOverride !== undefined && geomOverride !== null
+					? {
+							x: geomOverride.x,
+							y: geomOverride.y,
+							width: geomOverride.width,
+							height: geomOverride.height,
+							top: geomOverride.y,
+							left: geomOverride.x,
+							right: geomOverride.x + geomOverride.width,
+							bottom: geomOverride.y + geomOverride.height,
+						}
+					: el.getBoundingClientRect();
+			let rootBounds = rootBoundsOverride;
+			if (!rootBounds) {
+				const baseRootBounds =
+					this.root instanceof VirtualElement
+						? this.root.getBoundingClientRect()
+						: makeViewportRect(viewportWidth, viewportHeight);
+				rootBounds = baseRootBounds;
+				const rawMargin = (this.rootMargin || '').trim();
+				if (
+					rawMargin &&
+					rawMargin !== '0px 0px 0px 0px' &&
+					rawMargin !== '0px'
+				) {
+					const parts = rawMargin.split(/\s+/).filter(Boolean);
+					const resolveMargin = (tok: string, refSize: number): number => {
+						if (tok.endsWith('%')) {
+							const pct = Number.parseFloat(tok.slice(0, -1));
+							return Number.isFinite(pct) ? (pct / 100) * refSize : 0;
+						}
+						const px = Number.parseFloat(tok);
+						return Number.isFinite(px) ? px : 0;
+					};
+					const mTop = resolveMargin(parts[0] ?? '0px', baseRootBounds.height);
+					const mRight = resolveMargin(
+						parts[1] ?? parts[0] ?? '0px',
+						baseRootBounds.width,
+					);
+					const mBottom = resolveMargin(
+						parts[2] ?? parts[0] ?? '0px',
+						baseRootBounds.height,
+					);
+					const mLeft = resolveMargin(
+						parts[3] ?? parts[1] ?? parts[0] ?? '0px',
+						baseRootBounds.width,
+					);
+					const left = baseRootBounds.left - mLeft;
+					const top = baseRootBounds.top - mTop;
+					const right = baseRootBounds.right + mRight;
+					const bottom = baseRootBounds.bottom + mBottom;
+					const width = Math.max(0, right - left);
+					const height = Math.max(0, bottom - top);
+					rootBounds = {
+						x: left,
+						y: top,
+						left,
+						top,
+						right: left + width,
+						bottom: top + height,
+						width,
+						height,
+					};
+				}
 			}
 			const intersectionRect = intersectRects(boundingClientRect, rootBounds);
 			const area = boundingClientRect.width * boundingClientRect.height;
 			const interArea = intersectionRect.width * intersectionRect.height;
-			const hasMeasuredGeom = doc._readGeometry(el.nodeId) !== null;
 			const hasElementRoot = this.root instanceof VirtualElement;
 			let rootContainsEl = !hasElementRoot;
 			if (hasElementRoot) {
@@ -8598,7 +8653,8 @@ export function installWorkerDomGlobals(
 					this.pendingInitialTimers.delete(el);
 				}
 				if (this.lastStates.has(el)) return;
-				const measuredNow = doc._readGeometry(el.nodeId) !== null;
+				const geomNow = doc._readGeometry(el.nodeId);
+				const measuredNow = geomNow !== null;
 				const rootMeasuredNow =
 					!(this.root instanceof VirtualElement) ||
 					doc._readGeometry(this.root.nodeId) !== null;
@@ -8625,7 +8681,7 @@ export function installWorkerDomGlobals(
 					this.pendingInitialTimers.set(el, fallback);
 					return;
 				}
-				const entry = this.computeEntry(el);
+				const entry = this.computeEntry(el, geomNow);
 				const areaZero =
 					entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
 				this.lastStates.set(el, {
@@ -8663,15 +8719,14 @@ export function installWorkerDomGlobals(
 				}
 				return false;
 			};
+			const rootMeasured =
+				!(this.root instanceof VirtualElement) ||
+				doc._readGeometry(this.root.nodeId) !== null;
+			let cachedRootBounds: VirtualDOMRect | undefined;
 			for (const el of Array.from(this.targets)) {
-				const entry = this.computeEntry(el);
-				const measured = doc._readGeometry(el.nodeId) !== null;
-				const areaZero =
-					entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
+				const geom = doc._readGeometry(el.nodeId);
+				const measured = geom !== null;
 				const prev = this.lastStates.get(el);
-				const rootMeasured =
-					!(this.root instanceof VirtualElement) ||
-					doc._readGeometry(this.root.nodeId) !== null;
 				if (
 					!prev &&
 					this.pendingInitialTimers.has(el) &&
@@ -8679,6 +8734,10 @@ export function installWorkerDomGlobals(
 				) {
 					continue;
 				}
+				const entry = this.computeEntry(el, geom, cachedRootBounds);
+				cachedRootBounds = entry.rootBounds;
+				const areaZero =
+					entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
 				const becameMeasured = Boolean(prev && !prev.measured && measured);
 				const becameNonZero = Boolean(prev && prev.areaZero && !areaZero);
 				if (

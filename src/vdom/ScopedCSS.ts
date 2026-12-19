@@ -4656,6 +4656,401 @@ interface SheetEntry {
 	index: SheetRuleIndex | null;
 }
 
+const COMPUTED_LENGTH_PROPERTIES = new Set([
+	'width',
+	'height',
+	'min-width',
+	'min-height',
+	'max-width',
+	'max-height',
+	'top',
+	'right',
+	'bottom',
+	'left',
+	'margin-top',
+	'margin-right',
+	'margin-bottom',
+	'margin-left',
+	'padding-top',
+	'padding-right',
+	'padding-bottom',
+	'padding-left',
+	'border-top-width',
+	'border-right-width',
+	'border-bottom-width',
+	'border-left-width',
+	'letter-spacing',
+	'word-spacing',
+	'text-indent',
+	'gap',
+	'row-gap',
+	'column-gap',
+	'flex-basis',
+	'outline-width',
+	'border-radius',
+]);
+
+interface ComputedLengthContext {
+	rootPx: number;
+	emPx: number;
+	pctBasePx: number | null;
+	vwPx: number | null;
+	vhPx: number | null;
+}
+
+function formatComputedPx(px: number): string {
+	const rounded = Math.round(px * 10000) / 10000;
+	return `${Object.is(rounded, -0) ? 0 : rounded}px`;
+}
+
+function extractLineHeightFromFontShorthand(shorthand: string): string | null {
+	const s = shorthand.trim();
+	if (!s || s.indexOf('/') < 0) return null;
+	let quote = 0;
+	let parens = 0;
+	for (let i = 0; i < s.length; i++) {
+		const c = s.charCodeAt(i);
+		if (quote !== 0) {
+			if (c === 92 && i + 1 < s.length) {
+				i++;
+				continue;
+			}
+			if (c === quote) quote = 0;
+			continue;
+		}
+		if (c === 34 || c === 39) {
+			quote = c;
+			continue;
+		}
+		if (c === 40) {
+			parens++;
+			continue;
+		}
+		if (c === 41) {
+			if (parens > 0) parens--;
+			continue;
+		}
+		if (c === 47 && parens === 0) {
+			let start = i + 1;
+			while (start < s.length && isCssSpaceCode(s.charCodeAt(start))) start++;
+			let end = start;
+			let innerParens = 0;
+			while (end < s.length) {
+				const ch = s.charCodeAt(end);
+				if (ch === 40) innerParens++;
+				else if (ch === 41 && innerParens > 0) innerParens--;
+				else if (innerParens === 0 && isCssSpaceCode(ch)) break;
+				end++;
+			}
+			if (end > start) return s.slice(start, end);
+			return null;
+		}
+	}
+	return null;
+}
+
+function resolveComputedUnitFactor(
+	unit: string,
+	ctx: ComputedLengthContext,
+): number | null {
+	switch (unit) {
+		case '':
+		case 'px':
+			return 1;
+		case 'rem':
+			return ctx.rootPx;
+		case 'em':
+			return ctx.emPx;
+		case '%':
+			return ctx.pctBasePx !== null ? ctx.pctBasePx / 100 : null;
+		case 'pt':
+			return 96 / 72;
+		case 'pc':
+			return 16;
+		case 'in':
+			return 96;
+		case 'cm':
+			return 96 / 2.54;
+		case 'mm':
+			return 96 / 25.4;
+		case 'q':
+			return 96 / 101.6;
+		case 'vw':
+		case 'dvw':
+		case 'svw':
+		case 'lvw':
+		case 'vi':
+			return ctx.vwPx !== null ? ctx.vwPx / 100 : null;
+		case 'vh':
+		case 'dvh':
+		case 'svh':
+		case 'lvh':
+		case 'vb':
+			return ctx.vhPx !== null ? ctx.vhPx / 100 : null;
+		case 'vmin':
+		case 'dvmin':
+		case 'svmin':
+		case 'lvmin':
+			return ctx.vwPx !== null && ctx.vhPx !== null
+				? Math.min(ctx.vwPx, ctx.vhPx) / 100
+				: null;
+		case 'vmax':
+		case 'dvmax':
+		case 'svmax':
+		case 'lvmax':
+			return ctx.vwPx !== null && ctx.vhPx !== null
+				? Math.max(ctx.vwPx, ctx.vhPx) / 100
+				: null;
+		default:
+			return null;
+	}
+}
+
+function parseComputedCalcPx(
+	input: string,
+	ctx: ComputedLengthContext,
+): number | null {
+	let pos = 0;
+	const len = input.length;
+
+	const skipWs = () => {
+		while (pos < len && isCssSpaceCode(input.charCodeAt(pos))) pos++;
+	};
+
+	const parseAddSub = (): number | null => {
+		let left = parseMulDiv();
+		if (left === null) return null;
+		while (true) {
+			skipWs();
+			if (pos >= len) break;
+			const op = input.charCodeAt(pos);
+			if (op === 43 || op === 45) {
+				pos++;
+				const right = parseMulDiv();
+				if (right === null) return null;
+				left = op === 43 ? left + right : left - right;
+			} else {
+				break;
+			}
+		}
+		return left;
+	};
+
+	const parseMulDiv = (): number | null => {
+		let left = parseUnary();
+		if (left === null) return null;
+		while (true) {
+			skipWs();
+			if (pos >= len) break;
+			const op = input.charCodeAt(pos);
+			if (op === 42 || op === 47) {
+				pos++;
+				const right = parseUnary();
+				if (right === null) return null;
+				if (op === 47) {
+					if (right === 0 || !Number.isFinite(right)) return null;
+					left /= right;
+				} else {
+					left *= right;
+				}
+			} else {
+				break;
+			}
+		}
+		return left;
+	};
+
+	const parseUnary = (): number | null => {
+		skipWs();
+		if (pos < len) {
+			const c = input.charCodeAt(pos);
+			if (c === 43) {
+				pos++;
+				return parseUnary();
+			}
+			if (c === 45) {
+				pos++;
+				const v = parseUnary();
+				return v === null ? null : -v;
+			}
+		}
+		return parsePrimary();
+	};
+
+	const parsePrimary = (): number | null => {
+		skipWs();
+		if (pos >= len) return null;
+		if (input.charCodeAt(pos) === 40) {
+			pos++;
+			const val = parseAddSub();
+			if (val === null) return null;
+			skipWs();
+			if (pos < len && input.charCodeAt(pos) === 41) {
+				pos++;
+				return val;
+			}
+			return null;
+		}
+		const fnStart = pos;
+		while (pos < len && isAsciiAlphaCode(input.charCodeAt(pos))) pos++;
+		if (pos > fnStart) {
+			const fnName = input.slice(fnStart, pos).toLowerCase();
+			if (pos < len && input.charCodeAt(pos) === 40) {
+				pos++;
+				const args: number[] = [];
+				while (true) {
+					const a = parseAddSub();
+					if (a === null) return null;
+					args.push(a);
+					skipWs();
+					if (pos >= len) return null;
+					const ch = input.charCodeAt(pos);
+					if (ch === 44) {
+						pos++;
+						continue;
+					}
+					if (ch === 41) {
+						pos++;
+						break;
+					}
+					return null;
+				}
+				let val: number;
+				if (fnName === 'calc' && args.length === 1) val = args[0];
+				else if (fnName === 'min' && args.length > 0) val = Math.min(...args);
+				else if (fnName === 'max' && args.length > 0) val = Math.max(...args);
+				else if (fnName === 'clamp' && args.length === 3) {
+					val = Math.max(args[0], Math.min(args[1], args[2]));
+				} else return null;
+				return Number.isFinite(val) ? val : null;
+			}
+			return null;
+		}
+
+		const numStart = pos;
+		while (
+			pos < len &&
+			input.charCodeAt(pos) >= 48 &&
+			input.charCodeAt(pos) <= 57
+		) {
+			pos++;
+		}
+		const hasInt = pos > numStart;
+		let hasFrac = false;
+		if (pos < len && input.charCodeAt(pos) === 46) {
+			const fstart = pos + 1;
+			let k = fstart;
+			while (
+				k < len &&
+				input.charCodeAt(k) >= 48 &&
+				input.charCodeAt(k) <= 57
+			) {
+				k++;
+			}
+			if (k > fstart) {
+				hasFrac = true;
+				pos = k;
+			}
+		}
+		if (!hasInt && !hasFrac) return null;
+		const num = Number.parseFloat(input.slice(numStart, pos));
+		if (!Number.isFinite(num)) return null;
+		let unit: string;
+		if (pos < len && input.charCodeAt(pos) === 37) {
+			unit = '%';
+			pos++;
+		} else {
+			const unitStart = pos;
+			while (pos < len && isAsciiAlphaCode(input.charCodeAt(pos))) pos++;
+			unit = input.slice(unitStart, pos).toLowerCase();
+		}
+		const factor = resolveComputedUnitFactor(unit, ctx);
+		if (factor === null) return null;
+		const val = num * factor;
+		return Number.isFinite(val) ? val : null;
+	};
+
+	const val = parseAddSub();
+	if (val === null) return null;
+	skipWs();
+	return pos === len && Number.isFinite(val) ? val : null;
+}
+
+function parseComputedLengthPx(
+	raw: string,
+	ctx: ComputedLengthContext,
+): number | null {
+	const s = raw.trim().toLowerCase();
+	if (!s) return null;
+	if (s === '0') return 0;
+	if (
+		(s.startsWith('calc(') ||
+			s.startsWith('min(') ||
+			s.startsWith('max(') ||
+			s.startsWith('clamp(')) &&
+		s.endsWith(')')
+	) {
+		return parseComputedCalcPx(s, ctx);
+	}
+	const m =
+		/^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%|px|r?em|pt|pc|in|cm|mm|q|d?v[wh]|s?v[wh]|l?v[wh]|v[ib]|[dsl]?vmin|[dsl]?vmax)$/.exec(
+			s,
+		);
+	if (!m) return null;
+	const num = Number.parseFloat(m[1]);
+	if (!Number.isFinite(num)) return null;
+	const factor = resolveComputedUnitFactor(m[2], ctx);
+	if (factor === null) return null;
+	const val = num * factor;
+	return Number.isFinite(val) ? val : null;
+}
+
+function lookupRawFromNode(
+	startNode: CachedStyleNode,
+	key: string,
+): string | undefined {
+	const direct = startNode.own.get(key);
+	if (direct !== undefined) return direct;
+	if (key.startsWith('--') || INHERITED_PROPERTIES.has(key)) {
+		let cur = startNode.parent;
+		while (cur) {
+			const inherited = cur.own.get(key);
+			if (inherited !== undefined) return inherited;
+			cur = cur.parent;
+		}
+	}
+	return undefined;
+}
+
+function resolveFontSizePxAtNode(
+	raw: string,
+	parentPx: number,
+	rootPx: number,
+	vwPx: number,
+	vhPx: number,
+): number | null {
+	const lower = raw.trim().toLowerCase();
+	if (!lower) return null;
+	if (lower === 'inherit' || lower === 'unset' || lower === 'revert') {
+		return parentPx;
+	}
+	if (lower === 'initial') return 16;
+	if (lower === 'smaller') return parentPx / 1.2;
+	if (lower === 'larger') return parentPx * 1.2;
+	const kw = ROOT_FONT_SIZE_KEYWORDS[lower];
+	if (kw) {
+		const n = Number.parseFloat(kw);
+		return Number.isFinite(n) ? n : null;
+	}
+	return parseComputedLengthPx(lower, {
+		rootPx,
+		emPx: parentPx,
+		pctBasePx: parentPx,
+		vwPx,
+		vhPx,
+	});
+}
+
 export class ScopedStyleEngine {
 	readonly instanceId: string;
 	private mediaEnv: MediaQueryEnv;
@@ -5150,25 +5545,198 @@ export class ScopedStyleEngine {
 
 	getComputedStyle(element: VirtualElement): ComputedStyleResult {
 		const node = this.computeStyleNode(element);
-		const lookupRaw = (key: string): string | undefined => {
-			const direct = node.own.get(key);
-			if (direct !== undefined) return direct;
-			if (key.startsWith('--') || INHERITED_PROPERTIES.has(key)) {
-				let cur = node.parent;
-				while (cur) {
-					const inherited = cur.own.get(key);
-					if (inherited !== undefined) return inherited;
-					cur = cur.parent;
+		const vwPx = this.mediaEnv.width;
+		const vhPx = this.mediaEnv.height;
+		const lookupRaw = (key: string): string | undefined =>
+			lookupRawFromNode(node, key);
+		const propLookup = { get: lookupRaw };
+
+		let fontSizesComputed = false;
+		let cachedRootFontSizePx = 16;
+		let cachedNodeFontSizes: Map<CachedStyleNode, number> | null = null;
+
+		const ensureFontSizes = (): {
+			rootPx: number;
+			selfPx: number;
+			byNode: Map<CachedStyleNode, number>;
+		} => {
+			if (fontSizesComputed && cachedNodeFontSizes) {
+				return {
+					rootPx: cachedRootFontSizePx,
+					selfPx: cachedNodeFontSizes.get(node) ?? 16,
+					byNode: cachedNodeFontSizes,
+				};
+			}
+			const chain: CachedStyleNode[] = [];
+			let cur: CachedStyleNode | null = node;
+			while (cur) {
+				chain.push(cur);
+				cur = cur.parent;
+			}
+			const byNode = new Map<CachedStyleNode, number>();
+			let rootPx = 16;
+			let parentPx = 16;
+			for (let i = chain.length - 1; i >= 0; i--) {
+				const n = chain[i];
+				let rawFs = n.own.get('font-size');
+				if (rawFs === undefined) {
+					const rawFont = n.own.get('font');
+					if (rawFont !== undefined) {
+						const resolvedFont = rawFont.includes('var(')
+							? resolveVarFunctions(rawFont, {
+									get: (k) => lookupRawFromNode(n, k),
+								})
+							: rawFont;
+						rawFs = extractFontSizeFromShorthand(resolvedFont) ?? undefined;
+					}
+				} else if (rawFs.includes('var(')) {
+					rawFs = resolveVarFunctions(rawFs, {
+						get: (k) => lookupRawFromNode(n, k),
+					});
+				}
+				let curPx = parentPx;
+				if (rawFs !== undefined) {
+					const resolved = resolveFontSizePxAtNode(
+						rawFs,
+						parentPx,
+						rootPx,
+						vwPx,
+						vhPx,
+					);
+					if (resolved !== null && resolved >= 0) {
+						curPx = resolved;
+					}
+				}
+				if (i === chain.length - 1) {
+					rootPx = curPx;
+				}
+				byNode.set(n, curPx);
+				parentPx = curPx;
+			}
+			cachedRootFontSizePx = rootPx;
+			cachedNodeFontSizes = byNode;
+			fontSizesComputed = true;
+			return {
+				rootPx,
+				selfPx: byNode.get(node) ?? 16,
+				byNode,
+			};
+		};
+
+		const computeLineHeight = (): string => {
+			let declaringNode: CachedStyleNode | null = node;
+			let rawLh: string | undefined;
+			while (declaringNode) {
+				const direct = declaringNode.own.get('line-height');
+				if (direct !== undefined) {
+					rawLh = direct;
+					break;
+				}
+				const rawFont = declaringNode.own.get('font');
+				if (rawFont !== undefined) {
+					const resolvedFont = rawFont.includes('var(')
+						? resolveVarFunctions(rawFont, {
+								get: (k) => lookupRawFromNode(declaringNode!, k),
+							})
+						: rawFont;
+					const fromFont = extractLineHeightFromFontShorthand(resolvedFont);
+					if (fromFont !== null) {
+						rawLh = fromFont;
+						break;
+					}
+				}
+				declaringNode = declaringNode.parent;
+			}
+			if (rawLh === undefined || !declaringNode) {
+				return 'normal';
+			}
+			const resolvedRaw = rawLh.includes('var(')
+				? resolveVarFunctions(rawLh, {
+						get: (k) => lookupRawFromNode(declaringNode!, k),
+					})
+				: rawLh;
+			const trimmed = resolvedRaw.trim();
+			const lower = trimmed.toLowerCase();
+			if (
+				!lower ||
+				lower === 'normal' ||
+				lower === 'initial' ||
+				lower === 'unset' ||
+				lower === 'revert'
+			) {
+				return 'normal';
+			}
+			const { rootPx, selfPx, byNode } = ensureFontSizes();
+			// Unitless number inherits as a multiplier and resolves against this
+			// element's own computed font-size.
+			if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(lower)) {
+				const factor = Number.parseFloat(lower);
+				if (Number.isFinite(factor) && factor >= 0) {
+					return formatComputedPx(factor * selfPx);
 				}
 			}
-			return undefined;
+			// Lengths, percentages, and calc() resolve in the declaring element's
+			// font-size context and inherit as a computed px length.
+			const declFontPx = byNode.get(declaringNode) ?? selfPx;
+			const px = parseComputedLengthPx(lower, {
+				rootPx,
+				emPx: declFontPx,
+				pctBasePx: declFontPx,
+				vwPx,
+				vhPx,
+			});
+			if (px !== null && px >= 0) {
+				return formatComputedPx(px);
+			}
+			return trimmed;
 		};
-		const propLookup = { get: lookupRaw };
+
+		const resolveComputedProperty = (key: string, value: string): string => {
+			if (key === 'font-size') {
+				return formatComputedPx(ensureFontSizes().selfPx);
+			}
+			if (key === 'line-height') {
+				return computeLineHeight();
+			}
+			if (COMPUTED_LENGTH_PROPERTIES.has(key)) {
+				const trimmed = value.trim();
+				const lower = trimmed.toLowerCase();
+				if (
+					lower.includes('rem') ||
+					lower.includes('em') ||
+					lower.startsWith('calc(') ||
+					lower.startsWith('min(') ||
+					lower.startsWith('max(') ||
+					lower.startsWith('clamp(') ||
+					/(?:pt|pc|in|cm|mm|q)$/.test(lower)
+				) {
+					const { rootPx, selfPx } = ensureFontSizes();
+					const px = parseComputedLengthPx(lower, {
+						rootPx,
+						emPx: selfPx,
+						pctBasePx: null,
+						vwPx: null,
+						vhPx: null,
+					});
+					if (px !== null) {
+						return formatComputedPx(px);
+					}
+				}
+			}
+			return value;
+		};
+
 		return {
 			getPropertyValue(property: string): string {
 				const key = property.startsWith('--')
 					? property
 					: property.toLowerCase();
+				if (key === 'font-size') {
+					return formatComputedPx(ensureFontSizes().selfPx);
+				}
+				if (key === 'line-height') {
+					return computeLineHeight();
+				}
 				const raw = lookupRaw(key);
 				if (raw === undefined) {
 					if (key === 'display') return getDefaultDisplay(element.localName);
@@ -5176,9 +5744,10 @@ export class ScopedStyleEngine {
 						? CSS_INITIAL_VALUES[key]
 						: '';
 				}
-				return raw.includes('var(')
+				const resolved = raw.includes('var(')
 					? resolveVarFunctions(raw, propLookup)
 					: raw;
+				return resolveComputedProperty(key, resolved);
 			},
 			toObject(): Record<string, string> {
 				const chain: CachedStyleNode[] = [];
@@ -5204,7 +5773,10 @@ export class ScopedStyleEngine {
 				}
 				const obj: Record<string, string> = {};
 				for (const [k, v] of merged) {
-					obj[k] = v.includes('var(') ? resolveVarFunctions(v, merged) : v;
+					const resolved = v.includes('var(')
+						? resolveVarFunctions(v, merged)
+						: v;
+					obj[k] = resolveComputedProperty(k, resolved);
 				}
 				return obj;
 			},

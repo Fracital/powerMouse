@@ -317,12 +317,74 @@ const REALM_ENV_INSTALLER_SOURCE = `(function(bridge) {
 		set location(v) { safeCall(bridge.locAssign, StringCtor(v)); },
 	};
 
+	const consoleCounts = Object.create(null);
+	const consoleTimers = Object.create(null);
+	const DateNow = Date.now;
 	const consoleObj = {
 		log(...args) { safeCall(bridge.consoleCall, 'log', args); },
 		info(...args) { safeCall(bridge.consoleCall, 'info', args); },
 		warn(...args) { safeCall(bridge.consoleCall, 'warn', args); },
 		error(...args) { safeCall(bridge.consoleCall, 'error', args); },
 		debug(...args) { safeCall(bridge.consoleCall, 'debug', args); },
+		assert(condition = false, ...data) {
+			if (condition) return;
+			if (data.length === 0) {
+				safeCall(bridge.consoleCall, 'error', ['Assertion failed']);
+			} else if (typeof data[0] === 'string') {
+				safeCall(bridge.consoleCall, 'error', ['Assertion failed: ' + data[0], ...data.slice(1)]);
+			} else {
+				safeCall(bridge.consoleCall, 'error', ['Assertion failed:', ...data]);
+			}
+		},
+		trace(...args) { safeCall(bridge.consoleCall, 'debug', args); },
+		dir(...args) { safeCall(bridge.consoleCall, 'log', args); },
+		dirxml(...args) { safeCall(bridge.consoleCall, 'log', args); },
+		table(...args) { safeCall(bridge.consoleCall, 'log', args); },
+		group(...args) { safeCall(bridge.consoleCall, 'log', args); },
+		groupCollapsed(...args) { safeCall(bridge.consoleCall, 'log', args); },
+		groupEnd() {},
+		clear() {},
+		count(label = 'default') {
+			const k = StringCtor(label);
+			const next = (consoleCounts[k] || 0) + 1;
+			consoleCounts[k] = next;
+			safeCall(bridge.consoleCall, 'log', [k + ': ' + next]);
+		},
+		countReset(label = 'default') {
+			const k = StringCtor(label);
+			if (k in consoleCounts) {
+				consoleCounts[k] = 0;
+			} else {
+				safeCall(bridge.consoleCall, 'warn', ['Count for ' + k + ' does not exist']);
+			}
+		},
+		time(label = 'default') {
+			const k = StringCtor(label);
+			if (!(k in consoleTimers)) {
+				consoleTimers[k] = DateNow();
+			}
+		},
+		timeLog(label = 'default', ...data) {
+			const k = StringCtor(label);
+			if (k in consoleTimers) {
+				safeCall(bridge.consoleCall, 'log', [k + ': ' + (DateNow() - consoleTimers[k]) + 'ms', ...data]);
+			} else {
+				safeCall(bridge.consoleCall, 'warn', ['Timer ' + k + ' does not exist']);
+			}
+		},
+		timeEnd(label = 'default') {
+			const k = StringCtor(label);
+			if (k in consoleTimers) {
+				const elapsed = DateNow() - consoleTimers[k];
+				delete consoleTimers[k];
+				safeCall(bridge.consoleCall, 'log', [k + ': ' + elapsed + 'ms']);
+			} else {
+				safeCall(bridge.consoleCall, 'warn', ['Timer ' + k + ' does not exist']);
+			}
+		},
+		timeStamp() {},
+		profile() {},
+		profileEnd() {},
 	};
 
 	const defineGlobal = (key, value) => {
