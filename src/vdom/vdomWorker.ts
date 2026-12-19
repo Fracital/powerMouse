@@ -3147,6 +3147,8 @@ export class VdomWorkerRuntime {
 	}> = [];
 	private isParsingHtml = false;
 	private loadGeneration = 0;
+	private initialLayoutSynced = false;
+	private scriptsRanBeforeInitialLayout = false;
 	private readonly currentScriptStack: VirtualElement[] = [];
 	private currentScriptExecGen = 0;
 
@@ -7047,6 +7049,8 @@ export class VdomWorkerRuntime {
 	private loadHtmlInternal(html: string): void {
 		if (!this.doc) return;
 		const generation = this.loadGeneration;
+		this.initialLayoutSynced = false;
+		this.scriptsRanBeforeInitialLayout = false;
 		const docRec = this.doc as unknown as Record<string, unknown>;
 		docRec.readyState = 'loading';
 		this.domBridge?.setCurrentScript(null);
@@ -7658,6 +7662,9 @@ export class VdomWorkerRuntime {
 			}
 		}
 		// Module scripts have document.currentScript === null per HTML spec.
+		if (!this.initialLayoutSynced) {
+			this.scriptsRanBeforeInitialLayout = true;
+		}
 		this.currentScriptExecGen++;
 		this.domBridge?.setCurrentScript(null);
 		const exportsObj: Record<string, unknown> = {};
@@ -8111,6 +8118,9 @@ export class VdomWorkerRuntime {
 				execCode = code;
 			}
 		}
+		if (!this.initialLayoutSynced) {
+			this.scriptsRanBeforeInitialLayout = true;
+		}
 		const execGen = ++this.currentScriptExecGen;
 		this.currentScriptStack.push(scriptEl);
 		this.domBridge.setCurrentScript(scriptEl);
@@ -8187,6 +8197,9 @@ export class VdomWorkerRuntime {
 			return;
 		}
 		const docRec = this.doc as unknown as Record<string, unknown>;
+		if (!this.initialLayoutSynced) {
+			this.scriptsRanBeforeInitialLayout = true;
+		}
 		docRec.readyState = 'interactive';
 		docRec._ssrDomContentLoadedFired = true;
 		if (!this.ssrDomContentLoadedFired) {
@@ -8699,6 +8712,7 @@ export class VdomWorkerRuntime {
 				? data.entries
 				: [];
 		const docElId = this.doc?.documentElement?.nodeId;
+		let hasMeasuredNonZero = false;
 		for (let i = 0; i < rawEntries.length; i++) {
 			const item = rawEntries[i] as Record<string, unknown> | null;
 			if (!item || typeof item !== 'object') continue;
@@ -8706,6 +8720,9 @@ export class VdomWorkerRuntime {
 			if (!Number.isFinite(nodeId) || nodeId < 0) continue;
 			const width = Number(item.width) || 0;
 			const height = Number(item.height) || 0;
+			if (width > 0 || height > 0) {
+				hasMeasuredNonZero = true;
+			}
 			const scrollTop = Number(item.scrollTop) || 0;
 			const scrollLeft = Number(item.scrollLeft) || 0;
 			this.geometryCache.writeGeometry(nodeId, {
@@ -8763,6 +8780,32 @@ export class VdomWorkerRuntime {
 		}
 		if (rawEntries.length > 0) {
 			this.domBridge?.notifyLayoutChanged?.();
+		}
+		if (hasMeasuredNonZero && !this.initialLayoutSynced) {
+			this.initialLayoutSynced = true;
+			if (this.scriptsRanBeforeInitialLayout && this.windowDispatchEvent) {
+				const gen = this.loadGeneration;
+				queueMicrotask(() => {
+					if (
+						this.disposed ||
+						gen !== this.loadGeneration ||
+						!this.windowDispatchEvent
+					) {
+						return;
+					}
+					try {
+						this.windowDispatchEvent(
+							new VirtualEvent('resize', {
+								bubbles: false,
+								cancelable: false,
+							}),
+						);
+					} catch {
+						// Ignore guest resize listener errors.
+					}
+					this.flushMutationsOrSheets();
+				});
+			}
 		}
 	}
 
@@ -10255,7 +10298,15 @@ const MAX_REPORTED_UNHANDLED_REJECTIONS = 20;
 export function createUnhandledRejectionReporter(
 	log: (msg: string, reason: unknown) => void = (msg, reason) => {
 		if (typeof console !== 'undefined' && typeof console.error === 'function') {
-			console.error(msg, reason);
+			if (
+				reason !== undefined &&
+				typeof reason === 'object' &&
+				reason !== null
+			) {
+				console.error(msg, reason);
+			} else {
+				console.error(msg);
+			}
 		}
 	},
 	maxReports = MAX_REPORTED_UNHANDLED_REJECTIONS,
@@ -10275,6 +10326,22 @@ export function createUnhandledRejectionReporter(
 			key = `${reason.name}: ${reason.message}`;
 		} else if (typeof reason === 'string') {
 			key = reason;
+		} else if (
+			typeof reason === 'object' &&
+			reason !== null &&
+			(typeof (reason as { name?: unknown }).name === 'string' ||
+				typeof (reason as { message?: unknown }).message === 'string')
+		) {
+			const errName =
+				typeof (reason as { name?: unknown }).name === 'string' &&
+				(reason as { name: string }).name
+					? (reason as { name: string }).name
+					: 'Error';
+			const errMsg =
+				typeof (reason as { message?: unknown }).message === 'string'
+					? (reason as { message: string }).message
+					: '';
+			key = errMsg ? `${errName}: ${errMsg}` : errName;
 		} else {
 			try {
 				key = String(reason);

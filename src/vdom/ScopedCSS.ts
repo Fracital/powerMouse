@@ -4556,6 +4556,164 @@ interface CachedStyleNode {
 	chainVer: number;
 	own: Map<string, string>;
 	parent: CachedStyleNode | null;
+	baseMatched?: MatchedRule[];
+	baseHasImportant?: boolean;
+	inlineNormal?: CSSDeclaration[] | null;
+	inlineImportant?: CSSDeclaration[] | null;
+}
+
+function parseInlineStyleDecls(element: VirtualElement): {
+	inlineNormal: CSSDeclaration[] | null;
+	inlineImportant: CSSDeclaration[] | null;
+} {
+	const rawInline = element.getAttribute('style');
+	if (!rawInline) return { inlineNormal: null, inlineImportant: null };
+	const inlineDecls = parseDeclarations(rawInline);
+	let inlineNormal: CSSDeclaration[] | null = null;
+	let inlineImportant: CSSDeclaration[] | null = null;
+	for (let i = 0; i < inlineDecls.length; i++) {
+		const decl = inlineDecls[i];
+		if (decl.important) {
+			if (!inlineImportant) inlineImportant = [];
+			inlineImportant.push(decl);
+		} else {
+			if (!inlineNormal) inlineNormal = [];
+			inlineNormal.push(decl);
+		}
+	}
+	return { inlineNormal, inlineImportant };
+}
+
+function applyCascadeRulesToMap(
+	localName: string,
+	matched: MatchedRule[],
+	inlineNormal: CSSDeclaration[] | null,
+	inlineImportant: CSSDeclaration[] | null,
+): { own: Map<string, string>; hasImportant: boolean } {
+	const own = new Map<string, string>();
+	// UA default display.
+	own.set('display', getDefaultDisplay(localName));
+
+	let importantRules: Array<{
+		decl: CSSDeclaration;
+		layerOrder: number;
+	}> | null = null;
+
+	for (let i = 0; i < matched.length; i++) {
+		const rule = matched[i];
+		const ruleLayer = rule.layerOrder ?? Number.POSITIVE_INFINITY;
+		const decls = rule.declarations;
+		for (let j = 0; j < decls.length; j++) {
+			const decl = decls[j];
+			if (decl.important) {
+				if (!importantRules) importantRules = [];
+				importantRules.push({ decl, layerOrder: ruleLayer });
+			} else {
+				own.set(decl.property, decl.value);
+			}
+		}
+	}
+
+	// Inline style normal declarations.
+	if (inlineNormal) {
+		for (let i = 0; i < inlineNormal.length; i++) {
+			const decl = inlineNormal[i];
+			own.set(decl.property, decl.value);
+		}
+	}
+
+	// !important author rules (CSS Cascade 5: earlier layers beat later layers,
+	// and layered !important beats unlayered !important).
+	if (importantRules) {
+		if (importantRules.length > 1) {
+			importantRules.sort((a, b) => {
+				if (a.layerOrder !== b.layerOrder) return b.layerOrder - a.layerOrder;
+				return 0;
+			});
+		}
+		for (let i = 0; i < importantRules.length; i++) {
+			const entry = importantRules[i];
+			own.set(entry.decl.property, entry.decl.value);
+		}
+	}
+
+	// !important inline declarations (highest priority).
+	if (inlineImportant) {
+		for (let i = 0; i < inlineImportant.length; i++) {
+			const decl = inlineImportant[i];
+			own.set(decl.property, decl.value);
+		}
+	}
+
+	return { own, hasImportant: importantRules !== null };
+}
+
+function overlayHasMatchedOwn(
+	localName: string,
+	base: CachedStyleNode,
+	hasMatched: MatchedRule[],
+): Map<string, string> {
+	const baseMatched = base.baseMatched ?? [];
+	const inlineNormal = base.inlineNormal ?? null;
+	const inlineImportant = base.inlineImportant ?? null;
+
+	// Fast path: when there are no inline styles, no !important rules in base or
+	// hasMatched, and every hasMatched rule sorts after every baseMatched rule,
+	// clone base.own and overlay hasMatched directly in O(|hasDecls|).
+	let canDirectOverlay =
+		!base.baseHasImportant &&
+		!inlineNormal &&
+		!inlineImportant &&
+		(baseMatched.length === 0 ||
+			compareMatchedRules(baseMatched[baseMatched.length - 1], hasMatched[0]) <=
+				0);
+	if (canDirectOverlay) {
+		for (let i = 0; i < hasMatched.length; i++) {
+			const decls = hasMatched[i].declarations;
+			for (let j = 0; j < decls.length; j++) {
+				if (decls[j].important) {
+					canDirectOverlay = false;
+					break;
+				}
+			}
+			if (!canDirectOverlay) break;
+		}
+	}
+	if (canDirectOverlay) {
+		const own = new Map(base.own);
+		for (let i = 0; i < hasMatched.length; i++) {
+			const decls = hasMatched[i].declarations;
+			for (let j = 0; j < decls.length; j++) {
+				own.set(decls[j].property, decls[j].value);
+			}
+		}
+		return own;
+	}
+
+	// Exact CSS Cascade 5 fallback: two-pointer merge of already-sorted
+	// baseMatched and hasMatched (zero selector matching or inline re-parsing).
+	const merged: MatchedRule[] = new Array(
+		baseMatched.length + hasMatched.length,
+	);
+	let bi = 0;
+	let hi = 0;
+	let out = 0;
+	while (bi < baseMatched.length && hi < hasMatched.length) {
+		if (compareMatchedRules(baseMatched[bi], hasMatched[hi]) <= 0) {
+			merged[out++] = baseMatched[bi++];
+		} else {
+			merged[out++] = hasMatched[hi++];
+		}
+	}
+	while (bi < baseMatched.length) merged[out++] = baseMatched[bi++];
+	while (hi < hasMatched.length) merged[out++] = hasMatched[hi++];
+
+	return applyCascadeRulesToMap(
+		localName,
+		merged,
+		inlineNormal,
+		inlineImportant,
+	).own;
 }
 
 function indexCompiledRules(rules: CompiledRule[]): SheetRuleIndex {
@@ -5428,65 +5586,6 @@ export class ScopedStyleEngine {
 		return matched;
 	}
 
-	private buildOwnStyleMap(
-		element: VirtualElement,
-		includeRelational: boolean,
-	): Map<string, string> {
-		const own = new Map<string, string>();
-		// UA default display.
-		own.set('display', getDefaultDisplay(element.localName));
-
-		const matched = this.matchRulesInternal(element, includeRelational);
-		const importantRules: Array<{
-			decl: CSSDeclaration;
-			layerOrder: number;
-		}> = [];
-
-		for (const rule of matched) {
-			const ruleLayer = rule.layerOrder ?? Number.POSITIVE_INFINITY;
-			for (const decl of rule.declarations) {
-				if (decl.important) {
-					importantRules.push({ decl, layerOrder: ruleLayer });
-				} else {
-					own.set(decl.property, decl.value);
-				}
-			}
-		}
-
-		// Inline style normal declarations.
-		const inlineImportant: CSSDeclaration[] = [];
-		const rawInline = element.getAttribute('style');
-		if (rawInline) {
-			const inlineDecls = parseDeclarations(rawInline);
-			for (const decl of inlineDecls) {
-				if (decl.important) {
-					inlineImportant.push(decl);
-				} else {
-					own.set(decl.property, decl.value);
-				}
-			}
-		}
-
-		// !important author rules (CSS Cascade 5: earlier layers beat later layers,
-		// and layered !important beats unlayered !important).
-		if (importantRules.length > 1) {
-			importantRules.sort((a, b) => {
-				if (a.layerOrder !== b.layerOrder) return b.layerOrder - a.layerOrder;
-				return 0;
-			});
-		}
-		for (const entry of importantRules) {
-			own.set(entry.decl.property, entry.decl.value);
-		}
-
-		// !important inline declarations (highest priority).
-		for (const decl of inlineImportant) {
-			own.set(decl.property, decl.value);
-		}
-
-		return own;
-	}
-
 	private computeStyleNode(element: VirtualElement): CachedStyleNode {
 		this.ensureAllSheetsCompiled();
 		const parentEl = element.parentElement;
@@ -5512,33 +5611,59 @@ export class ScopedStyleEngine {
 			if (!hasMatched) {
 				return cached;
 			}
-			// Overlay relational :has() matches without mutating the cached base map.
+			// Overlay relational :has() matches onto cached base without re-running
+			// non-:has() rule matching or mutating the cached base map.
 			return {
 				...cached,
-				own: this.buildOwnStyleMap(element, true),
+				own: overlayHasMatchedOwn(element.localName, cached, hasMatched),
 			};
 		}
 
-		const own = this.buildOwnStyleMap(element, false);
+		const baseMatched = this.matchRulesInternal(element, false);
+		const { inlineNormal, inlineImportant } = parseInlineStyleDecls(element);
+		const { own, hasImportant } = applyCascadeRulesToMap(
+			element.localName,
+			baseMatched,
+			inlineNormal,
+			inlineImportant,
+		);
 		// Mix ancestor version + own version into a single 32-bit chain token.
 		const chainVer =
 			(((ancestorsVer * 31 + selfVer) | 0) * 31 + parentChildVer + 1) | 0;
-		const nextNode: CachedStyleNode = {
-			sheetGen,
-			selfVer,
-			parentChildVer,
-			ancestorsVer,
-			chainVer,
-			own,
-			parent: parentNode,
-		};
+		const nextNode: CachedStyleNode =
+			this.totalHasRules > 0
+				? {
+						sheetGen,
+						selfVer,
+						parentChildVer,
+						ancestorsVer,
+						chainVer,
+						own,
+						parent: parentNode,
+						baseMatched,
+						baseHasImportant: hasImportant,
+						inlineNormal,
+						inlineImportant,
+					}
+				: {
+						sheetGen,
+						selfVer,
+						parentChildVer,
+						ancestorsVer,
+						chainVer,
+						own,
+						parent: parentNode,
+					};
 		this.styleCache.set(element, nextNode);
 
-		if (this.totalHasRules > 0 && this.matchHasRulesOnly(element)) {
-			return {
-				...nextNode,
-				own: this.buildOwnStyleMap(element, true),
-			};
+		if (this.totalHasRules > 0) {
+			const hasMatched = this.matchHasRulesOnly(element);
+			if (hasMatched) {
+				return {
+					...nextNode,
+					own: overlayHasMatchedOwn(element.localName, nextNode, hasMatched),
+				};
+			}
 		}
 		return nextNode;
 	}

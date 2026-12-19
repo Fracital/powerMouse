@@ -4182,6 +4182,174 @@ const WORKER_REALM_BOOTSTRAP = `
 	self.clearInterval = function clearInterval(id) { hostClearInterval(Number(id) || 0); };
 	self.atob = function atob(s) { return hostAtob(String(s)); };
 	self.btoa = function btoa(s) { return hostBtoa(String(s)); };
+	if (typeof self.MessagePort !== 'function' || typeof self.MessageChannel !== 'function') {
+		const portStates = new WeakMap();
+		function flushPortQueue(port) {
+			const state = portStates.get(port);
+			if (!state || state.closed || !state.started || state.flushing) return;
+			state.flushing = true;
+			const pump = () => {
+				if (state.closed || !state.started) {
+					state.flushing = false;
+					return;
+				}
+				const next = state.queue.shift();
+				if (!next) {
+					state.flushing = false;
+					return;
+				}
+				const ev = {
+					type: 'message',
+					data: next.data,
+					isTrusted: true,
+					origin: '',
+					source: null,
+					lastEventId: '',
+					ports: next.ports,
+					target: port,
+					currentTarget: port,
+				};
+				if (typeof state.onmessage === 'function') {
+					try {
+						state.onmessage.call(port, ev);
+					} catch (err) {
+						onError(err instanceof Error ? err.message : String(err));
+					}
+				}
+				const list = state.listeners.get('message');
+				if (list) {
+					for (const fn of list.slice()) {
+						try {
+							fn.call(port, ev);
+						} catch (err) {
+							onError(err instanceof Error ? err.message : String(err));
+						}
+					}
+				}
+				if (state.queue.length > 0) {
+					queueMicrotask(pump);
+				} else {
+					state.flushing = false;
+				}
+			};
+			queueMicrotask(pump);
+		}
+		function MessagePort() {
+			throw new TypeError('Illegal constructor');
+		}
+		MessagePort.prototype.start = function start() {
+			const state = portStates.get(this);
+			if (!state || state.closed) return;
+			state.started = true;
+			flushPortQueue(this);
+		};
+		MessagePort.prototype.close = function close() {
+			const state = portStates.get(this);
+			if (!state) return;
+			state.closed = true;
+			state.queue.length = 0;
+			state.peer = null;
+		};
+		MessagePort.prototype.postMessage = function postMessage(data, transfer) {
+			const state = portStates.get(this);
+			if (!state || state.closed || !state.peer) return;
+			const peer = state.peer;
+			const peerState = portStates.get(peer);
+			if (!peerState || peerState.closed) return;
+			const ports = [];
+			if (transfer && typeof transfer[Symbol.iterator] === 'function') {
+				for (const item of transfer) {
+					if (item && portStates.has(item)) {
+						ports.push(item);
+					}
+				}
+			}
+			peerState.queue.push({ data, ports });
+			flushPortQueue(peer);
+		};
+		MessagePort.prototype.addEventListener = function addEventListener(type, fn) {
+			const state = portStates.get(this);
+			if (!state || typeof fn !== 'function') return;
+			const list = state.listeners.get(type) || [];
+			if (!list.includes(fn)) list.push(fn);
+			state.listeners.set(type, list);
+		};
+		MessagePort.prototype.removeEventListener = function removeEventListener(type, fn) {
+			const state = portStates.get(this);
+			if (!state) return;
+			const list = state.listeners.get(type);
+			if (!list) return;
+			const idx = list.indexOf(fn);
+			if (idx !== -1) list.splice(idx, 1);
+		};
+		MessagePort.prototype.dispatchEvent = function dispatchEvent(ev) {
+			const state = portStates.get(this);
+			if (!state || !ev || typeof ev.type !== 'string') return false;
+			const handler = state['on' + ev.type];
+			if (typeof handler === 'function') handler.call(this, ev);
+			const list = state.listeners.get(ev.type);
+			if (list) {
+				for (const fn of list.slice()) {
+					fn.call(this, ev);
+				}
+			}
+			return true;
+		};
+		Object.defineProperty(MessagePort.prototype, 'onmessage', {
+			enumerable: true,
+			configurable: true,
+			get() {
+				const state = portStates.get(this);
+				return state ? state.onmessage : null;
+			},
+			set(fn) {
+				const state = portStates.get(this);
+				if (!state) return;
+				state.onmessage = typeof fn === 'function' ? fn : null;
+				if (state.onmessage) {
+					state.started = true;
+					flushPortQueue(this);
+				}
+			},
+		});
+		Object.defineProperty(MessagePort.prototype, 'onmessageerror', {
+			enumerable: true,
+			configurable: true,
+			get() {
+				const state = portStates.get(this);
+				return state ? state.onmessageerror : null;
+			},
+			set(fn) {
+				const state = portStates.get(this);
+				if (!state) return;
+				state.onmessageerror = typeof fn === 'function' ? fn : null;
+			},
+		});
+		function makePort() {
+			const p = Object.create(MessagePort.prototype);
+			portStates.set(p, {
+				peer: null,
+				queue: [],
+				started: false,
+				closed: false,
+				flushing: false,
+				onmessage: null,
+				onmessageerror: null,
+				listeners: new Map(),
+			});
+			return p;
+		}
+		function MessageChannel() {
+			const p1 = makePort();
+			const p2 = makePort();
+			portStates.get(p1).peer = p2;
+			portStates.get(p2).peer = p1;
+			this.port1 = p1;
+			this.port2 = p2;
+		}
+		self.MessagePort = MessagePort;
+		self.MessageChannel = MessageChannel;
+	}
 	self.crypto = {
 		getRandomValues: function getRandomValues(arr) {
 			if (!arr || typeof arr.byteLength !== 'number') {
@@ -4881,6 +5049,174 @@ const SHARED_WORKER_REALM_BOOTSTRAP = `
 	self.clearInterval = function clearInterval(id) { hostClearInterval(Number(id) || 0); };
 	self.atob = function atob(s) { return hostAtob(String(s)); };
 	self.btoa = function btoa(s) { return hostBtoa(String(s)); };
+	if (typeof self.MessagePort !== 'function' || typeof self.MessageChannel !== 'function') {
+		const portStates = new WeakMap();
+		function flushPortQueue(port) {
+			const state = portStates.get(port);
+			if (!state || state.closed || !state.started || state.flushing) return;
+			state.flushing = true;
+			const pump = () => {
+				if (state.closed || !state.started) {
+					state.flushing = false;
+					return;
+				}
+				const next = state.queue.shift();
+				if (!next) {
+					state.flushing = false;
+					return;
+				}
+				const ev = {
+					type: 'message',
+					data: next.data,
+					isTrusted: true,
+					origin: '',
+					source: null,
+					lastEventId: '',
+					ports: next.ports,
+					target: port,
+					currentTarget: port,
+				};
+				if (typeof state.onmessage === 'function') {
+					try {
+						state.onmessage.call(port, ev);
+					} catch (err) {
+						onError(err instanceof Error ? err.message : String(err));
+					}
+				}
+				const list = state.listeners.get('message');
+				if (list) {
+					for (const fn of list.slice()) {
+						try {
+							fn.call(port, ev);
+						} catch (err) {
+							onError(err instanceof Error ? err.message : String(err));
+						}
+					}
+				}
+				if (state.queue.length > 0) {
+					queueMicrotask(pump);
+				} else {
+					state.flushing = false;
+				}
+			};
+			queueMicrotask(pump);
+		}
+		function MessagePort() {
+			throw new TypeError('Illegal constructor');
+		}
+		MessagePort.prototype.start = function start() {
+			const state = portStates.get(this);
+			if (!state || state.closed) return;
+			state.started = true;
+			flushPortQueue(this);
+		};
+		MessagePort.prototype.close = function close() {
+			const state = portStates.get(this);
+			if (!state) return;
+			state.closed = true;
+			state.queue.length = 0;
+			state.peer = null;
+		};
+		MessagePort.prototype.postMessage = function postMessage(data, transfer) {
+			const state = portStates.get(this);
+			if (!state || state.closed || !state.peer) return;
+			const peer = state.peer;
+			const peerState = portStates.get(peer);
+			if (!peerState || peerState.closed) return;
+			const ports = [];
+			if (transfer && typeof transfer[Symbol.iterator] === 'function') {
+				for (const item of transfer) {
+					if (item && portStates.has(item)) {
+						ports.push(item);
+					}
+				}
+			}
+			peerState.queue.push({ data, ports });
+			flushPortQueue(peer);
+		};
+		MessagePort.prototype.addEventListener = function addEventListener(type, fn) {
+			const state = portStates.get(this);
+			if (!state || typeof fn !== 'function') return;
+			const list = state.listeners.get(type) || [];
+			if (!list.includes(fn)) list.push(fn);
+			state.listeners.set(type, list);
+		};
+		MessagePort.prototype.removeEventListener = function removeEventListener(type, fn) {
+			const state = portStates.get(this);
+			if (!state) return;
+			const list = state.listeners.get(type);
+			if (!list) return;
+			const idx = list.indexOf(fn);
+			if (idx !== -1) list.splice(idx, 1);
+		};
+		MessagePort.prototype.dispatchEvent = function dispatchEvent(ev) {
+			const state = portStates.get(this);
+			if (!state || !ev || typeof ev.type !== 'string') return false;
+			const handler = state['on' + ev.type];
+			if (typeof handler === 'function') handler.call(this, ev);
+			const list = state.listeners.get(ev.type);
+			if (list) {
+				for (const fn of list.slice()) {
+					fn.call(this, ev);
+				}
+			}
+			return true;
+		};
+		Object.defineProperty(MessagePort.prototype, 'onmessage', {
+			enumerable: true,
+			configurable: true,
+			get() {
+				const state = portStates.get(this);
+				return state ? state.onmessage : null;
+			},
+			set(fn) {
+				const state = portStates.get(this);
+				if (!state) return;
+				state.onmessage = typeof fn === 'function' ? fn : null;
+				if (state.onmessage) {
+					state.started = true;
+					flushPortQueue(this);
+				}
+			},
+		});
+		Object.defineProperty(MessagePort.prototype, 'onmessageerror', {
+			enumerable: true,
+			configurable: true,
+			get() {
+				const state = portStates.get(this);
+				return state ? state.onmessageerror : null;
+			},
+			set(fn) {
+				const state = portStates.get(this);
+				if (!state) return;
+				state.onmessageerror = typeof fn === 'function' ? fn : null;
+			},
+		});
+		function makePort() {
+			const p = Object.create(MessagePort.prototype);
+			portStates.set(p, {
+				peer: null,
+				queue: [],
+				started: false,
+				closed: false,
+				flushing: false,
+				onmessage: null,
+				onmessageerror: null,
+				listeners: new Map(),
+			});
+			return p;
+		}
+		function MessageChannel() {
+			const p1 = makePort();
+			const p2 = makePort();
+			portStates.get(p1).peer = p2;
+			portStates.get(p2).peer = p1;
+			this.port1 = p1;
+			this.port2 = p2;
+		}
+		self.MessagePort = MessagePort;
+		self.MessageChannel = MessageChannel;
+	}
 	self.crypto = {
 		getRandomValues: function getRandomValues(arr) {
 			if (!arr || typeof arr.byteLength !== 'number') {

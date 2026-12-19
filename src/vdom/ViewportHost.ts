@@ -2540,6 +2540,12 @@ export class ViewportHost {
 		const effectiveScheme = this.hasExplicitColorScheme
 			? resolveDualColorScheme(rawEffectiveScheme, this.hostColorScheme)
 			: rawEffectiveScheme;
+		// Standard browsers paint a light (#ffffff) canvas unless the guest page
+		// explicitly opts into dark via <meta name="color-scheme"> (or sets its own
+		// html/body background, which syncRootBackground propagates as an inline
+		// style on .stomp-root and overrides this @layer stomp-reset default).
+		const pageAllowsDark =
+			this.pageColorScheme !== null && /\bdark\b/i.test(effectiveScheme);
 		let css = buildHostResetCSS({
 			rootClass: this.rootClass,
 			htmlClass: this.htmlClass,
@@ -2550,9 +2556,12 @@ export class ViewportHost {
 			`:host { all: initial; color-scheme: ${hostScheme};`,
 			`:host { all: initial; color-scheme: revert-layer;`,
 		);
+		const rootCanvasRule = pageAllowsDark
+			? `\n.${this.rootClass} { background-color: Canvas; }`
+			: `\n.${this.rootClass} { color-scheme: light; background-color: #ffffff; color: CanvasText; }`;
 		css = css.replace(
 			'@layer stomp-reset {',
-			`@layer stomp-reset {\n:host { color-scheme: ${effectiveScheme}; }`,
+			`@layer stomp-reset {\n:host { color-scheme: ${effectiveScheme}; }${rootCanvasRule}`,
 		);
 		return css;
 	}

@@ -6839,6 +6839,18 @@ export function installWorkerDomGlobals(
 		createElement: (tagName: string) => createElementWithUpgrade(tagName),
 		createElementNS: (ns: string | null, tagName: string) =>
 			createElementWithUpgrade(tagName, ns),
+		createAttribute: (localName: string) =>
+			VirtualDocument.prototype.createAttribute.call(doc, localName),
+		createAttributeNS: (ns: string | null, qualifiedName: string) =>
+			VirtualDocument.prototype.createAttributeNS.call(doc, ns, qualifiedName),
+		createProcessingInstruction: (target: string, data: string) =>
+			VirtualDocument.prototype.createProcessingInstruction.call(
+				doc,
+				target,
+				data,
+			),
+		createNSResolver: (nodeResolver: VirtualNode | null) =>
+			VirtualDocument.prototype.createNSResolver.call(doc, nodeResolver),
 		createCDATASection: (data: string) =>
 			new BridgeCDATASection(doc, doc._allocateNodeId(), String(data)),
 		open: openDocument,
@@ -8576,7 +8588,8 @@ export function installWorkerDomGlobals(
 				(area > 0
 					? interArea > 0
 					: !hasMeasuredGeom
-						? rootContainsEl &&
+						? !options.onObserveLayout &&
+							rootContainsEl &&
 							!isHiddenInDomTree(el) &&
 							rootBounds.width > 0 &&
 							rootBounds.height > 0

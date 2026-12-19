@@ -2008,6 +2008,12 @@ export abstract class VirtualNode extends VirtualEventTarget {
 				parentId: this.nodeId,
 				childId: child.nodeId,
 			});
+		} else if (doc._isPendingRemovedFromHost(this)) {
+			doc._emitMutation({
+				kind: 'remove',
+				parentId: this.nodeId,
+				childId: child.nodeId,
+			});
 		}
 
 		if (this instanceof VirtualElement && this._shadowRoot) {
@@ -4724,6 +4730,23 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return true;
 	}
 
+	setAttributeNode(attr: { name?: unknown; value?: unknown } | null): null {
+		if (!attr || typeof attr !== 'object' || typeof attr.name !== 'string') {
+			throw new TypeError(
+				"Failed to execute 'setAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.",
+			);
+		}
+		this.setAttribute(
+			attr.name,
+			attr.value === undefined || attr.value === null ? '' : String(attr.value),
+		);
+		return null;
+	}
+
+	setAttributeNodeNS(attr: { name?: unknown; value?: unknown } | null): null {
+		return this.setAttributeNode(attr);
+	}
+
 	get children(): VirtualElement[] {
 		const out: VirtualElement[] = [];
 		for (const child of this._childNodes) {
@@ -6981,6 +7004,126 @@ export class VirtualDocument extends VirtualNode {
 		return frag;
 	}
 
+	createAttribute(localName: string): {
+		nodeType: 2;
+		name: string;
+		localName: string;
+		nodeName: string;
+		namespaceURI: null;
+		prefix: null;
+		value: string;
+		nodeValue: string;
+		textContent: string;
+		specified: true;
+		ownerElement: null;
+		ownerDocument: VirtualDocument;
+	} {
+		const lower = String(localName).toLowerCase();
+		const attr = {
+			nodeType: 2 as const,
+			name: lower,
+			localName: lower,
+			nodeName: lower,
+			namespaceURI: null,
+			prefix: null,
+			value: '',
+			get nodeValue(): string {
+				return this.value;
+			},
+			set nodeValue(v: string) {
+				this.value = String(v ?? '');
+			},
+			get textContent(): string {
+				return this.value;
+			},
+			set textContent(v: string) {
+				this.value = String(v ?? '');
+			},
+			specified: true as const,
+			ownerElement: null,
+			ownerDocument: this,
+		};
+		return attr;
+	}
+
+	createAttributeNS(
+		namespace: string | null,
+		qualifiedName: string,
+	): {
+		nodeType: 2;
+		name: string;
+		localName: string;
+		nodeName: string;
+		namespaceURI: string | null;
+		prefix: string | null;
+		value: string;
+		nodeValue: string;
+		textContent: string;
+		specified: true;
+		ownerElement: null;
+		ownerDocument: VirtualDocument;
+	} {
+		const qname = String(qualifiedName);
+		const colon = qname.indexOf(':');
+		const prefix = colon >= 0 ? qname.slice(0, colon) : null;
+		const localName = colon >= 0 ? qname.slice(colon + 1) : qname;
+		return {
+			nodeType: 2 as const,
+			name: qname,
+			localName,
+			nodeName: qname,
+			namespaceURI: namespace ? String(namespace) : null,
+			prefix,
+			value: '',
+			get nodeValue(): string {
+				return this.value;
+			},
+			set nodeValue(v: string) {
+				this.value = String(v ?? '');
+			},
+			get textContent(): string {
+				return this.value;
+			},
+			set textContent(v: string) {
+				this.value = String(v ?? '');
+			},
+			specified: true as const,
+			ownerElement: null,
+			ownerDocument: this,
+		};
+	}
+
+	createProcessingInstruction(
+		target: string,
+		data: string,
+	): {
+		nodeType: 7;
+		target: string;
+		nodeName: string;
+		data: string;
+		nodeValue: string;
+		ownerDocument: VirtualDocument;
+	} {
+		const t = String(target);
+		return {
+			nodeType: 7 as const,
+			target: t,
+			nodeName: t,
+			data: String(data),
+			get nodeValue(): string {
+				return this.data;
+			},
+			set nodeValue(v: string) {
+				this.data = String(v ?? '');
+			},
+			ownerDocument: this,
+		};
+	}
+
+	createNSResolver(nodeResolver: VirtualNode | null): VirtualNode | null {
+		return nodeResolver ?? null;
+	}
+
 	createMutationObserver(
 		callback: VirtualMutationCallback,
 	): VirtualMutationObserver {
@@ -7064,7 +7207,11 @@ export class VirtualDocument extends VirtualNode {
 		}
 	}
 
-	/** @internal */
+	/** @internal Check whether a detached node is still alive on the host awaiting flush. */
+	_isPendingRemovedFromHost(node: VirtualNode): boolean {
+		return this.pendingRemovedFromHost.has(node);
+	}
+
 	/** @internal Mark detached nodes as destroyed on the host after a mutation flush. */
 	_markPendingRemovedDestroyedOnHost(): void {
 		if (this.pendingRemovedFromHost.size === 0) return;
@@ -7442,6 +7589,12 @@ function replaceWithText(node: VirtualNode, value: string): void {
 		child._childIndex = -1;
 		if (wasConnected) {
 			doc._onSubtreeDisconnected(child);
+			doc._emitMutation({
+				kind: 'remove',
+				parentId: node.nodeId,
+				childId: child.nodeId,
+			});
+		} else if (doc._isPendingRemovedFromHost(node)) {
 			doc._emitMutation({
 				kind: 'remove',
 				parentId: node.nodeId,

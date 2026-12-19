@@ -1208,32 +1208,43 @@ function unwrapNativeDrawImageSource(source: unknown): {
 	skip: boolean;
 	nativeSource: unknown;
 } {
-	if (source instanceof WorkerHTMLCanvasElement) {
+	if (!source || typeof source !== 'object') {
+		return { skip: false, nativeSource: source };
+	}
+	const srcObj = source as {
+		getNativeOffscreen?: () => { width: number; height: number } | null;
+		_imageBitmap?: unknown;
+		_decodedBitmap?: unknown;
+		nodeType?: number;
+	};
+	if (typeof srcObj.getNativeOffscreen === 'function') {
+		const native = srcObj.getNativeOffscreen();
+		if (native && native.width > 0 && native.height > 0) {
+			return { skip: false, nativeSource: native };
+		}
+		return { skip: true, nativeSource: null };
+	}
+	if (
+		source instanceof WorkerHTMLCanvasElement ||
+		source instanceof WorkerOffscreenCanvas
+	) {
 		const native = source.getNativeOffscreen();
 		if (native && native.width > 0 && native.height > 0) {
 			return { skip: false, nativeSource: native };
 		}
 		return { skip: true, nativeSource: null };
 	}
-	if (source instanceof WorkerOffscreenCanvas) {
-		const native = source.getNativeOffscreen();
-		if (native && native.width > 0 && native.height > 0) {
-			return { skip: false, nativeSource: native };
-		}
-		return { skip: true, nativeSource: null };
+	const bmp = srcObj._imageBitmap ?? srcObj._decodedBitmap;
+	if (bmp && typeof bmp === 'object') {
+		return { skip: false, nativeSource: bmp };
 	}
-	if (source instanceof VirtualHTMLImageElement) {
-		const bmp =
-			(
-				source as unknown as {
-					_imageBitmap?: unknown;
-					_decodedBitmap?: unknown;
-				}
-			)._imageBitmap ??
-			(source as unknown as { _decodedBitmap?: unknown })._decodedBitmap;
-		if (bmp && typeof bmp === 'object') {
-			return { skip: false, nativeSource: bmp };
-		}
+	if (
+		source instanceof VirtualHTMLImageElement ||
+		source instanceof VirtualHTMLCanvasElement ||
+		source instanceof VirtualHTMLVideoElement ||
+		source instanceof VirtualElement ||
+		srcObj.nodeType === 1
+	) {
 		return { skip: true, nativeSource: null };
 	}
 	return { skip: false, nativeSource: source };
