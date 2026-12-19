@@ -2966,11 +2966,193 @@ function pruneLegacyFontFaceSrc(rawValue: string): string {
 	return modern.join(', ');
 }
 
+const SCOPE_CSS_CACHE_MAX_ENTRIES = 64;
+const SCOPE_CSS_CACHE_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB
+
+interface ScopeCSSCacheEntry {
+	result: ScopedCSSResult;
+	bytes: number;
+}
+
+export interface ScopeCSSCacheStats {
+	entries: number;
+	bytes: number;
+	hits: number;
+	misses: number;
+	evictions: number;
+	maxEntries: number;
+	maxBytes: number;
+}
+
+const scopeCssCache = new Map<string, ScopeCSSCacheEntry>();
+let scopeCssCacheBytes = 0;
+let scopeCssCacheHits = 0;
+let scopeCssCacheMisses = 0;
+let scopeCssCacheEvictions = 0;
+
+function hashCssFnv1aPair(css: string): string {
+	// Two independent 32-bit FNV-1a lanes (forward + salted step) to avoid BigInt allocations.
+	let h1 = 0x811c9dc5;
+	let h2 = 0x9e3779b9;
+	const len = css.length;
+	for (let i = 0; i < len; i++) {
+		const code = css.charCodeAt(i);
+		h1 ^= code;
+		h1 = Math.imul(h1, 0x01000193);
+		h2 ^= code ^ ((i & 0xff) << 8);
+		h2 = Math.imul(h2, 0x01000193);
+	}
+	return `${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}_${len}`;
+}
+
+function serializeMediaEnvKey(env: MediaQueryEnv | undefined): string {
+	if (!env) return '';
+	return [
+		env.width,
+		env.height,
+		env.colorScheme,
+		env.mediaType,
+		env.dpr ?? '',
+		env.devicePixelRatio ?? '',
+		env.reducedMotion ?? '',
+		env.forcedColors ?? '',
+		env.prefersContrast ?? '',
+		env.prefersReducedTransparency ?? '',
+		env.invertedColors ?? '',
+		env.colorGamut ?? '',
+		env.hover ?? '',
+		env.anyHover ?? '',
+		env.pointer ?? '',
+		env.anyPointer ?? '',
+	].join(',');
+}
+
+function buildScopeCssCacheKey(
+	css: string,
+	prefix: string,
+	options: ScopeCSSOptions,
+	wasmReady: boolean,
+): string {
+	const flags =
+		(options.namespaceCustomProps === true ? 1 : 0) |
+		(options.scopeViewportUnits === true ? 2 : 0) |
+		(options.scopeRemUnits !== false ? 4 : 0) |
+		(options.hoistFontFaces === true ? 8 : 0) |
+		(options.hoistProperties === true ? 16 : 0) |
+		(options.shadowRootMode === true ? 32 : 0) |
+		(wasmReady ? 64 : 0);
+	const htmlClass = options.htmlClass ?? 'vdom-html';
+	const bodyClass = options.bodyClass ?? 'vdom-body';
+	const baseUrl = options.baseUrl ?? '';
+	const mediaKey = serializeMediaEnvKey(options.mediaEnv);
+	return `${hashCssFnv1aPair(css)}|${flags}|${prefix}|${htmlClass}|${bodyClass}|${baseUrl}|${mediaKey}`;
+}
+
+function cloneScopedCSSResult(cached: ScopedCSSResult): ScopedCSSResult {
+	return {
+		css: cached.css,
+		fontFacesCss: cached.fontFacesCss,
+		propertiesCss: cached.propertiesCss,
+		rules: cached.rules,
+		imports: cached.imports.slice(),
+		keyframes: new Map(cached.keyframes),
+		fonts: new Map(cached.fonts),
+		hasMediaRules: cached.hasMediaRules,
+	};
+}
+
+function estimateScopedCSSBytes(css: string, result: ScopedCSSResult): number {
+	return (
+		css.length +
+		result.css.length +
+		result.fontFacesCss.length +
+		result.propertiesCss.length
+	);
+}
+
+/** Clears the bounded `scopeCSS` LRU rewrite cache and resets its counters. */
+export function clearScopedCSSCache(): void {
+	scopeCssCache.clear();
+	scopeCssCacheBytes = 0;
+	scopeCssCacheHits = 0;
+	scopeCssCacheMisses = 0;
+	scopeCssCacheEvictions = 0;
+}
+
+/** Returns current occupancy and hit/miss counters for the `scopeCSS` LRU cache. */
+export function getScopedCSSCacheStats(): ScopeCSSCacheStats {
+	return {
+		entries: scopeCssCache.size,
+		bytes: scopeCssCacheBytes,
+		hits: scopeCssCacheHits,
+		misses: scopeCssCacheMisses,
+		evictions: scopeCssCacheEvictions,
+		maxEntries: SCOPE_CSS_CACHE_MAX_ENTRIES,
+		maxBytes: SCOPE_CSS_CACHE_MAX_BYTES,
+	};
+}
+
+function storeScopedCSSCache(
+	cacheKey: string,
+	css: string,
+	result: ScopedCSSResult,
+): void {
+	const bytes = estimateScopedCSSBytes(css, result);
+	if (bytes > SCOPE_CSS_CACHE_MAX_BYTES) return;
+	const existing = scopeCssCache.get(cacheKey);
+	if (existing) {
+		scopeCssCacheBytes -= existing.bytes;
+		scopeCssCache.delete(cacheKey);
+	}
+	while (
+		scopeCssCache.size > 0 &&
+		(scopeCssCache.size >= SCOPE_CSS_CACHE_MAX_ENTRIES ||
+			scopeCssCacheBytes + bytes > SCOPE_CSS_CACHE_MAX_BYTES)
+	) {
+		const oldestKey = scopeCssCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		const oldest = scopeCssCache.get(oldestKey);
+		scopeCssCache.delete(oldestKey);
+		if (oldest) {
+			scopeCssCacheBytes = Math.max(0, scopeCssCacheBytes - oldest.bytes);
+		}
+		scopeCssCacheEvictions += 1;
+	}
+	scopeCssCache.set(cacheKey, {
+		result: cloneScopedCSSResult(result),
+		bytes,
+	});
+	scopeCssCacheBytes += bytes;
+}
+
 export function scopeCSS(
 	css: string,
 	options: ScopeCSSOptions,
 ): ScopedCSSResult {
 	const prefix = makeSafeCssPrefix(options.instanceId);
+	const canCache =
+		!options.resolveUrl &&
+		!options.resolveFontUrl &&
+		!options.sharedKeyframes &&
+		!options.sharedFonts;
+	let cacheKey: string | null = null;
+	if (canCache) {
+		cacheKey = buildScopeCssCacheKey(
+			css,
+			prefix,
+			options,
+			isScopedCssWasmReady(),
+		);
+		const cached = scopeCssCache.get(cacheKey);
+		if (cached) {
+			scopeCssCacheHits += 1;
+			// Refresh LRU position.
+			scopeCssCache.delete(cacheKey);
+			scopeCssCache.set(cacheKey, cached);
+			return cloneScopedCSSResult(cached.result);
+		}
+		scopeCssCacheMisses += 1;
+	}
 	const shadowRootMode = options.shadowRootMode === true;
 	const wasmResult = scopeCssWithWasm(
 		css,
@@ -2981,6 +3163,13 @@ export function scopeCSS(
 		parseStylesheet,
 	);
 	if (wasmResult !== null) {
+		if (cacheKey !== null) {
+			storeScopedCSSCache(
+				buildScopeCssCacheKey(css, prefix, options, isScopedCssWasmReady()),
+				css,
+				wasmResult,
+			);
+		}
 		return wasmResult;
 	}
 	const namespaceCustomProps = options.namespaceCustomProps === true;
@@ -3395,7 +3584,7 @@ export function scopeCSS(
 			? rawPropertiesCss.replace(CLOSING_STYLE_RE, '<\\/style')
 			: rawPropertiesCss;
 
-	return {
+	const result: ScopedCSSResult = {
 		css: escapedCss,
 		fontFacesCss: escapedFontFacesCss,
 		propertiesCss: escapedPropertiesCss,
@@ -3405,6 +3594,10 @@ export function scopeCSS(
 		fonts,
 		hasMediaRules,
 	};
+	if (cacheKey !== null) {
+		storeScopedCSSCache(cacheKey, css, result);
+	}
+	return result;
 }
 
 export interface HostResetCSSOptions {

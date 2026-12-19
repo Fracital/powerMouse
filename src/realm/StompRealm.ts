@@ -3718,9 +3718,16 @@ export class StompRealm {
 		siblings.add(this);
 
 		const hostAdapter = createHostMembraneAdapter('host');
+		const rawDomException = this.#backend.globalObject.DOMException;
 		const realmAdapter: MembraneRealmAdapter = {
 			id: this.id,
 			TypeErrorCtor: this.#backend.TypeErrorCtor,
+			DOMExceptionCtor:
+				typeof rawDomException === 'function'
+					? (rawDomException as typeof DOMException)
+					: typeof DOMException === 'function'
+						? DOMException
+						: undefined,
 			createWrappedFunction: (invoke, name, length) =>
 				this.#backend.createWrappedFunction(invoke, name, length),
 		};

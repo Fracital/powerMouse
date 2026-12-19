@@ -258,7 +258,8 @@ export class EdgeBundleClient {
 			}
 			if (!request.bypassCacheManifest) {
 				for (const h of this.cacheManifest.getHashes()) {
-					if (!seen.has(h) && mergedHashes.length < 4096) {
+					if (mergedHashes.length >= 4096) break;
+					if (!seen.has(h)) {
 						seen.add(h);
 						mergedHashes.push(h);
 					}
@@ -278,11 +279,15 @@ export class EdgeBundleClient {
 			: request.headers
 				? Object.entries(request.headers)
 				: [];
-		const haveHeader = new Set(mergedHeaders.map(([k]) => k.toLowerCase()));
+		const haveHeader = new Set<string>();
+		for (let i = 0; i < mergedHeaders.length; i++) {
+			haveHeader.add(mergedHeaders[i][0].toLowerCase());
+		}
 		for (const [hk, hv] of buildBrowserIdentityHeaders()) {
-			if (!haveHeader.has(hk.toLowerCase())) {
+			const lower = hk.toLowerCase();
+			if (!haveHeader.has(lower)) {
 				mergedHeaders.push([hk, hv]);
-				haveHeader.add(hk.toLowerCase());
+				haveHeader.add(lower);
 			}
 		}
 

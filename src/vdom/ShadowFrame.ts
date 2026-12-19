@@ -379,6 +379,7 @@ interface PreloadedEdgeResource {
 	body: Uint8Array | null;
 	text?: string;
 	blobUrl?: string;
+	pendingBodyRead?: Promise<Uint8Array | null>;
 	entryType: number;
 }
 
@@ -2807,7 +2808,7 @@ export class ShadowFrame {
 				): string[] => {
 					const out: string[] = [];
 					for (const [k, v] of headers) {
-						if (k.toLowerCase() === 'set-cookie' && v) {
+						if (k.length === 10 && k.toLowerCase() === 'set-cookie' && v) {
 							out.push(v);
 						}
 					}
@@ -2929,9 +2930,7 @@ export class ShadowFrame {
 							}
 						}
 					}
-					const hasCookieHeader = Object.keys(bundleHeaders).some(
-						(k) => k.toLowerCase() === 'cookie',
-					);
+					const hasCookieHeader = lowerKeys.has('cookie');
 					if (!hasCookieHeader && this.getRequestCookies) {
 						const reqCookies = await this.getRequestCookies(url);
 						if (reqCookies) {
@@ -3260,8 +3259,8 @@ export class ShadowFrame {
 								if (!htmlLoaded) {
 									preHtmlEntries.push(entry);
 								} else {
-									await applySubresourceCookies(entry);
 									this.hydrateEdgeBundleEntry(entry);
+									await applySubresourceCookies(entry);
 								}
 							}
 						},
@@ -3849,7 +3848,7 @@ export class ShadowFrame {
 		let reqHref = '';
 		const cleanHeaders: Array<[string, string]> = [];
 		for (const [k, v] of entry.headers) {
-			if (k.toLowerCase() === 'x-stomp-request-url') {
+			if (k.length === 19 && k.toLowerCase() === 'x-stomp-request-url') {
 				if (v && !reqHref) {
 					reqHref = normalizeEdgeBundleUrl(v, this.urlValue);
 				}
@@ -4205,13 +4204,24 @@ export class ShadowFrame {
 	): Promise<Uint8Array | null> {
 		if (record.body) return record.body;
 		if (!record.blobUrl || typeof fetch !== 'function') return null;
-		try {
-			const res = await fetch(record.blobUrl);
-			if (!res.ok) return null;
-			return new Uint8Array(await res.arrayBuffer());
-		} catch {
-			return null;
-		}
+		if (record.pendingBodyRead) return record.pendingBodyRead;
+		const blobUrl = record.blobUrl;
+		const promise: Promise<Uint8Array | null> = (async () => {
+			try {
+				const res = await fetch(blobUrl);
+				if (!res.ok) return null;
+				return new Uint8Array(await res.arrayBuffer());
+			} catch {
+				return null;
+			}
+		})();
+		record.pendingBodyRead = promise;
+		void promise.finally(() => {
+			if (record.pendingBodyRead === promise) {
+				record.pendingBodyRead = undefined;
+			}
+		});
+		return promise;
 	}
 
 	private loadAssetBlobUrl(
@@ -4423,7 +4433,11 @@ export class ShadowFrame {
 					}
 					const bytes = await this.readPreloadedEdgeBody(hit);
 					if (bytes) {
-						return edgeTextDecoder.decode(bytes);
+						const decoded = edgeTextDecoder.decode(bytes);
+						if (bytes.byteLength <= MAX_PRELOADED_CSS_TEXT_BYTES) {
+							hit.text = decoded;
+						}
+						return decoded;
 					}
 				}
 			}

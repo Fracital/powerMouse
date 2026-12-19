@@ -21,6 +21,8 @@ export type MembraneDebugHook = (event: MembraneDebugEvent) => void;
 export interface MembraneRealmAdapter {
 	readonly id: string;
 	readonly TypeErrorCtor: ErrorConstructor;
+	/** Optional realm-local DOMException constructor for preserving DOMException identity across the boundary. */
+	readonly DOMExceptionCtor?: typeof DOMException;
 	/**
 	 * Creates a non-constructible function inside this realm whose prototype
 	 * is this realm's own Function.prototype, preventing host/realm prototype
@@ -84,6 +86,43 @@ function extractSafeErrorStack(error: unknown): string | undefined {
 	}
 }
 
+/** Extracts DOMException name/message/code primitives without leaking cross-realm objects. */
+function extractDomExceptionMeta(
+	error: unknown,
+	targetDomExceptionCtor?: typeof DOMException,
+): { name: string; message: string; code?: number } | null {
+	if (
+		error === null ||
+		(typeof error !== 'object' && typeof error !== 'function')
+	) {
+		return null;
+	}
+	try {
+		const name = (error as { name?: unknown }).name;
+		const code = (error as { code?: unknown }).code;
+		const rawMessage = (error as { message?: unknown }).message;
+		const isInstance =
+			(typeof DOMException === 'function' && error instanceof DOMException) ||
+			(typeof targetDomExceptionCtor === 'function' &&
+				error instanceof targetDomExceptionCtor) ||
+			Object.prototype.toString.call(error) === '[object DOMException]';
+		const isDomShape =
+			typeof name === 'string' &&
+			name.length > 0 &&
+			(name === 'SecurityError' ||
+				(typeof code === 'number' && Number.isFinite(code) && code > 0));
+		if (!isInstance && !isDomShape) return null;
+		const domName =
+			typeof name === 'string' && name.length > 0 ? name : 'Error';
+		const domMessage = typeof rawMessage === 'string' ? rawMessage : '';
+		const domCode =
+			typeof code === 'number' && Number.isFinite(code) ? code : undefined;
+		return { name: domName, message: domMessage, code: domCode };
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Default host realm adapter. Uses an arrow function so wrapped functions on
  * the host side are non-constructible and inherit the host Function.prototype.
@@ -92,6 +131,8 @@ export function createHostMembraneAdapter(id = 'host'): MembraneRealmAdapter {
 	return {
 		id,
 		TypeErrorCtor: TypeError,
+		DOMExceptionCtor:
+			typeof DOMException === 'function' ? DOMException : undefined,
 		createWrappedFunction(
 			invoke: (args: unknown[]) => unknown,
 			name: string,
@@ -181,8 +222,8 @@ export class CallableMembrane {
 		);
 	}
 
-	/** Converts an arbitrary error thrown in the realm into a host TypeError, preserving DOMException name/code when present. */
-	toHostError(error: unknown): TypeError {
+	/** Converts an arbitrary error thrown in the realm into a host DOMException (when applicable) or TypeError. */
+	toHostError(error: unknown): Error {
 		const message = extractSafeErrorMessage(error);
 		if (this.#debugHook) {
 			try {
@@ -196,14 +237,16 @@ export class CallableMembrane {
 				// Never let a debug hook break membrane error conversion.
 			}
 		}
-		return this.#preserveDomExceptionMeta(
-			new this.#host.TypeErrorCtor(`Cross-realm error: ${message}`),
+		return this.#convertError(
 			error,
+			message,
+			this.#host,
+			typeof DOMException === 'function' ? DOMException : undefined,
 		);
 	}
 
-	/** Converts an arbitrary error thrown in the host into a realm TypeError, preserving DOMException name/code when present. */
-	toRealmError(error: unknown): TypeError {
+	/** Converts an arbitrary error thrown in the host into a realm DOMException (when applicable) or TypeError. */
+	toRealmError(error: unknown): Error {
 		const message = extractSafeErrorMessage(error);
 		if (this.#debugHook) {
 			try {
@@ -217,39 +260,66 @@ export class CallableMembrane {
 				// Never let a debug hook break membrane error conversion.
 			}
 		}
-		return this.#preserveDomExceptionMeta(
-			new this.#realm.TypeErrorCtor(`Cross-realm error: ${message}`),
-			error,
-		);
+		return this.#convertError(error, message, this.#realm, undefined);
 	}
 
-	#preserveDomExceptionMeta(out: TypeError, error: unknown): TypeError {
-		if (
-			error === null ||
-			(typeof error !== 'object' && typeof error !== 'function')
-		) {
-			return out;
+	#convertError(
+		error: unknown,
+		formattedMessage: string,
+		target: MembraneRealmAdapter,
+		fallbackDomExceptionCtor: typeof DOMException | undefined,
+	): Error {
+		const domMeta = extractDomExceptionMeta(error, target.DOMExceptionCtor);
+		if (domMeta) {
+			const DomExceptionCtor =
+				target.DOMExceptionCtor ?? fallbackDomExceptionCtor;
+			if (typeof DomExceptionCtor === 'function') {
+				try {
+					const out = new DomExceptionCtor(domMeta.message, domMeta.name);
+					if (
+						typeof domMeta.code === 'number' &&
+						Number.isFinite(domMeta.code) &&
+						(out as { code?: unknown }).code !== domMeta.code
+					) {
+						try {
+							Object.defineProperty(out, 'code', {
+								value: domMeta.code,
+								configurable: true,
+								writable: true,
+							});
+						} catch {
+							// Ignore if code is non-configurable.
+						}
+					}
+					return out;
+				} catch {
+					// Fall through to TypeError fallback if construction fails.
+				}
+			}
+			const fallbackOut = new target.TypeErrorCtor(
+				domMeta.message || `Cross-realm error: ${formattedMessage}`,
+			);
+			return this.#applyDomExceptionMeta(fallbackOut, domMeta);
 		}
+		return new target.TypeErrorCtor(`Cross-realm error: ${formattedMessage}`);
+	}
+
+	#applyDomExceptionMeta(
+		out: TypeError,
+		domMeta: { name: string; message: string; code?: number },
+	): TypeError {
 		try {
-			const name = (error as { name?: unknown }).name;
-			const code = (error as { code?: unknown }).code;
-			if (
-				typeof name === 'string' &&
-				(name === 'SecurityError' ||
-					(typeof code === 'number' && Number.isFinite(code) && code > 0))
-			) {
-				Object.defineProperty(out, 'name', {
-					value: name,
+			Object.defineProperty(out, 'name', {
+				value: domMeta.name,
+				configurable: true,
+				writable: true,
+			});
+			if (typeof domMeta.code === 'number' && Number.isFinite(domMeta.code)) {
+				Object.defineProperty(out, 'code', {
+					value: domMeta.code,
 					configurable: true,
 					writable: true,
 				});
-				if (typeof code === 'number' && Number.isFinite(code)) {
-					Object.defineProperty(out, 'code', {
-						value: code,
-						configurable: true,
-						writable: true,
-					});
-				}
 			}
 		} catch {
 			// Ignore descriptor errors on restricted objects.
