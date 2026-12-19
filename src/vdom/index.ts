@@ -332,6 +332,7 @@ export {
 	VDOM_TOK_TEXT,
 } from './vdomCoreWasm';
 export type { VdomHtmlToken } from './vdomCoreWasm';
+export { prewarmVdomWasmModules } from './wasmModules';
 export {
 	decodeWireFrame,
 	encodeWireFrame,

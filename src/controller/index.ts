@@ -195,6 +195,7 @@ import {
 } from '../vdom/ShadowFrame';
 import type { VdomResourceRequestInit } from '../vdom/vdomWorker';
 import type { HostElementLike } from '../vdom/ViewportHost';
+import { prewarmVdomWasmModules } from '../vdom/wasmModules';
 import type {
 	WorkerBinaryFetchFn,
 	WorkerBinaryFetchResult,
@@ -6743,6 +6744,42 @@ export class StompController extends EventTarget {
 			finalUrl: res.url,
 			status: res.status,
 		};
+	}
+	/**
+	 * Pre-warms the controller's shared ShadowRoot `WorkerPool` with standby
+	 * `vdomWorker` instances and starts compiling `lowerer.wasm`,
+	 * `scopedCss.wasm`, and `vdomCore.wasm` in parallel so the first
+	 * `createShadowFrame()` navigation skips cold-spawn and WASM compile cost.
+	 *
+	 * Returns the number of standby workers newly spawned.
+	 */
+	prewarmShadowPool(count = 1): number {
+		void prewarmVdomWasmModules(this.config.scope);
+		if (!this.#shadowPool) {
+			const useRealWorker = typeof Worker === 'function';
+			let workerUrl: string | undefined;
+			if (useRealWorker) {
+				const base = this.directory || this.config.scope;
+				try {
+					workerUrl =
+						typeof location !== 'undefined'
+							? new URL(
+									assetFile(this.config.assets, 'vdomWorker'),
+									new URL(base, location.href).href,
+								).href
+							: new URL(assetFile(this.config.assets, 'vdomWorker'), base).href;
+				} catch {
+					workerUrl = assetFile(this.config.assets, 'vdomWorker');
+				}
+			}
+			this.#shadowPool = new WorkerPool({
+				workerFactory:
+					useRealWorker && workerUrl
+						? () => new Worker(workerUrl) as never
+						: undefined,
+			});
+		}
+		return this.#shadowPool.prewarm(count);
 	}
 	/**
 	 * Creates a ShadowRoot-first virtualized viewport (`renderMode: 'shadow'`)

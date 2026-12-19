@@ -181,10 +181,7 @@ export class CallableMembrane {
 		);
 	}
 
-	/**
-	 * Converts an arbitrary error thrown in the realm into a host TypeError,
-	 * invoking the optional debug hook first so CDP can inspect the stack.
-	 */
+	/** Converts an arbitrary error thrown in the realm into a host TypeError, preserving DOMException name/code when present. */
 	toHostError(error: unknown): TypeError {
 		const message = extractSafeErrorMessage(error);
 		if (this.#debugHook) {
@@ -199,10 +196,13 @@ export class CallableMembrane {
 				// Never let a debug hook break membrane error conversion.
 			}
 		}
-		return new this.#host.TypeErrorCtor(`Cross-realm error: ${message}`);
+		return this.#preserveDomExceptionMeta(
+			new this.#host.TypeErrorCtor(`Cross-realm error: ${message}`),
+			error,
+		);
 	}
 
-	/** Converts an arbitrary error thrown in the host into a realm TypeError. */
+	/** Converts an arbitrary error thrown in the host into a realm TypeError, preserving DOMException name/code when present. */
 	toRealmError(error: unknown): TypeError {
 		const message = extractSafeErrorMessage(error);
 		if (this.#debugHook) {
@@ -217,7 +217,44 @@ export class CallableMembrane {
 				// Never let a debug hook break membrane error conversion.
 			}
 		}
-		return new this.#realm.TypeErrorCtor(`Cross-realm error: ${message}`);
+		return this.#preserveDomExceptionMeta(
+			new this.#realm.TypeErrorCtor(`Cross-realm error: ${message}`),
+			error,
+		);
+	}
+
+	#preserveDomExceptionMeta(out: TypeError, error: unknown): TypeError {
+		if (
+			error === null ||
+			(typeof error !== 'object' && typeof error !== 'function')
+		) {
+			return out;
+		}
+		try {
+			const name = (error as { name?: unknown }).name;
+			const code = (error as { code?: unknown }).code;
+			if (
+				typeof name === 'string' &&
+				(name === 'SecurityError' ||
+					(typeof code === 'number' && Number.isFinite(code) && code > 0))
+			) {
+				Object.defineProperty(out, 'name', {
+					value: name,
+					configurable: true,
+					writable: true,
+				});
+				if (typeof code === 'number' && Number.isFinite(code)) {
+					Object.defineProperty(out, 'code', {
+						value: code,
+						configurable: true,
+						writable: true,
+					});
+				}
+			}
+		} catch {
+			// Ignore descriptor errors on restricted objects.
+		}
+		return out;
 	}
 
 	#wrapFunction(

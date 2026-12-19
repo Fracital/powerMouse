@@ -3702,6 +3702,28 @@ export class ViewportHost {
 		return true;
 	}
 
+	private queueMediaAncestorsPriority(node: HostDOMNodeLike): void {
+		if (this.mediaNodeIds.size === 0 || node.nodeType !== 1) return;
+		const mover = node as { contains?: (n: unknown) => boolean };
+		for (const mediaId of this.mediaNodeIds) {
+			const mediaNode = this.getNode(mediaId);
+			if (mediaNode && (mediaNode === node || mover.contains?.(mediaNode))) {
+				this.priorityLayoutNodeIds.add(mediaId);
+				let cur: HostDOMNodeLike | null = mediaNode.parentNode;
+				for (let depth = 0; depth < 8 && cur; depth++) {
+					const ancId = this.nodeIds.get(cur);
+					if (ancId !== undefined && ancId > 0) {
+						this.priorityLayoutNodeIds.add(ancId);
+					}
+					cur =
+						cur.parentNode ??
+						(cur as unknown as { host?: HostDOMNodeLike }).host ??
+						null;
+				}
+			}
+		}
+	}
+
 	private flushPendingParent(parentId: number): void {
 		const childIds = this.pendingAppends.get(parentId);
 		if (!childIds) return;
@@ -3731,10 +3753,15 @@ export class ViewportHost {
 				if (child && this.canInsertChild(parent, child)) {
 					this.pendingRemovedNodes.delete(cid);
 					this.dirtyLayoutNodeIds.add(cid);
+					const resumeMedia = this.collectPlayingMediaToResume(child);
 					parent.appendChild(child);
+					this.resumePlayingMedia(resumeMedia);
+					this.queueMediaAncestorsPriority(child);
 				}
 			} else if (count > 1) {
 				const frag = this.hostDoc.createDocumentFragment!();
+				const resumeMediaList: Array<{ play?: () => Promise<void> }> = [];
+				const appendedChildren: HostDOMNodeLike[] = [];
 				let appended = 0;
 				for (let i = 0; i < count; i++) {
 					const cid = childIds[i];
@@ -3746,12 +3773,21 @@ export class ViewportHost {
 					if (child && this.canInsertChild(parent, child)) {
 						this.pendingRemovedNodes.delete(cid);
 						this.dirtyLayoutNodeIds.add(cid);
+						const r = this.collectPlayingMediaToResume(child);
+						if (r.length > 0) resumeMediaList.push(...r);
 						frag.appendChild(child);
+						appendedChildren.push(child);
 						appended++;
 					}
 				}
 				if (appended > 0) {
 					parent.appendChild(frag);
+					if (resumeMediaList.length > 0) {
+						this.resumePlayingMedia(resumeMediaList);
+					}
+					for (let i = 0; i < appendedChildren.length; i++) {
+						this.queueMediaAncestorsPriority(appendedChildren[i]);
+					}
 				}
 			}
 		}
@@ -9943,6 +9979,15 @@ export class ViewportHost {
 				if (this.disposed) return;
 				if (type === 'playing' || type === 'pause' || type === 'ended') {
 					this.pendingPlayMediaNodeIds.delete(nodeId);
+				}
+				if (
+					type === 'loadedmetadata' ||
+					type === 'loadeddata' ||
+					type === 'resize'
+				) {
+					this.priorityLayoutNodeIds.add(nodeId);
+					this.queueMediaAncestorsPriority(el);
+					this.scheduleFlush();
 				}
 				this.onMediaEvent?.({
 					kind: 'media',

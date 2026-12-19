@@ -253,9 +253,6 @@ describe('wave13 google images bridge fixes', () => {
 			/const syncLayout = canAtomicsWait\(\)[\s\S]{0,600}?SYNC_LAYOUT_IDX_LEN/,
 		);
 		assert.ok(match, 'syncLayout definition should exist');
-		assert.match(
-			match[0],
-			/if\s*\(\s*this\.mutationRing\s*&&\s*this\.pendingMutationCount\s*>\s*0\s*\)\s*\{\s*this\.flushMutations\(\);/,
-		);
+		assert.match(match[0], /this\.flushMutationsOrSheets\(\);/);
 	});
 });

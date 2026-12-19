@@ -5129,11 +5129,7 @@ export class VdomWorkerRuntime {
 		const syncLayout = canAtomicsWait()
 			? (nodeId: number): VirtualGeometryMetrics | null => {
 					if (!this.syncLayoutBuffer || this.disposed) return null;
-					if (this.mutationRing && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					} else {
-						this.drainPendingAdoptedSheetSyncs();
-					}
+					this.flushMutationsOrSheets();
 					const ctrl = new Int32Array(this.syncLayoutBuffer, 0, 16);
 					const payload = new Uint8Array(
 						this.syncLayoutBuffer,
@@ -5411,7 +5407,10 @@ export class VdomWorkerRuntime {
 					className: slot.className,
 				});
 				if (!this.isParsingHtml) {
-					if (this.pendingMutationCount === 0) {
+					if (
+						this.pendingMutationCount === 0 &&
+						this.deferredMutationCmd === null
+					) {
 						this.drainPendingAdSlots();
 					} else if (!this.flushScheduled) {
 						this.scheduleMutationFlush();
@@ -5528,11 +5527,7 @@ export class VdomWorkerRuntime {
 			onObserveLayout: (nodeId, observe) => {
 				if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
 				if (observe) {
-					if (this.mutationRing && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					} else {
-						this.drainPendingAdoptedSheetSyncs();
-					}
+					this.flushMutationsOrSheets();
 				}
 				this.send(
 					WIRE_OP.CUSTOM,
@@ -5602,11 +5597,7 @@ export class VdomWorkerRuntime {
 					if (name) entry.name = name;
 				}
 				if (entry.emitted || (node && node.isConnected)) {
-					if (this.mutationRing && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					} else {
-						this.drainPendingAdoptedSheetSyncs();
-					}
+					this.flushMutationsOrSheets();
 					entry.emitted = true;
 					this.emitChildFrameNavigate(nodeId, entry);
 				}
@@ -7013,11 +7004,7 @@ export class VdomWorkerRuntime {
 							sheetId,
 							cssText: `/*@stomp-base:${safeBase}*/\n${resolvedCss}`,
 						});
-						if (this.mutationRing && this.pendingMutationCount > 0) {
-							this.flushMutations();
-						} else {
-							this.drainPendingAdoptedSheetSyncs();
-						}
+						this.flushMutationsOrSheets();
 					});
 				}
 			}
@@ -7173,11 +7160,7 @@ export class VdomWorkerRuntime {
 					scriptEl.dispatchEvent(
 						new VirtualEvent('load', { bubbles: false, cancelable: false }),
 					);
-					if (this.mutationRing && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					} else {
-						this.drainPendingAdoptedSheetSyncs();
-					}
+					this.flushMutationsOrSheets();
 				});
 				continue;
 			}
@@ -8113,11 +8096,7 @@ export class VdomWorkerRuntime {
 					scriptEl.dispatchEvent(
 						new VirtualEvent('error', { bubbles: false, cancelable: false }),
 					);
-					if (this.mutationRing && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					} else {
-						this.drainPendingAdoptedSheetSyncs();
-					}
+					this.flushMutationsOrSheets();
 					return;
 				}
 				const code = res.code;
@@ -8413,11 +8392,7 @@ export class VdomWorkerRuntime {
 			if (namedIframe) {
 				if (method === 'GET' && !body) {
 					namedIframe.setAttribute('src', targetUrl);
-					if (this.mutationRing && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					} else {
-						this.drainPendingAdoptedSheetSyncs();
-					}
+					this.flushMutationsOrSheets();
 					return;
 				}
 				this.flushMutations();
@@ -9275,6 +9250,17 @@ export class VdomWorkerRuntime {
 				this.flushMutations();
 			}
 		}, VdomWorkerRuntime.MUTATION_FLUSH_COALESCE_MS);
+	}
+
+	private flushMutationsOrSheets(): void {
+		if (
+			this.mutationRing &&
+			(this.pendingMutationCount > 0 || this.deferredMutationCmd !== null)
+		) {
+			this.flushMutations();
+		} else {
+			this.drainPendingAdoptedSheetSyncs();
+		}
 	}
 
 	flushMutations(): number {

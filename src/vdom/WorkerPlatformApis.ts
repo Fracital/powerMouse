@@ -192,6 +192,94 @@ function defineLazyProperty(
 	}
 }
 
+const MAX_PREFETCHED_IMPORT_SCRIPTS = 16;
+
+/**
+ * Discovers statically known `importScripts(...)` target URLs inside a classic
+ * worker script so async-transport runtimes (without `crossOriginIsolated`
+ * SharedArrayBuffer/Atomics) can pre-fetch them before evaluating the worker.
+ *
+ * Covers both direct literal calls (`importScripts('a.js', 'b.js')`) and
+ * webpack 5 classic worker chunk maps (`i.p="/assets/"`,
+ * `i.u=e=>""+({123:"hash",...})[e]+".js"`).
+ */
+export function discoverClassicWorkerImportScripts(
+	source: string,
+	scriptUrl: string,
+): string[] {
+	if (!source || !source.includes('importScripts')) return [];
+	const discovered: string[] = [];
+	const seen = new Set<string>();
+	const addUrl = (raw: string, base: string): void => {
+		if (discovered.length >= MAX_PREFETCHED_IMPORT_SCRIPTS) return;
+		const trimmed = raw.trim();
+		if (!trimmed) return;
+		try {
+			const resolved = new URL(trimmed, base);
+			if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+				return;
+			}
+			const href = resolved.href;
+			if (!seen.has(href)) {
+				seen.add(href);
+				discovered.push(href);
+			}
+		} catch {
+			// Ignore malformed URLs.
+		}
+	};
+
+	// 1. Direct static string literal calls: importScripts('a.js', "b.js")
+	const directRe = /\bimportScripts\s*\(([^)]*)\)/g;
+	let directMatch: RegExpExecArray | null;
+	while ((directMatch = directRe.exec(source)) !== null) {
+		const argsSrc = directMatch[1] ?? '';
+		const strRe = /(["'])([^"'\\]+)\1/g;
+		let strMatch: RegExpExecArray | null;
+		while ((strMatch = strRe.exec(argsSrc)) !== null) {
+			if (strMatch[2]) addUrl(strMatch[2], scriptUrl);
+		}
+	}
+
+	// 2. Webpack 5 classic worker chunk loader:
+	//    i.p="/assets/"
+	//    i.u=e=>""+({276171:"d6f391d398ea9189",...})[e]+".js"
+	const publicPaths = new Map<string, string>();
+	const pubPathRe =
+		/(?:^|[;,({\s])([$_a-zA-Z][$_a-zA-Z0-9]*)\.p\s*=\s*(["'])([^"']+)\2/g;
+	let pubMatch: RegExpExecArray | null;
+	while ((pubMatch = pubPathRe.exec(source)) !== null) {
+		if (pubMatch[1] && pubMatch[3] !== undefined) {
+			publicPaths.set(pubMatch[1], pubMatch[3]);
+		}
+	}
+
+	const webpackMapRe =
+		/([$_a-zA-Z][$_a-zA-Z0-9]*)\.u\s*=\s*(?:[$_a-zA-Z][$_a-zA-Z0-9]*|\([^)]*\))\s*=>\s*(?:["']{2}\s*\+\s*)?\(\{([^}]+)\}\)\s*\[[^\]]+\]\s*\+\s*(["'])(\.[a-zA-Z0-9._-]+)\3/g;
+	let mapMatch: RegExpExecArray | null;
+	while ((mapMatch = webpackMapRe.exec(source)) !== null) {
+		const ident = mapMatch[1] ?? '';
+		const mapBody = mapMatch[2] ?? '';
+		const ext = mapMatch[4] ?? '.js';
+		const pubPath = publicPaths.get(ident) ?? './';
+		let baseForChunks: string;
+		try {
+			baseForChunks = new URL(pubPath, scriptUrl).href;
+		} catch {
+			baseForChunks = scriptUrl;
+		}
+		const entryRe = /:\s*(["'])([^"'\\]+)\1/g;
+		let entryMatch: RegExpExecArray | null;
+		while ((entryMatch = entryRe.exec(mapBody)) !== null) {
+			if (entryMatch[2]) {
+				addUrl(`${entryMatch[2]}${ext}`, baseForChunks);
+			}
+		}
+	}
+
+	return discovered;
+}
+
 export function installWorkerPlatformApis(
 	target: Record<string, unknown>,
 	options: WorkerPlatformApisOptions,
@@ -1043,12 +1131,73 @@ export function installWorkerPlatformApis(
 							}
 						}
 					}
+					const baseScriptLoader =
+						workerOptions?.scriptLoader ?? defaultScriptLoader;
+					const baseSyncScriptLoader =
+						workerOptions?.syncScriptLoader ?? options.syncScriptLoader;
+					let effectiveScriptLoader = baseScriptLoader;
+					let effectiveSyncScriptLoader = baseSyncScriptLoader;
+					const isHttpClassic =
+						workerOptions?.type !== 'module' &&
+						!workerOptions?.scriptSource &&
+						typeof baseScriptLoader === 'function' &&
+						typeof baseSyncScriptLoader !== 'function';
+					if (isHttpClassic) {
+						let isHttpUrl: boolean;
+						try {
+							const parsed = new URL(urlStr, getCurrentUrl());
+							isHttpUrl =
+								parsed.protocol === 'http:' || parsed.protocol === 'https:';
+						} catch {
+							isHttpUrl = false;
+						}
+						if (isHttpUrl) {
+							const prefetchedChunks = new Map<string, string>();
+							effectiveScriptLoader = async (
+								targetUrl: string,
+							): Promise<string> => {
+								const source = await baseScriptLoader(targetUrl);
+								if (
+									typeof source === 'string' &&
+									source.includes('importScripts')
+								) {
+									const chunkUrls = discoverClassicWorkerImportScripts(
+										source,
+										targetUrl,
+									);
+									if (chunkUrls.length > 0) {
+										await Promise.all(
+											chunkUrls.map(async (chunkUrl) => {
+												try {
+													const chunkSource = await baseScriptLoader(chunkUrl);
+													if (typeof chunkSource === 'string') {
+														prefetchedChunks.set(chunkUrl, chunkSource);
+													}
+												} catch {
+													// Best-effort prefetch; missing chunk throws NetworkError if actually imported.
+												}
+											}),
+										);
+									}
+								}
+								return source;
+							};
+							effectiveSyncScriptLoader = (resolvedUrl: string): string => {
+								const cached = prefetchedChunks.get(resolvedUrl);
+								if (cached !== undefined) return cached;
+								const err = new Error(
+									`loader is asynchronous and script was not pre-fetched`,
+								);
+								err.name = 'NetworkError';
+								throw err;
+							};
+						}
+					}
 					super(scriptURL, {
 						...workerOptions,
 						origin: workerOptions?.origin ?? origin,
-						scriptLoader: workerOptions?.scriptLoader ?? defaultScriptLoader,
-						syncScriptLoader:
-							workerOptions?.syncScriptLoader ?? options.syncScriptLoader,
+						scriptLoader: effectiveScriptLoader,
+						syncScriptLoader: effectiveSyncScriptLoader,
 						resolveBlobUrl:
 							workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl,
 						navigatorSnapshot:

@@ -2355,9 +2355,8 @@ function queueDeferredSwUpdate(reg) {
 	);
 }
 
-function prewarmShadowRuntime(ctrl) {
+function prewarmShadowWasm(scope) {
 	if (!isShadowEngine()) return;
-	const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
 	const vdom = globalThis.STompVdom;
 	if (typeof vdom?.prewarmVdomWasmModules === 'function') {
 		try {
@@ -2366,6 +2365,12 @@ function prewarmShadowRuntime(ctrl) {
 			// Ignore prewarm failures; navigation will load lazily.
 		}
 	}
+}
+
+function prewarmShadowRuntime(ctrl) {
+	if (!isShadowEngine()) return;
+	const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
+	prewarmShadowWasm(scope);
 	if (typeof ctrl?.prewarmShadowPool === 'function') {
 		try {
 			ctrl.prewarmShadowPool(1);
@@ -2388,6 +2393,9 @@ async function boot() {
 
 	const name = preferredTransport();
 	rememberTransport(name);
+	if (isShadowEngine()) {
+		prewarmShadowWasm(DIRECTORY);
+	}
 	await beginTorSession();
 
 	try {
