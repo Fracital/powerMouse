@@ -1109,16 +1109,74 @@ export class VirtualHTMLElement extends VirtualElement {
 		return Math.round(this.getBoundingClientRect().height);
 	}
 
+	private _getComputedPosition(
+		el: VirtualElement,
+		doc: VirtualDocument | null | undefined,
+	): string {
+		let pos = '';
+		try {
+			const win = doc?._windowObject as {
+				getComputedStyle?: (target: VirtualElement) => {
+					position?: string;
+				} | null;
+			} | null;
+			const computedPos = win?.getComputedStyle?.(el)?.position;
+			if (typeof computedPos === 'string') {
+				pos = computedPos.trim().toLowerCase();
+			}
+		} catch {
+			// Fall back to inline style below.
+		}
+		if (!pos) {
+			pos = el.style.getPropertyValue('position').trim().toLowerCase();
+		}
+		return pos;
+	}
+
 	get offsetTop(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
-		if (geom) return Math.round(geom.offsetTop ?? geom.top ?? geom.y);
-		return Math.round(this.getBoundingClientRect().top);
+		const doc = this._ownerDocument ?? this.ownerDocument;
+		const geom = doc?._readGeometry(this.nodeId);
+		if (!geom) return Math.round(this.getBoundingClientRect().top);
+		const parent = this.offsetParent;
+		const hostParentId = geom.offsetParentNodeId;
+		const hostParentMatches =
+			hostParentId !== undefined &&
+			(parent ? hostParentId === parent.nodeId : hostParentId === null);
+		if (hostParentMatches && geom.offsetTop !== undefined) {
+			return Math.round(geom.offsetTop);
+		}
+		if (parent) {
+			const parentGeom = doc?._readGeometry(parent.nodeId);
+			if (parentGeom) {
+				return Math.round(
+					(geom.top ?? geom.y) - (parentGeom.top ?? parentGeom.y),
+				);
+			}
+		}
+		return Math.round(geom.offsetTop ?? geom.top ?? geom.y);
 	}
 
 	get offsetLeft(): number {
-		const geom = this.ownerDocument?._readGeometry(this.nodeId);
-		if (geom) return Math.round(geom.offsetLeft ?? geom.left ?? geom.x);
-		return Math.round(this.getBoundingClientRect().left);
+		const doc = this._ownerDocument ?? this.ownerDocument;
+		const geom = doc?._readGeometry(this.nodeId);
+		if (!geom) return Math.round(this.getBoundingClientRect().left);
+		const parent = this.offsetParent;
+		const hostParentId = geom.offsetParentNodeId;
+		const hostParentMatches =
+			hostParentId !== undefined &&
+			(parent ? hostParentId === parent.nodeId : hostParentId === null);
+		if (hostParentMatches && geom.offsetLeft !== undefined) {
+			return Math.round(geom.offsetLeft);
+		}
+		if (parent) {
+			const parentGeom = doc?._readGeometry(parent.nodeId);
+			if (parentGeom) {
+				return Math.round(
+					(geom.left ?? geom.x) - (parentGeom.left ?? parentGeom.x),
+				);
+			}
+		}
+		return Math.round(geom.offsetLeft ?? geom.left ?? geom.x);
 	}
 
 	get offsetParent(): VirtualElement | null {
@@ -1133,15 +1191,30 @@ export class VirtualHTMLElement extends VirtualElement {
 			const id = geom.offsetParentNodeId;
 			if (id === null || id <= 0) return null;
 			const node = doc?.getNodeById(id) ?? null;
-			return node instanceof VirtualElement ? node : null;
+			if (!(node instanceof VirtualElement)) return null;
+			if (node.localName === 'body' || node.localName === 'html') {
+				let ancestor: VirtualElement | null = this.parentElement;
+				while (ancestor && ancestor !== node) {
+					const tag = ancestor.localName;
+					if (tag === 'body' || tag === 'html') break;
+					const pos = this._getComputedPosition(ancestor, doc);
+					if (
+						pos === 'absolute' ||
+						pos === 'relative' ||
+						pos === 'fixed' ||
+						pos === 'sticky'
+					) {
+						return ancestor;
+					}
+					ancestor = ancestor.parentElement;
+				}
+			}
+			return node;
 		}
 		// CSSOM View spec fallback when host layout geometry is unavailable.
 		const selfTag = this.localName;
 		if (selfTag === 'html' || selfTag === 'body') return null;
-		const selfPos = this.style
-			.getPropertyValue('position')
-			.trim()
-			.toLowerCase();
+		const selfPos = this._getComputedPosition(this, doc);
 		if (selfPos === 'fixed') return null;
 		const selfDisp = this.style
 			.getPropertyValue('display')
@@ -1160,23 +1233,7 @@ export class VirtualHTMLElement extends VirtualElement {
 			const tag = ancestor.localName;
 			if (tag === 'body') return ancestor;
 			if (tag === 'html') return null;
-			let pos = '';
-			try {
-				const win = doc?._windowObject as {
-					getComputedStyle?: (el: VirtualElement) => {
-						position?: string;
-					} | null;
-				} | null;
-				const computedPos = win?.getComputedStyle?.(ancestor)?.position;
-				if (typeof computedPos === 'string') {
-					pos = computedPos.trim().toLowerCase();
-				}
-			} catch {
-				// Fall back to inline style below.
-			}
-			if (!pos) {
-				pos = ancestor.style.getPropertyValue('position').trim().toLowerCase();
-			}
+			const pos = this._getComputedPosition(ancestor, doc);
 			if (pos && pos !== 'static') return ancestor;
 			if (tag === 'td' || tag === 'th' || tag === 'table') return ancestor;
 			ancestor = ancestor.parentElement;

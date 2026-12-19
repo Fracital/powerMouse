@@ -63,6 +63,52 @@
 		</script>
 		<script src="/config.js"></script>
 		<script>
+			// Guard against build-skew crashes when a cached HTML/main.js meets a
+			// newer Controller.js (whose per-build obfuscated prefix rotated).
+			// Reloads at most once per tab session via sessionStorage.
+			(() => {
+				const GUARD_KEY = 'pm:controller-skew-reload';
+				let sawSkew = false;
+				const reloadOnce = (reason) => {
+					sawSkew = true;
+					try {
+						if (sessionStorage.getItem(GUARD_KEY)) return false;
+						sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+					} catch {
+						return false;
+					}
+					console.warn(
+						`Shell build skew detected (${reason}); reloading once.`,
+					);
+					const next = new URL(location.href);
+					next.searchParams.set('_cb', String(Date.now()));
+					location.replace(next.toString());
+					return true;
+				};
+				const expected = document.querySelector(
+					'meta[name="shell-build"]',
+				)?.content;
+				const cfg = window.STOMP_CONFIG;
+				if (expected && cfg?.shellBuild && cfg.shellBuild !== expected) {
+					reloadOnce(`meta ${expected} != config ${cfg.shellBuild}`);
+				}
+				addEventListener('error', (event) => {
+					const msg = String(event?.message || event?.error?.message || '');
+					if (/\b\w*Controller is not defined\b/.test(msg)) {
+						if (reloadOnce(msg)) event.preventDefault();
+					}
+				});
+				addEventListener('load', () => {
+					if (sawSkew) return;
+					try {
+						const raw = sessionStorage.getItem(GUARD_KEY);
+						if (raw && Date.now() - Number(raw) > 5000)
+							sessionStorage.removeItem(GUARD_KEY);
+					} catch {}
+				});
+			})();
+		</script>
+		<script>
 			// npm run dev only: live reload client (the server sets dev in config)
 			if (window.STOMP_CONFIG && window.STOMP_CONFIG.dev)
 				document.head.append(

@@ -578,11 +578,74 @@ export function installWorkerPlatformApis(
 				return val;
 			};
 
+			const FETCH_PORT_MSG_KEY = '__stomp_vdom_fetch_port__';
+			const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+			const buildNestedWorkerFetchShim = (creatorUrl: string): string => {
+				const baseJson = JSON.stringify(creatorUrl);
+				return (
+					`(function(){try{` +
+					`if(typeof self==='undefined'||typeof self.addEventListener!=='function')return;` +
+					`var nativeFetch=typeof self.fetch==='function'?self.fetch.bind(self):null;` +
+					`if(!nativeFetch)return;` +
+					`var baseUrl=${baseJson};` +
+					`var proxyPort=null;` +
+					`var nextId=1;` +
+					`var pending=new Map();` +
+					`var queued=[];` +
+					`function isLocalUrl(u){return /^(?:data|blob):/i.test(String(u||'').trim());}` +
+					`function resolveGuestUrl(u){try{return new URL(String(u),baseUrl).href;}catch(_){return String(u);}}` +
+					`function toHeaderPairs(h){var out=[];if(!h)return out;if(typeof h.forEach==='function'){h.forEach(function(v,k){out.push([String(k),String(v)]);});return out;}if(Array.isArray(h)){for(var i=0;i<h.length;i++){var p=h[i];if(p&&p.length>=2)out.push([String(p[0]),String(p[1])]);}return out;}if(typeof h==='object'){var keys=Object.keys(h);for(var j=0;j<keys.length;j++){out.push([keys[j],String(h[keys[j]])]);}}return out;}` +
+					`function mergeHeaders(base,extra){var h=new Headers();var bp=toHeaderPairs(base);for(var i=0;i<bp.length;i++)h.append(bp[i][0],bp[i][1]);var ep=toHeaderPairs(extra);if(ep.length>0){h=new Headers(h);var seen={};for(var j=0;j<ep.length;j++){var k=ep[j][0].toLowerCase();if(!seen[k]){seen[k]=1;h.delete(ep[j][0]);}h.append(ep[j][0],ep[j][1]);}}return toHeaderPairs(h);}` +
+					`function onProxyMessage(ev){var msg=ev&&ev.data;if(!msg||typeof msg.id!=='number')return;var entry=pending.get(msg.id);if(!entry)return;pending.delete(msg.id);if(entry.cleanup)entry.cleanup();if(msg.error){entry.reject(new TypeError(String(msg.error)));return;}var status=typeof msg.status==='number'?msg.status:200;var isNull=status===101||status===204||status===205||status===304;var res=new Response(isNull?null:msg.body,{status:status,statusText:msg.statusText||'',headers:msg.headers||[]});if(msg.url){try{Object.defineProperty(res,'url',{value:String(msg.url),configurable:true});}catch(_){}}entry.resolve(res);}` +
+					`function sendMsg(msg,transfers){if(proxyPort){if(transfers&&transfers.length)proxyPort.postMessage(msg,transfers);else proxyPort.postMessage(msg);}else{queued.push([msg,transfers]);}}` +
+					`function onInitMessage(ev){var d=ev&&ev.data;if(!d||d.${FETCH_PORT_MSG_KEY}!==true)return;if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();var port=(ev.ports&&ev.ports[0])||d.port;if(!port)return;proxyPort=port;proxyPort.onmessage=onProxyMessage;if(typeof proxyPort.start==='function')proxyPort.start();self.removeEventListener('message',onInitMessage);for(var i=0;i<queued.length;i++){var item=queued[i];if(item[1]&&item[1].length)proxyPort.postMessage(item[0],item[1]);else proxyPort.postMessage(item[0]);}queued.length=0;}` +
+					`self.addEventListener('message',onInitMessage);` +
+					`function proxiedFetch(input,init){` +
+					`var isReq=typeof Request!=='undefined'&&input instanceof Request;` +
+					`var rawUrl=isReq?input.url:(typeof input==='string'?input:(input&&typeof input.href==='string'?input.href:String(input)));` +
+					`if(isLocalUrl(rawUrl))return nativeFetch(input,init);` +
+					`var resolved=resolveGuestUrl(rawUrl);` +
+					`if(isLocalUrl(resolved))return nativeFetch(input,init);` +
+					`var signal=(init&&init.signal)||(isReq?input.signal:null);` +
+					`if(signal&&signal.aborted){return Promise.reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));}` +
+					`var method=String((init&&init.method)||(isReq?input.method:'GET')||'GET').toUpperCase();` +
+					`var headers=init&&init.headers?(isReq?mergeHeaders(input.headers,init.headers):toHeaderPairs(init.headers)):(isReq?toHeaderPairs(input.headers):[]);` +
+					`var rawBody=init&&init.body!==undefined?init.body:undefined;` +
+					`var bodyPromise;` +
+					`if(method==='GET'||method==='HEAD'){bodyPromise=Promise.resolve(null);}` +
+					`else if(rawBody===undefined||rawBody===null){bodyPromise=isReq&&typeof input.arrayBuffer==='function'?input.arrayBuffer().then(function(b){return b.byteLength?b:null;}):Promise.resolve(null);}` +
+					`else if(typeof rawBody==='string'){bodyPromise=Promise.resolve(rawBody);}` +
+					`else if(rawBody instanceof ArrayBuffer){bodyPromise=Promise.resolve(rawBody.slice(0));}` +
+					`else if(ArrayBuffer.isView(rawBody)){bodyPromise=Promise.resolve(rawBody.buffer.slice(rawBody.byteOffset,rawBody.byteOffset+rawBody.byteLength));}` +
+					`else if(typeof Blob!=='undefined'&&rawBody instanceof Blob){bodyPromise=rawBody.arrayBuffer();}` +
+					`else if(typeof URLSearchParams!=='undefined'&&rawBody instanceof URLSearchParams){bodyPromise=Promise.resolve(rawBody.toString());}` +
+					`else if(typeof Response!=='undefined'){bodyPromise=new Response(rawBody).arrayBuffer();}` +
+					`else{bodyPromise=Promise.resolve(rawBody);}` +
+					`return bodyPromise.then(function(body){return new Promise(function(resolve,reject){` +
+					`var id=nextId++;var cleanup=null;` +
+					`if(signal&&typeof signal.addEventListener==='function'){` +
+					`if(signal.aborted){reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));return;}` +
+					`var onAbort=function(){var e=pending.get(id);if(!e)return;pending.delete(id);reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));};` +
+					`signal.addEventListener('abort',onAbort,{once:true});` +
+					`cleanup=function(){try{signal.removeEventListener('abort',onAbort);}catch(_){}};` +
+					`}` +
+					`pending.set(id,{resolve:resolve,reject:reject,cleanup:cleanup});` +
+					`var transfers=body instanceof ArrayBuffer?[body]:null;` +
+					`sendMsg({id:id,url:resolved,method:method,headers:headers,body:body},transfers);` +
+					`});});` +
+					`}` +
+					`self.fetch=proxiedFetch;` +
+					`}catch(_){}})();\n`
+				);
+			};
+
 			class NativeNestedWorkerWrapper extends EventTarget {
 				readonly scriptURL: string;
 				readonly name: string;
 				private readonly nativeWorker: Worker;
 				private readonly nativeBlobUrl: string;
+				private fetchProxyPort: MessagePort | null = null;
 				private readonly bridgedPorts = new Map<
 					VirtualMessagePort,
 					MessagePort
@@ -603,16 +666,31 @@ export function installWorkerPlatformApis(
 					scriptURL: string,
 					blob: Blob,
 					workerOptions?: VirtualWorkerOptions,
+					fetchFn?: typeof fetch,
+					creatorUrl?: string,
 				) {
 					super();
 					this.scriptURL = scriptURL;
 					this.name = workerOptions?.name ?? '';
+					const useFetchProxy =
+						typeof fetchFn === 'function' &&
+						typeof MessageChannel === 'function';
+					const fetchShim = useFetchProxy
+						? buildNestedWorkerFetchShim(creatorUrl || origin)
+						: '';
+					const unhandledRejectionShim = `(function(){try{if(typeof self!=='undefined'&&typeof self.addEventListener==='function'){self.addEventListener('unhandledrejection',function(e){if(typeof console!=='undefined'&&typeof console.error==='function'){console.error('[NativeNestedWorker] unhandled rejection:',e&&e.reason);}});}}catch(_){}})();\n`;
 					const workerBlob =
 						workerOptions?.type === 'module'
-							? blob
+							? fetchShim
+								? new Blob([fetchShim, blob], {
+										type: blob.type || 'text/javascript',
+									})
+								: blob
 							: new Blob(
 									[
-										`(function(){try{if(typeof self!=='undefined'&&typeof self.addEventListener==='function'){self.addEventListener('unhandledrejection',function(e){if(typeof console!=='undefined'&&typeof console.error==='function'){console.error('[NativeNestedWorker] unhandled rejection:',e&&e.reason);}});}}catch(_){}})();\n`,
+										fetchShim
+											? unhandledRejectionShim + fetchShim
+											: unhandledRejectionShim,
 										blob,
 									],
 									{ type: blob.type || 'text/javascript' },
@@ -622,6 +700,88 @@ export function installWorkerPlatformApis(
 					if (workerOptions?.type === 'module') nativeOpts.type = 'module';
 					if (workerOptions?.name) nativeOpts.name = workerOptions.name;
 					this.nativeWorker = new Worker(this.nativeBlobUrl, nativeOpts);
+					if (useFetchProxy && fetchFn) {
+						const ch = new MessageChannel();
+						this.fetchProxyPort = ch.port1;
+						const port = ch.port1;
+						port.onmessage = (ev) => {
+							if (this.terminated) return;
+							const msg = ev?.data as
+								| {
+										id?: number;
+										url?: string;
+										method?: string;
+										headers?: Array<[string, string]>;
+										body?: BodyInit | null;
+								  }
+								| undefined;
+							if (!msg || typeof msg.id !== 'number') return;
+							const id = msg.id;
+							const base = creatorUrl || origin;
+							let resolvedUrl = String(msg.url ?? '');
+							try {
+								resolvedUrl = new URL(resolvedUrl, base).href;
+							} catch {
+								// Keep raw URL string if URL resolution fails.
+							}
+							const method = String(msg.method || 'GET').toUpperCase();
+							const init: RequestInit = { method };
+							if (Array.isArray(msg.headers) && msg.headers.length > 0) {
+								init.headers = msg.headers;
+							}
+							if (
+								msg.body !== null &&
+								msg.body !== undefined &&
+								method !== 'GET' &&
+								method !== 'HEAD'
+							) {
+								init.body = msg.body;
+							}
+							Promise.resolve()
+								.then(() => fetchFn(resolvedUrl, init))
+								.then(async (res) => {
+									if (this.terminated) return;
+									const body = NULL_BODY_STATUSES.has(res.status)
+										? null
+										: await res.arrayBuffer();
+									if (this.terminated) return;
+									const headers: Array<[string, string]> = [];
+									res.headers.forEach((value, key) => {
+										headers.push([key, value]);
+									});
+									const responsePayload = {
+										id,
+										ok: res.ok,
+										status: res.status,
+										statusText: res.statusText,
+										url: res.url || resolvedUrl,
+										headers,
+										body,
+									};
+									if (body instanceof ArrayBuffer) {
+										port.postMessage(responsePayload, [body]);
+									} else {
+										port.postMessage(responsePayload);
+									}
+								})
+								.catch((err) => {
+									if (this.terminated) return;
+									try {
+										port.postMessage({
+											id,
+											error: err instanceof Error ? err.message : String(err),
+										});
+									} catch {
+										// Port may already be closed.
+									}
+								});
+						};
+						port.start();
+						this.nativeWorker.postMessage(
+							{ [FETCH_PORT_MSG_KEY]: true, port: ch.port2 },
+							[ch.port2],
+						);
+					}
 					this.nativeWorker.onmessage = (ev) => {
 						if (this.terminated) return;
 						const data = rewriteNativeToVirtual(
@@ -819,6 +979,15 @@ export function installWorkerPlatformApis(
 					if (this.terminated) return;
 					this.terminated = true;
 					activeWorkers?.delete(this as unknown as VirtualWorker);
+					if (this.fetchProxyPort) {
+						try {
+							this.fetchProxyPort.onmessage = null;
+							this.fetchProxyPort.close();
+						} catch {
+							// Ignore close errors during teardown.
+						}
+						this.fetchProxyPort = null;
+					}
 					this.bridgedPorts.clear();
 					this.nativeToVirtualPorts.clear();
 					this.errorListeners.clear();
@@ -853,6 +1022,8 @@ export function installWorkerPlatformApis(
 									urlStr,
 									blob,
 									workerOptions,
+									workerOptions?.fetchFn ?? options.fetchFn,
+									getCurrentUrl(),
 								);
 								if (!activeWorkers) activeWorkers = new Set();
 								activeWorkers.add(wrapper as unknown as VirtualWorker);

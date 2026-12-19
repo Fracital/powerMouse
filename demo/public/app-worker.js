@@ -11,21 +11,51 @@
 // routes below send them there without starting this worker at all
 // (Chrome's Service Worker Static Routing API), and the fetch handler
 // lets them through too where a browser has no such routes.
-const SHELL = 'pm-app-shell';
+const SHELL_PREFIX = 'pm-app-shell';
+const SHELL = `${SHELL_PREFIX}-v2`;
 const ICON = '/pm/icons/app-192.png';
+const SHELL_SCRIPTS = new Set([
+	'/config.js',
+	'/pm/main.js',
+	'/runtime/Controller.js',
+	'/runtime/SearchBuilder.js',
+	'/runtime/omnibox.js',
+	'/stomp/Controller.js',
+	'/stomp/SearchBuilder.js',
+	'/stomp/omnibox.js',
+]);
+
+function isShellNavigation(request) {
+	if (request.mode !== 'navigate') return false;
+	const { pathname } = new URL(request.url);
+	return pathname === '/' || pathname === '/index.html';
+}
+
+function isShellScript(request) {
+	const url = new URL(request.url);
+	return url.origin === self.location.origin && SHELL_SCRIPTS.has(url.pathname);
+}
 
 self.addEventListener('install', (event) => {
 	if (event.addRoutes && typeof URLPattern === 'function')
 		event.waitUntil(
 			event
 				.addRoutes([
+					// Core shell scripts always revalidate/fetch fresh so a cached build
+					// can never mix with a newer Controller.js after a deploy.
+					...[...SHELL_SCRIPTS].map((pathname) => ({
+						condition: { urlPattern: new URLPattern({ pathname }) },
+						source: 'fetch-event',
+					})),
 					{
 						condition: { not: { requestMode: 'navigate' } },
 						source: 'network',
 					},
 					{
 						condition: {
-							not: { urlPattern: new URLPattern({ pathname: '/' }) },
+							not: {
+								urlPattern: new URLPattern({ pathname: '/(index.html)?' }),
+							},
 						},
 						source: 'network',
 					},
@@ -45,8 +75,19 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
 	event.waitUntil(
 		Promise.all([
-			// the page's own load goes out at once, not after this worker starts
-			self.registration.navigationPreload?.enable(),
+			// Disable navigation preload so root navigations never race or return
+			// a stale HTTP-cached HTML shell before our no-store fetch runs.
+			self.registration.navigationPreload?.disable(),
+			// Drop any prior app-shell caches (including the legacy unversioned name).
+			caches
+				.keys()
+				.then((keys) =>
+					Promise.all(
+						keys
+							.filter((key) => key.startsWith(SHELL_PREFIX) && key !== SHELL)
+							.map((key) => caches.delete(key)),
+					),
+				),
 			self.clients.claim(),
 		]).catch(() => {}),
 	);
@@ -54,12 +95,17 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
 	const { request } = event;
-	if (request.mode !== 'navigate' || new URL(request.url).pathname !== '/')
+	if (isShellScript(request)) {
+		event.respondWith(
+			fetch(request, { cache: 'no-store' }).catch(() => fetch(request)),
+		);
 		return;
+	}
+	if (!isShellNavigation(request)) return;
 	event.respondWith(
 		(async () => {
 			try {
-				return (await event.preloadResponse) || (await fetch(request));
+				return await fetch(request, { cache: 'no-store' });
 			} catch {
 				return offline();
 			}

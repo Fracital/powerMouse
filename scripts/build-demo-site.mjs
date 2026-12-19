@@ -631,6 +631,27 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 	} catch {
 		// build.json absent
 	}
+	const shellAssets = [
+		'runtime/Controller.js',
+		'runtime/SearchBuilder.js',
+		'runtime/omnibox.js',
+		'pm/main.js',
+		'pm/extensions-page.js',
+		'pm/vault-ui.js',
+		'pm/ads.js',
+		'pm/profile.js',
+		'pm/theme.js',
+	];
+	const shellHasher = createHash('sha256').update(`${buildNonce}\0`);
+	for (const rel of shellAssets) {
+		const p = join(finalOut, rel);
+		if (existsSync(p)) {
+			shellHasher.update(rel);
+			shellHasher.update('\0');
+			shellHasher.update(readFileSync(p));
+		}
+	}
+	const shellBuildStamp = shellHasher.digest('hex').slice(0, 12);
 	const staticConfig = {
 		...(process.env.STOMP_WISP_URL && { relay: process.env.STOMP_WISP_URL }),
 		http3: true,
@@ -639,6 +660,7 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 		torClient: torClientConfig,
 		version: pkg.version,
 		...(protectedBuild && { build: protectedBuild }),
+		shellBuild: shellBuildStamp,
 		transports: transportConfig,
 	};
 	const configJsText = `window.BROWSER_CONFIG = ${JSON.stringify(staticConfig)};\n`;
@@ -646,18 +668,29 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 	const finalIndexPath = join(finalOut, 'index.html');
 	if (existsSync(finalIndexPath)) {
 		const html = readFileSync(finalIndexPath, 'utf8');
-		const updatedHtml = html.replace(
+		let updatedHtml = html.replace(
 			/\b(src|href)=(["']?)(\/(?:config\.js|pm\/[^"'\s>?]+|runtime\/[^"'\s>?]+))\2/g,
 			(match, attr, quote, urlPath) => {
 				const filePath = join(finalOut, urlPath.slice(1));
 				if (!existsSync(filePath)) return match;
-				const digest = createHash('sha256')
-					.update(readFileSync(filePath))
-					.digest('hex')
-					.slice(0, 12);
+				const isShellCode =
+					urlPath === '/config.js' || /\.(?:js|mjs|css)$/.test(urlPath);
+				const digest = isShellCode
+					? shellBuildStamp
+					: createHash('sha256')
+							.update(readFileSync(filePath))
+							.digest('hex')
+							.slice(0, 12);
 				return `${attr}=${quote}${urlPath}?${digest}${quote}`;
 			},
 		);
+		const metaTag = `<meta name="shell-build" content="${shellBuildStamp}">`;
+		if (/<head(?:\s[^>]*)?>/i.test(updatedHtml)) {
+			updatedHtml = updatedHtml.replace(
+				/<head(?:\s[^>]*)?>/i,
+				(open) => `${open}${metaTag}`,
+			);
+		}
 		if (updatedHtml !== html) writeFileSync(finalIndexPath, updatedHtml);
 	}
 	mkdirSync(join(finalOut, 'api'), { recursive: true });

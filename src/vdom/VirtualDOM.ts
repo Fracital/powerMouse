@@ -3185,7 +3185,10 @@ export class VirtualStyleDeclaration {
 	_syncFromAttribute(raw: string | null): void {
 		if (this.syncing) return;
 		this.props.clear();
-		if (!raw) return;
+		if (!raw) {
+			this.element._syncInlineGeometryFromStyleMap(this.props);
+			return;
+		}
 		const parts = splitCssDeclarations(raw);
 		for (const part of parts) {
 			const colon = part.indexOf(':');
