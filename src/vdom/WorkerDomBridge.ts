@@ -5839,6 +5839,12 @@ export function installWorkerDomGlobals(
 				movementY: typeof ev.movementY === 'number' ? ev.movementY : undefined,
 				button: typeof ev.button === 'number' ? ev.button : undefined,
 				buttons: typeof ev.buttons === 'number' ? ev.buttons : undefined,
+				which:
+					typeof ev.which === 'number'
+						? ev.which
+						: typeof ev.button === 'number'
+							? ev.button + 1
+							: 0,
 				ctrlKey: typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined,
 				shiftKey: typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined,
 				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
@@ -5974,6 +5980,12 @@ export function installWorkerDomGlobals(
 				movementY: typeof ev.movementY === 'number' ? ev.movementY : undefined,
 				button: typeof ev.button === 'number' ? ev.button : undefined,
 				buttons: typeof ev.buttons === 'number' ? ev.buttons : undefined,
+				which:
+					typeof ev.which === 'number'
+						? ev.which
+						: typeof ev.button === 'number'
+							? ev.button + 1
+							: 0,
 				ctrlKey: typeof ev.ctrlKey === 'boolean' ? ev.ctrlKey : undefined,
 				shiftKey: typeof ev.shiftKey === 'boolean' ? ev.shiftKey : undefined,
 				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
@@ -11925,6 +11937,7 @@ export function installWorkerDomGlobals(
 		url: currentUrl,
 		getUrl: () => currentUrl,
 		origin: currentOrigin,
+		onUrlChange: (nextUrl, meta) => updateUrlState(nextUrl, meta),
 		cookieJar,
 		fetchFn: boundFetch ?? options.fetchFn,
 		resolveBlobUrl: (blobUrl: string) => objectUrlBlobs.get(blobUrl),

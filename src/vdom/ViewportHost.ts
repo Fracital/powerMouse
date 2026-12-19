@@ -3498,6 +3498,42 @@ export class ViewportHost {
 		try {
 			if (open) {
 				node.showPopover?.();
+				if (nodeId > 0) {
+					this.dirtyLayoutNodeIds.add(nodeId);
+					this.priorityLayoutNodeIds.add(nodeId);
+					const queue: HostDOMNodeLike[] = [node];
+					let visited = 0;
+					while (queue.length > 0 && visited < 64) {
+						const cur = queue.shift() as
+							| (HostDOMNodeLike & {
+									children?: ArrayLike<HostDOMElementLike>;
+							  })
+							| undefined;
+						if (!cur) continue;
+						visited += 1;
+						const curId = this.nodeIds.get(cur);
+						if (curId !== undefined && curId > 0) {
+							this.dirtyLayoutNodeIds.add(curId);
+							this.priorityLayoutNodeIds.add(curId);
+						}
+						const children = cur.children;
+						if (children && typeof children.length === 'number') {
+							for (
+								let i = 0;
+								i < children.length && visited + queue.length < 64;
+								i++
+							) {
+								queue.push(children[i]);
+							}
+						}
+					}
+					if (
+						!this.renderBlocked &&
+						(this.geometryCache || this.onLayoutSync)
+					) {
+						this.syncDirtyLayouts(true);
+					}
+				}
 			} else {
 				node.hidePopover?.();
 			}
@@ -8273,6 +8309,7 @@ export class ViewportHost {
 		if (Number.isFinite(rawEvent?.buttons)) {
 			forwarded.buttons = rawEvent.buttons;
 		}
+		if (Number.isFinite(rawEvent?.which)) forwarded.which = rawEvent.which;
 		if (type.startsWith('pointer')) {
 			if (Number.isFinite(rawEvent?.pointerId)) {
 				forwarded.pointerId = rawEvent.pointerId;
@@ -8446,6 +8483,23 @@ export class ViewportHost {
 		}
 	}
 
+	private eventOriginatedInShadow(rawEvent: any): boolean {
+		if (typeof rawEvent?.composedPath === 'function') {
+			try {
+				const path = rawEvent.composedPath();
+				if (Array.isArray(path)) {
+					return path.includes(this.shadowRoot);
+				}
+			} catch {
+				// Fall through to target check.
+			}
+		}
+		return (
+			rawEvent?.target === this.shadowRoot ||
+			(Boolean(rawEvent?.target) && this.nodeIds.has(rawEvent.target))
+		);
+	}
+
 	private handleHostDocumentPointerEvent(type: string, rawEvent: any): void {
 		if (this.disposed) return;
 		const pointerLockActive = this.isPointerLockActive();
@@ -8460,10 +8514,6 @@ export class ViewportHost {
 			isDragEvent &&
 			(this.activeMouseDrag || this.activeCapturedPointers.size > 0);
 		if (!pointerLockActive && !dragActive) return;
-		if (rawEvent && typeof rawEvent === 'object') {
-			if (this.forwardedPointerEvents.has(rawEvent)) return;
-			this.forwardedPointerEvents.add(rawEvent);
-		}
 		const pointerId =
 			type.startsWith('pointer') && Number.isFinite(rawEvent?.pointerId)
 				? Math.trunc(rawEvent.pointerId)
@@ -8472,6 +8522,24 @@ export class ViewportHost {
 			pointerId !== null
 				? (this.activeCapturedPointers.get(pointerId) ?? null)
 				: null;
+		const hasActiveCapture =
+			capturedNodeId !== null &&
+			capturedNodeId >= 0 &&
+			this.nodes.has(capturedNodeId);
+		if (
+			!pointerLockActive &&
+			!hasActiveCapture &&
+			(type === 'mouseup' ||
+				type === 'pointerup' ||
+				type === 'pointercancel') &&
+			this.eventOriginatedInShadow(rawEvent)
+		) {
+			return;
+		}
+		if (rawEvent && typeof rawEvent === 'object') {
+			if (this.forwardedPointerEvents.has(rawEvent)) return;
+			this.forwardedPointerEvents.add(rawEvent);
+		}
 		const lockedNodeId = pointerLockActive
 			? this.getActivePointerLockNodeId()
 			: null;
@@ -8948,6 +9016,9 @@ export class ViewportHost {
 				}
 				if (Number.isFinite(rawEvent?.buttons)) {
 					forwarded.buttons = rawEvent.buttons;
+				}
+				if (Number.isFinite(rawEvent?.which)) {
+					forwarded.which = rawEvent.which;
 				}
 				if (typeof target?.selectionStart === 'number') {
 					forwarded.selectionStart = target.selectionStart;
@@ -10312,6 +10383,19 @@ export class ViewportHost {
 					case 'src': {
 						const rawSrc = val === null || val === undefined ? '' : String(val);
 						if (!isSafeUrlAttrValue(rawSrc)) return;
+						if (rawSrc) {
+							const compactLower =
+								stripAsciiControlAndSpace(rawSrc).toLowerCase();
+							if (
+								compactLower.startsWith('blob:') &&
+								(this.nodeAttachedMs.has(nodeId) ||
+									!this.isHostOwnedBlobUrl(rawSrc))
+							) {
+								// Preserve host MediaSource blob URLs attached via media_attach_ms
+								// and ignore synthetic/cross-origin worker blob: URLs on media elements.
+								return;
+							}
+						}
 						this.bumpAttrGen(nodeId, 'media_src');
 						this.bumpAttrGen(nodeId, 'src');
 						this.nodeAttachedMs.delete(nodeId);

@@ -456,6 +456,7 @@ export interface AddEventListenerOptionsLike {
 	capture?: boolean;
 	once?: boolean;
 	passive?: boolean;
+	signal?: AbortSignal | null;
 }
 
 interface ListenerEntry {
@@ -594,6 +595,8 @@ export class VirtualEventTarget {
 	): void {
 		const self = resolveEventTarget(this);
 		if (!self || !listener) return;
+		const signal = typeof options === 'object' ? options?.signal : null;
+		if (signal?.aborted) return;
 		const capture =
 			typeof options === 'boolean' ? options : Boolean(options?.capture);
 		const once = typeof options === 'object' && Boolean(options?.once);
@@ -611,6 +614,15 @@ export class VirtualEventTarget {
 			}
 		}
 		list.push({ listener, capture, once, passive });
+		if (signal && typeof signal.addEventListener === 'function') {
+			signal.addEventListener(
+				'abort',
+				() => {
+					self.removeEventListener(type, listener, { capture });
+				},
+				{ once: true },
+			);
+		}
 	}
 
 	removeEventListener(
@@ -858,6 +870,23 @@ export class VirtualEventTarget {
 		event._path = exposedPath;
 		event._propagationStopped = false;
 		event._immediatePropagationStopped = false;
+
+		if (
+			event.type === 'pointerdown' &&
+			dispatchPath[0] instanceof VirtualNode
+		) {
+			const downDoc =
+				dispatchPath[0] instanceof VirtualDocument
+					? dispatchPath[0]
+					: dispatchPath[0]._ownerDocument;
+			if (downDoc) {
+				const stack = docAutoPopoverStacks.get(downDoc);
+				docPointerDownPopovers.set(
+					downDoc,
+					stack && stack.length > 0 ? new Set(stack) : new Set(),
+				);
+			}
+		}
 
 		// Capture phase: outermost ancestor down to immediate parent.
 		for (let i = dispatchPath.length - 1; i >= 1; i--) {
@@ -1248,6 +1277,10 @@ function createDOMException(message: string, name: string): Error {
 }
 
 const docAutoPopoverStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
+const docPointerDownPopovers = new WeakMap<
+	VirtualDocument,
+	Set<VirtualElement>
+>();
 const docModalDialogStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
 const docPopoverHooks = new WeakMap<
 	VirtualDocument,
@@ -1367,12 +1400,16 @@ export function hideAllAutoPopovers(
 	doc: VirtualDocument,
 	keepContaining?: VirtualElement | null,
 	keepAlso?: VirtualElement | null,
+	onlyIn?: Set<VirtualElement> | null,
 ): void {
 	const stack = docAutoPopoverStacks.get(doc);
 	if (!stack || stack.length === 0) return;
 	for (let i = stack.length - 1; i >= 0; i--) {
 		const pop = stack[i];
 		if (!pop) continue;
+		if (onlyIn && !onlyIn.has(pop)) {
+			continue;
+		}
 		if (
 			keepContaining &&
 			(pop === keepContaining || pop.contains(keepContaining))
@@ -1380,6 +1417,14 @@ export function hideAllAutoPopovers(
 			continue;
 		}
 		if (keepAlso && (pop === keepAlso || pop.contains(keepAlso))) {
+			continue;
+		}
+		if (
+			keepContaining &&
+			pop._popoverInvoker &&
+			(pop._popoverInvoker === keepContaining ||
+				pop._popoverInvoker.contains(keepContaining))
+		) {
 			continue;
 		}
 		pop._forceHidePopover(true);
@@ -5869,7 +5914,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 			// 3. Light-dismiss open 'auto' popovers on click outside
 			if (doc) {
-				hideAllAutoPopovers(doc, this, invokedPopover);
+				const downSnap = docPointerDownPopovers.get(doc) ?? null;
+				docPointerDownPopovers.delete(doc);
+				hideAllAutoPopovers(doc, this, invokedPopover, downSnap);
 			}
 		} else if (
 			event.type === 'keydown' &&

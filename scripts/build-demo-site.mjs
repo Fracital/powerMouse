@@ -591,6 +591,37 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 			transportConfig[key] = `/${dirName}/`;
 		}
 	}
+	// Version the Tor client module graph too so a new estrogen build never
+	// collides with a cached /tor-client/transport.mjs (or its sibling imports
+	// or shared worker), whose obfuscated wisp property name differs per build.
+	const torClientDir = join(finalOut, 'tor-client');
+	const torClientConfig = {
+		wasm: '/tor-client/tor/client_bg.wasm',
+	};
+	if (existsSync(torClientDir)) {
+		const torDigest = createHash('sha256')
+			.update(hashDir(torClientDir))
+			.update('\0')
+			.update(transportConfig.primary ?? '')
+			.digest('hex')
+			.slice(0, 12);
+		const primaryImport = `..${transportConfig.primary}index.mjs`;
+		for (const entry of readdirSync(torClientDir, { withFileTypes: true })) {
+			if (!entry.isFile() || !/\.(?:js|mjs)$/.test(entry.name)) continue;
+			const filePath = join(torClientDir, entry.name);
+			const source = readFileSync(filePath, 'utf8');
+			const rewritten = source
+				.replaceAll("'../transport/index.mjs'", `'${primaryImport}'`)
+				.replaceAll('"../transport/index.mjs"', `"${primaryImport}"`)
+				.replace(
+					/(["'])(\.\/[A-Za-z0-9._-]+\.(?:mjs|js))\1/g,
+					(match, quote, spec) => `${quote}${spec}?${torDigest}${quote}`,
+				);
+			if (rewritten !== source) writeFileSync(filePath, rewritten);
+		}
+		torClientConfig.module = `/tor-client/transport.mjs?${torDigest}`;
+		torClientConfig.sharedWorker = `/tor-client/shared.mjs?${torDigest}`;
+	}
 	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 	let protectedBuild = null;
 	try {
@@ -605,7 +636,7 @@ if (holywisp && built.status === 0 && gateStatus === 0) {
 		http3: true,
 		webTransport: true,
 		shieldsDefaults: true,
-		torClient: { wasm: '/tor-client/tor/client_bg.wasm' },
+		torClient: torClientConfig,
 		version: pkg.version,
 		...(protectedBuild && { build: protectedBuild }),
 		transports: transportConfig,

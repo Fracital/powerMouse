@@ -2975,6 +2975,10 @@ const mediaBridgeByDoc = new WeakMap<object, MediaBridgeSession>();
 const mediaBridgeByEl = new WeakMap<object, MediaBridgeSession>();
 const syncedMediaStateByEl = new WeakMap<object, SyncedMediaState>();
 const mediaSrcObjectByEl = new WeakMap<VirtualHTMLMediaElement, unknown>();
+const mediaSrcMediaSourceByEl = new WeakMap<
+	VirtualHTMLMediaElement,
+	VirtualMediaSource
+>();
 
 let mediaProtoHooksInstalled = false;
 
@@ -2997,7 +3001,8 @@ export function reemitMediaHostState(el: unknown): void {
 	} else {
 		const attrSrc = el.getAttribute('src');
 		if (attrSrc !== null && attrSrc !== '') {
-			const ms = resolveMediaSourceByUrl(attrSrc);
+			const ms =
+				resolveMediaSourceByUrl(attrSrc) ?? mediaSrcMediaSourceByEl.get(el);
 			if (ms) {
 				session.bridge.sendMediaCommand({
 					type: 'media_attach_ms',
@@ -3136,6 +3141,12 @@ function ensureMediaProtoHooksInstalled(): void {
 		el: VirtualHTMLMediaElement,
 		rawValue: string,
 	): void => {
+		const ms = resolveMediaSourceByUrl(rawValue);
+		if (ms) {
+			mediaSrcMediaSourceByEl.set(el, ms);
+		} else {
+			mediaSrcMediaSourceByEl.delete(el);
+		}
 		const session = getMediaSessionForEl(el);
 		if (!session || el.nodeId <= 0) return;
 		const state = syncedMediaStateByEl.get(el);
@@ -3145,7 +3156,6 @@ function ensureMediaProtoHooksInstalled(): void {
 			state.readyState = 0;
 			state.buffered = [];
 		}
-		const ms = resolveMediaSourceByUrl(rawValue);
 		if (ms) {
 			session.bridge.sendMediaCommand({
 				type: 'media_attach_ms',

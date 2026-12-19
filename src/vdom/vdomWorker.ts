@@ -2650,6 +2650,12 @@ function buildTrustedDomEvent(
 	const movementY = typeof ev.movementY === 'number' ? ev.movementY : undefined;
 	const button = typeof ev.button === 'number' ? ev.button : undefined;
 	const buttons = typeof ev.buttons === 'number' ? ev.buttons : undefined;
+	const which =
+		typeof ev.which === 'number'
+			? ev.which
+			: typeof ev.button === 'number'
+				? ev.button + 1
+				: 0;
 	const key = typeof ev.key === 'string' ? ev.key : undefined;
 	const code = typeof ev.code === 'string' ? ev.code : undefined;
 
@@ -2670,6 +2676,7 @@ function buildTrustedDomEvent(
 			movementY,
 			button,
 			buttons,
+			which,
 			ctrlKey,
 			shiftKey,
 			altKey,
@@ -2698,6 +2705,7 @@ function buildTrustedDomEvent(
 			movementY,
 			button,
 			buttons,
+			which,
 			ctrlKey,
 			shiftKey,
 			altKey,
@@ -2738,6 +2746,7 @@ function buildTrustedDomEvent(
 			movementY,
 			button,
 			buttons,
+			which,
 			ctrlKey,
 			shiftKey,
 			altKey,
@@ -2782,6 +2791,7 @@ function buildTrustedDomEvent(
 			movementY,
 			button,
 			buttons,
+			which,
 			ctrlKey,
 			shiftKey,
 			altKey,
