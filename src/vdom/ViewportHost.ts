@@ -1724,10 +1724,12 @@ export class ViewportHost {
 	private readonly nodeAttrKeys = new Map<number, Set<string>>();
 	private readonly dirtyLayoutNodeIds = new Set<number>();
 	private readonly observedLayoutNodeIds = new Set<number>();
+	private observedLayoutIdsArray: number[] | null = null;
 	private readonly priorityLayoutNodeIds = new Set<number>();
 	private readonly removedLayoutNodeIds = new Set<number>();
 	private readonly lastLayoutMetrics = new Map<number, LayoutSyncEntry>();
 	private readonly failedImageRetryCounts = new Map<string, number>();
+	private readonly imageRetryTimers = new Set<ReturnType<typeof setTimeout>>();
 	private readonly imageLoadCleanups = new Map<number, () => void>();
 	private readonly innerShadowCleanups = new Map<number, Array<() => void>>();
 	private readonly handledInnerShadowEvents = new WeakMap<
@@ -3106,9 +3108,38 @@ export class ViewportHost {
 		this.resolvedBlobUrls.set(absUrl, blobUrl);
 	}
 
+	private addObservedLayoutNodeId(nodeId: number): void {
+		const prevSize = this.observedLayoutNodeIds.size;
+		this.observedLayoutNodeIds.add(nodeId);
+		if (this.observedLayoutNodeIds.size !== prevSize) {
+			this.observedLayoutIdsArray = null;
+		}
+	}
+
+	private deleteObservedLayoutNodeId(nodeId: number): void {
+		if (this.observedLayoutNodeIds.delete(nodeId)) {
+			this.observedLayoutIdsArray = null;
+		}
+	}
+
+	private clearObservedLayoutNodeIds(): void {
+		if (this.observedLayoutNodeIds.size > 0) {
+			this.observedLayoutNodeIds.clear();
+		}
+		this.observedLayoutIdsArray = null;
+	}
+
+	private clearImageRetryTimers(): void {
+		if (this.imageRetryTimers.size === 0) return;
+		for (const timerId of this.imageRetryTimers) {
+			clearTimeout(timerId);
+		}
+		this.imageRetryTimers.clear();
+	}
+
 	observeLayout(nodeId: number): void {
 		if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
-		this.observedLayoutNodeIds.add(nodeId);
+		this.addObservedLayoutNodeId(nodeId);
 		this.dirtyLayoutNodeIds.add(nodeId);
 		this.priorityLayoutNodeIds.add(nodeId);
 		if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
@@ -3120,7 +3151,7 @@ export class ViewportHost {
 	}
 
 	unobserveLayout(nodeId: number): void {
-		this.observedLayoutNodeIds.delete(nodeId);
+		this.deleteObservedLayoutNodeId(nodeId);
 	}
 
 	clearAssetBlobCache(revoke = true): void {
@@ -3202,6 +3233,7 @@ export class ViewportHost {
 			clearTimeout(this.rescopeDebounceTimer);
 			this.rescopeDebounceTimer = null;
 		}
+		this.clearImageRetryTimers();
 		this.disconnectLazyImgObserver();
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
@@ -3218,7 +3250,7 @@ export class ViewportHost {
 		this.pendingChildParent.clear();
 		this.pendingRemovedNodes.clear();
 		this.dirtyLayoutNodeIds.clear();
-		this.observedLayoutNodeIds.clear();
+		this.clearObservedLayoutNodeIds();
 		this.removedLayoutNodeIds.clear();
 		this.lastLayoutMetrics.clear();
 		this.appendListPool.length = 0;
@@ -3452,8 +3484,7 @@ export class ViewportHost {
 			this.rootBackgroundDirty = true;
 			this.syncStyleSheets();
 		}
-		this.syncRootOverflow();
-		this.syncRootBackground();
+		this.syncRootStyles();
 		if (this.geometryCache || this.onLayoutSync) {
 			this.syncDirtyLayouts();
 		}
@@ -3856,8 +3887,7 @@ export class ViewportHost {
 				}
 			}
 			if (!this.renderBlocked) {
-				this.syncRootOverflow();
-				this.syncRootBackground();
+				this.syncRootStyles();
 				if (this.geometryCache || this.onLayoutSync) {
 					this.syncDirtyLayouts(
 						this.dirtyLayoutNodeIds.size > 0 ||
@@ -3890,8 +3920,7 @@ export class ViewportHost {
 				this.rootBackgroundDirty = true;
 				this.syncStyleSheets();
 				if (!this.renderBlocked) {
-					this.syncRootOverflow();
-					this.syncRootBackground();
+					this.syncRootStyles();
 				}
 			} else {
 				if (this.hostFontStylesDirty) {
@@ -3972,12 +4001,12 @@ export class ViewportHost {
 			this.setNode(nodeId, container, true);
 			this.inertNodeIds.delete(nodeId);
 			this.dirtyLayoutNodeIds.add(nodeId);
-			this.observedLayoutNodeIds.add(nodeId);
+			this.addObservedLayoutNodeId(nodeId);
 			if (container.parentNode) {
 				const parentId = this.findNodeId(container.parentNode);
 				if (parentId > 0) {
 					this.dirtyLayoutNodeIds.add(parentId);
-					this.observedLayoutNodeIds.add(parentId);
+					this.addObservedLayoutNodeId(parentId);
 				}
 			}
 		} else {
@@ -4214,7 +4243,7 @@ export class ViewportHost {
 		this.transferredCanvases.delete(id);
 		this.dirtyLayoutNodeIds.delete(id);
 		this.priorityLayoutNodeIds.delete(id);
-		this.observedLayoutNodeIds.delete(id);
+		this.deleteObservedLayoutNodeId(id);
 		this.lastLayoutMetrics.delete(id);
 		this.removedLayoutNodeIds.add(id);
 		this.pendingAppends.delete(id);
@@ -4298,7 +4327,7 @@ export class ViewportHost {
 		}
 		this.dirtyLayoutNodeIds.delete(id);
 		this.priorityLayoutNodeIds.delete(id);
-		this.observedLayoutNodeIds.delete(id);
+		this.deleteObservedLayoutNodeId(id);
 		this.lastLayoutMetrics.delete(id);
 		this.removedLayoutNodeIds.add(id);
 		this.pendingAppends.delete(id);
@@ -6202,7 +6231,8 @@ export class ViewportHost {
 																0) + 1,
 														);
 														this.failedBlobUrls.delete(fetchBaseUrl);
-														setTimeout(() => {
+														const retryTimerId = setTimeout(() => {
+															this.imageRetryTimers.delete(retryTimerId);
 															if (
 																!this.disposed &&
 																cacheGen === this.blobCacheGen &&
@@ -6212,6 +6242,7 @@ export class ViewportHost {
 																attemptFetch(false);
 															}
 														}, IMAGE_FETCH_RETRY_DELAY_MS);
+														this.imageRetryTimers.add(retryTimerId);
 														return;
 													}
 													if (attrLower === 'src' && nodeTag === 'img') {
@@ -6997,14 +7028,16 @@ export class ViewportHost {
 	 * wins unless it is `visible`, then the body's applies. A fullscreen page
 	 * with `overflow: hidden` (a WebGL game) never shows a scrollbar.
 	 */
-	private syncRootOverflow(): void {
-		if (this.renderBlocked || !this.rootOverflowDirty) return;
-		this.rootOverflowDirty = false;
-		// Respect explicit `scrolling="no"` (rootOverflow === 'hidden') on child
-		// iframe viewports so fixed-size widgets (e.g. 304x78 reCAPTCHA) never
-		// spawn scrollbars.
-		if (this.defaultRootOverflow === 'hidden') return;
+	private syncRootStyles(): void {
+		if (this.renderBlocked) return;
+		const doOverflow =
+			this.rootOverflowDirty && this.defaultRootOverflow !== 'hidden';
+		const doBackground = this.rootBackgroundDirty;
+		if (this.rootOverflowDirty) this.rootOverflowDirty = false;
+		if (this.rootBackgroundDirty) this.rootBackgroundDirty = false;
+		if (!doOverflow && !doBackground) return;
 		if (this.rootRoles.size === 0) return;
+
 		let htmlId: number | null = null;
 		let bodyId: number | null = null;
 		let htmlEl: HostDOMElementLike | undefined;
@@ -7018,234 +7051,259 @@ export class ViewportHost {
 				bodyEl = this.nodes.get(id) as HostDOMElementLike;
 			}
 		}
-		// Only clear the suppression attribute on the single previously-propagated
-		// element before sampling so we avoid redundant DOM writes on both html/body.
-		if (this.overflowPropagatedNodeId !== null) {
+
+		// Clear previous suppression attributes in one batch before sampling so
+		// ScopedCSS `!important` rules (overflow: visible / background: none) do
+		// not hide the element's true author styles from getComputedStyle.
+		if (doOverflow && this.overflowPropagatedNodeId !== null) {
 			const prevEl = this.nodes.get(this.overflowPropagatedNodeId) as
 				HostDOMElementLike | undefined;
 			prevEl?.removeAttribute('data-vdom-overflow-propagated');
 			this.overflowPropagatedNodeId = null;
 		}
-		const read = (el: HostDOMElementLike | undefined): [string, string] => {
-			if (!el) return ['visible', 'visible'];
-			try {
-				if (typeof getComputedStyle === 'function') {
-					const cs = getComputedStyle(el as unknown as Element);
-					if (cs.overflowX || cs.overflowY) {
-						return [cs.overflowX || 'visible', cs.overflowY || 'visible'];
-					}
-				}
-			} catch {
-				// fall through to inline style
-			}
-			const st = el.style as unknown as {
-				getPropertyValue?: (name: string) => string;
-			};
-			const get = (n: string): string =>
-				(typeof st.getPropertyValue === 'function'
-					? st.getPropertyValue(n)
-					: '') || '';
-			const both = get('overflow') || 'visible';
-			return [get('overflow-x') || both, get('overflow-y') || both];
-		};
-		let [x, y] = read(htmlEl);
-		let sourceEl: HostDOMElementLike | undefined;
-		let sourceId: number | null = null;
-		if (x !== 'visible' || y !== 'visible') {
-			sourceEl = htmlEl;
-			sourceId = htmlId;
-		} else {
-			[x, y] = read(bodyEl);
-			if (x !== 'visible' || y !== 'visible') {
-				sourceEl = bodyEl;
-				sourceId = bodyId;
-			}
-		}
-		// Prevent nested double scrollbars on the propagated html/body box (CSS
-		// Overflow §3.2: the propagated element itself computes to overflow: visible).
-		if (sourceEl && sourceId !== null) {
-			sourceEl.setAttribute('data-vdom-overflow-propagated', '');
-			this.overflowPropagatedNodeId = sourceId;
-		}
-		const map = (v: string): string =>
-			v === 'hidden' || v === 'clip'
-				? 'hidden'
-				: v === 'scroll'
-					? 'scroll'
-					: 'auto';
-		const nx = map(x);
-		const ny = map(y);
-		if (nx === this.rootOverflowX && ny === this.rootOverflowY) return;
-		this.rootOverflowX = nx;
-		this.rootOverflowY = ny;
-		this.rootEl.style.setProperty('overflow-x', nx);
-		this.rootEl.style.setProperty('overflow-y', ny);
-	}
-
-	/**
-	 * Propagates the guest `<html>` (or `<body>` fallback) background onto
-	 * `rootEl` per CSS Backgrounds & Borders Level 3 section 2.11.2.
-	 */
-	private syncRootBackground(): void {
-		if (this.renderBlocked || !this.rootBackgroundDirty) return;
-		this.rootBackgroundDirty = false;
-		if (this.rootRoles.size === 0) return;
-		let htmlId: number | null = null;
-		let bodyId: number | null = null;
-		let htmlEl: HostDOMElementLike | undefined;
-		let bodyEl: HostDOMElementLike | undefined;
-		for (const [id, role] of this.rootRoles) {
-			if (role === this.htmlClass) {
-				htmlId = id;
-				htmlEl = this.nodes.get(id) as HostDOMElementLike;
-			} else if (role === this.bodyClass) {
-				bodyId = id;
-				bodyEl = this.nodes.get(id) as HostDOMElementLike;
-			}
-		}
-		if (this.bgPropagatedNodeId !== null) {
+		if (doBackground && this.bgPropagatedNodeId !== null) {
 			const prevEl = this.nodes.get(this.bgPropagatedNodeId) as
 				HostDOMElementLike | undefined;
 			prevEl?.removeAttribute('data-vdom-bg-propagated');
 			this.bgPropagatedNodeId = null;
 		}
-		const readBg = (
+
+		// Sample getComputedStyle at most once per element for the whole flush.
+		let htmlCs: CSSStyleDeclaration | null | undefined;
+		let bodyCs: CSSStyleDeclaration | null | undefined;
+		const getCs = (
 			el: HostDOMElementLike | undefined,
-		): {
-			color: string;
-			image: string;
-			position: string;
-			size: string;
-			repeat: string;
-			attachment: string;
-		} => {
-			if (!el) {
-				return {
-					color: '',
-					image: '',
-					position: '',
-					size: '',
-					repeat: '',
-					attachment: '',
-				};
+		): CSSStyleDeclaration | null => {
+			if (!el) return null;
+			if (el === htmlEl) {
+				if (htmlCs !== undefined) return htmlCs;
+				try {
+					htmlCs =
+						typeof getComputedStyle === 'function'
+							? getComputedStyle(el as unknown as Element)
+							: null;
+				} catch {
+					htmlCs = null;
+				}
+				return htmlCs;
+			}
+			if (el === bodyEl) {
+				if (bodyCs !== undefined) return bodyCs;
+				try {
+					bodyCs =
+						typeof getComputedStyle === 'function'
+							? getComputedStyle(el as unknown as Element)
+							: null;
+				} catch {
+					bodyCs = null;
+				}
+				return bodyCs;
 			}
 			try {
-				if (typeof getComputedStyle === 'function') {
-					const cs = getComputedStyle(el as unknown as Element);
-					if (cs.backgroundColor || cs.backgroundImage) {
-						return {
-							color: cs.backgroundColor || '',
-							image: cs.backgroundImage || '',
-							position: cs.backgroundPosition || '',
-							size: cs.backgroundSize || '',
-							repeat: cs.backgroundRepeat || '',
-							attachment: cs.backgroundAttachment || '',
-						};
-					}
-				}
+				return typeof getComputedStyle === 'function'
+					? getComputedStyle(el as unknown as Element)
+					: null;
 			} catch {
-				// Fall through to inline style.
+				return null;
 			}
-			const st = el.style as unknown as {
-				getPropertyValue?: (name: string) => string;
+		};
+
+		let nextOverflowEl: HostDOMElementLike | undefined;
+		let nextOverflowId: number | null = null;
+		let nx = '';
+		let ny = '';
+		if (doOverflow) {
+			const readOverflow = (
+				el: HostDOMElementLike | undefined,
+			): [string, string] => {
+				if (!el) return ['visible', 'visible'];
+				const cs = getCs(el);
+				if (cs && (cs.overflowX || cs.overflowY)) {
+					return [cs.overflowX || 'visible', cs.overflowY || 'visible'];
+				}
+				const st = el.style as unknown as {
+					getPropertyValue?: (name: string) => string;
+				};
+				const get = (n: string): string =>
+					(typeof st.getPropertyValue === 'function'
+						? st.getPropertyValue(n)
+						: '') || '';
+				const both = get('overflow') || 'visible';
+				return [get('overflow-x') || both, get('overflow-y') || both];
 			};
-			const get = (n: string): string =>
-				(typeof st.getPropertyValue === 'function'
-					? st.getPropertyValue(n)
-					: '') || '';
-			let bgColor = get('background-color');
-			let bgImage = get('background-image');
-			const bgPosition = get('background-position');
-			const bgSize = get('background-size');
-			const bgRepeat = get('background-repeat');
-			const bgAttachment = get('background-attachment');
-			if (!bgColor && !bgImage) {
-				const shorthand = get('background').trim();
-				if (shorthand) {
-					if (/url\(|gradient\(/i.test(shorthand)) {
-						bgImage = shorthand;
-					} else {
-						bgColor = shorthand;
-					}
+			let [x, y] = readOverflow(htmlEl);
+			if (x !== 'visible' || y !== 'visible') {
+				nextOverflowEl = htmlEl;
+				nextOverflowId = htmlId;
+			} else {
+				[x, y] = readOverflow(bodyEl);
+				if (x !== 'visible' || y !== 'visible') {
+					nextOverflowEl = bodyEl;
+					nextOverflowId = bodyId;
 				}
 			}
-			if (!bgColor && el === bodyEl) {
-				bgColor = el.getAttribute?.('bgcolor') ?? '';
-			}
-			return {
-				color: bgColor,
-				image: bgImage,
-				position: bgPosition,
-				size: bgSize,
-				repeat: bgRepeat,
-				attachment: bgAttachment,
-			};
-		};
-		let picked = readBg(htmlEl);
-		let sourceEl: HostDOMElementLike | undefined;
-		let sourceId: number | null = null;
-		if (!isTransparentCssBg(picked.color, picked.image)) {
-			sourceEl = htmlEl;
-			sourceId = htmlId;
-		} else {
-			picked = readBg(bodyEl);
-			if (!isTransparentCssBg(picked.color, picked.image)) {
-				sourceEl = bodyEl;
-				sourceId = bodyId;
-			}
+			const map = (v: string): string =>
+				v === 'hidden' || v === 'clip'
+					? 'hidden'
+					: v === 'scroll'
+						? 'scroll'
+						: 'auto';
+			nx = map(x);
+			ny = map(y);
 		}
-		let nextColor = picked.color;
-		let nextImage = picked.image;
+
+		let nextBgEl: HostDOMElementLike | undefined;
+		let nextBgId: number | null = null;
+		let nextColor = '';
+		let nextImage = '';
 		let nextPosition = '';
 		let nextSize = '';
 		let nextRepeat = '';
 		let nextAttachment = '';
-		if (!sourceEl || isTransparentCssBg(nextColor, nextImage)) {
-			nextColor = '';
-			nextImage = '';
-			sourceEl = undefined;
-			sourceId = null;
-		} else if (nextImage.trim().toLowerCase() === 'none') {
-			nextImage = '';
-		} else {
-			nextPosition = picked.position;
-			nextSize = picked.size;
-			nextRepeat = picked.repeat;
-			nextAttachment = picked.attachment;
+		if (doBackground) {
+			const readBg = (
+				el: HostDOMElementLike | undefined,
+			): {
+				color: string;
+				image: string;
+				position: string;
+				size: string;
+				repeat: string;
+				attachment: string;
+			} => {
+				if (!el) {
+					return {
+						color: '',
+						image: '',
+						position: '',
+						size: '',
+						repeat: '',
+						attachment: '',
+					};
+				}
+				const cs = getCs(el);
+				if (cs && (cs.backgroundColor || cs.backgroundImage)) {
+					return {
+						color: cs.backgroundColor || '',
+						image: cs.backgroundImage || '',
+						position: cs.backgroundPosition || '',
+						size: cs.backgroundSize || '',
+						repeat: cs.backgroundRepeat || '',
+						attachment: cs.backgroundAttachment || '',
+					};
+				}
+				const st = el.style as unknown as {
+					getPropertyValue?: (name: string) => string;
+				};
+				const get = (n: string): string =>
+					(typeof st.getPropertyValue === 'function'
+						? st.getPropertyValue(n)
+						: '') || '';
+				let bgColor = get('background-color');
+				let bgImage = get('background-image');
+				const bgPosition = get('background-position');
+				const bgSize = get('background-size');
+				const bgRepeat = get('background-repeat');
+				const bgAttachment = get('background-attachment');
+				if (!bgColor && !bgImage) {
+					const shorthand = get('background').trim();
+					if (shorthand) {
+						if (/url\(|gradient\(/i.test(shorthand)) {
+							bgImage = shorthand;
+						} else {
+							bgColor = shorthand;
+						}
+					}
+				}
+				if (!bgColor && el === bodyEl) {
+					bgColor = el.getAttribute?.('bgcolor') ?? '';
+				}
+				return {
+					color: bgColor,
+					image: bgImage,
+					position: bgPosition,
+					size: bgSize,
+					repeat: bgRepeat,
+					attachment: bgAttachment,
+				};
+			};
+			let picked = readBg(htmlEl);
+			if (!isTransparentCssBg(picked.color, picked.image)) {
+				nextBgEl = htmlEl;
+				nextBgId = htmlId;
+			} else {
+				picked = readBg(bodyEl);
+				if (!isTransparentCssBg(picked.color, picked.image)) {
+					nextBgEl = bodyEl;
+					nextBgId = bodyId;
+				}
+			}
+			nextColor = picked.color;
+			nextImage = picked.image;
+			if (!nextBgEl || isTransparentCssBg(nextColor, nextImage)) {
+				nextColor = '';
+				nextImage = '';
+				nextBgEl = undefined;
+				nextBgId = null;
+			} else if (nextImage.trim().toLowerCase() === 'none') {
+				nextImage = '';
+			} else {
+				nextPosition = picked.position;
+				nextSize = picked.size;
+				nextRepeat = picked.repeat;
+				nextAttachment = picked.attachment;
+			}
 		}
-		if (sourceEl && sourceId !== null) {
-			sourceEl.setAttribute('data-vdom-bg-propagated', '');
-			this.bgPropagatedNodeId = sourceId;
+
+		// Apply suppression attributes in one batch after all getComputedStyle
+		// reads so we never interleave DOM writes with style reads.
+		if (doOverflow && nextOverflowEl && nextOverflowId !== null) {
+			nextOverflowEl.setAttribute('data-vdom-overflow-propagated', '');
+			this.overflowPropagatedNodeId = nextOverflowId;
+		}
+		if (doBackground && nextBgEl && nextBgId !== null) {
+			nextBgEl.setAttribute('data-vdom-bg-propagated', '');
+			this.bgPropagatedNodeId = nextBgId;
+		}
+
+		if (
+			doOverflow &&
+			(nx !== this.rootOverflowX || ny !== this.rootOverflowY)
+		) {
+			this.rootOverflowX = nx;
+			this.rootOverflowY = ny;
+			this.rootEl.style.setProperty('overflow-x', nx);
+			this.rootEl.style.setProperty('overflow-y', ny);
 		}
 		if (
-			nextColor === this.lastRootBgColor &&
-			nextImage === this.lastRootBgImage &&
-			nextPosition === this.lastRootBgPosition &&
-			nextSize === this.lastRootBgSize &&
-			nextRepeat === this.lastRootBgRepeat &&
-			nextAttachment === this.lastRootBgAttachment
+			doBackground &&
+			(nextColor !== this.lastRootBgColor ||
+				nextImage !== this.lastRootBgImage ||
+				nextPosition !== this.lastRootBgPosition ||
+				nextSize !== this.lastRootBgSize ||
+				nextRepeat !== this.lastRootBgRepeat ||
+				nextAttachment !== this.lastRootBgAttachment)
 		) {
-			return;
+			this.lastRootBgColor = nextColor;
+			this.lastRootBgImage = nextImage;
+			this.lastRootBgPosition = nextPosition;
+			this.lastRootBgSize = nextSize;
+			this.lastRootBgRepeat = nextRepeat;
+			this.lastRootBgAttachment = nextAttachment;
+			const setOrRemove = (prop: string, val: string): void => {
+				if (val) {
+					this.rootEl.style.setProperty(prop, val);
+				} else {
+					this.rootEl.style.removeProperty(prop);
+				}
+			};
+			setOrRemove('background-color', nextColor);
+			setOrRemove('background-image', nextImage);
+			setOrRemove('background-position', nextPosition);
+			setOrRemove('background-size', nextSize);
+			setOrRemove('background-repeat', nextRepeat);
+			setOrRemove('background-attachment', nextAttachment);
 		}
-		this.lastRootBgColor = nextColor;
-		this.lastRootBgImage = nextImage;
-		this.lastRootBgPosition = nextPosition;
-		this.lastRootBgSize = nextSize;
-		this.lastRootBgRepeat = nextRepeat;
-		this.lastRootBgAttachment = nextAttachment;
-		const setOrRemove = (prop: string, val: string): void => {
-			if (val) {
-				this.rootEl.style.setProperty(prop, val);
-			} else {
-				this.rootEl.style.removeProperty(prop);
-			}
-		};
-		setOrRemove('background-color', nextColor);
-		setOrRemove('background-image', nextImage);
-		setOrRemove('background-position', nextPosition);
-		setOrRemove('background-size', nextSize);
-		setOrRemove('background-repeat', nextRepeat);
-		setOrRemove('background-attachment', nextAttachment);
 	}
 
 	private syncStyleSheets(): void {
@@ -7528,7 +7586,11 @@ export class ViewportHost {
 		}
 
 		if (this.observedLayoutNodeIds.size > MAX_OBSERVED_LAYOUT_READS_PER_FRAME) {
-			const ids = Array.from(this.observedLayoutNodeIds);
+			let ids = this.observedLayoutIdsArray;
+			if (ids === null) {
+				ids = Array.from(this.observedLayoutNodeIds);
+				this.observedLayoutIdsArray = ids;
+			}
 			const total = ids.length;
 			const start = this.observedLayoutCursor % total;
 			const count = Math.min(
@@ -11733,7 +11795,7 @@ export class ViewportHost {
 		}
 		if (!node || node.nodeType !== 1) return null;
 		if (nodeId > 0) {
-			this.observedLayoutNodeIds.add(nodeId);
+			this.addObservedLayoutNodeId(nodeId);
 		}
 
 		const el = node as unknown as {
@@ -11881,6 +11943,7 @@ export class ViewportHost {
 			clearTimeout(this.rescopeDebounceTimer);
 			this.rescopeDebounceTimer = null;
 		}
+		this.clearImageRetryTimers();
 		this.disconnectLazyImgObserver();
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
@@ -11897,7 +11960,7 @@ export class ViewportHost {
 		this.pendingChildParent.clear();
 		this.pendingRemovedNodes.clear();
 		this.dirtyLayoutNodeIds.clear();
-		this.observedLayoutNodeIds.clear();
+		this.clearObservedLayoutNodeIds();
 		this.removedLayoutNodeIds.clear();
 		this.lastLayoutMetrics.clear();
 		this.appendListPool.length = 0;

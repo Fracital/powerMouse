@@ -6191,6 +6191,7 @@ function element(tag, className, text) {
 // and avatars still load when running from offline.html.
 let wispTransport = null;
 const wispAvatarCache = new Map();
+const MAX_WISP_AVATARS = 64;
 const pendingWispAvatars = [];
 let offlineCommitsFetched = false;
 
@@ -6278,7 +6279,11 @@ async function wispFetchBytes(rawUrl, headers = {}) {
 function loadWispAvatar(avatarUrl) {
 	if (!avatarUrl) return Promise.resolve(null);
 	const cached = wispAvatarCache.get(avatarUrl);
-	if (cached) return cached;
+	if (cached) {
+		wispAvatarCache.delete(avatarUrl);
+		wispAvatarCache.set(avatarUrl, cached);
+		return cached;
+	}
 	const task = wispFetchBytes(avatarUrl, { accept: 'image/*' })
 		.then((res) => {
 			if (!res || !/^image\//i.test(res.type)) return null;
@@ -6286,6 +6291,22 @@ function loadWispAvatar(avatarUrl) {
 		})
 		.catch(() => null);
 	wispAvatarCache.set(avatarUrl, task);
+	while (wispAvatarCache.size > MAX_WISP_AVATARS) {
+		const oldestKey = wispAvatarCache.keys().next().value;
+		const oldestTask = wispAvatarCache.get(oldestKey);
+		wispAvatarCache.delete(oldestKey);
+		if (oldestTask) {
+			void oldestTask.then((url) => {
+				if (typeof url === 'string' && url.startsWith('blob:')) {
+					try {
+						URL.revokeObjectURL(url);
+					} catch {
+						// Ignore revoke errors on eviction.
+					}
+				}
+			});
+		}
+	}
 	return task;
 }
 

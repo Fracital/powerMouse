@@ -7744,22 +7744,17 @@ export function installWorkerDomGlobals(
 			return;
 		}
 		const layoutVer = doc._layoutMutationVersion;
-		let hasZeroSizedResizeTarget = false;
-		if (!force && layoutVer === lastObserverPollVersion) {
-			for (const obs of activeResizeObservers) {
+		const layoutOrViewportChanged =
+			force ||
+			layoutVer !== lastObserverPollVersion ||
+			viewportWidth !== lastObserverPollViewportW ||
+			viewportHeight !== lastObserverPollViewportH;
+		if (!layoutOrViewportChanged) {
+			for (const obs of Array.from(activeResizeObservers)) {
 				if (obs._hasZeroSizedTargets()) {
-					hasZeroSizedResizeTarget = true;
-					break;
+					obs._checkChanges(true);
 				}
 			}
-		}
-		if (
-			!force &&
-			!hasZeroSizedResizeTarget &&
-			layoutVer === lastObserverPollVersion &&
-			viewportWidth === lastObserverPollViewportW &&
-			viewportHeight === lastObserverPollViewportH
-		) {
 			return;
 		}
 		lastObserverPollVersion = layoutVer;
@@ -7957,14 +7952,28 @@ export function installWorkerDomGlobals(
 		}
 
 		_hasZeroSizedTargets(): boolean {
+			for (const el of Array.from(this.zeroSizedTargets)) {
+				if (!el.isConnected) {
+					this.zeroSizedTargets.delete(el);
+					this.lastSizes.delete(el);
+				}
+			}
 			return this.zeroSizedTargets.size > 0;
 		}
 
-		_checkChanges(): void {
+		_checkChanges(onlyZeroSized = false): void {
 			if (disposed || this.targets.size === 0) return;
+			const targets = onlyZeroSized
+				? Array.from(this.zeroSizedTargets)
+				: Array.from(this.targets);
+			if (targets.length === 0) return;
 			const changed: BridgeResizeObserverEntry[] = [];
-			for (const el of Array.from(this.targets)) {
-				if (!el.isConnected) continue;
+			for (const el of targets) {
+				if (!el.isConnected) {
+					this.zeroSizedTargets.delete(el);
+					this.lastSizes.delete(el);
+					continue;
+				}
 				const rect = el.getBoundingClientRect();
 				const isZero = rect.width === 0 || rect.height === 0;
 				const wasZero = this.zeroSizedTargets.has(el);
@@ -11458,94 +11467,140 @@ export function installWorkerDomGlobals(
 			),
 		);
 	}
-	if (typeof target.setTimeout !== 'function') {
-		defineGlobal(
-			target,
-			'setTimeout',
-			markNative(
-				(
-					fn: (...args: unknown[]) => void,
-					delay?: number,
-					...args: unknown[]
-				) => {
-					if (disposed) return 0;
-					const id = setTimeout(() => {
-						ownedTimers.delete(id);
-						if (!disposed) runCallback(() => fn(...args));
-					}, delay);
+	const nativeSetTimeout =
+		typeof target.setTimeout === 'function'
+			? (target.setTimeout as typeof setTimeout).bind(target)
+			: setTimeout;
+	const nativeClearTimeout =
+		typeof target.clearTimeout === 'function'
+			? (target.clearTimeout as typeof clearTimeout).bind(target)
+			: clearTimeout;
+	const nativeSetInterval =
+		typeof target.setInterval === 'function'
+			? (target.setInterval as typeof setInterval).bind(target)
+			: setInterval;
+	const nativeClearInterval =
+		typeof target.clearInterval === 'function'
+			? (target.clearInterval as typeof clearInterval).bind(target)
+			: clearInterval;
+	defineGlobal(
+		target,
+		'setTimeout',
+		markNative(
+			(
+				fn: string | ((...args: unknown[]) => void),
+				delay?: number,
+				...args: unknown[]
+			) => {
+				if (disposed) return 0;
+				if (typeof fn !== 'function') {
+					const id = nativeSetTimeout(
+						fn as unknown as TimerHandler,
+						delay,
+						...args,
+					);
 					ownedTimers.add(id);
 					return id;
-				},
-				'setTimeout',
-				1,
-			),
-		);
-		defineGlobal(
-			target,
-			'clearTimeout',
-			markNative(
-				(id: ReturnType<typeof setTimeout>) => {
+				}
+				const id = nativeSetTimeout(() => {
 					ownedTimers.delete(id);
-					clearTimeout(id);
-				},
-				'clearTimeout',
-				1,
-			),
-		);
-	}
-	if (typeof target.setInterval !== 'function') {
-		defineGlobal(
-			target,
-			'setInterval',
-			markNative(
-				(
-					fn: (...args: unknown[]) => void,
-					delay?: number,
-					...args: unknown[]
-				) => {
-					if (disposed) return 0;
-					const id = setInterval(() => {
-						if (!disposed) runCallback(() => fn(...args));
-					}, delay);
+					if (!disposed) runCallback(() => fn(...args));
+				}, delay);
+				ownedTimers.add(id);
+				return id;
+			},
+			'setTimeout',
+			1,
+		),
+	);
+	defineGlobal(
+		target,
+		'clearTimeout',
+		markNative(
+			(id: ReturnType<typeof setTimeout>) => {
+				ownedTimers.delete(id);
+				nativeClearTimeout(id);
+			},
+			'clearTimeout',
+			1,
+		),
+	);
+	defineGlobal(
+		target,
+		'setInterval',
+		markNative(
+			(
+				fn: string | ((...args: unknown[]) => void),
+				delay?: number,
+				...args: unknown[]
+			) => {
+				if (disposed) return 0;
+				if (typeof fn !== 'function') {
+					const id = nativeSetInterval(
+						fn as unknown as TimerHandler,
+						delay,
+						...args,
+					);
 					ownedIntervals.add(id);
 					return id;
-				},
-				'setInterval',
-				1,
-			),
-		);
-		defineGlobal(
-			target,
+				}
+				const id = nativeSetInterval(() => {
+					if (!disposed) runCallback(() => fn(...args));
+				}, delay);
+				ownedIntervals.add(id);
+				return id;
+			},
+			'setInterval',
+			1,
+		),
+	);
+	defineGlobal(
+		target,
+		'clearInterval',
+		markNative(
+			(id: ReturnType<typeof setInterval>) => {
+				ownedIntervals.delete(id);
+				nativeClearInterval(id);
+			},
 			'clearInterval',
-			markNative(
-				(id: ReturnType<typeof setInterval>) => {
-					ownedIntervals.delete(id);
-					clearInterval(id);
-				},
-				'clearInterval',
-				1,
-			),
-		);
-	}
-	if (typeof target.requestAnimationFrame !== 'function') {
+			1,
+		),
+	);
+	{
 		// In Chromium, DedicatedWorkerGlobalScope.requestAnimationFrame is driven
 		// by WorkerAnimationFrameProvider and can permanently stop firing after a
 		// long synchronous task or when no OffscreenCanvas is committing frames,
 		// deadlocking guest schedulers (e.g. YouTube's yt.scheduler). Only bind
-		// native rAF on a real Window; inside Workers use the 60 Hz timer loop.
+		// native rAF on a real Window (or an explicit custom/mock target rAF);
+		// inside Workers use the 60 Hz timer loop.
 		const hasWindow = typeof window !== 'undefined';
-		const nativeRaf =
-			hasWindow &&
-			typeof globalThis.requestAnimationFrame === 'function' &&
-			typeof globalThis.cancelAnimationFrame === 'function'
+		const hasCustomTargetRaf =
+			typeof target.requestAnimationFrame === 'function' &&
+			typeof target.cancelAnimationFrame === 'function' &&
+			(hasWindow ||
+				target.requestAnimationFrame !== globalThis.requestAnimationFrame);
+		const nativeRaf = hasCustomTargetRaf
+			? (
+					target.requestAnimationFrame as (cb: (ts: number) => void) => number
+				).bind(target)
+			: hasWindow &&
+				  typeof globalThis.requestAnimationFrame === 'function' &&
+				  typeof globalThis.cancelAnimationFrame === 'function'
 				? globalThis.requestAnimationFrame.bind(globalThis)
 				: null;
-		const nativeCancelRaf =
-			hasWindow && typeof globalThis.cancelAnimationFrame === 'function'
+		const nativeCancelRaf = hasCustomTargetRaf
+			? (target.cancelAnimationFrame as (id: number) => void).bind(target)
+			: hasWindow && typeof globalThis.cancelAnimationFrame === 'function'
 				? globalThis.cancelAnimationFrame.bind(globalThis)
 				: null;
 
 		if (nativeRaf && nativeCancelRaf) {
+			rafTeardownHooks.push(() => {
+				for (const id of ownedRafs) {
+					nativeCancelRaf(id);
+				}
+				ownedRafs.clear();
+			});
 			defineGlobal(
 				target,
 				'requestAnimationFrame',
@@ -13084,11 +13139,11 @@ export function installWorkerDomGlobals(
 			}
 			activeXhrControllers.clear();
 			for (const id of ownedTimers) {
-				clearTimeout(id);
+				nativeClearTimeout(id);
 			}
 			ownedTimers.clear();
 			for (const id of ownedIntervals) {
-				clearInterval(id);
+				nativeClearInterval(id);
 			}
 			ownedIntervals.clear();
 			for (const hook of rafTeardownHooks) {

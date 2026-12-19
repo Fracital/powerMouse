@@ -3825,6 +3825,18 @@ export class ShadowFrame {
 		this.viewport.preloadAssetBlobUrl(aliasHref, blobUrl);
 	}
 
+	private setActiveBlobUrl(targetHref: string, blobUrl: string): void {
+		const prev = this.activeBlobUrls.get(targetHref);
+		if (prev && prev !== blobUrl) {
+			try {
+				URL.revokeObjectURL(prev);
+			} catch {
+				// Ignore revoke errors when replacing an active blob URL.
+			}
+		}
+		this.activeBlobUrls.set(targetHref, blobUrl);
+	}
+
 	private evictActiveBlobUrlsIfNeeded(): void {
 		while (this.activeBlobUrls.size > MAX_ACTIVE_BLOB_URLS) {
 			let oldestKey: string | undefined;
@@ -3904,7 +3916,7 @@ export class ShadowFrame {
 				mime ? { type: mime } : undefined,
 			);
 			const blobUrl = URL.createObjectURL(blob);
-			this.activeBlobUrls.set(targetHref, blobUrl);
+			this.setActiveBlobUrl(targetHref, blobUrl);
 			if (
 				/^font\//i.test(mime) ||
 				/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
@@ -4051,6 +4063,11 @@ export class ShadowFrame {
 									finish(null);
 									return;
 								}
+								const existingBlobUrl = this.activeBlobUrls.get(targetHref);
+								if (existingBlobUrl) {
+									finish(existingBlobUrl);
+									return;
+								}
 								let rawContentType = '';
 								for (const [k, v] of Object.entries(res.headers ?? {})) {
 									if (k.toLowerCase() === 'content-type') {
@@ -4068,7 +4085,7 @@ export class ShadowFrame {
 										contentType ? { type: contentType } : undefined,
 									),
 								);
-								this.activeBlobUrls.set(targetHref, blobUrl);
+								this.setActiveBlobUrl(targetHref, blobUrl);
 								if (
 									/^font\//i.test(contentType) ||
 									/\.(woff2?|ttf|otf|eot)(?:[?#]|$)/i.test(targetHref) ||
