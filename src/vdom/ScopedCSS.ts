@@ -3136,13 +3136,10 @@ export function scopeCSS(
 		!options.sharedKeyframes &&
 		!options.sharedFonts;
 	let cacheKey: string | null = null;
+	let wasmReadyAtLookup = false;
 	if (canCache) {
-		cacheKey = buildScopeCssCacheKey(
-			css,
-			prefix,
-			options,
-			isScopedCssWasmReady(),
-		);
+		wasmReadyAtLookup = isScopedCssWasmReady();
+		cacheKey = buildScopeCssCacheKey(css, prefix, options, wasmReadyAtLookup);
 		const cached = scopeCssCache.get(cacheKey);
 		if (cached) {
 			scopeCssCacheHits += 1;
@@ -3164,11 +3161,12 @@ export function scopeCSS(
 	);
 	if (wasmResult !== null) {
 		if (cacheKey !== null) {
-			storeScopedCSSCache(
-				buildScopeCssCacheKey(css, prefix, options, isScopedCssWasmReady()),
-				css,
-				wasmResult,
-			);
+			const wasmReadyNow = isScopedCssWasmReady();
+			const storeKey =
+				wasmReadyNow === wasmReadyAtLookup
+					? cacheKey
+					: buildScopeCssCacheKey(css, prefix, options, wasmReadyNow);
+			storeScopedCSSCache(storeKey, css, wasmResult);
 		}
 		return wasmResult;
 	}

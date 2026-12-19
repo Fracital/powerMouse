@@ -5,7 +5,8 @@
 
 import { lowerCompartmentScript } from '../realm/compartmentLowerer';
 import { VirtualCookieJar } from '../realm/environment';
-import { VirtualSelection } from '../realm/mdnWave3Platform';
+import { VirtualFileReader, VirtualSelection } from '../realm/mdnWave3Platform';
+import { VirtualBlob } from '../realm/mdnWebPlatform';
 import {
 	registerCompartmentStackSanitizer,
 	type StompRealm,
@@ -12366,6 +12367,134 @@ export function installWorkerDomGlobals(
 	};
 	defineGlobal(target, 'HTMLCanvasElement', BridgeHTMLCanvasElement);
 	markNativePrototype(BridgeHTMLCanvasElement, 'HTMLCanvasElement');
+
+	// Wrap FileReader so host Blob/File instances (exposed on target.Blob /
+	// target.File and returned by BridgeResponse.blob()) work seamlessly with
+	// VirtualFileReader alongside VirtualBlob instances.
+	const isHostReadableBlob = (
+		value: unknown,
+	): value is {
+		size: number;
+		type?: string;
+		arrayBuffer: () => Promise<ArrayBuffer>;
+	} => {
+		if (!value || typeof value !== 'object') return false;
+		if (value instanceof VirtualBlob) return false;
+		if (typeof Blob !== 'undefined' && value instanceof Blob) return true;
+		if (typeof File !== 'undefined' && value instanceof File) return true;
+		const rec = value as { size?: unknown; arrayBuffer?: unknown };
+		return (
+			typeof rec.size === 'number' && typeof rec.arrayBuffer === 'function'
+		);
+	};
+	let cachedBridgeFileReader: (new () => VirtualFileReader) | null = null;
+	const getBridgeFileReader = (): new () => VirtualFileReader => {
+		if (cachedBridgeFileReader) return cachedBridgeFileReader;
+		class BridgeFileReader extends VirtualFileReader {
+			private _hostReadToken = 0;
+
+			private _readHostBlob(
+				blob: unknown,
+				invokeSuper: (vblob: VirtualBlob) => void,
+			): void {
+				if (!isHostReadableBlob(blob)) {
+					invokeSuper(blob as VirtualBlob);
+					return;
+				}
+				if (this.readyState === VirtualFileReader.LOADING) {
+					throw createBridgeDOMException(
+						'The object is already busy reading Blobs.',
+						'InvalidStateError',
+					);
+				}
+				const token = ++this._hostReadToken;
+				const self = this as unknown as {
+					_readyState: 0 | 1 | 2;
+					_result: string | ArrayBuffer | null;
+					_error: Error | null;
+				};
+				self._readyState = VirtualFileReader.LOADING;
+				self._result = null;
+				self._error = null;
+				const mimeType = typeof blob.type === 'string' ? blob.type : '';
+				Promise.resolve()
+					.then(() => blob.arrayBuffer())
+					.then(
+						(buf) => {
+							if (this._hostReadToken !== token) return;
+							const vblob = new VirtualBlob([new Uint8Array(buf)], {
+								type: mimeType,
+							});
+							// Reset to EMPTY so super._startRead accepts the converted VirtualBlob
+							// and reuses all event/encoding logic identically.
+							self._readyState = VirtualFileReader.EMPTY;
+							invokeSuper(vblob);
+						},
+						(err: unknown) => {
+							if (this._hostReadToken !== token) return;
+							self._error = createBridgeDOMException(
+								err instanceof Error
+									? err.message
+									: 'Failed to read host Blob.',
+								'NotReadableError',
+							);
+							self._result = null;
+							self._readyState = VirtualFileReader.DONE;
+							this.dispatchEvent(
+								new VirtualProgressEvent('error', {
+									lengthComputable: false,
+									loaded: 0,
+									total: 0,
+								}),
+							);
+							this.dispatchEvent(
+								new VirtualProgressEvent('loadend', {
+									lengthComputable: false,
+									loaded: 0,
+									total: 0,
+								}),
+							);
+						},
+					);
+			}
+
+			override readAsArrayBuffer(blob: VirtualBlob): void {
+				this._readHostBlob(blob, (vb) => super.readAsArrayBuffer(vb));
+			}
+
+			override readAsText(blob: VirtualBlob, encoding = 'utf-8'): void {
+				this._readHostBlob(blob, (vb) => super.readAsText(vb, encoding));
+			}
+
+			override readAsDataURL(blob: VirtualBlob): void {
+				this._readHostBlob(blob, (vb) => super.readAsDataURL(vb));
+			}
+
+			override readAsBinaryString(blob: VirtualBlob): void {
+				this._readHostBlob(blob, (vb) => super.readAsBinaryString(vb));
+			}
+
+			override abort(): void {
+				this._hostReadToken++;
+				super.abort();
+			}
+		}
+		markNativePrototype(BridgeFileReader, 'FileReader');
+		cachedBridgeFileReader = BridgeFileReader;
+		return BridgeFileReader;
+	};
+	Object.defineProperty(target, 'FileReader', {
+		configurable: true,
+		enumerable: false,
+		get() {
+			const ctor = getBridgeFileReader();
+			defineGlobal(target, 'FileReader', ctor);
+			return ctor;
+		},
+		set(value) {
+			defineGlobal(target, 'FileReader', value);
+		},
+	});
 
 	// Enhanced CSS namespace with modern CSS.supports(prop, val) & conditionText accuracy.
 	const EXTRA_SUPPORTED_CSS_PROPS = new Set([

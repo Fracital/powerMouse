@@ -3087,14 +3087,28 @@ const SUPPORTED_CSS_STYLE_PROPERTIES = new Set([
 	'zoom',
 ]);
 
+const CAMEL_TO_KEBAB_CACHE_MAX = 1024;
+const camelToKebabCache = new Map<string, string>();
+const kebabToCamelCache = new Map<string, string>();
+const CAMEL_UPPER_RE = /[A-Z]/;
+
 function camelToKebab(prop: string): string {
 	if (prop.startsWith('--')) return prop;
 	if (prop === 'cssFloat') return 'float';
-	const kebab = prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
-	if (kebab.startsWith('webkit-')) {
-		return `-${kebab}`;
+	const cached = camelToKebabCache.get(prop);
+	if (cached !== undefined) return cached;
+	let result = prop;
+	if (CAMEL_UPPER_RE.test(prop)) {
+		result = prop.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`);
 	}
-	return kebab;
+	if (result.startsWith('webkit-')) {
+		result = `-${result}`;
+	}
+	if (camelToKebabCache.size >= CAMEL_TO_KEBAB_CACHE_MAX) {
+		camelToKebabCache.clear();
+	}
+	camelToKebabCache.set(prop, result);
+	return result;
 }
 
 export function isKnownCssStyleProperty(prop: string): boolean {
@@ -3125,7 +3139,15 @@ export function isKnownCssStyleProperty(prop: string): boolean {
 }
 
 function kebabToCamel(name: string): string {
-	return name.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+	if (name.indexOf('-') === -1) return name;
+	const cached = kebabToCamelCache.get(name);
+	if (cached !== undefined) return cached;
+	const result = name.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+	if (kebabToCamelCache.size >= CAMEL_TO_KEBAB_CACHE_MAX) {
+		kebabToCamelCache.clear();
+	}
+	kebabToCamelCache.set(name, result);
+	return result;
 }
 
 export interface StylePropertyEntry {

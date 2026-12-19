@@ -1921,7 +1921,8 @@ export class ViewportHost {
 		const shouldRun =
 			this.layoutSyncDeferred ||
 			this.dirtyLayoutNodeIds.size > 0 ||
-			this.removedLayoutNodeIds.size > 0;
+			this.removedLayoutNodeIds.size > 0 ||
+			this.priorityLayoutNodeIds.size > 0;
 		this.layoutSyncDeferred = false;
 		if (
 			shouldRun &&
@@ -3710,7 +3711,7 @@ export class ViewportHost {
 			if (mediaNode && (mediaNode === node || mover.contains?.(mediaNode))) {
 				this.priorityLayoutNodeIds.add(mediaId);
 				let cur: HostDOMNodeLike | null = mediaNode.parentNode;
-				for (let depth = 0; depth < 8 && cur; depth++) {
+				for (let depth = 0; depth < 12 && cur; depth++) {
 					const ancId = this.nodeIds.get(cur);
 					if (ancId !== undefined && ancId > 0) {
 						this.priorityLayoutNodeIds.add(ancId);
@@ -4011,6 +4012,19 @@ export class ViewportHost {
 					this.syncHostPropertyStyles();
 				}
 			}
+			if (
+				!this.renderBlocked &&
+				(this.geometryCache || this.onLayoutSync) &&
+				(this.priorityLayoutNodeIds.size > 0 ||
+					this.dirtyLayoutNodeIds.size > 0 ||
+					this.removedLayoutNodeIds.size > 0)
+			) {
+				this.syncDirtyLayouts(
+					this.dirtyLayoutNodeIds.size > 0 ||
+						this.removedLayoutNodeIds.size > 0 ||
+						this.priorityLayoutNodeIds.size > 0,
+				);
+			}
 		} else if (
 			!this.renderBlocked &&
 			(this.priorityLayoutNodeIds.size > 0 ||
@@ -4019,7 +4033,9 @@ export class ViewportHost {
 			(this.geometryCache || this.onLayoutSync)
 		) {
 			this.syncDirtyLayouts(
-				this.dirtyLayoutNodeIds.size > 0 || this.removedLayoutNodeIds.size > 0,
+				this.dirtyLayoutNodeIds.size > 0 ||
+					this.removedLayoutNodeIds.size > 0 ||
+					this.priorityLayoutNodeIds.size > 0,
 			);
 		}
 
@@ -7724,7 +7740,7 @@ export class ViewportHost {
 						this.dirtyLayoutNodeIds.has(mediaId) ||
 						measuredPriorityIds.has(mediaId);
 					let cur: HostDOMNodeLike | null = mediaNode.parentNode;
-					for (let depth = 0; depth < 8 && cur; depth++) {
+					for (let depth = 0; depth < 12 && cur; depth++) {
 						const ancId = this.nodeIds.get(cur);
 						if (ancId !== undefined && ancId > 0) {
 							chain.push(ancId);
@@ -9990,7 +10006,14 @@ export class ViewportHost {
 				) {
 					this.priorityLayoutNodeIds.add(nodeId);
 					this.queueMediaAncestorsPriority(el);
-					this.scheduleFlush();
+					if (
+						!this.renderBlocked &&
+						(this.geometryCache || this.onLayoutSync)
+					) {
+						this.syncDirtyLayouts(true);
+					} else {
+						this.scheduleFlush();
+					}
 				}
 				this.onMediaEvent?.({
 					kind: 'media',

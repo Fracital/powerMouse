@@ -5142,10 +5142,7 @@ export function installWorkerGraphicsMediaApis(
 				bubbles: false,
 				cancelable: false,
 			});
-			const handler = (el as unknown as Record<string, unknown>)[`on${evType}`];
-			if (typeof handler === 'function') {
-				(handler as (e: VirtualEvent) => void).call(el, vEv);
-			}
+			markVirtualEventTrusted(vEv);
 			el.dispatchEvent(vEv);
 		});
 	}
