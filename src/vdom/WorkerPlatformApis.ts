@@ -322,11 +322,294 @@ export function installWorkerPlatformApis(
 		'Worker',
 		() => {
 			const defaultScriptLoader = getDefaultScriptLoader();
+			const canUseNativeNestedWorker =
+				typeof Worker === 'function' &&
+				typeof WorkerGlobalScope !== 'undefined' &&
+				typeof self !== 'undefined' &&
+				self instanceof WorkerGlobalScope &&
+				typeof URL !== 'undefined' &&
+				typeof URL.createObjectURL === 'function' &&
+				typeof URL.revokeObjectURL === 'function';
+
+			const isVirtualPortLike = (
+				val: unknown,
+			): val is {
+				postMessage: (data: unknown, transfer?: unknown[]) => void;
+				start?: () => void;
+				addEventListener?: (
+					type: string,
+					listener: (ev: { data?: unknown }) => void,
+				) => void;
+				onmessage?: ((ev: { data?: unknown }) => void) | null;
+			} => {
+				if (!val || typeof val !== 'object') return false;
+				if (typeof MessagePort !== 'undefined' && val instanceof MessagePort) {
+					return false;
+				}
+				const rec = val as Record<string, unknown>;
+				return (
+					typeof rec.postMessage === 'function' &&
+					typeof rec.addEventListener === 'function' &&
+					typeof rec.start === 'function' &&
+					'_peer' in rec
+				);
+			};
+
+			const bridgeVirtualPortToNative = (
+				vPort: ReturnType<typeof isVirtualPortLike> extends never
+					? never
+					: {
+							postMessage: (data: unknown, transfer?: unknown[]) => void;
+							start?: () => void;
+							addEventListener?: (
+								type: string,
+								listener: (ev: { data?: unknown }) => void,
+							) => void;
+							onmessage?: ((ev: { data?: unknown }) => void) | null;
+						},
+				bridgedPorts: Map<object, MessagePort>,
+				nativeTransfers: Transferable[],
+			): MessagePort => {
+				const existing = bridgedPorts.get(vPort as object);
+				if (existing) return existing;
+				const ch = new MessageChannel();
+				ch.port1.onmessage = (ev) => {
+					vPort.postMessage(ev.data);
+				};
+				ch.port1.start();
+				vPort.addEventListener?.('message', (ev) => {
+					ch.port1.postMessage(ev.data);
+				});
+				vPort.start?.();
+				bridgedPorts.set(vPort as object, ch.port2);
+				nativeTransfers.push(ch.port2);
+				return ch.port2;
+			};
+
+			class NativeNestedWorkerWrapper extends EventTarget {
+				readonly scriptURL: string;
+				readonly name: string;
+				private readonly nativeWorker: Worker;
+				private readonly nativeBlobUrl: string;
+				private readonly bridgedPorts = new Map<object, MessagePort>();
+				private terminated = false;
+				private onmessageHandler: ((ev: MessageEvent) => void) | null = null;
+				private onmessageerrorHandler: ((ev: MessageEvent) => void) | null =
+					null;
+				private onerrorHandler: ((ev: ErrorEvent) => void) | null = null;
+
+				constructor(
+					scriptURL: string,
+					blob: Blob,
+					workerOptions?: VirtualWorkerOptions,
+				) {
+					super();
+					this.scriptURL = scriptURL;
+					this.name = workerOptions?.name ?? '';
+					this.nativeBlobUrl = URL.createObjectURL(blob);
+					const nativeOpts: WorkerOptions = {};
+					if (workerOptions?.type === 'module') nativeOpts.type = 'module';
+					if (workerOptions?.name) nativeOpts.name = workerOptions.name;
+					this.nativeWorker = new Worker(this.nativeBlobUrl, nativeOpts);
+					this.nativeWorker.onmessage = (ev) => {
+						if (this.terminated) return;
+						this.dispatchEvent(
+							new MessageEvent('message', {
+								data: ev.data,
+								origin: ev.origin,
+								lastEventId: ev.lastEventId,
+								ports: ev.ports ? [...ev.ports] : [],
+							}),
+						);
+					};
+					this.nativeWorker.onmessageerror = (ev) => {
+						if (this.terminated) return;
+						this.dispatchEvent(
+							new MessageEvent('messageerror', {
+								data: ev.data,
+								origin: ev.origin,
+							}),
+						);
+					};
+					this.nativeWorker.onerror = (ev) => {
+						if (this.terminated) return;
+						this.dispatchEvent(
+							new ErrorEvent('error', {
+								message: ev.message,
+								filename: ev.filename || this.scriptURL,
+								lineno: ev.lineno,
+								colno: ev.colno,
+								error: ev.error,
+							}),
+						);
+					};
+				}
+
+				get onmessage(): ((ev: MessageEvent) => void) | null {
+					return this.onmessageHandler;
+				}
+				set onmessage(fn: ((ev: MessageEvent) => void) | null) {
+					if (this.onmessageHandler) {
+						this.removeEventListener(
+							'message',
+							this.onmessageHandler as EventListener,
+						);
+					}
+					this.onmessageHandler = typeof fn === 'function' ? fn : null;
+					if (this.onmessageHandler) {
+						this.addEventListener(
+							'message',
+							this.onmessageHandler as EventListener,
+						);
+					}
+				}
+
+				get onmessageerror(): ((ev: MessageEvent) => void) | null {
+					return this.onmessageerrorHandler;
+				}
+				set onmessageerror(fn: ((ev: MessageEvent) => void) | null) {
+					if (this.onmessageerrorHandler) {
+						this.removeEventListener(
+							'messageerror',
+							this.onmessageerrorHandler as EventListener,
+						);
+					}
+					this.onmessageerrorHandler = typeof fn === 'function' ? fn : null;
+					if (this.onmessageerrorHandler) {
+						this.addEventListener(
+							'messageerror',
+							this.onmessageerrorHandler as EventListener,
+						);
+					}
+				}
+
+				get onerror(): ((ev: ErrorEvent) => void) | null {
+					return this.onerrorHandler;
+				}
+				set onerror(fn: ((ev: ErrorEvent) => void) | null) {
+					if (this.onerrorHandler) {
+						this.removeEventListener(
+							'error',
+							this.onerrorHandler as EventListener,
+						);
+					}
+					this.onerrorHandler = typeof fn === 'function' ? fn : null;
+					if (this.onerrorHandler) {
+						this.addEventListener(
+							'error',
+							this.onerrorHandler as EventListener,
+						);
+					}
+				}
+
+				postMessage(data: unknown, transfer?: unknown): void {
+					if (this.terminated) return;
+					const nativeTransfers: Transferable[] = [];
+					const rewriteVal = (val: unknown): unknown => {
+						if (isVirtualPortLike(val)) {
+							return bridgeVirtualPortToNative(
+								val,
+								this.bridgedPorts,
+								nativeTransfers,
+							);
+						}
+						if (val && typeof val === 'object' && !Array.isArray(val)) {
+							const proto = Object.getPrototypeOf(val);
+							if (proto === Object.prototype || proto === null) {
+								let changed = false;
+								const copy: Record<string, unknown> = {};
+								for (const [k, v] of Object.entries(
+									val as Record<string, unknown>,
+								)) {
+									if (isVirtualPortLike(v)) {
+										changed = true;
+										copy[k] = bridgeVirtualPortToNative(
+											v,
+											this.bridgedPorts,
+											nativeTransfers,
+										);
+									} else {
+										copy[k] = v;
+									}
+								}
+								return changed ? copy : val;
+							}
+						}
+						return val;
+					};
+					const payload = rewriteVal(data);
+					const rawList = Array.isArray(transfer)
+						? transfer
+						: transfer &&
+							  typeof transfer === 'object' &&
+							  Array.isArray((transfer as { transfer?: unknown[] }).transfer)
+							? ((transfer as { transfer: unknown[] }).transfer ?? [])
+							: [];
+					for (const item of rawList) {
+						if (isVirtualPortLike(item)) {
+							bridgeVirtualPortToNative(
+								item,
+								this.bridgedPorts,
+								nativeTransfers,
+							);
+						} else if (item && typeof item === 'object') {
+							if (!nativeTransfers.includes(item as Transferable)) {
+								nativeTransfers.push(item as Transferable);
+							}
+						}
+					}
+					if (nativeTransfers.length > 0) {
+						this.nativeWorker.postMessage(payload, nativeTransfers);
+					} else {
+						this.nativeWorker.postMessage(payload);
+					}
+				}
+
+				terminate(): void {
+					if (this.terminated) return;
+					this.terminated = true;
+					activeWorkers?.delete(this as unknown as VirtualWorker);
+					this.bridgedPorts.clear();
+					try {
+						this.nativeWorker.terminate();
+					} finally {
+						try {
+							URL.revokeObjectURL(this.nativeBlobUrl);
+						} catch {
+							// Ignore revoke errors.
+						}
+					}
+				}
+			}
+
 			class ScopedWorker extends VirtualWorker {
 				constructor(
 					scriptURL: string | URL,
 					workerOptions?: VirtualWorkerOptions,
 				) {
+					const urlStr = String(scriptURL);
+					if (
+						canUseNativeNestedWorker &&
+						urlStr.trim().toLowerCase().startsWith('blob:')
+					) {
+						const resolveBlob =
+							workerOptions?.resolveBlobUrl ?? options.resolveBlobUrl;
+						const blob = resolveBlob?.(urlStr);
+						if (blob) {
+							try {
+								const wrapper = new NativeNestedWorkerWrapper(
+									urlStr,
+									blob,
+									workerOptions,
+								);
+								if (!activeWorkers) activeWorkers = new Set();
+								activeWorkers.add(wrapper as unknown as VirtualWorker);
+								return wrapper as unknown as ScopedWorker;
+							} catch {
+								// Fall back to VirtualWorker when native nested Worker is blocked.
+							}
+						}
+					}
 					super(scriptURL, {
 						...workerOptions,
 						origin: workerOptions?.origin ?? origin,

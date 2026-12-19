@@ -6630,7 +6630,44 @@ export class VirtualDocument extends VirtualNode {
 			}
 			if (n instanceof VirtualElement) {
 				if (n.localName === 'template' && n.content) {
-					adoptSubtree(n.content);
+					// Keep nested <template> contents inside the inert template owner
+					// document so live-document mutations are never emitted for them.
+					const tplOwner = this._getTemplateContentsOwnerDocument();
+					if (n.content._ownerDocument !== tplOwner) {
+						const adoptInert = (inertNode: VirtualNode): void => {
+							const oldDoc = inertNode._ownerDocument;
+							if (oldDoc) {
+								oldDoc.nodesById.delete(inertNode.nodeId);
+								oldDoc.detachedNodesById.delete(inertNode.nodeId);
+								oldDoc.detachedStrongFallback.delete(inertNode.nodeId);
+								oldDoc.detachedRegistry?.unregister(inertNode);
+								if (inertNode instanceof VirtualElement && inertNode.id) {
+									oldDoc._updateIdIndex(inertNode, inertNode.id, null);
+								}
+							}
+							inertNode._ownerDocument = tplOwner;
+							(inertNode as { nodeId: number }).nodeId =
+								tplOwner._allocateNodeId();
+							tplOwner.registerDetachedNode(inertNode);
+							for (const ch of inertNode._childNodes) {
+								adoptInert(ch);
+							}
+							if (
+								inertNode instanceof VirtualElement &&
+								inertNode.localName === 'template' &&
+								inertNode.content
+							) {
+								adoptInert(inertNode.content);
+							}
+							if (
+								inertNode instanceof VirtualElement &&
+								inertNode._shadowRoot
+							) {
+								adoptInert(inertNode._shadowRoot);
+							}
+						};
+						adoptInert(n.content);
+					}
 				}
 				if (n._shadowRoot) {
 					adoptSubtree(n._shadowRoot);
@@ -7797,23 +7834,27 @@ function parseHTMLTokensInto(
 					(current instanceof VirtualElement && current.localName === 'style');
 				const text = isRawScriptOrStyle ? raw : decodeEntities(raw);
 				if (text) {
+					const textDoc =
+						templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
 					if (isScript) {
-						const prevSuppress = doc._suppressTextMutations;
-						doc._suppressTextMutations = true;
+						const prevSuppress = textDoc._suppressTextMutations;
+						textDoc._suppressTextMutations = true;
 						try {
-							target.appendChild(doc.createTextNode(text));
+							target.appendChild(textDoc.createTextNode(text));
 						} finally {
-							doc._suppressTextMutations = prevSuppress;
+							textDoc._suppressTextMutations = prevSuppress;
 						}
 					} else {
-						target.appendChild(doc.createTextNode(text));
+						target.appendChild(textDoc.createTextNode(text));
 					}
 				}
 				return;
 			}
 
 			if (kind === VDOM_TOK_COMMENT) {
-				target.appendChild(doc.createComment(tok.readText()));
+				const commentDoc =
+					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+				target.appendChild(commentDoc.createComment(tok.readText()));
 				return;
 			}
 
@@ -8023,7 +8064,11 @@ function parseHTMLInto(
 
 			if (lt > pos) {
 				const text = decodeEntities(html.slice(pos, lt));
-				if (text) target.appendChild(doc.createTextNode(text));
+				if (text) {
+					const textDoc =
+						templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+					target.appendChild(textDoc.createTextNode(text));
+				}
 				pos = lt;
 			}
 
@@ -8035,12 +8080,14 @@ function parseHTMLInto(
 				html.charCodeAt(pos + 2) === 45 &&
 				html.charCodeAt(pos + 3) === 45
 			) {
+				const commentDoc =
+					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
 				const end = html.indexOf('-->', pos + 4);
 				if (end < 0) {
-					target.appendChild(doc.createComment(html.slice(pos + 4)));
+					target.appendChild(commentDoc.createComment(html.slice(pos + 4)));
 					break;
 				}
-				target.appendChild(doc.createComment(html.slice(pos + 4, end)));
+				target.appendChild(commentDoc.createComment(html.slice(pos + 4, end)));
 				pos = end + 3;
 				continue;
 			}
@@ -8103,7 +8150,9 @@ function parseHTMLInto(
 			}
 			if (p === pos + 1) {
 				// Bare '<' in text.
-				target.appendChild(doc.createTextNode('<'));
+				const textDoc =
+					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+				target.appendChild(textDoc.createTextNode('<'));
 				pos++;
 				continue;
 			}

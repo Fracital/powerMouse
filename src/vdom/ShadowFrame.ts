@@ -6605,6 +6605,7 @@ export class ShadowFrame {
 				decoded.payload &&
 				typeof decoded.payload === 'object'
 			) {
+				childViewport.flush();
 				childViewport.handleMediaCommand(decoded.payload);
 			} else if (
 				decoded.opcode === WIRE_OP.CANVAS_FRAME &&

@@ -42,6 +42,16 @@ function cloneValue<T>(value: T): T {
 	if (value === null || value === undefined || typeof value !== 'object') {
 		return value;
 	}
+	if (
+		(typeof WebAssembly !== 'undefined' &&
+			typeof WebAssembly.Module === 'function' &&
+			value instanceof WebAssembly.Module) ||
+		(typeof Blob !== 'undefined' && value instanceof Blob) ||
+		(typeof SharedArrayBuffer !== 'undefined' &&
+			value instanceof SharedArrayBuffer)
+	) {
+		return value;
+	}
 	if (typeof structuredClone === 'function') {
 		try {
 			return structuredClone(value);
@@ -4135,13 +4145,24 @@ export class VirtualWorker extends VirtualEventTarget {
 	#emitError(err: unknown): void {
 		if (this.#terminated) return;
 		const message = err instanceof Error ? err.message : String(err);
-		this.dispatchEvent(
-			new VirtualErrorEvent('error', {
-				message,
-				filename: this.scriptURL,
-				error: err,
-			}),
-		);
+		const ev = new VirtualErrorEvent('error', {
+			message,
+			filename: this.scriptURL,
+			error: err,
+		});
+		const hadHandler =
+			typeof (this as { onerror?: unknown }).onerror === 'function';
+		this.dispatchEvent(ev);
+		if (
+			!hadHandler &&
+			typeof console !== 'undefined' &&
+			typeof console.error === 'function'
+		) {
+			console.error(
+				`[VirtualWorker] unhandled worker error (${this.scriptURL}):`,
+				err,
+			);
+		}
 	}
 
 	#startWithExecutor(executor: VirtualWorkerExecutor): void {

@@ -7827,12 +7827,14 @@ export function installWorkerDomGlobals(
 			const interArea = intersectionRect.width * intersectionRect.height;
 			const hasMeasuredGeom = doc._readGeometry(el.nodeId) !== null;
 			const hasElementRoot = this.root instanceof VirtualElement;
+			const rootContainsEl =
+				!hasElementRoot || (this.root as VirtualElement).contains(el);
 			const isIntersecting =
 				el.isConnected &&
 				(area > 0
 					? interArea > 0
 					: !hasMeasuredGeom
-						? !hasElementRoot &&
+						? rootContainsEl &&
 							!isHiddenInDomTree(el) &&
 							rootBounds.width > 0 &&
 							rootBounds.height > 0
@@ -8120,6 +8122,13 @@ export function installWorkerDomGlobals(
 	}
 
 	class BridgeHTMLDocument extends VirtualDocument {
+		static override parseHTMLUnsafe(html: string): VirtualDocument {
+			const parsed = VirtualDocument.parseHTMLUnsafe(html);
+			parsed._inertParentDoc = doc;
+			enhanceSubDocument?.(parsed);
+			return parsed;
+		}
+
 		static [Symbol.hasInstance](instance: unknown): boolean {
 			if (this === BridgeHTMLDocument) {
 				return instance instanceof VirtualDocument;
@@ -11559,7 +11568,7 @@ export function installWorkerDomGlobals(
 		['HTMLAreaElement', BridgeHTMLAreaElement],
 		['HTMLTimeElement', BridgeHTMLTimeElement],
 		['HTMLDataElement', BridgeHTMLDataElement],
-		['Document', VirtualDocument],
+		['Document', BridgeHTMLDocument],
 		['HTMLDocument', BridgeHTMLDocument],
 		['DocumentFragment', BridgeDocumentFragment],
 		['ShadowRoot', VirtualShadowRoot],

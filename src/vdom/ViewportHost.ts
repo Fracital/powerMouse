@@ -5814,6 +5814,14 @@ export class ViewportHost {
 					(isInertNode && (attrLower === 'href' || attrLower === 'xlink:href'));
 				if (SINGLE_URL_ATTRS.has(attrLower)) {
 					if (!isSafeUrlAttrValue(outValue)) return;
+					if (
+						isFetchedMediaAttr &&
+						attrLower === 'src' &&
+						!outValue &&
+						(tagForSrc === 'video' || tagForSrc === 'audio')
+					) {
+						this.nodeAttachedMs.delete(cmd.nodeId);
+					}
 					if (isFetchedMediaAttr && outValue) {
 						const compactLower =
 							stripAsciiControlAndSpace(outValue).toLowerCase();
@@ -6265,6 +6273,29 @@ export class ViewportHost {
 					this.resumePlayingMedia(resumeMedia);
 					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
 					if (cmd.childId > 0) this.dirtyLayoutNodeIds.add(cmd.childId);
+					if (this.mediaNodeIds.size > 0 && targetChild.nodeType === 1) {
+						const mover = targetChild as { contains?: (n: unknown) => boolean };
+						for (const mediaId of this.mediaNodeIds) {
+							const mediaNode = this.getNode(mediaId);
+							if (
+								mediaNode &&
+								(mediaNode === targetChild || mover.contains?.(mediaNode))
+							) {
+								this.priorityLayoutNodeIds.add(mediaId);
+								let cur: HostDOMNodeLike | null = mediaNode.parentNode;
+								for (let depth = 0; depth < 8 && cur; depth++) {
+									const ancId = this.nodeIds.get(cur);
+									if (ancId !== undefined && ancId > 0) {
+										this.priorityLayoutNodeIds.add(ancId);
+									}
+									cur =
+										cur.parentNode ??
+										(cur as unknown as { host?: HostDOMNodeLike }).host ??
+										null;
+								}
+							}
+						}
+					}
 				}
 				return;
 			}
@@ -6290,6 +6321,29 @@ export class ViewportHost {
 					this.resumePlayingMedia(resumeMedia);
 					if (cmd.parentId > 0) this.dirtyLayoutNodeIds.add(cmd.parentId);
 					if (cmd.childId > 0) this.dirtyLayoutNodeIds.add(cmd.childId);
+					if (this.mediaNodeIds.size > 0 && child.nodeType === 1) {
+						const mover = child as { contains?: (n: unknown) => boolean };
+						for (const mediaId of this.mediaNodeIds) {
+							const mediaNode = this.getNode(mediaId);
+							if (
+								mediaNode &&
+								(mediaNode === child || mover.contains?.(mediaNode))
+							) {
+								this.priorityLayoutNodeIds.add(mediaId);
+								let cur: HostDOMNodeLike | null = mediaNode.parentNode;
+								for (let depth = 0; depth < 8 && cur; depth++) {
+									const ancId = this.nodeIds.get(cur);
+									if (ancId !== undefined && ancId > 0) {
+										this.priorityLayoutNodeIds.add(ancId);
+									}
+									cur =
+										cur.parentNode ??
+										(cur as unknown as { host?: HostDOMNodeLike }).host ??
+										null;
+								}
+							}
+						}
+					}
 				}
 				return;
 			}
@@ -7258,40 +7312,50 @@ export class ViewportHost {
 		}
 		{
 			let count = 0;
-			// Prioritize active media elements and up to 6 ancestor containers
+			// Prioritize active media elements and up to 8 ancestor containers
 			// (video -> .html5-video-container -> #shorts-player -> #container ->
-			// ytd-player -> #player-container -> #short-video-container) so
-			// YouTube Shorts always receives real #shorts-player dimensions on
-			// SPA reparenting instead of sizing <video> to 0px tall.
-			if (this.mediaNodeIds.size > 0 && this.dirtyLayoutNodeIds.size > 0) {
+			// ytd-player -> #player-container -> #short-video-container ->
+			// ytd-reel-video-renderer) so YouTube Shorts always receives real
+			// #shorts-player dimensions on SPA reparenting or Next Short nav.
+			if (
+				this.mediaNodeIds.size > 0 &&
+				(this.dirtyLayoutNodeIds.size > 0 ||
+					this.priorityLayoutNodeIds.size > 0)
+			) {
 				const priorityIds: number[] = [];
 				for (const mediaId of this.mediaNodeIds) {
-					const mediaDirty = this.dirtyLayoutNodeIds.has(mediaId);
-					const directParent = this.getNode(mediaId)?.parentNode ?? null;
-					const directParentId = directParent
-						? this.nodeIds.get(directParent)
-						: undefined;
-					const parentDirty =
-						directParentId !== undefined &&
-						this.dirtyLayoutNodeIds.has(directParentId);
-					if (!mediaDirty && !parentDirty) continue;
-					if (mediaDirty) {
-						priorityIds.push(mediaId);
-					}
-					let cur: HostDOMNodeLike | null = directParent;
-					for (let depth = 0; depth < 6 && cur; depth++) {
+					const mediaNode = this.getNode(mediaId);
+					if (!mediaNode) continue;
+					const chain: number[] = [];
+					let anyDirty =
+						this.dirtyLayoutNodeIds.has(mediaId) ||
+						this.priorityLayoutNodeIds.has(mediaId);
+					let cur: HostDOMNodeLike | null = mediaNode.parentNode;
+					for (let depth = 0; depth < 8 && cur; depth++) {
 						const ancId = this.nodeIds.get(cur);
-						if (
-							ancId !== undefined &&
-							ancId > 0 &&
-							!measuredPriorityIds.has(ancId)
-						) {
-							priorityIds.push(ancId);
+						if (ancId !== undefined && ancId > 0) {
+							chain.push(ancId);
+							if (
+								!anyDirty &&
+								(this.dirtyLayoutNodeIds.has(ancId) ||
+									this.priorityLayoutNodeIds.has(ancId))
+							) {
+								anyDirty = true;
+							}
 						}
 						cur =
 							cur.parentNode ??
 							(cur as unknown as { host?: HostDOMNodeLike }).host ??
 							null;
+					}
+					if (!anyDirty) continue;
+					if (!measuredPriorityIds.has(mediaId)) {
+						priorityIds.push(mediaId);
+					}
+					for (const ancId of chain) {
+						if (!measuredPriorityIds.has(ancId)) {
+							priorityIds.push(ancId);
+						}
 					}
 				}
 				for (const nodeId of priorityIds) {
@@ -10430,6 +10494,13 @@ export class ViewportHost {
 							...(top !== undefined ? { top } : {}),
 							behavior,
 						});
+						for (const obsId of this.observedLayoutNodeIds) {
+							this.dirtyLayoutNodeIds.add(obsId);
+						}
+						for (const mediaId of this.mediaNodeIds) {
+							this.priorityLayoutNodeIds.add(mediaId);
+						}
+						this.scheduleFlush();
 						return;
 					} catch {
 						// fall through to direct property assignment
@@ -10437,6 +10508,13 @@ export class ViewportHost {
 				}
 				if (left !== undefined) targetEl.scrollLeft = left;
 				if (top !== undefined) targetEl.scrollTop = top;
+				for (const obsId of this.observedLayoutNodeIds) {
+					this.dirtyLayoutNodeIds.add(obsId);
+				}
+				for (const mediaId of this.mediaNodeIds) {
+					this.priorityLayoutNodeIds.add(mediaId);
+				}
+				this.scheduleFlush();
 				return;
 			}
 			case 'scroll_into_view': {
@@ -10487,6 +10565,13 @@ export class ViewportHost {
 				} catch {
 					// Ignore scrollIntoView errors in mock/detached environments.
 				}
+				for (const obsId of this.observedLayoutNodeIds) {
+					this.dirtyLayoutNodeIds.add(obsId);
+				}
+				for (const mediaId of this.mediaNodeIds) {
+					this.priorityLayoutNodeIds.add(mediaId);
+				}
+				this.scheduleFlush();
 				return;
 			}
 			case 'audio_ctx_create': {
