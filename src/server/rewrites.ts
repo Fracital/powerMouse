@@ -7897,6 +7897,9 @@ export function registerRewrites(
 	// only when the response may be kept at all (the HTTP cache's rules)
 	// a script is rewritten by one of the controller's rewrite workers when
 	// one is live and answers in time, here otherwise: the same output
+	// small scripts (<= 16 KB, matching RewritePool's inline threshold) take
+	// under a millisecond in WASM, so they skip waiting on cold-booting workers
+	const POOL_WAIT_MIN_BYTES = 16 * 1024;
 	const rewriteScript = async (
 		text: string,
 		url: StompURL,
@@ -7905,15 +7908,13 @@ export function registerRewrites(
 		preamble = '',
 	): Promise<string> => {
 		const told: RewrittenBy = {};
-		const pooled = rewriter.pool?.live
-			? await rewriter.pool.rewrite(
-					text,
-					url,
-					rewriter.config,
-					type,
-					told,
-					preamble,
-				)
+		const pool = rewriter.pool;
+		const poolReady =
+			pool !== undefined &&
+			(pool.live ||
+				(text.length > POOL_WAIT_MIN_BYTES && (await pool.waitReady())));
+		const pooled = poolReady
+			? await pool.rewrite(text, url, rewriter.config, type, told, preamble)
 			: null;
 		note.rewriteIn = pooled === null ? 'service-worker' : 'pool';
 		const output =
@@ -7940,8 +7941,13 @@ export function registerRewrites(
 	): Promise<Blob | string> => {
 		const omitHolder =
 			!rewriter.config.syncFrozen && body.size >= LAZY_SOURCE_MIN_BYTES;
-		const pooled = rewriter.pool?.live
-			? await rewriter.pool.rewriteBytes(
+		const pool = rewriter.pool;
+		const poolReady =
+			pool !== undefined &&
+			(pool.live ||
+				(body.size > POOL_WAIT_MIN_BYTES && (await pool.waitReady())));
+		const pooled = poolReady
+			? await pool.rewriteBytes(
 					body,
 					url,
 					rewriter.config,
@@ -8639,8 +8645,13 @@ export function registerRewrites(
 				try {
 					// Offload large stylesheets (>= 32 KB) to the rewrite worker pool so
 					// multi-hundred-KB CSS bundles do not block other SW fetch events.
-					if (text.length >= 32 * 1024 && rewriter.pool?.live) {
-						const offloaded = await rewriter.pool.rewriteCSS(
+					const cssPool = rewriter.pool;
+					if (
+						text.length >= 32 * 1024 &&
+						cssPool &&
+						(cssPool.live || (await cssPool.waitReady()))
+					) {
+						const offloaded = await cssPool.rewriteCSS(
 							text,
 							url,
 							rewriter.config,

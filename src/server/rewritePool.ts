@@ -59,8 +59,12 @@ export class RewritePool {
 				),
 			};
 			port.addEventListener('message', (event) => {
-				if (event.data?.[REWRITE_READY] === true) member.ready = true;
-				else member.rpc.receive(event.data);
+				if (event.data?.[REWRITE_READY] === true) {
+					if (!member.alive || member.ready) return;
+					member.ready = true;
+					this.#settleReadyWaiters(true);
+					this.#wakeNext();
+				} else member.rpc.receive(event.data);
 			});
 			// the worker (or the page that started it) is gone: what it had in
 			// hand fails at once, and nothing more is sent
@@ -73,17 +77,52 @@ export class RewritePool {
 	get live(): boolean {
 		return this.#members.some((member) => member.alive && member.ready);
 	}
+	/** callers waiting for the first worker to report REWRITE_READY */
+	#readyWaiters = new Set<(ready: boolean) => void>();
+	#settleReadyWaiters(ready: boolean) {
+		if (!this.#readyWaiters.size) return;
+		for (const finish of [...this.#readyWaiters]) finish(ready);
+	}
+	/**
+	 * Wait up to `ms` for the first worker to report REWRITE_READY. Resolves
+	 * `true` immediately when a worker is already live, `false` immediately when
+	 * no member is alive, or `false` if the timeout elapses or the last alive
+	 * member drops first.
+	 */
+	waitReady(ms = 250): Promise<boolean> {
+		if (this.live) return Promise.resolve(true);
+		if (ms <= 0 || !this.#members.some((member) => member.alive))
+			return Promise.resolve(false);
+		return new Promise<boolean>((resolve) => {
+			let settled = false;
+			const finish = (ready: boolean) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				this.#readyWaiters.delete(finish);
+				resolve(ready);
+			};
+			const timer = setTimeout(() => finish(false), ms);
+			this.#readyWaiters.add(finish);
+		});
+	}
 	#drop(member: Member, reason: string) {
 		if (!member.alive) return;
 		member.alive = false;
 		member.rpc.abort(`rewrite worker ${reason}`);
 		member.port.close();
+		if (
+			this.#readyWaiters.size &&
+			!this.#members.some((candidate) => candidate.alive)
+		)
+			this.#settleReadyWaiters(false);
 	}
 	/** queued jobs when all workers are busy, dispatched Shortest-Job-First */
 	#queue: { size: number; wake: () => void }[] = [];
 	/** let every worker go (the controller was replaced or closed) */
 	close() {
 		for (const member of this.#members) this.#drop(member, 'released');
+		this.#settleReadyWaiters(false);
 		while (this.#queue.length) this.#queue.shift()!.wake();
 	}
 	/**
