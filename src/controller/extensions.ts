@@ -3365,8 +3365,11 @@ export class Extensions {
 		const list = await this.#backend.command<ThemePayload[]>({
 			op: 'themes',
 		});
-		this.#keepThemeURLs(list.map((payload) => payload.extensionId));
-		return list.map((payload) => this.#themeInfo(payload));
+		const payloads = Array.isArray(list) ? list : [];
+		if (Array.isArray(list)) {
+			this.#keepThemeURLs(payloads.map((payload) => payload.extensionId));
+		}
+		return payloads.map((payload) => this.#themeInfo(payload));
 	}
 
 	/** Chrome's Reset to default: uninstall every theme (the store's pages hear management.onUninstalled) */

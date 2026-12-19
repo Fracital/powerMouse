@@ -152,7 +152,46 @@ const INHERITED_PROPERTIES = new Set([
 	'visibility',
 	'white-space',
 	'word-spacing',
+	'writing-mode',
 ]);
+
+const CSS_INITIAL_VALUES: Readonly<Record<string, string>> = {
+	direction: 'ltr',
+	'writing-mode': 'horizontal-tb',
+	position: 'static',
+	visibility: 'visible',
+	opacity: '1',
+	overflow: 'visible',
+	'overflow-x': 'visible',
+	'overflow-y': 'visible',
+	'box-sizing': 'content-box',
+	'margin-top': '0px',
+	'margin-right': '0px',
+	'margin-bottom': '0px',
+	'margin-left': '0px',
+	'padding-top': '0px',
+	'padding-right': '0px',
+	'padding-bottom': '0px',
+	'padding-left': '0px',
+	'border-top-width': '0px',
+	'border-right-width': '0px',
+	'border-bottom-width': '0px',
+	'border-left-width': '0px',
+	'border-top-style': 'none',
+	'border-right-style': 'none',
+	'border-bottom-style': 'none',
+	'border-left-style': 'none',
+	top: 'auto',
+	right: 'auto',
+	bottom: 'auto',
+	left: 'auto',
+	'z-index': 'auto',
+	transform: 'none',
+	float: 'none',
+	clear: 'none',
+	'text-align': 'start',
+	'pointer-events': 'auto',
+};
 
 const BLOCK_TAGS = new Set([
 	'address',
@@ -200,6 +239,31 @@ const HIDDEN_TAGS = new Set([
 	'template',
 	'title',
 ]);
+
+const INLINE_BLOCK_TAGS = new Set([
+	'button',
+	'input',
+	'select',
+	'textarea',
+	'img',
+]);
+
+const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = {
+	table: 'table',
+	tr: 'table-row',
+	td: 'table-cell',
+	th: 'table-cell',
+};
+
+function getDefaultDisplay(localName: string): string {
+	const tag = localName.toLowerCase();
+	if (HIDDEN_TAGS.has(tag)) return 'none';
+	const tableDisplay = TABLE_DISPLAY_MAP[tag];
+	if (tableDisplay) return tableDisplay;
+	if (INLINE_BLOCK_TAGS.has(tag)) return 'inline-block';
+	if (BLOCK_TAGS.has(tag)) return 'block';
+	return 'inline';
+}
 
 const CSS_ANIMATION_KEYWORDS = new Set([
 	'none',
@@ -4770,13 +4834,7 @@ export class ScopedStyleEngine {
 	): Map<string, string> {
 		const own = new Map<string, string>();
 		// UA default display.
-		if (HIDDEN_TAGS.has(element.localName)) {
-			own.set('display', 'none');
-		} else if (BLOCK_TAGS.has(element.localName)) {
-			own.set('display', 'block');
-		} else {
-			own.set('display', 'inline');
-		}
+		own.set('display', getDefaultDisplay(element.localName));
 
 		const matched = this.matchRulesInternal(element, includeRelational);
 		const importantRules: Array<{
@@ -4907,7 +4965,12 @@ export class ScopedStyleEngine {
 					? property
 					: property.toLowerCase();
 				const raw = lookupRaw(key);
-				if (raw === undefined) return '';
+				if (raw === undefined) {
+					if (key === 'display') return getDefaultDisplay(element.localName);
+					return Object.prototype.hasOwnProperty.call(CSS_INITIAL_VALUES, key)
+						? CSS_INITIAL_VALUES[key]
+						: '';
+				}
 				return raw.includes('var(')
 					? resolveVarFunctions(raw, propLookup)
 					: raw;

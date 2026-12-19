@@ -1480,12 +1480,67 @@ function installElementProtoParity(
 	defineNativeMethod(
 		elProto,
 		'getClientRects',
-		function getClientRects(this: { getBoundingClientRect?: () => unknown }) {
+		function getClientRects(this: {
+			isConnected?: boolean;
+			ownerDocument?: {
+				defaultView?: {
+					getComputedStyle?: (el: unknown) => { display?: string } | null;
+				} | null;
+			} | null;
+			getBoundingClientRect?: () => unknown;
+		}) {
+			const makeList = (items: unknown[]) => {
+				Object.defineProperty(items, 'item', {
+					value(index: number) {
+						const i = Math.trunc(Number(index));
+						if (!Number.isFinite(i) || i < 0 || i >= items.length) {
+							return null;
+						}
+						return items[i] ?? null;
+					},
+					writable: true,
+					enumerable: false,
+					configurable: true,
+				});
+				return items;
+			};
+			if (this.isConnected === false) {
+				return makeList([]);
+			}
+			const view = this.ownerDocument?.defaultView;
+			const gcs =
+				typeof view?.getComputedStyle === 'function'
+					? view.getComputedStyle.bind(view)
+					: typeof (
+								globalThis as {
+									getComputedStyle?: (
+										el: unknown,
+									) => { display?: string } | null;
+								}
+						  ).getComputedStyle === 'function'
+						? (
+								globalThis as {
+									getComputedStyle: (
+										el: unknown,
+									) => { display?: string } | null;
+								}
+							).getComputedStyle
+						: null;
+			if (gcs) {
+				try {
+					const cs = gcs(this);
+					if (cs && cs.display === 'none') {
+						return makeList([]);
+					}
+				} catch {
+					// Ignore if element is not accepted by getComputedStyle.
+				}
+			}
 			const rect =
 				typeof this.getBoundingClientRect === 'function'
 					? this.getBoundingClientRect()
 					: null;
-			return rect ? [rect] : [];
+			return makeList(rect ? [rect] : []);
 		},
 	);
 	defineNativeMethod(
