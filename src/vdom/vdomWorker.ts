@@ -2926,8 +2926,6 @@ function buildTrustedDomEvent(
 	return markVirtualEventTrusted(event);
 }
 
-const SSR_SPA_ROOT_SELECTOR = '#app-mount, #root, [id^="mount_"]';
-
 function hasResumableHeapState(heap: unknown): boolean {
 	if (!heap || typeof heap !== 'object') return false;
 	const rec = heap as Record<string, unknown>;
@@ -2974,16 +2972,6 @@ function getSkipScriptKeysFromState(
 		);
 	}
 	return [];
-}
-
-function clearSsrSpaRootChildren(doc: VirtualDocument): void {
-	const roots = doc.querySelectorAll(SSR_SPA_ROOT_SELECTOR);
-	for (let i = 0; i < roots.length; i++) {
-		const root = roots[i];
-		while (root.firstChild) {
-			root.removeChild(root.firstChild);
-		}
-	}
 }
 
 export const cssStyleSheetProtoCallbacks = new WeakMap<
@@ -3256,10 +3244,11 @@ export class VdomWorkerRuntime {
 			buildSsrNodeMap(this.doc);
 			return null;
 		}
-		if (rawHeap?.readyEventsFired?.domContentLoaded) {
+		const heapResumable = hasResumableHeapState(rawHeap);
+		if (heapResumable && rawHeap?.readyEventsFired?.domContentLoaded) {
 			this.ssrDomContentLoadedFired = true;
 		}
-		if (rawHeap?.readyEventsFired?.load) {
+		if (heapResumable && rawHeap?.readyEventsFired?.load) {
 			this.ssrLoadFired = true;
 		}
 
@@ -3332,7 +3321,9 @@ export class VdomWorkerRuntime {
 				heap: state.heap as SerializedHeapSnapshot,
 			});
 			this.lastResumeResult = resumeResult;
-		} else if (
+		}
+		if (
+			!heapResumable &&
 			Array.isArray(state.pendingTimers) &&
 			state.pendingTimers.length > 0
 		) {
@@ -6766,18 +6757,10 @@ export class VdomWorkerRuntime {
 		} finally {
 			this.isParsingHtml = false;
 		}
-		let hadResumableHeap = false;
 		if (this.pendingSsrState) {
 			const toHydrate = this.pendingSsrState;
 			this.pendingSsrState = null;
-			hadResumableHeap = hasResumableHeapState(toHydrate.heap);
 			this.applyHydrationState(toHydrate);
-		}
-		if (
-			!hadResumableHeap &&
-			this.doc.documentElement?.getAttribute('data-stomp-ssr') === '1'
-		) {
-			clearSsrSpaRootChildren(this.doc);
 		}
 		if (this.doc.title) {
 			this.emitTitleChange(this.doc.title);
@@ -6993,8 +6976,15 @@ export class VdomWorkerRuntime {
 				this.url,
 			);
 			if (this.skipScriptKeys.has(preKey)) {
-				this.executedScripts.add(scriptEl);
-				continue;
+				const needsGlobalEnv =
+					!preSrc &&
+					/\bGLOBAL_ENV\s*=/.test(scriptEl.textContent) &&
+					!(this.realm?.globalThis as Record<string, unknown> | undefined)
+						?.GLOBAL_ENV;
+				if (!needsGlobalEnv) {
+					this.executedScripts.add(scriptEl);
+					continue;
+				}
 			}
 
 			if (isModuleScriptType(typeAttr)) {

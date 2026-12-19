@@ -268,9 +268,10 @@ export function buildBareResponseFromEntry(
 		method.toUpperCase() === 'HEAD' || STATUS_EMPTY.has(safeStatus);
 	let body: Uint8Array<ArrayBuffer> | undefined;
 	if (!isEmpty) {
-		const copy = new Uint8Array(entry.payload.byteLength);
-		copy.set(entry.payload);
-		body = copy;
+		body =
+			entry.payload.buffer instanceof ArrayBuffer
+				? (entry.payload as Uint8Array<ArrayBuffer>)
+				: entry.payload.slice();
 	}
 
 	const response = new BareResponse(body, {
@@ -442,8 +443,9 @@ function neutralizeExecutedScripts(
 	if (!executedScripts || executedScripts.length === 0) return html;
 	const executedSet = new Set(executedScripts);
 	return html.replace(
-		/<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
-		(full, attrs: string, body: string) => {
+		/<!--[\s\S]*?-->|<textarea\b[^>]*>[\s\S]*?<\/textarea>|<title\b[^>]*>[\s\S]*?<\/title>|<script\b([^>]*)>([\s\S]*?)<\/script>/gi,
+		(full, attrs: string | undefined, body: string | undefined) => {
+			if (attrs === undefined || body === undefined) return full;
 			const typeAttr =
 				readScriptAttr(attrs, 'type')?.trim().toLowerCase() ?? '';
 			if (
@@ -479,11 +481,11 @@ function neutralizeExecutedScripts(
 			}
 			if (!matched) return full;
 
-			const hasType = /\btype\s*=/i.test(attrs);
+			const hasType = /(?:^|\s)type\s*=/i.test(attrs);
 			const nextAttrs = hasType
 				? attrs.replace(
-						/\btype\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i,
-						'type="x-stomp-executed"',
+						/(^|\s)type\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i,
+						'$1type="x-stomp-executed"',
 					)
 				: ` type="x-stomp-executed"${attrs}`;
 			return `<script${nextAttrs}>${body}</script>`;
@@ -985,6 +987,14 @@ export class SwEdgeBundleManager {
 		this.activeNavigations.add(navState);
 
 		const navPartitionKey = opts.partitionKey ?? '';
+		const preHtmlManifestNorms: Array<{ key: string; origin: string }> = [];
+		const preHtmlSubresources: Array<{
+			key: string;
+			origin: string;
+			oldCacheKey: string;
+			oldWithCookies: boolean;
+			record: SwPreloadedEntry;
+		}> = [];
 		const emitResolvedHtmlEntry = async (
 			entry: PageBundleEntry,
 			payloadBytes: Uint8Array,
@@ -1000,7 +1010,35 @@ export class SwEdgeBundleManager {
 			} catch {
 				parsedFinal = opts.url;
 			}
+			const originChanged = parsedFinal.origin !== topFinalUrl.origin;
 			topFinalUrl = parsedFinal;
+			if (originChanged) {
+				if (preHtmlManifestNorms.length > 0) {
+					navState.manifestUrls.clear();
+					for (const item of preHtmlManifestNorms) {
+						const withCookies =
+							opts.allowCookies && item.origin === parsedFinal.origin;
+						navState.manifestUrls.add(
+							subresourceCacheKey(item.key, navPartitionKey, withCookies),
+						);
+					}
+				}
+				for (const item of preHtmlSubresources) {
+					const newWithCookies =
+						opts.allowCookies && item.origin === parsedFinal.origin;
+					if (newWithCookies !== item.oldWithCookies) {
+						const newCacheKey = subresourceCacheKey(
+							item.key,
+							navPartitionKey,
+							newWithCookies,
+						);
+						this.deleteSubresource(item.oldCacheKey, false);
+						this.storeSubresource(newCacheKey, item.record);
+					}
+				}
+			}
+			preHtmlManifestNorms.length = 0;
+			preHtmlSubresources.length = 0;
 
 			const appliedHeaders = await applyBundledEntrySetCookies(
 				entry,
@@ -1154,6 +1192,12 @@ export class SwEdgeBundleManager {
 					for (const u of urls) {
 						const norm = normalizeCacheUrl(u);
 						if (norm) {
+							if (!htmlResolved) {
+								preHtmlManifestNorms.push({
+									key: norm.key,
+									origin: norm.origin,
+								});
+							}
 							const withCookies =
 								opts.allowCookies && norm.origin === topFinalUrl.origin;
 							navState.manifestUrls.add(
@@ -1342,6 +1386,15 @@ export class SwEdgeBundleManager {
 					entryWithCookies,
 				);
 				this.storeSubresource(primaryKey, record);
+				if (!htmlResolved) {
+					preHtmlSubresources.push({
+						key: norm.key,
+						origin: norm.origin,
+						oldCacheKey: primaryKey,
+						oldWithCookies: entryWithCookies,
+						record,
+					});
+				}
 				if (requestUrlHeader) {
 					const reqNorm = normalizeCacheUrl(requestUrlHeader);
 					if (reqNorm && reqNorm.key !== norm.key) {
@@ -1357,10 +1410,20 @@ export class SwEdgeBundleManager {
 							navPartitionKey,
 							reqWithCookies,
 						);
-						this.storeSubresource(aliasKey, {
+						const aliasRecord: SwPreloadedEntry = {
 							...record,
 							cacheUrl: reqNorm.href,
-						});
+						};
+						this.storeSubresource(aliasKey, aliasRecord);
+						if (!htmlResolved) {
+							preHtmlSubresources.push({
+								key: reqNorm.key,
+								origin: reqNorm.origin,
+								oldCacheKey: aliasKey,
+								oldWithCookies: reqWithCookies,
+								record: aliasRecord,
+							});
+						}
 					}
 				}
 			}
@@ -1399,6 +1462,8 @@ export class SwEdgeBundleManager {
 				if (pendingSsrSnapshot && !htmlResolved) {
 					await flushPendingSsrSnapshot().catch(() => {});
 				}
+				preHtmlManifestNorms.length = 0;
+				preHtmlSubresources.length = 0;
 				navState.manifestReceived = true;
 				this.wakeManifestWaiters(navState);
 				this.activeNavigations.delete(navState);

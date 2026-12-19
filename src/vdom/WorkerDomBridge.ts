@@ -5720,7 +5720,7 @@ export function installWorkerDomGlobals(
 				deltaZ: typeof ev.deltaZ === 'number' ? ev.deltaZ : 0,
 				deltaMode: typeof ev.deltaMode === 'number' ? ev.deltaMode : 0,
 			});
-			return wheelTarget.dispatchEvent(vEvent);
+			return wheelTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
 		if (
@@ -5776,7 +5776,7 @@ export function installWorkerDomGlobals(
 				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
 				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
 			});
-			return touchTarget.dispatchEvent(vTouchEvent);
+			return touchTarget.dispatchEvent(markVirtualEventTrusted(vTouchEvent));
 		}
 
 		if (
@@ -5875,9 +5875,11 @@ export function installWorkerDomGlobals(
 				}
 				if (typeof ev.isPrimary === 'boolean') init.isPrimary = ev.isPrimary;
 			}
-			const vEvent = isPointer
-				? new VirtualPointerEvent(type, init)
-				: new VirtualMouseEvent(type, init);
+			const vEvent = markVirtualEventTrusted(
+				isPointer
+					? new VirtualPointerEvent(type, init)
+					: new VirtualMouseEvent(type, init),
+			);
 			const result = pointerTarget.dispatchEvent(vEvent);
 
 			// Per Pointer Events spec, release implicit capture after pointerup/pointercancel.
@@ -5948,9 +5950,11 @@ export function installWorkerDomGlobals(
 					cancelable: false,
 				};
 				for (let i = 0; i < chain.length; i++) {
-					const derivedEv = isPointer
-						? new VirtualPointerEvent(derivedType, derivedInit)
-						: new VirtualMouseEvent(derivedType, derivedInit);
+					const derivedEv = markVirtualEventTrusted(
+						isPointer
+							? new VirtualPointerEvent(derivedType, derivedInit)
+							: new VirtualMouseEvent(derivedType, derivedInit),
+					);
 					chain[i].dispatchEvent(derivedEv);
 				}
 			}
@@ -6019,7 +6023,7 @@ export function installWorkerDomGlobals(
 				altKey: typeof ev.altKey === 'boolean' ? ev.altKey : undefined,
 				metaKey: typeof ev.metaKey === 'boolean' ? ev.metaKey : undefined,
 			});
-			return keyTarget.dispatchEvent(vEvent);
+			return keyTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
 		if (type === 'input' || type === 'beforeinput') {
@@ -6039,7 +6043,7 @@ export function installWorkerDomGlobals(
 				isComposing:
 					typeof ev.isComposing === 'boolean' ? ev.isComposing : false,
 			});
-			return eventTarget.dispatchEvent(vEvent);
+			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
 		if (
@@ -6054,7 +6058,7 @@ export function installWorkerDomGlobals(
 				view: windowProxy,
 				data: typeof ev.data === 'string' ? ev.data : '',
 			});
-			return eventTarget.dispatchEvent(vEvent);
+			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
 		if (
@@ -6078,7 +6082,7 @@ export function installWorkerDomGlobals(
 				view: windowProxy,
 				relatedTarget: relatedTargetNode,
 			});
-			return eventTarget.dispatchEvent(vEvent);
+			return eventTarget.dispatchEvent(markVirtualEventTrusted(vEvent));
 		}
 
 		if (type === 'selectionchange') {
@@ -7446,8 +7450,18 @@ export function installWorkerDomGlobals(
 			return;
 		}
 		const layoutVer = doc._layoutMutationVersion;
+		let hasZeroSizedResizeTarget = false;
+		if (!force && layoutVer === lastObserverPollVersion) {
+			for (const obs of activeResizeObservers) {
+				if (obs._hasZeroSizedTargets()) {
+					hasZeroSizedResizeTarget = true;
+					break;
+				}
+			}
+		}
 		if (
 			!force &&
+			!hasZeroSizedResizeTarget &&
 			layoutVer === lastObserverPollVersion &&
 			viewportWidth === lastObserverPollViewportW &&
 			viewportHeight === lastObserverPollViewportH
@@ -7582,6 +7596,7 @@ export function installWorkerDomGlobals(
 			VirtualElement,
 			{ w: number; h: number }
 		>();
+		private readonly zeroSizedTargets = new Set<VirtualElement>();
 
 		constructor(
 			callback: (
@@ -7634,6 +7649,11 @@ export function installWorkerDomGlobals(
 				if (disposed || !this.targets.has(el)) return;
 				const rect = el.getBoundingClientRect();
 				this.lastSizes.set(el, { w: rect.width, h: rect.height });
+				if (rect.width === 0 && rect.height === 0) {
+					this.zeroSizedTargets.add(el);
+				} else {
+					this.zeroSizedTargets.delete(el);
+				}
 				try {
 					this.callback([this.makeEntry(el, rect)], this);
 				} catch {
@@ -7642,14 +7662,30 @@ export function installWorkerDomGlobals(
 			});
 		}
 
+		_hasZeroSizedTargets(): boolean {
+			return this.zeroSizedTargets.size > 0;
+		}
+
 		_checkChanges(): void {
 			if (disposed || this.targets.size === 0) return;
 			const changed: BridgeResizeObserverEntry[] = [];
 			for (const el of Array.from(this.targets)) {
 				if (!el.isConnected) continue;
 				const rect = el.getBoundingClientRect();
+				const isZero = rect.width === 0 && rect.height === 0;
+				const wasZero = this.zeroSizedTargets.has(el);
 				const prev = this.lastSizes.get(el);
-				if (!prev || prev.w !== rect.width || prev.h !== rect.height) {
+				if (isZero) {
+					this.zeroSizedTargets.add(el);
+				} else if (wasZero) {
+					this.zeroSizedTargets.delete(el);
+				}
+				if (
+					!prev ||
+					prev.w !== rect.width ||
+					prev.h !== rect.height ||
+					(wasZero && !isZero)
+				) {
 					this.lastSizes.set(el, { w: rect.width, h: rect.height });
 					changed.push(this.makeEntry(el, rect));
 				}
@@ -7674,6 +7710,7 @@ export function installWorkerDomGlobals(
 				}
 			}
 			this.lastSizes.delete(el);
+			this.zeroSizedTargets.delete(el);
 			if (this.targets.size === 0) {
 				activeResizeObservers.delete(this);
 				maybeStopObserverPollTimer();
@@ -7693,6 +7730,7 @@ export function installWorkerDomGlobals(
 				}
 			}
 			this.targets.clear();
+			this.zeroSizedTargets.clear();
 			activeResizeObservers.delete(this);
 			maybeStopObserverPollTimer();
 		}

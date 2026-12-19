@@ -2137,8 +2137,10 @@ const DOM_SHIM_JS: &str = r##"(function() {
 
     // Encode globals + cyclic heap snapshot for HeapSuspend.resumeHeap().
     const objects = [];
+    const MAX_SERIALIZE_DEPTH = 32;
+    const MAX_SERIALIZE_NODES = 10000;
     const objToId = new Map();
-    const encVal = (v) => {
+    const encVal = (v, depth = 0) => {
       if (v === null) return null;
       const ty = typeof v;
       if (ty === 'undefined') return { $tag: 'undef' };
@@ -2160,13 +2162,16 @@ const DOM_SHIM_JS: &str = r##"(function() {
       }
       if (ty !== 'object') return { $tag: 'undef' };
       if (objToId.has(v)) return { $tag: 'ref', id: objToId.get(v) };
+      if (depth > MAX_SERIALIZE_DEPTH || objects.length >= MAX_SERIALIZE_NODES) {
+        return { $tag: 'undef' };
+      }
       const id = objects.length;
       objToId.set(v, id);
       const slot = {};
       objects.push(slot);
       if (Array.isArray(v)) {
         slot.k = 'arr';
-        slot.items = v.map(encVal);
+        slot.items = v.map((it) => encVal(it, depth + 1));
       } else if (v instanceof Date) {
         slot.k = 'date';
         slot.ms = v.getTime();
@@ -2179,41 +2184,48 @@ const DOM_SHIM_JS: &str = r##"(function() {
         slot.href = v.href;
       } else if (v instanceof Map) {
         slot.k = 'map';
-        slot.entries = [...v.entries()].map(([mk, mv]) => [encVal(mk), encVal(mv)]);
+        slot.entries = [...v.entries()].map(([mk, mv]) => [encVal(mk, depth + 1), encVal(mv, depth + 1)]);
       } else if (v instanceof Set) {
         slot.k = 'set';
-        slot.values = [...v.values()].map(encVal);
+        slot.values = [...v.values()].map((sv) => encVal(sv, depth + 1));
       } else {
         slot.k = 'obj';
-        slot.props = Object.keys(v).map((pk) => [pk, encVal(v[pk])]);
+        slot.props = Object.keys(v).map((pk) => [pk, encVal(v[pk], depth + 1)]);
       }
       return { $tag: 'ref', id };
     };
 
-    const plainVal = (v, seen) => {
+    const plainBudget = { n: MAX_SERIALIZE_NODES };
+    const plainVal = (v, seen, depth = 0) => {
       if (v === null || typeof v !== 'object') {
         return typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean' ? v : undefined;
       }
+      if (depth > MAX_SERIALIZE_DEPTH || plainBudget.n <= 0) return undefined;
       if (seen.has(v)) return undefined;
+      plainBudget.n -= 1;
       seen.add(v);
-      if (Array.isArray(v)) return v.map((it) => plainVal(it, seen));
-      if (v instanceof Date) return v.toISOString();
-      if (v instanceof URL) return v.href;
-      if (v.__stompNodeId !== undefined || v === docObj || v === globalThis) return undefined;
-      const o = {};
-      for (const k of Object.keys(v)) {
-        const pv = plainVal(v[k], seen);
-        if (pv !== undefined) o[k] = pv;
+      try {
+        if (Array.isArray(v)) return v.map((it) => plainVal(it, seen, depth + 1));
+        if (v instanceof Date) return v.toISOString();
+        if (v instanceof URL) return v.href;
+        if (v.__stompNodeId !== undefined || v === docObj || v === globalThis) return undefined;
+        const o = {};
+        for (const k of Object.keys(v)) {
+          const pv = plainVal(v[k], seen, depth + 1);
+          if (pv !== undefined) o[k] = pv;
+        }
+        return o;
+      } finally {
+        seen.delete(v);
       }
-      return o;
     };
 
     const heapGlobals = {};
     const plainGlobals = {};
     for (const k of cleanGlobalKeys) {
       const v = globalThis[k];
-      heapGlobals[k] = encVal(v);
-      const pv = plainVal(v, new Set());
+      heapGlobals[k] = encVal(v, 0);
+      const pv = plainVal(v, new Set(), 0);
       if (pv !== undefined) plainGlobals[k] = pv;
     }
     let pureDataScripts = [];
@@ -2231,7 +2243,7 @@ const DOM_SHIM_JS: &str = r##"(function() {
       domListeners: [],
       timers: [],
       readyEventsFired: {
-        domContentLoaded: Boolean(allScriptsRan),
+        domContentLoaded: false,
         load: false,
       },
     };

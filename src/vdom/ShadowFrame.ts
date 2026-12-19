@@ -376,7 +376,8 @@ interface PreloadedEdgeResource {
 	url: string;
 	contentType: string;
 	headers: Array<[string, string]>;
-	body: Uint8Array;
+	body: Uint8Array | null;
+	blobUrl?: string;
 	entryType: number;
 }
 
@@ -1337,13 +1338,17 @@ export class ShadowFrame {
 	private activeEdgeBundleNavGen = -1;
 	private readonly activeBundleManifest = new Set<string>();
 	private activeBundleManifestReceived = false;
-	private activeManifestWaiters: Array<(cancel?: boolean) => void> = [];
+	private readonly activeManifestWaiters = new Map<
+		string,
+		Set<(cancel?: boolean) => void>
+	>();
 	private activeEdgeBundleWaiters = new Map<
 		string,
 		Array<(entry: PreloadedEdgeResource | null) => void>
 	>();
 	private readonly inflightResourceFetches = new Map<string, Promise<string>>();
 	private readonly activeBlobUrls = new Map<string, string>();
+	private readonly activeBlobAliases = new Map<string, Set<string>>();
 	private readonly pinnedBlobUrls = new Set<string>();
 	private activeAssetFetches = 0;
 	private readonly highPriorityAssetQueue: Array<{
@@ -3501,6 +3506,7 @@ export class ShadowFrame {
 			}
 		}
 		this.activeBlobUrls.clear();
+		this.activeBlobAliases.clear();
 		this.pinnedBlobUrls.clear();
 		this.assetBlobCache.clear();
 		this.inflightBinaryGets.clear();
@@ -3559,7 +3565,7 @@ export class ShadowFrame {
 			this.preloadedEdgeRefs.delete(prev);
 			this.preloadedEdgeBytes = Math.max(
 				0,
-				this.preloadedEdgeBytes - prev.body.byteLength,
+				this.preloadedEdgeBytes - (prev.body ? prev.body.byteLength : 0),
 			);
 		} else {
 			this.preloadedEdgeRefs.set(prev, refs);
@@ -3580,16 +3586,15 @@ export class ShadowFrame {
 				}
 			}
 		};
-		if (record.body.byteLength > MAX_PRELOADED_EDGE_BYTES) {
+		const bodyBytes = record.body ? record.body.byteLength : 0;
+		if (bodyBytes > MAX_PRELOADED_EDGE_BYTES) {
 			wakeWaiters();
 			return;
 		}
 		if (this.preloadedEdgeResources.has(targetHref)) {
 			this.deletePreloadedEdgeResource(targetHref);
 		}
-		const addedBytes = this.preloadedEdgeRefs.has(record)
-			? 0
-			: record.body.byteLength;
+		const addedBytes = this.preloadedEdgeRefs.has(record) ? 0 : bodyBytes;
 		while (
 			this.preloadedEdgeResources.size > 0 &&
 			(this.preloadedEdgeResources.size >= MAX_PRELOADED_EDGE_RESOURCES ||
@@ -3603,7 +3608,7 @@ export class ShadowFrame {
 		const nextRefs = (this.preloadedEdgeRefs.get(record) ?? 0) + 1;
 		this.preloadedEdgeRefs.set(record, nextRefs);
 		if (nextRefs === 1) {
-			this.preloadedEdgeBytes += record.body.byteLength;
+			this.preloadedEdgeBytes += bodyBytes;
 		}
 		wakeWaiters();
 	}
@@ -3632,13 +3637,6 @@ export class ShadowFrame {
 			body: entry.payload,
 			entryType: entry.entryType,
 		};
-		this.storePreloadedEdgeResource(targetHref, record);
-		if (reqHref && reqHref !== targetHref) {
-			this.storePreloadedEdgeResource(reqHref, record);
-		}
-		if (this.activeManifestWaiters.length > 0) {
-			this.flushManifestWaiters();
-		}
 
 		if (
 			(entry.entryType === PB_ENTRY_TYPE.FONT ||
@@ -3648,19 +3646,42 @@ export class ShadowFrame {
 			typeof URL !== 'undefined' &&
 			typeof URL.createObjectURL === 'function'
 		) {
-			const blobUrl = this.seedEdgeBlobUrl(targetHref, record);
-			if (blobUrl && reqHref && reqHref !== targetHref) {
-				this.assetBlobCache.set(reqHref, Promise.resolve(blobUrl));
-				this.viewport.preloadAssetBlobUrl(reqHref, blobUrl);
+			const aliasHref = reqHref && reqHref !== targetHref ? reqHref : undefined;
+			const blobUrl = this.seedEdgeBlobUrl(targetHref, record, aliasHref);
+			if (blobUrl) {
+				record.blobUrl = blobUrl;
+				record.body = null;
 			}
+		}
+
+		this.storePreloadedEdgeResource(targetHref, record);
+		this.flushManifestWaiters(false, targetHref);
+		if (reqHref && reqHref !== targetHref) {
+			this.storePreloadedEdgeResource(reqHref, record);
+			this.flushManifestWaiters(false, reqHref);
 		}
 	}
 
-	private flushManifestWaiters(cancelAll = false): void {
-		if (this.activeManifestWaiters.length === 0) return;
-		const waiters = cancelAll
-			? this.activeManifestWaiters.splice(0, this.activeManifestWaiters.length)
-			: [...this.activeManifestWaiters];
+	private flushManifestWaiters(cancelAll = false, targetHref?: string): void {
+		if (this.activeManifestWaiters.size === 0) return;
+		if (targetHref !== undefined && !cancelAll) {
+			const set = this.activeManifestWaiters.get(targetHref);
+			if (!set || set.size === 0) return;
+			const waiters = Array.from(set);
+			for (const wake of waiters) {
+				wake(false);
+			}
+			return;
+		}
+		const waiters: Array<(cancel?: boolean) => void> = [];
+		for (const set of this.activeManifestWaiters.values()) {
+			for (const wake of set) {
+				waiters.push(wake);
+			}
+		}
+		if (cancelAll) {
+			this.activeManifestWaiters.clear();
+		}
 		for (const wake of waiters) {
 			wake(cancelAll);
 		}
@@ -3706,8 +3727,13 @@ export class ShadowFrame {
 					if (settled) return;
 					settled = true;
 					clearTimeout(timer);
-					const idx = this.activeManifestWaiters.indexOf(onManifest);
-					if (idx !== -1) this.activeManifestWaiters.splice(idx, 1);
+					const set = this.activeManifestWaiters.get(targetHref);
+					if (set) {
+						set.delete(onManifest);
+						if (set.size === 0) {
+							this.activeManifestWaiters.delete(targetHref);
+						}
+					}
 					resolve();
 				};
 				const onManifest = (cancel?: boolean) => {
@@ -3723,7 +3749,12 @@ export class ShadowFrame {
 					}
 				};
 				const timer = setTimeout(finish, EDGE_BUNDLE_MANIFEST_WAIT_MS);
-				this.activeManifestWaiters.push(onManifest);
+				let set = this.activeManifestWaiters.get(targetHref);
+				if (!set) {
+					set = new Set();
+					this.activeManifestWaiters.set(targetHref, set);
+				}
+				set.add(onManifest);
 			});
 			const afterManifest = this.preloadedEdgeResources.get(targetHref);
 			if (afterManifest) return afterManifest;
@@ -3779,6 +3810,21 @@ export class ShadowFrame {
 		return this.waitForEdgeBundleResource(rawUrl);
 	}
 
+	private registerBlobAlias(
+		targetHref: string,
+		aliasHref: string,
+		blobUrl: string,
+	): void {
+		let aliases = this.activeBlobAliases.get(targetHref);
+		if (!aliases) {
+			aliases = new Set();
+			this.activeBlobAliases.set(targetHref, aliases);
+		}
+		aliases.add(aliasHref);
+		this.assetBlobCache.set(aliasHref, Promise.resolve(blobUrl));
+		this.viewport.preloadAssetBlobUrl(aliasHref, blobUrl);
+	}
+
 	private evictActiveBlobUrlsIfNeeded(): void {
 		while (this.activeBlobUrls.size > MAX_ACTIVE_BLOB_URLS) {
 			let oldestKey: string | undefined;
@@ -3796,6 +3842,23 @@ export class ShadowFrame {
 			this.activeBlobUrls.delete(oldestKey);
 			this.pinnedBlobUrls.delete(oldestKey);
 			this.assetBlobCache.delete(oldestKey);
+			this.viewport.evictAssetBlobUrl(oldestKey);
+			const aliases = this.activeBlobAliases.get(oldestKey);
+			if (aliases) {
+				this.activeBlobAliases.delete(oldestKey);
+				for (const alias of aliases) {
+					this.assetBlobCache.delete(alias);
+					this.viewport.evictAssetBlobUrl(alias);
+					const aliasRec = this.preloadedEdgeResources.get(alias);
+					if (aliasRec && aliasRec.blobUrl === oldestBlob) {
+						aliasRec.blobUrl = undefined;
+					}
+				}
+			}
+			const rec = this.preloadedEdgeResources.get(oldestKey);
+			if (rec && rec.blobUrl === oldestBlob) {
+				rec.blobUrl = undefined;
+			}
 			if (oldestBlob) {
 				try {
 					URL.revokeObjectURL(oldestBlob);
@@ -3809,6 +3872,7 @@ export class ShadowFrame {
 	private seedEdgeBlobUrl(
 		targetHref: string,
 		record: PreloadedEdgeResource,
+		aliasHref?: string,
 	): string | null {
 		if (
 			this.disposed ||
@@ -3822,7 +3886,16 @@ export class ShadowFrame {
 		if (existing) {
 			this.assetBlobCache.set(targetHref, Promise.resolve(existing));
 			this.viewport.preloadAssetBlobUrl(targetHref, existing);
+			if (aliasHref && aliasHref !== targetHref) {
+				this.registerBlobAlias(targetHref, aliasHref, existing);
+			}
 			return existing;
+		}
+		if (!record.body) {
+			if (record.blobUrl && aliasHref && aliasHref !== targetHref) {
+				this.registerBlobAlias(targetHref, aliasHref, record.blobUrl);
+			}
+			return record.blobUrl ?? null;
 		}
 		try {
 			const mime = inferAssetMimeType(targetHref, record.contentType || '');
@@ -3840,9 +3913,26 @@ export class ShadowFrame {
 				this.pinnedBlobUrls.add(targetHref);
 			}
 			this.assetBlobCache.set(targetHref, Promise.resolve(blobUrl));
+			if (aliasHref && aliasHref !== targetHref) {
+				this.registerBlobAlias(targetHref, aliasHref, blobUrl);
+			}
 			this.evictActiveBlobUrlsIfNeeded();
 			this.viewport.preloadAssetBlobUrl(targetHref, blobUrl);
 			return blobUrl;
+		} catch {
+			return null;
+		}
+	}
+
+	private async readPreloadedEdgeBody(
+		record: PreloadedEdgeResource,
+	): Promise<Uint8Array | null> {
+		if (record.body) return record.body;
+		if (!record.blobUrl || typeof fetch !== 'function') return null;
+		try {
+			const res = await fetch(record.blobUrl);
+			if (!res.ok) return null;
+			return new Uint8Array(await res.arrayBuffer());
 		} catch {
 			return null;
 		}
@@ -4045,7 +4135,10 @@ export class ShadowFrame {
 			if (method === 'GET' && init?.body === undefined) {
 				const hit = await this.lookupEdgeBundleResource(url);
 				if (hit) {
-					return edgeTextDecoder.decode(hit.body);
+					const bytes = await this.readPreloadedEdgeBody(hit);
+					if (bytes) {
+						return edgeTextDecoder.decode(bytes);
+					}
 				}
 			}
 			if (!baseLoader) {
@@ -4173,20 +4266,23 @@ export class ShadowFrame {
 				if (method === 'GET' && init?.body === undefined) {
 					const hit = await this.lookupEdgeBundleResource(url);
 					if (hit) {
-						const headers: Record<string, string> = {};
-						for (const [k, v] of hit.headers) {
-							headers[k.toLowerCase()] = v;
+						const bytes = await this.readPreloadedEdgeBody(hit);
+						if (bytes) {
+							const headers: Record<string, string> = {};
+							for (const [k, v] of hit.headers) {
+								headers[k.toLowerCase()] = v;
+							}
+							if (hit.contentType && !headers['content-type']) {
+								headers['content-type'] = hit.contentType;
+							}
+							return {
+								status: hit.status,
+								statusText: 'OK',
+								url: hit.url,
+								headers,
+								body: bytes,
+							};
 						}
-						if (hit.contentType && !headers['content-type']) {
-							headers['content-type'] = hit.contentType;
-						}
-						return {
-							status: hit.status,
-							statusText: 'OK',
-							url: hit.url,
-							headers,
-							body: hit.body,
-						};
 					}
 				}
 				return baseFn(url, init);
@@ -5549,14 +5645,34 @@ export class ShadowFrame {
 			);
 		};
 		if (method === 'GET' && body === undefined) {
+			const replyPreloadedText = (preloaded: PreloadedEdgeResource) => {
+				if (preloaded.body) {
+					sendReply({
+						kind: 'FETCH_RESOURCE_RESULT',
+						requestId,
+						ok: true,
+						text: edgeTextDecoder.decode(preloaded.body),
+					});
+					return;
+				}
+				const reqGen = this.navGeneration;
+				void this.readPreloadedEdgeBody(preloaded).then((bytes) => {
+					if (this.disposed || reqGen !== this.navGeneration) return;
+					if (bytes) {
+						sendReply({
+							kind: 'FETCH_RESOURCE_RESULT',
+							requestId,
+							ok: true,
+							text: edgeTextDecoder.decode(bytes),
+						});
+						return;
+					}
+					dispatchNetworkFetch();
+				});
+			};
 			const preloaded = this.getPreloadedEdgeResource(parsedResUrl.href);
 			if (preloaded) {
-				sendReply({
-					kind: 'FETCH_RESOURCE_RESULT',
-					requestId,
-					ok: true,
-					text: edgeTextDecoder.decode(preloaded.body),
-				});
+				replyPreloadedText(preloaded);
 				return;
 			}
 			if (this.activeEdgeBundleNavGen === this.navGeneration) {
@@ -5564,12 +5680,7 @@ export class ShadowFrame {
 				void this.waitForEdgeBundleResource(parsedResUrl.href).then((hit) => {
 					if (this.disposed || reqGen !== this.navGeneration) return;
 					if (hit) {
-						sendReply({
-							kind: 'FETCH_RESOURCE_RESULT',
-							requestId,
-							ok: true,
-							text: edgeTextDecoder.decode(hit.body),
-						});
+						replyPreloadedText(hit);
 						return;
 					}
 					dispatchNetworkFetch();
@@ -5642,24 +5753,42 @@ export class ShadowFrame {
 			copy.set(new Uint8Array(view.buffer, view.byteOffset, view.byteLength));
 			body = copy;
 		}
-		const replyPreloadedBinary = (preloaded: PreloadedEdgeResource) => {
-			const hdrObj: Record<string, string> = {};
-			for (const [k, v] of preloaded.headers) {
-				hdrObj[k.toLowerCase()] = v;
+		const replyPreloadedBinary = (
+			preloaded: PreloadedEdgeResource,
+			fallback: () => void,
+		) => {
+			const sendBytes = (bytes: Uint8Array) => {
+				const hdrObj: Record<string, string> = {};
+				for (const [k, v] of preloaded.headers) {
+					hdrObj[k.toLowerCase()] = v;
+				}
+				if (preloaded.contentType && !hdrObj['content-type']) {
+					hdrObj['content-type'] = preloaded.contentType;
+				}
+				sendReply({
+					type: 'FETCH_BINARY_RESOURCE_RESULT',
+					kind: 'FETCH_BINARY_RESOURCE_RESULT',
+					requestId,
+					ok: true,
+					status: preloaded.status,
+					statusText: 'OK',
+					url: preloaded.url,
+					headers: hdrObj,
+					body: bytes,
+				});
+			};
+			if (preloaded.body) {
+				sendBytes(preloaded.body);
+				return;
 			}
-			if (preloaded.contentType && !hdrObj['content-type']) {
-				hdrObj['content-type'] = preloaded.contentType;
-			}
-			sendReply({
-				type: 'FETCH_BINARY_RESOURCE_RESULT',
-				kind: 'FETCH_BINARY_RESOURCE_RESULT',
-				requestId,
-				ok: true,
-				status: preloaded.status,
-				statusText: 'OK',
-				url: preloaded.url,
-				headers: hdrObj,
-				body: preloaded.body,
+			const reqGen = this.navGeneration;
+			void this.readPreloadedEdgeBody(preloaded).then((bytes) => {
+				if (this.disposed || reqGen !== this.navGeneration) return;
+				if (bytes) {
+					sendBytes(bytes);
+					return;
+				}
+				fallback();
 			});
 		};
 		const dispatchBinaryNetworkFetch = () => {
@@ -5929,7 +6058,7 @@ export class ShadowFrame {
 		if (method.toUpperCase() === 'GET' && body === undefined) {
 			const preloaded = this.getPreloadedEdgeResource(parsedBinUrl.href);
 			if (preloaded) {
-				replyPreloadedBinary(preloaded);
+				replyPreloadedBinary(preloaded, dispatchBinaryNetworkFetch);
 				return;
 			}
 			if (this.activeEdgeBundleNavGen === this.navGeneration) {
@@ -5937,7 +6066,7 @@ export class ShadowFrame {
 				void this.waitForEdgeBundleResource(parsedBinUrl.href).then((hit) => {
 					if (this.disposed || reqGen !== this.navGeneration) return;
 					if (hit) {
-						replyPreloadedBinary(hit);
+						replyPreloadedBinary(hit, dispatchBinaryNetworkFetch);
 						return;
 					}
 					dispatchBinaryNetworkFetch();

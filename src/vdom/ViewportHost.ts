@@ -3115,6 +3115,26 @@ export class ViewportHost {
 		this.nodeAttrKeys.clear();
 	}
 
+	/** Removes a single evicted `blob:` URL entry (e.g. a redirected alias) without revoking a borrowed URL. */
+	evictAssetBlobUrl(absUrl: string): void {
+		if (!absUrl) return;
+		const existing = this.resolvedBlobUrls.get(absUrl);
+		this.resolvedBlobUrls.delete(absUrl);
+		this.pinnedResolvedBlobUrls.delete(absUrl);
+		if (existing && this.borrowedBlobUrls.has(existing)) {
+			let stillReferenced = false;
+			for (const url of this.resolvedBlobUrls.values()) {
+				if (url === existing) {
+					stillReferenced = true;
+					break;
+				}
+			}
+			if (!stillReferenced) {
+				this.borrowedBlobUrls.delete(existing);
+			}
+		}
+	}
+
 	/** Seeds a pre-resolved `blob:` URL (e.g. from `EdgeBundleClient`) into the asset cache. */
 	preloadAssetBlobUrl(
 		absUrl: string,
@@ -3474,8 +3494,11 @@ export class ViewportHost {
 			} else {
 				node.hidePopover?.();
 			}
-		} catch {
-			// Ignore popover state errors on unsupported or detached elements.
+		} catch (err) {
+			console.warn(
+				`[ViewportHost] applyPopoverCommand(${open ? 'show' : 'hide'}, nodeId=${nodeId}) failed:`,
+				err,
+			);
 		}
 	}
 
@@ -7863,6 +7886,7 @@ export class ViewportHost {
 		}
 		let cur: any = rawTarget;
 		let canvasEl: any = null;
+		let skipRootFocus = false;
 		while (cur && cur !== this.shadowRoot && cur !== this.rootEl) {
 			if (cur.nodeType === 1) {
 				const mappedId = this.nodeIds.get(cur);
@@ -7873,19 +7897,31 @@ export class ViewportHost {
 						? (this.nodeTagNames.get(mappedId) ?? '')
 						: '')
 				).toLowerCase();
+				const hasGetAttr = typeof cur.getAttribute === 'function';
 				if (
 					tag === 'input' ||
 					tag === 'textarea' ||
 					tag === 'select' ||
 					tag === 'button' ||
-					(tag === 'a' &&
-						typeof cur.getAttribute === 'function' &&
-						cur.getAttribute('href') !== null) ||
+					(tag === 'a' && hasGetAttr && cur.getAttribute('href') !== null) ||
 					cur.isContentEditable === true ||
-					(typeof cur.getAttribute === 'function' &&
-						cur.getAttribute('tabindex') !== null)
+					(hasGetAttr && cur.getAttribute('tabindex') !== null)
 				) {
 					return;
+				}
+				if (!skipRootFocus && hasGetAttr) {
+					const role = (cur.getAttribute('role') ?? '').trim().toLowerCase();
+					if (
+						role === 'button' ||
+						role === 'tab' ||
+						role === 'switch' ||
+						role === 'combobox' ||
+						cur.getAttribute('aria-haspopup') !== null ||
+						cur.getAttribute('aria-expanded') !== null ||
+						cur.getAttribute('jsaction') !== null
+					) {
+						skipRootFocus = true;
+					}
 				}
 				if (tag === 'canvas' && !canvasEl) {
 					canvasEl = cur;
@@ -7913,6 +7949,7 @@ export class ViewportHost {
 			}
 			return;
 		}
+		if (skipRootFocus) return;
 		this.focusElementSafe(this.rootEl);
 	}
 
