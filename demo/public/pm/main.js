@@ -2371,15 +2371,16 @@ function prewarmShadowRuntime(ctrl) {
 	if (!isShadowEngine()) return;
 	const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
 	prewarmShadowWasm(scope);
+	const standbyCount = navigator.hardwareConcurrency >= 8 ? 2 : 1;
 	if (typeof ctrl?.prewarmShadowPool === 'function') {
 		try {
-			ctrl.prewarmShadowPool(1);
+			ctrl.prewarmShadowPool(standbyCount);
 		} catch {
 			// Ignore prewarm failures; navigation will spawn lazily.
 		}
 	} else if (typeof ctrl?.shadowPool?.prewarm === 'function') {
 		try {
-			ctrl.shadowPool.prewarm(1);
+			ctrl.shadowPool.prewarm(standbyCount);
 		} catch {
 			// Ignore prewarm failures; navigation will spawn lazily.
 		}

@@ -7521,7 +7521,10 @@ export class ViewportHost {
 			if (nodeId <= 0) return;
 			const node = this.getNode(nodeId);
 			if (!node || node.nodeType !== 1) return;
-			if (!node.parentNode) {
+			if (
+				!node.parentNode ||
+				(node as { isConnected?: boolean }).isConnected === false
+			) {
 				this.geometryCache?.clearGeometry(nodeId);
 				this.lastLayoutMetrics.delete(nodeId);
 				return;

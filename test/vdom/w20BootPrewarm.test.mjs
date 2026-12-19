@@ -183,7 +183,7 @@ describe('w20 boot prewarm wiring', () => {
 		assert.match(src, /function prewarmShadowWasm\(scope\)/);
 		assert.match(src, /function prewarmShadowRuntime\(ctrl\)/);
 		assert.match(src, /prewarmShadowWasm\(DIRECTORY\);/);
-		assert.match(src, /ctrl\.prewarmShadowPool\(1\);/);
+		assert.match(src, /ctrl\.prewarmShadowPool\((?:1|standbyCount)\);/);
 		assert.match(src, /prewarmShadowRuntime\(controller\);/);
 
 		const bootIdx = src.indexOf('async function boot()');

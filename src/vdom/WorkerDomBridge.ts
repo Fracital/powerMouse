@@ -3388,6 +3388,25 @@ function deriveBridgeLegacyKeyCode(key?: string, code?: string): number {
 	return 0;
 }
 
+const historyDispatchByObject = new WeakMap<
+	object,
+	{
+		pushState: (
+			state: unknown,
+			unused: string,
+			url?: string | URL | null,
+		) => void;
+		replaceState: (
+			state: unknown,
+			unused: string,
+			url?: string | URL | null,
+		) => void;
+		go: (delta?: number) => void;
+		back: () => void;
+		forward: () => void;
+	}
+>();
+
 const bridgeIdlHandlerStore = new WeakMap<
 	object,
 	Map<string, (ev: VirtualEvent) => void>
@@ -4838,8 +4857,15 @@ export function installWorkerDomGlobals(
 		const allowSameOrigin = !hasSandbox || tokens.has('allow-same-origin');
 		const hasSrcdoc = el.hasAttribute('srcdoc');
 		const rawSrc = (el.getAttribute('src') ?? '').trim();
+		const rawSrcLower = rawSrc.toLowerCase();
 		const isBlankOrSrcdoc =
-			hasSrcdoc || !rawSrc || rawSrc.toLowerCase() === 'about:blank';
+			hasSrcdoc ||
+			!rawSrc ||
+			rawSrcLower === 'about:blank' ||
+			rawSrcLower.startsWith('about:blank#') ||
+			rawSrcLower.startsWith('about:blank?') ||
+			rawSrcLower === 'about:srcdoc' ||
+			rawSrcLower.startsWith('javascript:');
 		const effectiveUrl = hasSrcdoc
 			? 'about:srcdoc'
 			: rawSrc
@@ -6840,6 +6866,84 @@ export function installWorkerDomGlobals(
 		});
 	};
 
+	const pushStateImpl = (
+		state: unknown,
+		_unused: string,
+		url?: string | URL | null,
+	): void => {
+		let nextUrl = currentUrl;
+		if (url !== undefined && url !== null && String(url) !== '') {
+			const resolved = parseUrlSafe(String(url), currentUrl);
+			if (
+				currentOrigin !== 'null' &&
+				resolved.origin !== 'null' &&
+				resolved.origin !== currentOrigin
+			) {
+				throw createBridgeDOMException(
+					`Failed to execute 'pushState' on 'History': cross-origin URL "${resolved.href}"`,
+					'SecurityError',
+				);
+			}
+			nextUrl = resolved.href;
+		}
+		let clonedState: unknown;
+		try {
+			clonedState = safeClone(state);
+		} catch {
+			clonedState = null;
+		}
+		historyStack.length = historyIndex + 1;
+		historyStack.push({ state: clonedState, url: nextUrl });
+		historyIndex = historyStack.length - 1;
+		updateUrlState(nextUrl);
+	};
+	const replaceStateImpl = (
+		state: unknown,
+		_unused: string,
+		url?: string | URL | null,
+	): void => {
+		let nextUrl = currentUrl;
+		if (url !== undefined && url !== null && String(url) !== '') {
+			const resolved = parseUrlSafe(String(url), currentUrl);
+			if (
+				currentOrigin !== 'null' &&
+				resolved.origin !== 'null' &&
+				resolved.origin !== currentOrigin
+			) {
+				throw createBridgeDOMException(
+					`Failed to execute 'replaceState' on 'History': cross-origin URL "${resolved.href}"`,
+					'SecurityError',
+				);
+			}
+			nextUrl = resolved.href;
+		}
+		let clonedState: unknown;
+		try {
+			clonedState = safeClone(state);
+		} catch {
+			clonedState = null;
+		}
+		historyStack[historyIndex] = {
+			state: clonedState,
+			url: nextUrl,
+		};
+		updateUrlState(nextUrl, { replace: true });
+	};
+	const backImpl = (): void => {
+		navigateHistoryIndex(historyIndex - 1);
+	};
+	const forwardImpl = (): void => {
+		navigateHistoryIndex(historyIndex + 1);
+	};
+	const goImpl = (delta = 0): void => {
+		const step = Number(delta) | 0;
+		if (step === 0) {
+			options.onNavigate?.(currentUrl);
+			return;
+		}
+		navigateHistoryIndex(historyIndex + step);
+	};
+
 	const historyObj = {
 		get length() {
 			return historyStack.length;
@@ -6855,76 +6959,74 @@ export function installWorkerDomGlobals(
 				scrollRestoration = value;
 			}
 		},
-		pushState(state: unknown, _unused: string, url?: string | URL | null) {
-			let nextUrl = currentUrl;
-			if (url !== undefined && url !== null && String(url) !== '') {
-				const resolved = parseUrlSafe(String(url), currentUrl);
-				if (
-					currentOrigin !== 'null' &&
-					resolved.origin !== 'null' &&
-					resolved.origin !== currentOrigin
-				) {
-					throw createBridgeDOMException(
-						`Failed to execute 'pushState' on 'History': cross-origin URL "${resolved.href}"`,
-						'SecurityError',
-					);
+		pushState(
+			this: unknown,
+			state: unknown,
+			_unused: string,
+			url?: string | URL | null,
+		) {
+			if (this && typeof this === 'object' && this !== historyObj) {
+				const targetEntry = historyDispatchByObject.get(this);
+				if (targetEntry) {
+					targetEntry.pushState(state, _unused, url);
+					return;
 				}
-				nextUrl = resolved.href;
 			}
-			let clonedState: unknown;
-			try {
-				clonedState = safeClone(state);
-			} catch {
-				clonedState = null;
-			}
-			historyStack.length = historyIndex + 1;
-			historyStack.push({ state: clonedState, url: nextUrl });
-			historyIndex = historyStack.length - 1;
-			updateUrlState(nextUrl);
+			pushStateImpl(state, _unused, url);
 		},
-		replaceState(state: unknown, _unused: string, url?: string | URL | null) {
-			let nextUrl = currentUrl;
-			if (url !== undefined && url !== null && String(url) !== '') {
-				const resolved = parseUrlSafe(String(url), currentUrl);
-				if (
-					currentOrigin !== 'null' &&
-					resolved.origin !== 'null' &&
-					resolved.origin !== currentOrigin
-				) {
-					throw createBridgeDOMException(
-						`Failed to execute 'replaceState' on 'History': cross-origin URL "${resolved.href}"`,
-						'SecurityError',
-					);
+		replaceState(
+			this: unknown,
+			state: unknown,
+			_unused: string,
+			url?: string | URL | null,
+		) {
+			if (this && typeof this === 'object' && this !== historyObj) {
+				const targetEntry = historyDispatchByObject.get(this);
+				if (targetEntry) {
+					targetEntry.replaceState(state, _unused, url);
+					return;
 				}
-				nextUrl = resolved.href;
 			}
-			let clonedState: unknown;
-			try {
-				clonedState = safeClone(state);
-			} catch {
-				clonedState = null;
+			replaceStateImpl(state, _unused, url);
+		},
+		back(this: unknown) {
+			if (this && typeof this === 'object' && this !== historyObj) {
+				const targetEntry = historyDispatchByObject.get(this);
+				if (targetEntry) {
+					targetEntry.back();
+					return;
+				}
 			}
-			historyStack[historyIndex] = {
-				state: clonedState,
-				url: nextUrl,
-			};
-			updateUrlState(nextUrl, { replace: true });
+			backImpl();
 		},
-		back() {
-			navigateHistoryIndex(historyIndex - 1);
-		},
-		forward() {
-			navigateHistoryIndex(historyIndex + 1);
-		},
-		go(delta = 0) {
-			const step = Number(delta) | 0;
-			if (step === 0) {
-				options.onNavigate?.(currentUrl);
-				return;
+		forward(this: unknown) {
+			if (this && typeof this === 'object' && this !== historyObj) {
+				const targetEntry = historyDispatchByObject.get(this);
+				if (targetEntry) {
+					targetEntry.forward();
+					return;
+				}
 			}
-			navigateHistoryIndex(historyIndex + step);
+			forwardImpl();
+		},
+		go(this: unknown, delta = 0) {
+			if (this && typeof this === 'object' && this !== historyObj) {
+				const targetEntry = historyDispatchByObject.get(this);
+				if (targetEntry) {
+					targetEntry.go(delta);
+					return;
+				}
+			}
+			goImpl(delta);
 		},
 	};
+	historyDispatchByObject.set(historyObj, {
+		pushState: pushStateImpl,
+		replaceState: replaceStateImpl,
+		go: goImpl,
+		back: backImpl,
+		forward: forwardImpl,
+	});
 
 	// --- Navigator ---
 	let clipboardText = '';
@@ -13205,6 +13307,7 @@ export function installWorkerDomGlobals(
 			customElementWaiters.clear();
 			perfEntries.length = 0;
 			historyStack.length = 0;
+			historyDispatchByObject.delete(historyObj);
 			platformApis.dispose();
 			graphicsMediaApis.dispose();
 			doc.setCustomElementHooks(null);

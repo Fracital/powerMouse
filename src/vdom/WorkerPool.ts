@@ -730,6 +730,7 @@ export class WorkerPool {
 		(error: Error) => void
 	>();
 	private readonly standbyWorkers: PoolWorkerLike[] = [];
+	private standbyTargetCount = 0;
 
 	private spawnedWorkerCount = 0;
 	private terminatedWorkerCount = 0;
@@ -785,6 +786,10 @@ export class WorkerPool {
 		if (this.disposed) return 0;
 		const requested = Math.max(0, Math.floor(count));
 		if (requested === 0) return 0;
+		this.standbyTargetCount = Math.min(
+			this.maxActiveWorkers,
+			Math.max(this.standbyTargetCount, requested),
+		);
 		const available =
 			this.maxActiveWorkers - (this.slots.size + this.standbyWorkers.length);
 		const toSpawn = Math.min(requested, Math.max(0, available));
@@ -1515,6 +1520,7 @@ export class WorkerPool {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.standbyTargetCount = 0;
 		this.unregisterOomReclaimer();
 		for (const channelId of Array.from(this.channels.keys())) {
 			this.disconnectChannel(channelId);
@@ -1599,6 +1605,7 @@ export class WorkerPool {
 		let worker: PoolWorkerLike;
 		if (claimedStandby) {
 			worker = claimedStandby;
+			this.scheduleStandbyReplenish();
 		} else {
 			worker = this.workerFactory(record.siteKey, {
 				isolation: record.isolation,
@@ -1623,6 +1630,36 @@ export class WorkerPool {
 			this.siteToSlot.set(record.siteKey, id);
 		}
 		record.slotId = id;
+	}
+
+	private scheduleStandbyReplenish(): void {
+		if (
+			this.disposed ||
+			this.standbyTargetCount <= 0 ||
+			this.standbyWorkers.length >= this.standbyTargetCount ||
+			this.activeWorkerCount + this.standbyWorkers.length >=
+				this.maxActiveWorkers
+		) {
+			return;
+		}
+		queueMicrotask(() => {
+			if (
+				this.disposed ||
+				this.standbyTargetCount <= 0 ||
+				this.standbyWorkers.length >= this.standbyTargetCount ||
+				this.activeWorkerCount + this.standbyWorkers.length >=
+					this.maxActiveWorkers
+			) {
+				return;
+			}
+			const worker = this.workerFactory('about:blank', {
+				isolation: 'site',
+				dedicated: false,
+				origin: 'null',
+			});
+			this.spawnedWorkerCount++;
+			this.standbyWorkers.push(worker);
+		});
 	}
 
 	private evictBackgroundSlot(): boolean {
