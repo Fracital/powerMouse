@@ -8141,6 +8141,7 @@ function parseHTMLInto(
 	if (
 		len >= WASM_TOKENIZE_MIN_CHARS &&
 		contextNamespace !== SVG_NS &&
+		!html.includes('<?') &&
 		isVdomCoreWasmReady()
 	) {
 		const tokenBuf = tokenizeHtmlWasm(html);
@@ -8251,8 +8252,25 @@ function parseHTMLInto(
 				continue;
 			}
 
-			// DOCTYPE or processing instruction: <! ... > / <? ... >
-			if (nextCode === 33 || nextCode === 63) {
+			// Bogus comment: <? ... >
+			// Per HTML5 §13.2.5.43 (bogus comment state), `<?...>` produces a
+			// Comment node whose data includes the leading `?`. Lit's ChildPart
+			// template marker relies on `<?lit$...$>`.
+			if (nextCode === 63) {
+				const commentDoc =
+					templateDepth > 0 ? doc._getTemplateContentsOwnerDocument() : doc;
+				const end = html.indexOf('>', pos + 2);
+				if (end < 0) {
+					target.appendChild(commentDoc.createComment(html.slice(pos + 1)));
+					break;
+				}
+				target.appendChild(commentDoc.createComment(html.slice(pos + 1, end)));
+				pos = end + 1;
+				continue;
+			}
+
+			// DOCTYPE or other markup declaration: <! ... >
+			if (nextCode === 33) {
 				const gt = html.indexOf('>', pos + 2);
 				pos = gt >= 0 ? gt + 1 : len;
 				continue;

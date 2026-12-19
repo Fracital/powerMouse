@@ -10020,6 +10020,8 @@ export class ViewportHost {
 				if (
 					type === 'loadedmetadata' ||
 					type === 'loadeddata' ||
+					type === 'canplay' ||
+					type === 'canplaythrough' ||
 					type === 'resize'
 				) {
 					this.priorityLayoutNodeIds.add(nodeId);
@@ -10636,6 +10638,11 @@ export class ViewportHost {
 				this.nodeAttachedMs.set(nodeId, msId);
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
+				this.priorityLayoutNodeIds.add(nodeId);
+				this.queueMediaAncestorsPriority(el);
+				if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
+					this.syncDirtyLayouts(true);
+				}
 				elWithSrc.src = blobUrl;
 				return;
 			}
@@ -10651,6 +10658,11 @@ export class ViewportHost {
 				}
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
+				this.priorityLayoutNodeIds.add(nodeId);
+				this.queueMediaAncestorsPriority(el);
+				if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
+					this.syncDirtyLayouts(true);
+				}
 				const mediaEl = el as unknown as {
 					play?: () => Promise<void>;
 					muted?: boolean;
@@ -10753,6 +10765,11 @@ export class ViewportHost {
 				}
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
+				this.priorityLayoutNodeIds.add(nodeId);
+				this.queueMediaAncestorsPriority(el);
+				if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
+					this.syncDirtyLayouts(true);
+				}
 				const mediaEl = el as unknown as { load?: () => void };
 				if (typeof mediaEl.load === 'function') {
 					mediaEl.load();

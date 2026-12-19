@@ -7285,6 +7285,18 @@ export function installWorkerDomGlobals(
 				return entry.startTime;
 			}
 		}
+		if (Object.prototype.hasOwnProperty.call(legacyPerformanceTiming, name)) {
+			const raw = (legacyPerformanceTiming as Record<string, unknown>)[name];
+			if (typeof raw === 'number') {
+				return name === 'navigationStart' ? 0 : Math.max(0, raw - timeOrigin);
+			}
+		}
+		if (Object.prototype.hasOwnProperty.call(navTimingEntry, name)) {
+			const raw = (navTimingEntry as unknown as Record<string, unknown>)[name];
+			if (typeof raw === 'number') {
+				return Math.max(0, raw);
+			}
+		}
 		throw createBridgeDOMException(
 			`Performance mark "${name}" does not exist`,
 			'SyntaxError',
@@ -8416,16 +8428,23 @@ export function installWorkerDomGlobals(
 				}
 				if (this.lastStates.has(el)) return;
 				const measuredNow = doc._readGeometry(el.nodeId) !== null;
-				if (!measuredNow && !force && options.onObserveLayout) {
+				const rootMeasuredNow =
+					!(this.root instanceof VirtualElement) ||
+					doc._readGeometry(this.root.nodeId) !== null;
+				if (
+					(!measuredNow || !rootMeasuredNow) &&
+					!force &&
+					options.onObserveLayout
+				) {
 					// Wait for the next host LAYOUT_SYNC flush (which calls
 					// _checkChanges and clears this timer) before falling back to
-					// an unmeasured 0x0 entry after 120ms.
+					// an unmeasured 0x0 entry after 500ms.
 					const fallback = setTimeout(() => {
 						this.pendingInitialTimers.delete(el);
 						if (!this.lastStates.has(el)) {
 							deliverInitial(true);
 						}
-					}, 120);
+					}, 500);
 					if (
 						typeof (fallback as unknown as { unref?: () => void }).unref ===
 						'function'
@@ -8479,6 +8498,16 @@ export function installWorkerDomGlobals(
 				const areaZero =
 					entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
 				const prev = this.lastStates.get(el);
+				const rootMeasured =
+					!(this.root instanceof VirtualElement) ||
+					doc._readGeometry(this.root.nodeId) !== null;
+				if (
+					!prev &&
+					this.pendingInitialTimers.has(el) &&
+					(!measured || !rootMeasured)
+				) {
+					continue;
+				}
 				const becameMeasured = Boolean(prev && !prev.measured && measured);
 				const becameNonZero = Boolean(prev && prev.areaZero && !areaZero);
 				if (
