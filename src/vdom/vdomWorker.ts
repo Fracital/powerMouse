@@ -1218,7 +1218,10 @@ function findDeclarationEnd(src: string, start: number): number {
  * `import()`) into an async function body that uses injected `exports`,
  * `__import(spec)`, and `__importMeta`.
  */
-function transformEsmToAsyncBody(code: string): string {
+function transformEsmToAsyncBody(
+	code: string,
+	collectedSpecifiers?: Set<string>,
+): string {
 	const len = code.length;
 	let out = '';
 	let i = 0;
@@ -1393,6 +1396,20 @@ function transformEsmToAsyncBody(code: string): string {
 					if (nextCh === "'" || nextCh === '"') {
 						const strEnd = readStringLiteralEnd(code, afterWs);
 						const specLit = code.slice(afterWs, strEnd);
+						if (collectedSpecifiers) {
+							try {
+								const parsed = JSON.parse(
+									specLit.startsWith("'")
+										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+										: specLit,
+								);
+								if (typeof parsed === 'string' && parsed) {
+									collectedSpecifiers.add(parsed);
+								}
+							} catch {
+								// Ignore dynamic or unusual escapes.
+							}
+						}
 						let stmtEnd = skipImportAttributes(code, strEnd);
 						if (code[stmtEnd] === ';') stmtEnd++;
 						out += `await __import(${specLit});`;
@@ -1406,6 +1423,20 @@ function transformEsmToAsyncBody(code: string): string {
 					if (fromMatch) {
 						const clause = code.slice(afterWs, fromMatch.fromStart).trim();
 						const specLit = fromMatch.specLiteral;
+						if (collectedSpecifiers) {
+							try {
+								const parsed = JSON.parse(
+									specLit.startsWith("'")
+										? `"${specLit.slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`
+										: specLit,
+								);
+								if (typeof parsed === 'string' && parsed) {
+									collectedSpecifiers.add(parsed);
+								}
+							} catch {
+								// Ignore dynamic or unusual escapes.
+							}
+						}
 						const tmp = `__stomp_m${tempCounter++}`;
 						out += rewriteImportClause(clause, specLit, tmp);
 						i = fromMatch.end;
@@ -2932,10 +2963,15 @@ function getSkipScriptKeysFromState(
 		return state.executedScripts;
 	}
 	if (heap && typeof heap === 'object' && Array.isArray(heap.pureDataScripts)) {
+		const hasGlobals = Boolean(
+			state.globals && Object.keys(state.globals).length > 0,
+		);
 		const allowed = new Set(
 			heap.pureDataScripts.filter((k): k is string => typeof k === 'string'),
 		);
-		return state.executedScripts.filter((k) => allowed.has(k));
+		return state.executedScripts.filter(
+			(k) => allowed.has(k) && (hasGlobals || !k.startsWith('inline:')),
+		);
 	}
 	return [];
 }
@@ -3027,6 +3063,7 @@ export class VdomWorkerRuntime {
 	private isParsingHtml = false;
 	private loadGeneration = 0;
 	private readonly currentScriptStack: VirtualElement[] = [];
+	private currentScriptExecGen = 0;
 
 	private readonly iframeNodes = new Map<number, IframeTrackEntry>();
 	private readonly emittedShadowRoots = new Set<number>();
@@ -3062,6 +3099,7 @@ export class VdomWorkerRuntime {
 		}
 	>();
 	private readonly pendingAdoptedSheetSyncs = new Set<object>();
+	private adoptedStyleSheetsDirty = false;
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
 	private orderedDynamicScripts: Array<{
@@ -5394,6 +5432,9 @@ export class VdomWorkerRuntime {
 			onFlushMutations: () => this.flushMutations(),
 			onObserveLayout: (nodeId, observe) => {
 				if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
+				if (observe) {
+					this.flushMutations();
+				}
 				this.send(
 					WIRE_OP.CUSTOM,
 					{
@@ -5900,7 +5941,19 @@ export class VdomWorkerRuntime {
 		this.scheduleMutationFlush();
 	}
 
+	private scheduleAdoptedStyleSheetsSync(): void {
+		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
+		this.adoptedStyleSheetsDirty = true;
+		this.scheduleMutationFlush();
+	}
+
 	private drainPendingAdoptedSheetSyncs(): void {
+		if (this.adoptedStyleSheetsDirty) {
+			this.adoptedStyleSheetsDirty = false;
+			this.pendingAdoptedSheetSyncs.clear();
+			this.syncAdoptedStyleSheets();
+			return;
+		}
 		if (this.pendingAdoptedSheetSyncs.size === 0) return;
 		const sheets = Array.from(this.pendingAdoptedSheetSyncs);
 		this.pendingAdoptedSheetSyncs.clear();
@@ -5922,7 +5975,7 @@ export class VdomWorkerRuntime {
 		this.syncAdoptedSheetForTargets(sheet, activeTargets);
 	}
 
-	private syncAdoptedStyleSheets(): void {
+	private syncAdoptedStyleSheets(flushNow = false): void {
 		if (!this.styleEngine || !this.mutationRing || !this.doc) return;
 		const targets = this.collectAllAdoptedSheetTargets();
 		for (const [sheet, bindings] of Array.from(
@@ -5946,13 +5999,15 @@ export class VdomWorkerRuntime {
 		for (const [sheet, activeTargets] of targets.entries()) {
 			this.syncAdoptedSheetForTargets(sheet, activeTargets);
 		}
-		this.flushMutations();
+		if (flushNow) {
+			this.flushMutations();
+		}
 	}
 
 	private installAdoptedStyleSheetsBridge(g: Record<string, unknown>): void {
 		const doc = this.doc;
 		if (!doc) return;
-		const notifyAdopted = () => this.syncAdoptedStyleSheets();
+		const notifyAdopted = () => this.scheduleAdoptedStyleSheetsSync();
 		let adoptedList: unknown[] = createObservableAdoptedStyleSheets(
 			Array.isArray(doc.adoptedStyleSheets) ? doc.adoptedStyleSheets : [],
 			notifyAdopted,
@@ -5966,11 +6021,11 @@ export class VdomWorkerRuntime {
 					toSheetArray(value),
 					notifyAdopted,
 				);
-				this.syncAdoptedStyleSheets();
+				this.scheduleAdoptedStyleSheetsSync();
 			},
 		});
 		doc.setShadowAdoptedStyleSheetsHook(() => {
-			this.syncAdoptedStyleSheets();
+			this.scheduleAdoptedStyleSheetsSync();
 		});
 
 		const BaseCtor = g.CSSStyleSheet as
@@ -6425,10 +6480,7 @@ export class VdomWorkerRuntime {
 		if (msg.initialLocalStorage) {
 			this.applySeedLocalStorage(this.origin, msg.initialLocalStorage);
 		}
-		const allowSloppyScripts =
-			typeof WorkerGlobalScope !== 'undefined' &&
-			typeof self !== 'undefined' &&
-			self instanceof WorkerGlobalScope;
+		const allowSloppyScripts = true;
 		const initOrigin = this.origin;
 		this.realm = new StompRealm({
 			id: this.instanceId,
@@ -6510,8 +6562,18 @@ export class VdomWorkerRuntime {
 		this.ssrLoadFired = false;
 		this.installedMatchMediaFn = null;
 		if (msg.url) {
+			const lowerUrl = msg.url.trim().toLowerCase();
 			this.url = msg.url;
-			this.origin = deriveOrigin(msg.url);
+			if (
+				(lowerUrl === 'about:srcdoc' || lowerUrl === 'about:blank') &&
+				this.isChildFrame &&
+				this.parentOrigin &&
+				this.parentOrigin !== 'null'
+			) {
+				this.origin = this.parentOrigin;
+			} else {
+				this.origin = deriveOrigin(msg.url);
+			}
 		}
 		if (typeof msg.initialCookies === 'string') {
 			this.initialCookies = msg.initialCookies;
@@ -6522,6 +6584,7 @@ export class VdomWorkerRuntime {
 		this.adoptedSheetBindings.clear();
 		this.hostExtendedLayout.clear();
 		this.pendingAdoptedSheetSyncs.clear();
+		this.adoptedStyleSheetsDirty = false;
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();
@@ -6632,10 +6695,7 @@ export class VdomWorkerRuntime {
 		if (msg.initialLocalStorage) {
 			this.applySeedLocalStorage(this.origin, msg.initialLocalStorage);
 		}
-		const allowSloppyScripts =
-			typeof WorkerGlobalScope !== 'undefined' &&
-			typeof self !== 'undefined' &&
-			self instanceof WorkerGlobalScope;
+		const allowSloppyScripts = true;
 		const loadOrigin = this.origin;
 		this.realm = new StompRealm({
 			id: this.instanceId,
@@ -6687,7 +6747,7 @@ export class VdomWorkerRuntime {
 		const generation = this.loadGeneration;
 		const docRec = this.doc as unknown as Record<string, unknown>;
 		docRec.readyState = 'loading';
-		docRec.currentScript = null;
+		this.domBridge?.setCurrentScript(null);
 
 		this.send(
 			WIRE_OP.CUSTOM,
@@ -7201,7 +7261,27 @@ export class VdomWorkerRuntime {
 		if (isRawJsonObjectPayload(source)) {
 			return;
 		}
-		const transformed = transformEsmToAsyncBody(source);
+		const staticSpecs = new Set<string>();
+		const transformed = transformEsmToAsyncBody(source, staticSpecs);
+		// Kick off parallel preloads for static imports/re-exports before awaiting
+		// evaluation order sequentially so module graphs do not serialize on RTT.
+		if (staticSpecs.size > 0) {
+			for (const spec of staticSpecs) {
+				try {
+					const resolved = this.resolveModuleSpecifier(spec, moduleUrl);
+					if (
+						resolved &&
+						!this.moduleCache.has(resolved) &&
+						!this.modulePending.has(resolved) &&
+						/^https?:\/\//i.test(resolved)
+					) {
+						void this.preloadResource(resolved, 'script');
+					}
+				} catch {
+					// Ignore unresolvable specifier; evaluation will report the real error.
+				}
+			}
+		}
 		let modPromise: Promise<void> | null = null;
 		const ctxKey = '__stompModCtx__';
 
@@ -7261,9 +7341,16 @@ export class VdomWorkerRuntime {
 			this.url,
 		);
 		if (this.skipScriptKeys.has(scriptKey)) {
-			return;
+			const needsGlobalEnv =
+				!srcAttr &&
+				/\bGLOBAL_ENV\s*=/.test(code) &&
+				!(this.realm.globalThis as Record<string, unknown>).GLOBAL_ENV;
+			if (!needsGlobalEnv) {
+				return;
+			}
 		}
 		// Module scripts have document.currentScript === null per HTML spec.
+		this.currentScriptExecGen++;
 		this.domBridge?.setCurrentScript(null);
 		const exportsObj: Record<string, unknown> = {};
 		this.moduleCache.set(moduleUrl, exportsObj);
@@ -7658,7 +7745,13 @@ export class VdomWorkerRuntime {
 			this.url,
 		);
 		if (this.skipScriptKeys.has(scriptKey)) {
-			return;
+			const needsGlobalEnv =
+				!srcAttr &&
+				/\bGLOBAL_ENV\s*=/.test(code) &&
+				!(this.realm.globalThis as Record<string, unknown>).GLOBAL_ENV;
+			if (!needsGlobalEnv) {
+				return;
+			}
 		}
 		let execCode = code;
 		if (this.ssrSuspendMode) {
@@ -7676,6 +7769,7 @@ export class VdomWorkerRuntime {
 				execCode = code;
 			}
 		}
+		const execGen = ++this.currentScriptExecGen;
 		this.currentScriptStack.push(scriptEl);
 		this.domBridge.setCurrentScript(scriptEl);
 		let shouldRetryAsModule = false;
@@ -7707,7 +7801,29 @@ export class VdomWorkerRuntime {
 				this.currentScriptStack.length > 0
 					? this.currentScriptStack[this.currentScriptStack.length - 1]
 					: null;
-			this.domBridge?.setCurrentScript(prev);
+			if (prev !== null) {
+				this.domBridge?.setCurrentScript(prev);
+			} else {
+				// Keep currentScript set across the microtask checkpoint so
+				// async module bootstraps (e.g. Turbopack registerChunk awaiting
+				// already-loaded otherChunks) still observe the executing script.
+				const bridge = this.domBridge;
+				let hops = 12;
+				const tick = (): void => {
+					if (--hops > 0) {
+						queueMicrotask(tick);
+						return;
+					}
+					if (
+						!this.disposed &&
+						this.currentScriptExecGen === execGen &&
+						this.currentScriptStack.length === 0
+					) {
+						bridge?.setCurrentScript(null);
+					}
+				};
+				queueMicrotask(tick);
+			}
 		}
 		if (shouldRetryAsModule) {
 			void this.runModuleScriptElement(
@@ -7957,26 +8073,34 @@ export class VdomWorkerRuntime {
 				}
 				const prevSheetId = this.styleSheetIds.get(linkEl.nodeId);
 				if (prevSheetId !== undefined) {
-					this.styleEngine.removeStylesheet(prevSheetId);
+					if (prevSheetId < 0x40000000) {
+						this.styleEngine.removeStylesheet(prevSheetId);
+					}
 					this.pushMutation({
 						op: MUTATION_OP.SET_SHEET,
 						sheetId: prevSheetId,
 						cssText: '',
 					});
 				}
-				const { sheetId } = this.styleEngine.addStylesheet(cssText, {
-					baseUrl: resolvedUrl,
-					namespaceCustomProps: true,
-					scopeViewportUnits: true,
-				});
-				this.styleSheetIds.set(linkEl.nodeId, sheetId);
-				const safeBase = resolvedUrl.replace(/\*\//g, '%2A/');
 				const rootNode = linkEl.getRootNode();
+				const isShadowSheet =
+					rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0;
+				let sheetId: number;
 				let srPrefix = '';
-				if (rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0) {
+				if (isShadowSheet) {
+					// ShadowRoot stylesheets must not pollute light-DOM styleEngine.
+					sheetId = this.nextShadowSheetId++;
 					this.ensureShadowRootEmitted(rootNode);
 					srPrefix = `/*@stomp-sr:${rootNode.nodeId}*/\n`;
+				} else {
+					sheetId = this.styleEngine.addStylesheet(cssText, {
+						baseUrl: resolvedUrl,
+						namespaceCustomProps: true,
+						scopeViewportUnits: true,
+					}).sheetId;
 				}
+				this.styleSheetIds.set(linkEl.nodeId, sheetId);
+				const safeBase = resolvedUrl.replace(/\*\//g, '%2A/');
 				this.pushMutation({
 					op: MUTATION_OP.SET_SHEET,
 					sheetId,
@@ -8189,6 +8313,7 @@ export class VdomWorkerRuntime {
 			},
 			onObserveReconnect: (el) => {
 				if (this.disposed || el.nodeId <= 0) return;
+				if (!this.domBridge?.isLayoutObserved?.(el.nodeId)) return;
 				this.send(
 					WIRE_OP.CUSTOM,
 					{
@@ -8351,6 +8476,8 @@ export class VdomWorkerRuntime {
 							twist: (msg as { twist?: number }).twist,
 							pointerLockNodeId: msg.pointerLockNodeId,
 							fullscreenNodeId: msg.fullscreenNodeId,
+							relatedTargetNodeId: (msg as { relatedTargetNodeId?: number })
+								.relatedTargetNodeId,
 							selectionStart: (msg as { selectionStart?: number })
 								.selectionStart,
 							selectionEnd: (msg as { selectionEnd?: number }).selectionEnd,
@@ -8973,6 +9100,7 @@ export class VdomWorkerRuntime {
 			if (
 				!this.disposed &&
 				(this.pendingMutationCount > 0 ||
+					this.adoptedStyleSheetsDirty ||
 					this.pendingAdoptedSheetSyncs.size > 0 ||
 					this.pendingAdSlots.length > 0)
 			) {
@@ -9129,11 +9257,19 @@ export class VdomWorkerRuntime {
 			}
 			case 'insertBefore': {
 				this.ensureParentShadowRootEmitted(ev.parentId);
+				let resolvedRefId = ev.refId;
+				if (resolvedRefId > 0 && this.doc) {
+					let refNode = this.doc.getNodeById(resolvedRefId);
+					while (refNode && refNode.nodeType === 8) {
+						refNode = refNode.nextSibling;
+					}
+					resolvedRefId = refNode ? refNode.nodeId : 0;
+				}
 				this.pushMutation({
 					op: MUTATION_OP.INSERT_BEFORE,
 					parentId: ev.parentId,
 					childId: ev.childId,
-					refId: ev.refId,
+					refId: resolvedRefId,
 				});
 				this.inspectInsertedNode(ev.parentId, ev.childId);
 				break;
@@ -9160,7 +9296,9 @@ export class VdomWorkerRuntime {
 					}
 					const removedSheetId = this.styleSheetIds.get(nid);
 					if (removedSheetId !== undefined) {
-						this.styleEngine?.removeStylesheet(removedSheetId);
+						if (removedSheetId < 0x40000000) {
+							this.styleEngine?.removeStylesheet(removedSheetId);
+						}
 						this.styleSheetIds.delete(nid);
 						this.pushMutation({
 							op: MUTATION_OP.SET_SHEET,
@@ -9389,7 +9527,9 @@ export class VdomWorkerRuntime {
 		const prevSheetId = this.styleSheetIds.get(styleEl.nodeId);
 		if (!css.trim()) {
 			if (prevSheetId !== undefined) {
-				this.styleEngine.removeStylesheet(prevSheetId);
+				if (prevSheetId < 0x40000000) {
+					this.styleEngine.removeStylesheet(prevSheetId);
+				}
 				this.pushMutation({
 					op: MUTATION_OP.SET_SHEET,
 					sheetId: prevSheetId,
@@ -9400,7 +9540,9 @@ export class VdomWorkerRuntime {
 		}
 
 		if (prevSheetId !== undefined) {
-			this.styleEngine.removeStylesheet(prevSheetId);
+			if (prevSheetId < 0x40000000) {
+				this.styleEngine.removeStylesheet(prevSheetId);
+			}
 			this.pushMutation({
 				op: MUTATION_OP.SET_SHEET,
 				sheetId: prevSheetId,
@@ -9411,18 +9553,22 @@ export class VdomWorkerRuntime {
 		const styleBaseUrl = readySrc
 			? resolveUrlAgainst(readySrc, this.url)
 			: this.url;
-		const { sheetId } = this.styleEngine.addStylesheet(css, {
-			baseUrl: styleBaseUrl,
-			namespaceCustomProps: true,
-			scopeViewportUnits: true,
-		});
-		this.styleSheetIds.set(styleEl.nodeId, sheetId);
 		const rootNode = styleEl.getRootNode();
+		const isShadowSheet =
+			rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0;
+		const sheetId = isShadowSheet
+			? this.nextShadowSheetId++
+			: this.styleEngine.addStylesheet(css, {
+					baseUrl: styleBaseUrl,
+					namespaceCustomProps: true,
+					scopeViewportUnits: true,
+				}).sheetId;
+		this.styleSheetIds.set(styleEl.nodeId, sheetId);
 		let emittedCss =
 			styleBaseUrl && styleBaseUrl !== this.url
 				? `/*@stomp-base:${styleBaseUrl.replace(/\*\//g, '%2A/')}*/\n${css}`
 				: css;
-		if (rootNode instanceof VirtualShadowRoot && rootNode.nodeId > 0) {
+		if (isShadowSheet) {
 			this.ensureShadowRootEmitted(rootNode);
 			emittedCss = `/*@stomp-sr:${rootNode.nodeId}*/\n${emittedCss}`;
 		}
@@ -9448,6 +9594,7 @@ export class VdomWorkerRuntime {
 		this.windowObject = null;
 		this.windowDispatchEvent = null;
 		this.currentScriptStack.length = 0;
+		this.currentScriptExecGen++;
 		if (this.doc) {
 			this.doc.setMutationSink(null);
 			this.doc.dispose();
@@ -9494,6 +9641,7 @@ export class VdomWorkerRuntime {
 		this.adoptedSheetBindings.clear();
 		this.hostExtendedLayout.clear();
 		this.pendingAdoptedSheetSyncs.clear();
+		this.adoptedStyleSheetsDirty = false;
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
 		this.executedScriptKeys.clear();

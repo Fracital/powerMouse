@@ -4755,7 +4755,7 @@ export class ShadowFrame {
 						nodeId,
 						src,
 						srcdoc,
-						src || 'about:srcdoc',
+						src || (srcdoc ? this.urlValue || 'about:srcdoc' : 'about:srcdoc'),
 						sendChildLoad,
 					);
 				} else if (Number.isFinite(nodeId)) {
@@ -5031,11 +5031,11 @@ export class ShadowFrame {
 							? frame.payload.kind
 							: '';
 				if (customKind === 'OBSERVE_LAYOUT') {
-					this.viewport.flush();
 					const nodeId = Number(frame.payload.nodeId);
 					if (Number.isFinite(nodeId) && nodeId > 0) {
 						this.viewport.observeLayout(nodeId);
 					}
+					this.viewport.flush();
 				} else if (customKind === 'UNOBSERVE_LAYOUT') {
 					const nodeId = Number(frame.payload.nodeId);
 					if (Number.isFinite(nodeId) && nodeId > 0) {
@@ -6773,6 +6773,79 @@ export class ShadowFrame {
 				});
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
+				decoded.payload?.kind === 'OBSERVE_LAYOUT'
+			) {
+				const obsNodeId = Number(decoded.payload.nodeId);
+				if (Number.isFinite(obsNodeId) && obsNodeId > 0) {
+					childViewport.observeLayout(obsNodeId);
+				}
+				childViewport.flush();
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				decoded.payload?.kind === 'UNOBSERVE_LAYOUT'
+			) {
+				const obsNodeId = Number(decoded.payload.nodeId);
+				if (Number.isFinite(obsNodeId) && obsNodeId > 0) {
+					childViewport.unobserveLayout(obsNodeId);
+				}
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				decoded.payload?.kind === 'FOCUS_CMD'
+			) {
+				childViewport.flush();
+				const focusNodeId = Number(decoded.payload.nodeId);
+				if (Number.isFinite(focusNodeId) && focusNodeId > 0) {
+					childViewport.applyFocusCommand(
+						focusNodeId,
+						Boolean(decoded.payload.focused),
+					);
+				}
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				decoded.payload?.kind === 'VALUE_SYNC'
+			) {
+				const valNodeId = Number(decoded.payload.nodeId);
+				if (
+					Number.isFinite(valNodeId) &&
+					valNodeId > 0 &&
+					typeof decoded.payload.value === 'string'
+				) {
+					childViewport.applyValueSync(valNodeId, decoded.payload.value);
+				}
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				decoded.payload?.kind === 'COOKIE_CHANGE'
+			) {
+				const cookie =
+					typeof decoded.payload.cookie === 'string'
+						? decoded.payload.cookie
+						: '';
+				const rawCookie =
+					typeof decoded.payload.rawCookie === 'string'
+						? decoded.payload.rawCookie
+						: undefined;
+				this.currentCookies = cookie;
+				this.onCookieChange?.(cookie, rawCookie);
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
+				decoded.payload?.kind === 'LOCAL_STORAGE_CHANGE'
+			) {
+				const lsOrigin =
+					typeof decoded.payload.origin === 'string' && decoded.payload.origin
+						? decoded.payload.origin
+						: this.originValue;
+				const lsKey =
+					typeof decoded.payload.key === 'string' ? decoded.payload.key : null;
+				const lsVal =
+					typeof decoded.payload.value === 'string'
+						? decoded.payload.value
+						: null;
+				if (lsOrigin && lsOrigin !== 'null') {
+					this.recordLocalStorageEntry(lsOrigin, lsKey, lsVal);
+					this.onLocalStorageChange?.(lsOrigin, lsKey, lsVal);
+				}
+			} else if (
+				decoded.opcode === WIRE_OP.CUSTOM &&
 				decoded.payload?.kind === 'WINDOW_OPEN'
 			) {
 				this.onOpen?.({
@@ -6979,7 +7052,12 @@ export class ShadowFrame {
 		sendLoad: (html: string, targetUrl: string) => void,
 	): void {
 		if (srcdoc) {
-			sendLoad(srcdoc, childUrl || 'about:srcdoc');
+			sendLoad(
+				srcdoc,
+				childUrl && childUrl !== 'about:srcdoc' && childUrl !== 'about:blank'
+					? childUrl
+					: this.urlValue || 'about:srcdoc',
+			);
 			return;
 		}
 		let trimmed = src.trim();

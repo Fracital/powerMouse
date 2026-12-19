@@ -441,3 +441,169 @@ test('WorkerPool.evictDeadSlot notifies sibling tabs sharing the same worker slo
 	assert.deepEqual(notified, [['tab-b', 'oom']]);
 	pool.dispose();
 });
+
+test('ViewportHost.syncDirtyLayouts prioritizes up to 6 ancestors above <video> and observeLayout flushes with pending empty', () => {
+	const env = makeMockHostEnv();
+	const synced = [];
+	const vp = new ViewportHost(env.hostEl, {
+		instanceId: 'vp-wave3b-shorts',
+		hostDocument: env.hostDoc,
+		baseUrl: 'https://www.youtube.com/',
+		onLayoutSync: (entries) => synced.push(...entries),
+	});
+
+	// Build chain: #shorts-player (2) -> .html5-video-container (3) -> <video> (4)
+	vp.enqueue([
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 1, tagName: 'div' },
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 2, tagName: 'div' },
+		{ op: MUTATION_OP.SET_ATTR, nodeId: 2, name: 'id', value: 'shorts-player' },
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 3, tagName: 'div' },
+		{ op: MUTATION_OP.CREATE_EL, nodeId: 4, tagName: 'video' },
+		{ op: MUTATION_OP.APPEND, parentId: 0, childId: 1 },
+		{ op: MUTATION_OP.APPEND, parentId: 1, childId: 2 },
+		{ op: MUTATION_OP.APPEND, parentId: 2, childId: 3 },
+		{ op: MUTATION_OP.APPEND, parentId: 3, childId: 4 },
+	]);
+	vp.flush();
+
+	const rootEl = env.shadowRoot.children.find((el) => el.tagName === 'DIV');
+	const wrapperEl = rootEl.children.find((el) => el.tagName === 'DIV');
+	const shortsPlayerEl = wrapperEl.children[0];
+	shortsPlayerEl.getBoundingClientRect = () => ({
+		x: 457,
+		y: 113,
+		left: 457,
+		top: 113,
+		right: 798,
+		bottom: 720,
+		width: 341,
+		height: 607,
+	});
+	const videoContainerEl = shortsPlayerEl.children[0];
+	videoContainerEl.getBoundingClientRect = () => ({
+		x: 457,
+		y: 113,
+		left: 457,
+		top: 113,
+		right: 798,
+		bottom: 113,
+		width: 341,
+		height: 0,
+	});
+
+	synced.length = 0;
+	// Mark video dirty and flush; grandparent #shorts-player (2) MUST be measured.
+	vp.enqueue([
+		{ op: MUTATION_OP.SET_ATTR, nodeId: 4, name: 'data-dirty', value: '1' },
+	]);
+	vp.flush();
+	const shortsEntry = synced.find((e) => e.nodeId === 2);
+	assert.ok(
+		shortsEntry && shortsEntry.height === 607,
+		`Expected grandparent #shorts-player height 607, got ${JSON.stringify(shortsEntry)}`,
+	);
+
+	// observeLayout with pending empty must still measure on flush().
+	synced.length = 0;
+	vp.enqueue([{ op: MUTATION_OP.CREATE_EL, nodeId: 50, tagName: 'img' }]);
+	vp.enqueue([{ op: MUTATION_OP.APPEND, parentId: 0, childId: 50 }]);
+	vp.flush();
+	const imgEl = rootEl.children.find((el) => el.tagName === 'IMG');
+	imgEl.getBoundingClientRect = () => ({
+		x: 10,
+		y: 20,
+		left: 10,
+		top: 20,
+		right: 46,
+		bottom: 56,
+		width: 36,
+		height: 36,
+	});
+	synced.length = 0;
+	vp.observeLayout(50);
+	vp.flush();
+	const imgEntry = synced.find((e) => e.nodeId === 50);
+	assert.ok(
+		imgEntry && imgEntry.width === 36 && imgEntry.height === 36,
+		`Expected observeLayout + flush() to measure 36x36 img, got ${JSON.stringify(imgEntry)}`,
+	);
+	vp.dispose();
+});
+
+test('BridgeIntersectionObserver re-fires when geometry arrives and BridgeHTMLImageElement width/height reads measured layout', async () => {
+	const result = await esbuild.build({
+		stdin: {
+			contents: `
+				export { VirtualDocument } from './src/vdom/VirtualDOM.ts';
+				export { createHtmlElementForTag } from './src/vdom/mdnHtmlElements.ts';
+				export { installWorkerDomGlobals } from './src/vdom/WorkerDomBridge.ts';
+			`,
+			resolveDir: process.cwd(),
+			loader: 'ts',
+		},
+		bundle: true,
+		format: 'esm',
+		platform: 'node',
+		write: false,
+	});
+	const b64 = Buffer.from(result.outputFiles[0].text, 'utf8').toString(
+		'base64',
+	);
+	const mod = await import(`data:text/javascript;base64,${b64}`);
+	const doc = new mod.VirtualDocument();
+	const html = doc.createElement('html');
+	const body = doc.createElement('body');
+	html.appendChild(body);
+	doc.appendChild(html);
+
+	const geomMap = new Map();
+	doc._readGeometry = (id) => geomMap.get(id) ?? null;
+	const target = {};
+	const observed = [];
+	const handle = mod.installWorkerDomGlobals(target, {
+		doc,
+		url: 'https://www.youtube.com/shorts',
+		origin: 'https://www.youtube.com',
+		onObserveLayout: (nodeId, obs) => observed.push([nodeId, obs]),
+	});
+	const img = doc.createElement('img');
+	doc.body.appendChild(img);
+
+	const calls = [];
+	const io = new target.IntersectionObserver((entries) => {
+		for (const e of entries) {
+			calls.push({
+				w: e.boundingClientRect.width,
+				h: e.boundingClientRect.height,
+				isIntersecting: e.isIntersecting,
+			});
+		}
+	});
+	io.observe(img);
+	assert.equal(handle.isLayoutObserved(img.nodeId), true);
+	await new Promise((r) => setTimeout(r, 15));
+	// Before LAYOUT_SYNC arrives, ytCoreImageHost must NOT receive a premature 0x0 entry.
+	assert.equal(calls.length, 0);
+
+	geomMap.set(img.nodeId, {
+		x: 16,
+		y: 620,
+		left: 16,
+		top: 620,
+		right: 52,
+		bottom: 656,
+		width: 36,
+		height: 36,
+	});
+	handle.notifyLayoutChanged();
+	await new Promise((r) => setTimeout(r, 20));
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].w, 36);
+	assert.equal(calls[0].h, 36);
+	assert.equal(calls[0].isIntersecting, true);
+	assert.equal(img.width, 36);
+	assert.equal(img.height, 36);
+	io.disconnect();
+	assert.equal(handle.isLayoutObserved(img.nodeId), false);
+	handle.dispose();
+});

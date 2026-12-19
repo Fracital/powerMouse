@@ -1508,13 +1508,17 @@ function installElementProtoParity(
 			return this.innerHTML ?? '';
 		},
 	);
-	defineNativeMethod(
-		elProto,
-		'setHTMLUnsafe',
-		function setHTMLUnsafe(this: { innerHTML?: string }, html: string) {
-			this.innerHTML = String(html);
-		},
-	);
+	if (
+		typeof (elProto as { setHTMLUnsafe?: unknown }).setHTMLUnsafe !== 'function'
+	) {
+		defineNativeMethod(
+			elProto,
+			'setHTMLUnsafe',
+			function setHTMLUnsafe(this: { innerHTML?: string }, html: string) {
+				this.innerHTML = String(html);
+			},
+		);
+	}
 	defineNativeMethod(
 		elProto,
 		'setHTML',
@@ -3429,13 +3433,18 @@ export function installWorkerBrowserParityApis(
 				return this.innerHTML ?? '';
 			},
 		);
-		defineNativeMethod(
-			shadowProto,
-			'setHTMLUnsafe',
-			function setHTMLUnsafe(this: { innerHTML?: string }, html: string) {
-				this.innerHTML = String(html);
-			},
-		);
+		if (
+			typeof (shadowProto as { setHTMLUnsafe?: unknown }).setHTMLUnsafe !==
+			'function'
+		) {
+			defineNativeMethod(
+				shadowProto,
+				'setHTMLUnsafe',
+				function setHTMLUnsafe(this: { innerHTML?: string }, html: string) {
+					this.innerHTML = String(html);
+				},
+			);
+		}
 		defineNativeMethod(
 			shadowProto,
 			'setHTML',

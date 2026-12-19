@@ -468,6 +468,9 @@ function neutralizeExecutedScripts(
 					}
 				}
 			} else {
+				if (/\bGLOBAL_ENV\s*=/.test(body)) {
+					return full;
+				}
 				const normalized = body.replace(/\r\n/g, '\n').trim();
 				const inlineKey = `inline:${fnv1a64UrlHash(normalized).toString(16)}`;
 				if (executedSet.has(inlineKey)) {

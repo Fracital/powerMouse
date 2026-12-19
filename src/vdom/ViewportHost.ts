@@ -1982,6 +1982,10 @@ export class ViewportHost {
 	private mediaEnv: MediaQueryEnv | null = null;
 	private readonly mediaDependentSheetIds = new Set<number>();
 	private readonly mediaDependentShadowSheets = new Set<number>();
+	private readonly shadowSheetScopeCache = new Map<
+		string,
+		ReturnType<typeof scopeCSS>
+	>();
 	private readonly sourceMediaAttrs = new Map<number, string>();
 	private readonly skippedSourceSrcsets = new Map<
 		number,
@@ -2590,6 +2594,9 @@ export class ViewportHost {
 	}
 
 	private rescopeMediaDependentState(): void {
+		for (const [k, v] of this.shadowSheetScopeCache) {
+			if (v.hasMediaRules) this.shadowSheetScopeCache.delete(k);
+		}
 		let rescopedAny = false;
 		if (this.mediaDependentSheetIds.size > 0) {
 			for (const sid of this.mediaDependentSheetIds) {
@@ -3076,6 +3083,13 @@ export class ViewportHost {
 		if (this.disposed || !Number.isFinite(nodeId) || nodeId <= 0) return;
 		this.observedLayoutNodeIds.add(nodeId);
 		this.dirtyLayoutNodeIds.add(nodeId);
+		this.priorityLayoutNodeIds.add(nodeId);
+		if (!this.renderBlocked && (this.geometryCache || this.onLayoutSync)) {
+			this.layoutSyncDeferred = true;
+			if (typeof this.scheduleFlush === 'function') {
+				this.scheduleFlush();
+			}
+		}
 	}
 
 	unobserveLayout(nodeId: number): void {
@@ -3299,6 +3313,7 @@ export class ViewportHost {
 		this.sheetBaseUrls.clear();
 		this.mediaDependentSheetIds.clear();
 		this.mediaDependentShadowSheets.clear();
+		this.shadowSheetScopeCache.clear();
 		this.sourceMediaAttrs.clear();
 		this.skippedSourceSrcsets.clear();
 		this.sheetFontFaces.clear();
@@ -3828,6 +3843,16 @@ export class ViewportHost {
 					this.syncHostPropertyStyles();
 				}
 			}
+		} else if (
+			!this.renderBlocked &&
+			(this.priorityLayoutNodeIds.size > 0 ||
+				this.dirtyLayoutNodeIds.size > 0 ||
+				this.removedLayoutNodeIds.size > 0) &&
+			(this.geometryCache || this.onLayoutSync)
+		) {
+			this.syncDirtyLayouts(
+				this.dirtyLayoutNodeIds.size > 0 || this.removedLayoutNodeIds.size > 0,
+			);
 		}
 
 		if (this.childViewports.size > 0) {
@@ -4742,23 +4767,39 @@ export class ViewportHost {
 			srStyleMap.set(sheetId, styleEl);
 		}
 		const effectiveBase = this.sheetBaseUrls.get(sheetId) ?? this.baseUrl;
-		const pending = this.loadAssetBlobUrl ? new Set<string>() : undefined;
-		const fontPending = this.loadAssetBlobUrl ? new Set<string>() : undefined;
-		const resolver =
-			this.loadAssetBlobUrl || !this.resolveUrl
-				? this.makeCssUrlResolver(pending, effectiveBase)
-				: this.resolveUrl;
-		const fontResolver =
-			this.loadAssetBlobUrl || !this.resolveUrl
-				? this.makeCssUrlResolver(fontPending, effectiveBase, true)
-				: this.resolveUrl;
-		const scoped = scopeCSS(cssText, {
-			...this.scopeCssOptions,
-			shadowRootMode: true,
-			baseUrl: effectiveBase,
-			resolveUrl: resolver,
-			resolveFontUrl: fontResolver,
-		});
+		const cacheKey = `${effectiveBase}\0${cssText}`;
+		let scoped = this.shadowSheetScopeCache.get(cacheKey);
+		let pending: Set<string> | undefined;
+		let fontPending: Set<string> | undefined;
+		if (!scoped) {
+			pending = this.loadAssetBlobUrl ? new Set<string>() : undefined;
+			fontPending = this.loadAssetBlobUrl ? new Set<string>() : undefined;
+			const resolver =
+				this.loadAssetBlobUrl || !this.resolveUrl
+					? this.makeCssUrlResolver(pending, effectiveBase)
+					: this.resolveUrl;
+			const fontResolver =
+				this.loadAssetBlobUrl || !this.resolveUrl
+					? this.makeCssUrlResolver(fontPending, effectiveBase, true)
+					: this.resolveUrl;
+			scoped = scopeCSS(cssText, {
+				...this.scopeCssOptions,
+				shadowRootMode: true,
+				baseUrl: effectiveBase,
+				resolveUrl: resolver,
+				resolveFontUrl: fontResolver,
+			});
+			if (
+				(!pending || pending.size === 0) &&
+				(!fontPending || fontPending.size === 0)
+			) {
+				if (this.shadowSheetScopeCache.size >= 256) {
+					const oldest = this.shadowSheetScopeCache.keys().next().value;
+					if (oldest !== undefined) this.shadowSheetScopeCache.delete(oldest);
+				}
+				this.shadowSheetScopeCache.set(cacheKey, scoped);
+			}
+		}
 		if (scoped.hasMediaRules) {
 			this.mediaDependentShadowSheets.add(sheetId);
 		} else {
@@ -7217,30 +7258,46 @@ export class ViewportHost {
 		}
 		{
 			let count = 0;
-			// Prioritize active media elements and their direct parent container
-			// so <video> and #shorts-player never read stale 0x0 geometry.
+			// Prioritize active media elements and up to 6 ancestor containers
+			// (video -> .html5-video-container -> #shorts-player -> #container ->
+			// ytd-player -> #player-container -> #short-video-container) so
+			// YouTube Shorts always receives real #shorts-player dimensions on
+			// SPA reparenting instead of sizing <video> to 0px tall.
 			if (this.mediaNodeIds.size > 0 && this.dirtyLayoutNodeIds.size > 0) {
 				const priorityIds: number[] = [];
 				for (const mediaId of this.mediaNodeIds) {
-					if (this.dirtyLayoutNodeIds.has(mediaId)) {
+					const mediaDirty = this.dirtyLayoutNodeIds.has(mediaId);
+					const directParent = this.getNode(mediaId)?.parentNode ?? null;
+					const directParentId = directParent
+						? this.nodeIds.get(directParent)
+						: undefined;
+					const parentDirty =
+						directParentId !== undefined &&
+						this.dirtyLayoutNodeIds.has(directParentId);
+					if (!mediaDirty && !parentDirty) continue;
+					if (mediaDirty) {
 						priorityIds.push(mediaId);
 					}
-					const mediaNode = this.getNode(mediaId);
-					const parentId = mediaNode?.parentNode
-						? this.nodeIds.get(mediaNode.parentNode)
-						: undefined;
-					if (
-						parentId !== undefined &&
-						parentId > 0 &&
-						this.dirtyLayoutNodeIds.has(parentId)
-					) {
-						priorityIds.push(parentId);
+					let cur: HostDOMNodeLike | null = directParent;
+					for (let depth = 0; depth < 6 && cur; depth++) {
+						const ancId = this.nodeIds.get(cur);
+						if (
+							ancId !== undefined &&
+							ancId > 0 &&
+							!measuredPriorityIds.has(ancId)
+						) {
+							priorityIds.push(ancId);
+						}
+						cur =
+							cur.parentNode ??
+							(cur as unknown as { host?: HostDOMNodeLike }).host ??
+							null;
 					}
 				}
 				for (const nodeId of priorityIds) {
-					if (!this.dirtyLayoutNodeIds.has(nodeId)) continue;
+					if (measuredPriorityIds.has(nodeId)) continue;
+					measuredPriorityIds.add(nodeId);
 					this.dirtyLayoutNodeIds.delete(nodeId);
-					if (this.observedLayoutNodeIds.has(nodeId)) continue;
 					measureId(nodeId);
 					count++;
 				}
@@ -9976,9 +10033,34 @@ export class ViewportHost {
 				}
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
-				const mediaEl = el as unknown as { play?: () => Promise<void> };
+				const mediaEl = el as unknown as {
+					play?: () => Promise<void>;
+					muted?: boolean;
+					volume?: number;
+				};
 				if (typeof mediaEl.play === 'function') {
-					void Promise.resolve(mediaEl.play()).catch(() => {});
+					void Promise.resolve(mediaEl.play()).catch((err: unknown) => {
+						const errName = (err as { name?: string } | null)?.name;
+						if (
+							errName === 'NotAllowedError' &&
+							!this.hasUserGesture &&
+							!mediaEl.muted
+						) {
+							try {
+								mediaEl.muted = true;
+								this.onMediaEvent?.({
+									nodeId,
+									eventType: 'volumechange',
+									muted: true,
+									volume:
+										typeof mediaEl.volume === 'number' ? mediaEl.volume : 1,
+								});
+								void Promise.resolve(mediaEl.play?.()).catch(() => {});
+							} catch {
+								// Ignore autoplay muted retry errors.
+							}
+						}
+					});
 				}
 				return;
 			}
@@ -11481,6 +11563,7 @@ export class ViewportHost {
 		this.sheetBaseUrls.clear();
 		this.mediaDependentSheetIds.clear();
 		this.mediaDependentShadowSheets.clear();
+		this.shadowSheetScopeCache.clear();
 		this.sourceMediaAttrs.clear();
 		this.skippedSourceSrcsets.clear();
 		this.sheetFontFaces.clear();
@@ -11532,6 +11615,7 @@ export class ViewportHost {
 		}
 		this.mediaDependentSheetIds.clear();
 		this.mediaDependentShadowSheets.clear();
+		this.shadowSheetScopeCache.clear();
 		this.sourceMediaAttrs.clear();
 		this.skippedSourceSrcsets.clear();
 		this.fallbackStyleNodes.clear();

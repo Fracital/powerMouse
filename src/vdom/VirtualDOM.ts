@@ -2490,6 +2490,12 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 		const fragment = parseHTMLFragment(html, this.ownerDocument!);
 		this.appendChild(fragment);
 	}
+
+	setHTMLUnsafe(html: string): void {
+		this._removeAllChildren();
+		const fragment = parseHTMLFragment(html, this.ownerDocument!);
+		this.appendChild(fragment);
+	}
 }
 
 export class VirtualTokenList implements Iterable<string> {
@@ -4728,6 +4734,27 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this.appendChild(fragment);
 	}
 
+	setHTMLUnsafe(html: string): void {
+		if (RAWTEXT_INNER_HTML_TAGS.has(this.tagName)) {
+			this.textContent = html;
+			return;
+		}
+		if (this.localName === 'template' && this.content) {
+			this.content._removeAllChildren();
+			const tplDoc =
+				this.content._ownerDocument ??
+				this.ownerDocument!._getTemplateContentsOwnerDocument();
+			const fragment = parseHTMLFragment(html, tplDoc);
+			this.content.appendChild(fragment);
+			return;
+		}
+		this._removeAllChildren();
+		const ctxNs =
+			this.localName === 'foreignobject' ? HTML_NS : this.namespaceURI;
+		const fragment = parseHTMLFragment(html, this.ownerDocument!, ctxNs, this);
+		this.appendChild(fragment);
+	}
+
 	get outerHTML(): string {
 		return serializeNode(this);
 	}
@@ -5953,12 +5980,16 @@ export class VirtualDocument extends VirtualNode {
 	_layoutMutationVersion = 0;
 	/** @internal */
 	_onElementCreated: ((el: VirtualElement) => void) | null = null;
+	/** @internal Callback invoked after a top-level HTML parse completes with elements created outside inert `<template>` contents. */
+	_onParsedElementsReady: ((elements: VirtualElement[]) => void) | null = null;
 	/** @internal Callback invoked when an inert associated document (e.g. `<template>` contents ownerDocument) is lazily created. */
 	_onInertDocumentCreated: ((subDoc: VirtualDocument) => void) | null = null;
 	/** @internal Depth counter > 0 while parsing/cloning inert `<template>` contents (suppresses custom element upgrades per HTML spec). */
 	_inertTemplateDepth = 0;
 	/** @internal Depth counter > 0 while inside `parseHTMLInto` / `parseHTMLTokensInto`. */
 	_inHtmlParseDepth = 0;
+	/** @internal Suppresses `createText` mutations (e.g. for inert `<script>` bodies). */
+	_suppressTextMutations = false;
 	private _templateContentsOwnerDoc: VirtualDocument | null = null;
 	private _baseElement: VirtualElement | null = null;
 	private _baseElementDirty = false;
@@ -6614,11 +6645,13 @@ export class VirtualDocument extends VirtualNode {
 		const id = this.allocateId();
 		const text = new VirtualText(this, id, String(data));
 		this.registerDetachedNode(text);
-		this._emitMutation({
-			kind: 'createText',
-			nodeId: id,
-			data: text.data,
-		});
+		if (!this._suppressTextMutations) {
+			this._emitMutation({
+				kind: 'createText',
+				nodeId: id,
+				data: text.data,
+			});
+		}
 		return text;
 	}
 
@@ -6883,6 +6916,10 @@ export class VirtualDocument extends VirtualNode {
 		}
 	}
 
+	static parseHTMLUnsafe(html: string): VirtualDocument {
+		return parseHTMLDocument(String(html ?? ''), 'about:blank');
+	}
+
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
@@ -6890,6 +6927,7 @@ export class VirtualDocument extends VirtualNode {
 		this.geometryReader = null;
 		this.customElementHooks = null;
 		this._onElementCreated = null;
+		this._onParsedElementsReady = null;
 		this._onInertDocumentCreated = null;
 		if (this._templateContentsOwnerDoc) {
 			this._templateContentsOwnerDoc.dispose();
@@ -7560,9 +7598,10 @@ export function parseHTMLFragment(
 	html: string,
 	doc: VirtualDocument,
 	contextNamespace?: string | null,
+	shadowHost?: VirtualElement,
 ): VirtualDocumentFragment {
 	const fragment = doc.createDocumentFragment();
-	parseHTMLInto(html, fragment, doc, contextNamespace);
+	parseHTMLInto(html, fragment, doc, contextNamespace, shadowHost);
 	return fragment;
 }
 
@@ -7721,9 +7760,14 @@ function parseHTMLTokensInto(
 	container: VirtualNode,
 	doc: VirtualDocument,
 	contextNamespace?: string | null,
+	shadowHost?: VirtualElement,
 ): void {
 	const stack: VirtualNode[] = [container];
 	let templateDepth = 0;
+	const startInertDepth = doc._inertTemplateDepth;
+	const createdElements: VirtualElement[] | null = doc._onParsedElementsReady
+		? []
+		: null;
 	let shadowDepth =
 		container instanceof VirtualShadowRoot ||
 		(doc._shadowRoots.size > 0 &&
@@ -7746,11 +7790,25 @@ function parseHTMLTokensInto(
 
 			if (kind === VDOM_TOK_TEXT) {
 				const raw = tok.readText();
+				const isScript =
+					current instanceof VirtualElement && current.localName === 'script';
 				const isRawScriptOrStyle =
-					current instanceof VirtualElement &&
-					(current.localName === 'script' || current.localName === 'style');
+					isScript ||
+					(current instanceof VirtualElement && current.localName === 'style');
 				const text = isRawScriptOrStyle ? raw : decodeEntities(raw);
-				if (text) target.appendChild(doc.createTextNode(text));
+				if (text) {
+					if (isScript) {
+						const prevSuppress = doc._suppressTextMutations;
+						doc._suppressTextMutations = true;
+						try {
+							target.appendChild(doc.createTextNode(text));
+						} finally {
+							doc._suppressTextMutations = prevSuppress;
+						}
+					} else {
+						target.appendChild(doc.createTextNode(text));
+					}
+				}
 				return;
 			}
 
@@ -7774,6 +7832,10 @@ function parseHTMLTokensInto(
 								popped.localName === 'template'
 							) {
 								templateDepth--;
+								doc._inertTemplateDepth = Math.max(
+									startInertDepth,
+									doc._inertTemplateDepth - 1,
+								);
 							} else if (popped instanceof VirtualShadowRoot) {
 								shadowDepth--;
 							}
@@ -7810,12 +7872,20 @@ function parseHTMLTokensInto(
 					const srMode = (el.getAttribute('shadowrootmode') ?? '')
 						.trim()
 						.toLowerCase();
+					const dsdHost =
+						current instanceof VirtualElement
+							? current.localName === 'template'
+								? null
+								: current
+							: current === container && shadowHost
+								? shadowHost
+								: null;
 					if (
 						(srMode === 'open' || srMode === 'closed') &&
-						current instanceof VirtualElement &&
-						current._shadowRoot === null
+						dsdHost !== null &&
+						dsdHost._shadowRoot === null
 					) {
-						const sr = current.attachShadow({
+						const sr = dsdHost.attachShadow({
 							mode: srMode,
 							delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
 							clonable: el.hasAttribute('shadowrootclonable'),
@@ -7829,18 +7899,33 @@ function parseHTMLTokensInto(
 						return;
 					}
 				}
+				if (createdElements && templateDepth === 0) {
+					createdElements.push(el);
+				}
 				target.appendChild(el);
 				if (shadowDepth > 0 && tagName === 'slot') {
 					scheduleSlotChangeEvent(el);
 				}
 				if (!tok.selfClosing && !VOID_ELEMENTS.has(tagName)) {
 					stack.push(el);
-					if (tagName === 'template') templateDepth++;
+					if (tagName === 'template') {
+						templateDepth++;
+						doc._inertTemplateDepth++;
+					}
 				}
 			}
 		});
 	} finally {
+		doc._inertTemplateDepth = startInertDepth;
 		doc._inHtmlParseDepth--;
+		if (
+			doc._inHtmlParseDepth === 0 &&
+			createdElements &&
+			createdElements.length > 0 &&
+			doc._onParsedElementsReady
+		) {
+			doc._onParsedElementsReady(createdElements);
+		}
 	}
 }
 
@@ -7849,6 +7934,7 @@ function parseHTMLInto(
 	container: VirtualNode,
 	doc: VirtualDocument,
 	contextNamespace?: string | null,
+	shadowHost?: VirtualElement,
 ): void {
 	html = String(html ?? '');
 	const len = html.length;
@@ -7859,13 +7945,23 @@ function parseHTMLInto(
 	) {
 		const tokenBuf = tokenizeHtmlWasm(html);
 		if (tokenBuf) {
-			parseHTMLTokensInto(tokenBuf, container, doc, contextNamespace);
+			parseHTMLTokensInto(
+				tokenBuf,
+				container,
+				doc,
+				contextNamespace,
+				shadowHost,
+			);
 			return;
 		}
 	}
 
 	const stack: VirtualNode[] = [container];
 	let templateDepth = 0;
+	const startInertDepth = doc._inertTemplateDepth;
+	const createdElements: VirtualElement[] | null = doc._onParsedElementsReady
+		? []
+		: null;
 	let shadowDepth =
 		container instanceof VirtualShadowRoot ||
 		(doc._shadowRoots.size > 0 &&
@@ -7896,7 +7992,17 @@ function parseHTMLInto(
 						current.localName === 'textarea' || current.localName === 'title'
 							? decodeEntities(raw)
 							: raw;
-					current.appendChild(doc.createTextNode(data));
+					if (current.localName === 'script') {
+						const prevSuppress = doc._suppressTextMutations;
+						doc._suppressTextMutations = true;
+						try {
+							current.appendChild(doc.createTextNode(data));
+						} finally {
+							doc._suppressTextMutations = prevSuppress;
+						}
+					} else {
+						current.appendChild(doc.createTextNode(data));
+					}
 				}
 				if (endIdx < len) {
 					const gt = html.indexOf('>', endIdx);
@@ -7968,6 +8074,10 @@ function parseHTMLInto(
 								popped.localName === 'template'
 							) {
 								templateDepth--;
+								doc._inertTemplateDepth = Math.max(
+									startInertDepth,
+									doc._inertTemplateDepth - 1,
+								);
 							} else if (popped instanceof VirtualShadowRoot) {
 								shadowDepth--;
 							}
@@ -8071,12 +8181,20 @@ function parseHTMLInto(
 				const srMode = (el.getAttribute('shadowrootmode') ?? '')
 					.trim()
 					.toLowerCase();
+				const dsdHost =
+					current instanceof VirtualElement
+						? current.localName === 'template'
+							? null
+							: current
+						: current === container && shadowHost
+							? shadowHost
+							: null;
 				if (
 					(srMode === 'open' || srMode === 'closed') &&
-					current instanceof VirtualElement &&
-					current._shadowRoot === null
+					dsdHost !== null &&
+					dsdHost._shadowRoot === null
 				) {
-					const sr = current.attachShadow({
+					const sr = dsdHost.attachShadow({
 						mode: srMode,
 						delegatesFocus: el.hasAttribute('shadowrootdelegatesfocus'),
 						clonable: el.hasAttribute('shadowrootclonable'),
@@ -8090,17 +8208,32 @@ function parseHTMLInto(
 					continue;
 				}
 			}
+			if (createdElements && templateDepth === 0) {
+				createdElements.push(el);
+			}
 			target.appendChild(el);
 			if (shadowDepth > 0 && tagName === 'slot') {
 				scheduleSlotChangeEvent(el);
 			}
 			if (!selfClosing && !VOID_ELEMENTS.has(tagName)) {
 				stack.push(el);
-				if (tagName === 'template') templateDepth++;
+				if (tagName === 'template') {
+					templateDepth++;
+					doc._inertTemplateDepth++;
+				}
 			}
 		}
 	} finally {
+		doc._inertTemplateDepth = startInertDepth;
 		doc._inHtmlParseDepth--;
+		if (
+			doc._inHtmlParseDepth === 0 &&
+			createdElements &&
+			createdElements.length > 0 &&
+			doc._onParsedElementsReady
+		) {
+			doc._onParsedElementsReady(createdElements);
+		}
 	}
 }
 

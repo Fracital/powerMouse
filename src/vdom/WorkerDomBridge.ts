@@ -420,6 +420,7 @@ export interface WorkerDomBridgeHandle {
 	getSiblingWindowProxy?(nodeId: number): unknown;
 	handleForwardedEvent?(ev: Record<string, unknown>): boolean;
 	releaseCanvas?(nodeId: number): void;
+	isLayoutObserved?(nodeId: number): boolean;
 	syncHostImageState?(
 		nodeId: number,
 		state: {
@@ -3991,6 +3992,7 @@ export function installWorkerDomGlobals(
 		childRealm: StompRealm | null;
 		lastSrc: string;
 		lastSrcdoc: string;
+		delegatedToChildWorker: boolean;
 		closed: boolean;
 		dispose: () => void;
 	}
@@ -4749,6 +4751,7 @@ export function installWorkerDomGlobals(
 				},
 				onDocumentWriteClose: options.onChildFrameDocumentWrite
 					? (html) => {
+							if (record) record.delegatedToChildWorker = true;
 							options.onChildFrameDocumentWrite?.(el.nodeId, html);
 						}
 					: undefined,
@@ -4879,7 +4882,7 @@ export function installWorkerDomGlobals(
 			postMessageFn: (message, targetOriginOrOptions, transfer) => {
 				const hasLocalBridge = Boolean(record?.childHandle);
 				if (
-					!hasLocalBridge &&
+					(!hasLocalBridge || Boolean(record?.delegatedToChildWorker)) &&
 					options.onIFramePostMessage &&
 					el.nodeId > 0 &&
 					options.onIFramePostMessage(
@@ -4948,6 +4951,7 @@ export function installWorkerDomGlobals(
 			childRealm: null,
 			lastSrc: initialPolicy.rawSrc,
 			lastSrcdoc: initialPolicy.srcdoc,
+			delegatedToChildWorker: false,
 			closed: false,
 			dispose: () => {
 				if (record) {
@@ -5214,6 +5218,9 @@ export function installWorkerDomGlobals(
 		if (options.onDocumentWriteClose) {
 			writtenHtmlBuffer.push(raw);
 			scheduleDocumentWriteFlush();
+			if (raw.length > 512 * 1024) {
+				return;
+			}
 		}
 		const fragment = parseHTMLFragment(raw, doc);
 		let htmlChild: VirtualElement | null = null;
@@ -7721,7 +7728,16 @@ export function installWorkerDomGlobals(
 		private readonly targets = new Set<VirtualElement>();
 		private readonly lastStates = new WeakMap<
 			VirtualElement,
-			{ intersecting: boolean; ratio: number }
+			{
+				intersecting: boolean;
+				ratio: number;
+				measured: boolean;
+				areaZero: boolean;
+			}
+		>();
+		private readonly pendingInitialTimers = new Map<
+			VirtualElement,
+			ReturnType<typeof setTimeout>
 		>();
 		private pending: IntersectionObserverEntryLike[] = [];
 		private rootObserved = false;
@@ -7820,7 +7836,8 @@ export function installWorkerDomGlobals(
 							!isHiddenInDomTree(el) &&
 							rootBounds.width > 0 &&
 							rootBounds.height > 0
-						: boundingClientRect.left >= rootBounds.left &&
+						: !isHiddenInDomTree(el) &&
+							boundingClientRect.left >= rootBounds.left &&
 							boundingClientRect.top >= rootBounds.top &&
 							boundingClientRect.left <= rootBounds.right &&
 							boundingClientRect.top <= rootBounds.bottom);
@@ -7884,19 +7901,48 @@ export function installWorkerDomGlobals(
 			}
 			activeIntersectionObservers.add(this);
 			ensureObserverPollTimer();
-			queueMicrotask(() => {
+			const deliverInitial = (force: boolean): void => {
 				if (disposed || !this.targets.has(el)) return;
+				const timer = this.pendingInitialTimers.get(el);
+				if (timer !== undefined) {
+					clearTimeout(timer);
+					this.pendingInitialTimers.delete(el);
+				}
+				const measuredNow = doc._readGeometry(el.nodeId) !== null;
+				if (!measuredNow && !force && options.onObserveLayout) {
+					// Wait briefly for host LAYOUT_SYNC so YouTube ytCoreImageHost does
+					// not receive a premature 0x0 entry before layout is measured.
+					const fallback = setTimeout(() => {
+						this.pendingInitialTimers.delete(el);
+						if (!this.lastStates.has(el)) {
+							deliverInitial(true);
+						}
+					}, 120);
+					if (
+						typeof (fallback as unknown as { unref?: () => void }).unref ===
+						'function'
+					) {
+						(fallback as unknown as { unref: () => void }).unref();
+					}
+					this.pendingInitialTimers.set(el, fallback);
+					return;
+				}
 				const entry = this.computeEntry(el);
+				const areaZero =
+					entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
 				this.lastStates.set(el, {
 					intersecting: entry.isIntersecting,
 					ratio: entry.intersectionRatio,
+					measured: measuredNow,
+					areaZero,
 				});
 				try {
 					this.callback([entry], this);
 				} catch {
 					// Isolate IntersectionObserver callback errors.
 				}
-			});
+			};
+			queueMicrotask(() => deliverInitial(false));
 		}
 
 		_checkChanges(): void {
@@ -7921,15 +7967,29 @@ export function installWorkerDomGlobals(
 			};
 			for (const el of Array.from(this.targets)) {
 				const entry = this.computeEntry(el);
+				const measured = doc._readGeometry(el.nodeId) !== null;
+				const areaZero =
+					entry.boundingClientRect.width * entry.boundingClientRect.height <= 0;
 				const prev = this.lastStates.get(el);
+				const becameMeasured = Boolean(prev && !prev.measured && measured);
+				const becameNonZero = Boolean(prev && prev.areaZero && !areaZero);
 				if (
 					!prev ||
+					becameMeasured ||
+					becameNonZero ||
 					prev.intersecting !== entry.isIntersecting ||
 					crossesThreshold(prev.ratio, entry.intersectionRatio)
 				) {
+					const timer = this.pendingInitialTimers.get(el);
+					if (timer !== undefined) {
+						clearTimeout(timer);
+						this.pendingInitialTimers.delete(el);
+					}
 					this.lastStates.set(el, {
 						intersecting: entry.isIntersecting,
 						ratio: entry.intersectionRatio,
+						measured,
+						areaZero,
 					});
 					changed.push(entry);
 				}
@@ -7944,6 +8004,11 @@ export function installWorkerDomGlobals(
 		}
 
 		unobserve(el: VirtualElement): void {
+			const timer = this.pendingInitialTimers.get(el);
+			if (timer !== undefined) {
+				clearTimeout(timer);
+				this.pendingInitialTimers.delete(el);
+			}
 			if (this.targets.delete(el) && el.nodeId > 0) {
 				const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
 				if (prev <= 1) {
@@ -7961,6 +8026,10 @@ export function installWorkerDomGlobals(
 		}
 
 		disconnect(): void {
+			for (const timer of this.pendingInitialTimers.values()) {
+				clearTimeout(timer);
+			}
+			this.pendingInitialTimers.clear();
 			for (const el of this.targets) {
 				if (el.nodeId > 0) {
 					const prev = observedResizeNodeCounts.get(el.nodeId) ?? 0;
@@ -8261,6 +8330,7 @@ export function installWorkerDomGlobals(
 			super(targetDoc, resolvedId, resolvedTag);
 			if (registeredTag) {
 				upgradedElements.add(this);
+				targetDoc._notifyCustomElementDefined(this);
 			}
 		}
 
@@ -8974,6 +9044,12 @@ export function installWorkerDomGlobals(
 			configurable: true,
 			enumerable: true,
 			get(this: VirtualElement): number {
+				if (this.isConnected) {
+					const geom = doc._readGeometry(this.nodeId);
+					if (geom && (geom.width > 0 || geom.height > 0)) {
+						return Math.round(geom.width);
+					}
+				}
 				const attr = this.getAttribute('width');
 				if (attr !== null && attr.trim() !== '') {
 					const n = Number(attr.trim());
@@ -8990,6 +9066,12 @@ export function installWorkerDomGlobals(
 			configurable: true,
 			enumerable: true,
 			get(this: VirtualElement): number {
+				if (this.isConnected) {
+					const geom = doc._readGeometry(this.nodeId);
+					if (geom && (geom.width > 0 || geom.height > 0)) {
+						return Math.round(geom.height);
+					}
+				}
 				const attr = this.getAttribute('height');
 				if (attr !== null && attr.trim() !== '') {
 					const n = Number(attr.trim());
@@ -12171,8 +12253,21 @@ export function installWorkerDomGlobals(
 	};
 	doc._onElementCreated = (el) => {
 		enhanceBuiltInElement(el);
-		if (doc._inertTemplateDepth === 0 && customElementDefs.has(el.localName)) {
+		if (
+			doc._inertTemplateDepth === 0 &&
+			doc._inHtmlParseDepth === 0 &&
+			customElementDefs.has(el.localName)
+		) {
 			upgradeElement(el);
+		}
+	};
+	doc._onParsedElementsReady = (elements) => {
+		if (disposed || customElementDefs.size === 0) return;
+		for (let i = 0; i < elements.length; i++) {
+			const el = elements[i];
+			if (customElementDefs.has(el.localName) && !upgradedElements.has(el)) {
+				upgradeElement(el, el.isConnected);
+			}
 		}
 	};
 	enhanceSubDocument = (subDoc: VirtualDocument): VirtualDocument => {
@@ -12430,6 +12525,9 @@ export function installWorkerDomGlobals(
 		handleForwardedEvent,
 		releaseCanvas(nodeId: number): void {
 			graphicsMediaApis.releaseCanvas?.(nodeId);
+		},
+		isLayoutObserved(nodeId: number): boolean {
+			return (observedResizeNodeCounts.get(nodeId) ?? 0) > 0;
 		},
 		syncHostImageState(
 			nodeId: number,

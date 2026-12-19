@@ -5408,9 +5408,14 @@ export class StompController extends EventTarget {
 					}
 				}
 				const key = `${domain}\0${path}\0${name}`;
+				const existing = this.#directCookies.get(key);
+				const source = (command as { source?: 'http' | 'script' }).source;
+				if (existing?.httpOnly && source === 'script') continue;
+				if (name.length + value.length > 4096) continue;
 				if (expired) {
 					this.#directCookies.delete(key);
 				} else {
+					if (existing) this.#directCookies.delete(key);
 					this.#directCookies.set(key, {
 						name,
 						value,
@@ -5422,6 +5427,31 @@ export class StompController extends EventTarget {
 						sameSite,
 						hostOnly,
 					});
+					// Enforce Chrome's 180-cookie per-domain cap (evicting expired,
+					// then non-Secure and oldest inserted).
+					const domainKeys: Array<[string, CookieRecord]> = [];
+					for (const [k, rec] of this.#directCookies.entries()) {
+						if (rec.domain === domain) {
+							if (rec.expires !== null) {
+								const expMs = Date.parse(rec.expires);
+								if (Number.isFinite(expMs) && expMs <= now) {
+									this.#directCookies.delete(k);
+									continue;
+								}
+							}
+							domainKeys.push([k, rec]);
+						}
+					}
+					if (domainKeys.length > 180) {
+						const evictable = domainKeys.filter(([k]) => k !== key);
+						evictable.sort(
+							([, a], [, b]) => Number(a.secure) - Number(b.secure),
+						);
+						const excess = domainKeys.length - 180;
+						for (let idx = 0; idx < excess && idx < evictable.length; idx++) {
+							this.#directCookies.delete(evictable[idx][0]);
+						}
+					}
 				}
 			}
 			return undefined;
@@ -5436,7 +5466,7 @@ export class StompController extends EventTarget {
 			const host = parsed.hostname.toLowerCase();
 			const reqPath = parsed.pathname || '/';
 			const isSecure = parsed.protocol === 'https:';
-			const pairs: string[] = [];
+			const matched: CookieRecord[] = [];
 			for (const [key, rec] of this.#directCookies.entries()) {
 				if (rec.expires !== null) {
 					const expMs = Date.parse(rec.expires);
@@ -5454,7 +5484,21 @@ export class StompController extends EventTarget {
 				if (rec.secure && !isSecure) continue;
 				if (!hostMatches(host, rec)) continue;
 				if (!pathMatches(reqPath, rec.path)) continue;
-				pairs.push(`${rec.name}=${rec.value}`);
+				matched.push(rec);
+			}
+			// Keep most-specific path and domain cookies first within 32 KiB.
+			matched.sort(
+				(a, b) =>
+					b.path.length - a.path.length || b.domain.length - a.domain.length,
+			);
+			const pairs: string[] = [];
+			let byteLen = 0;
+			for (const rec of matched) {
+				const crumb = `${rec.name}=${rec.value}`;
+				const addLen = pairs.length > 0 ? crumb.length + 2 : crumb.length;
+				if (byteLen + addLen > 32 * 1024) break;
+				pairs.push(crumb);
+				byteLen += addLen;
 			}
 			return pairs.join('; ');
 		}
@@ -6436,6 +6480,31 @@ export class StompController extends EventTarget {
 						);
 						if (!hasHost) {
 							transportHeaders.push(['Host', currentUrl.host]);
+						}
+					}
+					// Guard against oversized request header blocks (such as H3 64 KiB cap).
+					let totalHeaderBytes = 0;
+					let topHeaderName = '';
+					let topHeaderBytes = 0;
+					for (const [k, v] of transportHeaders) {
+						const entryBytes = k.length + v.length + 32;
+						totalHeaderBytes += entryBytes;
+						if (entryBytes > topHeaderBytes) {
+							topHeaderBytes = entryBytes;
+							topHeaderName = k;
+						}
+					}
+					if (totalHeaderBytes > 48 * 1024) {
+						console.warn(
+							`[stomp] Oversized request headers (${totalHeaderBytes} B) to ${currentUrl.origin}${currentUrl.pathname}; largest header ${topHeaderName} (${topHeaderBytes} B)`,
+						);
+						for (let i = 0; i < transportHeaders.length; i++) {
+							const [hk, hv] = transportHeaders[i];
+							if (hk.toLowerCase() === 'cookie' && hv.length > 32 * 1024) {
+								let cut = hv.lastIndexOf('; ', 32 * 1024);
+								if (cut < 0) cut = 32 * 1024;
+								transportHeaders[i] = [hk, hv.slice(0, cut)];
+							}
 						}
 					}
 					const reqPromise = activeTransport.request(
