@@ -3007,24 +3007,7 @@ function hashCssFnv1aPair(css: string): string {
 
 function serializeMediaEnvKey(env: MediaQueryEnv | undefined): string {
 	if (!env) return '';
-	return [
-		env.width,
-		env.height,
-		env.colorScheme,
-		env.mediaType,
-		env.dpr ?? '',
-		env.devicePixelRatio ?? '',
-		env.reducedMotion ?? '',
-		env.forcedColors ?? '',
-		env.prefersContrast ?? '',
-		env.prefersReducedTransparency ?? '',
-		env.invertedColors ?? '',
-		env.colorGamut ?? '',
-		env.hover ?? '',
-		env.anyHover ?? '',
-		env.pointer ?? '',
-		env.anyPointer ?? '',
-	].join(',');
+	return `${env.width},${env.height},${env.colorScheme},${env.mediaType},${env.dpr ?? ''},${env.devicePixelRatio ?? ''},${env.reducedMotion ?? ''},${env.forcedColors ?? ''},${env.prefersContrast ?? ''},${env.prefersReducedTransparency ?? ''},${env.invertedColors ?? ''},${env.colorGamut ?? ''},${env.hover ?? ''},${env.anyHover ?? ''},${env.pointer ?? ''},${env.anyPointer ?? ''}`;
 }
 
 function buildScopeCssCacheKey(

@@ -1853,6 +1853,8 @@ export class ViewportHost {
 		Array<Record<string, unknown>>
 	>();
 	private readonly pendingPlayMediaNodeIds = new Set<number>();
+	private readonly autoplayMutedMediaNodeIds = new Set<number>();
+	private readonly deferredUnmuteMediaNodeIds = new Set<number>();
 	private readonly audioContexts = new Map<number, HostAudioContextEntry>();
 	private hasUserGesture = false;
 	private readonly sourceBuffers = new Map<
@@ -3370,6 +3372,8 @@ export class ViewportHost {
 		this.pendingMediaCommands.clear();
 		this.pendingMsAttachCommands.clear();
 		this.pendingPlayMediaNodeIds.clear();
+		this.autoplayMutedMediaNodeIds.clear();
+		this.deferredUnmuteMediaNodeIds.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 
@@ -4326,6 +4330,8 @@ export class ViewportHost {
 		this.nodeAttachedMs.delete(id);
 		this.pendingMediaCommands.delete(id);
 		this.pendingPlayMediaNodeIds.delete(id);
+		this.autoplayMutedMediaNodeIds.delete(id);
+		this.deferredUnmuteMediaNodeIds.delete(id);
 		const unbind = this.boundMediaNodes.get(id);
 		if (unbind) {
 			unbind();
@@ -9488,7 +9494,19 @@ export class ViewportHost {
 
 	private notifyAudioUserGesture(): void {
 		this.hasUserGesture = true;
-		if (this.disposed || this.audioContexts.size === 0) return;
+		if (this.disposed) return;
+		if (this.deferredUnmuteMediaNodeIds.size > 0) {
+			const toUnmute = Array.from(this.deferredUnmuteMediaNodeIds);
+			this.deferredUnmuteMediaNodeIds.clear();
+			for (const nodeId of toUnmute) {
+				this.autoplayMutedMediaNodeIds.delete(nodeId);
+				const el = this.resolveMediaElement(nodeId);
+				if (!el) continue;
+				const mediaEl = el as unknown as { muted?: boolean };
+				mediaEl.muted = false;
+			}
+		}
+		if (this.audioContexts.size === 0) return;
 		for (const entry of this.audioContexts.values()) {
 			if (
 				!entry.explicitlySuspended &&
@@ -10658,6 +10676,8 @@ export class ViewportHost {
 								!mediaEl.muted
 							) {
 								this.pendingPlayMediaNodeIds.add(nodeId);
+								this.autoplayMutedMediaNodeIds.add(nodeId);
+								this.deferredUnmuteMediaNodeIds.delete(nodeId);
 								try {
 									mediaEl.muted = true;
 									this.onMediaEvent?.({
@@ -10752,7 +10772,38 @@ export class ViewportHost {
 				const val = cmd.value;
 				const mediaEl = el as unknown as Record<string, unknown>;
 				switch (prop) {
-					case 'muted':
+					case 'muted': {
+						const nextMuted = Boolean(val);
+						if (nextMuted) {
+							this.autoplayMutedMediaNodeIds.delete(nodeId);
+							this.deferredUnmuteMediaNodeIds.delete(nodeId);
+							mediaEl.muted = true;
+						} else if (
+							!this.hasUserGesture &&
+							this.autoplayMutedMediaNodeIds.has(nodeId)
+						) {
+							// Keep autoplay-muted elements muted until a user gesture so
+							// Chrome does not pause playback with "Unmuting failed and the
+							// element was paused instead".
+							this.deferredUnmuteMediaNodeIds.add(nodeId);
+							mediaEl.muted = true;
+							this.onMediaEvent?.({
+								kind: 'media',
+								nodeId,
+								type: 'volumechange',
+								state: {
+									muted: true,
+									volume:
+										typeof mediaEl.volume === 'number' ? mediaEl.volume : 1,
+								},
+							});
+						} else {
+							this.autoplayMutedMediaNodeIds.delete(nodeId);
+							this.deferredUnmuteMediaNodeIds.delete(nodeId);
+							mediaEl.muted = false;
+						}
+						break;
+					}
 					case 'loop':
 					case 'controls':
 					case 'autoplay':
@@ -12186,6 +12237,8 @@ export class ViewportHost {
 		this.pendingMediaCommands.clear();
 		this.pendingMsAttachCommands.clear();
 		this.pendingPlayMediaNodeIds.clear();
+		this.autoplayMutedMediaNodeIds.clear();
+		this.deferredUnmuteMediaNodeIds.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 

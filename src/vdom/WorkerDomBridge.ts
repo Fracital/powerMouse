@@ -633,8 +633,9 @@ export class BridgeDataTransferItemList {
 		this._onChange = onChange;
 		return new Proxy(this, {
 			get(target, prop, receiver) {
-				if (typeof prop === 'string' && /^\d+$/.test(prop)) {
-					return target._items[Number(prop)];
+				if (typeof prop === 'string' && prop.length > 0) {
+					const idx = parseStyleSheetListIndex(prop);
+					if (idx >= 0) return target._items[idx];
 				}
 				return Reflect.get(target, prop, receiver);
 			},
@@ -1918,7 +1919,15 @@ class BridgeStyleSheet {
 
 function parseStyleSheetListIndex(prop: string | symbol): number {
 	if (typeof prop !== 'string') return -1;
-	if (!/^(0|[1-9]\d*)$/.test(prop)) return -1;
+	const len = prop.length;
+	if (len === 0) return -1;
+	const first = prop.charCodeAt(0);
+	if (first === 48) return len === 1 ? 0 : -1;
+	if (first < 49 || first > 57) return -1;
+	for (let i = 1; i < len; i++) {
+		const code = prop.charCodeAt(i);
+		if (code < 48 || code > 57) return -1;
+	}
 	const n = Number(prop);
 	return Number.isSafeInteger(n) ? n : -1;
 }
@@ -4117,9 +4126,9 @@ export function installWorkerDomGlobals(
 			getNamedOrIndexedChild: (prop) => {
 				const siblings = options.getSiblingFrames?.() ?? [];
 				if (siblings.length === 0) return undefined;
-				if (/^(?:0|[1-9]\d*)$/.test(prop)) {
-					const idx = Number(prop);
-					if (idx >= 0 && idx < siblings.length) {
+				const idx = parseStyleSheetListIndex(prop);
+				if (idx >= 0) {
+					if (idx < siblings.length) {
 						const s = siblings[idx];
 						return getOrCreateSiblingProxy(s.nodeId, s.name, s.origin);
 					}
