@@ -271,20 +271,23 @@ export interface WorkerBinaryFetchResult {
 	bodyStream?: ReadableStream<Uint8Array>;
 }
 
+export interface WorkerBinaryFetchInit {
+	method?: string;
+	headers?: Record<string, string>;
+	body?: string | Uint8Array;
+	credentials?: RequestCredentials;
+	redirect?: RequestRedirect;
+	mode?: string;
+	dest?: string;
+	referrer?: string;
+	referrerPolicy?: ReferrerPolicy;
+	signal?: AbortSignal;
+	stream?: boolean;
+}
+
 export type WorkerBinaryFetchFn = (
 	url: string,
-	init?: {
-		method?: string;
-		headers?: Record<string, string>;
-		body?: string | Uint8Array;
-		credentials?: RequestCredentials;
-		redirect?: RequestRedirect;
-		mode?: RequestMode;
-		referrer?: string;
-		referrerPolicy?: ReferrerPolicy;
-		signal?: AbortSignal;
-		stream?: boolean;
-	},
+	init?: WorkerBinaryFetchInit,
 ) => Promise<WorkerBinaryFetchResult>;
 
 export interface WorkerWebSocketBridge {
@@ -417,6 +420,15 @@ export interface WorkerDomBridgeHandle {
 	getSiblingWindowProxy?(nodeId: number): unknown;
 	handleForwardedEvent?(ev: Record<string, unknown>): boolean;
 	releaseCanvas?(nodeId: number): void;
+	syncHostImageState?(
+		nodeId: number,
+		state: {
+			loaded: boolean;
+			naturalWidth: number;
+			naturalHeight: number;
+			src?: string;
+		},
+	): void;
 	dispose(): void;
 }
 
@@ -3954,6 +3966,10 @@ export function installWorkerDomGlobals(
 		decodePromise: Promise<void> | null;
 	}
 	const imageLoadStates = new WeakMap<VirtualElement, ImageLoadState>();
+	const hostImageSyncedStates = new WeakMap<
+		VirtualElement,
+		{ loaded: boolean; src: string }
+	>();
 	const openedPopups = new Set<WorkerDomBridgeHandle>();
 	const childIFrames = new Map<VirtualElement, ChildIFrameRecord>();
 	const ownedFrameWindowKeys = new Set<string>();
@@ -7708,6 +7724,7 @@ export function installWorkerDomGlobals(
 			{ intersecting: boolean; ratio: number }
 		>();
 		private pending: IntersectionObserverEntryLike[] = [];
+		private rootObserved = false;
 
 		constructor(
 			callback: (
@@ -7793,12 +7810,14 @@ export function installWorkerDomGlobals(
 			const area = boundingClientRect.width * boundingClientRect.height;
 			const interArea = intersectionRect.width * intersectionRect.height;
 			const hasMeasuredGeom = doc._readGeometry(el.nodeId) !== null;
+			const hasElementRoot = this.root instanceof VirtualElement;
 			const isIntersecting =
 				el.isConnected &&
 				(area > 0
 					? interArea > 0
 					: !hasMeasuredGeom
-						? !isHiddenInDomTree(el) &&
+						? !hasElementRoot &&
+							!isHiddenInDomTree(el) &&
 							rootBounds.width > 0 &&
 							rootBounds.height > 0
 						: boundingClientRect.left >= rootBounds.left &&
@@ -7819,8 +7838,41 @@ export function installWorkerDomGlobals(
 			});
 		}
 
+		private retainRootLayout(): void {
+			if (
+				!this.rootObserved &&
+				this.root instanceof VirtualElement &&
+				this.root.nodeId > 0
+			) {
+				this.rootObserved = true;
+				const prev = observedResizeNodeCounts.get(this.root.nodeId) ?? 0;
+				observedResizeNodeCounts.set(this.root.nodeId, prev + 1);
+				if (prev === 0) {
+					options.onObserveLayout?.(this.root.nodeId, true);
+				}
+			}
+		}
+
+		private releaseRootLayout(): void {
+			if (
+				this.rootObserved &&
+				this.root instanceof VirtualElement &&
+				this.root.nodeId > 0
+			) {
+				this.rootObserved = false;
+				const prev = observedResizeNodeCounts.get(this.root.nodeId) ?? 0;
+				if (prev <= 1) {
+					observedResizeNodeCounts.delete(this.root.nodeId);
+					options.onObserveLayout?.(this.root.nodeId, false);
+				} else {
+					observedResizeNodeCounts.set(this.root.nodeId, prev - 1);
+				}
+			}
+		}
+
 		observe(el: VirtualElement): void {
 			if (!el || !(el instanceof VirtualElement)) return;
+			this.retainRootLayout();
 			const added = !this.targets.has(el);
 			this.targets.add(el);
 			if (added && el.nodeId > 0) {
@@ -7922,6 +7974,7 @@ export function installWorkerDomGlobals(
 			}
 			this.targets.clear();
 			this.pending = [];
+			this.releaseRootLayout();
 			activeIntersectionObservers.delete(this);
 			maybeStopObserverPollTimer();
 		}
@@ -8584,10 +8637,18 @@ export function installWorkerDomGlobals(
 		}
 		// SVG
 		const lowerType = contentType.toLowerCase();
-		if (lowerType.includes('svg') || (len > 4 && bytes[0] === 0x3c)) {
+		const maybeXmlStart =
+			len > 4 &&
+			(bytes[0] === 0x3c ||
+				bytes[0] === 0x20 ||
+				bytes[0] === 0x0a ||
+				bytes[0] === 0x09 ||
+				bytes[0] === 0x0d ||
+				bytes[0] === 0xef);
+		if (lowerType.includes('svg') || maybeXmlStart) {
 			try {
 				const text = new TextDecoder().decode(
-					bytes.subarray(0, Math.min(len, 2048)),
+					bytes.subarray(0, Math.min(len, 4096)),
 				);
 				if (lowerType.includes('svg') || /<svg\b/i.test(text)) {
 					const wMatch = /\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)/i.exec(text);
@@ -8619,6 +8680,7 @@ export function installWorkerDomGlobals(
 		return null;
 	};
 	const startImageLoad = (el: VirtualElement, rawSrc: string): void => {
+		hostImageSyncedStates.delete(el);
 		let state = imageLoadStates.get(el);
 		if (!state) {
 			state = {
@@ -8709,7 +8771,12 @@ export function installWorkerDomGlobals(
 					bytes = new Uint8Array(await found.arrayBuffer());
 				}
 			} else if (options.binaryFetchFn) {
-				const res = await options.binaryFetchFn(resolvedUrl, { method: 'GET' });
+				const crossOriginAttr = el.getAttribute('crossorigin');
+				const res = await options.binaryFetchFn(resolvedUrl, {
+					method: 'GET',
+					dest: 'image',
+					mode: crossOriginAttr !== null ? 'cors' : 'no-cors',
+				});
 				if (res.status < 200 || res.status >= 400) {
 					throw new Error(`HTTP ${res.status}`);
 				}
@@ -8996,6 +9063,63 @@ export function installWorkerDomGlobals(
 					}
 				}
 			}, 'setAttribute'),
+		},
+		removeAttribute: {
+			configurable: true,
+			writable: true,
+			enumerable: true,
+			value: markNative(function removeAttribute(
+				this: VirtualElement,
+				name: string,
+			): void {
+				VirtualElement.prototype.removeAttribute.call(this, name);
+				const lower = String(name).toLowerCase();
+				if (lower !== 'src' && lower !== 'srcset') return;
+				const remainingSrc = (this.getAttribute('src') ?? '').trim();
+				if (lower === 'srcset' && remainingSrc) return;
+				if (lower === 'src' && !remainingSrc) {
+					const srcset = (this.getAttribute('srcset') ?? '').trim();
+					const firstCandidate =
+						srcset.split(/\s+/, 1)[0]?.replace(/,+$/, '') ?? '';
+					if (firstCandidate) {
+						startImageLoad(this, firstCandidate);
+						return;
+					}
+				}
+				hostImageSyncedStates.delete(this);
+				let state = imageLoadStates.get(this);
+				if (!state) {
+					state = {
+						gen: 0,
+						naturalWidth: 0,
+						naturalHeight: 0,
+						complete: false,
+						currentSrc: '',
+						bitmap: null,
+						decodePromise: null,
+					};
+					imageLoadStates.set(this, state);
+				} else {
+					state.gen++;
+					if (state.bitmap) {
+						ownedImageBitmaps.delete(state.bitmap);
+						try {
+							state.bitmap.close();
+						} catch {
+							// Ignore close errors.
+						}
+						state.bitmap = null;
+					}
+					(this as unknown as Record<string, unknown>)._imageBitmap = null;
+					state.naturalWidth = 0;
+					state.naturalHeight = 0;
+					state.complete = false;
+					state.currentSrc = '';
+					state.decodePromise = null;
+				}
+				(this as unknown as Record<string, unknown>)._naturalWidth = 0;
+				(this as unknown as Record<string, unknown>)._naturalHeight = 0;
+			}, 'removeAttribute'),
 		},
 		decode: {
 			configurable: true,
@@ -12306,6 +12430,92 @@ export function installWorkerDomGlobals(
 		handleForwardedEvent,
 		releaseCanvas(nodeId: number): void {
 			graphicsMediaApis.releaseCanvas?.(nodeId);
+		},
+		syncHostImageState(
+			nodeId: number,
+			imgState: {
+				loaded: boolean;
+				naturalWidth: number;
+				naturalHeight: number;
+				src?: string;
+			},
+		): void {
+			if (disposed || nodeId <= 0) return;
+			const node = doc.getNodeById(nodeId);
+			if (!(node instanceof VirtualElement) || node.localName !== 'img') {
+				return;
+			}
+			const incomingSrc = imgState.src ?? node.getAttribute('src') ?? '';
+			const prevSynced = hostImageSyncedStates.get(node);
+			if (
+				prevSynced &&
+				prevSynced.loaded === imgState.loaded &&
+				prevSynced.src === incomingSrc
+			) {
+				return;
+			}
+			let state = imageLoadStates.get(node);
+			// Avoid duplicate load events when the worker already loaded the same src.
+			if (
+				imgState.loaded &&
+				state &&
+				state.complete &&
+				state.naturalWidth > 0 &&
+				state.naturalHeight > 0 &&
+				state.currentSrc &&
+				(!incomingSrc ||
+					state.currentSrc === incomingSrc ||
+					state.currentSrc.endsWith(incomingSrc) ||
+					incomingSrc.endsWith(state.currentSrc))
+			) {
+				hostImageSyncedStates.set(node, { loaded: true, src: incomingSrc });
+				return;
+			}
+			if (
+				imgState.src &&
+				state &&
+				state.currentSrc &&
+				state.currentSrc !== imgState.src &&
+				state.decodePromise !== null
+			) {
+				return;
+			}
+			if (!state) {
+				state = {
+					gen: 0,
+					naturalWidth: 0,
+					naturalHeight: 0,
+					complete: false,
+					currentSrc: '',
+					bitmap: null,
+					decodePromise: null,
+				};
+				imageLoadStates.set(node, state);
+			}
+			state.gen++;
+			const w = imgState.loaded
+				? Math.max(0, Math.round(imgState.naturalWidth))
+				: 0;
+			const h = imgState.loaded
+				? Math.max(0, Math.round(imgState.naturalHeight))
+				: 0;
+			state.naturalWidth = w;
+			state.naturalHeight = h;
+			state.complete = true;
+			state.currentSrc = imgState.loaded ? incomingSrc : '';
+			state.decodePromise = null;
+			(node as unknown as Record<string, unknown>)._naturalWidth = w;
+			(node as unknown as Record<string, unknown>)._naturalHeight = h;
+			hostImageSyncedStates.set(node, {
+				loaded: imgState.loaded,
+				src: incomingSrc,
+			});
+			node.dispatchEvent(
+				new VirtualEvent(imgState.loaded ? 'load' : 'error', {
+					bubbles: false,
+					cancelable: false,
+				}),
+			);
 		},
 		dispose(): void {
 			if (disposed) return;

@@ -713,6 +713,10 @@ export class WorkerPool {
 	private readonly siteToSlot = new Map<string, number>();
 	private readonly tabs = new Map<string, TabRecord>();
 	private readonly channels = new Map<string, ChannelRecord>();
+	private readonly slotDeathListeners = new Map<
+		string,
+		(error: Error) => void
+	>();
 
 	private spawnedWorkerCount = 0;
 	private terminatedWorkerCount = 0;
@@ -868,10 +872,27 @@ export class WorkerPool {
 	}
 
 	/**
-	 * Terminates and evicts a crashed/unresponsive worker slot associated with
-	 * `tabId` so future tabs/navigations never reuse a dead worker thread.
+	 * Registers a listener invoked if the worker slot hosting `tabId` is evicted
+	 * due to a crash or hang, so sibling tabs sharing that slot reset cleanly.
 	 */
-	evictDeadSlot(tabId: string): boolean {
+	addSlotDeathListener(
+		tabId: string,
+		listener: (error: Error) => void,
+	): () => void {
+		this.slotDeathListeners.set(tabId, listener);
+		return () => {
+			if (this.slotDeathListeners.get(tabId) === listener) {
+				this.slotDeathListeners.delete(tabId);
+			}
+		};
+	}
+
+	/**
+	 * Terminates and evicts a crashed/unresponsive worker slot associated with
+	 * `tabId` so future tabs/navigations never reuse a dead worker thread, and
+	 * notifies sibling tabs sharing that slot.
+	 */
+	evictDeadSlot(tabId: string, error?: Error): boolean {
 		const record = this.tabs.get(tabId);
 		if (!record || record.slotId === null) return false;
 		const slot = this.slots.get(record.slotId);
@@ -893,13 +914,27 @@ export class WorkerPool {
 			}
 		}
 		slot.siteKeys.clear();
-		for (const memberTabId of Array.from(slot.tabs)) {
+		const memberTabIds = Array.from(slot.tabs);
+		for (const memberTabId of memberTabIds) {
 			const member = this.tabs.get(memberTabId);
 			if (member && member.slotId === slot.id) {
 				member.slotId = null;
 			}
 		}
 		slot.tabs.clear();
+		const crashError =
+			error ?? new Error('Shared worker slot crashed or became unresponsive');
+		for (const memberTabId of memberTabIds) {
+			if (memberTabId === tabId) continue;
+			const listener = this.slotDeathListeners.get(memberTabId);
+			if (listener) {
+				try {
+					listener(crashError);
+				} catch {
+					// Isolate sibling crash listener errors.
+				}
+			}
+		}
 		return true;
 	}
 
@@ -1366,6 +1401,7 @@ export class WorkerPool {
 		record.state = 'DISPOSED';
 		record.queuedMessages.length = 0;
 		this.detachFromSlot(record);
+		this.slotDeathListeners.delete(tabId);
 		this.tabs.delete(tabId);
 		this.disposedTabCount++;
 		if (prev !== 'DISPOSED') {
@@ -1430,6 +1466,7 @@ export class WorkerPool {
 		this.slots.clear();
 		this.siteToSlot.clear();
 		this.channels.clear();
+		this.slotDeathListeners.clear();
 	}
 
 	private assignSlot(record: TabRecord, forceNewSlot = false): void {

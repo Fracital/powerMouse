@@ -636,6 +636,54 @@ function candidateDomains(host: string): string[] {
 	return out;
 }
 
+const MAX_COOKIES_PER_DOMAIN = 180;
+const MAX_COOKIE_HEADER_BYTES = 32 * 1024;
+
+function serializeCookieBytes(cookie: JarCookie): string {
+	const text =
+		cookie.name === '' ? cookie.value : `${cookie.name}=${cookie.value}`;
+	return cookie.bytes || !pastASCII(text) ? text : utf8Bytes(text);
+}
+
+/**
+ * Cap a sorted cookie list to `maxBytes` when serialized as `a=1; b=2`.
+ * When over budget, keep the most-specific path, most-specific domain, and
+ * newest cookies first, then emit the kept subset in RFC 6265 order.
+ */
+function capCookieList(
+	cookies: JarCookie[],
+	maxBytes = MAX_COOKIE_HEADER_BYTES,
+): JarCookie[] {
+	if (cookies.length === 0) return cookies;
+	const encoded = cookies.map(serializeCookieBytes);
+	let total = 0;
+	for (let i = 0; i < encoded.length; i++) {
+		total += (i > 0 ? 2 : 0) + encoded[i].length;
+	}
+	if (total <= maxBytes) return cookies;
+
+	const ranked = cookies.map((cookie, index) => ({
+		cookie,
+		index,
+		len: encoded[index].length,
+	}));
+	ranked.sort(
+		(a, b) =>
+			b.cookie.path.length - a.cookie.path.length ||
+			b.cookie.domain.length - a.cookie.domain.length ||
+			b.cookie.created - a.cookie.created,
+	);
+	const keep = new Set<number>();
+	let used = 0;
+	for (const entry of ranked) {
+		const extra = (keep.size > 0 ? 2 : 0) + entry.len;
+		if (used + extra > maxBytes) continue;
+		keep.add(entry.index);
+		used += extra;
+	}
+	return cookies.filter((_, index) => keep.has(index));
+}
+
 export class BrowserCookieArray extends Array<JarCookie> {
 	toString() {
 		const result: string[] = [];
@@ -662,13 +710,8 @@ export class BrowserCookieArray extends Array<JarCookie> {
 	 * (src/transport/serveTransport.ts fitHeaders)
 	 */
 	header() {
-		const result: string[] = [];
-		for (const cookie of this) {
-			const text =
-				cookie.name === '' ? cookie.value : `${cookie.name}=${cookie.value}`;
-			result.push(cookie.bytes || !pastASCII(text) ? text : utf8Bytes(text));
-		}
-		return result.join('; ');
+		const capped = capCookieList(this, MAX_COOKIE_HEADER_BYTES);
+		return capped.map(serializeCookieBytes).join('; ');
 	}
 }
 
@@ -832,6 +875,12 @@ export default class Cookies {
 			}
 
 		result.sort(compareCookies);
+		const capped = capCookieList(result, MAX_COOKIE_HEADER_BYTES);
+		if (capped.length !== result.length) {
+			const trimmed = new BrowserCookieArray();
+			trimmed.push(...capped);
+			return trimmed;
+		}
 		return result;
 	}
 	/** every stored cookie, or those a page of `origin` could receive */
@@ -998,8 +1047,42 @@ export default class Cookies {
 			this.#lastCreated = cookie.created;
 		}
 		await this.db.put(STORE, cookie);
+		await this.#enforceDomainLimit(cookie.domain, cookie.id, now);
 		this.onChange?.(cookie.domain, receipt);
 		return cookie;
+	}
+	/**
+	 * Enforce Chrome's RFC 6265bis cap of 180 cookies per domain/host: evict
+	 * expired cookies first, then non-Secure and oldest-created cookies.
+	 */
+	async #enforceDomainLimit(
+		domain: string,
+		keepId: string,
+		now: number,
+	): Promise<void> {
+		const sameDomain = (await this.db.getAllFromIndex(
+			STORE,
+			'domain',
+			domain,
+		)) as JarCookie[];
+		if (sameDomain.length <= MAX_COOKIES_PER_DOMAIN) return;
+		const live: JarCookie[] = [];
+		for (const entry of sameDomain) {
+			if (entry.id !== keepId && expired(entry, now)) {
+				await this.db.delete(STORE, entry.id);
+				continue;
+			}
+			live.push(entry);
+		}
+		if (live.length <= MAX_COOKIES_PER_DOMAIN) return;
+		const evictable = live.filter((entry) => entry.id !== keepId);
+		evictable.sort(
+			(a, b) => Number(a.secure) - Number(b.secure) || a.created - b.created,
+		);
+		const excess = live.length - MAX_COOKIES_PER_DOMAIN;
+		for (let i = 0; i < excess && i < evictable.length; i++) {
+			await this.db.delete(STORE, evictable[i].id);
+		}
 	}
 }
 

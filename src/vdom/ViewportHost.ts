@@ -55,6 +55,14 @@ export interface ForwardedTouchPoint {
 	targetNodeId?: number;
 }
 
+export interface ImageLoadStateEvent {
+	nodeId: number;
+	loaded: boolean;
+	naturalWidth: number;
+	naturalHeight: number;
+	src: string;
+}
+
 export interface ForwardedViewportEvent {
 	type: string;
 	nodeId: number;
@@ -78,6 +86,8 @@ export interface ForwardedViewportEvent {
 	screenY?: number;
 	pageX?: number;
 	pageY?: number;
+	offsetX?: number;
+	offsetY?: number;
 	movementX?: number;
 	movementY?: number;
 	button?: number;
@@ -115,6 +125,13 @@ export interface LayoutSyncEntry {
 	height: number;
 	scrollTop?: number;
 	scrollLeft?: number;
+	offsetTop?: number;
+	offsetLeft?: number;
+	offsetParentNodeId?: number | null;
+	scrollWidth?: number;
+	scrollHeight?: number;
+	clientWidth?: number;
+	clientHeight?: number;
 }
 
 export interface HostDOMStyleLike {
@@ -198,6 +215,9 @@ export interface MeasuredNodeLayout {
 	scrollLeft: number;
 	offsetWidth: number;
 	offsetHeight: number;
+	offsetTop?: number;
+	offsetLeft?: number;
+	offsetParentNodeId?: number | null;
 }
 
 export interface HostDocumentLike {
@@ -295,6 +315,7 @@ export interface ViewportHostOptions {
 	onViewportResize?: (width: number, height: number, dpr?: number) => void;
 	onEvent?: (event: ForwardedViewportEvent) => void;
 	onMediaEvent?: (event: Record<string, unknown>) => void;
+	onImageLoadState?: (state: ImageLoadStateEvent) => void;
 	onCanvasTransfer?: (nodeId: number, canvas: OffscreenCanvas) => void;
 	/**
 	 * Invoked when a clamped UI interaction (`pointerdown`, `mousedown`,
@@ -1501,6 +1522,23 @@ const MAX_NODE_ARRAY_LENGTH = 16384;
 const MAX_RESOLVED_BLOB_URLS = 512;
 const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
 const MAX_OBSERVED_LAYOUT_READS_PER_FRAME = 64;
+const RESIZE_RESCOPE_DEBOUNCE_MS = 60;
+const IMAGE_FETCH_RETRY_DELAY_MS = 150;
+const NON_COMPOSED_INNER_SHADOW_EVENTS: readonly string[] = [
+	'change',
+	'submit',
+	'scroll',
+	'select',
+	'toggle',
+	'reset',
+	'invalid',
+];
+
+function splitUrlFragment(rawUrl: string): { baseUrl: string; hash: string } {
+	const hashIdx = rawUrl.indexOf('#');
+	if (hashIdx < 0) return { baseUrl: rawUrl, hash: '' };
+	return { baseUrl: rawUrl.slice(0, hashIdx), hash: rawUrl.slice(hashIdx) };
+}
 
 function resolveDualColorScheme(
 	raw: string,
@@ -1670,8 +1708,17 @@ export class ViewportHost {
 	private readonly nodeAttrKeys = new Map<number, Set<string>>();
 	private readonly dirtyLayoutNodeIds = new Set<number>();
 	private readonly observedLayoutNodeIds = new Set<number>();
+	private readonly priorityLayoutNodeIds = new Set<number>();
 	private readonly removedLayoutNodeIds = new Set<number>();
 	private readonly lastLayoutMetrics = new Map<number, LayoutSyncEntry>();
+	private readonly failedImageRetryCounts = new Map<string, number>();
+	private readonly imageLoadCleanups = new Map<number, () => void>();
+	private readonly innerShadowCleanups = new Map<number, Array<() => void>>();
+	private readonly handledInnerShadowEvents = new WeakMap<
+		object,
+		Set<string>
+	>();
+	private readonly pendingShadowSheetRescopes = new Map<number, Set<number>>();
 	private lastAdoptedSheets: CSSStyleSheet[] | null = null;
 	private lastHostFontCss = '';
 	private lastHostPropertyCss = '';
@@ -1705,6 +1752,7 @@ export class ViewportHost {
 	) => void;
 	private readonly onEvent?: (event: ForwardedViewportEvent) => void;
 	private readonly onMediaEvent?: (event: Record<string, unknown>) => void;
+	private readonly onImageLoadState?: (state: ImageLoadStateEvent) => void;
 	private readonly onCanvasTransfer?: (
 		nodeId: number,
 		canvas: OffscreenCanvas,
@@ -1806,8 +1854,13 @@ export class ViewportHost {
 	};
 	private readonly onScheduledRescopeFrame = (): void => {
 		this.pendingRescopeFrameId = null;
-		if (this.disposed || this.pendingSheetRescopes.size === 0) {
+		if (
+			this.disposed ||
+			(this.pendingSheetRescopes.size === 0 &&
+				this.pendingShadowSheetRescopes.size === 0)
+		) {
 			this.pendingSheetRescopes.clear();
+			this.pendingShadowSheetRescopes.clear();
 			return;
 		}
 		this.drainPendingSheetRescopes();
@@ -1837,8 +1890,13 @@ export class ViewportHost {
 			this.cancelFrame(this.pendingRescopeFrameId);
 			this.pendingRescopeFrameId = null;
 		}
-		if (this.disposed || this.pendingSheetRescopes.size === 0) {
+		if (
+			this.disposed ||
+			(this.pendingSheetRescopes.size === 0 &&
+				this.pendingShadowSheetRescopes.size === 0)
+		) {
 			this.pendingSheetRescopes.clear();
+			this.pendingShadowSheetRescopes.clear();
 			return;
 		}
 		const sheetIds = Array.from(this.pendingSheetRescopes);
@@ -1847,6 +1905,22 @@ export class ViewportHost {
 			const sid = sheetIds[i];
 			if (this.rawSheets.has(sid)) {
 				this.rescopeSheet(sid, 0, true);
+			}
+		}
+		if (this.pendingShadowSheetRescopes.size > 0) {
+			const srEntries = Array.from(this.pendingShadowSheetRescopes.entries());
+			this.pendingShadowSheetRescopes.clear();
+			for (let i = 0; i < srEntries.length; i++) {
+				const [srNodeId, srSheets] = srEntries[i];
+				if (!this.nativeShadowRoots.has(srNodeId)) continue;
+				const srMap = this.shadowRootSheets.get(srNodeId);
+				if (!srMap) continue;
+				for (const sid of srSheets) {
+					const latestCss = srMap.get(sid);
+					if (latestCss !== undefined) {
+						this.applyShadowRootSheet(srNodeId, sid, latestCss, 0, true);
+					}
+				}
 			}
 		}
 		this.syncHostFontStyles();
@@ -1900,6 +1974,8 @@ export class ViewportHost {
 	private observedNativePointerRawUpdate = false;
 	private resizeObserver: ResizeObserver | null = null;
 	private windowResizeCleanup: (() => void) | null = null;
+	private rescopeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+	private suppressFocusEchoDepth = 0;
 	private lastReportedViewportW = 0;
 	private lastReportedViewportH = 0;
 	private lastReportedViewportDpr = 0;
@@ -1912,7 +1988,10 @@ export class ViewportHost {
 		{ attrName: string; rawValue: string }
 	>();
 	private lazyImgObserver: IntersectionObserver | null = null;
-	private readonly pendingLazyImages = new Map<object, () => void>();
+	private readonly pendingLazyImages = new Map<
+		object,
+		Map<string, () => void>
+	>();
 	private hostColorScheme: 'light' | 'dark';
 	private hasExplicitColorScheme: boolean;
 	private pageColorScheme: string | null = null;
@@ -1943,6 +2022,7 @@ export class ViewportHost {
 		this.onViewportResize = options.onViewportResize;
 		this.onEvent = options.onEvent;
 		this.onMediaEvent = options.onMediaEvent;
+		this.onImageLoadState = options.onImageLoadState;
 		this.onCanvasTransfer = options.onCanvasTransfer;
 		this.onHostInteract = options.onHostInteract;
 		this.writeNodeIdAttr =
@@ -2216,10 +2296,7 @@ export class ViewportHost {
 			};
 			const handleHostSelectionChange = (): void => {
 				if (this.disposed) return;
-				const shadowRef = this.shadowRoot as unknown as {
-					activeElement?: any;
-				};
-				const active = shadowRef.activeElement ?? null;
+				const active = this.getDeepShadowActiveElement();
 				if (!active) return;
 				const activeNodeId = this.findNodeId(active);
 				if (activeNodeId < 0) return;
@@ -2356,7 +2433,7 @@ export class ViewportHost {
 					const w = rect ? Math.round(rect.width) : 0;
 					const h = rect ? Math.round(rect.height) : 0;
 					if (w > 0 && h > 0) {
-						this.reportViewportResize(w, h);
+						this.reportViewportResize(w, h, undefined, true);
 					} else {
 						this.notifyViewportResize();
 					}
@@ -2566,11 +2643,24 @@ export class ViewportHost {
 		}
 	}
 
+	private scheduleDebouncedMediaRescope(): void {
+		if (this.disposed) return;
+		if (this.rescopeDebounceTimer !== null) {
+			clearTimeout(this.rescopeDebounceTimer);
+		}
+		this.rescopeDebounceTimer = setTimeout(() => {
+			this.rescopeDebounceTimer = null;
+			if (this.disposed) return;
+			this.rescopeMediaDependentState();
+		}, RESIZE_RESCOPE_DEBOUNCE_MS);
+	}
+
 	private applyViewportDimensions(
 		width: number,
 		height: number,
 		dpr: number,
 		notifyCallback: boolean,
+		deferRescope = false,
 	): void {
 		if (this.disposed || width <= 0 || height <= 0) return;
 		const effectiveDpr =
@@ -2592,7 +2682,15 @@ export class ViewportHost {
 		this.rootEl.style.setProperty('--vdom-vw', `${width / 100}px`);
 		this.rootEl.style.setProperty('--vdom-vh', `${height / 100}px`);
 
-		this.rescopeMediaDependentState();
+		if (deferRescope) {
+			this.scheduleDebouncedMediaRescope();
+		} else {
+			if (this.rescopeDebounceTimer !== null) {
+				clearTimeout(this.rescopeDebounceTimer);
+				this.rescopeDebounceTimer = null;
+			}
+			this.rescopeMediaDependentState();
+		}
 		this.cachedMoveOrigin = null;
 		if (notifyCallback) {
 			// Re-measure mounted <canvas> elements, their ancestor containers, and
@@ -2623,8 +2721,15 @@ export class ViewportHost {
 		width: number,
 		height: number,
 		dpr?: number,
+		deferRescope = false,
 	): void {
-		this.applyViewportDimensions(width, height, dpr ?? this.getHostDpr(), true);
+		this.applyViewportDimensions(
+			width,
+			height,
+			dpr ?? this.getHostDpr(),
+			true,
+			deferRescope,
+		);
 	}
 
 	/** Explicitly updates host media preferences and rescopes `@media`-dependent sheets and `:host` color-scheme. */
@@ -2991,6 +3096,7 @@ export class ViewportHost {
 		this.pinnedResolvedBlobUrls.clear();
 		this.inflightBlobFetches.clear();
 		this.failedBlobUrls.clear();
+		this.failedImageRetryCounts.clear();
 		this.attrResolveGen.clear();
 		this.nodeAttrKeys.clear();
 	}
@@ -3030,6 +3136,11 @@ export class ViewportHost {
 		this.hostFontStylesDirty = false;
 		this.hostPropertyStylesDirty = false;
 		this.pendingSheetRescopes.clear();
+		this.pendingShadowSheetRescopes.clear();
+		if (this.rescopeDebounceTimer !== null) {
+			clearTimeout(this.rescopeDebounceTimer);
+			this.rescopeDebounceTimer = null;
+		}
 		this.disconnectLazyImgObserver();
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
@@ -3102,6 +3213,20 @@ export class ViewportHost {
 			unbind();
 		}
 		this.boundMediaNodes.clear();
+		for (const unbind of this.imageLoadCleanups.values()) {
+			unbind();
+		}
+		this.imageLoadCleanups.clear();
+		for (const cleanups of this.innerShadowCleanups.values()) {
+			for (const unbind of cleanups) unbind();
+		}
+		this.innerShadowCleanups.clear();
+		this.priorityLayoutNodeIds.clear();
+		this.pendingShadowSheetRescopes.clear();
+		if (this.rescopeDebounceTimer !== null) {
+			clearTimeout(this.rescopeDebounceTimer);
+			this.rescopeDebounceTimer = null;
+		}
 
 		for (const entry of this.sourceBuffers.values()) {
 			entry.queue.length = 0;
@@ -3294,6 +3419,7 @@ export class ViewportHost {
 			  })
 			| undefined;
 		if (!node || node.nodeType !== 1) return;
+		this.suppressFocusEchoDepth += 1;
 		try {
 			if (focused) {
 				if (typeof node.focus === 'function') {
@@ -3310,6 +3436,58 @@ export class ViewportHost {
 			} catch {
 				// Ignore focus errors in headless or detached hosts.
 			}
+		} finally {
+			this.suppressFocusEchoDepth -= 1;
+		}
+	}
+
+	applyPopoverCommand(nodeId: number, open: boolean): void {
+		if (this.disposed) return;
+		if (this.pending.length > 0 || this.pendingAppends.size > 0) {
+			this.flush();
+		}
+		const node = this.getNode(nodeId) as
+			| (HostDOMElementLike & {
+					showPopover?: () => void;
+					hidePopover?: () => void;
+			  })
+			| undefined;
+		if (!node || node.nodeType !== 1) return;
+		try {
+			if (open) {
+				node.showPopover?.();
+			} else {
+				node.hidePopover?.();
+			}
+		} catch {
+			// Ignore popover state errors on unsupported or detached elements.
+		}
+	}
+
+	applyDialogModalCommand(nodeId: number, modal: boolean): void {
+		if (this.disposed) return;
+		if (this.pending.length > 0 || this.pendingAppends.size > 0) {
+			this.flush();
+		}
+		const node = this.getNode(nodeId) as
+			| (HostDOMElementLike & {
+					open?: boolean;
+					showModal?: () => void;
+					close?: () => void;
+			  })
+			| undefined;
+		if (!node || node.nodeType !== 1) return;
+		try {
+			if (modal) {
+				if (node.open || node.hasAttribute?.('open')) {
+					node.removeAttribute('open');
+				}
+				node.showModal?.();
+			} else {
+				node.close?.();
+			}
+		} catch {
+			// Ignore dialog modal errors on unsupported or detached elements.
 		}
 	}
 
@@ -3585,7 +3763,8 @@ export class ViewportHost {
 			}
 
 			if (
-				this.pendingSheetRescopes.size > 0 &&
+				(this.pendingSheetRescopes.size > 0 ||
+					this.pendingShadowSheetRescopes.size > 0) &&
 				this.pendingRescopeFrameId === null
 			) {
 				this.drainPendingSheetRescopes();
@@ -3621,11 +3800,13 @@ export class ViewportHost {
 			this.sheetsDirty ||
 			this.hostFontStylesDirty ||
 			this.hostPropertyStylesDirty ||
-			(this.pendingSheetRescopes.size > 0 &&
+			((this.pendingSheetRescopes.size > 0 ||
+				this.pendingShadowSheetRescopes.size > 0) &&
 				this.pendingRescopeFrameId === null)
 		) {
 			if (
-				this.pendingSheetRescopes.size > 0 &&
+				(this.pendingSheetRescopes.size > 0 ||
+					this.pendingShadowSheetRescopes.size > 0) &&
 				this.pendingRescopeFrameId === null
 			) {
 				this.drainPendingSheetRescopes();
@@ -3940,13 +4121,21 @@ export class ViewportHost {
 			unbind();
 			this.boundMediaNodes.delete(id);
 		}
+		const imgUnbind = this.imageLoadCleanups.get(id);
+		if (imgUnbind) {
+			imgUnbind();
+			this.imageLoadCleanups.delete(id);
+		}
+		this.detachInnerShadowListeners(id);
 		this.transferredCanvases.delete(id);
 		this.dirtyLayoutNodeIds.delete(id);
+		this.priorityLayoutNodeIds.delete(id);
 		this.observedLayoutNodeIds.delete(id);
 		this.lastLayoutMetrics.delete(id);
 		this.removedLayoutNodeIds.add(id);
 		this.pendingAppends.delete(id);
 		this.pendingChildParent.delete(id);
+		this.pendingShadowSheetRescopes.delete(id);
 		const nativeSr = this.nativeShadowRoots.get(id);
 		if (nativeSr) {
 			if (
@@ -4074,6 +4263,7 @@ export class ViewportHost {
 	private markBlobUrlFailed(absUrl: string): void {
 		if (this.failedBlobUrls.size >= MAX_RESOLVED_BLOB_URLS) {
 			this.failedBlobUrls.clear();
+			this.failedImageRetryCounts.clear();
 		}
 		this.failedBlobUrls.set(absUrl, Date.now());
 	}
@@ -4112,10 +4302,11 @@ export class ViewportHost {
 			}
 			if (abs.startsWith('http://') || abs.startsWith('https://')) {
 				if (this.loadAssetBlobUrl) {
-					const cached = this.resolvedBlobUrls.get(abs);
-					if (cached) return cached;
-					if (!this.isBlobUrlFailed(abs)) {
-						pendingUrls?.add(abs);
+					const { baseUrl, hash } = splitUrlFragment(abs);
+					const cached = this.resolvedBlobUrls.get(baseUrl);
+					if (cached) return hash ? `${cached}${hash}` : cached;
+					if (!this.isBlobUrlFailed(baseUrl)) {
+						pendingUrls?.add(baseUrl);
 					}
 					return 'data:,';
 				}
@@ -4272,11 +4463,28 @@ export class ViewportHost {
 		this.pendingLazyImages.clear();
 	}
 
+	private scheduleShadowSheetRescope(srNodeId: number, sheetId: number): void {
+		if (this.disposed || !this.nativeShadowRoots.has(srNodeId)) return;
+		let set = this.pendingShadowSheetRescopes.get(srNodeId);
+		if (!set) {
+			set = new Set();
+			this.pendingShadowSheetRescopes.set(srNodeId, set);
+		}
+		set.add(sheetId);
+		if (this.pendingRescopeFrameId === null) {
+			this.pendingRescopeFrameId = this.scheduleFrame(
+				this.onScheduledRescopeFrame,
+			);
+		}
+	}
+
 	private shouldDeferLazyImage(node: HostDOMElementLike): boolean {
 		if ((node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy') {
 			return false;
 		}
-		const hasObserver = typeof IntersectionObserver === 'function';
+		// Never defer detached nodes whose bounding rect is 0x0 before APPEND.
+		if (!node.parentNode) return false;
+		if ((node as { isConnected?: boolean }).isConnected === false) return false;
 		try {
 			if (
 				typeof node.getBoundingClientRect === 'function' &&
@@ -4314,17 +4522,23 @@ export class ViewportHost {
 				}
 			}
 		} catch {
-			// Fall through to IntersectionObserver check.
+			// Fall through to eager fetch when layout cannot be measured yet.
 		}
-		return hasObserver;
+		return false;
 	}
 
 	private scheduleLazyImageFetch(
 		node: HostDOMElementLike,
+		attrKey: string,
 		startFetch: () => void,
 	): void {
+		let attrMap = this.pendingLazyImages.get(node);
+		if (!attrMap) {
+			attrMap = new Map();
+			this.pendingLazyImages.set(node, attrMap);
+		}
 		if (typeof IntersectionObserver !== 'function') {
-			this.pendingLazyImages.set(node, startFetch);
+			attrMap.set(attrKey, startFetch);
 			return;
 		}
 		if (!this.lazyImgObserver) {
@@ -4336,15 +4550,17 @@ export class ViewportHost {
 							const entry = entries[i];
 							if (!entry.isIntersecting) continue;
 							const target = entry.target;
-							const cb = this.pendingLazyImages.get(target);
-							if (!cb) continue;
+							const callbacks = this.pendingLazyImages.get(target);
+							if (!callbacks) continue;
 							this.pendingLazyImages.delete(target);
 							try {
 								this.lazyImgObserver?.unobserve(target);
 							} catch {
 								// Ignore unobserve errors.
 							}
-							cb();
+							for (const cb of callbacks.values()) {
+								cb();
+							}
 						}
 					},
 					{
@@ -4357,15 +4573,18 @@ export class ViewportHost {
 					},
 				);
 			} catch {
-				this.pendingLazyImages.set(node, startFetch);
+				attrMap.set(attrKey, startFetch);
 				return;
 			}
 		}
-		this.pendingLazyImages.set(node, startFetch);
+		attrMap.set(attrKey, startFetch);
 		try {
 			this.lazyImgObserver.observe(node as unknown as Element);
 		} catch {
-			this.pendingLazyImages.delete(node);
+			attrMap.delete(attrKey);
+			if (attrMap.size === 0) {
+				this.pendingLazyImages.delete(node);
+			}
 			startFetch();
 		}
 	}
@@ -4462,10 +4681,13 @@ export class ViewportHost {
 					}
 					this.setResolvedBlobUrl(best.absUrl, blobUrl);
 					node.setAttribute(outName, `${blobUrl}${best.desc}`);
+					if (nodeTag === 'img') {
+						this.bindHostImageLoadListeners(nodeId, node, best.absUrl);
+					}
 				});
 			};
 			if (nodeTag === 'img' && this.shouldDeferLazyImage(node)) {
-				this.scheduleLazyImageFetch(node, startFetch);
+				this.scheduleLazyImageFetch(node, attrLower, startFetch);
 			} else {
 				startFetch();
 			}
@@ -4596,16 +4818,13 @@ export class ViewportHost {
 			]);
 			void this.fetchCssAssetBlobs(allPending, {
 				highPriority: true,
+				onAssetResolved: () =>
+					this.scheduleShadowSheetRescope(srNodeId, sheetId),
 			}).then((changed) => {
 				if (changed && !this.disposed) {
 					const latestCss = this.shadowRootSheets.get(srNodeId)?.get(sheetId);
 					if (latestCss !== undefined && this.nativeShadowRoots.has(srNodeId)) {
-						this.applyShadowRootSheet(
-							srNodeId,
-							sheetId,
-							latestCss,
-							remainingPasses - 1,
-						);
+						this.scheduleShadowSheetRescope(srNodeId, sheetId);
 					}
 				}
 			});
@@ -4682,6 +4901,199 @@ export class ViewportHost {
 				}
 			});
 		}
+	}
+
+	private isHostOwnedBlobUrl(rawUrl: string): boolean {
+		for (const v of this.mediaSourceBlobUrls.values()) {
+			if (v === rawUrl) return true;
+		}
+		for (const v of this.resolvedBlobUrls.values()) {
+			if (v === rawUrl) return true;
+		}
+		if (this.borrowedBlobUrls.has(rawUrl)) return true;
+		if (
+			typeof location !== 'undefined' &&
+			location.origin &&
+			location.origin !== 'null' &&
+			rawUrl.startsWith(`blob:${location.origin}/`)
+		) {
+			return true;
+		}
+		return false;
+	}
+
+	private bindHostImageLoadListeners(
+		nodeId: number,
+		node: HostDOMElementLike,
+		fallbackSrc: string,
+	): void {
+		if (!this.onImageLoadState || this.disposed) return;
+		const prevCleanup = this.imageLoadCleanups.get(nodeId);
+		if (prevCleanup) {
+			prevCleanup();
+			this.imageLoadCleanups.delete(nodeId);
+		}
+		const imgEl = node as HostDOMElementLike & {
+			complete?: boolean;
+			naturalWidth?: number;
+			naturalHeight?: number;
+			currentSrc?: string;
+			addEventListener?: (
+				type: string,
+				fn: () => void,
+				opts?: { once?: boolean },
+			) => void;
+			removeEventListener?: (type: string, fn: () => void) => void;
+		};
+		const emitState = (loaded: boolean): void => {
+			if (this.disposed || this.getNode(nodeId) !== node) return;
+			const naturalWidth =
+				typeof imgEl.naturalWidth === 'number' &&
+				Number.isFinite(imgEl.naturalWidth)
+					? imgEl.naturalWidth
+					: 0;
+			const naturalHeight =
+				typeof imgEl.naturalHeight === 'number' &&
+				Number.isFinite(imgEl.naturalHeight)
+					? imgEl.naturalHeight
+					: 0;
+			const src =
+				fallbackSrc || imgEl.currentSrc || imgEl.getAttribute?.('src') || '';
+			this.onImageLoadState?.({
+				nodeId,
+				loaded,
+				naturalWidth,
+				naturalHeight,
+				src,
+			});
+		};
+		if (
+			imgEl.complete &&
+			typeof imgEl.naturalWidth === 'number' &&
+			imgEl.naturalWidth > 0
+		) {
+			emitState(true);
+			return;
+		}
+		if (typeof imgEl.addEventListener !== 'function') return;
+		let done = false;
+		const cleanup = (): void => {
+			if (done) return;
+			done = true;
+			imgEl.removeEventListener?.('load', onLoad);
+			imgEl.removeEventListener?.('error', onError);
+			if (this.imageLoadCleanups.get(nodeId) === cleanup) {
+				this.imageLoadCleanups.delete(nodeId);
+			}
+		};
+		const onLoad = (): void => {
+			cleanup();
+			emitState(true);
+		};
+		const onError = (): void => {
+			cleanup();
+			emitState(false);
+		};
+		imgEl.addEventListener('load', onLoad, { once: true });
+		imgEl.addEventListener('error', onError, { once: true });
+		this.imageLoadCleanups.set(nodeId, cleanup);
+	}
+
+	private attachInnerShadowListeners(
+		srId: number,
+		nativeSr: HostShadowRootLike,
+	): void {
+		this.detachInnerShadowListeners(srId);
+		const cleanups: Array<() => void> = [];
+		for (const type of NON_COMPOSED_INNER_SHADOW_EVENTS) {
+			const fn = (ev: any): void => {
+				if (this.disposed) return;
+				if (ev && typeof ev === 'object') {
+					let seen = this.handledInnerShadowEvents.get(ev);
+					if (seen?.has(type)) return;
+					if (!seen) {
+						seen = new Set();
+						this.handledInnerShadowEvents.set(ev, seen);
+					}
+					seen.add(type);
+				}
+				this.handleShadowEvent(type, ev);
+			};
+			const opts: boolean | AddEventListenerOptions =
+				type === 'scroll' ? { capture: true, passive: true } : true;
+			try {
+				nativeSr.addEventListener(type, fn, opts);
+				cleanups.push(() => {
+					try {
+						nativeSr.removeEventListener(type, fn, true);
+					} catch {
+						// Ignore listener teardown errors on mock shadow roots.
+					}
+				});
+			} catch {
+				// Ignore listener attach errors on mock shadow roots.
+			}
+		}
+		if (cleanups.length > 0) {
+			this.innerShadowCleanups.set(srId, cleanups);
+		}
+	}
+
+	private detachInnerShadowListeners(srId: number): void {
+		const cleanups = this.innerShadowCleanups.get(srId);
+		if (!cleanups) return;
+		this.innerShadowCleanups.delete(srId);
+		for (let i = 0; i < cleanups.length; i++) {
+			cleanups[i]();
+		}
+	}
+
+	private isShadowIncludingDescendant(
+		ancestor: unknown,
+		node: unknown,
+	): boolean {
+		let cur: any = node;
+		let steps = 0;
+		while (cur && steps < 256) {
+			if (cur === ancestor) return true;
+			cur = cur.parentNode ?? cur.host ?? null;
+			steps++;
+		}
+		return false;
+	}
+
+	private getDeepShadowActiveElement(): any {
+		let active: any =
+			(this.shadowRoot as unknown as { activeElement?: any })?.activeElement ??
+			null;
+		let depth = 0;
+		while (
+			active &&
+			active.shadowRoot &&
+			active.shadowRoot.activeElement &&
+			depth < 16
+		) {
+			active = active.shadowRoot.activeElement;
+			depth++;
+		}
+		return active;
+	}
+
+	private resolveOffsetParentNodeId(
+		el: unknown,
+		isHtmlRoot: boolean,
+	): number | null {
+		if (isHtmlRoot) return null;
+		const op = (el as { offsetParent?: unknown } | null)?.offsetParent ?? null;
+		if (!op) return null;
+		if (op === this.rootEl) {
+			for (const [id, role] of this.rootRoles) {
+				if (role === this.bodyClass) return id;
+			}
+			return 0;
+		}
+		const opId = this.findNodeId(op);
+		return opId >= 0 ? opId : null;
 	}
 
 	private setSvgHrefAttr(
@@ -5367,10 +5779,12 @@ export class ViewportHost {
 						if (
 							attrLower === 'src' &&
 							compactLower.startsWith('blob:') &&
-							this.nodeAttachedMs.has(cmd.nodeId)
+							(this.nodeAttachedMs.has(cmd.nodeId) ||
+								((tagForSrc === 'video' || tagForSrc === 'audio') &&
+									!this.isHostOwnedBlobUrl(outValue)))
 						) {
-							// Preserve the host MediaSource blob URL attached via media_attach_ms;
-							// never overwrite it with the worker's synthetic blob: URL from SET_ATTR.
+							// Preserve host MediaSource blob URLs attached via media_attach_ms
+							// and ignore synthetic/cross-origin worker blob: URLs on media elements.
 							return;
 						}
 						if (
@@ -5405,15 +5819,71 @@ export class ViewportHost {
 									absUrl.startsWith('http://') ||
 									absUrl.startsWith('https://')
 								) {
-									const cached = this.resolvedBlobUrls.get(absUrl);
+									const { baseUrl: fetchBaseUrl, hash: urlHash } =
+										splitUrlFragment(absUrl);
+									const cached = this.resolvedBlobUrls.get(fetchBaseUrl);
 									if (cached) {
-										outValue = cached;
+										outValue = urlHash ? `${cached}${urlHash}` : cached;
 									} else {
 										const { key, gen } = this.bumpAttrGen(
 											cmd.nodeId,
 											attrLower,
 										);
-										const startFetch = () => {
+										const applyFetchedBlob = (blobUrl: string): void => {
+											this.setResolvedBlobUrl(fetchBaseUrl, blobUrl);
+											const finalValue = urlHash
+												? `${blobUrl}${urlHash}`
+												: blobUrl;
+											if (isSvgHref) {
+												this.setSvgHrefAttr(
+													cmd.nodeId,
+													node,
+													attrLower,
+													finalValue,
+												);
+											} else {
+												node.setAttribute(outName, finalValue);
+											}
+											if (attrLower === 'src' && nodeTag === 'img') {
+												this.bindHostImageLoadListeners(
+													cmd.nodeId,
+													node,
+													absUrl,
+												);
+											}
+											if (
+												attrLower === 'src' &&
+												this.mediaNodeIds.has(cmd.nodeId)
+											) {
+												this.bindMediaElementListeners(cmd.nodeId, node);
+											} else if (attrLower === 'src' && nodeTag === 'source') {
+												const parentEl = node.parentNode as
+													| (HostDOMElementLike & {
+															tagName?: string;
+															load?: () => void;
+															play?: () => Promise<unknown> | void;
+															autoplay?: boolean;
+													  })
+													| null;
+												const parentTag = parentEl?.tagName?.toLowerCase();
+												if (parentTag === 'video' || parentTag === 'audio') {
+													try {
+														parentEl?.load?.();
+														if (
+															parentEl?.autoplay &&
+															typeof parentEl.play === 'function'
+														) {
+															void Promise.resolve(parentEl.play()).catch(
+																() => {},
+															);
+														}
+													} catch {
+														// Ignore media load/play errors on mock or detached elements.
+													}
+												}
+											}
+										};
+										const attemptFetch = (allowRetry: boolean): void => {
 											if (
 												this.disposed ||
 												this.attrResolveGen.get(key) !== gen ||
@@ -5428,71 +5898,65 @@ export class ViewportHost {
 													(
 														node.getAttribute?.('loading') ?? ''
 													).toLowerCase() !== 'lazy');
+											const cacheGen = this.blobCacheGen;
 											void this.fetchAssetBlobUrlDeduped(
-												absUrl,
+												fetchBaseUrl,
 												isHighPriorityImg,
 											).then((blobUrl) => {
 												if (
-													!blobUrl ||
 													this.disposed ||
+													cacheGen !== this.blobCacheGen ||
 													this.attrResolveGen.get(key) !== gen ||
 													this.getNode(cmd.nodeId) !== node
 												) {
 													return;
 												}
-												this.setResolvedBlobUrl(absUrl, blobUrl);
-												if (isSvgHref) {
-													this.setSvgHrefAttr(
-														cmd.nodeId,
-														node,
-														attrLower,
-														blobUrl,
-													);
-												} else {
-													node.setAttribute(outName, blobUrl);
-												}
-												if (
-													attrLower === 'src' &&
-													this.mediaNodeIds.has(cmd.nodeId)
-												) {
-													this.bindMediaElementListeners(cmd.nodeId, node);
-												} else if (
-													attrLower === 'src' &&
-													nodeTag === 'source'
-												) {
-													const parentEl = node.parentNode as
-														| (HostDOMElementLike & {
-																tagName?: string;
-																load?: () => void;
-																play?: () => Promise<unknown> | void;
-																autoplay?: boolean;
-														  })
-														| null;
-													const parentTag = parentEl?.tagName?.toLowerCase();
-													if (parentTag === 'video' || parentTag === 'audio') {
-														try {
-															parentEl?.load?.();
+												if (!blobUrl) {
+													if (
+														allowRetry &&
+														nodeTag === 'img' &&
+														(this.failedImageRetryCounts.get(fetchBaseUrl) ??
+															0) < 1
+													) {
+														this.failedImageRetryCounts.set(
+															fetchBaseUrl,
+															(this.failedImageRetryCounts.get(fetchBaseUrl) ??
+																0) + 1,
+														);
+														this.failedBlobUrls.delete(fetchBaseUrl);
+														setTimeout(() => {
 															if (
-																parentEl?.autoplay &&
-																typeof parentEl.play === 'function'
+																!this.disposed &&
+																cacheGen === this.blobCacheGen &&
+																this.attrResolveGen.get(key) === gen &&
+																this.getNode(cmd.nodeId) === node
 															) {
-																void Promise.resolve(parentEl.play()).catch(
-																	() => {},
-																);
+																attemptFetch(false);
 															}
-														} catch {
-															// Ignore media load/play errors on mock or detached elements.
-														}
+														}, IMAGE_FETCH_RETRY_DELAY_MS);
+														return;
 													}
+													if (attrLower === 'src' && nodeTag === 'img') {
+														this.onImageLoadState?.({
+															nodeId: cmd.nodeId,
+															loaded: false,
+															naturalWidth: 0,
+															naturalHeight: 0,
+															src: absUrl,
+														});
+													}
+													return;
 												}
+												applyFetchedBlob(blobUrl);
 											});
 										};
+										const startFetch = () => attemptFetch(true);
 										if (
 											attrLower === 'src' &&
 											nodeTag === 'img' &&
 											this.shouldDeferLazyImage(node)
 										) {
-											this.scheduleLazyImageFetch(node, startFetch);
+											this.scheduleLazyImageFetch(node, attrLower, startFetch);
 										} else {
 											startFetch();
 										}
@@ -5584,6 +6048,9 @@ export class ViewportHost {
 					this.setSvgHrefAttr(cmd.nodeId, node, attrLower, outValue);
 				} else {
 					node.setAttribute(outName, outValue);
+				}
+				if (attrLower === 'src' && nodeTag === 'img') {
+					this.bindHostImageLoadListeners(cmd.nodeId, node, outValue);
 				}
 				if (attrLower === 'src' && this.mediaNodeIds.has(cmd.nodeId)) {
 					this.bindMediaElementListeners(cmd.nodeId, node);
@@ -5731,6 +6198,7 @@ export class ViewportHost {
 							}
 							this.nativeShadowRoots.set(cmd.childId, nativeSr);
 							this.hostNodeShadowRootId.set(cmd.parentId, cmd.childId);
+							this.attachInnerShadowListeners(cmd.childId, nativeSr);
 							this.setNode(
 								cmd.childId,
 								nativeSr as unknown as HostDOMNodeLike,
@@ -6573,12 +7041,19 @@ export class ViewportHost {
 			if (!node || node.nodeType !== 1) return;
 			if (!node.parentNode) {
 				this.geometryCache?.clearGeometry(nodeId);
-				this.observedLayoutNodeIds.delete(nodeId);
 				this.lastLayoutMetrics.delete(nodeId);
 				return;
 			}
 			if (!hasRect) return;
-			const el = node as HostDOMElementLike;
+			const el = node as HostDOMElementLike & {
+				offsetTop?: number;
+				offsetLeft?: number;
+				offsetParent?: unknown;
+				scrollWidth?: number;
+				scrollHeight?: number;
+				clientWidth?: number;
+				clientHeight?: number;
+			};
 			if (typeof el.getBoundingClientRect !== 'function') return;
 			const rect = el.getBoundingClientRect() as {
 				x?: number;
@@ -6603,12 +7078,53 @@ export class ViewportHost {
 			const relX = rawX - originX;
 			const relY = rawY - originY;
 			const isHtmlRoot = this.rootRoles.get(nodeId) === this.htmlClass;
+			const rootMetrics = this.rootEl as unknown as {
+				scrollTop?: number;
+				scrollLeft?: number;
+				scrollWidth?: number;
+				scrollHeight?: number;
+				clientWidth?: number;
+				clientHeight?: number;
+			};
 			const scrollTop = isHtmlRoot
-				? (this.rootEl.scrollTop ?? el.scrollTop ?? 0)
+				? (rootMetrics.scrollTop ?? el.scrollTop ?? 0)
 				: (el.scrollTop ?? 0);
 			const scrollLeft = isHtmlRoot
-				? (this.rootEl.scrollLeft ?? el.scrollLeft ?? 0)
+				? (rootMetrics.scrollLeft ?? el.scrollLeft ?? 0)
 				: (el.scrollLeft ?? 0);
+			const clientWidth = isHtmlRoot
+				? rootMetrics.clientWidth && rootMetrics.clientWidth > 0
+					? rootMetrics.clientWidth
+					: (el.clientWidth ?? rect.width)
+				: (el.clientWidth ?? rect.width);
+			const clientHeight = isHtmlRoot
+				? rootMetrics.clientHeight && rootMetrics.clientHeight > 0
+					? rootMetrics.clientHeight
+					: (el.clientHeight ?? rect.height)
+				: (el.clientHeight ?? rect.height);
+			const scrollWidth = isHtmlRoot
+				? Math.max(
+						el.scrollWidth ?? 0,
+						rootMetrics.scrollWidth ?? 0,
+						clientWidth,
+					)
+				: (el.scrollWidth ?? el.clientWidth ?? rect.width);
+			const scrollHeight = isHtmlRoot
+				? Math.max(
+						el.scrollHeight ?? 0,
+						rootMetrics.scrollHeight ?? 0,
+						clientHeight,
+					)
+				: (el.scrollHeight ?? el.clientHeight ?? rect.height);
+			const offsetTop =
+				typeof el.offsetTop === 'number' && Number.isFinite(el.offsetTop)
+					? el.offsetTop
+					: 0;
+			const offsetLeft =
+				typeof el.offsetLeft === 'number' && Number.isFinite(el.offsetLeft)
+					? el.offsetLeft
+					: 0;
+			const offsetParentNodeId = this.resolveOffsetParentNodeId(el, isHtmlRoot);
 			const prev = this.lastLayoutMetrics.get(nodeId);
 			if (
 				prev &&
@@ -6617,7 +7133,14 @@ export class ViewportHost {
 				prev.width === rect.width &&
 				prev.height === rect.height &&
 				prev.scrollTop === scrollTop &&
-				prev.scrollLeft === scrollLeft
+				prev.scrollLeft === scrollLeft &&
+				prev.offsetTop === offsetTop &&
+				prev.offsetLeft === offsetLeft &&
+				prev.offsetParentNodeId === offsetParentNodeId &&
+				prev.scrollWidth === scrollWidth &&
+				prev.scrollHeight === scrollHeight &&
+				prev.clientWidth === clientWidth &&
+				prev.clientHeight === clientHeight
 			) {
 				return;
 			}
@@ -6629,6 +7152,13 @@ export class ViewportHost {
 				height: rect.height,
 				scrollTop,
 				scrollLeft,
+				offsetTop,
+				offsetLeft,
+				offsetParentNodeId,
+				scrollWidth,
+				scrollHeight,
+				clientWidth,
+				clientHeight,
 			};
 			this.lastLayoutMetrics.set(nodeId, nextEntry);
 			if (this.geometryCache) {
@@ -6646,6 +7176,18 @@ export class ViewportHost {
 			}
 		};
 
+		const measuredPriorityIds = new Set<number>();
+		if (this.priorityLayoutNodeIds.size > 0) {
+			const priorityBatch = Array.from(this.priorityLayoutNodeIds);
+			this.priorityLayoutNodeIds.clear();
+			for (let i = 0; i < priorityBatch.length; i++) {
+				const pid = priorityBatch[i];
+				measuredPriorityIds.add(pid);
+				this.dirtyLayoutNodeIds.delete(pid);
+				measureId(pid);
+			}
+		}
+
 		if (this.observedLayoutNodeIds.size > MAX_OBSERVED_LAYOUT_READS_PER_FRAME) {
 			const ids = Array.from(this.observedLayoutNodeIds);
 			const total = ids.length;
@@ -6655,7 +7197,10 @@ export class ViewportHost {
 				total - start,
 			);
 			for (let i = 0; i < count; i++) {
-				measureId(ids[start + i]);
+				const id = ids[start + i];
+				if (!measuredPriorityIds.has(id)) {
+					measureId(id);
+				}
 			}
 			const nextIdx = start + count;
 			this.observedLayoutCursor = nextIdx >= total ? 0 : nextIdx;
@@ -6664,11 +7209,13 @@ export class ViewportHost {
 			}
 		} else {
 			for (const nodeId of this.observedLayoutNodeIds) {
-				measureId(nodeId);
+				if (!measuredPriorityIds.has(nodeId)) {
+					measureId(nodeId);
+				}
 			}
 			this.observedLayoutCursor = 0;
 		}
-		if (this.syncLayoutActive) {
+		{
 			let count = 0;
 			// Prioritize active media elements and their direct parent container
 			// so <video> and #shorts-player never read stale 0x0 geometry.
@@ -6711,13 +7258,6 @@ export class ViewportHost {
 			if (this.dirtyLayoutNodeIds.size > 0) {
 				this.layoutSyncDeferred = true;
 			}
-		} else {
-			for (const nodeId of this.dirtyLayoutNodeIds) {
-				if (!this.observedLayoutNodeIds.has(nodeId)) {
-					measureId(nodeId);
-				}
-			}
-			this.dirtyLayoutNodeIds.clear();
 		}
 
 		if (needEntries && entries.length > 0) {
@@ -6757,7 +7297,7 @@ export class ViewportHost {
 					}
 				}
 			}
-			cur = cur.parentNode ?? null;
+			cur = cur.parentNode ?? cur.host ?? null;
 		}
 		return -1;
 	}
@@ -6939,7 +7479,7 @@ export class ViewportHost {
 				if (cur.nodeType === 1) {
 					ancestors.push(cur);
 				}
-				cur = cur.parentNode ?? null;
+				cur = cur.parentNode ?? cur.host ?? null;
 			}
 		}
 
@@ -6953,6 +7493,17 @@ export class ViewportHost {
 				(mappedId !== undefined ? (this.nodeTagNames.get(mappedId) ?? '') : '')
 			).toLowerCase();
 
+			if (tag === 'summary') {
+				return true;
+			}
+			const hasPopoverTarget =
+				typeof el.hasAttribute === 'function'
+					? el.hasAttribute('popovertarget')
+					: typeof el.getAttribute === 'function' &&
+						el.getAttribute('popovertarget') !== null;
+			if (hasPopoverTarget) {
+				return true;
+			}
 			if (tag === 'a' || tag === 'area') {
 				const hasHref =
 					typeof el.hasAttribute === 'function'
@@ -7122,11 +7673,10 @@ export class ViewportHost {
 
 	private isNodeFocusedEditable(nodeId: number, node: any): boolean {
 		if (!this.isEditableShadowElement(node)) return false;
-		const shadowRef = this.shadowRoot as unknown as { activeElement?: any };
-		if (shadowRef.activeElement === node) return true;
+		const active = this.getDeepShadowActiveElement();
+		if (active === node) return true;
 		if (
-			(shadowRef.activeElement === null ||
-				shadowRef.activeElement === undefined) &&
+			(active === null || active === undefined) &&
 			this.lastFocusedNodeId === nodeId
 		) {
 			return true;
@@ -7135,9 +7685,9 @@ export class ViewportHost {
 	}
 
 	private hasFocusedEditableInShadow(): boolean {
-		const shadowRef = this.shadowRoot as unknown as { activeElement?: any };
-		if (shadowRef.activeElement) {
-			return this.isEditableShadowElement(shadowRef.activeElement);
+		const active = this.getDeepShadowActiveElement();
+		if (active) {
+			return this.isEditableShadowElement(active);
 		}
 		if (this.lastFocusedNodeId !== null) {
 			const lastNode = this.getNode(this.lastFocusedNodeId);
@@ -7178,7 +7728,7 @@ export class ViewportHost {
 					}
 				}
 			}
-			cur = cur.parentNode ?? null;
+			cur = cur.parentNode ?? cur.host ?? null;
 		}
 		return false;
 	}
@@ -7220,7 +7770,7 @@ export class ViewportHost {
 					canvasEl = cur;
 				}
 			}
-			cur = cur.parentNode ?? null;
+			cur = cur.parentNode ?? cur.host ?? null;
 		}
 		if (canvasEl) {
 			if (
@@ -7517,23 +8067,31 @@ export class ViewportHost {
 			forwarded.relatedTargetNodeId = relId >= 0 ? relId : null;
 		}
 		const origin = this.getRootOrigin();
+		const rootScrollLeft = this.rootEl.scrollLeft || 0;
+		const rootScrollTop = this.rootEl.scrollTop || 0;
 		if (Number.isFinite(rawEvent?.clientX)) {
 			forwarded.clientX = rawEvent.clientX - origin.x;
+			forwarded.pageX = forwarded.clientX + rootScrollLeft;
+		} else if (Number.isFinite(rawEvent?.pageX)) {
+			forwarded.pageX = rawEvent.pageX - origin.x;
 		}
 		if (Number.isFinite(rawEvent?.clientY)) {
 			forwarded.clientY = rawEvent.clientY - origin.y;
+			forwarded.pageY = forwarded.clientY + rootScrollTop;
+		} else if (Number.isFinite(rawEvent?.pageY)) {
+			forwarded.pageY = rawEvent.pageY - origin.y;
+		}
+		if (Number.isFinite(rawEvent?.offsetX)) {
+			forwarded.offsetX = rawEvent.offsetX;
+		}
+		if (Number.isFinite(rawEvent?.offsetY)) {
+			forwarded.offsetY = rawEvent.offsetY;
 		}
 		if (Number.isFinite(rawEvent?.screenX)) {
 			forwarded.screenX = rawEvent.screenX;
 		}
 		if (Number.isFinite(rawEvent?.screenY)) {
 			forwarded.screenY = rawEvent.screenY;
-		}
-		if (Number.isFinite(rawEvent?.pageX)) {
-			forwarded.pageX = rawEvent.pageX - origin.x;
-		}
-		if (Number.isFinite(rawEvent?.pageY)) {
-			forwarded.pageY = rawEvent.pageY - origin.y;
 		}
 		if (Number.isFinite(rawEvent?.movementX)) {
 			forwarded.movementX = rawEvent.movementX;
@@ -7606,7 +8164,7 @@ export class ViewportHost {
 				}
 			}
 			if (cur === this.rootEl) break;
-			cur = cur.parentNode ?? null;
+			cur = cur.parentNode ?? cur.host ?? null;
 		}
 		return false;
 	}
@@ -7840,15 +8398,36 @@ export class ViewportHost {
 
 	private handleShadowEvent(type: string, rawEvent: any): void {
 		if (this.disposed) return;
-		let rawTarget: any;
-		try {
-			rawTarget = rawEvent?.target ?? null;
-		} catch {
-			rawTarget = null;
-		}
-		if (!rawTarget && typeof rawEvent?.composedPath === 'function') {
+		let rawTarget: any = null;
+		if (typeof rawEvent?.composedPath === 'function') {
 			try {
-				rawTarget = rawEvent.composedPath()[0] ?? null;
+				const path = rawEvent.composedPath();
+				if (Array.isArray(path) && path.length > 0) {
+					for (let i = 0; i < path.length; i++) {
+						const item = path[i];
+						if (
+							item === this.shadowRoot ||
+							item === this.hostEl ||
+							item === this.hostDoc
+						) {
+							break;
+						}
+						if (item && this.nodeIds.has(item)) {
+							rawTarget = item;
+							break;
+						}
+					}
+					if (!rawTarget) {
+						rawTarget = path[0] ?? null;
+					}
+				}
+			} catch {
+				rawTarget = null;
+			}
+		}
+		if (!rawTarget) {
+			try {
+				rawTarget = rawEvent?.target ?? null;
 			} catch {
 				rawTarget = null;
 			}
@@ -7870,7 +8449,14 @@ export class ViewportHost {
 				this.lastInteractedNodeId = nodeId;
 				this.activeDragNodeId = nodeId;
 			}
-			this.ensureShadowTargetFocusable(rawTarget, nodeId);
+			if (
+				(type === 'mousedown' && !this.isDropdownOptionTarget(rawTarget)) ||
+				(type === 'pointerdown' &&
+					(rawTarget?.tagName?.toLowerCase?.() === 'canvas' ||
+						(nodeId > 0 && this.nodeTagNames.get(nodeId) === 'canvas')))
+			) {
+				this.ensureShadowTargetFocusable(rawTarget, nodeId);
+			}
 			if (
 				type === 'mousedown' &&
 				this.pendingPointerLockRequest !== null &&
@@ -8106,6 +8692,14 @@ export class ViewportHost {
 							? rawTarget.checked
 							: undefined;
 				const origin = this.getRootOrigin();
+				const rootScrollLeft = this.rootEl.scrollLeft || 0;
+				const rootScrollTop = this.rootEl.scrollTop || 0;
+				const clientX = Number.isFinite(rawEvent?.clientX)
+					? rawEvent.clientX - origin.x
+					: undefined;
+				const clientY = Number.isFinite(rawEvent?.clientY)
+					? rawEvent.clientY - origin.y
+					: undefined;
 				const forwarded: ForwardedViewportEvent = {
 					type,
 					nodeId,
@@ -8119,12 +8713,8 @@ export class ViewportHost {
 								: undefined,
 					checked: checkedVal,
 					key: typeof rawEvent?.key === 'string' ? rawEvent.key : undefined,
-					clientX: Number.isFinite(rawEvent?.clientX)
-						? rawEvent.clientX - origin.x
-						: undefined,
-					clientY: Number.isFinite(rawEvent?.clientY)
-						? rawEvent.clientY - origin.y
-						: undefined,
+					clientX,
+					clientY,
 					movementX: Number.isFinite(rawEvent?.movementX)
 						? rawEvent.movementX
 						: undefined,
@@ -8168,11 +8758,21 @@ export class ViewportHost {
 				if (Number.isFinite(rawEvent?.screenY)) {
 					forwarded.screenY = rawEvent.screenY;
 				}
-				if (Number.isFinite(rawEvent?.pageX)) {
+				if (clientX !== undefined) {
+					forwarded.pageX = clientX + rootScrollLeft;
+				} else if (Number.isFinite(rawEvent?.pageX)) {
 					forwarded.pageX = rawEvent.pageX - origin.x;
 				}
-				if (Number.isFinite(rawEvent?.pageY)) {
+				if (clientY !== undefined) {
+					forwarded.pageY = clientY + rootScrollTop;
+				} else if (Number.isFinite(rawEvent?.pageY)) {
 					forwarded.pageY = rawEvent.pageY - origin.y;
+				}
+				if (Number.isFinite(rawEvent?.offsetX)) {
+					forwarded.offsetX = rawEvent.offsetX;
+				}
+				if (Number.isFinite(rawEvent?.offsetY)) {
+					forwarded.offsetY = rawEvent.offsetY;
 				}
 				if (Number.isFinite(rawEvent?.button)) {
 					forwarded.button = rawEvent.button;
@@ -8217,39 +8817,53 @@ export class ViewportHost {
 					if (nodeId === 0) {
 						for (const id of this.lastLayoutMetrics.keys()) {
 							this.dirtyLayoutNodeIds.add(id);
+							this.priorityLayoutNodeIds.add(id);
 						}
 						for (const [id, role] of this.rootRoles) {
 							if (role === this.htmlClass) {
 								this.dirtyLayoutNodeIds.add(id);
+								this.priorityLayoutNodeIds.add(id);
 							}
 						}
 					} else if (nodeId > 0) {
 						this.dirtyLayoutNodeIds.add(nodeId);
-						const scrolledNode = this.getNode(nodeId) as
-							| (HostDOMElementLike & {
-									contains?: (other: unknown) => boolean;
-							  })
-							| undefined;
-						if (scrolledNode && typeof scrolledNode.contains === 'function') {
+						this.priorityLayoutNodeIds.add(nodeId);
+						const scrolledNode = this.getNode(nodeId);
+						if (scrolledNode) {
 							for (const id of this.lastLayoutMetrics.keys()) {
 								if (id === nodeId) continue;
 								const candidate = this.getNode(id);
-								if (candidate && scrolledNode.contains(candidate)) {
+								if (
+									candidate &&
+									this.isShadowIncludingDescendant(scrolledNode, candidate)
+								) {
 									this.dirtyLayoutNodeIds.add(id);
+									this.priorityLayoutNodeIds.add(id);
 								}
 							}
 							for (const id of this.observedLayoutNodeIds) {
 								if (id === nodeId) continue;
 								const candidate = this.getNode(id);
-								if (candidate && scrolledNode.contains(candidate)) {
+								if (
+									candidate &&
+									this.isShadowIncludingDescendant(scrolledNode, candidate)
+								) {
 									this.dirtyLayoutNodeIds.add(id);
+									this.priorityLayoutNodeIds.add(id);
 								}
 							}
 						}
 					}
 					this.syncDirtyLayouts(true);
 				}
-				this.dispatchForwardedEvent(forwarded);
+				const isFocusEvent =
+					type === 'focusin' ||
+					type === 'focus' ||
+					type === 'blur' ||
+					type === 'focusout';
+				if (!(isFocusEvent && this.suppressFocusEchoDepth > 0)) {
+					this.dispatchForwardedEvent(forwarded);
+				}
 			}
 		}
 
@@ -10591,6 +11205,9 @@ export class ViewportHost {
 			scrollLeft?: number;
 			offsetWidth?: number;
 			offsetHeight?: number;
+			offsetTop?: number;
+			offsetLeft?: number;
+			offsetParent?: unknown;
 		};
 		const rect =
 			typeof el.getBoundingClientRect === 'function'
@@ -10672,6 +11289,15 @@ export class ViewportHost {
 			scrollLeft,
 			offsetWidth: el.offsetWidth ?? width,
 			offsetHeight: el.offsetHeight ?? height,
+			offsetTop:
+				typeof el.offsetTop === 'number' && Number.isFinite(el.offsetTop)
+					? el.offsetTop
+					: 0,
+			offsetLeft:
+				typeof el.offsetLeft === 'number' && Number.isFinite(el.offsetLeft)
+					? el.offsetLeft
+					: 0,
+			offsetParentNodeId: this.resolveOffsetParentNodeId(el, isHtmlRoot),
 		};
 	}
 
@@ -10700,6 +11326,11 @@ export class ViewportHost {
 		this.hostFontStylesDirty = false;
 		this.hostPropertyStylesDirty = false;
 		this.pendingSheetRescopes.clear();
+		this.pendingShadowSheetRescopes.clear();
+		if (this.rescopeDebounceTimer !== null) {
+			clearTimeout(this.rescopeDebounceTimer);
+			this.rescopeDebounceTimer = null;
+		}
 		this.disconnectLazyImgObserver();
 		this.pendingMoveEvents.clear();
 		for (const cancel of this.microtaskCancels.values()) {
@@ -10769,6 +11400,20 @@ export class ViewportHost {
 			unbind();
 		}
 		this.boundMediaNodes.clear();
+		for (const unbind of this.imageLoadCleanups.values()) {
+			unbind();
+		}
+		this.imageLoadCleanups.clear();
+		for (const cleanups of this.innerShadowCleanups.values()) {
+			for (const unbind of cleanups) unbind();
+		}
+		this.innerShadowCleanups.clear();
+		this.priorityLayoutNodeIds.clear();
+		this.pendingShadowSheetRescopes.clear();
+		if (this.rescopeDebounceTimer !== null) {
+			clearTimeout(this.rescopeDebounceTimer);
+			this.rescopeDebounceTimer = null;
+		}
 
 		for (const entry of this.sourceBuffers.values()) {
 			entry.queue.length = 0;

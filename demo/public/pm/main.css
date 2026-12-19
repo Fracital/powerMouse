@@ -4394,6 +4394,47 @@ input:focus-visible {
 	transform-origin: top center;
 	animation: shieldsMenuIn 0.2s cubic-bezier(0, 0, 0.58, 1);
 }
+.shieldsDropList.flipUp {
+	top: auto;
+	bottom: calc(100% + 4px);
+	transform-origin: bottom center;
+}
+.shadowCrashOverlay {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 24px;
+	background: var(--pm-panel, #1a1b1f);
+	color: var(--pm-panel-text, #f0f2f8);
+	text-align: center;
+}
+.shadowCrashOverlay h3 {
+	margin: 0;
+	font-size: 18px;
+	font-weight: 600;
+}
+.shadowCrashOverlay p {
+	margin: 0;
+	max-width: 420px;
+	font-size: 13px;
+	color: var(--pm-panel-text-2, #b4b9c7);
+}
+.shadowCrashOverlay button {
+	padding: 8px 18px;
+	border: 0;
+	border-radius: 8px;
+	background: var(--pm-panel-accent, #7c6bff);
+	color: #fff;
+	font: inherit;
+	font-size: 13px;
+	font-weight: 600;
+	cursor: pointer;
+}
 .shieldsDropList[hidden] {
 	display: none;
 	animation: none;

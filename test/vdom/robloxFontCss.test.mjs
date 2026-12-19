@@ -288,7 +288,12 @@ describe('filterHoistableFontFaces and ViewportHost font hoisting', () => {
 			),
 		);
 		assert.ok(
-			fetched.includes('https://discord.com/assets/gg-sans.otf#subset'),
+			fetched.includes('https://discord.com/assets/gg-sans.otf'),
+			'Font URL with #fragment fetches by base URL',
+		);
+		assert.ok(
+			fontStyleEl.textContent.includes('#subset'),
+			'Resolved font blob URL preserves #subset fragment',
 		);
 
 		// Now resolve the slow image and ensure broken font URL is NOT retried.

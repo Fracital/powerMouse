@@ -45,8 +45,16 @@ export type PseudoSelector =
 	| { kind: 'disabled' }
 	| { kind: 'enabled' }
 	| { kind: 'checked' }
+	| { kind: 'scope' }
+	| { kind: 'popover-open' }
+	| { kind: 'modal' }
+	| { kind: 'open' }
+	| { kind: 'focus' }
+	| { kind: 'focus-within' }
 	| { kind: 'nth-child'; expr: NthExpr }
 	| { kind: 'nth-last-child'; expr: NthExpr }
+	| { kind: 'nth-of-type'; expr: NthExpr }
+	| { kind: 'nth-last-of-type'; expr: NthExpr }
 	| { kind: 'not'; selectors: ComplexSelector[] }
 	| { kind: 'is'; selectors: ComplexSelector[] }
 	| { kind: 'where'; selectors: ComplexSelector[] }
@@ -305,6 +313,12 @@ class SelectorParser {
 			if (name === 'nth-last-child') {
 				return { kind: 'nth-last-child', expr: parseNthExpr(arg) };
 			}
+			if (name === 'nth-of-type') {
+				return { kind: 'nth-of-type', expr: parseNthExpr(arg) };
+			}
+			if (name === 'nth-last-of-type') {
+				return { kind: 'nth-last-of-type', expr: parseNthExpr(arg) };
+			}
 			if (
 				name === 'not' ||
 				name === 'is' ||
@@ -338,6 +352,12 @@ class SelectorParser {
 			case 'disabled':
 			case 'enabled':
 			case 'checked':
+			case 'scope':
+			case 'popover-open':
+			case 'modal':
+			case 'open':
+			case 'focus':
+			case 'focus-within':
 				return { kind: name };
 			default:
 				return { kind: 'unknown', name };
@@ -787,6 +807,37 @@ function elementIndexFromEnd(el: SelectorElement): number {
 	return idx;
 }
 
+function elementTypeIndexFromStart(el: SelectorElement): number {
+	const tag = el.localName;
+	let idx = 1;
+	let prev = el.previousElementSibling;
+	while (prev) {
+		if (prev.localName === tag) idx++;
+		prev = prev.previousElementSibling;
+	}
+	return idx;
+}
+
+function elementTypeIndexFromEnd(el: SelectorElement): number {
+	const tag = el.localName;
+	let idx = 1;
+	let next = el.nextElementSibling;
+	while (next) {
+		if (next.localName === tag) idx++;
+		next = next.nextElementSibling;
+	}
+	return idx;
+}
+
+function getDocActiveElement(el: SelectorElement): SelectorElement | null {
+	const owner = el as {
+		_ownerDocument?: { _vdomActiveElement?: SelectorElement | null } | null;
+		ownerDocument?: { _vdomActiveElement?: SelectorElement | null } | null;
+	};
+	const doc = owner._ownerDocument ?? owner.ownerDocument ?? null;
+	return doc?._vdomActiveElement ?? null;
+}
+
 function isEmptyElement(el: SelectorElement): boolean {
 	const children = el.childNodes;
 	for (let i = 0; i < children.length; i++) {
@@ -797,7 +848,11 @@ function isEmptyElement(el: SelectorElement): boolean {
 	return true;
 }
 
-function matchPseudo(el: SelectorElement, pseudo: PseudoSelector): boolean {
+function matchPseudo(
+	el: SelectorElement,
+	pseudo: PseudoSelector,
+	scopeRoot?: SelectorElement | null,
+): boolean {
 	switch (pseudo.kind) {
 		case 'first-child':
 			return el.parentNode !== null && el.previousElementSibling === null;
@@ -873,19 +928,65 @@ function matchPseudo(el: SelectorElement, pseudo: PseudoSelector): boolean {
 			return el.hasAttribute('disabled');
 		case 'enabled':
 			return !el.hasAttribute('disabled');
-		case 'checked':
+		case 'checked': {
+			const live = el as { checked?: boolean; selected?: boolean };
+			if (typeof live.checked === 'boolean') return live.checked;
+			if (typeof live.selected === 'boolean') return live.selected;
 			return el.hasAttribute('checked');
+		}
+		case 'scope':
+			if (scopeRoot === undefined) {
+				return el.parentNode !== null && el.parentNode.nodeType === 9;
+			}
+			return scopeRoot !== null && el === scopeRoot;
+		case 'popover-open':
+			return (el as { _popoverOpen?: boolean })._popoverOpen === true;
+		case 'modal':
+			return (el as { _isModalOpen?: boolean })._isModalOpen === true;
+		case 'open': {
+			const openLike = el as { open?: boolean; _popoverOpen?: boolean };
+			return openLike.open === true || openLike._popoverOpen === true;
+		}
+		case 'focus':
+			return getDocActiveElement(el) === el;
+		case 'focus-within': {
+			const active = getDocActiveElement(el);
+			if (!active) return false;
+			let cur: SelectorElement | null = active;
+			while (cur) {
+				if (cur === el) return true;
+				if (cur.parentElement) {
+					cur = cur.parentElement;
+					continue;
+				}
+				const parentNode = cur.parentNode as {
+					readonly nodeType: number;
+					readonly host?: SelectorElement | null;
+				} | null;
+				cur =
+					parentNode && parentNode.nodeType === 11 && parentNode.host
+						? parentNode.host
+						: null;
+			}
+			return false;
+		}
 		case 'nth-child':
 			if (el.parentNode === null) return false;
 			return matchesNth(elementIndexFromStart(el), pseudo.expr);
 		case 'nth-last-child':
 			if (el.parentNode === null) return false;
 			return matchesNth(elementIndexFromEnd(el), pseudo.expr);
+		case 'nth-of-type':
+			if (el.parentNode === null) return false;
+			return matchesNth(elementTypeIndexFromStart(el), pseudo.expr);
+		case 'nth-last-of-type':
+			if (el.parentNode === null) return false;
+			return matchesNth(elementTypeIndexFromEnd(el), pseudo.expr);
 		case 'not':
-			return !matchesParsedList(el, pseudo.selectors);
+			return !matchesParsedList(el, pseudo.selectors, scopeRoot);
 		case 'is':
 		case 'where':
-			return matchesParsedList(el, pseudo.selectors);
+			return matchesParsedList(el, pseudo.selectors, scopeRoot);
 		case 'unknown':
 			return false;
 	}
@@ -894,6 +995,7 @@ function matchPseudo(el: SelectorElement, pseudo: PseudoSelector): boolean {
 export function matchCompound(
 	el: SelectorElement,
 	compound: CompoundSelector,
+	scopeRoot?: SelectorElement | null,
 ): boolean {
 	if (compound.tag !== null && el.localName !== compound.tag) {
 		return false;
@@ -928,7 +1030,7 @@ export function matchCompound(
 	const pseudoLen = pseudos.length;
 	if (pseudoLen > 0) {
 		for (let i = 0; i < pseudoLen; i++) {
-			if (!matchPseudo(el, pseudos[i])) return false;
+			if (!matchPseudo(el, pseudos[i], scopeRoot)) return false;
 		}
 	}
 	return true;
@@ -953,11 +1055,12 @@ function matchComplexFrom(
 	selector: ComplexSelector,
 	index: number,
 	failed: Map<SelectorElement, Set<number>> | null,
+	scopeRoot?: SelectorElement | null,
 ): boolean {
 	if (failed?.get(el)?.has(index)) {
 		return false;
 	}
-	if (!matchCompound(el, selector.compounds[index])) {
+	if (!matchCompound(el, selector.compounds[index], scopeRoot)) {
 		recordFailedMatch(failed, el, index);
 		return false;
 	}
@@ -973,7 +1076,7 @@ function matchComplexFrom(
 			const parent = el.parentElement;
 			if (
 				parent !== null &&
-				matchComplexFrom(parent, selector, nextIndex, failed)
+				matchComplexFrom(parent, selector, nextIndex, failed, scopeRoot)
 			) {
 				return true;
 			}
@@ -983,7 +1086,9 @@ function matchComplexFrom(
 		case ' ': {
 			let ancestor = el.parentElement;
 			while (ancestor) {
-				if (matchComplexFrom(ancestor, selector, nextIndex, failed)) {
+				if (
+					matchComplexFrom(ancestor, selector, nextIndex, failed, scopeRoot)
+				) {
 					return true;
 				}
 				ancestor = ancestor.parentElement;
@@ -995,7 +1100,7 @@ function matchComplexFrom(
 			const prev = el.previousElementSibling;
 			if (
 				prev !== null &&
-				matchComplexFrom(prev, selector, nextIndex, failed)
+				matchComplexFrom(prev, selector, nextIndex, failed, scopeRoot)
 			) {
 				return true;
 			}
@@ -1005,7 +1110,7 @@ function matchComplexFrom(
 		case '~': {
 			let prev = el.previousElementSibling;
 			while (prev) {
-				if (matchComplexFrom(prev, selector, nextIndex, failed)) {
+				if (matchComplexFrom(prev, selector, nextIndex, failed, scopeRoot)) {
 					return true;
 				}
 				prev = prev.previousElementSibling;
@@ -1019,9 +1124,10 @@ function matchComplexFrom(
 export function matchesComplex(
 	el: SelectorElement,
 	selector: ComplexSelector,
+	scopeRoot?: SelectorElement | null,
 ): boolean {
 	const compounds = selector.compounds;
-	if (!matchCompound(el, compounds[0])) {
+	if (!matchCompound(el, compounds[0], scopeRoot)) {
 		return false;
 	}
 	const len = compounds.length;
@@ -1034,24 +1140,24 @@ export function matchesComplex(
 		switch (combinators[0]) {
 			case '>': {
 				const parent = el.parentElement;
-				return parent !== null && matchCompound(parent, target);
+				return parent !== null && matchCompound(parent, target, scopeRoot);
 			}
 			case ' ': {
 				let ancestor = el.parentElement;
 				while (ancestor) {
-					if (matchCompound(ancestor, target)) return true;
+					if (matchCompound(ancestor, target, scopeRoot)) return true;
 					ancestor = ancestor.parentElement;
 				}
 				return false;
 			}
 			case '+': {
 				const prev = el.previousElementSibling;
-				return prev !== null && matchCompound(prev, target);
+				return prev !== null && matchCompound(prev, target, scopeRoot);
 			}
 			case '~': {
 				let prev = el.previousElementSibling;
 				while (prev) {
-					if (matchCompound(prev, target)) return true;
+					if (matchCompound(prev, target, scopeRoot)) return true;
 					prev = prev.previousElementSibling;
 				}
 				return false;
@@ -1074,7 +1180,7 @@ export function matchesComplex(
 		for (let i = 0; i < combinators.length; i++) {
 			cur =
 				combinators[i] === '>' ? cur.parentElement : cur.previousElementSibling;
-			if (cur === null || !matchCompound(cur, compounds[i + 1])) {
+			if (cur === null || !matchCompound(cur, compounds[i + 1], scopeRoot)) {
 				return false;
 			}
 		}
@@ -1087,24 +1193,31 @@ export function matchesComplex(
 	switch (firstComb) {
 		case '>': {
 			const parent = el.parentElement;
-			return parent !== null && matchComplexFrom(parent, selector, 1, failed);
+			return (
+				parent !== null &&
+				matchComplexFrom(parent, selector, 1, failed, scopeRoot)
+			);
 		}
 		case ' ': {
 			let ancestor = el.parentElement;
 			while (ancestor) {
-				if (matchComplexFrom(ancestor, selector, 1, failed)) return true;
+				if (matchComplexFrom(ancestor, selector, 1, failed, scopeRoot)) {
+					return true;
+				}
 				ancestor = ancestor.parentElement;
 			}
 			return false;
 		}
 		case '+': {
 			const prev = el.previousElementSibling;
-			return prev !== null && matchComplexFrom(prev, selector, 1, failed);
+			return (
+				prev !== null && matchComplexFrom(prev, selector, 1, failed, scopeRoot)
+			);
 		}
 		case '~': {
 			let prev = el.previousElementSibling;
 			while (prev) {
-				if (matchComplexFrom(prev, selector, 1, failed)) return true;
+				if (matchComplexFrom(prev, selector, 1, failed, scopeRoot)) return true;
 				prev = prev.previousElementSibling;
 			}
 			return false;
@@ -1115,11 +1228,12 @@ export function matchesComplex(
 export function matchesParsedList(
 	el: SelectorElement,
 	selectors: ComplexSelector[],
+	scopeRoot?: SelectorElement | null,
 ): boolean {
 	const len = selectors.length;
-	if (len === 1) return matchesComplex(el, selectors[0]);
+	if (len === 1) return matchesComplex(el, selectors[0], scopeRoot);
 	for (let i = 0; i < len; i++) {
-		if (matchesComplex(el, selectors[i])) return true;
+		if (matchesComplex(el, selectors[i], scopeRoot)) return true;
 	}
 	return false;
 }
@@ -1127,7 +1241,8 @@ export function matchesParsedList(
 export function matchesSelector(
 	el: SelectorElement,
 	selector: string,
+	scopeRoot?: SelectorElement | null,
 ): boolean {
 	const parsed = parseSelectorList(selector);
-	return matchesParsedList(el, parsed);
+	return matchesParsedList(el, parsed, scopeRoot);
 }

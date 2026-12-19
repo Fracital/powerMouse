@@ -22,7 +22,11 @@ export class RpcHelper<
 	private counter = 0;
 	private pending = new Map<
 		number,
-		{ resolve: (value: any) => void; reject: (reason?: unknown) => void }
+		{
+			resolve: (value: any) => void;
+			reject: (reason?: unknown) => void;
+			timer?: ReturnType<typeof setTimeout>;
+		}
 	>();
 	/** set by abort(): the channel is dead and every later call fails with this at once */
 	private aborted?: string;
@@ -39,6 +43,7 @@ export class RpcHelper<
 		if (dt.$type === 'response') {
 			const cb = this.pending.get(dt.$token);
 			if (!cb) return;
+			if (cb.timer !== undefined) clearTimeout(cb.timer);
 			this.pending.delete(dt.$token);
 			if (dt.$error !== undefined) cb.reject(new Error(dt.$error));
 			else cb.resolve(dt.$data);
@@ -99,23 +104,45 @@ export class RpcHelper<
 		method: Method,
 		args: Remote[Method][0],
 		transfer: Transferable[] = [],
+		timeoutMs?: number,
 	): Promise<Remote[Method][1]> {
 		if (this.aborted !== undefined)
 			return Promise.reject(new Error(this.aborted));
 		const token = this.counter++;
 		return new Promise((resolve, reject) => {
-			this.pending.set(token, { resolve, reject });
-			this.sendRaw(
-				{
-					[this.id]: {
-						$type: 'request',
-						$method: method,
-						$args: args,
-						$token: token,
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			if (
+				timeoutMs !== undefined &&
+				Number.isFinite(timeoutMs) &&
+				timeoutMs > 0
+			) {
+				timer = setTimeout(() => {
+					if (!this.pending.delete(token)) return;
+					reject(
+						new Error(
+							`RPC call "${String(method)}" timed out after ${timeoutMs}ms`,
+						),
+					);
+				}, timeoutMs);
+			}
+			this.pending.set(token, { resolve, reject, timer });
+			try {
+				this.sendRaw(
+					{
+						[this.id]: {
+							$type: 'request',
+							$method: method,
+							$args: args,
+							$token: token,
+						},
 					},
-				},
-				transfer,
-			);
+					transfer,
+				);
+			} catch (err) {
+				if (timer !== undefined) clearTimeout(timer);
+				this.pending.delete(token);
+				reject(err);
+			}
 		});
 	}
 	/**
@@ -125,7 +152,10 @@ export class RpcHelper<
 	 */
 	abort(reason: string) {
 		this.aborted = reason;
-		for (const { reject } of this.pending.values()) reject(new Error(reason));
+		for (const { reject, timer } of this.pending.values()) {
+			if (timer !== undefined) clearTimeout(timer);
+			reject(new Error(reason));
+		}
 		this.pending.clear();
 	}
 	/**

@@ -31,6 +31,7 @@ import {
 	VirtualUIEvent,
 	VirtualWheelEvent,
 } from './mdnEvents';
+import { setDocumentDialogModalHook } from './mdnHtmlElements';
 import { LayoutGeometryCache, MUTATION_OP, MutationRing } from './MutationRing';
 import { markNative } from './nativeSpoof';
 import {
@@ -42,6 +43,8 @@ import { initVdomCoreWasm } from './vdomCoreWasm';
 import type { ForwardedViewportEvent } from './ViewportHost';
 import {
 	markVirtualEventTrusted,
+	setDocumentPopoverHook,
+	setDocumentReconnectHooks,
 	VirtualCustomEvent,
 	VirtualDocument,
 	VirtualElement,
@@ -84,7 +87,10 @@ import {
 	type WorkerOpenRequest,
 	type WorkerWebSocketBridge,
 } from './WorkerDomBridge';
-import type { WorkerMediaBridge } from './WorkerGraphicsMediaApis';
+import {
+	reemitMediaHostState,
+	type WorkerMediaBridge,
+} from './WorkerGraphicsMediaApis';
 import {
 	isWidgetBridgeEnvelope,
 	WIDGET_BRIDGE_KIND,
@@ -3043,6 +3049,18 @@ export class VdomWorkerRuntime {
 		object,
 		Map<number, { sheetId: number; css: string }>
 	>();
+	private readonly hostExtendedLayout = new Map<
+		number,
+		{
+			offsetTop?: number;
+			offsetLeft?: number;
+			offsetParentNodeId?: number | null;
+			scrollWidth?: number;
+			scrollHeight?: number;
+			clientWidth?: number;
+			clientHeight?: number;
+		}
+	>();
 	private readonly pendingAdoptedSheetSyncs = new Set<object>();
 	private readonly loadedLinkUrls = new Map<number, string>();
 	private executedScripts = new WeakSet<VirtualElement>();
@@ -4444,6 +4462,18 @@ export class VdomWorkerRuntime {
 		if (customKind === 'SET_OPENER') {
 			this.hasOpener = Boolean(data.hasOpener);
 			this.domBridge?.setHasOpener?.(this.hasOpener);
+			return;
+		}
+		if (customKind === 'IMAGE_LOAD_STATE') {
+			const nodeId = Number(data.nodeId);
+			if (Number.isFinite(nodeId) && nodeId > 0) {
+				this.domBridge?.syncHostImageState?.(nodeId, {
+					loaded: Boolean(data.loaded),
+					naturalWidth: Number(data.naturalWidth) || 0,
+					naturalHeight: Number(data.naturalHeight) || 0,
+					src: typeof data.src === 'string' ? data.src : undefined,
+				});
+			}
 		}
 	}
 
@@ -5833,22 +5863,21 @@ export class VdomWorkerRuntime {
 		for (const srId of activeTargets) {
 			const existing = bindings.get(srId);
 			if (existing && existing.css === css) continue;
-			if (existing) {
-				if (srId === 0) {
-					this.styleEngine.removeStylesheet(existing.sheetId);
-				}
-				this.pushMutation({
-					op: MUTATION_OP.SET_SHEET,
-					sheetId: existing.sheetId,
-					cssText: '',
-				});
-			}
 			let sheetId: number;
 			if (srId > 0) {
 				// ShadowRoot adopted sheets stay scoped to the shadow tree and must not
-				// pollute the global light-DOM styleEngine.
-				sheetId = this.nextShadowSheetId++;
+				// pollute the global light-DOM styleEngine. Reuse existing sheetId to
+				// preserve <style> order in place.
+				sheetId = existing ? existing.sheetId : this.nextShadowSheetId++;
 			} else {
+				if (existing) {
+					this.styleEngine.removeStylesheet(existing.sheetId);
+					this.pushMutation({
+						op: MUTATION_OP.SET_SHEET,
+						sheetId: existing.sheetId,
+						cssText: '',
+					});
+				}
 				sheetId = this.styleEngine.addStylesheet(css, {
 					baseUrl: this.url,
 					namespaceCustomProps: true,
@@ -6420,6 +6449,7 @@ export class VdomWorkerRuntime {
 		this.bindRealmDomBridge();
 
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
+		this.wireDocumentHostHooks(this.doc);
 		this.doc._onFocusChange = (nodeId, focused) => {
 			if (this.disposed) return;
 			this.flushMutations();
@@ -6490,6 +6520,7 @@ export class VdomWorkerRuntime {
 		this.emittedShadowRoots.clear();
 		this.styleSheetIds.clear();
 		this.adoptedSheetBindings.clear();
+		this.hostExtendedLayout.clear();
 		this.pendingAdoptedSheetSyncs.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();
@@ -6567,6 +6598,7 @@ export class VdomWorkerRuntime {
 		this.doc.dispose();
 		this.doc = new VirtualDocument({ url: this.url });
 		this.doc.setMutationSink((ev) => this.onDocumentMutation(ev));
+		this.wireDocumentHostHooks(this.doc);
 		this.doc._onFocusChange = (nodeId, focused) => {
 			if (this.disposed) return;
 			this.flushMutations();
@@ -8119,6 +8151,78 @@ export class VdomWorkerRuntime {
 		});
 	}
 
+	private wireDocumentHostHooks(doc: VirtualDocument): void {
+		setDocumentPopoverHook(doc, (el, open) => {
+			if (this.disposed || el.nodeId <= 0) return;
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'popover_cmd',
+					type: 'popover_cmd',
+					tabId: this.tabId,
+					nodeId: el.nodeId,
+					open,
+				},
+				'STOMP_POPOVER_CMD',
+			);
+		});
+		setDocumentDialogModalHook(doc, (dialog, modal) => {
+			if (this.disposed || dialog.nodeId <= 0) return;
+			this.flushMutations();
+			this.send(
+				WIRE_OP.CUSTOM,
+				{
+					kind: 'dialog_modal',
+					type: 'dialog_modal',
+					tabId: this.tabId,
+					nodeId: dialog.nodeId,
+					modal,
+				},
+				'STOMP_DIALOG_MODAL',
+			);
+		});
+		setDocumentReconnectHooks(doc, {
+			onMediaReconnect: (el) => {
+				if (this.disposed) return;
+				reemitMediaHostState(el);
+			},
+			onObserveReconnect: (el) => {
+				if (this.disposed || el.nodeId <= 0) return;
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						type: 'OBSERVE_LAYOUT',
+						nodeId: el.nodeId,
+					},
+					'OBSERVE_LAYOUT',
+				);
+			},
+			onShadowSheetReconnect: (sr) => {
+				if (this.disposed || sr.nodeId <= 0) return;
+				const srSheets = sr.adoptedStyleSheets;
+				if (!Array.isArray(srSheets) || srSheets.length === 0) return;
+				const activeTargets = this.collectAllAdoptedSheetTargets();
+				for (const sheet of srSheets) {
+					if (!sheet || typeof sheet !== 'object') continue;
+					const prev = this.adoptedSheetBindings.get(sheet)?.get(sr.nodeId);
+					if (prev) {
+						this.pushMutation({
+							op: MUTATION_OP.SET_SHEET,
+							sheetId: prev.sheetId,
+							cssText: `/*@stomp-sr:${sr.nodeId}*/\n${prev.css}`,
+						});
+					} else {
+						const sheetTargets =
+							activeTargets.get(sheet) ?? new Set([sr.nodeId]);
+						this.syncAdoptedSheetForTargets(sheet, sheetTargets);
+					}
+				}
+				this.scheduleMutationFlush();
+			},
+		});
+	}
+
 	private handleLayoutSync(data: Record<string, unknown>): void {
 		if (!this.initialized || !this.geometryCache) return;
 		const rawEntries = Array.isArray(data)
@@ -8144,6 +8248,39 @@ export class VdomWorkerRuntime {
 				scrollTop,
 				scrollLeft,
 			});
+			const hasExtended =
+				item.offsetTop !== undefined ||
+				item.offsetLeft !== undefined ||
+				item.offsetParentNodeId !== undefined ||
+				item.scrollWidth !== undefined ||
+				item.scrollHeight !== undefined ||
+				item.clientWidth !== undefined ||
+				item.clientHeight !== undefined;
+			if (hasExtended) {
+				this.hostExtendedLayout.set(nodeId, {
+					offsetTop:
+						typeof item.offsetTop === 'number' ? item.offsetTop : undefined,
+					offsetLeft:
+						typeof item.offsetLeft === 'number' ? item.offsetLeft : undefined,
+					offsetParentNodeId:
+						item.offsetParentNodeId === null ||
+						typeof item.offsetParentNodeId === 'number'
+							? item.offsetParentNodeId
+							: undefined,
+					scrollWidth:
+						typeof item.scrollWidth === 'number' ? item.scrollWidth : undefined,
+					scrollHeight:
+						typeof item.scrollHeight === 'number'
+							? item.scrollHeight
+							: undefined,
+					clientWidth:
+						typeof item.clientWidth === 'number' ? item.clientWidth : undefined,
+					clientHeight:
+						typeof item.clientHeight === 'number'
+							? item.clientHeight
+							: undefined,
+				});
+			}
 			this.doc?._onHostLayoutSync(nodeId);
 			if (docElId !== undefined && nodeId === docElId) {
 				this.domBridge?.setScroll?.(scrollLeft, scrollTop);
@@ -8304,6 +8441,7 @@ export class VdomWorkerRuntime {
 					// Ignore visualViewport scroll listener errors.
 				}
 			}
+			this.domBridge?.notifyLayoutChanged?.();
 			this.flushMutations();
 			return;
 		}
@@ -8353,6 +8491,7 @@ export class VdomWorkerRuntime {
 					}
 					target._syncHostScroll(nextScrollLeft, nextScrollTop);
 				}
+				this.domBridge?.notifyLayoutChanged?.();
 			}
 			if (ev.value !== undefined) {
 				target._syncValueFromHost(ev.value);
@@ -9353,6 +9492,7 @@ export class VdomWorkerRuntime {
 		this.widgetRelay = null;
 		this.styleSheetIds.clear();
 		this.adoptedSheetBindings.clear();
+		this.hostExtendedLayout.clear();
 		this.pendingAdoptedSheetSyncs.clear();
 		this.loadedLinkUrls.clear();
 		this.executedScripts = new WeakSet<VirtualElement>();

@@ -492,6 +492,37 @@ function raceWithAbort<T>(
 		);
 	});
 }
+const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
+const WORKER_HEARTBEAT_TIMEOUT_MS = 15_000;
+const IMAGE_ASSET_DEST_RE =
+	/\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|cur|tiff?)(?:[?#]|$)|^https?:\/\/(?:yt3\.ggpht\.com|yt3\.googleusercontent\.com|i\d*\.ytimg\.com|lh\d+\.googleusercontent\.com|encrypted-tbn\d*\.gstatic\.com|pbs\.twimg\.com|abs\.twimg\.com|avatars\.githubusercontent\.com|secure\.gravatar\.com|www\.gravatar\.com)\//i;
+
+function mergeCookiePairs(
+	existing: string,
+	incoming: readonly string[],
+): string {
+	const map = new Map<string, string>();
+	const addPair = (raw: string): void => {
+		const trimmed = raw.trim();
+		if (!trimmed) return;
+		const eqIdx = trimmed.indexOf('=');
+		if (eqIdx <= 0) return;
+		const name = trimmed.slice(0, eqIdx).trim();
+		if (!name) return;
+		map.set(name, `${name}=${trimmed.slice(eqIdx + 1)}`);
+	};
+	if (existing) {
+		const parts = existing.split(';');
+		for (let i = 0; i < parts.length; i++) {
+			addPair(parts[i]);
+		}
+	}
+	for (let i = 0; i < incoming.length; i++) {
+		addPair(incoming[i]);
+	}
+	return Array.from(map.values()).join('; ');
+}
+
 const HIGH_PRIORITY_ASSET_RE =
 	/(?:\.(?:woff2?|ttf|otf|eot|css|svg|ico)(?:[?#]|$)|^https?:\/\/fonts\.g(?:static|oogleapis)\.com\/)/i;
 
@@ -1328,6 +1359,10 @@ export class ShadowFrame {
 	private navGeneration = 0;
 	private navAbortController: AbortController | null = null;
 	private workerErrorListener: ((ev: unknown) => void) | null = null;
+	private unregisterSlotDeath: (() => void) | null = null;
+	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+	private lastWorkerActivityAt = 0;
+	private lastHeartbeatPingAt = 0;
 	private webStoreActionCount = 0;
 	private readonly cwsFallbackTimers = new Set<ReturnType<typeof setTimeout>>();
 	private lastViewportWidth = 0;
@@ -1454,6 +1489,15 @@ export class ShadowFrame {
 			onMediaEvent: (ev) => {
 				if (this.disposed) return;
 				this.sendToWorker(WIRE_OP.MEDIA_EVENT, ev);
+			},
+			onImageLoadState: (state) => {
+				if (this.disposed) return;
+				this.sendToWorker(WIRE_OP.CUSTOM, {
+					kind: 'IMAGE_LOAD_STATE',
+					type: 'IMAGE_LOAD_STATE',
+					tabId: this.tabId,
+					...state,
+				});
 			},
 			onCanvasTransfer: (nodeId, offscreen) => {
 				if (this.disposed) return;
@@ -1928,7 +1972,52 @@ export class ShadowFrame {
 		);
 	}
 
+	private startWorkerHeartbeat(): void {
+		this.stopWorkerHeartbeat();
+		this.lastWorkerActivityAt = Date.now();
+		this.lastHeartbeatPingAt = 0;
+		this.heartbeatTimer = setInterval(() => {
+			if (this.disposed || !this.worker || !this.workerReady) return;
+			if (
+				typeof document !== 'undefined' &&
+				document.visibilityState === 'hidden'
+			) {
+				return;
+			}
+			const now = Date.now();
+			if (this.lastHeartbeatPingAt === 0) {
+				this.lastHeartbeatPingAt = now;
+			} else if (
+				now - this.lastHeartbeatPingAt >= WORKER_HEARTBEAT_TIMEOUT_MS &&
+				now - this.lastWorkerActivityAt >= WORKER_HEARTBEAT_TIMEOUT_MS
+			) {
+				this.handleWorkerCrash(
+					new Error('ShadowFrame worker unresponsive for 15s'),
+				);
+				return;
+			}
+			this.sendToWorker(WIRE_OP.PING, { tabId: this.tabId });
+		}, WORKER_HEARTBEAT_INTERVAL_MS);
+	}
+
+	private stopWorkerHeartbeat(): void {
+		if (this.heartbeatTimer !== null) {
+			clearInterval(this.heartbeatTimer);
+			this.heartbeatTimer = null;
+		}
+		this.lastHeartbeatPingAt = 0;
+	}
+
 	private attachRealWorker(worker: PoolWorkerLike): void {
+		this.unregisterSlotDeath?.();
+		this.unregisterSlotDeath = this.pool.addSlotDeathListener(
+			this.tabId,
+			(err) => {
+				if (!this.disposed && this.worker !== null) {
+					this.handleWorkerCrash(err);
+				}
+			},
+		);
 		this.workerReady = false;
 		const listener = (ev: PoolWorkerMessageEvent) => {
 			const raw = ev.data;
@@ -2005,10 +2094,14 @@ export class ShadowFrame {
 				syncLayoutBuffer: this.syncLayoutBuffer,
 			});
 		}
+		this.startWorkerHeartbeat();
 	}
 
 	private handleWorkerCrash(error: Error): void {
 		if (this.disposed) return;
+		this.stopWorkerHeartbeat();
+		this.unregisterSlotDeath?.();
+		this.unregisterSlotDeath = null;
 		this.workerReady = false;
 		if (this.worker && this.workerMessageListener) {
 			this.worker.removeEventListener?.('message', this.workerMessageListener);
@@ -2027,7 +2120,7 @@ export class ShadowFrame {
 		}
 		this.worker = null;
 		this.workerSiteKey = '';
-		this.pool.evictDeadSlot(this.tabId);
+		this.pool.evictDeadSlot(this.tabId, error);
 		for (const pending of this.pendingEvals.values()) {
 			pending.reject(error);
 		}
@@ -2056,6 +2149,9 @@ export class ShadowFrame {
 	}
 
 	private detachWorkerForMigration(): void {
+		this.stopWorkerHeartbeat();
+		this.unregisterSlotDeath?.();
+		this.unregisterSlotDeath = null;
 		if (this.inProcessRuntime) {
 			this.inProcessRuntime.dispose();
 			this.inProcessRuntime = null;
@@ -2762,9 +2858,10 @@ export class ShadowFrame {
 						} else if (setCookies.length > 0) {
 							const visible = extractVisibleCookiePairs(setCookies);
 							if (visible.length > 0) {
-								this.currentCookies = this.currentCookies
-									? `${this.currentCookies}; ${visible.join('; ')}`
-									: visible.join('; ');
+								this.currentCookies = mergeCookiePairs(
+									this.currentCookies,
+									visible,
+								);
 							}
 						}
 						if (
@@ -2929,9 +3026,10 @@ export class ShadowFrame {
 								} else if (setCookies.length > 0) {
 									const visible = extractVisibleCookiePairs(setCookies);
 									if (visible.length > 0) {
-										this.currentCookies = this.currentCookies
-											? `${this.currentCookies}; ${visible.join('; ')}`
-											: visible.join('; ');
+										this.currentCookies = mergeCookiePairs(
+											this.currentCookies,
+											visible,
+										);
 									}
 								}
 								if (
@@ -3302,6 +3400,9 @@ export class ShadowFrame {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.stopWorkerHeartbeat();
+		this.unregisterSlotDeath?.();
+		this.unregisterSlotDeath = null;
 		this.visibilityCleanup?.();
 		this.visibilityCleanup = null;
 		this.mediaEnvCleanup?.();
@@ -3830,13 +3931,17 @@ export class ShadowFrame {
 						);
 						let binPromise = this.inflightBinaryGets.get(targetHref);
 						if (!binPromise) {
+							const isImageAsset = IMAGE_ASSET_DEST_RE.test(targetHref);
 							const started = fetcher(targetHref, {
 								signal: linked.controller.signal,
-							} as Parameters<WorkerBinaryFetchFn>[1]).finally(() => {
+								...(isImageAsset ? { dest: 'image', mode: 'no-cors' } : {}),
+							} as Parameters<WorkerBinaryFetchFn>[1]);
+							const cleanupInflight = (): void => {
 								if (this.inflightBinaryGets.get(targetHref) === started) {
 									this.inflightBinaryGets.delete(targetHref);
 								}
-							});
+							};
+							started.then(cleanupInflight, cleanupInflight);
 							this.inflightBinaryGets.set(targetHref, started);
 							binPromise = started;
 						}
@@ -4545,8 +4650,13 @@ export class ShadowFrame {
 		}
 		this.stats.framesReceived += 1;
 		this.stats.wireBytesReceived += frame.wireBytes;
+		this.lastWorkerActivityAt = Date.now();
+		this.lastHeartbeatPingAt = 0;
 
 		switch (frame.opcode) {
+			case WIRE_OP.PONG: {
+				break;
+			}
 			case WIRE_OP.MUTATIONS: {
 				const bytes = frame.payload as unknown as Uint8Array;
 				if (bytes instanceof Uint8Array && bytes.byteLength > 0) {
@@ -5132,9 +5242,25 @@ export class ShadowFrame {
 						typeof frame.payload.url === 'string' ? frame.payload.url : '';
 					const replace = Boolean(frame.payload.replace);
 					if (nextUrl && nextUrl !== this.urlValue) {
+						let pathnameChanged: boolean;
+						try {
+							const prevParsed = new URL(this.urlValue);
+							const nextParsed = new URL(nextUrl, this.urlValue);
+							pathnameChanged = prevParsed.pathname !== nextParsed.pathname;
+						} catch {
+							pathnameChanged = true;
+						}
 						this.urlValue = nextUrl;
 						this.originValue = originOf(nextUrl);
 						this.viewport.setBaseUrl(nextUrl);
+						if (
+							pathnameChanged &&
+							this.activeEdgeBundleNavGen === this.navGeneration
+						) {
+							this.activeEdgeBundleNavGen = -1;
+							this.activeBundleManifestReceived = true;
+							this.flushManifestWaiters();
+						}
 						this.recordHistory(nextUrl, replace ? 'replace' : 'push');
 						if (this.openerLink) {
 							this.openerLink.opener.notifyPopupNavigated(
@@ -5185,6 +5311,30 @@ export class ShadowFrame {
 						this.viewport.applyFocusCommand(
 							focusNodeId,
 							Boolean(frame.payload.focused),
+						);
+					}
+				} else if (
+					customKind === 'popover_cmd' ||
+					customKind === 'POPOVER_CMD'
+				) {
+					this.viewport.flush();
+					const popNodeId = Number(frame.payload.nodeId);
+					if (Number.isFinite(popNodeId) && popNodeId > 0) {
+						this.viewport.applyPopoverCommand(
+							popNodeId,
+							Boolean(frame.payload.open),
+						);
+					}
+				} else if (
+					customKind === 'dialog_modal' ||
+					customKind === 'DIALOG_MODAL'
+				) {
+					this.viewport.flush();
+					const dialogNodeId = Number(frame.payload.nodeId);
+					if (Number.isFinite(dialogNodeId) && dialogNodeId > 0) {
+						this.viewport.applyDialogModalCommand(
+							dialogNodeId,
+							Boolean(frame.payload.modal),
 						);
 					}
 				} else if (customKind === 'WEBSTORE_API') {
@@ -5366,11 +5516,12 @@ export class ShadowFrame {
 				});
 				if (dedupeKey) {
 					this.inflightResourceFetches.set(dedupeKey, pending);
-					void pending.finally(() => {
+					const cleanupInflight = (): void => {
 						if (this.inflightResourceFetches.get(dedupeKey) === pending) {
 							this.inflightResourceFetches.delete(dedupeKey);
 						}
-					});
+					};
+					pending.then(cleanupInflight, cleanupInflight);
 				}
 			}
 			void pending.then(
@@ -5576,18 +5727,29 @@ export class ShadowFrame {
 				// or coalesced onto a single-consumer ReadableStream.
 				binReqPromise = this.fetchBinaryResource(parsedBinUrl.href, reqInit);
 			} else if (canCoalesceGet) {
-				const existing = this.inflightBinaryGets.get(parsedBinUrl.href);
-				if (existing) {
-					binReqPromise = existing;
-				} else {
-					const created = loader(parsedBinUrl.href, reqInit).finally(() => {
+				let shared = this.inflightBinaryGets.get(parsedBinUrl.href);
+				if (!shared) {
+					// Avoid binding a single caller's AbortSignal onto a shared GET entry.
+					const sharedInit = {
+						method,
+						headers,
+						body,
+					} as Parameters<WorkerBinaryFetchFn>[1];
+					const created = loader(parsedBinUrl.href, sharedInit);
+					const cleanupInflight = (): void => {
 						if (this.inflightBinaryGets.get(parsedBinUrl.href) === created) {
 							this.inflightBinaryGets.delete(parsedBinUrl.href);
 						}
-					});
+					};
+					created.then(cleanupInflight, cleanupInflight);
 					this.inflightBinaryGets.set(parsedBinUrl.href, created);
-					binReqPromise = created;
+					shared = created;
 				}
+				binReqPromise = raceWithAbort(
+					shared,
+					reqAbort.signal,
+					() => 'Binary fetch aborted',
+				);
 			} else {
 				binReqPromise = loader(parsedBinUrl.href, reqInit);
 			}
@@ -6171,6 +6333,15 @@ export class ShadowFrame {
 			onMediaEvent: (ev) => {
 				if (this.disposed) return;
 				sendToChild(WIRE_OP.MEDIA_EVENT, ev);
+			},
+			onImageLoadState: (state) => {
+				if (this.disposed) return;
+				sendToChild(WIRE_OP.CUSTOM, {
+					kind: 'IMAGE_LOAD_STATE',
+					type: 'IMAGE_LOAD_STATE',
+					tabId: childTabId,
+					...state,
+				});
 			},
 			onCanvasTransfer: (childNodeId, offscreen) => {
 				if (this.disposed) return;

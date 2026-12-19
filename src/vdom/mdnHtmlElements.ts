@@ -2,10 +2,15 @@
 // Zero side effects on import; all per-document state uses WeakMaps for strict isolation.
 
 import { VirtualCSSRule, VirtualCSSStyleSheet } from './mdnCssomObservers';
-import { VirtualSubmitEvent } from './mdnEvents';
+import {
+	VirtualFocusEvent,
+	VirtualMouseEvent,
+	VirtualSubmitEvent,
+} from './mdnEvents';
 import {
 	markVirtualEventTrusted,
 	parseHTMLFragment,
+	registerFocusEventConstructor,
 	registerOpenModalDialog,
 	scheduleSlotChangeEvent,
 	serializeChildren,
@@ -20,6 +25,8 @@ import {
 	VirtualShadowRoot,
 	VirtualToggleEvent,
 } from './VirtualDOM';
+
+registerFocusEventConstructor(VirtualFocusEvent);
 
 export { VirtualHTMLFormControlsCollection, VirtualRadioNodeList };
 
@@ -1116,13 +1123,58 @@ export class VirtualHTMLElement extends VirtualElement {
 
 	get offsetParent(): VirtualElement | null {
 		if (!this.isConnected || this.hidden) return null;
-		return this.parentElement;
+		const doc = this._ownerDocument ?? this.ownerDocument;
+		const geom = doc?._readGeometry(this.nodeId);
+		if (
+			geom &&
+			'offsetParentNodeId' in geom &&
+			geom.offsetParentNodeId !== undefined
+		) {
+			const id = geom.offsetParentNodeId;
+			if (id === null || id <= 0) return null;
+			const node = doc?.getNodeById(id) ?? null;
+			return node instanceof VirtualElement ? node : null;
+		}
+		// CSSOM View spec fallback when host layout geometry is unavailable.
+		const selfTag = this.localName;
+		if (selfTag === 'html' || selfTag === 'body') return null;
+		const selfPos = this.style
+			.getPropertyValue('position')
+			.trim()
+			.toLowerCase();
+		if (selfPos === 'fixed') return null;
+		const selfDisp = this.style
+			.getPropertyValue('display')
+			.trim()
+			.toLowerCase();
+		if (selfDisp === 'none') return null;
+		let cur: VirtualElement | null = this.parentElement;
+		while (cur) {
+			if (cur.hidden) return null;
+			const disp = cur.style.getPropertyValue('display').trim().toLowerCase();
+			if (disp === 'none') return null;
+			cur = cur.parentElement;
+		}
+		let ancestor: VirtualElement | null = this.parentElement;
+		while (ancestor) {
+			const tag = ancestor.localName;
+			if (tag === 'body') return ancestor;
+			if (tag === 'html') return null;
+			const pos = ancestor.style
+				.getPropertyValue('position')
+				.trim()
+				.toLowerCase();
+			if (pos && pos !== 'static') return ancestor;
+			if (tag === 'td' || tag === 'th' || tag === 'table') return ancestor;
+			ancestor = ancestor.parentElement;
+		}
+		return null;
 	}
 
 	click(): void {
 		if (this.inert) return;
 		this.dispatchEvent(
-			new VirtualEvent('click', {
+			new VirtualMouseEvent('click', {
 				bubbles: true,
 				cancelable: true,
 				composed: true,
@@ -1133,30 +1185,48 @@ export class VirtualHTMLElement extends VirtualElement {
 	focus(): void {
 		if (this.inert) return;
 		const doc = this._getOwningDocument();
+		let prev: VirtualElement | null = null;
 		if (doc) {
-			const prev = docActiveElements.get(doc) ?? doc._vdomActiveElement ?? null;
+			prev = docActiveElements.get(doc) ?? doc._vdomActiveElement ?? null;
 			if (prev === this) return;
-			if (
-				prev instanceof VirtualHTMLElement ||
-				prev instanceof VirtualSVGElement
-			) {
-				prev.blur();
-			}
 			docActiveElements.set(doc, this);
 			doc._vdomActiveElement = this;
+			if (!doc._suppressHostFocusSync && this.nodeId > 0) {
+				doc._onFocusChange?.(this.nodeId, true);
+			}
+			if (prev) {
+				prev.dispatchEvent(
+					new VirtualFocusEvent('blur', {
+						bubbles: false,
+						cancelable: false,
+						composed: true,
+						relatedTarget: this,
+					}),
+				);
+				prev.dispatchEvent(
+					new VirtualFocusEvent('focusout', {
+						bubbles: true,
+						cancelable: false,
+						composed: true,
+						relatedTarget: this,
+					}),
+				);
+			}
 		}
 		this.dispatchEvent(
-			new VirtualEvent('focus', {
+			new VirtualFocusEvent('focus', {
 				bubbles: false,
 				cancelable: false,
 				composed: true,
+				relatedTarget: prev,
 			}),
 		);
 		this.dispatchEvent(
-			new VirtualEvent('focusin', {
+			new VirtualFocusEvent('focusin', {
 				bubbles: true,
 				cancelable: false,
 				composed: true,
+				relatedTarget: prev,
 			}),
 		);
 	}
@@ -1168,19 +1238,24 @@ export class VirtualHTMLElement extends VirtualElement {
 			if (prev !== this) return;
 			docActiveElements.set(doc, null);
 			if (doc._vdomActiveElement === this) doc._vdomActiveElement = null;
+			if (!doc._suppressHostFocusSync && this.nodeId > 0) {
+				doc._onFocusChange?.(this.nodeId, false);
+			}
 		}
 		this.dispatchEvent(
-			new VirtualEvent('blur', {
+			new VirtualFocusEvent('blur', {
 				bubbles: false,
 				cancelable: false,
 				composed: true,
+				relatedTarget: null,
 			}),
 		);
 		this.dispatchEvent(
-			new VirtualEvent('focusout', {
+			new VirtualFocusEvent('focusout', {
 				bubbles: true,
 				cancelable: false,
 				composed: true,
+				relatedTarget: null,
 			}),
 		);
 	}
@@ -1402,7 +1477,7 @@ export class VirtualHTMLAnchorElement extends VirtualHTMLElement {
 
 	override click(): void {
 		if (this.inert) return;
-		const ev = new VirtualEvent('click', {
+		const ev = new VirtualMouseEvent('click', {
 			bubbles: true,
 			cancelable: true,
 			composed: true,
@@ -1968,7 +2043,7 @@ export class VirtualHTMLInputElement extends VirtualHTMLElement {
 			this.checked = true;
 		}
 
-		const ev = new VirtualEvent('click', {
+		const ev = new VirtualMouseEvent('click', {
 			bubbles: true,
 			cancelable: true,
 			composed: true,
@@ -2258,7 +2333,7 @@ export class VirtualHTMLButtonElement extends VirtualHTMLElement {
 
 	override click(): void {
 		if (this.disabled || this.inert) return;
-		const ev = new VirtualEvent('click', {
+		const ev = new VirtualMouseEvent('click', {
 			bubbles: true,
 			cancelable: true,
 			composed: true,
@@ -4642,29 +4717,48 @@ export class VirtualSVGElement extends VirtualElement {
 
 	focus(): void {
 		const doc = this.ownerDocument;
+		let prev: VirtualElement | null = null;
 		if (doc) {
-			const prev = docActiveElements.get(doc) ?? null;
+			prev = docActiveElements.get(doc) ?? doc._vdomActiveElement ?? null;
 			if (prev === this) return;
-			if (
-				prev instanceof VirtualHTMLElement ||
-				prev instanceof VirtualSVGElement
-			) {
-				prev.blur();
-			}
 			docActiveElements.set(doc, this);
+			doc._vdomActiveElement = this;
+			if (!doc._suppressHostFocusSync && this.nodeId > 0) {
+				doc._onFocusChange?.(this.nodeId, true);
+			}
+			if (prev) {
+				prev.dispatchEvent(
+					new VirtualFocusEvent('blur', {
+						bubbles: false,
+						cancelable: false,
+						composed: true,
+						relatedTarget: this,
+					}),
+				);
+				prev.dispatchEvent(
+					new VirtualFocusEvent('focusout', {
+						bubbles: true,
+						cancelable: false,
+						composed: true,
+						relatedTarget: this,
+					}),
+				);
+			}
 		}
 		this.dispatchEvent(
-			new VirtualEvent('focus', {
+			new VirtualFocusEvent('focus', {
 				bubbles: false,
 				cancelable: false,
 				composed: true,
+				relatedTarget: prev,
 			}),
 		);
 		this.dispatchEvent(
-			new VirtualEvent('focusin', {
+			new VirtualFocusEvent('focusin', {
 				bubbles: true,
 				cancelable: false,
 				composed: true,
+				relatedTarget: prev,
 			}),
 		);
 	}
@@ -4672,22 +4766,28 @@ export class VirtualSVGElement extends VirtualElement {
 	blur(): void {
 		const doc = this.ownerDocument;
 		if (doc) {
-			const prev = docActiveElements.get(doc) ?? null;
+			const prev = docActiveElements.get(doc) ?? doc._vdomActiveElement ?? null;
 			if (prev !== this) return;
 			docActiveElements.set(doc, null);
+			if (doc._vdomActiveElement === this) doc._vdomActiveElement = null;
+			if (!doc._suppressHostFocusSync && this.nodeId > 0) {
+				doc._onFocusChange?.(this.nodeId, false);
+			}
 		}
 		this.dispatchEvent(
-			new VirtualEvent('blur', {
+			new VirtualFocusEvent('blur', {
 				bubbles: false,
 				cancelable: false,
 				composed: true,
+				relatedTarget: null,
 			}),
 		);
 		this.dispatchEvent(
-			new VirtualEvent('focusout', {
+			new VirtualFocusEvent('focusout', {
 				bubbles: true,
 				cancelable: false,
 				composed: true,
+				relatedTarget: null,
 			}),
 		);
 	}

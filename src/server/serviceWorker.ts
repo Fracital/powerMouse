@@ -128,7 +128,12 @@ import {
 	hintsDocument,
 	recordReport as recordClientHintsReport,
 } from './clientHints';
-import { forScript, jarWrittenElsewhere, onJarChange } from './Cookies';
+import {
+	BrowserCookieArray,
+	forScript,
+	jarWrittenElsewhere,
+	onJarChange,
+} from './Cookies';
 import createServer, {
 	addressCodec,
 	addressHub,
@@ -730,6 +735,16 @@ function registerController(
 									? { site: siteOf(command.initiator, command.url) }
 									: {},
 						);
+						if (
+							(command as { includeHttpOnly?: boolean }).includeHttpOnly ===
+							false
+						) {
+							const docJar = new BrowserCookieArray();
+							for (const cookie of jar) {
+								if (!cookie.httpOnly) docJar.push(cookie);
+							}
+							return [command.header ? docJar.header() : docJar.toString(), []];
+						}
 						// a handshake's Cookie field is bytes, as a request's is
 						return [command.header ? jar.header() : jar.toString(), []];
 					}
@@ -741,6 +756,9 @@ function registerController(
 								? utf8Bytes(command.setCookie)
 								: command.setCookie.map(utf8Bytes),
 							command.url,
+							(command as { source?: 'http' | 'script' }).source === 'script'
+								? 'script'
+								: 'http',
 						);
 						return [undefined, []];
 					case 'list':
@@ -812,6 +830,9 @@ function registerController(
 			serviceWorkers.setEventDelay(config.serviceWorkerEventDelay);
 	});
 	controllers.set(directory, ref);
+	seenCallPages.add(
+		`${config.scope ?? config.directory}${assetName(config.assets, 'callPage')}`,
+	);
 	if (sealedFromHost(config.codec)) sealedScope = true;
 	closed.delete(directory);
 	for (const wake of [...registrationWaiters]) wake();
@@ -2694,6 +2715,8 @@ const INSTANCE = `${STARTED_AT.toString(36)}-${Math.random().toString(36).slice(
 const REVIVE_HOLD_MS = 3000;
 /** requests waiting for a controller to register, woken by every registration */
 const registrationWaiters = new Set<() => void>();
+/** call page pathnames seen from controller handshakes or callPage() matches */
+const seenCallPages = new Set<string>();
 
 /** a routed address under this worker's scope: `<scope><id>/<route>` */
 function addressShaped(pathname: string): boolean {
@@ -3329,9 +3352,13 @@ function sourceFetch(event: FetchEvent, pathname: string): boolean {
 
 function dispatch(event: FetchEvent) {
 	const { pathname, search } = new URL(event.request.url);
-	if (callPage(event, pathname)) return;
+	if (callPage(event, pathname)) {
+		seenCallPages.add(pathname);
+		return;
+	}
 	const scope = scopePathname();
 	const isDefaultCallPage = pathname === `${scope}${DEFAULT_ASSETS.callPage}`;
+	const isSeenCallPage = seenCallPages.has(pathname);
 	// hold call page navigations while no controller has handshaked yet so
 	// they do not fall through to a host 404 during SW activation/revive
 	if (
@@ -3340,13 +3367,17 @@ function dispatch(event: FetchEvent) {
 		event.request.method === 'GET' &&
 		pathname.startsWith(scope) &&
 		pathname.endsWith('.html') &&
-		(Date.now() - reviveFrom < REVIVE_HOLD_MS || isDefaultCallPage)
+		(Date.now() - reviveFrom < REVIVE_HOLD_MS ||
+			isDefaultCallPage ||
+			isSeenCallPage)
 	) {
 		event.respondWith(
 			heldCallPage(
 				event,
 				pathname,
-				isDefaultCallPage ? Date.now() + REVIVE_HOLD_MS : undefined,
+				isDefaultCallPage || isSeenCallPage
+					? Date.now() + REVIVE_HOLD_MS
+					: undefined,
 			),
 		);
 		return;

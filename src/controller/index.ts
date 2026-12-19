@@ -255,6 +255,7 @@ import {
 	forgetControllerIds,
 	keptControllerId,
 	keptHelperNames,
+	releaseControllerId,
 } from './id';
 import { probeIsolation } from './isolationProbe';
 import { justCallStomp, type CalledFrame } from './justCallStomp';
@@ -1374,19 +1375,6 @@ function noServiceWorkers(): Error {
 	);
 }
 
-/** the worker a registration holds, newest first; throws for an empty one */
-function registrationWorker(
-	registration: ServiceWorkerRegistration,
-): ServiceWorker {
-	const worker =
-		registration.active || registration.waiting || registration.installing;
-	if (!worker)
-		throw new Error(
-			`No service worker in the registration for ${registration.scope}`,
-		);
-	return worker;
-}
-
 export interface DirectTransportInit {
 	/** URL of `transportWorker.js` (e.g. `/vendor/rt/tw.<stamp>.js`) */
 	worker: string | URL;
@@ -2070,7 +2058,11 @@ export class StompController extends EventTarget {
 				this.#registration = given;
 				// a worker still installing asks at its first handshake (bootEarly)
 				if (!given.active) measureSyncFreezesEarly();
-				this.serviceworker = registrationWorker(given);
+				this.serviceworker =
+					given.active ||
+					given.waiting ||
+					given.installing ||
+					(null as unknown as ServiceWorker);
 			} else this.serviceworker = given;
 			// a worker of another profile would keep this one's pages in its
 			// stores (it refuses the handshake too)
@@ -3094,22 +3086,57 @@ export class StompController extends EventTarget {
 		// registration has by then; anything else (a test double included)
 		// gets the handshake at once
 		const speak = () => {
-			// an empty resolution never gets here (takeWorker rejects it);
-			// a missing worker still must not throw on a later turn
-			if (!this.serviceworker) return;
+			// Re-fetch or re-register once if the registration arrived empty or
+			// its worker turned redundant without an active replacement.
+			const reregisterOnce = async (
+				hintUrl?: string,
+			): Promise<ServiceWorker | null> => {
+				try {
+					const fresh = await navigator.serviceWorker.getRegistration(
+						this.directory.href,
+					);
+					if (fresh) {
+						this.#registration = fresh;
+						const candidate = fresh.active || fresh.waiting || fresh.installing;
+						if (candidate && candidate.state !== 'redundant') return candidate;
+					}
+					const scriptUrl =
+						hintUrl ||
+						serviceWorkerScript(
+							this.directory,
+							this.config.assets,
+							this.profile,
+						);
+					const reg = await navigator.serviceWorker.register(scriptUrl, {
+						scope: this.directory.href,
+						updateViaCache: 'none',
+					});
+					this.#registration = reg;
+					return reg.active || reg.waiting || reg.installing || null;
+				} catch {
+					return null;
+				}
+			};
 			const waitForWorker = async (worker: ServiceWorker) => {
 				const deadline = Date.now() + REGISTER_WAIT_MS;
 				let current: ServiceWorker | null | undefined = worker;
+				let retriedRegister = false;
 				while (current && Date.now() < deadline) {
 					if ((current.state as ServiceWorkerState) === 'activated') {
 						this.serviceworker = current;
 						return;
 					}
 					if (current.state === 'redundant') {
-						const replacement =
+						let replacement =
 							this.#registration?.active ||
 							this.#registration?.waiting ||
 							this.#registration?.installing;
+						if ((!replacement || replacement === current) && !retriedRegister) {
+							retriedRegister = true;
+							replacement =
+								(await reregisterOnce(current.scriptURL || undefined)) ??
+								undefined;
+						}
 						if (!replacement || replacement === current) break;
 						current = replacement;
 						this.serviceworker = replacement;
@@ -3130,27 +3157,54 @@ export class StompController extends EventTarget {
 					}
 				}
 				const active = this.#registration?.active;
-				if (active && this.serviceworker.state !== 'activated')
+				if (active && this.serviceworker?.state !== 'activated')
 					this.serviceworker = active;
 			};
-			if (
-				['installing', 'installed', 'activating', 'redundant'].includes(
-					this.serviceworker.state,
+			const proceed = (worker: ServiceWorker) => {
+				if (
+					['installing', 'installed', 'activating', 'redundant'].includes(
+						worker.state,
+					)
 				)
-			)
-				waitForWorker(this.serviceworker).then(() => {
-					if (this.serviceworker && this.serviceworker.state !== 'redundant')
-						this.#handshake();
-					else if (this.#registration?.active) {
-						this.serviceworker = this.#registration.active;
-						this.#handshake();
+					waitForWorker(worker).then(() => {
+						if (this.#closed) return;
+						if (this.serviceworker && this.serviceworker.state !== 'redundant')
+							this.#handshake();
+						else if (this.#registration?.active) {
+							this.serviceworker = this.#registration.active;
+							this.#handshake();
+						} else {
+							this.#readyReject(
+								new Error(
+									`No active service worker for ${this.directory.href}`,
+								),
+							);
+						}
+					});
+				else this.#handshake();
+				// a worker that activates after this handshake (a deploy the
+				// browser installs while the page is open) is adopted without a
+				// reload
+				this.#watchRegistration();
+			};
+			if (!this.serviceworker) {
+				if (!this.#registration) return;
+				reregisterOnce().then((recovered) => {
+					if (this.#closed) return;
+					if (!recovered) {
+						this.#readyReject(
+							new Error(
+								`No service worker in the registration for ${this.directory.href}`,
+							),
+						);
+						return;
 					}
+					this.serviceworker = recovered;
+					proceed(recovered);
 				});
-			else this.#handshake();
-			// a worker that activates after this handshake (a deploy the
-			// browser installs while the page is open) is adopted without a
-			// reload
-			this.#watchRegistration();
+				return;
+			}
+			proceed(this.serviceworker);
 		};
 		// a registration still to come is spoken to when it comes (its
 		// failure is #hostReady's, which wait() reports)
@@ -4909,6 +4963,7 @@ export class StompController extends EventTarget {
 		this.#compiled = null;
 		this.frames.length = 0;
 		this.#directCookies.clear();
+		if (this.id) releaseControllerId(this.id);
 		releaseProfile();
 	}
 	/** Alias for `close()` to fully tear down all workers, frames, ports, and listeners. */
@@ -4966,7 +5021,7 @@ export class StompController extends EventTarget {
 				continue;
 			}
 			try {
-				return await rpc.call(method, args);
+				return await rpc.call(method, args, [], 20_000);
 			} catch (error) {
 				// the channel is still the one the call went out on: the worker
 				// itself refused
@@ -5390,6 +5445,12 @@ export class StompController extends EventTarget {
 						continue;
 					}
 				}
+				if (
+					(command as { includeHttpOnly?: boolean }).includeHttpOnly ===
+						false &&
+					rec.httpOnly
+				)
+					continue;
 				if (rec.secure && !isSecure) continue;
 				if (!hostMatches(host, rec)) continue;
 				if (!pathMatches(reqPath, rec.path)) continue;
@@ -6692,30 +6753,19 @@ export class StompController extends EventTarget {
 			if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
 				return '';
 			}
-			const records = await this.cookies.list(parsed.origin).catch(() => []);
-			if (!records.length) return '';
-			const now = Date.now();
-			const pathname = parsed.pathname || '/';
-			const pairs: string[] = [];
-			for (const rec of records) {
-				if (!includeHttpOnly && rec.httpOnly) continue;
-				if (rec.secure && parsed.protocol !== 'https:') continue;
-				if (rec.expires !== null) {
-					const expMs = Date.parse(rec.expires);
-					if (Number.isFinite(expMs) && expMs <= now) continue;
+			try {
+				if (includeHttpOnly) {
+					return await this.cookies.get(parsed.href);
 				}
-				const cookiePath = rec.path || '/';
-				if (
-					pathname !== cookiePath &&
-					!pathname.startsWith(
-						cookiePath.endsWith('/') ? cookiePath : `${cookiePath}/`,
-					)
-				) {
-					continue;
-				}
-				pairs.push(`${rec.name}=${rec.value}`);
+				const result = await this.cookieCommand({
+					op: 'get',
+					url: parsed.href,
+					includeHttpOnly: false,
+				} as CookieCommand);
+				return typeof result === 'string' ? result : '';
+			} catch {
+				return '';
 			}
-			return pairs.join('; ');
 		};
 		const readDocumentCookies = (url: string): Promise<string> =>
 			readJarCookies(url, false);
@@ -6842,21 +6892,26 @@ export class StompController extends EventTarget {
 			options.fetchBinaryResource ??
 			(async (resUrl, init) => {
 				await pendingCookieWrite;
+				const extInit = init as
+					(typeof init & { dest?: string; mode?: string }) | undefined;
+				const isImage = extInit?.dest === 'image';
 				return this.#shadowFetchRaw(resUrl, {
 					method: init?.method,
 					headers: init?.headers,
 					body: init?.body,
 					signal: init?.signal,
 					stream: init?.stream,
-					acceptDefault: '*/*',
+					acceptDefault: isImage
+						? 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8'
+						: '*/*',
 					referer:
 						shadowRef?.url && shadowRef.url !== 'about:blank'
 							? shadowRef.url
 							: currentPageUrl !== 'about:blank'
 								? currentPageUrl
 								: undefined,
-					fetchDest: 'empty',
-					fetchMode: 'cors',
+					fetchDest: isImage ? 'image' : 'empty',
+					fetchMode: isImage ? (extInit?.mode ?? 'no-cors') : 'cors',
 					transport: activeFrameTransport(),
 					onRequest: options.onRequest,
 					onRedirect: (nextUrl) => adSession?.recordRedirect(nextUrl),
@@ -7282,9 +7337,21 @@ export class StompController extends EventTarget {
 				options.onCookieChange?.(cookie, rawCookie);
 				if (this.isReady && currentPageUrl !== 'about:blank') {
 					const targetUrl = currentPageUrl;
+					const writeScriptCookie = (
+						setCookie: string | string[],
+					): Promise<void> =>
+						this.cookieCommand({
+							op: 'set',
+							url: targetUrl,
+							setCookie,
+							source: 'script',
+						} as CookieCommand).then(
+							() => {},
+							() => {},
+						);
 					if (rawCookie && rawCookie.trim()) {
 						pendingCookieWrite = pendingCookieWrite.then(() =>
-							this.cookies.set(targetUrl, rawCookie).catch(() => {}),
+							writeScriptCookie(rawCookie),
 						);
 					} else if (cookie) {
 						const parts = cookie
@@ -7293,7 +7360,7 @@ export class StompController extends EventTarget {
 							.filter(Boolean);
 						if (parts.length > 0) {
 							pendingCookieWrite = pendingCookieWrite.then(() =>
-								this.cookies.set(targetUrl, parts).catch(() => {}),
+								writeScriptCookie(parts),
 							);
 						}
 					}

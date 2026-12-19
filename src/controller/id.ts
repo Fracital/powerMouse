@@ -51,6 +51,17 @@ const CLAIM_WAIT_MS = 3000;
 let claims = 0;
 /** the ids this document's controllers hold */
 const HELD = new Set<string>();
+/** releasers for held id locks so close() lets go without leaking HELD */
+const RELEASERS = new Map<string, () => void>();
+
+/** Release a held controller id lock (called on StompController.close()). */
+export function releaseControllerId(id: string): void {
+	HELD.delete(id);
+	const release = RELEASERS.get(id);
+	if (!release) return;
+	RELEASERS.delete(id);
+	release();
+}
 
 /** the valid ids of a stored list, each once; '' where an entry is not one */
 function storedIds(text: string | null): string[] {
@@ -355,11 +366,19 @@ async function claimKeptId(place: number): Promise<string> {
  */
 function hold(locks: LockManager, id: string, wait = 0): Promise<boolean> {
 	const gone = () =>
-		new Promise<void>((release) =>
-			globalThis.addEventListener?.('pagehide', (event) => {
-				if (!(event as PageTransitionEvent).persisted) release();
-			}),
-		);
+		new Promise<void>((release) => {
+			const done = () => {
+				globalThis.removeEventListener?.('pagehide', onPageHide);
+				HELD.delete(id);
+				if (RELEASERS.get(id) === done) RELEASERS.delete(id);
+				release();
+			};
+			const onPageHide = (event: Event) => {
+				if (!(event as PageTransitionEvent).persisted) done();
+			};
+			RELEASERS.set(id, done);
+			globalThis.addEventListener?.('pagehide', onPageHide);
+		});
 	return new Promise<boolean>((resolve) => {
 		const timeout = wait ? makeLockTimeout(wait) : null;
 		let settled = false;
@@ -377,6 +396,8 @@ function hold(locks: LockManager, id: string, wait = 0): Promise<boolean> {
 				(lock) => {
 					if (timer !== null) clearTimeout(timer);
 					if (lock === null) return finish(false);
+					// timeout already fired before the lock grant arrived: release immediately
+					if (settled) return;
 					HELD.add(id);
 					finish(true);
 					return gone();

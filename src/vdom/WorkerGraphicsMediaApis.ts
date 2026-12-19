@@ -2974,8 +2974,93 @@ interface MediaBridgeSession {
 const mediaBridgeByDoc = new WeakMap<object, MediaBridgeSession>();
 const mediaBridgeByEl = new WeakMap<object, MediaBridgeSession>();
 const syncedMediaStateByEl = new WeakMap<object, SyncedMediaState>();
+const mediaSrcObjectByEl = new WeakMap<VirtualHTMLMediaElement, unknown>();
 
 let mediaProtoHooksInstalled = false;
+
+/**
+ * Re-emits host media state after a media element is recreated on the host
+ * following a cross-batch detach and reconnect.
+ */
+export function reemitMediaHostState(el: unknown): void {
+	if (!(el instanceof VirtualHTMLMediaElement)) return;
+	const session = getMediaSessionForEl(el);
+	if (!session || el.nodeId <= 0) return;
+	const state = syncedMediaStateByEl.get(el);
+	const srcObj = mediaSrcObjectByEl.get(el);
+	if (srcObj instanceof VirtualMediaSource) {
+		session.bridge.sendMediaCommand({
+			type: 'media_attach_ms',
+			nodeId: el.nodeId,
+			msId: srcObj._msId,
+		});
+	} else {
+		const attrSrc = el.getAttribute('src');
+		if (attrSrc !== null && attrSrc !== '') {
+			const ms = resolveMediaSourceByUrl(attrSrc);
+			if (ms) {
+				session.bridge.sendMediaCommand({
+					type: 'media_attach_ms',
+					nodeId: el.nodeId,
+					msId: ms._msId,
+				});
+			} else {
+				session.bridge.sendMediaCommand({
+					type: 'media_set_prop',
+					nodeId: el.nodeId,
+					prop: 'src',
+					value: el.src || attrSrc,
+				});
+			}
+		}
+	}
+	session.bridge.sendMediaCommand({
+		type: 'media_set_prop',
+		nodeId: el.nodeId,
+		prop: 'muted',
+		value: state ? state.muted : el.muted,
+	});
+	session.bridge.sendMediaCommand({
+		type: 'media_set_prop',
+		nodeId: el.nodeId,
+		prop: 'volume',
+		value: state ? state.volume : el.volume,
+	});
+	session.bridge.sendMediaCommand({
+		type: 'media_set_prop',
+		nodeId: el.nodeId,
+		prop: 'playbackRate',
+		value: state ? state.playbackRate : el.playbackRate,
+	});
+	session.bridge.sendMediaCommand({
+		type: 'media_set_prop',
+		nodeId: el.nodeId,
+		prop: 'loop',
+		value: el.loop,
+	});
+	session.bridge.sendMediaCommand({
+		type: 'media_set_prop',
+		nodeId: el.nodeId,
+		prop: 'autoplay',
+		value: el.autoplay,
+	});
+	const currentTime = state ? state.currentTime : el.currentTime;
+	if (Number.isFinite(currentTime) && currentTime > 0) {
+		session.bridge.sendMediaCommand({
+			type: 'media_seek',
+			nodeId: el.nodeId,
+			currentTime,
+		});
+	}
+	const paused = state ? state.paused : el.paused;
+	const ended = state ? state.ended : el.ended;
+	if (!paused && !ended) {
+		session.bridge.sendMediaCommand({
+			type: 'media_play',
+			nodeId: el.nodeId,
+		});
+	}
+}
 
 function ensureSyncedMediaState(el: VirtualHTMLMediaElement): SyncedMediaState {
 	let state = syncedMediaStateByEl.get(el);
@@ -3077,8 +3162,6 @@ function ensureMediaProtoHooksInstalled(): void {
 			});
 		}
 	};
-
-	const mediaSrcObjectByEl = new WeakMap<VirtualHTMLMediaElement, unknown>();
 
 	Object.defineProperty(proto, 'srcObject', {
 		configurable: true,

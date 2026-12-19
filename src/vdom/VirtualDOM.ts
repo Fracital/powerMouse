@@ -266,6 +266,86 @@ export function markVirtualEventTrusted<T extends VirtualEvent>(event: T): T {
 	return event;
 }
 
+type EventFieldName = 'target' | 'currentTarget' | 'eventPhase';
+
+// Writes target/currentTarget/eventPhase safely even when a guest script or a
+// native Event prototype defines one of them as a getter-only accessor.
+function assignEventField(
+	event: VirtualEvent,
+	prop: EventFieldName,
+	value: VirtualEventTarget | number | null,
+): void {
+	if (event instanceof VirtualEvent) {
+		if (prop === 'target') {
+			event._target = value as VirtualEventTarget | null;
+		} else if (prop === 'currentTarget') {
+			event._currentTarget = value as VirtualEventTarget | null;
+		} else {
+			event._eventPhase = value as number;
+		}
+	}
+	try {
+		const ownDesc = Object.getOwnPropertyDescriptor(event, prop);
+		if (ownDesc) {
+			if (ownDesc.writable) {
+				(event as unknown as Record<string, unknown>)[prop] = value;
+				return;
+			}
+			if (ownDesc.set) {
+				ownDesc.set.call(event, value);
+				return;
+			}
+			if (ownDesc.configurable) {
+				Object.defineProperty(event, prop, {
+					value,
+					writable: true,
+					enumerable: ownDesc.enumerable ?? true,
+					configurable: true,
+				});
+			}
+			return;
+		}
+		let proto: object | null = Object.getPrototypeOf(event);
+		while (proto) {
+			const protoDesc = Object.getOwnPropertyDescriptor(proto, prop);
+			if (protoDesc) {
+				if (protoDesc.set) {
+					protoDesc.set.call(event, value);
+					return;
+				}
+				if (!protoDesc.writable) {
+					Object.defineProperty(event, prop, {
+						value,
+						writable: true,
+						enumerable: protoDesc.enumerable ?? true,
+						configurable: true,
+					});
+					return;
+				}
+				break;
+			}
+			proto = Object.getPrototypeOf(proto);
+		}
+		(event as unknown as Record<string, unknown>)[prop] = value;
+	} catch {
+		// Ignore non-configurable getter-only overrides installed by guest code.
+	}
+}
+
+function reportListenerError(eventType: string, err: unknown): void {
+	if (eventType !== 'error' && typeof globalThis.reportError === 'function') {
+		try {
+			globalThis.reportError(err);
+			return;
+		} catch {
+			// Fall back to console.error.
+		}
+	}
+	if (typeof console !== 'undefined' && typeof console.error === 'function') {
+		console.error(err);
+	}
+}
+
 export class VirtualEvent {
 	readonly type: string;
 	readonly bubbles: boolean;
@@ -279,6 +359,12 @@ export class VirtualEvent {
 	eventPhase: number = EVENT_PHASE.NONE;
 	defaultPrevented = false;
 
+	/** @internal */
+	_target: VirtualEventTarget | null = null;
+	/** @internal */
+	_currentTarget: VirtualEventTarget | null = null;
+	/** @internal */
+	_eventPhase: number = EVENT_PHASE.NONE;
 	/** @internal */
 	_propagationStopped = false;
 	/** @internal */
@@ -637,9 +723,10 @@ export class VirtualEventTarget {
 		if ((!list || list.length === 0) && !inlineHandler) return;
 
 		const snapshot = list ? list.slice() : [];
+		const currentTarget = this._currentTargetOverride ?? this;
 		event._currentTargetRaw = this;
-		event.currentTarget = this._currentTargetOverride ?? this;
-		event.eventPhase = phase;
+		assignEventField(event, 'currentTarget', currentTarget);
+		assignEventField(event, 'eventPhase', phase);
 		const getPageUrl = () => this.resolveStackUrl();
 
 		for (let i = 0; i < snapshot.length; i++) {
@@ -651,22 +738,30 @@ export class VirtualEventTarget {
 			if (entry.once) {
 				this.removeEventListener(event.type, entry.listener, entry.capture);
 			}
-			withScopedStackSanitizer(() => {
-				if (typeof entry.listener === 'function') {
-					entry.listener.call(event.currentTarget ?? this, event);
-				} else {
-					entry.listener.handleEvent(event);
-				}
-			}, getPageUrl);
+			try {
+				withScopedStackSanitizer(() => {
+					if (typeof entry.listener === 'function') {
+						entry.listener.call(currentTarget, event);
+					} else {
+						entry.listener.handleEvent(event);
+					}
+				}, getPageUrl);
+			} catch (err) {
+				reportListenerError(event.type, err);
+			}
 		}
 
 		if (inlineHandler && !event._immediatePropagationStopped) {
-			withScopedStackSanitizer(() => {
-				const result = inlineHandler.call(event.currentTarget ?? this, event);
-				if (result === false && event.type !== 'error') {
-					event.preventDefault();
-				}
-			}, getPageUrl);
+			try {
+				withScopedStackSanitizer(() => {
+					const result = inlineHandler.call(currentTarget, event);
+					if (result === false && event.type !== 'error') {
+						event.preventDefault();
+					}
+				}, getPageUrl);
+			} catch (err) {
+				reportListenerError(event.type, err);
+			}
 		}
 	}
 
@@ -759,7 +854,7 @@ export class VirtualEventTarget {
 			}
 		}
 
-		event.target = dispatchPath[0];
+		assignEventField(event, 'target', dispatchPath[0]);
 		event._path = exposedPath;
 		event._propagationStopped = false;
 		event._immediatePropagationStopped = false;
@@ -767,13 +862,17 @@ export class VirtualEventTarget {
 		// Capture phase: outermost ancestor down to immediate parent.
 		for (let i = dispatchPath.length - 1; i >= 1; i--) {
 			if (event._propagationStopped) break;
-			event.target = retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]);
+			assignEventField(
+				event,
+				'target',
+				retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]),
+			);
 			dispatchPath[i]._invokeListeners(event, EVENT_PHASE.CAPTURING_PHASE);
 		}
 
 		// Target phase.
 		if (!event._propagationStopped) {
-			event.target = dispatchPath[0];
+			assignEventField(event, 'target', dispatchPath[0]);
 			self._invokeListeners(event, EVENT_PHASE.AT_TARGET);
 		}
 
@@ -781,27 +880,29 @@ export class VirtualEventTarget {
 		if (event.bubbles && !event._propagationStopped) {
 			for (let i = 1; i < dispatchPath.length; i++) {
 				if (event._propagationStopped) break;
-				event.target = retargetForCurrentTarget(
-					dispatchPath[0],
-					dispatchPath[i],
+				assignEventField(
+					event,
+					'target',
+					retargetForCurrentTarget(dispatchPath[0], dispatchPath[i]),
 				);
 				dispatchPath[i]._invokeListeners(event, EVENT_PHASE.BUBBLING_PHASE);
 			}
 		}
 
-		event.target = retargetForCurrentTarget(
+		let finalTarget = retargetForCurrentTarget(
 			dispatchPath[0],
 			dispatchPath[dispatchPath.length - 1],
 		);
 		if (
-			event.target instanceof VirtualDocument &&
-			event.target._exposedDocument
+			finalTarget instanceof VirtualDocument &&
+			finalTarget._exposedDocument
 		) {
-			event.target = event.target._exposedDocument as VirtualEventTarget;
+			finalTarget = finalTarget._exposedDocument as VirtualEventTarget;
 		}
+		assignEventField(event, 'target', finalTarget);
 		event._currentTargetRaw = null;
-		event.currentTarget = null;
-		event.eventPhase = EVENT_PHASE.NONE;
+		assignEventField(event, 'currentTarget', null);
+		assignEventField(event, 'eventPhase', EVENT_PHASE.NONE);
 		if (!event.defaultPrevented && dispatchPath[0] instanceof VirtualNode) {
 			dispatchPath[0]._onDefaultEventAction(event);
 		}
@@ -1001,6 +1102,7 @@ export interface VirtualGeometryMetrics {
 	offsetHeight?: number;
 	offsetTop?: number;
 	offsetLeft?: number;
+	offsetParentNodeId?: number | null;
 	scrollTop?: number;
 	scrollLeft?: number;
 }
@@ -1147,6 +1249,83 @@ function createDOMException(message: string, name: string): Error {
 
 const docAutoPopoverStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
 const docModalDialogStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
+const docPopoverHooks = new WeakMap<
+	VirtualDocument,
+	(el: VirtualElement, open: boolean) => void
+>();
+const docReconnectHooks = new WeakMap<
+	VirtualDocument,
+	{
+		onMediaReconnect?: (el: VirtualElement) => void;
+		onObserveReconnect?: (el: VirtualElement) => void;
+		onShadowSheetReconnect?: (sr: VirtualShadowRoot) => void;
+	}
+>();
+
+export type VirtualFocusEventCtor = new (
+	type: string,
+	init?: {
+		bubbles?: boolean;
+		cancelable?: boolean;
+		composed?: boolean;
+		relatedTarget?: VirtualEventTarget | null;
+	},
+) => VirtualEvent;
+
+let virtualFocusEventCtor: VirtualFocusEventCtor | null = null;
+
+/** @internal Registers VirtualFocusEvent so VirtualElement.focus/blur dispatch FocusEvents without circular imports. */
+export function registerFocusEventConstructor(
+	ctor: VirtualFocusEventCtor,
+): void {
+	virtualFocusEventCtor = ctor;
+}
+
+function createFocusEvent(
+	type: string,
+	bubbles: boolean,
+	relatedTarget: VirtualEventTarget | null,
+): VirtualEvent {
+	if (virtualFocusEventCtor) {
+		return new virtualFocusEventCtor(type, {
+			bubbles,
+			cancelable: false,
+			composed: true,
+			relatedTarget,
+		});
+	}
+	const ev = new VirtualEvent(type, {
+		bubbles,
+		cancelable: false,
+		composed: true,
+	});
+	Object.defineProperty(ev, 'relatedTarget', {
+		value: relatedTarget,
+		enumerable: true,
+		configurable: true,
+	});
+	return ev;
+}
+
+export function setDocumentPopoverHook(
+	doc: VirtualDocument,
+	fn: ((el: VirtualElement, open: boolean) => void) | null,
+): void {
+	if (fn) docPopoverHooks.set(doc, fn);
+	else docPopoverHooks.delete(doc);
+}
+
+export function setDocumentReconnectHooks(
+	doc: VirtualDocument,
+	hooks: {
+		onMediaReconnect?: (el: VirtualElement) => void;
+		onObserveReconnect?: (el: VirtualElement) => void;
+		onShadowSheetReconnect?: (sr: VirtualShadowRoot) => void;
+	} | null,
+): void {
+	if (hooks) docReconnectHooks.set(doc, hooks);
+	else docReconnectHooks.delete(doc);
+}
 
 /** @internal */
 export function registerOpenModalDialog(
@@ -2273,7 +2452,15 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 	get activeElement(): VirtualElement | null {
 		const active = this._ownerDocument?._vdomActiveElement ?? null;
 		if (!active) return null;
-		return this.contains(active) ? active : null;
+		// Walk shadow roots upward so nested shadow hosts return their host child here.
+		let cur: VirtualElement | null = active;
+		while (cur) {
+			const sr = getContainingShadowRoot(cur);
+			if (!sr) return null;
+			if (sr === this) return cur;
+			cur = sr.host;
+		}
+		return null;
 	}
 
 	getElementById(id: string): VirtualElement | null {
@@ -3764,35 +3951,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			doc._onFocusChange?.(this.nodeId, true);
 		}
 		if (prev && prev !== this) {
-			prev.dispatchEvent(
-				new VirtualEvent('blur', {
-					bubbles: false,
-					cancelable: false,
-					composed: true,
-				}),
-			);
-			prev.dispatchEvent(
-				new VirtualEvent('focusout', {
-					bubbles: true,
-					cancelable: false,
-					composed: true,
-				}),
-			);
+			prev.dispatchEvent(createFocusEvent('blur', false, this));
+			prev.dispatchEvent(createFocusEvent('focusout', true, this));
 		}
-		this.dispatchEvent(
-			new VirtualEvent('focus', {
-				bubbles: false,
-				cancelable: false,
-				composed: true,
-			}),
-		);
-		this.dispatchEvent(
-			new VirtualEvent('focusin', {
-				bubbles: true,
-				cancelable: false,
-				composed: true,
-			}),
-		);
+		this.dispatchEvent(createFocusEvent('focus', false, prev ?? null));
+		this.dispatchEvent(createFocusEvent('focusin', true, prev ?? null));
 	}
 
 	blur(): void {
@@ -3803,20 +3966,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (!doc._suppressHostFocusSync && this.nodeId > 0) {
 			doc._onFocusChange?.(this.nodeId, false);
 		}
-		this.dispatchEvent(
-			new VirtualEvent('blur', {
-				bubbles: false,
-				cancelable: false,
-				composed: true,
-			}),
-		);
-		this.dispatchEvent(
-			new VirtualEvent('focusout', {
-				bubbles: true,
-				cancelable: false,
-				composed: true,
-			}),
-		);
+		this.dispatchEvent(createFocusEvent('blur', false, null));
+		this.dispatchEvent(createFocusEvent('focusout', true, null));
 	}
 
 	requestPointerLock(options?: unknown): Promise<void> {
@@ -4696,15 +4847,15 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	}
 
 	matches(selector: string): boolean {
-		return matchesParsedList(this, parseSelectorList(selector));
+		return matchesParsedList(this, parseSelectorList(selector), this);
 	}
 
 	closest(selector: string): VirtualElement | null {
 		const parsed = parseSelectorList(selector);
-		if (matchesParsedList(this, parsed)) return this;
+		if (matchesParsedList(this, parsed, this)) return this;
 		let cur: VirtualElement | null = this.parentElement;
 		while (cur) {
-			if (matchesParsedList(cur, parsed)) return cur;
+			if (matchesParsedList(cur, parsed, this)) return cur;
 			cur = cur.parentElement;
 		}
 		return null;
@@ -5380,6 +5531,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			if (idx >= 0) stack.splice(idx, 1);
 			stack.push(this);
 		}
+		if (doc) {
+			docPopoverHooks.get(doc)?.(this, true);
+		}
 
 		this.dispatchEvent(
 			new VirtualToggleEvent('toggle', {
@@ -5436,6 +5590,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (stack) {
 			const idx = stack.indexOf(this);
 			if (idx >= 0) stack.splice(idx, 1);
+		}
+		if (doc) {
+			docPopoverHooks.get(doc)?.(this, false);
 		}
 
 		if (fireEvents) {
@@ -5914,7 +6071,15 @@ export class VirtualDocument extends VirtualNode {
 	}
 
 	get activeElement(): VirtualElement | null {
-		return this._vdomActiveElement ?? this.body ?? this.documentElement ?? null;
+		let active = this._vdomActiveElement;
+		if (!active) return this.body ?? this.documentElement ?? null;
+		// Retarget through nested shadow roots to the outermost light-DOM host.
+		while (true) {
+			const sr = getContainingShadowRoot(active);
+			if (!sr) break;
+			active = sr.host;
+		}
+		return active;
 	}
 
 	get pointerLockElement(): VirtualElement | null {
@@ -6628,7 +6793,8 @@ export class VirtualDocument extends VirtualNode {
 			this.pendingRemovedFromHost.delete(node._shadowRoot);
 			this._shadowRoots.add(node._shadowRoot);
 			this.promoteNodeToConnected(node._shadowRoot);
-			if (node._shadowRoot._needsHostRecreate || recreate) {
+			const srRecreate = node._shadowRoot._needsHostRecreate || recreate;
+			if (srRecreate) {
 				node._shadowRoot._needsHostRecreate = false;
 				this._emitMutation({
 					kind: 'createElement',
@@ -6655,8 +6821,20 @@ export class VirtualDocument extends VirtualNode {
 					});
 				}
 			}
+			if (srRecreate && !this.disposed) {
+				docReconnectHooks.get(this)?.onShadowSheetReconnect?.(node._shadowRoot);
+			}
 		}
 		if (node instanceof VirtualElement && !this.disposed) {
+			if (recreate) {
+				const reconnectHooks = docReconnectHooks.get(this);
+				if (reconnectHooks) {
+					reconnectHooks.onObserveReconnect?.(node);
+					if (node.localName === 'video' || node.localName === 'audio') {
+						reconnectHooks.onMediaReconnect?.(node);
+					}
+				}
+			}
 			this.customElementHooks?.onConnected?.(node);
 			this._onAdSlotCandidate?.(node);
 		}
@@ -7058,6 +7236,12 @@ function querySelectorIn(
 		return null;
 	}
 	const parsed = parseSelectorList(selector);
+	const scopeRoot: SelectorElement | null =
+		root instanceof VirtualElement
+			? root
+			: root instanceof VirtualDocument
+				? root.documentElement
+				: null;
 	const stack: VirtualElement[] = [];
 	const kids = root._childNodes;
 	for (let i = kids.length - 1; i >= 0; i--) {
@@ -7066,7 +7250,7 @@ function querySelectorIn(
 	}
 	while (stack.length > 0) {
 		const el = stack.pop()!;
-		if (matchesParsedList(el, parsed)) return el;
+		if (matchesParsedList(el, parsed, scopeRoot)) return el;
 		const children = el._childNodes;
 		for (let i = children.length - 1; i >= 0; i--) {
 			const c = children[i];
@@ -7132,6 +7316,12 @@ function querySelectorAllIn(
 		return out;
 	}
 	const parsed = parseSelectorList(selector);
+	const scopeRoot: SelectorElement | null =
+		root instanceof VirtualElement
+			? root
+			: root instanceof VirtualDocument
+				? root.documentElement
+				: null;
 	const out: VirtualElement[] = [];
 	const stack: VirtualElement[] = [];
 	const kids = root._childNodes;
@@ -7141,7 +7331,7 @@ function querySelectorAllIn(
 	}
 	while (stack.length > 0) {
 		const el = stack.pop()!;
-		if (matchesParsedList(el, parsed)) out.push(el);
+		if (matchesParsedList(el, parsed, scopeRoot)) out.push(el);
 		const children = el._childNodes;
 		for (let i = children.length - 1; i >= 0; i--) {
 			const c = children[i];

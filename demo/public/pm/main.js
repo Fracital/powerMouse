@@ -2273,7 +2273,7 @@ async function startController(name) {
 					)
 					.then((made) => {
 						if (made.active && !made.installing && !made.waiting)
-							made.update().catch(() => {});
+							queueDeferredSwUpdate(made);
 						return made;
 					});
 		setStatus(`Loading ${transportLabel(name)}…`);
@@ -2322,6 +2322,30 @@ async function startController(name) {
 	window.__pmAds?.onControllerReady?.(controller);
 }
 
+let booted = null;
+let deferredSwUpdate = null;
+function scheduleDeferredSwUpdate(reg) {
+	if (!reg?.active || reg.installing || reg.waiting) return;
+	const run = () => {
+		if (reg.active && !reg.installing && !reg.waiting)
+			reg.update().catch(() => {});
+	};
+	if (typeof requestIdleCallback === 'function')
+		requestIdleCallback(run, { timeout: 4000 });
+	else setTimeout(run, 4000);
+}
+function queueDeferredSwUpdate(reg) {
+	if (!reg?.active || reg.installing || reg.waiting) return;
+	if (!booted) {
+		deferredSwUpdate = reg;
+		return;
+	}
+	booted.then(
+		() => scheduleDeferredSwUpdate(reg),
+		() => scheduleDeferredSwUpdate(reg),
+	);
+}
+
 async function boot() {
 	if (!OFFLINE && !isShadowEngine() && !('serviceWorker' in navigator))
 		throw new Error('This browser does not support service workers.');
@@ -2356,18 +2380,22 @@ async function boot() {
 	// A tab open during a deploy is the other way round: its page is the
 	// older build, and only a reload brings the two together
 	const readyStatus = () =>
-		!controller.stale
+		!controller?.stale
 			? TOR_REQUESTED
 				? torReadyStatus()
 				: DIAL_FALLBACK
 					? `Ready (classic tabs: ${DIAL_FALLBACK})`
 					: 'Ready'
-			: controller.stale.newer === 'worker'
+			: controller?.stale?.newer === 'worker'
 				? 'Ready (STomp was updated: reload the page)'
 				: 'Ready (service worker updating)';
 	const showReady = () => {
 		const text = readyStatus();
-		setStatus(text, TOR_REQUESTED && !/^Ready/.test(text));
+		setStatus(
+			text,
+			TOR_REQUESTED &&
+				(torStatus?.state === 'failed' || torStatus?.state === 'off'),
+		);
 	};
 	controller.addEventListener('stale', showReady);
 	controller.addEventListener('rebind', showReady);
@@ -2400,6 +2428,8 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 	});
 	userNavigatedDuringSwitch = false;
 	torToggle.disabled = true;
+	const prevTor = TOR_REQUESTED;
+	const prevTorStatus = torStatus;
 	const wasBrowsing = !browser.classList.contains('hidden');
 	const savedTabs = preserveTabs
 		? tabs
@@ -2423,7 +2453,11 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 		closedTabs.length = 0;
 		if (wasBrowsing && !savedTabs.length && !userNavigatedDuringSwitch)
 			showLanding();
-		controller?.close?.();
+		torStatusShown = null;
+		try {
+			if (typeof controller?.dispose === 'function') controller.dispose();
+			else controller?.close?.();
+		} catch {}
 		controller = null;
 		if (torSession.release) {
 			torSession.release();
@@ -2478,18 +2512,22 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 			await startController(name);
 		}
 		const readyStatus = () =>
-			!controller.stale
+			!controller?.stale
 				? TOR_REQUESTED
 					? torReadyStatus()
 					: DIAL_FALLBACK
 						? `Ready (classic tabs: ${DIAL_FALLBACK})`
 						: 'Ready'
-				: controller.stale.newer === 'worker'
+				: controller?.stale?.newer === 'worker'
 					? 'Ready (STomp was updated: reload the page)'
 					: 'Ready (service worker updating)';
 		const showReady = () => {
 			const text = readyStatus();
-			setStatus(text, TOR_REQUESTED && !/^Ready/.test(text));
+			setStatus(
+				text,
+				TOR_REQUESTED &&
+					(torStatus?.state === 'failed' || torStatus?.state === 'off'),
+			);
 		};
 		controller.addEventListener('stale', showReady);
 		controller.addEventListener('rebind', showReady);
@@ -2523,6 +2561,24 @@ async function switchTorMode(enable, { preserveTabs = true } = {}) {
 			void navigate(shownUrl, { tab: shown });
 		}
 	} catch (error) {
+		try {
+			PMProfile.setTor(prevTor);
+			syncProfileGlobals();
+		} catch {}
+		torToggle.checked = TOR_REQUESTED;
+		torStatus = prevTorStatus;
+		transportSelect.disabled = TOR_REQUESTED;
+		syncTorMenuUI();
+		syncOnionButton();
+		if (!controller) {
+			try {
+				if (TOR_REQUESTED) await beginTorSession();
+				else watchTorTabs();
+				await startController(preferredTransport());
+			} catch (recoverError) {
+				console.error('Tor switch recovery failed:', recoverError);
+			}
+		}
 		if (wasBrowsing && !tabs.length && !userNavigatedDuringSwitch)
 			showLanding();
 		badge('Error', error.message, 'red');
@@ -2583,6 +2639,9 @@ async function switchTransport(name) {
 	rememberTransport(name);
 	setStatus(`Switching to ${transportShown(name)}…`);
 	try {
+		while (switchingPromise) await switchingPromise.catch(() => {});
+		if (!controller) await ensureController();
+		if (!controller) throw new Error('Controller is not available.');
 		// until the new transport's carrier event says what it rides
 		transportName = name;
 		badgeFacts.set('Transport', transportFact(name));
@@ -2673,7 +2732,7 @@ function onShadowHostKey(event) {
 		escapeFree === event
 	) {
 		const tab = activeTab;
-		if (!tab || !tab.loading) return;
+		if (!tab || !tab.loading || !tab.goingTo) return;
 		setTimeout(() => {
 			if (event.defaultPrevented) return;
 			if (escapeFree === event) escapeFree = null;
@@ -2863,6 +2922,9 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			endpoint: '/_pb',
 			readyState: Boolean(CFG.quickLoad),
 		},
+		onHostInteract: () => {
+			if (popoverStack.length || subMenuOpen()) closePopovers();
+		},
 		onRequest: (info) => {
 			if (disposed) return;
 			recordRequest({ ...info, frame: adapter });
@@ -2951,6 +3013,9 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 		},
 		onLoadStateChange: (isLoading) => {
 			loading = Boolean(isLoading);
+			if (!loading) {
+				element.querySelector('.shadowCrashOverlay')?.remove();
+			}
 			const tab = getTab();
 			if (tab) {
 				setLoading(tab, loading);
@@ -2958,7 +3023,8 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 					!loading &&
 					tab === activeTab &&
 					(chromeStatus.textContent === 'Loading…' ||
-						chromeStatus.textContent === '…')
+						chromeStatus.textContent === '…' ||
+						/^Error:/.test(chromeStatus.textContent || ''))
 				) {
 					setStatus('Ready');
 				}
@@ -2968,9 +3034,31 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			window.__pmAds?.handleAdSlot?.(slot, adapter);
 		},
 		onError: (err) => {
-			if (err?.message) {
-				console.warn('[shadow]', err.message);
-			}
+			const msg = err?.message || String(err || '');
+			if (msg) console.warn('[shadow]', msg);
+			const crashed = /terminated|crashed|worker.*(exit|abort|die|lost)/i.test(
+				msg,
+			);
+			if (!crashed || disposed || element.querySelector('.shadowCrashOverlay'))
+				return;
+			const overlay = document.createElement('div');
+			overlay.className = 'shadowCrashOverlay';
+			const heading = document.createElement('h3');
+			heading.textContent = 'Tab crashed';
+			const detail = document.createElement('p');
+			detail.textContent = msg || 'The tab worker stopped unexpectedly.';
+			const reloadBtn = document.createElement('button');
+			reloadBtn.type = 'button';
+			reloadBtn.textContent = 'Reload';
+			reloadBtn.addEventListener('click', () => {
+				overlay.remove();
+				const tab = getTab();
+				const target = tab?.url || currentUrl;
+				if (tab && target) void navigate(target, { tab });
+				else if (activeTab === tab) reloadActiveTab();
+			});
+			overlay.append(heading, detail, reloadBtn);
+			element.append(overlay);
 		},
 	});
 	return adapter;
@@ -3360,11 +3448,11 @@ function closeTab(tab, { stayInRecents = false } = {}) {
 	labelFor.delete(tab);
 	requestLogs.delete(tab.frame);
 	blockedCounts.delete(tab.frame);
-	const frames = controller.frames.indexOf(tab.frame);
+	const frames = controller?.frames?.indexOf(tab.frame) ?? -1;
 	if (frames !== -1) controller.frames.splice(frames, 1);
 	if (tab === activeTab) activeTab = tabs[Math.max(0, index - 1)] || null;
 	if (!activeTab) {
-		controller.activeTab = null;
+		if (controller) controller.activeTab = null;
 		globalThis.PMTheme?.paintTitleBar?.(null);
 	}
 	keepTabs();
@@ -4204,6 +4292,7 @@ async function navigate(
 		setStatus('Loading…');
 		while (switchingPromise) await switchingPromise.catch(() => {});
 		await booted.catch(() => {});
+		if (!controller) await ensureController();
 		if (!controller) return; // boot/switch failed; the status line says why
 		if (browser.classList.contains('hidden')) return; // the user went home
 	}
@@ -4683,38 +4772,54 @@ addEventListener('popstate', () => {
  * token's tab on show at the token's entry
  */
 function restoreTabs(token, record) {
+	const targetUrl = typeof record?.url === 'string' ? record.url : '';
 	const kept = session.tabs.filter((tab) => tab && tab.id);
-	if (!kept.some((tab) => tab.id === record.tab))
-		kept.push({ id: record.tab, url: record.url });
+	if (record?.tab && !kept.some((tab) => tab.id === record.tab))
+		kept.push({ id: record.tab, url: targetUrl });
 	let shown = null;
 	const shadowMode = isShadowEngine();
 	if (JUST_CALL && !shadowMode) stepping = token; // the kept tabs show their entries first
 	for (const { id, url } of kept) {
 		const tab = createTab(id);
-		if (id === record.tab) shown = tab;
+		if (id === record?.tab) shown = tab;
 		else if ((!JUST_CALL || shadowMode) && url) {
 			tab.url = url;
 			tab.frame.go(url).catch(() => {});
 		}
 	}
+	shown = shown || tabs[0] || createTab();
 	activateTab(shown);
-	if (!JUST_CALL || shadowMode) return void navigate(record.url);
-	shown.calling
+	if (!JUST_CALL || shadowMode) {
+		if (targetUrl) void navigate(targetUrl);
+		return;
+	}
+	const callPromise = shown.calling;
+	if (!callPromise) {
+		if (stepping === token) stepping = '';
+		if (targetUrl) void navigate(targetUrl);
+		return;
+	}
+	callPromise
 		.then(async (called) => {
 			const index = called.entries.findIndex(
-				(entry) => entry.id === record.entry,
+				(entry) => entry.id === record?.entry,
 			);
 			if (index !== -1 && index !== called.index)
 				await called.step(index - called.index);
 			return called.entries.length > 0;
 		})
-		.catch(() => false)
+		.catch(async () => {
+			try {
+				await controller?.wait?.();
+			} catch {}
+			return false;
+		})
 		.then((shows) => {
 			if (stepping === token) stepping = '';
 			if (shows) return void writeAddress(shown);
 			// a tab that kept nothing goes to the token's page, in its entry
 			delete session.tokens[token];
-			navigate(record.url);
+			if (targetUrl) void navigate(targetUrl);
 		});
 }
 
@@ -5391,6 +5496,8 @@ function torStatusText(status = torStatus) {
 	switch (status?.state) {
 		case 'off':
 			return TOR_UNAVAILABLE;
+		case 'starting':
+			return 'Tor is connecting...';
 		case 'bootstrapping':
 			// what holds it up, where the client knows (docs/tor-over-wisp.md
 			// "Bootstrap progress and failures")
@@ -5437,6 +5544,19 @@ const TOR_SCOPE_NOTE = `This browser builds the Tor circuits; this server sees t
 const TOR_TAB_LOCK = 'pm-tor-tab:';
 const TOR_FORGET_LOCK = 'pm-tor-forget';
 const TOR_CHANNEL = 'pm-tor-tabs';
+let torTabChannel = null;
+function openTorTabChannel() {
+	try {
+		torTabChannel?.close?.();
+	} catch {}
+	torTabChannel = null;
+	try {
+		torTabChannel = new BroadcastChannel(TOR_CHANNEL);
+	} catch {
+		torTabChannel = null;
+	}
+	return torTabChannel;
+}
 const TOR_GRACE_MS = 10000;
 // `token`: a new session's, which the Tor client hears from this page's
 // transport (TorService.newSession): it outlives the last session's pages
@@ -5496,7 +5616,7 @@ async function beginTorSession() {
 	});
 	torSession.lock = name;
 	try {
-		new BroadcastChannel(TOR_CHANNEL).postMessage('open');
+		openTorTabChannel()?.postMessage('open');
 	} catch {}
 }
 /** a normal page's watch: the Tor profile goes once the last Tor-mode page has */
@@ -5527,7 +5647,8 @@ function watchTorTabs() {
 		}
 	};
 	try {
-		new BroadcastChannel(TOR_CHANNEL).onmessage = look;
+		const ch = openTorTabChannel();
+		if (ch) ch.onmessage = look;
 	} catch {}
 	look();
 	forgetTorIfOver();
@@ -5666,6 +5787,7 @@ async function switchWorkerMode(enable) {
 
 		// Dispose the previous controller completely (SW RPC, TransportWorker,
 		// RewriteWorkers, WorkerPool, ShadowFrames, timers, listeners).
+		torStatusShown = null;
 		const prevController = controller;
 		controller = null;
 		if (prevController) {
@@ -5749,7 +5871,7 @@ async function switchWorkerMode(enable) {
 		}
 
 		const readyStatus = () =>
-			!controller.stale
+			!controller?.stale
 				? TOR_REQUESTED
 					? torReadyStatus()
 					: WORKER_MODE
@@ -5757,12 +5879,16 @@ async function switchWorkerMode(enable) {
 						: DIAL_FALLBACK
 							? `Ready (classic tabs: ${DIAL_FALLBACK})`
 							: 'Ready'
-				: controller.stale.newer === 'worker'
+				: controller?.stale?.newer === 'worker'
 					? 'Ready (STomp was updated: reload the page)'
 					: 'Ready (service worker updating)';
 		const showReady = () => {
 			const text = readyStatus();
-			setStatus(text, TOR_REQUESTED && !/^Ready/.test(text));
+			setStatus(
+				text,
+				TOR_REQUESTED &&
+					(torStatus?.state === 'failed' || torStatus?.state === 'off'),
+			);
 		};
 		controller.addEventListener('stale', showReady);
 		controller.addEventListener('rebind', showReady);
@@ -5805,7 +5931,21 @@ async function switchWorkerMode(enable) {
 		}
 	} catch (error) {
 		WORKER_MODE = prevMode;
+		try {
+			UI_STORAGE.setItem(WORKER_MODE_KEY, prevMode ? '1' : '0');
+		} catch {}
+		ISOLATED =
+			!JUST_CALL &&
+			REMOTE_ISOLATION &&
+			!(WORKER_MODE && !('proxyOrigin' in CFG));
 		if (workerModeToggle) workerModeToggle.checked = WORKER_MODE;
+		if (!controller) {
+			try {
+				await startController(preferredTransport());
+			} catch (recoverError) {
+				console.error('Worker mode switch recovery failed:', recoverError);
+			}
+		}
 		if (wasBrowsing && !tabs.length && !userNavigatedDuringSwitch)
 			showLanding();
 		badge('Error', error.message, 'red');
@@ -8145,8 +8285,10 @@ function wireFpSubmenu(host) {
 }
 
 function closeAllDrops() {
-	for (const list of shieldsPanel.querySelectorAll('.shieldsDropList'))
+	for (const list of shieldsPanel.querySelectorAll('.shieldsDropList')) {
 		list.hidden = true;
+		list.classList.remove('flipUp');
+	}
 	for (const btn of shieldsPanel.querySelectorAll('.shieldsDropBtn'))
 		btn.setAttribute('aria-expanded', 'false');
 }
@@ -8156,25 +8298,68 @@ function wireDrop(id, onPick) {
 	if (!root) return;
 	const btn = root.querySelector('.shieldsDropBtn');
 	const list = root.querySelector('.shieldsDropList');
+	const items = () => [...list.querySelectorAll('li')];
+	const pickItem = (item) => {
+		const value = item.dataset.value;
+		root.dataset.value = value;
+		root.querySelector('.shieldsDropLabel').innerHTML = item.innerHTML;
+		for (const other of items()) other.removeAttribute('aria-selected');
+		item.setAttribute('aria-selected', 'true');
+		closeAllDrops();
+		btn.focus();
+		onPick(value);
+	};
+	const openDrop = () => {
+		list.classList.remove('flipUp');
+		list.hidden = false;
+		btn.setAttribute('aria-expanded', 'true');
+		const listRect = list.getBoundingClientRect();
+		const panelRect = shieldsPanel.getBoundingClientRect();
+		const limitBottom = Math.min(innerHeight - 8, panelRect.bottom - 8);
+		if (listRect.bottom > limitBottom) {
+			list.classList.add('flipUp');
+		}
+	};
 	btn.addEventListener('click', (event) => {
 		event.stopPropagation();
 		const wasClosed = list.hidden;
 		closeAllDrops();
-		if (wasClosed) {
-			list.hidden = false;
-			btn.setAttribute('aria-expanded', 'true');
+		if (wasClosed) openDrop();
+	});
+	btn.addEventListener('keydown', (event) => {
+		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+			event.preventDefault();
+			if (list.hidden) {
+				closeAllDrops();
+				openDrop();
+			}
+			const all = items();
+			if (!all.length) return;
+			const target = event.key === 'ArrowDown' ? all[0] : all[all.length - 1];
+			target.focus();
 		}
 	});
-	for (const item of list.querySelectorAll('li')) {
-		item.addEventListener('click', () => {
-			const value = item.dataset.value;
-			root.dataset.value = value;
-			root.querySelector('.shieldsDropLabel').innerHTML = item.innerHTML;
-			for (const other of list.querySelectorAll('li'))
-				other.removeAttribute('aria-selected');
-			item.setAttribute('aria-selected', 'true');
-			closeAllDrops();
-			onPick(value);
+	for (const item of items()) {
+		item.tabIndex = 0;
+		item.addEventListener('click', () => pickItem(item));
+		item.addEventListener('keydown', (event) => {
+			if (event.key === 'Enter' || event.key === ' ') {
+				event.preventDefault();
+				pickItem(item);
+				return;
+			}
+			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+				event.preventDefault();
+				const all = items();
+				const idx = all.indexOf(item);
+				if (idx < 0) return;
+				const next =
+					all[
+						(idx + (event.key === 'ArrowDown' ? 1 : -1) + all.length) %
+							all.length
+					];
+				next.focus();
+			}
 		});
 	}
 }
@@ -9229,7 +9414,10 @@ function popover(
 	const position = (preReadRect = null) => {
 		const rect = preReadRect || anchor.getBoundingClientRect();
 		if (place) return place(rect);
-		const nextTop = `${Math.round(rect.bottom + 4)}px`;
+		const panelHeight = panel.offsetHeight || 0;
+		const rawTop = rect.bottom + 4;
+		const maxTop = Math.max(8, innerHeight - panelHeight - 8);
+		const nextTop = `${Math.round(Math.max(8, Math.min(rawTop, maxTop)))}px`;
 		const nextRight = `${Math.max(8, Math.round(innerWidth - rect.right))}px`;
 		if (panel.style.top !== nextTop) panel.style.top = nextTop;
 		if (panel.style.left !== 'auto') panel.style.left = 'auto';
@@ -9283,8 +9471,13 @@ function popover(
 	// browser's (Chrome opens the button's menu with one press)
 	scrim.addEventListener('contextmenu', (event) => {
 		event.preventDefault();
-		const under = document.elementFromPoint(event.clientX, event.clientY);
-		if (!under || under.closest('.popoverScrim, iframe')) return;
+		const stack = document.elementsFromPoint
+			? document.elementsFromPoint(event.clientX, event.clientY)
+			: [document.elementFromPoint(event.clientX, event.clientY)].filter(
+					Boolean,
+				);
+		const under = stack.find((el) => !el.closest('.popoverScrim'));
+		if (!under || under.closest('iframe')) return;
 		under.dispatchEvent(new MouseEvent('contextmenu', event));
 	});
 	addEventListener('resize', () => {
@@ -9335,7 +9528,21 @@ function listenPopovers() {
 		'keydown',
 		(event) => {
 			if (event.key !== 'Escape' || !popoverStack.length) return;
-			popoverStack[popoverStack.length - 1].close();
+			const front = popoverStack[popoverStack.length - 1];
+			if (
+				front.panel === shieldsPanel &&
+				shieldsPanel.querySelector('.shieldsDropList:not([hidden])')
+			) {
+				const openBtn = shieldsPanel.querySelector(
+					'.shieldsDropBtn[aria-expanded="true"]',
+				);
+				closeAllDrops();
+				openBtn?.focus();
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				return;
+			}
+			front.close();
 			event.stopImmediatePropagation();
 		},
 		true,
@@ -9525,17 +9732,25 @@ function openSubmenu(owner) {
 	}
 }
 
-const subMenuSizeCache = new WeakMap();
+const subMenuSizeCache = new Map();
+const DYNAMIC_SUBMENUS = new Set([
+	'menuAccount',
+	'menuPasswords',
+	'menuExtensions',
+	'menuThemes',
+	'menuTorCircuit',
+	'menuProxy',
+]);
 addEventListener('resize', () => {
-	// Clear cached submenu sizes on viewport resize
-	if (subMenuOwner) subMenuSizeCache.delete(subMenuOwner);
+	subMenuSizeCache.clear();
 });
 
 /** beside its item, on the side with room; under it where neither side has room (a phone) */
 function placeSubmenu(preReadBox = null, forceMeasure = false) {
 	const box = preReadBox || subMenuOwner.getBoundingClientRect();
-	const dynamicOwner =
-		subMenuOwner?.id === 'menuAccount' || subMenuOwner?.id === 'menuPasswords';
+	const dynamicOwner = subMenuOwner
+		? DYNAMIC_SUBMENUS.has(subMenuOwner.id)
+		: false;
 	let size =
 		!forceMeasure && !dynamicOwner && subMenuOwner
 			? subMenuSizeCache.get(subMenuOwner)
@@ -9543,7 +9758,7 @@ function placeSubmenu(preReadBox = null, forceMeasure = false) {
 	if (!size) {
 		const subRect = subMenu.getBoundingClientRect();
 		size = { width: subRect.width, height: subRect.height };
-		if (subMenuOwner && size.width > 0 && size.height > 0)
+		if (subMenuOwner && !dynamicOwner && size.width > 0 && size.height > 0)
 			subMenuSizeCache.set(subMenuOwner, size);
 	}
 	const { width, height } = size;
@@ -11491,7 +11706,9 @@ extButton.addEventListener('click', () => {
  * from its button (`toolbar`, with Pin or Unpin) at the pointer of a right
  * click or under the button, or from its row's More options (`menu`)
  */
+let extMenuOpenToken = 0;
 async function openExtMenu(id, anchor, point = null, source = 'toolbar') {
+	const token = ++extMenuOpenToken;
 	const info = extInstalled.find((installed) => installed.id === id);
 	if (!info) return;
 	let entries;
@@ -11502,8 +11719,12 @@ async function openExtMenu(id, anchor, point = null, source = 'toolbar') {
 			browserName: 'powerMouse',
 		});
 	} catch (error) {
+		if (token !== extMenuOpenToken) return;
 		return extFailed(error);
 	}
+	if (token !== extMenuOpenToken) return;
+	if (!anchor || !anchor.isConnected || anchor.getClientRects().length === 0)
+		return;
 	closeSubmenu();
 	extMenu.replaceChildren(...extMenuNodes(info, entries));
 	extMenuPoint = point;
@@ -11701,12 +11922,16 @@ function setExtShortcuts(commands) {
 // an extension's shortcut, wherever the focus is: `_execute_action`
 // clicks its button (or closes its open popup), any other command goes to
 // commands.onCommand
-addEventListener('keydown', (event) => {
-	const command = extShortcuts.get(shortcutCode(event));
-	if (!command) return;
-	event.preventDefault();
-	runExtShortcut(command);
-});
+addEventListener(
+	'keydown',
+	(event) => {
+		const command = extShortcuts.get(shortcutCode(event));
+		if (!command) return;
+		event.preventDefault();
+		runExtShortcut(command);
+	},
+	true,
+);
 
 async function runExtShortcut(command) {
 	const execute = /^_execute_(page_|browser_)?action$/.test(command.name);
@@ -12646,7 +12871,45 @@ if (opening) {
 }
 document.documentElement.classList.remove('opening');
 
-const booted = boot();
+async function bootWithRetry() {
+	try {
+		return await boot();
+	} catch (error) {
+		const msg = error?.message || String(error || '');
+		const transient =
+			/service worker|registration|redundant|controller closed|timed out|abort|network/i.test(
+				msg,
+			);
+		if (!transient) throw error;
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		try {
+			controller?.dispose?.();
+		} catch {}
+		controller = null;
+		return await boot();
+	}
+}
+
+let ensureControllerPromise = null;
+function ensureController() {
+	if (controller) return Promise.resolve(controller);
+	if (ensureControllerPromise) return ensureControllerPromise;
+	ensureControllerPromise = bootWithRetry()
+		.then(() => controller)
+		.catch((error) => {
+			badge('Error', error.message, 'red');
+			console.error(error);
+			setStatus(`Error: ${error.message}`, true);
+			return null;
+		})
+		.finally(() => {
+			ensureControllerPromise = null;
+		});
+	booted = ensureControllerPromise;
+	return ensureControllerPromise;
+}
+
+booted = bootWithRetry();
 // a launch of the installed app (a shortcut, a link, a share), and its
 // worker once the proxy is up and the page idle
 launchFromAddress();
@@ -12697,6 +12960,11 @@ booted
 			if (!activeTab && !pressedEarly) omni.url.value = '';
 		}
 		document.documentElement.classList.remove('restoring');
+		if (deferredSwUpdate) {
+			const reg = deferredSwUpdate;
+			deferredSwUpdate = null;
+			scheduleDeferredSwUpdate(reg);
+		}
 		askCommits();
 	})
 	.catch((error) => {
@@ -12704,5 +12972,10 @@ booted
 		console.error(error);
 		setStatus(`Error: ${error.message}`, true);
 		document.documentElement.classList.remove('restoring');
+		if (deferredSwUpdate) {
+			const reg = deferredSwUpdate;
+			deferredSwUpdate = null;
+			scheduleDeferredSwUpdate(reg);
+		}
 		askCommits();
 	});
