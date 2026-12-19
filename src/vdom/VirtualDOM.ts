@@ -1288,6 +1288,64 @@ function createDOMException(message: string, name: string): Error {
 	return err;
 }
 
+function hitTestSubtreeElements(
+	root: VirtualDocument | VirtualShadowRoot,
+	x: number,
+	y: number,
+): VirtualElement[] {
+	const hits: VirtualElement[] = [];
+	const visit = (node: VirtualNode): void => {
+		const children = node._childNodes;
+		// Walk in reverse tree order so later (visually on-top) siblings and deeper
+		// descendants appear first, matching CSSOM View elementsFromPoint ordering.
+		for (let i = children.length - 1; i >= 0; i--) {
+			const child = children[i];
+			if (!(child instanceof VirtualElement)) continue;
+			const tag = child.localName;
+			if (
+				tag === 'head' ||
+				tag === 'script' ||
+				tag === 'style' ||
+				tag === 'meta' ||
+				tag === 'link' ||
+				tag === 'title' ||
+				tag === 'template' ||
+				tag === 'noscript'
+			) {
+				continue;
+			}
+			const display = child.style
+				.getPropertyValue('display')
+				.trim()
+				.toLowerCase();
+			if (display === 'none') continue;
+			visit(child);
+			const pointerEvents = child.style
+				.getPropertyValue('pointer-events')
+				.trim()
+				.toLowerCase();
+			const visibility = child.style
+				.getPropertyValue('visibility')
+				.trim()
+				.toLowerCase();
+			if (pointerEvents === 'none' || visibility === 'hidden') continue;
+			const rect = child.getBoundingClientRect();
+			if (
+				rect.width > 0 &&
+				rect.height > 0 &&
+				x >= rect.left &&
+				x < rect.right &&
+				y >= rect.top &&
+				y < rect.bottom
+			) {
+				hits.push(child);
+			}
+		}
+	};
+	visit(root);
+	return hits;
+}
+
 const docAutoPopoverStacks = new WeakMap<VirtualDocument, VirtualElement[]>();
 const docPointerDownPopovers = new WeakMap<
 	VirtualDocument,
@@ -2573,6 +2631,17 @@ export class VirtualShadowRoot extends VirtualDocumentFragment {
 		this._removeAllChildren();
 		const fragment = parseHTMLFragment(html, this.ownerDocument!);
 		this.appendChild(fragment);
+	}
+
+	elementsFromPoint(x: number, y: number): VirtualElement[] {
+		const doc = this._ownerDocument;
+		if (!doc || !Number.isFinite(x) || !Number.isFinite(y)) return [];
+		return hitTestSubtreeElements(this, x, y);
+	}
+
+	elementFromPoint(x: number, y: number): VirtualElement | null {
+		const hits = this.elementsFromPoint(x, y);
+		return hits.length > 0 ? hits[0] : null;
 	}
 }
 
@@ -6424,6 +6493,18 @@ export class VirtualDocument extends VirtualNode {
 	getAnimations(): VirtualAnimation[] {
 		const root = this.documentElement;
 		return root ? root.getAnimations({ subtree: true }) : [];
+	}
+
+	elementsFromPoint(x: number, y: number): VirtualElement[] {
+		if (!Number.isFinite(x) || !Number.isFinite(y)) return [];
+		const root = this.documentElement;
+		if (!root) return [];
+		return hitTestSubtreeElements(this, x, y);
+	}
+
+	elementFromPoint(x: number, y: number): VirtualElement | null {
+		const hits = this.elementsFromPoint(x, y);
+		return hits.length > 0 ? hits[0] : null;
 	}
 
 	/** @internal Updates activeElement and invalidates :focus / :focus-within style caches. */

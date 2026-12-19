@@ -404,6 +404,29 @@ interface PeerPortEntry {
 	port: MessagePortLike;
 }
 
+function stripAsciiControls(raw: string): string {
+	let out = '';
+	for (let i = 0; i < raw.length; i++) {
+		const c = raw.charCodeAt(i);
+		if (c >= 0x20 && c !== 0x7f) out += raw[i];
+	}
+	return out.trimStart();
+}
+
+function isJavascriptUrl(raw: string): boolean {
+	if (!raw) return false;
+	return /^javascript:/i.test(stripAsciiControls(raw));
+}
+
+function decodeJavascriptUrlBody(raw: string): string {
+	const body = stripAsciiControls(raw).slice('javascript:'.length);
+	try {
+		return decodeURIComponent(body);
+	} catch {
+		return body;
+	}
+}
+
 function deriveOrigin(url: string, explicitOrigin?: string): string {
 	if (explicitOrigin) return explicitOrigin;
 	try {
@@ -4882,6 +4905,20 @@ export class VdomWorkerRuntime {
 
 	private emitNavigate(url: string, info?: WorkerNavigateInfo): void {
 		if (this.disposed) return;
+		if (isJavascriptUrl(url)) {
+			const targetLower = (info?.target ?? '').trim().toLowerCase();
+			if (!targetLower || targetLower === '_self') {
+				const jsCode = decodeJavascriptUrlBody(url);
+				if (jsCode.trim()) {
+					try {
+						this.realm?.evaluate(`${jsCode}\n;undefined;`);
+					} catch (err) {
+						this.reportGuestScriptError(err, url);
+					}
+				}
+			}
+			return;
+		}
 		const method = info?.method ?? 'GET';
 		this.send(
 			WIRE_OP.NAVIGATE,
@@ -5039,6 +5076,7 @@ export class VdomWorkerRuntime {
 
 	private emitOpen(req: WorkerOpenRequest): void {
 		if (this.disposed) return;
+		if (isJavascriptUrl(req.url)) return;
 		const popupId =
 			typeof req.popupId === 'string' && req.popupId ? req.popupId : undefined;
 		this.send(
@@ -5394,6 +5432,10 @@ export class VdomWorkerRuntime {
 			onTitleChange: (title) => this.emitTitleChange(title),
 			onUrlChange: (nextUrl, meta) => {
 				if (this.disposed) return;
+				if (isJavascriptUrl(nextUrl)) {
+					this.doc?._setUrlAndOrigin(this.url, this.origin);
+					return;
+				}
 				this.url = nextUrl;
 				this.origin = deriveOrigin(nextUrl);
 				this.send(
@@ -8643,6 +8685,20 @@ export class VdomWorkerRuntime {
 			form.getAttribute('target') ??
 			''
 		).trim();
+		if (rawAction && isJavascriptUrl(rawAction)) {
+			const targetLower = targetAttr.toLowerCase();
+			if (!targetLower || targetLower === '_self') {
+				const jsCode = decodeJavascriptUrlBody(rawAction);
+				if (jsCode.trim()) {
+					try {
+						this.realm?.evaluate(`${jsCode}\n;undefined;`);
+					} catch (err) {
+						this.reportGuestScriptError(err, rawAction);
+					}
+				}
+			}
+			return;
+		}
 		let targetUrl = rawAction
 			? resolveUrlAgainst(rawAction, this.url)
 			: this.url;
@@ -9251,14 +9307,14 @@ export class VdomWorkerRuntime {
 				if (anchor) {
 					const href = (anchor.getAttribute('href') ?? '').trim();
 					if (href) {
-						if (/^javascript:/i.test(href)) {
-							const jsCode = href.slice('javascript:'.length);
-							try {
-								this.realm?.evaluate(
-									`${decodeURIComponent(jsCode)}\n;undefined;`,
-								);
-							} catch (err) {
-								this.reportGuestScriptError(err, href);
+						if (isJavascriptUrl(href)) {
+							const jsCode = decodeJavascriptUrlBody(href);
+							if (jsCode.trim()) {
+								try {
+									this.realm?.evaluate(`${jsCode}\n;undefined;`);
+								} catch (err) {
+									this.reportGuestScriptError(err, href);
+								}
 							}
 						} else {
 							const resolved = resolveUrlAgainst(href, this.url);

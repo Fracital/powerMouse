@@ -286,7 +286,13 @@ export class EdgeBundleClient {
 		for (const [hk, hv] of buildBrowserIdentityHeaders()) {
 			const lower = hk.toLowerCase();
 			if (!haveHeader.has(lower)) {
-				mergedHeaders.push([hk, hv]);
+				let value = hv;
+				if (lower === 'user-agent') {
+					value = value.replace(/\bHeadlessChrome\//g, 'Chrome/');
+				} else if (lower === 'sec-ch-ua') {
+					value = value.replace(/"HeadlessChrome"/g, '"Google Chrome"');
+				}
+				mergedHeaders.push([hk, value]);
 				haveHeader.add(lower);
 			}
 		}

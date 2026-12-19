@@ -4448,13 +4448,23 @@ export function installWorkerDomGlobals(
 		'cookie' in (priorDoc as object);
 	const cookieJar = options.cookieJar ?? new VirtualCookieJar();
 	const fallbackCookies = new Map<string, string>();
+	const resolveCookieUrl = (): URL => {
+		const parsed = parseUrlSafe(currentUrl);
+		if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+			return parsed;
+		}
+		if (currentOrigin && currentOrigin !== 'null') {
+			return parseUrlSafe(currentOrigin);
+		}
+		return parsed;
+	};
 	if (options.initialCookies) {
 		for (const part of String(options.initialCookies).split(';')) {
 			const trimmed = part.trim();
 			if (!trimmed) continue;
 			parseCookieAssignment(fallbackCookies, trimmed);
 			try {
-				cookieJar.setCookie(trimmed, parseUrlSafe(currentUrl), false);
+				cookieJar.setCookie(trimmed, resolveCookieUrl(), false);
 			} catch {
 				// Ignore unparseable seed cookies.
 			}
@@ -4476,13 +4486,24 @@ export function installWorkerDomGlobals(
 				return '';
 			}
 		}
+		if (options.cookieJar) {
+			try {
+				const url = resolveCookieUrl();
+				if (url.protocol === 'http:' || url.protocol === 'https:') {
+					const jarStr = cookieJar.getCookieHeader(url, false);
+					if (jarStr || fallbackCookies.size === 0) return jarStr;
+				}
+			} catch {
+				// Fall back to local cookie map if jar lookup fails.
+			}
+		}
 		return serializeCookieMap(fallbackCookies);
 	};
 
 	const setCookie = (value: string): void => {
 		const raw = String(value);
 		try {
-			cookieJar.setCookie(raw, parseUrlSafe(currentUrl), false);
+			cookieJar.setCookie(raw, resolveCookieUrl(), false);
 		} catch {
 			// Ignore malformed cookie strings in the jar mirror.
 		}
@@ -5101,13 +5122,22 @@ export function installWorkerDomGlobals(
 	};
 
 	const getConnectedIframes = (): VirtualElement[] => {
-		const all = doc.getElementsByTagName('iframe');
 		const connected: VirtualElement[] = [];
-		for (let i = 0; i < all.length; i++) {
-			if (all[i].isConnected) {
-				connected.push(all[i]);
+		const visit = (node: VirtualNode): void => {
+			if (node instanceof VirtualElement) {
+				if (node.localName === 'iframe' && node.isConnected) {
+					connected.push(node);
+				}
+				if (node._shadowRoot) {
+					visit(node._shadowRoot);
+				}
 			}
-		}
+			const children = node._childNodes;
+			for (let i = 0; i < children.length; i++) {
+				visit(children[i]);
+			}
+		};
+		visit(doc);
 		return connected;
 	};
 
@@ -5209,11 +5239,62 @@ export function installWorkerDomGlobals(
 			const childStyle = new ScopedStyleEngine(
 				`iframe-${el.nodeId}-${Math.random().toString(36).slice(2)}`,
 			);
+			const parseFrameDim = (
+				styleProp: string,
+				attrName: string,
+				fallback: number,
+			): number => {
+				const rawStyle = el.style.getPropertyValue(styleProp).trim();
+				if (rawStyle) {
+					const m = rawStyle.match(/^(\d+(?:\.\d+)?)px$/i);
+					if (m) {
+						const n = Math.round(Number(m[1]));
+						if (Number.isFinite(n) && n >= 0) return n;
+					}
+				}
+				const rawAttr = (el.getAttribute(attrName) ?? '').trim();
+				if (rawAttr) {
+					const n = Math.round(Number(rawAttr.replace(/px$/i, '')));
+					if (Number.isFinite(n) && n >= 0) return n;
+				}
+				const rect = el.getBoundingClientRect();
+				const rectVal = attrName === 'width' ? rect.width : rect.height;
+				if (Number.isFinite(rectVal) && rectVal > 0) return Math.round(rectVal);
+				return fallback;
+			};
+			const childWidth = parseFrameDim('width', 'width', 300);
+			const childHeight = parseFrameDim('height', 'height', 150);
+			const childAncestorOrigins =
+				currentOrigin && currentOrigin !== 'null'
+					? [currentOrigin, ...ancestorOriginList]
+					: [...ancestorOriginList];
 			const childBridgeOptions: WorkerDomBridgeOptions = {
 				doc: childDoc,
 				styleEngine: childStyle,
 				url: policy.effectiveUrl,
 				origin: policy.effectiveOrigin,
+				cookieJar: policy.sameOrigin ? cookieJar : undefined,
+				onCookieChange: policy.sameOrigin
+					? (cookieStr, rawCookie) => {
+							if (rawCookie) {
+								if (hasPriorCookie && priorDoc) {
+									try {
+										priorDoc.cookie = rawCookie;
+									} catch {
+										// Ignore if prior document cookie setter fails.
+									}
+								} else {
+									parseCookieAssignment(fallbackCookies, rawCookie);
+								}
+							}
+							options.onCookieChange?.(getCookie() || cookieStr, rawCookie);
+						}
+					: undefined,
+				windowName: el.getAttribute('name') ?? '',
+				referrer: currentUrl,
+				ancestorOrigins: childAncestorOrigins,
+				innerWidth: childWidth,
+				innerHeight: childHeight,
 				fetchFn: options.fetchFn,
 				binaryFetchFn: options.binaryFetchFn,
 				wsBridge: options.wsBridge,
@@ -5375,6 +5456,7 @@ export function installWorkerDomGlobals(
 				if (record) record.closed = true;
 			},
 			postMessageFn: (message, targetOriginOrOptions, transfer) => {
+				const policy = computeIFramePolicy(el);
 				const hasLocalBridge = Boolean(record?.childHandle);
 				if (
 					(!hasLocalBridge || Boolean(record?.delegatedToChildWorker)) &&
@@ -5408,7 +5490,13 @@ export function installWorkerDomGlobals(
 						`Failed to execute 'postMessage': Invalid target origin '${String(targetOriginArg)}'.`,
 					);
 				}
-				const policy = computeIFramePolicy(el);
+				// Cross-origin iframes run in a separate child worker (never via an
+				// in-process same-origin child bridge). If the child worker has not
+				// finished mounting yet (onIFramePostMessage returned false), do not
+				// fabricate a bogus in-process cross-origin bridge.
+				if (!policy.sameOrigin && !hasLocalBridge) {
+					return;
+				}
 				const resolvedTarget =
 					targetOriginArg === '/'
 						? currentOrigin

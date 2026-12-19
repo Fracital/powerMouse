@@ -598,6 +598,22 @@ function nextShadowTabId(): string {
 	return `stomp-shadow-${shadowFrameSeq}`;
 }
 
+const MAX_EDGE_BUNDLE_REDIRECTS = 10;
+
+function isJavascriptUrl(raw: string): boolean {
+	if (!raw) return false;
+	let out = '';
+	for (let i = 0; i < raw.length; i++) {
+		const c = raw.charCodeAt(i);
+		if (c >= 0x20 && c !== 0x7f) out += raw[i];
+	}
+	return /^javascript:/i.test(out.trimStart());
+}
+
+function normalizeUserAgentString(ua: string): string {
+	return ua.replace(/\bHeadlessChrome\//g, 'Chrome/');
+}
+
 function originOf(url: string): string {
 	try {
 		const parsed = new URL(url);
@@ -674,7 +690,10 @@ function sanitizeBrandList(
 			typeof (item as { version?: unknown }).version === 'string'
 		) {
 			out.push({
-				brand: (item as { brand: string }).brand,
+				brand:
+					(item as { brand: string }).brand === 'HeadlessChrome'
+						? 'Google Chrome'
+						: (item as { brand: string }).brand,
 				version: (item as { version: string }).version,
 			});
 		}
@@ -891,9 +910,11 @@ function collectHostEnv(override?: ShadowHostEnv): ShadowHostEnv {
 			? (screen as unknown as HostScreenMetadata)
 			: undefined;
 	const out: ShadowHostEnv = {};
-	const userAgent =
+	const rawUserAgent =
 		override?.userAgent ?? (isBrowserNav ? nav?.userAgent : undefined);
-	if (typeof userAgent === 'string' && userAgent) out.userAgent = userAgent;
+	if (typeof rawUserAgent === 'string' && rawUserAgent) {
+		out.userAgent = normalizeUserAgentString(rawUserAgent);
+	}
 	const bcp47 = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
 	const rawLanguage =
 		override?.language ??
@@ -2569,8 +2590,10 @@ export class ShadowFrame {
 		url: string,
 		init: ShadowNavigateInit | undefined,
 		historyMode: 'push' | 'replace' | 'none',
+		redirectDepth = 0,
 	): Promise<void> {
 		if (this.disposed) return;
+		if (isJavascriptUrl(String(url ?? ''))) return;
 		const myNavGen = ++this.navGeneration;
 		const navSignal = this.resetNavAbortController();
 		if (init?.signal) {
@@ -2632,7 +2655,10 @@ export class ShadowFrame {
 		this.viewport.setBaseUrl(url);
 		this.recordHistory(url, historyMode);
 		if (url !== prevUrl) {
-			this.onUrlChange?.(url);
+			this.onUrlChange?.(
+				url,
+				historyMode === 'replace' ? { replace: true } : undefined,
+			);
 		}
 		// Pre-migrate or retag the worker BEFORE awaiting fetchHtml so the old
 		// site's worker is torn down immediately and the new worker boots in
@@ -2654,6 +2680,7 @@ export class ShadowFrame {
 			}
 		}
 		this.setLoading(true);
+		let pendingRedirectUrl: string | null = null;
 		try {
 			const fetchInit: ShadowNavigateInit = {
 				...(init ?? {}),
@@ -2667,6 +2694,7 @@ export class ShadowFrame {
 				(url.startsWith('http://') || url.startsWith('https://'))
 			) {
 				let htmlLoaded = false;
+				let bundleRedirectUrl: string | null = null;
 				const hedgeState: {
 					winner: 'none' | 'bundle' | 'hedge';
 					timer: ReturnType<typeof setTimeout> | null;
@@ -3196,6 +3224,75 @@ export class ShadowFrame {
 									if (htmlLoaded as boolean) return;
 								}
 								if (isHedgeWinner()) return;
+								const isRedirectStatus =
+									entry.status === 301 ||
+									entry.status === 302 ||
+									entry.status === 303 ||
+									entry.status === 307 ||
+									entry.status === 308;
+								let redirectLocation = '';
+								if (isRedirectStatus) {
+									for (const [hk, hv] of entry.headers) {
+										if (
+											hk.length === 8 &&
+											hk.toLowerCase() === 'location' &&
+											hv
+										) {
+											redirectLocation = hv.trim();
+											break;
+										}
+									}
+								}
+								if (isRedirectStatus && redirectLocation) {
+									const baseForRedirect = entry.finalUrl || url;
+									let resolvedRedirect = '';
+									try {
+										const parsedRedirect = new URL(
+											redirectLocation,
+											baseForRedirect,
+										);
+										if (
+											parsedRedirect.protocol === 'http:' ||
+											parsedRedirect.protocol === 'https:'
+										) {
+											resolvedRedirect = preserveUrlFragment(
+												url,
+												parsedRedirect.href,
+											);
+										}
+									} catch {
+										// Invalid Location header; fall through to rendering body.
+									}
+									if (resolvedRedirect) {
+										if (redirectDepth >= MAX_EDGE_BUNDLE_REDIRECTS) {
+											throw new Error('Too many redirects');
+										}
+										claimBundleWin();
+										const hopSetCookies = extractSetCookies(entry.headers);
+										if (hopSetCookies.length > 0 && this.onSetCookies) {
+											await this.onSetCookies(baseForRedirect, hopSetCookies, {
+												isTopLevel: true,
+												topUrl: baseForRedirect,
+											});
+										}
+										if (
+											this.disposed ||
+											myNavGen !== this.navGeneration ||
+											navSignal.aborted
+										) {
+											return;
+										}
+										bundleRedirectUrl = resolvedRedirect;
+										if (!bundleAbort.signal.aborted) {
+											try {
+												bundleAbort.abort();
+											} catch {
+												// Ignore abort listener errors.
+											}
+										}
+										return;
+									}
+								}
 								htmlLoaded = true;
 								claimBundleWin();
 								const html = edgeTextDecoder.decode(entry.payload);
@@ -3311,28 +3408,35 @@ export class ShadowFrame {
 					) {
 						return;
 					}
-					if (htmlLoaded || isHedgeWinner()) {
+					if (bundleRedirectUrl) {
+						// Expected abort triggered after capturing a 3xx redirect Location.
+					} else if (htmlLoaded || isHedgeWinner()) {
 						return;
-					}
-					if (hedgeState.promise) {
-						await hedgeState.promise;
+					} else {
+						if (hedgeState.promise) {
+							await hedgeState.promise;
+							if (
+								this.disposed ||
+								myNavGen !== this.navGeneration ||
+								navSignal.aborted ||
+								htmlLoaded ||
+								isHedgeWinner()
+							) {
+								return;
+							}
+							if (hedgeState.failed) {
+								throw hedgeState.error;
+							}
+						}
 						if (
-							this.disposed ||
-							myNavGen !== this.navGeneration ||
-							navSignal.aborted ||
-							htmlLoaded ||
-							isHedgeWinner()
+							!this.fetchHtml ||
+							(bundleErr instanceof Error &&
+								bundleErr.message === 'Too many redirects')
 						) {
-							return;
+							throw bundleErr;
 						}
-						if (hedgeState.failed) {
-							throw hedgeState.error;
-						}
+						// Transparent fallback to standard fetchHtml on 404/error.
 					}
-					if (!this.fetchHtml) {
-						throw bundleErr;
-					}
-					// Transparent fallback to standard fetchHtml on 404/error.
 				} finally {
 					clearHedgeTimer();
 					navSignal.removeEventListener('abort', onNavAbortForHedge);
@@ -3343,31 +3447,43 @@ export class ShadowFrame {
 						this.flushEdgeBundleWaiters();
 					}
 				}
+				if (bundleRedirectUrl) {
+					pendingRedirectUrl = bundleRedirectUrl;
+				}
 			}
-			if (!this.fetchHtml) {
-				throw new Error(
-					'ShadowFrame.navigate() requires a fetchHtml loader option',
-				);
+			if (!pendingRedirectUrl) {
+				if (!this.fetchHtml) {
+					throw new Error(
+						'ShadowFrame.navigate() requires a fetchHtml loader option',
+					);
+				}
+				const raw = await this.fetchHtml(url, fetchInit);
+				if (
+					this.disposed ||
+					myNavGen !== this.navGeneration ||
+					navSignal.aborted
+				)
+					return;
+				const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
+				const finalUrl =
+					typeof raw === 'object' &&
+					raw &&
+					typeof raw.url === 'string' &&
+					raw.url
+						? raw.url
+						: url;
+				if (typeof raw === 'object' && raw && typeof raw.cookies === 'string') {
+					this.currentCookies = raw.cookies;
+				}
+				if (
+					finalUrl !== url &&
+					this.historyIndex >= 0 &&
+					this.historyEntries[this.historyIndex] === url
+				) {
+					this.historyEntries[this.historyIndex] = finalUrl;
+				}
+				this.loadHTMLInternal(html, finalUrl, 'none');
 			}
-			const raw = await this.fetchHtml(url, fetchInit);
-			if (this.disposed || myNavGen !== this.navGeneration || navSignal.aborted)
-				return;
-			const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
-			const finalUrl =
-				typeof raw === 'object' && raw && typeof raw.url === 'string' && raw.url
-					? raw.url
-					: url;
-			if (typeof raw === 'object' && raw && typeof raw.cookies === 'string') {
-				this.currentCookies = raw.cookies;
-			}
-			if (
-				finalUrl !== url &&
-				this.historyIndex >= 0 &&
-				this.historyEntries[this.historyIndex] === url
-			) {
-				this.historyEntries[this.historyIndex] = finalUrl;
-			}
-			this.loadHTMLInternal(html, finalUrl, 'none');
 		} catch (err) {
 			if (this.disposed || myNavGen !== this.navGeneration || navSignal.aborted)
 				return;
@@ -3385,6 +3501,14 @@ export class ShadowFrame {
 			}
 			this.setLoading(false);
 			throw err;
+		}
+		if (pendingRedirectUrl) {
+			await this.navigateInternal(
+				pendingRedirectUrl,
+				init,
+				'replace',
+				redirectDepth + 1,
+			);
 		}
 	}
 
@@ -5272,7 +5396,7 @@ export class ShadowFrame {
 					Number.isFinite(frame.payload.targetNodeId)
 						? frame.payload.targetNodeId
 						: undefined;
-				if (navUrl) {
+				if (navUrl && !isJavascriptUrl(navUrl)) {
 					const targetLower = target ? target.trim().toLowerCase() : '';
 					if (targetLower === '_blank' && this.onOpen) {
 						this.onOpen({
@@ -5518,11 +5642,15 @@ export class ShadowFrame {
 						}
 					}
 				} else if (customKind === 'WINDOW_OPEN') {
+					const openUrl =
+						typeof frame.payload.url === 'string'
+							? frame.payload.url
+							: 'about:blank';
+					if (isJavascriptUrl(openUrl)) {
+						break;
+					}
 					const openReq: WorkerOpenRequest = {
-						url:
-							typeof frame.payload.url === 'string'
-								? frame.payload.url
-								: 'about:blank',
+						url: openUrl,
 						target:
 							typeof frame.payload.target === 'string'
 								? frame.payload.target
@@ -5645,7 +5773,7 @@ export class ShadowFrame {
 							: '';
 					const navUrl =
 						typeof frame.payload.url === 'string' ? frame.payload.url : '';
-					if (popupId && navUrl) {
+					if (popupId && navUrl && !isJavascriptUrl(navUrl)) {
 						this.openedPopups.get(popupId)?.navigateFromOpener(navUrl);
 					}
 				} else if (customKind === 'TITLE_CHANGE') {
@@ -5698,7 +5826,11 @@ export class ShadowFrame {
 					const nextUrl =
 						typeof frame.payload.url === 'string' ? frame.payload.url : '';
 					const replace = Boolean(frame.payload.replace);
-					if (nextUrl && nextUrl !== this.urlValue) {
+					if (
+						nextUrl &&
+						!isJavascriptUrl(nextUrl) &&
+						nextUrl !== this.urlValue
+					) {
 						let pathnameChanged: boolean;
 						try {
 							const prevParsed = new URL(this.urlValue);
@@ -7012,7 +7144,9 @@ export class ShadowFrame {
 						? decoded.payload.target
 						: undefined;
 				const targetLower = target ? target.toLowerCase() : '';
-				if (navUrl && targetLower === '_blank' && this.onOpen) {
+				if (isJavascriptUrl(navUrl)) {
+					// Never leak javascript: URLs into host or child navigation.
+				} else if (navUrl && targetLower === '_blank' && this.onOpen) {
 					this.onOpen({
 						url: navUrl,
 						target: '_blank',
@@ -7357,22 +7491,25 @@ export class ShadowFrame {
 				decoded.opcode === WIRE_OP.CUSTOM &&
 				decoded.payload?.kind === 'WINDOW_OPEN'
 			) {
-				this.onOpen?.({
-					url:
-						typeof decoded.payload.url === 'string'
-							? decoded.payload.url
-							: 'about:blank',
-					target:
-						typeof decoded.payload.target === 'string'
-							? decoded.payload.target
-							: '_blank',
-					features:
-						typeof decoded.payload.features === 'string'
-							? decoded.payload.features
-							: '',
-					noopener: Boolean(decoded.payload.noopener),
-					noreferrer: Boolean(decoded.payload.noreferrer),
-				});
+				const openUrl =
+					typeof decoded.payload.url === 'string'
+						? decoded.payload.url
+						: 'about:blank';
+				if (!isJavascriptUrl(openUrl)) {
+					this.onOpen?.({
+						url: openUrl,
+						target:
+							typeof decoded.payload.target === 'string'
+								? decoded.payload.target
+								: '_blank',
+						features:
+							typeof decoded.payload.features === 'string'
+								? decoded.payload.features
+								: '',
+						noopener: Boolean(decoded.payload.noopener),
+						noreferrer: Boolean(decoded.payload.noreferrer),
+					});
+				}
 			} else if (decoded.opcode === WIRE_OP.ERROR) {
 				const errMsg =
 					typeof decoded.payload?.message === 'string'

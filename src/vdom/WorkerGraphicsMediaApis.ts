@@ -788,6 +788,10 @@ const workerCanvasByDocAndNodeId = new WeakMap<
 	VirtualDocument,
 	Map<number, WeakRef<WorkerHTMLCanvasElement>>
 >();
+const pendingTransferredOffscreenByDocAndNodeId = new WeakMap<
+	VirtualDocument,
+	Map<number, WeakRef<WorkerOffscreenCanvas>>
+>();
 
 function pruneDeadCanvasRefs(
 	byId: Map<number, WeakRef<WorkerHTMLCanvasElement>>,
@@ -1572,6 +1576,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	}
 
 	override set width(value: number) {
+		if (this._transferredControl) {
+			throw new VirtualDOMException(
+				'Cannot resize a canvas whose control has been transferred to offscreen.',
+				'InvalidStateError',
+			);
+		}
 		super.width = value;
 		const offscreen = this._nativeOffscreen ?? this._getTransferredOffscreen();
 		if (offscreen) {
@@ -1591,6 +1601,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	}
 
 	override set height(value: number) {
+		if (this._transferredControl) {
+			throw new VirtualDOMException(
+				'Cannot resize a canvas whose control has been transferred to offscreen.',
+				'InvalidStateError',
+			);
+		}
 		super.height = value;
 		const offscreen = this._nativeOffscreen ?? this._getTransferredOffscreen();
 		if (offscreen) {
@@ -1876,19 +1892,45 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			);
 		}
 		this._transferredControl = true;
+		const hostEl = canvasHostElementMap.get(this) as
+			{ nodeId?: unknown } | undefined;
+		const rawNodeId =
+			typeof hostEl?.nodeId === 'number' && hostEl.nodeId > 0
+				? hostEl.nodeId
+				: (this as unknown as { nodeId?: unknown }).nodeId;
+		const validNodeId =
+			typeof rawNodeId === 'number' &&
+			Number.isFinite(rawNodeId) &&
+			rawNodeId > 0
+				? rawNodeId
+				: 0;
+		const entry = canvasBridgeMap.get(this);
+		const capturedCtor =
+			entry?.nativeOffscreenCtor ?? workerCanvasNativeCtorMap.get(this) ?? null;
 		const transferred =
 			this._nativeOffscreen ?? this._getTransferredOffscreen();
-		if (transferred) {
-			const wrapped = new WorkerOffscreenCanvas(
-				transferred.width,
-				transferred.height,
-			);
-			(
-				wrapped as unknown as { _nativeOffscreen: OffscreenCanvas }
-			)._nativeOffscreen = transferred;
-			return wrapped;
+		const wrapped = WorkerOffscreenCanvas._fromTransferredControl(
+			this.width,
+			this.height,
+			transferred,
+			validNodeId,
+			entry,
+			capturedCtor,
+			canvasWebGLSetMap.get(this),
+		);
+		if (!transferred && validNodeId > 0) {
+			const resolveDoc = workerCanvasDocMap.get(this);
+			if (resolveDoc) {
+				const doc = resolveDoc();
+				let byId = pendingTransferredOffscreenByDocAndNodeId.get(doc);
+				if (!byId) {
+					byId = new Map();
+					pendingTransferredOffscreenByDocAndNodeId.set(doc, byId);
+				}
+				byId.set(validNodeId, new WeakRef(wrapped));
+			}
 		}
-		return new WorkerOffscreenCanvas(this.width, this.height);
+		return wrapped;
 	}
 }
 
@@ -1901,6 +1943,17 @@ const virtualOffscreenHeightDesc = Object.getOwnPropertyDescriptor(
 	'height',
 );
 
+type CanvasBridgeEntry = {
+	bridge: WorkerMediaBridge;
+	canvasBridge?: WorkerCanvasBridge;
+	nativeOffscreenCtor?: typeof OffscreenCanvas | null;
+	isDisposed: () => boolean;
+	getLocalTransferredCanvas?: (nodeId: number) => OffscreenCanvas | null;
+	registerCancel?: (cancel: () => void) => void;
+};
+
+let skipWorkerOffscreenNativeAlloc = false;
+
 class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 	private _glCtx:
 		VirtualWebGLRenderingContext | VirtualWebGL2RenderingContext | null = null;
@@ -1908,6 +1961,260 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 	private _nativeOffscreen: OffscreenCanvas | null = null;
 	private _nativeCtx: unknown = null;
 	private _usedVirtualFallback = false;
+	private _hostNodeId = 0;
+	private _hostBridgeEntry: CanvasBridgeEntry | undefined = undefined;
+	private _isHostTransferredOffscreen = false;
+	private _instanceWebGLSet: Set<WeakRef<object>> | undefined = undefined;
+	private _presentDirty = false;
+	private _presentMicrotaskQueued = false;
+	private _presentCancelRegistered = false;
+	private _presentRafId: number | null = null;
+	private _presentRafCancel: (() => void) | null = null;
+
+	static _fromTransferredControl(
+		width: number,
+		height: number,
+		transferred: OffscreenCanvas | null,
+		hostNodeId: number,
+		bridgeEntry: CanvasBridgeEntry | undefined,
+		capturedCtor: typeof OffscreenCanvas | null,
+		instanceWebGLSet: Set<WeakRef<object>> | undefined,
+	): WorkerOffscreenCanvas {
+		const w = Math.max(0, Math.trunc(Number(width) || 0));
+		const h = Math.max(0, Math.trunc(Number(height) || 0));
+		skipWorkerOffscreenNativeAlloc = Boolean(transferred);
+		let wrapped: WorkerOffscreenCanvas;
+		try {
+			wrapped = new WorkerOffscreenCanvas(w, h);
+		} finally {
+			skipWorkerOffscreenNativeAlloc = false;
+		}
+		wrapped._hostNodeId = hostNodeId;
+		wrapped._hostBridgeEntry = bridgeEntry;
+		wrapped._instanceWebGLSet = instanceWebGLSet;
+		if (transferred) {
+			try {
+				if (transferred.width !== w) transferred.width = w;
+				if (transferred.height !== h) transferred.height = h;
+			} catch {
+				// Ignore if transferred OffscreenCanvas cannot be resized yet.
+			}
+			wrapped._nativeOffscreen = transferred;
+			wrapped._isHostTransferredOffscreen = true;
+		} else if (!wrapped._nativeOffscreen && capturedCtor) {
+			const NativeOffscreenCtor = getNativeOffscreenCanvasCtor(capturedCtor);
+			if (NativeOffscreenCtor) {
+				try {
+					const native = new NativeOffscreenCtor(w, h);
+					if (native && typeof native === 'object') {
+						wrapped._nativeOffscreen = native;
+					}
+				} catch {
+					wrapped._nativeOffscreen = null;
+				}
+			}
+		}
+		return wrapped;
+	}
+
+	_adoptTransferredOffscreen(offscreen: OffscreenCanvas): boolean {
+		if (this._ctxType !== null || this._nativeCtx || !offscreen) return false;
+		const w = this.width;
+		const h = this.height;
+		try {
+			if (offscreen.width !== w) offscreen.width = w;
+			if (offscreen.height !== h) offscreen.height = h;
+		} catch {
+			// Ignore resize errors on transferred OffscreenCanvas.
+		}
+		this._nativeOffscreen = offscreen;
+		this._isHostTransferredOffscreen = true;
+		return true;
+	}
+
+	private _lookupLateTransferredOffscreen(): OffscreenCanvas | null {
+		const entry = this._hostBridgeEntry;
+		if (!entry || entry.isDisposed() || this._hostNodeId <= 0) return null;
+		if (typeof entry.bridge.getTransferredCanvas === 'function') {
+			const direct = entry.bridge.getTransferredCanvas(this._hostNodeId);
+			if (direct) return direct;
+		}
+		return entry.getLocalTransferredCanvas?.(this._hostNodeId) ?? null;
+	}
+
+	private _shouldPresentBitmaps(): boolean {
+		return (
+			!this._isHostTransferredOffscreen &&
+			this._hostNodeId > 0 &&
+			Boolean(this._hostBridgeEntry)
+		);
+	}
+
+	private _flushBitmapPresent(): void {
+		if (this._presentRafCancel) {
+			const cancel = this._presentRafCancel;
+			this._presentRafCancel = null;
+			this._presentRafId = null;
+			cancel();
+		} else {
+			this._presentRafId = null;
+		}
+		if (!this._presentDirty || !this._shouldPresentBitmaps()) return;
+		const entry = this._hostBridgeEntry;
+		if (!entry || entry.isDisposed()) return;
+		const presenterBridge = entry.canvasBridge ?? entry.bridge;
+		if (typeof presenterBridge.presentBitmap !== 'function') return;
+		const offscreen = this._nativeOffscreen;
+		if (
+			!offscreen ||
+			typeof offscreen.transferToImageBitmap !== 'function' ||
+			offscreen.width <= 0 ||
+			offscreen.height <= 0
+		) {
+			return;
+		}
+		this._presentDirty = false;
+		if (
+			this._nativeCtx &&
+			(this._ctxType === 'webgl' || this._ctxType === 'webgl2')
+		) {
+			touchNativeWebGLContext(this._nativeCtx);
+		}
+		try {
+			const bitmap = offscreen.transferToImageBitmap();
+			if (bitmap) {
+				if (entry.isDisposed()) {
+					try {
+						bitmap.close?.();
+					} catch {
+						// Ignore close errors on disposed bitmap.
+					}
+					return;
+				}
+				presenterBridge.presentBitmap(this._hostNodeId, bitmap);
+			}
+		} catch {
+			// Ignore transferToImageBitmap failures on detached/zero-sized surfaces.
+		}
+	}
+
+	private _scheduleBitmapPresent(): void {
+		if (!this._shouldPresentBitmaps()) return;
+		const isWebGL = this._ctxType === 'webgl' || this._ctxType === 'webgl2';
+		if (isWebGL && this._nativeCtx) {
+			touchNativeWebGLContext(this._nativeCtx);
+		}
+		if (
+			this._presentDirty &&
+			(this._presentMicrotaskQueued || this._presentRafId !== null)
+		) {
+			return;
+		}
+		this._presentDirty = true;
+		const entry = this._hostBridgeEntry;
+		if (!entry || entry.isDisposed()) return;
+		const targetBridge = entry.canvasBridge ?? entry.bridge;
+		if (typeof targetBridge.presentBitmap !== 'function') return;
+
+		if (isWebGL && !this._presentMicrotaskQueued) {
+			this._presentMicrotaskQueued = true;
+			queueMicrotask(() => {
+				this._presentMicrotaskQueued = false;
+				this._flushBitmapPresent();
+			});
+		}
+
+		if (this._presentRafId === null) {
+			if (typeof globalThis.requestAnimationFrame === 'function') {
+				const id = globalThis.requestAnimationFrame(() =>
+					this._flushBitmapPresent(),
+				);
+				this._presentRafId = id;
+				this._presentRafCancel = () => {
+					if (typeof globalThis.cancelAnimationFrame === 'function') {
+						globalThis.cancelAnimationFrame(id);
+					}
+				};
+			} else if (!isWebGL) {
+				const timer = setTimeout(() => this._flushBitmapPresent(), 0);
+				this._presentRafId = timer as unknown as number;
+				this._presentRafCancel = () => clearTimeout(timer);
+			}
+		}
+
+		if (!this._presentCancelRegistered) {
+			this._presentCancelRegistered = true;
+			entry.registerCancel?.(() => {
+				this._presentDirty = false;
+				this._presentMicrotaskQueued = false;
+				this._presentRafCancel?.();
+				this._presentRafId = null;
+				this._presentRafCancel = null;
+			});
+		}
+	}
+
+	private _attachDirtyFramePresenter(nativeCtx: unknown): void {
+		if (!nativeCtx || typeof nativeCtx !== 'object') return;
+		const ctxObj = nativeCtx as Record<string, unknown>;
+		for (const method of NATIVE_CANVAS_DRAW_METHODS) {
+			const orig = ctxObj[method];
+			if (typeof orig !== 'function') continue;
+			const origFn = orig as (...a: unknown[]) => unknown;
+			try {
+				if (method === 'drawImage') {
+					Object.defineProperty(ctxObj, method, {
+						configurable: true,
+						writable: true,
+						value: (function (canvasEl: WorkerOffscreenCanvas) {
+							return function wrappedPresentDrawImage(
+								this: unknown,
+								...args: unknown[]
+							): unknown {
+								if (args.length > 0) {
+									const unwrapped = unwrapNativeDrawImageSource(args[0]);
+									if (unwrapped.skip) return undefined;
+									if (unwrapped.nativeSource !== args[0]) {
+										const nextArgs = args.slice();
+										nextArgs[0] = unwrapped.nativeSource;
+										const res = origFn.apply(this, nextArgs);
+										if (!canvasEl._presentDirty) {
+											canvasEl._scheduleBitmapPresent();
+										}
+										return res;
+									}
+								}
+								const res = origFn.apply(this, args);
+								if (!canvasEl._presentDirty) {
+									canvasEl._scheduleBitmapPresent();
+								}
+								return res;
+							};
+						})(this),
+					});
+				} else {
+					Object.defineProperty(ctxObj, method, {
+						configurable: true,
+						writable: true,
+						value: (function (canvasEl: WorkerOffscreenCanvas) {
+							return function wrappedPresentDraw(
+								this: unknown,
+								...args: unknown[]
+							): unknown {
+								const res = origFn.apply(this, args);
+								if (!canvasEl._presentDirty) {
+									canvasEl._scheduleBitmapPresent();
+								}
+								return res;
+							};
+						})(this),
+					});
+				}
+			} catch {
+				// Ignore non-configurable properties on native context objects.
+			}
+		}
+	}
 
 	getNativeOffscreen(): OffscreenCanvas | null {
 		return this._nativeOffscreen;
@@ -1917,6 +2224,9 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		const w = Math.max(0, Math.trunc(Number(width) || 0));
 		const h = Math.max(0, Math.trunc(Number(height) || 0));
 		super(w, h);
+		if (skipWorkerOffscreenNativeAlloc) {
+			return;
+		}
 		const captured = resolveCapturedOffscreenCtor(new.target);
 		const NativeOffscreenCtor = getNativeOffscreenCanvasCtor(captured);
 		if (NativeOffscreenCtor) {
@@ -1949,6 +2259,9 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 			} catch {
 				// Ignore if backing native OffscreenCanvas cannot be resized.
 			}
+			if (this._shouldPresentBitmaps() && this._ctxType !== null) {
+				this._scheduleBitmapPresent();
+			}
 		}
 	}
 
@@ -1969,6 +2282,9 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 				);
 			} catch {
 				// Ignore if backing native OffscreenCanvas cannot be resized.
+			}
+			if (this._shouldPresentBitmaps() && this._ctxType !== null) {
+				this._scheduleBitmapPresent();
 			}
 		}
 	}
@@ -2004,6 +2320,20 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 			return this._nativeCtx as AnyCanvasContext;
 		}
 
+		// Late-bind host-transferred OffscreenCanvas if it arrived after
+		// transferControlToOffscreen() and before the first getContext().
+		if (!this._isHostTransferredOffscreen && this._hostNodeId > 0) {
+			const lateTransferred = this._lookupLateTransferredOffscreen();
+			if (lateTransferred) {
+				this._adoptTransferredOffscreen(lateTransferred);
+			}
+		}
+
+		const glOptions =
+			normalizedType === 'webgl' || normalizedType === 'webgl2'
+				? { powerPreference: 'high-performance', ...options }
+				: options;
+
 		if (
 			this._nativeOffscreen &&
 			typeof this._nativeOffscreen.getContext === 'function'
@@ -2011,12 +2341,12 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 			try {
 				let nativeCtx: unknown = this._nativeOffscreen.getContext(
 					contextId as '2d',
-					options as never,
+					glOptions as never,
 				);
 				if (!nativeCtx && contextId === 'experimental-webgl') {
 					nativeCtx = this._nativeOffscreen.getContext(
 						'webgl',
-						options as never,
+						glOptions as never,
 					);
 				}
 				if (nativeCtx) {
@@ -2024,6 +2354,9 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 					this._nativeCtx = nativeCtx;
 					this._usedVirtualFallback = false;
 					bindCanvasProperty(nativeCtx, this);
+					if (this._shouldPresentBitmaps()) {
+						this._attachDirtyFramePresenter(nativeCtx);
+					}
 					if (normalizedType === '2d') {
 						wrapNativeDrawImage(nativeCtx);
 					} else if (
@@ -2031,7 +2364,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 						normalizedType === 'webgl2'
 					) {
 						wrapNativeWebGLTexMethods(nativeCtx);
-						trackNativeWebGLContext(this, nativeCtx);
+						trackNativeWebGLContext(this, nativeCtx, this._instanceWebGLSet);
 					}
 					return nativeCtx as unknown as AnyCanvasContext;
 				}
@@ -2097,6 +2430,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		return VirtualOffscreenCanvas.prototype.toDataURL.call(this, type, quality);
 	}
 }
+markNativePrototype(WorkerOffscreenCanvas, 'OffscreenCanvas');
 workerOffscreenCtors.add(WorkerOffscreenCanvas);
 
 // ---------------------------------------------------------------------------
@@ -5019,6 +5353,14 @@ export function installWorkerGraphicsMediaApis(
 								if (offscreen.height !== h) offscreen.height = h;
 							}
 						}
+						const pendingMap = curDoc
+							? pendingTransferredOffscreenByDocAndNodeId.get(curDoc)
+							: undefined;
+						const pendingRef = pendingMap?.get(nodeId);
+						if (pendingRef) {
+							pendingMap?.delete(nodeId);
+							pendingRef.deref()?._adoptTransferredOffscreen(offscreen);
+						}
 					} catch {
 						// Ignore if OffscreenCanvas cannot be resized yet.
 					}
@@ -5252,6 +5594,33 @@ export function installWorkerGraphicsMediaApis(
 	});
 	defineLazyProperty(target, 'OffscreenCanvas', () => {
 		class ScopedOffscreenCanvas extends WorkerOffscreenCanvas {}
+		Object.defineProperty(ScopedOffscreenCanvas, Symbol.hasInstance, {
+			configurable: true,
+			enumerable: false,
+			writable: false,
+			value: markNative(
+				function hasInstance(value: unknown): boolean {
+					if (!value || typeof value !== 'object') return false;
+					if (
+						value instanceof WorkerOffscreenCanvas ||
+						value instanceof VirtualOffscreenCanvas
+					) {
+						return true;
+					}
+					if (
+						capturedNativeOffscreenCtor &&
+						isInstanceOfCtor(value, capturedNativeOffscreenCtor)
+					) {
+						return true;
+					}
+					return (
+						Object.prototype.toString.call(value) === '[object OffscreenCanvas]'
+					);
+				},
+				'[Symbol.hasInstance]',
+				1,
+			),
+		});
 		workerOffscreenCtors.add(ScopedOffscreenCanvas);
 		capturedOffscreenCtorMap.set(
 			ScopedOffscreenCanvas,

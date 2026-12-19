@@ -122,7 +122,7 @@ describe('Wave 32: YouTube /watch #related blank white thumbnails (IntersectionO
 				}
 			});
 
-			// Drain microtasks — IntersectionObserver MUST NOT have fired yet.
+			// Drain microtasks: IntersectionObserver MUST NOT have fired yet.
 			await Promise.resolve();
 			await Promise.resolve();
 			assert.equal(

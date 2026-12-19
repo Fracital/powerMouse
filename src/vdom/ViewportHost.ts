@@ -4112,7 +4112,6 @@ export class ViewportHost {
 			options?.instanceId ?? `${this.instanceId}-child-${nodeId}`;
 		const container = this.hostDoc.createElement('div');
 		container.setAttribute('data-stomp-child-viewport', childInstanceId);
-		container.style.setProperty('display', 'block');
 		container.style.setProperty('box-sizing', 'border-box');
 
 		const hostEl = container as unknown as HostElementLike;
@@ -4126,7 +4125,19 @@ export class ViewportHost {
 				'template';
 
 		if (isInertReplacement) {
+			const targetInlineStyle =
+				targetNode.getAttribute?.('style') ?? targetNode.style?.cssText ?? '';
+			const targetHasExplicitDisplay = /(?:^|;)\s*display\s*:/i.test(
+				targetInlineStyle,
+			);
 			copyIframePresentationAttributes(targetNode, container);
+			// Do not leave a synthetic inline `display: block` on the replacement
+			// <div> when the source <iframe> had no inline `display`: <div> is
+			// already block-level by UA default, and an inline `display: block`
+			// overrides author stylesheet rules such as `#xsolla-iframe { display: none }`.
+			if (!targetHasExplicitDisplay) {
+				container.style.removeProperty('display');
+			}
 			const inlineStyleAfterCopy = (
 				container.getAttribute?.('style') ??
 				container.style.cssText ??
@@ -6097,9 +6108,6 @@ export class ViewportHost {
 					}
 					const isChildViewport = this.childViewports.has(cmd.nodeId);
 					if (isChildViewport || nodeTag === 'iframe') {
-						if (isChildViewport && !/(?:^|;)\s*display\s*:/i.test(safeStyle)) {
-							node.style.setProperty('display', 'block');
-						}
 						for (const attr of [
 							'width',
 							'height',
@@ -6596,9 +6604,6 @@ export class ViewportHost {
 							isChildViewport || this.nodeTagNames.get(cmd.nodeId) === 'iframe';
 						if (isIframeNode) {
 							if (attrLower === 'style') {
-								if (isChildViewport) {
-									node.style.setProperty('display', 'block');
-								}
 								for (const attr of [
 									'width',
 									'height',
