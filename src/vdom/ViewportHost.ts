@@ -7554,8 +7554,7 @@ export class ViewportHost {
 			// #shorts-player dimensions on SPA reparenting or Next Short nav.
 			if (
 				this.mediaNodeIds.size > 0 &&
-				(this.dirtyLayoutNodeIds.size > 0 ||
-					this.priorityLayoutNodeIds.size > 0)
+				(this.dirtyLayoutNodeIds.size > 0 || measuredPriorityIds.size > 0)
 			) {
 				const priorityIds: number[] = [];
 				for (const mediaId of this.mediaNodeIds) {
@@ -7564,7 +7563,7 @@ export class ViewportHost {
 					const chain: number[] = [];
 					let anyDirty =
 						this.dirtyLayoutNodeIds.has(mediaId) ||
-						this.priorityLayoutNodeIds.has(mediaId);
+						measuredPriorityIds.has(mediaId);
 					let cur: HostDOMNodeLike | null = mediaNode.parentNode;
 					for (let depth = 0; depth < 8 && cur; depth++) {
 						const ancId = this.nodeIds.get(cur);
@@ -9813,6 +9812,7 @@ export class ViewportHost {
 			'emptied',
 			'stalled',
 			'suspend',
+			'resize',
 			'error',
 		];
 		const bound: Array<{ type: string; fn: () => void }> = [];

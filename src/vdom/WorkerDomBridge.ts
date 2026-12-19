@@ -7928,7 +7928,7 @@ export function installWorkerDomGlobals(
 				if (disposed || !this.targets.has(el)) return;
 				const rect = el.getBoundingClientRect();
 				this.lastSizes.set(el, { w: rect.width, h: rect.height });
-				if (rect.width === 0 && rect.height === 0) {
+				if (rect.width === 0 || rect.height === 0) {
 					this.zeroSizedTargets.add(el);
 				} else {
 					this.zeroSizedTargets.delete(el);
@@ -7951,7 +7951,7 @@ export function installWorkerDomGlobals(
 			for (const el of Array.from(this.targets)) {
 				if (!el.isConnected) continue;
 				const rect = el.getBoundingClientRect();
-				const isZero = rect.width === 0 && rect.height === 0;
+				const isZero = rect.width === 0 || rect.height === 0;
 				const wasZero = this.zeroSizedTargets.has(el);
 				const prev = this.lastSizes.get(el);
 				if (isZero) {
