@@ -97,7 +97,7 @@ import {
 	VirtualSVGTextElement,
 	VirtualSVGUseElement,
 } from './mdnWebGlSvg';
-import type { LayoutGeometryCache, NodeGeometry } from './MutationRing';
+import type { LayoutGeometryCache } from './MutationRing';
 import {
 	installNativeToString,
 	markNative,
@@ -159,8 +159,162 @@ import {
 } from './WorkerGraphicsMediaApis';
 import { installWorkerPlatformApis } from './WorkerPlatformApis';
 
-const overflowGeometryCaches = new WeakSet<LayoutGeometryCache>();
-const MAX_OVERFLOW_GEOMETRY_ENTRIES = 16384;
+const COLLECTION_ITEM_WRAPPED = Symbol('stompCollectionItemWrapped');
+
+function attachCollectionItemMethods<T>(list: T[], withNamedItem = false): T[] {
+	if (!Array.isArray(list)) return list;
+	if (typeof (list as { item?: unknown }).item !== 'function') {
+		Object.defineProperty(list, 'item', {
+			value: markNative(
+				function item(this: T[], index: number): T | null {
+					const idx = Math.trunc(Number(index));
+					if (!Number.isFinite(idx) || idx < 0 || idx >= this.length) {
+						return null;
+					}
+					return this[idx] ?? null;
+				},
+				'item',
+				1,
+			),
+			writable: true,
+			enumerable: false,
+			configurable: true,
+		});
+	}
+	if (
+		withNamedItem &&
+		typeof (list as { namedItem?: unknown }).namedItem !== 'function'
+	) {
+		Object.defineProperty(list, 'namedItem', {
+			value: markNative(
+				function namedItem(this: T[], name: string): T | null {
+					const key = String(name ?? '');
+					if (!key) return null;
+					for (let i = 0; i < this.length; i++) {
+						const entry = this[i] as
+							{ getAttribute?: (attr: string) => string | null } | undefined;
+						if (
+							entry &&
+							typeof entry.getAttribute === 'function' &&
+							(entry.getAttribute('id') === key ||
+								entry.getAttribute('name') === key)
+						) {
+							return this[i];
+						}
+					}
+					return null;
+				},
+				'namedItem',
+				1,
+			),
+			writable: true,
+			enumerable: false,
+			configurable: true,
+		});
+	}
+	return list;
+}
+
+function wrapCollectionGetter(
+	proto: object,
+	propName: string,
+	withNamedItem: boolean,
+): void {
+	const desc = Object.getOwnPropertyDescriptor(proto, propName);
+	if (
+		!desc?.get ||
+		desc.configurable === false ||
+		(desc.get as unknown as Record<symbol, boolean>)[COLLECTION_ITEM_WRAPPED]
+	) {
+		return;
+	}
+	const origGet = desc.get;
+	const wrappedGet = markNative(
+		function wrappedCollectionGetter(this: unknown): unknown {
+			const res = origGet.call(this);
+			return Array.isArray(res)
+				? attachCollectionItemMethods(res, withNamedItem)
+				: res;
+		},
+		`get ${propName}`,
+		0,
+	);
+	(wrappedGet as unknown as Record<symbol, boolean>)[COLLECTION_ITEM_WRAPPED] =
+		true;
+	Object.defineProperty(proto, propName, {
+		configurable: true,
+		enumerable: desc.enumerable ?? true,
+		get: wrappedGet,
+	});
+}
+
+function wrapCollectionMethod(
+	proto: object,
+	methodName: string,
+	withNamedItem: boolean,
+): void {
+	const desc = Object.getOwnPropertyDescriptor(proto, methodName);
+	if (
+		!desc ||
+		typeof desc.value !== 'function' ||
+		desc.configurable === false ||
+		(desc.value as unknown as Record<symbol, boolean>)[COLLECTION_ITEM_WRAPPED]
+	) {
+		return;
+	}
+	const origFn = desc.value as (...args: unknown[]) => unknown;
+	const wrappedFn = markNative(
+		function wrappedCollectionMethod(
+			this: unknown,
+			...args: unknown[]
+		): unknown {
+			const res = origFn.apply(this, args);
+			return Array.isArray(res)
+				? attachCollectionItemMethods(res, withNamedItem)
+				: res;
+		},
+		methodName,
+		origFn.length,
+	);
+	(wrappedFn as unknown as Record<symbol, boolean>)[COLLECTION_ITEM_WRAPPED] =
+		true;
+	Object.defineProperty(proto, methodName, {
+		configurable: true,
+		enumerable: desc.enumerable ?? false,
+		writable: desc.writable ?? true,
+		value: wrappedFn,
+	});
+}
+
+function extractPostMessageTransfer(
+	targetOriginOrOptions:
+		| string
+		| { targetOrigin?: string; transfer?: readonly unknown[] }
+		| undefined,
+	transfer?: readonly unknown[],
+): readonly unknown[] {
+	if (Array.isArray(transfer)) return transfer;
+	if (
+		targetOriginOrOptions &&
+		typeof targetOriginOrOptions === 'object' &&
+		Array.isArray(targetOriginOrOptions.transfer)
+	) {
+		return targetOriginOrOptions.transfer;
+	}
+	return [];
+}
+
+function extractTransferredPorts(
+	transferList: readonly unknown[],
+): readonly unknown[] {
+	if (transferList.length === 0) return [];
+	return transferList.filter(
+		(item) =>
+			item !== null &&
+			typeof item === 'object' &&
+			typeof (item as { postMessage?: unknown }).postMessage === 'function',
+	);
+}
 
 export interface WorkerNavigateInfo {
 	method?: string;
@@ -330,16 +484,25 @@ export interface WorkerDomBridgeOptions {
 	onOpen?: (req: WorkerOpenRequest) => void;
 	onClose?: () => void;
 	hasOpener?: boolean;
-	onOpenerPostMessage?: (data: unknown, targetOrigin: string) => void;
+	onOpenerPostMessage?: (
+		data: unknown,
+		targetOrigin: string,
+		transfer?: readonly unknown[],
+	) => void;
 	onPopupPostMessage?: (
 		popupId: string,
 		data: unknown,
 		targetOrigin: string,
+		transfer?: readonly unknown[],
 	) => void;
 	onPopupClose?: (popupId: string) => void;
 	onPopupFocus?: (popupId: string) => void;
 	onPopupNavigate?: (popupId: string, url: string) => void;
-	onPostMessage?: (data: unknown, targetOrigin: string) => void;
+	onPostMessage?: (
+		data: unknown,
+		targetOrigin: string,
+		transfer?: readonly unknown[],
+	) => void;
 	isChildFrame?: boolean;
 	parentOrigin?: string;
 	windowName?: string;
@@ -2026,7 +2189,8 @@ class BridgeCSSKeyframeRule extends VirtualCSSRule {
 class BridgeCSSKeyframesRule extends VirtualCSSRule {
 	readonly type = VirtualCSSRule.KEYFRAMES_RULE;
 	name: string;
-	readonly cssRules: BridgeCSSKeyframeRule[] = [];
+	readonly cssRules: BridgeCSSKeyframeRule[] =
+		attachCollectionItemMethods<BridgeCSSKeyframeRule>([]);
 
 	constructor(name = '') {
 		super();
@@ -3961,53 +4125,8 @@ export function installWorkerDomGlobals(
 	> | null = null;
 	let dirtyLayoutNodes: Set<number> | null = null;
 	let trackedLayoutVersion = doc._layoutMutationVersion;
-	let overflowGeometryMap: Map<number, NodeGeometry> | null = null;
 	if (options.syncLayout || options.geometryCache) {
 		const cache = options.geometryCache ?? null;
-		// LayoutGeometryCache defaults to 4096 fixed slots and silently drops
-		// writes / returns null for any nodeId >= maxNodes. Large SPAs (such as
-		// YouTube Home -> Shorts SPA where #shorts-player, <video>, and PFP
-		// <img> nodes exceed nodeId 4096) need full geometry retention for
-		// getBoundingClientRect / offsetWidth / ResizeObserver / IntersectionObserver.
-		if (cache && !cache.isShared && !overflowGeometryCaches.has(cache)) {
-			overflowGeometryCaches.add(cache);
-			const overflow = new Map<number, NodeGeometry>();
-			overflowGeometryMap = overflow;
-			const origWrite = cache.writeGeometry.bind(cache);
-			const origRead = cache.readGeometry.bind(cache);
-			const origClear = cache.clearGeometry.bind(cache);
-			cache.writeGeometry = (nodeId: number, geom: NodeGeometry): boolean => {
-				if (!Number.isFinite(nodeId) || nodeId < 0) return false;
-				if (origWrite(nodeId, geom)) return true;
-				if (
-					!overflow.has(nodeId) &&
-					overflow.size >= MAX_OVERFLOW_GEOMETRY_ENTRIES
-				) {
-					const oldest = overflow.keys().next().value;
-					if (oldest !== undefined) overflow.delete(oldest);
-				}
-				overflow.set(nodeId, {
-					x: geom.x,
-					y: geom.y,
-					width: geom.width,
-					height: geom.height,
-					scrollTop: geom.scrollTop,
-					scrollLeft: geom.scrollLeft,
-				});
-				return true;
-			};
-			cache.readGeometry = (nodeId: number): NodeGeometry | null => {
-				if (!Number.isFinite(nodeId) || nodeId < 0) return null;
-				const direct = origRead(nodeId);
-				if (direct !== null) return direct;
-				const hit = overflow.get(nodeId);
-				return hit ? { ...hit } : null;
-			};
-			cache.clearGeometry = (nodeId: number): void => {
-				origClear(nodeId);
-				overflow.delete(nodeId);
-			};
-		}
 		const syncLayout = options.syncLayout ?? null;
 		const getExtendedLayout = options.getExtendedLayout ?? null;
 		const mergeExtendedLayout = (
@@ -5048,6 +5167,9 @@ export function installWorkerDomGlobals(
 				}
 			}
 			const childDoc = new VirtualDocument({ url: policy.effectiveUrl });
+			if (policy.sameOrigin) {
+				childDoc._inertParentDoc = doc;
+			}
 			if (policy.hasSrcdoc) {
 				childDoc.parseHTML(policy.srcdoc);
 			} else {
@@ -5273,15 +5395,11 @@ export function installWorkerDomGlobals(
 					return;
 				}
 				const cloned = safeClone(message);
+				const ports = extractTransferredPorts(transferList);
 				const { handle } = ensureChildBridge();
 				queueMicrotask(() => {
 					if (!disposed && !record?.closed && el.isConnected) {
-						handle.dispatchMessage(
-							cloned,
-							currentOrigin,
-							windowProxy,
-							transferList,
-						);
+						handle.dispatchMessage(cloned, currentOrigin, windowProxy, ports);
 					}
 				});
 			},
@@ -6775,7 +6893,12 @@ export function installWorkerDomGlobals(
 			if (prop === 'scripts') return t.getElementsByTagName('script');
 			if (prop === 'forms') return t.getElementsByTagName('form');
 			if (prop === 'images') return t.getElementsByTagName('img');
-			if (prop === 'links') return t.querySelectorAll('a[href], area[href]');
+			if (prop === 'links') {
+				return attachCollectionItemMethods(
+					t.querySelectorAll('a[href], area[href]'),
+					true,
+				);
+			}
 			if (prop === 'styleSheets') return styleSheetList;
 			if (prop === 'adoptedStyleSheets') return t.adoptedStyleSheets;
 			if (prop === 'timeline') return t.timeline;
@@ -10377,18 +10500,35 @@ export function installWorkerDomGlobals(
 
 	const postMessage = (
 		data: unknown,
-		targetOriginOrOptions: string | { targetOrigin?: string } = '*',
+		targetOriginOrOptions:
+			string | { targetOrigin?: string; transfer?: readonly unknown[] } = '*',
+		transfer?: readonly unknown[],
 	): void => {
 		const targetOrigin =
 			typeof targetOriginOrOptions === 'string'
 				? targetOriginOrOptions
 				: (targetOriginOrOptions?.targetOrigin ?? '*');
+		const transferList = extractPostMessageTransfer(
+			targetOriginOrOptions,
+			transfer,
+		);
+		const ports = extractTransferredPorts(transferList);
 		const cloned = safeClone(data);
 		if (options.onPostMessage) {
-			options.onPostMessage(cloned, targetOrigin);
+			options.onPostMessage(cloned, targetOrigin, transferList);
 			return;
 		}
-		if (targetOrigin === '*' || targetOrigin === currentOrigin) {
+		const resolvedTarget =
+			targetOrigin === '/'
+				? currentOrigin
+				: targetOrigin === '*'
+					? '*'
+					: parseUrlSafe(targetOrigin).origin;
+		if (
+			resolvedTarget === '*' ||
+			targetOrigin === currentOrigin ||
+			(resolvedTarget !== 'null' && resolvedTarget === currentOrigin)
+		) {
 			const senderView = options.getDefaultView
 				? options.getDefaultView()
 				: windowProxy;
@@ -10397,6 +10537,7 @@ export function installWorkerDomGlobals(
 				cloned,
 				currentOrigin,
 				senderView,
+				ports,
 			);
 			queueMicrotask(() => {
 				if (!disposed) {
@@ -10511,11 +10652,15 @@ export function installWorkerDomGlobals(
 			getLength: () => 0,
 			isClosed: () => openerClosed,
 			navigateFn: () => {},
-			postMessageFn: (message, targetOriginOrOptions) => {
+			postMessageFn: (message, targetOriginOrOptions, transfer) => {
 				const targetOriginArg =
 					typeof targetOriginOrOptions === 'string'
 						? targetOriginOrOptions
 						: (targetOriginOrOptions?.targetOrigin ?? '*');
+				const transferList = extractPostMessageTransfer(
+					targetOriginOrOptions,
+					transfer,
+				);
 				if (
 					typeof targetOriginArg !== 'string' ||
 					targetOriginArg.length === 0
@@ -10534,7 +10679,7 @@ export function installWorkerDomGlobals(
 					return;
 				}
 				const cloned = safeClone(message);
-				options.onOpenerPostMessage?.(cloned, resolvedTarget);
+				options.onOpenerPostMessage?.(cloned, resolvedTarget, transferList);
 			},
 		});
 		return openerProxy;
@@ -10627,6 +10772,9 @@ export function installWorkerDomGlobals(
 				}
 				popupTarget = {};
 				const popupDoc = new VirtualDocument({ url: popupUrl });
+				if (isPopupSameOrigin()) {
+					popupDoc._inertParentDoc = doc;
+				}
 				popupDoc.parseHTML(
 					'<!doctype html><html><head></head><body></body></html>',
 				);
@@ -10650,6 +10798,11 @@ export function installWorkerDomGlobals(
 					onNavigate: (nextUrl) => {
 						popupUrl = parseUrlSafe(nextUrl, popupUrl).href;
 						popupHandle?.setUrl(popupUrl);
+						if (popupHandle) {
+							popupHandle.document._inertParentDoc = isPopupSameOrigin()
+								? doc
+								: null;
+						}
 						if (popupId) options.onPopupNavigate?.(popupId, popupUrl);
 					},
 					onClose: () => {
@@ -10680,6 +10833,11 @@ export function installWorkerDomGlobals(
 				navigateFn: (nextUrl) => {
 					popupUrl = parseUrlSafe(nextUrl, popupUrl).href;
 					popupHandle?.setUrl(popupUrl);
+					if (popupHandle) {
+						popupHandle.document._inertParentDoc = isPopupSameOrigin()
+							? doc
+							: null;
+					}
 					if (popupId) options.onPopupNavigate?.(popupId, popupUrl);
 				},
 				closeFn: () => {
@@ -10692,11 +10850,16 @@ export function installWorkerDomGlobals(
 				focusFn: () => {
 					if (popupId) options.onPopupFocus?.(popupId);
 				},
-				postMessageFn: (message, targetOriginOrOptions) => {
+				postMessageFn: (message, targetOriginOrOptions, transfer) => {
 					const targetOriginArg =
 						typeof targetOriginOrOptions === 'string'
 							? targetOriginOrOptions
 							: (targetOriginOrOptions?.targetOrigin ?? '*');
+					const transferList = extractPostMessageTransfer(
+						targetOriginOrOptions,
+						transfer,
+					);
+					const ports = extractTransferredPorts(transferList);
 					if (
 						typeof targetOriginArg !== 'string' ||
 						targetOriginArg.length === 0
@@ -10714,7 +10877,12 @@ export function installWorkerDomGlobals(
 					const cloned = safeClone(message);
 					if (popupId && options.onPopupPostMessage) {
 						if (!disposed && !popupClosed) {
-							options.onPopupPostMessage(popupId, cloned, resolvedTarget);
+							options.onPopupPostMessage(
+								popupId,
+								cloned,
+								resolvedTarget,
+								transferList,
+							);
 						}
 						return;
 					}
@@ -10730,7 +10898,7 @@ export function installWorkerDomGlobals(
 					const { handle } = ensurePopupBridge();
 					queueMicrotask(() => {
 						if (!disposed && !popupClosed) {
-							handle.dispatchMessage(cloned, currentOrigin, windowProxy);
+							handle.dispatchMessage(cloned, currentOrigin, windowProxy, ports);
 						}
 					});
 				},
@@ -10745,6 +10913,11 @@ export function installWorkerDomGlobals(
 					setUrl: (nextUrl) => {
 						popupUrl = nextUrl;
 						popupHandle?.setUrl(nextUrl);
+						if (popupHandle) {
+							popupHandle.document._inertParentDoc = isPopupSameOrigin()
+								? doc
+								: null;
+						}
 					},
 				});
 			}
@@ -10952,6 +11125,15 @@ export function installWorkerDomGlobals(
 	VirtualEventTarget._bindTargetAlias(target, windowEvents);
 	if (windowProxy && typeof windowProxy === 'object') {
 		VirtualEventTarget._bindTargetAlias(windowProxy, windowEvents);
+	}
+	const defaultViewAlias = options.getDefaultView?.();
+	if (
+		defaultViewAlias &&
+		typeof defaultViewAlias === 'object' &&
+		defaultViewAlias !== target &&
+		defaultViewAlias !== windowProxy
+	) {
+		VirtualEventTarget._bindTargetAlias(defaultViewAlias, windowEvents);
 	}
 	let windowInheritsEventTarget: boolean;
 	try {
@@ -12278,6 +12460,30 @@ export function installWorkerDomGlobals(
 		),
 	});
 
+	wrapCollectionGetter(VirtualNode.prototype, 'childNodes', false);
+	wrapCollectionGetter(VirtualElement.prototype, 'children', true);
+	wrapCollectionGetter(VirtualDocument.prototype, 'children', true);
+	wrapCollectionGetter(VirtualDocumentFragment.prototype, 'children', true);
+	wrapCollectionMethod(VirtualElement.prototype, 'querySelectorAll', false);
+	wrapCollectionMethod(VirtualDocument.prototype, 'querySelectorAll', false);
+	wrapCollectionMethod(
+		VirtualDocumentFragment.prototype,
+		'querySelectorAll',
+		false,
+	);
+	wrapCollectionMethod(VirtualElement.prototype, 'getElementsByTagName', true);
+	wrapCollectionMethod(VirtualDocument.prototype, 'getElementsByTagName', true);
+	wrapCollectionMethod(
+		VirtualElement.prototype,
+		'getElementsByClassName',
+		true,
+	);
+	wrapCollectionMethod(
+		VirtualDocument.prototype,
+		'getElementsByClassName',
+		true,
+	);
+
 	for (const [name, ctor] of bridgedCtors) {
 		defineGlobal(target, name, ctor);
 		markNativePrototype(ctor, name);
@@ -13466,8 +13672,13 @@ export function installWorkerDomGlobals(
 			}
 			ownedFrameWindowKeys.clear();
 			objectUrlBlobs.clear();
-			overflowGeometryMap?.clear();
-			overflowGeometryMap = null;
+			if (options.geometryCache) {
+				if (!options.geometryCache.isShared) {
+					options.geometryCache.clearAll();
+				} else {
+					options.geometryCache.clearOverflow();
+				}
+			}
 			for (const bitmap of ownedImageBitmaps) {
 				try {
 					bitmap.close();

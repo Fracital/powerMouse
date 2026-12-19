@@ -242,12 +242,15 @@ const HIDDEN_TAGS = new Set([
 
 const INLINE_BLOCK_TAGS = new Set(['button', 'input', 'select', 'textarea']);
 
-const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = {
-	table: 'table',
-	tr: 'table-row',
-	td: 'table-cell',
-	th: 'table-cell',
-};
+const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = Object.assign(
+	Object.create(null),
+	{
+		table: 'table',
+		tr: 'table-row',
+		td: 'table-cell',
+		th: 'table-cell',
+	},
+);
 
 function getDefaultDisplay(localName: string): string {
 	const tag = localName.toLowerCase();
@@ -289,20 +292,23 @@ const REMAP_HINT_RE = /:(?:root|defined|host-context\()|html|body/i;
 const DEFINED_PSEUDO_HINT_RE = /:defined(?![a-z0-9_-])/i;
 const VIEWPORT_UNIT_HINT_RE = /v[whm]/i;
 const REM_UNIT_HINT_RE = /rem/i;
-const ROOT_FONT_SIZE_KEYWORDS: Record<string, string> = {
-	'xx-small': '9px',
-	'x-small': '10px',
-	small: '13px',
-	medium: '16px',
-	large: '18px',
-	'x-large': '24px',
-	'xx-large': '32px',
-	'xxx-large': '48px',
-	initial: '16px',
-	unset: '16px',
-	revert: '16px',
-	'revert-layer': '16px',
-};
+const ROOT_FONT_SIZE_KEYWORDS: Record<string, string> = Object.assign(
+	Object.create(null),
+	{
+		'xx-small': '9px',
+		'x-small': '10px',
+		small: '13px',
+		medium: '16px',
+		large: '18px',
+		'x-large': '24px',
+		'xx-large': '32px',
+		'xxx-large': '48px',
+		initial: '16px',
+		unset: '16px',
+		revert: '16px',
+		'revert-layer': '16px',
+	},
+);
 const IMPORT_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s'"]+))\s*\)/i;
 const IMPORT_STR_RE = /^(?:"([^"]*)"|'([^']*)')/;
 const CLOSING_STYLE_RE = /<\/style/gi;
@@ -2653,7 +2659,7 @@ function extractFontSizeFromShorthand(shorthand: string): string | null {
 		const lower = candidate.toLowerCase();
 		if (
 			lower in ROOT_FONT_SIZE_KEYWORDS ||
-			/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px|r?em|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax|cqi|cqb|cqmin|cqmax)$/i.test(
+			/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:%|px|r?em|pt|pc|in|cm|mm|q|vw|vh|vmin|vmax|dvw|dvh|svw|svh|lvw|lvh|cqw|cqh|cqi|cqb|cqmin|cqmax)$/i.test(
 				candidate,
 			)
 		) {
@@ -2911,6 +2917,11 @@ function isRootSubjectSelector(
 	return false;
 }
 
+const NO_ROOT_SELECTORS: { allRoot: boolean; rootSelectors: string[] } = {
+	allRoot: false,
+	rootSelectors: [],
+};
+
 function classifyRootSelectors(
 	scopedSelector: string,
 	htmlClass: string,
@@ -2920,7 +2931,7 @@ function classifyRootSelectors(
 		!scopedSelector.includes(htmlClassToken) &&
 		!scopedSelector.includes(':host')
 	) {
-		return { allRoot: false, rootSelectors: [] };
+		return NO_ROOT_SELECTORS;
 	}
 	const parts = splitTopLevelByComma(scopedSelector);
 	const rootSelectors: string[] = [];
@@ -3229,7 +3240,11 @@ export function scopeCSS(
 					? namespaceCustomPropertyName(prop, prefix)
 					: prop;
 			let value = d.value;
-			if (LIGHT_DARK_FUNC_RE.test(value)) {
+			if (
+				!hasMediaRules &&
+				value.indexOf('(') >= 0 &&
+				LIGHT_DARK_FUNC_RE.test(value)
+			) {
 				hasMediaRules = true;
 			}
 			if (prop === 'color-scheme') {
@@ -3271,7 +3286,12 @@ export function scopeCSS(
 					}
 				}
 			}
-			if (scopeRemUnits && REM_UNIT_HINT_RE.test(value)) {
+			if (
+				scopeRemUnits &&
+				value.length >= 4 &&
+				(value.indexOf('r') >= 0 || value.indexOf('R') >= 0) &&
+				REM_UNIT_HINT_RE.test(value)
+			) {
 				value = scopeRemUnitsInValue(value);
 			}
 			if (
@@ -3325,14 +3345,16 @@ export function scopeCSS(
 				const rootInfo =
 					scopeRemUnits && !shadowRootMode
 						? classifyRootSelectors(scopedSelector, htmlClass)
-						: { allRoot: false, rootSelectors: [] };
-				const extraRootRemDecls: string[] = [];
+						: NO_ROOT_SELECTORS;
 				const needExtra =
 					!rootInfo.allRoot && rootInfo.rootSelectors.length > 0;
+				const extraRootRemDecls: string[] | undefined = needExtra
+					? []
+					: undefined;
 				const declStr = emitDecls(
 					rule.declarations,
 					rootInfo.allRoot,
-					needExtra ? extraRootRemDecls : undefined,
+					extraRootRemDecls,
 				);
 				const nestedStr =
 					rule.nestedRules && rule.nestedRules.length > 0
@@ -3340,7 +3362,7 @@ export function scopeCSS(
 								rule.nestedRules,
 								rootInfo.allRoot,
 								needExtra ? rootInfo.rootSelectors : undefined,
-								needExtra ? extraRootRemDecls : undefined,
+								extraRootRemDecls,
 							)
 						: '';
 				if (declStr && nestedStr) {
@@ -3350,7 +3372,7 @@ export function scopeCSS(
 				} else {
 					chunks.push(`${scopedSelector} { ${declStr} }`);
 				}
-				if (extraRootRemDecls.length > 0) {
+				if (extraRootRemDecls && extraRootRemDecls.length > 0) {
 					chunks.push(
 						`${rootInfo.rootSelectors.join(', ')} { ${extraRootRemDecls.join(' ')} }`,
 					);
@@ -4001,42 +4023,53 @@ function evaluateMediaFeature(
 	const pointer = env.pointer ?? 'fine';
 	const anyPointer = env.anyPointer ?? pointer;
 
-	// MQ Level 4 double-bounded range: e.g. 600px <= width <= 1200px
-	const doubleRange =
-		/^(.+?)\s*(<=|>=|<|>)\s*([a-z-]+)\s*(<=|>=|<|>)\s*(.+)$/.exec(inner);
-	if (doubleRange) {
-		const leftVal = doubleRange[1].trim();
-		const op1 = doubleRange[2];
-		const feat = doubleRange[3];
-		const op2 = doubleRange[4];
-		const rightVal = doubleRange[5].trim();
-		const m1 = resolveRangeFeatureMetric(feat, leftVal, env);
-		const m2 = resolveRangeFeatureMetric(feat, rightVal, env);
-		if (!m1 || !m2) return null;
-		return (
-			compareMediaNumbers(m1.target, op1, m1.actual) &&
-			compareMediaNumbers(m2.actual, op2, m2.target)
-		);
-	}
+	// Fast-skip MQ Level 4 range regexes when no range operator is present.
+	if (
+		inner.indexOf('<') >= 0 ||
+		inner.indexOf('>') >= 0 ||
+		inner.indexOf('=') >= 0
+	) {
+		// MQ Level 4 double-bounded range: e.g. 600px <= width <= 1200px
+		const doubleRange =
+			/^(.+?)\s*(<=|>=|<|>)\s*([a-z-]+)\s*(<=|>=|<|>)\s*(.+)$/.exec(inner);
+		if (doubleRange) {
+			const leftVal = doubleRange[1].trim();
+			const op1 = doubleRange[2];
+			const feat = doubleRange[3];
+			const op2 = doubleRange[4];
+			const rightVal = doubleRange[5].trim();
+			const m1 = resolveRangeFeatureMetric(feat, leftVal, env);
+			const m2 = resolveRangeFeatureMetric(feat, rightVal, env);
+			if (!m1 || !m2) return null;
+			return (
+				compareMediaNumbers(m1.target, op1, m1.actual) &&
+				compareMediaNumbers(m2.actual, op2, m2.target)
+			);
+		}
 
-	// MQ Level 4 single-bounded range (feature op value): e.g. width >= 768px
-	const leftRange = /^([a-z-]+)\s*(<=|>=|<|>|=)\s*(.+)$/.exec(inner);
-	if (leftRange) {
-		const m = resolveRangeFeatureMetric(leftRange[1], leftRange[3].trim(), env);
-		if (!m) return null;
-		return compareMediaNumbers(m.actual, leftRange[2], m.target);
-	}
+		// MQ Level 4 single-bounded range (feature op value): e.g. width >= 768px
+		const leftRange = /^([a-z-]+)\s*(<=|>=|<|>|=)\s*(.+)$/.exec(inner);
+		if (leftRange) {
+			const m = resolveRangeFeatureMetric(
+				leftRange[1],
+				leftRange[3].trim(),
+				env,
+			);
+			if (!m) return null;
+			return compareMediaNumbers(m.actual, leftRange[2], m.target);
+		}
 
-	// MQ Level 4 single-bounded range (value op feature): e.g. 768px <= width
-	const rightRange = /^(.+?)\s*(<=|>=|<|>|=)\s*([a-z-]+)$/.exec(inner);
-	if (rightRange) {
-		const m = resolveRangeFeatureMetric(
-			rightRange[3],
-			rightRange[1].trim(),
-			env,
-		);
-		if (!m) return null;
-		return compareMediaNumbers(m.target, rightRange[2], m.actual);
+		// MQ Level 4 single-bounded range (value op feature): e.g. 768px <= width
+		const rightRange = /^(.+?)\s*(<=|>=|<|>|=)\s*([a-z-]+)$/.exec(inner);
+		if (rightRange) {
+			const m = resolveRangeFeatureMetric(
+				rightRange[3],
+				rightRange[1].trim(),
+				env,
+			);
+			if (!m) return null;
+			return compareMediaNumbers(m.target, rightRange[2], m.actual);
+		}
 	}
 
 	// Classic feature: value syntax
@@ -4630,6 +4663,7 @@ export class ScopedStyleEngine {
 	private nextOrder = 1;
 	private nextLayerRank = 1;
 	private sheetGeneration = 0;
+	private hasUncompiledSheets = false;
 	private totalHasRules = 0;
 	private readonly layerOrder = new Map<string, number>();
 	private readonly mediaEvalCache = new Map<string, boolean>();
@@ -4822,11 +4856,13 @@ export class ScopedStyleEngine {
 	}
 
 	private ensureAllSheetsCompiled(): void {
+		if (!this.hasUncompiledSheets) return;
 		for (const entry of this.sheets.values()) {
 			if (entry.index === null) {
 				this.ensureSheetCompiled(entry);
 			}
 		}
+		this.hasUncompiledSheets = false;
 	}
 
 	addStylesheet(
@@ -4848,6 +4884,7 @@ export class ScopedStyleEngine {
 			index: null,
 		};
 		this.sheets.set(sheetId, entry);
+		this.hasUncompiledSheets = true;
 		this.sheetGeneration++;
 		const getScoped = () => this.ensureSheetCompiled(entry).scoped;
 		return {
@@ -5177,6 +5214,7 @@ export class ScopedStyleEngine {
 	clear(): void {
 		this.sheets.clear();
 		this.mediaEvalCache.clear();
+		this.hasUncompiledSheets = false;
 		this.totalHasRules = 0;
 		this.sheetGeneration++;
 	}

@@ -914,23 +914,35 @@ export interface NodeGeometry {
 
 const GEOM_FLOATS_PER_NODE = 6;
 const GEOM_BYTES_PER_NODE = GEOM_FLOATS_PER_NODE * 8;
+const DEFAULT_MAX_GEOMETRY_NODES = 16384;
+const DEFAULT_MAX_OVERFLOW_GEOMETRY_ENTRIES = 16384;
 
 export interface LayoutGeometryCacheOptions {
 	maxNodes?: number;
+	maxOverflowEntries?: number;
 	useSharedArrayBuffer?: boolean;
 	buffer?: ArrayBuffer | SharedArrayBuffer;
 }
 
 export class LayoutGeometryCache {
 	readonly maxNodes: number;
+	readonly maxOverflowEntries: number;
 	readonly buffer: ArrayBuffer | SharedArrayBuffer;
 	readonly isShared: boolean;
 
 	// Per-node Int32 seqlock (0 = absent, odd = write in progress, even > 0 = published)
 	private readonly seq: Int32Array;
 	private readonly floats: Float64Array;
+	// Bounded overflow map for nodeIds >= maxNodes (large SPAs / small custom maxNodes)
+	private readonly overflow = new Map<number, NodeGeometry>();
 
 	constructor(options: LayoutGeometryCacheOptions = {}) {
+		this.maxOverflowEntries = Math.max(
+			0,
+			Math.trunc(
+				options.maxOverflowEntries ?? DEFAULT_MAX_OVERFLOW_GEOMETRY_ENTRIES,
+			),
+		);
 		if (options.buffer) {
 			this.buffer = options.buffer;
 			this.isShared =
@@ -954,7 +966,10 @@ export class LayoutGeometryCache {
 			return;
 		}
 
-		const maxNodes = Math.max(64, options.maxNodes ?? 4096);
+		const maxNodes = Math.max(
+			64,
+			options.maxNodes ?? DEFAULT_MAX_GEOMETRY_NODES,
+		);
 		this.maxNodes = maxNodes;
 		const totalBytes = maxNodes * (GEOM_BYTES_PER_NODE + 4);
 		if (canUseSharedArrayBuffer(options.useSharedArrayBuffer)) {
@@ -977,19 +992,40 @@ export class LayoutGeometryCache {
 	}
 
 	writeGeometry(nodeId: number, geom: NodeGeometry): boolean {
-		if (nodeId < 0 || nodeId >= this.maxNodes) return false;
-		const base = nodeId * GEOM_FLOATS_PER_NODE;
+		if (!Number.isFinite(nodeId) || nodeId < 0) return false;
+		const id = Math.trunc(nodeId);
+		if (id !== nodeId) return false;
+		if (id >= this.maxNodes) {
+			if (this.maxOverflowEntries <= 0) return false;
+			if (
+				!this.overflow.has(id) &&
+				this.overflow.size >= this.maxOverflowEntries
+			) {
+				const oldest = this.overflow.keys().next().value;
+				if (oldest !== undefined) this.overflow.delete(oldest);
+			}
+			this.overflow.set(id, {
+				x: geom.x,
+				y: geom.y,
+				width: geom.width,
+				height: geom.height,
+				scrollTop: geom.scrollTop,
+				scrollLeft: geom.scrollLeft,
+			});
+			return true;
+		}
+		const base = id * GEOM_FLOATS_PER_NODE;
 		if (this.isShared) {
-			const prev = Atomics.load(this.seq, nodeId);
+			const prev = Atomics.load(this.seq, id);
 			const nextOdd = ((prev & ~1) + 1) | 0;
-			Atomics.store(this.seq, nodeId, nextOdd);
+			Atomics.store(this.seq, id, nextOdd);
 			this.floats[base] = geom.x;
 			this.floats[base + 1] = geom.y;
 			this.floats[base + 2] = geom.width;
 			this.floats[base + 3] = geom.height;
 			this.floats[base + 4] = geom.scrollTop;
 			this.floats[base + 5] = geom.scrollLeft;
-			Atomics.store(this.seq, nodeId, (nextOdd + 1) | 0);
+			Atomics.store(this.seq, id, (nextOdd + 1) | 0);
 		} else {
 			this.floats[base] = geom.x;
 			this.floats[base + 1] = geom.y;
@@ -997,17 +1033,23 @@ export class LayoutGeometryCache {
 			this.floats[base + 3] = geom.height;
 			this.floats[base + 4] = geom.scrollTop;
 			this.floats[base + 5] = geom.scrollLeft;
-			this.seq[nodeId] = 2;
+			this.seq[id] = 2;
 		}
 		return true;
 	}
 
 	readGeometry(nodeId: number): NodeGeometry | null {
-		if (nodeId < 0 || nodeId >= this.maxNodes) return null;
-		const base = nodeId * GEOM_FLOATS_PER_NODE;
+		if (!Number.isFinite(nodeId) || nodeId < 0) return null;
+		const id = Math.trunc(nodeId);
+		if (id !== nodeId) return null;
+		if (id >= this.maxNodes) {
+			const hit = this.overflow.get(id);
+			return hit ? { ...hit } : null;
+		}
+		const base = id * GEOM_FLOATS_PER_NODE;
 		if (this.isShared) {
 			for (let attempt = 0; attempt < 8; attempt++) {
-				const s1 = Atomics.load(this.seq, nodeId);
+				const s1 = Atomics.load(this.seq, id);
 				if (s1 === 0) return null;
 				if ((s1 & 1) !== 0) continue;
 				const x = this.floats[base];
@@ -1016,14 +1058,14 @@ export class LayoutGeometryCache {
 				const height = this.floats[base + 3];
 				const scrollTop = this.floats[base + 4];
 				const scrollLeft = this.floats[base + 5];
-				const s2 = Atomics.load(this.seq, nodeId);
+				const s2 = Atomics.load(this.seq, id);
 				if (s1 === s2) {
 					return { x, y, width, height, scrollTop, scrollLeft };
 				}
 			}
 			return null;
 		}
-		if (this.seq[nodeId] === 0) return null;
+		if (this.seq[id] === 0) return null;
 		return {
 			x: this.floats[base],
 			y: this.floats[base + 1],
@@ -1035,12 +1077,32 @@ export class LayoutGeometryCache {
 	}
 
 	clearGeometry(nodeId: number): void {
-		if (nodeId >= 0 && nodeId < this.maxNodes) {
+		if (!Number.isFinite(nodeId) || nodeId < 0) return;
+		const id = Math.trunc(nodeId);
+		if (id !== nodeId) return;
+		if (id < this.maxNodes) {
 			if (this.isShared) {
-				Atomics.store(this.seq, nodeId, 0);
+				Atomics.store(this.seq, id, 0);
 			} else {
-				this.seq[nodeId] = 0;
+				this.seq[id] = 0;
 			}
+		} else {
+			this.overflow.delete(id);
 		}
+	}
+
+	clearOverflow(): void {
+		this.overflow.clear();
+	}
+
+	clearAll(): void {
+		if (this.isShared) {
+			for (let i = 0; i < this.maxNodes; i++) {
+				Atomics.store(this.seq, i, 0);
+			}
+		} else {
+			this.seq.fill(0);
+		}
+		this.overflow.clear();
 	}
 }

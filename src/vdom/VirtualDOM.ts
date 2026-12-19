@@ -5359,6 +5359,32 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this.isConnected &&
 				(this.localName === 'html' || this.localName === 'body')
 			) {
+				const frameViewport = this._readFrameElementViewportGeometry();
+				if (frameViewport) {
+					const fw = frameViewport.width;
+					const fh = frameViewport.height;
+					if (fw > 0 || fh > 0) {
+						return {
+							x: 0,
+							y: 0,
+							width: fw,
+							height: fh,
+							top: 0,
+							left: 0,
+							right: fw,
+							bottom: fh,
+							offsetWidth: fw,
+							offsetHeight: fh,
+							clientWidth: fw,
+							clientHeight: fh,
+							offsetTop: 0,
+							offsetLeft: 0,
+							scrollWidth: fw,
+							scrollHeight: fh,
+						};
+					}
+					return null;
+				}
 				const win = this.ownerDocument?._windowObject as
 					{ innerWidth?: number; innerHeight?: number } | null | undefined;
 				const vw =
@@ -5444,11 +5470,59 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return Math.round(geom?.offsetHeight ?? geom?.height ?? 0);
 	}
 
+	/**
+	 * For an in-worker `about:blank` / `srcdoc` iframe `contentDocument` (which
+	 * has no host `ViewportHost` geometry of its own), resolve the viewport box
+	 * from its parent document's `frameElement` geometry so resize-sensor
+	 * iframes (e.g. Piano `containerService`, `element-resize-detector`) read
+	 * the real container dimensions instead of the fallback `1280x720` window.
+	 */
+	private _readFrameElementViewportGeometry(): {
+		width: number;
+		height: number;
+	} | null {
+		const win = this.ownerDocument?._windowObject as
+			| {
+					frameElement?: {
+						nodeId?: number;
+						ownerDocument?: {
+							_readGeometry?: (nodeId: number) => {
+								clientWidth?: number;
+								clientHeight?: number;
+								width?: number;
+								height?: number;
+							} | null;
+						} | null;
+					} | null;
+			  }
+			| null
+			| undefined;
+		const frameEl = win?.frameElement;
+		if (
+			!frameEl ||
+			typeof frameEl.nodeId !== 'number' ||
+			typeof frameEl.ownerDocument?._readGeometry !== 'function'
+		) {
+			return null;
+		}
+		const frameGeom = frameEl.ownerDocument._readGeometry(frameEl.nodeId);
+		if (!frameGeom) return { width: 0, height: 0 };
+		const width = Math.max(0, frameGeom.clientWidth ?? frameGeom.width ?? 0);
+		const height = Math.max(0, frameGeom.clientHeight ?? frameGeom.height ?? 0);
+		return { width, height };
+	}
+
 	get clientWidth(): number {
 		const geom = this.ownerDocument?._readGeometry(this.nodeId);
 		if (this === this.ownerDocument?.documentElement) {
 			if (typeof geom?.clientWidth === 'number' && geom.clientWidth > 0) {
 				return Math.round(geom.clientWidth);
+			}
+			if (!geom) {
+				const frameViewport = this._readFrameElementViewportGeometry();
+				if (frameViewport) {
+					return Math.round(frameViewport.width);
+				}
 			}
 			const win = this.ownerDocument?._windowObject as
 				{ innerWidth?: number } | null | undefined;
@@ -5464,6 +5538,12 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		if (this === this.ownerDocument?.documentElement) {
 			if (typeof geom?.clientHeight === 'number' && geom.clientHeight > 0) {
 				return Math.round(geom.clientHeight);
+			}
+			if (!geom) {
+				const frameViewport = this._readFrameElementViewportGeometry();
+				if (frameViewport) {
+					return Math.round(frameViewport.height);
+				}
 			}
 			const win = this.ownerDocument?._windowObject as
 				{ innerHeight?: number } | null | undefined;
@@ -5486,11 +5566,23 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	get scrollWidth(): number {
 		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (!geom && this === this.ownerDocument?.documentElement) {
+			const frameViewport = this._readFrameElementViewportGeometry();
+			if (frameViewport) {
+				return Math.round(frameViewport.width);
+			}
+		}
 		return Math.round(geom?.scrollWidth ?? geom?.width ?? 0);
 	}
 
 	get scrollHeight(): number {
 		const geom = this.ownerDocument?._readGeometry(this.nodeId);
+		if (!geom && this === this.ownerDocument?.documentElement) {
+			const frameViewport = this._readFrameElementViewportGeometry();
+			if (frameViewport) {
+				return Math.round(frameViewport.height);
+			}
+		}
 		return Math.round(geom?.scrollHeight ?? geom?.height ?? 0);
 	}
 

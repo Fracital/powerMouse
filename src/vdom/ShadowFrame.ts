@@ -1363,16 +1363,24 @@ export class ShadowFrame {
 	private readonly activeBlobAliases = new Map<string, Set<string>>();
 	private readonly pinnedBlobUrls = new Set<string>();
 	private activeAssetFetches = 0;
-	private readonly highPriorityAssetQueue: Array<{
-		gen: number;
-		run: () => void;
-		cancel: () => void;
-	}> = [];
-	private readonly normalAssetQueue: Array<{
-		gen: number;
-		run: () => void;
-		cancel: () => void;
-	}> = [];
+	private highPriorityAssetQueue: Array<
+		| {
+				gen: number;
+				run: () => void;
+				cancel: () => void;
+		  }
+		| undefined
+	> = [];
+	private highPriorityAssetQueueHead = 0;
+	private normalAssetQueue: Array<
+		| {
+				gen: number;
+				run: () => void;
+				cancel: () => void;
+		  }
+		| undefined
+	> = [];
+	private normalAssetQueueHead = 0;
 	private readonly inflightAssetAbortControllers = new Set<AbortController>();
 	private navGeneration = 0;
 	private navAbortController: AbortController | null = null;
@@ -3701,12 +3709,49 @@ export class ShadowFrame {
 		}
 	}
 
-	private cancelStaleAssetFetches(): void {
-		while (this.highPriorityAssetQueue.length > 0) {
-			this.highPriorityAssetQueue.shift()?.cancel();
+	private dequeueNextAssetTask(): {
+		gen: number;
+		run: () => void;
+		cancel: () => void;
+	} | null {
+		if (this.highPriorityAssetQueueHead < this.highPriorityAssetQueue.length) {
+			const task = this.highPriorityAssetQueue[this.highPriorityAssetQueueHead];
+			this.highPriorityAssetQueue[this.highPriorityAssetQueueHead++] =
+				undefined;
+			if (
+				this.highPriorityAssetQueueHead >= this.highPriorityAssetQueue.length
+			) {
+				this.highPriorityAssetQueue.length = 0;
+				this.highPriorityAssetQueueHead = 0;
+			}
+			if (task) return task;
 		}
-		while (this.normalAssetQueue.length > 0) {
-			this.normalAssetQueue.shift()?.cancel();
+		if (this.normalAssetQueueHead < this.normalAssetQueue.length) {
+			const task = this.normalAssetQueue[this.normalAssetQueueHead];
+			this.normalAssetQueue[this.normalAssetQueueHead++] = undefined;
+			if (this.normalAssetQueueHead >= this.normalAssetQueue.length) {
+				this.normalAssetQueue.length = 0;
+				this.normalAssetQueueHead = 0;
+			}
+			if (task) return task;
+		}
+		return null;
+	}
+
+	private cancelStaleAssetFetches(): void {
+		const highQueue = this.highPriorityAssetQueue;
+		const highStart = this.highPriorityAssetQueueHead;
+		this.highPriorityAssetQueue = [];
+		this.highPriorityAssetQueueHead = 0;
+		for (let i = highStart; i < highQueue.length; i++) {
+			highQueue[i]?.cancel();
+		}
+		const normalQueue = this.normalAssetQueue;
+		const normalStart = this.normalAssetQueueHead;
+		this.normalAssetQueue = [];
+		this.normalAssetQueueHead = 0;
+		for (let i = normalStart; i < normalQueue.length; i++) {
+			normalQueue[i]?.cancel();
 		}
 		for (const controller of this.inflightAssetAbortControllers) {
 			try {
@@ -3760,8 +3805,7 @@ export class ShadowFrame {
 	private drainAssetFetchQueue(): void {
 		const maxConcurrent = resolveMaxConcurrentAssetFetches();
 		while (!this.disposed && this.activeAssetFetches < maxConcurrent) {
-			const next =
-				this.highPriorityAssetQueue.shift() ?? this.normalAssetQueue.shift();
+			const next = this.dequeueNextAssetTask();
 			if (!next) break;
 			if (next.gen !== this.blobCacheGen) {
 				next.cancel();
@@ -4946,17 +4990,7 @@ export class ShadowFrame {
 			this.isChromeWebStoreUrl(this.urlValue);
 		const prevApiCount = this.webStoreActionCount;
 		const clickGen = this.navGeneration;
-		this.sendToWorker(WIRE_OP.EVENT, {
-			...event,
-			...(event.movementX !== undefined ? { movementX: event.movementX } : {}),
-			...(event.movementY !== undefined ? { movementY: event.movementY } : {}),
-			...(event.pointerLockNodeId !== undefined
-				? { pointerLockNodeId: event.pointerLockNodeId }
-				: {}),
-			...(event.fullscreenNodeId !== undefined
-				? { fullscreenNodeId: event.fullscreenNodeId }
-				: {}),
-		});
+		this.sendToWorker(WIRE_OP.EVENT, event);
 		if (isCwsClick) {
 			const timer = setTimeout(() => {
 				this.cwsFallbackTimers.delete(timer);

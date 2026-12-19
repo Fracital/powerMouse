@@ -5942,10 +5942,13 @@ export class ViewportHost {
 					}
 					return;
 				}
-				// Remap html/body/head and inert executable/embedded/style tags inside the host ShadowRoot.
+				// Remap html/body/head/iframe and inert executable/embedded/style tags inside the host ShadowRoot.
+				// Use <div> (not <template>, whose UA `display: none` collapses to 0x0) for <iframe>
+				// placeholders so unmounted about:blank resize-sensor iframes participate in layout
+				// while remaining in `inertNodeIds` for `mountChildViewport` replacement.
 				const isInert = INERT_TAGS.has(tag);
 				const hostTag =
-					tag === 'html' || tag === 'body' || tag === 'head'
+					tag === 'html' || tag === 'body' || tag === 'head' || tag === 'iframe'
 						? 'div'
 						: isInert
 							? 'template'
@@ -6049,8 +6052,9 @@ export class ViewportHost {
 					if (this.collapsedNodeIds.has(cmd.nodeId)) {
 						node.style.setProperty('display', 'none', 'important');
 					}
-					if (this.childViewports.has(cmd.nodeId)) {
-						if (!/(?:^|;)\s*display\s*:/i.test(safeStyle)) {
+					const isChildViewport = this.childViewports.has(cmd.nodeId);
+					if (isChildViewport || nodeTag === 'iframe') {
+						if (isChildViewport && !/(?:^|;)\s*display\s*:/i.test(safeStyle)) {
 							node.style.setProperty('display', 'block');
 						}
 						for (const attr of [
@@ -6069,7 +6073,9 @@ export class ViewportHost {
 								);
 							}
 						}
-						this.syncChildViewportOverflow(cmd.nodeId, node);
+						if (isChildViewport) {
+							this.syncChildViewportOverflow(cmd.nodeId, node);
+						}
 					}
 					if (pendingUrls && pendingUrls.size > 0) {
 						const { key, gen } = this.bumpAttrGen(cmd.nodeId, 'style');
@@ -6147,15 +6153,18 @@ export class ViewportHost {
 					}
 					node.setAttribute(outName, cmd.value);
 					this.maybeFlushPopupLayout(cmd.nodeId, node, attrLower);
+					const isChildViewport = this.childViewports.has(cmd.nodeId);
 					if (
-						this.childViewports.has(cmd.nodeId) &&
+						(isChildViewport || nodeTag === 'iframe') &&
 						(attrLower === 'width' ||
 							attrLower === 'height' ||
 							attrLower === 'frameborder' ||
 							attrLower === 'scrolling')
 					) {
 						syncIframePresentationAttribute(node, attrLower, cmd.value);
-						this.syncChildViewportOverflow(cmd.nodeId, node);
+						if (isChildViewport) {
+							this.syncChildViewportOverflow(cmd.nodeId, node);
+						}
 					}
 					return;
 				}
@@ -6539,9 +6548,14 @@ export class ViewportHost {
 						) {
 							node.style.setProperty('display', 'none', 'important');
 						}
-						if (this.childViewports.has(cmd.nodeId)) {
+						const isChildViewport = this.childViewports.has(cmd.nodeId);
+						const isIframeNode =
+							isChildViewport || this.nodeTagNames.get(cmd.nodeId) === 'iframe';
+						if (isIframeNode) {
 							if (attrLower === 'style') {
-								node.style.setProperty('display', 'block');
+								if (isChildViewport) {
+									node.style.setProperty('display', 'block');
+								}
 								for (const attr of [
 									'width',
 									'height',
@@ -6558,7 +6572,9 @@ export class ViewportHost {
 										);
 									}
 								}
-								this.syncChildViewportOverflow(cmd.nodeId, node);
+								if (isChildViewport) {
+									this.syncChildViewportOverflow(cmd.nodeId, node);
+								}
 							} else if (
 								attrLower === 'width' ||
 								attrLower === 'height' ||
@@ -6566,7 +6582,9 @@ export class ViewportHost {
 								attrLower === 'scrolling'
 							) {
 								syncIframePresentationAttribute(node, attrLower, null);
-								this.syncChildViewportOverflow(cmd.nodeId, node);
+								if (isChildViewport) {
+									this.syncChildViewportOverflow(cmd.nodeId, node);
+								}
 							}
 						}
 					}
@@ -10035,6 +10053,65 @@ export class ViewportHost {
 						this.scheduleFlush();
 					}
 				}
+				if (
+					(type === 'canplay' || type === 'canplaythrough') &&
+					this.pendingPlayMediaNodeIds.has(nodeId) &&
+					mediaEl.paused &&
+					typeof (mediaEl as { play?: () => Promise<void> }).play === 'function'
+				) {
+					const playable = mediaEl as unknown as {
+						play: () => Promise<void>;
+						muted?: boolean;
+						volume?: number;
+					};
+					try {
+						void Promise.resolve(playable.play()).then(
+							() => {
+								this.pendingPlayMediaNodeIds.delete(nodeId);
+							},
+							(err: unknown) => {
+								const errName = (err as { name?: string } | null)?.name;
+								if (
+									errName === 'NotAllowedError' &&
+									!this.hasUserGesture &&
+									!playable.muted
+								) {
+									this.autoplayMutedMediaNodeIds.add(nodeId);
+									this.deferredUnmuteMediaNodeIds.delete(nodeId);
+									try {
+										playable.muted = true;
+										this.onMediaEvent?.({
+											kind: 'media',
+											nodeId,
+											type: 'volumechange',
+											state: {
+												muted: true,
+												volume:
+													typeof playable.volume === 'number'
+														? playable.volume
+														: 1,
+											},
+										});
+										void Promise.resolve(playable.play()).then(
+											() => {
+												this.pendingPlayMediaNodeIds.delete(nodeId);
+											},
+											() => {
+												this.pendingPlayMediaNodeIds.delete(nodeId);
+											},
+										);
+									} catch {
+										this.pendingPlayMediaNodeIds.delete(nodeId);
+									}
+								} else if (errName !== 'AbortError') {
+									this.pendingPlayMediaNodeIds.delete(nodeId);
+								}
+							},
+						);
+					} catch {
+						this.pendingPlayMediaNodeIds.delete(nodeId);
+					}
+				}
 				this.onMediaEvent?.({
 					kind: 'media',
 					nodeId,
@@ -10713,7 +10790,9 @@ export class ViewportHost {
 								} catch {
 									this.pendingPlayMediaNodeIds.delete(nodeId);
 								}
-							} else if (errName !== 'AbortError') {
+							} else if (errName === 'AbortError') {
+								this.pendingPlayMediaNodeIds.add(nodeId);
+							} else {
 								this.pendingPlayMediaNodeIds.delete(nodeId);
 							}
 						},
