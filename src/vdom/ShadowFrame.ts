@@ -383,8 +383,8 @@ interface PreloadedEdgeResource {
 	entryType: number;
 }
 
-const MAX_PRELOADED_EDGE_RESOURCES = 512;
-const MAX_PRELOADED_EDGE_BYTES = 32 * 1024 * 1024;
+const MAX_PRELOADED_EDGE_RESOURCES = 1024;
+const MAX_PRELOADED_EDGE_BYTES = 64 * 1024 * 1024;
 const MAX_PRELOADED_CSS_TEXT_BYTES = 256 * 1024;
 const MAX_ACTIVE_BLOB_URLS = 1024;
 export const EDGE_BUNDLE_MANIFEST_WAIT_MS = 60;
@@ -4737,6 +4737,29 @@ export class ShadowFrame {
 		this.handle.postMessage(buf, transfer);
 	}
 
+	private sendRawResourceBytesToWorker(
+		requestId: number,
+		bytes: Uint8Array,
+	): boolean {
+		if (this.disposed || this.inProcessRuntime) return false;
+		const ab = bytes.slice().buffer;
+		this.stats.framesSent += 1;
+		this.stats.wireBytesSent += ab.byteLength;
+		const msg = {
+			type: 'FETCH_RESOURCE_RESULT',
+			kind: 'FETCH_RESOURCE_RESULT',
+			requestId,
+			ok: true,
+			bytes: ab,
+		};
+		if (this.pool.getSlotTabCount(this.tabId) > 1) {
+			this.handle.postMessage({ __stompTabId: this.tabId, data: msg }, [ab]);
+		} else {
+			this.handle.postMessage(msg, [ab]);
+		}
+		return true;
+	}
+
 	private sendWsEventToWorker(ev: Record<string, unknown>): void {
 		if (this.disposed) return;
 		if (ev.type === 'message') {
@@ -5474,8 +5497,10 @@ export class ShadowFrame {
 						this.viewport.unobserveLayout(nodeId);
 					}
 				} else if (customKind === 'FETCH_RESOURCE') {
-					this.handleFetchResourceRequest(frame.payload, (reply) =>
-						this.sendToWorker(WIRE_OP.CUSTOM, reply),
+					this.handleFetchResourceRequest(
+						frame.payload,
+						(reply) => this.sendToWorker(WIRE_OP.CUSTOM, reply),
+						(reqId, bytes) => this.sendRawResourceBytesToWorker(reqId, bytes),
 					);
 				} else if (customKind === 'FETCH_BINARY_RESOURCE') {
 					this.handleFetchBinaryResourceRequest(frame.payload, (reply) =>
@@ -5843,6 +5868,7 @@ export class ShadowFrame {
 	private handleFetchResourceRequest(
 		payload: Record<string, unknown>,
 		sendReply: (reply: Record<string, unknown>) => void,
+		sendRawBytes?: (requestId: number, bytes: Uint8Array) => boolean,
 	): void {
 		const requestId = Number(payload.requestId);
 		const resUrl = typeof payload.url === 'string' ? payload.url : '';
@@ -5982,7 +6008,19 @@ export class ShadowFrame {
 		};
 		if (method === 'GET' && body === undefined) {
 			const replyPreloadedText = (preloaded: PreloadedEdgeResource) => {
+				if (preloaded.text !== undefined) {
+					sendReply({
+						kind: 'FETCH_RESOURCE_RESULT',
+						requestId,
+						ok: true,
+						text: preloaded.text,
+					});
+					return;
+				}
 				if (preloaded.body) {
+					if (sendRawBytes && sendRawBytes(requestId, preloaded.body)) {
+						return;
+					}
 					sendReply({
 						kind: 'FETCH_RESOURCE_RESULT',
 						requestId,
@@ -5995,6 +6033,9 @@ export class ShadowFrame {
 				void this.readPreloadedEdgeBody(preloaded).then((bytes) => {
 					if (this.disposed || reqGen !== this.navGeneration) return;
 					if (bytes) {
+						if (sendRawBytes && sendRawBytes(requestId, bytes)) {
+							return;
+						}
 						sendReply({
 							kind: 'FETCH_RESOURCE_RESULT',
 							requestId,

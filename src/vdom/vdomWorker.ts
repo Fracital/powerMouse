@@ -1900,8 +1900,9 @@ function rewriteImportClause(
 	return `await __import(${specLit});`;
 }
 
-const MAX_PRELOADED_RESOURCES = 128;
-const MAX_PRELOADED_RESOURCE_BYTES = 8 * 1024 * 1024;
+const MAX_PRELOADED_RESOURCES = 1024;
+const MAX_PRELOADED_RESOURCE_BYTES = 64 * 1024 * 1024;
+const RELEASE_CONSUMED_PRELOAD_BYTES_THRESHOLD = 256 * 1024;
 const RENDER_GATE_MAX_WAIT_MS = 350;
 
 export function computePreloadConcurrency(
@@ -3203,10 +3204,17 @@ export class VdomWorkerRuntime {
 	>();
 	private readonly preloadedResources = new Map<
 		string,
-		{ promise: Promise<PreloadedScriptResult>; bytes: number }
+		{
+			promise: Promise<PreloadedScriptResult>;
+			bytes: number;
+			settled: boolean;
+			pinned: boolean;
+		}
 	>();
 	private preloadedResourceBytes = 0;
 	private activePreloadCount = 0;
+	private readonly highPriorityPreloadQueue: Array<() => void> = [];
+	private readonly normalPriorityPreloadQueue: Array<() => void> = [];
 	private readonly preloadQueue: Array<() => void> = [];
 	private nextShadowSheetId = 0x40000000;
 	private activeRenderGateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -4317,7 +4325,20 @@ export class VdomWorkerRuntime {
 				);
 				return;
 			}
-			pending.resolve(typeof data.text === 'string' ? data.text : '');
+			if (typeof data.text === 'string') {
+				pending.resolve(data.text);
+			} else if (data.bytes instanceof ArrayBuffer) {
+				pending.resolve(dialogDecoder.decode(new Uint8Array(data.bytes)));
+			} else if (ArrayBuffer.isView(data.bytes)) {
+				const v = data.bytes as ArrayBufferView;
+				pending.resolve(
+					dialogDecoder.decode(
+						new Uint8Array(v.buffer, v.byteOffset, v.byteLength),
+					),
+				);
+			} else {
+				pending.resolve('');
+			}
 			return;
 		}
 		if (customKind === 'FETCH_BINARY_RESOURCE_RESULT') {
@@ -6902,6 +6923,8 @@ export class VdomWorkerRuntime {
 		this.preloadedResources.clear();
 		this.preloadedResourceBytes = 0;
 		this.activePreloadCount = 0;
+		this.highPriorityPreloadQueue.length = 0;
+		this.normalPriorityPreloadQueue.length = 0;
 		this.preloadQueue.length = 0;
 		if (this.activeRenderGateTimer !== null) {
 			clearTimeout(this.activeRenderGateTimer);
@@ -7129,6 +7152,8 @@ export class VdomWorkerRuntime {
 				return false;
 			}
 		};
+		const preloadHints: Array<{ url: string; kind: 'script' | 'stylesheet' }> =
+			[];
 		for (let i = 0; i < links.length; i++) {
 			const linkEl = links[i];
 			const sheetPromise = this.maybeLoadStylesheetLink(linkEl, generation);
@@ -7157,7 +7182,7 @@ export class VdomWorkerRuntime {
 				const href = (linkEl.getAttribute('href') ?? '').trim();
 				if (href) {
 					const resolvedUrl = resolveUrlAgainst(href, this.url);
-					void this.preloadResource(resolvedUrl, preloadKind);
+					preloadHints.push({ url: resolvedUrl, kind: preloadKind });
 				}
 			}
 		}
@@ -7318,9 +7343,12 @@ export class VdomWorkerRuntime {
 				} else if (srcAttr) {
 					this.executedScripts.add(scriptEl);
 					const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-					const codePromise = this.preloadResource(resolvedUrl, 'script').then(
-						(res) => (res.ok ? res.code : '__STOMP_LOAD_ERROR__'),
-					);
+					const codePromise = this.preloadResource(
+						resolvedUrl,
+						'script',
+						'high',
+						true,
+					).then((res) => (res.ok ? res.code : '__STOMP_LOAD_ERROR__'));
 					deferredQueue.push({
 						el: scriptEl,
 						kind: 'module',
@@ -7374,9 +7402,12 @@ export class VdomWorkerRuntime {
 			if (srcAttr && scriptEl.hasAttribute('defer')) {
 				this.executedScripts.add(scriptEl);
 				const resolvedUrl = resolveUrlAgainst(srcAttr, this.url);
-				const codePromise = this.preloadResource(resolvedUrl, 'script').then(
-					(res) => (res.ok ? res.code : '__STOMP_LOAD_ERROR__'),
-				);
+				const codePromise = this.preloadResource(
+					resolvedUrl,
+					'script',
+					'high',
+					true,
+				).then((res) => (res.ok ? res.code : '__STOMP_LOAD_ERROR__'));
 				deferredQueue.push({
 					el: scriptEl,
 					kind: 'classic',
@@ -7397,6 +7428,14 @@ export class VdomWorkerRuntime {
 			}
 
 			blockingScripts.push(scriptEl);
+		}
+
+		// Queue speculative <link rel="preload"> / <link rel="modulepreload"> hints
+		// AFTER actual <script> elements so execution-ordered scripts are never
+		// starved behind reverse-ordered preload hints (e.g. Discord's 311 preloads).
+		for (let i = 0; i < preloadHints.length; i++) {
+			const hint = preloadHints[i];
+			void this.preloadResource(hint.url, hint.kind, 'low', false);
 		}
 
 		// Execute blocking/inline classic scripts in document order, then deferred
@@ -7756,8 +7795,9 @@ export class VdomWorkerRuntime {
 				entry.el.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
-				this.flushMutations();
+				this.scheduleMutationFlush();
 			}
+			this.releaseConsumedPreload(entry.url, 'script');
 		}
 
 		this.fireDocumentReadyEvents(generation);
@@ -7790,13 +7830,33 @@ export class VdomWorkerRuntime {
 		}
 	}
 
+	private releaseConsumedPreload(
+		url: string,
+		kind: 'script' | 'stylesheet',
+	): void {
+		const key = `${kind}\0${url}`;
+		const rec = this.preloadedResources.get(key);
+		if (!rec) return;
+		rec.pinned = false;
+		if (rec.settled && rec.bytes > RELEASE_CONSUMED_PRELOAD_BYTES_THRESHOLD) {
+			this.preloadedResources.delete(key);
+			this.preloadedResourceBytes = Math.max(
+				0,
+				this.preloadedResourceBytes - rec.bytes,
+			);
+		}
+	}
+
 	private preloadResource(
 		url: string,
 		kind: 'script' | 'stylesheet',
+		priority: 'high' | 'normal' | 'low' = 'high',
+		pin = false,
 	): Promise<PreloadedScriptResult> {
 		const key = `${kind}\0${url}`;
 		const existing = this.preloadedResources.get(key);
 		if (existing) {
+			if (pin) existing.pinned = true;
 			// Refresh LRU position.
 			this.preloadedResources.delete(key);
 			this.preloadedResources.set(key, existing);
@@ -7805,16 +7865,27 @@ export class VdomWorkerRuntime {
 		const record = {
 			promise: null as unknown as Promise<PreloadedScriptResult>,
 			bytes: 0,
+			settled: false,
+			pinned: pin,
 		};
 		const evictIfNeeded = (): void => {
-			while (
-				this.preloadedResources.size > MAX_PRELOADED_RESOURCES ||
-				(this.preloadedResourceBytes > MAX_PRELOADED_RESOURCE_BYTES &&
-					this.preloadedResources.size > 1)
+			if (
+				this.preloadedResources.size <= MAX_PRELOADED_RESOURCES &&
+				this.preloadedResourceBytes <= MAX_PRELOADED_RESOURCE_BYTES
 			) {
-				const oldest = this.preloadedResources.entries().next();
-				if (oldest.done) break;
-				const [oldKey, oldRec] = oldest.value;
+				return;
+			}
+			for (const [oldKey, oldRec] of this.preloadedResources.entries()) {
+				if (
+					this.preloadedResources.size <= MAX_PRELOADED_RESOURCES &&
+					this.preloadedResourceBytes <= MAX_PRELOADED_RESOURCE_BYTES
+				) {
+					break;
+				}
+				// Never evict in-flight or pinned boot resources (avoids 2x refetching
+				// on large SPAs like Discord's 311 deferred chunks + 275 stylesheets).
+				if (!oldRec.settled || oldRec.pinned) continue;
+				if (this.preloadedResources.size <= 1) break;
 				this.preloadedResources.delete(oldKey);
 				this.preloadedResourceBytes = Math.max(
 					0,
@@ -7832,6 +7903,7 @@ export class VdomWorkerRuntime {
 					(code) => {
 						this.activePreloadCount = Math.max(0, this.activePreloadCount - 1);
 						this.drainPreloadQueue();
+						record.settled = true;
 						if (this.preloadedResources.get(key) === record) {
 							const bytes = code.length * 2;
 							record.bytes = bytes;
@@ -7843,6 +7915,7 @@ export class VdomWorkerRuntime {
 					() => {
 						this.activePreloadCount = Math.max(0, this.activePreloadCount - 1);
 						this.drainPreloadQueue();
+						record.settled = true;
 						if (this.preloadedResources.get(key) === record) {
 							this.preloadedResources.delete(key);
 							this.preloadedResourceBytes = Math.max(
@@ -7857,8 +7930,14 @@ export class VdomWorkerRuntime {
 			if (this.activePreloadCount < maxConcurrent) {
 				return startFetch();
 			}
+			const queue =
+				priority === 'high'
+					? this.highPriorityPreloadQueue
+					: priority === 'normal'
+						? this.normalPriorityPreloadQueue
+						: this.preloadQueue;
 			return new Promise<PreloadedScriptResult>((resolve) => {
-				this.preloadQueue.push(() => {
+				queue.push(() => {
 					void startFetch().then(resolve);
 				});
 			});
@@ -7874,17 +7953,20 @@ export class VdomWorkerRuntime {
 		const maxConcurrent = computePreloadConcurrency(
 			this.hostMeta.hardwareConcurrency,
 		);
-		while (
-			this.preloadQueue.length > 0 &&
-			this.activePreloadCount < maxConcurrent
-		) {
-			const next = this.preloadQueue.shift();
-			if (next) next();
+		while (this.activePreloadCount < maxConcurrent) {
+			const next =
+				this.highPriorityPreloadQueue.length > 0
+					? this.highPriorityPreloadQueue.shift()
+					: this.normalPriorityPreloadQueue.length > 0
+						? this.normalPriorityPreloadQueue.shift()
+						: this.preloadQueue.shift();
+			if (!next) break;
+			next();
 		}
 	}
 
 	private startPreloadScript(url: string): Promise<PreloadedScriptResult> {
-		return this.preloadResource(url, 'script');
+		return this.preloadResource(url, 'script', 'high', true);
 	}
 
 	private async resolveCssImports(
@@ -8051,6 +8133,7 @@ export class VdomWorkerRuntime {
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
 				this.flushMutations();
+				this.releaseConsumedPreload(resolvedUrl, 'script');
 				continue;
 			}
 
@@ -8332,7 +8415,7 @@ export class VdomWorkerRuntime {
 				scriptEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
-				this.flushMutations();
+				this.scheduleMutationFlush();
 			};
 			// HTML spec §4.12.1.1: dynamically created <script> elements with
 			// `script.async = false` must execute in insertion order ("list of
@@ -8387,7 +8470,7 @@ export class VdomWorkerRuntime {
 		if (this.loadedLinkUrls.get(linkEl.nodeId) === resolvedUrl) return null;
 		this.loadedLinkUrls.set(linkEl.nodeId, resolvedUrl);
 
-		return this.preloadResource(resolvedUrl, 'stylesheet').then(
+		return this.preloadResource(resolvedUrl, 'stylesheet', 'normal', true).then(
 			async (res) => {
 				if (
 					this.disposed ||
@@ -8461,7 +8544,8 @@ export class VdomWorkerRuntime {
 					sheetId,
 					cssText: `${srPrefix}/*@stomp-base:${safeBase}*/\n${cssText}`,
 				});
-				this.flushMutations();
+				this.scheduleMutationFlush();
+				this.releaseConsumedPreload(resolvedUrl, 'stylesheet');
 				linkEl.dispatchEvent(
 					new VirtualEvent('load', { bubbles: false, cancelable: false }),
 				);
@@ -10181,6 +10265,8 @@ export class VdomWorkerRuntime {
 		this.preloadedResources.clear();
 		this.preloadedResourceBytes = 0;
 		this.activePreloadCount = 0;
+		this.highPriorityPreloadQueue.length = 0;
+		this.normalPriorityPreloadQueue.length = 0;
 		this.preloadQueue.length = 0;
 		for (const pending of this.pendingWebStoreCalls.values()) {
 			pending.reject(new Error('VdomWorkerRuntime session ended'));

@@ -1548,6 +1548,36 @@ const MAX_NODE_ARRAY_LENGTH = 16384;
 const MAX_RESOLVED_BLOB_URLS = 512;
 const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
 const MAX_OBSERVED_LAYOUT_READS_PER_FRAME = 64;
+const NON_LAYOUT_TAGS = new Set([
+	'base',
+	'clippath',
+	'defs',
+	'desc',
+	'fecolormatrix',
+	'fegaussianblur',
+	'femerge',
+	'femergenode',
+	'filter',
+	'head',
+	'lineargradient',
+	'link',
+	'mask',
+	'meta',
+	'metadata',
+	'noscript',
+	'optgroup',
+	'option',
+	'param',
+	'pattern',
+	'radialgradient',
+	'script',
+	'source',
+	'stop',
+	'style',
+	'template',
+	'title',
+	'track',
+]);
 const RESIZE_RESCOPE_DEBOUNCE_MS = 60;
 const IMAGE_FETCH_RETRY_DELAY_MS = 150;
 
@@ -3754,7 +3784,7 @@ export class ViewportHost {
 
 		const parent = this.getNode(parentId);
 		if (parent) {
-			if (parentId > 0) {
+			if (parentId > 0 && this.isLayoutMeasurableNode(parentId, parent)) {
 				this.dirtyLayoutNodeIds.add(parentId);
 			}
 			if (count === 1) {
@@ -3766,7 +3796,9 @@ export class ViewportHost {
 					: undefined;
 				if (child && this.canInsertChild(parent, child)) {
 					this.pendingRemovedNodes.delete(cid);
-					this.dirtyLayoutNodeIds.add(cid);
+					if (this.isLayoutMeasurableNode(cid, child)) {
+						this.dirtyLayoutNodeIds.add(cid);
+					}
 					const resumeMedia = this.collectPlayingMediaToResume(child);
 					parent.appendChild(child);
 					this.resumePlayingMedia(resumeMedia);
@@ -3786,7 +3818,9 @@ export class ViewportHost {
 						: undefined;
 					if (child && this.canInsertChild(parent, child)) {
 						this.pendingRemovedNodes.delete(cid);
-						this.dirtyLayoutNodeIds.add(cid);
+						if (this.isLayoutMeasurableNode(cid, child)) {
+							this.dirtyLayoutNodeIds.add(cid);
+						}
 						const r = this.collectPlayingMediaToResume(child);
 						if (r.length > 0) resumeMediaList.push(...r);
 						frag.appendChild(child);
@@ -7530,6 +7564,17 @@ export class ViewportHost {
 		return { x, y };
 	}
 
+	private isLayoutMeasurableNode(
+		nodeId: number,
+		node: HostDOMNodeLike | undefined,
+	): boolean {
+		if (!node || node.nodeType !== 1) return false;
+		if (this.inertNodeIds.has(nodeId)) return false;
+		const tag = this.nodeTagNames.get(nodeId);
+		if (tag && NON_LAYOUT_TAGS.has(tag)) return false;
+		return true;
+	}
+
 	private syncDirtyLayouts(force = false): void {
 		if (this.renderBlocked) return;
 		if (!force && this.layoutSyncRanThisFrame) {
@@ -7566,19 +7611,19 @@ export class ViewportHost {
 			? this.getRootOrigin()
 			: { x: 0, y: 0 };
 
-		const measureId = (nodeId: number): void => {
-			if (nodeId <= 0) return;
+		const measureId = (nodeId: number): boolean => {
+			if (nodeId <= 0) return false;
 			const node = this.getNode(nodeId);
-			if (!node || node.nodeType !== 1) return;
+			if (!this.isLayoutMeasurableNode(nodeId, node)) return false;
 			if (
-				!node.parentNode ||
+				!node!.parentNode ||
 				(node as { isConnected?: boolean }).isConnected === false
 			) {
 				this.geometryCache?.clearGeometry(nodeId);
 				this.lastLayoutMetrics.delete(nodeId);
-				return;
+				return false;
 			}
-			if (!hasRect) return;
+			if (!hasRect) return false;
 			const el = node as HostDOMElementLike & {
 				offsetTop?: number;
 				offsetLeft?: number;
@@ -7588,7 +7633,7 @@ export class ViewportHost {
 				clientWidth?: number;
 				clientHeight?: number;
 			};
-			if (typeof el.getBoundingClientRect !== 'function') return;
+			if (typeof el.getBoundingClientRect !== 'function') return false;
 			const rect = el.getBoundingClientRect() as {
 				x?: number;
 				y?: number;
@@ -7676,7 +7721,7 @@ export class ViewportHost {
 				prev.clientWidth === clientWidth &&
 				prev.clientHeight === clientHeight
 			) {
-				return;
+				return true;
 			}
 			const nextEntry: LayoutSyncEntry = {
 				nodeId,
@@ -7708,6 +7753,7 @@ export class ViewportHost {
 			if (needEntries) {
 				entries.push(nextEntry);
 			}
+			return true;
 		};
 
 		const measuredPriorityIds = new Set<number>();
@@ -7804,8 +7850,9 @@ export class ViewportHost {
 					if (measuredPriorityIds.has(nodeId)) continue;
 					measuredPriorityIds.add(nodeId);
 					this.dirtyLayoutNodeIds.delete(nodeId);
-					measureId(nodeId);
-					count++;
+					if (measureId(nodeId)) {
+						count++;
+					}
 				}
 			}
 			for (const nodeId of Array.from(this.dirtyLayoutNodeIds)) {
@@ -7815,8 +7862,9 @@ export class ViewportHost {
 				}
 				if (count >= MAX_EAGER_LAYOUT_READS_WITH_SAB) break;
 				this.dirtyLayoutNodeIds.delete(nodeId);
-				measureId(nodeId);
-				count++;
+				if (measureId(nodeId)) {
+					count++;
+				}
 			}
 			if (this.dirtyLayoutNodeIds.size > 0) {
 				this.layoutSyncDeferred = true;
@@ -12074,11 +12122,14 @@ export class ViewportHost {
 
 	measureNodeLayout(nodeId: number): MeasuredNodeLayout | null {
 		if (this.disposed) return null;
-		let node = this.getNode(nodeId);
-		if (!node && this.pending.length > 0) {
+		if (
+			this.pending.length > 0 ||
+			this.pendingAppends.size > 0 ||
+			this.sheetsDirty
+		) {
 			this.flush();
-			node = this.getNode(nodeId);
 		}
+		const node = this.getNode(nodeId);
 		if (!node || node.nodeType !== 1) return null;
 		if (nodeId > 0) {
 			this.addObservedLayoutNodeId(nodeId);

@@ -4080,10 +4080,12 @@ export function installWorkerDomGlobals(
 	// `IntersectionObserver`/`ResizeObserver` geometry polls on 150+ normal DOM
 	// nodes (e.g. YouTube thumbnails, lockups) do NOT invoke expensive full-tree
 	// `styleEngine.getComputedStyle(node)` on every `_readGeometry()` call!
+	let inFullViewportFallback = false;
 	const applyFullViewportCssFallback = (
 		nodeId: number,
 		geom: VirtualGeometryMetrics | null,
 	): VirtualGeometryMetrics | null => {
+		if (inFullViewportFallback) return geom;
 		const node = doc.getNodeById(nodeId);
 		if (!(node instanceof VirtualElement)) return geom;
 		if (
@@ -4118,13 +4120,20 @@ export function installWorkerDomGlobals(
 		) {
 			return geom;
 		}
-		const computed = styleEngine.getComputedStyle(node);
-		const pos = computed.getPropertyValue('position').trim().toLowerCase();
-		const isFixed = pos === 'fixed';
-		const isRootAbs = pos === 'absolute' && isRootChild;
-		if (!isFixed && !isRootAbs) return geom;
-		const wVal = computed.getPropertyValue('width').trim().toLowerCase();
-		const hVal = computed.getPropertyValue('height').trim().toLowerCase();
+		inFullViewportFallback = true;
+		let wVal: string;
+		let hVal: string;
+		try {
+			const computed = styleEngine.getComputedStyle(node);
+			const pos = computed.getPropertyValue('position').trim().toLowerCase();
+			const isFixed = pos === 'fixed';
+			const isRootAbs = pos === 'absolute' && isRootChild;
+			if (!isFixed && !isRootAbs) return geom;
+			wVal = computed.getPropertyValue('width').trim().toLowerCase();
+			hVal = computed.getPropertyValue('height').trim().toLowerCase();
+		} finally {
+			inFullViewportFallback = false;
+		}
 		if (!isFullViewportWidth(wVal) || !isFullViewportHeight(hVal)) {
 			return geom;
 		}
@@ -5002,7 +5011,7 @@ export function installWorkerDomGlobals(
 				observed.size > 0 &&
 				typeof customEl.attributeChangedCallback === 'function'
 			) {
-				for (const [attrName, attrVal] of el._attrMap) {
+				for (const [attrName, attrVal] of Array.from(el._attrMap)) {
 					if (observed.has(attrName)) {
 						customEl.attributeChangedCallback.call(el, attrName, null, attrVal);
 					}
@@ -5606,12 +5615,16 @@ export function installWorkerDomGlobals(
 			if (typeof ctor !== 'function') {
 				throw new TypeError('Custom element constructor must be a function');
 			}
-			const observed = Array.isArray(ctor.observedAttributes)
-				? new Set(ctor.observedAttributes.map((a) => String(a).toLowerCase()))
-				: new Set<string>();
+			const rawObserved = ctor.observedAttributes as
+				Iterable<unknown> | undefined;
+			const observed =
+				rawObserved && typeof rawObserved[Symbol.iterator] === 'function'
+					? new Set(Array.from(rawObserved, (a) => String(a).toLowerCase()))
+					: new Set<string>();
 			customElementDefs.set(lower, ctor);
 			customElementObserved.set(lower, observed);
 			customElementTagByCtor.set(ctor, lower);
+			upgradeTree(doc, lower);
 			const waiters = customElementWaiters.get(lower);
 			if (waiters) {
 				customElementWaiters.delete(lower);
@@ -5619,7 +5632,6 @@ export function installWorkerDomGlobals(
 					resolve(ctor);
 				}
 			}
-			upgradeTree(doc, lower);
 		},
 		get(name: string): CustomElementConstructorLike | undefined {
 			return customElementDefs.get(String(name));
@@ -8593,10 +8605,11 @@ export function installWorkerDomGlobals(
 							!isHiddenInDomTree(el) &&
 							rootBounds.width > 0 &&
 							rootBounds.height > 0
-						: !isHiddenInDomTree(el) &&
-							boundingClientRect.left >= rootBounds.left &&
-							boundingClientRect.top >= rootBounds.top &&
+						: rootContainsEl &&
+							!isHiddenInDomTree(el) &&
+							boundingClientRect.right >= rootBounds.left &&
 							boundingClientRect.left <= rootBounds.right &&
+							boundingClientRect.bottom >= rootBounds.top &&
 							boundingClientRect.top <= rootBounds.bottom);
 			const intersectionRatio =
 				area > 0 ? Math.min(1, interArea / area) : isIntersecting ? 1 : 0;
@@ -9115,6 +9128,9 @@ export function installWorkerDomGlobals(
 			const resolvedId =
 				nodeId !== undefined ? nodeId : targetDoc._allocateNodeId();
 			super(targetDoc, resolvedId, resolvedTag);
+			if (nodeId === undefined) {
+				targetDoc._registerConstructedElement(this);
+			}
 			if (registeredTag) {
 				upgradedElements.add(this);
 				targetDoc._notifyCustomElementDefined(this);

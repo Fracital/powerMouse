@@ -185,6 +185,12 @@ const CSS_INITIAL_VALUES: Readonly<Record<string, string>> = {
 	right: 'auto',
 	bottom: 'auto',
 	left: 'auto',
+	width: 'auto',
+	height: 'auto',
+	'min-width': 'auto',
+	'min-height': 'auto',
+	'max-width': 'none',
+	'max-height': 'none',
 	'z-index': 'auto',
 	transform: 'none',
 	float: 'none',
@@ -5851,6 +5857,149 @@ export class ScopedStyleEngine {
 			return value;
 		};
 
+		const resolveUsedBoxDimension = (
+			axis: 'width' | 'height',
+		): string | null => {
+			if (!element.isConnected) return null;
+			const rawDisplay = lookupRaw('display');
+			const resolvedDisplay =
+				rawDisplay === undefined
+					? getDefaultDisplay(element.localName)
+					: rawDisplay.includes('var(')
+						? resolveVarFunctions(rawDisplay, propLookup)
+						: rawDisplay;
+			const displayLower = resolvedDisplay.trim().toLowerCase();
+			if (
+				displayLower === 'none' ||
+				displayLower === 'inline' ||
+				displayLower === 'contents'
+			) {
+				return null;
+			}
+			const geom = element.ownerDocument?._readGeometry(element.nodeId);
+			if (!geom) return null;
+			const borderBox = axis === 'width' ? geom.width : geom.height;
+			if (
+				typeof borderBox !== 'number' ||
+				!Number.isFinite(borderBox) ||
+				borderBox <= 0
+			) {
+				return null;
+			}
+			const rawBoxSizing = lookupRaw('box-sizing');
+			const boxSizing = (
+				rawBoxSizing === undefined
+					? 'content-box'
+					: rawBoxSizing.includes('var(')
+						? resolveVarFunctions(rawBoxSizing, propLookup)
+						: rawBoxSizing
+			)
+				.trim()
+				.toLowerCase();
+			if (boxSizing === 'border-box') {
+				return formatComputedPx(borderBox);
+			}
+			const resolveLenTokenPx = (
+				propName: string,
+				rawToken: string,
+			): number => {
+				const resolvedToken = rawToken.includes('var(')
+					? resolveVarFunctions(rawToken, propLookup)
+					: rawToken;
+				const computedToken = resolveComputedProperty(propName, resolvedToken);
+				const num = Number.parseFloat(computedToken);
+				return Number.isFinite(num) && num > 0 ? num : 0;
+			};
+			const pickBoxSideToken = (
+				shorthand: string,
+				side: 'top' | 'right' | 'bottom' | 'left',
+			): string | null => {
+				const parts = shorthand.trim().split(/\s+/).filter(Boolean);
+				if (parts.length === 0) return null;
+				if (parts.length === 1) return parts[0];
+				if (parts.length === 2) {
+					return side === 'top' || side === 'bottom' ? parts[0] : parts[1];
+				}
+				if (parts.length === 3) {
+					if (side === 'top') return parts[0];
+					if (side === 'bottom') return parts[2];
+					return parts[1];
+				}
+				if (side === 'top') return parts[0];
+				if (side === 'right') return parts[1];
+				if (side === 'bottom') return parts[2];
+				return parts[3];
+			};
+			const readPaddingSidePx = (
+				side: 'top' | 'right' | 'bottom' | 'left',
+			): number => {
+				const prop = `padding-${side}`;
+				const rawLong = lookupRaw(prop);
+				if (rawLong !== undefined) return resolveLenTokenPx(prop, rawLong);
+				const rawShort = lookupRaw('padding');
+				if (rawShort !== undefined) {
+					const resolvedShort = rawShort.includes('var(')
+						? resolveVarFunctions(rawShort, propLookup)
+						: rawShort;
+					const tok = pickBoxSideToken(resolvedShort, side);
+					if (tok) return resolveLenTokenPx(prop, tok);
+				}
+				return 0;
+			};
+			const readBorderSidePx = (
+				side: 'top' | 'right' | 'bottom' | 'left',
+			): number => {
+				const prop = `border-${side}-width`;
+				const rawLong = lookupRaw(prop);
+				if (rawLong !== undefined) return resolveLenTokenPx(prop, rawLong);
+				const extractBorderWidth = (raw: string): number => {
+					const resolved = raw.includes('var(')
+						? resolveVarFunctions(raw, propLookup)
+						: raw;
+					const lower = resolved.trim().toLowerCase();
+					if (lower === 'none' || lower === 'hidden' || lower === '0') return 0;
+					for (const tok of resolved.trim().split(/\s+/)) {
+						const t = tok.toLowerCase();
+						if (t === 'thin') return 1;
+						if (t === 'medium') return 3;
+						if (t === 'thick') return 5;
+						if (
+							/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:px|em|rem|pt|pc|in|cm|mm|q)$/.test(
+								t,
+							)
+						) {
+							return resolveLenTokenPx(prop, tok);
+						}
+					}
+					return 0;
+				};
+				const rawSide = lookupRaw(`border-${side}`);
+				if (rawSide !== undefined) return extractBorderWidth(rawSide);
+				const rawBw = lookupRaw('border-width');
+				if (rawBw !== undefined) {
+					const resolvedBw = rawBw.includes('var(')
+						? resolveVarFunctions(rawBw, propLookup)
+						: rawBw;
+					const tok = pickBoxSideToken(resolvedBw, side);
+					if (tok) return extractBorderWidth(tok);
+				}
+				const rawBorder = lookupRaw('border');
+				if (rawBorder !== undefined) return extractBorderWidth(rawBorder);
+				return 0;
+			};
+			const trim =
+				axis === 'width'
+					? readPaddingSidePx('left') +
+						readPaddingSidePx('right') +
+						readBorderSidePx('left') +
+						readBorderSidePx('right')
+					: readPaddingSidePx('top') +
+						readPaddingSidePx('bottom') +
+						readBorderSidePx('top') +
+						readBorderSidePx('bottom');
+			return formatComputedPx(Math.max(0, borderBox - trim));
+		};
+
 		return {
 			getPropertyValue(property: string): string {
 				const key = property.startsWith('--')
@@ -5865,6 +6014,10 @@ export class ScopedStyleEngine {
 				const raw = lookupRaw(key);
 				if (raw === undefined) {
 					if (key === 'display') return getDefaultDisplay(element.localName);
+					if (key === 'width' || key === 'height') {
+						const used = resolveUsedBoxDimension(key);
+						if (used !== null) return used;
+					}
 					return Object.prototype.hasOwnProperty.call(CSS_INITIAL_VALUES, key)
 						? CSS_INITIAL_VALUES[key]
 						: '';
@@ -5872,6 +6025,13 @@ export class ScopedStyleEngine {
 				const resolved = raw.includes('var(')
 					? resolveVarFunctions(raw, propLookup)
 					: raw;
+				if (
+					(key === 'width' || key === 'height') &&
+					resolved.trim().toLowerCase() === 'auto'
+				) {
+					const used = resolveUsedBoxDimension(key);
+					if (used !== null) return used;
+				}
 				return resolveComputedProperty(key, resolved);
 			},
 			toObject(): Record<string, string> {

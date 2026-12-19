@@ -719,8 +719,8 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 			assert.equal(resolvedWaiter, null);
 			assert.equal(frame.activeEdgeBundleWaiters.size, 0);
 
-			// 32 MB total byte cap on preloadedEdgeResources
-			const chunk = new Uint8Array(12 * 1024 * 1024);
+			// 64 MB total byte cap on preloadedEdgeResources
+			const chunk = new Uint8Array(24 * 1024 * 1024);
 			frame.storePreloadedEdgeResource('https://example.com/1.bin', {
 				status: 200,
 				url: 'https://example.com/1.bin',
@@ -734,7 +734,7 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 				url: 'https://example.com/2.bin',
 				contentType: 'application/octet-stream',
 				headers: [],
-				body: new Uint8Array(12 * 1024 * 1024),
+				body: new Uint8Array(24 * 1024 * 1024),
 				entryType: 0,
 			});
 			frame.storePreloadedEdgeResource('https://example.com/3.bin', {
@@ -742,14 +742,14 @@ describe('ViewportHost & ShadowFrame theme, layout, leak, and transfer fixes', (
 				url: 'https://example.com/3.bin',
 				contentType: 'application/octet-stream',
 				headers: [],
-				body: new Uint8Array(12 * 1024 * 1024),
+				body: new Uint8Array(24 * 1024 * 1024),
 				entryType: 0,
 			});
 			assert.equal(
 				frame.preloadedEdgeResources.has('https://example.com/1.bin'),
 				false,
 			);
-			assert.ok(frame.preloadedEdgeBytes <= 32 * 1024 * 1024);
+			assert.ok(frame.preloadedEdgeBytes <= 64 * 1024 * 1024);
 
 			// 1024-entry LRU inside seedEdgeBlobUrl
 			for (let i = 0; i < 1030; i++) {

@@ -1714,7 +1714,9 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			let rootB: VirtualDocument | null = childDoc;
 			while (rootB._inertParentDoc) rootB = rootB._inertParentDoc;
 			if (rootA === rootB) {
-				myDoc.adoptNode(child);
+				if (!(child instanceof VirtualDocumentFragment)) {
+					myDoc.adoptNode(child);
+				}
 			} else {
 				throw new Error(
 					'Cross-document node access denied: node belongs to a different VirtualDocument',
@@ -1783,6 +1785,16 @@ export abstract class VirtualNode extends VirtualEventTarget {
 			const nextSibling = referenceNode;
 
 			node._childNodes.length = 0;
+			for (let i = 0; i < moving.length; i++) {
+				const child = moving[i];
+				child._parentNode = null;
+				child._prevSibling = null;
+				child._nextSibling = null;
+				child._childIndex = -1;
+				if (doc && child._getOwningDocument() !== doc) {
+					doc.adoptNode(child);
+				}
+			}
 			for (let i = 0; i < moving.length; i++) {
 				const child = moving[i];
 				child._parentNode = this;
@@ -2355,13 +2367,16 @@ export class VirtualDocumentFragment extends VirtualNode {
 	}
 
 	cloneNode(deep = false): VirtualDocumentFragment {
-		const frag = this._getOwningDocument()!.createDocumentFragment();
-		if (deep) {
-			for (const child of this.childNodes) {
-				frag.appendChild(child.cloneNode(true));
+		const ownerDoc = this._getOwningDocument()!;
+		return ownerDoc._withDeferredUpgrades(() => {
+			const frag = ownerDoc.createDocumentFragment();
+			if (deep) {
+				for (const child of this.childNodes) {
+					frag.appendChild(child.cloneNode(true));
+				}
 			}
-		}
-		return frag;
+			return frag;
+		});
 	}
 }
 
@@ -5720,48 +5735,51 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 
 	cloneNode(deep = false): VirtualElement {
 		const ownerDoc = this._getOwningDocument()!;
-		const ns = this._namespaceURI;
-		const clone =
-			ns && ns !== 'http://www.w3.org/1999/xhtml'
-				? ownerDoc.createElementNS(ns, this.localName)
-				: ownerDoc.createElement(this.localName);
-		for (const [k, v] of this.attrs) {
-			clone.setAttribute(k, v);
-		}
-		clone._liveValue = this._liveValue;
-		clone._liveValueDirty = this._liveValueDirty;
-		clone._liveChecked = this._liveChecked;
-		clone._liveCheckedDirty = this._liveCheckedDirty;
-		clone._liveSelected = this._liveSelected;
-		clone._liveSelectedDirty = this._liveSelectedDirty;
-		clone._liveSelectedIndexExplicit = this._liveSelectedIndexExplicit;
-		if (deep) {
-			if (this._shadowRoot?.clonable) {
-				const clonedSr = clone.attachShadow({
-					mode: this._shadowRoot.mode,
-					delegatesFocus: this._shadowRoot.delegatesFocus,
-					slotAssignment: this._shadowRoot.slotAssignment,
-					clonable: true,
-					serializable: this._shadowRoot.serializable,
-				});
-				for (const child of this._shadowRoot.childNodes) {
-					clonedSr.appendChild(child.cloneNode(true));
+		return ownerDoc._withDeferredUpgrades(() => {
+			const ns = this._namespaceURI;
+			const clone =
+				ns && ns !== 'http://www.w3.org/1999/xhtml'
+					? ownerDoc.createElementNS(ns, this.localName)
+					: ownerDoc.createElement(this.localName);
+			for (const [k, v] of this.attrs) {
+				clone.setAttribute(k, v);
+			}
+			clone._liveValue = this._liveValue;
+			clone._liveValueDirty = this._liveValueDirty;
+			clone._liveChecked = this._liveChecked;
+			clone._liveCheckedDirty = this._liveCheckedDirty;
+			clone._liveSelected = this._liveSelected;
+			clone._liveSelectedDirty = this._liveSelectedDirty;
+			clone._liveSelectedIndexExplicit = this._liveSelectedIndexExplicit;
+			if (deep) {
+				if (this._shadowRoot?.clonable) {
+					const clonedSr = clone.attachShadow({
+						mode: this._shadowRoot.mode,
+						delegatesFocus: this._shadowRoot.delegatesFocus,
+						slotAssignment: this._shadowRoot.slotAssignment,
+						clonable: true,
+						serializable: this._shadowRoot.serializable,
+						_declarative: this._shadowRoot._declarative,
+					});
+					for (const child of this._shadowRoot.childNodes) {
+						clonedSr.appendChild(child.cloneNode(true));
+					}
+				}
+				if (this.localName === 'template' && this.content && clone.content) {
+					const tplDoc = clone.content._ownerDocument;
+					for (const child of this.content.childNodes) {
+						clone.content.appendChild(
+							tplDoc ? tplDoc.importNode(child, true) : child.cloneNode(true),
+						);
+					}
+				} else {
+					for (const child of this.childNodes) {
+						clone.appendChild(child.cloneNode(true));
+					}
 				}
 			}
-			if (this.localName === 'template' && this.content && clone.content) {
-				const tplDoc = clone.content._ownerDocument;
-				for (const child of this.content.childNodes) {
-					clone.content.appendChild(
-						tplDoc ? tplDoc.importNode(child, true) : child.cloneNode(true),
-					);
-				}
-			} else {
-				for (const child of this.childNodes) {
-					clone.appendChild(child.cloneNode(true));
-				}
-			}
-		}
-		return clone;
+			return clone;
+		});
 	}
 
 	/** @internal */
@@ -6212,6 +6230,8 @@ export class VirtualDocument extends VirtualNode {
 	private mutationSink: DocumentMutationSink | null = null;
 	private geometryReader: GeometryReader | null = null;
 	private customElementHooks: CustomElementLifecycleHooks | null = null;
+	/** @internal */
+	_deferredCloneElements: VirtualElement[] | null = null;
 	/** @internal */
 	_vdomActiveElement: VirtualElement | null = null;
 	_onFocusChange: ((nodeId: number, focused: boolean) => void) | null = null;
@@ -6765,8 +6785,43 @@ export class VirtualDocument extends VirtualNode {
 			nodeId: id,
 			tagName: el.localName,
 		});
+		if (this._deferredCloneElements && this._inertTemplateDepth === 0) {
+			this._deferredCloneElements.push(el);
+		}
 		this._onElementCreated?.(el);
 		return el;
+	}
+
+	/** @internal Register a directly constructed custom element (e.g. `new MyEl()`) for host sync. */
+	_registerConstructedElement(el: VirtualElement): void {
+		this.registerDetachedNode(el);
+		this._emitMutation({
+			kind: 'createElement',
+			nodeId: el.nodeId,
+			tagName: el.localName,
+		});
+	}
+
+	/** @internal Defer custom element upgrades across recursive cloneNode/importNode until attributes & shadow roots are copied. */
+	_withDeferredUpgrades<T>(fn: () => T): T {
+		const isOutermost =
+			this._inHtmlParseDepth === 0 && this._deferredCloneElements === null;
+		const batch = isOutermost ? [] : null;
+		if (batch) {
+			this._deferredCloneElements = batch;
+		}
+		this._inHtmlParseDepth++;
+		try {
+			return fn();
+		} finally {
+			this._inHtmlParseDepth--;
+			if (batch) {
+				this._deferredCloneElements = null;
+				if (batch.length > 0 && this._onParsedElementsReady) {
+					this._onParsedElementsReady(batch);
+				}
+			}
+		}
 	}
 
 	importNode<T extends VirtualNode>(node: T, deep = false): T {
@@ -6785,61 +6840,64 @@ export class VirtualDocument extends VirtualNode {
 				'NotSupportedError',
 			);
 		}
-		if (node instanceof VirtualDocumentFragment) {
-			const frag = this.createDocumentFragment();
-			if (deep) {
-				for (const child of node._childNodes) {
-					frag.appendChild(this.importNode(child, true));
-				}
-			}
-			return frag as unknown as T;
-		}
-		if (node instanceof VirtualElement) {
-			const ns = node._namespaceURI;
-			const clone =
-				ns && ns !== 'http://www.w3.org/1999/xhtml'
-					? this.createElementNS(ns, node.localName)
-					: this.createElement(node.localName);
-			for (const [k, v] of node._attrMap) {
-				clone.setAttribute(k, v);
-			}
-			if (deep) {
-				if (node._shadowRoot?.clonable) {
-					const clonedSr = clone.attachShadow({
-						mode: node._shadowRoot.mode,
-						delegatesFocus: node._shadowRoot.delegatesFocus,
-						slotAssignment: node._shadowRoot.slotAssignment,
-						clonable: true,
-						serializable: node._shadowRoot.serializable,
-					});
-					for (const child of node._shadowRoot._childNodes) {
-						clonedSr.appendChild(this.importNode(child, true));
-					}
-				}
-				if (node.localName === 'template' && node.content && clone.content) {
-					const tplDoc = clone.content._ownerDocument ?? this;
-					for (const child of node.content._childNodes) {
-						clone.content.appendChild(tplDoc.importNode(child, true));
-					}
-				} else {
+		return this._withDeferredUpgrades(() => {
+			if (node instanceof VirtualDocumentFragment) {
+				const frag = this.createDocumentFragment();
+				if (deep) {
 					for (const child of node._childNodes) {
-						clone.appendChild(this.importNode(child, true));
+						frag.appendChild(this.importNode(child, true));
 					}
 				}
+				return frag as unknown as T;
 			}
-			return clone as unknown as T;
-		}
-		if (node.nodeType === NODE_TYPE.TEXT_NODE || node.nodeType === 4) {
-			const data =
-				(node as unknown as { data?: string }).data ?? node.textContent ?? '';
-			return this.createTextNode(data) as unknown as T;
-		}
-		if (node.nodeType === NODE_TYPE.COMMENT_NODE) {
-			const data =
-				(node as unknown as { data?: string }).data ?? node.textContent ?? '';
-			return this.createComment(data) as unknown as T;
-		}
-		return this.createDocumentFragment() as unknown as T;
+			if (node instanceof VirtualElement) {
+				const ns = node._namespaceURI;
+				const clone =
+					ns && ns !== 'http://www.w3.org/1999/xhtml'
+						? this.createElementNS(ns, node.localName)
+						: this.createElement(node.localName);
+				for (const [k, v] of node._attrMap) {
+					clone.setAttribute(k, v);
+				}
+				if (deep) {
+					if (node._shadowRoot?.clonable) {
+						const clonedSr = clone.attachShadow({
+							mode: node._shadowRoot.mode,
+							delegatesFocus: node._shadowRoot.delegatesFocus,
+							slotAssignment: node._shadowRoot.slotAssignment,
+							clonable: true,
+							serializable: node._shadowRoot.serializable,
+							_declarative: node._shadowRoot._declarative,
+						});
+						for (const child of node._shadowRoot._childNodes) {
+							clonedSr.appendChild(this.importNode(child, true));
+						}
+					}
+					if (node.localName === 'template' && node.content && clone.content) {
+						const tplDoc = clone.content._ownerDocument ?? this;
+						for (const child of node.content._childNodes) {
+							clone.content.appendChild(tplDoc.importNode(child, true));
+						}
+					} else {
+						for (const child of node._childNodes) {
+							clone.appendChild(this.importNode(child, true));
+						}
+					}
+				}
+				return clone as unknown as T;
+			}
+			if (node.nodeType === NODE_TYPE.TEXT_NODE || node.nodeType === 4) {
+				const data =
+					(node as unknown as { data?: string }).data ?? node.textContent ?? '';
+				return this.createTextNode(data) as unknown as T;
+			}
+			if (node.nodeType === NODE_TYPE.COMMENT_NODE) {
+				const data =
+					(node as unknown as { data?: string }).data ?? node.textContent ?? '';
+				return this.createComment(data) as unknown as T;
+			}
+			return this.createDocumentFragment() as unknown as T;
+		});
 	}
 
 	adoptNode<T extends VirtualNode>(node: T): T {
@@ -7225,6 +7283,22 @@ export class VirtualDocument extends VirtualNode {
 
 	/** @internal */
 	_onSubtreeConnected(node: VirtualNode): void {
+		const connectQueue: VirtualElement[] = [];
+		this._connectSubtreeNodes(node, connectQueue);
+		if (!this.disposed) {
+			for (let i = 0; i < connectQueue.length; i++) {
+				const el = connectQueue[i];
+				if (!el.isConnected) continue;
+				this.customElementHooks?.onConnected?.(el);
+				this._onAdSlotCandidate?.(el);
+			}
+		}
+	}
+
+	private _connectSubtreeNodes(
+		node: VirtualNode,
+		connectQueue: VirtualElement[],
+	): void {
 		this.pendingRemovedFromHost.delete(node);
 		this.promoteNodeToConnected(node);
 		const recreate = node._needsHostRecreate;
@@ -7269,11 +7343,25 @@ export class VirtualDocument extends VirtualNode {
 				this._baseElementDirty = true;
 			}
 		}
+		if (node instanceof VirtualElement && !this.disposed) {
+			if (recreate) {
+				const reconnectHooks = docReconnectHooks.get(this);
+				if (reconnectHooks) {
+					reconnectHooks.onObserveReconnect?.(node);
+					if (node.localName === 'video' || node.localName === 'audio') {
+						reconnectHooks.onMediaReconnect?.(node);
+					}
+				}
+			}
+			// Queue parent before shadow and light descendants so connectedCallback
+			// runs in tree order (matching HTML Custom Elements spec & Lit context).
+			connectQueue.push(node);
+		}
 		const initialChildren =
 			node._childNodes.length > 0 ? node._childNodes.slice() : null;
 		if (initialChildren) {
 			for (const child of initialChildren) {
-				this._onSubtreeConnected(child);
+				this._connectSubtreeNodes(child, connectQueue);
 				this._emitMutation({
 					kind: 'append',
 					parentId: node.nodeId,
@@ -7305,7 +7393,7 @@ export class VirtualDocument extends VirtualNode {
 					: null;
 			if (initialShadowChildren) {
 				for (const shadowChild of initialShadowChildren) {
-					this._onSubtreeConnected(shadowChild);
+					this._connectSubtreeNodes(shadowChild, connectQueue);
 					this._emitMutation({
 						kind: 'append',
 						parentId: node._shadowRoot.nodeId,
@@ -7316,19 +7404,6 @@ export class VirtualDocument extends VirtualNode {
 			if (srRecreate && !this.disposed) {
 				docReconnectHooks.get(this)?.onShadowSheetReconnect?.(node._shadowRoot);
 			}
-		}
-		if (node instanceof VirtualElement && !this.disposed) {
-			if (recreate) {
-				const reconnectHooks = docReconnectHooks.get(this);
-				if (reconnectHooks) {
-					reconnectHooks.onObserveReconnect?.(node);
-					if (node.localName === 'video' || node.localName === 'audio') {
-						reconnectHooks.onMediaReconnect?.(node);
-					}
-				}
-			}
-			this.customElementHooks?.onConnected?.(node);
-			this._onAdSlotCandidate?.(node);
 		}
 	}
 
@@ -8148,21 +8223,30 @@ function parseHTMLDocumentInto(html: string, doc: VirtualDocument): void {
 
 	const headTags = new Set(['title', 'meta', 'link', 'style', 'base']);
 	const moving = frag.childNodes.slice();
+	let seenBodyContent = false;
 	for (const child of moving) {
 		if (child instanceof VirtualElement && child.localName === 'head') {
 			for (const hc of child.childNodes.slice()) {
 				head.appendChild(hc);
 			}
 		} else if (child instanceof VirtualElement && child.localName === 'body') {
+			seenBodyContent = true;
 			for (const bc of child.childNodes.slice()) {
 				body.appendChild(bc);
 			}
 		} else if (
+			!seenBodyContent &&
 			child instanceof VirtualElement &&
 			headTags.has(child.localName)
 		) {
 			head.appendChild(child);
 		} else {
+			if (
+				child instanceof VirtualElement ||
+				(child instanceof VirtualText && child.data.trim().length > 0)
+			) {
+				seenBodyContent = true;
+			}
 			body.appendChild(child);
 		}
 	}
