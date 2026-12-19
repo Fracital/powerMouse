@@ -3147,6 +3147,8 @@ interface InlineGeometryState {
 	pendingTop?: boolean;
 	pendingAttrWidth?: boolean;
 	pendingAttrHeight?: boolean;
+	pendingDisplayShow?: boolean;
+	lastVisibleGeom?: VirtualGeometryMetrics;
 }
 
 function parseCssLengthPx(
@@ -4977,7 +4979,11 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			g.top = parseCssLengthPx(value, false);
 			g.pendingTop = true;
 		} else if (prop === 'display') {
-			g.displayNone = value.trim().toLowerCase() === 'none';
+			const nextDisplayNone = value.trim().toLowerCase() === 'none';
+			if (g.displayNone && !nextDisplayNone) {
+				g.pendingDisplayShow = true;
+			}
+			g.displayNone = nextDisplayNone;
 		}
 	}
 
@@ -5000,6 +5006,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		g.height = nextH;
 		g.left = nextL;
 		g.top = nextT;
+		if (g.displayNone && !nextDisplayNone) {
+			g.pendingDisplayShow = true;
+		}
 		g.displayNone = nextDisplayNone;
 	}
 
@@ -5023,6 +5032,9 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				this._inlineGeom.height = undefined;
 				this._inlineGeom.left = undefined;
 				this._inlineGeom.top = undefined;
+				if (this._inlineGeom.displayNone) {
+					this._inlineGeom.pendingDisplayShow = true;
+				}
 				this._inlineGeom.displayNone = false;
 			}
 			return;
@@ -5082,6 +5094,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		this._inlineGeom.pendingTop = false;
 		this._inlineGeom.pendingAttrWidth = false;
 		this._inlineGeom.pendingAttrHeight = false;
+		this._inlineGeom.pendingDisplayShow = false;
+	}
+
+	/** @internal */
+	_hasPendingDisplayShowInTree(): boolean {
+		if (this._inlineGeom?.pendingDisplayShow) return true;
+		let cur = this.parentElement;
+		while (cur) {
+			if (cur._inlineGeom?.pendingDisplayShow) return true;
+			cur = cur.parentElement;
+		}
+		return false;
 	}
 
 	/** @internal */
@@ -5131,6 +5155,18 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			this.localName === 'canvas' && this.isConnected ? 150 : 0;
 
 		if (base) {
+			const baseHasSize =
+				(base.offsetWidth ?? base.width) > 0 ||
+				(base.offsetHeight ?? base.height) > 0;
+			if (baseHasSize) {
+				if (this._inlineGeom) {
+					this._inlineGeom.lastVisibleGeom = base;
+				} else {
+					this._inlineGeom = { lastVisibleGeom: base };
+				}
+			}
+			const pendingDisplayShow =
+				!baseHasSize && this._hasPendingDisplayShowInTree();
 			let changed = false;
 			let width = base.width;
 			let height = base.height;
@@ -5140,16 +5176,36 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 			let offsetHeight = base.offsetHeight ?? base.height;
 			let clientWidth = base.clientWidth ?? base.width;
 			let clientHeight = base.clientHeight ?? base.height;
+			let scrollWidth = base.scrollWidth ?? base.width;
+			let scrollHeight = base.scrollHeight ?? base.height;
 			let offsetTop = base.offsetTop ?? base.top ?? base.y;
 			let offsetLeft = base.offsetLeft ?? base.left ?? base.x;
 
-			if (g?.pendingWidth) {
-				if (g.width !== undefined) {
+			if (pendingDisplayShow && g?.lastVisibleGeom) {
+				const prev = g.lastVisibleGeom;
+				if (g.width === undefined) {
+					width = prev.width;
+					offsetWidth = prev.offsetWidth ?? prev.width;
+					clientWidth = prev.clientWidth ?? prev.width;
+					scrollWidth = prev.scrollWidth ?? prev.width;
+					changed = true;
+				}
+				if (g.height === undefined) {
+					height = prev.height;
+					offsetHeight = prev.offsetHeight ?? prev.height;
+					clientHeight = prev.clientHeight ?? prev.height;
+					scrollHeight = prev.scrollHeight ?? prev.height;
+					changed = true;
+				}
+			}
+
+			if (g?.pendingWidth || pendingDisplayShow) {
+				if (g?.width !== undefined) {
 					width = g.width;
 					offsetWidth = g.width;
 					clientWidth = g.width;
 					changed = true;
-				} else if (isMediaDim) {
+				} else if (isMediaDim && g?.pendingWidth) {
 					const fallbackW = g.attrWidth ?? defaultAttrW;
 					width = fallbackW;
 					offsetWidth = fallbackW;
@@ -5164,13 +5220,13 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				changed = true;
 			}
 
-			if (g?.pendingHeight) {
-				if (g.height !== undefined) {
+			if (g?.pendingHeight || pendingDisplayShow) {
+				if (g?.height !== undefined) {
 					height = g.height;
 					offsetHeight = g.height;
 					clientHeight = g.height;
 					changed = true;
-				} else if (isMediaDim) {
+				} else if (isMediaDim && g?.pendingHeight) {
 					const fallbackH = g.attrHeight ?? defaultAttrH;
 					height = fallbackH;
 					offsetHeight = fallbackH;
@@ -5242,6 +5298,8 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				offsetHeight,
 				clientWidth,
 				clientHeight,
+				scrollWidth,
+				scrollHeight,
 				offsetTop,
 				offsetLeft,
 			};

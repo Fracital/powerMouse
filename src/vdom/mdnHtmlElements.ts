@@ -1192,24 +1192,32 @@ export class VirtualHTMLElement extends VirtualElement {
 			if (id === null || id <= 0) return null;
 			const node = doc?.getNodeById(id) ?? null;
 			if (!(node instanceof VirtualElement)) return null;
-			if (node.localName === 'body' || node.localName === 'html') {
-				let ancestor: VirtualElement | null = this.parentElement;
-				while (ancestor && ancestor !== node) {
-					const tag = ancestor.localName;
-					if (tag === 'body' || tag === 'html') break;
-					const pos = this._getComputedPosition(ancestor, doc);
-					if (
-						pos === 'absolute' ||
-						pos === 'relative' ||
-						pos === 'fixed' ||
-						pos === 'sticky'
-					) {
-						return ancestor;
-					}
-					ancestor = ancestor.parentElement;
+			let ancestor: VirtualElement | null = this.parentElement;
+			let isActualAncestor = false;
+			while (ancestor) {
+				if (ancestor === node) {
+					isActualAncestor = true;
+					break;
 				}
+				const tag = ancestor.localName;
+				if (tag === 'body' || tag === 'html') break;
+				const pos = this._getComputedPosition(ancestor, doc);
+				if (
+					pos === 'absolute' ||
+					pos === 'relative' ||
+					pos === 'fixed' ||
+					pos === 'sticky'
+				) {
+					return ancestor;
+				}
+				ancestor = ancestor.parentElement;
 			}
-			return node;
+			if (isActualAncestor) {
+				return node;
+			}
+			// Cached offsetParentNodeId is stale (no longer an ancestor of this
+			// element after a reparent before the next host layout sync); fall
+			// through to the CSSOM View spec ancestor walk below.
 		}
 		// CSSOM View spec fallback when host layout geometry is unavailable.
 		const selfTag = this.localName;

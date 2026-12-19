@@ -7413,7 +7413,8 @@ export class ViewportHost {
 
 		if (
 			this.dirtyLayoutNodeIds.size === 0 &&
-			this.observedLayoutNodeIds.size === 0
+			this.observedLayoutNodeIds.size === 0 &&
+			this.priorityLayoutNodeIds.size === 0
 		) {
 			return;
 		}
@@ -7643,7 +7644,7 @@ export class ViewportHost {
 							if (
 								!anyDirty &&
 								(this.dirtyLayoutNodeIds.has(ancId) ||
-									this.priorityLayoutNodeIds.has(ancId))
+									measuredPriorityIds.has(ancId))
 							) {
 								anyDirty = true;
 							}
@@ -10519,7 +10520,14 @@ export class ViewportHost {
 					volume?: number;
 				};
 				if (typeof mediaEl.play === 'function') {
-					void Promise.resolve(mediaEl.play()).then(
+					let playResult: Promise<void>;
+					try {
+						playResult = Promise.resolve(mediaEl.play());
+					} catch {
+						this.pendingPlayMediaNodeIds.delete(nodeId);
+						return;
+					}
+					void playResult.then(
 						() => {
 							this.pendingPlayMediaNodeIds.delete(nodeId);
 						},
@@ -10534,11 +10542,14 @@ export class ViewportHost {
 								try {
 									mediaEl.muted = true;
 									this.onMediaEvent?.({
+										kind: 'media',
 										nodeId,
-										eventType: 'volumechange',
-										muted: true,
-										volume:
-											typeof mediaEl.volume === 'number' ? mediaEl.volume : 1,
+										type: 'volumechange',
+										state: {
+											muted: true,
+											volume:
+												typeof mediaEl.volume === 'number' ? mediaEl.volume : 1,
+										},
 									});
 									void Promise.resolve(mediaEl.play?.()).then(
 										() => {
