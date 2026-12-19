@@ -38,6 +38,7 @@ const EMPTY_BYTES = new Uint8Array();
 const LIMIT = 3000;
 const ENTRY_LIMIT = 48 * 1024 * 1024;
 const TOTAL_LIMIT = 512 * 1024 * 1024;
+const RECENT_EVICT_THRESHOLD = 32 * 1024 * 1024;
 /** the header an entry's size is kept in */
 const SIZE = 'x-stomp-size';
 /**
@@ -96,7 +97,7 @@ export class RewriteCache {
 	}
 	/** true when the store has no cached script entries yet (at most __generation) */
 	async isEmpty(): Promise<boolean> {
-		if (this.#pending.size > 0) return false;
+		if (this.#pending.size > 0 || this.#recent.size > 0) return false;
 		const marker = this.#request(GENERATION).url;
 		if (this.#index)
 			return (
@@ -111,14 +112,8 @@ export class RewriteCache {
 		try {
 			const store = await this.#open();
 			if (!store) return false;
-			if (!this.#keys) {
-				const keys = await store.keys();
-				this.#keys = new Set(keys.map((k) => k.url));
-			}
-			return (
-				this.#keys.size === 0 ||
-				(this.#keys.size === 1 && this.#keys.has(marker))
-			);
+			const keys = await this.#loadKeys(store);
+			return keys.size === 0 || (keys.size === 1 && keys.has(marker));
 		} catch {
 			return false;
 		}
@@ -266,27 +261,37 @@ export class RewriteCache {
 	 * listing every key on every put grew with the store
 	 */
 	#loading?: Promise<Map<string, number>>;
-	/** the index once it is read (#load), else undefined */
+	/** the index once it is read (#loadSizes), else undefined */
 	#index?: Map<string, number>;
 	/**
 	 * Whether the store surely has nothing under `url`: by the index of what
 	 * this instance put and found there, read once, so that a miss (every
 	 * script of a first visit) is not a round trip to the store, on the
-	 * load's path, before its rewrite. Until the index is read (its first
+	 * load's path, before its rewrite. Until the keys are read (their first
 	 * reading starts here) the store is asked. An entry another instance put
 	 * since is a miss here: rewritten again, the same output.
 	 */
 	#keys: Set<string> | undefined;
+	#keysLoading?: Promise<Set<string>>;
+	/** entries written before #loadSizes completes, merged when it finishes */
+	#recent = new Map<string, number>();
+	#recentBytes = 0;
+	#evicting?: Promise<void>;
+	#epoch = 0;
 	async #absent(url: string): Promise<boolean> {
 		if (!this.#index) {
-			if (!this.#loading)
-				void this.#open()
-					.then((store) => (store ? this.#load(store) : undefined))
-					.catch(() => {});
-			if (!this.#keys) return false;
+			if (this.#recent.has(url)) return false;
+			if (!this.#keys) {
+				if (!this.#keysLoading)
+					void this.#open()
+						.then((store) => (store ? this.#loadKeys(store) : undefined))
+						.catch(() => {});
+				return false;
+			}
 			if (this.#keys.has(url)) return false;
 			try {
-				return !this.#keys.has(new URL(url).href);
+				const href = new URL(url).href;
+				return !this.#keys.has(href) && !this.#recent.has(href);
 			} catch (error) {
 				return false;
 			}
@@ -299,10 +304,29 @@ export class RewriteCache {
 			return false;
 		}
 	}
-	#load(store: Cache): Promise<Map<string, number>> {
-		return (this.#loading ??= (async () => {
+	#loadKeys(store: Cache): Promise<Set<string>> {
+		if (this.#keys) return Promise.resolve(this.#keys);
+		if (this.#keysLoading) return this.#keysLoading;
+		const epoch = this.#epoch;
+		return (this.#keysLoading = (async () => {
 			const keys = await store.keys();
-			this.#keys = new Set(keys.map((k) => k.url));
+			const set = new Set(keys.map((k) => k.url));
+			for (const url of this.#recent.keys()) set.add(url);
+			if (this.#epoch === epoch && !this.#index) {
+				this.#keys = set;
+			}
+			return set;
+		})().catch((error) => {
+			if (this.#epoch === epoch) this.#keysLoading = undefined;
+			throw error;
+		}));
+	}
+	#loadSizes(store: Cache): Promise<Map<string, number>> {
+		if (this.#index) return Promise.resolve(this.#index);
+		if (this.#loading) return this.#loading;
+		const epoch = this.#epoch;
+		return (this.#loading = (async () => {
+			const keys = await store.keys();
 			const sizes: number[] = new Array(keys.length).fill(0);
 			let cursor = 0;
 			const workers = Array.from(
@@ -317,48 +341,92 @@ export class RewriteCache {
 			);
 			await Promise.all(workers);
 			const entries = new Map<string, number>();
-			this.#total = 0;
+			let total = 0;
 			for (let i = 0; i < keys.length; i++) {
 				entries.set(keys[i].url, sizes[i]);
-				this.#total += sizes[i];
+				total += sizes[i];
 			}
-			this.#index = entries;
-			this.#keys = undefined;
+			for (const [url, size] of this.#recent) {
+				total -= entries.get(url) ?? 0;
+				entries.delete(url);
+				entries.set(url, size);
+				total += size;
+			}
+			if (this.#epoch === epoch) {
+				this.#recent.clear();
+				this.#recentBytes = 0;
+				this.#total = total;
+				this.#index = entries;
+				this.#keys = undefined;
+				this.#keysLoading = undefined;
+			}
 			return entries;
 		})().catch((error) => {
-			this.#loading = undefined;
+			if (this.#epoch === epoch) this.#loading = undefined;
 			throw error;
 		}));
 	}
 	#total = 0;
+	#scheduleEvict(store: Cache, keepUrl?: string): void {
+		if (this.#evicting) return;
+		const epoch = this.#epoch;
+		this.#evicting = (async () => {
+			try {
+				const sizes = this.#index ?? (await this.#loadSizes(store));
+				if (this.#epoch !== epoch) return;
+				const marker = this.#request(GENERATION).url;
+				for (const [url, kept] of sizes) {
+					if (this.#epoch !== epoch) return;
+					if (sizes.size <= LIMIT && this.#total <= TOTAL_LIMIT) break;
+					if (url === keepUrl || url === marker) continue;
+					sizes.delete(url);
+					this.#keys?.delete(url);
+					this.#total -= kept;
+					await store.delete(url).catch(() => {});
+				}
+			} catch {
+				// background eviction never throws unhandled rejections
+			} finally {
+				if (this.#epoch === epoch) this.#evicting = undefined;
+			}
+		})();
+	}
 	async #put(request: Request, response: Response, size: number) {
 		if (size > ENTRY_LIMIT) return;
 		try {
 			const store = await this.#open();
 			if (!store) return;
-			const sizes = await this.#load(store);
 			try {
 				await store.put(request, response);
 			} catch (putError) {
 				if (isQuotaExceededError(putError)) {
-					await this.#evictHalf(store, sizes);
+					await this.#evictHalf(store);
 				}
 				return;
 			}
-			// put again, it is the newest
-			this.#total -= sizes.get(request.url) ?? 0;
-			sizes.delete(request.url);
-			sizes.set(request.url, size);
-			this.#keys?.add(request.url);
-			this.#total += size;
-			const marker = this.#request(GENERATION).url;
-			for (const [url, kept] of sizes) {
-				if (sizes.size <= LIMIT && this.#total <= TOTAL_LIMIT) break;
-				if (url === request.url || url === marker) continue;
-				sizes.delete(url);
-				this.#keys?.delete(url);
-				this.#total -= kept;
-				await store.delete(url);
+			if (this.#index) {
+				// put again, it is the newest
+				this.#total -= this.#index.get(request.url) ?? 0;
+				this.#index.delete(request.url);
+				this.#index.set(request.url, size);
+				this.#total += size;
+			} else {
+				this.#keys?.add(request.url);
+				const prev = this.#recent.get(request.url);
+				if (prev !== undefined) {
+					this.#recentBytes -= prev;
+					this.#recent.delete(request.url);
+				}
+				this.#recent.set(request.url, size);
+				this.#recentBytes += size;
+			}
+			if (
+				(this.#keys?.size ?? 0) > LIMIT ||
+				this.#recentBytes >= RECENT_EVICT_THRESHOLD ||
+				(this.#index !== undefined &&
+					(this.#index.size > LIMIT || this.#total > TOTAL_LIMIT))
+			) {
+				this.#scheduleEvict(store, request.url);
 			}
 		} catch (error) {
 			// a full or unavailable store: the output is simply not kept
@@ -371,7 +439,7 @@ export class RewriteCache {
 		try {
 			const store = existingStore ?? (await this.#open());
 			if (!store) return;
-			const sizes = existingSizes ?? (await this.#load(store));
+			const sizes = existingSizes ?? (await this.#loadSizes(store));
 			const marker = this.#request(GENERATION).url;
 			const toDrop = Math.max(1, Math.ceil(sizes.size / 2));
 			let dropped = 0;
@@ -392,10 +460,21 @@ export class RewriteCache {
 		try {
 			const store = await this.#open();
 			if (!store) return;
-			const sizes = await this.#load(store);
-			if (!sizes.has(url)) return;
-			this.#total -= sizes.get(url) ?? 0;
-			sizes.delete(url);
+			if (this.#index) {
+				if (!this.#index.has(url)) return;
+				this.#total -= this.#index.get(url) ?? 0;
+				this.#index.delete(url);
+				this.#keys?.delete(url);
+				await store.delete(url);
+				return;
+			}
+			const recentSize = this.#recent.get(url);
+			if (recentSize !== undefined) {
+				this.#recentBytes -= recentSize;
+				this.#recent.delete(url);
+			} else if (this.#keys && !this.#keys.has(url)) {
+				return;
+			}
 			this.#keys?.delete(url);
 			await store.delete(url);
 		} catch (error) {
@@ -436,11 +515,16 @@ export class RewriteCache {
 		}
 	}
 	async clear(): Promise<void> {
+		this.#epoch++;
 		this.#store = undefined;
+		this.#keysLoading = undefined;
 		this.#loading = undefined;
 		this.#index = undefined;
 		this.#keys = undefined;
+		this.#recent.clear();
+		this.#recentBytes = 0;
 		this.#total = 0;
+		this.#evicting = undefined;
 		if (typeof caches !== 'undefined') {
 			await caches.delete(storeName(STORE)).catch(() => {});
 		}

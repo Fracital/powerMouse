@@ -2403,7 +2403,7 @@ function queueDeferredSwUpdate(reg) {
 		deferredSwUpdate = reg;
 		return;
 	}
-	booted.then(
+	booted?.then(
 		() => scheduleDeferredSwUpdate(reg),
 		() => scheduleDeferredSwUpdate(reg),
 	);
@@ -4406,7 +4406,7 @@ async function navigate(
 		omni.url.value = url;
 		setStatus('Loading…');
 		while (switchingPromise) await switchingPromise.catch(() => {});
-		await booted.catch(() => {});
+		if (booted) await booted.catch(() => {});
 		if (!controller) await ensureController();
 		if (!controller) return; // boot/switch failed; the status line says why
 		if (browser.classList.contains('hidden')) return; // the user went home
@@ -4420,7 +4420,7 @@ async function navigate(
 			userNavigatedDuringSwitch = true;
 		}
 		while (switchingPromise) await switchingPromise.catch(() => {});
-		await booted.catch(() => {});
+		if (booted) await booted.catch(() => {});
 		if (!controller) return;
 		if (!into) {
 			into = newTab || !activeTab ? createTab(0, at, { fromAd }) : activeTab;
@@ -11095,10 +11095,12 @@ function launchApp(href) {
 			: focusHomeAddress();
 	if (asked === 'settings') return openShieldsPage('settings');
 	if (asked === 'extensions')
-		return booted.then(
-			() => openExtensionsPage(),
-			() => {},
-		);
+		return booted
+			? booted.then(
+					() => openExtensionsPage(),
+					() => {},
+				)
+			: Promise.resolve();
 	// a share: its URL, else the first URL in its text, else the text
 	const text = query.get('text') ?? '';
 	const shared =
@@ -12372,10 +12374,10 @@ function themeSwatch(theme) {
 	const swatch = element('span', 'spThemeSwatch');
 	swatch.setAttribute('aria-hidden', 'true');
 	const builtinPreview = (id) =>
-		PMTheme.list().find((other) => other.id === id).preview;
+		globalThis.PMTheme?.list?.().find((other) => other.id === id)?.preview;
 	const halves =
 		theme.id === 'system'
-			? [builtinPreview('light'), builtinPreview('dark')]
+			? [builtinPreview('light'), builtinPreview('dark')].filter(Boolean)
 			: [
 					theme.preview ?? {
 						frame: theme.tokens.frame,
@@ -12417,11 +12419,12 @@ function themeNote(theme) {
 }
 
 function renderThemes(focusId = null) {
+	const themes = globalThis.PMTheme;
 	const box = shieldsPage.querySelector('#spThemes');
-	if (!box) return;
-	const chosen = PMTheme.current().id;
+	if (!box || !themes) return;
+	const chosen = themes.current().id;
 	box.replaceChildren();
-	for (const theme of PMTheme.list()) {
+	for (const theme of themes.list()) {
 		const row = element('div', 'spTheme');
 		const pick = element('button', 'spThemePick');
 		pick.type = 'button';
@@ -12436,7 +12439,7 @@ function renderThemes(focusId = null) {
 		);
 		pick.append(themeSwatch(theme), text, element('span', 'spThemeMark'));
 		// the change event redraws the list, the focus on the chosen one
-		pick.addEventListener('click', () => PMTheme.apply(theme.id));
+		pick.addEventListener('click', () => themes.apply(theme.id));
 		row.append(pick);
 		if (theme.source !== 'builtin') {
 			const remove = element('button', 'spBtn ghost spThemeRemove', 'Remove');
@@ -12450,9 +12453,9 @@ function renderThemes(focusId = null) {
 					await Promise.resolve()
 						.then(() => extApi().remove(theme.extensionId))
 						.catch(() => {});
-				await PMTheme.remove(theme.id);
+				await themes.remove(theme.id);
 				setShieldsPageStatus(`Removed ${theme.name}.`);
-				renderThemes(PMTheme.current().id);
+				renderThemes(themes.current().id);
 			});
 			row.append(remove);
 		}
@@ -12474,15 +12477,20 @@ const PAGE_MODES = [
 ];
 
 function pageModeNote(mode) {
-	if (mode === 'theme')
-		return `Light or dark as the theme is (${PMTheme.current().scheme} now)`;
+	if (mode === 'theme') {
+		const scheme = globalThis.PMTheme?.current?.()?.scheme;
+		return scheme
+			? `Light or dark as the theme is (${scheme} now)`
+			: 'Light or dark as the theme is';
+	}
 	return `Pages are shown ${mode}, whatever the theme`;
 }
 
 function renderPageModes(focusMode = null) {
+	const themes = globalThis.PMTheme;
 	const box = shieldsPage.querySelector('#spPageModes');
-	if (!box) return;
-	const chosen = PMTheme.pageMode();
+	if (!box || !themes) return;
+	const chosen = themes.pageMode();
 	box.replaceChildren();
 	for (const [mode, name] of PAGE_MODES) {
 		const pick = element('button', 'spThemePick spModePick');
@@ -12497,7 +12505,7 @@ function renderPageModes(focusMode = null) {
 			element('span', 'spRowSub', pageModeNote(mode)),
 		);
 		pick.append(text, element('span', 'spThemeMark'));
-		pick.addEventListener('click', () => PMTheme.setPageMode(mode));
+		pick.addEventListener('click', () => themes.setPageMode(mode));
 		box.append(pick);
 	}
 	if (focusMode)
@@ -13010,7 +13018,7 @@ function renderConnectionSettings(selectedMode) {
 
 // another window, Follow system or an install changed the theme: the open
 // picker follows
-PMTheme.addEventListener('change', () => {
+globalThis.PMTheme?.addEventListener?.('change', () => {
 	if (shieldsPageOpen() && shieldsPage.dataset.view === 'settings') {
 		const inside = shieldsPage.contains(document.activeElement);
 		const focused = document.activeElement?.dataset ?? {};
