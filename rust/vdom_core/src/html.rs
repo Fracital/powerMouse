@@ -162,8 +162,29 @@ pub fn tokenize_html(input: &str) -> Vec<u8> {
 			continue;
 		}
 
-		// Other <!...> declarations or <?...> processing instructions: skip to '>'.
-		if i + 1 < n && (bytes[i + 1] == b'!' || bytes[i + 1] == b'?') {
+		// Bogus comment: <?...>
+		// Per HTML5 §13.2.5.43 (bogus comment state), `<?...>` produces a
+		// Comment token whose data includes the leading `?`. Lit's ChildPart
+		// template marker relies on `<?lit$...$>`.
+		if i + 1 < n && bytes[i + 1] == b'?' {
+			flush_text(&mut out, &mut token_count, text_start, i);
+			let content_start = i + 1;
+			let mut p = i + 2;
+			while p < n && bytes[p] != b'>' {
+				p += 1;
+			}
+			let content_end = p;
+			out.push(TOK_COMMENT);
+			push_u32(&mut out, (content_end - content_start) as u32);
+			out.extend_from_slice(&bytes[content_start..content_end]);
+			token_count = token_count.saturating_add(1);
+			i = if p < n { p + 1 } else { n };
+			text_start = i;
+			continue;
+		}
+
+		// Other <!...> declarations: skip to '>'.
+		if i + 1 < n && bytes[i + 1] == b'!' {
 			flush_text(&mut out, &mut token_count, text_start, i);
 			let mut p = i + 2;
 			while p < n && bytes[p] != b'>' {

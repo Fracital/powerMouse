@@ -101,6 +101,10 @@ import {
 } from './WorkerGraphicsMediaApis';
 import {
 	isWidgetBridgeEnvelope,
+	isWidgetPortLike,
+	matchesTargetOrigin,
+	parsePostMessageArgs,
+	safeCloneWidgetPayload,
 	WIDGET_BRIDGE_KIND,
 	WidgetPostMessageRelay,
 } from './workerWidgetBridge';
@@ -5532,6 +5536,7 @@ export class VdomWorkerRuntime {
 				this.send(
 					WIRE_OP.CUSTOM,
 					{
+						kind: observe ? 'OBSERVE_LAYOUT' : 'UNOBSERVE_LAYOUT',
 						type: observe ? 'OBSERVE_LAYOUT' : 'UNOBSERVE_LAYOUT',
 						nodeId,
 					},
@@ -5672,6 +5677,8 @@ export class VdomWorkerRuntime {
 			this.installMatchMedia(g);
 			this.installAdoptedStyleSheetsBridge(g);
 			this.installLinkRelListSupportsPatch();
+			this.installPostMessageTransferPatch(g);
+			this.installSameOriginDocumentAdoptionPatch(g);
 			if (this.origin === CHROME_WEB_STORE_ORIGIN) {
 				this.installWebStoreApi(g);
 			}
@@ -6207,6 +6214,201 @@ export class VdomWorkerRuntime {
 
 	private installLinkRelListSupportsPatch(): void {
 		// Handled natively in VirtualAttributeTokenList.supports() for rel attributes.
+	}
+
+	/**
+	 * Preserves transferred MessagePorts on same-window `window.postMessage(data,
+	 * targetOriginOrOptions, transfer)` calls. `WorkerDomBridge`'s default
+	 * `postMessage` drops the 3rd `transfer` argument (and `options.transfer`),
+	 * leaving `event.ports[0]` undefined for scripts that transfer a MessagePort
+	 * (e.g. Google Sodar / ad frames on BBC News and ESPN).
+	 */
+	private installPostMessageTransferPatch(g: Record<string, unknown>): void {
+		const origPostMessage = g.postMessage;
+		if (typeof origPostMessage !== 'function') return;
+		const dispatchWithTransfer = (
+			data: unknown,
+			targetOriginOrOptions:
+				string | { targetOrigin?: string; transfer?: readonly unknown[] },
+			transfer?: readonly unknown[],
+		): void => {
+			const parsed = parsePostMessageArgs(targetOriginOrOptions, transfer);
+			const ports = parsed.transfer.filter(isWidgetPortLike);
+			const cloned = safeCloneWidgetPayload(data);
+			const resolvedTargetOrigin = parsed.targetOrigin || '*';
+			if (!this.isChildFrame && !this.disposed) {
+				this.send(
+					WIRE_OP.CUSTOM,
+					{
+						kind: 'FRAME_MESSAGE',
+						type: 'FRAME_MESSAGE',
+						tabId: this.tabId,
+						data: cloned,
+						targetOrigin: resolvedTargetOrigin,
+					},
+					'STOMP_FRAME_MESSAGE',
+				);
+			}
+			const sent = this.postToPeer('host', cloned, resolvedTargetOrigin);
+			if (
+				!sent &&
+				this.domBridge &&
+				matchesTargetOrigin(resolvedTargetOrigin, this.origin, this.origin)
+			) {
+				this.domBridge.dispatchMessage(
+					cloned,
+					this.origin,
+					this.windowObject ?? g,
+					ports,
+				);
+			}
+		};
+		const patchedPostMessage = markNative(
+			function postMessage(
+				this: unknown,
+				data: unknown,
+				targetOriginOrOptions:
+					| string
+					| { targetOrigin?: string; transfer?: readonly unknown[] } = '*',
+				transfer?: readonly unknown[],
+			): void {
+				const hasTransfer =
+					(Array.isArray(transfer) && transfer.length > 0) ||
+					(targetOriginOrOptions !== null &&
+						typeof targetOriginOrOptions === 'object' &&
+						Array.isArray(targetOriginOrOptions.transfer) &&
+						targetOriginOrOptions.transfer.length > 0);
+				if (!hasTransfer) {
+					(
+						origPostMessage as (
+							d: unknown,
+							t?:
+								| string
+								| { targetOrigin?: string; transfer?: readonly unknown[] },
+						) => void
+					).call(this, data, targetOriginOrOptions);
+					return;
+				}
+				dispatchWithTransfer(data, targetOriginOrOptions, transfer);
+			},
+			'postMessage',
+			2,
+		);
+		Object.defineProperty(g, 'postMessage', {
+			value: patchedPostMessage,
+			writable: true,
+			enumerable: true,
+			configurable: true,
+		});
+	}
+
+	/**
+	 * Links same-origin `VirtualDocument` instances created for `<iframe>`
+	 * `contentDocument` / `contentWindow.document` and `window.open()` popups to
+	 * `this.doc` via `_inertParentDoc`, so DOM insertion (`appendChild` /
+	 * `insertBefore`) adopts same-origin nodes per DOM Standard §4.2.4 instead of
+	 * throwing `Cross-document node access denied`.
+	 */
+	private installSameOriginDocumentAdoptionPatch(
+		g: Record<string, unknown>,
+	): void {
+		const linkSameOriginDoc = (candidate: unknown): void => {
+			if (
+				!(candidate instanceof VirtualDocument) ||
+				!this.doc ||
+				candidate === this.doc ||
+				candidate._inertParentDoc
+			) {
+				return;
+			}
+			let cursor: VirtualDocument | null = this.doc;
+			while (cursor) {
+				if (cursor === candidate) return;
+				cursor = cursor._inertParentDoc;
+			}
+			candidate._inertParentDoc = this.doc;
+		};
+
+		const iframeCtor = g.HTMLIFrameElement as
+			{ prototype?: Record<string, unknown> } | undefined;
+		const iframeProto = iframeCtor?.prototype;
+		if (iframeProto && typeof iframeProto === 'object') {
+			const contentDocDesc = Object.getOwnPropertyDescriptor(
+				iframeProto,
+				'contentDocument',
+			);
+			if (contentDocDesc?.get && contentDocDesc.configurable !== false) {
+				const origGet = contentDocDesc.get;
+				Object.defineProperty(iframeProto, 'contentDocument', {
+					configurable: true,
+					enumerable: contentDocDesc.enumerable ?? true,
+					get: markNative(
+						function contentDocument(this: unknown): unknown {
+							const doc = origGet.call(this);
+							linkSameOriginDoc(doc);
+							return doc;
+						},
+						'get contentDocument',
+						0,
+					),
+				});
+			}
+
+			const contentWinDesc = Object.getOwnPropertyDescriptor(
+				iframeProto,
+				'contentWindow',
+			);
+			if (contentWinDesc?.get && contentWinDesc.configurable !== false) {
+				const origGet = contentWinDesc.get;
+				Object.defineProperty(iframeProto, 'contentWindow', {
+					configurable: true,
+					enumerable: contentWinDesc.enumerable ?? true,
+					get: markNative(
+						function contentWindow(this: unknown): unknown {
+							const win = origGet.call(this);
+							if (win && typeof win === 'object') {
+								try {
+									linkSameOriginDoc((win as { document?: unknown }).document);
+								} catch {
+									// Cross-origin contentWindow.document throws SecurityError; preserve isolation.
+								}
+							}
+							return win;
+						},
+						'get contentWindow',
+						0,
+					),
+				});
+			}
+		}
+
+		const origOpen = g.open;
+		if (typeof origOpen === 'function') {
+			const wrappedOpen = markNative(
+				function open(this: unknown, ...args: unknown[]): unknown {
+					const win = (origOpen as (...a: unknown[]) => unknown).apply(
+						this,
+						args,
+					);
+					if (win && typeof win === 'object') {
+						try {
+							linkSameOriginDoc((win as { document?: unknown }).document);
+						} catch {
+							// Cross-origin popup document throws SecurityError; preserve isolation.
+						}
+					}
+					return win;
+				},
+				'open',
+				3,
+			);
+			Object.defineProperty(g, 'open', {
+				value: wrappedOpen,
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
+		}
 	}
 
 	private installWebStoreApi(g: Record<string, unknown>): void {
@@ -8457,6 +8659,7 @@ export class VdomWorkerRuntime {
 				this.send(
 					WIRE_OP.CUSTOM,
 					{
+						kind: 'OBSERVE_LAYOUT',
 						type: 'OBSERVE_LAYOUT',
 						nodeId: el.nodeId,
 					},

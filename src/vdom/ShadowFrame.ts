@@ -7205,7 +7205,8 @@ export class ShadowFrame {
 				});
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
-				decoded.payload?.kind === 'OBSERVE_LAYOUT'
+				(decoded.payload?.kind === 'OBSERVE_LAYOUT' ||
+					decoded.payload?.type === 'OBSERVE_LAYOUT')
 			) {
 				const obsNodeId = Number(decoded.payload.nodeId);
 				if (Number.isFinite(obsNodeId) && obsNodeId > 0) {
@@ -7214,7 +7215,8 @@ export class ShadowFrame {
 				childViewport.flush();
 			} else if (
 				decoded.opcode === WIRE_OP.CUSTOM &&
-				decoded.payload?.kind === 'UNOBSERVE_LAYOUT'
+				(decoded.payload?.kind === 'UNOBSERVE_LAYOUT' ||
+					decoded.payload?.type === 'UNOBSERVE_LAYOUT')
 			) {
 				const obsNodeId = Number(decoded.payload.nodeId);
 				if (Number.isFinite(obsNodeId) && obsNodeId > 0) {

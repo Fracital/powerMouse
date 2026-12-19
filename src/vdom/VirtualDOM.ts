@@ -527,6 +527,10 @@ function retargetForCurrentTarget(
 }
 
 const EVENT_TARGET_ALIASES = new WeakMap<object, VirtualEventTarget>();
+const EVENT_LISTENERS_MAP = new WeakMap<
+	VirtualEventTarget,
+	Map<string, ListenerEntry[]>
+>();
 
 function resolveEventTarget(raw: unknown): VirtualEventTarget | null {
 	if (
@@ -549,7 +553,6 @@ function resolveEventTarget(raw: unknown): VirtualEventTarget | null {
 export class VirtualEventTarget {
 	/** @internal */
 	readonly _hasOwnListenerSlot = true;
-	private listeners: Map<string, ListenerEntry[]> | null = null;
 	/** @internal */
 	_stackUrlProvider: (() => string) | null = null;
 	/** @internal */
@@ -602,11 +605,15 @@ export class VirtualEventTarget {
 		const once = typeof options === 'object' && Boolean(options?.once);
 		const passive = typeof options === 'object' && Boolean(options?.passive);
 
-		if (!self.listeners) self.listeners = new Map();
-		let list = self.listeners.get(type);
+		let listenersMap = EVENT_LISTENERS_MAP.get(self);
+		if (!listenersMap) {
+			listenersMap = new Map();
+			EVENT_LISTENERS_MAP.set(self, listenersMap);
+		}
+		let list = listenersMap.get(type);
 		if (!list) {
 			list = [];
-			self.listeners.set(type, list);
+			listenersMap.set(type, list);
 		}
 		for (let i = 0; i < list.length; i++) {
 			if (list[i].listener === listener && list[i].capture === capture) {
@@ -631,15 +638,16 @@ export class VirtualEventTarget {
 		options?: boolean | { capture?: boolean },
 	): void {
 		const self = resolveEventTarget(this);
-		if (!self || !listener || !self.listeners) return;
-		const list = self.listeners.get(type);
+		const listenersMap = self ? EVENT_LISTENERS_MAP.get(self) : undefined;
+		if (!self || !listener || !listenersMap) return;
+		const list = listenersMap.get(type);
 		if (!list) return;
 		const capture =
 			typeof options === 'boolean' ? options : Boolean(options?.capture);
 		for (let i = 0; i < list.length; i++) {
 			if (list[i].listener === listener && list[i].capture === capture) {
 				list.splice(i, 1);
-				if (list.length === 0) self.listeners.delete(type);
+				if (list.length === 0) listenersMap.delete(type);
 				return;
 			}
 		}
@@ -667,8 +675,9 @@ export class VirtualEventTarget {
 			once: boolean;
 			passive: boolean;
 		}> = [];
-		if (self?.listeners) {
-			for (const [type, list] of self.listeners.entries()) {
+		const listenersMap = self ? EVENT_LISTENERS_MAP.get(self) : undefined;
+		if (listenersMap) {
+			for (const [type, list] of listenersMap.entries()) {
 				for (const entry of list) {
 					out.push({
 						type,
@@ -685,8 +694,11 @@ export class VirtualEventTarget {
 
 	/** @internal */
 	_clearListeners(): void {
-		this.listeners?.clear();
-		this.listeners = null;
+		const listenersMap = EVENT_LISTENERS_MAP.get(this);
+		if (listenersMap) {
+			listenersMap.clear();
+			EVENT_LISTENERS_MAP.delete(this);
+		}
 		this._eventHandlers?.clear();
 		this._eventHandlers = null;
 	}
@@ -727,7 +739,7 @@ export class VirtualEventTarget {
 
 	/** @internal */
 	_invokeListeners(event: VirtualEvent, phase: number): void {
-		const list = this.listeners?.get(event.type);
+		const list = EVENT_LISTENERS_MAP.get(this)?.get(event.type);
 		const inlineHandler =
 			phase !== EVENT_PHASE.CAPTURING_PHASE
 				? this._getEventHandler(event.type)
@@ -6415,6 +6427,18 @@ export class VirtualDocument extends VirtualNode {
 		if (el._isCustomElementDefined) return;
 		el._isCustomElementDefined = true;
 		if (el.nodeId > 0) {
+			// Direct custom-element construction (`new MyEl()` via `BridgeHTMLElement`)
+			// allocates a nodeId without going through `createElement`, so register it
+			// and emit `createElement` before `customElementDefined` / `attachShadow` /
+			// `appendChild` mutations reference this nodeId on the host.
+			if (!this.getNodeById(el.nodeId)) {
+				this.registerDetachedNode(el);
+				this._emitMutation({
+					kind: 'createElement',
+					nodeId: el.nodeId,
+					tagName: el.localName,
+				});
+			}
 			this._emitMutation({
 				kind: 'customElementDefined',
 				nodeId: el.nodeId,
@@ -8141,7 +8165,6 @@ function parseHTMLInto(
 	if (
 		len >= WASM_TOKENIZE_MIN_CHARS &&
 		contextNamespace !== SVG_NS &&
-		!html.includes('<?') &&
 		isVdomCoreWasmReady()
 	) {
 		const tokenBuf = tokenizeHtmlWasm(html);

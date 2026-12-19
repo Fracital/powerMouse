@@ -97,7 +97,7 @@ import {
 	VirtualSVGTextElement,
 	VirtualSVGUseElement,
 } from './mdnWebGlSvg';
-import type { LayoutGeometryCache } from './MutationRing';
+import type { LayoutGeometryCache, NodeGeometry } from './MutationRing';
 import {
 	installNativeToString,
 	markNative,
@@ -158,6 +158,9 @@ import {
 	type WorkerMediaBridge,
 } from './WorkerGraphicsMediaApis';
 import { installWorkerPlatformApis } from './WorkerPlatformApis';
+
+const overflowGeometryCaches = new WeakSet<LayoutGeometryCache>();
+const MAX_OVERFLOW_GEOMETRY_ENTRIES = 16384;
 
 export interface WorkerNavigateInfo {
 	method?: string;
@@ -3958,8 +3961,53 @@ export function installWorkerDomGlobals(
 	> | null = null;
 	let dirtyLayoutNodes: Set<number> | null = null;
 	let trackedLayoutVersion = doc._layoutMutationVersion;
+	let overflowGeometryMap: Map<number, NodeGeometry> | null = null;
 	if (options.syncLayout || options.geometryCache) {
 		const cache = options.geometryCache ?? null;
+		// LayoutGeometryCache defaults to 4096 fixed slots and silently drops
+		// writes / returns null for any nodeId >= maxNodes. Large SPAs (such as
+		// YouTube Home -> Shorts SPA where #shorts-player, <video>, and PFP
+		// <img> nodes exceed nodeId 4096) need full geometry retention for
+		// getBoundingClientRect / offsetWidth / ResizeObserver / IntersectionObserver.
+		if (cache && !cache.isShared && !overflowGeometryCaches.has(cache)) {
+			overflowGeometryCaches.add(cache);
+			const overflow = new Map<number, NodeGeometry>();
+			overflowGeometryMap = overflow;
+			const origWrite = cache.writeGeometry.bind(cache);
+			const origRead = cache.readGeometry.bind(cache);
+			const origClear = cache.clearGeometry.bind(cache);
+			cache.writeGeometry = (nodeId: number, geom: NodeGeometry): boolean => {
+				if (!Number.isFinite(nodeId) || nodeId < 0) return false;
+				if (origWrite(nodeId, geom)) return true;
+				if (
+					!overflow.has(nodeId) &&
+					overflow.size >= MAX_OVERFLOW_GEOMETRY_ENTRIES
+				) {
+					const oldest = overflow.keys().next().value;
+					if (oldest !== undefined) overflow.delete(oldest);
+				}
+				overflow.set(nodeId, {
+					x: geom.x,
+					y: geom.y,
+					width: geom.width,
+					height: geom.height,
+					scrollTop: geom.scrollTop,
+					scrollLeft: geom.scrollLeft,
+				});
+				return true;
+			};
+			cache.readGeometry = (nodeId: number): NodeGeometry | null => {
+				if (!Number.isFinite(nodeId) || nodeId < 0) return null;
+				const direct = origRead(nodeId);
+				if (direct !== null) return direct;
+				const hit = overflow.get(nodeId);
+				return hit ? { ...hit } : null;
+			};
+			cache.clearGeometry = (nodeId: number): void => {
+				origClear(nodeId);
+				overflow.delete(nodeId);
+			};
+		}
 		const syncLayout = options.syncLayout ?? null;
 		const getExtendedLayout = options.getExtendedLayout ?? null;
 		const mergeExtendedLayout = (
@@ -13418,6 +13466,8 @@ export function installWorkerDomGlobals(
 			}
 			ownedFrameWindowKeys.clear();
 			objectUrlBlobs.clear();
+			overflowGeometryMap?.clear();
+			overflowGeometryMap = null;
 			for (const bitmap of ownedImageBitmaps) {
 				try {
 					bitmap.close();
