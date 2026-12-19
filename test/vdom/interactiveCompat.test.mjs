@@ -217,7 +217,7 @@ test('PowerMouse UI: hover-expanding submenus, diagonal-path grace, CSS highligh
 
 	// Deliverable 1 & 2 JS wiring checks.
 	assert.match(mainJs, /const WORKER_MODE_KEY = 'stomp-demo:worker-mode'/);
-	assert.match(mainJs, /UI_STORAGE\.getItem\(WORKER_MODE_KEY\)/);
+	assert.match(mainJs, /return CFG\.renderMode === 'shadow'/);
 	assert.match(mainJs, /UI_STORAGE\.setItem\(WORKER_MODE_KEY/);
 	assert.match(mainJs, /workerModeToggle\.checked = isShadowEngine\(\)/);
 	assert.match(mainJs, /switchWorkerMode\(workerModeToggle\.checked\)/);

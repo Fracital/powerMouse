@@ -2,7 +2,7 @@ import type { IDBPDatabase } from 'idb';
 import { potentiallyTrustworthy } from '../mixedContent';
 import { openStoreDB } from '../storeDB';
 import type { ClientHintsReport } from '../transport/messages';
-import type { UserAgentIdentity } from '../userAgent';
+import { normalizeHeadlessBrand, type UserAgentIdentity } from '../userAgent';
 import {
 	ENABLED_FOR_ALL,
 	HINT_FEATURES,
@@ -932,7 +932,10 @@ const sfString = (value: string) =>
 const sfBoolean = (value: boolean) => (value ? '?1' : '?0');
 const brandList = (brands: { brand: string; version: string }[]) =>
 	brands
-		.map(({ brand, version }) => `${sfString(brand)};v=${sfString(version)}`)
+		.map(
+			({ brand, version }) =>
+				`${sfString(normalizeHeadlessBrand(brand))};v=${sfString(version)}`,
+		)
 		.join(', ');
 
 /** what a request to a document's subresource or a navigation carries */
@@ -1018,7 +1021,12 @@ export async function applyClientHints(
 	const deviceMemory = (navigator as Navigator & { deviceMemory?: number })
 		.deviceMemory;
 	const values: Record<string, string | null> = {
-		'sec-ch-ua': browserUA ?? (ua ? brandList(ua.brands) : null),
+		'sec-ch-ua':
+			browserUA !== null
+				? normalizeHeadlessBrand(browserUA)
+				: ua
+					? brandList(ua.brands)
+					: null,
 		'sec-ch-ua-mobile': browserMobile ?? (ua ? sfBoolean(ua.mobile) : null),
 		'sec-ch-ua-platform':
 			browserPlatform ?? (ua ? sfString(ua.platform) : null),

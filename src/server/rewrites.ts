@@ -218,7 +218,11 @@ import {
 	type ResponseFacts,
 } from '../transport/responseFacts';
 import { fragmentOf, queryOf, withQuery } from '../urlShape';
-import { userAgentIdentity, type UserAgentIdentity } from '../userAgent';
+import {
+	normalizeHeadlessUA,
+	userAgentIdentity,
+	type UserAgentIdentity,
+} from '../userAgent';
 import { BUILD, REWRITE_GENERATION } from '../version';
 import { contextText, isLinkRoute, LINK_SEGMENT, linkRoute } from '../visited';
 import { rewriteBytesInWasm } from '../wasm/rewriteBytes';
@@ -2230,7 +2234,7 @@ function genericForward(
 
 		requestHeaders.set(
 			'user-agent',
-			rewriter.identity?.userAgent ?? navigator.userAgent,
+			rewriter.identity?.userAgent ?? normalizeHeadlessUA(navigator.userAgent),
 		);
 		// the browser's network stack adds it after this worker, so no request
 		// here carries it: from the user's languages, as Chrome writes it. One

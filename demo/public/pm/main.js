@@ -279,6 +279,32 @@ const JUST_CALL = DIALING_WANTED && !DIAL_FALLBACK;
 // (STOMP_DIAL_DIRECTORY), unless the host named a call page itself
 // what the page keeps of its own (settings, bookmarks, history): in Tor
 // mode this page's, read through to the normal mode's (pm/profile.js)
+const PMProfile =
+	globalThis.PMProfile ||
+	(globalThis.PMProfile = Object.freeze({
+		id: '',
+		tor: false,
+		continuing: false,
+		storage: (() => {
+			try {
+				return localStorage;
+			} catch {
+				return {
+					getItem: () => null,
+					setItem() {},
+					removeItem() {},
+					clear() {},
+					key: () => null,
+					length: 0,
+				};
+			}
+		})(),
+		setTor: () => false,
+		sessionKey: (k) => k,
+		storeName: (k) => k,
+		TOR_KEY: 'stomp-demo:tor',
+		TAB_KEY: 'stomp-demo:tab-tor',
+	}));
 let UI_STORAGE = PMProfile.storage;
 function safeStorageSet(storage, key, value) {
 	try {
@@ -328,21 +354,15 @@ function safeStorageSet(storage, key, value) {
 		}
 	}
 }
-// Worker mode is stored in the same PMProfile.storage settings store as
-// theme, adblock, and transport (never leaked into the browser URL).
+// Interactive tabs default to classic iframe mode (`controller.createFrame`),
+// ignoring stale persisted worker-mode keys unless an explicit opt-in is passed
+// (`CFG.renderMode === 'shadow'` or `?engine=shadow`).
 const WORKER_MODE_KEY = 'stomp-demo:worker-mode';
 const LEGACY_WORKER_MODE_KEY = 'pm:workerMode';
 let WORKER_MODE = (() => {
 	try {
-		const raw = UI_STORAGE.getItem(WORKER_MODE_KEY);
-		if (raw === '1') return true;
-		if (raw === '0') return false;
-		const legacy = UI_STORAGE.getItem(LEGACY_WORKER_MODE_KEY);
-		if (legacy === '1' || legacy === '0') {
-			UI_STORAGE.setItem(WORKER_MODE_KEY, legacy);
-			UI_STORAGE.removeItem(LEGACY_WORKER_MODE_KEY);
-			return legacy === '1';
-		}
+		if (new URLSearchParams(location.search).get('engine') === 'shadow')
+			return true;
 	} catch {}
 	return CFG.renderMode === 'shadow';
 })();

@@ -680,7 +680,7 @@ describe('Zero-Service-Worker Worker mode and live teardown', () => {
 
 		// 1. Settings stored in PMProfile.storage under stomp-demo:worker-mode
 		assert.match(mainJs, /WORKER_MODE_KEY\s*=\s*'stomp-demo:worker-mode'/);
-		assert.match(mainJs, /UI_STORAGE\.getItem\(WORKER_MODE_KEY\)/);
+		assert.match(mainJs, /return CFG\.renderMode === 'shadow'/);
 		assert.match(mainJs, /UI_STORAGE\.setItem\(WORKER_MODE_KEY,/);
 
 		// 2. Zero URL leakage: never sets ?engine= in location / URLSearchParams

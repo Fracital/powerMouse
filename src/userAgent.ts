@@ -3,6 +3,16 @@ export interface UserAgentBrand {
 	version: string;
 }
 
+/** Replace the HeadlessChrome UA token with Chrome without altering OS fields. */
+export function normalizeHeadlessUA(ua: string): string {
+	return ua.replace(/HeadlessChrome\//g, 'Chrome/');
+}
+
+/** Replace the HeadlessChrome client-hint brand with Google Chrome. */
+export function normalizeHeadlessBrand(brand: string): string {
+	return brand.replace(/HeadlessChrome/g, 'Google Chrome');
+}
+
 /** One coherent Chrome identity for JavaScript and the network stack. */
 export interface UserAgentIdentity {
 	userAgent: string;

@@ -1750,6 +1750,8 @@ addEventListener(
 // the developer mode the page was left in, once the controller is up
 // (Chrome collects errors only with it on)
 addEventListener('DOMContentLoaded', () => {
-	if (typeof booted === 'undefined') return;
-	booted.then(() => extApi()?.setDeveloperMode?.(XP.dev)).catch(() => {});
+	try {
+		if (typeof booted === 'undefined' || !booted) return;
+		booted.then(() => extApi()?.setDeveloperMode?.(XP.dev)).catch(() => {});
+	} catch {}
 });
