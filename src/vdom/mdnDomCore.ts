@@ -1528,7 +1528,18 @@ export class VirtualRange {
 
 	createContextualFragment(html: string): VirtualDocumentFragment {
 		const doc = getOwningDoc(this._startContainer);
-		return parseHTMLFragment(String(html), doc);
+		const ctxEl =
+			this._startContainer instanceof VirtualElement
+				? this._startContainer
+				: this._startContainer.parentNode instanceof VirtualElement
+					? this._startContainer.parentNode
+					: null;
+		const ctxNs = ctxEl
+			? ctxEl.localName.toLowerCase() === 'foreignobject'
+				? 'http://www.w3.org/1999/xhtml'
+				: ctxEl.namespaceURI
+			: null;
+		return parseHTMLFragment(String(html), doc, ctxNs);
 	}
 
 	cloneRange(): VirtualRange {

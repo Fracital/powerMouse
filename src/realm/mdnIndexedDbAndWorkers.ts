@@ -38,26 +38,96 @@ function normalizeOrigin(originOrUrl: string): string {
 	}
 }
 
-function cloneValue<T>(value: T): T {
+function isPreservedValue(value: unknown): boolean {
 	if (value === null || value === undefined || typeof value !== 'object') {
-		return value;
+		return false;
 	}
-	if (
+	return (
 		(typeof WebAssembly !== 'undefined' &&
 			typeof WebAssembly.Module === 'function' &&
 			value instanceof WebAssembly.Module) ||
 		(typeof Blob !== 'undefined' && value instanceof Blob) ||
 		(typeof SharedArrayBuffer !== 'undefined' &&
-			value instanceof SharedArrayBuffer)
+			value instanceof SharedArrayBuffer) ||
+		(typeof MessagePort !== 'undefined' && value instanceof MessagePort) ||
+		value instanceof VirtualMessagePort ||
+		(ArrayBuffer.isView(value) &&
+			typeof SharedArrayBuffer !== 'undefined' &&
+			value.buffer instanceof SharedArrayBuffer)
+	);
+}
+
+function containsPreservedValue(
+	value: unknown,
+	seen = new WeakSet<object>(),
+): boolean {
+	if (value === null || value === undefined || typeof value !== 'object') {
+		return false;
+	}
+	if (isPreservedValue(value)) return true;
+	if (seen.has(value as object)) return false;
+	seen.add(value as object);
+	if (Array.isArray(value)) {
+		for (let i = 0; i < value.length; i++) {
+			if (i in value && containsPreservedValue(value[i], seen)) return true;
+		}
+		return false;
+	}
+	if (value instanceof Map) {
+		for (const [k, v] of value.entries()) {
+			if (containsPreservedValue(k, seen) || containsPreservedValue(v, seen)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (value instanceof Set) {
+		for (const v of value.values()) {
+			if (containsPreservedValue(v, seen)) return true;
+		}
+		return false;
+	}
+	if (
+		value instanceof Date ||
+		value instanceof ArrayBuffer ||
+		ArrayBuffer.isView(value)
 	) {
+		return false;
+	}
+	const proto = Object.getPrototypeOf(value);
+	if (proto === Object.prototype || proto === null) {
+		for (const key of Object.keys(value as Record<string, unknown>)) {
+			if (
+				containsPreservedValue((value as Record<string, unknown>)[key], seen)
+			) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+function cloneValue<T>(value: T, seen?: WeakMap<object, unknown>): T {
+	if (value === null || value === undefined || typeof value !== 'object') {
 		return value;
 	}
-	if (typeof structuredClone === 'function') {
+	if (isPreservedValue(value)) {
+		return value;
+	}
+	if (
+		!seen &&
+		typeof structuredClone === 'function' &&
+		!containsPreservedValue(value)
+	) {
 		try {
 			return structuredClone(value);
 		} catch {
 			// Fall through to manual clone for values containing unsupported internals.
 		}
+	}
+	const visited = seen ?? new WeakMap<object, unknown>();
+	if (visited.has(value as object)) {
+		return visited.get(value as object) as T;
 	}
 	if (value instanceof Date) {
 		return new Date(value.getTime()) as unknown as T;
@@ -81,25 +151,33 @@ function cloneValue<T>(value: T): T {
 		return new Ctor(buf) as unknown as T;
 	}
 	if (Array.isArray(value)) {
-		return value.map((item) => cloneValue(item)) as unknown as T;
+		const out: unknown[] = new Array(value.length);
+		visited.set(value, out);
+		for (let i = 0; i < value.length; i++) {
+			if (i in value) out[i] = cloneValue(value[i], visited);
+		}
+		return out as unknown as T;
 	}
 	if (value instanceof Map) {
 		const out = new Map();
+		visited.set(value, out);
 		for (const [k, v] of value.entries()) {
-			out.set(cloneValue(k), cloneValue(v));
+			out.set(cloneValue(k, visited), cloneValue(v, visited));
 		}
 		return out as unknown as T;
 	}
 	if (value instanceof Set) {
 		const out = new Set();
+		visited.set(value, out);
 		for (const v of value.values()) {
-			out.add(cloneValue(v));
+			out.add(cloneValue(v, visited));
 		}
 		return out as unknown as T;
 	}
 	const out: Record<string, unknown> = {};
+	visited.set(value as object, out);
 	for (const key of Object.keys(value as Record<string, unknown>)) {
-		out[key] = cloneValue((value as Record<string, unknown>)[key]);
+		out[key] = cloneValue((value as Record<string, unknown>)[key], visited);
 	}
 	return out as T;
 }
@@ -3142,6 +3220,10 @@ function nextNavUuid(): string {
 export class VirtualNavigation extends VirtualEventTarget {
 	readonly origin: string;
 	readonly #entries: VirtualNavigationHistoryEntry[] = [];
+	readonly #onUrlChange?: (
+		url: string,
+		options?: { replace?: boolean },
+	) => void;
 	#currentIndex = 0;
 	#transition: VirtualNavigationTransition | null = null;
 	#activation: VirtualNavigationActivation | null = null;
@@ -3151,10 +3233,14 @@ export class VirtualNavigation extends VirtualEventTarget {
 	oncurrententrychange:
 		((ev: VirtualNavigationCurrentEntryChangeEvent) => void) | null = null;
 
-	constructor(initialUrl = 'https://example.invalid/') {
+	constructor(
+		initialUrl = 'https://example.invalid/',
+		onUrlChange?: (url: string, options?: { replace?: boolean }) => void,
+	) {
 		super();
 		const parsed = new URL(initialUrl);
 		this.origin = parsed.origin;
+		this.#onUrlChange = onUrlChange;
 		const initialEntry = new VirtualNavigationHistoryEntry({
 			id: nextNavUuid(),
 			key: nextNavUuid(),
@@ -3429,6 +3515,15 @@ export class VirtualNavigation extends VirtualEventTarget {
 			entry: target,
 			navigationType,
 		};
+		if (this.#onUrlChange && navigationType !== 'reload' && target.url) {
+			try {
+				this.#onUrlChange(target.url, {
+					replace: navigationType === 'replace',
+				});
+			} catch {
+				// Keep navigation event dispatch resilient if host callback throws.
+			}
+		}
 		this.dispatchEvent(
 			new VirtualNavigationCurrentEntryChangeEvent('currententrychange', {
 				navigationType,
@@ -3688,7 +3783,44 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		const name = tag.slice(8, -1);
 		return Object.prototype.hasOwnProperty.call(TYPED_CTORS, name) ? name : 'Uint8Array';
 	}
-	function encode(value) {
+	function isExternalHandleValue(v, tag) {
+		if (
+			tag === '[object WebAssembly.Module]' ||
+			tag === '[object Blob]' ||
+			tag === '[object SharedArrayBuffer]' ||
+			tag === '[object MessagePort]' ||
+			tag === '[object OffscreenCanvas]'
+		) {
+			return true;
+		}
+		if (
+			typeof WebAssembly !== 'undefined' &&
+			typeof WebAssembly.Module === 'function' &&
+			v instanceof WebAssembly.Module
+		) {
+			return true;
+		}
+		if (typeof Blob === 'function' && v instanceof Blob) return true;
+		if (
+			typeof SharedArrayBuffer === 'function' &&
+			v instanceof SharedArrayBuffer
+		) {
+			return true;
+		}
+		if (typeof MessagePort === 'function' && v instanceof MessagePort) {
+			return true;
+		}
+		if (
+			typeof v.postMessage === 'function' &&
+			typeof v.start === 'function' &&
+			typeof v.addEventListener === 'function' &&
+			typeof v.close === 'function'
+		) {
+			return true;
+		}
+		return false;
+	}
+	function encode(value, externalTable) {
 		const nodes = [];
 		const seen = new Map();
 		function walk(v) {
@@ -3705,7 +3837,18 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			if (typeof v !== 'object') return ['u'];
 			const existing = seen.get(v);
 			if (existing !== undefined) return ['$', existing];
+			if (externalTable && typeof externalTable.getId === 'function') {
+				const knownId = externalTable.getId(v);
+				if (knownId !== undefined) return ['x', knownId];
+			}
 			const tag = Object.prototype.toString.call(v);
+			if (
+				externalTable &&
+				typeof externalTable.register === 'function' &&
+				isExternalHandleValue(v, tag)
+			) {
+				return ['x', externalTable.register(v)];
+			}
 			if (tag === '[object Date]') {
 				const t = v.getTime();
 				return ['d', Number.isNaN(t) ? 'NaN' : t];
@@ -3717,6 +3860,14 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 				return ['ab', bytesToBase64(new Uint8Array(v))];
 			}
 			if (typeof ArrayBuffer === 'function' && ArrayBuffer.isView(v)) {
+				if (
+					externalTable &&
+					typeof externalTable.register === 'function' &&
+					typeof SharedArrayBuffer === 'function' &&
+					v.buffer instanceof SharedArrayBuffer
+				) {
+					return ['x', externalTable.register(v)];
+				}
 				const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 				return ['ta', getViewTag(v), bytesToBase64(bytes)];
 			}
@@ -3756,7 +3907,7 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 		const r = walk(value);
 		return JSON.stringify({ r, n: nodes });
 	}
-	function decode(str) {
+	function decode(str, externalTable) {
 		const env = JSON.parse(str);
 		const rawNodes = env.n || [];
 		const built = new Array(rawNodes.length);
@@ -3771,6 +3922,12 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 			if (!Array.isArray(ref)) return ref;
 			const kind = ref[0];
 			if (kind === 'u') return undefined;
+			if (kind === 'x') {
+				if (externalTable && typeof externalTable.resolve === 'function') {
+					return externalTable.resolve(ref[1]);
+				}
+				return undefined;
+			}
 			if (kind === '$') return built[ref[1]];
 			if (kind === 'n') {
 				if (ref[1] === 'NaN') return NaN;
@@ -3823,11 +3980,17 @@ const STRUCTURED_MSG_CODEC_SOURCE = `
 })()
 `;
 
+interface ExternalHandleTable {
+	getId?: (value: unknown) => number | undefined;
+	register?: (value: unknown) => number;
+	resolve?: (id: number) => unknown;
+}
+
 const HOST_STRUCTURED_CODEC = new Function(
 	`return (${STRUCTURED_MSG_CODEC_SOURCE});`,
 )() as {
-	encode: (value: unknown) => string;
-	decode: (serialized: string) => unknown;
+	encode: (value: unknown, externalTable?: ExternalHandleTable) => string;
+	decode: (serialized: string, externalTable?: ExternalHandleTable) => unknown;
 };
 
 const WORKER_REALM_BOOTSTRAP = `
@@ -3850,6 +4013,22 @@ const WORKER_REALM_BOOTSTRAP = `
 ) {
 	const msgCodec = ${STRUCTURED_MSG_CODEC_SOURCE};
 	const listeners = new Map();
+	const externalById = new Map();
+	const externalToId = new WeakMap();
+	const realmExternalTable = {
+		getId(value) {
+			return externalToId.get(value);
+		},
+		resolve(id) {
+			let handle = externalById.get(id);
+			if (!handle) {
+				handle = Object.freeze({ __stompExternalHandleId: id });
+				externalById.set(id, handle);
+				externalToId.set(handle, id);
+			}
+			return handle;
+		},
+	};
 	self.name = workerName;
 	self.origin = workerOrigin;
 	self.isSecureContext =
@@ -3861,7 +4040,7 @@ const WORKER_REALM_BOOTSTRAP = `
 	self.onerror = null;
 	self.onmessageerror = null;
 	self.postMessage = function postMessage(data) {
-		onPostMessage(msgCodec.encode(data));
+		onPostMessage(msgCodec.encode(data, realmExternalTable));
 	};
 	self.close = function close() {
 		onClose();
@@ -3992,7 +4171,7 @@ const WORKER_REALM_BOOTSTRAP = `
 	};
 	return function deliverMessage(serialized) {
 		try {
-			const data = msgCodec.decode(serialized);
+			const data = msgCodec.decode(serialized, realmExternalTable);
 			const ev = {
 				type: 'message',
 				data,
@@ -4031,6 +4210,29 @@ export class VirtualWorker extends VirtualEventTarget {
 	#pendingMessages: unknown[] = [];
 	#realm: StompRealm | null = null;
 	#deliverToRealm: ((serialized: string) => void) | null = null;
+	#externalHandles = new Map<number, unknown>();
+	#externalHandleIds = new WeakMap<object, number>();
+	#nextExternalHandleId = 1;
+	#externalTable: ExternalHandleTable = {
+		getId: (value: unknown) =>
+			value && typeof value === 'object'
+				? this.#externalHandleIds.get(value)
+				: undefined,
+		register: (value: unknown) => {
+			if (value && typeof value === 'object') {
+				const existing = this.#externalHandleIds.get(value);
+				if (existing !== undefined) return existing;
+				const id = this.#nextExternalHandleId++;
+				this.#externalHandles.set(id, value);
+				this.#externalHandleIds.set(value, id);
+				return id;
+			}
+			const id = this.#nextExternalHandleId++;
+			this.#externalHandles.set(id, value);
+			return id;
+		},
+		resolve: (id: number) => this.#externalHandles.get(id),
+	};
 	#executorHandler: ((data: unknown) => void) | null = null;
 	#executorHandle: VirtualWorkerExecutorHandle | null = null;
 	#pinnedBlob: Blob | undefined = undefined;
@@ -4075,7 +4277,7 @@ export class VirtualWorker extends VirtualEventTarget {
 		return this.#terminated;
 	}
 
-	postMessage(data: unknown): void {
+	postMessage(data: unknown, _transfer?: unknown): void {
 		if (this.#terminated) return;
 		const cloned = cloneValue(data);
 		if (!this.#ready) {
@@ -4090,6 +4292,7 @@ export class VirtualWorker extends VirtualEventTarget {
 		this.#terminated = true;
 		this.#pendingMessages = [];
 		this.#deliverToRealm = null;
+		this.#externalHandles.clear();
 		this.#executorHandler = null;
 		this.#pinnedBlob = undefined;
 		for (const t of this.#timers.values()) clearTimeout(t);
@@ -4118,7 +4321,9 @@ export class VirtualWorker extends VirtualEventTarget {
 			if (this.#terminated) return;
 			if (this.#deliverToRealm) {
 				try {
-					this.#deliverToRealm(HOST_STRUCTURED_CODEC.encode(data));
+					this.#deliverToRealm(
+						HOST_STRUCTURED_CODEC.encode(data, this.#externalTable),
+					);
 				} catch (err) {
 					this.#emitError(err);
 				}
@@ -4273,7 +4478,10 @@ export class VirtualWorker extends VirtualEventTarget {
 						if (this.#terminated) return;
 						let parsed: unknown;
 						try {
-							parsed = HOST_STRUCTURED_CODEC.decode(serialized);
+							parsed = HOST_STRUCTURED_CODEC.decode(
+								serialized,
+								this.#externalTable,
+							);
 						} catch {
 							parsed = serialized;
 						}

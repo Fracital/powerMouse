@@ -48,6 +48,7 @@ import { markNative, markNativePrototype } from './nativeSpoof';
 export interface WorkerPlatformApisOptions {
 	url: string;
 	getUrl?: () => string;
+	onUrlChange?: (url: string, options?: { replace?: boolean }) => void;
 	origin: string;
 	fetchFn?: typeof fetch;
 	idbRegistry?: IDBOriginRegistry;
@@ -311,7 +312,7 @@ export function installWorkerPlatformApis(
 		'navigation',
 		() => {
 			markNativePrototype(VirtualNavigation, 'Navigation');
-			return new VirtualNavigation(getCurrentUrl());
+			return new VirtualNavigation(getCurrentUrl(), options.onUrlChange);
 		},
 		installed,
 	);
@@ -331,59 +332,219 @@ export function installWorkerPlatformApis(
 				typeof URL.createObjectURL === 'function' &&
 				typeof URL.revokeObjectURL === 'function';
 
-			const isVirtualPortLike = (
-				val: unknown,
-			): val is {
-				postMessage: (data: unknown, transfer?: unknown[]) => void;
-				start?: () => void;
-				addEventListener?: (
-					type: string,
-					listener: (ev: { data?: unknown }) => void,
-				) => void;
-				onmessage?: ((ev: { data?: unknown }) => void) | null;
-			} => {
-				if (!val || typeof val !== 'object') return false;
-				if (typeof MessagePort !== 'undefined' && val instanceof MessagePort) {
-					return false;
-				}
-				const rec = val as Record<string, unknown>;
-				return (
-					typeof rec.postMessage === 'function' &&
-					typeof rec.addEventListener === 'function' &&
-					typeof rec.start === 'function' &&
-					'_peer' in rec
-				);
-			};
+			const isVirtualPortLike = (val: unknown): val is VirtualMessagePort =>
+				val instanceof VirtualMessagePort;
+
+			const isNativeMessagePort = (val: unknown): val is MessagePort =>
+				typeof MessagePort !== 'undefined' && val instanceof MessagePort;
 
 			const bridgeVirtualPortToNative = (
-				vPort: ReturnType<typeof isVirtualPortLike> extends never
-					? never
-					: {
-							postMessage: (data: unknown, transfer?: unknown[]) => void;
-							start?: () => void;
-							addEventListener?: (
-								type: string,
-								listener: (ev: { data?: unknown }) => void,
-							) => void;
-							onmessage?: ((ev: { data?: unknown }) => void) | null;
-						},
-				bridgedPorts: Map<object, MessagePort>,
+				vPort: VirtualMessagePort,
+				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
+				nativeToVirtualPorts: Map<MessagePort, VirtualMessagePort>,
 				nativeTransfers: Transferable[],
 			): MessagePort => {
-				const existing = bridgedPorts.get(vPort as object);
-				if (existing) return existing;
+				const existing = bridgedPorts.get(vPort);
+				if (existing) {
+					if (!nativeTransfers.includes(existing)) {
+						nativeTransfers.push(existing);
+					}
+					return existing;
+				}
 				const ch = new MessageChannel();
+				bridgedPorts.set(vPort, ch.port2);
+				nativeToVirtualPorts.set(ch.port2, vPort);
+				nativeTransfers.push(ch.port2);
 				ch.port1.onmessage = (ev) => {
-					vPort.postMessage(ev.data);
+					const data = rewriteNativeToVirtual(
+						ev.data,
+						bridgedPorts,
+						nativeToVirtualPorts,
+					);
+					vPort.postMessage(data);
 				};
 				ch.port1.start();
-				vPort.addEventListener?.('message', (ev) => {
-					ch.port1.postMessage(ev.data);
+				vPort.addEventListener('message', (ev) => {
+					const transfers: Transferable[] = [];
+					const data = rewriteVirtualToNative(
+						ev.data,
+						bridgedPorts,
+						nativeToVirtualPorts,
+						transfers,
+					);
+					if (transfers.length > 0) {
+						ch.port1.postMessage(data, transfers);
+					} else {
+						ch.port1.postMessage(data);
+					}
 				});
-				vPort.start?.();
-				bridgedPorts.set(vPort as object, ch.port2);
-				nativeTransfers.push(ch.port2);
+				vPort.start();
 				return ch.port2;
+			};
+
+			const bridgeNativePortToVirtual = (
+				nPort: MessagePort,
+				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
+				nativeToVirtualPorts: Map<MessagePort, VirtualMessagePort>,
+			): VirtualMessagePort => {
+				const existing = nativeToVirtualPorts.get(nPort);
+				if (existing) return existing;
+				const { port1, port2 } = createVirtualMessageChannel();
+				nativeToVirtualPorts.set(nPort, port2);
+				bridgedPorts.set(port2, nPort);
+				nPort.onmessage = (ev) => {
+					const data = rewriteNativeToVirtual(
+						ev.data,
+						bridgedPorts,
+						nativeToVirtualPorts,
+					);
+					port1.postMessage(data);
+				};
+				nPort.start();
+				port1.addEventListener('message', (ev) => {
+					const transfers: Transferable[] = [];
+					const data = rewriteVirtualToNative(
+						ev.data,
+						bridgedPorts,
+						nativeToVirtualPorts,
+						transfers,
+					);
+					if (transfers.length > 0) {
+						nPort.postMessage(data, transfers);
+					} else {
+						nPort.postMessage(data);
+					}
+				});
+				port1.start();
+				return port2;
+			};
+
+			const rewriteVirtualToNative = (
+				val: unknown,
+				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
+				nativeToVirtualPorts: Map<MessagePort, VirtualMessagePort>,
+				nativeTransfers: Transferable[],
+				seen = new WeakMap<object, unknown>(),
+			): unknown => {
+				if (isVirtualPortLike(val)) {
+					return bridgeVirtualPortToNative(
+						val,
+						bridgedPorts,
+						nativeToVirtualPorts,
+						nativeTransfers,
+					);
+				}
+				if (!val || typeof val !== 'object') return val;
+				if (seen.has(val)) return seen.get(val);
+				if (Array.isArray(val)) {
+					const copy = new Array<unknown>(val.length);
+					seen.set(val, copy);
+					let changed = false;
+					for (let i = 0; i < val.length; i++) {
+						if (i in val) {
+							const next = rewriteVirtualToNative(
+								val[i],
+								bridgedPorts,
+								nativeToVirtualPorts,
+								nativeTransfers,
+								seen,
+							);
+							copy[i] = next;
+							if (next !== val[i]) changed = true;
+						}
+					}
+					if (!changed) {
+						seen.set(val, val);
+						return val;
+					}
+					return copy;
+				}
+				const proto = Object.getPrototypeOf(val);
+				if (proto === Object.prototype || proto === null) {
+					const copy: Record<string, unknown> =
+						proto === null ? Object.create(null) : {};
+					seen.set(val, copy);
+					let changed = false;
+					for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+						const next = rewriteVirtualToNative(
+							v,
+							bridgedPorts,
+							nativeToVirtualPorts,
+							nativeTransfers,
+							seen,
+						);
+						copy[k] = next;
+						if (next !== v) changed = true;
+					}
+					if (!changed) {
+						seen.set(val, val);
+						return val;
+					}
+					return copy;
+				}
+				return val;
+			};
+
+			const rewriteNativeToVirtual = (
+				val: unknown,
+				bridgedPorts: Map<VirtualMessagePort, MessagePort>,
+				nativeToVirtualPorts: Map<MessagePort, VirtualMessagePort>,
+				seen = new WeakMap<object, unknown>(),
+			): unknown => {
+				if (isNativeMessagePort(val)) {
+					return bridgeNativePortToVirtual(
+						val,
+						bridgedPorts,
+						nativeToVirtualPorts,
+					);
+				}
+				if (!val || typeof val !== 'object') return val;
+				if (seen.has(val)) return seen.get(val);
+				if (Array.isArray(val)) {
+					const copy = new Array<unknown>(val.length);
+					seen.set(val, copy);
+					let changed = false;
+					for (let i = 0; i < val.length; i++) {
+						if (i in val) {
+							const next = rewriteNativeToVirtual(
+								val[i],
+								bridgedPorts,
+								nativeToVirtualPorts,
+								seen,
+							);
+							copy[i] = next;
+							if (next !== val[i]) changed = true;
+						}
+					}
+					if (!changed) {
+						seen.set(val, val);
+						return val;
+					}
+					return copy;
+				}
+				const proto = Object.getPrototypeOf(val);
+				if (proto === Object.prototype || proto === null) {
+					const copy: Record<string, unknown> =
+						proto === null ? Object.create(null) : {};
+					seen.set(val, copy);
+					let changed = false;
+					for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+						const next = rewriteNativeToVirtual(
+							v,
+							bridgedPorts,
+							nativeToVirtualPorts,
+							seen,
+						);
+						copy[k] = next;
+						if (next !== v) changed = true;
+					}
+					if (!changed) {
+						seen.set(val, val);
+						return val;
+					}
+					return copy;
+				}
+				return val;
 			};
 
 			class NativeNestedWorkerWrapper extends EventTarget {
@@ -391,7 +552,16 @@ export function installWorkerPlatformApis(
 				readonly name: string;
 				private readonly nativeWorker: Worker;
 				private readonly nativeBlobUrl: string;
-				private readonly bridgedPorts = new Map<object, MessagePort>();
+				private readonly bridgedPorts = new Map<
+					VirtualMessagePort,
+					MessagePort
+				>();
+				private readonly nativeToVirtualPorts = new Map<
+					MessagePort,
+					VirtualMessagePort
+				>();
+				private readonly errorListeners =
+					new Set<EventListenerOrEventListenerObject>();
 				private terminated = false;
 				private onmessageHandler: ((ev: MessageEvent) => void) | null = null;
 				private onmessageerrorHandler: ((ev: MessageEvent) => void) | null =
@@ -406,16 +576,31 @@ export function installWorkerPlatformApis(
 					super();
 					this.scriptURL = scriptURL;
 					this.name = workerOptions?.name ?? '';
-					this.nativeBlobUrl = URL.createObjectURL(blob);
+					const workerBlob =
+						workerOptions?.type === 'module'
+							? blob
+							: new Blob(
+									[
+										`(function(){try{if(typeof self!=='undefined'&&typeof self.addEventListener==='function'){self.addEventListener('unhandledrejection',function(e){if(typeof console!=='undefined'&&typeof console.error==='function'){console.error('[NativeNestedWorker] unhandled rejection:',e&&e.reason);}});}}catch(_){}})();\n`,
+										blob,
+									],
+									{ type: blob.type || 'text/javascript' },
+								);
+					this.nativeBlobUrl = URL.createObjectURL(workerBlob);
 					const nativeOpts: WorkerOptions = {};
 					if (workerOptions?.type === 'module') nativeOpts.type = 'module';
 					if (workerOptions?.name) nativeOpts.name = workerOptions.name;
 					this.nativeWorker = new Worker(this.nativeBlobUrl, nativeOpts);
 					this.nativeWorker.onmessage = (ev) => {
 						if (this.terminated) return;
+						const data = rewriteNativeToVirtual(
+							ev.data,
+							this.bridgedPorts,
+							this.nativeToVirtualPorts,
+						);
 						this.dispatchEvent(
 							new MessageEvent('message', {
-								data: ev.data,
+								data,
 								origin: ev.origin,
 								lastEventId: ev.lastEventId,
 								ports: ev.ports ? [...ev.ports] : [],
@@ -433,16 +618,49 @@ export function installWorkerPlatformApis(
 					};
 					this.nativeWorker.onerror = (ev) => {
 						if (this.terminated) return;
-						this.dispatchEvent(
-							new ErrorEvent('error', {
-								message: ev.message,
-								filename: ev.filename || this.scriptURL,
-								lineno: ev.lineno,
-								colno: ev.colno,
-								error: ev.error,
-							}),
-						);
+						const errorEvent = new ErrorEvent('error', {
+							message: ev.message,
+							filename: ev.filename || this.scriptURL,
+							lineno: ev.lineno,
+							colno: ev.colno,
+							error: ev.error,
+						});
+						const hadHandler =
+							this.onerrorHandler !== null || this.errorListeners.size > 0;
+						this.dispatchEvent(errorEvent);
+						if (
+							!hadHandler &&
+							typeof console !== 'undefined' &&
+							typeof console.error === 'function'
+						) {
+							console.error(
+								`[NativeNestedWorker] unhandled worker error (${this.scriptURL}):`,
+								ev.message || ev.error || errorEvent,
+							);
+						}
 					};
+				}
+
+				override addEventListener(
+					type: string,
+					listener: EventListenerOrEventListenerObject | null,
+					options?: boolean | AddEventListenerOptions,
+				): void {
+					if (type === 'error' && listener) {
+						this.errorListeners.add(listener);
+					}
+					super.addEventListener(type, listener, options);
+				}
+
+				override removeEventListener(
+					type: string,
+					listener: EventListenerOrEventListenerObject | null,
+					options?: boolean | EventListenerOptions,
+				): void {
+					if (type === 'error' && listener) {
+						this.errorListeners.delete(listener);
+					}
+					super.removeEventListener(type, listener, options);
 				}
 
 				get onmessage(): ((ev: MessageEvent) => void) | null {
@@ -505,39 +723,12 @@ export function installWorkerPlatformApis(
 				postMessage(data: unknown, transfer?: unknown): void {
 					if (this.terminated) return;
 					const nativeTransfers: Transferable[] = [];
-					const rewriteVal = (val: unknown): unknown => {
-						if (isVirtualPortLike(val)) {
-							return bridgeVirtualPortToNative(
-								val,
-								this.bridgedPorts,
-								nativeTransfers,
-							);
-						}
-						if (val && typeof val === 'object' && !Array.isArray(val)) {
-							const proto = Object.getPrototypeOf(val);
-							if (proto === Object.prototype || proto === null) {
-								let changed = false;
-								const copy: Record<string, unknown> = {};
-								for (const [k, v] of Object.entries(
-									val as Record<string, unknown>,
-								)) {
-									if (isVirtualPortLike(v)) {
-										changed = true;
-										copy[k] = bridgeVirtualPortToNative(
-											v,
-											this.bridgedPorts,
-											nativeTransfers,
-										);
-									} else {
-										copy[k] = v;
-									}
-								}
-								return changed ? copy : val;
-							}
-						}
-						return val;
-					};
-					const payload = rewriteVal(data);
+					const payload = rewriteVirtualToNative(
+						data,
+						this.bridgedPorts,
+						this.nativeToVirtualPorts,
+						nativeTransfers,
+					);
 					const rawList = Array.isArray(transfer)
 						? transfer
 						: transfer &&
@@ -550,6 +741,7 @@ export function installWorkerPlatformApis(
 							bridgeVirtualPortToNative(
 								item,
 								this.bridgedPorts,
+								this.nativeToVirtualPorts,
 								nativeTransfers,
 							);
 						} else if (item && typeof item === 'object') {
@@ -570,6 +762,8 @@ export function installWorkerPlatformApis(
 					this.terminated = true;
 					activeWorkers?.delete(this as unknown as VirtualWorker);
 					this.bridgedPorts.clear();
+					this.nativeToVirtualPorts.clear();
+					this.errorListeners.clear();
 					try {
 						this.nativeWorker.terminate();
 					} finally {
@@ -605,7 +799,16 @@ export function installWorkerPlatformApis(
 								if (!activeWorkers) activeWorkers = new Set();
 								activeWorkers.add(wrapper as unknown as VirtualWorker);
 								return wrapper as unknown as ScopedWorker;
-							} catch {
+							} catch (err) {
+								if (
+									typeof console !== 'undefined' &&
+									typeof console.error === 'function'
+								) {
+									console.error(
+										`[ScopedWorker] native nested Worker failed for ${urlStr}, falling back to VirtualWorker:`,
+										err,
+									);
+								}
 								// Fall back to VirtualWorker when native nested Worker is blocked.
 							}
 						}

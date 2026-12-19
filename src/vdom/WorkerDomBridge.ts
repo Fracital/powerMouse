@@ -2924,10 +2924,16 @@ class BridgeCustomElementRegistry {
 	upgrade(_root: VirtualNode): void {}
 }
 
+const elementInternalsByElement = new WeakMap<
+	VirtualElement,
+	BridgeElementInternals
+>();
+
 class BridgeElementInternals {
 	private readonly _host: VirtualElement;
 	readonly states = new Set<string>();
 	private _validationMessage = '';
+	private _ariaValues = new Map<string, string | null>();
 	private _validity: Record<string, boolean> = {
 		valueMissing: false,
 		typeMismatch: false,
@@ -2999,6 +3005,121 @@ class BridgeElementInternals {
 
 	reportValidity(): boolean {
 		return Boolean(this._validity.valid);
+	}
+
+	private _getAriaProp(name: string): string | null {
+		return this._ariaValues.get(name) ?? null;
+	}
+
+	private _setAriaProp(name: string, value: string | null | undefined): void {
+		if (value === null || value === undefined) {
+			this._ariaValues.set(name, null);
+		} else {
+			this._ariaValues.set(name, String(value));
+		}
+	}
+
+	get role(): string | null {
+		return this._getAriaProp('role');
+	}
+	set role(value: string | null | undefined) {
+		this._setAriaProp('role', value);
+	}
+	get ariaLabel(): string | null {
+		return this._getAriaProp('ariaLabel');
+	}
+	set ariaLabel(value: string | null | undefined) {
+		this._setAriaProp('ariaLabel', value);
+	}
+	get ariaExpanded(): string | null {
+		return this._getAriaProp('ariaExpanded');
+	}
+	set ariaExpanded(value: string | null | undefined) {
+		this._setAriaProp('ariaExpanded', value);
+	}
+	get ariaHidden(): string | null {
+		return this._getAriaProp('ariaHidden');
+	}
+	set ariaHidden(value: string | null | undefined) {
+		this._setAriaProp('ariaHidden', value);
+	}
+	get ariaDisabled(): string | null {
+		return this._getAriaProp('ariaDisabled');
+	}
+	set ariaDisabled(value: string | null | undefined) {
+		this._setAriaProp('ariaDisabled', value);
+	}
+	get ariaChecked(): string | null {
+		return this._getAriaProp('ariaChecked');
+	}
+	set ariaChecked(value: string | null | undefined) {
+		this._setAriaProp('ariaChecked', value);
+	}
+	get ariaSelected(): string | null {
+		return this._getAriaProp('ariaSelected');
+	}
+	set ariaSelected(value: string | null | undefined) {
+		this._setAriaProp('ariaSelected', value);
+	}
+	get ariaPressed(): string | null {
+		return this._getAriaProp('ariaPressed');
+	}
+	set ariaPressed(value: string | null | undefined) {
+		this._setAriaProp('ariaPressed', value);
+	}
+	get ariaCurrent(): string | null {
+		return this._getAriaProp('ariaCurrent');
+	}
+	set ariaCurrent(value: string | null | undefined) {
+		this._setAriaProp('ariaCurrent', value);
+	}
+	get ariaHasPopup(): string | null {
+		return this._getAriaProp('ariaHasPopup');
+	}
+	set ariaHasPopup(value: string | null | undefined) {
+		this._setAriaProp('ariaHasPopup', value);
+	}
+	get ariaControls(): string | null {
+		return this._getAriaProp('ariaControls');
+	}
+	set ariaControls(value: string | null | undefined) {
+		this._setAriaProp('ariaControls', value);
+	}
+	get ariaDescribedBy(): string | null {
+		return this._getAriaProp('ariaDescribedBy');
+	}
+	set ariaDescribedBy(value: string | null | undefined) {
+		this._setAriaProp('ariaDescribedBy', value);
+	}
+	get ariaLabelledBy(): string | null {
+		return this._getAriaProp('ariaLabelledBy');
+	}
+	set ariaLabelledBy(value: string | null | undefined) {
+		this._setAriaProp('ariaLabelledBy', value);
+	}
+	get ariaLive(): string | null {
+		return this._getAriaProp('ariaLive');
+	}
+	set ariaLive(value: string | null | undefined) {
+		this._setAriaProp('ariaLive', value);
+	}
+	get ariaModal(): string | null {
+		return this._getAriaProp('ariaModal');
+	}
+	set ariaModal(value: string | null | undefined) {
+		this._setAriaProp('ariaModal', value);
+	}
+	get ariaOrientation(): string | null {
+		return this._getAriaProp('ariaOrientation');
+	}
+	set ariaOrientation(value: string | null | undefined) {
+		this._setAriaProp('ariaOrientation', value);
+	}
+	get ariaRoleDescription(): string | null {
+		return this._getAriaProp('ariaRoleDescription');
+	}
+	set ariaRoleDescription(value: string | null | undefined) {
+		this._setAriaProp('ariaRoleDescription', value);
 	}
 }
 
@@ -4496,12 +4617,12 @@ export function installWorkerDomGlobals(
 		) => void;
 	};
 
+	let customElementUpgradeErrorCount = 0;
 	const upgradeElement = (el: VirtualElement, invokeConnected = true): void => {
 		if (upgradedElements.has(el)) return;
 		const ctor = customElementDefs.get(el.localName);
 		if (!ctor) return;
 		upgradedElements.add(el);
-		el.ownerDocument?._notifyCustomElementDefined(el);
 		try {
 			Object.setPrototypeOf(el, ctor.prototype);
 			pendingCustomElementStack.push(el);
@@ -4525,6 +4646,7 @@ export function installWorkerDomGlobals(
 					pendingCustomElementStack.splice(idx, 1);
 				}
 			}
+			el.ownerDocument?._notifyCustomElementDefined(el);
 			const customEl = el as CustomElementInstance;
 			const observed = customElementObserved.get(el.localName);
 			if (
@@ -4545,8 +4667,14 @@ export function installWorkerDomGlobals(
 			) {
 				customEl.connectedCallback.call(el);
 			}
-		} catch {
-			// Ignore userland upgrade errors during passive upgrade walk.
+		} catch (err) {
+			if (customElementUpgradeErrorCount < 10) {
+				customElementUpgradeErrorCount++;
+				console.warn(
+					`[vdom] Failed to upgrade custom element <${el.localName}>:`,
+					err,
+				);
+			}
 		}
 	};
 
@@ -7865,8 +7993,24 @@ export function installWorkerDomGlobals(
 			const interArea = intersectionRect.width * intersectionRect.height;
 			const hasMeasuredGeom = doc._readGeometry(el.nodeId) !== null;
 			const hasElementRoot = this.root instanceof VirtualElement;
-			const rootContainsEl =
-				!hasElementRoot || (this.root as VirtualElement).contains(el);
+			let rootContainsEl = !hasElementRoot;
+			if (hasElementRoot) {
+				const rootEl = this.root as VirtualElement;
+				let cur: VirtualNode | null = el;
+				while (cur) {
+					if (cur === rootEl) {
+						rootContainsEl = true;
+						break;
+					}
+					if (cur.parentNode) {
+						cur = cur.parentNode;
+					} else if (cur instanceof VirtualShadowRoot) {
+						cur = cur.host;
+					} else {
+						cur = null;
+					}
+				}
+			}
 			const isIntersecting =
 				el.isConnected &&
 				(area > 0
@@ -7948,10 +8092,12 @@ export function installWorkerDomGlobals(
 					clearTimeout(timer);
 					this.pendingInitialTimers.delete(el);
 				}
+				if (this.lastStates.has(el)) return;
 				const measuredNow = doc._readGeometry(el.nodeId) !== null;
 				if (!measuredNow && !force && options.onObserveLayout) {
-					// Wait briefly for host LAYOUT_SYNC so YouTube ytCoreImageHost does
-					// not receive a premature 0x0 entry before layout is measured.
+					// Wait for the next host LAYOUT_SYNC flush (which calls
+					// _checkChanges and clears this timer) before falling back to
+					// an unmeasured 0x0 entry after 120ms.
 					const fallback = setTimeout(() => {
 						this.pendingInitialTimers.delete(el);
 						if (!this.lastStates.has(el)) {
@@ -8382,7 +8528,15 @@ export function installWorkerDomGlobals(
 		}
 
 		attachInternals(): BridgeElementInternals {
-			return new BridgeElementInternals(this);
+			if (elementInternalsByElement.has(this)) {
+				throw createBridgeDOMException(
+					'ElementInternals for the specified element was already attached.',
+					'NotSupportedError',
+				);
+			}
+			const internals = new BridgeElementInternals(this);
+			elementInternalsByElement.set(this, internals);
+			return internals;
 		}
 
 		override cloneNode(deep = false): VirtualElement {
@@ -12292,6 +12446,9 @@ export function installWorkerDomGlobals(
 			enhanceBuiltInElement(node);
 			if (node.localName === 'template' && node.content) {
 				enhanceBuiltInTree(node.content);
+			}
+			if (node._shadowRoot) {
+				enhanceBuiltInTree(node._shadowRoot);
 			}
 		}
 		for (let i = 0; i < node.childNodes.length; i++) {

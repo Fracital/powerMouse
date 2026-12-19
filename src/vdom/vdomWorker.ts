@@ -2644,6 +2644,8 @@ function buildTrustedDomEvent(
 	const screenY = typeof ev.screenY === 'number' ? ev.screenY : undefined;
 	const pageX = typeof ev.pageX === 'number' ? ev.pageX : undefined;
 	const pageY = typeof ev.pageY === 'number' ? ev.pageY : undefined;
+	const offsetX = typeof ev.offsetX === 'number' ? ev.offsetX : undefined;
+	const offsetY = typeof ev.offsetY === 'number' ? ev.offsetY : undefined;
 	const movementX = typeof ev.movementX === 'number' ? ev.movementX : undefined;
 	const movementY = typeof ev.movementY === 'number' ? ev.movementY : undefined;
 	const button = typeof ev.button === 'number' ? ev.button : undefined;
@@ -2690,6 +2692,8 @@ function buildTrustedDomEvent(
 			screenY,
 			pageX,
 			pageY,
+			offsetX,
+			offsetY,
 			movementX,
 			movementY,
 			button,
@@ -2772,6 +2776,8 @@ function buildTrustedDomEvent(
 			screenY,
 			pageX,
 			pageY,
+			offsetX,
+			offsetY,
 			movementX,
 			movementY,
 			button,
@@ -3756,6 +3762,10 @@ export class VdomWorkerRuntime {
 								typeof data.screenY === 'number' ? data.screenY : undefined,
 							pageX: typeof data.pageX === 'number' ? data.pageX : undefined,
 							pageY: typeof data.pageY === 'number' ? data.pageY : undefined,
+							offsetX:
+								typeof data.offsetX === 'number' ? data.offsetX : undefined,
+							offsetY:
+								typeof data.offsetY === 'number' ? data.offsetY : undefined,
 							ctrlKey:
 								typeof data.ctrlKey === 'boolean' ? data.ctrlKey : undefined,
 							shiftKey:
@@ -8440,6 +8450,8 @@ export class VdomWorkerRuntime {
 							screenY: msg.screenY,
 							pageX: msg.pageX,
 							pageY: msg.pageY,
+							offsetX: (msg as { offsetX?: number }).offsetX,
+							offsetY: (msg as { offsetY?: number }).offsetY,
 							ctrlKey: msg.ctrlKey,
 							shiftKey: msg.shiftKey,
 							altKey: msg.altKey,
@@ -9151,6 +9163,9 @@ export class VdomWorkerRuntime {
 		}
 		switch (ev.kind) {
 			case 'createElement':
+				if (ev.tagName === '#shadow-root') {
+					this.emittedShadowRoots.add(ev.nodeId);
+				}
 				this.pushMutation({
 					op: MUTATION_OP.CREATE_EL,
 					nodeId: ev.nodeId,

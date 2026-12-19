@@ -6584,6 +6584,7 @@ export class VirtualDocument extends VirtualNode {
 			this.registerDetachedNode(n);
 			if (n instanceof VirtualShadowRoot) {
 				prevDoc?._shadowRoots.delete(n);
+				n._needsHostRecreate = true;
 				if (n.host.isConnected) {
 					this._shadowRoots.add(n);
 				}
@@ -6618,7 +6619,7 @@ export class VirtualDocument extends VirtualNode {
 			for (const child of n._childNodes) {
 				adoptSubtree(child);
 				if (
-					(n instanceof VirtualElement || n instanceof VirtualShadowRoot) &&
+					n instanceof VirtualElement &&
 					(child instanceof VirtualElement || child instanceof VirtualText)
 				) {
 					this._emitMutation({

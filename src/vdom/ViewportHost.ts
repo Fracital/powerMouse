@@ -1805,6 +1805,11 @@ export class ViewportHost {
 		number,
 		Array<Record<string, unknown>>
 	>();
+	private readonly pendingMsAttachCommands = new Map<
+		number,
+		Array<Record<string, unknown>>
+	>();
+	private readonly pendingPlayMediaNodeIds = new Set<number>();
 	private readonly audioContexts = new Map<number, HostAudioContextEntry>();
 	private hasUserGesture = false;
 	private readonly sourceBuffers = new Map<
@@ -3287,6 +3292,8 @@ export class ViewportHost {
 		this.pendingSbCommands.clear();
 		this.nodeAttachedMs.clear();
 		this.pendingMediaCommands.clear();
+		this.pendingMsAttachCommands.clear();
+		this.pendingPlayMediaNodeIds.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 
@@ -4164,6 +4171,7 @@ export class ViewportHost {
 		this.canvasNodeIds.delete(id);
 		this.nodeAttachedMs.delete(id);
 		this.pendingMediaCommands.delete(id);
+		this.pendingPlayMediaNodeIds.delete(id);
 		const unbind = this.boundMediaNodes.get(id);
 		if (unbind) {
 			unbind();
@@ -5542,6 +5550,9 @@ export class ViewportHost {
 				if (cmd.nodeId === 0) return;
 				const rawTag = cmd.tagName;
 				if (rawTag === '#shadow-root') {
+					if (this.nativeShadowRoots.has(cmd.nodeId)) {
+						return;
+					}
 					const placeholder = this.hostDoc.createElement('div');
 					placeholder.style.setProperty('display', 'contents');
 					this.shadowRootNodeIds.add(cmd.nodeId);
@@ -9550,6 +9561,9 @@ export class ViewportHost {
 		for (const type of events) {
 			const fn = (): void => {
 				if (this.disposed) return;
+				if (type === 'playing' || type === 'pause' || type === 'ended') {
+					this.pendingPlayMediaNodeIds.delete(nodeId);
+				}
 				this.onMediaEvent?.({
 					kind: 'media',
 					nodeId,
@@ -9618,7 +9632,7 @@ export class ViewportHost {
 				play?: () => Promise<void>;
 			};
 			if (
-				!mediaEl.paused &&
+				(!mediaEl.paused || this.pendingPlayMediaNodeIds.has(mediaId)) &&
 				!mediaEl.ended &&
 				typeof mediaEl.play === 'function'
 			) {
@@ -9807,6 +9821,13 @@ export class ViewportHost {
 					cleanups.push(() => ms.removeEventListener(evType, fn));
 				}
 				this.mediaSourceCleanups.set(msId, cleanups);
+				const pendingAttaches = this.pendingMsAttachCommands.get(msId);
+				if (pendingAttaches) {
+					this.pendingMsAttachCommands.delete(msId);
+					for (let i = 0; i < pendingAttaches.length; i++) {
+						this.handleMediaCommand(pendingAttaches[i]);
+					}
+				}
 				return;
 			}
 			case 'ms_add_sb': {
@@ -10108,19 +10129,43 @@ export class ViewportHost {
 				const msId = Number(cmd.msId);
 				const blobUrl = this.mediaSourceBlobUrls.get(msId);
 				const el = this.resolveMediaElement(nodeId);
+				if (!blobUrl) {
+					if (Number.isFinite(msId)) {
+						let list = this.pendingMsAttachCommands.get(msId);
+						if (!list) {
+							if (this.pendingMsAttachCommands.size >= 64) {
+								const oldest = this.pendingMsAttachCommands.keys().next().value;
+								if (oldest !== undefined) {
+									this.pendingMsAttachCommands.delete(oldest);
+								}
+							}
+							list = [];
+							this.pendingMsAttachCommands.set(msId, list);
+						}
+						if (list.length >= 16) list.shift();
+						list.push(cmd);
+					}
+					return;
+				}
 				if (!el) {
-					if (Number.isFinite(nodeId) && nodeId > 0 && blobUrl) {
+					if (Number.isFinite(nodeId) && nodeId > 0) {
 						this.queuePendingMediaCommand(nodeId, cmd);
 					}
 					return;
 				}
-				if (!blobUrl) return;
+				const elWithSrc = el as unknown as { src: string };
+				if (
+					this.nodeAttachedMs.get(nodeId) === msId &&
+					elWithSrc.src === blobUrl
+				) {
+					return;
+				}
 				this.bumpAttrGen(nodeId, 'media_src');
 				this.bumpAttrGen(nodeId, 'src');
 				this.nodeAttachedMs.set(nodeId, msId);
 				this.mediaNodeIds.add(nodeId);
 				this.bindMediaElementListeners(nodeId, el);
-				(el as unknown as { src: string }).src = blobUrl;
+				elWithSrc.src = blobUrl;
 				return;
 			}
 			case 'media_play': {
@@ -10128,6 +10173,7 @@ export class ViewportHost {
 				const el = this.resolveMediaElement(nodeId);
 				if (!el) {
 					if (Number.isFinite(nodeId) && nodeId > 0) {
+						this.pendingPlayMediaNodeIds.add(nodeId);
 						this.queuePendingMediaCommand(nodeId, cmd);
 					}
 					return;
@@ -10140,33 +10186,49 @@ export class ViewportHost {
 					volume?: number;
 				};
 				if (typeof mediaEl.play === 'function') {
-					void Promise.resolve(mediaEl.play()).catch((err: unknown) => {
-						const errName = (err as { name?: string } | null)?.name;
-						if (
-							errName === 'NotAllowedError' &&
-							!this.hasUserGesture &&
-							!mediaEl.muted
-						) {
-							try {
-								mediaEl.muted = true;
-								this.onMediaEvent?.({
-									nodeId,
-									eventType: 'volumechange',
-									muted: true,
-									volume:
-										typeof mediaEl.volume === 'number' ? mediaEl.volume : 1,
-								});
-								void Promise.resolve(mediaEl.play?.()).catch(() => {});
-							} catch {
-								// Ignore autoplay muted retry errors.
+					void Promise.resolve(mediaEl.play()).then(
+						() => {
+							this.pendingPlayMediaNodeIds.delete(nodeId);
+						},
+						(err: unknown) => {
+							const errName = (err as { name?: string } | null)?.name;
+							if (
+								errName === 'NotAllowedError' &&
+								!this.hasUserGesture &&
+								!mediaEl.muted
+							) {
+								this.pendingPlayMediaNodeIds.add(nodeId);
+								try {
+									mediaEl.muted = true;
+									this.onMediaEvent?.({
+										nodeId,
+										eventType: 'volumechange',
+										muted: true,
+										volume:
+											typeof mediaEl.volume === 'number' ? mediaEl.volume : 1,
+									});
+									void Promise.resolve(mediaEl.play?.()).then(
+										() => {
+											this.pendingPlayMediaNodeIds.delete(nodeId);
+										},
+										() => {
+											this.pendingPlayMediaNodeIds.delete(nodeId);
+										},
+									);
+								} catch {
+									this.pendingPlayMediaNodeIds.delete(nodeId);
+								}
+							} else if (errName !== 'AbortError') {
+								this.pendingPlayMediaNodeIds.delete(nodeId);
 							}
-						}
-					});
+						},
+					);
 				}
 				return;
 			}
 			case 'media_pause': {
 				const nodeId = Number(cmd.nodeId);
+				this.pendingPlayMediaNodeIds.delete(nodeId);
 				const el = this.resolveMediaElement(nodeId);
 				if (!el) {
 					if (Number.isFinite(nodeId) && nodeId > 0) {
@@ -11644,6 +11706,8 @@ export class ViewportHost {
 		this.pendingSbCommands.clear();
 		this.nodeAttachedMs.clear();
 		this.pendingMediaCommands.clear();
+		this.pendingMsAttachCommands.clear();
+		this.pendingPlayMediaNodeIds.clear();
 		this.recentUserValues.clear();
 		this.cleanupAudioContexts();
 

@@ -3004,8 +3004,10 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 			}
 			const tab = getTab();
 			if (tab) {
-				tab.url = currentUrl;
 				tab.reported = currentUrl;
+				tab.stayedOn = null;
+				settleGoing(tab, currentUrl);
+				if (!tab.goingTo) tab.url = currentUrl;
 				recordUrl(tab);
 				if (tab === activeTab) syncOmnibox();
 				syncCardBar(tab);
