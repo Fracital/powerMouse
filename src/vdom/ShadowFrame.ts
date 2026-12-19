@@ -401,7 +401,15 @@ function normalizeEdgeBundleUrl(rawUrl: string, baseUrl?: string): string {
 	}
 }
 
-const MAX_CONCURRENT_ASSET_FETCHES = 16;
+export function resolveMaxConcurrentAssetFetches(): number {
+	const cores =
+		typeof navigator !== 'undefined' &&
+		typeof navigator.hardwareConcurrency === 'number' &&
+		navigator.hardwareConcurrency > 0
+			? Math.floor(navigator.hardwareConcurrency)
+			: 4;
+	return Math.max(24, Math.min(64, cores * 4));
+}
 const ASSET_FETCH_TIMEOUT_MS = 20_000;
 const RESOURCE_FETCH_TIMEOUT_MS = 20_000;
 const STREAM_IDLE_READ_TIMEOUT_MS = 30_000;
@@ -1361,6 +1369,7 @@ export class ShadowFrame {
 		run: () => void;
 		cancel: () => void;
 	}> = [];
+	private readonly inflightAssetAbortControllers = new Set<AbortController>();
 	private navGeneration = 0;
 	private navAbortController: AbortController | null = null;
 	private workerErrorListener: ((ev: unknown) => void) | null = null;
@@ -2576,6 +2585,7 @@ export class ShadowFrame {
 		) {
 			const localUrl = trimmed || 'about:blank';
 			this.onWillNavigate?.(localUrl, Boolean(init?.userInitiated));
+			this.clearAssetBlobCache();
 			this.loadHTMLInternal(
 				'<!doctype html><html><head></head><body></body></html>',
 				localUrl,
@@ -3484,15 +3494,27 @@ export class ShadowFrame {
 		}
 	}
 
-	private clearAssetBlobCache(): void {
-		this.blobCacheGen += 1;
-		this.activeAssetFetches = 0;
+	private cancelStaleAssetFetches(): void {
 		while (this.highPriorityAssetQueue.length > 0) {
 			this.highPriorityAssetQueue.shift()?.cancel();
 		}
 		while (this.normalAssetQueue.length > 0) {
 			this.normalAssetQueue.shift()?.cancel();
 		}
+		for (const controller of this.inflightAssetAbortControllers) {
+			try {
+				controller.abort();
+			} catch {
+				// Ignore abort listener errors during navigation/dispose.
+			}
+		}
+		this.inflightAssetAbortControllers.clear();
+	}
+
+	private clearAssetBlobCache(): void {
+		this.blobCacheGen += 1;
+		this.activeAssetFetches = 0;
+		this.cancelStaleAssetFetches();
 		if (
 			typeof URL !== 'undefined' &&
 			typeof URL.revokeObjectURL === 'function'
@@ -3529,10 +3551,8 @@ export class ShadowFrame {
 	}
 
 	private drainAssetFetchQueue(): void {
-		while (
-			!this.disposed &&
-			this.activeAssetFetches < MAX_CONCURRENT_ASSET_FETCHES
-		) {
+		const maxConcurrent = resolveMaxConcurrentAssetFetches();
+		while (!this.disposed && this.activeAssetFetches < maxConcurrent) {
 			const next =
 				this.highPriorityAssetQueue.shift() ?? this.normalAssetQueue.shift();
 			if (!next) break;
@@ -4031,6 +4051,7 @@ export class ShadowFrame {
 							this.navAbortController?.signal,
 							ASSET_FETCH_TIMEOUT_MS,
 						);
+						this.inflightAssetAbortControllers.add(linked.controller);
 						let binPromise = this.inflightBinaryGets.get(targetHref);
 						if (!binPromise) {
 							const isImageAsset = IMAGE_ASSET_DEST_RE.test(targetHref);
@@ -4101,6 +4122,7 @@ export class ShadowFrame {
 								finish(null);
 							})
 							.finally(() => {
+								this.inflightAssetAbortControllers.delete(linked.controller);
 								linked.cleanup();
 								releaseSlot();
 							});
@@ -4222,6 +4244,7 @@ export class ShadowFrame {
 						init?.signal ?? this.navAbortController?.signal,
 						ASSET_FETCH_TIMEOUT_MS,
 					);
+					this.inflightAssetAbortControllers.add(linked.controller);
 					const nextInit = {
 						...init,
 						signal: linked.controller.signal,
@@ -4246,6 +4269,7 @@ export class ShadowFrame {
 							},
 						)
 						.finally(() => {
+							this.inflightAssetAbortControllers.delete(linked.controller);
 							linked.cleanup();
 							releaseSlot();
 						});

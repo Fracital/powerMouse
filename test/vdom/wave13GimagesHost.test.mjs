@@ -14,7 +14,7 @@ await esbuild.build({
 		contents: [
 			`export { VirtualDocument } from './src/vdom/VirtualDOM.ts';`,
 			`export { ScopedStyleEngine } from './src/vdom/ScopedCSS.ts';`,
-			`export { ViewportHost } from './src/vdom/ViewportHost.ts';`,
+			`export { ViewportHost, resolveMaxHighPriorityImageFetches } from './src/vdom/ViewportHost.ts';`,
 			`export { MUTATION_OP } from './src/vdom/index.ts';`,
 		].join('\n'),
 		resolveDir: root,
@@ -28,8 +28,13 @@ await esbuild.build({
 	logLevel: 'silent',
 });
 
-const { VirtualDocument, ScopedStyleEngine, ViewportHost, MUTATION_OP } =
-	await import(pathToFileURL(bundlePath).href);
+const {
+	VirtualDocument,
+	ScopedStyleEngine,
+	ViewportHost,
+	resolveMaxHighPriorityImageFetches,
+	MUTATION_OP,
+} = await import(pathToFileURL(bundlePath).href);
 
 function createMockHostEnvironment(opts = {}) {
 	const width = opts.width ?? 800;
@@ -359,10 +364,11 @@ describe('Wave 13: Google Images host/CSS fixes', () => {
 		});
 		host.applyViewportDimensions(800, 600, 1, false);
 
+		const maxHiPrio = resolveMaxHighPriorityImageFetches();
 		try {
-			// Fill 12 inflight image fetches.
+			// Fill the high-priority inflight image lane.
 			const batch = [];
-			for (let i = 1; i <= 12; i++) {
+			for (let i = 1; i <= maxHiPrio; i++) {
 				batch.push({ op: MUTATION_OP.CREATE_EL, nodeId: i, tagName: 'img' });
 				batch.push({ op: MUTATION_OP.APPEND, parentId: 0, childId: i });
 				batch.push({
@@ -375,25 +381,25 @@ describe('Wave 13: Google Images host/CSS fixes', () => {
 			host.enqueue(batch);
 			host.flush();
 
-			assert.equal(calls.length, 12);
+			assert.equal(calls.length, maxHiPrio);
 			assert.equal(
 				calls.every((c) => c.highPriority === true),
 				true,
 			);
 
-			// 13th fetch with no recent interaction -> highPriority should be false.
+			// Next fetch with no recent interaction -> highPriority should be false.
 			host.enqueue([
-				{ op: MUTATION_OP.CREATE_EL, nodeId: 13, tagName: 'img' },
-				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 13 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: maxHiPrio + 1, tagName: 'img' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: maxHiPrio + 1 },
 				{
 					op: MUTATION_OP.SET_ATTR,
-					nodeId: 13,
+					nodeId: maxHiPrio + 1,
 					name: 'src',
-					value: 'https://example.com/thumb-13.jpg',
+					value: `https://example.com/thumb-${maxHiPrio + 1}.jpg`,
 				},
 			]);
 			host.flush();
-			assert.equal(calls[12].highPriority, false);
+			assert.equal(calls[maxHiPrio].highPriority, false);
 
 			// Trigger pointerdown inside the shadow viewport.
 			const targetEl = host.getNode(1);
@@ -408,50 +414,50 @@ describe('Wave 13: Google Images host/CSS fixes', () => {
 				clientY: 10,
 			});
 
-			// 14th fetch (src) within 2000ms of pointerdown -> highPriority should be true.
+			// Next fetch (src) within 2000ms of pointerdown -> highPriority should be true.
 			nowMs += 500;
 			host.enqueue([
-				{ op: MUTATION_OP.CREATE_EL, nodeId: 14, tagName: 'img' },
-				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 14 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: maxHiPrio + 2, tagName: 'img' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: maxHiPrio + 2 },
 				{
 					op: MUTATION_OP.SET_ATTR,
-					nodeId: 14,
+					nodeId: maxHiPrio + 2,
 					name: 'src',
 					value: 'https://example.com/preview-hi.jpg',
 				},
 			]);
 			host.flush();
-			assert.equal(calls[13].highPriority, true);
+			assert.equal(calls[maxHiPrio + 1].highPriority, true);
 
-			// 15th fetch (srcset) still within 2000ms -> highPriority should be true.
+			// Next fetch (srcset) still within 2000ms -> highPriority should be true.
 			nowMs += 500;
 			host.enqueue([
-				{ op: MUTATION_OP.CREATE_EL, nodeId: 15, tagName: 'img' },
-				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 15 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: maxHiPrio + 3, tagName: 'img' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: maxHiPrio + 3 },
 				{
 					op: MUTATION_OP.SET_ATTR,
-					nodeId: 15,
+					nodeId: maxHiPrio + 3,
 					name: 'srcset',
 					value: 'https://example.com/preview-srcset.jpg 1x',
 				},
 			]);
 			host.flush();
-			assert.equal(calls[14].highPriority, true);
+			assert.equal(calls[maxHiPrio + 2].highPriority, true);
 
 			// After 2000ms window expires -> highPriority should drop back to false.
 			nowMs += 1500;
 			host.enqueue([
-				{ op: MUTATION_OP.CREATE_EL, nodeId: 16, tagName: 'img' },
-				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 16 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: maxHiPrio + 4, tagName: 'img' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: maxHiPrio + 4 },
 				{
 					op: MUTATION_OP.SET_ATTR,
-					nodeId: 16,
+					nodeId: maxHiPrio + 4,
 					name: 'src',
 					value: 'https://example.com/after-window.jpg',
 				},
 			]);
 			host.flush();
-			assert.equal(calls[15].highPriority, false);
+			assert.equal(calls[maxHiPrio + 3].highPriority, false);
 
 			// Trigger click -> promotes again.
 			const clickListeners = env.listeners.get('click') ?? [];
@@ -465,17 +471,17 @@ describe('Wave 13: Google Images host/CSS fixes', () => {
 				clientY: 10,
 			});
 			host.enqueue([
-				{ op: MUTATION_OP.CREATE_EL, nodeId: 17, tagName: 'img' },
-				{ op: MUTATION_OP.APPEND, parentId: 0, childId: 17 },
+				{ op: MUTATION_OP.CREATE_EL, nodeId: maxHiPrio + 5, tagName: 'img' },
+				{ op: MUTATION_OP.APPEND, parentId: 0, childId: maxHiPrio + 5 },
 				{
 					op: MUTATION_OP.SET_ATTR,
-					nodeId: 17,
+					nodeId: maxHiPrio + 5,
 					name: 'src',
 					value: 'https://example.com/preview-click.jpg',
 				},
 			]);
 			host.flush();
-			assert.equal(calls[16].highPriority, true);
+			assert.equal(calls[maxHiPrio + 4].highPriority, true);
 		} finally {
 			for (const r of resolvers) r(null);
 			host.dispose();

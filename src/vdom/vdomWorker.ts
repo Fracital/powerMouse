@@ -6672,6 +6672,13 @@ export class VdomWorkerRuntime {
 			clearTimeout(this.activeRenderGateTimer);
 			this.activeRenderGateTimer = null;
 		}
+		// Dispose the previous DOM bridge BEFORE rejecting in-flight fetches or
+		// tearing down the realm so dead-realm promise/microtask continuations
+		// are suppressed instead of running against a wiped realm global object.
+		if (this.domBridge) {
+			this.domBridge.dispose();
+			this.domBridge = null;
+		}
 		for (const pending of this.pendingWebStoreCalls.values()) {
 			pending.reject(new Error('VdomWorkerRuntime navigated'));
 		}
@@ -6706,10 +6713,6 @@ export class VdomWorkerRuntime {
 		this.styleEngine.clear();
 		this.activeMediaQueryLists.clear();
 		this.cancelPendingResizeDispatch();
-		if (this.domBridge) {
-			this.domBridge.dispose();
-			this.domBridge = null;
-		}
 		this.pendingMutationCount = 0;
 		this.cancelScheduledFlush();
 		this.pendingAdoptedSheetSyncs.clear();

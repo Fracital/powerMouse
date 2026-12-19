@@ -398,7 +398,7 @@ export interface ThreadedFrameHandle extends WorkerTabHandle {
 
 export interface WorkerPoolOptions {
 	maxActiveWorkers?: number;
-	/** Maximum number of idle (all-background) workers retained in the pool (default: 1). */
+	/** Maximum number of idle (all-background) workers retained in the pool (default: host-scaled 2..4). */
 	maxIdleWorkers?: number;
 	/** Idle TTL in ms after which an all-background worker is evicted (default: 15000). */
 	idleEvictMs?: number;
@@ -617,22 +617,33 @@ function createMessageChannelPair(): {
 	return createInProcessPortPair();
 }
 
-function defaultMaxWorkers(): number {
-	const cores =
-		typeof navigator !== 'undefined' &&
+function getHostHardwareConcurrency(): number {
+	return typeof navigator !== 'undefined' &&
 		typeof navigator.hardwareConcurrency === 'number' &&
 		navigator.hardwareConcurrency > 0
-			? navigator.hardwareConcurrency
-			: 2;
+		? Math.floor(navigator.hardwareConcurrency)
+		: 4;
+}
+
+export function defaultMaxWorkers(): number {
+	const cores = getHostHardwareConcurrency();
 	const deviceMemory =
 		typeof navigator !== 'undefined'
 			? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
 			: undefined;
-	const cap =
-		typeof deviceMemory === 'number' && deviceMemory > 0 && deviceMemory <= 4
-			? 2
-			: 4;
-	return Math.min(cap, Math.max(1, cores));
+	if (
+		typeof deviceMemory === 'number' &&
+		deviceMemory > 0 &&
+		deviceMemory <= 2
+	) {
+		return Math.min(2, Math.max(1, cores));
+	}
+	return Math.max(4, Math.min(32, cores));
+}
+
+export function defaultMaxIdleWorkers(): number {
+	const cores = getHostHardwareConcurrency();
+	return Math.min(4, Math.max(2, Math.floor(cores / 4)));
 }
 
 function defaultWorkerFactory(siteKey: string): PoolWorkerLike {
@@ -729,7 +740,10 @@ export class WorkerPool {
 			1,
 			options.maxActiveWorkers ?? defaultMaxWorkers(),
 		);
-		this.maxIdleWorkers = Math.max(0, Math.floor(options.maxIdleWorkers ?? 1));
+		this.maxIdleWorkers = Math.max(
+			0,
+			Math.floor(options.maxIdleWorkers ?? defaultMaxIdleWorkers()),
+		);
 		this.freezeAfterMs = Math.max(0, options.freezeAfterMs ?? 30_000);
 		this.idleEvictMs =
 			options.idleEvictMs !== undefined

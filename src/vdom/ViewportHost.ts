@@ -1540,6 +1540,16 @@ const MAX_EAGER_LAYOUT_READS_WITH_SAB = 64;
 const MAX_OBSERVED_LAYOUT_READS_PER_FRAME = 64;
 const RESIZE_RESCOPE_DEBOUNCE_MS = 60;
 const IMAGE_FETCH_RETRY_DELAY_MS = 150;
+
+export function resolveMaxHighPriorityImageFetches(): number {
+	const cores =
+		typeof navigator !== 'undefined' &&
+		typeof navigator.hardwareConcurrency === 'number' &&
+		navigator.hardwareConcurrency > 0
+			? Math.floor(navigator.hardwareConcurrency)
+			: 4;
+	return Math.max(16, Math.min(48, cores * 3));
+}
 const NON_COMPOSED_INNER_SHADOW_EVENTS: readonly string[] = [
 	'change',
 	'submit',
@@ -3873,6 +3883,7 @@ export class ViewportHost {
 			) {
 				this.drainPendingSheetRescopes();
 			}
+			const hadSheetsDirty = this.sheetsDirty;
 			if (this.sheetsDirty) {
 				this.sheetsDirty = false;
 				this.rootOverflowDirty = true;
@@ -3889,10 +3900,16 @@ export class ViewportHost {
 			if (!this.renderBlocked) {
 				this.syncRootStyles();
 				if (this.geometryCache || this.onLayoutSync) {
-					this.syncDirtyLayouts(
+					const hasDirtyLayout =
 						this.dirtyLayoutNodeIds.size > 0 ||
-							this.removedLayoutNodeIds.size > 0,
-					);
+						this.removedLayoutNodeIds.size > 0;
+					if (
+						hasDirtyLayout ||
+						this.priorityLayoutNodeIds.size > 0 ||
+						hadSheetsDirty
+					) {
+						this.syncDirtyLayouts(hasDirtyLayout);
+					}
 				} else {
 					this.dirtyLayoutNodeIds.clear();
 					this.removedLayoutNodeIds.clear();
@@ -4857,7 +4874,9 @@ export class ViewportHost {
 				const isHighPrioritySrcset =
 					nodeTag === 'img' &&
 					(node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy' &&
-					(this.inflightBlobFetches.size < 12 || this.isRecentInteraction());
+					(this.inflightBlobFetches.size <
+						resolveMaxHighPriorityImageFetches() ||
+						this.isRecentInteraction());
 				void this.fetchAssetBlobUrlDeduped(
 					best.absUrl,
 					isHighPrioritySrcset,
@@ -6203,7 +6222,8 @@ export class ViewportHost {
 													(
 														node.getAttribute?.('loading') ?? ''
 													).toLowerCase() !== 'lazy' &&
-													(this.inflightBlobFetches.size < 12 ||
+													(this.inflightBlobFetches.size <
+														resolveMaxHighPriorityImageFetches() ||
 														this.isRecentInteraction()));
 											const cacheGen = this.blobCacheGen;
 											void this.fetchAssetBlobUrlDeduped(

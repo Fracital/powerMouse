@@ -425,11 +425,31 @@ export async function handlePageBundleBuffer(rawBody, options = {}) {
 }
 
 /**
+ * Returns true when `/_pb` must refuse to perform a direct (unproxied) fetch
+ * from the demo server's own IP (e.g. while an upstream proxy is active).
+ */
+export function shouldRefuseDirectPageBundle(req, options = {}) {
+	if (options.disableDirectFetch === true) return true;
+	const noDirect = req?.get?.('x-stomp-no-direct-bundle');
+	if (noDirect === '1' || noDirect === 'true') return true;
+	const proxyActive = req?.get?.('x-stomp-proxy-active');
+	if (proxyActive === '1' || proxyActive === 'true') return true;
+	return false;
+}
+
+/**
  * Express route handler for `POST /_pb` and `POST /stomp/pb`.
  */
 export function pageBundleHandler(options = {}) {
 	return async (req, res) => {
 		try {
+			if (shouldRefuseDirectPageBundle(req, options)) {
+				res.status(503).json({
+					error:
+						'Page bundle skipped: direct server fetch is disabled while an upstream proxy is active',
+				});
+				return;
+			}
 			const raw =
 				req.body instanceof Buffer || req.body instanceof Uint8Array
 					? req.body

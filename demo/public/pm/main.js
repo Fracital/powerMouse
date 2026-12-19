@@ -833,6 +833,15 @@ function savedUpstreamProxy() {
 	}
 	return null;
 }
+function hasUpstreamProxy() {
+	return Boolean(savedUpstreamProxy());
+}
+function edgeBundleEnabled() {
+	return !TOR_REQUESTED && !hasUpstreamProxy();
+}
+function effectiveQuickLoad() {
+	return Boolean(CFG.quickLoad) && edgeBundleEnabled();
+}
 function persistConnectionConfig(cfg) {
 	try {
 		if (!cfg || cfg.mode === 'direct')
@@ -2218,7 +2227,7 @@ async function startController(name) {
 			serviceWorker: false,
 			directOnly: true,
 			renderMode: 'shadow',
-			quickLoad: Boolean(CFG.quickLoad),
+			quickLoad: effectiveQuickLoad(),
 			transport: transportFor(name),
 			directory: DIRECTORY,
 			...(PROFILE && { profile: PROFILE }),
@@ -2289,7 +2298,7 @@ async function startController(name) {
 			// controller only (justCallStomp)
 			...(JUST_CALL && { dialing: true }),
 			renderMode: shadowMode ? 'shadow' : 'iframe',
-			quickLoad: Boolean(CFG.quickLoad),
+			quickLoad: effectiveQuickLoad(),
 			// ?carrierhost=0: this visit's transport opens its own carrier
 			...(new URLSearchParams(location.search).get('carrierhost') === '0' && {
 				carrierHost: false,
@@ -2646,6 +2655,11 @@ async function switchTransport(name) {
 		transportName = name;
 		badgeFacts.set('Transport', transportFact(name));
 		await controller.setTransport(transportFor(name));
+		const nextQuickLoad = effectiveQuickLoad();
+		controller.setQuickLoad?.(nextQuickLoad);
+		for (const tab of tabs) {
+			tab.shadow?.setQuickLoad?.(nextQuickLoad);
+		}
 		setStatus('Ready');
 		if (activeTab && !browser.classList.contains('hidden')) reloadActiveTab();
 	} catch (error) {
@@ -2918,9 +2932,17 @@ function createShadowTabFrame(element, getTab, { transparent = false } = {}) {
 	adapter.shadow = controller.createShadowFrame(element, {
 		...(transparent && { transparent: true }),
 		edgeBundle: {
-			enabled: !TOR_REQUESTED,
+			enabled: edgeBundleEnabled(),
 			endpoint: '/_pb',
-			readyState: Boolean(CFG.quickLoad),
+			readyState: effectiveQuickLoad(),
+			fetchImpl: (input, init) => {
+				if (!edgeBundleEnabled()) {
+					return Promise.reject(
+						new Error('Page bundle bypassed while upstream proxy is active'),
+					);
+				}
+				return fetch(input, init);
+			},
 		},
 		onHostInteract: () => {
 			if (popoverStack.length || subMenuOpen()) closePopovers();
@@ -5933,22 +5955,22 @@ async function switchWorkerMode(enable) {
 		const shouldRestore = savedTabs.length && !userNavigatedDuringSwitch;
 		releaseSwitch();
 		if (shouldRestore) {
+			const activeIndex = Math.max(
+				0,
+				savedTabs.findIndex((entry) => entry.active),
+			);
 			let shown = null;
 			let shownUrl = '';
-			for (const entry of savedTabs) {
+			savedTabs.forEach((entry, index) => {
 				const tab = createTab();
-				if (entry.active && !shown) {
+				if (index === activeIndex) {
 					shown = tab;
 					shownUrl = entry.url;
 				} else {
 					tab.url = entry.url;
 					tab.frame.go(entry.url).catch(() => {});
 				}
-			}
-			if (!shown) {
-				shown = tabs[0];
-				shownUrl = savedTabs[0].url;
-			}
+			});
 			activateTab(shown);
 			if (wasBrowsing) showBrowser();
 			void navigate(shownUrl, { tab: shown });
@@ -6002,9 +6024,10 @@ if (quickLoadToggle) {
 			CFG.quickLoad = enabled;
 		} catch {}
 		safeStorageSet(UI_STORAGE, QUICK_LOAD_KEY, enabled ? '1' : '0');
-		controller?.setQuickLoad?.(enabled);
+		const effective = effectiveQuickLoad();
+		controller?.setQuickLoad?.(effective);
 		for (const tab of tabs) {
-			tab.shadow?.setQuickLoad?.(enabled);
+			tab.shadow?.setQuickLoad?.(effective);
 		}
 	});
 }

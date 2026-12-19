@@ -388,9 +388,13 @@ describe('Worker-mode speed, white-screen recovery, CWS install, pointer lock, r
 
 			await new Promise((r) => setTimeout(r, 200));
 
+			const maxAllowed =
+				typeof vdomMod.resolveMaxConcurrentAssetFetches === 'function'
+					? vdomMod.resolveMaxConcurrentAssetFetches()
+					: 64;
 			assert.ok(
-				maxConcurrent <= 16,
-				`Expected bounded concurrency <= 16, got ${maxConcurrent}`,
+				maxConcurrent <= maxAllowed,
+				`Expected bounded concurrency <= ${maxAllowed}, got ${maxConcurrent}`,
 			);
 			assert.ok(
 				startedOrder.some((u) => u.includes('inter.woff2')),

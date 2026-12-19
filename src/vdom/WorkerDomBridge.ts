@@ -4532,16 +4532,29 @@ export function installWorkerDomGlobals(
 		return String(input);
 	};
 
+	const suppressIfDisposed = <T>(p: Promise<T>): Promise<T> =>
+		new Promise<T>((resolve, reject) => {
+			p.then(
+				(val) => {
+					if (!disposed) resolve(val);
+				},
+				(err) => {
+					if (!disposed) reject(err);
+				},
+			);
+		});
+
 	const resolveFetch = (): typeof fetch => {
 		const rawBaseFetch =
 			options.fetchFn ??
 			(typeof target.fetch === 'function'
 				? (target.fetch as typeof fetch)
 				: null);
-		const fetchImpl = async (
+		const runFetch = async (
 			input: RequestInfo | URL,
 			init?: RequestInit,
 		): Promise<Response> => {
+			if (disposed) return new Promise<Response>(() => {});
 			const raw = extractRawUrl(input);
 			if (raw.startsWith('blob:')) {
 				const blob = objectUrlBlobs.get(raw);
@@ -4683,6 +4696,13 @@ export function installWorkerDomGlobals(
 				return rawBaseFetch(input, init);
 			}
 			throw new TypeError('fetch is not configured');
+		};
+		const fetchImpl = (
+			input: RequestInfo | URL,
+			init?: RequestInit,
+		): Promise<Response> => {
+			if (disposed) return new Promise<Response>(() => {});
+			return suppressIfDisposed(runFetch(input, init));
 		};
 		return markNative(fetchImpl as typeof fetch, 'fetch', 1);
 	};
@@ -11448,25 +11468,29 @@ export function installWorkerDomGlobals(
 			: safeClone,
 	);
 
-	// Only install timer/microtask globals if the realm didn't already provide them
+	// Always wrap timer/microtask globals so callbacks queued before dispose()
+	// (e.g. during a navigation / LOAD_HTML that wipes the realm backing store)
+	// cannot execute against a disposed realm with undefined document/clearTimeout.
 	const runCallback = <T>(cb: () => T): T =>
 		isCompartmentMode ? withScopedStackSanitizer(cb, () => currentUrl) : cb();
-	if (typeof target.queueMicrotask !== 'function') {
-		defineGlobal(
-			target,
+	const nativeQueueMicrotask =
+		typeof target.queueMicrotask === 'function'
+			? (target.queueMicrotask as typeof queueMicrotask).bind(target)
+			: queueMicrotask;
+	defineGlobal(
+		target,
+		'queueMicrotask',
+		markNative(
+			(fn: VoidFunction) => {
+				if (disposed || typeof fn !== 'function') return;
+				nativeQueueMicrotask(() => {
+					if (!disposed) runCallback(fn);
+				});
+			},
 			'queueMicrotask',
-			markNative(
-				(fn: VoidFunction) => {
-					if (disposed || typeof fn !== 'function') return;
-					queueMicrotask(() => {
-						if (!disposed) runCallback(fn);
-					});
-				},
-				'queueMicrotask',
-				1,
-			),
-		);
-	}
+			1,
+		),
+	);
 	const nativeSetTimeout =
 		typeof target.setTimeout === 'function'
 			? (target.setTimeout as typeof setTimeout).bind(target)
