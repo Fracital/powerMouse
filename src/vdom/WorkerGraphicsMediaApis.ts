@@ -40,6 +40,8 @@ import {
 	VirtualPath2D,
 	type VirtualCanvasPixelSource,
 	type VirtualContext2DAttributes,
+	type VirtualDOMMatrixInit,
+	type VirtualDOMPointInit,
 } from './mdnCanvasGraphics';
 import {
 	VirtualCSS,
@@ -214,6 +216,13 @@ const capturedOffscreenCtorMap = new WeakMap<
 	object,
 	typeof OffscreenCanvas | null
 >();
+const capturedOffscreenPath2DCtorMap = new WeakMap<
+	object,
+	typeof Path2D | null
+>();
+
+const workerPath2DCtors = new WeakSet<object>();
+const capturedPath2DCtorMap = new WeakMap<object, typeof Path2D | null>();
 
 function resolveCapturedOffscreenCtor(
 	ctor: unknown,
@@ -222,6 +231,30 @@ function resolveCapturedOffscreenCtor(
 	while (typeof cur === 'function') {
 		if (capturedOffscreenCtorMap.has(cur)) {
 			return capturedOffscreenCtorMap.get(cur) ?? null;
+		}
+		cur = Object.getPrototypeOf(cur);
+	}
+	return null;
+}
+
+function resolveCapturedOffscreenPath2DCtor(
+	ctor: unknown,
+): typeof Path2D | null {
+	let cur: unknown = ctor;
+	while (typeof cur === 'function') {
+		if (capturedOffscreenPath2DCtorMap.has(cur)) {
+			return capturedOffscreenPath2DCtorMap.get(cur) ?? null;
+		}
+		cur = Object.getPrototypeOf(cur);
+	}
+	return null;
+}
+
+function resolveCapturedPath2DCtor(ctor: unknown): typeof Path2D | null {
+	let cur: unknown = ctor;
+	while (typeof cur === 'function') {
+		if (capturedPath2DCtorMap.has(cur)) {
+			return capturedPath2DCtorMap.get(cur) ?? null;
 		}
 		cur = Object.getPrototypeOf(cur);
 	}
@@ -243,6 +276,23 @@ function getNativeOffscreenCanvasCtor(
 		return g as typeof OffscreenCanvas;
 	}
 	return null;
+}
+
+function getNativePath2DCtor(
+	captured?: typeof Path2D | null,
+): typeof Path2D | null {
+	const g = (globalThis as { Path2D?: unknown }).Path2D;
+	if (
+		g === (WorkerPath2D as unknown) ||
+		g === (VirtualPath2D as unknown) ||
+		(typeof g === 'function' && workerPath2DCtors.has(g))
+	) {
+		return typeof captured === 'function' ? captured : null;
+	}
+	if (typeof g === 'function') {
+		return g as typeof Path2D;
+	}
+	return typeof captured === 'function' ? captured : null;
 }
 
 /**
@@ -784,6 +834,10 @@ const workerCanvasNativeCtorMap = new WeakMap<
 	WorkerHTMLCanvasElement,
 	typeof OffscreenCanvas | null
 >();
+const workerCanvasNativePath2DCtorMap = new WeakMap<
+	WorkerHTMLCanvasElement,
+	typeof Path2D | null
+>();
 const workerCanvasByDocAndNodeId = new WeakMap<
 	VirtualDocument,
 	Map<number, WeakRef<WorkerHTMLCanvasElement>>
@@ -1284,6 +1338,719 @@ function wrapNativeDrawImage(nativeCtx: unknown): void {
 	}
 }
 
+type Path2DCommand =
+	| readonly ['closePath']
+	| readonly ['moveTo', number, number]
+	| readonly ['lineTo', number, number]
+	| readonly ['bezierCurveTo', number, number, number, number, number, number]
+	| readonly ['quadraticCurveTo', number, number, number, number]
+	| readonly ['arc', number, number, number, number, number, boolean?]
+	| readonly ['arcTo', number, number, number, number, number]
+	| readonly [
+			'ellipse',
+			number,
+			number,
+			number,
+			number,
+			number,
+			number,
+			number,
+			boolean?,
+	  ]
+	| readonly ['rect', number, number, number, number]
+	| readonly [
+			'roundRect',
+			number,
+			number,
+			number,
+			number,
+			(
+				| number
+				| VirtualDOMPointInit
+				| Array<number | VirtualDOMPointInit>
+				| undefined
+			),
+	  ];
+
+function replaySubpathsOntoTarget(
+	target: Record<string, unknown>,
+	path: VirtualPath2D,
+): void {
+	const moveTo =
+		typeof target.moveTo === 'function'
+			? (target.moveTo as (x: number, y: number) => void)
+			: null;
+	const lineTo =
+		typeof target.lineTo === 'function'
+			? (target.lineTo as (x: number, y: number) => void)
+			: null;
+	const closePath =
+		typeof target.closePath === 'function'
+			? (target.closePath as () => void)
+			: null;
+	for (const sp of path.getSubpaths()) {
+		const pts = sp.points;
+		if (pts.length === 0) continue;
+		moveTo?.call(target, pts[0].x, pts[0].y);
+		if (lineTo) {
+			for (let i = 1; i < pts.length; i++) {
+				lineTo.call(target, pts[i].x, pts[i].y);
+			}
+		}
+		if (sp.closed) {
+			closePath?.call(target);
+		}
+	}
+}
+
+export class WorkerPath2D extends VirtualPath2D {
+	private _initialized = false;
+	private _inSuperCall = false;
+	private _nativePath: Path2D | null = null;
+	private _capturedNativeCtor: typeof Path2D | null = null;
+	private _ops: Path2DCommand[] = [];
+	private _initialSvg: string | null = null;
+	private _hasComplexSource = false;
+
+	constructor(path?: VirtualPath2D | Path2D | string) {
+		super(
+			path instanceof VirtualPath2D || typeof path === 'string'
+				? path
+				: undefined,
+		);
+		this._initialized = true;
+		const captured = resolveCapturedPath2DCtor(new.target);
+		this._capturedNativeCtor = captured;
+		const NativePath2D = getNativePath2DCtor(captured);
+
+		if (typeof path === 'string') {
+			this._initialSvg = path;
+			this._hasComplexSource = true;
+		} else if (path instanceof WorkerPath2D) {
+			if (path._hasComplexSource) {
+				this._hasComplexSource = true;
+				if (path._initialSvg !== null && path._ops.length === 0) {
+					this._initialSvg = path._initialSvg;
+				}
+			} else {
+				this._ops = path._ops.slice();
+			}
+		} else if (path instanceof VirtualPath2D) {
+			this._hasComplexSource = true;
+		} else if (
+			path !== undefined &&
+			path !== null &&
+			typeof path === 'object'
+		) {
+			this._hasComplexSource = true;
+		}
+
+		if (NativePath2D) {
+			try {
+				if (path === undefined) {
+					this._nativePath = new NativePath2D();
+				} else if (typeof path === 'string') {
+					this._nativePath = new NativePath2D(path);
+				} else {
+					const nativeOther = unwrapNativePath2D(path, NativePath2D);
+					this._nativePath = nativeOther
+						? new NativePath2D(nativeOther)
+						: new NativePath2D();
+				}
+			} catch {
+				this._nativePath = null;
+			}
+		}
+	}
+
+	private _runSuper(fn: () => void): void {
+		this._inSuperCall = true;
+		try {
+			fn();
+		} finally {
+			this._inSuperCall = false;
+		}
+	}
+
+	/** @internal */
+	_canReplayOpsDirectly(): boolean {
+		return !this._hasComplexSource;
+	}
+
+	/** @internal */
+	_replayOpsOnto(target: Record<string, unknown>): void {
+		for (const op of this._ops) {
+			switch (op[0]) {
+				case 'closePath':
+					if (typeof target.closePath === 'function') {
+						(target.closePath as () => void).call(target);
+					}
+					break;
+				case 'moveTo':
+					if (typeof target.moveTo === 'function') {
+						(target.moveTo as (x: number, y: number) => void).call(
+							target,
+							op[1],
+							op[2],
+						);
+					}
+					break;
+				case 'lineTo':
+					if (typeof target.lineTo === 'function') {
+						(target.lineTo as (x: number, y: number) => void).call(
+							target,
+							op[1],
+							op[2],
+						);
+					}
+					break;
+				case 'bezierCurveTo':
+					if (typeof target.bezierCurveTo === 'function') {
+						(
+							target.bezierCurveTo as (
+								cp1x: number,
+								cp1y: number,
+								cp2x: number,
+								cp2y: number,
+								x: number,
+								y: number,
+							) => void
+						).call(target, op[1], op[2], op[3], op[4], op[5], op[6]);
+					}
+					break;
+				case 'quadraticCurveTo':
+					if (typeof target.quadraticCurveTo === 'function') {
+						(
+							target.quadraticCurveTo as (
+								cpx: number,
+								cpy: number,
+								x: number,
+								y: number,
+							) => void
+						).call(target, op[1], op[2], op[3], op[4]);
+					}
+					break;
+				case 'arc':
+					if (typeof target.arc === 'function') {
+						const fn = target.arc as (
+							x: number,
+							y: number,
+							r: number,
+							s: number,
+							e: number,
+							ccw?: boolean,
+						) => void;
+						if (op[6] !== undefined) {
+							fn.call(target, op[1], op[2], op[3], op[4], op[5], op[6]);
+						} else {
+							fn.call(target, op[1], op[2], op[3], op[4], op[5]);
+						}
+					}
+					break;
+				case 'arcTo':
+					if (typeof target.arcTo === 'function') {
+						(
+							target.arcTo as (
+								x1: number,
+								y1: number,
+								x2: number,
+								y2: number,
+								r: number,
+							) => void
+						).call(target, op[1], op[2], op[3], op[4], op[5]);
+					}
+					break;
+				case 'ellipse':
+					if (typeof target.ellipse === 'function') {
+						const fn = target.ellipse as (
+							x: number,
+							y: number,
+							rx: number,
+							ry: number,
+							rot: number,
+							s: number,
+							e: number,
+							ccw?: boolean,
+						) => void;
+						if (op[8] !== undefined) {
+							fn.call(
+								target,
+								op[1],
+								op[2],
+								op[3],
+								op[4],
+								op[5],
+								op[6],
+								op[7],
+								op[8],
+							);
+						} else {
+							fn.call(target, op[1], op[2], op[3], op[4], op[5], op[6], op[7]);
+						}
+					}
+					break;
+				case 'rect':
+					if (typeof target.rect === 'function') {
+						(
+							target.rect as (
+								x: number,
+								y: number,
+								w: number,
+								h: number,
+							) => void
+						).call(target, op[1], op[2], op[3], op[4]);
+					}
+					break;
+				case 'roundRect':
+					if (typeof target.roundRect === 'function') {
+						const fn = target.roundRect as (
+							x: number,
+							y: number,
+							w: number,
+							h: number,
+							radii?: unknown,
+						) => void;
+						if (op[5] !== undefined) {
+							fn.call(target, op[1], op[2], op[3], op[4], op[5]);
+						} else {
+							fn.call(target, op[1], op[2], op[3], op[4]);
+						}
+					}
+					break;
+			}
+		}
+	}
+
+	getNativePath2D(captured?: typeof Path2D | null): Path2D | null {
+		if (this._nativePath) return this._nativePath;
+		const NativePath2D = getNativePath2DCtor(
+			captured ?? this._capturedNativeCtor,
+		);
+		if (!NativePath2D) return null;
+		try {
+			let built: Path2D;
+			if (!this._hasComplexSource) {
+				built = new NativePath2D();
+				this._replayOpsOnto(built as unknown as Record<string, unknown>);
+			} else if (this._initialSvg !== null && this._ops.length === 0) {
+				built = new NativePath2D(this._initialSvg);
+			} else {
+				built = new NativePath2D();
+				replaySubpathsOntoTarget(
+					built as unknown as Record<string, unknown>,
+					this,
+				);
+			}
+			this._nativePath = built;
+			return built;
+		} catch {
+			return null;
+		}
+	}
+
+	override addPath(
+		path: VirtualPath2D,
+		transform?: VirtualDOMMatrixInit,
+	): void {
+		if (!this._initialized || this._inSuperCall) {
+			if (path instanceof VirtualPath2D) {
+				super.addPath(path, transform);
+			}
+			return;
+		}
+		if (this._nativePath && typeof this._nativePath.addPath === 'function') {
+			const nativeOther = unwrapNativePath2D(path, this._capturedNativeCtor);
+			if (nativeOther) {
+				if (transform !== undefined) {
+					this._nativePath.addPath(nativeOther, transform as DOMMatrix2DInit);
+				} else {
+					this._nativePath.addPath(nativeOther);
+				}
+			}
+		}
+		if (path instanceof VirtualPath2D) {
+			this._runSuper(() => super.addPath(path, transform));
+		}
+		if (
+			transform !== undefined ||
+			!(path instanceof WorkerPath2D) ||
+			path._hasComplexSource
+		) {
+			this._hasComplexSource = true;
+			this._initialSvg = null;
+		} else {
+			for (const op of path._ops) {
+				this._ops.push(op);
+			}
+		}
+	}
+
+	override closePath(): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.closePath();
+			return;
+		}
+		this._nativePath?.closePath();
+		this._runSuper(() => super.closePath());
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['closePath']);
+		}
+	}
+
+	override moveTo(x: number, y: number): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.moveTo(x, y);
+			return;
+		}
+		this._nativePath?.moveTo(x, y);
+		this._runSuper(() => super.moveTo(x, y));
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['moveTo', x, y]);
+		}
+	}
+
+	override lineTo(x: number, y: number): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.lineTo(x, y);
+			return;
+		}
+		this._nativePath?.lineTo(x, y);
+		this._runSuper(() => super.lineTo(x, y));
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['lineTo', x, y]);
+		}
+	}
+
+	override bezierCurveTo(
+		cp1x: number,
+		cp1y: number,
+		cp2x: number,
+		cp2y: number,
+		x: number,
+		y: number,
+	): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y);
+			return;
+		}
+		this._nativePath?.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y);
+		this._runSuper(() => super.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, x, y));
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['bezierCurveTo', cp1x, cp1y, cp2x, cp2y, x, y]);
+		}
+	}
+
+	override quadraticCurveTo(
+		cpx: number,
+		cpy: number,
+		x: number,
+		y: number,
+	): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.quadraticCurveTo(cpx, cpy, x, y);
+			return;
+		}
+		this._nativePath?.quadraticCurveTo(cpx, cpy, x, y);
+		this._runSuper(() => super.quadraticCurveTo(cpx, cpy, x, y));
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['quadraticCurveTo', cpx, cpy, x, y]);
+		}
+	}
+
+	override arc(
+		x: number,
+		y: number,
+		radius: number,
+		startAngle: number,
+		endAngle: number,
+		counterclockwise?: boolean,
+	): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.arc(x, y, radius, startAngle, endAngle, counterclockwise);
+			return;
+		}
+		if (this._nativePath) {
+			if (counterclockwise !== undefined) {
+				this._nativePath.arc(
+					x,
+					y,
+					radius,
+					startAngle,
+					endAngle,
+					counterclockwise,
+				);
+			} else {
+				this._nativePath.arc(x, y, radius, startAngle, endAngle);
+			}
+		}
+		this._runSuper(() =>
+			super.arc(x, y, radius, startAngle, endAngle, counterclockwise),
+		);
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push([
+				'arc',
+				x,
+				y,
+				radius,
+				startAngle,
+				endAngle,
+				counterclockwise,
+			]);
+		}
+	}
+
+	override arcTo(
+		x1: number,
+		y1: number,
+		x2: number,
+		y2: number,
+		radius: number,
+	): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.arcTo(x1, y1, x2, y2, radius);
+			return;
+		}
+		this._nativePath?.arcTo(x1, y1, x2, y2, radius);
+		this._runSuper(() => super.arcTo(x1, y1, x2, y2, radius));
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['arcTo', x1, y1, x2, y2, radius]);
+		}
+	}
+
+	override ellipse(
+		x: number,
+		y: number,
+		radiusX: number,
+		radiusY: number,
+		rotation: number,
+		startAngle: number,
+		endAngle: number,
+		counterclockwise?: boolean,
+	): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.ellipse(
+				x,
+				y,
+				radiusX,
+				radiusY,
+				rotation,
+				startAngle,
+				endAngle,
+				counterclockwise,
+			);
+			return;
+		}
+		if (this._nativePath) {
+			if (counterclockwise !== undefined) {
+				this._nativePath.ellipse(
+					x,
+					y,
+					radiusX,
+					radiusY,
+					rotation,
+					startAngle,
+					endAngle,
+					counterclockwise,
+				);
+			} else {
+				this._nativePath.ellipse(
+					x,
+					y,
+					radiusX,
+					radiusY,
+					rotation,
+					startAngle,
+					endAngle,
+				);
+			}
+		}
+		this._runSuper(() =>
+			super.ellipse(
+				x,
+				y,
+				radiusX,
+				radiusY,
+				rotation,
+				startAngle,
+				endAngle,
+				counterclockwise,
+			),
+		);
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push([
+				'ellipse',
+				x,
+				y,
+				radiusX,
+				radiusY,
+				rotation,
+				startAngle,
+				endAngle,
+				counterclockwise,
+			]);
+		}
+	}
+
+	override rect(x: number, y: number, w: number, h: number): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.rect(x, y, w, h);
+			return;
+		}
+		this._nativePath?.rect(x, y, w, h);
+		this._runSuper(() => super.rect(x, y, w, h));
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['rect', x, y, w, h]);
+		}
+	}
+
+	override roundRect(
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		radii?: number | VirtualDOMPointInit | Array<number | VirtualDOMPointInit>,
+	): void {
+		if (!this._initialized || this._inSuperCall) {
+			super.roundRect(x, y, w, h, radii);
+			return;
+		}
+		if (this._nativePath && typeof this._nativePath.roundRect === 'function') {
+			if (radii !== undefined) {
+				this._nativePath.roundRect(x, y, w, h, radii as number);
+			} else {
+				this._nativePath.roundRect(x, y, w, h);
+			}
+		}
+		this._runSuper(() => super.roundRect(x, y, w, h, radii));
+		if (this._hasComplexSource) {
+			this._initialSvg = null;
+		} else {
+			this._ops.push(['roundRect', x, y, w, h, radii]);
+		}
+	}
+}
+markNativePrototype(WorkerPath2D, 'Path2D');
+workerPath2DCtors.add(WorkerPath2D);
+
+export function unwrapNativePath2D(
+	path: unknown,
+	captured?: typeof Path2D | null,
+): Path2D | null {
+	if (!path || typeof path !== 'object') return null;
+	if (path instanceof WorkerPath2D) {
+		return path.getNativePath2D(captured);
+	}
+	if (path instanceof VirtualPath2D) {
+		const NativePath2D = getNativePath2DCtor(captured);
+		if (!NativePath2D) return null;
+		try {
+			const built = new NativePath2D();
+			replaySubpathsOntoTarget(
+				built as unknown as Record<string, unknown>,
+				path,
+			);
+			return built;
+		} catch {
+			return null;
+		}
+	}
+	const NativePath2D = getNativePath2DCtor(captured);
+	if (NativePath2D && isInstanceOfCtor(path, NativePath2D)) {
+		return path as Path2D;
+	}
+	if (Object.prototype.toString.call(path) === '[object Path2D]') {
+		return path as Path2D;
+	}
+	return null;
+}
+
+function replayVirtualPath2DOntoContext(
+	ctx: unknown,
+	path: VirtualPath2D,
+): void {
+	if (!ctx || typeof ctx !== 'object') return;
+	const c = ctx as Record<string, unknown>;
+	if (typeof c.beginPath === 'function') {
+		(c.beginPath as () => void).call(ctx);
+	}
+	if (path instanceof WorkerPath2D && path._canReplayOpsDirectly()) {
+		path._replayOpsOnto(c);
+		return;
+	}
+	replaySubpathsOntoTarget(c, path);
+}
+
+const NATIVE_CANVAS2D_PATH_METHODS = [
+	'fill',
+	'stroke',
+	'clip',
+	'isPointInPath',
+	'isPointInStroke',
+] as const;
+
+const wrappedNativeCanvas2DContexts = new WeakSet<object>();
+
+export function wrapNativeCanvas2DMethods(
+	nativeCtx: unknown,
+	capturedPath2DCtor?: typeof Path2D | null,
+): void {
+	if (!nativeCtx || typeof nativeCtx !== 'object') return;
+	if (wrappedNativeCanvas2DContexts.has(nativeCtx)) return;
+	wrappedNativeCanvas2DContexts.add(nativeCtx);
+
+	wrapNativeDrawImage(nativeCtx);
+
+	const ctxObj = nativeCtx as Record<string, unknown>;
+	for (const method of NATIVE_CANVAS2D_PATH_METHODS) {
+		const orig = ctxObj[method];
+		if (typeof orig !== 'function') continue;
+		const origFn = orig as (...a: unknown[]) => unknown;
+		try {
+			Object.defineProperty(ctxObj, method, {
+				configurable: true,
+				writable: true,
+				value: function wrappedNativePath2DMethod(
+					this: unknown,
+					...args: unknown[]
+				): unknown {
+					const firstArg = args[0];
+					if (firstArg instanceof VirtualPath2D) {
+						const nativePath = unwrapNativePath2D(firstArg, capturedPath2DCtor);
+						if (nativePath) {
+							const nextArgs = args.slice();
+							nextArgs[0] = nativePath;
+							return origFn.apply(this, nextArgs);
+						}
+						replayVirtualPath2DOntoContext(this, firstArg);
+						return origFn.apply(this, args.slice(1));
+					}
+					return origFn.apply(this, args);
+				},
+			});
+		} catch {
+			// Ignore non-configurable path methods on native context objects.
+		}
+	}
+}
+
 class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 	private _glCtx:
 		VirtualWebGLRenderingContext | VirtualWebGL2RenderingContext | null = null;
@@ -1684,7 +2451,12 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 					}
 					bindCanvasProperty(nativeCtx, hostEl ?? this);
 					if (normalizedType === '2d') {
-						wrapNativeDrawImage(nativeCtx);
+						const bridgeEntry = canvasBridgeMap.get(this);
+						wrapNativeCanvas2DMethods(
+							nativeCtx,
+							bridgeEntry?.nativePath2DCtor ??
+								workerCanvasNativePath2DCtorMap.get(this),
+						);
 					} else if (
 						normalizedType === 'webgl' ||
 						normalizedType === 'webgl2'
@@ -1746,6 +2518,13 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 								);
 							}
 							bindCanvasProperty(nativeCtx, hostEl ?? this);
+							if (normalizedType === '2d') {
+								wrapNativeCanvas2DMethods(
+									nativeCtx,
+									entry?.nativePath2DCtor ??
+										workerCanvasNativePath2DCtorMap.get(this),
+								);
+							}
 							this._attachDirtyFramePresenter(nativeCtx);
 							if (normalizedType === 'webgl' || normalizedType === 'webgl2') {
 								wrapNativeWebGLTexMethods(nativeCtx);
@@ -1907,6 +2686,10 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 		const entry = canvasBridgeMap.get(this);
 		const capturedCtor =
 			entry?.nativeOffscreenCtor ?? workerCanvasNativeCtorMap.get(this) ?? null;
+		const capturedPath2DCtor =
+			entry?.nativePath2DCtor ??
+			workerCanvasNativePath2DCtorMap.get(this) ??
+			null;
 		const transferred =
 			this._nativeOffscreen ?? this._getTransferredOffscreen();
 		const wrapped = WorkerOffscreenCanvas._fromTransferredControl(
@@ -1917,6 +2700,7 @@ class WorkerHTMLCanvasElement extends VirtualHTMLCanvasElement {
 			entry,
 			capturedCtor,
 			canvasWebGLSetMap.get(this),
+			capturedPath2DCtor,
 		);
 		if (!transferred && validNodeId > 0) {
 			const resolveDoc = workerCanvasDocMap.get(this);
@@ -1947,6 +2731,7 @@ type CanvasBridgeEntry = {
 	bridge: WorkerMediaBridge;
 	canvasBridge?: WorkerCanvasBridge;
 	nativeOffscreenCtor?: typeof OffscreenCanvas | null;
+	nativePath2DCtor?: typeof Path2D | null;
 	isDisposed: () => boolean;
 	getLocalTransferredCanvas?: (nodeId: number) => OffscreenCanvas | null;
 	registerCancel?: (cancel: () => void) => void;
@@ -1963,6 +2748,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 	private _usedVirtualFallback = false;
 	private _hostNodeId = 0;
 	private _hostBridgeEntry: CanvasBridgeEntry | undefined = undefined;
+	private _capturedPath2DCtor: typeof Path2D | null = null;
 	private _isHostTransferredOffscreen = false;
 	private _instanceWebGLSet: Set<WeakRef<object>> | undefined = undefined;
 	private _presentDirty = false;
@@ -1979,6 +2765,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		bridgeEntry: CanvasBridgeEntry | undefined,
 		capturedCtor: typeof OffscreenCanvas | null,
 		instanceWebGLSet: Set<WeakRef<object>> | undefined,
+		capturedPath2DCtor: typeof Path2D | null = null,
 	): WorkerOffscreenCanvas {
 		const w = Math.max(0, Math.trunc(Number(width) || 0));
 		const h = Math.max(0, Math.trunc(Number(height) || 0));
@@ -1991,6 +2778,8 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		}
 		wrapped._hostNodeId = hostNodeId;
 		wrapped._hostBridgeEntry = bridgeEntry;
+		wrapped._capturedPath2DCtor =
+			capturedPath2DCtor ?? bridgeEntry?.nativePath2DCtor ?? null;
 		wrapped._instanceWebGLSet = instanceWebGLSet;
 		if (transferred) {
 			try {
@@ -2224,6 +3013,7 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 		const w = Math.max(0, Math.trunc(Number(width) || 0));
 		const h = Math.max(0, Math.trunc(Number(height) || 0));
 		super(w, h);
+		this._capturedPath2DCtor = resolveCapturedOffscreenPath2DCtor(new.target);
 		if (skipWorkerOffscreenNativeAlloc) {
 			return;
 		}
@@ -2354,15 +3144,17 @@ class WorkerOffscreenCanvas extends VirtualOffscreenCanvas {
 					this._nativeCtx = nativeCtx;
 					this._usedVirtualFallback = false;
 					bindCanvasProperty(nativeCtx, this);
+					if (normalizedType === '2d') {
+						wrapNativeCanvas2DMethods(
+							nativeCtx,
+							this._capturedPath2DCtor ??
+								this._hostBridgeEntry?.nativePath2DCtor,
+						);
+					}
 					if (this._shouldPresentBitmaps()) {
 						this._attachDirtyFramePresenter(nativeCtx);
 					}
-					if (normalizedType === '2d') {
-						wrapNativeDrawImage(nativeCtx);
-					} else if (
-						normalizedType === 'webgl' ||
-						normalizedType === 'webgl2'
-					) {
+					if (normalizedType === 'webgl' || normalizedType === 'webgl2') {
 						wrapNativeWebGLTexMethods(nativeCtx);
 						trackNativeWebGLContext(this, nativeCtx, this._instanceWebGLSet);
 					}
@@ -3830,17 +4622,7 @@ function ensureMediaProtoHooksInstalled(): void {
 }
 
 const MAX_CANVAS_FRAME_PIXELS = 4096 * 4096;
-const canvasBridgeMap = new WeakMap<
-	object,
-	{
-		bridge: WorkerMediaBridge;
-		canvasBridge?: WorkerCanvasBridge;
-		nativeOffscreenCtor?: typeof OffscreenCanvas | null;
-		isDisposed: () => boolean;
-		getLocalTransferredCanvas?: (nodeId: number) => OffscreenCanvas | null;
-		registerCancel?: (cancel: () => void) => void;
-	}
->();
+const canvasBridgeMap = new WeakMap<object, CanvasBridgeEntry>();
 const canvasFlushPending = new WeakSet<object>();
 let canvasProtoHooksInstalled = false;
 
@@ -5255,6 +6037,7 @@ export function installWorkerGraphicsMediaApis(
 		setHostMseCodecs(options.hostMseCodecs);
 	}
 	const capturedNativeOffscreenCtor = getNativeOffscreenCanvasCtor();
+	const capturedNativePath2DCtor = getNativePath2DCtor();
 	let disposed = false;
 	let fallbackDoc: VirtualDocument | null = null;
 	let rawTargetDoc: VirtualDocument | null = null;
@@ -5626,6 +6409,10 @@ export function installWorkerGraphicsMediaApis(
 			ScopedOffscreenCanvas,
 			capturedNativeOffscreenCtor,
 		);
+		capturedOffscreenPath2DCtorMap.set(
+			ScopedOffscreenCanvas,
+			capturedNativePath2DCtor,
+		);
 		markNativePrototype(ScopedOffscreenCanvas, 'OffscreenCanvas');
 		return ScopedOffscreenCanvas;
 	});
@@ -5634,8 +6421,33 @@ export function installWorkerGraphicsMediaApis(
 		return VirtualImageData;
 	});
 	defineLazyProperty(target, 'Path2D', () => {
-		markNativePrototype(VirtualPath2D, 'Path2D');
-		return VirtualPath2D;
+		class ScopedPath2D extends WorkerPath2D {}
+		Object.defineProperty(ScopedPath2D, Symbol.hasInstance, {
+			configurable: true,
+			enumerable: false,
+			writable: false,
+			value: markNative(
+				function hasInstance(value: unknown): boolean {
+					if (!value || typeof value !== 'object') return false;
+					if (value instanceof WorkerPath2D || value instanceof VirtualPath2D) {
+						return true;
+					}
+					if (
+						capturedNativePath2DCtor &&
+						isInstanceOfCtor(value, capturedNativePath2DCtor)
+					) {
+						return true;
+					}
+					return Object.prototype.toString.call(value) === '[object Path2D]';
+				},
+				'[Symbol.hasInstance]',
+				1,
+			),
+		});
+		workerPath2DCtors.add(ScopedPath2D);
+		capturedPath2DCtorMap.set(ScopedPath2D, capturedNativePath2DCtor);
+		markNativePrototype(ScopedPath2D, 'Path2D');
+		return ScopedPath2D;
 	});
 	defineLazyProperty(target, 'DOMMatrix', () => {
 		markNativePrototype(VirtualDOMMatrix, 'DOMMatrix');
@@ -5673,11 +6485,13 @@ export function installWorkerGraphicsMediaApis(
 					super(width, height);
 					workerCanvasDocMap.set(this, getDocument);
 					workerCanvasNativeCtorMap.set(this, capturedNativeOffscreenCtor);
+					workerCanvasNativePath2DCtorMap.set(this, capturedNativePath2DCtor);
 					canvasWebGLSetMap.set(this, instanceWebGLContexts);
 					canvasBridgeMap.set(this, {
 						bridge: activeBridge,
 						canvasBridge,
 						nativeOffscreenCtor: capturedNativeOffscreenCtor,
+						nativePath2DCtor: capturedNativePath2DCtor,
 						isDisposed: () => disposed,
 						getLocalTransferredCanvas,
 						registerCancel: registerCanvasPresenterCancel,
@@ -5692,6 +6506,7 @@ export function installWorkerGraphicsMediaApis(
 				super(width, height);
 				workerCanvasDocMap.set(this, getDocument);
 				workerCanvasNativeCtorMap.set(this, capturedNativeOffscreenCtor);
+				workerCanvasNativePath2DCtorMap.set(this, capturedNativePath2DCtor);
 				canvasWebGLSetMap.set(this, instanceWebGLContexts);
 			}
 		}

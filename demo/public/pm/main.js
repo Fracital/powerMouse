@@ -8,7 +8,41 @@
 // the bundle is written here
 const ASSETS = { ...(globalThis.STOMP_ASSETS ?? {}) };
 const assetName = (key) => ASSETS[key] || StompController.DEFAULT_ASSETS[key];
-const SEARCH = new SearchBuilder('https://duckduckgo.com/?q=%s');
+const SEARCH_TEMPLATE = 'https://duckduckgo.com/?q=%s';
+function createFallbackSearch(template) {
+	return {
+		template,
+		query(input) {
+			const text = String(input ?? '').trim();
+			const search = () => template.replace('%s', encodeURIComponent(text));
+			if (!text) return search();
+			if (/^[a-z][a-z\d+.-]*:/i.test(text)) {
+				try {
+					return new URL(text).href;
+				} catch {
+					return search();
+				}
+			}
+			if (/^[^\s/?#]+\.[^\s/?#]+(?:[/?#]|$)/.test(text)) {
+				try {
+					return new URL(`https://${text}`).href;
+				} catch {
+					return search();
+				}
+			}
+			return search();
+		},
+	};
+}
+const SearchBuilderCtor =
+	typeof SearchBuilder === 'function'
+		? SearchBuilder
+		: typeof globalThis.SearchBuilder === 'function'
+			? globalThis.SearchBuilder
+			: null;
+const SEARCH = SearchBuilderCtor
+	? new SearchBuilderCtor(SEARCH_TEMPLATE)
+	: createFallbackSearch(SEARCH_TEMPLATE);
 const QUICK_LINKS = [
 	['Reddit', 'https://www.reddit.com/', 'orange'],
 	['Google', 'https://www.google.com/', 'green'],

@@ -194,56 +194,977 @@ function defineLazyProperty(
 
 const MAX_PREFETCHED_IMPORT_SCRIPTS = 16;
 const MAX_NATIVE_MODULE_WORKER_GRAPH = 64;
+const DYN_IMPORT_HELPER_NAME = '__stomp_vdom_dyn_import__';
+const DYN_IMPORT_HELPER_EXPR = `self.${DYN_IMPORT_HELPER_NAME}`;
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+	'return',
+	'throw',
+	'case',
+	'delete',
+	'void',
+	'typeof',
+	'in',
+	'instanceof',
+	'new',
+	'of',
+	'await',
+	'yield',
+	'else',
+	'do',
+	'export',
+	'default',
+]);
+
+const METHOD_PREFIX_KEYWORDS = new Set(['static', 'async', 'get', 'set']);
+
+function isJsIdentStart(code: number): boolean {
+	return (
+		code === 36 || // $
+		code === 95 || // _
+		(code >= 65 && code <= 90) || // A-Z
+		(code >= 97 && code <= 122) || // a-z
+		code >= 0x80
+	);
+}
+
+function isJsIdentPart(code: number): boolean {
+	return isJsIdentStart(code) || (code >= 48 && code <= 57);
+}
+
+function isJsWhitespace(code: number): boolean {
+	return (
+		code === 32 ||
+		code === 9 ||
+		code === 10 ||
+		code === 13 ||
+		code === 12 ||
+		code === 11 ||
+		code === 0xa0 ||
+		code === 0xfeff
+	);
+}
+
+function skipJsWsAndComments(source: string, pos: number): number {
+	const len = source.length;
+	let i = pos;
+	while (i < len) {
+		const code = source.charCodeAt(i);
+		if (isJsWhitespace(code)) {
+			i++;
+			continue;
+		}
+		if (code === 47 && i + 1 < len) {
+			const next = source.charCodeAt(i + 1);
+			if (next === 47) {
+				i += 2;
+				while (
+					i < len &&
+					source.charCodeAt(i) !== 10 &&
+					source.charCodeAt(i) !== 13
+				) {
+					i++;
+				}
+				continue;
+			}
+			if (next === 42) {
+				i += 2;
+				while (
+					i + 1 < len &&
+					!(source.charCodeAt(i) === 42 && source.charCodeAt(i + 1) === 47)
+				) {
+					i++;
+				}
+				i = i + 1 < len ? i + 2 : len;
+				continue;
+			}
+		}
+		break;
+	}
+	return i;
+}
+
+function readJsStringLiteral(
+	source: string,
+	start: number,
+): { end: number; value: string; quote: string } | null {
+	if (start >= source.length) return null;
+	const quote = source[start];
+	if (quote !== "'" && quote !== '"') return null;
+	const quoteCode = quote.charCodeAt(0);
+	let value = '';
+	let i = start + 1;
+	while (i < source.length) {
+		const code = source.charCodeAt(i);
+		if (code === 92 && i + 1 < source.length) {
+			const esc = source[i + 1]!;
+			if (esc === 'n') {
+				value += '\n';
+				i += 2;
+			} else if (esc === 'r') {
+				value += '\r';
+				i += 2;
+			} else if (esc === 't') {
+				value += '\t';
+				i += 2;
+			} else if (esc === 'x' && i + 3 < source.length) {
+				const hex = parseInt(source.slice(i + 2, i + 4), 16);
+				if (!Number.isNaN(hex)) {
+					value += String.fromCharCode(hex);
+					i += 4;
+				} else {
+					value += esc;
+					i += 2;
+				}
+			} else if (esc === 'u' && i + 2 < source.length) {
+				if (source[i + 2] === '{') {
+					const close = source.indexOf('}', i + 3);
+					if (close !== -1) {
+						const cp = parseInt(source.slice(i + 3, close), 16);
+						if (!Number.isNaN(cp) && cp <= 0x10ffff) {
+							value += String.fromCodePoint(cp);
+							i = close + 1;
+							continue;
+						}
+					}
+				} else if (i + 5 < source.length) {
+					const hex = parseInt(source.slice(i + 2, i + 6), 16);
+					if (!Number.isNaN(hex)) {
+						value += String.fromCharCode(hex);
+						i += 6;
+						continue;
+					}
+				}
+				value += esc;
+				i += 2;
+			} else if (esc === '\r' && source[i + 2] === '\n') {
+				i += 3;
+			} else if (esc === '\n' || esc === '\r') {
+				i += 2;
+			} else {
+				value += esc;
+				i += 2;
+			}
+			continue;
+		}
+		if (code === quoteCode) {
+			return { end: i + 1, value, quote };
+		}
+		if (code === 10 || code === 13) {
+			return null;
+		}
+		value += source[i]!;
+		i++;
+	}
+	return null;
+}
+
+function skipJsRegexLiteral(source: string, start: number): number {
+	const len = source.length;
+	let i = start + 1;
+	let inClass = false;
+	while (i < len) {
+		const code = source.charCodeAt(i);
+		if (code === 92) {
+			i += 2;
+			continue;
+		}
+		if (code === 91) {
+			inClass = true;
+			i++;
+			continue;
+		}
+		if (code === 93) {
+			inClass = false;
+			i++;
+			continue;
+		}
+		if (code === 47 && !inClass) {
+			i++;
+			while (i < len && isJsIdentPart(source.charCodeAt(i))) {
+				i++;
+			}
+			return i;
+		}
+		if (code === 10 || code === 13) {
+			return start + 1;
+		}
+		i++;
+	}
+	return start + 1;
+}
+
+function findMatchingImportParen(
+	source: string,
+	openParenIdx: number,
+): { closeIdx: number; argRanges: Array<[number, number]> } | null {
+	const len = source.length;
+	let i = openParenIdx + 1;
+	let parenDepth = 1;
+	let bracketDepth = 0;
+	let braceDepth = 0;
+	const templateStack: number[] = [];
+	let canStartRegex = true;
+	let argStart = i;
+	const argRanges: Array<[number, number]> = [];
+
+	const scanTemplateSegment = (): void => {
+		while (i < len) {
+			const c = source.charCodeAt(i);
+			if (c === 92) {
+				i += 2;
+				continue;
+			}
+			if (c === 96) {
+				i++;
+				canStartRegex = false;
+				return;
+			}
+			if (c === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
+				templateStack.push(braceDepth);
+				braceDepth++;
+				i += 2;
+				canStartRegex = true;
+				return;
+			}
+			i++;
+		}
+	};
+
+	while (i < len) {
+		const code = source.charCodeAt(i);
+		if (isJsWhitespace(code)) {
+			i++;
+			continue;
+		}
+		// Comments
+		if (code === 47 && i + 1 < len) {
+			const next = source.charCodeAt(i + 1);
+			if (next === 47 || next === 42) {
+				i = skipJsWsAndComments(source, i);
+				continue;
+			}
+			if (canStartRegex) {
+				i = skipJsRegexLiteral(source, i);
+				canStartRegex = false;
+				continue;
+			}
+		}
+		// Strings
+		if (code === 39 || code === 34) {
+			const lit = readJsStringLiteral(source, i);
+			i = lit ? lit.end : i + 1;
+			canStartRegex = false;
+			continue;
+		}
+		// Template literals
+		if (code === 96) {
+			i++;
+			scanTemplateSegment();
+			continue;
+		}
+		// Identifiers
+		if (isJsIdentStart(code)) {
+			const idStart = i;
+			i++;
+			while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
+			const ident = source.slice(idStart, i);
+			canStartRegex = REGEX_PREFIX_KEYWORDS.has(ident);
+			continue;
+		}
+		// Numbers
+		if (code >= 48 && code <= 57) {
+			i++;
+			while (
+				i < len &&
+				(isJsIdentPart(source.charCodeAt(i)) || source.charCodeAt(i) === 46)
+			) {
+				i++;
+			}
+			canStartRegex = false;
+			continue;
+		}
+		if (code === 40) {
+			parenDepth++;
+			canStartRegex = true;
+			i++;
+			continue;
+		}
+		if (code === 41) {
+			parenDepth--;
+			if (parenDepth === 0) {
+				argRanges.push([argStart, i]);
+				return { closeIdx: i, argRanges };
+			}
+			canStartRegex = false;
+			i++;
+			continue;
+		}
+		if (code === 91) {
+			bracketDepth++;
+			canStartRegex = true;
+			i++;
+			continue;
+		}
+		if (code === 93) {
+			if (bracketDepth > 0) bracketDepth--;
+			canStartRegex = false;
+			i++;
+			continue;
+		}
+		if (code === 123) {
+			braceDepth++;
+			canStartRegex = true;
+			i++;
+			continue;
+		}
+		if (code === 125) {
+			if (braceDepth > 0) braceDepth--;
+			if (
+				templateStack.length > 0 &&
+				templateStack[templateStack.length - 1] === braceDepth
+			) {
+				templateStack.pop();
+				i++;
+				scanTemplateSegment();
+				continue;
+			}
+			canStartRegex = true;
+			i++;
+			continue;
+		}
+		if (
+			code === 44 &&
+			parenDepth === 1 &&
+			bracketDepth === 0 &&
+			braceDepth === 0
+		) {
+			argRanges.push([argStart, i]);
+			argStart = i + 1;
+			canStartRegex = true;
+			i++;
+			continue;
+		}
+		if (
+			(code === 43 && source.charCodeAt(i + 1) === 43) ||
+			(code === 45 && source.charCodeAt(i + 1) === 45)
+		) {
+			canStartRegex = false;
+			i += 2;
+			continue;
+		}
+		canStartRegex = true;
+		i++;
+	}
+	return null;
+}
+
+function parsePureStringLiteralExpr(
+	expr: string,
+): { value: string; quote: string } | null {
+	const start = skipJsWsAndComments(expr, 0);
+	const lit = readJsStringLiteral(expr, start);
+	if (!lit) return null;
+	const end = skipJsWsAndComments(expr, lit.end);
+	if (end !== expr.length) return null;
+	return { value: lit.value, quote: lit.quote };
+}
+
+function scanStaticImportClauseFrom(
+	source: string,
+	afterImportIdx: number,
+): { specStart: number; specEnd: number; value: string; quote: string } | null {
+	const len = source.length;
+	let i = afterImportIdx;
+	let braceDepth = 0;
+	while (i < len) {
+		i = skipJsWsAndComments(source, i);
+		if (i >= len) return null;
+		const code = source.charCodeAt(i);
+		if (code === 59 || code === 40 || code === 61) return null; // ; ( =
+		if (code === 123) {
+			braceDepth++;
+			i++;
+			continue;
+		}
+		if (code === 125) {
+			if (braceDepth === 0) return null;
+			braceDepth--;
+			i++;
+			continue;
+		}
+		if (code === 42 || code === 44) {
+			// * ,
+			i++;
+			continue;
+		}
+		if (code === 39 || code === 34) {
+			// String export/import name inside { "a" as b }
+			const lit = readJsStringLiteral(source, i);
+			if (!lit) return null;
+			i = lit.end;
+			continue;
+		}
+		if (isJsIdentStart(code)) {
+			const idStart = i;
+			i++;
+			while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
+			const ident = source.slice(idStart, i);
+			if (ident === 'from' && braceDepth === 0) {
+				const specStart = skipJsWsAndComments(source, i);
+				const lit = readJsStringLiteral(source, specStart);
+				if (!lit) return null;
+				return {
+					specStart,
+					specEnd: lit.end,
+					value: lit.value,
+					quote: lit.quote,
+				};
+			}
+			continue;
+		}
+		return null;
+	}
+	return null;
+}
+
+function scanStaticExportFrom(
+	source: string,
+	afterExportIdx: number,
+): { specStart: number; specEnd: number; value: string; quote: string } | null {
+	const len = source.length;
+	let i = afterExportIdx;
+	if (i >= len) return null;
+	const firstCode = source.charCodeAt(i);
+	if (firstCode === 42) {
+		// export * [as ns] from 'spec'
+		i = skipJsWsAndComments(source, i + 1);
+		if (i < len && isJsIdentStart(source.charCodeAt(i))) {
+			const idStart = i;
+			while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
+			const ident = source.slice(idStart, i);
+			if (ident === 'as') {
+				i = skipJsWsAndComments(source, i);
+				if (i >= len) return null;
+				const c = source.charCodeAt(i);
+				if (c === 39 || c === 34) {
+					const lit = readJsStringLiteral(source, i);
+					if (!lit) return null;
+					i = lit.end;
+				} else if (isJsIdentStart(c)) {
+					while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
+				} else {
+					return null;
+				}
+				i = skipJsWsAndComments(source, i);
+				const fromStart = i;
+				while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
+				if (source.slice(fromStart, i) !== 'from') return null;
+			} else if (ident !== 'from') {
+				return null;
+			}
+			const specStart = skipJsWsAndComments(source, i);
+			const lit = readJsStringLiteral(source, specStart);
+			if (!lit) return null;
+			return {
+				specStart,
+				specEnd: lit.end,
+				value: lit.value,
+				quote: lit.quote,
+			};
+		}
+		return null;
+	}
+	if (firstCode === 123) {
+		// export { ... } from 'spec'
+		let braceDepth = 1;
+		i++;
+		while (i < len && braceDepth > 0) {
+			i = skipJsWsAndComments(source, i);
+			if (i >= len) return null;
+			const c = source.charCodeAt(i);
+			if (c === 39 || c === 34) {
+				const lit = readJsStringLiteral(source, i);
+				if (!lit) return null;
+				i = lit.end;
+			} else if (c === 123) {
+				braceDepth++;
+				i++;
+			} else if (c === 125) {
+				braceDepth--;
+				i++;
+			} else {
+				i++;
+			}
+		}
+		if (braceDepth !== 0) return null;
+		i = skipJsWsAndComments(source, i);
+		const fromStart = i;
+		while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
+		if (source.slice(fromStart, i) !== 'from') return null;
+		const specStart = skipJsWsAndComments(source, i);
+		const lit = readJsStringLiteral(source, specStart);
+		if (!lit) return null;
+		return {
+			specStart,
+			specEnd: lit.end,
+			value: lit.value,
+			quote: lit.quote,
+		};
+	}
+	return null;
+}
+
+function scanModuleWorkerSource(
+	source: string,
+	moduleUrl: string,
+	resolveSpecifier:
+		((specifier: string, importerUrl: string) => string | null) | null,
+	dynamicImportHelper?: string,
+): {
+	code: string;
+	fromSpecs: string[];
+	bareSpecs: string[];
+	dynSpecs: string[];
+} {
+	const len = source.length;
+	const metaUrlJson = JSON.stringify(moduleUrl);
+	const fromSpecs: string[] = [];
+	const bareSpecs: string[] = [];
+	const dynSpecs: string[] = [];
+	const edits: Array<{ start: number; end: number; replacement: string }> = [];
+
+	let i = 0;
+	let braceDepth = 0;
+	const templateStack: number[] = [];
+	let canStartRegex = true;
+	let prevToken = '';
+
+	const scanTemplateSegment = (): void => {
+		while (i < len) {
+			const c = source.charCodeAt(i);
+			if (c === 92) {
+				i += 2;
+				continue;
+			}
+			if (c === 96) {
+				i++;
+				canStartRegex = false;
+				prevToken = 'template';
+				return;
+			}
+			if (c === 36 && i + 1 < len && source.charCodeAt(i + 1) === 123) {
+				templateStack.push(braceDepth);
+				braceDepth++;
+				i += 2;
+				canStartRegex = true;
+				prevToken = '${';
+				return;
+			}
+			i++;
+		}
+	};
+
+	while (i < len) {
+		const code = source.charCodeAt(i);
+		if (isJsWhitespace(code)) {
+			i++;
+			continue;
+		}
+		if (code === 47 && i + 1 < len) {
+			const next = source.charCodeAt(i + 1);
+			if (next === 47 || next === 42) {
+				i = skipJsWsAndComments(source, i);
+				continue;
+			}
+			if (canStartRegex) {
+				i = skipJsRegexLiteral(source, i);
+				canStartRegex = false;
+				prevToken = 'regex';
+				continue;
+			}
+		}
+		if (code === 39 || code === 34) {
+			const lit = readJsStringLiteral(source, i);
+			i = lit ? lit.end : i + 1;
+			canStartRegex = false;
+			prevToken = 'string';
+			continue;
+		}
+		if (code === 96) {
+			i++;
+			scanTemplateSegment();
+			continue;
+		}
+		if (code >= 48 && code <= 57) {
+			i++;
+			while (
+				i < len &&
+				(isJsIdentPart(source.charCodeAt(i)) || source.charCodeAt(i) === 46)
+			) {
+				i++;
+			}
+			canStartRegex = false;
+			prevToken = 'number';
+			continue;
+		}
+		if (isJsIdentStart(code)) {
+			const idStart = i;
+			i++;
+			while (i < len && isJsIdentPart(source.charCodeAt(i))) i++;
+			const idEnd = i;
+			const ident = source.slice(idStart, idEnd);
+
+			if (prevToken !== '.' && prevToken !== '?.') {
+				if (ident === 'import') {
+					const afterImport = skipJsWsAndComments(source, idEnd);
+					if (afterImport < len) {
+						const nextChar = source.charCodeAt(afterImport);
+						// 1. import.meta.url
+						if (nextChar === 46) {
+							const metaStart = skipJsWsAndComments(source, afterImport + 1);
+							if (
+								metaStart < len &&
+								isJsIdentStart(source.charCodeAt(metaStart))
+							) {
+								let metaEnd = metaStart + 1;
+								while (
+									metaEnd < len &&
+									isJsIdentPart(source.charCodeAt(metaEnd))
+								) {
+									metaEnd++;
+								}
+								if (source.slice(metaStart, metaEnd) === 'meta') {
+									const dot2 = skipJsWsAndComments(source, metaEnd);
+									if (dot2 < len && source.charCodeAt(dot2) === 46) {
+										const urlStart = skipJsWsAndComments(source, dot2 + 1);
+										if (
+											urlStart < len &&
+											isJsIdentStart(source.charCodeAt(urlStart))
+										) {
+											let urlEnd = urlStart + 1;
+											while (
+												urlEnd < len &&
+												isJsIdentPart(source.charCodeAt(urlEnd))
+											) {
+												urlEnd++;
+											}
+											if (source.slice(urlStart, urlEnd) === 'url') {
+												if (resolveSpecifier) {
+													edits.push({
+														start: idStart,
+														end: urlEnd,
+														replacement: metaUrlJson,
+													});
+												}
+												i = urlEnd;
+												canStartRegex = false;
+												prevToken = 'ident';
+												continue;
+											}
+										}
+									}
+								}
+							}
+						}
+						// 2. Dynamic import(...)
+						if (nextChar === 40 && prevToken !== 'function') {
+							const match = findMatchingImportParen(source, afterImport);
+							if (match) {
+								const afterClose = skipJsWsAndComments(
+									source,
+									match.closeIdx + 1,
+								);
+								const isMethodDef =
+									afterClose < len &&
+									source.charCodeAt(afterClose) === 123 &&
+									(prevToken === '{' ||
+										prevToken === ',' ||
+										prevToken === ';' ||
+										prevToken === '}' ||
+										prevToken === '*' ||
+										METHOD_PREFIX_KEYWORDS.has(prevToken));
+								if (!isMethodDef) {
+									const rawArgs = match.argRanges.map(([s, e]) =>
+										source.slice(s, e),
+									);
+									while (
+										rawArgs.length > 1 &&
+										rawArgs[rawArgs.length - 1]!.trim() === ''
+									) {
+										rawArgs.pop();
+									}
+									if (rawArgs.length >= 1) {
+										const firstArg = rawArgs[0]!;
+										const restArgs = rawArgs.slice(1);
+										const pureLit = parsePureStringLiteralExpr(firstArg);
+										if (pureLit) {
+											dynSpecs.push(pureLit.value);
+										}
+										if (resolveSpecifier) {
+											const rewrittenRest = restArgs
+												.map((arg) =>
+													rewriteModuleWorkerSpecifiers(
+														arg,
+														moduleUrl,
+														resolveSpecifier,
+														dynamicImportHelper
+															? { dynamicImportHelper }
+															: undefined,
+													),
+												)
+												.join(',');
+											if (pureLit) {
+												const mapped = resolveSpecifier(
+													pureLit.value,
+													moduleUrl,
+												);
+												if (mapped !== null) {
+													const restPart = rewrittenRest
+														? `,${rewrittenRest}`
+														: '';
+													edits.push({
+														start: idStart,
+														end: match.closeIdx + 1,
+														replacement: `import(${pureLit.quote}${mapped}${pureLit.quote}${restPart})`,
+													});
+												} else if (dynamicImportHelper) {
+													const restPart = rewrittenRest
+														? `, ${rewrittenRest.trim()}`
+														: '';
+													edits.push({
+														start: idStart,
+														end: match.closeIdx + 1,
+														replacement: `${dynamicImportHelper}(${firstArg.trim()}, ${metaUrlJson}${restPart})`,
+													});
+												} else if (
+													restArgs.length > 0 &&
+													rewrittenRest !== restArgs.join(',')
+												) {
+													edits.push({
+														start: idStart,
+														end: match.closeIdx + 1,
+														replacement: `import(${firstArg},${rewrittenRest})`,
+													});
+												}
+											} else {
+												const rewrittenFirst = rewriteModuleWorkerSpecifiers(
+													firstArg,
+													moduleUrl,
+													resolveSpecifier,
+													dynamicImportHelper
+														? { dynamicImportHelper }
+														: undefined,
+												);
+												if (dynamicImportHelper) {
+													const restPart = rewrittenRest
+														? `, ${rewrittenRest.trim()}`
+														: '';
+													edits.push({
+														start: idStart,
+														end: match.closeIdx + 1,
+														replacement: `${dynamicImportHelper}(${rewrittenFirst.trim()}, ${metaUrlJson}${restPart})`,
+													});
+												} else if (
+													rewrittenFirst !== firstArg ||
+													(restArgs.length > 0 &&
+														rewrittenRest !== restArgs.join(','))
+												) {
+													const restPart = rewrittenRest
+														? `,${rewrittenRest}`
+														: '';
+													edits.push({
+														start: idStart,
+														end: match.closeIdx + 1,
+														replacement: `import(${rewrittenFirst}${restPart})`,
+													});
+												}
+											}
+										}
+									}
+									i = match.closeIdx + 1;
+									canStartRegex = false;
+									prevToken = ')';
+									continue;
+								}
+							}
+						}
+						// 3. Bare side-effect import 'spec'
+						if (nextChar === 39 || nextChar === 34) {
+							const lit = readJsStringLiteral(source, afterImport);
+							if (lit) {
+								bareSpecs.push(lit.value);
+								if (resolveSpecifier) {
+									const mapped = resolveSpecifier(lit.value, moduleUrl);
+									if (mapped !== null) {
+										edits.push({
+											start: afterImport,
+											end: lit.end,
+											replacement: `${lit.quote}${mapped}${lit.quote}`,
+										});
+									}
+								}
+								i = lit.end;
+								canStartRegex = false;
+								prevToken = 'string';
+								continue;
+							}
+						}
+						// 4. Static import ... from 'spec'
+						const staticImport = scanStaticImportClauseFrom(
+							source,
+							afterImport,
+						);
+						if (staticImport) {
+							fromSpecs.push(staticImport.value);
+							if (resolveSpecifier) {
+								const mapped = resolveSpecifier(staticImport.value, moduleUrl);
+								if (mapped !== null) {
+									edits.push({
+										start: staticImport.specStart,
+										end: staticImport.specEnd,
+										replacement: `${staticImport.quote}${mapped}${staticImport.quote}`,
+									});
+								}
+							}
+							i = staticImport.specEnd;
+							canStartRegex = false;
+							prevToken = 'string';
+							continue;
+						}
+					}
+				} else if (ident === 'export') {
+					const afterExport = skipJsWsAndComments(source, idEnd);
+					const staticExport = scanStaticExportFrom(source, afterExport);
+					if (staticExport) {
+						fromSpecs.push(staticExport.value);
+						if (resolveSpecifier) {
+							const mapped = resolveSpecifier(staticExport.value, moduleUrl);
+							if (mapped !== null) {
+								edits.push({
+									start: staticExport.specStart,
+									end: staticExport.specEnd,
+									replacement: `${staticExport.quote}${mapped}${staticExport.quote}`,
+								});
+							}
+						}
+						i = staticExport.specEnd;
+						canStartRegex = false;
+						prevToken = 'string';
+						continue;
+					}
+				}
+			}
+
+			canStartRegex = REGEX_PREFIX_KEYWORDS.has(ident);
+			prevToken = ident;
+			continue;
+		}
+
+		// Punctuators
+		if (code === 123) {
+			braceDepth++;
+			canStartRegex = true;
+			prevToken = '{';
+			i++;
+			continue;
+		}
+		if (code === 125) {
+			if (braceDepth > 0) braceDepth--;
+			if (
+				templateStack.length > 0 &&
+				templateStack[templateStack.length - 1] === braceDepth
+			) {
+				templateStack.pop();
+				i++;
+				scanTemplateSegment();
+				continue;
+			}
+			canStartRegex = true;
+			prevToken = '}';
+			i++;
+			continue;
+		}
+		if (code === 41 || code === 93) {
+			canStartRegex = false;
+			prevToken = source[i]!;
+			i++;
+			continue;
+		}
+		if (code === 63 && i + 1 < len && source.charCodeAt(i + 1) === 46) {
+			canStartRegex = true;
+			prevToken = '?.';
+			i += 2;
+			continue;
+		}
+		if (code === 46) {
+			canStartRegex = false;
+			prevToken = '.';
+			i++;
+			continue;
+		}
+		if (
+			(code === 43 && i + 1 < len && source.charCodeAt(i + 1) === 43) ||
+			(code === 45 && i + 1 < len && source.charCodeAt(i + 1) === 45)
+		) {
+			canStartRegex = false;
+			prevToken = source.slice(i, i + 2);
+			i += 2;
+			continue;
+		}
+		if (code === 61 && i + 1 < len && source.charCodeAt(i + 1) === 62) {
+			canStartRegex = true;
+			prevToken = '=>';
+			i += 2;
+			continue;
+		}
+		canStartRegex = true;
+		prevToken = source[i]!;
+		i++;
+	}
+
+	if (edits.length === 0) {
+		return { code: source, fromSpecs, bareSpecs, dynSpecs };
+	}
+
+	let out = '';
+	let cursor = 0;
+	for (const edit of edits) {
+		out += source.slice(cursor, edit.start) + edit.replacement;
+		cursor = edit.end;
+	}
+	out += source.slice(cursor);
+	return { code: out, fromSpecs, bareSpecs, dynSpecs };
+}
 
 /**
- * Rewrites static ES module `import` / `export ... from` specifiers and
- * `import.meta.url` inside a module worker script so a same-origin HTTP(S)
- * module worker fetched via the proxied loader can execute natively inside
- * a nested `new Worker(blobUrl, { type: 'module' })` without hitting the
- * host origin for relative module imports or `import.meta.url`.
+ * Rewrites static ES module `import` / `export ... from` specifiers,
+ * `import.meta.url`, and dynamic `import(...)` expressions inside a module
+ * worker script so a same-origin HTTP(S) module worker fetched via the proxied
+ * loader can execute natively inside a nested `new Worker(blobUrl, { type: 'module' })`
+ * without hitting the host origin or triggering CORS failures.
  *
- * Returns `{ code, dependencies }` where `dependencies` are resolved HTTP(S)
- * module URLs (plus `dynamicImportDetected` if a non-literal dynamic import
- * is present).
+ * When `options.dynamicImportHelper` is provided, dynamic `import(expr)` calls
+ * whose specifier is non-literal (or not pre-resolved by `resolveSpecifier`) are
+ * routed through `${dynamicImportHelper}(expr, importerUrl[, options])`.
  */
 export function rewriteModuleWorkerSpecifiers(
 	source: string,
 	moduleUrl: string,
 	resolveSpecifier: (specifier: string, importerUrl: string) => string | null,
+	options?: { dynamicImportHelper?: string },
 ): string {
-	const metaUrlJson = JSON.stringify(moduleUrl);
-	const replaceSpec = (spec: string): string => {
-		const mapped = resolveSpecifier(spec, moduleUrl);
-		return mapped ?? spec;
-	};
-	// 1. Static import/export-from clauses:
-	//    import ... from 'spec'
-	//    export ... from 'spec'
-	//    import 'spec'
-	let out = source.replace(
-		/(\b(?:import|export)\b[^;'"`]*?\bfrom\s*)(["'])([^"']+)\2/g,
-		(_m, prefix: string, quote: string, spec: string) =>
-			`${prefix}${quote}${replaceSpec(spec)}${quote}`,
-	);
-	out = out.replace(
-		/(^|[;{}\n\r]\s*)(import\s*)(["'])([^"']+)\3/g,
-		(_m, lead: string, kw: string, quote: string, spec: string) =>
-			`${lead}${kw}${quote}${replaceSpec(spec)}${quote}`,
-	);
-	// 2. Static string-literal dynamic imports: import('spec') / import("spec")
-	out = out.replace(
-		/(\bimport\s*\(\s*)(["'])([^"']+)\2(\s*\))/g,
-		(_m, open: string, quote: string, spec: string, close: string) =>
-			`${open}${quote}${replaceSpec(spec)}${quote}${close}`,
-	);
-	// 3. import.meta.url -> resolved HTTP(S) module URL string literal
-	out = out.replace(/\bimport\.meta\.url\b/g, metaUrlJson);
-	return out;
+	return scanModuleWorkerSource(
+		source,
+		moduleUrl,
+		resolveSpecifier,
+		options?.dynamicImportHelper,
+	).code;
 }
 
 /**
  * Extracts static and string-literal dynamic ES module specifiers from source,
- * resolved against `moduleUrl`.
+ * resolved against `moduleUrl`, skipping comments, strings, and regex literals.
  */
 export function discoverModuleWorkerDependencies(
 	source: string,
@@ -268,19 +1189,14 @@ export function discoverModuleWorkerDependencies(
 			// Ignore malformed/bare specifiers.
 		}
 	};
-	const fromRe = /\b(?:import|export)\b[^;'"`]*?\bfrom\s*(["'])([^"']+)\1/g;
-	let m: RegExpExecArray | null;
-	while ((m = fromRe.exec(source)) !== null) {
-		if (m[2]) add(m[2]);
-	}
-	const bareImportRe = /(?:^|[;{}\n\r]\s*)import\s*(["'])([^"']+)\1/g;
-	while ((m = bareImportRe.exec(source)) !== null) {
-		if (m[2]) add(m[2]);
-	}
-	const dynRe = /\bimport\s*\(\s*(["'])([^"']+)\1\s*\)/g;
-	while ((m = dynRe.exec(source)) !== null) {
-		if (m[2]) add(m[2]);
-	}
+	const { fromSpecs, bareSpecs, dynSpecs } = scanModuleWorkerSource(
+		source,
+		moduleUrl,
+		null,
+	);
+	for (const spec of fromSpecs) add(spec);
+	for (const spec of bareSpecs) add(spec);
+	for (const spec of dynSpecs) add(spec);
 	return deps;
 }
 
@@ -758,15 +1674,246 @@ export function installWorkerPlatformApis(
 			};
 
 			const FETCH_PORT_MSG_KEY = '__stomp_vdom_fetch_port__';
+			const DYN_IMPORT_OP = 'dyn_import';
 			const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
-			const buildNestedWorkerFetchShim = (creatorUrl: string): string => {
+			type DynamicModuleLoader = (
+				targetUrl: string,
+				onCreatedBlobUrl: (blobUrl: string) => void,
+			) => Promise<{ blobUrl: string; blobMap: Record<string, string> }>;
+
+			interface HttpModuleWorkerBundle {
+				entryBlob: Blob;
+				extraBlobUrls: string[];
+				preResolved: Record<string, string>;
+				loadDynamicModule: DynamicModuleLoader;
+			}
+
+			const createDynamicModuleGraph = (
+				loader: (url: string) => string | Promise<string>,
+			) => {
+				const sources = new Map<string, string>();
+				const blobUrlsByModuleUrl = new Map<string, string>();
+				const inFlightDynamic = new Map<
+					string,
+					Promise<{ blobUrl: string; blobMap: Record<string, string> }>
+				>();
+
+				const fetchGraphFrom = async (
+					rootUrl: string,
+					maxNewModules: number,
+				): Promise<void> => {
+					const queue: string[] = [rootUrl];
+					let fetchedCount = 0;
+					while (queue.length > 0) {
+						const targetUrl = queue.shift()!;
+						if (sources.has(targetUrl)) continue;
+						if (fetchedCount >= maxNewModules) break;
+						const source = await loader(targetUrl);
+						sources.set(targetUrl, source);
+						fetchedCount++;
+						const deps = discoverModuleWorkerDependencies(source, targetUrl);
+						for (const depUrl of deps) {
+							if (!sources.has(depUrl)) {
+								queue.push(depUrl);
+							}
+						}
+					}
+				};
+
+				const materialize = (
+					modUrl: string,
+					visiting: Set<string>,
+					createdBlobUrls: string[],
+					newBlobMap: Record<string, string>,
+				): Blob => {
+					const rawSource = sources.get(modUrl) ?? '';
+					visiting.add(modUrl);
+					const rewritten = rewriteModuleWorkerSpecifiers(
+						rawSource,
+						modUrl,
+						(specifier, importerUrl) => {
+							let resolvedHref: string;
+							try {
+								const parsed = new URL(specifier, importerUrl);
+								if (
+									parsed.protocol !== 'http:' &&
+									parsed.protocol !== 'https:'
+								) {
+									return null;
+								}
+								resolvedHref = parsed.href;
+							} catch {
+								return null;
+							}
+							const existingBlob = blobUrlsByModuleUrl.get(resolvedHref);
+							if (existingBlob) return existingBlob;
+							if (!sources.has(resolvedHref) || visiting.has(resolvedHref)) {
+								return null;
+							}
+							const depBlob = materialize(
+								resolvedHref,
+								visiting,
+								createdBlobUrls,
+								newBlobMap,
+							);
+							const depBlobUrl = URL.createObjectURL(depBlob);
+							blobUrlsByModuleUrl.set(resolvedHref, depBlobUrl);
+							newBlobMap[resolvedHref] = depBlobUrl;
+							createdBlobUrls.push(depBlobUrl);
+							return depBlobUrl;
+						},
+						{ dynamicImportHelper: DYN_IMPORT_HELPER_EXPR },
+					);
+					visiting.delete(modUrl);
+					return new Blob([rewritten], { type: 'text/javascript' });
+				};
+
+				const loadDynamicModule: DynamicModuleLoader = (
+					targetUrl,
+					onCreatedBlobUrl,
+				) => {
+					const cached = blobUrlsByModuleUrl.get(targetUrl);
+					if (cached) {
+						return Promise.resolve({ blobUrl: cached, blobMap: {} });
+					}
+					const inFlight = inFlightDynamic.get(targetUrl);
+					if (inFlight) return inFlight;
+					const task = (async () => {
+						const createdBlobUrls: string[] = [];
+						const newBlobMap: Record<string, string> = {};
+						try {
+							await fetchGraphFrom(targetUrl, MAX_NATIVE_MODULE_WORKER_GRAPH);
+							const existing = blobUrlsByModuleUrl.get(targetUrl);
+							if (existing) {
+								return { blobUrl: existing, blobMap: {} };
+							}
+							const visiting = new Set<string>();
+							const targetBlob = materialize(
+								targetUrl,
+								visiting,
+								createdBlobUrls,
+								newBlobMap,
+							);
+							const targetBlobUrl = URL.createObjectURL(targetBlob);
+							blobUrlsByModuleUrl.set(targetUrl, targetBlobUrl);
+							newBlobMap[targetUrl] = targetBlobUrl;
+							createdBlobUrls.push(targetBlobUrl);
+							for (const u of createdBlobUrls) {
+								onCreatedBlobUrl(u);
+							}
+							return { blobUrl: targetBlobUrl, blobMap: newBlobMap };
+						} catch (err) {
+							for (const u of createdBlobUrls) {
+								try {
+									URL.revokeObjectURL(u);
+								} catch {
+									// Ignore revoke errors on cleanup.
+								}
+							}
+							throw err;
+						} finally {
+							inFlightDynamic.delete(targetUrl);
+						}
+					})();
+					inFlightDynamic.set(targetUrl, task);
+					return task;
+				};
+
+				return {
+					sources,
+					blobUrlsByModuleUrl,
+					fetchGraphFrom,
+					materialize,
+					loadDynamicModule,
+				};
+			};
+
+			const buildNestedWorkerFetchShim = (
+				creatorUrl: string,
+				shimOptions?: {
+					enableFetch?: boolean;
+					enableDynamicImport?: boolean;
+					preResolved?: Record<string, string>;
+				},
+			): string => {
+				const enableFetch = shimOptions?.enableFetch !== false;
+				const enableDynamicImport = shimOptions?.enableDynamicImport === true;
 				const baseJson = JSON.stringify(creatorUrl);
+				const preResolvedJson = JSON.stringify(shimOptions?.preResolved ?? {});
+				const fetchBlock = enableFetch
+					? `var nativeFetch=typeof self.fetch==='function'?self.fetch.bind(self):null;` +
+						`if(nativeFetch){` +
+						`function proxiedFetch(input,init){` +
+						`var isReq=typeof Request!=='undefined'&&input instanceof Request;` +
+						`var rawUrl=isReq?input.url:(typeof input==='string'?input:(input&&typeof input.href==='string'?input.href:String(input)));` +
+						`if(isLocalUrl(rawUrl))return nativeFetch(input,init);` +
+						`var resolved=resolveGuestUrl(rawUrl);` +
+						`if(isLocalUrl(resolved))return nativeFetch(input,init);` +
+						`var signal=(init&&init.signal)||(isReq?input.signal:null);` +
+						`if(signal&&signal.aborted){return Promise.reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));}` +
+						`var method=String((init&&init.method)||(isReq?input.method:'GET')||'GET').toUpperCase();` +
+						`var headers=init&&init.headers?(isReq?mergeHeaders(input.headers,init.headers):toHeaderPairs(init.headers)):(isReq?toHeaderPairs(input.headers):[]);` +
+						`var rawBody=init&&init.body!==undefined?init.body:undefined;` +
+						`var bodyPromise;` +
+						`if(method==='GET'||method==='HEAD'){bodyPromise=Promise.resolve(null);}` +
+						`else if(rawBody===undefined||rawBody===null){bodyPromise=isReq&&typeof input.arrayBuffer==='function'?input.arrayBuffer().then(function(b){return b.byteLength?b:null;}):Promise.resolve(null);}` +
+						`else if(typeof rawBody==='string'){bodyPromise=Promise.resolve(rawBody);}` +
+						`else if(rawBody instanceof ArrayBuffer){bodyPromise=Promise.resolve(rawBody.slice(0));}` +
+						`else if(ArrayBuffer.isView(rawBody)){bodyPromise=Promise.resolve(rawBody.buffer.slice(rawBody.byteOffset,rawBody.byteOffset+rawBody.byteLength));}` +
+						`else if(typeof Blob!=='undefined'&&rawBody instanceof Blob){bodyPromise=rawBody.arrayBuffer();}` +
+						`else if(typeof URLSearchParams!=='undefined'&&rawBody instanceof URLSearchParams){bodyPromise=Promise.resolve(rawBody.toString());}` +
+						`else if(typeof Response!=='undefined'){bodyPromise=new Response(rawBody).arrayBuffer();}` +
+						`else{bodyPromise=Promise.resolve(rawBody);}` +
+						`return bodyPromise.then(function(body){return new Promise(function(resolve,reject){` +
+						`var id=nextId++;var cleanup=null;` +
+						`if(signal&&typeof signal.addEventListener==='function'){` +
+						`if(signal.aborted){reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));return;}` +
+						`var onAbort=function(){var e=pending.get(id);if(!e)return;pending.delete(id);reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));};` +
+						`signal.addEventListener('abort',onAbort,{once:true});` +
+						`cleanup=function(){try{signal.removeEventListener('abort',onAbort);}catch(_){}};` +
+						`}` +
+						`pending.set(id,{kind:'fetch',resolve:resolve,reject:reject,cleanup:cleanup});` +
+						`var transfers=body instanceof ArrayBuffer?[body]:null;` +
+						`sendMsg({id:id,url:resolved,method:method,headers:headers,body:body},transfers);` +
+						`});});` +
+						`}` +
+						`self.fetch=proxiedFetch;` +
+						`}`
+					: '';
+				const dynImportBlock = enableDynamicImport
+					? `var dynCache=Object.create(null);` +
+						`var preMap=${preResolvedJson};` +
+						`var preKeys=Object.keys(preMap);` +
+						`for(var pk=0;pk<preKeys.length;pk++){dynCache[preKeys[pk]]=preMap[preKeys[pk]];}` +
+						`function resolveDynUrl(spec,importer){` +
+						`var s=typeof spec==='string'?spec:(spec&&typeof spec.href==='string'?spec.href:String(spec));` +
+						`if(isLocalUrl(s))return Promise.resolve(s);` +
+						`var resolved;` +
+						`try{resolved=new URL(s,importer||baseUrl).href;}catch(_){return Promise.resolve(s);}` +
+						`if(isLocalUrl(resolved)||!/^https?:/i.test(resolved))return Promise.resolve(resolved);` +
+						`var hit=dynCache[resolved];` +
+						`if(typeof hit==='string')return Promise.resolve(hit);` +
+						`if(hit&&typeof hit.then==='function')return hit;` +
+						`var id=nextId++;` +
+						`var p=new Promise(function(resolve,reject){` +
+						`pending.set(id,{kind:'${DYN_IMPORT_OP}',resolve:resolve,reject:reject});` +
+						`sendMsg({id:id,op:'${DYN_IMPORT_OP}',url:resolved,importerUrl:importer||baseUrl},null);` +
+						`}).then(function(blobUrl){dynCache[resolved]=blobUrl;return blobUrl;},function(err){delete dynCache[resolved];throw err;});` +
+						`dynCache[resolved]=p;` +
+						`return p;` +
+						`}` +
+						`function dynImport(spec,importer,opts){` +
+						`return resolveDynUrl(spec,importer).then(function(targetUrl){` +
+						`if(typeof self.__stomp_vdom_native_import__==='function'){return self.__stomp_vdom_native_import__(targetUrl,opts);}` +
+						`return opts!==undefined?import(targetUrl,opts):import(targetUrl);` +
+						`});` +
+						`}` +
+						`Object.defineProperty(self,'${DYN_IMPORT_HELPER_NAME}',{value:dynImport,configurable:true,writable:true});`
+					: '';
 				return (
 					`(function(){try{` +
 					`if(typeof self==='undefined'||typeof self.addEventListener!=='function')return;` +
-					`var nativeFetch=typeof self.fetch==='function'?self.fetch.bind(self):null;` +
-					`if(!nativeFetch)return;` +
 					`var baseUrl=${baseJson};` +
 					`var proxyPort=null;` +
 					`var nextId=1;` +
@@ -776,45 +1923,12 @@ export function installWorkerPlatformApis(
 					`function resolveGuestUrl(u){try{return new URL(String(u),baseUrl).href;}catch(_){return String(u);}}` +
 					`function toHeaderPairs(h){var out=[];if(!h)return out;if(typeof h.forEach==='function'){h.forEach(function(v,k){out.push([String(k),String(v)]);});return out;}if(Array.isArray(h)){for(var i=0;i<h.length;i++){var p=h[i];if(p&&p.length>=2)out.push([String(p[0]),String(p[1])]);}return out;}if(typeof h==='object'){var keys=Object.keys(h);for(var j=0;j<keys.length;j++){out.push([keys[j],String(h[keys[j]])]);}}return out;}` +
 					`function mergeHeaders(base,extra){var h=new Headers();var bp=toHeaderPairs(base);for(var i=0;i<bp.length;i++)h.append(bp[i][0],bp[i][1]);var ep=toHeaderPairs(extra);if(ep.length>0){h=new Headers(h);var seen={};for(var j=0;j<ep.length;j++){var k=ep[j][0].toLowerCase();if(!seen[k]){seen[k]=1;h.delete(ep[j][0]);}h.append(ep[j][0],ep[j][1]);}}return toHeaderPairs(h);}` +
-					`function onProxyMessage(ev){var msg=ev&&ev.data;if(!msg||typeof msg.id!=='number')return;var entry=pending.get(msg.id);if(!entry)return;pending.delete(msg.id);if(entry.cleanup)entry.cleanup();if(msg.error){entry.reject(new TypeError(String(msg.error)));return;}var status=typeof msg.status==='number'?msg.status:200;var isNull=status===101||status===204||status===205||status===304;var res=new Response(isNull?null:msg.body,{status:status,statusText:msg.statusText||'',headers:msg.headers||[]});if(msg.url){try{Object.defineProperty(res,'url',{value:String(msg.url),configurable:true});}catch(_){}}entry.resolve(res);}` +
+					`function onProxyMessage(ev){var msg=ev&&ev.data;if(!msg||typeof msg.id!=='number')return;var entry=pending.get(msg.id);if(!entry)return;pending.delete(msg.id);if(entry.cleanup)entry.cleanup();if(msg.error){entry.reject(new TypeError(String(msg.error)));return;}if(entry.kind==='${DYN_IMPORT_OP}'){if(msg.blobMap&&typeof msg.blobMap==='object'){var bmKeys=Object.keys(msg.blobMap);for(var bi=0;bi<bmKeys.length;bi++){dynCache[bmKeys[bi]]=msg.blobMap[bmKeys[bi]];}}entry.resolve(String(msg.blobUrl||''));return;}var status=typeof msg.status==='number'?msg.status:200;var isNull=status===101||status===204||status===205||status===304;var res=new Response(isNull?null:msg.body,{status:status,statusText:msg.statusText||'',headers:msg.headers||[]});if(msg.url){try{Object.defineProperty(res,'url',{value:String(msg.url),configurable:true});}catch(_){}}entry.resolve(res);}` +
 					`function sendMsg(msg,transfers){if(proxyPort){if(transfers&&transfers.length)proxyPort.postMessage(msg,transfers);else proxyPort.postMessage(msg);}else{queued.push([msg,transfers]);}}` +
 					`function onInitMessage(ev){var d=ev&&ev.data;if(!d||d.${FETCH_PORT_MSG_KEY}!==true)return;if(typeof ev.stopImmediatePropagation==='function')ev.stopImmediatePropagation();var port=(ev.ports&&ev.ports[0])||d.port;if(!port)return;proxyPort=port;proxyPort.onmessage=onProxyMessage;if(typeof proxyPort.start==='function')proxyPort.start();self.removeEventListener('message',onInitMessage);for(var i=0;i<queued.length;i++){var item=queued[i];if(item[1]&&item[1].length)proxyPort.postMessage(item[0],item[1]);else proxyPort.postMessage(item[0]);}queued.length=0;}` +
 					`self.addEventListener('message',onInitMessage);` +
-					`function proxiedFetch(input,init){` +
-					`var isReq=typeof Request!=='undefined'&&input instanceof Request;` +
-					`var rawUrl=isReq?input.url:(typeof input==='string'?input:(input&&typeof input.href==='string'?input.href:String(input)));` +
-					`if(isLocalUrl(rawUrl))return nativeFetch(input,init);` +
-					`var resolved=resolveGuestUrl(rawUrl);` +
-					`if(isLocalUrl(resolved))return nativeFetch(input,init);` +
-					`var signal=(init&&init.signal)||(isReq?input.signal:null);` +
-					`if(signal&&signal.aborted){return Promise.reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));}` +
-					`var method=String((init&&init.method)||(isReq?input.method:'GET')||'GET').toUpperCase();` +
-					`var headers=init&&init.headers?(isReq?mergeHeaders(input.headers,init.headers):toHeaderPairs(init.headers)):(isReq?toHeaderPairs(input.headers):[]);` +
-					`var rawBody=init&&init.body!==undefined?init.body:undefined;` +
-					`var bodyPromise;` +
-					`if(method==='GET'||method==='HEAD'){bodyPromise=Promise.resolve(null);}` +
-					`else if(rawBody===undefined||rawBody===null){bodyPromise=isReq&&typeof input.arrayBuffer==='function'?input.arrayBuffer().then(function(b){return b.byteLength?b:null;}):Promise.resolve(null);}` +
-					`else if(typeof rawBody==='string'){bodyPromise=Promise.resolve(rawBody);}` +
-					`else if(rawBody instanceof ArrayBuffer){bodyPromise=Promise.resolve(rawBody.slice(0));}` +
-					`else if(ArrayBuffer.isView(rawBody)){bodyPromise=Promise.resolve(rawBody.buffer.slice(rawBody.byteOffset,rawBody.byteOffset+rawBody.byteLength));}` +
-					`else if(typeof Blob!=='undefined'&&rawBody instanceof Blob){bodyPromise=rawBody.arrayBuffer();}` +
-					`else if(typeof URLSearchParams!=='undefined'&&rawBody instanceof URLSearchParams){bodyPromise=Promise.resolve(rawBody.toString());}` +
-					`else if(typeof Response!=='undefined'){bodyPromise=new Response(rawBody).arrayBuffer();}` +
-					`else{bodyPromise=Promise.resolve(rawBody);}` +
-					`return bodyPromise.then(function(body){return new Promise(function(resolve,reject){` +
-					`var id=nextId++;var cleanup=null;` +
-					`if(signal&&typeof signal.addEventListener==='function'){` +
-					`if(signal.aborted){reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));return;}` +
-					`var onAbort=function(){var e=pending.get(id);if(!e)return;pending.delete(id);reject(typeof DOMException==='function'?new DOMException('The operation was aborted.','AbortError'):new Error('The operation was aborted.'));};` +
-					`signal.addEventListener('abort',onAbort,{once:true});` +
-					`cleanup=function(){try{signal.removeEventListener('abort',onAbort);}catch(_){}};` +
-					`}` +
-					`pending.set(id,{resolve:resolve,reject:reject,cleanup:cleanup});` +
-					`var transfers=body instanceof ArrayBuffer?[body]:null;` +
-					`sendMsg({id:id,url:resolved,method:method,headers:headers,body:body},transfers);` +
-					`});});` +
-					`}` +
-					`self.fetch=proxiedFetch;` +
+					fetchBlock +
+					dynImportBlock +
 					`}catch(_){}})();\n`
 				);
 			};
@@ -847,9 +1961,7 @@ export function installWorkerPlatformApis(
 
 				constructor(
 					scriptURL: string,
-					blobOrLoader:
-						| Blob
-						| (() => Promise<{ entryBlob: Blob; extraBlobUrls: string[] }>),
+					blobOrLoader: Blob | (() => Promise<HttpModuleWorkerBundle>),
 					workerOptions?: VirtualWorkerOptions,
 					fetchFn?: typeof fetch,
 					creatorUrl?: string,
@@ -860,30 +1972,39 @@ export function installWorkerPlatformApis(
 					if (typeof blobOrLoader === 'function') {
 						Promise.resolve()
 							.then(() => blobOrLoader())
-							.then(({ entryBlob, extraBlobUrls }) => {
-								for (const u of extraBlobUrls) {
-									this.ownedBlobUrls.push(u);
-								}
-								if (this.terminated) {
-									this.revokeOwnedBlobUrls();
-									return;
-								}
-								try {
-									this.startNativeWorker(
-										entryBlob,
-										workerOptions,
-										fetchFn,
-										creatorUrl,
-									);
-									const queued = this.pendingPosts.splice(0);
-									for (const item of queued) {
-										if (this.terminated) break;
-										this.deliverPostMessage(item.data, item.transfer);
+							.then(
+								({
+									entryBlob,
+									extraBlobUrls,
+									preResolved,
+									loadDynamicModule,
+								}) => {
+									for (const u of extraBlobUrls) {
+										this.ownedBlobUrls.push(u);
 									}
-								} catch (err) {
-									this.emitErrorEvent(err);
-								}
-							})
+									if (this.terminated) {
+										this.revokeOwnedBlobUrls();
+										return;
+									}
+									try {
+										this.startNativeWorker(
+											entryBlob,
+											workerOptions,
+											fetchFn,
+											creatorUrl,
+											preResolved,
+											loadDynamicModule,
+										);
+										const queued = this.pendingPosts.splice(0);
+										for (const item of queued) {
+											if (this.terminated) break;
+											this.deliverPostMessage(item.data, item.transfer);
+										}
+									} catch (err) {
+										this.emitErrorEvent(err);
+									}
+								},
+							)
 							.catch((err) => {
 								if (this.terminated) return;
 								this.emitErrorEvent(err);
@@ -903,12 +2024,37 @@ export function installWorkerPlatformApis(
 					workerOptions?: VirtualWorkerOptions,
 					fetchFn?: typeof fetch,
 					creatorUrl?: string,
+					preResolved?: Record<string, string>,
+					dynamicModuleLoader?: DynamicModuleLoader,
 				): void {
 					const useFetchProxy =
 						typeof fetchFn === 'function' &&
 						typeof MessageChannel === 'function';
-					const fetchShim = useFetchProxy
-						? buildNestedWorkerFetchShim(creatorUrl || origin)
+					const useDynImportProxy =
+						workerOptions?.type === 'module' &&
+						typeof MessageChannel === 'function' &&
+						(typeof dynamicModuleLoader === 'function' ||
+							typeof fetchFn === 'function');
+					const useProxyPort = useFetchProxy || useDynImportProxy;
+					let effectiveDynLoader = dynamicModuleLoader;
+					if (useDynImportProxy && !effectiveDynLoader && fetchFn) {
+						const graph = createDynamicModuleGraph(async (targetUrl) => {
+							const res = await fetchFn(targetUrl);
+							if (!res.ok) {
+								throw new Error(
+									`Failed to fetch dynamically imported module: ${targetUrl} (HTTP ${res.status})`,
+								);
+							}
+							return await res.text();
+						});
+						effectiveDynLoader = graph.loadDynamicModule;
+					}
+					const fetchShim = useProxyPort
+						? buildNestedWorkerFetchShim(creatorUrl || origin, {
+								enableFetch: useFetchProxy,
+								enableDynamicImport: useDynImportProxy,
+								preResolved,
+							})
 						: '';
 					const unhandledRejectionShim = `(function(){try{if(typeof self!=='undefined'&&typeof self.addEventListener==='function'){self.addEventListener('unhandledrejection',function(e){if(typeof console!=='undefined'&&typeof console.error==='function'){console.error('[NativeNestedWorker] unhandled rejection:',e&&e.reason);}});}}catch(_){}})();\n`;
 					const workerBlob =
@@ -934,7 +2080,7 @@ export function installWorkerPlatformApis(
 					if (workerOptions?.name) nativeOpts.name = workerOptions.name;
 					const worker = new Worker(nativeBlobUrl, nativeOpts);
 					this.nativeWorker = worker;
-					if (useFetchProxy && fetchFn) {
+					if (useProxyPort) {
 						const ch = new MessageChannel();
 						this.fetchProxyPort = ch.port1;
 						const port = ch.port1;
@@ -943,7 +2089,9 @@ export function installWorkerPlatformApis(
 							const msg = ev?.data as
 								| {
 										id?: number;
+										op?: string;
 										url?: string;
+										importerUrl?: string;
 										method?: string;
 										headers?: Array<[string, string]>;
 										body?: BodyInit | null;
@@ -951,6 +2099,84 @@ export function installWorkerPlatformApis(
 								| undefined;
 							if (!msg || typeof msg.id !== 'number') return;
 							const id = msg.id;
+							if (msg.op === DYN_IMPORT_OP) {
+								if (!effectiveDynLoader) {
+									try {
+										port.postMessage({
+											id,
+											error: 'Dynamic module import loader unavailable',
+										});
+									} catch {
+										// Port may already be closed.
+									}
+									return;
+								}
+								const base =
+									typeof msg.importerUrl === 'string' && msg.importerUrl
+										? msg.importerUrl
+										: creatorUrl || origin;
+								let targetHref = String(msg.url ?? '');
+								try {
+									const parsed = new URL(targetHref, base);
+									if (
+										parsed.protocol !== 'http:' &&
+										parsed.protocol !== 'https:'
+									) {
+										port.postMessage({
+											id,
+											error: `Unsupported dynamic import protocol: ${parsed.protocol}`,
+										});
+										return;
+									}
+									targetHref = parsed.href;
+								} catch {
+									try {
+										port.postMessage({
+											id,
+											error: `Failed to resolve dynamically imported module: ${targetHref}`,
+										});
+									} catch {
+										// Port may already be closed.
+									}
+									return;
+								}
+								Promise.resolve()
+									.then(() =>
+										effectiveDynLoader!(targetHref, (u) => {
+											this.ownedBlobUrls.push(u);
+										}),
+									)
+									.then(({ blobUrl, blobMap }) => {
+										if (this.terminated) {
+											this.revokeOwnedBlobUrls();
+											return;
+										}
+										port.postMessage({ id, blobUrl, blobMap });
+									})
+									.catch((err) => {
+										if (this.terminated) return;
+										try {
+											port.postMessage({
+												id,
+												error: err instanceof Error ? err.message : String(err),
+											});
+										} catch {
+											// Port may already be closed.
+										}
+									});
+								return;
+							}
+							if (!fetchFn) {
+								try {
+									port.postMessage({
+										id,
+										error: 'Fetch proxy unavailable',
+									});
+								} catch {
+									// Port may already be closed.
+								}
+								return;
+							}
 							const base = creatorUrl || origin;
 							let resolvedUrl = String(msg.url ?? '');
 							try {
@@ -1017,6 +2243,14 @@ export function installWorkerPlatformApis(
 					}
 					worker.onmessage = (ev) => {
 						if (this.terminated) return;
+						if (
+							ev.data &&
+							typeof ev.data === 'object' &&
+							(ev.data as Record<string, unknown>).__stomp_vdom_internal__ ===
+								true
+						) {
+							return;
+						}
 						const data = rewriteNativeToVirtual(
 							ev.data,
 							this.bridgedPorts,
@@ -1276,69 +2510,27 @@ export function installWorkerPlatformApis(
 			const buildHttpModuleWorkerBlobs = async (
 				entryUrl: string,
 				loader: (url: string) => string | Promise<string>,
-			): Promise<{ entryBlob: Blob; extraBlobUrls: string[] }> => {
-				const sources = new Map<string, string>();
-				const queue: string[] = [entryUrl];
-				while (queue.length > 0) {
-					const targetUrl = queue.shift()!;
-					if (sources.has(targetUrl)) continue;
-					if (sources.size >= MAX_NATIVE_MODULE_WORKER_GRAPH) {
-						break;
-					}
-					const source = await loader(targetUrl);
-					sources.set(targetUrl, source);
-					const deps = discoverModuleWorkerDependencies(source, targetUrl);
-					for (const depUrl of deps) {
-						if (!sources.has(depUrl)) {
-							queue.push(depUrl);
-						}
-					}
-				}
+			): Promise<HttpModuleWorkerBundle> => {
+				const graph = createDynamicModuleGraph(loader);
+				await graph.fetchGraphFrom(entryUrl, MAX_NATIVE_MODULE_WORKER_GRAPH);
 
-				const blobUrlsByModuleUrl = new Map<string, string>();
 				const extraBlobUrls: string[] = [];
+				const preResolved: Record<string, string> = {};
 				const visiting = new Set<string>();
 
-				const materialize = (modUrl: string): Blob => {
-					const rawSource = sources.get(modUrl) ?? '';
-					visiting.add(modUrl);
-					const rewritten = rewriteModuleWorkerSpecifiers(
-						rawSource,
-						modUrl,
-						(specifier, importerUrl) => {
-							let resolvedHref: string;
-							try {
-								const parsed = new URL(specifier, importerUrl);
-								if (
-									parsed.protocol !== 'http:' &&
-									parsed.protocol !== 'https:'
-								) {
-									return null;
-								}
-								resolvedHref = parsed.href;
-							} catch {
-								return null;
-							}
-							if (!sources.has(resolvedHref) || visiting.has(resolvedHref)) {
-								return null;
-							}
-							let depBlobUrl = blobUrlsByModuleUrl.get(resolvedHref);
-							if (!depBlobUrl) {
-								const depBlob = materialize(resolvedHref);
-								depBlobUrl = URL.createObjectURL(depBlob);
-								blobUrlsByModuleUrl.set(resolvedHref, depBlobUrl);
-								extraBlobUrls.push(depBlobUrl);
-							}
-							return depBlobUrl;
-						},
-					);
-					visiting.delete(modUrl);
-					return new Blob([rewritten], { type: 'text/javascript' });
-				};
-
 				try {
-					const entryBlob = materialize(entryUrl);
-					return { entryBlob, extraBlobUrls };
+					const entryBlob = graph.materialize(
+						entryUrl,
+						visiting,
+						extraBlobUrls,
+						preResolved,
+					);
+					return {
+						entryBlob,
+						extraBlobUrls,
+						preResolved,
+						loadDynamicModule: graph.loadDynamicModule,
+					};
 				} catch (err) {
 					for (const u of extraBlobUrls) {
 						try {
