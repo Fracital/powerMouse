@@ -2022,6 +2022,7 @@ export class ViewportHost {
 		object,
 		Map<string, () => void>
 	>();
+	private lastInteractionAtMs = 0;
 	private hostColorScheme: 'light' | 'dark';
 	private hasExplicitColorScheme: boolean;
 	private pageColorScheme: string | null = null;
@@ -4632,13 +4633,20 @@ export class ViewportHost {
 		}
 	}
 
+	private isRecentInteraction(): boolean {
+		return (
+			this.lastInteractionAtMs > 0 &&
+			Date.now() - this.lastInteractionAtMs < 2000
+		);
+	}
+
 	private shouldDeferLazyImage(node: HostDOMElementLike): boolean {
 		if ((node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy') {
 			return false;
 		}
-		// Never defer detached nodes whose bounding rect is 0x0 before APPEND.
-		if (!node.parentNode) return false;
-		if ((node as { isConnected?: boolean }).isConnected === false) return false;
+		// Defer detached lazy images until connected and observed by lazyImgObserver.
+		if (!node.parentNode) return true;
+		if ((node as { isConnected?: boolean }).isConnected === false) return true;
 		try {
 			if (
 				typeof node.getBoundingClientRect === 'function' &&
@@ -4676,9 +4684,9 @@ export class ViewportHost {
 				}
 			}
 		} catch {
-			// Fall through to eager fetch when layout cannot be measured yet.
+			// Defer until layout can be measured and observed.
 		}
-		return false;
+		return true;
 	}
 
 	private scheduleLazyImageFetch(
@@ -4819,8 +4827,8 @@ export class ViewportHost {
 				}
 				const isHighPrioritySrcset =
 					nodeTag === 'img' &&
-					this.inflightBlobFetches.size < 12 &&
-					(node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy';
+					(node.getAttribute?.('loading') ?? '').toLowerCase() !== 'lazy' &&
+					(this.inflightBlobFetches.size < 12 || this.isRecentInteraction());
 				void this.fetchAssetBlobUrlDeduped(
 					best.absUrl,
 					isHighPrioritySrcset,
@@ -6163,10 +6171,11 @@ export class ViewportHost {
 											const isHighPriorityImg =
 												isSvgHref ||
 												(nodeTag === 'img' &&
-													this.inflightBlobFetches.size < 12 &&
 													(
 														node.getAttribute?.('loading') ?? ''
-													).toLowerCase() !== 'lazy');
+													).toLowerCase() !== 'lazy' &&
+													(this.inflightBlobFetches.size < 12 ||
+														this.isRecentInteraction()));
 											const cacheGen = this.blobCacheGen;
 											void this.fetchAssetBlobUrlDeduped(
 												fetchBaseUrl,
@@ -8845,6 +8854,7 @@ export class ViewportHost {
 		}
 		const nodeId = this.findNodeId(rawTarget);
 		if (type === 'pointerdown' || type === 'mousedown') {
+			this.lastInteractionAtMs = Date.now();
 			this.viewportActive = true;
 			this.activeMouseDrag = true;
 			if (type === 'mousedown') {
@@ -8877,6 +8887,7 @@ export class ViewportHost {
 				this.activeTouchDragNodeId = nodeId;
 			}
 		} else if (type === 'click') {
+			this.lastInteractionAtMs = Date.now();
 			if (
 				this.pendingPointerLockRequest !== null &&
 				!this.isPointerLockActive()

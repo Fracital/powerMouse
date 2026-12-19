@@ -424,6 +424,8 @@ export interface WorkerDomBridgeHandle {
 	handleForwardedEvent?(ev: Record<string, unknown>): boolean;
 	releaseCanvas?(nodeId: number): void;
 	isLayoutObserved?(nodeId: number): boolean;
+	markLayoutDirty?(nodeId: number): void;
+	markLayoutCleanVersion?(): void;
 	syncHostImageState?(
 		nodeId: number,
 		state: {
@@ -3925,6 +3927,8 @@ export function installWorkerDomGlobals(
 		number,
 		{ version: number; metrics: VirtualGeometryMetrics | null }
 	> | null = null;
+	let dirtyLayoutNodes: Set<number> | null = null;
+	let trackedLayoutVersion = doc._layoutMutationVersion;
 	if (options.syncLayout || options.geometryCache) {
 		const cache = options.geometryCache ?? null;
 		const syncLayout = options.syncLayout ?? null;
@@ -3954,7 +3958,8 @@ export function installWorkerDomGlobals(
 			number,
 			{ version: number; metrics: VirtualGeometryMetrics | null }
 		>();
-		let lastSyncVersion = -1;
+		dirtyLayoutNodes = new Set<number>();
+		trackedLayoutVersion = doc._layoutMutationVersion;
 		doc.setGeometryReader((nodeId) => {
 			if (!syncLayout) {
 				const fromCache = cache ? cache.readGeometry(nodeId) : null;
@@ -3964,25 +3969,30 @@ export function installWorkerDomGlobals(
 				);
 			}
 			const version = doc._layoutMutationVersion;
-			if (version !== lastSyncVersion) {
-				syncCache!.clear();
-				lastSyncVersion = version;
-			}
+			const hasUntrackedBump = version !== trackedLayoutVersion;
+			const isExplicitlyDirty = dirtyLayoutNodes!.has(nodeId);
 			const cached = syncCache!.get(nodeId);
-			if (cached && cached.version === version && cached.metrics) {
+			if (
+				!isExplicitlyDirty &&
+				!hasUntrackedBump &&
+				cached &&
+				cached.version === version &&
+				cached.metrics
+			) {
 				return applyFullViewportCssFallback(
 					nodeId,
 					mergeExtendedLayout(nodeId, cached.metrics),
 				);
 			}
 			const fromCache = cache ? cache.readGeometry(nodeId) : null;
-			if (fromCache && cached && cached.version === version) {
+			if (!isExplicitlyDirty && !hasUntrackedBump && fromCache) {
 				return applyFullViewportCssFallback(
 					nodeId,
 					mergeExtendedLayout(nodeId, fromCache),
 				);
 			}
-			if (!fromCache || !cached || cached.version !== version) {
+			if (isExplicitlyDirty || !fromCache || hasUntrackedBump) {
+				dirtyLayoutNodes!.delete(nodeId);
 				const live = syncLayout(nodeId);
 				if (live) {
 					const prev = cached?.metrics ?? fromCache;
@@ -3996,7 +4006,9 @@ export function installWorkerDomGlobals(
 							(prev.scrollTop ?? 0) !== (live.scrollTop ?? 0) ||
 							(prev.scrollLeft ?? 0) !== (live.scrollLeft ?? 0),
 					);
-					syncCache!.set(nodeId, { version, metrics: live });
+					const nextVersion = doc._layoutMutationVersion;
+					trackedLayoutVersion = nextVersion;
+					syncCache!.set(nodeId, { version: nextVersion, metrics: live });
 					cache?.writeGeometry(nodeId, {
 						x: live.x,
 						y: live.y,
@@ -4021,6 +4033,9 @@ export function installWorkerDomGlobals(
 						doc.documentElement._syncHostScroll(scrollX, scrollY);
 					}
 					return applyFullViewportCssFallback(nodeId, live);
+				}
+				if (hasUntrackedBump) {
+					trackedLayoutVersion = version;
 				}
 				const merged = mergeExtendedLayout(nodeId, fromCache);
 				syncCache!.set(nodeId, { version, metrics: fromCache });
@@ -12885,6 +12900,16 @@ export function installWorkerDomGlobals(
 		isLayoutObserved(nodeId: number): boolean {
 			return (observedResizeNodeCounts.get(nodeId) ?? 0) > 0;
 		},
+		markLayoutDirty(nodeId: number): void {
+			if (disposed || nodeId <= 0) return;
+			trackedLayoutVersion = doc._layoutMutationVersion;
+			dirtyLayoutNodes?.add(nodeId);
+			syncCache?.delete(nodeId);
+		},
+		markLayoutCleanVersion(): void {
+			if (disposed) return;
+			trackedLayoutVersion = doc._layoutMutationVersion;
+		},
 		syncHostImageState(
 			nodeId: number,
 			imgState: {
@@ -12925,7 +12950,16 @@ export function installWorkerDomGlobals(
 				hostImageSyncedStates.set(node, { loaded: true, src: incomingSrc });
 				return;
 			}
+			const currentAttrSrc = node.getAttribute('src') ?? '';
+			const matchesCurrentSrcAttr =
+				imgState.loaded &&
+				Boolean(currentAttrSrc) &&
+				Boolean(incomingSrc) &&
+				(incomingSrc === currentAttrSrc ||
+					incomingSrc.endsWith(currentAttrSrc) ||
+					currentAttrSrc.endsWith(incomingSrc));
 			if (
+				!matchesCurrentSrcAttr &&
 				imgState.src &&
 				state &&
 				state.currentSrc &&
@@ -13068,6 +13102,7 @@ export function installWorkerDomGlobals(
 			}
 			ownedRafs.clear();
 			syncCache?.clear();
+			dirtyLayoutNodes?.clear();
 			doc.setGeometryReader(null);
 			doc._setWindowIntegration(null, null, null);
 			fallbackCookies.clear();

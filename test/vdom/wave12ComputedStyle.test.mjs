@@ -114,7 +114,7 @@ describe('Wave 12: ScopedCSS initial/UA defaults and getClientRects', () => {
 			['input', 'inline-block'],
 			['select', 'inline-block'],
 			['textarea', 'inline-block'],
-			['img', 'inline-block'],
+			['img', 'inline'],
 			['table', 'table'],
 			['tr', 'table-row'],
 			['td', 'table-cell'],

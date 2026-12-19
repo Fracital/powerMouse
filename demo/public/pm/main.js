@@ -4752,11 +4752,22 @@ addEventListener('popstate', () => {
 	}
 	stepping = token;
 	if (tab !== activeTab) activateTab(tab);
+	else showBrowser();
 	const called = tab.frame.called;
 	const index = called
 		? called.entries.findIndex((entry) => entry.id === record.entry)
 		: -1;
 	if (!called || index === -1 || index === called.index) {
+		if (!called && record.url && record.url !== tab.url) {
+			tab.url = record.url;
+			const run = () => tab.frame.go(record.url).catch(() => false);
+			tab.pending = tab.pending.then(run, run);
+			tab.pending.then(() => {
+				if (stepping === token) stepping = '';
+				if (tab === activeTab) syncToolbar();
+			});
+			return;
+		}
 		stepping = '';
 		return void writeAddress(tab);
 	}
@@ -4774,8 +4785,10 @@ addEventListener('popstate', () => {
  * token's tab on show at the token's entry
  */
 function restoreTabs(token, record) {
-	const targetUrl = typeof record?.url === 'string' ? record.url : '';
 	const kept = session.tabs.filter((tab) => tab && tab.id);
+	const recordUrl = typeof record?.url === 'string' ? record.url : '';
+	const keptUrl = kept.find((tab) => tab.id === record?.tab)?.url;
+	const targetUrl = recordUrl || (typeof keptUrl === 'string' ? keptUrl : '');
 	if (record?.tab && !kept.some((tab) => tab.id === record.tab))
 		kept.push({ id: record.tab, url: targetUrl });
 	let shown = null;
@@ -4790,6 +4803,15 @@ function restoreTabs(token, record) {
 		}
 	}
 	shown = shown || tabs[0] || createTab();
+	const hasCalled =
+		JUST_CALL &&
+		!shadowMode &&
+		(Boolean(shown.calling) || Boolean(shown.frame?.called?.entries?.length));
+	if (!targetUrl && !hasCalled) {
+		if (stepping === token) stepping = '';
+		showLanding();
+		return;
+	}
 	activateTab(shown);
 	if (!JUST_CALL || shadowMode) {
 		if (targetUrl) void navigate(targetUrl);
@@ -4799,6 +4821,7 @@ function restoreTabs(token, record) {
 	if (!callPromise) {
 		if (stepping === token) stepping = '';
 		if (targetUrl) void navigate(targetUrl);
+		else showLanding();
 		return;
 	}
 	callPromise
@@ -4822,6 +4845,7 @@ function restoreTabs(token, record) {
 			// a tab that kept nothing goes to the token's page, in its entry
 			delete session.tokens[token];
 			if (targetUrl) void navigate(targetUrl);
+			else showLanding();
 		});
 }
 
@@ -12923,45 +12947,55 @@ booted
 			timeout: 3000,
 		}),
 	);
+let bootSettled = false;
+const clearStuckBootClasses = () => {
+	document.documentElement.classList.remove('opening', 'restoring');
+};
+const bootStallTimer = setTimeout(clearStuckBootClasses, 15000);
 booted
 	.then(async () => {
-		// a kept, non-default filter-list config is applied once the controller
-		// is up (a fresh visit loads the defaults with no extra engine build)
-		applyAdblockConfigOnBoot();
-		watchTorTabs(); // a normal page forgets the Tor profile once it is over
-		watchExtensions(); // the bar's extension buttons
-		// the default theme, once the page is idle (never before its first paint)
-		(globalThis.requestIdleCallback ?? setTimeout)(
-			() => seedDefaultThemes().catch(() => {}),
-			{ timeout: 3000 },
-		);
-		// the tabs again at the token the page was loaded at (a reload, a
-		// restored session), else the page a fragment names; unless a page
-		// was asked for while the controller came up, or the user went home,
-		// which leaves neither
-		const kept =
-			!!openedRecord &&
-			addressToken() === openedToken &&
-			!activeTab &&
-			!pressedEarly;
-		const restore = kept ? openedRecord.url : await readHash();
-		if (kept) restoreTabs(openedToken, openedRecord);
-		else if (restore && !activeTab && !pressedEarly)
-			navigate(restore, { newTab: true });
-		else if (
-			opening &&
-			!restore &&
-			!pressedEarly &&
-			!browser.classList.contains('hidden')
-		)
-			showLanding(); // the fragment named no page it can open
-		else if (browser.classList.contains('hidden')) focusHomeAddress();
-		if (opening && !restore) {
-			// the address index.html put in the bar was of a page it cannot open
-			forgetBarText({ key: openedAt });
-			if (!activeTab && !pressedEarly) omni.url.value = '';
+		try {
+			// a kept, non-default filter-list config is applied once the controller
+			// is up (a fresh visit loads the defaults with no extra engine build)
+			applyAdblockConfigOnBoot();
+			watchTorTabs(); // a normal page forgets the Tor profile once it is over
+			watchExtensions(); // the bar's extension buttons
+			// the default theme, once the page is idle (never before its first paint)
+			(globalThis.requestIdleCallback ?? setTimeout)(
+				() => seedDefaultThemes().catch(() => {}),
+				{ timeout: 3000 },
+			);
+			// the tabs again at the token the page was loaded at (a reload, a
+			// restored session), else the page a fragment names; unless a page
+			// was asked for while the controller came up, or the user went home,
+			// which leaves neither
+			const kept =
+				!!openedRecord &&
+				addressToken() === openedToken &&
+				!activeTab &&
+				!pressedEarly;
+			const restore = kept ? openedRecord.url : await readHash();
+			if (kept) restoreTabs(openedToken, openedRecord);
+			else if (restore && !activeTab && !pressedEarly)
+				navigate(restore, { newTab: true });
+			else if (
+				opening &&
+				!restore &&
+				!pressedEarly &&
+				!browser.classList.contains('hidden')
+			)
+				showLanding(); // the fragment named no page it can open
+			else if (browser.classList.contains('hidden')) focusHomeAddress();
+			if (opening && !restore) {
+				// the address index.html put in the bar was of a page it cannot open
+				forgetBarText({ key: openedAt });
+				if (!activeTab && !pressedEarly) omni.url.value = '';
+			}
+		} finally {
+			bootSettled = true;
+			clearTimeout(bootStallTimer);
+			clearStuckBootClasses();
 		}
-		document.documentElement.classList.remove('restoring');
 		if (deferredSwUpdate) {
 			const reg = deferredSwUpdate;
 			deferredSwUpdate = null;
@@ -12970,14 +13004,72 @@ booted
 		askCommits();
 	})
 	.catch((error) => {
+		bootSettled = true;
+		clearTimeout(bootStallTimer);
 		badge('Error', error.message, 'red');
 		console.error(error);
 		setStatus(`Error: ${error.message}`, true);
-		document.documentElement.classList.remove('restoring');
+		clearStuckBootClasses();
 		if (deferredSwUpdate) {
 			const reg = deferredSwUpdate;
 			deferredSwUpdate = null;
 			scheduleDeferredSwUpdate(reg);
 		}
 		askCommits();
+	})
+	.finally(() => {
+		bootSettled = true;
+		clearTimeout(bootStallTimer);
+		clearStuckBootClasses();
 	});
+
+window.addEventListener('pageshow', (ev) => {
+	clearStuckBootClasses();
+	const browserHidden = browser.classList.contains('hidden');
+	const landingHidden = landing.classList.contains('hidden');
+	if (ev?.persisted && browserHidden && landingHidden) {
+		if (activeTab?.url) showBrowser();
+		else showLanding();
+		return;
+	}
+	if (!browserHidden) {
+		if (!activeTab) {
+			if (ev?.persisted || (bootSettled && !pressedEarly)) showLanding();
+			return;
+		}
+		const tabUrl = activeTab.url || '';
+		let frameBlank = false;
+		if (activeTab.shadow) {
+			const shadowUrl = activeTab.shadow.url || '';
+			const el = activeTab.element;
+			const hasViewport =
+				el &&
+				el.isConnected !== false &&
+				(Boolean(el.shadowRoot?.childNodes?.length) ||
+					Boolean(el.childNodes?.length));
+			frameBlank =
+				Boolean(activeTab.shadow.disposed) ||
+				!shadowUrl ||
+				shadowUrl === 'about:blank' ||
+				!hasViewport;
+		} else if (activeTab.element?.tagName === 'IFRAME') {
+			const iframeSrc = activeTab.element.getAttribute?.('src') || '';
+			let docHref = '';
+			try {
+				docHref = activeTab.element.contentWindow?.location?.href || '';
+			} catch {
+				// cross-origin iframe is alive and not about:blank
+				docHref = activeTab.frame?.url || tabUrl;
+			}
+			frameBlank =
+				(!iframeSrc || iframeSrc === 'about:blank') &&
+				(!docHref || docHref === 'about:blank');
+		}
+		if (frameBlank) {
+			if (tabUrl && tabUrl !== 'about:blank') void navigate(tabUrl);
+			else showLanding();
+		} else {
+			activeTab.shadow?.notifyViewportResize?.();
+		}
+	}
+});

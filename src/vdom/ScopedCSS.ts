@@ -240,13 +240,7 @@ const HIDDEN_TAGS = new Set([
 	'title',
 ]);
 
-const INLINE_BLOCK_TAGS = new Set([
-	'button',
-	'input',
-	'select',
-	'textarea',
-	'img',
-]);
+const INLINE_BLOCK_TAGS = new Set(['button', 'input', 'select', 'textarea']);
 
 const TABLE_DISPLAY_MAP: Readonly<Record<string, string>> = {
 	table: 'table',

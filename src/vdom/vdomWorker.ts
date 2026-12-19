@@ -5101,7 +5101,9 @@ export class VdomWorkerRuntime {
 		const syncLayout = canAtomicsWait()
 			? (nodeId: number): VirtualGeometryMetrics | null => {
 					if (!this.syncLayoutBuffer || this.disposed) return null;
-					this.flushMutations();
+					if (this.mutationRing && this.pendingMutationCount > 0) {
+						this.flushMutations();
+					}
 					const ctrl = new Int32Array(this.syncLayoutBuffer, 0, 16);
 					const payload = new Uint8Array(
 						this.syncLayoutBuffer,
@@ -9222,6 +9224,53 @@ export class VdomWorkerRuntime {
 	private onDocumentMutation(ev: DocumentMutationEvent): void {
 		if (!this.isParsingHtml) {
 			this.ssrMutationCount += 1;
+		}
+		if (this.domBridge?.markLayoutDirty) {
+			switch (ev.kind) {
+				case 'setAttribute':
+				case 'removeAttribute': {
+					const attrLower = ev.name.toLowerCase();
+					if (
+						attrLower === 'style' ||
+						attrLower === 'class' ||
+						attrLower === 'id' ||
+						attrLower === 'width' ||
+						attrLower === 'height' ||
+						attrLower === 'hidden' ||
+						attrLower === 'open' ||
+						attrLower === 'src' ||
+						attrLower === 'srcset' ||
+						attrLower === 'colspan' ||
+						attrLower === 'rowspan' ||
+						attrLower === 'size' ||
+						attrLower === 'rows' ||
+						attrLower === 'cols'
+					) {
+						this.domBridge.markLayoutDirty(ev.nodeId);
+					} else {
+						this.domBridge.markLayoutCleanVersion?.();
+					}
+					break;
+				}
+				case 'append':
+				case 'insertBefore':
+				case 'remove':
+					this.domBridge.markLayoutDirty(ev.parentId);
+					this.domBridge.markLayoutDirty(ev.childId);
+					break;
+				case 'setText': {
+					const textNode = this.doc?.getNodeById(ev.nodeId);
+					if (textNode?.parentNode?.nodeId) {
+						this.domBridge.markLayoutDirty(textNode.parentNode.nodeId);
+					} else {
+						this.domBridge.markLayoutCleanVersion?.();
+					}
+					break;
+				}
+				default:
+					this.domBridge.markLayoutCleanVersion?.();
+					break;
+			}
 		}
 		switch (ev.kind) {
 			case 'createElement':
