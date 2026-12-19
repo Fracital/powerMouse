@@ -2934,6 +2934,49 @@ export function createRealmBackend(
 			}
 			return Array.from(keys);
 		},
+		defineProperty(target, prop, desc) {
+			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
+				return Reflect.defineProperty(target, prop, desc);
+			}
+			const own = Reflect.getOwnPropertyDescriptor(target, prop);
+			const isSyntheticSelf =
+				prop === 'globalThis' || prop === 'self' || prop === 'window';
+			const isSyntheticIntrinsic =
+				typeof prop === 'string' &&
+				!deletedIntrinsics.has(prop) &&
+				Object.prototype.hasOwnProperty.call(intrinsics, prop);
+			if (own === undefined && (isSyntheticSelf || isSyntheticIntrinsic)) {
+				// OrdinarySetWithOwnDescriptor sees the synthetic descriptor returned by
+				// getOwnPropertyDescriptor and forwards a partial `{ value }` descriptor
+				// to [[DefineOwnProperty]]. Without merging the synthetic defaults here,
+				// backing[prop] would be created with writable/enumerable/configurable
+				// all defaulted to false, causing the next assignment to fail with
+				// "'set' on proxy: trap returned falsish".
+				const baseValue = isSyntheticSelf
+					? compartmentGlobal
+					: intrinsics[prop as string];
+				const isAccessor = 'get' in desc || 'set' in desc;
+				const fullDesc: PropertyDescriptor = isAccessor
+					? {
+							get: desc.get,
+							set: desc.set,
+							enumerable: desc.enumerable ?? false,
+							configurable: desc.configurable ?? true,
+						}
+					: {
+							value: 'value' in desc ? desc.value : baseValue,
+							writable: desc.writable ?? true,
+							enumerable: desc.enumerable ?? false,
+							configurable: desc.configurable ?? true,
+						};
+				return Reflect.defineProperty(target, prop, fullDesc);
+			}
+			const ok = Reflect.defineProperty(target, prop, desc);
+			if (ok && typeof prop === 'string') {
+				deletedIntrinsics.delete(prop);
+			}
+			return ok;
+		},
 		set(target, prop, value) {
 			if (typeof prop === 'string' && NON_WRITABLE_INTRINSICS.has(prop)) {
 				return false;

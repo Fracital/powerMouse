@@ -10047,6 +10047,52 @@ export class VdomWorkerRuntime {
 	}
 }
 
+const MAX_REPORTED_UNHANDLED_REJECTIONS = 20;
+
+export function createUnhandledRejectionReporter(
+	log: (msg: string, reason: unknown) => void = (msg, reason) => {
+		if (typeof console !== 'undefined' && typeof console.error === 'function') {
+			console.error(msg, reason);
+		}
+	},
+	maxReports = MAX_REPORTED_UNHANDLED_REJECTIONS,
+): (ev: Event) => void {
+	const seen = new Set<string>();
+	let reported = 0;
+	return (ev: Event): void => {
+		try {
+			ev.preventDefault();
+		} catch {
+			// not cancelable
+		}
+		if (reported >= maxReports) return;
+		const reason = (ev as { reason?: unknown }).reason;
+		let key: string;
+		if (reason instanceof Error) {
+			key = `${reason.name}: ${reason.message}`;
+		} else if (typeof reason === 'string') {
+			key = reason;
+		} else {
+			try {
+				key = String(reason);
+			} catch {
+				key = '[unstringifiable rejection reason]';
+			}
+		}
+		if (seen.has(key)) return;
+		seen.add(key);
+		reported++;
+		try {
+			log(
+				`[vdomWorker] unhandledrejection (${reported}/${maxReports}): ${key}`,
+				reason,
+			);
+		} catch {
+			// never throw from rejection logger
+		}
+	};
+}
+
 // Auto-attach only inside a real DedicatedWorkerGlobalScope so importing this
 // module in Node or the browser main thread has zero global side effects.
 if (
@@ -10062,6 +10108,8 @@ if (
 	// Guest pages (Reddit's Lit components, YouTube's Polymer) throw and reject
 	// freely; none of that may kill the worker. Errors still reach the guest's
 	// own handlers, we only stop the default "uncaught" worker termination.
+	// Unhandled rejections are additionally logged with dedupe and a per-worker
+	// cap so silent framework failures (e.g. Lit update errors) are diagnosable.
 	const swallow = (ev: Event): void => {
 		try {
 			ev.preventDefault();
@@ -10069,9 +10117,10 @@ if (
 			// not cancelable
 		}
 	};
+	const onUnhandledRejection = createUnhandledRejectionReporter();
 	try {
 		workerSelf.addEventListener('error', swallow);
-		workerSelf.addEventListener('unhandledrejection', swallow);
+		workerSelf.addEventListener('unhandledrejection', onUnhandledRejection);
 	} catch {
 		// no event target support
 	}

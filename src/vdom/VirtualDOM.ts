@@ -3936,6 +3936,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	private _liveScrollLeft = 0;
 	private _liveScrollTopDirty = false;
 	private _liveScrollLeftDirty = false;
+	private _scrollEventQueued = false;
 	private _animations: VirtualAnimation[] = [];
 	/** @internal */
 	_inlineGeom: InlineGeometryState | null = null;
@@ -5491,9 +5492,27 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 		return this._liveScrollTop;
 	}
 
+	private _queueProgrammaticScrollEvent(): void {
+		if (this._scrollEventQueued) return;
+		const doc = this.ownerDocument;
+		if (!doc || doc.isDisposed) return;
+		this._scrollEventQueued = true;
+		queueMicrotask(() => {
+			this._scrollEventQueued = false;
+			const curDoc = this.ownerDocument;
+			if (!curDoc || curDoc.isDisposed || !this.isConnected) return;
+			const isRoot = this === curDoc.documentElement || this === curDoc.body;
+			const target: VirtualNode = isRoot ? curDoc : this;
+			target.dispatchEvent(
+				new VirtualEvent('scroll', { bubbles: isRoot, cancelable: false }),
+			);
+		});
+	}
+
 	set scrollTop(value: number) {
 		const n = Number(value);
 		const next = Number.isFinite(n) && n > 0 ? n : 0;
+		const prev = this.scrollTop;
 		this._liveScrollTop = next;
 		this._liveScrollTopDirty = true;
 		const doc = this.ownerDocument;
@@ -5503,6 +5522,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				doc.documentElement._liveScrollTopDirty = true;
 			}
 			doc._onScrollTo?.(this.nodeId, undefined, next);
+			if (next !== prev) {
+				doc._layoutMutationVersion++;
+				this._queueProgrammaticScrollEvent();
+			}
 		}
 	}
 
@@ -5519,6 +5542,7 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 	set scrollLeft(value: number) {
 		const n = Number(value);
 		const next = Number.isFinite(n) && n > 0 ? n : 0;
+		const prev = this.scrollLeft;
 		this._liveScrollLeft = next;
 		this._liveScrollLeftDirty = true;
 		const doc = this.ownerDocument;
@@ -5528,6 +5552,10 @@ export class VirtualElement extends VirtualNode implements SelectorElement {
 				doc.documentElement._liveScrollLeftDirty = true;
 			}
 			doc._onScrollTo?.(this.nodeId, next, undefined);
+			if (next !== prev) {
+				doc._layoutMutationVersion++;
+				this._queueProgrammaticScrollEvent();
+			}
 		}
 	}
 
