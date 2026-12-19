@@ -377,15 +377,18 @@ interface PreloadedEdgeResource {
 	contentType: string;
 	headers: Array<[string, string]>;
 	body: Uint8Array | null;
+	text?: string;
 	blobUrl?: string;
 	entryType: number;
 }
 
 const MAX_PRELOADED_EDGE_RESOURCES = 512;
 const MAX_PRELOADED_EDGE_BYTES = 32 * 1024 * 1024;
+const MAX_PRELOADED_CSS_TEXT_BYTES = 256 * 1024;
 const MAX_ACTIVE_BLOB_URLS = 1024;
-const EDGE_BUNDLE_MANIFEST_WAIT_MS = 150;
-const EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS = 600;
+export const EDGE_BUNDLE_MANIFEST_WAIT_MS = 60;
+export const EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS = 350;
+export const EDGE_BUNDLE_HTML_HEDGE_MS = 1200;
 const edgeTextDecoder = new TextDecoder();
 
 function normalizeEdgeBundleUrl(rawUrl: string, baseUrl?: string): string {
@@ -2655,6 +2658,147 @@ export class ShadowFrame {
 				(url.startsWith('http://') || url.startsWith('https://'))
 			) {
 				let htmlLoaded = false;
+				const hedgeState: {
+					winner: 'none' | 'bundle' | 'hedge';
+					timer: ReturnType<typeof setTimeout> | null;
+					promise: Promise<void> | null;
+					error: unknown;
+					failed: boolean;
+				} = {
+					winner: 'none',
+					timer: null,
+					promise: null,
+					error: null,
+					failed: false,
+				};
+				const bundleAbort = new AbortController();
+				const hedgeAbort = new AbortController();
+				const onNavAbortForHedge = () => {
+					try {
+						bundleAbort.abort();
+					} catch {
+						// Ignore abort listener errors.
+					}
+					try {
+						hedgeAbort.abort();
+					} catch {
+						// Ignore abort listener errors.
+					}
+				};
+				if (navSignal.aborted) {
+					onNavAbortForHedge();
+				} else {
+					navSignal.addEventListener('abort', onNavAbortForHedge, {
+						once: true,
+					});
+				}
+				const clearHedgeTimer = () => {
+					if (hedgeState.timer !== null) {
+						clearTimeout(hedgeState.timer);
+						hedgeState.timer = null;
+					}
+				};
+				const isHedgeWinner = () => hedgeState.winner === 'hedge';
+				const claimBundleWin = () => {
+					if (hedgeState.winner === 'none') {
+						hedgeState.winner = 'bundle';
+					}
+					clearHedgeTimer();
+					if (!hedgeAbort.signal.aborted) {
+						try {
+							hedgeAbort.abort();
+						} catch {
+							// Ignore abort listener errors.
+						}
+					}
+				};
+				const applyFetchedHtml = (
+					raw: string | { html: string; url?: string; cookies?: string },
+				) => {
+					const html = typeof raw === 'string' ? raw : String(raw?.html ?? '');
+					const finalUrl =
+						typeof raw === 'object' &&
+						raw &&
+						typeof raw.url === 'string' &&
+						raw.url
+							? raw.url
+							: url;
+					if (
+						typeof raw === 'object' &&
+						raw &&
+						typeof raw.cookies === 'string'
+					) {
+						this.currentCookies = raw.cookies;
+					}
+					if (
+						finalUrl !== url &&
+						this.historyIndex >= 0 &&
+						this.historyEntries[this.historyIndex] === url
+					) {
+						this.historyEntries[this.historyIndex] = finalUrl;
+					}
+					this.loadHTMLInternal(html, finalUrl, 'none');
+				};
+				const startHedgeFetch = () => {
+					if (
+						hedgeState.promise ||
+						!this.fetchHtml ||
+						hedgeState.winner !== 'none' ||
+						htmlLoaded ||
+						this.disposed ||
+						myNavGen !== this.navGeneration ||
+						navSignal.aborted
+					) {
+						return;
+					}
+					const fetcher = this.fetchHtml;
+					hedgeState.promise = (async () => {
+						try {
+							const raw = await fetcher(url, {
+								...fetchInit,
+								signal: hedgeAbort.signal,
+							});
+							if (
+								this.disposed ||
+								myNavGen !== this.navGeneration ||
+								navSignal.aborted ||
+								hedgeAbort.signal.aborted ||
+								hedgeState.winner === 'bundle' ||
+								htmlLoaded
+							) {
+								return;
+							}
+							hedgeState.winner = 'hedge';
+							htmlLoaded = true;
+							clearHedgeTimer();
+							if (!bundleAbort.signal.aborted) {
+								try {
+									bundleAbort.abort();
+								} catch {
+									// Ignore abort listener errors.
+								}
+							}
+							if (this.activeEdgeBundleNavGen === myNavGen) {
+								this.activeEdgeBundleNavGen = -1;
+								this.activeBundleManifestReceived = true;
+								this.flushManifestWaiters();
+								this.flushEdgeBundleWaiters();
+							}
+							applyFetchedHtml(raw);
+						} catch (err) {
+							if (
+								!this.disposed &&
+								myNavGen === this.navGeneration &&
+								!navSignal.aborted &&
+								!hedgeAbort.signal.aborted &&
+								hedgeState.winner === 'none'
+							) {
+								hedgeState.error = err;
+								hedgeState.failed = true;
+							}
+						}
+					})();
+				};
 				let bundleTopUrl = url;
 				const preHtmlEntries: PageBundleEntry[] = [];
 				this.activeEdgeBundleNavGen = myNavGen;
@@ -2810,7 +2954,7 @@ export class ShadowFrame {
 					let pendingReadyMarker: Uint8Array | null = null;
 
 					const flushPendingSsrSnapshot = async (): Promise<void> => {
-						if (htmlLoaded || !pendingSsrSnapshot) return;
+						if (htmlLoaded || isHedgeWinner() || !pendingSsrSnapshot) return;
 						const snap = pendingSsrSnapshot;
 						let state = pendingSsrState;
 						pendingSsrSnapshot = null;
@@ -2855,7 +2999,9 @@ export class ShadowFrame {
 								return;
 							}
 						}
+						if (isHedgeWinner()) return;
 						htmlLoaded = true;
+						claimBundleWin();
 						const finalUrl = snapPayload.finalUrl || snap.entry.finalUrl || url;
 						bundleTopUrl = finalUrl;
 						const setCookies = [
@@ -2893,13 +3039,22 @@ export class ShadowFrame {
 						) {
 							this.historyEntries[this.historyIndex] = finalUrl;
 						}
+						if (
+							this.disposed ||
+							myNavGen !== this.navGeneration ||
+							navSignal.aborted ||
+							isHedgeWinner()
+						) {
+							return;
+						}
 						for (const buffered of preHtmlEntries) {
 							await applySubresourceCookies(buffered);
 						}
 						if (
 							this.disposed ||
 							myNavGen !== this.navGeneration ||
-							navSignal.aborted
+							navSignal.aborted ||
+							isHedgeWinner()
 						) {
 							return;
 						}
@@ -2923,18 +3078,26 @@ export class ShadowFrame {
 						}
 					};
 
+					if (this.fetchHtml && EDGE_BUNDLE_HTML_HEDGE_MS > 0) {
+						hedgeState.timer = setTimeout(() => {
+							hedgeState.timer = null;
+							startHedgeFetch();
+						}, EDGE_BUNDLE_HTML_HEDGE_MS);
+						unrefTimerIfPossible(hedgeState.timer);
+					}
 					await this.edgeBundleClient.fetchBundle(
 						{
 							url,
 							method: 'GET',
 							headers: bundleHeaders,
-							signal: navSignal,
+							signal: bundleAbort.signal,
 						},
 						async (entry) => {
 							if (
 								this.disposed ||
 								myNavGen !== this.navGeneration ||
-								navSignal.aborted
+								navSignal.aborted ||
+								isHedgeWinner()
 							) {
 								return;
 							}
@@ -3025,7 +3188,9 @@ export class ShadowFrame {
 									// HTML entry is the fallback.
 									if (htmlLoaded as boolean) return;
 								}
+								if (isHedgeWinner()) return;
 								htmlLoaded = true;
+								claimBundleWin();
 								const html = edgeTextDecoder.decode(entry.payload);
 								const finalUrl = entry.finalUrl || url;
 								bundleTopUrl = finalUrl;
@@ -3061,13 +3226,22 @@ export class ShadowFrame {
 								) {
 									this.historyEntries[this.historyIndex] = finalUrl;
 								}
+								if (
+									this.disposed ||
+									myNavGen !== this.navGeneration ||
+									navSignal.aborted ||
+									isHedgeWinner()
+								) {
+									return;
+								}
 								for (const buffered of preHtmlEntries) {
 									await applySubresourceCookies(buffered);
 								}
 								if (
 									this.disposed ||
 									myNavGen !== this.navGeneration ||
-									navSignal.aborted
+									navSignal.aborted ||
+									isHedgeWinner()
 								) {
 									return;
 								}
@@ -3095,6 +3269,7 @@ export class ShadowFrame {
 					if (pendingSsrSnapshot && !htmlLoaded) {
 						await flushPendingSsrSnapshot();
 					}
+					clearHedgeTimer();
 					if (
 						this.disposed ||
 						myNavGen !== this.navGeneration ||
@@ -3102,10 +3277,26 @@ export class ShadowFrame {
 					) {
 						return;
 					}
-					if (htmlLoaded) {
+					if (htmlLoaded || isHedgeWinner()) {
 						return;
+					}
+					if (hedgeState.promise) {
+						await hedgeState.promise;
+						if (
+							this.disposed ||
+							myNavGen !== this.navGeneration ||
+							navSignal.aborted ||
+							htmlLoaded ||
+							isHedgeWinner()
+						) {
+							return;
+						}
+						if (hedgeState.failed) {
+							throw hedgeState.error;
+						}
 					}
 				} catch (bundleErr) {
+					clearHedgeTimer();
 					if (
 						this.disposed ||
 						myNavGen !== this.navGeneration ||
@@ -3113,14 +3304,31 @@ export class ShadowFrame {
 					) {
 						return;
 					}
-					if (htmlLoaded) {
+					if (htmlLoaded || isHedgeWinner()) {
 						return;
+					}
+					if (hedgeState.promise) {
+						await hedgeState.promise;
+						if (
+							this.disposed ||
+							myNavGen !== this.navGeneration ||
+							navSignal.aborted ||
+							htmlLoaded ||
+							isHedgeWinner()
+						) {
+							return;
+						}
+						if (hedgeState.failed) {
+							throw hedgeState.error;
+						}
 					}
 					if (!this.fetchHtml) {
 						throw bundleErr;
 					}
 					// Transparent fallback to standard fetchHtml on 404/error.
 				} finally {
+					clearHedgeTimer();
+					navSignal.removeEventListener('abort', onNavAbortForHedge);
 					if (this.activeEdgeBundleNavGen === myNavGen) {
 						this.activeEdgeBundleNavGen = -1;
 						this.activeBundleManifestReceived = true;
@@ -3669,6 +3877,12 @@ export class ShadowFrame {
 			const aliasHref = reqHref && reqHref !== targetHref ? reqHref : undefined;
 			const blobUrl = this.seedEdgeBlobUrl(targetHref, record, aliasHref);
 			if (blobUrl) {
+				if (
+					entry.entryType === PB_ENTRY_TYPE.CSS &&
+					entry.payload.byteLength <= MAX_PRELOADED_CSS_TEXT_BYTES
+				) {
+					record.text = edgeTextDecoder.decode(entry.payload);
+				}
 				record.blobUrl = blobUrl;
 				record.body = null;
 			}
@@ -3736,11 +3950,11 @@ export class ShadowFrame {
 		if (this.activeEdgeBundleNavGen !== this.navGeneration) {
 			return null;
 		}
-		const startedAt = Date.now();
 		if (!this.activeBundleManifest.has(targetHref)) {
 			if (this.activeBundleManifestReceived) {
 				return null;
 			}
+			const startedAt = Date.now();
 			await new Promise<void>((resolve) => {
 				let settled = false;
 				const finish = () => {
@@ -3769,6 +3983,7 @@ export class ShadowFrame {
 					}
 				};
 				const timer = setTimeout(finish, EDGE_BUNDLE_MANIFEST_WAIT_MS);
+				unrefTimerIfPossible(timer);
 				let set = this.activeManifestWaiters.get(targetHref);
 				if (!set) {
 					set = new Set();
@@ -3785,13 +4000,38 @@ export class ShadowFrame {
 			) {
 				return null;
 			}
-		}
-		const remainingMs = Math.max(
-			0,
-			EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS - (Date.now() - startedAt),
-		);
-		if (remainingMs <= 0) {
-			return this.preloadedEdgeResources.get(targetHref) ?? null;
+			const remainingMs = Math.max(
+				0,
+				EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS - (Date.now() - startedAt),
+			);
+			if (remainingMs <= 0) {
+				return this.preloadedEdgeResources.get(targetHref) ?? null;
+			}
+			return new Promise<PreloadedEdgeResource | null>((resolve) => {
+				let settled = false;
+				const finish = (entry: PreloadedEdgeResource | null) => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(timer);
+					const list = this.activeEdgeBundleWaiters.get(targetHref);
+					if (list) {
+						const idx = list.indexOf(finish);
+						if (idx !== -1) list.splice(idx, 1);
+						if (list.length === 0) {
+							this.activeEdgeBundleWaiters.delete(targetHref);
+						}
+					}
+					resolve(entry);
+				};
+				const timer = setTimeout(() => finish(null), remainingMs);
+				unrefTimerIfPossible(timer);
+				let list = this.activeEdgeBundleWaiters.get(targetHref);
+				if (!list) {
+					list = [];
+					this.activeEdgeBundleWaiters.set(targetHref, list);
+				}
+				list.push(finish);
+			});
 		}
 		return new Promise<PreloadedEdgeResource | null>((resolve) => {
 			let settled = false;
@@ -3809,7 +4049,11 @@ export class ShadowFrame {
 				}
 				resolve(entry);
 			};
-			const timer = setTimeout(() => finish(null), remainingMs);
+			const timer = setTimeout(
+				() => finish(null),
+				EDGE_BUNDLE_RESOURCE_WAIT_CAP_MS,
+			);
+			unrefTimerIfPossible(timer);
 			let list = this.activeEdgeBundleWaiters.get(targetHref);
 			if (!list) {
 				list = [];
@@ -4174,6 +4418,9 @@ export class ShadowFrame {
 			if (method === 'GET' && init?.body === undefined) {
 				const hit = await this.lookupEdgeBundleResource(url);
 				if (hit) {
+					if (hit.text !== undefined) {
+						return hit.text;
+					}
 					const bytes = await this.readPreloadedEdgeBody(hit);
 					if (bytes) {
 						return edgeTextDecoder.decode(bytes);

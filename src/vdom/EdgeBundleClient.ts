@@ -245,9 +245,10 @@ export class EdgeBundleClient {
 			);
 		}
 
-		const mergedHashes: bigint[] = [];
-		const seen = new Set<bigint>();
-		if (request.cacheHashes) {
+		let mergedHashes: bigint[];
+		if (request.cacheHashes && request.cacheHashes.length > 0) {
+			mergedHashes = [];
+			const seen = new Set<bigint>();
 			for (const h of request.cacheHashes) {
 				const masked = h & U64_MASK;
 				if (!seen.has(masked)) {
@@ -255,14 +256,19 @@ export class EdgeBundleClient {
 					mergedHashes.push(masked);
 				}
 			}
-		}
-		if (!request.bypassCacheManifest) {
-			for (const h of this.cacheManifest.getHashes()) {
-				if (!seen.has(h) && mergedHashes.length < 4096) {
-					seen.add(h);
-					mergedHashes.push(h);
+			if (!request.bypassCacheManifest) {
+				for (const h of this.cacheManifest.getHashes()) {
+					if (!seen.has(h) && mergedHashes.length < 4096) {
+						seen.add(h);
+						mergedHashes.push(h);
+					}
 				}
 			}
+		} else if (!request.bypassCacheManifest) {
+			const cached = this.cacheManifest.getHashes();
+			mergedHashes = cached.length > 4096 ? cached.slice(0, 4096) : cached;
+		} else {
+			mergedHashes = [];
 		}
 
 		const mergedHeaders: Array<[string, string]> = Array.isArray(

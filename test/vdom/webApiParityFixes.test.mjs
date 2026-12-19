@@ -686,7 +686,7 @@ test('vdomWorker static contracts: STOMP_WASM_MODULES order, cleanupSignal, _mar
 	assert.ok(vdomWorkerSrc.includes('MUTATION_FLUSH_COALESCE_MS = 4'));
 	assert.ok(vdomWorkerSrc.includes('scheduleMutationFlush()'));
 	const pushMutIdx = vdomWorkerSrc.indexOf('private pushMutation(');
-	const pushMutBody = vdomWorkerSrc.slice(pushMutIdx, pushMutIdx + 500);
+	const pushMutBody = vdomWorkerSrc.slice(pushMutIdx, pushMutIdx + 1200);
 	assert.ok(pushMutBody.includes('this.scheduleMutationFlush()'));
 	assert.ok(!pushMutBody.includes('queueMicrotask('));
 });

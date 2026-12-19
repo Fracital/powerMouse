@@ -636,6 +636,16 @@ const ATTACH_SHADOW_STANDARD_TAGS = new Set([
 	'span',
 ]);
 
+const FRAGMENT_SKIP_TAGS = new Set([
+	'script',
+	'style',
+	'video',
+	'audio',
+	'iframe',
+	'select',
+	'svg',
+]);
+
 const MEDIA_SRC_TAGS = new Set([
 	'img',
 	'video',
@@ -3485,7 +3495,11 @@ export class ViewportHost {
 			return;
 		}
 		this.renderBlocked = false;
-		if (this.pending.length > 0 || this.pendingAppends.size > 0) {
+		if (
+			this.pending.length > 0 ||
+			this.pendingAppends.size > 0 ||
+			this.pendingFrameId !== null
+		) {
 			this.flush();
 		}
 		if (this.sheetsDirty || this.dirtySheetIds.size > 0) {
@@ -3772,7 +3786,20 @@ export class ViewportHost {
 			const cmd = commands[i];
 			switch (cmd.op) {
 				case MUTATION_OP.APPEND: {
-					if (this.shadowRootNodeIds.has(cmd.childId)) {
+					const parentTag = this.nodeTagNames.get(cmd.parentId);
+					const childTag = this.nodeTagNames.get(cmd.childId);
+					const parentNode = this.getNode(cmd.parentId);
+					const bypassFragment =
+						this.shadowRootNodeIds.has(cmd.childId) ||
+						this.rootRoles.has(cmd.childId) ||
+						this.mediaNodeIds.has(cmd.childId) ||
+						this.detachedMediaNodes.has(cmd.childId) ||
+						(parentTag !== undefined && FRAGMENT_SKIP_TAGS.has(parentTag)) ||
+						(childTag !== undefined && FRAGMENT_SKIP_TAGS.has(childTag)) ||
+						(parentNode !== undefined &&
+							parentNode.nodeType !== 1 &&
+							parentNode.nodeType !== 11);
+					if (bypassFragment) {
 						if (this.pendingAppends.size > 0) {
 							this.flushPendingForNode(cmd.parentId);
 							this.flushPendingForNode(cmd.childId);
@@ -3834,6 +3861,7 @@ export class ViewportHost {
 		// Hot path of a running game: nothing queued, no sheet or layout change.
 		if (
 			this.pending.length === 0 &&
+			this.pendingAppends.size === 0 &&
 			!this.sheetsDirty &&
 			!this.hostFontStylesDirty &&
 			!this.hostPropertyStylesDirty &&

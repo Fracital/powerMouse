@@ -2355,6 +2355,32 @@ function queueDeferredSwUpdate(reg) {
 	);
 }
 
+function prewarmShadowRuntime(ctrl) {
+	if (!isShadowEngine()) return;
+	const scope = ctrl?.directory || ctrl?.config?.scope || DIRECTORY;
+	const vdom = globalThis.STompVdom;
+	if (typeof vdom?.prewarmVdomWasmModules === 'function') {
+		try {
+			void vdom.prewarmVdomWasmModules(scope);
+		} catch {
+			// Ignore prewarm failures; navigation will load lazily.
+		}
+	}
+	if (typeof ctrl?.prewarmShadowPool === 'function') {
+		try {
+			ctrl.prewarmShadowPool(1);
+		} catch {
+			// Ignore prewarm failures; navigation will spawn lazily.
+		}
+	} else if (typeof ctrl?.shadowPool?.prewarm === 'function') {
+		try {
+			ctrl.shadowPool.prewarm(1);
+		} catch {
+			// Ignore prewarm failures; navigation will spawn lazily.
+		}
+	}
+}
+
 async function boot() {
 	if (!OFFLINE && !isShadowEngine() && !('serviceWorker' in navigator))
 		throw new Error('This browser does not support service workers.');
@@ -2384,6 +2410,7 @@ async function boot() {
 		ISOLATED = false;
 		await startController(name);
 	}
+	prewarmShadowRuntime(controller);
 	// a deploy can leave an older service worker in charge for a moment: the
 	// controller keeps working on it and rebinds when the new one activates.
 	// A tab open during a deploy is the other way round: its page is the

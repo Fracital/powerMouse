@@ -204,6 +204,25 @@ export function loadPrecompiledVdomWasmModules(
 	return cache.loadPromise;
 }
 
+/**
+ * Kicks off parallel fetch and compile of `lowerer.wasm`, `scopedCss.wasm`,
+ * and `vdomCore.wasm` into the shared host cache so subsequent
+ * `loadPrecompiledVdomWasmModules()` calls resolve immediately. Safe to call in
+ * non-browser environments or when `fetch` / `WebAssembly` are unavailable.
+ */
+export function prewarmVdomWasmModules(
+	scope?: string,
+): Promise<PrecompiledVdomWasmModules> {
+	const cache = getSharedWasmCache();
+	if (
+		typeof globalThis.fetch !== 'function' ||
+		typeof WebAssembly !== 'object'
+	) {
+		return Promise.resolve(cache.compiledModules);
+	}
+	return loadPrecompiledVdomWasmModules(scope);
+}
+
 /** Returns any already-compiled modules synchronously (non-blocking). */
 export function getCachedVdomWasmModules(): PrecompiledVdomWasmModules {
 	return getSharedWasmCache().compiledModules;

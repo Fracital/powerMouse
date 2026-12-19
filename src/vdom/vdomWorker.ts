@@ -32,7 +32,12 @@ import {
 	VirtualWheelEvent,
 } from './mdnEvents';
 import { setDocumentDialogModalHook } from './mdnHtmlElements';
-import { LayoutGeometryCache, MUTATION_OP, MutationRing } from './MutationRing';
+import {
+	LayoutGeometryCache,
+	MUTATION_OP,
+	MutationRing,
+	type MutationCommand,
+} from './MutationRing';
 import { markNative } from './nativeSpoof';
 import {
 	evaluateMediaQuery as evaluateCssMediaQuery,
@@ -1893,6 +1898,26 @@ function rewriteImportClause(
 
 const MAX_PRELOADED_RESOURCES = 128;
 const MAX_PRELOADED_RESOURCE_BYTES = 8 * 1024 * 1024;
+const RENDER_GATE_MAX_WAIT_MS = 350;
+
+export function computePreloadConcurrency(
+	hardwareConcurrency?: number,
+): number {
+	const fallbackCores =
+		typeof navigator !== 'undefined' &&
+		typeof navigator.hardwareConcurrency === 'number' &&
+		Number.isFinite(navigator.hardwareConcurrency) &&
+		navigator.hardwareConcurrency > 0
+			? navigator.hardwareConcurrency
+			: 4;
+	const cores =
+		typeof hardwareConcurrency === 'number' &&
+		Number.isFinite(hardwareConcurrency) &&
+		hardwareConcurrency > 0
+			? hardwareConcurrency
+			: fallbackCores;
+	return Math.max(16, Math.min(48, Math.floor(cores * 3)));
+}
 
 function applyPrecompiledWasmModules(msg: {
 	lowerer?: unknown;
@@ -3105,6 +3130,7 @@ export class VdomWorkerRuntime {
 	private mutationRing: MutationRing | null = null;
 	private geometryCache: LayoutGeometryCache | null = null;
 	private pendingMutationCount = 0;
+	private deferredMutationCmd: MutationCommand | null = null;
 	private flushScheduled = false;
 	private flushTimer: ReturnType<typeof setTimeout> | null = null;
 	private static readonly MUTATION_FLUSH_COALESCE_MS = 4;
@@ -3174,6 +3200,8 @@ export class VdomWorkerRuntime {
 		{ promise: Promise<PreloadedScriptResult>; bytes: number }
 	>();
 	private preloadedResourceBytes = 0;
+	private activePreloadCount = 0;
+	private readonly preloadQueue: Array<() => void> = [];
 	private nextShadowSheetId = 0x40000000;
 	private activeRenderGateTimer: ReturnType<typeof setTimeout> | null = null;
 	private lastViewportWidth = 0;
@@ -6678,6 +6706,8 @@ export class VdomWorkerRuntime {
 		>();
 		this.preloadedResources.clear();
 		this.preloadedResourceBytes = 0;
+		this.activePreloadCount = 0;
+		this.preloadQueue.length = 0;
 		if (this.activeRenderGateTimer !== null) {
 			clearTimeout(this.activeRenderGateTimer);
 			this.activeRenderGateTimer = null;
@@ -6724,6 +6754,7 @@ export class VdomWorkerRuntime {
 		this.activeMediaQueryLists.clear();
 		this.cancelPendingResizeDispatch();
 		this.pendingMutationCount = 0;
+		this.deferredMutationCmd = null;
 		this.cancelScheduledFlush();
 		this.pendingAdoptedSheetSyncs.clear();
 		this.pendingAdSlots.length = 0;
@@ -6907,10 +6938,17 @@ export class VdomWorkerRuntime {
 			if (sheetPromise) {
 				const media = (linkEl.getAttribute('media') ?? '').trim().toLowerCase();
 				const href = (linkEl.getAttribute('href') ?? '').trim();
+				const relLower = (linkEl.getAttribute('rel') ?? '')
+					.trim()
+					.toLowerCase();
+				const isAlternate = relLower.split(/\s+/).includes('alternate');
+				const isDisabled = linkEl.hasAttribute('disabled');
 				if (
 					media !== 'print' &&
 					media !== 'speech' &&
 					media !== 'not all' &&
+					!isAlternate &&
+					!isDisabled &&
 					!isNonBlockingAdTrackerSheet(href)
 				) {
 					blockingSheetPromises.push(sheetPromise);
@@ -6976,10 +7014,10 @@ export class VdomWorkerRuntime {
 							cssText: `/*@stomp-base:${safeBase}*/\n${resolvedCss}`,
 						});
 						if (this.mutationRing && this.pendingMutationCount > 0) {
-						this.flushMutations();
-					} else {
-						this.drainPendingAdoptedSheetSyncs();
-					}
+							this.flushMutations();
+						} else {
+							this.drainPendingAdoptedSheetSyncs();
+						}
 					});
 				}
 			}
@@ -7005,7 +7043,7 @@ export class VdomWorkerRuntime {
 				this.activeRenderGateTimer = setTimeout(() => {
 					this.activeRenderGateTimer = null;
 					resolve();
-				}, 500);
+				}, RENDER_GATE_MAX_WAIT_MS);
 			});
 			void Promise.race([
 				Promise.allSettled(blockingSheetPromises).then(() => undefined),
@@ -7592,31 +7630,65 @@ export class VdomWorkerRuntime {
 				);
 			}
 		};
-		const pending = this.loadResource(url, { kind }).then(
-			(code) => {
-				if (this.preloadedResources.get(key) === record) {
-					const bytes = code.length * 2;
-					record.bytes = bytes;
-					this.preloadedResourceBytes += bytes;
-					evictIfNeeded();
-				}
-				return { ok: true as const, code };
-			},
-			() => {
-				if (this.preloadedResources.get(key) === record) {
-					this.preloadedResources.delete(key);
-					this.preloadedResourceBytes = Math.max(
-						0,
-						this.preloadedResourceBytes - record.bytes,
-					);
-				}
-				return { ok: false as const };
-			},
-		);
+		const runWithConcurrencyLimit = (): Promise<PreloadedScriptResult> => {
+			const maxConcurrent = computePreloadConcurrency(
+				this.hostMeta.hardwareConcurrency,
+			);
+			const startFetch = (): Promise<PreloadedScriptResult> => {
+				this.activePreloadCount += 1;
+				return this.loadResource(url, { kind }).then(
+					(code) => {
+						this.activePreloadCount = Math.max(0, this.activePreloadCount - 1);
+						this.drainPreloadQueue();
+						if (this.preloadedResources.get(key) === record) {
+							const bytes = code.length * 2;
+							record.bytes = bytes;
+							this.preloadedResourceBytes += bytes;
+							evictIfNeeded();
+						}
+						return { ok: true as const, code };
+					},
+					() => {
+						this.activePreloadCount = Math.max(0, this.activePreloadCount - 1);
+						this.drainPreloadQueue();
+						if (this.preloadedResources.get(key) === record) {
+							this.preloadedResources.delete(key);
+							this.preloadedResourceBytes = Math.max(
+								0,
+								this.preloadedResourceBytes - record.bytes,
+							);
+						}
+						return { ok: false as const };
+					},
+				);
+			};
+			if (this.activePreloadCount < maxConcurrent) {
+				return startFetch();
+			}
+			return new Promise<PreloadedScriptResult>((resolve) => {
+				this.preloadQueue.push(() => {
+					void startFetch().then(resolve);
+				});
+			});
+		};
+		const pending = runWithConcurrencyLimit();
 		record.promise = pending;
 		this.preloadedResources.set(key, record);
 		evictIfNeeded();
 		return pending;
+	}
+
+	private drainPreloadQueue(): void {
+		const maxConcurrent = computePreloadConcurrency(
+			this.hostMeta.hardwareConcurrency,
+		);
+		while (
+			this.preloadQueue.length > 0 &&
+			this.activePreloadCount < maxConcurrent
+		) {
+			const next = this.preloadQueue.shift();
+			if (next) next();
+		}
 	}
 
 	private startPreloadScript(url: string): Promise<PreloadedScriptResult> {
@@ -9195,6 +9267,7 @@ export class VdomWorkerRuntime {
 			if (
 				!this.disposed &&
 				(this.pendingMutationCount > 0 ||
+					this.deferredMutationCmd !== null ||
 					this.adoptedStyleSheetsDirty ||
 					this.pendingAdoptedSheetSyncs.size > 0 ||
 					this.pendingAdSlots.length > 0)
@@ -9206,6 +9279,7 @@ export class VdomWorkerRuntime {
 
 	flushMutations(): number {
 		this.drainPendingAdoptedSheetSyncs();
+		this.drainDeferredMutation();
 		if (!this.mutationRing || this.pendingMutationCount === 0) {
 			this.cancelScheduledFlush();
 			this.drainPendingAdSlots();
@@ -9240,8 +9314,51 @@ export class VdomWorkerRuntime {
 		return count;
 	}
 
-	private pushMutation(cmd: Parameters<MutationRing['push']>[0]): void {
+	private drainDeferredMutation(): void {
+		const deferred = this.deferredMutationCmd;
+		if (!deferred) return;
+		this.deferredMutationCmd = null;
+		if (this.mutationRing && this.mutationRing.push(deferred)) {
+			this.pendingMutationCount++;
+		}
+	}
+
+	private pushMutation(cmd: MutationCommand): void {
 		if (!this.mutationRing) return;
+		const prev = this.deferredMutationCmd;
+		if (prev !== null) {
+			if (
+				prev.op === MUTATION_OP.SET_TEXT &&
+				cmd.op === MUTATION_OP.SET_TEXT &&
+				prev.nodeId === cmd.nodeId
+			) {
+				this.deferredMutationCmd = cmd;
+				return;
+			}
+			if (
+				prev.op === MUTATION_OP.SET_ATTR &&
+				cmd.op === MUTATION_OP.SET_ATTR &&
+				prev.nodeId === cmd.nodeId &&
+				prev.name === cmd.name
+			) {
+				this.deferredMutationCmd = cmd;
+				return;
+			}
+			this.deferredMutationCmd = null;
+			if (this.mutationRing.push(prev)) {
+				this.pendingMutationCount++;
+				if (!this.isParsingHtml && !this.flushScheduled) {
+					this.scheduleMutationFlush();
+				}
+			}
+		}
+		if (cmd.op === MUTATION_OP.SET_TEXT || cmd.op === MUTATION_OP.SET_ATTR) {
+			this.deferredMutationCmd = cmd;
+			if (!this.isParsingHtml && !this.flushScheduled) {
+				this.scheduleMutationFlush();
+			}
+			return;
+		}
 		if (this.mutationRing.push(cmd)) {
 			this.pendingMutationCount++;
 			if (!this.isParsingHtml && !this.flushScheduled) {
@@ -9803,6 +9920,7 @@ export class VdomWorkerRuntime {
 		this.mutationRing = null;
 		this.geometryCache = null;
 		this.pendingMutationCount = 0;
+		this.deferredMutationCmd = null;
 		this.cancelScheduledFlush();
 		this.pendingAdoptedSheetSyncs.clear();
 		this.pendingAdSlots.length = 0;
@@ -9830,6 +9948,8 @@ export class VdomWorkerRuntime {
 		>();
 		this.preloadedResources.clear();
 		this.preloadedResourceBytes = 0;
+		this.activePreloadCount = 0;
+		this.preloadQueue.length = 0;
 		for (const pending of this.pendingWebStoreCalls.values()) {
 			pending.reject(new Error('VdomWorkerRuntime session ended'));
 		}

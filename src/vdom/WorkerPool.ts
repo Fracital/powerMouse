@@ -431,6 +431,7 @@ export interface WorkerTabHandle {
 
 export interface WorkerPoolStats {
 	activeWorkers: number;
+	standbyWorkers: number;
 	maxActiveWorkers: number;
 	totalTabs: number;
 	activeTabs: number;
@@ -728,6 +729,7 @@ export class WorkerPool {
 		string,
 		(error: Error) => void
 	>();
+	private readonly standbyWorkers: PoolWorkerLike[] = [];
 
 	private spawnedWorkerCount = 0;
 	private terminatedWorkerCount = 0;
@@ -765,6 +767,39 @@ export class WorkerPool {
 
 	get activeWorkerCount(): number {
 		return this.slots.size;
+	}
+
+	get standbyWorkerCount(): number {
+		return this.standbyWorkers.length;
+	}
+
+	/**
+	 * Pre-spawns up to `count` standby workers into the internal queue so the
+	 * next `acquire()` / slot creation claims a warm worker immediately without
+	 * cold-spawn latency. Strictly respects `maxActiveWorkers` (active slots +
+	 * standby workers never exceed `maxActiveWorkers`).
+	 *
+	 * Returns the number of standby workers newly spawned by this call.
+	 */
+	prewarm(count = 1): number {
+		if (this.disposed) return 0;
+		const requested = Math.max(0, Math.floor(count));
+		if (requested === 0) return 0;
+		const available =
+			this.maxActiveWorkers - (this.slots.size + this.standbyWorkers.length);
+		const toSpawn = Math.min(requested, Math.max(0, available));
+		let spawned = 0;
+		for (let i = 0; i < toSpawn; i++) {
+			const worker = this.workerFactory('about:blank', {
+				isolation: 'site',
+				dedicated: false,
+				origin: 'null',
+			});
+			this.spawnedWorkerCount++;
+			this.standbyWorkers.push(worker);
+			spawned++;
+		}
+		return spawned;
 	}
 
 	get idleWorkerCount(): number {
@@ -1343,10 +1378,24 @@ export class WorkerPool {
 			}
 			idleSlots.push({ slot, activity: latest });
 		}
-		if (idleSlots.length <= keep) return 0;
+		let evicted = 0;
+		if (keep === 0 && this.standbyWorkers.length > 0) {
+			for (const worker of this.standbyWorkers.splice(
+				0,
+				this.standbyWorkers.length,
+			)) {
+				try {
+					worker.terminate();
+				} catch {
+					// Ignore termination errors on standby workers.
+				}
+				this.terminatedWorkerCount++;
+				evicted++;
+			}
+		}
+		if (idleSlots.length <= keep) return evicted;
 		idleSlots.sort((a, b) => a.activity - b.activity);
 		const toEvict = idleSlots.length - keep;
-		let evicted = 0;
 		for (let i = 0; i < toEvict; i++) {
 			const { slot } = idleSlots[i];
 			if (!this.slots.has(slot.id)) continue;
@@ -1451,6 +1500,7 @@ export class WorkerPool {
 		}
 		return {
 			activeWorkers: this.slots.size,
+			standbyWorkers: this.standbyWorkers.length,
 			maxActiveWorkers: this.maxActiveWorkers,
 			totalTabs: this.tabs.size,
 			activeTabs,
@@ -1475,6 +1525,17 @@ export class WorkerPool {
 		for (const slot of this.slots.values()) {
 			this.clearSlotIdleTimer(slot);
 			slot.worker.terminate();
+			this.terminatedWorkerCount++;
+		}
+		for (const worker of this.standbyWorkers.splice(
+			0,
+			this.standbyWorkers.length,
+		)) {
+			try {
+				worker.terminate();
+			} catch {
+				// Ignore termination errors on standby workers.
+			}
 			this.terminatedWorkerCount++;
 		}
 		this.slots.clear();
@@ -1534,12 +1595,18 @@ export class WorkerPool {
 		}
 
 		const id = this.nextSlotId++;
-		const worker = this.workerFactory(record.siteKey, {
-			isolation: record.isolation,
-			dedicated: isDedicated,
-			origin: record.origin,
-		});
-		this.spawnedWorkerCount++;
+		const claimedStandby = this.standbyWorkers.shift();
+		let worker: PoolWorkerLike;
+		if (claimedStandby) {
+			worker = claimedStandby;
+		} else {
+			worker = this.workerFactory(record.siteKey, {
+				isolation: record.isolation,
+				dedicated: isDedicated,
+				origin: record.origin,
+			});
+			this.spawnedWorkerCount++;
+		}
 		const slot: WorkerSlot = {
 			id,
 			siteKey: record.siteKey,
