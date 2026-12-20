@@ -180,8 +180,13 @@ async function standingOf(
 	token: unknown,
 	realURL: (routed: string) => string,
 ): Promise<Standing> {
-	const kept = standings.get(`${id}|${client}`);
-	if (kept) return kept;
+	const key = `${id}|${client}`;
+	const kept = standings.get(key);
+	if (kept) {
+		standings.delete(key);
+		standings.set(key, kept);
+		return kept;
+	}
 	let standing: Standing = null;
 	const found = client ? await self.clients.get(client) : undefined;
 	if (found && extensionOfURL(realURL(found.url)) === id) standing = 'page';
@@ -192,8 +197,11 @@ async function standingOf(
 	)
 		standing = 'content';
 	if (standing) {
-		standings.set(`${id}|${client}`, standing);
-		if (standings.size > 2048) standings.delete(standings.keys().next().value!);
+		standings.set(key, standing);
+		if (standings.size > 2048) {
+			const oldest = standings.keys().next().value;
+			if (oldest !== undefined) standings.delete(oldest);
+		}
 	}
 	return standing;
 }
@@ -209,6 +217,18 @@ interface ApiCall {
 }
 
 const CONTENT_AREAS = new Set(['storage', 'errors']);
+
+const JSON_NO_STORE_HEADERS = {
+	'content-type': 'application/json',
+	'cache-control': 'no-store',
+};
+
+function reply(status: number, body: unknown): Response {
+	return new Response(JSON.stringify(body ?? null), {
+		status,
+		headers: JSON_NO_STORE_HEADERS,
+	});
+}
 
 /** a stack frame's URL as the worker read it: a routed one is its real URL */
 function realFrameURL(url: string, realURL: (routed: string) => string) {
@@ -229,21 +249,16 @@ export async function extensionApi(
 	rewriteJS: (source: string, url: string) => string,
 	rewriteCSS: (css: string, file: string) => string,
 ): Promise<Response> {
-	const reply = (status: number, body: unknown) =>
-		new Response(JSON.stringify(body ?? null), {
-			status,
-			headers: {
-				'content-type': 'application/json',
-				'cache-control': 'no-store',
-			},
-		});
 	if (request.method !== 'POST') return reply(405, { error: 'POST only' });
-	let call: ApiCall;
+	let raw: unknown;
 	try {
-		call = (await request.json()) as ApiCall;
+		raw = await request.json();
 	} catch (error) {
 		return reply(400, { error: 'The call is not JSON.' });
 	}
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+		return reply(400, { error: 'The call is not JSON.' });
+	const call = raw as ApiCall;
 	if ((call as { store?: unknown })?.store === true) {
 		// Only a navigation to the store got this grant, bound to its new client and controller.
 		if (
@@ -436,14 +451,18 @@ export interface ExecuteSource {
 	world?: 'ISOLATED' | 'MAIN' | 'USER_SCRIPT';
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const HEX = '0123456789abcdef';
+
 async function digest(text: string): Promise<string> {
-	const hash = await crypto.subtle.digest(
-		'SHA-256',
-		new TextEncoder().encode(text),
-	);
-	return Array.from(new Uint8Array(hash).subarray(0, 16), (byte) =>
-		byte.toString(16).padStart(2, '0'),
-	).join('');
+	const hash = await crypto.subtle.digest('SHA-256', UTF8_ENCODER.encode(text));
+	const bytes = new Uint8Array(hash);
+	let out = '';
+	for (let i = 0; i < 16; i++) {
+		const b = bytes[i];
+		out += HEX[b >> 4] + HEX[b & 0xf];
+	}
+	return out;
 }
 
 /**

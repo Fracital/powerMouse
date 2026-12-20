@@ -16,6 +16,8 @@ import {
 const WORKER_KEY = 'stomp-profile-worker';
 const WORKER_NAME_RE = /^[a-z0-9]{8,32}$/;
 const STORAGE_AREAS = ['localStorage', 'sessionStorage'] as const;
+const RANDOM_BYTES = new Uint8Array(10);
+const RESOLVED_NULL = Promise.resolve(null);
 const returnTrue = () => true;
 const returnFalse = () => false;
 
@@ -48,9 +50,10 @@ export function profileWorker(profile: string): string {
 }
 
 function randomName(): string {
-	const bytes = crypto.getRandomValues(new Uint8Array(10));
+	crypto.getRandomValues(RANDOM_BYTES);
 	let out = '';
-	for (let i = 0; i < bytes.length; i++) out += (bytes[i] % 36).toString(36);
+	for (let i = 0; i < RANDOM_BYTES.length; i++)
+		out += (RANDOM_BYTES[i] % 36).toString(36);
 	return out;
 }
 
@@ -98,15 +101,17 @@ function deleteDatabase(name: string): Promise<boolean> {
 		// (a realm of another build) holds it: it completes once that realm
 		// goes, which is not waited for past DELETE_WAIT_MS
 		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		const finish = (ok: boolean) => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			timer = undefined;
 			request.onsuccess = null;
 			request.onerror = null;
 			resolve(ok);
 		};
-		const timer = setTimeout(() => finish(false), DELETE_WAIT_MS);
+		timer = setTimeout(() => finish(false), DELETE_WAIT_MS);
 		request.onsuccess = () => finish(true);
 		request.onerror = () => finish(false);
 	});
@@ -124,17 +129,27 @@ function legacyRoot(type: number): Promise<FileSystemDirectoryEntry | null> {
 			) => void;
 		}
 	).webkitRequestFileSystem;
-	if (typeof request !== 'function') return Promise.resolve(null);
+	if (typeof request !== 'function') return RESOLVED_NULL;
 	return new Promise((resolve) => {
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const finish = (root: FileSystemDirectoryEntry | null) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			timer = undefined;
+			resolve(root);
+		};
+		timer = setTimeout(() => finish(null), DELETE_WAIT_MS);
 		try {
 			request(
 				type,
 				0,
-				(system) => resolve(system.root),
-				() => resolve(null),
+				(system) => finish(system.root),
+				() => finish(null),
 			);
 		} catch (error) {
-			resolve(null);
+			finish(null);
 		}
 	});
 }
@@ -152,18 +167,27 @@ async function forgetLegacyDirectories(
 		} catch (error) {
 			return resolve(all);
 		}
+		let settled = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const finish = () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			timer = undefined;
+			resolve(all);
+		};
+		timer = setTimeout(finish, DELETE_WAIT_MS);
 		const next = () => {
+			if (settled) return;
 			try {
-				reader.readEntries(
-					(batch) => {
-						if (!batch.length) return resolve(all);
-						for (let i = 0; i < batch.length; i++) all.push(batch[i]);
-						next();
-					},
-					() => resolve(all),
-				);
+				reader.readEntries((batch) => {
+					if (settled) return;
+					if (!batch.length) return finish();
+					for (let i = 0; i < batch.length; i++) all.push(batch[i]);
+					next();
+				}, finish);
 			} catch (error) {
-				resolve(all);
+				finish();
 			}
 		};
 		next();
@@ -178,17 +202,27 @@ async function forgetLegacyDirectories(
 		)
 			removals.push(
 				new Promise<number>((resolve) => {
+					let settled = false;
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					const finish = (count: number) => {
+						if (settled) return;
+						settled = true;
+						clearTimeout(timer);
+						timer = undefined;
+						resolve(count);
+					};
+					timer = setTimeout(() => finish(0), DELETE_WAIT_MS);
 					try {
 						(
 							entry as FileSystemDirectoryEntry & {
 								removeRecursively(done: () => void, failed: () => void): void;
 							}
 						).removeRecursively(
-							() => resolve(1),
-							() => resolve(0),
+							() => finish(1),
+							() => finish(0),
 						);
 					} catch (error) {
-						resolve(0);
+						finish(0);
 					}
 				}),
 			);
@@ -225,6 +259,7 @@ export async function forgetProfile(
 		left: [],
 	};
 	try {
+		const matching: ServiceWorkerRegistration[] = [];
 		for (const registration of (await navigator.serviceWorker?.getRegistrations()) ??
 			[]) {
 			const worker =
@@ -235,9 +270,12 @@ export async function forgetProfile(
 			} catch (error) {
 				// a worker that names no valid profile is no profile's
 			}
-			if (of === id && (await registration.unregister().catch(returnFalse)))
-				result.registrations++;
+			if (of === id) matching.push(registration);
 		}
+		for (const unregistered of await Promise.all(
+			matching.map((r) => r.unregister().catch(returnFalse)),
+		))
+			if (unregistered) result.registrations++;
 	} catch (error) {
 		// no service workers here
 	}
