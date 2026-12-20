@@ -19,13 +19,31 @@ export interface LegacyEncoder {
 	encode: (text: string, fragment: boolean) => string;
 }
 
+const NON_ASCII_RE = /[^\0-\x7f]/;
+const CHARSET_SPLIT_RE = /[\t\n\f\r ,]+/;
+const UNICODE_ENCODING_RE = /^(?:utf-8|utf-16(?:le|be))$/i;
+const ESCAPE_QUERY_RE = /[%#\t\n\r]/g;
+const QUERY_ESCAPES: Record<string, string> = {
+	__proto__: null as never,
+	'%': '%25',
+	'#': '%23',
+	'\t': '%09',
+	'\n': '%0a',
+	'\r': '%0d',
+};
+const escapeQueryChar = (char: string): string => QUERY_ESCAPES[char];
+const PCT_HEX_RE = /%([0-9A-Fa-f]{2})/g;
+const decodePct = (_: string, hex: string): string =>
+	String.fromCharCode(parseInt(hex, 16));
+const HEX_UPPER = '0123456789ABCDEF';
+
 /** whether `text` holds a byte ISO-2022-JP cannot encode as itself (SO, SI, ESC) */
 const hasISO2022Escape = (text: string) =>
 	text.includes('\u000e') || text.includes('\u000f') || text.includes('\u001b');
 
 /** whether `text` encodes otherwise in `encoding` than in UTF-8 (what is not ASCII, and ISO-2022-JP's three escape bytes, which it lacks) */
 const legacyText = (text: string, encoding: string): boolean =>
-	/[^\0-\x7f]/.test(text) ||
+	NON_ASCII_RE.test(text) ||
 	(encoding === 'ISO-2022-JP' && hasISO2022Escape(text));
 
 /**
@@ -63,8 +81,8 @@ export function formEncoding(
 	encoder: LegacyEncoder | null,
 ): 'utf-8' | 'document' | 'other' {
 	let named = encoder?.encoding ?? 'utf-8';
-	if (acceptCharset !== null)
-		for (const label of acceptCharset.split(/[\t\n\f\r ,]+/)) {
+	if (acceptCharset)
+		for (const label of acceptCharset.split(CHARSET_SPLIT_RE)) {
 			if (!label) continue;
 			try {
 				// (the realm's own TextDecoder: a page that replaced it misnames
@@ -75,7 +93,7 @@ export function formEncoding(
 				// not an encoding: the next
 			}
 		}
-	if (/^(utf-8|utf-16(le|be))$/i.test(named)) return 'utf-8';
+	if (UNICODE_ENCODING_RE.test(named)) return 'utf-8';
 	return named.toLowerCase() === encoder?.encoding.toLowerCase()
 		? 'document'
 		: 'other';
@@ -96,29 +114,37 @@ export function legacyFormQuery(
 			// `#`, a tab or newline) goes in escaped; the rest come back
 			// percent-encoded or as they are, and are read back as bytes
 			const encoded = encoder.encode(
-				text.replace(
-					/[%#\t\n\r]/g,
-					(char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`,
-				),
+				text.replace(ESCAPE_QUERY_RE, escapeQueryChar),
 				true,
 			);
-			bytes = encoded.replace(/%([0-9A-Fa-f]{2})/g, (_, hex) =>
-				String.fromCharCode(parseInt(hex, 16)),
-			);
+			bytes = encoded.replace(PCT_HEX_RE, decodePct);
 		}
 		let out = '';
 		for (let i = 0; i < bytes.length; i++) {
 			const byte = bytes.charCodeAt(i);
-			out +=
-				byte === 0x20
-					? '+'
-					: /[A-Za-z0-9*\-._]/.test(bytes[i])
-						? bytes[i]
-						: `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+			if (byte === 0x20) {
+				out += '+';
+			} else if (
+				(byte >= 0x41 && byte <= 0x5a) ||
+				(byte >= 0x61 && byte <= 0x7a) ||
+				(byte >= 0x30 && byte <= 0x39) ||
+				byte === 0x2a ||
+				byte === 0x2d ||
+				byte === 0x2e ||
+				byte === 0x5f
+			) {
+				out += bytes[i];
+			} else {
+				out += `%${HEX_UPPER[byte >> 4]}${HEX_UPPER[byte & 15]}`;
+			}
 		}
 		return out;
 	};
-	return entries
-		.map(([name, value]) => `${component(name)}=${component(value)}`)
-		.join('&');
+	let result = '';
+	for (let i = 0; i < entries.length; i++) {
+		if (i > 0) result += '&';
+		const entry = entries[i];
+		result += `${component(entry[0])}=${component(entry[1])}`;
+	}
+	return result;
 }

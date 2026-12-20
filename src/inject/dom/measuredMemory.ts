@@ -11,11 +11,18 @@ import { nativeQuery } from './longEntryNatives';
 import { nativeElement } from './modules/DOMHooks';
 import { markerPrefix } from './modules/MutationObserver';
 
+const FRAME_SELECTOR: [string] = ['iframe,frame,object,embed'];
+const SRC_ARG: [string] = ['src'];
+const DATA_ARG: [string] = ['data'];
+const ID_ARG: [string] = ['id'];
+
 /** the result `measured` with only what is the page's, its URLs the page's */
 export function measuredMemory(
 	client: DocumentClient,
 ): (measured: unknown) => unknown {
 	const origin = new URL(scopePrefix(client)).origin;
+	let docs: Document[] | null = null;
+	let prefix = '';
 	/**
 	 * The documents a frame element the browser names can be in: this
 	 * document's (its frames' elements) and its parents' up to the proxied
@@ -47,18 +54,32 @@ export function measuredMemory(
 	/** the `src` the page gave the frame whose element has `routed` */
 	const written = (id: unknown, routed: string): string => {
 		try {
-			for (const document of documents())
-				for (const element of Reflect.apply(nativeQuery!, document, [
-					'iframe,frame,object,embed',
-				]) as Iterable<Element>) {
-					const get = (name: string) =>
-						Reflect.apply(nativeElement.getAttribute, element, [name]) as
-							string | null;
-					const name = element.localName === 'object' ? 'data' : 'src';
-					if (get(name) !== routed || (get('id') ?? '') !== id) continue;
-					const marked = get(`${markerPrefix()}${name}`);
+			const list = (docs ??= documents());
+			for (let d = 0; d < list.length; d++) {
+				const elements = Reflect.apply(
+					nativeQuery!,
+					list[d],
+					FRAME_SELECTOR,
+				) as ArrayLike<Element>;
+				for (let e = 0; e < elements.length; e++) {
+					const element = elements[e];
+					const isObject = element.localName === 'object';
+					if (
+						(Reflect.apply(
+							nativeElement.getAttribute,
+							element,
+							isObject ? DATA_ARG : SRC_ARG,
+						) as string | null) !== routed ||
+						((Reflect.apply(nativeElement.getAttribute, element, ID_ARG) as
+							string | null) ?? '') !== id
+					)
+						continue;
+					const marked = Reflect.apply(nativeElement.getAttribute, element, [
+						`${markerPrefix()}${isObject ? 'data' : 'src'}`,
+					]) as string | null;
 					if (marked !== null) return marked;
 				}
+			}
 		} catch (error) {
 			// no document to look in: the route's URL
 		}
@@ -75,7 +96,7 @@ export function measuredMemory(
 			return !!container;
 		if (typeof where.url !== 'string' || !where.url.startsWith(origin))
 			return true;
-		const real = where.url.startsWith(scopePrefix(client))
+		const real = where.url.startsWith(prefix)
 			? unrouteURL(client, where.url)
 			: null;
 		if (real === null) return false;
@@ -83,6 +104,7 @@ export function measuredMemory(
 		return true;
 	};
 	const own = (measured: unknown) => {
+		prefix = scopePrefix(client);
 		try {
 			const result = measured as {
 				bytes: number;
@@ -100,6 +122,8 @@ export function measuredMemory(
 			}
 		} catch (error) {
 			// not the shape this knows: as the browser gave it
+		} finally {
+			docs = null;
 		}
 		return measured;
 	};
