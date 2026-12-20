@@ -15,6 +15,8 @@ export type MethodsDefinition<Description extends RpcDescription> = {
 
 export type SendRaw = (data: any, transfer: Transferable[]) => void;
 
+const EMPTY_TRANSFER: Transferable[] = [];
+
 export class RpcHelper<
 	Local extends RpcDescription,
 	Remote extends RpcDescription,
@@ -69,7 +71,7 @@ export class RpcHelper<
 							$error: err instanceof Error ? err.message : String(err),
 						},
 					},
-					[],
+					EMPTY_TRANSFER,
 				);
 				return;
 			}
@@ -83,7 +85,7 @@ export class RpcHelper<
 								$data: r ? r[0] : undefined,
 							},
 						},
-						r ? r[1] : [],
+						r ? r[1] : EMPTY_TRANSFER,
 					);
 				})
 				.catch((err) => {
@@ -95,7 +97,7 @@ export class RpcHelper<
 								$error: err instanceof Error ? err.message : String(err),
 							},
 						},
-						[],
+						EMPTY_TRANSFER,
 					);
 				});
 		}
@@ -103,7 +105,7 @@ export class RpcHelper<
 	call<Method extends keyof Remote>(
 		method: Method,
 		args: Remote[Method][0],
-		transfer: Transferable[] = [],
+		transfer: Transferable[] = EMPTY_TRANSFER,
 		timeoutMs?: number,
 	): Promise<Remote[Method][1]> {
 		if (this.aborted !== undefined)

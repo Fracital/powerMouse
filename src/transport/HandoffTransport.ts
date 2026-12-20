@@ -89,12 +89,6 @@ export default class HandoffTransport implements ProxyTransport {
 		signal: AbortSignal | undefined,
 	): Promise<TransferrableResponse> {
 		this.#inc();
-		let counted = true;
-		const release = () => {
-			if (!counted) return;
-			counted = false;
-			this.#dec();
-		};
 		let originalError: unknown;
 		try {
 			return await this.remote.request(remote, method, body, headers, signal);
@@ -108,7 +102,7 @@ export default class HandoffTransport implements ProxyTransport {
 			)
 				throw error;
 		} finally {
-			release();
+			this.#dec();
 		}
 		const next = await this.successor();
 		if (!next || signal?.aborted) throw originalError;

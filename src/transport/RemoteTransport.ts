@@ -58,6 +58,8 @@ export default class RemoteTransport implements ProxyTransport {
 	private readyResolve!: () => void;
 	protected rpc: RpcHelper<HostToTransport, TransportToHost>;
 	private port: Promise<MessagePort>;
+	private resolvedPort: MessagePort | null = null;
+	private queued = 0;
 	/** what ends each socket open over this transport, once its serving side is gone */
 	private sockets = new Set<() => void>();
 	private onPageHide: (() => void) | null = null;
@@ -75,26 +77,44 @@ export default class RemoteTransport implements ProxyTransport {
 			},
 			TRANSPORT_RPC,
 			(data, transfer) => {
-				this.port.then((port) => postToPort(port, data, transfer));
+				if (this.resolvedPort && this.queued === 0) {
+					postToPort(this.resolvedPort, data, transfer);
+				} else {
+					this.queued++;
+					this.port.then((p) => {
+						this.queued--;
+						postToPort(p, data, transfer);
+					});
+				}
 			},
 		);
 
-		this.port = Promise.resolve(port).then((port) => {
+		const attach = (p: MessagePort) => {
 			// listened to with the browser's own methods, trusted messages
 			// only: in a page's realm, the page may have replaced them by now
 			// (src/transport/ports.ts)
-			onPort(port, 'message', (data) => {
+			onPort(p, 'message', (data) => {
 				if (typeof data === 'object' && data !== null && TRANSPORT_GONE in data)
-					this.gone(port);
+					this.gone(p);
 				else this.rpc.receive(data);
 			});
-			onPort(port, 'messageerror', () =>
+			onPort(p, 'messageerror', () =>
 				console.error('RemoteTransport port messageerror'),
 			);
 			// (a Chrome with MessagePortCloseEvent on says it too)
-			onPort(port, 'close', () => this.gone(port));
-			return port;
-		});
+			onPort(p, 'close', () => this.gone(p));
+		};
+		if (!(port instanceof Promise)) {
+			attach(port);
+			this.resolvedPort = port;
+			this.port = Promise.resolve(port);
+		} else {
+			this.port = port.then((p) => {
+				attach(p);
+				this.resolvedPort = p;
+				return p;
+			});
+		}
 		if (typeof document !== 'undefined') {
 			const hide = () => {
 				openTransports.delete(hide);
@@ -159,23 +179,25 @@ export default class RemoteTransport implements ProxyTransport {
 			{ remote: remote.href, method, body, headers },
 			transferablesOf(body),
 		);
-		const {
-			body: sent,
-			[INLINE_ENCODED]: encoded,
-			...rest
-		} = response as typeof response & { [INLINE_ENCODED]?: number };
+		const raw = response as typeof response & {
+			[INLINE_ENCODED]?: number;
+			encodedBytes?: () => number | undefined;
+		};
+		const sent = raw.body;
+		const encoded = raw[INLINE_ENCODED];
+		if (INLINE_ENCODED in raw) delete raw[INLINE_ENCODED];
 		// (with the transport's count of the bytes it came as: responseFacts.ts)
-		if (isPortBody(sent)) return { ...rest, ...receiveCounted(sent) };
+		if (isPortBody(sent)) {
+			const received = receiveCounted(sent);
+			raw.body = received.body;
+			raw.encodedBytes = received.encodedBytes;
+			return raw as TransferrableResponse;
+		}
 		// a short body that came whole with the headers (bodyPort.ts INLINE_MAX)
 		if (typeof encoded === 'number') {
-			const answer: TransferrableResponse & { encodedBytes?: () => number } = {
-				...rest,
-				body: sent,
-			};
-			answer.encodedBytes = () => encoded;
-			return answer;
+			raw.encodedBytes = () => encoded;
 		}
-		return { ...rest, body: sent };
+		return raw as TransferrableResponse;
 	}
 	connect(
 		url: URL,
