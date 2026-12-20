@@ -23,6 +23,8 @@ const MEDIA_KEYS = [
 	'MediaStop',
 ];
 
+const MEDIA_KEY_SET = new Set(MEDIA_KEYS);
+
 /** the keys a shortcut may end in besides A-Z and 0-9 */
 const NAMED_KEYS = [
 	'Comma',
@@ -42,8 +44,11 @@ const NAMED_KEYS = [
 	...MEDIA_KEYS,
 ];
 
+const NAMED_KEY_MAP: Record<string, string> = Object.create(null);
+for (const name of NAMED_KEYS) NAMED_KEY_MAP[name.toLowerCase()] = name;
+
 /** KeyboardEvent.code to a shortcut's key */
-const CODES: Record<string, string> = {
+const CODES: Record<string, string> = Object.assign(Object.create(null), {
 	Comma: 'Comma',
 	Period: 'Period',
 	ArrowUp: 'Up',
@@ -62,17 +67,17 @@ const CODES: Record<string, string> = {
 	MediaPlayPause: 'MediaPlayPause',
 	MediaTrackPrevious: 'MediaPrevTrack',
 	MediaStop: 'MediaStop',
-};
+});
 
 /** Chrome's own spellings of a key in a manifest's suggested_key */
-const ALIASES: Record<string, string> = {
+const ALIASES: Record<string, string> = Object.assign(Object.create(null), {
 	ins: 'Insert',
 	del: 'Delete',
 	pgup: 'PageUp',
 	pgdwn: 'PageDown',
 	pagedown: 'PageDown',
 	pageup: 'PageUp',
-};
+});
 
 /** what a key event reads, the parts a shortcut is made of */
 export interface KeyLike {
@@ -99,28 +104,30 @@ interface Parts {
 	key: string;
 }
 
-const text = ({ ctrl, alt, command, shift, key }: Parts) =>
-	[
-		...(ctrl ? ['Ctrl'] : []),
-		...(alt ? ['Alt'] : []),
-		...(command ? ['Command'] : []),
-		...(shift ? ['Shift'] : []),
-		key,
-	].join('+');
+function isAsciiAlnum(s: string): boolean {
+	if (s.length !== 1) return false;
+	const c = s.charCodeAt(0);
+	return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+const formatShortcut = (
+	ctrl: boolean,
+	alt: boolean,
+	command: boolean,
+	shift: boolean,
+	key: string,
+): string =>
+	`${ctrl ? 'Ctrl+' : ''}${alt ? 'Alt+' : ''}${command ? 'Command+' : ''}${shift ? 'Shift+' : ''}${key}`;
 
 function keyName(token: string): string | null {
-	if (/^[a-z0-9]$/i.test(token)) return token.toUpperCase();
-	const alias = ALIASES[token.toLowerCase()];
-	if (alias) return alias;
-	return (
-		NAMED_KEYS.find((name) => name.toLowerCase() === token.toLowerCase()) ??
-		null
-	);
+	if (isAsciiAlnum(token)) return token.toUpperCase();
+	const lower = token.toLowerCase();
+	return ALIASES[lower] ?? NAMED_KEY_MAP[lower] ?? null;
 }
 
 /** what is wrong with the parts, null when they make a shortcut */
 function problem(parts: Parts): string | null {
-	if (MEDIA_KEYS.includes(parts.key))
+	if (MEDIA_KEY_SET.has(parts.key))
 		return parts.ctrl || parts.alt || parts.command || parts.shift
 			? SHORTCUT_ERRORS.start
 			: null;
@@ -162,27 +169,41 @@ export function normalizeShortcut(given: string): string {
 	}
 	const wrong = problem(parts);
 	if (wrong) throw new Error(wrong);
-	return text(parts);
+	return formatShortcut(
+		parts.ctrl,
+		parts.alt,
+		parts.command,
+		parts.shift,
+		parts.key,
+	);
 }
 
 /** the shortcut a key press makes, '' when it makes none (a modifier alone, a key no shortcut takes) */
 export function shortcutOfKey(event: KeyLike): string {
-	const code = String(event.code ?? '');
+	const ctrl = !!event.ctrlKey;
+	const alt = !!event.altKey;
+	if (ctrl && alt) return '';
+	const command = !!event.metaKey;
+	const shift = !!event.shiftKey;
+	const code = typeof event.code === 'string' ? event.code : '';
+	if (!ctrl && !alt && !command) {
+		if (shift || !code) return '';
+		const mapped = CODES[code];
+		return mapped && MEDIA_KEY_SET.has(mapped) ? mapped : '';
+	}
 	let key = '';
-	if (/^Key[A-Z]$/.test(code)) key = code.slice(3);
-	else if (/^Digit[0-9]$/.test(code)) key = code.slice(5);
-	else if (CODES[code]) key = CODES[code];
-	else if (typeof event.key === 'string' && /^[a-z0-9]$/i.test(event.key))
+	if (code.length === 4 && code.startsWith('Key')) {
+		const c = code.charCodeAt(3);
+		if (c >= 65 && c <= 90) key = code.charAt(3);
+	} else if (code.length === 6 && code.startsWith('Digit')) {
+		const c = code.charCodeAt(5);
+		if (c >= 48 && c <= 57) key = code.charAt(5);
+	}
+	if (!key && code) key = CODES[code] ?? '';
+	if (!key && typeof event.key === 'string' && isAsciiAlnum(event.key))
 		key = event.key.toUpperCase();
-	if (!key) return '';
-	const parts: Parts = {
-		ctrl: !!event.ctrlKey,
-		alt: !!event.altKey,
-		command: !!event.metaKey,
-		shift: !!event.shiftKey,
-		key,
-	};
-	return problem(parts) ? '' : text(parts);
+	if (!key || MEDIA_KEY_SET.has(key)) return '';
+	return formatShortcut(ctrl, alt, command, shift, key);
 }
 
 /** the suggested key a manifest gives a command for this platform ('' for none or one Chrome would refuse) */
@@ -203,9 +224,10 @@ export function suggestedShortcut(
 
 /** the manifest's platform key for this browser (Chrome's kKeybindingPlatform*) */
 export function shortcutPlatform(userAgent: string): string {
-	if (/Mac OS X|Macintosh/.test(userAgent)) return 'mac';
-	if (/CrOS/.test(userAgent)) return 'chromeos';
-	if (/Windows/.test(userAgent)) return 'windows';
-	if (/Linux/.test(userAgent)) return 'linux';
+	if (userAgent.includes('Mac OS X') || userAgent.includes('Macintosh'))
+		return 'mac';
+	if (userAgent.includes('CrOS')) return 'chromeos';
+	if (userAgent.includes('Windows')) return 'windows';
+	if (userAgent.includes('Linux')) return 'linux';
 	return 'default';
 }

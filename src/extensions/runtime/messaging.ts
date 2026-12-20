@@ -35,6 +35,7 @@ const ROLL_WAIT_MS = 60;
 const WAKE_WAIT_MS = 8000;
 /** an expected receiver that does not ack in this long is gone */
 const ACK_WAIT_MS = 3000;
+const returnFalse = () => false;
 
 function receives(presence: Presence, target: Target, port: boolean): boolean {
 	if (!(port ? presence.c : presence.m)) return false;
@@ -55,10 +56,18 @@ function selfReceives(ctx: Context, target: Target): boolean {
 	);
 }
 
-const receivers = (ctx: Context, target: Target, port: boolean) =>
-	[...ctx.peers.values()].filter((presence) =>
-		receives(presence, target, port),
-	);
+function receivers(ctx: Context, target: Target, port: boolean): Presence[] {
+	const list: Presence[] = [];
+	for (const presence of ctx.peers.values())
+		if (receives(presence, target, port)) list.push(presence);
+	return list;
+}
+
+function hasReceiver(ctx: Context, target: Target, port: boolean): boolean {
+	for (const presence of ctx.peers.values())
+		if (receives(presence, target, port)) return true;
+	return false;
+}
 
 function waitFor(
 	ctx: Context,
@@ -72,32 +81,26 @@ function waitFor(
 			if (done) return;
 			done = true;
 			natives.clearInterval(poll);
+			natives.clearTimeout(deadline);
 			resolve(value);
 		};
 		const poll = natives.setInterval(() => {
 			if (found()) finish(true);
 		}, 15);
-		natives.setTimeout(() => finish(found()), ms);
+		const deadline = natives.setTimeout(() => finish(found()), ms);
 	});
 }
 
 /** the receivers there are, waking the background for a message to the extension */
 async function reach(ctx: Context, target: Target, port: boolean) {
-	if (receivers(ctx, target, port).length) return receivers(ctx, target, port);
+	const initial = receivers(ctx, target, port);
+	if (initial.length) return initial;
 	ctx.post({ t: 'roll' });
-	await waitFor(
-		ctx,
-		() => receivers(ctx, target, port).length > 0,
-		ROLL_WAIT_MS,
-	);
-	if (!receivers(ctx, target, port).length && target.kind === 'ext') {
-		const woken = (await ctx.hub('wake').catch(() => false)) as boolean;
+	await waitFor(ctx, () => hasReceiver(ctx, target, port), ROLL_WAIT_MS);
+	if (!hasReceiver(ctx, target, port) && target.kind === 'ext') {
+		const woken = (await ctx.hub('wake').catch(returnFalse)) as boolean;
 		if (woken)
-			await waitFor(
-				ctx,
-				() => receivers(ctx, target, port).length > 0,
-				WAKE_WAIT_MS,
-			);
+			await waitFor(ctx, () => hasReceiver(ctx, target, port), WAKE_WAIT_MS);
 	}
 	return receivers(ctx, target, port);
 }
@@ -106,13 +109,19 @@ async function reach(ctx: Context, target: Target, port: boolean) {
 export async function backgroundOf(
 	ctx: Context,
 ): Promise<Presence | undefined> {
-	const find = () =>
-		[...ctx.peers.values()].find((presence) => presence.kind === 'background');
-	if (find()) return find();
+	const find = (): Presence | undefined => {
+		for (const presence of ctx.peers.values())
+			if (presence.kind === 'background') return presence;
+		return undefined;
+	};
+	const initial = find();
+	if (initial) return initial;
 	ctx.post({ t: 'roll' });
-	await waitFor(ctx, () => !!find(), ROLL_WAIT_MS);
-	if (!find() && (await ctx.hub('wake').catch(() => false)))
-		await waitFor(ctx, () => !!find(), WAKE_WAIT_MS);
+	await waitFor(ctx, () => find() !== undefined, ROLL_WAIT_MS);
+	const afterRoll = find();
+	if (afterRoll) return afterRoll;
+	if (await ctx.hub('wake').catch(returnFalse))
+		await waitFor(ctx, () => find() !== undefined, WAKE_WAIT_MS);
 	return find();
 }
 
@@ -144,7 +153,8 @@ export async function sendMessage(
 	const expected = await reach(ctx, target, false);
 	if (!expected.length) throw new ApiError(NO_RECEIVER);
 	const id = nextId(ctx);
-	const pending = new Set(expected.map((presence) => presence.ctx));
+	const pending = new Set<string>();
+	for (let i = 0; i < expected.length; i++) pending.add(expected[i].ctx);
 	return new natives.Promise((resolve) => {
 		let settled = false;
 		let kept = 0;
@@ -179,15 +189,16 @@ export async function sendMessage(
 			pending.clear();
 			check();
 		}, ACK_WAIT_MS);
-		ctx.post({
+		const packet: BusMessage = {
 			t: 'msg',
 			id,
 			from: ctx.id,
 			to: target,
 			json: serialize(message),
 			sender: ctx.sender(),
-			...(ctx.userScript ? { us: true } : {}),
-		});
+		};
+		if (ctx.userScript) packet.us = true;
+		ctx.post(packet);
 	});
 }
 
@@ -220,13 +231,14 @@ export function receiveMessages(ctx: Context) {
 		const respond = (value: unknown) => {
 			if (responded) return;
 			responded = true;
-			ctx.post({
+			const reply: BusMessage = {
 				t: 'res',
 				id: m.id,
 				to: m.from,
 				has: true,
-				...(value === undefined ? {} : { json: serialize(value) }),
-			});
+			};
+			if (value !== undefined) reply.json = serialize(value);
+			ctx.post(reply);
 		};
 		let keep = false;
 		for (const result of event.dispatch([
@@ -305,14 +317,15 @@ class Port {
 		if (opener) this.others.add(opener);
 		this.#message = ctx.event(`port:${id}.onMessage`);
 		this.#disconnect = ctx.event(`port:${id}.onDisconnect`);
-		this.object = {
+		const object: Record<string, unknown> = {
 			name,
-			...(sender ? { sender } : {}),
 			onMessage: this.#message.api,
 			onDisconnect: this.#disconnect.api,
 			postMessage: (message: unknown) => this.post(message),
 			disconnect: () => this.disconnect(),
 		};
+		if (sender) object.sender = sender;
+		this.object = object;
 		portsOf(ctx).set(id, this);
 	}
 
@@ -345,32 +358,42 @@ class Port {
 			this.#queue.push(value);
 			return;
 		}
-		this.ctx.post({
+		const packet: BusMessage = {
 			t: 'pm',
 			port: this.id,
 			from: this.ctx.id,
-			...(this.opener ? { to: this.opener } : {}),
 			json: value,
-		});
+		};
+		if (this.opener) packet.to = this.opener;
+		this.ctx.post(packet);
 	}
 
 	/** the opener's end: its receivers answered */
 	linked() {
-		const queued = this.#queue ?? [];
+		const queued = this.#queue;
 		this.#queue = null;
-		for (const message of queued)
+		if (!queued) return;
+		for (let i = 0; i < queued.length; i++)
 			this.ctx.post({
 				t: 'pm',
 				port: this.id,
 				from: this.ctx.id,
-				json: message,
+				json: queued[i],
 			});
+	}
+
+	#cleanup() {
+		this.#queue = null;
+		this.others.clear();
+		this.ctx.events.delete(`port:${this.id}.onMessage`);
+		this.ctx.events.delete(`port:${this.id}.onDisconnect`);
 	}
 
 	disconnect() {
 		if (!this.connected) return;
 		this.connected = false;
 		portsOf(this.ctx).delete(this.id);
+		this.#cleanup();
 		this.ctx.post({ t: 'pd', port: this.id, from: this.ctx.id });
 	}
 
@@ -378,7 +401,11 @@ class Port {
 		if (!this.connected) return;
 		this.connected = false;
 		portsOf(this.ctx).delete(this.id);
-		this.#disconnect.dispatch([this.object]);
+		try {
+			this.#disconnect.dispatch([this.object]);
+		} finally {
+			this.#cleanup();
+		}
 	}
 
 	fail(message: string) {
@@ -386,8 +413,12 @@ class Port {
 		this.connected = false;
 		portsOf(this.ctx).delete(this.id);
 		this.ctx.lastError = { message };
-		this.#disconnect.dispatch([this.object]);
-		this.ctx.lastError = undefined;
+		try {
+			this.#disconnect.dispatch([this.object]);
+		} finally {
+			this.ctx.lastError = undefined;
+			this.#cleanup();
+		}
 	}
 }
 
@@ -407,17 +438,22 @@ export function connect(
 			port.fail(NO_RECEIVER);
 			return;
 		}
-		ctx.post({
+		const packet: BusMessage = {
 			t: 'connect',
 			port: id,
 			from: ctx.id,
 			to: target,
 			name,
 			sender: ctx.sender(),
-			...(ctx.userScript ? { us: true } : {}),
-		});
-		await waitFor(ctx, () => port.others.size > 0, ACK_WAIT_MS);
-		if (!port.others.size) port.fail(NO_RECEIVER);
+		};
+		if (ctx.userScript) packet.us = true;
+		ctx.post(packet);
+		await waitFor(
+			ctx,
+			() => !port.connected || port.others.size > 0,
+			ACK_WAIT_MS,
+		);
+		if (port.connected && !port.others.size) port.fail(NO_RECEIVER);
 	})();
 	return port.object;
 }
