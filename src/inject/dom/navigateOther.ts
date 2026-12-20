@@ -156,6 +156,16 @@ const INITIATOR_WAIT_MS = 1000;
 /** how long a navigation of another window waits for that window's document to be written in */
 const SHELL_WAIT_MS = 5000;
 
+const EMPTY: [] = [];
+const BODY_QUERY = ['body'];
+const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+const noop = () => {};
+
+function stripHash(url: string): string {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+}
+
 /**
  * Whether `target`'s document is a proxied shell its markup is not written
  * into yet: committed, with nothing parsed or with the shell's bundle
@@ -172,11 +182,11 @@ function unwritten(client: DocumentClient, target: Context): boolean {
 	const document = target.document;
 	if (
 		nativeContentType &&
-		Reflect.apply(nativeContentType, document, []) !== 'text/html'
+		Reflect.apply(nativeContentType, document, EMPTY) !== 'text/html'
 	)
 		return false;
 	return (
-		Reflect.apply(nativeQuery, document, ['body']).length === 0 ||
+		Reflect.apply(nativeQuery, document, BODY_QUERY).length === 0 ||
 		Reflect.apply(nativeQuery, document, [
 			`script[src="${injectDocumentJS(client.url, client.config)}"]`,
 		]).length > 0
@@ -217,9 +227,15 @@ const FRAMEBUSTING =
  * public suffix itself (localhost)
  */
 function registrableDomainOf(host: string): string {
-	if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith('[')) return '';
+	if (IPV4_RE.test(host) || host.startsWith('[')) return '';
 	const suffix = getPublicSuffix(host);
-	if (!suffix || host === suffix || !host.endsWith(`.${suffix}`)) return '';
+	if (
+		!suffix ||
+		host.length <= suffix.length ||
+		host.charCodeAt(host.length - suffix.length - 1) !== 46 ||
+		!host.endsWith(suffix)
+	)
+		return '';
 	const rest = host.slice(0, -suffix.length - 1);
 	return `${rest.slice(rest.lastIndexOf('.') + 1)}.${suffix}`;
 }
@@ -265,7 +281,7 @@ export function mayNavigate(
 	for (let depth = 0; depth < 64; depth++) {
 		let parent: Context;
 		try {
-			parent = Reflect.apply(parentOf, context, []);
+			parent = Reflect.apply(parentOf, context, EMPTY);
 		} catch (error) {
 			break;
 		}
@@ -364,7 +380,9 @@ function refusal(
 			// (openers as the browser has them: a window's own `opener`
 			// answers one of another origin as a stand-in)
 			const openerOf = (window: Context): unknown =>
-				nativeOpener ? Reflect.apply(nativeOpener, window, []) : window.opener;
+				nativeOpener
+					? Reflect.apply(nativeOpener, window, EMPTY)
+					: window.opener;
 			if (openerOf(client.global) === target) return null;
 			const theirs = openerOf(target);
 			if (theirs && reachesAncestor(nav, theirs)) return null;
@@ -392,13 +410,14 @@ function refusal(
 		}
 		if (topURL) {
 			if (topURL.origin === destination.origin) return null;
-			const domain = registrableDomainOf(topURL.hostname);
-			if (
-				domain !== '' &&
-				domain === registrableDomainOf(destination.hostname) &&
-				topURL.protocol === destination.protocol
-			)
-				return null;
+			if (topURL.protocol === destination.protocol) {
+				const domain = registrableDomainOf(topURL.hostname);
+				if (
+					domain !== '' &&
+					domain === registrableDomainOf(destination.hostname)
+				)
+					return null;
+			}
 		}
 		return FRAMEBUSTING;
 	}
@@ -421,7 +440,7 @@ function refuse(
 	let from: string;
 	try {
 		from = client.global.location.href;
-		if (/^https?:$/.test(new URL(from).protocol))
+		if (from.startsWith('http://') || from.startsWith('https://'))
 			from = client.location.toString();
 	} catch (error) {
 		from = '';
@@ -484,7 +503,10 @@ export function navigateOther(
 		const reason = across && refusal(nav, target, destination, across);
 		if (reason)
 			throw refuse(nav, target, reason, member, destination, across!.origin);
-		if (across && /^https?:$/.test(destination.protocol)) {
+		if (
+			across &&
+			(destination.protocol === 'http:' || destination.protocol === 'https:')
+		) {
 			deferred('locationAcross')(
 				client,
 				nav.voucher(),
@@ -588,20 +610,22 @@ export function navigateOther(
 			// the window went away
 		}
 	};
-	if (!/^https?:$/.test(destination.protocol))
+	if (destination.protocol !== 'http:' && destination.protocol !== 'https:')
 		return blankDecided(nav, target, destination, replace, cause, () => go());
 	// a navigation to a fragment of the target's document is synchronous
 	// and sends no request, as natively (a navigation the page makes
 	// after it, or a javascript: URL's document, sees the fragment)
 	// (a URL that ends in `#` has an empty one; a POST form's submission
 	// always loads its action)
-	if (!submission && destination.href.includes('#')) {
+	const destHref = destination.href;
+	const destHash = destHref.indexOf('#');
+	if (!submission && destHash !== -1) {
 		try {
-			const at = new URL(targetClient.location.toString());
-			at.hash = '';
-			const to = new URL(destination.href);
-			to.hash = '';
-			if (at.href === to.href) return go();
+			if (
+				stripHash(targetClient.location.toString()) ===
+				destHref.slice(0, destHash)
+			)
+				return go();
 		} catch (error) {
 			// no URL to compare: navigated as any other
 		}
@@ -632,7 +656,7 @@ export function navigateOther(
 		!client.sandboxedOpaque &&
 		!targetClient.sandboxedOpaque &&
 		Reflect.getPrototypeOf(targetClient.callIn) ===
-			Reflect.getPrototypeOf(client.ownCallback(() => {}))
+			Reflect.getPrototypeOf(client.ownCallback(noop))
 	) {
 		// the window's location hooks tell the worker of the navigation
 		// (NavigationHint), and the browser takes this document's activation

@@ -1,3 +1,4 @@
+import { LazyWeakMap } from '../ownCollections';
 import type DocumentClient from './Client';
 import { deferred } from './deferred';
 import type { DeferredParts } from './deferredParts';
@@ -41,10 +42,12 @@ const natives = {
 };
 export type InstructionNatives = typeof natives;
 
+const EMPTY: [] = [];
+
 const typeOf = (node: unknown): number | null => {
 	if (typeof node !== 'object' || node === null) return null;
 	try {
-		return Reflect.apply(nodeTypeGet, node, []) as number;
+		return Reflect.apply(nodeTypeGet, node, EMPTY) as number;
 	} catch (error) {
 		return null;
 	}
@@ -53,9 +56,9 @@ const typeOf = (node: unknown): number | null => {
 /** whether `node` is an xml-stylesheet PI, whose edits are made here */
 export const isStylesheetPI = (node: unknown): node is ProcessingInstruction =>
 	typeOf(node) === 7 &&
-	Reflect.apply(nodeNameGet, node, []) === 'xml-stylesheet';
+	Reflect.apply(nodeNameGet, node, EMPTY) === 'xml-stylesheet';
 
-const cores = new WeakMap<
+const cores = new LazyWeakMap<
 	DocumentClient,
 	ReturnType<DeferredParts['instructionData']>
 >();
@@ -75,12 +78,22 @@ export function landStylesheetPIs(client: DocumentClient, node: unknown) {
 	const type = typeOf(node);
 	// routed as it lands: its parent is the document only after
 	if (type === 7) {
-		if (!isStylesheetPI(node)) return;
+		if (Reflect.apply(nodeNameGet, node, EMPTY) !== 'xml-stylesheet') return;
+		const pi = node as ProcessingInstruction;
 		const core = stylesheetPIs(client);
-		core.settle(node, core.pageOf(node), true);
-	} else if (type === 11)
-		for (const child of [
-			...(Reflect.apply(natives.childNodesGet, node, []) as NodeListOf<Node>),
-		])
-			landStylesheetPIs(client, child);
+		core.settle(pi, core.pageOf(pi), true);
+	} else if (type === 11) {
+		const children = Reflect.apply(
+			natives.childNodesGet,
+			node,
+			EMPTY,
+		) as NodeListOf<Node>;
+		const len = children.length;
+		if (len === 0) return;
+		if (len === 1) {
+			landStylesheetPIs(client, children[0]);
+			return;
+		}
+		for (const child of [...children]) landStylesheetPIs(client, child);
+	}
 }
