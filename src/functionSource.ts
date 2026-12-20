@@ -22,6 +22,8 @@ import { LazyMap, LazyWeakMap } from './inject/ownCollections';
 
 /** the characters a kept text cannot carry in a block comment on one line, in the order `subs` replaces them */
 const CARRIED = ['*', '<', '\n', '\r', '\u2028', '\u2029'];
+const CARRIED_RE = /[*<\n\r\u2028\u2029]/g;
+const EMPTY: unknown[] = [];
 /** what stands for them: characters scripts do not contain (one picked per text) */
 const STAND_INS = [
 	1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
@@ -94,9 +96,13 @@ export function holderStatement(
 		if (!text.includes(candidate)) subs.push(candidate);
 	}
 	if (subs.length < CARRIED.length) return null;
-	let encoded = text;
-	CARRIED.forEach((c, i) => {
-		if (encoded.includes(c)) encoded = encoded.replaceAll(c, subs[i]!);
+	const encoded = text.replace(CARRIED_RE, (c) => {
+		if (c === '*') return subs[0]!;
+		if (c === '<') return subs[1]!;
+		if (c === '\n') return subs[2]!;
+		if (c === '\r') return subs[3]!;
+		if (c === '\u2028') return subs[4]!;
+		return subs[5]!;
 	});
 	// (an optional call of the API where a rewritten script reaches it,
 	// src/helperNames.ts accessExpression; a realm without the inject has none)
@@ -262,7 +268,7 @@ export function keptBy<T>(owner: object, make: () => T): T {
 export function keepFunction(fn: unknown) {
 	if (typeof fn !== 'function') return;
 	try {
-		originalSource(Reflect.apply(nativeToString, fn, []), fn);
+		originalSource(Reflect.apply(nativeToString, fn, EMPTY), fn);
 	} catch (error) {
 		// (a function whose source cannot be read keeps nothing)
 	}
@@ -349,7 +355,7 @@ function textOf(key: string, entry: Kept): string | null {
 		if (!holder) continue;
 		let source: string;
 		try {
-			source = Reflect.apply(nativeToString, holder, []);
+			source = Reflect.apply(nativeToString, holder, EMPTY);
 		} catch (error) {
 			continue;
 		}
@@ -387,7 +393,7 @@ export function keptText(key: string): [string, string | undefined] | null {
 
 /** a function's own source, as the browser reads it (no page's hook) */
 export const nativeSource = (fn: Function): string =>
-	Reflect.apply(nativeToString, fn, []);
+	Reflect.apply(nativeToString, fn, EMPTY);
 
 function decode(text: string, subs: string | undefined): string {
 	if (subs === undefined) return text;

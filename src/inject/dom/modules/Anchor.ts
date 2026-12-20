@@ -17,8 +17,24 @@ export default class AnchorModule extends Module<DocumentClient> {
 		// the URL the page wrote, or null for an element without href
 		const linkURL = (element: HTMLAnchorElement | HTMLAreaElement) => {
 			try {
-				return new URL(element.href);
-			} catch (error) {
+				const href = element.href;
+				if (!href || typeof href !== 'string') return null;
+				return new URL(href);
+			} catch {
+				return null;
+			}
+		};
+		let lastHref: string | undefined;
+		let lastURL: URL | undefined;
+		const cachedLinkURL = (element: HTMLAnchorElement | HTMLAreaElement) => {
+			try {
+				const href = element.href;
+				if (!href || typeof href !== 'string') return null;
+				if (href === lastHref) return lastURL!;
+				const url = new URL(href);
+				lastHref = href;
+				return (lastURL = url);
+			} catch {
 				return null;
 			}
 		};
@@ -37,7 +53,7 @@ export default class AnchorModule extends Module<DocumentClient> {
 			args: unknown[],
 		) => {
 			const { common, url: urlDescriptor } = parts.get(target)!;
-			const url = linkURL(that);
+			const url = cachedLinkURL(that);
 			if (!url) {
 				// (the browser's own check of what it is called on)
 				Reflect.apply(target, that, args);
