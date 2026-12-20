@@ -19,6 +19,15 @@ export const STREAM_LIMIT = 0xe3;
 export const UPLOAD_CREDIT = 0xe4;
 const INFO = 0x05;
 
+const u32le = (packet: Uint8Array, at: number): number =>
+	(packet[at] |
+		(packet[at + 1] << 8) |
+		(packet[at + 2] << 16) |
+		(packet[at + 3] << 24)) >>>
+	0;
+
+const ZERO_HWM: QueuingStrategy<ArrayBuffer> = { highWaterMark: 0 };
+
 /** whether `packet` is an INFO on stream 0 whose extensions name stream credit */
 export function namesStreamCredit(packet: Uint8Array): boolean {
 	if (
@@ -30,12 +39,7 @@ export function namesStreamCredit(packet: Uint8Array): boolean {
 	// the version (2 bytes), then each extension: id u8, length u32 LE, payload
 	for (let at = 7; at + 5 <= packet.length;) {
 		const id = packet[at];
-		const length =
-			(packet[at + 1] |
-				(packet[at + 2] << 8) |
-				(packet[at + 3] << 16) |
-				(packet[at + 4] << 24)) >>>
-			0;
+		const length = u32le(packet, at + 1);
 		if (at + 5 + length > packet.length) break;
 		if (id === STREAM_CREDIT) return true;
 		at += 5 + length;
@@ -57,20 +61,10 @@ export function serverStreamLimit(packet: Uint8Array): number | null {
 		return null;
 	for (let at = 7; at + 5 <= packet.length;) {
 		const id = packet[at];
-		const length =
-			(packet[at + 1] |
-				(packet[at + 2] << 8) |
-				(packet[at + 3] << 16) |
-				(packet[at + 4] << 24)) >>>
-			0;
+		const length = u32le(packet, at + 1);
 		if (at + 5 + length > packet.length) break;
 		if (id === STREAM_LIMIT && length >= 4) {
-			const cap =
-				(packet[at + 5] |
-					(packet[at + 6] << 8) |
-					(packet[at + 7] << 16) |
-					(packet[at + 8] << 24)) >>>
-				0;
+			const cap = u32le(packet, at + 5);
 			return cap > 0 ? cap : null;
 		}
 		at += 5 + length;
@@ -161,24 +155,40 @@ export function watchCredit(
 	// only a connection's opening has INFOs: past it, the packets just pass
 	let server = 0;
 	let client = 0;
-	const watched = read.pipeThrough(
-		new TransformStream<ArrayBuffer, ArrayBuffer>({
-			transform(packet, controller) {
-				if (server < 4) {
-					server++;
-					watch.fromServer(new Uint8Array(packet));
+	const reader = read.getReader();
+	const watched = new ReadableStream<ArrayBuffer>(
+		{
+			async pull(controller) {
+				try {
+					const step = await reader.read();
+					if (step.done) {
+						watch.end();
+						controller.close();
+						return;
+					}
+					if (!watch.settled && server < 4) {
+						server++;
+						watch.fromServer(new Uint8Array(step.value));
+					}
+					controller.enqueue(step.value);
+				} catch (error) {
+					watch.end();
+					controller.error(error);
 				}
-				controller.enqueue(packet);
 			},
-			flush: () => watch.end(),
-		}),
+			cancel(reason) {
+				watch.end();
+				return reader.cancel(reason);
+			},
+		},
+		ZERO_HWM,
 	);
 	const writer = write.getWriter();
 	return {
 		read: watched,
 		write: new WritableStream<Uint8Array>({
 			write(packet) {
-				if (client < 4) {
+				if (!watch.settled && client < 4) {
 					client++;
 					watch.fromClient(packet);
 				}

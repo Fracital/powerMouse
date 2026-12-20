@@ -57,7 +57,9 @@ const INFO = 0x05;
 const VOLUNTARY = 0x02;
 
 const streamOf = (packet: Uint8Array) =>
-	packet[1] | (packet[2] << 8) | (packet[3] << 16) | (packet[4] * 2 ** 24);
+	(packet[1] | (packet[2] << 8) | (packet[3] << 16) | (packet[4] << 24)) >>> 0;
+
+const ignore = () => {};
 
 function setStream(packet: Uint8Array, id: number) {
 	packet[1] = id & 0xff;
@@ -196,7 +198,8 @@ export class WispSplit {
 		port.onmessage = ({ data }: MessageEvent<LaneMessage>) => {
 			if (data === 'end') this.#drop(lane);
 			else if (Array.isArray(data))
-				for (const packet of data) this.#fromLane(lane, new Uint8Array(packet));
+				for (let i = 0; i < data.length; i++)
+					this.#fromLane(lane, new Uint8Array(data[i]));
 		};
 		// the shard's worker went away
 		port.addEventListener('close', () => this.#drop(lane));
@@ -283,7 +286,8 @@ export class WispSplit {
 	}
 
 	#greet(lane: Lane) {
-		for (const packet of this.#greeting) lane.send(packet.slice(0));
+		for (let i = 0; i < this.#greeting.length; i++)
+			lane.send(this.#greeting[i].slice(0));
 	}
 
 	async #read() {
@@ -316,8 +320,10 @@ export class WispSplit {
 		}
 		if (id === 0) {
 			// a lane still waiting for its greeting is not in the connection yet
+			const hasWaiting = this.#waiting.length > 0;
 			for (const lane of this.#lanes)
-				if (!this.#waiting.includes(lane)) lane.send(buffer.slice(0));
+				if (!hasWaiting || !this.#waiting.includes(lane))
+					lane.send(buffer.slice(0));
 			return;
 		}
 		const stream = this.#streams.get(id);
@@ -367,7 +373,11 @@ export class WispSplit {
 	#settle() {
 		if (this.#greeted || !this.#heard || (this.#asked && !this.#said)) return;
 		this.#greeted = true;
-		for (const lane of this.#waiting.splice(0)) this.#greet(lane);
+		if (this.#waiting.length) {
+			const waiting = this.#waiting;
+			this.#waiting = [];
+			for (let i = 0; i < waiting.length; i++) this.#greet(waiting[i]);
+		}
 	}
 
 	/** the connection's next stream id, never one in use (nor 0) */
@@ -380,7 +390,7 @@ export class WispSplit {
 	#write(packet: Uint8Array) {
 		// a carrier's writer settles at once (promptSink, or a WebSocket's
 		// send); one that failed has ended its read too
-		this.#writer.write(packet).catch(() => {});
+		this.#writer.write(packet).catch(ignore);
 	}
 
 	/** a lane ended: its streams are closed, the others go on */
@@ -405,11 +415,11 @@ export class WispSplit {
 		if (this.#ended) return;
 		this.#ended = true;
 		for (const lane of this.#lanes) lane.end();
-		for (const lane of this.#waiting) lane.end();
+		for (let i = 0; i < this.#waiting.length; i++) this.#waiting[i].end();
 		this.#lanes.clear();
 		this.#waiting = [];
 		this.#streams.clear();
-		this.#writer.close().catch(() => {});
+		this.#writer.close().catch(ignore);
 	}
 }
 
@@ -482,7 +492,7 @@ export function lanePipe(
 		}
 		arrived?.();
 		if (pace) pace.take(data);
-		else for (const packet of data) feed.push(packet);
+		else for (let i = 0; i < data.length; i++) feed.push(data[i]);
 	};
 	port.start();
 	const write = new WritableStream<Uint8Array>({
