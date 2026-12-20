@@ -30,7 +30,8 @@ let opened: Promise<IDBDatabase> | undefined;
  * and closed for whoever does upgrade it.
  */
 function database(): Promise<IDBDatabase> {
-	opened ??= new Promise<IDBDatabase>((resolve, reject) => {
+	if (opened) return opened;
+	const promise = new Promise<IDBDatabase>((resolve, reject) => {
 		if (typeof indexedDB === 'undefined') {
 			reject(new Error('indexedDB is unavailable'));
 			return;
@@ -41,9 +42,11 @@ function database(): Promise<IDBDatabase> {
 			const db = request.result;
 			db.onversionchange = () => {
 				db.close();
-				opened = undefined;
+				if (opened === promise) opened = undefined;
 			};
-			db.onclose = () => (opened = undefined);
+			db.onclose = () => {
+				if (opened === promise) opened = undefined;
+			};
 			if (db.objectStoreNames.contains(JAR_STORE)) resolve(db);
 			else {
 				db.close();
@@ -51,8 +54,11 @@ function database(): Promise<IDBDatabase> {
 			}
 		};
 	});
-	opened.catch(() => (opened = undefined));
-	return opened;
+	opened = promise;
+	promise.catch(() => {
+		if (opened === promise) opened = undefined;
+	});
+	return promise;
 }
 
 const keptOpen = new Map<string, Promise<IDBDatabase>>();
@@ -66,9 +72,9 @@ const keptOpen = new Map<string, Promise<IDBDatabase>>();
  * the host's worker has not yet
  */
 function keptDatabase(name: string, storeName: string): Promise<IDBDatabase> {
-	let opened = keptOpen.get(name);
-	if (opened) return opened;
-	opened = new Promise<IDBDatabase>((resolve, reject) => {
+	const existing = keptOpen.get(name);
+	if (existing) return existing;
+	const promise = new Promise<IDBDatabase>((resolve, reject) => {
 		if (typeof indexedDB === 'undefined') {
 			reject(new Error('indexedDB is unavailable'));
 			return;
@@ -87,15 +93,19 @@ function keptDatabase(name: string, storeName: string): Promise<IDBDatabase> {
 			const db = request.result;
 			db.onversionchange = () => {
 				db.close();
-				keptOpen.delete(name);
+				if (keptOpen.get(name) === promise) keptOpen.delete(name);
 			};
-			db.onclose = () => keptOpen.delete(name);
+			db.onclose = () => {
+				if (keptOpen.get(name) === promise) keptOpen.delete(name);
+			};
 			resolve(db);
 		};
 	});
-	opened.catch(() => keptOpen.delete(name));
-	keptOpen.set(name, opened);
-	return opened;
+	keptOpen.set(name, promise);
+	promise.catch(() => {
+		if (keptOpen.get(name) === promise) keptOpen.delete(name);
+	});
+	return promise;
 }
 
 /** the stores kept besides the jar, by store, and their databases */
@@ -113,6 +123,8 @@ function settled<T>(request: IDBRequest<T>): Promise<T> {
 	});
 }
 
+const CLOSING_RE = /closing|closed|not open|terminated/i;
+
 function isClosingError(error: unknown): boolean {
 	if (!error) return false;
 	const name =
@@ -126,7 +138,7 @@ function isClosingError(error: unknown): boolean {
 			: typeof error === 'object' && error !== null
 				? String((error as { message?: unknown }).message ?? error)
 				: String(error);
-	return /closing|closed|not open|terminated/i.test(message);
+	return CLOSING_RE.test(message);
 }
 
 function runJarOp(
@@ -166,8 +178,9 @@ function runJarOp(
 }
 
 async function answer(call: JarCall): Promise<unknown> {
-	const kept = Object.hasOwn(KEPT, String(call.args[0]));
-	const name = kept ? String(call.args[0]) : JAR_STORE;
+	const rawStore = String(call.args[0]);
+	const kept = Object.hasOwn(KEPT, rawStore);
+	const name = kept ? rawStore : JAR_STORE;
 	const db = await (kept ? keptDatabase(KEPT[name], name) : database());
 	try {
 		return await runJarOp(db, kept, name, call);
@@ -212,16 +225,18 @@ const MAX_PORTS = 64;
 
 /** tell every slot's worker but `except` that the jar changed for `domain` */
 export function jarChanged(domain: string, except?: MessagePort) {
-	for (const port of ports)
-		if (port !== except)
-			port.postMessage({ jarChanged: domain } satisfies JarChanged);
+	if (!ports.length) return;
+	const msg: JarChanged = { jarChanged: domain };
+	for (let i = 0; i < ports.length; i++) {
+		const port = ports[i];
+		if (port !== except) port.postMessage(msg);
+	}
 }
 
 /** answer a slot's worker on `port` */
 export function serveJar(port: MessagePort) {
 	ports.push(port);
-	for (const old of ports.splice(0, Math.max(0, ports.length - MAX_PORTS)))
-		old.close();
+	if (ports.length > MAX_PORTS) ports.shift()!.close();
 	port.addEventListener('message', (event) => {
 		const data = event.data as JarCall | JarChanged | null;
 		if (typeof data !== 'object' || data === null) return;
@@ -229,16 +244,17 @@ export function serveJar(port: MessagePort) {
 			jarChanged(String(data.jarChanged), port);
 			return;
 		}
-		const reply = (rest: Omit<JarReply, 'jar'>) =>
-			port.postMessage({ jar: data.jar, ...rest } satisfies JarReply);
 		answer(data).then(
 			(result) => {
 				wrote(data);
-				reply({ result });
+				port.postMessage({ jar: data.jar, result } satisfies JarReply);
 			},
 			(error) => {
 				wrote(data);
-				reply({ error: String(error) });
+				port.postMessage({
+					jar: data.jar,
+					error: String(error),
+				} satisfies JarReply);
 			},
 		);
 	});

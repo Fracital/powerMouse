@@ -56,6 +56,10 @@ export interface HstsDirectives {
 }
 
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"$/;
+const UNESCAPE_RE = /\\(.)/g;
+const DIGITS_RE = /^\d+$/;
+const IPV4_RE = /^\d+\.\d+\.\d+\.\d+$/;
 
 const MAX_HSTS_PARSE_CACHE = 128;
 const hstsParseCache = new Map<string, HstsDirectives | null>();
@@ -74,12 +78,12 @@ function parseHstsUncached(value: string): HstsDirectives | null {
 			equals === -1 ? null : directive.slice(equals + 1).trim();
 		if (!TOKEN.test(name)) return null;
 		if (given !== null) {
-			const quoted = /^"((?:[^"\\]|\\.)*)"$/.exec(given);
-			if (quoted) given = quoted[1].replace(/\\(.)/g, '$1');
+			const quoted = QUOTED_RE.exec(given);
+			if (quoted) given = quoted[1].replace(UNESCAPE_RE, '$1');
 			else if (!TOKEN.test(given)) return null;
 		}
 		if (name === 'max-age') {
-			if (maxAge !== null || given === null || !/^\d+$/.test(given))
+			if (maxAge !== null || given === null || !DIGITS_RE.test(given))
 				return null;
 			maxAge = Math.min(Number(given), MAX_AGE_SECONDS);
 		} else if (name === 'includesubdomains') {
@@ -103,11 +107,17 @@ export function parseHsts(value: string | null): HstsDirectives | null {
 	const cacheable = value.length <= 128;
 	if (cacheable) {
 		const cached = hstsParseCache.get(value);
-		if (cached !== undefined) return cached;
+		if (cached !== undefined) {
+			hstsParseCache.delete(value);
+			hstsParseCache.set(value, cached);
+			return cached;
+		}
 	}
 	const result = parseHstsUncached(value);
 	if (cacheable) {
-		if (hstsParseCache.size >= MAX_HSTS_PARSE_CACHE) hstsParseCache.clear();
+		if (hstsParseCache.size >= MAX_HSTS_PARSE_CACHE) {
+			hstsParseCache.delete(hstsParseCache.keys().next().value!);
+		}
 		hstsParseCache.set(value, result);
 	}
 	return result;
@@ -122,7 +132,7 @@ const canonical = (host: string) => {
 /** an IP literal (URL.hostname writes every IPv4 form dotted), which Chrome keeps no HSTS for */
 export const ipLiteral = (host: string) => {
 	const c = host.charCodeAt(0);
-	return c === 91 || (c >= 48 && c <= 57 && /^\d+\.\d+\.\d+\.\d+$/.test(host));
+	return c === 91 || (c >= 48 && c <= 57 && IPV4_RE.test(host));
 };
 
 /**
@@ -142,6 +152,7 @@ let store: Promise<IDBPDatabase | null> | null = null;
 /** this worker's view: every host when local, what it wrote itself when remote */
 const hosts = new Map<string, HstsHost>();
 let loaded: Promise<void> | null = null;
+let loadedDone = false;
 /** the site pool: a slot's worker asks the host origin's database (jarDB.ts) */
 let remote: JarDB | null = null;
 
@@ -171,19 +182,23 @@ const isHost = (value: unknown): value is HstsHost =>
 
 function load(): Promise<void> {
 	loaded ??= (async () => {
-		const db = await openStore();
-		if (!db) return;
 		try {
+			const db = await openStore();
+			if (!db) return;
 			const tx = db.transaction(HSTS_STORE, 'readonly');
 			const values = (await tx.store.getAll()) as unknown[];
 			await tx.done;
-			for (const value of values)
+			for (let i = 0; i < values.length; i++) {
+				const value = values[i];
 				if (isHost(value)) {
 					const key = keyOf(value.partition, value.host);
 					if (!hosts.has(key)) hosts.set(key, value);
 				}
+			}
 		} catch (error) {
 			// no store: this worker's answers only
+		} finally {
+			loadedDone = true;
 		}
 	})();
 	return loaded;
@@ -225,7 +240,7 @@ async function entryOf(
 			entry = hosts.get(key) ?? null;
 		}
 	} else {
-		await load();
+		if (!loadedDone) await load();
 		entry = hosts.get(key) ?? null;
 	}
 	if (entry && entry.expires <= now) {
@@ -248,7 +263,7 @@ export async function hstsUpgrades(
 	host = canonical(host);
 	if (!host || ipLiteral(host)) return false;
 	if (!remote) {
-		await load();
+		if (!loadedDone) await load();
 		if (!hosts.size) return false;
 		const now = Date.now();
 		for (let offset = 0; ;) {
@@ -269,11 +284,20 @@ export async function hstsUpgrades(
 		return false;
 	}
 	const now = Date.now();
-	const labels = host.split('.');
-	const entries = await Promise.all(
-		labels.map((_, i) => entryOf(partition, labels.slice(i).join('.'), now)),
-	);
-	return entries.some((entry, i) => !!entry && (i === 0 || entry.subdomains));
+	const pending: Promise<HstsHost | null>[] = [];
+	for (let offset = 0; ;) {
+		const domain = offset === 0 ? host : host.slice(offset);
+		pending.push(entryOf(partition, domain, now));
+		const dot = host.indexOf('.', offset);
+		if (dot === -1) break;
+		offset = dot + 1;
+	}
+	const entries = await Promise.all(pending);
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		if (entry && (i === 0 || entry.subdomains)) return true;
+	}
+	return false;
 }
 
 /**
@@ -294,26 +318,22 @@ export async function noteHsts(
 	const directives = parseHsts(field);
 	if (!directives) return;
 	const key = keyOf(partition, host);
-	if (!remote) await load();
+	if (!remote && !loadedDone) await load();
 	if (directives.maxAge === 0) {
 		// (a slot's worker cannot tell whether another slot's kept it)
 		if (remote || hosts.has(key)) await write(key, null);
 		return;
 	}
-	const next: HstsHost = {
-		partition,
-		host,
-		expires: Date.now() + directives.maxAge * 1000,
-		subdomains: directives.includeSubDomains,
-	};
+	const expires = Date.now() + directives.maxAge * 1000;
+	const subdomains = directives.includeSubDomains;
 	const known = hosts.get(key);
 	if (
 		known &&
-		known.subdomains === next.subdomains &&
-		Math.abs(known.expires - next.expires) < RENEW_MS
+		known.subdomains === subdomains &&
+		Math.abs(known.expires - expires) < RENEW_MS
 	)
 		return;
-	await write(key, next);
+	await write(key, { partition, host, expires, subdomains });
 }
 
 /** forget the kept hosts `drop` says (every one without it) */
@@ -338,7 +358,7 @@ export async function forgetHsts(
 			entries = [...hosts.values()];
 		}
 	} else {
-		await load();
+		if (!loadedDone) await load();
 		entries = [...hosts.values()];
 	}
 	for (const entry of entries)
@@ -355,7 +375,8 @@ export function forgetHstsOfSite(
 	domainOf: (host: string) => string,
 ): Promise<void> {
 	return forgetHsts(({ partition, host }) => {
-		const top = partition.split(' ')[0];
+		const sp = partition.indexOf(' ');
+		const top = sp === -1 ? partition : partition.slice(0, sp);
 		const at = top.indexOf('//');
 		return (
 			domainOf(host) === domain || (at !== -1 && top.slice(at + 2) === domain)
