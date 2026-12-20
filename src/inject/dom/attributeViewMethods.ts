@@ -57,9 +57,6 @@ export function attributeViewMethods(
 		isMarkerOn(owner, name) || isHiddenOn(owner, name);
 	const native = (key: string, map: NamedNodeMap, args: unknown[]) =>
 		Reflect.apply(Reflect.get(nativeNamedNodeMap, key) as Function, map, args);
-	// by no namespace (the NS forms): its local name
-	const unseenNS = (owner: Element, args: unknown[]) =>
-		(args[0] === null || args[0] === '') && unseen(owner, args[1]);
 	const setNamedItemOf =
 		(method: keyof typeof setNamedItems): ViewMethod =>
 		({ map, owner }, args, key) => {
@@ -72,29 +69,54 @@ export function attributeViewMethods(
 				!(attr instanceof context.Attr) ||
 				(attr.ownerElement && attr.ownerElement !== owner)
 			)
-				return Reflect.apply(
-					Reflect.get(nativeNamedNodeMap, key) as Function,
-					map,
-					args,
-				);
+				return native(key, map, args);
 			return Reflect.apply(set, owner, args);
 		};
 	return {
-		item: ({ visible }, args) => visible()[(args[0] as number) >>> 0] ?? null,
-		getNamedItem: ({ map, owner, named }, args) =>
-			unseen(owner, args[0])
+		__proto__: null,
+		item: ({ map, visible }, args, key) =>
+			args.length < 1
+				? native(key, map, args)
+				: (visible()[(args[0] as number) >>> 0] ?? null),
+		getNamedItem: ({ map, owner, named }, args, key) => {
+			if (args.length < 1) return native(key, map, args);
+			const name = String(args[0]);
+			return unseen(owner, name)
 				? null
-				: (map.getNamedItem(String(args[0])) ??
-					named(attributeName(owner, String(args[0]))) ??
-					null),
-		getNamedItemNS: ({ map, owner }, args, key) =>
-			unseenNS(owner, args) ? null : native(key, map, args),
+				: ((native(key, map, [name]) as Attr | null) ??
+						named(attributeName(owner, name)) ??
+						null);
+		},
+		getNamedItemNS: ({ map, owner }, args, key) => {
+			if (args.length < 2) return native(key, map, args);
+			const ns =
+				args[0] === null || args[0] === undefined ? null : String(args[0]);
+			const local = String(args[1]);
+			return (ns === null || ns === '') && unseen(owner, local)
+				? null
+				: native(key, map, [ns, local]);
+		},
 		// one the page has none of is not found (and stays)
-		removeNamedItem: ({ map, owner }, args, key) =>
-			native(key, unseen(owner, args[0]) ? empty() : map, args),
-		removeNamedItemNS: ({ map, owner }, args, key) =>
-			native(key, unseenNS(owner, args) ? empty() : map, args),
+		removeNamedItem: ({ map, owner }, args, key) => {
+			if (args.length < 1) return native(key, map, args);
+			const name = String(args[0]);
+			return native(key, unseen(owner, name) ? empty() : map, [name]);
+		},
+		removeNamedItemNS: ({ map, owner }, args, key) => {
+			if (args.length < 2) return native(key, map, args);
+			const ns =
+				args[0] === null || args[0] === undefined ? null : String(args[0]);
+			const local = String(args[1]);
+			return native(
+				key,
+				(ns === null || ns === '') && unseen(owner, local) ? empty() : map,
+				[ns, local],
+			);
+		},
 		setNamedItem: setNamedItemOf('setAttributeNode'),
 		setNamedItemNS: setNamedItemOf('setAttributeNodeNS'),
-	};
+	} satisfies Record<string, ViewMethod | null> as unknown as Record<
+		string,
+		ViewMethod
+	>;
 }

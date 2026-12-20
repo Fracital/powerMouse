@@ -9,32 +9,35 @@
 import { withStack } from '../nativeErrors';
 
 /** the schemes a handler may be registered for without `web+` */
-const SAFE_SCHEMES = [
-	'bitcoin',
-	'ftp',
-	'ftps',
-	'geo',
-	'im',
-	'irc',
-	'ircs',
-	'magnet',
-	'mailto',
-	'matrix',
-	'mms',
-	'news',
-	'nntp',
-	'openpgp4fpr',
-	'sftp',
-	'sip',
-	'sms',
-	'smsto',
-	'ssh',
-	'tel',
-	'urn',
-	'webcal',
-	'wtai',
-	'xmpp',
-];
+const SAFE_SCHEMES: Record<string, 1 | undefined> = {
+	__proto__: null,
+	bitcoin: 1,
+	ftp: 1,
+	ftps: 1,
+	geo: 1,
+	im: 1,
+	irc: 1,
+	ircs: 1,
+	magnet: 1,
+	mailto: 1,
+	matrix: 1,
+	mms: 1,
+	news: 1,
+	nntp: 1,
+	openpgp4fpr: 1,
+	sftp: 1,
+	sip: 1,
+	sms: 1,
+	smsto: 1,
+	ssh: 1,
+	tel: 1,
+	urn: 1,
+	webcal: 1,
+	wtai: 1,
+	xmpp: 1,
+} as unknown as Record<string, 1 | undefined>;
+
+const WEB_PLUS_RE = /^web\+[a-z]+$/;
 
 /** what a call of `name` with `args` (two or more) answers: undefined, or the browser's error */
 export function protocolHandler(
@@ -43,17 +46,19 @@ export function protocolHandler(
 	args: unknown[],
 ): undefined {
 	const scheme = String(args[0]);
-	if (!SAFE_SCHEMES.includes(scheme) && !/^web\+[a-z]+$/.test(scheme))
+	const lower = scheme.toLowerCase();
+	if (!SAFE_SCHEMES[lower] && !WEB_PLUS_RE.test(lower))
 		throw withStack(
 			new global.DOMException(
 				`Failed to execute '${name}' on 'Navigator': The scheme '${scheme}' doesn't belong to the scheme allowlist. Please prefix non-allowlisted schemes with the string 'web+'.`,
 				'SecurityError',
 			),
 		);
-	if (!String(args[1]).includes('%s'))
+	const url = String(args[1]);
+	if (!url.includes('%s'))
 		throw withStack(
 			new global.DOMException(
-				`Failed to execute '${name}' on 'Navigator': The url provided ('${String(args[1])}') does not contain '%s'.`,
+				`Failed to execute '${name}' on 'Navigator': The url provided ('${url}') does not contain '%s'.`,
 				'SyntaxError',
 			),
 		);
