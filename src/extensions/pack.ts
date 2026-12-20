@@ -5,8 +5,12 @@
 // in that form signs again, so the package keeps its id.
 import { idFromBytes } from './crx';
 
-const CRX_MAGIC = 'Cr24';
-const SIGNATURE_CONTEXT = 'CRX3 SignedData\x00';
+const encoder = new TextEncoder();
+const CRX_MAGIC_BYTES = encoder.encode('Cr24');
+const SIGNATURE_CONTEXT_BYTES = encoder.encode('CRX3 SignedData\x00');
+const PEM_HEADER_RE = /-----(BEGIN|END) [A-Z0-9 ]+-----/g;
+const WS_RE = /\s+/g;
+const B64_CHUNK_RE = /.{1,64}/g;
 
 // ---- the zip ---------------------------------------------------------------
 
@@ -43,17 +47,22 @@ async function deflate(bytes: Uint8Array): Promise<Uint8Array | null> {
 export async function writeZip(
 	files: Record<string, Uint8Array>,
 ): Promise<Uint8Array> {
-	const encoder = new TextEncoder();
+	const names = Object.keys(files).sort();
+	if (names.length > 0xffff)
+		throw new Error('ZIP64 archives are not supported');
 	const locals: Uint8Array[] = [];
 	const central: Uint8Array[] = [];
 	let offset = 0;
+	let centralSize = 0;
 	// (an MS-DOS time of 1980-01-01 00:00, so a package of the same files is the same bytes)
 	const date = (0 << 9) | (1 << 5) | 1;
-	for (const name of Object.keys(files).sort()) {
+	for (const name of names) {
 		const data = files[name];
 		const path = encoder.encode(name);
+		if (path.length > 0xffff || data.length > 0xffffffff || offset > 0xffffffff)
+			throw new Error('ZIP64 archives are not supported');
 		const crc = crc32(data);
-		const packed = await deflate(data);
+		const packed = data.length > 2 ? await deflate(data) : null;
 		const method = packed && packed.length < data.length ? 8 : 0;
 		const body = method === 8 ? packed! : data;
 		const local = new Uint8Array(30 + path.length);
@@ -88,16 +97,29 @@ export async function writeZip(
 		locals.push(local, body);
 		central.push(entry);
 		offset += local.length + body.length;
+		centralSize += entry.length;
 	}
-	const centralSize = central.reduce((sum, part) => sum + part.length, 0);
-	const end = new Uint8Array(22);
-	const ev = new DataView(end.buffer);
+	if (offset > 0xffffffff || centralSize > 0xffffffff)
+		throw new Error('ZIP64 archives are not supported');
+	const out = new Uint8Array(offset + centralSize + 22);
+	let at = 0;
+	for (let index = 0; index < locals.length; index++) {
+		const part = locals[index];
+		out.set(part, at);
+		at += part.length;
+	}
+	for (let index = 0; index < central.length; index++) {
+		const part = central[index];
+		out.set(part, at);
+		at += part.length;
+	}
+	const ev = new DataView(out.buffer, offset + centralSize, 22);
 	ev.setUint32(0, 0x06054b50, true);
 	ev.setUint16(8, central.length, true);
 	ev.setUint16(10, central.length, true);
 	ev.setUint32(12, centralSize, true);
 	ev.setUint32(16, offset, true);
-	return concat([...locals, ...central, end]);
+	return out;
 }
 
 function concat(parts: Uint8Array[]): Uint8Array {
@@ -128,9 +150,12 @@ function field(number: number, bytes: Uint8Array): Uint8Array {
 }
 
 function u32(value: number): Uint8Array {
-	const out = new Uint8Array(4);
-	new DataView(out.buffer).setUint32(0, value, true);
-	return out;
+	return new Uint8Array([
+		value & 0xff,
+		(value >>> 8) & 0xff,
+		(value >>> 16) & 0xff,
+		(value >>> 24) & 0xff,
+	]);
 }
 
 const base64 = (bytes: Uint8Array) => {
@@ -141,14 +166,12 @@ const base64 = (bytes: Uint8Array) => {
 };
 
 function pem(der: Uint8Array): string {
-	const lines = base64(der).match(/.{1,64}/g) ?? [];
+	const lines = base64(der).match(B64_CHUNK_RE) ?? [];
 	return `-----BEGIN PRIVATE KEY-----\n${lines.join('\n')}\n-----END PRIVATE KEY-----\n`;
 }
 
 function fromPem(text: string): Uint8Array {
-	const body = text
-		.replace(/-----(BEGIN|END) [A-Z ]+-----/g, '')
-		.replace(/\s+/g, '');
+	const body = text.replace(PEM_HEADER_RE, '').replace(WS_RE, '');
 	const raw = atob(body);
 	const out = new Uint8Array(raw.length);
 	for (let index = 0; index < raw.length; index++)
@@ -165,7 +188,7 @@ async function keyPair(given?: string): Promise<{
 	made: string | null;
 }> {
 	if (given) {
-		if (!/-----BEGIN PRIVATE KEY-----/.test(given))
+		if (!given.includes('-----BEGIN PRIVATE KEY-----'))
 			throw new Error(
 				'The private key must be PKCS#8 PEM (-----BEGIN PRIVATE KEY-----), as Chrome writes its .pem.',
 			);
@@ -228,7 +251,7 @@ export async function packExtension(
 	files: Record<string, Uint8Array>,
 	key?: string,
 ): Promise<{ crx: Uint8Array; key: string | null; id: string }> {
-	if (!files['manifest.json'])
+	if (!(Object.hasOwn(files, 'manifest.json') && files['manifest.json']))
 		throw new Error('An extension to pack needs a manifest.json at its root.');
 	const zip = await writeZip(files);
 	const { privateKey, publicKey, made } = await keyPair(key);
@@ -239,7 +262,7 @@ export async function packExtension(
 	// SignedData { crx_id = 1 }
 	const signedData = field(1, crxId);
 	const signed = concat([
-		new TextEncoder().encode(SIGNATURE_CONTEXT),
+		SIGNATURE_CONTEXT_BYTES,
 		u32(signedData.length),
 		signedData,
 		zip,
@@ -257,7 +280,7 @@ export async function packExtension(
 		field(10000, signedData),
 	]);
 	const crx = concat([
-		new TextEncoder().encode(CRX_MAGIC),
+		CRX_MAGIC_BYTES,
 		u32(3),
 		u32(header.length),
 		header,

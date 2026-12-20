@@ -18,6 +18,19 @@ import { listen, natives } from './natives';
 export const NO_RECEIVER =
 	'Could not establish connection. Receiving end does not exist.';
 
+const ANNOUNCES_RE = /^runtime\.on(Message|Connect|UserScript)/;
+const EMPTY_ARGS: unknown[] = [];
+const EMPTY_METHOD_OPTS: { voidResult?: boolean } = {};
+const JSON_HEADERS = { 'content-type': 'application/json' };
+
+function regexMatches(pattern: string, target: string): boolean {
+	try {
+		return new RegExp(pattern).test(target);
+	} catch (error) {
+		return false;
+	}
+}
+
 /** an error chrome.* reports through runtime.lastError or a rejected promise */
 export class ApiError extends Error {}
 
@@ -47,74 +60,131 @@ export function urlFiltersMatch(filters: unknown, href: string): boolean {
 	}
 	const host = url.hostname;
 	// the URL without its fragment, its port spelled out only when not the scheme's own
-	const whole = href.split('#')[0];
+	const hash = href.indexOf('#');
+	const whole = hash < 0 ? href : href.slice(0, hash);
 	const path = url.pathname;
-	const query = url.search.replace(/^\?/, '');
+	const query = url.search ? url.search.slice(1) : '';
 	const port = Number(url.port) || DEFAULT_PORTS[url.protocol] || 0;
-	const text = (value: unknown) => (typeof value === 'string' ? value : null);
-	const test = (
-		filter: Record<string, unknown>,
-		key: string,
-		check: (value: string) => boolean,
-	) => {
-		const value = text(filter[key]);
-		return value === null || check(value);
-	};
-	return filters.some((raw) => {
-		if (!raw || typeof raw !== 'object') return false;
+	let dotted: string | null = null;
+	let scheme: string | null = null;
+	let originAndPath: string | null = null;
+	for (let i = 0; i < filters.length; i++) {
+		const raw = filters[i];
+		if (!raw || typeof raw !== 'object') continue;
 		const filter = raw as Record<string, unknown>;
-		const dotted = `.${host}`;
-		const matches = (value: string) => {
-			try {
-				return new RegExp(value).test(whole);
-			} catch (error) {
-				return false;
-			}
-		};
-		return (
-			test(filter, 'hostContains', (value) => dotted.includes(value)) &&
-			test(filter, 'hostEquals', (value) => host === value.toLowerCase()) &&
-			test(filter, 'hostPrefix', (value) => host.startsWith(value)) &&
-			test(filter, 'hostSuffix', (value) => host.endsWith(value)) &&
-			test(filter, 'pathContains', (value) => path.includes(value)) &&
-			test(filter, 'pathEquals', (value) => path === value) &&
-			test(filter, 'pathPrefix', (value) => path.startsWith(value)) &&
-			test(filter, 'pathSuffix', (value) => path.endsWith(value)) &&
-			test(filter, 'queryContains', (value) => query.includes(value)) &&
-			test(filter, 'queryEquals', (value) => query === value) &&
-			test(filter, 'queryPrefix', (value) => query.startsWith(value)) &&
-			test(filter, 'querySuffix', (value) => query.endsWith(value)) &&
-			test(filter, 'urlContains', (value) => whole.includes(value)) &&
-			test(filter, 'urlEquals', (value) => whole === value) &&
-			test(filter, 'urlMatches', matches) &&
-			test(filter, 'originAndPathMatches', (value) => {
-				try {
-					return new RegExp(value).test(url.origin + path);
-				} catch (error) {
-					return false;
-				}
-			}) &&
-			test(filter, 'urlPrefix', (value) => whole.startsWith(value)) &&
-			test(filter, 'urlSuffix', (value) => whole.endsWith(value)) &&
-			(!Array.isArray(filter.schemes) ||
-				filter.schemes.includes(url.protocol.slice(0, -1))) &&
-			(!Array.isArray(filter.ports) ||
-				filter.ports.some((entry) =>
+		if (typeof filter.hostContains === 'string') {
+			if (dotted === null) dotted = `.${host}`;
+			if (!dotted.includes(filter.hostContains)) continue;
+		}
+		if (
+			typeof filter.hostEquals === 'string' &&
+			host !== filter.hostEquals.toLowerCase()
+		)
+			continue;
+		if (
+			typeof filter.hostPrefix === 'string' &&
+			!host.startsWith(filter.hostPrefix)
+		)
+			continue;
+		if (
+			typeof filter.hostSuffix === 'string' &&
+			!host.endsWith(filter.hostSuffix)
+		)
+			continue;
+		if (
+			typeof filter.pathContains === 'string' &&
+			!path.includes(filter.pathContains)
+		)
+			continue;
+		if (typeof filter.pathEquals === 'string' && path !== filter.pathEquals)
+			continue;
+		if (
+			typeof filter.pathPrefix === 'string' &&
+			!path.startsWith(filter.pathPrefix)
+		)
+			continue;
+		if (
+			typeof filter.pathSuffix === 'string' &&
+			!path.endsWith(filter.pathSuffix)
+		)
+			continue;
+		if (
+			typeof filter.queryContains === 'string' &&
+			!query.includes(filter.queryContains)
+		)
+			continue;
+		if (typeof filter.queryEquals === 'string' && query !== filter.queryEquals)
+			continue;
+		if (
+			typeof filter.queryPrefix === 'string' &&
+			!query.startsWith(filter.queryPrefix)
+		)
+			continue;
+		if (
+			typeof filter.querySuffix === 'string' &&
+			!query.endsWith(filter.querySuffix)
+		)
+			continue;
+		if (
+			typeof filter.urlContains === 'string' &&
+			!whole.includes(filter.urlContains)
+		)
+			continue;
+		if (typeof filter.urlEquals === 'string' && whole !== filter.urlEquals)
+			continue;
+		if (
+			typeof filter.urlMatches === 'string' &&
+			!regexMatches(filter.urlMatches, whole)
+		)
+			continue;
+		if (typeof filter.originAndPathMatches === 'string') {
+			if (originAndPath === null) originAndPath = url.origin + path;
+			if (!regexMatches(filter.originAndPathMatches, originAndPath)) continue;
+		}
+		if (
+			typeof filter.urlPrefix === 'string' &&
+			!whole.startsWith(filter.urlPrefix)
+		)
+			continue;
+		if (
+			typeof filter.urlSuffix === 'string' &&
+			!whole.endsWith(filter.urlSuffix)
+		)
+			continue;
+		if (Array.isArray(filter.schemes)) {
+			if (scheme === null) scheme = url.protocol.slice(0, -1);
+			if (!filter.schemes.includes(scheme)) continue;
+		}
+		if (Array.isArray(filter.ports)) {
+			let portMatch = false;
+			for (let j = 0; j < filter.ports.length; j++) {
+				const entry = filter.ports[j];
+				if (
 					Array.isArray(entry)
 						? port >= Number(entry[0]) && port <= Number(entry[1])
-						: port === Number(entry),
-				))
-		);
-	});
+						: port === Number(entry)
+				) {
+					portMatch = true;
+					break;
+				}
+			}
+			if (!portMatch) continue;
+		}
+		return true;
+	}
+	return false;
 }
 
-const DEFAULT_PORTS: Record<string, number> = {
-	'http:': 80,
-	'https:': 443,
-	'ws:': 80,
-	'wss:': 443,
-	'ftp:': 21,
-};
+const DEFAULT_PORTS: Record<string, number> = Object.assign(
+	Object.create(null) as Record<string, number>,
+	{
+		'http:': 80,
+		'https:': 443,
+		'ws:': 80,
+		'wss:': 443,
+		'ftp:': 21,
+	},
+);
 
 type Listener = { fn: (...args: unknown[]) => unknown; options?: unknown };
 
@@ -191,8 +261,22 @@ export class ChromeEvent {
 
 	/** call every listener (that `accept` takes); what each returned */
 	dispatch(args: unknown[], accept?: (options: unknown) => boolean): unknown[] {
+		const len = this.listeners.length;
+		if (!len) return [];
+		if (len === 1) {
+			const listener = this.listeners[0];
+			if (accept && !accept(listener.options)) return [];
+			try {
+				return [listener.fn(...args)];
+			} catch (error) {
+				this.context.listenerError(error);
+				return [];
+			}
+		}
+		const snapshot = this.listeners.slice();
 		const results: unknown[] = [];
-		for (const listener of [...this.listeners]) {
+		for (let i = 0; i < snapshot.length; i++) {
+			const listener = snapshot[i];
 			if (accept && !accept(listener.options)) continue;
 			try {
 				results.push(listener.fn(...args));
@@ -264,6 +348,8 @@ export class Context {
 		{ resolve: (value: unknown) => void; reject: (error: Error) => void }
 	>();
 	#announce = 0;
+	#displayUrl: string | undefined;
+	#senderOrigin: string | undefined;
 
 	constructor(
 		readonly ext: ShippedExtension,
@@ -299,7 +385,7 @@ export class Context {
 			this.events
 				.get(String(message.name))
 				?.dispatch(
-					Array.isArray(message.args) ? message.args : [],
+					Array.isArray(message.args) ? message.args : EMPTY_ARGS,
 					url === null
 						? undefined
 						: (options) =>
@@ -314,9 +400,10 @@ export class Context {
 		});
 		this.on('hubr', (message) => {
 			if (message.to !== this.id) return;
-			const waiting = this.#hubCalls.get(String(message.id));
+			const id = String(message.id);
+			const waiting = this.#hubCalls.get(id);
 			if (!waiting) return;
-			this.#hubCalls.delete(String(message.id));
+			this.#hubCalls.delete(id);
 			if (typeof message.error === 'string')
 				waiting.reject(new ApiError(message.error));
 			else waiting.resolve(message.value);
@@ -328,9 +415,11 @@ export class Context {
 
 	#receive(message: BusMessage) {
 		if (!message || typeof message.t !== 'string') return;
-		for (const handler of this.#handlers.get(message.t) ?? [])
+		const list = this.#handlers.get(message.t);
+		if (!list) return;
+		for (let i = 0; i < list.length; i++)
 			try {
-				handler(message);
+				list[i](message);
 			} catch (error) {
 				this.listenerError(error);
 			}
@@ -348,23 +437,26 @@ export class Context {
 
 	/** what the others know of this context */
 	presence(): Presence {
-		const has = (name: string) => !!this.events.get(name)?.listeners.length;
-		return {
+		const events = this.events;
+		const out: Presence = {
 			ctx: this.id,
 			kind: this.kind,
 			tabId: this.place.tabId,
 			frameId: this.place.frameId,
 			url: this.url,
-			m:
-				has('runtime.onMessage') ||
-				has('runtime.onMessageExternal') ||
-				has('runtime.onUserScriptMessage'),
-			c:
-				has('runtime.onConnect') ||
-				has('runtime.onConnectExternal') ||
-				has('runtime.onUserScriptConnect'),
-			...(this.injects ? { x: true as const } : {}),
+			m: !!(
+				events.get('runtime.onMessage')?.listeners.length ||
+				events.get('runtime.onMessageExternal')?.listeners.length ||
+				events.get('runtime.onUserScriptMessage')?.listeners.length
+			),
+			c: !!(
+				events.get('runtime.onConnect')?.listeners.length ||
+				events.get('runtime.onConnectExternal')?.listeners.length ||
+				events.get('runtime.onUserScriptConnect')?.listeners.length
+			),
 		};
+		if (this.injects) out.x = true;
+		return out;
 	}
 
 	/** tell the others (once per task, however many listeners changed) */
@@ -379,7 +471,7 @@ export class Context {
 	event(name: string): ChromeEvent {
 		let event = this.events.get(name);
 		if (!event) {
-			const announces = /^runtime\.on(Message|Connect|UserScript)/.test(name);
+			const announces = ANNOUNCES_RE.test(name);
 			event = new ChromeEvent(
 				this,
 				name,
@@ -414,7 +506,7 @@ export class Context {
 			`${this.channel}${EXTENSION_API_ROUTE}`,
 			{
 				method: 'POST',
-				headers: { 'content-type': 'application/json' },
+				headers: JSON_HEADERS,
 				body: natives.JSON.stringify({
 					ext: this.ext.id,
 					token: this.token,
@@ -436,19 +528,29 @@ export class Context {
 
 	/** the sender a message of this context carries: an extension page's at chrome-extension://, as in Chrome */
 	sender(): Record<string, unknown> {
-		const origin =
-			this.kind === 'content'
-				? new URL(this.url).origin
-				: `chrome-extension://${this.ext.id}`;
-		return {
+		if (this.#displayUrl === undefined)
+			this.#displayUrl = displayExtensionURL(this.url);
+		if (this.#senderOrigin === undefined) {
+			if (this.kind === 'content') {
+				try {
+					this.#senderOrigin = new URL(this.url).origin;
+				} catch (error) {
+					this.#senderOrigin = 'null';
+				}
+			} else {
+				this.#senderOrigin = `chrome-extension://${this.ext.id}`;
+			}
+		}
+		const out: Record<string, unknown> = {
 			id: this.ext.id,
-			url: displayExtensionURL(this.url),
-			origin,
-			...(this.place.tab ? { tab: copy(this.place.tab) } : {}),
-			...(this.place.frameId >= 0 ? { frameId: this.place.frameId } : {}),
+			url: this.#displayUrl,
+			origin: this.#senderOrigin,
 			documentId: this.id,
 			documentLifecycle: 'active',
 		};
+		if (this.place.tab) out.tab = copy(this.place.tab);
+		if (this.place.frameId >= 0) out.frameId = this.place.frameId;
+		return out;
 	}
 
 	#callback(
@@ -480,7 +582,7 @@ export class Context {
 	 */
 	method(
 		run: (...args: any[]) => unknown,
-		{ voidResult = false } = {},
+		{ voidResult = false } = EMPTY_METHOD_OPTS,
 	): (...args: unknown[]) => unknown {
 		return (...args: unknown[]) => {
 			// (a content script whose extension went under it: Chrome's bindings
@@ -499,7 +601,13 @@ export class Context {
 			}
 			if (cb) {
 				result.then(
-					(value) => this.#callback(cb, undefined, copy(value), !voidResult),
+					(value) =>
+						this.#callback(
+							cb,
+							undefined,
+							voidResult ? undefined : copy(value),
+							!voidResult,
+						),
 					(error: unknown) =>
 						this.#callback(
 							cb,
