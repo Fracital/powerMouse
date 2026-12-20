@@ -65,6 +65,7 @@ export function paceRider(
 	enqueue: (packet: ArrayBuffer) => void,
 ): RiderPace {
 	const held: ArrayBuffer[] = [];
+	let heldHead = 0;
 	/**
 	 * the UDP streams epoxy opened: a datagram never waits for body readers
 	 * (a native UDP socket is no one else's), and its stream holds nothing
@@ -78,26 +79,31 @@ export function paceRider(
 	let quiet: ReturnType<typeof setTimeout> | undefined;
 	/** the relay's INFO comes through take, epoxy's through sent */
 	const credit = new StreamCreditWatch();
-	const flowing = () => {
-		if (performance.now() - bodiesTaken.at > PACED_QUIET_MS) {
-			start = delivered - bodiesTaken.bytes;
-			return true;
-		}
-		return (
-			delivered - bodiesTaken.bytes - start <
-			(credit.on ? PACED_AHEAD_CREDITED : PACED_AHEAD)
-		);
-	};
 	const hand = (packet: ArrayBuffer) => {
-		const bytes = new Uint8Array(packet);
-		if (bytes[0] === DATA && bytes.length > 5) delivered += bytes.length - 5;
+		if (packet.byteLength > 5 && new Uint8Array(packet, 0, 1)[0] === DATA)
+			delivered += packet.byteLength - 5;
 		untold += packet.byteLength;
 		enqueue(packet);
 	};
 	const pass = () => {
 		clearTimeout(quiet);
-		while (!over && held.length && flowing()) hand(held.shift()!);
-		if (!over && (untold >= TOOK_STEP || (!held.length && untold))) {
+		if (!over && heldHead < held.length) {
+			const isQuiet = performance.now() - bodiesTaken.at > PACED_QUIET_MS;
+			const limit = credit.on ? PACED_AHEAD_CREDITED : PACED_AHEAD;
+			while (!over && heldHead < held.length) {
+				if (isQuiet) start = delivered - bodiesTaken.bytes;
+				else if (delivered - bodiesTaken.bytes - start >= limit) break;
+				const packet = held[heldHead];
+				held[heldHead++] = undefined!;
+				if (heldHead === held.length) {
+					held.length = 0;
+					heldHead = 0;
+				}
+				hand(packet);
+			}
+		}
+		const empty = heldHead === held.length;
+		if (!over && (untold >= TOOK_STEP || (empty && untold))) {
 			try {
 				port.postMessage({ took: untold });
 			} catch {
@@ -105,7 +111,7 @@ export function paceRider(
 			}
 			untold = 0;
 		}
-		if (over || !held.length) bodiesTaken.waiters.delete(pass);
+		if (over || empty) bodiesTaken.waiters.delete(pass);
 		else {
 			bodiesTaken.waiters.add(pass);
 			quiet = setTimeout(pass, PACED_QUIET_MS);
@@ -114,16 +120,20 @@ export function paceRider(
 	return {
 		take(packets) {
 			if (over) return;
-			for (const packet of packets) {
-				const bytes = new Uint8Array(packet, 0, Math.min(5, packet.byteLength));
-				const id = bytes.length === 5 ? streamOf(bytes) : 0;
-				// (its first on stream 0: the relay's INFO, or a v1 relay's CONTINUE)
-				if (!id && bytes.length === 5)
-					credit.fromServer(new Uint8Array(packet));
-				if (id && udp.has(id)) {
-					if (bytes[0] === CLOSE) udp.delete(id);
-					hand(packet);
-				} else held.push(packet);
+			for (let i = 0; i < packets.length; i++) {
+				const packet = packets[i];
+				if (packet.byteLength >= 5) {
+					const bytes = new Uint8Array(packet, 0, 5);
+					const id = streamOf(bytes);
+					// (its first on stream 0: the relay's INFO, or a v1 relay's CONTINUE)
+					if (!id) credit.fromServer(new Uint8Array(packet));
+					else if (udp.size && udp.has(id)) {
+						if (bytes[0] === CLOSE) udp.delete(id);
+						hand(packet);
+						continue;
+					}
+				}
+				held.push(packet);
 			}
 			pass();
 		},
@@ -140,8 +150,13 @@ export function paceRider(
 			credit.end();
 			clearTimeout(quiet);
 			bodiesTaken.waiters.delete(pass);
-			const rest = held.splice(0);
-			if (handing) for (const packet of rest) enqueue(packet);
+			for (let i = heldHead; i < held.length; i++) {
+				const packet = held[i];
+				held[i] = undefined!;
+				if (handing) enqueue(packet);
+			}
+			held.length = 0;
+			heldHead = 0;
 		},
 	};
 }

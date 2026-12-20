@@ -19,6 +19,8 @@ type PostTask = (
 const scheduler = (globalThis as { scheduler?: { postTask?: PostTask } })
 	.scheduler;
 
+const BACKGROUND_TASK = { priority: 'background' } as const;
+
 export interface BatchOptions {
 	/**
 	 * Post once the thread has nothing else to run (a background task)
@@ -39,6 +41,7 @@ export class PacketBatch {
 	#scheduled = false;
 	#idle: boolean;
 	#max: number;
+	#onFlush = () => this.flush();
 
 	/** `post`: sends a batch, its buffers transferred */
 	constructor(
@@ -57,11 +60,8 @@ export class PacketBatch {
 		if (this.#bytes >= this.#max) this.flush();
 		else if (!this.#scheduled) {
 			this.#scheduled = true;
-			if (this.#idle)
-				void scheduler!.postTask!(() => this.flush(), {
-					priority: 'background',
-				});
-			else setTimeout(() => this.flush(), 0);
+			if (this.#idle) void scheduler!.postTask!(this.#onFlush, BACKGROUND_TASK);
+			else setTimeout(this.#onFlush, 0);
 		}
 	}
 
@@ -113,16 +113,18 @@ export function wispFeed(enqueue: (packet: ArrayBuffer) => void): {
 	const fed = new Set<number>();
 	let waiting: ArrayBuffer[] = [];
 	let scheduled = false;
+	const drain = () => {
+		scheduled = false;
+		fed.clear();
+		if (!waiting.length) return;
+		const held = waiting;
+		waiting = [];
+		for (let i = 0; i < held.length; i++) push(held[i]);
+	};
 	const later = () => {
 		if (scheduled) return;
 		scheduled = true;
-		setTimeout(() => {
-			scheduled = false;
-			fed.clear();
-			const held = waiting;
-			waiting = [];
-			for (const packet of held) push(packet);
-		}, 0);
+		setTimeout(drain, 0);
 	};
 	const push = (packet: ArrayBuffer) => {
 		if (waiting.length) {
@@ -131,25 +133,32 @@ export function wispFeed(enqueue: (packet: ArrayBuffer) => void): {
 		}
 		if (packet.byteLength >= 5) {
 			const bytes = new Uint8Array(packet, 0, 5);
-			const id =
-				(bytes[1] | (bytes[2] << 8) | (bytes[3] << 16) | (bytes[4] << 24)) >>>
-				0;
-			if (id !== 0 && bytes[0] === CLOSE && fed.has(id)) {
-				waiting.push(packet);
-				later();
-				return;
-			}
-			if (id !== 0 && bytes[0] === DATA) {
-				fed.add(id);
-				later();
+			const type = bytes[0];
+			if (type === DATA || (type === CLOSE && fed.size)) {
+				const id =
+					(bytes[1] | (bytes[2] << 8) | (bytes[3] << 16) | (bytes[4] << 24)) >>>
+					0;
+				if (id !== 0) {
+					if (type === CLOSE) {
+						if (fed.has(id)) {
+							waiting.push(packet);
+							later();
+							return;
+						}
+					} else {
+						fed.add(id);
+						later();
+					}
+				}
 			}
 		}
 		enqueue(packet);
 	};
 	const flush = () => {
+		if (!waiting.length) return;
 		const held = waiting;
 		waiting = [];
-		for (const packet of held) enqueue(packet);
+		for (let i = 0; i < held.length; i++) enqueue(held[i]);
 	};
 	return { push, flush };
 }
