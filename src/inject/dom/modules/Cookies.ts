@@ -22,6 +22,8 @@ import { hold, onLeave, othersHold, StampStore } from '../stampHolders';
 import SyncModule, { BEACON_QUOTA, WRITE_BUDGET } from './Sync';
 
 const publicSuffix = (host: string) => getPublicSuffix(host);
+const TURN_PREFIX = `${JAR_TURN_COOKIE}=`;
+const EMPTY: unknown[] = [];
 
 /**
  * the key the documents of `host`'s site bump when they change its cookies:
@@ -309,10 +311,10 @@ export class CookiesModule extends Module<DocumentClient> {
 				Reflect.apply(
 					this.cookieDescriptor.get!,
 					this.client.global.document,
-					[],
+					EMPTY,
 				),
 			);
-			const at = real.indexOf(`${JAR_TURN_COOKIE}=`);
+			const at = real.indexOf(TURN_PREFIX);
 			if (at === -1) return '';
 			const end = real.indexOf(';', at);
 			return real.slice(at, end === -1 ? undefined : end);
@@ -516,7 +518,7 @@ export class CookiesModule extends Module<DocumentClient> {
 	#cookieAverse(that: unknown): boolean {
 		if (!this.#defaultView) return false;
 		try {
-			return Reflect.apply(this.#defaultView, that, []) === null;
+			return Reflect.apply(this.#defaultView, that, EMPTY) === null;
 		} catch (error) {
 			return false;
 		}
@@ -588,6 +590,7 @@ export class CookiesModule extends Module<DocumentClient> {
 	}
 	/** `list` with the writes the jar may not have yet, in the order made */
 	#withUnsettled(list: JarCookie[]): JarCookie[] {
+		if (!this.#unsettled.size) return list;
 		const now = Date.now();
 		for (const { cookie } of [...this.#unsettled.values()].sort(
 			(a, b) => a.seq - b.seq,
@@ -691,7 +694,7 @@ export class CookiesModule extends Module<DocumentClient> {
 		// shares its view with the document that made it, which hears.)
 		if (
 			(global as unknown) !== globalThis &&
-			(Reflect.apply(nativeParent, global, []) as unknown) === global
+			(Reflect.apply(nativeParent, global, EMPTY) as unknown) === global
 		) {
 			const gone = () => {
 				const view = this.#view;
@@ -744,7 +747,8 @@ export class CookiesModule extends Module<DocumentClient> {
 			get: proxyModule.wrapFunction(
 				this.cookieDescriptor.get!,
 				(target, that) => {
-					if (this.#cookieAverse(that)) return Reflect.apply(target, that, []);
+					if (this.#cookieAverse(that))
+						return Reflect.apply(target, that, EMPTY);
 					invokeGlobal(that, global.document);
 					if (client.cookieAverse) return '';
 					return this.pageCookies;

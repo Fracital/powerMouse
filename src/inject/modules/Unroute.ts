@@ -31,6 +31,10 @@ import ResourceBufferModule from './ResourceBuffer';
  */
 let lastClient: Client | undefined;
 let lastOrigin = '';
+let lastDirectory: string | undefined;
+let lastRouted = '';
+let lastScope: string | undefined;
+let lastScoped = '';
 
 const proxyOrigin = (client: Client) => {
 	if (client === lastClient) return lastOrigin;
@@ -44,13 +48,21 @@ const proxyOrigin = (client: Client) => {
 	if (origin !== 'null') {
 		lastClient = client;
 		lastOrigin = origin;
+		lastDirectory = lastScope = undefined;
 	}
 	return origin;
 };
 
 /** the proxy-origin prefix every route of this context starts with */
 export function routedPrefix(client: Client): string {
-	return `${proxyOrigin(client)}${client.directory}`;
+	const origin = proxyOrigin(client);
+	const directory = client.directory;
+	if (client !== lastClient) return origin + directory;
+	if (directory !== lastDirectory) {
+		lastDirectory = directory;
+		lastRouted = origin + directory;
+	}
+	return lastRouted;
 }
 
 /**
@@ -58,7 +70,14 @@ export function routedPrefix(client: Client): string {
  * the proxy's own files (the inject bundles) are served from.
  */
 export function scopePrefix(client: Client): string {
-	return `${proxyOrigin(client)}${client.scope}`;
+	const origin = proxyOrigin(client);
+	const scope = client.scope;
+	if (client !== lastClient) return origin + scope;
+	if (scope !== lastScope) {
+		lastScope = scope;
+		lastScoped = origin + scope;
+	}
+	return lastScoped;
 }
 
 /**
@@ -86,7 +105,10 @@ export function unrouteURL(client: Client, url: string): string | null {
 		const scope = scopePrefix(client);
 		if (!url.startsWith(scope)) return url;
 		// a link's route (src/visited.ts) stands for its URL
-		if (url.startsWith(`${scope}${LINK_SEGMENT}/`))
+		if (
+			url.startsWith(LINK_SEGMENT, scope.length) &&
+			url.charCodeAt(scope.length + LINK_SEGMENT.length) === 47
+		)
 			return (
 				linkRouteURL(
 					url.slice(scope.length + LINK_SEGMENT.length + 1),
@@ -106,7 +128,7 @@ export function unrouteURL(client: Client, url: string): string | null {
 		const real = parseRoutedURL(url, client.codec, prefix).url.toString();
 		// a url() the CSS rewriter routed keeps the page's token after
 		// `#url(` (src/cssURLs.ts): the URL's own fragment is the token's
-		const token = originalOf(url);
+		const token = url.indexOf('#') !== -1 ? originalOf(url) : null;
 		return token ? beforeFragment(real) + fragmentOf(token.url) : real;
 	} catch (error) {
 		return null;
