@@ -32,6 +32,23 @@ import {
 	PASSKEYS_FACTORY,
 } from './version';
 
+const LT_RE = /</g;
+const NONCE_STRIP_RE = /[^\w+/=-]/g;
+const GAP_TEXT_RE = /[<\u007f-￿]/g;
+let libraryDecls = '';
+
+function safeJson(value: unknown): string {
+	const json = JSON.stringify(value);
+	return json.includes('<') ? json.replace(LT_RE, '\\u003c') : json;
+}
+
+function escapeGapText(value: string): string {
+	return JSON.stringify(value).replace(
+		GAP_TEXT_RE,
+		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+	);
+}
+
 /**
  * The shell's first script (src/gapView.ts), for a document of `url` (its
  * real URL) whose referrer is `referrer` ('' for none, and for one its
@@ -39,13 +56,10 @@ import {
  * which is the page's
  */
 export function gapView(url: URL, referrer: string): string {
-	const href = url.href.split('#')[0];
-	const text = (value: string) =>
-		JSON.stringify(value).replace(
-			/[<\u007f-￿]/g,
-			(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
-		);
-	return `(()=>{const d=document,u=${text(href)},r=${text(referrer)},h=${text(url.hostname)},g=(v)=>({get:v,configurable:true}),f=()=>{const l=location.href,i=l.indexOf("#");return i<0?u:u+l.slice(i)},n=Object.getOwnPropertyDescriptor(Document.prototype,"domain");Object.defineProperties(d,{URL:g(f),documentURI:g(f),baseURI:g(f),referrer:g(()=>r),domain:{get:()=>h,set:(v)=>n.set.call(d,v),configurable:true}})})()`;
+	const rawHref = url.href;
+	const hash = rawHref.indexOf('#');
+	const href = hash < 0 ? rawHref : rawHref.slice(0, hash);
+	return `(()=>{const d=document,u=${escapeGapText(href)},r=${escapeGapText(referrer)},h=${escapeGapText(url.hostname)},g=(v)=>({get:v,configurable:true}),f=()=>{const l=location.href,i=l.indexOf("#");return i<0?u:u+l.slice(i)},n=Object.getOwnPropertyDescriptor(Document.prototype,"domain");Object.defineProperties(d,{URL:g(f),documentURI:g(f),baseURI:g(f),referrer:g(()=>r),domain:{get:()=>h,set:(v)=>n.set.call(d,v),configurable:true}})})()`;
 }
 
 /**
@@ -74,7 +88,7 @@ export function referred(
 ): string {
 	if (!referrer) return '';
 	// a URL's query may hold `<`: never let it close the shell's script
-	const info = JSON.stringify(referrer).replace(/</g, '\\u003c');
+	const info = safeJson(referrer);
 	return `\t${client}.setReferrer(document, ${info});`;
 }
 
@@ -111,7 +125,7 @@ export function reportEndpoints(
 	facts: ScriptFacts | undefined,
 ): string {
 	if (!facts?.reportTo) return '';
-	return `\n\t${client}.reportTo = ${JSON.stringify(facts.reportTo).replace(/</g, '\\u003c')};`;
+	return `\n\t${client}.reportTo = ${safeJson(facts.reportTo)};`;
 }
 
 /**
@@ -140,7 +154,7 @@ export function policyTexts(
 	policies: PolicyText[] | undefined,
 ): string {
 	if (!policies?.length) return '';
-	return `\t${client}.policyTexts = ${JSON.stringify(policies).replace(/</g, '\\u003c')};\n`;
+	return `\t${client}.policyTexts = ${safeJson(policies)};\n`;
 }
 
 /**
@@ -163,9 +177,11 @@ export function syncXHR(client: string, blocked: boolean | undefined): string {
  * (one the browser kept across an update) goes on asking the list.
  */
 export function sited(client: string, sites: SiteFacts[] | undefined): string {
+	const list = sites ?? providedShell().sites;
+	if (!list?.length) return '';
 	let text = '';
-	for (const facts of sites ?? providedShell().sites ?? [])
-		text += `	${client}.learnSites?.(${JSON.stringify(facts).replace(/</g, '\\u003c')});\n`;
+	for (const facts of list)
+		text += `	${client}.learnSites?.(${safeJson(facts)});\n`;
 	return text;
 }
 
@@ -350,11 +366,13 @@ function shell(
 	syncXHRBlocked ??= provided.syncXHRBlocked;
 	nonce ??= facts?.nonce;
 	const names = helperNames(config);
-	const markupKey = JSON.stringify(SHELL_MARKUP);
+	const clientKey = JSON.stringify(names.client);
+	const markupKey =
+		streamed && stream === undefined ? JSON.stringify(SHELL_MARKUP) : '';
 	const markup = () => escapeText(JSON.stringify(script));
 	const controlled =
 		(control
-			? `globalThis[${JSON.stringify(SW_CONTROL)}] = ${JSON.stringify(control).replace(/</g, '\\u003c')};\n\t`
+			? `globalThis[${JSON.stringify(SW_CONTROL)}] = ${safeJson(control)};\n\t`
 			: '') + scriptFacts(facts);
 	// the blocker's cosmetic rules and scriptlets, handed to the client before
 	// the markup: the scriptlets run before the page's first script, the
@@ -365,14 +383,14 @@ function shell(
 			adblock.procedural.length ||
 			adblock.script ||
 			!adblock.generichide)
-			? `\n\t${names.client}.adblock(${JSON.stringify(adblock).replace(/</g, '\\u003c')});\n`
+			? `\n\t${names.client}.adblock(${safeJson(adblock)});\n`
 			: '';
 	const inject = (
 		prewritten?: Prewritten | null,
-	) => `if (!(${JSON.stringify(names.client)} in globalThis) && typeof globalThis.createClient !== 'function') {
+	) => `if (!(${clientKey} in globalThis) && typeof globalThis.createClient !== 'function') {
 	document.write("Stomp bundle did not load. See devtools output for more information.");
 ${leftKept(names.client, url)}} else {
-	${controlled}if (!(${JSON.stringify(names.client)} in globalThis))
+	${controlled}if (!(${clientKey} in globalThis))
 		createClient(${JSON.stringify(config)}, ${JSON.stringify(url.codec.key)});
 	else {
 		delete globalThis.createClient;
@@ -385,7 +403,7 @@ ${leftKept(names.client, url)}} else {
 	}${keptFacts(names.client, facts)}${reportEndpoints(names.client, facts)}${marked(names.client, url)}${
 		clientId
 			? `
-	${names.client}.servedClient = ${JSON.stringify(clientId).replace(/</g, '\\u003c')};`
+	${names.client}.servedClient = ${safeJson(clientId)};`
 			: ''
 	}
 
@@ -407,7 +425,7 @@ ${sited(names.client, sites)}${referred(names.client, referrer)}${policyTexts(na
 	}${
 		onionLocation
 			? `
-	${names.client}.onionLocation = ${JSON.stringify(onionLocation).replace(/</g, '\\u003c')};`
+	${names.client}.onionLocation = ${safeJson(onionLocation)};`
 			: ''
 	}
 	if (!${names.client}.applied) try {
@@ -421,7 +439,7 @@ ${blocked}
 	try {
 		${
 			stream !== undefined
-				? `${names.client}.loadHTMLStream(${JSON.stringify(stream).replace(/</g, '\\u003c')}`
+				? `${names.client}.loadHTMLStream(${safeJson(stream)}`
 				: `${names.client}.loadHTML(${
 						streamed
 							? `(() => { const markup = globalThis[${markupKey}]; delete globalThis[${markupKey}]; return markup; })()`
@@ -441,14 +459,16 @@ ${blocked}
 	}
 }`;
 
-	const attribute = nonce ? ` nonce="${nonce.replace(/[^\w+/=-]/g, '')}"` : '';
+	const attribute = nonce
+		? ` nonce="${nonce.replace(NONCE_STRIP_RE, '')}"`
+		: '';
 	// the scripts that load by URL carry the nonce only where no policy lets
 	// them through by it (ScriptFacts.loadsByNonce), or where the nonce is a
 	// sandbox's (no allow-scripts), which lets nothing else through
 	const loading =
 		facts?.nonce === nonce && !facts?.loadsByNonce ? '' : attribute;
 	const baseScript = base
-		? `<script${attribute}>globalThis[${JSON.stringify(WORKER_BASE)}] = ${JSON.stringify(url.toString()).replace(/</g, '\\u003c')};</script>`
+		? `<script${attribute}>globalThis[${JSON.stringify(WORKER_BASE)}] = ${safeJson(url.toString())};</script>`
 		: '';
 	const kept =
 		streamed && stream === undefined
@@ -494,18 +514,20 @@ export function libraryScripts(
 	/** what the script that loads the file carries */
 	loading = attribute,
 ) {
-	// the file assigns the light library's factory, and the document bundle's
-	// deferred statements' functions, to these names (build.js)
-	const name = [
-		LIGHT_FACTORY,
-		DEFERRED_FACTORY,
-		PASSKEYS_FACTORY,
-		ACTIVATION_FACTORY,
-	]
-		.map(
-			(factory) =>
-				`Reflect.defineProperty(globalThis, ${JSON.stringify(factory)}, { writable: true, configurable: true });`,
-		)
-		.join('');
-	return `<script${attribute}>${name}</script><script${loading} src="${rewriterLibJS(url, config)}"></script>`;
+	if (!libraryDecls) {
+		// the file assigns the light library's factory, and the document bundle's
+		// deferred statements' functions, to these names (build.js)
+		libraryDecls = [
+			LIGHT_FACTORY,
+			DEFERRED_FACTORY,
+			PASSKEYS_FACTORY,
+			ACTIVATION_FACTORY,
+		]
+			.map(
+				(factory) =>
+					`Reflect.defineProperty(globalThis, ${JSON.stringify(factory)}, { writable: true, configurable: true });`,
+			)
+			.join('');
+	}
+	return `<script${attribute}>${libraryDecls}</script><script${loading} src="${rewriterLibJS(url, config)}"></script>`;
 }

@@ -121,7 +121,8 @@ export function requestIdentity(
 	};
 }
 
-const utf8 = (text: string) => new TextEncoder().encode(text);
+const encoder = new TextEncoder();
+const utf8 = (text: string) => encoder.encode(text);
 
 /** the Basic Authorization value for `identity`, as UTF-8 */
 function basic({ user, password }: Identity): string {
@@ -132,20 +133,25 @@ function basic({ user, password }: Identity): string {
 }
 
 /** the Digest algorithms Chrome answers, by their lowercase name */
-const ALGORITHMS: Record<string, [string, (text: string) => string]> = {
-	md5: ['MD5', (text) => hex(md5(utf8(text)))],
-	'md5-sess': ['MD5-sess', (text) => hex(md5(utf8(text)))],
+const ALGORITHMS = Object.assign(Object.create(null), {
+	md5: ['MD5', (text: string) => hex(md5(utf8(text)))],
+	'md5-sess': ['MD5-sess', (text: string) => hex(md5(utf8(text)))],
 	'sha-256': ['SHA-256', sha256Hex],
 	'sha-256-sess': ['SHA-256-sess', sha256Hex],
-};
+}) as Record<string, [string, (text: string) => string]>;
 
+const HEX = '0123456789abcdef';
 const hex = (bytes: Uint8Array) => {
 	let text = '';
-	for (const byte of bytes) text += byte.toString(16).padStart(2, '0');
+	for (let i = 0; i < bytes.length; i++) {
+		const byte = bytes[i];
+		text += HEX[byte >> 4] + HEX[byte & 0xf];
+	}
 	return text;
 };
 
-const quote = (text: string) => `"${text.replace(/["\\]/g, '\\$&')}"`;
+const QUOTE_RE = /["\\]/g;
+const quote = (text: string) => `"${text.replace(QUOTE_RE, '\\$&')}"`;
 
 /** a Digest Authorization value for `identity`, as Chrome writes one */
 function digest(
@@ -186,6 +192,14 @@ function qopAuth(qop: string | undefined): boolean {
 	);
 }
 
+const SEP_RE = /[\s,]*/y;
+const TOKEN_RE = /[!#$%&'*+.^_`|~0-9A-Za-z-]+/y;
+const WS_RE = /\s*/y;
+const QUOTED_RE = /"((?:[^"\\]|\\.)*)"?/y;
+const UNESCAPE_RE = /\\(.)/g;
+const UNQUOTED_RE = /[^\s,]*/y;
+const TOKEN68_RE = /\s+[A-Za-z0-9\-._~+/]+=*\s*(?=,|$)/y;
+
 /**
  * The challenges of WWW-Authenticate values (each value may hold several),
  * their schemes lowercase, their auth-params by lowercase name (the first
@@ -198,28 +212,35 @@ function parseChallenges(
 	for (const value of values) {
 		let current: { scheme: string; params: Map<string, string> } | null = null;
 		let i = 0;
-		const take = (pattern: RegExp) => {
-			pattern.lastIndex = i;
-			const match = pattern.exec(value);
-			if (match) i = pattern.lastIndex;
-			return match;
-		};
 		while (i < value.length) {
-			take(/[\s,]*/y);
-			const token = take(/[!#$%&'*+.^_`|~0-9A-Za-z-]+/y);
+			SEP_RE.lastIndex = i;
+			if (SEP_RE.exec(value)) i = SEP_RE.lastIndex;
+			TOKEN_RE.lastIndex = i;
+			const token = TOKEN_RE.exec(value);
 			if (!token) {
 				if (i < value.length) i++;
 				continue;
 			}
+			i = TOKEN_RE.lastIndex;
 			const after = i;
-			take(/\s*/y);
+			WS_RE.lastIndex = i;
+			if (WS_RE.exec(value)) i = WS_RE.lastIndex;
 			if (current && value[i] === '=' && value[i + 1] !== '=') {
 				i++;
-				take(/\s*/y);
-				const quoted = take(/"((?:[^"\\]|\\.)*)"?/y);
-				const text = quoted
-					? quoted[1].replace(/\\(.)/g, '$1')
-					: (take(/[^\s,]*/y)?.[0] ?? '');
+				WS_RE.lastIndex = i;
+				if (WS_RE.exec(value)) i = WS_RE.lastIndex;
+				QUOTED_RE.lastIndex = i;
+				const quoted = QUOTED_RE.exec(value);
+				let text: string;
+				if (quoted) {
+					i = QUOTED_RE.lastIndex;
+					text = quoted[1].replace(UNESCAPE_RE, '$1');
+				} else {
+					UNQUOTED_RE.lastIndex = i;
+					const unquoted = UNQUOTED_RE.exec(value);
+					if (unquoted) i = UNQUOTED_RE.lastIndex;
+					text = unquoted?.[0] ?? '';
+				}
 				const name = token[0].toLowerCase();
 				if (!current.params.has(name)) current.params.set(name, text);
 				continue;
@@ -228,7 +249,8 @@ function parseChallenges(
 			current = { scheme: token[0].toLowerCase(), params: new Map() };
 			challenges.push(current);
 			// a token68 (Negotiate's, NTLM's) is no auth-param
-			take(/\s+[A-Za-z0-9\-._~+/]+=*\s*(?=,|$)/y);
+			TOKEN68_RE.lastIndex = i;
+			if (TOKEN68_RE.exec(value)) i = TOKEN68_RE.lastIndex;
 		}
 	}
 	return challenges;
@@ -284,11 +306,13 @@ function answer(
 
 /** what a request to `url` sends ahead of any challenge, or null */
 export function authorizationAhead(url: URL, method: string): Sent | null {
+	if (!entries.length) return null;
 	const directory = directoryOf(url);
+	const origin = url.origin;
 	let found: Entry | null = null;
 	let longest = -1;
 	for (const entry of entries) {
-		if (entry.origin !== url.origin) continue;
+		if (entry.origin !== origin) continue;
 		for (const path of entry.paths)
 			if (directory.startsWith(path) && path.length > longest) {
 				found = entry;
@@ -348,12 +372,19 @@ interface Answered {
 	body?: ReadableStream | null;
 }
 
-const challengeValues = (response: Answered) =>
-	response.rawHeaders
-		? response.rawHeaders
-				.filter(([name]) => name.toLowerCase() === 'www-authenticate')
-				.map(([, value]) => value)
-		: [response.headers.get('www-authenticate') ?? ''];
+function challengeValues(response: Answered): string[] {
+	const raw = response.rawHeaders;
+	if (!raw) return [response.headers.get('www-authenticate') ?? ''];
+	const values: string[] = [];
+	for (let i = 0; i < raw.length; i++) {
+		const name = raw[i][0];
+		if (name.length === 16 && name.toLowerCase() === 'www-authenticate')
+			values.push(raw[i][1]);
+	}
+	return values;
+}
+
+const ignore = () => {};
 
 /**
  * Answer `response`'s challenges as the browser would, for a request to
@@ -412,7 +443,7 @@ export async function authenticate<R extends Answered>(
 			if (at < 0) return response;
 			next = answer(entries[at].identity, challenge, method, url, 1, false);
 		}
-		await response.body?.cancel().catch(() => {});
+		await response.body?.cancel().catch(ignore);
 		sent = next;
 		answered = challenge;
 		response = await send(next.authorization);
@@ -437,7 +468,10 @@ export function refused(response: Answered, url: URL) {
  * too, measured in Chrome 159)
  */
 export function forgetAuthorizations(matches?: (host: string) => boolean) {
+	if (!matches) {
+		entries.length = 0;
+		return;
+	}
 	for (let i = entries.length - 1; i >= 0; i--)
-		if (!matches || matches(new URL(entries[i].origin).hostname))
-			entries.splice(i, 1);
+		if (matches(new URL(entries[i].origin).hostname)) entries.splice(i, 1);
 }
