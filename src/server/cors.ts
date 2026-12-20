@@ -110,14 +110,15 @@ export function corsCheck(
 
 /** an HTTP token (https://httpwg.org/specs/rfc9110.html#tokens) */
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const EMPTY_STRINGS: string[] = [];
 
 /** a comma list header as its trimmed, non-empty items */
 function list(value: string | null): string[] {
-	if (!value) return [];
+	if (!value) return EMPTY_STRINGS;
 	let comma = value.indexOf(',');
 	if (comma === -1) {
 		const t = value.trim();
-		return t ? [t] : [];
+		return t ? [t] : EMPTY_STRINGS;
 	}
 	const out: string[] = [];
 	let start = 0;
@@ -244,7 +245,7 @@ export function preflightCached(
 	const key = preflightKey(origin, url, credentials, partition);
 	const entry = preflights.get(key);
 	if (!entry) return false;
-	if (entry.expires <= Date.now()) {
+	if (entry.expires <= performance.now()) {
 		preflights.delete(key);
 		return false;
 	}
@@ -262,6 +263,8 @@ export function preflightCached(
 		)
 			return false;
 	}
+	preflights.delete(key);
+	preflights.set(key, entry);
 	return true;
 }
 
@@ -285,24 +288,29 @@ export function preflightAllows(
 	const names = list(response.headers.get('access-control-allow-headers'));
 	// a list with an item that is no token is no answer at all (Chrome's
 	// "invalid Access-Control-Allow-Methods/Headers in preflight response")
-	for (let i = 0; i < methods.length; i++)
-		if (!TOKEN.test(methods[i])) return false;
+	const methodSet = new Set<string>();
+	for (let i = 0; i < methods.length; i++) {
+		const m = methods[i];
+		if (!TOKEN.test(m)) return false;
+		methodSet.add(m);
+	}
+	const headerSet = new Set<string>();
 	for (let i = 0; i < names.length; i++) {
 		const lower = names[i].toLowerCase();
 		if (!TOKEN.test(lower)) return false;
-		names[i] = lower;
+		headerSet.add(lower);
 	}
-	const anyMethod = methods.includes('*');
-	const anyHeader = names.includes('*');
+	const anyMethod = methodSet.has('*');
+	const anyHeader = headerSet.has('*');
 	if (
 		!isSimpleMethod(method) &&
-		!methods.includes(method) &&
+		!methodSet.has(method) &&
 		!(anyMethod && !credentials)
 	)
 		return false;
 	for (const name of unsafe)
 		if (
-			!names.includes(name) &&
+			!headerSet.has(name) &&
 			!(anyHeader && !credentials && name !== 'authorization')
 		)
 			return false;
@@ -314,20 +322,22 @@ export function preflightAllows(
 	if (seconds > 0) {
 		const key = preflightKey(origin, url, credentials, partition);
 		const existing = preflights.get(key);
-		const now = Date.now();
+		const now = performance.now();
 		const live = existing && existing.expires > now ? existing : undefined;
 		if (existing) preflights.delete(key);
-		else if (preflights.size >= PREFLIGHT_KEPT)
-			preflights.delete(preflights.keys().next().value!);
-		const mergedMethods = live ? new Set(live.methods) : new Set<string>();
-		for (let i = 0; i < methods.length; i++) mergedMethods.add(methods[i]);
-		const mergedHeaders = live ? new Set(live.headers) : new Set<string>();
-		for (let i = 0; i < names.length; i++) mergedHeaders.add(names[i]);
+		else if (preflights.size >= PREFLIGHT_KEPT) {
+			const oldest = preflights.keys().next().value;
+			if (oldest !== undefined) preflights.delete(oldest);
+		}
+		if (live) {
+			for (const m of live.methods) methodSet.add(m);
+			for (const h of live.headers) headerSet.add(h);
+		}
 		preflights.set(key, {
 			expires: now + seconds * 1000,
-			methods: mergedMethods,
+			methods: methodSet,
 			anyMethod: anyMethod || !!live?.anyMethod,
-			headers: mergedHeaders,
+			headers: headerSet,
 			anyHeader: anyHeader || !!live?.anyHeader,
 		});
 	}

@@ -38,6 +38,25 @@ const served = new Map<string, Served>();
 const KEPT = 512;
 const BLOCKED_DEST_RE = /(?:^|,)\s*blocked-destinations=\(([^)]*)\)/;
 const WS_RE = /\s+/;
+const META_CSP_HINT_RE = /content-security-policy/i;
+const BODY_TAG_RE = /<body[\s>]/i;
+const META_TAG_RE = /<meta\b[^>]*>/gi;
+const META_CSP_EQUIV_RE =
+	/http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i;
+const META_CONTENT_RE = /content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const ENTITY_RE = /&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/gi;
+const ENTITY_MAP: Record<string, string> = Object.assign(Object.create(null), {
+	quot: '"',
+	amp: '&',
+	apos: "'",
+	lt: '<',
+	gt: '>',
+});
+const ignore = () => {};
+const FRAME_DIRECTIVES = ['form-action', 'frame-src'];
+const FORM_DIRECTIVES = ['form-action'];
+const KEYWORD_SOURCE_RE = /^'(?!nonce-|sha)/i;
+const KNOWN_XFO = ['deny', 'allowall', 'sameorigin'];
 
 const withoutHash = (url: string) => {
 	const hash = url.indexOf('#');
@@ -46,7 +65,10 @@ const withoutHash = (url: string) => {
 
 function remember(key: string, value: Served) {
 	served.delete(key);
-	if (served.size >= KEPT) served.delete(served.keys().next().value!);
+	if (served.size >= KEPT) {
+		const oldest = served.keys().next().value;
+		if (oldest !== undefined) served.delete(oldest);
+	}
 	served.set(key, value);
 }
 
@@ -387,13 +409,13 @@ export function refusingPolicies(
  * elements in its head, as the browser applies them when it parses them
  */
 export function metaPolicies(markup: string): Policy[] {
-	const body = markup.search(/<body[\s>]/i);
+	if (!META_CSP_HINT_RE.test(markup)) return [];
+	const body = markup.search(BODY_TAG_RE);
 	const head = body === -1 ? markup : markup.slice(0, body);
 	const policies: Policy[] = [];
-	for (const [tag] of head.matchAll(/<meta\b[^>]*>/gi)) {
-		if (!/http-equiv\s*=\s*["']?content-security-policy["'\s>/]/i.test(tag))
-			continue;
-		const content = /content\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+	for (const [tag] of head.matchAll(META_TAG_RE)) {
+		if (!META_CSP_EQUIV_RE.test(tag)) continue;
+		const content = META_CONTENT_RE.exec(tag);
 		const value = content?.[2] ?? content?.[3] ?? content?.[4];
 		if (value !== undefined)
 			policies.push(...parsePolicies(decodeEntities(value), 'enforce', 'meta'));
@@ -403,22 +425,23 @@ export function metaPolicies(markup: string): Policy[] {
 
 /** the character references an attribute value of a policy may hold */
 function decodeEntities(value: string): string {
-	return value.replace(
-		/&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/gi,
-		(_, ref: string) => {
-			const lower = ref.toLowerCase();
-			if (lower.startsWith('#x'))
-				return String.fromCodePoint(parseInt(lower.slice(2), 16));
-			if (lower.startsWith('#'))
-				return String.fromCodePoint(Number(lower.slice(1)));
-			return (
-				{ quot: '"', amp: '&', apos: "'", lt: '<', gt: '>' } as Record<
-					string,
-					string
-				>
-			)[lower];
-		},
-	);
+	if (!value.includes('&')) return value;
+	return value.replace(ENTITY_RE, (_, ref: string) => {
+		const lower = ref.toLowerCase();
+		if (lower.startsWith('#x')) {
+			const cp = parseInt(lower.slice(2), 16);
+			return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff
+				? String.fromCodePoint(cp)
+				: '\uFFFD';
+		}
+		if (lower.startsWith('#')) {
+			const cp = Number(lower.slice(1));
+			return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff
+				? String.fromCodePoint(cp)
+				: '\uFFFD';
+		}
+		return ENTITY_MAP[lower];
+	});
 }
 
 declare const clients: Clients | undefined;
@@ -464,9 +487,7 @@ export function hopRefusal(
 	first: string,
 	report = true,
 ): string | null {
-	for (const directive of frame
-		? ['form-action', 'frame-src']
-		: ['form-action']) {
+	for (const directive of frame ? FRAME_DIRECTIVES : FORM_DIRECTIVES) {
 		const refusing = chain.policies.filter(
 			({ policy }) => hopRefusals([policy], directive, url).length,
 		);
@@ -474,7 +495,7 @@ export function hopRefusal(
 			return directive === 'form-action' ? REFUSED_URL : namedRefusal(url.href);
 		if (!report) continue;
 		for (const { policy, client, parent } of refusing) {
-			let blocked = url.href.replace(/#.*$/s, '');
+			let blocked = withoutHash(url.href);
 			try {
 				if (
 					directive === 'frame-src' &&
@@ -486,10 +507,10 @@ export function hopRefusal(
 			}
 			// (a form's report names the chain's first URL)
 			postReport(client, directive, url, [
-				directive === 'form-action' ? first.replace(/#.*$/s, '') : blocked,
+				directive === 'form-action' ? withoutHash(first) : blocked,
 				directive === 'frame-src' ? 2 : 1,
 				parent,
-			]);
+			]).catch(ignore);
 		}
 	}
 	return null;
@@ -497,7 +518,7 @@ export function hopRefusal(
 
 /** a source the way two lists are compared: a keyword in lower case */
 const sourceToken = (source: string) =>
-	/^'(?!nonce-|sha)/i.test(source) ? source.toLowerCase() : source;
+	KEYWORD_SOURCE_RE.test(source) ? source.toLowerCase() : source;
 
 /**
  * CSP Embedded Enforcement: what a frame's document whose response has
@@ -572,11 +593,15 @@ export function refusesAncestors(
 	if (framed) return false;
 	const raw = headers.get('x-frame-options');
 	if (raw === null) return false;
+	if (!raw.includes(',')) {
+		const single = raw.trim().toLowerCase();
+		if (single === 'deny') return true;
+		return single === 'sameorigin' && ancestors.some((o) => o !== url.origin);
+	}
 	const values = new Set(
 		raw.split(',').map((value) => value.trim().toLowerCase()),
 	);
-	const known = ['deny', 'allowall', 'sameorigin'];
-	if (values.size > 1) return known.some((value) => values.has(value));
+	if (values.size > 1) return KNOWN_XFO.some((value) => values.has(value));
 	if (values.has('deny')) return true;
 	return values.has('sameorigin') && ancestors.some((o) => o !== url.origin);
 }
