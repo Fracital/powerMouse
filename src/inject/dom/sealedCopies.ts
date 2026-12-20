@@ -50,6 +50,15 @@ const MINT_MS = 3_000;
 /** how long the prober is kept with nothing to ask */
 const PROBER_IDLE_MS = 5_000;
 
+const EMPTY: [] = [];
+const JS_BLOB_TYPE = { type: 'text/javascript' } as const;
+const EMPTY_BLOB_PARTS: [string] = [''];
+const NO_REFUSALS = { worker: false, fetch: false } as const;
+
+const returnTrue = () => true;
+const returnFalse = () => false;
+const returnNull = () => null;
+
 interface Batch {
 	worker: Worker;
 	opened: number;
@@ -76,11 +85,15 @@ let source: string | null = null;
 let blobRefused = false;
 
 function fail(from: Batch) {
+	if (!from.waiting.size) return;
 	for (const settle of from.waiting.values()) settle(null);
 	from.waiting.clear();
 }
 
-function mint(from: Batch, blob: Blob): Promise<string | null> {
+function askWorker(
+	from: Batch,
+	payload: Blob | string,
+): Promise<string | null> {
 	return new Promise((resolve) => {
 		const id = from.next++;
 		from.waiting.set(id, resolve);
@@ -88,7 +101,7 @@ function mint(from: Batch, blob: Blob): Promise<string | null> {
 			if (from.waiting.delete(id)) resolve(null);
 		}, MINT_MS);
 		try {
-			Reflect.apply(held!.post, from.worker, [[id, blob]]);
+			Reflect.apply(held!.post, from.worker, [[id, payload]]);
 		} catch (error) {
 			from.waiting.delete(id);
 			resolve(null);
@@ -103,7 +116,7 @@ function open(route: string | null, fromRoute = false): Batch | null {
 		const routed = (fromRoute || blobRefused) && route !== null;
 		if (!routed)
 			source ??= Reflect.apply(taken.createObjectURL, taken.URL, [
-				new taken.Blob([SEALER_SOURCE], { type: 'text/javascript' }),
+				new taken.Blob([SEALER_SOURCE], JS_BLOB_TYPE),
 			]) as string;
 		const worker = new taken.Worker(
 			trustedScriptURL(routed ? route! : source!),
@@ -116,8 +129,10 @@ function open(route: string | null, fromRoute = false): Batch | null {
 			pending: 0,
 			next: 0,
 			waiting: new Map(),
-			sentinel: Promise.resolve(null),
-			dead: new Promise<void>((resolve) => (die = resolve)),
+			sentinel: null as unknown as Promise<string | null>,
+			dead: new Promise<void>((resolve) => {
+				die = () => resolve();
+			}),
 			die,
 			routed,
 			answered: false,
@@ -127,10 +142,15 @@ function open(route: string | null, fromRoute = false): Batch | null {
 			'message',
 			(event: MessageEvent) => {
 				made.answered = true;
-				const data = Reflect.apply(taken.dataOf, event, []) as [number, string];
+				const data = Reflect.apply(taken.dataOf, event, EMPTY) as [
+					number,
+					string,
+				];
 				const settle = made.waiting.get(data[0]);
-				made.waiting.delete(data[0]);
-				settle?.(data[1]);
+				if (settle) {
+					made.waiting.delete(data[0]);
+					settle(data[1]);
+				}
 			},
 		]);
 		Reflect.apply(taken.listen, worker, [
@@ -141,7 +161,7 @@ function open(route: string | null, fromRoute = false): Batch | null {
 				fail(made);
 			},
 		]);
-		made.sentinel = mint(made, new taken.Blob(['']));
+		made.sentinel = askWorker(made, new taken.Blob(EMPTY_BLOB_PARTS));
 		return made;
 	} catch (error) {
 		return null;
@@ -161,7 +181,7 @@ function endProber(ended: Batch) {
 	ended.closed = true;
 	if (prober === ended) prober = null;
 	try {
-		Reflect.apply(held!.terminate, ended.worker, []);
+		Reflect.apply(held!.terminate, ended.worker, EMPTY);
 	} catch (error) {
 		// gone already
 	}
@@ -198,19 +218,7 @@ async function probe(
 ): Promise<boolean | null> {
 	const asked = proberFor(route, fromRoute);
 	if (!asked) return null;
-	const answer = await new Promise<string | null>((resolve) => {
-		const id = asked.next++;
-		asked.waiting.set(id, resolve);
-		held!.setTimeout(() => {
-			if (asked.waiting.delete(id)) resolve(null);
-		}, MINT_MS);
-		try {
-			Reflect.apply(held!.post, asked.worker, [[id, url]]);
-		} catch (error) {
-			asked.waiting.delete(id);
-			resolve(null);
-		}
-	});
+	const answer = await askWorker(asked, url);
 	return answer === null ? null : answer === '1';
 }
 
@@ -228,7 +236,7 @@ async function close(
 	if (batch === ended) batch = null;
 	const sentinel = await ended.sentinel;
 	try {
-		Reflect.apply(held!.terminate, ended.worker, []);
+		Reflect.apply(held!.terminate, ended.worker, EMPTY);
 	} catch (error) {
 		// gone already
 	}
@@ -239,10 +247,7 @@ async function close(
 			// no worker to ask: this realm's own fetch, which the console
 			// reports when it fails (one the policy refuses is not made)
 			if (alive === null && !fetchRefused)
-				alive = await fetch(sentinel).then(
-					() => true,
-					() => false,
-				);
+				alive = await fetch(sentinel).then(returnTrue, returnFalse);
 			if (alive !== true) break;
 			await new Promise((resolve) => held!.setTimeout(resolve, 1));
 		}
@@ -264,10 +269,10 @@ export async function sealedURL(
 	prime: (url: string) => Promise<boolean>,
 	route: string | null = null,
 	/** what the document's own policy refuses of blob: URLs (src/csp.ts): a worker, a fetch */
-	refuses: { worker: boolean; fetch: boolean } = {
-		worker: false,
-		fetch: false,
-	},
+	refuses: {
+		readonly worker: boolean;
+		readonly fetch: boolean;
+	} = NO_REFUSALS,
 ): Promise<string | null> {
 	held = natives;
 	// a refusal the page's policy makes would show the page a violation:
@@ -286,14 +291,14 @@ export async function sealedURL(
 		if (!mine) return null;
 		mine.pending++;
 		let made: string | null = null;
-		const url = await mint(mine, blob)
+		const url = await askWorker(mine, blob)
 			.then(async (minted) => {
 				made = minted;
 				return minted !== null && (await prime(minted)) ? minted : null;
 			})
-			.catch(() => null);
+			.catch(returnNull);
 		if (--mine.pending === 0 && !mine.closed)
-			close(mine, route, refuses.fetch).catch(() => mine.die());
+			close(mine, route, refuses.fetch).catch(mine.die);
 		await mine.dead;
 		// refused: once more, from the route (a routed worker is not refused again)
 		if (made !== null || !mine.refused || route === null) return url;

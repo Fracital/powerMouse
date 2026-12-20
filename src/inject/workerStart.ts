@@ -38,6 +38,13 @@ import {
 } from './trusted';
 import { blobOf, PRIVATE_URL_MS, WORKER_LOADED } from './workerBlobs';
 
+const EMPTY: [] = [];
+const ONCE = { once: true } as const;
+const JS_BLOB_TYPE = { type: 'text/javascript' } as const;
+
+const hasQuoted = (message: string, url: string | undefined): boolean =>
+	url !== undefined && message.includes(`'${url}'`);
+
 /**
  * A worker started from a blob: URL (its bootstrap) makes no request for its
  * script, so the service worker cannot see who made it: the request for its
@@ -188,7 +195,7 @@ export function workerURL(
 									'\n',
 								blob!,
 							],
-							{ type: 'text/javascript' },
+							JS_BLOB_TYPE,
 						),
 					),
 				),
@@ -196,40 +203,45 @@ export function workerURL(
 		// the page's script as the bootstrap loads it: routed here (the
 		// load is the bootstrap's own, no code the rewriter sees), and
 		// absolute, as a blob: base resolves no path
-		const routed = (kind: string) =>
-			new URL(
-				routeURL(kind, new StompURL(pageBlobURL(script), moduleClient.url)),
-				scopePrefix(moduleClient),
-			).href;
-		// (a name the page never learns: the client's own, extended)
-		const own = `${moduleClient.names.client}_importScripts`;
-		const bootstrap =
-			base +
-			(isModule
-				? // a static import would run the page's module before this
-					// module's body, which is what loads the client: imported
-					// once the client is in place instead, with the messages
-					// that come meanwhile held for the handlers it sets
-					modifyJS('', moduleClient.url, moduleClient.config, type, preamble) +
-					`\nawait ${moduleClient.names.client}.holdEvents(import(${JSON.stringify(
-						routed('js:genericModule'),
-					)}));` +
-					loaded
-				: // the browser's own importScripts, taken before the inject
-					// hooks it: the page's script is the worker's own, which
-					// its document's policy let start (worker-src), not a
-					// script the worker imports (script-src)
-					`const ${own} = self.importScripts;` +
-					modifyJS('', moduleClient.url, moduleClient.config, type, preamble) +
-					`\n${own}.call(self, ${JSON.stringify(routed('js:worker'))});` +
-					loaded);
+		const scriptRoute = new URL(
+			routeURL(
+				isModule ? 'js:genericModule' : 'js:worker',
+				new StompURL(pageBlobURL(script), moduleClient.url),
+			),
+			scopePrefix(moduleClient),
+		).href;
+		let bootstrap: string;
+		if (isModule) {
+			// a static import would run the page's module before this
+			// module's body, which is what loads the client: imported
+			// once the client is in place instead, with the messages
+			// that come meanwhile held for the handlers it sets
+			bootstrap =
+				base +
+				modifyJS('', moduleClient.url, moduleClient.config, type, preamble) +
+				`\nawait ${moduleClient.names.client}.holdEvents(import(${JSON.stringify(
+					scriptRoute,
+				)}));` +
+				loaded;
+		} else {
+			// (a name the page never learns: the client's own, extended)
+			const own = `${moduleClient.names.client}_importScripts`;
+			// the browser's own importScripts, taken before the inject
+			// hooks it: the page's script is the worker's own, which
+			// its document's policy let start (worker-src), not a
+			// script the worker imports (script-src)
+			bootstrap =
+				base +
+				`const ${own} = self.importScripts;` +
+				modifyJS('', moduleClient.url, moduleClient.config, type, preamble) +
+				`\n${own}.call(self, ${JSON.stringify(scriptRoute)});` +
+				loaded;
+		}
 		// the bootstrap's own blob: URL goes to the browser, so in the
 		// proxy's form (createObjectURL hands the page the page's)
 		return {
 			url: proxyBlobURL(
-				global.URL.createObjectURL(
-					new NativeBlob([bootstrap], { type: 'text/javascript' }),
-				),
+				global.URL.createObjectURL(new NativeBlob([bootstrap], JS_BLOB_TYPE)),
 			),
 			own: lastPrivate,
 		};
@@ -318,7 +330,15 @@ export function watchErrors(
 		'error',
 		(event) => {
 			const message = messageOf(event);
-			const index = located.findIndex((report) => report.message === message);
+			let index = -1;
+			if (located.length) {
+				for (let i = 0; i < located.length; i++) {
+					if (located[i].message === message) {
+						index = i;
+						break;
+					}
+				}
+			}
 			if (index !== -1) {
 				reportedLocations.set(event, located[index]);
 				located.splice(0, index + 1);
@@ -343,9 +363,9 @@ export function watchErrors(
 			// which the worker's own hooks unroute (Unroute): its private
 			// URL comes in the page's form
 			if (
-				![bundle, own, own && pageBlobURL(own)].some(
-					(url) => url !== undefined && message.includes(`'${url}'`),
-				)
+				!hasQuoted(message, bundle) &&
+				!hasQuoted(message, own) &&
+				!hasQuoted(message, own ? pageBlobURL(own) : undefined)
 			)
 				return;
 			// not the page's to see, nor the window's to report
@@ -374,13 +394,14 @@ export function startWorker(
 	const { client, global, listen } = start;
 	const { url, own } = workerURL(start, source, isModuleOptions(args[1]));
 	args[0] = trustedScriptURL(url);
-	const via = blobScript(url) ? controlledWorker() : null;
+	const isBlob = blobScript(url);
+	const via = isBlob ? controlledWorker() : null;
 	const worker: Worker = Reflect.construct(via ?? target, args, newTarget);
 	if (via && listen)
 		Reflect.apply(listen, global, [
 			'pagehide',
-			() => Reflect.apply(terminate, worker, []),
-			{ once: true },
+			() => Reflect.apply(terminate, worker, EMPTY),
+			ONCE,
 		]);
 	watchErrors(
 		start,
@@ -388,7 +409,7 @@ export function startWorker(
 		own,
 		client.encodingParse(source, client.baseHref).href,
 	);
-	client.provisionWorkerTransport(worker, blobScript(url));
+	client.provisionWorkerTransport(worker, isBlob);
 	if (own) releaseOnLoad(start, worker, own);
 	return worker;
 }
