@@ -33,6 +33,9 @@ function fuzzyAt(text: string, at: number, sub: string): boolean {
 	return true;
 }
 
+const matchAt = (text: string, at: number, sub: string, fuzzy: boolean) =>
+	fuzzy ? fuzzyAt(text, at, sub) : text.startsWith(sub, at);
+
 /** the leftmost occurrence of `sub` in text[from, end), or -1 (FindFuzzy, or a plain find) */
 function find(
 	text: string,
@@ -73,8 +76,10 @@ export function urlInfo(url: URL): UrlInfo {
 	return { spec, lower: lowerAscii(spec), hostBegin, hostEnd };
 }
 
+const UPPER_ASCII_RE = /[A-Z]/;
+
 export function lowerAscii(text: string): string {
-	return /[A-Z]/.test(text) ? text.toLowerCase() : text;
+	return UPPER_ASCII_RE.test(text) ? text.toLowerCase() : text;
 }
 
 function subdomainAnchored(
@@ -123,18 +128,18 @@ function lastInternal(
 	if (left === ANCHOR_NONE)
 		return right === ANCHOR_NONE
 			? find(text, sub, fuzzy, begin, end) >= 0
-			: sub.length <= size && fuzzyAt(text, end - sub.length, sub);
+			: sub.length <= size && matchAt(text, end - sub.length, sub, fuzzy);
 	if (left === ANCHOR_BOUNDARY)
 		return right === ANCHOR_NONE
-			? sub.length <= size && fuzzyAt(text, begin, sub)
-			: size === sub.length && fuzzyAt(text, begin, sub);
+			? sub.length <= size && matchAt(text, begin, sub, fuzzy)
+			: size === sub.length && matchAt(text, begin, sub, fuzzy);
 	if (hostEnd <= hostBegin) return false;
 	if (right === ANCHOR_NONE)
 		return findAnchored(text, hostBegin, hostEnd, sub, fuzzy) >= 0;
 	return (
 		size >= sub.length &&
 		subdomainAnchored(text, hostBegin, hostEnd, end - sub.length) &&
-		fuzzyAt(text, end - sub.length, sub)
+		matchAt(text, end - sub.length, sub, fuzzy)
 	);
 }
 
@@ -154,7 +159,11 @@ function last(
 	)
 		return true;
 	// a trailing separator also matches the end of the text
-	if (sub.charCodeAt(sub.length - 1) === SEPARATOR) {
+	if (
+		fuzzy &&
+		sub.charCodeAt(sub.length - 1) === SEPARATOR &&
+		end - begin >= sub.length - 1
+	) {
 		const shorter = sub.slice(0, -1);
 		return lastInternal(
 			left,
@@ -219,8 +228,20 @@ export function preparePattern(
 	// "|*xyz" is "*xyz", "xyz*|" is "xyz*"
 	if (pattern[0] === '*') left = ANCHOR_NONE;
 	if (pattern[pattern.length - 1] === '*') right = ANCHOR_NONE;
-	const subs = pattern.split('*').filter((sub) => sub.length > 0);
-	return { subs, fuzzy: subs.map((sub) => sub.includes('^')), left, right };
+	const subs: string[] = [];
+	const fuzzy: boolean[] = [];
+	for (let pos = 0; pos < pattern.length;) {
+		const star = pattern.indexOf('*', pos);
+		const end = star < 0 ? pattern.length : star;
+		if (end > pos) {
+			const sub = pattern.slice(pos, end);
+			subs.push(sub);
+			fuzzy.push(sub.includes('^'));
+		}
+		if (star < 0) break;
+		pos = star + 1;
+	}
+	return { subs, fuzzy, left, right };
 }
 
 /** UrlPattern::MatchesUrl (IsCaseSensitiveMatch) on text, which is the spec or its lowercase */
@@ -247,7 +268,7 @@ export function matchPattern(
 	let begin = 0;
 	let next = 0;
 	if (left === ANCHOR_BOUNDARY) {
-		if (!(subs[0].length <= text.length && fuzzyAt(text, 0, subs[0])))
+		if (!(subs[0].length <= text.length && matchAt(text, 0, subs[0], fuzzy[0])))
 			return false;
 		begin = subs[0].length;
 		next = 1;
@@ -318,9 +339,11 @@ export function patternNgrams(pattern: string): number[] {
 
 /** every n-gram of a lowercased spec, hashed, in order (the matcher's probes); returns the count */
 export function textNgrams(lower: string, out: Int32Array): number {
+	if (!out.length) return 0;
+	const end = Math.min(lower.length, out.length + NGRAM_SIZE - 1);
 	let low = 0;
 	let count = 0;
-	for (let i = 0; i < lower.length; i++) {
+	for (let i = 0; i < end; i++) {
 		const high = low >>> 24;
 		low = (low << 8) | (lower.charCodeAt(i) & 0xff);
 		if (i >= NGRAM_SIZE - 1) out[count++] = ngramHash(high, low);

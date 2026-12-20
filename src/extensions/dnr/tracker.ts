@@ -63,6 +63,8 @@ export interface TrackerHooks {
 }
 
 const key = (extensionId: string, tabId: number) => `${extensionId}\n${tabId}`;
+const UNKNOWN_SUFFIX = `\n${TAB_ID_NONE}`;
+const EMPTY_FROM: { held?: string } = {};
 
 /** how many main frames of no known tab are held at most (each its matches) */
 const HELD = 256;
@@ -88,35 +90,28 @@ export class ActionTracker {
 			!this.hooks.validTab(requestTab)
 				? TAB_ID_NONE
 				: requestTab;
-		this.hooks.debug?.(action.extensionId, {
-			rule: { ruleId: action.ruleId, rulesetId: action.rulesetId },
-			request: {
+		if (this.hooks.debug) {
+			const details: RequestDetails = {
 				requestId: request.requestId ?? '',
 				url: request.url,
-				...(request.initiator ? { initiator: request.initiator } : {}),
 				method: (request.method ?? 'GET').toUpperCase(),
 				frameId: request.frameId ?? (request.type === 'main_frame' ? 0 : -1),
-				...(request.documentId ? { documentId: request.documentId } : {}),
 				parentFrameId: request.parentFrameId ?? -1,
 				tabId,
 				type: request.type,
-			},
-		});
+			};
+			if (request.initiator) details.initiator = request.initiator;
+			if (request.documentId) details.documentId = request.documentId;
+			this.hooks.debug(action.extensionId, {
+				rule: { ruleId: action.ruleId, rulesetId: action.rulesetId },
+				request: details,
+			});
+		}
 		const record = this.hooks.canRecord(action.extensionId, tabId);
-		const count =
-			tabId !== TAB_ID_NONE &&
-			action.type !== 'allow' &&
-			action.type !== 'allowAllRequests';
-		const add = (info: Tracked, counted = count) => {
-			if (record)
-				info.rules.push({
-					rule: { ruleId: action.ruleId, rulesetId: action.rulesetId },
-					timeStamp: this.now(),
-					tabId,
-				});
-			if (counted) info.actionCount++;
-		};
+		const isCountable =
+			action.type !== 'allow' && action.type !== 'allowAllRequests';
 		if (request.type === 'main_frame') {
+			if (!record && !isCountable) return;
 			// held for the navigation's commit; one of no known tab for the tab
 			// its document is placed in (counted too, onMainFramePlaced)
 			const heldKey =
@@ -131,16 +126,32 @@ export class ActionTracker {
 				if (this.held.size > HELD)
 					this.held.delete(this.held.keys().next().value!);
 			}
-			add(info, action.type !== 'allow' && action.type !== 'allowAllRequests');
+			if (record)
+				info.rules.push({
+					rule: { ruleId: action.ruleId, rulesetId: action.rulesetId },
+					timeStamp: this.now(),
+					tabId,
+				});
+			if (isCountable) info.actionCount++;
 			return;
 		}
+		const count = tabId !== TAB_ID_NONE && isCountable;
+		if (!record && !count) return;
 		const trackedKey = key(action.extensionId, tabId);
 		let info = this.tracked.get(trackedKey);
 		if (!info)
 			this.tracked.set(trackedKey, (info = { rules: [], actionCount: 0 }));
-		add(info);
-		if (count && this.hooks.useBadge?.(action.extensionId))
-			this.hooks.badge?.(action.extensionId, tabId, info.actionCount);
+		if (record)
+			info.rules.push({
+				rule: { ruleId: action.ruleId, rulesetId: action.rulesetId },
+				timeStamp: this.now(),
+				tabId,
+			});
+		if (count) {
+			info.actionCount++;
+			if (this.hooks.useBadge?.(action.extensionId))
+				this.hooks.badge?.(action.extensionId, tabId, info.actionCount);
+		}
 	}
 
 	/**
@@ -151,7 +162,7 @@ export class ActionTracker {
 	onMainFrameCommitted(
 		tabId: number,
 		extensionIds: Iterable<string>,
-		from: { held?: string } = {},
+		from: { held?: string } = EMPTY_FROM,
 	) {
 		this.transferToUnknown(tabId);
 		for (const extensionId of extensionIds) {
@@ -173,52 +184,66 @@ export class ActionTracker {
 
 	/** a main frame held for a tab that is never told */
 	dropHeld(held: string) {
-		for (const heldKey of [...this.held.keys()])
-			if (heldKey.endsWith(`\n${held}`)) this.held.delete(heldKey);
+		const suffix = `\n${held}`;
+		for (const heldKey of this.held.keys())
+			if (heldKey.endsWith(suffix)) this.held.delete(heldKey);
 	}
 
 	/** a navigation that never commits */
 	clearPending(tabId: number) {
-		for (const pendingKey of [...this.pending.keys()])
-			if (pendingKey.endsWith(`\n${tabId}`)) this.pending.delete(pendingKey);
+		const suffix = `\n${tabId}`;
+		for (const pendingKey of this.pending.keys())
+			if (pendingKey.endsWith(suffix)) this.pending.delete(pendingKey);
 	}
 
 	private transferToUnknown(tabId: number) {
+		if (tabId === TAB_ID_NONE) return;
+		const suffix = `\n${tabId}`;
 		for (const [trackedKey, info] of this.tracked) {
-			const [extensionId, tab] = trackedKey.split('\n');
-			if (Number(tab) !== tabId || !info.rules.length) continue;
+			if (!trackedKey.endsWith(suffix) || !info.rules.length) continue;
+			const extensionId = trackedKey.slice(0, -suffix.length);
 			const unknownKey = key(extensionId, TAB_ID_NONE);
 			let unknown = this.tracked.get(unknownKey);
 			if (!unknown)
 				this.tracked.set(unknownKey, (unknown = { rules: [], actionCount: 0 }));
-			unknown.rules.push(...info.rules);
-			info.rules = [];
+			const rules = info.rules;
+			for (let i = 0; i < rules.length; i++) unknown.rules.push(rules[i]);
+			rules.length = 0;
 		}
 	}
 
 	/** ClearTabData: the tab closed */
 	onTabRemoved(tabId: number) {
 		this.transferToUnknown(tabId);
-		for (const trackedKey of [...this.tracked.keys()])
-			if (trackedKey.endsWith(`\n${tabId}`) && tabId !== TAB_ID_NONE)
-				this.tracked.delete(trackedKey);
+		if (tabId !== TAB_ID_NONE) {
+			const suffix = `\n${tabId}`;
+			for (const trackedKey of this.tracked.keys())
+				if (trackedKey.endsWith(suffix)) this.tracked.delete(trackedKey);
+		}
 		this.clearPending(tabId);
 	}
 
 	clearExtension(extensionId: string) {
-		for (const map of [this.tracked, this.pending, this.held])
-			for (const trackedKey of [...map.keys()])
-				if (trackedKey.startsWith(`${extensionId}\n`)) map.delete(trackedKey);
+		const prefix = `${extensionId}\n`;
+		for (const trackedKey of this.tracked.keys())
+			if (trackedKey.startsWith(prefix)) this.tracked.delete(trackedKey);
+		for (const pendingKey of this.pending.keys())
+			if (pendingKey.startsWith(prefix)) this.pending.delete(pendingKey);
+		for (const heldKey of this.held.keys())
+			if (heldKey.startsWith(prefix)) this.held.delete(heldKey);
 	}
 
 	/** TrimRulesFromNonActiveTabs */
 	private trim() {
-		const now = this.now();
+		const cutoff = this.now() - NON_ACTIVE_TAB_RULE_LIFESPAN_MS;
 		for (const [trackedKey, info] of this.tracked) {
-			if (!trackedKey.endsWith(`\n${TAB_ID_NONE}`)) continue;
-			info.rules = info.rules.filter(
-				(rule) => rule.timeStamp > now - NON_ACTIVE_TAB_RULE_LIFESPAN_MS,
-			);
+			if (!trackedKey.endsWith(UNKNOWN_SUFFIX)) continue;
+			const rules = info.rules;
+			let write = 0;
+			for (let i = 0; i < rules.length; i++) {
+				if (rules[i].timeStamp > cutoff) rules[write++] = rules[i];
+			}
+			rules.length = write;
 		}
 	}
 
@@ -231,21 +256,27 @@ export class ActionTracker {
 		this.trim();
 		const out: MatchedRuleInfo[] = [];
 		const take = (info: Tracked | undefined, tab: number) => {
-			for (const rule of info?.rules ?? [])
+			if (!info?.rules.length) return;
+			const rules = info.rules;
+			for (let i = 0; i < rules.length; i++) {
+				const rule = rules[i];
 				if (rule.timeStamp >= minTimeStamp)
 					out.push({
 						rule: { ...rule.rule },
 						timeStamp: rule.timeStamp,
 						tabId: tab,
 					});
+			}
 		};
 		if (tabId !== undefined)
 			take(this.tracked.get(key(extensionId, tabId)), tabId);
-		else
+		else {
+			const prefix = `${extensionId}\n`;
 			for (const [trackedKey, info] of this.tracked) {
-				const [id, tab] = trackedKey.split('\n');
-				if (id === extensionId) take(info, Number(tab));
+				if (trackedKey.startsWith(prefix))
+					take(info, Number(trackedKey.slice(prefix.length)));
 			}
+		}
 		return out;
 	}
 
