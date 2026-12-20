@@ -20,9 +20,9 @@ function frameError(message: string): Error {
 	return error;
 }
 
-const originOf = (url: unknown) => {
+const originOf = (url: string) => {
 	try {
-		return new URL(String(url));
+		return new URL(url);
 	} catch (error) {
 		return null;
 	}
@@ -30,8 +30,10 @@ const originOf = (url: unknown) => {
 
 /** the cause a report of the host page's names for the frame at `src`, if it is about that frame */
 function blockedBy(report: Report, src: URL): string | null {
+	if (report.type !== 'csp-violation' && report.type !== 'coep') return null;
 	// (a coep report's body has no attributes in Chrome 157, only its JSON)
-	const body = (report.body?.toJSON?.() ?? {}) as Record<string, unknown>;
+	const body = report.body?.toJSON?.() as Record<string, unknown> | undefined;
+	if (!body || typeof body.blockedURL !== 'string') return null;
 	const blocked = originOf(body.blockedURL);
 	if (!blocked || blocked.origin !== src.origin) return null;
 	const at = `The controller frame at ${src.href} did not load:`;
@@ -57,10 +59,12 @@ export function watchFrame(
 	element: HTMLIFrameElement,
 	fail: (error: Error) => void,
 ): () => void {
-	const src = new URL(element.src);
+	const src = new URL(element.src, location.href);
 	let observer: ReportingObserver | undefined;
 	let answer: ReturnType<typeof setTimeout> | undefined;
+	let stopped = false;
 	const loaded = () => {
+		if (stopped) return;
 		clearTimeout(answer);
 		answer = setTimeout(
 			() =>
@@ -78,12 +82,15 @@ export function watchFrame(
 		FRAME_LOAD_MS,
 	);
 	const stop = () => {
+		if (stopped) return;
+		stopped = true;
 		observer?.disconnect();
 		clearTimeout(answer);
 		clearTimeout(load);
 		element.removeEventListener('load', loaded);
 	};
 	const failed = (message: string) => {
+		if (stopped) return;
 		stop();
 		fail(frameError(message));
 	};
@@ -92,8 +99,9 @@ export function watchFrame(
 		try {
 			observer = new ReportingObserver(
 				(reports) => {
-					for (const report of reports) {
-						const cause = blockedBy(report, src);
+					if (stopped) return;
+					for (let i = 0; i < reports.length; i++) {
+						const cause = blockedBy(reports[i], src);
 						if (cause) return failed(cause);
 					}
 				},
