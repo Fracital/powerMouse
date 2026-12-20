@@ -15,6 +15,9 @@ import { deferred } from './deferred';
 import type { Pool } from './pool';
 import { siteWindows } from './siteWindows';
 
+const REFUSED_HOST_RE = /^[a-z]+:\/\/[^/]*\.refused\.invalid[:/]/;
+const WS_RE = /\s+/;
+
 /** what the NavigationHint module tells the worker with (NavigationHintModule.hint) */
 type Hint = (
 	url: string,
@@ -39,14 +42,14 @@ export function judgeAcross(
 	send: Hint,
 ): boolean | null {
 	const navigate = event as Event & { navigationType?: string };
+	if (navigate.navigationType === 'traverse') return null;
 	const framed = siteWindows().framedOf(client);
 	if (!framed) return null;
 	const real = unrouteURL(client, destination);
 	if (
 		!real ||
-		!/^https?:/.test(real) ||
-		/^[a-z]+:\/\/[^/]*\.refused\.invalid[:/]/.test(real) ||
-		navigate.navigationType === 'traverse'
+		!(real.startsWith('http:') || real.startsWith('https:')) ||
+		(real.includes('.refused.invalid') && REFUSED_HOST_RE.test(real))
 	)
 		return null;
 	let url: URL;
@@ -97,9 +100,10 @@ export function receiveAcross(
 	request: AcrossNavigation,
 ) {
 	try {
+		const sw = siteWindows();
 		let context = source;
 		for (let depth = 0; depth < 64 && context; depth++) {
-			const parent = siteWindows().nativeParentOf(context);
+			const parent = sw.nativeParentOf(context);
 			if (parent === context) return;
 			if (parent === client.global) {
 				// (a deferred part: Pool is the bundle's, so its index is
@@ -127,14 +131,17 @@ export function onOwnSlot(
 	value: string,
 ): { value: string; slot: boolean } {
 	const sites = client.sites;
-	if (!sites) return { value, slot: false };
+	if (!sites || value.indexOf('://') === -1) return { value, slot: false };
 	let origin: string;
 	try {
 		origin = new URL(value).origin;
 	} catch (error) {
 		return { value, slot: false };
 	}
-	const own = new URL(routedPrefix(client)).origin;
+	const prefix = routedPrefix(client);
+	const schemeEnd = prefix.indexOf('://');
+	const slash = prefix.indexOf('/', schemeEnd + 3);
+	const own = slash === -1 ? prefix : prefix.slice(0, slash);
 	if (origin === own || origin === sites.hub) return { value, slot: true };
 	if (!sites.origins?.includes(origin)) return { value, slot: false };
 	return { value: `${own}${value.slice(origin.length)}`, slot: true };
@@ -152,13 +159,20 @@ export function onOwnSlot(
  * an allow attribute.)
  */
 export function slotContainerPolicy(allow: string): string {
+	if (!allow) return '';
 	const entries: string[] = [];
 	for (const entry of allow.split(';')) {
-		const [feature, ...allowlist] = entry.trim().split(/\s+/);
+		const parts = entry.trim().split(WS_RE);
+		const feature = parts[0];
 		if (!feature) continue;
-		entries.push(
-			`${feature} ${allowlist.length && allowlist.every((source) => source.toLowerCase() === "'none'") ? "'none'" : '*'}`,
-		);
+		let none = parts.length > 1;
+		for (let i = 1; i < parts.length; i++) {
+			if (parts[i].toLowerCase() !== "'none'") {
+				none = false;
+				break;
+			}
+		}
+		entries.push(`${feature} ${none ? "'none'" : '*'}`);
 	}
 	return entries.join('; ');
 }

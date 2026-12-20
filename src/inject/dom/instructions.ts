@@ -25,6 +25,14 @@ type Method = (this: unknown, ...args: unknown[]) => unknown;
 
 /** how many routed data strings are remembered for their readback */
 const KEPT = 256;
+const EMPTY: [] = [];
+const PI_RE = /<\?xml-stylesheet ([^>]*?)\??>/g;
+const ATTR_METHODS = [
+	'setAttribute',
+	'removeAttribute',
+	'toggleAttribute',
+] as const;
+const XSL_TAGS = ['import', 'include'] as const;
 
 /**
  * What a realm's stylesheet PIs read and are given, with the natives taken
@@ -36,7 +44,7 @@ export function instructionData(
 	client: DocumentClient,
 	{ getData, setData, createPI, nodeTypeGet, parentGet }: InstructionNatives,
 ) {
-	const call = (method: Method, that: unknown, ...args: unknown[]) =>
+	const call = (method: Method, that: unknown, args: unknown[] = EMPTY) =>
 		Reflect.apply(method, that, args);
 	const inDocument = (pi: ProcessingInstruction) => {
 		const parent = call(parentGet, pi);
@@ -74,12 +82,12 @@ export function instructionData(
 	const settle = (pi: ProcessingInstruction, page: string, landing = false) => {
 		const real = landing || inDocument(pi) ? routed(page) : page;
 		if (real !== page) keep(real, page);
-		call(setData, pi, real);
+		call(setData, pi, [real]);
 	};
 	/** a detached PI holding the page's data of `pi` */
 	const copyOf = (pi: ProcessingInstruction) => {
-		const copy = call(createPI, client.global.document, 'xml-stylesheet', '');
-		call(setData, copy, pageOf(pi));
+		const copy = call(createPI, client.global.document, ['xml-stylesheet', '']);
+		call(setData, copy, [pageOf(pi)]);
 		return copy as ProcessingInstruction;
 	};
 	/** run `edit` on a detached copy holding the page's data, then settle */
@@ -92,7 +100,7 @@ export function instructionData(
 	// its pseudo-attributes: an edit, or a read of the page's data
 	const proxyModule = client.getModule(ProxyModule)!;
 	const proto = Reflect.getPrototypeOf(
-		call(createPI, client.global.document, 'xml-stylesheet', '') as object,
+		call(createPI, client.global.document, ['xml-stylesheet', '']) as object,
 	) as Record<string, unknown> | null;
 	const wrap = (
 		name: string,
@@ -102,7 +110,7 @@ export function instructionData(
 		if (typeof native === 'function')
 			proto![name] = proxyModule.wrapFunction(native as Method, handler);
 	};
-	for (const name of ['setAttribute', 'removeAttribute', 'toggleAttribute'])
+	for (const name of ATTR_METHODS)
 		wrap(name, (target, that, args) =>
 			isStylesheetPI(that)
 				? edited(that, (copy) => Reflect.apply(target, copy, args))
@@ -111,18 +119,23 @@ export function instructionData(
 	wrap('getAttribute', (target, that, args) =>
 		Reflect.apply(target, isStylesheetPI(that) ? copyOf(that) : that, args),
 	);
-	const PI = /<\?xml-stylesheet ([^>]*?)\??>/g;
 	return {
 		pageOf,
 		settle,
 		copyOf,
 		edited,
 		/** serialized markup with each PI as the page wrote it */
-		fold: (markup: string) =>
-			markup.replace(PI, (whole, data: string) => {
+		fold: (markup: string) => {
+			if (!markup.includes('<?xml-stylesheet')) return markup;
+			return markup.replace(PI_RE, (whole, data: string) => {
 				const page = unrouted(data);
-				return page === data ? whole : whole.replace(data, page);
-			}),
+				if (page === data) return whole;
+				const at = whole.indexOf(data);
+				return at === -1
+					? whole
+					: whole.slice(0, at) + page + whole.slice(at + data.length);
+			});
+		},
 	};
 }
 
@@ -148,7 +161,9 @@ export function xmlProlog(
 	const prolog: Node[] = [];
 	const epilog: Node[] = [];
 	let xslt: string | null = null;
-	for (const node of Array.from(parsed.childNodes)) {
+	const nodes = parsed.childNodes;
+	for (let i = 0; i < nodes.length; i++) {
+		const node = nodes[i];
 		if (node === root || (node.nodeType !== 7 && node.nodeType !== 8)) continue;
 		const before = root.compareDocumentPosition(node) & 2;
 		if (
@@ -180,7 +195,7 @@ export function xmlProlog(
 			'text/xml',
 		);
 		const XSL = 'http://www.w3.org/1999/XSL/Transform';
-		for (const name of ['import', 'include'])
+		for (const name of XSL_TAGS)
 			for (const element of Array.from(
 				sheet.getElementsByTagNameNS(XSL, name),
 			)) {
@@ -219,7 +234,7 @@ export function loadXML(client: DocumentClient, markup: string, mime: string) {
 	const root = parsed.documentElement;
 	const live = global.document.documentElement;
 	if (!root || !live) return;
-	const land = (prolog: Node[] = [], epilog: Node[] = []) => {
+	const land = (prolog: Node[] = EMPTY, epilog: Node[] = EMPTY) => {
 		client.refreshSandbox();
 		if (!client.allows('allow-scripts')) stripScripts(root);
 		setGlobalParsingState(global, 'parsingBeforeWrite');
@@ -234,7 +249,7 @@ export function loadXML(client: DocumentClient, markup: string, mime: string) {
 		// the connected root). Its attributes are set again, through the
 		// hooks, and the shell's scripts give way to the page's children.
 		for (const attribute of Array.from(
-			Reflect.apply(nativeAttributes, live, []) as NamedNodeMap,
+			Reflect.apply(nativeAttributes, live, EMPTY) as NamedNodeMap,
 		))
 			if (attribute.namespaceURI)
 				live.setAttributeNS(
