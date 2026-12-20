@@ -32,9 +32,15 @@ export function bareClient(
 const CONNECTING = 0;
 const OPEN = 1;
 const CLOSED = 3;
-const wsProtocols = ['ws:', 'wss:'];
 /** how long a close the page started waits for the transport's word */
 const CLOSE_ANSWER_MS = 500;
+const EMPTY: [] = [];
+const HAS_SURROGATE_RE = /[\uD800-\uDFFF]/;
+const LONE_SURROGATE_RE =
+	/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const SUBPROTO_ESCAPE_RE = /[^\x20-\x7e]|\\/g;
+const BSLASH_RE = /\\/g;
+const DQUOTE_RE = /"/g;
 
 /** a WebSocket stand-in's state (the class's one field) */
 export interface SocketState {
@@ -130,7 +136,7 @@ function toPrimitive(
 			: ['valueOf', 'toString']) {
 			const method = given[name];
 			if (typeof method !== 'function') continue;
-			const made: unknown = Reflect.apply(method, value, []);
+			const made: unknown = Reflect.apply(method, value, EMPTY);
 			if (!isObject(made)) return made;
 		}
 	throw refusal(global, context, 'Cannot convert object to primitive value');
@@ -149,11 +155,10 @@ function domString(
 }
 
 /** WebIDL's USVString: a surrogate without its pair reads U+FFFD */
-const wellFormed = (text: string) =>
-	text.replace(
-		/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-		'\uFFFD',
-	);
+function wellFormed(text: string): string {
+	if (!HAS_SURROGATE_RE.test(text)) return text;
+	return text.replace(LONE_SURROGATE_RE, '\uFFFD');
+}
 
 /**
  * WebIDL's `[Clamp] unsigned short` of the page's value, as Chrome makes
@@ -186,7 +191,7 @@ const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
  * printable ASCII as `\uXXXX`, a backslash doubled
  */
 const subprotocolText = (protocol: string) =>
-	protocol.replace(/[^\x20-\x7e]|\\/g, (char) =>
+	protocol.replace(SUBPROTO_ESCAPE_RE, (char) =>
 		char === '\\'
 			? '\\\\'
 			: `\\u${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`,
@@ -208,7 +213,7 @@ function subprotocols(global: typeof globalThis, value: unknown): string[] {
 	const list: string[] = [];
 	const items = {
 		[Symbol.iterator]: () =>
-			Reflect.apply(method, value, []) as Iterator<unknown>,
+			Reflect.apply(method, value, EMPTY) as Iterator<unknown>,
 	};
 	for (const item of items) list.push(domString(global, item, CONSTRUCT));
 	return list;
@@ -258,7 +263,7 @@ function sendable(
 ): string | ArrayBufferLike | Blob | ArrayBufferView {
 	if (typeof data === 'string') return wellFormed(data);
 	if (ArrayBuffer.isView(data)) return data;
-	const tag = Reflect.apply(toTag, data, []) as string;
+	const tag = Reflect.apply(toTag, data, EMPTY) as string;
 	if (
 		tag === '[object ArrayBuffer]' ||
 		tag === '[object SharedArrayBuffer]' ||
@@ -349,7 +354,12 @@ function open(
 	if (!failsToParse(client, url)) parsed = new URL(url, client.baseHref);
 	if (
 		!parsed ||
-		![...wsProtocols, 'http:', 'https:'].includes(parsed.protocol) ||
+		!(
+			parsed.protocol === 'ws:' ||
+			parsed.protocol === 'wss:' ||
+			parsed.protocol === 'http:' ||
+			parsed.protocol === 'https:'
+		) ||
 		parsed.href.includes('#')
 	) {
 		// (never connects: the browser threw)
@@ -416,6 +426,9 @@ function open(
 			? null
 			: (client.global as typeof globalThis);
 	const OwnEvent = realm?.Event ?? Event;
+	const OwnMessageEvent = realm?.MessageEvent ?? MessageEvent;
+	const OwnBlob = realm?.Blob ?? Blob;
+	const socketOrigin = parsed.origin;
 
 	const state = {
 		global,
@@ -430,7 +443,7 @@ function open(
 	// to the handshake, so the page never holds it
 	const identity = client.userAgentIdentity;
 	const sfString = (value: string) =>
-		`"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+		`"${value.replace(BSLASH_RE, '\\\\').replace(DQUOTE_RE, '\\"')}"`;
 	const requestHeaders: RawHeaders = [
 		['Origin', origin],
 		['User-Agent', identity?.userAgent ?? navigator.userAgent],
@@ -468,12 +481,9 @@ function open(
 				: client.bare.createWebSocket(parsed, protocols, requestHeaders));
 
 	state.opened = new Promise<void>((resolve) => {
-		socket.addEventListener('open', () => resolve(), {
-			once: true,
-		});
-		socket.addEventListener('error', () => resolve(), {
-			once: true,
-		});
+		const done = () => resolve();
+		socket.addEventListener('open', done, { once: true });
+		socket.addEventListener('error', done, { once: true });
 	});
 
 	socket.addEventListener('open', () => {
@@ -482,36 +492,52 @@ function open(
 		target.dispatchEvent(new OwnEvent('open'));
 	});
 
-	socket.addEventListener('message', async (event) => {
+	const toOwnBuffer = (buf: ArrayBuffer): ArrayBuffer => {
+		if (!realm) return buf;
+		const bytes = new Uint8Array(buf);
+		const own = new realm.ArrayBuffer(bytes.byteLength);
+		new realm.Uint8Array(own).set(bytes);
+		return own;
+	};
+	const dispatchMessage = (payload: unknown) => {
+		if (state.closeRequest || state.closed) return;
+		// the origin of the socket's URL, as natively (not the URL)
+		target.dispatchEvent(
+			new OwnMessageEvent('message', {
+				data: payload,
+				origin: socketOrigin,
+			}),
+		);
+	};
+
+	socket.addEventListener('message', (event) => {
 		// natively a message that arrives once the page's close has started
 		// (the closing handshake under way) or the socket closed is dropped
 		if (state.closeRequest || state.closed) return;
-		let data = (event as MessageEvent).data;
+		const data = (event as MessageEvent).data;
 
 		// transports deliver binary frames as ArrayBuffer or Blob;
 		// present them according to binaryType
 		if (typeof data !== 'string') {
-			if (state.binaryType === 'blob' && (realm || !(data instanceof Blob))) {
-				data = new (realm?.Blob ?? Blob)([data]);
-			} else if (state.binaryType === 'arraybuffer') {
-				if (data instanceof Blob) data = await data.arrayBuffer();
-				if (realm) {
-					const bytes = new Uint8Array(data as ArrayBuffer);
-					const own = new realm.ArrayBuffer(bytes.byteLength);
-					new realm.Uint8Array(own).set(bytes);
-					data = own;
+			if (state.binaryType === 'blob') {
+				dispatchMessage(
+					realm || !(data instanceof Blob) ? new OwnBlob([data]) : data,
+				);
+				return;
+			}
+			if (state.binaryType === 'arraybuffer') {
+				if (data instanceof Blob) {
+					void data
+						.arrayBuffer()
+						.then((buf) => dispatchMessage(toOwnBuffer(buf)));
+					return;
 				}
+				dispatchMessage(toOwnBuffer(data as ArrayBuffer));
+				return;
 			}
 		}
 
-		if (state.closeRequest || state.closed) return;
-		// the origin of the socket's URL, as natively (not the URL)
-		target.dispatchEvent(
-			new (realm?.MessageEvent ?? MessageEvent)('message', {
-				data,
-				origin: new URL(state.url).origin,
-			}),
-		);
+		dispatchMessage(data);
 	});
 
 	// one close event, as the browser fires it

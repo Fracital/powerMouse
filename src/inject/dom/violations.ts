@@ -41,9 +41,21 @@ const placing = new LazyWeakSet<object>();
  */
 const notedSites = new LazyWeakMap<object, LazyMap<string, [Site, boolean]>>();
 
+/** empty argument list for native getter Reflect.apply calls */
+const EMPTY: [] = [];
+const BLANK_TARGET_RE = /^_blank$/i;
+const HREF_ATTR_RE = /(?:^|[\s/"'])href(?![^\s/=>])/i;
+const HTTP_PREFIX_RE = /^https?:/;
+
+/** `url` with any `#...` fragment stripped */
+function stripFragment(url: string): string {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+}
+
 /** `client`'s noted place of `directive`'s judgement of `url` */
 const noted = (client: DocumentClient, directive: string, url: string) =>
-	notedSites.get(client)?.get(`${directive} ${url.replace(/#.*$/s, '')}`);
+	notedSites.get(client)?.get(`${directive} ${stripFragment(url)}`);
 
 /** note a place (notedSites) */
 function note(
@@ -54,7 +66,7 @@ function note(
 ) {
 	let sites = notedSites.get(client);
 	if (!sites) notedSites.set(client, (sites = new LazyMap()));
-	sites.set(`${directive} ${url.replace(/#.*$/s, '')}`, place);
+	sites.set(`${directive} ${stripFragment(url)}`, place);
 }
 
 /** a location of Unroute's as a violation names it */
@@ -69,7 +81,13 @@ const notedBases = new LazyWeakMap<Element, string>();
 const markupSites = new LazyWeakMap<Element, Site>();
 
 /** a script's or a document's URL as a violation names it: no query, no fragment (measured) */
-const sourceName = (url: string) => url.replace(/[?#].*$/s, '');
+function sourceName(url: string): string {
+	const query = url.indexOf('?');
+	const hash = url.indexOf('#');
+	const end =
+		query === -1 ? hash : hash === -1 ? query : query < hash ? query : hash;
+	return end === -1 ? url : url.slice(0, end);
+}
 
 /**
  * The hooks judge a base of the page's URL `url` that the browser may report
@@ -118,7 +136,7 @@ export function noteFormSite(
 	target: string | null,
 ) {
 	note(client, 'form-action', url, [
-		/^_blank$/i.test(target ?? '')
+		BLANK_TARGET_RE.test(target ?? '')
 			? ['', 0, 0]
 			: siteOf(client.getModule(UnrouteModule)!.callerSite()),
 		false,
@@ -144,18 +162,25 @@ export function markupBaseSite(
 	base: Element,
 ) {
 	for (const match of markup.matchAll(MARKUP_BASES)) {
-		if (
-			match[2] === undefined ||
-			!/(?:^|[\s/"'])href(?![^\s/=>])/i.test(match[2])
-		)
-			continue;
-		const lines = markup
-			.slice(0, match.index + match[0].length)
-			.split(/\r\n?|\n/);
+		if (match[2] === undefined || !HREF_ATTR_RE.test(match[2])) continue;
+		const end = match.index + match[0].length;
+		let lines = 1;
+		let lineStart = 0;
+		for (let i = 0; i < end; i++) {
+			const code = markup.charCodeAt(i);
+			if (code === 13) {
+				if (i + 1 < end && markup.charCodeAt(i + 1) === 10) i++;
+				lines++;
+				lineStart = i + 1;
+			} else if (code === 10) {
+				lines++;
+				lineStart = i + 1;
+			}
+		}
 		markupSites.set(base, [
 			sourceName(client.url.url.href),
-			lines.length,
-			lines[lines.length - 1].length + 1,
+			lines,
+			end - lineStart + 1,
 		]);
 		return;
 	}
@@ -211,7 +236,7 @@ export function dispatchViolation(
 		bubbles: true,
 		composed: true,
 		blockedURI,
-		documentURI: documentURI ?? client.url.url.href.replace(/#.*$/s, ''),
+		documentURI: documentURI ?? stripFragment(client.url.url.href),
 		referrer:
 			documentURI === undefined ? (client.referrerOf(document) ?? '') : '',
 		violatedDirective: directive,
@@ -262,26 +287,39 @@ export function refusedTrustedPolicy(
 	const refusals: { policy: Policy; message: string }[] = [];
 	for (const policy of policies) {
 		const tokens = policy.directives.get('trusted-types')!;
-		const lower = tokens.map((token) => token.toLowerCase());
-		const names = tokens.filter(
-			(token) => !token.startsWith("'") && token !== '*',
-		);
-		if (
-			lower.includes("'none'") ||
-			(!tokens.includes('*') && !names.includes(name))
-		)
-			refusals.push({ policy, message: disallowed });
+		let none = false;
+		let allowed = false;
+		for (let i = 0; i < tokens.length; i++) {
+			const token = tokens[i];
+			if (token.startsWith("'")) {
+				if (token.toLowerCase() === "'none'") {
+					none = true;
+					break;
+				}
+			} else if (token === '*' || token === name) {
+				allowed = true;
+			}
+		}
+		if (none || !allowed) refusals.push({ policy, message: disallowed });
 	}
 	if (refusals.length) return refusals;
 	// allowed by every policy by name: a duplicate is refused by each policy
 	// that does not allow them
 	if (made.has(name))
 		for (const policy of policies) {
-			const lower = policy.directives
-				.get('trusted-types')!
-				.map((token) => token.toLowerCase());
-			if (!lower.includes("'allow-duplicates'"))
-				refusals.push({ policy, message: exists });
+			const tokens = policy.directives.get('trusted-types')!;
+			let allowDuplicates = false;
+			for (let i = 0; i < tokens.length; i++) {
+				const token = tokens[i];
+				if (
+					token.startsWith("'") &&
+					token.toLowerCase() === "'allow-duplicates'"
+				) {
+					allowDuplicates = true;
+					break;
+				}
+			}
+			if (!allowDuplicates) refusals.push({ policy, message: exists });
 		}
 	return refusals;
 }
@@ -376,15 +414,29 @@ export function violationShows(
 	natives: ViolationNatives,
 	event: Event,
 ): boolean {
-	const shown = shows(client, natives, event);
+	let entry: { policy: Policy; browser: string; self: URL } | undefined;
+	let blocked: string | undefined;
+	let directive: string | undefined;
+	let shown = true;
+	try {
+		const text = Reflect.apply(natives.policy, event, EMPTY) as string;
+		entry = client.pagePolicies().find(({ browser }) => browser === text);
+		if (entry) {
+			blocked = Reflect.apply(natives.blocked, event, EMPTY) as string;
+			directive = Reflect.apply(natives.directive, event, EMPTY) as string;
+			shown = shows(client, entry, blocked, directive);
+		}
+	} catch (error) {
+		shown = true;
+	}
 	if (shown) {
 		try {
-			placeNoted(client, natives, event);
+			placeNoted(client, natives, event, directive, blocked);
 		} catch (error) {
 			// as the browser names it
 		}
 		try {
-			deliverShown(client, natives, event);
+			deliverShown(client, entry, event);
 		} catch (error) {
 			// the part cannot be had
 		}
@@ -399,11 +451,9 @@ export function violationShows(
  */
 function deliverShown(
 	client: DocumentClient,
-	natives: ViolationNatives,
+	entry: { policy: Policy; browser: string; self: URL } | undefined,
 	event: Event,
 ) {
-	const text = Reflect.apply(natives.policy, event, []) as string;
-	const entry = client.pagePolicies().find(({ browser }) => browser === text);
 	if (
 		!entry ||
 		(!entry.policy.directives.has('report-uri') &&
@@ -437,15 +487,20 @@ function placeNoted(
 	client: DocumentClient,
 	natives: ViolationNatives,
 	event: Event,
+	resolvedDirective?: string,
+	resolvedBlocked?: string,
 ) {
-	const directive = Reflect.apply(natives.directive, event, []) as string;
+	const directive =
+		resolvedDirective ??
+		(Reflect.apply(natives.directive, event, EMPTY) as string);
 	if (directive !== 'base-uri' && directive !== 'form-action') return;
-	const source = Reflect.apply(natives.source, event, []) as string;
+	const source = Reflect.apply(natives.source, event, EMPTY) as string;
 	const page = source.includes(':') ? unrouteURL(client, source) : null;
 	const shell =
 		page !== null && sourceName(page) === sourceName(client.url.url.href);
 	if (page !== null && !shell) return;
-	const blocked = Reflect.apply(natives.blocked, event, []) as string;
+	const blocked =
+		resolvedBlocked ?? (Reflect.apply(natives.blocked, event, EMPTY) as string);
 	const url = client.refusedURI(blocked)?.url ?? unrouteURL(client, blocked);
 	const place = url && noted(client, directive, url);
 	if (place && (!shell || place[1])) placeViolation(client, event, place[0]);
@@ -454,58 +509,45 @@ function placeNoted(
 /** whether one of the browser's violations reaches the page (violationShows) */
 function shows(
 	client: DocumentClient,
-	natives: ViolationNatives,
-	event: Event,
+	entry: { policy: Policy; browser: string; self: URL },
+	blocked: string,
+	directive: string,
 ): boolean {
-	try {
-		const text = Reflect.apply(natives.policy, event, []) as string;
-		const entry = client.pagePolicies().find(({ browser }) => browser === text);
-		if (!entry) return true;
-		const blocked = Reflect.apply(natives.blocked, event, []) as string;
-		const refused = client.refusedURI(blocked);
-		const directive = Reflect.apply(natives.directive, event, []) as string;
-		// a <base> the hooks write for a moment with the page's own URL
-		// (before its route or refusal URL) is none the page made
-		if (
-			directive === 'base-uri' &&
-			!refused &&
-			/^https?:/.test(blocked) &&
-			unrouteURL(client, blocked) === blocked
-		)
-			return false;
-		const page =
-			refused?.url ??
-			(blocked.includes(':')
-				? unrouteURL(
-						client,
-						// (the site pool: read on this document's own slot,
-						// ../siteEvents.ts onOwnSlot)
-						client.sites
-							? deferred('onOwnSlot')(client, blocked).value
-							: blocked,
-					)
-				: null);
-		if (!page || page === blocked) return true;
-		const url = new URL(page);
-		const governed = governing(entry.policy, directive);
-		// (the source matching is a part of its own: ../../cspSources.ts)
-		if (
-			!governed ||
-			!deferred('sourcesMatch')(governed.sources, url, entry.self)
-		)
-			return true;
-		// allowed here: a refusal URL is this policy's to report only where it
-		// refuses the load; a refused route is shown for a refusal no policy
-		// explains (a later hop of a redirect, which names the first URL)
-		return (
-			!refused &&
-			!client
-				.pageRefusals(directive, url)
-				.some(({ policy }) => policy.disposition === 'enforce')
-		);
-	} catch (error) {
+	const refused = client.refusedURI(blocked);
+	// a <base> the hooks write for a moment with the page's own URL
+	// (before its route or refusal URL) is none the page made
+	if (
+		directive === 'base-uri' &&
+		!refused &&
+		HTTP_PREFIX_RE.test(blocked) &&
+		unrouteURL(client, blocked) === blocked
+	)
+		return false;
+	const page =
+		refused?.url ??
+		(blocked.includes(':')
+			? unrouteURL(
+					client,
+					// (the site pool: read on this document's own slot,
+					// ../siteEvents.ts onOwnSlot)
+					client.sites ? deferred('onOwnSlot')(client, blocked).value : blocked,
+				)
+			: null);
+	if (!page || page === blocked) return true;
+	const url = new URL(page);
+	const governed = governing(entry.policy, directive);
+	// (the source matching is a part of its own: ../../cspSources.ts)
+	if (!governed || !deferred('sourcesMatch')(governed.sources, url, entry.self))
 		return true;
-	}
+	// allowed here: a refusal URL is this policy's to report only where it
+	// refuses the load; a refused route is shown for a refusal no policy
+	// explains (a later hop of a redirect, which names the first URL)
+	return (
+		!refused &&
+		!client
+			.pageRefusals(directive, url)
+			.some(({ policy }) => policy.disposition === 'enforce')
+	);
 }
 
 /** what a violation's URL field `key` that the browser read as `value` (a URL) reads as to the page */
@@ -530,7 +572,7 @@ export function violationURL(
 	const page = unrouteURL(client, slotted.value);
 	if (page === null || (slotted.slot && page === slotted.value)) return '';
 	// a report names no fragment
-	return key === 'blockedURI' ? page.replace(/#.*$/s, '') : page;
+	return key === 'blockedURI' ? stripFragment(page) : page;
 }
 
 /**
@@ -547,7 +589,7 @@ export function violationSample(
 	value: string,
 ): unknown {
 	try {
-		const blocked = Reflect.apply(natives.blocked, that, []);
+		const blocked = Reflect.apply(natives.blocked, that, EMPTY);
 		if (blocked === 'eval') return client.codeSample(value);
 		if (blocked !== 'inline') return value;
 	} catch (error) {
@@ -557,7 +599,7 @@ export function violationSample(
 		return (
 			violationPageCode(
 				natives,
-				Reflect.apply(nativeTarget, that, []) as unknown,
+				Reflect.apply(nativeTarget, that, EMPTY) as unknown,
 				value,
 			) ?? value
 		);
@@ -580,7 +622,7 @@ export function violationPageCode(
 	const element = target as Element;
 	let local: unknown;
 	try {
-		local = Reflect.apply(natives.localName, element, []);
+		local = Reflect.apply(natives.localName, element, EMPTY);
 	} catch (error) {
 		// the document, or no node at all
 		return null;
@@ -590,7 +632,7 @@ export function violationPageCode(
 	for (const name of Reflect.apply(
 		natives.attributeNames,
 		element,
-		[],
+		EMPTY,
 	) as string[])
 		if (
 			(name === 'style' || name.startsWith('on')) &&
