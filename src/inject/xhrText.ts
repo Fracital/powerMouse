@@ -8,6 +8,11 @@
 
 // taken when the bundle loads, before page code can replace it
 const NativeTextDecoder = TextDecoder;
+const decodeBytes = Function.prototype.call.bind(
+	NativeTextDecoder.prototype.decode,
+) as (decoder: TextDecoder, input: BufferSource) => string;
+let utf8: TextDecoder | undefined;
+const utf8Decoder = () => (utf8 ??= new NativeTextDecoder('utf-8'));
 
 export interface MimeType {
 	essence: string;
@@ -15,24 +20,36 @@ export interface MimeType {
 }
 
 const TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/;
+const QUOTED_RE = /^"(.*)"$/;
 
 /** a MIME type string's essence and charset, null when it does not parse */
 export function parseMime(value: string | null): MimeType | null {
 	if (value === null) return null;
-	const [type, ...params] = value.split(';');
-	const essence = type.trim().toLowerCase();
+	const semi = value.indexOf(';');
+	const essence = (semi < 0 ? value : value.slice(0, semi))
+		.trim()
+		.toLowerCase();
 	if (!TOKEN.test(essence)) return null;
 	let charset: string | null = null;
-	for (const param of params) {
-		const eq = param.indexOf('=');
-		if (eq < 0 || param.slice(0, eq).trim().toLowerCase() !== 'charset')
-			continue;
-		charset =
-			param
-				.slice(eq + 1)
-				.trim()
-				.replace(/^"(.*)"$/, '$1') || null;
-		break;
+	let pos = semi;
+	while (pos >= 0) {
+		const start = pos + 1;
+		const next = value.indexOf(';', start);
+		const end = next < 0 ? value.length : next;
+		const eq = value.indexOf('=', start);
+		if (
+			eq >= 0 &&
+			eq < end &&
+			value.slice(start, eq).trim().toLowerCase() === 'charset'
+		) {
+			charset =
+				value
+					.slice(eq + 1, end)
+					.trim()
+					.replace(QUOTED_RE, '$1') || null;
+			break;
+		}
+		pos = next;
 	}
 	return { essence, charset };
 }
@@ -55,6 +72,9 @@ export function finalMime(
 	override: MimeType | null,
 	contentType: string | null,
 ): MimeType {
+	if (override?.essence && override.charset !== null) {
+		return { essence: override.essence, charset: override.charset };
+	}
 	const response = parseMime(contentType);
 	return {
 		essence: override?.essence ?? response?.essence ?? '',
@@ -64,7 +84,11 @@ export function finalMime(
 
 /** whether a MIME type essence is an XML one (text/xml, application/xml, +xml) */
 export function isXMLType(essence: string): boolean {
-	return /^(text|application)\/xml$/.test(essence) || /\+xml$/.test(essence);
+	return (
+		essence === 'text/xml' ||
+		essence === 'application/xml' ||
+		essence.endsWith('+xml')
+	);
 }
 
 const XML_DECLARATION =
@@ -72,6 +96,7 @@ const XML_DECLARATION =
 
 /** the encoding an XML declaration at the start of `view` names, or null */
 function declaredEncoding(view: Uint8Array): string | null {
+	if (view.length < 5 || view[0] !== 0x3c || view[1] !== 0x3f) return null;
 	let head = '';
 	for (let i = 0; i < view.length && i < 1024; i++)
 		head += String.fromCharCode(view[i]);
@@ -88,17 +113,27 @@ export function decodeText(
 	charset: string | null,
 	xml = false,
 ): string {
+	if (bytes.byteLength === 0) return '';
 	const view = new Uint8Array(bytes);
 	let label = charset ?? (xml ? declaredEncoding(view) : null) ?? 'utf-8';
 	if (view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf) label = 'utf-8';
 	else if (view[0] === 0xfe && view[1] === 0xff) label = 'utf-16be';
 	else if (view[0] === 0xff && view[1] === 0xfe) label = 'utf-16le';
 	let decoder: TextDecoder;
-	try {
-		decoder = new NativeTextDecoder(label);
-	} catch (error) {
-		// a label the Encoding standard does not know means UTF-8
-		decoder = new NativeTextDecoder('utf-8');
+	if (
+		label === 'utf-8' ||
+		label === 'UTF-8' ||
+		(label.length <= 5 &&
+			(label.toLowerCase() === 'utf-8' || label.toLowerCase() === 'utf8'))
+	) {
+		decoder = utf8Decoder();
+	} else {
+		try {
+			decoder = new NativeTextDecoder(label);
+		} catch (error) {
+			// a label the Encoding standard does not know means UTF-8
+			decoder = utf8Decoder();
+		}
 	}
-	return decoder.decode(view);
+	return decodeBytes(decoder, view);
 }

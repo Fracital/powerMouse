@@ -1,9 +1,11 @@
 import type Client from '../Client';
 import Module from '../Module';
+import { LazySet } from '../ownCollections';
 import { TRUSTED_KINDS } from '../trusted';
 import ProxyModule from './Proxy';
 
 const MEMBERS = ['createHTML', 'createScript', 'createScriptURL'] as const;
+const EMPTY: unknown[] = [];
 
 /**
  * The page's Trusted Types at the sinks the inject writes for it (an
@@ -41,23 +43,27 @@ export default class TrustedTypesModule extends Module<Client> {
 		const is = [owned.isHTML, owned.isScript, owned.isScriptURL];
 		const text = TRUSTED_KINDS.map(
 			(kind) =>
-				(global as unknown as Record<string, { prototype: object }>)[kind]
-					?.prototype as { toString: () => string } | undefined,
-		).map((proto) => proto?.toString);
+				(
+					global as unknown as Record<
+						string,
+						{ prototype?: { toString?: () => string } }
+					>
+				)[kind]?.prototype?.toString,
+		);
 		/** the page's default policy's callbacks, by kind */
-		let callbacks: unknown[] = [];
+		let callbacks: unknown[] = EMPTY;
 		/** whether the page made a default policy at all (the refusal message names it) */
 		let defaultMade = false;
 		/** the policy names the page has made, for the trusted-types directive's duplicate rule */
 		const made = new Set<string>();
 		/** the page's own script text that reaches a sink the inject writes (a Text node), which its default policy is not asked of */
-		const approved = new Set<string>();
+		const approved = new LazySet<string>();
 
 		// (a javascript: URL's code: ../dom/policyChecks.ts runRefused)
 		client.defaultScript = () => callbacks[1];
 		client.trustedApprove = (value) => {
 			if (!callbacks[1]) return;
-			approved.add(`1${value}`);
+			approved.add(value);
 			if (approved.size > 64) approved.delete(approved.values().next().value!);
 		};
 
@@ -103,14 +109,19 @@ export default class TrustedTypesModule extends Module<Client> {
 			if (!required) return convert(value);
 			const kind = TRUSTED_KINDS.indexOf(type);
 			// a trusted value of the sink's type passes as its own string
-			if (Reflect.apply(is[kind], factory, [value]))
-				return Reflect.apply(text[kind]!, value, []) as string;
+			if (
+				typeof value === 'object' &&
+				value !== null &&
+				Reflect.apply(is[kind], factory, [value])
+			)
+				return Reflect.apply(text[kind]!, value, EMPTY) as string;
 			const written = convert(value);
 			// code made from a string runs only as the policy's identical string
 			const code = sink === 'eval' || sink === 'Function';
 			// the inject's own script text that lands as a Text node: judged as
 			// the script runs, the page's default policy is not asked of it
-			if (approved.delete(`${kind}${written}`)) return written;
+			if (kind === 1 && approved.size && approved.delete(written))
+				return written;
 			const callback = callbacks[kind];
 			const hadCallback = typeof callback === 'function';
 			let threw: { error: unknown } | null = null;
