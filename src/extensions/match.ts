@@ -2,9 +2,15 @@
 // and content-script globs, compiled once each. Ported from STicks
 // (src/match.ts).
 
-const SCHEMES = ['http', 'https', 'ws', 'wss', 'ftp', 'file'];
+const SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'ftp', 'file']);
+const ESCAPE_RE = /[.+?^${}()|[\]\\]/g;
+const ALL_URLS_RE = /^(https?|wss?|ftp|file):\/\//;
+const PATTERN_RE = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/;
+const GLOB_TOKEN_RE = /[.+?^${}()|[\]\\*]/g;
+const globToken = (c: string) =>
+	c === '*' ? '.*' : c === '?' ? '.' : '\\' + c;
 
-const escape = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+const escape = (text: string) => text.replace(ESCAPE_RE, '\\$&');
 
 const compiled = new Map<string, RegExp | null>();
 
@@ -13,10 +19,10 @@ export function patternToRegExp(pattern: string): RegExp | null {
 	const hit = compiled.get(pattern);
 	if (hit !== undefined) return hit;
 	let result: RegExp | null = null;
-	if (pattern === '<all_urls>') result = /^(https?|wss?|ftp|file):\/\//;
+	if (pattern === '<all_urls>') result = ALL_URLS_RE;
 	else {
-		const parts = /^(\*|[a-z-]+):\/\/([^/]*)(\/.*)?$/.exec(pattern);
-		if (parts && (parts[1] === '*' || SCHEMES.includes(parts[1]))) {
+		const parts = PATTERN_RE.exec(pattern);
+		if (parts && (parts[1] === '*' || SCHEMES.has(parts[1]))) {
 			const scheme = parts[1] === '*' ? 'https?|wss?' : escape(parts[1]);
 			const host = parts[2];
 			let hostRe: string;
@@ -28,7 +34,7 @@ export function patternToRegExp(pattern: string): RegExp | null {
 			result = new RegExp(`^(?:${scheme}):\\/\\/${hostRe}${path}$`);
 		}
 	}
-	if (compiled.size > 4096) compiled.clear();
+	if (compiled.size >= 4096) compiled.delete(compiled.keys().next().value!);
 	compiled.set(pattern, result);
 	return result;
 }
@@ -43,6 +49,15 @@ function bare(url: string): string | null {
 	}
 }
 
+function matchesAnyBare(patterns: string[] | undefined, text: string): boolean {
+	if (!patterns) return false;
+	for (let i = 0; i < patterns.length; i++) {
+		const re = patternToRegExp(patterns[i]);
+		if (re && re.test(text)) return true;
+	}
+	return false;
+}
+
 export function matchesPattern(pattern: string, url: string): boolean {
 	const re = patternToRegExp(pattern);
 	if (!re) return false;
@@ -51,7 +66,9 @@ export function matchesPattern(pattern: string, url: string): boolean {
 }
 
 export function matchesAny(patterns: string[] | undefined, url: string) {
-	return !!patterns?.some((pattern) => matchesPattern(pattern, url));
+	if (!patterns?.length) return false;
+	const text = bare(url);
+	return text !== null && matchesAnyBare(patterns, text);
 }
 
 const globs = new Map<string, RegExp>();
@@ -59,14 +76,8 @@ const globs = new Map<string, RegExp>();
 function globToRegExp(glob: string): RegExp {
 	let re = globs.get(glob);
 	if (!re) {
-		re = new RegExp(
-			`^${glob
-				.split('')
-				.map((char) =>
-					char === '*' ? '.*' : char === '?' ? '.' : escape(char),
-				)
-				.join('')}$`,
-		);
+		re = new RegExp(`^${glob.replace(GLOB_TOKEN_RE, globToken)}$`);
+		if (globs.size >= 1024) globs.delete(globs.keys().next().value!);
 		globs.set(glob, re);
 	}
 	return re;
@@ -77,9 +88,22 @@ export function matchesGlobs(
 	exclude: string[] | undefined,
 	url: string,
 ): boolean {
-	if (include?.length && !include.some((glob) => globToRegExp(glob).test(url)))
-		return false;
-	return !exclude?.some((glob) => globToRegExp(glob).test(url));
+	if (include?.length) {
+		let matched = false;
+		for (let i = 0; i < include.length; i++) {
+			if (globToRegExp(include[i]).test(url)) {
+				matched = true;
+				break;
+			}
+		}
+		if (!matched) return false;
+	}
+	if (exclude) {
+		for (let i = 0; i < exclude.length; i++) {
+			if (globToRegExp(exclude[i]).test(url)) return false;
+		}
+	}
+	return true;
 }
 
 /** whether a content-script registration runs on this URL */
@@ -92,20 +116,29 @@ export function scriptMatches(
 	},
 	url: string,
 ): boolean {
+	if (!registration.matches?.length) return false;
+	const text = bare(url);
 	return (
-		matchesAny(registration.matches, url) &&
-		!matchesAny(registration.exclude_matches, url) &&
+		text !== null &&
+		matchesAnyBare(registration.matches, text) &&
+		!matchesAnyBare(registration.exclude_matches, text) &&
 		matchesGlobs(registration.include_globs, registration.exclude_globs, url)
 	);
 }
 
 /** whether granted host permissions cover `url` (`<all_urls>` and match patterns) */
 export function hostPermitted(granted: Iterable<string>, url: string): boolean {
-	for (const permission of granted)
-		if (
-			(permission === '<all_urls>' || permission.includes('://')) &&
-			matchesPattern(permission, url)
-		)
-			return true;
+	let text: string | undefined;
+	for (const permission of granted) {
+		if (permission !== '<all_urls>' && !permission.includes('://')) continue;
+		const re = patternToRegExp(permission);
+		if (!re) continue;
+		if (text === undefined) {
+			const b = bare(url);
+			if (b === null) return false;
+			text = b;
+		}
+		if (re.test(text)) return true;
+	}
 	return false;
 }
