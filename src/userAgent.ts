@@ -3,14 +3,23 @@ export interface UserAgentBrand {
 	version: string;
 }
 
+const HEADLESS_UA_RE = /HeadlessChrome\//g;
+const HEADLESS_BRAND_RE = /HeadlessChrome/g;
+const CHROME_VERSION_RE = /Chrome\/(\d+(?:\.\d+){3})/;
+const ANDROID_RE = /\bAndroid\b/;
+
 /** Replace the HeadlessChrome UA token with Chrome without altering OS fields. */
 export function normalizeHeadlessUA(ua: string): string {
-	return ua.replace(/HeadlessChrome\//g, 'Chrome/');
+	return ua.includes('HeadlessChrome/')
+		? ua.replace(HEADLESS_UA_RE, 'Chrome/')
+		: ua;
 }
 
 /** Replace the HeadlessChrome client-hint brand with Google Chrome. */
 export function normalizeHeadlessBrand(brand: string): string {
-	return brand.replace(/HeadlessChrome/g, 'Google Chrome');
+	return brand.includes('HeadlessChrome')
+		? brand.replace(HEADLESS_BRAND_RE, 'Google Chrome')
+		: brand;
 }
 
 /** One coherent Chrome identity for JavaScript and the network stack. */
@@ -38,14 +47,14 @@ export interface UserAgentIdentity {
  * Linux desktop identity. The model is deliberately unknown, never the host's.
  */
 export function userAgentIdentity(userAgent: string): UserAgentIdentity {
-	const match = /Chrome\/(\d+(?:\.\d+){3})/.exec(userAgent);
+	const match = CHROME_VERSION_RE.exec(userAgent);
 	if (!match)
 		throw new TypeError(
 			'Stomp userAgent must contain Chrome/<full version>, for example Chrome/158.0.0.0',
 		);
 	const fullVersion = match[1];
-	const major = fullVersion.split('.')[0];
-	const mobile = /\bAndroid\b/.test(userAgent);
+	const major = fullVersion.slice(0, fullVersion.indexOf('.'));
+	const mobile = ANDROID_RE.test(userAgent);
 	const brands = [
 		{ brand: 'Not/A)Brand', version: '8' },
 		{ brand: 'Chromium', version: major },
@@ -59,10 +68,11 @@ export function userAgentIdentity(userAgent: string): UserAgentIdentity {
 		platform: mobile ? 'Linux armv8l' : 'Linux x86_64',
 		mobile,
 		brands,
-		fullVersionList: brands.map(({ brand }) => ({
-			brand,
-			version: brand === 'Not/A)Brand' ? '8.0.0.0' : fullVersion,
-		})),
+		fullVersionList: [
+			{ brand: 'Not/A)Brand', version: '8.0.0.0' },
+			{ brand: 'Chromium', version: fullVersion },
+			{ brand: 'Google Chrome', version: fullVersion },
+		],
 		uaPlatform: mobile ? 'Android' : 'Linux',
 		platformVersion: mobile ? '10.0.0' : '',
 		architecture: mobile ? '' : 'x86',

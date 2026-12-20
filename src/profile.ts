@@ -47,6 +47,7 @@ export const nativeStoreKey = profileStoreName;
  * comes before `@<origin>`, and an origin has no `|`.
  */
 export function profileOfName(name: string): string {
+	if (name.indexOf(PROFILE_MARK) === -1) return '';
 	return PROFILE_SUFFIX.exec(name)?.[1] ?? '';
 }
 
@@ -80,6 +81,8 @@ export function realmProfile(): string {
 
 /** the profile a service worker script's query names ('' for none) */
 export function profileOfScript(search: string): string {
+	if (!search || (!search.includes('profile') && !search.includes('%')))
+		return '';
 	try {
 		return checkProfile(new URLSearchParams(search).get('profile'));
 	} catch (error) {
@@ -129,10 +132,21 @@ export function storeName(base: string): string {
  */
 export function profileScriptURL(script: URL, profile: string): URL {
 	const url = new URL(script);
-	const parts = url.search
-		.slice(1)
-		.split('&')
-		.filter((part) => part !== '' && !new URLSearchParams(part).has('profile'));
+	if (!url.search) {
+		if (profile) url.search = `?profile=${encodeURIComponent(profile)}`;
+		return url;
+	}
+	const raw = url.search.slice(1).split('&');
+	const parts: string[] = [];
+	for (let i = 0; i < raw.length; i++) {
+		const part = raw[i];
+		if (!part) continue;
+		const eq = part.indexOf('=');
+		const key = eq === -1 ? part : part.slice(0, eq);
+		if (key === 'profile') continue;
+		if (key.includes('%') && new URLSearchParams(part).has('profile')) continue;
+		parts.push(part);
+	}
 	if (profile) parts.push(`profile=${encodeURIComponent(profile)}`);
 	url.search = parts.length ? `?${parts.join('&')}` : '';
 	return url;
