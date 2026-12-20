@@ -8676,13 +8676,57 @@ export function registerRewrites(
 				const contentType = headers.get('content-type');
 				if (contentType !== null)
 					headers.set('content-type', utf8ContentType(contentType));
-				const text = new TextDecoder(
-					stylesheetEncoding(
-						read,
-						contentType,
-						documentEncodingOf(request.clientId),
-					),
-				).decode(read);
+				const encoding = stylesheetEncoding(
+					read,
+					contentType,
+					documentEncodingOf(request.clientId),
+				);
+				const rewrites = rewriter.rewrites;
+				const partition = request.partition;
+				let keyPromise: Promise<string> | null = null;
+				if (
+					rewrites &&
+					partition !== null &&
+					read.byteLength >= 4096 &&
+					mayKeep(
+						{
+							method: request.method,
+							requestHeaders: request.headers,
+							status: response.status,
+							responseHeaders: response.headers,
+						},
+						true,
+					)
+				) {
+					const keyParts = [
+						CACHE_GENERATION,
+						'css',
+						url.toString(),
+						url.directory,
+						url.codec.key,
+						url.mark ?? '',
+						rewriter.config.obfuscateDom ?? '',
+						encoding,
+						partition,
+					];
+					// On a cold empty cache, overlap SHA-256 key hashing with the WASM
+					// CSS rewrite instead of serializing the digest before rewriting.
+					if (await rewrites.isEmpty()) {
+						keyPromise = rewrites.key(keyParts, read);
+					} else {
+						const key = await rewrites.key(keyParts, read);
+						const kept = await rewrites.match(key);
+						if (kept !== null) {
+							note.rewriteCache = 'hit';
+							return kept;
+						}
+						keyPromise = Promise.resolve(key);
+					}
+				} else {
+					note.rewriteCache = 'skip';
+				}
+				const text = new TextDecoder(encoding).decode(read);
+				let output: string | null = null;
 				try {
 					// Offload large stylesheets (>= 32 KB) to the rewrite worker pool so
 					// multi-hundred-KB CSS bundles do not block other SW fetch events.
@@ -8699,21 +8743,23 @@ export function registerRewrites(
 						);
 						if (offloaded) {
 							if (offloaded.by) note.rewriteBy = offloaded.by;
-							return offloaded.output;
+							output = offloaded.output;
 						}
 					}
-					// the wasm scanner rewrites the sheet (waited for when this
-					// worker has only just been handed the module), and the request
-					// log says whether it did (a sheet with nothing to route is not
-					// looked into)
-					await scannerSettled();
-					const told: StyleRewrittenBy = {};
-					let output = modifyCSS(text, url, 'stylesheet', told);
-					if (told.by) note.rewriteBy = told.by;
-					if (rewriter.config.obfuscateDom)
-						output = obfuscateCSS(output, rewriter.config.obfuscateDom);
-					return output;
+					if (output === null) {
+						// the wasm scanner rewrites the sheet (waited for when this
+						// worker has only just been handed the module), and the request
+						// log says whether it did (a sheet with nothing to route is not
+						// looked into)
+						await scannerSettled();
+						const told: StyleRewrittenBy = {};
+						output = modifyCSS(text, url, 'stylesheet', told);
+						if (told.by) note.rewriteBy = told.by;
+						if (rewriter.config.obfuscateDom)
+							output = obfuscateCSS(output, rewriter.config.obfuscateDom);
+					}
 				} catch (error) {
+					keyPromise?.catch(() => {});
 					// a stylesheet the parser rejects still reaches the page, its
 					// url()s routed by the regex (as the CSSOM path does)
 					console.warn(`Stomp could not parse ${url}: ${String(error)}`);
@@ -8722,6 +8768,11 @@ export function registerRewrites(
 						? obfuscateCSS(fallback, rewriter.config.obfuscateDom)
 						: fallback;
 				}
+				if (rewrites && keyPromise !== null) {
+					note.rewriteCache = 'miss';
+					void rewrites.put(await keyPromise, output);
+				}
+				return output;
 			},
 			(resource, url) => routeCSS(resource, url),
 			undefined,

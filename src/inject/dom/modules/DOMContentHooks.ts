@@ -1028,8 +1028,9 @@ export default class DOMContentHooks extends Module<DocumentClient> {
 			for (let i = 0; i < count; i++) {
 				const type = nodeTypeOf(args[i]);
 				if (type === 3 || type === 4) texts.push(args[i] as CharacterData);
-				else if (type === 11) texts.push(...textChildren(args[i] as Node));
-				else if (type === null && strings) {
+				else if (type === 11) {
+					for (const child of textChildren(args[i] as Node)) texts.push(child);
+				} else if (type === null && strings) {
 					args[i] = Reflect.apply(nativeCreateTextNode, realm.document, [
 						String(args[i]),
 					]);
