@@ -33,39 +33,45 @@ export default class OpenModule extends Module<DocumentClient> {
 		const clicks = heldClicks(client);
 
 		const listener = (event: MouseEvent) => {
+			const isClick = event.type === 'click';
 			// a javascript: link's code, judged as its navigation starts
-			const clicked = event.type === 'click' && clickedLink(global, event);
-			if (clicked)
+			let link = isClick ? clickedLink(global, event) : undefined;
+			let rawTarget: string | null = null;
+			let effectiveTarget = '';
+			if (link) {
+				// the hooked getters answer with what the page wrote
+				rawTarget = link.getAttribute('target');
+				effectiveTarget = rawTarget || baseTarget(global.document);
 				client.jsStarts(
-					clicked.getAttribute('target') || baseTarget(global.document),
-					clicked.getAttribute('href') ?? '',
+					effectiveTarget,
+					link.getAttribute('href') ?? '',
 					event,
-					clicked,
+					link,
 				);
+			}
 			if (event.defaultPrevented) return;
-			if (event.type === 'auxclick' && event.button !== 1) return;
-			if (event.type === 'click' && event.button !== 0) return;
+			if (isClick ? event.button !== 0 : event.button !== 1) return;
 			const sandboxed = client.sandboxFlags !== null;
 			if (!client.config.openTab && !sandboxed) return;
-			const link = clickedLink(global, event);
+			if (!isClick) {
+				link = clickedLink(global, event);
+				if (link) {
+					rawTarget = link.getAttribute('target');
+					effectiveTarget = rawTarget || baseTarget(global.document);
+				}
+			}
 			if (!link) return;
-			// the hooked getters answer with what the page wrote
-			const target = (
-				link.getAttribute('target') || baseTarget(global.document)
-			).toLowerCase();
+			const target = effectiveTarget.toLowerCase();
 			const modifier =
-				event.type === 'auxclick' ||
-				event.ctrlKey ||
-				event.metaKey ||
-				event.shiftKey;
+				!isClick || event.ctrlKey || event.metaKey || event.shiftKey;
 			if (!modifier && SAME_FRAME.includes(target)) return;
 			// a frame of this page by that name: the browser navigates it; a
 			// frame of the tab by that name: the Sandbox module does; a popup
 			// the tab opened: the browser does (DocumentClient namedWindow)
 			if (
 				!modifier &&
-				(client.hasFrameNamed(link.getAttribute('target')!) ||
-					client.namedWindow?.(link.getAttribute('target'), true))
+				(client.hasFrameNamed(rawTarget!) ||
+					client.namedWindow?.(rawTarget, true))
 			)
 				return;
 			// the rest is a deferred part (../linkOpens.ts): without it the
