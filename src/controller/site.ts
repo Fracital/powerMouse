@@ -61,7 +61,7 @@ if (window === window.parent || !hostOrigin) {
 } else {
 	const host = hostOrigin;
 	let started = false;
-	window.addEventListener('message', (event) => {
+	const onInit = (event: MessageEvent) => {
 		if (
 			started ||
 			event.source !== window.parent ||
@@ -73,8 +73,10 @@ if (window === window.parent || !hostOrigin) {
 		)
 			return;
 		started = true;
+		window.removeEventListener('message', onInit);
 		start(event.data[SITE_INIT] as SiteAgentInit, event.ports[0], host);
-	});
+	};
+	window.addEventListener('message', onInit);
 	window.parent.postMessage({ [SITE_HELLO]: true }, host);
 }
 
@@ -88,6 +90,8 @@ if (window === window.parent || !hostOrigin) {
  */
 const WORKER_HELLO_MS = 3000;
 const FRESH_WORKER_HELLO_MS = 1000;
+const ignore = () => {};
+const EMPTY_TRANSFER: Transferable[] = [];
 
 function start(init: SiteAgentInit, port: MessagePort, host: string) {
 	let controller: StompController | undefined;
@@ -105,15 +109,15 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 	const ready = new Promise<void>((resolve) => (settle = resolve));
 	// a start that failed is the hub's to hear (its `ready`), which may ask
 	// only after the browser looked for a handler: never an error of the page's
-	ready.catch(() => {});
+	ready.catch(ignore);
 	const hub = new RpcHelper<AgentBound, HubBound>(
 		{
 			ready: async () => {
 				try {
 					await ready;
-					return [true, []];
+					return [true, EMPTY_TRANSFER];
 				} catch (error) {
-					return [false, []];
+					return [false, EMPTY_TRANSFER];
 				}
 			},
 			arrive: async (arrival) => {
@@ -129,7 +133,7 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 			},
 			frameInfo: async (index) => {
 				const win = proxiedWindow(index, controller, framesUp);
-				if (!win) return [null, []];
+				if (!win) return [null, EMPTY_TRANSFER];
 				const client = (
 					win as unknown as Record<string, { url?: { toString(): string } }>
 				)[helperNames(controller?.config).client];
@@ -140,14 +144,14 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 						canGoBack: canTraverse(win, 'back'),
 						canGoForward: canTraverse(win, 'forward'),
 					},
-					[],
+					EMPTY_TRANSFER,
 				];
 			},
 			activated: async ({ index, token, nested }) => {
 				const win = proxiedWindow(index, controller, framesUp);
-				if (!win) return [false, []];
+				if (!win) return [false, EMPTY_TRANSFER];
 				noteActivation(win, String(token), nested === true);
-				return [true, []];
+				return [true, EMPTY_TRANSFER];
 			},
 			focus: async (index) => {
 				let focused: Window | null = null;
@@ -166,7 +170,7 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 			},
 			goneClients: async (clients) => {
 				await ready;
-				return [await controller!.goneClients(clients), []];
+				return [await controller!.goneClients(clients), EMPTY_TRANSFER];
 			},
 			// just call stomp: the host's Stop of a call made from this origin,
 			// or the same route called again
@@ -181,43 +185,43 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 				await ready;
 				try {
 					await controller!.siteCallToken(String(token), String(routed));
-					return [true, []];
+					return [true, EMPTY_TRANSFER];
 				} catch (error) {
-					return [false, []];
+					return [false, EMPTY_TRANSFER];
 				}
 			},
 			// the isolated RemoteController's commands for a frame of the host's
 			// page this origin shows (frame.ts frameCommand)
 			command: async ({ index, command }) => {
 				const win = proxiedWindow(index, controller, framesUp);
-				if (!win) return [null, []];
+				if (!win) return [null, EMPTY_TRANSFER];
 				switch (command) {
 					case 'canBack':
-						return [canTraverse(win, 'back'), []];
+						return [canTraverse(win, 'back'), EMPTY_TRANSFER];
 					case 'canForward':
-						return [canTraverse(win, 'forward'), []];
+						return [canTraverse(win, 'forward'), EMPTY_TRANSFER];
 					case 'typed':
 						noteBrowserNavigation(win);
-						return [true, []];
+						return [true, EMPTY_TRANSFER];
 					case 'reload':
 					case 'hardReload':
 						await reloadWindow(win, command === 'hardReload');
-						return [true, []];
+						return [true, EMPTY_TRANSFER];
 					case 'stop':
-						return [stopWindow(win), []];
+						return [stopWindow(win), EMPTY_TRANSFER];
 					default:
-						return [await traverse(win, command), []];
+						return [await traverse(win, command), EMPTY_TRANSFER];
 				}
 			},
 			history: async ({ index, run, op }) => {
 				// the host's Stop: this slot's worker drops the navigation it
 				// sent the frame, which may still be on the host's document
 				if (op.kind === 'stop' && op.routed)
-					await controller?.stopNavigation(op.routed, true).catch(() => {});
+					await controller?.stopNavigation(op.routed, true).catch(ignore);
 				const win = frameWindow(index, framesUp);
-				if (!win) return [null, []];
+				if (!win) return [null, EMPTY_TRANSFER];
 				const name = helperNames(controller?.config).client;
-				return [await answerRun(win, run, op, name), []];
+				return [await answerRun(win, run, op, name), EMPTY_TRANSFER];
 			},
 		},
 		SITE_RPC,
@@ -237,6 +241,9 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 		const registration = await StompController.register(directory, {
 			assets: init.controller.assets,
 		});
+		let isHeard = false;
+		let heard!: () => void;
+		const helloed = new Promise<void>((resolve) => (heard = resolve));
 		const agent: SiteAgentHooks = {
 			codecKey: init.codecKey,
 			slots: Number(init.slots) || 1,
@@ -282,24 +289,18 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 				return channel.port2;
 			},
 			request: (info) => {
-				hub.call('request', info).catch(() => {});
+				hub.call('request', info).catch(ignore);
 			},
 			stayed: (routed) => {
-				hub.call('stayed', routed).catch(() => {});
+				hub.call('stayed', routed).catch(ignore);
 			},
 			permission: (info) => hub.call('permission', info),
 			passkeyFocused: (client) => hub.call('passkeyFocused', client),
-			heard: () => heard(),
+			heard: () => {
+				isHeard = true;
+				heard();
+			},
 		};
-		let heard!: () => void;
-		const helloed = new Promise<void>((resolve) => (heard = resolve));
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const silent = new Promise<never>((_, reject) => {
-			timer = setTimeout(
-				() => reject(new Error('the slot worker is not STomp')),
-				helloMs,
-			);
-		});
 		controller = new StompController({
 			...init.controller,
 			directory: directory.pathname,
@@ -325,10 +326,19 @@ function start(init: SiteAgentInit, port: MessagePort, host: string) {
 					}
 				: {}),
 		});
-		try {
-			await Promise.race([helloed, silent]);
-		} finally {
-			clearTimeout(timer);
+		if (!isHeard) {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				const silent = new Promise<never>((_, reject) => {
+					timer = setTimeout(
+						() => reject(new Error('the slot worker is not STomp')),
+						helloMs,
+					);
+				});
+				await Promise.race([helloed, silent]);
+			} finally {
+				clearTimeout(timer);
+			}
 		}
 		await controller.wait();
 		// before the hub hears the slot is ready, so before any document of
@@ -404,13 +414,16 @@ function relayExtensionBuses(
 	const channel = new MessageChannel();
 	const port = channel.port2;
 	const buses = new Map<string, BroadcastChannel>();
-	port.addEventListener('message', (event) => {
+	let closed = false;
+	const onMessage = (event: MessageEvent) => {
+		if (closed) return;
 		const message = event.data as BusRelayMessage | null;
 		if (typeof message !== 'object' || message === null) return;
 		if (Array.isArray(message.open)) {
 			const open = new Set(message.open.map(String));
 			for (const [id, bus] of buses)
 				if (!open.has(id)) {
+					bus.onmessage = null;
 					bus.close();
 					buses.delete(id);
 				}
@@ -420,8 +433,10 @@ function relayExtensionBuses(
 					const bus = new BroadcastChannel(
 						`${EXTENSION_BUS_PREFIX}${directory}|${id}`,
 					);
-					bus.onmessage = (event) =>
+					bus.onmessage = (event) => {
+						if (closed) return;
 						port.postMessage({ id, m: event.data } satisfies BusRelayMessage);
+					};
 					buses.set(id, bus);
 				} catch {
 					// BroadcastChannel unavailable in this restricted origin.
@@ -431,14 +446,32 @@ function relayExtensionBuses(
 		}
 		if (typeof message.id === 'string')
 			buses.get(message.id)?.postMessage(message.m);
-	});
+	};
+	const closeAll = () => {
+		if (closed) return;
+		closed = true;
+		window.removeEventListener('pagehide', closeAll);
+		port.removeEventListener('message', onMessage);
+		port.close();
+		try {
+			channel.port1.close();
+		} catch {
+			// channel.port1 was already transferred to the hub
+		}
+		for (const bus of buses.values()) {
+			bus.onmessage = null;
+			bus.close();
+		}
+		buses.clear();
+	};
+	window.addEventListener('pagehide', closeAll, { once: true });
+	port.addEventListener('message', onMessage);
 	port.start();
-	hub
-		.call('extensionBus', channel.port1, [channel.port1])
-		.catch((error) =>
-			console.error(
-				"Stomp: the hub could not relay the extensions' messages",
-				error,
-			),
+	hub.call('extensionBus', channel.port1, [channel.port1]).catch((error) => {
+		closeAll();
+		console.error(
+			"Stomp: the hub could not relay the extensions' messages",
+			error,
 		);
+	});
 }

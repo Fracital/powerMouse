@@ -31,6 +31,7 @@ import type { BodyBytes } from './bodyBytes';
 interface Member {
 	rpc: RpcHelper<Record<string, never>, RewriteBound>;
 	port: MessagePort;
+	ac: AbortController;
 	/** rewrites sent and not yet answered */
 	busy: number;
 	/** the characters of script those rewrites hold */
@@ -45,6 +46,10 @@ const ENGINE_BUILD_WAIT_MS = 60_000;
 const INLINE_FALLBACK_MAX_BYTES = 16 * 1024;
 const APART_SOURCE: ScriptSource = { apart: true };
 const HANDLER_SOURCE: ScriptSource = { apart: true, text: null };
+const ignore = () => {};
+const RESOLVED_TRUE = Promise.resolve(true);
+const RESOLVED_FALSE = Promise.resolve(false);
+const RESOLVED_NULL = Promise.resolve(null);
 
 export class RewritePool {
 	#members: Member[];
@@ -52,8 +57,10 @@ export class RewritePool {
 	constructor(ports: MessagePort[], timeout: number) {
 		this.#timeout = timeout;
 		this.#members = ports.map((port) => {
+			const ac = new AbortController();
 			const member: Member = {
 				port,
+				ac,
 				busy: 0,
 				load: 0,
 				alive: true,
@@ -64,17 +71,23 @@ export class RewritePool {
 					(data, transfer) => port.postMessage(data, transfer),
 				),
 			};
-			port.addEventListener('message', (event) => {
-				if (event.data?.[REWRITE_READY] === true) {
-					if (!member.alive || member.ready) return;
-					member.ready = true;
-					this.#settleReadyWaiters(true);
-					this.#wakeNext();
-				} else member.rpc.receive(event.data);
-			});
+			port.addEventListener(
+				'message',
+				(event) => {
+					if (event.data?.[REWRITE_READY] === true) {
+						if (!member.alive || member.ready) return;
+						member.ready = true;
+						this.#settleReadyWaiters(true);
+						this.#wakeNext();
+					} else member.rpc.receive(event.data);
+				},
+				{ signal: ac.signal },
+			);
 			// the worker (or the page that started it) is gone: what it had in
 			// hand fails at once, and nothing more is sent
-			port.addEventListener('close', () => this.#drop(member, 'closed'));
+			port.addEventListener('close', () => this.#drop(member, 'closed'), {
+				signal: ac.signal,
+			});
 			port.start();
 			return member;
 		});
@@ -87,7 +100,7 @@ export class RewritePool {
 	#readyWaiters = new Set<(ready: boolean) => void>();
 	#settleReadyWaiters(ready: boolean) {
 		if (!this.#readyWaiters.size) return;
-		for (const finish of [...this.#readyWaiters]) finish(ready);
+		for (const finish of this.#readyWaiters) finish(ready);
 	}
 	/**
 	 * Wait up to `ms` for the first worker to report REWRITE_READY. Resolves
@@ -96,8 +109,8 @@ export class RewritePool {
 	 * member drops first.
 	 */
 	waitReady(ms = 250): Promise<boolean> {
-		if (this.live) return Promise.resolve(true);
-		if (ms <= 0 || !this.#hasAnyAlive()) return Promise.resolve(false);
+		if (this.live) return RESOLVED_TRUE;
+		if (ms <= 0 || !this.#hasAnyAlive()) return RESOLVED_FALSE;
 		return new Promise<boolean>((resolve) => {
 			let settled = false;
 			const finish = (ready: boolean) => {
@@ -114,6 +127,7 @@ export class RewritePool {
 	#drop(member: Member, reason: string) {
 		if (!member.alive) return;
 		member.alive = false;
+		member.ac.abort();
 		member.rpc.abort(`rewrite worker ${reason}`);
 		member.port.close();
 		if (this.#readyWaiters.size && !this.#hasAnyAlive())
@@ -229,8 +243,10 @@ export class RewritePool {
 			Math.min(120_000, this.#timeout + Math.floor(size / (256 * 1024)) * 1000);
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		try {
+			const callPromise = member.rpc.call(method, request, transfer);
+			callPromise.catch(ignore);
 			return await Promise.race([
-				member.rpc.call(method, request, transfer),
+				callPromise,
 				new Promise<never>((_, reject) => {
 					timer = setTimeout(() => {
 						if (wait === undefined) this.#drop(member, `took over ${limit} ms`);
@@ -303,7 +319,7 @@ export class RewritePool {
 				body.size > 0 &&
 				body.size <= INLINE_FALLBACK_MAX_BYTES)
 		)
-			return Promise.resolve(null);
+			return RESOLVED_NULL;
 		const bytes = body.handOver();
 		const request: RewriteBytesRequest = {
 			bytes,
@@ -451,7 +467,7 @@ export class RewritePool {
 			config,
 			scopes: routeScopeList(),
 		};
-		if (url.mark) request.mark = url.mark;
+		if (url.mark !== undefined) request.mark = url.mark;
 		return this.#call('rewriteCSS', request, css.length);
 	}
 	/**
