@@ -4,6 +4,7 @@ import type DocumentClient from '../Client';
 import { deferred } from '../deferred';
 
 const FEATURE = 'cross-origin-isolated';
+const EMPTY: string[] = [];
 
 /**
  * Cross-origin isolation in a host page that is isolated
@@ -74,7 +75,7 @@ export default class IsolationModule extends Module<DocumentClient> {
 		// element's is the browser's
 		const mine = (that: unknown) => {
 			try {
-				return that === Reflect.apply(own, global.document, []);
+				return that === Reflect.apply(own, global.document, EMPTY);
 			} catch (error) {
 				return false;
 			}
@@ -99,28 +100,37 @@ export default class IsolationModule extends Module<DocumentClient> {
 		};
 		const features = Reflect.getOwnPropertyDescriptor(prototype, 'features')
 			?.value as (() => string[]) | undefined;
+		let origin: string | undefined;
 		wrap('allowsFeature', (native, _that, args) => {
 			if (String(args[0]) !== FEATURE) return native;
 			return (
 				allowed() &&
-				(args.length < 2 || String(args[1]) === client.url.url.origin)
+				(args.length < 2 ||
+					String(args[1]) === (origin ??= client.url.url.origin))
 			);
 		});
 		wrap('getAllowlistForFeature', (native, _that, args) => {
 			if (String(args[0]) !== FEATURE) return native;
-			return allowed() ? [client.url.url.origin] : [];
+			return allowed() ? [(origin ??= client.url.url.origin)] : [];
 		});
 		wrap('allowedFeatures', (native, that) => {
 			const list = native as string[];
-			if (list.includes(FEATURE) === allowed()) return list;
-			if (!allowed()) return list.filter((name) => name !== FEATURE);
+			const isAllowed = allowed();
+			const present = list.indexOf(FEATURE);
+			if ((present !== -1) === isAllowed) return list;
+			if (!isAllowed) {
+				list.splice(present, 1);
+				return list;
+			}
 			// in its native place: the order of every feature the browser knows
-			const order = features ? Reflect.apply(features, that, []) : [];
-			const before = new Set(order.slice(0, order.indexOf(FEATURE)));
-			const at = list.findIndex((name) => !before.has(name));
-			return at === -1
-				? [...list, FEATURE]
-				: [...list.slice(0, at), FEATURE, ...list.slice(at)];
+			const order = features ? Reflect.apply(features, that, EMPTY) : EMPTY;
+			const idx = order.indexOf(FEATURE);
+			const before = new Set<string>();
+			for (let i = 0; i < idx; i++) before.add(order[i]);
+			let at = 0;
+			while (at < list.length && before.has(list[at])) at++;
+			list.splice(at, 0, FEATURE);
+			return list;
 		});
 	}
 }

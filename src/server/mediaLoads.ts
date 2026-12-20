@@ -33,26 +33,29 @@ function store(): Promise<IDBPDatabase> {
 	return database;
 }
 
-const keyOf = (url: string) => url.split('#')[0];
+const keyOf = (url: string) => {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+};
 
 async function prune() {
 	pruned = Date.now();
+	const now = pruned;
 	try {
 		const db = await store();
 		const tx = db.transaction('crossed', 'readwrite');
 		let cursor = await tx.store.openCursor();
 		let count = 0;
 		while (cursor) {
-			if (Date.now() - (cursor.value as number) > KEPT_MS)
-				await cursor.delete();
+			if (now - (cursor.value as number) > KEPT_MS) await cursor.delete();
 			else count++;
 			cursor = await cursor.continue();
 		}
-		await tx.done;
 		if (count > KEPT) {
-			const keys = await db.getAllKeys('crossed', null, count - KEPT);
-			for (const key of keys) await db.delete('crossed', key);
+			const keys = await tx.store.getAllKeys(null, count - KEPT);
+			for (const key of keys) void tx.store.delete(key);
 		}
+		await tx.done;
 	} catch (error) {
 		// no store: memory only
 	}
@@ -64,12 +67,13 @@ export async function recordCrossedMedia(first: string) {
 	if (crossed.has(key)) return;
 	crossed.add(key);
 	if (crossed.size > KEPT) crossed.delete(crossed.values().next().value!);
+	const now = Date.now();
 	try {
-		await (await store()).put('crossed', Date.now(), key);
+		await (await store()).put('crossed', now, key);
 	} catch (error) {
 		// no store: memory only
 	}
-	if (Date.now() - pruned > PRUNE_EVERY_MS) void prune();
+	if (now - pruned > PRUNE_EVERY_MS) void prune();
 }
 
 /** whether a media load that began at the routed URL `first` came through another origin */
@@ -82,6 +86,7 @@ export async function mediaCrossed(first: string): Promise<boolean> {
 		return false;
 	}
 	crossed.add(key);
+	if (crossed.size > KEPT) crossed.delete(crossed.values().next().value!);
 	return true;
 }
 
