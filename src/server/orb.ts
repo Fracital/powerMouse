@@ -97,11 +97,12 @@ export function orbByHeaders(
 ): 'allow' | 'block' | 'sniff' {
 	const type = essence(headers);
 	if (JAVASCRIPT.has(type) || SAFELISTED.has(type)) return 'allow';
-	if (
-		NEVER_SNIFFED.has(type) ||
-		NEVER_SNIFFED_PREFIXES.some((prefix) => type.startsWith(prefix))
-	)
-		return 'block';
+	if (NEVER_SNIFFED.has(type)) return 'block';
+	if (type.startsWith('application/vnd.')) {
+		for (let i = 0; i < NEVER_SNIFFED_PREFIXES.length; i++) {
+			if (type.startsWith(NEVER_SNIFFED_PREFIXES[i])) return 'block';
+		}
+	}
 	const kind = kindOf(type);
 	const listed = kind === 'html' || kind === 'xml' || kind === 'json';
 	if (status === 206 && listed) return 'block';
@@ -119,6 +120,7 @@ export function orbByHeaders(
 
 /** an image, a sound or a video, by its first bytes */
 export function orbMedia(bytes: Uint8Array): boolean {
+	if (bytes.length < 2) return false;
 	const b0 = bytes[0];
 	const b1 = bytes[1];
 	const b2 = bytes[2];
@@ -171,18 +173,28 @@ function html(text: string): boolean {
 		if (end < 0) return false;
 		rest = rest.slice(end + 3).trimStart();
 	}
+	if (rest.charCodeAt(0) !== 0x3c) return false;
 	const lower = rest.slice(0, 16).toLowerCase();
-	return HTML_TAGS.some((tag) => lower.startsWith(tag));
+	for (let i = 0; i < HTML_TAGS.length; i++) {
+		if (lower.startsWith(HTML_TAGS[i])) return true;
+	}
+	return false;
 }
 const xml = (text: string) => text.trimStart().startsWith('<?xml');
+const JSON_SNIFF_RE = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:/;
+const WS_RE = /\s+/g;
+const BOM_RE = /^(?:\xef\xbb\xbf|\xfe\xff|\xff\xfe)/;
 /** an object with a first key: `{ "key" :` */
-const json = (text: string) => /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:/.test(text);
+const json = (text: string) => JSON_SNIFF_RE.test(text);
 /** the prefixes sites put before JSON so that it is no script */
 const FETCH_ONLY = [")]}'", '{}&&', 'for(;;);', 'while(1);'];
-const fetchOnly = (text: string) => {
-	const compact = text.trimStart().replace(/\s+/g, '').toLowerCase();
-	return FETCH_ONLY.some((prefix) => compact.startsWith(prefix));
-};
+function fetchOnly(text: string): boolean {
+	const compact = text.trimStart().replace(WS_RE, '').toLowerCase();
+	for (let i = 0; i < FETCH_ONLY.length; i++) {
+		if (compact.startsWith(FETCH_ONLY[i])) return true;
+	}
+	return false;
+}
 
 /** whether the first bytes of a response `orbByHeaders` left to them block it */
 export function orbSniff(
@@ -194,16 +206,26 @@ export function orbSniff(
 	if (status < 200 || status > 299) return true;
 	const type = essence(headers);
 	if (type === '') return false;
-	if (/^(?:audio|image|video)\//.test(type)) return true;
+	if (
+		type.startsWith('audio/') ||
+		type.startsWith('image/') ||
+		type.startsWith('video/')
+	)
+		return true;
 	let text: string;
-	if (head.length <= 4096) {
+	if (head.length <= 0x4000) {
 		text = String.fromCharCode.apply(null, head as unknown as number[]);
 	} else {
 		text = '';
-		for (let i = 0; i < head.length; i++) text += String.fromCharCode(head[i]);
+		for (let i = 0; i < head.length; i += 0x4000) {
+			text += String.fromCharCode.apply(
+				null,
+				head.subarray(i, i + 0x4000) as unknown as number[],
+			);
+		}
 	}
 	// a byte order mark is not content
-	text = text.replace(/^(?:\xef\xbb\xbf|\xfe\xff|\xff\xfe)/, '');
+	if (text.charCodeAt(0) >= 0xef) text = text.replace(BOM_RE, '');
 	switch (kindOf(type)) {
 		case 'html':
 			return html(text);
@@ -221,6 +243,8 @@ export function orbSniff(
 /** how much of a body the sniffers look at */
 export const ORB_SNIFF_BYTES = 1024;
 
+const ignore = () => {};
+
 /**
  * The first bytes of a body, and the body again: what was read, then the
  * rest of the stream.
@@ -233,15 +257,25 @@ export async function peekBody(
 	const chunks: Uint8Array[] = [];
 	let size = 0;
 	let ended = false;
-	while (size < bytes) {
-		const { done, value } = await reader.read();
-		if (done) {
-			ended = true;
-			break;
+	try {
+		while (size < bytes) {
+			const { done, value } = await reader.read();
+			if (done) {
+				ended = true;
+				break;
+			}
+			chunks.push(value);
+			size += value.byteLength;
 		}
-		chunks.push(value);
-		size += value.byteLength;
+	} catch (err) {
+		void reader.cancel().catch(ignore);
+		reader.releaseLock();
+		throw err;
 	}
+	let activeReader: ReadableStreamDefaultReader<Uint8Array> | null = ended
+		? null
+		: reader;
+	if (ended) reader.releaseLock();
 	const head = new Uint8Array(Math.min(size, bytes));
 	let offset = 0;
 	for (const chunk of chunks) {
@@ -251,20 +285,44 @@ export async function peekBody(
 	}
 	const body = new ReadableStream<Uint8Array>({
 		start(controller) {
-			for (const chunk of chunks) controller.enqueue(chunk);
+			for (let i = 0; i < chunks.length; i++) controller.enqueue(chunks[i]);
+			chunks.length = 0;
 			if (ended) controller.close();
 		},
 		async pull(controller) {
+			const current = activeReader;
+			if (!current) {
+				controller.close();
+				return;
+			}
 			try {
-				const { done, value } = await reader.read();
-				if (done) controller.close();
-				else controller.enqueue(value);
+				const { done, value } = await current.read();
+				if (done) {
+					if (activeReader === current) {
+						activeReader = null;
+						current.releaseLock();
+					}
+					controller.close();
+				} else {
+					controller.enqueue(value);
+				}
 			} catch (error) {
+				if (activeReader === current) {
+					activeReader = null;
+					current.releaseLock();
+				}
 				controller.error(error);
 			}
 		},
-		cancel(reason) {
-			return reader.cancel(reason);
+		async cancel(reason) {
+			const current = activeReader;
+			activeReader = null;
+			if (!current) return;
+			try {
+				await current.cancel(reason);
+			} finally {
+				current.releaseLock();
+			}
 		},
 	});
 	return { head, body };

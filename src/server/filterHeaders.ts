@@ -85,6 +85,38 @@ export declare type AdditionalFilter = (
 	url: StompURL,
 ) => void;
 
+const CHARSET_PARAM_RE = /;\s*charset\s*=\s*("[^"]*"|[^;\s]*)/i;
+const MIME_ESSENCE_RE = /^[^\s/]+\/[^\s/]+$/;
+const HIGH_BYTE_RE = /[\x80-\xff]/g;
+const EXTENDED_VALUE_RE = /['()*]/g;
+const QUOTED_RE = /^"((?:[^"\\]|\\.)*)"?$/;
+const UNESCAPE_RE = /\\(.)/g;
+
+const escapeHighByte = (byte: string) =>
+	`%${byte.charCodeAt(0).toString(16).toUpperCase()}`;
+
+const escapeExtended = (c: string) =>
+	`%${c.charCodeAt(0).toString(16).toUpperCase()}`;
+
+const unescapeQuoted = (_all: string, quoted: string) =>
+	quoted.replace(UNESCAPE_RE, '$1');
+
+function essenceOf(one: string): string {
+	const semi = one.indexOf(';');
+	return (semi === -1 ? one : one.slice(0, semi)).trim().toLowerCase();
+}
+
+function charsetOf(one: string): string | null {
+	return CHARSET_PARAM_RE.exec(one)?.[1] ?? null;
+}
+
+function paramKey(part: string): string {
+	return part
+		.slice(0, part.indexOf('=') >>> 0)
+		.trim()
+		.toLowerCase();
+}
+
 // A response may carry more than one Content-Type: two upstream headers,
 // which the fetch Headers object joins into one value with ", ", or a single
 // value a server wrote as a comma list. A resource has one Content-Type to
@@ -115,18 +147,18 @@ function singleContentType(value: string): string {
 	}
 	values.push(value.slice(from).trim());
 	if (values.length === 1) return values[0];
-	const essenceOf = (one: string) => one.split(';')[0].trim().toLowerCase();
-	const charsetOf = (one: string) =>
-		/;\s*charset\s*=\s*("[^"]*"|[^;\s]*)/i.exec(one)?.[1] ?? null;
 	let type: string | null = null;
+	let typeEssence: string | null = null;
 	let charset: string | null = null;
-	for (const one of values) {
+	for (let i = 0; i < values.length; i++) {
+		const one = values[i];
 		const essence = essenceOf(one);
-		if (!/^[^\s/]+\/[^\s/]+$/.test(essence) || essence === '*/*') continue;
+		if (!MIME_ESSENCE_RE.test(essence) || essence === '*/*') continue;
 		const named = charsetOf(one);
-		if (type === null || essenceOf(type) !== essence) charset = named;
+		if (type === null || typeEssence !== essence) charset = named;
 		else if (named !== null) charset = named;
 		type = one;
+		typeEssence = essence;
 	}
 	// none of them is a type: the first, as it came
 	if (type === null) return values[0];
@@ -145,10 +177,7 @@ function singleContentType(value: string): string {
 export function locationURL(value: string, base: URL): URL | null {
 	try {
 		return new URL(
-			value.replace(
-				/[\x80-\xff]/g,
-				(byte) => `%${byte.charCodeAt(0).toString(16).toUpperCase()}`,
-			),
+			pastASCII(value) ? value.replace(HIGH_BYTE_RE, escapeHighByte) : value,
 			base,
 		);
 	} catch (error) {
@@ -174,6 +203,8 @@ export function filterNativeRequestHeaders(
 /** the statuses whose Location the browser follows */
 export const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
 
+const REDIRECT_STATUS_SET = new Set(REDIRECT_STATUSES);
+
 export function filterResponseHeaders(
 	headers: Readonly<Headers>,
 	status: number,
@@ -181,35 +212,29 @@ export function filterResponseHeaders(
 	transformRoute: RouteTransform,
 	additionalFilter: AdditionalFilter | void,
 ): Headers {
+	const isRedirect = REDIRECT_STATUS_SET.has(status);
 	const entries: [string, string][] = [];
-	for (const entry of fieldList(headers)) {
-		if (!removeHeaderSet.has(entry[0].toLowerCase())) entries.push(entry);
+	for (const entry of headers) {
+		const name = entry[0];
+		if (removeHeaderSet.has(name)) continue;
+		if (isRedirect && name === 'location') {
+			// Chrome follows a Location only for a redirect, and does nothing with
+			// a Content-Location: a 201's Location, a 200's and every
+			// Content-Location reach fetch() and XHR as the server sent them
+			// (link-readback). A redirect's that is not a URL is left as it is
+			const target = locationURL(entry[1], url.url);
+			if (target)
+				try {
+					entry[1] = transformRoute(StompURL.from(target, url), url);
+				} catch (error) {
+					// no route for it: left as it is
+				}
+		} else if (name === 'content-type') {
+			entry[1] = singleContentType(entry[1]);
+		}
+		entries.push(entry);
 	}
 	const filteredHeaders = new Headers(entries);
-
-	// Chrome follows a Location only for a redirect, and does nothing with
-	// a Content-Location: a 201's Location, a 200's and every
-	// Content-Location reach fetch() and XHR as the server sent them
-	// (link-readback). A redirect's that is not a URL is left as it is
-	const target =
-		REDIRECT_STATUSES.includes(status) && headers.has('location')
-			? locationURL(headers.get('location')!, url.url)
-			: null;
-	if (target)
-		try {
-			filteredHeaders.set(
-				'location',
-				transformRoute(StompURL.from(target, url), url),
-			);
-		} catch (error) {
-			// no route for it: left as it is
-		}
-
-	const contentType = filteredHeaders.get('content-type');
-	if (contentType !== null) {
-		const single = singleContentType(contentType);
-		if (single !== contentType) filteredHeaders.set('content-type', single);
-	}
 
 	if (additionalFilter) {
 		additionalFilter(headers, filteredHeaders, url);
@@ -238,10 +263,7 @@ function parameters(value: string): string[] {
 
 /** RFC 8187's value characters, every other byte of the UTF-8 escaped */
 const extendedValue = (text: string) =>
-	encodeURIComponent(text).replace(
-		/['()*]/g,
-		(c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
-	);
+	encodeURIComponent(text).replace(EXTENDED_VALUE_RE, escapeExtended);
 
 /**
  * The name Chrome gives a download from its URL when the response names
@@ -268,19 +290,29 @@ function browserDisposition(
 	navigation: boolean,
 ): string | null {
 	const parts = parameters(value);
-	const key = (part: string) =>
-		part
-			.slice(0, part.indexOf('=') >>> 0)
-			.trim()
-			.toLowerCase();
-	if (parts.some((part) => key(part) === 'filename*')) {
-		// a raw filename is not read beside it
-		const kept = parts.filter(
-			(part) => key(part) !== 'filename' || !pastASCII(part),
-		);
-		return kept.length === parts.length ? null : kept.join(';');
+	let hasExtended = false;
+	let plain = -1;
+	for (let i = 0; i < parts.length; i++) {
+		const key = paramKey(parts[i]);
+		if (key === 'filename*') {
+			hasExtended = true;
+			break;
+		}
+		if (plain === -1 && i > 0 && key === 'filename') plain = i;
 	}
-	const plain = parts.findIndex((part, i) => i > 0 && key(part) === 'filename');
+	if (hasExtended) {
+		// a raw filename is not read beside it
+		let kept: string[] | null = null;
+		for (let i = 0; i < parts.length; i++) {
+			const part = parts[i];
+			if (paramKey(part) === 'filename' && pastASCII(part)) {
+				if (kept === null) kept = parts.slice(0, i);
+			} else if (kept !== null) {
+				kept.push(part);
+			}
+		}
+		return kept === null ? null : kept.join(';');
+	}
 	let name: string;
 	if (plain !== -1) {
 		const part = parts[plain];
@@ -288,14 +320,13 @@ function browserDisposition(
 		const raw = part
 			.slice(part.indexOf('=') + 1)
 			.trim()
-			.replace(/^"((?:[^"\\]|\\.)*)"?$/, (all, quoted: string) =>
-				quoted.replace(/\\(.)/g, '$1'),
-			);
+			.replace(QUOTED_RE, unescapeQuoted);
 		name = utf8Text(raw) ?? urlName(url);
 		parts.splice(plain, 1);
 	} else if (navigation) name = urlName(url);
 	else return null;
-	return [...parts, ` filename*=UTF-8''${extendedValue(name)}`].join(';');
+	parts.push(` filename*=UTF-8''${extendedValue(name)}`);
+	return parts.join(';');
 }
 
 /**
@@ -311,20 +342,23 @@ export function browserBytes(
 	url: URL,
 	navigation: boolean,
 ): void {
-	const sent: string[] = [];
-	for (const [name, value] of [...headers]) {
+	let sent: string[] | null = null;
+	let newDisposition: string | null = null;
+	for (const [name, value] of headers) {
 		if (name === 'content-disposition') {
 			const browser = browserDisposition(value, url, navigation);
 			if (browser !== null) {
-				headers.set(name, browser);
-				sent.push(`${name}:${escape(value)}`);
+				newDisposition = browser;
+				(sent ??= []).push(`${name}:${escape(value)}`);
 				continue;
 			}
 		}
 		// (a site's own Server-Timing is shown without the worker's marks)
-		if (name !== 'server-timing' && /[\x80-\xff]/.test(value))
-			sent.push(`${name}:${escape(value)}`);
+		if (name !== 'server-timing' && pastASCII(value))
+			(sent ??= []).push(`${name}:${escape(value)}`);
 	}
-	if (sent.length)
+	if (newDisposition !== null)
+		headers.set('content-disposition', newDisposition);
+	if (sent !== null)
 		headers.append('server-timing', `${BYTES_MARKER};desc="${sent.join(' ')}"`);
 }
