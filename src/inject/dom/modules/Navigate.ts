@@ -33,6 +33,11 @@ const SEEN_DECLARED = 1;
 /** they added an autofocus candidate */
 const SEEN_ELEMENT = 2;
 const SEEN_ALL = SEEN_DECLARED | SEEN_ELEMENT;
+const EMPTY: unknown[] = [];
+const DECLARED = /^(title|link|base|head|html)$/i;
+const DECLARED_QUERY: unknown[] = ['title,link,base'];
+const AUTOFOCUS_ATTR: unknown[] = ['autofocus'];
+const AUTOFOCUS_QUERY: unknown[] = ['[autofocus]'];
 
 export default class NavigateModule extends Module<DocumentClient> {
 	apply() {
@@ -145,7 +150,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 		const sticky = () =>
 			!!hasBeenActive &&
 			!!userActivation &&
-			Reflect.apply(hasBeenActive, userActivation, []) === true;
+			Reflect.apply(hasBeenActive, userActivation, EMPTY) === true;
 		const start = sticky();
 		let input = false;
 		// the document's activation as natively (../activation.ts): every
@@ -186,7 +191,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 			const active =
 				!!isActive &&
 				!!userActivation &&
-				Reflect.apply(isActive, userActivation, []) === true;
+				Reflect.apply(isActive, userActivation, EMPTY) === true;
 			// a transient one is carried too where the browser keeps the
 			// frame (a frame's navigation, natively the same), not to a top:
 			// natively a new page, here a frame of the host's
@@ -200,7 +205,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 				event.type === 'click'
 					? !isActive ||
 						!userActivation ||
-						Reflect.apply(isActive, userActivation, []) !== true
+						Reflect.apply(isActive, userActivation, EMPTY) !== true
 					: !event.isTrusted
 			)
 				return;
@@ -361,7 +366,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 		)?.get;
 		const ready = (): TabLoad['ready'] => {
 			const state = readyState
-				? Reflect.apply(readyState, global.document, [])
+				? Reflect.apply(readyState, global.document, EMPTY)
 				: 'complete';
 			return state === 'loading' || state === 'interactive'
 				? state
@@ -387,7 +392,7 @@ export default class NavigateModule extends Module<DocumentClient> {
 				(event: Event) => {
 					let type: unknown;
 					try {
-						type = Reflect.apply(changeType, event, []);
+						type = Reflect.apply(changeType, event, EMPTY);
 					} catch (error) {
 						// an event the page made of another kind
 						return;
@@ -482,14 +487,13 @@ export default class NavigateModule extends Module<DocumentClient> {
 		const recordAdded = getterOf(recordProto, 'addedNodes');
 		const recordRemoved = getterOf(recordProto, 'removedNodes');
 		const listLength = getterOf(global.NodeList.prototype, 'length');
-		const DECLARED = /^(title|link|base|head|html)$/i;
 		/** an element the title, an icon or the base may be in or be */
 		const declares = (node: unknown) =>
-			DECLARED.test(Reflect.apply(nodeName!, node, [])) ||
-			Reflect.apply(querySelector, node, ['title,link,base']) !== null;
+			DECLARED.test(Reflect.apply(nodeName!, node, EMPTY)) ||
+			Reflect.apply(querySelector, node, DECLARED_QUERY) !== null;
 		const candidate = (node: unknown) =>
-			Reflect.apply(hasAttribute, node, ['autofocus']) ||
-			Reflect.apply(querySelector, node, ['[autofocus]']) !== null;
+			Reflect.apply(hasAttribute, node, AUTOFOCUS_ATTR) ||
+			Reflect.apply(querySelector, node, AUTOFOCUS_QUERY) !== null;
 		const mutationsSeen = (records: unknown[], focus: boolean): number => {
 			if (
 				!nodeType ||
@@ -510,43 +514,77 @@ export default class NavigateModule extends Module<DocumentClient> {
 					global.MutationRecord?.prototype
 			)
 				return SEEN_ALL;
-			const lists: Function[] = [recordAdded, recordRemoved];
+			const done = focus ? SEEN_ALL : SEEN_DECLARED;
 			try {
 				let seen = 0;
 				for (let index = 0; index < records.length; index++) {
 					const record = records[index];
-					const type = Reflect.apply(recordType!, record, []);
-					const target = Reflect.apply(recordTarget!, record, []);
+					const type = Reflect.apply(recordType, record, EMPTY);
 					if (type === 'attributes') seen |= SEEN_DECLARED;
 					else if (type === 'characterData') {
-						const parent = Reflect.apply(parentNode, target, []);
-						if (parent && DECLARED.test(Reflect.apply(nodeName, parent, [])))
-							seen |= SEEN_DECLARED;
+						if (!(seen & SEEN_DECLARED)) {
+							const target = Reflect.apply(recordTarget, record, EMPTY);
+							const parent = Reflect.apply(parentNode, target, EMPTY);
+							if (
+								parent &&
+								DECLARED.test(Reflect.apply(nodeName, parent, EMPTY))
+							)
+								seen |= SEEN_DECLARED;
+						}
 					} else {
-						if (
-							Reflect.apply(nodeType, target, []) !== 1 ||
-							DECLARED.test(Reflect.apply(nodeName, target, []))
-						)
-							seen |= SEEN_DECLARED;
-						for (const list of lists) {
-							const nodes: ArrayLike<unknown> = Reflect.apply(list, record, []);
-							const length: number = Reflect.apply(listLength, nodes, []);
-							for (let i = 0; i < length; i++) {
-								const node = nodes[i];
-								if (Reflect.apply(nodeType, node, []) !== 1) continue;
+						if (!(seen & SEEN_DECLARED)) {
+							const target = Reflect.apply(recordTarget, record, EMPTY);
+							if (
+								Reflect.apply(nodeType, target, EMPTY) !== 1 ||
+								DECLARED.test(Reflect.apply(nodeName, target, EMPTY))
+							)
+								seen |= SEEN_DECLARED;
+						}
+						if (seen !== done) {
+							const added: ArrayLike<unknown> = Reflect.apply(
+								recordAdded,
+								record,
+								EMPTY,
+							);
+							const addedLength: number = Reflect.apply(
+								listLength,
+								added,
+								EMPTY,
+							);
+							for (let i = 0; i < addedLength; i++) {
+								const node = added[i];
+								if (Reflect.apply(nodeType, node, EMPTY) !== 1) continue;
 								if (!(seen & SEEN_DECLARED) && declares(node))
 									seen |= SEEN_DECLARED;
-								if (
-									focus &&
-									list === recordAdded &&
-									!(seen & SEEN_ELEMENT) &&
-									candidate(node)
-								)
+								if (focus && !(seen & SEEN_ELEMENT) && candidate(node))
 									seen |= SEEN_ELEMENT;
+								if (seen === done) break;
+							}
+						}
+						if (!(seen & SEEN_DECLARED)) {
+							const removed: ArrayLike<unknown> = Reflect.apply(
+								recordRemoved,
+								record,
+								EMPTY,
+							);
+							const removedLength: number = Reflect.apply(
+								listLength,
+								removed,
+								EMPTY,
+							);
+							for (let i = 0; i < removedLength; i++) {
+								const node = removed[i];
+								if (
+									Reflect.apply(nodeType, node, EMPTY) === 1 &&
+									declares(node)
+								) {
+									seen |= SEEN_DECLARED;
+									break;
+								}
 							}
 						}
 					}
-					if (seen === SEEN_ALL) break;
+					if (seen === done) break;
 				}
 				return seen;
 			} catch (error) {
@@ -608,8 +646,8 @@ function reachedBy(client: DocumentClient): string | null {
 			activationProto,
 			'navigationType',
 		)?.get;
-		const current = activation && Reflect.apply(activation, navigation, []);
-		return current && type ? String(Reflect.apply(type, current, [])) : null;
+		const current = activation && Reflect.apply(activation, navigation, EMPTY);
+		return current && type ? String(Reflect.apply(type, current, EMPTY)) : null;
 	} catch (error) {
 		return null;
 	}
