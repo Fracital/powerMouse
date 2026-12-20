@@ -45,6 +45,32 @@ STomp and embed it in your own site:
 
 The sections below are the reference for this commit.
 
+## Quickstart with holyWisp (recommended)
+
+Install the unified `holywisp` CLI (Linux, macOS, Windows). It checks for updates automatically before launching (`HOLYWISP_NO_AUTO_UPDATE=1` disables it):
+
+```sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/Fracital/holyWisp/master/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/Fracital/holyWisp/master/install.ps1 | iex
+```
+
+Install, build, run, and publish end to end under `holywisp` (registry: `https://pm.eli.gift/`):
+
+```sh
+holywisp install
+holywisp run build
+holywisp publish --access=public
+```
+
+## Legacy npm usage
+
+If you prefer Node.js/npm instead of the native `holywisp` CLI, use `npm ci`, `npm run build`, and `npm install @sysce/stomp`.
+
 ## CLI install
 
 Install the `stomp` CLI on Linux, macOS, Windows (Git Bash/MSYS2/Cygwin), or
