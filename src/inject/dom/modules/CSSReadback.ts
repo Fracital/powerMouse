@@ -8,6 +8,8 @@ import DOMAttributesModule from './DOMAttributes';
 import { keptPiece } from './DOMContentHooks';
 import DOMHooksModule from './DOMHooks';
 
+const EMPTY: unknown[] = [];
+
 /**
  * What a page reads back from the CSSOM and from its own stylesheets is what
  * it wrote: a rule's `cssText` and `style`, a sheet's `href` (and an
@@ -27,7 +29,7 @@ export default class CSSReadbackModule extends Module<DocumentClient> {
 			target: object | undefined,
 			key: string,
 			unroute: (value: string) => string,
-			when: (that: unknown) => boolean = () => true,
+			when: (that: unknown, value: string) => boolean = () => true,
 		) => {
 			if (!target) return;
 			const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
@@ -36,7 +38,7 @@ export default class CSSReadbackModule extends Module<DocumentClient> {
 				...descriptor,
 				get: proxyModule.wrapFunction(descriptor.get, (get, that, args) => {
 					const value = Reflect.apply(get, that, args);
-					return typeof value === 'string' && when(that)
+					return typeof value === 'string' && when(that, value)
 						? unroute(value)
 						: value;
 				}),
@@ -83,7 +85,7 @@ export default class CSSReadbackModule extends Module<DocumentClient> {
 		const inStyle = (that: unknown): boolean => {
 			if (client.styleElement(that)) return true;
 			try {
-				return !!client.styleElement(Reflect.apply(parentNodeGet, that, []));
+				return !!client.styleElement(Reflect.apply(parentNodeGet, that, EMPTY));
 			} catch (error) {
 				return false;
 			}
@@ -104,7 +106,12 @@ export default class CSSReadbackModule extends Module<DocumentClient> {
 					if (typeof value !== 'string') return value;
 					if (isStylesheetPI(that)) return stylesheetPIs(client).pageOf(that);
 					// (a piece of a style the hooks hold elsewhere, wherever it is now)
-					return keptPiece(that, value) ?? (inStyle(that) ? css(value) : value);
+					return (
+						keptPiece(that, value) ??
+						((client.deobfuscateCSS || value.includes('#url')) && inStyle(that)
+							? css(value)
+							: value)
+					);
 				}),
 			});
 		}
@@ -112,7 +119,8 @@ export default class CSSReadbackModule extends Module<DocumentClient> {
 			global.HTMLElement.prototype,
 			'innerText',
 			css,
-			inStyle,
+			(that, value) =>
+				(!!client.deobfuscateCSS || value.includes('#url')) && inStyle(that),
 		);
 
 		// serialised markup: style text and style attributes in innerHTML /

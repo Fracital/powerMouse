@@ -31,6 +31,16 @@ import { HTML_NAMESPACE } from '../namespaces';
  * with no record is not called.
  */
 let marker = 's_o:';
+let cachedHiddenSuffix = '';
+let cachedHiddenAllowTrue = '';
+let cachedHiddenAllowFalse = '';
+function refreshMarker() {
+	cachedHiddenSuffix = `;${marker}hidden`;
+	const host = `https://${marker.replace(/[^a-z0-9]/gi, '').toLowerCase()}-allow.invalid`;
+	cachedHiddenAllowTrue = `focus-without-user-activation * ${host}`;
+	cachedHiddenAllowFalse = `focus-without-user-activation ${host}`;
+}
+refreshMarker();
 /** the prefix of this controller's marker attributes (useMarker) */
 export const markerPrefix = () => marker;
 /**
@@ -42,6 +52,7 @@ export const markerPrefix = () => marker;
  */
 export function useMarker(access: string) {
 	marker = attributeMarker(access);
+	refreshMarker();
 }
 
 const isMarker = (name: string | null): name is string =>
@@ -51,7 +62,7 @@ const isMarker = (name: string | null): name is string =>
  * (DOMAttributes hold): Chrome goes by the MIME type before it (it drops a
  * type's parameters), the page reads no type (DOMHooks isHidden)
  */
-export const hiddenSuffix = () => `;${marker}hidden`;
+export const hiddenSuffix = () => cachedHiddenSuffix;
 /**
  * The allow of a frame the page gave none (DOMAttributes frameAllow): it
  * names focus-without-user-activation, `granted` for everyone, else for an
@@ -59,13 +70,13 @@ export const hiddenSuffix = () => `;${marker}hidden`;
  * this marker's that no host has; Chrome warns of neither, measured on 158)
  */
 export const hiddenAllow = (granted: boolean) =>
-	`focus-without-user-activation ${granted ? '* ' : ''}https://${marker.replace(/[^a-z0-9]/gi, '').toLowerCase()}-allow.invalid`;
+	granted ? cachedHiddenAllowTrue : cachedHiddenAllowFalse;
 /** whether `value` is one the page did not write: a hidden type, or allow */
 export const isHiddenValue = (value: string | null): boolean =>
 	!!value &&
-	(value.endsWith(hiddenSuffix()) ||
-		value === hiddenAllow(true) ||
-		value === hiddenAllow(false));
+	(value.endsWith(cachedHiddenSuffix) ||
+		value === cachedHiddenAllowTrue ||
+		value === cachedHiddenAllowFalse);
 
 // native accessors, taken when the bundle is evaluated, before any hook:
 // interface checks are not realm checks, so they serve every realm the
@@ -99,14 +110,16 @@ const nativeRecord = {
 	oldValue: recordGetter('oldValue'),
 };
 
+const EMPTY: unknown[] = [];
+
 const recordType = (record: MutationRecord): string =>
-	Reflect.apply(nativeRecord.type, record, []) as string;
+	Reflect.apply(nativeRecord.type, record, EMPTY) as string;
 const recordTarget = (record: MutationRecord): Node =>
-	Reflect.apply(nativeRecord.target, record, []) as Node;
+	Reflect.apply(nativeRecord.target, record, EMPTY) as Node;
 const recordName = (record: MutationRecord): string | null =>
-	Reflect.apply(nativeRecord.attributeName, record, []) as string | null;
+	Reflect.apply(nativeRecord.attributeName, record, EMPTY) as string | null;
 const recordOldValue = (record: MutationRecord): string | null =>
-	Reflect.apply(nativeRecord.oldValue, record, []) as string | null;
+	Reflect.apply(nativeRecord.oldValue, record, EMPTY) as string | null;
 
 const attributeOf = (element: Node, name: string): string | null => {
 	try {
@@ -217,7 +230,7 @@ function wantsOldValue(state: ObserverState, target: Node): boolean {
 			if (registration.oldValue) return true;
 			found = true;
 		}
-		node = Reflect.apply(nativeParentNode, node, []);
+		node = Reflect.apply(nativeParentNode, node, EMPTY);
 		own = false;
 	}
 	// a node removed from an observed subtree keeps a transient registration
@@ -461,7 +474,7 @@ function takeQueued(): boolean {
 		const observer = ref.deref();
 		const state = observer && states.get(observer);
 		if (!state) continue;
-		const records = visible(Reflect.apply(state.take, observer, []));
+		const records = visible(Reflect.apply(state.take, observer, EMPTY));
 		if (!records.length) continue;
 		for (const record of shapeLoose(state, records)) {
 			settled.add(record);
@@ -500,12 +513,12 @@ function visible(records: MutationRecord[]): MutationRecord[] {
 			const added = Reflect.apply(
 				nativeRecord.addedNodes,
 				record,
-				[],
+				EMPTY,
 			) as NodeList;
 			const removed = Reflect.apply(
 				nativeRecord.removedNodes,
 				record,
-				[],
+				EMPTY,
 			) as NodeList;
 			if (
 				added.length + removed.length === 1 &&
@@ -531,7 +544,7 @@ function drain(observers = live) {
 			continue;
 		}
 		const state = states.get(observer)!;
-		const records = visible(Reflect.apply(state.take, observer, []));
+		const records = visible(Reflect.apply(state.take, observer, EMPTY));
 		if (!records.length) continue;
 		if (write) {
 			if (!write.records.has(observer)) write.records.set(observer, []);
@@ -585,11 +598,11 @@ export function attributeName(element: unknown, name: string): string {
 	if (!hasUpper) return name;
 	try {
 		if (
-			Reflect.apply(nativeNamespaceURI, element, []) === HTML_NAMESPACE &&
+			Reflect.apply(nativeNamespaceURI, element, EMPTY) === HTML_NAMESPACE &&
 			Reflect.apply(
 				nativeContentType,
-				Reflect.apply(nativeOwnerDocument, element, []),
-				[],
+				Reflect.apply(nativeOwnerDocument, element, EMPTY),
+				EMPTY,
 			) === 'text/html'
 		)
 			return name.toLowerCase();
@@ -680,7 +693,7 @@ export function hiddenMutation<T>(callback: () => T): T {
 		hiding = false;
 		for (const ref of observing.values()) {
 			const observer = ref.deref();
-			if (observer) Reflect.apply(states.get(observer)!.take, observer, []);
+			if (observer) Reflect.apply(states.get(observer)!.take, observer, EMPTY);
 		}
 	}
 }
