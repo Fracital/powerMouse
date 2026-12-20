@@ -92,7 +92,13 @@ import {
 } from '../transport/messages';
 import RemoteTransport from '../transport/RemoteTransport';
 import { RpcHelper } from '../transport/rpc';
-import { BUILD, DOCUMENT, DOCUMENT_FULL, REWRITE_GENERATION } from '../version';
+import {
+	BUILD,
+	DOCUMENT,
+	DOCUMENT_FULL,
+	LIBRARY,
+	REWRITE_GENERATION,
+} from '../version';
 import {
 	isLinkRoute,
 	makesSelfLink,
@@ -3055,6 +3061,7 @@ const BUNDLES = 'stomp-document-bundles';
 const OWN_BUNDLES: [BundleAsset, string][] = [
 	['injectDocument', DOCUMENT],
 	['injectDocumentFull', DOCUMENT_FULL],
+	['rewriterLib', LIBRARY],
 ];
 
 /** the first 16 hex digits of the SHA-256 of `bytes`, as build.js names a file */
@@ -3222,26 +3229,30 @@ function documentBundle(
 	if (own === undefined) return false;
 	// its document's head is rewritten once this is answered (streamMarkup)
 	if (event.clientId) bundleRequested(event.clientId);
+	const crossOrigin = new URL(request.url).origin !== self.location.origin;
+	const targetUrl = crossOrigin
+		? new URL(pathname + search, self.location.origin).href
+		: request.url;
 	event.respondWith(
 		(async () => {
-			if (keptBundles.has(request.url)) {
+			if (keptBundles.has(targetUrl)) {
 				try {
-					const kept = await (await openBundlesCache()).match(request);
+					const kept = await (await openBundlesCache()).match(targetUrl);
 					if (kept) return ensureBundleCorp(kept);
 				} catch {
 					// the store went (storage cleared): the network's answer
 				}
-				keptBundles.delete(request.url);
+				keptBundles.delete(targetUrl);
 			}
-			const response = await fetch(request);
+			const response = await fetch(crossOrigin ? targetUrl : request);
 			if (
 				own &&
 				search === `?${encodeURIComponent(own)}` &&
 				response.ok &&
 				response.type === 'basic' &&
-				!keeping.has(request.url)
+				!keeping.has(targetUrl)
 			)
-				event.waitUntil(keepBundle(request.url, own, response.clone()));
+				event.waitUntil(keepBundle(targetUrl, own, response.clone()));
 			return ensureBundleCorp(response);
 		})(),
 	);
@@ -3452,8 +3463,8 @@ function dispatch(event: FetchEvent) {
 	}
 	// the host's own (SYNC_RELAY_ROUTE), which no controller's address is
 	if (pathname.startsWith(`${scope}${SYNC_RELAY_ROUTE}/`)) return;
-	if (documentBundle(event, pathname, search)) return;
 	if (syncProbe(event, pathname)) return;
+	if (documentBundle(event, pathname, search)) return;
 	if (sourceFetch(event, pathname)) return;
 	if (srcdocClaim(event, pathname)) return;
 	noteRequest(event.request, event.clientId);
