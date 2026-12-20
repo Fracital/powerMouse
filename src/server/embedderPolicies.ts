@@ -21,7 +21,8 @@ export interface KeptEmbedderPolicy {
 	frame?: true;
 }
 
-const kept = new Map<string, KeptEmbedderPolicy | null>();
+const keptUrls = new Map<string, KeptEmbedderPolicy | null>();
+const keptClients = new Map<string, KeptEmbedderPolicy | null>();
 const KEPT = 512;
 
 const withoutHash = (url: string) => {
@@ -29,10 +30,14 @@ const withoutHash = (url: string) => {
 	return hash === -1 ? url : url.slice(0, hash);
 };
 
-function remember(key: string, value: KeptEmbedderPolicy | null) {
-	kept.delete(key);
-	if (kept.size >= KEPT) kept.delete(kept.keys().next().value!);
-	kept.set(key, value);
+function remember(
+	map: Map<string, KeptEmbedderPolicy | null>,
+	key: string,
+	value: KeptEmbedderPolicy | null,
+) {
+	map.delete(key);
+	if (map.size >= KEPT) map.delete(map.keys().next().value!);
+	map.set(key, value);
 }
 
 /**
@@ -45,9 +50,12 @@ export function rememberEmbedderPolicy(
 	clientId: string | undefined,
 	policy: KeptEmbedderPolicy | null,
 ) {
-	const url = `url ${withoutHash(routed)}`;
-	if (policy || kept.has(url)) remember(url, policy);
-	if (clientId && policy) remember(`client ${clientId}`, policy);
+	const url = withoutHash(routed);
+	if (policy || keptUrls.has(url)) remember(keptUrls, url, policy);
+	if (clientId) {
+		if (policy) remember(keptClients, clientId, policy);
+		else keptClients.delete(clientId);
+	}
 }
 
 /** the embedder policy of the client, or of the document at one of `routed` (its URL, its referrer) */
@@ -55,15 +63,17 @@ export function embedderPolicyOf(
 	clientId: string | undefined,
 	...routed: (string | null | undefined)[]
 ): KeptEmbedderPolicy | null {
-	if (!kept.size) return null;
-	if (clientId) {
-		const own = kept.get(`client ${clientId}`);
+	if (clientId && keptClients.size) {
+		const own = keptClients.get(clientId);
 		if (own !== undefined) return own;
 	}
-	for (const url of routed) {
-		const policy = url ? kept.get(`url ${withoutHash(url)}`) : undefined;
+	if (!keptUrls.size) return null;
+	for (let i = 0; i < routed.length; i++) {
+		const url = routed[i];
+		if (!url) continue;
+		const policy = keptUrls.get(withoutHash(url));
 		if (policy !== undefined) {
-			if (clientId) remember(`client ${clientId}`, policy);
+			if (clientId) remember(keptClients, clientId, policy);
 			return policy;
 		}
 	}

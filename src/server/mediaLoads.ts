@@ -19,17 +19,26 @@ import { jsonAPI } from './Router';
 const KEPT = 2048;
 const KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 const PRUNE_EVERY_MS = 10 * 60 * 1000;
+const MEDIA_CROSSED_RE = /^\/media\/crossed$/;
+const ignore = () => {};
 
 const crossed = new Set<string>();
 let pruned = Date.now();
+let pruning = false;
 
 let database: Promise<IDBPDatabase> | null = null;
 function store(): Promise<IDBPDatabase> {
-	database ??= openStoreDB('stompMediaLoads', 1, {
-		upgrade(db) {
-			db.createObjectStore('crossed');
-		},
-	});
+	if (!database) {
+		const pending = openStoreDB('stompMediaLoads', 1, {
+			upgrade(db) {
+				db.createObjectStore('crossed');
+			},
+		}).catch((err) => {
+			if (database === pending) database = null;
+			throw err;
+		});
+		database = pending;
+	}
 	return database;
 }
 
@@ -38,62 +47,85 @@ const keyOf = (url: string) => {
 	return hash === -1 ? url : url.slice(0, hash);
 };
 
+function rememberCrossed(key: string) {
+	crossed.delete(key);
+	if (crossed.size >= KEPT) crossed.delete(crossed.values().next().value!);
+	crossed.add(key);
+}
+
 async function prune() {
+	if (pruning) return;
+	pruning = true;
 	pruned = Date.now();
 	const now = pruned;
 	try {
 		const db = await store();
 		const tx = db.transaction('crossed', 'readwrite');
+		tx.done.catch(ignore);
 		let cursor = await tx.store.openCursor();
 		let count = 0;
 		while (cursor) {
-			if (now - (cursor.value as number) > KEPT_MS) await cursor.delete();
-			else count++;
+			if (now - (cursor.value as number) > KEPT_MS) {
+				const key = String(cursor.key);
+				await cursor.delete();
+				crossed.delete(key);
+			} else count++;
 			cursor = await cursor.continue();
 		}
 		if (count > KEPT) {
 			const keys = await tx.store.getAllKeys(null, count - KEPT);
-			for (const key of keys) void tx.store.delete(key);
+			for (const key of keys) {
+				crossed.delete(String(key));
+				void tx.store.delete(key).catch(ignore);
+			}
 		}
 		await tx.done;
 	} catch (error) {
 		// no store: memory only
+	} finally {
+		pruning = false;
 	}
 }
 
 /** a media load whose chain began at the routed URL `first` came through another origin */
 export async function recordCrossedMedia(first: string) {
 	const key = keyOf(first);
-	if (crossed.has(key)) return;
-	crossed.add(key);
-	if (crossed.size > KEPT) crossed.delete(crossed.values().next().value!);
+	if (crossed.has(key)) {
+		rememberCrossed(key);
+		return;
+	}
+	rememberCrossed(key);
 	const now = Date.now();
 	try {
 		await (await store()).put('crossed', now, key);
 	} catch (error) {
 		// no store: memory only
 	}
-	if (now - pruned > PRUNE_EVERY_MS) void prune();
+	if (!pruning && now - pruned > PRUNE_EVERY_MS) void prune();
 }
 
 /** whether a media load that began at the routed URL `first` came through another origin */
 export async function mediaCrossed(first: string): Promise<boolean> {
 	const key = keyOf(first);
-	if (crossed.has(key)) return true;
+	if (crossed.has(key)) {
+		rememberCrossed(key);
+		return true;
+	}
 	try {
-		if ((await (await store()).get('crossed', key)) === undefined) return false;
+		const recorded = (await (await store()).get('crossed', key)) as
+			number | undefined;
+		if (recorded === undefined || Date.now() - recorded > KEPT_MS) return false;
 	} catch (error) {
 		return false;
 	}
-	crossed.add(key);
-	if (crossed.size > KEPT) crossed.delete(crossed.values().next().value!);
+	rememberCrossed(key);
 	return true;
 }
 
 /** the page-facing route: the inject asks by the URL its element has */
 export function registerMediaLoads(router: Router) {
 	router.routes.set(
-		/^\/media\/crossed$/,
+		MEDIA_CROSSED_RE,
 		jsonAPI((first: string) => mediaCrossed(String(first))),
 	);
 }
