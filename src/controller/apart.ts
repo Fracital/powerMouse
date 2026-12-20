@@ -45,6 +45,10 @@ const APART_RPC = '$stomp$apart';
 const APART_INIT = '$stomp$apartInit';
 /** how long the agent may take to load, and an answer to come */
 const APART_WAIT_MS = 10_000;
+const APART_ROUTE_RE = new RegExp(`/${APART_ROUTE}/[\\w-]+$`);
+const EMPTY_TRANSFER: Transferable[] = [];
+const returnNull = () => null;
+const ignore = () => {};
 
 /** what the controller tells its agent when it starts it */
 export interface ApartInit {
@@ -136,42 +140,77 @@ export class ApartAgent {
 			element.style.display = 'none';
 			element.setAttribute('aria-hidden', 'true');
 			element.tabIndex = -1;
-			const timer = setTimeout(() => {
+			let settled = false;
+			let port1: MessagePort | null = null;
+			let currentRpc: RpcHelper<ControllerBound, AgentBound> | null = null;
+			const fail = () => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				if (port1) {
+					port1.onmessage = null;
+					try {
+						port1.close();
+					} catch {
+						// already closed
+					}
+					port1 = null;
+				}
+				currentRpc?.abort('apart agent timed out');
+				currentRpc = null;
 				element.remove();
 				resolve(null);
-			}, APART_WAIT_MS);
+			};
+			const timer = setTimeout(fail, APART_WAIT_MS);
 			element.addEventListener(
 				'load',
 				() => {
+					if (settled) return;
 					const win = element.contentWindow;
-					if (!win) return;
+					if (!win) {
+						fail();
+						return;
+					}
 					const channel = new MessageChannel();
+					port1 = channel.port1;
 					const rpc = new RpcHelper<ControllerBound, AgentBound>(
 						{},
 						APART_RPC,
 						(data, transfer) => channel.port1.postMessage(data, transfer),
 					);
+					currentRpc = rpc;
 					channel.port1.onmessage = (event) => {
 						if (
+							!settled &&
 							typeof event.data === 'object' &&
 							event.data !== null &&
 							APART_INIT in event.data
 						) {
+							settled = true;
 							clearTimeout(timer);
+							channel.port1.onmessage = (e) => rpc.receive(e.data);
 							resolve(new ApartAgent(rpc, element));
 							return;
 						}
 						rpc.receive(event.data);
 					};
 					// (the agent's document is of this realm's origin)
-					win.postMessage({ [APART_INIT]: init }, location.origin, [
-						channel.port2,
-					]);
+					try {
+						win.postMessage({ [APART_INIT]: init }, location.origin, [
+							channel.port2,
+						]);
+					} catch {
+						fail();
+					}
 				},
 				{ once: true },
 			);
 			element.src = src.href;
-			(document.body ?? document.documentElement).append(element);
+			try {
+				(document.body ?? document.documentElement).append(element);
+			} catch {
+				fail();
+			}
 		});
 	}
 	/** an answer of the agent's, null when none came in time */
@@ -179,12 +218,9 @@ export class ApartAgent {
 		method: Method,
 		args: AgentBound[Method][0],
 	): Promise<AgentBound[Method][1] | null> {
-		return Promise.race([
-			this.rpc.call(method, args).catch(() => null),
-			new Promise<null>((resolve) =>
-				setTimeout(() => resolve(null), APART_WAIT_MS),
-			),
-		]) as Promise<AgentBound[Method][1] | null>;
+		return this.rpc
+			.call(method, args, undefined, APART_WAIT_MS)
+			.catch(returnNull) as Promise<AgentBound[Method][1] | null>;
 	}
 	info(path: number[]) {
 		return this.#ask('info', path);
@@ -193,16 +229,22 @@ export class ApartAgent {
 		return this.#ask('command', { path, command });
 	}
 	activated(path: number[], token: string, nested: boolean) {
-		void this.#ask('activated', { path, token, nested });
+		void this.rpc
+			.call('activated', { path, token, nested }, undefined, APART_WAIT_MS)
+			.catch(ignore);
 	}
 	geometry(geometry: HostGeometry) {
-		void this.#ask('geometry', geometry);
+		void this.rpc
+			.call('geometry', geometry, undefined, APART_WAIT_MS)
+			.catch(ignore);
 	}
 	hostInput(now: number) {
-		void this.#ask('hostInput', now);
+		void this.rpc
+			.call('hostInput', now, undefined, APART_WAIT_MS)
+			.catch(ignore);
 	}
 	core(bytes: ArrayBuffer) {
-		void this.#ask('core', bytes);
+		void this.rpc.call('core', bytes, undefined, APART_WAIT_MS).catch(ignore);
 	}
 }
 
@@ -211,7 +253,7 @@ export function isApartAgent(): boolean {
 	return (
 		typeof window !== 'undefined' &&
 		window.parent !== window &&
-		new RegExp(`/${APART_ROUTE}/[\\w-]+$`).test(location.pathname)
+		APART_ROUTE_RE.test(location.pathname)
 	);
 }
 
@@ -268,7 +310,7 @@ function serve(init: ApartInit, port: MessagePort) {
 		{
 			info: async (path) => {
 				const win = frameAt(path);
-				if (!win) return [null, []];
+				if (!win) return [null, EMPTY_TRANSFER];
 				const client = (
 					win as unknown as Record<string, { url?: { toString(): string } }>
 				)[name];
@@ -279,22 +321,22 @@ function serve(init: ApartInit, port: MessagePort) {
 						canGoBack: canTraverse(win, 'back'),
 						canGoForward: canTraverse(win, 'forward'),
 					},
-					[],
+					EMPTY_TRANSFER,
 				];
 			},
 			command: async ({ path, command }) => {
 				const win = frameAt(path);
-				if (!win) return [null, []];
+				if (!win) return [null, EMPTY_TRANSFER];
 				if (command === 'typed') {
 					noteBrowserNavigation(win);
-					return [true, []];
+					return [true, EMPTY_TRANSFER];
 				}
 				if (command === 'reload' || command === 'hardReload') {
 					await reloadWindow(win, command === 'hardReload');
-					return [true, []];
+					return [true, EMPTY_TRANSFER];
 				}
-				if (command === 'stop') return [stopWindow(win), []];
-				return [await traverse(win, command), []];
+				if (command === 'stop') return [stopWindow(win), EMPTY_TRANSFER];
+				return [await traverse(win, command), EMPTY_TRANSFER];
 			},
 			activated: async ({ path, token, nested }) => {
 				noteActivation(frameAt(path), String(token), nested === true);

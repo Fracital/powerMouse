@@ -31,6 +31,8 @@ import { ISOLATION_PROBE, type IsolationEngine } from '../isolation';
 
 /** how long one frame may take to say anything; then the browser could not be asked */
 const PROBE_MS = 5000;
+const ISOLATION_PROBE_TRUE = `${ISOLATION_PROBE}true`;
+const SKIP = Promise.resolve('skip' as const);
 
 /**
  * What a probe frame became: whether its document is isolated, `refused`
@@ -43,10 +45,17 @@ type Probed = { isolated: boolean; apart: boolean } | 'refused' | null;
 /** whether the probe worker (`c`) is isolated; null when it did not say in time */
 function probeWorker(directory: string): Promise<boolean | null> {
 	return new Promise((resolve) => {
+		let settled = false;
 		let worker: Worker | undefined;
 		const done = (isolated: boolean | null) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
-			worker?.terminate();
+			if (worker) {
+				worker.onmessage = null;
+				worker.onerror = null;
+				worker.terminate();
+			}
 			resolve(isolated);
 		};
 		const timer = setTimeout(() => done(null), PROBE_MS);
@@ -67,7 +76,10 @@ function probeFrame(directory: string, kind: 'p' | 'd'): Promise<Probed> {
 		frame.allow = "cross-origin-isolated 'none'";
 		frame.hidden = true;
 		frame.style.display = 'none';
+		let settled = false;
 		const done = (probed: Probed) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
 			removeEventListener('message', heard);
 			frame.remove();
@@ -89,7 +101,7 @@ function probeFrame(directory: string, kind: 'p' | 'd'): Promise<Probed> {
 			// a document of this one's agent cluster is read at its load
 			if (own) return;
 			done({
-				isolated: event.data === `${ISOLATION_PROBE}true`,
+				isolated: event.data === ISOLATION_PROBE_TRUE,
 				apart: true,
 			});
 		};
@@ -112,7 +124,11 @@ function probeFrame(directory: string, kind: 'p' | 'd'): Promise<Probed> {
 			else if (own || kind === 'p') done('refused');
 		});
 		frame.src = `${directory}${ISOLATION_PROBE}/${kind}`;
-		(document.body ?? document.documentElement).append(frame);
+		try {
+			(document.body ?? document.documentElement).append(frame);
+		} catch {
+			done(null);
+		}
 	});
 }
 
@@ -127,7 +143,10 @@ function probeBlank(): Promise<boolean | null> {
 		const frame = document.createElement('iframe');
 		frame.hidden = true;
 		frame.style.display = 'none';
+		let settled = false;
 		const done = (answer: boolean | null) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
 			removeEventListener('message', heard);
 			frame.remove();
@@ -142,7 +161,11 @@ function probeBlank(): Promise<boolean | null> {
 			const child = frame.contentWindow?.frames[0];
 			if (!child) return done(null);
 			if (loads === 1) {
-				child.location.href = 'about:blank';
+				try {
+					child.location.href = 'about:blank';
+				} catch {
+					return done(false);
+				}
 				return;
 			}
 			try {
@@ -154,7 +177,11 @@ function probeBlank(): Promise<boolean | null> {
 		const timer = setTimeout(() => done(null), PROBE_MS);
 		addEventListener('message', heard);
 		frame.src = BLANK_PROBE;
-		(document.body ?? document.documentElement).append(frame);
+		try {
+			(document.body ?? document.documentElement).append(frame);
+		} catch {
+			done(null);
+		}
 	});
 }
 
@@ -169,10 +196,9 @@ export async function probeIsolation(
 	directory: string,
 ): Promise<IsolationEngine | null> {
 	const isolated = globalThis.crossOriginIsolated === true;
-	const skip = Promise.resolve('skip' as const);
 	const [credentialless, permission, dip, blank] = await Promise.all([
-		isolated ? probeWorker(directory) : skip,
-		isolated ? probeFrame(directory, 'p') : skip,
+		isolated ? probeWorker(directory) : SKIP,
+		isolated ? probeFrame(directory, 'p') : SKIP,
 		probeFrame(directory, 'd'),
 		probeBlank(),
 	]);
