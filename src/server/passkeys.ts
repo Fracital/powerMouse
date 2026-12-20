@@ -171,7 +171,7 @@ function getOptions(value: unknown): PasskeyGetOptions | null {
 			if (map === null || typeof map !== 'object') return null;
 			const entries = Object.entries(map as Record<string, unknown>);
 			if (entries.length > MAX_LIST) return null;
-			prf.byCredential = {};
+			prf.byCredential = Object.create(null) as Record<string, PrfValues>;
 			for (const [id, each] of entries) {
 				const values = prfValues(each);
 				if (!values || id.length > MAX_TEXT) return null;
@@ -243,6 +243,56 @@ const WELL_KNOWN_MS = 10_000;
 /** how much of it is read */
 const WELL_KNOWN_BYTES = 256 * 1024;
 const WELL_KNOWN_REDIRECTS = 10;
+const JSON_TYPE_RE = /^application\/json\s*(;|$)/i;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const STREAM_OPT = { stream: true } as const;
+const ignore = () => {};
+
+function findHeader(
+	headers: readonly [string, string][],
+	wanted: string,
+): string | undefined {
+	for (const [name, value] of headers)
+		if (name.toLowerCase() === wanted) return value;
+	return undefined;
+}
+
+function cancelBody(body: unknown): void {
+	if (body instanceof ReadableStream) body.cancel().catch(ignore);
+}
+
+async function readBoundedText(
+	body: unknown,
+	limit: number,
+): Promise<string | null> {
+	if (body === null || body === undefined) return '';
+	if (typeof body === 'string') return body.length > limit ? null : body;
+	if (body instanceof Blob) return body.size > limit ? null : body.text();
+	if (body instanceof ArrayBuffer || ArrayBuffer.isView(body))
+		return body.byteLength > limit ? null : new TextDecoder().decode(body);
+	if (body instanceof ReadableStream) {
+		const reader = (body as ReadableStream<Uint8Array>).getReader();
+		const decoder = new TextDecoder();
+		let total = 0;
+		let out = '';
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) return out + decoder.decode();
+				if (!value) continue;
+				total += value.byteLength;
+				if (total > limit) {
+					reader.cancel().catch(ignore);
+					return null;
+				}
+				out += decoder.decode(value, STREAM_OPT);
+			}
+		} finally {
+			reader.releaseLock();
+		}
+	}
+	return null;
+}
 
 /**
  * `https://<rp id>/.well-known/webauthn` (Level 3, 5.11.1), asked through
@@ -258,6 +308,16 @@ async function wellKnown(
 	const abort = new AbortController();
 	const timer = setTimeout(() => abort.abort(), WELL_KNOWN_MS);
 	const languages = acceptLanguage(navigator.languages);
+	const requestHeaders: [string, string][] = [
+		['Sec-Fetch-Site', 'none'],
+		['Sec-Fetch-Mode', 'no-cors'],
+		['Sec-Fetch-Dest', 'empty'],
+		['User-Agent', userAgent ?? navigator.userAgent],
+		['Accept-Encoding', CHROME_ACCEPT_ENCODING],
+		...(languages
+			? ([['Accept-Language', languages]] as [string, string][])
+			: []),
+	];
 	try {
 		let url = start;
 		for (let hop = 0; hop <= WELL_KNOWN_REDIRECTS; hop++) {
@@ -265,36 +325,36 @@ async function wellKnown(
 				url,
 				'GET',
 				null,
-				[
-					['Sec-Fetch-Site', 'none'],
-					['Sec-Fetch-Mode', 'no-cors'],
-					['Sec-Fetch-Dest', 'empty'],
-					['User-Agent', userAgent ?? navigator.userAgent],
-					['Accept-Encoding', CHROME_ACCEPT_ENCODING],
-					...(languages
-						? ([['Accept-Language', languages]] as [string, string][])
-						: []),
-				],
+				requestHeaders,
 				abort.signal,
 			);
-			const header = (wanted: string) =>
-				response.headers.find(([name]) => name.toLowerCase() === wanted)?.[1];
-			if ([301, 302, 303, 307, 308].includes(response.status)) {
-				const location = header('location');
+			if (REDIRECT_STATUSES.has(response.status)) {
+				cancelBody(response.body);
+				const location = findHeader(response.headers, 'location');
 				if (!location) return 'failed';
 				url = new URL(location, url);
 				if (url.protocol !== 'https:') return 'failed';
 				continue;
 			}
-			if (response.status !== 200) return 'failed';
+			if (response.status !== 200) {
+				cancelBody(response.body);
+				return 'failed';
+			}
 			if (
-				!/^application\/json\s*(;|$)/i.test(
-					(header('content-type') ?? '').trim(),
+				!JSON_TYPE_RE.test(
+					(findHeader(response.headers, 'content-type') ?? '').trim(),
 				)
-			)
+			) {
+				cancelBody(response.body);
 				return 'type';
-			const body = await new Response(response.body as BodyInit).text();
-			return body.length > WELL_KNOWN_BYTES ? 'failed' : { body };
+			}
+			const length = findHeader(response.headers, 'content-length');
+			if (length !== undefined && Number(length) > WELL_KNOWN_BYTES) {
+				cancelBody(response.body);
+				return 'failed';
+			}
+			const body = await readBoundedText(response.body, WELL_KNOWN_BYTES);
+			return body === null ? 'failed' : { body };
 		}
 		return 'failed';
 	} catch (error) {

@@ -20,11 +20,21 @@ const MAX_MEMORY_BYTES = (IS_FIREFOX ? 16 : 64) * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 200;
 const PRUNE_EVERY = 32;
 const KEY_PATTERN = /^[0-9a-z]{9}$/;
+const SOURCE_RESPONSE_INIT: ResponseInit = {
+	headers: {
+		'content-type': 'text/plain; charset=utf-8',
+		'cache-control': 'no-store',
+	},
+};
+const NOT_FOUND_INIT: ResponseInit = { status: 404 };
+const ignore = () => {};
+const falseOnError = () => false;
 
 interface Entry {
 	blob: Blob;
 	size: number;
 	text?: string;
+	decoding?: Promise<string>;
 }
 
 const memory = new Map<string, Entry>();
@@ -33,12 +43,22 @@ let sourceCache: Promise<Cache> | undefined;
 let writesSincePrune = 0;
 let pruning = false;
 
+function evictMemory(keepKey?: string): void {
+	while (memoryBytes > MAX_MEMORY_BYTES && memory.size > 1) {
+		const oldest = memory.entries().next().value;
+		if (!oldest || oldest[0] === keepKey) break;
+		memory.delete(oldest[0]);
+		memoryBytes -= oldest[1].size;
+	}
+}
+
 function openSourceCache(): Promise<Cache> {
 	if (!sourceCache) {
-		sourceCache = caches.open(storeName(CACHE_NAME)).catch((err) => {
-			sourceCache = undefined;
+		const pending = caches.open(storeName(CACHE_NAME)).catch((err) => {
+			if (sourceCache === pending) sourceCache = undefined;
 			throw err;
 		});
+		sourceCache = pending;
 	}
 	return sourceCache;
 }
@@ -49,7 +69,7 @@ registerQuotaReclaimer(async () => {
 		const cache = await openSourceCache();
 		const keys = await cache.keys();
 		const drop = keys.slice(0, Math.max(1, Math.ceil(keys.length / 2)));
-		await Promise.all(drop.map((req) => cache.delete(req).catch(() => false)));
+		await Promise.all(drop.map((req) => cache.delete(req).catch(falseOnError)));
 	} catch {
 		// Cache unavailable.
 	}
@@ -60,12 +80,7 @@ function cacheURL(key: string): string {
 }
 
 function sourceResponse(blob: Blob): Response {
-	return new Response(blob, {
-		headers: {
-			'content-type': 'text/plain; charset=utf-8',
-			'cache-control': 'no-store',
-		},
-	});
+	return new Response(blob, SOURCE_RESPONSE_INIT);
 }
 
 /**
@@ -82,13 +97,7 @@ export function storeScriptSource(key: string, source: Blob): void {
 	const size = source.size;
 	memory.set(key, { blob: source, size });
 	memoryBytes += size;
-	while (memoryBytes > MAX_MEMORY_BYTES && memory.size > 1) {
-		const oldest = memory.keys().next().value;
-		if (oldest === undefined) break;
-		const gone = memory.get(oldest);
-		memory.delete(oldest);
-		if (gone) memoryBytes -= gone.size;
-	}
+	evictMemory();
 	if (typeof caches === 'undefined') return;
 	void openSourceCache()
 		.then(async (cache) => {
@@ -100,7 +109,7 @@ export function storeScriptSource(key: string, source: Blob): void {
 				if (keys.length === 0) return;
 				const drop = keys.slice(0, Math.max(1, Math.ceil(keys.length / 2)));
 				await Promise.all(
-					drop.map((req) => cache.delete(req).catch(() => false)),
+					drop.map((req) => cache.delete(req).catch(falseOnError)),
 				);
 				await cache.put(cacheURL(key), sourceResponse(source));
 			}
@@ -111,14 +120,16 @@ export function storeScriptSource(key: string, source: Blob): void {
 					const keys = await cache.keys();
 					if (keys.length > MAX_CACHE_ENTRIES) {
 						const drop = keys.slice(0, keys.length - MAX_CACHE_ENTRIES);
-						await Promise.all(drop.map((req) => cache.delete(req)));
+						await Promise.all(
+							drop.map((req) => cache.delete(req).catch(falseOnError)),
+						);
 					}
 				} finally {
 					pruning = false;
 				}
 			}
 		})
-		.catch(() => {});
+		.catch(ignore);
 }
 
 /** Read a single UTF-16 slice (or the full text) of a stored script source. */
@@ -134,20 +145,26 @@ export async function matchScriptSourceSlice(
 		memory.delete(key);
 		memory.set(key, entry);
 		if (entry.text === undefined) {
-			const decoded = await entry.blob.text();
-			const extra = decoded.length * 2;
-			entry.text = decoded;
-			entry.size += extra;
-			memoryBytes += extra;
-			while (memoryBytes > MAX_MEMORY_BYTES && memory.size > 1) {
-				const oldestKey = memory.keys().next().value;
-				if (!oldestKey || oldestKey === key) break;
-				const oldest = memory.get(oldestKey)!;
-				memory.delete(oldestKey);
-				memoryBytes -= oldest.size;
+			let pending = entry.decoding;
+			if (!pending) {
+				const p = entry.blob.text().finally(() => {
+					if (entry.decoding === p) entry.decoding = undefined;
+				});
+				entry.decoding = p;
+				pending = p;
 			}
+			const decoded = await pending;
+			if (memory.get(key) === entry && entry.text === undefined) {
+				const extra = decoded.length * 2;
+				entry.text = decoded;
+				entry.size += extra;
+				memoryBytes += extra;
+				evictMemory(key);
+			}
+			text = decoded;
+		} else {
+			text = entry.text;
 		}
-		text = entry.text;
 	} else if (typeof caches !== 'undefined') {
 		try {
 			const cache = await openSourceCache();
@@ -167,7 +184,7 @@ export async function matchScriptSourceSlice(
 
 /** Answer a synchronous source lookup from memory or Cache API. */
 export async function matchScriptSource(key: string): Promise<Response> {
-	if (!KEY_PATTERN.test(key)) return new Response(null, { status: 404 });
+	if (!KEY_PATTERN.test(key)) return new Response(null, NOT_FOUND_INIT);
 	const entry = memory.get(key);
 	if (entry) {
 		// Refresh LRU order.
@@ -184,5 +201,5 @@ export async function matchScriptSource(key: string): Promise<Response> {
 			// Cache unavailable.
 		}
 	}
-	return new Response(null, { status: 404 });
+	return new Response(null, NOT_FOUND_INIT);
 }
