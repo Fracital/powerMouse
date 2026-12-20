@@ -10,6 +10,7 @@
  * 290,000 messages in 36 s).
  */
 const readers = new Map<string, (url: string) => string | null | undefined>();
+let readerList: ((url: string) => string | null | undefined)[] = [];
 
 /**
  * `read`: the real URL a route of this directory stands for, null for one
@@ -20,6 +21,7 @@ export function addWindowRoutes(
 	read: (url: string) => string | null | undefined,
 ) {
 	readers.set(directory, read);
+	readerList = [...readers.values()];
 	seen.clear();
 }
 
@@ -28,11 +30,17 @@ const seen = new Map<string, URL | null>();
 const SEEN_LIMIT = 2048;
 
 export function windowURL(url: string): URL | null {
+	if (
+		readerList.length === 0 ||
+		url.startsWith('about:') ||
+		url.startsWith('blob:')
+	)
+		return null;
 	const known = seen.get(url);
 	if (known !== undefined) return known;
 	let real: URL | null = null;
-	for (const read of readers.values()) {
-		const found = read(url);
+	for (let i = 0; i < readerList.length; i++) {
+		const found = readerList[i](url);
 		if (found === undefined) continue;
 		try {
 			real = found === null ? null : new URL(found);
