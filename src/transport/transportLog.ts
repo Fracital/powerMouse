@@ -47,24 +47,30 @@ function tell(note: TransportNote) {
 }
 
 /** a `[wisp]` note: what the wisp connection rides */
-export const wispNote = (level: TransportNote['level'], text: string) =>
+export const wispNote = (level: TransportNote['level'], text: string) => {
+	if (!listeners.size) return;
 	tell({ level, text: `[wisp] ${text}` });
+};
 
 /** a note made in another realm (the carrier host's), told here as it was made */
-export const relayNote = (note: TransportNote) =>
-	tell({
-		level: note.level === 'warn' ? 'warn' : 'info',
-		text: String(note.text),
-		...(note.verbose === true && { verbose: true }),
-	});
+export const relayNote = (note: TransportNote) => {
+	if (!listeners.size || !note || typeof note !== 'object') return;
+	const level = note.level === 'warn' ? 'warn' : 'info';
+	const text = String(note.text);
+	tell(
+		note.verbose === true ? { level, text, verbose: true } : { level, text },
+	);
+};
 
 /** a `[net]` line of the verbose mode (call it only when `transportLog.on`) */
-export const logTransport = (text: string) =>
+export const logTransport = (text: string) => {
+	if (!listeners.size) return;
 	tell({
 		level: 'info',
 		text: text.startsWith('[wt] ') ? text : `[net] ${text}`,
 		verbose: true,
 	});
+};
 
 /** what the carrier of a transport's wisp connection is, under its wrappers */
 function carrierOf(transport: ProxyTransport): string | null {
@@ -117,9 +123,13 @@ export function connectionLine(
 	credentials: string,
 	nth = 1,
 ): string {
-	const pool = [
-		partition && `partition ${partition}`,
-		credentials === 'anonymous' && 'without credentials',
-	].filter(Boolean);
-	return `${versionName(version)} to ${origin}${nth > 1 ? `, connection ${nth}` : ''}: ${pathOf(version, origin.startsWith('https:'))}, ${rideOf(transport, version === '3')}${pool.length ? `; ${pool.join(', ')}` : ''}`;
+	const anon = credentials === 'anonymous';
+	const suffix = partition
+		? anon
+			? `; partition ${partition}, without credentials`
+			: `; partition ${partition}`
+		: anon
+			? '; without credentials'
+			: '';
+	return `${versionName(version)} to ${origin}${nth > 1 ? `, connection ${nth}` : ''}: ${pathOf(version, origin.startsWith('https:'))}, ${rideOf(transport, version === '3')}${suffix}`;
 }

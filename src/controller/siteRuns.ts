@@ -73,6 +73,9 @@ let runClock = 0;
 const SITE_ANSWER_MS = 300;
 /** when an undecided activation is asked about again (history.ts ACTIVATION_GRACE, and a little) */
 const SITE_RECHECK_MS = 450;
+const RESOLVED = Promise.resolve();
+const ignore = () => {};
+const returnNull = () => null;
 
 export class SiteRuns {
 	#runs: SiteRun[] = [];
@@ -84,9 +87,9 @@ export class SiteRuns {
 	/** runClock when this frame last changed the joint session history */
 	#touched = 0;
 	/** reports and what they tell the agents, in order */
-	#queue: Promise<unknown> = Promise.resolve();
+	#queue: Promise<unknown> = RESOLVED;
 	/** a run closed for the next one, until its agent decided on its last document */
-	#leaving: Promise<unknown> = Promise.resolve();
+	#leaving: Promise<unknown> = RESOLVED;
 	/** an undecided activation is asked about again (RunState.undecided) */
 	#recheck = false;
 	/** what the page said of its own slot's run of the history (while its agent does not answer) */
@@ -166,10 +169,11 @@ export class SiteRuns {
 	/** tell every agent where the frame is in its runs (see Frame #expect): `ask` of origin '*' */
 	#expect() {
 		const op = runsExpectation(this.#runs, this.#at);
+		if (!op) return;
 		const key = JSON.stringify(op);
-		if (!op || key === this.#expected) return;
+		if (key === this.#expected) return;
 		this.#expected = key;
-		this.host.ask('*', 0, op).catch(() => {});
+		this.host.ask('*', 0, op).catch(ignore);
 	}
 	/** which run a report from `origin` is of (see Frame #place) */
 	#place(
@@ -203,7 +207,7 @@ export class SiteRuns {
 			return { run: current, previous: null };
 		}
 		this.#stepping = null;
-		for (const offset of [-1, 1]) {
+		for (let offset = -1; offset <= 1; offset += 2) {
 			const run = runs[this.#at + offset];
 			if (
 				(run?.origin === origin ||
@@ -233,7 +237,7 @@ export class SiteRuns {
 		return { run, previous: current ?? null };
 	}
 	#enqueue(task: () => Promise<unknown>) {
-		this.#queue = this.#queue.then(task).catch(() => {});
+		this.#queue = this.#queue.then(task).catch(ignore);
 	}
 	/** ask the agent of the run's origin; `wait`: give up after SITE_ANSWER_MS (a step waits for its commit) */
 	async #ask(
@@ -241,26 +245,30 @@ export class SiteRuns {
 		op: SiteHistoryOp,
 		wait = true,
 	): Promise<SiteHistoryAnswer | null> {
-		const asked = Promise.resolve()
-			.then(() => this.host.ask(run.origin, run.id, op))
-			.catch(() => null)
+		const asked = RESOLVED.then(() => this.host.ask(run.origin, run.id, op))
+			.catch(returnNull)
 			.then((answer) => {
 				if (answer?.state) this.#update(run, answer.state);
 				return answer;
 			});
 		if (!wait) return asked;
 		let late = false;
-		const answer = await Promise.race([
-			asked,
-			new Promise<null>((resolve) =>
-				setTimeout(() => {
-					late = true;
-					resolve(null);
-				}, SITE_ANSWER_MS),
-			),
-		]);
-		if (late) asked.then(() => this.host.changed());
-		return answer;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			const answer = await Promise.race([
+				asked,
+				new Promise<null>((resolve) => {
+					timer = setTimeout(() => {
+						late = true;
+						resolve(null);
+					}, SITE_ANSWER_MS);
+				}),
+			]);
+			if (late) asked.then(() => this.host.changed());
+			return answer;
+		} finally {
+			clearTimeout(timer);
+		}
 	}
 	#update(run: SiteRun, state: RunState) {
 		if (run.known && state.touched !== run.state.touched)
@@ -321,25 +329,45 @@ export class SiteRuns {
 		const sent = routed ?? this.#sent;
 		this.#sent = null;
 		const run = this.#runs[this.#at];
-		const to = sent ? new URL(sent).origin : null;
+		let to: string | null = null;
+		if (sent) {
+			try {
+				to = new URL(sent).origin;
+			} catch {
+				to = null;
+			}
+		}
 		const asked: Promise<unknown>[] = [];
 		if (run)
 			asked.push(
 				this.#ask(
 					run,
-					{ kind: 'stop', ...(sent && to === run.origin && { routed: sent }) },
+					sent && to === run.origin
+						? { kind: 'stop', routed: sent }
+						: { kind: 'stop' },
 					false,
 				),
 			);
-		if (sent && to !== run?.origin)
+		if (sent && to && to !== run?.origin)
 			asked.push(
-				this.host.ask(to!, 0, { kind: 'stop', routed: sent }).catch(() => null),
+				this.host.ask(to, 0, { kind: 'stop', routed: sent }).catch(returnNull),
 			);
-		await Promise.all(asked);
+		if (asked.length) await Promise.all(asked);
 	}
 	/** whether a step sent the frame to `routed`, which the worker answered with no document (RemoteFrame.stayedAt) */
 	stayedAt(routed: string): boolean {
-		if (this.#sent?.split('#')[0] !== routed.split('#')[0]) return false;
+		const sent = this.#sent;
+		if (!sent) return false;
+		const sentHash = sent.indexOf('#');
+		const routedHash = routed.indexOf('#');
+		if (sentHash === -1 && routedHash === -1) {
+			if (sent !== routed) return false;
+		} else {
+			const sentEnd = sentHash === -1 ? sent.length : sentHash;
+			const routedEnd = routedHash === -1 ? routed.length : routedHash;
+			if (sentEnd !== routedEnd) return false;
+			if (sent.slice(0, sentEnd) !== routed.slice(0, routedEnd)) return false;
+		}
 		this.#sent = null;
 		return true;
 	}
@@ -381,7 +409,11 @@ export class SiteRuns {
 	}
 	/** whether another frame of the host changed the joint session history since `at` */
 	#crossed(at: number): boolean {
-		return this.host.others().some((other) => other.#touched > at);
+		const others = this.host.others();
+		for (let i = 0; i < others.length; i++) {
+			if (others[i].#touched > at) return true;
+		}
+		return false;
 	}
 	/** step the frame's history, within its run through the agent of its slot, else to another run */
 	async step(direction: Direction): Promise<boolean> {
@@ -401,16 +433,21 @@ export class SiteRuns {
 		}
 		const to = this.#runs[target.run];
 		const from = Math.min(target.run, this.#at);
-		const between = this.#runs.slice(from, Math.max(target.run, this.#at) + 1);
+		const last = Math.max(target.run, this.#at);
+		let exact = true;
+		for (let i = from; i <= last; i++) {
+			const r = this.#runs[i];
+			if (!r.known || !r.state.exact) {
+				exact = false;
+				break;
+			}
+		}
 		const reported = this.host.nextReport();
 		this.#stepping = target.run;
 		// the browser's own traversal, from the frame's document, when every
 		// step between is one of the joint history's and no other frame
 		// changed it since
-		if (
-			between.every((run) => run.known && run.state.exact) &&
-			!this.#crossed(this.#runs[from].at)
-		) {
+		if (exact && !this.#crossed(this.#runs[from].at)) {
 			const delta =
 				this.#position(target.run, target.state) -
 				this.#position(this.#at, current.state.index);
@@ -439,7 +476,13 @@ export class SiteRuns {
 		}
 		this.#touched = ++runClock;
 		this.#sent = url;
-		win.location.replace(url);
+		try {
+			win.location.replace(url);
+		} catch {
+			this.#stepping = null;
+			this.#sent = null;
+			return false;
+		}
 		await reported;
 		return true;
 	}
