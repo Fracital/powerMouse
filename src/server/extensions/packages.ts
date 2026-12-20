@@ -4,7 +4,12 @@
 // else the CRX3 header's, else the CRX2 key's; an extension that carries
 // none gets one from its name and file name, stable across reinstalls.
 // Ported from STicks (Sticks.install).
-import { idFromKey, idFromText, parseCrx } from '../../extensions/crx';
+import {
+	EXTENSION_ID,
+	idFromKey,
+	idFromText,
+	parseCrx,
+} from '../../extensions/crx';
 import { parseManifest } from '../../extensions/manifest';
 import { cleanPath } from '../../extensions/origin';
 import { ExtensionError, type Manifest } from '../../extensions/types';
@@ -19,12 +24,19 @@ export interface ReadPackage {
 	index: PackIndex;
 }
 
+const decoder = new TextDecoder();
+const WS_RE = /\s+/g;
+const X_ID_RE = /(?:^|&)id=([a-p]{32})(?:&|$)/;
+const STORE_PATH_ID_RE = /\/([a-p]{32})(?:[/?#]|$)/;
+
 const decode = (bytes: Uint8Array | undefined) =>
-	bytes ? new TextDecoder().decode(bytes) : '';
+	bytes ? decoder.decode(bytes) : '';
 
 function base64Bytes(text: string): Uint8Array {
-	const binary = atob(text.replace(/\s+/g, ''));
-	return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+	const binary = atob(text.replace(WS_RE, ''));
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+	return bytes;
 }
 
 async function idOf(
@@ -56,9 +68,18 @@ interface Found {
 /** the files of a file map whose manifest may sit in a folder of its own */
 function rooted(all: Map<string, Found>): Map<string, Found> {
 	if (all.has('manifest.json')) return all;
-	const nested = [...all.keys()]
-		.filter((name) => name.endsWith('/manifest.json'))
-		.sort((a, b) => a.split('/').length - b.split('/').length)[0];
+	let nested: string | undefined;
+	let bestDepth = Infinity;
+	for (const name of all.keys()) {
+		if (!name.endsWith('/manifest.json')) continue;
+		let depth = 0;
+		for (let i = 0; i < name.length; i++)
+			if (name.charCodeAt(i) === 47) depth++;
+		if (depth < bestDepth) {
+			bestDepth = depth;
+			nested = name;
+		}
+	}
 	if (!nested)
 		throw new ExtensionError(
 			'no-manifest',
@@ -88,7 +109,7 @@ async function finish(
 			error instanceof Error ? error.message : String(error),
 		);
 	}
-	const index: PackIndex = {};
+	const index: PackIndex = Object.create(null);
 	for (const [name, file] of found) index[name] = file.at;
 	return {
 		id: await idOf(manifest, crxId, publicKey, filename),
@@ -157,13 +178,12 @@ export async function readUnpacked(
 	for (const [name, data] of Object.entries(given)) {
 		const clean = cleanPath(name);
 		if (!clean) continue;
-		const bytes = new Uint8Array(data);
 		all.set(clean, {
-			at: [at, bytes.byteLength, bytes.byteLength, 0],
-			read: async () => bytes,
+			at: [at, data.byteLength, data.byteLength, 0],
+			read: async () => new Uint8Array(data),
 		});
 		parts.push(data);
-		at += bytes.byteLength;
+		at += data.byteLength;
 	}
 	return finish(all, new Blob(parts), null, null, filename);
 }
@@ -175,7 +195,7 @@ export async function readUnpacked(
  */
 export function webStoreId(source: string): string | null {
 	const text = source.trim();
-	if (/^[a-p]{32}$/.test(text)) return text;
+	if (EXTENSION_ID.test(text)) return text;
 	let url: URL;
 	try {
 		url = new URL(text);
@@ -184,15 +204,17 @@ export function webStoreId(source: string): string | null {
 	}
 	const x = url.searchParams.get('x');
 	if (x) {
-		const id = /(?:^|&)id=([a-p]{32})/.exec(x)?.[1];
+		const id = X_ID_RE.exec(x)?.[1];
 		if (id) return id;
 	}
+	const host = url.hostname;
 	if (
-		/(^|\.)chromewebstore\.google\.com$/.test(url.hostname) ||
-		(/(^|\.)chrome\.google\.com$/.test(url.hostname) &&
+		host === 'chromewebstore.google.com' ||
+		host.endsWith('.chromewebstore.google.com') ||
+		((host === 'chrome.google.com' || host.endsWith('.chrome.google.com')) &&
 			url.pathname.startsWith('/webstore'))
 	)
-		return /\/([a-p]{32})(?:[/?#]|$)/.exec(url.pathname)?.[1] ?? null;
+		return STORE_PATH_ID_RE.exec(url.pathname)?.[1] ?? null;
 	return null;
 }
 

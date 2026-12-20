@@ -4,7 +4,7 @@
 import type { RawHeaders } from '@mercuryworkshop/proxy-transports';
 import {
 	displayExtensionOrigin,
-	extensionOfHost,
+	extensionOfURL,
 } from '../../extensions/origin';
 import type {
 	WebRequestDetails,
@@ -36,8 +36,26 @@ export type BeforeVerdict =
 	| { upgrade: true; by: string }
 	| null;
 
-const toList = (headers: RawHeaders) =>
-	headers.map(([name, value]) => ({ name, value }));
+const ignore = () => {};
+
+function toList(headers: RawHeaders): { name: string; value: string }[] {
+	const list: { name: string; value: string }[] = new Array(headers.length);
+	for (let i = 0; i < headers.length; i++) {
+		const header = headers[i];
+		list[i] = { name: header[0], value: header[1] };
+	}
+	return list;
+}
+
+function valuesOf(headers: RawHeaders): Map<string, [string, string]> {
+	const values = new Map<string, [string, string]>();
+	for (let i = 0; i < headers.length; i++) {
+		const header = headers[i];
+		const key = header[0].toLowerCase();
+		if (!values.has(key)) values.set(key, header);
+	}
+	return values;
+}
 
 /**
  * The fields as they were before DNR changed them (`dnr`: each changed
@@ -77,48 +95,47 @@ function mergedWithDnr(
 	answered: RawHeaders,
 	dnr: ReadonlyMap<string, string | null>,
 ): RawHeaders {
-	const valuesOf = (headers: RawHeaders) => {
-		const values = new Map<string, [string, string]>();
-		for (const [name, value] of headers) {
-			const key = name.toLowerCase();
-			if (!values.has(key)) values.set(key, [name, value]);
-		}
-		return values;
-	};
 	const before = valuesOf(shown);
 	const after = valuesOf(answered);
 	const now = valuesOf(visible);
-	const set = [...after].filter(
-		([key, [, value]]) => before.get(key)?.[1] !== value,
-	);
-	const removed = [...before.keys()].filter((key) => !after.has(key));
-	if (
-		set.some(
-			([key, [, value]]) => dnr.has(key) && now.get(key)?.[1] !== value,
-		) ||
-		removed.some((key) => dnr.has(key) && now.has(key))
-	)
-		return visible;
-	const gone = new Set(removed);
+	const values = new Map<string, [string, string]>();
+	for (const [key, entry] of after) {
+		if (before.get(key)?.[1] === entry[1]) continue;
+		if (dnr.has(key) && now.get(key)?.[1] !== entry[1]) return visible;
+		values.set(key, entry);
+	}
+	const gone = new Set<string>();
+	for (const key of before.keys()) {
+		if (after.has(key)) continue;
+		if (dnr.has(key) && now.has(key)) return visible;
+		gone.add(key);
+	}
+	if (!values.size && !gone.size) return visible;
 	const merged: RawHeaders = [];
 	const placed = new Set<string>();
-	const values = new Map(set);
-	for (const [name, value] of visible) {
+	for (let i = 0; i < visible.length; i++) {
+		const header = visible[i];
+		const name = header[0];
 		const key = name.toLowerCase();
 		if (gone.has(key) || placed.has(key)) continue;
 		const changed = values.get(key);
 		if (changed) placed.add(key);
-		merged.push(changed ? [name, changed[1]] : [name, value]);
+		merged.push(changed ? [name, changed[1]] : header);
 	}
-	for (const [key, [name, value]] of set)
-		if (!placed.has(key)) merged.push([name, value]);
+	for (const [key, entry] of values)
+		if (!placed.has(key)) merged.push([entry[0], entry[1]]);
 	return merged;
 }
 
-const fromList = (list: { name: string; value?: string }[]): RawHeaders =>
-	list
-		.filter((header) => typeof header?.name === 'string')
-		.map((header) => [header.name, String(header.value ?? '')]);
+function fromList(list: { name: string; value?: string }[]): RawHeaders {
+	const headers: RawHeaders = [];
+	for (let i = 0; i < list.length; i++) {
+		const header = list[i];
+		if (typeof header?.name === 'string')
+			headers.push([header.name, String(header.value ?? '')]);
+	}
+	return headers;
+}
 
 let requestIds = 0;
 
@@ -131,7 +148,7 @@ export class ExtensionPipeline {
 	constructor(registry: ExtensionRegistry, channel: string) {
 		this.#registry = registry;
 		this.#channel = channel;
-		webRequests.load().catch(() => {});
+		webRequests.load().catch(ignore);
 	}
 
 	/** whether any step has something to do (no extension rules, no listeners: nothing) */
@@ -155,9 +172,8 @@ export class ExtensionPipeline {
 		client?: string;
 	}): ExtensionRequest | null {
 		if (!this.active) return null;
-		const url = new URL(init.url);
 		// an extension's own files are nobody's to block
-		if (extensionOfHost(url.hostname)) return null;
+		if (extensionOfURL(init.url)) return null;
 		const requestId = String(++requestIds);
 		const client = init.client ?? '';
 		this.#ids.set(`${client}|${init.url}`, requestId);
@@ -176,9 +192,9 @@ export class ExtensionPipeline {
 
 	#details(
 		request: ExtensionRequest,
-		more: Partial<WebRequestDetails> = {},
+		more?: Partial<WebRequestDetails>,
 	): WebRequestDetails {
-		return {
+		const details: WebRequestDetails = {
 			requestId: request.requestId,
 			url: request.url,
 			method: request.method,
@@ -186,13 +202,13 @@ export class ExtensionPipeline {
 			tabId: -1,
 			frameId: request.type === 'main_frame' ? 0 : -1,
 			parentFrameId: -1,
-			...(request.initiator && request.initiator !== 'null'
-				? { initiator: request.initiator }
-				: {}),
 			timeStamp: Date.now(),
 			client: request.client,
-			...more,
 		};
+		if (request.initiator && request.initiator !== 'null')
+			details.initiator = request.initiator;
+		if (more) Object.assign(details, more);
+		return details;
 	}
 
 	// (an extension whose site access withholds the host hears none of its requests)
@@ -232,25 +248,29 @@ export class ExtensionPipeline {
 		internal: (name: string) => boolean,
 		dnr?: ReadonlyMap<string, string | null>,
 	): Promise<RawHeaders | null> {
-		const own = headers.filter(([name]) => internal(name));
-		let visible = headers.filter(([name]) => !internal(name));
-		if (webRequests.any) {
-			const shown = dnr?.size ? beforeDnr(visible, dnr) : visible;
-			const answer = await this.#dispatch(
-				'onBeforeSendHeaders',
-				this.#details(request, { requestHeaders: toList(shown) }),
-			);
-			if (answer?.cancel) return null;
-			if (answer?.requestHeaders)
-				visible = dnr?.size
-					? mergedWithDnr(visible, shown, fromList(answer.requestHeaders), dnr)
-					: fromList(answer.requestHeaders);
-			this.#dispatch(
-				'onSendHeaders',
-				this.#details(request, { requestHeaders: toList(visible) }),
-			).catch(() => {});
+		if (!webRequests.any) return headers;
+		const own: RawHeaders = [];
+		let visible: RawHeaders = [];
+		for (let i = 0; i < headers.length; i++) {
+			const header = headers[i];
+			if (internal(header[0])) own.push(header);
+			else visible.push(header);
 		}
-		return [...visible, ...own];
+		const shown = dnr?.size ? beforeDnr(visible, dnr) : visible;
+		const answer = await this.#dispatch(
+			'onBeforeSendHeaders',
+			this.#details(request, { requestHeaders: toList(shown) }),
+		);
+		if (answer?.cancel) return null;
+		if (answer?.requestHeaders)
+			visible = dnr?.size
+				? mergedWithDnr(visible, shown, fromList(answer.requestHeaders), dnr)
+				: fromList(answer.requestHeaders);
+		this.#dispatch(
+			'onSendHeaders',
+			this.#details(request, { requestHeaders: toList(visible) }),
+		).catch(ignore);
+		return own.length ? [...visible, ...own] : visible;
 	}
 
 	/** the response's head (after DnrHost's changes): onHeadersReceived (cancel, redirect, new headers) */
@@ -264,33 +284,26 @@ export class ExtensionPipeline {
 		redirect?: string;
 		headers?: RawHeaders;
 	} | null> {
-		let changed: RawHeaders | null = null;
-		if (webRequests.any) {
-			const answer: WebRequestVerdict | null = await this.#dispatch(
-				'onHeadersReceived',
-				this.#details(request, {
-					statusCode: status,
-					statusLine: `HTTP/1.1 ${status} ${statusText}`.trim(),
-					responseHeaders: toList(changed ?? headers),
-				}),
-			);
-			if (answer?.cancel) return { cancel: true };
-			if (answer?.redirectUrl) return { redirect: answer.redirectUrl };
-			if (answer?.responseHeaders) changed = fromList(answer.responseHeaders);
-		}
-		return changed ? { headers: changed } : null;
+		if (!webRequests.any) return null;
+		const answer: WebRequestVerdict | null = await this.#dispatch(
+			'onHeadersReceived',
+			this.#details(request, {
+				statusCode: status,
+				statusLine: `HTTP/1.1 ${status} ${statusText}`.trim(),
+				responseHeaders: toList(headers),
+			}),
+		);
+		if (answer?.cancel) return { cancel: true };
+		if (answer?.redirectUrl) return { redirect: answer.redirectUrl };
+		if (answer?.responseHeaders)
+			return { headers: fromList(answer.responseHeaders) };
+		return null;
 	}
 
 	/** a request the log reports: onCompleted, or onErrorOccurred */
 	logged(info: RequestInfo) {
 		if (!webRequests.completes) return;
-		let url: URL;
-		try {
-			url = new URL(info.url);
-		} catch (error) {
-			return;
-		}
-		if (extensionOfHost(url.hostname)) return;
+		if (!info.url || extensionOfURL(info.url)) return;
 		const client = info.client ?? '';
 		const requestId =
 			this.#ids.get(`${client}|${info.url}`) ?? `log${++requestIds}`;
@@ -306,16 +319,17 @@ export class ExtensionPipeline {
 		const failed = info.error !== undefined && info.status === 0;
 		this.#dispatch(
 			failed ? 'onErrorOccurred' : 'onCompleted',
-			this.#details(request, {
-				...(failed
+			this.#details(
+				request,
+				failed
 					? {
 							error:
 								info.kind === 'blocked'
 									? 'net::ERR_BLOCKED_BY_CLIENT'
 									: 'net::ERR_FAILED',
 						}
-					: { statusCode: info.status, fromCache: info.cached }),
-			}),
-		).catch(() => {});
+					: { statusCode: info.status, fromCache: info.cached },
+			),
+		).catch(ignore);
 	}
 }
