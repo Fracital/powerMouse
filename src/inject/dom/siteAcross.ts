@@ -26,6 +26,29 @@ import { siteWindows } from './siteWindows';
 /** how long a navigation across slots waits for a worker to answer of its initiator, each way */
 const INITIATOR_WAIT_MS = 1000;
 
+/** shared empty argument list for zero-arg Reflect/callIn calls */
+const EMPTY: [] = [];
+
+/** shared listener options for one-shot listeners */
+const ONCE = { once: true } as const;
+
+/** whether a URL protocol is HTTP or HTTPS */
+const isHttp = (p: string) => p === 'http:' || p === 'https:';
+
+/** resolve `link`'s href attribute against `client`'s base URL */
+const resolveHref = (
+	link: HTMLAnchorElement | HTMLAreaElement,
+	client: DocumentClient,
+) => new URL(String(link.getAttribute('href')), client.baseHref);
+
+/** whether any enforced form-action policy of `client`'s document refuses `url` */
+function isEnforcedRefusal(client: DocumentClient, url: URL): boolean {
+	const refusals = client.pageRefusals('form-action', url);
+	for (let i = 0; i < refusals.length; i++)
+		if (refusals[i].policy.disposition === 'enforce') return true;
+	return false;
+}
+
 /** the form attributes a submission aimed at another window carries, and the submitter's attribute that overrides each */
 const FORM_OVERRIDES = [
 	['method', 'formmethod'],
@@ -99,8 +122,8 @@ function formSubmission(
 		const copy = copyOf(document, client.global, attributes, action, entries);
 		document.documentElement.append(copy);
 		try {
-			if (owner) owner.callIn(submit, copy, []);
-			else Reflect.apply(submit, copy, []);
+			if (owner) owner.callIn(submit, copy, EMPTY);
+			else Reflect.apply(submit, copy, EMPTY);
 		} finally {
 			copy.remove();
 		}
@@ -145,8 +168,6 @@ export function linkAimed(
 	assign: (url: string) => void,
 ) {
 	const target = aim.toLowerCase();
-	const resolve = () =>
-		new URL(String(link.getAttribute('href')), client.baseHref);
 	if (client.sandboxFlags === null) {
 		const aimed = client.targetWindow(target);
 		// the site pool: the window is another slot's, asked to go there
@@ -162,8 +183,8 @@ export function linkAimed(
 			// with what the page wrote): this document's navigation of it
 			const named = client.namedWindow?.(aim);
 			if (!named) return;
-			const destination = resolve();
-			if (!['http:', 'https:'].includes(destination.protocol)) return;
+			const destination = resolveHref(link, client);
+			if (!isHttp(destination.protocol)) return;
 			// (its navigate event shows the link, and the user's click as the
 			// user's)
 			if (
@@ -175,8 +196,8 @@ export function linkAimed(
 				event.preventDefault();
 			return;
 		}
-		const destination = resolve();
-		if (!['http:', 'https:', 'javascript:'].includes(destination.protocol))
+		const destination = resolveHref(link, client);
+		if (!isHttp(destination.protocol) && destination.protocol !== 'javascript:')
 			return;
 		event.preventDefault();
 		if (!aimed) {
@@ -200,8 +221,8 @@ export function linkAimed(
 	if (!(target === '_top' || (target === '_parent' && client.parent === top)))
 		return;
 	if (top === client.global) return;
-	const destination = resolve();
-	if (!['http:', 'https:'].includes(destination.protocol)) return;
+	const destination = resolveHref(link, client);
+	if (!isHttp(destination.protocol)) return;
 	// (a deferred part of its own, ./navigateOther.ts: without it the link
 	// navigates nothing, the browser's navigation included)
 	let may: boolean;
@@ -275,12 +296,7 @@ export function submitAimed(
 	);
 	// what the form's document's form-action refuses is left to the
 	// browser, which refuses it as natively (NavigationHint)
-	if (
-		client
-			.pageRefusals('form-action', destination)
-			.some(({ policy }) => policy.disposition === 'enforce')
-	)
-		return false;
+	if (isEnforcedRefusal(client, destination)) return false;
 	if (destination.protocol === 'javascript:') {
 		// (a named window's javascript: action: the browser's, as before)
 		if (named) return false;
@@ -290,7 +306,7 @@ export function submitAimed(
 			]);
 		return true;
 	}
-	if (!['http:', 'https:'].includes(destination.protocol)) return false;
+	if (!isHttp(destination.protocol)) return false;
 	// (what the window's navigate event shows of it: the submitter, else
 	// the form)
 	const source = submitter ?? form;
@@ -347,14 +363,10 @@ export function targetAcross(
 	const sites = client.sites;
 	if (!sites || client.sandboxFlags !== null || !client.nested) return null;
 	try {
+		const sw = siteWindows();
 		const window =
-			name === '_parent'
-				? client.parent
-				: siteWindows().siteTop(client.global, sites.hub);
-		if (
-			window === client.global ||
-			siteWindows().isHub(client.global, window, sites.hub)
-		)
+			name === '_parent' ? client.parent : sw.siteTop(client.global, sites.hub);
+		if (window === client.global || sw.isHub(client.global, window, sites.hub))
 			return null;
 		try {
 			void (client.names.client in window);
@@ -408,17 +420,18 @@ export function ancestorAcross(
 	const sites = client.sites;
 	if (!sites) return null;
 	try {
+		const sw = siteWindows();
 		let context: unknown = client.global;
 		for (let depth = 0; depth < 64; depth++) {
-			const parent = siteWindows().nativeParentOf(context);
+			const parent = sw.nativeParentOf(context);
 			if (
 				!parent ||
 				parent === context ||
-				siteWindows().isHub(client.global, parent, sites.hub)
+				sw.isHub(client.global, parent, sites.hub)
 			)
 				return null;
 			if (parent === target) {
-				const top = target === siteWindows().siteTop(client.global, sites.hub);
+				const top = target === sw.siteTop(client.global, sites.hub);
 				return {
 					top,
 					origin:
@@ -512,7 +525,7 @@ export function acceptAcross(
 	try {
 		if (request.kind === 'location') {
 			const destination = new URL(request.url);
-			if (!['http:', 'https:'].includes(destination.protocol)) return;
+			if (!isHttp(destination.protocol)) return;
 			const replace = request.replace === true;
 			let started = false;
 			// through this window's own Location, as its script would: the
@@ -561,7 +574,7 @@ export function acceptAcross(
 		}
 		if (request.kind === 'link') {
 			const destination = new URL(request.url);
-			if (!['http:', 'https:'].includes(destination.protocol)) return;
+			if (!isHttp(destination.protocol)) return;
 			Reflect.apply(assign, global.location, [
 				client.navigationRoute(destination),
 			]);
@@ -569,32 +582,50 @@ export function acceptAcross(
 		}
 		if (request.kind !== 'form') return;
 		const destination = new URL(request.action);
-		if (!['http:', 'https:'].includes(destination.protocol)) return;
+		if (!isHttp(destination.protocol)) return;
 		const document = global.document;
 		// only the attributes submitAimed sends, as strings: an envelope this
 		// window takes is from a document of the hub, but any other name (a
 		// handler, a style, a target) would be this document's own markup
 		// written by another site
+		const attributes: [string, string][] = [];
+		const rawAttributes = request.attributes;
+		if (Array.isArray(rawAttributes)) {
+			for (let i = 0; i < rawAttributes.length; i++) {
+				const pair = rawAttributes[i];
+				if (!Array.isArray(pair) || typeof pair[1] !== 'string') continue;
+				const name = pair[0];
+				if (
+					name === 'method' ||
+					name === 'enctype' ||
+					name === 'accept-charset'
+				)
+					attributes.push(pair as [string, string]);
+			}
+		}
+		const entries: [string, string | File][] = [];
+		const rawEntries = request.entries;
+		if (Array.isArray(rawEntries)) {
+			for (let i = 0; i < rawEntries.length; i++) {
+				const pair = rawEntries[i];
+				if (
+					Array.isArray(pair) &&
+					typeof pair[0] === 'string' &&
+					(typeof pair[1] === 'string' || pair[1] instanceof global.File)
+				)
+					entries.push(pair as [string, string | File]);
+			}
+		}
 		const copy = copyOf(
 			document,
 			global,
-			(Array.isArray(request.attributes) ? request.attributes : []).filter(
-				(pair): pair is [string, string] =>
-					Array.isArray(pair) &&
-					FORM_OVERRIDES.some(([name]) => name === pair[0]) &&
-					typeof pair[1] === 'string',
-			),
+			attributes,
 			destination.href,
-			(Array.isArray(request.entries) ? request.entries : []).filter(
-				(pair): pair is [string, string | File] =>
-					Array.isArray(pair) &&
-					typeof pair[0] === 'string' &&
-					(typeof pair[1] === 'string' || pair[1] instanceof global.File),
-			),
+			entries,
 		);
 		document.documentElement.append(copy);
 		try {
-			Reflect.apply(submit, copy, []);
+			Reflect.apply(submit, copy, EMPTY);
 		} finally {
 			copy.remove();
 		}
@@ -635,7 +666,7 @@ const afterPage = (client: DocumentClient, event: Event, then: () => unknown) =>
 		(late) => {
 			if (late === event && !event.defaultPrevented) then();
 		},
-		{ once: true },
+		ONCE,
 	);
 
 /**
@@ -698,12 +729,7 @@ export function blankSubmission(
 			// a submission the page's form-action refuses goes nowhere
 			// (NavigationHint sends it to a refusal URL, which the browser
 			// refuses): the frame keeps its context, as natively
-			if (
-				client
-					.pageRefusals('form-action', url)
-					.some(({ policy }) => policy.disposition === 'enforce')
-			)
-				return;
+			if (isEnforcedRefusal(client, url)) return;
 			target.freshTo!(url, null, true);
 		} catch (error) {
 			// no URL, or a form the browser cannot build an entry list of

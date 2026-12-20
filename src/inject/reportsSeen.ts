@@ -12,7 +12,7 @@ import {
 	type MadeObserver,
 	type MadeReports,
 } from './modules/Unroute';
-import { OwnWeakMap, OwnWeakSet, type LazyWeakSet } from './ownCollections';
+import { LazyWeakMap, LazyWeakSet } from './ownCollections';
 import { reportParts } from './reportParts';
 
 /** the deprecation report's id for a synchronous request on a document's main thread */
@@ -26,6 +26,26 @@ const REPORT_URL_KEYS = [
 	'blockedURL',
 	'referrer',
 ];
+const EMPTY: [] = [];
+const LINE_COL_PARTS = [
+	['lineNumber', 'lineno'],
+	['columnNumber', 'colno'],
+] as const;
+const REPORT_KEYS = ['type', 'url', 'body', 'toJSON'] as const;
+const VIOLATION_BODY_KEYS = [
+	'sourceFile',
+	'lineNumber',
+	'columnNumber',
+	'documentURL',
+	'referrer',
+	'blockedURL',
+	'effectiveDirective',
+	'originalPolicy',
+	'sample',
+	'disposition',
+	'statusCode',
+	'toJSON',
+] as const;
 
 /** what Unroute hands the part: its client, the prototypes hooked so far and the call sites it noted */
 export interface ReportView {
@@ -123,10 +143,7 @@ export function reportsSeen(view: ReportView, reports: unknown): unknown {
 				),
 			});
 		if (nativeSource)
-			for (const [key, part] of [
-				['lineNumber', 'lineno'],
-				['columnNumber', 'colno'],
-			] as const) {
+			for (const [key, part] of LINE_COL_PARTS) {
 				const descriptor = Reflect.getOwnPropertyDescriptor(prototype, key);
 				if (!descriptor?.get) continue;
 				Reflect.defineProperty(prototype, key, {
@@ -136,7 +153,7 @@ export function reportsSeen(view: ReportView, reports: unknown): unknown {
 						(target, that, args) => {
 							const value = Reflect.apply(target, that, args);
 							const site = siteFor(
-								Reflect.apply(nativeSource, that, []),
+								Reflect.apply(nativeSource, that, EMPTY),
 								idOf(that),
 							);
 							return site ? site[part] : value;
@@ -184,20 +201,32 @@ export function reportsSeen(view: ReportView, reports: unknown): unknown {
 		}
 	};
 	const seen = (reports: unknown) => {
-		if (Array.isArray(reports) && reports.some(own))
-			reports = reports.filter((report) => !own(report));
-		if (Array.isArray(reports))
-			for (const report of reports) {
-				if (typeof report !== 'object' || report === null) continue;
-				hook(Reflect.getPrototypeOf(report));
-				try {
-					const body = (report as Report).body;
-					if (body) hook(Reflect.getPrototypeOf(body));
-				} catch (error) {
-					// a report without a body
+		if (!Array.isArray(reports)) return reports;
+		let filtered: unknown[] | null = null;
+		for (let i = 0; i < reports.length; i++) {
+			const report = reports[i];
+			if (own(report)) {
+				if (filtered === null) {
+					filtered = [];
+					for (let j = 0; j < i; j++) filtered[j] = reports[j];
 				}
+			} else if (filtered !== null) {
+				filtered[filtered.length] = report;
 			}
-		return reports;
+		}
+		const list = filtered ?? reports;
+		for (let i = 0; i < list.length; i++) {
+			const report = list[i];
+			if (typeof report !== 'object' || report === null) continue;
+			hook(Reflect.getPrototypeOf(report));
+			try {
+				const body = (report as Report).body;
+				if (body) hook(Reflect.getPrototypeOf(body));
+			} catch (error) {
+				// a report without a body
+			}
+		}
+		return list;
 	};
 	return seen(reports);
 }
@@ -218,11 +247,11 @@ export interface ViolationReportBody {
 }
 
 /** what each report and body the inject made holds */
-const madeValues = new OwnWeakMap<object, Record<string, unknown>>();
+const madeValues = new LazyWeakMap<object, Record<string, unknown>>();
 /** each realm's stand-in for the Report interface's prototype, which no global names */
-const reportPrototypes = new OwnWeakMap<object, object>();
+const reportPrototypes = new LazyWeakMap<object, object>();
 /** the prototypes whose getters answer for the reports the inject made */
-const answering = new OwnWeakSet<object>();
+const answering = new LazyWeakSet<object>();
 /** the document's own setTimeout (./dom/Client.ts), given with the first report */
 let later: typeof setTimeout | undefined;
 
@@ -305,7 +334,7 @@ function reportPrototype(global: typeof globalThis, proxyModule: ProxyModule) {
 		enumerable: false,
 		configurable: true,
 	});
-	answer(proxyModule, prototype, ['type', 'url', 'body', 'toJSON']);
+	answer(proxyModule, prototype, REPORT_KEYS);
 	reportPrototypes.set(global, prototype);
 	return prototype;
 }
@@ -357,7 +386,7 @@ export const madeReport = {
 		later = timer;
 		const Body = global.CSPViolationReportBody;
 		if (typeof Body !== 'function') return;
-		answer(proxyModule, Body.prototype, [...Object.keys(body), 'toJSON']);
+		answer(proxyModule, Body.prototype, VIOLATION_BODY_KEYS);
 		const bodyObject = Object.create(Body.prototype) as object;
 		madeValues.set(bodyObject, { ...body });
 		const report = Object.create(
@@ -464,7 +493,10 @@ export const observerCalls = {
 		const { observing } = made;
 		let at = -1;
 		for (let i = 0; i < observing.length; i++)
-			if (observing[i] === that) at = i;
+			if (observing[i] === that) {
+				at = i;
+				break;
+			}
 		if (name === 'disconnect') {
 			if (at >= 0) {
 				for (let i = at + 1; i < observing.length; i++)
