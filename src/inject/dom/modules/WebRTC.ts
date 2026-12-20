@@ -60,6 +60,7 @@ const defaultViewGet = Reflect.getOwnPropertyDescriptor(
 	'defaultView',
 )!.get!;
 const objectCreate = Object.create;
+const EMPTY: unknown[] = [];
 const captures: RtcContext['captures'] = {
 	mapEntries: Map.prototype.entries,
 	mapNext: (Reflect.getPrototypeOf(new Map().entries()) as { next: Function })
@@ -191,16 +192,18 @@ export default class WebRTCModule extends Module<DocumentClient> {
 				return undefined;
 			}
 		};
-		const shared: SharedTables = bundleShared ??
+		const existing =
+			bundleShared ??
 			tablesOf(() => client.parent) ??
-			tablesOf(() => openerGet && Reflect.apply(openerGet, global, [])) ?? {
-				peers: new WeakMap(),
-				channels: new WeakMap(),
-				channelEvents: new WeakMap(),
-				reports: new WeakMap(),
-				installs: new Set(),
-				weakRef: NativeWeakRef,
-			};
+			tablesOf(() => openerGet && Reflect.apply(openerGet, global, EMPTY));
+		const shared: SharedTables = existing ?? {
+			peers: new WeakMap(),
+			channels: new WeakMap(),
+			channelEvents: new WeakMap(),
+			reports: new WeakMap(),
+			installs: new Set(),
+			weakRef: NativeWeakRef,
+		};
 		bundleShared ??= shared;
 		(client as unknown as Linked).rtc = shared;
 
@@ -396,9 +399,10 @@ export default class WebRTCModule extends Module<DocumentClient> {
 		)?.get;
 		const gone = () => {
 			try {
-				const document = documentGet && Reflect.apply(documentGet, global, []);
+				const document =
+					documentGet && Reflect.apply(documentGet, global, EMPTY);
 				return (
-					!document || Reflect.apply(defaultViewGet, document, []) === null
+					!document || Reflect.apply(defaultViewGet, document, EMPTY) === null
 				);
 			} catch (error) {
 				return true;
@@ -413,15 +417,17 @@ export default class WebRTCModule extends Module<DocumentClient> {
 		// made by the tables' own realm: one made by this document's WeakRef
 		// would keep this document alive with the tables
 		try {
-			const entries = Reflect.apply(setValues, shared.installs, []);
-			for (;;) {
-				const step = Reflect.apply(setIteratorNext, entries, []) as {
-					done: boolean;
-					value: WeakRef<() => void>;
-				};
-				if (step.done) break;
-				if (!safeDeref(step.value))
-					Reflect.apply(setDelete, shared.installs, [step.value]);
+			if (existing) {
+				const entries = Reflect.apply(setValues, shared.installs, EMPTY);
+				for (;;) {
+					const step = Reflect.apply(setIteratorNext, entries, EMPTY) as {
+						done: boolean;
+						value: WeakRef<() => void>;
+					};
+					if (step.done) break;
+					if (!safeDeref(step.value))
+						Reflect.apply(setDelete, shared.installs, [step.value]);
+				}
 			}
 			Reflect.apply(setAdd, shared.installs, [
 				Reflect.construct(shared.weakRef, [installNow]),
@@ -430,6 +436,9 @@ export default class WebRTCModule extends Module<DocumentClient> {
 			// opener's shared table went away
 		}
 
+		const throwIllegal = () => {
+			throw illegal();
+		};
 		const standIns: StandIns = {
 			RTCPeerConnection: standIn(
 				'RTCPeerConnection',
@@ -442,9 +451,7 @@ export default class WebRTCModule extends Module<DocumentClient> {
 				'RTCDataChannel',
 				RealmEventTarget.prototype,
 				shared.channels,
-				() => {
-					throw illegal();
-				},
+				throwIllegal,
 				true,
 			),
 			// the browser's own argument errors (it takes no channel but its
@@ -473,14 +480,12 @@ export default class WebRTCModule extends Module<DocumentClient> {
 				'RTCStatsReport',
 				global.Object.prototype,
 				shared.reports,
-				() => {
-					throw illegal();
-				},
+				throwIllegal,
 				true,
 			),
 		};
 		const realm = objectCreate(null) as Record<string, any>;
-		for (const name of REALM) realm[name] = global[name];
+		for (let i = 0; i < REALM.length; i++) realm[REALM[i]] = global[REALM[i]];
 
 		const page = global as unknown as Record<string, unknown>;
 		page.RTCPeerConnection = standIns.RTCPeerConnection;

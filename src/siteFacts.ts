@@ -50,6 +50,22 @@ function nameStarts(host: string): number[] {
 		: starts;
 }
 
+function pushSpan(
+	facts: SiteFacts,
+	name: string,
+	start: number,
+	answer: string | null,
+): boolean {
+	if (answer === null) {
+		facts.push(-1, -1);
+		return true;
+	}
+	const at = name.lastIndexOf(answer);
+	if (at < 0) return false;
+	facts.push(start + at, start + at + answer.length);
+	return true;
+}
+
 /**
  * The facts of `host` as `lookups` answers them, or null when there is
  * nothing to say (no host) or an answer is not a piece of the host
@@ -59,24 +75,38 @@ export function siteFacts(
 	lookups: SiteLookups,
 ): SiteFacts | null {
 	if (host === '') return null;
+	const starts = nameStarts(host);
 	const facts: SiteFacts = [host];
-	for (const start of nameStarts(host)) {
-		const name = host.slice(start);
-		const answers: SiteAnswers = [
-			lookups.getDomain(name, true),
-			lookups.getPublicSuffix(name, true),
-		];
-		for (const answer of answers) {
-			if (answer === null) {
-				facts.push(-1, -1);
-				continue;
-			}
-			const at = name.lastIndexOf(answer);
-			if (at < 0) return null;
-			facts.push(start + at, start + at + answer.length);
-		}
+	for (let i = 0; i < starts.length; i++) {
+		const start = starts[i];
+		const name = start === 0 ? host : host.slice(start);
+		if (
+			!pushSpan(facts, name, start, lookups.getDomain(name, true)) ||
+			!pushSpan(facts, name, start, lookups.getPublicSuffix(name, true))
+		)
+			return null;
 	}
 	return facts;
+}
+
+function readSpan(
+	host: string,
+	start: number,
+	from: unknown,
+	to: unknown,
+): string | null | undefined {
+	if (from === -1 && to === -1) return null;
+	if (
+		typeof from !== 'number' ||
+		typeof to !== 'number' ||
+		!Number.isInteger(from) ||
+		!Number.isInteger(to) ||
+		from < start ||
+		to <= from ||
+		to > host.length
+	)
+		return undefined;
+	return from === 0 && to === host.length ? host : host.slice(from, to);
 }
 
 /**
@@ -92,28 +122,14 @@ export function readSiteFacts(
 	const host: string = facts[0];
 	const starts = nameStarts(host);
 	if (facts.length !== 1 + starts.length * SPANS) return null;
-	const read: [string, SiteAnswers][] = [];
-	let at = 1;
-	for (const start of starts) {
-		const answers: (string | null)[] = [];
-		for (let answer = 0; answer < SPANS / 2; answer++) {
-			const from: unknown = facts[at++];
-			const to: unknown = facts[at++];
-			if (from === -1 && to === -1) {
-				answers.push(null);
-				continue;
-			}
-			if (
-				!Number.isInteger(from) ||
-				!Number.isInteger(to) ||
-				(from as number) < start ||
-				(to as number) <= (from as number) ||
-				(to as number) > host.length
-			)
-				return null;
-			answers.push(host.slice(from as number, to as number));
-		}
-		read.push([host.slice(start), answers as SiteAnswers]);
+	const read: [string, SiteAnswers][] = new Array(starts.length);
+	for (let i = 0, at = 1; i < starts.length; i++, at += SPANS) {
+		const start = starts[i];
+		const domain = readSpan(host, start, facts[at], facts[at + 1]);
+		if (domain === undefined) return null;
+		const suffix = readSpan(host, start, facts[at + 2], facts[at + 3]);
+		if (suffix === undefined) return null;
+		read[i] = [start === 0 ? host : host.slice(start), [domain, suffix]];
 	}
 	return read;
 }
