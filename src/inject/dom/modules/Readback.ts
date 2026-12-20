@@ -22,6 +22,10 @@ interface ScriptSource {
 	rewritten: string;
 }
 
+const EMPTY: unknown[] = [];
+const SCRIPT_QUERY: unknown[] = ['script'];
+const EMPTY_SCRIPTS: HTMLScriptElement[] = [];
+
 /**
  * What a page reads back about itself is its own, never the route:
  * document.documentURI and window.origin agree with document.URL and
@@ -85,7 +89,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 						const list = Reflect.apply(target, that, args) as unknown;
 						if (
 							!Array.isArray(list) ||
-							that !== Reflect.apply(ownPolicy, global.document, [])
+							that !== Reflect.apply(ownPolicy, global.document, EMPTY)
 						)
 							return list;
 						const real = global.location.origin;
@@ -209,9 +213,9 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		};
 		// an SVG script has no `text`: its source is its textContent
 		const nativeText = (script: HTMLScriptElement): string =>
-			Reflect.apply(nativeNamespace, script, []) === HTML
-				? (Reflect.apply(nativeScriptText, script, []) as string)
-				: ((Reflect.apply(nativeTextContent, script, []) as string | null) ??
+			Reflect.apply(nativeNamespace, script, EMPTY) === HTML
+				? (Reflect.apply(nativeScriptText, script, EMPTY) as string)
+				: ((Reflect.apply(nativeTextContent, script, EMPTY) as string | null) ??
 					'');
 		const parentNodeGet = Reflect.getOwnPropertyDescriptor(
 			global.Node.prototype,
@@ -220,28 +224,40 @@ export default class ReadbackModule extends Module<DocumentClient> {
 
 		// the script elements (HTML or SVG) an insertion argument brings along
 		const isScript = (element: Element) => {
-			if (Reflect.apply(nativeLocalName, element, []) !== 'script')
+			if (Reflect.apply(nativeLocalName, element, EMPTY) !== 'script')
 				return false;
-			const namespace = Reflect.apply(nativeNamespace, element, []);
+			const namespace = Reflect.apply(nativeNamespace, element, EMPTY);
 			return namespace === HTML || namespace === SVG;
 		};
 		const scriptsIn = (node: unknown): HTMLScriptElement[] => {
-			if (typeof node !== 'object' || node === null) return [];
+			if (typeof node !== 'object' || node === null) return EMPTY_SCRIPTS;
 			try {
 				// the browser's nodeType, not a getter the page put on the node
-				const nodeType = Reflect.apply(nativeNodeType, node, []) as number;
+				const nodeType = Reflect.apply(nativeNodeType, node, EMPTY) as number;
 				if (nodeType === 1 && isScript(node as Element))
 					return [node as HTMLScriptElement];
-				if (nodeType !== 1 && nodeType !== 11) return [];
+				if (nodeType !== 1 && nodeType !== 11) return EMPTY_SCRIPTS;
 				// no element in it, no script (most insertions)
-				if (Reflect.apply(firstElementOf[nodeType], node, []) === null)
-					return [];
-				const found = Reflect.apply(queryOf[nodeType], node, [
-					'script',
-				]) as NodeListOf<Element>;
-				return [...found].filter(isScript) as HTMLScriptElement[];
+				if (Reflect.apply(firstElementOf[nodeType], node, EMPTY) === null)
+					return EMPTY_SCRIPTS;
+				const found = Reflect.apply(
+					queryOf[nodeType],
+					node,
+					SCRIPT_QUERY,
+				) as NodeListOf<Element>;
+				const len = found.length;
+				if (len === 0) return EMPTY_SCRIPTS;
+				let scripts: HTMLScriptElement[] | null = null;
+				for (let i = 0; i < len; i++) {
+					const el = found[i];
+					if (isScript(el)) {
+						if (!scripts) scripts = [];
+						scripts.push(el as HTMLScriptElement);
+					}
+				}
+				return scripts ?? EMPTY_SCRIPTS;
 			} catch (error) {
-				return [];
+				return EMPTY_SCRIPTS;
 			}
 		};
 
@@ -249,36 +265,46 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		// wrapped last): the text before the call is what the page wrote, the
 		// text after is what the rewriter made of it. A script whose text is
 		// unchanged since the last insertion (a rewritten script moved) keeps
-		// its record.
-		const recordAround = <T>(nodes: unknown[], call: () => T): T => {
-			const pending: [HTMLScriptElement, string][] = [];
-			for (const node of nodes)
-				for (const script of scriptsIn(node)) {
-					const text = nativeText(script);
-					// a record of a script that was not rewritten (inserted into a
-					// detached fragment first) is no reason to skip it
-					const record = sources.get(script);
-					if (
-						!record ||
-						record.written === record.rewritten ||
-						record.rewritten !== text
-					)
-						pending.push([script, text]);
-				}
-			try {
-				return call();
-			} finally {
-				for (const [script, written] of pending)
-					sources.set(script, { written, rewritten: nativeText(script) });
-			}
-		};
-		// one hook for each way of picking the inserted nodes, shared by its
-		// wrappers (a hook made for each wrapper cost a frame a function and a
-		// context apiece)
+		// its record. One hook for each way of picking the inserted nodes,
+		// shared by its wrappers (a hook made for each wrapper cost a frame a
+		// function and a context apiece).
 		const insertHook =
-			(pick: (args: any[]) => unknown[]) =>
-			(target: Function, that: unknown, args: any[]) =>
-				recordAround(pick(args), () => Reflect.apply(target, that, args));
+			(index: number | null) =>
+			(target: Function, that: unknown, args: any[]) => {
+				let pending: [HTMLScriptElement, string][] | null = null;
+				const start = index === null ? 0 : index;
+				const end =
+					index === null
+						? args.length
+						: index < args.length
+							? index + 1
+							: index;
+				for (let i = start; i < end; i++) {
+					const scripts = scriptsIn(args[i]);
+					for (let j = 0; j < scripts.length; j++) {
+						const script = scripts[j];
+						const text = nativeText(script);
+						// a record of a script that was not rewritten (inserted into a
+						// detached fragment first) is no reason to skip it
+						const record = sources.get(script);
+						if (
+							!record ||
+							record.written === record.rewritten ||
+							record.rewritten !== text
+						) {
+							if (!pending) pending = [];
+							pending.push([script, text]);
+						}
+					}
+				}
+				if (!pending) return Reflect.apply(target, that, args);
+				try {
+					return Reflect.apply(target, that, args);
+				} finally {
+					for (const [script, written] of pending)
+						sources.set(script, { written, rewritten: nativeText(script) });
+				}
+			};
 		const wrapInsert = (
 			prototype: object,
 			name: string,
@@ -291,8 +317,8 @@ export default class ReadbackModule extends Module<DocumentClient> {
 				hook,
 			);
 		};
-		const first = insertHook((args) => [args[0]]);
-		const all = insertHook((args) => args);
+		const first = insertHook(0);
+		const all = insertHook(null);
 		wrapInsert(global.Node.prototype, 'appendChild', first);
 		wrapInsert(global.Node.prototype, 'insertBefore', first);
 		wrapInsert(global.Node.prototype, 'replaceChild', first);
@@ -316,7 +342,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		wrapInsert(
 			global.Element.prototype,
 			'insertAdjacentElement',
-			insertHook((args) => [args[1]]),
+			insertHook(1),
 		);
 
 		// the source the page wrote, while the element still holds the
@@ -348,7 +374,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 				const parent = Reflect.apply(
 					parentNodeGet,
 					that,
-					[],
+					EMPTY,
 				) as HTMLScriptElement | null;
 				if (parent && sources.has(parent)) return parent;
 				const found = pendingScript(that) ?? pendingScript(parent);
@@ -397,7 +423,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 		const markedRules = (node: unknown): HTMLScriptElement | undefined => {
 			if (
 				!isScriptNode(node) ||
-				Reflect.apply(nativeNamespace, node, []) !== HTML
+				Reflect.apply(nativeNamespace, node, EMPTY) !== HTML
 			)
 				return;
 			const text = nativeText(node);
@@ -443,7 +469,7 @@ export default class ReadbackModule extends Module<DocumentClient> {
 				return (
 					typeof that === 'object' &&
 					that !== null &&
-					Reflect.apply(nativeNodeType, that, []) === 1 &&
+					Reflect.apply(nativeNodeType, that, EMPTY) === 1 &&
 					isScript(that as Element)
 				);
 			} catch (error) {
@@ -482,8 +508,8 @@ export default class ReadbackModule extends Module<DocumentClient> {
 			if (
 				typeof value !== 'string' ||
 				!isScriptNode(that) ||
-				Reflect.apply(nativeNamespace, that, []) !== HTML ||
-				that !== Reflect.apply(currentScriptGet, global.document, [])
+				Reflect.apply(nativeNamespace, that, EMPTY) !== HTML ||
+				that !== Reflect.apply(currentScriptGet, global.document, EMPTY)
 			)
 				return false;
 			const text = nativeText(that);
