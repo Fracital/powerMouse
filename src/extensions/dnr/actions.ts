@@ -8,6 +8,11 @@ import type { IndexedHeader, IndexedTransform } from './indexRule';
 import { REQUEST_APPEND_DELIMITERS } from './indexRule';
 import type { DnrAction } from './types';
 
+const PATH_ESC_RE = /[ ?#]/g;
+const pathEscChar = (c: string) =>
+	c === ' ' ? '%20' : c === '?' ? '%3F' : '%23';
+const HASH_RE = /#/g;
+
 /** GetModifiedQuery: null when the query is left as it is */
 export function modifiedQuery(
 	query: string,
@@ -16,7 +21,7 @@ export function modifiedQuery(
 	const remove = transform.removeParams;
 	const add = transform.addOrReplaceParams;
 	if (!remove?.length && !add?.length) return null;
-	const pending = add ? add.slice() : [];
+	const pending = add?.length ? add.slice() : null;
 	const parts: string[] = [];
 	let changed = false;
 	// net::QueryIterator over url::ExtractQueryKeyValue: `&` separates, the
@@ -33,20 +38,30 @@ export function modifiedQuery(
 			changed = true;
 			continue;
 		}
-		const replace = pending.findIndex((pair) => pair.key === key);
+		let replace = -1;
+		if (pending?.length) {
+			for (let i = 0; i < pending.length; i++) {
+				if (pending[i].key === key) {
+					replace = i;
+					break;
+				}
+			}
+		}
 		if (replace < 0) {
 			parts.push(`${key}=${value}`);
 			continue;
 		}
 		changed = true;
-		parts.push(`${key}=${pending[replace].value}`);
-		pending.splice(replace, 1);
+		parts.push(`${key}=${pending![replace].value}`);
+		pending!.splice(replace, 1);
 	}
-	for (const pair of pending)
-		if (!pair.replaceOnly) {
-			parts.push(`${pair.key}=${pair.value}`);
-			changed = true;
-		}
+	if (pending) {
+		for (const pair of pending)
+			if (!pair.replaceOnly) {
+				parts.push(`${pair.key}=${pair.value}`);
+				changed = true;
+			}
+	}
 	return changed ? parts.join('&') : null;
 }
 
@@ -74,25 +89,29 @@ export function transformUrl(
 	const scheme = transform.scheme ?? url.protocol.slice(0, -1);
 	const username = transform.username ?? url.username;
 	const password = transform.password ?? url.password;
-	const host = transform.host ?? url.hostname;
+	const rawHost = transform.host ?? url.hostname;
+	const host =
+		rawHost.includes(':') && !rawHost.startsWith('[')
+			? `[${rawHost}]`
+			: rawHost;
 	const port = transform.clearPort ? '' : (transform.port ?? url.port);
 	let path = transform.clearPath ? '' : (transform.path ?? url.pathname);
 	if (path && path[0] !== '/') path = `/${path}`;
 	// a replaced component is canonicalized as that component (GURL's
 	// ReplaceComponents), never reparsed as a URL: what would end it is escaped
 	if (transform.path !== undefined && !transform.clearPath)
-		path = path.replace(/[ ?#]/g, (c) =>
-			c === ' ' ? '%20' : c === '?' ? '%3F' : '%23',
-		);
+		path = path.replace(PATH_ESC_RE, pathEscChar);
 	let query: string | null;
 	if (transform.clearQuery) query = null;
 	else if (transform.query !== undefined)
-		query = transform.query.replace(/#/g, '%23');
+		query = transform.query.includes('#')
+			? transform.query.replace(HASH_RE, '%23')
+			: transform.query;
 	else {
 		// the URL's own query: "?" alone is an empty one, kept as it is
 		const own = url.search
 			? url.search.slice(1)
-			: url.href.slice(0, url.href.length - url.hash.length).endsWith('?')
+			: url.href.charCodeAt(url.href.length - url.hash.length - 1) === 63
 				? ''
 				: null;
 		const modified = modifiedQuery(own ?? '', transform);
@@ -225,11 +244,33 @@ export function applyResponseHeaders(
 	const ops: HeaderOps = new Map();
 	const applied: DnrAction[] = [];
 	let lines: HeaderLines | null = null;
-	const current = () => lines ?? original;
-	const has = (header: string) =>
-		current().some(([name]) => name.toLowerCase() === header);
-	const remove = (header: string) => {
-		lines = current().filter(([name]) => name.toLowerCase() !== header);
+	const removeHeader = (header: string): boolean => {
+		const src = lines ?? original;
+		let first = -1;
+		for (let i = 0; i < src.length; i++) {
+			const name = src[i][0];
+			if (
+				name.length === header.length &&
+				(name === header || name.toLowerCase() === header)
+			) {
+				first = i;
+				break;
+			}
+		}
+		if (first < 0) return false;
+		const dst = lines ?? (lines = original.slice());
+		let write = first;
+		for (let i = first + 1; i < dst.length; i++) {
+			const name = dst[i][0];
+			if (
+				name.length !== header.length ||
+				(name !== header && name.toLowerCase() !== header)
+			) {
+				dst[write++] = dst[i];
+			}
+		}
+		dst.length = write;
+		return true;
 	};
 	for (const action of actions) {
 		if (!action.responseHeaders) continue;
@@ -247,13 +288,10 @@ export function applyResponseHeaders(
 			if (existing) existing.push(entry);
 			else ops.set(header, [entry]);
 			if (info.operation === 'remove') {
-				if (has(header)) {
-					remove(header);
-					modified = true;
-				}
+				if (removeHeader(header)) modified = true;
 			} else {
-				if (info.operation === 'set') remove(header);
-				lines = [...current(), [header, info.value!]];
+				if (info.operation === 'set') removeHeader(header);
+				(lines ??= original.slice()).push([header, info.value!]);
 				modified = true;
 			}
 		}

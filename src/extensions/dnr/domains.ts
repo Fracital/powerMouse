@@ -18,15 +18,18 @@ export function compareDomains(a: string, b: string): number {
 export function domainIs(host: string, domain: string): boolean {
 	if (!host.length || !domain.length) return false;
 	let hostLength = host.length;
-	if (host[hostLength - 1] === '.' && domain[domain.length - 1] !== '.')
+	if (
+		host.charCodeAt(hostLength - 1) === 0x2e &&
+		domain.charCodeAt(domain.length - 1) !== 0x2e
+	)
 		hostLength--;
 	if (hostLength < domain.length) return false;
 	const first = hostLength - domain.length;
-	if (host.slice(first, hostLength) !== domain) return false;
+	if (!host.startsWith(domain, first)) return false;
 	return !(
-		domain[0] !== '.' &&
+		domain.charCodeAt(0) !== 0x2e &&
 		hostLength > domain.length &&
-		host[first - 1] !== '.'
+		host.charCodeAt(first - 1) !== 0x2e
 	);
 }
 
@@ -37,16 +40,16 @@ export function longestMatchingSubdomain(
 ): number {
 	if (!host.length) return 0;
 	let end = host.length;
-	while (end > 1 && host[end - 1] === '.') end--;
+	while (end > 1 && host.charCodeAt(end - 1) === 0x2e) end--;
 	if (end !== host.length) host = host.slice(0, end);
 	if (domains.length <= 5) {
-		for (const domain of domains)
-			if (domainIs(host, domain)) return domain.length;
+		for (let i = 0; i < domains.length; i++)
+			if (domainIs(host, domains[i])) return domains[i].length;
 		return 0;
 	}
 	let left = 0;
 	for (let position = 0; ; position++) {
-		const subdomain = host.slice(position);
+		const subdomain = position === 0 ? host : host.slice(position);
 		let right = domains.length;
 		while (left + 1 < right) {
 			const middle = left + ((right - left) >> 1);
@@ -74,7 +77,9 @@ export function hostMatchesLists(
 
 /** a rule's domain list as Chromium indexes it (CanonicalizeDomains: lowercased, sorted) */
 export function sortedDomains(domains: string[]): string[] {
-	return domains.map((domain) => domain.toLowerCase()).sort(compareDomains);
+	const result = new Array<string>(domains.length);
+	for (let i = 0; i < domains.length; i++) result[i] = domains[i].toLowerCase();
+	return result.sort(compareDomains);
 }
 
 /**
@@ -86,9 +91,11 @@ export function sortedDomains(domains: string[]): string[] {
 export function bucketKey(domain: string): string {
 	let begin = 0;
 	let end = domain.length;
-	while (begin < end && domain[begin] === '.') begin++;
-	while (end > begin && domain[end - 1] === '.') end--;
-	return domain.slice(begin, end);
+	while (begin < end && domain.charCodeAt(begin) === 0x2e) begin++;
+	while (end > begin && domain.charCodeAt(end - 1) === 0x2e) end--;
+	return begin === 0 && end === domain.length
+		? domain
+		: domain.slice(begin, end);
 }
 
 const finalize = (x: number) => {
@@ -112,15 +119,19 @@ export function domainHash(domain: string): number {
 /** domainHash of the host and each parent domain of it (hostSuffixes' strings); returns the count */
 export function suffixHashes(host: string, out: Int32Array): number {
 	let end = host.length;
-	while (end > 1 && host[end - 1] === '.') end--;
+	while (end > 1 && host.charCodeAt(end - 1) === 0x2e) end--;
 	let h = 0x811c9dc5;
 	let count = 0;
+	const cap = out.length;
 	for (let i = end - 1; i >= 0; i--) {
 		const code = host.charCodeAt(i);
-		if (code === 0x2e && i + 1 < end) out[count++] = finalize(h);
+		if (code === 0x2e && i + 1 < end) {
+			if (count >= cap) return count;
+			out[count++] = finalize(h);
+		}
 		h = Math.imul(h ^ code, 0x01000193);
 	}
-	if (end > 0) out[count++] = finalize(h);
+	if (end > 0 && count < cap) out[count++] = finalize(h);
 	return count;
 }
 
@@ -128,7 +139,7 @@ export function suffixHashes(host: string, out: Int32Array): number {
 export function hostSuffixes(host: string, out: string[]): string[] {
 	out.length = 0;
 	let end = host.length;
-	while (end > 1 && host[end - 1] === '.') end--;
+	while (end > 1 && host.charCodeAt(end - 1) === 0x2e) end--;
 	if (end !== host.length) host = host.slice(0, end);
 	if (!host.length) return out;
 	out.push(host);
