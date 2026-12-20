@@ -52,6 +52,9 @@ import {
 } from './messages';
 import { forgetProfile, serviceWorkerScript } from './profiles';
 
+const ignore = () => {};
+const EMPTY_TRANSFER: Transferable[] = [];
+
 /** the host's frames as the extensions' tabs, asked over the frame's RPC */
 function hostTabs(
 	ask: (op: string, args: unknown[]) => Promise<unknown>,
@@ -106,11 +109,11 @@ function embedderOrigin(): string | null {
 	}
 }
 
-const listed = listedOrigins();
+const listed = new Set(listedOrigins());
 
 /** whether the frame serves a page of `origin`: one the meta lists, any page when it lists none, never an opaque one */
 const allowed = (origin: string) =>
-	origin !== 'null' && (!listed.length || listed.includes(origin));
+	origin !== 'null' && (!listed.size || listed.has(origin));
 
 /** refuse the embedding page: this frame says so, and so does the page's `wait()` */
 function refuse(origin: string) {
@@ -144,12 +147,19 @@ else if (window === window.parent) {
 				registration.active || registration.waiting || registration.installing;
 			if (!worker) throw new Error('No service worker in registration');
 			if (worker.state === 'activated') return worker;
+			if (worker.state === 'redundant')
+				throw new Error('Service worker became redundant');
 			return new Promise<ServiceWorker>((resolve, reject) => {
-				worker.addEventListener('statechange', () => {
-					if (worker.state === 'activated') resolve(worker);
-					else if (worker.state === 'redundant')
+				const onStateChange = () => {
+					if (worker.state === 'activated') {
+						worker.removeEventListener('statechange', onStateChange);
+						resolve(worker);
+					} else if (worker.state === 'redundant') {
+						worker.removeEventListener('statechange', onStateChange);
 						reject(new Error('Service worker became redundant'));
-				});
+					}
+				};
+				worker.addEventListener('statechange', onStateChange);
 			});
 		}
 
@@ -284,7 +294,7 @@ else if (window === window.parent) {
 					// its module, the wisp carrier) starts while the service worker
 					// installs, which on a first visit took longer than all of it
 					const activating = activated(registration);
-					activating.catch(() => {});
+					activating.catch(ignore);
 					// the site pool: the slots' origins, which frame one another's
 					// documents (a frame of another site in a page), as the proxy
 					// origin's and the host's do
@@ -319,7 +329,7 @@ else if (window === window.parent) {
 						// documents out of its reach finds: ./apart.ts)
 						framesUp: 1,
 						onIsolationWanted: (client) =>
-							void rpc.call('isolationWanted', client).catch(() => {}),
+							void rpc.call('isolationWanted', client).catch(ignore),
 						openTab: !!init.openTab,
 						// the extensions' tabs are the host's frames
 						extensionTabs: hostTabs((op, args) =>
@@ -354,7 +364,7 @@ else if (window === window.parent) {
 						...(init.names ? { names: init.names } : {}),
 						...(init.hooks ? { hooks: init.hooks } : {}),
 						onHookError: (info: HookErrorInfo) => {
-							rpc.call('hookError', info);
+							rpc.call('hookError', info).catch(ignore);
 						},
 						...(init.errorPage ? { errorPage: init.errorPage } : {}),
 						...(init.fedcmTesting ? { fedcmTesting: true } : {}),
@@ -422,44 +432,52 @@ else if (window === window.parent) {
 						// frame's (the proxy origin's)
 						debugTransport: init.debugTransport === true,
 						onTransportNote: (note: TransportNote) => {
-							rpc.call('transportNote', note);
+							rpc.call('transportNote', note).catch(ignore);
 						},
 						// the host's request log travels SW -> here -> host
 						...(init.requestLog
 							? {
 									onRequest: (info: RequestInfo) => {
-										rpc.call('request', info);
+										rpc.call('request', info).catch(ignore);
 									},
 								}
 							: {}),
 					});
 					// the extensions' hub tells the host what changed
 					controller.addEventListener('extensions', (event) => {
-						rpc.call(
-							'extensionChange',
-							(event as CustomEvent<ExtensionsChange>).detail,
-						);
+						rpc
+							.call(
+								'extensionChange',
+								(event as CustomEvent<ExtensionsChange>).detail,
+							)
+							.catch(ignore);
 					});
 					// the host mirrors `stale` and its two events
 					controller.addEventListener('stale', (event) => {
-						rpc.call('stale', (event as CustomEvent<StaleInfo>).detail);
+						rpc
+							.call('stale', (event as CustomEvent<StaleInfo>).detail)
+							.catch(ignore);
 					});
 					controller.addEventListener('rebind', () => {
-						rpc.call('stale', null);
+						rpc.call('stale', null).catch(ignore);
 					});
 					// and every takeover of a newer service worker: the host's
 					// frames send again a navigation it may have lost
 					controller.onHandover(() => {
-						rpc.call('handover', undefined);
+						rpc.call('handover', undefined).catch(ignore);
 					});
 					// and every navigation its worker answered with no document,
 					// which a frame of the host's may have been sent on
 					controller.addEventListener('stayed', (event) => {
-						rpc.call('stayed', (event as CustomEvent<string>).detail);
+						rpc
+							.call('stayed', (event as CustomEvent<string>).detail)
+							.catch(ignore);
 					});
 					// and `carrier`, with its event
 					controller.addEventListener('carrier', (event) => {
-						rpc.call('carrier', (event as CustomEvent<CarrierInfo>).detail);
+						rpc
+							.call('carrier', (event as CustomEvent<CarrierInfo>).detail)
+							.catch(ignore);
 					});
 					// a worker that could not install is the host's error, as before
 					await Promise.all([activating, controller.wait()]);
@@ -470,26 +488,26 @@ else if (window === window.parent) {
 							carrier: controller.carrier,
 							sites: controller.siteOrigins,
 						},
-						[],
+						EMPTY_TRANSFER,
 					];
 				},
 				route: async (url) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.route(url), []];
+					return [await controller.route(url), EMPTY_TRANSFER];
 				},
 				siteOrigin: async (url) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.siteOrigin(url), []];
+					return [await controller.siteOrigin(url), EMPTY_TRANSFER];
 				},
 				unroute: async (url) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.unroute(url), []];
+					return [await controller.unroute(url), EMPTY_TRANSFER];
 				},
 				suggest: async ({ text, engine, endpoint, limit }) => {
 					if (!controller) throw new Error('Controller is not initialised');
 					return [
 						await controller.suggest(text, { engine, endpoint, limit }),
-						[],
+						EMPTY_TRANSFER,
 					];
 				},
 				// kept here, and by every slot's agent, for the documents of
@@ -497,7 +515,7 @@ else if (window === window.parent) {
 				geometry: async (geometry) => {
 					if (controller) await controller.shareGeometry(geometry);
 					else shareGeometry(window, geometry);
-					return [null, []];
+					return [null, EMPTY_TRANSFER];
 				},
 				viewport: async ([width, height, origin, colorScheme]) => {
 					if (typeof origin === 'string' && controller?.siteOriginKnown(origin))
@@ -513,7 +531,7 @@ else if (window === window.parent) {
 							Number(height),
 							schemeOf(colorScheme),
 						);
-					return [null, []];
+					return [null, EMPTY_TRANSFER];
 				},
 				setTransport: async (descriptor) => {
 					if (!controller) throw new Error('Controller is not initialised');
@@ -543,7 +561,7 @@ else if (window === window.parent) {
 								canGoBack: null,
 								canGoForward: null,
 							},
-							[],
+							EMPTY_TRANSFER,
 						];
 					}
 					const client = (
@@ -556,7 +574,7 @@ else if (window === window.parent) {
 							canGoBack: canTraverse(win, 'back'),
 							canGoForward: canTraverse(win, 'forward'),
 						},
-						[],
+						EMPTY_TRANSFER,
 					];
 				},
 				clearCache: async () => {
@@ -569,7 +587,7 @@ else if (window === window.parent) {
 				},
 				dnr: async (command) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.dnr(command), []];
+					return [await controller.dnr(command), EMPTY_TRANSFER];
 				},
 				shields: async (list) => {
 					if (!controller) throw new Error('Controller is not initialised');
@@ -577,19 +595,19 @@ else if (window === window.parent) {
 				},
 				adblock: async ({ lists }) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.setAdblockLists(lists), []];
+					return [await controller.setAdblockLists(lists), EMPTY_TRANSFER];
 				},
 				adblockToggle: async (adblock) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.setAdblock(adblock), []];
+					return [await controller.setAdblock(adblock), EMPTY_TRANSFER];
 				},
 				adblockRefresh: async () => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.refreshAdblockLists(), []];
+					return [await controller.refreshAdblockLists(), EMPTY_TRANSFER];
 				},
 				cookies: async (command) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.cookieCommand(command), []];
+					return [await controller.cookieCommand(command), EMPTY_TRANSFER];
 				},
 				forgetStorage: async (origin) => {
 					if (!controller) throw new Error('Controller is not initialised');
@@ -598,19 +616,19 @@ else if (window === window.parent) {
 				forgetProfile: async (id) => {
 					if (controller && checkProfile(id) === controller.profile)
 						throw new Error('A controller cannot forget its own profile');
-					return [await forgetProfile(id), []];
+					return [await forgetProfile(id), EMPTY_TRANSFER];
 				},
 				passkeys: async (command) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.passkeyCommand(command), []];
+					return [await controller.passkeyCommand(command), EMPTY_TRANSFER];
 				},
 				goneClients: async (clients) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.goneClients(clients), []];
+					return [await controller.goneClients(clients), EMPTY_TRANSFER];
 				},
 				extensions: async ({ call, args }) => {
 					if (!controller) throw new Error('Controller is not initialised');
-					return [await controller.extensionCall(call, args), []];
+					return [await controller.extensionCall(call, args), EMPTY_TRANSFER];
 				},
 				frameActivated: async ({ index, token, nested, origin }) => {
 					const win = historyWindow(index);
@@ -624,27 +642,27 @@ else if (window === window.parent) {
 					else if (!win && apartFrame(index))
 						controller!.apartActivated([index], String(token), nested === true);
 					else noteActivation(win, String(token), nested === true);
-					return [null, []];
+					return [null, EMPTY_TRANSFER];
 				},
 				frameHistory: async ({ index, origin, run, op }) => {
-					if (!controller) return [null, []];
+					if (!controller) return [null, EMPTY_TRANSFER];
 					// the site pool: what every agent (and this realm) keeps of the
 					// frame's runs
 					if (origin === '*') {
-						if (op.kind !== 'expect') return [null, []];
+						if (op.kind !== 'expect') return [null, EMPTY_TRANSFER];
 						controller.siteTell(Number(index), op);
 						origin = location.origin;
 					}
 					if (controller.siteOriginKnown(origin))
 						return [
 							await controller.siteHistory(origin, Number(index), run, op),
-							[],
+							EMPTY_TRANSFER,
 						];
-					if (origin !== location.origin) return [null, []];
+					if (origin !== location.origin) return [null, EMPTY_TRANSFER];
 					// the host's Stop: this origin's worker drops the navigation
 					// the host sent the frame
 					if (op.kind === 'stop' && op.routed)
-						await controller.stopNavigation(op.routed, true).catch(() => {});
+						await controller.stopNavigation(op.routed, true).catch(ignore);
 					// a run of this origin's (a site shown without the pool): the
 					// host's frame, which is this frame's sibling
 					let win: Window | undefined;
@@ -657,7 +675,7 @@ else if (window === window.parent) {
 						win && win !== window
 							? await answerRun(win, run, op, clientName())
 							: null,
-						[],
+						EMPTY_TRANSFER,
 					];
 				},
 				frameCommand: async ({ index, command, origin, routed }) => {
@@ -665,7 +683,7 @@ else if (window === window.parent) {
 					// set its src: the frame's own stop does not reach it) is
 					// dropped by this origin's worker while it waits for its answer
 					if (command === 'stop' && routed)
-						await controller?.stopNavigation(routed, true).catch(() => {});
+						await controller?.stopNavigation(routed, true).catch(ignore);
 					const win = historyWindow(index);
 					if (!win) {
 						// a document of this origin out of this realm's reach: the
@@ -680,28 +698,28 @@ else if (window === window.parent) {
 							// agent reached the document it leaves: a new tab still
 							// on the host's about:blank is navigated as before)
 							if (done && command === 'typed' && routed)
-								await controller?.typed(routed).catch(() => {});
-							return [done, []];
+								await controller?.typed(routed).catch(ignore);
+							return [done, EMPTY_TRANSFER];
 						}
 						// the site pool: a document of a slot, stepped by its agent
 						if (!origin || !controller?.siteOriginKnown(origin))
-							return [false, []];
+							return [false, EMPTY_TRANSFER];
 						return [
 							(await controller.siteCommand(origin, index, command)) === true,
-							[],
+							EMPTY_TRANSFER,
 						];
 					}
 					if (command === 'typed') {
 						noteBrowserNavigation(win);
-						if (routed) await controller?.typed(routed).catch(() => {});
-						return [true, []];
+						if (routed) await controller?.typed(routed).catch(ignore);
+						return [true, EMPTY_TRANSFER];
 					}
 					if (command === 'reload' || command === 'hardReload') {
 						await reloadWindow(win, command === 'hardReload');
-						return [true, []];
+						return [true, EMPTY_TRANSFER];
 					}
-					if (command === 'stop') return [stopWindow(win), []];
-					return [await traverse(win, command), []];
+					if (command === 'stop') return [stopWindow(win), EMPTY_TRANSFER];
+					return [await traverse(win, command), EMPTY_TRANSFER];
 				},
 			},
 			REMOTE_RPC,
@@ -713,7 +731,7 @@ else if (window === window.parent) {
 		const meet = (origin: string) => {
 			if (!allowed(origin)) return refuse(origin);
 			hostOrigin = origin;
-			rpc.call('ready', undefined);
+			rpc.call('ready', undefined).catch(ignore);
 		};
 		window.addEventListener('message', (event) => {
 			if (event.source !== window.parent) return;

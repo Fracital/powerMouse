@@ -542,6 +542,16 @@ function keep(key: string, doc: HintsDocument) {
 	documents.set(key, doc);
 }
 
+const MAX_TOPS = 256;
+const MAX_VIEWPORTS = 128;
+const MAX_ACCEPTED = 512;
+
+function setCapped<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
+	if (map.has(key)) map.delete(key);
+	else if (map.size >= limit) map.delete(map.keys().next().value!);
+	map.set(key, value);
+}
+
 /** the latest top-level document of each origin, the main frame its frames are judged by */
 const tops = new Map<string, HintsDocument>();
 
@@ -589,12 +599,17 @@ export async function departingHints(
 	const main = top ? topDocument(top) : null;
 	const accepted = top ? [...(await acceptedHints(top))] : [];
 	const viewport = topViewports.get(directory);
-	return {
-		...(parent ? { parent } : {}),
-		...(main ? { top: main } : {}),
-		...(accepted.length ? { accepted } : {}),
-		...(viewport ? { viewport } : {}),
-	};
+	const out: {
+		parent?: HintsDocument;
+		top?: HintsDocument;
+		accepted?: string[];
+		viewport?: [number, number];
+	} = {};
+	if (parent) out.parent = parent;
+	if (main) out.top = main;
+	if (accepted.length) out.accepted = accepted;
+	if (viewport) out.viewport = viewport;
+	return out;
 }
 
 /** a HintsDocument as another slot's worker sent it (structured-cloned) */
@@ -639,13 +654,13 @@ export function arrivingHints(
 	if (referrer && isHintsDocument(carried.parent))
 		keep(`url ${withoutHash(referrer)}`, carried.parent);
 	if (isHintsDocument(carried.top) && carried.top.topLevel)
-		tops.set(carried.top.origin, carried.top);
+		setCapped(tops, carried.top.origin, carried.top, MAX_TOPS);
 	if (
 		isHintsDocument(carried.top) &&
 		Array.isArray(carried.accepted) &&
 		carried.accepted.every((hint) => typeof hint === 'string')
 	)
-		accepted.set(carried.top.origin, carried.accepted);
+		setCapped(accepted, carried.top.origin, carried.accepted, MAX_ACCEPTED);
 	const viewport = carried.viewport;
 	if (
 		topLevel &&
@@ -653,7 +668,12 @@ export function arrivingHints(
 		viewport.length === 2 &&
 		viewport.every((side) => typeof side === 'number' && side > 0)
 	)
-		topViewports.set(directory, viewport as [number, number]);
+		setCapped(
+			topViewports,
+			directory,
+			viewport as [number, number],
+			MAX_VIEWPORTS,
+		);
 }
 
 /** display state, reported by the proxied documents (and the controller) */
@@ -716,13 +736,19 @@ export function recordReport(
 	if (!clientId) {
 		// the controller's: a host frame about to navigate
 		if (report.top && width && height)
-			topViewports.set(directory, [Math.round(width), Math.round(height)]);
+			setCapped(
+				topViewports,
+				directory,
+				[Math.round(width), Math.round(height)],
+				MAX_VIEWPORTS,
+			);
 		return;
 	}
 	const doc = documents.get(`client ${clientId}`);
 	if (doc && width !== null && height !== null) {
 		doc.viewport = [Math.round(width), Math.round(height)];
-		if (doc.topLevel) topViewports.set(directory, doc.viewport);
+		if (doc.topLevel)
+			setCapped(topViewports, directory, doc.viewport, MAX_VIEWPORTS);
 	}
 	if (doc?.topLevel && Array.isArray(report.accept))
 		for (const hint of report.accept)
@@ -737,31 +763,50 @@ const accepted = new Map<string, string[]>();
 let loaded: Promise<void> | null = null;
 
 function openStore(): Promise<IDBPDatabase | null> {
-	store ??= openStoreDB('stompClientHints', 1, {
-		upgrade: (db) => {
-			db.createObjectStore('accepted');
-		},
-	}).catch(() => null);
+	if (!store) {
+		const pending = openStoreDB('stompClientHints', 1, {
+			upgrade: (db) => {
+				db.createObjectStore('accepted');
+			},
+			blocking(_currentVersion, blockedVersion) {
+				if (blockedVersion === null && store === pending) store = null;
+			},
+			terminated() {
+				if (store === pending) store = null;
+			},
+		}).catch(() => {
+			if (store === pending) store = null;
+			return null;
+		});
+		store = pending;
+	}
 	return store;
 }
 
 function loadAccepted(): Promise<void> {
-	loaded ??= (async () => {
-		const db = await openStore();
-		if (!db) return;
-		try {
-			const tx = db.transaction('accepted', 'readonly');
-			const keys = (await tx.store.getAllKeys()) as string[];
-			const values = (await tx.store.getAll()) as string[][];
-			await tx.done;
-			keys.forEach((key, i) => {
-				if (!accepted.has(key) && Array.isArray(values[i]))
-					accepted.set(key, values[i]);
-			});
-		} catch (error) {
-			// no store: the session's own answers only
-		}
-	})();
+	if (!loaded) {
+		const pending = openStore().then(async (db) => {
+			if (!db) {
+				if (loaded === pending) loaded = null;
+				return;
+			}
+			try {
+				const tx = db.transaction('accepted', 'readonly');
+				const keys = (await tx.store.getAllKeys()) as string[];
+				const values = (await tx.store.getAll()) as string[][];
+				await tx.done;
+				for (let i = 0; i < keys.length; i++) {
+					const key = keys[i];
+					if (!accepted.has(key) && Array.isArray(values[i]))
+						setCapped(accepted, key, values[i], MAX_ACCEPTED);
+				}
+			} catch (error) {
+				if (loaded === pending) loaded = null;
+				// no store: the session's own answers only
+			}
+		});
+		loaded = pending;
+	}
 	return loaded;
 }
 
@@ -790,7 +835,8 @@ export async function persistAcceptCH(
 	if (header !== null) {
 		const hints = parseAcceptCH(header);
 		if (hints !== null) {
-			accepted.set(origin, hints);
+			if (hints.length) setCapped(accepted, origin, hints, MAX_ACCEPTED);
+			else accepted.delete(origin);
 			const db = await openStore();
 			try {
 				if (hints.length) await db?.put('accepted', hints, origin);
@@ -873,7 +919,7 @@ export function recordDocument(
 	};
 	keep(`url ${withoutHash(routed)}`, doc);
 	if (clientId) keep(`client ${clientId}`, doc);
-	if (init.topLevel) tops.set(init.origin, doc);
+	if (init.topLevel) setCapped(tops, init.origin, doc, MAX_TOPS);
 	return doc;
 }
 
