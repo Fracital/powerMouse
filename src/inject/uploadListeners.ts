@@ -1,6 +1,8 @@
 import type ProxyModule from './modules/Proxy';
 import { LazyWeakMap } from './ownCollections';
 
+const EMPTY: unknown[] = [];
+
 /**
  * The listeners each XMLHttpRequestUpload stand-in has (the page's and the
  * worker's XMLHttpRequest modules). One registered when send() is called
@@ -27,7 +29,7 @@ export function trackUploadListeners(
 	client?: { hookRuns: boolean },
 ) {
 	/** per upload object: its listeners, by type, capture and callback */
-	const listeners = new WeakMap<object, Set<string>>();
+	const listeners = new LazyWeakMap<object, Set<string>>();
 	const callbackIds = new LazyWeakMap<object, number>();
 	let nextCallback = 0;
 	const optionOf = (options: unknown, name: string): unknown =>
@@ -110,7 +112,7 @@ export function trackUploadListeners(
 					aborted =
 						!!signal &&
 						!!signalAborted &&
-						!!Reflect.apply(signalAborted, signal, []);
+						!!Reflect.apply(signalAborted, signal, EMPTY);
 				} catch (error) {
 					// not a signal: the native call below says so
 					signal = undefined;
@@ -142,8 +144,10 @@ export function trackUploadListeners(
 		},
 		/** whether the tracked `target` has a listener for `type` now */
 		listeningFor(target: object, type: string): boolean {
-			for (const key of listeners.get(target) ?? [])
-				if (key.startsWith(`${type}|`)) return true;
+			const set = listeners.get(target);
+			if (!set) return false;
+			const prefix = `${type}|`;
+			for (const key of set) if (key.startsWith(prefix)) return true;
 			return false;
 		},
 	};

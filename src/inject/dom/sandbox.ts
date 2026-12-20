@@ -18,6 +18,9 @@ export { realSandbox, sandboxTokens } from '../../csp';
 // taken while the bundle's realm is untouched: the page-facing getAttribute
 // hides the marker
 const nativeMarkerRead = Element.prototype.getAttribute;
+const EMPTY: unknown[] = [];
+const NOSCRIPT_ARG: unknown[] = ['noscript'];
+const JAVASCRIPT_RE = /javascript:/i;
 
 /** the sandbox the page wrote on `frame` (its marker), or null without one */
 export function pageSandbox(frame: Element, marker: string): string | null {
@@ -82,10 +85,10 @@ export function runningNonce(document: Document): string | null {
 		const script = Reflect.apply(
 			nativeCurrentScript,
 			document,
-			[],
+			EMPTY,
 		) as Element | null;
 		if (!script) return null;
-		const nonce: unknown = Reflect.apply(nativeNonce, script, []);
+		const nonce: unknown = Reflect.apply(nativeNonce, script, EMPTY);
 		return typeof nonce === 'string' && NONCE.test(nonce) ? nonce : null;
 	} catch (error) {
 		// an SVG script, or a document of another kind
@@ -115,15 +118,19 @@ export function guardDocument(
 ): string | null {
 	const known = nonces.get(document);
 	if (known !== undefined) return known;
-	const parent = (Reflect.apply(nativeHead, document, []) ??
-		Reflect.apply(nativeDocumentElement, document, [])) as Element | null;
+	const parent = (Reflect.apply(nativeHead, document, EMPTY) ??
+		Reflect.apply(nativeDocumentElement, document, EMPTY)) as Element | null;
 	if (!parent) return null;
-	const bytes = new Uint8Array(16);
-	crypto.getRandomValues(bytes);
-	const nonce =
-		inherited && NONCE.test(inherited)
-			? inherited
-			: [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+	let nonce: string;
+	if (inherited && NONCE.test(inherited)) {
+		nonce = inherited;
+	} else {
+		const bytes = new Uint8Array(16);
+		crypto.getRandomValues(bytes);
+		nonce = [...bytes]
+			.map((byte) => byte.toString(16).padStart(2, '0'))
+			.join('');
+	}
 	const meta = Reflect.apply(nativeCreateElement, document, [
 		'meta',
 	]) as Element;
@@ -164,10 +171,15 @@ export function textifyNoscript(
 	root: Element,
 	innerHTML: (element: Element) => string,
 ) {
-	for (const element of Reflect.apply(nativeQuerySelectorAll, root, [
-		'noscript',
-	]) as Iterable<Element>)
+	const noscripts = Reflect.apply(
+		nativeQuerySelectorAll,
+		root,
+		NOSCRIPT_ARG,
+	) as NodeListOf<Element>;
+	for (let i = 0; i < noscripts.length; i++) {
+		const element = noscripts[i];
 		Reflect.apply(nativeTextContentSet, element, [innerHTML(element)]);
+	}
 }
 
 /**
@@ -182,24 +194,23 @@ export function serializeScripted(
 	root: Element,
 	innerHTML: (element: Element) => string,
 ): string {
-	const noscripts = [
-		...(Reflect.apply(nativeQuerySelectorAll, root, [
-			'noscript',
-		]) as Iterable<Element>),
-	];
+	const noscripts = Reflect.apply(
+		nativeQuerySelectorAll,
+		root,
+		NOSCRIPT_ARG,
+	) as NodeListOf<Element>;
 	if (!noscripts.length) return innerHTML(root);
 	const token = `$stomp$noscript${Math.random().toString(36).slice(2)}`;
 	const texts: string[] = [];
-	for (const element of noscripts) {
-		texts.push(Reflect.apply(nativeTextContentGet, element, []) as string);
-		Reflect.apply(nativeTextContentSet, element, [
-			`${token}:${texts.length - 1};`,
-		]);
+	for (let i = 0; i < noscripts.length; i++) {
+		const element = noscripts[i];
+		texts.push(Reflect.apply(nativeTextContentGet, element, EMPTY) as string);
+		Reflect.apply(nativeTextContentSet, element, [`${token}:${i};`]);
 	}
 	const html = innerHTML(root);
-	noscripts.forEach((element, index) =>
-		Reflect.apply(nativeTextContentSet, element, [texts[index]]),
-	);
+	for (let i = 0; i < noscripts.length; i++) {
+		Reflect.apply(nativeTextContentSet, noscripts[i], [texts[i]]);
+	}
 	return html.replace(
 		new RegExp(`${token.replace(/\$/g, '\\$')}:(\\d+);`, 'g'),
 		(match, index) => texts[Number(index)],
@@ -214,12 +225,17 @@ export function serializeScripted(
  * gives way to its children.
  */
 export function unwrapNoscript(root: Element) {
-	for (const element of Reflect.apply(nativeQuerySelectorAll, root, [
-		'noscript',
-	]) as Iterable<Element>)
+	const noscripts = Reflect.apply(
+		nativeQuerySelectorAll,
+		root,
+		NOSCRIPT_ARG,
+	) as NodeListOf<Element>;
+	for (let i = 0; i < noscripts.length; i++) {
+		const element = noscripts[i];
 		Reflect.apply(nativeReplaceWith, element, [
-			...(Reflect.apply(nativeChildNodes, element, []) as NodeList),
+			...(Reflect.apply(nativeChildNodes, element, EMPTY) as NodeList),
 		]);
+	}
 }
 
 const nativeRemove = Element.prototype.remove;
@@ -244,27 +260,29 @@ export function stripScripts(root: Element) {
 	];
 	for (const element of elements) {
 		if ((element.localName || '').toLowerCase() === 'script') {
-			Reflect.apply(nativeRemove, element, []);
+			Reflect.apply(nativeRemove, element, EMPTY);
 			continue;
 		}
 		for (const name of Reflect.apply(
 			nativeGetAttributeNames,
 			element,
-			[],
+			EMPTY,
 		) as string[]) {
+			const local = name.slice(name.indexOf(':') + 1).toLowerCase();
+			if (local.startsWith('on')) {
+				Reflect.apply(nativeRemoveAttribute, element, [name]);
+				continue;
+			}
 			const value = Reflect.apply(nativeGetAttribute, element, [name]) as
 				string | null;
-			const local = name.slice(name.indexOf(':') + 1).toLowerCase();
-			if (
-				local.startsWith('on') ||
-				// a URL parser drops spaces and control characters around and
-				// inside the scheme
-				/javascript:/i.test(
-					[...(value ?? '')]
-						.filter((character) => character.charCodeAt(0) > 0x20)
-						.join(''),
-				)
-			)
+			if (!value) continue;
+			// a URL parser drops spaces and control characters around and
+			// inside the scheme
+			let stripped = '';
+			for (let i = 0; i < value.length; i++) {
+				if (value.charCodeAt(i) > 0x20) stripped += value[i];
+			}
+			if (JAVASCRIPT_RE.test(stripped))
 				Reflect.apply(nativeRemoveAttribute, element, [name]);
 		}
 	}
