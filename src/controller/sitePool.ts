@@ -45,6 +45,9 @@ export interface SitePoolInit {
 const DATABASE = 'kept-site-slots';
 const SITES = 'sites';
 const COUNTS = 'slots';
+const STORES = [SITES, COUNTS];
+const ignore = () => {};
+const WS_RE = /\s+/;
 /**
  * where an earlier build kept the assignments (the host origin's
  * localStorage: per pool, at most four, site to index), read into the
@@ -117,7 +120,7 @@ export class SiteSlots {
 		this.origins = origins;
 		this.#storage = storage;
 		this.#db = db;
-		this.#used = origins.map(() => 0);
+		this.#used = new Array<number>(origins.length).fill(0);
 	}
 	/** the first of a site's kept slots that is one of this pool's, -1 when none is */
 	#own(kept: string[]): number {
@@ -129,7 +132,7 @@ export class SiteSlots {
 	}
 	/** how many sites each slot has, as far as this page knows (without a database) */
 	#counts(): number[] {
-		const count = this.origins.map(() => 0);
+		const count = new Array<number>(this.origins.length).fill(0);
 		for (const taken of this.#sites.values()) count[taken]++;
 		return count;
 	}
@@ -144,8 +147,8 @@ export class SiteSlots {
 		from?: string,
 		dead?: Set<string>,
 	): Promise<number> {
-		const tx = db.transaction([SITES, COUNTS], 'readwrite');
-		tx.done.catch(() => {});
+		const tx = db.transaction(STORES, 'readwrite');
+		tx.done.catch(ignore);
 		const sites = tx.objectStore(SITES);
 		const counts = tx.objectStore(COUNTS);
 		const kept = slotList(await sites.get(site));
@@ -159,7 +162,7 @@ export class SiteSlots {
 				const origin = this.origins[index];
 				// the slots it had stay listed after it: the list of another
 				// tab, or of a later visit, may still have one
-				sites.put([origin, ...kept.filter((other) => other !== origin)], site);
+				sites.put([origin, ...kept], site);
 				counts.put(count[index] + 1, origin);
 			}
 		}
@@ -226,11 +229,11 @@ export class SiteSlots {
 		this.#used[index] = ++this.#clock;
 		const origin = this.origins[index];
 		try {
-			if (
-				this.#storage &&
-				this.#storage.getItem(storeName(LAST_KEY)) !== origin
-			)
-				this.#storage.setItem(storeName(LAST_KEY), origin);
+			if (this.#storage) {
+				const lastKey = storeName(LAST_KEY);
+				if (this.#storage.getItem(lastKey) !== origin)
+					this.#storage.setItem(lastKey, origin);
+			}
 		} catch (error) {
 			// no room: the next page warms the next new site's slot instead
 		}
@@ -285,12 +288,15 @@ export class SiteSlots {
 	#pick(count: number[], from?: string, dead?: Set<string>): number {
 		const avoid = this.origins.length > 1 ? this.origins.indexOf(from!) : -1;
 		let best = -1;
-		const alive = this.origins.filter((origin) => !dead?.has(origin));
-		if (!alive.length) return -1;
+		let alive = this.origins.length;
+		if (dead?.size)
+			for (let i = 0; i < this.origins.length; i++)
+				if (dead.has(this.origins[i])) alive--;
+		if (!alive) return -1;
 		for (let i = 0; i < this.origins.length; i++) {
 			if (dead?.has(this.origins[i])) continue;
 			// the slot the navigation comes from, unless it is the only one
-			if (i === avoid && alive.length > 1) continue;
+			if (i === avoid && alive > 1) continue;
 			if (
 				best === -1 ||
 				// an empty slot first, then the one used longest ago, then
@@ -385,8 +391,8 @@ async function keepLegacy(db: IDBPDatabase, storage: Storage | null) {
 		// not ours, or cut short: nothing to read in
 	}
 	try {
-		const tx = db.transaction([SITES, COUNTS], 'readwrite');
-		tx.done.catch(() => {});
+		const tx = db.transaction(STORES, 'readwrite');
+		tx.done.catch(ignore);
 		const sites = tx.objectStore(SITES);
 		const counts = tx.objectStore(COUNTS);
 		const added = new Map<string, number>();
@@ -433,34 +439,37 @@ export function slotAllow(
 	own: string,
 	features: string[],
 ): string {
-	const named = new Set<string>();
+	let named: Set<string> | null = null;
 	const entries: string[] = [];
-	for (const entry of (given ?? '').split(';')) {
-		const [feature, ...allowlist] = entry.trim().split(/\s+/);
-		if (!feature) continue;
-		named.add(feature.toLowerCase());
-		const list = allowlist.length ? allowlist : ["'src'"];
-		const ownToo = list.some(
-			(source) =>
-				source === "'src'" ||
-				source === "'self'" ||
-				source.replace(/\/$/, '') === own,
-		);
-		entries.push(
-			[
-				feature,
-				...list,
-				...(ownToo && !list.includes('*')
-					? slots.filter((slot) => !list.includes(slot))
-					: []),
-			].join(' '),
-		);
+	if (given) {
+		named = new Set<string>();
+		for (const entry of given.split(';')) {
+			const [feature, ...allowlist] = entry.trim().split(WS_RE);
+			if (!feature) continue;
+			named.add(feature.toLowerCase());
+			const list = allowlist.length ? allowlist : ["'src'"];
+			const ownToo = list.some(
+				(source) =>
+					source === "'src'" ||
+					source === "'self'" ||
+					(source.endsWith('/') ? source.slice(0, -1) : source) === own,
+			);
+			entries.push(
+				[
+					feature,
+					...list,
+					...(ownToo && !list.includes('*')
+						? slots.filter((slot) => !list.includes(slot))
+						: []),
+				].join(' '),
+			);
+		}
 	}
 	// 'self' as well: a document of the frame may be of this page's origin
 	// after all (a slot that does not answer, Fallbacks in docs/site-pool.md),
 	// which the attribute's absence let have them
+	const defaultSuffix = slots.length ? ` 'self' ${slots.join(' ')}` : " 'self'";
 	for (const feature of features)
-		if (!named.has(feature))
-			entries.push([feature, "'self'", ...slots].join(' '));
+		if (!named?.has(feature)) entries.push(feature + defaultSuffix);
 	return entries.join('; ');
 }

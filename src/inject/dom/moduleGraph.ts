@@ -27,6 +27,7 @@ import type { RewriterLib } from '../../rewriterLight';
 import { proxyBlobURL } from '../../routeURL';
 import { BARE_SPECIFIER } from '../../scriptRoutes';
 import { scopePrefix } from '../modules/Unroute';
+import { LazyWeakMap } from '../ownCollections';
 import { ask } from '../rewriter';
 import type DocumentClient from './Client';
 import { loadFetch } from './loadGrants';
@@ -41,20 +42,28 @@ interface Fetched {
 	imports: Map<string, string>;
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g;
+const BARE = /(\b(?:from|import)\s*)(["'])([^"'\n]+)\2/g;
+const JS_MIME_RE =
+	/^\s*(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:jscript|livescript))\s*(?:;|$)/i;
+const CSS_MIME_RE = /^\s*text\/css\s*(?:;|$)/i;
+const JSON_MIME_RE =
+	/^\s*(?:(?:application|text)\/json|[\w.+-]+\/[\w.+-]+\+json)\s*(?:;|$)/i;
+
+const escaped = (text: string) => text.replace(REGEX_ESCAPE_RE, '\\$&');
 
 function graph(client: DocumentClient) {
 	// Derive origin from scopePrefix string directly (not `new URL(...).origin`)
 	// because Firefox returns "null" for unpatched `file://` URLs.
 	const base = scopePrefix(client);
 	const origin = base.slice(0, -client.scope.length);
+	const routePrefix = `${origin}${client.directory}`;
 	// a static import's route as the rewriter writes it, path-absolute or
 	// absolute, in its quotes
 	const ROUTED = new RegExp(
 		`(["'])((?:${escaped(origin)})?${escaped(client.directory)}(?:js:genericModule|binary|css)[;/][^"'\\\\\\s]*)\\1`,
 		'g',
 	);
-	const BARE = /(\b(?:from|import)\s*)(["'])([^"'\n]+)\2/g;
 	// (import() answers a promise of the document's realm: one that rejects
 	// unhandled is reported there, as natively, not in the bundle's)
 	const RealmPromise = (client.global as typeof globalThis).Promise;
@@ -95,13 +104,11 @@ function graph(client: DocumentClient) {
 		for (const { index, 3: specifier } of text.matchAll(BARE))
 			if (BARE_SPECIFIER.test(specifier))
 				found.push([index, specifier, resolve(specifier)]);
+		if (found.length > 1) found.sort((a, b) => a[0] - b[0]);
 		const imports = new Map<string, string>();
-		for (const [, literal, route] of found.sort((a, b) => a[0] - b[0])) {
+		for (const [, literal, route] of found) {
 			const url = await route;
-			if (
-				!imports.has(literal) &&
-				url?.startsWith(`${origin}${client.directory}`)
-			)
+			if (!imports.has(literal) && url?.startsWith(routePrefix))
 				imports.set(literal, url);
 		}
 		return imports;
@@ -122,10 +129,10 @@ function graph(client: DocumentClient) {
 					!response.ok ||
 					!(
 						script
-							? /^\s*(?:(?:text|application)\/(?:x-)?(?:java|ecma)script|text\/(?:jscript|livescript))\s*(?:;|$)/i
+							? JS_MIME_RE
 							: kind.startsWith('css')
-								? /^\s*text\/css\s*(?:;|$)/i
-								: /^\s*(?:(?:application|text)\/json|[\w.+-]+\/[\w.+-]+\+json)\s*(?:;|$)/i
+								? CSS_MIME_RE
+								: JSON_MIME_RE
 					).test(response.headers.get('content-type') ?? '')
 				)
 					throw new TypeError(`${response.status}`);
@@ -143,10 +150,16 @@ function graph(client: DocumentClient) {
 		const seen = new Set<string>();
 		let level = [...imports.values()];
 		while (level.length) {
+			const urls: string[] = [];
+			for (let i = 0; i < level.length; i++) {
+				const url = level[i];
+				if (!seen.has(url)) {
+					seen.add(url);
+					urls.push(url);
+				}
+			}
+			if (!urls.length) break;
 			const next: string[] = [];
-			const urls = [...new Set(level)].filter(
-				(url) => !seen.has(url) && !!seen.add(url),
-			);
 			const modules = await Promise.all(urls.map(fetchOne));
 			urls.forEach((url, at) => {
 				settled.set(url, modules[at]);
@@ -161,6 +174,7 @@ function graph(client: DocumentClient) {
 		imports: Map<string, string>,
 		copy: (url: string) => string,
 	): string => {
+		if (!imports.size) return text;
 		const named = new Map<string, string>();
 		for (const [literal, url] of imports) named.set(literal, copy(url));
 		return text
@@ -181,6 +195,7 @@ function graph(client: DocumentClient) {
 		const order = new Map<string, number>();
 		const low = new Map<string, number>();
 		const stack: string[] = [];
+		const onStack = new Set<string>();
 		const open = (url: string) =>
 			!copies.has(url) && settled.get(url)?.text !== undefined;
 		const strong = (url: string) => {
@@ -188,16 +203,26 @@ function graph(client: DocumentClient) {
 			low.set(url, order.size);
 			order.set(url, order.size);
 			stack.push(url);
+			onStack.add(url);
 			for (const next of imports.values())
 				if (open(next)) {
 					if (!order.has(next)) strong(next);
-					if (stack.includes(next))
+					if (onStack.has(next))
 						low.set(url, Math.min(low.get(url)!, low.get(next)!));
 				}
 			if (low.get(url) === order.get(url)) {
 				const cycle = stack.splice(stack.indexOf(url));
-				if (cycle.length > 1 || [...imports.values()].includes(url))
-					for (const member of cycle) cycles.set(member, cycle);
+				for (let i = 0; i < cycle.length; i++) onStack.delete(cycle[i]);
+				let isCycle = cycle.length > 1;
+				if (!isCycle) {
+					for (const next of imports.values()) {
+						if (next === url) {
+							isCycle = true;
+							break;
+						}
+					}
+				}
+				if (isCycle) for (const member of cycle) cycles.set(member, cycle);
 			}
 		};
 		for (const url of roots) if (open(url) && !order.has(url)) strong(url);
@@ -327,7 +352,7 @@ function graph(client: DocumentClient) {
 					const route = BARE_SPECIFIER.test(specifier)
 						? await resolve(specifier)
 						: new URL(specifier, base).href;
-					return route?.startsWith(`${origin}${client.directory}`)
+					return route?.startsWith(routePrefix)
 						? importIn(await load(route))
 						: // @ts-ignore
 							(native() ?? import(/* webpackIgnore: true */ specifier));
@@ -349,15 +374,22 @@ function graph(client: DocumentClient) {
 			} catch (error) {
 				// an import that does not load: the script fires error, as
 				// natively, and runs nothing
-				const stub = `.runModule(${token});`;
-				const target =
-					script ??
-					[...client.global.document.getElementsByTagName('script')].find(
-						(element) =>
-							Reflect.getOwnPropertyDescriptor(nativeNode, 'textContent')!
-								.get!.call(element)
-								?.includes(stub),
-					);
+				let target: Element | null = script;
+				if (!target) {
+					const stub = `.runModule(${token});`;
+					const textGet = Reflect.getOwnPropertyDescriptor(
+						nativeNode,
+						'textContent',
+					)!.get!;
+					const scripts = client.global.document.getElementsByTagName('script');
+					for (let i = 0; i < scripts.length; i++) {
+						const element = scripts[i];
+						if (textGet.call(element)?.includes(stub)) {
+							target = element;
+							break;
+						}
+					}
+				}
 				if (target)
 					nativeNode.dispatchEvent.call(
 						target,
@@ -370,7 +402,7 @@ function graph(client: DocumentClient) {
 	};
 }
 
-const graphs = new WeakMap<DocumentClient, ReturnType<typeof graph>>();
+const graphs = new LazyWeakMap<DocumentClient, ReturnType<typeof graph>>();
 
 /** the module graphs of `client`'s document */
 export function moduleGraph(client: DocumentClient) {
