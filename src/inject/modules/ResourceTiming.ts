@@ -188,6 +188,16 @@ const RESTRICTED_TIMES = [
 ];
 /** what it shows as '' */
 const RESTRICTED_STRINGS = ['nextHopProtocol', 'deliveryType'];
+const TIMING_JSON_FIELDS = [
+	...RESTRICTED_TIMES,
+	...RESTRICTED_STRINGS,
+	'fetchStart',
+	'contentEncoding',
+	'initiatorType',
+	'workerStart',
+	'responseStatus',
+	'contentType',
+] as const;
 
 /**
  * Resource timing as the browser gates it between origins. Every route is
@@ -1029,14 +1039,15 @@ export default class ResourceTimingModule extends Module<Client> {
 					siteMetrics(Reflect.apply(target, that, args)),
 				),
 			});
-			metricProto.toJSON = proxyModule.wrapFunction(
-				metricProto.toJSON,
-				(target, that, args) => {
-					const json = Reflect.apply(target, that, args);
-					if (json) json.name = siteMetrics(json.name);
-					return json;
-				},
-			);
+			if (typeof metricProto.toJSON === 'function')
+				metricProto.toJSON = proxyModule.wrapFunction(
+					metricProto.toJSON,
+					(target, that, args) => {
+						const json = Reflect.apply(target, that, args);
+						if (json) json.name = siteMetrics(json.name);
+						return json;
+					},
+				);
 		}
 		// an XMLHttpRequest goes as a fetch() of the inject's: the worker
 		// marks its answer (XHR_MARKER)
@@ -1059,16 +1070,7 @@ export default class ResourceTimingModule extends Module<Client> {
 							unknown
 						>;
 						if (!json || typeof json !== 'object') return json;
-						for (const name of [
-							...RESTRICTED_TIMES,
-							...RESTRICTED_STRINGS,
-							'fetchStart',
-							'contentEncoding',
-							'initiatorType',
-							'workerStart',
-							'responseStatus',
-							'contentType',
-						])
+						for (const name of TIMING_JSON_FIELDS)
 							if (name in json) json[name] = Reflect.get(proto, name, that);
 						if (navigationProto && 'redirectCount' in json)
 							json.redirectCount = Reflect.get(
@@ -1079,9 +1081,13 @@ export default class ResourceTimingModule extends Module<Client> {
 						if (Array.isArray(json.serverTiming))
 							json.serverTiming = (
 								Reflect.get(proto, 'serverTiming', that) as unknown as {
-									toJSON(): unknown;
+									toJSON?(): unknown;
 								}[]
-							).map((metric) => metric.toJSON());
+							).map((metric) =>
+								metric && typeof metric.toJSON === 'function'
+									? metric.toJSON()
+									: metric,
+							);
 						return json;
 					},
 				);
