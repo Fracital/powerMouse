@@ -21,7 +21,14 @@ const KEPT = 4096;
 const loads = new Map<string, KeptLoad[]>();
 let count = 0;
 
-const keyOf = (url: string) => url.split('#')[0];
+const EMPTY: KeptLoad[] = [];
+// the client went away: nobody to tell
+const ignore = () => {};
+
+const keyOf = (url: string) => {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+};
 
 /** a kept script response answers, now, the load of the routed URL `url` that the client `clientId` asked for */
 export function noteKeptLoad(
@@ -36,7 +43,8 @@ export function noteKeptLoad(
 	else loads.set(key, [load]);
 	if (++count > KEPT) {
 		// the URL noted longest ago gives up its oldest
-		const [oldest, its] = loads.entries().next().value!;
+		const oldest = loads.keys().next().value!;
+		const its = loads.get(oldest)!;
 		its.shift();
 		count--;
 		if (!its.length) loads.delete(oldest);
@@ -48,16 +56,17 @@ export function noteKeptLoad(
 			// (a worker has no bridge to hear it on: its entries read as the
 			// HTTP cache's)
 			if (client?.type === 'window')
-				client.postMessage({ [KEPT_LOAD]: [key, ...load] });
+				client.postMessage({ [KEPT_LOAD]: [key, load[0], load[1]] });
 		})
-		.catch(() => {
-			// the client went away: nobody to tell
-		});
+		.catch(ignore);
 }
 
 /** the loads noted for each routed URL of `urls`, oldest first */
 export function keptLoads(urls: string[]): KeptLoad[][] {
-	return urls.map((url) => loads.get(keyOf(String(url))) ?? []);
+	const out: KeptLoad[][] = new Array(urls.length);
+	for (let i = 0; i < urls.length; i++)
+		out[i] = loads.get(keyOf(String(urls[i]))) ?? EMPTY;
+	return out;
 }
 
 /** the page-facing route: the inject asks by the URLs its timing entries have */

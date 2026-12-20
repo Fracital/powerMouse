@@ -9,29 +9,28 @@ export default class IndexedDBModule extends Module<Client> {
 		const global = client.global;
 		const proxyModule = client.getModule(ProxyModule)!;
 
-		global.IDBFactory.prototype.open = proxyModule.wrapFunction(
-			global.IDBFactory.prototype.open,
-			(target, that, args) => {
-				const [factory, key] = redirected(that, client.nativeKey);
-				if (typeof args[0] === 'string') args[0] = `${args[0]}@${key}`;
-				return Reflect.apply(target, factory, args);
-			},
-		);
-
-		// deleting a database is deleting the page's own
-		global.IDBFactory.prototype.deleteDatabase = proxyModule.wrapFunction(
-			global.IDBFactory.prototype.deleteDatabase,
-			(target, that, args) => {
-				const [factory, key] = redirected(that, client.nativeKey);
-				if (typeof args[0] === 'string') args[0] = `${args[0]}@${key}`;
-				return Reflect.apply(target, factory, args);
-			},
-		);
-
-		// the page's own databases, by their own names
 		const factory = global.IDBFactory.prototype as IDBFactory & {
 			databases?: () => Promise<IDBDatabaseInfo[]>;
 		};
+		const withScopedName = (
+			target: (...args: never[]) => unknown,
+			that: unknown,
+			args: unknown[],
+		) => {
+			const [own, key] = redirected(that, client.nativeKey);
+			if (typeof args[0] === 'string') args[0] = `${args[0]}@${key}`;
+			return Reflect.apply(target, own, args);
+		};
+
+		factory.open = proxyModule.wrapFunction(factory.open, withScopedName);
+
+		// deleting a database is deleting the page's own
+		factory.deleteDatabase = proxyModule.wrapFunction(
+			factory.deleteDatabase,
+			withScopedName,
+		);
+
+		// the page's own databases, by their own names
 		if (typeof factory.databases === 'function')
 			factory.databases = proxyModule.wrapFunction(
 				factory.databases,
@@ -43,19 +42,23 @@ export default class IndexedDBModule extends Module<Client> {
 						own,
 						args,
 					)) as IDBDatabaseInfo[];
-					return list
-						.filter((info) => info.name?.endsWith(suffix))
-						.map((info) => ({
-							...info,
-							name: info.name!.slice(0, -suffix.length),
-						}));
+					const result: IDBDatabaseInfo[] = [];
+					for (let i = 0; i < list.length; i++) {
+						const info = list[i]!;
+						if (info.name?.endsWith(suffix))
+							result.push({
+								...info,
+								name: info.name.slice(0, -suffix.length),
+							});
+					}
+					return result;
 				},
 			);
 
-		Reflect.defineProperty(global.IDBDatabase.prototype, 'name', {
+		const dbProto = global.IDBDatabase.prototype;
+		Reflect.defineProperty(dbProto, 'name', {
 			get: proxyModule.wrapFunction(
-				Reflect.getOwnPropertyDescriptor(global.IDBDatabase.prototype, 'name')!
-					.get!,
+				Reflect.getOwnPropertyDescriptor(dbProto, 'name')!.get!,
 				(target, that, args) => {
 					// `name@origin`: strip the suffix, not the prefix
 					return unsuffixed(
