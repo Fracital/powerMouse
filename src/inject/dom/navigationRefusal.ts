@@ -27,6 +27,14 @@ export function navigationRefusal(
 	);
 }
 
+const BAD_URL_ARG: [string] = ['http://['];
+
+function withFirst(first: string, args: unknown[]): unknown[] {
+	const next: unknown[] = [first];
+	for (let i = 1; i < args.length; i++) next[i] = args[i];
+	return next;
+}
+
 /**
  * A precommit handler's redirect(url, options) (`call`: the native method,
  * the controller and the arguments): to the page's URL, resolved against its
@@ -40,20 +48,28 @@ export function precommitRedirect(
 	rewritable: (url: URL) => boolean,
 	plain: (url: URL) => string,
 ): unknown {
-	const rest = args.slice(1);
+	if (args.length < 1) return Reflect.apply(target, that, args);
 	const text = `${args[0]}`;
 	let url: URL;
 	try {
 		url = new URL(text, client.baseHref);
 	} catch (error) {
-		return Reflect.apply(target, that, [text, ...rest]);
+		return Reflect.apply(
+			target,
+			that,
+			args[0] === text ? args : withFirst(text, args),
+		);
 	}
 	if (rewritable(url))
-		return Reflect.apply(target, that, [plain(url), ...rest]);
+		return Reflect.apply(target, that, withFirst(plain(url), args));
 	// the browser's checks of the controller's state come before the URL's:
 	// one that does not parse passes them only
 	try {
-		Reflect.apply(target, that, ['http://[', ...rest]);
+		Reflect.apply(
+			target,
+			that,
+			args.length === 1 ? BAD_URL_ARG : withFirst('http://[', args),
+		);
 	} catch (error) {
 		if ((error as Error)?.name !== 'SyntaxError') throw error;
 	}

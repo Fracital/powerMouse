@@ -35,36 +35,55 @@ export interface PresentationIds {
 	learn<T>(connection: T): T;
 }
 
+const EMPTY: [] = [];
+
 export function presentationIds(
 	client: DocumentClient,
 	store: PresentationStore,
 ): PresentationIds {
 	let idOf: (() => string) | undefined;
 	const listKey = () => `$stomp$presentations:${client.nativeKey}`;
-	const list = (): string[] => {
+	const list = (key: string): string[] | null => {
 		try {
-			return JSON.parse(
-				Reflect.apply(store.getItem, store.stamps, [listKey()]) ?? '[]',
-			);
+			const raw = Reflect.apply(store.getItem, store.stamps, [key]) as
+				string | null;
+			if (!raw) return null;
+			const parsed: unknown = JSON.parse(raw);
+			return Array.isArray(parsed) ? (parsed as string[]) : null;
 		} catch (error) {
-			return [];
+			return null;
 		}
 	};
 	return {
-		known: (id) => list().includes(id),
+		known(id) {
+			const ids = list(listKey());
+			if (!ids) return false;
+			for (let i = 0; i < ids.length; i++) if (ids[i] === id) return true;
+			return false;
+		},
 		learn(connection) {
 			try {
 				idOf ??= Reflect.getOwnPropertyDescriptor(
 					Reflect.getPrototypeOf(connection as object)!,
 					'id',
 				)!.get as () => string;
-				const id = Reflect.apply(idOf, connection, []);
-				const ids = list().filter((other) => other !== id);
-				ids.push(id);
-				Reflect.apply(store.setItem, store.stamps, [
-					listKey(),
-					JSON.stringify(ids.slice(-32)),
-				]);
+				const id = Reflect.apply(idOf, connection, EMPTY);
+				const key = listKey();
+				const prev = list(key);
+				const kept: string[] = [];
+				if (prev) {
+					for (let i = 0; i < prev.length; i++) {
+						const other = prev[i];
+						if (other !== id) kept[kept.length] = other;
+					}
+				}
+				if (kept.length > 31) {
+					const drop = kept.length - 31;
+					for (let i = 0; i < 31; i++) kept[i] = kept[i + drop];
+					kept.length = 31;
+				}
+				kept[kept.length] = id;
+				Reflect.apply(store.setItem, store.stamps, [key, JSON.stringify(kept)]);
 			} catch (error) {
 				// no store of its own (an opaque origin): nothing to rejoin
 			}
