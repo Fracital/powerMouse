@@ -42,6 +42,12 @@ const SNIFF_TABLE = [
 	'<p',
 ];
 
+const SNIFF_BYTES_TABLE: Uint8Array[] = SNIFF_TABLE.map((tag) => {
+	const bytes = new Uint8Array(tag.length);
+	for (let i = 0; i < tag.length; i++) bytes[i] = tag.charCodeAt(i);
+	return bytes;
+});
+
 const lower = (byte: number) =>
 	byte >= 0x41 && byte <= 0x5a ? byte | 0x20 : byte;
 
@@ -55,12 +61,15 @@ export function sniffDocument(bytes: Uint8Array): 'html' | 'xml' | null {
 		(bytes[at] === 0x20 || (bytes[at] >= 9 && bytes[at] <= 13))
 	)
 		at++;
-	if (at >= end || bytes[at] !== 0x3c) return null;
-	for (const tag of SNIFF_TABLE) {
-		if (end - at < tag.length) continue;
-		let i = 1;
-		while (i < tag.length && lower(bytes[at + i]) === tag.charCodeAt(i)) i++;
-		if (i === tag.length) return tag === '<?xml' ? 'xml' : 'html';
+	if (at + 1 >= end || bytes[at] !== 0x3c) return null;
+	const second = lower(bytes[at + 1]);
+	const avail = end - at;
+	for (let t = 0; t < SNIFF_BYTES_TABLE.length; t++) {
+		const tag = SNIFF_BYTES_TABLE[t];
+		if (tag[1] !== second || avail < tag.length) continue;
+		let i = 2;
+		while (i < tag.length && lower(bytes[at + i]) === tag[i]) i++;
+		if (i === tag.length) return t === 0 ? 'xml' : 'html';
 	}
 	return null;
 }
@@ -95,6 +104,7 @@ export function nosniffType(
 }
 
 const EMPTY_BYTES = new Uint8Array(0);
+const ignore = () => {};
 
 /**
  * The first `count` bytes of `response`'s body, read from a clone (the
@@ -104,15 +114,23 @@ export async function firstBytes(
 	response: Response,
 	count = SNIFF_BYTES,
 ): Promise<Uint8Array> {
-	if (!response.body) return EMPTY_BYTES;
-	const reader = response.clone().body!.getReader();
-	const out = new Uint8Array(count);
+	if (!response.body || !(count > 0)) return EMPTY_BYTES;
+	let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+	let out: Uint8Array | undefined;
 	let length = 0;
+	let ended = false;
 	try {
+		reader = response.clone().body?.getReader();
+		if (!reader) return EMPTY_BYTES;
 		while (length < count) {
 			const { done, value } = await reader.read();
-			if (done) break;
-			const take = Math.min(value.length, count - length);
+			if (done) {
+				ended = true;
+				break;
+			}
+			if (!value || !value.byteLength) continue;
+			if (!out) out = new Uint8Array(count);
+			const take = Math.min(value.byteLength, count - length);
 			out.set(value.subarray(0, take), length);
 			length += take;
 		}
@@ -120,7 +138,10 @@ export async function firstBytes(
 		// the body failed: what came is all there is to sniff (the response
 		// itself fails the same way wherever it goes)
 	} finally {
-		reader.cancel().catch(() => {});
+		if (reader) {
+			if (!ended) await reader.cancel().catch(ignore);
+			reader.releaseLock();
+		}
 	}
-	return out.subarray(0, length);
+	return length === 0 ? EMPTY_BYTES : out!.subarray(0, length);
 }

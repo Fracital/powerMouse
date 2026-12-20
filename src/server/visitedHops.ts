@@ -46,11 +46,22 @@ const keyOf = (url: string) => {
 	return hash === -1 ? url : url.slice(0, hash);
 };
 
+function sweep(now: number) {
+	for (const [k, entry] of hops) {
+		if (now - entry.at > TTL_MS) hops.delete(k);
+		else break;
+	}
+}
+
 export function rememberVisitedHop(url: string, hop: VisitedHop) {
 	const key = keyOf(url);
-	if (hops.size) hops.delete(key);
-	hops.set(key, { ...hop, at: Date.now() });
-	if (hops.size > KEPT) hops.delete(hops.keys().next().value!);
+	const now = performance.now();
+	if (hops.size) {
+		sweep(now);
+		hops.delete(key);
+		if (hops.size >= KEPT) hops.delete(hops.keys().next().value!);
+	}
+	hops.set(key, { ...hop, at: now });
 }
 
 /**
@@ -62,20 +73,23 @@ export function visitedArrived(url: string, visited: unknown) {
 	const hop = (visited as { hop?: Partial<VisitedHop> } | undefined)?.hop;
 	if (
 		!hop ||
+		typeof hop !== 'object' ||
 		typeof hop.context?.frame !== 'string' ||
 		typeof hop.context.top !== 'string' ||
-		typeof hop.hops !== 'number'
+		typeof hop.hops !== 'number' ||
+		!Number.isInteger(hop.hops) ||
+		hop.hops < 0
 	)
 		return;
-	rememberVisitedHop(url, {
+	const entry: VisitedHop = {
 		context: { frame: hop.context.frame, top: hop.context.top },
 		hops: hop.hops,
-		...(typeof hop.directory === 'string' && { directory: hop.directory }),
-		...((typeof hop.nested === 'string' || hop.nested === false) && {
-			nested: hop.nested,
-		}),
-		...(hop.crossed === true && { crossed: true }),
-	});
+	};
+	if (typeof hop.directory === 'string') entry.directory = hop.directory;
+	if (typeof hop.nested === 'string' || hop.nested === false)
+		entry.nested = hop.nested;
+	if (hop.crossed === true) entry.crossed = true;
+	rememberVisitedHop(url, entry);
 }
 
 /** what the hop before a request for `url` left for it, taken */
@@ -85,5 +99,5 @@ export function takeVisitedHop(url: string): VisitedHop | null {
 	const hop = hops.get(key);
 	if (!hop) return null;
 	hops.delete(key);
-	return Date.now() - hop.at > TTL_MS ? null : hop;
+	return performance.now() - hop.at > TTL_MS ? null : hop;
 }
