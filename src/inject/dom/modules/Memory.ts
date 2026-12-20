@@ -35,7 +35,8 @@ interface SiteMemory {
 	/** the site's baseline used heap (a plausible floor, stable per site) */
 	base: number;
 	/** the last figure handed out, and when (the 50 ms cache) */
-	cache: { used: number; total: number } | null;
+	used: number;
+	total: number;
 	at: number;
 }
 
@@ -57,16 +58,16 @@ function baselineFor(site: string): number {
 
 /** how long a figure is reused before the heap is read again (Chrome's 50 ms cache) */
 const CACHE_MS = 50;
+const EMPTY: unknown[] = [];
 
 export default class MemoryModule extends Module<DocumentClient> {
 	apply() {
 		const moduleClient = this.client;
 		const global = moduleClient.global;
-		const performance = global.performance as
-			(Performance & { memory?: object }) | undefined;
+		const performance = global.performance as Performance | undefined;
 		const Performance = global.Performance as typeof globalThis.Performance &
 			(new () => Performance);
-		if (!performance?.memory || typeof Performance !== 'function') return;
+		if (!performance || typeof Performance !== 'function') return;
 		const memoryDescriptor = Reflect.getOwnPropertyDescriptor(
 			Performance.prototype,
 			'memory',
@@ -75,9 +76,10 @@ export default class MemoryModule extends Module<DocumentClient> {
 		if (!memoryGet) return;
 		// MemoryInfo has no global interface object: reach its prototype
 		// through an instance
-		const proto = Object.getPrototypeOf(
-			Reflect.apply(memoryGet, performance, []),
-		) as object;
+		const mem = Reflect.apply(memoryGet, performance, EMPTY) as
+			object | undefined;
+		if (!mem) return;
+		const proto = Object.getPrototypeOf(mem) as object;
 		const usedDescriptor = Reflect.getOwnPropertyDescriptor(
 			proto,
 			'usedJSHeapSize',
@@ -94,8 +96,10 @@ export default class MemoryModule extends Module<DocumentClient> {
 		// this document's site: its registrable domain and port, or a key of
 		// its own for an opaque origin (another site to everyone), kept while
 		// the document is
-		const opaqueKey = `opaque:${moduleClient.realOrigin()}:${Math.random()}`;
-		const siteOf = () => moduleClient.siteKey ?? opaqueKey;
+		let opaqueKey: string | undefined;
+		const siteOf = () =>
+			moduleClient.siteKey ??
+			(opaqueKey ??= `opaque:${moduleClient.realOrigin()}:${Math.random()}`);
 
 		// the registry of the proxied top, which every proxied realm of the
 		// tab reaches same-origin (the host page may be another origin): one
@@ -121,9 +125,10 @@ export default class MemoryModule extends Module<DocumentClient> {
 			let entry = registry.get(site);
 			if (!entry) {
 				entry = {
-					start: Reflect.apply(usedGet, performance.memory, []),
+					start: Reflect.apply(usedGet, mem, EMPTY),
 					base: baselineFor(site),
-					cache: null,
+					used: 0,
+					total: 0,
 					at: -Infinity,
 				};
 				registry.set(site, entry);
@@ -136,18 +141,19 @@ export default class MemoryModule extends Module<DocumentClient> {
 			// Date.now, not performance.now: each realm's clock has its own
 			// time origin, and the cache is shared across a site's realms
 			const now = Date.now();
-			if (entry.cache && now - entry.at < CACHE_MS) return entry.cache;
-			const used = Reflect.apply(usedGet, memory, []) as number;
-			const total = Reflect.apply(totalGet, memory, []) as number;
+			if (now - entry.at < CACHE_MS) return entry;
+			const used = Reflect.apply(usedGet, memory, EMPTY) as number;
+			const total = Reflect.apply(totalGet, memory, EMPTY) as number;
 			const ownUsed = Math.round(entry.base + Math.max(0, used - entry.start));
 			// keep the real total-to-used ratio, never below the used figure
 			const ownTotal = Math.max(
 				ownUsed,
 				Math.round(ownUsed * (total / Math.max(used, 1))),
 			);
-			entry.cache = { used: ownUsed, total: ownTotal };
+			entry.used = ownUsed;
+			entry.total = ownTotal;
 			entry.at = now;
-			return entry.cache;
+			return entry;
 		};
 
 		Reflect.defineProperty(proto, 'usedJSHeapSize', {
