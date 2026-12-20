@@ -25,7 +25,8 @@ export function controllerId(id: string): string {
 function mintId(): string {
 	const bytes = crypto.getRandomValues(new Uint8Array(ID_LENGTH));
 	let id = '';
-	for (const byte of bytes) id += ID_ALPHABET[byte % ID_ALPHABET.length];
+	for (let i = 0; i < bytes.length; i++)
+		id += ID_ALPHABET[bytes[i] % ID_ALPHABET.length];
 	return id;
 }
 
@@ -73,12 +74,17 @@ function storedIds(text: string | null): string[] {
 	}
 	if (!Array.isArray(parsed)) return [];
 	const seen = new Set<string>();
-	return parsed.map((id: unknown) => {
-		if (typeof id !== 'string' || !ID_PATTERN.test(id) || seen.has(id))
-			return '';
-		seen.add(id);
-		return id;
-	});
+	const result: string[] = new Array(parsed.length);
+	for (let i = 0; i < parsed.length; i++) {
+		const id: unknown = parsed[i];
+		if (typeof id !== 'string' || !ID_PATTERN.test(id) || seen.has(id)) {
+			result[i] = '';
+		} else {
+			seen.add(id);
+			result[i] = id;
+		}
+	}
+	return result;
 }
 /** the kept ids, oldest first */
 const keptIds = (): string[] => {
@@ -179,12 +185,15 @@ const NAME_ALPHABET =
 const ACCESS_LENGTH = 4;
 /** and of the two tags, which no rewritten script spells out */
 const TAG_LENGTH = 12;
+const KEPT_NAME_RE = /^\$[\w$]+$/;
+const DEFAULT_NAME_VALUES = Object.values(DEFAULT_NAMES);
 type KeptNames = Pick<HelperNames, 'access' | 'globalProxy' | 'globalName'>;
 
 function mintName(length: number): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(length));
 	let name = '$';
-	for (const byte of crypto.getRandomValues(new Uint8Array(length)))
-		name += NAME_ALPHABET[byte % NAME_ALPHABET.length];
+	for (let i = 0; i < bytes.length; i++)
+		name += NAME_ALPHABET[bytes[i] % NAME_ALPHABET.length];
 	return name;
 }
 
@@ -205,19 +214,28 @@ function mintName(length: number): string {
  * data (forgetControllerIds).
  */
 export function keptHelperNames(taken: Iterable<string> = []): KeptNames {
-	const unusable = new Set([...taken, ...Object.values(DEFAULT_NAMES)]);
+	const unusable = new Set(taken);
+	for (let i = 0; i < DEFAULT_NAME_VALUES.length; i++)
+		unusable.add(DEFAULT_NAME_VALUES[i]);
 	const usable = (names: unknown): names is KeptNames => {
 		if (!names || typeof names !== 'object') return false;
-		const values = ['access', 'globalProxy', 'globalName'].map(
-			(key) => (names as Record<string, unknown>)[key],
-		);
+		const { access, globalProxy, globalName } = names as Record<
+			string,
+			unknown
+		>;
 		return (
-			values.every(
-				(value) =>
-					typeof value === 'string' &&
-					/^\$[\w$]+$/.test(value) &&
-					!unusable.has(value),
-			) && new Set(values).size === values.length
+			typeof access === 'string' &&
+			typeof globalProxy === 'string' &&
+			typeof globalName === 'string' &&
+			KEPT_NAME_RE.test(access) &&
+			KEPT_NAME_RE.test(globalProxy) &&
+			KEPT_NAME_RE.test(globalName) &&
+			!unusable.has(access) &&
+			!unusable.has(globalProxy) &&
+			!unusable.has(globalName) &&
+			access !== globalProxy &&
+			access !== globalName &&
+			globalProxy !== globalName
 		);
 	};
 	try {
@@ -254,6 +272,9 @@ export function keptControllerId(): Promise<string> {
 	return claimKeptId(place).catch(() => mintId());
 }
 
+const noop = () => {};
+const IF_AVAILABLE: LockOptions = { ifAvailable: true };
+
 function makeLockTimeout(ms: number): {
 	options: LockOptions;
 	cleanup: () => void;
@@ -264,7 +285,7 @@ function makeLockTimeout(ms: number): {
 	) {
 		return {
 			options: { signal: AbortSignal.timeout(ms) },
-			cleanup: () => {},
+			cleanup: noop,
 		};
 	}
 	if (typeof AbortController !== 'undefined') {
@@ -276,8 +297,8 @@ function makeLockTimeout(ms: number): {
 		};
 	}
 	return {
-		options: { ifAvailable: true },
-		cleanup: () => {},
+		options: IF_AVAILABLE,
+		cleanup: noop,
 	};
 }
 
@@ -325,19 +346,33 @@ async function claimKeptId(place: number): Promise<string> {
 		if (await hold(locks, own, RELOAD_WAIT_MS)) return remember(place, own);
 
 	const { options, cleanup } = makeLockTimeout(CLAIM_WAIT_MS);
+	let timedOut = false;
 	try {
 		const claimed = await raceWithTimeout(
 			locks.request(storeName(KEY), options, async (lock) => {
+				if (timedOut) return '';
 				if (lock === null) return mintId();
 				// read again: the list is only written under this lock
 				const kept = keptIds();
-				for (const id of kept)
-					if (!HELD.has(id) && (await hold(locks, id)))
+				for (const id of kept) {
+					if (timedOut) return '';
+					if (!HELD.has(id) && (await hold(locks, id))) {
+						if (timedOut) {
+							releaseControllerId(id);
+							return '';
+						}
 						return remember(place, id);
+					}
+				}
+				if (timedOut) return '';
 				// a new one, held like the others; one this page cannot hold
 				// (locks that refuse) is not kept, and serves this page alone
 				const id = mintId();
 				if (!(await hold(locks, id))) return id;
+				if (timedOut) {
+					releaseControllerId(id);
+					return '';
+				}
 				try {
 					// the oldest dropped: the list never grows past KEPT_IDS
 					localStorage.setItem(
@@ -350,7 +385,10 @@ async function claimKeptId(place: number): Promise<string> {
 				return remember(place, id);
 			}),
 			CLAIM_WAIT_MS + 50,
-			() => mintId(),
+			() => {
+				timedOut = true;
+				return mintId();
+			},
 		);
 		return claimed;
 	} finally {
@@ -392,7 +430,7 @@ function hold(locks: LockManager, id: string, wait = 0): Promise<boolean> {
 		locks
 			.request(
 				`${storeName(KEY)}:${id}`,
-				timeout ? timeout.options : { ifAvailable: true },
+				timeout ? timeout.options : IF_AVAILABLE,
 				(lock) => {
 					if (timer !== null) clearTimeout(timer);
 					if (lock === null) return finish(false);
@@ -449,6 +487,12 @@ export async function forgetControllerIds(): Promise<void> {
 			// no storage: nothing was kept
 		}
 	};
+	let done = false;
+	const forgetOnce = () => {
+		if (done) return;
+		done = true;
+		forget();
+	};
 	const locks = (globalThis.navigator as Navigator | undefined)?.locks;
 	const timeout =
 		locks && typeof locks.request === 'function'
@@ -456,20 +500,26 @@ export async function forgetControllerIds(): Promise<void> {
 			: null;
 	try {
 		if (locks && typeof locks.request === 'function' && timeout) {
-			return await raceWithTimeout(
-				locks.request(storeName(KEY), timeout.options, (lock) => {
-					if (lock !== null) forget();
-				}),
-				CLAIM_WAIT_MS + 50,
-				() => {
-					forget();
-				},
-			);
+			if (
+				await raceWithTimeout(
+					locks.request(storeName(KEY), timeout.options, (lock) => {
+						if (lock === null) return false;
+						forgetOnce();
+						return true;
+					}),
+					CLAIM_WAIT_MS + 50,
+					() => {
+						forgetOnce();
+						return true;
+					},
+				)
+			)
+				return;
 		}
 	} catch {
 		// no turn in time, or locks that refuse: forget all the same
 	} finally {
 		timeout?.cleanup();
 	}
-	forget();
+	forgetOnce();
 }

@@ -6,6 +6,14 @@ const VERDICT_MS = 4000;
 /** the verdict before, settled: they are made one at a time */
 let last: Promise<void> = Promise.resolve();
 
+const ignore = () => {};
+
+function stopTracks(stream: MediaStream | null): void {
+	if (!stream) return;
+	const tracks = stream.getTracks();
+	for (let i = 0; i < tracks.length; i++) tracks[i].stop();
+}
+
 /**
  * What Chrome answers `getUserMedia(constraints)` before it looks at the
  * permissions policy or the permission (docs/permissions.md). Chrome
@@ -32,10 +40,7 @@ export function mediaVerdict(
 	constraints: unknown,
 ): Promise<MediaVerdict | null> {
 	const verdict = last.then(() => verdictOf(constraints));
-	last = verdict.then(
-		() => {},
-		() => {},
-	);
+	last = verdict.then(ignore, ignore);
 	return verdict;
 }
 
@@ -70,27 +75,38 @@ async function verdictOf(constraints: unknown): Promise<MediaVerdict | null> {
 		} catch (error) {
 			return null;
 		}
+		let timedOut = false;
+		request.then((late) => {
+			if (timedOut) stopTracks(late);
+		}, ignore);
 		const stream = await Promise.race([
 			request,
 			new Promise<null>((resolve) => {
-				timer = setTimeout(() => resolve(null), VERDICT_MS);
+				timer = setTimeout(() => {
+					timedOut = true;
+					resolve(null);
+				}, VERDICT_MS);
 			}),
 		]);
 		// the frame's policy refuses both: a stream is not an answer
-		for (const track of stream?.getTracks() ?? []) track.stop();
+		stopTracks(stream);
 		return null;
 	} catch (error) {
-		const { name, message, constraint } = error as {
+		if (!error || typeof error !== 'object') return null;
+		const {
+			name,
+			message: rawMessage,
+			constraint,
+		} = error as {
 			name?: unknown;
 			message?: unknown;
 			constraint?: unknown;
 		};
 		if (typeof name !== 'string') return null;
-		return {
-			name,
-			message: typeof message === 'string' ? message : '',
-			...(typeof constraint === 'string' ? { constraint } : {}),
-		};
+		const message = typeof rawMessage === 'string' ? rawMessage : '';
+		return typeof constraint === 'string'
+			? { name, message, constraint }
+			: { name, message };
 	} finally {
 		clearTimeout(timer);
 		frame.remove();
