@@ -38,6 +38,15 @@ export interface BucketContext {
 	TypeError: TypeErrorConstructor;
 }
 
+const EMPTY: [] = [];
+const EMPTY_NAME_ARG: [string] = [''];
+const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+/** how many characters of a bucket's real name are its site's prefix */
+const PREFIX = 24;
+/** the longest name Chrome takes (measured in Chrome 157) */
+const LONGEST = 63;
+const INVALID_NAME_RE = /is not a valid name/;
+
 /** open, keys and delete of StorageBucketManager, and a bucket's name */
 export function bucketMethods(
 	context: BucketContext,
@@ -56,17 +65,13 @@ export function bucketMethods(
 		DOMException,
 		TypeError,
 	} = context;
-	const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
-	/** how many characters of a bucket's real name are its site's prefix */
-	const PREFIX = 24;
-	/** the longest name Chrome takes (measured in Chrome 157) */
-	const LONGEST = 63;
 
 	let rounds: InstanceType<typeof Words> | null = null;
 	let initial: InstanceType<typeof Words> | null = null;
+	let schedule: InstanceType<typeof Words> | null = null;
 	/** SHA-256's constants: the fractional parts of the primes' cube and square roots */
 	function constants() {
-		if (rounds && initial) return;
+		if (rounds && initial && schedule) return;
 		const k = new Words(64);
 		const h = new Words(8);
 		const word = 4294967296;
@@ -84,6 +89,7 @@ export function bucketMethods(
 		}
 		rounds = k;
 		initial = h;
+		schedule = new Words(64);
 	}
 
 	/**
@@ -97,8 +103,10 @@ export function bucketMethods(
 		const length = text.length * 2;
 		const blocks = ((length + 8) >> 6) + 1;
 		const message = new Words(blocks * 16);
+		const idx: [number] = [0];
 		for (let i = 0; i < text.length; i++) {
-			const unit = Reflect.apply(charCodeAt, text, [i]) as number;
+			idx[0] = i;
+			const unit = Reflect.apply(charCodeAt, text, idx) as number;
 			const at = i * 2;
 			message[at >> 2] |= (unit >>> 8) << (24 - (at & 3) * 8);
 			message[(at + 1) >> 2] |= (unit & 255) << (24 - ((at + 1) & 3) * 8);
@@ -106,7 +114,7 @@ export function bucketMethods(
 		message[length >> 2] |= 0x80 << (24 - (length & 3) * 8);
 		message[blocks * 16 - 1] = length * 8;
 		const h = new Words(initial!);
-		const w = new Words(64);
+		const w = schedule!;
 		for (let offset = 0; offset < message.length; offset += 16) {
 			for (let i = 0; i < 64; i++) {
 				if (i < 16) w[i] = message[offset + i];
@@ -191,8 +199,10 @@ export function bucketMethods(
 	/** whether Chrome takes `name` for a bucket: [a-z0-9][a-z0-9_-]*, at most 63 */
 	function validName(name: string): boolean {
 		if (!name.length || name.length > LONGEST) return false;
+		const idx: [number] = [0];
 		for (let i = 0; i < name.length; i++) {
-			const unit = Reflect.apply(charCodeAt, name, [i]) as number;
+			idx[0] = i;
+			const unit = Reflect.apply(charCodeAt, name, idx) as number;
 			const alphanumeric =
 				(unit >= 0x61 && unit <= 0x7a) || (unit >= 0x30 && unit <= 0x39);
 			if (!alphanumeric && (i === 0 || (unit !== 0x5f && unit !== 0x2d)))
@@ -213,7 +223,7 @@ export function bucketMethods(
 		return keyedPrefix;
 	};
 	/** the page's names of the long names' buckets, by their real names */
-	const longNames = new NativeMap<string, string>();
+	let longNames: Map<string, string> | null = null;
 	const realName = (name: string) =>
 		name.length + PREFIX <= LONGEST
 			? `${prefix()}${name}`
@@ -229,11 +239,11 @@ export function bucketMethods(
 	const recorded = async (bucket: Bucket) => {
 		const idbGet = context.idbGet;
 		if (!idbGet || !databasesOf) return null;
-		const idb = Reflect.apply(idbGet, bucket, []) as IDBFactory;
+		const idb = Reflect.apply(idbGet, bucket, EMPTY) as IDBFactory;
 		const list = (await Reflect.apply(
 			databasesOf,
 			idb,
-			[],
+			EMPTY,
 		)) as IDBDatabaseInfo[];
 		for (let i = 0; i < list.length; i++) {
 			const name = list[i].name;
@@ -245,7 +255,7 @@ export function bucketMethods(
 		new NativePromise<void>((resolve) => {
 			const idbGet = context.idbGet;
 			if (!idbGet || !openDatabase) return resolve();
-			const idb = Reflect.apply(idbGet, bucket, []) as IDBFactory;
+			const idb = Reflect.apply(idbGet, bucket, EMPTY) as IDBFactory;
 			const request = Reflect.apply(openDatabase, idb, [
 				`#${name}`,
 			]) as IDBOpenDBRequest;
@@ -262,26 +272,29 @@ export function bucketMethods(
 		const error = refused('open');
 		if (error) throw error;
 		const name = String(args[0]);
-		const options = args.length > 1 ? [args[1]] : [];
 		if (!validName(name)) {
 			// the options are read (and refused) first, as natively;
 			// an empty name makes nothing
 			try {
-				await Reflect.apply(target, that, ['', ...options]);
+				await Reflect.apply(
+					target,
+					that,
+					args.length > 1 ? ['', args[1]] : EMPTY_NAME_ARG,
+				);
 			} catch (refusal) {
-				if (!/is not a valid name/.test((refusal as Error)?.message))
-					throw refusal;
+				if (!INVALID_NAME_RE.test((refusal as Error)?.message)) throw refusal;
 			}
 			throw new TypeError(`The bucket name '${name}' is not a valid name.`);
 		}
 		const real = realName(name);
-		const bucket = (await Reflect.apply(target, that, [
-			real,
-			...options,
-		])) as Bucket;
+		const bucket = (await Reflect.apply(
+			target,
+			that,
+			args.length > 1 ? [real, args[1]] : [real],
+		)) as Bucket;
 		context.named(bucket);
 		if (real.length !== PREFIX + name.length) {
-			longNames.set(real, name);
+			(longNames ??= new NativeMap()).set(real, name);
 			if ((await recorded(bucket)) !== name) await record(bucket, name);
 		}
 		return bucket;
@@ -308,28 +321,30 @@ export function bucketMethods(
 		const own = prefix();
 		const listed = (real: string[]) => {
 			const names: string[] = [];
-			const long: string[] = [];
+			let long: string[] | null = null;
 			for (let i = 0; i < real.length; i++) {
 				const name = real[i];
 				if (name.length <= PREFIX || !startsWith(name, own)) continue;
-				if (name[PREFIX] === '_') long[long.length] = name;
+				if (name[PREFIX] === '_') (long ??= []).push(name);
 				else names[names.length] = rest(name, PREFIX);
 			}
-			if (!long.length) return names.sort();
+			if (!long) return names.length > 1 ? names.sort() : names;
+			const pending = long;
 			return (async () => {
-				for (let i = 0; i < long.length; i++) {
-					let name = longNames.get(long[i]) ?? null;
+				for (let i = 0; i < pending.length; i++) {
+					let name = longNames?.get(pending[i]) ?? null;
 					if (name === null) {
 						const bucket = (await Reflect.apply(nativeOpen, that, [
-							long[i],
+							pending[i],
 						])) as Bucket;
 						context.named(bucket);
 						name = await recorded(bucket);
-						if (name !== null) longNames.set(long[i], name);
+						if (name !== null)
+							(longNames ??= new NativeMap()).set(pending[i], name);
 					}
 					if (name !== null) names[names.length] = name;
 				}
-				return names.sort();
+				return names.length > 1 ? names.sort() : names;
 			})();
 		};
 		return Reflect.apply(promiseThen, Reflect.apply(target, that, args), [
@@ -339,7 +354,7 @@ export function bucketMethods(
 
 	const name: BucketMethod = (target, that, args) => {
 		const real = Reflect.apply(target, that, args) as string;
-		const long = longNames.get(real);
+		const long = longNames?.get(real);
 		if (long !== undefined) return long;
 		return real.length > PREFIX ? rest(real, PREFIX) : real;
 	};

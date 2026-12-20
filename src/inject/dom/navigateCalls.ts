@@ -9,6 +9,9 @@ import type DocumentClient from './Client';
 import { deferred } from './deferred';
 import type FragmentModule from './modules/Fragment';
 
+const NONCE_STRIP_RE = /[^\w+/=-]/g;
+const LT_RE = /</g;
+
 /**
  * The document a javascript: URL's string value (`markup`) becomes, in the
  * shell with `client`'s page as its URL (as a blob document gets it), so
@@ -43,7 +46,11 @@ export function javascriptDocument(
 		);
 	// (with the nonce of the policy the document inherits from this one)
 	const nonce = client.scriptNonce;
-	return `<!doctype html><script${nonce ? ` nonce="${nonce.replace(/[^\w+/=-]/g, '')}"` : ''}>location.replace(${JSON.stringify(route).replace(/</g, '\\u003c')})</script>`;
+	const routeJson = JSON.stringify(route);
+	const safeRoute = routeJson.includes('<')
+		? routeJson.replace(LT_RE, '\\u003c')
+		: routeJson;
+	return `<!doctype html><script${nonce ? ` nonce="${nonce.replace(NONCE_STRIP_RE, '')}"` : ''}>location.replace(${safeRoute})</script>`;
 }
 
 /**
@@ -74,7 +81,7 @@ export function navigationNavigate(
 	const routed =
 		options?.history === 'replace'
 			? routeHTML(
-					new StompURL(destination, client.url),
+					StompURL.from(destination, client.url),
 					client.url,
 					client.config,
 					false,
@@ -84,5 +91,7 @@ export function navigationNavigate(
 	// to a fragment of this document as written
 	const live =
 		fragment?.live(new URL(routed, client.global.location.href).href) ?? routed;
-	return Reflect.apply(target, that, [live, ...args.slice(1)]);
+	const next: unknown[] = [live];
+	for (let i = 1; i < args.length; i++) next[i] = args[i];
+	return Reflect.apply(target, that, next);
 }
