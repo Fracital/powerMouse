@@ -3,6 +3,8 @@
 // reads the list, which most documents never do. Its top level reads no
 // global (./deferredParts.ts).
 
+import { LazyWeakMap, LazyWeakSet } from '../ownCollections';
+
 export interface AncestorOriginsContext {
 	/** the real origins of the proxied documents above, nearest first */
 	origins: () => string[];
@@ -15,6 +17,32 @@ export interface AncestorOriginsContext {
 		native: T,
 		hook: (target: T, that: any, args: any[]) => unknown,
 	) => T;
+}
+
+const LIST_KEYS = ['length', 'item', 'contains'] as const;
+
+const LIST_ANSWERS: Record<
+	(typeof LIST_KEYS)[number],
+	(origins: string[], args: any[]) => unknown
+> = {
+	length: (origins) => origins.length,
+	// (an index as the browser reads one: an unsigned long)
+	item: (origins, args) => origins[Number(args[0]) >>> 0] ?? null,
+	contains: (origins, args) => {
+		const target = String(args[0]);
+		for (let i = 0; i < origins.length; i++) {
+			if (origins[i] === target) return true;
+		}
+		return false;
+	},
+};
+
+function sameOrigins(a: string[], b: string[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
 }
 
 /**
@@ -31,24 +59,18 @@ export interface AncestorOriginsContext {
 export function ancestorOriginsList(
 	context: AncestorOriginsContext,
 ): () => object {
-	const lists = new WeakMap<object, string[]>();
-	let kept: { origins: string; list: object } | null = null;
-	const hooked = new WeakSet<object>();
+	const lists = new LazyWeakMap<object, string[]>();
+	let kept: { origins: string[]; list: object } | null = null;
+	const hooked = new LazyWeakSet<object>();
 	const hookListPrototype = (prototype: object) => {
 		if (hooked.has(prototype)) return;
 		hooked.add(prototype);
-		const answers: Record<string, (origins: string[], args: any[]) => unknown> =
-			{
-				length: (origins) => origins.length,
-				// (an index as the browser reads one: an unsigned long)
-				item: (origins, args) => origins[Number(args[0]) >>> 0] ?? null,
-				contains: (origins, args) => origins.includes(String(args[0])),
-			};
-		for (const key of Object.keys(answers)) {
+		for (const key of LIST_KEYS) {
 			const descriptor = Reflect.getOwnPropertyDescriptor(prototype, key);
 			const part = descriptor?.get ? 'get' : 'value';
 			const native = descriptor?.[part] as Function | undefined;
 			if (!descriptor || typeof native !== 'function') continue;
+			const answer = LIST_ANSWERS[key];
 			Reflect.defineProperty(prototype, key, {
 				...descriptor,
 				[part]: context.wrapFunction(native, (target, that, args) => {
@@ -61,28 +83,26 @@ export function ancestorOriginsList(
 							origins ? context.ownList() : that,
 							args,
 						);
-					return answers[key](origins, args);
+					return answer(origins, args);
 				}),
 			});
 		}
 	};
 	return () => {
 		const origins = context.origins();
-		const key = origins.join(' ');
-		if (kept && kept.origins === key) return kept.list;
+		if (kept && sameOrigins(kept.origins, origins)) return kept.list;
 		const prototype = context.listPrototype();
 		hookListPrototype(prototype);
-		const descriptors: PropertyDescriptorMap = {};
-		origins.forEach((origin, index) => {
-			descriptors[index] = {
-				value: origin,
+		const list = Object.create(prototype) as object;
+		for (let i = 0; i < origins.length; i++) {
+			Reflect.defineProperty(list, i, {
+				value: origins[i],
 				enumerable: true,
 				configurable: true,
-			};
-		});
-		const list = Object.create(prototype, descriptors) as object;
+			});
+		}
 		lists.set(list, origins);
-		kept = { origins: key, list };
+		kept = { origins, list };
 		return list;
 	};
 }

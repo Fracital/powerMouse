@@ -9,17 +9,31 @@ import { scopePrefix } from '../modules/Unroute';
 import type DocumentClient from './Client';
 import { loadFetch } from './loadGrants';
 
+const EXTENDED_RE = /filename\*\s*=\s*([\w-]+)''([^;]+)/i;
+const PLAIN_RE = /filename\s*=\s*("([^"]*)"|[^;]+)/i;
+const CREDENTIALS_INCLUDE: RequestInit = { credentials: 'include' };
+
+function pathnameName(pathname: string): string {
+	const segment = pathname.slice(pathname.lastIndexOf('/') + 1);
+	if (!segment) return '';
+	try {
+		return decodeURIComponent(segment);
+	} catch {
+		return segment;
+	}
+}
+
 /** the name a Content-Disposition header gives, if any */
 function dispositionName(header: string | null): string | null {
 	if (!header) return null;
-	const extended = /filename\*\s*=\s*([\w-]+)''([^;]+)/i.exec(header);
+	const extended = EXTENDED_RE.exec(header);
 	if (extended)
 		try {
 			return decodeURIComponent(extended[2].trim());
 		} catch (error) {
 			// not percent-encoded after all: the plain form below
 		}
-	const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(header);
+	const plain = PLAIN_RE.exec(header);
 	// the header's bytes, which Chrome reads as UTF-8, and names the file
 	// from its URL when they are not
 	return plain ? utf8Text((plain[2] ?? plain[1]).trim()) : null;
@@ -33,20 +47,17 @@ export async function saveDownload(
 ): Promise<void> {
 	const response = await loadFetch(
 		client,
-		new URL(routeBinary(new StompURL(url, client.url)), scopePrefix(client))
+		new URL(routeBinary(StompURL.from(url, client.url)), scopePrefix(client))
 			.href,
 		// the browser's own download, not a page's read: no CORS (a load
 		// the worker takes no metadata from)
 		'download',
-		{ credentials: 'include' },
-	);
-	const last = decodeURIComponent(
-		url.pathname.slice(url.pathname.lastIndexOf('/') + 1),
+		CREDENTIALS_INCLUDE,
 	);
 	const name =
 		named ||
 		dispositionName(response.headers.get('content-disposition')) ||
-		last ||
+		pathnameName(url.pathname) ||
 		'download';
 	const global = client.global;
 	const blob = await response.blob();
