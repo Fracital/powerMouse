@@ -903,6 +903,57 @@
 		<!-- the Extensions page and Vault UI; their functions run once pm/main.js is there -->
 		<script src="/pm/extensions-page.js"></script>
 		<script src="/pm/vault-ui.js"></script>
-		<script src="/pm/main.js"></script>
+		<template id="pm-main"><script src="/pm/main.js"></script></template>
+		<script>
+			(() => {
+				const DELAYS = [150, 400, 900];
+				const headSrc = (name, fallback) =>
+					document.head
+						.querySelector(`script[src*="/${name}"]`)
+						?.getAttribute('src') || fallback;
+				const bust = (url, n) =>
+					n ? `${url}${url.includes('?') ? '&' : '?'}_r=${n}` : url;
+				const load = (src, ready, attempt, next) => {
+					const s = document.createElement('script');
+					s.src = bust(src, attempt);
+					const fail = () =>
+						attempt < DELAYS.length
+							? setTimeout(
+									() => load(src, ready, attempt + 1, next),
+									DELAYS[attempt],
+								)
+							: next();
+					s.onload = () => (!ready || ready() ? next() : fail());
+					s.onerror = fail;
+					document.body.append(s);
+				};
+				const retry = (name, fallback, ready, next) =>
+					ready()
+						? next()
+						: setTimeout(
+								() => load(headSrc(name, fallback), ready, 1, next),
+								DELAYS[0],
+							);
+				const bootMain = () => {
+					const tpl = document.getElementById('pm-main');
+					const s = tpl?.content.querySelector('script');
+					const src = s?.getAttribute('src');
+					if (s && !src) document.body.append(tpl.content);
+					else load(src || '/pm/main.js', null, 0, () => {});
+				};
+				retry(
+					'Controller.js',
+					'/stomp/Controller.js',
+					() => typeof StompController !== 'undefined',
+					() =>
+						retry(
+							'SearchBuilder.js',
+							'/stomp/SearchBuilder.js',
+							() => typeof SearchBuilder !== 'undefined',
+							bootMain,
+						),
+				);
+			})();
+		</script>
 	</body>
 </html>

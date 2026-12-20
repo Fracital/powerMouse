@@ -3591,10 +3591,16 @@ function genericForward(
 				if (
 					serverRequest.destination === 'script' ||
 					serverRequest.destination === 'worker' ||
-					serverRequest.destination === 'sharedworker'
+					serverRequest.destination === 'sharedworker' ||
+					/\/js:(?:generic|genericModule|worker|workerModule|workletModule)(?:;[^/]*)?\//.test(
+						serverRequest.url,
+					)
 				) {
 					resType = 'text/javascript; charset=utf-8';
-				} else if (serverRequest.destination === 'style') {
+				} else if (
+					serverRequest.destination === 'style' ||
+					/\/css(?:;[^/]*)?\//.test(serverRequest.url)
+				) {
 					resType = 'text/css; charset=utf-8';
 				}
 			}
@@ -8429,10 +8435,7 @@ export function registerRewrites(
 				// key (another partition's load of this URL took its place); else
 				// rewritten. Whatever the page gets is kept under its URL behind
 				// it (the forward)
-				const [served, kept] = await Promise.all([
-					rewrites.matchServed(request.routed, key),
-					rewrites.match(key),
-				]);
+				const served = await rewrites.matchServed(request.routed, key);
 				note.served = { url: request.routed, key, partition, stored: null };
 				if (served !== null) {
 					note.rewriteCache = 'hit';
@@ -8449,6 +8452,7 @@ export function registerRewrites(
 					// its headers say something else now: its body, as a new response
 					return await served.blob();
 				}
+				const kept = await rewrites.match(key);
 				if (kept !== null) {
 					note.rewriteCache = 'hit';
 					return kept;
