@@ -24,6 +24,7 @@
 // This file's top level reads no global (it may be evaluated after page
 // scripts ran).
 import ProxyModule from '../modules/Proxy';
+import { LazyWeakMap } from '../ownCollections';
 import { storageRedirects } from '../storageRedirect';
 import type DocumentClient from './Client';
 
@@ -45,10 +46,13 @@ export interface StorageAccessTaken {
 	SharedWorker: Function | undefined;
 }
 
+const EMPTY: [] = [];
+const BAD_WORKER_URL: [string] = ['http://['];
+
 /** what stands for the window's StorageManager in a handle's estimate() and getDirectory() */
-const managers = new WeakMap<object, object>();
+const managers = new LazyWeakMap<object, object>();
 /** the prototypes whose members are hooked, each with its natives */
-const prototypes = new WeakMap<object, Record<string, Fn>>();
+const prototypes = new LazyWeakMap<object, Record<string, Fn>>();
 
 /**
  * The browser's handle, once the members of its prototype are hooked (at
@@ -61,7 +65,9 @@ export function storageAccessHandle(
 ): object {
 	const prototype = Reflect.getPrototypeOf(handle);
 	if (!prototype || prototypes.has(prototype)) return handle;
-	const natives: Record<string, Fn> = {};
+	const natives: Record<string, Fn> = {
+		__proto__: null,
+	} as unknown as Record<string, Fn>;
 	prototypes.set(prototype, natives);
 	const proxyModule = client.getModule(ProxyModule)!;
 	for (const name of Reflect.ownKeys(prototype)) {
@@ -102,15 +108,11 @@ function storageAccessMember(
 	that: object,
 	args: unknown[],
 ): unknown {
-	const key = client.url.url.origin;
-	// what the handle's native stores are named by (src/profile.ts)
-	const native = client.firstPartyNativeKey;
-	const global = client.global;
 	switch (name) {
 		case 'localStorage':
 		case 'sessionStorage':
 			Reflect.apply(target, that, args);
-			return taken.area(name, key);
+			return taken.area(name, client.url.url.origin);
 		case 'indexedDB':
 		case 'caches':
 		case 'locks': {
@@ -120,10 +122,11 @@ function storageAccessMember(
 				storageRedirects.set(own, [
 					Reflect.apply(
 						getter,
-						name === 'locks' ? taken.navigator : global,
-						[],
+						name === 'locks' ? taken.navigator : client.global,
+						EMPTY,
 					),
-					native,
+					// what the handle's native stores are named by (src/profile.ts)
+					client.firstPartyNativeKey,
 				]);
 			return own;
 		}
@@ -134,9 +137,12 @@ function storageAccessMember(
 				let manager = managers.get(that);
 				if (!manager) {
 					managers.set(that, (manager = {}));
-					storageRedirects.set(manager, [taken.storage!, native]);
+					storageRedirects.set(manager, [
+						taken.storage!,
+						client.firstPartyNativeKey,
+					]);
 				}
-				return Reflect.apply(taken[name]!, manager, []);
+				return Reflect.apply(taken[name]!, manager, EMPTY);
 			})();
 		case 'createObjectURL': {
 			// the browser's own URL checks the argument, and goes at once
@@ -160,7 +166,7 @@ function storageAccessMember(
 			// an address that cannot parse fails after the browser's checks
 			// and before it starts anything
 			try {
-				Reflect.apply(target, that, args.length ? ['http://['] : []);
+				Reflect.apply(target, that, args.length ? BAD_WORKER_URL : EMPTY);
 			} catch (error) {
 				if ((error as Error)?.name !== 'SyntaxError') throw error;
 			}

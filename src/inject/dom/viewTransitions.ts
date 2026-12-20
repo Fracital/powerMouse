@@ -5,6 +5,11 @@
 
 type Update = (...args: unknown[]) => unknown;
 
+const EMPTY: [] = [];
+const VIEW_TRANSITION_NAME: [string] = ['view-transition-name'];
+const OVERFLOW_X: [string] = ['overflow-x'];
+const OVERFLOW_Y: [string] = ['overflow-y'];
+
 /** the browser's own functions the call reads with, taken before any page script */
 export interface TransitionNatives {
 	defaultViewGet: () => unknown;
@@ -37,44 +42,44 @@ export function viewTransitionCall(
 		inFrame,
 		skip,
 	} = natives;
-	const style = (view: typeof globalThis, element: Element, name: string) =>
-		Reflect.apply(
-			getPropertyValue,
-			Reflect.apply(getComputedStyle, view, [element]),
-			[name],
-		) as string;
-	const forcedScrollbar = (view: typeof globalThis, element: Element) =>
-		style(view, element, 'overflow-x') === 'scroll' ||
-		style(view, element, 'overflow-y') === 'scroll';
 	// whether a transition on `document` now could crash the renderer
 	const hazard = (document: Document) => {
-		const view = Reflect.apply(defaultViewGet, document, []) as
+		const view = Reflect.apply(defaultViewGet, document, EMPTY) as
 			typeof globalThis | null;
 		if (!view || !inFrame(view)) return false;
 		const root = Reflect.apply(
 			documentElementGet,
 			document,
-			[],
+			EMPTY,
 		) as Element | null;
 		if (!root) return false;
+		const rootStyle = Reflect.apply(getComputedStyle, view, [root]);
 		// a root that is not captured does not crash
-		if (style(view, root, 'view-transition-name') === 'none') return false;
-		if (forcedScrollbar(view, root)) return true;
+		if (
+			Reflect.apply(getPropertyValue, rootStyle, VIEW_TRANSITION_NAME) ===
+			'none'
+		)
+			return false;
+		const ox = Reflect.apply(getPropertyValue, rootStyle, OVERFLOW_X);
+		if (ox === 'scroll') return true;
+		const oy = Reflect.apply(getPropertyValue, rootStyle, OVERFLOW_Y);
+		if (oy === 'scroll') return true;
 		// the body's overflow is the viewport's when the root's is visible
-		const body = Reflect.apply(bodyGet, document, []) as Element | null;
+		if (ox !== 'visible' || oy !== 'visible') return false;
+		const body = Reflect.apply(bodyGet, document, EMPTY) as Element | null;
+		if (!body) return false;
+		const bodyStyle = Reflect.apply(getComputedStyle, view, [body]);
 		return (
-			!!body &&
-			style(view, root, 'overflow-x') === 'visible' &&
-			style(view, root, 'overflow-y') === 'visible' &&
-			forcedScrollbar(view, body)
+			Reflect.apply(getPropertyValue, bodyStyle, OVERFLOW_X) === 'scroll' ||
+			Reflect.apply(getPropertyValue, bodyStyle, OVERFLOW_Y) === 'scroll'
 		);
 	};
 	return (target, that, args) => {
 		// set once the browser has made it; the update callback runs later
-		const started: { transition?: unknown } = {};
+		let transition: unknown = undefined;
 		const check = () => {
 			try {
-				if (started.transition && hazard(that)) skip(started.transition);
+				if (transition && hazard(that)) skip(transition);
 			} catch (error) {
 				// not a document the checks understand: leave it be
 			}
@@ -96,20 +101,23 @@ export function viewTransitionCall(
 						);
 					}
 				: update;
-		const next = [...args];
-		if (typeof next[0] === 'function') next[0] = wrap(next[0]);
-		else if (next[0] !== null && typeof next[0] === 'object') {
+		let next = args;
+		if (typeof args[0] === 'function') {
+			next = [...args];
+			next[0] = wrap(args[0]);
+		} else if (args[0] !== null && typeof args[0] === 'object') {
 			// each member read once, in the browser's (dictionary) order
-			const options = next[0] as { types?: unknown; update?: unknown };
+			const options = args[0] as { types?: unknown; update?: unknown };
 			const types = options.types;
 			const update = options.update;
+			next = [...args];
 			next[0] =
 				types === undefined
 					? { update: wrap(update) }
 					: { types, update: wrap(update) };
 		}
-		started.transition = Reflect.apply(target, that, next);
+		transition = Reflect.apply(target, that, next);
 		check();
-		return started.transition;
+		return transition;
 	};
 }
