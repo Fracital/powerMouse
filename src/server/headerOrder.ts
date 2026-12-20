@@ -138,19 +138,31 @@ export function chromePriority(shape: RequestShape): string | null {
  * it is laid out, which the worker does not see either.
  */
 export function queueUrgency(shape: RequestShape): number {
-	if (!shape.navigation && shape.destination === 'script') return 2;
-	switch (chromePriority(shape)) {
-		case 'u=0, i':
-		case 'u=0':
+	if (shape.navigation) return 0;
+	switch (shape.destination) {
+		case 'style':
+		case 'font':
 			return 0;
-		case 'u=1, i':
-			return 1;
-		case 'u=4, i':
+		case 'script':
+			return 2;
+		case 'serviceworker':
+		case 'image':
+		case 'audio':
+		case 'video':
+		case 'track':
+			return 3;
+		case 'report':
+		case 'sharedworker':
+		case 'worker':
 			return 4;
 		default:
-			return 3;
+			return 1;
 	}
 }
+
+const HEADER_WORD_RE = /(^|-)([a-z])/g;
+const upperWord = (_: string, dash: string, c: string) =>
+	dash + c.toUpperCase();
 
 /** Chrome's spelling: client hints and Priority lowercase, the rest title case */
 function chromeCase(name: string): string {
@@ -158,7 +170,7 @@ function chromeCase(name: string): string {
 		return name;
 	const standard = capitalizeHeader(name);
 	if (standard !== name) return standard;
-	return name.replace(/(^|-)([a-z])/g, (_, dash, c) => dash + c.toUpperCase());
+	return name.replace(HEADER_WORD_RE, upperWord);
 }
 
 /**
@@ -223,14 +235,20 @@ export function chromeOrderedHeaders(
 		out.push([chromeCase(name), value]);
 		fields.delete(name);
 	};
+	const takeAll = (names: readonly string[]) => {
+		for (let i = 0; i < names.length; i++) take(names[i]);
+	};
 	if (shape.preflight) {
-		PREFLIGHT.forEach(take);
-		for (const name of fields.keys()) take(name);
+		takeAll(PREFLIGHT);
+		for (const [name, value] of fields) out.push([chromeCase(name), value]);
 		return out;
 	}
-	for (const name of LEAD) if (!own?.has(name)) take(name);
+	for (let i = 0; i < LEAD.length; i++) {
+		const name = LEAD[i];
+		if (!own?.has(name)) take(name);
+	}
 	if (shape.navigation) {
-		NAVIGATION_FIRST.forEach(take);
+		takeAll(NAVIGATION_FIRST);
 		// anything else, before the network stack's fields
 		for (const name of fields.keys()) if (!NETWORK_SET.has(name)) take(name);
 	} else {
@@ -255,15 +273,17 @@ export function chromeOrderedHeaders(
 					!isHintName(name))
 			)
 				mapped.push(name);
-		for (const name of SUBRESOURCE_HINT_ORDER)
+		for (let i = 0; i < SUBRESOURCE_HINT_ORDER.length; i++) {
+			const name = SUBRESOURCE_HINT_ORDER[i];
 			if (fields.has(name)) mapped.push(name);
+		}
 		if (fields.has('user-agent')) mapped.push('user-agent');
-		blinkHeaderMapOrder(mapped).forEach(take);
+		takeAll(blinkHeaderMapOrder(mapped));
 		take('accept');
 		take('origin');
 	}
-	NETWORK.forEach(take);
+	takeAll(NETWORK);
 	// nothing is dropped
-	for (const name of fields.keys()) take(name);
+	for (const [name, value] of fields) out.push([chromeCase(name), value]);
 	return out;
 }

@@ -7,10 +7,11 @@
 // (https://fetch.spec.whatwg.org/#http-cors-protocol), the way Chrome does it.
 
 /** CORS-safelisted methods: never preflighted */
-const SIMPLE_METHODS = ['GET', 'HEAD', 'POST'];
+const isSimpleMethod = (m: string) =>
+	m === 'GET' || m === 'HEAD' || m === 'POST';
 
 /** CORS-safelisted response header names: what a cors response always exposes */
-const SAFELISTED_RESPONSE = [
+const SAFELISTED_RESPONSE = new Set([
 	'cache-control',
 	'content-language',
 	'content-length',
@@ -18,13 +19,10 @@ const SAFELISTED_RESPONSE = [
 	'expires',
 	'last-modified',
 	'pragma',
-];
+]);
 
-const SAFELISTED_CONTENT_TYPES = [
-	'application/x-www-form-urlencoded',
-	'multipart/form-data',
-	'text/plain',
-];
+const LANG_VALUE_RE = /^[0-9A-Za-z *,\-.;=]*$/;
+const RANGE_VALUE_RE = /^bytes=\d+-\d*$/;
 
 // bytes no safelisted request header value may hold
 // (https://fetch.spec.whatwg.org/#cors-unsafe-request-header-byte)
@@ -42,17 +40,21 @@ function safelisted(name: string, value: string): boolean {
 			return !UNSAFE_BYTES.test(value);
 		case 'accept-language':
 		case 'content-language':
-			return /^[0-9A-Za-z *,\-.;=]*$/.test(value);
+			return LANG_VALUE_RE.test(value);
 		case 'content-type': {
 			if (UNSAFE_BYTES.test(value)) return false;
 			const semi = value.indexOf(';');
 			const essence = (semi === -1 ? value : value.slice(0, semi))
 				.trim()
 				.toLowerCase();
-			return SAFELISTED_CONTENT_TYPES.includes(essence);
+			return (
+				essence === 'application/x-www-form-urlencoded' ||
+				essence === 'multipart/form-data' ||
+				essence === 'text/plain'
+			);
 		}
 		case 'range':
-			return /^bytes=\d+-\d*$/.test(value);
+			return RANGE_VALUE_RE.test(value);
 		default:
 			return false;
 	}
@@ -67,22 +69,24 @@ export function unsafeHeaderNames(
 	headers: Headers,
 	ignore: (name: string) => boolean,
 ): string[] {
-	const unsafe = new Set<string>();
+	let unsafe: Set<string> | null = null;
 	let safelistedLength = 0;
 	for (const [name, value] of headers) {
 		if (ignore(name)) continue;
 		if (safelisted(name, value)) safelistedLength += value.length;
-		else unsafe.add(name);
+		else (unsafe ??= new Set()).add(name);
 	}
 	// past 1024 bytes of safelisted values, each of them needs the preflight
 	if (safelistedLength > 1024)
-		for (const [name] of headers) if (!ignore(name)) unsafe.add(name);
-	return [...unsafe].sort();
+		for (const [name] of headers)
+			if (!ignore(name)) (unsafe ??= new Set()).add(name);
+	if (!unsafe) return [];
+	return unsafe.size === 1 ? [...unsafe] : [...unsafe].sort();
 }
 
 /** whether a request needs a preflight before it is sent */
 export function needsPreflight(method: string, unsafe: string[]): boolean {
-	return !SIMPLE_METHODS.includes(method) || unsafe.length > 0;
+	return !isSimpleMethod(method) || unsafe.length > 0;
 }
 
 /**
@@ -138,14 +142,32 @@ export function exposedHeaders(
 	headers: Headers,
 	credentials: boolean,
 ): Headers {
-	const expose = list(headers.get('access-control-expose-headers')).map(
-		(name) => name.toLowerCase(),
-	);
-	const all = !credentials && expose.includes('*');
+	const raw = headers.get('access-control-expose-headers');
+	let all = false;
+	let expose: Set<string> | null = null;
+	if (raw) {
+		let start = 0;
+		for (;;) {
+			const comma = raw.indexOf(',', start);
+			const item = (
+				comma === -1 ? raw.slice(start) : raw.slice(start, comma)
+			).trim();
+			if (item !== '') {
+				const lower = item.toLowerCase();
+				if (!credentials && lower === '*') {
+					all = true;
+					break;
+				}
+				(expose ??= new Set()).add(lower);
+			}
+			if (comma === -1) break;
+			start = comma + 1;
+		}
+	}
 	const result = new Headers();
 	for (const [name, value] of headers) {
 		if (name === 'set-cookie' || name === 'set-cookie2') continue;
-		if (all || SAFELISTED_RESPONSE.includes(name) || expose.includes(name))
+		if (all || SAFELISTED_RESPONSE.has(name) || expose?.has(name))
 			result.append(name, value);
 	}
 	return result;
@@ -157,7 +179,10 @@ export function exposedHeaders(
  * another origin from Chrome 157 on (measured, `*` and named headers alike)
  */
 export function safelistedHeaders(headers: Headers): [string, string][] {
-	return [...headers].filter(([name]) => SAFELISTED_RESPONSE.includes(name));
+	const out: [string, string][] = [];
+	for (const [name, value] of headers)
+		if (SAFELISTED_RESPONSE.has(name)) out.push([name, value]);
+	return out;
 }
 
 /**
@@ -165,9 +190,19 @@ export function safelistedHeaders(headers: Headers): [string, string][] {
  * (https://w3c.github.io/resource-timing/#sec-timing-allow-origin)
  */
 export function timingAllowed(headers: Headers, origin: string): boolean {
-	return list(headers.get('timing-allow-origin')).some(
-		(value) => value === '*' || value === origin,
-	);
+	const raw = headers.get('timing-allow-origin');
+	if (!raw) return false;
+	if (raw === '*' || raw === origin) return true;
+	let start = 0;
+	for (;;) {
+		const comma = raw.indexOf(',', start);
+		const item = (
+			comma === -1 ? raw.slice(start) : raw.slice(start, comma)
+		).trim();
+		if (item !== '' && (item === '*' || item === origin)) return true;
+		if (comma === -1) return false;
+		start = comma + 1;
+	}
 }
 
 interface PreflightEntry {
@@ -205,6 +240,7 @@ export function preflightCached(
 	unsafe: string[],
 	partition = '',
 ): boolean {
+	if (!preflights.size) return false;
 	const key = preflightKey(origin, url, credentials, partition);
 	const entry = preflights.get(key);
 	if (!entry) return false;
@@ -212,16 +248,21 @@ export function preflightCached(
 		preflights.delete(key);
 		return false;
 	}
-	return (
-		(SIMPLE_METHODS.includes(method) ||
-			entry.methods.has(method) ||
-			(entry.anyMethod && !credentials)) &&
-		unsafe.every(
-			(name) =>
-				entry.headers.has(name) ||
-				(entry.anyHeader && !credentials && name !== 'authorization'),
+	if (
+		!isSimpleMethod(method) &&
+		!entry.methods.has(method) &&
+		!(entry.anyMethod && !credentials)
+	)
+		return false;
+	for (let i = 0; i < unsafe.length; i++) {
+		const name = unsafe[i];
+		if (
+			!entry.headers.has(name) &&
+			!(entry.anyHeader && !credentials && name !== 'authorization')
 		)
-	);
+			return false;
+	}
+	return true;
 }
 
 /**
@@ -241,16 +282,20 @@ export function preflightAllows(
 	if (response.status < 200 || response.status > 299) return false;
 	if (!corsCheck(response.headers, origin, credentials)) return false;
 	const methods = list(response.headers.get('access-control-allow-methods'));
-	const names = list(response.headers.get('access-control-allow-headers')).map(
-		(name) => name.toLowerCase(),
-	);
+	const names = list(response.headers.get('access-control-allow-headers'));
 	// a list with an item that is no token is no answer at all (Chrome's
 	// "invalid Access-Control-Allow-Methods/Headers in preflight response")
-	if (![...methods, ...names].every((item) => TOKEN.test(item))) return false;
+	for (let i = 0; i < methods.length; i++)
+		if (!TOKEN.test(methods[i])) return false;
+	for (let i = 0; i < names.length; i++) {
+		const lower = names[i].toLowerCase();
+		if (!TOKEN.test(lower)) return false;
+		names[i] = lower;
+	}
 	const anyMethod = methods.includes('*');
 	const anyHeader = names.includes('*');
 	if (
-		!SIMPLE_METHODS.includes(method) &&
+		!isSimpleMethod(method) &&
 		!methods.includes(method) &&
 		!(anyMethod && !credentials)
 	)
@@ -261,23 +306,29 @@ export function preflightAllows(
 			!(anyHeader && !credentials && name !== 'authorization')
 		)
 			return false;
-	const maxAge = Number(
-		response.headers.get('access-control-max-age') ?? DEFAULT_MAX_AGE,
-	);
+	const rawAge = response.headers.get('access-control-max-age')?.trim();
+	const maxAge = rawAge ? Number(rawAge) : NaN;
 	const seconds = Number.isFinite(maxAge)
 		? Math.min(Math.max(maxAge, 0), MAX_MAX_AGE)
 		: DEFAULT_MAX_AGE;
 	if (seconds > 0) {
-		if (preflights.size >= PREFLIGHT_KEPT)
-			preflights.delete(preflights.keys().next().value!);
 		const key = preflightKey(origin, url, credentials, partition);
-		const entry = preflights.get(key);
+		const existing = preflights.get(key);
+		const now = Date.now();
+		const live = existing && existing.expires > now ? existing : undefined;
+		if (existing) preflights.delete(key);
+		else if (preflights.size >= PREFLIGHT_KEPT)
+			preflights.delete(preflights.keys().next().value!);
+		const mergedMethods = live ? new Set(live.methods) : new Set<string>();
+		for (let i = 0; i < methods.length; i++) mergedMethods.add(methods[i]);
+		const mergedHeaders = live ? new Set(live.headers) : new Set<string>();
+		for (let i = 0; i < names.length; i++) mergedHeaders.add(names[i]);
 		preflights.set(key, {
-			expires: Date.now() + seconds * 1000,
-			methods: new Set([...(entry?.methods ?? []), ...methods]),
-			anyMethod: anyMethod || !!entry?.anyMethod,
-			headers: new Set([...(entry?.headers ?? []), ...names]),
-			anyHeader: anyHeader || !!entry?.anyHeader,
+			expires: now + seconds * 1000,
+			methods: mergedMethods,
+			anyMethod: anyMethod || !!live?.anyMethod,
+			headers: mergedHeaders,
+			anyHeader: anyHeader || !!live?.anyHeader,
 		});
 	}
 	return true;
