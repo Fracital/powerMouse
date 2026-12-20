@@ -37,12 +37,22 @@ export const bodiesTaken = {
 };
 /** the most one message carries */
 const MESSAGE_MAX = 1024 * 1024;
+const EMPTY_TRANSFER: Transferable[] = [];
+const ignore = () => {};
+const BODY_STRATEGY: QueuingStrategy<Uint8Array> = {
+	highWaterMark: BODY_WINDOW,
+	size: (chunk) => chunk.byteLength,
+};
+const ZERO_HWM: QueuingStrategy<Uint8Array> = { highWaterMark: 0 };
+const DIGITS_RE = /^\d+$/;
 
 /** sender to receiver */
 type BodyMessage =
 	| { type: 'data'; data: Uint8Array | Uint8Array[] }
 	| { type: 'end'; encoded?: number }
 	| { type: 'error'; error: unknown };
+
+const END_MESSAGE: BodyMessage = { type: 'end' };
 
 /** receiver to sender */
 type BodyControl =
@@ -103,7 +113,7 @@ export function sendBody(
 	const stop = (reason?: unknown) => {
 		if (stopped) return;
 		stopped = true;
-		reader.cancel(reason).catch(() => {});
+		reader.cancel(reason).catch(ignore);
 		closePort(port);
 		resume();
 	};
@@ -136,7 +146,7 @@ export function sendBody(
 			postToPort(
 				port,
 				{ type: 'data', data: sent } satisfies BodyMessage,
-				owned || !whole ? [sent.buffer as ArrayBuffer] : [],
+				owned || !whole ? [sent.buffer as ArrayBuffer] : EMPTY_TRANSFER,
 			);
 			return;
 		}
@@ -199,10 +209,12 @@ export function sendBody(
 		} catch {
 			// no count
 		}
-		postToPort(port, {
-			type: 'end',
-			...(typeof count === 'number' && { encoded: count }),
-		} satisfies BodyMessage);
+		postToPort(
+			port,
+			typeof count === 'number'
+				? ({ type: 'end', encoded: count } satisfies BodyMessage)
+				: END_MESSAGE,
+		);
 	};
 	pump()
 		.catch((error) => {
@@ -249,7 +261,9 @@ export function receiveBody(
 					if (!open) return;
 					if (data.type === 'data') {
 						if (Array.isArray(data.data)) {
-							for (const chunk of data.data) {
+							const list = data.data;
+							for (let i = 0; i < list.length; i++) {
+								const chunk = list[i];
 								received += chunk.byteLength;
 								controller.enqueue(chunk);
 							}
@@ -295,7 +309,7 @@ export function receiveBody(
 				close();
 			},
 		},
-		{ highWaterMark: BODY_WINDOW, size: (chunk) => chunk.byteLength },
+		BODY_STRATEGY,
 	);
 }
 
@@ -316,9 +330,14 @@ export const INLINE_ENCODED = '$stompEncoded';
 
 /** whether the headers say a length short enough to try inline */
 export function shortLength(headers: [string, string][]): boolean {
-	for (const [name, value] of headers)
-		if (name.toLowerCase() === 'content-length')
-			return /^\d+$/.test(value.trim()) && Number(value) <= INLINE_MAX;
+	for (let i = 0; i < headers.length; i++) {
+		const header = headers[i];
+		const name = header[0];
+		if (name.length === 14 && name.toLowerCase() === 'content-length') {
+			const trimmed = header[1].trim();
+			return DIGITS_RE.test(trimmed) && Number(trimmed) <= INLINE_MAX;
+		}
+	}
 	return false;
 }
 
@@ -354,7 +373,8 @@ export async function readShort(
 					return { whole: chunks[0].buffer as ArrayBuffer };
 				const bytes = new Uint8Array(size);
 				let offset = 0;
-				for (const chunk of chunks) {
+				for (let i = 0; i < chunks.length; i++) {
+					const chunk = chunks[i];
 					bytes.set(chunk, offset);
 					offset += chunk.byteLength;
 				}
@@ -369,11 +389,18 @@ export async function readShort(
 		failure = { error };
 	}
 	clearTimeout(timer);
+	if (pending) pending.catch(ignore);
+	let chunkIndex = 0;
 	const rest = new ReadableStream<Uint8Array>(
 		{
 			async pull(controller) {
-				const chunk = chunks.shift();
-				if (chunk) {
+				if (chunkIndex < chunks.length) {
+					const chunk = chunks[chunkIndex];
+					chunks[chunkIndex++] = undefined!;
+					if (chunkIndex === chunks.length) {
+						chunks.length = 0;
+						chunkIndex = 0;
+					}
 					controller.enqueue(chunk);
 					return;
 				}
@@ -382,8 +409,9 @@ export async function readShort(
 					return;
 				}
 				try {
-					const got = await (pending ?? reader.read());
+					const read = pending ?? reader.read();
 					pending = null;
+					const got = await read;
 					if (got.done) controller.close();
 					else controller.enqueue(got.value);
 				} catch (error) {
@@ -391,10 +419,13 @@ export async function readShort(
 				}
 			},
 			cancel(reason) {
+				chunks.length = 0;
+				chunkIndex = 0;
+				pending = null;
 				return reader.cancel(reason);
 			},
 		},
-		{ highWaterMark: 0 },
+		ZERO_HWM,
 	);
 	return { whole: null, rest };
 }

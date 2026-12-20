@@ -40,6 +40,14 @@ import {
  * and media preferences each proxied document reports (CLIENT_HINTS).
  */
 
+const MEMBER_RE = /^\s*([a-z][a-z0-9_\-.*]*)\s*=\s*(.*?)\s*$/;
+const PAREN_TRIM_RE = /^\(|\)(;.*)?$/g;
+const ITEM_RE = /"(?:[^"\\]|\\.)*"|[^\s"]+/g;
+const WS_RE = /\s+/;
+const HINT_NAMES = Object.keys(HINT_FEATURES);
+const DEFAULT_HINT_NAMES = HINT_NAMES.filter((n) => SENT_BY_DEFAULT.has(n));
+const UNIQUE_HINT_FEATURES = [...new Set(Object.values(HINT_FEATURES))];
+
 /** an allowlist of a permissions policy */
 export interface Allowlist {
 	all: boolean;
@@ -49,9 +57,14 @@ export interface Allowlist {
 
 function originPattern(text: string): string | null {
 	try {
-		const url = new URL(text.replace('://*.', '://wildcard-placeholder.'));
-		if (!/^https?:$/.test(url.protocol)) return null;
-		return url.origin.replace('://wildcard-placeholder.', '://*.');
+		const hasWildcard = text.includes('://*.');
+		const url = new URL(
+			hasWildcard ? text.replace('://*.', '://wildcard-placeholder.') : text,
+		);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+		return hasWildcard
+			? url.origin.replace('://wildcard-placeholder.', '://*.')
+			: url.origin;
 	} catch (error) {
 		return null;
 	}
@@ -65,15 +78,17 @@ export function allowlistMatches(
 ): boolean {
 	if (list.all) return true;
 	if (list.self && origin === self) return true;
-	for (const pattern of list.origins) {
+	const origins = list.origins;
+	for (let i = 0; i < origins.length; i++) {
+		const pattern = origins[i];
 		if (pattern === origin) return true;
 		const star = pattern.indexOf('://*.');
-		if (star !== -1) {
-			const scheme = pattern.slice(0, star);
-			const suffix = pattern.slice(star + 4);
-			if (origin.startsWith(`${scheme}://`) && origin.endsWith(suffix))
-				return true;
-		}
+		if (
+			star !== -1 &&
+			origin.startsWith(pattern.slice(0, star + 3)) &&
+			origin.endsWith(pattern.slice(star + 4))
+		)
+			return true;
 	}
 	return false;
 }
@@ -108,14 +123,12 @@ export function parsePermissionsPolicy(
 	}
 	members.push(value.slice(start));
 	for (const member of members) {
-		const match = /^\s*([a-z][a-z0-9_\-.*]*)\s*=\s*(.*?)\s*$/.exec(member);
+		const match = MEMBER_RE.exec(member);
 		if (!match) continue;
 		const [, feature, raw] = match;
 		let items: string[];
 		if (raw.startsWith('(')) {
-			items =
-				raw.replace(/^\(|\)(;.*)?$/g, '').match(/"(?:[^"\\]|\\.)*"|[^\s"]+/g) ??
-				[];
+			items = raw.replace(PAREN_TRIM_RE, '').match(ITEM_RE) ?? [];
 		} else {
 			const semi = raw.indexOf(';');
 			items = [semi === -1 ? raw : raw.slice(0, semi)];
@@ -147,11 +160,18 @@ export function parseAllowAttribute(
 	for (const directive of value.split(';')) {
 		const trimmed = directive.trim();
 		if (!trimmed) continue;
-		const [feature, ...items] = trimmed.split(/\s+/);
+		const parts = trimmed.split(WS_RE);
+		const feature = parts[0];
 		const list: Allowlist = { all: false, self: false, origins: [] };
-		if (!items.length) list.origins.push(src);
-		for (const item of items) {
-			const token = item.replace(/^'|'$/g, '');
+		if (parts.length === 1) list.origins.push(src);
+		for (let i = 1; i < parts.length; i++) {
+			const item = parts[i];
+			let start = 0;
+			let end = item.length;
+			if (end > 0 && item.charCodeAt(0) === 39) start = 1;
+			if (end > start && item.charCodeAt(end - 1) === 39) end--;
+			const token =
+				start === 0 && end === item.length ? item : item.slice(start, end);
 			if (token === '*') list.all = true;
 			else if (token === 'src') list.origins.push(src);
 			else if (token === 'self') list.self = true;
@@ -169,13 +189,15 @@ export function parseAllowAttribute(
 export function parseDelegateCH(value: string): Map<string, string[]> {
 	const delegated = new Map<string, string[]>();
 	for (const entry of value.toLowerCase().split(';')) {
-		const [hint, ...origins] = entry.trim().split(/\s+/);
+		const parts = entry.trim().split(WS_RE);
+		const hint = parts[0];
 		if (!hint || !isHintName(hint)) continue;
 		const valid: string[] = [];
-		for (const text of origins) {
+		for (let i = 1; i < parts.length; i++) {
 			try {
-				const url = new URL(text);
-				if (/^https?:$/.test(url.protocol)) valid.push(url.origin);
+				const url = new URL(parts[i]);
+				if (url.protocol === 'http:' || url.protocol === 'https:')
+					valid.push(url.origin);
 			} catch (error) {
 				// an invalid origin is dropped
 			}
@@ -214,8 +236,11 @@ export function metaHints(markup: string): {
 			for (const hint of parseAcceptCH(content) ?? [])
 				if (!accept.includes(hint)) accept.push(hint);
 		} else {
-			for (const [hint, origins] of parseDelegateCH(content))
-				delegate.set(hint, [...(delegate.get(hint) ?? []), ...origins]);
+			for (const [hint, origins] of parseDelegateCH(content)) {
+				const existing = delegate.get(hint);
+				if (!existing) delegate.set(hint, origins);
+				else for (let i = 0; i < origins.length; i++) existing.push(origins[i]);
+			}
 		}
 	}
 	return { accept, delegate };
@@ -809,7 +834,8 @@ export function recordDocument(
 	const parentOrigin = parent?.origin ?? init.top;
 	const container = parseAllowAttribute(init.allow ?? '', init.origin);
 	if (!init.topLevel)
-		for (const feature of new Set(Object.values(HINT_FEATURES))) {
+		for (let i = 0; i < UNIQUE_HINT_FEATURES.length; i++) {
+			const feature = UNIQUE_HINT_FEATURES[i];
 			const named = container.get(feature);
 			const allowed = named
 				? allowlistMatches(named, init.origin, parentOrigin)
@@ -1042,54 +1068,101 @@ export async function applyClientHints(
 	).connection;
 	const deviceMemory = (navigator as Navigator & { deviceMemory?: number })
 		.deviceMemory;
-	const values: Record<string, string | null> = {
-		'sec-ch-ua':
-			browserUA !== null
-				? normalizeHeadlessBrand(browserUA)
-				: ua
-					? brandList(ua.brands)
-					: null,
-		'sec-ch-ua-mobile': browserMobile ?? (ua ? sfBoolean(ua.mobile) : null),
-		'sec-ch-ua-platform':
-			browserPlatform ?? (ua ? sfString(ua.platform) : null),
-		'sec-ch-ua-arch': ua ? sfString(ua.architecture) : null,
-		'sec-ch-ua-bitness': ua ? sfString(ua.bitness) : null,
-		'sec-ch-ua-model': ua ? sfString(ua.model) : null,
-		'sec-ch-ua-platform-version': ua ? sfString(ua.platformVersion) : null,
-		'sec-ch-ua-full-version': ua ? sfString(ua.uaFullVersion) : null,
-		'sec-ch-ua-full-version-list': ua ? brandList(ua.fullVersionList) : null,
-		'sec-ch-ua-wow64': ua ? sfBoolean(ua.wow64) : null,
-		'sec-ch-ua-form-factors': ua
-			? (ua.formFactors ?? []).map(sfString).join(', ')
-			: null,
-		'device-memory': deviceMemory ? String(deviceMemory) : null,
-		'sec-ch-device-memory': deviceMemory ? String(deviceMemory) : null,
-		rtt: typeof connection?.rtt === 'number' ? String(connection.rtt) : null,
-		downlink:
-			typeof connection?.downlink === 'number'
-				? String(connection.downlink)
-				: null,
-		ect: connection?.effectiveType ?? null,
-		'save-data': connection?.saveData ? 'on' : null,
-		dpr: display ? String(display.dpr) : null,
-		'sec-ch-dpr': display ? String(display.dpr) : null,
-		// zero is a viewport the browser could not measure: not sent
-		'viewport-width': viewport?.[0] ? String(viewport[0]) : null,
-		'sec-ch-viewport-width': viewport?.[0] ? String(viewport[0]) : null,
-		'sec-ch-viewport-height': viewport?.[1] ? String(viewport[1]) : null,
-		'sec-ch-prefers-color-scheme': display?.colorScheme ?? null,
-		'sec-ch-prefers-reduced-motion': display?.reducedMotion ?? null,
-		'sec-ch-prefers-reduced-transparency': display?.reducedTransparency ?? null,
-		// an element's rendered width: the worker cannot know it
-		width: null,
-		'sec-ch-width': null,
-	};
-	for (const name of Object.keys(HINT_FEATURES)) {
+	const candidates = enabled.size ? HINT_NAMES : DEFAULT_HINT_NAMES;
+	for (let i = 0; i < candidates.length; i++) {
+		const name = candidates[i];
 		if (!SENT_BY_DEFAULT.has(name) && !enabled.has(name)) continue;
 		if (!allows(HINT_FEATURES[name])) continue;
 		if (uaOff && name.startsWith('sec-ch-ua')) continue;
-		const value = values[name];
-		if (value === null || value === undefined) continue;
+		let value: string | null;
+		switch (name) {
+			case 'sec-ch-ua':
+				value =
+					browserUA !== null
+						? normalizeHeadlessBrand(browserUA)
+						: ua
+							? brandList(ua.brands)
+							: null;
+				break;
+			case 'sec-ch-ua-mobile':
+				value = browserMobile ?? (ua ? sfBoolean(ua.mobile) : null);
+				break;
+			case 'sec-ch-ua-platform':
+				value = browserPlatform ?? (ua ? sfString(ua.platform) : null);
+				break;
+			case 'sec-ch-ua-arch':
+				value = ua ? sfString(ua.architecture) : null;
+				break;
+			case 'sec-ch-ua-bitness':
+				value = ua ? sfString(ua.bitness) : null;
+				break;
+			case 'sec-ch-ua-model':
+				value = ua ? sfString(ua.model) : null;
+				break;
+			case 'sec-ch-ua-platform-version':
+				value = ua ? sfString(ua.platformVersion) : null;
+				break;
+			case 'sec-ch-ua-full-version':
+				value = ua ? sfString(ua.uaFullVersion) : null;
+				break;
+			case 'sec-ch-ua-full-version-list':
+				value = ua ? brandList(ua.fullVersionList) : null;
+				break;
+			case 'sec-ch-ua-wow64':
+				value = ua ? sfBoolean(ua.wow64) : null;
+				break;
+			case 'sec-ch-ua-form-factors':
+				value = ua ? (ua.formFactors ?? []).map(sfString).join(', ') : null;
+				break;
+			case 'device-memory':
+			case 'sec-ch-device-memory':
+				value = deviceMemory ? String(deviceMemory) : null;
+				break;
+			case 'rtt':
+				value =
+					typeof connection?.rtt === 'number' ? String(connection.rtt) : null;
+				break;
+			case 'downlink':
+				value =
+					typeof connection?.downlink === 'number'
+						? String(connection.downlink)
+						: null;
+				break;
+			case 'ect':
+				value = connection?.effectiveType ?? null;
+				break;
+			case 'save-data':
+				value = connection?.saveData ? 'on' : null;
+				break;
+			case 'dpr':
+			case 'sec-ch-dpr':
+				value = display ? String(display.dpr) : null;
+				break;
+			// zero is a viewport the browser could not measure: not sent
+			case 'viewport-width':
+			case 'sec-ch-viewport-width':
+				value = viewport?.[0] ? String(viewport[0]) : null;
+				break;
+			case 'sec-ch-viewport-height':
+				value = viewport?.[1] ? String(viewport[1]) : null;
+				break;
+			case 'sec-ch-prefers-color-scheme':
+				value = display?.colorScheme ?? null;
+				break;
+			case 'sec-ch-prefers-reduced-motion':
+				value = display?.reducedMotion ?? null;
+				break;
+			case 'sec-ch-prefers-reduced-transparency':
+				value = display?.reducedTransparency ?? null;
+				break;
+			// an element's rendered width: the worker cannot know it
+			case 'width':
+			case 'sec-ch-width':
+			default:
+				value = null;
+				break;
+		}
+		if (value === null) continue;
 		headers.set(name, value);
 		sent.add(name);
 	}
@@ -1134,8 +1207,10 @@ async function requestHints(
 			if (feature.startsWith('ch-')) container.set(feature, list);
 		for (const [feature, list] of container)
 			if (main && allowlistMatches(list, main.origin, parentOrigin))
-				for (const [hint, gate] of Object.entries(HINT_FEATURES))
-					if (gate === feature) enabled.add(hint);
+				for (let i = 0; i < HINT_NAMES.length; i++) {
+					const hint = HINT_NAMES[i];
+					if (HINT_FEATURES[hint] === feature) enabled.add(hint);
+				}
 		return {
 			enabled,
 			allows: (feature) => {
