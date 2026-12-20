@@ -13,6 +13,7 @@ const nativeEntryType =
 		? Reflect.getOwnPropertyDescriptor(PerformanceEntry.prototype, 'entryType')
 				?.get
 		: undefined;
+const EMPTY: unknown[] = [];
 
 /** whether the page may see `entry`, which is made ready for it first */
 export type Admit = (entry: object) => boolean;
@@ -102,7 +103,7 @@ export default class EntryTimingModule extends Module<DocumentClient> {
 			let admit: Admit | undefined;
 			try {
 				admit = this.#types.get(
-					String(Reflect.apply(nativeEntryType, entry, [])),
+					Reflect.apply(nativeEntryType, entry, EMPTY) as string,
 				);
 			} catch (error) {
 				// not an entry: as it is
@@ -111,17 +112,16 @@ export default class EntryTimingModule extends Module<DocumentClient> {
 		};
 
 		// the image an entry names, by the page's URL
-		const named = () =>
-			this.first((prototype) => {
-				this.hookGetter(prototype, 'url', (that, native) =>
-					this.pageURL(native()),
-				);
-				this.hookJSON(prototype, (json) => {
-					if ('url' in json) json.url = this.pageURL(json.url);
-				});
+		const installNamed = (prototype: object) => {
+			this.hookGetter(prototype, 'url', (that, native) =>
+				this.pageURL(native()),
+			);
+			this.hookJSON(prototype, (json) => {
+				if ('url' in json) json.url = this.pageURL(json.url);
 			});
-		this.onType('largest-contentful-paint', named());
-		this.onType('element', named());
+		};
+		this.onType('largest-contentful-paint', this.first(installNamed));
+		this.onType('element', this.first(installNamed));
 		// (each made when its first entry comes, deferred parts: a frame
 		// that never has a long frame or task does not carry their code)
 		const late = (name: 'longFrames' | 'longTasks') => {

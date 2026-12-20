@@ -250,7 +250,16 @@ export default class Storage {
 		codec: GenericCodec,
 		context?: RouteContext,
 	): Promise<Response> {
-		const params = new URL(request.url).searchParams;
+		const raw = request.url;
+		const hash = raw.indexOf('#');
+		const q = raw.indexOf('?');
+		const params = new URLSearchParams(
+			q === -1 || (hash !== -1 && hash < q)
+				? ''
+				: hash === -1
+					? raw.slice(q + 1)
+					: raw.slice(q + 1, hash),
+		);
 		const sender = params.get('sender');
 		const seq = Number(params.get('seq'));
 		const base = Number(params.get('base'));
@@ -307,9 +316,14 @@ export default class Storage {
 	 * operation is still applied if its body comes later.
 	 */
 	async settled(origin: string): Promise<void> {
+		if (!this.heard.size) return;
 		const deadline = Date.now() + SETTLE_WAIT_MS;
-		const out = () =>
-			[...this.heard].filter((op) => op.origin === origin && !op.lost);
+		const out = () => {
+			const res: Heard[] = [];
+			for (const op of this.heard)
+				if (op.origin === origin && !op.lost) res.push(op);
+			return res;
+		};
 		for (let ops = out(); ops.length && Date.now() < deadline; ops = out())
 			await Promise.race([
 				Promise.allSettled(ops.map((op) => op.finished)),
@@ -318,6 +332,7 @@ export default class Storage {
 		// decided once: one that arrives from now on is waited for by the
 		// calls after this one
 		const late = out();
+		if (!late.length) return;
 		await Promise.all(
 			late
 				.filter((op) => !op.started)
@@ -479,14 +494,18 @@ export default class Storage {
 			IDBKeyRange.only(origin),
 		);
 		let room = SMALL_TOTAL;
+		const keys: string[] = new Array(entries.length);
 		const small: [string, string][] = [];
-		for (const { item, value } of entries)
+		for (let i = 0; i < entries.length; i++) {
+			const { item, value } = entries[i];
+			keys[i] = item;
 			if (
 				value.length <= SMALL_VALUE &&
 				(room -= item.length + value.length) > 0
 			)
 				small.push([item, value]);
-		return [entries.map(({ item }) => item), small];
+		}
+		return [keys, small];
 	}
 	/**
 	 * Every key of `origin`'s store with its value, in getKeys' order: what a
@@ -512,6 +531,20 @@ export default class Storage {
 			)
 		).map(({ item }: ItemEntry) => item);
 	}
+	private async deleteKeys(origin: string, keys: string[]) {
+		if (!keys.length) return;
+		if (typeof this.db.transaction === 'function') {
+			const tx = this.db.transaction(this.store, 'readwrite');
+			for (const key of keys) tx.store.delete(this.resolveKey(origin, key));
+			await tx.done;
+		} else {
+			await Promise.all(
+				keys.map((key) =>
+					this.db.delete(this.store, this.resolveKey(origin, key)),
+				),
+			);
+		}
+	}
 	/**
 	 * Forget what `origin` (a storage key) keeps, with no storage event
 	 * (Clear-Site-Data). Its documents are told before the answer that
@@ -519,8 +552,7 @@ export default class Storage {
 	 */
 	async drop(origin: string): Promise<void> {
 		const keys = await this.getKeys(origin);
-		for (const key of keys)
-			await this.db.delete(this.store, this.resolveKey(origin, key));
+		await this.deleteKeys(origin, keys);
 		this.usage.set(origin, Promise.resolve(0));
 		if (keys.length)
 			await broadcast({
@@ -534,8 +566,7 @@ export default class Storage {
 	}
 	async clear(origin: string, sender?: string, url?: string): Promise<void> {
 		const keys = await this.getKeys(origin);
-		for (const key of keys)
-			await this.db.delete(this.store, this.resolveKey(origin, key));
+		await this.deleteKeys(origin, keys);
 		this.usage.set(origin, Promise.resolve(0));
 		if (keys.length)
 			broadcast({
