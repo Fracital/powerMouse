@@ -28,7 +28,7 @@ const ENTRY_LIMIT = 24 * 1024 * 1024;
 const BUDGET = 100 * 1024 * 1024;
 /** the share of the budget an eviction leaves */
 const EVICT_TO = 0.8;
-const CACHEABLE_STATUS = [200, 203, 204, 300, 301, 404, 410];
+const CACHEABLE_STATUS = new Set([200, 203, 204, 300, 301, 404, 410]);
 const STORED_AT = 'x-stomp-stored-at';
 const SIZE = 'x-stomp-size';
 const VARY = 'x-stomp-vary';
@@ -44,11 +44,20 @@ const PART = 'x-stomp-part';
 /** the headers an entry carries for the cache alone */
 const OWN = [STORED_AT, SIZE, VARY, VARY_ALL, CREDENTIALS, PART];
 /** statuses that are never kept: no content, a part, a confirmation, a challenge */
-const NEVER_KEPT = [204, 206, 304, 401, 407];
+const NEVER_KEPT = new Set([204, 206, 304, 401, 407]);
 /** statuses whose answer holds until the origin says otherwise (Chrome's heuristic) */
-const PERMANENT = [300, 301, 308, 410];
+const PERMANENT = new Set([300, 301, 308, 410]);
 /** statuses a freshness lifetime is made up for from Last-Modified */
-const HEURISTIC = [200, 203];
+const HEURISTIC = new Set([200, 203]);
+
+const DIGITS_RE = /^\d+$/;
+const PRAGMA_NO_CACHE_RE = /(?:^|,)\s*no-cache\s*(?:,|$)/i;
+const COOKIE_WORD_RE = /\bcookie\b/i;
+const VARY_STAR_RE = /(?:^|,)\s*\*\s*(?:,|$)/;
+const CONTENT_RANGE_RE = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i;
+const ASKED_RANGE_RE = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i;
+const BACKGROUND_TASK = { priority: 'background' as const };
+const ignore = () => {};
 
 /**
  * The key an entry is kept under: the real URL, with the request's top-level
@@ -115,13 +124,18 @@ export function parseCacheControl(value: string | null): Map<string, string> {
 		if (!name) continue;
 		let val = eq === -1 ? '' : part.slice(eq + 1).trim();
 		if (val.length > 0 && (val[0] === '"' || val[val.length - 1] === '"')) {
-			val = val.replace(/^"|"$/g, '');
+			let start = 0;
+			let end = val.length;
+			if (val[0] === '"') start++;
+			if (end > start && val[end - 1] === '"') end--;
+			val = val.slice(start, end);
 		}
 		directives.set(name.toLowerCase(), val);
 	}
 	if (cacheable) {
 		if (CACHE_CONTROL_CACHE.size >= CACHE_CONTROL_CACHE_MAX) {
-			CACHE_CONTROL_CACHE.clear();
+			const oldest = CACHE_CONTROL_CACHE.keys().next().value;
+			if (oldest !== undefined) CACHE_CONTROL_CACHE.delete(oldest);
 		}
 		CACHE_CONTROL_CACHE.set(value, directives);
 	}
@@ -137,7 +151,7 @@ export function parseCacheControl(value: string | null): Map<string, string> {
 export function alwaysRevalidated(headers: Headers): boolean {
 	return (
 		parseCacheControl(headers.get('cache-control')).get('no-cache') === '' ||
-		/(^|,)\s*no-cache\s*(,|$)/i.test(headers.get('pragma') || '')
+		PRAGMA_NO_CACHE_RE.test(headers.get('pragma') || '')
 	);
 }
 
@@ -167,19 +181,19 @@ export function freshnessLifetime(
 ): number | null {
 	const control = parseCacheControl(headers.get('cache-control'));
 	const value = control.get('max-age');
-	if (value !== undefined && /^\d+$/.test(value)) return Number(value);
+	if (value !== undefined && DIGITS_RE.test(value)) return Number(value);
 	const date = Date.parse(headers.get('date') || '') || at;
 	const expires = headers.get('expires');
 	if (expires !== null) {
 		const until = Date.parse(expires);
 		return Number.isNaN(until) ? 0 : Math.max(0, (until - date) / 1000);
 	}
-	if (HEURISTIC.includes(status)) {
+	if (HEURISTIC.has(status)) {
 		const modified = Date.parse(headers.get('last-modified') || '');
 		if (!Number.isNaN(modified) && modified <= date)
 			return (date - modified) / 1000 / 10;
 	}
-	if (PERMANENT.includes(status)) return Infinity;
+	if (PERMANENT.has(status)) return Infinity;
 	return null;
 }
 
@@ -217,7 +231,7 @@ export function mayKeep(
 ): boolean {
 	if (method !== 'GET' && method !== 'HEAD') return false;
 	if (requestHeaders.has('authorization')) return false;
-	if (!CACHEABLE_STATUS.includes(status)) return false;
+	if (!CACHEABLE_STATUS.has(status)) return false;
 	const control = parseCacheControl(responseHeaders.get('cache-control'));
 	if (control.has('no-store') || control.has('private')) return false;
 	const vary = (responseHeaders.get('vary') || '').trim();
@@ -228,7 +242,7 @@ export function mayKeep(
 	// are safe to keep even when same-origin cookies rode on the request.
 	if ((requestHeaders.get('cookie') || '') !== '' && !control.has('public')) {
 		if (!allowCookies) return false;
-		if (/\bcookie\b/i.test(vary)) return false;
+		if (COOKIE_WORD_RE.test(vary)) return false;
 		if ((freshnessLifetime(responseHeaders, status) ?? 0) <= 0) return false;
 	}
 	return true;
@@ -250,16 +264,14 @@ export function isCacheable({
 	responseHeaders,
 }: Cacheability): boolean {
 	if (method !== 'GET') return false;
-	if (status < 200 || NEVER_KEPT.includes(status)) return false;
+	if (status < 200 || NEVER_KEPT.has(status)) return false;
 	const control = parseCacheControl(responseHeaders.get('cache-control'));
 	if (control.has('no-store')) return false;
 	const length = Number(responseHeaders.get('content-length'));
 	if (!Number.isFinite(length) || length < 0 || length > ENTRY_LIMIT)
 		return false;
 	if (hasValidator(status, responseHeaders)) return true;
-	return !(responseHeaders.get('vary') || '')
-		.split(',')
-		.some((name) => name.trim() === '*');
+	return !VARY_STAR_RE.test(responseHeaders.get('vary') || '');
 }
 
 /** a run of a resource's bytes, `from` to `to` inclusive, of `size` in all */
@@ -271,7 +283,7 @@ export interface Part {
 
 /** the bytes a 206's Content-Range says it holds, null when it says no size */
 export function contentRange(value: string | null): Part | null {
-	const said = /^\s*bytes\s+(\d+)-(\d+)\/(\d+)\s*$/i.exec(value ?? '');
+	const said = CONTENT_RANGE_RE.exec(value ?? '');
 	if (!said) return null;
 	const [from, to, size] = said.slice(1).map(Number);
 	return from <= to && to < size ? { from, to, size } : null;
@@ -287,7 +299,7 @@ export function askedRange(
 	size: number,
 ): Part | null | undefined {
 	if (value === null) return null;
-	const asked = /^\s*bytes\s*=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(value);
+	const asked = ASKED_RANGE_RE.exec(value);
 	if (!asked || (!asked[1] && !asked[2])) return undefined;
 	let from: number;
 	let to: number;
@@ -320,7 +332,7 @@ export function isPartCacheable({
 	if ((responseHeaders.get('vary') || '').includes('*')) return false;
 	const etag = responseHeaders.get('etag');
 	return (
-		(etag !== null && !/^W\//.test(etag)) ||
+		(etag !== null && !etag.startsWith('W/')) ||
 		responseHeaders.has('last-modified')
 	);
 }
@@ -424,6 +436,7 @@ export function splitForStores(
 		return [teed, rest];
 	}
 	const reader = body.getReader();
+	let cancelled = false;
 	const stores: (ReadableStreamDefaultController<Uint8Array> | null)[] = [];
 	const forStores = Array.from(
 		{ length: count },
@@ -444,30 +457,54 @@ export function splitForStores(
 			try {
 				chunk = await reader.read();
 			} catch (error) {
-				stores.forEach((store, i) => {
-					store?.error(error);
+				for (let i = 0; i < stores.length; i++) {
+					stores[i]?.error(error);
 					stores[i] = null;
-				});
+				}
+				if (!cancelled) {
+					try {
+						reader.releaseLock();
+					} catch {
+						/* released */
+					}
+				}
 				controller.error(error);
 				return;
 			}
 			if (chunk.done) {
-				stores.forEach((store, i) => {
-					store?.close();
+				for (let i = 0; i < stores.length; i++) {
+					stores[i]?.close();
 					stores[i] = null;
-				});
+				}
+				if (!cancelled) {
+					try {
+						reader.releaseLock();
+					} catch {
+						/* released */
+					}
+				}
 				controller.close();
 				return;
 			}
-			for (const store of stores) store?.enqueue(chunk.value);
+			for (let i = 0; i < stores.length; i++) stores[i]?.enqueue(chunk.value);
 			controller.enqueue(chunk.value);
 		},
-		cancel(reason) {
-			stores.forEach((store, i) => {
-				store?.error(new Error('the page gave the response up'));
+		async cancel(reason) {
+			cancelled = true;
+			const abortError = new Error('the page gave the response up');
+			for (let i = 0; i < stores.length; i++) {
+				stores[i]?.error(abortError);
 				stores[i] = null;
-			});
-			return reader.cancel(reason);
+			}
+			try {
+				await reader.cancel(reason);
+			} finally {
+				try {
+					reader.releaseLock();
+				} catch {
+					/* released */
+				}
+			}
 		},
 	});
 	return [forStores, forPage];
@@ -480,15 +517,27 @@ async function wholeBody(
 	const chunks: Uint8Array[] = [];
 	let size = 0;
 	const reader = body.getReader();
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		size += value.byteLength;
-		if (size > ENTRY_LIMIT) {
-			await reader.cancel().catch(() => {});
-			return null;
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			size += value.byteLength;
+			if (size > ENTRY_LIMIT) {
+				await reader.cancel().catch(ignore);
+				return null;
+			}
+			chunks.push(value);
 		}
-		chunks.push(value);
+	} finally {
+		reader.releaseLock();
+	}
+	if (
+		chunks.length === 1 &&
+		chunks[0].byteOffset === 0 &&
+		chunks[0].byteLength === chunks[0].buffer.byteLength &&
+		chunks[0].buffer instanceof ArrayBuffer
+	) {
+		return chunks[0].buffer;
 	}
 	const bytes = new Uint8Array(size);
 	let offset = 0;
@@ -502,7 +551,7 @@ async function wholeBody(
 /** a directive's seconds, or null when absent or not a number */
 function seconds(control: Map<string, string>, name: string): number | null {
 	const value = control.get(name);
-	return value !== undefined && /^\d+$/.test(value) ? Number(value) : null;
+	return value !== undefined && DIGITS_RE.test(value) ? Number(value) : null;
 }
 
 /** an entry of the store as its listing has it: when it was written, and its bytes */
@@ -577,23 +626,29 @@ function afterUrgent(task: () => void) {
 		setTimeout(task, 0);
 		return;
 	}
-	const timer = setTimeout(task, DEFER_MS);
+	let ran = false;
+	const run = () => {
+		if (ran) return;
+		ran = true;
+		clearTimeout(timer);
+		task();
+	};
+	const timer = setTimeout(run, DEFER_MS);
 	postTask
 		.call(
 			(globalThis as { scheduler?: unknown }).scheduler,
-			() => {
-				clearTimeout(timer);
-				task();
-			},
-			{ priority: 'background' },
+			run,
+			BACKGROUND_TASK,
 		)
-		.catch(() => {});
+		.catch(ignore);
 }
 /** a body of a known length short enough to be buffered whole (FINISHED_LENGTH) */
 function shortBody(headers: Headers): boolean {
 	const length = headers.get('content-length');
 	return (
-		length !== null && /^\d+$/.test(length) && Number(length) <= FINISHED_LENGTH
+		length !== null &&
+		DIGITS_RE.test(length) &&
+		Number(length) <= FINISHED_LENGTH
 	);
 }
 
@@ -633,8 +688,7 @@ export class HttpCache {
 	/** a `Vary: *` goes into the store under another name (VARY_ALL) */
 	private static hideVaryAll(headers: Headers) {
 		const vary = headers.get('vary');
-		if (vary === null || !vary.split(',').some((name) => name.trim() === '*'))
-			return;
+		if (vary === null || !VARY_STAR_RE.test(vary)) return;
 		headers.set(VARY_ALL, vary);
 		headers.delete('vary');
 	}
@@ -686,7 +740,10 @@ export class HttpCache {
 		// no entry for this request (one that is `no-cache` and has none is
 		// still for a request that takes a stale entry)
 		const validator = hasValidator(stored.status, headers);
-		if (mismatch && !validator) return null;
+		if (mismatch && !validator) {
+			void response.body?.cancel().catch(ignore);
+			return null;
+		}
 		const part = contentRange(
 			headers.has(PART) ? `bytes ${headers.get(PART)}` : null,
 		);

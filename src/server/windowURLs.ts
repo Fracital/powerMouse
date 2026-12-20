@@ -20,6 +20,7 @@ export function addWindowRoutes(
 	directory: string,
 	read: (url: string) => string | null | undefined,
 ) {
+	if (readers.get(directory) === read) return;
 	readers.set(directory, read);
 	readerList = [...readers.values()];
 	seen.clear();
@@ -31,13 +32,18 @@ const SEEN_LIMIT = 2048;
 
 export function windowURL(url: string): URL | null {
 	if (
+		!url ||
 		readerList.length === 0 ||
 		url.startsWith('about:') ||
 		url.startsWith('blob:')
 	)
 		return null;
 	const known = seen.get(url);
-	if (known !== undefined) return known;
+	if (known !== undefined) {
+		seen.delete(url);
+		seen.set(url, known);
+		return known;
+	}
 	let real: URL | null = null;
 	for (let i = 0; i < readerList.length; i++) {
 		const found = readerList[i](url);
@@ -49,7 +55,10 @@ export function windowURL(url: string): URL | null {
 		}
 		break;
 	}
-	if (seen.size >= SEEN_LIMIT) seen.delete(seen.keys().next().value as string);
+	if (seen.size >= SEEN_LIMIT) {
+		const oldest = seen.keys().next().value;
+		if (oldest !== undefined) seen.delete(oldest);
+	}
 	seen.set(url, real);
 	return real;
 }
