@@ -21,32 +21,44 @@ export type AltSvcValue = 'clear' | { port: number; maxAge: number }[];
 const DEFAULT_MAX_AGE_S = 24 * 60 * 60;
 const BROKEN_BASE_MS = 5 * 60 * 1000;
 const BROKEN_MAX_MS = 2 * 24 * 60 * 60 * 1000;
+const DIGITS_RE = /^\d{1,5}$/;
+const UNESCAPE_RE = /\\(.)/g;
+
+function stripBrackets(s: string): string {
+	let start = 0;
+	let end = s.length;
+	if (end > 0 && s.charCodeAt(0) === 91) start = 1;
+	if (end > start && s.charCodeAt(end - 1) === 93) end--;
+	return start === 0 && end === s.length ? s : s.slice(start, end);
+}
 
 /** split on `sep` outside double quotes */
 function splitOutsideQuotes(value: string, sep: string): string[] {
 	const parts: string[] = [];
-	let current = '';
+	let start = 0;
 	let quoted = false;
 	for (let i = 0; i < value.length; i++) {
 		const c = value[i];
 		if (c === '\\' && quoted && i + 1 < value.length) {
-			current += c + value[++i];
+			i++;
 			continue;
 		}
 		if (c === '"') quoted = !quoted;
-		if (c === sep && !quoted) {
-			parts.push(current);
-			current = '';
-		} else current += c;
+		else if (c === sep && !quoted) {
+			parts.push(value.slice(start, i));
+			start = i + 1;
+		}
 	}
-	parts.push(current);
+	parts.push(value.slice(start));
 	return parts;
 }
 
 function unquote(value: string): string {
 	value = value.trim();
-	if (value.length >= 2 && value.startsWith('"') && value.endsWith('"'))
-		return value.slice(1, -1).replace(/\\(.)/g, '$1');
+	if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+		const inner = value.slice(1, -1);
+		return inner.includes('\\') ? inner.replace(UNESCAPE_RE, '$1') : inner;
+	}
 	return value;
 }
 
@@ -63,31 +75,35 @@ export function parseAltSvc(
 	originHost: string,
 ): AltSvcValue | null {
 	if (value.trim().toLowerCase() === 'clear') return 'clear';
+	const originHostNorm = stripBrackets(originHost).toLowerCase();
 	const found: { port: number; maxAge: number }[] = [];
 	for (const alternative of splitOutsideQuotes(value, ',')) {
-		const [first, ...params] = splitOutsideQuotes(alternative, ';');
+		const segments = splitOutsideQuotes(alternative, ';');
+		const first = segments[0];
 		const eq = first.indexOf('=');
 		if (eq < 0) continue;
-		let protocol: string;
-		try {
-			protocol = decodeURIComponent(first.slice(0, eq).trim());
-		} catch {
-			continue;
+		const rawProto = first.slice(0, eq).trim();
+		let protocol = rawProto;
+		if (rawProto !== 'h3' && rawProto.includes('%')) {
+			try {
+				protocol = decodeURIComponent(rawProto);
+			} catch {
+				continue;
+			}
 		}
 		if (protocol !== 'h3') continue;
 		const authority = unquote(first.slice(eq + 1));
 		const colon = authority.lastIndexOf(':');
 		if (colon < 0) continue;
-		const host = authority.slice(0, colon).replace(/^\[|\]$/g, '');
-		const port = Number(authority.slice(colon + 1));
-		if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-		if (
-			host &&
-			host.toLowerCase() !== originHost.replace(/^\[|\]$/g, '').toLowerCase()
-		)
-			continue;
+		const host = stripBrackets(authority.slice(0, colon));
+		const portStr = authority.slice(colon + 1);
+		if (!DIGITS_RE.test(portStr)) continue;
+		const port = Number(portStr);
+		if (port < 1 || port > 65535) continue;
+		if (host && host.toLowerCase() !== originHostNorm) continue;
 		let maxAge = DEFAULT_MAX_AGE_S;
-		for (const param of params) {
+		for (let j = 1; j < segments.length; j++) {
+			const param = segments[j];
 			const at = param.indexOf('=');
 			if (at < 0) continue;
 			if (param.slice(0, at).trim().toLowerCase() !== 'ma') continue;
@@ -133,7 +149,12 @@ export class AltSvcCache {
 	/** whether `origin` has an entry at all (fresh or broken), so DNS is not asked again */
 	known(origin: string): boolean {
 		const entry = this.#entries.get(origin);
-		return !!entry && entry.expires > this.#now();
+		if (!entry) return false;
+		if (entry.expires <= this.#now()) {
+			this.#entries.delete(origin);
+			return false;
+		}
+		return true;
 	}
 
 	/**
@@ -143,7 +164,10 @@ export class AltSvcCache {
 	 */
 	learn(origin: string, hostname: string, values: string[]): void {
 		if (!values.length) return;
-		const parsed = parseAltSvc(values.join(', '), hostname);
+		const parsed = parseAltSvc(
+			values.length === 1 ? values[0] : values.join(', '),
+			hostname,
+		);
 		if (parsed === 'clear') {
 			this.#entries.delete(origin);
 			return;
@@ -208,11 +232,21 @@ export class AltSvcCache {
 		brokenUntil: number | null;
 		refused: boolean;
 	}[] {
-		return [...this.#entries].map(([origin, entry]) => ({
-			origin,
-			entry,
-			brokenUntil: this.#broken.get(origin)?.until ?? null,
-			refused: this.#broken.get(origin)?.refused ?? false,
-		}));
+		const out: {
+			origin: string;
+			entry: AltService;
+			brokenUntil: number | null;
+			refused: boolean;
+		}[] = [];
+		for (const [origin, entry] of this.#entries) {
+			const broken = this.#broken.get(origin);
+			out.push({
+				origin,
+				entry,
+				brokenUntil: broken?.until ?? null,
+				refused: broken?.refused ?? false,
+			});
+		}
+		return out;
 	}
 }

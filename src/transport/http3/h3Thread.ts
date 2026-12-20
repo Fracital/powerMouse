@@ -39,6 +39,9 @@ const PING = 'ping';
 export const PING_GAP_MS = 1000;
 /** how often the worker looks for connections that ended on their own (idle timeout, a lost path) and sends their stats */
 const WATCH_MS = 250;
+const ignore = () => {};
+const EMPTY_TRANSFER: Transferable[] = [];
+const EMPTY_STATS: Record<string, number> = {};
 
 type ConnectOptions = { pem?: string; timeoutMs?: number };
 
@@ -95,9 +98,9 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 			.call('state', {
 				conn: id,
 				alive,
-				stats: alive ? entry.conn.stats() : {},
+				stats: alive ? entry.conn.stats() : EMPTY_STATS,
 			})
-			.catch(() => {});
+			.catch(ignore);
 		if (!alive) connections.delete(id);
 		if (!connections.size && watching !== null) {
 			clearInterval(watching);
@@ -113,11 +116,22 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 				module = loaded;
 			},
 			connect: async ({ host, options, port }) => {
-				if (!module) throw new Error('stomp-h3 is not loaded');
+				if (!module) {
+					port.close();
+					throw new Error('stomp-h3 is not loaded');
+				}
 				// datagrams in: pushed as they come, the reader is stomp-h3's
 				// own loop, which reads as fast as they arrive
 				let push!: ReadableStreamDefaultController<Uint8Array>;
-				let ended = false;
+				let readEnded = false;
+				let writeEnded = false;
+				let endPosted = false;
+				const maybeClosePort = () => {
+					if (readEnded && endPosted) {
+						port.onmessage = null;
+						port.close();
+					}
+				};
 				let lastRead = performance.now();
 				const readable = new ReadableStream<Uint8Array>({
 					start: (controller) => {
@@ -125,13 +139,18 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 					},
 				});
 				port.onmessage = ({ data }: MessageEvent<ArrayBuffer | string>) => {
-					if (ended) return;
+					if (readEnded) return;
 					if (data instanceof ArrayBuffer) {
 						lastRead = performance.now();
 						push.enqueue(new Uint8Array(data));
 					} else if (data === END) {
-						ended = true;
-						push.close();
+						readEnded = true;
+						try {
+							push.close();
+						} catch {
+							// stream already closed
+						}
+						maybeClosePort();
 					}
 				};
 				// datagrams out: one message each, the buffer moved. One that
@@ -145,7 +164,17 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 				const post = (buffer: ArrayBuffer) =>
 					port.postMessage(buffer, [buffer]);
 				const closeWrite = () => {
-					queueMicrotask(() => port.postMessage(END));
+					if (writeEnded) return;
+					writeEnded = true;
+					queueMicrotask(() => {
+						endPosted = true;
+						try {
+							port.postMessage(END);
+						} catch {
+							// port already closed
+						}
+						maybeClosePort();
+					});
 				};
 				const writable = new WritableStream<Uint8Array>({
 					write: (chunk) => {
@@ -169,16 +198,23 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 					close: closeWrite,
 					abort: closeWrite,
 				});
-				conn = await module.connect(host, readable, writable, options);
+				try {
+					conn = await module.connect(host, readable, writable, options);
+				} catch (error) {
+					readEnded = true;
+					closeWrite();
+					maybeClosePort();
+					throw error;
+				}
 				pings = Number(conn.pings) || 0;
 				const id = next++;
 				connections.set(id, { conn, alive: true });
 				watching ??= setInterval(() => {
-					for (const id of [...connections.keys()]) report(id, true);
+					for (const id of connections.keys()) report(id, true);
 				}, WATCH_MS);
 				return [
 					{ conn: id, handshake: conn.handshake_ms, stats: conn.stats() },
-					[],
+					EMPTY_TRANSFER,
 				];
 			},
 			request: async ({ conn: id, method, url, headers, body }) => {
@@ -204,15 +240,13 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 				if (resBody && shortLength(response.headers)) {
 					const read = await readShort(resBody);
 					if (read.whole) {
-						return [
-							{
-								status: response.status,
-								headers: response.headers,
-								body: read.whole,
-								...(encoded && { encoded: encoded.bytes }),
-							},
-							[read.whole],
-						];
+						const result: ToWorker['request'][1] = {
+							status: response.status,
+							headers: response.headers,
+							body: read.whole,
+						};
+						if (encoded) result.encoded = encoded.bytes;
+						return [result, [read.whole]];
 					}
 					resBody = read.rest;
 				}
@@ -221,7 +255,7 @@ export function serveH3(scope: DedicatedWorkerGlobalScope): void {
 					: null;
 				return [
 					{ status: response.status, headers: response.headers, body: out },
-					out ? [out.$stompBodyPort] : [],
+					out ? [out.$stompBodyPort] : EMPTY_TRANSFER,
 				];
 			},
 			close: async (id) => {
@@ -270,7 +304,7 @@ class RemoteConnection implements H3Connection {
 	}
 	close(): void {
 		this.alive = false;
-		void this.#rpc.call('close', this.#id).catch(() => {});
+		void this.#rpc.call('close', this.#id).catch(ignore);
 	}
 	async request(
 		method: string,
@@ -284,7 +318,7 @@ class RemoteConnection implements H3Connection {
 		const response = await this.#rpc.call(
 			'request',
 			{ conn: this.#id, method, url, headers, body: sent },
-			sent && isPortBody(sent) ? [sent.$stompBodyPort] : [],
+			sent && isPortBody(sent) ? [sent.$stompBodyPort] : EMPTY_TRANSFER,
 		);
 		if (!response.body)
 			return { status: response.status, headers: response.headers, body: null };
@@ -297,12 +331,13 @@ class RemoteConnection implements H3Connection {
 				},
 			});
 			const count = response.encoded;
-			return {
+			const result: H3Response = {
 				status: response.status,
 				headers: response.headers,
 				body: stream,
-				...(typeof count === 'number' && { encodedBytes: () => count }),
 			};
+			if (typeof count === 'number') result.encodedBytes = () => count;
+			return result;
 		}
 		return {
 			status: response.status,
@@ -328,9 +363,12 @@ export function remoteH3Module(
 	const key = `${workerUrl} ${moduleUrl}`;
 	let module = started.get(key);
 	if (!module) {
-		module = startWorker(moduleUrl, workerUrl);
-		module.catch(() => started.delete(key));
-		started.set(key, module);
+		const pending = startWorker(moduleUrl, workerUrl);
+		pending.catch(() => {
+			if (started.get(key) === pending) started.delete(key);
+		});
+		started.set(key, pending);
+		module = pending;
 	}
 	return module;
 }
@@ -367,7 +405,7 @@ async function startWorker(
 			reject(new Error(reason));
 		}),
 	);
-	failed.catch(() => {});
+	failed.catch(ignore);
 	try {
 		await Promise.race([rpc.call('load', moduleUrl), failed]);
 		loaded = true;
@@ -382,11 +420,23 @@ async function startWorker(
 			const writer = writable.getWriter();
 			// counted before the datagram that carries it is written
 			let pings = 0;
+			let readEnded = false;
+			let writeEnded = false;
+			const maybeClosePort = () => {
+				if (readEnded && writeEnded) {
+					port1.onmessage = null;
+					port1.close();
+				}
+			};
 			port1.onmessage = ({ data }: MessageEvent<ArrayBuffer | string>) => {
 				if (data instanceof ArrayBuffer)
-					writer.write(new Uint8Array(data)).catch(() => {});
+					writer.write(new Uint8Array(data)).catch(ignore);
 				else if (data === PING) pings++;
-				else if (data === END) writer.close().catch(() => {});
+				else if (data === END) {
+					readEnded = true;
+					writer.close().catch(ignore);
+					maybeClosePort();
+				}
 			};
 			// each datagram goes on as it is read, its buffer moved
 			const reader = readable.getReader();
@@ -394,20 +444,39 @@ async function startWorker(
 				try {
 					for (;;) {
 						const { done, value } = await reader.read();
-						if (done) break;
+						if (done || writeEnded) break;
 						const buffer = ownBuffer(value);
 						port1.postMessage(buffer, [buffer]);
 					}
 				} catch {
 					// the channel failed: it ended
 				}
-				port1.postMessage(END);
+				if (!writeEnded) {
+					writeEnded = true;
+					try {
+						port1.postMessage(END);
+					} catch {
+						// port already closed
+					}
+				}
+				maybeClosePort();
 			})();
 			// when the connection fails, the worker closes its side of the
 			// channel (END above), as stomp-h3 closes its writer in this realm
-			const opened = await rpc.call('connect', { host, options, port: port2 }, [
-				port2,
-			]);
+			let opened: ToWorker['connect'][1];
+			try {
+				opened = await rpc.call('connect', { host, options, port: port2 }, [
+					port2,
+				]);
+			} catch (error) {
+				readEnded = true;
+				writeEnded = true;
+				port1.onmessage = null;
+				port1.close();
+				reader.cancel().catch(ignore);
+				writer.close().catch(ignore);
+				throw error;
+			}
 			const conn = new RemoteConnection(
 				opened.conn,
 				opened.handshake,
