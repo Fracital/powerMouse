@@ -1,9 +1,13 @@
 import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
+import { LazyWeakMap } from '../../ownCollections';
 import type DocumentClient from '../Client';
 import CanvasTaintModule from './CanvasTaint';
 
 type Getter = (this: unknown) => unknown;
+
+const EMPTY: [] = [];
+const PROPS = ['initDataType', 'initData'] as const;
 
 /**
  * The encrypted event carries a media's init data (its key ids) only when
@@ -29,20 +33,22 @@ export default class MediaEncryptedModule extends Module<DocumentClient> {
 			'target',
 		)!.get as Getter;
 		/** the empty init data of each event that hides its own */
-		const hidden = new WeakMap<object, ArrayBuffer>();
-		const hides = (event: unknown): boolean => {
-			if (hidden.has(event as object)) return true;
+		const hidden = new LazyWeakMap<object, ArrayBuffer>();
+		const hiddenBuffer = (event: unknown): ArrayBuffer | undefined => {
+			const existing = hidden.get(event as object);
+			if (existing) return existing;
 			// (isTrusted is the event's own, and the page cannot change it)
-			if (!(event as Event).isTrusted) return false;
+			if (!(event as Event).isTrusted) return undefined;
 			// the browser fires it from the media's bytes, which may be before
 			// the element says it has any (readyState 0): the verdict is asked
 			// as for an element with data
-			if (!canvasTaint.taints(Reflect.apply(target, event, []), true))
-				return false;
-			hidden.set(event as object, new global.ArrayBuffer(0));
-			return true;
+			if (!canvasTaint.taints(Reflect.apply(target, event, EMPTY), true))
+				return undefined;
+			const empty = new global.ArrayBuffer(0);
+			hidden.set(event as object, empty);
+			return empty;
 		};
-		for (const name of ['initDataType', 'initData'] as const) {
+		for (const name of PROPS) {
 			const descriptor = Reflect.getOwnPropertyDescriptor(proto, name);
 			if (!descriptor?.get) continue;
 			Reflect.defineProperty(proto, name, {
@@ -50,8 +56,9 @@ export default class MediaEncryptedModule extends Module<DocumentClient> {
 				get: proxyModule.wrapFunction(descriptor.get, (get, that, args) => {
 					// the native getter first: it throws for anything else
 					const value = Reflect.apply(get, that, args);
-					if (!hides(that)) return value;
-					return name === 'initDataType' ? '' : hidden.get(that as object);
+					const buf = hiddenBuffer(that);
+					if (!buf) return value;
+					return name === 'initDataType' ? '' : buf;
 				}),
 			});
 		}

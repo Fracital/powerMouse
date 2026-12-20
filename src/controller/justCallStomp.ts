@@ -91,24 +91,27 @@ const ASK_MS = 2_000;
 /** how long the document a navigation leaves has for its pageswap */
 const SWAP_MS = 500;
 
+const FILENAME_STAR_RE = /filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i;
+const FILENAME_PLAIN_RE = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i;
+const UNESCAPE_RE = /\\(.)/g;
+
 /** the name a download is saved under: its Content-Disposition's, else the last part of its URL's path */
 function downloadName(disposition: string | null, url: string): string {
-	const star = /filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i.exec(
-		disposition ?? '',
-	);
-	if (star)
-		try {
-			return decodeURIComponent(star[2].trim());
-		} catch (error) {
-			// not percent-encoded as it says: the plain name, if any
-		}
-	const plain = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(
-		disposition ?? '',
-	);
-	const named = plain ? (plain[1] ?? plain[2]).trim() : '';
-	if (named) return named.replace(/\\(.)/g, '$1');
+	if (disposition) {
+		const star = FILENAME_STAR_RE.exec(disposition);
+		if (star)
+			try {
+				return decodeURIComponent(star[2].trim());
+			} catch (error) {
+				// not percent-encoded as it says: the plain name, if any
+			}
+		const plain = FILENAME_PLAIN_RE.exec(disposition);
+		const named = plain ? (plain[1] ?? plain[2]).trim() : '';
+		if (named) return named.replace(UNESCAPE_RE, '$1');
+	}
 	try {
-		const last = new URL(url).pathname.split('/').pop();
+		const { pathname } = new URL(url);
+		const last = pathname.slice(pathname.lastIndexOf('/') + 1);
 		if (last) return decodeURIComponent(last);
 	} catch (error) {
 		// no name to be had from it
@@ -158,13 +161,22 @@ const originOf = (url: string) => {
  * (`<scope>~home/<address>...`, HOMED_SEGMENT in src/server/serviceWorker.ts)
  */
 const homed = (pathname: string, prefix: string) => {
-	const scope = prefix.replace(/[^/]+\/$/, '');
-	return (
-		pathname.startsWith(`${scope}~home/`) &&
-		`${scope}${pathname.slice(scope.length + '~home/'.length)}`.startsWith(
-			prefix,
-		)
-	);
+	const scopeLen =
+		prefix.length >= 2 &&
+		prefix.charCodeAt(prefix.length - 1) === 47 &&
+		prefix.charCodeAt(prefix.length - 2) !== 47
+			? prefix.lastIndexOf('/', prefix.length - 2) + 1
+			: prefix.length;
+	if (
+		pathname.length < prefix.length + 6 ||
+		!pathname.startsWith('~home/', scopeLen)
+	)
+		return false;
+	for (let i = 0; i < scopeLen; i++)
+		if (pathname.charCodeAt(i) !== prefix.charCodeAt(i)) return false;
+	for (let i = scopeLen; i < prefix.length; i++)
+		if (pathname.charCodeAt(i + 6) !== prefix.charCodeAt(i)) return false;
+	return true;
 };
 
 export interface CalledEntry {
@@ -246,7 +258,7 @@ type Told = {
 
 /** the longest URL a message on a call's port names */
 const MAX_URL = 32_768;
-const OPS = [
+const OPS = new Set([
 	'navigate',
 	'push',
 	'replace',
@@ -256,13 +268,14 @@ const OPS = [
 	'update',
 	'traversing',
 	'swapped',
-];
+]);
 const isText = (value: unknown, limit = MAX_URL): value is string =>
 	typeof value === 'string' && value.length <= limit;
 const isScroll = (value: unknown): value is [number, number] =>
 	Array.isArray(value) &&
 	value.length === 2 &&
-	value.every((part) => Number.isFinite(part));
+	Number.isFinite(value[0]) &&
+	Number.isFinite(value[1]);
 
 /**
  * `data` as what a called document may tell (calledHooks.ts), else null:
@@ -272,38 +285,39 @@ const isScroll = (value: unknown): value is [number, number] =>
 export function toldOf(data: unknown): Told | null {
 	if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
 	const told = data as Record<string, unknown>;
-	if (!OPS.includes(told.op as string)) return null;
-	const optional = (key: string, check: (value: unknown) => boolean) =>
-		told[key] === undefined || check(told[key]);
-	const fine =
-		optional('url', (value) => isText(value)) &&
-		optional('routed', (value) => isText(value)) &&
-		optional('id', Number.isSafeInteger) &&
-		optional('delta', Number.isSafeInteger) &&
-		optional('scroll', isScroll) &&
-		optional('replace', (value) => typeof value === 'boolean') &&
-		optional('reload', (value) => typeof value === 'boolean') &&
-		optional('enctype', (value) => value === null || isText(value, 256)) &&
-		optional('policy', (value) => isText(value, 256)) &&
-		optional('key', (value) => isText(value, 64)) &&
-		optional('entryId', (value) => isText(value, 64)) &&
-		optional('req', (value) => isText(value, 64)) &&
-		optional('ok', (value) => typeof value === 'boolean') &&
-		optional(
-			'entries',
-			(value) =>
-				value === null ||
-				(Array.isArray(value) &&
-					value.length <= 65_536 &&
-					value.every(
-						(pair) =>
-							Array.isArray(pair) &&
-							pair.length === 2 &&
-							typeof pair[0] === 'string' &&
-							(typeof pair[1] === 'string' || pair[1] instanceof File),
-					)),
-		);
-	if (!fine) return null;
+	if (typeof told.op !== 'string' || !OPS.has(told.op)) return null;
+	if (
+		(told.url !== undefined && !isText(told.url)) ||
+		(told.routed !== undefined && !isText(told.routed)) ||
+		(told.id !== undefined && !Number.isSafeInteger(told.id)) ||
+		(told.delta !== undefined && !Number.isSafeInteger(told.delta)) ||
+		(told.scroll !== undefined && !isScroll(told.scroll)) ||
+		(told.replace !== undefined && typeof told.replace !== 'boolean') ||
+		(told.reload !== undefined && typeof told.reload !== 'boolean') ||
+		(told.enctype !== undefined &&
+			told.enctype !== null &&
+			!isText(told.enctype, 256)) ||
+		(told.policy !== undefined && !isText(told.policy, 256)) ||
+		(told.key !== undefined && !isText(told.key, 64)) ||
+		(told.entryId !== undefined && !isText(told.entryId, 64)) ||
+		(told.req !== undefined && !isText(told.req, 64)) ||
+		(told.ok !== undefined && typeof told.ok !== 'boolean')
+	)
+		return null;
+	if (told.entries !== undefined && told.entries !== null) {
+		const entries = told.entries;
+		if (!Array.isArray(entries) || entries.length > 65_536) return null;
+		for (let i = 0; i < entries.length; i++) {
+			const pair = entries[i];
+			if (
+				!Array.isArray(pair) ||
+				pair.length !== 2 ||
+				typeof pair[0] !== 'string' ||
+				(typeof pair[1] !== 'string' && !(pair[1] instanceof File))
+			)
+				return null;
+		}
+	}
 	if (
 		(told.op === 'navigate' && !told.reload && told.url === undefined) ||
 		((told.op === 'push' || told.op === 'replace') && told.url === undefined) ||
