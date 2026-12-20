@@ -3,6 +3,7 @@ import Module from '../../Module';
 import ProxyModule from '../../modules/Proxy';
 import { hasProxyMetric } from '../../modules/ResourceTiming';
 import { unrouteURL } from '../../modules/Unroute';
+import { LazyWeakSet } from '../../ownCollections';
 import type DocumentClient from '../Client';
 import EntryTimingModule from './EntryTiming';
 
@@ -33,6 +34,15 @@ const CROSSED = 99;
  * with the browser's)
  */
 const TRIGGER_RATE = 0.4994798;
+const NAV_ARG: unknown[] = ['navigation'];
+const EMPTY: unknown[] = [];
+const UNLOAD = ['unloadEventStart', 'unloadEventEnd'];
+const TIMING_FIELDS = [
+	'redirectStart',
+	'redirectEnd',
+	'unloadEventStart',
+	'unloadEventEnd',
+];
 
 /**
  * Navigation timing as a top-level document of the page's own origin reads
@@ -61,9 +71,11 @@ export default class NavigationTimingModule extends Module<DocumentClient> {
 		if (!nativeEntriesByType) return;
 		let entry: object | undefined;
 		try {
-			[entry] = Reflect.apply(nativeEntriesByType, client.global.performance, [
-				'navigation',
-			]) as object[];
+			[entry] = Reflect.apply(
+				nativeEntriesByType,
+				client.global.performance,
+				NAV_ARG,
+			) as object[];
 		} catch (error) {
 			// no timeline here
 		}
@@ -83,8 +95,6 @@ function navigationTiming(client: DocumentClient, entry: object) {
 	const proxyModule = client.getModule(ProxyModule)!;
 	const getter = (holder: object, name: string) =>
 		Reflect.getOwnPropertyDescriptor(holder, name)?.get;
-	const hook = timing.hookGetter.bind(timing);
-	const hookJSON = timing.hookJSON.bind(timing);
 
 	/** the worker's own redirects on the way here (null: none), and whether the site's crossed origins */
 	let hops: number | null = null;
@@ -93,10 +103,12 @@ function navigationTiming(client: DocumentClient, entry: object) {
 			for (const metric of Reflect.apply(
 				nativeServerTiming,
 				entry,
-				[],
+				EMPTY,
 			) as object[])
-				if (Reflect.apply(nativeMetricName, metric, []) === HOPS_MARKER)
-					hops = Number(Reflect.apply(nativeMetricDuration, metric, []));
+				if (Reflect.apply(nativeMetricName, metric, EMPTY) === HOPS_MARKER) {
+					hops = Number(Reflect.apply(nativeMetricDuration, metric, EMPTY));
+					break;
+				}
 	} catch (error) {
 		// not an entry with Server-Timing
 	}
@@ -110,7 +122,7 @@ function navigationTiming(client: DocumentClient, entry: object) {
 	const hadPrevious =
 		!client.nested &&
 		!!unloadStart &&
-		Reflect.apply(unloadStart, entry, []) !== 0;
+		Reflect.apply(unloadStart, entry, EMPTY) !== 0;
 	let foreign: boolean | undefined;
 	const foreignUnload = (): boolean => {
 		if (foreign !== undefined) return foreign;
@@ -129,14 +141,13 @@ function navigationTiming(client: DocumentClient, entry: object) {
 			}
 		return foreign;
 	};
-	const UNLOAD = ['unloadEventStart', 'unloadEventEnd'];
 	if (hadPrevious) {
 		for (const name of UNLOAD)
-			hook(prototype, name, (that, native) => {
+			timing.hookGetter(prototype, name, (that, native) => {
 				const time = native();
 				return foreignUnload() ? 0 : time;
 			});
-		hookJSON(prototype, (json) => {
+		timing.hookJSON(prototype, (json) => {
 			if (foreignUnload())
 				for (const name of UNLOAD) if (name in json) json[name] = 0;
 		});
@@ -144,29 +155,30 @@ function navigationTiming(client: DocumentClient, entry: object) {
 
 	// the older interfaces serialise what their getters answer
 	if (hadPrevious || hops !== null) {
-		const timing = global.PerformanceTiming?.prototype as object | undefined;
-		if (timing) {
+		const legacyTiming = global.PerformanceTiming?.prototype as
+			object | undefined;
+		if (legacyTiming) {
 			if (hadPrevious)
 				for (const name of UNLOAD)
-					hook(timing, name, (that, native) => {
+					timing.hookGetter(legacyTiming, name, (that, native) => {
 						const time = native();
 						return foreignUnload() ? 0 : time;
 					});
-			const shown = ['redirectStart', 'redirectEnd', ...UNLOAD].map(
-				(name) => [name, getter(timing, name)] as const,
+			const shown = TIMING_FIELDS.map(
+				(name) => [name, getter(legacyTiming, name)] as const,
 			);
-			hookJSON(timing, (json, that) => {
+			timing.hookJSON(legacyTiming, (json, that) => {
 				for (const [name, get] of shown)
-					if (get && name in json) json[name] = Reflect.apply(get, that, []);
+					if (get && name in json) json[name] = Reflect.apply(get, that, EMPTY);
 			});
 		}
 		const navigation = global.PerformanceNavigation?.prototype as
 			object | undefined;
 		const redirectCount = navigation && getter(navigation, 'redirectCount');
 		if (navigation && redirectCount)
-			hookJSON(navigation, (json, that) => {
+			timing.hookJSON(navigation, (json, that) => {
 				if ('redirectCount' in json)
-					json.redirectCount = Reflect.apply(redirectCount, that, []);
+					json.redirectCount = Reflect.apply(redirectCount, that, EMPTY);
 			});
 	}
 
@@ -177,7 +189,7 @@ function navigationTiming(client: DocumentClient, entry: object) {
 	if (client.nested || !getter(prototype, 'confidence')) return;
 	const drawn =
 		Math.random() < TRIGGER_RATE && Math.random() < 0.5 ? 'low' : 'high';
-	const standIns = new WeakSet<object>();
+	const standIns = new LazyWeakSet<object>();
 	let confidence: object | undefined;
 	const standIn = (): object | null => {
 		if (confidence === undefined) {
@@ -189,7 +201,7 @@ function navigationTiming(client: DocumentClient, entry: object) {
 				value: drawn,
 			};
 			for (const name of Reflect.ownKeys(answers) as string[])
-				hook(confidence, name, (that, native) =>
+				timing.hookGetter(confidence, name, (that, native) =>
 					standIns.has(that) ? answers[name] : native(),
 				);
 			const toJSON = Reflect.getOwnPropertyDescriptor(
@@ -213,8 +225,12 @@ function navigationTiming(client: DocumentClient, entry: object) {
 		standIns.add(made);
 		return made;
 	};
-	hook(prototype, 'confidence', (that, native) => native() ?? standIn());
-	hookJSON(prototype, (json) => {
+	timing.hookGetter(
+		prototype,
+		'confidence',
+		(that, native) => native() ?? standIn(),
+	);
+	timing.hookJSON(prototype, (json) => {
 		if (json.confidence !== null || !('confidence' in json)) return;
 		// (the object itself, as the browser's own serialisation has it)
 		json.confidence = standIn();

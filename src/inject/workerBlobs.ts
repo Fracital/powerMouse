@@ -1,4 +1,4 @@
-import { LazyMap } from './ownCollections';
+import { LazyMap, LazySet, LazyWeakMap } from './ownCollections';
 
 // The Blob behind each blob: URL this realm minted (the browser's form), as
 // the URL registry holds it: recorded by createObjectURL, dropped by
@@ -16,15 +16,23 @@ import { LazyMap } from './ownCollections';
 // realm held here kept the frame's whole realm for the page's life (an
 // object keeps the realm that made it). Here each URL names its minter's
 // table weakly, by a WeakRef of the bundle's own.
+const uncurry = Function.prototype.bind.bind(Function.prototype.call) as <
+	This,
+	Args extends unknown[],
+	Return,
+>(
+	fn: (this: This, ...args: Args) => Return,
+) => (target: This, ...args: Args) => Return;
 const NativeWeakRef = WeakRef;
-const weakDeref = WeakRef.prototype.deref;
 type BlobTable = LazyMap<string, Blob>;
+const tableOf = uncurry(WeakRef.prototype.deref) as (
+	ref: WeakRef<BlobTable>,
+) => BlobTable | undefined;
+const objectToString = uncurry(Object.prototype.toString);
 const minters = new LazyMap<string, WeakRef<BlobTable>>();
+const minterRefs = new LazyWeakMap<BlobTable, WeakRef<BlobTable>>();
 // URLs recorded since the entries of gone minters were last dropped
 let recorded = 0;
-
-const tableOf = (ref: WeakRef<BlobTable>) =>
-	Reflect.apply(weakDeref, ref, []) as BlobTable | undefined;
 
 /** a realm's own table of the Blobs behind the URLs it minted, for `recordBlob` */
 export function blobTable(): BlobTable {
@@ -34,11 +42,16 @@ export function blobTable(): BlobTable {
 /** `url` was minted for `blob` by the realm whose table `minter` is */
 export function recordBlob(url: string, blob: Blob, minter: BlobTable) {
 	minter.set(url, blob);
-	minters.set(url, new NativeWeakRef(minter));
+	let ref = minterRefs.get(minter);
+	if (!ref) {
+		ref = new NativeWeakRef(minter);
+		minterRefs.set(minter, ref);
+	}
+	minters.set(url, ref);
 	if (++recorded < 256) return;
 	recorded = 0;
-	for (const [key, ref] of minters.entries())
-		if (!tableOf(ref)) minters.delete(key);
+	for (const [key, entry] of minters.entries())
+		if (!tableOf(entry)) minters.delete(key);
 }
 
 /** the Blob behind `url` (the browser's form), while its minter lives and it is not revoked */
@@ -56,7 +69,7 @@ export function forgetBlob(url: string) {
 }
 
 /** every blob: URL this realm minted for the page (the browser's form), until revoked */
-export const mintedURLs = new Set<string>();
+export const mintedURLs = new LazySet<string>();
 
 /** what a worker's bootstrap posts once it has imported its private URL (released then) */
 export const WORKER_LOADED = '$stomp$workerLoaded';
@@ -66,6 +79,7 @@ export const PRIVATE_URL_MS = 60000;
 
 /** whether `value` is a Blob (or File) of any realm */
 export function isBlob(value: unknown): value is Blob {
-	const tag = Object.prototype.toString.call(value);
+	if (typeof value !== 'object' || value === null) return false;
+	const tag = objectToString(value);
 	return tag === '[object Blob]' || tag === '[object File]';
 }
