@@ -106,10 +106,11 @@ function announce(client: string, data: unknown) {
 	)
 		return;
 	const { token } = message;
-	const url = comparable(message.url);
 	// a token is announced once: a second announcement cannot replace it,
 	// nor bring a taken one back
-	if (url === null || grants.has(token) || spent.has(token)) return;
+	if (grants.has(token) || spent.has(token)) return;
+	const url = comparable(message.url);
+	if (url === null) return;
 	const now = Date.now();
 	const grant: Grant = {
 		client,
@@ -204,13 +205,13 @@ export function tellLoadClient(client: string, message: unknown): boolean {
 
 /** close the channels of clients that are gone */
 async function sweepChannels() {
-	const alive = new Set(
-		(
-			await (self as unknown as ServiceWorkerGlobalScope).clients.matchAll({
-				type: 'window',
-			})
-		).map((client) => client.id),
-	);
+	const list = await (
+		self as unknown as ServiceWorkerGlobalScope
+	).clients.matchAll({
+		type: 'window',
+	});
+	const alive = new Set<string>();
+	for (const client of list) alive.add(client.id);
 	for (const [client, port] of channels)
 		if (!alive.has(client)) {
 			port.close();
@@ -218,13 +219,16 @@ async function sweepChannels() {
 		}
 }
 
+const NONCE_ALPHABET =
+	'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const NONCE_BYTES = new Uint8Array(22);
+
 /** a nonce: 22 random characters of base64url */
 function nonce(): string {
-	const alphabet =
-		'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+	crypto.getRandomValues(NONCE_BYTES);
 	let text = '';
-	for (const byte of crypto.getRandomValues(new Uint8Array(22)))
-		text += alphabet[byte & 63];
+	for (let i = 0; i < NONCE_BYTES.length; i++)
+		text += NONCE_ALPHABET[NONCE_BYTES[i] & 63];
 	return text;
 }
 
@@ -284,8 +288,10 @@ export async function takeLoadGrant(
 	if (!grant) return null;
 	// taken, whoever asked and whatever for
 	spend(header);
+	const hash = url.indexOf('#');
+	const target = hash === -1 ? url : url.slice(0, hash);
 	return grant.client === client &&
-		grant.url === comparable(url) &&
+		(grant.url === target || grant.url === comparable(url)) &&
 		grant.expires > Date.now()
 		? grant.load
 		: null;

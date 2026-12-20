@@ -9,6 +9,19 @@ import type { DeferredParts } from '../deferredParts';
 import { baseTarget, clickedLink } from '../links';
 import { Pool } from '../pool';
 
+const EMPTY: unknown[] = [];
+const LOCATION_PARTS = [
+	'href',
+	'protocol',
+	'host',
+	'hostname',
+	'port',
+	'pathname',
+	'search',
+	'hash',
+];
+const AIMS_AWAY = /^(?:_(?:parent|top|unfencedtop)$|[^_])/i;
+
 /**
  * What an opaque origin may not touch. A document the page sandboxed
  * without allow-same-origin is natively an opaque origin, but through the
@@ -83,21 +96,11 @@ export default class SandboxModule extends Module<DocumentClient> {
 		guardGetter(global.Document.prototype, 'cookie', true);
 		guardGetter(global, 'caches');
 		const resolve = (value: unknown) => new URL(String(value), client.baseHref);
-		const LOCATION_PARTS = [
-			'href',
-			'protocol',
-			'host',
-			'hostname',
-			'port',
-			'pathname',
-			'search',
-			'hash',
-		];
 		/** the window of the proxied world whose location is `real` */
 		const windowOf = (real: unknown): typeof globalThis | null => {
 			const queue: (typeof globalThis)[] = [client.proxiedTop];
-			for (let seen = 0; queue.length && seen < 256; seen++) {
-				const context = queue.shift()!;
+			for (let head = 0; head < queue.length && head < 256; head++) {
+				const context = queue[head];
 				try {
 					if (context.location === real) return context;
 					for (let index = 0; index < context.length; index++)
@@ -118,23 +121,23 @@ export default class SandboxModule extends Module<DocumentClient> {
 		const nativeName = Reflect.getOwnPropertyDescriptor(global, 'name')?.get;
 		const nameOf = (context: unknown): string | null => {
 			try {
-				return String(Reflect.apply(nativeName!, context, []));
+				return String(Reflect.apply(nativeName!, context, EMPTY));
 			} catch (error) {
 				// a window of another real origin, or one going away
 				return null;
 			}
 		};
 		const framesOf = (root: typeof globalThis): (typeof globalThis)[] => {
-			const found: (typeof globalThis)[] = [];
-			const queue = [root];
-			while (queue.length && found.length < 256) {
-				const context = queue.shift()!;
-				found.push(context);
+			const found: (typeof globalThis)[] = [root];
+			for (let head = 0; head < found.length && head < 256; head++) {
+				const context = found[head];
 				try {
-					for (let index = 0; index < context.length; index++)
-						queue.push(
+					for (let index = 0; index < context.length; index++) {
+						if (found.length >= 256) break;
+						found.push(
 							(context as unknown as Record<number, typeof globalThis>)[index],
 						);
+					}
 				} catch (error) {
 					// a window being torn down
 				}
@@ -217,7 +220,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 				: undefined;
 			const shown = (): URL | null => {
 				try {
-					const href = String(Reflect.apply(hrefGetter!, location, []));
+					const href = String(Reflect.apply(hrefGetter!, location, EMPTY));
 					return new URL(unrouteURL(client, href) ?? href);
 				} catch (error) {
 					return null;
@@ -258,7 +261,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 						if (key === 'assign' || key === 'replace') {
 							// no URL, or one that does not parse: the stand-in hands
 							// the call to the browser, whose error the page gets
-							if (!args.length) return Reflect.apply(value, location, []);
+							if (!args.length) return Reflect.apply(value, location, EMPTY);
 							const url = String(args[0]);
 							if (!failsToParse(client, url)) {
 								if (navigate(key, url)) return undefined;
@@ -283,7 +286,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 							const url = shown();
 							if (url) return url[key as 'href'];
 						}
-						return Reflect.apply(get, location, []);
+						return Reflect.apply(get, location, EMPTY);
 					});
 				if (set)
 					descriptor.set = wrap(set, (args) => {
@@ -330,8 +333,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 		// the submit event navigates nothing and submit() throws: never the
 		// browser's own navigation, which for `_top` and `_parent` lands in
 		// this frame (the hooks made the target `_self` to the browser)
-		const aimsAway = (target: string) =>
-			/^(?:_(?:parent|top|unfencedtop)$|[^_])/i.test(target);
+		const aimsAway = (target: string) => AIMS_AWAY.test(target);
 		const nativeAssign = global.location.assign;
 		const onClick = (event: MouseEvent) => {
 			if (event.defaultPrevented) return;
@@ -399,15 +401,16 @@ export default class SandboxModule extends Module<DocumentClient> {
 		// and the user's is not (the browser runs microtasks after each of
 		// its listeners)
 		let requesting = false;
-		let clicking: Event | null = null;
+		let untrustedClicks = 0;
+		const clearUntrusted = () => {
+			untrustedClicks--;
+		};
+		const CLEAR_ARGS: unknown[] = [clearUntrusted];
 		const nativeQueueMicrotask = global.queueMicrotask;
 		const onClickCapture = (event: Event) => {
-			clicking = event;
-			Reflect.apply(nativeQueueMicrotask, global, [
-				() => {
-					if (clicking === event) clicking = null;
-				},
-			]);
+			if (event.isTrusted) return;
+			untrustedClicks++;
+			Reflect.apply(nativeQueueMicrotask, global, CLEAR_ARGS);
 		};
 		const nativeRequestSubmit = global.HTMLFormElement.prototype.requestSubmit;
 		if (nativeRequestSubmit)
@@ -427,10 +430,7 @@ export default class SandboxModule extends Module<DocumentClient> {
 			if (event.defaultPrevented) return;
 			const form = event.target;
 			if (!(form instanceof global.HTMLFormElement)) return;
-			const user =
-				event.isTrusted &&
-				!requesting &&
-				!(clicking !== null && !(clicking as Event).isTrusted);
+			const user = event.isTrusted && !requesting && !untrustedClicks;
 			let took = true;
 			try {
 				took = submitAimed(form, event.submitter, user);
