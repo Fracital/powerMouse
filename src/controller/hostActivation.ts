@@ -1,6 +1,30 @@
 /** what the host's input walks the frames for at most, in a burst of input */
 const WALK_GAP = 100;
 
+const IGNORED_KEYS = new Set([
+	'Escape',
+	'Shift',
+	'Control',
+	'Alt',
+	'Meta',
+	'AltGraph',
+	'CapsLock',
+	'Fn',
+]);
+
+const INPUT_EVENTS = [
+	'keydown',
+	'mousedown',
+	'pointerdown',
+	'pointerup',
+	'touchend',
+] as const;
+
+const LISTENER_OPTIONS: AddEventListenerOptions = {
+	capture: true,
+	passive: true,
+};
+
 /**
  * The host page's own input (its address bar, its buttons, its keys). In
  * same-origin mode every proxied document is of the host's origin, so
@@ -18,12 +42,7 @@ export function watchHostInput(name: string, also?: (now: number) => void) {
 		if (!event.isTrusted) return;
 		const type = event.type;
 		// the keys and pointers that activate (as the inject's Navigate module)
-		if (
-			type === 'keydown' &&
-			/^(Escape|Shift|Control|Alt|Meta|AltGraph|CapsLock|Fn)$/.test(
-				(event as KeyboardEvent).key,
-			)
-		)
+		if (type === 'keydown' && IGNORED_KEYS.has((event as KeyboardEvent).key))
 			return;
 		if (
 			(type === 'pointerdown' &&
@@ -37,14 +56,8 @@ export function watchHostInput(name: string, also?: (now: number) => void) {
 		markHostInput(window, name, now);
 		also?.(now);
 	};
-	for (const type of [
-		'keydown',
-		'mousedown',
-		'pointerdown',
-		'pointerup',
-		'touchend',
-	])
-		window.addEventListener(type, tell, true);
+	for (const type of INPUT_EVENTS)
+		window.addEventListener(type, tell, LISTENER_OPTIONS);
 }
 
 /**
@@ -78,10 +91,19 @@ export function markHostInput(root: Window, name: string, now: number) {
 			if (child) visit(child);
 		}
 	};
-	for (let index = 0; index < root.length; index++) {
-		const child = (root as unknown as Record<number, Window | undefined>)[
-			index
-		];
+	let rootLength = 0;
+	try {
+		rootLength = root.length;
+	} catch (error) {
+		// closing or another origin
+	}
+	for (let index = 0; index < rootLength && budget > 0; index++) {
+		let child: Window | undefined;
+		try {
+			child = (root as unknown as Record<number, Window | undefined>)[index];
+		} catch (error) {
+			// gone meanwhile
+		}
 		if (child && child !== window) visit(child);
 	}
 }

@@ -14,6 +14,10 @@ import {
 
 /** where this origin keeps the name of a profile's service worker (profileWorker) */
 const WORKER_KEY = 'stomp-profile-worker';
+const WORKER_NAME_RE = /^[a-z0-9]{8,32}$/;
+const STORAGE_AREAS = ['localStorage', 'sessionStorage'] as const;
+const returnTrue = () => true;
+const returnFalse = () => false;
 
 /**
  * The query of `profile`'s service worker script: its profile and, for a
@@ -30,10 +34,11 @@ export function profileWorker(profile: string): string {
 	if (!profile) return '';
 	let name = '';
 	try {
-		name = localStorage.getItem(profileStoreName(WORKER_KEY, profile)) ?? '';
-		if (!/^[a-z0-9]{8,32}$/.test(name)) {
+		const key = profileStoreName(WORKER_KEY, profile);
+		name = localStorage.getItem(key) ?? '';
+		if (!WORKER_NAME_RE.test(name)) {
 			name = randomName();
-			localStorage.setItem(profileStoreName(WORKER_KEY, profile), name);
+			localStorage.setItem(key, name);
 		}
 	} catch {
 		// no storage: a worker of its own for every registration
@@ -42,10 +47,12 @@ export function profileWorker(profile: string): string {
 	return `?${new URLSearchParams({ profile, worker: name })}`;
 }
 
-const randomName = () =>
-	Array.from(crypto.getRandomValues(new Uint8Array(10)), (byte) =>
-		(byte % 36).toString(36),
-	).join('');
+function randomName(): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(10));
+	let out = '';
+	for (let i = 0; i < bytes.length; i++) out += (bytes[i] % 36).toString(36);
+	return out;
+}
 
 /** the service worker script of `profile` in `scope` */
 export function serviceWorkerScript(
@@ -90,15 +97,18 @@ function deleteDatabase(name: string): Promise<boolean> {
 		// a connection that does not close on the deletion's versionchange
 		// (a realm of another build) holds it: it completes once that realm
 		// goes, which is not waited for past DELETE_WAIT_MS
-		const timer = setTimeout(() => resolve(false), DELETE_WAIT_MS);
-		request.onsuccess = () => {
+		let settled = false;
+		const finish = (ok: boolean) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
-			resolve(true);
+			request.onsuccess = null;
+			request.onerror = null;
+			resolve(ok);
 		};
-		request.onerror = () => {
-			clearTimeout(timer);
-			resolve(false);
-		};
+		const timer = setTimeout(() => finish(false), DELETE_WAIT_MS);
+		request.onsuccess = () => finish(true);
+		request.onerror = () => finish(false);
 	});
 }
 
@@ -136,35 +146,54 @@ async function forgetLegacyDirectories(
 ): Promise<number> {
 	const entries = await new Promise<FileSystemEntry[]>((resolve) => {
 		const all: FileSystemEntry[] = [];
-		const reader = root.createReader();
-		const next = () =>
-			reader.readEntries(
-				(batch) => {
-					if (!batch.length) return resolve(all);
-					all.push(...batch);
-					next();
-				},
-				() => resolve(all),
-			);
+		let reader: FileSystemDirectoryReader;
+		try {
+			reader = root.createReader();
+		} catch (error) {
+			return resolve(all);
+		}
+		const next = () => {
+			try {
+				reader.readEntries(
+					(batch) => {
+						if (!batch.length) return resolve(all);
+						for (let i = 0; i < batch.length; i++) all.push(batch[i]);
+						next();
+					},
+					() => resolve(all),
+				);
+			} catch (error) {
+				resolve(all);
+			}
+		};
 		next();
 	});
-	let removed = 0;
+	const suffix = `-${id}`;
+	const removals: Promise<number>[] = [];
 	for (const entry of entries)
 		if (
 			entry.isDirectory &&
 			entry.name.startsWith('site-') &&
-			entry.name.endsWith(`-${id}`)
+			entry.name.endsWith(suffix)
 		)
-			removed += await new Promise<number>((resolve) =>
-				(
-					entry as FileSystemDirectoryEntry & {
-						removeRecursively(done: () => void, failed: () => void): void;
+			removals.push(
+				new Promise<number>((resolve) => {
+					try {
+						(
+							entry as FileSystemDirectoryEntry & {
+								removeRecursively(done: () => void, failed: () => void): void;
+							}
+						).removeRecursively(
+							() => resolve(1),
+							() => resolve(0),
+						);
+					} catch (error) {
+						resolve(0);
 					}
-				).removeRecursively(
-					() => resolve(1),
-					() => resolve(0),
-				),
+				}),
 			);
+	let removed = 0;
+	for (const count of await Promise.all(removals)) removed += count;
 	return removed;
 }
 
@@ -206,30 +235,36 @@ export async function forgetProfile(
 			} catch (error) {
 				// a worker that names no valid profile is no profile's
 			}
-			if (of === id && (await registration.unregister().catch(() => false)))
+			if (of === id && (await registration.unregister().catch(returnFalse)))
 				result.registrations++;
 		}
 	} catch (error) {
 		// no service workers here
 	}
 	try {
-		const names = ((await indexedDB.databases?.()) ?? [])
-			.map((info) => info.name ?? '')
-			.filter(ours);
-		for (const name of names)
-			if (await deleteDatabase(name)) result.databases++;
-			else result.left.push(name);
+		const names: string[] = [];
+		for (const info of (await indexedDB.databases?.()) ?? [])
+			if (info.name && ours(info.name)) names.push(info.name);
+		const deleted = await Promise.all(names.map(deleteDatabase));
+		for (let i = 0; i < names.length; i++)
+			if (deleted[i]) result.databases++;
+			else result.left.push(names[i]);
 	} catch (error) {
 		// indexedDB.databases() is not available, or storage is blocked
 	}
 	try {
-		for (const name of (await caches.keys()).filter(ours))
-			if (await caches.delete(name)) result.caches++;
-			else result.left.push(name);
+		const names: string[] = [];
+		for (const name of await caches.keys()) if (ours(name)) names.push(name);
+		const deleted = await Promise.all(
+			names.map((name) => caches.delete(name).catch(returnFalse)),
+		);
+		for (let i = 0; i < names.length; i++)
+			if (deleted[i]) result.caches++;
+			else result.left.push(names[i]);
 	} catch (error) {
 		// Cache Storage is not available, or storage is blocked
 	}
-	for (const area of ['localStorage', 'sessionStorage'] as const)
+	for (const area of STORAGE_AREAS)
 		try {
 			const storage = globalThis[area];
 			const keys: string[] = [];
@@ -257,17 +292,20 @@ export async function forgetProfile(
 			}
 			if (ours(decoded)) names.push(name);
 		}
-		for (const name of names)
-			try {
-				await root.removeEntry(name, { recursive: true });
-				result.directories++;
-			} catch (error) {
-				result.left.push(name);
-			}
+		const deleted = await Promise.all(
+			names.map((name) =>
+				root
+					.removeEntry(name, { recursive: true })
+					.then(returnTrue, returnFalse),
+			),
+		);
+		for (let i = 0; i < names.length; i++)
+			if (deleted[i]) result.directories++;
+			else result.left.push(names[i]);
 	} catch (error) {
 		// no origin private file system here
 	}
-	for (const type of [0, 1]) {
+	for (let type = 0; type <= 1; type++) {
 		const root = await legacyRoot(type);
 		if (root) result.directories += await forgetLegacyDirectories(root, id);
 	}
