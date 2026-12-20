@@ -408,7 +408,9 @@ export function parseCookie(
 	// the transport hands them over a byte a character
 	let bytes = false;
 	if (source === 'http') {
-		header = header.split(/[\r\n]/, 1)[0].replaceAll('\0', ' ');
+		if (header.includes('\r') || header.includes('\n'))
+			header = header.split(/[\r\n]/, 1)[0];
+		if (header.includes('\0')) header = header.replaceAll('\0', ' ');
 		if (/[\x80-\xff]/.test(header)) {
 			const text = utf8Text(header);
 			if (text === null) bytes = true;
@@ -421,16 +423,22 @@ export function parseCookie(
 		bytes ? text.length : encoder.encode(text).length;
 	// an oversize attribute is skipped as if it were absent, so an earlier
 	// Path or Domain of the same name still counts
-	const [pair, ...attributes] = header.split(';');
-	header = [
-		pair,
-		...attributes.filter((attribute) => {
-			const eq = attribute.indexOf('=');
-			return (
-				eq < 0 || size(attribute.slice(eq + 1).trim()) <= MAX_ATTRIBUTE_BYTES
-			);
-		}),
-	].join(';');
+	const semi = header.indexOf(';');
+	if (
+		semi !== -1 &&
+		(header.length - semi - 1) * (bytes ? 1 : 3) > MAX_ATTRIBUTE_BYTES
+	) {
+		const [pair, ...attributes] = header.split(';');
+		header = [
+			pair,
+			...attributes.filter((attribute) => {
+				const eq = attribute.indexOf('=');
+				return (
+					eq < 0 || size(attribute.slice(eq + 1).trim()) <= MAX_ATTRIBUTE_BYTES
+				);
+			}),
+		].join(';');
+	}
 	// one Set-Cookie value (or one document.cookie write) is one cookie: a
 	// comma belongs to the value, it does not start another cookie
 	const parsed = parseSetCookie(header);

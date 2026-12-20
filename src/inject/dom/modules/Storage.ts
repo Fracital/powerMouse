@@ -105,8 +105,14 @@ export default class StorageModule extends Module<DocumentClient> {
 		// Storage Access handle's area is `<directory>#<key>`, the site's
 		// first-party store (the handle's `area` below); a window's is the
 		// directory
-		const dirOf = (area: string) => area.split('#')[0];
-		const keyOf = (area: string) => area.split('#')[1] ?? client.storageKey;
+		const dirOf = (area: string) => {
+			const cut = area.indexOf('#');
+			return cut === -1 ? area : area.slice(0, cut);
+		};
+		const keyOf = (area: string) => {
+			const cut = area.indexOf('#');
+			return cut === -1 ? client.storageKey : area.slice(cut + 1);
+		};
 		// this document, so it never hears its own changes
 		const sender = Math.random().toString(36).slice(2);
 		const here = () => client.url.toString();
