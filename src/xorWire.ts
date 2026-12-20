@@ -79,6 +79,13 @@ export function bytesOf(text: string): Uint8Array {
 
 /** ASCII bytes as a string */
 export function asciiText(bytes: Uint8Array): string {
+	if (bytes.length === 0) return '';
+	if (bytes.length <= 8192)
+		return Reflect.apply(
+			String.fromCharCode,
+			null,
+			bytes as unknown as number[],
+		);
 	let text = '';
 	// (an argument list has a limit; a URL is rarely past the first piece)
 	for (let at = 0; at < bytes.length; at += 8192)
@@ -119,10 +126,21 @@ export function textOf(bytes: Uint8Array): string | null {
 
 /** `bytes` XORed in place with the stream of the key `a`, `b` from its first byte */
 function mask(bytes: Uint8Array, a: number, b: number): Uint8Array {
-	let word = 0;
-	for (let at = 0; at < bytes.length; at++) {
-		if ((at & 3) === 0) word = streamWord(a, b, at >>> 2);
-		bytes[at] ^= word >>> (8 * (at & 3));
+	const len = bytes.length;
+	const full = len & ~3;
+	let at = 0;
+	for (let j = 0; at < full; at += 4, j++) {
+		const word = streamWord(a, b, j);
+		bytes[at] ^= word;
+		bytes[at + 1] ^= word >>> 8;
+		bytes[at + 2] ^= word >>> 16;
+		bytes[at + 3] ^= word >>> 24;
+	}
+	if (at < len) {
+		const word = streamWord(a, b, at >>> 2);
+		bytes[at] ^= word;
+		if (at + 1 < len) bytes[at + 1] ^= word >>> 8;
+		if (at + 2 < len) bytes[at + 2] ^= word >>> 16;
 	}
 	return bytes;
 }
@@ -165,26 +183,35 @@ export function unbase64(text: string): Uint8Array | null {
 	// every character's six bits are OR-ed here: one outside the alphabet
 	// leaves a bit above them set
 	let seen = 0;
-	const six = (at: number): number => {
-		const code = text.charCodeAt(at);
-		const value = code < 128 ? SIX[code] : 0xff;
-		seen |= value;
-		return value & 63;
-	};
 	let written = 0;
 	let at = 0;
 	for (; at < whole; at += 4) {
-		const bits =
-			(six(at) << 18) | (six(at + 1) << 12) | (six(at + 2) << 6) | six(at + 3);
+		const c0 = text.charCodeAt(at);
+		const c1 = text.charCodeAt(at + 1);
+		const c2 = text.charCodeAt(at + 2);
+		const c3 = text.charCodeAt(at + 3);
+		const v0 = c0 < 128 ? SIX[c0] : 0xff;
+		const v1 = c1 < 128 ? SIX[c1] : 0xff;
+		const v2 = c2 < 128 ? SIX[c2] : 0xff;
+		const v3 = c3 < 128 ? SIX[c3] : 0xff;
+		seen |= v0 | v1 | v2 | v3;
+		const bits = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
 		bytes[written++] = bits >> 16;
 		bytes[written++] = bits >> 8;
 		bytes[written++] = bits;
 	}
 	if (rest) {
-		const bits =
-			(six(at) << 18) |
-			(six(at + 1) << 12) |
-			(rest === 3 ? six(at + 2) << 6 : 0);
+		const c0 = text.charCodeAt(at);
+		const c1 = text.charCodeAt(at + 1);
+		const v0 = c0 < 128 ? SIX[c0] : 0xff;
+		const v1 = c1 < 128 ? SIX[c1] : 0xff;
+		let v2 = 0;
+		if (rest === 3) {
+			const c2 = text.charCodeAt(at + 2);
+			v2 = c2 < 128 ? SIX[c2] : 0xff;
+		}
+		seen |= v0 | v1 | v2;
+		const bits = (v0 << 18) | (v1 << 12) | (v2 << 6);
 		if (bits & (rest === 3 ? 0xff : 0xffff)) return null;
 		bytes[written] = bits >> 16;
 		if (rest === 3) bytes[written + 1] = bits >> 8;
@@ -217,9 +244,11 @@ export function keyHalves(key: string): [number, number] {
 	];
 }
 
+const VALID_KEY_RE = /^[0-9a-f]{16}$/;
+
 /** whether `key` is a key of this wire: 16 lower-case hex digits */
 export function validKey(key: unknown): key is string {
-	return typeof key === 'string' && /^[0-9a-f]{16}$/.test(key);
+	return typeof key === 'string' && VALID_KEY_RE.test(key);
 }
 
 /** a new key, from the platform's random source */

@@ -154,13 +154,36 @@ export type PackedStyle = string | (string | [start: number, end: number])[];
 /** below this many characters a style's rewrite goes whole */
 const PACKED_STYLE = 16 * 1024;
 
+/** whether `a[aStart..aStart+len]` equals `b[bStart..bStart+len]` */
+function equalsRange(
+	a: string,
+	aStart: number,
+	b: string,
+	bStart: number,
+	len: number,
+): boolean {
+	for (let k = 0; k < len; k++) {
+		if (a.charCodeAt(aStart + k) !== b.charCodeAt(bStart + k)) return false;
+	}
+	return true;
+}
+
 /** the rewrite `packed` stands for, of the style `source` */
 export function unpackStyle(source: string, packed: PackedStyle): string {
 	if (typeof packed === 'string') return packed;
+	if (
+		packed.length === 1 &&
+		typeof packed[0] !== 'string' &&
+		packed[0][0] === 0 &&
+		packed[0][1] === source.length
+	)
+		return source;
 	let text = '';
-	for (const piece of packed)
+	for (let i = 0; i < packed.length; i++) {
+		const piece = packed[i]!;
 		text +=
 			typeof piece === 'string' ? piece : source.slice(piece[0], piece[1]);
+	}
 	return text;
 }
 
@@ -171,6 +194,7 @@ export function unpackStyle(source: string, packed: PackedStyle): string {
  */
 export function packStyle(source: string, output: string): PackedStyle {
 	if (output.length < PACKED_STYLE) return output;
+	if (source === output) return [[0, source.length]];
 	const pieces: (string | [number, number])[] = [];
 	let kept = 0;
 	let i = 0;
@@ -179,7 +203,7 @@ export function packStyle(source: string, output: string): PackedStyle {
 		const a = source.indexOf('}', i) + 1 || source.length;
 		const b = output.indexOf('}', j) + 1 || output.length;
 		const last = pieces[pieces.length - 1];
-		if (a - i === b - j && output.startsWith(source.slice(i, a), j)) {
+		if (a - i === b - j && equalsRange(source, i, output, j, a - i)) {
 			kept += a - i;
 			if (typeof last === 'object' && last[1] === i) last[1] = a;
 			else pieces.push([i, a]);
@@ -234,6 +258,7 @@ const attribute = (attributes: string, name: string): string | null => {
 
 /** a script's kind from its start tag's attributes, as scriptKind decides it from the element */
 function kindOf(attributes: string): 'c' | 'm' | null {
+	if (!attributes || !attributes.trim()) return 'c';
 	let type = attribute(attributes, 'type');
 	if (type === null) {
 		const language = attribute(attributes, 'language');
@@ -247,6 +272,7 @@ function kindOf(attributes: string): 'c' | 'm' | null {
 
 const SCRIPT = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi;
 const STYLE = /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi;
+const BASE_HREF_RE = /<base\b[^>]*\shref\s*=/i;
 /** past this much inline text the rest is left to the page */
 const LIMIT = 16 * 1024 * 1024;
 
@@ -254,8 +280,7 @@ const LIMIT = 16 * 1024 * 1024;
  * Whether the markup sets a base URL: the client rewrites against it, and
  * the worker does not know it, so such a document is left to the client
  */
-export const hasBase = (markup: string) =>
-	/<base\b[^>]*\shref\s*=/i.test(markup);
+export const hasBase = (markup: string) => BASE_HREF_RE.test(markup);
 
 /** where an element's text stands in `markup`: before its end tag, the last `</` of the match */
 const textRange = (
