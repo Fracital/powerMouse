@@ -39,27 +39,34 @@ export const ECH_KEPT = 1000;
 let opened: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
 	if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-	return (opened ??= new Promise<IDBDatabase | null>((resolve) => {
+	if (opened) return opened;
+	let failed = false;
+	const promise = new Promise<IDBDatabase | null>((resolve) => {
 		try {
 			const request = indexedDB.open(storeName(DB), 1);
 			request.onupgradeneeded = () => request.result.createObjectStore(STORE);
 			request.onsuccess = () => {
-				closeOnDelete(request.result, () => (opened = null));
+				closeOnDelete(request.result, reset);
 				resolve(request.result);
 			};
 			request.onerror = () => {
-				opened = null;
+				reset();
 				resolve(null);
 			};
 			request.onblocked = () => {
-				opened = null;
+				reset();
 				resolve(null);
 			};
 		} catch {
-			opened = null;
+			failed = true;
 			resolve(null);
 		}
-	}));
+	});
+	function reset() {
+		if (opened === promise) opened = null;
+	}
+	if (!failed) opened = promise;
+	return promise;
 }
 
 /** settles when `request` does (undefined on an error) */
@@ -82,7 +89,8 @@ async function load(): Promise<EchCacheEntry[]> {
 		if (!keys || !values) return [];
 		const now = Date.now();
 		const fresh: EchCacheEntry[] = [];
-		keys.forEach((key, at) => {
+		for (let at = 0; at < keys.length; at++) {
+			const key = keys[at];
 			const value = values[at] as {
 				ech?: unknown;
 				until?: unknown;
@@ -96,7 +104,7 @@ async function load(): Promise<EchCacheEntry[]> {
 				value.until <= now
 			) {
 				store.delete(key);
-				return;
+				continue;
 			}
 			const answer = value.answer;
 			fresh.push(
@@ -104,10 +112,11 @@ async function load(): Promise<EchCacheEntry[]> {
 					? { key, ech, until: value.until, answer }
 					: { key, ech, until: value.until },
 			);
-		});
+		}
 		if (fresh.length > ECH_KEPT) {
 			fresh.sort((a, b) => b.until - a.until);
-			for (const { key } of fresh.splice(ECH_KEPT)) store.delete(key);
+			for (let i = ECH_KEPT; i < fresh.length; i++) store.delete(fresh[i].key);
+			fresh.length = ECH_KEPT;
 		}
 		return fresh;
 	} catch {
@@ -134,8 +143,9 @@ function flushPuts() {
 		try {
 			const store = database.transaction(STORE, 'readwrite').objectStore(STORE);
 			const now = Date.now();
-			for (const [key, value] of batch) {
-				if (value.until > now) store.put(value, key);
+			for (let i = 0; i < batch.length; i++) {
+				const entry = batch[i];
+				if (entry[1].until > now) store.put(entry[1], entry[0]);
 			}
 		} catch {
 			opened = null;
@@ -151,14 +161,13 @@ function put({ key, ech, until, answer }: EchCacheEntry) {
 		const oldest = pendingPuts.keys().next().value;
 		if (oldest !== undefined) pendingPuts.delete(oldest);
 	}
-	pendingPuts.set(key, {
-		ech: ech ? new Uint8Array(ech) : null,
-		until,
-		// (a copy: epoxy keeps its own)
-		...(answer === undefined
-			? {}
-			: { answer: answer ? answer.slice(0) : null }),
-	});
+	const copiedEch = ech ? new Uint8Array(ech) : null;
+	// (a copy: epoxy keeps its own)
+	const record =
+		answer === undefined
+			? { ech: copiedEch, until }
+			: { ech: copiedEch, until, answer: answer ? answer.slice(0) : null };
+	pendingPuts.set(key, record);
 	if (flushTimer === null) {
 		flushTimer = setTimeout(flushPuts, PUT_FLUSH_MS);
 	}
@@ -182,6 +191,7 @@ function clear() {
 }
 
 let watching = false;
+const ECH_CACHE: EchCache = { load, put };
 
 /** this realm's store, for EpoxyTransport's `ech_cache` */
 export function echCache(): EchCache {
@@ -192,7 +202,7 @@ export function echCache(): EchCache {
 			globalThis.navigator as Navigator & { connection?: EventTarget }
 		)?.connection?.addEventListener?.('change', clear);
 	}
-	return { load, put };
+	return ECH_CACHE;
 }
 
 /**
@@ -202,10 +212,12 @@ export function echCache(): EchCache {
  * is made)
  */
 export function withEchCache(options: unknown[]): unknown[] {
-	const [first, ...rest] = options;
-	const own = first as { ech_dns?: unknown; ech_cache?: unknown } | undefined;
+	const own = options[0] as
+		{ ech_dns?: unknown; ech_cache?: unknown } | undefined;
 	if (typeof own?.ech_dns !== 'string' || own.ech_cache !== undefined)
 		return options;
 	if (typeof indexedDB === 'undefined') return options;
-	return [{ ...own, ech_cache: echCache() }, ...rest];
+	const out = options.slice();
+	out[0] = { ...own, ech_cache: echCache() };
+	return out;
 }
