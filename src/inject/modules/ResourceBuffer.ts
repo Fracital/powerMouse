@@ -45,6 +45,9 @@ const MAX_SIZE = 0xffffffff;
  * buffer's own task (see `full`)
  */
 const OWN_ENTRIES = 2000;
+const EMPTY: object[] = [];
+const RESOURCE_ARG: unknown[] = ['resource'];
+const OBSERVE_RESOURCE: unknown[] = [{ type: 'resource' }];
 
 /**
  * A page's resource timing buffer holds the page's entries only. The
@@ -81,7 +84,7 @@ export default class ResourceBufferModule extends Module<Client> {
 	 * Brings the count up to now and returns the page's entries that are
 	 * in its buffer though the browser's task has not taken them in yet
 	 */
-	read: () => object[] = () => [];
+	read: () => object[] = () => EMPTY;
 	/**
 	 * Starts the accounting; `pageEntry` says whether the page may see an
 	 * entry. Called once, by the module that filters the page's reads,
@@ -153,9 +156,11 @@ export default class ResourceBufferModule extends Module<Client> {
 		const recount = () => {
 			held = 0;
 			own = 0;
-			for (const entry of Reflect.apply(nativeEntriesByType, performance, [
-				'resource',
-			]) as object[]) {
+			for (const entry of Reflect.apply(
+				nativeEntriesByType,
+				performance,
+				RESOURCE_ARG,
+			) as object[]) {
 				held++;
 				if (pageEntry(entry)) own++;
 			}
@@ -178,6 +183,9 @@ export default class ResourceBufferModule extends Module<Client> {
 		const arrived = (entries: object[]) => {
 			let grew = false;
 			const before = own;
+			let counted = false;
+			let ahead = 0;
+			let hasLate = false;
 			for (const entry of entries) {
 				const page = pageEntry(entry);
 				// (while any waits the browser's task is due, and every arrival
@@ -188,16 +196,21 @@ export default class ResourceBufferModule extends Module<Client> {
 					else grew = true;
 					continue;
 				}
-				let ahead = 0;
-				let late = false;
-				for (const waiting of queued)
-					if (waiting.page) {
-						ahead++;
-						late ||= waiting.late;
-					}
-				late = page && (late || size - own - ahead <= 0);
+				if (!counted) {
+					counted = true;
+					for (const waiting of queued)
+						if (waiting.page) {
+							ahead++;
+							hasLate ||= waiting.late;
+						}
+				}
+				const late = page && (hasLate || size - own - ahead <= 0);
 				if (!late) this.notThePages++;
 				queued.push({ entry, page, late });
+				if (page) {
+					ahead++;
+					if (late) hasLate = true;
+				}
 			}
 			if (queued.length) return;
 			// the page's buffer has just filled: the next entry is the one
@@ -207,32 +220,47 @@ export default class ResourceBufferModule extends Module<Client> {
 			if (grew || filled) settle();
 		};
 		/** an observer's entries in the order they came (its list is by start time) */
-		const byArrival = (entries: object[]) =>
-			nativeResponseEnd && entries.length > 1
-				? entries
-						.map((entry) => ({
-							entry,
-							end: Reflect.apply(nativeResponseEnd, entry, []) as number,
-						}))
-						.sort((a, b) => a.end - b.end)
-						.map(({ entry }) => entry)
-				: entries;
+		const byArrival = (entries: object[]) => {
+			if (!nativeResponseEnd || entries.length <= 1) return entries;
+			let sorted = true;
+			let prev = Reflect.apply(nativeResponseEnd, entries[0], EMPTY) as number;
+			for (let i = 1; i < entries.length; i++) {
+				const end = Reflect.apply(
+					nativeResponseEnd,
+					entries[i],
+					EMPTY,
+				) as number;
+				if (end < prev) {
+					sorted = false;
+					break;
+				}
+				prev = end;
+			}
+			if (sorted) return entries;
+			return entries
+				.map((entry) => ({
+					entry,
+					end: Reflect.apply(nativeResponseEnd, entry, EMPTY) as number,
+				}))
+				.sort((a, b) => a.end - b.end)
+				.map(({ entry }) => entry);
+		};
 		const dispatching = () =>
-			event !== null && Reflect.apply(nativePhase, event, []) !== 0;
+			event !== null && Reflect.apply(nativePhase, event, EMPTY) !== 0;
 		let observer: PerformanceObserver | undefined;
 		const sync = () => {
 			if (event && !dispatching()) afterEvent();
 			if (observer)
-				arrived(Reflect.apply(nativeTakeRecords, observer, []) as object[]);
+				arrived(Reflect.apply(nativeTakeRecords, observer, EMPTY) as object[]);
 		};
 		try {
 			observer = new Observer((list: object) => {
 				if (event && !dispatching()) afterEvent();
 				arrived(
-					byArrival(Reflect.apply(nativeListEntries, list, []) as object[]),
+					byArrival(Reflect.apply(nativeListEntries, list, EMPTY) as object[]),
 				);
 			}) as PerformanceObserver;
-			Reflect.apply(nativeObserve, observer, [{ type: 'resource' }]);
+			Reflect.apply(nativeObserve, observer, OBSERVE_RESOURCE);
 		} catch (error) {
 			// no resource timing here: nothing to account for
 			return;
@@ -252,7 +280,7 @@ export default class ResourceBufferModule extends Module<Client> {
 			for (const waiting of queued) if (waiting.page) pages++;
 			const left = room();
 			if (left === 0 && pages > 0) return;
-			Reflect.apply(nativeStop, fired, []);
+			Reflect.apply(nativeStop, fired, EMPTY);
 			// every entry that waits, when the page's all have room (the size
 			// that leaves is the settled one); else up to the last of the
 			// page's that has, and the task's next round is the page's event
@@ -273,7 +301,7 @@ export default class ResourceBufferModule extends Module<Client> {
 			sync();
 			// (inside the page's handler nothing that waits is in the buffer
 			// yet, natively either)
-			if (!queued.length || event) return [];
+			if (!queued.length || event) return EMPTY;
 			const waiting: object[] = [];
 			let left = room();
 			for (const { entry, page } of queued) {
