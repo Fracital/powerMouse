@@ -78,6 +78,8 @@ const IDLE_MS = 300 * 1000;
 /** ms since the epoch, comparable across the worker's realm and this one */
 const now = () => performance.timeOrigin + performance.now();
 
+const NOOP = () => {};
+
 interface Waiting {
 	group: Group;
 	urgency: number;
@@ -149,21 +151,26 @@ export function fieldsOf(url: URL, headers: RawHeaders): PoolFields {
 		credentials: 'credentialed',
 		urgency: 1,
 		id: '',
-		asked: now(),
+		asked: 0,
 		image: false,
 	};
 	if (Array.isArray(headers))
 		for (const [name, value] of headers) {
-			const lower = name.toLowerCase();
-			if (lower === REQUEST_QUEUE) {
+			if (name.charCodeAt(0) !== 36) continue;
+			if (name === REQUEST_QUEUE || name.toLowerCase() === REQUEST_QUEUE) {
 				const [u, c, named, at, kind] = value.split(' ');
 				fields.urgency = Number(u) || 0;
 				fields.credentials = c ?? fields.credentials;
 				fields.id = named ?? '';
 				fields.asked = Number(at) || fields.asked;
 				fields.image = kind === 'image';
-			} else if (lower === NETWORK_PARTITION) fields.partition = value;
+			} else if (
+				name === NETWORK_PARTITION ||
+				name.toLowerCase() === NETWORK_PARTITION
+			)
+				fields.partition = value;
 		}
+	if (!fields.asked) fields.asked = now();
 	return fields;
 }
 
@@ -223,8 +230,8 @@ export function untilDone(
 
 /** the HTTP connections of one transport, or of every realm the host serves, as Chrome's socket pool keeps them */
 export class SocketPool {
-	/** the transport whose pool it is, for the verbose log's lines */
-	#transport: ProxyTransport | null;
+	/** the verbose log's line of this pool's transport */
+	#logLine: ((line: PoolLine) => void) | undefined;
 	/** by realm, then group */
 	#groups = new Map<string, Group>();
 	/** learned H2/H3 multiplexing by origin, shared across credential modes and realms */
@@ -240,7 +247,7 @@ export class SocketPool {
 	#flying = new Map<string, () => void>();
 
 	constructor(transport: ProxyTransport | null = null) {
-		this.#transport = transport;
+		this.#logLine = lineOf(transport);
 	}
 
 	/**
@@ -250,17 +257,25 @@ export class SocketPool {
 	 * one of urgency 1, a fetch's). `waits` hears the worker's name for an
 	 * image's request that has to wait.
 	 */
-	async take(
+	take(
 		url: URL,
 		headers: RawHeaders,
 		waits?: (id: string) => void,
 	): Promise<Ticket> {
-		return this.ticketOf(await this.hold(fieldsOf(url, headers), waits));
+		return this.takeFields(fieldsOf(url, headers), waits);
+	}
+
+	/** wait for a connection for the request `fields` names */
+	async takeFields(
+		fields: PoolFields,
+		waits?: (id: string) => void,
+	): Promise<Ticket> {
+		return this.ticketOf(await this.hold(fields, waits));
 	}
 
 	/** a Ticket of what `held` holds, for a response of this pool's transport */
 	ticketOf(held: Held): Ticket {
-		return heldTicket(held, lineOf(this.#transport));
+		return heldTicket(held, this.#logLine);
 	}
 
 	/**
@@ -588,11 +603,14 @@ class HostedPool {
 	/** origins this realm's transport already confirmed as HTTP/2 or HTTP/3 */
 	#multiplexed = new Set<string>();
 	#early = new Set<string>();
+	#line: ((line: PoolLine) => void) | undefined;
 
 	constructor(
 		readonly local: SocketPool,
 		readonly transport: ProxyTransport,
-	) {}
+	) {
+		this.#line = lineOf(transport);
+	}
 
 	async take(
 		url: URL,
@@ -611,11 +629,11 @@ class HostedPool {
 						this.#multiplexed.delete(fields.origin);
 					return response;
 				},
-				failed: () => {},
+				failed: NOOP,
 			};
 		}
 		const host = poolHost();
-		if (!host) return this.local.take(url, headers, waits);
+		if (!host) return this.local.takeFields(fields, waits);
 		let held: Held | null;
 		try {
 			held = await host.hold(fields, waits);
@@ -623,7 +641,7 @@ class HostedPool {
 			if ((error as Error)?.message === CANCELLED) throw new QueuedCancel();
 			held = null;
 		}
-		if (!held) return this.local.take(url, headers, waits);
+		if (!held) return this.local.takeFields(fields, waits);
 		const origin = fields.origin;
 		const wrapped: Held = {
 			counted: held.counted,
@@ -641,7 +659,7 @@ class HostedPool {
 			},
 			release: () => held.release(),
 		};
-		return heldTicket(wrapped, lineOf(this.transport));
+		return heldTicket(wrapped, this.#line);
 	}
 
 	/** (a request is in one of the two, the other keeps the word for a while and drops it) */

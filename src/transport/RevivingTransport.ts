@@ -260,26 +260,35 @@ export default class RevivingTransport implements ProxyTransport {
 		headers: RawHeaders,
 		signal: AbortSignal | undefined,
 	): Promise<TransferrableResponse> {
+		const noBody = body === null || body === undefined;
 		// a stream body may be read already; nothing else is consumed by trying
-		const resendable = !(body instanceof ReadableStream);
+		const resendable = noBody || !(body instanceof ReadableStream);
 		const replayable =
-			REPLAYABLE.has(method.toUpperCase()) &&
-			(body === null || body === undefined);
+			noBody &&
+			(REPLAYABLE.has(method) || REPLAYABLE.has(method.toUpperCase()));
 		/** asked once, at the first refused stream: the destination is unreachable */
 		let unreachable: Promise<boolean> | null = null;
 		for (let attempt = 1; ; attempt++) {
-			const generation = await this.#live();
+			let generation = this.#generation;
+			if (this.#lost === generation) {
+				await this.revive(generation);
+				generation = this.#generation;
+			}
+			this.#served = true;
 			const pending = this.base.request(remote, method, body, headers, signal);
 			let waiting: Waiting | null = null;
-			const superseded = replayable
-				? new Promise<typeof SUPERSEDED>((resolve) => {
-						waiting = { generation, supersede: () => resolve(SUPERSEDED) };
-						this.#waiting.add(waiting);
-					})
-				: null;
 			try {
-				const result = superseded
-					? await Promise.race([pending, superseded])
+				const result = replayable
+					? await new Promise<TransferrableResponse | typeof SUPERSEDED>(
+							(resolve, reject) => {
+								waiting = {
+									generation,
+									supersede: () => resolve(SUPERSEDED),
+								};
+								this.#waiting.add(waiting);
+								pending.then(resolve, reject);
+							},
+						)
 					: await pending;
 				if (result !== SUPERSEDED) return result;
 				// an answer that comes after all is not wanted
