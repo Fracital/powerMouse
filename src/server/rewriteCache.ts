@@ -49,6 +49,10 @@ const SIZE = 'x-stomp-size';
  * and eviction leaves it be.
  */
 const GENERATION = '__generation';
+const KEY_PREFIX = 'https://rewrite-cache.invalid/';
+const MARKER_URL = KEY_PREFIX + GENERATION;
+const HEX = '0123456789abcdef';
+const ignore = () => {};
 /** the header a served entry (matchServed) keeps the key of its output in */
 const DIGEST = 'x-stomp-digest';
 /** the header a served entry keeps a digest of the partition it was made for in */
@@ -69,7 +73,7 @@ export class RewriteCache {
 		}));
 	}
 	#request(key: string) {
-		return new Request(`https://rewrite-cache.invalid/${key}`);
+		return new Request(KEY_PREFIX + key);
 	}
 	/** puts not finished yet, by key: a match for one of them waits for it */
 	#pending = new Map<string, Promise<void>>();
@@ -92,28 +96,30 @@ export class RewriteCache {
 		bytes.set(bodyDigest, head.length);
 		const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
 		let hex = '';
-		for (const byte of digest) hex += byte.toString(16).padStart(2, '0');
+		for (let i = 0; i < digest.length; i++) {
+			const b = digest[i];
+			hex += HEX[b >> 4] + HEX[b & 15];
+		}
 		return hex;
 	}
 	/** true when the store has no cached script entries yet (at most __generation) */
 	async isEmpty(): Promise<boolean> {
 		if (this.#pending.size > 0 || this.#recent.size > 0) return false;
-		const marker = this.#request(GENERATION).url;
 		if (this.#index)
 			return (
 				this.#index.size === 0 ||
-				(this.#index.size === 1 && this.#index.has(marker))
+				(this.#index.size === 1 && this.#index.has(MARKER_URL))
 			);
 		if (this.#keys)
 			return (
 				this.#keys.size === 0 ||
-				(this.#keys.size === 1 && this.#keys.has(marker))
+				(this.#keys.size === 1 && this.#keys.has(MARKER_URL))
 			);
 		try {
 			const store = await this.#open();
 			if (!store) return false;
 			const keys = await this.#loadKeys(store);
-			return keys.size === 0 || (keys.size === 1 && keys.has(marker));
+			return keys.size === 0 || (keys.size === 1 && keys.has(MARKER_URL));
 		} catch {
 			return false;
 		}
@@ -124,11 +130,13 @@ export class RewriteCache {
 	 */
 	async match(key: string): Promise<Blob | null> {
 		try {
-			await this.#pending.get(key);
-			if (await this.#absent(this.#request(key).url)) return null;
+			const pending = this.#pending.get(key);
+			if (pending) await pending;
+			const url = KEY_PREFIX + key;
+			if (this.#absent(url)) return null;
 			const store = await this.#open();
 			if (!store) return null;
-			const response = await store.match(this.#request(key));
+			const response = await store.match(url);
 			return response ? await response.blob() : null;
 		} catch (error) {
 			return null;
@@ -162,8 +170,9 @@ export class RewriteCache {
 	 */
 	async matchServed(url: string, key: string): Promise<Response | null> {
 		try {
-			await this.#pending.get(url);
-			if (await this.#absent(url)) return null;
+			const pending = this.#pending.get(url);
+			if (pending) await pending;
+			if (this.#absent(url)) return null;
 			const store = await this.#open();
 			if (!store) return null;
 			const response = await store.match(url);
@@ -208,9 +217,7 @@ export class RewriteCache {
 			try {
 				const store = await this.#open();
 				const old =
-					!store || (await this.#absent(url))
-						? undefined
-						: await store.match(url);
+					!store || this.#absent(url) ? undefined : await store.match(url);
 				const oldKey = old?.headers.get(DIGEST);
 				if (
 					old &&
@@ -242,13 +249,13 @@ export class RewriteCache {
 				}),
 				size,
 			);
-			await this.#delete(this.#request(key).url);
+			await this.#delete(KEY_PREFIX + key);
 		});
 	}
 	#track(id: string, put: () => Promise<void>): Promise<void> {
 		// a put that fails keeps nothing, and is nobody's error
 		const done: Promise<void> = put()
-			.catch(() => {})
+			.catch(ignore)
 			.finally(() => {
 				if (this.#pending.get(id) === done) this.#pending.delete(id);
 			});
@@ -278,17 +285,18 @@ export class RewriteCache {
 	#recentBytes = 0;
 	#evicting?: Promise<void>;
 	#epoch = 0;
-	async #absent(url: string): Promise<boolean> {
+	#absent(url: string): boolean {
 		if (!this.#index) {
 			if (this.#recent.has(url)) return false;
 			if (!this.#keys) {
 				if (!this.#keysLoading)
 					void this.#open()
 						.then((store) => (store ? this.#loadKeys(store) : undefined))
-						.catch(() => {});
+						.catch(ignore);
 				return false;
 			}
 			if (this.#keys.has(url)) return false;
+			if (url.startsWith(KEY_PREFIX)) return true;
 			try {
 				const href = new URL(url).href;
 				return !this.#keys.has(href) && !this.#recent.has(href);
@@ -297,6 +305,7 @@ export class RewriteCache {
 			}
 		}
 		if (this.#index.has(url)) return false;
+		if (url.startsWith(KEY_PREFIX)) return true;
 		// (the index has the URL as the store's Request serialized it)
 		try {
 			return !this.#index.has(new URL(url).href);
@@ -310,7 +319,8 @@ export class RewriteCache {
 		const epoch = this.#epoch;
 		return (this.#keysLoading = (async () => {
 			const keys = await store.keys();
-			const set = new Set(keys.map((k) => k.url));
+			const set = new Set<string>();
+			for (let i = 0; i < keys.length; i++) set.add(keys[i].url);
 			for (const url of this.#recent.keys()) set.add(url);
 			if (this.#epoch === epoch && !this.#index) {
 				this.#keys = set;
@@ -374,15 +384,14 @@ export class RewriteCache {
 			try {
 				const sizes = this.#index ?? (await this.#loadSizes(store));
 				if (this.#epoch !== epoch) return;
-				const marker = this.#request(GENERATION).url;
 				for (const [url, kept] of sizes) {
 					if (this.#epoch !== epoch) return;
 					if (sizes.size <= LIMIT && this.#total <= TOTAL_LIMIT) break;
-					if (url === keepUrl || url === marker) continue;
+					if (url === keepUrl || url === MARKER_URL) continue;
 					sizes.delete(url);
 					this.#keys?.delete(url);
 					this.#total -= kept;
-					await store.delete(url).catch(() => {});
+					await store.delete(url).catch(ignore);
 				}
 			} catch {
 				// background eviction never throws unhandled rejections
@@ -440,16 +449,15 @@ export class RewriteCache {
 			const store = existingStore ?? (await this.#open());
 			if (!store) return;
 			const sizes = existingSizes ?? (await this.#loadSizes(store));
-			const marker = this.#request(GENERATION).url;
 			const toDrop = Math.max(1, Math.ceil(sizes.size / 2));
 			let dropped = 0;
-			for (const [url, kept] of [...sizes]) {
+			for (const [url, kept] of sizes) {
 				if (dropped >= toDrop) break;
-				if (url === marker) continue;
+				if (url === MARKER_URL) continue;
 				sizes.delete(url);
 				this.#keys?.delete(url);
 				this.#total -= kept;
-				await store.delete(url).catch(() => {});
+				await store.delete(url).catch(ignore);
 				dropped++;
 			}
 		} catch {
@@ -526,7 +534,7 @@ export class RewriteCache {
 		this.#total = 0;
 		this.#evicting = undefined;
 		if (typeof caches !== 'undefined') {
-			await caches.delete(storeName(STORE)).catch(() => {});
+			await caches.delete(storeName(STORE)).catch(ignore);
 		}
 	}
 }
