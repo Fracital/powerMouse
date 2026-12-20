@@ -13,6 +13,8 @@ type Wrap = (
 	handler: (target: any, that: unknown, args: unknown[]) => unknown,
 ) => any;
 
+const EMPTY: [] = [];
+
 export function pictureWindows(
 	realm: Record<string, any>,
 	wrap: Wrap,
@@ -24,31 +26,32 @@ export function pictureWindows(
 			try {
 				inject(context as typeof globalThis);
 				const client = (context as Record<string, any>)[clientName];
-				if (!client.applied) client.apply();
+				if (client && !client.applied) client.apply();
 			} catch (error) {
 				// gone already, or not this page's
 			}
 		return context;
 	};
-	const proto = realm.DocumentPictureInPicture.prototype as Record<
-		string,
-		Function
-	>;
+	const proto = realm.DocumentPictureInPicture?.prototype as
+		Record<string, Function> | undefined;
+	if (!proto) return;
 	if (typeof proto.requestWindow === 'function')
 		proto.requestWindow = wrap(
 			proto.requestWindow,
 			async (target, that, args) =>
 				adopt(await Reflect.apply(target, that, args)),
 		);
-	for (const owner of [proto, realm.DocumentPictureInPictureEvent?.prototype]) {
-		if (!owner) continue;
+	const hookWindow = (owner: object | undefined) => {
+		if (!owner) return;
 		const descriptor = Reflect.getOwnPropertyDescriptor(owner, 'window');
 		if (descriptor?.get)
 			Reflect.defineProperty(owner, 'window', {
 				...descriptor,
 				get: wrap(descriptor.get, (target, that) =>
-					adopt(Reflect.apply(target, that, [])),
+					adopt(Reflect.apply(target, that, EMPTY)),
 				),
 			});
-	}
+	};
+	hookWindow(proto);
+	hookWindow(realm.DocumentPictureInPictureEvent?.prototype);
 }

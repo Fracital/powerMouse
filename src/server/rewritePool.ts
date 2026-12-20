@@ -19,6 +19,9 @@ import {
 	RewriteBound,
 	type EngineBuild,
 	type RewriteBytesLazy,
+	type RewriteBytesRequest,
+	type RewriteCSSRequest,
+	type RewriteRequest,
 } from '../rewriteMessages';
 import { routeScopeList } from '../routeURL';
 import type StompURL from '../StompURL';
@@ -39,6 +42,9 @@ interface Member {
 
 /** how long the blocker's engine may take in a worker before the service worker compiles it itself */
 const ENGINE_BUILD_WAIT_MS = 60_000;
+const INLINE_FALLBACK_MAX_BYTES = 16 * 1024;
+const APART_SOURCE: ScriptSource = { apart: true };
+const HANDLER_SOURCE: ScriptSource = { apart: true, text: null };
 
 export class RewritePool {
 	#members: Member[];
@@ -75,7 +81,7 @@ export class RewritePool {
 	}
 	/** whether any worker can take a script now */
 	get live(): boolean {
-		return this.#members.some((member) => member.alive && member.ready);
+		return this.#hasAlive();
 	}
 	/** callers waiting for the first worker to report REWRITE_READY */
 	#readyWaiters = new Set<(ready: boolean) => void>();
@@ -91,8 +97,7 @@ export class RewritePool {
 	 */
 	waitReady(ms = 250): Promise<boolean> {
 		if (this.live) return Promise.resolve(true);
-		if (ms <= 0 || !this.#members.some((member) => member.alive))
-			return Promise.resolve(false);
+		if (ms <= 0 || !this.#hasAnyAlive()) return Promise.resolve(false);
 		return new Promise<boolean>((resolve) => {
 			let settled = false;
 			const finish = (ready: boolean) => {
@@ -111,19 +116,23 @@ export class RewritePool {
 		member.alive = false;
 		member.rpc.abort(`rewrite worker ${reason}`);
 		member.port.close();
-		if (
-			this.#readyWaiters.size &&
-			!this.#members.some((candidate) => candidate.alive)
-		)
+		if (this.#readyWaiters.size && !this.#hasAnyAlive())
 			this.#settleReadyWaiters(false);
+		if (this.#queue.length && !this.#hasAlive()) this.#drainQueue();
 	}
 	/** queued jobs when all workers are busy, dispatched Shortest-Job-First */
 	#queue: { size: number; wake: () => void }[] = [];
+	#drainQueue() {
+		const queued = this.#queue;
+		this.#queue = [];
+		for (let i = 0; i < queued.length; i++) queued[i].wake();
+	}
 	/** let every worker go (the controller was replaced or closed) */
 	close() {
-		for (const member of this.#members) this.#drop(member, 'released');
+		for (let i = 0; i < this.#members.length; i++)
+			this.#drop(this.#members[i], 'released');
 		this.#settleReadyWaiters(false);
-		while (this.#queue.length) this.#queue.shift()!.wake();
+		this.#drainQueue();
 	}
 	/**
 	 * The worker with the least script in hand, then the fewest scripts: a
@@ -132,7 +141,8 @@ export class RewritePool {
 	 */
 	#pick(): Member | undefined {
 		let member: Member | undefined;
-		for (const candidate of this.#members)
+		for (let i = 0; i < this.#members.length; i++) {
+			const candidate = this.#members[i];
 			if (
 				candidate.alive &&
 				candidate.ready &&
@@ -141,19 +151,30 @@ export class RewritePool {
 					(candidate.load === member.load && candidate.busy < member.busy))
 			)
 				member = candidate;
+		}
 		return member;
 	}
 	/** an idle worker, or undefined when every alive ready worker is busy */
 	#pickIdle(): Member | undefined {
-		for (const candidate of this.#members)
+		for (let i = 0; i < this.#members.length; i++) {
+			const candidate = this.#members[i];
 			if (candidate.alive && candidate.ready && candidate.busy === 0)
 				return candidate;
+		}
 		return undefined;
 	}
 	/** whether at least one alive, ready worker exists in the pool */
 	#hasAlive(): boolean {
-		for (const candidate of this.#members)
+		for (let i = 0; i < this.#members.length; i++) {
+			const candidate = this.#members[i];
 			if (candidate.alive && candidate.ready) return true;
+		}
+		return false;
+	}
+	/** whether at least one alive worker exists in the pool (ready or still starting) */
+	#hasAnyAlive(): boolean {
+		for (let i = 0; i < this.#members.length; i++)
+			if (this.#members[i].alive) return true;
 		return false;
 	}
 	#wakeNext() {
@@ -162,7 +183,10 @@ export class RewritePool {
 		let best = 0;
 		for (let i = 1; i < this.#queue.length; i++)
 			if (this.#queue[i].size < this.#queue[best].size) best = i;
-		const [next] = this.#queue.splice(best, 1);
+		const next = this.#queue[best];
+		const last = this.#queue.length - 1;
+		if (best !== last) this.#queue[best] = this.#queue[last];
+		this.#queue.length = last;
 		next.wake();
 	}
 	/**
@@ -187,7 +211,8 @@ export class RewritePool {
 			// Small external scripts/styles (<= 16 KB) take < 1 ms in WASM; fall back
 			// to the SW thread immediately instead of waiting ~150-200 ms behind
 			// large bundles.
-			if (size > 0 && size <= 16 * 1024 && wait === undefined) return null;
+			if (size > 0 && size <= INLINE_FALLBACK_MAX_BYTES && wait === undefined)
+				return null;
 			await new Promise<void>((wake) => {
 				this.#queue.push({ size, wake });
 			});
@@ -219,7 +244,7 @@ export class RewritePool {
 			clearTimeout(timer);
 			member.busy--;
 			member.load -= size;
-			this.#wakeNext();
+			if (member.alive && member.ready && member.busy === 0) this.#wakeNext();
 		}
 	}
 	async #rewriteOne(
@@ -231,22 +256,20 @@ export class RewritePool {
 		preamble?: string,
 		told?: RewrittenBy,
 	): Promise<string | null> {
-		const answer = await this.#call(
-			'rewrite',
-			{
-				script,
-				url: url.toString(),
-				directory: url.directory,
-				codecKey: url.codec.key,
-				config,
-				type,
-				scopes: routeScopeList(),
-				...(url.mark === undefined ? {} : { mark: url.mark }),
-				...(source === undefined ? {} : { source }),
-				...(preamble ? { preamble } : {}),
-			},
-			script.length,
-		);
+		if (!this.#hasAlive()) return null;
+		const request: RewriteRequest = {
+			script,
+			url: url.toString(),
+			directory: url.directory,
+			codecKey: url.codec.key,
+			config,
+			type,
+			scopes: routeScopeList(),
+		};
+		if (url.mark !== undefined) request.mark = url.mark;
+		if (source !== undefined) request.source = source;
+		if (preamble) request.preamble = preamble;
+		const answer = await this.#call('rewrite', request, script.length);
 		// the worker says the wasm module rewrote it (the only backend)
 		if (answer === null || typeof answer === 'string') return answer;
 		if (told) {
@@ -276,28 +299,25 @@ export class RewritePool {
 		// a tiny <= 16 KB script will run inline on the SW thread immediately.
 		if (
 			!this.#hasAlive() ||
-			(!this.#pickIdle() && body.size > 0 && body.size <= 16 * 1024)
+			(!this.#pickIdle() &&
+				body.size > 0 &&
+				body.size <= INLINE_FALLBACK_MAX_BYTES)
 		)
 			return Promise.resolve(null);
 		const bytes = body.handOver();
-		return this.#call(
-			'rewriteBytes',
-			{
-				bytes,
-				url: url.toString(),
-				directory: url.directory,
-				codecKey: url.codec.key,
-				config,
-				type,
-				scopes: routeScopeList(),
-				...(url.mark === undefined ? {} : { mark: url.mark }),
-				...(preamble ? { preamble } : {}),
-				...(omitHolder ? { omitHolder: true } : {}),
-			},
-			body.size,
-			undefined,
-			[bytes],
-		);
+		const request: RewriteBytesRequest = {
+			bytes,
+			url: url.toString(),
+			directory: url.directory,
+			codecKey: url.codec.key,
+			config,
+			type,
+			scopes: routeScopeList(),
+		};
+		if (url.mark !== undefined) request.mark = url.mark;
+		if (preamble) request.preamble = preamble;
+		if (omitHolder) request.omitHolder = true;
+		return this.#call('rewriteBytes', request, body.size, undefined, [bytes]);
 	}
 	/**
 	 * The content blocker's engine compiled by the worker with the least in
@@ -309,7 +329,10 @@ export class RewritePool {
 	async buildEngine(
 		build: EngineBuild,
 	): Promise<Uint8Array<ArrayBuffer> | null> {
-		const size = build.lists.reduce((sum, list) => sum + list.text.length, 0);
+		if (!this.#hasAlive()) return null;
+		let size = 0;
+		for (let i = 0; i < build.lists.length; i++)
+			size += build.lists[i].text.length;
 		const engine = await this.#call(
 			'buildEngine',
 			build,
@@ -337,7 +360,7 @@ export class RewritePool {
 			url,
 			config,
 			type,
-			{ apart: true },
+			APART_SOURCE,
 			preamble,
 			told,
 		);
@@ -359,22 +382,20 @@ export class RewritePool {
 		access: string,
 		told?: RewrittenBy,
 	): Promise<PackedRewrite | null> {
-		const answer = await this.#call(
-			'rewrite',
-			{
-				script,
-				url: url.toString(),
-				directory: url.directory,
-				codecKey: url.codec.key,
-				config,
-				type,
-				scopes: routeScopeList(),
-				...(url.mark === undefined ? {} : { mark: url.mark }),
-				source: { apart: true },
-				pack: access,
-			},
-			script.length,
-		);
+		if (!this.#hasAlive()) return null;
+		const request: RewriteRequest = {
+			script,
+			url: url.toString(),
+			directory: url.directory,
+			codecKey: url.codec.key,
+			config,
+			type,
+			scopes: routeScopeList(),
+			source: APART_SOURCE,
+			pack: access,
+		};
+		if (url.mark !== undefined) request.mark = url.mark;
+		const answer = await this.#call('rewrite', request, script.length);
 		// (unpacked: the rewrite is the script as written, or a worker of an
 		// older bundle made it without the preamble it was not sent; the page
 		// rewrites it then)
@@ -405,7 +426,7 @@ export class RewritePool {
 			url,
 			config,
 			'generic',
-			{ apart: true, text: null },
+			HANDLER_SOURCE,
 			preamble,
 			told,
 		);
@@ -415,19 +436,23 @@ export class RewritePool {
 		url: StompURL,
 		config: Config,
 	): Promise<{ output: string; by?: 'wasm' } | null> {
-		return this.#call(
-			'rewriteCSS',
-			{
-				css,
-				url: url.toString(),
-				directory: url.directory,
-				codecKey: url.codec.key,
-				config,
-				scopes: routeScopeList(),
-				...(url.mark ? { mark: url.mark } : {}),
-			},
-			css.length,
-		);
+		if (
+			!this.#hasAlive() ||
+			(!this.#pickIdle() &&
+				css.length > 0 &&
+				css.length <= INLINE_FALLBACK_MAX_BYTES)
+		)
+			return null;
+		const request: RewriteCSSRequest = {
+			css,
+			url: url.toString(),
+			directory: url.directory,
+			codecKey: url.codec.key,
+			config,
+			scopes: routeScopeList(),
+		};
+		if (url.mark) request.mark = url.mark;
+		return this.#call('rewriteCSS', request, css.length);
 	}
 	/**
 	 * The script rewritten by a worker, or null when the caller must rewrite
