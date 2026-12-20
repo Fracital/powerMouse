@@ -37,11 +37,35 @@ const MAX_QUERY = 200;
 /** an answer past this is no list of completions */
 const MAX_BYTES = 256 * 1024;
 const REDIRECTS = 3;
+const WS_RE = /\s+/g;
+const CHARSET_RE = /charset=["']?([\w-]+)/i;
+const XSSI_RE = /^\)\]\}'[^\n]*\n?/;
+const ONCE = { once: true } as const;
+const NO_OPTIONS: SuggestOptions = {};
+
+let utf8Decoder: TextDecoder | undefined;
+const utf8 = () => (utf8Decoder ??= new TextDecoder());
+
+const isRedirect = (status: number) =>
+	status === 301 ||
+	status === 302 ||
+	status === 303 ||
+	status === 307 ||
+	status === 308;
+
+function headerOf(headers: RawHeaders, lowerName: string): string | undefined {
+	if (!Array.isArray(headers)) return undefined;
+	for (let i = 0; i < headers.length; i++) {
+		const entry = headers[i];
+		if (entry[0].toLowerCase() === lowerName) return entry[1];
+	}
+	return undefined;
+}
 
 const web = (url: URL) => url.protocol === 'https:' || url.protocol === 'http:';
 
 const fold = (text: string) =>
-	text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+	text.normalize('NFKC').toLowerCase().replace(WS_RE, ' ').trim();
 
 /**
  * The completions in an OpenSearch answer (`[query, [completion, ...]]`,
@@ -54,16 +78,24 @@ export function parseSuggestions(
 	limit = 8,
 ): string[] {
 	if (!Array.isArray(json)) return [];
-	const items = Array.isArray(json[1])
-		? (json[1] as unknown[])
-		: json.every(
-					(entry) =>
-						entry !== null &&
-						typeof entry === 'object' &&
-						typeof (entry as { phrase?: unknown }).phrase === 'string',
-			  )
-			? (json as unknown[])
-			: null;
+	let items: unknown[] | null;
+	if (Array.isArray(json[1])) {
+		items = json[1] as unknown[];
+	} else {
+		let allPhrases = true;
+		for (let i = 0; i < json.length; i++) {
+			const entry = json[i];
+			if (
+				entry === null ||
+				typeof entry !== 'object' ||
+				typeof (entry as { phrase?: unknown }).phrase !== 'string'
+			) {
+				allPhrases = false;
+				break;
+			}
+		}
+		items = allPhrases ? (json as unknown[]) : null;
+	}
 	if (!items) return [];
 	const typed = fold(query);
 	const seen = new Set<string>();
@@ -75,9 +107,10 @@ export function parseSuggestions(
 				: typeof (item as { phrase?: unknown })?.phrase === 'string'
 					? (item as { phrase: string }).phrase
 					: '';
-		const trimmed = text.replace(/\s+/g, ' ').trim();
+		const trimmed = text.replace(WS_RE, ' ').trim();
+		if (!trimmed) continue;
 		const key = fold(trimmed);
-		if (!trimmed || key === typed || seen.has(key)) continue;
+		if (key === typed || seen.has(key)) continue;
 		seen.add(key);
 		out.push(trimmed);
 		if (out.length >= limit) break;
@@ -104,18 +137,19 @@ async function bodyText(
 	body: unknown,
 	headers: RawHeaders,
 ): Promise<string | null> {
-	const type =
-		(Array.isArray(headers) ? headers : []).find(
-			([name]) => name.toLowerCase() === 'content-type',
-		)?.[1] ?? '';
 	const bytes = await new Response(body as BodyInit | null).arrayBuffer();
 	if (bytes.byteLength > MAX_BYTES) return null;
-	const charset = /charset=["']?([\w-]+)/i.exec(type)?.[1] ?? 'utf-8';
+	const type = headerOf(headers, 'content-type') ?? '';
+	const charset = CHARSET_RE.exec(type)?.[1]?.toLowerCase() ?? 'utf-8';
 	let decoder: TextDecoder;
-	try {
-		decoder = new TextDecoder(charset);
-	} catch {
-		decoder = new TextDecoder();
+	if (charset === 'utf-8' || charset === 'utf8') {
+		decoder = utf8();
+	} else {
+		try {
+			decoder = new TextDecoder(charset);
+		} catch {
+			decoder = utf8();
+		}
 	}
 	return decoder.decode(bytes);
 }
@@ -129,7 +163,7 @@ export function untilAborted<T>(
 	if (signal.aborted) return Promise.reject(signal.reason);
 	return new Promise<T>((resolve, reject) => {
 		const abort = () => reject(signal.reason);
-		signal.addEventListener('abort', abort, { once: true });
+		signal.addEventListener('abort', abort, ONCE);
 		promise
 			.then(resolve, reject)
 			.finally(() => signal.removeEventListener('abort', abort));
@@ -145,10 +179,10 @@ export function untilAborted<T>(
 export function suggestThrough(
 	transport: ProxyTransport,
 	text: string,
-	options: SuggestOptions = {},
+	options: SuggestOptions = NO_OPTIONS,
 	userAgent?: string,
 ): Promise<string[]> {
-	const query = String(text).replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY);
+	const query = String(text).replace(WS_RE, ' ').trim().slice(0, MAX_QUERY);
 	if (!query) return Promise.resolve([]);
 	let url = suggestUrl(query, options);
 	const languages = acceptLanguage(navigator.languages);
@@ -160,10 +194,8 @@ export function suggestThrough(
 		// (src/server/headerOrder.ts CHROME_ACCEPT_ENCODING; a transport that
 		// decodes less sends what it decodes, fitHeaders)
 		['Accept-Encoding', 'gzip, deflate, br, zstd'],
-		...(languages
-			? ([['Accept-Language', languages]] as [string, string][])
-			: []),
 	];
+	if (languages) fields.push(['Accept-Language', languages]);
 	// a transport of this page is called as it is: the one served from the
 	// transport worker fits the fields there (serveTransport)
 	const sent =
@@ -179,10 +211,8 @@ export function suggestThrough(
 				sent,
 				options.signal,
 			);
-			if ([301, 302, 303, 307, 308].includes(response.status)) {
-				const location = response.headers.find(
-					([name]) => name.toLowerCase() === 'location',
-				)?.[1];
+			if (isRedirect(response.status)) {
+				const location = headerOf(response.headers, 'location');
 				const next = location && hop < REDIRECTS && URL.parse(location, url);
 				if (next && web(next)) {
 					url = next;
@@ -198,7 +228,9 @@ export function suggestThrough(
 			let json: unknown;
 			try {
 				// Google's answer may open with an XSSI guard
-				json = JSON.parse(body.replace(/^\)\]\}'[^\n]*\n?/, ''));
+				json = JSON.parse(
+					body.startsWith(")]}'") ? body.replace(XSSI_RE, '') : body,
+				);
 			} catch {
 				return [];
 			}

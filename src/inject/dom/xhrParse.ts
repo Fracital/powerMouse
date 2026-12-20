@@ -42,6 +42,11 @@ export type ResponseParser = (
 	done: (document: Document | null) => void,
 ) => void;
 
+const EMPTY: [] = [];
+const CHARSET_TOKEN_RE = /^[\w.:-]+$/;
+const DOCUMENT_TYPE_ARG: [string] = ['document'];
+const PARSERERROR_ARG: [string] = ['parsererror'];
+
 /** parseResponse for one document's realm */
 export function responseParser({
 	client,
@@ -58,10 +63,11 @@ export function responseParser({
 	realmParse,
 	realmQuery,
 }: ParserRealm): ResponseParser {
+	let domParser: DOMParser | undefined;
 	const base64 = (bytes: ArrayBuffer): string => {
 		const view = new Uint8Array(bytes);
 		if (typeof toBase64 === 'function')
-			return Reflect.apply(toBase64, view, []);
+			return Reflect.apply(toBase64, view, EMPTY);
 		let binary = '';
 		for (let i = 0; i < view.length; i += 0x8000)
 			binary += String.fromCharCode(...view.subarray(i, i + 0x8000));
@@ -75,14 +81,37 @@ export function responseParser({
 		sync,
 		done,
 	) => {
-		const xhr = new RealmXHR();
+		// A document whose policy refuses (or reports) a data: request
+		// (its connect-src, src/csp.ts) would show the page a violation
+		// of the proxy's: the bytes come back from the service worker's
+		// echo instead, the proxy origin's, which the policy allows. A
+		// synchronous request never reaches the worker (nor does one of
+		// a document it does not control): the realm's DOMParser makes
+		// the document.
+		let refused: boolean;
+		let fallback: boolean;
+		try {
+			refused = client.browserRefuses('connect-src', 'data:');
+			fallback =
+				refused &&
+				(sync || !!client.getModule(DOMAttributesModule)?.uncontrolled?.());
+		} catch (error) {
+			return done(null);
+		}
+		if (fallback) return done(parsedText(bytes, essence, charset, asDocument));
+		let xhr: XMLHttpRequest;
+		try {
+			xhr = new RealmXHR();
+		} catch (error) {
+			return done(null);
+		}
 		const read = () => {
 			let document: Document | null = null;
 			try {
 				document = Reflect.apply(
 					asDocument ? realmResponse : realmResponseXML,
 					xhr,
-					[],
+					EMPTY,
 				);
 			} catch (error) {
 				// nothing to read: null, as for a body that does not parse
@@ -92,27 +121,14 @@ export function responseParser({
 		try {
 			// a charset that is not a plain token cannot go in the data: URL
 			const parameter =
-				charset && /^[\w.:-]+$/.test(charset) ? `;charset=${charset}` : '';
-			// A document whose policy refuses (or reports) a data: request
-			// (its connect-src, src/csp.ts) would show the page a violation
-			// of the proxy's: the bytes come back from the service worker's
-			// echo instead, the proxy origin's, which the policy allows. A
-			// synchronous request never reaches the worker (nor does one of
-			// a document it does not control): the realm's DOMParser makes
-			// the document.
-			const refused = client.browserRefuses('connect-src', 'data:');
-			if (
-				refused &&
-				(sync || client.getModule(DOMAttributesModule)?.uncontrolled?.())
-			)
-				return done(parsedText(bytes, essence, charset, asDocument));
+				charset && CHARSET_TOKEN_RE.test(charset) ? `;charset=${charset}` : '';
 			if (refused) {
 				Reflect.apply(realmOpen, xhr, [
 					'POST',
 					`${client.originOf(client.global.location)}${client.directory}${ECHO_ROUTE}/${encodeURIComponent(`${essence}${parameter}`)}`,
 					true,
 				]);
-				if (asDocument) Reflect.apply(realmSetType, xhr, ['document']);
+				if (asDocument) Reflect.apply(realmSetType, xhr, DOCUMENT_TYPE_ARG);
 				Reflect.apply(realmListen, xhr, ['loadend', read]);
 				Reflect.apply(realmSend, xhr, [bytes]);
 				return;
@@ -122,9 +138,9 @@ export function responseParser({
 				`data:${essence}${parameter};base64,${base64(bytes)}`,
 				!sync,
 			]);
-			if (asDocument) Reflect.apply(realmSetType, xhr, ['document']);
+			if (asDocument) Reflect.apply(realmSetType, xhr, DOCUMENT_TYPE_ARG);
 			if (!sync) Reflect.apply(realmListen, xhr, ['loadend', read]);
-			Reflect.apply(realmSend, xhr, []);
+			Reflect.apply(realmSend, xhr, EMPTY);
 		} catch (error) {
 			return done(null);
 		}
@@ -147,17 +163,21 @@ export function responseParser({
 		if (html && !asDocument) return null;
 		try {
 			const text = decodeText(bytes, charset, !html);
-			const document = Reflect.apply(realmParse, new RealmDOMParser(), [
-				trustedHTML(text),
-				html
-					? 'text/html'
-					: ['text/xml', 'application/xhtml+xml', 'image/svg+xml'].includes(
-								essence,
-						  )
-						? essence
-						: 'application/xml',
-			]) as Document;
-			if (!html && Reflect.apply(realmQuery, document, ['parsererror']))
+			const document = Reflect.apply(
+				realmParse,
+				(domParser ??= new RealmDOMParser()),
+				[
+					trustedHTML(text),
+					html
+						? 'text/html'
+						: essence === 'text/xml' ||
+							  essence === 'application/xhtml+xml' ||
+							  essence === 'image/svg+xml'
+							? essence
+							: 'application/xml',
+				],
+			) as Document;
+			if (!html && Reflect.apply(realmQuery, document, PARSERERROR_ARG))
 				return null;
 			return document;
 		} catch (error) {
