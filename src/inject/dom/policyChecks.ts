@@ -52,13 +52,41 @@ import { appliedAttribute, nativeElement } from './modules/DOMHooks';
 import { hiddenMutation, markerPrefix } from './modules/MutationObserver';
 import type { Site } from './violations';
 
+const EMPTY: [] = [];
+const NONCE_OR_HASH_RE = /^'(nonce-|sha(256|384|512)-)/i;
+const ANONYMOUS_HEAD_RE = /^\([^(]*anonymous/;
+const JS_TRIM_RE = /^[\0- ]+|[\0- ]+$|[\t\n\r]/g;
+const COLON_RE = /:/g;
+
+function stripFragment(href: string): string {
+	const hash = href.indexOf('#');
+	return hash === -1 ? href : href.slice(0, hash);
+}
+
+function stripQueryOrHash(href: string): string {
+	const query = href.indexOf('?');
+	const hash = href.indexOf('#');
+	const cut =
+		query === -1 ? hash : hash === -1 ? query : query < hash ? query : hash;
+	return cut === -1 ? href : href.slice(0, cut);
+}
+
+function hasReportSample(sources: string[]): boolean {
+	for (let i = 0; i < sources.length; i++) {
+		const source = sources[i];
+		if (source.length === 15 && source.toLowerCase() === "'report-sample'")
+			return true;
+	}
+	return false;
+}
+
 /** what Chrome names a refused load of `url` by (a script's, a style's) */
 function blockedOf(url: URL): string {
 	return url.protocol === 'data:'
 		? 'data'
 		: url.protocol === 'blob:'
 			? 'blob'
-			: url.href.replace(/#.*$/s, '');
+			: stripFragment(url.href);
 }
 
 /**
@@ -174,7 +202,7 @@ function makeReport(
 		sourceFile: site?.[0] ?? null,
 		lineNumber: site?.[1] ?? null,
 		columnNumber: site?.[2] ?? null,
-		documentURL: documentURI ?? client.url.url.href.replace(/#.*$/s, ''),
+		documentURL: documentURI ?? stripFragment(client.url.url.href),
 		referrer:
 			documentURI === undefined
 				? (client.referrerOf(global.document) ?? '')
@@ -225,13 +253,16 @@ function violationDocument(client: DocumentClient): {
 } {
 	try {
 		const protocol = client.global.location.protocol;
-		if (!/^https?:$/.test(protocol))
-			return { documentURI: protocol.replace(/:$/, ''), statusCode: 0 };
+		if (protocol !== 'http:' && protocol !== 'https:')
+			return {
+				documentURI: protocol.endsWith(':') ? protocol.slice(0, -1) : protocol,
+				statusCode: 0,
+			};
 	} catch (error) {
 		// location unreadable
 	}
 	return {
-		documentURI: client.url.url.href.replace(/#.*$/s, ''),
+		documentURI: stripFragment(client.url.url.href),
 		statusCode: 200,
 	};
 }
@@ -258,7 +289,7 @@ function dispatchTrusted(
 
 /** the page's value at a sink as a violation's sample (Function's without the source's head, measured) */
 function sinkSample(sink: string, value: string): string {
-	return `${sink}|${value.replace(/^\([^(]*anonymous/, '').slice(0, 40)}`;
+	return `${sink}|${value.replace(ANONYMOUS_HEAD_RE, '').slice(0, 40)}`;
 }
 
 /** the nonce the page gave a script or style element of its own (not the document's, which the inject gives: ContentSecurity's nonce getter) */
@@ -333,10 +364,22 @@ function logScriptRefusal(
 	if (item.url) {
 		message = `Loading the script '${item.url.href}' violates the following Content Security Policy directive: "${directive}".${name === 'script-src-elem' ? '' : ` Note that 'script-src-elem' was not explicitly set, so '${name}' is used as a fallback.`}`;
 	} else {
-		const lower = sources.map((source) => source.toLowerCase());
+		let hasUnsafeInline = false;
+		let hasNonceOrHash = false;
+		for (let i = 0; i < sources.length; i++) {
+			const source = sources[i];
+			if (
+				!hasUnsafeInline &&
+				source.length === 15 &&
+				source.toLowerCase() === "'unsafe-inline'"
+			)
+				hasUnsafeInline = true;
+			else if (!hasNonceOrHash && NONCE_OR_HASH_RE.test(source))
+				hasNonceOrHash = true;
+			if (hasUnsafeInline && hasNonceOrHash) break;
+		}
 		message = `${lead ?? 'Executing inline script'} violates the following Content Security Policy directive '${directive}'.${
-			lower.includes("'unsafe-inline'") &&
-			sources.some((source) => /^'(nonce-|sha(256|384|512)-)/i.test(source))
+			hasUnsafeInline && hasNonceOrHash
 				? " Note that 'unsafe-inline' is ignored if either a hash or nonce value is present in the source list."
 				: ` Either the 'unsafe-inline' keyword, a hash ('sha256-${lead ? '...' : digest('sha256', item.text ?? '')}'), or a nonce ('nonce-...') is required to enable inline execution.${lead ? " Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present." : ''}${name === 'default-src' ? " Note also that 'script-src' was not explicitly set, so 'default-src' is used as a fallback." : ''}`
 		}`;
@@ -358,7 +401,7 @@ function callerSite(client: DocumentClient, skip?: number): Site | undefined {
 	const at = client.getModule(UnrouteModule)!.callerSite(skip);
 	return at.filename === ''
 		? undefined
-		: [at.filename.replace(/[?#].*$/s, ''), at.lineno, at.colno];
+		: [stripQueryOrHash(at.filename), at.lineno, at.colno];
 }
 
 /**
@@ -386,11 +429,15 @@ function codeRefused(
 	/** where the code is (a script of the markup's) */
 	site?: Site,
 ): boolean {
+	const policies = client.pagePolicies();
+	if (!policies.length) return false;
+	const check: CodeItem = { ...item };
 	let refused = false;
-	for (const { policy, self } of client.pagePolicies()) {
+	for (const { policy, self } of policies) {
 		const governed = governing(policy, directive);
 		if (!governed) continue;
-		if (codeAllows(governed.sources, directive, { ...item, self })) continue;
+		check.self = self;
+		if (codeAllows(governed.sources, directive, check)) continue;
 		if (policy.disposition === 'enforce') refused = true;
 		// (the worker judges only a list of hosts: ./cspJudge.ts hostsApply)
 		if (
@@ -401,10 +448,7 @@ function codeRefused(
 		)
 			continue;
 		const sample =
-			item.sample &&
-			governed.sources.some(
-				(source) => source.toLowerCase() === "'report-sample'",
-			)
+			item.sample && hasReportSample(governed.sources)
 				? item.sample.slice(0, 40)
 				: '';
 		dispatchViolation(
@@ -439,9 +483,7 @@ function violationSite(client: DocumentClient): Site {
 	const uri = violationDocument(client).documentURI;
 	const global = client.global as Record<string, unknown>;
 	return [
-		uri === 'about' && global.parent === global
-			? ''
-			: uri.replace(/[?#].*$/s, ''),
+		uri === 'about' && global.parent === global ? '' : stripQueryOrHash(uri),
 		1,
 		0,
 	];
@@ -466,9 +508,7 @@ function takeNote(
 function jsSample(url: string): string {
 	// (as the URL parser keeps it: no tab or line break, nothing of C0 or a
 	// space around it)
-	let code = url
-		.replace(/^[\0- ]+|[\0- ]+$|[\t\n\r]/g, '')
-		.slice('javascript:'.length);
+	let code = url.replace(JS_TRIM_RE, '').slice('javascript:'.length);
 	try {
 		code = decodeURIComponent(code);
 	} catch (error) {
@@ -538,10 +578,11 @@ export const policyChecks = {
 		written?: boolean,
 	): string[] {
 		const prefix = markerPrefix();
+		const handlerPrefix = `${prefix}on`;
 		const site = written ? callerSite(client) : undefined;
 		const refused: string[] = [];
-		for (const name of Reflect.apply(nativeGetAttributeNames, element, [])) {
-			if (!name.startsWith(`${prefix}on`)) continue;
+		for (const name of Reflect.apply(nativeGetAttributeNames, element, EMPTY)) {
+			if (!name.startsWith(handlerPrefix)) continue;
 			const text = Reflect.apply(nativeGetAttribute, element, [name]);
 			if (
 				codeRefused(
@@ -568,7 +609,7 @@ export const policyChecks = {
 		const root = document.documentElement;
 		if (!root) return;
 		for (const element of Reflect.apply(nativeQuerySelectorAll, root, [
-			`[${mark.replace(/:/g, '\\:')}=w]`,
+			`[${mark.replace(COLON_RE, '\\:')}=w]`,
 		]) as Iterable<Element>) {
 			Reflect.apply(nativeRemoveAttribute, element, [mark]);
 			policyChecks.parsedHandlers(client, element, true);
@@ -616,7 +657,7 @@ export const policyChecks = {
 				const name =
 					owner?.localName === 'form'
 						? 'action'
-						: /^(?:a|area)$/.test(owner?.localName ?? '')
+						: owner?.localName === 'a' || owner?.localName === 'area'
 							? 'href'
 							: 'formaction';
 				if (
@@ -636,13 +677,13 @@ export const policyChecks = {
 		try {
 			try {
 				// (a frame's element: a window or a name is no node)
-				if (Reflect.apply(nativeNodeType, target, []) === 1)
+				if (Reflect.apply(nativeNodeType, target, EMPTY) === 1)
 					frame = target as Element;
 			} catch (error) {
 				// no node
 			}
 			window = frame
-				? (Reflect.apply(nativeContentWindow!, frame, []) as
+				? (Reflect.apply(nativeContentWindow!, frame, EMPTY) as
 						typeof globalThis | null)
 				: windowNamed(client, target);
 			targetClient = (window as Record<string, any> | null)?.[
@@ -662,7 +703,9 @@ export const policyChecks = {
 		const site = client.markupCopy ? violationSite(client) : callerSite(client);
 		if (!own && !frame)
 			try {
-				frame = window ? Reflect.apply(nativeFrameElement!, window, []) : null;
+				frame = window
+					? Reflect.apply(nativeFrameElement!, window, EMPTY)
+					: null;
 				if (frame?.ownerDocument !== client.global.document) frame = null;
 			} catch (error) {
 				// none
@@ -826,7 +869,7 @@ export const policyChecks = {
 		// its violation targets the document)
 		let element: Element | null = null;
 		try {
-			if (Reflect.apply(nativeNodeType, that, []) === 1)
+			if (Reflect.apply(nativeNodeType, that, EMPTY) === 1)
 				element = that as Element;
 		} catch (error) {
 			// the window
@@ -888,7 +931,7 @@ export const policyChecks = {
 				? 'blob'
 				: navigation && url.origin !== client.url.url.origin
 					? url.origin
-					: url.href.replace(/#.*$/s, '');
+					: stripFragment(url.href);
 		return client.refusalURL('https', url.href, blocked);
 	},
 	/** what a blob: or data: worker the document makes inherits of its policies (DocumentClient.connectInheritance) */
@@ -939,7 +982,7 @@ export const policyChecks = {
 			hop ??
 			(navigation && url.origin !== client.url.url.origin
 				? url.origin
-				: url.href.replace(/#.*$/s, ''));
+				: stripFragment(url.href));
 		const document = global.document;
 		try {
 			const dispatch = deferred('dispatchViolation');
@@ -1051,7 +1094,7 @@ export const policyChecks = {
 				parser,
 			},
 			// an http(s) load the service worker sees and reports itself
-			/^https?:$/.test(code.protocol),
+			code.protocol === 'http:' || code.protocol === 'https:',
 			// one the page's code inserts names the inserting call, as an
 			// inline one does; the markup's names none (measured, Chrome 157)
 			script && !parser ? callerSite(client) : undefined,
@@ -1101,12 +1144,7 @@ export const policyChecks = {
 			if (codeAllows(governed.sources, 'script-src', { wasm })) continue;
 			if (site === null) site = callerSite(client);
 			const shown =
-				sample &&
-				governed.sources.some(
-					(source) => source.toLowerCase() === "'report-sample'",
-				)
-					? sample.slice(0, 40)
-					: '';
+				sample && hasReportSample(governed.sources) ? sample.slice(0, 40) : '';
 			dispatchViolation(
 				client,
 				policy,

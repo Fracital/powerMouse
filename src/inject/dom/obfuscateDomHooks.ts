@@ -43,21 +43,22 @@ const NAME_ELEMENTS = [
 	'HTMLSlotElement',
 ] as const;
 
-const SENSITIVE_META_KEYS = new Set([
-	'description',
-	'keywords',
-	'application-name',
-	'apple-mobile-web-app-title',
-	'og:site_name',
-	'og:title',
-	'og:url',
-	'og:description',
-	'twitter:site',
-	'twitter:title',
-	'twitter:description',
-]);
+const SENSITIVE_META_KEYS = {
+	__proto__: null,
+	description: 1,
+	keywords: 1,
+	'application-name': 1,
+	'apple-mobile-web-app-title': 1,
+	'og:site_name': 1,
+	'og:title': 1,
+	'og:url': 1,
+	'og:description': 1,
+	'twitter:site': 1,
+	'twitter:title': 1,
+	'twitter:description': 1,
+} as unknown as Record<string, 1>;
 
-const SVG_URL_ATTRS = new Set([
+const SVG_URL_ATTRS = [
 	'fill',
 	'stroke',
 	'clip-path',
@@ -66,7 +67,20 @@ const SVG_URL_ATTRS = new Set([
 	'marker-start',
 	'marker-mid',
 	'marker-end',
-]);
+] as const;
+
+const SVG_URL_RE = /url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi;
+const CAMEL_RE = /[A-Z]/g;
+const KEBAB_RE = /-([a-z])/g;
+const EMPTY: [] = [];
+
+function camelReplacer(ch: string): string {
+	return `-${ch.toLowerCase()}`;
+}
+
+function kebabReplacer(_: string, ch: string): string {
+	return ch.toUpperCase();
+}
 
 function transformSvgUrlAttr(
 	val: string,
@@ -74,17 +88,18 @@ function transformSvgUrlAttr(
 ): string {
 	if (!val.includes('#')) return val;
 	return val.replace(
-		/url\(\s*(["']?)#([^)"'\s]+)\1\s*\)/gi,
+		SVG_URL_RE,
 		(_m, q: string, id: string) => `url(${q}#${transformId(id)}${q})`,
 	);
 }
 
 function camelToKebab(prop: string): string {
-	return prop.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`);
+	return prop.replace(CAMEL_RE, camelReplacer);
 }
 
 function kebabToCamel(attr: string): string {
-	return attr.replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+	if (!attr.includes('-')) return attr;
+	return attr.replace(KEBAB_RE, kebabReplacer);
 }
 
 let namedAccessTags: Set<string> | null = null;
@@ -172,7 +187,7 @@ function acquirePristineShadow(
 		frame = Reflect.apply(create, doc, ['iframe']) as HTMLIFrameElement;
 		frame.style.display = 'none';
 		Reflect.apply(append, root, [frame]);
-		const freshWin = Reflect.apply(contentWin, frame, []) as
+		const freshWin = Reflect.apply(contentWin, frame, EMPTY) as
 			(typeof globalThis & Record<string, any>) | null;
 		if (!freshWin) return null;
 		const freshToString = freshWin.Function?.prototype?.toString as
@@ -186,7 +201,7 @@ function acquirePristineShadow(
 		const isNative = (fn: unknown): fn is Function =>
 			typeof fn === 'function' &&
 			typeof freshToString === 'function' &&
-			NATIVE_FN_RE.test(Reflect.apply(freshToString, fn, []));
+			NATIVE_FN_RE.test(Reflect.apply(freshToString, fn, EMPTY));
 		return {
 			attachShadow: isNative(freshAttach) ? freshAttach : null,
 			shadowRootGet: isNative(freshShadowGet) ? freshShadowGet : null,
@@ -502,7 +517,7 @@ export function obfuscateDomHooks(
 		)
 			.trim()
 			.toLowerCase();
-		return SENSITIVE_META_KEYS.has(k);
+		return SENSITIVE_META_KEYS[k] === 1;
 	};
 	const isJsonLdScript = (el: unknown): boolean => {
 		if (
