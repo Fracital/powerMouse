@@ -76,25 +76,26 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 				return null;
 			}
 		})();
-		const routedClients = (): (DocumentClient | null)[] => {
-			const candidates = [moduleClient.routedClient()];
+		const openerRouted = (): DocumentClient | null => {
 			try {
 				const openerClient = (opener as Record<string, unknown> | null)?.[
 					moduleClient.names.client
 				] as DocumentClient | undefined;
-				candidates.push(openerClient?.routedClient() ?? null);
+				return (openerClient?.routedClient() as DocumentClient | null) ?? null;
 			} catch (error) {
 				// an opener of another origin: not ours
+				return null;
 			}
-			return candidates as (DocumentClient | null)[];
 		};
 		const voucher = (): DocumentClient | null => {
+			const ownRouted = moduleClient.routedClient() as DocumentClient | null;
+			if (ownRouted === moduleClient) return ownRouted;
 			const own = moduleClient.url.url.origin;
-			return (
-				routedClients().find(
-					(client) => client && client.url.url.origin === own,
-				) ?? null
-			);
+			if (ownRouted && ownRouted.url.url.origin === own) return ownRouted;
+			const openerClient = openerRouted();
+			return openerClient && openerClient.url.url.origin === own
+				? openerClient
+				: null;
 		};
 		const send = (this.hint = (
 			url: string,
@@ -120,7 +121,7 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 				// group has no controller): the opener's routed document
 				// carries the opener policy facts alone, which are the
 				// window's, not the initiator's
-				const carrier = coop && routedClients().find(Boolean);
+				const carrier = coop && (moduleClient.routedClient() ?? openerRouted());
 				carrier?.postToWorker({
 					[NAVIGATION_HINT]: {
 						directory: carrier.directory,
@@ -168,16 +169,16 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 			if (!parent) return judgeAcross?.(event, destination) ?? null;
 			// (the destination reads as the page's URL, a route's real one;
 			// a refusal URL is one already)
-			const real = parent && unrouteURL(moduleClient, destination);
+			const real = unrouteURL(moduleClient, destination);
 			if (
-				!parent ||
 				!real ||
-				!/^https?:/.test(real) ||
+				!(real.startsWith('https:') || real.startsWith('http:')) ||
 				/^[a-z]+:\/\/[^/]*\.refused\.invalid[:/]/.test(real) ||
 				navigate.navigationType === 'traverse'
 			)
 				return null;
-			const judged = this.judged === real.replace(/#.*$/s, '');
+			const hash = real.indexOf('#');
+			const judged = this.judged === (hash === -1 ? real : real.slice(0, hash));
 			this.judged = null;
 			const refused = judged
 				? null
@@ -235,7 +236,7 @@ export default class NavigationHintModule extends Module<DocumentClient> {
 			// the page's view: the real URL
 			const url = link.href;
 			const mouse = event as MouseEvent;
-			if (/^https?:/.test(url))
+			if (url.startsWith('https:') || url.startsWith('http:'))
 				send(url, undefined, undefined, [
 					link.getAttribute('target'),
 					event.type === 'auxclick' ||

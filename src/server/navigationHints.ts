@@ -30,20 +30,47 @@ export interface NavigationHint {
 const hints = new Map<string, NavigationHint & { at: number }>();
 const waiters = new Map<string, Set<() => void>>();
 
-const keyOf = (url: string) => url.split('#')[0];
+const keyOf = (url: string) => {
+	const hash = url.indexOf('#');
+	return hash === -1 ? url : url.slice(0, hash);
+};
 
 export function recordNavigationHint(url: string, hint: NavigationHint) {
 	const key = keyOf(url);
 	hints.delete(key);
 	hints.set(key, { ...hint, at: Date.now() });
 	if (hints.size > KEPT) hints.delete(hints.keys().next().value!);
-	for (const wake of waiters.get(key) ?? []) wake();
+	const waiting = waiters.get(key);
+	if (waiting) for (const wake of waiting) wake();
+}
+
+function peekByKey(key: string): NavigationHint | null {
+	const hint = hints.get(key);
+	return hint && Date.now() - hint.at <= TTL_MS ? hint : null;
 }
 
 /** the hint for a navigation to `url`, left for the navigation that takes it */
 export function peekNavigationHint(url: string): NavigationHint | null {
-	const hint = hints.get(keyOf(url));
-	return hint && Date.now() - hint.at <= TTL_MS ? hint : null;
+	return peekByKey(keyOf(url));
+}
+
+function waitFor(key: string, ms: number): Promise<void> {
+	return new Promise<void>((resolve) => {
+		let existing = waiters.get(key);
+		if (!existing) {
+			existing = new Set();
+			waiters.set(key, existing);
+		}
+		const set = existing;
+		const wake = () => {
+			clearTimeout(timer);
+			set.delete(wake);
+			if (!set.size) waiters.delete(key);
+			resolve();
+		};
+		const timer = setTimeout(wake, ms);
+		set.add(wake);
+	});
 }
 
 /** peekNavigationHint, waiting up to `ms` for the hint to arrive */
@@ -51,21 +78,11 @@ export async function awaitNavigationHintPeek(
 	url: string,
 	ms: number,
 ): Promise<NavigationHint | null> {
-	const hint = peekNavigationHint(url);
-	if (hint) return hint;
 	const key = keyOf(url);
-	await new Promise<void>((resolve) => {
-		const wake = () => {
-			clearTimeout(timer);
-			waiters.get(key)?.delete(wake);
-			if (!waiters.get(key)?.size) waiters.delete(key);
-			resolve();
-		};
-		const timer = setTimeout(wake, ms);
-		if (!waiters.has(key)) waiters.set(key, new Set());
-		waiters.get(key)!.add(wake);
-	});
-	return peekNavigationHint(url);
+	const hint = peekByKey(key);
+	if (hint) return hint;
+	await waitFor(key, ms);
+	return peekByKey(key);
 }
 
 /**
@@ -84,7 +101,8 @@ export function noteHostNavigation(url: string) {
 	hostStarted.set(key, Date.now());
 	if (hostStarted.size > KEPT)
 		hostStarted.delete(hostStarted.keys().next().value!);
-	for (const wake of waiters.get(key) ?? []) wake();
+	const waiting = waiters.get(key);
+	if (waiting) for (const wake of waiting) wake();
 }
 
 /** whether the host told of a navigation to `key` (taken) */
@@ -95,13 +113,16 @@ function hostTook(key: string): boolean {
 	return Date.now() - at <= TTL_MS;
 }
 
-/** the hint for a navigation to `url`, taken (it serves one navigation), when one arrived */
-export function takeNavigationHint(url: string): NavigationHint | null {
-	const key = keyOf(url);
+function takeByKey(key: string): NavigationHint | null {
 	const hint = hints.get(key);
 	if (!hint) return null;
 	hints.delete(key);
 	return Date.now() - hint.at > TTL_MS ? null : hint;
+}
+
+/** the hint for a navigation to `url`, taken (it serves one navigation), when one arrived */
+export function takeNavigationHint(url: string): NavigationHint | null {
+	return takeByKey(keyOf(url));
 }
 
 /** the hint for `url`, waiting up to `ms` for it to arrive (its message may trail the navigation) */
@@ -109,22 +130,12 @@ export async function awaitNavigationHint(
 	url: string,
 	ms: number,
 ): Promise<NavigationHint | null> {
-	const hint = takeNavigationHint(url);
-	if (hint) return hint;
 	const key = keyOf(url);
+	const hint = takeByKey(key);
+	if (hint) return hint;
 	if (hostTook(key)) return null;
-	await new Promise<void>((resolve) => {
-		const wake = () => {
-			clearTimeout(timer);
-			waiters.get(key)?.delete(wake);
-			if (!waiters.get(key)?.size) waiters.delete(key);
-			resolve();
-		};
-		const timer = setTimeout(wake, ms);
-		if (!waiters.has(key)) waiters.set(key, new Set());
-		waiters.get(key)!.add(wake);
-	});
-	const told = takeNavigationHint(url);
+	await waitFor(key, ms);
+	const told = takeByKey(key);
 	hostTook(key);
 	return told;
 }
@@ -169,20 +180,29 @@ export function recordNavigationChain(
 	coop?: OpenerFacts,
 ) {
 	const key = keyOf(url);
-	const known = navigationChain(url);
-	const directives = new Set(policies.map(([directive]) => directive));
+	const raw = chains.get(key);
+	const now = Date.now();
+	const known = raw && now - raw.at <= CHAIN_TTL_MS ? raw : null;
+	let merged: NavigationChain['policies'];
+	if (!policies.length) {
+		merged = known?.policies ?? [];
+	} else if (!known?.policies.length) {
+		merged = policies.map((policy) => ({ policy, client, parent }));
+	} else {
+		const directives = new Set(policies.map(([directive]) => directive));
+		merged = [
+			...known.policies.filter(({ policy }) => !directives.has(policy[0])),
+			...policies.map((policy) => ({ policy, client, parent })),
+		];
+	}
 	chains.delete(key);
 	chains.set(key, {
-		policies: [
-			...(known?.policies.filter(({ policy }) => !directives.has(policy[0])) ??
-				[]),
-			...policies.map((policy) => ({ policy, client, parent })),
-		],
+		policies: merged,
 		ancestors: ancestors ?? known?.ancestors,
 		// (told with the ancestors: a frame's hint says it, or that it has none)
 		required: ancestors ? required : known?.required,
 		coop: coop ?? known?.coop,
-		at: Date.now(),
+		at: now,
 	});
 	if (chains.size > KEPT) chains.delete(chains.keys().next().value!);
 }
