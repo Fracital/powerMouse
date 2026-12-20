@@ -3,6 +3,8 @@ import type DocumentClient from './Client';
 import type { addDocumentOpenListener } from './Client';
 import type { seenImageNatives } from './seenImageNatives';
 
+const EMPTY: [] = [];
+
 /**
  * Chrome raises an image's request to a fetch's urgency once the image is
  * laid out in the viewport, so on an HTTP/1 server the images a page shows
@@ -46,7 +48,7 @@ export function seenImages(
 		intersecting,
 	] = natives;
 	const read = (get: () => unknown, that: object) =>
-		Reflect.apply(get, that, []);
+		Reflect.apply(get, that, EMPTY);
 	/**
 	 * whether the document still parses or has an image still loading
 	 * (readyState alone will not do: a proxied document reads complete
@@ -68,16 +70,18 @@ export function seenImages(
 		entries: IntersectionObserverEntry[],
 		observer: IntersectionObserver,
 	) => {
-		const seen: string[] = [];
+		let seen: string[] | null = null;
 		for (let k = 0; k < entries.length; k++) {
-			const shown = read(target, entries[k]) as HTMLImageElement;
-			if (!read(intersecting, entries[k])) continue;
+			const entry = entries[k];
+			if (!read(intersecting, entry)) continue;
+			const shown = read(target, entry) as HTMLImageElement;
 			Reflect.apply(unobserve, observer, [shown]);
+			if (read(complete, shown)) continue;
 			// what it asked for (currentSrc is empty until it has loaded)
 			const url = read(src, shown) as string;
-			if (url && !read(complete, shown)) seen[seen.length] = url;
+			if (url) (seen ??= []).push(url);
 		}
-		if (seen.length) client.postToWorker({ [IMAGES_SEEN]: seen });
+		if (seen) client.postToWorker({ [IMAGES_SEEN]: seen });
 	};
 	// the document's images in order as the parser adds them, watched at
 	// each frame it renders until it has parsed and they have loaded (Chrome
@@ -102,26 +106,26 @@ export function seenImages(
 	const stop = () => {
 		// an image or a document.open() since: watched again
 		if (loading()) return tick();
-		if (observer) Reflect.apply(disconnect, observer, []);
+		if (observer) Reflect.apply(disconnect, observer, EMPTY);
 		observer = null;
 		running = false;
 	};
 	const tick = () => {
 		scan();
-		if (loading()) Reflect.apply(frame, global, [tick]);
+		if (loading()) Reflect.apply(frame, global, tickArgs);
 		// the last images' first report comes after the next rendering
-		else
-			Reflect.apply(frame, global, [
-				() => Reflect.apply(frame, global, [stop]),
-			]);
+		else Reflect.apply(frame, global, nextStopArgs);
 	};
+	const tickArgs = [tick];
+	const stopArgs = [stop];
+	const nextStopArgs = [() => Reflect.apply(frame, global, stopArgs)];
 	const start = () => {
-		if (observer) Reflect.apply(disconnect, observer, []);
+		if (observer) Reflect.apply(disconnect, observer, EMPTY);
 		observer = null;
 		scanned = 0;
 		if (running) return;
 		running = true;
-		Reflect.apply(frame, global, [tick]);
+		Reflect.apply(frame, global, tickArgs);
 	};
 	start();
 	// document.open() starts the document again

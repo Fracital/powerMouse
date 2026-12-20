@@ -37,24 +37,29 @@ export function formSubmitted(
 	event?: Event,
 ): (() => void) | null {
 	const global = client.global;
-	const own = (name: string) => !!submitter?.hasAttribute(name);
-	const action = own('formaction') ? submitter!.formAction : form.action;
+	const hasFormAction = !!submitter?.hasAttribute('formaction');
+	const action = hasFormAction ? submitter!.formAction : form.action;
 	const method = (
-		(own('formmethod') ? submitter!.formMethod : form.method) || 'get'
+		(submitter?.hasAttribute('formmethod')
+			? submitter.formMethod
+			: form.method) || 'get'
 	).toLowerCase();
 	if (method === 'dialog') return null;
+	const actionOwner: Element = hasFormAction ? submitter! : form;
+	const target = submitter?.hasAttribute('formtarget')
+		? submitter.getAttribute('formtarget')
+		: form.getAttribute('target');
 	// a javascript: action, judged as its submission starts
 	// (DocumentClient jsStarts)
 	client.jsStarts(
-		(own('formtarget')
-			? submitter!.getAttribute('formtarget')
-			: form.getAttribute('target')) || baseTarget(global.document),
+		target || baseTarget(global.document),
 		action,
 		event,
-		own('formaction') ? submitter! : form,
+		actionOwner,
 	);
 	try {
 		let url = new URL(action);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
 		// a form without fields submits to `action?` (src/urlShape.ts)
 		if (method === 'get')
 			url = withQuery(
@@ -66,10 +71,6 @@ export function formSubmitted(
 					) as unknown as Record<string, string>,
 				).toString()}`,
 			);
-		if (!/^https?:$/.test(url.protocol)) return null;
-		const target = own('formtarget')
-			? submitter!.getAttribute('formtarget')
-			: form.getAttribute('target');
 		const policies = client.hopPolicies('form-action');
 		// where the page's code submitted it, which a violation of it
 		// names, a redirect's too (a new window's navigation names
@@ -80,32 +81,37 @@ export function formSubmitted(
 			} catch (error) {
 				// the part cannot be had: the violation names no place
 			}
-		if (
-			policies &&
-			client
-				.pageRefusals('form-action', url)
-				.some(({ policy }) => policy.disposition === 'enforce')
-		) {
-			const element: Element = own('formaction') ? submitter! : form;
-			const name = element === form ? 'action' : 'formaction';
-			const written = nativeElement.getAttribute.call(element, name);
+		let enforced = false;
+		if (policies) {
+			const refusals = client.pageRefusals('form-action', url);
+			for (let i = 0; i < refusals.length; i++) {
+				if (refusals[i].policy.disposition === 'enforce') {
+					enforced = true;
+					break;
+				}
+			}
+		}
+		if (enforced) {
+			const name = hasFormAction ? 'formaction' : 'action';
+			const written = nativeElement.getAttribute.call(actionOwner, name);
+			const hash = url.href.indexOf('#');
 			const refusal = client.refusalURL(
 				'https',
 				url.href,
-				url.href.replace(/#.*$/s, ''),
+				hash === -1 ? url.href : url.href.slice(0, hash),
 			);
 			const write = (value: string | null) =>
 				hookWrite(
-					element,
+					actionOwner,
 					() => [name],
 					() =>
 						value === null
-							? nativeElement.removeAttribute.call(element, name)
-							: nativeElement.setAttribute.call(element, name, value),
+							? nativeElement.removeAttribute.call(actionOwner, name)
+							: nativeElement.setAttribute.call(actionOwner, name, value),
 				);
 			write(refusal);
 			const restore = () => {
-				if (nativeElement.getAttribute.call(element, name) === refusal)
+				if (nativeElement.getAttribute.call(actionOwner, name) === refusal)
 					write(written);
 			};
 			Reflect.apply(setTimeout, global, [restore, 0]);
