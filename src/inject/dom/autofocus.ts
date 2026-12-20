@@ -1,6 +1,12 @@
+import { LazyWeakSet } from '../ownCollections';
 import type DocumentClient from './Client';
 
 type Focusable = { focus(): void };
+
+const EMPTY: unknown[] = [];
+const AUTOFOCUS_ARG: unknown[] = ['[autofocus]'];
+const TARGET_ARG: unknown[] = [':target'];
+const STYLESHEET_ARG: unknown[] = ['link[rel~=stylesheet i]'];
 
 /**
  * A page's autofocus, which natively the browser runs for it: the proxied
@@ -42,56 +48,72 @@ export function autofocusFlush(client: DocumentClient): (() => void) | null {
 		if (type) focuses.push([type.prototype, type.prototype.focus]);
 	}
 	const frame = global.requestAnimationFrame;
-	const call = (target: Function, that: unknown, args: unknown[] = []) =>
+	const call = (target: Function, that: unknown, args: unknown[] = EMPTY) =>
 		Reflect.apply(target, that, args);
 	const unfocused = () => {
 		const active = call(activeGet, document);
 		return !active || active === call(bodyGet, document);
 	};
-	const tried = new WeakSet<Element>();
+	const tried = new LazyWeakSet<Element>();
 	let processed = false;
 	let scheduled = false;
 	const flush = () => {
 		scheduled = false;
 		if (processed) return;
-		const candidates = [
-			...(call(all, document, ['[autofocus]']) as NodeListOf<Element>),
-		].filter((element) => !tried.has(element));
-		if (!candidates.length) return;
-		if (!unfocused() || call(one, document, [':target'])) {
+		const candidates = call(
+			all,
+			document,
+			AUTOFOCUS_ARG,
+		) as NodeListOf<Element>;
+		let first = -1;
+		for (let i = 0; i < candidates.length; i++) {
+			if (!tried.has(candidates[i])) {
+				first = i;
+				break;
+			}
+		}
+		if (first === -1) return;
+		if (!unfocused() || call(one, document, TARGET_ARG)) {
 			processed = true;
 			return;
 		}
 		// a style sheet still loading: the next update
-		if (
-			call(readyGet, document) !== 'complete' &&
-			[
-				...(call(all, document, [
-					'link[rel~=stylesheet i]',
-				]) as NodeListOf<HTMLLinkElement>),
-			].some(
-				(element) => !call(sheetGet, element) && !call(disabledGet, element),
-			)
-		) {
-			schedule();
-			return;
+		if (call(readyGet, document) !== 'complete') {
+			const links = call(
+				all,
+				document,
+				STYLESHEET_ARG,
+			) as NodeListOf<HTMLLinkElement>;
+			for (let i = 0; i < links.length; i++) {
+				const element = links[i];
+				if (!call(sheetGet, element) && !call(disabledGet, element)) {
+					schedule();
+					return;
+				}
+			}
 		}
-		for (const element of candidates) {
+		for (let i = first; i < candidates.length; i++) {
+			const element = candidates[i];
+			if (tried.has(element)) continue;
 			tried.add(element);
-			const owner = focuses.find(([prototype]) =>
-				call(isPrototypeOf, prototype, [element]),
-			);
-			if (owner) call(owner[1], element);
+			for (let j = 0; j < focuses.length; j++) {
+				const entry = focuses[j];
+				if (call(isPrototypeOf, entry[0], [element])) {
+					call(entry[1], element);
+					break;
+				}
+			}
 			if (!unfocused()) {
 				processed = true;
 				return;
 			}
 		}
 	};
+	const FLUSH_ARG: unknown[] = [flush];
 	const schedule = () => {
 		if (processed || scheduled) return;
 		scheduled = true;
-		call(frame, global, [flush]);
+		call(frame, global, FLUSH_ARG);
 	};
 	return schedule;
 }
