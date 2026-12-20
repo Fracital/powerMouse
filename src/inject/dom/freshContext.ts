@@ -85,6 +85,8 @@ const natives = (() => {
 	}
 })();
 
+const EMPTY: object[] = [];
+
 /** the frame elements being given a fresh context: their next load event is the empty one's */
 export const swappingFrames = new LazyWeakSet<Element>();
 
@@ -97,7 +99,7 @@ export function frameWindow(element: Element): Window | null {
 				? natives.frameContentWindow
 				: natives.contentWindow,
 			element,
-			[],
+			EMPTY,
 		) as Window | null;
 	} catch (error) {
 		return null;
@@ -220,14 +222,14 @@ export function frameDestination(
 	element: object,
 ): unknown {
 	return (
-		registry(client).frames.get(element as Element)?.destination ??
-		Reflect.get(element, 'src')
+		client.groupClient.freshRegistry?.frames.get(element as Element)
+			?.destination ?? Reflect.get(element, 'src')
 	);
 }
 
 /** the frame's src set by the page again: its own destination from now on */
 export function forgetDestination(client: DocumentClient, element: Element) {
-	const record = registry(client).frames.get(element);
+	const record = client.groupClient.freshRegistry?.frames.get(element);
 	if (record) record.destination = null;
 }
 
@@ -238,7 +240,8 @@ export function forgetDestination(client: DocumentClient, element: Element) {
 export function heldBefore(client: DocumentClient, context: object): object[] {
 	// (asked of every stand-in handed out: a group that never gave a frame a
 	// fresh context while a window of it was held has no record to find)
-	if (!registry(client).held) return [];
+	const reg = client.groupClient.freshRegistry;
+	if (!reg?.held) return EMPTY;
 	let element: Element | null = null;
 	try {
 		element = frameElementOf(context);
@@ -247,20 +250,21 @@ export function heldBefore(client: DocumentClient, context: object): object[] {
 	}
 	// (the site pool: a frame showing another slot's document names no
 	// element to this origin; one of this document's frames shows it)
-	if (!element && client.sites && registry(client).held)
+	if (!element && client.sites && reg.held)
 		try {
-			for (const frame of Array.from(
-				client.global.document.querySelectorAll('iframe, frame'),
-			))
+			const frames = client.global.document.querySelectorAll('iframe, frame');
+			for (let i = 0; i < frames.length; i++) {
+				const frame = frames[i];
 				if (frameWindow(frame) === context) {
 					element = frame;
 					break;
 				}
+			}
 		} catch (error) {
 			// a document being torn down
 		}
-	const record = element && registry(client).frames.get(element);
-	return record ? liveWindows(record).reverse() : [];
+	const record = element && reg.frames.get(element);
+	return record ? liveWindows(record).reverse() : EMPTY;
 }
 
 /**
@@ -274,9 +278,9 @@ export function frameOfHeld(
 ): { element: Element; now: Window | null } | null {
 	if ((typeof target !== 'object' && typeof target !== 'function') || !target)
 		return null;
-	const element = registry(client).elements.get(target);
+	const element = client.groupClient.freshRegistry?.elements.get(target);
 	if (!element || !natives) return null;
-	const connected = Reflect.apply(natives.isConnected, element, []);
+	const connected = Reflect.apply(natives.isConnected, element, EMPTY);
 	return { element, now: connected ? frameWindow(element) : null };
 }
 
@@ -286,7 +290,7 @@ function frameElementOf(context: object): Element | null {
 	// its prototype is null to this realm, as no window of its own has)
 	if (!natives?.frameElement || Reflect.getPrototypeOf(context) === null)
 		return null;
-	return Reflect.apply(natives.frameElement, context, []) as Element | null;
+	return Reflect.apply(natives.frameElement, context, EMPTY) as Element | null;
 }
 
 /** the frame element `global` is the window of, and the client of its document */
@@ -298,17 +302,18 @@ export function containerOf(
 		// the browser's parent: the page's getter answers with a stand-in for
 		// one of another origin
 		if (!natives?.parent) return null;
-		const above = Reflect.apply(natives.parent, global, []) as unknown as
+		const above = Reflect.apply(natives.parent, global, EMPTY) as unknown as
 			typeof globalThis | null;
 		if (!above || (above as unknown) === (global as unknown)) return null;
 		const parent = (above as unknown as Record<string, unknown>)[clientName] as
 			DocumentClient | undefined;
 		if (!parent?.isDOM) return null;
-		for (const element of Array.from(
-			parent.global.document.querySelectorAll('iframe, frame'),
-		))
+		const frames = parent.global.document.querySelectorAll('iframe, frame');
+		for (let i = 0; i < frames.length; i++) {
+			const element = frames[i];
 			if (frameWindow(element) === (global as unknown))
 				return { element, parent };
+		}
 	} catch (error) {
 		// a parent of another real origin (the host): not ours
 	}
@@ -319,7 +324,7 @@ export function containerOf(
 export function destinationURL(destination: object): string | null {
 	if (!natives?.destinationURL) return null;
 	try {
-		return Reflect.apply(natives.destinationURL, destination, []) as string;
+		return Reflect.apply(natives.destinationURL, destination, EMPTY) as string;
 	} catch (error) {
 		return null;
 	}
@@ -338,13 +343,21 @@ export function freshFrame(
 	formData?: FormData | null,
 ): boolean {
 	if (!natives) return false;
-	const parent = Reflect.apply(natives.parentNode, element, []) as Node | null;
+	const parent = Reflect.apply(
+		natives.parentNode,
+		element,
+		EMPTY,
+	) as Node | null;
 	if (!parent) return false;
-	const next = Reflect.apply(natives.nextSibling, element, []) as Node | null;
+	const next = Reflect.apply(
+		natives.nextSibling,
+		element,
+		EMPTY,
+	) as Node | null;
 	const document = Reflect.apply(
 		natives.ownerDocument,
 		element,
-		[],
+		EMPTY,
 	) as Document;
 	// a POST: a form of the frame's document, aimed at the new context by a
 	// name it is made with for this submission alone
@@ -411,10 +424,10 @@ export function freshFrame(
 			document.body ?? document.documentElement,
 			[form],
 		);
-		Reflect.apply(natives.submit, form, []);
+		Reflect.apply(natives.submit, form, EMPTY);
 		Reflect.apply(
 			natives.removeChild,
-			Reflect.apply(natives.parentNode, form, []) as Node,
+			Reflect.apply(natives.parentNode, form, EMPTY) as Node,
 			[form],
 		);
 		if (previous === null)

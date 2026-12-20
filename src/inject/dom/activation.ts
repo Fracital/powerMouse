@@ -80,6 +80,8 @@ export const nativeLength = Reflect.getOwnPropertyDescriptor(
 	'length',
 )?.get;
 
+const EMPTY: unknown[] = [];
+
 /**
  * The document's user activation: bit 1 transient, bit 2 sticky, as
  * natively; bit 4 and bit 8 the browser's own (transient, sticky)
@@ -90,8 +92,8 @@ export function activationState(client: DocumentClient): number {
 	let sticky = false;
 	try {
 		if (natives) {
-			active = Reflect.apply(natives[0], natives[2], []) === true;
-			sticky = Reflect.apply(natives[1], natives[2], []) === true;
+			active = Reflect.apply(natives[0], natives[2], EMPTY) === true;
+			sticky = Reflect.apply(natives[1], natives[2], EMPTY) === true;
 		} else {
 			const activation = client.global.navigator.userActivation;
 			active = activation?.isActive === true;
@@ -103,10 +105,14 @@ export function activationState(client: DocumentClient): number {
 	const browser = (active ? 4 : 0) | (sticky ? 8 : 0);
 	const note = client.activation;
 	if (note) {
-		const now = Date.now();
-		if (active && now - note.foreign < LIFESPAN && now - note.own >= LIFESPAN)
-			active = false;
-		if (active && popupConsumed(client, note, now)) active = false;
+		if (active) {
+			const now = Date.now();
+			if (
+				(now - note.foreign < LIFESPAN && now - note.own >= LIFESPAN) ||
+				popupConsumed(client, note, now)
+			)
+				active = false;
+		}
 		if (sticky && note.foreignSticky && !note.ownSticky) sticky = false;
 		sticky ||= active;
 	}
@@ -241,10 +247,11 @@ function hookGates(client: DocumentClient, note: ActivationNote) {
  * rule's (./activationGates.ts gated)
  */
 function gateBody(client: DocumentClient, kind: number): GateBody {
-	return (fn: Function, that: unknown, args: unknown[]) => {
-		const state = activationState(client);
-		return kind === 0 || (state & (kind | (kind << 2))) === kind << 2
+	if (kind === 0)
+		return (fn, that, args) =>
+			client.activationGatesPart().gated(client, fn, that, args);
+	return (fn, that, args) =>
+		(activationState(client) & (kind | (kind << 2))) === kind << 2
 			? client.activationGatesPart().gated(client, fn, that, args)
 			: Reflect.apply(fn, that, args);
-	};
 }
