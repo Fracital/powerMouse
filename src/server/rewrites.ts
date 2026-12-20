@@ -485,12 +485,22 @@ function redirectBodySig(body: Uint8Array): string {
 	return `${body.length}:${h >>> 0}`;
 }
 
+function stripHash(s: string): string {
+	const hash = s.indexOf('#');
+	return hash === -1 ? s : s.slice(0, hash);
+}
+
+function firstSegment(s: string, from = 0): string {
+	const slash = s.indexOf('/', from);
+	return slash === -1 ? s.slice(from) : s.slice(from, slash);
+}
+
 function coerceSyntheticMime(
 	type: string,
 	destination: RequestDestination,
 	url: string,
 ): string {
-	const baseType = type.split(';')[0].trim().toLowerCase();
+	const baseType = getMime(type);
 	if (baseType === 'text/plain' || !baseType) {
 		if (
 			destination === 'script' ||
@@ -1471,7 +1481,7 @@ function hardLoad(client: string, url: string, now: number) {
 		const oldest = hardLoads.keys().next().value;
 		if (oldest !== undefined) hardLoads.delete(oldest);
 	}
-	hardLoads.set(client, { url: url.split('#')[0], until: now + HARD_LOAD_MS });
+	hardLoads.set(client, { url: stripHash(url), until: now + HARD_LOAD_MS });
 }
 
 /** the load event of `client`, a document a hard reload made, is over: what it loads from now on takes the caches */
@@ -1482,7 +1492,7 @@ export function hardLoadEnded(client: string) {
 /** whether a frame's document at `referrer` is still loading as a hard reload's */
 function hardLoading(referrer: string, now: number) {
 	if (!referrer) return false;
-	const url = referrer.split('#')[0];
+	const url = stripHash(referrer);
 	for (const load of hardLoads.values())
 		if (load.url === url && load.until > now) return true;
 	return false;
@@ -1764,7 +1774,7 @@ function routeTopSite(
 	const nested = nestedTopOf(pathname, directory, codec);
 	if (nested) return siteOf(nested, publicSuffix);
 	if (!pathname.startsWith(directory)) return null;
-	const kind = pathname.slice(directory.length).split('/')[0];
+	const kind = firstSegment(pathname, directory.length);
 	// an emulated service worker's is its registration's
 	if (kind.startsWith('sw:'))
 		return partitionSite(serviceWorkers.versionPartition(kind.slice(3)));
@@ -1785,7 +1795,7 @@ function routePartition(
 		return '';
 	}
 	if (!pathname.startsWith(directory)) return '';
-	const kind = pathname.slice(directory.length).split('/')[0];
+	const kind = firstSegment(pathname, directory.length);
 	if (kind.startsWith('sw:'))
 		return serviceWorkers.versionPartition(kind.slice(3));
 	return kindPartition(kind, origin, publicSuffix, codec);
@@ -2361,7 +2371,7 @@ function genericForward(
 			(!returned || returned.fresh) &&
 			serverRequest.method === 'GET'
 		) {
-			const kind = oURL.pathname.slice(rewriter.directory.length).split('/')[0];
+			const kind = firstSegment(oURL.pathname, rewriter.directory.length);
 			const mark = nestedMarkOfKind(kind, rewriter.codec);
 			const parsed = mark === null ? null : parseNestedMark(mark);
 			if (
@@ -2752,9 +2762,7 @@ function genericForward(
 					navigation ||
 					(serverRequest.redirect === 'follow' && !context?.internal)
 				) {
-					const kind = oURL.pathname
-						.slice(rewriter.directory.length)
-						.split('/')[0];
+					const kind = firstSegment(oURL.pathname, rewriter.directory.length);
 					const location = `${oURL.origin}${rewriter.directory}${kind}/${new StompURL(
 						secure,
 						url,
@@ -4345,7 +4353,7 @@ function genericForward(
 		// src/controller/history.ts) is a history step all the same: it
 		// takes the kept document, as the browser's traversal does
 		if (navigation && cacheMode === 'default' && rewriter.historySteps) {
-			const stepped = serverRequest.url.split('#')[0];
+			const stepped = stripHash(serverRequest.url);
 			const until = rewriter.historySteps.get(stepped);
 			if (until !== undefined) {
 				rewriter.historySteps.delete(stepped);
@@ -4379,7 +4387,7 @@ function genericForward(
 			rewriter.hardReloads &&
 			(cacheMode === 'default' || cacheMode === 'no-cache')
 		) {
-			const reloaded = serverRequest.url.split('#')[0];
+			const reloaded = stripHash(serverRequest.url);
 			const until = rewriter.hardReloads.get(reloaded);
 			if (until !== undefined) {
 				rewriter.hardReloads.delete(reloaded);
@@ -6539,7 +6547,7 @@ let recentBytes = 0;
 const opaqueSheets = new Set<string>();
 const OPAQUE_SHEETS = 2048;
 const sheetKey = (clientId: string | undefined, url: string) =>
-	`${clientId ?? ''}\u0000${url.split('#')[0]}`;
+	`${clientId ?? ''}\u0000${stripHash(url)}`;
 
 /** what makes two requests the same request of the same document, or null for one that is never answered from what it was given before */
 function recentOutputKey(
@@ -6863,8 +6871,13 @@ function escapeSiteMetrics(headers: Headers) {
 }
 
 /** whether a Server-Timing value has the worker's mark `mark` */
-const hasMark = (value: string | null, mark: string) =>
-	!!value?.split(',').some((metric) => metric.split(';')[0].trim() === mark);
+const hasMark = (value: string | null, mark: string): boolean => {
+	if (!value || !value.includes(mark)) return false;
+	return value.split(',').some((metric) => {
+		const semi = metric.indexOf(';');
+		return (semi === -1 ? metric : metric.slice(0, semi)).trim() === mark;
+	});
+};
 
 /**
  * The Server-Timing metric that tells the inject the sizes the origin's
@@ -6971,7 +6984,10 @@ export function getMime(contentType: string): string {
 	// and trims (Fetch "extract a MIME type"): a document served `Text/HTML`
 	// or ` text/html ` is parsed as HTML, so the shell must stand in for it,
 	// or its scripts run unrewritten on the proxy origin
-	return contentType.split(';')[0].trim().toLowerCase();
+	const semi = contentType.indexOf(';');
+	return (semi === -1 ? contentType : contentType.slice(0, semi))
+		.trim()
+		.toLowerCase();
 }
 
 /**
@@ -9949,7 +9965,7 @@ export function registerRewrites(
 					from.origin === oURL.origin &&
 					from.pathname.startsWith(rewriter.directory) &&
 					/^html(:nested:[^/]*)?$/.test(
-						from.pathname.slice(rewriter.directory.length).split('/')[0],
+						firstSegment(from.pathname, rewriter.directory.length),
 					)
 				) {
 					const source = parseRoutedURL(
@@ -10270,7 +10286,7 @@ export function registerRewrites(
 			const now = Date.now();
 			for (const [kept, until] of reloads)
 				if (until <= now) reloads.delete(kept);
-			const key = url.split('#')[0];
+			const key = stripHash(url);
 			reloads.delete(key);
 			if (reloads.size >= HARD_LOADS_KEPT) {
 				const oldest = reloads.keys().next().value;
@@ -10282,7 +10298,7 @@ export function registerRewrites(
 			const steps = (rewriter.historySteps ??= new Map());
 			const now = Date.now();
 			for (const [kept, until] of steps) if (until <= now) steps.delete(kept);
-			const key = url.split('#')[0];
+			const key = stripHash(url);
 			steps.delete(key);
 			if (steps.size >= HARD_LOADS_KEPT) {
 				const oldest = steps.keys().next().value;
@@ -10350,9 +10366,10 @@ async function answerFromServiceWorker<N extends Response>(
 		// the partition the document or worker it makes is in, from its route
 		partition: nonSubresource
 			? kindPartition(
-					new URL(serverRequest.url).pathname
-						.slice(rewriter.directory.length)
-						.split('/')[0],
+					firstSegment(
+						new URL(serverRequest.url).pathname,
+						rewriter.directory.length,
+					),
 					url.url.origin,
 					publicSuffix,
 					rewriter.codec,

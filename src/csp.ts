@@ -76,10 +76,13 @@ export function parsePolicies(
 ): Policy[] {
 	if (!value) return [];
 	const policies: Policy[] = [];
-	for (const text of value.split(',')) {
+	const parts = value.includes(',') ? value.split(',') : [value];
+	for (const text of parts) {
 		const directives = new Map<string, string[]>();
 		for (const directive of text.split(';')) {
-			const tokens = directive.trim().split(/[\t\n\f\r ]+/);
+			const trimmed = directive.trim();
+			if (!trimmed) continue;
+			const tokens = trimmed.split(/[\t\n\f\r ]+/);
 			const name = tokens[0]?.toLowerCase();
 			// the first directive of a name counts; later ones are ignored
 			if (!name || directives.has(name)) continue;
@@ -562,12 +565,12 @@ export function policySandbox(policies: Policy[]): Set<string> | null {
 
 /** the tokens of a sandbox value, as the browser parses them (ASCII case-insensitive) */
 export function sandboxTokens(value: string): Set<string> {
-	return new Set(
-		value
-			.split(/[\t\n\f\r ]+/)
-			.filter((token) => token !== '')
-			.map((token) => token.toLowerCase()),
-	);
+	const tokens = new Set<string>();
+	if (!value) return tokens;
+	for (const token of value.split(/[\t\n\f\r ]+/)) {
+		if (token) tokens.add(token.toLowerCase());
+	}
+	return tokens;
 }
 
 /** the flags the inject enforces itself, never left to the browser (src/inject/dom/sandbox.ts) */
